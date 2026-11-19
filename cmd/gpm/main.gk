@@ -5,6 +5,10 @@
 // gpm is the Gecko Package Manager. It resolves, installs, and locks packages
 // without depending on the Gecko compiler. The compiler only reads the lockfile
 // produced by gpm.
+//
+// The user-facing gecko.json manifest contains only project metadata, scripts
+// and dependency declarations. Registry, cache and lockfile locations are
+// internal to Gecko so that projects cannot conflict with one another.
 
 package main
 
@@ -15,6 +19,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -28,24 +33,24 @@ import (
 	"time"
 )
 
-const defaultVersion = "1.0.0"
+const (
+	defaultVersion   = "1.0.0"
+	internalRegistry = "https://registry.gecko.dev"
+	internalCacheDir = ".gecko/packages"
+	internalLockfile = "gecko-lock.json"
+	defaultMain      = "main.gk"
+)
 
-type packageManagerConfig struct {
-	Name     string `json:"name"`
-	Version  string `json:"version"`
-	Registry string `json:"registry"`
-	Cache    string `json:"cache"`
-	Lockfile string `json:"lockfile"`
-}
-
+// projectConfig is the user-facing project manifest. Package storage settings
+// are intentionally absent: gpm owns them internally.
 type projectConfig struct {
-	Name              string               `json:"name"`
-	Version           string               `json:"version"`
-	Module            string               `json:"module,omitempty"`
-	SourceExtension   string               `json:"sourceExtension,omitempty"`
-	EnvironmentPrefix string               `json:"environmentPrefix,omitempty"`
-	PackageManager    packageManagerConfig `json:"packageManager"`
-	Lockfile          string               `json:"lockfile"`
+	Name            string            `json:"name"`
+	Version         string            `json:"version"`
+	Description     string            `json:"description"`
+	Main            string            `json:"main"`
+	Scripts         map[string]string `json:"scripts"`
+	Dependencies    map[string]string `json:"dependencies"`
+	DevDependencies map[string]string `json:"devDependencies"`
 }
 
 type dependency struct {
@@ -63,8 +68,8 @@ type lockFile struct {
 	Name            string                `json:"name"`
 	LockfileVersion int                   `json:"lockfileVersion"`
 	GeneratedFrom   []string              `json:"generatedFrom,omitempty"`
-	PackageManager  packageManagerConfig  `json:"packageManager,omitempty"`
 	Dependencies    map[string]dependency `json:"dependencies"`
+	DevDependencies map[string]dependency `json:"devDependencies,omitempty"`
 }
 
 type registryInfo struct {
@@ -83,6 +88,11 @@ type searchResult struct {
 	Path        string `json:"path"`
 	Version     string `json:"version"`
 	Description string `json:"description"`
+}
+
+type desiredDependency struct {
+	Spec string
+	Dev  bool
 }
 
 func main() {
@@ -135,10 +145,6 @@ func main() {
 }
 
 func usage() {
-	version := defaultVersion
-	if _, cfg, err := findConfig("."); err == nil && cfg.PackageManager.Version != "" {
-		version = cfg.PackageManager.Version
-	}
 	fmt.Fprintf(os.Stderr, `gpm %s — Gecko Package Manager
 
 Usage:
@@ -146,21 +152,22 @@ Usage:
 
 Commands:
   init [dir]                 Create gecko.json if it does not exist.
-  add <spec>...              Add packages and install them into the cache.
-  remove <module>...         Remove packages from the lockfile.
-  install [module]...        Install every locked package, or only the given ones.
+  add [-dev] <spec>...       Add packages to dependencies (or devDependencies).
+  remove [-dev] <module>...  Remove packages from the manifest and lockfile.
+  install [module]...        Install every declared package, or only the given ones.
   update <module>...         Re-resolve packages to their latest version.
-  list                       List locked packages.
+  list                       List declared and locked packages.
   search <query>             Search the Gecko registry for packages.
   show <module>              Show details of a locked or cached package.
   info <module[@version]>    Show registry metadata for a package.
   verify                     Recheck cached package checksums.
-  clean                      Remove the local package cache.
-  version                    Show the gpm version from gecko.json.
+  clean                      Remove the internal package cache.
+  version                    Show the gpm version and project version.
   help                       Show this message.
 
-gecko.json is always required. gecko-lock.json is created by the first
-'gpm add' or 'gpm install' that installs a package.
+gecko.json is always required and contains exactly: name, version, description,
+main, scripts, dependencies and devDependencies. The registry, package cache and
+lockfile are owned by Gecko and cannot be configured by the project.
 
 Package specs:
   module[@version]           Resolve through the Gecko registry.
@@ -168,10 +175,10 @@ Package specs:
   module=git+https://host/repo Clone a Git repository.
   module=https://host/pkg.tar.gz Download a gzipped tar archive.
 
-Environment:
-  GKPMREGISTRY, GKPMCACHE
+In gecko.json, each dependency key is a module name and its value is a version
+or a source spec, for example "example.com/lib": "v1.2.3".
 
-`, version)
+`, defaultVersion)
 }
 
 func runVersion() error {
@@ -179,11 +186,7 @@ func runVersion() error {
 	if err != nil {
 		return err
 	}
-	version := cfg.PackageManager.Version
-	if version == "" {
-		version = defaultVersion
-	}
-	fmt.Printf("gpm %s\n", version)
+	fmt.Printf("gpm %s\n", defaultVersion)
 	if cfg.Version != "" {
 		fmt.Printf("gecko %s\n", cfg.Version)
 	}
@@ -216,19 +219,16 @@ func runInit(args []string) error {
 		name = "gecko-app"
 	}
 	cfg := projectConfig{
-		Name:              name,
-		Version:           defaultVersion,
-		Module:            "gecko.local/" + name,
-		SourceExtension:   ".gk",
-		EnvironmentPrefix: "GK",
-		PackageManager: packageManagerConfig{
-			Name:     "gpm",
-			Version:  defaultVersion,
-			Registry: "https://registry.gecko.dev",
-			Cache:    ".gecko/packages",
-			Lockfile: "gecko-lock.json",
+		Name:        name,
+		Version:     defaultVersion,
+		Description: "A Gecko project.",
+		Main:        defaultMain,
+		Scripts: map[string]string{
+			"build": "gecko build",
+			"run":   "gecko run",
 		},
-		Lockfile: "gecko-lock.json",
+		Dependencies:    map[string]string{},
+		DevDependencies: map[string]string{},
 	}
 	if err := writeJSON(configPath, cfg); err != nil {
 		return err
@@ -237,8 +237,23 @@ func runInit(args []string) error {
 	return nil
 }
 
+func parseDependencyArgs(command string, args []string) (bool, []string, error) {
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	dev := flags.Bool("dev", false, "add to devDependencies")
+	shortDev := flags.Bool("D", false, "add to devDependencies")
+	if err := flags.Parse(args); err != nil {
+		return false, nil, err
+	}
+	return *dev || *shortDev, flags.Args(), nil
+}
+
 func runAdd(args []string) error {
-	if len(args) == 0 {
+	dev, specs, err := parseDependencyArgs("add", args)
+	if err != nil {
+		return err
+	}
+	if len(specs) == 0 {
 		return errors.New("gpm add requires at least one package spec")
 	}
 	configPath, cfg, err := findConfig(".")
@@ -249,15 +264,17 @@ func runAdd(args []string) error {
 	if err != nil {
 		return err
 	}
-	cache := cacheRoot(configPath, cfg)
+	ensureConfigMaps(cfg)
+	ensureLockMaps(&lock)
 
-	for _, spec := range args {
+	cache := cacheRoot(configPath)
+	configDeps := configDependencies(cfg, dev)
+	lockDeps := lockDependencies(&lock, dev)
+
+	for _, spec := range specs {
 		name, requested, explicitSource := parseSpec(spec)
 		if name == "" {
 			return fmt.Errorf("invalid package spec %q", spec)
-		}
-		if dep, ok := lock.Dependencies[name]; ok && requested != "" && requested != "latest" && dep.Version != "" {
-			continue
 		}
 		version := requested
 		if version == "" || version == "latest" {
@@ -267,40 +284,73 @@ func runAdd(args []string) error {
 		if source == "" {
 			source = sourceFromSpec(name)
 		}
-		dep, err := resolvePackage(cfg, name, version, source)
+		dep, err := resolvePackage(name, version, source)
 		if err != nil {
 			return fmt.Errorf("resolve %s: %w", name, err)
 		}
-		if err := installPackage(cache, name, &dep); err != nil {
-			return fmt.Errorf("install %s: %w", name, err)
+		if dep.Source != "" || dep.Path != "" {
+			if err := installPackage(cache, name, &dep); err != nil {
+				return fmt.Errorf("install %s: %w", name, err)
+			}
 		}
-		lock.Dependencies[name] = dep
+		lockDeps[name] = dep
+		configDeps[name] = configSpecValue(requested, source)
 		fmt.Printf("gpm: added %s@%s\n", name, dep.Version)
 	}
 
-	return writeJSON(lockPathFor(configPath, cfg), lock)
+	if err := writeJSON(configPath, cfg); err != nil {
+		return err
+	}
+	return writeJSON(lockPathFor(configPath), lock)
 }
 
 func runRemove(args []string) error {
-	if len(args) == 0 {
+	dev, names, err := parseDependencyArgs("remove", args)
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
 		return errors.New("gpm remove requires at least one module name")
 	}
 	configPath, cfg, err := findConfig(".")
 	if err != nil {
 		return err
 	}
+	lockPath := lockPathFor(configPath)
+	_, lockErr := os.Stat(lockPath)
+	if lockErr != nil && !errors.Is(lockErr, os.ErrNotExist) {
+		return lockErr
+	}
+	hadLock := lockErr == nil
+
 	lock, err := loadLock(configPath, cfg)
 	if err != nil {
 		return err
 	}
-	for _, name := range args {
-		if _, ok := lock.Dependencies[name]; !ok {
-			return fmt.Errorf("package %q is not locked", name)
+	ensureConfigMaps(cfg)
+	ensureLockMaps(&lock)
+
+	configDeps := configDependencies(cfg, dev)
+	lockDeps := lockDependencies(&lock, dev)
+
+	for _, name := range names {
+		_, inConfig := configDeps[name]
+		_, inLock := lockDeps[name]
+		if !inConfig && !inLock {
+			return fmt.Errorf("package %q is not declared", name)
 		}
-		delete(lock.Dependencies, name)
+		delete(configDeps, name)
+		delete(lockDeps, name)
 		fmt.Printf("gpm: removed %s\n", name)
 	}
-	return writeJSON(lockPathFor(configPath, cfg), lock)
+
+	if err := writeJSON(configPath, cfg); err != nil {
+		return err
+	}
+	if hadLock {
+		return writeJSON(lockPath, lock)
+	}
+	return nil
 }
 
 func runInstall(args []string) error {
@@ -312,15 +362,39 @@ func runInstall(args []string) error {
 	if err != nil {
 		return err
 	}
-	cache := cacheRoot(configPath, cfg)
+	ensureLockMaps(&lock)
+	cache := cacheRoot(configPath)
+	changed := false
 
-	names := sortedNames(lock.Dependencies)
+	specs := configSpecs(cfg)
+	for _, name := range sortedDesiredNames(specs) {
+		if _, _, ok := lockedDependencyInfo(&lock, name); ok {
+			continue
+		}
+		desired := specs[name]
+		depName, version, source := dependencySpec(name, desired.Spec)
+		dep, err := resolvePackage(depName, version, source)
+		if err != nil {
+			return fmt.Errorf("resolve %s: %w", name, err)
+		}
+		if dep.Source != "" || dep.Path != "" {
+			if err := installPackage(cache, name, &dep); err != nil {
+				return fmt.Errorf("install %s: %w", name, err)
+			}
+		} else {
+			fmt.Printf("gpm: %s is checksum-only; no source to install\n", name)
+		}
+		setLockedDependency(&lock, name, dep, desired.Dev)
+		changed = true
+		fmt.Printf("gpm: added %s@%s\n", name, dep.Version)
+	}
+
+	names := allLockedNames(&lock)
 	if len(args) > 0 {
 		names = args
 	}
-	changed := false
 	for _, name := range names {
-		dep, ok := lock.Dependencies[name]
+		dep, dev, ok := lockedDependencyInfo(&lock, name)
 		if !ok {
 			return fmt.Errorf("package %q is not locked", name)
 		}
@@ -331,12 +405,13 @@ func runInstall(args []string) error {
 		if err := installPackage(cache, name, &dep); err != nil {
 			return fmt.Errorf("install %s: %w", name, err)
 		}
-		lock.Dependencies[name] = dep
+		setLockedDependency(&lock, name, dep, dev)
 		changed = true
 		fmt.Printf("gpm: installed %s@%s\n", name, dep.Version)
 	}
+
 	if changed {
-		return writeJSON(lockPathFor(configPath, cfg), lock)
+		return writeJSON(lockPathFor(configPath), lock)
 	}
 	return nil
 }
@@ -353,24 +428,35 @@ func runUpdate(args []string) error {
 	if err != nil {
 		return err
 	}
-	cache := cacheRoot(configPath, cfg)
+	ensureConfigMaps(cfg)
+	ensureLockMaps(&lock)
+	cache := cacheRoot(configPath)
 
 	for _, name := range args {
-		old, ok := lock.Dependencies[name]
+		old, dev, ok := lockedDependencyInfo(&lock, name)
 		if !ok {
 			return fmt.Errorf("package %q is not locked", name)
 		}
-		dep, err := resolvePackage(cfg, name, "latest", old.Source)
+		dep, err := resolvePackage(name, "latest", old.Source)
 		if err != nil {
 			return fmt.Errorf("resolve %s: %w", name, err)
 		}
-		if err := installPackage(cache, name, &dep); err != nil {
-			return fmt.Errorf("install %s: %w", name, err)
+		if dep.Source != "" || dep.Path != "" {
+			if err := installPackage(cache, name, &dep); err != nil {
+				return fmt.Errorf("install %s: %w", name, err)
+			}
 		}
-		lock.Dependencies[name] = dep
+		setLockedDependency(&lock, name, dep, dev)
+		if spec, _, found := findConfigSpec(cfg, name); found && !isSourceSpec(spec) && !strings.Contains(spec, "=") {
+			setConfigSpec(cfg, name, dep.Version, dev)
+		}
 		fmt.Printf("gpm: updated %s@%s\n", name, dep.Version)
 	}
-	return writeJSON(lockPathFor(configPath, cfg), lock)
+
+	if err := writeJSON(configPath, cfg); err != nil {
+		return err
+	}
+	return writeJSON(lockPathFor(configPath), lock)
 }
 
 func runList(args []string) error {
@@ -382,13 +468,23 @@ func runList(args []string) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range sortedNames(lock.Dependencies) {
-		dep := lock.Dependencies[name]
-		source := dep.Source
-		if source == "" {
-			source = "registry"
+	specs := configSpecs(cfg)
+	for _, name := range sortedMergedNames(specs, &lock) {
+		dep, dev, locked := lockedDependencyInfo(&lock, name)
+		kind := ""
+		if dev {
+			kind = "\tdev"
 		}
-		fmt.Printf("%s@%s\t%s\t%s\n", name, dep.Version, source, dep.Path)
+		if locked {
+			source := dep.Source
+			if source == "" {
+				source = "registry"
+			}
+			fmt.Printf("%s@%s\t%s\t%s%s\n", name, dep.Version, source, dep.Path, kind)
+			continue
+		}
+		spec := specs[name].Spec
+		fmt.Printf("%s@%s\tunlocked%s\n", name, spec, kind)
 	}
 	return nil
 }
@@ -402,7 +498,7 @@ func runSearch(args []string) error {
 	if err != nil {
 		return err
 	}
-	results, err := fetchSearch(cfg, query)
+	results, err := fetchSearch(query)
 	if err != nil {
 		local := searchLocal(configPath, cfg, query)
 		if len(local) == 0 {
@@ -429,18 +525,29 @@ func runShow(args []string) error {
 		return err
 	}
 	name := strings.TrimSuffix(args[0], "/")
-	dep, ok := lock.Dependencies[name]
+	dep, dev, ok := lockedDependencyInfo(&lock, name)
 	if !ok {
-		path := findCachedPackage(cacheRoot(configPath, cfg), name)
-		if path == "" {
-			return fmt.Errorf("package %q is not locked; run 'gpm add %s' first", name, name)
+		spec, specDev, declared := findConfigSpec(cfg, name)
+		path := findCachedPackage(cacheRoot(configPath), name)
+		if !declared && path == "" {
+			return fmt.Errorf("package %q is not declared; run 'gpm add %s' first", name, name)
 		}
 		fmt.Printf("name: %s\n", name)
-		fmt.Printf("status: cached (not locked)\n")
-		fmt.Printf("path: %s\n", path)
+		if declared {
+			fmt.Printf("spec: %s\n", spec)
+			if specDev {
+				fmt.Printf("dev: true\n")
+			}
+		}
+		if path != "" {
+			fmt.Printf("status: cached (not locked)\n")
+			fmt.Printf("path: %s\n", path)
+		} else {
+			fmt.Printf("status: not installed\n")
+		}
 		return nil
 	}
-	printDependency(name, dep)
+	printDependency(name, dep, dev)
 	return nil
 }
 
@@ -459,13 +566,13 @@ func runInfo(args []string) error {
 	if version == "" {
 		version = "latest"
 	}
-	info, err := fetchRegistry(cfg, name, version)
+	info, err := fetchRegistry(name, version)
 	if err != nil {
 		lock, lockErr := loadLock(configPath, cfg)
 		if lockErr == nil {
-			if dep, ok := lock.Dependencies[name]; ok {
+			if dep, dev, ok := lockedDependencyInfo(&lock, name); ok {
 				fmt.Fprintf(os.Stderr, "gpm: registry unavailable (%v); showing locked metadata\n", err)
-				printDependency(name, dep)
+				printDependency(name, dep, dev)
 				return nil
 			}
 		}
@@ -474,7 +581,7 @@ func runInfo(args []string) error {
 
 	fmt.Printf("name: %s\n", name)
 	fmt.Printf("version: %s\n", info.Version)
-	fmt.Printf("registry: %s\n", registryBase(cfg))
+	fmt.Printf("registry: %s\n", registryBase())
 	if info.Description != "" {
 		fmt.Printf("description: %s\n", info.Description)
 	}
@@ -520,7 +627,7 @@ func printSearchResults(results []searchResult) {
 	}
 }
 
-func printDependency(name string, dep dependency) {
+func printDependency(name string, dep dependency, dev bool) {
 	status := "not installed"
 	installed := false
 	if dep.Path != "" {
@@ -534,6 +641,9 @@ func printDependency(name string, dep dependency) {
 	fmt.Printf("name: %s\n", name)
 	fmt.Printf("version: %s\n", dep.Version)
 	fmt.Printf("status: %s\n", status)
+	if dev {
+		fmt.Printf("dev: true\n")
+	}
 	if installed {
 		fmt.Printf("path: %s\n", dep.Path)
 	}
@@ -579,10 +689,27 @@ func searchLocal(configPath string, cfg *projectConfig, query string) []searchRe
 	seen := map[string]bool{}
 	var results []searchResult
 
+	specs := configSpecs(cfg)
+	for _, name := range sortedDesiredNames(specs) {
+		spec := specs[name].Spec
+		if !strings.Contains(strings.ToLower(name), needle) && !strings.Contains(strings.ToLower(spec), needle) {
+			continue
+		}
+		seen[name] = true
+		seen[cacheKey(name)] = true
+		results = append(results, searchResult{Name: name, Version: spec})
+	}
+
 	lock, err := loadLock(configPath, cfg)
 	if err == nil {
-		for _, name := range sortedNames(lock.Dependencies) {
-			dep := lock.Dependencies[name]
+		for _, name := range allLockedNames(&lock) {
+			if seen[name] {
+				continue
+			}
+			dep, _, ok := lockedDependencyInfo(&lock, name)
+			if !ok {
+				continue
+			}
 			if !strings.Contains(strings.ToLower(name), needle) && !strings.Contains(strings.ToLower(dep.Description), needle) {
 				continue
 			}
@@ -596,7 +723,8 @@ func searchLocal(configPath string, cfg *projectConfig, query string) []searchRe
 		}
 	}
 
-	entries, err := os.ReadDir(cacheRoot(configPath, cfg))
+	cache := cacheRoot(configPath)
+	entries, err := os.ReadDir(cache)
 	if err != nil {
 		return results
 	}
@@ -609,7 +737,7 @@ func searchLocal(configPath string, cfg *projectConfig, query string) []searchRe
 			continue
 		}
 		seen[name] = true
-		results = append(results, searchResult{Name: name, Path: filepath.Join(cacheRoot(configPath, cfg), entry.Name())})
+		results = append(results, searchResult{Name: name, Path: filepath.Join(cache, entry.Name())})
 	}
 	sort.Slice(results, func(i, j int) bool {
 		return resultName(results[i]) < resultName(results[j])
@@ -654,12 +782,12 @@ func runVerify(args []string) error {
 	if err != nil {
 		return err
 	}
-	names := sortedNames(lock.Dependencies)
+	names := allLockedNames(&lock)
 	if len(args) > 0 {
 		names = args
 	}
 	for _, name := range names {
-		dep, ok := lock.Dependencies[name]
+		dep, _, ok := lockedDependencyInfo(&lock, name)
 		if !ok {
 			return fmt.Errorf("package %q is not locked", name)
 		}
@@ -680,11 +808,11 @@ func runVerify(args []string) error {
 }
 
 func runClean(args []string) error {
-	configPath, cfg, err := findConfig(".")
+	configPath, _, err := findConfig(".")
 	if err != nil {
 		return err
 	}
-	cache := cacheRoot(configPath, cfg)
+	cache := cacheRoot(configPath)
 	if err := os.RemoveAll(cache); err != nil {
 		return err
 	}
@@ -715,18 +843,8 @@ func findConfig(start string) (string, *projectConfig, error) {
 	return "", nil, errors.New("gecko.json not found; run gpm init")
 }
 
-func lockPathFor(configPath string, cfg *projectConfig) string {
-	name := cfg.Lockfile
-	if cfg.PackageManager.Lockfile != "" {
-		name = cfg.PackageManager.Lockfile
-	}
-	if name == "" {
-		name = "gecko-lock.json"
-	}
-	if filepath.IsAbs(name) {
-		return name
-	}
-	return filepath.Join(filepath.Dir(configPath), name)
+func lockPathFor(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), internalLockfile)
 }
 
 func newLock(cfg *projectConfig) lockFile {
@@ -734,13 +852,13 @@ func newLock(cfg *projectConfig) lockFile {
 		Name:            cfg.Name,
 		LockfileVersion: 1,
 		GeneratedFrom:   []string{"https://github.com/TheKingDevs/gecko"},
-		PackageManager:  cfg.PackageManager,
 		Dependencies:    map[string]dependency{},
+		DevDependencies: map[string]dependency{},
 	}
 }
 
 func loadLock(configPath string, cfg *projectConfig) (lockFile, error) {
-	path := lockPathFor(configPath, cfg)
+	path := lockPathFor(configPath)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return newLock(cfg), nil
@@ -752,27 +870,182 @@ func loadLock(configPath string, cfg *projectConfig) (lockFile, error) {
 	if err := json.Unmarshal(data, &lock); err != nil {
 		return lockFile{}, fmt.Errorf("invalid %s: %w", path, err)
 	}
-	if lock.Dependencies == nil {
-		lock.Dependencies = map[string]dependency{}
-	}
-	if lock.PackageManager.Name == "" {
-		lock.PackageManager = cfg.PackageManager
-	}
+	ensureLockMaps(&lock)
 	return lock, nil
 }
 
-func cacheRoot(configPath string, cfg *projectConfig) string {
-	cache := os.Getenv("GKPMCACHE")
-	if cache == "" {
-		cache = cfg.PackageManager.Cache
+func cacheRoot(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), internalCacheDir)
+}
+
+func ensureConfigMaps(cfg *projectConfig) {
+	if cfg.Scripts == nil {
+		cfg.Scripts = map[string]string{}
 	}
-	if cache == "" {
-		cache = ".gecko/packages"
+	if cfg.Dependencies == nil {
+		cfg.Dependencies = map[string]string{}
 	}
-	if filepath.IsAbs(cache) {
-		return cache
+	if cfg.DevDependencies == nil {
+		cfg.DevDependencies = map[string]string{}
 	}
-	return filepath.Join(filepath.Dir(configPath), cache)
+}
+
+func ensureLockMaps(lock *lockFile) {
+	if lock.Dependencies == nil {
+		lock.Dependencies = map[string]dependency{}
+	}
+	if lock.DevDependencies == nil {
+		lock.DevDependencies = map[string]dependency{}
+	}
+}
+
+func configDependencies(cfg *projectConfig, dev bool) map[string]string {
+	ensureConfigMaps(cfg)
+	if dev {
+		return cfg.DevDependencies
+	}
+	return cfg.Dependencies
+}
+
+func lockDependencies(lock *lockFile, dev bool) map[string]dependency {
+	ensureLockMaps(lock)
+	if dev {
+		return lock.DevDependencies
+	}
+	return lock.Dependencies
+}
+
+func configSpecs(cfg *projectConfig) map[string]desiredDependency {
+	specs := map[string]desiredDependency{}
+	if cfg == nil {
+		return specs
+	}
+	for name, spec := range cfg.Dependencies {
+		specs[name] = desiredDependency{Spec: spec, Dev: false}
+	}
+	for name, spec := range cfg.DevDependencies {
+		specs[name] = desiredDependency{Spec: spec, Dev: true}
+	}
+	return specs
+}
+
+func findConfigSpec(cfg *projectConfig, name string) (string, bool, bool) {
+	if spec, ok := cfg.Dependencies[name]; ok {
+		return spec, false, true
+	}
+	if spec, ok := cfg.DevDependencies[name]; ok {
+		return spec, true, true
+	}
+	return "", false, false
+}
+
+func setConfigSpec(cfg *projectConfig, name, spec string, dev bool) {
+	configDependencies(cfg, dev)[name] = spec
+}
+
+func lockedDependencyInfo(lock *lockFile, name string) (dependency, bool, bool) {
+	if dep, ok := lock.Dependencies[name]; ok {
+		return dep, false, true
+	}
+	if dep, ok := lock.DevDependencies[name]; ok {
+		return dep, true, true
+	}
+	return dependency{}, false, false
+}
+
+func setLockedDependency(lock *lockFile, name string, dep dependency, dev bool) {
+	lockDependencies(lock, dev)[name] = dep
+}
+
+func allLockedNames(lock *lockFile) []string {
+	seen := map[string]bool{}
+	for name := range lock.Dependencies {
+		seen[name] = true
+	}
+	for name := range lock.DevDependencies {
+		seen[name] = true
+	}
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func sortedMergedNames(specs map[string]desiredDependency, lock *lockFile) []string {
+	seen := map[string]bool{}
+	for name := range specs {
+		seen[name] = true
+	}
+	for _, name := range allLockedNames(lock) {
+		seen[name] = true
+	}
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func sortedDesiredNames(specs map[string]desiredDependency) []string {
+	names := make([]string, 0, len(specs))
+	for name := range specs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func isSourceSpec(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	return strings.HasPrefix(value, "./") ||
+		strings.HasPrefix(value, "../") ||
+		strings.HasPrefix(value, "git+") ||
+		strings.HasPrefix(value, "http://") ||
+		strings.HasPrefix(value, "https://") ||
+		filepath.IsAbs(value)
+}
+
+// dependencySpec reads the value stored in gecko.json for a module. The key is
+// the module name; the value is a version or a source spec.
+func dependencySpec(name, value string) (string, string, string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return name, "latest", ""
+	}
+	if strings.Contains(value, "=") {
+		return parseSpec(name + "=" + value)
+	}
+	if isSourceSpec(value) {
+		version := ""
+		if at := strings.LastIndex(value, "@"); at > 0 && !strings.Contains(value[at+1:], "/") {
+			version = value[at+1:]
+			value = value[:at]
+		}
+		return name, version, value
+	}
+	if at := strings.LastIndex(value, "@"); at > 0 {
+		return name, value[at+1:], ""
+	}
+	return name, value, ""
+}
+
+func configSpecValue(requested, source string) string {
+	if source != "" {
+		if requested != "" && requested != "latest" && requested != "v0.0.0" {
+			return source + "@" + requested
+		}
+		return source
+	}
+	if requested == "" || requested == "latest" {
+		return "latest"
+	}
+	return requested
 }
 
 // parseSpec accepts:
@@ -820,7 +1093,7 @@ func sourceFromSpec(name string) string {
 	return ""
 }
 
-func resolvePackage(cfg *projectConfig, name, version, source string) (dependency, error) {
+func resolvePackage(name, version, source string) (dependency, error) {
 	dep := dependency{Version: version, Source: source}
 	if source != "" && sourceFromSpec(source) != "" {
 		if version == "" || version == "latest" {
@@ -831,7 +1104,7 @@ func resolvePackage(cfg *projectConfig, name, version, source string) (dependenc
 	if version == "" {
 		version = "latest"
 	}
-	info, err := fetchRegistry(cfg, name, version)
+	info, err := fetchRegistry(name, version)
 	if err != nil {
 		return dependency{}, err
 	}
@@ -851,15 +1124,8 @@ func applyRegistryInfo(dep *dependency, info registryInfo) {
 	}
 }
 
-func registryBase(cfg *projectConfig) string {
-	registry := os.Getenv("GKPMREGISTRY")
-	if registry == "" && cfg != nil {
-		registry = cfg.PackageManager.Registry
-	}
-	if registry == "" {
-		registry = "https://registry.gecko.dev"
-	}
-	return strings.TrimRight(registry, "/")
+func registryBase() string {
+	return internalRegistry
 }
 
 func registryClient() *http.Client {
@@ -874,8 +1140,8 @@ func escapeModule(module string) string {
 	return strings.Join(parts, "/")
 }
 
-func fetchRegistry(cfg *projectConfig, module, version string) (registryInfo, error) {
-	registry := registryBase(cfg)
+func fetchRegistry(module, version string) (registryInfo, error) {
+	registry := registryBase()
 	endpoint := registry + "/" + escapeModule(module) + "/@latest"
 	if version != "" && version != "latest" {
 		endpoint = registry + "/" + escapeModule(module) + "/@v/" + url.PathEscape(version) + ".info"
@@ -901,8 +1167,8 @@ func fetchRegistry(cfg *projectConfig, module, version string) (registryInfo, er
 	return info, nil
 }
 
-func fetchSearch(cfg *projectConfig, query string) ([]searchResult, error) {
-	registry := registryBase(cfg)
+func fetchSearch(query string) ([]searchResult, error) {
+	registry := registryBase()
 	endpoint := registry + "/search?q=" + url.QueryEscape(query)
 	response, err := registryClient().Get(endpoint)
 	if err != nil {
@@ -968,12 +1234,12 @@ func installPackage(cache string, name string, dep *dependency) error {
 			return err
 		}
 	} else if strings.HasPrefix(source, "git+") {
-		url := strings.TrimPrefix(source, "git+")
+		gitURL := strings.TrimPrefix(source, "git+")
 		args := []string{"clone", "--depth", "1"}
-		if dep.Version != "" && dep.Version != "latest" && dep.Version != "local" {
+		if dep.Version != "" && dep.Version != "latest" && dep.Version != "local" && dep.Version != "v0.0.0" {
 			args = append(args, "--branch", dep.Version)
 		}
-		args = append(args, url, destination)
+		args = append(args, gitURL, destination)
 		cmd := exec.Command("git", args...)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
@@ -1054,9 +1320,9 @@ func copyDir(src, dst string) error {
 	})
 }
 
-func downloadArchive(url, destination string) error {
+func downloadArchive(archiveURL, destination string) error {
 	client := &http.Client{Timeout: 60 * time.Second}
-	response, err := client.Get(url)
+	response, err := client.Get(archiveURL)
 	if err != nil {
 		return err
 	}
@@ -1152,15 +1418,6 @@ func hashFile(path string) (string, error) {
 func hashBytes(data []byte) string {
 	sum := sha256.Sum256(data)
 	return "h1:" + base64.StdEncoding.EncodeToString(sum[:])
-}
-
-func sortedNames(deps map[string]dependency) []string {
-	names := make([]string, 0, len(deps))
-	for name := range deps {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 func sanitize(value string) string {
