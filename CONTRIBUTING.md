@@ -30,9 +30,13 @@ https://github.com/TheKingDevs/gecko/issues using the proposal template.
 ## Contributing code
 
 Read this repository's documentation under `doc/` and the build instructions
-in the README before sending patches. A user project manifest contains exactly
-`name`, `version`, `description`, `main`, `scripts`, `dependencies` and
-`devDependencies`; registry, cache and lockfile locations are internal to Gecko.
+in the README before sending patches. A fresh user project manifest contains
+only `name`, `version`, `description`, `main` and `scripts`; `dependencies` and
+`devDependencies` are added by `gpm` after the first install (the latter only
+with `-D`/`--save-dev`). Scripts run through `gpm run`, `gpm start`, `gpm dev`
+and `gpm build`, never through `gecko`. Registry endpoints, cache and lockfile
+locations are internal to Gecko. Until Gecko has its own libraries and registry,
+packages are resolved from the public Go module proxy and checksum database.
 Dependencies are locked in `gecko-lock.json` after the first `gpm add` or
 `gpm install`.
 
