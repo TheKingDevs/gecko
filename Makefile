@@ -1,0 +1,77 @@
+# Gecko Project Makefile
+# Colors: Green (success) + Dark (primary)
+
+GREEN  := \033[38;5;46m
+DARK   := \033[38;5;236m
+CYAN   := \033[38;5;51m
+YELLOW := \033[38;5;220m
+RED    := \033[38;5;196m
+BOLD   := \033[1m
+RESET  := \033[0m
+
+.DEFAULT_GOAL := help
+
+GECKO := ./bin/gecko
+GPM   := ./bin/gpm
+
+.PHONY: help build build-cross test smoke clean install
+
+help:
+	@echo "$(BOLD)$(GREEN)╔══════════════════════════════════════════════════════════════╗$(RESET)"
+	@echo "$(BOLD)$(GREEN)║                    GECKO PROJECT MAKEFILE                     ║$(RESET)"
+	@echo "$(BOLD)$(GREEN)╚══════════════════════════════════════════════════════════════╝$(RESET)"
+	@echo ""
+	@echo "$(BOLD)$(DARK)Available targets:$(RESET)"
+	@echo ""
+	@echo "  $(CYAN)build$(RESET)        $(DARK)- Build gecko and gpm (v1.0.0) into bin/$(RESET)"
+	@echo "  $(CYAN)build-cross$(RESET)  $(DARK)- Cross-compile both tools for supported platforms$(RESET)"
+	@echo "  $(CYAN)test$(RESET)         $(DARK)- Build and run smoke tests for gecko and gpm$(RESET)"
+	@echo "  $(CYAN)smoke$(RESET)        $(DARK)- Compile/run a .gk program and exercise gpm$(RESET)"
+	@echo "  $(CYAN)install$(RESET)      $(DARK)- Install gecko and gpm into ~/.local/bin$(RESET)"
+	@echo "  $(CYAN)clean$(RESET)        $(DARK)- Remove build artifacts$(RESET)"
+	@echo "  $(CYAN)help$(RESET)         $(DARK)- Show this help message$(RESET)"
+	@echo ""
+
+build:
+	@echo "$(BOLD)$(GREEN)[BUILD]$(RESET) $(DARK)Building Gecko 1.0.0 and GPM 1.0.0...$(RESET)"
+	@bash scripts/build-gecko.sh
+	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Tools are ready in bin/$(RESET)"
+
+build-cross: build
+	@echo "$(BOLD)$(GREEN)[BUILD-CROSS]$(RESET) $(DARK)Cross-compiling Gecko and GPM...$(RESET)"
+	@mkdir -p bin
+	@for tool in gecko gpm; do \
+		for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do \
+			os=$${platform%/*}; arch=$${platform#*/}; \
+			suffix=""; case "$$os" in windows) suffix=".exe";; esac; \
+			GKOS=$$os GKARCH=$$arch $(GECKO) build -o bin/$$tool-$$os-$$arch$$suffix cmd/$$tool/main.gk; \
+		done; \
+	done
+	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Cross-compilation completed$(RESET)"
+
+test: build smoke
+	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Tests completed$(RESET)"
+
+smoke: build
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Compiling and running a Gecko program...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gecko-smoke-$$$$"; \
+		mkdir -p "$$tmpdir"; \
+		printf 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("gecko-ok") }\n' > "$$tmpdir/main.gk"; \
+		printf '{\n  "name": "gecko-smoke",\n  "version": "1.0.0",\n  "module": "gecko.local/gecko-smoke",\n  "sourceExtension": ".gk",\n  "environmentPrefix": "GK",\n  "packageManager": { "name": "gpm", "version": "1.0.0", "registry": "https://registry.gecko.dev", "cache": ".gecko/packages", "lockfile": "gecko-lock.json" },\n  "lockfile": "gecko-lock.json"\n}\n' > "$$tmpdir/gecko.json"; \
+		(cd "$$tmpdir" && "$(abspath $(GECKO))" run main.gk); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking gpm 1.0.0...$(RESET)"
+	@test "$$($(GPM) version | head -1)" = "gpm 1.0.0"
+
+install: build
+	@echo "$(BOLD)$(GREEN)[INSTALL]$(RESET) $(DARK)Installing gecko and gpm into ~/.local/bin...$(RESET)"
+	@mkdir -p "$(HOME)/.local/bin"
+	@cp $(GECKO) $(GPM) "$(HOME)/.local/bin/"
+	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Installed gecko and gpm in $(HOME)/.local/bin$(RESET)"
+
+clean:
+	@echo "$(BOLD)$(YELLOW)[CLEAN]$(RESET) $(DARK)Removing build artifacts...$(RESET)"
+	@rm -rf bin
+	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Clean completed$(RESET)"
