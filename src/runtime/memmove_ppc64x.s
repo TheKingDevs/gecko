@@ -1,4 +1,4 @@
-// Copyright 2014 The Go Authors. All rights reserved.
+// Copyright 2014 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -6,7 +6,7 @@
 
 #include "textflag.h"
 
-// See memmove Go doc for important implementation constraints.
+// See memmove Gecko doc for important implementation constraints.
 
 // func memmove(to, from unsafe.Pointer, n uintptr)
 
@@ -39,7 +39,7 @@ TEXT runtime·memmove<ABIInternal>(SB), NOSPLIT|NOFRAME, $0-24
 	// Determine if there are doublewords to
 	// copy so a more efficient move can be done
 check:
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	CMP	LEN, $16
 	BGT	mcopy
 	SLD	$56, LEN, TMP
@@ -119,7 +119,7 @@ lt32gt8:
 lt16:	// Move 8 bytes if possible
 	CMP     DWORDS, $1
 	BLT     checkbytes
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	ADD	$8, BYTES
 	SLD	$56, BYTES, TMP
 	LXVL	SRC, TMP, V0
@@ -133,7 +133,7 @@ lt16:	// Move 8 bytes if possible
 	ADD     $8, TGT
 checkbytes:
 	BEQ	CR3, LR
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	SLD	$56, BYTES, TMP
 	LXVL	SRC, TMP, V0
 	STXVL	V0, TGT, TMP

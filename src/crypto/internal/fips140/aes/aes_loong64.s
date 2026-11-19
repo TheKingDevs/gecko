@@ -1,4 +1,4 @@
-// Copyright 2026 The Go Authors. All rights reserved.
+// Copyright 2026 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -30,7 +30,7 @@
 //               independent iterations over 16-byte word groups and is
 //               vectorized using INVMIXCOLUMNS directly (no SubBytes —
 //               the scalar td0/td1/td2/td3 tables already fold in and
-//               cancel out sbox0/sbox1, see aes_generic.go), with a
+//               cancel out sbox0/sbox1, see aes_generic.gk), with a
 //               byte-order swap (VSHUFB with byteSwap32) before/after
 //               to convert between word-storage order and the state
 //               byte order that INVMIXCOLUMNS's rot1/rot2/rot3 tables
@@ -49,7 +49,7 @@
 
 // -----------------------------------------------------------------------
 // sbox0 — AES encryption S-box (256 bytes)
-// Source: FIPS-197 Figure 7 / const.go var sbox0
+// Source: FIPS-197 Figure 7 / const.gk var sbox0
 // -----------------------------------------------------------------------
 DATA	sbox0_0+0x00(SB)/8, $0xc56f6bf27b777c63		// sbox0[  0.. 7]
 DATA	sbox0_0+0x08(SB)/8, $0x76abd7fe2b670130		// sbox0[  8..15]
@@ -87,7 +87,7 @@ GLOBL	sbox0_0(SB), (NOPTR+RODATA), $256
 
 // -----------------------------------------------------------------------
 // sbox1 — AES decryption (inverse) S-box (256 bytes)
-// Source: FIPS-197 Figure 14 / const.go var sbox1
+// Source: FIPS-197 Figure 14 / const.gk var sbox1
 // -----------------------------------------------------------------------
 DATA	sbox1_0<>+0x00(SB)/8, $0x38a53630d56a0952	// sbox1[  0.. 7]
 DATA	sbox1_0<>+0x08(SB)/8, $0xfbd7f3819ea340bf	// sbox1[  8..15]

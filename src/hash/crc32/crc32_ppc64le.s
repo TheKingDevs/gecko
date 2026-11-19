@@ -1,4 +1,4 @@
-// Copyright 2017 The Go Authors. All rights reserved.
+// Copyright 2017 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -7,10 +7,10 @@
 // at https://github.com/antonblanchard/crc32-vpmsum.  The original
 // is dual licensed under GPL and Apache 2.  As the copyright holder
 // for the work, IBM has contributed this new work under
-// the golang license.
+// the gecko license.
 
-// Changes include porting to Go assembler with modifications for
-// the Go ABI for ppc64le.
+// Changes include porting to Gecko assembler with modifications for
+// the Gecko ABI for ppc64le.
 
 #include "textflag.h"
 

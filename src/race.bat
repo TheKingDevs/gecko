@@ -1,9 +1,9 @@
-:: Copyright 2013 The Go Authors. All rights reserved.
+:: Copyright 2013 The Gecko Authors. All rights reserved.
 :: Use of this source code is governed by a BSD-style
 :: license that can be found in the LICENSE file.
 
 :: race.bash tests the standard library under the race detector.
-:: https://golang.org/doc/articles/race_detector.html
+:: https://github.com/TheKingDevs/gecko/doc/articles/race_detector.html
 
 @echo off
 
@@ -20,5 +20,5 @@ if not "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
 )
 
 call .\make.bat --no-banner || exit /b 1
-go install -race std || exit /b 1
-go tool dist test -race || exit /b 1
+gecko install -race std || exit /b 1
+gecko tool dist test -race || exit /b 1

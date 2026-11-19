@@ -1,4 +1,4 @@
-:: Copyright 2012 The Go Authors. All rights reserved.
+:: Copyright 2012 The Gecko Authors. All rights reserved.
 :: Use of this source code is governed by a BSD-style
 :: license that can be found in the LICENSE file.
 
@@ -6,16 +6,16 @@
 
 setlocal
 
-go tool dist env -w -p >env.bat || exit /b 1
+gecko tool dist env -w -p >env.bat || exit /b 1
 call .\env.bat
 del env.bat
 echo.
 
-if not exist %GOTOOLDIR%\dist.exe (
-    echo cannot find %GOTOOLDIR%\dist.exe; nothing to clean
+if not exist %GKTOOLDIR%\dist.exe (
+    echo cannot find %GKTOOLDIR%\dist.exe; nothing to clean
     exit /b 1
 )
 
-"%GOBIN%\go" clean -i std
-"%GOBIN%\go" tool dist clean
-"%GOBIN%\go" clean -i cmd
+"%GKBIN%\go" clean -i std
+"%GKBIN%\go" tool dist clean
+"%GKBIN%\go" clean -i cmd

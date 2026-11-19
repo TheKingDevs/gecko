@@ -1,4 +1,4 @@
-// Copyright 2012 The Go Authors. All rights reserved.
+// Copyright 2012 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -21,7 +21,7 @@
 #define LOCAL_REGARGS 40
 
 // makeFuncStub is the code half of the function returned by MakeFunc.
-// See the comment on the declaration of makeFuncStub in makefunc.go
+// See the comment on the declaration of makeFuncStub in makefunc.gk
 // for more details.
 // No arg size here; runtime pulls arg map out of the func value.
 // This frame contains two locals. See the comment above LOCAL_RETVALID.
@@ -50,7 +50,7 @@ TEXT ·makeFuncStub(SB),(NOSPLIT|WRAPPER),$312
 	RET
 
 // methodValueCall is the code half of the function returned by makeMethodValue.
-// See the comment on the declaration of methodValueCall in makefunc.go
+// See the comment on the declaration of methodValueCall in makefunc.gk
 // for more details.
 // No arg size here; runtime pulls arg map out of the func value.
 // This frame contains two locals. See the comment above LOCAL_RETVALID.

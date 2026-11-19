@@ -1,4 +1,4 @@
-// Copyright 2009 The Go Authors. All rights reserved.
+// Copyright 2009 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -46,7 +46,7 @@ struct ThreadStart
 extern void (*_cgo_thread_start)(ThreadStart *ts);
 
 /*
- * Creates a new operating system thread without updating any Go state
+ * Creates a new operating system thread without updating any Gecko state
  * (OS dependent).
  */
 extern void (*_cgo_sys_thread_create)(void* (*func)(void*));
@@ -62,7 +62,7 @@ extern uintptr_t *_cgo_pthread_key_created;
 void _cgo_sys_thread_start(ThreadStart *ts);
 
 /*
- * Waits for the Go runtime to be initialized (OS dependent).
+ * Waits for the Gecko runtime to be initialized (OS dependent).
  * If runtime.SetCgoTraceback is used to set a context function,
  * calls the context function and returns the context value.
  */
@@ -74,7 +74,7 @@ uintptr_t _cgo_wait_runtime_init_done(void);
 void x_cgo_getstackbound(uintptr bounds[2]);
 
 /*
- * Calls into the Go tool chain, where all registers are caller save.
+ * Calls into the Gecko tool chain, where all registers are caller save.
  * Called from C, it saves all callee-save registers and calls
  * setg_gcc to set g before calling fn.
  */
@@ -129,7 +129,7 @@ struct cgoSetTracebackFunctionsArg {
 
 /*
  * TSAN support.  This is only useful when building with
- *   CGO_CFLAGS="-fsanitize=thread" CGO_LDFLAGS="-fsanitize=thread" go install
+ *   CGO_CFLAGS="-fsanitize=thread" CGO_LDFLAGS="-fsanitize=thread" gecko install
  */
 #undef CGO_TSAN
 #if defined(__has_feature)
@@ -143,21 +143,21 @@ struct cgoSetTracebackFunctionsArg {
 #ifdef CGO_TSAN
 
 // _cgo_tsan_acquire tells C/C++ TSAN that we are acquiring a dummy lock. We
-// call this when calling from Go to C. This is necessary because TSAN cannot
-// see the synchronization in Go. Note that C/C++ code built with TSAN is not
-// the same as the Go race detector.
+// call this when calling from Gecko to C. This is necessary because TSAN cannot
+// see the synchronization in Gecko. Note that C/C++ code built with TSAN is not
+// the same as the Gecko race detector.
 //
 // cmd/cgo generates calls to _cgo_tsan_acquire and _cgo_tsan_release. For
 // other cgo calls, manual calls are required.
 //
-// These must match the definitions in yesTsanProlog in cmd/cgo/out.go.
+// These must match the definitions in yesTsanProlog in cmd/cgo/out.gk.
 // In general we should call _cgo_tsan_acquire when we enter C code,
-// and call _cgo_tsan_release when we return to Go code.
+// and call _cgo_tsan_release when we return to Gecko code.
 //
 // This is only necessary when calling code that might be instrumented
 // by TSAN, which mostly means system library calls that TSAN intercepts.
 //
-// See the comment in cmd/cgo/out.go for more details.
+// See the comment in cmd/cgo/out.gk for more details.
 
 long long _cgo_sync __attribute__ ((common));
 

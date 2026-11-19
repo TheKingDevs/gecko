@@ -1,4 +1,4 @@
-// Copyright 2021 The Go Authors. All rights reserved.
+// Copyright 2021 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -67,7 +67,7 @@ one:
 	MOVL $0, R15
 	JMP two
 
-// Ensure 3-arg instructions get GOT-rewritten without errors.
+// Ensure 3-arg instructions get GKT-rewritten without errors.
 // See issue 58735.
 TEXT ·a13(SB), 0, $0-0
 	MULXQ runtime·writeBarrier(SB), AX, CX
@@ -170,12 +170,12 @@ TEXT ·a34(SB), 0, $0-0
 	ADDQ $1, R15
 	RET
 
-// Ensure from3 get GOT-rewritten without errors.
+// Ensure from3 get GKT-rewritten without errors.
 TEXT ·a35(SB), 0, $0-0
 	VGF2P8AFFINEQB	$0, runtime·writeBarrier(SB), Z1, Z1
 	RET
 
-// A base register on a global symbol must not be dropped by the GOT
+// A base register on a global symbol must not be dropped by the GKT
 // rewrite. See issue 41286.
 TEXT ·a36(SB), 0, $0-0
 	MOVL	runtime·writeBarrier(SB)(AX), AX	// ERROR "base register not allowed with global symbol"

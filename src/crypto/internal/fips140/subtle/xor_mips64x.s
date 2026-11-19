@@ -1,8 +1,8 @@
-// Copyright 2025 The Go Authors. All rights reserved.
+// Copyright 2025 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// mips64 version of xor.go
+// mips64 version of xor.gk
 // derived from xor_riscv64.s
 
 //go:build (mips64 || mips64le) && !purego

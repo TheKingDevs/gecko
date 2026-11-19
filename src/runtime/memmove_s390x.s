@@ -1,10 +1,10 @@
-// Copyright 2016 The Go Authors. All rights reserved.
+// Copyright 2016 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
 #include "textflag.h"
 
-// See memmove Go doc for important implementation constraints.
+// See memmove Gecko doc for important implementation constraints.
 
 // func memmove(to, from unsafe.Pointer, n uintptr)
 TEXT runtime·memmove<ABIInternal>(SB),NOSPLIT|NOFRAME,$0-24

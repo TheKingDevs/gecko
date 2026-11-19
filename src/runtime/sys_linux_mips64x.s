@@ -1,4 +1,4 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -263,7 +263,7 @@ noswitch:
 
 	JAL	(R25)
 	// check on vdso call return for kernel compatibility
-	// see https://golang.org/issues/39046
+	// see https://github.com/TheKingDevs/gecko/issues/39046
 	// if we get any error make fallback permanent.
 	BEQ	R2, R0, finish
 	MOVV	R0, runtime·vdsoClockgettimeSym(SB)
@@ -410,7 +410,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME,$176
 	MOVV	R23, 88(R29)
 	MOVV	RSB, 96(R29)
 	MOVV	g, 104(R29)
-	#ifndef GOMIPS64_softfloat
+	#ifndef GKMIPS64_softfloat
 	MOVD	F24, 112(R29)
 	MOVD	F25, 120(R29)
 	MOVD	F26, 128(R29)
@@ -448,7 +448,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME,$176
 	MOVV	88(R29), R23
 	MOVV	96(R29), RSB
 	MOVV	104(R29), g
-	#ifndef GOMIPS64_softfloat
+	#ifndef GKMIPS64_softfloat
 	MOVD	112(R29), F24
 	MOVD	120(R29), F25
 	MOVD	128(R29), F26
@@ -614,16 +614,16 @@ TEXT runtime·sbrk0(SB),NOSPLIT|NOFRAME,$0-8
 	RET
 
 TEXT runtime·access(SB),$0-20
-	MOVV	R0, 2(R0) // unimplemented, only needed for android; declared in stubs_linux.go
+	MOVV	R0, 2(R0) // unimplemented, only needed for android; declared in stubs_linux.gk
 	MOVW	R0, ret+16(FP) // for vet
 	RET
 
 TEXT runtime·connect(SB),$0-28
-	MOVV	R0, 2(R0) // unimplemented, only needed for android; declared in stubs_linux.go
+	MOVV	R0, 2(R0) // unimplemented, only needed for android; declared in stubs_linux.gk
 	MOVW	R0, ret+24(FP) // for vet
 	RET
 
 TEXT runtime·socket(SB),$0-20
-	MOVV	R0, 2(R0) // unimplemented, only needed for android; declared in stubs_linux.go
+	MOVV	R0, 2(R0) // unimplemented, only needed for android; declared in stubs_linux.gk
 	MOVW	R0, ret+16(FP) // for vet
 	RET

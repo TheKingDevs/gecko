@@ -1,10 +1,10 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
 // System calls and other sys.stuff for ARM64, Darwin
 // System calls are implemented in libSystem, this file contains
-// trampolines that convert from Go to C calling convention.
+// trampolines that convert from Gecko to C calling convention.
 
 #include "go_asm.h"
 #include "go_tls.h"
@@ -178,7 +178,7 @@ TEXT runtime·sigfwd(SB),NOSPLIT,$0-32
 
 TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME,$176
 	// Save callee-save registers in the case of signal forwarding.
-	// Please refer to https://golang.org/issue/31827 .
+	// Please refer to https://github.com/TheKingDevs/gecko/issue/31827 .
 	SAVE_R19_TO_R28(8*4)
 	SAVE_F8_TO_F15(8*14)
 
@@ -191,7 +191,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME,$176
 	// where g is not set.
 	BL	runtime·load_g(SB)
 
-#ifdef GOOS_ios
+#ifdef GKOS_ios
 	MOVD	RSP, R6
 	CMP	$0, g
 	BEQ	nog
@@ -226,7 +226,7 @@ nog:
 	MOVD	$runtime·sigtrampgo(SB), R11
 	BL	(R11)
 
-#ifdef GOOS_ios
+#ifdef GKOS_ios
 	// Switch to old stack.
 	MOVD	(8*4)(RSP), R5
 	MOVD	R5, RSP
@@ -329,7 +329,7 @@ noerr:
 	RET
 
 TEXT runtime·sigaltstack_trampoline(SB),NOSPLIT,$0
-#ifdef GOOS_ios
+#ifdef GKOS_ios
 	// sigaltstack on iOS is not supported and will always
 	// run the signal handler on the main stack, so our sigtramp has
 	// to do the stack switch ourselves.
@@ -366,7 +366,7 @@ TEXT runtime·mstart_stub(SB),NOSPLIT,$160
 	RESTORE_R19_TO_R28(8)
 	RESTORE_F8_TO_F15(88)
 
-	// Go is all done with this OS thread.
+	// Gecko is all done with this OS thread.
 	// Tell pthread everything is ok (we never join with this thread, so
 	// the value here doesn't really matter).
 	MOVD	$0, R0

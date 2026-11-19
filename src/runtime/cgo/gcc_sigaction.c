@@ -1,8 +1,8 @@
-// Copyright 2016 The Go Authors. All rights reserved.
+// Copyright 2016 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goexperiment.cgobindings && linux && (386 || amd64 || arm64 || loong64 || ppc64 || ppc64le || riscv64)
+//go:build !gkexperiment.cgobindings && linux && (386 || amd64 || arm64 || loong64 || ppc64 || ppc64le || riscv64)
 
 #include <errno.h>
 #include <stddef.h>
@@ -13,8 +13,8 @@
 #include "libcgo.h"
 
 // go_sigaction_t is a C version of the sigactiont struct from
-// defs_${goos}_${goarch}.go.  This definition — and its conversion
-// to and from struct sigaction — are specific to ${goos}/${goarch}.
+// defs_${gkos}_${gkarch}.gk.  This definition — and its conversion
+// to and from struct sigaction — are specific to ${gkos}/${gkarch}.
 typedef struct {
 	uintptr_t handler;
 	unsigned long flags;

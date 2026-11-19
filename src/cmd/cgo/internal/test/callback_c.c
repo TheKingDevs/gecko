@@ -1,4 +1,4 @@
-// Copyright 2011 The Go Authors. All rights reserved.
+// Copyright 2011 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -62,6 +62,6 @@ void
 callGoWithString(void)
 {
 	extern void goWithString(GoString);
-	const char *str = "string passed from C to Go";
+	const char *str = "string passed from C to Gecko";
 	goWithString((GoString){str, strlen(str)});
 }

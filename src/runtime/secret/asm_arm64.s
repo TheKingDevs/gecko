@@ -1,12 +1,12 @@
-// Copyright 2024 The Go Authors. All rights reserved.
+// Copyright 2024 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build goexperiment.runtimesecret
+//go:build gkexperiment.runtimesecret
 
 // Note: this assembly file is used for testing only.
 // We need to access registers directly to properly test
-// that secrets are erased and go test doesn't like to conditionally
+// that secrets are erased and gecko test doesn't like to conditionally
 // include assembly files.
 // These functions defined in the package proper and we
 // rely on the linker to prune these away in regular builds

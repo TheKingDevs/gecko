@@ -1,4 +1,4 @@
-// Copyright 2016 The Go Authors. All rights reserved.
+// Copyright 2016 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -244,7 +244,7 @@ TEXT runtime·walltime(SB),NOSPLIT,$8-12
 	MOVW	4(R29), R3	// sec
 	MOVW	8(R29), R5	// nsec
 	MOVW	$sec+0(FP), R6
-#ifdef GOARCH_mips
+#ifdef GKARCH_mips
 	MOVW	R3, 4(R6)
 	MOVW	R0, 0(R6)
 #else
@@ -269,14 +269,14 @@ TEXT runtime·nanotime1(SB),NOSPLIT,$8-8
 	ADDU	R5, R3
 	SGTU	R5, R3, R4
 	MOVW	$ret+0(FP), R6
-#ifdef GOARCH_mips
+#ifdef GKARCH_mips
 	MOVW	R3, 4(R6)
 #else
 	MOVW	R3, 0(R6)
 #endif
 	MOVW	HI, R3
 	ADDU	R4, R3
-#ifdef GOARCH_mips
+#ifdef GKARCH_mips
 	MOVW	R3, 0(R6)
 #else
 	MOVW	R3, 4(R6)
@@ -329,7 +329,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME,$104
 	MOVW	R23, 44(R29)
 	MOVW	R28, 48(R29)
 	MOVW	g, 52(R29)
-	#ifndef GOMIPS_softfloat
+	#ifndef GKMIPS_softfloat
 	MOVF	F20, 56(R29)
 	MOVF	F21, 60(R29)
 	MOVF	F22, 64(R29)
@@ -366,7 +366,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME,$104
 	MOVW	44(R29), R23
 	MOVW	48(R29), R28
 	MOVW	52(R29), g
-	#ifndef GOMIPS_softfloat
+	#ifndef GKMIPS_softfloat
 	MOVF	56(R29), F20
 	MOVF	60(R29), F21
 	MOVF	64(R29), F22
@@ -577,16 +577,16 @@ TEXT runtime·sbrk0(SB),NOSPLIT,$0-4
 	RET
 
 TEXT runtime·access(SB),$0-12
-	BREAK // unimplemented, only needed for android; declared in stubs_linux.go
+	BREAK // unimplemented, only needed for android; declared in stubs_linux.gk
 	MOVW	R0, ret+8(FP)	// for vet
 	RET
 
 TEXT runtime·connect(SB),$0-16
-	BREAK // unimplemented, only needed for android; declared in stubs_linux.go
+	BREAK // unimplemented, only needed for android; declared in stubs_linux.gk
 	MOVW	R0, ret+12(FP)	// for vet
 	RET
 
 TEXT runtime·socket(SB),$0-16
-	BREAK // unimplemented, only needed for android; declared in stubs_linux.go
+	BREAK // unimplemented, only needed for android; declared in stubs_linux.gk
 	MOVW	R0, ret+12(FP)	// for vet
 	RET

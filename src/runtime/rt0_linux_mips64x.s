@@ -1,4 +1,4 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -17,7 +17,7 @@ TEXT _main<>(SB),NOSPLIT|NOFRAME,$0
 	// argv as argc string pointers followed by a NULL, envv as a
 	// sequence of string pointers followed by a NULL, and auxv.
 	// There is no TLS base pointer.
-#ifdef GOARCH_mips64
+#ifdef GKARCH_mips64
 	MOVW	4(R29), R4 // argc, big-endian ABI places int32 at offset 4
 #else
 	MOVW	0(R29), R4 // argc

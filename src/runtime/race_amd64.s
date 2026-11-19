@@ -1,4 +1,4 @@
-// Copyright 2013 The Go Authors. All rights reserved.
+// Copyright 2013 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -11,10 +11,10 @@
 #include "cgo/abi_amd64.h"
 
 // The following thunks allow calling the gcc-compiled race runtime directly
-// from Go code without going all the way through cgo.
-// First, it's much faster (up to 50% speedup for real Go programs).
+// from Gecko code without going all the way through cgo.
+// First, it's much faster (up to 50% speedup for real Gecko programs).
 // Second, it eliminates race-related special cases from cgocall and scheduler.
-// Third, in long-term it will allow to remove cyclic runtime/race dependency on cmd/go.
+// Third, in long-term it will allow to remove cyclic runtime/race dependency on cmd/gecko.
 
 // A brief recap of the amd64 calling convention.
 // Arguments are passed in DI, SI, DX, CX, R8, R9, the rest is on stack.
@@ -28,7 +28,7 @@
 // We do not do this, because it seems to be intended for vararg/unprototyped functions.
 // Gcc-compiled race runtime does not try to use that space.
 
-#ifdef GOOS_windows
+#ifdef GKOS_windows
 #define RARG0 CX
 #define RARG1 DX
 #define RARG2 R8
@@ -453,11 +453,11 @@ call:
 	ANDQ	$~15, SP	// alignment for gcc ABI
 	CALL	AX
 	MOVQ	R12, SP
-	// Back to Go world, set special registers.
+	// Back to Gecko world, set special registers.
 	// The g register (R14) is preserved in C.
 	XORPS	X15, X15
-#ifndef GOAMD64_v3
-#ifndef GOAMD64_v4
+#ifndef GKAMD64_v3
+#ifndef GKAMD64_v4
 	CMPB	internal∕cpu·X86+const_offsetX86HasAVX(SB), $1
 	JNE	2(PC)
 #endif
@@ -465,9 +465,9 @@ call:
 	VXORPS	X15, X15, X15
 	RET
 
-// C->Go callback thunk that allows to call runtime·racesymbolize from C code.
-// Direct Go->C race call has only switched SP, finish g->g0 switch by setting correct g.
-// The overall effect of Go->C->Go call chain is similar to that of mcall.
+// C->Gecko callback thunk that allows to call runtime·racesymbolize from C code.
+// Direct Gecko->C race call has only switched SP, finish g->g0 switch by setting correct g.
+// The overall effect of Gecko->C->Gecko call chain is similar to that of mcall.
 // RARG0 contains command code. RARG1 contains command-specific context.
 // See racecallback for command codes.
 TEXT	runtime·racecallbackthunk(SB), NOSPLIT|NOFRAME, $0-0
@@ -486,7 +486,7 @@ TEXT	runtime·racecallbackthunk(SB), NOSPLIT|NOFRAME, $0-0
 	RET
 
 rest:
-	// Transition from C ABI to Go ABI.
+	// Transition from C ABI to Gecko ABI.
 	PUSH_REGS_HOST_TO_ABI0()
 	// Set g = g0.
 	get_tls(R12)
@@ -502,7 +502,7 @@ rest:
 	CALL	runtime·racecallback(SB)
 	POPQ	R12
 	POPQ	R12
-	// All registers are smashed after Go code, reload.
+	// All registers are smashed after Gecko code, reload.
 	get_tls(R12)
 	MOVQ	g(R12), R13
 	MOVQ	g_m(R13), R13

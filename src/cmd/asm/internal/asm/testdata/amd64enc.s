@@ -2427,7 +2427,7 @@ TEXT asmtest(SB),DUPOK|NOSPLIT,$0
 	MOVQ $-249346713, R11                   // 49c7c3674523f1
 	// Positive immediates that fit in 32 bits use the shorter 5-byte
 	// MOV r64, imm32 (zero-extended) form rather than the 7-byte sign-
-	// extended c7 /0 form. See Ziq_rp in cmd/internal/obj/x86/asm6.go.
+	// extended c7 /0 form. See Ziq_rp in cmd/internal/obj/x86/asm6.gk.
 	MOVQ $305419896, DX                     // ba78563412
 	MOVQ $305419896, R11                    // 41bb78563412
 	MOVQ $2147483648, DX                    // ba00000080

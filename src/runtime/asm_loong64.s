@@ -1,4 +1,4 @@
-// Copyright 2022 The Go Authors. All rights reserved.
+// Copyright 2022 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -15,7 +15,7 @@ TEXT _rt0_loong64_lib(SB),NOSPLIT,$168
 	SAVE_R22_TO_R31(3*8)
 	SAVE_F24_TO_F31(13*8)
 
-	// Initialize g as nil in case of using g later e.g. sigaction in cgo_sigaction.go
+	// Initialize g as nil in case of using g later e.g. sigaction in cgo_sigaction.gk
 	MOVV	R0, g
 
 	MOVV	R4, _rt0_loong64_lib_argc<>(SB)
@@ -160,7 +160,7 @@ TEXT gogo<>(SB), NOSPLIT|NOFRAME, $0
 // Fn must never return. It should gogo(&g->sched)
 // to keep running g.
 TEXT runtime·mcall<ABIInternal>(SB), NOSPLIT|NOFRAME, $0-8
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	MOVW	g_secret(g), REGCTXT
 	BEQ	REGCTXT, nosecret
 	MOVV	R1, REGCTXT
@@ -201,7 +201,7 @@ TEXT runtime·systemstack_switch(SB), NOSPLIT, $0-0
 
 // func systemstack(fn func())
 TEXT runtime·systemstack(SB), NOSPLIT, $0-8
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	MOVW	g_secret(g), REGCTXT
 	BEQ	REGCTXT, nosecret
 	JAL	·secretEraseRegisters(SB)
@@ -321,7 +321,7 @@ TEXT runtime·morestack(SB),NOSPLIT|NOFRAME,$0-0
 
 	// If in secret mode, erase registers on transition
 	// from G stack to M stack,
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	MOVW	g_secret(g), R8
 	BEQ	R8, nosecret
 	JAL	·secretEraseRegisters(SB)
@@ -469,7 +469,7 @@ check8:;					\
 
 // callRet copies return values back at the end of call*. This is a
 // separate function so it can allocate stack space for the arguments
-// to reflectcallmove. It does not follow the Go ABI; it expects its
+// to reflectcallmove. It does not follow the Gecko ABI; it expects its
 // arguments in registers.
 TEXT callRet<>(SB), NOSPLIT, $40-0
 	NO_LOCAL_POINTERS
@@ -541,7 +541,7 @@ TEXT gosave_systemstack_switch<>(SB),NOSPLIT|NOFRAME,$0
 // func asmcgocall(fn, arg unsafe.Pointer) int32
 // Call fn(arg) on the scheduler stack,
 // aligned appropriately for the gcc ABI.
-// See cgocall.go for more details.
+// See cgocall.gk for more details.
 TEXT ·asmcgocall(SB),NOSPLIT,$0-20
 	// Figure out if we need to switch to m->g0 stack.
 	// We get called to create new OS threads too, and those
@@ -553,7 +553,7 @@ TEXT ·asmcgocall(SB),NOSPLIT,$0-20
 	MOVV	m_g0(R5), R6
 	BEQ	R6, g, nosave
 
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	// running on a user stack. Figure out if we're running
 	// secret code and clear our registers if so.
 	MOVW	g_secret(g), R14
@@ -619,7 +619,7 @@ TEXT ·asmcgocall_no_g(SB),NOSPLIT,$0-16
 	RET
 
 // func cgocallback(fn, frame unsafe.Pointer, ctxt uintptr)
-// See cgocall.go for more details.
+// See cgocall.gk for more details.
 TEXT ·cgocallback(SB),NOSPLIT,$24-24
 	NO_LOCAL_POINTERS
 
@@ -638,8 +638,8 @@ loadg:
 	JAL	runtime·load_g(SB)
 nocgo:
 
-	// If g is nil, Go did not create the current thread,
-	// or if this thread never called into Go on pthread platforms.
+	// If g is nil, Gecko did not create the current thread,
+	// or if this thread never called into Gecko on pthread platforms.
 	// Call needm to obtain one for temporary use.
 	// In this case, we're running on the thread stack, so there's
 	// lots of space, but the linker doesn't know. Hide the call from
@@ -727,7 +727,7 @@ havem:
 	// 1. for the duration of the call on non-pthread platforms,
 	// 2. or the duration of the C thread alive on pthread platforms.
 	// If the m on entry wasn't nil,
-	// 1. the thread might be a Go thread,
+	// 1. the thread might be a Gecko thread,
 	// 2. or it wasn't the first call from a C thread on pthread platforms,
 	//    since then we skip dropm to resue the m in the first call.
 	MOVV	savedm-8(SP), R12
@@ -790,7 +790,7 @@ TEXT runtime·goexit(SB),NOSPLIT|NOFRAME|TOPFRAME,$0-0
 	// traceback from goexit1 must hit code range of goexit
 	NOOP
 
-// This is called from .init_array and follows the platform, not Go, ABI.
+// This is called from .init_array and follows the platform, not Gecko, ABI.
 TEXT runtime·addmoduledata(SB),NOSPLIT,$0-0
 	ADDV	$-0x10, R3
 	MOVV	R30, 8(R3) // The access to global variables below implicitly uses R30, which is callee-save
@@ -875,7 +875,7 @@ TEXT ·unspillArgs(SB),NOSPLIT,$0-0
 
 // gcWriteBarrier informs the GC about heap pointer writes.
 //
-// gcWriteBarrier does NOT follow the Go ABI. It accepts the
+// gcWriteBarrier does NOT follow the Gecko ABI. It accepts the
 // number of bytes of buffer needed in R29, and returns a pointer
 // to the buffer space in R29.
 // It clobbers R30 (the linker temp register).
@@ -1034,7 +1034,7 @@ GLOBL	debugCallFrameTooLarge<>(SB), RODATA, $20	// Size duplicated below
 // a stack pointer to an escaping argument. debugCallV2 cannot check
 // this invariant.
 //
-// This is ABIInternal because Go code injects its PC directly into new
+// This is ABIInternal because Gecko code injects its PC directly into new
 // goroutine stacks.
 TEXT runtime·debugCallV2<ABIInternal>(SB),NOSPLIT|NOFRAME,$0-0
 	MOVV    R1, -272(R3)

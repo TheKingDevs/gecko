@@ -1,4 +1,4 @@
-// Copyright 2018 The Go Authors. All rights reserved.
+// Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -13,7 +13,7 @@
 #include "libcgo.h"
 
 // go_sigaction_t is a C version of the sigactiont struct from
-// os_freebsd.go.  This definition — and its conversion to and from struct
+// os_freebsd.gk.  This definition — and its conversion to and from struct
 // sigaction — are specific to freebsd/amd64.
 typedef struct {
         uint32_t __bits[_SIG_WORDS];

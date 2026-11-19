@@ -1,11 +1,11 @@
 #!/usr/bin/env perl
 
-# Copyright 2011 The Go Authors. All rights reserved.
+# Copyright 2011 The Gecko Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
 #
-# Parse the header files for OpenBSD and generate a Go usable sysctl MIB.
+# Parse the header files for OpenBSD and generate a Gecko usable sysctl MIB.
 #
 # Build a MIB with each entry being an array containing the level, type and
 # a hash that will contain additional entries if the current entry is a node.

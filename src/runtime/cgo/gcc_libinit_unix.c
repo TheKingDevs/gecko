@@ -1,8 +1,8 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goexperiment.cgobindings && unix
+//go:build !gkexperiment.cgobindings && unix
 
 // When cross-compiling with clang to linux/armv5, atomics are emulated
 // and cause a compiler warning. This results in a build failure since
@@ -32,7 +32,7 @@ void (*x_crosscall2_ptr)(void (*fn)(void *), void *, int, size_t);
 // The traceback function, used when tracing C calls.
 static void (*cgo_traceback_function)(struct cgoTracebackArg*);
 
-// The context function, used when tracing back C calls into Go.
+// The context function, used when tracing back C calls into Gecko.
 static void (*cgo_context_function)(struct cgoContextArg*);
 
 // The symbolizer function, used when symbolizing C frames.
@@ -58,12 +58,12 @@ _cgo_wait_runtime_init_done(void) {
 			x_cgo_pthread_key_created = 1;
 		}
 
-		// TODO(iant): For the case of a new C thread calling into Go, such
-		// as when using -buildmode=c-archive, we know that Go runtime
-		// initialization is complete but we do not know that all Go init
+		// TODO(iant): For the case of a new C thread calling into Gecko, such
+		// as when using -buildmode=c-archive, we know that Gecko runtime
+		// initialization is complete but we do not know that all Gecko init
 		// functions have been run. We should not fetch cgo_context_function
 		// until they have been, because that is where a call to
-		// SetCgoTraceback is likely to occur. We are going to wait for Go
+		// SetCgoTraceback is likely to occur. We are going to wait for Gecko
 		// initialization to be complete anyhow, later, by waiting for
 		// main_init_done to be closed in cgocallbackg1. We should wait here
 		// instead. See also issue #15943.
@@ -140,7 +140,7 @@ void x_cgo_call_traceback_function(struct cgoTracebackArg* arg) {
 }
 
 // Gets the context function to call to record the traceback context
-// when calling a Go function from C code.
+// when calling a Gecko function from C code.
 void (*(_cgo_get_context_function(void)))(struct cgoContextArg*) {
 	return __atomic_load_n(&cgo_context_function, __ATOMIC_CONSUME);
 }
@@ -171,7 +171,7 @@ pthread_key_destructor(void* g) {
 	if (x_crosscall2_ptr != NULL) {
 		// fn == NULL means dropm.
 		// We restore g by using the stored g, before dropm in runtime.cgocallback,
-		// since the g stored in the TLS by Go might be cleared in some platforms,
+		// since the g stored in the TLS by Gecko might be cleared in some platforms,
 		// before this destructor invoked.
 		x_crosscall2_ptr(NULL, g, 0, 0);
 	}

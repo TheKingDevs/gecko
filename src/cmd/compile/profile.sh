@@ -1,4 +1,4 @@
-# Copyright 2023 The Go Authors. All rights reserved.
+# Copyright 2023 The Gecko Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
@@ -10,12 +10,12 @@ dir=$(mktemp -d)
 cd $dir
 seed=$(date)
 
-for p in $(go list std cmd); do
+for p in $(gecko list std cmd); do
 	h=$(echo $seed $p | md5sum | cut -d ' ' -f 1)
 	echo $p $h
-	go build -o /dev/null -gcflags=-cpuprofile=$PWD/prof.$h $p
+	gecko build -o /dev/null -gcflags=-cpuprofile=$PWD/prof.$h $p
 done
 
-go tool pprof -proto prof.* > $(go env GOROOT)/src/cmd/compile/default.pgo
+gecko tool pprof -proto prof.* > $(gecko env GKROOT)/src/cmd/compile/default.pgo
 
 rm -r $dir

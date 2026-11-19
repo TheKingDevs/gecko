@@ -1,4 +1,4 @@
-// Copyright 2009 The Go Authors. All rights reserved.
+// Copyright 2009 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 //
@@ -221,15 +221,15 @@ TEXT runtime·sigfwd(SB),NOSPLIT,$0-32
 
 // Called using C ABI.
 TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME|NOFRAME,$0
-	// Transition from C ABI to Go ABI.
+	// Transition from C ABI to Gecko ABI.
 	PUSH_REGS_HOST_TO_ABI0()
 
 	// Set up ABIInternal environment: g in R14, cleared X15.
 	get_tls(R12)
 	MOVQ	g(R12), R14
 	PXOR	X15, X15
-#ifndef GOAMD64_v3
-#ifndef GOAMD64_v4
+#ifndef GKAMD64_v3
+#ifndef GKAMD64_v4
 	CMPB	internal∕cpu·X86+const_offsetX86HasAVX(SB), $1
 	JNE	2(PC)
 #endif
@@ -240,7 +240,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME|NOFRAME,$0
 	NOP	SP		// disable vet stack checking
 	ADJSP   $24
 
-	// Call into the Go signal handler
+	// Call into the Gecko signal handler
 	MOVQ	DI, AX	// sig
 	MOVQ	SI, BX	// info
 	MOVQ	DX, CX	// ctx

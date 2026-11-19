@@ -1,4 +1,4 @@
-// Copyright 2019 The Go Authors. All rights reserved.
+// Copyright 2019 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -17,7 +17,7 @@
 // from commit d47afb3c.
 
 // Changes were made due to differences in the ABI and some register usage.
-// Some arguments were changed due to the way the Go code passes them.
+// Some arguments were changed due to the way the Gecko code passes them.
 
 // Portions that use the stitched AES-GCM approach in counterCryptASM
 // are based on code found in
@@ -109,8 +109,8 @@ GLOBL ·rcon(SB), RODATA, $80
 // The following macros provide appropriate
 // implementations for endianness as well as
 // ISA specific for power8 and power9.
-#ifdef GOARCH_ppc64le
-#  ifdef GOPPC64_power9
+#ifdef GKARCH_ppc64le
+#  ifdef GKPPC64_power9
 #define P8_LXVB16X(RA,RB,VT)   LXVB16X (RA)(RB), VT
 #define P8_STXVB16X(VS,RA,RB)  STXVB16X VS, (RA)(RB)
 #  else
@@ -529,7 +529,7 @@ TEXT ·gcmHash(SB), NOSPLIT, $0-64
 	LXVD2X   (HTBL)(R10), VHH
 	MOVD     $0x60, R10
 	LXVD2X   (HTBL)(R0), VXC2
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	LVSL     (R0)(R0), LEMASK
 	VSPLTISB $0x07, T0
 	VXOR     LEMASK, T0, LEMASK
@@ -543,7 +543,7 @@ TEXT ·gcmHash(SB), NOSPLIT, $0-64
 	LXVD2X (INP)(R0), VIN
 	ADD    $16, INP, INP
 	SUBCCC $16, LEN, LEN
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	VPERM  IN, IN, LEMASK, IN
 #endif
 	VXOR   IN, XL, IN
@@ -557,7 +557,7 @@ TEXT ·gcmHash(SB), NOSPLIT, $0-64
 
 loop_2x:
 	LXVD2X (INP)(R0), VIN1
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	VPERM  IN1, IN1, LEMASK, IN1
 #endif
 
@@ -590,7 +590,7 @@ loop_2x:
 
 	VSLDOI  $8, XL, XL, T1     // 2nd reduction phase
 	VPMSUMD XL, XC2, XL
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	VPERM   IN, IN, LEMASK, IN
 #endif
 	VXOR    T1, XH, T1
@@ -623,7 +623,7 @@ short:
 
 even:
 	VXOR    XL, T1, XL
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	VPERM   XL, XL, LEMASK, XL
 #endif
 	STXVD2X VXL, (XIP+R0)
@@ -663,7 +663,7 @@ gcm_ghash_p8_4x:
 	LXVD2X (INP)(R9), VIN2
 	LXVD2X (INP)(R10), VIN3
 	ADD    $0x40, INP, INP
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	VPERM  IN0, IN0, LEMASK, IN0
 	VPERM  IN1, IN1, LEMASK, IN1
 	VPERM  IN2, IN2, LEMASK, IN2
@@ -699,7 +699,7 @@ loop_4x:
 	LXVD2X (INP)(R9), VIN2
 	LXVD2X (INP)(R10), VIN3
 	ADD    $0x40, INP, INP
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	VPERM  IN1, IN1, LEMASK, IN1
 	VPERM  IN2, IN2, LEMASK, IN2
 	VPERM  IN3, IN3, LEMASK, IN3
@@ -781,7 +781,7 @@ tail_4x:
 
 three:
 	LXVD2X (INP)(R9), VIN2
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	VPERM  IN0, IN0, LEMASK, IN0
 	VPERM  IN1, IN1, LEMASK, IN1
 	VPERM  IN2, IN2, LEMASK, IN2
@@ -803,7 +803,7 @@ three:
 	JMP  tail_4x
 
 two:
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	VPERM IN0, IN0, LEMASK, IN0
 	VPERM IN1, IN1, LEMASK, IN1
 #endif
@@ -823,7 +823,7 @@ two:
 	JMP tail_4x
 
 one:
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	VPERM IN0, IN0, LEMASK, IN0
 #endif
 
@@ -839,7 +839,7 @@ one:
 	JMP tail_4x
 
 done_4x:
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	VPERM   XL, XL, LEMASK, XL
 #endif
 	STXVD2X VXL, (XIP+R0)      // write out Xi
@@ -1002,7 +1002,7 @@ final_block:
 	XXLOR	VS14, VS14, V23		// Save last key
 final_block_last:
 	VCIPHERLAST V15, V23, V15	// Finish encryption
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	// set up length
 	SLD	$56, IN_LEN, R17
 	LXVLL	BLK_INP, R17, V25

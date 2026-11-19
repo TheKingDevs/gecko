@@ -1,14 +1,14 @@
-// Copyright 2016 The Go Authors. All rights reserved.
+// Copyright 2016 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// The C definitions for tracebackctxt.go. That file uses //export so
+// The C definitions for tracebackctxt.gk. That file uses //export so
 // it can't put function definitions in the "C" import comment.
 
 #include <stdlib.h>
 #include <stdint.h>
 
-// Functions exported from Go.
+// Functions exported from Gecko.
 extern void G1(void);
 extern void G2(void);
 extern void TracebackContextPreemptionGoFunction(int);
@@ -94,7 +94,7 @@ void tcSymbolizer(void *parg) {
 	}
 	// Report two lines per PC returned by traceback, to test more handling.
 	arg->more = arg->file == NULL;
-	arg->file = "tracebackctxt.go";
+	arg->file = "tracebackctxt.gk";
 	arg->func = "cFunction";
 	arg->lineno = arg->pc + (arg->more << 16);
 }

@@ -1,4 +1,4 @@
-// Copyright 2016 The Go Authors. All rights reserved.
+// Copyright 2016 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -626,17 +626,17 @@ TEXT runtime·sbrk0(SB),NOSPLIT|NOFRAME,$0-8
 	RET
 
 TEXT runtime·access(SB),$0-20
-	MOVD	$0, 2(R0) // unimplemented, only needed for android; declared in stubs_linux.go
+	MOVD	$0, 2(R0) // unimplemented, only needed for android; declared in stubs_linux.gk
 	MOVW	R0, ret+16(FP)
 	RET
 
 TEXT runtime·connect(SB),$0-28
-	MOVD	$0, 2(R0) // unimplemented, only needed for android; declared in stubs_linux.go
+	MOVD	$0, 2(R0) // unimplemented, only needed for android; declared in stubs_linux.gk
 	MOVW	R0, ret+24(FP)
 	RET
 
 TEXT runtime·socket(SB),$0-20
-	MOVD	$0, 2(R0) // unimplemented, only needed for android; declared in stubs_linux.go
+	MOVD	$0, 2(R0) // unimplemented, only needed for android; declared in stubs_linux.gk
 	MOVW	R0, ret+16(FP)
 	RET
 

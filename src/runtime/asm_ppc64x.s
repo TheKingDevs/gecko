@@ -1,4 +1,4 @@
-// Copyright 2014 The Go Authors. All rights reserved.
+// Copyright 2014 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -19,7 +19,7 @@ TEXT _rt0_ppc64x_lib(SB),NOSPLIT|NOFRAME,$0
 	// Allocate an extra 16 bytes to account for the larger fixed frame size
 	// of aix/elfv1 (48 vs 32) to ensure 16 bytes of parameter save space.
 	STACK_AND_SAVE_HOST_TO_GO_ABI(32)
-	// The above will not preserve R2 (TOC). Save it in case Go is
+	// The above will not preserve R2 (TOC). Save it in case Gecko is
 	// compiled without a TOC pointer (e.g -buildmode=default).
 	MOVD	R2, 24(R1)
 
@@ -31,10 +31,10 @@ TEXT _rt0_ppc64x_lib(SB),NOSPLIT|NOFRAME,$0
 	MOVD	R12, CTR
 	BL	(CTR)
 
-	// Initialize g as nil in case of using g later e.g. sigaction in cgo_sigaction.go
+	// Initialize g as nil in case of using g later e.g. sigaction in cgo_sigaction.gk
 	MOVD	R0, g
 
-#ifdef GOOS_aix
+#ifdef GKOS_aix
 	// See runtime/cgo/gcc_aix_ppc64.c
 	MOVBZ	runtime·isarchive(SB), R3	// Check buildmode = c-archive
 	CMP		$0, R3
@@ -63,7 +63,7 @@ DATA _rt0_ppc64x_lib_argv<>(SB)/8, $0
 GLOBL _rt0_ppc64x_lib_argv<>(SB),NOPTR, $8
 
 
-#ifdef GOOS_aix
+#ifdef GKOS_aix
 #define cgoCalleeStackSize 48
 #else
 #define cgoCalleeStackSize 32
@@ -112,7 +112,7 @@ TEXT runtime·rt0_go(SB),NOSPLIT|TOPFRAME,$0
 	RLDCR	$0, R1, $~15, R1	// 16-byte align
 	BL	(CTR)			// may clobber R0, R3-R12
 	MOVD	R14, R1			// restore stack
-#ifndef GOOS_aix
+#ifndef GKOS_aix
 	MOVD	24(R1), R2
 #endif
 	XOR	R0, R0			// fix R0
@@ -153,7 +153,7 @@ nocgo:
 	BL	runtime·mstart(SB)
 	// Prevent dead-code elimination of debugCallV2 and debugPinnerV1, which are
 	// intended to be called by debuggers.
-#ifdef GOOS_linux
+#ifdef GKOS_linux
 	MOVD	$runtime·debugPinnerV1<ABIInternal>(SB), R31
 	MOVD	$runtime·debugCallV2<ABIInternal>(SB), R31
 #endif
@@ -203,7 +203,7 @@ TEXT gogo<>(SB), NOSPLIT|NOFRAME, $0
 
 	MOVD	gobuf_sp(R5), R1
 	MOVD	gobuf_lr(R5), R31
-#ifndef GOOS_aix
+#ifndef GKOS_aix
 	MOVD	24(R1), R2	// restore R2
 #endif
 	MOVD	R31, LR
@@ -312,7 +312,7 @@ switch:
 	MOVD	g_m(g), R3
 	MOVD	m_curg(R3), g
 	MOVD	(g_sched+gobuf_sp)(g), R3
-#ifndef GOOS_aix
+#ifndef GKOS_aix
 	MOVD	24(R3), R2
 #endif
 	// switch back to g
@@ -331,7 +331,7 @@ noswitch:
 	MOVD	0(R11), R12	// code pointer
 	MOVD	R12, CTR
 	BL	(CTR)
-#ifndef GOOS_aix
+#ifndef GKOS_aix
 	MOVD	24(R1), R2
 #endif
 	RET
@@ -514,7 +514,7 @@ tail: \
 callfn: \
 	/* call function */			\
 	MOVD	f+8(FP), R11;			\
-#ifdef GOOS_aix				\
+#ifdef GKOS_aix				\
 	/* AIX won't trigger a SIGSEGV if R11 = nil */	\
 	/* So it manually triggers it */	\
 	CMP	R11, $0				\
@@ -527,7 +527,7 @@ callfn: \
 	MOVD	R12, CTR;			\
 	PCDATA  $PCDATA_StackMapIndex, $0;	\
 	BL	(CTR);				\
-#ifndef GOOS_aix				\
+#ifndef GKOS_aix				\
 	MOVD	24(R1), R2;			\
 #endif						\
 	/* copy return values back */		\
@@ -546,7 +546,7 @@ callfn: \
 
 // callRet copies return values back at the end of call*. This is a
 // separate function so it can allocate stack space for the arguments
-// to reflectcallmove. It does not follow the Go ABI; it expects its
+// to reflectcallmove. It does not follow the Gecko ABI; it expects its
 // arguments in registers.
 TEXT callRet<>(SB), NOSPLIT, $40-0
 	NO_LOCAL_POINTERS
@@ -622,7 +622,7 @@ TEXT gosave_systemstack_switch<>(SB),NOSPLIT|NOFRAME,$0
 	BL	runtime·abort(SB)
 	RET
 
-#ifdef GOOS_aix
+#ifdef GKOS_aix
 #define asmcgocallSaveOffset cgoCalleeStackSize + 8
 #else
 #define asmcgocallSaveOffset cgoCalleeStackSize
@@ -659,7 +659,7 @@ TEXT ·asmcgocall_no_g(SB),NOSPLIT,$0-16
 	XOR	R0, R0
 
 	MOVD	asmcgocallSaveOffset(R1), R1	// Restore stack pointer.
-#ifndef GOOS_aix
+#ifndef GKOS_aix
 	MOVD	24(R1), R2
 #endif
 
@@ -668,7 +668,7 @@ TEXT ·asmcgocall_no_g(SB),NOSPLIT,$0-16
 // func asmcgocall(fn, arg unsafe.Pointer) int32
 // Call fn(arg) on the scheduler stack,
 // aligned appropriately for the gcc ABI.
-// See cgocall.go for more details.
+// See cgocall.gk for more details.
 TEXT ·asmcgocall<ABIInternal>(SB),NOSPLIT,$0-20
 	// R3 = fn
 	// R4 = arg
@@ -696,7 +696,7 @@ TEXT ·asmcgocall<ABIInternal>(SB),NOSPLIT,$0-20
 	MOVD	(g_sched+gobuf_sp)(g), R1
 
 	// Now on a scheduling stack (a pthread-created stack).
-#ifdef GOOS_aix
+#ifdef GKOS_aix
 	// Create a fake LR to improve backtrace.
 	MOVD	$runtime·asmcgocall(SB), R6
 	MOVD	R6, 16(R1)
@@ -714,7 +714,7 @@ TEXT ·asmcgocall<ABIInternal>(SB),NOSPLIT,$0-20
 	MOVD	(g_stack+stack_hi)(R5), R5
 	SUB	R7, R5
 	MOVD	R5, asmcgocallSaveOffset(R1)    // save depth in old g stack (can't just save SP, as stack might be copied during a callback)
-#ifdef GOOS_aix
+#ifdef GKOS_aix
 	MOVD	R7, 0(R1)	// Save frame pointer to allow manual backtrace with gdb
 #else
 	MOVD	R0, 0(R1)	// clear back chain pointer (TODO can we give it real back trace information?)
@@ -740,7 +740,7 @@ TEXT ·asmcgocall<ABIInternal>(SB),NOSPLIT,$0-20
 	MOVD	(g_stack+stack_hi)(g), R5
 	MOVD	asmcgocallSaveOffset(R1), R6
 	SUB	R6, R5
-#ifndef GOOS_aix
+#ifndef GKOS_aix
 	MOVD	24(R5), R2
 #endif
 	MOVD	R5, R1
@@ -774,14 +774,14 @@ nosave:
 	XOR	R0, R0
 
 	MOVD	asmcgocallSaveOffset(R1), R1	// Restore stack pointer.
-#ifndef GOOS_aix
+#ifndef GKOS_aix
 	MOVD	24(R1), R2
 #endif
 	// ret = R3
 	RET
 
 // func cgocallback(fn, frame unsafe.Pointer, ctxt uintptr)
-// See cgocall.go for more details.
+// See cgocall.gk for more details.
 TEXT ·cgocallback(SB),NOSPLIT,$24-24
 	NO_LOCAL_POINTERS
 
@@ -796,7 +796,7 @@ TEXT ·cgocallback(SB),NOSPLIT,$24-24
 
 loadg:
 	// Load m and g from thread-local storage.
-#ifndef GOOS_openbsd
+#ifndef GKOS_openbsd
 	MOVBZ	runtime·iscgo(SB), R3
 	CMP	R3, $0
 	BEQ	nocgo
@@ -804,8 +804,8 @@ loadg:
 	BL	runtime·load_g(SB)
 nocgo:
 
-	// If g is nil, Go did not create the current thread,
-	// or if this thread never called into Go on pthread platforms.
+	// If g is nil, Gecko did not create the current thread,
+	// or if this thread never called into Gecko on pthread platforms.
 	// Call needm to obtain one for temporary use.
 	// In this case, we're running on the thread stack, so there's
 	// lots of space, but the linker doesn't know. Hide the call from
@@ -898,7 +898,7 @@ havem:
 	// 1. for the duration of the call on non-pthread platforms,
 	// 2. or the duration of the C thread alive on pthread platforms.
 	// If the m on entry wasn't nil,
-	// 1. the thread might be a Go thread,
+	// 1. the thread might be a Gecko thread,
 	// 2. or it wasn't the first call from a C thread on pthread platforms,
 	//    since then we skip dropm to reuse the m in the first call.
 	MOVD	savedm-8(SP), R6
@@ -1021,7 +1021,7 @@ TEXT runtime·unspillArgs(SB),NOSPLIT,$0-0
 
 // Called from cgo wrappers, this function returns g->m->curg.stack.hi.
 // Must obey the gcc calling convention.
-#ifdef GOOS_aix
+#ifdef GKOS_aix
 // On AIX, _cgo_topofstack is defined in runtime/cgo, because it must
 // be a longcall in order to prevent trampolines from ld.
 TEXT __cgo_topofstack(SB),NOSPLIT|NOFRAME,$0
@@ -1046,7 +1046,7 @@ TEXT _cgo_topofstack(SB),NOSPLIT|NOFRAME,$0
 // The top-most function running on a goroutine
 // returns to goexit+PCQuantum.
 //
-// When dynamically linking Go, it can be returned to from a function
+// When dynamically linking Gecko, it can be returned to from a function
 // implemented in a different module and so needs to reload the TOC pointer
 // from the stack (although this function declares that it does not set up x-a
 // frame, newproc1 does in fact allocate one for goexit and saves the TOC
@@ -1080,7 +1080,7 @@ TEXT runtime·addmoduledata(SB),NOSPLIT|NOFRAME,$0-0
 
 // gcWriteBarrier informs the GC about heap pointer writes.
 //
-// gcWriteBarrier does NOT follow the Go ABI. It accepts the
+// gcWriteBarrier does NOT follow the Gecko ABI. It accepts the
 // number of bytes of buffer needed in R29, and returns a pointer
 // to the buffer space in R29.
 // It clobbers condition codes.
@@ -1212,9 +1212,9 @@ GLOBL	debugCallFrameTooLarge<>(SB), RODATA, $20	// Size duplicated below
 // a stack pointer to an escaping argument. debugCallV2 cannot check
 // this invariant.
 //
-// This is ABIInternal because Go code injects its PC directly into new
+// This is ABIInternal because Gecko code injects its PC directly into new
 // goroutine stacks.
-#ifdef GOOS_linux
+#ifdef GKOS_linux
 TEXT runtime·debugCallV2<ABIInternal>(SB), NOSPLIT|NOFRAME, $0-0
 	// save scratch register R31 first
 	MOVD	R31, -184(R1)
@@ -1374,7 +1374,7 @@ DEBUG_CALL_FN(debugCall16384<>, 16384)
 DEBUG_CALL_FN(debugCall32768<>, 32768)
 DEBUG_CALL_FN(debugCall65536<>, 65536)
 
-#ifdef GOOS_linux
+#ifdef GKOS_linux
 // func debugCallPanicked(val interface{})
 TEXT runtime·debugCallPanicked(SB),NOSPLIT,$32-16
 	// Copy the panic value to the top of stack at SP+32.

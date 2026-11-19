@@ -1,4 +1,4 @@
-// Copyright 2021 The Go Authors. All rights reserved.
+// Copyright 2021 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -12,7 +12,7 @@
 
 // func now() (sec int64, nsec int32, mono int64)
 TEXT time·now<ABIInternal>(SB),NOSPLIT,$16-24
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	// The kernel might spill our secrets onto g0
 	// erase our registers here.
 	CMPL	g_secret(R14), $0

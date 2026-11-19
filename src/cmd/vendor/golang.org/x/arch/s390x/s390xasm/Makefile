@@ -1,2 +1,2 @@
-tables.go: ../s390xmap/map.go ../s390x.csv
-	go run ../s390xmap/map.go -fmt=decoder ../s390x.csv >_tables.go && gofmt _tables.go >tables.go && rm _tables.go
+tables.gk: ../s390xmap/map.gk ../s390x.csv
+	gecko run ../s390xmap/map.gk -fmt=decoder ../s390x.csv >_tables.gk && gkfmt _tables.gk >tables.gk && rm _tables.gk

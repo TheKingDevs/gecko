@@ -1,4 +1,4 @@
-// Copyright 2020 The Go Authors. All rights reserved.
+// Copyright 2020 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -37,7 +37,7 @@ TEXT crosscall2(SB),NOSPLIT|NOFRAME,$0
 	MOV	X1, (8*16)(X2)
 	SAVE_FPR((8*17))
 
-	// Initialize Go ABI environment
+	// Initialize Gecko ABI environment
 	CALL	runtime·load_g(SB)
 	CALL	runtime·cgocallback(SB)
 

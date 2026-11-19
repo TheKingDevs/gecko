@@ -1,4 +1,4 @@
-// Copyright 2009 The Go Authors. All rights reserved.
+// Copyright 2009 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -44,7 +44,7 @@ TEXT _rt0_386_lib(SB),NOSPLIT,$0
 	POPL	BP
 	RET
 
-// rt0_lib_go initializes the Go runtime.
+// rt0_lib_go initializes the Gecko runtime.
 // This is started in a separate thread by _rt0_386_lib.
 TEXT runtime·rt0_lib_go<ABIInternal>(SB),NOSPLIT,$8
 	MOVL	_rt0_386_lib_argc<>(SB), AX
@@ -131,7 +131,7 @@ nocpuinfo:
 	MOVL	_cgo_init(SB), AX
 	TESTL	AX, AX
 	JZ	needtls
-#ifdef GOOS_android
+#ifdef GKOS_android
 	// arg 4: TLS base, stored in slot 0 (Android's TLS_SLOT_SELF).
 	// Compensate for tls_g (+8).
 	MOVL	-8(TLS), BX
@@ -156,15 +156,15 @@ nocpuinfo:
 
 	JMP ok
 needtls:
-#ifdef GOOS_openbsd
+#ifdef GKOS_openbsd
 	// skip runtime·ldt0setup(SB) and tls test on OpenBSD in all cases
 	JMP	ok
 #endif
-#ifdef GOOS_plan9
+#ifdef GKOS_plan9
 	// skip runtime·ldt0setup(SB) and tls test on Plan 9 in all cases
 	JMP	ok
 #endif
-#ifdef GOOS_windows
+#ifdef GKOS_windows
 	// The Windows loader has already set up TLS.
 	JMP ok
 #else
@@ -523,7 +523,7 @@ TEXT NAME(SB), WRAPPER, $MAXSIZE-28;		\
 
 // callRet copies return values back at the end of call*. This is a
 // separate function so it can allocate stack space for the arguments
-// to reflectcallmove. It does not follow the Go ABI; it expects its
+// to reflectcallmove. It does not follow the Gecko ABI; it expects its
 // arguments in registers.
 TEXT callRet<>(SB), NOSPLIT, $20-0
 	MOVL	DX, 0(SP)
@@ -619,7 +619,7 @@ TEXT ·asmcgocall_no_g(SB),NOSPLIT,$0-8
 // func asmcgocall(fn, arg unsafe.Pointer) int32
 // Call fn(arg) on the scheduler stack,
 // aligned appropriately for the gcc ABI.
-// See cgocall.go for more details.
+// See cgocall.gk for more details.
 TEXT ·asmcgocall(SB),NOSPLIT,$0-12
 	MOVL	fn+0(FP), AX
 	MOVL	arg+4(FP), BX
@@ -680,7 +680,7 @@ nosave:
 	RET
 
 // cgocallback(fn, frame unsafe.Pointer, ctxt uintptr)
-// See cgocall.go for more details.
+// See cgocall.gk for more details.
 TEXT ·cgocallback(SB),NOSPLIT,$12-12  // Frame size must match commented places below
 	NO_LOCAL_POINTERS
 
@@ -696,8 +696,8 @@ TEXT ·cgocallback(SB),NOSPLIT,$12-12  // Frame size must match commented places
 	JMP	dropm
 
 loadg:
-	// If g is nil, Go did not create the current thread,
-	// or if this thread never called into Go on pthread platforms.
+	// If g is nil, Gecko did not create the current thread,
+	// or if this thread never called into Gecko on pthread platforms.
 	// Call needm to obtain one for temporary use.
 	// In this case, we're running on the thread stack, so there's
 	// lots of space, but the linker doesn't know. Hide the call from
@@ -791,7 +791,7 @@ havem:
 	// 1. for the duration of the call on non-pthread platforms,
 	// 2. or the duration of the C thread alive on pthread platforms.
 	// If the m on entry wasn't nil,
-	// 1. the thread might be a Go thread,
+	// 1. the thread might be a Gecko thread,
 	// 2. or it wasn't the first call from a C thread on pthread platforms,
 	//    since then we skip dropm to reuse the m in the first call.
 	MOVL	savedm-4(SP), DX
@@ -851,7 +851,7 @@ TEXT runtime·cputicks(SB),NOSPLIT,$0-8
 	// When no SSE2 support is present do not enforce any serialization
 	// since using CPUID to serialize the instruction stream is
 	// very costly.
-#ifdef GO386_softfloat
+#ifdef GK386_softfloat
 	JMP	rdtsc  // no fence instructions available
 #endif
 	CMPB	internal∕cpu·X86+const_offsetX86HasRDTSCP(SB), $1
@@ -879,7 +879,7 @@ rdtsc:
 	RDTSC
 	JMP done
 
-#ifndef GOOS_windows
+#ifndef GKOS_windows
 TEXT ldt0setup<>(SB),NOSPLIT,$16-0
 	// set up ldt 7 to point at m0.tls
 	// ldt 1 would be fine on Linux, but on OS X, 7 is as low as we can go.
@@ -946,7 +946,7 @@ TEXT runtime·float64touint32(SB),NOSPLIT,$12-12
 //
 // gcWriteBarrier returns space in a write barrier buffer which
 // should be filled in by the caller.
-// gcWriteBarrier does NOT follow the Go ABI. It accepts the
+// gcWriteBarrier does NOT follow the Gecko ABI. It accepts the
 // number of bytes of buffer needed in DI, and returns a pointer
 // to the buffer space in DI.
 // It clobbers FLAGS. It does not clobber any general-purpose registers,
@@ -1076,13 +1076,13 @@ TEXT runtime·panicExtend<ABIInternal>(SB),NOSPLIT,$40-0
 	CALL	runtime·panicBounds32X<ABIInternal>(SB)
 	RET
 
-#ifdef GOOS_android
+#ifdef GKOS_android
 // Use the free TLS_SLOT_APP slot #2 on Android Q.
 // Earlier androids are set up in gcc_android.c.
 DATA runtime·tls_g+0(SB)/4, $8
 GLOBL runtime·tls_g+0(SB), NOPTR, $4
 #endif
-#ifdef GOOS_windows
+#ifdef GKOS_windows
 DATA runtime·tls_g+0(SB)/4, $0
 GLOBL runtime·tls_g+0(SB), NOPTR, $4
 #endif

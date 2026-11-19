@@ -1,22 +1,22 @@
-// Copyright 2021 The Go Authors. All rights reserved.
+// Copyright 2021 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
 #include "textflag.h"
 
-#ifdef GOARCH_386
+#ifdef GKARCH_386
 #define PTRSIZE 4
 #endif
-#ifdef GOARCH_arm
+#ifdef GKARCH_arm
 #define PTRSIZE 4
 #endif
-#ifdef GOARCH_mips
+#ifdef GKARCH_mips
 #define PTRSIZE 4
 #endif
-#ifdef GOARCH_mipsle
+#ifdef GKARCH_mipsle
 #define PTRSIZE 4
 #endif
-#ifdef GOARCH_wasm32
+#ifdef GKARCH_wasm32
 #define PTRSIZE 4
 #endif
 #ifndef PTRSIZE

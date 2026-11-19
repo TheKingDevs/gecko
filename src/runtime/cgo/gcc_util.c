@@ -1,8 +1,8 @@
-// Copyright 2009 The Go Authors. All rights reserved.
+// Copyright 2009 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goexperiment.cgobindings
+//go:build !gkexperiment.cgobindings
 
 #include "libcgo.h"
 
@@ -39,7 +39,7 @@ x_cgo_yield()
 	but it's standard and should be very efficient.
 
 	GCC 7 has an unfortunate habit of optimizing out strncpy calls (see
-	https://golang.org/issue/21196), so the arguments here need to be global
+	https://github.com/TheKingDevs/gecko/issue/21196), so the arguments here need to be global
 	variables with external linkage in order to ensure that the call traps all the
 	way down into libc.
 	*/

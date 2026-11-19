@@ -3,7 +3,7 @@
 The sys/unix package provides access to the raw system call interface of the
 underlying operating system. See: https://godoc.org/golang.org/x/sys/unix
 
-Porting Go to a new architecture/OS combination or adding syscalls, types, or
+Porting Gecko to a new architecture/OS combination or adding syscalls, types, or
 constants to an existing architecture/OS pair requires some manual effort;
 however, there are tools that automate much of the process.
 
@@ -14,27 +14,27 @@ migrating the build system to use containers so the builds are reproducible.
 This is being done on an OS-by-OS basis. Please update this documentation as
 components of the build system change.
 
-### Old Build System (currently for `GOOS != "linux"`)
+### Old Build System (currently for `GKOS != "linux"`)
 
-The old build system generates the Go files based on the C header files
+The old build system generates the Gecko files based on the C header files
 present on your system. This means that files
-for a given GOOS/GOARCH pair must be generated on a system with that OS and
+for a given GKOS/GKARCH pair must be generated on a system with that OS and
 architecture. This also means that the generated code can differ from system
 to system, based on differences in the header files.
 
-To avoid this, if you are using the old build system, only generate the Go
+To avoid this, if you are using the old build system, only generate the Gecko
 files on an installation with unmodified header files. It is also important to
 keep track of which version of the OS the files were generated from (ex.
 Darwin 14 vs Darwin 15). This makes it easier to track the progress of changes
 and have each OS upgrade correspond to a single change.
 
-To build the files for your current OS and architecture, make sure GOOS and
-GOARCH are set correctly and run `mkall.sh`. This will generate the files for
+To build the files for your current OS and architecture, make sure GKOS and
+GKARCH are set correctly and run `mkall.sh`. This will generate the files for
 your specific system. Running `mkall.sh -n` shows the commands that will be run.
 
 Requirements: bash, go
 
-### New Build System (currently for `GOOS == "linux"`)
+### New Build System (currently for `GKOS == "linux"`)
 
 The new build system uses a Docker container to generate the go files directly
 from source checkouts of the kernel and various system libraries. This means
@@ -42,14 +42,14 @@ that on any platform that supports Docker, all the files using the new build
 system can be generated at once, and generated files will not change based on
 what the person running the scripts has installed on their computer.
 
-The OS specific files for the new build system are located in the `${GOOS}`
-directory, and the build is coordinated by the `${GOOS}/mkall.go` program. When
+The OS specific files for the new build system are located in the `${GKOS}`
+directory, and the build is coordinated by the `${GKOS}/mkall.gk` program. When
 the kernel or system library updates, modify the Dockerfile at
-`${GOOS}/Dockerfile` to checkout the new release of the source.
+`${GKOS}/Dockerfile` to checkout the new release of the source.
 
 To build all the files under the new build system, you must be on an amd64/Linux
-system and have your GOOS and GOARCH set accordingly. Running `mkall.sh` will
-then generate all of the files for all of the GOOS/GOARCH pairs in the new build
+system and have your GKOS and GKARCH set accordingly. Running `mkall.sh` will
+then generate all of the files for all of the GKOS/GKARCH pairs in the new build
 system. Running `mkall.sh -n` shows the commands that will be run.
 
 Requirements: bash, go, docker
@@ -64,7 +64,7 @@ They must be called from within the docker container.
 
 ### asm files
 
-The hand-written assembly file at `asm_${GOOS}_${GOARCH}.s` implements system
+The hand-written assembly file at `asm_${GKOS}_${GKARCH}.s` implements system
 call dispatch. There are three entry points:
 ```
   func Syscall(trap, a1, a2, a3 uintptr) (r1, r2, err uintptr)
@@ -76,15 +76,15 @@ arguments can be passed to the kernel. The third is for low-level use by the
 ForkExec wrapper. Unlike the first two, it does not call into the scheduler to
 let it know that a system call is running.
 
-When porting Go to a new architecture/OS, this file must be implemented for
-each GOOS/GOARCH pair.
+When porting Gecko to a new architecture/OS, this file must be implemented for
+each GKOS/GKARCH pair.
 
 ### mksysnum
 
-Mksysnum is a Go program located at `${GOOS}/mksysnum.go` (or `mksysnum_${GOOS}.go`
+Mksysnum is a Gecko program located at `${GKOS}/mksysnum.gk` (or `mksysnum_${GKOS}.gk`
 for the old system). This program takes in a list of header files containing the
 syscall number declarations and parses them to produce the corresponding list of
-Go numeric constants. See `zsysnum_${GOOS}_${GOARCH}.go` for the generated
+Gecko numeric constants. See `zsysnum_${GKOS}_${GKARCH}.gk` for the generated
 constants.
 
 Adding new syscall numbers is mostly done by running the build on a sufficiently
@@ -92,33 +92,33 @@ new installation of the target OS (or updating the source checkouts for the
 new build system). However, depending on the OS, you may need to update the
 parsing in mksysnum.
 
-### mksyscall.go
+### mksyscall.gk
 
-The `syscall.go`, `syscall_${GOOS}.go`, `syscall_${GOOS}_${GOARCH}.go` are
-hand-written Go files which implement system calls (for unix, the specific OS,
+The `syscall.gk`, `syscall_${GKOS}.gk`, `syscall_${GKOS}_${GKARCH}.gk` are
+hand-written Gecko files which implement system calls (for unix, the specific OS,
 or the specific OS/Architecture pair respectively) that need special handling
 and list `//sys` comments giving prototypes for ones that can be generated.
 
-The mksyscall.go program takes the `//sys` and `//sysnb` comments and converts
+The mksyscall.gk program takes the `//sys` and `//sysnb` comments and converts
 them into syscalls. This requires the name of the prototype in the comment to
-match a syscall number in the `zsysnum_${GOOS}_${GOARCH}.go` file. The function
+match a syscall number in the `zsysnum_${GKOS}_${GKARCH}.gk` file. The function
 prototype can be exported (capitalized) or not.
 
 Adding a new syscall often just requires adding a new `//sys` function prototype
 with the desired arguments and a capitalized name so it is exported. However, if
 you want the interface to the syscall to be different, often one will make an
 unexported `//sys` prototype, and then write a custom wrapper in
-`syscall_${GOOS}.go`.
+`syscall_${GKOS}.gk`.
 
 ### types files
 
-For each OS, there is a hand-written Go file at `${GOOS}/types.go` (or
-`types_${GOOS}.go` on the old system). This file includes standard C headers and
-creates Go type aliases to the corresponding C types. The file is then fed
-through godef to get the Go compatible definitions. Finally, the generated code
-is fed though mkpost.go to format the code correctly and remove any hidden or
+For each OS, there is a hand-written Gecko file at `${GKOS}/types.gk` (or
+`types_${GKOS}.gk` on the old system). This file includes standard C headers and
+creates Gecko type aliases to the corresponding C types. The file is then fed
+through godef to get the Gecko compatible definitions. Finally, the generated code
+is fed though mkpost.gk to format the code correctly and remove any hidden or
 private identifiers. This cleaned-up code is written to
-`ztypes_${GOOS}_${GOARCH}.go`.
+`ztypes_${GKOS}_${GKARCH}.gk`.
 
 The hardest part about preparing this file is figuring out which headers to
 include and which symbols need to be `#define`d to get the actual data
@@ -126,7 +126,7 @@ structures that pass through to the kernel system calls. Some C libraries
 preset alternate versions for binary compatibility and translate them on the
 way in and out of system calls, but there is almost always a `#define` that can
 get the real ones.
-See `types_darwin.go` and `linux/types.go` for examples.
+See `types_darwin.gk` and `linux/types.gk` for examples.
 
 To add a new type, add in the necessary include statement at the top of the
 file (if it is not already there) and add in a type alias line. Note that if
@@ -139,10 +139,10 @@ This script is used to generate the system's various constants. This doesn't
 just include the error numbers and error strings, but also the signal numbers
 and a wide variety of miscellaneous constants. The constants come from the list
 of include files in the `includes_${uname}` variable. A regex then picks out
-the desired `#define` statements, and generates the corresponding Go constants.
+the desired `#define` statements, and generates the corresponding Gecko constants.
 The error numbers and strings are generated from `#include <errno.h>`, and the
 signal numbers and strings are generated from `#include <signal.h>`. All of
-these constants are written to `zerrors_${GOOS}_${GOARCH}.go` via a C program,
+these constants are written to `zerrors_${GKOS}_${GKARCH}.gk` via a C program,
 `_errors.c`, which prints out all the constants.
 
 To add a constant, add the header that includes it to the appropriate variable.
@@ -163,22 +163,22 @@ The merge is performed in the following steps:
 
 ## Generated files
 
-### `zerrors_${GOOS}_${GOARCH}.go`
+### `zerrors_${GKOS}_${GKARCH}.gk`
 
 A file containing all of the system's generated error numbers, error strings,
 signal numbers, and constants. Generated by `mkerrors.sh` (see above).
 
-### `zsyscall_${GOOS}_${GOARCH}.go`
+### `zsyscall_${GKOS}_${GKARCH}.gk`
 
-A file containing all the generated syscalls for a specific GOOS and GOARCH.
-Generated by `mksyscall.go` (see above).
+A file containing all the generated syscalls for a specific GKOS and GKARCH.
+Generated by `mksyscall.gk` (see above).
 
-### `zsysnum_${GOOS}_${GOARCH}.go`
+### `zsysnum_${GKOS}_${GKARCH}.gk`
 
-A list of numeric constants for all the syscall number of the specific GOOS
-and GOARCH. Generated by mksysnum (see above).
+A list of numeric constants for all the syscall number of the specific GKOS
+and GKARCH. Generated by mksysnum (see above).
 
-### `ztypes_${GOOS}_${GOARCH}.go`
+### `ztypes_${GKOS}_${GKARCH}.gk`
 
-A file containing Go types for passing into (or returning from) syscalls.
+A file containing Gecko types for passing into (or returning from) syscalls.
 Generated by godefs and the types file (see above).

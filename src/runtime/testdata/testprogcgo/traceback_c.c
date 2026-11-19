@@ -1,8 +1,8 @@
-// Copyright 2020 The Go Authors. All rights reserved.
+// Copyright 2020 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// The C definitions for traceback.go. That file uses //export so
+// The C definitions for traceback.gk. That file uses //export so
 // it can't put function definitions in the "C" import comment.
 
 #include <stdint.h>

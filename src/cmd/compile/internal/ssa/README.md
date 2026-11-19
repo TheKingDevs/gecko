@@ -1,10 +1,10 @@
 <!---
-// Copyright 2018 The Go Authors. All rights reserved.
+// Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 -->
 
-## Introduction to the Go compiler's SSA backend
+## Introduction to the Gecko compiler's SSA backend
 
 This package contains the compiler's Static Single Assignment form component. If
 you're not familiar with SSA, its [Wikipedia
@@ -12,19 +12,19 @@ article](https://en.wikipedia.org/wiki/Static_single_assignment_form) is a good
 starting point.
 
 It is recommended that you first read [cmd/compile/README.md](../../README.md)
-if you are not familiar with the Go compiler already. That document gives an
+if you are not familiar with the Gecko compiler already. That document gives an
 overview of the compiler, and explains what is SSA's part and purpose in it.
 
 ### Key concepts
 
-The names described below may be loosely related to their Go counterparts, but
-note that they are not equivalent. For example, a Go block statement has a
+The names described below may be loosely related to their Gecko counterparts, but
+note that they are not equivalent. For example, a Gecko block statement has a
 variable scope, yet SSA has no notion of variables nor variable scopes.
 
 It may also be surprising that values and blocks are named after their unique
 sequential IDs. They rarely correspond to named entities in the original code,
 such as variables or function parameters. The sequential IDs also allow the
-compiler to avoid maps, and it is always possible to track back the values to Go
+compiler to avoid maps, and it is always possible to track back the values to Gecko
 code using debug and position information.
 
 #### Values
@@ -34,16 +34,16 @@ value is defined exactly once, but it may be used any number of times. A value
 mainly consists of a unique identifier, an operator, a type, and some arguments.
 
 An operator or `Op` describes the operation that computes the value. The
-semantics of each operator can be found in `_gen/*Ops.go`. For example, `OpAdd8`
+semantics of each operator can be found in `_gen/*Ops.gk`. For example, `OpAdd8`
 takes two value arguments holding 8-bit integers and results in their addition.
 Here is a possible SSA representation of the addition of two `uint8` values:
 
 	// var c uint8 = a + b
 	v4 = Add8 <uint8> v2 v3
 
-A value's type will usually be a Go type. For example, the value in the example
+A value's type will usually be a Gecko type. For example, the value in the example
 above has a `uint8` type, and a constant boolean value will have a `bool` type.
-However, certain types don't come from Go and are special; below we will cover
+However, certain types don't come from Gecko and are special; below we will cover
 `memory`, the most common of them.
 
 Some operators contain an auxiliary field. The aux fields are usually printed as
@@ -59,7 +59,7 @@ value of 1. One more example:
 
 Here the aux field is the type of the value being `Store`ed, which is int.
 
-See [value.go](value.go) and `_gen/*Ops.go` for more information.
+See [value.gk](value.gk) and `_gen/*Ops.gk` for more information.
 
 #### Memory types
 
@@ -78,7 +78,7 @@ Here, `Store` stores its second argument (of type `int`) into the first argument
 depends on the memory value defined by the first store, the two stores cannot be
 reordered.
 
-See [cmd/compile/internal/types/type.go](../types/type.go) for more information.
+See [cmd/compile/internal/types/type.gk](../types/type.gk) for more information.
 
 #### Blocks
 
@@ -129,7 +129,7 @@ Here is a sample if-else control flow represented with basic blocks:
 TODO: can we come up with a shorter example that still shows the control flow?
 -->
 
-See [block.go](block.go) for more information.
+See [block.gk](block.gk) for more information.
 
 #### Functions
 
@@ -141,7 +141,7 @@ When a function is called, the control flow is handed to its entry block. If the
 function terminates, the control flow will eventually reach an exit block, thus
 ending the function call.
 
-Note that a function may have zero or multiple exit blocks, just like a Go
+Note that a function may have zero or multiple exit blocks, just like a Gecko
 function can have any number of return points, but it must have exactly one
 entry point block.
 
@@ -156,13 +156,13 @@ exit block that returns an uninteresting memory state:
 	    v1 = InitMem <mem>
 	    Ret v1
 
-See [func.go](func.go) for more information.
+See [func.gk](func.gk) for more information.
 
 ### Compiler passes
 
 Having a program in SSA form is not very useful on its own. Its advantage lies
 in how easy it is to write optimizations that modify the program to make it
-better. The way the Go compiler accomplishes this is via a list of passes.
+better. The way the Gecko compiler accomplishes this is via a list of passes.
 
 Each pass transforms a SSA function in some way. For example, a dead code
 elimination pass will remove blocks and values that it can prove will never be
@@ -182,43 +182,43 @@ TODO: Probably explain here why the ordering of the passes matters, and why some
 passes like deadstore have multiple variants at different stages.
 -->
 
-See the `passes` list defined in [compile.go](compile.go) for more information.
+See the `passes` list defined in [compile.gk](compile.gk) for more information.
 
 ### Playing with SSA
 
 A good way to see and get used to the compiler's SSA in action is via
-`GOSSAFUNC`. For example, to see func `Foo`'s initial SSA form and final
+`GKSSAFUNC`. For example, to see func `Foo`'s initial SSA form and final
 generated assembly, one can run:
 
-	GOSSAFUNC=Foo go build
+	GKSSAFUNC=Foo gecko build
 
 The generated `ssa.html` file will also contain the SSA func at each of the
 compile passes, making it easy to see what each pass does to a particular
 program. You can also click on values and blocks to highlight them, to help
 follow the control flow and values.
 
-The value specified in GOSSAFUNC can also be a package-qualified function
+The value specified in GKSSAFUNC can also be a package-qualified function
 name, e.g.
 
-	GOSSAFUNC=blah.Foo go build
+	GKSSAFUNC=blah.Foo gecko build
 
 This will match any function named "Foo" within a package whose final
 suffix is "blah" (e.g. something/blah.Foo, anotherthing/extra/blah.Foo).
 
 The users may also print the Control Flow Graph(CFG) by specifying in
-`GOSSAFUNC` value in the following format:
+`GKSSAFUNC` value in the following format:
 
-	GOSSAFUNC="$FunctionName:$PassName1,$PassName2,..." go build
+	GKSSAFUNC="$FunctionName:$PassName1,$PassName2,..." gecko build
 
 For example, the following command will print SSA with CFGs attached to the
 `sccp` and `generic deadcode` pass columns:
 
-	GOSSAFUNC="blah.Foo:sccp,generic deadcode" go build
+	GKSSAFUNC="blah.Foo:sccp,generic deadcode" gecko build
 
-If non-HTML dumps are needed, append a "+" to the GOSSAFUNC value
+If non-HTML dumps are needed, append a "+" to the GKSSAFUNC value
 and dumps will be written to stdout:
 
-	GOSSAFUNC=Bar+ go build
+	GKSSAFUNC=Bar+ gecko build
 
 <!---
 TODO: need more ideas for this section
@@ -226,19 +226,19 @@ TODO: need more ideas for this section
 
 ### Hacking on SSA
 
-While most compiler passes are implemented directly in Go code, some others are
+While most compiler passes are implemented directly in Gecko code, some others are
 code generated. This is currently done via rewrite rules, which have their own
 syntax and are maintained in `_gen/*.rules`. Simpler optimizations can be written
 easily and quickly this way, but rewrite rules are not suitable for more complex
 optimizations.
 
 To read more on rewrite rules, have a look at the top comments in
-[_gen/generic.rules](_gen/generic.rules) and [_gen/rulegen.go](_gen/rulegen.go).
+[_gen/generic.rules](_gen/generic.rules) and [_gen/rulegen.gk](_gen/rulegen.gk).
 
 Similarly, the code to manage operators is also code generated from
-`_gen/*Ops.go`, as it is easier to maintain a few tables than a lot of code.
-After changing the rules or operators, run `go generate cmd/compile/internal/ssa`
-to generate the Go code again.
+`_gen/*Ops.gk`, as it is easier to maintain a few tables than a lot of code.
+After changing the rules or operators, run `gecko generate cmd/compile/internal/ssa`
+to generate the Gecko code again.
 
 <!---
 TODO: more tips and info could likely go here

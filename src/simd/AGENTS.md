@@ -30,10 +30,10 @@ head -1 <file> | grep 'Code generated'
 Don't rely on a remembered list of which files are big — measure:
 
 ```sh
-find . -name '*.go' -size +50k -not -path '*/_gen/*' | xargs ls -lS
+find . -name '*.gk' -size +50k -not -path '*/_gen/*' | xargs ls -lS
 ```
 
-`archsimd/ops_*.go`, `internal/simdref/simdref.go`, `internal/bridge/decls_*.go`
+`archsimd/ops_*.gk`, `internal/simdref/simdref.gk`, `internal/bridge/decls_*.gk`
 and the `simd_test` helpers are usually on that list. Treat it as a starting
 point, not an inventory.
 
@@ -43,10 +43,10 @@ Anchor the pattern, ask for little context:
 
 ```sh
 # the shape of one declaration, with its full doc comment
-GOEXPERIMENT=simd go doc simd/archsimd.Int32x4.Add
+GKEXPERIMENT=simd gecko doc simd/archsimd.Int32x4.Add
 
 # which receivers carry an op — count first, list if you need to
-grep -c '^func ([^)]*) Add(' archsimd/ops_amd64.go
+grep -c '^func ([^)]*) Add(' archsimd/ops_amd64.gk
 ```
 
 An unanchored `grep Add` also matches `AddSub`, `MulAdd`, `PairwiseAdd` and
@@ -59,9 +59,9 @@ returns most of the file.
 describes, so use `-f` (a regexp) to narrow it, and anchor the pattern:
 
 ```sh
-go run ./cmd/specls -f '^Add$'   # one spec function
-go run ./cmd/specls -f Add       # every name containing "Add" — much larger
-go run ./cmd/specls              # the entire expanded API — very large
+gecko run ./cmd/specls -f '^Add$'   # one spec function
+gecko run ./cmd/specls -f Add       # every name containing "Add" — much larger
+gecko run ./cmd/specls              # the entire expanded API — very large
 ```
 
 Same caution for diffs. The README says to use `-diff` constantly, and that's
@@ -70,14 +70,14 @@ first, then read what matters:
 
 ```sh
 git diff --stat
-go run . -tools <tool> -diff | wc -l
+gecko run . -tools <tool> -diff | wc -l
 ```
 
 ## Don't edit generated files
 
 Edit the generator input and regenerate. The first line of each generated file
 names the inputs it was built from; use those to find what to edit, but
-regenerate with `go generate` (see the README), not by re-running the command
+regenerate with `gecko generate` (see the README), not by re-running the command
 in that line. Commit regenerated output in the same commit as the change that
 caused it.
 

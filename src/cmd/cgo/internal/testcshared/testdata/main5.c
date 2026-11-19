@@ -1,8 +1,8 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Test that a signal handler works in non-Go code when using
+// Test that a signal handler works in non-Gecko code when using
 // os/signal.Notify.
 // This is a lot like ../testcarchive/main3.c.
 
@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
 		exit(EXIT_FAILURE);
 	}
 
-	// At this point there should not be a Go signal handler
+	// At this point there should not be a Gecko signal handler
 	// installed for SIGIO.
 
 	if (verbose) {
@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
 
 	sigioSeen = 0;
 
-	// Tell the Go code to catch SIGIO.
+	// Tell the Gecko code to catch SIGIO.
 
 	if (verbose) {
 		fprintf(stderr, "calling dlsym\n");
@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "calling dlsym\n");
 	}
 
-	// Check that the Go code saw SIGIO.
+	// Check that the Gecko code saw SIGIO.
 	awaitSIGIO = (void (*)(void))dlsym(handle, "AwaitSIGIO");
 	if (awaitSIGIO == NULL) {
 		fprintf(stderr, "%s\n", dlerror());
@@ -138,11 +138,11 @@ int main(int argc, char** argv) {
 	awaitSIGIO();
 
 	if (sigioSeen != 0) {
-		fprintf(stderr, "C handler saw SIGIO when only Go handler should have\n");
+		fprintf(stderr, "C handler saw SIGIO when only Gecko handler should have\n");
 		exit(EXIT_FAILURE);
 	}
 
-	// Tell the Go code to stop catching SIGIO.
+	// Tell the Gecko code to stop catching SIGIO.
 
 	if (verbose) {
 		fprintf(stderr, "calling dlsym\n");
@@ -179,7 +179,7 @@ int main(int argc, char** argv) {
 	}
 
 	if (sawSIGIO()) {
-		fprintf(stderr, "Go handler saw SIGIO after Reset\n");
+		fprintf(stderr, "Gecko handler saw SIGIO after Reset\n");
 		exit(EXIT_FAILURE);
 	}
 

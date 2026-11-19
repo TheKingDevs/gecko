@@ -1,4 +1,4 @@
-// Copyright 2018 The Go Authors. All rights reserved.
+// Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -143,7 +143,7 @@ check17_32:
 	RET
 
 check0_16:
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	SLD	$56, R5, R7
 	LXVL	R8, R7, V0
 	LXVL	R4, R7, V1
@@ -194,7 +194,7 @@ check0_7:
 	SRD	R14, R17, R17
 	SRD	R14, R15, R6		// Clear the lower (8-len) bytes
 	SRD	R14, R16, R9
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	ISEL	CR1LT, R7, R6, R8      // Choose the correct len bytes to compare based on alignment
 	ISEL	CR0LT, R17, R9, R4
 #else
@@ -204,4 +204,4 @@ check0_7:
 	CMP	R4, R8
 	ISEL	CR0EQ, R11, R0, R3
 	RET
-#endif	// tail processing if !defined(GOPPC64_power10)
+#endif	// tail processing if !defined(GKPPC64_power10)

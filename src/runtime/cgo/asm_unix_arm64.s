@@ -1,8 +1,8 @@
-// Copyright 2026 The Go Authors. All rights reserved.
+// Copyright 2026 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build goexperiment.cgobindings && (darwin || (linux && !android)) && arm64
+//go:build gkexperiment.cgobindings && (darwin || (linux && !android)) && arm64
 
 #include "go_asm.h"
 #include "textflag.h"
@@ -45,7 +45,7 @@ TEXT ·cgoCallTrampoline(SB),NOSPLIT|NOFRAME,$0-0
 	LDP	(8*24)(RSP), (R29, R30); \
 	ADD	$208, RSP
 
-// Indirectly call Go targets via R9 to avoid the linker's static NOSPLIT
+// Indirectly call Gecko targets via R9 to avoid the linker's static NOSPLIT
 // stack overflow check: these entrypoints are only invoked from C on a
 // full-size C/pthread stack after saving host registers in CGO_PROLOGUE.
 #define CALL_GO(fn) \

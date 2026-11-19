@@ -1,4 +1,4 @@
-// Copyright 2018 The Go Authors. All rights reserved.
+// Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -33,7 +33,7 @@ TEXT ·CountString<ABIInternal>(SB), NOSPLIT|NOFRAME, $0-32
 TEXT countbytebody<>(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD	$0, R18 // byte count
 
-#ifndef GOPPC64_power10
+#ifndef GKPPC64_power10
 	RLDIMI	$8, R5, $48, R5
 	RLDIMI	$16, R5, $32, R5
 	RLDIMI	$32, R5, $0, R5	// fill reg with the byte to count
@@ -69,7 +69,7 @@ cmploop:
 	// Skip the tail processing if no bytes remaining.
 	BEQ	tail_0
 
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	SRD	$3, R18, R18	// Fix the vector loop count before counting the tail on P10.
 
 tail:	// Count the last 0 - 31 bytes.

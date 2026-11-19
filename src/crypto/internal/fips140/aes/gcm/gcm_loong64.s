@@ -1,4 +1,4 @@
-// Copyright 2026 The Go Authors. All rights reserved.
+// Copyright 2026 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -7,7 +7,7 @@
 // AES-GCM for loong64.
 //
 // LoongArch (LA464/LA664) has no carry-less multiply instruction, so
-// GHASH is a scalar port of ghash.go: nine 32x32->64 carry-less
+// GHASH is a scalar port of ghash.gk: nine 32x32->64 carry-less
 // multiplications using the BearSSL "bit hole" technique (MULV with
 // masked inputs), Karatsuba recombination, and polynomial reduction.
 // AES block encryption uses the same VSHUFB-based S-box as
@@ -15,7 +15,7 @@
 // sbox data is duplicated locally because this is a separate package).
 //
 // productTable layout (loong64-specific, 84 bytes used of 256):
-//   +0  h0, h1, h2, h3      (uint32, host order, as in ghash.go)
+//   +0  h0, h1, h2, h3      (uint32, host order, as in ghash.gk)
 //   +16 h0^h1, h2^h3, h0^h2, h1^h3, (h0^h2)^(h1^h3)
 //   +36 MULT128 scratch: six 64-bit intermediate products
 //     (r00, r01 at +36/+44; r10, r11 at +52/+60; r20, r21 at +68/+76)
@@ -81,7 +81,7 @@ DATA	rot3G<>+0x00(SB)/8, $0x0605040702010003
 DATA	rot3G<>+0x08(SB)/8, $0x0e0d0c0f0a09080b
 GLOBL	rot3G<>(SB), (NOPTR+RODATA), $16
 
-// bit-hole masks for the carry-less multiply (see ghash.go ghashMul).
+// bit-hole masks for the carry-less multiply (see ghash.gk ghashMul).
 DATA	mask1111<>+0(SB)/8, $0x1111111111111111
 GLOBL	mask1111<>(SB), (NOPTR+RODATA), $8
 
@@ -157,7 +157,7 @@ GLOBL   byteSwap32G<>(SB), (NOPTR+RODATA), $16
 	VBITSELV	V31, V23, V22, out
 
 // -----------------------------------------------------------------------
-// GHASH scalar macros — direct port of ghash.go.
+// GHASH scalar macros — direct port of ghash.gk.
 //
 // GHASHMUL(x, y, out): out = carryless(x,y), x/y are 32-bit values in
 // scalar regs. Clobbers R13-R21, R24-R27. Port of ghashMul().

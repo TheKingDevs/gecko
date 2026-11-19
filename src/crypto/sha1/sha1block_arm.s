@@ -1,14 +1,14 @@
-// Copyright 2014 The Go Authors. All rights reserved.
+// Copyright 2014 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 //
-// ARM version of md5block.go
+// ARM version of md5block.gk
 
 //go:build !purego
 
 #include "textflag.h"
 
-// SHA-1 block routine. See sha1block.go for Go equivalent.
+// SHA-1 block routine. See sha1block.gk for Gecko equivalent.
 //
 // There are 80 rounds of 4 types:
 //   - rounds 0-15 are type 1 and load data (ROUND1 macro).

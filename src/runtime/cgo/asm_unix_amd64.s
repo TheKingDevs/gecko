@@ -1,8 +1,8 @@
-// Copyright 2026 The Go Authors. All rights reserved.
+// Copyright 2026 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build goexperiment.cgobindings && (darwin || (linux && !android)) && amd64
+//go:build gkexperiment.cgobindings && (darwin || (linux && !android)) && amd64
 
 #include "go_asm.h"
 #include "textflag.h"
@@ -36,7 +36,7 @@ TEXT ·cgoCallTrampoline(SB),NOSPLIT|NOFRAME,$0-0
 
 TEXT _cgo_wait_runtime_init_done(SB),NOSPLIT|NOFRAME,$0-0
 	// Use LEAQ to avoid clobbering R15 (callee-saved in the C ABI)
-	// when dynamic linking rewrites global accesses via the GOT.
+	// when dynamic linking rewrites global accesses via the GKT.
 	LEAQ	·runtime_init_done(SB), AX
 	MOVL	(AX), AX
 	CMPL	AX, $2
@@ -76,8 +76,8 @@ TEXT ·pthreadKeyDestructor(SB),NOSPLIT|NOFRAME,$0-0
 TEXT ·x_cgo_threadentry(SB),NOSPLIT|NOFRAME,$0-0
 	PUSH_REGS_HOST_TO_ABI0()
 	XORPS	X15, X15
-#ifndef GOAMD64_v3
-#ifndef GOAMD64_v4
+#ifndef GKAMD64_v3
+#ifndef GKAMD64_v4
 	CMPB	internal∕cpu·X86+const_offsetX86HasAVX(SB), $1
 	JNE	2(PC)
 #endif

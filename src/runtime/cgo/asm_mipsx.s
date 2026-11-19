@@ -1,4 +1,4 @@
-// Copyright 2016 The Go Authors. All rights reserved.
+// Copyright 2016 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -33,7 +33,7 @@ TEXT crosscall2(SB),NOSPLIT|NOFRAME,$0
 
 	// Space for 9 caller-saved GPR + LR + 6 caller-saved FPR.
 	// O32 ABI allows us to smash 16 bytes argument area of caller frame.
-#ifndef GOMIPS_softfloat
+#ifndef GKMIPS_softfloat
 	SUBU	$(4*14+8*6-16), R29
 #else
 	SUBU	$(4*14-16), R29	// For soft-float, no FPR.
@@ -51,7 +51,7 @@ TEXT crosscall2(SB),NOSPLIT|NOFRAME,$0
 	MOVW	R23, (4*11)(R29)
 	MOVW	g, (4*12)(R29)
 	MOVW	R31, (4*13)(R29)
-#ifndef GOMIPS_softfloat
+#ifndef GKMIPS_softfloat
 	MOVD	F20, (4*14)(R29)
 	MOVD	F22, (4*14+8*1)(R29)
 	MOVD	F24, (4*14+8*2)(R29)
@@ -73,7 +73,7 @@ TEXT crosscall2(SB),NOSPLIT|NOFRAME,$0
 	MOVW	(4*11)(R29), R23
 	MOVW	(4*12)(R29), g
 	MOVW	(4*13)(R29), R31
-#ifndef GOMIPS_softfloat
+#ifndef GKMIPS_softfloat
 	MOVD	(4*14)(R29), F20
 	MOVD	(4*14+8*1)(R29), F22
 	MOVD	(4*14+8*2)(R29), F24

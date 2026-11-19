@@ -1,8 +1,8 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goexperiment.cgobindings
+//go:build !gkexperiment.cgobindings
 
 #ifdef __CYGWIN__
 #error "don't use the cygwin compiler to build native Windows programs; use MinGW instead"
@@ -103,7 +103,7 @@ x_cgo_notify_runtime_init_done(void* dummy) {
 // The traceback function, used when tracing C calls.
 static void (*cgo_traceback_function)(struct cgoTracebackArg*);
 
-// The context function, used when tracing back C calls into Go.
+// The context function, used when tracing back C calls into Gecko.
 static void (*cgo_context_function)(struct cgoContextArg*);
 
 // The symbolizer function, used when symbolizing C frames.
@@ -145,7 +145,7 @@ void x_cgo_call_traceback_function(struct cgoTracebackArg* arg) {
 }
 
 // Gets the context function to call to record the traceback context
-// when calling a Go function from C code.
+// when calling a Gecko function from C code.
 void (*(_cgo_get_context_function(void)))(struct cgoContextArg*) {
 	void (*ret)(struct cgoContextArg*);
 

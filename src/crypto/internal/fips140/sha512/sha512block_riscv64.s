@@ -1,4 +1,4 @@
-// Copyright 2023 The Go Authors. All rights reserved.
+// Copyright 2023 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -6,7 +6,7 @@
 
 #include "textflag.h"
 
-// SHA512 block routine. See sha512block.go for Go equivalent.
+// SHA512 block routine. See sha512block.gk for Gecko equivalent.
 //
 // The algorithm is detailed in FIPS 180-4:
 //

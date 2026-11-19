@@ -1,4 +1,4 @@
-// Copyright 2019 The Go Authors. All rights reserved.
+// Copyright 2019 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -8,7 +8,7 @@
 
 // s390x can copy/zero 1-256 bytes with a single instruction,
 // so there's no need for these, except to satisfy the prototypes
-// in stubs.go.
+// in stubs.gk.
 
 TEXT runtime·duffzero(SB),NOSPLIT|NOFRAME,$0-0
 	MOVD	$0, 2(R0)

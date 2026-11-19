@@ -1,4 +1,4 @@
-// Copyright 2021 The Go Authors. All rights reserved.
+// Copyright 2021 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -30,7 +30,7 @@
 // Needed to swap LXVD2X loads to the correct
 // byte order to work on POWER8.
 
-#ifdef GOARCH_ppc64
+#ifdef GKARCH_ppc64
 DATA byteswap<>+0(SB)/8, $0x0001020304050607
 DATA byteswap<>+8(SB)/8, $0x08090a0b0c0d0e0f
 #else
@@ -52,7 +52,7 @@ TEXT ·Index<ABIInternal>(SB),NOSPLIT|NOFRAME,$0-56
 	MOVD R6, R5             // R5 = separator pointer
 	MOVD R7, R6             // R6 = separator length
 
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	MOVBZ internal∕cpu·PPC64+const_offsetPPC64HasPOWER9(SB), R7
 	CMP   R7, $1
 	BNE   power8
@@ -67,7 +67,7 @@ TEXT ·IndexString<ABIInternal>(SB),NOSPLIT|NOFRAME,$0-40
 	// R5 = separator pointer
 	// R6 = separator length
 
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	MOVBZ internal∕cpu·PPC64+const_offsetPPC64HasPOWER9(SB), R7
 	CMP   R7, $1
 	BNE   power8
@@ -434,7 +434,7 @@ TEXT indexbodyp9<>(SB), NOSPLIT|NOFRAME, $0
 	CMP      R6, $0                // Check sep len
 	BEQ      notfound              // sep len 0 -- not found
 	MOVD     R3, R7                // Copy of string addr
-#ifndef GOPPC64_power10
+#ifndef GKPPC64_power10
 	MOVD     $16, R16              // Index value 16
 	MOVD     $17, R17              // Index value 17
 	MOVD     $18, R18              // Index value 18
@@ -446,7 +446,7 @@ TEXT indexbodyp9<>(SB), NOSPLIT|NOFRAME, $0
 	MOVD   $1, R19             // Index value 1
 	CMP    R6, $16, CR4        // CR4 for len(sep) >= 16
 	BGE    CR4, loadge16       // Load for len(sep) >= 16
-#ifndef GOPPC64_power10
+#ifndef GKPPC64_power10
 	SUB    R6, R16, R9         // 16-len of sep
 	SLD    $3, R9              // Set up for VSLO
 	MTVSRD R9, V9              // Set up for VSLO
@@ -458,7 +458,7 @@ loadge16:
 	ADD   R9, R6, R10 // Add sep len
 	CMP   R10, $16    // Check if sep len+offset > 16
 	BGT   sepcross16  // Sep crosses 16 byte boundary
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	LXVLL   R5, R14, V0     // Load separator
 #else
 	RLDICR  $0, R5, $59, R8 // Adjust addr to 16 byte container
@@ -471,7 +471,7 @@ loadge16:
 #endif
 	BR  index2plus
 sepcross16:
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	LXVLL   R5, R14, V0     // Load separator
 #else
 	LXVB16X (R5)(R0), V0    // Load 16 bytes @R5 into V0\
@@ -667,7 +667,7 @@ index2to16:
 	VSPLTISB $0, V10            // Clear
 	BGT index2to16tail
 
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	ADD     $3,R7, R17          // Base+3
 	ADD     $2,R7, R8           // Base+2
 	ADD     $1,R7, R10          // Base+1
@@ -678,7 +678,7 @@ index2to16:
 
 index2to16loop:
 
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	LXVLL  R7, R14, V8          // Load next 16 bytes of string  from Base
 	LXVLL  R10, R14, V9         // Load next 16 bytes of string from Base+1
 	LXVLL  R8, R14, V11         // Load next 16 bytes of string from Base+2
@@ -705,7 +705,7 @@ index2to16loop:
 	BLT     CR6, found4        // All equal while comparing 3rd index
 
 	ADD        $4, R7          // Update ptr to next 4 bytes
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	ADD        $4, R17         // Update ptr to next 4 bytes
 	ADD        $4, R8          // Update ptr to next 4 bytes
 	ADD        $4, R10         // Update ptr to next 4 bytes
@@ -718,7 +718,7 @@ index2to16loop:
 	PCALIGN    $32
 	// <19 bytes left, post process the remaining string
 index2to16tail:
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 index2to16next_p10:
 	LXVLL   R7,R14, V1       // Load 16 bytes @R7 into V1
 	VCMPEQUBCC V1, V0, V3      // Compare sep and partial string
@@ -786,7 +786,7 @@ index2to16next:
 	BGT        notfound        // If at end, then not found
 	VSLDOI     $1, V1, V10, V1 // Shift string left by 1 byte
 	BR         index2to16next  // Check the next partial string
-#endif // Tail processing if GOPPC64!=power10
+#endif // Tail processing if GKPPC64!=power10
 
 index17plus:
 	CMP      R6, $32       // Check if 17 < len(sep) <= 32

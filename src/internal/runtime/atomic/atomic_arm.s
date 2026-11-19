@@ -1,4 +1,4 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -15,7 +15,7 @@
 //		return false
 //	}
 //
-// To implement ·cas in sys_$GOOS_arm.s
+// To implement ·cas in sys_$GKOS_arm.s
 // using the native instructions, use:
 //
 //	TEXT ·cas(SB),NOSPLIT,$0
@@ -30,7 +30,7 @@ casl:
 	CMP	R0, R2
 	BNE	casfail
 
-#ifndef GOARM_7
+#ifndef GKARM_7
 	MOVB	internal∕cpu·ARM+const_offsetARMHasV7Atomics(SB), R11
 	CMP	$0, R11
 	BEQ	2(PC)
@@ -42,7 +42,7 @@ casl:
 	BNE	casl
 	MOVW	$1, R0
 
-#ifndef GOARM_7
+#ifndef GKARM_7
 	CMP	$0, R11
 	BEQ	2(PC)
 #endif
@@ -129,7 +129,7 @@ TEXT ·Xchgint64(SB),NOSPLIT,$-4-20
 // 64-bit atomics
 // The native ARM implementations use LDREXD/STREXD, which are
 // available on ARMv6k or later. We use them only on ARMv7.
-// On older ARM, we use Go implementations which simulate 64-bit
+// On older ARM, we use Gecko implementations which simulate 64-bit
 // atomics with locks.
 TEXT armCas64<>(SB),NOSPLIT,$0-21
 	// addr is already in R1
@@ -283,7 +283,7 @@ xchg8loop:
 	RET
 
 // The following functions all panic if their address argument isn't
-// 8-byte aligned. Since we're calling back into Go code to do this,
+// 8-byte aligned. Since we're calling back into Gecko code to do this,
 // we have to cooperate with stack unwinding. In the normal case, the
 // functions tail-call into the appropriate implementation, which
 // means they must not open a frame. Hence, when they go down the
@@ -305,7 +305,7 @@ TEXT ·Cas64(SB),NOSPLIT,$-4-21
 	MOVW	addr+0(FP), R1
 	CHECK_ALIGN
 
-#ifndef GOARM_7
+#ifndef GKARM_7
 	MOVB	internal∕cpu·ARM+const_offsetARMHasV7Atomics(SB), R11
 	CMP	$1, R11
 	BEQ	2(PC)
@@ -318,7 +318,7 @@ TEXT ·Xadd64(SB),NOSPLIT,$-4-20
 	MOVW	addr+0(FP), R1
 	CHECK_ALIGN
 
-#ifndef GOARM_7
+#ifndef GKARM_7
 	MOVB	internal∕cpu·ARM+const_offsetARMHasV7Atomics(SB), R11
 	CMP	$1, R11
 	BEQ	2(PC)
@@ -331,7 +331,7 @@ TEXT ·Xchg64(SB),NOSPLIT,$-4-20
 	MOVW	addr+0(FP), R1
 	CHECK_ALIGN
 
-#ifndef GOARM_7
+#ifndef GKARM_7
 	MOVB	internal∕cpu·ARM+const_offsetARMHasV7Atomics(SB), R11
 	CMP	$1, R11
 	BEQ	2(PC)
@@ -344,7 +344,7 @@ TEXT ·Load64(SB),NOSPLIT,$-4-12
 	MOVW	addr+0(FP), R1
 	CHECK_ALIGN
 
-#ifndef GOARM_7
+#ifndef GKARM_7
 	MOVB	internal∕cpu·ARM+const_offsetARMHasV7Atomics(SB), R11
 	CMP	$1, R11
 	BEQ	2(PC)
@@ -357,7 +357,7 @@ TEXT ·Store64(SB),NOSPLIT,$-4-12
 	MOVW	addr+0(FP), R1
 	CHECK_ALIGN
 
-#ifndef GOARM_7
+#ifndef GKARM_7
 	MOVB	internal∕cpu·ARM+const_offsetARMHasV7Atomics(SB), R11
 	CMP	$1, R11
 	BEQ	2(PC)
@@ -371,7 +371,7 @@ TEXT ·And8(SB),NOSPLIT,$-4-5
 
 // Uses STREXB/LDREXB that is armv6k or later.
 // For simplicity we only enable this on armv7.
-#ifndef GOARM_7
+#ifndef GKARM_7
 	MOVB	internal∕cpu·ARM+const_offsetARMHasV7Atomics(SB), R11
 	CMP	$1, R11
 	BEQ	2(PC)
@@ -385,7 +385,7 @@ TEXT ·Or8(SB),NOSPLIT,$-4-5
 
 // Uses STREXB/LDREXB that is armv6k or later.
 // For simplicity we only enable this on armv7.
-#ifndef GOARM_7
+#ifndef GKARM_7
 	MOVB	internal∕cpu·ARM+const_offsetARMHasV7Atomics(SB), R11
 	CMP	$1, R11
 	BEQ	2(PC)
@@ -399,7 +399,7 @@ TEXT ·Xchg8(SB),NOSPLIT,$-4-9
 
 	// Uses STREXB/LDREXB that is armv6k or later.
 	// For simplicity we only enable this on armv7.
-#ifndef GOARM_7
+#ifndef GKARM_7
 	MOVB	internal∕cpu·ARM+const_offsetARMHasV7Atomics(SB), R11
 	CMP	$1, R11
 	BEQ	2(PC)

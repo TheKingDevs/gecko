@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Copyright 2015 The Go Authors. All rights reserved.
+# Copyright 2015 The Gecko Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
 # Usage: buildall.bash [-e] [pattern]
 #
-# buildall.bash builds the standard library for all Go-supported
+# buildall.bash builds the standard library for all Gecko-supported
 # architectures.
 #
-# Originally the Go build system used it as a smoke test to quickly
+# Originally the Gecko build system used it as a smoke test to quickly
 # flag portability issues in builders named "misc-compile" or "all-compile".
 # As of CL 464955, the build system uses make.bash -compile-only instead,
 # so this script no longer runs in any automated fashion.
@@ -17,7 +17,7 @@
 #   -e: stop at first failure
 
 if [ ! -f run.bash ]; then
-	echo 'buildall.bash must be run from $GOROOT/src' 1>&2
+	echo 'buildall.bash must be run from $GKROOT/src' 1>&2
 	exit 1
 fi
 
@@ -37,10 +37,10 @@ if [ "$pattern" = "" ]; then
 fi
 
 ./make.bash || exit 1
-GOROOT="$(cd .. && pwd)"
+GKROOT="$(cd .. && pwd)"
 
 gettargets() {
-	../bin/go tool dist list | sed -e 's|/|-|' |
+	../bin/gecko tool dist list | sed -e 's|/|-|' |
 		grep -E -v '^(android|ios)' # need C toolchain even for cross-compiling
 	echo linux-arm-arm5
 }
@@ -66,18 +66,18 @@ for target in $targets
 do
 	echo ""
 	echo "### Building $target"
-	export GOOS=$(echo $target | sed 's/-.*//')
-	export GOARCH=$(echo $target | sed 's/.*-//')
-	unset GOARM
-	if [ "$GOARCH" = "arm5" ]; then
-		export GOARCH=arm
-		export GOARM=5
+	export GKOS=$(echo $target | sed 's/-.*//')
+	export GKARCH=$(echo $target | sed 's/.*-//')
+	unset GKARM
+	if [ "$GKARCH" = "arm5" ]; then
+		export GKARCH=arm
+		export GKARM=5
 	fi
 
 	# Build and vet everything.
-	# cmd/go/internal/work/exec.go enables the same vet flags during go test of std cmd
+	# cmd/gecko/internal/work/exec.gk enables the same vet flags during gecko test of std cmd
 	# and should be kept in sync with any vet flag changes here.
-	if ! "$GOROOT/bin/go" build std cmd || ! "$GOROOT/bin/go" vet -unsafeptr=false std cmd; then
+	if ! "$GKROOT/bin/gecko" build std cmd || ! "$GKROOT/bin/gecko" vet -unsafeptr=false std cmd; then
 		failed=true
 		if $sete; then
 			exit 1

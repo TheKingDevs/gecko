@@ -1,7 +1,7 @@
 # test2json test artifacts
 
 This directory contains test artifacts for `TestGolden` in
-[test2json_test.go](../test2json_test.go). For each set of `<test>.*` files:
+[test2json_test.gk](../test2json_test.gk). For each set of `<test>.*` files:
 
 - If `<test>.src` is present, TestGolden executes it as a script test and verifies
   that the output matches `<test>.test`. This verifies that the testing package

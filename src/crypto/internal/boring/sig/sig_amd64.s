@@ -1,4 +1,4 @@
-// Copyright 2017 The Go Authors. All rights reserved.
+// Copyright 2017 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -12,7 +12,7 @@
 // then a randomly-chosen 24-byte sequence, and finally a return instruction
 // (the target of the jump).
 //
-// These sequences are known to rsc.io/goversion.
+// These sequences are known to rsc.io/gkversion.
 
 #define START \
 	BYTE $0xEB; BYTE $0x1D; BYTE $0xF4; BYTE $0x48; BYTE $0xF4; BYTE $0x4B; BYTE $0xF4
@@ -31,7 +31,7 @@ TEXT ·BoringCrypto(SB),NOSPLIT,$0
 	BYTE $0x1D; BYTE $0x2F; BYTE $0x19; BYTE $0x50;
 	END
 
-// StandardCrypto indicates that standard Go crypto is present.
+// StandardCrypto indicates that standard Gecko crypto is present.
 TEXT ·StandardCrypto(SB),NOSPLIT,$0
 	START
 	BYTE $0xba; BYTE $0xee; BYTE $0x4d; BYTE $0xfa;

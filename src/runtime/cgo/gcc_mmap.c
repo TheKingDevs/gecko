@@ -1,8 +1,8 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goexperiment.cgobindings && ((linux && (amd64 || arm64 || loong64 || ppc64le || riscv64)) || (freebsd && amd64)) || goexperiment.cgobindings && ((linux && (loong64 || ppc64le || riscv64 || (android && (amd64 || arm64)))) || (freebsd && amd64))
+//go:build !gkexperiment.cgobindings && ((linux && (amd64 || arm64 || loong64 || ppc64le || riscv64)) || (freebsd && amd64)) || gkexperiment.cgobindings && ((linux && (loong64 || ppc64le || riscv64 || (android && (amd64 || arm64)))) || (freebsd && amd64))
 
 #include <errno.h>
 #include <stdint.h>
@@ -19,7 +19,7 @@ x_cgo_mmap(void *addr, uintptr_t length, int32_t prot, int32_t flags, int32_t fd
 	p = mmap(addr, length, prot, flags, fd, offset);
 	_cgo_tsan_release();
 	if (p == MAP_FAILED) {
-		/* This is what the Go code expects on failure.  */
+		/* This is what the Gecko code expects on failure.  */
 		return (uintptr_t)errno;
 	}
 	return (uintptr_t)p;
@@ -33,7 +33,7 @@ x_cgo_munmap(void *addr, uintptr_t length) {
 	r = munmap(addr, length);
 	_cgo_tsan_release();
 	if (r < 0) {
-		/* The Go runtime is not prepared for munmap to fail.  */
+		/* The Gecko runtime is not prepared for munmap to fail.  */
 		abort();
 	}
 }

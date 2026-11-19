@@ -1,1 +1,1 @@
-// This file is needed to make "go build" work for package with external functions.
+// This file is needed to make "gecko build" work for package with external functions.

@@ -1,4 +1,4 @@
-// Copyright 2023 The Go Authors. All rights reserved.
+// Copyright 2023 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -6,21 +6,21 @@
 
 // ChaCha8 is ChaCha with 8 rounds.
 // See https://cr.yp.to/chacha/chacha-20080128.pdf.
-// See chacha8_generic.go for additional details.
+// See chacha8_generic.gk for additional details.
 
 // ROL rotates the uint32s in register R left by N bits, using temporary T.
 #define ROL(N, R, T) \
 	MOVO R, T; PSLLL $(N), T; PSRLL $(32-(N)), R; PXOR T, R
 
 // ROL16 rotates the uint32s in register R left by 16, using temporary T if needed.
-#ifdef GOAMD64_v2
+#ifdef GKAMD64_v2
 #define ROL16(R, T) PSHUFB ·rol16<>(SB), R
 #else
 #define ROL16(R, T) ROL(16, R, T)
 #endif
 
 // ROL8 rotates the uint32s in register R left by 8, using temporary T if needed.
-#ifdef GOAMD64_v2
+#ifdef GKAMD64_v2
 #define ROL8(R, T) PSHUFB ·rol8<>(SB), R
 #else
 #define ROL8(R, T) ROL(8, R, T)
@@ -65,7 +65,7 @@ TEXT ·block<ABIInternal>(SB), NOSPLIT, $16
 
 	// Load counter into bottom left cell.
 	// Each stripe gets a different counter: 0, 1, 2, 3.
-	// (PINSRD is not available in GOAMD64_v1,
+	// (PINSRD is not available in GKAMD64_v1,
 	// so just do it in memory on all systems.
 	// This is not on the critical path.)
 	MOVL CX, 0(SP)

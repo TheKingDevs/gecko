@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Copyright 2019 The Go Authors. All rights reserved.
+# Copyright 2019 The Gecko Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
@@ -24,4 +24,4 @@ knownfolders="$(printf '%s\n' "/mnt/c/Program Files (x86)/Windows Kits/"/*/Inclu
 			$(( "${BASH_REMATCH[9]}" )) $(( "${BASH_REMATCH[10]}" )) $(( "${BASH_REMATCH[11]}" )) $(( "${BASH_REMATCH[12]}" ))
 	done < "$knownfolders"
 	echo ")"
-} | gofmt > "zknownfolderids_windows.go"
+} | gkfmt > "zknownfolderids_windows.gk"

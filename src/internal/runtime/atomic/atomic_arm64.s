@@ -1,4 +1,4 @@
-// Copyright 2014 The Go Authors. All rights reserved.
+// Copyright 2014 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -128,14 +128,14 @@ TEXT ·Store64(SB), NOSPLIT, $0-16
 TEXT ·Xchg8(SB), NOSPLIT, $0-17
 	MOVD	ptr+0(FP), R0
 	MOVB	new+8(FP), R1
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
 	SWPALB	R1, (R0), R2
 	MOVB	R2, ret+16(FP)
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXRB	(R0), R2
 	STLXRB	R1, (R0), R3
@@ -152,14 +152,14 @@ load_store_loop:
 TEXT ·Xchg(SB), NOSPLIT, $0-20
 	MOVD	ptr+0(FP), R0
 	MOVW	new+8(FP), R1
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
 	SWPALW	R1, (R0), R2
 	MOVW	R2, ret+16(FP)
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXRW	(R0), R2
 	STLXRW	R1, (R0), R3
@@ -176,14 +176,14 @@ load_store_loop:
 TEXT ·Xchg64(SB), NOSPLIT, $0-24
 	MOVD	ptr+0(FP), R0
 	MOVD	new+8(FP), R1
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
 	SWPALD	R1, (R0), R2
 	MOVD	R2, ret+16(FP)
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXR	(R0), R2
 	STLXR	R1, (R0), R3
@@ -204,7 +204,7 @@ TEXT ·Cas(SB), NOSPLIT, $0-17
 	MOVD	ptr+0(FP), R0
 	MOVW	old+8(FP), R1
 	MOVW	new+12(FP), R2
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
@@ -214,7 +214,7 @@ TEXT ·Cas(SB), NOSPLIT, $0-17
 	CSET	EQ, R0
 	MOVB	R0, ret+16(FP)
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXRW	(R0), R3
 	CMPW	R1, R3
@@ -239,7 +239,7 @@ TEXT ·Cas64(SB), NOSPLIT, $0-25
 	MOVD	ptr+0(FP), R0
 	MOVD	old+8(FP), R1
 	MOVD	new+16(FP), R2
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
@@ -249,7 +249,7 @@ TEXT ·Cas64(SB), NOSPLIT, $0-25
 	CSET	EQ, R0
 	MOVB	R0, ret+24(FP)
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXR	(R0), R3
 	CMP	R1, R3
@@ -269,7 +269,7 @@ ok:
 TEXT ·Xadd(SB), NOSPLIT, $0-20
 	MOVD	ptr+0(FP), R0
 	MOVW	delta+8(FP), R1
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
@@ -277,7 +277,7 @@ TEXT ·Xadd(SB), NOSPLIT, $0-20
 	ADD 	R1, R2
 	MOVW	R2, ret+16(FP)
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXRW	(R0), R2
 	ADDW	R2, R1, R2
@@ -294,7 +294,7 @@ load_store_loop:
 TEXT ·Xadd64(SB), NOSPLIT, $0-24
 	MOVD	ptr+0(FP), R0
 	MOVD	delta+8(FP), R1
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
@@ -302,7 +302,7 @@ TEXT ·Xadd64(SB), NOSPLIT, $0-24
 	ADD 	R1, R2
 	MOVD	R2, ret+16(FP)
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXR	(R0), R2
 	ADD	R2, R1, R2
@@ -324,14 +324,14 @@ TEXT ·Xchguintptr(SB), NOSPLIT, $0-24
 TEXT ·And8(SB), NOSPLIT, $0-9
 	MOVD	ptr+0(FP), R0
 	MOVB	val+8(FP), R1
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
 	MVN 	R1, R2
 	LDCLRALB	R2, (R0), R3
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXRB	(R0), R2
 	AND	R1, R2
@@ -343,13 +343,13 @@ load_store_loop:
 TEXT ·Or8(SB), NOSPLIT, $0-9
 	MOVD	ptr+0(FP), R0
 	MOVB	val+8(FP), R1
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
 	LDORALB	R1, (R0), R2
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXRB	(R0), R2
 	ORR	R1, R2
@@ -362,14 +362,14 @@ load_store_loop:
 TEXT ·And(SB), NOSPLIT, $0-12
 	MOVD	ptr+0(FP), R0
 	MOVW	val+8(FP), R1
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
 	MVN 	R1, R2
 	LDCLRALW	R2, (R0), R3
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXRW	(R0), R2
 	AND	R1, R2
@@ -382,13 +382,13 @@ load_store_loop:
 TEXT ·Or(SB), NOSPLIT, $0-12
 	MOVD	ptr+0(FP), R0
 	MOVW	val+8(FP), R1
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
 	LDORALW	R1, (R0), R2
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXRW	(R0), R2
 	ORR	R1, R2
@@ -401,14 +401,14 @@ load_store_loop:
 TEXT ·Or32(SB), NOSPLIT, $0-20
 	MOVD	ptr+0(FP), R0
 	MOVW	val+8(FP), R1
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
 	LDORALW	R1, (R0), R2
 	MOVD	R2, ret+16(FP)
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXRW	(R0), R2
 	ORR	R1, R2, R3
@@ -422,7 +422,7 @@ load_store_loop:
 TEXT ·And32(SB), NOSPLIT, $0-20
 	MOVD	ptr+0(FP), R0
 	MOVW	val+8(FP), R1
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
@@ -430,7 +430,7 @@ TEXT ·And32(SB), NOSPLIT, $0-20
 	LDCLRALW	R2, (R0), R3
 	MOVD	R3, ret+16(FP)
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXRW	(R0), R2
 	AND	R1, R2, R3
@@ -444,14 +444,14 @@ load_store_loop:
 TEXT ·Or64(SB), NOSPLIT, $0-24
 	MOVD	ptr+0(FP), R0
 	MOVD	val+8(FP), R1
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
 	LDORALD	R1, (R0), R2
 	MOVD	R2, ret+16(FP)
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXR	(R0), R2
 	ORR	R1, R2, R3
@@ -465,7 +465,7 @@ load_store_loop:
 TEXT ·And64(SB), NOSPLIT, $0-24
 	MOVD	ptr+0(FP), R0
 	MOVD	val+8(FP), R1
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 	MOVBU	internal∕cpu·ARM64+const_offsetARM64HasATOMICS(SB), R4
 	CBZ 	R4, load_store_loop
 #endif
@@ -473,7 +473,7 @@ TEXT ·And64(SB), NOSPLIT, $0-24
 	LDCLRALD	R2, (R0), R3
 	MOVD	R3, ret+16(FP)
 	RET
-#ifndef GOARM64_LSE
+#ifndef GKARM64_LSE
 load_store_loop:
 	LDAXR	(R0), R2
 	AND	R1, R2, R3

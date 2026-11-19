@@ -1,8 +1,8 @@
-// Copyright 2026 The Go Authors. All rights reserved.
+// Copyright 2026 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build goexperiment.cgobindings && windows && amd64
+//go:build gkexperiment.cgobindings && windows && amd64
 
 #include "go_asm.h"
 #include "textflag.h"
@@ -33,7 +33,7 @@ TEXT ·cgoCallTrampoline(SB),NOSPLIT|NOFRAME,$0-0
 
 // On Windows we call the ABIInternal targets directly rather than going
 // through an ABI0 wrapper: the compiler-generated ABI0 wrapper loads g from
-// static TLS, which may be null on C threads created before a c-shared Go DLL
+// static TLS, which may be null on C threads created before a c-shared Gecko DLL
 // is loaded via LoadLibrary.
 
 TEXT _cgo_wait_runtime_init_done(SB),NOSPLIT,$0-0
@@ -50,8 +50,8 @@ TEXT _cgo_wait_runtime_init_done(SB),NOSPLIT,$0-0
 slow:
 	PUSH_REGS_HOST_TO_ABI0()
 	XORPS	X15, X15
-#ifndef GOAMD64_v3
-#ifndef GOAMD64_v4
+#ifndef GKAMD64_v3
+#ifndef GKAMD64_v4
 	CMPB	internal∕cpu·X86+const_offsetX86HasAVX(SB), $1
 	JNE	2(PC)
 #endif
@@ -69,8 +69,8 @@ TEXT _cgo_release_context(SB),NOSPLIT,$0-0
 	ADJSP	$8		// spill slot for ctxt argument
 	MOVQ	CX, AX
 	XORPS	X15, X15
-#ifndef GOAMD64_v3
-#ifndef GOAMD64_v4
+#ifndef GKAMD64_v3
+#ifndef GKAMD64_v4
 	CMPB	internal∕cpu·X86+const_offsetX86HasAVX(SB), $1
 	JNE	2(PC)
 #endif

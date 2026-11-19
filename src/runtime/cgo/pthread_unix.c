@@ -1,8 +1,8 @@
-// Copyright 2025 The Go Authors. All rights reserved.
+// Copyright 2025 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goexperiment.cgobindings && unix
+//go:build !gkexperiment.cgobindings && unix
 
 #ifndef _GNU_SOURCE // pthread_getattr_np
 #define _GNU_SOURCE
@@ -127,8 +127,8 @@ x_cgo_getstackbound(uintptr bounds[2])
 #endif
 	pthread_attr_destroy(&attr);
 
-	// bounds points into the Go stack. TSAN can't see the synchronization
-	// in Go around stack reuse.
+	// bounds points into the Gecko stack. TSAN can't see the synchronization
+	// in Gecko around stack reuse.
 	_cgo_tsan_acquire();
 	bounds[0] = (uintptr)addr;
 	bounds[1] = (uintptr)addr + size;

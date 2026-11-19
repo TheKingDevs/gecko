@@ -1,4 +1,4 @@
-// Copyright 2022 The Go Authors. All rights reserved.
+// Copyright 2022 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -204,7 +204,7 @@ TEXT runtime·mincore<ABIInternal>(SB),NOSPLIT,$0
 
 // func walltime() (sec int64, nsec int32)
 TEXT runtime·walltime<ABIInternal>(SB),NOSPLIT,$24
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	MOVW	g_secret(g), R23
 	BEQ	R23, nosecret
 	JAL	·secretEraseRegisters(SB)
@@ -285,7 +285,7 @@ fallback:
 
 // func nanotime1() int64
 TEXT runtime·nanotime1<ABIInternal>(SB),NOSPLIT,$24
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	MOVW	g_secret(g), R23
 	BEQ	R23, nosecret
 	JAL	·secretEraseRegisters(SB)
@@ -411,7 +411,7 @@ TEXT runtime·sigfwd<ABIInternal>(SB),NOSPLIT,$0
 // func sigtramp(signo, ureg, ctxt unsafe.Pointer)
 TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME,$168
 	// Save callee-save registers in the case of signal forwarding.
-	// Please refer to https://golang.org/issue/31827 .
+	// Please refer to https://github.com/TheKingDevs/gecko/issue/31827 .
 	SAVE_R22_TO_R31((4*8))
 	SAVE_F24_TO_F31((14*8))
 
@@ -448,7 +448,7 @@ TEXT runtime·sigprofNonGoWrapper<>(SB),NOSPLIT,$168
 // Called from c-abi, R4: sig, R5: info, R6: cxt
 TEXT runtime·cgoSigtramp(SB),NOSPLIT|NOFRAME,$0
 	// The stack unwinder, presumably written in C, may not be able to
-	// handle Go frame correctly. So, this function is NOFRAME, and we
+	// handle Gecko frame correctly. So, this function is NOFRAME, and we
 	// save/restore LR manually.
 	MOVV	R1, R12
 	// Save R30, g because they will be clobbered,
@@ -503,7 +503,7 @@ sigtramp:
 	JMP	runtime·sigtramp(SB)
 
 sigtrampnog:
-	// Signal arrived on a non-Go thread. If this is SIGPROF, get a
+	// Signal arrived on a non-Gecko thread. If this is SIGPROF, get a
 	// stack trace.
 	MOVW    $27, R15 // 27 == SIGPROF
 	BNE     R4, R15, sigtramp
@@ -676,19 +676,19 @@ TEXT runtime·sbrk0<ABIInternal>(SB),NOSPLIT,$0
 	SYSCALL
 	RET
 
-// unimplemented, only needed for android; declared in stubs_linux.go
+// unimplemented, only needed for android; declared in stubs_linux.gk
 TEXT runtime·access(SB),$0-20
 	MOVV	R0, 2(R0)
 	MOVW	R0, ret+16(FP) // for vet
 	RET
 
-// unimplemented, only needed for android; declared in stubs_linux.go
+// unimplemented, only needed for android; declared in stubs_linux.gk
 TEXT runtime·connect(SB),$0-28
 	MOVV	R0, 2(R0)
 	MOVW	R0, ret+24(FP) // for vet
 	RET
 
-// unimplemented, only needed for android; declared in stubs_linux.go
+// unimplemented, only needed for android; declared in stubs_linux.gk
 TEXT runtime·socket(SB),$0-20
 	MOVV	R0, 2(R0)
 	MOVW	R0, ret+16(FP) // for vet
@@ -734,5 +734,5 @@ restore:
 	MOVV	R25, m_vdsoSP(R24)
 	MOVV	8(R3), R25
 	MOVV	R25, m_vdsoPC(R24)
-	NOP	R4 // Satisfy go vet, since the return value comes from the vDSO function.
+	NOP	R4 // Satisfy gecko vet, since the return value comes from the vDSO function.
 	RET

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Copyright 2013 The Go Authors. All rights reserved.
+# Copyright 2013 The Gecko Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
 # race.bash tests the standard library under the race detector.
-# https://golang.org/doc/articles/race_detector.html
+# https://github.com/TheKingDevs/gecko/doc/articles/race_detector.html
 
 set -e
 
@@ -29,9 +29,9 @@ case $(uname -s -m) in
 esac
 
 if [ ! -f make.bash ]; then
-	echo 'race.bash must be run from $GOROOT/src' 1>&2
+	echo 'race.bash must be run from $GKROOT/src' 1>&2
 	exit 1
 fi
 . ./make.bash --no-banner
-go install -race std
-go tool dist test -race
+gecko install -race std
+gecko tool dist test -race

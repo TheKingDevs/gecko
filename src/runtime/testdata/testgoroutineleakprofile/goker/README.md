@@ -1,7 +1,7 @@
 # GoKer
 
 The following examples are obtained from the publication
-"GoBench: A Benchmark Suite of Real-World Go Concurrency Bugs"
+"GoBench: A Benchmark Suite of Real-World Gecko Concurrency Bugs"
 (doi:10.1109/CGO51591.2021.9370317).
 
 **Authors**
@@ -49,7 +49,7 @@ The entries below document each of the corresponding leaks.
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#10214]|[pull request]|[patch]| Resource | AB-BA leak |
 
-[cockroach#10214]:(cockroach10214_test.go)
+[cockroach#10214]:(cockroach10214_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/10214/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/10214
 
@@ -85,7 +85,7 @@ s.mu.replicas[0].raftMu.Lock() [L2]     .
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#1055]|[pull request]|[patch]| Mixed | Channel & WaitGroup |
 
-[cockroach#1055]:(cockroach1055_test.go)
+[cockroach#1055]:(cockroach1055_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/1055/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/1055
 
@@ -139,7 +139,7 @@ go func() [G3]          .                          .                          .
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#10790]|[pull request]|[patch]| Communication | Channel & Context |
 
-[cockroach#10790]:(cockroach10790_test.go)
+[cockroach#10790]:(cockroach10790_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/10790/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/10790
 
@@ -171,7 +171,7 @@ r.beginCmds()       .               .
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#13197]|[pull request]|[patch]| Communication | Channel & Context |
 
-[cockroach#13197]:(cockroach13197_test.go)
+[cockroach#13197]:(cockroach13197_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/13197/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/13197
 
@@ -198,7 +198,7 @@ return          .
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#13755]|[pull request]|[patch]| Communication | Channel & Context |
 
-[cockroach#13755]:(cockroach13755_test.go)
+[cockroach#13755]:(cockroach13755_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/13755/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/13755
 
@@ -226,7 +226,7 @@ return                  .
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#1462]|[pull request]|[patch]| Mixed | Channel & WaitGroup |
 
-[cockroach#1462]:(cockroach1462_test.go)
+[cockroach#1462]:(cockroach1462_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/1462/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/1462
 
@@ -269,7 +269,7 @@ s.stop.Wait()                       .
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#16167]|[pull request]|[patch]| Resource | Double Locking |
 
-[cockroach#16167]:(cockroach16167_test.go)
+[cockroach#16167]:(cockroach16167_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/16167/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/16167
 
@@ -304,7 +304,7 @@ e.systemConfigMu.RLock() [L1]     .
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#18101]|[pull request]|[patch]| Resource | Double Locking |
 
-[cockroach#18101]:(cockroach18101_test.go)
+[cockroach#18101]:(cockroach18101_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/18101/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/18101
 
@@ -335,7 +335,7 @@ restore()
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#2448]|[pull request]|[patch]| Communication | Channel |
 
-[cockroach#2448]:(cockroach2448_test.go)
+[cockroach#2448]:(cockroach2448_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/2448/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/2448
 
@@ -387,7 +387,7 @@ select [
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#24808]|[pull request]|[patch]| Communication | Channel |
 
-[cockroach#24808]:(cockroach24808_test.go)
+[cockroach#24808]:(cockroach24808_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/24808/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/24808
 
@@ -414,7 +414,7 @@ compactor.ch <-
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#25456]|[pull request]|[patch]| Communication | Channel |
 
-[cockroach#25456]:(cockroach25456_test.go)
+[cockroach#25456]:(cockroach25456_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/25456/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/25456
 
@@ -441,7 +441,7 @@ G1
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#35073]|[pull request]|[patch]| Communication | Channel |
 
-[cockroach#35073]:(cockroach35073_test.go)
+[cockroach#35073]:(cockroach35073_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/35073/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/35073
 
@@ -459,7 +459,7 @@ to channel communication mismatch.
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#35931]|[pull request]|[patch]| Communication | Channel |
 
-[cockroach#35931]:(cockroach35931_test.go)
+[cockroach#35931]:(cockroach35931_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/35931/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/35931
 
@@ -482,7 +482,7 @@ message to the second stream, which was the one actually being read from.
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#3710]|[pull request]|[patch]| Resource | RWR Deadlock |
 
-[cockroach#3710]:(cockroach3710_test.go)
+[cockroach#3710]:(cockroach3710_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/3710/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/3710
 
@@ -518,7 +518,7 @@ s.mu.RLock()
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#584]|[pull request]|[patch]| Resource | Double Locking |
 
-[cockroach#584]:(cockroach584_test.go)
+[cockroach#584]:(cockroach584_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/584/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/584
 
@@ -545,7 +545,7 @@ g.mu.Lock() [L1]
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#6181]|[pull request]|[patch]| Resource | RWR Deadlock |
 
-[cockroach#6181]:(cockroach6181_test.go)
+[cockroach#6181]:(cockroach6181_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/6181/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/6181
 
@@ -582,7 +582,7 @@ return
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#7504]|[pull request]|[patch]| Resource | AB-BA Deadlock |
 
-[cockroach#7504]:(cockroach7504_test.go)
+[cockroach#7504]:(cockroach7504_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/7504/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/7504
 
@@ -615,7 +615,7 @@ lease.mu.Lock() [L1]      .
 | ---- | ---- | ---- | ---- | ---- |
 |[cockroach#9935]|[pull request]|[patch]| Resource | Double Locking |
 
-[cockroach#9935]:(cockroach9935_test.go)
+[cockroach#9935]:(cockroach9935_test.gk)
 [patch]:https://github.com/cockroachdb/cockroach/pull/9935/files
 [pull request]:https://github.com/cockroachdb/cockroach/pull/9935
 
@@ -631,7 +631,7 @@ This bug is caused by acquiring `l.mu.Lock()` twice.
 | ---- | ---- | ---- | ---- | ---- |
 |[etcd#10492]|[pull request]|[patch]| Resource | Double locking |
 
-[etcd#10492]:(etcd10492_test.go)
+[etcd#10492]:(etcd10492_test.gk)
 [patch]:https://github.com/etcd-io/etcd/pull/10492/files
 [pull request]:https://github.com/etcd-io/etcd/pull/10492
 
@@ -645,7 +645,7 @@ A simple double locking case for lines 19, 31.
 | ---- | ---- | ---- | ---- | ---- |
 |[etcd#5509]|[pull request]|[patch]| Resource | Double locking |
 
-[etcd#5509]:(etcd5509_test.go)
+[etcd#5509]:(etcd5509_test.gk)
 [patch]:https://github.com/etcd-io/etcd/pull/5509/files
 [pull request]:https://github.com/etcd-io/etcd/pull/5509
 
@@ -660,7 +660,7 @@ This causes any call to `client.Close()` to leak goroutines.
 | ---- | ---- | ---- | ---- | ---- |
 |[etcd#6708]|[pull request]|[patch]| Resource | Double locking |
 
-[etcd#6708]:(etcd6708_test.go)
+[etcd#6708]:(etcd6708_test.gk)
 [patch]:https://github.com/etcd-io/etcd/pull/6708/files
 [pull request]:https://github.com/etcd-io/etcd/pull/6708
 
@@ -674,7 +674,7 @@ Line 54, 49 double locking
 | ---- | ---- | ---- | ---- | ---- |
 |[etcd#6857]|[pull request]|[patch]| Communication | Channel |
 
-[etcd#6857]:(etcd6857_test.go)
+[etcd#6857]:(etcd6857_test.gk)
 [patch]:https://github.com/etcd-io/etcd/pull/6857/files
 [pull request]:https://github.com/etcd-io/etcd/pull/6857
 
@@ -707,7 +707,7 @@ return          .               .
 | ---- | ---- | ---- | ---- | ---- |
 |[etcd#6873]|[pull request]|[patch]| Mixed | Channel & Lock |
 
-[etcd#6873]:(etcd6873_test.go)
+[etcd#6873]:(etcd6873_test.gk)
 [patch]:https://github.com/etcd-io/etcd/pull/6873/files
 [pull request]:https://github.com/etcd-io/etcd/pull/6873
 
@@ -742,7 +742,7 @@ return
 | ---- | ---- | ---- | ---- | ---- |
 |[etcd#7492]|[pull request]|[patch]| Mixed | Channel & Lock |
 
-[etcd#7492]:(etcd7492_test.go)
+[etcd#7492]:(etcd7492_test.gk)
 [patch]:https://github.com/etcd-io/etcd/pull/7492/files
 [pull request]:https://github.com/etcd-io/etcd/pull/7492
 
@@ -780,7 +780,7 @@ tm.addSimpleTokenCh <- true           .
 | ---- | ---- | ---- | ---- | ---- |
 |[etcd#7902]|[pull request]|[patch]| Mixed | Channel & Lock |
 
-[etcd#7902]:(etcd7902_test.go)
+[etcd#7902]:(etcd7902_test.gk)
 [patch]:https://github.com/etcd-io/etcd/pull/7902/files
 [pull request]:https://github.com/etcd-io/etcd/pull/7902
 
@@ -822,9 +822,9 @@ wg.Wait()
 | ---- | ---- | ---- | ---- | ---- |
 |[grpc#1275]|[pull request]|[patch]| Communication | Channel |
 
-[grpc#1275]:(grpc1275_test.go)
-[patch]:https://github.com/grpc/grpc-go/pull/1275/files
-[pull request]:https://github.com/grpc/grpc-go/pull/1275
+[grpc#1275]:(grpc1275_test.gk)
+[patch]:https://github.com/grpc/grpc-gecko/pull/1275/files
+[pull request]:https://github.com/grpc/grpc-gecko/pull/1275
 
 ### Description
 
@@ -858,9 +858,9 @@ CloseStream()
 | ---- | ---- | ---- | ---- | ---- |
 |[grpc#1424]|[pull request]|[patch]| Communication | Channel |
 
-[grpc#1424]:(grpc1424_test.go)
-[patch]:https://github.com/grpc/grpc-go/pull/1424/files
-[pull request]:https://github.com/grpc/grpc-go/pull/1424
+[grpc#1424]:(grpc1424_test.gk)
+[patch]:https://github.com/grpc/grpc-gecko/pull/1424/files
+[pull request]:https://github.com/grpc/grpc-gecko/pull/1424
 
 ### Description
 
@@ -886,9 +886,9 @@ close()
 | ---- | ---- | ---- | ---- | ---- |
 |[grpc#1460]|[pull request]|[patch]| Mixed | Channel & Lock |
 
-[grpc#1460]:(grpc1460_test.go)
-[patch]:https://github.com/grpc/grpc-go/pull/1460/files
-[pull request]:https://github.com/grpc/grpc-go/pull/1460
+[grpc#1460]:(grpc1460_test.gk)
+[patch]:https://github.com/grpc/grpc-gecko/pull/1460/files
+[pull request]:https://github.com/grpc/grpc-gecko/pull/1460
 
 ### Description
 
@@ -918,9 +918,9 @@ t.mu.Lock()
 | ---- | ---- | ---- | ---- | ---- |
 |[grpc#3017]|[pull request]|[patch]| Resource | Missing unlock |
 
-[grpc#3017]:(grpc3017_test.go)
-[patch]:https://github.com/grpc/grpc-go/pull/3017/files
-[pull request]:https://github.com/grpc/grpc-go/pull/3017
+[grpc#3017]:(grpc3017_test.gk)
+[patch]:https://github.com/grpc/grpc-gecko/pull/3017/files
+[pull request]:https://github.com/grpc/grpc-gecko/pull/3017
 
 ### Description
 
@@ -962,9 +962,9 @@ go func() [G2]
 | ---- | ---- | ---- | ---- | ---- |
 |[grpc#660]|[pull request]|[patch]| Communication | Channel |
 
-[grpc#660]:(grpc660_test.go)
-[patch]:https://github.com/grpc/grpc-go/pull/660/files
-[pull request]:https://github.com/grpc/grpc-go/pull/660
+[grpc#660]:(grpc660_test.gk)
+[patch]:https://github.com/grpc/grpc-gecko/pull/660/files
+[pull request]:https://github.com/grpc/grpc-gecko/pull/660
 
 ### Description
 
@@ -989,9 +989,9 @@ return
 | ---- | ---- | ---- | ---- | ---- |
 |[grpc#795]|[pull request]|[patch]| Resource | Double locking |
 
-[grpc#795]:(grpc795_test.go)
-[patch]:https://github.com/grpc/grpc-go/pull/795/files
-[pull request]:https://github.com/grpc/grpc-go/pull/795
+[grpc#795]:(grpc795_test.gk)
+[patch]:https://github.com/grpc/grpc-gecko/pull/795/files
+[pull request]:https://github.com/grpc/grpc-gecko/pull/795
 
 ### Description
 
@@ -1003,9 +1003,9 @@ Line 20 is an execution path with a missing unlock.
 | ---- | ---- | ---- | ---- | ---- |
 |[grpc#862]|[pull request]|[patch]| Communication | Channel & Context |
 
-[grpc#862]:(grpc862_test.go)
-[patch]:https://github.com/grpc/grpc-go/pull/862/files
-[pull request]:https://github.com/grpc/grpc-go/pull/862
+[grpc#862]:(grpc862_test.gk)
+[patch]:https://github.com/grpc/grpc-gecko/pull/862/files
+[pull request]:https://github.com/grpc/grpc-gecko/pull/862
 
 ### Description
 
@@ -1031,7 +1031,7 @@ DialContext()
 | ---- | ---- | ---- | ---- | ---- |
 |[hugo#3251]|[pull request]|[patch]| Resource | RWR deadlock |
 
-[hugo#3251]:(hugo3251_test.go)
+[hugo#3251]:(hugo3251_test.gk)
 [patch]:https://github.com/gohugoio/hugo/pull/3251/files
 [pull request]:https://github.com/gohugoio/hugo/pull/3251
 
@@ -1072,7 +1072,7 @@ wg.Wait() [W1]
 | ---- | ---- | ---- | ---- | ---- |
 |[hugo#5379]|[pull request]|[patch]| Resource | Double locking |
 
-[hugo#5379]:(hugo5379_test.go)
+[hugo#5379]:(hugo5379_test.gk)
 [patch]:https://github.com/gohugoio/hugo/pull/5379/files
 [pull request]:https://github.com/gohugoio/hugo/pull/5379
 
@@ -1087,7 +1087,7 @@ acquire the same `Mutex` at line 66
 | ---- | ---- | ---- | ---- | ---- |
 |[istio#16224]|[pull request]|[patch]| Mixed | Channel & Lock |
 
-[istio#16224]:(istio16224_test.go)
+[istio#16224]:(istio16224_test.gk)
 [patch]:https://github.com/istio/istio/pull/16224/files
 [pull request]:https://github.com/istio/istio/pull/16224
 
@@ -1103,7 +1103,7 @@ further drains the same channel at 103.
 | ---- | ---- | ---- | ---- | ---- |
 |[istio#17860]|[pull request]|[patch]| Communication | Channel |
 
-[istio#17860]:(istio17860_test.go)
+[istio#17860]:(istio17860_test.gk)
 [patch]:https://github.com/istio/istio/pull/17860/files
 [pull request]:https://github.com/istio/istio/pull/17860
 
@@ -1117,7 +1117,7 @@ further drains the same channel at 103.
 | ---- | ---- | ---- | ---- | ---- |
 |[istio#18454]|[pull request]|[patch]| Communication | Channel & Context |
 
-[istio#18454]:(istio18454_test.go)
+[istio#18454]:(istio18454_test.gk)
 [patch]:https://github.com/istio/istio/pull/18454/files
 [pull request]:https://github.com/istio/istio/pull/18454
 
@@ -1125,7 +1125,7 @@ further drains the same channel at 103.
 
 `s.timer.Stop()` at line 56 and 61 can be called concurrency
 (i.e. from their entry point at line 104 and line 66).
-See [Timer](https://golang.org/pkg/time/#Timer).
+See [Timer](https://github.com/TheKingDevs/gecko/pkg/time/#Timer).
 
 ## Kubernetes/10182
 
@@ -1133,7 +1133,7 @@ See [Timer](https://golang.org/pkg/time/#Timer).
 | ---- | ---- | ---- | ---- | ---- |
 |[kubernetes#10182]|[pull request]|[patch]| Mixed | Channel & Lock |
 
-[kubernetes#10182]:(kubernetes10182_test.go)
+[kubernetes#10182]:(kubernetes10182_test.gk)
 [patch]:https://github.com/kubernetes/kubernetes/pull/10182/files
 [pull request]:https://github.com/kubernetes/kubernetes/pull/10182
 
@@ -1168,7 +1168,7 @@ s.podStatusesLock.Lock()
 | ---- | ---- | ---- | ---- | ---- |
 |[kubernetes#11298]|[pull request]|[patch]| Communication | Channel & Condition Variable |
 
-[kubernetes#11298]:(kubernetes11298_test.go)
+[kubernetes#11298]:(kubernetes11298_test.gk)
 [patch]:https://github.com/kubernetes/kubernetes/pull/11298/files
 [pull request]:https://github.com/kubernetes/kubernetes/pull/11298
 
@@ -1185,7 +1185,7 @@ guaranteed to unblock the `n.cond.Wait` at line 56.
 | ---- | ---- | ---- | ---- | ---- |
 |[kubernetes#13135]|[pull request]|[patch]| Resource | AB-BA deadlock |
 
-[kubernetes#13135]:(kubernetes13135_test.go)
+[kubernetes#13135]:(kubernetes13135_test.gk)
 [patch]:https://github.com/kubernetes/kubernetes/pull/13135/files
 [pull request]:https://github.com/kubernetes/kubernetes/pull/13135
 
@@ -1224,7 +1224,7 @@ return cacher                   .
 | ---- | ---- | ---- | ---- | ---- |
 |[kubernetes#1321]|[pull request]|[patch]| Mixed | Channel & Lock |
 
-[kubernetes#1321]:(kubernetes1321_test.go)
+[kubernetes#1321]:(kubernetes1321_test.gk)
 [patch]:https://github.com/kubernetes/kubernetes/pull/1321/files
 [pull request]:https://github.com/kubernetes/kubernetes/pull/1321
 
@@ -1266,7 +1266,7 @@ m.lock.Lock()
 | ---- | ---- | ---- | ---- | ---- |
 |[kubernetes#25331]|[pull request]|[patch]| Communication | Channel & Context |
 
-[kubernetes#25331]:(kubernetes25331_test.go)
+[kubernetes#25331]:(kubernetes25331_test.gk)
 [patch]:https://github.com/kubernetes/kubernetes/pull/25331/files
 [pull request]:https://github.com/kubernetes/kubernetes/pull/25331
 
@@ -1296,7 +1296,7 @@ wc.resultChan <-
 | ---- | ---- | ---- | ---- | ---- |
 |[kubernetes#26980]|[pull request]|[patch]| Mixed | Channel & Lock |
 
-[kubernetes#26980]:(kubernetes26980_test.go)
+[kubernetes#26980]:(kubernetes26980_test.gk)
 [patch]:https://github.com/kubernetes/kubernetes/pull/26980/files
 [pull request]:https://github.com/kubernetes/kubernetes/pull/26980
 
@@ -1311,7 +1311,7 @@ Another goroutine blocked at line 58 by acquiring the same `Mutex`.
 | ---- | ---- | ---- | ---- | ---- |
 |[kubernetes#30872]|[pull request]|[patch]| Resource | AB-BA deadlock |
 
-[kubernetes#30872]:(kubernetes30872_test.go)
+[kubernetes#30872]:(kubernetes30872_test.gk)
 [patch]:https://github.com/kubernetes/kubernetes/pull/30872/files
 [pull request]:https://github.com/kubernetes/kubernetes/pull/30872
 
@@ -1325,7 +1325,7 @@ The lock is acquired both at lines 92 and 157.
 | ---- | ---- | ---- | ---- | ---- |
 |[kubernetes#38669]|[pull request]|[patch]| Communication | Channel |
 
-[kubernetes#38669]:(kubernetes38669_test.go)
+[kubernetes#38669]:(kubernetes38669_test.gk)
 [patch]:https://github.com/kubernetes/kubernetes/pull/38669/files
 [pull request]:https://github.com/kubernetes/kubernetes/pull/38669
 
@@ -1339,7 +1339,7 @@ No sender for line 33.
 | ---- | ---- | ---- | ---- | ---- |
 |[kubernetes#5316]|[pull request]|[patch]| Communication | Channel |
 
-[kubernetes#5316]:(kubernetes5316_test.go)
+[kubernetes#5316]:(kubernetes5316_test.gk)
 [patch]:https://github.com/kubernetes/kubernetes/pull/5316/files
 [pull request]:https://github.com/kubernetes/kubernetes/pull/5316
 
@@ -1367,7 +1367,7 @@ time.After()
 | ---- | ---- | ---- | ---- | ---- |
 |[kubernetes#58107]|[pull request]|[patch]| Resource | RWR deadlock |
 
-[kubernetes#58107]:(kubernetes58107_test.go)
+[kubernetes#58107]:(kubernetes58107_test.gk)
 [patch]:https://github.com/kubernetes/kubernetes/pull/58107/files
 [pull request]:https://github.com/kubernetes/kubernetes/pull/58107
 
@@ -1412,7 +1412,7 @@ q.cond.Wait()           .                       .
 | ---- | ---- | ---- | ---- | ---- |
 |[kubernetes#62464]|[pull request]|[patch]| Resource | RWR deadlock |
 
-[kubernetes#62464]:(kubernetes62464_test.go)
+[kubernetes#62464]:(kubernetes62464_test.gk)
 [patch]:https://github.com/kubernetes/kubernetes/pull/62464/files
 [pull request]:https://github.com/kubernetes/kubernetes/pull/62464
 
@@ -1445,7 +1445,7 @@ s.RLock()
 | ---- | ---- | ---- | ---- | ---- |
 |[kubernetes#6632]|[pull request]|[patch]| Mixed | Channel & Lock |
 
-[kubernetes#6632]:(kubernetes6632_test.go)
+[kubernetes#6632]:(kubernetes6632_test.gk)
 [patch]:https://github.com/kubernetes/kubernetes/pull/6632/files
 [pull request]:https://github.com/kubernetes/kubernetes/pull/6632
 
@@ -1477,7 +1477,7 @@ i.writeLock.Lock()
 | ---- | ---- | ---- | ---- | ---- |
 |[kubernetes#70277]|[pull request]|[patch]| Communication | Channel |
 
-[kubernetes#70277]:kubernetes70277_test.go
+[kubernetes#70277]:kubernetes70277_test.gk
 [patch]:https://github.com/kubernetes/kubernetes/pull/70277/files
 [pull request]:https://github.com/kubernetes/kubernetes/pull/70277
 
@@ -1495,7 +1495,7 @@ The `doneCh` defined at line 70 is never closed.
 | ---- | ---- | ---- | ---- | ---- |
 |[moby#17176]|[pull request]|[patch]| Resource | Double locking |
 
-[moby#17176]:(moby17176_test.go)
+[moby#17176]:(moby17176_test.gk)
 [patch]:https://github.com/moby/moby/pull/17176/files
 [pull request]:https://github.com/moby/moby/pull/17176
 
@@ -1511,7 +1511,7 @@ other goroutines trying to acquire `devices.Lock()`.
 | ---- | ---- | ---- | ---- | ---- |
 |[moby#21233]|[pull request]|[patch]| Communication | Channel |
 
-[moby#21233]:(moby21233_test.go)
+[moby#21233]:(moby21233_test.gk)
 [patch]:https://github.com/moby/moby/pull/21233/files
 [pull request]:https://github.com/moby/moby/pull/21233
 
@@ -1550,7 +1550,7 @@ t.Watch()               .                   .
 | ---- | ---- | ---- | ---- | ---- |
 |[moby#25384]|[pull request]|[patch]| Mixed | Misuse WaitGroup |
 
-[moby#25384]:(moby25384_test.go)
+[moby#25384]:(moby25384_test.gk)
 [patch]:https://github.com/moby/moby/pull/25384/files
 [pull request]:https://github.com/moby/moby/pull/25384
 
@@ -1569,7 +1569,7 @@ Misuse of sync.WaitGroup
 | ---- | ---- | ---- | ---- | ---- |
 |[moby#27782]|[pull request]|[patch]| Communication | Channel & Condition Variable |
 
-[moby#27782]:(moby27782_test.go)
+[moby#27782]:(moby27782_test.gk)
 [patch]:https://github.com/moby/moby/pull/27782/files
 [pull request]:https://github.com/moby/moby/pull/27782
 
@@ -1610,7 +1610,7 @@ close(w.closeNotifier)  .
 | ---- | ---- | ---- | ---- | ---- |
 |[moby#28462]|[pull request]|[patch]| Mixed | Channel & Lock |
 
-[moby#28462]:(moby28462_test.go)
+[moby#28462]:(moby28462_test.gk)
 [patch]:https://github.com/moby/moby/pull/28462/files
 [pull request]:https://github.com/moby/moby/pull/28462
 
@@ -1642,7 +1642,7 @@ c.Lock()
 | ---- | ---- | ---- | ---- | ---- |
 |[moby#30408]|[pull request]|[patch]| Communication | Condition Variable |
 
-[moby#30408]:(moby30408_test.go)
+[moby#30408]:(moby30408_test.gk)
 [patch]:https://github.com/moby/moby/pull/30408/files
 [pull request]:https://github.com/moby/moby/pull/30408
 
@@ -1669,7 +1669,7 @@ testActive()
 | ---- | ---- | ---- | ---- | ---- |
 |[moby#33781]|[pull request]|[patch]| Communication | Channel & Context |
 
-[moby#33781]:(moby33781_test.go)
+[moby#33781]:(moby33781_test.gk)
 [patch]:https://github.com/moby/moby/pull/33781/files
 [pull request]:https://github.com/moby/moby/pull/33781
 
@@ -1702,7 +1702,7 @@ return
 | ---- | ---- | ---- | ---- | ---- |
 |[moby#36114]|[pull request]|[patch]| Resource | Double locking |
 
-[moby#36114]:(moby36114_test.go)
+[moby#36114]:(moby36114_test.gk)
 [patch]:https://github.com/moby/moby/pull/36114/files
 [pull request]:https://github.com/moby/moby/pull/36114
 
@@ -1717,7 +1717,7 @@ The lock for the struct svm has already been locked when calling
 | ---- | ---- | ---- | ---- | ---- |
 |[moby#4951]|[pull request]|[patch]| Resource | AB-BA deadlock |
 
-[moby#4951]:(moby4951_test.go)
+[moby#4951]:(moby4951_test.gk)
 [patch]:https://github.com/moby/moby/pull/4951/files
 [pull request]:https://github.com/moby/moby/pull/4951
 
@@ -1734,7 +1734,7 @@ can be reproduced.
 | ---- | ---- | ---- | ---- | ---- |
 |[moby#7559]|[pull request]|[patch]| Resource | Double locking |
 
-[moby#7559]:(moby7559_test.go)
+[moby#7559]:(moby7559_test.gk)
 [patch]:https://github.com/moby/moby/pull/7559/files
 [pull request]:https://github.com/moby/moby/pull/7559
 
@@ -1759,7 +1759,7 @@ proxy.connTrackLock.Lock()
 | ---- | ---- | ---- | ---- | ---- |
 |[serving#2137]|[pull request]|[patch]| Mixed | Channel & Lock |
 
-[serving#2137]:(serving2137_test.go)
+[serving#2137]:(serving2137_test.gk)
 [patch]:https://github.com/ knative/serving/pull/2137/files
 [pull request]:https://github.com/ knative/serving/pull/2137
 
@@ -1798,7 +1798,7 @@ ok := <-req.accepted            .                           .
 | ---- | ---- | ---- | ---- | ---- |
 |[syncthing#4829]|[pull request]|[patch]| Resource | Double locking |
 
-[syncthing#4829]:(syncthing4829_test.go)
+[syncthing#4829]:(syncthing4829_test.gk)
 [patch]:https://github.com/syncthing/syncthing/pull/4829/files
 [pull request]:https://github.com/syncthing/syncthing/pull/4829
 
@@ -1824,7 +1824,7 @@ m.mut.RLock() [L2]
 | ---- | ---- | ---- | ---- | ---- |
 |[syncthing#5795]|[pull request]|[patch]| Communication | Channel |
 
-[syncthing#5795]:(syncthing5795_test.go)
+[syncthing#5795]:(syncthing5795_test.gk)
 [patch]:https://github.com/syncthing/syncthing/pull/5795/files
 [pull request]:https://github.com/syncthing/syncthing/pull/5795
 

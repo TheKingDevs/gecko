@@ -1,4 +1,4 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -21,7 +21,7 @@ DATA _rt0_386_android_argv+0x08(SB)/4,$0  // envp terminate
 DATA _rt0_386_android_argv+0x0c(SB)/4,$0  // auxv terminate
 GLOBL _rt0_386_android_argv(SB),NOPTR,$0x10
 
-// TODO: wire up necessary VDSO (see os_linux_386.go)
+// TODO: wire up necessary VDSO (see os_linux_386.gk)
 
 DATA _rt0_386_android_argv0(SB)/8, $"gojni"
 GLOBL _rt0_386_android_argv0(SB),RODATA,$8

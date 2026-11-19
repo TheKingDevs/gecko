@@ -1,4 +1,4 @@
-// Copyright 2009 The Go Authors. All rights reserved.
+// Copyright 2009 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -228,7 +228,7 @@ TEXT runtime·nanotime1(SB),NOSPLIT,$16-8
 	// due to stack probes inserted to avoid stack/heap collisions.
 	// See issue #20427.
 
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	// The kernel might spill our secrets onto g0
 	// erase our registers here.
 	// TODO(dmo): what is the ABI guarantee here? we use
@@ -345,15 +345,15 @@ TEXT runtime·sigfwd(SB),NOSPLIT,$0-32
 
 // Called using C ABI.
 TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME|NOFRAME,$0
-	// Transition from C ABI to Go ABI.
+	// Transition from C ABI to Gecko ABI.
 	PUSH_REGS_HOST_TO_ABI0()
 
 	// Set up ABIInternal environment: g in R14, cleared X15.
 	get_tls(R12)
 	MOVQ	g(R12), R14
 	PXOR	X15, X15
-#ifndef GOAMD64_v3
-#ifndef GOAMD64_v4
+#ifndef GKAMD64_v3
+#ifndef GKAMD64_v4
 	CMPB	internal∕cpu·X86+const_offsetX86HasAVX(SB), $1
 	JNE	2(PC)
 #endif
@@ -364,7 +364,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME|NOFRAME,$0
 	NOP	SP		// disable vet stack checking
 	ADJSP   $24
 
-	// Call into the Go signal handler
+	// Call into the Gecko signal handler
 	MOVQ	DI, AX	// sig
 	MOVQ	SI, BX	// info
 	MOVQ	DX, CX	// ctx
@@ -377,15 +377,15 @@ TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME|NOFRAME,$0
 
 // Called using C ABI.
 TEXT runtime·sigprofNonGoWrapper<>(SB),NOSPLIT|NOFRAME,$0
-	// Transition from C ABI to Go ABI.
+	// Transition from C ABI to Gecko ABI.
 	PUSH_REGS_HOST_TO_ABI0()
 
 	// Set up ABIInternal environment: g in R14, cleared X15.
 	get_tls(R12)
 	MOVQ	g(R12), R14
 	PXOR	X15, X15
-#ifndef GOAMD64_v3
-#ifndef GOAMD64_v4
+#ifndef GKAMD64_v3
+#ifndef GKAMD64_v4
 	CMPB	internal∕cpu·X86+const_offsetX86HasAVX(SB), $1
 	JNE	2(PC)
 #endif
@@ -396,7 +396,7 @@ TEXT runtime·sigprofNonGoWrapper<>(SB),NOSPLIT|NOFRAME,$0
 	NOP	SP		// disable vet stack checking
 	ADJSP   $24
 
-	// Call into the Go signal handler
+	// Call into the Gecko signal handler
 	MOVQ	DI, AX	// sig
 	MOVQ	SI, BX	// info
 	MOVQ	DX, CX	// ctx
@@ -460,7 +460,7 @@ sigtramp:
 	JMP	runtime·sigtramp(SB)
 
 sigtrampnog:
-	// Signal arrived on a non-Go thread. If this is SIGPROF, get a
+	// Signal arrived on a non-Gecko thread. If this is SIGPROF, get a
 	// stack trace.
 	CMPL	DI, $27 // 27 == SIGPROF
 	JNZ	sigtramp
@@ -475,7 +475,7 @@ sigtrampnog:
 
 	// Jump to the traceback function in runtime/cgo.
 	// It will call back to sigprofNonGo, via sigprofNonGoWrapper, to convert
-	// the arguments to the Go calling convention.
+	// the arguments to the Gecko calling convention.
 	// First three arguments to traceback function are in registers already.
 	MOVQ	runtime·cgoTraceback(SB), CX
 	MOVQ	$runtime·sigprofCallers(SB), R8
@@ -496,7 +496,7 @@ sigtrampnog:
 TEXT runtime·sigreturn__sigaction(SB),NOSPLIT,$0
 	// The 7-byte sign-extended "48 c7 c0 0f 00 00 00" form of
 	// "MOVQ $SYS_rt_sigreturn, AX" is required: gdb and libgcc match
-	// these exact bytes to recognize the signal trampoline. The Go
+	// these exact bytes to recognize the signal trampoline. The Gecko
 	// assembler now emits the 5-byte zero-extended "b8 0f 00 00 00"
 	// form for positive imm32, so write the bytes by hand.
 	BYTE $0x48; BYTE $0xc7; BYTE $0xc0
@@ -607,7 +607,7 @@ TEXT runtime·clone(SB),NOSPLIT|NOFRAME,$0
 	CMPQ	R9, $0    // g
 	JEQ	nog1
 	LEAQ	m_tls(R13), R8
-#ifdef GOOS_android
+#ifdef GKOS_android
 	// Android stores the TLS offset in runtime·tls_g.
 	SUBQ	runtime·tls_g(SB), R8
 #else
@@ -627,7 +627,7 @@ nog1:
 	// In child, on new stack.
 	MOVQ	SI, SP
 
-	// If g or m are nil, skip Go-related setup.
+	// If g or m are nil, skip Gecko-related setup.
 	CMPQ	R13, $0    // m
 	JEQ	nog2
 	CMPQ	R9, $0    // g
@@ -667,7 +667,7 @@ TEXT runtime·sigaltstack(SB),NOSPLIT,$0
 
 // set tls base to DI
 TEXT runtime·settls(SB),NOSPLIT,$32
-#ifdef GOOS_android
+#ifdef GKOS_android
 	// Android stores the TLS offset in runtime·tls_g.
 	SUBQ	runtime·tls_g(SB), DI
 #else

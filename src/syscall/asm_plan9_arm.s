@@ -1,12 +1,12 @@
-// Copyright 2009 The Go Authors. All rights reserved.
+// Copyright 2009 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
 #include "textflag.h"
 #include "funcdata.h"
 
-#define SYS_ERRSTR 41	/* from zsysnum_plan9.go */
-#define SYS_SEEK 39	/* from zsysnum_plan9.go */
+#define SYS_ERRSTR 41	/* from zsysnum_plan9.gk */
+#define SYS_SEEK 39	/* from zsysnum_plan9.gk */
 
 // System call support for plan9 on arm
 

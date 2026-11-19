@@ -1,4 +1,4 @@
-// Copyright 2024 The Go Authors. All rights reserved.
+// Copyright 2024 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -6,7 +6,7 @@
 #include "textflag.h"
 #include "funcdata.h"
 
-// TODO(dmo): generate these with mkpreempt.go, the register sets
+// TODO(dmo): generate these with mkpreempt.gk, the register sets
 // are tightly coupled and this will ensure that we keep them
 // all synchronized
 

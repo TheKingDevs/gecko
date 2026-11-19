@@ -1,8 +1,8 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Test installing a signal handler before the Go code starts.
+// Test installing a signal handler before the Gecko code starts.
 // This is a lot like ../testcshared/main4.c.
 
 #include <setjmp.h>
@@ -55,7 +55,7 @@ static jmp_buf jmp;
 static char* nullPointer;
 
 // An arbitrary function which requires proper stack alignment; see
-// http://golang.org/issue/17641.
+// http://github.com/TheKingDevs/gecko/issue/17641.
 static void callWithVarargs(void* dummy, ...) {
 	va_list args;
 	va_start(args, dummy);
@@ -90,7 +90,7 @@ static void segvHandler(int signo, siginfo_t* info, void* ctxt) {
 }
 
 // Set up the signal handlers in a high priority constructor,
-// so that they are installed before the Go code starts.
+// so that they are installed before the Gecko code starts.
 
 static void init(void) __attribute__ ((constructor (200)));
 
@@ -190,7 +190,7 @@ int main(int argc, char** argv) {
 		printf("provoking SIGPIPE\n");
 	}
 
-	// SIGPIPE is never forwarded on Darwin, see golang.org/issue/33384.
+	// SIGPIPE is never forwarded on Darwin, see github.com/TheKingDevs/gecko/issue/33384.
 	if (!darwin) {
 		GoRaiseSIGPIPE();
 

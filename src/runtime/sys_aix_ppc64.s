@@ -1,4 +1,4 @@
-// Copyright 2018 The Go Authors. All rights reserved.
+// Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -32,7 +32,7 @@ TEXT callCfunction<>(SB),	NOSPLIT|NOFRAME,$0
 // and the argument area (64).
 // The AIX convention is described here:
 // https://www.ibm.com/docs/en/aix/7.2?topic=overview-runtime-process-stack
-// NOT USING GO CALLING CONVENTION
+// NOT USING GK CALLING CONVENTION
 // runtime.asmsyscall6 is a function descriptor to the real asmsyscall6.
 DATA	runtime·asmsyscall6+0(SB)/8, $asmsyscall6<>(SB)
 DATA	runtime·asmsyscall6+8(SB)/8, $TOC(SB)

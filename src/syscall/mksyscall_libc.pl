@@ -1,10 +1,10 @@
 #!/usr/bin/env perl
-# Copyright 2009 The Go Authors. All rights reserved.
+# Copyright 2009 The Gecko Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
 # This program reads a file containing function prototypes
-# (like syscall_solaris.go) and generates system call bodies.
+# (like syscall_solaris.gk) and generates system call bodies.
 # The prototypes are marked by lines beginning with "//sys"
 # and read like func declarations if //sys is replaced by func, but:
 #	* The parameter lists must give a name for each argument.
@@ -153,7 +153,7 @@ while(<>) {
 		push @vars, $sysvarname;
 	}
 
-	# Go function header.
+	# Gecko function header.
 	$out = join(', ', @out);
 	if($out ne "") {
 		$out = " ($out)";

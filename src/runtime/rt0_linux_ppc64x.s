@@ -1,4 +1,4 @@
-// Copyright 2016 The Go Authors. All rights reserved.
+// Copyright 2016 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -8,7 +8,7 @@
 #include "textflag.h"
 #include "asm_ppc64x.h"
 
-#ifdef GOARCH_ppc64
+#ifdef GKARCH_ppc64
 #define ENTRYPOINT	_rt0_ppc64_linux
 #define ENTRYPOINT_LIB	_rt0_ppc64_linux_lib
 #else

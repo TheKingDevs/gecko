@@ -1,4 +1,4 @@
-// Copyright 2014 The Go Authors. All rights reserved.
+// Copyright 2014 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -225,7 +225,7 @@ TEXT runtime·mincore(SB),NOSPLIT|NOFRAME,$0-28
 
 // func walltime() (sec int64, nsec int32)
 TEXT runtime·walltime(SB),NOSPLIT,$24-12
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	MOVW 	g_secret(g), R20
 	CBZ 	R20, nosecret
 	BL	·secretEraseRegisters(SB)
@@ -316,7 +316,7 @@ finish:
 	RET
 
 TEXT runtime·nanotime1(SB),NOSPLIT,$24-8
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	MOVW	g_secret(g), R20
 	CBZ	R20, nosecret
 	BL	·secretEraseRegisters(SB)
@@ -457,7 +457,7 @@ TEXT runtime·sigfwd(SB),NOSPLIT,$0-32
 // Called from c-abi, R0: sig, R1: info, R2: cxt
 TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME,$176
 	// Save callee-save registers in the case of signal forwarding.
-	// Please refer to https://golang.org/issue/31827 .
+	// Please refer to https://github.com/TheKingDevs/gecko/issue/31827 .
 	SAVE_R19_TO_R28(8*4)
 	SAVE_F8_TO_F15(8*14)
 
@@ -498,7 +498,7 @@ TEXT runtime·sigprofNonGoWrapper<>(SB),NOSPLIT,$176
 // Called from c-abi, R0: sig, R1: info, R2: cxt
 TEXT runtime·cgoSigtramp(SB),NOSPLIT|NOFRAME,$0
 	// The stack unwinder, presumably written in C, may not be able to
-	// handle Go frame correctly. So, this function is NOFRAME, and we
+	// handle Gecko frame correctly. So, this function is NOFRAME, and we
 	// save/restore LR manually.
 	MOVD	LR, R10
 	// Save R27, g because they will be clobbered,
@@ -557,7 +557,7 @@ sigtramp:
 	B	runtime·sigtramp(SB)
 
 sigtrampnog:
-	// Signal arrived on a non-Go thread. If this is SIGPROF, get a
+	// Signal arrived on a non-Gecko thread. If this is SIGPROF, get a
 	// stack trace.
 	CMPW	$27, R0 // 27 == SIGPROF
 	BNE	sigtramp
@@ -842,5 +842,5 @@ restore:
 	MOVD	R1, m_vdsoSP(R21)
 	MOVD	8(RSP), R1
 	MOVD	R1, m_vdsoPC(R21)
-	NOP	R0 // Satisfy go vet, since the return value comes from the vDSO function.
+	NOP	R0 // Satisfy gecko vet, since the return value comes from the vDSO function.
 	RET

@@ -1,4 +1,4 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -197,7 +197,7 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "calling dlsym\n");
 	}
 
-	// Make sure that a SIGSEGV in Go causes a run-time panic.
+	// Make sure that a SIGSEGV in Gecko causes a run-time panic.
 	fn = (void (*)(void))dlsym(handle, "TestSEGV");
 	if (fn == NULL) {
 		fprintf(stderr, "%s\n", dlerror());

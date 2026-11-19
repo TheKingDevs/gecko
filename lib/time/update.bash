@@ -1,12 +1,12 @@
 #!/bin/bash
-# Copyright 2012 The Go Authors. All rights reserved.
+# Copyright 2012 The Gecko Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
 # This script rebuilds the time zone files using files
 # downloaded from the ICANN/IANA distribution.
 #
-# To prepare an update for a new Go release,
+# To prepare an update for a new Gecko release,
 # consult https://www.iana.org/time-zones for the latest versions,
 # update CODE and DATA below, and then run
 #
@@ -32,7 +32,7 @@ set -e
 cd $(dirname $0)
 rm -rf work
 mkdir work
-go build -o work/mkzip mkzip.go # build now for correct paths in build errors
+gecko build -o work/mkzip mkzip.gk # build now for correct paths in build errors
 cd work
 mkdir zoneinfo
 curl -sS -L -O https://www.iana.org/time-zones/repository/releases/tzcode$CODE.tar.gz

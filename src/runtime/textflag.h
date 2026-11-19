@@ -1,4 +1,4 @@
-// Copyright 2013 The Go Authors. All rights reserved.
+// Copyright 2013 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -6,7 +6,7 @@
 // and data objects. The compilers, assemblers, and linker must
 // all agree on these values.
 //
-// Keep in sync with src/cmd/internal/obj/textflag.go.
+// Keep in sync with src/cmd/internal/obj/textflag.gk.
 
 // Don't profile the marked routine. This flag is deprecated.
 #define NOPROF	1

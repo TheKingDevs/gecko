@@ -1,4 +1,4 @@
-# Transitioning the Go SIMD generators to `internal/spec`
+# Transitioning the Gecko SIMD generators to `internal/spec`
 
 This plan lays out how to transition the myriad generators and hand-written
 sources of the SIMD API from disjoint, manually-enforced consistency, to a
@@ -19,7 +19,7 @@ and how to run things.
 
 ## The plan in brief
 
-`internal/spec` — generic Go functions describing each operation — becomes the
+`internal/spec` — generic Gecko functions describing each operation — becomes the
 single hand-written description of the SIMD API. Today the same operation is
 described in six places, and they have already drifted from each other (§1.5).
 
@@ -49,14 +49,13 @@ checkboxes on each task and risk. The task table in part 2 summarizes all task
 completion in one place.
 
 [SPEC-TASKS.dot](SPEC-TASKS.dot) shows a visual representation of the task graph
-and completed tasks. It is generated directly from this document by running `go
-run ./cmd/spectasks -w` from `_gen`. This generator also checks the consistency
+and completed tasks. It is generated directly from this document by running `gecko run ./cmd/spectasks -w` from `_gen`. This generator also checks the consistency
 of this doc, and the test in `./cmd/spectasks` enforces doc consistency in CI.
 Rerun the generator after modifying any task metadata.
 
 **Measurements** come from the specstats report, which tracks spec coverage of
 the API, signature and name agreement, documentation sources, and retirement of
-the old inputs. Print it by running `go run ./cmd/specstats` from `_gen`; it is
+the old inputs. Print it by running `gecko run ./cmd/specstats` from `_gen`; it is
 not checked in, and "specstats §N" below means section N of it. Every figure in
 the report is a fraction heading for 100% or a count heading for zero, tagged
 with the tasks that move it. Indented, untagged
@@ -82,18 +81,18 @@ message.
 ## Key concepts and terms
 
 **`specfill`** is the tool this plan builds first and then leans on. It is one
-AST pass over Go source that injects spec-derived doc comments and parameter
+AST pass over Gecko source that injects spec-derived doc comments and parameter
 and result names, and verifies signatures against spec. It exists as both a
 package that can be integrated into generators and a standalone tool:
 
-- **`specdoc.Fill`** is the library entry point — Go source in, Go source out:
+- **`specdoc.Fill`** is the library entry point — Gecko source in, Gecko source out:
   `func Fill(src []byte, idx *specgen.Index, opts Options) ([]byte, error)`.
   If verification checks fail, it returns a `*Report` as an error. Generators
   call it on their `gentools` buffer before writing.
 - **`cmd/specfill`** is the `gentools`-based command wrapping it, for running
   over hand-written files. Where this document writes `specfill -w`, that is
   the command; where it writes `specfill`, that is the library function. CI
-  enforcement is a `go test` in this package.
+  enforcement is a `gecko test` in this package.
 
 These package and command names are suggestions; the split between library and
 command is not.
@@ -135,8 +134,8 @@ arity, operand permutation, and immediate placement (`op3_231Type1`, `op4_31`,
 `op2Imm8_II`); 42 fields across `RawOperation` (23) and `Operand` (19); and 27
 bail-outs whose messages begin "simdgen only supports" or "simdgen does not".
 But the layer accounting says the mess is small and the value is large (at
-CL 831485; Go counts include `_test.go`; "signature derivation + emission" is
-`simdgen/gen_*.go`, `godefs.go`, `arch.go`, and `types/operation.go`):
+CL 831485; Gecko counts include `_test.gk`; "signature derivation + emission" is
+`simdgen/gen_*.gk`, `godefs.gk`, `arch.gk`, and `types/operation.gk`):
 
 | Layer | Lines | Affected by "was unification wrong?" |
 |---|---|---|
@@ -162,11 +161,11 @@ matching concrete instruction variant against the ISA database, it does well.
 Feeding spec into unification via `DefBuilder` is easy and wrong. Spec's
 structure would be flattened into the unstructured value language the moment it
 crossed the boundary, recreating the exact failure mode we are escaping. Instead,
-simdgen consumes `[]*specgen.Func` as a typed Go table.
+simdgen consumes `[]*specgen.Func` as a typed Gecko table.
 
-Furthermore, spec is inherently only aware of the structure of the Go SIMD API,
+Furthermore, spec is inherently only aware of the structure of the Gecko SIMD API,
 but the inputs to the unifier are in platform terms. Much of the output of the
-unifier is information on how to map the platform structure into the Go SIMD
+unifier is information on how to map the platform structure into the Gecko SIMD
 API, so we can't bring spec in until *after* that mapping has been processed.
 
 ## 1.3 What belongs in spec
@@ -213,19 +212,19 @@ Task `cat-rehome` tackles most of the "transition plan" column.
 
 ## 1.4 `specfill` parses; it does not type-check
 
-`ops_amd64.go` and `types_amd64.go` have minimal imports, and no exported
-signature in either package uses a qualified type, so `go/parser` is sufficient —
-no `go/types`, no `packages.Load`, no GOEXPERIMENT wrangling, no cross-module
-loading of GOROOT std packages.
+`ops_amd64.gk` and `types_amd64.gk` have minimal imports, and no exported
+signature in either package uses a qualified type, so `gecko/parser` is sufficient —
+no `gecko/types`, no `packages.Load`, no GKEXPERIMENT wrangling, no cross-module
+loading of GKROOT std packages.
 
 This is better than a workaround. Type-checking sees one build configuration at a
 time and would make the cross-architecture comparison *harder*. Parsing all files
-regardless of build tag yields `(Int32x4) Add` from `ops_amd64.go`,
-`ops_arm64.go`, and `ops_wasm.go` in a single pass, which is precisely the
+regardless of build tag yields `(Int32x4) Add` from `ops_amd64.gk`,
+`ops_arm64.gk`, and `ops_wasm.gk` in a single pass, which is precisely the
 comparison we want. `apisum` already does this, so it is proven on this API.
 
 `cmd/specstats` (Appendix A) takes a different route to the same end: it loads
-syntax through `go/packages` once per build configuration, because it reports
+syntax through `gecko/packages` once per build configuration, because it reports
 per-target figures. It still does not type-check, and `specfill` does not need
 per-configuration loading.
 
@@ -233,18 +232,18 @@ per-configuration loading.
 
 The motivation is doc divergence. At CL 831485 there were **six independent
 documentation sources** — `categories.yaml`, wasmgen inline strings, tmplgen
-inline strings, `midway/comments.yaml`, hand-written `simd_emulated.go`, and
+inline strings, `midway/comments.yaml`, hand-written `simd_emulated.gk`, and
 hand-written `archsimd` files — and none agreed with any other. All 90
 `(receiver, name)` pairs documented in both `simd` and `archsimd` had different
-doc text, and within the portable package, `simd_stubs.go` (midway-generated) and
-`simd_emulated.go` (hand-written) had drifted on 40 of 336 mirrored methods.
+doc text, and within the portable package, `simd_stubs.gk` (midway-generated) and
+`simd_emulated.gk` (hand-written) had drifted on 40 of 336 mirrored methods.
 `Add` shipped with three independent wordings:
 
 | Where | Text | Source |
 |---|---|---|
-| `ops_amd64.go`, `ops_sve.go` | *Add adds corresponding elements of two vectors.* | `categories.yaml` |
-| `ops_wasm.go` | *Add returns the result of adding x and y, elementwise.* | wasmgen, inline |
-| `simd_stubs.go`, `simd_emulated.go` | *Add returns the element-wise sum of x and y.* | `midway/comments.yaml` |
+| `ops_amd64.gk`, `ops_sve.gk` | *Add adds corresponding elements of two vectors.* | `categories.yaml` |
+| `ops_wasm.gk` | *Add returns the result of adding x and y, elementwise.* | wasmgen, inline |
+| `simd_stubs.gk`, `simd_emulated.gk` | *Add returns the element-wise sum of x and y.* | `midway/comments.yaml` |
 
 124 method names are produced by more than one generator — the easiest place for
 disagreement to creep in. simdgen accounts for the majority of declarations, but
@@ -311,7 +310,7 @@ spec-owned paragraphs (those without an implementation note prefix) must appear
 strictly before implementation notes (those with an implementation note prefix),
 which must appear strictly before directive comments. (b) Spec's docs may not
 contain a line starting with a note prefix, and spec stores them in canonical
-`go/doc/comment` form.
+`gecko/doc/comment` form.
 
 **Rewrite.** `specfill` rewrites a comment only when spec has an entry for the
 declaration and check (a) passes. The new comment is the spec doc, then a blank
@@ -348,7 +347,7 @@ decay.
   documentation and so must be consistent with the documentation's source, and
   several past bugs have come from confused or swapped argument names.
 - **`specfill` considers exported declarations only.** This is what makes the
-  tolerated-miss list converge: all three `ops_internal_*.go` files (amd64,
+  tolerated-miss list converge: all three `ops_internal_*.gk` files (amd64,
   arm64, sve) contain zero exported declarations, so every compiler-only
   operation falls outside `specfill`'s view without needing a category. The
   permanent residue is small and enumerable: the `ToArch` methods and
@@ -402,7 +401,7 @@ random testing about half the time.
 `uint8s`, plus `bools` for masks — built by cycling a hand-picked list of
 exactly those corners (±0, ±Inf, quiet and signalling NaN, `MaxFloat`, and the
 8- and 16-bit saturation edges) up to a fixed length. In
-`archsimd/internal/simd_test/helpers_test.go`, the
+`archsimd/internal/simd_test/helpers_test.gk`, the
 `forSlice`/`forSlicePair`/`forSliceTriple`/`forSlicePairMasked` helpers walk
 windows over them for the cross-product, `map1`/`map2`/`map3`/`mapCompare` build
 the expected result elementwise — the same shape a spec body has — and
@@ -523,7 +522,7 @@ dependency order the graph exists to show.
 It is generated, and its generator is also a checker. This document states its
 dependencies three times — Part 2's table, Part 3's `Needs:`/`Prefers:` lines,
 and Part 3's `Blocks:` lines, which are the same edges reversed — so
-`go test ./cmd/spectasks` fails if they disagree, or if the graph has not been
+`gecko test ./cmd/spectasks` fails if they disagree, or if the graph has not been
 regenerated since. It also derives the critical path.
 
 ## Start here
@@ -548,7 +547,7 @@ the API: every operation's name, signature, and documentation derives from it,
 in both public packages and on all four targets, and `specfill` fails the build
 if any of them drift. `categories.yaml` is gone. `midway/comments.yaml` is
 also gone: the vector and mask type docs now come from spec too (see "API type
-docs" in `internal/spec/doc.go`). wasmgen and tmplgen no longer carry doc
+docs" in `internal/spec/doc.gk`). wasmgen and tmplgen no longer carry doc
 strings.
 Hand-written implementations remain hand-written, but their operation doc
 comments are generated.
@@ -565,7 +564,7 @@ is untouched throughout.
 # Part 3 — Task details
 
 Many completion criteria are "generated output is byte-identical", checked with
-`go run . -diff` from `_gen`. That runs every generator, including simdgen for
+`gecko run . -diff` from `_gen`. That runs every generator, including simdgen for
 all three of its targets, so it needs the XED and ARM ISA data first — see
 `fetch-xed.sh` and `fetch-arm64.sh`. There is no `-arch` flag on the driver;
 `-arch` belongs to `simdgen` when run directly.
@@ -578,7 +577,7 @@ which is why they lead. Each is small in code and large in consequence.
 ### `width` — Resolve scalable width
 **Done:** [x] · **Needs:** — · **Blocks:** `spec-common`, `conform-scalable` · **Risk:** `risk-concrete-width`
 
-`simd/internal/spec/types.go` hardcodes `scalableWidth = 4096`, and `simdref` is
+`simd/internal/spec/types.gk` hardcodes `scalableWidth = 4096`, and `simdref` is
 built at that width, while `archsimd`'s SVE uses the runtime `vl()`. A
 conformance test of scalable types therefore compares vectors of different
 lengths. Spec's own TODO flags this and it is unresolved.
@@ -608,7 +607,7 @@ changed.
 
 **Done when** a scalable-typed operation can be executed through `simdref` at a
 width matching a chosen target, and the choice is documented in
-`internal/spec/doc.go`.
+`internal/spec/doc.gk`.
 
 ### `compiler-ops` — Compiler-only ops decision
 **Done:** [ ] · **Needs:** — · **Blocks:** `compiler-ops-impl`
@@ -623,14 +622,14 @@ Note §1.7: because `specfill` is scoped to exported declarations, this does
 
 The design note must also say where the following go once `categories.yaml` is
 gone: the compiler-only entries' `documentation:`, which feeds the doc comments
-of unexported methods in `archsimd/ops_internal_*.go`; `commutative`, `signed`
+of unexported methods in `archsimd/ops_internal_*.gk`; `commutative`, `signed`
 and `out` on those entries; and the `go_arm64.yaml` use of `noGenericOps`. This
 documentation is strictly internal-facing, so it is held to a lower standard
 than user-facing API docs. It need not come from spec, go through `specfill`, or
 satisfy M2. Wherever it lands is acceptable as long as it is kept next to the
 compiler-only op's other description.
 
-**Commits.** One design note in this document or in `internal/spec/doc.go`,
+**Commits.** One design note in this document or in `internal/spec/doc.gk`,
 listing all compiler-only operations from `_gen/simdgen` (`grep -h "go: [a-z]"
 ops/*/categories.yaml | sort -u`; also the capitalized `noTypes` entries) and
 stating for each family where its description, documentation, and remaining
@@ -667,11 +666,11 @@ the low elements of their input. The names carry no lane count, since the
 receiver and result types imply it: `ExtendTo*`, `TruncTo*`, `SaturateTo*`, and
 `ConvertTo*`, which work unchanged for scalable vectors. This is spec's
 `ExtendToZ`, `TruncToZ`, `SaturateToZ`, and the
-`ConvertTo*` functions in `internal/spec/converts.go`, which documents them.
+`ConvertTo*` functions in `internal/spec/converts.gk`, which documents them.
 
 On 128-bit vectors, `ExtendLo*` and `ConvertLo*` mean exactly the same as
 `ExtendTo*` and `ConvertTo*`, so they are deprecated wrappers with
-`//go:fix inline` (`archsimd/deprecated_*.go`), and `ExtendLoLToZ` and
+`//go:fix inline` (`archsimd/deprecated_*.gk`), and `ExtendLoLToZ` and
 `ConvertLoLToZ` now describe exactly those. Delete them along with the wrappers.
 amd64's eight `ExtendLo*` conversions from a 128-bit vector to a wider one, such
 as `Int8x16.ExtendLo8ToInt32`, have no same-width equivalent, and are described
@@ -679,7 +678,7 @@ by `ExtendLoLToZWiden`. `Enlarge` makes them unnecessary: `x.Enlarge()` (once
 per doubling) followed by `ExtendTo*` means the same thing, and the compiler's
 "simd enlarge" pass compiles it to the same single instruction, including load
 folding. So they are also deprecated `//go:fix inline` wrappers in
-`deprecated_amd64.go`; delete them and `ExtendLoLToZWiden` with the others.
+`deprecated_amd64.gk`; delete them and `ExtendLoLToZWiden` with the others.
 `cmd/specls -f 'ExtendLo|ConvertLo'` produces exactly the declarations the API
 has.
 
@@ -692,10 +691,10 @@ settle what `Store` and `ToBits` mean on portable `simd.Mask*s`, whose midway
 docs currently describe element semantics.
 
 The API declares `Store(bits []uint16)` only on SVE's scalable masks
-(`archsimd/types_sve.go`), paired with `LoadMask8s(bits []uint16)` etc. It
+(`archsimd/types_sve.gk`), paired with `LoadMask8s(bits []uint16)` etc. It
 stores SVE predicate bits at byte granularity. No fixed-width mask has `Store`;
 fixed-width masks have `ToBits() UintN` instead (spec: `MaskToBits`,
-`internal/spec/masks.go`, constrained to `FixedWidth`). So `Mask*s.Store` has a
+`internal/spec/masks.gk`, constrained to `FixedWidth`). So `Mask*s.Store` has a
 different meaning from every other `Store` — a candidate violation of the "one
 name, one meaning" rule. Its bit layout is SVE's representation, not a per-lane
 one, which arguably fails §1.3's "claim about the operation's own semantics"
@@ -706,7 +705,7 @@ scalable masks, and for the portable package. (2) Change spec to match. (3) If
 the API name changes, land the rename through the generators as its own CL.
 
 **Done when** specstats §5 lists no mask `Store` defect, and the choice is
-recorded in `internal/spec/doc.go`.
+recorded in `internal/spec/doc.gk`.
 
 ### `impl-defined` — Implementation-defined behavior policy
 **Done:** [x] · **Needs:** — · **Blocks:** `conform-fixed` · **Risk:** `risk-impl-defined-behavior`
@@ -715,7 +714,7 @@ Decide what counts as implementation-defined behavior in the SIMD API, and how
 spec expresses it so conformance testing stays meaningful. Architectures
 legitimately differ on corners — the last bits of a float result, out-of-range
 shuffle indices, saturation edges, NaN propagation and signed zero. Spec's
-`math.go` already carries a TODO on `DotProductPairs` overflow that names the
+`math.gk` already carries a TODO on `DotProductPairs` overflow that names the
 problem and floats an "architecture dependent" designated panic as one possible
 answer.
 
@@ -739,7 +738,7 @@ Two halves, and both need answering:
 **Commits.** (1) Survey the known cases — `DotProductPairs` overflow, float
 conversion rounding, shuffle index out of range, saturation edges, NaN/±0
 handling — classifying each as specified, implementation-defined, or undefined.
-(2) Choose and document the spec vocabulary in `internal/spec/doc.go`. (3)
+(2) Choose and document the spec vocabulary in `internal/spec/doc.gk`. (3)
 Implement it far enough that one operation with a genuinely
 implementation-defined corner round-trips through `refgen`.
 
@@ -764,7 +763,7 @@ names. `fill-gen` wires it into generators with rewriting off; `named-results`
 and `gen-docs` then turn on name filling and doc injection there, and
 `handwritten-fill` turns `-w` on for hand-written files.
 
-**Interfaces.** `specdoc.Fill` is the library entry point — Go source in, Go
+**Interfaces.** `specdoc.Fill` is the library entry point — Gecko source in, Gecko
 source out: `func Fill(src []byte, idx *specgen.Index, opts Options) ([]byte, error)`.
 Generators call it on their buffer before writing (§1.5). When verification
 checks fail, `Fill` returns a `*Report` as an error containing the findings
@@ -802,14 +801,13 @@ a mismatch has to be fixed before the rest of its declaration's names are
 filled.
 
 `cmd/specfill` is a `gentools`-based command that applies `specdoc` to
-hand-written files: it walks the non-test `.go` files in `simd` and `archsimd`,
+hand-written files: it walks the non-test `.gk` files in `simd` and `archsimd`,
 skips generated ones (their generators call `Fill` themselves), calls `Fill` on
 each with `AllowDocRewrite`, and prints the combined report. `-diff` shows what
 a rewrite would change. With `-w`, rewrite in place; `-w` aborts without
 rewriting when the report has any findings, or if there are uncommitted changes,
 so its git diff is the complete story of what it did. The `-no-fill-doc` and
-`-no-fill-names` flags set the corresponding options. CI enforcement is a `go
-test` in this package — `fill-enforce` wires it — not a command invocation.
+`-no-fill-names` flags set the corresponding options. CI enforcement is a `gecko test` in this package — `fill-enforce` wires it — not a command invocation.
 
 **Report.** The report is the permanent enforcement layer — every
 item in it remains useful after the transition as the API continues to evolve,
@@ -933,7 +931,7 @@ that mention names the signature does not bind.
 Expect a real diff, not a no-op: spec already overlaps several hundred
 `(receiver, name)` pairs (specstats §1), and almost none of the existing
 doc text matches spec's (specstats §3). So this rewrites that many doc
-comments. Use `go run . -diff` first to size the change exactly.
+comments. Use `gecko run . -diff` first to size the change exactly.
 
 Before any generator's docs are injected, its implementation notes must follow
 §1.6, or the first rewrite silently drops them. Known gaps: some notes say `CPU
@@ -967,8 +965,8 @@ emitted source, not simdgen's internal model.
 Generated output is already checked as it is generated: type mismatches fail
 generation from `fill-gen` on, and name mismatches from `named-results` on.
 That misses hand-written files, and generated files edited by hand without
-rerunning their generator. This task closes both with a `go test` in
-`cmd/specfill` that runs `Fill` over every non-test `.go` file in `simd` and
+rerunning their generator. This task closes both with a `gecko test` in
+`cmd/specfill` that runs `Fill` over every non-test `.gk` file in `simd` and
 `archsimd`, generated or not, and fails on any finding. It sets
 `AllowDocRewrite`, since those files carry spec-owned docs by design, whether
 injected or hand-written.
@@ -991,7 +989,7 @@ natively or emulated. The conformance suite's value for other architectures
 depends on it.
 
 "Execute tests" means: build `simd` and `archsimd` for the target and run
-`go test` against real or emulated hardware, at a speed that tolerates a few
+`gecko test` against real or emulated hardware, at a speed that tolerates a few
 thousand generated conformance cases. SVE needs SVE-capable hardware or QEMU, and
 wasm needs a runtime.
 
@@ -1022,7 +1020,7 @@ input is spec (hand-written source), so this is not a generator reading another
 generator's output.
 
 **Commits.** (1) Input generation: start from
-`archsimd/internal/simd_test/helpers_test.go`, which already has the per-type
+`archsimd/internal/simd_test/helpers_test.gk`, which already has the per-type
 edge-case vectors, the mask patterns and the window-walking helpers (§1.9);
 decide whether to lift them into a package the generated tests can import. (2)
 Test generator producing one test per `(recv, name)` spec covers. (3) Wire into
@@ -1065,7 +1063,7 @@ implementation-defined under `impl-defined`'s policy.
 **Done:** [ ] · **Needs:** `validate-amd64`, `conform-scalable`
 
 Spec becomes the oracle for every target, not just amd64. The second half is the
-contributor-facing note — likely in `internal/spec/doc.go` and the SIMD README —
+contributor-facing note — likely in `internal/spec/doc.gk` and the SIMD README —
 describing the workflow: add the operation to spec if it is not there, implement
 it, run conformance.
 
@@ -1100,7 +1098,7 @@ included; their text differs between 16/32-bit and 64-bit elements. Verify via
 and unsigned elements; `categories.yaml` selects the variant with a `signed:`
 join key, which this retires. (4) If the mechanism proves insufficient, extend it
 (conditional doc text is the likely shape) and document the extension in
-`internal/spec/doc.go`.
+`internal/spec/doc.gk`.
 
 `concatSelectedConstant*` is harder still — four spec functions for one API name
 — but it is *unexported*, so it sits outside `specfill`'s scope per §1.7 and is
@@ -1193,13 +1191,13 @@ and `specfill` never touches it). Neither outcome loses text, which is what make
 Run `specfill -diff` over the hand-written files — every doc comment it would
 rewrite is a conflict — and sort each conflict into one of those two.
 Specstats §3 breaks the conflict count down by file, with
-`simd_emulated.go` dominating and a long tail of `archsimd/slicepart_*.go`,
-`shuffles_amd64.go`, and `extra_amd64.go`. Some implementation text there has no
-prefix today — `extra_amd64.go`'s "This method compiles to VPTEST x, x" is a
+`simd_emulated.gk` dominating and a long tail of `archsimd/slicepart_*.gk`,
+`shuffles_amd64.gk`, and `extra_amd64.gk`. Some implementation text there has no
+prefix today — `extra_amd64.gk`'s "This method compiles to VPTEST x, x" is a
 `Performance:` note — and the same pass fixes check (a) violations and note
 spellings in these files.
 
-The `slicepart_*.go` files matter most: they declare the `Load*Part` family spec
+The `slicepart_*.gk` files matter most: they declare the `Load*Part` family spec
 *already* covers via `LoadZPart`, so their prose conflicts on day one — and one
 of them documents `LoadUint32x4Part` as loading "a Int32x4".
 
@@ -1218,12 +1216,12 @@ are dropped when spec gains them.
 
 **Commits.** (1) Confirm spec covers the portable core; fill gaps. (2) Delete
 the covered entries from `comments.yaml`. (3) Run `specfill -w` over
-`simd/simd_emulated.go` — this overlaps `handwritten-fill`; sequence whichever
+`simd/simd_emulated.gk` — this overlaps `handwritten-fill`; sequence whichever
 lands first.
 
 **Done when** `comments.yaml` has no entry for any operation spec covers, midway
-sources those docs through `specfill`, and `simd_stubs.go` and
-`simd_emulated.go` carry identical spec-derived docs for them.
+sources those docs through `specfill`, and `simd_stubs.gk` and
+`simd_emulated.gk` carry identical spec-derived docs for them.
 
 ### `handwritten-fill` — Enable `-w` on hand-written files
 **Done:** [x] · **Needs:** `gen-docs`, `doc-triage` · **Risk:** `risk-silent-doc-loss`
@@ -1270,7 +1268,7 @@ Compiler-only entries are untouched, for `compiler-ops-impl`.
 
 Expect surprises. §1.3's audit was static, and the unifier's behavior on field
 combinations was not exhaustively traced — `regexpTag`'s role is still
-unverified (§1.3). Mitigating factor: `go run . -diff` makes every step
+unverified (§1.3). Mitigating factor: `gecko run . -diff` makes every step
 verifiable byte-for-byte against checked-in generated output.
 
 **Commits.** Follow §1.3's disposition column, one field per commit, confirming
@@ -1304,7 +1302,7 @@ from.
 **Done:** [ ] · **Needs:** `sig-from-spec`
 
 Delete `ops/*/categories.yaml`, the `!import` stub that loads it, and its
-handling in `simdgen/main.go`. By this point every field it carried has been
+handling in `simdgen/main.gk`. By this point every field it carried has been
 re-homed (`cat-rehome`), its compiler-only entries have moved
 (`compiler-ops-impl`), and its signatures come from spec (`sig-from-spec`), so
 this should be pure deletion.
@@ -1319,7 +1317,7 @@ The signature refactor and, eventually, sourcing signatures from spec.
 ### `sig-refactor` — simdgen signature refactor
 **Done:** [ ] · **Needs:** — · **Blocks:** `sig-from-spec` · **Risk:** `risk-sig-refactor-convergence`
 
-Make the Go signature a first-class value on `Operation` instead of an emergent
+Make the Gecko signature a first-class value on `Operation` instead of an emergent
 property of `shape()` → `classifyOp()` → a template name. Ideally shaped so it is
 directly comparable to `specgen.Func`'s `Recv`/`In`/`Out`.
 
@@ -1342,7 +1340,7 @@ variants (`op*Imm*`), which may be fiddly. (3) Extend to permuted and
 `VecAsScalar` variants. (4) Rewrite the stub templates to consume the signature
 value; delete the redundant templates.
 
-**Done when** `go run . -diff` shows byte-identical output at every commit.
+**Done when** `gecko run . -diff` shows byte-identical output at every commit.
 
 ### `sig-from-spec` — simdgen sources signatures from spec
 **Done:** [ ] · **Needs:** `sig-refactor`, `cat-rehome`, `compiler-ops-impl` · **Blocks:** `cat-delete`
@@ -1395,15 +1393,15 @@ each is far cheaper to settle before the bodies are written than after.
 `cmd/specstats` prints the transition scoreboard:
 
 ```sh
-cd $GOROOT/src/simd/archsimd/_gen
-go run . -w                   # (if necessary) ensure generator outputs are up-to-date
-go run ./cmd/specstats        # print the report
-go test ./cmd/specstats       # check the counts that must stay at zero
+cd $GKROOT/src/simd/archsimd/_gen
+gecko run . -w                   # (if necessary) ensure generator outputs are up-to-date
+gecko run ./cmd/specstats        # print the report
+gecko test ./cmd/specstats       # check the counts that must stay at zero
 ```
 
-It loads `simd` and `archsimd` through `go/packages` for each build
+It loads `simd` and `archsimd` through `gecko/packages` for each build
 configuration, taking syntax only — no type-checking, per §1.4 — and reads
-`simd/internal/spec` through `specgen.Load`. It needs a recent Go toolchain and
+`simd/internal/spec` through `specgen.Load`. It needs a recent Gecko toolchain and
 up-to-date output from the SIMD generators, but does not itself require any ISA
 data.
 
@@ -1419,8 +1417,8 @@ figure above them. If you add a figure, give it a denominator and a direction,
 or leave it out.
 
 It classifies divergence (§5) but fails on nothing, with one exception: the counts
-that have already reached zero, which `go test ./cmd/specstats` enforces
-(`invariants.go` lists them; add a count there when its task drives it to zero).
+that have already reached zero, which `gecko test ./cmd/specstats` enforces
+(`invariants.gk` lists them; add a count there when its task drives it to zero).
 Other enforcement is `specfill`'s job. `specfill` should absorb the
 comparison half of this program rather than leave two implementations to drift.
 
@@ -1428,9 +1426,9 @@ For one-off questions the report does not answer, `cmd/specls` prints the API
 spec currently expands to:
 
 ```sh
-go run ./cmd/specls              # the whole expansion
-go run ./cmd/specls -f Add       # one spec function
-go run ./cmd/specls -f Add -trace  # why it expands the way it does
+gecko run ./cmd/specls              # the whole expansion
+gecko run ./cmd/specls -f Add       # one spec function
+gecko run ./cmd/specls -f Add -trace  # why it expands the way it does
 ```
 
 ## `SPEC-TASKS.dot`
@@ -1438,15 +1436,15 @@ go run ./cmd/specls -f Add -trace  # why it expands the way it does
 The task graph is drawn from Part 2's two tables by `cmd/spectasks`:
 
 ```sh
-go run ./cmd/spectasks        # print the graph
-go run ./cmd/spectasks -w     # rewrite SPEC-TASKS.dot in place
+gecko run ./cmd/spectasks        # print the graph
+gecko run ./cmd/spectasks -w     # rewrite SPEC-TASKS.dot in place
 dot -Tsvg SPEC-TASKS.dot -o /tmp/tasks.svg  # render to SVG
-go run ./cmd/spectasks | grep -v ^-- | xdot -  # view the current graph
+gecko run ./cmd/spectasks | grep -v ^-- | xdot -  # view the current graph
 ```
 
 It reads nothing but this file. Two things it does beyond drawing:
 
-It **checks**, from `go test ./cmd/spectasks`. Dependencies are stated three
+It **checks**, from `gecko test ./cmd/spectasks`. Dependencies are stated three
 times here — Part 2's table, Part 3's `Needs:`/`Prefers:` lines, and Part 4's
 `Blocks:` lines, which are the same edges reversed — and the test fails if the
 three disagree, if the table is not topologically sorted, if a task is in no

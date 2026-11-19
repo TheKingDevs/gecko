@@ -1,4 +1,4 @@
-// Copyright 2018 The Go Authors. All rights reserved.
+// Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -19,8 +19,8 @@ TEXT ·IndexByteString<ABIInternal>(SB),NOSPLIT|NOFRAME,$0-32
 	// R5 = byte
 	BR	indexbytebody<>(SB)
 
-#ifndef GOPPC64_power9
-#ifdef GOARCH_ppc64le
+#ifndef GKPPC64_power9
+#ifdef GKARCH_ppc64le
 DATA indexbytevbperm<>+0(SB)/8, $0x3830282018100800
 DATA indexbytevbperm<>+8(SB)/8, $0x7870686058504840
 #else
@@ -30,9 +30,9 @@ DATA indexbytevbperm<>+8(SB)/8, $0x4048505860687078
 GLOBL indexbytevbperm<>+0(SB), RODATA, $16
 #endif
 
-// Some operations are endian specific, choose the correct opcode base on GOARCH.
+// Some operations are endian specific, choose the correct opcode base on GKARCH.
 // Note, _VCZBEBB is only available on power9 and newer.
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 #define _LDBEX	MOVDBR
 #define _LWBEX	MOVWBR
 #define _LHBEX	MOVHBR
@@ -52,7 +52,7 @@ GLOBL indexbytevbperm<>+0(SB), RODATA, $16
 TEXT indexbytebody<>(SB),NOSPLIT|NOFRAME,$0-0
 	CMPU	R4,$32
 
-#ifndef GOPPC64_power9
+#ifndef GKPPC64_power9
 	// Load VBPERMQ constant to reduce compare into an ordered bit mask.
 	MOVD	$indexbytevbperm<>+00(SB),R16
 	LXVD2X	(R16),V0	// Set up swap string
@@ -156,7 +156,7 @@ cmp32:	// Length 32 - 63
 	BR	notfound
 
 // If ISA 3.0 instructions are unavailable, we need to account for the extra 16 added by CNTLZW.
-#ifndef GOPPC64_power9
+#ifndef GKPPC64_power9
 #define ADJUST_FOR_CNTLZW -16
 #else
 #define ADJUST_FOR_CNTLZW 0
@@ -181,12 +181,12 @@ foundat0:
 	ADD	$0+ADJUST_FOR_CNTLZW,R3
 vfound:
 	// Map equal values into a 16 bit value with earlier matches setting higher bits.
-#ifndef GOPPC64_power9
+#ifndef GKPPC64_power9
 	VBPERMQ	V6,V0,V6
 	MFVRD	V6,R4
 	CNTLZW	R4,R4
 #else
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	// Put the value back into LE ordering by swapping doublewords.
 	XXPERMDI	V6,V6,$2,V6
 #endif
@@ -220,7 +220,7 @@ cmp16:	// Length 16 - 31
 
 
 cmp8:	// Length 8 - 15
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	// Load all the bytes into a single VSR in BE order.
 	SLD	$56,R4,R5
 	LXVLL	R3,R5,V2

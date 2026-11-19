@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Copyright 2022 The Go Authors. All rights reserved.
+# Copyright 2022 The Gecko Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 #
@@ -14,9 +14,9 @@ set -eu
 
 # WARNING: This script will install the latest version of $file
 # The largest real source file in the x/tools repo.
-# file=internal/golang/completion/completion.go
-# file=internal/golang/diagnostics.go
-file=internal/protocol/tsprotocol.go
+# file=internal/gecko/completion/completion.gk
+# file=internal/gecko/diagnostics.gk
+file=internal/protocol/tsprotocol.gk
 
 tmp=$(mktemp -d)
 git log $file |

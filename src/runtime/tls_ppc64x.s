@@ -1,4 +1,4 @@
-// Copyright 2014 The Go Authors. All rights reserved.
+// Copyright 2014 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -23,8 +23,8 @@
 //
 // NOTE: setg_gcc<> assume this clobbers only R31.
 TEXT runtime·save_g(SB),NOSPLIT|NOFRAME,$0-0
-#ifndef GOOS_aix
-#ifndef GOOS_openbsd
+#ifndef GKOS_aix
+#ifndef GKOS_openbsd
 	MOVBZ	runtime·iscgo(SB), R31
 	CMP	R31, $0
 	BEQ	nocgo
@@ -42,7 +42,7 @@ nocgo:
 //
 // This is never called directly from C code (it doesn't have to
 // follow the C ABI), but it may be called from a C context, where the
-// usual Go registers aren't set up.
+// usual Gecko registers aren't set up.
 //
 // NOTE: _cgo_topofstack assumes this only clobbers g (R30), and R31.
 TEXT runtime·load_g(SB),NOSPLIT|NOFRAME,$0-0

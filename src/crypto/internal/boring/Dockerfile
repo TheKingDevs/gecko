@@ -1,4 +1,4 @@
-# Copyright 2020 The Go Authors. All rights reserved.
+# Copyright 2020 The Gecko Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
@@ -50,18 +50,18 @@ RUN \
 	CC=clang-$ClangV CXX=clang++-$ClangV ./bootstrap && \
 	make && make install
 
-# Download, validate, unpack, and install Go.
-ARG GOARCH
+# Download, validate, unpack, and install Gecko.
+ARG GKARCH
 ENV GoV=1.18.1
 ENV GoHamd64=b3b815f47ababac13810fc6021eb73d65478e0b2db4b09d348eefad9581a2334
 ENV GoHarm64=56a91851c97fb4697077abbca38860f735c32b38993ff79b088dac46e4735633
 RUN \
-	eval GoH=\${GoH$GOARCH} && \
-	wget https://golang.org/dl/go$GoV.linux-$GOARCH.tar.gz && \
-	echo "$GoH go$GoV.linux-$GOARCH.tar.gz" >sha && sha256sum -c sha && \
-	tar -C /usr/local -xzf go$GoV.linux-$GOARCH.tar.gz && \
-	rm go$GoV.linux-$GOARCH.tar.gz && \
-	ln -s /usr/local/go/bin/go /usr/local/bin/
+	eval GoH=\${GoH$GKARCH} && \
+	wget https://github.com/TheKingDevs/gecko/dl/go$GoV.linux-$GKARCH.tar.gz && \
+	echo "$GoH go$GoV.linux-$GKARCH.tar.gz" >sha && sha256sum -c sha && \
+	tar -C /usr/local -xzf go$GoV.linux-$GKARCH.tar.gz && \
+	rm go$GoV.linux-$GKARCH.tar.gz && \
+	ln -s /usr/local/gecko/bin/gecko /usr/local/bin/
 
 # Download, validate, and unpack BoringCrypto.
 ENV BoringV=0c6f40132b828e92ba365c6b7680e32820c63fa7
@@ -75,7 +75,7 @@ RUN \
 ADD build-boring.sh /boring/build-boring.sh
 RUN /boring/build-boring.sh
 
-# Build Go BoringCrypto syso.
+# Build Gecko BoringCrypto syso.
 # build.sh copies it back out of the Docker image.
 ADD goboringcrypto.h /boring/godriver/goboringcrypto.h
 ADD build-goboring.sh /boring/build-goboring.sh

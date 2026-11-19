@@ -1,4 +1,4 @@
-// Copyright 2014 The Go Authors. All rights reserved.
+// Copyright 2014 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -6,7 +6,7 @@
 
 #include "textflag.h"
 
-// See memclrNoHeapPointers Go doc for important implementation constraints.
+// See memclrNoHeapPointers Gecko doc for important implementation constraints.
 
 // func memclrNoHeapPointers(ptr unsafe.Pointer, n uintptr)
 TEXT runtime·memclrNoHeapPointers<ABIInternal>(SB), NOSPLIT|NOFRAME, $0-16
@@ -91,7 +91,7 @@ lt32gt8:
 	ADD	$16, R3
 	ADD	$-16, R4
 lt16gt8:
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	SLD	$56, R4, R7
 	STXVL   V0, R3, R7
 	RET
@@ -105,7 +105,7 @@ lt16gt8:
 nozerolarge:
 	ANDCC $7, R4, R5 // any remaining bytes
 	BLE    CR0, LR   // ble lr
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	XXLXOR  VS32, VS32, VS32 // clear VS32 (V0)
 	SLD	$56, R5, R7
 	STXVL   V0, R3, R7

@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# Copyright 2008 The Go Authors. All rights reserved.
+# Copyright 2008 The Gecko Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
@@ -100,21 +100,21 @@ sub PrintClasses($@) {
   my $count = @entries;
 }
 
-# Prepare gofmt command
-my $gofmt;
+# Prepare gkfmt command
+my $gkfmt;
 
-if (@ARGV > 0 && $ARGV[0] =~ /\.go$/) {
-  # Send the output of gofmt to the given file
-  open($gofmt, '|-', 'gofmt >'.$ARGV[0]) or die;
+if (@ARGV > 0 && $ARGV[0] =~ /\.gk$/) {
+  # Send the output of gkfmt to the given file
+  open($gkfmt, '|-', 'gkfmt >'.$ARGV[0]) or die;
 } else {
-  open($gofmt, '|-', 'gofmt') or die;
+  open($gkfmt, '|-', 'gkfmt') or die;
 }
 
-# Redirect STDOUT to gofmt input
-select $gofmt;
+# Redirect STDOUT to gkfmt input
+select $gkfmt;
 
 print <<EOF;
-// Copyright 2013 The Go Authors. All rights reserved.
+// Copyright 2013 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 

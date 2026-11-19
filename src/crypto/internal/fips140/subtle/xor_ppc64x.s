@@ -1,4 +1,4 @@
-// Copyright 2018 The Go Authors. All rights reserved.
+// Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -92,7 +92,7 @@ small:
 	CMP	R6, $0
 	BC	12,2,LR		// BEQLR
 xor8:
-#ifdef GOPPC64_power10
+#ifdef GKPPC64_power10
 	SLD	$56,R6,R17
 	ADD	R4,R8,R18
 	ADD	R5,R8,R19

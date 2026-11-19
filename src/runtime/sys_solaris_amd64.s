@@ -1,4 +1,4 @@
-// Copyright 2014 The Go Authors. All rights reserved.
+// Copyright 2014 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 //
@@ -19,7 +19,7 @@ TEXT runtime·settls(SB),NOSPLIT,$8
 // Set the TLS errno pointer in M.
 //
 // Called using runtime·asmcgocall from os_solaris.c:/minit.
-// NOT USING GO CALLING CONVENTION.
+// NOT USING GK CALLING CONVENTION.
 TEXT runtime·miniterrno(SB),NOSPLIT,$0
 	// asmcgocall will put first argument into DI.
 	CALL	DI	// SysV ABI so returns in AX
@@ -38,7 +38,7 @@ TEXT runtime·miniterrno(SB),NOSPLIT,$0
 // section 3.2.3.
 //
 // Called by runtime·asmcgocall or runtime·cgocall.
-// NOT USING GO CALLING CONVENTION.
+// NOT USING GK CALLING CONVENTION.
 TEXT runtime·asmsysvicall6(SB),NOSPLIT,$0
 	// asmcgocall will put first argument into DI.
 	PUSHQ	DI			// save for later
@@ -251,7 +251,7 @@ TEXT runtime·sigfwd(SB),NOSPLIT,$0-32
 	MOVQ	BX, SP
 	RET
 
-// Called from runtime·usleep (Go). Can be called on Go stack, on OS stack,
+// Called from runtime·usleep (Gecko). Can be called on Gecko stack, on OS stack,
 // can also be called in cgo callback path without a g->m.
 TEXT runtime·usleep1(SB),NOSPLIT,$0
 	MOVL	usec+0(FP), DI
@@ -287,7 +287,7 @@ switch:
 	RET
 
 noswitch:
-	// Not a Go-managed thread. Do not switch stack.
+	// Not a Gecko-managed thread. Do not switch stack.
 	CALL	AX
 	RET
 

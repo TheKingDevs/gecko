@@ -1,4 +1,4 @@
-// Copyright 2016 The Go Authors. All rights reserved.
+// Copyright 2016 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -14,7 +14,7 @@
 
 #include "textflag.h"
 
-// SHA512 block routine. See sha512block.go for Go equivalent.
+// SHA512 block routine. See sha512block.gk for Gecko equivalent.
 //
 // The algorithm is detailed in FIPS 180-4:
 //
@@ -96,7 +96,7 @@
 
 // VPERM is needed on LE to switch the bytes
 
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 #define VPERMLE(va,vb,vc,vt) VPERM va, vb, vc, vt
 #else
 #define VPERMLE(va,vb,vc,vt)
@@ -340,7 +340,7 @@ TEXT ·blockPOWER(SB),0,$0-32
 	MOVD	$0x110, R_x110
 
 
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	// Generate the mask used with VPERM for LE
 	MOVWZ	$8, TEMP
 	LVSL	(TEMP)(R0), LEMASK
@@ -466,7 +466,7 @@ L16_xx:
 	CMPU	INP, END
 	BLT	loop
 
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	VPERM	V0, V1, KI, V0
 	VPERM	V2, V3, KI, V2
 	VPERM	V4, V5, KI, V4

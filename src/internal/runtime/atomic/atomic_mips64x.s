@@ -1,4 +1,4 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -157,7 +157,7 @@ TEXT ·Xadd64(SB), NOSPLIT, $0-24
 TEXT ·Xchg8(SB), NOSPLIT, $0-17
 	MOVV	ptr+0(FP), R2
 	MOVBU	new+8(FP), R5
-#ifdef GOARCH_mips64
+#ifdef GKARCH_mips64
 	// Big endian.  ptr = ptr ^ 3
 	XOR	$3, R2
 #endif
@@ -271,7 +271,7 @@ TEXT ·Or8(SB), NOSPLIT, $0-9
 	MOVV	$~3, R3
 	AND	R1, R3
 	// Compute val shift.
-#ifdef GOARCH_mips64
+#ifdef GKARCH_mips64
 	// Big endian.  ptr = ptr ^ 3
 	XOR	$3, R1
 #endif
@@ -297,7 +297,7 @@ TEXT ·And8(SB), NOSPLIT, $0-9
 	MOVV	$~3, R3
 	AND	R1, R3
 	// Compute val shift.
-#ifdef GOARCH_mips64
+#ifdef GKARCH_mips64
 	// Big endian.  ptr = ptr ^ 3
 	XOR	$3, R1
 #endif

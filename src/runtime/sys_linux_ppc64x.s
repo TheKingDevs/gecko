@@ -1,4 +1,4 @@
-// Copyright 2014 The Go Authors. All rights reserved.
+// Copyright 2014 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -429,7 +429,7 @@ TEXT runtime·callCgoSigaction(SB),NOSPLIT,$0
 	SUB     $48, R1                 // reserve 32 (frame) + 16 bytes for sp-8 where fp may be saved.
 	RLDICR  $0, R1, $59, R1         // Align to 16 bytes for C code
 	BL      (CTR)
-	XOR     R0, R0, R0              // Clear R0 as Go expects
+	XOR     R0, R0, R0              // Clear R0 as Gecko expects
 	MOVD    R15, R1                 // Restore R1
 	MOVD    24(R1), R2              // Restore R2
 	MOVW    R3, ret+24(FP)          // Return result
@@ -446,13 +446,13 @@ TEXT runtime·sigfwd(SB),NOSPLIT,$0-32
 	RET
 
 // Save callee-save registers in the case of signal forwarding.
-// Same as on ARM64 https://golang.org/issue/31827 .
+// Same as on ARM64 https://github.com/TheKingDevs/gecko/issue/31827 .
 //
 // Note, it is assumed this is always called indirectly (e.g via
 // a function pointer) as R2 may not be preserved when calling this
 // function. In those cases, the caller preserves their R2.
 TEXT runtime·sigtramp(SB),NOSPLIT|NOFRAME,$0
-	// This is called with ELF calling conventions. Convert to Go.
+	// This is called with ELF calling conventions. Convert to Gecko.
 	// Allocate space for argument storage to call runtime.sigtrampgo.
 	STACK_AND_SAVE_HOST_TO_GO_ABI(32)
 
@@ -465,7 +465,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|NOFRAME,$0
 
 	// R3,R4,R5 already hold the arguments. Forward them on.
 	// TODO: Indirectly call runtime.sigtrampgo to avoid the linker's static NOSPLIT stack
-	// overflow detection. It thinks this might be called on a small Go stack, but this is only
+	// overflow detection. It thinks this might be called on a small Gecko stack, but this is only
 	// called from a larger pthread or sigaltstack stack. Can the checker be improved to not
 	// flag a direct call here?
 	MOVD	$runtime·sigtrampgo<ABIInternal>(SB), R12
@@ -480,7 +480,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|NOFRAME,$0
 
 TEXT runtime·cgoSigtramp(SB),NOSPLIT|NOFRAME,$0
 	// The stack unwinder, presumably written in C, may not be able to
-	// handle Go frame correctly. So, this function is NOFRAME, and we
+	// handle Gecko frame correctly. So, this function is NOFRAME, and we
 	// save/restore LR manually, and obey ELFv2 calling conventions.
 	MOVD	LR, R10
 
@@ -545,7 +545,7 @@ sigtramp:
 	JMP	runtime·sigtramp(SB)
 
 sigtrampnog:
-	// Signal arrived on a non-Go thread. If this is SIGPROF, get a
+	// Signal arrived on a non-Gecko thread. If this is SIGPROF, get a
 	// stack trace.
 	CMPW	R3, $27 // 27 == SIGPROF
 	BNE	sigtramp
@@ -732,17 +732,17 @@ TEXT runtime·sbrk0(SB),NOSPLIT|NOFRAME,$0
 	RET
 
 TEXT runtime·access(SB),$0-20
-	MOVD	R0, 0(R0) // unimplemented, only needed for android; declared in stubs_linux.go
+	MOVD	R0, 0(R0) // unimplemented, only needed for android; declared in stubs_linux.gk
 	MOVW	R0, ret+16(FP) // for vet
 	RET
 
 TEXT runtime·connect(SB),$0-28
-	MOVD	R0, 0(R0) // unimplemented, only needed for android; declared in stubs_linux.go
+	MOVD	R0, 0(R0) // unimplemented, only needed for android; declared in stubs_linux.gk
 	MOVW	R0, ret+24(FP) // for vet
 	RET
 
 TEXT runtime·socket(SB),$0-20
-	MOVD	R0, 0(R0) // unimplemented, only needed for android; declared in stubs_linux.go
+	MOVD	R0, 0(R0) // unimplemented, only needed for android; declared in stubs_linux.gk
 	MOVW	R0, ret+16(FP) // for vet
 	RET
 

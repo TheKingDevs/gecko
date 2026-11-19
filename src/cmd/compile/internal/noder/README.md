@@ -6,8 +6,8 @@ UIR is the serial form of the compiler's intermediate representation, used to
 propagate bodies of generic and/or inlined functions from one compilation unit
 to another.
 
-The Go compiler has a single, canonical UIR writer implementation in
-`src/cmd/compile/internal/noder/writer.go`. When we update the byte stream that
+The Gecko compiler has a single, canonical UIR writer implementation in
+`src/cmd/compile/internal/noder/writer.gk`. When we update the byte stream that
 the UIR writer writes, *all* of the UIR readers need to be reviewed and
 potentially updated; a change might not be backward compatible for them. These
 instructions outline the steps required to keep all UIR readers up-to-date.
@@ -15,10 +15,10 @@ instructions outline the steps required to keep all UIR readers up-to-date.
 ## The Writer
 
 The UIR version written by the compiler is controlled by
-`src/cmd/compile/internal/noder/unified.go`. Do not change this yet. Instead:
+`src/cmd/compile/internal/noder/unified.gk`. Do not change this yet. Instead:
 
-1. Add a version flag N+1 for `MyChange` in `internal/pkgbits/version.go`.
-2. Update the UIR writer in `src/cmd/compile/internal/noder/writer.go` to guard
+1. Add a version flag N+1 for `MyChange` in `internal/pkgbits/version.gk`.
+2. Update the UIR writer in `src/cmd/compile/internal/noder/writer.gk` to guard
    the writing of any fields added in N+1. Note: readers still on version N
    *must* be oblivious to this change to avoid breaking the readers on
    submission.
@@ -27,11 +27,11 @@ The UIR version written by the compiler is controlled by
 
 Besides the compiler itself, there are other readers in go, x/tools, and
 externally. Those in x/tools and the general public exist because
-`go list -export` produces export data files in this format and we support the
+`gecko list -export` produces export data files in this format and we support the
 ability of applications to decode it.
 
 > Note that there is an upcoming plan to decouple the compiler's IR from x/tools
-> by changing the format encoded by `go list -export`; this would make UIR a
+> by changing the format encoded by `gecko list -export`; this would make UIR a
 > private detail of the compiler, free to break at any time. For now, these
 > instructions must still be followed.
 
@@ -41,25 +41,25 @@ updates in go and x/tools are detailed below.
 ### go
 
 3. Update the compiler's own UIR reader in
-   `src/cmd/compile/internal/noder/reader.go` to guard the reading of any fields
+   `src/cmd/compile/internal/noder/reader.gk` to guard the reading of any fields
    added in N+1.
-4. Repeat this change for the readers in `src/go/internal/gcimporter/ureader.go`
-   and `src/cmd/compile/internal/importer/ureader.go`. Note that these readers
-   only read data needed for type checking (in `src/go/types` and
+4. Repeat this change for the readers in `src/gecko/internal/gcimporter/ureader.gk`
+   and `src/cmd/compile/internal/importer/ureader.gk`. Note that these readers
+   only read data needed for type checking (in `src/gecko/types` and
    `src/cmd/compile/internal/types2` respectively). For instance, they do not
    read exported function bodies. Thus, it's possible that a change to UIR (such
    as the encoding of function bodies) would require no change to these readers.
 
 ### x/tools
 
-5. Add a version flag for `MyChange` in `internal/pkgbits/version.go`. Note:
+5. Add a version flag for `MyChange` in `internal/pkgbits/version.gk`. Note:
    x/tools has its own pkgbits implementation, which is intended to be an exact
    copy of the [one in go](#the-writer). Any change made to one must be
    reflected in the other.
-6. Update the x/tools UIR reader in `internal/gcimporter/ureader.go` to guard
+6. Update the x/tools UIR reader in `internal/gcimporter/ureader.gk` to guard
    the reading of any fields added in N+1. Call this commit C.
-7. In go, take the commit hash for C and update `src/cmd/go.mod` to use x/tools@C
-   per the [vendoring instructions](https://go.dev/wiki/MinorReleases#cherry-pick-cls-for-vendored-golangorgx-packages).
+7. In go, take the commit hash for C and update `src/cmd/gecko.json` to use x/tools@C
+   per the [vendoring instructions](https://github.com/TheKingDevs/gecko/wiki/MinorReleases#cherry-pick-cls-for-vendored-geckoorgx-packages).
 
 ## Finalizing
 
@@ -67,7 +67,7 @@ updates in go and x/tools are detailed below.
 > consider when it makes to finalize.
 
 Only after reviewing *all* of the readers, bump the UIR version written by the
-writer to N+1 in `src/cmd/compile/internal/noder/unified.go`. Because the
+writer to N+1 in `src/cmd/compile/internal/noder/unified.gk`. Because the
 readers have already been updated to handle version N+1, this change is
 compatible.
 

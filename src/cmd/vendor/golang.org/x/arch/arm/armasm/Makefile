@@ -1,2 +1,2 @@
-tables.go: ../armmap/map.go ../arm.csv 
-	go run ../armmap/map.go -fmt=decoder ../arm.csv >_tables.go && gofmt _tables.go >tables.go && rm _tables.go
+tables.gk: ../armmap/map.gk ../arm.csv 
+	gecko run ../armmap/map.gk -fmt=decoder ../arm.csv >_tables.gk && gkfmt _tables.gk >tables.gk && rm _tables.gk

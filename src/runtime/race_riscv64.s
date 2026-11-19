@@ -1,4 +1,4 @@
-// Copyright 2025 The Go Authors. All rights reserved.
+// Copyright 2025 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -10,10 +10,10 @@
 #include "cgo/abi_riscv64.h"
 
 // The following thunks allow calling the gcc-compiled race runtime directly
-// from Go code without going all the way through cgo.
-// First, it's much faster (up to 50% speedup for real Go programs).
+// from Gecko code without going all the way through cgo.
+// First, it's much faster (up to 50% speedup for real Gecko programs).
 // Second, it eliminates race-related special cases from cgocall and scheduler.
-// Third, in long-term it will allow to remove cyclic runtime/race dependency on cmd/go.
+// Third, in long-term it will allow to remove cyclic runtime/race dependency on cmd/gecko.
 
 // A brief recap of the riscv C calling convention.
 // Arguments are passed in X10...X17
@@ -258,7 +258,7 @@ TEXT	sync∕atomic·AddInt32(SB), NOSPLIT, $0-20
 	GO_ARGS
 	MOV	$__tsan_go_atomic32_fetch_add(SB), X23
 	CALL	racecallatomic<>(SB)
-	// TSan performed fetch_add, but Go needs add_fetch.
+	// TSan performed fetch_add, but Gecko needs add_fetch.
 	MOVW	add+8(FP), X5
 	MOVW	ret+16(FP), X6
 	ADD	X5, X6, X5
@@ -269,7 +269,7 @@ TEXT	sync∕atomic·AddInt64(SB), NOSPLIT, $0-24
 	GO_ARGS
 	MOV	$__tsan_go_atomic64_fetch_add(SB), X23
 	CALL	racecallatomic<>(SB)
-	// TSan performed fetch_add, but Go needs add_fetch.
+	// TSan performed fetch_add, but Gecko needs add_fetch.
 	MOV	add+8(FP), X5
 	MOV	ret+16(FP), X6
 	ADD	X5, X6, X5
@@ -446,11 +446,11 @@ TEXT	racecall<>(SB), NOSPLIT|NOFRAME, $0-0
 call:
 	JALR	RA, (X23)			// Call C function
 	MOV	X19, X2				// Restore SP
-	JMP	(X18)				// Return to Go.
+	JMP	(X18)				// Return to Gecko.
 
-// C->Go callback thunk that allows to call runtime·racesymbolize from C code.
-// Direct Go->C race call has only switched SP, finish g->g0 switch by setting correct g.
-// The overall effect of Go->C->Go call chain is similar to that of mcall.
+// C->Gecko callback thunk that allows to call runtime·racesymbolize from C code.
+// Direct Gecko->C race call has only switched SP, finish g->g0 switch by setting correct g.
+// The overall effect of Gecko->C->Gecko call chain is similar to that of mcall.
 // R0 contains command code. R1 contains command-specific context.
 // See racecallback for command codes.
 TEXT	runtime·racecallbackthunk(SB), NOSPLIT|NOFRAME, $0
@@ -470,7 +470,7 @@ TEXT	runtime·racecallbackthunk(SB), NOSPLIT|NOFRAME, $0
 	JMP	(X5)
 rest:
 	// Save callee-save registers (X8, X9, X18..X27, F8, F9, F18..F27),
-	// since Go code will not respect this.
+	// since Gecko code will not respect this.
 	// 8(X2) and 16(X2) are for args passed to racecallback
 	SUB	$(27*8), X2
 	MOV	X1, (0*8)(X2)
@@ -488,7 +488,7 @@ rest:
 	MOV	X11, 16(X2)	// func arg
 	CALL	runtime·racecallback(SB)
 
-	// All registers are smashed after Go code, reload.
+	// All registers are smashed after Gecko code, reload.
 	MOV	g_m(g), X5
 	MOV	m_curg(X5), g	// g = m->curg
 ret:

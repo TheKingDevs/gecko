@@ -1,4 +1,4 @@
-// Copyright 2019 The Go Authors. All rights reserved.
+// Copyright 2019 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -30,13 +30,13 @@ crosscall1:
 	bl	saveregs
 	stdu	1, -296(1)
 
-	// Set up Go ABI constant registers
+	// Set up Gecko ABI constant registers
 	// Must match _cgo_reginit in runtime package.
 	xor 0, 0, 0
 
 	// Save fn in r14 (callee-save) so we can reuse r3 for setg_gcc call
 	mr	14, 3
-	// Restore g pointer (r30 in Go ABI, which may have been clobbered by C)
+	// Restore g pointer (r30 in Gecko ABI, which may have been clobbered by C)
 	mr	30, 5
 
 	// Call setg_gcc(g)

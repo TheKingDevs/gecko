@@ -1,4 +1,4 @@
-// Copyright 2019 The Go Authors. All rights reserved.
+// Copyright 2019 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -86,7 +86,7 @@ DATA consts<>+0xb8(SB)/4, $0xaabb8899
 DATA consts<>+0xbc(SB)/4, $0xeeffccdd
 GLOBL consts<>(SB), RODATA, $0xc0
 
-#ifdef GOARCH_ppc64
+#ifdef GKARCH_ppc64
 #define BE_XXBRW_INIT() \
 		LVSL (R0)(R0), V24 \
 		VSPLTISB $3, V25   \

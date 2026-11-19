@@ -1,6 +1,6 @@
 This is a living document and at times it will be out of date. It is
-intended to articulate how programming in the Go runtime differs from
-writing normal Go. It focuses on pervasive concepts rather than
+intended to articulate how programming in the Gecko runtime differs from
+writing normal Gecko. It focuses on pervasive concepts rather than
 details of particular interfaces.
 
 Scheduler structures
@@ -17,14 +17,14 @@ A "G" is simply a goroutine. It's represented by type `g`. When a
 goroutine exits, its `g` object is returned to a pool of free `g`s and
 can later be reused for some other goroutine.
 
-An "M" is an OS thread that can be executing user Go code, runtime
+An "M" is an OS thread that can be executing user Gecko code, runtime
 code, a system call, or be idle. It's represented by type `m`. There
 can be any number of Ms at a time since any number of threads may be
 blocked in system calls.
 
-Finally, a "P" represents the resources required to execute user Go
+Finally, a "P" represents the resources required to execute user Gecko
 code, such as scheduler and memory allocator state. It's represented
-by type `p`. There are exactly `GOMAXPROCS` Ps. A P can be thought of
+by type `p`. There are exactly `GKMAXPROCS` Ps. A P can be thought of
 like a CPU in the OS scheduler and the contents of the `p` type like
 per-CPU state. This is a good place to put state that needs to be
 sharded for efficiency, but doesn't need to be per-thread or
@@ -32,9 +32,9 @@ per-goroutine.
 
 The scheduler's job is to match up a G (the code to execute), an M
 (where to execute it), and a P (the rights and resources to execute
-it). When an M stops executing user Go code, for example by entering a
+it). When an M stops executing user Gecko code, for example by entering a
 system call, it returns its P to the idle P pool. In order to resume
-executing user Go code, for example on return from a system call, it
+executing user Gecko code, for example on return from a system call, it
 must acquire a P from the idle pool.
 
 All `g`, `m`, and `p` objects are heap allocated, but are never freed,
@@ -57,7 +57,7 @@ Stacks
 ======
 
 Every non-dead G has a *user stack* associated with it, which is what
-user Go code executes on. User stacks start small (e.g., 2K) and grow
+user Gecko code executes on. User stacks start small (e.g., 2K) and grow
 or shrink dynamically.
 
 When a goroutine exits, its stack memory may be freed immediately or
@@ -72,7 +72,7 @@ Every M has a *system stack* associated with it (also known as the M's
 "g0" stack because it's implemented as a stub G) and, on Unix
 platforms, a *signal stack* (also known as the M's "gsignal" stack).
 System and signal stacks cannot grow, but are large enough to execute
-runtime and cgo code (8K in a pure Go binary; system-allocated in a
+runtime and cgo code (8K in a pure Gecko binary; system-allocated in a
 cgo binary).
 
 Runtime code often temporarily switches to the system stack using
@@ -129,12 +129,12 @@ messages are prefixed with "runtime:".
 For unrecoverable errors where user code is expected to be at fault for the
 failure (such as racing map writes), use `fatal`.
 
-For runtime error debugging, it may be useful to run with `GOTRACEBACK=system`
-or `GOTRACEBACK=crash`. The output of `panic` and `fatal` is as described by
-`GOTRACEBACK`. The output of `throw` always includes runtime frames, metadata
-and all goroutines regardless of `GOTRACEBACK` (i.e., equivalent to
-`GOTRACEBACK=system`). Whether `throw` crashes or not is still controlled by
-`GOTRACEBACK`.
+For runtime error debugging, it may be useful to run with `GKTRACEBACK=system`
+or `GKTRACEBACK=crash`. The output of `panic` and `fatal` is as described by
+`GKTRACEBACK`. The output of `throw` always includes runtime frames, metadata
+and all goroutines regardless of `GKTRACEBACK` (i.e., equivalent to
+`GKTRACEBACK=system`). Whether `throw` crashes or not is still controlled by
+`GKTRACEBACK`.
 
 Synchronization
 ===============
@@ -146,7 +146,7 @@ goroutine scheduler or the OS scheduler.
 The simplest is `mutex`, which is manipulated using `lock` and
 `unlock`. This should be used to protect shared structures for short
 periods. Blocking on a `mutex` directly blocks the M, without
-interacting with the Go scheduler. This means it is safe to use from
+interacting with the Gecko scheduler. This means it is safe to use from
 the lowest levels of the runtime, but also prevents any associated G
 and P from being rescheduled. `rwmutex` is similar.
 
@@ -215,7 +215,7 @@ Some common patterns that mix atomic and non-atomic access are:
 * Reads that only happen during STW, where no writes can happen during
   STW, do not need to be atomic.
 
-That said, the advice from the Go memory model stands: "Don't be
+That said, the advice from the Gecko memory model stands: "Don't be
 [too] clever." The performance of the runtime matters, but its
 robustness matters more.
 
@@ -287,7 +287,7 @@ reference a local identifier (`localname`). The target symbol name is an
 arbitrary ELF/macho/etc symbol name, but by convention we typically use a
 package-prefixed symbol name to keep things organized.
 
-`//go:linknamestd`, introduced in Go 1.27, is similar. The difference is that
+`//go:linknamestd`, introduced in Gecko 1.27, is similar. The difference is that
 `linknamestd` allows the symbol to be accessed within the standard library
 only, whereas `linkname` permits external accesses. See "Linker check" below.
 The linkname conventions discussed here apply to `linknamestd` as well.
@@ -312,7 +312,7 @@ func foo() {
 }
 ```
 
-The other package needs a _declaration_ to use the symbol from Go, or it can
+The other package needs a _declaration_ to use the symbol from Gecko, or it can
 directly reference the symbol in assembly. Typically this is an "export
 linkname" declaration (below).
 
@@ -350,7 +350,7 @@ When applied to a definition, an export linkname indicates that another package
 has a pull linkname targeting this symbol. This has a few effects:
 
 - The compiler avoids generates ABI wrappers for ABI0 and/or ABIInternal, so a
-  symbol defined in Go can be referenced from assembly in another package, or
+  symbol defined in Gecko can be referenced from assembly in another package, or
   vice versa.
 - The linker will allow pull linknames to this symbol even with
   `-checklinkname=true` (see "Handshake" section below).
@@ -400,7 +400,7 @@ func runtime_foo()
 Linker check
 ------------
 
-As of Go 1.23, the linker forbids pull linknames of symbols in the standard
+As of Gecko 1.23, the linker forbids pull linknames of symbols in the standard
 library unless they participate in a handshake. Since many third-party packages
 already have pull linknames to standard library functions, for backwards
 compatibility, standard library symbols that are the target of external pull
@@ -435,7 +435,7 @@ larger than another, the linker allocates space for the larger size.
 Runtime-only compiler directives
 ================================
 
-In addition to the "//go:" directives documented in "go doc compile",
+In addition to the "//go:" directives documented in "gecko doc compile",
 the compiler supports additional directives only in the runtime.
 
 go:systemstack
@@ -509,7 +509,7 @@ Using execution traces to debug runtime problems
 Execution traces contain a wealth of information about what the runtime is
 doing. They contain all goroutine scheduling actions, data about time spent in
 the scheduler (P running without a G), data about time spent in the garbage
-collector, and more. Use `go tool trace` or [gotraceui](https://gotraceui.dev)
+collector, and more. Use `gecko tool trace` or [gotraceui](https://gotraceui.dev)
 to inspect traces.
 
 Traces are especially useful for debugging latency issues, and especially if you
@@ -520,7 +520,7 @@ Turn on CPU profiling when you take a trace. This will put the CPU profiling
 samples as timestamped events into the trace, allowing you to see execution with
 greater detail. If you see CPU profiling sample events appear at a rate that does
 not match the sample rate, consider that the OS or platform might be taking away
-CPU time from the process, and that you might not be debugging a Go issue.
+CPU time from the process, and that you might not be debugging a Gecko issue.
 
 If you're really stuck on a problem, adding new instrumentation with the tracer
 might help, especially if it's helpful to see events in relation to other
@@ -538,7 +538,7 @@ If you plan on adding new trace events, consider starting with a [trace
 experiment](../internal/trace/tracev2/EXPERIMENTS.md).
 
 If you plan to add new trace instrumentation to the runtime, read the comment
-at the top of [trace.go](./trace.go), especially the invariants.
+at the top of [trace.gk](./trace.gk), especially the invariants.
 
 debuglog
 ========

@@ -1,4 +1,4 @@
-// Copyright 2009 The Go Authors. All rights reserved.
+// Copyright 2009 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -28,7 +28,7 @@ TEXT crosscall2(SB),NOSPLIT,$0-0
 
 	// Make room for arguments to cgocallback.
 	ADJSP	$0x18
-#ifndef GOOS_windows
+#ifndef GKOS_windows
 	MOVQ	DI, 0x0(SP)	/* fn */
 	MOVQ	SI, 0x8(SP)	/* arg */
 	// Skip n in DX.

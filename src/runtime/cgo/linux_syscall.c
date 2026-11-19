@@ -1,8 +1,8 @@
-// Copyright 2019 The Go Authors. All rights reserved.
+// Copyright 2019 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goexperiment.cgobindings && linux
+//go:build !gkexperiment.cgobindings && linux
 
 #ifndef _GNU_SOURCE // setres[ug]id() API.
 #define _GNU_SOURCE
@@ -18,11 +18,11 @@
  * Assumed POSIX compliant libc system call wrappers. For linux, the
  * glibc/nptl/setxid mechanism ensures that POSIX semantics are
  * honored for all pthreads (by default), and this in turn with cgo
- * ensures that all Go threads launched with cgo are kept in sync for
+ * ensures that all Gecko threads launched with cgo are kept in sync for
  * these function calls.
  */
 
-// argset_t matches runtime/cgocall.go:argset.
+// argset_t matches runtime/cgocall.gk:argset.
 typedef struct {
 	uintptr_t* args;
 	uintptr_t retval;

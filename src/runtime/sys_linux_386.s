@@ -1,4 +1,4 @@
-// Copyright 2009 The Go Authors. All rights reserved.
+// Copyright 2009 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -19,7 +19,7 @@
 // (which is also what syscall wrappers in bionic/musl use).
 //
 // The benchmarks also showed that using int $0x80 is as fast as calling
-// *%gs:0x10 except on AMD Opteron. See https://golang.org/cl/19833
+// *%gs:0x10 except on AMD Opteron. See https://github.com/TheKingDevs/gecko/cl/19833
 // for the benchmark program and raw data.
 //#define INVOKE_SYSCALL	CALL	0x10(GS) // non-portable
 #define INVOKE_SYSCALL	INT	$0x80
@@ -453,7 +453,7 @@ TEXT runtime·sigfwd(SB),NOSPLIT,$12-16
 	MOVL	BX, 0(SP)
 	MOVL	CX, 4(SP)
 	MOVL	DX, 8(SP)
-	MOVL	SI, 12(SP)	// save SI: handler might be a Go function
+	MOVL	SI, 12(SP)	// save SI: handler might be a Gecko function
 	CALL	AX
 	MOVL	12(SP), AX
 	MOVL	AX, SP
@@ -706,7 +706,7 @@ GLOBL runtime·tls_entry_number(SB), NOPTR, $4
 TEXT runtime·setldt(SB),NOSPLIT,$32
 	MOVL	base+4(FP), DX
 
-#ifdef GOOS_android
+#ifdef GKOS_android
 	// Android stores the TLS offset in runtime·tls_g.
 	SUBL	runtime·tls_g(SB), DX
 	MOVL	DX, 0(DX)

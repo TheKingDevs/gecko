@@ -1,35 +1,35 @@
-# Go internal ABI specification
+# Gecko internal ABI specification
 
-Self-link: [go.dev/s/regabi](https://go.dev/s/regabi)
+Self-link: [github.com/TheKingDevs/gecko/s/regabi](https://github.com/TheKingDevs/gecko/s/regabi)
 
-This document describes Go’s internal application binary interface
+This document describes Gecko’s internal application binary interface
 (ABI), known as ABIInternal.
-Go's ABI defines the layout of data in memory and the conventions for
-calling between Go functions.
-This ABI is *unstable* and will change between Go versions.
-If you’re writing assembly code, please instead refer to Go’s
-[assembly documentation](/doc/asm.html), which describes Go’s stable
+Gecko's ABI defines the layout of data in memory and the conventions for
+calling between Gecko functions.
+This ABI is *unstable* and will change between Gecko versions.
+If you’re writing assembly code, please instead refer to Gecko’s
+[assembly documentation](/doc/asm.html), which describes Gecko’s stable
 ABI, known as ABI0.
 
-All functions defined in Go source follow ABIInternal.
+All functions defined in Gecko source follow ABIInternal.
 However, ABIInternal and ABI0 functions are able to call each other
 through transparent *ABI wrappers*, described in the [internal calling
-convention proposal](https://golang.org/design/27539-internal-abi).
+convention proposal](https://github.com/TheKingDevs/gecko/design/27539-internal-abi).
 
-Go uses a common ABI design across all architectures.
+Gecko uses a common ABI design across all architectures.
 We first describe the common ABI, and then cover per-architecture
 specifics.
 
 *Rationale*: For the reasoning behind using a common ABI across
-architectures instead of the platform ABI, see the [register-based Go
-calling convention proposal](https://golang.org/design/40724-register-calling).
+architectures instead of the platform ABI, see the [register-based Gecko
+calling convention proposal](https://github.com/TheKingDevs/gecko/design/40724-register-calling).
 
 ## Memory layout
 
-Go's built-in types have the following sizes and alignments.
+Gecko's built-in types have the following sizes and alignments.
 Many, though not all, of these sizes are guaranteed by the [language
 specification](/doc/go_spec.html#Size_and_alignment_guarantees).
-Those that aren't guaranteed may change in future versions of Go (for
+Those that aren't guaranteed may change in future versions of Gecko (for
 example, we've considered changing the alignment of int64 on 32-bit).
 
 | Type                        | 64-bit |       | 32-bit |       |
@@ -102,7 +102,7 @@ sequence t1, ..., tM, tP, where tP is either:
 The padding byte prevents creating a past-the-end pointer by taking
 the address of the final, empty fN field.
 
-Note that user-written assembly code should generally not depend on Go
+Note that user-written assembly code should generally not depend on Gecko
 type layout and should instead use the constants defined in
 [`go_asm.h`](/doc/asm.html#data-offsets).
 
@@ -278,7 +278,7 @@ Non-trivial arrays are always passed on the stack because indexing
 into an array typically requires a computed offset, which generally
 isn’t possible with registers.
 Arrays in general are rare in function signatures (only 0.7% of
-functions in the Go 1.15 standard library and 0.2% in kubelet).
+functions in the Gecko 1.15 standard library and 0.2% in kubelet).
 We considered allowing array fields to be passed on the stack while
 the rest of an argument’s fields are passed in registers, but this
 creates the same problems as other large structs if the callee takes
@@ -289,7 +289,7 @@ We make exceptions for 0 and 1-element arrays because these don’t
 require computed offsets, and 1-element arrays are already decomposed
 in the compiler’s SSA representation.
 
-The ABI assignment algorithm above is equivalent to Go’s stack-based
+The ABI assignment algorithm above is equivalent to Gecko’s stack-based
 ABI0 calling convention if there are zero architecture registers.
 This is intended to ease the transition to the register-based internal
 ABI and make it easy for the compiler to generate either calling
@@ -411,14 +411,14 @@ Special-purpose registers are as follows:
 | R12 | Scratch | Scratch | Scratch |
 | R13 | Scratch | Scratch | Scratch |
 | R14 | Current goroutine | Same | Same |
-| R15 | GOT reference temporary if dynlink | Same | Same |
+| R15 | GKT reference temporary if dynlink | Same | Same |
 | X15 | Zero value (*) | Same | Scratch |
 
 (*) Except on Plan 9, where X15 is a scratch register because SSE
 registers cannot be used in note handlers (so the compiler avoids
 using them except when absolutely necessary).
 
-*Rationale*: These register meanings are compatible with Go’s
+*Rationale*: These register meanings are compatible with Gecko’s
 stack-based calling convention except for R14 and X15, which will have
 to be restored on transitions from ABI0 code to ABIInternal code.
 In ABI0, these are undefined, so transitions from ABIInternal to ABI0
@@ -467,8 +467,8 @@ saves the value of RBP directly below the return PC.
 A leaf function that does not require any stack space may omit the
 saved RBP.
 
-The Go ABI's use of RBP as a frame pointer register is compatible with
-amd64 platform conventions so that Go can inter-operate with platform
+The Gecko ABI's use of RBP as a frame pointer register is compatible with
+amd64 platform conventions so that Gecko can inter-operate with platform
 debuggers and profilers.
 
 #### Flags
@@ -482,7 +482,7 @@ All other bits in RFLAGS are system flags.
 At function calls and returns, the CPU is in x87 mode (not MMX
 technology mode).
 
-*Rationale*: Go on amd64 does not use either the x87 registers or MMX
+*Rationale*: Gecko on amd64 does not use either the x87 registers or MMX
 registers. Hence, we follow the SysV platform conventions in order to
 simplify transitions to and from the C ABI.
 
@@ -502,14 +502,14 @@ At calls, the MXCSR control bits are always set as follows:
 
 The MXCSR status bits are callee-save.
 
-*Rationale*: Having a fixed MXCSR control configuration allows Go
+*Rationale*: Having a fixed MXCSR control configuration allows Gecko
 functions to use SSE operations without modifying or saving the MXCSR.
 Functions are allowed to modify it between calls (as long as they
-restore it), but as of this writing Go code never does.
+restore it), but as of this writing Gecko code never does.
 The above fixed configuration matches the process initialization
 control bits specified by the ELF AMD64 ABI.
 
-The x87 floating-point control word is not used by Go on amd64.
+The x87 floating-point control word is not used by Gecko on amd64.
 
 ### arm64 architecture
 
@@ -526,7 +526,7 @@ known (e.g. reflect call), and will consume more stack space when there
 is only limited stack space available to fit in the nosplit limit.
 
 Registers R16 and R17 are permanent scratch registers. They are also
-used as scratch registers by the linker (Go linker and external
+used as scratch registers by the linker (Gecko linker and external
 linker) in trampolines.
 
 Register R18 is reserved and never used. It is reserved for the OS
@@ -552,7 +552,7 @@ Special-purpose registers are as follows:
 | R18 | Reserved (not used) | Same | Same |
 | ZR  | Zero value | Same | Same |
 
-*Rationale*: These register meanings are compatible with Go’s
+*Rationale*: These register meanings are compatible with Gecko’s
 stack-based calling convention.
 
 *Rationale*: The link register, R30, holds the function return
@@ -593,8 +593,8 @@ after RSP is updated.
 A leaf function that does not require any stack space may omit the
 saved R30 and R29.
 
-The Go ABI's use of R29 as a frame pointer register is compatible with
-arm64 architecture requirement so that Go can inter-operate with platform
+The Gecko ABI's use of R29 as a frame pointer register is compatible with
+arm64 architecture requirement so that Gecko can inter-operate with platform
 debuggers and profilers.
 
 This stack layout is used by both register-based (ABIInternal) and
@@ -604,7 +604,7 @@ stack-based (ABI0) calling conventions.
 
 The arithmetic status flags (NZCV) are treated like scratch registers
 and not preserved across calls.
-All other bits in PSTATE are system flags and are not modified by Go.
+All other bits in PSTATE are system flags and are not modified by Gecko.
 
 The floating-point status register (FPSR) is treated like scratch
 registers and not preserved across calls.
@@ -627,11 +627,11 @@ set as follows:
 | AH  | 1 | 0 | No alternate handling of de-normal inputs |
 | FIZ | 0 | 0 | Do not zero de-normals |
 
-*Rationale*: Having a fixed FPCR control configuration allows Go
+*Rationale*: Having a fixed FPCR control configuration allows Gecko
 functions to use floating-point and vector (SIMD) operations without
 modifying or saving the FPCR.
 Functions are allowed to modify it between calls (as long as they
-restore it), but as of this writing Go code never does.
+restore it), but as of this writing Gecko code never does.
 
 ### loong64 architecture
 
@@ -643,7 +643,7 @@ Registers R20 - R21, R23 – R28, R30 - R31, F16 – F31 are permanent scratch r
 
 Register R2 is reserved and never used.
 
-Special-purpose registers used within Go generated code and Go assembly code
+Special-purpose registers used within Gecko generated code and Gecko assembly code
 are as follows:
 
 | Register | Call meaning | Return meaning | Body meaning |
@@ -655,7 +655,7 @@ are as follows:
 | R29 | Closure context pointer | Same | Same |
 | R30, R31 | used by the assembler | Same | Same |
 
-*Rationale*: These register meanings are compatible with Go’s stack-based
+*Rationale*: These register meanings are compatible with Gecko’s stack-based
 calling convention.
 
 #### Stack layout
@@ -678,7 +678,7 @@ The "return PC" is loaded to the link register, R1, as part of the
 loong64 `JAL` operation.
 
 #### Flags
-All bits in CSR are system flags and are not modified by Go.
+All bits in CSR are system flags and are not modified by Gecko.
 
 ### ppc64 architecture
 
@@ -687,9 +687,9 @@ and results.
 
 It uses F1 – F12 for floating-point arguments and results.
 
-Register R31 is a permanent scratch register in Go.
+Register R31 is a permanent scratch register in Gecko.
 
-Special-purpose registers used within Go generated code and Go
+Special-purpose registers used within Gecko generated code and Gecko
 assembly code are as follows:
 
 | Register | Call meaning | Return meaning | Body meaning |
@@ -704,7 +704,7 @@ assembly code are as follows:
 | R30 | Current goroutine | Same | Same |
 | R31 | Scratch | Scratch | Scratch |
 | LR  | Link register | Link register | Scratch |
-*Rationale*: These register meanings are compatible with Go’s
+*Rationale*: These register meanings are compatible with Gecko’s
 stack-based calling convention.
 
 The link register, LR, holds the function return
@@ -714,10 +714,10 @@ in some cases as the function address when doing an indirect call.
 
 The register R2 contains the address of the TOC (table of contents) which
 contains data or code addresses used when generating position independent
-code. Non-Go code generated when using cgo contains TOC-relative addresses
-which depend on R2 holding a valid TOC. Go code compiled with -shared or
+code. Non-Gecko code generated when using cgo contains TOC-relative addresses
+which depend on R2 holding a valid TOC. Gecko code compiled with -shared or
 -dynlink initializes and maintains R2 and uses it in some cases for
-function calls; Go code compiled without these options does not modify R2.
+function calls; Gecko code compiled without these options does not modify R2.
 
 When making a function call R12 contains the function address for use by the
 code to generate R2 at the beginning of the function. R12 can be used for
@@ -745,7 +745,7 @@ a call; like F0 - F31 they are all caller-saved.
 
 #### Stack layout
 
-The stack pointer, R1, grows down and is aligned to 8 bytes in Go, but changed
+The stack pointer, R1, grows down and is aligned to 8 bytes in Gecko, but changed
 to 16 bytes when calling cgo.
 
 A function's stack frame, after the frame is created, is laid out as
@@ -755,7 +755,7 @@ follows:
     | ... locals ...               |
     | ... outgoing arguments ...   |
     | 24  TOC register R2 save     | When compiled with -shared/-dynlink
-    | 16  Unused in Go             | Not used in Go
+    | 16  Unused in Gecko             | Not used in Gecko
     |  8  CR save                  | nonvolatile CR fields
     |  0  return PC                | ← R1 points to
     +------------------------------+ ↓ lower addresses
@@ -770,7 +770,7 @@ A leaf function that does not require any stack space does not modify R1 and
 does not save LR.
 
 *NOTE*: We might need to save the frame pointer on the stack as
-in the PPC64 ELF v2 ABI so Go can inter-operate with platform debuggers
+in the PPC64 ELF v2 ABI so Gecko can inter-operate with platform debuggers
 and profilers.
 
 This stack layout is used by both register-based (ABIInternal) and
@@ -779,13 +779,13 @@ stack-based (ABI0) calling conventions.
 #### Flags
 
 The condition register consists of 8 condition code register fields
-CR0-CR7. Go generated code only sets and uses CR0, commonly set by
+CR0-CR7. Gecko generated code only sets and uses CR0, commonly set by
 compare functions and use to determine the target of a conditional
 branch. The generated code does not set or use CR1-CR7.
 
 The floating point status and control register (FPSCR) is initialized
-to 0 by the kernel at startup of the Go program and not changed by
-the Go generated code.
+to 0 by the kernel at startup of the Gecko program and not changed by
+the Gecko generated code.
 
 ### riscv64 architecture
 
@@ -794,7 +794,7 @@ and results.
 
 It uses F10 – F17, F8, F9, F18 – F23 for floating-point arguments and results.
 
-Special-purpose registers used within Go generated code and Go
+Special-purpose registers used within Gecko generated code and Gecko
 assembly code are as follows:
 
 | Register | Call meaning | Return meaning | Body meaning |
@@ -808,7 +808,7 @@ assembly code are as follows:
 | X27 | Current goroutine | Same | Same |
 | X31 | Scratch | Scratch | Scratch |
 
-*Rationale*: These register meanings are compatible with Go’s
+*Rationale*: These register meanings are compatible with Gecko’s
 stack-based calling convention.
 X10 – X17, X8, X9, X18 – X23, is the same order as A0 – A7, S0 – S7 in platform ABI.
 F10 – F17, F8, F9, F18 – F23, is the same order as FA0 – FA7, FS0 – FS7 in platform ABI.
@@ -834,7 +834,7 @@ riscv64 `CALL` operation.
 
 The riscv64 has Zicsr extension for control and status register (CSR) and
 treated as scratch register.
-All bits in CSR are system flags and are not modified by Go.
+All bits in CSR are system flags and are not modified by Gecko.
 
 ### s390x architecture
 
@@ -842,7 +842,7 @@ The s390x architecture uses R2 – R9 for integer arguments and integer results.
 
 It uses F0 – F15 for floating-point arguments and results.
 
-Special-purpose registers used within Go generated code and Go assembly code
+Special-purpose registers used within Gecko generated code and Gecko assembly code
 are as follows:
 
 | Register | Call meaning | Return meaning | Body meaning |
@@ -855,7 +855,7 @@ are as follows:
 | R14 | Link register | Link register | Scratch |
 | R15 | Stack pointer | Same | Same |
 
-*Rationale*: These register meanings are compatible with Go’s stack-based
+*Rationale*: These register meanings are compatible with Gecko’s stack-based
 calling convention.
 
 #### Stack layout
@@ -879,7 +879,7 @@ s390x `BL` operation.
 
 #### Flags
 The s390x architecture maintains a single condition code (CC) field in the Program Status Word (PSW).
-Go-generated code sets and tests this condition code to control conditional branches.
+Gecko-generated code sets and tests this condition code to control conditional branches.
 
 ### wasm32 architecture
 
@@ -944,13 +944,13 @@ spill paths.
 As defined, the ABI does not use callee-save registers.
 This significantly simplifies the garbage collector and the compiler's
 register allocator, but at some performance cost.
-A potentially better balance for Go code would be to use *clobber
+A potentially better balance for Gecko code would be to use *clobber
 sets*: for each function, the compiler records the set of registers it
 clobbers (including those clobbered by functions it calls) and any
 register not clobbered by function F can remain live across calls to
 F.
 
-This is generally a good fit for Go because Go's package DAG allows
+This is generally a good fit for Gecko because Gecko's package DAG allows
 function metadata like the clobber set to flow up the call graph, even
 across package boundaries.
 Clobber sets would require relatively little change to the garbage
@@ -961,7 +961,7 @@ calls, since static information isn't available in these cases.
 
 ### Large aggregates
 
-Go encourages passing composite values by value, and this simplifies
+Gecko encourages passing composite values by value, and this simplifies
 reasoning about mutation and races.
 However, this comes at a performance cost for large composite values.
 It may be possible to instead transparently pass large composite

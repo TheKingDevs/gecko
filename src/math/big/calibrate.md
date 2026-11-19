@@ -1,7 +1,7 @@
 # Calibration of Algorithm Thresholds
 
 This document describes the approach to calibration of algorithmic thresholds in
-`math/big`, implemented in [calibrate_test.go](calibrate_test.go).
+`math/big`, implemented in [calibrate_test.gk](calibrate_test.gk).
 
 Basic operations like multiplication and division have many possible implementations.
 Most algorithms that are better asymptotically have overheads that make them
@@ -50,13 +50,13 @@ algorithm across a variety of inputs and thresholds and look for a threshold
 that balances all these concerns reasonably well,
 setting thresholds in dependency order (for example, multiplication before division).
 
-The code in `calibrate_test.go` does this measurement of a variety of input sizes
+The code in `calibrate_test.gk` does this measurement of a variety of input sizes
 and threshold values and prints the timing results as a CSV file.
-The code in `calibrate_graph.go` reads the CSV and writes out an SVG file plotting the data.
+The code in `calibrate_graph.gk` reads the CSV and writes out an SVG file plotting the data.
 For example:
 
-	go test -run=Calibrate/KaratsubaMul -timeout=1h -calibrate >kmul.csv
-	go run calibrate_graph.go kmul.csv >kmul.svg
+	gecko test -run=Calibrate/KaratsubaMul -timeout=1h -calibrate >kmul.csv
+	gecko run calibrate_graph.gk kmul.csv >kmul.svg
 
 Any particular input is sensitive to only a few transitions in threshold.
 For example, an input of size 320 recurses on inputs of size 160,

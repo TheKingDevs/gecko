@@ -1,4 +1,4 @@
-// Copyright 2009 The Go Authors. All rights reserved.
+// Copyright 2009 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -82,7 +82,7 @@ skipfprest:
 	MOVW	36(R13), R11
 	RET
 
-// rt0_lib_go initializes the Go runtime.
+// rt0_lib_go initializes the Gecko runtime.
 // This is started in a separate thread by _rt0_arm_lib.
 TEXT runtime·rt0_lib_go<ABIInternal>(SB),NOSPLIT,$8
 	MOVW	_rt0_arm_lib_argc<>(SB), R0
@@ -126,7 +126,7 @@ TEXT runtime·rt0_go(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 
 	BL	runtime·emptyfunc(SB)	// fault if stack check is wrong
 
-#ifdef GOOS_openbsd
+#ifdef GKOS_openbsd
 	// Save g to TLS so that it is available from signal trampoline.
 	BL	runtime·save_g(SB)
 #endif
@@ -173,7 +173,7 @@ GLOBL	runtime·mainPC(SB),RODATA,$4
 TEXT runtime·breakpoint(SB),NOSPLIT,$0-0
 	// gdb won't skip this breakpoint instruction automatically,
 	// so you must manually "set $pc+=4" to skip it and continue.
-#ifdef GOOS_plan9
+#ifdef GKOS_plan9
 	WORD	$0xD1200070	// undefined instruction used as armv5 breakpoint in Plan 9
 #else
 	WORD	$0xe7f001f0	// undefined instruction that gdb understands is a software breakpoint
@@ -480,7 +480,7 @@ TEXT NAME(SB), WRAPPER, $MAXSIZE-28;		\
 
 // callRet copies return values back at the end of call*. This is a
 // separate function so it can allocate stack space for the arguments
-// to reflectcallmove. It does not follow the Go ABI; it expects its
+// to reflectcallmove. It does not follow the Gecko ABI; it expects its
 // arguments in registers.
 TEXT callRet<>(SB), NOSPLIT, $20-0
 	MOVW	R4, 4(R13)
@@ -557,7 +557,7 @@ TEXT ·asmcgocall_no_g(SB),NOSPLIT,$0-8
 // func asmcgocall(fn, arg unsafe.Pointer) int32
 // Call fn(arg) on the scheduler stack,
 // aligned appropriately for the gcc ABI.
-// See cgocall.go for more details.
+// See cgocall.gk for more details.
 TEXT ·asmcgocall(SB),NOSPLIT,$0-12
 	MOVW	fn+0(FP), R1
 	MOVW	arg+4(FP), R0
@@ -628,7 +628,7 @@ nosave:
 	RET
 
 // cgocallback(fn, frame unsafe.Pointer, ctxt uintptr)
-// See cgocall.go for more details.
+// See cgocall.gk for more details.
 TEXT	·cgocallback(SB),NOSPLIT,$12-12
 	NO_LOCAL_POINTERS
 
@@ -643,7 +643,7 @@ TEXT	·cgocallback(SB),NOSPLIT,$12-12
 
 loadg:
 	// Load m and g from thread-local storage.
-#ifdef GOOS_openbsd
+#ifdef GKOS_openbsd
 	BL	runtime·load_g(SB)
 #else
 	MOVB	runtime·iscgo(SB), R0
@@ -651,8 +651,8 @@ loadg:
 	BL.NE	runtime·load_g(SB)
 #endif
 
-	// If g is nil, Go did not create the current thread,
-	// or if this thread never called into Go on pthread platforms.
+	// If g is nil, Gecko did not create the current thread,
+	// or if this thread never called into Gecko on pthread platforms.
 	// Call needm to obtain one for temporary use.
 	// In this case, we're running on the thread stack, so there's
 	// lots of space, but the linker doesn't know. Hide the call from
@@ -741,7 +741,7 @@ havem:
 	// 1. for the duration of the call on non-pthread platforms,
 	// 2. or the duration of the C thread alive on pthread platforms.
 	// If the m on entry wasn't nil,
-	// 1. the thread might be a Go thread,
+	// 1. the thread might be a Gecko thread,
 	// 2. or it wasn't the first call from a C thread on pthread platforms,
 	//    since then we skip dropm to reuse the m in the first call.
 	MOVW	savedm-4(SP), R6
@@ -774,7 +774,7 @@ TEXT setg<>(SB),NOSPLIT|NOFRAME,$0-0
 	MOVW	R0, g
 
 	// Save g to thread-local storage.
-#ifdef GOOS_openbsd
+#ifdef GKOS_openbsd
 	B	runtime·save_g(SB)
 #else
 	MOVB	runtime·iscgo(SB), R0
@@ -796,7 +796,7 @@ TEXT runtime·abort(SB),NOSPLIT|NOFRAME,$0-0
 // armPublicationBarrier is a native store/store barrier for ARMv7+.
 // On earlier ARM revisions, armPublicationBarrier is a no-op.
 // This will not work on SMP ARMv6 machines, if any are in use.
-// To implement publicationBarrier in sys_$GOOS_arm.s using the native
+// To implement publicationBarrier in sys_$GKOS_arm.s using the native
 // instructions, use:
 //
 //	TEXT ·publicationBarrier(SB),NOSPLIT|NOFRAME,$0-0
@@ -845,7 +845,7 @@ TEXT runtime·goexit(SB),NOSPLIT|NOFRAME|TOPFRAME,$0-0
 	// traceback from goexit1 must hit code range of goexit
 	MOVW	R0, R0	// NOP
 
-// x -> x/1000000, x%1000000, called from Go with args, results on stack.
+// x -> x/1000000, x%1000000, called from Gecko with args, results on stack.
 TEXT runtime·usplit(SB),NOSPLIT,$0-12
 	MOVW	x+0(FP), R0
 	CALL	runtime·usplitR0(SB)
@@ -856,7 +856,7 @@ TEXT runtime·usplit(SB),NOSPLIT,$0-12
 // R0, R1 = R0/1000000, R0%1000000
 TEXT runtime·usplitR0(SB),NOSPLIT,$0
 	// magic multiply to avoid software divide without available m.
-	// see output of go tool compile -S for x/1000000.
+	// see output of gecko tool compile -S for x/1000000.
 	MOVW	R0, R3
 	MOVW	$1125899907, R1
 	MULLU	R1, R0, (R0, R1)
@@ -866,7 +866,7 @@ TEXT runtime·usplitR0(SB),NOSPLIT,$0
 	SUB	R1, R3, R1
 	RET
 
-// This is called from .init_array and follows the platform, not Go, ABI.
+// This is called from .init_array and follows the platform, not Gecko, ABI.
 TEXT runtime·addmoduledata(SB),NOSPLIT,$0-0
 	MOVW	R9, saver9-4(SP) // The access to global variables below implicitly uses R9, which is callee-save
 	MOVW	R11, saver11-8(SP) // Likewise, R11 is the temp register, but callee-save in C ABI
@@ -879,7 +879,7 @@ TEXT runtime·addmoduledata(SB),NOSPLIT,$0-0
 
 // gcWriteBarrier informs the GC about heap pointer writes.
 //
-// gcWriteBarrier does NOT follow the Go ABI. It accepts the
+// gcWriteBarrier does NOT follow the Gecko ABI. It accepts the
 // number of bytes of buffer needed in R8, and returns a pointer
 // to the buffer space in R8.
 // It clobbers condition codes.

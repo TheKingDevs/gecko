@@ -1,4 +1,4 @@
-// Copyright 2014 The Go Authors. All rights reserved.
+// Copyright 2014 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -19,7 +19,7 @@
 
 // On android, runtime.tls_g is a normal variable.
 // TLS offset is computed in x_cgo_inittls.
-#ifdef GOOS_android
+#ifdef GKOS_android
 #define TLSG_IS_VARIABLE
 #endif
 
@@ -89,7 +89,7 @@ TEXT setg_gcc<>(SB),NOSPLIT,$0
 	B		runtime·save_g(SB)
 
 #ifdef TLSG_IS_VARIABLE
-#ifdef GOOS_android
+#ifdef GKOS_android
 // Use the free TLS_SLOT_APP slot #2 on Android Q.
 // Earlier androids are set up in gcc_android.c.
 DATA runtime·tls_g+0(SB)/4, $8

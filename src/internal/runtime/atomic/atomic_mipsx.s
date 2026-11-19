@@ -1,4 +1,4 @@
-// Copyright 2016 The Go Authors. All rights reserved.
+// Copyright 2016 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -109,7 +109,7 @@ try_xchg:
 TEXT ·Xchg8(SB), NOSPLIT, $0-9
 	MOVW	ptr+0(FP), R2
 	MOVBU	new+4(FP), R5
-#ifdef GOARCH_mips
+#ifdef GKARCH_mips
 	// Big endian.  ptr = ptr ^ 3
 	XOR	$3, R2
 #endif
@@ -206,7 +206,7 @@ TEXT ·Or8(SB),NOSPLIT,$0-5
 	MOVBU	val+4(FP), R2
 	MOVW	$~3, R3	// Align ptr down to 4 bytes so we can use 32-bit load/store.
 	AND	R1, R3
-#ifdef GOARCH_mips
+#ifdef GKARCH_mips
 	// Big endian.  ptr = ptr ^ 3
 	XOR	$3, R1
 #endif
@@ -228,7 +228,7 @@ TEXT ·And8(SB),NOSPLIT,$0-5
 	MOVBU	val+4(FP), R2
 	MOVW	$~3, R3
 	AND	R1, R3
-#ifdef GOARCH_mips
+#ifdef GKARCH_mips
 	// Big endian.  ptr = ptr ^ 3
 	XOR	$3, R1
 #endif

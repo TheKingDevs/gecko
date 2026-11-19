@@ -1,10 +1,10 @@
-// Copyright 2023 The Go Authors. All rights reserved.
+// Copyright 2023 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
 //go:build unix
 
-// The unix C definitions for trace.go. That file uses //export so
+// The unix C definitions for trace.gk. That file uses //export so
 // it can't put function definitions in the "C" import comment.
 
 #include <pthread.h>

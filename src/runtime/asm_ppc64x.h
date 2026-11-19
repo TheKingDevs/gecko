@@ -1,4 +1,4 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -27,8 +27,8 @@
 // aix/ppc64 uses XCOFF which uses function descriptors.
 // AIX cannot perform the TOC relocation in a text section.
 // Therefore, these descriptors must live in a data section.
-#ifdef GOOS_aix
-#ifdef GOARCH_ppc64
+#ifdef GKOS_aix
+#ifdef GKARCH_ppc64
 #define GO_PPC64X_HAS_FUNCDESC
 #define DEFINE_PPC64X_FUNCDESC(funcname, localfuncname)	\
 	DATA	funcname+0(SB)/8, $localfuncname(SB) 	\

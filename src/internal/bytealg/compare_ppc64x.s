@@ -1,4 +1,4 @@
-// Copyright 2018 The Go Authors. All rights reserved.
+// Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -8,7 +8,7 @@
 #include "textflag.h"
 
 // Helper names for x-form loads in BE ordering.
-#ifdef  GOARCH_ppc64le
+#ifdef  GKARCH_ppc64le
 #define _LDBEX	MOVDBR
 #define _LWBEX	MOVWBR
 #define _LHBEX	MOVHBR
@@ -18,7 +18,7 @@
 #define _LHBEX	MOVH
 #endif
 
-#ifdef GOPPC64_power9
+#ifdef GKPPC64_power9
 #define SETB_CR0(rout) SETB CR0, rout
 #define SETB_CR1(rout) SETB CR1, rout
 #define SETB_INIT()
@@ -86,7 +86,7 @@ TEXT runtime·cmpstring<ABIInternal>(SB),NOSPLIT|NOFRAME,$0-40
 	BEQ	CR7,LR
 	BR	cmpbody<>(SB)
 
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 DATA byteswap<>+0(SB)/8, $0x0706050403020100
 DATA byteswap<>+8(SB)/8, $0x0f0e0d0c0b0a0908
 GLOBL byteswap<>+0(SB), RODATA, $16
@@ -246,7 +246,7 @@ cmp16:	// 16 - 31B
 
 	PCALIGN $16
 different:
-#ifdef	GOARCH_ppc64le
+#ifdef	GKARCH_ppc64le
 	MOVD	$byteswap<>+00(SB),R16
 	LXVD2X	(R16)(R0),SWAP	// Set up swap string
 
@@ -274,8 +274,8 @@ lower:
 	RET
 
 	PCALIGN $16
-cmp8:	// 8 - 15B (0 - 15B if GOPPC64_power10)
-#ifdef GOPPC64_power10
+cmp8:	// 8 - 15B (0 - 15B if GKPPC64_power10)
+#ifdef GKPPC64_power10
 	SLD	$56,R9,R9
 	LXVLL	R5,R9,V3	// Load bytes starting from MSB to LSB, unused are zero filled.
 	LXVLL	R6,R9,V4

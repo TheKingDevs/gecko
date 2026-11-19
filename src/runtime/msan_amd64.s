@@ -1,4 +1,4 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -12,7 +12,7 @@
 // This is like race_amd64.s, but for the msan calls.
 // See race_amd64.s for detailed comments.
 
-#ifdef GOOS_windows
+#ifdef GKOS_windows
 #define RARG0 CX
 #define RARG1 DX
 #define RARG2 R8

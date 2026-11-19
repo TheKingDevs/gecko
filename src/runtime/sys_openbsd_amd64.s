@@ -1,10 +1,10 @@
-// Copyright 2009 The Go Authors. All rights reserved.
+// Copyright 2009 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 //
 // System calls and other sys.stuff for AMD64, OpenBSD.
 // System calls are implemented in libc/libpthread, this file
-// contains trampolines that convert from Go to C calling convention.
+// contains trampolines that convert from Gecko to C calling convention.
 // Some direct system call implementations currently remain.
 //
 
@@ -26,11 +26,11 @@ TEXT runtime·mstart_stub(SB),NOSPLIT,$0
 	// DI points to the m.
 	// We are already on m's g0 stack.
 
-	// Transition from C ABI to Go ABI.
+	// Transition from C ABI to Gecko ABI.
 	PUSH_REGS_HOST_TO_ABI0()
 
 	// Load g and save to TLS entry.
-	// See cmd/link/internal/ld/sym.go:computeTLSOffset.
+	// See cmd/link/internal/ld/sym.gk:computeTLSOffset.
 	MOVQ	m_g0(DI), DX // g
 	MOVQ	DX, -8(FS)
 
@@ -38,7 +38,7 @@ TEXT runtime·mstart_stub(SB),NOSPLIT,$0
 
 	POP_REGS_HOST_TO_ABI0()
 
-	// Go is all done with this OS thread.
+	// Gecko is all done with this OS thread.
 	// Tell pthread everything is ok (we never join with this thread, so
 	// the value here doesn't really matter).
 	XORL	AX, AX
@@ -57,15 +57,15 @@ TEXT runtime·sigfwd(SB),NOSPLIT,$0-32
 
 // Called using C ABI.
 TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME|NOFRAME,$0
-	// Transition from C ABI to Go ABI.
+	// Transition from C ABI to Gecko ABI.
 	PUSH_REGS_HOST_TO_ABI0()
 
 	// Set up ABIInternal environment: g in R14, cleared X15.
 	get_tls(R12)
 	MOVQ	g(R12), R14
 	PXOR	X15, X15
-#ifndef GOAMD64_v3
-#ifndef GOAMD64_v4
+#ifndef GKAMD64_v3
+#ifndef GKAMD64_v4
 	CMPB	internal∕cpu·X86+const_offsetX86HasAVX(SB), $1
 	JNE	2(PC)
 #endif
@@ -76,7 +76,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME|NOFRAME,$0
 	NOP	SP		// disable vet stack checking
 	ADJSP   $24
 
-	// Call into the Go signal handler
+	// Call into the Gecko signal handler
 	MOVQ	DI, AX	// sig
 	MOVQ	SI, BX	// info
 	MOVQ	DX, CX	// ctx
@@ -88,7 +88,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME|NOFRAME,$0
 	RET
 
 //
-// These trampolines help convert from Go calling convention to C calling convention.
+// These trampolines help convert from Gecko calling convention to C calling convention.
 // They should be called with asmcgocall.
 // A pointer to the arguments is passed in DI.
 // A single int32 result is returned in AX.

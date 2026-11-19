@@ -1,10 +1,10 @@
-// Copyright 2013 The Go Authors. All rights reserved.
+// Copyright 2013 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
 //go:build !purego
 
-// SHA256 block routine. See sha256block.go for Go equivalent.
+// SHA256 block routine. See sha256block.gk for Gecko equivalent.
 //
 // The algorithm is detailed in FIPS 180-4:
 //

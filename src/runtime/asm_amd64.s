@@ -1,4 +1,4 @@
-// Copyright 2009 The Go Authors. All rights reserved.
+// Copyright 2009 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -30,7 +30,7 @@ TEXT main(SB),NOSPLIT,$-8
 // We expect argc and argv to be passed in the usual C ABI registers
 // DI and SI.
 TEXT _rt0_amd64_lib(SB),NOSPLIT|NOFRAME,$0
-	// Transition from C ABI to Go ABI.
+	// Transition from C ABI to Gecko ABI.
 	PUSH_REGS_HOST_TO_ABI0()
 
 	MOVQ	DI, _rt0_amd64_lib_argc<>(SB)
@@ -41,7 +41,7 @@ TEXT _rt0_amd64_lib(SB),NOSPLIT|NOFRAME,$0
 	POP_REGS_HOST_TO_ABI0()
 	RET
 
-// rt0_lib_go initializes the Go runtime.
+// rt0_lib_go initializes the Gecko runtime.
 // This is started in a separate thread by _rt0_amd64_lib.
 TEXT runtime·rt0_lib_go<ABIInternal>(SB),NOSPLIT,$0
 	MOVQ	_rt0_amd64_lib_argc<>(SB), DI
@@ -53,15 +53,15 @@ GLOBL _rt0_amd64_lib_argc<>(SB),NOPTR, $8
 DATA _rt0_amd64_lib_argv<>(SB)/8, $0
 GLOBL _rt0_amd64_lib_argv<>(SB),NOPTR, $8
 
-#ifdef GOAMD64_v2
+#ifdef GKAMD64_v2
 DATA bad_cpu_msg<>+0x00(SB)/84, $"This program can only be run on AMD64 processors with v2 microarchitecture support.\n"
 #endif
 
-#ifdef GOAMD64_v3
+#ifdef GKAMD64_v3
 DATA bad_cpu_msg<>+0x00(SB)/84, $"This program can only be run on AMD64 processors with v3 microarchitecture support.\n"
 #endif
 
-#ifdef GOAMD64_v4
+#ifdef GKAMD64_v4
 DATA bad_cpu_msg<>+0x00(SB)/84, $"This program can only be run on AMD64 processors with v4 microarchitecture support.\n"
 #endif
 
@@ -91,13 +91,13 @@ GLOBL bad_cpu_msg<>(SB), RODATA, $84
                                           // OPMASK   ZMM
 #define V4_OS_SUPPORT_AX (V3_OS_SUPPORT_AX | 1 << 5 | (1 << 6 | 1 << 7))
 
-#ifdef GOAMD64_v2
+#ifdef GKAMD64_v2
 #define NEED_MAX_CPUID 0x80000001
 #define NEED_FEATURES_CX V2_FEATURES_CX
 #define NEED_EXT_FEATURES_CX V2_EXT_FEATURES_CX
 #endif
 
-#ifdef GOAMD64_v3
+#ifdef GKAMD64_v3
 #define NEED_MAX_CPUID 0x80000001
 #define NEED_FEATURES_CX V3_FEATURES_CX
 #define NEED_EXT_FEATURES_CX V3_EXT_FEATURES_CX
@@ -105,14 +105,14 @@ GLOBL bad_cpu_msg<>(SB), RODATA, $84
 #define NEED_OS_SUPPORT_AX V3_OS_SUPPORT_AX
 #endif
 
-#ifdef GOAMD64_v4
+#ifdef GKAMD64_v4
 #define NEED_MAX_CPUID 0x80000001
 #define NEED_FEATURES_CX V4_FEATURES_CX
 #define NEED_EXT_FEATURES_CX V4_EXT_FEATURES_CX
 #define NEED_EXT_FEATURES_BX V4_EXT_FEATURES_BX
 
 // Darwin requires a different approach to check AVX512 support, see CL 285572.
-#ifdef GOOS_darwin
+#ifdef GKOS_darwin
 #define NEED_OS_SUPPORT_AX V3_OS_SUPPORT_AX
 // These values are from:
 // https://github.com/apple/darwin-xnu/blob/xnu-4570.1.46/osfmk/i386/cpu_capabilities.h
@@ -140,12 +140,12 @@ TEXT runtime·rt0_go(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 	MOVQ	AX, 24(SP)
 	MOVQ	BX, 32(SP)
 
-	// This is typically the entry point for Go programs.
+	// This is typically the entry point for Gecko programs.
 	// Call stack unwinding must not proceed past this frame.
 	// Set the frame pointer register to 0 so that frame pointer-based unwinders
 	// (which don't use debug info for performance reasons)
 	// won't attempt to unwind past this function.
-	// See go.dev/issue/63630
+	// See github.com/TheKingDevs/gecko/issue/63630
 	MOVQ	$0, BP
 
 	// create istack out of the given (operating system) stack.
@@ -186,13 +186,13 @@ nocpuinfo:
 	MOVQ	$setg_gcc<>(SB), SI // arg 2: setg_gcc
 	MOVQ	$0, DX	// arg 3, 4: not used when using platform's TLS
 	MOVQ	$0, CX
-#ifdef GOOS_android
+#ifdef GKOS_android
 	MOVQ	$runtime·tls_g(SB), DX 	// arg 3: &tls_g
 	// arg 4: TLS base, stored in slot 0 (Android's TLS_SLOT_SELF).
 	// Compensate for tls_g (+16).
 	MOVQ	-16(TLS), CX
 #endif
-#ifdef GOOS_windows
+#ifdef GKOS_windows
 	// Adjust for the Win64 calling convention.
 	MOVQ	CX, R9 // arg 4
 	MOVQ	DX, R8 // arg 3
@@ -210,27 +210,27 @@ nocpuinfo:
 
 	JMP ok
 needtls:
-#ifdef GOOS_plan9
+#ifdef GKOS_plan9
 	// skip TLS setup on Plan 9
 	JMP ok
 #endif
-#ifdef GOOS_solaris
+#ifdef GKOS_solaris
 	// skip TLS setup on Solaris
 	JMP ok
 #endif
-#ifdef GOOS_illumos
+#ifdef GKOS_illumos
 	// skip TLS setup on illumos
 	JMP ok
 #endif
-#ifdef GOOS_darwin
+#ifdef GKOS_darwin
 	// skip TLS setup on Darwin
 	JMP ok
 #endif
-#ifdef GOOS_openbsd
+#ifdef GKOS_openbsd
 	// skip TLS setup on OpenBSD
 	JMP ok
 #endif
-#ifdef GOOS_windows
+#ifdef GKOS_windows
 	// The Windows loader has already set up TLS.
 	JMP ok
 #else
@@ -259,7 +259,7 @@ ok:
 
 	CLD				// convention is D is always left cleared
 
-	// Check GOAMD64 requirements
+	// Check GKAMD64 requirements
 	// We need to do this after setting up TLS, so that
 	// we can report an error if there is a failure. See issue 49586.
 #ifdef NEED_FEATURES_CX
@@ -372,12 +372,12 @@ TEXT runtime·asminit(SB),NOSPLIT,$0-0
 	RET
 
 TEXT runtime·mstart(SB),NOSPLIT|TOPFRAME|NOFRAME,$0
-	// This is the root frame of new Go-created OS threads.
+	// This is the root frame of new Gecko-created OS threads.
 	// Call stack unwinding must not proceed past this frame.
 	// Set the frame pointer register to 0 so that frame pointer-based unwinders
 	// (which don't use debug info for performance reasons)
 	// won't attempt to unwind past this function.
-	// See go.dev/issue/63630
+	// See github.com/TheKingDevs/gecko/issue/63630
 	MOVD	$0, BP
 	CALL	runtime·mstart0(SB)
 	RET // not reached
@@ -412,7 +412,7 @@ TEXT gogo<>(SB), NOSPLIT, $0
 // Fn must never return. It should gogo(&g->sched)
 // to keep running g.
 TEXT runtime·mcall<ABIInternal>(SB), NOSPLIT, $0-8
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	CMPL	g_secret(R14), $0
 	JEQ	nosecret
 	CALL	·secretEraseRegistersMcall(SB)
@@ -452,7 +452,7 @@ goodm:
 	CALL	R12		// fn(g)
 	// The Windows native stack unwinder incorrectly classifies the next instruction
 	// as part of the function epilogue, producing a wrong call stack.
-	// Add a NOP to work around this issue. See go.dev/issue/67007.
+	// Add a NOP to work around this issue. See github.com/TheKingDevs/gecko/issue/67007.
 	BYTE	$0x90
 	POPQ	AX
 	JMP	runtime·badmcall2(SB)
@@ -476,7 +476,7 @@ TEXT runtime·systemstack_switch(SB), NOSPLIT, $0-0
 
 // func systemstack(fn func())
 TEXT runtime·systemstack(SB), NOSPLIT, $0-8
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	// If in secret mode, erase registers on transition
 	// from G stack to M stack,
 	get_tls(CX)
@@ -621,7 +621,7 @@ TEXT runtime·morestack(SB),NOSPLIT|NOFRAME,$0-0
 
 	// If in secret mode, erase registers on transition
 	// from G stack to M stack,
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	CMPL	g_secret(DI), $0
 	JEQ	nosecret
 	CALL	·secretEraseRegisters(SB)
@@ -778,7 +778,7 @@ TEXT NAME(SB), WRAPPER, $MAXSIZE-48;		\
 
 // callRet copies return values back at the end of call*. This is a
 // separate function so it can allocate stack space for the arguments
-// to reflectcallmove. It does not follow the Go ABI; it expects its
+// to reflectcallmove. It does not follow the Gecko ABI; it expects its
 // arguments in registers.
 TEXT callRet<>(SB), NOSPLIT, $40-0
 	NO_LOCAL_POINTERS
@@ -877,7 +877,7 @@ TEXT ·asmcgocall_no_g(SB),NOSPLIT,$32-16
 // asmcgocall_landingpad calls AX with BX as argument.
 // Must be called on the system stack.
 TEXT ·asmcgocall_landingpad(SB),NOSPLIT,$0-0
-#ifdef GOOS_windows
+#ifdef GKOS_windows
 	// Make sure we have enough room for 4 stack-backed fast-call
 	// registers as per Windows amd64 calling convention.
 	ADJSP	$32
@@ -904,7 +904,7 @@ TEXT ·asmcgocall_landingpad(SB),NOSPLIT,$0-0
 // func asmcgocall(fn, arg unsafe.Pointer) int32
 // Call fn(arg) on the scheduler stack,
 // aligned appropriately for the gcc ABI.
-// See cgocall.go for more details.
+// See cgocall.gk for more details.
 TEXT ·asmcgocall(SB),NOSPLIT,$0-20
 	// Figure out if we need to switch to m->g0 stack.
 	// We get called to create new OS threads too, and those
@@ -926,7 +926,7 @@ TEXT ·asmcgocall(SB),NOSPLIT,$0-20
 	// Figure out if we're running secret code and clear the registers
 	// so that the C code we're about to call doesn't spill confidential
 	// information into memory
-#ifdef GOEXPERIMENT_runtimesecret
+#ifdef GKEXPERIMENT_runtimesecret
 	CMPL	g_secret(DI), $0
 	JEQ	nosecret
 	CALL	·secretEraseRegisters(SB)
@@ -990,7 +990,7 @@ nosave:
 	MOVL	AX, ret+16(FP)
 	RET
 // func cgocallback(fn, frame unsafe.Pointer, ctxt uintptr)
-// See cgocall.go for more details.
+// See cgocall.gk for more details.
 TEXT ·cgocallback(SB),NOSPLIT,$24-24
 	NO_LOCAL_POINTERS
 
@@ -1006,8 +1006,8 @@ TEXT ·cgocallback(SB),NOSPLIT,$24-24
 	JMP	dropm
 
 loadg:
-	// If g is nil, Go did not create the current thread,
-	// or if this thread never called into Go on pthread platforms.
+	// If g is nil, Gecko did not create the current thread,
+	// or if this thread never called into Gecko on pthread platforms.
 	// Call needm to obtain one m for temporary use.
 	// In this case, we're running on the thread stack, so there's
 	// lots of space, but the linker doesn't know. Hide the call from
@@ -1023,15 +1023,15 @@ needm:
 	// On some platforms (Windows) we cannot call needm through
 	// an ABI wrapper because g is nil, and the ABI wrapper will
 	// try to restore the G register (R14) from TLS.
-	// Clear X15 because Go expects it and we're not calling
+	// Clear X15 because Gecko expects it and we're not calling
 	// through a wrapper, but otherwise avoid setting the G
 	// register in the wrapper and call needm directly. It
 	// takes no arguments and doesn't return any values so
 	// there's no need to handle that. Clear R14 so that there's
 	// a bad value in there, in case needm tries to use it.
 	XORPS	X15, X15
-#ifndef GOAMD64_v3
-#ifndef GOAMD64_v4
+#ifndef GKAMD64_v3
+#ifndef GKAMD64_v4
 	CMPB	internal∕cpu·X86+const_offsetX86HasAVX(SB), $1
 	JNE	2(PC)
 #endif
@@ -1132,7 +1132,7 @@ havem:
 	// 1. for the duration of the call on non-pthread platforms,
 	// 2. or the duration of the C thread alive on pthread platforms.
 	// If the m on entry wasn't nil,
-	// 1. the thread might be a Go thread,
+	// 1. the thread might be a Gecko thread,
 	// 2. or it wasn't the first call from a C thread on pthread platforms,
 	//    since then we skip dropm to reuse the m in the first call.
 	MOVQ	savedm-8(SP), BX
@@ -1150,9 +1150,9 @@ havem:
 dropm:
 	MOVQ	$runtime·dropm(SB), AX
 	CALL	AX
-#ifdef GOOS_windows
+#ifdef GKOS_windows
 	// Clear g in case the next
-	// thread that comes into Go tries to reuse that space
+	// thread that comes into Gecko tries to reuse that space
 	// but uses the same M.
 	get_tls(CX)
 	MOVQ	$0, g(CX)
@@ -1239,7 +1239,7 @@ TEXT runtime·goexit(SB),NOSPLIT|TOPFRAME|NOFRAME,$0-0
 	// traceback from goexit1 must hit code range of goexit
 	BYTE	$0x90	// NOP
 
-// This is called from .init_array and follows the platform, not Go, ABI.
+// This is called from .init_array and follows the platform, not Gecko, ABI.
 TEXT runtime·addmoduledata(SB),NOSPLIT,$0-0
 	PUSHQ	R15 // The access to global variables below implicitly uses R15, which is callee-save
 	MOVQ	runtime·lastmoduledatap(SB), AX
@@ -1256,8 +1256,8 @@ TEXT ·sigpanic0(SB),NOSPLIT,$0-0
 	get_tls(R14)
 	MOVQ	g(R14), R14
 	XORPS	X15, X15
-#ifndef GOAMD64_v3
-#ifndef GOAMD64_v4
+#ifndef GKAMD64_v3
+#ifndef GKAMD64_v4
 	CMPB	internal∕cpu·X86+const_offsetX86HasAVX(SB), $1
 	JNE	2(PC)
 #endif
@@ -1269,7 +1269,7 @@ TEXT ·sigpanic0(SB),NOSPLIT,$0-0
 //
 // gcWriteBarrier returns space in a write barrier buffer which
 // should be filled in by the caller.
-// gcWriteBarrier does NOT follow the Go ABI. It accepts the
+// gcWriteBarrier does NOT follow the Gecko ABI. It accepts the
 // number of bytes of buffer needed in R11, and returns a pointer
 // to the buffer space in R11.
 // It clobbers FLAGS. It does not clobber any general-purpose registers,
@@ -1416,7 +1416,7 @@ GLOBL	debugCallFrameTooLarge<>(SB), RODATA, $20	// Size duplicated below
 // a stack pointer to an escaping argument. debugCallV2 cannot check
 // this invariant.
 //
-// This is ABIInternal because Go code injects its PC directly into new
+// This is ABIInternal because Gecko code injects its PC directly into new
 // goroutine stacks.
 TEXT runtime·debugCallV2<ABIInternal>(SB),NOSPLIT,$152-0
 	// Save all registers that may contain pointers so they can be
@@ -1602,13 +1602,13 @@ TEXT runtime·panicBounds<ABIInternal>(SB),NOSPLIT,$144-0
 	CALL	runtime·panicBounds64<ABIInternal>(SB)
 	RET
 
-#ifdef GOOS_android
+#ifdef GKOS_android
 // Use the free TLS_SLOT_APP slot #2 on Android Q.
 // Earlier androids are set up in gcc_android.c.
 DATA runtime·tls_g+0(SB)/8, $16
 GLOBL runtime·tls_g+0(SB), NOPTR, $8
 #endif
-#ifdef GOOS_windows
+#ifdef GKOS_windows
 DATA runtime·tls_g+0(SB)/8, $0
 GLOBL runtime·tls_g+0(SB), NOPTR, $8
 #endif

@@ -1,8 +1,8 @@
-# Copyright 2010 The Go Authors. All rights reserved.
+# Copyright 2010 The Gecko Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
-"""GDB Pretty printers and convenience functions for Go's runtime structures.
+"""GDB Pretty printers and convenience functions for Gecko's runtime structures.
 
 This script is loaded by GDB when it finds a .debug_gdb_scripts
 section in the compiled binary. The [68]l linkers emit this with a
@@ -20,15 +20,15 @@ import re
 import sys
 import gdb
 
-print("Loading Go Runtime support.", file=sys.stderr)
+print("Loading Gecko Runtime support.", file=sys.stderr)
 #http://python3porting.com/differences.html
 if sys.version > '3':
 	xrange = range
 # allow to manually reload while developing
-goobjfile = gdb.current_objfile() or gdb.objfiles()[0]
-goobjfile.pretty_printers = []
+gkobjfile = gdb.current_objfile() or gdb.objfiles()[0]
+gkobjfile.pretty_printers = []
 
-# G state (runtime2.go)
+# G state (runtime2.gk)
 
 def read_runtime_const(varname, default):
   try:
@@ -105,7 +105,7 @@ class SliceValue:
 
 # The patterns for matching types are permissive because gdb 8.2 switched to matching on (we think) typedef names instead of C syntax names.
 class StringTypePrinter:
-	"Pretty print Go strings."
+	"Pretty print Gecko strings."
 
 	pattern = re.compile(r'^(struct string( \*)?|string)$')
 
@@ -169,7 +169,7 @@ class MapTypePrinter:
 		cnt = 0
 		# Yield keys and elements in group.
 		# group is a value of type *group[K,V]
-		# The group layout depends on GOEXPERIMENT=mapsplitgroup:
+		# The group layout depends on GKEXPERIMENT=mapsplitgroup:
 		#   split:       group.keys[i] / group.elems[i]
 		#   interleaved: group.slots[i].key / group.slots[i].elem
 		# Detect which layout by checking for the 'keys' field.
@@ -183,7 +183,7 @@ class MapTypePrinter:
 					continue
 
 				# Full
-				# The group layout depends on GOEXPERIMENT=mapsplitgroup:
+				# The group layout depends on GKEXPERIMENT=mapsplitgroup:
 				#   split:       group.keys[i] / group.elems[i]
 				#   interleaved: group.slots[i].key / group.slots[i].elem
 				try:
@@ -323,7 +323,7 @@ def makematcher(klass):
 			pass
 	return matcher
 
-goobjfile.pretty_printers.extend([makematcher(var) for var in vars().values() if hasattr(var, 'pattern')])
+gkobjfile.pretty_printers.extend([makematcher(var) for var in vars().values() if hasattr(var, 'pattern')])
 #
 #  Utilities
 #
@@ -460,7 +460,7 @@ def ifacematcher(val):
 	if is_iface(val) or is_eface(val):
 		return IfacePrinter(val)
 
-goobjfile.pretty_printers.append(ifacematcher)
+gkobjfile.pretty_printers.append(ifacematcher)
 
 #
 #  Convenience Functions

@@ -1,4 +1,4 @@
-// Copyright 2016 The Go Authors. All rights reserved.
+// Copyright 2016 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -15,7 +15,7 @@
 // Original code can be found at the link below:
 // https://github.com/dot-asm/cryptogams/blob/master/ppc/aesp8-ppc.pl
 
-// Some function names were changed to be consistent with Go function
+// Some function names were changed to be consistent with Gecko function
 // names. For instance, function aes_p8_set_{en,de}crypt_key become
 // set{En,De}cryptKeyAsm. I also split setEncryptKeyAsm in two parts
 // and a new session was created (doEncryptKeyAsm). This was necessary to
@@ -69,8 +69,8 @@ DATA ·rcon+0x40(SB)/8, $0x0000000000000000
 DATA ·rcon+0x48(SB)/8, $0x0000000000000000
 GLOBL ·rcon(SB), RODATA, $80
 
-#ifdef GOARCH_ppc64le
-#  ifdef GOPPC64_power9
+#ifdef GKARCH_ppc64le
+#  ifdef GKPPC64_power9
 #define P8_LXVB16X(RA,RB,VT)  LXVB16X	(RA+RB), VT
 #define P8_STXVB16X(VS,RA,RB) STXVB16X	VS, (RA+RB)
 #define XXBRD_ON_LE(VA,VT)    XXBRD	VA, VT
@@ -95,13 +95,13 @@ GLOBL ·rcon(SB), RODATA, $80
 #define SETUP_ESPERM(rtmp) \
 	MOVD	$·rcon(SB), rtmp \
 	LVX	(rtmp), ESPERM
-#  endif // defined(GOPPC64_power9)
+#  endif // defined(GKPPC64_power9)
 #else
 #define P8_LXVB16X(RA,RB,VT)  LXVD2X	(RA+RB), VT
 #define P8_STXVB16X(VS,RA,RB) STXVD2X	VS, (RA+RB)
 #define XXBRD_ON_LE(VA, VT)
 #define SETUP_ESPERM(rtmp)
-#endif // defined(GOARCH_ppc64le)
+#endif // defined(GKARCH_ppc64le)
 
 // func setEncryptKeyAsm(nr int, key *byte, enc *uint32, dec *uint32)
 TEXT ·expandKeyAsm(SB), NOSPLIT|NOFRAME, $0

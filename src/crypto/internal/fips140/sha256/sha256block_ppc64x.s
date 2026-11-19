@@ -1,4 +1,4 @@
-// Copyright 2016 The Go Authors. All rights reserved.
+// Copyright 2016 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -14,7 +14,7 @@
 
 #include "textflag.h"
 
-// SHA256 block routine. See sha256block.go for Go equivalent.
+// SHA256 block routine. See sha256block.gk for Gecko equivalent.
 //
 // The algorithm is detailed in FIPS 180-4:
 //
@@ -225,7 +225,7 @@ DATA  ·kcon+0x3F8(SB)/8, $0xc67178f2c67178f2
 DATA  ·kcon+0x400(SB)/8, $0x0000000000000000
 DATA  ·kcon+0x408(SB)/8, $0x0000000000000000
 
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 DATA  ·kcon+0x410(SB)/8, $0x1011121310111213 // permutation control vectors
 DATA  ·kcon+0x418(SB)/8, $0x1011121300010203
 DATA  ·kcon+0x420(SB)/8, $0x1011121310111213
@@ -278,7 +278,7 @@ GLOBL ·kcon(SB), RODATA, $1088
 	VADDUWM		S0, h, h; \
 	VADDUWM		s1, xj, xj
 
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 #define VPERMLE(va,vb,vc,vt) VPERM va, vb, vc, vt
 #else
 #define VPERMLE(va,vb,vc,vt)
@@ -300,7 +300,7 @@ TEXT ·blockPOWER(SB),0,$0-32
 	MOVD	$·kcon(SB), TBL_STRT
 	MOVD	$0x10, R_x010
 
-#ifdef GOARCH_ppc64le
+#ifdef GKARCH_ppc64le
 	MOVWZ	$8, TEMP
 	LVSL	(TEMP)(R0), LEMASK
 	VSPLTISB	$0x0F, KI

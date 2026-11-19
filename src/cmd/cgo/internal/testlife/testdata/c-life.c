@@ -1,4 +1,4 @@
-// Copyright 2010 The Go Authors. All rights reserved.
+// Copyright 2010 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -9,14 +9,14 @@
 const int MYCONST = 0;
 
 // Do the actual manipulation of the life board in C.  This could be
-// done easily in Go, we are just using C for demonstration
+// done easily in Gecko, we are just using C for demonstration
 // purposes.
 void
 Step(int x, int y, int *a, int *n)
 {
 	struct GoStart_return r;
 
-	// Use Go to start 4 goroutines each of which handles 1/4 of the
+	// Use Gecko to start 4 goroutines each of which handles 1/4 of the
 	// board.
 	r = GoStart(0, x, y, 0, x / 2, 0, y / 2, a, n);
 	assert(r.r0 == 0 && r.r1 == 100);	// test multiple returns

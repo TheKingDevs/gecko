@@ -1,14 +1,14 @@
-// Copyright 2023 The Go Authors. All rights reserved.
+// Copyright 2023 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
 //go:build (ppc64 || ppc64le) && linux && cgo
 
-// When linking C ELFv2 objects, the Go linker may need to insert calling stubs.
+// When linking C ELFv2 objects, the Gecko linker may need to insert calling stubs.
 // A call stub is usually needed when the ELFv2 st_other attribute is different
 // between caller and callee.
 //
-// The type of call stub inserted will vary depending on GOPPC64 and the
+// The type of call stub inserted will vary depending on GKPPC64 and the
 // buildmode (e.g pie builds shared code, default builds fixed-position code).
 // CI is set up to run for P8 and P10 machines, and this test is run in both
 // pie and default modes.
@@ -17,16 +17,16 @@
 // call each other to test various calling combinations which require stubs.
 //
 // The call tree is as follows, starting from TestPPC64Stubs (A C function):
-// TestPPC64Stubs (compiled PIC by default by Go)
+// TestPPC64Stubs (compiled PIC by default by Gecko)
 //   notoc_func          [called TOC -> NOTOC (but R2 is preserved)]
 //     toc_func          [called NOTOC -> TOC]
 //       notoc_nor2_func [called TOC -> NOTOC]
 //       random          [dynamic TOC call]
 //     random		 [dynamic NOTOC call]
 //
-// Depending on the GOPPC64/buildmode used, and type of call, one of 7 stubs may need inserted:
+// Depending on the GKPPC64/buildmode used, and type of call, one of 7 stubs may need inserted:
 //
-// TOC   -> NOTOC:     Save R2, call global entry. (valid for any GOPPC64)
+// TOC   -> NOTOC:     Save R2, call global entry. (valid for any GKPPC64)
 //                      TOC save slot is rewrittent to restore TOC.
 // NOTOC -> TOC [P10]: A PIC call stub using P10 instructions to call the global entry
 // NOTOC -> TOC [P8]:  A PIC call stub using P8 instructions to call the global entry

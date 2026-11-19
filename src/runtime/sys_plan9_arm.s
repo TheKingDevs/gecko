@@ -1,4 +1,4 @@
-// Copyright 2015 The Go Authors. All rights reserved.
+// Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -6,7 +6,7 @@
 #include "go_tls.h"
 #include "textflag.h"
 
-// from ../syscall/zsysnum_plan9.go
+// from ../syscall/zsysnum_plan9.gk
 
 #define SYS_SYSR1       0
 #define SYS_BIND        2

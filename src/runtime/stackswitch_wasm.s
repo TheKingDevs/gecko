@@ -1,4 +1,4 @@
-// Copyright 2026 The Go Authors. All rights reserved.
+// Copyright 2026 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -7,7 +7,7 @@
 #include "go_asm.h"
 #include "textflag.h"
 
-// Accessors for the continuation table (see stackswitch_wasm.go). An I32Load
+// Accessors for the continuation table (see stackswitch_wasm.gk). An I32Load
 // with an FP operand pushes SP itself, but an I32Store does not: each result
 // store takes its address from an explicit Get SP pushed beforehand.
 
