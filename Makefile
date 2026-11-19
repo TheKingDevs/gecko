@@ -151,7 +151,10 @@ smoke: build
 			test "$$old_sum" != "$$new_sum" && \
 			test ! -e .gecko/packages/example.com_greet@v0.0.0/old.gk && \
 			test -f .gecko/packages/example.com_greet@v0.0.0/new.gk && \
-			"$(abspath $(GPM))" verify >/dev/null); \
+			"$(abspath $(GPM))" verify >/dev/null && \
+			"$(abspath $(GPM))" clean >/dev/null && \
+			output="$$("$(abspath $(GPM))" verify 2>&1 || true)" && \
+			printf '%s\n' "$$output" | grep -q "not installed; run 'gpm install'"); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
