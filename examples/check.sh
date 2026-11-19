@@ -133,5 +133,7 @@ check_invalid template-expr "main.gk:4:13: empty template expression" 'invalid_t
 check_invalid bare-catch 'main.gk:4:2: catch is only valid after try' 'invalid_catch.gk'
 check_invalid try-no-catch 'main.gk:4:2: try requires catch or finally' 'invalid_try.gk'
 check_invalid arrow-block 'main.gk:4:19: arrow requires a braced block' 'invalid_arrow.gk'
+check_invalid import-empty 'main.gk:3:8: import name list cannot be empty' 'invalid_import.gk'
+check_invalid import-syntax 'main.gk:3:8: invalid import syntax' 'invalid_import_no_from.gk'
 
 echo "examples: ok"

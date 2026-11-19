@@ -43,11 +43,12 @@ O comando também faz parte de `make test`.
 | `errors.gk` | retorno `error`, receiver tipado, `errors.New` com template string, `panic`, `recover`, `defer` |
 | `try_catch.gk` | `try`/`catch`/`finally`, `throw`, template strings em mensagens de erro |
 | `concurrency.gk` | goroutines, canais, `sync.WaitGroup`, `sync.Mutex`, `select` com blocos |
+| `es_imports.gk` | imports ES-like: `import x from "y"`, `import { a, b } from "c"`, `import a, { b, c } from "d"` |
 | `stdlib.gk` | import com alias, `math`, `sort`, `strconv`, `strings`, `time` |
 | `input.gk` | builtin nativo `input`, com e sem prompt |
 | `visibility.gk` | privado por padrão, `export name` e `export { ... }` |
 | `keywords.gk` | nomes Gecko que colidem com palavras-chave Go (`map`, `type`) |
-| `local_package.gk` | dependência local via `gpm`, lockfile e tradução de `.gk` instalado |
+| `local_package.gk` | dependência local via `gpm`, import ES-like misto, lockfile e tradução de `.gk` instalado |
 | `lib/greet.gk` | pacote usado por `local_package.gk` |
 
 Os exemplos `invalid_*.gk` são negativos: `examples/check.sh` confirma que
@@ -73,5 +74,7 @@ Os exemplos `invalid_*.gk` são negativos: `examples/check.sh` confirma que
 | `invalid_catch.gk` | `catch` sem `try` |
 | `invalid_try.gk` | `try` sem `catch` ou `finally` |
 | `invalid_arrow.gk` | arrow sem bloco `{ ... }` |
+| `invalid_import.gk` | lista de nomes de import vazia |
+| `invalid_import_no_from.gk` | sintaxe de import inválida (sem `from "module"`) |
 
 As saídas esperadas ficam em `expected/`.

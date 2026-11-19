@@ -42,7 +42,7 @@ editor applies the server's tokens.
 
 | Token class | Examples |
 | --- | --- |
-| Keyword | `if`, `else`, `for`, `while`, `switch`, `case`, `default`, `func`, `var`, `export`, `class`, `constructor`, `extends`, `super`, `this`, `new`, `try`, `catch`, `finally`, `throw`, `go`, `select`, `range`, `return`, `public`, `private`, `protected`, `readonly` |
+| Keyword | `if`, `else`, `for`, `while`, `switch`, `case`, `default`, `func`, `var`, `import`, `from`, `export`, `class`, `constructor`, `extends`, `super`, `this`, `new`, `try`, `catch`, `finally`, `throw`, `go`, `select`, `range`, `return`, `public`, `private`, `protected`, `readonly` |
 | Type | `string`, `int`, `number`, `boolean`, `String`, `Number`, `error`, `any` |
 | Function | declarations/calls, plus natives `print`, `println`, `input`, `len`, `append` |
 | Class / interface | names following `class`, `new`, `interface` |

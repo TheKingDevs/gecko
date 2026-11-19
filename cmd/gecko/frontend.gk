@@ -10,6 +10,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -1088,11 +1089,193 @@ func gkNextSignificantToken(tokens []gkToken, from int) int {
 	return -1
 }
 
+func gkPrevSignificantToken(tokens []gkToken, from int) (gkToken, bool) {
+	for (i := from - 1; i >= 0; i--) {
+		if (tokens[i].kind == gkTokenNewline || tokens[i].kind == gkTokenComment) {
+			continue
+		}
+		return tokens[i], true
+	}
+	return gkToken{}, false
+}
+
 func gkNextIdent(tokens []gkToken, from int) string {
 	if (i := gkNextSignificantToken(tokens, from); i >= 0 && tokens[i].kind == gkTokenIdent) {
 		return tokens[i].text
 	}
 	return ""
+}
+
+type gkESImport struct {
+	tokens    []gkToken
+	pathToken gkToken
+	def       string
+	names     []string
+	path      string
+	alias     string
+}
+
+func gkESImportError(file string, tok gkToken, format string, args ...interface{}) error {
+	return &gkError{file: file, line: tok.line, col: tok.col, msg: fmt.Sprintf(format, args...)}
+}
+
+// gkESImportEnd returns the end index of the import statement starting after
+// the import keyword. Newlines and semicolons at depth zero terminate it.
+func gkESImportEnd(tokens []gkToken, from int) int {
+	depth := 0
+	for (i := from; i < len(tokens); i++) {
+		tok := tokens[i]
+		if (tok.kind == gkTokenNewline && depth == 0) {
+			return i
+		}
+		if (tok.kind == gkTokenComment || tok.kind == gkTokenString) {
+			continue
+		}
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]", "}": {
+			if (depth > 0) {
+				depth--
+			}
+		}
+		case ";": {
+			if (depth == 0) {
+				return i + 1
+			}
+		}
+		}
+	}
+	return len(tokens)
+}
+
+func gkESImportNames(tokens []gkToken, left []int, file string) ([]string, error) {
+	names := []string{}
+	expectName := true
+	for (_, idx := range left[1 : len(left)-1]) {
+		tok := tokens[idx]
+		if (tok.kind == gkTokenPunct && tok.text == ",") {
+			expectName = true
+			continue
+		}
+		if (tok.kind != gkTokenIdent || !expectName || tok.text == "_") {
+			return nil, gkESImportError(file, tok, "import name requires an identifier")
+		}
+		names = append(names, tok.text)
+		expectName = false
+	}
+	if (len(names) == 0) {
+		tok := tokens[left[0]]
+		return nil, gkESImportError(file, tok, "import name list cannot be empty")
+	}
+	return names, nil
+}
+
+// gkParseESImports recognizes the Gecko import spellings inside a raw token
+// region. Go-style imports are left untouched and produce no specs.
+func gkParseESImports(tokens []gkToken, file string) ([]gkESImport, error) {
+	specs := []gkESImport{}
+	for (i := 0; i < len(tokens); i++) {
+		tok := tokens[i]
+		if (tok.kind != gkTokenIdent || tok.text != "import") {
+			continue
+		}
+		end := gkESImportEnd(tokens, i+1)
+		sig := []int{}
+		for (j := i + 1; j < end; j++) {
+			if (tokens[j].kind == gkTokenNewline || tokens[j].kind == gkTokenComment) {
+				continue
+			}
+			sig = append(sig, j)
+		}
+		if (len(sig) == 0) {
+			return nil, gkESImportError(file, tok, "import requires a module path")
+		}
+		first := tokens[sig[0]]
+		if ((first.kind == gkTokenPunct && first.text == "(") || first.kind == gkTokenString) {
+			i = end - 1
+			continue
+		}
+		fromPos := -1
+		for (n, idx := range sig) {
+			if (tokens[idx].kind == gkTokenIdent && tokens[idx].text == "from") {
+				fromPos = n
+				break
+			}
+		}
+		if (fromPos < 0) {
+			if (first.kind == gkTokenIdent && len(sig) >= 2 && tokens[sig[1]].kind == gkTokenString) {
+				i = end - 1
+				continue
+			}
+			return nil, gkESImportError(file, first, "invalid import syntax")
+		}
+		if (fromPos+2 != len(sig) || tokens[sig[fromPos+1]].kind != gkTokenString) {
+			return nil, gkESImportError(file, tokens[sig[fromPos]], "import requires 'from \"module\"'")
+		}
+		pathTok := tokens[sig[fromPos+1]]
+		path, err := strconv.Unquote(pathTok.text)
+		if (err != nil || path == "") {
+			return nil, gkESImportError(file, pathTok, "import path must be a non-empty string literal")
+		}
+		spec := gkESImport{tokens: tokens[i:end], pathToken: pathTok, path: path,
+			alias: "_geckoImport" + strconv.Itoa(tok.offset)}
+		left := sig[:fromPos]
+		if (len(left) == 1 && tokens[left[0]].kind == gkTokenIdent) {
+			spec.def = tokens[left[0]].text
+		} else if (len(left) >= 2 && gkIsPunctToken(tokens[left[0]], "{") &&
+			gkIsPunctToken(tokens[left[len(left)-1]], "}")) {
+			spec.names, err = gkESImportNames(tokens, left, file)
+			if (err != nil) {
+				return nil, err
+			}
+		} else if (len(left) >= 4 && tokens[left[0]].kind == gkTokenIdent &&
+			gkIsPunctToken(tokens[left[1]], ",") && gkIsPunctToken(tokens[left[2]], "{") &&
+			gkIsPunctToken(tokens[left[len(left)-1]], "}")) {
+			spec.def = tokens[left[0]].text
+			spec.names, err = gkESImportNames(tokens, left[2:], file)
+			if (err != nil) {
+				return nil, err
+			}
+		} else {
+			return nil, gkESImportError(file, first, "invalid import syntax: use import x, { a, b } from \"module\"")
+		}
+		specs = append(specs, spec)
+		i = end - 1
+	}
+	return specs, nil
+}
+
+func gkLowerESImports(src []byte, tokens []gkToken, file string, base int) ([]byte, error) {
+	specs, err := gkParseESImports(tokens, file)
+	if (err != nil || len(specs) == 0) {
+		return src, err
+	}
+	var out strings.Builder
+	last := 0
+	for (_, spec := range specs) {
+		from := spec.tokens[0].offset - base
+		to := spec.tokens[len(spec.tokens)-1].end - base
+		if (from < last || from < 0 || to > len(src) || from > to) {
+			continue
+		}
+		out.Write(src[last:from])
+		parts := []string{}
+		if (spec.def != "") {
+			parts = append(parts, "import "+gkSafeGoName(spec.def)+" "+spec.pathToken.text)
+		}
+		if (len(spec.names) > 0) {
+			parts = append(parts, "import "+spec.alias+" "+spec.pathToken.text)
+		}
+		out.WriteString(strings.Join(parts, "\n"))
+		last = to
+	}
+	out.Write(src[last:])
+	return []byte(out.String()), nil
 }
 
 // gkBuildNameMap computes Go names from every source in a package, so an
@@ -1101,6 +1284,7 @@ func gkBuildNameMap(files []*gkFile) (*gkNameMap, error) {
 	declared := map[string]bool{}
 	exports := map[string]bool{}
 	classes := map[string]*gkClass{}
+	importSpecs := []gkESImport{}
 	for (_, file := range files) {
 		for (i := range file.decls) {
 			decl := &file.decls[i]
@@ -1116,6 +1300,13 @@ func gkBuildNameMap(files []*gkFile) (*gkNameMap, error) {
 				if (decl.class != nil) {
 					classes[decl.class.name] = decl.class
 				}
+			}
+			case gkDeclRaw: {
+				specs, err := gkParseESImports(decl.header, file.file)
+				if (err != nil) {
+					return nil, err
+				}
+				importSpecs = append(importSpecs, specs...)
 			}
 			}
 			for (_, name := range gkDeclaredNames(decl)) {
@@ -1146,6 +1337,28 @@ func gkBuildNameMap(files []*gkFile) (*gkNameMap, error) {
 		goName := gkSafeGoName(gkTitle(name))
 		if (err := register(name, goName, name); err != nil) {
 			return nil, err
+		}
+	}
+	importNames := map[string]bool{}
+	for (_, spec := range importSpecs) {
+		if (spec.def != "") {
+			if (importNames[spec.def]) {
+				return nil, fmt.Errorf("duplicate import name %q", spec.def)
+			}
+			importNames[spec.def] = true
+			if (err := register(spec.def, gkSafeGoName(spec.def), "import "+spec.def); err != nil) {
+				return nil, err
+			}
+		}
+		for (_, name := range spec.names) {
+			if (importNames[name]) {
+				return nil, fmt.Errorf("duplicate import name %q", name)
+			}
+			importNames[name] = true
+			goName := spec.alias + "." + gkTitle(name)
+			if (err := register(name, goName, "import "+name); err != nil) {
+				return nil, err
+			}
 		}
 	}
 	for (name, goName := range names.toGo) {
@@ -1471,6 +1684,9 @@ func (p *gkParser) parseFile() (*gkFile, error) {
 		if (err := p.checkRaw(header); err != nil) {
 			return nil, err
 		}
+		if (_, err := gkParseESImports(header, p.file); err != nil) {
+			return nil, err
+		}
 		if (err := p.checkAnnotations(header); err != nil) {
 			return nil, err
 		}
@@ -1520,6 +1736,13 @@ func (p *gkParser) parseExport() (*gkDecl, error) {
 			return nil, p.fail(p.cur(), "export requires a name or a braced list")
 		}
 		names = append(names, p.advance().text)
+		for (p.cur().kind == gkTokenPunct && p.cur().text == ",") {
+			p.advance()
+			if (p.cur().kind != gkTokenIdent) {
+				return nil, p.fail(p.cur(), "expected a name in export list")
+			}
+			names = append(names, p.advance().text)
+		}
 		for (p.cur().kind != gkTokenEOF && p.cur().kind != gkTokenNewline && p.cur().text != ";") {
 			p.advance()
 		}
@@ -2347,6 +2570,14 @@ func (p *gkPrinter) raw(tokens []gkToken) {
 	}
 	data := bytesTrimSpace(p.src[start:end])
 	if (p.goMode) {
+		loweredImports, err := gkLowerESImports(data, tokens, p.file, start)
+		if (err != nil) {
+			if (p.err == nil) {
+				p.err = err
+			}
+			return
+		}
+		data = loweredImports
 		text, err := gkLowerTemplates(data, p.file)
 		if (err != nil) {
 			if (p.err == nil) {
@@ -2784,6 +3015,12 @@ func gkWriteReplacement(out *strings.Builder, src []byte, last int, tok gkToken,
 	return tok.end
 }
 
+// gkCtorName returns the Go constructor helper name for a Gecko class. The
+// helper is exported so classes can be constructed from other packages.
+func gkCtorName(typeName string) string {
+	return "New" + gkTitle(typeName)
+}
+
 // gkApplyNames rewrites identifiers in lowered token regions without touching
 // strings, comments or import paths. Class names become constructor helpers
 // when they are called like Person(...) or new Person(...).
@@ -2795,6 +3032,7 @@ func gkApplyNames(src []byte, names *gkNameMap) []byte {
 	var out strings.Builder
 	last := 0
 	skipPackage := false
+	nextImportedCtor := false
 	for (i, tok := range tokens) {
 		if (tok.kind != gkTokenIdent) {
 			continue
@@ -2807,24 +3045,49 @@ func gkApplyNames(src []byte, names *gkNameMap) []byte {
 			skipPackage = true
 			continue
 		}
+		// A named import maps to a selector such as _geckoImport.Println.
+		// When it appears after a dot (f.Println), it is a member of f, not
+		// the imported binding, so leave it alone. Field accesses (u.name)
+		// map to plain renamed identifiers and still need rewriting.
+		if (prev, ok := gkPrevSignificantToken(tokens, i); ok &&
+			prev.kind == gkTokenPunct && prev.text == "." &&
+			strings.Contains(names.goName(tok.text), ".")) {
+			continue
+		}
+		if (nextImportedCtor) {
+			nextImportedCtor = false
+			goName := names.goName(tok.text)
+			if (idx := strings.LastIndex(goName, "."); idx >= 0) {
+				ctor := goName[:idx+1] + gkCtorName(goName[idx+1:])
+				last = gkWriteReplacement(&out, src, last, tok, ctor)
+				continue
+			}
+		}
 		goName := names.goName(tok.text)
 		if (tok.text == "new") {
 			next := gkNextSignificantToken(tokens, i+1)
-			if (next >= 0 && tokens[next].kind == gkTokenIdent &&
-				names.classes[tokens[next].text] != nil) {
-				call := gkNextSignificantToken(tokens, next+1)
-				if (call >= 0 && tokens[call].kind == gkTokenPunct && tokens[call].text == "(") {
-					// The class name already lowers to new<Type>(...); the
-					// Gecko `new` keyword has no Go counterpart.
-					last = gkWriteReplacement(&out, src, last, tok, "")
-					continue
+			if (next >= 0 && tokens[next].kind == gkTokenIdent) {
+				nextName := tokens[next].text
+				isClass := names.classes[nextName] != nil
+				isImport := strings.Contains(names.goName(nextName), ".")
+				if (isClass || isImport) {
+					call := gkNextSignificantToken(tokens, next+1)
+					if (call >= 0 && tokens[call].kind == gkTokenPunct && tokens[call].text == "(") {
+						if (isImport) {
+							nextImportedCtor = true
+						}
+						// The class name already lowers to new<Type>(...); the
+						// Gecko `new` keyword has no Go counterpart.
+						last = gkWriteReplacement(&out, src, last, tok, "")
+						continue
+					}
 				}
 			}
 		}
 		if (names.classes[tok.text] != nil) {
 			next := gkNextSignificantToken(tokens, i+1)
 			if (next >= 0 && tokens[next].kind == gkTokenPunct && tokens[next].text == "(") {
-				last = gkWriteReplacement(&out, src, last, tok, "new"+gkTitle(goName))
+				last = gkWriteReplacement(&out, src, last, tok, gkCtorName(goName))
 				continue
 			}
 		}
@@ -2853,7 +3116,7 @@ func gkRewriteClassTokens(src []byte, receiver, parent string, inCtor bool) []by
 		} else if (tok.text == "super" && inCtor && parent != "") {
 			next := gkNextSignificantToken(tokens, i+1)
 			if (next >= 0 && tokens[next].kind == gkTokenPunct && tokens[next].text == "(") {
-				replacement = receiver + "." + parent + " = *new" + gkTitle(parent)
+				replacement = receiver + "." + parent + " = *" + gkCtorName(parent)
 			}
 		}
 		if (replacement == "") {
@@ -3059,7 +3322,7 @@ func (p *gkPrinter) emitInterface(node *gkInterface, names *gkNameMap) {
 
 func (p *gkPrinter) emitClass(class *gkClass, names *gkNameMap) {
 	typeName := gkNameOrLower(class.name, names)
-	ctorName := "new" + gkTitle(typeName)
+	ctorName := gkCtorName(typeName)
 	parentName := ""
 	if (class.parent != "") {
 		parentName = gkNameOrLower(class.parent, names)
@@ -3088,7 +3351,7 @@ func (p *gkPrinter) emitClass(class *gkClass, names *gkNameMap) {
 	p.out.WriteString("\n\nfunc " + ctorName + "(" + strings.Join(params, ", ") + ") *" + typeName + " {\n")
 	p.out.WriteString("\t_geckoThis := &" + typeName + "{}\n")
 	if (ctor == nil && parentName != "" && gkParentHasDefaultCtor(class.parent, names)) {
-		p.out.WriteString("\t_geckoThis." + parentName + " = *new" + gkTitle(parentName) + "()\n")
+		p.out.WriteString("\t_geckoThis." + parentName + " = *" + gkCtorName(parentName) + "()\n")
 	}
 	if (ctor != nil) {
 		fieldNames := map[string]bool{}

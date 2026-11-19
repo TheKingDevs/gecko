@@ -77,6 +77,28 @@ default: {
   `gecko run`, including sources copied from installed packages. The
   reskinned Go toolchain under `src/` is build machinery and is exempt.
 
+## Imports
+
+Gecko supports ES-module-style imports alongside the traditional Go forms:
+
+```gecko
+import x from "y"                 // default import: x.Member(...)
+import { a, b } from "c"          // named imports: a(...), b(...)
+import a, { b, c } from "d"       // both forms in one statement
+import "fmt"                      // Go-style import, still supported
+import alias "path"               // Go-style alias, still supported
+```
+
+A default import binds the module under a local name, equivalent to a Go
+aliased import. Named imports bring specific exported names into the current
+namespace; each named import maps to the corresponding capitalized Go export.
+The two forms can be combined in one statement, and multiple imports from the
+same module are allowed.
+
+Duplicate binding names are rejected with a compile error. Invalid forms,
+such as an empty name list or a missing `from "module"`, are diagnosed with
+file, line and column.
+
 ## Type annotations
 
 Types use a `:` after the declared name, following the TypeScript style. The

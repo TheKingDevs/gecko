@@ -74,6 +74,19 @@ var r = ((v: int): int => { return v + 1 })(9)
 named field shapes; the Go bridge still emits a backing struct internally, but
 the `struct` spelling is rejected in `.gk` sources.
 
+Imports now support the ES-module style alongside the existing Go forms:
+
+```gecko
+import f from "fmt"               // default import
+import { Sprintf } from "fmt"     // named imports
+import g, { Errorf } from "fmt"   // both in one statement
+```
+
+A default import binds the module under a local name. Named imports bring
+specific exported names into scope. The two forms can be combined, repeated
+imports from the same module are allowed, and duplicate names are diagnosed.
+Go-style `import "path"` and `import alias "path"` remain valid.
+
 <!-- github.com/TheKingDevs/gecko/issue/12854 -->
 
 Gecko 1.28 allows [omitting the type](/ref/spec#Omitting_composite_literal_types)
