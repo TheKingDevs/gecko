@@ -99,6 +99,26 @@ smoke: build
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking bare package names and registry checksums...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gpm-short-name-smoke-$$$$"; \
+		mkdir -p "$$tmpdir/lib"; \
+		printf 'package greet\n\nfunc Hello() string { return "gpm-short-ok" }\n' > "$$tmpdir/lib/greet.gk"; \
+		(cd "$$tmpdir" && \
+			"$(abspath $(GPM))" init >/dev/null && \
+			"$(abspath $(GPM))" add "example.com/greet=./lib" >/dev/null && \
+			"$(abspath $(GPM))" show greet | grep -q '^name: example.com/greet$$' && \
+			if "$(abspath $(GPM))" info github.com/spf13/cobra@v1.8.1 2>/dev/null | grep -q '^sum: h1:' && \
+				"$(abspath $(GPM))" search cobra --json --limit 1 2>/dev/null | grep -q 'github.com/spf13/cobra'; then \
+				"$(abspath $(GPM))" add cobra@v1.8.1 >/dev/null && \
+				python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if d.get("dependencies",{}).get("github.com/spf13/cobra")=="v1.8.1" else 1)' && \
+				python3 -c 'import json,sys; d=json.load(open("gecko-lock.json")); dep=d.get("dependencies",{}).get("github.com/spf13/cobra",{}); sys.exit(0 if dep.get("version")=="v1.8.1" and dep.get("sum","").startswith("h1:") and dep.get("goModSum","").startswith("h1:") else 1)' && \
+				"$(abspath $(GPM))" info cobra | grep -q '^name: github.com/spf13/cobra$$'; \
+			else \
+				echo 'gpm: registry-backed short-name smoke skipped (registry unavailable)'; \
+			fi); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
 
 install: build
 	@echo "$(BOLD)$(GREEN)[INSTALL]$(RESET) $(DARK)Installing gecko and gpm into ~/.local/bin...$(RESET)"

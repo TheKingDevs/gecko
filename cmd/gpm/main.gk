@@ -268,6 +268,7 @@ Specs:
   module=git+https://host/repo  Clone a Git repository.
   module=https://host/pkg.tgz   Download a gzipped tar archive.
 
+Bare names such as cobra are resolved through the package registry.
 Writes both gecko.json and gecko-lock.json. 'gpm install' accepts the same
 specs and adds packages that are not declared yet.
 `
@@ -290,8 +291,9 @@ Usage:
 
 With no specs, installs every package declared in gecko.json. A spec such as
 module, module@version or module@latest is added to the manifest when needed;
-a plain declared module keeps its recorded version. Accepts the dev options
-from 'gpm add'. gecko-lock.json is written when a package is resolved.
+a plain declared module keeps its recorded version. Bare names are resolved
+through the package registry. Accepts the dev options from 'gpm add'.
+gecko-lock.json is written when a package is resolved.
 `
 	case "update":
 		return `gpm update — update dependencies.
@@ -364,7 +366,8 @@ Shows the locked or cached state of a module.
 Usage:
   gpm info <module>[@version]
 
-Shows registry metadata; falls back to locked metadata when unavailable.
+Shows registry metadata and checksums; bare names are resolved through the
+registry. Falls back to locked metadata when unavailable.
 `
 	case "verify":
 		return `gpm verify — verify cached checksums.
@@ -540,6 +543,13 @@ func addDependencies(cfg *projectConfig, lock *lockFile, cache string, dev bool,
 		if name == "" {
 			return nil, fmt.Errorf("invalid package spec %q", spec)
 		}
+		if explicitSource == "" {
+			resolved, err := resolveModuleName(name, cfg, lock)
+			if err != nil {
+				return nil, fmt.Errorf("resolve %s: %w", name, err)
+			}
+			name = resolved
+		}
 		version := requested
 		if version == "" || version == "latest" {
 			version = "latest"
@@ -644,6 +654,9 @@ func runRemove(args []string) error {
 	lockDeps := lockDependencies(&lock, dev)
 
 	for _, name := range names {
+		if resolved, ok := resolveKnownName(cfg, &lock, name); ok {
+			name = resolved
+		}
 		_, inConfig := configDeps[name]
 		_, inLock := lockDeps[name]
 		if !inConfig && !inLock {
@@ -713,18 +726,35 @@ func runInstall(args []string) error {
 
 	names := allLockedNames(&lock)
 	if len(specs) > 0 {
-		var plain []string
-		var updates []string
+		type installSpec struct {
+			raw       string
+			name      string
+			requested string
+			source    string
+		}
+		parsed := make([]installSpec, 0, len(specs))
 		for _, spec := range specs {
 			name, requested, source := parseSpec(spec)
 			if name == "" {
 				return fmt.Errorf("invalid package spec %q", spec)
 			}
-			if _, _, declaredName := findConfigSpec(cfg, name); declaredName && requested == "" && source == "" && sourceFromSpec(name) == "" {
-				plain = append(plain, name)
+			if source == "" {
+				resolved, err := resolveModuleName(name, cfg, &lock)
+				if err != nil {
+					return fmt.Errorf("resolve %s: %w", name, err)
+				}
+				name = resolved
+			}
+			parsed = append(parsed, installSpec{raw: spec, name: name, requested: requested, source: source})
+		}
+		var plain []string
+		var updates []string
+		for _, item := range parsed {
+			if _, _, declaredName := findConfigSpec(cfg, item.name); declaredName && item.requested == "" && item.source == "" && sourceFromSpec(item.name) == "" {
+				plain = append(plain, item.name)
 				continue
 			}
-			updates = append(updates, spec)
+			updates = append(updates, item.raw)
 		}
 		if len(updates) > 0 {
 			added, err := addDependencies(cfg, &lock, cache, dev, updates, "installed")
@@ -783,10 +813,14 @@ func runUpdate(args []string) error {
 	ensureLockMaps(&lock)
 	cache := cacheRoot(configPath)
 
-	for _, name := range args {
+	for _, rawName := range args {
+		name := rawName
+		if resolved, ok := resolveKnownName(cfg, &lock, name); ok {
+			name = resolved
+		}
 		old, dev, ok := lockedDependencyInfo(&lock, name)
 		if !ok {
-			return fmt.Errorf("package %q is not locked", name)
+			return fmt.Errorf("package %q is not locked", rawName)
 		}
 		dep, err := resolvePackage(name, "latest", old.Source)
 		if err != nil {
@@ -940,6 +974,9 @@ func runShow(args []string) error {
 		return err
 	}
 	name := strings.TrimSuffix(args[0], "/")
+	if resolved, ok := resolveKnownName(cfg, &lock, name); ok {
+		name = resolved
+	}
 	dep, dev, ok := lockedDependencyInfo(&lock, name)
 	if !ok {
 		spec, specDev, declared := findConfigSpec(cfg, name)
@@ -974,24 +1011,43 @@ func runInfo(args []string) error {
 	if err != nil {
 		return err
 	}
-	name, version, _ := parseSpec(args[0])
+	var lock *lockFile
+	if loaded, lockErr := loadLock(configPath, cfg); lockErr == nil {
+		lock = &loaded
+	}
+	name, version, source := parseSpec(args[0])
 	if name == "" {
 		return fmt.Errorf("invalid module %q", args[0])
+	}
+	if source == "" {
+		resolved, resolveErr := resolveModuleName(name, cfg, lock)
+		if resolveErr != nil {
+			return fmt.Errorf("info %s: %w", name, resolveErr)
+		}
+		name = resolved
 	}
 	if version == "" {
 		version = "latest"
 	}
 	info, err := fetchRegistry(name, version)
 	if err != nil {
-		lock, lockErr := loadLock(configPath, cfg)
-		if lockErr == nil {
-			if dep, dev, ok := lockedDependencyInfo(&lock, name); ok {
+		if lock != nil {
+			if dep, dev, ok := lockedDependencyInfo(lock, name); ok {
 				fmt.Fprintf(os.Stderr, "gpm: registry unavailable (%v); showing locked metadata\n", err)
 				printDependency(name, dep, dev)
 				return nil
 			}
 		}
 		return fmt.Errorf("info %s: %w", name, err)
+	}
+	if info.Sum == "" || info.GoModSum == "" {
+		sum, modSum := fetchModuleSums(name, info.Version)
+		if info.Sum == "" {
+			info.Sum = sum
+		}
+		if info.GoModSum == "" {
+			info.GoModSum = modSum
+		}
 	}
 
 	fmt.Printf("name: %s\n", name)
@@ -1221,10 +1277,14 @@ func runVerify(args []string) error {
 	if len(args) > 0 {
 		names = args
 	}
-	for _, name := range names {
+	for _, rawName := range names {
+		name := rawName
+		if resolved, ok := resolveKnownName(cfg, &lock, name); ok {
+			name = resolved
+		}
 		dep, _, ok := lockedDependencyInfo(&lock, name)
 		if !ok {
-			return fmt.Errorf("package %q is not locked", name)
+			return fmt.Errorf("package %q is not locked", rawName)
 		}
 		if dep.Path == "" {
 			fmt.Printf("gpm: %s checksum-only (skipped)\n", name)
@@ -1437,6 +1497,81 @@ func isSourceSpec(value string) bool {
 		strings.HasPrefix(value, "http://") ||
 		strings.HasPrefix(value, "https://") ||
 		filepath.IsAbs(value)
+}
+
+// resolveModuleName maps a bare package name such as "cobra" to a full module
+// path. The Go module proxy only accepts full paths, so bare names are looked
+// up in the backing package registry. Declared and locked modules are checked
+// first so that a project's own short names work without a network request.
+func resolveModuleName(name string, cfg *projectConfig, lock *lockFile) (string, error) {
+	name = strings.TrimSuffix(strings.TrimSpace(name), "/")
+	if name == "" || strings.ContainsAny(name, "./\\") {
+		return name, nil
+	}
+	if resolved, ok := resolveKnownName(cfg, lock, name); ok {
+		return resolved, nil
+	}
+	response, err := fetchSearch(name, 25)
+	if err != nil {
+		return "", fmt.Errorf("resolve short name %q: %w", name, err)
+	}
+	best := ""
+	bestImports := -1
+	for _, result := range response.Results {
+		candidate := strings.TrimSuffix(result.Module, "/")
+		if candidate == "" {
+			candidate = strings.TrimSuffix(result.Path, "/")
+		}
+		if candidate == "" || !strings.EqualFold(moduleBase(candidate), name) {
+			continue
+		}
+		if result.Imports > bestImports {
+			best = candidate
+			bestImports = result.Imports
+		}
+	}
+	if best == "" {
+		return "", fmt.Errorf("cannot resolve short name %q; use a full module path", name)
+	}
+	return best, nil
+}
+
+// resolveKnownName matches a bare name against declared and locked modules.
+func resolveKnownName(cfg *projectConfig, lock *lockFile, name string) (string, bool) {
+	if name == "" || strings.ContainsAny(name, "./\\") {
+		return "", false
+	}
+	matches := map[string]bool{}
+	for candidate := range configSpecs(cfg) {
+		if strings.EqualFold(moduleBase(candidate), name) {
+			matches[candidate] = true
+		}
+	}
+	if lock != nil {
+		for _, candidate := range allLockedNames(lock) {
+			if strings.EqualFold(moduleBase(candidate), name) {
+				matches[candidate] = true
+			}
+		}
+	}
+	if len(matches) != 1 {
+		return "", false
+	}
+	for candidate := range matches {
+		return candidate, true
+	}
+	return "", false
+}
+
+func moduleBase(module string) string {
+	module = strings.TrimSuffix(module, "/")
+	if i := strings.LastIndexAny(module, "/\\"); i >= 0 {
+		module = module[i+1:]
+	}
+	if i := strings.Index(module, "@"); i >= 0 {
+		module = module[:i]
+	}
+	return module
 }
 
 // dependencySpec reads the value stored in gecko.json for a module. The key is
