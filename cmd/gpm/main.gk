@@ -19,7 +19,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -249,12 +248,15 @@ Options:
   -D, --dev, --save-dev    Store in devDependencies instead of dependencies.
 
 Specs:
-  module[@version]              Resolve through the package registry.
+  module                        Resolve the latest version.
+  module@version                Resolve a specific version.
+  module@latest                 Resolve the latest version explicitly.
   module=./path                 Use a local directory.
   module=git+https://host/repo  Clone a Git repository.
   module=https://host/pkg.tgz   Download a gzipped tar archive.
 
-Writes both gecko.json and gecko-lock.json.
+Writes both gecko.json and gecko-lock.json. 'gpm install' accepts the same
+specs and adds packages that are not declared yet.
 `
 	case "remove", "rm":
 		return `gpm remove — remove dependencies.
@@ -271,10 +273,12 @@ Alias: rm. The lockfile is rewritten only if it already exists.
 		return `gpm install — install dependencies.
 
 Usage:
-  gpm install [module]...
+  gpm install [options] [spec]...
 
-Installs every package declared in gecko.json, or only the named modules.
-gecko-lock.json is written when a package is resolved.
+With no specs, installs every package declared in gecko.json. A spec such as
+module, module@version or module@latest is added to the manifest when needed;
+a plain declared module keeps its recorded version. Accepts the dev options
+from 'gpm add'. gecko-lock.json is written when a package is resolved.
 `
 	case "update":
 		return `gpm update — update dependencies.
@@ -465,16 +469,87 @@ func runInit(args []string) error {
 	return nil
 }
 
+// parseDependencyArgs accepts dev flags before or after package specs.
 func parseDependencyArgs(command string, args []string) (bool, []string, error) {
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	dev := flags.Bool("dev", false, "add to devDependencies")
-	shortDev := flags.Bool("D", false, "add to devDependencies")
-	saveDev := flags.Bool("save-dev", false, "add to devDependencies")
-	if err := flags.Parse(args); err != nil {
-		return false, nil, err
+	dev := false
+	var specs []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			specs = append(specs, args[i+1:]...)
+			break
+		}
+		switch arg {
+		case "-D", "--dev", "--save-dev", "-dev":
+			dev = true
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return false, nil, fmt.Errorf("unknown %s flag %q", command, arg)
+			}
+			specs = append(specs, arg)
+		}
 	}
-	return *dev || *shortDev || *saveDev, flags.Args(), nil
+	return dev, specs, nil
+}
+
+// addDependencies resolves specs, installs their sources and records them in
+// the manifest and lockfile. It is shared by gpm add and gpm install.
+func addDependencies(cfg *projectConfig, lock *lockFile, cache string, dev bool, specs []string, verb string) ([]string, error) {
+	configDeps := configDependencies(cfg, dev)
+	lockDeps := lockDependencies(lock, dev)
+	added := make([]string, 0, len(specs))
+
+	for _, spec := range specs {
+		name, requested, explicitSource := parseSpec(spec)
+		if name == "" {
+			return nil, fmt.Errorf("invalid package spec %q", spec)
+		}
+		version := requested
+		if version == "" || version == "latest" {
+			version = "latest"
+		}
+		source := explicitSource
+		if source == "" {
+			source = sourceFromSpec(name)
+		}
+		dep, err := resolvePackage(name, version, source)
+		if err != nil {
+			return nil, fmt.Errorf("resolve %s: %w", name, err)
+		}
+		if dep.Source != "" || dep.Path != "" {
+			if err := installPackage(cache, name, &dep); err != nil {
+				return nil, fmt.Errorf("install %s: %w", name, err)
+			}
+		}
+		moveDependency(cfg, lock, name, dev)
+		configDeps[name] = configSpecValue(requested, source)
+		lockDeps[name] = dep
+		added = append(added, name)
+		fmt.Printf("gpm: %s %s@%s\n", verb, name, dep.Version)
+	}
+	return added, nil
+}
+
+// moveDependency switches a package between the regular and dev sections.
+func moveDependency(cfg *projectConfig, lock *lockFile, name string, dev bool) {
+	cfgFrom, cfgTo := cfg.Dependencies, cfg.DevDependencies
+	lockFrom, lockTo := lock.Dependencies, lock.DevDependencies
+	if !dev {
+		cfgFrom, cfgTo = cfgTo, cfgFrom
+		lockFrom, lockTo = lockTo, lockFrom
+	}
+	if spec, ok := cfgFrom[name]; ok {
+		delete(cfgFrom, name)
+		if _, exists := cfgTo[name]; !exists {
+			cfgTo[name] = spec
+		}
+	}
+	if dep, ok := lockFrom[name]; ok {
+		delete(lockFrom, name)
+		if _, exists := lockTo[name]; !exists {
+			lockTo[name] = dep
+		}
+	}
 }
 
 func runAdd(args []string) error {
@@ -495,37 +570,9 @@ func runAdd(args []string) error {
 	}
 	ensureLockMaps(&lock)
 
-	cache := cacheRoot(configPath)
-	configDeps := configDependencies(cfg, dev)
-	lockDeps := lockDependencies(&lock, dev)
-
-	for _, spec := range specs {
-		name, requested, explicitSource := parseSpec(spec)
-		if name == "" {
-			return fmt.Errorf("invalid package spec %q", spec)
-		}
-		version := requested
-		if version == "" || version == "latest" {
-			version = "latest"
-		}
-		source := explicitSource
-		if source == "" {
-			source = sourceFromSpec(name)
-		}
-		dep, err := resolvePackage(name, version, source)
-		if err != nil {
-			return fmt.Errorf("resolve %s: %w", name, err)
-		}
-		if dep.Source != "" || dep.Path != "" {
-			if err := installPackage(cache, name, &dep); err != nil {
-				return fmt.Errorf("install %s: %w", name, err)
-			}
-		}
-		lockDeps[name] = dep
-		configDeps[name] = configSpecValue(requested, source)
-		fmt.Printf("gpm: added %s@%s\n", name, dep.Version)
+	if _, err := addDependencies(cfg, &lock, cacheRoot(configPath), dev, specs, "added"); err != nil {
+		return err
 	}
-
 	if err := writeJSON(configPath, cfg); err != nil {
 		return err
 	}
@@ -587,6 +634,10 @@ func runRemove(args []string) error {
 }
 
 func runInstall(args []string) error {
+	dev, specs, err := parseDependencyArgs("install", args)
+	if err != nil {
+		return err
+	}
 	configPath, cfg, err := findConfig(".")
 	if err != nil {
 		return err
@@ -598,13 +649,14 @@ func runInstall(args []string) error {
 	ensureLockMaps(&lock)
 	cache := cacheRoot(configPath)
 	changed := false
+	handled := map[string]bool{}
 
-	specs := configSpecs(cfg)
-	for _, name := range sortedDesiredNames(specs) {
+	declared := configSpecs(cfg)
+	for _, name := range sortedDesiredNames(declared) {
 		if _, _, ok := lockedDependencyInfo(&lock, name); ok {
 			continue
 		}
-		desired := specs[name]
+		desired := declared[name]
 		depName, version, source := dependencySpec(name, desired.Spec)
 		dep, err := resolvePackage(depName, version, source)
 		if err != nil {
@@ -618,16 +670,44 @@ func runInstall(args []string) error {
 			fmt.Printf("gpm: %s is checksum-only; no source to install\n", name)
 		}
 		setLockedDependency(&lock, name, dep, desired.Dev)
+		handled[name] = true
 		changed = true
 		fmt.Printf("gpm: added %s@%s\n", name, dep.Version)
 	}
 
 	names := allLockedNames(&lock)
-	if len(args) > 0 {
-		names = args
+	if len(specs) > 0 {
+		var plain []string
+		var updates []string
+		for _, spec := range specs {
+			name, requested, source := parseSpec(spec)
+			if name == "" {
+				return fmt.Errorf("invalid package spec %q", spec)
+			}
+			if _, _, declaredName := findConfigSpec(cfg, name); declaredName && requested == "" && source == "" && sourceFromSpec(name) == "" {
+				plain = append(plain, name)
+				continue
+			}
+			updates = append(updates, spec)
+		}
+		if len(updates) > 0 {
+			added, err := addDependencies(cfg, &lock, cache, dev, updates, "installed")
+			if err != nil {
+				return err
+			}
+			for _, name := range added {
+				handled[name] = true
+			}
+			changed = true
+		}
+		names = plain
 	}
+
 	for _, name := range names {
-		dep, dev, ok := lockedDependencyInfo(&lock, name)
+		if handled[name] {
+			continue
+		}
+		dep, depDev, ok := lockedDependencyInfo(&lock, name)
 		if !ok {
 			return fmt.Errorf("package %q is not locked", name)
 		}
@@ -638,15 +718,18 @@ func runInstall(args []string) error {
 		if err := installPackage(cache, name, &dep); err != nil {
 			return fmt.Errorf("install %s: %w", name, err)
 		}
-		setLockedDependency(&lock, name, dep, dev)
+		setLockedDependency(&lock, name, dep, depDev)
 		changed = true
 		fmt.Printf("gpm: installed %s@%s\n", name, dep.Version)
 	}
 
-	if changed {
-		return writeJSON(lockPathFor(configPath), lock)
+	if !changed {
+		return nil
 	}
-	return nil
+	if err := writeJSON(configPath, cfg); err != nil {
+		return err
+	}
+	return writeJSON(lockPathFor(configPath), lock)
 }
 
 func runUpdate(args []string) error {

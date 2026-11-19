@@ -121,15 +121,21 @@ only reads the lockfile, so packages can be managed without invoking
 ```sh
 gpm init                                  # create gecko.json
 gpm add example.com/greet=../local-greet  # add a local package (writes the lockfile)
-gpm add example.com/lib@v1.2.3             # resolve through the registry
+gpm add example.com/lib                   # add the latest version
+gpm add example.com/lib@v1.2.3             # add a specific version
+gpm add example.com/lib@latest             # add the latest version explicitly
 gpm add -D example.com/test@v1.0.0         # add to devDependencies
 gpm install                               # install every declared package
+gpm install example.com/lib               # install a package, adding it if needed
+gpm install example.com/lib@v1.2.3         # add or switch to a specific version
+gpm install example.com/lib@latest         # add or switch to the latest version
 gpm list                                  # show declared and locked packages
 gpm run <script>                          # run a script from gecko.json
 gpm start                                 # run the "start" script
 gpm dev                                   # run the "dev" script
 gpm build                                 # run the "build" script
-gpm search greet                          # search the module index
+gpm search greet                          # search the full package registry
+gpm search --limit 50 --json greet        # machine-readable results
 gpm show example.com/greet                # show a locked/cached package
 gpm info example.com/lib@v1.2.3            # show registry metadata
 gpm verify                                # recheck cached checksums

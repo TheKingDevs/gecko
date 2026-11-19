@@ -73,8 +73,10 @@ smoke: build
 			python3 -c 'import json,sys; d=json.load(open("gecko.json")); expected={"name","version","description","main","scripts"}; sys.exit(0 if set(d)==expected else 1)' && \
 			"$(abspath $(GPM))" add -D "example.com/greet=$$tmpdir/lib" >/dev/null && \
 			python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if set(d)=={"name","version","description","main","scripts","devDependencies"} and "dependencies" not in d else 1)' && \
+			"$(abspath $(GPM))" install "example.com/hello=$$tmpdir/lib@v1.2.3" >/dev/null && \
+			python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if "example.com/hello" in d.get("dependencies",{}) else 1)' && \
 			test -f gecko-lock.json && \
-			python3 -c 'import json,sys; d=json.load(open("gecko-lock.json")); sys.exit(0 if "example.com/greet" in d.get("devDependencies",{}) else 1)'); \
+			python3 -c 'import json,sys; d=json.load(open("gecko-lock.json")); sys.exit(0 if "example.com/greet" in d.get("devDependencies",{}) and "example.com/hello" in d.get("dependencies",{}) else 1)'); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status

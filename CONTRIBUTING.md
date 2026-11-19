@@ -36,9 +36,10 @@ only `name`, `version`, `description`, `main` and `scripts`; `dependencies` and
 with `-D`/`--save-dev`). Scripts run through `gpm run`, `gpm start`, `gpm dev`
 and `gpm build`, never through `gecko`. Registry endpoints, cache and lockfile
 locations are internal to Gecko. Until Gecko has its own libraries and registry,
-packages are resolved from the public Go module proxy and checksum database.
-Dependencies are locked in `gecko-lock.json` after the first `gpm add` or
-`gpm install`.
+packages are resolved from the public Go module proxy and checksum database, and
+`gpm search` uses the pkg.go.dev search API. `gpm add` and `gpm install` both
+accept `module`, `module@version` and `module@latest`. Dependencies are locked in
+`gecko-lock.json` after the first one of those commands.
 
 Run `make test` before submitting a change and `make build-cross` when the
 change affects portability.
