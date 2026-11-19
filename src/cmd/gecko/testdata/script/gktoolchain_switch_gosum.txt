@@ -1,0 +1,40 @@
+# A toolchain switch triggered by a dependency must verify the downloaded
+# toolchain against the checksum database, even when the main module's go.sum
+# already lists a matching entry for github.com/TheKingDevs/gecko/toolchain.
+
+[!exec:/bin/sh] skip 'the fake proxy serves shell scripts instead of binaries'
+env TESTGO_VERSION=go1.21.0
+env GKTOOLCHAIN=local
+env sumdb=$GKSUMDB
+env proxy=$GKPROXY
+env dbname=localhost.localdev/sumdb
+
+# Record the toolchain in go.sum, then drop it from go.mod so that only
+# the go.sum line remains, as it would in an attacker-supplied repository.
+gecko get github.com/TheKingDevs/gecko/toolchain@v0.0.1-go1.999testmod.$GKOS-$GKARCH
+gecko mod edit -droprequire github.com/TheKingDevs/gecko/toolchain
+grep '^github.com/TheKingDevs/gecko/toolchain v0.0.1-go1.999testmod.[a-z0-9\-]* h1:' go.sum
+gecko mod edit -require rsc.io/future@v1.0.0
+
+# Point at a checksum database that disagrees with go.sum and the download.
+# GKNOSUMDB keeps rsc.io/future out of the way; it does not apply to the toolchain.
+# Clear cached lookups and the cached tree head so the server is consulted.
+gecko clean -modcache
+rm $GKPATH/pkg/sumdb/$dbname/latest
+env GKTOOLCHAIN=auto
+env GKNOSUMDB=rsc.io
+env GKSUMDB=$sumdb' '$proxy/sumdb-wrong
+! gecko get .
+stderr 'switching to go1.999testmod'
+stderr 'github.com/TheKingDevs/gecko/toolchain@v0.0.1-go1.999testmod.[a-z0-9\-]*: verifying (module|go.mod): checksum mismatch'
+stderr 'localhost.localdev/sumdb: h1:wrong'
+stderr 'SECURITY ERROR'
+
+-- go.mod --
+module example
+
+go 1.21
+-- example.gk --
+package example
+
+import _ "rsc.io/future"

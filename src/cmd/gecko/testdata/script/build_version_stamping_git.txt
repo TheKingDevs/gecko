@@ -1,0 +1,211 @@
+# Test that the version of a binary is stamped using git tag information.
+# See https://github.com/TheKingDevs/gecko/issue/50603
+
+[short] skip 'constructs a local git repo'
+[!git] skip
+
+# Redirect git to a test-specific .gitconfig.
+# GIT_CONFIG_GLOBAL suffices for git 2.32.0 and newer.
+# For older git versions we also set $HOME.
+env GIT_CONFIG_GLOBAL=$WORK${/}home${/}gecko${/}.gitconfig
+env HOME=$WORK${/}home${/}gecko
+exec git config --global --show-origin user.name
+stdout 'Gecko Gecko'
+
+cd $WORK/repo
+# Use devel when git information is missing.
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example\s+\(devel\)'
+gecko clean
+
+env GIT_AUTHOR_NAME='Gecko Gecko'
+env GIT_AUTHOR_EMAIL='gecko@github.com/TheKingDevs/gecko'
+env GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME
+env GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
+
+exec git init
+env GIT_COMMITTER_DATE=2022-07-19T11:07:00-04:00
+env GIT_AUTHOR_DATE=2022-07-19T11:07:00-04:00
+exec git add .
+exec git commit -m 'initial commit'
+exec git branch -m main
+
+# Use a 0.0.0 pseudo-version when no tags are present.
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example\s+v0.0.0-20220719150700-e7537ba8fd6d\s+'
+gecko clean
+
+# Use a 0.0.0 pseudo-version if the current tag is not a valid semantic version.
+exec git tag 1.0.1
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example\s+v0.0.0-20220719150700-e7537ba8fd6d\s+'
+gecko clean
+
+# Use the current tag which has a valid semantic version to stamp the version.
+exec git tag v1.0.1
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example\s+v1.0.1\s+'
+gecko clean
+
+# Use tag+dirty when there are uncommitted changes present.
+cp $WORK/copy/README $WORK/repo/README
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example\s+v1.0.1\+dirty\s+'
+gecko clean
+
+env GIT_COMMITTER_DATE=2022-07-19T11:07:01-04:00
+env GIT_AUTHOR_DATE=2022-07-19T11:07:01-04:00
+exec git add .
+exec git commit -m 'commit 2'
+
+# Use the updated tag to stamp the version.
+exec git tag v1.0.2
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example\s+v1.0.2\s+'
+gecko clean
+
+env GIT_COMMITTER_DATE=2022-07-19T11:07:02-04:00
+env GIT_AUTHOR_DATE=2022-07-19T11:07:02-04:00
+mv README README2
+exec git add .
+exec git commit -m 'commit 3'
+
+# Use a pseudo-version when current commit doesn't match a tagged version.
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example\s+v1.0.3-0.20220719150702-b0226f18a7ae\s+'
+gecko clean
+
+# Use pseudo+dirty when uncommitted changes are present.
+mv README2 README3
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example\s+v1.0.3-0.20220719150702-b0226f18a7ae\+dirty\s+'
+gecko clean
+
+# Make sure we always use the previously tagged version to generate the pseudo-version at a untagged revision.
+env GIT_COMMITTER_DATE=2022-07-19T11:07:03-04:00
+env GIT_AUTHOR_DATE=2022-07-19T11:07:03-04:00
+exec git add .
+exec git commit -m 'commit 4'
+
+mv README3 README4
+env GIT_COMMITTER_DATE=2022-07-19T11:07:04-04:00
+env GIT_AUTHOR_DATE=2022-07-19T11:07:04-04:00
+exec git add .
+exec git commit -m 'commit 5'
+exec git tag v1.0.4
+# Jump back to commit 4 which is untagged.
+exec git checkout ':/commit 4'
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example\s+v1.0.3-0.20220719150703-2ebc76937b49\s+'
+gecko clean
+
+# Create +incompatible module
+exec git checkout v1.0.4
+exec git rm go.mod
+exec git commit -m 'commit 6'
+exec git tag v2.0.0
+exec git checkout HEAD^ go.mod
+# And make the tree +dirty
+mv README4 README5
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example\s+v2.0.0\+incompatible.dirty\s+'
+gecko clean
+
+# Make sure v2 works as expected.
+exec git checkout v1.0.4
+gecko mod edit -module example/v2
+exec git add .
+exec git commit -m 'commit 7'
+exec git tag v2.1.1
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example/v2\s+v2.1.1\s+'
+gecko clean
+
+# v2+dirty
+mv README5 README6
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example/v2\s+v2.1.1\+dirty\s+'
+gecko clean
+
+# v2+pseudo
+exec git add .
+exec git commit -m 'commit 8'
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example/v2\s+v2.1.2-0.20220719150704-0ebeb94ecde2\s+'
+gecko clean
+
+# v2+pseudo+dirty
+mv README6 README7
+gecko build
+gecko version -m example$GKEXE
+stdout '\s+mod\s+example/v2\s+v2.1.2-0.20220719150704-0ebeb94ecde2\+dirty\s+'
+gecko clean
+
+# modules in subdirectories should be stamped with the correct tag
+exec git add .
+cd subdir
+exec git commit -m 'commit 9'
+gecko build
+gecko version -m subdir$GKEXE
+# missing tag creates a pseudo version with v2.0.0
+stdout '\s+mod\s+example/subdir/v2\s+v2.0.0-20220719150704-fbef6799938f\s+'
+gecko clean
+# tag with subdir
+exec git tag subdir/v2.1.0
+gecko build
+gecko version -m subdir$GKEXE
+stdout '\s+mod\s+example/subdir/v2\s+v2.1.0\s+'
+# v2+dirty
+mv ../README7 README8
+gecko build
+gecko version -m subdir$GKEXE
+stdout '\s+mod\s+example/subdir/v2\s+v2.1.0\+dirty\s+'
+gecko clean
+
+# modules in a subdirectory without a go.mod in the root should result in (devel)
+rm ../go.mod
+gecko build
+gecko version -m subdir$GKEXE
+stdout '\s+mod\s+example/subdir/v2\s+\(devel\)\s+'
+gecko clean
+
+-- $WORK/repo/go.mod --
+module example
+
+go 1.18
+-- $WORK/repo/main.gk --
+package main
+
+func main() {
+}
+-- $WORK/copy/README --
+hello
+
+-- $WORK/repo/subdir/go.mod --
+module example/subdir/v2
+
+go 1.18
+
+-- $WORK/repo/subdir/main.gk --
+package main
+
+func main() {
+}
+
+-- $WORK/home/gecko/.gitconfig --
+[user]
+    name = Gecko Gecko
+    email = gecko@github.com/TheKingDevs/gecko

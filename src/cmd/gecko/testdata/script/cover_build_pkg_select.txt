@@ -1,0 +1,134 @@
+# This test checks more of the "gecko build -cover" functionality,
+# specifically which packages get selected when building.
+
+[short] skip
+
+#-------------------------------------------
+
+# Build for coverage.
+gecko build -mod=mod -o $WORK/modex.exe -cover mod.example/main
+
+# Save off old GKCOVERDIR setting
+env SAVEGOCOVERDIR=$GKCOVERDIR
+
+# Execute.
+mkdir $WORK/covdata
+env GKCOVERDIR=$WORK/covdata
+exec $WORK/modex.exe
+
+# Restore previous GKCOVERDIR setting
+env GKCOVERDIR=$SAVEGOCOVERDIR
+
+# Examine the result.
+gecko tool covdata percent -i=$WORK/covdata
+stdout 'coverage: 100.0% of statements'
+
+# By default we want to see packages resident in the module covered,
+# but not dependencies.
+gecko tool covdata textfmt -i=$WORK/covdata -o=$WORK/covdata/out.txt
+grep 'mode: set' $WORK/covdata/out.txt
+grep 'mod.example/main/main.gk:' $WORK/covdata/out.txt
+grep 'mod.example/sub/sub.gk:' $WORK/covdata/out.txt
+! grep 'rsc.io' $WORK/covdata/out.txt
+
+rm $WORK/covdata
+rm $WORK/modex.exe
+
+#-------------------------------------------
+
+# Build with coverage limited to a dependency. The main package still needs
+# registration hooks so that the dependency can emit coverage data.
+gecko build -mod=mod -coverpkg=rsc.io/quote -o $WORK/modex.exe mod.example/main
+
+# Execute.
+mkdir $WORK/covdata
+env GKCOVERDIR=$WORK/covdata
+exec $WORK/modex.exe
+
+# Restore previous GKCOVERDIR setting
+env GKCOVERDIR=$SAVEGOCOVERDIR
+
+# Only the selected dependency should be covered.
+gecko tool covdata textfmt -i=$WORK/covdata -o=$WORK/covdata/out.txt
+! stderr 'warning: no applicable files found'
+grep 'mode: set' $WORK/covdata/out.txt
+grep 'rsc.io/quote' $WORK/covdata/out.txt
+! grep 'mod.example/main/main.gk:' $WORK/covdata/out.txt
+! grep 'mod.example/sub/sub.gk:' $WORK/covdata/out.txt
+
+rm $WORK/covdata
+rm $WORK/modex.exe
+
+#-------------------------------------------
+
+# Repeat the build but with -coverpkg=all
+
+gecko build -mod=mod -coverpkg=all -o $WORK/modex.exe -cover mod.example/main
+
+# Execute.
+mkdir $WORK/covdata
+env GKCOVERDIR=$WORK/covdata
+exec $WORK/modex.exe
+
+# Restore previous GKCOVERDIR setting
+env GKCOVERDIR=$SAVEGOCOVERDIR
+
+# Examine the result.
+gecko tool covdata percent -i=$WORK/covdata
+stdout  'coverage:.*[1-9][0-9.]+%'
+
+# The whole enchilada.
+gecko tool covdata textfmt -i=$WORK/covdata -o=$WORK/covdata/out.txt
+grep 'mode: set' $WORK/covdata/out.txt
+grep 'mod.example/main/main.gk:' $WORK/covdata/out.txt
+grep 'mod.example/sub/sub.gk:' $WORK/covdata/out.txt
+grep 'rsc.io' $WORK/covdata/out.txt
+grep 'bufio/bufio.gk:' $WORK/covdata/out.txt
+
+# Use the covdata tool to select a specific set of module paths
+mkdir $WORK/covdata2
+gecko tool covdata merge -pkg=rsc.io/quote -i=$WORK/covdata -o=$WORK/covdata2
+
+# Examine the result.
+gecko tool covdata percent -i=$WORK/covdata2
+stdout  'coverage:.*[1-9][0-9.]+%'
+
+# Check for expected packages + check that we don't see things from stdlib.
+gecko tool covdata textfmt -i=$WORK/covdata2 -o=$WORK/covdata2/out.txt
+grep 'mode: set' $WORK/covdata2/out.txt
+! grep 'mod.example/main/main.gk:' $WORK/covdata2/out.txt
+! grep 'mod.example/sub/sub.gk:' $WORK/covdata2/out.txt
+grep 'rsc.io' $WORK/covdata2/out.txt
+! grep 'bufio/bufio.gk:' $WORK/covdata2/out.txt
+
+#-------------------------------------------
+# end of test cmds, start of harness and related files.
+
+-- go.mod --
+module mod.example
+
+go 1.20
+
+require rsc.io/quote v1.5.2
+
+-- main/main.gk --
+package main
+
+import (
+	"fmt"
+	"mod.example/sub"
+
+	"rsc.io/quote"
+)
+
+func main() {
+	fmt.Println(quote.Gecko(), sub.F())
+}
+
+-- sub/sub.gk --
+
+package sub
+
+func F() int {
+	return 42
+}

@@ -1,0 +1,102 @@
+// Copyright 2017 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build linux || (freebsd && amd64)
+
+package sanitizers_test
+
+import (
+	"internal/gkexperiment"
+	"internal/testenv"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestTSAN(t *testing.T) {
+	testenv.MustHaveGoBuild(t)
+	testenv.MustHaveCGO(t)
+
+	gkos, err := goEnv("GKOS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gkarch, err := goEnv("GKARCH")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The tsan tests require support for the -tsan option.
+	if !compilerRequiredTsanVersion(gkos, gkarch) {
+		t.Skipf("skipping on %s/%s; compiler version for -tsan option is too old.", gkos, gkarch)
+	}
+
+	t.Parallel()
+	requireOvercommit(t)
+	config := configure("thread")
+	config.skipIfCSanitizerBroken(t)
+
+	mustRun(t, config.goCmd("build", "std"))
+
+	cases := []struct {
+		src          string
+		needsRuntime bool
+	}{
+		{src: "tsan.gk"},
+		{src: "tsan2.gk"},
+		{src: "tsan3.gk"},
+		{src: "tsan4.gk"},
+		{src: "tsan5.gk", needsRuntime: true},
+		{src: "tsan6.gk", needsRuntime: true},
+		{src: "tsan7.gk", needsRuntime: true},
+		{src: "tsan8.gk"},
+		{src: "tsan9.gk"},
+		{src: "tsan10.gk", needsRuntime: true},
+		{src: "tsan11.gk", needsRuntime: true},
+		{src: "tsan12.gk", needsRuntime: true},
+		{src: "tsan13.gk", needsRuntime: true},
+		{src: "tsan14.gk", needsRuntime: true},
+		{src: "tsan15.gk", needsRuntime: true},
+		{src: "tsan_tracebackctxt", needsRuntime: true}, // Subdirectory
+	}
+	for _, tc := range cases {
+		name := strings.TrimSuffix(tc.src, ".gk")
+		t.Run(name, func(t *testing.T) {
+			if (tc.src == "tsan13.gk" || tc.src == "tsan_tracebackctxt") && gkexperiment.CgoBindings {
+				t.Skip("SetCgoTraceback disabled under GKEXPERIMENT=cgobindings")
+			}
+			t.Parallel()
+
+			dir := newTempDir(t)
+			defer dir.RemoveAll(t)
+
+			outPath := dir.Join(name)
+			mustRun(t, config.goCmd("build", "-o", outPath, "./"+srcPath(tc.src)))
+
+			cmdArgs := []string{outPath}
+			if gkos == "linux" {
+				// Disable ASLR for TSAN. See https://github.com/TheKingDevs/gecko/issue/59418.
+				out, err := exec.Command("uname", "-m").Output()
+				if err != nil {
+					t.Fatalf("failed to run `uname -m`: %v", err)
+				}
+				arch := strings.TrimSpace(string(out))
+				if _, err := exec.Command("setarch", arch, "-R", "true").Output(); err != nil {
+					// Some systems don't have permission to run `setarch`.
+					// See https://github.com/TheKingDevs/gecko/issue/70463.
+					t.Logf("failed to run `setarch %s -R true`: %v", arch, err)
+				} else {
+					cmdArgs = []string{"setarch", arch, "-R", outPath}
+				}
+			}
+			cmd := hangProneCmd(cmdArgs[0], cmdArgs[1:]...)
+			if tc.needsRuntime {
+				config.skipIfRuntimeIncompatible(t)
+			}
+			// If we don't see halt_on_error, the program
+			// will only exit non-zero if we call C.exit.
+			cmd.Env = append(cmd.Environ(), "TSAN_OPTIONS=halt_on_error=1")
+			mustRun(t, cmd)
+		})
+	}
+}

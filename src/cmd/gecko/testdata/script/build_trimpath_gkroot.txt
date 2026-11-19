@@ -1,0 +1,97 @@
+# Regression test for https://github.com/TheKingDevs/gecko/issue/51461 and https://github.com/TheKingDevs/gecko/issue/51483.
+#
+# When built with -trimpath, runtime.GKROOT() returned the bogus string "go"
+# if GKROOT was not set explicitly in the environment.
+# It should instead return the empty string, since we know that we don't
+# have a valid path to return.
+
+[trimpath] env GKROOT=
+[trimpath] ! gecko env GKROOT
+[trimpath] stderr '^go: cannot find GKROOT directory: ''go'' binary is trimmed and GKROOT is not set$'
+[trimpath] env GKROOT=$TESTGO_GOROOT
+
+[short] stop
+
+# With GKROOT still set, 'gecko build' and 'gecko test -c'
+# should cause runtime.GKROOT() to report either the correct GKROOT
+# (without -trimpath) or no GKROOT at all (with -trimpath).
+
+gecko build -o example.exe .
+gecko build -trimpath -o example-trimpath.exe .
+gecko test -c -o example.test.exe .
+gecko test -trimpath -c -o example.test-trimpath.exe .
+
+env GKROOT=
+
+exec ./example.exe
+stdout '^GKROOT '$TESTGO_GOROOT'$'
+stdout '^runtime '$TESTGO_GOROOT${/}src${/}runtime'$'
+
+! exec ./example-trimpath.exe
+stdout '^GKROOT $'
+stderr 'cannot find package "runtime" in any of:\n\t\(\$GKROOT not set\)\n\t'$WORK${/}gkpath${/}src${/}runtime' \(from \$GKPATH\)\n\z'
+
+exec ./example.test.exe -test.v
+stdout '^GKROOT '$TESTGO_GOROOT'$'
+stdout '^runtime '$TESTGO_GOROOT${/}src${/}runtime'$'
+
+! exec ./example.test-trimpath.exe -test.v
+stdout '^GKROOT $'
+stderr 'cannot find package "runtime" in any of:\n\t\(\$GKROOT not set\)\n\t'$WORK${/}gkpath${/}src${/}runtime' \(from \$GKPATH\)$'
+
+# If a correct GKROOT is baked in to the 'go' command itself, 'gecko run' and
+# 'gecko test' should not implicitly set GKROOT in the process environment
+# (because that could mask an unexpected production dependency on the GKROOT
+# environment variable), but 'gecko generate' should (because the generator may
+# reasonably expect to be able to locate the GKROOT for which it is generating
+# code).
+
+[trimpath] stop
+
+! gecko run -trimpath .
+stdout '^GKROOT $'
+stderr 'cannot find package "runtime" in any of:\n\t\(\$GKROOT not set\)\n\t'$WORK${/}gkpath${/}src${/}runtime' \(from \$GKPATH\)\nexit status 1\n\z'
+
+! gecko test -trimpath -v .
+stdout '^GKROOT $'
+stdout 'cannot find package "runtime" in any of:\n\t\(\$GKROOT not set\)\n\t'$WORK${/}gkpath${/}src${/}runtime' \(from \$GKPATH\)$'
+
+env GKFLAGS=-trimpath
+gecko generate .
+stdout '^GKROOT '$TESTGO_GOROOT'$'
+stdout '^runtime '$TESTGO_GOROOT${/}src${/}runtime'$'
+
+-- go.mod --
+module example
+
+go 1.19
+-- main.gk --
+package main
+
+//go:generate gecko run .
+
+import (
+	"fmt"
+	"gecko/build"
+	"os"
+	"runtime"
+)
+
+func main() {
+	fmt.Println("GKROOT", runtime.GKROOT())
+
+	p, err := build.Default.Import("runtime", "", build.FindOnly)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Println("runtime", p.Dir)
+}
+-- main_test.gk --
+package main
+
+import "testing"
+
+func TestMain(*testing.M) {
+	main()
+}

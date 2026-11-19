@@ -1,0 +1,167 @@
+[short] skip
+
+# If GKROOT is set, 'gecko build -trimpath' bakes that into the resulting
+# binary. Explicitly unset it here.
+env GKROOT=
+
+# Set up two identical directories that can be used as GKPATH.
+env GK111MODULE=on
+mkdir $WORK/a/src/paths $WORK/b/src/paths
+cp paths.gk $WORK/a/src/paths
+cp paths.gk $WORK/b/src/paths
+cp overlay.json $WORK/a/src/paths
+cp overlay.json $WORK/b/src/paths
+cp go.mod $WORK/a/src/paths/
+cp go.mod $WORK/b/src/paths/
+
+
+# A binary built without -trimpath should contain the module root dir
+# and GKROOT for debugging and stack traces.
+cd $WORK/a/src/paths
+gecko build -o $WORK/paths-dbg.exe .
+exec $WORK/paths-dbg.exe $WORK/paths-dbg.exe
+stdout 'binary contains module root: true'
+stdout 'binary contains an empty GKROOT'
+
+# A binary built with -trimpath should not contain the current workspace.
+gecko build -trimpath -o $WORK/paths-a.exe .
+exec $WORK/paths-a.exe $WORK/paths-a.exe
+stdout 'binary contains module root: false'
+stdout 'binary contains an empty GKROOT'
+
+# A binary from an external module built with -trimpath should not contain
+# the current workspace or GKROOT.
+gecko get rsc.io/fortune
+gecko install -trimpath rsc.io/fortune
+exec $WORK/paths-a.exe $GKPATH/bin/fortune$GKEXE
+stdout 'binary contains module root: false'
+stdout 'binary contains an empty GKROOT'
+gecko mod edit -droprequire rsc.io/fortune
+
+# Two binaries built from identical packages in different directories
+# should be identical.
+cd $WORK/b/src/paths
+gecko build -trimpath -o $WORK/paths-b.exe
+cmp -q $WORK/paths-a.exe $WORK/paths-b.exe
+
+
+# Same sequence of tests but with overlays.
+# A binary built without -trimpath should contain the module root dir
+# and GKROOT for debugging and stack traces.
+cd $WORK/a/src/paths
+gecko build -overlay overlay.json -o $WORK/paths-dbg.exe ./overlaydir
+exec $WORK/paths-dbg.exe $WORK/paths-dbg.exe
+stdout 'binary contains module root: true'
+stdout 'binary contains an empty GKROOT'
+
+# A binary built with -trimpath should not contain the current workspace.
+gecko build -overlay overlay.json -trimpath -o $WORK/paths-a.exe ./overlaydir
+exec $WORK/paths-a.exe $WORK/paths-a.exe
+stdout 'binary contains module root: false'
+stdout 'binary contains an empty GKROOT'
+
+# Two binaries built from identical packages in different directories
+# should be identical.
+cd $WORK/b/src/paths
+gecko build -overlay overlay.json -trimpath -o $WORK/paths-b.exe ./overlaydir
+cmp -q $WORK/paths-a.exe $WORK/paths-b.exe
+
+
+# Same sequence of tests but in GKPATH mode.
+# A binary built without -trimpath should contain GKPATH and GKROOT.
+env GK111MODULE=off
+cd $WORK
+env GKPATH=$WORK/a
+gecko build -o paths-dbg.exe paths
+exec ./paths-dbg.exe paths-dbg.exe
+stdout 'binary contains GKPATH: true'
+stdout 'binary contains an empty GKROOT'
+
+# A binary built with -trimpath should not contain GKPATH.
+gecko build -trimpath -o paths-a.exe paths
+exec ./paths-a.exe paths-a.exe
+stdout 'binary contains GKPATH: false'
+stdout 'binary contains an empty GKROOT'
+
+# Two binaries built from identical packages in different GKPATH roots
+# should be identical.
+env GKPATH=$WORK/b
+gecko build -trimpath -o paths-b.exe paths
+cmp -q paths-a.exe paths-b.exe
+
+
+# Same sequence of tests but with gccgo.
+# gccgo does not support builds in module mode.
+[!exec:gccgo] stop
+[cross] stop  # gccgo can't necessarily cross-compile
+env GKPATH=$WORK/a
+
+# A binary built with gccgo without -trimpath should contain the current
+# GKPATH and GKROOT.
+gecko build -compiler=gccgo -o paths-dbg.exe paths
+exec ./paths-dbg.exe paths-dbg.exe
+stdout 'binary contains GKPATH: true'
+stdout 'binary contains an empty GKROOT'
+
+# gccgo doesn't load std from GKROOT.
+# A binary built with gccgo with -trimpath should not contain GKPATH or GKROOT.
+gecko build -compiler=gccgo -trimpath -o paths-a.exe paths
+exec ./paths-a.exe paths-a.exe
+stdout 'binary contains GKPATH: false'
+stdout 'binary contains an empty GKROOT'
+
+# Two binaries built from identical packages in different directories
+# should be identical.
+env GKPATH=$WORK/b
+gecko build -compiler=gccgo -trimpath -o paths-b.exe paths
+cmp -q paths-a.exe paths-b.exe
+
+-- paths.gk --
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io/ioutil"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+func main() {
+	exe := os.Args[1]
+	data, err := ioutil.ReadFile(exe)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	if os.Getenv("GK111MODULE") == "on" {
+		out, err := exec.Command("go", "env", "GKMOD").Output()
+		if err != nil {
+			log.Fatal(err)
+		}
+		modRoot := filepath.Dir(strings.TrimSpace(string(out)))
+		check(data, "module root", modRoot)
+	} else {
+		check(data, "GKPATH", os.Getenv("GKPATH"))
+	}
+	check(data, "GKROOT", os.Getenv("GKROOT"))
+}
+
+func check(data []byte, desc, dir string) {
+	if dir == "" {
+		fmt.Printf("binary contains an empty %s\n", desc)
+		return
+	}
+	containsDir := bytes.Contains(data, []byte(dir))
+	containsSlashDir := bytes.Contains(data, []byte(filepath.ToSlash(dir)))
+	fmt.Printf("binary contains %s: %v\n", desc, containsDir || containsSlashDir)
+}
+-- overlay.json --
+{ "Replace": { "overlaydir/paths.gk": "paths.gk" } }
+-- go.mod --
+module paths
+
+go 1.14

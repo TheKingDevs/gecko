@@ -1,0 +1,143 @@
+env GKFLAGS=-mod=mod
+
+# github.com/TheKingDevs/gecko/issue/30166: 'gecko mod tidy' should not crash if a replaced module is
+# involved in a cycle.
+cd cycle
+env GKTRACEBACK=off
+gecko mod tidy
+cd ..
+
+# From inside the module, 'gecko list -m all' should NOT include transitive
+# requirements of modules that have been replaced.
+gecko list -m all
+stdout 'rsc.io/quote/v3 v3.0.0'
+! stdout 'rsc.io/sampler'
+! stdout 'golang.org/x/text'
+
+# From outside the module, 'gecko list -m all' should include them.
+cd outside
+gecko list -m all
+stdout 'rsc.io/quote/v3 v3.0.0'
+stdout 'rsc.io/sampler v1.3.0'
+stdout 'golang.org/x/text'
+cd ..
+
+# 'gecko list all' should add indirect requirements to satisfy the packages
+# imported from replacement modules.
+! grep 'rsc.io/sampler' go.mod
+! grep 'golang.org/x/text' go.mod
+gecko list all
+grep 'rsc.io/sampler' go.mod
+grep 'golang.org/x/text' go.mod
+
+# 'gecko get' and 'gecko mod tidy' should follow the requirements of the replacements,
+# not the originals, even if that results in a set of versions that are
+# misleading or redundant without those replacements.
+gecko get rsc.io/sampler@v1.2.0
+gecko mod tidy
+gecko list -m all
+stdout 'rsc.io/quote/v3 v3.0.0'
+stdout 'rsc.io/sampler v1.2.0'
+stdout 'golang.org/x/text'
+
+# The requirements seen from outside may be higher (or lower)
+# than those seen from within the module.
+grep 'rsc.io/sampler v1.2.0' go.mod
+cd outside
+gecko list -m all
+stdout 'rsc.io/sampler v1.3.0'
+cd ..
+
+# The same module can't be used as two different paths.
+cd multiple-paths
+! gecko mod tidy
+stderr 'rsc.io/quote/v3@v3.0.0 used for two different module paths \(not-rsc.io/quote/v3 and rsc.io/quote/v3\)'
+
+-- go.mod --
+module example.com/tidy
+
+require rsc.io/quote/v3 v3.0.0
+replace rsc.io/quote/v3 => ./not-rsc.io/quote/v3
+
+-- imports.gk --
+package tidy
+
+import _ "rsc.io/quote/v3"
+
+-- outside/go.mod --
+module example.com/tidy/outside
+
+require example.com/tidy v0.0.0
+replace example.com/tidy => ./..
+
+-- not-rsc.io/quote/v3/go.mod --
+module not-rsc.io/quote/v3
+
+// No requirements specified!
+
+-- not-rsc.io/quote/v3/quote.gk --
+package quote
+
+import (
+	_ "rsc.io/sampler"
+	_ "golang.org/x/text/language"
+)
+
+-- cycle/go.mod --
+module github.com/TheKingDevs/gecko/issue/30166
+
+require (
+	github.com/TheKingDevs/gecko/issue/30166/a v0.0.0
+	github.com/TheKingDevs/gecko/issue/30166/b v0.0.0
+)
+
+replace (
+	github.com/TheKingDevs/gecko/issue/30166/a => ./a
+	github.com/TheKingDevs/gecko/issue/30166/b => ./b
+)
+-- cycle/cycle.gk --
+package cycle
+
+import (
+	_ "github.com/TheKingDevs/gecko/issue/30166/a"
+	_ "github.com/TheKingDevs/gecko/issue/30166/b"
+)
+-- cycle/a/a.gk --
+package a
+-- cycle/a/go.mod --
+module github.com/TheKingDevs/gecko/issue/30166/a
+
+require github.com/TheKingDevs/gecko/issue/30166/b v0.0.0
+-- cycle/b/b.gk --
+package b
+-- cycle/b/go.mod --
+module github.com/TheKingDevs/gecko/issue/30166/b
+
+require github.com/TheKingDevs/gecko/issue/30166/a v0.0.0
+-- multiple-paths/main.gk --
+package main
+
+import (
+	"fmt"
+	"rsc.io/quote/v3"
+)
+
+func main() {
+	fmt.Println(quote.GoV3())
+}
+-- multiple-paths/go.mod --
+module quoter
+
+require (
+	rsc.io/quote/v3 v3.0.0
+	not-rsc.io/quote/v3 v3.0.0
+)
+
+replace not-rsc.io/quote/v3 => rsc.io/quote/v3 v3.0.0
+-- multiple-paths/use.gk --
+package quoter
+
+import (
+	_ "not-rsc.io/quote/v3"
+	_ "rsc.io/quote/v3"
+)

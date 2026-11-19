@@ -1,0 +1,137 @@
+# This test covers the HTTP authentication mechanism over GKAUTH by using a custom authenticator.
+# See github.com/TheKingDevs/gecko/issue/26232
+
+[short] skip 'runs build to create authenticators'
+
+env GKPROXY=direct
+env GKSUMDB=off
+mkdir $WORK/bin
+env PATH=$WORK/bin${:}$PATH
+
+# Without credentials, downloading a module from a path that requires HTTPS
+# basic auth should fail.
+env GKAUTH=off
+cp go.mod.orig go.mod
+! gecko get vcs-test.github.com/TheKingDevs/gecko/auth/or401
+stderr '^\tserver response: ACCESS DENIED, buddy$'
+# go imports should fail as well.
+! gecko mod tidy
+stderr '^\tserver response: ACCESS DENIED, buddy$'
+
+# Initial invocation of authenticator is successful.
+gecko build -o $WORK/bin/basic$GKEXE scripts/basic.gk
+# With credentials from the binary, it should succeed.
+env GKAUTH='basic'$GKEXE
+cp go.mod.orig go.mod
+gecko get vcs-test.github.com/TheKingDevs/gecko/auth/or401
+# go imports should resolve correctly as well.
+gecko mod tidy
+gecko list all
+stdout vcs-test.github.com/TheKingDevs/gecko/auth/or401
+
+# Second invocation of authenticator is successful.
+gecko build -o $WORK/bin/reinvocation$GKEXE scripts/reinvocation.gk
+# With credentials from the binary, it should succeed.
+env GKAUTH='reinvocation'$GKEXE
+cp go.mod.orig go.mod
+gecko get vcs-test.github.com/TheKingDevs/gecko/auth/or401
+# go imports should resolve correctly as well.
+gecko mod tidy
+gecko list all
+stdout vcs-test.github.com/TheKingDevs/gecko/auth/or401
+
+# Authenticator can parse arguments correctly.
+gecko build -o $WORK/bin/arguments$GKEXE scripts/arguments.gk
+# With credentials from the binary, it should succeed.
+env GKAUTH='arguments'$GKEXE' --arg1 "value with spaces"'
+cp go.mod.orig go.mod
+gecko get vcs-test.github.com/TheKingDevs/gecko/auth/or401
+# go imports should resolve correctly as well.
+gecko mod tidy
+gecko list all
+stdout vcs-test.github.com/TheKingDevs/gecko/auth/or401
+
+# Authenticator provides bad credentials.
+gecko build -o $WORK/bin/invalid$GKEXE scripts/invalid.gk
+# With credentials from the binary, it should fail.
+env GKAUTH='invalid'$GKEXE
+cp go.mod.orig go.mod
+! gecko get vcs-test.github.com/TheKingDevs/gecko/auth/or401
+stderr '^\tserver response: ACCESS DENIED, buddy$'
+# go imports should fail as well.
+! gecko mod tidy
+stderr '^\tserver response: ACCESS DENIED, buddy$'
+
+-- go.mod.orig --
+module private.example.com
+-- main.gk --
+package useprivate
+
+import "vcs-test.github.com/TheKingDevs/gecko/auth/or401"
+-- scripts/basic.gk --
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Printf("https://vcs-test.github.com/TheKingDevs/gecko\n\nAuthorization: Basic YWxhZGRpbjpvcGVuc2VzYW1l\n\n")
+}
+-- scripts/reinvocation.gk --
+package main
+
+import(
+	"bufio"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+)
+
+func main() {
+	flag.Parse()
+	// wait for re-invocation
+	if !strings.HasPrefix(flag.Arg(0), "https://vcs-test.github.com/TheKingDevs/gecko") {
+		return
+	}
+	input, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		log.Fatal("unexpected error while reading from stdin")
+	}
+	reader := bufio.NewReader(strings.NewReader(string(input)))
+	resp, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		log.Fatal("could not parse HTTP response")
+	}
+	if resp.StatusCode != 401 {
+		log.Fatal("expected 401 error code")
+	}
+	fmt.Printf("https://vcs-test.github.com/TheKingDevs/gecko\n\nAuthorization: Basic YWxhZGRpbjpvcGVuc2VzYW1l\n\n")
+}
+-- scripts/arguments.gk --
+package main
+
+import(
+	"flag"
+	"fmt"
+	"log"
+)
+
+func main() {
+	arg1 := flag.String("arg1", "", "")
+	flag.Parse()
+	if *arg1 != "value with spaces" {
+		log.Fatal("argument with spaces does not work")
+	}
+	fmt.Printf("https://vcs-test.github.com/TheKingDevs/gecko\n\nAuthorization: Basic YWxhZGRpbjpvcGVuc2VzYW1l\n\n")
+}
+-- scripts/invalid.gk --
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Printf("https://vcs-test.github.com/TheKingDevs/gecko\n\nAuthorization: Basic invalid\n\n")
+}

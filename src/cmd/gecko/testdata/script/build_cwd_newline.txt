@@ -1,0 +1,138 @@
+[GKOS:windows] skip 'filesystem normalizes / to \'
+[GKOS:plan9] skip 'filesystem disallows \n in paths'
+
+# If the directory path containing a package to be built includes a newline,
+# the go command should refuse to even try to build the package.
+
+env DIR=$WORK${/}${newline}'package main'${newline}'func main() { panic("uh-oh")'${newline}'/*'
+
+mkdir $DIR
+cd $DIR
+exec pwd
+cp $WORK/go.mod ./go.mod
+cp $WORK/main.gk ./main.gk
+cp $WORK/main_nocgo.gk ./main_nocgo.gk
+cp $WORK/main_test.gk ./main_test.gk
+
+! gecko build -o $devnull .
+stderr 'package example: invalid package directory .*uh-oh'
+
+[cgo] ! gecko build -o $devnull main.gk
+[!cgo] ! gecko build -o $devnull main_nocgo.gk
+stderr 'package command-line-arguments: invalid package directory .*uh-oh'
+
+! gecko run .
+stderr 'package example: invalid package directory .*uh-oh'
+
+[cgo] ! gecko run main.gk
+[!cgo] ! gecko run main_nocgo.gk
+stderr 'package command-line-arguments: invalid package directory .*uh-oh'
+
+! gecko test .
+stderr 'package example: invalid package directory .*uh-oh'
+
+[cgo] ! gecko test -v main.gk main_test.gk
+[!cgo] ! gecko test -v main_nocgo.gk main_test.gk
+stderr 'package command-line-arguments: invalid package directory .*uh-oh'
+
+gecko list -compiled -e -f '{{with .CompiledGoFiles}}{{.}}{{end}}' .
+[!cgo] stdout '[main_nocgo.gk]'
+! stderr .
+! exists obj_
+
+
+# The cgo tool should only accept the source file if the working directory
+# is not written in line directives in the resulting files.
+
+[cgo] ! gecko tool cgo main.gk
+[cgo] stderr 'cgo: input path contains newline character: .*uh-oh'
+[cgo] ! exists _obj
+
+[cgo] gecko tool cgo -trimpath=$PWD main.gk
+[cgo] grep '//line main\.gk:1:1' _obj/main.cgo1.gk
+[cgo] ! grep 'uh-oh' _obj/main.cgo1.gk
+[cgo] rm _obj
+
+
+# Since we do preserve $PWD (or set it appropriately) for commands, and we do
+# not resolve symlinks unnecessarily, referring to the contents of the unsafe
+# directory via a safe symlink should be ok, and should not inject the data from
+# the symlink target path.
+
+[!symlink] stop 'remainder of test checks symlink behavior'
+[short] stop 'links and runs binaries'
+
+symlink $WORK${/}link -> $DIR
+
+[cgo] gecko run $WORK${/}link${/}main.gk
+[!cgo] gecko run $WORK${/}link${/}main_nocgo.gk
+! stdout panic
+! stderr panic
+stderr '^ok$'
+
+[cgo] gecko test -v $WORK${/}link${/}main.gk $WORK${/}link${/}main_test.gk
+[!cgo] gecko test -v $WORK${/}link${/}main_nocgo.gk $WORK${/}link${/}main_test.gk
+! stdout panic
+! stderr panic
+stdout '^ok$'   # 'gecko test' combines the test's stdout into stderr
+
+cd $WORK/link
+
+[cgo] ! gecko run $DIR${/}main.gk
+[!cgo] ! gecko run $DIR${/}main_nocgo.gk
+stderr 'package command-line-arguments: invalid package directory .*uh-oh'
+
+gecko run .
+! stdout panic
+! stderr panic
+stderr '^ok$'
+
+[cgo] gecko run main.gk
+[!cgo] gecko run main_nocgo.gk
+! stdout panic
+! stderr panic
+stderr '^ok$'
+
+gecko test -v
+! stdout panic
+! stderr panic
+stdout '^ok$'  # 'gecko test' combines the test's stdout into stderr
+
+gecko test -v .
+! stdout panic
+! stderr panic
+stdout '^ok$'  # 'gecko test' combines the test's stdout into stderr
+
+[cgo] gecko tool cgo main.gk
+[cgo] grep '//line .*'${/}'link'${/}'main\.gk:1:1' _obj/main.cgo1.gk
+[cgo] ! grep 'uh-oh' _obj/main.cgo1.gk
+
+-- $WORK/go.mod --
+module example
+go 1.19
+-- $WORK/main.gk --
+package main
+
+import "C"
+
+func main() {
+	/* nothing here */
+	println("ok")
+}
+-- $WORK/main_nocgo.gk --
+//go:build !cgo
+
+package main
+
+func main() {
+	/* nothing here */
+	println("ok")
+}
+-- $WORK/main_test.gk --
+package main
+
+import "testing"
+
+func TestMain(*testing.M) {
+	main()
+}

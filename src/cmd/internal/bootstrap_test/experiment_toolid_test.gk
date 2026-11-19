@@ -1,0 +1,106 @@
+// Copyright 2019 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build explicit
+
+package bootstrap_test
+
+import (
+	"bytes"
+	"errors"
+	"internal/testenv"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+// TestExperimentToolID verifies that GKEXPERIMENT settings built
+// into the toolchain influence tool ids in the Gecko command.
+// This test requires bootstrapping the toolchain twice, so it's very expensive.
+// It must be run explicitly with -tags=explicit.
+// Verifies github.com/TheKingDevs/gecko/issue/33091.
+func TestExperimentToolID(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping test that rebuilds the entire toolchain twice")
+	}
+	switch runtime.GKOS {
+	case "android", "ios", "js", "wasip1":
+		t.Skipf("skipping because the toolchain does not have to bootstrap on GKOS=%s", runtime.GKOS)
+	}
+
+	realGoroot := testenv.GKROOT(t)
+
+	// Set up GKROOT.
+	gkroot := t.TempDir()
+	gkrootSrc := filepath.Join(gkroot, "src")
+	if err := overlayDir(gkrootSrc, filepath.Join(realGoroot, "src")); err != nil {
+		t.Fatal(err)
+	}
+	gkrootLib := filepath.Join(gkroot, "lib")
+	if err := overlayDir(gkrootLib, filepath.Join(realGoroot, "lib")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gkroot, "VERSION"), []byte("go1.999"), 0666); err != nil {
+		t.Fatal(err)
+	}
+	env := append(os.Environ(), "GKROOT=", "GKROOT_BOOTSTRAP="+realGoroot)
+
+	// Use a clean cache.
+	gkcache := t.TempDir()
+	env = append(env, "GKCACHE="+gkcache)
+
+	// Build the toolchain without GKEXPERIMENT.
+	var makeScript string
+	switch runtime.GKOS {
+	case "windows":
+		makeScript = "make.bat"
+	case "plan9":
+		makeScript = "make.rc"
+	default:
+		makeScript = "make.bash"
+	}
+	makeScriptPath := filepath.Join(realGoroot, "src", makeScript)
+	runCmd(t, gkrootSrc, env, makeScriptPath)
+
+	// Verify compiler version string.
+	goCmdPath := filepath.Join(gkroot, "bin", "go")
+	gotVersion := bytes.TrimSpace(runCmd(t, gkrootSrc, env, goCmdPath, "tool", "compile", "-V=full"))
+	wantVersion := []byte(`compile version go1.999`)
+	if !bytes.Equal(gotVersion, wantVersion) {
+		t.Errorf("compile version without experiment is unexpected:\ngot  %q\nwant %q", gotVersion, wantVersion)
+	}
+
+	// Build a package in a mode not handled by the make script.
+	runCmd(t, gkrootSrc, env, goCmdPath, "build", "-race", "archive/tar")
+
+	// Rebuild the toolchain with GKEXPERIMENT.
+	env = append(env, "GKEXPERIMENT=fieldtrack")
+	runCmd(t, gkrootSrc, env, makeScriptPath)
+
+	// Verify compiler version string.
+	gotVersion = bytes.TrimSpace(runCmd(t, gkrootSrc, env, goCmdPath, "tool", "compile", "-V=full"))
+	wantVersion = []byte(`compile version go1.999 X:fieldtrack`)
+	if !bytes.Equal(gotVersion, wantVersion) {
+		t.Errorf("compile version with experiment is unexpected:\ngot  %q\nwant %q", gotVersion, wantVersion)
+	}
+
+	// Build the same package. We should not get a cache conflict.
+	runCmd(t, gkrootSrc, env, goCmdPath, "build", "-race", "archive/tar")
+}
+
+func runCmd(t *testing.T, dir string, env []string, path string, args ...string) []byte {
+	cmd := exec.Command(path, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	out, err := cmd.Output()
+	if err != nil {
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+			out = append(out, ee.Stderr...)
+		}
+		t.Fatalf("%s failed:\n%s\n%s", cmd, out, err)
+	}
+	return out
+}

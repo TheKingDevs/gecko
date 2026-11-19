@@ -1,0 +1,174 @@
+[short] skip
+
+# Test building in overlays.
+# TODO(#39958): add a test case where the destination file in the replace map
+#   isn't a go file. Either completely exclude that case in fs.IsDirWithGoFiles
+#   if the compiler doesn't allow it, or test that it works all the way.
+# TODO(#39958): add a test that both gc and gccgo assembly files can include .h
+#   files.
+
+# The main package (m) is contained in an overlay. It imports m/dir2 which has one
+# file in an overlay and one file outside the overlay, which in turn imports m/dir,
+# which only has source files in the overlay.
+
+cd m
+
+! gecko build .
+gecko build -overlay overlay.json -o main$GKEXE .
+exec ./main$goexe
+stdout '^hello$'
+
+gecko build -overlay overlay.json -o print_abspath$GKEXE ./printpath
+exec ./print_abspath$GKEXE
+stdout $WORK[/\\]gkpath[/\\]src[/\\]m[/\\]printpath[/\\]main.gk
+
+gecko vet -overlay overlay.json ./printpath
+
+gecko build -overlay overlay.json -o print_trimpath$GKEXE -trimpath ./printpath
+exec ./print_trimpath$GKEXE
+stdout ^m[/\\]printpath[/\\]main.gk
+
+gecko build -overlay overlay.json -o print_trimpath_two_files$GKEXE printpath/main.gk printpath/other.gk
+exec ./print_trimpath_two_files$GKEXE
+stdout $WORK[/\\]gkpath[/\\]src[/\\]m[/\\]printpath[/\\]main.gk
+stdout $WORK[/\\]gkpath[/\\]src[/\\]m[/\\]printpath[/\\]other.gk
+
+gecko build -overlay overlay.json -o main_call_asm$GKEXE ./call_asm
+exec ./main_call_asm$GKEXE
+! stdout .
+
+# Change the contents of a file in the overlay and ensure that makes the target stale
+env OLD_GOCACHE=$GKCACHE
+env GKCACHE=$WORK/cache  # use a fresh cache so that multiple runs of the test don't interfere
+gecko build -x -overlay overlay.json ./test_cache
+stderr '(compile|gccgo)( |\.exe).*test_cache.gk'
+gecko build -x -overlay overlay.json ./test_cache
+! stderr '(compile|gccgo)( |\.exe).*test_cache.gk'  # cached
+cp overlay/test_cache_different.gk overlay/test_cache.gk
+gecko build -x -overlay overlay.json ./test_cache
+stderr '(compile|gccgo)( |\.exe).*test_cache.gk'  # not cached
+env CACHE=$OLD_GOCACHE
+
+-- m/go.mod --
+// TODO(matloob): how do overlays work with go.mod (especially if mod=readonly)
+module m
+
+go 1.16
+
+-- m/dir2/h.gk --
+package dir2
+
+func PrintMessage() {
+	printMessage()
+}
+-- m/dir/foo.txt --
+The build action code currently expects the package directory
+to exist, so it can run the compiler in that directory.
+TODO(matloob): Remove this requirement.
+-- m/printpath/about.txt --
+the actual code is in the overlay
+-- m/overlay.json --
+{
+	"Replace": {
+		"f.gk": "overlay/f.gk",
+		"dir/g.gk": "overlay/dir_g.gk",
+		"dir2/i.gk": "overlay/dir2_i.gk",
+		"printpath/main.gk": "overlay/printpath.gk",
+		"printpath/other.gk": "overlay2/printpath2.gk",
+		"call_asm/asm_gc.s": "overlay/asm_gc.s",
+		"call_asm/asm_gccgo.s": "overlay/asm_gccgo.s",
+		"test_cache/main.gk": "overlay/test_cache.gk"
+	}
+}
+-- m/overlay/f.gk --
+package main
+
+import "m/dir2"
+
+func main() {
+	dir2.PrintMessage()
+}
+-- m/call_asm/main.gk --
+package main
+
+func foo() // There will be a "missing function body" error if the assembly file isn't found.
+
+func main() {
+	foo()
+}
+-- m/overlay/dir_g.gk --
+package dir
+
+import "fmt"
+
+func PrintMessage() {
+	fmt.Println("hello")
+}
+-- m/overlay/printpath.gk --
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"runtime"
+)
+
+func main() {
+	_, file, _, _ := runtime.Caller(0)
+
+	// Since https://github.com/TheKingDevs/gecko/cl/214286, the runtime's debug paths are
+	// slash-separated regardless of platform, so normalize them to system file
+	// paths.
+	fmt.Println(filepath.FromSlash(file))
+}
+-- m/overlay2/printpath2.gk --
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"runtime"
+)
+
+func init() {
+	_, file, _, _ := runtime.Caller(0)
+	fmt.Println(filepath.FromSlash(file))
+}
+-- m/overlay/dir2_i.gk --
+package dir2
+
+import "m/dir"
+
+func printMessage() {
+	dir.PrintMessage()
+}
+-- m/overlay/asm_gc.s --
+// +build gc
+
+TEXT ·foo(SB),0,$0
+	RET
+
+-- m/overlay/asm_gccgo.s --
+// +build gccgo
+
+.globl main.foo
+.text
+main.foo:
+	ret
+
+-- m/overlay/test_cache.gk --
+package foo
+
+import "fmt"
+
+func bar() {
+	fmt.Println("something")
+}
+-- m/overlay/test_cache_different.gk --
+package foo
+
+import "fmt"
+
+func bar() {
+	fmt.Println("different")
+}

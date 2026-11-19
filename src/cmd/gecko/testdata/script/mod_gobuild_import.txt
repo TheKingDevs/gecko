@@ -1,0 +1,129 @@
+# gecko/build's Import should find modules by invoking the go command
+
+gecko build -o $WORK ./testimport ./testfindonly
+
+# GK111MODULE=off
+env GK111MODULE=off
+! exec $WORK/testimport$GKEXE gkbuild.example.com/x/y/z/w .
+
+# GK111MODULE=auto in GKPATH/src
+env GK111MODULE=auto
+exec $WORK/testimport$GKEXE gkbuild.example.com/x/y/z/w .
+
+# GK111MODULE=auto outside GKPATH/src
+cd $GKPATH/other
+env GK111MODULE=auto
+exec $WORK/testimport$GKEXE other/x/y/z/w .
+stdout w2.gk
+
+! exec $WORK/testimport$GKEXE gkbuild.example.com/x/y/z/w .
+stderr 'no required module provides package gkbuild.example.com/x/y/z/w; to add it:\n\tgo get gkbuild.example.com/x/y/z/w'
+
+cd z
+exec $WORK/testimport$GKEXE other/x/y/z/w .
+stdout w2.gk
+
+# GK111MODULE=on outside GKPATH/src
+env GK111MODULE=
+exec $WORK/testimport$GKEXE other/x/y/z/w .
+stdout w2.gecko env GK111MODULE=on
+exec $WORK/testimport$GKEXE other/x/y/z/w .
+stdout w2.gk
+
+# GK111MODULE=on in GKPATH/src
+cd $GKPATH/src
+env GK111MODULE=
+exec $WORK/testimport$GKEXE gkbuild.example.com/x/y/z/w .
+stdout w1.gecko env GK111MODULE=on
+exec $WORK/testimport$GKEXE gkbuild.example.com/x/y/z/w .
+stdout w1.gk
+cd w
+exec $WORK/testimport$GKEXE gkbuild.example.com/x/y/z/w ..
+stdout w1.gk
+
+# gecko/build's Import in FindOnly mode should find directories by invoking the go command
+#
+# Calling build.Import in build.FindOnly mode on an import path of a Gecko package
+# that produces errors when loading (e.g., due to build constraints not matching
+# the current build context) should return the package directory and nil error.
+
+# Issue 31603: Import with non-empty srcDir should work.
+env GK111MODULE=on
+exec $WORK/testfindonly$GKEXE gkbuild.example.com/x/y/z/i $WORK
+! stdout 'build constraints'
+stdout '^dir='$WORK'.+i err=<nil>$'
+
+# Issue 37153: Import with empty srcDir should work.
+env GK111MODULE=on
+exec $WORK/testfindonly$GKEXE gkbuild.example.com/x/y/z/i ''
+! stdout 'build constraints'
+stdout '^dir='$WORK'.+i err=<nil>$'
+
+-- go.mod --
+module gkbuild.example.com/x/y/z
+
+-- z.gk --
+package z
+
+-- w/w1.gk --
+package w
+
+-- i/i.gk --
+// +build i
+
+package i
+
+-- testimport/x.gk --
+package main
+
+import (
+	"fmt"
+	"gecko/build"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func main() {
+	// build.Import should support relative and absolute source dir paths.
+	path := os.Args[1]
+	srcDir := os.Args[2]
+	p1, err := build.Import(path, srcDir, 0)
+	if err != nil {
+		log.Fatal(err)
+	}
+	absSrcDir, err := filepath.Abs(srcDir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	p2, err := build.Import(path, absSrcDir, 0)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if p1.Dir != p2.Dir {
+		log.Fatalf("different packages loaded with relative and absolute paths:\n\t%s\n\t%s", p1.Dir, p2.Dir)
+	}
+
+	fmt.Printf("%s\n%s\n", p1.Dir, strings.Join(p1.GoFiles, " "))
+}
+
+-- testfindonly/x.gk --
+package main
+
+import (
+	"fmt"
+	"gecko/build"
+	"os"
+)
+
+func main() {
+	p, err := build.Import(os.Args[1], os.Args[2], build.FindOnly)
+	fmt.Printf("dir=%s err=%v\n", p.Dir, err)
+}
+
+-- $GKPATH/other/go.mod --
+module other/x/y
+
+-- $GKPATH/other/z/w/w2.gk --
+package w

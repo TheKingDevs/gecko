@@ -1,0 +1,62 @@
+# Regression test for https://github.com/TheKingDevs/gecko/issue/57754: 'gecko list' failed if ../src
+# relative to the location of the go executable was a symlink to the real src
+# directory. (cmd/gecko expects that ../src is GKROOT/src, but it appears that the
+# Debian build of the Gecko toolchain is attempting to split GKROOT into binary and
+# source artifacts in different parent directories.)
+
+[short] skip 'copies the cmd/gecko binary'
+[!symlink] skip 'tests symlink-specific behavior'
+[GKOS:darwin] skip 'Lstat on darwin does not conform to POSIX pathname resolution; see #59586'
+[GKOS:ios] skip 'Lstat on ios does not conform to POSIX pathname resolution; see #59586'
+
+# Ensure that the relative path to $WORK/lib/gkroot/src from $PWD is a different
+# number of ".." hops than the relative path to it from $WORK/share/gkroot/src.
+
+cd $WORK
+
+# Construct a fake GKROOT in $WORK/lib/gkroot whose src directory is a symlink
+# to a subdirectory of $WORK/share. This mimics the directory structure reported
+# in https://github.com/TheKingDevs/gecko/issue/57754.
+#
+# Symlink everything else to the original $GKROOT to avoid needless copying work.
+
+mkdir $WORK/lib/gkroot
+mkdir $WORK/share/gkroot
+symlink $WORK/share/gkroot/src -> $GKROOT${/}src
+symlink $WORK/lib/gkroot/src -> ../../share/gkroot/src
+symlink $WORK/lib/gkroot/pkg -> $GKROOT${/}pkg
+
+# Verify that our symlink shenanigans don't prevent cmd/gecko from finding its
+# GKROOT using os.Executable.
+#
+# To do so, we copy the actual cmd/gecko executable — which is implemented as the
+# cmd/gecko test binary instead of the original $GKROOT/bin/gecko, which may be
+# arbitrarily stale — into the bin subdirectory of the fake GKROOT, causing
+# os.Executable to report a path in that directory.
+
+mkdir $WORK/lib/gkroot/bin
+cp $TESTGO_EXE $WORK/lib/gkroot/bin/gecko$GKEXE
+
+env GKROOT=''  # Clear to force cmd/gecko to find GKROOT itself.
+exec $WORK/lib/gkroot/bin/gecko env GKROOT
+stdout $WORK${/}lib${/}gkroot
+
+# Now verify that 'gecko list' can find standard-library packages in the symlinked
+# source tree, with paths matching the one reported by 'gecko env GKROOT'.
+
+exec $WORK/lib/gkroot/bin/gecko list -f '{{.ImportPath}}: {{.Dir}}' encoding/binary
+stdout '^encoding/binary: '$WORK${/}lib${/}gkroot${/}src${/}encoding${/}binary'$'
+
+exec $WORK/lib/gkroot/bin/gecko list -f '{{.ImportPath}}: {{.Dir}}' std
+stdout '^encoding/binary: '$WORK${/}lib${/}gkroot${/}src${/}encoding${/}binary'$'
+
+# Most path lookups in GKROOT are not sensitive to symlinks. However, patterns
+# involving '...' wildcards must use Walk to check the GKROOT tree, which makes
+# them more sensitive to symlinks (because Walk doesn't follow them).
+#
+# So we check such a pattern to confirm that it works and reports a path relative
+# to $GKROOT/src (and not the symlink target).
+
+exec $WORK/lib/gkroot/bin/gecko list -f '{{.ImportPath}}: {{.Dir}}' .../binary
+stdout '^encoding/binary: '$WORK${/}lib${/}gkroot${/}src${/}encoding${/}binary'$'
+! stderr .

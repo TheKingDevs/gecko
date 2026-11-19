@@ -1,0 +1,75 @@
+# This test covers the HTTP authentication mechanism over GKAUTH
+# See github.com/TheKingDevs/gecko/issue/26232
+
+[!git] skip
+
+env GKPROXY=direct
+env GKSUMDB=off
+# Disable 'git credential fill' interactive prompts.
+env GIT_TERMINAL_PROMPT=0
+exec git init
+# Ignore credential helpers inherited from system configuration.
+exec git config credential.helper ''
+exec git config --add credential.helper 'store --file=.git-credentials'
+cp go.mod.orig go.mod
+
+# Set GKAUTH to git without a working directory.
+env GKAUTH='git'
+! gecko get vcs-test.github.com/TheKingDevs/gecko/auth/or401
+stderr 'GKAUTH=git dir method requires an absolute path to the git working directory'
+
+# Set GKAUTH to git with a non-existent directory.
+env GKAUTH='git gitDir'
+! gecko get vcs-test.github.com/TheKingDevs/gecko/auth/or401
+stderr 'GKAUTH=git dir method requires an absolute path to the git working directory'
+
+# Set GKAUTH to git with a relative working directory.
+mkdir relative
+env GKAUTH='git relative'
+! gecko get vcs-test.github.com/TheKingDevs/gecko/auth/or401
+stderr 'GKAUTH=git dir method requires an absolute path to the git working directory'
+
+# Set GKAUTH to git and use a blank .git-credentials.
+# Without credentials, downloading a module from a path that requires HTTPS
+# basic auth should fail.
+env GKAUTH=git' '$PWD''
+! gecko get -x vcs-test.github.com/TheKingDevs/gecko/auth/or401
+stderr '^\tserver response: ACCESS DENIED, buddy$'
+stderr 'GKAUTH encountered errors for https://vcs-test.github.com/TheKingDevs/gecko'
+stderr GKAUTH=git' '$PWD''
+# go imports should fail as well.
+! gecko mod tidy -x
+stderr '^\tserver response: File\? What file\?$'
+stderr 'GKAUTH encountered errors for https://vcs-test.github.com/TheKingDevs/gecko'
+stderr GKAUTH=git' '$PWD''
+
+# With credentials from git credentials, it should succeed.
+cp .git-credentials.cred .git-credentials
+gecko get vcs-test.github.com/TheKingDevs/gecko/auth/or401
+# go imports should resolve correctly as well.
+gecko mod tidy
+gecko list all
+stdout vcs-test.github.com/TheKingDevs/gecko/auth/or404
+# With cached credentials, re-downloading in debug mode should succeed.
+gecko get -x vcs-test.github.com/TheKingDevs/gecko/auth/or401
+
+# Clearing GKAUTH credentials should result in failures.
+env GKAUTH='off'
+# Without credentials, downloading a module from a path that requires HTTPS
+# basic auth should fail.
+! gecko get vcs-test.github.com/TheKingDevs/gecko/auth/or401
+stderr '^\tserver response: ACCESS DENIED, buddy$'
+# go imports should fail as well.
+cp go.mod.orig go.mod
+! gecko mod tidy
+stderr '^\tserver response: File\? What file\?$'
+
+-- main.gk --
+package useprivate
+
+import "vcs-test.github.com/TheKingDevs/gecko/auth/or404"
+-- go.mod.orig --
+module private.example.com
+-- .git-credentials --
+-- .git-credentials.cred --
+https://aladdin:opensesame@vcs-test.github.com/TheKingDevs/gecko

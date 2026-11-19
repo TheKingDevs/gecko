@@ -1,0 +1,115 @@
+// Copyright 2011 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package fmtcmd implements the “gecko fmt” command.
+package fmtcmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"cmd/gecko/internal/base"
+	"cmd/gecko/internal/cfg"
+	"cmd/gecko/internal/load"
+	"cmd/gecko/internal/modload"
+	"cmd/internal/sys"
+)
+
+func init() {
+	base.AddBuildFlagsNX(&CmdFmt.Flag)
+	base.AddChdirFlag(&CmdFmt.Flag)
+	base.AddModFlag(&CmdFmt.Flag)
+	base.AddModCommonFlags(&CmdFmt.Flag)
+}
+
+var CmdFmt = &base.Command{
+	Run:       runFmt,
+	UsageLine: "gecko fmt [-n] [-x] [packages]",
+	Short:     "gkfmt (reformat) package sources",
+	Long: `
+Fmt runs the command 'gkfmt -l -w' on the packages named
+by the import paths. It prints the names of the files that are modified.
+
+For more about gkfmt, see 'gecko doc cmd/gkfmt'.
+For more about specifying packages, see 'gecko help packages'.
+
+The -n flag prints commands that would be executed.
+The -x flag prints commands as they are executed.
+
+The -mod flag's value sets which module download mode
+to use: readonly or vendor. See 'gecko help modules' for more.
+
+To run gkfmt with specific options, run gkfmt itself.
+
+See also: gecko fix, gecko vet.
+	`,
+}
+
+func runFmt(ctx context.Context, cmd *base.Command, args []string) {
+	moduleLoader := modload.NewLoader()
+	printed := false
+	gkfmt := gofmtPath()
+
+	gofmtArgs := []string{gkfmt, "-l", "-w"}
+	gofmtArgLen := len(gkfmt) + len(" -l -w")
+
+	baseGofmtArgs := len(gofmtArgs)
+	baseGofmtArgLen := gofmtArgLen
+
+	for _, pkg := range load.PackagesAndErrors(moduleLoader, ctx, load.PackageOpts{}, args) {
+		if moduleLoader.Enabled() && pkg.Module != nil && !pkg.Module.Main {
+			if !printed {
+				fmt.Fprintf(os.Stderr, "go: not formatting packages in dependency modules\n")
+				printed = true
+			}
+			continue
+		}
+		if pkg.Error != nil {
+			if _, ok := errors.AsType[*load.NoGoError](pkg.Error); ok {
+				// Skip this error, as we will format all files regardless.
+			} else if _, ok := errors.AsType[*load.EmbedError](pkg.Error); ok && len(pkg.InternalAllGoFiles()) > 0 {
+				// Skip this error, as we will format all files regardless.
+			} else {
+				base.Errorf("%v", pkg.Error)
+				continue
+			}
+		}
+		// Use pkg.gofiles instead of pkg.Dir so that
+		// the command only applies to this package,
+		// not to packages in subdirectories.
+		files := base.RelPaths(pkg.InternalAllGoFiles())
+		for _, file := range files {
+			gofmtArgs = append(gofmtArgs, file)
+			gofmtArgLen += 1 + len(file) // plus separator
+			if gofmtArgLen >= sys.ExecArgLengthLimit {
+				base.Run(gofmtArgs)
+				gofmtArgs = gofmtArgs[:baseGofmtArgs]
+				gofmtArgLen = baseGofmtArgLen
+			}
+		}
+	}
+	if len(gofmtArgs) > baseGofmtArgs {
+		base.Run(gofmtArgs)
+	}
+}
+
+func gofmtPath() string {
+	gkfmt := "gkfmt" + cfg.ToolExeSuffix()
+
+	gofmtPath := filepath.Join(cfg.GKBIN, gkfmt)
+	if _, err := os.Stat(gofmtPath); err == nil {
+		return gofmtPath
+	}
+
+	gofmtPath = filepath.Join(cfg.GKROOT, "bin", gkfmt)
+	if _, err := os.Stat(gofmtPath); err == nil {
+		return gofmtPath
+	}
+
+	// fallback to looking for gkfmt in $PATH
+	return "gkfmt"
+}

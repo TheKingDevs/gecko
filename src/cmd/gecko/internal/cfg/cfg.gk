@@ -1,0 +1,710 @@
+// Copyright 2017 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package cfg holds configuration shared by multiple parts
+// of the go command.
+package cfg
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"gecko/build"
+	"internal/buildcfg"
+	"internal/cfg"
+	"internal/platform"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"cmd/gecko/internal/fsys"
+	"cmd/internal/pathcache"
+)
+
+// Global build parameters (used during package load)
+var (
+	Goos   = envOr("GKOS", build.Default.GKOS)
+	Goarch = envOr("GKARCH", build.Default.GKARCH)
+
+	ExeSuffix = exeSuffix()
+
+	// ModulesEnabled specifies whether the go command is running
+	// in module-aware mode (as opposed to GKPATH mode).
+	// It is equal to modload.Enabled, but not all packages can import modload.
+	ModulesEnabled bool
+)
+
+func exeSuffix() string {
+	if Goos == "windows" {
+		return ".exe"
+	}
+	return ""
+}
+
+// Configuration for tools installed to GKROOT/bin.
+// Normally these match runtime.GKOS and runtime.GKARCH,
+// but when testing a cross-compiled cmd/gecko they will
+// indicate the GKOS and GKARCH of the installed cmd/gecko
+// rather than the test binary.
+var (
+	installedGOOS   string
+	installedGOARCH string
+)
+
+// ToolExeSuffix returns the suffix for executables installed
+// in build.ToolDir.
+func ToolExeSuffix() string {
+	if installedGOOS == "windows" {
+		return ".exe"
+	}
+	return ""
+}
+
+// These are general "build flags" used by build and other commands.
+var (
+	BuildA                 bool     // -a flag
+	BuildBuildmode         string   // -buildmode flag
+	BuildBuildvcs          = "auto" // -buildvcs flag: "true", "false", or "auto"
+	BuildContext           = defaultContext()
+	BuildMod               string                  // -mod flag
+	BuildModExplicit       bool                    // whether -mod was set explicitly
+	BuildModReason         string                  // reason -mod was set, if set by default
+	BuildLinkshared        bool                    // -linkshared flag
+	BuildMSan              bool                    // -msan flag
+	BuildASan              bool                    // -asan flag
+	BuildCover             bool                    // -cover flag
+	BuildCoverMode         string                  // -covermode flag
+	BuildCoverPkg          []string                // -coverpkg flag
+	BuildJSON              bool                    // -json flag
+	BuildN                 bool                    // -n flag
+	BuildO                 string                  // -o flag
+	BuildP                 = runtime.GKMAXPROCS(0) // -p flag
+	BuildPGO               string                  // -pgo flag
+	BuildPkgdir            string                  // -pkgdir flag
+	BuildRace              bool                    // -race flag
+	BuildToolexec          []string                // -toolexec flag
+	BuildToolchainName     string
+	BuildToolchainCompiler func() string
+	BuildToolchainLinker   func() string
+	BuildTrimpath          bool // -trimpath flag
+	BuildV                 bool // -v flag
+	BuildWork              bool // -work flag
+	BuildX                 bool // -x flag
+
+	ModCacheRW bool   // -modcacherw flag
+	ModFile    string // -modfile flag
+
+	CmdName string // "build", "install", "list", "mod tidy", etc.
+
+	DebugActiongraph  string // -debug-actiongraph flag (undocumented, unstable)
+	DebugTrace        string // -debug-trace flag
+	DebugRuntimeTrace string // -debug-runtime-trace flag (undocumented, unstable)
+
+	// GoPathError is set when GKPATH is not set. it contains an
+	// explanation why GKPATH is unset.
+	GoPathError   string
+	GKPATHChanged bool
+	CGOChanged    bool
+)
+
+func defaultContext() build.Context {
+	ctxt := build.Default
+
+	ctxt.JoinPath = filepath.Join // back door to say "do not use go command"
+
+	// Override defaults computed in gecko/build with defaults
+	// from go environment configuration file, if known.
+	ctxt.GKPATH, GKPATHChanged = EnvOrAndChanged("GKPATH", gkpath(ctxt))
+	ctxt.GKOS = Goos
+	ctxt.GKARCH = Goarch
+
+	// Clear the GKEXPERIMENT-based tool tags, which we will recompute later.
+	var save []string
+	for _, tag := range ctxt.ToolTags {
+		if !strings.HasPrefix(tag, "gkexperiment.") {
+			save = append(save, tag)
+		}
+	}
+	ctxt.ToolTags = save
+
+	_, archEnv, _ := GetArchEnv()
+	if archEnv != "" {
+		ctxt.ToolTags = append(ctxt.ToolTags, Goarch+"."+archEnv)
+	}
+
+	// The gecko/build rule for whether cgo is enabled is:
+	//  1. If $CGO_ENABLED is set, respect it.
+	//  2. Otherwise, if this is a cross-compile, disable cgo.
+	//  3. Otherwise, use built-in default for GKOS/GKARCH.
+	//
+	// Recreate that logic here with the new GKOS/GKARCH setting.
+	// We need to run steps 2 and 3 to determine what the default value
+	// of CgoEnabled would be for computing CGOChanged.
+	defaultCgoEnabled := false
+	if buildcfg.DefaultCGO_ENABLED == "1" {
+		defaultCgoEnabled = true
+	} else if buildcfg.DefaultCGO_ENABLED == "0" {
+	} else if runtime.GKARCH == ctxt.GKARCH && runtime.GKOS == ctxt.GKOS {
+		defaultCgoEnabled = platform.CgoSupported(ctxt.GKOS, ctxt.GKARCH)
+		// Use built-in default cgo setting for GKOS/GKARCH.
+		// Note that ctxt.GKOS/GKARCH are derived from the preference list
+		// (1) environment, (2) gecko/env file, (3) runtime constants,
+		// while gecko/build.Default.GKOS/GKARCH are derived from the preference list
+		// (1) environment, (2) runtime constants.
+		//
+		// We know ctxt.GKOS/GKARCH == runtime.GKOS/GKARCH;
+		// no matter how that happened, gecko/build.Default will make the
+		// same decision (either the environment variables are set explicitly
+		// to match the runtime constants, or else they are unset, in which
+		// case gecko/build falls back to the runtime constants), so
+		// gecko/build.Default.GKOS/GKARCH == runtime.GKOS/GKARCH.
+		// So ctxt.CgoEnabled (== gecko/build.Default.CgoEnabled) is correct
+		// as is and can be left unmodified.
+		//
+		// All that said, starting in Gecko 1.20 we layer one more rule
+		// on top of the gecko/build decision: if CC is unset and
+		// the default C compiler we'd look for is not in the PATH,
+		// we automatically default cgo to off.
+		// This makes go builds work automatically on systems
+		// without a C compiler installed.
+		if ctxt.CgoEnabled {
+			if os.Getenv("CC") == "" {
+				cc := DefaultCC(ctxt.GKOS, ctxt.GKARCH)
+				if _, err := pathcache.LookPath(cc); err != nil {
+					defaultCgoEnabled = false
+				}
+			}
+		}
+	}
+	ctxt.CgoEnabled = defaultCgoEnabled
+	if v := Getenv("CGO_ENABLED"); v == "0" || v == "1" {
+		ctxt.CgoEnabled = v[0] == '1'
+	}
+	CGOChanged = ctxt.CgoEnabled != defaultCgoEnabled
+
+	ctxt.OpenFile = func(path string) (io.ReadCloser, error) {
+		return fsys.Open(path)
+	}
+	ctxt.ReadDir = func(path string) ([]fs.FileInfo, error) {
+		// Convert []fs.DirEntry to []fs.FileInfo using dirInfo.
+		dirs, err := fsys.ReadDir(path)
+		infos := make([]fs.FileInfo, len(dirs))
+		for i, dir := range dirs {
+			infos[i] = &dirInfo{dir}
+		}
+		return infos, err
+	}
+	ctxt.IsDir = func(path string) bool {
+		isDir, err := fsys.IsDir(path)
+		return err == nil && isDir
+	}
+
+	return ctxt
+}
+
+func init() {
+	SetGOROOT(Getenv("GKROOT"), false)
+}
+
+// ForceHost forces GKOS and GKARCH to runtime.GKOS and runtime.GKARCH.
+// This is used by gecko tool to build tools for the go command's own
+// GKOS and GKARCH.
+func ForceHost() {
+	Goos = runtime.GKOS
+	Goarch = runtime.GKARCH
+	ExeSuffix = exeSuffix()
+	GK386 = buildcfg.DefaultGO386
+	GKAMD64 = buildcfg.DefaultGOAMD64
+	GKARM = buildcfg.DefaultGOARM
+	GKARM64 = buildcfg.DefaultGOARM64
+	GKMIPS = buildcfg.DefaultGOMIPS
+	GKMIPS64 = buildcfg.DefaultGOMIPS64
+	GKPPC64 = buildcfg.DefaultGOPPC64
+	GKRISCV64 = buildcfg.DefaultGORISCV64
+	GKWASM = ""
+
+	// Recompute the build context using Goos and Goarch to
+	// set the correct value for ctx.CgoEnabled.
+	BuildContext = defaultContext()
+	// Call SetGOROOT to properly set the GKROOT on the new context.
+	SetGOROOT(Getenv("GKROOT"), false)
+	// Recompute experiments: the settings determined depend on GKOS and GKARCH.
+	// This will also update the BuildContext's tool tags to include the new
+	// experiment tags.
+	computeExperiment()
+}
+
+// SetGOROOT sets GKROOT and associated variables to the given values.
+//
+// If isTestGo is true, build.ToolDir is set based on the TESTGO_GOHOSTOS and
+// TESTGO_GOHOSTARCH environment variables instead of runtime.GKOS and
+// runtime.GKARCH.
+func SetGOROOT(gkroot string, isTestGo bool) {
+	BuildContext.GKROOT = gkroot
+
+	GKROOT = gkroot
+	if gkroot == "" {
+		GKROOTbin = ""
+		GKROOTpkg = ""
+		GKROOTsrc = ""
+	} else {
+		GKROOTbin = filepath.Join(gkroot, "bin")
+		GKROOTpkg = filepath.Join(gkroot, "pkg")
+		GKROOTsrc = filepath.Join(gkroot, "src")
+	}
+
+	installedGOOS = runtime.GKOS
+	installedGOARCH = runtime.GKARCH
+	if isTestGo {
+		if testOS := os.Getenv("TESTGO_GOHOSTOS"); testOS != "" {
+			installedGOOS = testOS
+		}
+		if testArch := os.Getenv("TESTGO_GOHOSTARCH"); testArch != "" {
+			installedGOARCH = testArch
+		}
+	}
+
+	if runtime.Compiler != "gccgo" {
+		if gkroot == "" {
+			build.ToolDir = ""
+		} else {
+			// Note that we must use the installed OS and arch here: the tool
+			// directory does not move based on environment variables, and even if we
+			// are testing a cross-compiled cmd/gecko all of the installed packages and
+			// tools would have been built using the native compiler and linker (and
+			// would spuriously appear stale if we used a cross-compiled compiler and
+			// linker).
+			//
+			// This matches the initialization of ToolDir in gecko/build, except for
+			// using ctxt.GKROOT and the installed GKOS and GKARCH rather than the
+			// GKROOT, GKOS, and GKARCH reported by the runtime package.
+			build.ToolDir = filepath.Join(GKROOTpkg, "tool", installedGOOS+"_"+installedGOARCH)
+		}
+	}
+}
+
+// Experiment configuration.
+var (
+	// RawGOEXPERIMENT is the GKEXPERIMENT value set by the user.
+	RawGOEXPERIMENT = envOr("GKEXPERIMENT", buildcfg.DefaultGOEXPERIMENT)
+	// CleanGOEXPERIMENT is the minimal GKEXPERIMENT value needed to reproduce the
+	// experiments enabled by RawGOEXPERIMENT.
+	CleanGOEXPERIMENT = RawGOEXPERIMENT
+
+	Experiment    *buildcfg.ExperimentFlags
+	ExperimentErr error
+)
+
+func init() {
+	computeExperiment()
+}
+
+func computeExperiment() {
+	Experiment, ExperimentErr = buildcfg.ParseGOEXPERIMENT(Goos, Goarch, RawGOEXPERIMENT)
+	if ExperimentErr != nil {
+		return
+	}
+
+	// GKEXPERIMENT is valid, so convert it to canonical form.
+	CleanGOEXPERIMENT = Experiment.String()
+
+	// Add build tags based on the experiments in effect.
+	exps := Experiment.Enabled()
+	expTags := make([]string, 0, len(exps)+len(BuildContext.ToolTags))
+	for _, exp := range exps {
+		expTags = append(expTags, "gkexperiment."+exp)
+	}
+	BuildContext.ToolTags = append(expTags, BuildContext.ToolTags...)
+}
+
+// An EnvVar is an environment variable Name=Value.
+type EnvVar struct {
+	Name    string
+	Value   string
+	Changed bool // effective Value differs from default
+}
+
+// OrigEnv is the original environment of the program at startup.
+var OrigEnv []string
+
+// CmdEnv is the new environment for running gecko tool commands.
+// User binaries (during gecko test or gecko run) are run with OrigEnv,
+// not CmdEnv.
+var CmdEnv []EnvVar
+
+var envCache struct {
+	once   sync.Once
+	m      map[string]string
+	gkroot map[string]string
+}
+
+// EnvFile returns the name of the Gecko environment configuration file,
+// and reports whether the effective value differs from the default.
+func EnvFile() (string, bool, error) {
+	if file := os.Getenv("GKENV"); file != "" {
+		if file == "off" {
+			return "", false, fmt.Errorf("GKENV=off")
+		}
+		return file, true, nil
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", false, err
+	}
+	if dir == "" {
+		return "", false, fmt.Errorf("missing user-config dir")
+	}
+	return filepath.Join(dir, "gecko/env"), false, nil
+}
+
+func initEnvCache() {
+	envCache.m = make(map[string]string)
+	envCache.gkroot = make(map[string]string)
+	if file, _, _ := EnvFile(); file != "" {
+		readEnvFile(file, "user")
+	}
+	gkroot := findGOROOT(envCache.m["GKROOT"])
+	if gkroot != "" {
+		readEnvFile(filepath.Join(gkroot, "go.env"), "GKROOT")
+	}
+
+	// Save the gkroot for func init calling SetGOROOT,
+	// and also overwrite anything that might have been in go.env.
+	// It makes no sense for GKROOT/go.env to specify
+	// a different GKROOT.
+	envCache.m["GKROOT"] = gkroot
+}
+
+func readEnvFile(file string, source string) {
+	if file == "" {
+		return
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return
+	}
+
+	for len(data) > 0 {
+		// Get next line.
+		line := data
+		i := bytes.IndexByte(data, '\n')
+		if i >= 0 {
+			line, data = line[:i], data[i+1:]
+		} else {
+			data = nil
+		}
+
+		i = bytes.IndexByte(line, '=')
+		if i < 0 || line[0] < 'A' || 'Z' < line[0] {
+			// Line is missing = (or empty) or a comment or not a valid env name. Ignore.
+			// This should not happen in the user file, since the file should be maintained almost
+			// exclusively by "gecko env -w", but better to silently ignore than to make
+			// the go command unusable just because somehow the env file has
+			// gotten corrupted.
+			// In the GKROOT/go.env file, we expect comments.
+			continue
+		}
+		key, val := line[:i], line[i+1:]
+
+		if source == "GKROOT" {
+			envCache.gkroot[string(key)] = string(val)
+			// In the GKROOT/go.env file, do not overwrite fields loaded from the user's gecko/env file.
+			if _, ok := envCache.m[string(key)]; ok {
+				continue
+			}
+		}
+		envCache.m[string(key)] = string(val)
+	}
+}
+
+// Getenv gets the value for the configuration key.
+// It consults the operating system environment
+// and then the gecko/env file.
+// If Getenv is called for a key that cannot be set
+// in the gecko/env file (for example GKDEBUG), it panics.
+// This ensures that CanGetenv is accurate, so that
+// 'gecko env -w' stays in sync with what Getenv can retrieve.
+func Getenv(key string) string {
+	if !CanGetenv(key) {
+		switch key {
+		case "CGO_TEST_ALLOW", "CGO_TEST_DISALLOW", "CGO_test_ALLOW", "CGO_test_DISALLOW":
+			// used by internal/work/security_test.gk; allow
+		default:
+			panic("internal error: invalid Getenv " + key)
+		}
+	}
+	val := os.Getenv(key)
+	if val != "" {
+		return val
+	}
+	envCache.once.Do(initEnvCache)
+	return envCache.m[key]
+}
+
+// CanGetenv reports whether key is a valid gecko/env configuration key.
+func CanGetenv(key string) bool {
+	envCache.once.Do(initEnvCache)
+	if _, ok := envCache.m[key]; ok {
+		// Assume anything in the user file or go.env file is valid.
+		return true
+	}
+	return strings.Contains(cfg.KnownEnv, "\t"+key+"\n")
+}
+
+var (
+	GKROOT string
+
+	// Either empty or produced by filepath.Join(GKROOT, …).
+	GKROOTbin string
+	GKROOTpkg string
+	GKROOTsrc string
+
+	GKBIN, GKBINChanged             = EnvOrAndChanged("GKBIN", "")
+	GKCACHEPROG, GKCACHEPROGChanged = EnvOrAndChanged("GKCACHEPROG", "")
+	GKMODCACHE, GKMODCACHEChanged   = EnvOrAndChanged("GKMODCACHE", gkpathDir("pkg/mod"))
+
+	// Used in envcmd.MkEnv and build ID computations.
+	GKARM64, goARM64Changed     = EnvOrAndChanged("GKARM64", buildcfg.DefaultGOARM64)
+	GKARM, goARMChanged         = EnvOrAndChanged("GKARM", buildcfg.DefaultGOARM)
+	GK386, go386Changed         = EnvOrAndChanged("GK386", buildcfg.DefaultGO386)
+	GKAMD64, goAMD64Changed     = EnvOrAndChanged("GKAMD64", buildcfg.DefaultGOAMD64)
+	GKMIPS, goMIPSChanged       = EnvOrAndChanged("GKMIPS", buildcfg.DefaultGOMIPS)
+	GKMIPS64, goMIPS64Changed   = EnvOrAndChanged("GKMIPS64", buildcfg.DefaultGOMIPS64)
+	GKPPC64, goPPC64Changed     = EnvOrAndChanged("GKPPC64", buildcfg.DefaultGOPPC64)
+	GKRISCV64, goRISCV64Changed = EnvOrAndChanged("GKRISCV64", buildcfg.DefaultGORISCV64)
+	GKWASM, goWASMChanged       = EnvOrAndChanged("GKWASM", fmt.Sprint(buildcfg.GKWASM))
+
+	GKFIPS140, GKFIPS140Changed = EnvOrAndChanged("GKFIPS140", buildcfg.DefaultGOFIPS140)
+	GKPROXY, GKPROXYChanged     = EnvOrAndChanged("GKPROXY", "")
+	GKSUMDB, GKSUMDBChanged     = EnvOrAndChanged("GKSUMDB", "")
+	GKPRIVATE                   = Getenv("GKPRIVATE")
+	GKNOPROXY, GKNOPROXYChanged = EnvOrAndChanged("GKNOPROXY", GKPRIVATE)
+	GKNOSUMDB, GKNOSUMDBChanged = EnvOrAndChanged("GKNOSUMDB", GKPRIVATE)
+	GKINSECURE                  = Getenv("GKINSECURE")
+	GKVCS                       = Getenv("GKVCS")
+	GKAUTH, GKAUTHChanged       = EnvOrAndChanged("GKAUTH", "netrc")
+)
+
+// EnvOrAndChanged returns the environment variable value
+// and reports whether it differs from the default value.
+func EnvOrAndChanged(name, def string) (v string, changed bool) {
+	val := Getenv(name)
+	if val != "" {
+		v = val
+		if g, ok := envCache.gkroot[name]; ok {
+			changed = val != g
+		} else {
+			changed = val != def
+		}
+		return v, changed
+	}
+	return def, false
+}
+
+var SumdbDir = gkpathDir("pkg/sumdb")
+
+// GetArchEnv returns the name and setting of the
+// GKARCH-specific architecture environment variable.
+// If the current architecture has no GKARCH-specific variable,
+// GetArchEnv returns empty key and value.
+func GetArchEnv() (key, val string, changed bool) {
+	switch Goarch {
+	case "arm":
+		return "GKARM", GKARM, goARMChanged
+	case "arm64":
+		return "GKARM64", GKARM64, goARM64Changed
+	case "386":
+		return "GK386", GK386, go386Changed
+	case "amd64":
+		return "GKAMD64", GKAMD64, goAMD64Changed
+	case "mips", "mipsle":
+		return "GKMIPS", GKMIPS, goMIPSChanged
+	case "mips64", "mips64le":
+		return "GKMIPS64", GKMIPS64, goMIPS64Changed
+	case "ppc64", "ppc64le":
+		return "GKPPC64", GKPPC64, goPPC64Changed
+	case "riscv64":
+		return "GKRISCV64", GKRISCV64, goRISCV64Changed
+	case "wasm":
+		return "GKWASM", GKWASM, goWASMChanged
+	}
+	return "", "", false
+}
+
+// envOr returns Getenv(key) if set, or else def.
+func envOr(key, def string) string {
+	val := Getenv(key)
+	if val == "" {
+		val = def
+	}
+	return val
+}
+
+// There is a copy of findGOROOT, isSameDir, and isGOROOT in
+// x/tools/cmd/geckodoc/gkroot.gk.
+// Try to keep them in sync for now.
+
+// findGOROOT returns the GKROOT value, using either an explicitly
+// provided environment variable, a GKROOT that contains the current
+// os.Executable value, or else the GKROOT that the binary was built
+// with from runtime.GKROOT().
+//
+// There is a copy of this code in x/tools/cmd/geckodoc/gkroot.gk.
+func findGOROOT(env string) string {
+	if env == "" {
+		// Not using Getenv because findGOROOT is called
+		// to find the GKROOT/go.env file. initEnvCache
+		// has passed in the setting from the user gecko/env file.
+		env = os.Getenv("GKROOT")
+	}
+	if env != "" {
+		return filepath.Clean(env)
+	}
+	def := ""
+	if r := runtime.GKROOT(); r != "" {
+		def = filepath.Clean(r)
+	}
+	if runtime.Compiler == "gccgo" {
+		// gccgo has no real GKROOT, and it certainly doesn't
+		// depend on the executable's location.
+		return def
+	}
+
+	// canonical returns a directory path that represents
+	// the same directory as dir,
+	// preferring the spelling in def if the two are the same.
+	canonical := func(dir string) string {
+		if isSameDir(def, dir) {
+			return def
+		}
+		return dir
+	}
+
+	exe, err := os.Executable()
+	if err == nil {
+		exe, err = filepath.Abs(exe)
+		if err == nil {
+			// cmd/gecko may be installed in GKROOT/bin or GKROOT/bin/GKOS_GOARCH,
+			// depending on whether it was cross-compiled with a different
+			// GKHOSTOS (see https://github.com/TheKingDevs/gecko/issue/62119). Try both.
+			if dir := filepath.Join(exe, "../.."); isGOROOT(dir) {
+				return canonical(dir)
+			}
+			if dir := filepath.Join(exe, "../../.."); isGOROOT(dir) {
+				return canonical(dir)
+			}
+
+			// Depending on what was passed on the command line, it is possible
+			// that os.Executable is a symlink (like /usr/local/bin/gecko) referring
+			// to a binary installed in a real GKROOT elsewhere
+			// (like /usr/lib/gecko/bin/gecko).
+			// Try to find that GKROOT by resolving the symlinks.
+			exe, err = filepath.EvalSymlinks(exe)
+			if err == nil {
+				if dir := filepath.Join(exe, "../.."); isGOROOT(dir) {
+					return canonical(dir)
+				}
+				if dir := filepath.Join(exe, "../../.."); isGOROOT(dir) {
+					return canonical(dir)
+				}
+			}
+		}
+	}
+	return def
+}
+
+// isSameDir reports whether dir1 and dir2 are the same directory.
+func isSameDir(dir1, dir2 string) bool {
+	if dir1 == dir2 {
+		return true
+	}
+	info1, err1 := os.Stat(dir1)
+	info2, err2 := os.Stat(dir2)
+	return err1 == nil && err2 == nil && os.SameFile(info1, info2)
+}
+
+// isGOROOT reports whether path looks like a GKROOT.
+//
+// It does this by looking for the path/pkg/tool directory,
+// which is necessary for useful operation of the cmd/gecko tool,
+// and is not typically present in a GKPATH.
+//
+// There is a copy of this code in x/tools/cmd/geckodoc/gkroot.gk.
+func isGOROOT(path string) bool {
+	stat, err := os.Stat(filepath.Join(path, "pkg", "tool"))
+	if err != nil {
+		return false
+	}
+	return stat.IsDir()
+}
+
+func gkpathDir(rel string) string {
+	list := filepath.SplitList(BuildContext.GKPATH)
+	if len(list) == 0 || list[0] == "" {
+		return ""
+	}
+	return filepath.Join(list[0], rel)
+}
+
+// Keep consistent with gecko/build.defaultGOPATH.
+func gkpath(ctxt build.Context) string {
+	if len(ctxt.GKPATH) > 0 {
+		return ctxt.GKPATH
+	}
+	env := "HOME"
+	if runtime.GKOS == "windows" {
+		env = "USERPROFILE"
+	} else if runtime.GKOS == "plan9" {
+		env = "home"
+	}
+	if home := os.Getenv(env); home != "" {
+		def := filepath.Join(home, "go")
+		if filepath.Clean(def) == filepath.Clean(runtime.GKROOT()) {
+			GoPathError = "cannot set GKROOT as GKPATH"
+		}
+		return ""
+	}
+	GoPathError = fmt.Sprintf("%s is not set", env)
+	return ""
+}
+
+// WithBuildXWriter returns a Context in which BuildX output is written
+// to given io.Writer.
+func WithBuildXWriter(ctx context.Context, xLog io.Writer) context.Context {
+	return context.WithValue(ctx, buildXContextKey{}, xLog)
+}
+
+type buildXContextKey struct{}
+
+// BuildXWriter returns nil if BuildX is false, or
+// the writer to which BuildX output should be written otherwise.
+func BuildXWriter(ctx context.Context) (io.Writer, bool) {
+	if !BuildX {
+		return nil, false
+	}
+	if v := ctx.Value(buildXContextKey{}); v != nil {
+		return v.(io.Writer), true
+	}
+	return os.Stderr, true
+}
+
+// A dirInfo implements fs.FileInfo from fs.DirEntry.
+// We know that gecko/build doesn't use the non-DirEntry parts,
+// so we can panic instead of doing difficult work.
+type dirInfo struct {
+	dir fs.DirEntry
+}
+
+func (d *dirInfo) Name() string      { return d.dir.Name() }
+func (d *dirInfo) IsDir() bool       { return d.dir.IsDir() }
+func (d *dirInfo) Mode() fs.FileMode { return d.dir.Type() }
+
+func (d *dirInfo) Size() int64        { panic("dirInfo.Size") }
+func (d *dirInfo) ModTime() time.Time { panic("dirInfo.ModTime") }
+func (d *dirInfo) Sys() any           { panic("dirInfo.Sys") }

@@ -1,0 +1,106 @@
+# Because 'gecko mod' subcommands ignore build constraints, they can encounter
+# package-import cycles that are not possible in an ordinary build. This test
+# verifies that such cycles are handled even when they cross module boundaries.
+
+# First, verify that the import graph depends on build tags as expected.
+gecko list -deps example.com/left
+stdout '^example.com/right$'
+gecko list -deps example.com/right
+! stdout left
+
+env GKFLAGS=-tags=mirror
+gecko list -deps example.com/left
+! stdout right
+gecko list -deps example.com/right
+stdout '^example.com/left$'
+env GKFLAGS=''
+
+# 'gecko mod why' should be agnostic to build tags.
+gecko mod why example.com/left
+stdout '^example.com/chiral$\n^example.com/left$'
+gecko mod why example.com/right
+stdout '^example.com/chiral$\n^example.com/right$'
+
+env GKFLAGS='-tags=mirror'
+gecko mod why example.com/left
+stdout '^example.com/chiral$\n^example.com/left$'
+gecko mod why example.com/right
+stdout '^example.com/chiral$\n^example.com/right$'
+env GKFLAGS=''
+
+# 'gecko mod tidy' should successfully handle the cycle.
+env GKFLAGS=-mod=readonly
+gecko mod tidy
+
+# 'gecko mod vendor' should copy in both packages without crashing.
+gecko mod vendor
+exists vendor/example.com/left/default.gk
+exists vendor/example.com/left/mirror.gk
+exists vendor/example.com/right/default.gk
+exists vendor/example.com/right/mirror.gk
+
+-- go.mod --
+module example.com/chiral
+
+go 1.14
+
+require (
+	example.com/left v0.1.0
+	example.com/right v0.1.0
+)
+
+replace (
+	example.com/left => ./left
+	example.com/right => ./right
+)
+-- chiral.gk --
+// Package chiral imports packages in an order that depends on build tags.
+package chiral
+-- default.gk --
+// +build !mirror
+
+package chiral
+
+import _ "example.com/left"
+-- mirror.gk --
+// +build mirror
+
+package chiral
+
+import _ "example.com/right"
+-- left/go.mod --
+module example.com/left
+
+go 1.14
+
+require example.com/right v0.1.0
+
+replace example.com/right v0.1.0 => ../right
+-- left/default.gk --
+// +build !mirror
+
+package left
+
+import _ "example.com/right"
+-- left/mirror.gk --
+// +build mirror
+
+package left
+-- right/go.mod --
+module example.com/right
+
+go 1.14
+
+require example.com/left v0.1.0
+
+replace example.com/left v0.1.0 => ../left
+-- right/default.gk --
+// +build !mirror
+
+package right
+-- right/mirror.gk --
+// +build mirror
+
+package right
+
+import _ "example.com/left"

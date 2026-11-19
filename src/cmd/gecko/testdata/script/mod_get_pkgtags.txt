@@ -1,0 +1,130 @@
+# https://github.com/TheKingDevs/gecko/issue/44106
+# 'gecko get' should fetch the transitive dependencies of packages regardless of
+# tags, but shouldn't error out if the package is missing tag-guarded
+# dependencies.
+
+# Control case: just adding the top-level module to the go.mod file does not
+# fetch its dependencies.
+
+gecko mod edit -require example.net/tools@v0.1.0
+! gecko list -deps example.net/cmd/tool
+stderr '^module example\.net/cmd provides package example\.net/cmd/tool and is replaced but not required; to add it:\n\tgo get example\.net/cmd@v0\.1\.0$'
+gecko mod edit -droprequire example.net/tools
+
+
+# 'gecko get' makes a best effort to fetch those dependencies, but shouldn't
+# error out if dependencies of tag-guarded files are missing.
+
+gecko get example.net/tools@v0.1.0
+! stderr 'no Gecko source files'
+
+! gecko list example.net/tools
+stderr '^package example.net/tools: build constraints exclude all Gecko files in .*[/\\]tools$'
+
+gecko list -tags=tools -e -deps example.net/tools
+stdout '^example.net/cmd/tool$'
+stdout '^example.net/missing$'
+
+gecko list -deps example.net/cmd/tool
+
+! gecko list example.net/missing
+stderr '^no required module provides package example.net/missing; to add it:\n\tgo get example.net/missing$'
+
+
+# https://github.com/TheKingDevs/gecko/issue/33526: 'gecko get' without '-d' should succeed
+# for a module whose root is a constrained-out package.
+#
+# Ideally it should silently succeed, but today it logs the "no Gecko source files"
+# error and succeeds anyway.
+
+gecko get example.net/tools@v0.1.0
+! stderr .
+
+! gecko build example.net/tools
+stderr '^package example.net/tools: build constraints exclude all Gecko files in .*[/\\]tools$'
+
+
+# https://github.com/TheKingDevs/gecko/issue/29268
+# 'gecko get' should fetch modules whose roots contain test-only packages, but
+# without the -t flag shouldn't error out if the test has missing dependencies.
+
+gecko get example.net/testonly@v0.1.0
+
+# With the -t flag, the test dependencies must resolve successfully.
+! gecko get -t example.net/testonly@v0.1.0
+stderr '^go: example.net/testonly tested by\n\texample.net/testonly\.test imports\n\texample.net/missing: cannot find module providing package example.net/missing$'
+
+
+# 'gecko get' should succeed for a module path that does not contain a package,
+# but fail for a non-package subdirectory of a module.
+
+! gecko get example.net/missing/subdir@v0.1.0
+stderr '^go: module example.net/missing@v0.1.0 found \(replaced by ./missing\), but does not contain package example.net/missing/subdir$'
+
+gecko get example.net/missing@v0.1.0
+
+
+# Getting the subdirectory should continue to fail even if the corresponding
+# module is already present in the build list.
+
+! gecko get example.net/missing/subdir@v0.1.0
+stderr '^go: module example.net/missing@v0.1.0 found \(replaced by ./missing\), but does not contain package example.net/missing/subdir$'
+
+
+-- go.mod --
+module example.net/m
+
+go 1.15
+
+replace (
+	example.net/tools v0.1.0 => ./tools
+	example.net/cmd v0.1.0 => ./cmd
+	example.net/testonly v0.1.0 => ./testonly
+	example.net/missing v0.1.0 => ./missing
+)
+
+-- tools/go.mod --
+module example.net/tools
+
+go 1.15
+
+// Requirements intentionally omitted.
+
+-- tools/tools.gk --
+// +build tools
+
+package tools
+
+import (
+	_ "example.net/cmd/tool"
+	_ "example.net/missing"
+)
+
+-- cmd/gecko.json --
+module example.net/cmd
+
+go 1.16
+-- cmd/tool/tool.gk --
+package main
+
+func main() {}
+
+-- testonly/go.mod --
+module example.net/testonly
+
+go 1.15
+-- testonly/testonly_test.gk --
+package testonly_test
+
+import _ "example.net/missing"
+
+func Test(t *testing.T) {}
+
+-- missing/go.mod --
+module example.net/missing
+
+go 1.15
+-- missing/README.txt --
+There are no Gecko source files here.
+-- missing/subdir/README.txt --
+There are no Gecko source files here either.

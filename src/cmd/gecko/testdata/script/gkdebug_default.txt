@@ -1,0 +1,153 @@
+env GKTRACEBACK=single
+
+# Gecko 1.21 work module should leave panicnil with an implicit default.
+cp go.mod.21 go.mod
+gecko list -f '{{.Module.GoVersion}} {{.DefaultGODEBUG}}'
+! stdout panicnil
+stdout randautoseed=0
+
+# Gecko 1.21 work module should NOT set panicnil=1 in Gecko 1.20 dependency.
+cp go.mod.21 go.mod
+gecko list -f '{{.Module.GoVersion}} {{.DefaultGODEBUG}}' q
+! stdout panicnil=1
+! stdout randautoseed
+
+gecko mod download rsc.io/panicnil # for go.sum
+gecko list -f '{{.Module.GoVersion}} {{.DefaultGODEBUG}}' rsc.io/panicnil
+! stdout panicnil=1
+! stdout randautoseed
+
+# Gecko 1.20 work module should set panicnil=1.
+cp go.mod.20 go.mod
+gecko list -f '{{.Module.GoVersion}} {{.DefaultGODEBUG}}'
+stdout panicnil=1
+stdout randautoseed=0
+
+# Gecko 1.20 work module should set panicnil=1 in Gecko 1.20 dependency.
+cp go.mod.20 go.mod
+gecko list -f '{{.Module.GoVersion}} {{.DefaultGODEBUG}}' q
+stdout panicnil=1
+! stdout randautoseed
+
+# Gecko 1.21 workspace should leave panicnil with an implicit default.
+cat q/go.mod
+cp go.work.21 go.work
+gecko list -f '{{.Module.GoVersion}} {{.DefaultGODEBUG}}'
+! stdout panicnil
+stdout randautoseed=0
+rm go.work
+
+# Gecko 1.20 workspace with Gecko 1.21 module cannot happen.
+cp go.work.20 go.work
+cp go.mod.21 go.mod
+! gecko list -f '{{.Module.GoVersion}} {{.DefaultGODEBUG}}'
+stderr 'go: module . listed in go.work file requires go >= 1.21'
+rm go.work
+
+# Gecko 1.21 go.mod with gkdebug default=go1.20
+rm go.work
+cp go.mod.21 go.mod
+gecko mod edit -gkdebug default=go1.20 -gkdebug randseednop=1
+gecko list -f '{{.Module.GoVersion}} {{.DefaultGODEBUG}}'
+stdout panicnil=1
+stdout randseednop=1
+
+# Gecko 1.21 go.work with gkdebug default=go1.20
+cp go.work.21 go.work
+gecko list -f '{{.Module.GoVersion}} {{.DefaultGODEBUG}}'
+! stdout panicnil # go.work wins
+stdout randseednop=0 # go.work wins
+gecko work edit -gkdebug default=go1.20 -gkdebug randseednop=1
+gecko list -f '{{.Module.GoVersion}} {{.DefaultGODEBUG}}'
+stdout panicnil=1
+stdout randseednop=1
+rm go.work
+
+# Gecko 1.21 go.mod with //go:debug default=go1.20 in program
+cp go.mod.21 go.mod
+gecko list -tags gkdebug -f '{{.Module.GoVersion}} {{.DefaultGODEBUG}}'
+stdout panicnil=1
+stdout randseednop=1
+
+# Invalid //go:debug line should be diagnosed at build.
+! gecko build -tags gkdebugbad
+stderr 'invalid //go:debug: value contains space'
+
+# Programs in Gecko 1.21 work module should trigger run-time error.
+cp go.mod.21 go.mod
+! gecko run .
+stderr 'runtime error: panic called with nil argument'
+
+! gecko run rsc.io/panicnil
+stderr 'runtime error: panic called with nil argument'
+
+# Programs in Gecko 1.20 work module use old panic nil behavior.
+cp go.mod.20 go.mod
+! gecko run .
+stderr 'panic: nil'
+
+! gecko run rsc.io/panicnil
+stderr 'panic: nil'
+
+# Programs in no module at all should use their go.mod file.
+rm go.mod
+! gecko run rsc.io/panicnil@v1.0.0
+stderr 'panic: nil'
+
+rm go.mod
+! gecko run rsc.io/panicnil@v1.1.0
+stderr 'runtime error: panic called with nil argument'
+
+-- go.work.21 --
+go 1.21
+use .
+use ./q
+
+-- go.work.20 --
+go 1.20
+use .
+use ./q
+
+-- go.mod.21 --
+go 1.21
+module m
+require q v1.0.0
+replace q => ./q
+require rsc.io/panicnil v1.0.0
+
+-- go.mod.20 --
+go 1.20
+module m
+require q v1.0.0
+replace q => ./q
+require rsc.io/panicnil v1.0.0
+
+-- p.gk --
+//go:debug randautoseed=0
+
+package main
+
+func main() {
+	panic(nil)
+}
+
+-- gkdebug.gk --
+//go:build gkdebug
+//go:debug default=go1.20
+//go:debug randseednop=1
+
+package main
+
+-- gkdebugbad.gk --
+//go:build gkdebugbad
+//go:debug default=go1.20 randseednop=1
+
+package main
+
+-- q/go.mod --
+go 1.20
+module q
+
+-- q/q.gk --
+package main
+func main() {}

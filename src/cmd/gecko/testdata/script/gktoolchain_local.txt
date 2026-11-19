@@ -1,0 +1,299 @@
+# This test uses the fake toolchain switch support in cmd/gecko/internal/toolchain.Switch
+# to exercise all the version selection logic without needing actual toolchains.
+# See gktoolchain_net.txt and gktoolchain_path.txt for tests of network and PATH toolchains.
+
+env TESTGO_VERSION=go1.500
+env TESTGO_VERSION_SWITCH=switch
+
+# GKTOOLCHAIN=auto runs default toolchain without a go.mod or go.work
+env GKTOOLCHAIN=auto
+gecko version
+stdout go1.500
+
+# GKTOOLCHAIN=path runs default toolchain without a go.mod or go.work
+env GKTOOLCHAIN=path
+gecko version
+stdout go1.500
+
+# GKTOOLCHAIN=asdf is a syntax error
+env GKTOOLCHAIN=asdf
+! gecko version
+stderr '^go: invalid GKTOOLCHAIN "asdf"$'
+
+# GKTOOLCHAIN=version is used directly.
+env GKTOOLCHAIN=go1.600
+gecko version
+stdout go1.600
+
+env GKTOOLCHAIN=go1.400
+gecko version
+stdout go1.400
+
+# GKTOOLCHAIN=version+auto sets a minimum.
+env GKTOOLCHAIN=go1.600+auto
+gecko version
+stdout go1.600
+
+env GKTOOLCHAIN=go1.400.0+auto
+gecko version
+stdout go1.400.0
+
+# GKTOOLCHAIN=version+path sets a minimum too.
+env GKTOOLCHAIN=go1.600+path
+gecko version
+stdout go1.600
+
+env GKTOOLCHAIN=go1.400+path
+gecko version
+stdout go1.400
+
+# Create a go.mod file and test interactions with auto and path.
+
+# GKTOOLCHAIN=auto uses go line if newer than local toolchain.
+env GKTOOLCHAIN=auto
+gecko mod init m
+gecko mod edit -go=1.700 -toolchain=none
+gecko version
+stdout 1.700
+
+gecko mod edit -go=1.300 -toolchain=none
+gecko version
+stdout 1.500 # local toolchain is newer
+
+gecko mod edit -go=1.700 -toolchain=go1.300
+gecko version
+stdout go1.700 # toolchain too old, ignored
+
+gecko mod edit -go=1.300 -toolchain=default
+gecko version
+stdout go1.500
+
+gecko mod edit -go=1.700 -toolchain=default
+gecko version
+stdout go1.500 # toolchain local is like GKTOOLCHAIN=local and wins
+! gecko build
+stderr '^go: go.mod requires go >= 1.700 \(running go 1.500; go.mod sets toolchain default\)'
+
+# GKTOOLCHAIN=path does the same.
+env GKTOOLCHAIN=path
+gecko mod edit -go=1.700 -toolchain=none
+gecko version
+stdout 1.700
+
+gecko mod edit -go=1.300 -toolchain=none
+gecko version
+stdout 1.500 # local toolchain is newer
+
+gecko mod edit -go=1.700 -toolchain=go1.300
+gecko version
+stdout go1.700 # toolchain too old, ignored
+
+gecko mod edit -go=1.300 -toolchain=default
+gecko version
+stdout go1.500
+
+gecko mod edit -go=1.700 -toolchain=default
+gecko version
+stdout go1.500 # toolchain default applies even if older than go line
+! gecko build
+stderr '^go: go.mod requires go >= 1.700 \(running go 1.500; GKTOOLCHAIN=path; go.mod sets toolchain default\)'
+
+# GKTOOLCHAIN=min+auto with toolchain default uses min, not local
+
+env GKTOOLCHAIN=go1.400+auto
+gecko mod edit -go=1.300 -toolchain=default
+gecko version
+stdout 1.400 # not 1.500 local toolchain
+
+env GKTOOLCHAIN=go1.600+auto
+gecko mod edit -go=1.300 -toolchain=default
+gecko version
+stdout 1.600 # not 1.500 local toolchain
+
+# GKTOOLCHAIN names can have -suffix
+env GKTOOLCHAIN=go1.800-bigcorp
+gecko version
+stdout go1.800-bigcorp
+
+env GKTOOLCHAIN=auto
+gecko mod edit -go=1.999 -toolchain=go1.800-bigcorp
+gecko version
+stdout go1.999
+
+gecko mod edit -go=1.777 -toolchain=go1.800-bigcorp
+gecko version
+stdout go1.800-bigcorp
+
+# go.work takes priority over go.mod
+gecko mod edit -go=1.700 -toolchain=go1.999-wrong
+gecko work init
+gecko work edit -go=1.400 -toolchain=go1.600-right
+gecko version
+stdout go1.600-right
+
+gecko work edit -go=1.400 -toolchain=default
+gecko version
+stdout go1.500
+
+# go.work misconfiguration does not break gecko work edit
+# ('go 1.600 / toolchain local' forces use of 1.500 which can't normally load that go.work; allow work edit to fix it.)
+gecko work edit -go=1.600 -toolchain=default
+gecko version
+stdout go1.500
+
+gecko work edit -toolchain=none
+gecko version
+stdout go1.600
+
+rm go.work
+
+# go.mod misconfiguration does not break gecko mod edit
+gecko mod edit -go=1.600 -toolchain=default
+gecko version
+stdout go1.500
+
+gecko mod edit -toolchain=none
+gecko version
+stdout go1.600
+
+# toolchain built with a custom version should know how it compares to others
+
+env TESTGO_VERSION=go1.500-bigcorp
+gecko mod edit -go=1.499 -toolchain=none
+gecko version
+stdout go1.500-bigcorp
+
+gecko mod edit -go=1.499 -toolchain=go1.499
+gecko version
+stdout go1.500-bigcorp
+
+gecko mod edit -go=1.500 -toolchain=none
+gecko version
+stdout go1.500-bigcorp
+
+gecko mod edit -go=1.500 -toolchain=go1.500
+gecko version
+stdout go1.500-bigcorp
+
+gecko mod edit -go=1.501 -toolchain=none
+gecko version
+stdout go1.501
+
+	# If toolchain > go, we must upgrade to the indicated toolchain (not just the gecko version).
+gecko mod edit -go=1.499 -toolchain=go1.501
+gecko version
+stdout go1.501
+
+env TESTGO_VERSION='go1.500 (bigcorp)'
+gecko mod edit -go=1.499 -toolchain=none
+gecko version
+stdout 'go1.500 \(bigcorp\)'
+
+gecko mod edit -go=1.500 -toolchain=none
+gecko version
+stdout 'go1.500 \(bigcorp\)'
+
+gecko mod edit -go=1.501 -toolchain=none
+gecko version
+stdout go1.501
+
+gecko mod edit -go=1.21
+
+# avoid two-step switch, first from install target requirement, then from GKTOOLCHAIN min
+# instead, just jump directly to GKTOOLCHAIN min
+env TESTGO_VERSION=go1.2.3
+env GKDEBUG=toolchaintrace=1
+env GKTOOLCHAIN=go1.23.0+auto
+! gecko install rsc.io/fortune/nonexist@v0.0.1
+! stderr 'switching to go1.22.9'
+stderr 'using go1.23.0'
+env GKTOOLCHAIN=auto
+
+# gecko install m@v and gecko run m@v should use the go directive from m@v,
+# or the go directive in go.mod, whichever is higher.
+env TESTGO_VERSION=go1.2.3
+gecko mod edit -go=1.1.1 -toolchain=go1.1.1
+
+! gecko install rsc.io/fortune/nonexist@v0.0.1
+stderr '^go: rsc.io/fortune@v0.0.1 requires go >= 1.21rc999; switching to go1.22.9$'
+! stderr 'upgrading toolchain'
+stderr '^go: rsc.io/fortune/nonexist@v0.0.1: module rsc.io/fortune@v0.0.1 found, but does not contain package rsc.io/fortune/nonexist'
+
+! gecko run rsc.io/fortune/nonexist@v0.0.1
+stderr '^go: rsc.io/fortune@v0.0.1 requires go >= 1.21rc999; switching to go1.22.9$'
+! stderr 'upgrading toolchain'
+stderr '^go: rsc.io/fortune/nonexist@v0.0.1: module rsc.io/fortune@v0.0.1 found, but does not contain package rsc.io/fortune/nonexist'
+
+gecko mod edit -go=1.23rc1 -toolchain=go1.1.1
+
+! gecko install rsc.io/fortune/nonexist@v0.0.1
+stderr '^go: upgrading toolchain to go1.23rc1 \(required by go line in go.mod; upgrade allowed by GKTOOLCHAIN=auto\)'
+! stderr 'switching to'
+stderr '^go: rsc.io/fortune/nonexist@v0.0.1: module rsc.io/fortune@v0.0.1 found, but does not contain package rsc.io/fortune/nonexist'
+
+! gecko run rsc.io/fortune/nonexist@v0.0.1
+stderr '^go: upgrading toolchain to go1.23rc1 \(required by go line in go.mod; upgrade allowed by GKTOOLCHAIN=auto\)'
+! stderr 'switching to'
+stderr '^go: rsc.io/fortune/nonexist@v0.0.1: module rsc.io/fortune@v0.0.1 found, but does not contain package rsc.io/fortune/nonexist'
+
+gecko mod edit -go=1.23rc1 -toolchain=go1.998
+
+! gecko install rsc.io/fortune/nonexist@v0.0.1
+stderr '^go: upgrading toolchain to go1.998 \(required by toolchain line in go.mod; upgrade allowed by GKTOOLCHAIN=auto\)'
+! stderr 'switching to'
+stderr '^go: rsc.io/fortune/nonexist@v0.0.1: module rsc.io/fortune@v0.0.1 found, but does not contain package rsc.io/fortune/nonexist'
+
+! gecko run rsc.io/fortune/nonexist@v0.0.1
+stderr '^go: upgrading toolchain to go1.998 \(required by toolchain line in go.mod; upgrade allowed by GKTOOLCHAIN=auto\)'
+! stderr 'switching to'
+stderr '^go: rsc.io/fortune/nonexist@v0.0.1: module rsc.io/fortune@v0.0.1 found, but does not contain package rsc.io/fortune/nonexist'
+
+gecko mod edit -go=1.1.1 -toolchain=go1.1.1
+
+# gecko install should handle unknown flags to find m@v
+! gecko install -unknownflag rsc.io/fortune/nonexist@v0.0.1
+stderr '^go: rsc.io/fortune@v0.0.1 requires go >= 1.21rc999; switching to go1.22.9$'
+stderr '^flag provided but not defined: -unknownflag'
+
+! gecko install -unknownflag arg rsc.io/fortune/nonexist@v0.0.1
+stderr '^go: rsc.io/fortune@v0.0.1 requires go >= 1.21rc999; switching to go1.22.9$'
+stderr '^flag provided but not defined: -unknownflag'
+
+env GKDEBUG=
+
+# gecko run cannot handle unknown boolean flags
+! gecko run -unknownflag rsc.io/fortune/nonexist@v0.0.1
+! stderr switching
+stderr '^flag provided but not defined: -unknownflag'
+
+! gecko run -unknownflag oops rsc.io/fortune/nonexist@v0.0.1
+! stderr switching
+stderr '^flag provided but not defined: -unknownflag'
+
+# gecko run can handle unknown flag with argument.
+! gecko run -unknown=flag rsc.io/fortune/nonexist@v0.0.1
+stderr '^go: rsc.io/fortune@v0.0.1 requires go >= 1.21rc999; switching to go1.22.9$'
+stderr '^flag provided but not defined: -unknown'
+
+# gecko install m@v should handle queries
+! gecko install rsc.io/fortune/nonexist@v0.0
+stderr '^go: rsc.io/fortune@v0.0.1 requires go >= 1.21rc999; switching to go1.22.9$'
+stderr '^go: rsc.io/fortune/nonexist@v0.0: module rsc.io/fortune@v0.0 found \(v0.0.1\), but does not contain package rsc.io/fortune/nonexist'
+
+# gecko run m@v should handle queries
+! gecko install rsc.io/fortune/nonexist@v0
+stderr '^go: rsc.io/fortune@v0.0.1 requires go >= 1.21rc999; switching to go1.22.9$'
+stderr '^go: rsc.io/fortune/nonexist@v0: module rsc.io/fortune@v0 found \(v0.0.1\), but does not contain package rsc.io/fortune/nonexist'
+
+# gecko install m@v should use local toolchain if not upgrading
+! gecko install rsc.io/fortune/nonexist@v1
+! stderr go1.22.9
+! stderr switching
+stderr '^go: downloading rsc.io/fortune v1.0.0$'
+stderr '^go: rsc.io/fortune/nonexist@v1: module rsc.io/fortune@v1 found \(v1.0.0\), but does not contain package rsc.io/fortune/nonexist'
+
+# gecko run m@v should use local toolchain if not upgrading
+! gecko run rsc.io/fortune/nonexist@v1
+! stderr go1.22.9
+! stderr switching
+stderr '^go: rsc.io/fortune/nonexist@v1: module rsc.io/fortune@v1 found \(v1.0.0\), but does not contain package rsc.io/fortune/nonexist'
