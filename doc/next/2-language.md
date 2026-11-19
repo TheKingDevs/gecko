@@ -1,5 +1,32 @@
 ## Changes to the language {#language}
 
+Gecko now uses TypeScript-style `:` annotations at every typing point. The old
+Go-style spelling is rejected with a file, line and column diagnostic.
+
+```gecko
+var name: string = "gecko"
+
+func auth(name: string, pass: string): boolean {
+	return name == "ana" && pass == "segredo"
+}
+
+func split(n: int): (int, int) {
+	return n / 2, n % 2
+}
+
+type point struct {
+	X: number
+	Y: number
+}
+
+func (p: point) String(): string {
+	return "point"
+}
+```
+
+Aliases `string`, `number`, `boolean`, `String`, `Number`, `Boolean`, `int` and
+`bool` are kept; `boolean` is now recognized by the native frontend.
+
 <!-- github.com/TheKingDevs/gecko/issue/12854 -->
 
 Gecko 1.28 allows [omitting the type](/ref/spec#Omitting_composite_literal_types)

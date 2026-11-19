@@ -10,7 +10,7 @@ toolchain is only the current code-generation bridge; it is not the source of
 Gecko's syntax.
 
 ```gecko
-var x = 12
+var x: number = 12
 
 if (x > 0) {
 	println("positive")
@@ -74,12 +74,66 @@ default: {
   `gecko run`, including sources copied from installed packages. The
   reskinned Go toolchain under `src/` is build machinery and is exempt.
 
+## Type annotations
+
+Types use a `:` after the declared name, following the TypeScript style. The
+old Go-style spelling (`var n int`, `func f(n int) int`) is a compile error with
+file, line and column information.
+
+```gecko
+var name: string = "gecko"
+var count: number = 12
+var ready: boolean = true
+
+func auth(name: string, pass: string): boolean {
+	return name == "ana" && pass == "segredo"
+}
+
+func split(n: int): (quotient: int, remainder: int) {
+	return n / 2, n % 2
+}
+
+func counter(): func(): int {
+	var n: int = 0
+	return func(): int {
+		n++
+		return n
+	}
+}
+
+type point struct {
+	X: number
+	Y: number
+}
+
+func (p: point) String(): string {
+	return "point"
+}
+```
+
+The same rule applies to every typing point:
+
+- local and top-level `var`/`const` declarations;
+- function and method parameters, including variadic (`items: ...string`);
+- function and method results, single or parenthesized, named or unnamed;
+- method receivers (`func (p: point) move(dx: number)`);
+- struct and interface fields (`X: number`);
+- generic type parameters (`func first[T: any](xs: []T): T`);
+- function types (`func(): int`).
+
+Inferred declarations stay valid when there is no type to write:
+`var name = "gecko"` is still accepted.
+
 ## Errors
 
 ```text
 main.gk:5:2: if requires parentheses: use if (...) { ... }
 main.gk:9:2: ':=' is not Gecko syntax: use 'var name = value'
 main.gk:12:2: case clause requires a braced block: use case <expr>: { ... }
+main.gk:18:8: variable types require ':': use 'n: Type'
+main.gk:24:13: parameter requires ':': use 'name: Type'
+main.gk:30:15: function results require ':': use '): Type'
+main.gk:36:4: field types require ':': use 'X: Type'
 ```
 
 ## Visibility
@@ -117,8 +171,9 @@ interface User {
 	age: Number
 }
 
-func describe(user: User) {
+func describe(user: User): string {
 	println(user.name, user.age)
+	return user.name
 }
 ```
 
@@ -139,8 +194,9 @@ class Person {
 		this.name = name
 	}
 
-	greet() {
+	greet(): String {
 		println(this.name)
+		return this.name
 	}
 }
 
@@ -192,7 +248,7 @@ Gecko's familiar type names are mapped to the backing Go types:
 | `String`, `string` | `string` |
 | `Number`, `number`, `float`, `float64` | `float64` |
 | `Int`, `int` | `int` |
-| `Boolean`, `bool` | `bool` |
+| `Boolean`, `boolean`, `bool` | `bool` |
 | `Byte`, `byte` | `byte` |
 | `Any`, `any` | `interface{}` |
 

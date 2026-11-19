@@ -216,10 +216,11 @@ type gkParam struct {
 }
 
 type gkMethod struct {
-	name   string
-	params []gkParam
-	body   *gkBlock
-	ctor   bool
+	name         string
+	params       []gkParam
+	resultTokens []gkToken
+	body         *gkBlock
+	ctor         bool
 }
 
 type gkClass struct {
@@ -282,6 +283,88 @@ func (m *gkNameMap) goName(name string) string {
 	return name
 }
 
+// gkLowerResultTokens converts a Gecko result annotation to its Go form.
+// It accepts unnamed results (string, (int, error)) and named results
+// (value: string, (n: int, err: error)).
+func gkLowerResultTokens(tokens []gkToken) string {
+	start, end := 0, len(tokens)
+	if (start < end && gkIsPunctToken(tokens[start], "(") && gkIsPunctToken(tokens[end-1], ")")) {
+		start++
+		end--
+	}
+	if (start >= end) {
+		return ""
+	}
+	parts := []string{}
+	partStart := start
+	depth := 0
+	for (i := start; i <= end; i++) {
+		if (i < end) {
+			tok := tokens[i]
+			if (tok.kind == gkTokenPunct) {
+				switch (tok.text) {
+				case "(", "[", "{": {
+					depth++
+				}
+				case ")", "]", "}": {
+					depth--
+				}
+				}
+			}
+		}
+		if (i < end && !(depth == 0 && gkIsPunctToken(tokens[i], ","))) {
+			continue
+		}
+		first := gkSkipTriviaIndex(tokens, partStart)
+		last := i
+		for (last > first && (tokens[last-1].kind == gkTokenNewline || tokens[last-1].kind == gkTokenComment)) {
+			last--
+		}
+		if (first < last) {
+			colon := -1
+			innerDepth := 0
+			for (j := first; j < last; j++) {
+				tok := tokens[j]
+				if (tok.kind != gkTokenPunct) {
+					continue
+				}
+				switch (tok.text) {
+				case "(", "[", "{": {
+					innerDepth++
+				}
+				case ")", "]", "}": {
+					innerDepth--
+				}
+				case ":": {
+					if (innerDepth == 0) {
+						colon = j
+					}
+				}
+				}
+			}
+			if (colon >= 0) {
+				name := gkMapTypeTokens(tokens[first:colon])
+				typeStart := gkSkipTriviaIndex(tokens, colon+1)
+				if (name != "" && typeStart < last) {
+					parts = append(parts, name+" "+gkMapTypeTokens(tokens[typeStart:last]))
+				} else if (typeStart < last) {
+					parts = append(parts, gkMapTypeTokens(tokens[typeStart:last]))
+				}
+			} else {
+				parts = append(parts, gkMapTypeTokens(tokens[first:last]))
+			}
+		}
+		partStart = i + 1
+	}
+	if (len(parts) == 0) {
+		return ""
+	}
+	if (len(parts) == 1) {
+		return parts[0]
+	}
+	return "(" + strings.Join(parts, ", ") + ")"
+}
+
 func gkMapTypeTokens(tokens []gkToken) string {
 	var out strings.Builder
 	prev := gkToken{}
@@ -290,6 +373,13 @@ func gkMapTypeTokens(tokens []gkToken) string {
 			continue
 		}
 		text := tok.text
+		if (gkIsPunctToken(tok, ":")) {
+			if (out.Len() > 0 && !strings.HasSuffix(out.String(), " ")) {
+				out.WriteByte(' ')
+			}
+			prev = tok
+			continue
+		}
 		switch (text) {
 		case "String", "string": {
 			text = "string"
@@ -300,7 +390,7 @@ func gkMapTypeTokens(tokens []gkToken) string {
 		case "Int", "int": {
 			text = "int"
 		}
-		case "Boolean", "bool": {
+		case "Boolean", "boolean", "bool": {
 			text = "bool"
 		}
 		case "Byte", "byte": {
@@ -324,6 +414,532 @@ func gkTypeNeedsSpace(prev, cur gkToken) bool {
 		return false
 	}
 	return true
+}
+
+// The annotation scanner validates Gecko's TypeScript-style ':' annotations
+// and lowers them for the Go bridge. Opaque token regions (declaration
+// headers, local statements and inline function literals) are scanned with the
+// same rules, so the formatter and the compiler agree on what is valid Gecko.
+type gkAnnotationMode int
+
+const (
+	gkGroupParams gkAnnotationMode = iota
+	gkGroupResults
+	gkGroupTypeParams
+)
+
+type gkEdit struct {
+	start int
+	end   int
+	text  string
+}
+
+type gkAnnotationScanner struct {
+	file    string
+	tokens  []gkToken
+	edits   []gkEdit
+	editing bool
+	err     error
+}
+
+func gkIsPunctToken(tok gkToken, text string) bool {
+	return tok.kind == gkTokenPunct && tok.text == text
+}
+
+func gkIsIdentToken(tok gkToken, text string) bool {
+	return tok.kind == gkTokenIdent && tok.text == text
+}
+
+func gkSkipTriviaIndex(tokens []gkToken, from int) int {
+	for (i := from; i < len(tokens); i++) {
+		if (tokens[i].kind == gkTokenNewline || tokens[i].kind == gkTokenComment) {
+			continue
+		}
+		return i
+	}
+	return len(tokens)
+}
+
+func gkSkipComments(tokens []gkToken, from int) int {
+	i := from
+	for (i < len(tokens) && tokens[i].kind == gkTokenComment) {
+		i++
+	}
+	return i
+}
+
+func gkDelimitersMatch(open, close string) bool {
+	return (open == "(" && close == ")") || (open == "[" && close == "]") || (open == "{" && close == "}")
+}
+
+func gkMatchDelimiter(tokens []gkToken, open int) int {
+	if (open < 0 || open >= len(tokens) || tokens[open].kind != gkTokenPunct) {
+		return -1
+	}
+	stack := []string{}
+	for (i := open; i < len(tokens); i++) {
+		tok := tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			stack = append(stack, tok.text)
+		}
+		case ")", "]", "}": {
+			if (len(stack) == 0 || !gkDelimitersMatch(stack[len(stack)-1], tok.text)) {
+				return -1
+			}
+			stack = stack[:len(stack)-1]
+			if (len(stack) == 0) {
+				return i
+			}
+		}
+		}
+	}
+	return -1
+}
+
+// gkFindTypeEnd returns the index after the last token of a type expression.
+// stops lists punctuation that ends the expression at depth zero; an opening
+// brace can also end it, which is how a function result stops before its body.
+func gkFindTypeEnd(tokens []gkToken, from int, stops string, stopOpenBrace bool) int {
+	depth := 0
+	for (i := from; i < len(tokens); i++) {
+		tok := tokens[i]
+		if (tok.kind == gkTokenNewline && depth == 0) {
+			return i
+		}
+		if (tok.kind == gkTokenComment) {
+			continue
+		}
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			if (tok.text == "{" && depth == 0 && stopOpenBrace) {
+				return i
+			}
+			depth++
+		}
+		case ")", "]", "}": {
+			if (depth == 0 && strings.Contains(stops, tok.text)) {
+				return i
+			}
+			if (depth > 0) {
+				depth--
+			}
+		}
+		default: {
+			if (depth == 0 && strings.Contains(stops, tok.text)) {
+				return i
+			}
+		}
+		}
+	}
+	return len(tokens)
+}
+
+// gkFindExprEnd scans a value expression without treating commas or closing
+// delimiters inside calls, literals and function literals as statement ends.
+func gkFindExprEnd(tokens []gkToken, from int) int {
+	depth := 0
+	for (i := from; i < len(tokens); i++) {
+		tok := tokens[i]
+		if (tok.kind == gkTokenNewline) {
+			return i
+		}
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]", "}": {
+			if (depth == 0) {
+				return i
+			}
+			depth--
+		}
+		case ",", ";": {
+			if (depth == 0) {
+				return i
+			}
+		}
+		}
+	}
+	return len(tokens)
+}
+
+func gkSignificantCount(tokens []gkToken, from, to int) int {
+	count := 0
+	for (i := from; i < to && i < len(tokens); i++) {
+		if (tokens[i].kind != gkTokenNewline && tokens[i].kind != gkTokenComment) {
+			count++
+		}
+	}
+	return count
+}
+
+func gkLooksLikeTypeStart(tok gkToken) bool {
+	if (tok.kind == gkTokenIdent) {
+		return true
+	}
+	if (tok.kind == gkTokenPunct) {
+		switch (tok.text) {
+		case "*", "[", "(", "<-": {
+			return true
+		}
+		}
+	}
+	return false
+}
+
+func (s *gkAnnotationScanner) fail(tok gkToken, format string, args ...interface{}) {
+	if (s.err == nil) {
+		s.err = &gkError{file: s.file, line: tok.line, col: tok.col, msg: fmt.Sprintf(format, args...)}
+	}
+}
+
+func (s *gkAnnotationScanner) edit(start, end int, text string) {
+	if (s.editing && start >= 0 && end >= start && end <= len(s.tokens)) {
+		s.edits = append(s.edits, gkEdit{start: s.tokens[start].offset, end: s.tokens[end-1].end, text: text})
+	}
+}
+
+func (s *gkAnnotationScanner) editColon(index int) {
+	s.edit(index, index+1, " ")
+}
+
+func (s *gkAnnotationScanner) editType(start, end int) {
+	if (end <= start) {
+		return
+	}
+	s.edit(start, end, gkMapTypeTokens(s.tokens[start:end]))
+}
+
+func (s *gkAnnotationScanner) scan(from, to int) {
+	i := from
+	for (i < to && s.err == nil) {
+		tok := s.tokens[i]
+		if (tok.kind == gkTokenNewline || tok.kind == gkTokenComment) {
+			i++
+			continue
+		}
+		if (gkIsIdentToken(tok, "var") || gkIsIdentToken(tok, "const")) {
+			i = s.scanVar(i, to)
+		} else if (gkIsIdentToken(tok, "type")) {
+			i = s.scanTypeDecl(i, to)
+		} else if (gkIsIdentToken(tok, "func")) {
+			i = s.scanFunc(i, to)
+		} else {
+			i++
+		}
+	}
+}
+
+func (s *gkAnnotationScanner) scanVar(from, to int) int {
+	i := gkSkipTriviaIndex(s.tokens, from+1)
+	if (i < to && gkIsPunctToken(s.tokens[i], "(")) {
+		close := gkMatchDelimiter(s.tokens, i)
+		if (close < 0 || close >= to) {
+			return to
+		}
+		s.scanVar(i+1, close)
+		return close + 1
+	}
+	for (i < to && s.err == nil) {
+		i = gkSkipTriviaIndex(s.tokens, i)
+		if (i >= to || gkIsPunctToken(s.tokens[i], ";") || gkIsPunctToken(s.tokens[i], ")")) {
+			return i
+		}
+		if (s.tokens[i].kind != gkTokenIdent) {
+			return i
+		}
+		name := s.tokens[i]
+		i = gkSkipTriviaIndex(s.tokens, i+1)
+		if (i < to && gkIsPunctToken(s.tokens[i], ":")) {
+			s.editColon(i)
+			i = gkSkipTriviaIndex(s.tokens, i+1)
+			end := gkFindTypeEnd(s.tokens, i, "=,;)}", false)
+			if (end <= i) {
+				s.fail(s.tokens[i], "missing type after ':' for %q", name.text)
+				return i
+			}
+			s.editType(i, end)
+			i = end
+		} else if (i >= to || (!gkIsPunctToken(s.tokens[i], "=") && !gkIsPunctToken(s.tokens[i], ","))) {
+			s.fail(s.tokens[i], "variable types require ':': use '%s: Type'", name.text)
+			return i
+		}
+		i = gkSkipComments(s.tokens, i)
+		if (i < to && gkIsPunctToken(s.tokens[i], "=")) {
+			i = gkSkipTriviaIndex(s.tokens, i+1)
+			end := gkFindExprEnd(s.tokens, i)
+			s.scan(i, end)
+			i = end
+		}
+		i = gkSkipComments(s.tokens, i)
+		if (i < to && gkIsPunctToken(s.tokens[i], ",")) {
+			i++
+			continue
+		}
+		return i
+	}
+	return i
+}
+
+func (s *gkAnnotationScanner) scanTypeDecl(from, to int) int {
+	i := gkSkipTriviaIndex(s.tokens, from+1)
+	if (i >= to || s.tokens[i].kind != gkTokenIdent) {
+		return from + 1
+	}
+	i = gkSkipTriviaIndex(s.tokens, i+1)
+	if (i < to && gkIsPunctToken(s.tokens[i], "[")) {
+		close := gkMatchDelimiter(s.tokens, i)
+		if (close < 0 || close >= to) {
+			return to
+		}
+		s.scanGroup(i, close, gkGroupTypeParams)
+		i = gkSkipTriviaIndex(s.tokens, close+1)
+	}
+	if (i < to && gkIsIdentToken(s.tokens[i], "struct")) {
+		i = gkSkipTriviaIndex(s.tokens, i+1)
+		if (i < to && gkIsPunctToken(s.tokens[i], "{")) {
+			close := gkMatchDelimiter(s.tokens, i)
+			if (close < 0 || close >= to) {
+				return to
+			}
+			s.scanStructBody(i, close)
+			return close + 1
+		}
+	}
+	return from + 1
+}
+
+func (s *gkAnnotationScanner) scanStructBody(open, close int) {
+	i := open + 1
+	for (i < close && s.err == nil) {
+		i = gkSkipTriviaIndex(s.tokens, i)
+		if (i >= close || gkIsPunctToken(s.tokens[i], ",") || gkIsPunctToken(s.tokens[i], ";")) {
+			i++
+			continue
+		}
+		if (s.tokens[i].kind != gkTokenIdent) {
+			return
+		}
+		name := s.tokens[i]
+		if (i+1 < close && (s.tokens[i+1].kind == gkTokenNewline || s.tokens[i+1].kind == gkTokenComment)) {
+			i++
+			continue
+		}
+		i = gkSkipTriviaIndex(s.tokens, i+1)
+		if (i < close && s.tokens[i].kind == gkTokenIdent &&
+			!(i+1 < close && gkIsPunctToken(s.tokens[i+1], "."))) {
+			s.fail(s.tokens[i], "field types require ':': use '%s: Type'", name.text)
+			return
+		}
+		if (i >= close || !gkIsPunctToken(s.tokens[i], ":")) {
+			// An embedded field has no name/type annotation.
+			end := gkFindTypeEnd(s.tokens, i, ",;}", false)
+			if (end <= i) {
+				end = i + 1
+			}
+			i = end
+			continue
+		}
+		s.editColon(i)
+		i = gkSkipTriviaIndex(s.tokens, i+1)
+		end := gkFindTypeEnd(s.tokens, i, ",;}", false)
+		if (end <= i) {
+			s.fail(s.tokens[i], "missing type after ':' for field %q", name.text)
+			return
+		}
+		s.editType(i, end)
+		i = end
+	}
+}
+
+func (s *gkAnnotationScanner) scanFunc(from, to int) int {
+	i := gkSkipTriviaIndex(s.tokens, from+1)
+	if (i >= to) {
+		return to
+	}
+	// A parenthesized group followed by an identifier is a method receiver.
+	if (gkIsPunctToken(s.tokens[i], "(")) {
+		close := gkMatchDelimiter(s.tokens, i)
+		after := gkSkipTriviaIndex(s.tokens, close+1)
+		if (close >= 0 && after < to && s.tokens[after].kind == gkTokenIdent &&
+			!gkIsPunctToken(s.tokens[after], ":")) {
+			s.scanGroup(i, close, gkGroupParams)
+			i = gkSkipTriviaIndex(s.tokens, close+1)
+		}
+	}
+	if (i < to && s.tokens[i].kind == gkTokenIdent && !gkIsPunctToken(s.tokens[i], "(")) {
+		i = gkSkipTriviaIndex(s.tokens, i+1)
+	}
+	if (i < to && gkIsPunctToken(s.tokens[i], "[")) {
+		close := gkMatchDelimiter(s.tokens, i)
+		if (close < 0 || close >= to) {
+			return to
+		}
+		s.scanGroup(i, close, gkGroupTypeParams)
+		i = gkSkipTriviaIndex(s.tokens, close+1)
+	}
+	if (i >= to || !gkIsPunctToken(s.tokens[i], "(")) {
+		return i
+	}
+	close := gkMatchDelimiter(s.tokens, i)
+	if (close < 0 || close >= to) {
+		return to
+	}
+	s.scanGroup(i, close, gkGroupParams)
+	i = gkSkipTriviaIndex(s.tokens, close+1)
+	if (i < to && gkIsPunctToken(s.tokens[i], ":")) {
+		s.editColon(i)
+		i = gkSkipTriviaIndex(s.tokens, i+1)
+		if (i >= to) {
+			return i
+		}
+		if (gkIsPunctToken(s.tokens[i], "(")) {
+			resultsClose := gkMatchDelimiter(s.tokens, i)
+			if (resultsClose < 0 || resultsClose >= to) {
+				return to
+			}
+			s.scanGroup(i, resultsClose, gkGroupResults)
+			return resultsClose + 1
+		}
+		end := gkFindTypeEnd(s.tokens, i, ",;)", true)
+		if (end <= i) {
+			s.fail(s.tokens[i], "missing result type after ':'")
+			return i
+		}
+		s.edit(i, end, gkLowerResultTokens(s.tokens[i:end]))
+		return end
+	}
+	if (i < to && gkLooksLikeTypeStart(s.tokens[i])) {
+		s.fail(s.tokens[i], "function results require ':': use '): Type'")
+	}
+	return i
+}
+
+func (s *gkAnnotationScanner) scanGroup(open, close int, mode gkAnnotationMode) {
+	start := open + 1
+	depth := 0
+	for (i := start; i <= close && s.err == nil; i++) {
+		if (i < close) {
+			tok := s.tokens[i]
+			if (tok.kind == gkTokenPunct) {
+				switch (tok.text) {
+				case "(", "[", "{": {
+					depth++
+				}
+				case ")", "]", "}": {
+					if (depth > 0) {
+						depth--
+					}
+				}
+				}
+			}
+		}
+		if (i < close && !(depth == 0 && gkIsPunctToken(s.tokens[i], ","))) {
+			continue
+		}
+		s.scanPart(start, i, mode)
+		start = i + 1
+	}
+}
+
+func (s *gkAnnotationScanner) scanPart(from, to int, mode gkAnnotationMode) {
+	first := gkSkipTriviaIndex(s.tokens, from)
+	last := to
+	for (last > first && (s.tokens[last-1].kind == gkTokenNewline || s.tokens[last-1].kind == gkTokenComment)) {
+		last--
+	}
+	if (first >= last) {
+		return
+	}
+	colon := -1
+	depth := 0
+	for (i := first; i < last; i++) {
+		tok := s.tokens[i]
+		if (tok.kind == gkTokenPunct) {
+			switch (tok.text) {
+			case "(", "[", "{": {
+				depth++
+			}
+			case ")", "]", "}": {
+				if (depth > 0) {
+					depth--
+				}
+			}
+			case ":": {
+				if (depth == 0) {
+					colon = i
+				}
+			}
+			}
+		}
+	}
+	if (colon >= 0) {
+		typeStart := gkSkipTriviaIndex(s.tokens, colon+1)
+		if (typeStart >= last) {
+			s.fail(s.tokens[colon], "missing type after ':'")
+			return
+		}
+		if (mode == gkGroupResults) {
+			s.edit(first, last, gkLowerResultTokens(s.tokens[first:last]))
+		} else {
+			s.editColon(colon)
+			s.editType(typeStart, last)
+		}
+		return
+	}
+	switch (mode) {
+	case gkGroupParams, gkGroupTypeParams: {
+		if (mode == gkGroupTypeParams) {
+			s.fail(s.tokens[first], "type parameters require ':': use 'T: Constraint'")
+		} else {
+			s.fail(s.tokens[first], "parameter requires ':': use 'name: Type'")
+		}
+	}
+	case gkGroupResults: {
+		if (gkSignificantCount(s.tokens, first, last) > 1) {
+			s.fail(s.tokens[first], "named results require ':': use 'name: Type'")
+			return
+		}
+		s.editType(first, last)
+	}
+	}
+}
+
+func gkCheckAnnotations(file string, tokens []gkToken) error {
+	s := &gkAnnotationScanner{file: file, tokens: tokens}
+	s.scan(0, len(tokens))
+	return s.err
+}
+
+func gkLowerAnnotations(src []byte, file string) ([]byte, error) {
+	tokens := gkTokenize(src)
+	s := &gkAnnotationScanner{file: file, tokens: tokens, editing: true}
+	s.scan(0, len(tokens))
+	if (s.err != nil) {
+		return nil, s.err
+	}
+	var out strings.Builder
+	last := 0
+	for (_, edit := range s.edits) {
+		if (edit.start < last || edit.start < 0 || edit.end > len(src) || edit.start > edit.end) {
+			continue
+		}
+		out.Write(src[last:edit.start])
+		out.WriteString(edit.text)
+		last = edit.end
+	}
+	out.Write(src[last:])
+	return []byte(out.String()), nil
 }
 
 // gkDeclaredNames lists top-level names introduced by a declaration. Class
@@ -571,6 +1187,10 @@ func (p *gkParser) fail(tok gkToken, format string, args ...interface{}) error {
 	return &gkError{file: p.file, line: tok.line, col: tok.col, msg: fmt.Sprintf(format, args...)}
 }
 
+func (p *gkParser) checkAnnotations(tokens []gkToken) error {
+	return gkCheckAnnotations(p.file, tokens)
+}
+
 func (p *gkParser) cur() gkToken {
 	return p.tokens[p.pos]
 }
@@ -785,6 +1405,9 @@ func (p *gkParser) parseFile() (*gkFile, error) {
 		if (err := p.checkRaw(header); err != nil) {
 			return nil, err
 		}
+		if (err := p.checkAnnotations(header); err != nil) {
+			return nil, err
+		}
 		file.decls = append(file.decls, gkDecl{header: header, kind: gkDeclRaw})
 	}
 	return file, nil
@@ -956,6 +1579,7 @@ func gkParseParams(tokens []gkToken) []gkParam {
 }
 
 func (p *gkParser) parseMethod(name string, ctor bool) (*gkMethod, error) {
+	headerStart := p.pos - 1
 	p.skipTrivia()
 	if (p.cur().kind != gkTokenPunct || p.cur().text != "(") {
 		return nil, p.fail(p.cur(), "expected '(' after method %s", name)
@@ -981,6 +1605,23 @@ func (p *gkParser) parseMethod(name string, ctor bool) (*gkMethod, error) {
 	params := gkParseParams(p.tokens[start:p.pos])
 	p.advance()
 	p.skipTrivia()
+	result := []gkToken{}
+	if (p.cur().kind == gkTokenPunct && p.cur().text == ":") {
+		p.advance()
+		resultStart := p.pos
+		resultEnd := gkFindTypeEnd(p.tokens, p.pos, ",;)", true)
+		result = p.tokens[resultStart:resultEnd]
+		p.pos = resultEnd
+		p.skipTrivia()
+		if (ctor) {
+			return nil, p.fail(p.cur(), "constructor cannot declare a result")
+		}
+	} else if (gkLooksLikeTypeStart(p.cur())) {
+		return nil, p.fail(p.cur(), "method results require ':': use '): Type'")
+	}
+	if (err := p.checkAnnotations(p.tokens[headerStart:p.pos]); err != nil) {
+		return nil, err
+	}
 	if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
 		return nil, p.fail(p.cur(), "expected a body for method %s", name)
 	}
@@ -988,7 +1629,7 @@ func (p *gkParser) parseMethod(name string, ctor bool) (*gkMethod, error) {
 	if (err != nil) {
 		return nil, err
 	}
-	return &gkMethod{name: name, params: params, body: body, ctor: ctor}, nil
+	return &gkMethod{name: name, params: params, resultTokens: result, body: body, ctor: ctor}, nil
 }
 
 func (p *gkParser) parseClass() (*gkDecl, error) {
@@ -1109,6 +1750,9 @@ func (p *gkParser) parseDecl() (*gkDecl, error) {
 				if (err := p.checkRaw(header); err != nil) {
 					return nil, err
 				}
+				if (err := p.checkAnnotations(header); err != nil) {
+					return nil, err
+				}
 				return &gkDecl{header: header, body: body}, nil
 			}
 			p.gkSkipBraceGroup()
@@ -1211,6 +1855,9 @@ func (p *gkParser) parseStmt() (gkStmt, error) {
 	if (err := p.checkRaw(tokens); err != nil) {
 		return nil, err
 	}
+	if (err := p.checkAnnotations(tokens); err != nil) {
+		return nil, err
+	}
 	return &gkSimple{tokens: tokens}, nil
 }
 
@@ -1231,6 +1878,9 @@ func (p *gkParser) parseParens(keyword gkToken) ([]gkToken, error) {
 			if (depth == 0) {
 				cond := p.tokens[start:p.pos]
 				if (err := p.checkRaw(cond); err != nil) {
+					return nil, err
+				}
+				if (err := p.checkAnnotations(cond); err != nil) {
 					return nil, err
 				}
 				p.advance()
@@ -1356,6 +2006,9 @@ func (p *gkParser) parseSwitch() (*gkSwitch, error) {
 				if (depth == 0 && tok.kind == gkTokenPunct && tok.text == ":") {
 					label := p.tokens[start:p.pos]
 					if (err := p.checkRaw(label); err != nil) {
+						return nil, err
+					}
+					if (err := p.checkAnnotations(label); err != nil) {
 						return nil, err
 					}
 					clause.label = label
@@ -1495,7 +2148,14 @@ func (p *gkPrinter) raw(tokens []gkToken) {
 			}
 			return
 		}
-		applied := gkApplyNames(text, p.names)
+		lowered, err := gkLowerAnnotations(text, p.file)
+		if (err != nil) {
+			if (p.err == nil) {
+				p.err = err
+			}
+			return
+		}
+		applied := gkApplyNames(lowered, p.names)
 		if (p.receiver != "") {
 			applied = gkRewriteClassTokens(applied, p.receiver, p.parent, p.inCtor)
 		}
@@ -1793,8 +2453,12 @@ func (p *gkPrinter) emitClass(class *gkClass, names *gkNameMap) {
 			}
 			methodParams = append(methodParams, gkNameOrLower(param.name, names)+" "+typ)
 		}
+		results := ""
+		if (len(method.resultTokens) > 0) {
+			results = " " + gkLowerResultTokens(method.resultTokens)
+		}
 		p.out.WriteString("\n\nfunc (_geckoThis *" + typeName + ") " +
-			gkNameOrLower(method.name, names) + "(" + strings.Join(methodParams, ", ") + ") {\n")
+			gkNameOrLower(method.name, names) + "(" + strings.Join(methodParams, ", ") + ")" + results + " {\n")
 		p.receiver = "_geckoThis"
 		p.parent = parentName
 		p.inCtor = false
