@@ -70,6 +70,18 @@ smoke: build
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking the missing manifest warning...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gpm-manifest-smoke-$$$$"; \
+		mkdir -p "$$tmpdir"; \
+		(cd "$$tmpdir" && \
+			test ! -e gecko.json && \
+			output="$$("$(abspath $(GPM))" run 2>&1 || true)" && \
+			printf '%s\n' "$$output" | grep -q 'gecko.json is required' && \
+			printf '%s\n' "$$output" | grep -q 'gpm init' && \
+			! printf '%s\n' "$$output" | grep -q 'requires a script name'); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-gpm-smoke-$$$$"; \
 		mkdir -p "$$tmpdir/lib"; \
 		printf 'package greet\n\nfunc Hello() string { return "gpm-dep-ok" }\n' > "$$tmpdir/lib/greet.gk"; \
