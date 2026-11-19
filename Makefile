@@ -57,8 +57,8 @@ smoke: build
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-smoke-$$$$"; \
 		mkdir -p "$$tmpdir"; \
 		printf 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("gecko-ok") }\n' > "$$tmpdir/main.gk"; \
-		printf '{\n  "name": "gecko-smoke",\n  "version": "1.0.0",\n  "module": "gecko.local/gecko-smoke",\n  "sourceExtension": ".gk",\n  "environmentPrefix": "GK",\n  "packageManager": { "name": "gpm", "version": "1.0.0", "registry": "https://registry.gecko.dev", "cache": ".gecko/packages", "lockfile": "gecko-lock.json" },\n  "lockfile": "gecko-lock.json"\n}\n' > "$$tmpdir/gecko.json"; \
-		(cd "$$tmpdir" && "$(abspath $(GECKO))" run main.gk); \
+		printf '{\n  "name": "gecko-smoke",\n  "version": "1.0.0",\n  "description": "Gecko smoke test.",\n  "main": "main.gk",\n  "scripts": { "greet": "echo gecko-script-ok" },\n  "dependencies": {},\n  "devDependencies": {}\n}\n' > "$$tmpdir/gecko.json"; \
+		(cd "$$tmpdir" && "$(abspath $(GECKO))" run && "$(abspath $(GECKO))" script greet); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
@@ -66,7 +66,7 @@ smoke: build
 	@test "$$($(GPM) version | head -1)" = "gpm 1.0.0"
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-gpm-smoke-$$$$"; \
 		mkdir -p "$$tmpdir"; \
-		(cd "$$tmpdir" && "$(abspath $(GPM))" init >/dev/null && test -f gecko.json && test ! -e gecko-lock.json); \
+		(cd "$$tmpdir" && "$(abspath $(GPM))" init >/dev/null && test -f gecko.json && test ! -e gecko-lock.json && python3 -c 'import json,sys; d=json.load(open("gecko.json")); expected={"name","version","description","main","scripts","dependencies","devDependencies"}; sys.exit(0 if set(d)==expected else 1)'); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status

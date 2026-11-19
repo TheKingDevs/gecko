@@ -19,34 +19,31 @@ import (
 	"strings"
 )
 
-const defaultVersion = "1.0.0"
+const (
+	defaultVersion         = "1.0.0"
+	internalLockfile       = "gecko-lock.json"
+	defaultSourceExtension = ".gk"
+	defaultMain            = "main.gk"
+)
 
-type geckoPackageManager struct {
-	Name        string `json:"name"`
-	Version     string `json:"version"`
-	Description string `json:"description"`
-	Registry    string `json:"registry"`
-	Cache       string `json:"cache"`
-	Lockfile    string `json:"lockfile"`
+// geckoConfig is the user-facing project manifest. Package storage, registry
+// and lockfile settings are internal to Gecko and are deliberately absent.
+type geckoConfig struct {
+	Name            string            `json:"name"`
+	Version         string            `json:"version"`
+	Description     string            `json:"description"`
+	Main            string            `json:"main"`
+	Scripts         map[string]string `json:"scripts"`
+	Dependencies    map[string]string `json:"dependencies"`
+	DevDependencies map[string]string `json:"devDependencies"`
 }
 
-type geckoConfig struct {
-	Name              string              `json:"name"`
-	Version           string              `json:"version"`
-	Description       string              `json:"description"`
-	Author            string              `json:"author"`
-	Organization      string              `json:"organization"`
-	Repository        string              `json:"repository"`
-	Upstream          string              `json:"upstream"`
-	License           string              `json:"license"`
-	Module            string              `json:"module"`
-	Command           string              `json:"command"`
-	SourceExtension   string              `json:"sourceExtension"`
-	EnvironmentPrefix string              `json:"environmentPrefix"`
-	Environment       map[string]string   `json:"environment"`
-	PackageManager    geckoPackageManager `json:"packageManager"`
-	Platforms         []string            `json:"platforms"`
-	Lockfile          string              `json:"lockfile"`
+func defaultGKEnvironment() map[string]string {
+	return map[string]string{
+		"GKPROXY":     "https://proxy.golang.org,direct",
+		"GKSUMDB":     "sum.golang.org",
+		"GKTOOLCHAIN": "auto",
+	}
 }
 
 type geckoDependency struct {
@@ -140,6 +137,8 @@ func main() {
 		err = runBuild(args, false)
 	case "run":
 		err = runBuild(args, true)
+	case "script":
+		err = runScript(args)
 	default:
 		fmt.Fprintf(os.Stderr, "gecko: unknown command %q\n\n", command)
 		usage()
@@ -163,13 +162,16 @@ Commands:
                         Compile .gk sources into a native binary or library.
   run   [-os OS] [-arch ARCH] [-module path] [paths...]
                         Build and run the main package.
+  script <name> [args...]
+                        Run a script declared in gecko.json.
   env                   Show GK environment variables and their toolchain mapping.
   version               Show the Gecko version from gecko.json.
   help                  Show this message.
 
-A gecko.json file is always required. Create one with 'gpm init'; the
-gecko-lock.json file is optional and is written by gpm when packages are
-installed.
+A gecko.json file is always required. It contains name, version, description,
+main, scripts, dependencies and devDependencies. Create one with 'gpm init'.
+Package storage and lockfile settings are managed internally by Gecko; the
+gecko-lock.json file appears after packages are installed.
 
 Environment:
   GKOS, GKARCH, GKPROXY, GKSUMDB, GKCACHE, GKFLAGS, GKWORK, GKTOOLCHAIN
@@ -197,7 +199,7 @@ func runEnv() error {
 		return err
 	}
 
-	_, cfg, err := findConfig(".")
+	_, _, err = findConfig(".")
 	if err != nil {
 		return err
 	}
@@ -208,13 +210,12 @@ func runEnv() error {
 			fmt.Printf("%s=%s -> %s=%s\n", name, value, gkToGoEnv[name], value)
 		}
 	}
-	if cfg.EnvironmentPrefix != "" {
-		for _, name := range sortedConfigEnvNames(cfg.Environment) {
-			if _, already := os.LookupEnv(name); already {
-				continue
-			}
-			fmt.Printf("%s=%s -> %s=%s (gecko.json)\n", name, cfg.Environment[name], gkToGoEnv[name], cfg.Environment[name])
+	for _, name := range sortedConfigEnvNames(defaultGKEnvironment()) {
+		if _, already := os.LookupEnv(name); already {
+			continue
 		}
+		value := defaultGKEnvironment()[name]
+		fmt.Printf("%s=%s -> %s=%s (gecko defaults)\n", name, value, gkToGoEnv[name], value)
 	}
 
 	out, err := exec.Command(goBin, "env", "GOOS", "GOARCH", "GOVERSION").Output()
@@ -223,6 +224,48 @@ func runEnv() error {
 	}
 	fmt.Print(string(out))
 	return nil
+}
+
+func runScript(args []string) error {
+	if len(args) == 0 {
+		return errors.New("gecko script requires a script name")
+	}
+	_, cfg, err := findConfig(".")
+	if err != nil {
+		return err
+	}
+	name := args[0]
+	script, ok := cfg.Scripts[name]
+	if !ok {
+		return fmt.Errorf("script %q is not defined in gecko.json", name)
+	}
+
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		quoted := make([]string, 0, len(args)-1)
+		for _, arg := range args[1:] {
+			quoted = append(quoted, quoteWindowsArg(arg))
+		}
+		line := script
+		if len(quoted) > 0 {
+			line += " " + strings.Join(quoted, " ")
+		}
+		cmd = exec.Command("cmd", "/C", line)
+	} else {
+		cmdArgs := []string{"-c", script, name}
+		cmdArgs = append(cmdArgs, args[1:]...)
+		cmd = exec.Command("sh", cmdArgs...)
+	}
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
+func quoteWindowsArg(value string) string {
+	value = strings.ReplaceAll(value, `%`, `%%`)
+	value = strings.ReplaceAll(value, `"`, `\"`)
+	return `"` + value + `"`
 }
 
 func runBuild(args []string, doRun bool) error {
@@ -241,9 +284,6 @@ func runBuild(args []string, doRun bool) error {
 	}
 
 	inputs := flags.Args()
-	if len(inputs) == 0 {
-		inputs = []string{"."}
-	}
 
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -253,9 +293,16 @@ func runBuild(args []string, doRun bool) error {
 	if err != nil {
 		return err
 	}
+	if len(inputs) == 0 {
+		if cfg.Main != "" {
+			inputs = []string{cfg.Main}
+		} else {
+			inputs = []string{defaultMain}
+		}
+	}
 
 	lock := geckoLock{Dependencies: map[string]geckoDependency{}}
-	if lockPath := lockPathFor(configPath, cfg); lockPath != "" {
+	if lockPath := lockPathFor(configPath); lockPath != "" {
 		data, err := os.ReadFile(lockPath)
 		if err == nil {
 			if err := json.Unmarshal(data, &lock); err != nil {
@@ -269,10 +316,7 @@ func runBuild(args []string, doRun bool) error {
 		lock.Dependencies = map[string]geckoDependency{}
 	}
 
-	ext := cfg.SourceExtension
-	if ext == "" {
-		ext = ".gk"
-	}
+	ext := defaultSourceExtension
 
 	sources, err := collectSources(cwd, inputs, ext)
 	if err != nil {
@@ -344,7 +388,7 @@ func runBuild(args []string, doRun bool) error {
 		return fmt.Errorf("found %d main packages; build one explicit path at a time", len(mainDirs))
 	}
 
-	buildEnv, err := buildEnvironment(goBin, cfg, *osFlag, *archFlag)
+	buildEnv, err := buildEnvironment(goBin, *osFlag, *archFlag)
 	if err != nil {
 		return err
 	}
@@ -421,18 +465,8 @@ func findConfig(start string) (string, *geckoConfig, error) {
 	return "", nil, errors.New("gecko.json not found; run 'gpm init' to create a Gecko project")
 }
 
-func lockPathFor(configPath string, cfg *geckoConfig) string {
-	name := cfg.Lockfile
-	if cfg.PackageManager.Lockfile != "" {
-		name = cfg.PackageManager.Lockfile
-	}
-	if name == "" {
-		return ""
-	}
-	if filepath.IsAbs(name) {
-		return name
-	}
-	return filepath.Join(filepath.Dir(configPath), name)
+func lockPathFor(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), internalLockfile)
 }
 
 func findGo() (string, error) {
@@ -698,7 +732,7 @@ func writeDependencyModule(dst, modulePath, goVersion string) error {
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o644)
 }
 
-func buildEnvironment(goBin string, cfg *geckoConfig, targetOS, targetArch string) ([]string, error) {
+func buildEnvironment(goBin, targetOS, targetArch string) ([]string, error) {
 	env := []string{}
 	reserved := map[string]bool{
 		"GOOS": true, "GOARCH": true, "GOPROXY": true, "GOSUMDB": true,
@@ -714,12 +748,12 @@ func buildEnvironment(goBin string, cfg *geckoConfig, targetOS, targetArch strin
 		env = append(env, item)
 	}
 
-	for _, name := range sortedConfigEnvNames(cfg.Environment) {
+	for _, name := range sortedConfigEnvNames(defaultGKEnvironment()) {
 		mapped := gkToGoEnv[name]
 		if mapped == "" {
 			continue
 		}
-		env = setEnv(env, mapped, cfg.Environment[name])
+		env = setEnv(env, mapped, defaultGKEnvironment()[name])
 	}
 	for _, name := range sortedEnvNames() {
 		if value, ok := os.LookupEnv(name); ok {
@@ -792,9 +826,6 @@ func detectGoVersion(goBin string) string {
 func chooseModule(flagModule string, cfg *geckoConfig) string {
 	modulePath := flagModule
 	if modulePath == "" {
-		modulePath = cfg.Module
-	}
-	if modulePath == "" || modulePath == "std" {
 		name := sanitize(cfg.Name)
 		if name == "" {
 			name = "gecko-app"
