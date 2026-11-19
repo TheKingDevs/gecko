@@ -28,14 +28,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 )
 
 const (
-	defaultVersion   = "1.0.0"
-	internalRegistry = "https://registry.gecko.dev"
+	defaultVersion = "1.0.0"
+	// Gecko does not have its own registry or libraries yet. Until it does,
+	// gpm transparently uses the public Go module proxy and index as the
+	// backing registry. These are internal defaults and cannot be overridden.
+	internalRegistry = "https://proxy.golang.org"
+	goModuleIndex    = "https://index.golang.org"
+	goSumDB          = "https://sum.golang.org"
 	internalCacheDir = ".gecko/packages"
 	internalLockfile = "gecko-lock.json"
 	defaultMain      = "main.gk"
@@ -49,8 +55,8 @@ type projectConfig struct {
 	Description     string            `json:"description"`
 	Main            string            `json:"main"`
 	Scripts         map[string]string `json:"scripts"`
-	Dependencies    map[string]string `json:"dependencies"`
-	DevDependencies map[string]string `json:"devDependencies"`
+	Dependencies    map[string]string `json:"dependencies,omitempty"`
+	DevDependencies map[string]string `json:"devDependencies,omitempty"`
 }
 
 type dependency struct {
@@ -110,6 +116,14 @@ func main() {
 		usage()
 	case "version":
 		err = runVersion()
+	case "run":
+		err = runScriptArgs(args)
+	case "start":
+		err = runNamedScript("start", args)
+	case "dev":
+		err = runNamedScript("dev", args)
+	case "build":
+		err = runNamedScript("build", args)
 	case "init":
 		err = runInit(args)
 	case "add":
@@ -152,12 +166,16 @@ Usage:
 
 Commands:
   init [dir]                 Create gecko.json if it does not exist.
-  add [-dev] <spec>...       Add packages to dependencies (or devDependencies).
-  remove [-dev] <module>...  Remove packages from the manifest and lockfile.
+  add [-D|--save-dev] <spec> Add packages (devDependencies with -D/--save-dev).
+  remove [-D|--save-dev] <m> Remove packages from the manifest and lockfile.
   install [module]...        Install every declared package, or only the given ones.
   update <module>...         Re-resolve packages to their latest version.
+  run <script> [args...]     Run a script declared in gecko.json.
+  start [args...]            Run the "start" script.
+  dev [args...]              Run the "dev" script.
+  build [args...]            Run the "build" script.
   list                       List declared and locked packages.
-  search <query>             Search the Gecko registry for packages.
+  search <query>             Search the Go module registry for packages.
   show <module>              Show details of a locked or cached package.
   info <module[@version]>    Show registry metadata for a package.
   verify                     Recheck cached package checksums.
@@ -165,12 +183,13 @@ Commands:
   version                    Show the gpm version and project version.
   help                       Show this message.
 
-gecko.json is always required and contains exactly: name, version, description,
-main, scripts, dependencies and devDependencies. The registry, package cache and
-lockfile are owned by Gecko and cannot be configured by the project.
+gecko.json is always required and contains name, version, description, main and
+scripts. dependencies and devDependencies appear after the first install; the
+latter is used only with -D/--save-dev. The registry, package cache and lockfile
+are owned by Gecko and cannot be configured by the project.
 
 Package specs:
-  module[@version]           Resolve through the Gecko registry.
+  module[@version]           Resolve through the backing Go module registry.
   module=./path              Use a local directory as the package source.
   module=git+https://host/repo Clone a Git repository.
   module=https://host/pkg.tar.gz Download a gzipped tar archive.
@@ -191,6 +210,54 @@ func runVersion() error {
 		fmt.Printf("gecko %s\n", cfg.Version)
 	}
 	return nil
+}
+
+func runScriptArgs(args []string) error {
+	if len(args) == 0 {
+		return errors.New("gpm run requires a script name")
+	}
+	return runNamedScript(args[0], args[1:])
+}
+
+func runNamedScript(name string, args []string) error {
+	_, cfg, err := findConfig(".")
+	if err != nil {
+		return err
+	}
+	script, ok := cfg.Scripts[name]
+	if !ok {
+		return fmt.Errorf("script %q is not defined in gecko.json", name)
+	}
+	return executeScript(script, name, args)
+}
+
+func executeScript(script, name string, args []string) error {
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		quoted := make([]string, 0, len(args))
+		for _, arg := range args {
+			quoted = append(quoted, quoteWindowsArg(arg))
+		}
+		line := script
+		if len(quoted) > 0 {
+			line += " " + strings.Join(quoted, " ")
+		}
+		cmd = exec.Command("cmd", "/C", line)
+	} else {
+		cmdArgs := []string{"-c", script, name}
+		cmdArgs = append(cmdArgs, args...)
+		cmd = exec.Command("sh", cmdArgs...)
+	}
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
+func quoteWindowsArg(value string) string {
+	value = strings.ReplaceAll(value, `%`, `%%`)
+	value = strings.ReplaceAll(value, `"`, `\"`)
+	return `"` + value + `"`
 }
 
 func runInit(args []string) error {
@@ -224,11 +291,10 @@ func runInit(args []string) error {
 		Description: "A Gecko project.",
 		Main:        defaultMain,
 		Scripts: map[string]string{
+			"start": "gecko run",
+			"dev":   "gecko run",
 			"build": "gecko build",
-			"run":   "gecko run",
 		},
-		Dependencies:    map[string]string{},
-		DevDependencies: map[string]string{},
 	}
 	if err := writeJSON(configPath, cfg); err != nil {
 		return err
@@ -242,10 +308,11 @@ func parseDependencyArgs(command string, args []string) (bool, []string, error) 
 	flags.SetOutput(io.Discard)
 	dev := flags.Bool("dev", false, "add to devDependencies")
 	shortDev := flags.Bool("D", false, "add to devDependencies")
+	saveDev := flags.Bool("save-dev", false, "add to devDependencies")
 	if err := flags.Parse(args); err != nil {
 		return false, nil, err
 	}
-	return *dev || *shortDev, flags.Args(), nil
+	return *dev || *shortDev || *saveDev, flags.Args(), nil
 }
 
 func runAdd(args []string) error {
@@ -264,7 +331,6 @@ func runAdd(args []string) error {
 	if err != nil {
 		return err
 	}
-	ensureConfigMaps(cfg)
 	ensureLockMaps(&lock)
 
 	cache := cacheRoot(configPath)
@@ -327,7 +393,6 @@ func runRemove(args []string) error {
 	if err != nil {
 		return err
 	}
-	ensureConfigMaps(cfg)
 	ensureLockMaps(&lock)
 
 	configDeps := configDependencies(cfg, dev)
@@ -342,6 +407,12 @@ func runRemove(args []string) error {
 		delete(configDeps, name)
 		delete(lockDeps, name)
 		fmt.Printf("gpm: removed %s\n", name)
+	}
+	if len(cfg.Dependencies) == 0 {
+		cfg.Dependencies = nil
+	}
+	if len(cfg.DevDependencies) == 0 {
+		cfg.DevDependencies = nil
 	}
 
 	if err := writeJSON(configPath, cfg); err != nil {
@@ -428,7 +499,6 @@ func runUpdate(args []string) error {
 	if err != nil {
 		return err
 	}
-	ensureConfigMaps(cfg)
 	ensureLockMaps(&lock)
 	cache := cacheRoot(configPath)
 
@@ -499,12 +569,15 @@ func runSearch(args []string) error {
 		return err
 	}
 	results, err := fetchSearch(query)
+	if err == nil && len(results) == 0 {
+		results = searchLocal(configPath, cfg, query)
+	}
 	if err != nil {
 		local := searchLocal(configPath, cfg, query)
 		if len(local) == 0 {
 			return fmt.Errorf("search %q: %w", query, err)
 		}
-		fmt.Fprintf(os.Stderr, "gpm: registry search unavailable (%v); showing local matches\n", err)
+		fmt.Fprintf(os.Stderr, "gpm: module index unavailable (%v); showing local matches\n", err)
 		printSearchResults(local)
 		return nil
 	}
@@ -878,18 +951,6 @@ func cacheRoot(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), internalCacheDir)
 }
 
-func ensureConfigMaps(cfg *projectConfig) {
-	if cfg.Scripts == nil {
-		cfg.Scripts = map[string]string{}
-	}
-	if cfg.Dependencies == nil {
-		cfg.Dependencies = map[string]string{}
-	}
-	if cfg.DevDependencies == nil {
-		cfg.DevDependencies = map[string]string{}
-	}
-}
-
 func ensureLockMaps(lock *lockFile) {
 	if lock.Dependencies == nil {
 		lock.Dependencies = map[string]dependency{}
@@ -900,9 +961,14 @@ func ensureLockMaps(lock *lockFile) {
 }
 
 func configDependencies(cfg *projectConfig, dev bool) map[string]string {
-	ensureConfigMaps(cfg)
 	if dev {
+		if cfg.DevDependencies == nil {
+			cfg.DevDependencies = map[string]string{}
+		}
 		return cfg.DevDependencies
+	}
+	if cfg.Dependencies == nil {
+		cfg.Dependencies = map[string]string{}
 	}
 	return cfg.Dependencies
 }
@@ -1109,7 +1175,52 @@ func resolvePackage(name, version, source string) (dependency, error) {
 		return dependency{}, err
 	}
 	applyRegistryInfo(&dep, info)
+	if dep.Sum == "" || dep.GoModSum == "" {
+		sum, modSum := fetchModuleSums(name, dep.Version)
+		if dep.Sum == "" {
+			dep.Sum = sum
+		}
+		if dep.GoModSum == "" {
+			dep.GoModSum = modSum
+		}
+	}
 	return dep, nil
+}
+
+// fetchModuleSums reads the checksums for a module version from the public Go
+// checksum database. The module proxy's metadata does not include checksums,
+// but the compiler needs them to produce a reproducible go.sum.
+func fetchModuleSums(module, version string) (string, string) {
+	if version == "" || version == "latest" || version == "v0.0.0" {
+		return "", ""
+	}
+	endpoint := goSumDB + "/lookup/" + escapeModule(module) + "@" + url.PathEscape(version)
+	response, err := registryClient().Get(endpoint)
+	if err != nil {
+		return "", ""
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", ""
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return "", ""
+	}
+	var sum, modSum string
+	for _, line := range strings.Split(string(body), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[0] != module || !strings.HasPrefix(fields[2], "h1:") {
+			continue
+		}
+		switch fields[1] {
+		case version:
+			sum = fields[2]
+		case version + "/go.mod":
+			modSum = fields[2]
+		}
+	}
+	return sum, modSum
 }
 
 func applyRegistryInfo(dep *dependency, info registryInfo) {
@@ -1167,54 +1278,53 @@ func fetchRegistry(module, version string) (registryInfo, error) {
 	return info, nil
 }
 
+// fetchSearch queries the public Go module index. The index is a stream of
+// recently published modules (newline-delimited JSON), so results are filtered
+// locally by the query. Once Gecko has its own registry this function will
+// point there instead.
 func fetchSearch(query string) ([]searchResult, error) {
-	registry := registryBase()
-	endpoint := registry + "/search?q=" + url.QueryEscape(query)
+	endpoint := goModuleIndex + "/index?limit=500"
 	response, err := registryClient().Get(endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("registry %s unavailable: %w", registry, err)
+		return nil, fmt.Errorf("module index %s unavailable: %w", goModuleIndex, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("registry returned %s", response.Status)
+		return nil, fmt.Errorf("module index returned %s", response.Status)
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
 	if err != nil {
 		return nil, err
 	}
 
-	var wrapped struct {
-		Results  []searchResult `json:"results"`
-		Packages []searchResult `json:"packages"`
-		Modules  []searchResult `json:"modules"`
-	}
-	if err := json.Unmarshal(body, &wrapped); err == nil {
-		for _, results := range [][]searchResult{wrapped.Results, wrapped.Packages, wrapped.Modules} {
-			if len(results) > 0 {
-				return results, nil
-			}
-		}
-	}
-	var list []searchResult
-	if err := json.Unmarshal(body, &list); err == nil {
-		return list, nil
-	}
-
+	needle := strings.ToLower(strings.TrimSpace(query))
 	var results []searchResult
 	for _, line := range strings.Split(string(body), "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" {
 			continue
 		}
-		fields := strings.Fields(line)
-		result := searchResult{Name: fields[0]}
-		if len(fields) > 1 {
-			result.Version = fields[1]
+		var entry struct {
+			Path      string `json:"Path"`
+			Version   string `json:"Version"`
+			Timestamp string `json:"Timestamp"`
 		}
-		if len(fields) > 2 {
-			result.Description = strings.Join(fields[2:], " ")
+		if err := json.Unmarshal([]byte(line), &entry); err != nil || entry.Path == "" {
+			continue
 		}
-		results = append(results, result)
+		if needle != "" && !strings.Contains(strings.ToLower(entry.Path), needle) {
+			continue
+		}
+		results = append(results, searchResult{
+			Name:        entry.Path,
+			Module:      entry.Path,
+			Path:        entry.Path,
+			Version:     entry.Version,
+			Description: entry.Timestamp,
+		})
+		if len(results) >= 25 {
+			break
+		}
 	}
 	return results, nil
 }
