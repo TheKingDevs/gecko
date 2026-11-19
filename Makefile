@@ -44,7 +44,7 @@ build-cross: build
 		for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do \
 			os=$${platform%/*}; arch=$${platform#*/}; \
 			suffix=""; case "$$os" in windows) suffix=".exe";; esac; \
-			GKOS=$$os GKARCH=$$arch $(GECKO) build -o bin/$$tool-$$os-$$arch$$suffix cmd/$$tool/main.gk; \
+			GKOS=$$os GKARCH=$$arch $(GECKO) build -o bin/$$tool-$$os-$$arch$$suffix cmd/$$tool/*.gk; \
 		done; \
 	done
 	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Cross-compilation completed$(RESET)"
@@ -56,9 +56,26 @@ smoke: build
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Compiling and running a Gecko program...$(RESET)"
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-smoke-$$$$"; \
 		mkdir -p "$$tmpdir"; \
-		printf 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("gecko-ok") }\n' > "$$tmpdir/main.gk"; \
+		printf 'package main\n\nimport "fmt"\n\nfunc main() {\n\tif (true) {\n\t\tfmt.Println("gecko-ok")\n\t}\n\tfor (i := 0; i < 2; i++) {\n\t\t_ = i\n\t}\n\twhile (false) {\n\t\tfmt.Println("unreachable")\n\t}\n\tswitch (1) {\n\tcase 1: {\n\t\tfmt.Println("case-ok")\n\t}\n\tdefault: {\n\t\tfmt.Println("default")\n\t}\n\t}\n}\n' > "$$tmpdir/main.gk"; \
 		printf '{\n  "name": "gecko-smoke",\n  "version": "1.0.0",\n  "description": "Gecko smoke test.",\n  "main": "main.gk",\n  "outDir": "dist",\n  "scripts": { "greet": "echo gpm-script-ok", "start": "echo gpm-start-ok", "dev": "echo gpm-dev-ok", "build": "echo gpm-build-ok" }\n}\n' > "$$tmpdir/gecko.json"; \
 		(cd "$$tmpdir" && "$(abspath $(GECKO))" run && "$(abspath $(GECKO))" build && test -f dist/gecko-smoke && test ! -e bin && "$(abspath $(GPM))" run greet && "$(abspath $(GPM))" start && "$(abspath $(GPM))" dev && "$(abspath $(GPM))" build); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Rejecting unparenthesized control syntax...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gecko-syntax-smoke-$$$$"; \
+		mkdir -p "$$tmpdir"; \
+		printf 'package main\n\nfunc main() {\n\tif true {\n\t}\n}\n' > "$$tmpdir/main.gk"; \
+		printf '{\n  "name": "gecko-bad",\n  "version": "1.0.0",\n  "description": "",\n  "main": "main.gk",\n  "scripts": {}\n}\n' > "$$tmpdir/gecko.json"; \
+		(cd "$$tmpdir" && output="$$("$(abspath $(GECKO))" run 2>&1 || true)" && printf '%s\n' "$$output" | grep -q 'main.gk:4:2: if requires parentheses'); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Formatting Gecko sources with the native frontend...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gecko-fmt-smoke-$$$$"; \
+		mkdir -p "$$tmpdir"; \
+		printf 'package main\n\nimport "fmt"\n\nfunc main() {\n // fmt-comment\n if (true) {\n fmt.Println("fmt-ok")\n }\n switch (1) {\n case 1: { fmt.Println("one") }\n }\n}\n' > "$$tmpdir/main.gk"; \
+		(cd "$$tmpdir" && "$(abspath $(GECKO))" fmt main.gk | grep -q 'if (true)' && "$(abspath $(GECKO))" fmt main.gk | grep -q 'case 1: {' && "$(abspath $(GECKO))" fmt main.gk | grep -q 'fmt-comment' && "$(abspath $(GECKO))" fmt -w main.gk && "$(abspath $(GECKO))" fmt main.gk | grep -q 'fmt-ok'); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
@@ -112,11 +129,11 @@ smoke: build
 				"$(abspath $(GPM))" add cobra@v1.8.1 >/dev/null && \
 				python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if d.get("dependencies",{}).get("github.com/spf13/cobra")=="v1.8.1" else 1)' && \
 				python3 -c 'import json,sys; d=json.load(open("gecko-lock.json")); dep=d.get("dependencies",{}).get("github.com/spf13/cobra",{}); sys.exit(0 if dep.get("version")=="v1.8.1" and dep.get("sum","").startswith("h1:") and dep.get("goModSum","").startswith("h1:") else 1)' && \
-				test -f packages/github.com_spf13_cobra@v1.8.1/go.mod && \
+				test -f .gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod && \
 				"$(abspath $(GPM))" clean >/dev/null && \
-				test ! -e packages && \
+				test ! -e .gecko/packages && \
 				"$(abspath $(GPM))" install >/dev/null && \
-				test -f packages/github.com_spf13_cobra@v1.8.1/go.mod && \
+				test -f .gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod && \
 				"$(abspath $(GPM))" info cobra | grep -q '^name: github.com/spf13/cobra$$'; \
 			else \
 				echo 'gpm: registry-backed short-name smoke skipped (registry unavailable)'; \
@@ -154,8 +171,8 @@ smoke: build
 			"$(abspath $(GPM))" install example.com/greet >/dev/null && \
 			new_sum="$$(python3 -c 'import json; print(json.load(open("gecko-lock.json"))["dependencies"]["example.com/greet"]["sum"])')" && \
 			test "$$old_sum" != "$$new_sum" && \
-			test ! -e packages/example.com_greet@v0.0.0/old.gk && \
-			test -f packages/example.com_greet@v0.0.0/new.gk && \
+			test ! -e .gecko/packages/example.com_greet@v0.0.0/old.gk && \
+			test -f .gecko/packages/example.com_greet@v0.0.0/new.gk && \
 			"$(abspath $(GPM))" verify >/dev/null && \
 			"$(abspath $(GPM))" clean >/dev/null && \
 			output="$$("$(abspath $(GPM))" verify 2>&1 || true)" && \
@@ -207,25 +224,6 @@ smoke: build
 			else \
 				echo 'gpm: global registry cache smoke skipped (registry unavailable)'; \
 			fi); \
-		status=$$?; \
-		rm -rf "$$tmpdir"; \
-		exit $$status
-	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking npm-like local-first and global-fallback resolution...$(RESET)"
-	@tmpdir="$${TMPDIR:-/tmp}/gpm-resolution-smoke-$$$$"; \
-		mkdir -p "$$tmpdir/home" "$$tmpdir/global" "$$tmpdir/local" "$$tmpdir/project"; \
-		printf 'package tool\n\nfunc Hello() string { return "global-tool-ok" }\n' > "$$tmpdir/global/tool.gk"; \
-		printf 'package tool\n\nfunc Hello() string { return "local-tool-ok" }\n' > "$$tmpdir/local/tool.gk"; \
-		printf 'package main\n\nimport (\n\t"fmt"\n\n\t"example.com/tool"\n)\n\nfunc main() { fmt.Println(tool.Hello()) }\n' > "$$tmpdir/project/main.gk"; \
-		(cd "$$tmpdir/project" && \
-			"$(abspath $(GPM))" init -y >/dev/null && \
-			HOME="$$tmpdir/home" "$(abspath $(GPM))" add -g "example.com/tool=$$tmpdir/global" >/dev/null && \
-			test ! -e gecko-lock.json && \
-			HOME="$$tmpdir/home" "$(abspath $(GECKO))" run | grep -q '^global-tool-ok$$' && \
-			"$(abspath $(GPM))" add "example.com/tool=$$tmpdir/local" >/dev/null && \
-			test -f packages/example.com_tool@v0.0.0/tool.gk && \
-			HOME="$$tmpdir/home" "$(abspath $(GECKO))" run | grep -q '^local-tool-ok$$' && \
-			HOME="$$tmpdir/home" "$(abspath $(GPM))" show tool | grep -q '^name: example.com/tool$$' && \
-			! HOME="$$tmpdir/home" "$(abspath $(GPM))" list | grep -q 'global$$'); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status

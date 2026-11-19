@@ -24,6 +24,15 @@ The ability to convert any integer value to a string type has been removed.
 This new restriction lifts a long-existing `vet` check to the language level.
 See [issue #3939](/issue/3939) for a discussion of this change.
 
+## Gecko control syntax
+
+Gecko now requires parentheses around control headers and braced blocks in
+every `case`/`default` clause. Sources that use `if cond {`, `for cond {` or
+`switch x {` are rejected at compile time by Gecko's own lexer and parser.
+The same frontend powers `gecko fmt`, which preserves the Gecko spelling.
+See [Gecko control syntax](../gecko-syntax.md) for the full set of forms,
+including `while (cond)` and `for ()`.
+
 ```go
 string('a')     // "a"
 string(97)      // invalid: 97 is not a rune constant

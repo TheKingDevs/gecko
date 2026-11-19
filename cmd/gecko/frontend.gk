@@ -1,0 +1,698 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+// This file is the first Gecko-native frontend. It tokenizes and parses .gk
+// sources with Gecko's mandatory-parenthesis grammar and builds a Gecko AST.
+// The backing Go toolchain is not involved in parsing or printing.
+
+import (
+	"fmt"
+	"strings"
+)
+
+type gkTokenKind int
+
+const (
+	gkTokenIdent gkTokenKind = iota
+	gkTokenNumber
+	gkTokenString
+	gkTokenChar
+	gkTokenPunct
+	gkTokenComment
+	gkTokenNewline
+	gkTokenEOF
+)
+
+type gkToken struct {
+	kind       gkTokenKind
+	text       string
+	line, col  int
+	offset, end int
+}
+
+type gkError struct {
+	file      string
+	line, col int
+	msg       string
+}
+
+func (e *gkError) Error() string {
+	if (e.file == "") {
+		return fmt.Sprintf("%d:%d: %s", e.line, e.col, e.msg)
+	}
+	return fmt.Sprintf("%s:%d:%d: %s", e.file, e.line, e.col, e.msg)
+}
+
+type gkLexer struct {
+	src        []byte
+	i, line, col int
+}
+
+func gkNewLexer(src []byte) *gkLexer {
+	return &gkLexer{src: src, line: 1, col: 1}
+}
+
+func (l *gkLexer) peek(n int) byte {
+	if (l.i+n >= len(l.src)) {
+		return 0
+	}
+	return l.src[l.i+n]
+}
+
+func (l *gkLexer) bump() byte {
+	c := l.src[l.i]
+	l.i++
+	if (c == '\n') {
+		l.line++
+		l.col = 1
+	} else {
+		l.col++
+	}
+	return c
+}
+
+func (l *gkLexer) next() gkToken {
+	for (l.i < len(l.src)) {
+		c := l.peek(0)
+		if (c == ' ' || c == '\t' || c == '\r') {
+			l.bump()
+			continue
+		}
+		if (c == '/' && l.peek(1) == '/') {
+			start, line, col := l.i, l.line, l.col
+			for (l.i < len(l.src) && l.peek(0) != '\n') {
+				l.bump()
+			}
+			return gkToken{kind: gkTokenComment, text: string(l.src[start:l.i]), line: line, col: col, offset: start, end: l.i}
+		}
+		if (c == '/' && l.peek(1) == '*') {
+			start, line, col := l.i, l.line, l.col
+			l.bump()
+			l.bump()
+			for (l.i < len(l.src)) {
+				if (l.peek(0) == '*' && l.peek(1) == '/') {
+					l.bump()
+					l.bump()
+					break
+				}
+				l.bump()
+			}
+			return gkToken{kind: gkTokenComment, text: string(l.src[start:l.i]), line: line, col: col, offset: start, end: l.i}
+		}
+		break
+	}
+	if (l.i >= len(l.src)) {
+		return gkToken{kind: gkTokenEOF, text: "", line: l.line, col: l.col, offset: l.i, end: l.i}
+	}
+	start, line, col := l.i, l.line, l.col
+	c := l.peek(0)
+	if (c == '\n') {
+		l.bump()
+		return gkToken{kind: gkTokenNewline, text: "\n", line: line, col: col, offset: start, end: l.i}
+	}
+	if (c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+		for (l.i < len(l.src)) {
+			d := l.peek(0)
+			if (d == '_' || (d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') || (d >= '0' && d <= '9')) {
+				l.bump()
+				continue
+			}
+			break
+		}
+		return gkToken{kind: gkTokenIdent, text: string(l.src[start:l.i]), line: line, col: col, offset: start, end: l.i}
+	}
+	if (c >= '0' && c <= '9') {
+		for (l.i < len(l.src)) {
+			d := l.peek(0)
+			if ((d >= '0' && d <= '9') || (d >= 'a' && d <= 'f') || (d >= 'A' && d <= 'F') || d == 'x' || d == 'X' || d == '_' || d == '.') {
+				l.bump()
+				continue
+			}
+			break
+		}
+		return gkToken{kind: gkTokenNumber, text: string(l.src[start:l.i]), line: line, col: col, offset: start, end: l.i}
+	}
+	if (c == '"' || c == '`' || c == '\'') {
+		quote := c
+		l.bump()
+		for (l.i < len(l.src)) {
+			if (quote != '`' && l.peek(0) == '\\') {
+				l.bump()
+				if (l.i < len(l.src)) {
+					l.bump()
+				}
+				continue
+			}
+			if (l.peek(0) == quote) {
+				l.bump()
+				break
+			}
+			if (quote != '`' && l.peek(0) == '\n') {
+				break
+			}
+			l.bump()
+		}
+		kind := gkTokenString
+		if (quote == '\'') {
+			kind = gkTokenChar
+		}
+		return gkToken{kind: kind, text: string(l.src[start:l.i]), line: line, col: col, offset: start, end: l.i}
+	}
+	l.bump()
+	return gkToken{kind: gkTokenPunct, text: string(l.src[start:l.i]), line: line, col: col, offset: start, end: l.i}
+}
+
+// --- AST -----------------------------------------------------------------
+
+type gkStmt interface {
+	gkStmtNode()
+}
+
+type gkFile struct {
+	decls []gkDecl
+}
+
+type gkDecl struct {
+	header []gkToken
+	body   *gkBlock
+}
+
+type gkBlock struct {
+	stmts []gkStmt
+}
+
+func (*gkBlock) gkStmtNode() {}
+
+type gkSimple struct {
+	tokens []gkToken
+}
+
+func (*gkSimple) gkStmtNode() {}
+
+type gkIf struct {
+	cond      []gkToken
+	body      *gkBlock
+	elseIf    *gkIf
+	elseBlock *gkBlock
+}
+
+func (*gkIf) gkStmtNode() {}
+
+type gkFor struct {
+	cond []gkToken
+	body *gkBlock
+}
+
+func (*gkFor) gkStmtNode() {}
+
+type gkWhile struct {
+	cond []gkToken
+	body *gkBlock
+}
+
+func (*gkWhile) gkStmtNode() {}
+
+type gkSwitch struct {
+	tag   []gkToken
+	cases []*gkCase
+	sel   bool
+}
+
+func (*gkSwitch) gkStmtNode() {}
+
+type gkCase struct {
+	leading []gkToken
+	label   []gkToken
+	body    *gkBlock
+	def     bool
+}
+
+func (*gkCase) gkStmtNode() {}
+
+// --- Parser --------------------------------------------------------------
+
+type gkParser struct {
+	file   string
+	src    []byte
+	tokens []gkToken
+	pos    int
+}
+
+func gkParse(src []byte, file string) (*gkFile, error) {
+	lexer := gkNewLexer(src)
+	var tokens []gkToken
+	for () {
+		tok := lexer.next()
+		tokens = append(tokens, tok)
+		if (tok.kind == gkTokenEOF) {
+			break
+		}
+	}
+	p := &gkParser{file: file, src: src, tokens: tokens}
+	return p.parseFile()
+}
+
+func (p *gkParser) fail(tok gkToken, format string, args ...interface{}) error {
+	return &gkError{file: p.file, line: tok.line, col: tok.col, msg: fmt.Sprintf(format, args...)}
+}
+
+func (p *gkParser) cur() gkToken {
+	return p.tokens[p.pos]
+}
+
+func (p *gkParser) advance() gkToken {
+	tok := p.tokens[p.pos]
+	if (tok.kind != gkTokenEOF) {
+		p.pos++
+	}
+	return tok
+}
+
+func (p *gkParser) skipNewlines() {
+	for (p.cur().kind == gkTokenNewline) {
+		p.advance()
+	}
+}
+
+func (p *gkParser) parseFile() (*gkFile, error) {
+	file := &gkFile{}
+	for (p.cur().kind != gkTokenEOF) {
+		p.skipNewlines()
+		if (p.cur().kind == gkTokenEOF) {
+			break
+		}
+		if (p.cur().kind == gkTokenIdent && p.cur().text == "func") {
+			decl, err := p.parseDecl()
+			if (err != nil) {
+				return nil, err
+			}
+			file.decls = append(file.decls, *decl)
+			continue
+		}
+		start := p.pos
+		depth := 0
+		for (p.cur().kind != gkTokenEOF) {
+			tok := p.cur()
+			if (depth == 0 && tok.kind == gkTokenIdent && tok.text == "func") {
+				break
+			}
+			p.advance()
+			if (tok.kind == gkTokenPunct && tok.text == "{") {
+				depth++
+			} else if (tok.kind == gkTokenPunct && tok.text == "}") {
+				depth--
+			}
+		}
+		file.decls = append(file.decls, gkDecl{header: p.tokens[start:p.pos]})
+	}
+	return file, nil
+}
+
+func (p *gkParser) parseDecl() (*gkDecl, error) {
+	start := p.pos
+	depth := 0
+	for (p.cur().kind != gkTokenEOF) {
+		tok := p.cur()
+		if (tok.kind == gkTokenPunct && tok.text == "{") {
+			headerEnd := p.pos
+			body, err := p.parseBlock()
+			if (err != nil) {
+				return nil, err
+			}
+			return &gkDecl{header: p.tokens[start:headerEnd], body: body}, nil
+		}
+		if (tok.kind == gkTokenPunct && tok.text == "(") {
+			depth++
+		} else if (tok.kind == gkTokenPunct && tok.text == ")") {
+			depth--
+		}
+		p.advance()
+	}
+	return nil, p.fail(p.cur(), "missing function body")
+}
+
+func (p *gkParser) parseBlock() (*gkBlock, error) {
+	if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
+		return nil, p.fail(p.cur(), "expected '{' to start a block")
+	}
+	p.advance()
+	block := &gkBlock{}
+	for (p.cur().kind != gkTokenEOF) {
+		p.skipNewlines()
+		if (p.cur().kind == gkTokenPunct && p.cur().text == "}") {
+			p.advance()
+			return block, nil
+		}
+		stmt, err := p.parseStmt()
+		if (err != nil) {
+			return nil, err
+		}
+		block.stmts = append(block.stmts, stmt)
+	}
+	return nil, p.fail(p.cur(), "unterminated block")
+}
+
+func (p *gkParser) parseStmt() (gkStmt, error) {
+	tok := p.cur()
+	if (tok.kind == gkTokenComment) {
+		p.advance()
+		return &gkSimple{tokens: []gkToken{tok}}, nil
+	}
+	if (tok.kind != gkTokenIdent) {
+		if (tok.text == "{") {
+			return p.parseBlock()
+		}
+		return nil, p.fail(tok, "unexpected token %q in statement", tok.text)
+	}
+	switch (tok.text) {
+	case "if": {
+		return p.parseIf()
+	}
+	case "for": {
+		return p.parseFor()
+	}
+	case "while": {
+		return p.parseWhile()
+	}
+	case "switch", "select": {
+		return p.parseSwitch()
+	}
+	case "case", "default": {
+		return nil, p.fail(tok, "%s is only valid inside switch or select", tok.text)
+	}
+	}
+	start := p.pos
+	depth := 0
+	for (p.cur().kind != gkTokenEOF) {
+		tok := p.cur()
+		if (depth == 0 && (tok.kind == gkTokenNewline || tok.text == ";")) {
+			break
+		}
+		if (depth == 0 && tok.kind == gkTokenPunct && tok.text == "}") {
+			break
+		}
+		if (tok.kind == gkTokenPunct && (tok.text == "(" || tok.text == "[" || tok.text == "{")) {
+			depth++
+		} else if (tok.kind == gkTokenPunct && (tok.text == ")" || tok.text == "]" || tok.text == "}")) {
+			depth--
+		}
+		p.advance()
+	}
+	if (p.pos == start) {
+		p.advance()
+	}
+	return &gkSimple{tokens: p.tokens[start:p.pos]}, nil
+}
+
+func (p *gkParser) parseParens(keyword gkToken) ([]gkToken, error) {
+	p.skipNewlines()
+	if (p.cur().kind != gkTokenPunct || p.cur().text != "(") {
+		return nil, p.fail(keyword, "%s requires parentheses: use %s (...) { ... }", keyword.text, keyword.text)
+	}
+	p.advance()
+	start := p.pos
+	depth := 1
+	for (p.cur().kind != gkTokenEOF) {
+		tok := p.cur()
+		if (tok.kind == gkTokenPunct && tok.text == "(") {
+			depth++
+		} else if (tok.kind == gkTokenPunct && tok.text == ")") {
+			depth--
+			if (depth == 0) {
+				cond := p.tokens[start:p.pos]
+				p.advance()
+				return cond, nil
+			}
+		}
+		p.advance()
+	}
+	return nil, p.fail(keyword, "unterminated parentheses after %s", keyword.text)
+}
+
+func (p *gkParser) parseIf() (*gkIf, error) {
+	keyword := p.advance()
+	cond, err := p.parseParens(keyword)
+	if (err != nil) {
+		return nil, err
+	}
+	p.skipNewlines()
+	if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
+		return nil, p.fail(p.cur(), "expected block after if (...)")
+	}
+	body, err := p.parseBlock()
+	if (err != nil) {
+		return nil, err
+	}
+	node := &gkIf{cond: cond, body: body}
+	p.skipNewlines()
+	if (p.cur().kind == gkTokenIdent && p.cur().text == "else") {
+		p.advance()
+		p.skipNewlines()
+		if (p.cur().kind == gkTokenIdent && p.cur().text == "if") {
+			elseIf, err := p.parseIf()
+			if (err != nil) {
+				return nil, err
+			}
+			node.elseIf = elseIf
+		} else {
+			if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
+				return nil, p.fail(p.cur(), "expected block after else")
+			}
+			block, err := p.parseBlock()
+			if (err != nil) {
+				return nil, err
+			}
+			node.elseBlock = block
+		}
+	}
+	return node, nil
+}
+
+func (p *gkParser) parseFor() (*gkFor, error) {
+	keyword := p.advance()
+	cond, err := p.parseParens(keyword)
+	if (err != nil) {
+		return nil, err
+	}
+	p.skipNewlines()
+	if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
+		return nil, p.fail(p.cur(), "expected block after for (...)")
+	}
+	body, err := p.parseBlock()
+	if (err != nil) {
+		return nil, err
+	}
+	return &gkFor{cond: cond, body: body}, nil
+}
+
+func (p *gkParser) parseWhile() (*gkWhile, error) {
+	keyword := p.advance()
+	cond, err := p.parseParens(keyword)
+	if (err != nil) {
+		return nil, err
+	}
+	p.skipNewlines()
+	if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
+		return nil, p.fail(p.cur(), "expected block after while (...)")
+	}
+	body, err := p.parseBlock()
+	if (err != nil) {
+		return nil, err
+	}
+	return &gkWhile{cond: cond, body: body}, nil
+}
+
+func (p *gkParser) parseSwitch() (*gkSwitch, error) {
+	keyword := p.advance()
+	node := &gkSwitch{sel: keyword.text == "select"}
+	if (!node.sel) {
+		tag, err := p.parseParens(keyword)
+		if (err != nil) {
+			return nil, err
+		}
+		node.tag = tag
+	}
+	p.skipNewlines()
+	if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
+		return nil, p.fail(p.cur(), "expected block after %s", keyword.text)
+	}
+	p.advance()
+	var leading []gkToken
+	for (p.cur().kind != gkTokenEOF) {
+		p.skipNewlines()
+		for (p.cur().kind == gkTokenComment) {
+			leading = append(leading, p.advance())
+			p.skipNewlines()
+		}
+		if (p.cur().kind == gkTokenPunct && p.cur().text == "}") {
+			p.advance()
+			return node, nil
+		}
+		caseTok := p.cur()
+		if (caseTok.kind != gkTokenIdent || (caseTok.text != "case" && caseTok.text != "default")) {
+			return nil, p.fail(caseTok, "expected case or default in %s", keyword.text)
+		}
+		p.advance()
+		clause := &gkCase{def: caseTok.text == "default", leading: leading}
+		leading = nil
+		if (!clause.def) {
+			start := p.pos
+			depth := 0
+			for (p.cur().kind != gkTokenEOF) {
+				tok := p.cur()
+				if (depth == 0 && tok.kind == gkTokenPunct && tok.text == ":") {
+					clause.label = p.tokens[start:p.pos]
+					p.advance()
+					break
+				}
+				if (tok.kind == gkTokenPunct && (tok.text == "(" || tok.text == "[" || tok.text == "{")) {
+					depth++
+				} else if (tok.kind == gkTokenPunct && (tok.text == ")" || tok.text == "]" || tok.text == "}")) {
+					depth--
+				}
+				p.advance()
+			}
+			if (len(clause.label) == 0) {
+				return nil, p.fail(caseTok, "missing ':' after case")
+			}
+		} else {
+			if (p.cur().kind != gkTokenPunct || p.cur().text != ":") {
+				return nil, p.fail(caseTok, "missing ':' after default")
+			}
+			p.advance()
+		}
+		p.skipNewlines()
+		if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
+			if (clause.def) {
+				return nil, p.fail(p.cur(), "default clause requires a braced block: use default: { ... }")
+			}
+			return nil, p.fail(p.cur(), "%s clause requires a braced block: use %s <expr>: { ... }", caseTok.text, caseTok.text)
+		}
+		body, err := p.parseBlock()
+		if (err != nil) {
+			return nil, err
+		}
+		clause.body = body
+		node.cases = append(node.cases, clause)
+	}
+	return nil, p.fail(p.cur(), "unterminated %s", keyword.text)
+}
+
+// --- Printer -------------------------------------------------------------
+
+type gkPrinter struct {
+	src []byte
+	out *strings.Builder
+}
+
+func gkPrint(src []byte, file *gkFile) []byte {
+	p := &gkPrinter{src: src, out: &strings.Builder{}}
+	for (i, decl := range file.decls) {
+		if (i > 0) {
+			p.out.WriteString("\n\n")
+		}
+		p.raw(decl.header)
+		if (decl.body != nil) {
+			p.out.WriteByte(' ')
+			p.block(decl.body, "")
+		}
+	}
+	p.out.WriteByte('\n')
+	return []byte(p.out.String())
+}
+
+func (p *gkPrinter) raw(tokens []gkToken) {
+	if (len(tokens) == 0) {
+		return
+	}
+	start := tokens[0].offset
+	end := tokens[len(tokens)-1].end
+	if (start < 0 || end > len(p.src) || start > end) {
+		return
+	}
+	p.out.Write(bytesTrimSpace(p.src[start:end]))
+}
+
+func bytesTrimSpace(data []byte) []byte {
+	return []byte(strings.TrimSpace(string(data)))
+}
+
+func (p *gkPrinter) block(block *gkBlock, indent string) {
+	p.out.WriteString("{\n")
+	for (_, stmt := range block.stmts) {
+		p.out.WriteString(indent)
+		p.out.WriteByte('\t')
+		p.stmt(stmt, indent+"\t")
+		p.out.WriteByte('\n')
+	}
+	p.out.WriteString(indent)
+	p.out.WriteByte('}')
+}
+
+func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
+	switch (node := stmt.(type)) {
+	case *gkBlock: {
+		p.block(node, indent)
+	}
+	case *gkSimple: {
+		p.raw(node.tokens)
+	}
+	case *gkIf: {
+		p.out.WriteString("if (")
+		p.raw(node.cond)
+		p.out.WriteString(") ")
+		p.block(node.body, indent)
+		if (node.elseIf != nil) {
+			p.out.WriteString(" else ")
+			p.stmt(node.elseIf, indent)
+		} else if (node.elseBlock != nil) {
+			p.out.WriteString(" else ")
+			p.block(node.elseBlock, indent)
+		}
+	}
+	case *gkFor: {
+		p.out.WriteString("for (")
+		p.raw(node.cond)
+		p.out.WriteString(") ")
+		p.block(node.body, indent)
+	}
+	case *gkWhile: {
+		p.out.WriteString("while (")
+		p.raw(node.cond)
+		p.out.WriteString(") ")
+		p.block(node.body, indent)
+	}
+	case *gkSwitch: {
+		if (node.sel) {
+			p.out.WriteString("select")
+		} else {
+			p.out.WriteString("switch (")
+			p.raw(node.tag)
+			p.out.WriteByte(')')
+		}
+		p.out.WriteString(" {\n")
+		for (_, clause := range node.cases) {
+			for (_, comment := range clause.leading) {
+				p.out.WriteString(indent)
+				p.raw([]gkToken{comment})
+				p.out.WriteByte('\n')
+			}
+			p.out.WriteString(indent)
+			if (clause.def) {
+				p.out.WriteString("default")
+			} else {
+				p.out.WriteString("case ")
+				p.raw(clause.label)
+			}
+			p.out.WriteString(": ")
+			p.block(clause.body, indent)
+			p.out.WriteByte('\n')
+		}
+		p.out.WriteString(indent)
+		p.out.WriteByte('}')
+	}
+	}
+}
