@@ -31,22 +31,22 @@ type geckoPackageManager struct {
 }
 
 type geckoConfig struct {
-	Name              string            `json:"name"`
-	Version           string            `json:"version"`
-	Description       string            `json:"description"`
-	Author            string            `json:"author"`
-	Organization      string            `json:"organization"`
-	Repository        string            `json:"repository"`
-	Upstream          string            `json:"upstream"`
-	License           string            `json:"license"`
-	Module            string            `json:"module"`
-	Command           string            `json:"command"`
-	SourceExtension   string            `json:"sourceExtension"`
-	EnvironmentPrefix string            `json:"environmentPrefix"`
-	Environment       map[string]string  `json:"environment"`
+	Name              string              `json:"name"`
+	Version           string              `json:"version"`
+	Description       string              `json:"description"`
+	Author            string              `json:"author"`
+	Organization      string              `json:"organization"`
+	Repository        string              `json:"repository"`
+	Upstream          string              `json:"upstream"`
+	License           string              `json:"license"`
+	Module            string              `json:"module"`
+	Command           string              `json:"command"`
+	SourceExtension   string              `json:"sourceExtension"`
+	EnvironmentPrefix string              `json:"environmentPrefix"`
+	Environment       map[string]string   `json:"environment"`
 	PackageManager    geckoPackageManager `json:"packageManager"`
-	Platforms         []string           `json:"platforms"`
-	Lockfile          string             `json:"lockfile"`
+	Platforms         []string            `json:"platforms"`
+	Lockfile          string              `json:"lockfile"`
 }
 
 type geckoDependency struct {
@@ -58,10 +58,10 @@ type geckoDependency struct {
 }
 
 type geckoLock struct {
-	Name             string                     `json:"name"`
-	LockfileVersion  int                        `json:"lockfileVersion"`
-	Dependencies     map[string]geckoDependency `json:"dependencies"`
-	GeneratedFrom    []string                   `json:"generatedFrom"`
+	Name            string                     `json:"name"`
+	LockfileVersion int                        `json:"lockfileVersion"`
+	Dependencies    map[string]geckoDependency `json:"dependencies"`
+	GeneratedFrom   []string                   `json:"generatedFrom"`
 }
 
 var gkToGoEnv = map[string]string{
@@ -136,8 +136,6 @@ func main() {
 		err = runVersion()
 	case "env":
 		err = runEnv()
-	case "init":
-		err = runInit(args)
 	case "build":
 		err = runBuild(args, false)
 	case "run":
@@ -165,10 +163,13 @@ Commands:
                         Compile .gk sources into a native binary or library.
   run   [-os OS] [-arch ARCH] [-module path] [paths...]
                         Build and run the main package.
-  init [dir]            Create gecko.json and gecko-lock.json.
   env                   Show GK environment variables and their toolchain mapping.
   version               Show the Gecko version from gecko.json.
   help                  Show this message.
+
+A gecko.json file is always required. Create one with 'gpm init'; the
+gecko-lock.json file is optional and is written by gpm when packages are
+installed.
 
 Environment:
   GKOS, GKARCH, GKPROXY, GKSUMDB, GKCACHE, GKFLAGS, GKWORK, GKTOOLCHAIN
@@ -224,77 +225,6 @@ func runEnv() error {
 	return nil
 }
 
-func runInit(args []string) error {
-	dir := "."
-	if len(args) > 0 {
-		dir = args[0]
-	}
-	dir, err := filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-
-	configPath := filepath.Join(dir, "gecko.json")
-	if _, err := os.Stat(configPath); err == nil {
-		return fmt.Errorf("%s already exists", configPath)
-	}
-
-	name := sanitize(filepath.Base(dir))
-	if name == "" {
-		name = "gecko-app"
-	}
-	cfg := geckoConfig{
-		Name:              name,
-		Version:           defaultVersion,
-		Description:       "A Gecko project.",
-		Author:            "alisson farias",
-		Organization:      "TheKingDevs",
-		Repository:        "https://github.com/TheKingDevs/gecko",
-		Upstream:          "https://github.com/golang/go",
-		License:           "BSD-3-Clause",
-		Module:            "gecko.local/" + name,
-		Command:           "gecko",
-		SourceExtension:   ".gk",
-		EnvironmentPrefix: "GK",
-		Environment: map[string]string{
-			"GKPROXY":     "https://proxy.golang.org,direct",
-			"GKSUMDB":     "sum.golang.org",
-			"GKTOOLCHAIN": "auto",
-		},
-		PackageManager: geckoPackageManager{
-			Name:     "gpm",
-			Version:  "1.0.0",
-			Registry: "https://registry.gecko.dev",
-			Cache:    ".gecko/packages",
-			Lockfile: "gecko-lock.json",
-		},
-		Platforms: []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64", "windows/arm64"},
-		Lockfile:  "gecko-lock.json",
-	}
-	if err := writeJSON(configPath, cfg); err != nil {
-		return err
-	}
-
-	lockPath := filepath.Join(dir, "gecko-lock.json")
-	if _, err := os.Stat(lockPath); errors.Is(err, os.ErrNotExist) {
-		lock := geckoLock{
-			Name:            name,
-			LockfileVersion: 1,
-			GeneratedFrom:   []string{"https://github.com/TheKingDevs/gecko"},
-			Dependencies:    map[string]geckoDependency{},
-		}
-		if err := writeJSON(lockPath, lock); err != nil {
-			return err
-		}
-	}
-
-	fmt.Printf("gecko: initialized %s\n", dir)
-	return nil
-}
-
 func runBuild(args []string, doRun bool) error {
 	command := "build"
 	if doRun {
@@ -325,10 +255,14 @@ func runBuild(args []string, doRun bool) error {
 	}
 
 	lock := geckoLock{Dependencies: map[string]geckoDependency{}}
-	lockPath := filepath.Join(filepath.Dir(configPath), cfg.Lockfile)
-	if data, err := os.ReadFile(lockPath); err == nil {
-		if err := json.Unmarshal(data, &lock); err != nil {
-			return fmt.Errorf("invalid %s: %w", lockPath, err)
+	if lockPath := lockPathFor(configPath, cfg); lockPath != "" {
+		data, err := os.ReadFile(lockPath)
+		if err == nil {
+			if err := json.Unmarshal(data, &lock); err != nil {
+				return fmt.Errorf("invalid %s: %w", lockPath, err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read %s: %w", lockPath, err)
 		}
 	}
 	if lock.Dependencies == nil {
@@ -467,12 +401,16 @@ func findConfig(start string) (string, *geckoConfig, error) {
 	}
 	for {
 		path := filepath.Join(dir, "gecko.json")
-		if data, err := os.ReadFile(path); err == nil {
+		data, err := os.ReadFile(path)
+		if err == nil {
 			var cfg geckoConfig
 			if err := json.Unmarshal(data, &cfg); err != nil {
 				return "", nil, fmt.Errorf("invalid %s: %w", path, err)
 			}
 			return path, &cfg, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", nil, fmt.Errorf("read %s: %w", path, err)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -480,15 +418,21 @@ func findConfig(start string) (string, *geckoConfig, error) {
 		}
 		dir = parent
 	}
-	return "", &geckoConfig{
-		Name:              "gecko-app",
-		Version:           defaultVersion,
-		Module:            "gecko.local/gecko-app",
-		SourceExtension:   ".gk",
-		EnvironmentPrefix: "GK",
-		Lockfile:          "gecko-lock.json",
-		Environment:       map[string]string{"GKTOOLCHAIN": "auto"},
-	}, nil
+	return "", nil, errors.New("gecko.json not found; run 'gpm init' to create a Gecko project")
+}
+
+func lockPathFor(configPath string, cfg *geckoConfig) string {
+	name := cfg.Lockfile
+	if cfg.PackageManager.Lockfile != "" {
+		name = cfg.PackageManager.Lockfile
+	}
+	if name == "" {
+		return ""
+	}
+	if filepath.IsAbs(name) {
+		return name
+	}
+	return filepath.Join(filepath.Dir(configPath), name)
 }
 
 func findGo() (string, error) {
@@ -925,13 +869,4 @@ func sortedDependencyNames(deps map[string]geckoDependency) []string {
 	}
 	sort.Strings(names)
 	return names
-}
-
-func writeJSON(path string, value any) error {
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	return os.WriteFile(path, data, 0o644)
 }
