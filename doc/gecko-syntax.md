@@ -10,20 +10,25 @@ toolchain is only the current code-generation bridge; it is not the source of
 Gecko's syntax.
 
 ```gecko
+var x = 12
+
 if (x > 0) {
-	fmt.Println("positive")
+	println("positive")
 } else if (x < 0) {
-	fmt.Println("negative")
+	println("negative")
 } else {
-	fmt.Println("zero")
+	println("zero")
 }
 
-for (i := 0; i < 10; i++) {
-	fmt.Println(i)
+var i = 0
+for (i = 0; i < 10; i++) {
+	print(i)
 }
 
-for (item := range items) {
-	fmt.Println(item)
+var xs = []string{"a", "b"}
+var item = ""
+for (item = range xs) {
+	println(item)
 }
 
 for () { // infinite loop
@@ -35,13 +40,13 @@ while (x > 0) { // alias of for (x > 0)
 
 switch (value) {
 case "a": {
-	fmt.Println("a")
+	println("a")
 }
 case "b", "c": {
-	fmt.Println("b or c")
+	println("b or c")
 }
 default: {
-	fmt.Println("other")
+	println("other")
 }
 }
 ```
@@ -53,6 +58,11 @@ default: {
   with no tag (`switch ()`).
 - `while (cond)` is translated to `for cond`; Gecko has a single loop
   statement in the generated Go code.
+- `:=` is not Gecko syntax. Declare with `var name = value` and reassign with
+  `=`. This also applies to range headers: write `for (i, v = range xs)`.
+- `print`, `println` and `input` are native. No `fmt` import is needed;
+  `input("prompt")` reads a full line from stdin and returns it as a string.
+  The prompt is optional, so `input()` is also valid.
 - Every `case` and `default` clause must have a braced block, including
   clauses in `select`. A clause such as `case "a": fmt.Println("a")` is an
   error; write `case "a": { fmt.Println("a") }`.
@@ -68,7 +78,8 @@ default: {
 
 ```text
 main.gk:5:2: if requires parentheses: use if (...) { ... }
-main.gk:9:2: case clause requires a braced block: use case <expr>: { ... }
+main.gk:9:2: ':=' is not Gecko syntax: use 'var name = value'
+main.gk:12:2: case clause requires a braced block: use case <expr>: { ... }
 ```
 
 ## Native frontend

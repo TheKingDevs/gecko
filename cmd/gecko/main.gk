@@ -894,6 +894,9 @@ func gkTranslateSyntax(src []byte, file string) ([]byte, error) {
 			i = next
 			continue
 		}
+		if (src[i] == ':' && i+1 < len(src) && src[i+1] == '=') {
+			return nil, gkSyntaxErr(src, file, i, "':=' is not Gecko syntax: use 'var name = value'")
+		}
 		if (!gkIsIdentStart(src[i])) {
 			out.WriteByte(src[i])
 			i++
@@ -953,6 +956,139 @@ func gkTranslateSyntax(src []byte, file string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// gkPrevWord returns the word immediately before at, or "." for a selector.
+// It prevents rewriting fields such as obj.print as Gecko builtins.
+func gkPrevWord(src []byte, at int) string {
+	j := at - 1
+	for (j >= 0 && gkIsSpace(src[j])) {
+		j--
+	}
+	if (j >= 0 && src[j] == '.') {
+		return "."
+	}
+	end := j + 1
+	for (j >= 0 && gkIsIdentByte(src[j])) {
+		j--
+	}
+	return string(src[j+1 : end])
+}
+
+func gkBuiltinSuffix(filename string) string {
+	hash := uint32(2166136261)
+	for (_, c := range []byte(filename)) {
+		hash ^= uint32(c)
+		hash *= 16777619
+	}
+	return fmt.Sprintf("%x", hash)
+}
+
+// gkLowerBuiltins rewrites Gecko's native print, println and input calls to
+// backing Go runtime calls. The generated aliases need no import in .gk source.
+func gkLowerBuiltins(src []byte, suffix string) ([]byte, bool, bool, error) {
+	var out bytes.Buffer
+	i := 0
+	usedFmt := false
+	usedInput := false
+	for (i < len(src)) {
+		if (next := gkCopyTrivia(&out, src, i); next != i) {
+			i = next
+			continue
+		}
+		if (!gkIsIdentStart(src[i])) {
+			out.WriteByte(src[i])
+			i++
+			continue
+		}
+		start := i
+		for (i < len(src) && gkIsIdentByte(src[i])) {
+			i++
+		}
+		word := string(src[start:i])
+		prev := gkPrevWord(src, start)
+		if (prev != "." && prev != "func" && prev != "type" && prev != "var" && prev != "const") {
+			open := gkSkipTrivia(src, i)
+			if (open < len(src) && src[open] == '(') {
+				switch (word) {
+				case "print", "println": {
+					out.WriteString("_geckoFmt.")
+					if (word == "println") {
+						out.WriteString("Println")
+					} else {
+						out.WriteString("Print")
+					}
+					usedFmt = true
+				}
+				case "input": {
+					out.WriteString("_geckoInput_")
+					out.WriteString(suffix)
+					usedFmt = true
+					usedInput = true
+				}
+				default: {
+					out.WriteString(word)
+				}
+				}
+				continue
+			}
+		}
+		out.WriteString(word)
+	}
+	return out.Bytes(), usedFmt, usedInput, nil
+}
+
+func gkInputHelper(suffix string) string {
+	return fmt.Sprintf(`
+func _geckoInput_%s(_geckoPrompt ...string) string {
+	if len(_geckoPrompt) > 0 {
+		_geckoFmt.Print(_geckoPrompt[0])
+	}
+	var _geckoLine []byte
+	var _geckoBuf [1]byte
+	for {
+		n, err := _geckoOs.Stdin.Read(_geckoBuf[:])
+		if (n > 0) {
+			if (_geckoBuf[0] == '\n') {
+				break
+			}
+			if (_geckoBuf[0] != '\r') {
+				_geckoLine = append(_geckoLine, _geckoBuf[0])
+			}
+		}
+		if (err != nil) {
+			break
+		}
+	}
+	return string(_geckoLine)
+}
+`, suffix)
+}
+
+func gkInjectBuiltinImports(source string, usedFmt bool, usedInput bool) string {
+	imports := []string{}
+	if (usedFmt) {
+		imports = append(imports, "\t_geckoFmt \"fmt\"")
+	}
+	if (usedInput) {
+		imports = append(imports, "\t_geckoOs \"os\"")
+	}
+	if (len(imports) == 0) {
+		return source
+	}
+	block := "import (\n" + strings.Join(imports, "\n") + "\n)"
+	lines := strings.Split(source, "\n")
+	for (i, line := range lines) {
+		if (strings.HasPrefix(strings.TrimSpace(line), "package ")) {
+			result := append([]string{}, lines[:i+1]...)
+			result = append(result, "")
+			result = append(result, strings.Split(block, "\n")...)
+			result = append(result, "")
+			result = append(result, lines[i+1:]...)
+			return strings.Join(result, "\n")
+		}
+	}
+	return block + "\n" + source
+}
+
 func translateSource(data []byte, filename string) ([]byte, error) {
 	file, err := gkParse(data, filename)
 	if (err != nil) {
@@ -966,6 +1102,18 @@ func translateSource(data []byte, filename string) ([]byte, error) {
 	source = strings.ReplaceAll(source, "//gk:", "//go:")
 	for (_, rule := range translateRules) {
 		source = rule.pattern.ReplaceAllString(source, rule.with)
+	}
+	suffix := gkBuiltinSuffix(filename)
+	lowered, usedFmt, usedInput, err := gkLowerBuiltins([]byte(source), suffix)
+	if (err != nil) {
+		return nil, err
+	}
+	source = string(lowered)
+	if (usedInput) {
+		source += gkInputHelper(suffix)
+	}
+	if (usedFmt || usedInput) {
+		source = gkInjectBuiltinImports(source, usedFmt, usedInput)
 	}
 	return []byte(source), nil
 }

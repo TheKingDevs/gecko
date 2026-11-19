@@ -9,13 +9,17 @@
 //
 //	if (x) { ... }          -> if x { ... }
 //	for () { ... }          -> for { ... }
-//	for (i, v := range xs)  -> for i, v := range xs
+//	for (i, v = range xs)  -> for i, v = range xs
 //	while (x) { ... }       -> for x { ... }
 //	switch (x) { ... }      -> switch x { ... }
 //	case "a": { ... }       -> case "a": { ... } (unchanged, but required)
 //
 // Missing parentheses around a control expression, or a case clause without a
 // braced block, are reported as errors with file, line and column.
+//
+// This is bootstrap tooling for the compiler's own Go sources: it accepts the
+// legacy ':=' spelling there, even though Gecko projects must use
+// 'var name = value'.
 //
 // In --migrate mode it performs the reverse conversion on existing Go sources.
 // This mode is only used to migrate the repository itself.

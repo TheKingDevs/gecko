@@ -40,12 +40,10 @@ build:
 build-cross: build
 	@echo "$(BOLD)$(GREEN)[BUILD-CROSS]$(RESET) $(DARK)Cross-compiling Gecko and GPM...$(RESET)"
 	@mkdir -p bin
-	@for tool in gecko gpm; do \
-		for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do \
-			os=$${platform%/*}; arch=$${platform#*/}; \
-			suffix=""; case "$$os" in windows) suffix=".exe";; esac; \
-			GKOS=$$os GKARCH=$$arch $(GECKO) build -o bin/$$tool-$$os-$$arch$$suffix cmd/$$tool/*.gk; \
-		done; \
+	@for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do \
+		os=$${platform%/*}; arch=$${platform#*/}; \
+		suffix=""; case "$$os" in windows) suffix=".exe";; esac; \
+		GKOS=$$os GKARCH=$$arch GK_OUTPUT_SUFFIX="-$$os-$$arch$$suffix" ./scripts/build-gecko.sh >/dev/null; \
 	done
 	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Cross-compilation completed$(RESET)"
 
@@ -56,7 +54,7 @@ smoke: build
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Compiling and running a Gecko program...$(RESET)"
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-smoke-$$$$"; \
 		mkdir -p "$$tmpdir"; \
-		printf 'package main\n\nimport "fmt"\n\nfunc main() {\n\tif (true) {\n\t\tfmt.Println("gecko-ok")\n\t}\n\tfor (i := 0; i < 2; i++) {\n\t\t_ = i\n\t}\n\twhile (false) {\n\t\tfmt.Println("unreachable")\n\t}\n\tswitch (1) {\n\tcase 1: {\n\t\tfmt.Println("case-ok")\n\t}\n\tdefault: {\n\t\tfmt.Println("default")\n\t}\n\t}\n}\n' > "$$tmpdir/main.gk"; \
+		printf 'package main\n\nimport "fmt"\n\nfunc main() {\n\tvar i = 0\n\tif (true) {\n\t\tfmt.Println("gecko-ok")\n\t}\n\tfor (i = 0; i < 2; i++) {\n\t\t_ = i\n\t}\n\twhile (false) {\n\t\tfmt.Println("unreachable")\n\t}\n\tswitch (1) {\n\tcase 1: {\n\t\tfmt.Println("case-ok")\n\t}\n\tdefault: {\n\t\tfmt.Println("default")\n\t}\n\t}\n}\n' > "$$tmpdir/main.gk"; \
 		printf '{\n  "name": "gecko-smoke",\n  "version": "1.0.0",\n  "description": "Gecko smoke test.",\n  "main": "main.gk",\n  "outDir": "dist",\n  "scripts": { "greet": "echo gpm-script-ok", "start": "echo gpm-start-ok", "dev": "echo gpm-dev-ok", "build": "echo gpm-build-ok" }\n}\n' > "$$tmpdir/gecko.json"; \
 		(cd "$$tmpdir" && "$(abspath $(GECKO))" run && "$(abspath $(GECKO))" build && test -f dist/gecko-smoke && test ! -e bin && "$(abspath $(GPM))" run greet && "$(abspath $(GPM))" start && "$(abspath $(GPM))" dev && "$(abspath $(GPM))" build); \
 		status=$$?; \

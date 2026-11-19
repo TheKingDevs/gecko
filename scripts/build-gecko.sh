@@ -8,8 +8,10 @@ set -euo pipefail
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work_dir="${TMPDIR:-/tmp}/gecko-bootstrap-$$"
 trap 'rm -rf "$work_dir"' EXIT
+output_dir="${GK_OUTPUT_DIR:-$project_root/bin}"
+output_suffix="${GK_OUTPUT_SUFFIX:-}"
 
-mkdir -p "$work_dir/cmd/gecko" "$work_dir/cmd/gpm" "$work_dir/tools/gksyntax" "$project_root/bin"
+mkdir -p "$work_dir/cmd/gecko" "$work_dir/cmd/gpm" "$work_dir/tools/gksyntax" "$output_dir"
 cp "$project_root"/cmd/gecko/*.gk "$work_dir/cmd/gecko/"
 cp "$project_root"/cmd/gpm/*.gk "$work_dir/cmd/gpm/"
 cp "$project_root/scripts/gksyntax.go" "$work_dir/tools/gksyntax/main.go"
@@ -30,8 +32,18 @@ CGO_ENABLED=0 "$go_binary" build -o "$work_dir/gksyntax" ./tools/gksyntax
 if [[ -x "$gofmt_binary" ]]; then
 	"$gofmt_binary" -w cmd/gecko cmd/gpm
 fi
-CGO_ENABLED=0 "$go_binary" build -trimpath -o "$project_root/bin/gecko" ./cmd/gecko
-CGO_ENABLED=0 "$go_binary" build -trimpath -o "$project_root/bin/gpm" ./cmd/gpm
 
-echo "gecko: built $project_root/bin/gecko"
-echo "gpm: built $project_root/bin/gpm"
+# The translator itself always runs on the host. Only the final tools are
+# cross-compiled when GKOS/GKARCH are provided.
+final_env=(CGO_ENABLED=0)
+if [[ -n "${GKOS:-}" ]]; then
+	final_env+=("GOOS=$GKOS")
+fi
+if [[ -n "${GKARCH:-}" ]]; then
+	final_env+=("GOARCH=$GKARCH")
+fi
+env "${final_env[@]}" "$go_binary" build -trimpath -o "$output_dir/gecko$output_suffix" ./cmd/gecko
+env "${final_env[@]}" "$go_binary" build -trimpath -o "$output_dir/gpm$output_suffix" ./cmd/gpm
+
+echo "gecko: built $output_dir/gecko$output_suffix"
+echo "gpm: built $output_dir/gpm$output_suffix"

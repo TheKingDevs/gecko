@@ -42,8 +42,9 @@ package main
 import "fmt"
 
 func main() {
-	f := func() {
-		for (i := 0; i < 2; i++) {
+	var f = func() {
+		var i = 0
+		for (i = 0; i < 2; i++) {
 			if (i == 1) {
 				fmt.Println("func-ok")
 			}
@@ -64,7 +65,7 @@ package main
 import "fmt"
 
 func main() {
-	f := func() {
+	var f = func() {
 		if true {
 			fmt.Println("bad")
 		}
@@ -110,8 +111,9 @@ var fn = func() int {
 }
 
 func Map[T interface{ ~int | ~string }](xs []T) []T {
-	out := make([]T, 0, len(xs))
-	for (_, x := range xs) {
+	var out = make([]T, 0, len(xs))
+	var x T
+	for (_, x = range xs) {
 		if (len(out) < 2) {
 			out = append(out, x)
 		}
@@ -145,7 +147,7 @@ cat > "$tmpdir/main.gk" <<'GK'
 package main
 
 func main() {
-	f := func() {
+	var f = func() {
 		switch (1) {
 		case 1:
 			println("bad")
@@ -157,6 +159,54 @@ GK
 output="$("$gecko" fmt "$tmpdir/main.gk" 2>&1 || true)"
 if ! printf '%s\n' "$output" | grep -q 'case clause requires a braced block'; then
 	printf 'native-frontend: case without a braced block was not rejected\n%s\n' "$output" >&2
+	exit 1
+fi
+
+# ':=' is never valid Gecko syntax, including inside a range header.
+cat > "$tmpdir/main.gk" <<'GK'
+package main
+
+func main() {
+	x := 1
+	_ = x
+}
+GK
+output="$(cd "$tmpdir" && "$gecko" build 2>&1 || true)"
+if ! printf '%s\n' "$output" | grep -q "':=' is not Gecko syntax: use 'var name = value'"; then
+	printf 'native-frontend: short declaration was not rejected\n%s\n' "$output" >&2
+	exit 1
+fi
+
+cat > "$tmpdir/main.gk" <<'GK'
+package main
+
+func main() {
+	var xs = []int{1}
+	for (_, x := range xs) {
+		_ = x
+	}
+}
+GK
+output="$(cd "$tmpdir" && "$gecko" build 2>&1 || true)"
+if ! printf '%s\n' "$output" | grep -q "':=' is not Gecko syntax: use 'var name = value'"; then
+	printf 'native-frontend: range short declaration was not rejected\n%s\n' "$output" >&2
+	exit 1
+fi
+
+# print, println and input are native and need no fmt import.
+cat > "$tmpdir/main.gk" <<'GK'
+package main
+
+func main() {
+	var name = input("name: ")
+	print("hello ")
+	println(name)
+}
+GK
+output="$(printf 'gecko\n' | (cd "$tmpdir" && "$gecko" run 2>&1))"
+expected_builtin='name: hello gecko'
+if [[ "$output" != "$expected_builtin" ]]; then
+	printf 'native-frontend: builtins were not lowered\n%s\n' "$output" >&2
 	exit 1
 fi
 
