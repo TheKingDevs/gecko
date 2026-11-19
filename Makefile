@@ -57,13 +57,19 @@ smoke: build
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-smoke-$$$$"; \
 		mkdir -p "$$tmpdir"; \
 		printf 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("gecko-ok") }\n' > "$$tmpdir/main.gk"; \
-		printf '{\n  "name": "gecko-smoke",\n  "version": "1.0.0",\n  "description": "Gecko smoke test.",\n  "main": "main.gk",\n  "scripts": { "greet": "echo gpm-script-ok", "start": "echo gpm-start-ok", "dev": "echo gpm-dev-ok", "build": "echo gpm-build-ok" }\n}\n' > "$$tmpdir/gecko.json"; \
-		(cd "$$tmpdir" && "$(abspath $(GECKO))" run && "$(abspath $(GPM))" run greet && "$(abspath $(GPM))" start && "$(abspath $(GPM))" dev && "$(abspath $(GPM))" build); \
+		printf '{\n  "name": "gecko-smoke",\n  "version": "1.0.0",\n  "description": "Gecko smoke test.",\n  "main": "main.gk",\n  "outDir": "dist",\n  "scripts": { "greet": "echo gpm-script-ok", "start": "echo gpm-start-ok", "dev": "echo gpm-dev-ok", "build": "echo gpm-build-ok" }\n}\n' > "$$tmpdir/gecko.json"; \
+		(cd "$$tmpdir" && "$(abspath $(GECKO))" run && "$(abspath $(GECKO))" build && test -f dist/gecko-smoke && test ! -e bin && "$(abspath $(GPM))" run greet && "$(abspath $(GPM))" start && "$(abspath $(GPM))" dev && "$(abspath $(GPM))" build); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking gpm 1.0.0 and lazy manifest sections...$(RESET)"
-	@test "$$($(GPM) version | head -1)" = "gpm 1.0.0"
+	@test "$$($(GPM) version)" = "gpm 1.0.0"
+	@tmpdir="$${TMPDIR:-/tmp}/gecko-version-smoke-$$$$"; \
+		mkdir -p "$$tmpdir"; \
+		(cd "$$tmpdir" && test ! -e gecko.json && "$(abspath $(GECKO))" version | grep -q '^gecko v1.0.0 (' && "$(abspath $(GPM))" version | grep -q '^gpm 1.0.0$$'); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-gpm-smoke-$$$$"; \
 		mkdir -p "$$tmpdir/lib"; \
 		printf 'package greet\n\nfunc Hello() string { return "gpm-dep-ok" }\n' > "$$tmpdir/lib/greet.gk"; \
@@ -71,10 +77,11 @@ smoke: build
 			"$(abspath $(GPM))" init >/dev/null && \
 			test -f gecko.json && test ! -e gecko-lock.json && \
 			python3 -c 'import json,sys; d=json.load(open("gecko.json")); expected={"name","version","description","main","scripts"}; sys.exit(0 if set(d)==expected else 1)' && \
+			python3 -c 'import json; p="gecko.json"; d=json.load(open(p)); d["outDir"]="build-out"; json.dump(d,open(p,"w"))' && \
 			"$(abspath $(GPM))" add -D "example.com/greet=$$tmpdir/lib" >/dev/null && \
-			python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if set(d)=={"name","version","description","main","scripts","devDependencies"} and "dependencies" not in d else 1)' && \
+			python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if set(d)=={"name","version","description","main","outDir","scripts","devDependencies"} and "dependencies" not in d else 1)' && \
 			"$(abspath $(GPM))" install "example.com/hello=$$tmpdir/lib@v1.2.3" >/dev/null && \
-			python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if "example.com/hello" in d.get("dependencies",{}) else 1)' && \
+			python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if "example.com/hello" in d.get("dependencies",{}) and d.get("outDir")=="build-out" else 1)' && \
 			test -f gecko-lock.json && \
 			python3 -c 'import json,sys; d=json.load(open("gecko-lock.json")); sys.exit(0 if "example.com/greet" in d.get("devDependencies",{}) and "example.com/hello" in d.get("dependencies",{}) else 1)'); \
 		status=$$?; \

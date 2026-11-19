@@ -93,7 +93,11 @@ contains only:
 ```
 
 `main` is the default input for `gecko build` and `gecko run` when no path is
-given. Scripts are executed by `gpm`, not by the compiler: use
+given. `outDir` is optional and is not written by `gpm init`; when you add it,
+`gecko build` writes the binary into that directory instead of `bin/`. Relative
+paths are resolved from the directory containing `gecko.json`, and an explicit
+`-o` still takes precedence. `gecko version` and `gpm version` work without a
+`gecko.json`. Scripts are executed by `gpm`, not by the compiler: use
 `gpm run <name>` for any script, or the shorthands `gpm start`, `gpm dev` and
 `gpm build` for the conventional names. `dependencies` and `devDependencies`
 are the source of truth for `gpm`, but they are omitted until the first package
