@@ -135,6 +135,26 @@ smoke: build
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking repeat installs replace cached sources...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gpm-reinstall-smoke-$$$$"; \
+		mkdir -p "$$tmpdir/lib"; \
+		printf 'package greet\n\nfunc Old() string { return "old" }\n' > "$$tmpdir/lib/old.gk"; \
+		(cd "$$tmpdir" && \
+			"$(abspath $(GPM))" init >/dev/null && \
+			"$(abspath $(GPM))" add "example.com/greet=./lib" >/dev/null && \
+			old_sum="$$(python3 -c 'import json; print(json.load(open("gecko-lock.json"))["dependencies"]["example.com/greet"]["sum"])')" && \
+			rm lib/old.gk && \
+			printf 'package greet\n\nfunc New() string { return "new" }\n' > lib/new.gk && \
+			"$(abspath $(GPM))" install example.com/greet >/dev/null && \
+			"$(abspath $(GPM))" install example.com/greet >/dev/null && \
+			new_sum="$$(python3 -c 'import json; print(json.load(open("gecko-lock.json"))["dependencies"]["example.com/greet"]["sum"])')" && \
+			test "$$old_sum" != "$$new_sum" && \
+			test ! -e .gecko/packages/example.com_greet@v0.0.0/old.gk && \
+			test -f .gecko/packages/example.com_greet@v0.0.0/new.gk && \
+			"$(abspath $(GPM))" verify >/dev/null); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
 
 install: build
 	@echo "$(BOLD)$(GREEN)[INSTALL]$(RESET) $(DARK)Installing gecko and gpm into ~/.local/bin...$(RESET)"

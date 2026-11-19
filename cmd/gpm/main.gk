@@ -390,7 +390,7 @@ Removes the internal package cache.
 Usage:
   gpm version
 
-Prints the gpm version followed by the project version from gecko.json.
+Prints the gpm version. Works without gecko.json.
 `
 	case "help":
 		return `gpm help — show help.
@@ -1941,17 +1941,24 @@ func searchClient() *http.Client {
 }
 
 func installPackage(cache string, name string, dep *dependency) error {
-	destination := cachePath(cache, name, dep.Version)
-	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-		return err
-	}
-
 	source := dep.Source
 	if source == "" {
 		return nil
 	}
+	destination := cachePath(cache, name, dep.Version)
+	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+		return err
+	}
+	// Build in a staging directory so repeated installs replace stale files and
+	// a failed download does not destroy a previously cached package.
+	stage, err := os.MkdirTemp(filepath.Dir(destination), ".stage-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+
 	if info, err := os.Stat(source); err == nil && info.IsDir() {
-		if err := copyDir(source, destination); err != nil {
+		if err := copyDir(source, stage); err != nil {
 			return err
 		}
 	} else if strings.HasPrefix(source, "git+") {
@@ -1960,7 +1967,7 @@ func installPackage(cache string, name string, dep *dependency) error {
 		if dep.Version != "" && dep.Version != "latest" && dep.Version != "local" && dep.Version != "v0.0.0" {
 			args = append(args, "--branch", dep.Version)
 		}
-		args = append(args, gitURL, destination)
+		args = append(args, gitURL, stage)
 		cmd := exec.Command("git", args...)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
@@ -1968,14 +1975,14 @@ func installPackage(cache string, name string, dep *dependency) error {
 			return err
 		}
 	} else if strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://") {
-		if err := downloadArchive(source, destination); err != nil {
+		if err := downloadArchive(source, stage); err != nil {
 			return err
 		}
 	} else {
 		return fmt.Errorf("unsupported package source %q", source)
 	}
 
-	modFile := filepath.Join(destination, "go.mod")
+	modFile := filepath.Join(stage, "go.mod")
 	if _, err := os.Stat(modFile); errors.Is(err, os.ErrNotExist) {
 		moduleName := name
 		if strings.HasPrefix(moduleName, "git+") || strings.Contains(moduleName, "://") {
@@ -1987,13 +1994,22 @@ func installPackage(cache string, name string, dep *dependency) error {
 		}
 	}
 
-	sum, err := hashDir(destination)
+	sum, err := hashDir(stage)
 	if err != nil {
+		return err
+	}
+	if err := os.Chmod(stage, 0o755); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(destination); err != nil {
+		return err
+	}
+	if err := os.Rename(stage, destination); err != nil {
 		return err
 	}
 	dep.Sum = sum
 	dep.Path = destination
-	modSum, err := hashFile(modFile)
+	modSum, err := hashFile(filepath.Join(destination, "go.mod"))
 	if err == nil {
 		dep.GoModSum = modSum
 	} else {
