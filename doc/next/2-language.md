@@ -28,7 +28,23 @@ Aliases `string`, `number`, `boolean`, `String`, `Number`, `Boolean`, `int` and
 `bool` are kept; `boolean` is now recognized by the native frontend.
 
 `new` instantiates a class: `var p = new Person("Ana", 20)`. A constructor no
-longer needs a variable declared before it.
+longer needs a variable declared before it, and `new Person("Ana", 20).greet()`
+can be used directly as an expression.
+
+Constructor parameters marked with `public`, `private`, `protected` or
+`readonly` are TypeScript-style parameter properties: `public name: String`
+declares and initializes the field automatically. Unmarked parameters stay
+local to the constructor. Gecko visibility is still controlled by `export`.
+
+```gecko
+class Person {
+	constructor(public name: String, public age: Number) {}
+
+	greet(): String {
+		return `oi ${this.name}`
+	}
+}
+```
 
 `try`, `catch`, `finally` and `throw` are Gecko statements. `catch (e)` binds
 the thrown value without a type annotation, `finally` always runs, and `try`

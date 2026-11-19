@@ -219,6 +219,7 @@ type gkInterface struct {
 type gkParam struct {
 	name       string
 	typeTokens []gkToken
+	property   bool
 }
 
 type gkMethod struct {
@@ -1639,21 +1640,39 @@ func gkParseParams(tokens []gkToken) []gkParam {
 				break
 			}
 		}
+		property := false
+		modifierEnd := len(part)
+		if (colon >= 0) {
+			modifierEnd = colon
+		}
+		for (_, tok := range part[:modifierEnd]) {
+			if (tok.kind == gkTokenIdent && gkIsClassModifier(tok.text)) {
+				property = true
+				break
+			}
+		}
 		if (colon >= 0) {
 			name := ""
 			for (j := colon - 1; j >= 0; j--) {
-				if (part[j].kind == gkTokenIdent) {
+				if (part[j].kind == gkTokenIdent && !gkIsClassModifier(part[j].text)) {
 					name = part[j].text
 					break
 				}
 			}
 			if (name != "") {
-				params = append(params, gkParam{name: name, typeTokens: part[colon+1:]})
+				params = append(params, gkParam{name: name, typeTokens: part[colon+1:], property: property})
 			}
 			continue
 		}
-		if (name := gkNextIdent(part, 0); name != "") {
-			params = append(params, gkParam{name: name})
+		name := ""
+		for (_, tok := range part) {
+			if (tok.kind == gkTokenIdent && !gkIsClassModifier(tok.text)) {
+				name = tok.text
+				break
+			}
+		}
+		if (name != "") {
+			params = append(params, gkParam{name: name, property: property})
 		}
 	}
 	return params
@@ -1750,6 +1769,14 @@ func (p *gkParser) parseClass() (*gkDecl, error) {
 			return nil, p.fail(p.cur(), "expected a method or field in class %s", name)
 		}
 		memberStart := p.pos
+		if (p.cur().kind == gkTokenIdent && gkIsClassModifier(p.cur().text)) {
+			next := gkSkipTriviaIndex(p.tokens, p.pos+1)
+			if (next < len(p.tokens) && p.tokens[next].kind == gkTokenIdent) {
+				p.advance()
+				p.skipTrivia()
+				memberStart = p.pos
+			}
+		}
 		memberName := p.advance().text
 		p.skipTrivia()
 		if (p.cur().kind == gkTokenPunct && p.cur().text == "(") {
@@ -2930,8 +2957,22 @@ func gkConstructor(class *gkClass) *gkMethod {
 	return nil
 }
 
-// gkClassFields returns the declared fields plus fields introduced by this in
-// the constructor, with parameter types inferred from declared fields.
+// gkIsClassModifier accepts the TypeScript-style modifiers that may prefix
+// class members and constructor parameters. Gecko's visibility is controlled
+// by export, so the modifiers are syntax sugar only.
+func gkIsClassModifier(text string) bool {
+	switch (text) {
+	case "public", "private", "protected", "readonly": {
+		return true
+	}
+	}
+	return false
+}
+
+// gkClassFields returns the declared fields plus the fields introduced by
+// TypeScript-style parameter properties and by this.field assignments in the
+// constructor. A modifier-marked parameter is promoted unless it is already
+// assigned to a differently named field.
 func gkClassFields(class *gkClass) ([]gkField, map[string]string) {
 	fields := append([]gkField{}, class.fields...)
 	assignments := []gkAssign{}
@@ -2941,6 +2982,10 @@ func gkClassFields(class *gkClass) ([]gkField, map[string]string) {
 	fieldTypes := map[string]string{}
 	for (_, field := range fields) {
 		fieldTypes[field.name] = gkMapTypeTokens(field.typeTokens)
+	}
+	assignedParams := map[string]bool{}
+	for (_, assign := range assignments) {
+		assignedParams[assign.param] = true
 	}
 	paramTypes := map[string]string{}
 	if (ctor := gkConstructor(class); ctor != nil) {
@@ -2970,6 +3015,19 @@ func gkClassFields(class *gkClass) ([]gkField, map[string]string) {
 		}
 		fields = append(fields, gkField{name: assign.field, typeTokens: []gkToken{{kind: gkTokenIdent, text: typ}}})
 		fieldTypes[assign.field] = typ
+	}
+	if (ctor := gkConstructor(class); ctor != nil) {
+		for (_, param := range ctor.params) {
+			if (!param.property || param.name == "_" || fieldTypes[param.name] != "" || assignedParams[param.name]) {
+				continue
+			}
+			typ := paramTypes[param.name]
+			if (typ == "") {
+				typ = "interface{}"
+			}
+			fields = append(fields, gkField{name: param.name, typeTokens: []gkToken{{kind: gkTokenIdent, text: typ}}})
+			fieldTypes[param.name] = typ
+		}
 	}
 	return fields, paramTypes
 }
@@ -3033,6 +3091,23 @@ func (p *gkPrinter) emitClass(class *gkClass, names *gkNameMap) {
 		p.out.WriteString("\t_geckoThis." + parentName + " = *new" + gkTitle(parentName) + "()\n")
 	}
 	if (ctor != nil) {
+		fieldNames := map[string]bool{}
+		for (_, field := range fields) {
+			fieldNames[field.name] = true
+		}
+		assignments := []gkAssign{}
+		gkScanAssignments(ctor.body.stmts, &assignments)
+		assignedParams := map[string]bool{}
+		for (_, assign := range assignments) {
+			assignedParams[assign.param] = true
+		}
+		for (_, param := range ctor.params) {
+			if (!param.property || param.name == "_" || !fieldNames[param.name] || assignedParams[param.name]) {
+				continue
+			}
+			name := gkNameOrLower(param.name, names)
+			p.out.WriteString("\t_geckoThis." + name + " = " + name + "\n")
+		}
 		p.receiver = "_geckoThis"
 		p.parent = parentName
 		p.inCtor = true

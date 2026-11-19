@@ -37,7 +37,7 @@ O comando também faz parte de `make test`.
 | `template_strings.gk` | template strings com `${...}`: variáveis, expressões, strings, ternários e templates aninhados |
 | `interfaces.gk` | `interface` com campos `:`, receivers com `:`, métodos com resultado, ponteiros, `Stringer`, `export` de método e campos |
 | `native_interface.gk` | `interface` nativa, tipos `String`/`Number`, `export` de tipo e campos |
-| `classes.gk` | `class`, campos com `:`, `constructor`, `new`, `this`, resultado de método, inferência de campos, construtor opcional |
+| `classes.gk` | `class`, campos com `:`, `constructor`, parâmetros-propriedade (`public`), `new`, `this`, resultado de método, inferência de campos, construtor opcional |
 | `inheritance.gk` | `extends`, `super`, herança de campos e métodos |
 | `generics.gk` | funções e tipos genéricos com `T: Constraint`, constraints, campos tipados |
 | `errors.gk` | retorno `error`, receiver tipado, `errors.New` com template string, `panic`, `recover`, `defer` |

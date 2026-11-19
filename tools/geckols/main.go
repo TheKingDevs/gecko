@@ -49,7 +49,8 @@ var keywords = map[string]bool{
 	"else": true, "export": true, "extends": true, "false": true,
 	"finally": true, "for": true, "func": true, "go": true, "if": true,
 	"import": true, "interface": true, "new": true, "nil": true,
-	"package": true, "range": true, "return": true, "select": true,
+	"package": true, "private": true, "protected": true, "public": true,
+	"range": true, "readonly": true, "return": true, "select": true,
 	"super": true, "switch": true, "this": true, "throw": true,
 	"true": true, "try": true, "type": true, "var": true, "while": true,
 }

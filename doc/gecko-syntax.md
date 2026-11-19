@@ -273,15 +273,12 @@ follow the same visibility rule as top-level declarations.
 A `class` groups fields and methods. The `constructor` is optional and is
 called with `new ClassName(...)`. Inside methods and constructors, `this`
 refers to the instance. There is no need to declare a variable before calling
-the constructor: `new Person("Ana", 20)` creates the instance directly.
+the constructor: `new Person("Ana", 20)` creates the instance directly and can
+be chained with `.greet()`.
 
 ```gecko
 class Person {
-	name: String
-
-	constructor(name: String, age: Number) {
-		this.name = name
-	}
+	constructor(public name: String, public age: Number) {}
 
 	greet(): String {
 		println(this.name)
@@ -291,11 +288,20 @@ class Person {
 
 var person = new Person("Ana", 30)
 person.greet()
+println(new Person("Bia", 20).greet())
 ```
 
-Fields may be declared before the constructor, or introduced by `this.field =
-value` inside it. Parameter types are optional; they are inferred from a
-declared field with the same name when possible, otherwise they use the
+A constructor parameter marked with `public`, `private`, `protected` or
+`readonly` becomes a field automatically, like a TypeScript parameter property:
+`name` and `age` above need neither a field declaration nor a `this.name =
+name` assignment. Unmarked parameters remain local to the constructor. Gecko
+visibility is still controlled by `export`, so these modifiers are syntax sugar
+for field promotion. A parameter that is explicitly assigned to a differently
+named field (`this.fullName = name`) is not promoted a second time.
+
+Fields may still be declared before the constructor, or introduced by
+`this.field = value` inside it. When a parameter has no type, it is inferred
+from a declared field with the same name when possible, otherwise it uses the
 backing `interface{}` type.
 
 Inheritance uses `extends`. An optional `super(...)` call in the constructor
@@ -304,11 +310,7 @@ constructor of a class that has `extends`.
 
 ```gecko
 class Animal {
-	name: String
-
-	constructor(name: String) {
-		this.name = name
-	}
+	constructor(public name: String) {}
 
 	speak() {
 		println(this.name)
