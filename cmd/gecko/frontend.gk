@@ -172,6 +172,7 @@ type gkStmt interface {
 }
 
 type gkFile struct {
+	file  string
 	decls []gkDecl
 }
 
@@ -277,8 +278,102 @@ func (p *gkParser) skipNewlines() {
 	}
 }
 
+// gkNextTokenIndex returns the next significant token, skipping newlines and
+// comments. Raw token slices (conditions, simple statements, headers) are not
+// parsed statement by statement, so control keywords hidden inside them need
+// the same mandatory-parentheses check as the rest of the source.
+func gkNextTokenIndex(tokens []gkToken, from int) int {
+	for (i := from; i < len(tokens); i++) {
+		if (tokens[i].kind == gkTokenNewline || tokens[i].kind == gkTokenComment) {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+func gkPrevSignificant(tokens []gkToken, from int) (gkToken, bool) {
+	for (i := from - 1; i >= 0; i--) {
+		if (tokens[i].kind == gkTokenNewline || tokens[i].kind == gkTokenComment) {
+			continue
+		}
+		return tokens[i], true
+	}
+	return gkToken{}, false
+}
+
+// gkFindCaseColonTokens finds the ':' that ends a case expression, skipping
+// balanced parentheses and brackets. It mirrors the textual translator so
+// nested expressions such as case f(x): are accepted.
+func gkFindCaseColonTokens(tokens []gkToken, from int) int {
+	paren, bracket := 0, 0
+	for (i := from; i < len(tokens); i++) {
+		tok := tokens[i]
+		if (tok.kind == gkTokenNewline || tok.kind == gkTokenComment) {
+			continue
+		}
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(": {
+			paren++
+		}
+		case ")": {
+			if (paren > 0) {
+				paren--
+			}
+		}
+		case "[": {
+			bracket++
+		}
+		case "]": {
+			if (bracket > 0) {
+				bracket--
+			}
+		}
+		case ":": {
+			if (paren == 0 && bracket == 0) {
+				return i
+			}
+		}
+		case "{", "}": {
+			return -1
+		}
+		}
+	}
+	return -1
+}
+
+func (p *gkParser) checkRaw(tokens []gkToken) error {
+	for (i, tok := range tokens) {
+		if (tok.kind != gkTokenIdent) {
+			continue
+		}
+		switch (tok.text) {
+		case "if", "for", "while", "switch": {
+			next := gkNextTokenIndex(tokens, i+1)
+			if (next < 0 || tokens[next].kind != gkTokenPunct || tokens[next].text != "(") {
+				return p.fail(tok, "%s requires parentheses: use %s (...) { ... }", tok.text, tok.text)
+			}
+		}
+		case "case", "default": {
+			colon := gkFindCaseColonTokens(tokens, i+1)
+			if (colon < 0 || tokens[colon].kind != gkTokenPunct || tokens[colon].text != ":") {
+				return p.fail(tok, "missing ':' after %s", tok.text)
+			}
+			block := gkNextTokenIndex(tokens, colon+1)
+			if (block < 0 || tokens[block].kind != gkTokenPunct || tokens[block].text != "{") {
+				return p.fail(tok, "%s clause requires a braced block: use %s <expr>: { ... }", tok.text, tok.text)
+			}
+		}
+		}
+	}
+	return nil
+}
+
 func (p *gkParser) parseFile() (*gkFile, error) {
-	file := &gkFile{}
+	file := &gkFile{file: p.file}
 	for (p.cur().kind != gkTokenEOF) {
 		p.skipNewlines()
 		if (p.cur().kind == gkTokenEOF) {
@@ -297,7 +392,10 @@ func (p *gkParser) parseFile() (*gkFile, error) {
 		for (p.cur().kind != gkTokenEOF) {
 			tok := p.cur()
 			if (depth == 0 && tok.kind == gkTokenIdent && tok.text == "func") {
-				break
+				prev, hasPrev := gkPrevSignificant(p.tokens, p.pos)
+				if (!hasPrev || (prev.text != "=" && prev.text != ",")) {
+					break
+				}
 			}
 			p.advance()
 			if (tok.kind == gkTokenPunct && tok.text == "{") {
@@ -306,28 +404,73 @@ func (p *gkParser) parseFile() (*gkFile, error) {
 				depth--
 			}
 		}
-		file.decls = append(file.decls, gkDecl{header: p.tokens[start:p.pos]})
+		header := p.tokens[start:p.pos]
+		if (err := p.checkRaw(header); err != nil) {
+			return nil, err
+		}
+		file.decls = append(file.decls, gkDecl{header: header})
 	}
 	return file, nil
 }
 
-func (p *gkParser) parseDecl() (*gkDecl, error) {
-	start := p.pos
+// gkSkipBraceGroup consumes a balanced { ... } group inside a declaration
+// header, such as the body of an interface or struct type.
+func (p *gkParser) gkSkipBraceGroup() {
 	depth := 0
 	for (p.cur().kind != gkTokenEOF) {
 		tok := p.cur()
+		p.advance()
 		if (tok.kind == gkTokenPunct && tok.text == "{") {
-			headerEnd := p.pos
-			body, err := p.parseBlock()
-			if (err != nil) {
-				return nil, err
-			}
-			return &gkDecl{header: p.tokens[start:headerEnd], body: body}, nil
-		}
-		if (tok.kind == gkTokenPunct && tok.text == "(") {
 			depth++
-		} else if (tok.kind == gkTokenPunct && tok.text == ")") {
+		} else if (tok.kind == gkTokenPunct && tok.text == "}" && depth > 0) {
 			depth--
+			if (depth == 0) {
+				return
+			}
+		}
+	}
+}
+
+func (p *gkParser) parseDecl() (*gkDecl, error) {
+	start := p.pos
+	parenDepth, bracketDepth := 0, 0
+	for (p.cur().kind != gkTokenEOF) {
+		tok := p.cur()
+		if (tok.kind == gkTokenPunct && tok.text == "{") {
+			prev, hasPrev := gkPrevSignificant(p.tokens, p.pos)
+			typeLiteral := hasPrev && (prev.text == "struct" || prev.text == "interface")
+			if (parenDepth == 0 && bracketDepth == 0 && !typeLiteral) {
+				headerEnd := p.pos
+				body, err := p.parseBlock()
+				if (err != nil) {
+					return nil, err
+				}
+				header := p.tokens[start:headerEnd]
+				if (err := p.checkRaw(header); err != nil) {
+					return nil, err
+				}
+				return &gkDecl{header: header, body: body}, nil
+			}
+			p.gkSkipBraceGroup()
+			continue
+		}
+		switch (tok.text) {
+		case "(": {
+			parenDepth++
+		}
+		case ")": {
+			if (parenDepth > 0) {
+				parenDepth--
+			}
+		}
+		case "[": {
+			bracketDepth++
+		}
+		case "]": {
+			if (bracketDepth > 0) {
+				bracketDepth--
+			}
+		}
 		}
 		p.advance()
 	}
@@ -404,7 +547,11 @@ func (p *gkParser) parseStmt() (gkStmt, error) {
 	if (p.pos == start) {
 		p.advance()
 	}
-	return &gkSimple{tokens: p.tokens[start:p.pos]}, nil
+	tokens := p.tokens[start:p.pos]
+	if (err := p.checkRaw(tokens); err != nil) {
+		return nil, err
+	}
+	return &gkSimple{tokens: tokens}, nil
 }
 
 func (p *gkParser) parseParens(keyword gkToken) ([]gkToken, error) {
@@ -423,6 +570,9 @@ func (p *gkParser) parseParens(keyword gkToken) ([]gkToken, error) {
 			depth--
 			if (depth == 0) {
 				cond := p.tokens[start:p.pos]
+				if (err := p.checkRaw(cond); err != nil) {
+					return nil, err
+				}
 				p.advance()
 				return cond, nil
 			}
@@ -544,7 +694,11 @@ func (p *gkParser) parseSwitch() (*gkSwitch, error) {
 			for (p.cur().kind != gkTokenEOF) {
 				tok := p.cur()
 				if (depth == 0 && tok.kind == gkTokenPunct && tok.text == ":") {
-					clause.label = p.tokens[start:p.pos]
+					label := p.tokens[start:p.pos]
+					if (err := p.checkRaw(label); err != nil) {
+						return nil, err
+					}
+					clause.label = label
 					p.advance()
 					break
 				}
@@ -584,12 +738,27 @@ func (p *gkParser) parseSwitch() (*gkSwitch, error) {
 // --- Printer -------------------------------------------------------------
 
 type gkPrinter struct {
-	src []byte
-	out *strings.Builder
+	src    []byte
+	out    *strings.Builder
+	goMode bool
+	file   string
+	err    error
 }
 
 func gkPrint(src []byte, file *gkFile) []byte {
-	p := &gkPrinter{src: src, out: &strings.Builder{}}
+	out, _ := gkPrintMode(src, file, false)
+	return out
+}
+
+// gkEmitGo lowers the Gecko AST to Go source. The native AST, not a textual
+// rewriter of the whole file, decides where control syntax changes; opaque
+// token regions (expressions, function literals) are lowered in place.
+func gkEmitGo(src []byte, file *gkFile) ([]byte, error) {
+	return gkPrintMode(src, file, true)
+}
+
+func gkPrintMode(src []byte, file *gkFile, goMode bool) ([]byte, error) {
+	p := &gkPrinter{src: src, out: &strings.Builder{}, goMode: goMode, file: file.file}
 	for (i, decl := range file.decls) {
 		if (i > 0) {
 			p.out.WriteString("\n\n")
@@ -601,7 +770,7 @@ func gkPrint(src []byte, file *gkFile) []byte {
 		}
 	}
 	p.out.WriteByte('\n')
-	return []byte(p.out.String())
+	return []byte(p.out.String()), p.err
 }
 
 func (p *gkPrinter) raw(tokens []gkToken) {
@@ -613,7 +782,29 @@ func (p *gkPrinter) raw(tokens []gkToken) {
 	if (start < 0 || end > len(p.src) || start > end) {
 		return
 	}
-	p.out.Write(bytesTrimSpace(p.src[start:end]))
+	data := bytesTrimSpace(p.src[start:end])
+	if (p.goMode) {
+		text, err := gkTranslateSyntax(data, p.file)
+		if (err != nil) {
+			if (p.err == nil) {
+				if (syn, ok := err.(*gkSyntaxError); ok) {
+					first := tokens[0]
+					line := first.line + syn.line - 1
+					col := syn.col
+					if (syn.line == 1) {
+						col = first.col + syn.col - 1
+					}
+					p.err = &gkError{file: p.file, line: line, col: col, msg: syn.msg}
+				} else {
+					p.err = err
+				}
+			}
+			return
+		}
+		p.out.Write(text)
+		return
+	}
+	p.out.Write(data)
 }
 
 func bytesTrimSpace(data []byte) []byte {
@@ -641,9 +832,15 @@ func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
 		p.raw(node.tokens)
 	}
 	case *gkIf: {
-		p.out.WriteString("if (")
+		p.out.WriteString("if ")
+		if (!p.goMode) {
+			p.out.WriteByte('(')
+		}
 		p.raw(node.cond)
-		p.out.WriteString(") ")
+		if (!p.goMode) {
+			p.out.WriteByte(')')
+		}
+		p.out.WriteByte(' ')
 		p.block(node.body, indent)
 		if (node.elseIf != nil) {
 			p.out.WriteString(" else ")
@@ -654,20 +851,43 @@ func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
 		}
 	}
 	case *gkFor: {
-		p.out.WriteString("for (")
-		p.raw(node.cond)
-		p.out.WriteString(") ")
+		p.out.WriteString("for ")
+		if (!p.goMode) {
+			p.out.WriteByte('(')
+		}
+		if (len(node.cond) > 0) {
+			p.raw(node.cond)
+		}
+		if (!p.goMode) {
+			p.out.WriteString(") ")
+		} else if (len(node.cond) > 0) {
+			p.out.WriteByte(' ')
+		}
 		p.block(node.body, indent)
 	}
 	case *gkWhile: {
-		p.out.WriteString("while (")
-		p.raw(node.cond)
-		p.out.WriteString(") ")
+		if (p.goMode) {
+			p.out.WriteString("for ")
+			if (len(node.cond) > 0) {
+				p.raw(node.cond)
+				p.out.WriteByte(' ')
+			}
+		} else {
+			p.out.WriteString("while (")
+			p.raw(node.cond)
+			p.out.WriteString(") ")
+		}
 		p.block(node.body, indent)
 	}
 	case *gkSwitch: {
 		if (node.sel) {
 			p.out.WriteString("select")
+		} else if (p.goMode) {
+			p.out.WriteString("switch ")
+			if (len(node.tag) > 0) {
+				p.raw(node.tag)
+				p.out.WriteByte(' ')
+			}
 		} else {
 			p.out.WriteString("switch (")
 			p.raw(node.tag)

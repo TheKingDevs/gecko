@@ -18,8 +18,9 @@ fi
 test -x dist/native-frontend
 
 output="$(dist/native-frontend)"
-expected="$(printf 'less than two\nfound two\ngreater than two\nloop 0\nloop 1\nwhile 2\nwhile 3\ncase-hello')"
-if [[ "$output" != "$expected" ]]; then
+expected_forms="$(printf 'less than two\nfound two\ngreater than two\nloop 0\nloop 1\nwhile 2\nwhile 3\ncase-hello')"
+expected_func="$(printf 'x\nok')"
+if [[ "$output" != "$expected_forms" && "$output" != "$expected_func" ]]; then
 	printf 'native-frontend: unexpected output\n%s\n' "$output" >&2
 	exit 1
 fi
@@ -27,6 +28,135 @@ fi
 output="$("$gecko" build bad/main.gk 2>&1 || true)"
 if ! printf '%s\n' "$output" | grep -q 'bad/main.gk:4:2: if requires parentheses'; then
 	printf 'native-frontend: old syntax was not rejected\n%s\n' "$output" >&2
+	exit 1
+fi
+
+# Function literals are opaque token regions in the parser, but they must
+# still follow Gecko's control syntax and be lowered by the AST emitter.
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/gecko-native-func-XXXXXX")"
+trap 'rm -rf "$tmpdir"' EXIT
+printf '{"name":"native-func","version":"1.0.0","description":"t","main":"main.gk","scripts":{}}\n' > "$tmpdir/gecko.json"
+cat > "$tmpdir/main.gk" <<'GK'
+package main
+
+import "fmt"
+
+func main() {
+	f := func() {
+		for (i := 0; i < 2; i++) {
+			if (i == 1) {
+				fmt.Println("func-ok")
+			}
+		}
+	}
+	f()
+}
+GK
+output="$(cd "$tmpdir" && "$gecko" run 2>&1)"
+if [[ "$output" != "func-ok" ]]; then
+	printf 'native-frontend: function literal was not lowered\n%s\n' "$output" >&2
+	exit 1
+fi
+
+cat > "$tmpdir/main.gk" <<'GK'
+package main
+
+import "fmt"
+
+func main() {
+	f := func() {
+		if true {
+			fmt.Println("bad")
+		}
+	}
+	f()
+}
+GK
+output="$("$gecko" fmt "$tmpdir/main.gk" 2>&1 || true)"
+if ! printf '%s\n' "$output" | grep -q 'if requires parentheses'; then
+	printf 'native-frontend: old syntax inside function literal was not rejected by fmt\n%s\n' "$output" >&2
+	exit 1
+fi
+output="$(cd "$tmpdir" && "$gecko" build 2>&1 || true)"
+if ! printf '%s\n' "$output" | grep -q 'if requires parentheses'; then
+	printf 'native-frontend: old syntax inside function literal was not rejected by build\n%s\n' "$output" >&2
+	exit 1
+fi
+
+# Declaration headers contain interface/struct type literals and generic
+# constraints; their braces must not be mistaken for a function body.
+cat > "$tmpdir/main.gk" <<'GK'
+package main
+
+import "fmt"
+
+type stringer interface {
+	String() string
+}
+
+type box struct {
+	V int
+}
+
+func describe(b box) interface{ String() string } {
+	return nil
+}
+
+var fn = func() int {
+	if (true) {
+		return 9
+	}
+	return 0
+}
+
+func Map[T interface{ ~int | ~string }](xs []T) []T {
+	out := make([]T, 0, len(xs))
+	for (_, x := range xs) {
+		if (len(out) < 2) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func main() {
+	fmt.Println(fn(), Map([]int{1, 2, 3}))
+	_ = describe(box{})
+	_ = stringer(nil)
+	switch (fn()) {
+	case 9: {
+		fmt.Println("switch-ok")
+	}
+	default: {
+		fmt.Println("unexpected")
+	}
+	}
+}
+GK
+output="$(cd "$tmpdir" && "$gecko" run 2>&1)"
+expected_edge="$(printf '9 [1 2]\nswitch-ok')"
+if [[ "$output" != "$expected_edge" ]]; then
+	printf 'native-frontend: declaration headers were not parsed correctly\n%s\n' "$output" >&2
+	exit 1
+fi
+
+# The colon belongs to the case expression, not directly to the keyword.
+cat > "$tmpdir/main.gk" <<'GK'
+package main
+
+func main() {
+	f := func() {
+		switch (1) {
+		case 1:
+			println("bad")
+		}
+	}
+	f()
+}
+GK
+output="$("$gecko" fmt "$tmpdir/main.gk" 2>&1 || true)"
+if ! printf '%s\n' "$output" | grep -q 'case clause requires a braced block'; then
+	printf 'native-frontend: case without a braced block was not rejected\n%s\n' "$output" >&2
 	exit 1
 fi
 

@@ -81,7 +81,10 @@ gecko fmt main.gk
 gecko fmt -w .
 ```
 
-The parser produces a Gecko AST and Gecko diagnostics. The temporary Go
-emitted by the current backend bridge is an implementation detail, not the
-source language; the bridge will be replaced by the in-memory compiler path
-without changing the syntax described here.
+The parser produces a Gecko AST and Gecko diagnostics. The AST also drives the
+backend bridge: control statements are lowered from parsed nodes, while opaque
+expression regions such as function literals and case expressions are lowered
+in place. Syntax checks therefore apply inside function literals too. The
+temporary Go emitted by the bridge is an implementation detail, not the source
+language; the bridge will be replaced by the in-memory compiler path without
+changing the syntax described here.
