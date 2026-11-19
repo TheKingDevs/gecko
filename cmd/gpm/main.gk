@@ -1,0 +1,841 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// gpm is the Gecko Package Manager. It resolves, installs, and locks packages
+// without depending on the Gecko compiler. The compiler only reads the lockfile
+// produced by gpm.
+
+package main
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+const defaultVersion = "1.0.0"
+
+type packageManagerConfig struct {
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	Registry string `json:"registry"`
+	Cache    string `json:"cache"`
+	Lockfile string `json:"lockfile"`
+}
+
+type projectConfig struct {
+	Name           string                `json:"name"`
+	Version        string                `json:"version"`
+	PackageManager packageManagerConfig  `json:"packageManager"`
+	Lockfile       string                `json:"lockfile"`
+}
+
+type dependency struct {
+	Version  string `json:"version"`
+	Sum      string `json:"sum"`
+	GoModSum string `json:"goModSum"`
+	Source   string `json:"source,omitempty"`
+	Path     string `json:"path,omitempty"`
+}
+
+type lockFile struct {
+	Name            string                 `json:"name"`
+	LockfileVersion int                    `json:"lockfileVersion"`
+	GeneratedFrom   []string               `json:"generatedFrom,omitempty"`
+	PackageManager  packageManagerConfig   `json:"packageManager,omitempty"`
+	Dependencies    map[string]dependency  `json:"dependencies"`
+}
+
+type registryInfo struct {
+	Version  string `json:"Version"`
+	Sum      string `json:"Sum"`
+	GoModSum string `json:"GoModSum"`
+	Source   string `json:"Source"`
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+
+	command := os.Args[1]
+	args := os.Args[2:]
+
+	var err error
+	switch command {
+	case "help", "-h", "--help":
+		usage()
+	case "version":
+		err = runVersion()
+	case "init":
+		err = runInit(args)
+	case "add":
+		err = runAdd(args)
+	case "remove", "rm":
+		err = runRemove(args)
+	case "install":
+		err = runInstall(args)
+	case "update":
+		err = runUpdate(args)
+	case "list", "ls":
+		err = runList(args)
+	case "verify":
+		err = runVerify(args)
+	case "clean":
+		err = runClean(args)
+	default:
+		fmt.Fprintf(os.Stderr, "gpm: unknown command %q\n\n", command)
+		usage()
+		os.Exit(2)
+	}
+
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gpm:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	version := defaultVersion
+	if _, cfg, err := findConfig("."); err == nil && cfg.PackageManager.Version != "" {
+		version = cfg.PackageManager.Version
+	}
+	fmt.Fprintf(os.Stderr, `gpm %s — Gecko Package Manager
+
+Usage:
+  gpm <command> [options] [arguments]
+
+Commands:
+  init [dir]                 Create gecko-lock.json if it does not exist.
+  add <spec>...              Add packages and install them into the cache.
+  remove <module>...         Remove packages from the lockfile.
+  install [module]...        Install every locked package, or only the given ones.
+  update <module>...         Re-resolve packages to their latest version.
+  list                       List locked packages.
+  verify                     Recheck cached package checksums.
+  clean                      Remove the local package cache.
+  version                    Show the gpm version from gecko.json.
+  help                       Show this message.
+
+Package specs:
+  module[@version]           Resolve through the Gecko registry.
+  module=./path              Use a local directory as the package source.
+  module=git+https://host/repo Clone a Git repository.
+  module=https://host/pkg.tar.gz Download a gzipped tar archive.
+
+Environment:
+  GKPMREGISTRY, GKPMCACHE
+
+`, version)
+}
+
+func runVersion() error {
+	_, cfg, err := findConfig(".")
+	if err != nil {
+		return err
+	}
+	version := cfg.PackageManager.Version
+	if version == "" {
+		version = defaultVersion
+	}
+	fmt.Printf("gpm %s\n", version)
+	if cfg.Version != "" {
+		fmt.Printf("gecko %s\n", cfg.Version)
+	}
+	return nil
+}
+
+func runInit(args []string) error {
+	dir := "."
+	if len(args) > 0 {
+		dir = args[0]
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+
+	configPath := filepath.Join(dir, "gecko.json")
+	if _, err := os.Stat(configPath); errors.Is(err, os.ErrNotExist) {
+		cfg := projectConfig{
+			Name:    sanitize(filepath.Base(dir)),
+			Version: defaultVersion,
+			PackageManager: packageManagerConfig{
+				Name:     "gpm",
+				Version:  defaultVersion,
+				Registry: "https://registry.gecko.dev",
+				Cache:    ".gecko/packages",
+				Lockfile: "gecko-lock.json",
+			},
+			Lockfile: "gecko-lock.json",
+		}
+		if cfg.Name == "" {
+			cfg.Name = "gecko-app"
+		}
+		if err := writeJSON(configPath, cfg); err != nil {
+			return err
+		}
+	}
+
+	configPath, cfg, err := findConfig(dir)
+	if err != nil {
+		return err
+	}
+	lockPath := lockPathFor(configPath, cfg)
+	if _, err := os.Stat(lockPath); err == nil {
+		return fmt.Errorf("%s already exists", lockPath)
+	}
+	lock := newLock(cfg)
+	return writeJSON(lockPath, lock)
+}
+
+func runAdd(args []string) error {
+	if len(args) == 0 {
+		return errors.New("gpm add requires at least one package spec")
+	}
+	configPath, cfg, err := findConfig(".")
+	if err != nil {
+		return err
+	}
+	lock, err := loadLock(configPath, cfg)
+	if err != nil {
+		return err
+	}
+	cache := cacheRoot(configPath, cfg)
+
+	for _, spec := range args {
+		name, requested, explicitSource := parseSpec(spec)
+		if name == "" {
+			return fmt.Errorf("invalid package spec %q", spec)
+		}
+		if dep, ok := lock.Dependencies[name]; ok && requested != "" && requested != "latest" && dep.Version != "" {
+			continue
+		}
+		version := requested
+		if version == "" || version == "latest" {
+			version = "latest"
+		}
+		source := explicitSource
+		if source == "" {
+			source = sourceFromSpec(name)
+		}
+		dep, err := resolvePackage(cfg, name, version, source)
+		if err != nil {
+			return fmt.Errorf("resolve %s: %w", name, err)
+		}
+		if err := installPackage(cache, name, &dep); err != nil {
+			return fmt.Errorf("install %s: %w", name, err)
+		}
+		lock.Dependencies[name] = dep
+		fmt.Printf("gpm: added %s@%s\n", name, dep.Version)
+	}
+
+	return writeJSON(lockPathFor(configPath, cfg), lock)
+}
+
+func runRemove(args []string) error {
+	if len(args) == 0 {
+		return errors.New("gpm remove requires at least one module name")
+	}
+	configPath, cfg, err := findConfig(".")
+	if err != nil {
+		return err
+	}
+	lock, err := loadLock(configPath, cfg)
+	if err != nil {
+		return err
+	}
+	for _, name := range args {
+		if _, ok := lock.Dependencies[name]; !ok {
+			return fmt.Errorf("package %q is not locked", name)
+		}
+		delete(lock.Dependencies, name)
+		fmt.Printf("gpm: removed %s\n", name)
+	}
+	return writeJSON(lockPathFor(configPath, cfg), lock)
+}
+
+func runInstall(args []string) error {
+	configPath, cfg, err := findConfig(".")
+	if err != nil {
+		return err
+	}
+	lock, err := loadLock(configPath, cfg)
+	if err != nil {
+		return err
+	}
+	cache := cacheRoot(configPath, cfg)
+
+	names := sortedNames(lock.Dependencies)
+	if len(args) > 0 {
+		names = args
+	}
+	changed := false
+	for _, name := range names {
+		dep, ok := lock.Dependencies[name]
+		if !ok {
+			return fmt.Errorf("package %q is not locked", name)
+		}
+		if dep.Source == "" && dep.Path == "" {
+			fmt.Printf("gpm: %s is checksum-only; no source to install\n", name)
+			continue
+		}
+		if err := installPackage(cache, name, &dep); err != nil {
+			return fmt.Errorf("install %s: %w", name, err)
+		}
+		lock.Dependencies[name] = dep
+		changed = true
+		fmt.Printf("gpm: installed %s@%s\n", name, dep.Version)
+	}
+	if changed {
+		return writeJSON(lockPathFor(configPath, cfg), lock)
+	}
+	return nil
+}
+
+func runUpdate(args []string) error {
+	if len(args) == 0 {
+		return errors.New("gpm update requires at least one module name")
+	}
+	configPath, cfg, err := findConfig(".")
+	if err != nil {
+		return err
+	}
+	lock, err := loadLock(configPath, cfg)
+	if err != nil {
+		return err
+	}
+	cache := cacheRoot(configPath, cfg)
+
+	for _, name := range args {
+		old, ok := lock.Dependencies[name]
+		if !ok {
+			return fmt.Errorf("package %q is not locked", name)
+		}
+		dep, err := resolvePackage(cfg, name, "latest", old.Source)
+		if err != nil {
+			return fmt.Errorf("resolve %s: %w", name, err)
+		}
+		if err := installPackage(cache, name, &dep); err != nil {
+			return fmt.Errorf("install %s: %w", name, err)
+		}
+		lock.Dependencies[name] = dep
+		fmt.Printf("gpm: updated %s@%s\n", name, dep.Version)
+	}
+	return writeJSON(lockPathFor(configPath, cfg), lock)
+}
+
+func runList(args []string) error {
+	configPath, cfg, err := findConfig(".")
+	if err != nil {
+		return err
+	}
+	lock, err := loadLock(configPath, cfg)
+	if err != nil {
+		return err
+	}
+	for _, name := range sortedNames(lock.Dependencies) {
+		dep := lock.Dependencies[name]
+		source := dep.Source
+		if source == "" {
+			source = "registry"
+		}
+		fmt.Printf("%s@%s\t%s\t%s\n", name, dep.Version, source, dep.Path)
+	}
+	return nil
+}
+
+func runVerify(args []string) error {
+	configPath, cfg, err := findConfig(".")
+	if err != nil {
+		return err
+	}
+	lock, err := loadLock(configPath, cfg)
+	if err != nil {
+		return err
+	}
+	names := sortedNames(lock.Dependencies)
+	if len(args) > 0 {
+		names = args
+	}
+	for _, name := range names {
+		dep, ok := lock.Dependencies[name]
+		if !ok {
+			return fmt.Errorf("package %q is not locked", name)
+		}
+		if dep.Path == "" {
+			fmt.Printf("gpm: %s checksum-only (skipped)\n", name)
+			continue
+		}
+		sum, err := hashDir(dep.Path)
+		if err != nil {
+			return err
+		}
+		if sum != dep.Sum {
+			return fmt.Errorf("checksum mismatch for %s: got %s, want %s", name, sum, dep.Sum)
+		}
+		fmt.Printf("gpm: %s ok\n", name)
+	}
+	return nil
+}
+
+func runClean(args []string) error {
+	configPath, cfg, err := findConfig(".")
+	if err != nil {
+		return err
+	}
+	cache := cacheRoot(configPath, cfg)
+	if err := os.RemoveAll(cache); err != nil {
+		return err
+	}
+	fmt.Printf("gpm: cleaned %s\n", cache)
+	return nil
+}
+
+func findConfig(start string) (string, *projectConfig, error) {
+	dir, err := filepath.Abs(start)
+	if err != nil {
+		return "", nil, err
+	}
+	for {
+		path := filepath.Join(dir, "gecko.json")
+		if data, err := os.ReadFile(path); err == nil {
+			var cfg projectConfig
+			if err := json.Unmarshal(data, &cfg); err != nil {
+				return "", nil, fmt.Errorf("invalid %s: %w", path, err)
+			}
+			return path, &cfg, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", nil, errors.New("gecko.json not found; run gpm init")
+}
+
+func lockPathFor(configPath string, cfg *projectConfig) string {
+	name := cfg.Lockfile
+	if cfg.PackageManager.Lockfile != "" {
+		name = cfg.PackageManager.Lockfile
+	}
+	if name == "" {
+		name = "gecko-lock.json"
+	}
+	if filepath.IsAbs(name) {
+		return name
+	}
+	return filepath.Join(filepath.Dir(configPath), name)
+}
+
+func newLock(cfg *projectConfig) lockFile {
+	return lockFile{
+		Name:            cfg.Name,
+		LockfileVersion: 1,
+		GeneratedFrom:   []string{"https://github.com/TheKingDevs/gecko"},
+		PackageManager:  cfg.PackageManager,
+		Dependencies:    map[string]dependency{},
+	}
+}
+
+func loadLock(configPath string, cfg *projectConfig) (lockFile, error) {
+	path := lockPathFor(configPath, cfg)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return newLock(cfg), nil
+	}
+	if err != nil {
+		return lockFile{}, err
+	}
+	var lock lockFile
+	if err := json.Unmarshal(data, &lock); err != nil {
+		return lockFile{}, fmt.Errorf("invalid %s: %w", path, err)
+	}
+	if lock.Dependencies == nil {
+		lock.Dependencies = map[string]dependency{}
+	}
+	if lock.PackageManager.Name == "" {
+		lock.PackageManager = cfg.PackageManager
+	}
+	return lock, nil
+}
+
+func cacheRoot(configPath string, cfg *projectConfig) string {
+	cache := os.Getenv("GKPMCACHE")
+	if cache == "" {
+		cache = cfg.PackageManager.Cache
+	}
+	if cache == "" {
+		cache = ".gecko/packages"
+	}
+	if filepath.IsAbs(cache) {
+		return cache
+	}
+	return filepath.Join(filepath.Dir(configPath), cache)
+}
+
+// parseSpec accepts:
+//   module[@version]
+//   git+https://host/repo[@version]
+//   module=./local/path[@version]
+//   module=git+https://host/repo[@version]
+func parseSpec(spec string) (string, string, string) {
+	rest := spec
+	explicitSource := ""
+
+	if eq := strings.Index(rest, "="); eq > 0 {
+		explicitSource = rest[eq+1:]
+		rest = rest[:eq]
+	}
+
+	version := ""
+	if at := strings.LastIndex(rest, "@"); at > 0 {
+		version = rest[at+1:]
+		rest = rest[:at]
+	} else if at := strings.LastIndex(explicitSource, "@"); at > 0 {
+		version = explicitSource[at+1:]
+		explicitSource = explicitSource[:at]
+	}
+
+	if explicitSource == "" && strings.HasPrefix(rest, "git+") {
+		explicitSource = rest
+	}
+	return rest, version, explicitSource
+}
+
+func sourceFromSpec(name string) string {
+	if name == "" {
+		return ""
+	}
+	if strings.HasPrefix(name, "git+") || strings.Contains(name, "://") {
+		return name
+	}
+	if strings.HasPrefix(name, ".") || filepath.IsAbs(name) {
+		if abs, err := filepath.Abs(name); err == nil {
+			return abs
+		}
+	}
+	return ""
+}
+
+func resolvePackage(cfg *projectConfig, name, version, source string) (dependency, error) {
+	dep := dependency{Version: version, Source: source}
+	if source != "" && sourceFromSpec(source) != "" {
+		if version == "" || version == "latest" {
+			dep.Version = "v0.0.0"
+		}
+		return dep, nil
+	}
+	if version == "latest" {
+		info, err := fetchRegistry(cfg, name, "latest")
+		if err != nil {
+			return dependency{}, err
+		}
+		dep.Version = info.Version
+		dep.Sum = info.Sum
+		dep.GoModSum = info.GoModSum
+		if info.Source != "" {
+			dep.Source = info.Source
+		}
+		return dep, nil
+	}
+	info, err := fetchRegistry(cfg, name, version)
+	if err != nil {
+		return dependency{}, err
+	}
+	dep.Version = info.Version
+	dep.Sum = info.Sum
+	dep.GoModSum = info.GoModSum
+	if info.Source != "" {
+		dep.Source = info.Source
+	}
+	return dep, nil
+}
+
+func fetchRegistry(cfg *projectConfig, module, version string) (registryInfo, error) {
+	registry := os.Getenv("GKPMREGISTRY")
+	if registry == "" {
+		registry = cfg.PackageManager.Registry
+	}
+	if registry == "" {
+		registry = "https://registry.gecko.dev"
+	}
+	registry = strings.TrimRight(registry, "/")
+	url := registry + "/" + module + "/@latest"
+	if version != "" && version != "latest" {
+		url = registry + "/" + module + "/@v/" + version + ".info"
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	response, err := client.Get(url)
+	if err != nil {
+		return registryInfo{}, fmt.Errorf("registry %s unavailable: %w", registry, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return registryInfo{}, fmt.Errorf("registry returned %s", response.Status)
+	}
+	var info registryInfo
+	if err := json.NewDecoder(response.Body).Decode(&info); err != nil {
+		return registryInfo{}, err
+	}
+	if info.Version == "" {
+		info.Version = version
+	}
+	if info.Version == "" {
+		return registryInfo{}, errors.New("registry did not return a version")
+	}
+	return info, nil
+}
+
+func installPackage(cache string, name string, dep *dependency) error {
+	destination := cachePath(cache, name, dep.Version)
+	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+		return err
+	}
+
+	source := dep.Source
+	if source == "" {
+		return nil
+	}
+	if info, err := os.Stat(source); err == nil && info.IsDir() {
+		if err := copyDir(source, destination); err != nil {
+			return err
+		}
+	} else if strings.HasPrefix(source, "git+") {
+		url := strings.TrimPrefix(source, "git+")
+		args := []string{"clone", "--depth", "1"}
+		if dep.Version != "" && dep.Version != "latest" && dep.Version != "local" {
+			args = append(args, "--branch", dep.Version)
+		}
+		args = append(args, url, destination)
+		cmd := exec.Command("git", args...)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			return err
+		}
+	} else if strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://") {
+		if err := downloadArchive(source, destination); err != nil {
+			return err
+		}
+	} else {
+		return fmt.Errorf("unsupported package source %q", source)
+	}
+
+	modFile := filepath.Join(destination, "go.mod")
+	if _, err := os.Stat(modFile); errors.Is(err, os.ErrNotExist) {
+		moduleName := name
+		if strings.HasPrefix(moduleName, "git+") || strings.Contains(moduleName, "://") {
+			moduleName = "gecko.local/" + sanitize(moduleName)
+		}
+		content := fmt.Sprintf("module %s\n\ngo 1.26\n", moduleName)
+		if err := os.WriteFile(modFile, []byte(content), 0o644); err != nil {
+			return err
+		}
+	}
+
+	sum, err := hashDir(destination)
+	if err != nil {
+		return err
+	}
+	dep.Sum = sum
+	dep.Path = destination
+	modSum, err := hashFile(modFile)
+	if err == nil {
+		dep.GoModSum = modSum
+	} else {
+		dep.GoModSum = hashBytes(nil)
+	}
+	return nil
+}
+
+func cachePath(cache, name, version string) string {
+	key := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "@", "_").Replace(name)
+	if version != "" {
+		key += "@" + strings.NewReplacer("/", "_", "\\", "_", ":", "_").Replace(version)
+	}
+	return filepath.Join(cache, key)
+}
+
+func copyDir(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+}
+
+func downloadArchive(url, destination string) error {
+	client := &http.Client{Timeout: 60 * time.Second}
+	response, err := client.Get(url)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("download returned %s", response.Status)
+	}
+	gz, err := gzip.NewReader(response.Body)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	reader := tar.NewReader(gz)
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		clean := filepath.Clean(header.Name)
+		if clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+			continue
+		}
+		parts := strings.Split(filepath.ToSlash(clean), "/")
+		if len(parts) < 2 {
+			continue
+		}
+		rel := filepath.FromSlash(strings.Join(parts[1:], "/"))
+		target := filepath.Join(destination, rel)
+		if !strings.HasPrefix(target, destination+string(os.PathSeparator)) {
+			return fmt.Errorf("unsafe archive path %q", header.Name)
+		}
+		switch header.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			file, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(file, reader); err != nil {
+				file.Close()
+				return err
+			}
+			file.Close()
+		}
+	}
+	return nil
+}
+
+func hashDir(path string) (string, error) {
+	hash := sha256.New()
+	err := filepath.WalkDir(path, func(p string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || !entry.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(path, p)
+		if err != nil {
+			return err
+		}
+		hash.Write([]byte(filepath.ToSlash(rel)))
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		hash.Write(data)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return "h1:" + base64.StdEncoding.EncodeToString(hash.Sum(nil)), nil
+}
+
+func hashFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return hashBytes(data), nil
+}
+
+func hashBytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return "h1:" + base64.StdEncoding.EncodeToString(sum[:])
+}
+
+func sortedNames(deps map[string]dependency) []string {
+	names := make([]string, 0, len(deps))
+	for name := range deps {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func sanitize(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	var b strings.Builder
+	lastDash := false
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+			lastDash = false
+		default:
+			if !lastDash && b.Len() > 0 {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func writeJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return os.WriteFile(path, data, 0o644)
+}
