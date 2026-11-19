@@ -31,7 +31,8 @@ https://github.com/TheKingDevs/gecko/issues using the proposal template.
 
 Read this repository's documentation under `doc/` and the build instructions
 in the README before sending patches. Project metadata and configuration live
-in `gecko.json`; dependencies are locked in `gecko-lock.json`.
+in `gecko.json`; dependencies are locked in `gecko-lock.json` after the first
+`gpm add` or `gpm install`.
 
 Run `make test` before submitting a change and `make build-cross` when the
 change affects portability.

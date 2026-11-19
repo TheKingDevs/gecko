@@ -62,8 +62,14 @@ smoke: build
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
-	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking gpm 1.0.0...$(RESET)"
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking gpm 1.0.0 and lazy lockfile...$(RESET)"
 	@test "$$($(GPM) version | head -1)" = "gpm 1.0.0"
+	@tmpdir="$${TMPDIR:-/tmp}/gecko-gpm-smoke-$$$$"; \
+		mkdir -p "$$tmpdir"; \
+		(cd "$$tmpdir" && "$(abspath $(GPM))" init >/dev/null && test -f gecko.json && test ! -e gecko-lock.json); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
 
 install: build
 	@echo "$(BOLD)$(GREEN)[INSTALL]$(RESET) $(DARK)Installing gecko and gpm into ~/.local/bin...$(RESET)"

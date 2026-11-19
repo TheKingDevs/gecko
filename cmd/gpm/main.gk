@@ -19,6 +19,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,11 +49,14 @@ type projectConfig struct {
 }
 
 type dependency struct {
-	Version  string `json:"version"`
-	Sum      string `json:"sum"`
-	GoModSum string `json:"goModSum"`
-	Source   string `json:"source,omitempty"`
-	Path     string `json:"path,omitempty"`
+	Version     string   `json:"version"`
+	Sum         string   `json:"sum"`
+	GoModSum    string   `json:"goModSum"`
+	Source      string   `json:"source,omitempty"`
+	Path        string   `json:"path,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Versions    []string `json:"versions,omitempty"`
+	Time        string   `json:"time,omitempty"`
 }
 
 type lockFile struct {
@@ -64,10 +68,21 @@ type lockFile struct {
 }
 
 type registryInfo struct {
-	Version  string `json:"Version"`
-	Sum      string `json:"Sum"`
-	GoModSum string `json:"GoModSum"`
-	Source   string `json:"Source"`
+	Version     string   `json:"Version"`
+	Sum         string   `json:"Sum"`
+	GoModSum    string   `json:"GoModSum"`
+	Source      string   `json:"Source"`
+	Description string   `json:"Description"`
+	Versions    []string `json:"Versions"`
+	Time        string   `json:"Time"`
+}
+
+type searchResult struct {
+	Name        string `json:"name"`
+	Module      string `json:"module"`
+	Path        string `json:"path"`
+	Version     string `json:"version"`
+	Description string `json:"description"`
 }
 
 func main() {
@@ -97,6 +112,12 @@ func main() {
 		err = runUpdate(args)
 	case "list", "ls":
 		err = runList(args)
+	case "search":
+		err = runSearch(args)
+	case "show":
+		err = runShow(args)
+	case "info":
+		err = runInfo(args)
 	case "verify":
 		err = runVerify(args)
 	case "clean":
@@ -130,6 +151,9 @@ Commands:
   install [module]...        Install every locked package, or only the given ones.
   update <module>...         Re-resolve packages to their latest version.
   list                       List locked packages.
+  search <query>             Search the Gecko registry for packages.
+  show <module>              Show details of a locked or cached package.
+  info <module[@version]>    Show registry metadata for a package.
   verify                     Recheck cached package checksums.
   clean                      Remove the local package cache.
   version                    Show the gpm version from gecko.json.
@@ -369,6 +393,258 @@ func runList(args []string) error {
 	return nil
 }
 
+func runSearch(args []string) error {
+	query := strings.TrimSpace(strings.Join(args, " "))
+	if query == "" {
+		return errors.New("gpm search requires a query")
+	}
+	configPath, cfg, err := findConfig(".")
+	if err != nil {
+		return err
+	}
+	results, err := fetchSearch(cfg, query)
+	if err != nil {
+		local := searchLocal(configPath, cfg, query)
+		if len(local) == 0 {
+			return fmt.Errorf("search %q: %w", query, err)
+		}
+		fmt.Fprintf(os.Stderr, "gpm: registry search unavailable (%v); showing local matches\n", err)
+		printSearchResults(local)
+		return nil
+	}
+	printSearchResults(results)
+	return nil
+}
+
+func runShow(args []string) error {
+	if len(args) != 1 {
+		return errors.New("gpm show requires one module name")
+	}
+	configPath, cfg, err := findConfig(".")
+	if err != nil {
+		return err
+	}
+	lock, err := loadLock(configPath, cfg)
+	if err != nil {
+		return err
+	}
+	name := strings.TrimSuffix(args[0], "/")
+	dep, ok := lock.Dependencies[name]
+	if !ok {
+		path := findCachedPackage(cacheRoot(configPath, cfg), name)
+		if path == "" {
+			return fmt.Errorf("package %q is not locked; run 'gpm add %s' first", name, name)
+		}
+		fmt.Printf("name: %s\n", name)
+		fmt.Printf("status: cached (not locked)\n")
+		fmt.Printf("path: %s\n", path)
+		return nil
+	}
+	printDependency(name, dep)
+	return nil
+}
+
+func runInfo(args []string) error {
+	if len(args) != 1 {
+		return errors.New("gpm info requires one module, optionally module@version")
+	}
+	configPath, cfg, err := findConfig(".")
+	if err != nil {
+		return err
+	}
+	name, version, _ := parseSpec(args[0])
+	if name == "" {
+		return fmt.Errorf("invalid module %q", args[0])
+	}
+	if version == "" {
+		version = "latest"
+	}
+	info, err := fetchRegistry(cfg, name, version)
+	if err != nil {
+		lock, lockErr := loadLock(configPath, cfg)
+		if lockErr == nil {
+			if dep, ok := lock.Dependencies[name]; ok {
+				fmt.Fprintf(os.Stderr, "gpm: registry unavailable (%v); showing locked metadata\n", err)
+				printDependency(name, dep)
+				return nil
+			}
+		}
+		return fmt.Errorf("info %s: %w", name, err)
+	}
+
+	fmt.Printf("name: %s\n", name)
+	fmt.Printf("version: %s\n", info.Version)
+	fmt.Printf("registry: %s\n", registryBase(cfg))
+	if info.Description != "" {
+		fmt.Printf("description: %s\n", info.Description)
+	}
+	if len(info.Versions) > 0 {
+		fmt.Printf("versions: %s\n", strings.Join(info.Versions, ", "))
+	}
+	if info.Time != "" {
+		fmt.Printf("time: %s\n", info.Time)
+	}
+	if info.Sum != "" {
+		fmt.Printf("sum: %s\n", info.Sum)
+	}
+	if info.GoModSum != "" {
+		fmt.Printf("goModSum: %s\n", info.GoModSum)
+	}
+	if info.Source != "" {
+		fmt.Printf("source: %s\n", info.Source)
+	}
+	return nil
+}
+
+func printSearchResults(results []searchResult) {
+	if len(results) == 0 {
+		fmt.Println("gpm: no packages found")
+		return
+	}
+	for _, result := range results {
+		name := result.Name
+		if name == "" {
+			name = result.Module
+		}
+		if name == "" {
+			name = result.Path
+		}
+		fmt.Print(name)
+		if result.Version != "" {
+			fmt.Printf("@%s", result.Version)
+		}
+		if result.Description != "" {
+			fmt.Printf("\t%s", result.Description)
+		}
+		fmt.Println()
+	}
+}
+
+func printDependency(name string, dep dependency) {
+	status := "not installed"
+	installed := false
+	if dep.Path != "" {
+		if _, err := os.Stat(dep.Path); err == nil {
+			status = "installed"
+			installed = true
+		} else {
+			status = "missing: " + dep.Path
+		}
+	}
+	fmt.Printf("name: %s\n", name)
+	fmt.Printf("version: %s\n", dep.Version)
+	fmt.Printf("status: %s\n", status)
+	if installed {
+		fmt.Printf("path: %s\n", dep.Path)
+	}
+	if dep.Source != "" {
+		fmt.Printf("source: %s\n", dep.Source)
+	}
+	if dep.Sum != "" {
+		fmt.Printf("sum: %s\n", dep.Sum)
+	}
+	if dep.GoModSum != "" {
+		fmt.Printf("goModSum: %s\n", dep.GoModSum)
+	}
+	if dep.Description == "" && dep.Path != "" {
+		dep.Description = packageDescription(dep.Path)
+	}
+	if dep.Description != "" {
+		fmt.Printf("description: %s\n", dep.Description)
+	}
+	if len(dep.Versions) > 0 {
+		fmt.Printf("versions: %s\n", strings.Join(dep.Versions, ", "))
+	}
+	if dep.Time != "" {
+		fmt.Printf("time: %s\n", dep.Time)
+	}
+}
+
+func packageDescription(path string) string {
+	data, err := os.ReadFile(filepath.Join(path, "gecko.json"))
+	if err != nil {
+		return ""
+	}
+	var meta struct {
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return ""
+	}
+	return meta.Description
+}
+
+func searchLocal(configPath string, cfg *projectConfig, query string) []searchResult {
+	needle := strings.ToLower(query)
+	seen := map[string]bool{}
+	var results []searchResult
+
+	lock, err := loadLock(configPath, cfg)
+	if err == nil {
+		for _, name := range sortedNames(lock.Dependencies) {
+			dep := lock.Dependencies[name]
+			if !strings.Contains(strings.ToLower(name), needle) && !strings.Contains(strings.ToLower(dep.Description), needle) {
+				continue
+			}
+			seen[name] = true
+			seen[cacheKey(name)] = true
+			results = append(results, searchResult{
+				Name:        name,
+				Version:     dep.Version,
+				Description: dep.Description,
+			})
+		}
+	}
+
+	entries, err := os.ReadDir(cacheRoot(configPath, cfg))
+	if err != nil {
+		return results
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.Contains(strings.ToLower(entry.Name()), needle) {
+			continue
+		}
+		name := strings.SplitN(entry.Name(), "@", 2)[0]
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		results = append(results, searchResult{Name: name, Path: filepath.Join(cacheRoot(configPath, cfg), entry.Name())})
+	}
+	sort.Slice(results, func(i, j int) bool {
+		return resultName(results[i]) < resultName(results[j])
+	})
+	return results
+}
+
+func resultName(result searchResult) string {
+	if result.Name != "" {
+		return result.Name
+	}
+	if result.Module != "" {
+		return result.Module
+	}
+	return result.Path
+}
+
+func findCachedPackage(cache, name string) string {
+	key := cacheKey(name)
+	entries, err := os.ReadDir(cache)
+	if err != nil {
+		return ""
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		base := strings.SplitN(entry.Name(), "@", 2)[0]
+		if entry.Name() == key || base == key || base == name {
+			return filepath.Join(cache, entry.Name())
+		}
+	}
+	return ""
+}
+
 func runVerify(args []string) error {
 	configPath, cfg, err := findConfig(".")
 	if err != nil {
@@ -552,47 +828,59 @@ func resolvePackage(cfg *projectConfig, name, version, source string) (dependenc
 		}
 		return dep, nil
 	}
-	if version == "latest" {
-		info, err := fetchRegistry(cfg, name, "latest")
-		if err != nil {
-			return dependency{}, err
-		}
-		dep.Version = info.Version
-		dep.Sum = info.Sum
-		dep.GoModSum = info.GoModSum
-		if info.Source != "" {
-			dep.Source = info.Source
-		}
-		return dep, nil
+	if version == "" {
+		version = "latest"
 	}
 	info, err := fetchRegistry(cfg, name, version)
 	if err != nil {
 		return dependency{}, err
 	}
-	dep.Version = info.Version
-	dep.Sum = info.Sum
-	dep.GoModSum = info.GoModSum
-	if info.Source != "" {
-		dep.Source = info.Source
-	}
+	applyRegistryInfo(&dep, info)
 	return dep, nil
 }
 
-func fetchRegistry(cfg *projectConfig, module, version string) (registryInfo, error) {
+func applyRegistryInfo(dep *dependency, info registryInfo) {
+	dep.Version = info.Version
+	dep.Sum = info.Sum
+	dep.GoModSum = info.GoModSum
+	dep.Description = info.Description
+	dep.Versions = info.Versions
+	dep.Time = info.Time
+	if info.Source != "" {
+		dep.Source = info.Source
+	}
+}
+
+func registryBase(cfg *projectConfig) string {
 	registry := os.Getenv("GKPMREGISTRY")
-	if registry == "" {
+	if registry == "" && cfg != nil {
 		registry = cfg.PackageManager.Registry
 	}
 	if registry == "" {
 		registry = "https://registry.gecko.dev"
 	}
-	registry = strings.TrimRight(registry, "/")
-	url := registry + "/" + module + "/@latest"
-	if version != "" && version != "latest" {
-		url = registry + "/" + module + "/@v/" + version + ".info"
+	return strings.TrimRight(registry, "/")
+}
+
+func registryClient() *http.Client {
+	return &http.Client{Timeout: 5 * time.Second}
+}
+
+func escapeModule(module string) string {
+	parts := strings.Split(module, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
 	}
-	client := &http.Client{Timeout: 20 * time.Second}
-	response, err := client.Get(url)
+	return strings.Join(parts, "/")
+}
+
+func fetchRegistry(cfg *projectConfig, module, version string) (registryInfo, error) {
+	registry := registryBase(cfg)
+	endpoint := registry + "/" + escapeModule(module) + "/@latest"
+	if version != "" && version != "latest" {
+		endpoint = registry + "/" + escapeModule(module) + "/@v/" + url.PathEscape(version) + ".info"
+	}
+	response, err := registryClient().Get(endpoint)
 	if err != nil {
 		return registryInfo{}, fmt.Errorf("registry %s unavailable: %w", registry, err)
 	}
@@ -611,6 +899,58 @@ func fetchRegistry(cfg *projectConfig, module, version string) (registryInfo, er
 		return registryInfo{}, errors.New("registry did not return a version")
 	}
 	return info, nil
+}
+
+func fetchSearch(cfg *projectConfig, query string) ([]searchResult, error) {
+	registry := registryBase(cfg)
+	endpoint := registry + "/search?q=" + url.QueryEscape(query)
+	response, err := registryClient().Get(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("registry %s unavailable: %w", registry, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("registry returned %s", response.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+
+	var wrapped struct {
+		Results  []searchResult `json:"results"`
+		Packages []searchResult `json:"packages"`
+		Modules  []searchResult `json:"modules"`
+	}
+	if err := json.Unmarshal(body, &wrapped); err == nil {
+		for _, results := range [][]searchResult{wrapped.Results, wrapped.Packages, wrapped.Modules} {
+			if len(results) > 0 {
+				return results, nil
+			}
+		}
+	}
+	var list []searchResult
+	if err := json.Unmarshal(body, &list); err == nil {
+		return list, nil
+	}
+
+	var results []searchResult
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		result := searchResult{Name: fields[0]}
+		if len(fields) > 1 {
+			result.Version = fields[1]
+		}
+		if len(fields) > 2 {
+			result.Description = strings.Join(fields[2:], " ")
+		}
+		results = append(results, result)
+	}
+	return results, nil
 }
 
 func installPackage(cache string, name string, dep *dependency) error {
@@ -675,8 +1015,12 @@ func installPackage(cache string, name string, dep *dependency) error {
 	return nil
 }
 
+func cacheKey(name string) string {
+	return strings.NewReplacer("/", "_", "\\", "_", ":", "_", "@", "_").Replace(name)
+}
+
 func cachePath(cache, name, version string) string {
-	key := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "@", "_").Replace(name)
+	key := cacheKey(name)
 	if version != "" {
 		key += "@" + strings.NewReplacer("/", "_", "\\", "_", ":", "_").Replace(version)
 	}

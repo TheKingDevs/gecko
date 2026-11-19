@@ -18,9 +18,10 @@ as Go and as easy to learn as TypeScript and Python.
 
 Gecko is derived from the upstream Go project. All upstream credits remain with
 The Go Authors and Google LLC. Configuration for this project lives in
-[`gecko.json`](gecko.json) and locked dependencies in [`gecko-lock.json`](gecko-lock.json).
-Command-line and build variables use the `GK` prefix (`GKOS`, `GKARCH`,
-`GKROOT`, `GKPATH`, `GKPROXY`, and so on).
+[`gecko.json`](gecko.json), which is always required. The
+[`gecko-lock.json`](gecko-lock.json) file is optional and is created by `gpm`
+only after packages are installed. Command-line and build variables use the `GK`
+prefix (`GKOS`, `GKARCH`, `GKROOT`, `GKPATH`, `GKPROXY`, and so on).
 
 Unless otherwise noted, the Gecko source files are distributed under the
 BSD-style license found in the LICENSE file. See PATENTS for the upstream
@@ -51,7 +52,7 @@ and cross-compilation.
 
 ```sh
 mkdir hello && cd hello
-gecko init
+gpm init
 cat > main.gk <<'EOF'
 package main
 
@@ -65,29 +66,37 @@ gecko run main.gk
 gecko build -o hello main.gk
 ```
 
-`gecko build` discovers all `.gk` files from the given paths, reads
-`gecko.json`, applies `gecko-lock.json` dependencies, and writes a native
-binary (by default into `bin/`). `gecko run` builds and executes the single
-`main` package.
+`gecko build` discovers all `.gk` files from the given paths, always reads
+`gecko.json`, applies `gecko-lock.json` dependencies when the lockfile exists,
+and writes a native binary (by default into `bin/`). `gecko run` builds and
+executes the single `main` package. There is no `gecko init`: project setup
+belongs to `gpm`.
 
 ### Package Management with gpm
 
 `gpm` (Gecko Package Manager) is a standalone, version 1.0.0 tool that resolves
-and installs dependencies independently of the compiler. The compiler only reads
-the resulting `gecko-lock.json`, so packages can be managed without invoking
-`gecko build`.
+and installs dependencies independently of the compiler. `gpm init` creates only
+`gecko.json`; `gecko-lock.json` appears after the first package installation.
+The compiler only reads the lockfile, so packages can be managed without
+invoking `gecko build`.
 
 ```sh
-gpm init                                  # create gecko.json / gecko-lock.json
-gpm add example.com/greet=../local-greet  # add a local package
+gpm init                                  # create gecko.json
+gpm add example.com/greet=../local-greet  # add a local package (writes the lockfile)
 gpm add example.com/lib@v1.2.3             # resolve through the registry
 gpm install                               # install everything in the lockfile
 gpm list                                  # show locked packages
+gpm search greet                          # search the registry for packages
+gpm show example.com/greet                # show a locked/cached package
+gpm info example.com/lib@v1.2.3            # show registry metadata
 gpm verify                                # recheck cached checksums
 gpm update example.com/lib                # move a package to its latest version
 gpm remove example.com/greet              # drop a dependency
 gpm clean                                 # clear the local package cache
 ```
+
+`gpm search` and `gpm info` use the configured registry; when it is unreachable,
+`gpm show` still works from the lockfile and local cache.
 
 Packages are cached in `.gecko/packages` by default. Override the registry with
 `GKPMREGISTRY` and the cache directory with `GKPMCACHE`.
