@@ -2,12 +2,13 @@
 
 ## Supported Versions
 
-We support the past two Go releases (for example, Go 1.17.x and Go 1.18.x when Go 1.18.x is the latest stable release).
-
-See https://go.dev/wiki/Go-Release-Cycle and in particular the
-[Release Maintenance](https://go.dev/wiki/Go-Release-Cycle#release-maintenance)
-part of that page.
+We support the two most recent Gecko releases.
 
 ## Reporting a Vulnerability
 
-See https://go.dev/security/policy for how to report a vulnerability.
+Report vulnerabilities privately at
+https://github.com/TheKingDevs/gecko/security/advisories/new.
+Do not disclose security issues in public issues or discussions.
+
+Security fixes are derived from upstream Go advisories when applicable;
+the upstream project remains https://github.com/golang/go.

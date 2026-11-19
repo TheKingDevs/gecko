@@ -1,3 +1,3 @@
 # Code of Conduct
 
-Please read the [Go Community Code of Conduct](https://golang.org/conduct).
+Please read the [Gecko Community Code of Conduct](https://github.com/TheKingDevs/gecko/conduct).
