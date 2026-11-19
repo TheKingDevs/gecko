@@ -92,6 +92,9 @@ contains only:
 }
 ```
 
+`gpm init` asks for the fields above in an npm-style questionnaire with Gecko's
+own prompts; `gpm init -y` accepts the defaults without interaction.
+
 `main` is the default input for `gecko build` and `gecko run` when no path is
 given. `outDir` is optional and is not written by `gpm init`; when you add it,
 `gecko build` writes the binary into that directory instead of `bin/`. Relative
@@ -147,6 +150,26 @@ gpm update example.com/lib                # move a package to its latest version
 gpm remove example.com/greet              # drop a dependency
 gpm clean                                 # clear the internal package cache
 ```
+
+By default, packages are installed into the project and recorded in
+`gecko.json`/`gecko-lock.json`. Add `-g` or `--global` to `add`, `install`,
+`remove`, `list`, `show`, `verify` or `clean` to work with user-wide packages
+instead:
+
+```sh
+gpm add -g example.com/tool                # install for the current user
+gpm install -g                             # reinstall all user-wide packages
+gpm list -g                                # list user-wide packages
+gpm show -g example.com/tool               # inspect a user-wide package
+gpm verify -g                              # verify user-wide checksums
+gpm remove -g example.com/tool             # remove a user-wide package
+gpm clean -g                               # clear the user-wide package cache
+```
+
+Global packages live in the user's own Gecko directory with a separate
+`global-lock.json`; they never modify the project manifest or lockfile. Global
+and dev flags cannot be combined. As with every other `gpm` command, a
+`gecko.json` must still be reachable from the working directory.
 
 `dependencies` and `devDependencies` are written only when a package is added;
 `devDependencies` requires `-D` or `--dev`/`--save-dev`. The same flags work

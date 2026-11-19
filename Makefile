@@ -66,7 +66,7 @@ smoke: build
 	@test "$$($(GPM) version)" = "gpm 1.0.0"
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-version-smoke-$$$$"; \
 		mkdir -p "$$tmpdir"; \
-		(cd "$$tmpdir" && test ! -e gecko.json && "$(abspath $(GECKO))" version | grep -q '^gecko v1.0.0 (' && "$(abspath $(GPM))" version | grep -q '^gpm 1.0.0$$'); \
+		(cd "$$tmpdir" && test ! -e gecko.json && "$(abspath $(GECKO))" version | grep -q '^gecko v1.0.0 (' && "$(abspath $(GPM))" version | grep -q '^gpm 1.0.0$$' && "$(abspath $(GPM))" init -y >/dev/null && test -f gecko.json); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
@@ -155,6 +155,32 @@ smoke: build
 			"$(abspath $(GPM))" clean >/dev/null && \
 			output="$$("$(abspath $(GPM))" verify 2>&1 || true)" && \
 			printf '%s\n' "$$output" | grep -q "not installed; run 'gpm install'"); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking global installs with -g/--global...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gpm-global-smoke-$$$$"; \
+		mkdir -p "$$tmpdir/lib" "$$tmpdir/home"; \
+		printf 'package tool\n\nfunc Hello() string { return "gpm-global-ok" }\n' > "$$tmpdir/lib/tool.gk"; \
+		(cd "$$tmpdir" && \
+			"$(abspath $(GPM))" init >/dev/null && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" add --global "example.com/tool=$$tmpdir/lib" && \
+			test -f "$$tmpdir/home/.gecko/global-lock.json" && \
+			test -f "$$tmpdir/home/.gecko/packages/example.com_tool@v0.0.0/tool.gk" && \
+			test ! -e gecko-lock.json && \
+			python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if set(d)=={"name","version","description","main","scripts"} else 1)' && \
+			python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if "example.com/tool" in d.get("dependencies",{}) else 1)' "$$tmpdir/home/.gecko/global-lock.json" && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" list -g | grep -q '^example.com/tool@' && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" show -g tool | grep -q '^scope: global$$' && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" verify -g | grep -q 'example.com/tool ok (global)' && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" clean -g >/dev/null && \
+			test ! -e "$$tmpdir/home/.gecko/packages" && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" install -g | grep -q 'globally installed example.com/tool@' && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" verify -g >/dev/null && \
+			output="$$(HOME="$$tmpdir/home" "$(abspath $(GPM))" add -g -D example.com/other 2>&1 || true)" && \
+			printf '%s\n' "$$output" | grep -q 'dev flags with --global' && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" remove -g tool | grep -q 'globally removed example.com/tool' && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" list -g | grep -q 'no global packages installed'); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status

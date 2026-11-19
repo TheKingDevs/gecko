@@ -14,6 +14,7 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
@@ -39,13 +40,14 @@ const (
 	// Gecko does not have its own registry or libraries yet. Until it does,
 	// gpm transparently uses the public Go module proxy and index as the
 	// backing registry. These are internal defaults and cannot be overridden.
-	internalRegistry = "https://proxy.golang.org"
-	goModuleIndex    = "https://index.golang.org"
-	goSumDB          = "https://sum.golang.org"
-	pkgGoDevAPI      = "https://pkg.go.dev/v1"
-	internalCacheDir = ".gecko/packages"
-	internalLockfile = "gecko-lock.json"
-	defaultMain      = "main.gk"
+	internalRegistry   = "https://proxy.golang.org"
+	goModuleIndex      = "https://index.golang.org"
+	goSumDB            = "https://sum.golang.org"
+	pkgGoDevAPI        = "https://pkg.go.dev/v1"
+	internalCacheDir   = ".gecko/packages"
+	internalLockfile   = "gecko-lock.json"
+	internalGlobalLock = "global-lock.json"
+	defaultMain        = "main.gk"
 )
 
 // projectConfig is the user-facing project manifest. Package storage settings
@@ -222,6 +224,9 @@ Commands:
   version    Show versions.
   help       Show this message.
 
+Use -g/--global with add, install, remove, list, show, verify or clean to work
+with packages installed for the user instead of the current project.
+
 Run 'gpm <command> --help' for details.
 
 `, defaultVersion)
@@ -262,10 +267,14 @@ func commandUsage(name string) string {
 		return `gpm init — create a project manifest.
 
 Usage:
-  gpm init [dir]
+  gpm init [options] [dir]
 
-Creates gecko.json in dir (default: current directory) if it does not exist.
-No lockfile is created.
+Options:
+  -y, --yes    Accept the defaults without asking questions.
+
+Asks for the project name, version, description, entry point and the start, dev
+and build scripts. Press ENTER to keep each suggested value. Use -y in scripts
+to create gecko.json without interaction. No lockfile is created.
 `
 	case "add":
 		return `gpm add — add dependencies.
@@ -275,6 +284,7 @@ Usage:
 
 Options:
   -D, --dev, --save-dev    Store in devDependencies instead of dependencies.
+  -g, --global             Install for the user instead of the project.
 
 Specs:
   module                        Resolve the latest version.
@@ -285,8 +295,9 @@ Specs:
   module=https://host/pkg.tgz   Download a gzipped tar archive.
 
 Bare names such as cobra are resolved through the package registry.
-Writes both gecko.json and gecko-lock.json. 'gpm install' accepts the same
-specs and adds packages that are not declared yet.
+By default, writes both gecko.json and gecko-lock.json. With --global, installs
+into the user-wide store and leaves the project manifest untouched. 'gpm
+install' accepts the same specs and adds packages that are not declared yet.
 `
 	case "remove", "rm":
 		return `gpm remove — remove dependencies.
@@ -296,8 +307,10 @@ Usage:
 
 Options:
   -D, --dev, --save-dev    Remove from devDependencies instead of dependencies.
+  -g, --global             Remove a user-wide package instead of a project one.
 
-Alias: rm. The lockfile is rewritten only if it already exists.
+Alias: rm. The project lockfile is rewritten only if it already exists; global
+packages keep their own lockfile in the user's Gecko directory.
 `
 	case "install":
 		return `gpm install — install dependencies.
@@ -305,12 +318,13 @@ Alias: rm. The lockfile is rewritten only if it already exists.
 Usage:
   gpm install [options] [spec]...
 
-With no specs, installs every package declared in gecko.json. A spec such as
-module, module@version or module@latest is added to the manifest when needed;
-a plain declared module keeps its recorded version. Bare names are resolved
-through the package registry. Accepts the dev options from 'gpm add'; a dev
-flag moves a declared package between sections. gecko-lock.json is written
-when a package is resolved.
+With no specs, installs every package declared in gecko.json; with --global,
+reinstalls the user-wide packages instead. A spec such as module,
+module@version or module@latest is added to the manifest when needed; a plain
+declared module keeps its recorded version. Bare names are resolved through the
+package registry. Accepts the dev options from 'gpm add'; a dev flag moves a
+declared package between sections. gecko-lock.json is written when a package
+is resolved. --global does not read or write gecko.json.
 `
 	case "update":
 		return `gpm update — update dependencies.
@@ -351,7 +365,10 @@ gpm build are shorthands for the scripts named start, dev and build.
 		return `gpm list — list dependencies.
 
 Usage:
-  gpm list
+  gpm list [options]
+
+Options:
+  -g, --global    List user-wide packages instead of project packages.
 
 Alias: ls. Shows declared and locked packages.
 `
@@ -373,7 +390,10 @@ cached packages are used as a fallback when it is unavailable.
 		return `gpm show — inspect a package.
 
 Usage:
-  gpm show <module>
+  gpm show [options] <module>
+
+Options:
+  -g, --global    Show a user-wide package instead of a project package.
 
 Shows the locked or cached state of a module.
 `
@@ -390,13 +410,21 @@ registry. Falls back to locked metadata when unavailable.
 		return `gpm verify — verify cached checksums.
 
 Usage:
-  gpm verify
+  gpm verify [options] [module...]
+
+Options:
+  -g, --global    Verify user-wide packages instead of project packages.
+
+Verifies cached checksums for every locked package, or only the named ones.
 `
 	case "clean":
 		return `gpm clean — clear the package cache.
 
 Usage:
-  gpm clean
+  gpm clean [options]
+
+Options:
+  -g, --global    Clear the user-wide package cache instead of the project one.
 
 Removes the internal package cache.
 `
@@ -482,12 +510,56 @@ func quoteWindowsArg(value string) string {
 	return `"` + value + `"`
 }
 
-func runInit(args []string) error {
+func parseInitArgs(args []string) (string, bool, error) {
 	dir := "."
-	if len(args) > 0 {
-		dir = args[0]
+	yes := false
+	for _, arg := range args {
+		switch arg {
+		case "-y", "--yes", "--defaults":
+			yes = true
+		case "--":
+			continue
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return "", false, fmt.Errorf("unknown init flag %q", arg)
+			}
+			dir = arg
+		}
 	}
-	dir, err := filepath.Abs(dir)
+	return dir, yes, nil
+}
+
+// interactiveInput reports whether stdin is attached to a terminal. Piped
+// input stays script-friendly: the caller creates gecko.json with defaults
+// without waiting for answers.
+func interactiveInput(stdin *os.File) (*bufio.Reader, bool) {
+	reader := bufio.NewReader(stdin)
+	info, err := stdin.Stat()
+	if err != nil {
+		return reader, false
+	}
+	return reader, info.Mode()&os.ModeCharDevice != 0
+}
+
+func promptDefault(reader *bufio.Reader, label, value string) string {
+	fmt.Printf("  %-14s (%s): ", label, value)
+	line, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return value
+	}
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return value
+	}
+	return line
+}
+
+func runInit(args []string) error {
+	dirArg, yes, err := parseInitArgs(args)
+	if err != nil {
+		return err
+	}
+	dir, err := filepath.Abs(dirArg)
 	if err != nil {
 		return err
 	}
@@ -518,16 +590,48 @@ func runInit(args []string) error {
 			"build": "gecko build",
 		},
 	}
+
+	interactive := false
+	if !yes {
+		var reader *bufio.Reader
+		reader, interactive = interactiveInput(os.Stdin)
+		if interactive {
+			fmt.Println("gpm init — new Gecko project")
+			fmt.Println()
+			fmt.Println("Answer a few questions to create gecko.json.")
+			fmt.Println("Press ENTER to keep the suggested value.")
+			fmt.Println()
+			cfg.Name = sanitize(promptDefault(reader, "Name", cfg.Name))
+			if cfg.Name == "" {
+				cfg.Name = name
+			}
+			cfg.Version = promptDefault(reader, "Version", cfg.Version)
+			cfg.Description = promptDefault(reader, "Description", cfg.Description)
+			cfg.Main = promptDefault(reader, "Entry point", cfg.Main)
+			for _, script := range []string{"start", "dev", "build"} {
+				cfg.Scripts[script] = promptDefault(reader, script+" script", cfg.Scripts[script])
+			}
+			fmt.Println()
+		}
+	}
+
 	if err := writeJSON(configPath, cfg); err != nil {
 		return err
 	}
 	fmt.Printf("gpm: created %s\n", configPath)
+	if interactive {
+		fmt.Println()
+		fmt.Println("Your project is ready. Next steps:")
+		fmt.Println("  gpm add <package>   add a dependency")
+		fmt.Println("  gpm run <script>    run a script from gecko.json")
+	}
 	return nil
 }
 
-// parseDependencyArgs accepts dev flags before or after package specs. devSet
-// reports whether a flag was present, so install can move declared packages.
-func parseDependencyArgs(command string, args []string) (dev bool, devSet bool, specs []string, err error) {
+// parseDependencyArgs accepts dev and global flags before or after package
+// specs. devSet reports whether a dev flag was present, so install can move
+// declared packages.
+func parseDependencyArgs(command string, args []string) (dev, devSet, global bool, specs []string, err error) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -538,14 +642,38 @@ func parseDependencyArgs(command string, args []string) (dev bool, devSet bool, 
 		case "-D", "--dev", "--save-dev", "-dev":
 			dev = true
 			devSet = true
+		case "-g", "--global":
+			global = true
 		default:
 			if strings.HasPrefix(arg, "-") {
-				return false, false, nil, fmt.Errorf("unknown %s flag %q", command, arg)
+				return false, false, false, nil, fmt.Errorf("unknown %s flag %q", command, arg)
 			}
 			specs = append(specs, arg)
 		}
 	}
-	return dev, devSet, specs, nil
+	if global && devSet {
+		return false, false, false, nil, fmt.Errorf("%s does not support dev flags with --global", command)
+	}
+	return dev, devSet, global, specs, nil
+}
+
+// extractGlobal removes -g/--global from args so the remaining commands can
+// reuse their argument parsers. Flags after -- are treated as literals.
+func extractGlobal(args []string) (bool, []string) {
+	global := false
+	rest := make([]string, 0, len(args))
+	for i, arg := range args {
+		if arg == "--" {
+			rest = append(rest, args[i:]...)
+			break
+		}
+		if arg == "-g" || arg == "--global" {
+			global = true
+			continue
+		}
+		rest = append(rest, arg)
+	}
+	return global, rest
 }
 
 // addDependencies resolves specs, installs their sources and records them in
@@ -620,12 +748,15 @@ func moveDependency(cfg *projectConfig, lock *lockFile, name string, dev bool) b
 }
 
 func runAdd(args []string) error {
-	dev, _, specs, err := parseDependencyArgs("add", args)
+	dev, _, global, specs, err := parseDependencyArgs("add", args)
 	if err != nil {
 		return err
 	}
 	if len(specs) == 0 {
 		return errors.New("gpm add requires at least one package spec")
+	}
+	if global {
+		return addGlobalDependencies(specs, "added")
 	}
 	configPath, cfg, err := findConfig(".")
 	if err != nil {
@@ -647,12 +778,15 @@ func runAdd(args []string) error {
 }
 
 func runRemove(args []string) error {
-	dev, _, names, err := parseDependencyArgs("remove", args)
+	dev, _, global, names, err := parseDependencyArgs("remove", args)
 	if err != nil {
 		return err
 	}
 	if len(names) == 0 {
 		return errors.New("gpm remove requires at least one module name")
+	}
+	if global {
+		return removeGlobalDependencies(names)
 	}
 	configPath, cfg, err := findConfig(".")
 	if err != nil {
@@ -704,9 +838,12 @@ func runRemove(args []string) error {
 }
 
 func runInstall(args []string) error {
-	dev, devSet, specs, err := parseDependencyArgs("install", args)
+	dev, devSet, global, specs, err := parseDependencyArgs("install", args)
 	if err != nil {
 		return err
+	}
+	if global {
+		return installGlobalDependencies(specs)
 	}
 	configPath, cfg, err := findConfig(".")
 	if err != nil {
@@ -874,6 +1011,9 @@ func runUpdate(args []string) error {
 }
 
 func runList(args []string) error {
+	if global, _ := extractGlobal(args); global {
+		return listGlobalDependencies()
+	}
 	configPath, cfg, err := findConfig(".")
 	if err != nil {
 		return err
@@ -991,8 +1131,12 @@ func runSearch(args []string) error {
 }
 
 func runShow(args []string) error {
+	global, args := extractGlobal(args)
 	if len(args) != 1 {
 		return errors.New("gpm show requires one module name")
+	}
+	if global {
+		return showGlobalDependency(args[0])
 	}
 	configPath, cfg, err := findConfig(".")
 	if err != nil {
@@ -1294,6 +1438,9 @@ func findCachedPackage(cache, name string) string {
 }
 
 func runVerify(args []string) error {
+	if global, names := extractGlobal(args); global {
+		return verifyGlobalDependencies(names)
+	}
 	configPath, cfg, err := findConfig(".")
 	if err != nil {
 		return err
@@ -1335,6 +1482,9 @@ func runVerify(args []string) error {
 }
 
 func runClean(args []string) error {
+	if global, _ := extractGlobal(args); global {
+		return cleanGlobalCache()
+	}
 	configPath, _, err := findConfig(".")
 	if err != nil {
 		return err
@@ -1344,6 +1494,349 @@ func runClean(args []string) error {
 		return err
 	}
 	fmt.Printf("gpm: cleaned %s\n", cache)
+	return nil
+}
+
+// Global packages live under the user's home directory and have their own
+// lockfile. They never modify the project manifest or lockfile.
+func globalHome() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("locate user home: %w", err)
+	}
+	return filepath.Join(home, filepath.Dir(internalCacheDir)), nil
+}
+
+func globalCacheRoot() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("locate user home: %w", err)
+	}
+	return filepath.Join(home, internalCacheDir), nil
+}
+
+func globalLockPath() (string, error) {
+	root, err := globalHome()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, internalGlobalLock), nil
+}
+
+func newGlobalLock() lockFile {
+	return lockFile{
+		Name:            "global",
+		LockfileVersion: 1,
+		GeneratedFrom:   []string{"https://github.com/TheKingDevs/gecko"},
+		Dependencies:    map[string]dependency{},
+		DevDependencies: map[string]dependency{},
+	}
+}
+
+func loadGlobalLock() (lockFile, error) {
+	path, err := globalLockPath()
+	if err != nil {
+		return lockFile{}, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return newGlobalLock(), nil
+	}
+	if err != nil {
+		return lockFile{}, err
+	}
+	var lock lockFile
+	if err := json.Unmarshal(data, &lock); err != nil {
+		return lockFile{}, fmt.Errorf("invalid %s: %w", path, err)
+	}
+	ensureLockMaps(&lock)
+	return lock, nil
+}
+
+func writeGlobalLock(lock lockFile) error {
+	path, err := globalLockPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return writeJSON(path, lock)
+}
+
+func resolveGlobalDependency(lock *lockFile, cache, spec string) (string, dependency, error) {
+	name, requested, source := parseSpec(spec)
+	if name == "" {
+		return "", dependency{}, fmt.Errorf("invalid package spec %q", spec)
+	}
+	if source == "" {
+		resolved, err := resolveModuleName(name, nil, lock)
+		if err != nil {
+			return "", dependency{}, fmt.Errorf("resolve %s: %w", name, err)
+		}
+		name = resolved
+	}
+	version := requested
+	if version == "" || version == "latest" {
+		version = "latest"
+	}
+	if source == "" {
+		source = sourceFromSpec(name)
+	}
+	dep, err := resolvePackage(name, version, source)
+	if err != nil {
+		return "", dependency{}, fmt.Errorf("resolve %s: %w", name, err)
+	}
+	if dep.Source != "" || dep.Path != "" {
+		if err := installPackage(cache, name, &dep); err != nil {
+			return "", dependency{}, fmt.Errorf("install %s: %w", name, err)
+		}
+	}
+	return name, dep, nil
+}
+
+func addGlobalDependencies(specs []string, verb string) error {
+	lock, err := loadGlobalLock()
+	if err != nil {
+		return err
+	}
+	cache, err := globalCacheRoot()
+	if err != nil {
+		return err
+	}
+	for _, spec := range specs {
+		name, dep, err := resolveGlobalDependency(&lock, cache, spec)
+		if err != nil {
+			return err
+		}
+		delete(lock.DevDependencies, name)
+		lock.Dependencies[name] = dep
+		fmt.Printf("gpm: globally %s %s@%s\n", verb, name, dep.Version)
+	}
+	return writeGlobalLock(lock)
+}
+
+func installGlobalDependencies(specs []string) error {
+	lock, err := loadGlobalLock()
+	if err != nil {
+		return err
+	}
+	cache, err := globalCacheRoot()
+	if err != nil {
+		return err
+	}
+	changed := false
+
+	installLocked := func(name string, dep dependency) error {
+		if dep.Source == "" && dep.Path == "" {
+			fmt.Printf("gpm: %s is checksum-only; no source to install\n", name)
+			return nil
+		}
+		if err := installPackage(cache, name, &dep); err != nil {
+			return fmt.Errorf("install %s: %w", name, err)
+		}
+		delete(lock.DevDependencies, name)
+		lock.Dependencies[name] = dep
+		fmt.Printf("gpm: globally installed %s@%s\n", name, dep.Version)
+		changed = true
+		return nil
+	}
+
+	if len(specs) == 0 {
+		names := allLockedNames(&lock)
+		if len(names) == 0 {
+			fmt.Println("gpm: no global packages to install")
+			return nil
+		}
+		for _, name := range names {
+			dep, _, ok := lockedDependencyInfo(&lock, name)
+			if !ok {
+				continue
+			}
+			if err := installLocked(name, dep); err != nil {
+				return err
+			}
+		}
+	} else {
+		for _, spec := range specs {
+			name, requested, source := parseSpec(spec)
+			if name == "" {
+				return fmt.Errorf("invalid package spec %q", spec)
+			}
+			if source == "" {
+				resolved, err := resolveModuleName(name, nil, &lock)
+				if err != nil {
+					return fmt.Errorf("resolve %s: %w", name, err)
+				}
+				name = resolved
+			}
+			if requested == "" && source == "" && sourceFromSpec(name) == "" {
+				if dep, _, ok := lockedDependencyInfo(&lock, name); ok {
+					if err := installLocked(name, dep); err != nil {
+						return err
+					}
+					continue
+				}
+			}
+			name, dep, err := resolveGlobalDependency(&lock, cache, spec)
+			if err != nil {
+				return err
+			}
+			if err := installLocked(name, dep); err != nil {
+				return err
+			}
+		}
+	}
+
+	if !changed {
+		return nil
+	}
+	return writeGlobalLock(lock)
+}
+
+func removeGlobalPath(cache, path string) error {
+	if path == "" {
+		return nil
+	}
+	rel, err := filepath.Rel(cache, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return nil
+	}
+	return os.RemoveAll(path)
+}
+
+func removeGlobalDependencies(names []string) error {
+	lock, err := loadGlobalLock()
+	if err != nil {
+		return err
+	}
+	cache, err := globalCacheRoot()
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, raw := range names {
+		name := raw
+		if resolved, ok := resolveKnownName(nil, &lock, name); ok {
+			name = resolved
+		}
+		dep, _, ok := lockedDependencyInfo(&lock, name)
+		if !ok {
+			return fmt.Errorf("package %q is not installed globally", raw)
+		}
+		path := dep.Path
+		if path == "" {
+			path = findCachedPackage(cache, name)
+		}
+		if err := removeGlobalPath(cache, path); err != nil {
+			return err
+		}
+		delete(lock.Dependencies, name)
+		delete(lock.DevDependencies, name)
+		fmt.Printf("gpm: globally removed %s\n", name)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return writeGlobalLock(lock)
+}
+
+func listGlobalDependencies() error {
+	lock, err := loadGlobalLock()
+	if err != nil {
+		return err
+	}
+	names := allLockedNames(&lock)
+	if len(names) == 0 {
+		fmt.Println("gpm: no global packages installed")
+		return nil
+	}
+	for _, name := range names {
+		dep, _, _ := lockedDependencyInfo(&lock, name)
+		source := dep.Source
+		if source == "" {
+			source = "registry"
+		}
+		fmt.Printf("%s@%s\t%s\t%s\n", name, dep.Version, source, dep.Path)
+	}
+	return nil
+}
+
+func showGlobalDependency(raw string) error {
+	lock, err := loadGlobalLock()
+	if err != nil {
+		return err
+	}
+	cache, err := globalCacheRoot()
+	if err != nil {
+		return err
+	}
+	name := strings.TrimSuffix(raw, "/")
+	if resolved, ok := resolveKnownName(nil, &lock, name); ok {
+		name = resolved
+	}
+	dep, _, ok := lockedDependencyInfo(&lock, name)
+	if !ok {
+		path := findCachedPackage(cache, name)
+		if path == "" {
+			return fmt.Errorf("package %q is not installed globally; run 'gpm install -g %s'", raw, raw)
+		}
+		fmt.Printf("name: %s\n", name)
+		fmt.Printf("status: cached (not locked)\n")
+		fmt.Printf("path: %s\n", path)
+		return nil
+	}
+	fmt.Println("scope: global")
+	printDependency(name, dep, false)
+	return nil
+}
+
+func verifyGlobalDependencies(names []string) error {
+	lock, err := loadGlobalLock()
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		names = allLockedNames(&lock)
+	}
+	for _, raw := range names {
+		name := raw
+		if resolved, ok := resolveKnownName(nil, &lock, name); ok {
+			name = resolved
+		}
+		dep, _, ok := lockedDependencyInfo(&lock, name)
+		if !ok {
+			return fmt.Errorf("package %q is not installed globally", raw)
+		}
+		if dep.Path == "" {
+			fmt.Printf("gpm: %s checksum-only (skipped)\n", name)
+			continue
+		}
+		if _, err := os.Stat(dep.Path); errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("package %q is not installed globally; run 'gpm install -g %s'", name, name)
+		}
+		sum, err := hashDir(dep.Path)
+		if err != nil {
+			return err
+		}
+		if sum != dep.Sum {
+			return fmt.Errorf("checksum mismatch for %s: got %s, want %s", name, sum, dep.Sum)
+		}
+		fmt.Printf("gpm: %s ok (global)\n", name)
+	}
+	return nil
+}
+
+func cleanGlobalCache() error {
+	cache, err := globalCacheRoot()
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(cache); err != nil {
+		return err
+	}
+	fmt.Printf("gpm: cleaned global cache %s\n", cache)
 	return nil
 }
 
