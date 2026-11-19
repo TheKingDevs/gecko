@@ -112,11 +112,11 @@ smoke: build
 				"$(abspath $(GPM))" add cobra@v1.8.1 >/dev/null && \
 				python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if d.get("dependencies",{}).get("github.com/spf13/cobra")=="v1.8.1" else 1)' && \
 				python3 -c 'import json,sys; d=json.load(open("gecko-lock.json")); dep=d.get("dependencies",{}).get("github.com/spf13/cobra",{}); sys.exit(0 if dep.get("version")=="v1.8.1" and dep.get("sum","").startswith("h1:") and dep.get("goModSum","").startswith("h1:") else 1)' && \
-				test -f .gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod && \
+				test -f packages/github.com_spf13_cobra@v1.8.1/go.mod && \
 				"$(abspath $(GPM))" clean >/dev/null && \
-				test ! -e .gecko/packages && \
+				test ! -e packages && \
 				"$(abspath $(GPM))" install >/dev/null && \
-				test -f .gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod && \
+				test -f packages/github.com_spf13_cobra@v1.8.1/go.mod && \
 				"$(abspath $(GPM))" info cobra | grep -q '^name: github.com/spf13/cobra$$'; \
 			else \
 				echo 'gpm: registry-backed short-name smoke skipped (registry unavailable)'; \
@@ -154,8 +154,8 @@ smoke: build
 			"$(abspath $(GPM))" install example.com/greet >/dev/null && \
 			new_sum="$$(python3 -c 'import json; print(json.load(open("gecko-lock.json"))["dependencies"]["example.com/greet"]["sum"])')" && \
 			test "$$old_sum" != "$$new_sum" && \
-			test ! -e .gecko/packages/example.com_greet@v0.0.0/old.gk && \
-			test -f .gecko/packages/example.com_greet@v0.0.0/new.gk && \
+			test ! -e packages/example.com_greet@v0.0.0/old.gk && \
+			test -f packages/example.com_greet@v0.0.0/new.gk && \
 			"$(abspath $(GPM))" verify >/dev/null && \
 			"$(abspath $(GPM))" clean >/dev/null && \
 			output="$$("$(abspath $(GPM))" verify 2>&1 || true)" && \
@@ -168,12 +168,12 @@ smoke: build
 		mkdir -p "$$tmpdir/lib" "$$tmpdir/home"; \
 		printf 'package tool\n\nfunc Hello() string { return "gpm-global-ok" }\n' > "$$tmpdir/lib/tool.gk"; \
 		(cd "$$tmpdir" && \
-			"$(abspath $(GPM))" init >/dev/null && \
+			test ! -e gecko.json && \
 			HOME="$$tmpdir/home" "$(abspath $(GPM))" add --global "example.com/tool=$$tmpdir/lib" && \
 			test -f "$$tmpdir/home/.gecko/global-lock.json" && \
 			test -f "$$tmpdir/home/.gecko/packages/example.com_tool@v0.0.0/tool.gk" && \
+			test ! -e gecko.json && \
 			test ! -e gecko-lock.json && \
-			python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if set(d)=={"name","version","description","main","scripts"} else 1)' && \
 			python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if "example.com/tool" in d.get("dependencies",{}) else 1)' "$$tmpdir/home/.gecko/global-lock.json" && \
 			HOME="$$tmpdir/home" "$(abspath $(GPM))" list -g | grep -q '^example.com/tool@' && \
 			HOME="$$tmpdir/home" "$(abspath $(GPM))" show -g tool | grep -q '^scope: global$$' && \
@@ -197,6 +197,8 @@ smoke: build
 			if HOME="$$tmpdir/home" "$(abspath $(GPM))" info github.com/spf13/cobra@v1.8.1 2>/dev/null | grep -q '^sum: h1:'; then \
 				HOME="$$tmpdir/home" "$(abspath $(GPM))" add -g cobra@v1.8.1 >/dev/null && \
 				test -f "$$tmpdir/home/.gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod" && \
+				test ! -e gecko-lock.json && \
+				python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if set(d)=={"name","version","description","main","scripts"} else 1)' && \
 				HOME="$$tmpdir/home" "$(abspath $(GPM))" show -g cobra | grep -q '^path: .*github.com_spf13_cobra@v1.8.1$$' && \
 				HOME="$$tmpdir/home" "$(abspath $(GPM))" clean -g >/dev/null && \
 				test ! -e "$$tmpdir/home/.gecko/packages" && \
@@ -208,9 +210,29 @@ smoke: build
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking npm-like local-first and global-fallback resolution...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gpm-resolution-smoke-$$$$"; \
+		mkdir -p "$$tmpdir/home" "$$tmpdir/global" "$$tmpdir/local" "$$tmpdir/project"; \
+		printf 'package tool\n\nfunc Hello() string { return "global-tool-ok" }\n' > "$$tmpdir/global/tool.gk"; \
+		printf 'package tool\n\nfunc Hello() string { return "local-tool-ok" }\n' > "$$tmpdir/local/tool.gk"; \
+		printf 'package main\n\nimport (\n\t"fmt"\n\n\t"example.com/tool"\n)\n\nfunc main() { fmt.Println(tool.Hello()) }\n' > "$$tmpdir/project/main.gk"; \
+		(cd "$$tmpdir/project" && \
+			"$(abspath $(GPM))" init -y >/dev/null && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" add -g "example.com/tool=$$tmpdir/global" >/dev/null && \
+			test ! -e gecko-lock.json && \
+			HOME="$$tmpdir/home" "$(abspath $(GECKO))" run | grep -q '^global-tool-ok$$' && \
+			"$(abspath $(GPM))" add "example.com/tool=$$tmpdir/local" >/dev/null && \
+			test -f packages/example.com_tool@v0.0.0/tool.gk && \
+			HOME="$$tmpdir/home" "$(abspath $(GECKO))" run | grep -q '^local-tool-ok$$' && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" show tool | grep -q '^name: example.com/tool$$' && \
+			! HOME="$$tmpdir/home" "$(abspath $(GPM))" list | grep -q 'global$$'); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking the manifest requirement for every project command...$(RESET)"
 	@tmpdir="$${TMPDIR:-/tmp}/gpm-all-manifest-smoke-$$$$"; \
-		mkdir -p "$$tmpdir"; \
+		mkdir -p "$$tmpdir/home" "$$tmpdir/lib"; \
+		printf 'package tool\n' > "$$tmpdir/lib/tool.gk"; \
 		(cd "$$tmpdir" && \
 			test ! -e gecko.json && \
 			for cmd in add install info search show update remove list verify clean run start dev build; do \
@@ -218,6 +240,12 @@ smoke: build
 				printf '%s\n' "$$output" | grep -q 'gecko.json is required' || exit 1; \
 				printf '%s\n' "$$output" | grep -q 'gpm init' || exit 1; \
 			done && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" add -g "example.com/tool=$$tmpdir/lib" >/dev/null && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" list -g | grep -q '^example.com/tool@' && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" verify -g >/dev/null && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" remove -g tool >/dev/null && \
+			test ! -e gecko.json && \
+			test ! -e gecko-lock.json && \
 			"$(abspath $(GPM))" version | grep -q '^gpm 1.0.0$$' && \
 			"$(abspath $(GECKO))" version | grep -q '^gecko v1.0.0'); \
 		status=$$?; \

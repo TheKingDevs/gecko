@@ -22,6 +22,10 @@ import (
 const (
 	defaultVersion         = "1.0.0"
 	internalLockfile       = "gecko-lock.json"
+	projectCacheDir        = "packages"
+	globalGeckoDir         = ".gecko"
+	globalCacheDir         = ".gecko/packages"
+	globalLockfile         = "global-lock.json"
 	defaultSourceExtension = ".gk"
 	defaultMain            = "main.gk"
 )
@@ -219,7 +223,8 @@ Options:
 
 With no paths, gecko uses the "main" entry from gecko.json. If gecko.json sets
 "outDir", the binary is written there instead of bin/; -o overrides both. A
-gecko-lock.json file, when present, supplies the dependencies to compile against.
+gecko-lock.json file supplies local dependencies from ./packages; user-wide
+packages from ~/.gecko/packages are used when a module is not installed locally.
 `
 	case "run":
 		return `gecko run — build and run the main package.
@@ -348,6 +353,9 @@ func runBuild(args []string, doRun bool) error {
 	if lock.Dependencies == nil {
 		lock.Dependencies = map[string]geckoDependency{}
 	}
+	// Global packages are a fallback for dependencies the project does not
+	// declare locally. Local entries win when both stores contain the module.
+	lock = mergeGlobalDependencies(lock)
 	// Dev packages are installed and available locally during development, so
 	// they are part of the build graph just like regular dependencies.
 	for name, dep := range lock.DevDependencies {
@@ -382,11 +390,12 @@ func runBuild(args []string, doRun bool) error {
 
 	dependencyDirs := map[string]string{}
 	for name, dep := range lock.Dependencies {
-		if dep.Path == "" {
+		source := findDependencySource(configPath, name, dep)
+		if source == "" {
 			continue
 		}
 		prepared := filepath.Join(work, ".deps", dependencyKey(name))
-		if err := prepareDependency(dep.Path, prepared, name, goVersion, ext); err != nil {
+		if err := prepareDependency(source, prepared, name, goVersion, ext); err != nil {
 			return fmt.Errorf("prepare dependency %s: %w", name, err)
 		}
 		dependencyDirs[name] = prepared
@@ -521,6 +530,107 @@ func findConfig(start string) (string, *geckoConfig, error) {
 
 func lockPathFor(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), internalLockfile)
+}
+
+// mergeGlobalDependencies adds user-wide packages that the project does not
+// declare itself. A project entry always wins over a global one with the same
+// name, which is the same precedence gpm uses when resolving short names.
+func mergeGlobalDependencies(lock geckoLock) geckoLock {
+	if lock.Dependencies == nil {
+		lock.Dependencies = map[string]geckoDependency{}
+	}
+	path, err := globalLockPath()
+	if err != nil {
+		return lock
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return lock
+	}
+	var global geckoLock
+	if err := json.Unmarshal(data, &global); err != nil {
+		return lock
+	}
+	for name, dep := range global.Dependencies {
+		if _, exists := lock.Dependencies[name]; !exists {
+			lock.Dependencies[name] = dep
+		}
+	}
+	for name, dep := range global.DevDependencies {
+		if _, exists := lock.Dependencies[name]; !exists {
+			lock.Dependencies[name] = dep
+		}
+	}
+	return lock
+}
+
+func globalLockPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("locate user home: %w", err)
+	}
+	return filepath.Join(home, globalGeckoDir, globalLockfile), nil
+}
+
+// findDependencySource resolves an installed package with npm-like precedence:
+// the recorded path first, then the project cache, then the user-wide cache.
+func findDependencySource(configPath, name string, dep geckoDependency) string {
+	if dep.Path != "" {
+		path := dep.Path
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(filepath.Dir(configPath), path)
+		}
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			return path
+		}
+	}
+	if path := findCachedDependency(filepath.Join(filepath.Dir(configPath), projectCacheDir), name, dep.Version); path != "" {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return findCachedDependency(filepath.Join(home, globalCacheDir), name, dep.Version)
+}
+
+func findCachedDependency(root, name, version string) string {
+	if root == "" {
+		return ""
+	}
+	if version != "" {
+		candidate := cachedDependencyPath(root, name, version)
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			return candidate
+		}
+	}
+	key := dependencyCacheKey(name)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return ""
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		base := strings.SplitN(entry.Name(), "@", 2)[0]
+		if entry.Name() == key || base == key || base == name {
+			return filepath.Join(root, entry.Name())
+		}
+	}
+	return ""
+}
+
+func cachedDependencyPath(root, name, version string) string {
+	key := dependencyCacheKey(name)
+	if version != "" {
+		key += "@" + strings.NewReplacer("/", "_", "\\", "_", ":", "_").Replace(version)
+	}
+	return filepath.Join(root, key)
+}
+
+func dependencyCacheKey(name string) string {
+	return strings.NewReplacer("/", "_", "\\", "_", ":", "_", "@", "_").Replace(name)
 }
 
 func findGo() (string, error) {

@@ -46,8 +46,10 @@ const (
 	goModuleIndex      = "https://index.golang.org"
 	goSumDB            = "https://sum.golang.org"
 	pkgGoDevAPI        = "https://pkg.go.dev/v1"
-	internalCacheDir   = ".gecko/packages"
+	internalCacheDir   = "packages"
 	internalLockfile   = "gecko-lock.json"
+	globalGeckoDir     = ".gecko"
+	globalCacheDir     = ".gecko/packages"
 	internalGlobalLock = "global-lock.json"
 	defaultMain        = "main.gk"
 )
@@ -144,6 +146,8 @@ func main() {
 
 	// Every project command needs gecko.json, even when its arguments are
 	// incomplete. Report that first instead of a misleading argument error.
+	// Commands with -g/--global work on the user-wide store and are the only
+	// exception: they do not need a project manifest at all.
 	projectCommands := map[string]bool{
 		"run": true, "start": true, "dev": true, "build": true,
 		"add": true, "remove": true, "rm": true, "install": true,
@@ -151,7 +155,16 @@ func main() {
 		"search": true, "find": true, "s": true, "se": true,
 		"show": true, "info": true, "verify": true, "clean": true,
 	}
-	if projectCommands[command] {
+	globalCommands := map[string]bool{
+		"add": true, "remove": true, "rm": true, "install": true,
+		"list": true, "ls": true, "show": true, "verify": true, "clean": true,
+	}
+	needsConfig := projectCommands[command]
+	if needsConfig && globalCommands[command] {
+		global, _ := extractGlobal(args)
+		needsConfig = !global
+	}
+	if needsConfig {
 		if _, _, err := findConfig("."); err != nil {
 			fmt.Fprintln(os.Stderr, "gpm:", err)
 			os.Exit(1)
@@ -226,8 +239,9 @@ Commands:
   version    Show versions.
   help       Show this message.
 
-Use -g/--global with add, install, remove, list, show, verify or clean to work
-with packages installed for the user instead of the current project.
+Project packages are stored in ./packages. Use -g/--global with add, install,
+remove, list, show, verify or clean to work with packages installed for the user
+in ~/.gecko/packages instead. Project packages take precedence over global ones.
 
 Run 'gpm <command> --help' for details.
 
@@ -296,9 +310,11 @@ Specs:
   module=git+https://host/repo  Clone a Git repository.
   module=https://host/pkg.tgz   Download a gzipped tar archive.
 
-Bare names such as cobra are resolved through the package registry.
-By default, writes both gecko.json and gecko-lock.json. With --global, installs
-into the user-wide store and leaves the project manifest untouched.
+Bare names such as cobra are resolved from the project first, then from the
+user-wide store, and finally through the package registry. By default, writes
+both gecko.json and gecko-lock.json and copies sources into ./packages. With
+--global, installs into ~/.gecko/packages, leaves the project manifest untouched,
+and does not require gecko.json to exist.
 
 Use 'gpm add' to declare a new dependency or change its version. Use 'gpm install'
 with no specs to restore everything already declared, for example after cloning
@@ -323,14 +339,16 @@ packages keep their own lockfile in the user's Gecko directory.
 Usage:
   gpm install [options] [spec]...
 
-With no specs, restores every package already declared in gecko.json using the
-versions in gecko-lock.json; with --global, reinstalls the user-wide packages.
-This is the command to run after cloning a project. A spec such as module,
-module@version or module@latest is added to the manifest when needed, like
-'gpm add'; a plain declared module keeps its recorded version. Bare names are
-resolved through the package registry. Accepts the dev options from 'gpm add';
-a dev flag moves a declared package between sections. gecko-lock.json is
-written when a package is resolved. --global does not read or write gecko.json.
+With no specs, restores every package already declared in gecko.json into
+./packages using the versions in gecko-lock.json; with --global, reinstalls the
+user-wide packages into ~/.gecko/packages. This is the command to run after
+cloning a project. A spec such as module, module@version or module@latest is
+added to the manifest when needed, like 'gpm add'; a plain declared module keeps
+its recorded version. Bare names are resolved from the project first, then the
+user-wide store, then the registry. Accepts the dev options from 'gpm add'; a
+dev flag moves a declared package between sections. gecko-lock.json is written
+when a package is resolved. --global does not read or write gecko.json and works
+without one.
 `
 	case "update":
 		return `gpm update — update dependencies.
@@ -376,7 +394,8 @@ Usage:
 Options:
   -g, --global    List user-wide packages instead of project packages.
 
-Alias: ls. Shows declared and locked packages.
+Alias: ls. Shows declared and locked project packages, plus user-wide packages
+that are not shadowed by a local package.
 `
 	case "search":
 		return `gpm search — search the full package registry.
@@ -390,7 +409,8 @@ Options:
 
 Aliases: find, s, se. Multiple terms form the query. Results come from the
 backing Go package registry and are ordered by relevance; declared, locked and
-cached packages are used as a fallback when it is unavailable.
+cached project or user-wide packages are used as a fallback when it is
+unavailable.
 `
 	case "show":
 		return `gpm show — inspect a package.
@@ -401,7 +421,8 @@ Usage:
 Options:
   -g, --global    Show a user-wide package instead of a project package.
 
-Shows the locked or cached state of a module.
+Shows the locked or cached state of a module. Project packages are checked
+before user-wide packages.
 `
 	case "info":
 		return `gpm info — show package metadata.
@@ -409,8 +430,9 @@ Shows the locked or cached state of a module.
 Usage:
   gpm info <module>[@version]
 
-Shows registry metadata and checksums; bare names are resolved through the
-registry. Falls back to locked metadata when unavailable.
+Shows registry metadata and checksums; bare names are resolved from the project,
+then the user-wide store, then the registry. Falls back to locked metadata when
+unavailable.
 `
 	case "verify":
 		return `gpm verify — verify cached checksums.
@@ -422,6 +444,7 @@ Options:
   -g, --global    Verify user-wide packages instead of project packages.
 
 Verifies cached checksums for every locked package, or only the named ones.
+Project packages take precedence over user-wide ones.
 `
 	case "clean":
 		return `gpm clean — clear the package cache.
@@ -432,7 +455,7 @@ Usage:
 Options:
   -g, --global    Clear the user-wide package cache instead of the project one.
 
-Removes the internal package cache.
+Removes ./packages, or ~/.gecko/packages with -g.
 `
 	case "version":
 		return `gpm version — show versions.
@@ -684,7 +707,7 @@ func extractGlobal(args []string) (bool, []string) {
 
 // addDependencies resolves specs, installs their sources and records them in
 // the manifest and lockfile. It is shared by gpm add and gpm install.
-func addDependencies(cfg *projectConfig, lock *lockFile, cache string, dev bool, specs []string, verb string) ([]string, error) {
+func addDependencies(cfg *projectConfig, lock *lockFile, configPath, cache string, dev bool, specs []string, verb string) ([]string, error) {
 	configDeps := configDependencies(cfg, dev)
 	lockDeps := lockDependencies(lock, dev)
 	added := make([]string, 0, len(specs))
@@ -695,7 +718,7 @@ func addDependencies(cfg *projectConfig, lock *lockFile, cache string, dev bool,
 			return nil, fmt.Errorf("invalid package spec %q", spec)
 		}
 		if explicitSource == "" {
-			resolved, err := resolveModuleName(name, cfg, lock)
+			resolved, err := resolveModuleName(name, cfg, lock, configPath)
 			if err != nil {
 				return nil, fmt.Errorf("resolve %s: %w", name, err)
 			}
@@ -772,7 +795,7 @@ func runAdd(args []string) error {
 	}
 	ensureLockMaps(&lock)
 
-	if _, err := addDependencies(cfg, &lock, cacheRoot(configPath), dev, specs, "added"); err != nil {
+	if _, err := addDependencies(cfg, &lock, configPath, cacheRoot(configPath), dev, specs, "added"); err != nil {
 		return err
 	}
 	if err := writeJSON(configPath, cfg); err != nil {
@@ -897,7 +920,7 @@ func runInstall(args []string) error {
 				return fmt.Errorf("invalid package spec %q", spec)
 			}
 			if source == "" {
-				resolved, err := resolveModuleName(name, cfg, &lock)
+				resolved, err := resolveModuleName(name, cfg, &lock, configPath)
 				if err != nil {
 					return fmt.Errorf("resolve %s: %w", name, err)
 				}
@@ -915,7 +938,7 @@ func runInstall(args []string) error {
 			updates = append(updates, item.raw)
 		}
 		if len(updates) > 0 {
-			added, err := addDependencies(cfg, &lock, cache, dev, updates, "installed")
+			added, err := addDependencies(cfg, &lock, configPath, cache, dev, updates, "installed")
 			if err != nil {
 				return err
 			}
@@ -1017,7 +1040,9 @@ func runList(args []string) error {
 		return err
 	}
 	specs := configSpecs(cfg)
+	shown := map[string]bool{}
 	for _, name := range sortedMergedNames(specs, &lock) {
+		shown[name] = true
 		dep, dev, locked := lockedDependencyInfo(&lock, name)
 		kind := ""
 		if dev {
@@ -1028,11 +1053,37 @@ func runList(args []string) error {
 			if source == "" {
 				source = "registry"
 			}
-			fmt.Printf("%s@%s\t%s\t%s%s\n", name, dep.Version, source, dep.Path, kind)
+			display := displayDependencyPath(packageCaches(configPath), name, dep)
+			fmt.Printf("%s@%s\t%s\t%s%s\n", name, dep.Version, source, display.Path, kind)
 			continue
 		}
 		spec := specs[name].Spec
 		fmt.Printf("%s@%s\tunlocked%s\n", name, spec, kind)
+	}
+	// Global packages remain available to the project unless a local package
+	// shadows them, mirroring npm's local-first lookup.
+	globalLock, err := loadGlobalLock()
+	if err != nil {
+		return nil
+	}
+	globalCache, cacheErr := globalCacheRoot()
+	if cacheErr != nil {
+		globalCache = ""
+	}
+	for _, name := range allLockedNames(&globalLock) {
+		if shown[name] {
+			continue
+		}
+		dep, _, ok := lockedDependencyInfo(&globalLock, name)
+		if !ok {
+			continue
+		}
+		source := dep.Source
+		if source == "" {
+			source = "registry"
+		}
+		display := displayDependencyPath([]string{globalCache}, name, dep)
+		fmt.Printf("%s@%s\t%s\t%s\tglobal\n", name, dep.Version, source, display.Path)
 	}
 	return nil
 }
@@ -1141,13 +1192,16 @@ func runShow(args []string) error {
 		return err
 	}
 	name := strings.TrimSuffix(args[0], "/")
-	if resolved, ok := resolveKnownName(cfg, &lock, name); ok {
+	if resolved, scope, ok := resolveKnownNameWithGlobal(cfg, &lock, configPath, name); ok {
 		name = resolved
+		if scope == "global" {
+			return showGlobalDependency(name)
+		}
 	}
 	dep, dev, ok := lockedDependencyInfo(&lock, name)
 	if !ok {
 		spec, specDev, declared := findConfigSpec(cfg, name)
-		path := findCachedPackage(cacheRoot(configPath), name)
+		path, scope := findCachedPackageAny(configPath, name, "")
 		if !declared && path == "" {
 			return fmt.Errorf("package %q is not declared; run 'gpm add %s' first", name, name)
 		}
@@ -1159,14 +1213,14 @@ func runShow(args []string) error {
 			}
 		}
 		if path != "" {
-			fmt.Printf("status: cached (not locked)\n")
+			fmt.Printf("status: cached (%s, not locked)\n", scope)
 			fmt.Printf("path: %s\n", path)
 		} else {
 			fmt.Printf("status: not installed\n")
 		}
 		return nil
 	}
-	printDependency(name, dependencyForDisplay(cacheRoot(configPath), name, dep), dev)
+	printDependency(name, displayDependencyPath(packageCaches(configPath), name, dep), dev)
 	return nil
 }
 
@@ -1187,7 +1241,7 @@ func runInfo(args []string) error {
 		return fmt.Errorf("invalid module %q", args[0])
 	}
 	if source == "" {
-		resolved, resolveErr := resolveModuleName(name, cfg, lock)
+		resolved, resolveErr := resolveModuleName(name, cfg, lock, configPath)
 		if resolveErr != nil {
 			return fmt.Errorf("info %s: %w", name, resolveErr)
 		}
@@ -1381,26 +1435,56 @@ func searchLocal(configPath string, cfg *projectConfig, query string) []searchRe
 		}
 	}
 
-	cache := cacheRoot(configPath)
-	entries, err := os.ReadDir(cache)
-	if err != nil {
-		return results
+	appendCachedSearchResults(&results, seen, cacheRoot(configPath), needle)
+	if globalLock, lockErr := loadGlobalLock(); lockErr == nil {
+		for _, name := range allLockedNames(&globalLock) {
+			if seen[name] {
+				continue
+			}
+			dep, _, ok := lockedDependencyInfo(&globalLock, name)
+			if !ok {
+				continue
+			}
+			if !strings.Contains(strings.ToLower(name), needle) && !strings.Contains(strings.ToLower(dep.Description), needle) {
+				continue
+			}
+			seen[name] = true
+			seen[cacheKey(name)] = true
+			results = append(results, searchResult{
+				Name:        name,
+				Version:     dep.Version,
+				Description: dep.Description,
+			})
+		}
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() || !strings.Contains(strings.ToLower(entry.Name()), needle) {
-			continue
-		}
-		name := strings.SplitN(entry.Name(), "@", 2)[0]
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
-		results = append(results, searchResult{Name: name, Path: filepath.Join(cache, entry.Name())})
+	if cache, cacheErr := globalCacheRoot(); cacheErr == nil {
+		appendCachedSearchResults(&results, seen, cache, needle)
 	}
 	sort.Slice(results, func(i, j int) bool {
 		return resultName(results[i]) < resultName(results[j])
 	})
 	return results
+}
+
+func appendCachedSearchResults(results *[]searchResult, seen map[string]bool, cache, needle string) {
+	entries, err := os.ReadDir(cache)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.Contains(strings.ToLower(entry.Name()), needle) {
+			continue
+		}
+		key := strings.SplitN(entry.Name(), "@", 2)[0]
+		module := strings.ReplaceAll(key, "_", "/")
+		if seen[key] || seen[module] || seen[cacheKey(module)] {
+			continue
+		}
+		seen[key] = true
+		seen[module] = true
+		seen[cacheKey(module)] = true
+		*results = append(*results, searchResult{Name: module, Path: filepath.Join(cache, entry.Name())})
+	}
 }
 
 func resultName(result searchResult) string {
@@ -1414,6 +1498,19 @@ func resultName(result searchResult) string {
 }
 
 func findCachedPackage(cache, name string) string {
+	return findCachedPackageVersion(cache, name, "")
+}
+
+func findCachedPackageVersion(cache, name, version string) string {
+	if cache == "" {
+		return ""
+	}
+	if version != "" {
+		expected := cachePath(cache, name, version)
+		if info, err := os.Stat(expected); err == nil && info.IsDir() {
+			return expected
+		}
+	}
 	key := cacheKey(name)
 	entries, err := os.ReadDir(cache)
 	if err != nil {
@@ -1431,13 +1528,43 @@ func findCachedPackage(cache, name string) string {
 	return ""
 }
 
-// dependencyForDisplay includes a cached source copy in the output without
+// packageCaches returns the project cache first and the user-wide cache second.
+// That order is the same precedence used when resolving package names.
+func packageCaches(configPath string) []string {
+	caches := []string{cacheRoot(configPath)}
+	if root, err := globalCacheRoot(); err == nil {
+		caches = append(caches, root)
+	}
+	return caches
+}
+
+func findCachedPackageAny(configPath, name, version string) (string, string) {
+	for _, cache := range packageCaches(configPath) {
+		if path := findCachedPackageVersion(cache, name, version); path != "" {
+			scope := "global"
+			if cache == cacheRoot(configPath) {
+				scope = "local"
+			}
+			return path, scope
+		}
+	}
+	return "", ""
+}
+
+// displayDependencyPath includes a cached source copy in the output without
 // changing the lockfile, which keeps registry checksums authoritative.
-func dependencyForDisplay(cache, name string, dep dependency) dependency {
+func displayDependencyPath(caches []string, name string, dep dependency) dependency {
 	display := dep
-	if display.Path == "" && cache != "" {
-		if path := findCachedPackage(cache, name); path != "" {
+	if display.Path != "" {
+		if info, err := os.Stat(display.Path); err == nil && info.IsDir() {
+			return display
+		}
+		display.Path = ""
+	}
+	for _, cache := range caches {
+		if path := findCachedPackageVersion(cache, name, dep.Version); path != "" {
 			display.Path = path
+			return display
 		}
 	}
 	return display
@@ -1458,11 +1585,24 @@ func runVerify(args []string) error {
 	names := allLockedNames(&lock)
 	if len(args) > 0 {
 		names = args
+	} else if globalLock, err := loadGlobalLock(); err == nil {
+		for _, name := range allLockedNames(&globalLock) {
+			if _, _, exists := lockedDependencyInfo(&lock, name); !exists {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
 	}
 	for _, rawName := range names {
 		name := rawName
-		if resolved, ok := resolveKnownName(cfg, &lock, name); ok {
+		if resolved, scope, ok := resolveKnownNameWithGlobal(cfg, &lock, configPath, name); ok {
 			name = resolved
+			if scope == "global" {
+				if err := verifyGlobalDependencies([]string{name}); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		dep, _, ok := lockedDependencyInfo(&lock, name)
 		if !ok {
@@ -1510,7 +1650,7 @@ func globalHome() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("locate user home: %w", err)
 	}
-	return filepath.Join(home, filepath.Dir(internalCacheDir)), nil
+	return filepath.Join(home, globalGeckoDir), nil
 }
 
 func globalCacheRoot() (string, error) {
@@ -1518,7 +1658,7 @@ func globalCacheRoot() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("locate user home: %w", err)
 	}
-	return filepath.Join(home, internalCacheDir), nil
+	return filepath.Join(home, globalCacheDir), nil
 }
 
 func globalLockPath() (string, error) {
@@ -1576,7 +1716,7 @@ func resolveGlobalDependency(lock *lockFile, cache, spec string) (string, depend
 		return "", dependency{}, fmt.Errorf("invalid package spec %q", spec)
 	}
 	if source == "" {
-		resolved, err := resolveModuleName(name, nil, lock)
+		resolved, err := resolveModuleName(name, nil, lock, "")
 		if err != nil {
 			return "", dependency{}, fmt.Errorf("resolve %s: %w", name, err)
 		}
@@ -1664,7 +1804,7 @@ func installGlobalDependencies(specs []string) error {
 				return fmt.Errorf("invalid package spec %q", spec)
 			}
 			if source == "" {
-				resolved, err := resolveModuleName(name, nil, &lock)
+				resolved, err := resolveModuleName(name, nil, &lock, "")
 				if err != nil {
 					return fmt.Errorf("resolve %s: %w", name, err)
 				}
@@ -1788,7 +1928,7 @@ func showGlobalDependency(raw string) error {
 		return nil
 	}
 	fmt.Println("scope: global")
-	printDependency(name, dependencyForDisplay(cache, name, dep), false)
+	printDependency(name, displayDependencyPath([]string{cache}, name, dep), false)
 	return nil
 }
 
@@ -2026,14 +2166,14 @@ func isSourceSpec(value string) bool {
 
 // resolveModuleName maps a bare package name such as "cobra" to a full module
 // path. The Go module proxy only accepts full paths, so bare names are looked
-// up in the backing package registry. Declared and locked modules are checked
-// first so that a project's own short names work without a network request.
-func resolveModuleName(name string, cfg *projectConfig, lock *lockFile) (string, error) {
+// up in the backing package registry. Project declarations, lockfile and cache
+// are checked before the user-wide store so local modules shadow global ones.
+func resolveModuleName(name string, cfg *projectConfig, lock *lockFile, configPath string) (string, error) {
 	name = strings.TrimSuffix(strings.TrimSpace(name), "/")
 	if name == "" || strings.ContainsAny(name, "./\\") {
 		return name, nil
 	}
-	if resolved, ok := resolveKnownName(cfg, lock, name); ok {
+	if resolved, _, ok := resolveKnownNameWithGlobal(cfg, lock, configPath, name); ok {
 		return resolved, nil
 	}
 	response, err := fetchSearch(name, 25)
@@ -2059,6 +2199,61 @@ func resolveModuleName(name string, cfg *projectConfig, lock *lockFile) (string,
 		return "", fmt.Errorf("cannot resolve short name %q; use a full module path", name)
 	}
 	return best, nil
+}
+
+// resolveKnownNameWithGlobal resolves a bare name with npm-like precedence:
+// project declarations and lockfile first, then the project cache, then the
+// user-wide lockfile and cache. Local packages therefore shadow global packages
+// with the same short name.
+func resolveKnownNameWithGlobal(cfg *projectConfig, lock *lockFile, configPath, name string) (string, string, bool) {
+	if resolved, ok := resolveKnownName(cfg, lock, name); ok {
+		return resolved, "local", true
+	}
+	if configPath != "" {
+		if resolved, ok := resolveCachedName(cacheRoot(configPath), name); ok {
+			return resolved, "local", true
+		}
+	}
+	globalLock, err := loadGlobalLock()
+	if err == nil {
+		if resolved, ok := resolveKnownName(nil, &globalLock, name); ok {
+			return resolved, "global", true
+		}
+	}
+	if cache, cacheErr := globalCacheRoot(); cacheErr == nil {
+		if resolved, ok := resolveCachedName(cache, name); ok {
+			return resolved, "global", true
+		}
+	}
+	return "", "", false
+}
+
+// resolveCachedName maps a short name to a module path recorded in a package
+// cache. The cache key replaces path separators with underscores, which can be
+// reversed for the common Go module layout used by gpm.
+func resolveCachedName(cache, name string) (string, bool) {
+	entries, err := os.ReadDir(cache)
+	if err != nil {
+		return "", false
+	}
+	matches := map[string]bool{}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		base := strings.SplitN(entry.Name(), "@", 2)[0]
+		module := strings.ReplaceAll(base, "_", "/")
+		if strings.EqualFold(base, name) || strings.EqualFold(moduleBase(module), name) {
+			matches[module] = true
+		}
+	}
+	if len(matches) != 1 {
+		return "", false
+	}
+	for module := range matches {
+		return module, true
+	}
+	return "", false
 }
 
 // resolveKnownName matches a bare name against declared and locked modules.

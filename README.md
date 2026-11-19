@@ -1,47 +1,44 @@
-# The Gecko Programming Language
+# A Linguagem de Programação Gecko
 
-Gecko is an open source, cross-platform programming language built to be as fast
-as Go and as easy to learn as TypeScript and Python.
+Gecko é uma linguagem de programação open source e multiplataforma, criada para ser tão rápida quanto Go e tão fácil de aprender quanto TypeScript e Python.
 
-![Gecko image](https://github.com/TheKingDevs/gecko/raw/master/doc/gecko/fiveyears.jpg)
-*Gecko image by [Renee French][rf], licensed under [Creative Commons 4.0 Attribution license][cc4-by].*
+![Imagem do Gecko](https://github.com/TheKingDevs/gecko/raw/master/doc/gecko/fiveyears.jpg)
+*Imagem do Gecko por [Renee French][rf], licenciada sob a [licença Creative Commons 4.0 Attribution][cc4-by].*
 
-## Identity
+## Sumário
 
-| Field | Value |
+- [Identidade](#identidade)
+- [Download e instalação](#download-e-instalação)
+- [Início rápido](#início-rápido)
+- [Manifesto do projeto](#manifesto-do-projeto)
+- [Gerenciamento de pacotes com gpm](#gerenciamento-de-pacotes-com-gpm)
+- [Builds multiplataforma](#builds-multiplataforma)
+- [Contribuindo](#contribuindo)
+- [Versão em inglês — README-EN.md](README-EN.md)
+
+## Identidade
+
+| Campo | Valor |
 | --- | --- |
-| Project | `gecko` |
-| Organization | TheKingDevs |
-| Author | alisson farias |
-| Canonical repository | https://github.com/TheKingDevs/gecko |
+| Projeto | `gecko` |
+| Organização | TheKingDevs |
+| Autor | alisson farias |
+| Repositório canônico | https://github.com/TheKingDevs/gecko |
 | Upstream | https://github.com/golang/go |
 
-Gecko is derived from the upstream Go project. All upstream credits remain with
-The Go Authors and Google LLC. Project configuration lives in
-[`gecko.json`](gecko.json), which is always required. The
-[`gecko-lock.json`](gecko-lock.json) file is optional and is created by `gpm`
-only after packages are installed. Registry, cache and lockfile locations are
-internal to Gecko and cannot be configured by a project. Command-line and build
-variables use the `GK` prefix (`GKOS`, `GKARCH`, `GKROOT`, `GKPATH`, `GKPROXY`,
-and so on).
+Gecko é derivado do projeto Go upstream. Todos os créditos upstream permanecem com The Go Authors e Google LLC. A configuração do projeto fica em [`gecko.json`](gecko.json), que é sempre obrigatório. O arquivo [`gecko-lock.json`](gecko-lock.json) é opcional e é criado pelo `gpm` somente após a instalação de pacotes. Os locais de registro, cache e lockfile são internos ao Gecko e não podem ser configurados por um projeto. Variáveis de linha de comando e de build usam o prefixo `GK` (`GKOS`, `GKARCH`, `GKROOT`, `GKPATH`, `GKPROXY` etc.).
 
-Until Gecko ships its own standard library and registry, programs use the Go
-standard library through the bootstrap toolchain and packages are resolved from
-the public Go module proxy. This is an implementation detail: `gecko.json` and
-the `gpm` commands stay the same when Gecko's own registry arrives.
+Até que o Gecko tenha sua própria biblioteca padrão e registro, os programas usam a biblioteca padrão do Go por meio da toolchain de bootstrap e os pacotes são resolvidos a partir do proxy público de módulos Go. Isso é um detalhe de implementação: `gecko.json` e os comandos `gpm` permanecem os mesmos quando o registro próprio do Gecko estiver disponível.
 
-Unless otherwise noted, the Gecko source files are distributed under the
-BSD-style license found in the LICENSE file. See PATENTS for the upstream
-patent grant.
+A menos que indicado de outra forma, os arquivos de código-fonte do Gecko são distribuídos sob a licença estilo BSD encontrada no arquivo LICENSE. Consulte PATENTS para a concessão de patentes upstream.
 
-### Download and Install
+### Download e instalação
 
-#### Binary Distributions
+#### Distribuições binárias
 
-Official binary distributions are published at
-https://github.com/TheKingDevs/gecko/releases.
+Distribuições binárias oficiais são publicadas em https://github.com/TheKingDevs/gecko/releases.
 
-#### Install From Source
+#### Instalar a partir do código-fonte
 
 ```sh
 git clone https://github.com/TheKingDevs/gecko.git
@@ -49,13 +46,9 @@ cd gecko
 make build
 ```
 
-The build produces `bin/gecko` and `bin/gpm`, both at version **1.0.0**. Run
-`make install` to copy them to `$HOME/.local/bin`. An installed Go toolchain is
-required for bootstrap; Gecko normalizes `.gk` sources to Go syntax and
-delegates native code generation to that toolchain, preserving Go-class speed
-and cross-compilation.
+O build produz `bin/gecko` e `bin/gpm`, ambos na versão **1.0.0**. Execute `make install` para copiá-los para `$HOME/.local/bin`. É necessário ter uma toolchain Go instalada para o bootstrap; o Gecko normaliza as fontes `.gk` para a sintaxe do Go e delega a geração de código nativo a essa toolchain, preservando a velocidade característica do Go e a compilação cruzada.
 
-### Quick Start
+### Início rápido
 
 ```sh
 mkdir hello && cd hello
@@ -73,10 +66,9 @@ gecko run
 gecko build -o hello
 ```
 
-### Project Manifest
+### Manifesto do projeto
 
-`gecko.json` is the only user-facing configuration file. A fresh project
-contains only:
+`gecko.json` é o único arquivo de configuração voltado ao usuário. Um projeto novo contém apenas:
 
 ```json
 {
@@ -92,125 +84,80 @@ contains only:
 }
 ```
 
-`gpm init` asks for the fields above in an npm-style questionnaire with Gecko's
-own prompts; `gpm init -y` accepts the defaults without interaction.
+`gpm init` pergunta pelos campos acima em um questionário estilo npm, com os próprios prompts do Gecko; `gpm init -y` aceita os valores padrão sem interação.
 
-`main` is the default input for `gecko build` and `gecko run` when no path is
-given. `outDir` is optional and is not written by `gpm init`; when you add it,
-`gecko build` writes the binary into that directory instead of `bin/`. Relative
-paths are resolved from the directory containing `gecko.json`, and an explicit
-`-o` still takes precedence. `gecko version` and `gpm version` work without a
-`gecko.json`. Scripts are executed by `gpm`, not by the compiler: use
-`gpm run <name>` for any script, or the shorthands `gpm start`, `gpm dev` and
-`gpm build` for the conventional names. `dependencies` and `devDependencies`
-are the source of truth for `gpm`, but they are omitted until the first package
-is installed. A regular install adds `dependencies`; `-D` / `--save-dev` adds
-`devDependencies` instead. Registry, package cache and lockfile settings are
-deliberately absent: Gecko owns those defaults internally so that projects
-cannot conflict with one another. Extra keys are ignored.
+`main` é a entrada padrão para `gecko build` e `gecko run` quando nenhum caminho é informado. `outDir` é opcional e não é escrito pelo `gpm init`; quando você o adiciona, `gecko build` grava o binário nesse diretório em vez de `bin/`. Caminhos relativos são resolvidos a partir do diretório que contém `gecko.json`, e um `-o` explícito continua tendo precedência. `gecko version` e `gpm version` funcionam sem um `gecko.json`. Os scripts são executados pelo `gpm`, não pelo compilador: use `gpm run <name>` para qualquer script, ou as abreviações `gpm start`, `gpm dev` e `gpm build` para os nomes convencionais. `dependencies` e `devDependencies` são a fonte da verdade para o `gpm`, mas são omitidas até que o primeiro pacote seja instalado. Uma instalação normal adiciona `dependencies`; `-D` / `--save-dev` adiciona `devDependencies`. Configurações de registro, cache de pacotes e lockfile estão deliberadamente ausentes: o Gecko mantém esses padrões internamente para que projetos não entrem em conflito entre si. Chaves extras são ignoradas.
 
-`gecko build` discovers all `.gk` files from the given paths, always reads
-`gecko.json`, applies `gecko-lock.json` dependencies (including dev dependencies)
-when the lockfile exists, and writes a native binary (by default into `bin/`).
-`gecko run` builds and executes the single `main` package. There is no
-`gecko init` and no `gecko script`: project setup and script execution belong
-to `gpm`.
+`gecko build` descobre todos os arquivos `.gk` a partir dos caminhos informados, sempre lê `gecko.json`, aplica as dependências de `gecko-lock.json` (incluindo as dependências de desenvolvimento) quando o lockfile existe e grava um binário nativo (por padrão em `bin/`). As fontes instaladas em `packages/` são usadas primeiro; pacotes globais instalados em `~/.gecko/packages` são usados quando o projeto não tem uma cópia local com o mesmo nome. `gecko run` compila e executa o único pacote `main`. Não existe `gecko init` nem `gecko script`: a configuração de projeto e a execução de scripts pertencem ao `gpm`.
 
-### Package Management with gpm
+### Gerenciamento de pacotes com gpm
 
-`gpm` (Gecko Package Manager) is a standalone, version 1.0.0 tool that resolves
-and installs dependencies independently of the compiler. `gpm init` creates only
-`gecko.json`; `gecko-lock.json` appears after the first package installation.
-`gpm add` and `gpm update` write both the manifest and the lockfile. The compiler
-only reads the lockfile, so packages can be managed without invoking
-`gecko build`.
+`gpm` (Gecko Package Manager) é uma ferramenta independente, versão 1.0.0, que resolve e instala dependências sem depender do compilador. `gpm init` cria apenas `gecko.json`; `gecko-lock.json` aparece após a primeira instalação de pacote. `gpm add` e `gpm update` gravam tanto o manifesto quanto o lockfile. O compilador apenas lê o lockfile, de modo que os pacotes podem ser gerenciados sem invocar `gecko build`.
+
+`gpm add` serve para alterar do que o projeto depende: exige uma especificação, resolve-a e a registra em `gecko.json` e `gecko-lock.json`. `gpm install` sem argumentos serve para restaurar aquilo que o projeto já declara como dependência: lê as declarações e o lockfile existentes e baixa novamente os fontes (útil após clonar um projeto ou após `gpm clean`). `gpm install <spec>` é uma forma conveniente que se comporta como `gpm add` para a especificação informada.
+
+Tanto `gpm add` quanto `gpm install` sem `-g` copiam os fontes para `packages/` na raiz do projeto e registram as dependências em `gecko.json`/`gecko-lock.json`. Com `-g`, os fontes vão para `~/.gecko/packages` e `~/.gecko/global-lock.json`, sem tocar nos arquivos do projeto. O lockfile guarda os checksums do registro, que o compilador continua usando durante o build.
 
 ```sh
-gpm init                                  # create gecko.json
-gpm add example.com/greet=../local-greet  # add a local package (writes the lockfile)
-gpm add example.com/lib                   # add the latest version
-gpm add example.com/lib@v1.2.3             # add a specific version
-gpm add example.com/lib@latest             # add the latest version explicitly
-gpm add -D example.com/test@v1.0.0         # add to devDependencies
-gpm install                               # install every declared package
-gpm install example.com/lib               # install a package, adding it if needed
-gpm install example.com/lib@v1.2.3         # add or switch to a specific version
-gpm install example.com/lib@latest         # add or switch to the latest version
-gpm list                                  # show declared and locked packages
-gpm run <script>                          # run a script from gecko.json
-gpm start                                 # run the "start" script
-gpm dev                                   # run the "dev" script
-gpm build                                 # run the "build" script
-gpm search greet                          # search the full package registry
-gpm search --limit 50 --json greet        # machine-readable results
-gpm show example.com/greet                # show a locked/cached package
-gpm info example.com/lib@v1.2.3            # show registry metadata
-gpm verify                                # recheck cached checksums
-gpm update example.com/lib                # move a package to its latest version
-gpm remove example.com/greet              # drop a dependency
-gpm clean                                 # clear the internal package cache
+gpm init                                  # criar gecko.json
+gpm add example.com/greet=../local-greet  # adicionar um pacote local (grava o lockfile)
+gpm add example.com/lib                   # adicionar a versão mais recente
+gpm add example.com/lib@v1.2.3             # adicionar uma versão específica
+gpm add example.com/lib@latest             # adicionar explicitamente a versão mais recente
+gpm add -D example.com/test@v1.0.0         # adicionar às devDependencies
+gpm install                               # instalar todos os pacotes declarados
+gpm install example.com/lib               # instalar um pacote, adicionando-o se necessário
+gpm install example.com/lib@v1.2.3         # adicionar ou mudar para uma versão específica
+gpm install example.com/lib@latest         # adicionar ou mudar para a versão mais recente
+gpm list                                  # listar pacotes declarados e travados
+gpm run <script>                          # executar um script de gecko.json
+gpm start                                 # executar o script "start"
+gpm dev                                   # executar o script "dev"
+gpm build                                 # executar o script "build"
+gpm search greet                          # buscar no registro completo de pacotes
+gpm search --limit 50 --json greet        # resultados legíveis por máquinas
+gpm show example.com/greet                # mostrar um pacote travado ou em cache
+gpm info example.com/lib@v1.2.3            # mostrar metadados do registro
+gpm verify                                # verificar novamente os checksums em cache
+gpm update example.com/lib                # mover um pacote para a versão mais recente
+gpm remove example.com/greet              # remover uma dependência
+gpm clean                                 # limpar ./packages do projeto
 ```
 
-By default, packages are installed into the project and recorded in
-`gecko.json`/`gecko-lock.json`. Add `-g` or `--global` to `add`, `install`,
-`remove`, `list`, `show`, `verify` or `clean` to work with user-wide packages
-instead:
+Por padrão, os pacotes são instalados no projeto e registrados em `gecko.json`/`gecko-lock.json`. Adicione `-g` ou `--global` a `add`, `install`, `remove`, `list`, `show`, `verify` ou `clean` para trabalhar com pacotes do usuário:
 
 ```sh
-gpm add -g example.com/tool                # install for the current user
-gpm install -g                             # reinstall all user-wide packages
-gpm list -g                                # list user-wide packages
-gpm show -g example.com/tool               # inspect a user-wide package
-gpm verify -g                              # verify user-wide checksums
-gpm remove -g example.com/tool             # remove a user-wide package
-gpm clean -g                               # clear the user-wide package cache
+gpm add -g example.com/tool                # instalar para o usuário atual
+gpm install -g                             # reinstalar todos os pacotes do usuário
+gpm list -g                                # listar pacotes do usuário
+gpm show -g example.com/tool               # inspecionar um pacote do usuário
+gpm verify -g                              # verificar os checksums do usuário
+gpm remove -g example.com/tool             # remover um pacote do usuário
+gpm clean -g                               # limpar o cache de pacotes do usuário
 ```
 
-Global packages live in the user's own Gecko directory with a separate
-`global-lock.json`; they never modify the project manifest or lockfile. Global
-and dev flags cannot be combined. As with every other `gpm` command, a
-`gecko.json` must still be reachable from the working directory.
+Os pacotes globais ficam no diretório Gecko do próprio usuário, com um `global-lock.json` separado; eles nunca modificam o manifesto nem o lockfile do projeto. A resolução é semelhante à do npm: declarações, lockfile e fontes em `packages/` têm precedência; pacotes globais são usados como fallback quando não existe uma cópia local. Assim, `gpm show`, `gpm info`, `gpm list` e `gecko build` encontram bibliotecas instaladas nos dois escopos, e um pacote local com o mesmo nome sempre vence o global. As flags global e dev não podem ser combinadas. Comandos com `-g` não exigem `gecko.json`: funcionam em qualquer diretório. Sem `-g`, todos os comandos `gpm` continuam exigindo um `gecko.json` acessível a partir do diretório de trabalho.
 
-`dependencies` and `devDependencies` are written only when a package is added;
-`devDependencies` requires `-D` or `--dev`/`--save-dev`. The same flags work
-with `gpm remove`, `gpm add` and `gpm install`, which also moves a package
-between the two sections. The sections are removed again when their last
-package is removed.
+`dependencies` e `devDependencies` são gravadas somente quando um pacote é adicionado; `devDependencies` exige `-D` ou `--dev`/`--save-dev`. As mesmas flags funcionam com `gpm remove`, `gpm add` e `gpm install`, que também movem um pacote entre as duas seções. As seções são removidas novamente quando seu último pacote é removido.
 
-`gpm search` queries the full public Go package registry through pkg.go.dev's
-JSON API, with results ordered by relevance. Use `--limit` (up to 100) and
-`--json` for scripts; `find`, `s` and `se` are aliases. `gpm info` uses the Go
-module proxy and checksum database as Gecko's backing registry. When those
-services are unreachable, `gpm search` falls back to the module index and then
-to declared, locked and cached packages, `gpm info` falls back to locked
-metadata, and `gpm show` still works from the lockfile and local cache. The
-registry endpoints, cache directory (`.gecko/packages`) and lockfile name
-(`gecko-lock.json`) are fixed by Gecko and cannot be overridden by a project.
+`gpm search` consulta o registro público completo de pacotes Go por meio da API JSON do pkg.go.dev, com resultados ordenados por relevância. Use `--limit` (até 100) e `--json` para scripts; `find`, `s` e `se` são aliases. `gpm info` usa o proxy de módulos Go e o banco de dados de checksums como registro de apoio do Gecko. Quando esses serviços estão inacessíveis, `gpm search` recorre ao índice de módulos e depois aos pacotes declarados, travados e em cache nos escopos local e global, `gpm info` recorre aos metadados travados e `gpm show` continua funcionando a partir do lockfile e do cache local. Os endpoints do registro, os diretórios de cache (`packages/` no projeto e `~/.gecko/packages` para o usuário) e o nome do lockfile (`gecko-lock.json`) são fixados pelo Gecko e não podem ser substituídos por um projeto.
 
-### Cross-Platform Builds
+### Builds multiplataforma
 
-`make build-cross` compiles the Gecko CLI for Linux, macOS, and Windows on both
-amd64 and arm64. The same variables work for any Gecko project:
+`make build-cross` compila a CLI do Gecko para Linux, macOS e Windows em amd64 e arm64. As mesmas variáveis funcionam para qualquer projeto Gecko:
 
 ```sh
 GKOS=linux GKARCH=arm64 gecko build -o app-linux-arm64 ./cmd/app
 gecko build -os windows -arch amd64 -o app.exe ./cmd/app
 ```
 
-Gecko environment variables use the `GK` prefix (`GKOS`, `GKARCH`, `GKPATH`,
-`GKPROXY`, `GKSUMDB`, `GKTOOLCHAIN`, and so on). They are translated to the
-backing compiler environment internally; source files and public APIs use only
-the `GK*` names. `GKROOT` identifies the Gecko source checkout and is not
-forwarded to the backing compiler. Run `gecko env` to inspect the mapping.
+As variáveis de ambiente do Gecko usam o prefixo `GK` (`GKOS`, `GKARCH`, `GKPATH`, `GKPROXY`, `GKSUMDB`, `GKTOOLCHAIN` etc.). Elas são traduzidas internamente para o ambiente da toolchain subjacente; arquivos de código-fonte e APIs públicas usam apenas os nomes `GK*`. `GKROOT` identifica o checkout do código-fonte do Gecko e não é repassado à toolchain subjacente. Execute `gecko env` para inspecionar o mapeamento.
 
-### Contributing
+### Contribuindo
 
-Gecko is the work of many contributors. We appreciate your help!
+Gecko é o trabalho de muitos contribuidores. Agradecemos sua ajuda!
 
-Read the contribution guidelines in [CONTRIBUTING.md](CONTRIBUTING.md) before
-opening an issue or sending a patch. Bug reports and proposals are tracked at
-https://github.com/TheKingDevs/gecko/issues and questions are welcome at
-https://github.com/TheKingDevs/gecko/discussions.
+Leia as diretrizes de contribuição em [CONTRIBUTING.md](CONTRIBUTING.md) antes de abrir uma issue ou enviar um patch. Relatórios de bugs e propostas são acompanhados em https://github.com/TheKingDevs/gecko/issues e dúvidas são bem-vindas em https://github.com/TheKingDevs/gecko/discussions.
 
 [rf]: https://reneefrench.blogspot.com/
 [cc4-by]: https://creativecommons.org/licenses/by/4.0/
