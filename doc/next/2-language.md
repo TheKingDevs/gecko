@@ -60,6 +60,11 @@ The same frontend powers `gecko fmt`, which preserves the Gecko spelling.
 See [Gecko control syntax](../gecko-syntax.md) for the full set of forms,
 including `while (cond)` and `for ()`.
 
+Backtick strings with `${...}` are template strings. They interpolate
+variables, expressions, string expressions and ternaries in `print`,
+`println`, assignments and return values, without `fmt.Printf` or
+`fmt.Sprintf`. A backtick string without `${...}` remains a raw string.
+
 ```go
 string('a')     // "a"
 string(97)      // invalid: 97 is not a rune constant

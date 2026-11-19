@@ -2131,7 +2131,24 @@ func (p *gkPrinter) raw(tokens []gkToken) {
 	}
 	data := bytesTrimSpace(p.src[start:end])
 	if (p.goMode) {
-		text, err := gkTranslateSyntax(data, p.file)
+		text, err := gkLowerTemplates(data, p.file)
+		if (err != nil) {
+			if (p.err == nil) {
+				if (syn, ok := err.(*gkSyntaxError); ok) {
+					first := tokens[0]
+					line := first.line + syn.line - 1
+					col := syn.col
+					if (syn.line == 1) {
+						col = first.col + syn.col - 1
+					}
+					p.err = &gkError{file: p.file, line: line, col: col, msg: syn.msg}
+				} else {
+					p.err = err
+				}
+			}
+			return
+		}
+		text, err = gkTranslateSyntax(text, p.file)
 		if (err != nil) {
 			if (p.err == nil) {
 				if (syn, ok := err.(*gkSyntaxError); ok) {
@@ -2167,6 +2184,370 @@ func (p *gkPrinter) raw(tokens []gkToken) {
 
 func bytesTrimSpace(data []byte) []byte {
 	return []byte(strings.TrimSpace(string(data)))
+}
+
+func gkScanQuotedBytes(src []byte, i int) int {
+	quote := src[i]
+	i++
+	if (quote == '`') {
+		for (i < len(src) && src[i] != '`') {
+			i++
+		}
+		if (i < len(src)) {
+			i++
+		}
+		return i
+	}
+	for (i < len(src)) {
+		switch (src[i]) {
+		case '\\': {
+			i += 2
+		}
+		case quote: {
+			return i + 1
+		}
+		case '\n': {
+			return i
+		}
+		default: {
+			i++
+		}
+		}
+	}
+	return i
+}
+
+func gkCopyTriviaBytes(out *strings.Builder, src []byte, i int) int {
+	if (src[i] == '/' && i+1 < len(src) && src[i+1] == '/') {
+		j := i + 2
+		for (j < len(src) && src[j] != '\n') {
+			j++
+		}
+		out.Write(src[i:j])
+		return j
+	}
+	if (src[i] == '/' && i+1 < len(src) && src[i+1] == '*') {
+		j := i + 2
+		for (j+1 < len(src) && !(src[j] == '*' && src[j+1] == '/')) {
+			j++
+		}
+		if (j+1 < len(src)) {
+			j += 2
+		} else {
+			j = len(src)
+		}
+		out.Write(src[i:j])
+		return j
+	}
+	if (src[i] == '"' || src[i] == '\'') {
+		j := gkScanQuotedBytes(src, i)
+		out.Write(src[i:j])
+		return j
+	}
+	return i
+}
+
+func gkLineColAt(src []byte, idx int) (int, int) {
+	line, col := 1, 1
+	for (i := 0; i < idx && i < len(src); i++) {
+		if (src[i] == '\n') {
+			line++
+			col = 1
+		} else {
+			col++
+		}
+	}
+	return line, col
+}
+
+func gkTemplateSyntaxErr(src []byte, file string, idx int, format string, args ...interface{}) error {
+	line, col := gkLineColAt(src, idx)
+	return &gkSyntaxError{file: file, line: line, col: col, msg: fmt.Sprintf(format, args...)}
+}
+
+func gkFindTemplateExprEnd(src []byte, start int) (int, bool) {
+	depth := 1
+	for (i := start; i < len(src);) {
+		switch (src[i]) {
+		case '"', '\'', '`': {
+			i = gkScanQuotedBytes(src, i)
+		}
+		case '/': {
+			if (i+1 < len(src) && src[i+1] == '/') {
+				i += 2
+				for (i < len(src) && src[i] != '\n') {
+					i++
+				}
+			} else if (i+1 < len(src) && src[i+1] == '*') {
+				i += 2
+				for (i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/')) {
+					i++
+				}
+				if (i+1 < len(src)) {
+					i += 2
+				} else {
+					i = len(src)
+				}
+			} else {
+				i++
+			}
+		}
+		case '{': {
+			depth++
+			i++
+		}
+		case '}': {
+			depth--
+			if (depth == 0) {
+				return i, true
+			}
+			i++
+		}
+		default: {
+			i++
+		}
+		}
+	}
+	return len(src), false
+}
+
+func gkEscapeTemplateText(text []byte) string {
+	var out strings.Builder
+	for (i := 0; i < len(text); i++) {
+		switch (text[i]) {
+		case '\\': {
+			out.WriteString(`\\`)
+		}
+		case '"': {
+			out.WriteString(`\"`)
+		}
+		case '\n': {
+			out.WriteString(`\n`)
+		}
+		case '\r': {
+			out.WriteString(`\r`)
+		}
+		case '\t': {
+			out.WriteString(`\t`)
+		}
+		default: {
+			out.WriteByte(text[i])
+		}
+		}
+	}
+	return out.String()
+}
+
+func gkTemplateHasInterpolation(src []byte, i int) bool {
+	for (j := i + 1; j < len(src); j++) {
+		if (src[j] == '`') {
+			return false
+		}
+		if (src[j] == '$' && j+1 < len(src) && src[j+1] == '{') {
+			return true
+		}
+	}
+	return false
+}
+
+func gkLowerTernaryExpr(src []byte, file string) ([]byte, error) {
+	depthParen, depthBracket, depthBrace := 0, 0, 0
+	question := -1
+	for (i := 0; i < len(src);) {
+		c := src[i]
+		if (c == '"' || c == '\'' || c == '`') {
+			i = gkScanQuotedBytes(src, i)
+			continue
+		}
+		if (c == '/' && i+1 < len(src)) {
+			if (src[i+1] == '/') {
+				i += 2
+				for (i < len(src) && src[i] != '\n') {
+					i++
+				}
+				continue
+			}
+			if (src[i+1] == '*') {
+				i += 2
+				for (i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/')) {
+					i++
+				}
+				if (i+1 < len(src)) {
+					i += 2
+				}
+				continue
+			}
+		}
+		switch (c) {
+		case '(': { depthParen++ }
+		case ')': { if (depthParen > 0) { depthParen-- } }
+		case '[': { depthBracket++ }
+		case ']': { if (depthBracket > 0) { depthBracket-- } }
+		case '{': { depthBrace++ }
+		case '}': { if (depthBrace > 0) { depthBrace-- } }
+		case '?': {
+			if (depthParen == 0 && depthBracket == 0 && depthBrace == 0) {
+				question = i
+				i++
+				goto foundQuestion
+			}
+		}
+		}
+		i++
+	}
+foundQuestion:
+	if (question < 0) {
+		return src, nil
+	}
+	colon := -1
+	depthParen, depthBracket, depthBrace = 0, 0, 0
+	for (i := question + 1; i < len(src);) {
+		c := src[i]
+		if (c == '"' || c == '\'' || c == '`') {
+			i = gkScanQuotedBytes(src, i)
+			continue
+		}
+		if (c == '/' && i+1 < len(src)) {
+			if (src[i+1] == '/') {
+				i += 2
+				for (i < len(src) && src[i] != '\n') {
+					i++
+				}
+				continue
+			}
+			if (src[i+1] == '*') {
+				i += 2
+				for (i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/')) {
+					i++
+				}
+				if (i+1 < len(src)) {
+					i += 2
+				}
+				continue
+			}
+		}
+		switch (c) {
+		case '(': { depthParen++ }
+		case ')': { if (depthParen > 0) { depthParen-- } }
+		case '[': { depthBracket++ }
+		case ']': { if (depthBracket > 0) { depthBracket-- } }
+		case '{': { depthBrace++ }
+		case '}': { if (depthBrace > 0) { depthBrace-- } }
+		case ':': {
+			if (depthParen == 0 && depthBracket == 0 && depthBrace == 0) {
+				colon = i
+				i++
+				goto foundColon
+			}
+		}
+		}
+		i++
+	}
+foundColon:
+	if (colon < 0) {
+		return src, nil
+	}
+	cond := bytesTrimSpace(src[:question])
+	thenPart := bytesTrimSpace(src[question+1 : colon])
+	elsePart := bytesTrimSpace(src[colon+1:])
+	if (len(cond) == 0 || len(thenPart) == 0 || len(elsePart) == 0) {
+		return src, nil
+	}
+	condLowered, err := gkLowerTernaryExpr(cond, file)
+	if (err != nil) { return nil, err }
+	thenLowered, err := gkLowerTernaryExpr(thenPart, file)
+	if (err != nil) { return nil, err }
+	elseLowered, err := gkLowerTernaryExpr(elsePart, file)
+	if (err != nil) { return nil, err }
+	var out strings.Builder
+	out.WriteString("map[bool]any{true: (")
+	out.Write(thenLowered)
+	out.WriteString("), false: (")
+	out.Write(elseLowered)
+	out.WriteString(")}[(")
+	out.Write(condLowered)
+	out.WriteString(")]")
+	return []byte(out.String()), nil
+}
+
+func gkLowerTemplateLiteral(src []byte, i int, file string) (string, int, error) {
+	if (!gkTemplateHasInterpolation(src, i)) {
+		j := gkScanQuotedBytes(src, i)
+		return string(src[i:j]), j, nil
+	}
+	j := i + 1
+	start := j
+	var parts strings.Builder
+	for (j < len(src)) {
+		if (src[j] == '`') {
+			if (j > start) {
+				parts.WriteString(", \"")
+				parts.WriteString(gkEscapeTemplateText(src[start:j]))
+				parts.WriteString("\"")
+			}
+			expr := parts.String()
+			if (strings.HasPrefix(expr, ", ")) {
+				expr = expr[2:]
+			}
+			return "_geckoFmt.Sprint(" + expr + ")", j + 1, nil
+		}
+		if (src[j] == '$' && j+1 < len(src) && src[j+1] == '{') {
+			if (j > start) {
+				parts.WriteString(", \"")
+				parts.WriteString(gkEscapeTemplateText(src[start:j]))
+				parts.WriteString("\"")
+			}
+			end, ok := gkFindTemplateExprEnd(src, j+2)
+			if (!ok) {
+				return "", j, gkTemplateSyntaxErr(src, file, j+1, "unterminated template expression")
+			}
+			inner := strings.TrimSpace(string(src[j+2 : end]))
+			if (inner == "") {
+				return "", j, gkTemplateSyntaxErr(src, file, j+2, "empty template expression")
+			}
+			exprLowered, err := gkLowerTemplates([]byte(inner), file)
+			if (err != nil) {
+				return "", j, err
+			}
+			exprLowered, err = gkLowerTernaryExpr(exprLowered, file)
+			if (err != nil) {
+				return "", j, err
+			}
+			parts.WriteString(", (")
+			parts.Write(exprLowered)
+			parts.WriteString(")")
+			j = end + 1
+			start = j
+			continue
+		}
+		j++
+	}
+	return "", j, gkTemplateSyntaxErr(src, file, i, "unterminated template string")
+}
+
+// gkLowerTemplates rewrites interpolated backtick template strings into
+// _geckoFmt.Sprint(parts...) in Go-lowered regions. Plain backtick strings are
+// left unchanged so existing raw-string semantics are preserved.
+func gkLowerTemplates(src []byte, file string) ([]byte, error) {
+	var out strings.Builder
+	for (i := 0; i < len(src);) {
+		if (next := gkCopyTriviaBytes(&out, src, i); next != i) {
+			i = next
+			continue
+		}
+		if (src[i] == '`') {
+			lowered, next, err := gkLowerTemplateLiteral(src, i, file)
+			if (err != nil) {
+				return nil, err
+			}
+			out.WriteString(lowered)
+			i = next
+			continue
+		}
+		out.WriteByte(src[i])
+		i++
+	}
+	return []byte(out.String()), nil
 }
 
 func gkTokenize(src []byte) []gkToken {

@@ -129,5 +129,6 @@ check_invalid var-type "main.gk:4:8: variable types require ':': use 'n: Type'" 
 check_invalid param-type "main.gk:3:13: parameter requires ':': use 'name: Type'" 'invalid_param_type.gk'
 check_invalid result-type "main.gk:3:15: function results require ':': use '): Type'" 'invalid_result_type.gk'
 check_invalid struct-field "main.gk:4:4: field types require ':': use 'X: Type'" 'invalid_struct_field.gk'
+check_invalid template-expr "main.gk:4:13: empty template expression" 'invalid_template_expr.gk'
 
 echo "examples: ok"

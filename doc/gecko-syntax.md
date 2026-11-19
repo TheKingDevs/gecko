@@ -63,6 +63,9 @@ default: {
 - `print`, `println` and `input` are native. No `fmt` import is needed;
   `input("prompt")` reads a full line from stdin and returns it as a string.
   The prompt is optional, so `input()` is also valid.
+- `print` and `println` accept template strings. Backtick strings with
+  `${...}` interpolate values without `fmt.Printf` or `fmt.Sprintf`; a plain
+  backtick string remains a raw string.
 - Every `case` and `default` clause must have a braced block, including
   clauses in `select`. A clause such as `case "a": fmt.Println("a")` is an
   error; write `case "a": { fmt.Println("a") }`.
@@ -123,6 +126,29 @@ The same rule applies to every typing point:
 
 Inferred declarations stay valid when there is no type to write:
 `var name = "gecko"` is still accepted.
+
+## Template strings
+
+A backtick string with `${...}` is a template string. It accepts a variable,
+an expression, a string expression, a ternary, and even another template
+string; interpolation works in assignments and return values as well as in
+`print` and `println`. A backtick string without `${...}` stays a raw string.
+
+```gecko
+var name = "Gecko"
+var a = 2
+var b = 3
+
+println(`${name}`)                         // Gecko
+println(`${a + b}`)                        // 5
+println(`${"ab" + "cd"}`)                  // abcd
+println(`${a > b ? "big" : "small"}`)      // small
+println(`nested ${`hi ${name}`}`)          // nested hi Gecko
+```
+
+The ternary form is available inside a template expression and selects one
+branch based on the condition. It is lowered to the backing Go bridge; it is
+not a general ternary operator in Gecko source outside templates.
 
 ## Errors
 

@@ -33,12 +33,13 @@ O comando também faz parte de `make test`.
 | `functions.gk` | parâmetros com `:`, retornos simples/múltiplos/nomeados, variádicos, tipos de função, recursão, closures, `defer` |
 | `collections.gk` | slices, arrays, mapas, `make`, `append`, `copy`, `delete`, `len`, `cap`, `range`, `sort` |
 | `strings.gk` | strings, raw strings, runas, concatenação, `strings`, `strconv` |
+| `template_strings.gk` | template strings com `${...}`: variáveis, expressões, strings, ternários e templates aninhados |
 | `structs.gk` | structs com campos `:`, receivers com `:`, métodos com resultado, ponteiros, embedding, `Stringer`, `export` de método |
 | `native_interface.gk` | `interface` nativa, tipos `String`/`Number`, `export` de tipo e campos |
 | `classes.gk` | `class`, campos com `:`, `constructor`, `this`, resultado de método, inferência de campos, construtor opcional |
 | `inheritance.gk` | `extends`, `super`, herança de campos e métodos |
 | `generics.gk` | funções e tipos genéricos com `T: Constraint`, constraints, campos tipados |
-| `errors.gk` | retorno `error`, receiver tipado, `errors.New`, `fmt.Errorf`, `panic`, `recover`, `defer` |
+| `errors.gk` | retorno `error`, receiver tipado, `errors.New` com template string, `panic`, `recover`, `defer` |
 | `concurrency.gk` | goroutines, canais, `sync.WaitGroup`, `sync.Mutex`, `select` com blocos |
 | `stdlib.gk` | import com alias, `math`, `sort`, `strconv`, `strings`, `time` |
 | `input.gk` | builtin nativo `input`, com e sem prompt |
@@ -66,5 +67,6 @@ Os exemplos `invalid_*.gk` são negativos: `examples/check.sh` confirma que
 | `invalid_param_type.gk` | parâmetro sem `:` |
 | `invalid_result_type.gk` | resultado de função sem `:` |
 | `invalid_struct_field.gk` | campo de struct sem `:` |
+| `invalid_template_expr.gk` | expressão vazia em template string |
 
 As saídas esperadas ficam em `expected/`.
