@@ -78,7 +78,9 @@ smoke: build
 		rm -rf "$$tmpdir"; \
 		exit $$status
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Validating the native frontend test project...$(RESET)"
-	@examples/native-frontend/check.sh
+	@if [ -x examples/native-frontend/check.sh ]; then examples/native-frontend/check.sh; fi
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Running the example suite...$(RESET)"
+	@examples/check.sh
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking gpm 1.0.0 and lazy manifest sections...$(RESET)"
 	@test "$$($(GPM) version)" = "gpm 1.0.0"
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-version-smoke-$$$$"; \
