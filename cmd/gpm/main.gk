@@ -292,8 +292,9 @@ Usage:
 With no specs, installs every package declared in gecko.json. A spec such as
 module, module@version or module@latest is added to the manifest when needed;
 a plain declared module keeps its recorded version. Bare names are resolved
-through the package registry. Accepts the dev options from 'gpm add'.
-gecko-lock.json is written when a package is resolved.
+through the package registry. Accepts the dev options from 'gpm add'; a dev
+flag moves a declared package between sections. gecko-lock.json is written
+when a package is resolved.
 `
 	case "update":
 		return `gpm update — update dependencies.
@@ -508,10 +509,9 @@ func runInit(args []string) error {
 	return nil
 }
 
-// parseDependencyArgs accepts dev flags before or after package specs.
-func parseDependencyArgs(command string, args []string) (bool, []string, error) {
-	dev := false
-	var specs []string
+// parseDependencyArgs accepts dev flags before or after package specs. devSet
+// reports whether a flag was present, so install can move declared packages.
+func parseDependencyArgs(command string, args []string) (dev bool, devSet bool, specs []string, err error) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -521,14 +521,15 @@ func parseDependencyArgs(command string, args []string) (bool, []string, error) 
 		switch arg {
 		case "-D", "--dev", "--save-dev", "-dev":
 			dev = true
+			devSet = true
 		default:
 			if strings.HasPrefix(arg, "-") {
-				return false, nil, fmt.Errorf("unknown %s flag %q", command, arg)
+				return false, false, nil, fmt.Errorf("unknown %s flag %q", command, arg)
 			}
 			specs = append(specs, arg)
 		}
 	}
-	return dev, specs, nil
+	return dev, devSet, specs, nil
 }
 
 // addDependencies resolves specs, installs their sources and records them in
@@ -576,30 +577,34 @@ func addDependencies(cfg *projectConfig, lock *lockFile, cache string, dev bool,
 	return added, nil
 }
 
-// moveDependency switches a package between the regular and dev sections.
-func moveDependency(cfg *projectConfig, lock *lockFile, name string, dev bool) {
-	cfgFrom, cfgTo := cfg.Dependencies, cfg.DevDependencies
-	lockFrom, lockTo := lock.Dependencies, lock.DevDependencies
+// moveDependency switches a package between the regular and dev sections and
+// reports whether anything moved.
+func moveDependency(cfg *projectConfig, lock *lockFile, name string, dev bool) bool {
+	moved := false
+	cfgTo, lockTo := configDependencies(cfg, dev), lockDependencies(lock, dev)
+	cfgFrom, lockFrom := cfg.Dependencies, lock.Dependencies
 	if !dev {
-		cfgFrom, cfgTo = cfgTo, cfgFrom
-		lockFrom, lockTo = lockTo, lockFrom
+		cfgFrom, lockFrom = cfg.DevDependencies, lock.DevDependencies
 	}
 	if spec, ok := cfgFrom[name]; ok {
 		delete(cfgFrom, name)
 		if _, exists := cfgTo[name]; !exists {
 			cfgTo[name] = spec
 		}
+		moved = true
 	}
 	if dep, ok := lockFrom[name]; ok {
 		delete(lockFrom, name)
 		if _, exists := lockTo[name]; !exists {
 			lockTo[name] = dep
 		}
+		moved = true
 	}
+	return moved
 }
 
 func runAdd(args []string) error {
-	dev, specs, err := parseDependencyArgs("add", args)
+	dev, _, specs, err := parseDependencyArgs("add", args)
 	if err != nil {
 		return err
 	}
@@ -626,7 +631,7 @@ func runAdd(args []string) error {
 }
 
 func runRemove(args []string) error {
-	dev, names, err := parseDependencyArgs("remove", args)
+	dev, _, names, err := parseDependencyArgs("remove", args)
 	if err != nil {
 		return err
 	}
@@ -683,7 +688,7 @@ func runRemove(args []string) error {
 }
 
 func runInstall(args []string) error {
-	dev, specs, err := parseDependencyArgs("install", args)
+	dev, devSet, specs, err := parseDependencyArgs("install", args)
 	if err != nil {
 		return err
 	}
@@ -724,15 +729,15 @@ func runInstall(args []string) error {
 		fmt.Printf("gpm: added %s@%s\n", name, dep.Version)
 	}
 
+	type installSpec struct {
+		raw       string
+		name      string
+		requested string
+		source    string
+	}
+	parsed := make([]installSpec, 0, len(specs))
 	names := allLockedNames(&lock)
 	if len(specs) > 0 {
-		type installSpec struct {
-			raw       string
-			name      string
-			requested string
-			source    string
-		}
-		parsed := make([]installSpec, 0, len(specs))
 		for _, spec := range specs {
 			name, requested, source := parseSpec(spec)
 			if name == "" {
@@ -787,6 +792,14 @@ func runInstall(args []string) error {
 		setLockedDependency(&lock, name, dep, depDev)
 		changed = true
 		fmt.Printf("gpm: installed %s@%s\n", name, dep.Version)
+	}
+
+	if devSet {
+		for _, item := range parsed {
+			if moveDependency(cfg, &lock, item.name, dev) {
+				changed = true
+			}
+		}
 	}
 
 	if !changed {

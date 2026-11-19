@@ -119,6 +119,22 @@ smoke: build
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking dev flags on declared packages...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gpm-dev-flag-smoke-$$$$"; \
+		mkdir -p "$$tmpdir/lib"; \
+		printf 'package greet\n\nfunc Hello() string { return "gpm-dev-ok" }\n' > "$$tmpdir/lib/greet.gk"; \
+		(cd "$$tmpdir" && \
+			"$(abspath $(GPM))" init >/dev/null && \
+			"$(abspath $(GPM))" add "example.com/one=./lib" >/dev/null && \
+			"$(abspath $(GPM))" add "example.com/two=./lib" >/dev/null && \
+			"$(abspath $(GPM))" install -D example.com/one >/dev/null && \
+			"$(abspath $(GPM))" install example.com/two --dev >/dev/null && \
+			python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if "dependencies" not in d and set(d.get("devDependencies",{}))=={"example.com/one","example.com/two"} else 1)' && \
+			python3 -c 'import json,sys; d=json.load(open("gecko-lock.json")); sys.exit(0 if not d.get("dependencies") and set(d.get("devDependencies",{}))=={"example.com/one","example.com/two"} else 1)' && \
+			"$(abspath $(GPM))" verify >/dev/null); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
 
 install: build
 	@echo "$(BOLD)$(GREEN)[INSTALL]$(RESET) $(DARK)Installing gecko and gpm into ~/.local/bin...$(RESET)"
