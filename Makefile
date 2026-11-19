@@ -155,6 +155,21 @@ smoke: build
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking the manifest requirement for every project command...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gpm-all-manifest-smoke-$$$$"; \
+		mkdir -p "$$tmpdir"; \
+		(cd "$$tmpdir" && \
+			test ! -e gecko.json && \
+			for cmd in add install info search show update remove list verify clean run start dev build; do \
+				output="$$("$(abspath $(GPM))" "$$cmd" 2>&1 || true)"; \
+				printf '%s\n' "$$output" | grep -q 'gecko.json is required' || exit 1; \
+				printf '%s\n' "$$output" | grep -q 'gpm init' || exit 1; \
+			done && \
+			"$(abspath $(GPM))" version | grep -q '^gpm 1.0.0$$' && \
+			"$(abspath $(GECKO))" version | grep -q '^gecko v1.0.0'); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
 
 install: build
 	@echo "$(BOLD)$(GREEN)[INSTALL]$(RESET) $(DARK)Installing gecko and gpm into ~/.local/bin...$(RESET)"
