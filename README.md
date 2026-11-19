@@ -1,42 +1,121 @@
-# The Go Programming Language
+# The Gecko Programming Language
 
-Go is an open source programming language that makes it easy to build simple,
-reliable, and efficient software.
+Gecko is an open source, cross-platform programming language built to be as fast
+as Go and as easy to learn as TypeScript and Python.
 
-![Gopher image](https://golang.org/doc/gopher/fiveyears.jpg)
-*Gopher image by [Renee French][rf], licensed under [Creative Commons 4.0 Attribution license][cc4-by].*
+![Gecko image](https://github.com/TheKingDevs/gecko/raw/master/doc/gecko/fiveyears.jpg)
+*Gecko image by [Renee French][rf], licensed under [Creative Commons 4.0 Attribution license][cc4-by].*
 
-Our canonical Git repository is located at https://go.googlesource.com/go.
-There is a mirror of the repository at https://github.com/golang/go.
+## Identity
 
-Unless otherwise noted, the Go source files are distributed under the
-BSD-style license found in the LICENSE file.
+| Field | Value |
+| --- | --- |
+| Project | `gecko` |
+| Organization | TheKingDevs |
+| Author | alisson farias |
+| Canonical repository | https://github.com/TheKingDevs/gecko |
+| Upstream | https://github.com/golang/go |
+
+Gecko is derived from the upstream Go project. All upstream credits remain with
+The Go Authors and Google LLC. Configuration for this project lives in
+[`gecko.json`](gecko.json) and locked dependencies in [`gecko-lock.json`](gecko-lock.json).
+Command-line and build variables use the `GK` prefix (`GKOS`, `GKARCH`,
+`GKROOT`, `GKPATH`, `GKPROXY`, and so on).
+
+Unless otherwise noted, the Gecko source files are distributed under the
+BSD-style license found in the LICENSE file. See PATENTS for the upstream
+patent grant.
 
 ### Download and Install
 
 #### Binary Distributions
 
-Official binary distributions are available at https://go.dev/dl/.
-
-After downloading a binary release, visit https://go.dev/doc/install
-for installation instructions.
+Official binary distributions are published at
+https://github.com/TheKingDevs/gecko/releases.
 
 #### Install From Source
 
-If a binary distribution is not available for your combination of
-operating system and architecture, visit
-https://go.dev/doc/install/source
-for source installation instructions.
+```sh
+git clone https://github.com/TheKingDevs/gecko.git
+cd gecko
+make build
+```
+
+The build produces `bin/gecko` and `bin/gpm`, both at version **1.0.0**. Run
+`make install` to copy them to `$HOME/.local/bin`. An installed Go toolchain is
+required for bootstrap; Gecko normalizes `.gk` sources to Go syntax and
+delegates native code generation to that toolchain, preserving Go-class speed
+and cross-compilation.
+
+### Quick Start
+
+```sh
+mkdir hello && cd hello
+gecko init
+cat > main.gk <<'EOF'
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("hello, gecko")
+}
+EOF
+gecko run main.gk
+gecko build -o hello main.gk
+```
+
+`gecko build` discovers all `.gk` files from the given paths, reads
+`gecko.json`, applies `gecko-lock.json` dependencies, and writes a native
+binary (by default into `bin/`). `gecko run` builds and executes the single
+`main` package.
+
+### Package Management with gpm
+
+`gpm` (Gecko Package Manager) is a standalone, version 1.0.0 tool that resolves
+and installs dependencies independently of the compiler. The compiler only reads
+the resulting `gecko-lock.json`, so packages can be managed without invoking
+`gecko build`.
+
+```sh
+gpm init                                  # create gecko.json / gecko-lock.json
+gpm add example.com/greet=../local-greet  # add a local package
+gpm add example.com/lib@v1.2.3             # resolve through the registry
+gpm install                               # install everything in the lockfile
+gpm list                                  # show locked packages
+gpm verify                                # recheck cached checksums
+gpm update example.com/lib                # move a package to its latest version
+gpm remove example.com/greet              # drop a dependency
+gpm clean                                 # clear the local package cache
+```
+
+Packages are cached in `.gecko/packages` by default. Override the registry with
+`GKPMREGISTRY` and the cache directory with `GKPMCACHE`.
+
+### Cross-Platform Builds
+
+`make build-cross` compiles the Gecko CLI for Linux, macOS, and Windows on both
+amd64 and arm64. The same variables work for any Gecko project:
+
+```sh
+GKOS=linux GKARCH=arm64 gecko build -o app-linux-arm64 ./cmd/app
+gecko build -os windows -arch amd64 -o app.exe ./cmd/app
+```
+
+Gecko environment variables use the `GK` prefix (`GKOS`, `GKARCH`, `GKPATH`,
+`GKPROXY`, `GKSUMDB`, `GKTOOLCHAIN`, and so on). They are translated to the
+backing compiler environment internally; source files and public APIs use only
+the `GK*` names. `GKROOT` identifies the Gecko source checkout and is not
+forwarded to the backing compiler. Run `gecko env` to inspect the mapping.
 
 ### Contributing
 
-Go is the work of thousands of contributors. We appreciate your help!
+Gecko is the work of many contributors. We appreciate your help!
 
-To contribute, please read the contribution guidelines at https://go.dev/doc/contribute.
-
-Note that the Go project uses the issue tracker for bug reports and
-proposals only. See https://go.dev/wiki/Questions for a list of
-places to ask questions about the Go language.
+Read the contribution guidelines in [CONTRIBUTING.md](CONTRIBUTING.md) before
+opening an issue or sending a patch. Bug reports and proposals are tracked at
+https://github.com/TheKingDevs/gecko/issues and questions are welcome at
+https://github.com/TheKingDevs/gecko/discussions.
 
 [rf]: https://reneefrench.blogspot.com/
 [cc4-by]: https://creativecommons.org/licenses/by/4.0/

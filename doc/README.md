@@ -32,14 +32,14 @@ your release note in the form `/issue/NUMBER`. A link to the issue in the text
 will have this form (see below). If you don't want to mention the issue in the
 text, add it as a comment:
 ```
-<!-- go.dev/issue/12345 -->
+<!-- github.com/TheKingDevs/gecko/issue/12345 -->
 ```
 If an accepted proposal is mentioned in a CL but not in the release notes, it will be
 flagged as a TODO by the automated tooling. That is true even for proposals that add API.
 
 Use the following forms in your markdown:
 
-	[http.Request]                     # symbol documentation; auto-linked as in Go doc strings
+	[http.Request]                     # symbol documentation; auto-linked as in Gecko doc strings
 	[Request]                          # short form, for symbols in the package being documented
 	[net/http]                         # package link
 	[#12345](/issue/12345)             # GitHub issues
@@ -48,7 +48,7 @@ Use the following forms in your markdown:
 To preview `next` content in merged form using a local instance of the website, run:
 
 ```
-go run golang.org/x/website/cmd/golangorg@latest -goroot=..
+gecko run golang.org/x/website/cmd/geckolangorg@latest -gkroot=..
 ```
 
 Then open http://localhost:6060/doc/next. Refresh the page to see your latest edits.

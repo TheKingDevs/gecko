@@ -1,6 +1,6 @@
 ## Tools {#tools}
 
-### Go command {#go-command}
+### Gecko command {#go-command}
 
 ### Cgo {#cgo}
 
