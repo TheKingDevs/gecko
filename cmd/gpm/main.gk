@@ -38,10 +38,13 @@ type packageManagerConfig struct {
 }
 
 type projectConfig struct {
-	Name           string                `json:"name"`
-	Version        string                `json:"version"`
-	PackageManager packageManagerConfig  `json:"packageManager"`
-	Lockfile       string                `json:"lockfile"`
+	Name              string               `json:"name"`
+	Version           string               `json:"version"`
+	Module            string               `json:"module,omitempty"`
+	SourceExtension   string               `json:"sourceExtension,omitempty"`
+	EnvironmentPrefix string               `json:"environmentPrefix,omitempty"`
+	PackageManager    packageManagerConfig `json:"packageManager"`
+	Lockfile          string               `json:"lockfile"`
 }
 
 type dependency struct {
@@ -53,11 +56,11 @@ type dependency struct {
 }
 
 type lockFile struct {
-	Name            string                 `json:"name"`
-	LockfileVersion int                    `json:"lockfileVersion"`
-	GeneratedFrom   []string               `json:"generatedFrom,omitempty"`
-	PackageManager  packageManagerConfig   `json:"packageManager,omitempty"`
-	Dependencies    map[string]dependency  `json:"dependencies"`
+	Name            string                `json:"name"`
+	LockfileVersion int                   `json:"lockfileVersion"`
+	GeneratedFrom   []string              `json:"generatedFrom,omitempty"`
+	PackageManager  packageManagerConfig  `json:"packageManager,omitempty"`
+	Dependencies    map[string]dependency `json:"dependencies"`
 }
 
 type registryInfo struct {
@@ -121,7 +124,7 @@ Usage:
   gpm <command> [options] [arguments]
 
 Commands:
-  init [dir]                 Create gecko-lock.json if it does not exist.
+  init [dir]                 Create gecko.json if it does not exist.
   add <spec>...              Add packages and install them into the cache.
   remove <module>...         Remove packages from the lockfile.
   install [module]...        Install every locked package, or only the given ones.
@@ -131,6 +134,9 @@ Commands:
   clean                      Remove the local package cache.
   version                    Show the gpm version from gecko.json.
   help                       Show this message.
+
+gecko.json is always required. gecko-lock.json is created by the first
+'gpm add' or 'gpm install' that installs a package.
 
 Package specs:
   module[@version]           Resolve through the Gecko registry.
@@ -174,37 +180,37 @@ func runInit(args []string) error {
 	}
 
 	configPath := filepath.Join(dir, "gecko.json")
-	if _, err := os.Stat(configPath); errors.Is(err, os.ErrNotExist) {
-		cfg := projectConfig{
-			Name:    sanitize(filepath.Base(dir)),
-			Version: defaultVersion,
-			PackageManager: packageManagerConfig{
-				Name:     "gpm",
-				Version:  defaultVersion,
-				Registry: "https://registry.gecko.dev",
-				Cache:    ".gecko/packages",
-				Lockfile: "gecko-lock.json",
-			},
-			Lockfile: "gecko-lock.json",
-		}
-		if cfg.Name == "" {
-			cfg.Name = "gecko-app"
-		}
-		if err := writeJSON(configPath, cfg); err != nil {
-			return err
-		}
-	}
-
-	configPath, cfg, err := findConfig(dir)
-	if err != nil {
+	if _, err := os.Stat(configPath); err == nil {
+		fmt.Printf("gpm: %s already exists\n", configPath)
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	lockPath := lockPathFor(configPath, cfg)
-	if _, err := os.Stat(lockPath); err == nil {
-		return fmt.Errorf("%s already exists", lockPath)
+
+	name := sanitize(filepath.Base(dir))
+	if name == "" {
+		name = "gecko-app"
 	}
-	lock := newLock(cfg)
-	return writeJSON(lockPath, lock)
+	cfg := projectConfig{
+		Name:              name,
+		Version:           defaultVersion,
+		Module:            "gecko.local/" + name,
+		SourceExtension:   ".gk",
+		EnvironmentPrefix: "GK",
+		PackageManager: packageManagerConfig{
+			Name:     "gpm",
+			Version:  defaultVersion,
+			Registry: "https://registry.gecko.dev",
+			Cache:    ".gecko/packages",
+			Lockfile: "gecko-lock.json",
+		},
+		Lockfile: "gecko-lock.json",
+	}
+	if err := writeJSON(configPath, cfg); err != nil {
+		return err
+	}
+	fmt.Printf("gpm: created %s\n", configPath)
+	return nil
 }
 
 func runAdd(args []string) error {
@@ -494,10 +500,11 @@ func cacheRoot(configPath string, cfg *projectConfig) string {
 }
 
 // parseSpec accepts:
-//   module[@version]
-//   git+https://host/repo[@version]
-//   module=./local/path[@version]
-//   module=git+https://host/repo[@version]
+//
+//	module[@version]
+//	git+https://host/repo[@version]
+//	module=./local/path[@version]
+//	module=git+https://host/repo[@version]
 func parseSpec(spec string) (string, string, string) {
 	rest := spec
 	explicitSource := ""
