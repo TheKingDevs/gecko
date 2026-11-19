@@ -27,8 +27,8 @@ gofmt_binary="$(dirname "$go_binary")/gofmt"
 if [[ -x "$gofmt_binary" ]]; then
 	"$gofmt_binary" -w cmd/gecko cmd/gpm
 fi
-"$go_binary" build -trimpath -o "$project_root/bin/gecko" ./cmd/gecko
-"$go_binary" build -trimpath -o "$project_root/bin/gpm" ./cmd/gpm
+CGO_ENABLED=0 "$go_binary" build -trimpath -o "$project_root/bin/gecko" ./cmd/gecko
+CGO_ENABLED=0 "$go_binary" build -trimpath -o "$project_root/bin/gpm" ./cmd/gpm
 
 echo "gecko: built $project_root/bin/gecko"
 echo "gpm: built $project_root/bin/gpm"
