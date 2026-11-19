@@ -30,9 +30,11 @@ https://github.com/TheKingDevs/gecko/issues using the proposal template.
 ## Contributing code
 
 Read this repository's documentation under `doc/` and the build instructions
-in the README before sending patches. Project metadata and configuration live
-in `gecko.json`; dependencies are locked in `gecko-lock.json` after the first
-`gpm add` or `gpm install`.
+in the README before sending patches. A user project manifest contains exactly
+`name`, `version`, `description`, `main`, `scripts`, `dependencies` and
+`devDependencies`; registry, cache and lockfile locations are internal to Gecko.
+Dependencies are locked in `gecko-lock.json` after the first `gpm add` or
+`gpm install`.
 
 Run `make test` before submitting a change and `make build-cross` when the
 change affects portability.

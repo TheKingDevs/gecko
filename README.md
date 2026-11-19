@@ -17,11 +17,13 @@ as Go and as easy to learn as TypeScript and Python.
 | Upstream | https://github.com/golang/go |
 
 Gecko is derived from the upstream Go project. All upstream credits remain with
-The Go Authors and Google LLC. Configuration for this project lives in
+The Go Authors and Google LLC. Project configuration lives in
 [`gecko.json`](gecko.json), which is always required. The
 [`gecko-lock.json`](gecko-lock.json) file is optional and is created by `gpm`
-only after packages are installed. Command-line and build variables use the `GK`
-prefix (`GKOS`, `GKARCH`, `GKROOT`, `GKPATH`, `GKPROXY`, and so on).
+only after packages are installed. Registry, cache and lockfile locations are
+internal to Gecko and cannot be configured by a project. Command-line and build
+variables use the `GK` prefix (`GKOS`, `GKARCH`, `GKROOT`, `GKPATH`, `GKPROXY`,
+and so on).
 
 Unless otherwise noted, the Gecko source files are distributed under the
 BSD-style license found in the LICENSE file. See PATENTS for the upstream
@@ -62,9 +64,34 @@ func main() {
 	fmt.Println("hello, gecko")
 }
 EOF
-gecko run main.gk
-gecko build -o hello main.gk
+gecko run
+gecko build -o hello
 ```
+
+### Project Manifest
+
+`gecko.json` is the only user-facing configuration file. It contains exactly:
+
+```json
+{
+  "name": "hello",
+  "version": "1.0.0",
+  "description": "A Gecko project.",
+  "main": "main.gk",
+  "scripts": {
+    "build": "gecko build",
+    "run": "gecko run"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}
+```
+
+`main` is the default input for `gecko build` and `gecko run` when no path is
+given. `scripts` are executed with `gecko script <name>`. `dependencies` and
+`devDependencies` are the source of truth for `gpm`. Registry, package cache and
+lockfile settings are deliberately absent: Gecko owns those defaults internally
+so that projects cannot conflict with one another. Extra keys are ignored.
 
 `gecko build` discovers all `.gk` files from the given paths, always reads
 `gecko.json`, applies `gecko-lock.json` dependencies when the lockfile exists,
@@ -77,29 +104,31 @@ belongs to `gpm`.
 `gpm` (Gecko Package Manager) is a standalone, version 1.0.0 tool that resolves
 and installs dependencies independently of the compiler. `gpm init` creates only
 `gecko.json`; `gecko-lock.json` appears after the first package installation.
-The compiler only reads the lockfile, so packages can be managed without
-invoking `gecko build`.
+`gpm add` and `gpm update` write both the manifest and the lockfile. The compiler
+only reads the lockfile, so packages can be managed without invoking
+`gecko build`.
 
 ```sh
 gpm init                                  # create gecko.json
 gpm add example.com/greet=../local-greet  # add a local package (writes the lockfile)
 gpm add example.com/lib@v1.2.3             # resolve through the registry
-gpm install                               # install everything in the lockfile
-gpm list                                  # show locked packages
-gpm search greet                          # search the registry for packages
+gpm install                               # install every declared package
+gpm list                                  # show declared and locked packages
+gpm search greet                          # search the internal registry
 gpm show example.com/greet                # show a locked/cached package
 gpm info example.com/lib@v1.2.3            # show registry metadata
 gpm verify                                # recheck cached checksums
 gpm update example.com/lib                # move a package to its latest version
 gpm remove example.com/greet              # drop a dependency
-gpm clean                                 # clear the local package cache
+gpm clean                                 # clear the internal package cache
 ```
 
-`gpm search` and `gpm info` use the configured registry; when it is unreachable,
-`gpm show` still works from the lockfile and local cache.
-
-Packages are cached in `.gecko/packages` by default. Override the registry with
-`GKPMREGISTRY` and the cache directory with `GKPMCACHE`.
+`gpm search` and `gpm info` use Gecko's built-in registry. When it is
+unreachable, `gpm search` falls back to declared, locked and cached packages,
+`gpm info` falls back to locked metadata, and `gpm show` still works from the
+lockfile and local cache. The registry URL, cache directory
+(`.gecko/packages`) and lockfile name (`gecko-lock.json`) are fixed by Gecko
+and cannot be overridden by a project.
 
 ### Cross-Platform Builds
 
