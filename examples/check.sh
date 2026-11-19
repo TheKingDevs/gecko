@@ -128,7 +128,10 @@ check_invalid default-block 'main.gk:9:3: default clause requires a braced block
 check_invalid var-type "main.gk:4:8: variable types require ':': use 'n: Type'" 'invalid_var_type.gk'
 check_invalid param-type "main.gk:3:13: parameter requires ':': use 'name: Type'" 'invalid_param_type.gk'
 check_invalid result-type "main.gk:3:15: function results require ':': use '): Type'" 'invalid_result_type.gk'
-check_invalid struct-field "main.gk:4:4: field types require ':': use 'X: Type'" 'invalid_struct_field.gk'
+check_invalid struct "main.gk:3:12: 'struct' is not Gecko syntax" 'invalid_struct.gk'
 check_invalid template-expr "main.gk:4:13: empty template expression" 'invalid_template_expr.gk'
+check_invalid bare-catch 'main.gk:4:2: catch is only valid after try' 'invalid_catch.gk'
+check_invalid try-no-catch 'main.gk:4:2: try requires catch or finally' 'invalid_try.gk'
+check_invalid arrow-block 'main.gk:4:19: arrow requires a braced block' 'invalid_arrow.gk'
 
 echo "examples: ok"

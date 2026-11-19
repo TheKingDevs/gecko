@@ -104,7 +104,7 @@ func counter(): func(): int {
 	}
 }
 
-type point struct {
+interface point {
 	X: number
 	Y: number
 }
@@ -120,9 +120,14 @@ The same rule applies to every typing point:
 - function and method parameters, including variadic (`items: ...string`);
 - function and method results, single or parenthesized, named or unnamed;
 - method receivers (`func (p: point) move(dx: number)`);
-- struct and interface fields (`X: number`);
-- generic type parameters (`func first[T: any](xs: []T): T`);
+- interface fields (`X: number`);
+- generic type parameters (`func first[T: any](xs: []T): T`, including
+  `interface box[T: any]`);
 - function types (`func(): int`).
+
+`struct` is not Gecko syntax. Use `interface` for named field shapes; the Go
+bridge emits a backing struct internally, but that is not visible in Gecko
+source.
 
 Inferred declarations stay valid when there is no type to write:
 `var name = "gecko"` is still accepted.
@@ -150,6 +155,59 @@ The ternary form is available inside a template expression and selects one
 branch based on the condition. It is lowered to the backing Go bridge; it is
 not a general ternary operator in Gecko source outside templates.
 
+## Functions and callbacks
+
+Anonymous functions use `func` and can be called immediately. Arrow functions
+are a shorter form: `(params) => { ... }`, optionally with a result annotation
+`: Type` after the parameter list. Arrow parameters may omit their types and
+then use the backing `any` type; typed parameters keep the usual `name: Type`
+rule. Blocks are required on both forms.
+
+```gecko
+func apply(v: int, f: func(n: int): int): int {
+	return f(v)
+}
+
+func main() {
+	var double = (n: int): int => { return n * 2 }
+	println(double(4))
+	println(apply(4, (n: int): int => { return n * 2 }))
+	var result = ((v: int): int => { return v + 1 })(9)
+	println(result)
+	((v) => { println(`oi ${v}`) })("gecko")
+	func () { println("anônima") }()
+}
+```
+
+## Exceptions
+
+`throw` raises a value, `catch` receives it, and `finally` always runs. A
+`catch` variable needs no type annotation. `try` requires `catch`, `finally`,
+or both; `catch` and `finally` are only valid after a `try` block.
+
+```gecko
+func risky(n: int) {
+	if (n == 0) {
+		throw "zero"
+	}
+	println(`valor: ${n}`)
+}
+
+func main() {
+	try {
+		risky(0)
+	} catch (e) {
+		println(`erro: ${e}`)
+	} finally {
+		println("limpeza")
+	}
+}
+```
+
+The backing bridge lowers this to a function literal with `defer`/`recover`.
+Because that literal is an opaque expression region for the frontend,
+`try`/`catch`/`finally`/`throw` are not supported inside function literals.
+
 ## Errors
 
 ```text
@@ -160,6 +218,10 @@ main.gk:18:8: variable types require ':': use 'n: Type'
 main.gk:24:13: parameter requires ':': use 'name: Type'
 main.gk:30:15: function results require ':': use '): Type'
 main.gk:36:4: field types require ':': use 'X: Type'
+main.gk:40:12: 'struct' is not Gecko syntax: use 'interface Name { Field: Type }'
+main.gk:44:2: catch is only valid after try
+main.gk:48:2: try requires catch or finally
+main.gk:52:19: arrow requires a braced block: use => { ... }
 ```
 
 ## Visibility
@@ -209,8 +271,9 @@ follow the same visibility rule as top-level declarations.
 ## Classes
 
 A `class` groups fields and methods. The `constructor` is optional and is
-called by writing the class name like a function. Inside methods and
-constructors, `this` refers to the instance.
+called with `new ClassName(...)`. Inside methods and constructors, `this`
+refers to the instance. There is no need to declare a variable before calling
+the constructor: `new Person("Ana", 20)` creates the instance directly.
 
 ```gecko
 class Person {
@@ -226,7 +289,7 @@ class Person {
 	}
 }
 
-var person = Person("Ana", 30)
+var person = new Person("Ana", 30)
 person.greet()
 ```
 
@@ -258,7 +321,7 @@ class Dog extends Animal {
 	}
 }
 
-var dog = Dog("Bidu")
+var dog = new Dog("Bidu")
 dog.speak()
 ```
 

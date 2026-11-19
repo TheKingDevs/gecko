@@ -14,7 +14,7 @@ func split(n: int): (int, int) {
 	return n / 2, n % 2
 }
 
-type point struct {
+interface point {
 	X: number
 	Y: number
 }
@@ -26,6 +26,37 @@ func (p: point) String(): string {
 
 Aliases `string`, `number`, `boolean`, `String`, `Number`, `Boolean`, `int` and
 `bool` are kept; `boolean` is now recognized by the native frontend.
+
+`new` instantiates a class: `var p = new Person("Ana", 20)`. A constructor no
+longer needs a variable declared before it.
+
+`try`, `catch`, `finally` and `throw` are Gecko statements. `catch (e)` binds
+the thrown value without a type annotation, `finally` always runs, and `try`
+requires at least one of `catch` or `finally`.
+
+```gecko
+try {
+	throw "zero"
+} catch (e) {
+	println(`erro: ${e}`)
+} finally {
+	println("limpeza")
+}
+```
+
+Anonymous functions (`func () { ... }()`) and arrow literals are supported as
+values and callbacks. Arrow literals require a braced block; the parameter list
+may omit types, and a result annotation is written after it.
+
+```gecko
+var double = (n: int): int => { return n * 2 }
+var r = ((v: int): int => { return v + 1 })(9)
+((v) => { println(`oi ${v}`) })("gecko")
+```
+
+`struct` is no longer Gecko syntax. Use `interface Name { Field: Type }` for
+named field shapes; the Go bridge still emits a backing struct internally, but
+the `struct` spelling is rejected in `.gk` sources.
 
 <!-- github.com/TheKingDevs/gecko/issue/12854 -->
 

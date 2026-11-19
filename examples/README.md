@@ -31,15 +31,17 @@ O comando também faz parte de `make test`.
 | `conditions.gk` | `if`/`else if`/`else`, `switch` com e sem tag, `case`/`default` com bloco, `while` |
 | `loops.gk` | `for` clássico, `for` condicional, `for ()`, `range`, `break`, `continue`, laços aninhados |
 | `functions.gk` | parâmetros com `:`, retornos simples/múltiplos/nomeados, variádicos, tipos de função, recursão, closures, `defer` |
+| `callbacks.gk` | funções anônimas (`func () {}()`), arrows com e sem tipo, IIFE, callbacks tipados |
 | `collections.gk` | slices, arrays, mapas, `make`, `append`, `copy`, `delete`, `len`, `cap`, `range`, `sort` |
 | `strings.gk` | strings, raw strings, runas, concatenação, `strings`, `strconv` |
 | `template_strings.gk` | template strings com `${...}`: variáveis, expressões, strings, ternários e templates aninhados |
-| `structs.gk` | structs com campos `:`, receivers com `:`, métodos com resultado, ponteiros, embedding, `Stringer`, `export` de método |
+| `interfaces.gk` | `interface` com campos `:`, receivers com `:`, métodos com resultado, ponteiros, `Stringer`, `export` de método e campos |
 | `native_interface.gk` | `interface` nativa, tipos `String`/`Number`, `export` de tipo e campos |
-| `classes.gk` | `class`, campos com `:`, `constructor`, `this`, resultado de método, inferência de campos, construtor opcional |
+| `classes.gk` | `class`, campos com `:`, `constructor`, `new`, `this`, resultado de método, inferência de campos, construtor opcional |
 | `inheritance.gk` | `extends`, `super`, herança de campos e métodos |
 | `generics.gk` | funções e tipos genéricos com `T: Constraint`, constraints, campos tipados |
 | `errors.gk` | retorno `error`, receiver tipado, `errors.New` com template string, `panic`, `recover`, `defer` |
+| `try_catch.gk` | `try`/`catch`/`finally`, `throw`, template strings em mensagens de erro |
 | `concurrency.gk` | goroutines, canais, `sync.WaitGroup`, `sync.Mutex`, `select` com blocos |
 | `stdlib.gk` | import com alias, `math`, `sort`, `strconv`, `strings`, `time` |
 | `input.gk` | builtin nativo `input`, com e sem prompt |
@@ -66,7 +68,10 @@ Os exemplos `invalid_*.gk` são negativos: `examples/check.sh` confirma que
 | `invalid_var_type.gk` | tipo de `var` sem `:` |
 | `invalid_param_type.gk` | parâmetro sem `:` |
 | `invalid_result_type.gk` | resultado de função sem `:` |
-| `invalid_struct_field.gk` | campo de struct sem `:` |
+| `invalid_struct.gk` | `struct` não é sintaxe Gecko |
 | `invalid_template_expr.gk` | expressão vazia em template string |
+| `invalid_catch.gk` | `catch` sem `try` |
+| `invalid_try.gk` | `try` sem `catch` ou `finally` |
+| `invalid_arrow.gk` | arrow sem bloco `{ ... }` |
 
 As saídas esperadas ficam em `expected/`.
