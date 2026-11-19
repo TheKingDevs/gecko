@@ -145,16 +145,20 @@ gpm clean                                 # clear the internal package cache
 ```
 
 `dependencies` and `devDependencies` are written only when a package is added;
-`devDependencies` requires `-D` or `--save-dev`. The same flags work with
-`gpm remove`. The sections are removed again when their last package is removed.
+`devDependencies` requires `-D` or `--dev`/`--save-dev`. The same flags work
+with `gpm remove`, `gpm add` and `gpm install`, which also moves a package
+between the two sections. The sections are removed again when their last
+package is removed.
 
-`gpm search` and `gpm info` currently use the public Go module index, proxy and
-checksum database as Gecko's backing registry. When those services are
-unreachable, `gpm search` falls back to declared, locked and cached packages,
-`gpm info` falls back to locked metadata, and `gpm show` still works from the
-lockfile and local cache. The registry endpoints, cache directory
-(`.gecko/packages`) and lockfile name (`gecko-lock.json`) are fixed by Gecko
-and cannot be overridden by a project.
+`gpm search` queries the full public Go package registry through pkg.go.dev's
+JSON API, with results ordered by relevance. Use `--limit` (up to 100) and
+`--json` for scripts; `find`, `s` and `se` are aliases. `gpm info` uses the Go
+module proxy and checksum database as Gecko's backing registry. When those
+services are unreachable, `gpm search` falls back to the module index and then
+to declared, locked and cached packages, `gpm info` falls back to locked
+metadata, and `gpm show` still works from the lockfile and local cache. The
+registry endpoints, cache directory (`.gecko/packages`) and lockfile name
+(`gecko-lock.json`) are fixed by Gecko and cannot be overridden by a project.
 
 ### Cross-Platform Builds
 

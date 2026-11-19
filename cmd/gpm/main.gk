@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -41,6 +42,7 @@ const (
 	internalRegistry = "https://proxy.golang.org"
 	goModuleIndex    = "https://index.golang.org"
 	goSumDB          = "https://sum.golang.org"
+	pkgGoDevAPI      = "https://pkg.go.dev/v1"
 	internalCacheDir = ".gecko/packages"
 	internalLockfile = "gecko-lock.json"
 	defaultMain      = "main.gk"
@@ -89,10 +91,21 @@ type registryInfo struct {
 
 type searchResult struct {
 	Name        string `json:"name"`
-	Module      string `json:"module"`
-	Path        string `json:"path"`
-	Version     string `json:"version"`
-	Description string `json:"description"`
+	Module      string `json:"module,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Version     string `json:"version,omitempty"`
+	Description string `json:"description,omitempty"`
+	Imports     int    `json:"imports,omitempty"`
+}
+
+type searchResponse struct {
+	Total   int            `json:"total"`
+	Results []searchResult `json:"results"`
+}
+
+type searchOptions struct {
+	Limit int
+	JSON  bool
 }
 
 type desiredDependency struct {
@@ -148,7 +161,7 @@ func main() {
 		err = runUpdate(args)
 	case "list", "ls":
 		err = runList(args)
-	case "search":
+	case "search", "find", "s", "se":
 		err = runSearch(args)
 	case "show":
 		err = runShow(args)
@@ -211,13 +224,12 @@ func helpRequested(command string, args []string) bool {
 
 func printCommandHelp(name string) bool {
 	switch name {
-	case "start", "dev", "build":
-		fmt.Printf("gpm %s — shorthand for 'gpm run %s'.\n\n", name, name)
-		name = "run"
 	case "rm":
 		name = "remove"
 	case "ls":
 		name = "list"
+	case "find", "s", "se":
+		name = "search"
 	}
 	text := commandUsage(name)
 	if text == "" {
@@ -307,13 +319,18 @@ Usage:
 Alias: ls. Shows declared and locked packages.
 `
 	case "search":
-		return `gpm search — search for packages.
+		return `gpm search — search the full package registry.
 
 Usage:
-  gpm search <query>
+  gpm search [options] <term>...
 
-Falls back to declared, locked and cached packages when the registry is
-unavailable.
+Options:
+  --limit N      Show at most N results (default 20, max 100).
+  --json         Print machine-readable results.
+
+Aliases: find, s, se. Multiple terms form the query. Results come from the
+backing Go package registry and are ordered by relevance; declared, locked and
+cached packages are used as a fallback when it is unavailable.
 `
 	case "show":
 		return `gpm show — inspect a package.
@@ -804,8 +821,63 @@ func runList(args []string) error {
 	return nil
 }
 
+// parseSearchArgs accepts flags before or after the search terms, like npm.
+func parseSearchArgs(args []string) (searchOptions, []string, error) {
+	opts := searchOptions{Limit: 20}
+	var terms []string
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			terms = append(terms, args[i+1:]...)
+			break
+		}
+		switch {
+		case arg == "--json":
+			opts.JSON = true
+		case arg == "--limit" || arg == "--searchlimit":
+			if i+1 >= len(args) {
+				return searchOptions{}, nil, fmt.Errorf("%s requires a number", arg)
+			}
+			i++
+			value, err := strconv.Atoi(args[i])
+			if err != nil {
+				return searchOptions{}, nil, fmt.Errorf("invalid limit %q", args[i])
+			}
+			opts.Limit = value
+		case strings.HasPrefix(arg, "--limit="):
+			value, err := strconv.Atoi(strings.TrimPrefix(arg, "--limit="))
+			if err != nil {
+				return searchOptions{}, nil, fmt.Errorf("invalid limit %q", arg)
+			}
+			opts.Limit = value
+		case strings.HasPrefix(arg, "--searchlimit="):
+			value, err := strconv.Atoi(strings.TrimPrefix(arg, "--searchlimit="))
+			if err != nil {
+				return searchOptions{}, nil, fmt.Errorf("invalid limit %q", arg)
+			}
+			opts.Limit = value
+		case strings.HasPrefix(arg, "-"):
+			return searchOptions{}, nil, fmt.Errorf("unknown flag %q", arg)
+		default:
+			terms = append(terms, arg)
+		}
+	}
+	if opts.Limit <= 0 {
+		opts.Limit = 20
+	}
+	if opts.Limit > 100 {
+		opts.Limit = 100
+	}
+	return opts, terms, nil
+}
+
 func runSearch(args []string) error {
-	query := strings.TrimSpace(strings.Join(args, " "))
+	opts, terms, err := parseSearchArgs(args)
+	if err != nil {
+		return err
+	}
+	query := strings.TrimSpace(strings.Join(terms, " "))
 	if query == "" {
 		return errors.New("gpm search requires a query")
 	}
@@ -813,20 +885,26 @@ func runSearch(args []string) error {
 	if err != nil {
 		return err
 	}
-	results, err := fetchSearch(query)
-	if err == nil && len(results) == 0 {
-		results = searchLocal(configPath, cfg, query)
+	response, searchErr := fetchSearch(query, opts.Limit)
+	if searchErr == nil && len(response.Results) == 0 {
+		response = searchResponse{Results: searchLocal(configPath, cfg, query)}
+		response.Total = len(response.Results)
 	}
-	if err != nil {
+	if searchErr != nil {
 		local := searchLocal(configPath, cfg, query)
 		if len(local) == 0 {
-			return fmt.Errorf("search %q: %w", query, err)
+			return fmt.Errorf("search %q: %w", query, searchErr)
 		}
-		fmt.Fprintf(os.Stderr, "gpm: module index unavailable (%v); showing local matches\n", err)
-		printSearchResults(local)
-		return nil
+		fmt.Fprintf(os.Stderr, "gpm: package search unavailable (%v); showing local matches\n", searchErr)
+		response = searchResponse{Results: local, Total: len(local)}
 	}
-	printSearchResults(results)
+	if len(response.Results) > opts.Limit {
+		response.Results = response.Results[:opts.Limit]
+	}
+	if response.Results == nil {
+		response.Results = []searchResult{}
+	}
+	printSearchResults(response, opts)
 	return nil
 }
 
@@ -921,28 +999,48 @@ func runInfo(args []string) error {
 	return nil
 }
 
-func printSearchResults(results []searchResult) {
-	if len(results) == 0 {
+func printSearchResults(response searchResponse, opts searchOptions) {
+	if opts.JSON {
+		encoder := json.NewEncoder(os.Stdout)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(response); err != nil {
+			fmt.Fprintln(os.Stderr, "gpm:", err)
+		}
+		return
+	}
+	if len(response.Results) == 0 {
 		fmt.Println("gpm: no packages found")
 		return
 	}
-	for _, result := range results {
-		name := result.Name
-		if name == "" {
-			name = result.Module
-		}
-		if name == "" {
-			name = result.Path
-		}
-		fmt.Print(name)
-		if result.Version != "" {
-			fmt.Printf("@%s", result.Version)
-		}
-		if result.Description != "" {
-			fmt.Printf("\t%s", result.Description)
-		}
-		fmt.Println()
+	const nameWidth = 46
+	const descriptionWidth = 42
+	const versionWidth = 14
+	fmt.Printf("%-*s  %-*s  %-*s  %s\n", nameWidth, "NAME", descriptionWidth, "DESCRIPTION", versionWidth, "VERSION", "IMPORTS")
+	for _, result := range response.Results {
+		fmt.Printf("%-*s  %-*s  %-*s  %s\n",
+			nameWidth, truncate(resultName(result), nameWidth),
+			descriptionWidth, truncate(result.Description, descriptionWidth),
+			versionWidth, truncate(result.Version, versionWidth),
+			formatCount(result.Imports))
 	}
+}
+
+func truncate(value string, width int) string {
+	runes := []rune(value)
+	if len(runes) <= width {
+		return value
+	}
+	if width <= 1 {
+		return string(runes[:width])
+	}
+	return string(runes[:width-1]) + "…"
+}
+
+func formatCount(count int) string {
+	if count <= 0 {
+		return "0"
+	}
+	return strconv.Itoa(count)
 }
 
 func printDependency(name string, dep dependency, dev bool) {
@@ -1523,13 +1621,112 @@ func fetchRegistry(module, version string) (registryInfo, error) {
 	return info, nil
 }
 
-// fetchSearch queries the public Go module index. The index is a stream of
-// recently published modules (newline-delimited JSON), so results are filtered
-// locally by the query. Once Gecko has its own registry this function will
-// point there instead.
-func fetchSearch(query string) ([]searchResult, error) {
+// fetchSearch queries the complete package registry through pkg.go.dev's JSON
+// API. The older module index is kept only as a fallback for outages.
+func fetchSearch(query string, limit int) (searchResponse, error) {
+	response, apiErr := fetchPkgSearch(query, limit)
+	if apiErr == nil {
+		return response, nil
+	}
+	results, indexErr := fetchIndexSearch(query, limit)
+	if indexErr != nil {
+		return searchResponse{}, fmt.Errorf("pkg.go.dev: %v; module index: %w", apiErr, indexErr)
+	}
+	return searchResponse{Total: len(results), Results: results}, nil
+}
+
+func fetchPkgSearch(query string, limit int) (searchResponse, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	pageSize := limit
+	if pageSize > 50 {
+		pageSize = 50
+	}
+	response := searchResponse{}
+	seen := map[string]bool{}
+	token := ""
+
+	for page := 0; len(response.Results) < limit && page < 10; page++ {
+		remaining := limit - len(response.Results)
+		size := pageSize
+		if remaining < size {
+			size = remaining
+		}
+		values := url.Values{}
+		values.Set("q", query)
+		values.Set("limit", strconv.Itoa(size))
+		if token != "" {
+			values.Set("token", token)
+		}
+		endpoint := pkgGoDevAPI + "/search?" + values.Encode()
+		httpResponse, err := searchClient().Get(endpoint)
+		if err != nil {
+			return searchResponse{}, fmt.Errorf("search service %s unavailable: %w", pkgGoDevAPI, err)
+		}
+		if httpResponse.StatusCode != http.StatusOK {
+			httpResponse.Body.Close()
+			return searchResponse{}, fmt.Errorf("search service returned %s", httpResponse.Status)
+		}
+		var payload struct {
+			Items []struct {
+				PackagePath      string `json:"packagePath"`
+				ModulePath       string `json:"modulePath"`
+				Version          string `json:"version"`
+				Synopsis         string `json:"synopsis"`
+				ImportedByCounts struct {
+					Packages int `json:"packages"`
+				} `json:"importedByCounts"`
+			} `json:"items"`
+			Total         int    `json:"total"`
+			NextPageToken string `json:"nextPageToken"`
+		}
+		decodeErr := json.NewDecoder(io.LimitReader(httpResponse.Body, 8<<20)).Decode(&payload)
+		httpResponse.Body.Close()
+		if decodeErr != nil {
+			return searchResponse{}, decodeErr
+		}
+		if payload.Total > response.Total {
+			response.Total = payload.Total
+		}
+		for _, item := range payload.Items {
+			name := item.ModulePath
+			if name == "" {
+				name = item.PackagePath
+			}
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			imports := item.ImportedByCounts.Packages
+			if imports < 0 {
+				imports = 0
+			}
+			response.Results = append(response.Results, searchResult{
+				Name:        name,
+				Module:      item.ModulePath,
+				Path:        item.PackagePath,
+				Version:     item.Version,
+				Description: item.Synopsis,
+				Imports:     imports,
+			})
+			if len(response.Results) >= limit {
+				break
+			}
+		}
+		token = payload.NextPageToken
+		if token == "" {
+			break
+		}
+	}
+	return response, nil
+}
+
+// fetchIndexSearch filters the stream of recently published modules. It is a
+// fallback because the index does not cover older packages.
+func fetchIndexSearch(query string, limit int) ([]searchResult, error) {
 	endpoint := goModuleIndex + "/index?limit=500"
-	response, err := registryClient().Get(endpoint)
+	response, err := searchClient().Get(endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("module index %s unavailable: %w", goModuleIndex, err)
 	}
@@ -1550,9 +1747,8 @@ func fetchSearch(query string) ([]searchResult, error) {
 			continue
 		}
 		var entry struct {
-			Path      string `json:"Path"`
-			Version   string `json:"Version"`
-			Timestamp string `json:"Timestamp"`
+			Path    string `json:"Path"`
+			Version string `json:"Version"`
 		}
 		if err := json.Unmarshal([]byte(line), &entry); err != nil || entry.Path == "" {
 			continue
@@ -1561,17 +1757,20 @@ func fetchSearch(query string) ([]searchResult, error) {
 			continue
 		}
 		results = append(results, searchResult{
-			Name:        entry.Path,
-			Module:      entry.Path,
-			Path:        entry.Path,
-			Version:     entry.Version,
-			Description: entry.Timestamp,
+			Name:    entry.Path,
+			Module:  entry.Path,
+			Path:    entry.Path,
+			Version: entry.Version,
 		})
-		if len(results) >= 25 {
+		if len(results) >= limit {
 			break
 		}
 	}
 	return results, nil
+}
+
+func searchClient() *http.Client {
+	return &http.Client{Timeout: 15 * time.Second}
 }
 
 func installPackage(cache string, name string, dep *dependency) error {
