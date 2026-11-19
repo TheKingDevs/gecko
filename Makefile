@@ -112,6 +112,11 @@ smoke: build
 				"$(abspath $(GPM))" add cobra@v1.8.1 >/dev/null && \
 				python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if d.get("dependencies",{}).get("github.com/spf13/cobra")=="v1.8.1" else 1)' && \
 				python3 -c 'import json,sys; d=json.load(open("gecko-lock.json")); dep=d.get("dependencies",{}).get("github.com/spf13/cobra",{}); sys.exit(0 if dep.get("version")=="v1.8.1" and dep.get("sum","").startswith("h1:") and dep.get("goModSum","").startswith("h1:") else 1)' && \
+				test -f .gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod && \
+				"$(abspath $(GPM))" clean >/dev/null && \
+				test ! -e .gecko/packages && \
+				"$(abspath $(GPM))" install >/dev/null && \
+				test -f .gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod && \
 				"$(abspath $(GPM))" info cobra | grep -q '^name: github.com/spf13/cobra$$'; \
 			else \
 				echo 'gpm: registry-backed short-name smoke skipped (registry unavailable)'; \
@@ -181,6 +186,25 @@ smoke: build
 			printf '%s\n' "$$output" | grep -q 'dev flags with --global' && \
 			HOME="$$tmpdir/home" "$(abspath $(GPM))" remove -g tool | grep -q 'globally removed example.com/tool' && \
 			HOME="$$tmpdir/home" "$(abspath $(GPM))" list -g | grep -q 'no global packages installed'); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking global registry sources in the user cache...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gpm-global-registry-smoke-$$$$"; \
+		mkdir -p "$$tmpdir/home"; \
+		(cd "$$tmpdir" && \
+			"$(abspath $(GPM))" init >/dev/null && \
+			if HOME="$$tmpdir/home" "$(abspath $(GPM))" info github.com/spf13/cobra@v1.8.1 2>/dev/null | grep -q '^sum: h1:'; then \
+				HOME="$$tmpdir/home" "$(abspath $(GPM))" add -g cobra@v1.8.1 >/dev/null && \
+				test -f "$$tmpdir/home/.gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod" && \
+				HOME="$$tmpdir/home" "$(abspath $(GPM))" show -g cobra | grep -q '^path: .*github.com_spf13_cobra@v1.8.1$$' && \
+				HOME="$$tmpdir/home" "$(abspath $(GPM))" clean -g >/dev/null && \
+				test ! -e "$$tmpdir/home/.gecko/packages" && \
+				HOME="$$tmpdir/home" "$(abspath $(GPM))" install -g >/dev/null && \
+				test -f "$$tmpdir/home/.gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod"; \
+			else \
+				echo 'gpm: global registry cache smoke skipped (registry unavailable)'; \
+			fi); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status

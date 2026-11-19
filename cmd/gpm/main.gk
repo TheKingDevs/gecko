@@ -14,7 +14,9 @@ package main
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
@@ -296,8 +298,11 @@ Specs:
 
 Bare names such as cobra are resolved through the package registry.
 By default, writes both gecko.json and gecko-lock.json. With --global, installs
-into the user-wide store and leaves the project manifest untouched. 'gpm
-install' accepts the same specs and adds packages that are not declared yet.
+into the user-wide store and leaves the project manifest untouched.
+
+Use 'gpm add' to declare a new dependency or change its version. Use 'gpm install'
+with no specs to restore everything already declared, for example after cloning
+a project. 'gpm install <spec>' also accepts specs and adds them when needed.
 `
 	case "remove", "rm":
 		return `gpm remove — remove dependencies.
@@ -318,13 +323,14 @@ packages keep their own lockfile in the user's Gecko directory.
 Usage:
   gpm install [options] [spec]...
 
-With no specs, installs every package declared in gecko.json; with --global,
-reinstalls the user-wide packages instead. A spec such as module,
-module@version or module@latest is added to the manifest when needed; a plain
-declared module keeps its recorded version. Bare names are resolved through the
-package registry. Accepts the dev options from 'gpm add'; a dev flag moves a
-declared package between sections. gecko-lock.json is written when a package
-is resolved. --global does not read or write gecko.json.
+With no specs, restores every package already declared in gecko.json using the
+versions in gecko-lock.json; with --global, reinstalls the user-wide packages.
+This is the command to run after cloning a project. A spec such as module,
+module@version or module@latest is added to the manifest when needed, like
+'gpm add'; a plain declared module keeps its recorded version. Bare names are
+resolved through the package registry. Accepts the dev options from 'gpm add';
+a dev flag moves a declared package between sections. gecko-lock.json is
+written when a package is resolved. --global does not read or write gecko.json.
 `
 	case "update":
 		return `gpm update — update dependencies.
@@ -707,10 +713,8 @@ func addDependencies(cfg *projectConfig, lock *lockFile, cache string, dev bool,
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s: %w", name, err)
 		}
-		if dep.Source != "" || dep.Path != "" {
-			if err := installPackage(cache, name, &dep); err != nil {
-				return nil, fmt.Errorf("install %s: %w", name, err)
-			}
+		if err := installDependency(cache, name, &dep); err != nil {
+			return nil, fmt.Errorf("install %s: %w", name, err)
 		}
 		moveDependency(cfg, lock, name, dev)
 		configDeps[name] = configSpecValue(requested, source)
@@ -869,12 +873,8 @@ func runInstall(args []string) error {
 		if err != nil {
 			return fmt.Errorf("resolve %s: %w", name, err)
 		}
-		if dep.Source != "" || dep.Path != "" {
-			if err := installPackage(cache, name, &dep); err != nil {
-				return fmt.Errorf("install %s: %w", name, err)
-			}
-		} else {
-			fmt.Printf("gpm: %s is checksum-only; no source to install\n", name)
+		if err := installDependency(cache, name, &dep); err != nil {
+			return fmt.Errorf("install %s: %w", name, err)
 		}
 		setLockedDependency(&lock, name, dep, desired.Dev)
 		handled[name] = true
@@ -935,11 +935,7 @@ func runInstall(args []string) error {
 		if !ok {
 			return fmt.Errorf("package %q is not locked", name)
 		}
-		if dep.Source == "" && dep.Path == "" {
-			fmt.Printf("gpm: %s is checksum-only; no source to install\n", name)
-			continue
-		}
-		if err := installPackage(cache, name, &dep); err != nil {
+		if err := installDependency(cache, name, &dep); err != nil {
 			return fmt.Errorf("install %s: %w", name, err)
 		}
 		setLockedDependency(&lock, name, dep, depDev)
@@ -992,10 +988,8 @@ func runUpdate(args []string) error {
 		if err != nil {
 			return fmt.Errorf("resolve %s: %w", name, err)
 		}
-		if dep.Source != "" || dep.Path != "" {
-			if err := installPackage(cache, name, &dep); err != nil {
-				return fmt.Errorf("install %s: %w", name, err)
-			}
+		if err := installDependency(cache, name, &dep); err != nil {
+			return fmt.Errorf("install %s: %w", name, err)
 		}
 		setLockedDependency(&lock, name, dep, dev)
 		if spec, _, found := findConfigSpec(cfg, name); found && !isSourceSpec(spec) && !strings.Contains(spec, "=") {
@@ -1172,7 +1166,7 @@ func runShow(args []string) error {
 		}
 		return nil
 	}
-	printDependency(name, dep, dev)
+	printDependency(name, dependencyForDisplay(cacheRoot(configPath), name, dep), dev)
 	return nil
 }
 
@@ -1437,6 +1431,18 @@ func findCachedPackage(cache, name string) string {
 	return ""
 }
 
+// dependencyForDisplay includes a cached source copy in the output without
+// changing the lockfile, which keeps registry checksums authoritative.
+func dependencyForDisplay(cache, name string, dep dependency) dependency {
+	display := dep
+	if display.Path == "" && cache != "" {
+		if path := findCachedPackage(cache, name); path != "" {
+			display.Path = path
+		}
+	}
+	return display
+}
+
 func runVerify(args []string) error {
 	if global, names := extractGlobal(args); global {
 		return verifyGlobalDependencies(names)
@@ -1463,7 +1469,7 @@ func runVerify(args []string) error {
 			return fmt.Errorf("package %q is not locked", rawName)
 		}
 		if dep.Path == "" {
-			fmt.Printf("gpm: %s checksum-only (skipped)\n", name)
+			fmt.Printf("gpm: %s registry checksum recorded (cached source not rehashed)\n", name)
 			continue
 		}
 		if _, err := os.Stat(dep.Path); errors.Is(err, os.ErrNotExist) {
@@ -1587,10 +1593,8 @@ func resolveGlobalDependency(lock *lockFile, cache, spec string) (string, depend
 	if err != nil {
 		return "", dependency{}, fmt.Errorf("resolve %s: %w", name, err)
 	}
-	if dep.Source != "" || dep.Path != "" {
-		if err := installPackage(cache, name, &dep); err != nil {
-			return "", dependency{}, fmt.Errorf("install %s: %w", name, err)
-		}
+	if err := installDependency(cache, name, &dep); err != nil {
+		return "", dependency{}, fmt.Errorf("install %s: %w", name, err)
 	}
 	return name, dep, nil
 }
@@ -1628,11 +1632,7 @@ func installGlobalDependencies(specs []string) error {
 	changed := false
 
 	installLocked := func(name string, dep dependency) error {
-		if dep.Source == "" && dep.Path == "" {
-			fmt.Printf("gpm: %s is checksum-only; no source to install\n", name)
-			return nil
-		}
-		if err := installPackage(cache, name, &dep); err != nil {
+		if err := installDependency(cache, name, &dep); err != nil {
 			return fmt.Errorf("install %s: %w", name, err)
 		}
 		delete(lock.DevDependencies, name)
@@ -1788,7 +1788,7 @@ func showGlobalDependency(raw string) error {
 		return nil
 	}
 	fmt.Println("scope: global")
-	printDependency(name, dep, false)
+	printDependency(name, dependencyForDisplay(cache, name, dep), false)
 	return nil
 }
 
@@ -1810,7 +1810,7 @@ func verifyGlobalDependencies(names []string) error {
 			return fmt.Errorf("package %q is not installed globally", raw)
 		}
 		if dep.Path == "" {
-			fmt.Printf("gpm: %s checksum-only (skipped)\n", name)
+			fmt.Printf("gpm: %s registry checksum recorded (cached source not rehashed)\n", name)
 			continue
 		}
 		if _, err := os.Stat(dep.Path); errors.Is(err, os.ErrNotExist) {
@@ -2452,6 +2452,53 @@ func searchClient() *http.Client {
 	return &http.Client{Timeout: 15 * time.Second}
 }
 
+// installDependency installs every kind of dependency. Registry packages keep
+// their registry checksums in the lockfile and get a local source copy in the
+// cache, so the cache is visible and gecko build keeps using the same sums.
+func installDependency(cache string, name string, dep *dependency) error {
+	if dep.Source != "" || dep.Path != "" {
+		return installPackage(cache, name, dep)
+	}
+	return installRegistryPackage(cache, name, dep)
+}
+
+// installRegistryPackage downloads the module zip from the backing registry
+// into the package cache. The destination is staged so a failed download never
+// leaves a half-installed package behind.
+func installRegistryPackage(cache string, name string, dep *dependency) error {
+	version := dep.Version
+	if version == "" || version == "latest" || version == "local" || version == "v0.0.0" {
+		return nil
+	}
+	destination := cachePath(cache, name, version)
+	if info, err := os.Stat(destination); err == nil && info.IsDir() {
+		entries, readErr := os.ReadDir(destination)
+		if readErr == nil && len(entries) > 0 {
+			return nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(filepath.Dir(destination), ".stage-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+
+	archive := registryBase() + "/" + escapeModule(name) + "/@v/" + url.PathEscape(version) + ".zip"
+	if err := downloadModuleZip(archive, stage); err != nil {
+		return fmt.Errorf("download %s: %w", archive, err)
+	}
+	if err := os.Chmod(stage, 0o755); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(destination); err != nil {
+		return err
+	}
+	return os.Rename(stage, destination)
+}
+
 func installPackage(cache string, name string, dep *dependency) error {
 	source := dep.Source
 	if source == "" {
@@ -2567,6 +2614,97 @@ func copyDir(src, dst string) error {
 		}
 		return os.WriteFile(target, data, 0o644)
 	})
+}
+
+// downloadModuleZip extracts a Go module proxy zip. Module zips are plain ZIP
+// archives with a top-level module@version directory, unlike the gzipped tar
+// archives accepted by gpm's explicit source specs.
+func downloadModuleZip(archiveURL, destination string) error {
+	client := &http.Client{Timeout: 60 * time.Second}
+	response, err := client.Get(archiveURL)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("download returned %s", response.Status)
+	}
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		return err
+	}
+	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return err
+	}
+	// Module zip names start with <escaped-module>@<version>/, not a single
+	// top-level directory. Strip that whole prefix so the cache mirrors the
+	// module root instead of nesting it under its organization name.
+	prefix := ""
+	for _, file := range reader.File {
+		parts := strings.Split(file.Name, "/")
+		for i, part := range parts {
+			if strings.Contains(part, "@") {
+				prefix = strings.Join(parts[:i+1], "/") + "/"
+				break
+			}
+		}
+		if prefix != "" {
+			break
+		}
+	}
+	for _, file := range reader.File {
+		clean := filepath.Clean(file.Name)
+		if clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+			continue
+		}
+		name := filepath.ToSlash(clean)
+		rel := name
+		if prefix != "" && strings.HasPrefix(name, prefix) {
+			rel = strings.TrimPrefix(name, prefix)
+		} else {
+			parts := strings.Split(name, "/")
+			if len(parts) < 2 {
+				continue
+			}
+			rel = strings.Join(parts[1:], "/")
+		}
+		if rel == "" {
+			continue
+		}
+		target := filepath.Join(destination, filepath.FromSlash(rel))
+		if !strings.HasPrefix(target, destination+string(os.PathSeparator)) {
+			return fmt.Errorf("unsafe archive path %q", file.Name)
+		}
+		if file.FileInfo().IsDir() {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		source, err := file.Open()
+		if err != nil {
+			return err
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+		if err != nil {
+			source.Close()
+			return err
+		}
+		_, copyErr := io.Copy(out, source)
+		closeErr := out.Close()
+		source.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
 }
 
 func downloadArchive(archiveURL, destination string) error {
