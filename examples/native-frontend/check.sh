@@ -210,4 +210,110 @@ if [[ "$output" != "$expected_builtin" ]]; then
 	exit 1
 fi
 
+# Declarations are private until exported. An export in one file must rename
+# the declaration and every reference in every file of the same package.
+cat > "$tmpdir/api.gk" <<'GK'
+package main
+
+func helper() {
+	println("helper")
+}
+
+interface User {
+	name: String,
+	age: Number
+}
+
+class Animal {
+	name: String
+	constructor(name: String) {
+		this.name = name
+	}
+	speak() {
+		println(this.name)
+	}
+}
+
+class Dog extends Animal {
+	constructor(name: String) {
+		super(name)
+	}
+}
+
+export { helper, User, Animal, Dog }
+GK
+cat > "$tmpdir/main.gk" <<'GK'
+package main
+
+var banner = "banner"
+
+func main() {
+	helper()
+	var u = User{name: "Ana", age: 30}
+	println(u.name, u.age)
+	var d = Dog("Bidu")
+	d.speak()
+	println(banner)
+}
+GK
+output="$(cd "$tmpdir" && "$gecko" run . 2>&1)"
+expected_decl="$(
+	printf 'helper\nAna 30\nBidu\nbanner'
+)"
+if [[ "$output" != "$expected_decl" ]]; then
+	printf 'native-frontend: visibility or class lowering failed\n%s\n' "$output" >&2
+	exit 1
+fi
+
+# The formatter keeps the new declarations verbatim and is idempotent.
+formatted="$("$gecko" fmt "$tmpdir/api.gk")"
+printf '%s\n' "$formatted" > "$tmpdir/api.formatted.gk"
+formatted_again="$("$gecko" fmt "$tmpdir/api.formatted.gk")"
+if [[ "$formatted" != "$formatted_again" ]]; then
+	printf 'native-frontend: format is not idempotent for new syntax\n' >&2
+	exit 1
+fi
+
+check_decl_error() {
+	local label="$1"
+	local pattern="$2"
+	local code="$3"
+	cat > "$tmpdir/main.gk" <<GK
+package main
+
+$code
+GK
+	output="$(cd "$tmpdir" && "$gecko" build 2>&1 || true)"
+	if ! printf '%s\n' "$output" | grep -q "$pattern"; then
+		printf 'native-frontend: %s was not rejected\n%s\n' "$label" "$output" >&2
+		exit 1
+	fi
+}
+
+check_decl_error 'super without extends' 'super requires a class with extends' 'class A {
+	constructor() {
+		super()
+	}
+}'
+check_decl_error 'super outside a constructor' 'super is only valid in a constructor' 'class A {
+	greet() {
+		super()
+	}
+}'
+check_decl_error 'duplicate constructor' 'already has a constructor' 'class A {
+	constructor() {}
+	constructor() {}
+}'
+check_decl_error 'old control syntax in a method' 'if requires parentheses' 'class A {
+	greet() {
+		if true {
+			println("bad")
+		}
+	}
+}'
+check_decl_error 'field without a type' "expected ':' after field" 'interface User {
+	name String
+}'
+check_decl_error 'empty export list' 'export list cannot be empty' 'export {}'
+
 echo "native-frontend: ok"

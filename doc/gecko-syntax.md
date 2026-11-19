@@ -1,4 +1,4 @@
-# Gecko control syntax
+# Gecko syntax
 
 Gecko requires parentheses around the condition or header of every control
 statement. The old Go-style spelling is rejected with a compile error that
@@ -80,6 +80,133 @@ default: {
 main.gk:5:2: if requires parentheses: use if (...) { ... }
 main.gk:9:2: ':=' is not Gecko syntax: use 'var name = value'
 main.gk:12:2: case clause requires a braced block: use case <expr>: { ... }
+```
+
+## Visibility
+
+Every declaration starts private. Promote it with `export <name>` or with a
+braced list; the export applies to the whole package, so references in other
+files use the exported name too.
+
+```gecko
+func teste() {
+	println("teste")
+}
+
+var x = 12
+
+export teste
+export { x }
+```
+
+A private name keeps its Gecko spelling in the backing Go bridge. An exported
+name is capitalized in that bridge so other Go packages can import it; Gecko
+source still uses the original name. Names that would collide with Go keywords
+are given a safe backing name automatically.
+
+`export` may also name fields and methods of interfaces and classes.
+
+## Interfaces
+
+An `interface` describes a named shape with TypeScript-like `name: Type`
+fields. Commas and newlines separate fields; a trailing comma is allowed.
+
+```gecko
+interface User {
+	name: String,
+	age: Number
+}
+
+func describe(user: User) {
+	println(user.name, user.age)
+}
+```
+
+The backing bridge emits a struct with the mapped field types. Field names
+follow the same visibility rule as top-level declarations.
+
+## Classes
+
+A `class` groups fields and methods. The `constructor` is optional and is
+called by writing the class name like a function. Inside methods and
+constructors, `this` refers to the instance.
+
+```gecko
+class Person {
+	name: String
+
+	constructor(name: String, age: Number) {
+		this.name = name
+	}
+
+	greet() {
+		println(this.name)
+	}
+}
+
+var person = Person("Ana", 30)
+person.greet()
+```
+
+Fields may be declared before the constructor, or introduced by `this.field =
+value` inside it. Parameter types are optional; they are inferred from a
+declared field with the same name when possible, otherwise they use the
+backing `interface{}` type.
+
+Inheritance uses `extends`. An optional `super(...)` call in the constructor
+initializes the parent part of the instance. `super(...)` is only valid in a
+constructor of a class that has `extends`.
+
+```gecko
+class Animal {
+	name: String
+
+	constructor(name: String) {
+		this.name = name
+	}
+
+	speak() {
+		println(this.name)
+	}
+}
+
+class Dog extends Animal {
+	constructor(name: String) {
+		super(name)
+	}
+}
+
+var dog = Dog("Bidu")
+dog.speak()
+```
+
+If a parent has no constructor, the generated child constructor initializes it
+automatically.
+
+## Types
+
+Gecko's familiar type names are mapped to the backing Go types:
+
+| Gecko | Backing Go |
+| --- | --- |
+| `String`, `string` | `string` |
+| `Number`, `number`, `float`, `float64` | `float64` |
+| `Int`, `int` | `int` |
+| `Boolean`, `bool` | `bool` |
+| `Byte`, `byte` | `byte` |
+| `Any`, `any` | `interface{}` |
+
+Composite and generic types keep their structure; only the element names are
+mapped. The mapping belongs to the backend bridge and does not change Gecko
+source syntax.
+
+## Errors
+
+```text
+main.gk:5:4: super requires a class with extends
+main.gk:8:4: super is only valid in a constructor
+main.gk:12:2: expected ':' after field "name"
+main.gk:14:1: export list cannot be empty
 ```
 
 ## Native frontend

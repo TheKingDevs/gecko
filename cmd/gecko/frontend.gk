@@ -171,14 +171,325 @@ type gkStmt interface {
 	gkStmtNode()
 }
 
+type gkDeclKind int
+
+const (
+	gkDeclRaw gkDeclKind = iota
+	gkDeclFunc
+	gkDeclExport
+	gkDeclInterface
+	gkDeclClass
+)
+
 type gkFile struct {
 	file  string
 	decls []gkDecl
 }
 
 type gkDecl struct {
+	kind   gkDeclKind
 	header []gkToken
 	body   *gkBlock
+	raw    []gkToken
+	exp    *gkExport
+	iface  *gkInterface
+	class  *gkClass
+}
+
+type gkExport struct {
+	names []string
+}
+
+type gkField struct {
+	name       string
+	typeTokens []gkToken
+}
+
+type gkInterface struct {
+	name   string
+	fields []gkField
+}
+
+type gkParam struct {
+	name       string
+	typeTokens []gkToken
+}
+
+type gkMethod struct {
+	name   string
+	params []gkParam
+	body   *gkBlock
+	ctor   bool
+}
+
+type gkClass struct {
+	name    string
+	parent  string
+	methods []*gkMethod
+	fields  []gkField
+}
+
+// gkNameMap translates Gecko identifiers to their backing Go names. A
+// declaration is lowercase in Go until an export statement promotes it.
+type gkNameMap struct {
+	toGo    map[string]string
+	exports map[string]string
+	classes map[string]*gkClass
+}
+
+func gkTitle(name string) string {
+	if (name == "") {
+		return name
+	}
+	return strings.ToUpper(name[:1]) + name[1:]
+}
+
+func gkLowerFirst(name string) string {
+	if (name == "") {
+		return name
+	}
+	return strings.ToLower(name[:1]) + name[1:]
+}
+
+// gkSafeGoName keeps a private Gecko name from colliding with Go keywords or
+// starting with a digit. The Gecko spelling is preserved everywhere else.
+func gkSafeGoName(name string) string {
+	if (name == "") {
+		return name
+	}
+	keyword := false
+	switch (name) {
+	case "break", "default", "func", "interface", "select", "case", "defer",
+		"go", "map", "struct", "chan", "else", "goto", "package", "switch",
+		"const", "fallthrough", "if", "range", "type", "continue", "for",
+		"import", "return", "var": {
+		keyword = true
+	}
+	}
+	if (keyword || (name[0] >= '0' && name[0] <= '9')) {
+		return "_" + name
+	}
+	return name
+}
+
+func (m *gkNameMap) goName(name string) string {
+	if (m == nil) {
+		return name
+	}
+	if (goName, ok := m.toGo[name]; ok) {
+		return goName
+	}
+	return name
+}
+
+func gkMapTypeTokens(tokens []gkToken) string {
+	var out strings.Builder
+	prev := gkToken{}
+	for (_, tok := range tokens) {
+		if (tok.kind == gkTokenNewline || tok.kind == gkTokenComment) {
+			continue
+		}
+		text := tok.text
+		switch (text) {
+		case "String", "string": {
+			text = "string"
+		}
+		case "Number", "number", "float", "float64": {
+			text = "float64"
+		}
+		case "Int", "int": {
+			text = "int"
+		}
+		case "Boolean", "bool": {
+			text = "bool"
+		}
+		case "Byte", "byte": {
+			text = "byte"
+		}
+		case "Any", "any": {
+			text = "interface{}"
+		}
+		}
+		if (out.Len() > 0 && gkTypeNeedsSpace(prev, tok)) {
+			out.WriteByte(' ')
+		}
+		out.WriteString(text)
+		prev = tok
+	}
+	return out.String()
+}
+
+func gkTypeNeedsSpace(prev, cur gkToken) bool {
+	if (cur.kind == gkTokenPunct || prev.kind == gkTokenPunct) {
+		return false
+	}
+	return true
+}
+
+// gkDeclaredNames lists top-level names introduced by a declaration. Class
+// fields and methods are included because they are private until exported too.
+func gkDeclaredNames(decl *gkDecl) []string {
+	switch (decl.kind) {
+	case gkDeclFunc: {
+		for (i, tok := range decl.header) {
+			if (tok.kind != gkTokenIdent || tok.text != "func") {
+				continue
+			}
+			from := i + 1
+			if (j := gkNextSignificantToken(decl.header, from); j >= 0 &&
+				decl.header[j].kind == gkTokenPunct && decl.header[j].text == "(") {
+				depth := 0
+				for (k := j; k < len(decl.header); k++) {
+					if (decl.header[k].text == "(") {
+						depth++
+					} else if (decl.header[k].text == ")") {
+						depth--
+						if (depth == 0) {
+							from = k + 1
+							break
+						}
+					}
+				}
+			}
+			name := gkNextIdent(decl.header, from)
+			if (name == "") {
+				return nil
+			}
+			return []string{name}
+		}
+	}
+	case gkDeclInterface: {
+		if (decl.iface != nil) {
+			return []string{decl.iface.name}
+		}
+	}
+	case gkDeclClass: {
+		if (decl.class == nil) {
+			return nil
+		}
+		names := []string{decl.class.name}
+		seen := map[string]bool{decl.class.name: true}
+		add := func(name string) {
+			if (name == "" || seen[name]) {
+				return
+			}
+			seen[name] = true
+			names = append(names, name)
+		}
+		for (_, field := range decl.class.fields) {
+			add(field.name)
+		}
+		for (_, method := range decl.class.methods) {
+			if (!method.ctor) {
+				add(method.name)
+			}
+		}
+		if (ctor := gkConstructor(decl.class); ctor != nil) {
+			assignments := []gkAssign{}
+			gkScanAssignments(ctor.body.stmts, &assignments)
+			for (_, assign := range assignments) {
+				add(assign.field)
+			}
+		}
+		return names
+	}
+	case gkDeclRaw: {
+		for (i, tok := range decl.header) {
+			if (tok.kind != gkTokenIdent) {
+				continue
+			}
+			if (tok.text == "var" || tok.text == "const" || tok.text == "type") {
+				next := gkNextSignificantToken(decl.header, i+1)
+				if (next >= 0 && decl.header[next].kind == gkTokenPunct && decl.header[next].text == "(") {
+					return nil
+				}
+				if (name := gkNextIdent(decl.header, i+1); name != "") {
+					return []string{name}
+				}
+			}
+			return nil
+		}
+	}
+	}
+	return nil
+}
+
+func gkNextSignificantToken(tokens []gkToken, from int) int {
+	for (i := from; i < len(tokens); i++) {
+		if (tokens[i].kind == gkTokenNewline || tokens[i].kind == gkTokenComment) {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+func gkNextIdent(tokens []gkToken, from int) string {
+	if (i := gkNextSignificantToken(tokens, from); i >= 0 && tokens[i].kind == gkTokenIdent) {
+		return tokens[i].text
+	}
+	return ""
+}
+
+// gkBuildNameMap computes Go names from every source in a package, so an
+// export in one file also applies to references in another file.
+func gkBuildNameMap(files []*gkFile) (*gkNameMap, error) {
+	declared := map[string]bool{}
+	exports := map[string]bool{}
+	classes := map[string]*gkClass{}
+	for (_, file := range files) {
+		for (i := range file.decls) {
+			decl := &file.decls[i]
+			switch (decl.kind) {
+			case gkDeclExport: {
+				if (decl.exp != nil) {
+					for (_, name := range decl.exp.names) {
+						exports[name] = true
+					}
+				}
+			}
+			case gkDeclClass: {
+				if (decl.class != nil) {
+					classes[decl.class.name] = decl.class
+				}
+			}
+			}
+			for (_, name := range gkDeclaredNames(decl)) {
+				declared[name] = true
+			}
+		}
+	}
+	names := &gkNameMap{toGo: map[string]string{}, exports: map[string]string{}, classes: classes}
+	owners := map[string]string{}
+	register := func(name, goName, owner string) error {
+		if (prev, ok := owners[goName]; ok && prev != owner) {
+			return fmt.Errorf("%q and %q both map to Go name %q", prev, name, goName)
+		}
+		owners[goName] = owner
+		names.toGo[name] = goName
+		return nil
+	}
+	for (name := range declared) {
+		goName := gkSafeGoName(gkLowerFirst(name))
+		if (exports[name]) {
+			goName = gkSafeGoName(gkTitle(name))
+		}
+		if (err := register(name, goName, name); err != nil) {
+			return nil, err
+		}
+	}
+	for (name := range exports) {
+		goName := gkSafeGoName(gkTitle(name))
+		if (err := register(name, goName, name); err != nil) {
+			return nil, err
+		}
+	}
+	for (name, goName := range names.toGo) {
+		if (exports[name]) {
+			names.exports[name] = goName
+		}
+	}
+	return names, nil
 }
 
 type gkBlock struct {
@@ -387,6 +698,29 @@ func (p *gkParser) checkRaw(tokens []gkToken) error {
 	return nil
 }
 
+// gkIsDeclStart reports whether keyword starts a new top-level declaration
+// rather than an identifier inside an expression or type literal. Unlike
+// gkPrevSignificant, it keeps newline tokens: "import \"fmt\"\nfunc main" has
+// a declaration on the next line even though the previous significant token
+// is a string literal.
+func gkIsDeclStart(tokens []gkToken, pos int, keyword string) bool {
+	i := pos - 1
+	for (i >= 0 && tokens[i].kind == gkTokenComment) {
+		i--
+	}
+	if (i < 0) {
+		return true
+	}
+	prev := tokens[i]
+	if (prev.kind == gkTokenNewline || prev.text == ";" || prev.text == "}") {
+		return true
+	}
+	if (keyword == "func" && (prev.text == "=" || prev.text == ",")) {
+		return false
+	}
+	return false
+}
+
 func (p *gkParser) parseFile() (*gkFile, error) {
 	file := &gkFile{file: p.file}
 	for (p.cur().kind != gkTokenEOF) {
@@ -394,23 +728,51 @@ func (p *gkParser) parseFile() (*gkFile, error) {
 		if (p.cur().kind == gkTokenEOF) {
 			break
 		}
-		if (p.cur().kind == gkTokenIdent && p.cur().text == "func") {
-			decl, err := p.parseDecl()
-			if (err != nil) {
-				return nil, err
+		if (p.cur().kind == gkTokenIdent) {
+			switch (p.cur().text) {
+			case "func": {
+				decl, err := p.parseDecl()
+				if (err != nil) {
+					return nil, err
+				}
+				decl.kind = gkDeclFunc
+				file.decls = append(file.decls, *decl)
+				continue
 			}
-			file.decls = append(file.decls, *decl)
-			continue
+			case "export": {
+				decl, err := p.parseExport()
+				if (err != nil) {
+					return nil, err
+				}
+				file.decls = append(file.decls, *decl)
+				continue
+			}
+			case "interface": {
+				decl, err := p.parseInterface()
+				if (err != nil) {
+					return nil, err
+				}
+				file.decls = append(file.decls, *decl)
+				continue
+			}
+			case "class": {
+				decl, err := p.parseClass()
+				if (err != nil) {
+					return nil, err
+				}
+				file.decls = append(file.decls, *decl)
+				continue
+			}
+			}
 		}
 		start := p.pos
 		depth := 0
 		for (p.cur().kind != gkTokenEOF) {
 			tok := p.cur()
-			if (depth == 0 && tok.kind == gkTokenIdent && tok.text == "func") {
-				prev, hasPrev := gkPrevSignificant(p.tokens, p.pos)
-				if (!hasPrev || (prev.text != "=" && prev.text != ",")) {
-					break
-				}
+			if (depth == 0 && tok.kind == gkTokenIdent &&
+				(tok.text == "func" || tok.text == "export" || tok.text == "interface" || tok.text == "class") &&
+				gkIsDeclStart(p.tokens, p.pos, tok.text)) {
+				break
 			}
 			p.advance()
 			if (tok.kind == gkTokenPunct && tok.text == "{") {
@@ -423,9 +785,292 @@ func (p *gkParser) parseFile() (*gkFile, error) {
 		if (err := p.checkRaw(header); err != nil) {
 			return nil, err
 		}
-		file.decls = append(file.decls, gkDecl{header: header})
+		file.decls = append(file.decls, gkDecl{header: header, kind: gkDeclRaw})
 	}
 	return file, nil
+}
+
+func (p *gkParser) skipTrivia() {
+	for (p.cur().kind == gkTokenNewline || p.cur().kind == gkTokenComment) {
+		p.advance()
+	}
+}
+
+func gkTokensContain(tokens []gkToken, word string) bool {
+	for (_, tok := range tokens) {
+		if (tok.kind == gkTokenIdent && tok.text == word) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *gkParser) parseExport() (*gkDecl, error) {
+	start := p.pos
+	p.advance() // export
+	names := []string{}
+	p.skipTrivia()
+	if (p.cur().kind == gkTokenPunct && p.cur().text == "{") {
+		p.advance()
+		for (p.cur().kind != gkTokenEOF) {
+			for (p.cur().kind == gkTokenNewline || p.cur().kind == gkTokenComment || p.cur().text == ",") {
+				p.advance()
+			}
+			if (p.cur().kind == gkTokenPunct && p.cur().text == "}") {
+				p.advance()
+				break
+			}
+			if (p.cur().kind != gkTokenIdent) {
+				return nil, p.fail(p.cur(), "expected a name in export list")
+			}
+			names = append(names, p.advance().text)
+			p.skipTrivia()
+		}
+	} else {
+		if (p.cur().kind != gkTokenIdent) {
+			return nil, p.fail(p.cur(), "export requires a name or a braced list")
+		}
+		names = append(names, p.advance().text)
+		for (p.cur().kind != gkTokenEOF && p.cur().kind != gkTokenNewline && p.cur().text != ";") {
+			p.advance()
+		}
+	}
+	if (len(names) == 0) {
+		return nil, p.fail(p.cur(), "export list cannot be empty")
+	}
+	return &gkDecl{kind: gkDeclExport, raw: p.tokens[start:p.pos], exp: &gkExport{names: names}}, nil
+}
+
+func (p *gkParser) parseFields() ([]gkField, error) {
+	fields := []gkField{}
+	for (p.cur().kind != gkTokenEOF) {
+		for (p.cur().kind == gkTokenNewline || p.cur().kind == gkTokenComment ||
+			p.cur().text == "," || p.cur().text == ";") {
+			p.advance()
+		}
+		if (p.cur().kind == gkTokenPunct && p.cur().text == "}") {
+			p.advance()
+			return fields, nil
+		}
+		if (p.cur().kind != gkTokenIdent) {
+			return nil, p.fail(p.cur(), "expected a field name")
+		}
+		name := p.advance().text
+		p.skipTrivia()
+		if (p.cur().kind != gkTokenPunct || p.cur().text != ":") {
+			return nil, p.fail(p.cur(), "expected ':' after field %q", name)
+		}
+		p.advance()
+		start := p.pos
+		depth := 0
+		for (p.cur().kind != gkTokenEOF) {
+			tok := p.cur()
+			if (depth == 0 && (tok.kind == gkTokenNewline || tok.text == "," || tok.text == ";" ||
+				(tok.kind == gkTokenPunct && tok.text == "}"))) {
+				break
+			}
+			if (tok.kind == gkTokenPunct && (tok.text == "[" || tok.text == "{" || tok.text == "(")) {
+				depth++
+			} else if (tok.kind == gkTokenPunct && (tok.text == "]" || tok.text == "}" || tok.text == ")")) {
+				depth--
+			}
+			p.advance()
+		}
+		typeTokens := p.tokens[start:p.pos]
+		if (len(typeTokens) == 0) {
+			return nil, p.fail(p.cur(), "missing type for field %q", name)
+		}
+		fields = append(fields, gkField{name: name, typeTokens: typeTokens})
+	}
+	return nil, p.fail(p.cur(), "unterminated field list")
+}
+
+func (p *gkParser) parseInterface() (*gkDecl, error) {
+	start := p.pos
+	p.advance() // interface
+	p.skipTrivia()
+	if (p.cur().kind != gkTokenIdent) {
+		return nil, p.fail(p.cur(), "interface requires a name")
+	}
+	name := p.advance().text
+	p.skipTrivia()
+	if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
+		return nil, p.fail(p.cur(), "expected '{' after interface %s", name)
+	}
+	p.advance()
+	fields, err := p.parseFields()
+	if (err != nil) {
+		return nil, err
+	}
+	return &gkDecl{kind: gkDeclInterface, raw: p.tokens[start:p.pos], iface: &gkInterface{name: name, fields: fields}}, nil
+}
+
+func gkParseParams(tokens []gkToken) []gkParam {
+	params := []gkParam{}
+	start := 0
+	depth := 0
+	for (i := 0; i <= len(tokens); i++) {
+		if (i < len(tokens)) {
+			tok := tokens[i]
+			if (tok.kind == gkTokenPunct && (tok.text == "(" || tok.text == "[" || tok.text == "{")) {
+				depth++
+			} else if (tok.kind == gkTokenPunct && (tok.text == ")" || tok.text == "]" || tok.text == "}")) {
+				depth--
+			}
+		}
+		if (i < len(tokens) && !(depth == 0 && tokens[i].kind == gkTokenPunct && tokens[i].text == ",")) {
+			continue
+		}
+		part := tokens[start:i]
+		start = i + 1
+		colon := -1
+		partDepth := 0
+		for (j, tok := range part) {
+			if (tok.kind == gkTokenPunct && (tok.text == "(" || tok.text == "[" || tok.text == "{")) {
+				partDepth++
+			} else if (tok.kind == gkTokenPunct && (tok.text == ")" || tok.text == "]" || tok.text == "}")) {
+				partDepth--
+			} else if (partDepth == 0 && tok.kind == gkTokenPunct && tok.text == ":") {
+				colon = j
+				break
+			}
+		}
+		if (colon >= 0) {
+			name := ""
+			for (j := colon - 1; j >= 0; j--) {
+				if (part[j].kind == gkTokenIdent) {
+					name = part[j].text
+					break
+				}
+			}
+			if (name != "") {
+				params = append(params, gkParam{name: name, typeTokens: part[colon+1:]})
+			}
+			continue
+		}
+		if (name := gkNextIdent(part, 0); name != "") {
+			params = append(params, gkParam{name: name})
+		}
+	}
+	return params
+}
+
+func (p *gkParser) parseMethod(name string, ctor bool) (*gkMethod, error) {
+	p.skipTrivia()
+	if (p.cur().kind != gkTokenPunct || p.cur().text != "(") {
+		return nil, p.fail(p.cur(), "expected '(' after method %s", name)
+	}
+	p.advance()
+	start := p.pos
+	depth := 1
+	for (p.cur().kind != gkTokenEOF) {
+		tok := p.cur()
+		if (tok.kind == gkTokenPunct && tok.text == "(") {
+			depth++
+		} else if (tok.kind == gkTokenPunct && tok.text == ")") {
+			depth--
+			if (depth == 0) {
+				break
+			}
+		}
+		p.advance()
+	}
+	if (p.cur().kind == gkTokenEOF) {
+		return nil, p.fail(p.cur(), "unterminated parameter list for %s", name)
+	}
+	params := gkParseParams(p.tokens[start:p.pos])
+	p.advance()
+	p.skipTrivia()
+	if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
+		return nil, p.fail(p.cur(), "expected a body for method %s", name)
+	}
+	body, err := p.parseBlock()
+	if (err != nil) {
+		return nil, err
+	}
+	return &gkMethod{name: name, params: params, body: body, ctor: ctor}, nil
+}
+
+func (p *gkParser) parseClass() (*gkDecl, error) {
+	start := p.pos
+	p.advance() // class
+	p.skipTrivia()
+	if (p.cur().kind != gkTokenIdent) {
+		return nil, p.fail(p.cur(), "class requires a name")
+	}
+	name := p.advance().text
+	parent := ""
+	p.skipTrivia()
+	if (p.cur().kind == gkTokenIdent && p.cur().text == "extends") {
+		p.advance()
+		p.skipTrivia()
+		if (p.cur().kind != gkTokenIdent) {
+			return nil, p.fail(p.cur(), "expected a parent class after extends")
+		}
+		parent = p.advance().text
+		p.skipTrivia()
+	}
+	if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
+		return nil, p.fail(p.cur(), "expected '{' after class %s", name)
+	}
+	p.advance()
+	class := &gkClass{name: name, parent: parent, methods: []*gkMethod{}, fields: []gkField{}}
+	for (p.cur().kind != gkTokenEOF) {
+		for (p.cur().kind == gkTokenNewline || p.cur().kind == gkTokenComment ||
+			p.cur().text == "," || p.cur().text == ";") {
+			p.advance()
+		}
+		if (p.cur().kind == gkTokenPunct && p.cur().text == "}") {
+			p.advance()
+			return &gkDecl{kind: gkDeclClass, raw: p.tokens[start:p.pos], class: class}, nil
+		}
+		if (p.cur().kind != gkTokenIdent) {
+			return nil, p.fail(p.cur(), "expected a method or field in class %s", name)
+		}
+		memberStart := p.pos
+		memberName := p.advance().text
+		p.skipTrivia()
+		if (p.cur().kind == gkTokenPunct && p.cur().text == "(") {
+			ctor := memberName == "constructor"
+			method, err := p.parseMethod(memberName, ctor)
+			if (err != nil) {
+				return nil, err
+			}
+			tokens := p.tokens[memberStart:p.pos]
+			if (!ctor && gkTokensContain(tokens, "super")) {
+				return nil, p.fail(p.cur(), "super is only valid in a constructor")
+			}
+			if (ctor && parent == "" && gkTokensContain(tokens, "super")) {
+				return nil, p.fail(p.cur(), "super requires a class with extends")
+			}
+			if (ctor && gkConstructor(class) != nil) {
+				return nil, p.fail(p.cur(), "class %s already has a constructor", name)
+			}
+			class.methods = append(class.methods, method)
+			continue
+		}
+		if (p.cur().kind != gkTokenPunct || p.cur().text != ":") {
+			return nil, p.fail(p.cur(), "expected '(' or ':' after %s", memberName)
+		}
+		p.advance() // ':'
+		startField := p.pos
+		depth := 0
+		for (p.cur().kind != gkTokenEOF) {
+			tok := p.cur()
+			if (depth == 0 && (tok.kind == gkTokenNewline || tok.text == "," || tok.text == ";" ||
+				(tok.kind == gkTokenPunct && tok.text == "}"))) {
+				break
+			}
+			if (tok.kind == gkTokenPunct && (tok.text == "[" || tok.text == "{" || tok.text == "(")) {
+				depth++
+			} else if (tok.kind == gkTokenPunct && (tok.text == "]" || tok.text == "}" || tok.text == ")")) {
+				depth--
+			}
+			p.advance()
+		}
+		class.fields = append(class.fields, gkField{name: memberName, typeTokens: p.tokens[startField:p.pos]})
+	}
+	return nil, p.fail(p.cur(), "unterminated class %s", name)
 }
 
 // gkSkipBraceGroup consumes a balanced { ... } group inside a declaration
@@ -753,35 +1398,69 @@ func (p *gkParser) parseSwitch() (*gkSwitch, error) {
 // --- Printer -------------------------------------------------------------
 
 type gkPrinter struct {
-	src    []byte
-	out    *strings.Builder
-	goMode bool
-	file   string
-	err    error
+	src      []byte
+	out      *strings.Builder
+	goMode   bool
+	file     string
+	names    *gkNameMap
+	receiver string
+	parent   string
+	inCtor   bool
+	err      error
 }
 
 func gkPrint(src []byte, file *gkFile) []byte {
-	out, _ := gkPrintMode(src, file, false)
+	out, _ := gkPrintMode(src, file, false, nil)
 	return out
 }
 
 // gkEmitGo lowers the Gecko AST to Go source. The native AST, not a textual
 // rewriter of the whole file, decides where control syntax changes; opaque
 // token regions (expressions, function literals) are lowered in place.
-func gkEmitGo(src []byte, file *gkFile) ([]byte, error) {
-	return gkPrintMode(src, file, true)
+func gkEmitGo(src []byte, file *gkFile, names *gkNameMap) ([]byte, error) {
+	return gkPrintMode(src, file, true, names)
 }
 
-func gkPrintMode(src []byte, file *gkFile, goMode bool) ([]byte, error) {
-	p := &gkPrinter{src: src, out: &strings.Builder{}, goMode: goMode, file: file.file}
-	for (i, decl := range file.decls) {
-		if (i > 0) {
+func gkPrintMode(src []byte, file *gkFile, goMode bool, names *gkNameMap) ([]byte, error) {
+	p := &gkPrinter{src: src, out: &strings.Builder{}, goMode: goMode, file: file.file, names: names}
+	wrote := false
+	for (_, decl := range file.decls) {
+		// Export declarations disappear from Go output and must not leave
+		// empty declaration slots behind.
+		if (goMode && decl.kind == gkDeclExport) {
+			continue
+		}
+		if (wrote) {
 			p.out.WriteString("\n\n")
 		}
-		p.raw(decl.header)
-		if (decl.body != nil) {
-			p.out.WriteByte(' ')
-			p.block(decl.body, "")
+		wrote = true
+		switch (decl.kind) {
+		case gkDeclFunc, gkDeclRaw: {
+			p.raw(decl.header)
+			if (decl.body != nil) {
+				p.out.WriteByte(' ')
+				p.block(decl.body, "")
+			}
+		}
+		case gkDeclExport: {
+			if (!p.goMode) {
+				p.raw(decl.raw)
+			}
+		}
+		case gkDeclInterface: {
+			if (p.goMode) {
+				p.emitInterface(decl.iface, names)
+			} else {
+				p.raw(decl.raw)
+			}
+		}
+		case gkDeclClass: {
+			if (p.goMode) {
+				p.emitClass(decl.class, names)
+			} else {
+				p.raw(decl.raw)
+			}
+		}
 		}
 	}
 	p.out.WriteByte('\n')
@@ -816,7 +1495,11 @@ func (p *gkPrinter) raw(tokens []gkToken) {
 			}
 			return
 		}
-		p.out.Write(text)
+		applied := gkApplyNames(text, p.names)
+		if (p.receiver != "") {
+			applied = gkRewriteClassTokens(applied, p.receiver, p.parent, p.inCtor)
+		}
+		p.out.Write(applied)
 		return
 	}
 	p.out.Write(data)
@@ -824,6 +1507,315 @@ func (p *gkPrinter) raw(tokens []gkToken) {
 
 func bytesTrimSpace(data []byte) []byte {
 	return []byte(strings.TrimSpace(string(data)))
+}
+
+func gkTokenize(src []byte) []gkToken {
+	lexer := gkNewLexer(src)
+	tokens := []gkToken{}
+	for () {
+		tok := lexer.next()
+		tokens = append(tokens, tok)
+		if (tok.kind == gkTokenEOF) {
+			return tokens
+		}
+	}
+}
+
+func gkWriteReplacement(out *strings.Builder, src []byte, last int, tok gkToken, replacement string) int {
+	out.Write(src[last:tok.offset])
+	out.WriteString(replacement)
+	return tok.end
+}
+
+// gkApplyNames rewrites identifiers in lowered token regions without touching
+// strings, comments or import paths. Class names become constructor helpers
+// when they are called like Person(...).
+func gkApplyNames(src []byte, names *gkNameMap) []byte {
+	if (names == nil || len(names.toGo) == 0) {
+		return src
+	}
+	tokens := gkTokenize(src)
+	var out strings.Builder
+	last := 0
+	skipPackage := false
+	for (i, tok := range tokens) {
+		if (tok.kind != gkTokenIdent) {
+			continue
+		}
+		if (skipPackage) {
+			skipPackage = false
+			continue
+		}
+		if (tok.text == "package") {
+			skipPackage = true
+			continue
+		}
+		goName := names.goName(tok.text)
+		if (names.classes[tok.text] != nil) {
+			next := gkNextSignificantToken(tokens, i+1)
+			if (next >= 0 && tokens[next].kind == gkTokenPunct && tokens[next].text == "(") {
+				last = gkWriteReplacement(&out, src, last, tok, "new"+gkTitle(goName))
+				continue
+			}
+		}
+		if (goName == tok.text) {
+			continue
+		}
+		last = gkWriteReplacement(&out, src, last, tok, goName)
+	}
+	out.Write(src[last:])
+	return []byte(out.String())
+}
+
+// gkRewriteClassTokens maps this to the generated receiver and super(...) to
+// initialization of the embedded parent struct.
+func gkRewriteClassTokens(src []byte, receiver, parent string, inCtor bool) []byte {
+	tokens := gkTokenize(src)
+	var out strings.Builder
+	last := 0
+	for (i, tok := range tokens) {
+		if (tok.kind != gkTokenIdent) {
+			continue
+		}
+		replacement := ""
+		if (tok.text == "this") {
+			replacement = receiver
+		} else if (tok.text == "super" && inCtor && parent != "") {
+			next := gkNextSignificantToken(tokens, i+1)
+			if (next >= 0 && tokens[next].kind == gkTokenPunct && tokens[next].text == "(") {
+				replacement = receiver + "." + parent + " = *new" + gkTitle(parent)
+			}
+		}
+		if (replacement == "") {
+			continue
+		}
+		last = gkWriteReplacement(&out, src, last, tok, replacement)
+	}
+	out.Write(src[last:])
+	return []byte(out.String())
+}
+
+func gkNameOrLower(name string, names *gkNameMap) string {
+	if (names != nil) {
+		if (goName, ok := names.toGo[name]; ok) {
+			return goName
+		}
+	}
+	return gkSafeGoName(gkLowerFirst(name))
+}
+
+type gkAssign struct {
+	field string
+	param string
+}
+
+func gkSimpleAssignment(tokens []gkToken) (gkAssign, bool) {
+	i := gkNextSignificantToken(tokens, 0)
+	if (i < 0 || tokens[i].kind != gkTokenIdent || tokens[i].text != "this") {
+		return gkAssign{}, false
+	}
+	i = gkNextSignificantToken(tokens, i+1)
+	if (i < 0 || tokens[i].text != ".") {
+		return gkAssign{}, false
+	}
+	i = gkNextSignificantToken(tokens, i+1)
+	if (i < 0 || tokens[i].kind != gkTokenIdent) {
+		return gkAssign{}, false
+	}
+	field := tokens[i].text
+	i = gkNextSignificantToken(tokens, i+1)
+	if (i < 0 || tokens[i].text != "=") {
+		return gkAssign{}, false
+	}
+	i = gkNextSignificantToken(tokens, i+1)
+	if (i < 0 || tokens[i].kind != gkTokenIdent) {
+		return gkAssign{}, false
+	}
+	return gkAssign{field: field, param: tokens[i].text}, true
+}
+
+func gkScanAssignments(stmts []gkStmt, out *[]gkAssign) {
+	for (_, stmt := range stmts) {
+		switch (node := stmt.(type)) {
+		case *gkSimple: {
+			if (assign, ok := gkSimpleAssignment(node.tokens); ok) {
+				*out = append(*out, assign)
+			}
+		}
+		case *gkBlock: {
+			gkScanAssignments(node.stmts, out)
+		}
+		case *gkIf: {
+			gkScanAssignments(node.body.stmts, out)
+			if (node.elseIf != nil) {
+				gkScanAssignments([]gkStmt{node.elseIf}, out)
+			}
+			if (node.elseBlock != nil) {
+				gkScanAssignments(node.elseBlock.stmts, out)
+			}
+		}
+		case *gkFor: {
+			gkScanAssignments(node.body.stmts, out)
+		}
+		case *gkWhile: {
+			gkScanAssignments(node.body.stmts, out)
+		}
+		case *gkSwitch: {
+			for (_, clause := range node.cases) {
+				gkScanAssignments(clause.body.stmts, out)
+			}
+		}
+		}
+	}
+}
+
+func gkConstructor(class *gkClass) *gkMethod {
+	for (_, method := range class.methods) {
+		if (method.ctor) {
+			return method
+		}
+	}
+	return nil
+}
+
+// gkClassFields returns the declared fields plus fields introduced by this in
+// the constructor, with parameter types inferred from declared fields.
+func gkClassFields(class *gkClass) ([]gkField, map[string]string) {
+	fields := append([]gkField{}, class.fields...)
+	assignments := []gkAssign{}
+	if (ctor := gkConstructor(class); ctor != nil) {
+		gkScanAssignments(ctor.body.stmts, &assignments)
+	}
+	fieldTypes := map[string]string{}
+	for (_, field := range fields) {
+		fieldTypes[field.name] = gkMapTypeTokens(field.typeTokens)
+	}
+	paramTypes := map[string]string{}
+	if (ctor := gkConstructor(class); ctor != nil) {
+		for (_, param := range ctor.params) {
+			typ := gkMapTypeTokens(param.typeTokens)
+			if (typ == "") {
+				for (_, assign := range assignments) {
+					if (assign.param == param.name && fieldTypes[assign.field] != "") {
+						typ = fieldTypes[assign.field]
+						break
+					}
+				}
+			}
+			if (typ == "") {
+				typ = "interface{}"
+			}
+			paramTypes[param.name] = typ
+		}
+	}
+	for (_, assign := range assignments) {
+		if (fieldTypes[assign.field] != "") {
+			continue
+		}
+		typ := paramTypes[assign.param]
+		if (typ == "") {
+			typ = "interface{}"
+		}
+		fields = append(fields, gkField{name: assign.field, typeTokens: []gkToken{{kind: gkTokenIdent, text: typ}}})
+		fieldTypes[assign.field] = typ
+	}
+	return fields, paramTypes
+}
+
+func (p *gkPrinter) emitInterface(node *gkInterface, names *gkNameMap) {
+	p.out.WriteString("type " + gkNameOrLower(node.name, names) + " struct {\n")
+	for (_, field := range node.fields) {
+		p.out.WriteByte('\t')
+		p.out.WriteString(gkNameOrLower(field.name, names))
+		p.out.WriteByte(' ')
+		p.out.WriteString(gkMapTypeTokens(field.typeTokens))
+		p.out.WriteByte('\n')
+	}
+	p.out.WriteString("}")
+}
+
+func (p *gkPrinter) emitClass(class *gkClass, names *gkNameMap) {
+	typeName := gkNameOrLower(class.name, names)
+	ctorName := "new" + gkTitle(typeName)
+	parentName := ""
+	if (class.parent != "") {
+		parentName = gkNameOrLower(class.parent, names)
+	}
+	fields, paramTypes := gkClassFields(class)
+	p.out.WriteString("type " + typeName + " struct {\n")
+	if (parentName != "") {
+		p.out.WriteString("\t" + parentName + "\n")
+	}
+	for (_, field := range fields) {
+		p.out.WriteByte('\t')
+		p.out.WriteString(gkNameOrLower(field.name, names))
+		p.out.WriteByte(' ')
+		p.out.WriteString(gkMapTypeTokens(field.typeTokens))
+		p.out.WriteByte('\n')
+	}
+	p.out.WriteString("}")
+
+	ctor := gkConstructor(class)
+	params := []string{}
+	if (ctor != nil) {
+		for (_, param := range ctor.params) {
+			params = append(params, gkNameOrLower(param.name, names)+" "+paramTypes[param.name])
+		}
+	}
+	p.out.WriteString("\n\nfunc " + ctorName + "(" + strings.Join(params, ", ") + ") *" + typeName + " {\n")
+	p.out.WriteString("\t_geckoThis := &" + typeName + "{}\n")
+	if (ctor == nil && parentName != "" && gkParentHasDefaultCtor(class.parent, names)) {
+		p.out.WriteString("\t_geckoThis." + parentName + " = *new" + gkTitle(parentName) + "()\n")
+	}
+	if (ctor != nil) {
+		p.receiver = "_geckoThis"
+		p.parent = parentName
+		p.inCtor = true
+		for (_, stmt := range ctor.body.stmts) {
+			p.out.WriteString("\t")
+			p.stmt(stmt, "\t")
+			p.out.WriteByte('\n')
+		}
+		p.receiver = ""
+		p.parent = ""
+		p.inCtor = false
+	}
+	p.out.WriteString("\treturn _geckoThis\n}")
+	for (_, method := range class.methods) {
+		if (method.ctor) {
+			continue
+		}
+		methodParams := []string{}
+		for (_, param := range method.params) {
+			typ := gkMapTypeTokens(param.typeTokens)
+			if (typ == "") {
+				typ = "interface{}"
+			}
+			methodParams = append(methodParams, gkNameOrLower(param.name, names)+" "+typ)
+		}
+		p.out.WriteString("\n\nfunc (_geckoThis *" + typeName + ") " +
+			gkNameOrLower(method.name, names) + "(" + strings.Join(methodParams, ", ") + ") {\n")
+		p.receiver = "_geckoThis"
+		p.parent = parentName
+		p.inCtor = false
+		for (_, stmt := range method.body.stmts) {
+			p.out.WriteString("\t")
+			p.stmt(stmt, "\t")
+			p.out.WriteByte('\n')
+		}
+		p.receiver = ""
+		p.parent = ""
+		p.out.WriteString("}")
+	}
+}
+
+func gkParentHasDefaultCtor(name string, names *gkNameMap) bool {
+	if (names == nil || names.classes[name] == nil) {
+		return false
+	}
+	parent := names.classes[name]
+	ctor := gkConstructor(parent)
+	return ctor == nil || len(ctor.params) == 0
 }
 
 func (p *gkPrinter) block(block *gkBlock, indent string) {

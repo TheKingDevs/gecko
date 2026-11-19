@@ -476,18 +476,47 @@ func runBuild(args []string, doRun bool) error {
 		}
 	}
 
+	type sourceUnit struct {
+		path string
+		data []byte
+		file *gkFile
+	}
+	units := []sourceUnit{}
 	for (_, source := range sources) {
-		rel := relativeSourcePath(source, cwd)
+		data, err := os.ReadFile(source)
+		if (err != nil) {
+			return err
+		}
+		file, err := gkParse(data, source)
+		if (err != nil) {
+			return err
+		}
+		units = append(units, sourceUnit{path: source, data: data, file: file})
+	}
+	// Visibility is per package: files in one directory share a name map,
+	// while separate packages may reuse the same private names.
+	byDir := map[string][]*gkFile{}
+	for (_, unit := range units) {
+		dir := filepath.Dir(unit.path)
+		byDir[dir] = append(byDir[dir], unit.file)
+	}
+	namesByDir := map[string]*gkNameMap{}
+	for (dir, files := range byDir) {
+		names, err := gkBuildNameMap(files)
+		if (err != nil) {
+			return err
+		}
+		namesByDir[dir] = names
+	}
+
+	for (_, unit := range units) {
+		rel := relativeSourcePath(unit.path, cwd)
 		rel = strings.TrimSuffix(rel, ext) + ".go"
 		destination := filepath.Join(work, filepath.FromSlash(rel))
 		if (err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil) {
 			return err
 		}
-		data, err := os.ReadFile(source)
-		if (err != nil) {
-			return err
-		}
-		translated, err := translateSource(data, source)
+		translated, err := translateSourceWith(unit.data, unit.path, namesByDir[filepath.Dir(unit.path)])
 		if (err != nil) {
 			return err
 		}
@@ -1094,7 +1123,19 @@ func translateSource(data []byte, filename string) ([]byte, error) {
 	if (err != nil) {
 		return nil, err
 	}
-	text, err := gkEmitGo(data, file)
+	names, err := gkBuildNameMap([]*gkFile{file})
+	if (err != nil) {
+		return nil, err
+	}
+	return translateSourceWith(data, filename, names)
+}
+
+func translateSourceWith(data []byte, filename string, names *gkNameMap) ([]byte, error) {
+	file, err := gkParse(data, filename)
+	if (err != nil) {
+		return nil, err
+	}
+	text, err := gkEmitGo(data, file, names)
 	if (err != nil) {
 		return nil, err
 	}
@@ -1234,6 +1275,48 @@ func dependencyKey(name string) string {
 	return key
 }
 
+// gkNamesForTree builds one name map per package in an installed dependency.
+func gkNamesForTree(root, ext string) (map[string]*gkNameMap, error) {
+	byDir := map[string][]*gkFile{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if (walkErr != nil) {
+			return walkErr
+		}
+		if (entry.IsDir()) {
+			if (path != root && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "bin" || entry.Name() == "node_modules")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if (ext == "" || !strings.HasSuffix(entry.Name(), ext)) {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if (err != nil) {
+			return err
+		}
+		file, err := gkParse(data, path)
+		if (err != nil) {
+			return err
+		}
+		dir := filepath.Dir(path)
+		byDir[dir] = append(byDir[dir], file)
+		return nil
+	})
+	if (err != nil) {
+		return nil, err
+	}
+	names := map[string]*gkNameMap{}
+	for (dir, files := range byDir) {
+		built, err := gkBuildNameMap(files)
+		if (err != nil) {
+			return nil, err
+		}
+		names[dir] = built
+	}
+	return names, nil
+}
+
 // prepareDependency copies an installed gpm package into the build workspace,
 // translating .gk sources into .go so the backing Go toolchain can compile them.
 func prepareDependency(src, dst, modulePath, goVersion, ext string) error {
@@ -1245,6 +1328,10 @@ func prepareDependency(src, dst, modulePath, goVersion, ext string) error {
 		return fmt.Errorf("dependency source %q is not a directory", src)
 	}
 	if (err := os.MkdirAll(dst, 0o755); err != nil) {
+		return err
+	}
+	names, err := gkNamesForTree(src, ext)
+	if (err != nil) {
 		return err
 	}
 	err = filepath.WalkDir(src, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -1274,7 +1361,7 @@ func prepareDependency(src, dst, modulePath, goVersion, ext string) error {
 		target := filepath.Join(dst, rel)
 		if (ext != "" && strings.HasSuffix(entry.Name(), ext)) {
 			target = strings.TrimSuffix(target, ext) + ".go"
-			translated, err := translateSource(data, path)
+			translated, err := translateSourceWith(data, path, names[filepath.Dir(path)])
 			if (err != nil) {
 				return err
 			}
