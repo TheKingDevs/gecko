@@ -14,33 +14,36 @@ func split(n: int): (int, int) {
 	return n / 2, n % 2
 }
 
-interface point {
+interface Point {
 	X: number
 	Y: number
 }
 
-func (p: point) String(): string {
+func (p: Point) String(): string {
 	return "point"
 }
 ```
 
-Aliases `string`, `number`, `boolean`, `String`, `Number`, `Boolean`, `int` and
-`bool` are kept; `boolean` is now recognized by the native frontend.
+Primitive annotations use the lowercase Gecko names `string`, `number`,
+`boolean` and `int`; `boolean` is now recognized by the native frontend. The
+uppercase aliases `String`, `Number` and `Boolean` remain accepted for
+compatibility, but lowercase is now the documented default and is used throughout
+the examples.
 
 `new` instantiates a class: `var p = new Person("Ana", 20)`. A constructor no
 longer needs a variable declared before it, and `new Person("Ana", 20).greet()`
 can be used directly as an expression.
 
 Constructor parameters marked with `public`, `private`, `protected` or
-`readonly` are TypeScript-style parameter properties: `public name: String`
+`readonly` are TypeScript-style parameter properties: `public name: string`
 declares and initializes the field automatically. Unmarked parameters stay
 local to the constructor. Gecko visibility is still controlled by `export`.
 
 ```gecko
 class Person {
-	constructor(public name: String, public age: Number) {}
+	constructor(public name: string, public age: number) {}
 
-	greet(): String {
+	greet(): string {
 		return `oi ${this.name}`
 	}
 }
@@ -74,7 +77,12 @@ var r = ((v: int): int => { return v + 1 })(9)
 named field shapes; the Go bridge still emits a backing struct internally, but
 the `struct` spelling is rejected in `.gk` sources.
 
-Imports now support the ES-module style alongside the existing Go forms:
+Declared `interface` and `class` names must be PascalCase, such as
+`interface User`, `interface ApiError`, `class Person` or `class ApiError`.
+Lowercase names such as `interface user` or `class person` are compile errors.
+A parent class named in `extends` must also be PascalCase.
+
+Imports now use the ES-module style exclusively:
 
 ```gecko
 import f from "fmt"               // default import
@@ -85,7 +93,9 @@ import g, { Errorf } from "fmt"   // both in one statement
 A default import binds the module under a local name. Named imports bring
 specific exported names into scope. The two forms can be combined, repeated
 imports from the same module are allowed, and duplicate names are diagnosed.
-Go-style `import "path"` and `import alias "path"` remain valid.
+Go-style `import "path"`, `import alias "path"` and grouped `import ( ... )`
+blocks are rejected with a file, line and column diagnostic. Use one ES-style
+import per module instead.
 
 A semicolon is now an optional statement terminator. Newlines still separate
 statements, but `var total = 0;`, `println(total);` and
@@ -147,7 +157,7 @@ keeps the Gecko spelling unchanged.
 var fruits = ["apple", "banana"]                 // []string
 var scores = {"ana": 20, "bia": 25}               // map[string]int
 var ana = {name: "ana", age: 20, admin: true}      // anonymous struct
-var cid: user = {name: "cid", age: 30, admin: false}
+var cid: User = {name: "cid", age: 30, admin: false}
 ```
 
 An object literal with identifier keys becomes an anonymous Go struct when no

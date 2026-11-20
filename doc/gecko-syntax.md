@@ -108,14 +108,15 @@ not statement terminators.
 
 ## Imports
 
-Gecko supports ES-module-style imports alongside the traditional Go forms:
+Gecko uses ES-module-style imports. Every import binds a local name and ends
+with an explicit `from "module"` clause:
 
 ```gecko
 import x from "y"                 // default import: x.Member(...)
 import { a, b } from "c"          // named imports: a(...), b(...)
 import a, { b, c } from "d"       // both forms in one statement
-import "fmt"                      // Go-style import, still supported
-import alias "path"               // Go-style alias, still supported
+import fmt from "fmt"             // local binding for the fmt package
+import alias from "path"          // local binding with any name
 ```
 
 A default import binds the module under a local name, equivalent to a Go
@@ -124,9 +125,13 @@ namespace; each named import maps to the corresponding capitalized Go export.
 The two forms can be combined in one statement, and multiple imports from the
 same module are allowed.
 
+Go-style imports are no longer supported. `import "fmt"`, `import alias "path"`
+and grouped `import ( ... )` blocks are compile errors. Use one ES-style import
+per module instead, for example `import fmt from "fmt"`.
+
 Duplicate binding names are rejected with a compile error. Invalid forms,
-such as an empty name list or a missing `from "module"`, are diagnosed with
-file, line and column.
+such as an empty name list, a missing `from "module"` clause or a Go-style
+import, are diagnosed with file, line and column.
 
 ## Type annotations
 
@@ -155,12 +160,12 @@ func counter(): func(): int {
 	}
 }
 
-interface point {
+interface Point {
 	X: number
 	Y: number
 }
 
-func (p: point) String(): string {
+func (p: Point) String(): string {
 	return "point"
 }
 ```
@@ -173,7 +178,7 @@ The same rule applies to every typing point:
 - method receivers (`func (p: point) move(dx: number)`);
 - interface fields (`X: number`);
 - generic type parameters (`func first[T: any](xs: []T): T`, including
-  `interface box[T: any]`);
+  `interface Box[T: any]`);
 - function types (`func(): int`).
 
 `struct` is not Gecko syntax. Use `interface` for named field shapes; the Go
@@ -329,11 +334,13 @@ are given a safe backing name automatically.
 
 An `interface` describes a named shape with TypeScript-like `name: Type`
 fields. Commas and newlines separate fields; a trailing comma is allowed.
+Interface names must be PascalCase, such as `User` or `ApiError`; a name like
+`user` or `validationError` is a compile error.
 
 ```gecko
 interface User {
-	name: String,
-	age: Number
+	name: string,
+	age: number
 }
 
 func describe(user: User): string {
@@ -347,7 +354,9 @@ follow the same visibility rule as top-level declarations.
 
 ## Classes
 
-A `class` groups fields and methods. The `constructor` is optional and is
+A `class` groups fields and methods. Class names must be PascalCase, such as
+`Person` or `ApiError`; a name like `person` is a compile error. A parent class
+named in `extends` must also be PascalCase. The `constructor` is optional and is
 called with `new ClassName(...)`. Inside methods and constructors, `this`
 refers to the instance. There is no need to declare a variable before calling
 the constructor: `new Person("Ana", 20)` creates the instance directly and can
@@ -355,9 +364,9 @@ be chained with `.greet()`.
 
 ```gecko
 class Person {
-	constructor(public name: String, public age: Number) {}
+	constructor(public name: string, public age: number) {}
 
-	greet(): String {
+	greet(): string {
 		println(this.name)
 		return this.name
 	}
@@ -387,7 +396,7 @@ constructor of a class that has `extends`.
 
 ```gecko
 class Animal {
-	constructor(public name: String) {}
+	constructor(public name: string) {}
 
 	speak() {
 		println(this.name)
@@ -395,7 +404,7 @@ class Animal {
 }
 
 class Dog extends Animal {
-	constructor(name: String) {
+	constructor(name: string) {
 		super(name)
 	}
 }
@@ -409,16 +418,21 @@ automatically.
 
 ## Types
 
-Gecko's familiar type names are mapped to the backing Go types:
+Gecko's primitive type names are lowercase and map to the backing Go types:
 
 | Gecko | Backing Go |
 | --- | --- |
-| `String`, `string` | `string` |
-| `Number`, `number`, `float`, `float64` | `float64` |
-| `Int`, `int` | `int` |
-| `Boolean`, `boolean`, `bool` | `bool` |
-| `Byte`, `byte` | `byte` |
-| `Any`, `any` | `interface{}` |
+| `string` | `string` |
+| `number` | `float64` |
+| `int` | `int` |
+| `boolean` | `bool` |
+| `byte` | `byte` |
+| `any` | `interface{}` |
+
+The uppercase aliases (`String`, `Number`, `Int`, `Boolean`, `Byte`, `Any`) and
+the Go spellings `float`, `float64` and `bool` are still accepted for
+compatibility, but lowercase Gecko names are the default style in all source
+and documentation.
 
 Composite and generic types keep their structure; only the element names are
 mapped. The mapping belongs to the backend bridge and does not change Gecko

@@ -56,7 +56,7 @@ gpm init
 cat > main.gk <<'EOF'
 package main
 
-import "fmt"
+import fmt from "fmt"
 
 func main() {
 	fmt.Println("hello, gecko")

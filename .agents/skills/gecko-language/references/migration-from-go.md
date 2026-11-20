@@ -1,0 +1,488 @@
+# Migrating Go Code to Gecko
+
+Gecko deliberately resembles Go, but it is not Go. Translate the syntax and the
+project tooling deliberately; a find-and-replace migration will produce code
+that fails at the parser or in the backing compiler.
+
+**Hard rule:** do not start by renaming `.go` files to `.gk`. Read the Go
+sources for behavior, create fresh `.gk` files, and rewrite each construct with
+the table below. Run `gecko fmt` on each file as soon as it is written. In a
+real incident, renaming Go sources produced 134 `:=` errors, 9 `struct` errors,
+and unbuildable files.
+
+## Side-by-side syntax
+
+| Go | Gecko |
+| --- | --- |
+| `x := 1` | `var x = 1` |
+| `var x int` | `var x: int` |
+| `var x int = 1` | `var x: int = 1` |
+| `const n int = 3` | `const n: int = 3` |
+| `func f(a int, b string) bool` | `func f(a: int, b: string): boolean` |
+| `func f() (int, error)` | `func f(): (int, error)` |
+| `func f() (n int, err error)` | `func f(): (n: int, err: error)` |
+| `func (p *Point) Move(dx int)` | `func (p: *Point) Move(dx: int)` |
+| `if x > 0 {` | `if (x > 0) {` |
+| `else if x < 0 {` | `else if (x < 0) {` |
+| `for i := 0; i < n; i++ {` | declare `var i = 0`, then `for (i = 0; i < n; i++) {` |
+| `for i, v := range xs {` | declare `i` and `v`, then `for (i, v = range xs) {` |
+| `for _, v := range xs {` | declare `v`, then `for (_, v = range xs) {` |
+| `for x > 0 {` | `while (x > 0) {` or `for (x > 0) {` |
+| `switch x {` | `switch (x) {` |
+| `switch {` | `switch () {` |
+| `case 1:` | `case 1: { ... }` |
+| `case 1, 2:` | `case 1, 2: { ... }` |
+| `default:` | `default: { ... }` |
+| `case v := <-ch:` | declare `v` first, then `case v = <-ch: { ... }` |
+| `type Point struct { X int; Y int }` | `interface Point { X: number, Y: number }` |
+| `type MyInt int` | `type MyInt int` (same structure) |
+| `type Alias = int` | `type Alias = int` (same structure) |
+| `func() int { ... }` | `func(): int { ... }` |
+| `go func(n int) { ... }(i)` | `go func(n: int) { ... }(i)` |
+| `defer f()` | `defer f()` (same) |
+| anonymous `func(n int) int { return n * 2 }` | `(n: int): int => { return n * 2 }` (block required) |
+| `fmt.Sprintf("hi %s", name)` | `` `hi ${name}` `` (template string) |
+| `panic(x)` + `defer recover()` | `throw x` + `try { ... } catch (e) { ... } finally { ... }` |
+| A bare quoted module path after `import` | An ES-style default import, e.g. `import f from "fmt"` |
+| A parenthesized group of import paths | One ES-style `from` import per module; grouped imports are rejected |
+| `const ( A = iota; B; C )` | unchanged; or use one annotated name per line (one-line grouped `:` breaks the build) |
+| `x[1:3]`, `x.(T)`, labels/`goto`, `a ? b : c` outside `${}` | no Gecko-level support; pass-through tokens, backend-dependent |
+| `fallthrough` | no equivalent; restructure the cases |
+| `go build`, `go run` | `gecko build`, `gecko run` |
+| `go test` | no `gecko test` in v1.0.0; validate with `gecko build`/`gecko run` |
+| `gofmt -w .` | `gecko fmt -w .` |
+| `go.mod`, `go.sum` | `gecko.json`, `gecko-lock.json` (written by `gpm`) |
+| `go get` / `go install` | `gpm add` / `gpm install` |
+| `GOOS`, `GOARCH` | `GKOS`, `GKARCH` or `-os`, `-arch` |
+| Go interface method set | Gecko `interface` is a data shape; redesign behavior with a class or concrete type |
+
+Primitive annotations use the lowercase canonical spellings `string`, `number`,
+`boolean`, `int`, `byte`, and `any`. The uppercase forms (`String`, `Number`,
+`Boolean`, `Int`, `Byte`, `Any`) are accepted for compatibility but are legacy;
+do not introduce them in translated code.
+
+## Worked transcription procedure
+
+When asked to convert Go code to Gecko:
+
+1. Identify the source as Go. Do **not** copy it into the target tree with a
+   `.gk` extension, and do not bring `go.mod`, `go.sum`, or module paths.
+2. List each Go construct in the file: short declarations, `struct`, control
+   headers, cases, interfaces, formatting calls, imports.
+3. Rewrite it into a new `.gk` file with the table above. Keep Go-looking
+   constructs that are genuinely valid Gecko (composite literals, channels,
+   `go`, `defer`, `iota`), but rewrite every import as an ES-style `from` import.
+4. Run `gecko fmt <file>` immediately. If it reports a Go-ism, fix that line
+   before writing more files.
+5. Run `gecko build`, then `gecko run`. Use `gecko build .` / `gecko run .` for
+   multi-file packages. Never switch to `go build` when this fails.
+
+## Full example
+
+Go:
+
+```go
+package main
+
+type Person struct {
+	Name string
+	Age  int
+}
+
+func (p *Person) Greet() string {
+	if p.Age < 0 {
+		return "invalid"
+	}
+	return "hi " + p.Name
+}
+
+func main() {
+	p := &Person{Name: "Ana", Age: 30}
+	println(p.Greet())
+}
+```
+
+Gecko, using an `interface` for the data shape:
+
+```gecko
+package main
+
+interface Person {
+	name: string,
+	age: number
+}
+
+func (p: *Person) Greet(): string {
+	if (p.age < 0) {
+		return "invalid"
+	}
+	return `hi ${p.name}`
+}
+
+func main() {
+	var p = Person{name: "Ana", age: 30}
+	println(p.Greet())
+}
+```
+
+`struct` is not Gecko syntax. `type Person struct { ... }` is rejected with
+`'struct' is not Gecko syntax: use 'interface Name { Field: Type }'`.
+
+A TypeScript-style class is also valid when it fits the design. Prefer `new`
+and parameter properties:
+
+```gecko
+package main
+
+class Person {
+	constructor(public name: string, public age: number) {}
+
+	greet(): string {
+		if (this.age < 0) {
+			return "invalid"
+		}
+		return `hi ${this.name}`
+	}
+}
+
+func main() {
+	var p = new Person("Ana", 30)
+	println(p.greet())
+	println(new Person("Bia", 20).greet())
+}
+```
+
+`public` (or `private`, `protected`, `readonly`) on a constructor parameter
+declares and initializes the field. An unmarked parameter stays local to the
+constructor — it does not create a field. Construction without `new` parses but
+is not the documented style; do not introduce it in new code.
+
+## Translation rules that need thought
+
+### `:=` is not just a spelling change
+
+`x := 1` becomes `var x = 1`, not `x = 1`. A bare assignment to an undeclared
+variable fails with `undefined: x`. The same applies to `if` and `for` headers:
+declare the variable before the header.
+
+```gecko
+var err = validate(age)
+if (err != nil) {
+	println(err)
+}
+```
+
+### Grouped declarations with `:` must be multiline
+
+`gecko fmt` accepts a one-line annotated group, but the generated Go does not:
+
+```gecko
+var (
+	verbose: boolean
+	count: int = 3
+)
+```
+
+is valid. `var ( verbose: boolean; count: int = 3 )` fails at build time with:
+
+```text
+./main.go:10:7: syntax error: unexpected :, expected type
+gecko: exit status 1
+```
+
+Use one annotated declaration per line, or drop the annotation and let Gecko
+infer the type. The same applies to one-line `const ( A: int = iota; B )`.
+
+### Range variables must exist before the loop
+
+```gecko
+var i = 0
+var v = 0
+for (i, v = range xs) {
+	println(i, v)
+}
+```
+
+Using `for (i, v = range xs)` without declarations produces
+`undefined: i` / `undefined: v` from the backing compiler. A `var` inside the
+header (`for (var i = 0; ...)`) fails with
+`var declaration not allowed in for initializer`.
+
+### Every case body needs a block
+
+```gecko
+switch (status) {
+case 200: {
+	println("ok")
+}
+case 400, 401: {
+	println("client error")
+}
+default: {
+	println("other")
+}
+}
+```
+
+Do not preserve Go's one-line `case 200: println("ok")` form. Do not preserve
+`fallthrough`; it fails with `fallthrough statement out of place`.
+
+### Gecko interfaces are records, not behavior
+
+A Go interface describes behavior:
+
+```go
+type Greeter interface {
+	Greet() string
+}
+```
+
+Do not translate this into a Gecko `interface` with methods. Gecko's
+`interface` declares fields and is emitted as a struct:
+
+```gecko
+interface User {
+	name: string,
+	age: number
+}
+
+func (u: *User) Greet(): string {
+	return `hi ${u.name}`
+}
+```
+
+For behavior, use a class or a concrete shape with a receiver method. If the
+original design depends on polymorphic interface values, ask the user how they
+want the behavior modeled instead of inventing a translation.
+
+### Template strings replace formatting calls
+
+Use backtick strings with `${...}` instead of `fmt.Sprintf`/`fmt.Printf` for
+interpolation. Expressions, a ternary inside the expression, and nested
+templates are supported; plain backtick strings stay raw.
+
+```gecko
+var name = "Gecko"
+var a = 2
+var b = 3
+
+println(`${name}`)
+println(`${a + b}`)
+println(`${a > b ? "big" : "small"}`)
+println(`nested ${`hi ${name}`}`)
+```
+
+An empty `${}` is a syntax error. The ternary is only available inside a
+template expression.
+
+### Exceptions replace panic/recover for new code
+
+```gecko
+func risky(n: int) {
+	if (n == 0) {
+		throw "zero"
+	}
+}
+
+try {
+	risky(0)
+} catch (e) {
+	println(`erro: ${e}`)
+} finally {
+	println("cleanup")
+}
+```
+
+`try` needs `catch`, `finally`, or both; all blocks are braced. The constructs
+are not supported inside function literals. Legacy `defer`/`panic`/`recover`
+still work and appear in existing examples.
+
+### Arrows and imports
+
+```gecko
+var double = (n: int): int => { return n * 2 }
+import { Sprintf } from "fmt"
+import g, { Errorf } from "fmt"
+```
+
+Arrow blocks are mandatory: `(v) => v * 2` is rejected. Named ES imports bring
+exported names into scope; a default import binds the module under a local
+name. Go-style quoted and aliased imports are rejected with `go-style imports
+are not supported: use import name from "module"`; grouped blocks are rejected
+with `grouped imports are not supported: use import name from "module"`.
+
+### Cross-package exports are explicit
+
+Go capitalization controls visibility. Gecko declarations are private by
+default:
+
+```gecko
+func Greet(name: string): string {
+	return "hi " + name
+}
+
+export Greet
+```
+
+For an interface or class, export the type **and** each field/method consumers
+need. The frontend generates an exported `New<Class>` constructor helper, so
+cross-package code calls `model.NewPerson("Ana")`; do not write your own
+`NewPerson` or you will get `NewPerson redeclared in this block`. See
+`syntax.md` for all ES import forms.
+
+### Go standard-library imports are allowed through ES syntax
+
+`import fmt from "fmt"`, `import strings from "strings"`, and similar ES default
+imports are valid in Gecko today. Do not "fix" them into a Gecko-specific
+standard library; none exists yet. The rule is about source syntax and project
+tooling, not about banning Go libraries. A bare quoted module path after
+`import` is not valid Gecko; use an ES-style `from` import.
+
+## Tooling migration
+
+| Go project file/command | Gecko replacement |
+| --- | --- |
+| `go.mod` | `gecko.json` (run `gpm init`) |
+| `go.sum` | `gecko-lock.json` (written by `gpm`) |
+| `go get example.com/lib` | `gpm add example.com/lib` |
+| `go mod tidy` | `gpm install` / `gpm update` |
+| `go build` | `gecko build` |
+| `go run .` | `gecko run .` |
+| `go test ./...` | no `gecko test`; use `gecko build` and `gecko run` |
+| `gofmt -w .` | `gecko fmt -w .` |
+| `GOOS=linux GOARCH=arm64 go build` | `GKOS=linux GKARCH=arm64 gecko build` or `gecko build -os linux -arch arm64` |
+| `go generate` | no Gecko equivalent; run the generator directly if needed |
+
+Do not create a `go.mod` inside a Gecko project just to make a Go command work.
+Use `gpm`; it owns the manifest and lockfile.
+
+For packages inside the same project, imports use the prefix
+`gecko.local/<manifest-name>/...`, where `<manifest-name>` is the sanitized
+`name` in `gecko.json`. A multi-package project must be built with the dot:
+
+```sh
+gecko build .              # works
+gecko run .                # works
+gecko build -o out .       # works: flags before the path
+gecko build                # fails to resolve gecko.local/<name>/... imports
+gecko build . -o out       # fails: gecko: stat -o: no such file or directory
+```
+
+Use `gpm run build` / `gpm run start` with scripts containing `gecko build .`
+and `gecko run .` to make this repeatable.
+
+### Pre-flight source scan
+
+Before building a transcribed project, scan the sources. This would have caught
+the leaked `swindler` constructs immediately:
+
+```sh
+rg -n ':=' --glob '*.gk' .
+rg -n '\bstruct\b' --glob '*.gk' .
+rg -n '\b(if|for|switch)\s+[^{(]' --glob '*.gk' .
+rg -n '^\s*(case|default):' --glob '*.gk' .
+rg -n 'func[^\n]*\([^)]*[A-Za-z_]\s+[A-Za-z_]' --glob '*.gk' .
+```
+
+`scripts/validate-gecko-project.sh` performs the same checks with `grep` and
+then runs `gecko fmt` plus `gecko build`.
+
+## Builtins and token pass-through
+
+Do not over-correct the migration. These Go-looking pieces are valid Gecko
+(note that imports are the exception: they must be ES-style `from` imports):
+
+- `[]T{...}`, `[N]T{...}`, `map[K]V{...}`, `&T{...}`, type aliases/defined
+  types, `const` groups with `iota`, multi-value `var`, and assignment-based
+  `if (v, err = f(); err == nil)`;
+- `go`, `defer`, channels, `<-`, `select`, `make`, `len`, `cap`, `append`,
+  `copy`, `delete`, `close`, `panic`, `recover`, and Go's standard library.
+
+Only `print`, `println`, and `input` are rewritten by the Gecko frontend. The
+rest are Go universe names passed through to the backing compiler, which is why
+they keep their Go spelling. `min`, `max`, and `clear` are not documented or
+verified Gecko builtins. Slicing, type assertions, labels/`goto`, and a ternary
+outside `${...}` are also pass-through, but have no Gecko AST, diagnostic, or
+example coverage: do not introduce them in new code.
+
+`;` is an optional statement terminator in Gecko, not an error. Go's automatic
+semicolons need no translation, but an explicit trailing `;` is accepted after
+declarations, simple statements, and braced statements (`examples/semicolons.gk`).
+
+## Do not rewrite these (verified no-op constructs)
+
+Over-correction is as harmful as copying Go syntax. These compile unchanged
+once any imports are written as ES-style `from` imports:
+
+- `&http.Client{Timeout: ...}` and other external struct literals;
+- `fmt.Errorf("wrap: %w", err)` and other standard-library calls;
+- `defer func() { ... }()` and plain `defer f()`;
+- `func init()` with no parameters or results;
+- template strings `` `hello ${name}` ``;
+- `const ( A = iota; B; C )` (multiline or one-line, without annotations).
+
+## Anti-patterns
+
+- **Regex-only conversion.** `:=` to `=` without adding `var`, or adding `:`
+  after every identifier, will break code.
+- **Keeping Go type syntax.** `var n int`, `func f(a int) int`, and struct field
+  declarations are rejected; `struct` itself is not Gecko syntax.
+- **Keeping Go control syntax.** `if x {`, `switch x {`, and unbraced cases are
+  rejected.
+- **Keeping Go-style imports.** Grouped blocks and bare or aliased quoted
+  imports are rejected; use ES-style `from` imports.
+- **Lowercase type declaration names.** Interface/class declarations and
+  `extends` parents must be PascalCase.
+- **Forgotten loop declarations.** `for (i, v = range xs)` needs `var i` and
+  `var v` first.
+- **Mechanical interface translation.** A Go method-set interface is not a
+  Gecko `interface`.
+- **Constructing classes without `new`.** Bare `Person(...)` parses but is not
+  the documented style; `new Person(...)` is.
+- **Declaring `NewPerson` yourself.** The frontend generates it for
+  `class Person`.
+- **Unbraced arrows or bare `catch`.** Both are syntax errors.
+- **Adding Go build files.** No `go.mod`, `go.sum`, `go.work`, or `vendor/`.
+- **Running Go tooling.** No `go build`, `go run`, `go test`, `go vet`, or
+  `gofmt` for project work.
+- **Using `GO*` variables.** Use `GK*` or `-os`/`-arch`.
+- **Assuming tests exist.** There is no `gecko test` subcommand in v1.0.0.
+
+## Migration checklist
+
+- [ ] Create fresh `.gk` files from the Go behavior; never copy/rename a `.go`
+      file and then "clean it up".
+- [ ] Replace every `:=` with `var`, including inside `if`, `for`, and range
+      headers.
+- [ ] Rewrite every Go import as an ES-style `from` import; no grouped, bare,
+      or aliased Go-style imports remain.
+- [ ] Leave valid pass-through constructs alone: composite literals, `iota`,
+      channels, `go`, `defer`.
+- [ ] Declare interface/class names and `extends` parents in PascalCase.
+- [ ] Add `:` to every written type: variables, parameters, results, receivers,
+      fields, generics, function types. Use lowercase canonical primitive
+      names (`string`, `number`, `boolean`, `int`, `byte`, `any`); uppercase
+      aliases are legacy. In grouped `var`/`const`, keep each annotated name on
+      its own line.
+- [ ] If a `PascalCase` interface/class field is used in a literal, export the
+      type and the field (`export { Type, Field }`) or use lowercase fields.
+- [ ] Parenthesize `if`, `else if`, `for`, `while`, and `switch`; leave
+      `select` unparenthesized.
+- [ ] Brace every `case` and `default`.
+- [ ] Predeclare range and classic-loop variables.
+- [ ] Remove `fallthrough`.
+- [ ] Replace `struct` with `interface Name { Field: Type }`.
+- [ ] Redesign Go behavioral interfaces.
+- [ ] Construct classes with `new` and use parameter properties where useful;
+      never declare `New<Class>` yourself.
+- [ ] Prefer template strings for interpolation and `try`/`catch` for
+      exceptions; give arrows a braced block.
+- [ ] Export public declarations, fields, and methods.
+- [ ] Replace `go.mod`/`go.sum` with `gecko.json`/`gecko-lock.json`.
+- [ ] Replace Go commands with `gecko`/`gpm` commands.
+- [ ] Local imports use `gecko.local/<manifest-name>/...`; multi-package builds
+      use `gecko build .` / `gecko run .` and flags before the path.
+- [ ] Test functions are written as `func TestX(t: *testing.T)`; there is no
+      `gecko test` subcommand, so validate with `gecko build`/`gecko run`.
+- [ ] Run the pre-flight `rg` scan, then `gecko fmt`, `gecko build`, and
+      `gecko run`.

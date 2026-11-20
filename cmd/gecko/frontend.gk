@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 type gkTokenKind int
@@ -996,6 +997,28 @@ type gkLiteralValue struct {
 	typ  string
 }
 
+// gkIsPascalCase reports whether name is a valid declaration name for an
+// interface or class. PascalCase starts with an uppercase letter and contains
+// only letters and digits afterwards; separators and leading lowercase letters
+// are rejected.
+func gkIsPascalCase(name string) bool {
+	if (name == "") {
+		return false
+	}
+	for (i, r := range name) {
+		if (i == 0) {
+			if (!unicode.IsUpper(r)) {
+				return false
+			}
+			continue
+		}
+		if (!unicode.IsLetter(r) && !unicode.IsDigit(r)) {
+			return false
+		}
+	}
+	return true
+}
+
 func gkIsGoKeyword(name string) bool {
 	switch (name) {
 	case "break", "default", "func", "interface", "select", "case", "defer",
@@ -1960,8 +1983,9 @@ func gkESImportNames(tokens []gkToken, left []int, file string) ([]string, error
 	return names, nil
 }
 
-// gkParseESImports recognizes the Gecko import spellings inside a raw token
-// region. Go-style imports are left untouched and produce no specs.
+// gkParseESImports recognizes Gecko's ES-module-style imports inside a raw
+// token region. Go-style imports are rejected so every Gecko import uses a
+// local binding and an explicit from "module" clause.
 func gkParseESImports(tokens []gkToken, file string) ([]gkESImport, error) {
 	specs := []gkESImport{}
 	for (i := 0; i < len(tokens); i++) {
@@ -1981,9 +2005,12 @@ func gkParseESImports(tokens []gkToken, file string) ([]gkESImport, error) {
 			return nil, gkESImportError(file, tok, "import requires a module path")
 		}
 		first := tokens[sig[0]]
-		if ((first.kind == gkTokenPunct && first.text == "(") || first.kind == gkTokenString) {
-			i = end - 1
-			continue
+		if (first.kind == gkTokenPunct && first.text == "(") {
+			return nil, gkESImportError(file, first, "grouped imports are not supported: use import name from \"module\"")
+		}
+		if (first.kind == gkTokenString ||
+			(first.kind == gkTokenIdent && len(sig) >= 2 && tokens[sig[1]].kind == gkTokenString)) {
+			return nil, gkESImportError(file, first, "go-style imports are not supported: use import name from \"module\"")
 		}
 		fromPos := -1
 		for (n, idx := range sig) {
@@ -1993,10 +2020,6 @@ func gkParseESImports(tokens []gkToken, file string) ([]gkESImport, error) {
 			}
 		}
 		if (fromPos < 0) {
-			if (first.kind == gkTokenIdent && len(sig) >= 2 && tokens[sig[1]].kind == gkTokenString) {
-				i = end - 1
-				continue
-			}
 			return nil, gkESImportError(file, first, "invalid import syntax")
 		}
 		if (fromPos+2 != len(sig) || tokens[sig[fromPos+1]].kind != gkTokenString) {
@@ -2631,7 +2654,11 @@ func (p *gkParser) parseInterface() (*gkDecl, error) {
 	if (p.cur().kind != gkTokenIdent) {
 		return nil, p.fail(p.cur(), "interface requires a name")
 	}
-	name := p.advance().text
+	nameTok := p.advance()
+	name := nameTok.text
+	if (!gkIsPascalCase(name)) {
+		return nil, p.fail(nameTok, "interface name must be PascalCase: use 'interface User'")
+	}
 	p.skipTrivia()
 	typeParams := []gkParam{}
 	if (p.cur().kind == gkTokenPunct && p.cur().text == "[") {
@@ -2790,7 +2817,11 @@ func (p *gkParser) parseClass() (*gkDecl, error) {
 	if (p.cur().kind != gkTokenIdent) {
 		return nil, p.fail(p.cur(), "class requires a name")
 	}
-	name := p.advance().text
+	nameTok := p.advance()
+	name := nameTok.text
+	if (!gkIsPascalCase(name)) {
+		return nil, p.fail(nameTok, "class name must be PascalCase: use 'class Person'")
+	}
 	parent := ""
 	p.skipTrivia()
 	if (p.cur().kind == gkTokenIdent && p.cur().text == "extends") {
@@ -2799,7 +2830,11 @@ func (p *gkParser) parseClass() (*gkDecl, error) {
 		if (p.cur().kind != gkTokenIdent) {
 			return nil, p.fail(p.cur(), "expected a parent class after extends")
 		}
-		parent = p.advance().text
+		parentTok := p.advance()
+		parent = parentTok.text
+		if (!gkIsPascalCase(parent)) {
+			return nil, p.fail(parentTok, "parent class name must be PascalCase: use 'class Animal'")
+		}
 		p.skipTrivia()
 	}
 	if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {

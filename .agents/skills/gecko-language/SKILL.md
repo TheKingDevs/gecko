@@ -5,7 +5,7 @@ description: "MUST use for every Gecko task: creating, editing, reviewing, runni
 
 # Gecko Language
 
-Skill version 1.2.0 (2026-11-20). Language facts are verified against
+Skill version 1.3.0 (2026-11-20). Language facts are verified against
 `doc/gecko-syntax.md`, `doc/next/2-language.md`, `cmd/gecko/frontend.gk`,
 `examples/*.gk` and `examples/check.sh`; CLI facts against
 `cmd/gecko/main.gk`, `cmd/gpm/main.gk` and the built `bin/gecko`/`bin/gpm`
@@ -42,10 +42,11 @@ This section overrides the instinct to mirror a Go source file. An agent that
    `case 1: doThing()`, `fallthrough`, `fmt.Sprintf` used just for
    interpolation, `panic`/`recover` in new code, unbraced `=> expr`, bare
    `catch`, empty `${}`.
-7. **Grouped imports are allowed** (`import (\n "fmt"\n "strings"\n)`), so
-   do not rewrite them unnecessarily. `import "fmt"`, `import alias "path"`
-   and ES-style `import x from "y"` / `import { a } from "y"` are also valid.
-   The problem is the code *inside* the files, not the import keyword.
+7. **Imports must be ES-module-style:** `import x from "y"`,
+   `import { a } from "y"`, or `import a, { b, c } from "y"`. A parenthesized
+   import block, a bare quoted module path after `import`, or an aliased
+   Go-style import is rejected with diagnostics; rewrite each as an ES-style
+   `from` import instead. Do not keep Go-style imports because they look harmless.
 
 ## The one rule
 
@@ -53,9 +54,10 @@ This section overrides the instinct to mirror a Go source file. An agent that
 diagnostics, and formatter. Never write Go source syntax into a `.gk` file, and
 never run Go project commands in a Gecko project.
 
-This does **not** forbid `import "fmt"`, `import x from "y"`, or `go func`.
+This does **not** forbid ES-style `import x from "y"` or `go func`.
 Gecko currently reuses the Go standard library and the Go backend bridge.
-It forbids Go *source syntax*, Go *build files*, and Go *tooling*.
+It forbids Go *source syntax* (including grouped/plain/aliased Go-style imports),
+Go *build files*, and Go *tooling*.
 
 | Allowed in a Gecko project | Forbidden in a Gecko project |
 | --- | --- |
@@ -63,8 +65,8 @@ It forbids Go *source syntax*, Go *build files*, and Go *tooling*.
 | `gecko build`, `gecko run`, `gecko fmt`, `gecko env` | `go build`, `go run`, `go test`, `gofmt`, `go vet` |
 | `gpm init/add/install/run/...` | `go mod`, `go get`, `go install` used as project tooling |
 | `GKOS`, `GKARCH`, `GKTOOLCHAIN`, `GKFLAGS`, ... | `GOOS`, `GOARCH`, `GOTOOLCHAIN`, `GOFLAGS`, ... |
-| `import "fmt"`, Go-style aliases, ES-style imports | Go's `:=`, Go type syntax, Go-style `case` bodies |
-| `new Person(...)`, `interface Point { X: number }` | `type Point struct { X int }` (`struct` is not Gecko syntax) |
+| ES-style imports (`import fmt from "fmt"`, `import { Sprintf } from "fmt"`) | grouped, plain, or aliased Go-style imports (parenthesized blocks or quoted module paths after `import`), Go's `:=`, Go type syntax, Go-style `case` bodies |
+| `new Person(...)`, `interface Point { X: number }` (PascalCase names) | lowercase interface/class declaration names, `type Point struct { X int }` (`struct` is not Gecko syntax) |
 | `print`, `println`, `input`, template strings | `fmt.Sprintf` used only because interpolation is unavailable |
 | `try`/`catch`/`finally`/`throw`, arrow functions | unbraced `=> expr`, `catch` without `try` |
 
@@ -73,10 +75,9 @@ It forbids Go *source syntax*, Go *build files*, and Go *tooling*.
 Do not "fix" these into something else; they were verified end to end:
 
 ```gecko
-import (
-	"fmt"
-	"strings"
-)
+import strings from "strings"
+
+println(strings.ToUpper("gecko"))
 
 type MyInt int
 type Alias = int
@@ -103,11 +104,14 @@ go func(n: int) { println(n) }(5)
 defer println("done")
 ```
 
-Grouped imports, `[]T{...}`, `map[K]V{...}`, `&T{...}`, aliases/defined types,
+ES-style imports, `[]T{...}`, `map[K]V{...}`, `&T{...}`, aliases/defined types,
 `const` groups with `iota`, multi-value `var`, assignment-based if-init,
-channels, `go`, `defer`, and the Go standard library all work. What is forbidden
-is Go *source syntax*: `:=`, `struct`, unparenthesized control headers, Go-style
-type placement, and unbraced `case` bodies. `fmt.Sprintf` is callable, but
+channels, `go`, `defer`, and the Go standard library all work. Grouped imports
+and other Go-style import forms do **not**: use `import name from "module"`,
+`import { name } from "module"`, or `import name, { other } from "module"` for
+every import. What is otherwise forbidden is Go *source syntax*: `:=`, `struct`,
+unparenthesized control headers, Go-style type placement, and unbraced `case`
+bodies. `fmt.Sprintf` is callable through an ES default import of `fmt`, but
 template strings are the native way to interpolate.
 
 ## Before you write code
@@ -147,8 +151,9 @@ template strings are the native way to interpolate.
   build with `syntax error: unexpected :, expected type`.
 - **P — Parentheses and blocks:** `if (...)`, `for (...)`, `while (...)`,
   `switch (...)`; every `case`/`default` has `{ ... }`; no `fallthrough`.
-- **E — Exports:** `interface` shapes and their fields are exported when used
-  with capitalized names or across packages: `export { Type, Field }`.
+- **E — Exports and names:** interface/class declaration names (and `extends`
+  parents) must be PascalCase; export `interface` shapes and their fields when
+  used across packages or with capitalized names: `export { Type, Field }`.
 - **B — Build with a dot:** local imports use `gecko.local/<manifest-name>/...`
   and multi-package projects use `gecko build .` / `gecko run .` (flags before
   the path: `gecko build -o out .`).
@@ -174,15 +179,16 @@ Rewrite line by line. Do not paste Go and then "clean it up".
 | `switch x {` / `switch {` | `switch (x) {` / `switch () {` | no-tag switch uses `()` |
 | `case 1: do()` | `case 1: { do() }` | every `case`/`default` needs braces |
 | `fallthrough` | restructure the cases | backend error |
-| `type Point struct { X int; Y int }` | `interface Point { X: int, Y: int }` | `struct` keyword is rejected |
+| `type Point struct { X int; Y int }` | `interface Point { X: int, Y: int }` | `struct` keyword is rejected; interface names are PascalCase |
+| A lowercase interface or class declaration name | `interface User { ... }` / `class Person { ... }` | declared interface/class names must be PascalCase; `extends` parents too |
 | `type Alias = int`, `type MyInt int` | unchanged | both are valid |
 | `const ( A = iota; B; C )` | unchanged, or use one annotated name per line | one-line grouped declarations with `:` fail in the build |
-| `import (\n"fmt"\n)` | unchanged | grouped imports are valid |
+| Grouped, plain, or aliased Go-style imports (including quoted module paths) | `import fmt from "fmt"`, `import alias from "path"` | grouped and Go-style imports are rejected; use ES-style `from` imports |
 | `fmt.Sprintf("hi %s", name)` | `` `hi ${name}` `` | interpolation is native |
 | `panic(x)` / `defer recover()` | `throw x` / `try { ... } catch (e) { ... }` | legacy forms still work |
 | `go func(n int) { ... }(i)` | `go func(n: int) { ... }(i)` | only annotations change |
 | `[]struct{ Name string }{{"a"}}` | `interface` shape + `[]Shape{Shape{Name: "a"}}` | no inline `struct` |
-| `import "me/app/src/lib"` | `import "gecko.local/app/src/lib"` | prefix comes from `gecko.json` `name` |
+| A Go-style local import such as `me/app/src/lib` | `import lib from "gecko.local/app/src/lib"` | prefix comes from `gecko.json` `name` |
 | `go.mod` / `go.sum` | `gecko.json` / `gecko-lock.json` | use `gpm init`, `gpm add` |
 | `go build`, `go run`, `go test`, `gofmt` | `gecko build`, `gecko run`, `gecko fmt` | no `gecko test` in v1.0.0 |
 | `GOOS`/`GOARCH` | `GKOS`/`GKARCH` or `-os`/`-arch` | Go variables are stripped |
@@ -297,11 +303,11 @@ func split(n: int): (int, int) {
 	return n / 2, n % 2
 }
 
-func (p: point) String(): string {
+func (p: Point) String(): string {
 	return "point"
 }
 
-interface point {
+interface Point {
 	X: number
 	Y: number
 }
@@ -315,10 +321,10 @@ func first[T: any](xs: []T): T {
 This applies to local/top-level declarations, parameters (including variadic
 `items: ...string`), results (single, multiple, named, or unnamed), receivers,
 interface fields, generic parameters (`[T: any]`, including
-`interface box[T: any]`), and function types (`func(): int`). Inferred
+`interface Box[T: any]`), and function types (`func(): int`). Inferred
 `var name = "gecko"` is fine when no type is written.
 
-**`struct` is not Gecko syntax.** `type point struct { X: int }` is rejected
+**`struct` is not Gecko syntax.** `type Point struct { X: int }` is rejected
 with `'struct' is not Gecko syntax: use 'interface Name { Field: Type }'`.
 Use an `interface` for a named field shape; the bridge emits a Go struct
 internally. Plain aliases and defined types still work:
@@ -346,18 +352,21 @@ the braced block, and the backing compiler then reports
 
 ### 5. Use Gecko type names or Go backing names
 
-| Gecko spelling | Backing type |
-| --- | --- |
-| `String`, `string` | `string` |
-| `Number`, `number`, `float`, `float64` | `float64` |
-| `Int`, `int` | `int` |
-| `Boolean`, `boolean`, `bool` | `bool` |
-| `Byte`, `byte` | `byte` |
-| `Any`, `any` | `interface{}` |
+Lowercase is the canonical spelling. Uppercase aliases are accepted for
+compatibility but are legacy; do not introduce them in new code.
+
+| Canonical Gecko spelling | Accepted legacy/other aliases | Backing type |
+| --- | --- | --- |
+| `string` | `String` | `string` |
+| `number` | `Number`, `float`, `float64` | `float64` |
+| `int` | `Int` | `int` |
+| `boolean` | `Boolean`, `bool` | `bool` |
+| `byte` | `Byte` | `byte` |
+| `any` | `Any` | `interface{}` |
 
 `error`, `rune`, pointers, slices, maps, channels, and generic types keep their
-structure; only element names are mapped. Both spellings work, so prefer one
-style consistently.
+structure; only element names are mapped. Method/identifier names such as
+`String()` are not type annotations and are never rewritten.
 
 ### 6. Export deliberately
 
@@ -377,13 +386,13 @@ export { token }
 ```
 
 Cross-package consumers see a bridge name with the first letter capitalized:
-`export sum` becomes `Sum`; `export { point, x }` becomes `Point`, `X`. Prefer
+`export sum` becomes `Sum`; `export { Point, x }` becomes `Point`, `X`. Prefer
 declaring public API names in `PascalCase` and exporting those.
 
 Exporting an interface, struct-shaped type, or class **does not** export its
 fields or methods. Export each member consumers need. Also lowercase names
 stay lowercase in the bridge, while a declared `PascalCase` name that is not
-exported is lowered (`X` becomes `x`) — so a literal `point{X: 1}` fails with
+exported is lowered (`X` becomes `x`) — so a literal `Point{X: 1}` fails with
 `unknown field X ... but does have x` unless you either declare the field
 lowercase (`x: number`) or add `export { X }`. This applies inside the same
 package too.
@@ -395,9 +404,9 @@ Methods that must satisfy a Go interface need exporting as well:
 
 ```gecko
 class Person {
-	constructor(public name: String, public age: Number) {}
+	constructor(public name: string, public age: number) {}
 
-	greet(): String {
+	greet(): string {
 		return `hello, ${this.name}`
 	}
 }
@@ -407,6 +416,11 @@ println(p.greet())
 println(new Person("Bia", 20).greet())
 ```
 
+- Declare classes in `PascalCase` (`class Person`, `class ApiError`); a parent
+  named in `extends` must also be `PascalCase` (`class Dog extends Animal`).
+  A lowercase class name is rejected with `class name must be PascalCase: use
+  'class Person'`, and a lowercase parent in `extends` with `parent class name
+  must be PascalCase: use 'class Animal'`.
 - Construct with `new ClassName(...)`; the result can be chained with `.method()`.
 - `this` refers to the instance.
 - A constructor parameter marked `public`, `private`, `protected`, or
@@ -429,19 +443,21 @@ println(new Person("Bia", 20).greet())
 
 ```gecko
 interface User {
-	name: String,
-	age: Number
+	name: string,
+	age: number
 }
 
 var u = User{name: "Ana", age: 30}
 println(u.name, u.age)
 ```
 
-Fields use `name: Type`, separated by commas or newlines. The bridge emits a
-struct. Generic shapes work: `interface box[T: any] { value: T }`. Do not
-translate a Go behavioral interface (a method set) mechanically; use a class
-or concrete type, or ask the user how the behavior should be modeled. Never
-write the `struct` keyword in a `.gk` file.
+Declared interface names must be `PascalCase` (`interface User`, `interface
+ApiError`); a lowercase interface name is rejected with `interface name must be
+PascalCase: use 'interface User'`. Fields use `name: Type`, separated by commas
+or newlines. The bridge emits a struct. Generic shapes work: `interface
+Box[T: any] { value: T }`. Do not translate a Go behavioral interface (a method
+set) mechanically; use a class or concrete type, or ask the user how the
+behavior should be modeled. Never write the `struct` keyword in a `.gk` file.
 
 ### 9. Template strings are native
 
@@ -513,11 +529,9 @@ list: `(n: int): int => { ... }`. **Blocks are required** — `(v) => v * 2`
 is rejected with `arrow requires a braced block: use => { ... }`. Anonymous
 `func () { ... }()` literals remain valid.
 
-### 12. Imports: Go-style and ES-style
+### 12. Imports: ES-module-style only
 
 ```gecko
-import "fmt"                       // Go-style
-import alias "path"                // Go-style alias
 import x from "y"                  // default import: x.Member(...)
 import { a, b } from "c"           // named imports: a(...), b(...)
 import a, { b, c } from "d"        // both forms in one statement
@@ -526,17 +540,14 @@ import a, { b, c } from "d"        // both forms in one statement
 A default import binds the module under a local name; named imports bring
 specific exported names into scope (mapped to the capitalized Go export).
 Forms can be combined and repeated. Empty name lists, missing `from "module"`,
-and duplicate bindings are diagnosed. Grouped imports are valid too:
-
-```gecko
-import (
-	"fmt"
-	"strings"
-)
-```
-
-Go standard-library imports are allowed; this is not permission to use Go build
-tooling.
+and duplicate bindings are diagnosed. Go-style forms are rejected: a bare
+quoted module path or an aliased Go-style import produces `go-style imports
+are not supported: use import name from "module"`, while a parenthesized import
+block produces `grouped imports are not supported: use import name from
+"module"`. Replace them with one ES-style import per module, e.g. `import fmt
+from "fmt"` or `import strings from "strings"` followed by
+`strings.ToUpper(...)`. Go standard-library imports are allowed this way; this
+is not permission to use Go build tooling.
 
 ### 13. Program structure, statements and semicolons
 
@@ -572,7 +583,7 @@ const (
 
 type Celsius = float64
 type MyInt int
-interface box[T: any] { value: T }
+interface Box[T: any] { value: T }
 ```
 
 `type Alias = T` and `type Defined T` are both valid. Only `struct` is not a
@@ -594,7 +605,7 @@ var q = &Point{x: 3, y: 4}
 var fruits = ["apple", "banana"]         // []string
 var scores = {"ana": 20, "bia": 25}      // map[string]int
 var ana = {name: "ana", age: 20}         // anonymous struct
-var cid: user = {name: "cid", age: 30}   // named type from annotation
+var cid: User = {name: "cid", age: 30}   // named type from annotation
 var users = [{name: "ana"}, {name: "bia"}]
 ```
 
@@ -638,7 +649,7 @@ func first[T: any](xs: []T): T {
 ```
 
 Generic types can be declared on functions and interfaces (`interface
-box[T: any] { value: T }`). Calling syntax is unchanged from the backing
+Box[T: any] { value: T }`). Calling syntax is unchanged from the backing
 language.
 
 ### 18. Concurrency
@@ -673,13 +684,13 @@ Error values and `nil` keep their usual shape. A custom error type needs its
 interface:
 
 ```gecko
-interface validationError {
+interface ValidationError {
 	field: string
 }
 
 export { field }
 
-func (e: *validationError) Error(): string {
+func (e: *ValidationError) Error(): string {
 	return `invalid ${e.field}`
 }
 
@@ -778,7 +789,7 @@ Stop and correct the approach if you see any of these:
 - `if x {`, `for i := 0; ...`, `switch x {`, `case 1: doThing()`
 - `new model.Person(...)` for a cross-package class instead of the generated
   `model.NewPerson(...)` helper
-- `constructor(name: String) { this.name = name }` without a declared field or
+- `constructor(name: string) { this.name = name }` without a declared field or
   a `public`/`private`/`protected`/`readonly` modifier
 - unbraced arrows (`(v) => v * 2`), `catch` without `try`, empty `${}`
 - `go.mod`, `go.sum`, `go.work`, `vendor/`, or a `.go` file added to a Gecko
@@ -786,6 +797,10 @@ Stop and correct the approach if you see any of these:
 - `go build`, `go run`, `go test`, `go vet`, or `gofmt` used for project work
 - `GOOS`/`GOARCH` instead of `GKOS`/`GKARCH` or `-os`/`-arch`
 - `gecko test` (this subcommand does not exist in v1.0.0)
+- grouped, plain, or aliased Go-style imports instead of an ES-style `from`
+  import
+- a lowercase interface/class declaration name, or a lowercase parent in
+  `extends`
 - copying snippets from `cmd/gecko/*.gk` into user code
 - "fixing" `src/**/*.gk` to use Gecko syntax
 
@@ -795,11 +810,15 @@ Before finishing a Gecko task:
 
 - [ ] Every source file ends in `.gk`; no `.go` files were added.
 - [ ] `gecko.json` exists and its `main` points at a real file.
+- [ ] Interface/class declaration names (and `extends` parents) are PascalCase.
+- [ ] Imports are ES-style (`from "..."`); no grouped, plain, or aliased
+      Go-style imports remain.
 - [ ] Control headers have parentheses; every `case`/`default` has a braced
       block.
 - [ ] No `:=`; loop and range variables are declared before the loop.
 - [ ] Every written type uses `name: Type`, including receivers, fields, and
-      results; no `struct` keyword.
+      results; no `struct` keyword. Primitive annotations use lowercase
+      canonical names (uppercase aliases are legacy).
 - [ ] Classes use `new`; parameter properties or explicit fields are correct.
 - [ ] Template strings use `${...}` with a non-empty expression; arrows and
       `try`/`catch`/`finally` blocks are braced.

@@ -10,7 +10,7 @@ frontend; the Go toolchain is only the current code-generation bridge.
 ```gecko
 package main
 
-import "fmt"
+import fmt from "fmt"
 
 func main() {
 	fmt.Println("hello, gecko")
@@ -27,7 +27,7 @@ func main() {
 - Every `.gk` file compiled by `gecko build` or `gecko run` must be valid Gecko
   syntax, including files copied from installed packages.
 - `print`, `println`, and `input` are native builtins; the example above uses
-  `fmt.Println` only to show that Go-style imports still work.
+  `fmt.Println` to show an ES default import of a standard-library package.
 
 ## Declarations and assignment
 
@@ -101,7 +101,7 @@ type Celsius = float64   // alias
 type MyInt int           // defined type
 ```
 
-`struct` is **not** Gecko syntax. `type point struct { X: int }` is rejected
+`struct` is **not** Gecko syntax. `type Point struct { X: int }` is rejected
 with `'struct' is not Gecko syntax: use 'interface Name { Field: Type }'`.
 Use an `interface` for every named field shape; see below.
 
@@ -263,24 +263,26 @@ Rules:
 ### Methods and receivers
 
 ```gecko
-interface point {
+interface Point {
 	X: number
 	Y: number
 }
 
-func (p: point) String(): string {
+func (p: Point) String(): string {
 	return "point"
 }
 
-func (p: *point) move(dx: int, dy: int) {
+func (p: *Point) move(dx: int, dy: int) {
 	p.X += dx
 	p.Y += dy
 }
 ```
 
-The receiver uses `name: Type`; use `*Type` for a pointer receiver. Methods are
-declarations like any other and are private unless exported. Declare `X`/`Y`
-with `export { X, Y }` when using capitalized field names.
+The receiver uses `name: Type`; use `*Type` for a pointer receiver. Interface
+and class declaration names are `PascalCase`; `String()` above is a method
+identifier, not a type name. Methods are declarations like any other and are
+private unless exported. Declare `X`/`Y` with `export { X, Y }` when using
+capitalized field names.
 
 ### Arrow functions
 
@@ -312,25 +314,27 @@ interface, declares no methods, and replaces the old `struct` spelling.
 
 ```gecko
 interface User {
-	name: String,
-	age: Number
+	name: string,
+	age: number
 }
 
 var u = User{name: "Ana", age: 30}
 println(u.name, u.age)
 ```
 
-Fields use `name: Type`, separated by commas or newlines; a trailing comma is
-allowed. The bridge emits a struct. Export the interface and each field other
-packages need — and see the visibility note about capitalized field names.
-Generic shapes keep their parameters:
+Declared interface names must be `PascalCase`; a lowercase name is rejected
+with `interface name must be PascalCase: use 'interface User'`. Fields use
+`name: Type`, separated by commas or newlines; a trailing comma is allowed.
+The bridge emits a struct. Export the interface and each field other packages
+need — and see the visibility note about capitalized field names. Generic
+shapes keep their parameters:
 
 ```gecko
-interface box[T: any] {
+interface Box[T: any] {
 	value: T
 }
 
-var b = box[int]{value: 7}
+var b = Box[int]{value: 7}
 ```
 
 Embedded-style composition is not part of the Gecko surface; keep shapes flat
@@ -340,15 +344,15 @@ or use a class.
 
 ```gecko
 class Person {
-	constructor(public name: String, public age: Number) {}
+	constructor(public name: string, public age: number) {}
 
-	greet(): String {
+	greet(): string {
 		return `hello, ${this.name}`
 	}
 }
 
 class Empty {
-	label: String
+	label: string
 }
 
 var p = new Person("Ana", 30)
@@ -359,13 +363,16 @@ var e = new Empty()
 e.label = "free"
 ```
 
+- Class declaration names and parents in `extends` must be `PascalCase`; a
+  lowercase name is rejected with `class name must be PascalCase: use 'class
+  Person'` (or the matching parent-class diagnostic).
 - Construct with `new ClassName(...)`; the expression can be chained:
   `new Person("Ana", 30).greet()`.
 - `this.field` refers to the instance.
 - A `constructor` is optional; a class with no constructor still gets
   `new Empty()`.
 - Parameters marked `public`, `private`, `protected`, or `readonly` are
-  TypeScript-style parameter properties: `public name: String` declares and
+  TypeScript-style parameter properties: `public name: string` declares and
   initializes `this.name` automatically. Unmarked parameters stay local.
 - Fields may still be declared before the constructor or introduced by
   `this.field = value` inside it. A parameter with no type is inferred from a
@@ -377,7 +384,7 @@ e.label = "free"
 
 ```gecko
 class Animal {
-	constructor(public kind: String) {}
+	constructor(public kind: string) {}
 
 	speak() {
 		println(this.kind)
@@ -407,7 +414,7 @@ cat.kind = "cat"
 ## Generics
 
 ```gecko
-interface box[T: any] {
+interface Box[T: any] {
 	value: T
 }
 
@@ -470,7 +477,7 @@ Shorthand literals are valid alongside those verbose forms:
 var fruits = ["apple", "banana"]                 // []string
 var scores = {"ana": 20, "bia": 25}               // map[string]int
 var ana = {name: "ana", age: 20, admin: true}      // anonymous struct
-var cid: user = {name: "cid", age: 30, admin: false}
+var cid: User = {name: "cid", age: 30, admin: false}
 var users = [{name: "ana", age: 20}, {name: "bia", age: 25}]
 ```
 
@@ -503,11 +510,7 @@ as portable Gecko features.
 ## Strings, runes, and template strings
 
 ```gecko
-import (
-	"fmt"
-	"strconv"
-	"strings"
-)
+import strings from "strings"
 
 var a = "gecko"
 var b = `raw\nline`     // raw string: no ${...}
@@ -537,7 +540,7 @@ println(`nested ${`hi ${name}`}`)          // nested hi Gecko
 
 The ternary form is available only inside a template expression. An empty
 `${}` is a syntax error (`empty template expression`). `sort.Ints` and
-`sort.Strings` are available through `import "sort"`.
+`sort.Strings` are available through `import sort from "sort"`.
 
 ## Native builtins and the Go bridge
 
@@ -569,11 +572,9 @@ normal import.
 ## Concurrency
 
 ```gecko
-import (
-	"fmt"
-	"sort"
-	"sync"
-)
+import fmt from "fmt"
+import sort from "sort"
+import sync from "sync"
 
 func main() {
 	var ch = make(chan int, 4)
@@ -626,13 +627,13 @@ println(v, ok)
 ### Go-style errors
 
 ```gecko
-import "errors"
+import errors from "errors"
 
-interface validationError {
+interface ValidationError {
 	field: string
 }
 
-func (e: *validationError) Error(): string {
+func (e: *ValidationError) Error(): string {
 	return `invalid ${e.field}`
 }
 
@@ -640,7 +641,7 @@ export Error
 
 func validate(age: int): error {
 	if (age < 0) {
-		return &validationError{field: "age"}
+		return &ValidationError{field: "age"}
 	}
 	return nil
 }
@@ -649,7 +650,7 @@ func validate(age: int): error {
 `error`, `errors.New`, and `fmt.Errorf` are available. To implement Go's
 `error` interface, the `Error` method must be exported: Gecko lowers private
 method names, so without `export Error` the build fails with
-`*validationError does not implement error (missing method Error)`.
+`*ValidationError does not implement error (missing method Error)`.
 
 ### `defer`, `panic`, `recover` (legacy, still supported)
 
@@ -706,17 +707,9 @@ so `try`/`catch`/`finally`/`throw` are not supported inside function literals.
 
 ## Imports and the standard library
 
-Gecko accepts both Go-style and ES-module-style imports:
+Gecko accepts ES-module-style imports only:
 
 ```gecko
-import "fmt"                       // Go-style
-import m "math"                    // Go-style alias
-import (
-	"fmt"
-	"sort"
-	"strings"
-)
-
 import x from "y"                  // default import: x.Member(...)
 import { a, b } from "c"           // named imports: a(...), b(...)
 import a, { b, c } from "d"        // both forms in one statement
@@ -725,13 +718,19 @@ import a, { b, c } from "d"        // both forms in one statement
 - A default import binds the module under a local name (like a Go alias).
   Named imports bring specific exported names into scope; each maps to the
   capitalized Go export.
-- The two forms can be combined and repeated. Duplicate bindings, an empty
+- The forms can be combined and repeated. Duplicate bindings, an empty
   name list, and a missing `from "module"` are diagnosed with file, line, and
   column.
+- Go-style forms are rejected: a bare quoted module path or an aliased Go-style
+  import produces `go-style imports are not supported: use import name from
+  "module"`; a parenthesized block produces `grouped imports are not supported:
+  use import name from "module"`. Rewrite each as one ES-style import per
+  module.
 - Gecko does not ship its own standard library yet. Import Go standard-library
-  packages by name (`fmt`, `strings`, `sort`, `time`, ...). This is a supported
-  dependency surface, not permission to use Go build tooling or Go source
-  syntax.
+  packages by name through ES default imports (`import strings from "strings"`,
+  then `strings.ToUpper(...)`; also `fmt`, `sort`, `time`, ...). This is a
+  supported dependency surface, not permission to use Go build tooling or Go
+  source syntax.
 - Import a local package by the module path recorded with `gpm`:
 
 ```gecko
@@ -752,10 +751,8 @@ For packages inside the same project, import paths are prefixed with
 `gecko.local/` + the sanitized `name` from `gecko.json`:
 
 ```gecko
-import (
-	"gecko.local/myapp/src/services"
-	"gecko.local/myapp/src/utils"
-)
+import services from "gecko.local/myapp/src/services"
+import utils from "gecko.local/myapp/src/utils"
 ```
 
 A path without that prefix fails in the backing build with
@@ -822,8 +819,8 @@ interface Point {
 }
 
 interface User {
-	Name: String,
-	Age: Number
+	Name: string,
+	Age: number
 }
 
 export { Point, X, Y, User, Name, Age }
@@ -831,7 +828,7 @@ export { Point, X, Y, User, Name, Age }
 
 ```gecko
 // consumer
-import "example.com/model"
+import model from "example.com/model"
 
 var p = model.Point{X: 1, Y: 2}
 var u = model.User{Name: "Ana", Age: 30}
@@ -851,9 +848,9 @@ it collides with the generated one and the build fails with
 ```gecko
 // library file, package model
 class Person {
-	constructor(public Name: String) {}
+	constructor(public Name: string) {}
 
-	Greet(): String {
+	Greet(): string {
 		return `hi ${this.Name}`
 	}
 }
@@ -862,8 +859,8 @@ export { Person, Name, Greet }
 ```
 
 ```gecko
-// consumer, Go-style or default ES import
-import "example.com/model"
+// consumer with a default ES import
+import model from "example.com/model"
 
 func main() {
 	var p = model.NewPerson("Ana")
@@ -877,7 +874,7 @@ Facts verified end to end:
 - Bare `model.Person("Ana")` fails with
   `cannot convert "Ana" (untyped string constant) to type model.Person`.
 - `new model.Person("Ana")` also fails (a generated-Go syntax error) with a
-  Go-style or default ES import.
+  default ES import.
 - With a named ES import, `new Person("Ana")` is rewritten and works:
 
 ```gecko
@@ -890,7 +887,7 @@ func main() {
 ```
 
 Bare `Person("Ana")` through a named ES import still fails. Prefer the explicit
-`model.NewPerson(...)` form: it works with every import style.
+`model.NewPerson(...)` form: it works with both default and named ES imports.
 
 Export each field and method the consumer uses. If you omit them, names are
 lowered in the bridge and the consumer sees diagnostics such as
@@ -920,6 +917,12 @@ clean, tab-indented code rather than relying on `fmt` to restyle everything.
 ## Known limitations and traps
 
 - **No `struct`:** use `interface Name { Field: Type }`.
+- **No Go-style imports:** use ES-style `from` imports only; grouped blocks and
+  bare/aliased quoted imports are rejected.
+- **PascalCase type declarations:** declared `interface`/`class` names and
+  parents in `extends` must start with an uppercase letter.
+- **Lowercase primitives are canonical:** write `string`, `number`, `boolean`,
+  `int`, `byte`, and `any`; the uppercase aliases are accepted but legacy.
 - **No `fallthrough`:** braced case clauses make it fail with
   `fallthrough statement out of place`.
 - **No `gecko test` in v1.0.0:** the CLI has `build`, `run`, `fmt`, `env`,

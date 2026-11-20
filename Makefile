@@ -54,7 +54,7 @@ smoke: build
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Compiling and running a Gecko program...$(RESET)"
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-smoke-$$$$"; \
 		mkdir -p "$$tmpdir"; \
-		printf 'package main\n\nimport "fmt"\n\nfunc main() {\n\tvar i = 0\n\tif (true) {\n\t\tfmt.Println("gecko-ok")\n\t}\n\tfor (i = 0; i < 2; i++) {\n\t\t_ = i\n\t}\n\twhile (false) {\n\t\tfmt.Println("unreachable")\n\t}\n\tswitch (1) {\n\tcase 1: {\n\t\tfmt.Println("case-ok")\n\t}\n\tdefault: {\n\t\tfmt.Println("default")\n\t}\n\t}\n}\n' > "$$tmpdir/main.gk"; \
+		printf 'package main\n\nimport fmt from "fmt"\n\nfunc main() {\n\tvar i = 0\n\tif (true) {\n\t\tfmt.Println("gecko-ok")\n\t}\n\tfor (i = 0; i < 2; i++) {\n\t\t_ = i\n\t}\n\twhile (false) {\n\t\tfmt.Println("unreachable")\n\t}\n\tswitch (1) {\n\tcase 1: {\n\t\tfmt.Println("case-ok")\n\t}\n\tdefault: {\n\t\tfmt.Println("default")\n\t}\n\t}\n}\n' > "$$tmpdir/main.gk"; \
 		printf '{\n  "name": "gecko-smoke",\n  "version": "1.0.0",\n  "description": "Gecko smoke test.",\n  "main": "main.gk",\n  "outDir": "dist",\n  "scripts": { "greet": "echo gpm-script-ok", "start": "echo gpm-start-ok", "dev": "echo gpm-dev-ok", "build": "echo gpm-build-ok" }\n}\n' > "$$tmpdir/gecko.json"; \
 		(cd "$$tmpdir" && "$(abspath $(GECKO))" run && "$(abspath $(GECKO))" build && test -f dist/gecko-smoke && test ! -e bin && "$(abspath $(GPM))" run greet && "$(abspath $(GPM))" start && "$(abspath $(GPM))" dev && "$(abspath $(GPM))" build); \
 		status=$$?; \
@@ -72,7 +72,7 @@ smoke: build
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Formatting Gecko sources with the native frontend...$(RESET)"
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-fmt-smoke-$$$$"; \
 		mkdir -p "$$tmpdir"; \
-		printf 'package main\n\nimport "fmt"\n\nfunc main() {\n // fmt-comment\n if (true) {\n fmt.Println("fmt-ok")\n }\n switch (1) {\n case 1: { fmt.Println("one") }\n }\n}\n' > "$$tmpdir/main.gk"; \
+		printf 'package main\n\nimport fmt from "fmt"\n\nfunc main() {\n // fmt-comment\n if (true) {\n fmt.Println("fmt-ok")\n }\n switch (1) {\n case 1: { fmt.Println("one") }\n }\n}\n' > "$$tmpdir/main.gk"; \
 		(cd "$$tmpdir" && "$(abspath $(GECKO))" fmt main.gk | grep -q 'if (true)' && "$(abspath $(GECKO))" fmt main.gk | grep -q 'case 1: {' && "$(abspath $(GECKO))" fmt main.gk | grep -q 'fmt-comment' && "$(abspath $(GECKO))" fmt -w main.gk && "$(abspath $(GECKO))" fmt main.gk | grep -q 'fmt-ok'); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \

@@ -8,17 +8,20 @@ The skill is built from the actual Gecko repository at version `1.0.0`: the
 language docs, `examples/check.sh`, the CLI sources, and end-to-end builds with
 `bin/gecko` and `bin/gpm`. It does not invent syntax or commands.
 
-`SKILL.md` v1.2.0 opens with a **hard gate** for Go → Gecko transcription: never
+`SKILL.md` v1.3.0 opens with a **hard gate** for Go → Gecko transcription: never
 copy a `.go` file to `.gk`, rewrite line by line with the included table, and
 run `gecko fmt` after every file. It also records Go-looking constructs that
-are genuinely valid Gecko (grouped imports, `[]T{}`, `map[K]V{}`, `&T{}`, `go`,
-`defer`, channels, `const`/`iota`) so agents neither copy forbidden syntax nor
-"fix" valid syntax.
+are genuinely valid Gecko (`[]T{}`, `map[K]V{}`, `&T{}`, `go`, `defer`, channels,
+`const`/`iota`) and the ES-module-style imports that replace rejected Go-style
+forms, so agents neither copy forbidden syntax nor "fix" valid syntax.
 
 ## What it covers
 
 - Mandatory Gecko syntax: parenthesized control headers, `:` type annotations,
-  `var` instead of `:=`, braced `case`/`default` blocks, and no `struct`.
+  lowercase canonical primitive types (uppercase aliases are legacy), `var`
+  instead of `:=`, braced `case`/`default` blocks, and no `struct`.
+- ES-module-style imports only, with grouped/plain/aliased Go-style imports
+  rejected, and PascalCase `interface`/`class`/`extends` names.
 - The full language surface: declarations, control flow, functions and arrows,
   classes, interfaces, generics, collections, shorthand literals, concurrency,
   exceptions, template strings, imports, visibility, builtins, and formatting.
@@ -158,11 +161,13 @@ It never invokes `go`, `gofmt`, or any Go project command.
 - template strings instead of `fmt.Sprintf`
 - `try`/`catch`/`finally` instead of `panic`/`recover`
 - braced arrow functions
-- ES-style imports
+- ES-style imports, with grouped/plain/aliased Go-style imports replaced
+- PascalCase `interface`/`class` declarations and `extends` parents
 - `interface` instead of `struct`, and rejection of Go type syntax
-- full Go → Gecko transcription of a project with grouped imports and `struct`
-- keeping valid Go-looking Gecko constructs (grouped imports, `[]T{}`, `iota`,
-  channels, `defer`) instead of "fixing" them
+- full Go → Gecko transcription of a project with Go syntax (including imports)
+  and `struct`, rewriting imports as ES-style `from` imports
+- keeping valid Go-looking Gecko constructs (`[]T{}`, `iota`, channels,
+  `defer`) instead of "fixing" them
 - one-line annotated `var`/`const` groups that pass `fmt` but fail the build
 - `gecko.local/<name>/` imports, `gecko build .`, and flag ordering
 - multi-value if-init and exported `PascalCase` fields

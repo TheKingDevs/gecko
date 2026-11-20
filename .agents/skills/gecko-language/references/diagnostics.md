@@ -27,7 +27,10 @@ The payloads below are asserted by `examples/check.sh` and documented in
 | `parameter requires ':': use 'name: Type'` | `func f(a int)` | `func f(a: int)` |
 | `function results require ':': use '): Type'` | `func f() int` | `func f(): int` |
 | `expected ':' after field "name"` | A class or interface field lacks `:` | `name: Type` |
-| `'struct' is not Gecko syntax: use 'interface Name { Field: Type }'` | `type point struct { X: int }` | `interface point { X: int }` |
+| `'struct' is not Gecko syntax: use 'interface Name { Field: Type }'` | `type Point struct { X: int }` | `interface Point { X: int }` (PascalCase) |
+| `interface name must be PascalCase: use 'interface User'` | A lowercase interface declaration name | `interface User { ... }` / `interface ValidationError { ... }` |
+| `class name must be PascalCase: use 'class Person'` | A lowercase class declaration name | `class Person { ... }` |
+| `parent class name must be PascalCase: use 'class Animal'` | A lowercase parent in `extends` | `class Dog extends Animal { ... }` |
 | `case clause requires a braced block: use case <expr>: { ... }` | `case 1: doThing()` | `case 1: { ... }` |
 | `default clause requires a braced block: use default: { ... }` | `default: doThing()` | `default: { ... }` |
 | `catch is only valid after try` | A bare `catch (e)` | Put it after a `try { ... }` block |
@@ -36,8 +39,10 @@ The payloads below are asserted by `examples/check.sh` and documented in
 | `arrow requires a braced block: use => { ... }` | `(v: int) => v * 2` | `(v: int) => { return v * 2 }` |
 | `arrow requires a parameter list: use (v: int) => { ... }` | An arrow without `(...)` | Add the parameter list, even if empty: `() => { ... }` |
 | `empty template expression` | `` `${}` `` | Put an expression inside `${...}` |
-| `import name list cannot be empty` | `import { } from "fmt"` | Name at least one binding, or use `import "fmt"` |
-| `invalid import syntax` | Malformed ES import, e.g. `import x "fmt" from "os"` | Use one of the forms in `syntax.md` |
+| `import name list cannot be empty` | `import { } from "fmt"` | Name at least one binding, or use `import fmt from "fmt"` |
+| `invalid import syntax` | Malformed ES import, e.g. `import { a } os` (missing `from`) | Use one of the forms in `syntax.md` |
+| `go-style imports are not supported: use import name from "module"` | A bare quoted module path or an aliased Go-style import after `import` | Use an ES-style default import, e.g. `import fmt from "fmt"` |
+| `grouped imports are not supported: use import name from "module"` | A parenthesized group of import paths | Use one ES-style `from` import per module |
 | `super requires a class with extends` | `super(...)` in a class without `extends` | Add `extends`, or remove `super` |
 | `super is only valid in a constructor` | `super(...)` in a regular method | Move it to the constructor |
 | `export list cannot be empty` | `export { }` | Name at least one declaration, or remove `export` |
@@ -101,6 +106,11 @@ main.gk:4:2: try requires catch or finally
 main.gk:4:19: arrow requires a braced block: use => { ... }
 main.gk:3:8: import name list cannot be empty
 main.gk:3:8: invalid import syntax
+main.gk:3:8: go-style imports are not supported: use import name from "module"
+main.gk:3:8: grouped imports are not supported: use import name from "module"
+main.gk:3:11: interface name must be PascalCase: use 'interface User'
+main.gk:3:7: class name must be PascalCase: use 'class Person'
+main.gk:3:19: parent class name must be PascalCase: use 'class Animal'
 main.gk:4:13: shorthand object entries require ':': use name: value
 main.gk:4:11: typed mode requires explicit types: use 'name: Type'
 main.gk:4:4: typed mode requires explicit types: use 'v: Type'
@@ -129,10 +139,10 @@ feature.
 | `fallthrough statement out of place` | `fallthrough` inside a required braced case block | Remove it; restructure the cases |
 | `p.Greet undefined (... has no field or method Greet, but does have unexported method greet)` | Class/struct method exists but was not exported | Add `export Greet` (or export the method's actual name) |
 | `p.Name undefined (... has no field or method Name, but does have field name)` | Field exists but was not exported | Add `export Name` |
-| `*validationError does not implement error (missing method Error)` | The `Error` method was declared but not exported, so the bridge lowered it | Add `export Error` in the same package |
+| `*ValidationError does not implement error (missing method Error)` | The `Error` method was declared but not exported, so the bridge lowered it | Add `export Error` in the same package |
 | `cannot convert "Ana" (untyped string constant) to type model.Person` | Calling `model.Person(...)` across packages instead of the generated constructor | Call `model.NewPerson(...)` (or use `new Person(...)` with a named ES import) |
 | `NewPerson redeclared in this block` | You declared `func NewPerson(...)`; the frontend already generates it for `class Person` | Remove your function and call `model.NewPerson(...)` |
-| `syntax error: unexpected name m at end of statement` | `new m.Person(...)` with a Go-style or default ES import | Use `m.NewPerson(...)` |
+| `syntax error: unexpected name m at end of statement` | `new m.Person(...)` with a default ES import | Use `m.NewPerson(...)` |
 | `undefined: helper` when building a multi-file package | The manifest `main` names one file; sibling files were not included | Use `gecko build .` or `gecko run .` |
 | `declared and not used: x` | The backend rejects unused local variables | Use the variable or remove it |
 | `syntax error` / `unexpected ?` around a ternary | `a ? b : c` used outside `${...}`; Gecko lowers ternaries only inside templates | Move the expression into a template `${...}` or use `if`/`else` |
