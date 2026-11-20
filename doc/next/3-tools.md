@@ -1,5 +1,12 @@
 ## Tools {#tools}
 
+### gpm {#gpm}
+
+`gpm add` and `gpm install` now use a pnpm-style report: a progress line,
+a `Packages: +N` counter, a grouped `dependencies` / `devDependencies` summary
+and a final timing line. When the lockfile and the package cache are already
+current, `gpm install` reports `Lockfile is up to date` and `Already up to date`.
+
 ### Gecko command {#go-command}
 
 ### Cgo {#cgo}

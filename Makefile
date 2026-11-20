@@ -182,6 +182,26 @@ smoke: build
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking pnpm-style add/install output...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gpm-output-smoke-$$$$"; \
+		mkdir -p "$$tmpdir/lib"; \
+		printf 'package tool\n\nfunc Hello() string { return "ok" }\n' > "$$tmpdir/lib/tool.gk"; \
+		(cd "$$tmpdir" && \
+			"$(abspath $(GPM))" init >/dev/null && \
+			output="$$("$(abspath $(GPM))" add "example.com/tool=./lib")" && \
+			printf '%s\n' "$$output" | grep -q '^Progress: resolved 1, reused 0, downloaded 1, added 0$$' && \
+			printf '%s\n' "$$output" | grep -F -q 'Packages: +1' && \
+			printf '%s\n' "$$output" | grep -F -q '+ example.com/tool' && \
+			printf '%s\n' "$$output" | grep -q '^dependencies:$$' && \
+			printf '%s\n' "$$output" | grep -q '^Done in .* using gpm v1.0.0$$' && \
+			output="$$("$(abspath $(GPM))" install)" && \
+			printf '%s\n' "$$output" | grep -q '^Lockfile is up to date, resolution step is skipped$$' && \
+			printf '%s\n' "$$output" | grep -q '^Already up to date$$' && \
+			output="$$("$(abspath $(GPM))" add -D "example.com/dev=./lib")" && \
+			printf '%s\n' "$$output" | grep -q '^devDependencies:$$'); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking global installs with -g/--global...$(RESET)"
 	@tmpdir="$${TMPDIR:-/tmp}/gpm-global-smoke-$$$$"; \
 		mkdir -p "$$tmpdir/lib" "$$tmpdir/home"; \
@@ -199,7 +219,7 @@ smoke: build
 			HOME="$$tmpdir/home" "$(abspath $(GPM))" verify -g | grep -q 'example.com/tool ok (global)' && \
 			HOME="$$tmpdir/home" "$(abspath $(GPM))" clean -g >/dev/null && \
 			test ! -e "$$tmpdir/home/.gecko/packages" && \
-			HOME="$$tmpdir/home" "$(abspath $(GPM))" install -g | grep -q 'globally installed example.com/tool@' && \
+			HOME="$$tmpdir/home" "$(abspath $(GPM))" install -g | grep -q '^+ example.com/tool' && \
 			HOME="$$tmpdir/home" "$(abspath $(GPM))" verify -g >/dev/null && \
 			output="$$(HOME="$$tmpdir/home" "$(abspath $(GPM))" add -g -D example.com/other 2>&1 || true)" && \
 			printf '%s\n' "$$output" | grep -q 'dev flags with --global' && \

@@ -736,9 +736,130 @@ func extractGlobal(args []string) (bool, []string) {
 	return global, rest
 }
 
+// installReport renders add/install output in the pnpm style: progress lines,
+// a package count bar and a final dependency summary.
+type installReport struct {
+	started    time.Time
+	expected   int
+	resolved   int
+	reused     int
+	downloaded int
+	added      int
+	entries    []installReportEntry
+	global     bool
+}
+
+type installReportEntry struct {
+	name    string
+	version string
+	dev     bool
+}
+
+func newInstallReport(expected int, global bool) *installReport {
+	return &installReport{started: time.Now(), expected: expected, global: global}
+}
+
+func packageInstalled(cache, name string, dep dependency) bool {
+	destination := cachePath(cache, name, dep.Version)
+	info, err := os.Stat(destination)
+	if (err != nil || !info.IsDir()) {
+		return false
+	}
+	entries, readErr := os.ReadDir(destination)
+	return readErr == nil && len(entries) > 0
+}
+
+func formatElapsed(elapsed time.Duration) string {
+	if (elapsed < time.Second) {
+		ms := elapsed.Milliseconds()
+		if (ms < 1) {
+			ms = 1
+		}
+		return fmt.Sprintf("%dms", ms)
+	}
+	return fmt.Sprintf("%.1fs", elapsed.Seconds())
+}
+
+func (r *installReport) resolve(cache, name string, dep dependency) {
+	r.resolved++
+	if (packageInstalled(cache, name, dep)) {
+		r.reused++
+	} else {
+		r.downloaded++
+	}
+	if (r.expected == 0) {
+		return
+	}
+	if (r.resolved == 1) {
+		r.printProgress(false)
+		fmt.Printf("Packages: +%d\n", r.expected)
+		fmt.Println(strings.Repeat("+", r.expected))
+		return
+	}
+	r.printProgress(false)
+}
+
+func (r *installReport) installed(name string, dep dependency, dev bool) {
+	r.added++
+	r.entries = append(r.entries, installReportEntry{name: name, version: dep.Version, dev: dev})
+}
+
+func (r *installReport) setDev(name string, dev bool) {
+	for (i := range r.entries) {
+		if (r.entries[i].name == name) {
+			r.entries[i].dev = dev
+		}
+	}
+}
+
+func (r *installReport) printProgress(done bool) {
+	line := fmt.Sprintf("Progress: resolved %d, reused %d, downloaded %d, added %d", r.resolved, r.reused, r.downloaded, r.added)
+	if (done) {
+		line += ", done"
+	}
+	fmt.Println(line)
+}
+
+func (r *installReport) finish() {
+	if (r.expected > 0) {
+		r.printProgress(true)
+	}
+	defer fmt.Printf("\nDone in %s using gpm v%s\n", formatElapsed(time.Since(r.started)), defaultVersion)
+	depsLabel, devLabel := "dependencies", "devDependencies"
+	if (r.global) {
+		depsLabel, devLabel = "global dependencies", "global devDependencies"
+	}
+	printReportGroup(depsLabel, r.entries, false)
+	printReportGroup(devLabel, r.entries, true)
+}
+
+func (r *installReport) upToDate() {
+	fmt.Println("Lockfile is up to date, resolution step is skipped")
+	fmt.Println("Already up to date")
+	fmt.Printf("\nDone in %s using gpm v%s\n", formatElapsed(time.Since(r.started)), defaultVersion)
+}
+
+func printReportGroup(label string, entries []installReportEntry, dev bool) {
+	count := 0
+	for (_, entry := range entries) {
+		if (entry.dev == dev) {
+			count++
+		}
+	}
+	if (count == 0) {
+		return
+	}
+	fmt.Printf("\n%s:\n", label)
+	for (_, entry := range entries) {
+		if (entry.dev == dev) {
+			fmt.Printf("+ %s %s\n", entry.name, entry.version)
+		}
+	}
+}
+
 // addDependencies resolves specs, installs their sources and records them in
 // the manifest and lockfile. It is shared by gpm add and gpm install.
-func addDependencies(cfg *projectConfig, lock *lockFile, cache string, dev bool, specs []string, verb string) ([]string, error) {
+func addDependencies(cfg *projectConfig, lock *lockFile, cache string, dev bool, specs []string, report *installReport) ([]string, error) {
 	configDeps := configDependencies(cfg, dev)
 	lockDeps := lockDependencies(lock, dev)
 	added := make([]string, 0, len(specs))
@@ -767,6 +888,7 @@ func addDependencies(cfg *projectConfig, lock *lockFile, cache string, dev bool,
 		if (err != nil) {
 			return nil, fmt.Errorf("resolve %s: %w", name, err)
 		}
+		report.resolve(cache, name, dep)
 		if (err := installDependency(cache, name, &dep); err != nil) {
 			return nil, fmt.Errorf("install %s: %w", name, err)
 		}
@@ -774,7 +896,7 @@ func addDependencies(cfg *projectConfig, lock *lockFile, cache string, dev bool,
 		configDeps[name] = configSpecValue(requested, source)
 		lockDeps[name] = dep
 		added = append(added, name)
-		fmt.Printf("gpm: %s %s@%s\n", verb, name, dep.Version)
+		report.installed(name, dep, dev)
 	}
 	return added, nil
 }
@@ -814,7 +936,7 @@ func runAdd(args []string) error {
 		return errors.New("gpm add requires at least one package spec")
 	}
 	if (global) {
-		return addGlobalDependencies(specs, "added")
+		return addGlobalDependencies(specs)
 	}
 	configPath, cfg, err := findConfig(".")
 	if (err != nil) {
@@ -826,9 +948,11 @@ func runAdd(args []string) error {
 	}
 	ensureLockMaps(&lock)
 
-	if (_, err := addDependencies(cfg, &lock, cacheRoot(configPath), dev, specs, "added"); err != nil) {
+	report := newInstallReport(len(specs), false)
+	if (_, err := addDependencies(cfg, &lock, cacheRoot(configPath), dev, specs, report); err != nil) {
 		return err
 	}
+	report.finish()
 	if (err := writeJSON(configPath, cfg); err != nil) {
 		return err
 	}
@@ -917,23 +1041,49 @@ func runInstall(args []string) error {
 	handled := map[string]bool{}
 
 	declared := configSpecs(cfg)
+	missing := []string{}
 	for (_, name := range sortedDesiredNames(declared)) {
-		if (_, _, ok := lockedDependencyInfo(&lock, name); ok) {
-			continue
+		if (_, _, ok := lockedDependencyInfo(&lock, name); !ok) {
+			missing = append(missing, name)
 		}
+	}
+	expected := len(missing)
+	if (len(specs) > 0) {
+		expected += len(specs)
+	} else {
+		expected += len(allLockedNames(&lock))
+	}
+	current := (len(specs) == 0 && len(missing) == 0 && !devSet)
+	if (current) {
+		for (_, name := range allLockedNames(&lock)) {
+			dep, _, ok := lockedDependencyInfo(&lock, name)
+			if (!ok || !packageInstalled(cache, name, dep)) {
+				current = false
+				break
+			}
+		}
+	}
+	displayExpected := expected
+	if (current) {
+		displayExpected = 0
+	}
+	report := newInstallReport(displayExpected, false)
+
+	for (_, name := range missing) {
 		desired := declared[name]
 		depName, version, source := dependencySpec(name, desired.Spec)
 		dep, err := resolvePackage(depName, version, source)
 		if (err != nil) {
 			return fmt.Errorf("resolve %s: %w", name, err)
 		}
+		report.resolve(cache, name, dep)
 		if (err := installDependency(cache, name, &dep); err != nil) {
 			return fmt.Errorf("install %s: %w", name, err)
 		}
 		setLockedDependency(&lock, name, dep, desired.Dev)
+		report.installed(name, dep, desired.Dev)
 		handled[name] = true
 		changed = true
-		fmt.Printf("gpm: added %s@%s\n", name, dep.Version)
 	}
 
 	type installSpec struct {
@@ -969,7 +1119,7 @@ func runInstall(args []string) error {
 			updates = append(updates, item.raw)
 		}
 		if (len(updates) > 0) {
-			added, err := addDependencies(cfg, &lock, cache, dev, updates, "installed")
+			added, err := addDependencies(cfg, &lock, cache, dev, updates, report)
 			if (err != nil) {
 				return err
 			}
@@ -989,22 +1139,29 @@ func runInstall(args []string) error {
 		if (!ok) {
 			return fmt.Errorf("package %q is not locked", name)
 		}
+		report.resolve(cache, name, dep)
 		if (err := installDependency(cache, name, &dep); err != nil) {
 			return fmt.Errorf("install %s: %w", name, err)
 		}
 		setLockedDependency(&lock, name, dep, depDev)
+		report.installed(name, dep, depDev)
 		changed = true
-		fmt.Printf("gpm: installed %s@%s\n", name, dep.Version)
 	}
 
 	if (devSet) {
 		for (_, item := range parsed) {
 			if (moveDependency(cfg, &lock, item.name, dev)) {
+				report.setDev(item.name, dev)
 				changed = true
 			}
 		}
 	}
 
+	if (current || expected == 0) {
+		report.upToDate()
+	} else {
+		report.finish()
+	}
 	if (!changed) {
 		return nil
 	}
@@ -1630,7 +1787,7 @@ func writeGlobalLock(lock lockFile) error {
 	return writeJSON(path, lock)
 }
 
-func resolveGlobalDependency(lock *lockFile, cache, spec string) (string, dependency, error) {
+func resolveGlobalSpec(lock *lockFile, spec string) (string, dependency, error) {
 	name, requested, source := parseSpec(spec)
 	if (name == "") {
 		return "", dependency{}, fmt.Errorf("invalid package spec %q", spec)
@@ -1653,13 +1810,10 @@ func resolveGlobalDependency(lock *lockFile, cache, spec string) (string, depend
 	if (err != nil) {
 		return "", dependency{}, fmt.Errorf("resolve %s: %w", name, err)
 	}
-	if (err := installDependency(cache, name, &dep); err != nil) {
-		return "", dependency{}, fmt.Errorf("install %s: %w", name, err)
-	}
 	return name, dep, nil
 }
 
-func addGlobalDependencies(specs []string, verb string) error {
+func addGlobalDependencies(specs []string) error {
 	lock, err := loadGlobalLock()
 	if (err != nil) {
 		return err
@@ -1668,15 +1822,21 @@ func addGlobalDependencies(specs []string, verb string) error {
 	if (err != nil) {
 		return err
 	}
+	report := newInstallReport(len(specs), true)
 	for (_, spec := range specs) {
-		name, dep, err := resolveGlobalDependency(&lock, cache, spec)
+		name, dep, err := resolveGlobalSpec(&lock, spec)
 		if (err != nil) {
 			return err
 		}
+		report.resolve(cache, name, dep)
+		if (err := installDependency(cache, name, &dep); err != nil) {
+			return fmt.Errorf("install %s: %w", name, err)
+		}
 		delete(lock.DevDependencies, name)
 		lock.Dependencies[name] = dep
-		fmt.Printf("gpm: globally %s %s@%s\n", verb, name, dep.Version)
+		report.installed(name, dep, false)
 	}
+	report.finish()
 	return writeGlobalLock(lock)
 }
 
@@ -1690,25 +1850,44 @@ func installGlobalDependencies(specs []string) error {
 		return err
 	}
 	changed := false
+	expected := len(specs)
+	if (len(specs) == 0) {
+		expected = len(allLockedNames(&lock))
+		if (expected == 0) {
+			fmt.Println("gpm: no global packages to install")
+			return nil
+		}
+	}
+	current := (len(specs) == 0)
+	if (current) {
+		for (_, name := range allLockedNames(&lock)) {
+			dep, _, ok := lockedDependencyInfo(&lock, name)
+			if (!ok || !packageInstalled(cache, name, dep)) {
+				current = false
+				break
+			}
+		}
+	}
+	displayExpected := expected
+	if (current) {
+		displayExpected = 0
+	}
+	report := newInstallReport(displayExpected, true)
 
 	installLocked := func(name string, dep dependency) error {
+		report.resolve(cache, name, dep)
 		if (err := installDependency(cache, name, &dep); err != nil) {
 			return fmt.Errorf("install %s: %w", name, err)
 		}
 		delete(lock.DevDependencies, name)
 		lock.Dependencies[name] = dep
-		fmt.Printf("gpm: globally installed %s@%s\n", name, dep.Version)
+		report.installed(name, dep, false)
 		changed = true
 		return nil
 	}
 
 	if (len(specs) == 0) {
-		names := allLockedNames(&lock)
-		if (len(names) == 0) {
-			fmt.Println("gpm: no global packages to install")
-			return nil
-		}
-		for (_, name := range names) {
+		for (_, name := range allLockedNames(&lock)) {
 			dep, _, ok := lockedDependencyInfo(&lock, name)
 			if (!ok) {
 				continue
@@ -1738,7 +1917,7 @@ func installGlobalDependencies(specs []string) error {
 					continue
 				}
 			}
-			name, dep, err := resolveGlobalDependency(&lock, cache, spec)
+			name, dep, err := resolveGlobalSpec(&lock, spec)
 			if (err != nil) {
 				return err
 			}
@@ -1748,6 +1927,11 @@ func installGlobalDependencies(specs []string) error {
 		}
 	}
 
+	if (current) {
+		report.upToDate()
+	} else {
+		report.finish()
+	}
 	if (!changed) {
 		return nil
 	}
