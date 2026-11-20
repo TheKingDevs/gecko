@@ -194,6 +194,9 @@ smoke: build
 			printf '%s\n' "$$output" | grep -F -q '+ example.com/tool' && \
 			printf '%s\n' "$$output" | grep -q '^dependencies:$$' && \
 			printf '%s\n' "$$output" | grep -q '^Done in .* using gpm v1.0.0$$' && \
+			output="$$(GPM_COLOR=always "$(abspath $(GPM))" install example.com/tool=./lib)" && \
+			printf '%s\n' "$$output" | grep -q "$$(printf '\033\[36mProgress:')" && \
+			printf '%s\n' "$$output" | grep -q "$$(printf '\033\[32m, done')" && \
 			output="$$("$(abspath $(GPM))" install)" && \
 			printf '%s\n' "$$output" | grep -q '^Lockfile is up to date, resolution step is skipped$$' && \
 			printf '%s\n' "$$output" | grep -q '^Already up to date$$' && \

@@ -15,19 +15,32 @@ import (
 	"gecko.local/bootstrap/cmd/gpm/internal/store"
 )
 
-const defaultVersion = "1.0.0"
+const (
+	defaultVersion = "1.0.0"
+
+	colorReset = "\x1b[0m"
+	colorBold  = "\x1b[1m"
+	colorDim   = "\x1b[2m"
+	colorGreen = "\x1b[32m"
+	colorCyan  = "\x1b[36m"
+)
 
 // installReport renders add/install output in the pnpm style: progress lines,
-// a package count bar and a final dependency summary.
+// a package count bar and a final dependency summary. On a terminal the
+// progress line is redrawn in place and colored. Redirected output keeps plain
+// lines so logs and tests remain readable.
 type InstallReport struct {
-	started    time.Time
-	expected   int
-	resolved   int
-	reused     int
-	downloaded int
-	added      int
-	entries    []InstallReportEntry
-	global     bool
+	started        time.Time
+	expected       int
+	resolved       int
+	reused         int
+	downloaded     int
+	added          int
+	entries        []InstallReportEntry
+	global         bool
+	color          bool
+	live           bool
+	progressActive bool
 }
 
 type InstallReportEntry struct {
@@ -37,7 +50,64 @@ type InstallReportEntry struct {
 }
 
 func NewInstallReport(expected int, global bool) *InstallReport {
-	return &InstallReport{started: time.Now(), expected: expected, global: global}
+	return &InstallReport{
+		started:  time.Now(),
+		expected: expected,
+		global:   global,
+		color:    useColor(),
+		live:     useLive(),
+	}
+}
+
+// useColor reports whether output should contain ANSI colors. GPM_COLOR wins
+// over the other variables: always/1/true enables, never/0/false disables.
+// Otherwise NO_COLOR disables color, FORCE_COLOR enables it and a real terminal
+// with a useful TERM enables it by default.
+func useColor() bool {
+	switch (strings.ToLower(os.Getenv("GPM_COLOR"))) {
+	case "always", "1", "true": {
+		return true
+	}
+	case "never", "0", "false": {
+		return false
+	}
+	}
+	if (os.Getenv("NO_COLOR") != "") {
+		return false
+	}
+	if (force := os.Getenv("FORCE_COLOR"); force != "" && force != "0") {
+		return true
+	}
+	return isTerminal(os.Stdout) && os.Getenv("TERM") != "dumb"
+}
+
+// useLive reports whether progress should be redrawn with carriage returns.
+// Forced color in a pipe must not inject carriage returns into log files.
+func useLive() bool {
+	switch (strings.ToLower(os.Getenv("GPM_COLOR"))) {
+	case "always", "1", "true": {
+		return isTerminal(os.Stdout)
+	}
+	case "never", "0", "false": {
+		return false
+	}
+	}
+	return isTerminal(os.Stdout) && os.Getenv("TERM") != "dumb"
+}
+
+func isTerminal(file *os.File) bool {
+	info, err := file.Stat()
+	if (err != nil) {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
+}
+
+func (r *InstallReport) paint(code string, text string) string {
+	if (!r.color || code == "") {
+		return text
+	}
+	return code + text + colorReset
 }
 
 func PackageInstalled(cache, name string, dep domain.Dependency) bool {
@@ -72,10 +142,8 @@ func (r *InstallReport) Resolve(cache, name string, dep domain.Dependency) {
 		return
 	}
 	if (r.resolved == 1) {
-		r.PrintProgress(false)
-		fmt.Printf("Packages: +%d\n", r.expected)
-		fmt.Println(strings.Repeat("+", r.expected))
-		return
+		fmt.Println(r.paint(colorBold+colorCyan, fmt.Sprintf("Packages: +%d", r.expected)))
+		fmt.Println(r.paint(colorGreen, strings.Repeat("+", r.expected)))
 	}
 	r.PrintProgress(false)
 }
@@ -83,6 +151,9 @@ func (r *InstallReport) Resolve(cache, name string, dep domain.Dependency) {
 func (r *InstallReport) Installed(name string, dep domain.Dependency, dev bool) {
 	r.added++
 	r.entries = append(r.entries, InstallReportEntry{name: name, version: dep.Version, dev: dev})
+	if (r.expected > 0) {
+		r.PrintProgress(false)
+	}
 }
 
 func (r *InstallReport) SetDev(name string, dev bool) {
@@ -93,34 +164,64 @@ func (r *InstallReport) SetDev(name string, dev bool) {
 	}
 }
 
-func (r *InstallReport) PrintProgress(done bool) {
-	line := fmt.Sprintf("Progress: resolved %d, reused %d, downloaded %d, added %d", r.resolved, r.reused, r.downloaded, r.added)
+func (r *InstallReport) progressText(done bool) string {
+	line := r.paint(colorCyan, "Progress:") +
+		" resolved " + r.paint(colorCyan, fmt.Sprint(r.resolved)) +
+		", reused " + r.paint(colorCyan, fmt.Sprint(r.reused)) +
+		", downloaded " + r.paint(colorCyan, fmt.Sprint(r.downloaded)) +
+		", added " + r.paint(colorCyan, fmt.Sprint(r.added))
 	if (done) {
-		line += ", done"
+		line += r.paint(colorGreen, ", done")
+	}
+	return line
+}
+
+func (r *InstallReport) PrintProgress(done bool) {
+	line := r.progressText(done)
+	if (r.live) {
+		fmt.Printf("\r\x1b[2K%s", line)
+		r.progressActive = true
+		return
 	}
 	fmt.Println(line)
+}
+
+// Stop ends a live progress line so that following output starts on a clean
+// line. It is safe to call more than once.
+func (r *InstallReport) Stop() {
+	if (!r.progressActive) {
+		return
+	}
+	fmt.Println()
+	r.progressActive = false
 }
 
 func (r *InstallReport) Finish() {
 	if (r.expected > 0) {
 		r.PrintProgress(true)
+		r.Stop()
 	}
-	defer fmt.Printf("\nDone in %s using gpm v%s\n", FormatElapsed(time.Since(r.started)), defaultVersion)
 	depsLabel, devLabel := "dependencies", "devDependencies"
 	if (r.global) {
 		depsLabel, devLabel = "global dependencies", "global devDependencies"
 	}
-	PrintReportGroup(depsLabel, r.entries, false)
-	PrintReportGroup(devLabel, r.entries, true)
+	r.printReportGroup(depsLabel, r.entries, false)
+	r.printReportGroup(devLabel, r.entries, true)
+	fmt.Printf("\nDone in %s using gpm v%s\n",
+		r.paint(colorDim, FormatElapsed(time.Since(r.started))),
+		r.paint(colorDim, defaultVersion))
 }
 
 func (r *InstallReport) UpToDate() {
-	fmt.Println("Lockfile is up to date, resolution step is skipped")
-	fmt.Println("Already up to date")
-	fmt.Printf("\nDone in %s using gpm v%s\n", FormatElapsed(time.Since(r.started)), defaultVersion)
+	r.Stop()
+	fmt.Println(r.paint(colorGreen, "Lockfile is up to date, resolution step is skipped"))
+	fmt.Println(r.paint(colorGreen, "Already up to date"))
+	fmt.Printf("\nDone in %s using gpm v%s\n",
+		r.paint(colorDim, FormatElapsed(time.Since(r.started))),
+		r.paint(colorDim, defaultVersion))
 }
 
-func PrintReportGroup(label string, entries []InstallReportEntry, dev bool) {
+func (r *InstallReport) printReportGroup(label string, entries []InstallReportEntry, dev bool) {
 	count := 0
 	for (_, entry := range entries) {
 		if (entry.dev == dev) {
@@ -130,10 +231,10 @@ func PrintReportGroup(label string, entries []InstallReportEntry, dev bool) {
 	if (count == 0) {
 		return
 	}
-	fmt.Printf("\n%s:\n", label)
+	fmt.Printf("\n%s:\n", r.paint(colorBold+colorCyan, label))
 	for (_, entry := range entries) {
 		if (entry.dev == dev) {
-			fmt.Printf("+ %s %s\n", entry.name, entry.version)
+			fmt.Printf("%s %s %s\n", r.paint(colorGreen, "+"), entry.name, r.paint(colorDim, entry.version))
 		}
 	}
 }

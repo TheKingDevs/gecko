@@ -4,8 +4,14 @@
 
 `gpm add` and `gpm install` now use a pnpm-style report: a progress line,
 a `Packages: +N` counter, a grouped `dependencies` / `devDependencies` summary
-and a final timing line. When the lockfile and the package cache are already
-current, `gpm install` reports `Lockfile is up to date` and `Already up to date`.
+and a final timing line. The progress line is redrawn in place on a terminal
+and updated after each resolve and install. Redirected output stays plain for
+logs. Colors follow the terminal by default; `GPM_COLOR=always`,
+`GPM_COLOR=never`, `NO_COLOR` and `FORCE_COLOR` override that choice.
+
+When the lockfile and the package cache are already current, `gpm install`
+reports `Lockfile is up to date` and `Already up to date`. Run
+`scripts/gpm-progress-demo.sh` to see the live progress line in a pseudo-terminal.
 
 ### Gecko command {#go-command}
 
