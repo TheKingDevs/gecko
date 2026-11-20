@@ -214,12 +214,12 @@ func main() {
 	}()
 
 	gcenable()
-	defaultGOMAXPROCSUpdateEnable() // don't STW before runtime initialized.
+	defaultGKMAXPROCSUpdateEnable() // don't STW before runtime initialized.
 
 	// If we encountered a removed GKDEBUG during startup we can panic now.
-	if k := invalidGODEBUG.key; k != "" {
-		v := invalidGODEBUG.value
-		r := strconv.Itoa(invalidGODEBUG.removed)
+	if k := invalidGKDEBUG.key; k != "" {
+		v := invalidGKDEBUG.value
+		r := strconv.Itoa(invalidGKDEBUG.removed)
 		fatal(`removed GKDEBUG "` + k + `" set to old value "` + v + `" in environment (https://github.com/TheKingDevs/gecko/doc/gkdebug#go-1` + r + `)`)
 	}
 
@@ -939,14 +939,14 @@ func schedinit() {
 
 	// mcommoninit runs before parsedebugvars, so init profstacks again.
 	mProfStackInit(gp.m)
-	defaultGOMAXPROCSInit()
+	defaultGKMAXPROCSInit()
 
 	lock(&sched.lock)
 	sched.lastpoll.Store(nanotime())
 	var procs int32
 	if n, err := strconv.ParseInt(gogetenv("GKMAXPROCS"), 10, 32); err == nil && n > 0 {
 		procs = int32(n)
-		sched.customGOMAXPROCS = true
+		sched.customGKMAXPROCS = true
 	} else {
 		// Use numCPUStartup for initial GKMAXPROCS for two reasons:
 		//
@@ -956,7 +956,7 @@ func schedinit() {
 		//    debug.updatemaxprocs == 0, we want to guarantee that
 		//    runtime.GKMAXPROCS(0) always equals runtime.NumCPU (which is
 		//    just numCPUStartup).
-		procs = defaultGOMAXPROCS(numCPUStartup)
+		procs = defaultGKMAXPROCS(numCPUStartup)
 	}
 	if procresize(procs) != nil {
 		throw("unknown runnable goroutine during bootstrap")
@@ -1472,7 +1472,7 @@ const (
 	stwAllGoroutinesStack                           // "all goroutines stack trace"
 	stwReadMemStats                                 // "read mem stats"
 	stwAllThreadsSyscall                            // "AllThreadsSyscall"
-	stwGOMAXPROCS                                   // "GKMAXPROCS"
+	stwGKMAXPROCS                                   // "GKMAXPROCS"
 	stwStartTrace                                   // "start trace"
 	stwStopTrace                                    // "stop trace"
 	stwForTestCountPagesInUse                       // "CountPagesInUse (test)"
@@ -1503,7 +1503,7 @@ var stwReasonStrings = [...]string{
 	stwAllGoroutinesStack:          "all goroutines stack trace",
 	stwReadMemStats:                "read mem stats",
 	stwAllThreadsSyscall:           "AllThreadsSyscall",
-	stwGOMAXPROCS:                  "GKMAXPROCS",
+	stwGKMAXPROCS:                  "GKMAXPROCS",
 	stwStartTrace:                  "start trace",
 	stwStopTrace:                   "stop trace",
 	stwForTestCountPagesInUse:      "CountPagesInUse (test)",
@@ -1670,7 +1670,7 @@ func stopTheWorldWithSema(reason stwReason) worldStop {
 
 	lock(&sched.lock)
 	start := nanotime() // exclude time waiting for sched.lock from start and total time metrics.
-	sched.stopwait = gomaxprocs
+	sched.stopwait = gkmaxprocs
 	sched.gcwaiting.Store(true)
 
 	// Stop current P.
@@ -1784,7 +1784,7 @@ func startTheWorldWithSema(now int64, w worldStop) int64 {
 	}
 	lock(&sched.lock)
 
-	procs := gomaxprocs
+	procs := gkmaxprocs
 	if newprocs != 0 {
 		procs = newprocs
 		newprocs = 0
@@ -2179,7 +2179,7 @@ func forEachPInternal(fn func(*p)) {
 	if sched.safePointWait != 0 {
 		throw("forEachP: sched.safePointWait != 0")
 	}
-	sched.safePointWait = gomaxprocs - 1
+	sched.safePointWait = gkmaxprocs - 1
 	sched.safePointFn = fn
 
 	// Ask all Ps to run the safe point function.
@@ -3222,7 +3222,7 @@ func handoffp(pp *p) {
 	}
 	// If this is the last running P and nobody is polling network,
 	// need to wakeup another M to poll network.
-	if sched.npidle.Load() == gomaxprocs-1 && sched.lastpoll.Load() != 0 {
+	if sched.npidle.Load() == gkmaxprocs-1 && sched.lastpoll.Load() != 0 {
 		unlock(&sched.lock)
 		startm(pp, false, false)
 		return
@@ -3567,7 +3567,7 @@ top:
 	// Limit the number of spinning Ms to half the number of busy Ps.
 	// This is necessary to prevent excessive CPU consumption when
 	// GKMAXPROCS>>1 but the program parallelism is low.
-	if mp.spinning || 2*sched.nmspinning.Load() < gomaxprocs-sched.npidle.Load() {
+	if mp.spinning || 2*sched.nmspinning.Load() < gkmaxprocs-sched.npidle.Load() {
 		if !mp.spinning {
 			mp.becomeSpinning()
 		}
@@ -6128,7 +6128,7 @@ func procresize(nprocs int32) *p {
 	assertLockHeld(&sched.lock)
 	assertWorldStopped()
 
-	old := gomaxprocs
+	old := gkmaxprocs
 	if old < 0 || nprocs <= 0 {
 		throw("procresize: invalid arg")
 	}
@@ -6338,7 +6338,7 @@ func procresize(nprocs int32) *p {
 	}
 
 	stealOrder.reset(uint32(nprocs))
-	var int32p *int32 = &gomaxprocs // make compiler check that gomaxprocs is an int32
+	var int32p *int32 = &gkmaxprocs // make compiler check that gomaxprocs is an int32
 	atomic.Store((*uint32)(unsafe.Pointer(int32p)), uint32(nprocs))
 	if old != nprocs {
 		// Notify the limiter that the amount of procs has changed.
@@ -6618,9 +6618,9 @@ func sysmon() {
 		// from a timer to avoid adding system load to applications that spend
 		// most of their time sleeping.
 		now := nanotime()
-		if debug.schedtrace <= 0 && (sched.gcwaiting.Load() || sched.npidle.Load() == gomaxprocs) {
+		if debug.schedtrace <= 0 && (sched.gcwaiting.Load() || sched.npidle.Load() == gkmaxprocs) {
 			lock(&sched.lock)
-			if sched.gcwaiting.Load() || sched.npidle.Load() == gomaxprocs {
+			if sched.gcwaiting.Load() || sched.npidle.Load() == gkmaxprocs {
 				syscallWake := false
 				next := timeSleepUntil()
 				if next > now {
@@ -6682,7 +6682,7 @@ func sysmon() {
 		}
 		// Check if we need to update GKMAXPROCS at most once per second.
 		if debug.updatemaxprocs != 0 && lastgomaxprocs+1e9 <= now {
-			sysmonUpdateGOMAXPROCS()
+			sysmonUpdateGKMAXPROCS()
 			lastgomaxprocs = now
 		}
 		if scavenger.sysmonWake.Load() != 0 {
@@ -7008,7 +7008,7 @@ func schedtrace(detailed bool) {
 	}
 
 	lock(&sched.lock)
-	print("SCHED ", (now-starttime)/1e6, "ms: gomaxprocs=", gomaxprocs, " idleprocs=", sched.npidle.Load(), " threads=", mcount(), " spinningthreads=", sched.nmspinning.Load(), " needspinning=", sched.needspinning.Load(), " idlethreads=", sched.nmidle, " runqueue=", sched.runq.size)
+	print("SCHED ", (now-starttime)/1e6, "ms: gomaxprocs=", gkmaxprocs, " idleprocs=", sched.npidle.Load(), " threads=", mcount(), " spinningthreads=", sched.nmspinning.Load(), " needspinning=", sched.needspinning.Load(), " idlethreads=", sched.nmidle, " runqueue=", sched.runq.size)
 	if detailed {
 		print(" gcwaiting=", sched.gcwaiting.Load(), " nmidlelocked=", sched.nmidlelocked, " stopwait=", sched.stopwait, " sysmonwait=", sched.sysmonwait.Load(), "\n")
 	}
@@ -7127,7 +7127,7 @@ var (
 	//
 	// 2. The runtime will not perform any of the system calls used to
 	//    determine the appropriate value of GKMAXPROCS (i.e., it won't
-	//    call defaultGOMAXPROCS).
+	//    call defaultGKMAXPROCS).
 	//
 	// (1) is the baseline guarantee that everyone needs. The GKMAXPROCS
 	// API isn't useful to anyone if automatic updates may occur after it
@@ -7140,10 +7140,10 @@ var (
 	// they are guaranteed the calls will stop.
 	//
 	// This would be simple to achieve if we simply called
-	// defaultGOMAXPROCS under STW in updateMaxProcsGoroutine below.
+	// defaultGKMAXPROCS under STW in updateMaxProcsGoroutine below.
 	// However, we would like to avoid scheduling this goroutine every
 	// second when it will almost never do anything. Instead, sysmon calls
-	// defaultGOMAXPROCS to decide whether to schedule
+	// defaultGKMAXPROCS to decide whether to schedule
 	// updateMaxProcsGoroutine. Thus we need to synchronize between sysmon
 	// and GKMAXPROCS calls.
 	//
@@ -7151,24 +7151,24 @@ var (
 	// semaphore, but sysmon cannot take semaphores. Instead, we have a
 	// more complex scheme:
 	//
-	// * sysmon holds computeMaxProcsLock while calling defaultGOMAXPROCS.
-	// * sysmon skips the current update if sched.customGOMAXPROCS is
+	// * sysmon holds computeMaxProcsLock while calling defaultGKMAXPROCS.
+	// * sysmon skips the current update if sched.customGKMAXPROCS is
 	//   set.
-	// * GKMAXPROCS sets sched.customGOMAXPROCS once it is committed to
+	// * GKMAXPROCS sets sched.customGKMAXPROCS once it is committed to
 	//   changing GKMAXPROCS.
 	// * GKMAXPROCS takes computeMaxProcsLock to wait for outstanding
-	//   defaultGOMAXPROCS calls to complete.
+	//   defaultGKMAXPROCS calls to complete.
 	//
 	// N.B. computeMaxProcsLock could simply be sched.lock, but we want to
 	// avoid holding that lock during the potentially slow
-	// defaultGOMAXPROCS.
+	// defaultGKMAXPROCS.
 	computeMaxProcsLock mutex
 )
 
 // Start GKMAXPROCS update helper goroutine.
 //
 // This is based on forcegchelper.
-func defaultGOMAXPROCSUpdateEnable() {
+func defaultGKMAXPROCSUpdateEnable() {
 	if debug.updatemaxprocs == 0 {
 		// Unconditionally increment the metric when updates are disabled.
 		//
@@ -7197,14 +7197,14 @@ func updateMaxProcsGoroutine() {
 			throw("updateMaxProcsGoroutine: phase error")
 		}
 		updateMaxProcsG.idle.Store(true)
-		goparkunlock(&updateMaxProcsG.lock, waitReasonUpdateGOMAXPROCSIdle, traceBlockSystemGoroutine, 1)
+		goparkunlock(&updateMaxProcsG.lock, waitReasonUpdateGKMAXPROCSIdle, traceBlockSystemGoroutine, 1)
 		// This goroutine is explicitly resumed by sysmon.
 
-		stw := stopTheWorldGC(stwGOMAXPROCS)
+		stw := stopTheWorldGC(stwGKMAXPROCS)
 
 		// Still OK to update?
 		lock(&sched.lock)
-		custom := sched.customGOMAXPROCS
+		custom := sched.customGKMAXPROCS
 		unlock(&sched.lock)
 		if custom {
 			startTheWorldGC(stw)
@@ -7217,21 +7217,21 @@ func updateMaxProcsGoroutine() {
 		// stw parameter?
 		newprocs = updateMaxProcsG.procs
 		lock(&sched.lock)
-		sched.customGOMAXPROCS = false
+		sched.customGKMAXPROCS = false
 		unlock(&sched.lock)
 
 		startTheWorldGC(stw)
 	}
 }
 
-func sysmonUpdateGOMAXPROCS() {
+func sysmonUpdateGKMAXPROCS() {
 	// Synchronize with GKMAXPROCS. See comment on computeMaxProcsLock.
 	lock(&computeMaxProcsLock)
 
 	// No update if GKMAXPROCS was set manually.
 	lock(&sched.lock)
-	custom := sched.customGOMAXPROCS
-	curr := gomaxprocs
+	custom := sched.customGKMAXPROCS
+	curr := gkmaxprocs
 	unlock(&sched.lock)
 	if custom {
 		unlock(&computeMaxProcsLock)
@@ -7239,7 +7239,7 @@ func sysmonUpdateGOMAXPROCS() {
 	}
 
 	// Don't hold sched.lock while we read the filesystem.
-	procs := defaultGOMAXPROCS(0)
+	procs := defaultGKMAXPROCS(0)
 	unlock(&computeMaxProcsLock)
 	if procs == curr {
 		// Nothing to do.
@@ -7247,7 +7247,7 @@ func sysmonUpdateGOMAXPROCS() {
 	}
 
 	// Sysmon can't directly stop the world. Run the helper to do so on our
-	// behalf. If updateGOMAXPROCS.idle is false, then a previous update is
+	// behalf. If updateMaxProcsG.idle is false, then a previous update is
 	// still pending.
 	if updateMaxProcsG.idle.Load() {
 		lock(&updateMaxProcsG.lock)
@@ -7402,7 +7402,7 @@ func globrunqgetbatch(n int32) (gp *g, q gQueue) {
 		return
 	}
 
-	n = min(n, sched.runq.size, sched.runq.size/gomaxprocs+1)
+	n = min(n, sched.runq.size, sched.runq.size/gkmaxprocs+1)
 
 	gp = sched.runq.pop()
 	n--
@@ -8044,7 +8044,7 @@ func internal_sync_runtime_canSpin(i int) bool {
 	// GKMAXPROCS>1 and there is at least one other running P and local runq is empty.
 	// As opposed to runtime mutex we don't do passive spinning here,
 	// because there can be work on global runq or on other Ps.
-	if i >= active_spin || numCPUStartup <= 1 || gomaxprocs <= sched.npidle.Load()+sched.nmspinning.Load()+1 {
+	if i >= active_spin || numCPUStartup <= 1 || gkmaxprocs <= sched.npidle.Load()+sched.nmspinning.Load()+1 {
 		return false
 	}
 	if p := getg().m.p.ptr(); !runqempty(p) {
