@@ -1,0 +1,178 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package project owns the user-facing manifest and lockfile entities and
+// the rules for locating, normalizing and naming them. Registry, cache and
+// lockfile locations stay internal to Gecko.
+package project
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+func SortedDependencyNames(deps map[string]Dependency) []string {
+	names := make([]string, 0, len(deps))
+	for (name := range deps) {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func Sanitize(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	var b strings.Builder
+	lastDash := false
+	for (_, r := range value) {
+		switch () {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9': {
+			b.WriteRune(r)
+			lastDash = false
+		}
+		default: {
+			if (!lastDash && b.Len() > 0) {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func ChooseModule(flagModule string, cfg *Config) string {
+	modulePath := flagModule
+	if (modulePath == "") {
+		name := Sanitize(cfg.Name)
+		if (name == "") {
+			name = "gecko-app"
+		}
+		modulePath = "gecko.local/" + name
+	}
+	return modulePath
+}
+
+func NormalizeDependencyVersion(version string) string {
+	version = strings.TrimSpace(version)
+	switch (version) {
+	case "", "local", "latest": {
+		return "v0.0.0"
+	}
+	}
+	return version
+}
+
+func DependencyKey(name string) string {
+	key := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "@", "_", " ", "_").Replace(name)
+	if (key == "") {
+		key = "dep"
+	}
+	return key
+}
+
+func LockPathFor(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), internalLockfile)
+}
+
+func FindConfig(start string) (string, *Config, error) {
+	dir, err := filepath.Abs(start)
+	if (err != nil) {
+		return "", nil, err
+	}
+	for () {
+		path := filepath.Join(dir, "gecko.json")
+		data, err := os.ReadFile(path)
+		if (err == nil) {
+			var cfg Config
+			if (err := json.Unmarshal(data, &cfg); err != nil) {
+				return "", nil, fmt.Errorf("invalid %s: %w", path, err)
+			}
+			if (err := NormalizeType(&cfg.Type, path); err != nil) {
+				return "", nil, err
+			}
+			return path, &cfg, nil
+		}
+		if (!errors.Is(err, os.ErrNotExist)) {
+			return "", nil, fmt.Errorf("read %s: %w", path, err)
+		}
+		parent := filepath.Dir(dir)
+		if (parent == dir) {
+			break
+		}
+		dir = parent
+	}
+	return "", nil, errors.New("gecko.json not found; run 'gpm init' to create a Gecko project")
+}
+
+func NormalizeType(typ *string, path string) error {
+	switch (*typ) {
+	case "", "common": {
+		*typ = "common"
+		return nil
+	}
+	case "typed": {
+		return nil
+	}
+	default: {
+		return fmt.Errorf("invalid type %q in %s: use \"typed\" or \"common\"", *typ, path)
+	}
+	}
+}
+
+func DefaultBuildOutput(cwd, configPath string, cfg *Config) string {
+	name := Sanitize(cfg.Name)
+	if (cfg.OutDir == "") {
+		return filepath.Join(cwd, "bin", name)
+	}
+	outDir := cfg.OutDir
+	if (!filepath.IsAbs(outDir)) {
+		outDir = filepath.Join(filepath.Dir(configPath), outDir)
+	}
+	return filepath.Join(outDir, name)
+}
+
+// NormalizeType applies the backward-compatible default and rejects
+
+// Config is the user-facing project manifest. Package storage, registry
+// and lockfile settings are internal to Gecko and are deliberately absent.
+type Config struct {
+	Name            string            `json:"name"`
+	Version         string            `json:"version"`
+	Description     string            `json:"description"`
+	Main            string            `json:"main"`
+	Type            string            `json:"type,omitempty"`
+	OutDir          string            `json:"outDir,omitempty"`
+	Scripts         map[string]string `json:"scripts"`
+	Dependencies    map[string]string `json:"dependencies"`
+	DevDependencies map[string]string `json:"devDependencies"`
+}
+
+type Dependency struct {
+	Version  string `json:"version"`
+	Sum      string `json:"sum"`
+	GoModSum string `json:"goModSum"`
+	Source   string `json:"source,omitempty"`
+	Path     string `json:"path,omitempty"`
+}
+
+type Lock struct {
+	Name            string                     `json:"name"`
+	LockfileVersion int                        `json:"lockfileVersion"`
+	Dependencies    map[string]Dependency `json:"dependencies"`
+	DevDependencies map[string]Dependency `json:"devDependencies,omitempty"`
+	GeneratedFrom   []string                   `json:"generatedFrom"`
+}
+
+const (
+	DefaultVersion         = "1.0.0"
+	internalLockfile       = "gecko-lock.json"
+	SourceExtension = ".gk"
+	MainFile            = "main.gk"
+)

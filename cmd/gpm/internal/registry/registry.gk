@@ -1,0 +1,367 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package registry talks to the public Go module proxy and pkg.go.dev search endpoints.
+package registry
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"gecko.local/bootstrap/cmd/gpm/internal/domain"
+)
+
+const (
+	internalRegistry = "https://proxy.golang.org"
+	goModuleIndex    = "https://index.golang.org"
+	goSumDB          = "https://sum.golang.org"
+	pkgGoDevAPI      = "https://pkg.go.dev/v1"
+)
+
+func RegistryBase() string {
+	return internalRegistry
+}
+
+func registryClient() *http.Client {
+	return &http.Client{Timeout: 5 * time.Second}
+}
+
+func EscapeModule(module string) string {
+	parts := strings.Split(module, "/")
+	for (i, part := range parts) {
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/")
+}
+
+func FetchRegistry(module, version string) (domain.RegistryInfo, error) {
+	registry := RegistryBase()
+	endpoint := registry + "/" + EscapeModule(module) + "/@latest"
+	if (version != "" && version != "latest") {
+		endpoint = registry + "/" + EscapeModule(module) + "/@v/" + url.PathEscape(version) + ".info"
+	}
+	response, err := registryClient().Get(endpoint)
+	if (err != nil) {
+		return domain.RegistryInfo{}, fmt.Errorf("registry %s unavailable: %w", registry, err)
+	}
+	defer response.Body.Close()
+	if (response.StatusCode != http.StatusOK) {
+		return domain.RegistryInfo{}, fmt.Errorf("registry returned %s", response.Status)
+	}
+	var info domain.RegistryInfo
+	if (err := json.NewDecoder(response.Body).Decode(&info); err != nil) {
+		return domain.RegistryInfo{}, err
+	}
+	if (info.Version == "") {
+		info.Version = version
+	}
+	if (info.Version == "") {
+		return domain.RegistryInfo{}, errors.New("registry did not return a version")
+	}
+	return info, nil
+}
+
+// fetchModuleSums reads the checksums for a module version from the public Go
+// checksum database. The module proxy's metadata does not include checksums,
+// but the compiler needs them to produce a reproducible go.sum.
+func FetchModuleSums(module, version string) (string, string) {
+	if (version == "" || version == "latest" || version == "v0.0.0") {
+		return "", ""
+	}
+	endpoint := goSumDB + "/lookup/" + EscapeModule(module) + "@" + url.PathEscape(version)
+	response, err := registryClient().Get(endpoint)
+	if (err != nil) {
+		return "", ""
+	}
+	defer response.Body.Close()
+	if (response.StatusCode != http.StatusOK) {
+		return "", ""
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if (err != nil) {
+		return "", ""
+	}
+	var sum, modSum string
+	for (_, line := range strings.Split(string(body), "\n")) {
+		fields := strings.Fields(line)
+		if (len(fields) != 3 || fields[0] != module || !strings.HasPrefix(fields[2], "h1:")) {
+			continue
+		}
+		switch (fields[1]) {
+		case version: {
+			sum = fields[2]
+		}
+		case version + "/go.mod": {
+			modSum = fields[2]
+		}
+		}
+	}
+	return sum, modSum
+}
+
+// fetchSearch queries the complete package registry through pkg.go.dev's JSON
+// API. The older module index is kept only as a fallback for outages.
+func FetchSearch(query string, limit int) (domain.SearchResponse, error) {
+	response, apiErr := FetchPkgSearch(query, limit)
+	if (apiErr == nil) {
+		return response, nil
+	}
+	results, indexErr := FetchIndexSearch(query, limit)
+	if (indexErr != nil) {
+		return domain.SearchResponse{}, fmt.Errorf("pkg.go.dev: %v; module index: %w", apiErr, indexErr)
+	}
+	return domain.SearchResponse{Total: len(results), Results: results}, nil
+}
+
+func FetchPkgSearch(query string, limit int) (domain.SearchResponse, error) {
+	if (limit <= 0) {
+		limit = 20
+	}
+	pageSize := limit
+	if (pageSize > 50) {
+		pageSize = 50
+	}
+	response := domain.SearchResponse{}
+	seen := map[string]bool{}
+	token := ""
+
+	for (page := 0; len(response.Results) < limit && page < 10; page++) {
+		remaining := limit - len(response.Results)
+		size := pageSize
+		if (remaining < size) {
+			size = remaining
+		}
+		values := url.Values{}
+		values.Set("q", query)
+		values.Set("limit", strconv.Itoa(size))
+		if (token != "") {
+			values.Set("token", token)
+		}
+		endpoint := pkgGoDevAPI + "/search?" + values.Encode()
+		httpResponse, err := searchClient().Get(endpoint)
+		if (err != nil) {
+			return domain.SearchResponse{}, fmt.Errorf("search service %s unavailable: %w", pkgGoDevAPI, err)
+		}
+		if (httpResponse.StatusCode != http.StatusOK) {
+			httpResponse.Body.Close()
+			return domain.SearchResponse{}, fmt.Errorf("search service returned %s", httpResponse.Status)
+		}
+		var payload struct {
+			Items []struct {
+				PackagePath      string `json:"packagePath"`
+				ModulePath       string `json:"modulePath"`
+				Version          string `json:"version"`
+				Synopsis         string `json:"synopsis"`
+				ImportedByCounts struct {
+					Packages int `json:"packages"`
+				} `json:"importedByCounts"`
+			} `json:"items"`
+			Total         int    `json:"total"`
+			NextPageToken string `json:"nextPageToken"`
+		}
+		decodeErr := json.NewDecoder(io.LimitReader(httpResponse.Body, 8<<20)).Decode(&payload)
+		httpResponse.Body.Close()
+		if (decodeErr != nil) {
+			return domain.SearchResponse{}, decodeErr
+		}
+		if (payload.Total > response.Total) {
+			response.Total = payload.Total
+		}
+		for (_, item := range payload.Items) {
+			name := item.ModulePath
+			if (name == "") {
+				name = item.PackagePath
+			}
+			if (name == "" || seen[name]) {
+				continue
+			}
+			seen[name] = true
+			imports := item.ImportedByCounts.Packages
+			if (imports < 0) {
+				imports = 0
+			}
+			response.Results = append(response.Results, domain.SearchResult{
+				Name:        name,
+				Module:      item.ModulePath,
+				Path:        item.PackagePath,
+				Version:     item.Version,
+				Description: item.Synopsis,
+				Imports:     imports,
+			})
+			if (len(response.Results) >= limit) {
+				break
+			}
+		}
+		token = payload.NextPageToken
+		if (token == "") {
+			break
+		}
+	}
+	return response, nil
+}
+
+// fetchIndexSearch filters the stream of recently published modules. It is a
+// fallback because the index does not cover older packages.
+func FetchIndexSearch(query string, limit int) ([]domain.SearchResult, error) {
+	endpoint := goModuleIndex + "/index?limit=500"
+	response, err := searchClient().Get(endpoint)
+	if (err != nil) {
+		return nil, fmt.Errorf("module index %s unavailable: %w", goModuleIndex, err)
+	}
+	defer response.Body.Close()
+	if (response.StatusCode != http.StatusOK) {
+		return nil, fmt.Errorf("module index returned %s", response.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	if (err != nil) {
+		return nil, err
+	}
+
+	needle := strings.ToLower(strings.TrimSpace(query))
+	var results []domain.SearchResult
+	for (_, line := range strings.Split(string(body), "\n")) {
+		line = strings.TrimSpace(line)
+		if (line == "") {
+			continue
+		}
+		var entry struct {
+			Path    string `json:"Path"`
+			Version string `json:"Version"`
+		}
+		if (err := json.Unmarshal([]byte(line), &entry); err != nil || entry.Path == "") {
+			continue
+		}
+		if (needle != "" && !strings.Contains(strings.ToLower(entry.Path), needle)) {
+			continue
+		}
+		results = append(results, domain.SearchResult{
+			Name:    entry.Path,
+			Module:  entry.Path,
+			Path:    entry.Path,
+			Version: entry.Version,
+		})
+		if (len(results) >= limit) {
+			break
+		}
+	}
+	return results, nil
+}
+
+func searchClient() *http.Client {
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func PackageDescription(path string) string {
+	data, err := os.ReadFile(filepath.Join(path, "gecko.json"))
+	if (err != nil) {
+		return ""
+	}
+	var meta struct {
+		Description string `json:"description"`
+	}
+	if (err := json.Unmarshal(data, &meta); err != nil) {
+		return ""
+	}
+	return meta.Description
+}
+
+func ResultName(result domain.SearchResult) string {
+	if (result.Name != "") {
+		return result.Name
+	}
+	if (result.Module != "") {
+		return result.Module
+	}
+	return result.Path
+}
+
+func Truncate(value string, width int) string {
+	runes := []rune(value)
+	if (len(runes) <= width) {
+		return value
+	}
+	if (width <= 1) {
+		return string(runes[:width])
+	}
+	return string(runes[:width-1]) + "…"
+}
+
+func FormatCount(count int) string {
+	if (count <= 0) {
+		return "0"
+	}
+	return strconv.Itoa(count)
+}
+
+func PrintSearchResults(response domain.SearchResponse, opts domain.SearchOptions) {
+	if (opts.JSON) {
+		encoder := json.NewEncoder(os.Stdout)
+		encoder.SetIndent("", "  ")
+		if (err := encoder.Encode(response); err != nil) {
+			fmt.Fprintln(os.Stderr, "gpm:", err)
+		}
+		return
+	}
+	if (len(response.Results) == 0) {
+		fmt.Println("gpm: no packages found")
+		return
+	}
+	const nameWidth = 46
+	const descriptionWidth = 42
+	const versionWidth = 14
+	fmt.Printf("%-*s  %-*s  %-*s  %s\n", nameWidth, "NAME", descriptionWidth, "DESCRIPTION", versionWidth, "VERSION", "IMPORTS")
+	for (_, result := range response.Results) {
+		fmt.Printf("%-*s  %-*s  %-*s  %s\n",
+			nameWidth, Truncate(ResultName(result), nameWidth),
+			descriptionWidth, Truncate(result.Description, descriptionWidth),
+			versionWidth, Truncate(result.Version, versionWidth),
+			FormatCount(result.Imports))
+	}
+}
+
+// resolveModuleName maps a bare package name such as "cobra" to a full module
+// path. The Go module proxy only accepts full paths, so bare names are looked
+// up in the backing package registry. Declared and locked modules are checked
+// first so that a project's own short names work without a network request.
+func ResolveModuleName(name string, cfg *domain.Config, lock *domain.Lock) (string, error) {
+	name = strings.TrimSuffix(strings.TrimSpace(name), "/")
+	if (name == "" || strings.ContainsAny(name, "./\\")) {
+		return name, nil
+	}
+	if (resolved, ok := domain.ResolveKnownName(cfg, lock, name); ok) {
+		return resolved, nil
+	}
+	response, err := FetchSearch(name, 25)
+	if (err != nil) {
+		return "", fmt.Errorf("resolve short name %q: %w", name, err)
+	}
+	best := ""
+	bestImports := -1
+	for (_, result := range response.Results) {
+		candidate := strings.TrimSuffix(result.Module, "/")
+		if (candidate == "") {
+			candidate = strings.TrimSuffix(result.Path, "/")
+		}
+		if (candidate == "" || !strings.EqualFold(domain.ModuleBase(candidate), name)) {
+			continue
+		}
+		if (result.Imports > bestImports) {
+			best = candidate
+			bestImports = result.Imports
+		}
+	}
+	if (best == "") {
+		return "", fmt.Errorf("cannot resolve short name %q; use a full module path", name)
+	}
+	return best, nil
+}

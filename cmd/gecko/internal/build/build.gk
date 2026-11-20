@@ -1,0 +1,324 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package build contains the CLI application use cases. It orchestrates the
+// frontend, source discovery, generated modules and the backing toolchain,
+// but owns none of those adapters itself.
+package build
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"gecko.local/bootstrap/cmd/gecko/internal/frontend"
+	"gecko.local/bootstrap/cmd/gecko/internal/project"
+	"gecko.local/bootstrap/cmd/gecko/internal/sourcefs"
+	"gecko.local/bootstrap/cmd/gecko/internal/toolchain"
+	"gecko.local/bootstrap/cmd/gecko/internal/translate"
+)
+
+// Service is the application boundary used by the composition root.
+type Service struct{}
+
+// New constructs the Gecko use-case service with the default adapters.
+func New() *Service {
+	return &Service{}
+}
+
+func (s *Service) Version() error {
+	fmt.Printf("gecko v%s (%s/%s)\n", project.DefaultVersion, runtime.GOOS, runtime.GOARCH)
+	return nil
+}
+
+func (s *Service) Env() error {
+	goBin, err := toolchain.FindGo()
+	if (err != nil) {
+		return err
+	}
+
+	_, _, err = project.FindConfig(".")
+	if (err != nil) {
+		return err
+	}
+
+	fmt.Printf("GKTOOLCHAIN=%s\n", goBin)
+	for (_, name := range toolchain.SortedEnvNames()) {
+		if (value, ok := os.LookupEnv(name); ok) {
+			fmt.Printf("%s=%s -> %s=%s\n", name, value, toolchain.Mapping(name), value)
+		}
+	}
+	for (_, name := range toolchain.SortedConfigEnvNames(toolchain.DefaultGKEnvironment())) {
+		if (_, already := os.LookupEnv(name); already) {
+			continue
+		}
+		value := toolchain.DefaultGKEnvironment()[name]
+		fmt.Printf("%s=%s -> %s=%s (gecko defaults)\n", name, value, toolchain.Mapping(name), value)
+	}
+
+	out, err := toolchain.GoEnv(goBin, "GOOS", "GOARCH", "GOVERSION")
+	if (err != nil) {
+		return err
+	}
+	fmt.Print(out)
+	return nil
+}
+
+// Fmt uses the Gecko frontend to parse and print .gk sources. It does not
+// invoke the backing Go toolchain.
+func (s *Service) Fmt(args []string) error {
+	flags := flag.NewFlagSet("fmt", flag.ContinueOnError)
+	flags.Usage = func() {}
+	writeFlag := flags.Bool("w", false, "write formatted source back to disk")
+	if (err := flags.Parse(args); err != nil) {
+		return err
+	}
+
+	inputs := flags.Args()
+	if (len(inputs) == 0) {
+		inputs = []string{"."}
+	}
+	cwd, err := os.Getwd()
+	if (err != nil) {
+		return err
+	}
+	files, err := sourcefs.CollectSources(cwd, inputs, project.SourceExtension)
+	if (err != nil) {
+		return err
+	}
+	if (len(files) == 0) {
+		return fmt.Errorf("no %s files found", project.SourceExtension)
+	}
+
+	for (_, path := range files) {
+		data, err := os.ReadFile(path)
+		if (err != nil) {
+			return err
+		}
+		file, err := frontend.Parse(data, path)
+		if (err != nil) {
+			return err
+		}
+		formatted := frontend.Print(data, file)
+		if (*writeFlag) {
+			if (err := os.WriteFile(path, formatted, 0o644); err != nil) {
+				return err
+			}
+			continue
+		}
+		fmt.Print(string(formatted))
+	}
+	return nil
+}
+
+func (s *Service) Build(args []string, doRun bool) error {
+	command := "build"
+	if (doRun) {
+		command = "run"
+	}
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	flags.Usage = func() {}
+	outputFlag := flags.String("o", "", "output binary path")
+	moduleFlag := flags.String("module", "", "module path for the generated build")
+	osFlag := flags.String("os", "", "target operating system (GKOS)")
+	archFlag := flags.String("arch", "", "target architecture (GKARCH)")
+	if (err := flags.Parse(args); err != nil) {
+		return err
+	}
+
+	inputs := flags.Args()
+
+	cwd, err := os.Getwd()
+	if (err != nil) {
+		return err
+	}
+	configPath, cfg, err := project.FindConfig(cwd)
+	if (err != nil) {
+		return err
+	}
+	typed := cfg.Type == "typed"
+	if (len(inputs) == 0) {
+		if (cfg.Main != "") {
+			inputs = []string{cfg.Main}
+		} else {
+			inputs = []string{project.MainFile}
+		}
+	}
+
+	lock := project.Lock{Dependencies: map[string]project.Dependency{}}
+	if (lockPath := project.LockPathFor(configPath); lockPath != "") {
+		data, err := os.ReadFile(lockPath)
+		if (err == nil) {
+			if (err := json.Unmarshal(data, &lock); err != nil) {
+				return fmt.Errorf("invalid %s: %w", lockPath, err)
+			}
+		} else if (!errors.Is(err, os.ErrNotExist)) {
+			return fmt.Errorf("read %s: %w", lockPath, err)
+		}
+	}
+	if (lock.Dependencies == nil) {
+		lock.Dependencies = map[string]project.Dependency{}
+	}
+	// Dev packages are installed and available locally during development, so
+	// they are part of the build graph just like regular dependencies.
+	for (name, dep := range lock.DevDependencies) {
+		if (_, exists := lock.Dependencies[name]; !exists) {
+			lock.Dependencies[name] = dep
+		}
+	}
+
+	ext := project.SourceExtension
+
+	sources, err := sourcefs.CollectSources(cwd, inputs, ext)
+	if (err != nil) {
+		return err
+	}
+	if (len(sources) == 0) {
+		return fmt.Errorf("no %s files found", ext)
+	}
+
+	goBin, err := toolchain.FindGo()
+	if (err != nil) {
+		return err
+	}
+
+	work, err := os.MkdirTemp("", "gecko-build-")
+	if (err != nil) {
+		return err
+	}
+	defer os.RemoveAll(work)
+
+	modulePath := project.ChooseModule(*moduleFlag, cfg)
+	goVersion := toolchain.DetectGoVersion(goBin)
+
+	dependencyDirs := map[string]string{}
+	for (name, dep := range lock.Dependencies) {
+		if (dep.Path == "") {
+			continue
+		}
+		prepared := filepath.Join(work, ".deps", project.DependencyKey(name))
+		if (err := sourcefs.PrepareDependency(dep.Path, prepared, name, goVersion, ext, typed); err != nil) {
+			return fmt.Errorf("prepare dependency %s: %w", name, err)
+		}
+		dependencyDirs[name] = prepared
+	}
+
+	if (err := sourcefs.WriteModuleFiles(work, modulePath, goVersion, lock, dependencyDirs); err != nil) {
+		return err
+	}
+	if (os.Getenv("GKDEBUG") == "gomod") {
+		if (data, err := os.ReadFile(filepath.Join(work, "go.mod")); err == nil) {
+			fmt.Fprintln(os.Stderr, string(data))
+		}
+	}
+
+	type sourceUnit struct {
+		path string
+		data []byte
+		file *frontend.File
+	}
+	units := []sourceUnit{}
+	for (_, source := range sources) {
+		data, err := os.ReadFile(source)
+		if (err != nil) {
+			return err
+		}
+		file, err := frontend.ParseWithMode(data, source, typed)
+		if (err != nil) {
+			return err
+		}
+		units = append(units, sourceUnit{path: source, data: data, file: file})
+	}
+	// Visibility is per package: files in one directory share a name map,
+	// while separate packages may reuse the same private names.
+	byDir := map[string][]*frontend.File{}
+	for (_, unit := range units) {
+		dir := filepath.Dir(unit.path)
+		byDir[dir] = append(byDir[dir], unit.file)
+	}
+	namesByDir := map[string]*frontend.NameMap{}
+	for (dir, files := range byDir) {
+		names, err := frontend.BuildNameMap(files)
+		if (err != nil) {
+			return err
+		}
+		namesByDir[dir] = names
+	}
+
+	for (_, unit := range units) {
+		rel := sourcefs.RelativeSourcePath(unit.path, cwd)
+		rel = strings.TrimSuffix(rel, ext) + ".go"
+		destination := filepath.Join(work, filepath.FromSlash(rel))
+		if (err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil) {
+			return err
+		}
+		translated, err := translate.SourceWith(unit.data, unit.path, namesByDir[filepath.Dir(unit.path)], typed)
+		if (err != nil) {
+			return err
+		}
+		if (err := os.WriteFile(destination, translated, 0o644); err != nil) {
+			return err
+		}
+	}
+
+	mainDirs, err := sourcefs.FindMainDirs(work)
+	if (err != nil) {
+		return err
+	}
+	if (doRun && len(mainDirs) != 1) {
+		return fmt.Errorf("gecko run requires exactly one main package, found %d", len(mainDirs))
+	}
+	if (len(mainDirs) > 1) {
+		return fmt.Errorf("found %d main packages; build one explicit path at a time", len(mainDirs))
+	}
+
+	buildEnv, err := toolchain.BuildEnvironment(goBin, *osFlag, *archFlag)
+	if (err != nil) {
+		return err
+	}
+
+	output := *outputFlag
+	if (len(mainDirs) == 1) {
+		if (output == "") {
+			if (doRun) {
+				output = filepath.Join(work, "gecko-run")
+			} else {
+				output = project.DefaultBuildOutput(cwd, configPath, cfg)
+			}
+		}
+		output, err = filepath.Abs(output)
+		if (err != nil) {
+			return err
+		}
+		if (err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil) {
+			return err
+		}
+	}
+
+	buildArgs := []string{"build"}
+	if (len(mainDirs) == 1) {
+		buildArgs = append(buildArgs, "-o", output, "./"+filepath.ToSlash(mainDirs[0]))
+	} else {
+		buildArgs = append(buildArgs, "./...")
+	}
+	if (err := toolchain.RunGo(goBin, buildEnv, work, buildArgs...); err != nil) {
+		return err
+	}
+
+	if (doRun) {
+		return toolchain.RunBinary(output, buildEnv)
+	}
+
+	if (len(mainDirs) == 1) {
+		fmt.Fprintf(os.Stderr, "gecko: built %s\n", output)
+	} else {
+		fmt.Fprintln(os.Stderr, "gecko: build completed")
+	}
+	return nil
+}

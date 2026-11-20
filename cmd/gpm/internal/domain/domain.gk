@@ -1,0 +1,436 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package domain owns the project manifest, lockfile and package entities and the pure rules that normalize and compare them.
+package domain
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// internalLockfile is deliberately private to Gecko projects.
+const internalLockfile = "gecko-lock.json"
+
+// projectConfig is the user-facing project manifest. Package storage settings
+// are intentionally absent: gpm owns them internally.
+type Config struct {
+	Name            string            `json:"name"`
+	Version         string            `json:"version"`
+	Description     string            `json:"description"`
+	Main            string            `json:"main"`
+	Type            string            `json:"type,omitempty"`
+	OutDir          string            `json:"outDir,omitempty"`
+	Scripts         map[string]string `json:"scripts"`
+	Dependencies    map[string]string `json:"dependencies,omitempty"`
+	DevDependencies map[string]string `json:"devDependencies,omitempty"`
+}
+
+type Dependency struct {
+	Version     string   `json:"version"`
+	Sum         string   `json:"sum"`
+	GoModSum    string   `json:"goModSum"`
+	Source      string   `json:"source,omitempty"`
+	Path        string   `json:"path,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Versions    []string `json:"versions,omitempty"`
+	Time        string   `json:"time,omitempty"`
+}
+
+type Lock struct {
+	Name            string                `json:"name"`
+	LockfileVersion int                   `json:"lockfileVersion"`
+	GeneratedFrom   []string              `json:"generatedFrom,omitempty"`
+	Dependencies    map[string]Dependency `json:"dependencies"`
+	DevDependencies map[string]Dependency `json:"devDependencies,omitempty"`
+}
+
+type RegistryInfo struct {
+	Version     string   `json:"Version"`
+	Sum         string   `json:"Sum"`
+	GoModSum    string   `json:"GoModSum"`
+	Source      string   `json:"Source"`
+	Description string   `json:"Description"`
+	Versions    []string `json:"Versions"`
+	Time        string   `json:"Time"`
+}
+
+type SearchResult struct {
+	Name        string `json:"name"`
+	Module      string `json:"module,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Version     string `json:"version,omitempty"`
+	Description string `json:"description,omitempty"`
+	Imports     int    `json:"imports,omitempty"`
+}
+
+type SearchResponse struct {
+	Total   int            `json:"total"`
+	Results []SearchResult `json:"results"`
+}
+
+type SearchOptions struct {
+	Limit int
+	JSON  bool
+}
+
+type DesiredDependency struct {
+	Spec string
+	Dev  bool
+}
+
+// normalizeType applies the backward-compatible default and rejects unsupported
+// manifest type modes before any package command uses the configuration.
+func NormalizeType(typ *string, path string) error {
+	switch (*typ) {
+	case "", "common": {
+		*typ = "common"
+		return nil
+	}
+	case "typed": {
+		return nil
+	}
+	default: {
+		return fmt.Errorf("invalid type %q in %s: use \"typed\" or \"common\"", *typ, path)
+	}
+	}
+}
+
+func FindConfig(start string) (string, *Config, error) {
+	dir, err := filepath.Abs(start)
+	if (err != nil) {
+		return "", nil, err
+	}
+	for () {
+		path := filepath.Join(dir, "gecko.json")
+		if (data, err := os.ReadFile(path); err == nil) {
+			var cfg Config
+			if (err := json.Unmarshal(data, &cfg); err != nil) {
+				return "", nil, fmt.Errorf("invalid %s: %w", path, err)
+			}
+			if (err := NormalizeType(&cfg.Type, path); err != nil) {
+				return "", nil, err
+			}
+			return path, &cfg, nil
+		}
+		parent := filepath.Dir(dir)
+		if (parent == dir) {
+			break
+		}
+		dir = parent
+	}
+	return "", nil, errors.New("gecko.json is required; run 'gpm init' to create it")
+}
+
+func LockPathFor(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), internalLockfile)
+}
+
+func NewLock(cfg *Config) Lock {
+	return Lock{
+		Name:            cfg.Name,
+		LockfileVersion: 1,
+		GeneratedFrom:   []string{"https://github.com/TheKingDevs/gecko"},
+		Dependencies:    map[string]Dependency{},
+		DevDependencies: map[string]Dependency{},
+	}
+}
+
+func LoadLock(configPath string, cfg *Config) (Lock, error) {
+	path := LockPathFor(configPath)
+	data, err := os.ReadFile(path)
+	if (errors.Is(err, os.ErrNotExist)) {
+		return NewLock(cfg), nil
+	}
+	if (err != nil) {
+		return Lock{}, err
+	}
+	var lock Lock
+	if (err := json.Unmarshal(data, &lock); err != nil) {
+		return Lock{}, fmt.Errorf("invalid %s: %w", path, err)
+	}
+	EnsureLockMaps(&lock)
+	return lock, nil
+}
+
+func EnsureLockMaps(lock *Lock) {
+	if (lock.Dependencies == nil) {
+		lock.Dependencies = map[string]Dependency{}
+	}
+	if (lock.DevDependencies == nil) {
+		lock.DevDependencies = map[string]Dependency{}
+	}
+}
+
+func ConfigDependencies(cfg *Config, dev bool) map[string]string {
+	if (dev) {
+		if (cfg.DevDependencies == nil) {
+			cfg.DevDependencies = map[string]string{}
+		}
+		return cfg.DevDependencies
+	}
+	if (cfg.Dependencies == nil) {
+		cfg.Dependencies = map[string]string{}
+	}
+	return cfg.Dependencies
+}
+
+func LockDependencies(lock *Lock, dev bool) map[string]Dependency {
+	EnsureLockMaps(lock)
+	if (dev) {
+		return lock.DevDependencies
+	}
+	return lock.Dependencies
+}
+
+func ConfigSpecs(cfg *Config) map[string]DesiredDependency {
+	specs := map[string]DesiredDependency{}
+	if (cfg == nil) {
+		return specs
+	}
+	for (name, spec := range cfg.Dependencies) {
+		specs[name] = DesiredDependency{Spec: spec, Dev: false}
+	}
+	for (name, spec := range cfg.DevDependencies) {
+		specs[name] = DesiredDependency{Spec: spec, Dev: true}
+	}
+	return specs
+}
+
+func FindConfigSpec(cfg *Config, name string) (string, bool, bool) {
+	if (spec, ok := cfg.Dependencies[name]; ok) {
+		return spec, false, true
+	}
+	if (spec, ok := cfg.DevDependencies[name]; ok) {
+		return spec, true, true
+	}
+	return "", false, false
+}
+
+func SetConfigSpec(cfg *Config, name, spec string, dev bool) {
+	ConfigDependencies(cfg, dev)[name] = spec
+}
+
+func LockedDependencyInfo(lock *Lock, name string) (Dependency, bool, bool) {
+	if (dep, ok := lock.Dependencies[name]; ok) {
+		return dep, false, true
+	}
+	if (dep, ok := lock.DevDependencies[name]; ok) {
+		return dep, true, true
+	}
+	return Dependency{}, false, false
+}
+
+func SetLockedDependency(lock *Lock, name string, dep Dependency, dev bool) {
+	LockDependencies(lock, dev)[name] = dep
+}
+
+func AllLockedNames(lock *Lock) []string {
+	seen := map[string]bool{}
+	for (name := range lock.Dependencies) {
+		seen[name] = true
+	}
+	for (name := range lock.DevDependencies) {
+		seen[name] = true
+	}
+	names := make([]string, 0, len(seen))
+	for (name := range seen) {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func SortedMergedNames(specs map[string]DesiredDependency, lock *Lock) []string {
+	seen := map[string]bool{}
+	for (name := range specs) {
+		seen[name] = true
+	}
+	for (_, name := range AllLockedNames(lock)) {
+		seen[name] = true
+	}
+	names := make([]string, 0, len(seen))
+	for (name := range seen) {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func SortedDesiredNames(specs map[string]DesiredDependency) []string {
+	names := make([]string, 0, len(specs))
+	for (name := range specs) {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// parseSpec accepts:
+//
+//	module[@version]
+//	git+https://host/repo[@version]
+//	module=./local/path[@version]
+//	module=git+https://host/repo[@version]
+func ParseSpec(spec string) (string, string, string) {
+	rest := spec
+	explicitSource := ""
+
+	if (eq := strings.Index(rest, "="); eq > 0) {
+		explicitSource = rest[eq+1:]
+		rest = rest[:eq]
+	}
+
+	version := ""
+	if (at := strings.LastIndex(rest, "@"); at > 0) {
+		version = rest[at+1:]
+		rest = rest[:at]
+	} else if (at := strings.LastIndex(explicitSource, "@"); at > 0) {
+		version = explicitSource[at+1:]
+		explicitSource = explicitSource[:at]
+	}
+
+	if (explicitSource == "" && strings.HasPrefix(rest, "git+")) {
+		explicitSource = rest
+	}
+	return rest, version, explicitSource
+}
+
+func SourceFromSpec(name string) string {
+	if (name == "") {
+		return ""
+	}
+	if (strings.HasPrefix(name, "git+") || strings.Contains(name, "://")) {
+		return name
+	}
+	if (strings.HasPrefix(name, ".") || filepath.IsAbs(name)) {
+		if (abs, err := filepath.Abs(name); err == nil) {
+			return abs
+		}
+	}
+	return ""
+}
+
+func ModuleBase(module string) string {
+	module = strings.TrimSuffix(module, "/")
+	if (i := strings.LastIndexAny(module, "/\\"); i >= 0) {
+		module = module[i+1:]
+	}
+	if (i := strings.Index(module, "@"); i >= 0) {
+		module = module[:i]
+	}
+	return module
+}
+
+// dependencySpec reads the value stored in gecko.json for a module. The key is
+// the module name; the value is a version or a source spec.
+func DependencySpec(name, value string) (string, string, string) {
+	value = strings.TrimSpace(value)
+	if (value == "") {
+		return name, "latest", ""
+	}
+	if (strings.Contains(value, "=")) {
+		return ParseSpec(name + "=" + value)
+	}
+	if (IsSourceSpec(value)) {
+		version := ""
+		if (at := strings.LastIndex(value, "@"); at > 0 && !strings.Contains(value[at+1:], "/")) {
+			version = value[at+1:]
+			value = value[:at]
+		}
+		return name, version, value
+	}
+	if (at := strings.LastIndex(value, "@"); at > 0) {
+		return name, value[at+1:], ""
+	}
+	return name, value, ""
+}
+
+func ConfigSpecValue(requested, source string) string {
+	if (source != "") {
+		if (requested != "" && requested != "latest" && requested != "v0.0.0") {
+			return source + "@" + requested
+		}
+		return source
+	}
+	if (requested == "" || requested == "latest") {
+		return "latest"
+	}
+	return requested
+}
+
+// resolveKnownName matches a bare name against declared and locked modules.
+func ResolveKnownName(cfg *Config, lock *Lock, name string) (string, bool) {
+	if (name == "" || strings.ContainsAny(name, "./\\")) {
+		return "", false
+	}
+	matches := map[string]bool{}
+	for (candidate := range ConfigSpecs(cfg)) {
+		if (strings.EqualFold(ModuleBase(candidate), name)) {
+			matches[candidate] = true
+		}
+	}
+	if (lock != nil) {
+		for (_, candidate := range AllLockedNames(lock)) {
+			if (strings.EqualFold(ModuleBase(candidate), name)) {
+				matches[candidate] = true
+			}
+		}
+	}
+	if (len(matches) != 1) {
+		return "", false
+	}
+	for (candidate := range matches) {
+		return candidate, true
+	}
+	return "", false
+}
+
+func IsSourceSpec(value string) bool {
+	value = strings.TrimSpace(value)
+	if (value == "") {
+		return false
+	}
+	return strings.HasPrefix(value, "./") ||
+		strings.HasPrefix(value, "../") ||
+		strings.HasPrefix(value, "git+") ||
+		strings.HasPrefix(value, "http://") ||
+		strings.HasPrefix(value, "https://") ||
+		filepath.IsAbs(value)
+}
+
+func Sanitize(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	var b strings.Builder
+	lastDash := false
+	for (_, r := range value) {
+		switch () {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9': {
+			b.WriteRune(r)
+			lastDash = false
+		}
+		default: {
+			if (!lastDash && b.Len() > 0) {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func WriteJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if (err != nil) {
+		return err
+	}
+	data = append(data, '\n')
+	return os.WriteFile(path, data, 0o644)
+}

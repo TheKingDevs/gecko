@@ -1,8 +1,9 @@
+// Package frontend tokenizes, parses, formats and emits Gecko sources.
 // Copyright 2026 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package main
+package frontend
 
 // This file is the first Gecko-native frontend. It tokenizes and parses .gk
 // sources with Gecko's mandatory-parenthesis grammar and builds a Gecko AST.
@@ -14,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"gecko.local/bootstrap/cmd/gecko/internal/syntax"
 )
 
 type gkTokenKind int
@@ -189,7 +192,7 @@ const (
 	gkDeclClass
 )
 
-type gkFile struct {
+type File struct {
 	file  string
 	decls []gkDecl
 }
@@ -240,9 +243,9 @@ type gkClass struct {
 	fields  []gkField
 }
 
-// gkNameMap translates Gecko identifiers to their backing Go names. A
+// NameMap translates Gecko identifiers to their backing Go names. A
 // declaration is lowercase in Go until an export statement promotes it.
-type gkNameMap struct {
+type NameMap struct {
 	toGo    map[string]string
 	exports map[string]string
 	classes map[string]*gkClass
@@ -283,7 +286,7 @@ func gkSafeGoName(name string) string {
 	return name
 }
 
-func (m *gkNameMap) goName(name string) string {
+func (m *NameMap) goName(name string) string {
 	if (m == nil) {
 		return name
 	}
@@ -2086,9 +2089,9 @@ func gkLowerESImports(src []byte, tokens []gkToken, file string, base int) ([]by
 	return []byte(out.String()), nil
 }
 
-// gkBuildNameMap computes Go names from every source in a package, so an
+// BuildNameMap computes Go names from every source in a package, so an
 // export in one file also applies to references in another file.
-func gkBuildNameMap(files []*gkFile) (*gkNameMap, error) {
+func BuildNameMap(files []*File) (*NameMap, error) {
 	declared := map[string]bool{}
 	exports := map[string]bool{}
 	classes := map[string]*gkClass{}
@@ -2122,7 +2125,7 @@ func gkBuildNameMap(files []*gkFile) (*gkNameMap, error) {
 			}
 		}
 	}
-	names := &gkNameMap{toGo: map[string]string{}, exports: map[string]string{}, classes: classes}
+	names := &NameMap{toGo: map[string]string{}, exports: map[string]string{}, classes: classes}
 	owners := map[string]string{}
 	register := func(name, goName, owner string) error {
 		if (prev, ok := owners[goName]; ok && prev != owner) {
@@ -2257,14 +2260,14 @@ type gkParser struct {
 	typed  bool
 }
 
-func gkParse(src []byte, file string) (*gkFile, error) {
-	return gkParseWithMode(src, file, false)
+func Parse(src []byte, file string) (*File, error) {
+	return ParseWithMode(src, file, false)
 }
 
-// gkParseWithMode parses sources for a manifest type mode. Common mode keeps
+// ParseWithMode parses sources for a manifest type mode. Common mode keeps
 // inference; typed mode requires explicit types on every declaration and
-// arrow parameter. Formatting always uses gkParse so it stays mode-agnostic.
-func gkParseWithMode(src []byte, file string, typed bool) (*gkFile, error) {
+// arrow parameter. Formatting always uses Parse so it stays mode-agnostic.
+func ParseWithMode(src []byte, file string, typed bool) (*File, error) {
 	lexer := gkNewLexer(src)
 	var tokens []gkToken
 	for () {
@@ -2453,8 +2456,8 @@ func (p *gkParser) gkConsumeSemi() []gkToken {
 	return nil
 }
 
-func (p *gkParser) parseFile() (*gkFile, error) {
-	file := &gkFile{file: p.file}
+func (p *gkParser) parseFile() (*File, error) {
+	file := &File{file: p.file}
 	for (p.cur().kind != gkTokenEOF) {
 		p.skipNewlines()
 		for (gkIsSemi(p.cur())) {
@@ -3367,26 +3370,26 @@ type gkPrinter struct {
 	out      *strings.Builder
 	goMode   bool
 	file     string
-	names    *gkNameMap
+	names    *NameMap
 	receiver string
 	parent   string
 	inCtor   bool
 	err      error
 }
 
-func gkPrint(src []byte, file *gkFile) []byte {
+func Print(src []byte, file *File) []byte {
 	out, _ := gkPrintMode(src, file, false, nil)
 	return out
 }
 
-// gkEmitGo lowers the Gecko AST to Go source. The native AST, not a textual
+// EmitGo lowers the Gecko AST to Go source. The native AST, not a textual
 // rewriter of the whole file, decides where control syntax changes; opaque
 // token regions (expressions, function literals) are lowered in place.
-func gkEmitGo(src []byte, file *gkFile, names *gkNameMap) ([]byte, error) {
+func EmitGo(src []byte, file *File, names *NameMap) ([]byte, error) {
 	return gkPrintMode(src, file, true, names)
 }
 
-func gkPrintMode(src []byte, file *gkFile, goMode bool, names *gkNameMap) ([]byte, error) {
+func gkPrintMode(src []byte, file *File, goMode bool, names *NameMap) ([]byte, error) {
 	p := &gkPrinter{src: src, out: &strings.Builder{}, goMode: goMode, file: file.file, names: names}
 	wrote := false
 	for (_, decl := range file.decls) {
@@ -3454,31 +3457,31 @@ func (p *gkPrinter) raw(tokens []gkToken) {
 		text, err := gkLowerTemplates(data, p.file)
 		if (err != nil) {
 			if (p.err == nil) {
-				if (syn, ok := err.(*gkSyntaxError); ok) {
+				if (syn, ok := err.(*syntax.SyntaxError); ok) {
 					first := tokens[0]
-					line := first.line + syn.line - 1
-					col := syn.col
-					if (syn.line == 1) {
-						col = first.col + syn.col - 1
+					line := first.line + syn.Line - 1
+					col := syn.Col
+					if (syn.Line == 1) {
+						col = first.col + syn.Col - 1
 					}
-					p.err = &gkError{file: p.file, line: line, col: col, msg: syn.msg}
+					p.err = &gkError{file: p.file, line: line, col: col, msg: syn.Msg}
 				} else {
 					p.err = err
 				}
 			}
 			return
 		}
-		text, err = gkTranslateSyntax(text, p.file)
+		text, err = syntax.Translate(text, p.file)
 		if (err != nil) {
 			if (p.err == nil) {
-				if (syn, ok := err.(*gkSyntaxError); ok) {
+				if (syn, ok := err.(*syntax.SyntaxError); ok) {
 					first := tokens[0]
-					line := first.line + syn.line - 1
-					col := syn.col
-					if (syn.line == 1) {
-						col = first.col + syn.col - 1
+					line := first.line + syn.Line - 1
+					col := syn.Col
+					if (syn.Line == 1) {
+						col = first.col + syn.Col - 1
 					}
-					p.err = &gkError{file: p.file, line: line, col: col, msg: syn.msg}
+					p.err = &gkError{file: p.file, line: line, col: col, msg: syn.Msg}
 				} else {
 					p.err = err
 				}
@@ -3582,7 +3585,7 @@ func gkLineColAt(src []byte, idx int) (int, int) {
 
 func gkTemplateSyntaxErr(src []byte, file string, idx int, format string, args ...interface{}) error {
 	line, col := gkLineColAt(src, idx)
-	return &gkSyntaxError{file: file, line: line, col: col, msg: fmt.Sprintf(format, args...)}
+	return &syntax.SyntaxError{File: file, Line: line, Col: col, Msg: fmt.Sprintf(format, args...)}
 }
 
 func gkFindTemplateExprEnd(src []byte, start int) (int, bool) {
@@ -3897,7 +3900,7 @@ func gkCtorName(typeName string) string {
 // gkApplyNames rewrites identifiers in lowered token regions without touching
 // strings, comments or import paths. Class names become constructor helpers
 // when they are called like Person(...) or new Person(...).
-func gkApplyNames(src []byte, names *gkNameMap) []byte {
+func gkApplyNames(src []byte, names *NameMap) []byte {
 	if (names == nil || len(names.toGo) == 0) {
 		return src
 	}
@@ -4001,7 +4004,7 @@ func gkRewriteClassTokens(src []byte, receiver, parent string, inCtor bool) []by
 	return []byte(out.String())
 }
 
-func gkNameOrLower(name string, names *gkNameMap) string {
+func gkNameOrLower(name string, names *NameMap) string {
 	if (names != nil) {
 		if (goName, ok := names.toGo[name]; ok) {
 			return goName
@@ -4168,7 +4171,7 @@ func gkClassFields(class *gkClass) ([]gkField, map[string]string) {
 	return fields, paramTypes
 }
 
-func (p *gkPrinter) emitInterface(node *gkInterface, names *gkNameMap) {
+func (p *gkPrinter) emitInterface(node *gkInterface, names *NameMap) {
 	p.out.WriteString("type " + gkNameOrLower(node.name, names))
 	if (len(node.typeParams) > 0) {
 		p.out.WriteByte('[')
@@ -4193,7 +4196,7 @@ func (p *gkPrinter) emitInterface(node *gkInterface, names *gkNameMap) {
 	p.out.WriteString("}")
 }
 
-func (p *gkPrinter) emitClass(class *gkClass, names *gkNameMap) {
+func (p *gkPrinter) emitClass(class *gkClass, names *NameMap) {
 	typeName := gkNameOrLower(class.name, names)
 	ctorName := gkCtorName(typeName)
 	parentName := ""
@@ -4289,7 +4292,7 @@ func (p *gkPrinter) emitClass(class *gkClass, names *gkNameMap) {
 	}
 }
 
-func gkParentHasDefaultCtor(name string, names *gkNameMap) bool {
+func gkParentHasDefaultCtor(name string, names *NameMap) bool {
 	if (names == nil || names.classes[name] == nil) {
 		return false
 	}

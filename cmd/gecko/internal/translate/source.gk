@@ -1,0 +1,224 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package translate lowers emitted Gecko Go source: it applies the
+// cmd/gecko -> cmd/go rewrite rules and rewrites native builtins such as
+// print, println and input without asking the user to import helpers.
+package translate
+
+import (
+	"bytes"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"gecko.local/bootstrap/cmd/gecko/internal/frontend"
+	"gecko.local/bootstrap/cmd/gecko/internal/syntax"
+)
+
+// rewriteRules must stay in this order: more specific names are replaced
+// before their shorter prefixes.
+var rewriteRules = []struct {
+	pattern *regexp.Regexp
+	with    string
+}{
+	{regexp.MustCompile(`\binternal/gkarch\b`), "internal/goarch"},
+	{regexp.MustCompile(`\binternal/gkexperiment\b`), "internal/goexperiment"},
+	{regexp.MustCompile(`\binternal/gkdebugs\b`), "internal/godebugs"},
+	{regexp.MustCompile(`\binternal/gkdebug\b`), "internal/godebug"},
+	{regexp.MustCompile(`\binternal/gkversion\b`), "internal/goversion"},
+	{regexp.MustCompile(`\binternal/gktoolchain\b`), "internal/gotoolchain"},
+	{regexp.MustCompile(`\bcmd/gecko\b`), "cmd/go"},
+	{regexp.MustCompile(`\bgkexperiments\b`), "goexperiments"},
+	{regexp.MustCompile(`\bgkexperiment\b`), "goexperiment"},
+	{regexp.MustCompile(`\bgktoolchain\b`), "gotoolchain"},
+	{regexp.MustCompile(`\bgkversion\b`), "goversion"},
+	{regexp.MustCompile(`\bgkdebugs\b`), "godebugs"},
+	{regexp.MustCompile(`\bgkdebug\b`), "godebug"},
+	{regexp.MustCompile(`\bgkarch\b`), "goarch"},
+	{regexp.MustCompile(`\bgkos\b`), "goos"},
+	{regexp.MustCompile(`\bgkroot\b`), "goroot"},
+	{regexp.MustCompile(`\bgkpath\b`), "gopath"},
+	{regexp.MustCompile(`\bgkproxy\b`), "goproxy"},
+	{regexp.MustCompile(`\bgksumdb\b`), "gosumdb"},
+	{regexp.MustCompile(`\bgkcache\b`), "gocache"},
+	{regexp.MustCompile(`\bgkflags\b`), "goflags"},
+	{regexp.MustCompile(`\bgkmod\b`), "gomod"},
+	{regexp.MustCompile(`\bgkwork\b`), "gowork"},
+	{regexp.MustCompile(`\bgkbin\b`), "gobin"},
+	{regexp.MustCompile(`\bgkenv\b`), "goenv"},
+	{regexp.MustCompile(`\bgkfmt\b`), "gofmt"},
+}
+
+// prevWord returns the word immediately before at, or "." for a selector.
+// It prevents rewriting fields such as obj.print as Gecko builtins.
+func prevWord(src []byte, at int) string {
+	j := at - 1
+	for (j >= 0 && syntax.IsSpace(src[j])) {
+		j--
+	}
+	if (j >= 0 && src[j] == '.') {
+		return "."
+	}
+	end := j + 1
+	for (j >= 0 && syntax.IsIdentByte(src[j])) {
+		j--
+	}
+	return string(src[j+1 : end])
+}
+
+func builtinSuffix(filename string) string {
+	hash := uint32(2166136261)
+	for (_, c := range []byte(filename)) {
+		hash ^= uint32(c)
+		hash *= 16777619
+	}
+	return fmt.Sprintf("%x", hash)
+}
+
+// lowerBuiltins rewrites Gecko's native print, println and input calls to
+// backing Go runtime calls. The generated aliases need no import in .gk source.
+func lowerBuiltins(src []byte, suffix string) ([]byte, bool, bool, error) {
+	var out bytes.Buffer
+	i := 0
+	usedFmt := false
+	usedInput := false
+	for (i < len(src)) {
+		if (next := syntax.CopyTrivia(&out, src, i); next != i) {
+			i = next
+			continue
+		}
+		if (!syntax.IsIdentStart(src[i])) {
+			out.WriteByte(src[i])
+			i++
+			continue
+		}
+		start := i
+		for (i < len(src) && syntax.IsIdentByte(src[i])) {
+			i++
+		}
+		word := string(src[start:i])
+		prev := prevWord(src, start)
+		if (prev != "." && prev != "func" && prev != "type" && prev != "var" && prev != "const") {
+			open := syntax.SkipTrivia(src, i)
+			if (open < len(src) && src[open] == '(') {
+				switch (word) {
+				case "print", "println": {
+					out.WriteString("_geckoFmt.")
+					if (word == "println") {
+						out.WriteString("Println")
+					} else {
+						out.WriteString("Print")
+					}
+					usedFmt = true
+				}
+				case "input": {
+					out.WriteString("_geckoInput_")
+					out.WriteString(suffix)
+					usedFmt = true
+					usedInput = true
+				}
+				default: {
+					out.WriteString(word)
+				}
+				}
+				continue
+			}
+		}
+		out.WriteString(word)
+	}
+	return out.Bytes(), usedFmt, usedInput, nil
+}
+
+func inputHelper(suffix string) string {
+	return fmt.Sprintf(`
+func _geckoInput_%s(_geckoPrompt ...string) string {
+	if len(_geckoPrompt) > 0 {
+		_geckoFmt.Print(_geckoPrompt[0])
+	}
+	var _geckoLine []byte
+	var _geckoBuf [1]byte
+	for {
+		n, err := _geckoOs.Stdin.Read(_geckoBuf[:])
+		if (n > 0) {
+			if (_geckoBuf[0] == '\n') {
+				break
+			}
+			if (_geckoBuf[0] != '\r') {
+				_geckoLine = append(_geckoLine, _geckoBuf[0])
+			}
+		}
+		if (err != nil) {
+			break
+		}
+	}
+	return string(_geckoLine)
+}
+`, suffix)
+}
+
+func injectBuiltinImports(source string, usedFmt bool, usedInput bool) string {
+	imports := []string{}
+	if (usedFmt || strings.Contains(source, "_geckoFmt.")) {
+		imports = append(imports, "\t_geckoFmt \"fmt\"")
+	}
+	if (usedInput || strings.Contains(source, "_geckoOs.")) {
+		imports = append(imports, "\t_geckoOs \"os\"")
+	}
+	if (len(imports) == 0) {
+		return source
+	}
+	block := "import (\n" + strings.Join(imports, "\n") + "\n)"
+	lines := strings.Split(source, "\n")
+	for (i, line := range lines) {
+		if (strings.HasPrefix(strings.TrimSpace(line), "package ")) {
+			result := append([]string{}, lines[:i+1]...)
+			result = append(result, "")
+			result = append(result, strings.Split(block, "\n")...)
+			result = append(result, "")
+			result = append(result, lines[i+1:]...)
+			return strings.Join(result, "\n")
+		}
+	}
+	return block + "\n" + source
+}
+
+func Source(data []byte, filename string, typed bool) ([]byte, error) {
+	file, err := frontend.ParseWithMode(data, filename, typed)
+	if (err != nil) {
+		return nil, err
+	}
+	names, err := frontend.BuildNameMap([]*frontend.File{file})
+	if (err != nil) {
+		return nil, err
+	}
+	return SourceWith(data, filename, names, typed)
+}
+
+func SourceWith(data []byte, filename string, names *frontend.NameMap, typed bool) ([]byte, error) {
+	file, err := frontend.ParseWithMode(data, filename, typed)
+	if (err != nil) {
+		return nil, err
+	}
+	text, err := frontend.EmitGo(data, file, names)
+	if (err != nil) {
+		return nil, err
+	}
+	source := string(text)
+	source = strings.ReplaceAll(source, "//gk:", "//go:")
+	for (_, rule := range rewriteRules) {
+		source = rule.pattern.ReplaceAllString(source, rule.with)
+	}
+	suffix := builtinSuffix(filename)
+	lowered, usedFmt, usedInput, err := lowerBuiltins([]byte(source), suffix)
+	if (err != nil) {
+		return nil, err
+	}
+	source = string(lowered)
+	if (usedInput) {
+		source += inputHelper(suffix)
+	}
+	source = injectBuiltinImports(source, usedFmt, usedInput)
+	return []byte(source), nil
+}

@@ -1,0 +1,1377 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package usecase contains the gpm application use cases and orchestrates the adapters.
+package usecase
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+
+	"gecko.local/bootstrap/cmd/gpm/internal/domain"
+	"gecko.local/bootstrap/cmd/gpm/internal/registry"
+	"gecko.local/bootstrap/cmd/gpm/internal/store"
+	"gecko.local/bootstrap/cmd/gpm/internal/report"
+)
+
+const defaultVersion = "1.0.0"
+
+func runVersion() error {
+	fmt.Printf("gpm %s\n", defaultVersion)
+	return nil
+}
+
+func runScriptArgs(args []string) error {
+	_, cfg, err := domain.FindConfig(".")
+	if (err != nil) {
+		return err
+	}
+	if (len(args) == 0) {
+		return errors.New("gpm run requires a script name")
+	}
+	return executeConfiguredScript(cfg, args[0], args[1:])
+}
+
+func runNamedScript(name string, args []string) error {
+	_, cfg, err := domain.FindConfig(".")
+	if (err != nil) {
+		return err
+	}
+	return executeConfiguredScript(cfg, name, args)
+}
+
+func executeConfiguredScript(cfg *domain.Config, name string, args []string) error {
+	script, ok := cfg.Scripts[name]
+	if (!ok) {
+		return fmt.Errorf("script %q is not defined in gecko.json", name)
+	}
+	return executeScript(script, name, args)
+}
+
+func executeScript(script, name string, args []string) error {
+	var cmd *exec.Cmd
+	if (runtime.GOOS == "windows") {
+		quoted := make([]string, 0, len(args))
+		for (_, arg := range args) {
+			quoted = append(quoted, quoteWindowsArg(arg))
+		}
+		line := script
+		if (len(quoted) > 0) {
+			line += " " + strings.Join(quoted, " ")
+		}
+		cmd = exec.Command("cmd", "/C", line)
+	} else {
+		cmdArgs := []string{"-c", script, name}
+		cmdArgs = append(cmdArgs, args...)
+		cmd = exec.Command("sh", cmdArgs...)
+	}
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
+func quoteWindowsArg(value string) string {
+	value = strings.ReplaceAll(value, `%`, `%%`)
+	value = strings.ReplaceAll(value, `"`, `\"`)
+	return `"` + value + `"`
+}
+
+// parseDependencyArgs accepts dev and global flags before or after package
+// specs. devSet reports whether a dev flag was present, so install can move
+// declared packages.
+func parseDependencyArgs(command string, args []string) (dev, devSet, global bool, specs []string, err error) {
+	for (i := 0; i < len(args); i++) {
+		arg := args[i]
+		if (arg == "--") {
+			specs = append(specs, args[i+1:]...)
+			break
+		}
+		switch (arg) {
+		case "-D", "--dev", "--save-dev", "-dev": {
+			dev = true
+			devSet = true
+		}
+		case "-g", "--global": {
+			global = true
+		}
+		default: {
+			if (strings.HasPrefix(arg, "-")) {
+				return false, false, false, nil, fmt.Errorf("unknown %s flag %q", command, arg)
+			}
+			specs = append(specs, arg)
+		}
+		}
+	}
+	if (global && devSet) {
+		return false, false, false, nil, fmt.Errorf("%s does not support dev flags with --global", command)
+	}
+	return dev, devSet, global, specs, nil
+}
+
+// extractGlobal removes -g/--global from args so the remaining commands can
+// reuse their argument parsers. Flags after -- are treated as literals.
+func ExtractGlobal(args []string) (bool, []string) {
+	global := false
+	rest := make([]string, 0, len(args))
+	for (i, arg := range args) {
+		if (arg == "--") {
+			rest = append(rest, args[i:]...)
+			break
+		}
+		if (arg == "-g" || arg == "--global") {
+			global = true
+			continue
+		}
+		rest = append(rest, arg)
+	}
+	return global, rest
+}
+
+// addDependencies resolves specs, installs their sources and records them in
+// the manifest and lockfile. It is shared by gpm add and gpm install.
+func addDependencies(cfg *domain.Config, lock *domain.Lock, cache string, dev bool, specs []string, report *report.InstallReport) ([]string, error) {
+	configDeps := domain.ConfigDependencies(cfg, dev)
+	lockDeps := domain.LockDependencies(lock, dev)
+	added := make([]string, 0, len(specs))
+
+	for (_, spec := range specs) {
+		name, requested, explicitSource := domain.ParseSpec(spec)
+		if (name == "") {
+			return nil, fmt.Errorf("invalid package spec %q", spec)
+		}
+		if (explicitSource == "") {
+			resolved, err := registry.ResolveModuleName(name, cfg, lock)
+			if (err != nil) {
+				return nil, fmt.Errorf("resolve %s: %w", name, err)
+			}
+			name = resolved
+		}
+		version := requested
+		if (version == "" || version == "latest") {
+			version = "latest"
+		}
+		source := explicitSource
+		if (source == "") {
+			source = domain.SourceFromSpec(name)
+		}
+		dep, err := resolvePackage(name, version, source)
+		if (err != nil) {
+			return nil, fmt.Errorf("resolve %s: %w", name, err)
+		}
+		report.Resolve(cache, name, dep)
+		if (err := installDependency(cache, name, &dep); err != nil) {
+			return nil, fmt.Errorf("install %s: %w", name, err)
+		}
+		moveDependency(cfg, lock, name, dev)
+		configDeps[name] = domain.ConfigSpecValue(requested, source)
+		lockDeps[name] = dep
+		added = append(added, name)
+		report.Installed(name, dep, dev)
+	}
+	return added, nil
+}
+
+// moveDependency switches a package between the regular and dev sections and
+// reports whether anything moved.
+func moveDependency(cfg *domain.Config, lock *domain.Lock, name string, dev bool) bool {
+	moved := false
+	cfgTo, lockTo := domain.ConfigDependencies(cfg, dev), domain.LockDependencies(lock, dev)
+	cfgFrom, lockFrom := cfg.Dependencies, lock.Dependencies
+	if (!dev) {
+		cfgFrom, lockFrom = cfg.DevDependencies, lock.DevDependencies
+	}
+	if (spec, ok := cfgFrom[name]; ok) {
+		delete(cfgFrom, name)
+		if (_, exists := cfgTo[name]; !exists) {
+			cfgTo[name] = spec
+		}
+		moved = true
+	}
+	if (dep, ok := lockFrom[name]; ok) {
+		delete(lockFrom, name)
+		if (_, exists := lockTo[name]; !exists) {
+			lockTo[name] = dep
+		}
+		moved = true
+	}
+	return moved
+}
+
+func runAdd(args []string) error {
+	dev, _, global, specs, err := parseDependencyArgs("add", args)
+	if (err != nil) {
+		return err
+	}
+	if (len(specs) == 0) {
+		return errors.New("gpm add requires at least one package spec")
+	}
+	if (global) {
+		return addGlobalDependencies(specs)
+	}
+	configPath, cfg, err := domain.FindConfig(".")
+	if (err != nil) {
+		return err
+	}
+	lock, err := domain.LoadLock(configPath, cfg)
+	if (err != nil) {
+		return err
+	}
+	domain.EnsureLockMaps(&lock)
+
+	report := report.NewInstallReport(len(specs), false)
+	if (_, err := addDependencies(cfg, &lock, store.CacheRoot(configPath), dev, specs, report); err != nil) {
+		return err
+	}
+	report.Finish()
+	if (err := domain.WriteJSON(configPath, cfg); err != nil) {
+		return err
+	}
+	return domain.WriteJSON(domain.LockPathFor(configPath), lock)
+}
+
+func runRemove(args []string) error {
+	dev, _, global, names, err := parseDependencyArgs("remove", args)
+	if (err != nil) {
+		return err
+	}
+	if (len(names) == 0) {
+		return errors.New("gpm remove requires at least one module name")
+	}
+	if (global) {
+		return removeGlobalDependencies(names)
+	}
+	configPath, cfg, err := domain.FindConfig(".")
+	if (err != nil) {
+		return err
+	}
+	lockPath := domain.LockPathFor(configPath)
+	_, lockErr := os.Stat(lockPath)
+	if (lockErr != nil && !errors.Is(lockErr, os.ErrNotExist)) {
+		return lockErr
+	}
+	hadLock := lockErr == nil
+
+	lock, err := domain.LoadLock(configPath, cfg)
+	if (err != nil) {
+		return err
+	}
+	domain.EnsureLockMaps(&lock)
+
+	configDeps := domain.ConfigDependencies(cfg, dev)
+	lockDeps := domain.LockDependencies(&lock, dev)
+
+	for (_, name := range names) {
+		if (resolved, ok := domain.ResolveKnownName(cfg, &lock, name); ok) {
+			name = resolved
+		}
+		_, inConfig := configDeps[name]
+		_, inLock := lockDeps[name]
+		if (!inConfig && !inLock) {
+			return fmt.Errorf("package %q is not declared", name)
+		}
+		delete(configDeps, name)
+		delete(lockDeps, name)
+		fmt.Printf("gpm: removed %s\n", name)
+	}
+	if (len(cfg.Dependencies) == 0) {
+		cfg.Dependencies = nil
+	}
+	if (len(cfg.DevDependencies) == 0) {
+		cfg.DevDependencies = nil
+	}
+
+	if (err := domain.WriteJSON(configPath, cfg); err != nil) {
+		return err
+	}
+	if (hadLock) {
+		return domain.WriteJSON(lockPath, lock)
+	}
+	return nil
+}
+
+func runInstall(args []string) error {
+	dev, devSet, global, specs, err := parseDependencyArgs("install", args)
+	if (err != nil) {
+		return err
+	}
+	if (global) {
+		return installGlobalDependencies(specs)
+	}
+	configPath, cfg, err := domain.FindConfig(".")
+	if (err != nil) {
+		return err
+	}
+	lock, err := domain.LoadLock(configPath, cfg)
+	if (err != nil) {
+		return err
+	}
+	domain.EnsureLockMaps(&lock)
+	cache := store.CacheRoot(configPath)
+	changed := false
+	handled := map[string]bool{}
+
+	declared := domain.ConfigSpecs(cfg)
+	missing := []string{}
+	for (_, name := range domain.SortedDesiredNames(declared)) {
+		if (_, _, ok := domain.LockedDependencyInfo(&lock, name); !ok) {
+			missing = append(missing, name)
+		}
+	}
+	expected := len(missing)
+	if (len(specs) > 0) {
+		expected += len(specs)
+	} else {
+		expected += len(domain.AllLockedNames(&lock))
+	}
+	current := (len(specs) == 0 && len(missing) == 0 && !devSet)
+	if (current) {
+		for (_, name := range domain.AllLockedNames(&lock)) {
+			dep, _, ok := domain.LockedDependencyInfo(&lock, name)
+			if (!ok || !report.PackageInstalled(cache, name, dep)) {
+				current = false
+				break
+			}
+		}
+	}
+	displayExpected := expected
+	if (current) {
+		displayExpected = 0
+	}
+	report := report.NewInstallReport(displayExpected, false)
+
+	for (_, name := range missing) {
+		desired := declared[name]
+		depName, version, source := domain.DependencySpec(name, desired.Spec)
+		dep, err := resolvePackage(depName, version, source)
+		if (err != nil) {
+			return fmt.Errorf("resolve %s: %w", name, err)
+		}
+		report.Resolve(cache, name, dep)
+		if (err := installDependency(cache, name, &dep); err != nil) {
+			return fmt.Errorf("install %s: %w", name, err)
+		}
+		domain.SetLockedDependency(&lock, name, dep, desired.Dev)
+		report.Installed(name, dep, desired.Dev)
+		handled[name] = true
+		changed = true
+	}
+
+	type installSpec struct {
+		raw       string
+		name      string
+		requested string
+		source    string
+	}
+	parsed := make([]installSpec, 0, len(specs))
+	names := domain.AllLockedNames(&lock)
+	if (len(specs) > 0) {
+		for (_, spec := range specs) {
+			name, requested, source := domain.ParseSpec(spec)
+			if (name == "") {
+				return fmt.Errorf("invalid package spec %q", spec)
+			}
+			if (source == "") {
+				resolved, err := registry.ResolveModuleName(name, cfg, &lock)
+				if (err != nil) {
+					return fmt.Errorf("resolve %s: %w", name, err)
+				}
+				name = resolved
+			}
+			parsed = append(parsed, installSpec{raw: spec, name: name, requested: requested, source: source})
+		}
+		var plain []string
+		var updates []string
+		for (_, item := range parsed) {
+			if (_, _, declaredName := domain.FindConfigSpec(cfg, item.name); declaredName && item.requested == "" && item.source == "" && domain.SourceFromSpec(item.name) == "") {
+				plain = append(plain, item.name)
+				continue
+			}
+			updates = append(updates, item.raw)
+		}
+		if (len(updates) > 0) {
+			added, err := addDependencies(cfg, &lock, cache, dev, updates, report)
+			if (err != nil) {
+				return err
+			}
+			for (_, name := range added) {
+				handled[name] = true
+			}
+			changed = true
+		}
+		names = plain
+	}
+
+	for (_, name := range names) {
+		if (handled[name]) {
+			continue
+		}
+		dep, depDev, ok := domain.LockedDependencyInfo(&lock, name)
+		if (!ok) {
+			return fmt.Errorf("package %q is not locked", name)
+		}
+		report.Resolve(cache, name, dep)
+		if (err := installDependency(cache, name, &dep); err != nil) {
+			return fmt.Errorf("install %s: %w", name, err)
+		}
+		domain.SetLockedDependency(&lock, name, dep, depDev)
+		report.Installed(name, dep, depDev)
+		changed = true
+	}
+
+	if (devSet) {
+		for (_, item := range parsed) {
+			if (moveDependency(cfg, &lock, item.name, dev)) {
+				report.SetDev(item.name, dev)
+				changed = true
+			}
+		}
+	}
+
+	if (current || expected == 0) {
+		report.UpToDate()
+	} else {
+		report.Finish()
+	}
+	if (!changed) {
+		return nil
+	}
+	if (err := domain.WriteJSON(configPath, cfg); err != nil) {
+		return err
+	}
+	return domain.WriteJSON(domain.LockPathFor(configPath), lock)
+}
+
+func runUpdate(args []string) error {
+	if (len(args) == 0) {
+		return errors.New("gpm update requires at least one module name")
+	}
+	configPath, cfg, err := domain.FindConfig(".")
+	if (err != nil) {
+		return err
+	}
+	lock, err := domain.LoadLock(configPath, cfg)
+	if (err != nil) {
+		return err
+	}
+	domain.EnsureLockMaps(&lock)
+	cache := store.CacheRoot(configPath)
+
+	for (_, rawName := range args) {
+		name := rawName
+		if (resolved, ok := domain.ResolveKnownName(cfg, &lock, name); ok) {
+			name = resolved
+		}
+		old, dev, ok := domain.LockedDependencyInfo(&lock, name)
+		if (!ok) {
+			return fmt.Errorf("package %q is not locked", rawName)
+		}
+		dep, err := resolvePackage(name, "latest", old.Source)
+		if (err != nil) {
+			return fmt.Errorf("resolve %s: %w", name, err)
+		}
+		if (err := installDependency(cache, name, &dep); err != nil) {
+			return fmt.Errorf("install %s: %w", name, err)
+		}
+		domain.SetLockedDependency(&lock, name, dep, dev)
+		if (spec, _, found := domain.FindConfigSpec(cfg, name); found && !domain.IsSourceSpec(spec) && !strings.Contains(spec, "=")) {
+			domain.SetConfigSpec(cfg, name, dep.Version, dev)
+		}
+		fmt.Printf("gpm: updated %s@%s\n", name, dep.Version)
+	}
+
+	if (err := domain.WriteJSON(configPath, cfg); err != nil) {
+		return err
+	}
+	return domain.WriteJSON(domain.LockPathFor(configPath), lock)
+}
+
+func runList(args []string) error {
+	if (global, _ := ExtractGlobal(args); global) {
+		return listGlobalDependencies()
+	}
+	configPath, cfg, err := domain.FindConfig(".")
+	if (err != nil) {
+		return err
+	}
+	lock, err := domain.LoadLock(configPath, cfg)
+	if (err != nil) {
+		return err
+	}
+	specs := domain.ConfigSpecs(cfg)
+	for (_, name := range domain.SortedMergedNames(specs, &lock)) {
+		dep, dev, locked := domain.LockedDependencyInfo(&lock, name)
+		kind := ""
+		if (dev) {
+			kind = "\tdev"
+		}
+		if (locked) {
+			source := dep.Source
+			if (source == "") {
+				source = "registry"
+			}
+			fmt.Printf("%s@%s\t%s\t%s%s\n", name, dep.Version, source, dep.Path, kind)
+			continue
+		}
+		spec := specs[name].Spec
+		fmt.Printf("%s@%s\tunlocked%s\n", name, spec, kind)
+	}
+	return nil
+}
+
+// parseSearchArgs accepts flags before or after the search terms, like npm.
+func parseSearchArgs(args []string) (domain.SearchOptions, []string, error) {
+	opts := domain.SearchOptions{Limit: 20}
+	var terms []string
+
+	for (i := 0; i < len(args); i++) {
+		arg := args[i]
+		if (arg == "--") {
+			terms = append(terms, args[i+1:]...)
+			break
+		}
+		switch () {
+		case arg == "--json": {
+			opts.JSON = true
+		}
+		case arg == "--limit" || arg == "--searchlimit": {
+			if (i+1 >= len(args)) {
+				return domain.SearchOptions{}, nil, fmt.Errorf("%s requires a number", arg)
+			}
+			i++
+			value, err := strconv.Atoi(args[i])
+			if (err != nil) {
+				return domain.SearchOptions{}, nil, fmt.Errorf("invalid limit %q", args[i])
+			}
+			opts.Limit = value
+		}
+		case strings.HasPrefix(arg, "--limit="): {
+			value, err := strconv.Atoi(strings.TrimPrefix(arg, "--limit="))
+			if (err != nil) {
+				return domain.SearchOptions{}, nil, fmt.Errorf("invalid limit %q", arg)
+			}
+			opts.Limit = value
+		}
+		case strings.HasPrefix(arg, "--searchlimit="): {
+			value, err := strconv.Atoi(strings.TrimPrefix(arg, "--searchlimit="))
+			if (err != nil) {
+				return domain.SearchOptions{}, nil, fmt.Errorf("invalid limit %q", arg)
+			}
+			opts.Limit = value
+		}
+		case strings.HasPrefix(arg, "-"): {
+			return domain.SearchOptions{}, nil, fmt.Errorf("unknown flag %q", arg)
+		}
+		default: {
+			terms = append(terms, arg)
+		}
+		}
+	}
+	if (opts.Limit <= 0) {
+		opts.Limit = 20
+	}
+	if (opts.Limit > 100) {
+		opts.Limit = 100
+	}
+	return opts, terms, nil
+}
+
+func runSearch(args []string) error {
+	opts, terms, err := parseSearchArgs(args)
+	if (err != nil) {
+		return err
+	}
+	query := strings.TrimSpace(strings.Join(terms, " "))
+	if (query == "") {
+		return errors.New("gpm search requires a query")
+	}
+	configPath, cfg, err := domain.FindConfig(".")
+	if (err != nil) {
+		return err
+	}
+	response, searchErr := registry.FetchSearch(query, opts.Limit)
+	if (searchErr == nil && len(response.Results) == 0) {
+		response = domain.SearchResponse{Results: searchLocal(configPath, cfg, query)}
+		response.Total = len(response.Results)
+	}
+	if (searchErr != nil) {
+		local := searchLocal(configPath, cfg, query)
+		if (len(local) == 0) {
+			return fmt.Errorf("search %q: %w", query, searchErr)
+		}
+		fmt.Fprintf(os.Stderr, "gpm: package search unavailable (%v); showing local matches\n", searchErr)
+		response = domain.SearchResponse{Results: local, Total: len(local)}
+	}
+	if (len(response.Results) > opts.Limit) {
+		response.Results = response.Results[:opts.Limit]
+	}
+	if (response.Results == nil) {
+		response.Results = []domain.SearchResult{}
+	}
+	registry.PrintSearchResults(response, opts)
+	return nil
+}
+
+func runShow(args []string) error {
+	global, args := ExtractGlobal(args)
+	if (len(args) != 1) {
+		return errors.New("gpm show requires one module name")
+	}
+	if (global) {
+		return showGlobalDependency(args[0])
+	}
+	configPath, cfg, err := domain.FindConfig(".")
+	if (err != nil) {
+		return err
+	}
+	lock, err := domain.LoadLock(configPath, cfg)
+	if (err != nil) {
+		return err
+	}
+	name := strings.TrimSuffix(args[0], "/")
+	if (resolved, ok := domain.ResolveKnownName(cfg, &lock, name); ok) {
+		name = resolved
+	}
+	dep, dev, ok := domain.LockedDependencyInfo(&lock, name)
+	if (!ok) {
+		spec, specDev, declared := domain.FindConfigSpec(cfg, name)
+		path := store.FindCachedPackage(store.CacheRoot(configPath), name)
+		if (!declared && path == "") {
+			return fmt.Errorf("package %q is not declared; run 'gpm add %s' first", name, name)
+		}
+		fmt.Printf("name: %s\n", name)
+		if (declared) {
+			fmt.Printf("spec: %s\n", spec)
+			if (specDev) {
+				fmt.Printf("dev: true\n")
+			}
+		}
+		if (path != "") {
+			fmt.Printf("status: cached (not locked)\n")
+			fmt.Printf("path: %s\n", path)
+		} else {
+			fmt.Printf("status: not installed\n")
+		}
+		return nil
+	}
+	printDependency(name, dependencyForDisplay(store.CacheRoot(configPath), name, dep), dev)
+	return nil
+}
+
+func runInfo(args []string) error {
+	if (len(args) != 1) {
+		return errors.New("gpm info requires one module, optionally module@version")
+	}
+	configPath, cfg, err := domain.FindConfig(".")
+	if (err != nil) {
+		return err
+	}
+	var lock *domain.Lock
+	if (loaded, lockErr := domain.LoadLock(configPath, cfg); lockErr == nil) {
+		lock = &loaded
+	}
+	name, version, source := domain.ParseSpec(args[0])
+	if (name == "") {
+		return fmt.Errorf("invalid module %q", args[0])
+	}
+	if (source == "") {
+		resolved, resolveErr := registry.ResolveModuleName(name, cfg, lock)
+		if (resolveErr != nil) {
+			return fmt.Errorf("info %s: %w", name, resolveErr)
+		}
+		name = resolved
+	}
+	if (version == "") {
+		version = "latest"
+	}
+	info, err := registry.FetchRegistry(name, version)
+	if (err != nil) {
+		if (lock != nil) {
+			if (dep, dev, ok := domain.LockedDependencyInfo(lock, name); ok) {
+				fmt.Fprintf(os.Stderr, "gpm: registry unavailable (%v); showing locked metadata\n", err)
+				printDependency(name, dep, dev)
+				return nil
+			}
+		}
+		return fmt.Errorf("info %s: %w", name, err)
+	}
+	if (info.Sum == "" || info.GoModSum == "") {
+		sum, modSum := registry.FetchModuleSums(name, info.Version)
+		if (info.Sum == "") {
+			info.Sum = sum
+		}
+		if (info.GoModSum == "") {
+			info.GoModSum = modSum
+		}
+	}
+
+	fmt.Printf("name: %s\n", name)
+	fmt.Printf("version: %s\n", info.Version)
+	fmt.Printf("registry: %s\n", registry.RegistryBase())
+	if (info.Description != "") {
+		fmt.Printf("description: %s\n", info.Description)
+	}
+	if (len(info.Versions) > 0) {
+		fmt.Printf("versions: %s\n", strings.Join(info.Versions, ", "))
+	}
+	if (info.Time != "") {
+		fmt.Printf("time: %s\n", info.Time)
+	}
+	if (info.Sum != "") {
+		fmt.Printf("sum: %s\n", info.Sum)
+	}
+	if (info.GoModSum != "") {
+		fmt.Printf("goModSum: %s\n", info.GoModSum)
+	}
+	if (info.Source != "") {
+		fmt.Printf("source: %s\n", info.Source)
+	}
+	return nil
+}
+
+func printDependency(name string, dep domain.Dependency, dev bool) {
+	status := "not installed"
+	installed := false
+	if (dep.Path != "") {
+		if (_, err := os.Stat(dep.Path); err == nil) {
+			status = "installed"
+			installed = true
+		} else {
+			status = "missing: " + dep.Path
+		}
+	}
+	fmt.Printf("name: %s\n", name)
+	fmt.Printf("version: %s\n", dep.Version)
+	fmt.Printf("status: %s\n", status)
+	if (dev) {
+		fmt.Printf("dev: true\n")
+	}
+	if (installed) {
+		fmt.Printf("path: %s\n", dep.Path)
+	}
+	if (dep.Source != "") {
+		fmt.Printf("source: %s\n", dep.Source)
+	}
+	if (dep.Sum != "") {
+		fmt.Printf("sum: %s\n", dep.Sum)
+	}
+	if (dep.GoModSum != "") {
+		fmt.Printf("goModSum: %s\n", dep.GoModSum)
+	}
+	if (dep.Description == "" && dep.Path != "") {
+		dep.Description = registry.PackageDescription(dep.Path)
+	}
+	if (dep.Description != "") {
+		fmt.Printf("description: %s\n", dep.Description)
+	}
+	if (len(dep.Versions) > 0) {
+		fmt.Printf("versions: %s\n", strings.Join(dep.Versions, ", "))
+	}
+	if (dep.Time != "") {
+		fmt.Printf("time: %s\n", dep.Time)
+	}
+}
+
+// dependencyForDisplay includes a cached source copy in the output without
+// changing the lockfile, which keeps registry checksums authoritative.
+func dependencyForDisplay(cache, name string, dep domain.Dependency) domain.Dependency {
+	display := dep
+	if (display.Path == "" && cache != "") {
+		if (path := store.FindCachedPackage(cache, name); path != "") {
+			display.Path = path
+		}
+	}
+	return display
+}
+
+func searchLocal(configPath string, cfg *domain.Config, query string) []domain.SearchResult {
+	needle := strings.ToLower(query)
+	seen := map[string]bool{}
+	var results []domain.SearchResult
+
+	specs := domain.ConfigSpecs(cfg)
+	for (_, name := range domain.SortedDesiredNames(specs)) {
+		spec := specs[name].Spec
+		if (!strings.Contains(strings.ToLower(name), needle) && !strings.Contains(strings.ToLower(spec), needle)) {
+			continue
+		}
+		seen[name] = true
+		seen[store.CacheKey(name)] = true
+		results = append(results, domain.SearchResult{Name: name, Version: spec})
+	}
+
+	lock, err := domain.LoadLock(configPath, cfg)
+	if (err == nil) {
+		for (_, name := range domain.AllLockedNames(&lock)) {
+			if (seen[name]) {
+				continue
+			}
+			dep, _, ok := domain.LockedDependencyInfo(&lock, name)
+			if (!ok) {
+				continue
+			}
+			if (!strings.Contains(strings.ToLower(name), needle) && !strings.Contains(strings.ToLower(dep.Description), needle)) {
+				continue
+			}
+			seen[name] = true
+			seen[store.CacheKey(name)] = true
+			results = append(results, domain.SearchResult{
+				Name:        name,
+				Version:     dep.Version,
+				Description: dep.Description,
+			})
+		}
+	}
+
+	cache := store.CacheRoot(configPath)
+	entries, err := os.ReadDir(cache)
+	if (err != nil) {
+		return results
+	}
+	for (_, entry := range entries) {
+		if (!entry.IsDir() || !strings.Contains(strings.ToLower(entry.Name()), needle)) {
+			continue
+		}
+		name := strings.SplitN(entry.Name(), "@", 2)[0]
+		if (seen[name]) {
+			continue
+		}
+		seen[name] = true
+		results = append(results, domain.SearchResult{Name: name, Path: filepath.Join(cache, entry.Name())})
+	}
+	sort.Slice(results, func(i, j int) bool {
+		return registry.ResultName(results[i]) < registry.ResultName(results[j])
+	})
+	return results
+}
+
+func runVerify(args []string) error {
+	if (global, names := ExtractGlobal(args); global) {
+		return verifyGlobalDependencies(names)
+	}
+	configPath, cfg, err := domain.FindConfig(".")
+	if (err != nil) {
+		return err
+	}
+	lock, err := domain.LoadLock(configPath, cfg)
+	if (err != nil) {
+		return err
+	}
+	names := domain.AllLockedNames(&lock)
+	if (len(args) > 0) {
+		names = args
+	}
+	for (_, rawName := range names) {
+		name := rawName
+		if (resolved, ok := domain.ResolveKnownName(cfg, &lock, name); ok) {
+			name = resolved
+		}
+		dep, _, ok := domain.LockedDependencyInfo(&lock, name)
+		if (!ok) {
+			return fmt.Errorf("package %q is not locked", rawName)
+		}
+		if (dep.Path == "") {
+			fmt.Printf("gpm: %s registry checksum recorded (cached source not rehashed)\n", name)
+			continue
+		}
+		if (_, err := os.Stat(dep.Path); errors.Is(err, os.ErrNotExist)) {
+			return fmt.Errorf("package %q is not installed; run 'gpm install'", name)
+		}
+		sum, err := store.HashDir(dep.Path)
+		if (err != nil) {
+			return err
+		}
+		if (sum != dep.Sum) {
+			return fmt.Errorf("checksum mismatch for %s: got %s, want %s", name, sum, dep.Sum)
+		}
+		fmt.Printf("gpm: %s ok\n", name)
+	}
+	return nil
+}
+
+func runClean(args []string) error {
+	if (global, _ := ExtractGlobal(args); global) {
+		return cleanGlobalCache()
+	}
+	configPath, _, err := domain.FindConfig(".")
+	if (err != nil) {
+		return err
+	}
+	cache := store.CacheRoot(configPath)
+	if (err := os.RemoveAll(cache); err != nil) {
+		return err
+	}
+	fmt.Printf("gpm: cleaned %s\n", cache)
+	return nil
+}
+
+func resolveGlobalSpec(lock *domain.Lock, spec string) (string, domain.Dependency, error) {
+	name, requested, source := domain.ParseSpec(spec)
+	if (name == "") {
+		return "", domain.Dependency{}, fmt.Errorf("invalid package spec %q", spec)
+	}
+	if (source == "") {
+		resolved, err := registry.ResolveModuleName(name, nil, lock)
+		if (err != nil) {
+			return "", domain.Dependency{}, fmt.Errorf("resolve %s: %w", name, err)
+		}
+		name = resolved
+	}
+	version := requested
+	if (version == "" || version == "latest") {
+		version = "latest"
+	}
+	if (source == "") {
+		source = domain.SourceFromSpec(name)
+	}
+	dep, err := resolvePackage(name, version, source)
+	if (err != nil) {
+		return "", domain.Dependency{}, fmt.Errorf("resolve %s: %w", name, err)
+	}
+	return name, dep, nil
+}
+
+func addGlobalDependencies(specs []string) error {
+	lock, err := store.LoadGlobalLock()
+	if (err != nil) {
+		return err
+	}
+	cache, err := store.GlobalCacheRoot()
+	if (err != nil) {
+		return err
+	}
+	report := report.NewInstallReport(len(specs), true)
+	for (_, spec := range specs) {
+		name, dep, err := resolveGlobalSpec(&lock, spec)
+		if (err != nil) {
+			return err
+		}
+		report.Resolve(cache, name, dep)
+		if (err := installDependency(cache, name, &dep); err != nil) {
+			return fmt.Errorf("install %s: %w", name, err)
+		}
+		delete(lock.DevDependencies, name)
+		lock.Dependencies[name] = dep
+		report.Installed(name, dep, false)
+	}
+	report.Finish()
+	return store.WriteGlobalLock(lock)
+}
+
+func installGlobalDependencies(specs []string) error {
+	lock, err := store.LoadGlobalLock()
+	if (err != nil) {
+		return err
+	}
+	cache, err := store.GlobalCacheRoot()
+	if (err != nil) {
+		return err
+	}
+	changed := false
+	expected := len(specs)
+	if (len(specs) == 0) {
+		expected = len(domain.AllLockedNames(&lock))
+		if (expected == 0) {
+			fmt.Println("gpm: no global packages to install")
+			return nil
+		}
+	}
+	current := (len(specs) == 0)
+	if (current) {
+		for (_, name := range domain.AllLockedNames(&lock)) {
+			dep, _, ok := domain.LockedDependencyInfo(&lock, name)
+			if (!ok || !report.PackageInstalled(cache, name, dep)) {
+				current = false
+				break
+			}
+		}
+	}
+	displayExpected := expected
+	if (current) {
+		displayExpected = 0
+	}
+	report := report.NewInstallReport(displayExpected, true)
+
+	installLocked := func(name string, dep domain.Dependency) error {
+		report.Resolve(cache, name, dep)
+		if (err := installDependency(cache, name, &dep); err != nil) {
+			return fmt.Errorf("install %s: %w", name, err)
+		}
+		delete(lock.DevDependencies, name)
+		lock.Dependencies[name] = dep
+		report.Installed(name, dep, false)
+		changed = true
+		return nil
+	}
+
+	if (len(specs) == 0) {
+		for (_, name := range domain.AllLockedNames(&lock)) {
+			dep, _, ok := domain.LockedDependencyInfo(&lock, name)
+			if (!ok) {
+				continue
+			}
+			if (err := installLocked(name, dep); err != nil) {
+				return err
+			}
+		}
+	} else {
+		for (_, spec := range specs) {
+			name, requested, source := domain.ParseSpec(spec)
+			if (name == "") {
+				return fmt.Errorf("invalid package spec %q", spec)
+			}
+			if (source == "") {
+				resolved, err := registry.ResolveModuleName(name, nil, &lock)
+				if (err != nil) {
+					return fmt.Errorf("resolve %s: %w", name, err)
+				}
+				name = resolved
+			}
+			if (requested == "" && source == "" && domain.SourceFromSpec(name) == "") {
+				if (dep, _, ok := domain.LockedDependencyInfo(&lock, name); ok) {
+					if (err := installLocked(name, dep); err != nil) {
+						return err
+					}
+					continue
+				}
+			}
+			name, dep, err := resolveGlobalSpec(&lock, spec)
+			if (err != nil) {
+				return err
+			}
+			if (err := installLocked(name, dep); err != nil) {
+				return err
+			}
+		}
+	}
+
+	if (current) {
+		report.UpToDate()
+	} else {
+		report.Finish()
+	}
+	if (!changed) {
+		return nil
+	}
+	return store.WriteGlobalLock(lock)
+}
+
+func removeGlobalPath(cache, path string) error {
+	if (path == "") {
+		return nil
+	}
+	rel, err := filepath.Rel(cache, path)
+	if (err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
+		return nil
+	}
+	return os.RemoveAll(path)
+}
+
+func removeGlobalDependencies(names []string) error {
+	lock, err := store.LoadGlobalLock()
+	if (err != nil) {
+		return err
+	}
+	cache, err := store.GlobalCacheRoot()
+	if (err != nil) {
+		return err
+	}
+	changed := false
+	for (_, raw := range names) {
+		name := raw
+		if (resolved, ok := domain.ResolveKnownName(nil, &lock, name); ok) {
+			name = resolved
+		}
+		dep, _, ok := domain.LockedDependencyInfo(&lock, name)
+		if (!ok) {
+			return fmt.Errorf("package %q is not installed globally", raw)
+		}
+		path := dep.Path
+		if (path == "") {
+			path = store.FindCachedPackage(cache, name)
+		}
+		if (err := removeGlobalPath(cache, path); err != nil) {
+			return err
+		}
+		delete(lock.Dependencies, name)
+		delete(lock.DevDependencies, name)
+		fmt.Printf("gpm: globally removed %s\n", name)
+		changed = true
+	}
+	if (!changed) {
+		return nil
+	}
+	return store.WriteGlobalLock(lock)
+}
+
+func listGlobalDependencies() error {
+	lock, err := store.LoadGlobalLock()
+	if (err != nil) {
+		return err
+	}
+	names := domain.AllLockedNames(&lock)
+	if (len(names) == 0) {
+		fmt.Println("gpm: no global packages installed")
+		return nil
+	}
+	for (_, name := range names) {
+		dep, _, _ := domain.LockedDependencyInfo(&lock, name)
+		source := dep.Source
+		if (source == "") {
+			source = "registry"
+		}
+		fmt.Printf("%s@%s\t%s\t%s\n", name, dep.Version, source, dep.Path)
+	}
+	return nil
+}
+
+func showGlobalDependency(raw string) error {
+	lock, err := store.LoadGlobalLock()
+	if (err != nil) {
+		return err
+	}
+	cache, err := store.GlobalCacheRoot()
+	if (err != nil) {
+		return err
+	}
+	name := strings.TrimSuffix(raw, "/")
+	if (resolved, ok := domain.ResolveKnownName(nil, &lock, name); ok) {
+		name = resolved
+	}
+	dep, _, ok := domain.LockedDependencyInfo(&lock, name)
+	if (!ok) {
+		path := store.FindCachedPackage(cache, name)
+		if (path == "") {
+			return fmt.Errorf("package %q is not installed globally; run 'gpm install -g %s'", raw, raw)
+		}
+		fmt.Printf("name: %s\n", name)
+		fmt.Printf("status: cached (not locked)\n")
+		fmt.Printf("path: %s\n", path)
+		return nil
+	}
+	fmt.Println("scope: global")
+	printDependency(name, dependencyForDisplay(cache, name, dep), false)
+	return nil
+}
+
+func verifyGlobalDependencies(names []string) error {
+	lock, err := store.LoadGlobalLock()
+	if (err != nil) {
+		return err
+	}
+	if (len(names) == 0) {
+		names = domain.AllLockedNames(&lock)
+	}
+	for (_, raw := range names) {
+		name := raw
+		if (resolved, ok := domain.ResolveKnownName(nil, &lock, name); ok) {
+			name = resolved
+		}
+		dep, _, ok := domain.LockedDependencyInfo(&lock, name)
+		if (!ok) {
+			return fmt.Errorf("package %q is not installed globally", raw)
+		}
+		if (dep.Path == "") {
+			fmt.Printf("gpm: %s registry checksum recorded (cached source not rehashed)\n", name)
+			continue
+		}
+		if (_, err := os.Stat(dep.Path); errors.Is(err, os.ErrNotExist)) {
+			return fmt.Errorf("package %q is not installed globally; run 'gpm install -g %s'", name, name)
+		}
+		sum, err := store.HashDir(dep.Path)
+		if (err != nil) {
+			return err
+		}
+		if (sum != dep.Sum) {
+			return fmt.Errorf("checksum mismatch for %s: got %s, want %s", name, sum, dep.Sum)
+		}
+		fmt.Printf("gpm: %s ok (global)\n", name)
+	}
+	return nil
+}
+
+func cleanGlobalCache() error {
+	cache, err := store.GlobalCacheRoot()
+	if (err != nil) {
+		return err
+	}
+	if (err := os.RemoveAll(cache); err != nil) {
+		return err
+	}
+	fmt.Printf("gpm: cleaned global cache %s\n", cache)
+	return nil
+}
+
+func resolvePackage(name, version, source string) (domain.Dependency, error) {
+	dep := domain.Dependency{Version: version, Source: source}
+	if (source != "" && domain.SourceFromSpec(source) != "") {
+		if (version == "" || version == "latest") {
+			dep.Version = "v0.0.0"
+		}
+		return dep, nil
+	}
+	if (version == "") {
+		version = "latest"
+	}
+	info, err := registry.FetchRegistry(name, version)
+	if (err != nil) {
+		return domain.Dependency{}, err
+	}
+	applyRegistryInfo(&dep, info)
+	if (dep.Sum == "" || dep.GoModSum == "") {
+		sum, modSum := registry.FetchModuleSums(name, dep.Version)
+		if (dep.Sum == "") {
+			dep.Sum = sum
+		}
+		if (dep.GoModSum == "") {
+			dep.GoModSum = modSum
+		}
+	}
+	return dep, nil
+}
+
+func applyRegistryInfo(dep *domain.Dependency, info domain.RegistryInfo) {
+	dep.Version = info.Version
+	dep.Sum = info.Sum
+	dep.GoModSum = info.GoModSum
+	dep.Description = info.Description
+	dep.Versions = info.Versions
+	dep.Time = info.Time
+	if (info.Source != "") {
+		dep.Source = info.Source
+	}
+}
+
+// installDependency installs every kind of dependency. Registry packages keep
+// their registry checksums in the lockfile and get a local source copy in the
+// cache, so the cache is visible and gecko build keeps using the same sums.
+func installDependency(cache string, name string, dep *domain.Dependency) error {
+	if (dep.Source != "" || dep.Path != "") {
+		return installPackage(cache, name, dep)
+	}
+	return installRegistryPackage(cache, name, dep)
+}
+
+// installRegistryPackage downloads the module zip from the backing registry
+// into the package cache. The destination is staged so a failed download never
+// leaves a half-installed package behind.
+func installRegistryPackage(cache string, name string, dep *domain.Dependency) error {
+	version := dep.Version
+	if (version == "" || version == "latest" || version == "local" || version == "v0.0.0") {
+		return nil
+	}
+	destination := store.CachePath(cache, name, version)
+	if (info, err := os.Stat(destination); err == nil && info.IsDir()) {
+		entries, readErr := os.ReadDir(destination)
+		if (readErr == nil && len(entries) > 0) {
+			return nil
+		}
+	}
+	if (err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil) {
+		return err
+	}
+	stage, err := os.MkdirTemp(filepath.Dir(destination), ".stage-")
+	if (err != nil) {
+		return err
+	}
+	defer os.RemoveAll(stage)
+
+	archive := registry.RegistryBase() + "/" + registry.EscapeModule(name) + "/@v/" + url.PathEscape(version) + ".zip"
+	if (err := store.DownloadModuleZip(archive, stage); err != nil) {
+		return fmt.Errorf("download %s: %w", archive, err)
+	}
+	if (err := os.Chmod(stage, 0o755); err != nil) {
+		return err
+	}
+	if (err := os.RemoveAll(destination); err != nil) {
+		return err
+	}
+	return os.Rename(stage, destination)
+}
+
+func installPackage(cache string, name string, dep *domain.Dependency) error {
+	source := dep.Source
+	if (source == "") {
+		return nil
+	}
+	destination := store.CachePath(cache, name, dep.Version)
+	if (err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil) {
+		return err
+	}
+	// Build in a staging directory so repeated installs replace stale files and
+	// a failed download does not destroy a previously cached package.
+	stage, err := os.MkdirTemp(filepath.Dir(destination), ".stage-")
+	if (err != nil) {
+		return err
+	}
+	defer os.RemoveAll(stage)
+
+	if (info, err := os.Stat(source); err == nil && info.IsDir()) {
+		if (err := store.CopyDir(source, stage); err != nil) {
+			return err
+		}
+	} else if (strings.HasPrefix(source, "git+")) {
+		gitURL := strings.TrimPrefix(source, "git+")
+		args := []string{"clone", "--depth", "1"}
+		if (dep.Version != "" && dep.Version != "latest" && dep.Version != "local" && dep.Version != "v0.0.0") {
+			args = append(args, "--branch", dep.Version)
+		}
+		args = append(args, gitURL, stage)
+		cmd := exec.Command("git", args...)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if (err := cmd.Run(); err != nil) {
+			return err
+		}
+	} else if (strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://")) {
+		if (err := store.DownloadArchive(source, stage); err != nil) {
+			return err
+		}
+	} else {
+		return fmt.Errorf("unsupported package source %q", source)
+	}
+
+	modFile := filepath.Join(stage, "go.mod")
+	if (_, err := os.Stat(modFile); errors.Is(err, os.ErrNotExist)) {
+		moduleName := name
+		if (strings.HasPrefix(moduleName, "git+") || strings.Contains(moduleName, "://")) {
+			moduleName = "gecko.local/" + domain.Sanitize(moduleName)
+		}
+		content := fmt.Sprintf("module %s\n\ngo 1.26\n", moduleName)
+		if (err := os.WriteFile(modFile, []byte(content), 0o644); err != nil) {
+			return err
+		}
+	}
+
+	sum, err := store.HashDir(stage)
+	if (err != nil) {
+		return err
+	}
+	if (err := os.Chmod(stage, 0o755); err != nil) {
+		return err
+	}
+	if (err := os.RemoveAll(destination); err != nil) {
+		return err
+	}
+	if (err := os.Rename(stage, destination); err != nil) {
+		return err
+	}
+	dep.Sum = sum
+	dep.Path = destination
+	modSum, err := store.HashFile(filepath.Join(destination, "go.mod"))
+	if (err == nil) {
+		dep.GoModSum = modSum
+	} else {
+		dep.GoModSum = store.HashBytes(nil)
+	}
+	return nil
+}

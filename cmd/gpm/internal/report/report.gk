@@ -1,0 +1,139 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package report formats installation progress and reports.
+package report
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"gecko.local/bootstrap/cmd/gpm/internal/domain"
+	"gecko.local/bootstrap/cmd/gpm/internal/store"
+)
+
+const defaultVersion = "1.0.0"
+
+// installReport renders add/install output in the pnpm style: progress lines,
+// a package count bar and a final dependency summary.
+type InstallReport struct {
+	started    time.Time
+	expected   int
+	resolved   int
+	reused     int
+	downloaded int
+	added      int
+	entries    []InstallReportEntry
+	global     bool
+}
+
+type InstallReportEntry struct {
+	name    string
+	version string
+	dev     bool
+}
+
+func NewInstallReport(expected int, global bool) *InstallReport {
+	return &InstallReport{started: time.Now(), expected: expected, global: global}
+}
+
+func PackageInstalled(cache, name string, dep domain.Dependency) bool {
+	destination := store.CachePath(cache, name, dep.Version)
+	info, err := os.Stat(destination)
+	if (err != nil || !info.IsDir()) {
+		return false
+	}
+	entries, readErr := os.ReadDir(destination)
+	return readErr == nil && len(entries) > 0
+}
+
+func FormatElapsed(elapsed time.Duration) string {
+	if (elapsed < time.Second) {
+		ms := elapsed.Milliseconds()
+		if (ms < 1) {
+			ms = 1
+		}
+		return fmt.Sprintf("%dms", ms)
+	}
+	return fmt.Sprintf("%.1fs", elapsed.Seconds())
+}
+
+func (r *InstallReport) Resolve(cache, name string, dep domain.Dependency) {
+	r.resolved++
+	if (PackageInstalled(cache, name, dep)) {
+		r.reused++
+	} else {
+		r.downloaded++
+	}
+	if (r.expected == 0) {
+		return
+	}
+	if (r.resolved == 1) {
+		r.PrintProgress(false)
+		fmt.Printf("Packages: +%d\n", r.expected)
+		fmt.Println(strings.Repeat("+", r.expected))
+		return
+	}
+	r.PrintProgress(false)
+}
+
+func (r *InstallReport) Installed(name string, dep domain.Dependency, dev bool) {
+	r.added++
+	r.entries = append(r.entries, InstallReportEntry{name: name, version: dep.Version, dev: dev})
+}
+
+func (r *InstallReport) SetDev(name string, dev bool) {
+	for (i := range r.entries) {
+		if (r.entries[i].name == name) {
+			r.entries[i].dev = dev
+		}
+	}
+}
+
+func (r *InstallReport) PrintProgress(done bool) {
+	line := fmt.Sprintf("Progress: resolved %d, reused %d, downloaded %d, added %d", r.resolved, r.reused, r.downloaded, r.added)
+	if (done) {
+		line += ", done"
+	}
+	fmt.Println(line)
+}
+
+func (r *InstallReport) Finish() {
+	if (r.expected > 0) {
+		r.PrintProgress(true)
+	}
+	defer fmt.Printf("\nDone in %s using gpm v%s\n", FormatElapsed(time.Since(r.started)), defaultVersion)
+	depsLabel, devLabel := "dependencies", "devDependencies"
+	if (r.global) {
+		depsLabel, devLabel = "global dependencies", "global devDependencies"
+	}
+	PrintReportGroup(depsLabel, r.entries, false)
+	PrintReportGroup(devLabel, r.entries, true)
+}
+
+func (r *InstallReport) UpToDate() {
+	fmt.Println("Lockfile is up to date, resolution step is skipped")
+	fmt.Println("Already up to date")
+	fmt.Printf("\nDone in %s using gpm v%s\n", FormatElapsed(time.Since(r.started)), defaultVersion)
+}
+
+func PrintReportGroup(label string, entries []InstallReportEntry, dev bool) {
+	count := 0
+	for (_, entry := range entries) {
+		if (entry.dev == dev) {
+			count++
+		}
+	}
+	if (count == 0) {
+		return
+	}
+	fmt.Printf("\n%s:\n", label)
+	for (_, entry := range entries) {
+		if (entry.dev == dev) {
+			fmt.Printf("+ %s %s\n", entry.name, entry.version)
+		}
+	}
+}

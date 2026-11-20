@@ -1,0 +1,353 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package store manages the internal package cache and the user-wide global store.
+package store
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gecko.local/bootstrap/cmd/gpm/internal/domain"
+)
+
+const (
+	internalCacheDir   = ".gecko/packages"
+	internalGlobalLock = "global-lock.json"
+)
+
+// Global packages live under the user's home directory and have their own
+// lockfile. They never modify the project manifest or lockfile.
+func GlobalHome() (string, error) {
+	home, err := os.UserHomeDir()
+	if (err != nil) {
+		return "", fmt.Errorf("locate user home: %w", err)
+	}
+	return filepath.Join(home, filepath.Dir(internalCacheDir)), nil
+}
+
+func GlobalCacheRoot() (string, error) {
+	home, err := os.UserHomeDir()
+	if (err != nil) {
+		return "", fmt.Errorf("locate user home: %w", err)
+	}
+	return filepath.Join(home, internalCacheDir), nil
+}
+
+func GlobalLockPath() (string, error) {
+	root, err := GlobalHome()
+	if (err != nil) {
+		return "", err
+	}
+	return filepath.Join(root, internalGlobalLock), nil
+}
+
+func NewGlobalLock() domain.Lock {
+	return domain.Lock{
+		Name:            "global",
+		LockfileVersion: 1,
+		GeneratedFrom:   []string{"https://github.com/TheKingDevs/gecko"},
+		Dependencies:    map[string]domain.Dependency{},
+		DevDependencies: map[string]domain.Dependency{},
+	}
+}
+
+func LoadGlobalLock() (domain.Lock, error) {
+	path, err := GlobalLockPath()
+	if (err != nil) {
+		return domain.Lock{}, err
+	}
+	data, err := os.ReadFile(path)
+	if (errors.Is(err, os.ErrNotExist)) {
+		return NewGlobalLock(), nil
+	}
+	if (err != nil) {
+		return domain.Lock{}, err
+	}
+	var lock domain.Lock
+	if (err := json.Unmarshal(data, &lock); err != nil) {
+		return domain.Lock{}, fmt.Errorf("invalid %s: %w", path, err)
+	}
+	domain.EnsureLockMaps(&lock)
+	return lock, nil
+}
+
+func WriteGlobalLock(lock domain.Lock) error {
+	path, err := GlobalLockPath()
+	if (err != nil) {
+		return err
+	}
+	if (err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil) {
+		return err
+	}
+	return domain.WriteJSON(path, lock)
+}
+
+func CacheRoot(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), internalCacheDir)
+}
+
+func CacheKey(name string) string {
+	return strings.NewReplacer("/", "_", "\\", "_", ":", "_", "@", "_").Replace(name)
+}
+
+func CachePath(cache, name, version string) string {
+	key := CacheKey(name)
+	if (version != "") {
+		key += "@" + strings.NewReplacer("/", "_", "\\", "_", ":", "_").Replace(version)
+	}
+	return filepath.Join(cache, key)
+}
+
+func CopyDir(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
+		if (err != nil) {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if (err != nil) {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if (entry.IsDir()) {
+			return os.MkdirAll(target, 0o755)
+		}
+		if (!entry.Type().IsRegular()) {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if (err != nil) {
+			return err
+		}
+		if (err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil) {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+}
+
+// downloadModuleZip extracts a Go module proxy zip. Module zips are plain ZIP
+// archives with a top-level module@version directory, unlike the gzipped tar
+// archives accepted by gpm's explicit source specs.
+func DownloadModuleZip(archiveURL, destination string) error {
+	client := &http.Client{Timeout: 60 * time.Second}
+	response, err := client.Get(archiveURL)
+	if (err != nil) {
+		return err
+	}
+	defer response.Body.Close()
+	if (response.StatusCode != http.StatusOK) {
+		return fmt.Errorf("download returned %s", response.Status)
+	}
+	data, err := io.ReadAll(response.Body)
+	if (err != nil) {
+		return err
+	}
+	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if (err != nil) {
+		return err
+	}
+	// Module zip names start with <escaped-module>@<version>/, not a single
+	// top-level directory. Strip that whole prefix so the cache mirrors the
+	// module root instead of nesting it under its organization name.
+	prefix := ""
+	for (_, file := range reader.File) {
+		parts := strings.Split(file.Name, "/")
+		for (i, part := range parts) {
+			if (strings.Contains(part, "@")) {
+				prefix = strings.Join(parts[:i+1], "/") + "/"
+				break
+			}
+		}
+		if (prefix != "") {
+			break
+		}
+	}
+	for (_, file := range reader.File) {
+		clean := filepath.Clean(file.Name)
+		if (clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean)) {
+			continue
+		}
+		name := filepath.ToSlash(clean)
+		rel := name
+		if (prefix != "" && strings.HasPrefix(name, prefix)) {
+			rel = strings.TrimPrefix(name, prefix)
+		} else {
+			parts := strings.Split(name, "/")
+			if (len(parts) < 2) {
+				continue
+			}
+			rel = strings.Join(parts[1:], "/")
+		}
+		if (rel == "") {
+			continue
+		}
+		target := filepath.Join(destination, filepath.FromSlash(rel))
+		if (!strings.HasPrefix(target, destination+string(os.PathSeparator))) {
+			return fmt.Errorf("unsafe archive path %q", file.Name)
+		}
+		if (file.FileInfo().IsDir()) {
+			if (err := os.MkdirAll(target, 0o755); err != nil) {
+				return err
+			}
+			continue
+		}
+		if (err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil) {
+			return err
+		}
+		source, err := file.Open()
+		if (err != nil) {
+			return err
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+		if (err != nil) {
+			source.Close()
+			return err
+		}
+		_, copyErr := io.Copy(out, source)
+		closeErr := out.Close()
+		source.Close()
+		if (copyErr != nil) {
+			return copyErr
+		}
+		if (closeErr != nil) {
+			return closeErr
+		}
+	}
+	return nil
+}
+
+func DownloadArchive(archiveURL, destination string) error {
+	client := &http.Client{Timeout: 60 * time.Second}
+	response, err := client.Get(archiveURL)
+	if (err != nil) {
+		return err
+	}
+	defer response.Body.Close()
+	if (response.StatusCode != http.StatusOK) {
+		return fmt.Errorf("download returned %s", response.Status)
+	}
+	gz, err := gzip.NewReader(response.Body)
+	if (err != nil) {
+		return err
+	}
+	defer gz.Close()
+	reader := tar.NewReader(gz)
+	for () {
+		header, err := reader.Next()
+		if (errors.Is(err, io.EOF)) {
+			break
+		}
+		if (err != nil) {
+			return err
+		}
+		clean := filepath.Clean(header.Name)
+		if (clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean)) {
+			continue
+		}
+		parts := strings.Split(filepath.ToSlash(clean), "/")
+		if (len(parts) < 2) {
+			continue
+		}
+		rel := filepath.FromSlash(strings.Join(parts[1:], "/"))
+		target := filepath.Join(destination, rel)
+		if (!strings.HasPrefix(target, destination+string(os.PathSeparator))) {
+			return fmt.Errorf("unsafe archive path %q", header.Name)
+		}
+		switch (header.Typeflag) {
+		case tar.TypeDir: {
+			if (err := os.MkdirAll(target, 0o755); err != nil) {
+				return err
+			}
+		}
+		case tar.TypeReg: {
+			if (err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil) {
+				return err
+			}
+			file, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+			if (err != nil) {
+				return err
+			}
+			if (_, err := io.Copy(file, reader); err != nil) {
+				file.Close()
+				return err
+			}
+			file.Close()
+		}
+		}
+	}
+	return nil
+}
+
+func HashDir(path string) (string, error) {
+	hash := sha256.New()
+	err := filepath.WalkDir(path, func(p string, entry fs.DirEntry, err error) error {
+		if (err != nil) {
+			return err
+		}
+		if (entry.IsDir() || !entry.Type().IsRegular()) {
+			return nil
+		}
+		rel, err := filepath.Rel(path, p)
+		if (err != nil) {
+			return err
+		}
+		hash.Write([]byte(filepath.ToSlash(rel)))
+		data, err := os.ReadFile(p)
+		if (err != nil) {
+			return err
+		}
+		hash.Write(data)
+		return nil
+	})
+	if (err != nil) {
+		return "", err
+	}
+	return "h1:" + base64.StdEncoding.EncodeToString(hash.Sum(nil)), nil
+}
+
+func HashFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if (err != nil) {
+		return "", err
+	}
+	return HashBytes(data), nil
+}
+
+func HashBytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return "h1:" + base64.StdEncoding.EncodeToString(sum[:])
+}
+
+func FindCachedPackage(cache, name string) string {
+	key := CacheKey(name)
+	entries, err := os.ReadDir(cache)
+	if (err != nil) {
+		return ""
+	}
+	for (_, entry := range entries) {
+		if (!entry.IsDir()) {
+			continue
+		}
+		base := strings.SplitN(entry.Name(), "@", 2)[0]
+		if (entry.Name() == key || base == key || base == name) {
+			return filepath.Join(cache, entry.Name())
+		}
+	}
+	return ""
+}

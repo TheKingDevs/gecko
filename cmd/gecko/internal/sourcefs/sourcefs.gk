@@ -1,0 +1,308 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package sourcefs owns filesystem-facing build preparation: source discovery,
+// generated go.mod/go.sum files, main-package detection and translation of
+// installed Gecko dependencies into the build workspace.
+package sourcefs
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"gecko.local/bootstrap/cmd/gecko/internal/frontend"
+	"gecko.local/bootstrap/cmd/gecko/internal/project"
+	"gecko.local/bootstrap/cmd/gecko/internal/translate"
+)
+
+// The main-package patterns are compiled once and only ever read.
+var (
+	mainPackagePattern = regexp.MustCompile(`\bpackage\s+main\b`)
+	mainFuncPattern    = regexp.MustCompile(`\bfunc\s+main\s*\(`)
+)
+
+func RelativeSourcePath(source, base string) string {
+	rel, err := filepath.Rel(base, source)
+	if (err != nil || strings.HasPrefix(rel, "..")) {
+		return filepath.Base(source)
+	}
+	return filepath.ToSlash(rel)
+}
+
+func WriteDependencyModule(dst, modulePath, goVersion string) error {
+	path := filepath.Join(dst, "go.mod")
+	data, err := os.ReadFile(path)
+	if (err != nil || len(strings.TrimSpace(string(data))) == 0) {
+		content := fmt.Sprintf("module %s\n\ngo %s\n", modulePath, goVersion)
+		return os.WriteFile(path, []byte(content), 0o644)
+	}
+	lines := strings.Split(string(data), "\n")
+	for (i, line := range lines) {
+		if (strings.HasPrefix(strings.TrimSpace(line), "module ")) {
+			lines[i] = "module " + modulePath
+			break
+		}
+	}
+	return os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o644)
+}
+
+// NamesForTree builds one name map per package in an installed dependency.
+func NamesForTree(root, ext string, typed bool) (map[string]*frontend.NameMap, error) {
+	byDir := map[string][]*frontend.File{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if (walkErr != nil) {
+			return walkErr
+		}
+		if (entry.IsDir()) {
+			if (path != root && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "bin" || entry.Name() == "node_modules")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if (ext == "" || !strings.HasSuffix(entry.Name(), ext)) {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if (err != nil) {
+			return err
+		}
+		file, err := frontend.ParseWithMode(data, path, typed)
+		if (err != nil) {
+			return err
+		}
+		dir := filepath.Dir(path)
+		byDir[dir] = append(byDir[dir], file)
+		return nil
+	})
+	if (err != nil) {
+		return nil, err
+	}
+	names := map[string]*frontend.NameMap{}
+	for (dir, files := range byDir) {
+		built, err := frontend.BuildNameMap(files)
+		if (err != nil) {
+			return nil, err
+		}
+		names[dir] = built
+	}
+	return names, nil
+}
+
+// PrepareDependency copies an installed gpm package into the build workspace,
+// translating .gk sources into .go so the backing Go toolchain can compile them.
+func PrepareDependency(src, dst, modulePath, goVersion, ext string, typed bool) error {
+	info, err := os.Stat(src)
+	if (err != nil) {
+		return err
+	}
+	if (!info.IsDir()) {
+		return fmt.Errorf("dependency source %q is not a directory", src)
+	}
+	if (err := os.MkdirAll(dst, 0o755); err != nil) {
+		return err
+	}
+	names, err := NamesForTree(src, ext, typed)
+	if (err != nil) {
+		return err
+	}
+	err = filepath.WalkDir(src, func(path string, entry fs.DirEntry, walkErr error) error {
+		if (walkErr != nil) {
+			return walkErr
+		}
+		rel, err := filepath.Rel(src, path)
+		if (err != nil) {
+			return err
+		}
+		if (rel == ".") {
+			return nil
+		}
+		if (entry.IsDir()) {
+			if (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "bin" || entry.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			return os.MkdirAll(filepath.Join(dst, rel), 0o755)
+		}
+		if (!entry.Type().IsRegular()) {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if (err != nil) {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if (ext != "" && strings.HasSuffix(entry.Name(), ext)) {
+			target = strings.TrimSuffix(target, ext) + ".go"
+			translated, err := translate.SourceWith(data, path, names[filepath.Dir(path)], typed)
+			if (err != nil) {
+				return err
+			}
+			data = translated
+		}
+		if (err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil) {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+	if (err != nil) {
+		return err
+	}
+	return WriteDependencyModule(dst, modulePath, goVersion)
+}
+
+func WriteModuleFiles(dir, modulePath, goVersion string, lock project.Lock, dependencyDirs map[string]string) error {
+	var mod strings.Builder
+	fmt.Fprintf(&mod, "module %s\n\ngo %s\n", modulePath, goVersion)
+	names := project.SortedDependencyNames(lock.Dependencies)
+	if (len(names) > 0) {
+		mod.WriteString("\nrequire (\n")
+		for (_, name := range names) {
+			dep := lock.Dependencies[name]
+			version := project.NormalizeDependencyVersion(dep.Version)
+			if (_, local := dependencyDirs[name]; local) {
+				version = "v0.0.0"
+			}
+			fmt.Fprintf(&mod, "\t%s %s\n", name, version)
+		}
+		mod.WriteString(")\n")
+	}
+	replacements := 0
+	for (_, name := range names) {
+		localDir, ok := dependencyDirs[name]
+		if (!ok) {
+			continue
+		}
+		if (replacements == 0) {
+			mod.WriteString("\nreplace (\n")
+		}
+		fmt.Fprintf(&mod, "\t%s => %s\n", name, filepath.ToSlash(localDir))
+		replacements++
+	}
+	if (replacements > 0) {
+		mod.WriteString(")\n")
+	}
+	if (err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(mod.String()), 0o644); err != nil) {
+		return err
+	}
+
+	var sum strings.Builder
+	for (_, name := range names) {
+		if (_, local := dependencyDirs[name]; local) {
+			continue
+		}
+		dep := lock.Dependencies[name]
+		version := project.NormalizeDependencyVersion(dep.Version)
+		if (version == "") {
+			continue
+		}
+		if (dep.Sum != "") {
+			fmt.Fprintf(&sum, "%s %s %s\n", name, version, dep.Sum)
+		}
+		if (dep.GoModSum != "") {
+			fmt.Fprintf(&sum, "%s %s/go.mod %s\n", name, version, dep.GoModSum)
+		}
+	}
+	return os.WriteFile(filepath.Join(dir, "go.sum"), []byte(sum.String()), 0o644)
+}
+
+func FindMainDirs(root string) ([]string, error) {
+	dirs := map[string]bool{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if (err != nil) {
+			return err
+		}
+		if (entry.IsDir()) {
+			if (path != root && (strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_"))) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if (!strings.HasSuffix(entry.Name(), ".go")) {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if (err != nil) {
+			return err
+		}
+		text := string(data)
+		if (mainPackagePattern.MatchString(text) && mainFuncPattern.MatchString(text)) {
+			rel, err := filepath.Rel(root, filepath.Dir(path))
+			if (err != nil) {
+				return err
+			}
+			if (rel == ".") {
+				rel = ""
+			}
+			dirs[filepath.ToSlash(rel)] = true
+		}
+		return nil
+	})
+	if (err != nil) {
+		return nil, err
+	}
+	result := make([]string, 0, len(dirs))
+	for (dir := range dirs) {
+		result = append(result, dir)
+	}
+	sort.Strings(result)
+	return result, nil
+}
+
+func CollectSources(root string, inputs []string, ext string) ([]string, error) {
+	var files []string
+	seen := map[string]bool{}
+
+	add := func(path string) {
+		abs, err := filepath.Abs(path)
+		if (err != nil) {
+			return
+		}
+		if (!seen[abs]) {
+			seen[abs] = true
+			files = append(files, abs)
+		}
+	}
+
+	for (_, input := range inputs) {
+		info, err := os.Stat(input)
+		if (err != nil) {
+			return nil, err
+		}
+		if (info.IsDir()) {
+			err = filepath.WalkDir(input, func(path string, entry fs.DirEntry, err error) error {
+				if (err != nil) {
+					return err
+				}
+				if (entry.IsDir()) {
+					name := entry.Name()
+					if (path != input && (strings.HasPrefix(name, ".") || name == "bin" || name == "node_modules")) {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if (strings.HasSuffix(entry.Name(), ext)) {
+					add(path)
+				}
+				return nil
+			})
+			if (err != nil) {
+				return nil, err
+			}
+			continue
+		}
+		if (strings.HasSuffix(input, ext)) {
+			add(input)
+		} else {
+			return nil, fmt.Errorf("unsupported source file %q (expected %s)", input, ext)
+		}
+	}
+
+	sort.Strings(files)
+	return files, nil
+}
+

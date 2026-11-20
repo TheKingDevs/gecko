@@ -11,16 +11,23 @@ trap 'rm -rf "$work_dir"' EXIT
 output_dir="${GK_OUTPUT_DIR:-$project_root/bin}"
 output_suffix="${GK_OUTPUT_SUFFIX:-}"
 
-mkdir -p "$work_dir/cmd/gecko" "$work_dir/cmd/gpm" "$work_dir/tools/gksyntax" "$output_dir"
-cp "$project_root"/cmd/gecko/*.gk "$work_dir/cmd/gecko/"
-cp "$project_root"/cmd/gpm/*.gk "$work_dir/cmd/gpm/"
+mkdir -p "$work_dir/cmd" "$work_dir/tools/gksyntax" "$output_dir"
+cp -R "$project_root/cmd/gecko" "$work_dir/cmd/gecko"
+cp -R "$project_root/cmd/gpm" "$work_dir/cmd/gpm"
 cp "$project_root/scripts/gksyntax.go" "$work_dir/tools/gksyntax/main.go"
 
-shopt -s nullglob
-for source in "$work_dir"/cmd/gecko/*.gk "$work_dir"/cmd/gpm/*.gk; do
+# Everything under cmd/ is bootstrap Go source, including subpackages.
+# Translate the whole tree: a new internal/ package would otherwise reach
+# go build with untranslated parenthesized control headers.
+gk_sources=0
+while IFS= read -r -d '' source; do
 	mv "$source" "${source%.gk}.go"
-done
-shopt -u nullglob
+	gk_sources=$((gk_sources + 1))
+done < <(find "$work_dir/cmd" -type f -name '*.gk' -print0)
+if [[ "$gk_sources" -eq 0 ]]; then
+	echo "gecko: no .gk bootstrap sources found under cmd/" >&2
+	exit 1
+fi
 
 printf 'module gecko.local/bootstrap\n\ngo 1.26\n' > "$work_dir/go.mod"
 
@@ -28,7 +35,8 @@ cd "$work_dir"
 go_binary="$(command -v go)"
 gofmt_binary="$(dirname "$go_binary")/gofmt"
 CGO_ENABLED=0 "$go_binary" build -o "$work_dir/gksyntax" ./tools/gksyntax
-"$work_dir/gksyntax" cmd/gecko/*.go cmd/gpm/*.go
+mapfile -d '' gecko_go_sources < <(find cmd -type f -name '*.go' -print0 | sort -z)
+"$work_dir/gksyntax" "${gecko_go_sources[@]}"
 if [[ -x "$gofmt_binary" ]]; then
 	"$gofmt_binary" -w cmd/gecko cmd/gpm
 fi
