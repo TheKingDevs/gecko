@@ -1,0 +1,346 @@
+# Gecko Toolchain and CLI Reference
+
+Verified against `gecko v1.0.0` and `gpm 1.0.0` built from this repository.
+Run project commands from the directory that contains `gecko.json` unless a
+section says otherwise.
+
+## Installing the tools
+
+From the Gecko repository:
+
+```sh
+make build          # writes bin/gecko and bin/gpm
+make install        # copies both tools to $HOME/.local/bin
+```
+
+`make build` requires a Go toolchain on `PATH` for the bootstrap step. That is
+an implementation detail of building Gecko itself, not a workflow for Gecko
+projects. A released `gecko`/`gpm` binary needs no Go project files.
+
+```sh
+gecko version       # gecko v1.0.0 (linux/amd64)
+gpm version         # gpm 1.0.0
+```
+
+`gecko version`, `gpm version`, and `gpm help` work without a manifest. Ordinary
+project commands require a reachable `gecko.json`. Global (`-g`) commands
+operate on the user-wide package store instead of the current project.
+
+## Create a project
+
+```sh
+mkdir hello
+cd hello
+gpm init            # interactive questionnaire
+gpm init -y         # accept defaults, no interaction
+```
+
+`gpm init` creates only `gecko.json`; it does not create a lockfile or source
+file. It accepts an optional target directory: `gpm init -y myproject`.
+
+Minimal manifest:
+
+```json
+{
+  "name": "hello",
+  "version": "1.0.0",
+  "description": "A Gecko project.",
+  "main": "main.gk",
+  "type": "common",
+  "scripts": {
+    "start": "gecko run",
+    "dev": "gecko run",
+    "build": "gecko build"
+  }
+}
+```
+
+Fields:
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Project name; used for the default binary name |
+| `version` | Project version string |
+| `description` | Free-form description |
+| `main` | Default source path for `gecko build`/`gecko run` when no path is given |
+| `type` | `"common"` (default when missing) allows inference; `"typed"` requires explicit types in build/run paths |
+| `outDir` | Optional output directory for `gecko build`; relative paths resolve from the manifest directory |
+| `scripts` | Named shell commands executed by `gpm run` |
+| `dependencies` | Written by `gpm` when a regular package is added |
+| `devDependencies` | Written by `gpm -D` when a dev package is added |
+
+A fresh manifest omits `dependencies` and `devDependencies` until the first
+package is installed. Extra keys are ignored. `outDir` is not written by
+`gpm init`; add it by hand when needed.
+
+`gpm init` writes `"type": "common"`. When the field is absent, tools also treat
+the project as `"common"`. Use `"typed"` to reject inferred `var`/`const`
+declarations and untyped arrow parameters during `gecko build`/`run`. Other
+values are rejected by both `gecko` and `gpm`. `gecko fmt` is mode-independent
+and never expands shorthand literals.
+
+`gecko-lock.json` is created by `gpm` after the first package install. The
+compiler reads it; do not hand-edit it. It records locked dependency versions,
+checksums, and local paths.
+
+## `gecko` commands
+
+```text
+gecko build      Compile .gk sources into a native binary or library.
+gecko run        Build and run the main package.
+gecko fmt        Format .gk sources with the Gecko frontend.
+gecko env        Show the Gecko build environment.
+gecko version    Show the Gecko version.
+gecko help       Show this message.
+```
+
+There is no `gecko init`, `gecko test`, or `gecko script` in v1.0.0. Project
+setup and script execution belong to `gpm`.
+
+### `gecko build`
+
+```sh
+gecko build [options] [paths...]
+```
+
+Options:
+
+| Option | Effect |
+| --- | --- |
+| `-o out` | Output path; overrides `outDir` and the default |
+| `-os OS` | Target operating system |
+| `-arch ARCH` | Target architecture |
+| `-module path` | Module path for the generated build |
+
+Behavior:
+
+- With no paths, uses the `main` entry from `gecko.json` (default `main.gk`).
+- If `main` names a single file, only that file is included. For a `main`
+  package split across files, pass the package directory: `gecko build .`.
+- Discovers `.gk` files from the given paths, always reads `gecko.json`, and
+  applies `gecko-lock.json` dependencies when present (including dev
+  dependencies).
+- Default output is `bin/<project-name>` (relative to the working directory);
+  `outDir` redirects it; `-o` takes precedence over both.
+- More than one `main` package is an error:
+  `found N main packages; build one explicit path at a time`.
+- No sources is an error: `no .gk files found`.
+- If a library package has no `main`, the build completes without producing an
+  executable.
+
+### `gecko run`
+
+```sh
+gecko run [options] [paths...]
+```
+
+`gecko run` accepts `-os`, `-arch`, `-module`, and `-o`, then executes the
+result. The `-o` flag is implemented and honored (verified end to end), but it
+is omitted from `gecko run --help`; use `gecko build -o` when you only need a
+named binary without running it. `gecko run` requires exactly one `main`
+package:
+
+```text
+gecko run requires exactly one main package, found N
+```
+
+With no paths it uses the manifest `main` entry. If that entry names one file,
+sibling files in the same package are not included. For a multi-file `main`
+package, use:
+
+```sh
+gecko run .
+```
+
+Run from the project root. The manifest is found by walking upward, but paths
+are resolved from the current working directory.
+
+### `gecko fmt`
+
+```sh
+gecko fmt [options] [paths...]
+```
+
+| Option | Effect |
+| --- | --- |
+| `-w` | Write the formatted source back to each file |
+
+- With no paths, formats every `.gk` file below the current directory.
+- Without `-w`, prints formatted source to stdout.
+- Requires no manifest.
+- Keeps Gecko parentheses and braced `case` blocks intact.
+- It is a syntax-aware printer, not a full normalizer. `var x=1` and `x>0` can
+  remain, and blank lines inside statement blocks may be collapsed. Run it
+  without `-w` first to see the canonical output.
+- It rejects Go-isms with the diagnostics in `diagnostics.md`; it does not
+  auto-fix them.
+
+### `gecko env`
+
+```sh
+gecko env
+```
+
+Run from a project root. It prints the resolved toolchain, the `GK*` to backend
+mapping for variables that are set, Gecko defaults, and the backend
+`GOOS`/`GOARCH`/`GOVERSION`.
+
+The forwarding table in v1.0.0:
+
+| Gecko variable | Backend variable |
+| --- | --- |
+| `GKOS` | `GOOS` |
+| `GKARCH` | `GOARCH` |
+| `GKPROXY` | `GOPROXY` |
+| `GKSUMDB` | `GOSUMDB` |
+| `GKCACHE` | `GOCACHE` |
+| `GKFLAGS` | `GOFLAGS` |
+| `GKWORK` | `GOWORK` |
+| `GKTOOLCHAIN` | `GOTOOLCHAIN` |
+| `GK111MODULE` | `GO111MODULE` |
+| `GKAMD64` | `GOAMD64` |
+| `GK386` | `GO386` |
+| `GKARM` | `GOARM` |
+| `GKARM64` | `GOARM64` |
+| `GKPPC64` | `GOPPC64` |
+| `GKWASM` | `GOWASM` |
+
+Backend `GO*` variables are stripped from Gecko project builds. Use the `GK*`
+names, or the `-os`/`-arch` flags. `GKROOT` identifies the Gecko source
+checkout and is not part of this forwarding table.
+
+### `GKDEBUG`
+
+`GKDEBUG` is an opt-in diagnostic variable. The inherited toolchain documents a
+comma-separated list of `key=value` debug knobs with unknown keys ignored
+(`doc/gkdebug.md`), but the built `gecko` checks one exact value:
+`GKDEBUG=gomod` prints the generated `go.mod` during a build. Use that exact
+spelling; ordinary projects do not need `GKDEBUG`, and it is not a project
+configuration file.
+
+## Cross-compilation
+
+Both forms are verified:
+
+```sh
+GKOS=linux GKARCH=arm64 gecko build -o app-arm64
+gecko build -os windows -arch amd64 -o app.exe
+```
+
+When the target differs from the host, Gecko sets `CGO_ENABLED=0` unless the
+environment already sets it explicitly.
+
+## `gpm` commands
+
+`gpm` is the Gecko Package Manager, a separate binary. It resolves, installs,
+and locks packages without invoking the compiler. The compiler only reads
+`gecko-lock.json`.
+
+| Command | Purpose |
+| --- | --- |
+| `gpm init [dir]` | Create `gecko.json`; `-y`/`--yes` or `--defaults` accepts defaults; no lockfile |
+| `gpm add <spec>...` | Add dependencies and write the manifest + lockfile; `-D`, `--dev`, `--save-dev`, or `-dev` for dev; `-g`/`--global` for user-wide |
+| `gpm install [spec]...` | With no specs, restore declared packages; with a spec, add it like `add` |
+| `gpm update <module>...` | Re-resolve named modules to their latest version |
+| `gpm remove <module>...` | Remove dependencies; alias `rm`; dev and global flags |
+| `gpm list` | List declared and locked packages; alias `ls`; `-g` |
+| `gpm search <term>...` | Search the registry; aliases `find`, `s`, `se`; `--limit N`/`--limit=N`, `--searchlimit N`/`--searchlimit=N` (default 20, max 100), `--json` |
+| `gpm show <module>` | Inspect a locked or cached package; `-g` |
+| `gpm info <module>[@version]` | Show registry metadata and checksums |
+| `gpm verify [module...]` | Verify cached checksums; `-g` |
+| `gpm clean` | Clear the internal package cache; `-g` |
+| `gpm run <name> [args...]` | Execute a script from `gecko.json` |
+| `gpm start` | Shorthand for the `start` script |
+| `gpm dev` | Shorthand for the `dev` script |
+| `gpm build` | Shorthand for the `build` script |
+| `gpm version` | Show versions |
+| `gpm help` | Show help |
+
+`start`, `dev`, and `build` are manifest script names, not additional `gpm`
+subcommands listed in `gpm help`. Scripts run in a shell with the project
+directory as the working directory. `gpm run hello world` appends `world` as an
+argument to the `hello` script.
+
+More flag details that the built binary accepts beyond the help text:
+`gpm init` accepts `--defaults` and an optional target directory; dependency
+commands accept `-dev` as a dev flag and `--` to end flag parsing; search
+accepts `--limit=N` and `--searchlimit[=]N` in addition to the spaced forms.
+`-g`/`--global` and dev flags cannot be combined. Project commands require a
+reachable `gecko.json`. Global commands use a separate user-wide lockfile.
+`version` and `help` work anywhere.
+
+### Dependency specs
+
+```sh
+gpm add example.com/lib                  # latest
+gpm add example.com/lib@v1.2.3          # pinned
+gpm add example.com/lib@latest          # latest explicitly
+gpm add -D example.com/test@v1.0.0      # devDependencies
+gpm add "example.com/greet=./lib"        # local directory
+gpm add example.com/lib=git+https://host/repo
+gpm add example.com/lib=https://host/pkg.tgz
+```
+
+`gpm add` writes both `gecko.json` and `gecko-lock.json`. `gpm install` with no
+specs restores what is already declared, which is the command to run after
+cloning a project or `gpm clean`.
+
+### Local package workflow
+
+```sh
+# project/lib is a Gecko package with its own package clause, e.g. package greet
+gpm add "example.com/greet=./lib"
+gecko run
+```
+
+Local sources are copied into `.gecko/packages` at add time. After editing
+`./lib`, refresh the copy:
+
+```sh
+gpm install example.com/greet
+gecko run
+```
+
+The import path is the module path recorded with `gpm`; the package name in the
+`package` clause is the name used at call sites.
+
+## Scripts
+
+Scripts belong to the manifest and are executed by `gpm`:
+
+```json
+{
+  "scripts": {
+    "start": "gecko run",
+    "dev": "gecko run",
+    "build": "gecko build",
+    "check": "gecko fmt -w . && gecko build"
+  }
+}
+```
+
+```sh
+gpm run check
+gpm start
+gpm dev
+gpm build
+```
+
+Never use `gecko run <script-name>` for scripts; `gecko run` treats its
+argument as a source path.
+
+## Common command failures
+
+| Message | Cause and fix |
+| --- | --- |
+| `gecko: gecko.json not found; run 'gpm init' to create a Gecko project` | Run from a project root or create the manifest with `gpm init` |
+| `gecko: no .gk files found` | Pass a path containing `.gk` sources, or create `main.gk` |
+| `gecko run requires exactly one main package, found N` | Run one `main` package; pass `.` or the specific package directory |
+| `found N main packages; build one explicit path at a time` | Build one `main` package at a time |
+| `gpm: script "start" is not defined in gecko.json` | Add the script to the manifest, or use a defined name |
+| `invalid type "strict" in <manifest>: use "typed" or "common"` | Fix the manifest `type` field in `gecko.json` |
+| `typed mode requires explicit types: use 'name: Type'` | Add a type annotation, or switch the manifest to `"type": "common"` |
+| `undefined: helper` when building a multi-file package | Use `gecko build .` / `gecko run .` instead of the single-file manifest default |
+| Local dependency changes are not visible | Refresh with `gpm install <module>` |
+
+For language diagnostics, see `diagnostics.md`.

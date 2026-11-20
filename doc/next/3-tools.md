@@ -9,6 +9,17 @@ current, `gpm install` reports `Lockfile is up to date` and `Already up to date`
 
 ### Gecko command {#go-command}
 
+`gecko.json` accepts a `"type"` field with value `"typed"` or `"common"`.
+`"typed"` makes `gecko build` and `gecko run` require explicit types for
+inferred local/top-level declarations and arrow parameters. `"common"`
+preserves inference and is the default when the field is absent. An invalid
+value fails with `invalid type %q in <manifest>: use "typed" or "common"` in
+both `gecko` and `gpm`. `gpm init` writes `"type": "common"`.
+
+`gecko fmt` is independent of this setting: it never expands shorthand array,
+map or object literals, so formatting remains byte-for-byte idempotent in both
+modes.
+
 ### Cgo {#cgo}
 
 ### Vet {#vet}

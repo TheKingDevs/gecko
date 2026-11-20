@@ -107,10 +107,10 @@ smoke: build
 		(cd "$$tmpdir" && \
 			"$(abspath $(GPM))" init >/dev/null && \
 			test -f gecko.json && test ! -e gecko-lock.json && \
-			python3 -c 'import json,sys; d=json.load(open("gecko.json")); expected={"name","version","description","main","scripts"}; sys.exit(0 if set(d)==expected else 1)' && \
+			python3 -c 'import json,sys; d=json.load(open("gecko.json")); expected={"name","version","description","main","type","scripts"}; sys.exit(0 if set(d)==expected and d.get("type")=="common" else 1)' && \
 			python3 -c 'import json; p="gecko.json"; d=json.load(open(p)); d["outDir"]="build-out"; json.dump(d,open(p,"w"))' && \
 			"$(abspath $(GPM))" add -D "example.com/greet=$$tmpdir/lib" >/dev/null && \
-			python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if set(d)=={"name","version","description","main","outDir","scripts","devDependencies"} and "dependencies" not in d else 1)' && \
+			python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if set(d)=={"name","version","description","main","type","outDir","scripts","devDependencies"} and d.get("type")=="common" and "dependencies" not in d else 1)' && \
 			"$(abspath $(GPM))" install "example.com/hello=$$tmpdir/lib@v1.2.3" >/dev/null && \
 			python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if "example.com/hello" in d.get("dependencies",{}) and d.get("outDir")=="build-out" else 1)' && \
 			test -f gecko-lock.json && \
@@ -237,7 +237,7 @@ smoke: build
 				HOME="$$tmpdir/home" "$(abspath $(GPM))" add -g cobra@v1.8.1 >/dev/null && \
 				test -f "$$tmpdir/home/.gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod" && \
 				test ! -e gecko-lock.json && \
-				python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if set(d)=={"name","version","description","main","scripts"} else 1)' && \
+				python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if set(d)=={"name","version","description","main","type","scripts"} else 1)' && \
 				HOME="$$tmpdir/home" "$(abspath $(GPM))" show -g cobra | grep -q '^path: .*github.com_spf13_cobra@v1.8.1$$' && \
 				HOME="$$tmpdir/home" "$(abspath $(GPM))" clean -g >/dev/null && \
 				test ! -e "$$tmpdir/home/.gecko/packages" && \

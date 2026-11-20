@@ -20,12 +20,14 @@ trap 'rm -rf "$tmpdir"' EXIT
 
 new_project() {
 	mkdir -p "$1"
-	cat > "$1/gecko.json" <<'JSON'
+	local type="${2:-common}"
+	cat > "$1/gecko.json" <<JSON
 {
   "name": "example",
   "version": "1.0.0",
   "description": "Gecko example.",
   "main": "main.gk",
+  "type": "$type",
   "scripts": {}
 }
 JSON
@@ -36,8 +38,10 @@ check_example() {
 	local name="${src##*/}"
 	local stem="${name%.gk}"
 	local project="$tmpdir/$stem"
+	local mode=common
+	[[ "$stem" == typed_* ]] && mode=typed
 
-	new_project "$project"
+	new_project "$project" "$mode"
 	cp "$src" "$project/main.gk"
 
 	local actual
@@ -80,13 +84,66 @@ check_invalid() {
 	local pattern="$2"
 	local src="$3"
 	local project="$tmpdir/invalid-$label"
+	local mode=common
+	[[ "${src##*/}" == invalid_typed_* ]] && mode=typed
 
-	new_project "$project"
+	new_project "$project" "$mode"
 	cp "$src" "$project/main.gk"
 	local output
 	output="$(cd "$project" && "$gecko" build 2>&1 || true)"
 	grep -Fq "$pattern" <<<"$output" ||
 		die "$label was not rejected with '$pattern': $output"
+}
+
+check_missing_type_default() {
+	local project="$tmpdir/missing-type"
+	mkdir -p "$project"
+	cat > "$project/gecko.json" <<'JSON'
+{
+  "name": "example",
+  "version": "1.0.0",
+  "description": "Gecko example.",
+  "main": "main.gk",
+  "scripts": {}
+}
+JSON
+	printf 'package main\n\nfunc main() { var name = "bia"; println(name) }\n' > "$project/main.gk"
+
+	local output
+	output="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "missing manifest type was not accepted: $output"
+	grep -Fxq 'bia' <<<"$output" ||
+		die "missing manifest type did not default to common: $output"
+	(cd "$project" && "$gpm" verify >/dev/null 2>&1) ||
+		die 'gpm rejected a manifest without type'
+}
+
+check_invalid_manifest_type() {
+	local project="$tmpdir/invalid-manifest-type"
+	new_project "$project"
+	python3 - "$project/gecko.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+with open(path) as f:
+    data = json.load(f)
+data["type"] = "strict"
+with open(path, "w") as f:
+    json.dump(data, f, indent=2)
+PY
+	printf 'package main\n\nfunc main() { println("x") }\n' > "$project/main.gk"
+
+	local tool output
+	for tool in gecko gpm; do
+		if [[ "$tool" == gecko ]]; then
+			output="$(cd "$project" && "$gecko" build 2>&1 || true)"
+		else
+			output="$(cd "$project" && "$gpm" verify 2>&1 || true)"
+		fi
+		grep -Fq 'invalid type "strict"' <<<"$output" ||
+			die "$tool did not reject an invalid manifest type: $output"
+		grep -Fq 'use "typed" or "common"' <<<"$output" ||
+			die "$tool did not explain valid manifest types: $output"
+	done
 }
 
 version_output="$("$gecko" version)"
@@ -135,5 +192,10 @@ check_invalid try-no-catch 'main.gk:4:2: try requires catch or finally' 'invalid
 check_invalid arrow-block 'main.gk:4:19: arrow requires a braced block' 'invalid_arrow.gk'
 check_invalid import-empty 'main.gk:3:8: import name list cannot be empty' 'invalid_import.gk'
 check_invalid import-syntax 'main.gk:3:8: invalid import syntax' 'invalid_import_no_from.gk'
+check_invalid shorthand-object 'main.gk:4:13: shorthand object entries require' 'invalid_shorthand_object.gk'
+check_invalid typed-var 'main.gk:4:11: typed mode requires explicit types' 'invalid_typed_var.gk'
+check_invalid typed-arrow 'main.gk:4:4: typed mode requires explicit types' 'invalid_typed_arrow.gk'
+check_missing_type_default
+check_invalid_manifest_type
 
 echo "examples: ok"

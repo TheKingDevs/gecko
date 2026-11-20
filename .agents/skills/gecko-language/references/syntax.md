@@ -1,0 +1,946 @@
+# Gecko Syntax Reference
+
+Verified against Gecko `v1.0.0` (`doc/gecko-syntax.md`,
+`doc/next/2-language.md`, the `examples/*.gk` suite, `examples/check.sh`, and
+end-to-end builds with `bin/gecko`). Gecko syntax is parsed by Gecko's own
+frontend; the Go toolchain is only the current code-generation bridge.
+
+## Program shape
+
+```gecko
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("hello, gecko")
+}
+```
+
+- A runnable program uses `package main` and `func main()`.
+- A library uses its own package name, for example `package greet`.
+- Statements are normally one per line. A trailing `;` is an **optional
+  terminator** after declarations, simple statements, and braced statements;
+  leading or repeated `;` are ignored as empty statements. The semicolons in
+  `for (...;...;...)` keep their loop meaning. `examples/semicolons.gk` is the
+  verified reference. Comments use `//` and `/* ... */`.
+- Every `.gk` file compiled by `gecko build` or `gecko run` must be valid Gecko
+  syntax, including files copied from installed packages.
+- `print`, `println`, and `input` are native builtins; the example above uses
+  `fmt.Println` only to show that Go-style imports still work.
+
+## Declarations and assignment
+
+```gecko
+var name = "gecko"           // inferred string
+var count: int = 3           // explicit type
+var ready: boolean           // zero value
+const limit = 3
+
+const (
+	A: int = iota
+	B
+	C
+)
+
+count = 4                    // reassignment
+count, name = count+1, "g"   // multiple assignment
+count++                      // increment statement
+```
+
+Rules:
+
+- `:=` is **not** Gecko syntax. Use `var name = value`.
+- A written type goes after `:`: `var count: int`, never `var count int`.
+  This applies to `var`, `const`, parameters, results, receivers, interface
+  fields, generic parameters, and function types.
+- `"type": "typed"` in `gecko.json` requires the annotation on inferred
+  `var`/`const` declarations and arrow parameters during `gecko build`/`run`.
+  Missing `"type"` or `"type": "common"` keeps inference valid. `gecko fmt`
+  ignores the mode and never rewrites source syntax.
+- Multiple names can share a type: `var q, r: int = split(7)`.
+- The zero value is available without an initializer:
+  `var label: string`, `var n: int`, `var err: error`.
+- **Grouped `var`/`const` with annotations must be one name per line.**
+  `var ( x: int; y = 2 )` passes `gecko fmt` but fails the build with
+  `syntax error: unexpected :, expected type`. The multiline form works;
+  an unannotated group (`var ( x = 1; y = 2 )`) also works.
+- Short declarations are forbidden in `if` and `for` headers. Declare the
+  variable first, then assign it in the header:
+
+```gecko
+var err: error = nil
+if (err = maybe(); err != nil) {
+	println("failed")
+}
+```
+
+Multi-value if-init works the same way for comma-separated results and blank
+identifiers. Predeclare every variable before the header:
+
+```gecko
+var n = 0
+var err: error = nil
+if (n, err = strconv.Atoi("42"); err == nil) {
+	println(n)
+}
+```
+
+The same pattern rewrites the real `rtx` line
+`if info, ok := debug.ReadBuildInfo(); ok {` as `var info: *debug.BuildInfo`,
+`var ok = false`, `if (info, ok = debug.ReadBuildInfo(); ok) { ... }`; whether
+that particular standard-library package is available depends on the backing
+Go toolchain.
+
+### Type declarations
+
+Plain aliases and defined types keep their structure:
+
+```gecko
+type Celsius = float64   // alias
+type MyInt int           // defined type
+```
+
+`struct` is **not** Gecko syntax. `type point struct { X: int }` is rejected
+with `'struct' is not Gecko syntax: use 'interface Name { Field: Type }'`.
+Use an `interface` for every named field shape; see below.
+
+## Control flow
+
+### `if` / `else if` / `else`
+
+Parentheses are mandatory, even for a single identifier.
+
+```gecko
+if (ok) {
+	println("ok")
+} else if (count > 10) {
+	println("many")
+} else {
+	println("few")
+}
+```
+
+### `for`
+
+```gecko
+var i = 0
+for (i = 0; i < 10; i++) {
+	println(i)
+}
+
+var xs = []int{10, 20, 30}
+var index = 0
+var value = 0
+for (index, value = range xs) {
+	println(index, value)
+}
+
+var onlyValue = 0
+for (onlyValue = range xs) {
+	println(onlyValue)
+}
+
+for () {          // infinite loop
+	break
+}
+```
+
+- Declare `i`, `index`, and `value` **before** the loop.
+- A `var` declaration inside the `for` header is not valid:
+  `for (var i = 0; ...)` fails with
+  `var declaration not allowed in for initializer`.
+- Range uses `=` after predeclared variables:
+  `for (i, v = range xs)`, never `for i, v := range xs`.
+- Omitting a range variable is written with `_`: `for (_, v = range xs)`.
+- `continue` and `break` work as expected.
+
+### `while`
+
+```gecko
+var n = 3
+while (n > 0) {
+	n--
+}
+```
+
+`while (cond)` is an alias for `for (cond)`; both require parentheses.
+
+### `switch`
+
+```gecko
+switch (value) {
+case "a": {
+	println("a")
+}
+case "b", "c": {
+	println("b or c")
+}
+default: {
+	println("other")
+}
+}
+```
+
+- `switch (value)`, not `switch value`.
+- `switch ()` is a switch with no tag; its cases are boolean expressions.
+- Every `case` and `default` requires a braced block.
+- Do not use `fallthrough`. With the required braced blocks the backing compiler
+  reports `fallthrough statement out of place`; restructure the cases instead.
+
+### `select`
+
+`select` does **not** take parentheses, but its clauses must be braced.
+
+```gecko
+var done = make(chan string, 1)
+done <- "ready"
+
+var msg = ""
+select {
+case msg = <-done: {
+	println(msg)
+}
+default: {
+	println("empty")
+}
+}
+```
+
+## Functions, closures, and arrows
+
+```gecko
+func sum(a: int, b: int): int {
+	return a + b
+}
+
+func split(n: int): (int, int) {
+	return n / 2, n % 2
+}
+
+func classify(n: int): (label: string, ok: boolean) {
+	if (n > 0) {
+		label = "positive"
+		ok = true
+	}
+	return
+}
+
+func join(parts: ...string): string {
+	var out = ""
+	var part = ""
+	for (_, part = range parts) {
+		out += part
+	}
+	return out
+}
+
+func counter(): func(): int {
+	var n = 0
+	return func(): int {
+		n++
+		return n
+	}
+}
+
+func trace(name: string) {
+	defer println("exit", name)
+	println("enter", name)
+}
+```
+
+Rules:
+
+- Parameters use `name: Type`; a variadic parameter is `items: ...string`.
+- Results use `): Type`; multiple results use `): (int, int)`; named results
+  use `): (label: string, ok: boolean)`.
+- A function with no result omits the result type: `func trace(name: string)`.
+- Function types preserve the annotation style: `func(): int`.
+- Closures and named function literals use the same rules:
+  `func(): int { return 1 }()`: `func () { println("hi") }()` is valid.
+- `defer` is supported.
+
+### Methods and receivers
+
+```gecko
+interface point {
+	X: number
+	Y: number
+}
+
+func (p: point) String(): string {
+	return "point"
+}
+
+func (p: *point) move(dx: int, dy: int) {
+	p.X += dx
+	p.Y += dy
+}
+```
+
+The receiver uses `name: Type`; use `*Type` for a pointer receiver. Methods are
+declarations like any other and are private unless exported. Declare `X`/`Y`
+with `export { X, Y }` when using capitalized field names.
+
+### Arrow functions
+
+```gecko
+func apply(v: int, f: func(n: int): int): int {
+	return f(v)
+}
+
+var double = (n: int): int => { return n * 2 }
+println(double(4))
+println(apply(4, (n: int): int => { return n * 2 }))
+println(((v: int): int => { return v + 1 })(9))
+((v) => { println(`oi ${v}`) })("gecko")
+(() => { println("sem argumentos") })()
+```
+
+- Syntax: `(params): Type => { ... }`; the result annotation is optional.
+- Typed parameters keep `name: Type`; untyped arrow parameters use the backing
+  `any` type.
+- **A braced block is required.** `(v: int) => v * 2` is rejected with
+  `arrow requires a braced block: use => { ... }`.
+- Missing parameter lists and missing result colons have their own diagnostics
+  (`arrow requires a parameter list`, `arrow results require ':'`).
+
+## Interfaces (named field shapes)
+
+Gecko `interface` declares a named record shape. It is not a Go behavioral
+interface, declares no methods, and replaces the old `struct` spelling.
+
+```gecko
+interface User {
+	name: String,
+	age: Number
+}
+
+var u = User{name: "Ana", age: 30}
+println(u.name, u.age)
+```
+
+Fields use `name: Type`, separated by commas or newlines; a trailing comma is
+allowed. The bridge emits a struct. Export the interface and each field other
+packages need — and see the visibility note about capitalized field names.
+Generic shapes keep their parameters:
+
+```gecko
+interface box[T: any] {
+	value: T
+}
+
+var b = box[int]{value: 7}
+```
+
+Embedded-style composition is not part of the Gecko surface; keep shapes flat
+or use a class.
+
+## Classes and inheritance
+
+```gecko
+class Person {
+	constructor(public name: String, public age: Number) {}
+
+	greet(): String {
+		return `hello, ${this.name}`
+	}
+}
+
+class Empty {
+	label: String
+}
+
+var p = new Person("Ana", 30)
+println(p.greet())
+println(new Person("Bia", 20).greet())
+
+var e = new Empty()
+e.label = "free"
+```
+
+- Construct with `new ClassName(...)`; the expression can be chained:
+  `new Person("Ana", 30).greet()`.
+- `this.field` refers to the instance.
+- A `constructor` is optional; a class with no constructor still gets
+  `new Empty()`.
+- Parameters marked `public`, `private`, `protected`, or `readonly` are
+  TypeScript-style parameter properties: `public name: String` declares and
+  initializes `this.name` automatically. Unmarked parameters stay local.
+- Fields may still be declared before the constructor or introduced by
+  `this.field = value` inside it. A parameter with no type is inferred from a
+  declared field with the same name, otherwise it uses the backing
+  `interface{}` type.
+- A parameter assigned to a differently named field (`this.fullName = name`)
+  is not promoted a second time.
+- `extends` and `super(...)` handle inheritance:
+
+```gecko
+class Animal {
+	constructor(public kind: String) {}
+
+	speak() {
+		println(this.kind)
+	}
+}
+
+class Dog extends Animal {
+	constructor() {
+		super("cachorro")
+	}
+}
+
+class Cat extends Animal {
+}
+
+var dog = new Dog()
+dog.speak()
+var cat = new Cat()
+cat.kind = "cat"
+```
+
+- `super(...)` initializes the parent part and is only valid in a constructor
+  of a class that has `extends`.
+- A parent with no constructor is initialized automatically.
+- Older bare `Person(...)` construction still parses, but prefer `new`.
+
+## Generics
+
+```gecko
+interface box[T: any] {
+	value: T
+}
+
+func first[T: any](xs: []T): T {
+	var zero: T
+	if (len(xs) == 0) {
+		return zero
+	}
+	return xs[0]
+}
+
+func Map[T: interface{ ~int | ~string }](xs: []T): []T {
+	var out = make([]T, 0, len(xs))
+	var x: T
+	for (_, x = range xs) {
+		out = append(out, x)
+	}
+	return out
+}
+```
+
+Generic parameters use `T: Constraint`; constraints keep their structure,
+including interface constraints with type sets.
+
+## Collections
+
+```gecko
+var nums = make([]int, 0, 4)
+nums = append(nums, 1, 2, 3)
+
+var copied = make([]int, len(nums))
+copy(copied, nums)
+
+var matrix = [2][2]int{{1, 2}, {3, 4}}
+println(matrix[1][0], len(nums), cap(nums))
+
+var ages = map[string]int{"Ana": 30, "Bia": 25}
+delete(ages, "Bia")
+ages["Cid"] = 40
+
+var name = ""
+for (name = range ages) {
+	println(name, ages[name])
+}
+```
+
+`make`, `append`, `copy`, `delete`, `len`, `cap`, indexing, and composite
+literals follow the familiar Go-like forms. Gecko still requires Gecko control
+syntax around them. `for (cond)` is a condition-only loop and `for ()` is
+infinite; `break`, `continue`, bare blocks, and comments are statements too.
+
+Composite forms verified end to end include slices (`[]T{...}`), arrays
+(`[N]T{...}`), maps (`map[K]V{...}`), interface-shaped structs (`Shape{...}`),
+pointer literals (`&Shape{...}`), and generic instantiations (`box[int]{...}`).
+Struct literals must be Gecko shapes: there is no inline `struct{...}` type.
+
+Shorthand literals are valid alongside those verbose forms:
+
+```gecko
+var fruits = ["apple", "banana"]                 // []string
+var scores = {"ana": 20, "bia": 25}               // map[string]int
+var ana = {name: "ana", age: 20, admin: true}      // anonymous struct
+var cid: user = {name: "cid", age: 30, admin: false}
+var users = [{name: "ana", age: 20}, {name: "bia", age: 25}]
+```
+
+Shorthand arrays lower to `[]T{...}` and maps to `map[K]V{...}`. Object literals
+with identifier keys lower to an anonymous Go struct unless an explicit named
+type is expected. Map keys must be quoted or parenthesized; object entries must
+be `name: value`. With no expected type `{}` is an empty object; annotate or use
+`map[K]V{}` for an empty map. `gecko fmt` preserves shorthand exactly.
+
+### Expression and literal inventory
+
+Verified Gecko spellings include:
+
+- identifiers and calls, including parenthesized IIFEs;
+- interpreted strings `"..."`, raw backticks `` `...` ``, rune literals `'é'`,
+  numbers, `true`/`false`, `nil`;
+- address-of `&x`, dereference `*p`, pointer literals `&Point{...}`;
+- arithmetic `+ - * / %`, `++`/`--`, `+=`, comparisons, `&&`, `||`, unary `!`;
+- channel send/receive `<-` and variadic parameters `items: ...string`;
+- type conversions such as `string(r)` and generic constraints `~int | ~string`;
+- `this`, `super(...)` in a constructor, `new Class(...)`, and `x.(T)`-style
+  type assertions (bridge-dependent, see below).
+
+**Bridge-dependent, not modeled by the Gecko frontend:** slicing (`xs[1:3]`),
+type assertions (`x.(T)`), labels/`goto`, and a ternary outside `${...}`.
+There is no Gecko AST node, diagnostic, or `examples/` proof for these; they
+survive as opaque tokens and are subject to the Go compiler. Do not teach them
+as portable Gecko features.
+
+## Strings, runes, and template strings
+
+```gecko
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+var a = "gecko"
+var b = `raw\nline`     // raw string: no ${...}
+var r = 'é'
+
+println(a + "-" + b)
+println(len(a), string(r))
+println(strings.ToUpper(a), strings.Contains(a, "eck"))
+```
+
+Backtick strings containing `${...}` are template strings. They interpolate
+variables, expressions, string expressions, ternaries, and nested templates in
+`print`, `println`, assignments, and return values — no `fmt.Printf` or
+`fmt.Sprintf` needed. A backtick string without `${...}` remains raw.
+
+```gecko
+var name = "Gecko"
+var a = 2
+var b = 3
+
+println(`${name}`)                        // Gecko
+println(`${a + b}`)                       // 5
+println(`${"ab" + "cd"}`)                 // abcd
+println(`${a > b ? "big" : "small"}`)      // small
+println(`nested ${`hi ${name}`}`)          // nested hi Gecko
+```
+
+The ternary form is available only inside a template expression. An empty
+`${}` is a syntax error (`empty template expression`). `sort.Ints` and
+`sort.Strings` are available through `import "sort"`.
+
+## Native builtins and the Go bridge
+
+Only `print`, `println`, and `input` are rewritten by the Gecko frontend; no
+import is needed for them.
+
+```gecko
+func main() {
+	var name = input("Name: ")
+	var age = input()
+	println(`Hello, ${name}`)
+	println(`Age: ${age}`)
+}
+```
+
+`input("prompt")` reads one full line and returns a string; the prompt is
+optional. Template strings lower to `_geckoFmt.Sprint(...)` and the template
+ternary lowers to `map[bool]any{true: (...), false: (...)}[(...)]`; that is why a
+ternary outside `${...}` is not Gecko-level syntax.
+
+`len`, `cap`, `append`, `make`, `copy`, `delete`, `close`, `panic`, `recover`,
+and `new(T)` for non-class types are **not** frontend builtins. They are Go
+universe identifiers passed through the code-generation bridge and resolved by
+the backing compiler. `min`, `max`, and `clear` are not documented or verified
+Gecko builtins. `fmt.Println`, `fmt.Printf`, `fmt.Sprintf`, `errors.New`,
+`strings.*`, `strconv.*`, `sort.*`, `time.*`, `math.*`, and `sync.*` require a
+normal import.
+
+## Concurrency
+
+```gecko
+import (
+	"fmt"
+	"sort"
+	"sync"
+)
+
+func main() {
+	var ch = make(chan int, 4)
+	var i = 0
+	for (i = 0; i < 4; i++) {
+		go func(n: int) {
+			ch <- n * n
+		}(i)
+	}
+
+	var values = []int{}
+	var n = 0
+	for (n = 0; n < 4; n++) {
+		values = append(values, <-ch)
+	}
+	sort.Ints(values)
+	fmt.Println(values)
+
+	var wg: sync.WaitGroup
+	var mu: sync.Mutex
+	var total = 0
+	for (i = 0; i < 4; i++) {
+		wg.Add(1)
+		go func(n: int) {
+			defer wg.Done()
+			mu.Lock()
+			total += n
+			mu.Unlock()
+		}(i)
+	}
+	wg.Wait()
+	fmt.Println(total)
+}
+```
+
+`go` is the goroutine keyword in Gecko too. Channels, `<-`, `close`, `select`,
+and `sync` types work as shown. A receive with an `ok` value uses a
+predeclared variable:
+
+```gecko
+var ch = make(chan int, 1)
+ch <- 5
+close(ch)
+var v, ok = <-ch
+println(v, ok)
+```
+
+## Errors and exceptions
+
+### Go-style errors
+
+```gecko
+import "errors"
+
+interface validationError {
+	field: string
+}
+
+func (e: *validationError) Error(): string {
+	return `invalid ${e.field}`
+}
+
+export Error
+
+func validate(age: int): error {
+	if (age < 0) {
+		return &validationError{field: "age"}
+	}
+	return nil
+}
+```
+
+`error`, `errors.New`, and `fmt.Errorf` are available. To implement Go's
+`error` interface, the `Error` method must be exported: Gecko lowers private
+method names, so without `export Error` the build fails with
+`*validationError does not implement error (missing method Error)`.
+
+### `defer`, `panic`, `recover` (legacy, still supported)
+
+```gecko
+func safe(age: int): (err: error) {
+	defer func() {
+		var r = recover()
+		if (r != nil) {
+			err = errors.New(`panic: ${r}`)
+		}
+	}()
+	if (age == 42) {
+		panic("unexpected")
+	}
+	return validate(age)
+}
+```
+
+### `try` / `catch` / `finally` / `throw` (preferred)
+
+```gecko
+func risky(n: int) {
+	if (n == 0) {
+		throw "zero"
+	}
+	println(`valor: ${n}`)
+}
+
+func main() {
+	var result = "pendente"
+	try {
+		risky(0)
+	} catch (e) {
+		println(`erro: ${e}`)
+		result = "recuperado"
+	} finally {
+		println("limpeza")
+	}
+	println(result)
+
+	try {
+		risky(2)
+	} finally {
+		println("sem erro")
+	}
+}
+```
+
+`throw` raises a value, `catch (e)` binds it without a type annotation, and
+`finally` always runs. `try` requires at least one of `catch` or `finally`;
+`catch`/`finally` are only valid after a `try` block; all three need braced
+blocks. The bridge lowers this to a function literal with `defer`/`recover`,
+so `try`/`catch`/`finally`/`throw` are not supported inside function literals.
+
+## Imports and the standard library
+
+Gecko accepts both Go-style and ES-module-style imports:
+
+```gecko
+import "fmt"                       // Go-style
+import m "math"                    // Go-style alias
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+import x from "y"                  // default import: x.Member(...)
+import { a, b } from "c"           // named imports: a(...), b(...)
+import a, { b, c } from "d"        // both forms in one statement
+```
+
+- A default import binds the module under a local name (like a Go alias).
+  Named imports bring specific exported names into scope; each maps to the
+  capitalized Go export.
+- The two forms can be combined and repeated. Duplicate bindings, an empty
+  name list, and a missing `from "module"` are diagnosed with file, line, and
+  column.
+- Gecko does not ship its own standard library yet. Import Go standard-library
+  packages by name (`fmt`, `strings`, `sort`, `time`, ...). This is a supported
+  dependency surface, not permission to use Go build tooling or Go source
+  syntax.
+- Import a local package by the module path recorded with `gpm`:
+
+```gecko
+import g, { Hello } from "example.com/greet"
+
+func main() {
+	println(Hello("Gecko"))
+	println(g.Hello("mundo"))
+}
+```
+
+The dependency module path is the import path. The package name is the
+`package` clause in the dependency's source.
+
+### Local project packages
+
+For packages inside the same project, import paths are prefixed with
+`gecko.local/` + the sanitized `name` from `gecko.json`:
+
+```gecko
+import (
+	"gecko.local/myapp/src/services"
+	"gecko.local/myapp/src/utils"
+)
+```
+
+A path without that prefix fails in the backing build with
+`package myapp/src/greet is not in std (...)`, and running `gecko build` from a
+multi-package project without `.` fails with
+`no required module provides package gecko.local/myapp/...`. Use `gecko build .`
+and `gecko run .` for those projects. Put flags before the path:
+`gecko build -o out .` works; `gecko build . -o out` fails with
+`gecko: stat -o: no such file or directory`.
+
+## Visibility and cross-package use
+
+Every declaration starts private. Export it with `export name` or
+`export { a, b }`; the export applies package-wide.
+
+```gecko
+func hidden() {
+	println("same package only")
+}
+
+var token = "same package only"
+
+export hidden
+export { token }
+```
+
+Private declarations are usable from any file in the same package. Other
+packages use the exported bridge name, which capitalizes the first letter.
+Prefer `PascalCase` public names so the source and bridge names match.
+
+A lowercase name keeps its spelling in the bridge. A declared `PascalCase`
+name that is **not** exported is lowered (`X` becomes `x`), so a literal such
+as `point{X: 1}` fails with `unknown field X in struct literal ... but does
+have x` even in the same package. Either declare the field lowercase or export
+it: `export { X, Y }`.
+
+The rule applies to struct/class fields and methods too. Export any method
+that must be visible outside the package or satisfy a Go interface, such as
+`Error` for the `error` interface.
+
+Verified diagnostics for missing exports:
+
+```text
+# same package, field declared PascalCase but not exported
+unknown field Value in struct literal of type box, but does have value
+b.Value undefined (type *box has no field or method Value, but does have field value)
+
+# cross-package, interface fields not exported
+unknown field URL in struct literal of type models.Proxy, but does have unexported uRL
+p.URL undefined (type models.Proxy has no field or method URL, but does have unexported field uRL)
+```
+
+Add `export { Box, Value }` or `export { Proxy, URL, Source }` as appropriate.
+Real external struct literals such as `http.Client{Timeout: ...}` use the
+library's own exported fields and are unaffected.
+
+### Exported interfaces
+
+```gecko
+// library file, package model
+interface Point {
+	X: number
+	Y: number
+}
+
+interface User {
+	Name: String,
+	Age: Number
+}
+
+export { Point, X, Y, User, Name, Age }
+```
+
+```gecko
+// consumer
+import "example.com/model"
+
+var p = model.Point{X: 1, Y: 2}
+var u = model.User{Name: "Ana", Age: 30}
+println(p.X, p.Y, u.Name, u.Age)
+```
+
+Export each field individually.
+
+### Cross-package classes use a generated constructor
+
+The frontend emits an exported `New<ClassName>` helper for every class and
+rewrites calls to local class names to use it. That helper is the constructor
+for cross-package use. **Do not declare your own `New<ClassName>` function** —
+it collides with the generated one and the build fails with
+`NewPerson redeclared in this block`.
+
+```gecko
+// library file, package model
+class Person {
+	constructor(public Name: String) {}
+
+	Greet(): String {
+		return `hi ${this.Name}`
+	}
+}
+
+export { Person, Name, Greet }
+```
+
+```gecko
+// consumer, Go-style or default ES import
+import "example.com/model"
+
+func main() {
+	var p = model.NewPerson("Ana")
+	println(p.Name, p.Greet())
+}
+```
+
+Facts verified end to end:
+
+- `model.NewPerson("Ana")` works from another package.
+- Bare `model.Person("Ana")` fails with
+  `cannot convert "Ana" (untyped string constant) to type model.Person`.
+- `new model.Person("Ana")` also fails (a generated-Go syntax error) with a
+  Go-style or default ES import.
+- With a named ES import, `new Person("Ana")` is rewritten and works:
+
+```gecko
+import { Person } from "example.com/model"
+
+func main() {
+	var p = new Person("Ana")
+	println(p.Name, p.Greet())
+}
+```
+
+Bare `Person("Ana")` through a named ES import still fails. Prefer the explicit
+`model.NewPerson(...)` form: it works with every import style.
+
+Export each field and method the consumer uses. If you omit them, names are
+lowered in the bridge and the consumer sees diagnostics such as
+`p.Name undefined (type *Person has no field or method Name, but does have field name)`.
+Exporting the class alone is not enough.
+
+`gpm add` copies local sources at add time. After editing the library, refresh
+the copy with `gpm install <module>` before running the consumer.
+
+## Formatting
+
+```sh
+gecko fmt main.gk        # print formatted source to stdout
+gecko fmt -w main.gk     # rewrite in place
+gecko fmt -w .           # format every .gk below the current directory
+```
+
+`gecko fmt` uses Gecko's own printer. It preserves Gecko parentheses and braced
+case blocks. It is a syntax-aware printer, not a full normalizer: spacing such
+as `var x=1` and `x>0` can remain, and blank lines inside statement blocks may
+be collapsed. Every example in `examples/` is already in canonical `gecko fmt`
+form (`examples/check.sh` diffs formatted output against the source). Run
+`gecko fmt` without `-w` first to see the canonical output for a file. Write
+clean, tab-indented code rather than relying on `fmt` to restyle everything.
+`gecko fmt` rejects Go-isms with diagnostics; it does not auto-fix them.
+
+## Known limitations and traps
+
+- **No `struct`:** use `interface Name { Field: Type }`.
+- **No `fallthrough`:** braced case clauses make it fail with
+  `fallthrough statement out of place`.
+- **No `gecko test` in v1.0.0:** the CLI has `build`, `run`, `fmt`, `env`,
+  `version`, and `help` only. Validate with `build` and `run`.
+- **No `var` in a `for` header:** predeclare the variable.
+- **No `:=` anywhere:** including `if`, `for`, range, and `select` clauses.
+- **`select` has no parentheses,** unlike `switch`.
+- **Arrow blocks are mandatory:** `(v) => v * 2` is invalid.
+- **`fallthrough` is unsupported:** restructure braced cases; the backend reports
+  `fallthrough statement out of place`.
+- **Labels and `goto` have no Gecko-level support:** they are pass-through tokens
+  with no frontend AST node, diagnostic, or example.
+- **Ternary is only a template feature:** `a > b ? x : y` outside `${...}` is
+  rejected by the backing compiler.
+- **`try`/`catch`/`finally`/`throw` are unsupported inside function literals.**
+- **A manifest `main` may be a single file:** when it names one file, sibling
+  files in the same package are not included; run `gecko build .` and
+  `gecko run .` for the whole package.
+- **Cross-package classes use a generated constructor:** call
+  `model.NewPerson(...)`, not `model.Person(...)` or `new model.Person(...)`;
+  never declare `NewPerson` yourself.
+- **Gecko interfaces are data shapes:** do not model Go method-set interfaces
+  with them.
+- **Capitalized unexported fields are lowered:** export them or use lowercase.

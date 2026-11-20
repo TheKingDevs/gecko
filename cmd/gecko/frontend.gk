@@ -10,6 +10,7 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -444,11 +445,14 @@ type gkEdit struct {
 }
 
 type gkAnnotationScanner struct {
-	file    string
-	tokens  []gkToken
-	edits   []gkEdit
-	editing bool
-	err     error
+	file     string
+	tokens   []gkToken
+	edits    []gkEdit
+	editing  bool
+	typed    bool
+	base     int
+	fullSrc  []byte
+	err      error
 }
 
 func gkIsPunctToken(tok gkToken, text string) bool {
@@ -608,7 +612,11 @@ func gkLooksLikeTypeStart(tok gkToken) bool {
 
 func (s *gkAnnotationScanner) fail(tok gkToken, format string, args ...interface{}) {
 	if (s.err == nil) {
-		s.err = &gkError{file: s.file, line: tok.line, col: tok.col, msg: fmt.Sprintf(format, args...)}
+		line, col := tok.line, tok.col
+		if (s.fullSrc != nil) {
+			line, col = gkLineColAt(s.fullSrc, s.base+tok.offset)
+		}
+		s.err = &gkError{file: s.file, line: line, col: col, msg: fmt.Sprintf(format, args...)}
 	}
 }
 
@@ -746,6 +754,7 @@ func (s *gkAnnotationScanner) scanVar(from, to int) int {
 		s.scanVar(i+1, close)
 		return close + 1
 	}
+	explicit := false
 	for (i < to && s.err == nil) {
 		i = gkSkipTriviaIndex(s.tokens, i)
 		if (i >= to || gkIsPunctToken(s.tokens[i], ";") || gkIsPunctToken(s.tokens[i], ")")) {
@@ -757,6 +766,7 @@ func (s *gkAnnotationScanner) scanVar(from, to int) int {
 		name := s.tokens[i]
 		i = gkSkipTriviaIndex(s.tokens, i+1)
 		if (i < to && gkIsPunctToken(s.tokens[i], ":")) {
+			explicit = true
 			s.editColon(i)
 			i = gkSkipTriviaIndex(s.tokens, i+1)
 			end := gkFindTypeEnd(s.tokens, i, "=,;)}", false)
@@ -772,6 +782,10 @@ func (s *gkAnnotationScanner) scanVar(from, to int) int {
 		}
 		i = gkSkipComments(s.tokens, i)
 		if (i < to && gkIsPunctToken(s.tokens[i], "=")) {
+			if (s.typed && !explicit) {
+				s.fail(s.tokens[i], "typed mode requires explicit types: use '%s: Type'", name.text)
+				return i
+			}
 			i = gkSkipTriviaIndex(s.tokens, i+1)
 			end := gkFindExprEnd(s.tokens, i)
 			s.scan(i, end)
@@ -780,7 +794,12 @@ func (s *gkAnnotationScanner) scanVar(from, to int) int {
 		i = gkSkipComments(s.tokens, i)
 		if (i < to && gkIsPunctToken(s.tokens[i], ",")) {
 			i++
+			explicit = false
 			continue
+		}
+		if (s.typed && !explicit) {
+			s.fail(s.tokens[i], "typed mode requires explicit types: use '%s: Type'", name.text)
+			return i
 		}
 		return i
 	}
@@ -948,6 +967,10 @@ func (s *gkAnnotationScanner) scanPart(from, to int, mode gkAnnotationMode) {
 		}
 	}
 	case gkGroupArrowParams: {
+		if (s.typed) {
+			s.fail(s.tokens[first], "typed mode requires explicit types: use 'v: Type'")
+			return
+		}
 		if (name := gkNextIdent(s.tokens, first); name != "") {
 			s.edit(first, last, name+" interface{}")
 		} else {
@@ -964,19 +987,781 @@ func (s *gkAnnotationScanner) scanPart(from, to int, mode gkAnnotationMode) {
 	}
 }
 
-func gkCheckAnnotations(file string, tokens []gkToken) error {
-	s := &gkAnnotationScanner{file: file, tokens: tokens}
+// Shorthand literals are lowered only on the Go-emission path. gecko fmt
+// prints the original bytes, so JS-like array, map and object literals stay
+// verbatim in Gecko source while the backing compiler sees ordinary Go
+// composite literals with inferred or annotation-provided types.
+type gkLiteralValue struct {
+	text string
+	typ  string
+}
+
+func gkIsGoKeyword(name string) bool {
+	switch (name) {
+	case "break", "default", "func", "interface", "select", "case", "defer",
+		"go", "map", "struct", "chan", "else", "goto", "package", "switch",
+		"const", "fallthrough", "if", "range", "type", "continue", "for",
+		"import", "return", "var": {
+		return true
+	}
+	}
+	return false
+}
+
+func gkIsTriviaToken(tok gkToken) bool {
+	return tok.kind == gkTokenNewline || tok.kind == gkTokenComment
+}
+
+func gkTrimLiteralRange(tokens []gkToken, from, to int) (int, int) {
+	for (from < to && gkIsTriviaToken(tokens[from])) {
+		from++
+	}
+	for (to > from && gkIsTriviaToken(tokens[to-1])) {
+		to--
+	}
+	return from, to
+}
+
+func gkJoinLiteralTokens(tokens []gkToken, from, to int) string {
+	var out strings.Builder
+	for (i := from; i < to; i++) {
+		if (!gkIsTriviaToken(tokens[i])) {
+			out.WriteString(tokens[i].text)
+		}
+	}
+	return out.String()
+}
+
+// gkSplitLiteralEntries splits a delimited literal body on depth-zero commas.
+func gkSplitLiteralEntries(tokens []gkToken, from, to int) [][2]int {
+	entries := [][2]int{}
+	start := from
+	depth := 0
+	for (i := from; i <= to; i++) {
+		if (i < to) {
+			tok := tokens[i]
+			if (tok.kind == gkTokenPunct) {
+				switch (tok.text) {
+				case "(", "[", "{": {
+					depth++
+				}
+				case ")", "]", "}": {
+					if (depth > 0) {
+						depth--
+					}
+				}
+				case ",": {
+					if (depth > 0) {
+						continue
+					}
+				}
+				}
+			}
+			if (!(depth == 0 && gkIsPunctToken(tok, ","))) {
+				continue
+			}
+		}
+		entryStart, entryEnd := gkTrimLiteralRange(tokens, start, i)
+		if (entryStart < entryEnd) {
+			entries = append(entries, [2]int{entryStart, entryEnd})
+		}
+		start = i + 1
+	}
+	return entries
+}
+
+func gkFindLiteralColon(tokens []gkToken, from, to int) int {
+	depth := 0
+	for (i := from; i < to; i++) {
+		tok := tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]", "}": {
+			if (depth > 0) {
+				depth--
+			}
+		}
+		case ":": {
+			if (depth == 0) {
+				return i
+			}
+		}
+		}
+	}
+	return -1
+}
+
+// gkIsExprStartBefore rejects indexing, slicing and generic type brackets:
+// only a value position may begin a shorthand literal.
+func gkIsExprStartBefore(tokens []gkToken, at int) bool {
+	tok, ok := gkPrevSignificant(tokens, at)
+	if (!ok) {
+		return true
+	}
+	if (tok.kind == gkTokenIdent) {
+		return tok.text == "return"
+	}
+	if (tok.kind == gkTokenPunct) {
+		// A colon here introduces a type annotation in top-level scanning.
+		// Nested shorthand values bypass this check in lowerLiteralValue.
+		return tok.text != "]" && tok.text != ")" && tok.text != "}" && tok.text != ":"
+	}
+	return true
+}
+
+func gkPrevLiteralIndex(tokens []gkToken, at int) int {
+	for (i := at - 1; i >= 0; i--) {
+		if (!gkIsTriviaToken(tokens[i])) {
+			return i
+		}
+	}
+	return -1
+}
+
+func gkPrevDelimiter(tokens []gkToken, close int) int {
+	depth := 0
+	for (i := close; i >= 0; i--) {
+		tok := tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case ")", "]", "}": {
+			depth++
+		}
+		case "(", "[", "{": {
+			depth--
+			if (depth == 0) {
+				return i
+			}
+		}
+		}
+	}
+	return -1
+}
+
+func gkIsControlKeyword(name string) bool {
+	switch (name) {
+	case "if", "else", "for", "while", "switch", "select", "try", "catch", "finally", "do", "func", "defer", "go": {
+		return true
+	}
+	}
+	return false
+}
+
+// gkIsTypeBraceBefore recognizes inline type bodies such as the type set in
+// interface{ ~int | ~string }. Those braces are type syntax, not shorthand
+// object literals.
+func gkIsTypeBraceBefore(tokens []gkToken, at int) bool {
+	index := gkPrevLiteralIndex(tokens, at)
+	if (index < 0 || tokens[index].kind != gkTokenIdent) {
+		return false
+	}
+	switch (tokens[index].text) {
+	case "interface", "struct": {
+		return true
+	}
+	}
+	return false
+}
+
+// gkIsBlockBraceBefore rejects statement and declaration braces, which are
+// not shorthand object literals even when the surrounding text reaches the
+// literal scanner as opaque tokens.
+func gkIsBlockBraceBefore(tokens []gkToken, at int) bool {
+	index := gkPrevLiteralIndex(tokens, at)
+	if (index < 0) {
+		return false
+	}
+	tok := tokens[index]
+	switch (tok.text) {
+	case "if", "else", "for", "while", "switch", "select", "try", "catch", "finally", "do", "default", "=>", ";", "}": {
+		return true
+	}
+	case ":": {
+		label := gkPrevLiteralIndex(tokens, index)
+		return label >= 0 && (tokens[label].text == "case" || tokens[label].text == "default")
+	}
+	case ")": {
+		open := gkPrevDelimiter(tokens, index)
+		if (open < 0) {
+			return false
+		}
+		before := gkPrevLiteralIndex(tokens, open)
+		return before >= 0 && gkIsControlKeyword(tokens[before].text)
+	}
+	}
+	return false
+}
+
+// gkIsVerboseLiteralBrace recognizes the opening brace of an existing Go-style
+// composite literal such as Point{...}, []T{...}, [N]T{...} or box[T]{...}.
+// The whole literal, including nested element braces, must survive lowering.
+func gkIsVerboseLiteralBrace(tokens []gkToken, at int) bool {
+	index := gkPrevLiteralIndex(tokens, at)
+	if (index < 0) {
+		return false
+	}
+	tok := tokens[index]
+	if (tok.kind == gkTokenIdent) {
+		return !gkIsGoKeyword(tok.text) && !gkIsControlKeyword(tok.text)
+	}
+	if (tok.kind != gkTokenPunct || (tok.text != "]" && tok.text != ")")) {
+		return false
+	}
+	open := gkPrevDelimiter(tokens, index)
+	if (open < 0) {
+		return false
+	}
+	before := gkPrevLiteralIndex(tokens, open)
+	return before >= 0 && tokens[before].kind == gkTokenIdent &&
+		!gkIsGoKeyword(tokens[before].text) && !gkIsControlKeyword(tokens[before].text)
+}
+
+// gkIsVerboseArrayType recognizes the []T and [N]T prefixes used by Go-style
+// composite literals, make([]T, ...), conversions and type arguments. The
+// scanner visits the `[` before the element type, so these must stay intact
+// even when no `{` follows in the scanned expression.
+func gkIsVerboseArrayType(tokens []gkToken, open, close int) bool {
+	for (i := open + 1; i < close; i++) {
+		tok := tokens[i]
+		if (tok.kind == gkTokenPunct && (tok.text == ":" || tok.text == ",")) {
+			return false
+		}
+	}
+	next := gkSkipTriviaIndex(tokens, close+1)
+	return next < len(tokens) && gkLooksLikeTypeStart(tokens[next])
+}
+
+func gkDerefExpected(typ string) (string, bool) {
+	typ = strings.TrimSpace(typ)
+	if (strings.HasPrefix(typ, "*")) {
+		return strings.TrimSpace(typ[1:]), true
+	}
+	return typ, false
+}
+
+func gkArrayElementType(typ string) string {
+	typ = strings.TrimSpace(typ)
+	if (!strings.HasPrefix(typ, "[")) {
+		return ""
+	}
+	depth := 0
+	for (i := 0; i < len(typ); i++) {
+		switch (typ[i]) {
+		case '[': {
+			depth++
+		}
+		case ']': {
+			depth--
+			if (depth == 0) {
+				return strings.TrimSpace(typ[i+1:])
+			}
+		}
+		}
+	}
+	return ""
+}
+
+func gkMapTypeParts(typ string) (string, string, bool) {
+	typ = strings.TrimSpace(typ)
+	if (!strings.HasPrefix(typ, "map[")) {
+		return "", "", false
+	}
+	depth := 0
+	for (i := 3; i < len(typ); i++) {
+		switch (typ[i]) {
+		case '[': {
+			depth++
+		}
+		case ']': {
+			depth--
+			if (depth == 0) {
+				key := strings.TrimSpace(typ[4:i])
+				value := strings.TrimSpace(typ[i+1:])
+				return key, value, key != "" && value != ""
+			}
+		}
+		}
+	}
+	return "", "", false
+}
+
+// gkVerboseLiteralValue keeps an existing Go-style composite literal intact
+// while still supplying its type to an enclosing shorthand literal. Nested
+// shorthand entries need this because the enclosing anonymous struct type is
+// inferred from their values.
+func gkVerboseLiteralValue(tokens []gkToken, from, to int) (gkLiteralValue, bool) {
+	open := -1
+	depth := 0
+	for (i := from; i < to; i++) {
+		tok := tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[": {
+			depth++
+		}
+		case ")", "]": {
+			if (depth > 0) {
+				depth--
+			}
+		}
+		case "{": {
+			if (depth == 0) {
+				open = i
+			}
+		}
+		}
+		if (open >= 0) {
+			break
+		}
+	}
+	if (open < 0) {
+		return gkLiteralValue{}, false
+	}
+	close := gkMatchDelimiter(tokens, open)
+	if (close < 0 || close != to-1) {
+		return gkLiteralValue{}, false
+	}
+	start, end := gkTrimLiteralRange(tokens, from, open)
+	if (start >= end) {
+		return gkLiteralValue{}, false
+	}
+	if (gkIsPunctToken(tokens[start], "&")) {
+		start++
+	}
+	start, end = gkTrimLiteralRange(tokens, start, end)
+	if (start >= end) {
+		return gkLiteralValue{}, false
+	}
+	typ := gkMapTypeTokens(tokens[start:end])
+	if (typ == "") {
+		return gkLiteralValue{}, false
+	}
+	return gkLiteralValue{text: gkJoinLiteralTokens(tokens, from, to), typ: typ}, true
+}
+
+func gkIsNamedType(typ string) bool {
+	typ = strings.TrimSpace(typ)
+	if (typ == "") {
+		return false
+	}
+	for (_, part := range strings.Split(typ, ".")) {
+		if (part == "" || gkIsGoKeyword(part)) {
+			return false
+		}
+		for (_, r := range part) {
+			if (!((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func gkInferLiteralType(tokens []gkToken, from, to int) string {
+	from, to = gkTrimLiteralRange(tokens, from, to)
+	if (from >= to) {
+		return ""
+	}
+	if (gkIsPunctToken(tokens[from], "(")) {
+		if (close := gkMatchDelimiter(tokens, from); close == to-1) {
+			return gkInferLiteralType(tokens, from+1, close)
+		}
+	}
+	if (gkIsPunctToken(tokens[from], "-") || gkIsPunctToken(tokens[from], "+")) {
+		return gkInferLiteralType(tokens, from+1, to)
+	}
+	from, to = gkTrimLiteralRange(tokens, from, to)
+	if (to != from+1) {
+		return ""
+	}
+	tok := tokens[from]
+	switch (tok.kind) {
+	case gkTokenString: {
+		return "string"
+	}
+	case gkTokenChar: {
+		return "rune"
+	}
+	case gkTokenNumber: {
+		if (strings.ContainsAny(tok.text, ".eE")) {
+			return "float64"
+		}
+		return "int"
+	}
+	case gkTokenIdent: {
+		if (tok.text == "true" || tok.text == "false") {
+			return "bool"
+		}
+	}
+	}
+	return ""
+}
+
+// gkExpectedType returns the declared type for a top-level var/const
+// statement. Nested literals receive their type from the enclosing literal.
+func gkExpectedType(tokens []gkToken, from, to int) string {
+	i := gkSkipTriviaIndex(tokens, from)
+	if (i >= to || (!gkIsIdentToken(tokens[i], "var") && !gkIsIdentToken(tokens[i], "const"))) {
+		return ""
+	}
+	i = gkSkipTriviaIndex(tokens, i+1)
+	if (i < to && gkIsPunctToken(tokens[i], "(")) {
+		depth := 0
+		for (j := i + 1; j < to; j++) {
+			tok := tokens[j]
+			if (tok.kind == gkTokenPunct) {
+				switch (tok.text) {
+				case "(", "[", "{": {
+					depth++
+				}
+				case ")", "]", "}": {
+					if (depth == 0) {
+						return ""
+					}
+					depth--
+				}
+				}
+			}
+			if (depth == 0 && gkIsPunctToken(tok, ":")) {
+				end := gkFindTypeEnd(tokens, j+1, "=,;)}", false)
+				if (end > to) {
+					end = to
+				}
+				start, end := gkTrimLiteralRange(tokens, j+1, end)
+				if (start < end) {
+					return gkMapTypeTokens(tokens[start:end])
+				}
+				return ""
+			}
+		}
+		return ""
+	}
+	for (i < to) {
+		if (tokens[i].kind != gkTokenIdent) {
+			return ""
+		}
+		i = gkSkipTriviaIndex(tokens, i+1)
+		if (i >= to) {
+			return ""
+		}
+		if (gkIsPunctToken(tokens[i], ":")) {
+			end := gkFindTypeEnd(tokens, i+1, "=,;)}", false)
+			if (end > to) {
+				end = to
+			}
+			start, end := gkTrimLiteralRange(tokens, i+1, end)
+			if (start < end) {
+				return gkMapTypeTokens(tokens[start:end])
+			}
+			return ""
+		}
+		if (gkIsPunctToken(tokens[i], ",")) {
+			i++
+			continue
+		}
+		return ""
+	}
+	return ""
+}
+
+// lowerLiteralValue lowers one value. topLevel is true for values discovered
+// by scanLiterals; nested values already have a known value context and must
+// not be rejected by the statement-level type and block checks.
+func (s *gkAnnotationScanner) lowerLiteralValue(tokens []gkToken, from, to int, expected string, topLevel, opaque bool) (gkLiteralValue, bool) {
+	from, to = gkTrimLiteralRange(tokens, from, to)
+	if (from >= to) {
+		return gkLiteralValue{}, false
+	}
+	tok := tokens[from]
+	if (!topLevel) {
+		if (value, ok := gkVerboseLiteralValue(tokens, from, to); ok) {
+			return value, true
+		}
+	}
+	if (tok.kind == gkTokenPunct && (tok.text == "[" || tok.text == "{")) {
+		close := gkMatchDelimiter(tokens, from)
+		if (close < 0 || close >= to) {
+			s.fail(tok, "unterminated shorthand literal")
+			return gkLiteralValue{}, false
+		}
+		if (tok.text == "[") {
+			if (gkIsVerboseArrayType(tokens, from, close)) {
+				return gkLiteralValue{}, false
+			}
+			if (topLevel && !gkIsExprStartBefore(tokens, from)) {
+				return gkLiteralValue{}, false
+			}
+			return s.lowerArrayLiteral(tokens, from, close, expected)
+		}
+		if (topLevel && (gkIsVerboseLiteralBrace(tokens, from) || gkIsBlockBraceBefore(tokens, from) || gkIsTypeBraceBefore(tokens, from))) {
+			return gkLiteralValue{}, false
+		}
+		return s.lowerObjectLiteral(tokens, from, close, expected)
+	}
+	text := gkJoinLiteralTokens(tokens, from, to)
+	if (opaque) {
+		return gkLiteralValue{text: text, typ: strings.TrimSpace(expected)}, true
+	}
+	typ := strings.TrimSpace(expected)
+	if (typ == "") {
+		typ = gkInferLiteralType(tokens, from, to)
+	}
+	if (typ == "") {
+		s.fail(tok, "cannot infer type for shorthand literal value: add an explicit type")
+		return gkLiteralValue{}, false
+	}
+	return gkLiteralValue{text: text, typ: typ}, true
+}
+
+func (s *gkAnnotationScanner) lowerArrayLiteral(tokens []gkToken, open, close int, expected string) (gkLiteralValue, bool) {
+	base, pointer := gkDerefExpected(expected)
+	elementType := gkArrayElementType(base)
+	entries := gkSplitLiteralEntries(tokens, open+1, close)
+	if (len(entries) == 0) {
+		if (base == "") {
+			s.fail(tokens[open], "cannot infer type for empty array literal")
+			return gkLiteralValue{}, false
+		}
+		text := base + "{}"
+		if (pointer) {
+			text = "&" + text
+		}
+		return gkLiteralValue{text: text, typ: expected}, true
+	}
+	values := []gkLiteralValue{}
+	for (_, entry := range entries) {
+		value, ok := s.lowerLiteralValue(tokens, entry[0], entry[1], elementType, false, false)
+		if (!ok) {
+			return gkLiteralValue{}, false
+		}
+		values = append(values, value)
+	}
+	arrayType := base
+	if (arrayType == "") {
+		arrayType = "[]" + values[0].typ
+		for (_, value := range values[1:]) {
+			if (value.typ != values[0].typ) {
+				s.fail(tokens[entries[1][0]], "shorthand array literal elements must have the same type")
+				return gkLiteralValue{}, false
+			}
+		}
+	}
+	parts := []string{}
+	for (_, value := range values) {
+		parts = append(parts, value.text)
+	}
+	text := arrayType + "{" + strings.Join(parts, ", ") + "}"
+	if (pointer) {
+		text = "&" + text
+	}
+	typ := expected
+	if (typ == "") {
+		typ = arrayType
+	}
+	return gkLiteralValue{text: text, typ: typ}, true
+}
+
+func (s *gkAnnotationScanner) lowerObjectLiteral(tokens []gkToken, open, close int, expected string) (gkLiteralValue, bool) {
+	base, pointer := gkDerefExpected(expected)
+	keyExpected, valueExpected, isMap := gkMapTypeParts(base)
+	named := (!isMap && base != "" && gkIsNamedType(base))
+	entries := gkSplitLiteralEntries(tokens, open+1, close)
+	if (!isMap && !named && len(entries) > 0) {
+		first := entries[0]
+		colon := gkFindLiteralColon(tokens, first[0], first[1])
+		if (colon < 0) {
+			s.fail(tokens[first[0]], "shorthand object entries require ':': use name: value")
+			return gkLiteralValue{}, false
+		}
+		keyStart, keyEnd := gkTrimLiteralRange(tokens, first[0], colon)
+		if (keyStart < keyEnd && (tokens[keyStart].kind == gkTokenString || tokens[keyStart].kind == gkTokenNumber)) {
+			isMap = true
+		}
+	}
+	if (len(entries) == 0) {
+		typ := base
+		if (isMap && typ == "") {
+			s.fail(tokens[open], "cannot infer type for empty map literal")
+			return gkLiteralValue{}, false
+		}
+		if (typ == "") {
+			typ = "struct{}"
+		}
+		text := typ + "{}"
+		if (pointer) {
+			text = "&" + text
+		}
+		return gkLiteralValue{text: text, typ: typ}, true
+	}
+	mapParts := []string{}
+	objectParts := []string{}
+	fields := []string{}
+	keyType, valueType := keyExpected, valueExpected
+	for (index, entry := range entries) {
+		colon := gkFindLiteralColon(tokens, entry[0], entry[1])
+		if (colon < 0) {
+			s.fail(tokens[entry[0]], "shorthand object entries require ':': use name: value")
+			return gkLiteralValue{}, false
+		}
+		keyStart, keyEnd := gkTrimLiteralRange(tokens, entry[0], colon)
+		valueStart, valueEnd := gkTrimLiteralRange(tokens, colon+1, entry[1])
+		if (keyStart >= keyEnd || valueStart >= valueEnd) {
+			s.fail(tokens[entry[0]], "shorthand object entries require a key and a value")
+			return gkLiteralValue{}, false
+		}
+		if (isMap) {
+			keyToken := tokens[keyStart]
+			keyText := gkJoinLiteralTokens(tokens, keyStart, keyEnd)
+			if (keyType == "") {
+				keyType = gkInferLiteralType(tokens, keyStart, keyEnd)
+			}
+			if (keyType == "") {
+				s.fail(keyToken, "cannot infer map key type")
+				return gkLiteralValue{}, false
+			}
+			if (keyToken.kind == gkTokenIdent) {
+				if (keyType != "string") {
+					s.fail(keyToken, "map keys must be literals or strings")
+					return gkLiteralValue{}, false
+				}
+				keyText = strconv.Quote(keyToken.text)
+			}
+			value, ok := s.lowerLiteralValue(tokens, valueStart, valueEnd, valueExpected, false, false)
+			if (!ok) {
+				return gkLiteralValue{}, false
+			}
+			if (valueType == "") {
+				valueType = value.typ
+			}
+			if (valueExpected == "" && value.typ != valueType) {
+				s.fail(tokens[valueStart], "shorthand map values must have the same type")
+				return gkLiteralValue{}, false
+			}
+			mapParts = append(mapParts, keyText+": "+value.text)
+			continue
+		}
+		if (tokens[keyStart].kind != gkTokenIdent) {
+			s.fail(tokens[keyStart], "shorthand object keys must be identifiers")
+			return gkLiteralValue{}, false
+		}
+		value, ok := s.lowerLiteralValue(tokens, valueStart, valueEnd, "", false, named)
+		if (!ok) {
+			return gkLiteralValue{}, false
+		}
+		name := tokens[keyStart].text
+		objectParts = append(objectParts, name+": "+value.text)
+		if (!named) {
+			fields = append(fields, name+" "+value.typ)
+		}
+		_ = index
+	}
+	typ := base
+	if (isMap) {
+		if (typ == "") {
+			typ = "map[" + keyType + "]" + valueType
+		}
+		text := typ + "{" + strings.Join(mapParts, ", ") + "}"
+		if (pointer) {
+			text = "&" + text
+		}
+		return gkLiteralValue{text: text, typ: typ}, true
+	}
+	if (typ == "") {
+		typ = "struct{ " + strings.Join(fields, "; ") + " }"
+	}
+	text := typ + "{" + strings.Join(objectParts, ", ") + "}"
+	if (pointer) {
+		text = "&" + text
+	}
+	return gkLiteralValue{text: text, typ: typ}, true
+}
+
+func (s *gkAnnotationScanner) scanLiterals(from, to int) {
+	for (i := from; i < to && s.err == nil;) {
+		start := i
+		end := to
+		depth := 0
+		for (j := i; j < to; j++) {
+			tok := s.tokens[j]
+			if (tok.kind == gkTokenNewline && depth == 0) {
+				end = j
+				break
+			}
+			if (gkIsTriviaToken(tok)) {
+				continue
+			}
+			if (tok.kind != gkTokenPunct) {
+				continue
+			}
+			switch (tok.text) {
+			case "(", "[", "{": {
+				depth++
+			}
+			case ")", "]", "}": {
+				if (depth > 0) {
+					depth--
+				}
+			}
+			case ";": {
+				if (depth == 0) {
+					end = j
+					break
+				}
+			}
+			}
+		}
+		expected := gkExpectedType(s.tokens, start, end)
+		for (j := start; j < end && s.err == nil;) {
+			tok := s.tokens[j]
+			if (tok.kind != gkTokenPunct || (tok.text != "[" && tok.text != "{")) {
+				j++
+				continue
+			}
+			close := gkMatchDelimiter(s.tokens, j)
+			if (close < 0 || close >= end) {
+				j++
+				continue
+			}
+			if (tok.text == "{" && (gkIsVerboseLiteralBrace(s.tokens, j) || gkIsTypeBraceBefore(s.tokens, j))) {
+				j = close + 1
+				continue
+			}
+			value, ok := s.lowerLiteralValue(s.tokens, j, close+1, expected, true, false)
+			if (!ok) {
+				j++
+				continue
+			}
+			s.edit(j, close+1, value.text)
+			j = close + 1
+		}
+		i = end + 1
+	}
+}
+
+func gkCheckAnnotations(file string, src []byte, tokens []gkToken, typed bool) error {
+	s := &gkAnnotationScanner{file: file, tokens: tokens, typed: typed, fullSrc: src}
 	s.scan(0, len(tokens))
 	return s.err
 }
 
-func gkLowerAnnotations(src []byte, file string) ([]byte, error) {
+func gkLowerAnnotations(src []byte, file string, base int, fullSrc []byte) ([]byte, error) {
 	tokens := gkTokenize(src)
-	s := &gkAnnotationScanner{file: file, tokens: tokens, editing: true}
+	s := &gkAnnotationScanner{file: file, tokens: tokens, editing: true, base: base, fullSrc: fullSrc}
 	s.scan(0, len(tokens))
+	s.scanLiterals(0, len(tokens))
 	if (s.err != nil) {
 		return nil, s.err
 	}
+	sort.SliceStable(s.edits, func(i, j int) bool { return s.edits[i].start < s.edits[j].start })
 	var out strings.Builder
 	last := 0
 	for (_, edit := range s.edits) {
@@ -1446,9 +2231,17 @@ type gkParser struct {
 	src    []byte
 	tokens []gkToken
 	pos    int
+	typed  bool
 }
 
 func gkParse(src []byte, file string) (*gkFile, error) {
+	return gkParseWithMode(src, file, false)
+}
+
+// gkParseWithMode parses sources for a manifest type mode. Common mode keeps
+// inference; typed mode requires explicit types on every declaration and
+// arrow parameter. Formatting always uses gkParse so it stays mode-agnostic.
+func gkParseWithMode(src []byte, file string, typed bool) (*gkFile, error) {
 	lexer := gkNewLexer(src)
 	var tokens []gkToken
 	for () {
@@ -1458,7 +2251,7 @@ func gkParse(src []byte, file string) (*gkFile, error) {
 			break
 		}
 	}
-	p := &gkParser{file: file, src: src, tokens: tokens}
+	p := &gkParser{file: file, src: src, tokens: tokens, typed: typed}
 	return p.parseFile()
 }
 
@@ -1467,7 +2260,7 @@ func (p *gkParser) fail(tok gkToken, format string, args ...interface{}) error {
 }
 
 func (p *gkParser) checkAnnotations(tokens []gkToken) error {
-	return gkCheckAnnotations(p.file, tokens)
+	return gkCheckAnnotations(p.file, p.src, tokens, p.typed)
 }
 
 func (p *gkParser) cur() gkToken {
@@ -2657,7 +3450,7 @@ func (p *gkPrinter) raw(tokens []gkToken) {
 			}
 			return
 		}
-		lowered, err := gkLowerAnnotations(text, p.file)
+		lowered, err := gkLowerAnnotations(text, p.file, start, p.src)
 		if (err != nil) {
 			if (p.err == nil) {
 				p.err = err

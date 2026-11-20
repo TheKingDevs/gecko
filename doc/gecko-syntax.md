@@ -181,7 +181,33 @@ bridge emits a backing struct internally, but that is not visible in Gecko
 source.
 
 Inferred declarations stay valid when there is no type to write:
-`var name = "gecko"` is still accepted.
+`var name = "gecko"` is still accepted. In `"type": "typed"` projects the
+build and run paths require an explicit type at these inferred points instead;
+see [Project manifest](#project-manifest).
+
+## Shorthand literals
+
+Arrays, maps and objects accept JavaScript-style shorthand next to the existing
+Go-style composite literals:
+
+```gecko
+var fruits = ["apple", "banana"]
+var scores = {"ana": 20, "bia": 25}
+var ana = {name: "ana", age: 20, admin: true}
+var users = [{name: "ana", age: 20}, {name: "bia", age: 25}]
+var cid: user = {name: "cid", age: 30}
+```
+
+Shorthand arrays lower to `[]T{...}`, shorthand maps to `map[K]V{...}`, and
+shorthand objects to an anonymous `struct{...}` unless an explicit named type
+is expected. With an expected named type the object uses that type instead.
+Without expected type `{}` is an empty object; use `map[K]V{}` or an annotation
+to get an empty map. Keys in shorthand objects must be identifiers followed by
+`:`; map keys must be quoted or parenthesized.
+
+The verbose forms are still valid Gecko source: `[]int{1, 2}`,
+`map[string]int{"ana": 20}` and `Point{X: 1, Y: 2}`. `gecko fmt` preserves all
+of these spellings; shorthand is expanded only when Go is emitted.
 
 ## Template strings
 
@@ -397,6 +423,25 @@ Gecko's familiar type names are mapped to the backing Go types:
 Composite and generic types keep their structure; only the element names are
 mapped. The mapping belongs to the backend bridge and does not change Gecko
 source syntax.
+
+## Project manifest
+
+`gecko.json` is required by every `gecko` build/run command and by every `gpm`
+command except `version` and `help`. `gpm init` writes the base keys `name`,
+`version`, `description`, `main`, `type` and `scripts`; `dependencies` and
+`devDependencies` are added by `gpm add`/`gpm install`.
+
+The optional `type` field accepts `"common"` or `"typed"`:
+
+- `"common"` is the default when the field is missing. Types may be inferred,
+  so `var name = "gecko"` is valid.
+- `"typed"` rejects inferred `var`/`const` declarations and untyped arrow
+  parameters during build and run. Write `var name: string = "gecko"` and
+  `(v: int) => { ... }` instead.
+
+Invalid values fail with a manifest diagnostic naming the file and listing the
+valid choices. `gecko fmt` is mode-independent and never expands shorthand
+literals, so formatted files remain byte-for-byte idempotent.
 
 ## Errors
 

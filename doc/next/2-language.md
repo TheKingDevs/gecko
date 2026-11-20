@@ -136,3 +136,28 @@ variables, expressions, string expressions and ternaries in `print`,
 string('a')     // "a"
 string(97)      // invalid: 97 is not a rune constant
 ```
+
+### Shorthand collection and object literals
+
+Gecko accepts JavaScript-style literals alongside the existing Go-style
+composite literals. Shorthand is lowered only when emitting Go; `gecko fmt`
+keeps the Gecko spelling unchanged.
+
+```gecko
+var fruits = ["apple", "banana"]                 // []string
+var scores = {"ana": 20, "bia": 25}               // map[string]int
+var ana = {name: "ana", age: 20, admin: true}      // anonymous struct
+var cid: user = {name: "cid", age: 30, admin: false}
+```
+
+An object literal with identifier keys becomes an anonymous Go struct when no
+named type is known; with an explicit expected type it becomes that named type.
+A map literal uses quoted or parenthesized keys. Without expected type, `{}` is
+an empty object; use `map[K]V{}` or an annotation for an empty map. Verbose forms
+such as `[]int{1, 2}`, `map[string]int{"ana": 20}` and `Point{X: 1, Y: 2}` keep
+working.
+
+The `"type"` field in `gecko.json` controls strict typing. `"typed"` requires
+explicit types on inferred `var`/`const` declarations and arrow parameters;
+`"common"` (the default when the field is missing) keeps inference such as
+`var name = "bia"`.
