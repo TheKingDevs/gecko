@@ -87,6 +87,13 @@ specific exported names into scope. The two forms can be combined, repeated
 imports from the same module are allowed, and duplicate names are diagnosed.
 Go-style `import "path"` and `import alias "path"` remain valid.
 
+A semicolon is now an optional statement terminator. Newlines still separate
+statements, but `var total = 0;`, `println(total);` and
+`if (ok) { println("yes") };` are accepted as well. Empty semicolons are
+ignored, and the semicolons inside `for (i = 0; i < 10; i++)` keep their usual
+loop-header meaning. `gecko fmt` preserves statement terminators; redundant
+empty semicolons are normalized away.
+
 <!-- github.com/TheKingDevs/gecko/issue/12854 -->
 
 Gecko 1.28 allows [omitting the type](/ref/spec#Omitting_composite_literal_types)

@@ -60,6 +60,11 @@ default: {
   statement in the generated Go code.
 - `:=` is not Gecko syntax. Declare with `var name = value` and reassign with
   `=`. This also applies to range headers: write `for (i, v = range xs)`.
+- A semicolon (`;`) is an optional statement terminator. It may end a simple
+  statement, a declaration or a braced statement, and empty semicolons are
+  ignored. Semicolons inside `for (...;...;...)` headers keep their Go meaning.
+  `gecko fmt` preserves terminators attached to statements and declarations;
+  redundant empty semicolons are normalized away.
 - `print`, `println` and `input` are native. No `fmt` import is needed;
   `input("prompt")` reads a full line from stdin and returns it as a string.
   The prompt is optional, so `input()` is also valid.
@@ -76,6 +81,30 @@ default: {
 - The rule applies to every `.gk` source compiled by `gecko build` or
   `gecko run`, including sources copied from installed packages. The
   reskinned Go toolchain under `src/` is build machinery and is exempt.
+
+## Statements and semicolons
+
+Statements are normally separated by newlines. A `;` may be used as an
+explicit terminator instead, so both spellings below are valid Gecko:
+
+```gecko
+var total = 0
+var total = 0;
+
+total += 1
+total += 1;
+
+if (total > 0) { println(total) }
+if (total > 0) { println(total) };
+```
+
+A trailing semicolon is accepted after declarations, simple statements and
+braced statements (`if`, `for`, `while`, `switch`, `try`, function literals and
+bare blocks). Leading or repeated semicolons are treated as empty statements.
+`gecko fmt` keeps the terminators attached to statements and declarations, so
+formatting is byte-for-byte idempotent either way; extra empty semicolons are
+normalized away. The semicolons in a `for` header are part of the loop syntax,
+not statement terminators.
 
 ## Imports
 

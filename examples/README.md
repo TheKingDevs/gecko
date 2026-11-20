@@ -42,6 +42,7 @@ O comando também faz parte de `make test`.
 | `generics.gk` | funções e tipos genéricos com `T: Constraint`, constraints, campos tipados |
 | `errors.gk` | retorno `error`, receiver tipado, `errors.New` com template string, `panic`, `recover`, `defer` |
 | `try_catch.gk` | `try`/`catch`/`finally`, `throw`, template strings em mensagens de erro |
+| `semicolons.gk` | `;` opcional como terminador, instruções vazias, `for (...;...;...)`, declarações e blocos com `;` |
 | `concurrency.gk` | goroutines, canais, `sync.WaitGroup`, `sync.Mutex`, `select` com blocos |
 | `es_imports.gk` | imports ES-like: `import x from "y"`, `import { a, b } from "c"`, `import a, { b, c } from "d"` |
 | `stdlib.gk` | import com alias, `math`, `sort`, `strconv`, `strings`, `time` |

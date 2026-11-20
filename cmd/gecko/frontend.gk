@@ -1145,7 +1145,7 @@ func gkESImportEnd(tokens []gkToken, from int) int {
 		}
 		case ";": {
 			if (depth == 0) {
-				return i + 1
+				return i
 			}
 		}
 		}
@@ -1371,6 +1371,7 @@ func gkBuildNameMap(files []*gkFile) (*gkNameMap, error) {
 
 type gkBlock struct {
 	stmts []gkStmt
+	term  []gkToken
 }
 
 func (*gkBlock) gkStmtNode() {}
@@ -1415,6 +1416,7 @@ func (*gkTry) gkStmtNode() {}
 
 type gkThrow struct {
 	tokens []gkToken
+	term   []gkToken
 }
 
 func (*gkThrow) gkStmtNode() {}
@@ -1423,6 +1425,7 @@ type gkSwitch struct {
 	tag   []gkToken
 	cases []*gkCase
 	sel   bool
+	term  []gkToken
 }
 
 func (*gkSwitch) gkStmtNode() {}
@@ -1620,10 +1623,27 @@ func gkIsDeclStart(tokens []gkToken, pos int, keyword string) bool {
 	return false
 }
 
+func gkIsSemi(tok gkToken) bool {
+	return tok.kind == gkTokenPunct && tok.text == ";"
+}
+
+// gkConsumeSemi consumes a trailing semicolon, which Gecko treats as an
+// optional statement terminator. The token is kept in the AST so gecko fmt can
+// preserve the spelling.
+func (p *gkParser) gkConsumeSemi() []gkToken {
+	if (gkIsSemi(p.cur())) {
+		return []gkToken{p.advance()}
+	}
+	return nil
+}
+
 func (p *gkParser) parseFile() (*gkFile, error) {
 	file := &gkFile{file: p.file}
 	for (p.cur().kind != gkTokenEOF) {
 		p.skipNewlines()
+		for (gkIsSemi(p.cur())) {
+			p.advance()
+		}
 		if (p.cur().kind == gkTokenEOF) {
 			break
 		}
@@ -1665,12 +1685,17 @@ func (p *gkParser) parseFile() (*gkFile, error) {
 			}
 		}
 		start := p.pos
-		depth := 0
+		depth, paren, bracket := 0, 0, 0
 		for (p.cur().kind != gkTokenEOF) {
 			tok := p.cur()
-			if (depth == 0 && tok.kind == gkTokenIdent &&
+			top := depth == 0 && paren == 0 && bracket == 0
+			if (top && tok.kind == gkTokenIdent &&
 				(tok.text == "func" || tok.text == "export" || tok.text == "interface" || tok.text == "class") &&
 				gkIsDeclStart(p.tokens, p.pos, tok.text)) {
+				break
+			}
+			if (top && gkIsSemi(tok)) {
+				p.advance()
 				break
 			}
 			p.advance()
@@ -1678,6 +1703,14 @@ func (p *gkParser) parseFile() (*gkFile, error) {
 				depth++
 			} else if (tok.kind == gkTokenPunct && tok.text == "}") {
 				depth--
+			} else if (tok.kind == gkTokenPunct && tok.text == "(") {
+				paren++
+			} else if (tok.kind == gkTokenPunct && tok.text == ")") {
+				paren--
+			} else if (tok.kind == gkTokenPunct && tok.text == "[") {
+				bracket++
+			} else if (tok.kind == gkTokenPunct && tok.text == "]") {
+				bracket--
 			}
 		}
 		header := p.tokens[start:p.pos]
@@ -1750,6 +1783,7 @@ func (p *gkParser) parseExport() (*gkDecl, error) {
 	if (len(names) == 0) {
 		return nil, p.fail(p.cur(), "export list cannot be empty")
 	}
+	p.gkConsumeSemi()
 	return &gkDecl{kind: gkDeclExport, raw: p.tokens[start:p.pos], exp: &gkExport{names: names}}, nil
 }
 
@@ -1830,6 +1864,7 @@ func (p *gkParser) parseInterface() (*gkDecl, error) {
 	if (err != nil) {
 		return nil, err
 	}
+	p.gkConsumeSemi()
 	return &gkDecl{kind: gkDeclInterface, raw: p.tokens[start:p.pos], iface: &gkInterface{name: name, typeParams: typeParams, fields: fields}}, nil
 }
 
@@ -1986,6 +2021,7 @@ func (p *gkParser) parseClass() (*gkDecl, error) {
 		}
 		if (p.cur().kind == gkTokenPunct && p.cur().text == "}") {
 			p.advance()
+			p.gkConsumeSemi()
 			return &gkDecl{kind: gkDeclClass, raw: p.tokens[start:p.pos], class: class}, nil
 		}
 		if (p.cur().kind != gkTokenIdent) {
@@ -2120,8 +2156,12 @@ func (p *gkParser) parseBlock() (*gkBlock, error) {
 	block := &gkBlock{}
 	for (p.cur().kind != gkTokenEOF) {
 		p.skipNewlines()
+		for (gkIsSemi(p.cur())) {
+			p.advance()
+		}
 		if (p.cur().kind == gkTokenPunct && p.cur().text == "}") {
 			p.advance()
+			block.term = p.gkConsumeSemi()
 			return block, nil
 		}
 		stmt, err := p.parseStmt()
@@ -2175,7 +2215,11 @@ func (p *gkParser) parseStmt() (gkStmt, error) {
 	depth := 0
 	for (p.cur().kind != gkTokenEOF) {
 		tok := p.cur()
-		if (depth == 0 && (tok.kind == gkTokenNewline || tok.text == ";")) {
+		if (depth == 0 && tok.kind == gkTokenNewline) {
+			break
+		}
+		if (depth == 0 && gkIsSemi(tok)) {
+			p.advance()
 			break
 		}
 		if (depth == 0 && tok.kind == gkTokenPunct && tok.text == "}") {
@@ -2367,7 +2411,7 @@ func (p *gkParser) parseThrow() (*gkThrow, error) {
 	if (err := p.checkAnnotations(tokens); err != nil) {
 		return nil, err
 	}
-	return &gkThrow{tokens: tokens}, nil
+	return &gkThrow{tokens: tokens, term: p.gkConsumeSemi()}, nil
 }
 
 func (p *gkParser) parseFor() (*gkFor, error) {
@@ -2428,6 +2472,7 @@ func (p *gkParser) parseSwitch() (*gkSwitch, error) {
 		}
 		if (p.cur().kind == gkTokenPunct && p.cur().text == "}") {
 			p.advance()
+			node.term = p.gkConsumeSemi()
 			return node, nil
 		}
 		caseTok := p.cur()
@@ -3438,6 +3483,9 @@ func (p *gkPrinter) block(block *gkBlock, indent string) {
 	p.stmts(block.stmts, indent+"\t")
 	p.out.WriteString(indent)
 	p.out.WriteByte('}')
+	if (!p.goMode && len(block.term) > 0) {
+		p.raw(block.term)
+	}
 }
 
 func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
@@ -3538,6 +3586,9 @@ func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
 		} else {
 			p.out.WriteString("throw ")
 			p.raw(node.tokens)
+			if (len(node.term) > 0) {
+				p.raw(node.term)
+			}
 		}
 	}
 	case *gkSwitch: {
@@ -3574,6 +3625,9 @@ func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
 		}
 		p.out.WriteString(indent)
 		p.out.WriteByte('}')
+		if (!p.goMode && len(node.term) > 0) {
+			p.raw(node.term)
+		}
 	}
 	}
 }
