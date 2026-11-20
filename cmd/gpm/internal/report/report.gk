@@ -8,6 +8,7 @@ package report
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,11 +19,15 @@ import (
 const (
 	defaultVersion = "1.0.0"
 
-	colorReset = "\x1b[0m"
-	colorBold  = "\x1b[1m"
-	colorDim   = "\x1b[2m"
-	colorGreen = "\x1b[32m"
-	colorCyan  = "\x1b[36m"
+	colorReset  = "\x1b[0m"
+	colorBold   = "\x1b[1m"
+	colorDim    = "\x1b[2m"
+	colorRed    = "\x1b[31m"
+	colorGreen  = "\x1b[32m"
+	colorYellow = "\x1b[33m"
+	colorCyan   = "\x1b[36m"
+
+	auditWidth = 78
 )
 
 // installReport renders add/install output in the pnpm style: progress lines,
@@ -237,4 +242,219 @@ func (r *InstallReport) printReportGroup(label string, entries []InstallReportEn
 			fmt.Printf("%s %s %s\n", r.paint(colorGreen, "+"), entry.name, r.paint(colorDim, entry.version))
 		}
 	}
+}
+
+// PrintAuditReport renders the vulnerability part of gpm verify in the same
+// boxed style pnpm uses for audit results. Colors follow the same terminal and
+// GPM_COLOR rules as install progress.
+func PrintAuditReport(vulns []domain.Vulnerability, checked int, auditErr error) {
+	if (checked == 0) {
+		return
+	}
+	title, titleColor := auditTitle(vulns, auditErr)
+	fmt.Println()
+	fmt.Println(auditPaint(colorDim, auditBorder("╭", "─", "╮")))
+	fmt.Println(auditLine(auditCenter(truncateRunes(title, auditWidth-4), auditWidth-4), colorBold+titleColor))
+	fmt.Println(auditLine("", ""))
+	fmt.Println(auditLine("Checked "+strconv.Itoa(checked)+" registry package(s) with OSV", colorDim))
+	if (auditErr != nil) {
+		message := "Advisory lookup incomplete: " + strings.Join(strings.Fields(auditErr.Error()), " ")
+		fmt.Println(auditLine("", ""))
+		fmt.Println(auditLine(truncateRunes(message, auditWidth-4), colorYellow))
+	}
+	if (len(vulns) > 0) {
+		fmt.Println(auditBorder("├", "─", "┤"))
+		for (i, vulnerability := range vulns) {
+			if (i > 0) {
+				fmt.Println(auditBorder("├", "─", "┤"))
+			}
+			printAuditVulnerability(vulnerability)
+		}
+	}
+	fmt.Println(auditPaint(colorDim, auditBorder("╰", "─", "╯")))
+}
+
+func printAuditVulnerability(vulnerability domain.Vulnerability) {
+	label := auditSeverityLabel(vulnerability.Severity)
+	title := vulnerability.ID
+	if (len(vulnerability.Aliases) > 0) {
+		title += " · " + strings.Join(vulnerability.Aliases, ", ")
+	}
+	fmt.Println(auditLine("", ""))
+	fmt.Println(auditLine(truncateRunes(title, auditWidth-4), colorBold+auditSeverityColor(label)))
+	fmt.Println(auditLine("", ""))
+	fmt.Println(auditLine("Package:  "+vulnerability.Package+"@"+vulnerability.Version, ""))
+	fmt.Println(auditLine("Severity: "+label, auditSeverityColor(label)))
+	if (vulnerability.FixVersion != "") {
+		fmt.Println(auditLine("Fix:      update to "+vulnerability.FixVersion, colorGreen))
+	}
+	if (vulnerability.URL != "") {
+		fmt.Println(auditLine("Advisory: "+vulnerability.URL, colorDim))
+	}
+	fmt.Println(auditLine("", ""))
+	for (_, line := range auditWrap(vulnerability.Summary, auditWidth-4)) {
+		fmt.Println(auditLine(line, ""))
+	}
+	fmt.Println(auditLine("", ""))
+}
+
+func auditTitle(vulns []domain.Vulnerability, auditErr error) (string, string) {
+	if (auditErr != nil && len(vulns) == 0) {
+		return "Vulnerability check unavailable", colorYellow
+	}
+	if (len(vulns) == 0) {
+		return "No known vulnerabilities found", colorGreen
+	}
+	title := "1 vulnerability found"
+	if (len(vulns) != 1) {
+		title = strconv.Itoa(len(vulns)) + " vulnerabilities found"
+	}
+	counts := map[string]int{}
+	for (_, vulnerability := range vulns) {
+		counts[auditSeverityLabel(vulnerability.Severity)]++
+	}
+	parts := []string{}
+	for (_, level := range []string{"critical", "high", "moderate", "low", "unknown"}) {
+		if (count := counts[level]; count > 0) {
+			parts = append(parts, strconv.Itoa(count)+" "+level)
+		}
+	}
+	if (len(parts) > 0) {
+		title += " (" + strings.Join(parts, ", ") + ")"
+	}
+	return title, auditSeverityColor(auditHighestSeverity(vulns))
+}
+
+func auditHighestSeverity(vulns []domain.Vulnerability) string {
+	best := "unknown"
+	for (_, vulnerability := range vulns) {
+		label := auditSeverityLabel(vulnerability.Severity)
+		if (auditSeverityRank(label) > auditSeverityRank(best)) {
+			best = label
+		}
+	}
+	return best
+}
+
+func auditSeverityRank(severity string) int {
+	switch (severity) {
+	case "critical": {
+		return 5
+	}
+	case "high": {
+		return 4
+	}
+	case "moderate": {
+		return 3
+	}
+	case "low": {
+		return 2
+	}
+	default: {
+		return 1
+	}
+	}
+}
+
+func auditSeverityLabel(severity string) string {
+	switch (strings.ToLower(strings.TrimSpace(severity))) {
+	case "critical", "high", "low": {
+		return strings.ToLower(strings.TrimSpace(severity))
+	}
+	case "medium", "moderate": {
+		return "moderate"
+	}
+	default: {
+		return "unknown"
+	}
+	}
+}
+
+func auditSeverityColor(severity string) string {
+	switch (severity) {
+	case "critical", "high": {
+		return colorRed
+	}
+	case "moderate", "low": {
+		return colorYellow
+	}
+	default: {
+		return colorDim
+	}
+	}
+}
+
+func auditPaint(code string, text string) string {
+	if (!useColor() || code == "") {
+		return text
+	}
+	return code + text + colorReset
+}
+
+func auditBorder(left string, fill string, right string) string {
+	return left + strings.Repeat(fill, auditWidth-2) + right
+}
+
+func auditLine(text string, code string) string {
+	return "│ " + auditPaint(code, padRunes(truncateRunes(text, auditWidth-4), auditWidth-4)) + " │"
+}
+
+func padRunes(text string, width int) string {
+	length := len([]rune(text))
+	if (length >= width) {
+		return text
+	}
+	return text + strings.Repeat(" ", width-length)
+}
+
+func auditCenter(text string, width int) string {
+	length := len([]rune(text))
+	if (length >= width) {
+		return text
+	}
+	padding := (width - length) / 2
+	return strings.Repeat(" ", padding) + text + strings.Repeat(" ", width-length-padding)
+}
+
+func truncateRunes(text string, width int) string {
+	runes := []rune(text)
+	if (len(runes) <= width) {
+		return text
+	}
+	if (width <= 1) {
+		return string(runes[:width])
+	}
+	return string(runes[:width-1]) + "…"
+}
+
+func auditWrap(text string, width int) []string {
+	words := strings.Fields(text)
+	if (len(words) == 0) {
+		return []string{""}
+	}
+	lines := []string{}
+	current := ""
+	for (_, word := range words) {
+		candidate := word
+		if (current != "") {
+			candidate = current + " " + word
+		}
+		if (len([]rune(candidate)) <= width) {
+			current = candidate
+			continue
+		}
+		if (current != "") {
+			lines = append(lines, current)
+			current = ""
+		}
+		for (len([]rune(word)) > width) {
+			lines = append(lines, string([]rune(word)[:width]))
+			word = string([]rune(word)[width:])
+		}
+		current = word
+	}
+	if (current != "") {
+		lines = append(lines, current)
+	}
+	return lines
 }

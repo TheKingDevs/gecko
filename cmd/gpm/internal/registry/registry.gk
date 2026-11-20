@@ -6,16 +6,20 @@
 package registry
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gecko.local/bootstrap/cmd/gpm/internal/domain"
@@ -26,6 +30,7 @@ const (
 	goModuleIndex    = "https://index.golang.org"
 	goSumDB          = "https://sum.golang.org"
 	pkgGoDevAPI      = "https://pkg.go.dev/v1"
+	osvAPI           = "https://api.osv.dev/v1"
 )
 
 func RegistryBase() string {
@@ -107,6 +112,466 @@ func FetchModuleSums(module, version string) (string, string) {
 		}
 	}
 	return sum, modSum
+}
+
+// osv request and response shapes. The querybatch endpoint returns advisory
+// IDs only, so details are fetched separately and deduplicated by ID.
+type osvBatchRequest struct {
+	Queries []osvQuery `json:"queries"`
+}
+
+type osvQuery struct {
+	Package osvPackage `json:"package"`
+	Version string     `json:"version"`
+}
+
+type osvPackage struct {
+	Name      string `json:"name"`
+	Ecosystem string `json:"ecosystem"`
+}
+
+type osvBatchResponse struct {
+	Results []struct {
+		Vulns []struct {
+			ID string `json:"id"`
+		} `json:"vulns"`
+	} `json:"results"`
+}
+
+type osvDetail struct {
+	ID               string         `json:"id"`
+	Summary          string         `json:"summary"`
+	Details          string         `json:"details"`
+	Aliases          []string       `json:"aliases"`
+	DatabaseSpecific map[string]any `json:"database_specific"`
+	Severity         []struct {
+		Type  string `json:"type"`
+		Score string `json:"score"`
+	} `json:"severity"`
+	References []struct {
+		Type string `json:"type"`
+		URL  string `json:"url"`
+	} `json:"references"`
+	Affected []osvAffected `json:"affected"`
+}
+
+type osvAffected struct {
+	Package osvPackage `json:"package"`
+	Ranges  []struct {
+		Type   string `json:"type"`
+		Events []struct {
+			Introduced string `json:"introduced"`
+			Fixed      string `json:"fixed"`
+		} `json:"events"`
+	} `json:"ranges"`
+}
+
+type vulnerabilityCandidate struct {
+	value domain.Vulnerability
+}
+
+func vulnerabilityClient() *http.Client {
+	return &http.Client{Timeout: 4 * time.Second}
+}
+
+// FetchVulnerabilities audits locked registry versions against the public OSV
+// database. Advisory lookup is best effort: partial results are returned with
+// an error so verify can still report checksums and tell the user what was
+// missing.
+func FetchVulnerabilities(targets []domain.VulnerabilityTarget) ([]domain.Vulnerability, error) {
+	queries := []osvQuery{}
+	filtered := []domain.VulnerabilityTarget{}
+	for (_, target := range targets) {
+		if (strings.TrimSpace(target.Name) == "" || !auditableVersion(target.Version)) {
+			continue
+		}
+		queries = append(queries, osvQuery{
+			Package: osvPackage{Name: strings.TrimSpace(target.Name), Ecosystem: "Go"},
+			Version: strings.TrimSpace(target.Version),
+		})
+		filtered = append(filtered, target)
+	}
+	if (len(queries) == 0) {
+		return []domain.Vulnerability{}, nil
+	}
+
+	batch, err := fetchOSVBatch(queries)
+	if (err != nil) {
+		return nil, fmt.Errorf("vulnerability query: %w", err)
+	}
+	if (len(batch.Results) != len(queries)) {
+		return nil, fmt.Errorf("vulnerability service returned %d results for %d queries", len(batch.Results), len(queries))
+	}
+
+	ids := []string{}
+	seenIDs := map[string]bool{}
+	for (_, result := range batch.Results) {
+		for (_, item := range result.Vulns) {
+			id := strings.TrimSpace(item.ID)
+			if (id == "" || seenIDs[id]) {
+				continue
+			}
+			seenIDs[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if (len(ids) == 0) {
+		return []domain.Vulnerability{}, nil
+	}
+
+	details, detailErrors := fetchOSVDetails(ids)
+	byID := map[string]osvDetail{}
+	for (i, detail := range details) {
+		if (detail.ID == "") {
+			detailErrors[i] = fmt.Errorf("advisory %s returned no ID", ids[i])
+			continue
+		}
+		byID[detail.ID] = detail
+		if (ids[i] != detail.ID) {
+			byID[ids[i]] = detail
+		}
+	}
+
+	// OSV can return the same advisory under several IDs (for example a Go
+	// ID and a GitHub advisory ID that alias each other). Keep one entry per
+	// package version and canonical advisory, preferring the richer record.
+	candidates := []vulnerabilityCandidate{}
+	byKey := map[string]int{}
+	for (i, result := range batch.Results) {
+		target := filtered[i]
+		for (_, item := range result.Vulns) {
+			detail, ok := byID[strings.TrimSpace(item.ID)]
+			if (!ok) {
+				continue
+			}
+			vuln := vulnerabilityFromOSV(detail, target)
+			key := vulnerabilityKey(detail, target)
+			if (index, exists := byKey[key]; exists) {
+				if (preferVulnerability(vuln, candidates[index].value)) {
+					candidates[index].value = vuln
+				}
+				continue
+			}
+			byKey[key] = len(candidates)
+			candidates = append(candidates, vulnerabilityCandidate{value: vuln})
+		}
+	}
+	vulns := make([]domain.Vulnerability, 0, len(candidates))
+	for (_, candidate := range candidates) {
+		vulns = append(vulns, candidate.value)
+	}
+	sort.Slice(vulns, func(i int, j int) bool {
+		left, right := severityRank(vulns[i].Severity), severityRank(vulns[j].Severity)
+		if (left != right) {
+			return left > right
+		}
+		if (vulns[i].Package != vulns[j].Package) {
+			return vulns[i].Package < vulns[j].Package
+		}
+		return vulns[i].ID < vulns[j].ID
+	})
+	return vulns, errors.Join(detailErrors...)
+}
+
+func fetchOSVBatch(queries []osvQuery) (osvBatchResponse, error) {
+	payload, err := json.Marshal(osvBatchRequest{Queries: queries})
+	if (err != nil) {
+		return osvBatchResponse{}, err
+	}
+	request, err := http.NewRequest(http.MethodPost, osvAPI+"/querybatch", bytes.NewReader(payload))
+	if (err != nil) {
+		return osvBatchResponse{}, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := vulnerabilityClient().Do(request)
+	if (err != nil) {
+		return osvBatchResponse{}, err
+	}
+	defer response.Body.Close()
+	if (response.StatusCode != http.StatusOK) {
+		return osvBatchResponse{}, fmt.Errorf("advisory service returned %s", response.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	if (err != nil) {
+		return osvBatchResponse{}, err
+	}
+	var batch osvBatchResponse
+	if (err := json.Unmarshal(body, &batch); err != nil) {
+		return osvBatchResponse{}, err
+	}
+	return batch, nil
+}
+
+func fetchOSVDetails(ids []string) ([]osvDetail, []error) {
+	details := make([]osvDetail, len(ids))
+	errs := make([]error, len(ids))
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for (i, id := range ids) {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(index int, advisoryID string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			detail, err := fetchOSVDetail(advisoryID)
+			if (err != nil) {
+				errs[index] = fmt.Errorf("advisory %s: %w", advisoryID, err)
+				return
+			}
+			details[index] = detail
+		}(i, id)
+	}
+	wg.Wait()
+	return details, errs
+}
+
+func fetchOSVDetail(id string) (osvDetail, error) {
+	endpoint := osvAPI + "/vulns/" + url.PathEscape(id)
+	response, err := vulnerabilityClient().Get(endpoint)
+	if (err != nil) {
+		return osvDetail{}, err
+	}
+	defer response.Body.Close()
+	if (response.StatusCode != http.StatusOK) {
+		return osvDetail{}, fmt.Errorf("advisory service returned %s", response.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	if (err != nil) {
+		return osvDetail{}, err
+	}
+	var detail osvDetail
+	if (err := json.Unmarshal(body, &detail); err != nil) {
+		return osvDetail{}, err
+	}
+	if (detail.ID == "") {
+		detail.ID = id
+	}
+	return detail, nil
+}
+
+func vulnerabilityFromOSV(detail osvDetail, target domain.VulnerabilityTarget) domain.Vulnerability {
+	affected := osvAffected{}
+	name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(target.Name)), "/")
+	for (_, candidate := range detail.Affected) {
+		if (strings.TrimSuffix(strings.ToLower(strings.TrimSpace(candidate.Package.Name)), "/") == name) {
+			affected = candidate
+			break
+		}
+	}
+	summary := strings.TrimSpace(detail.Summary)
+	if (summary == "") {
+		summary = strings.TrimSpace(detail.Details)
+	}
+	if (summary == "") {
+		summary = "No summary provided by the advisory database"
+	}
+	return domain.Vulnerability{
+		ID:         detail.ID,
+		Aliases:    detail.Aliases,
+		Summary:    summary,
+		Package:    target.Name,
+		Version:    target.Version,
+		Severity:   severityFromOSV(detail),
+		FixVersion: fixVersionFromAffected(affected),
+		URL:        advisoryURL(detail),
+	}
+}
+
+func vulnerabilityKey(detail osvDetail, target domain.VulnerabilityTarget) string {
+	canonical := ""
+	ids := append([]string{detail.ID}, detail.Aliases...)
+	for (_, id := range ids) {
+		value := strings.ToUpper(strings.TrimSpace(id))
+		if (value != "" && (canonical == "" || value < canonical)) {
+			canonical = value
+		}
+	}
+	if (canonical == "") {
+		canonical = strings.ToUpper(strings.TrimSpace(target.Name))
+	}
+	return strings.ToLower(strings.TrimSpace(target.Name)) + "@" +
+		strings.TrimSpace(target.Version) + "/" + canonical
+}
+
+func preferVulnerability(candidate domain.Vulnerability, current domain.Vulnerability) bool {
+	left, right := severityRank(candidate.Severity), severityRank(current.Severity)
+	if (left != right) {
+		return left > right
+	}
+	if (len(candidate.Aliases) != len(current.Aliases)) {
+		return len(candidate.Aliases) > len(current.Aliases)
+	}
+	return candidate.ID < current.ID
+}
+
+func auditableVersion(version string) bool {
+	value := strings.TrimSpace(version)
+	return value != "" && value != "latest" && value != "local" && value != "v0.0.0"
+}
+
+func fixVersionFromAffected(affected osvAffected) string {
+	seen := map[string]bool{}
+	for (_, moduleRange := range affected.Ranges) {
+		if (moduleRange.Type != "" && moduleRange.Type != "SEMVER" && moduleRange.Type != "ECOSYSTEM") {
+			continue
+		}
+		for (_, event := range moduleRange.Events) {
+			value := normalizeAdvisoryVersion(event.Fixed)
+			if (value == "" || seen[value]) {
+				continue
+			}
+			seen[value] = true
+			return value
+		}
+	}
+	return ""
+}
+
+func normalizeAdvisoryVersion(version string) string {
+	value := strings.TrimSpace(version)
+	if (value == "" || strings.HasPrefix(value, "v")) {
+		return value
+	}
+	if (value[0] >= '0' && value[0] <= '9') {
+		return "v" + value
+	}
+	return value
+}
+
+func advisoryURL(detail osvDetail) string {
+	if (raw, ok := detail.DatabaseSpecific["url"].(string); ok && raw != "") {
+		return raw
+	}
+	for (_, reference := range detail.References) {
+		if (reference.URL != "" && (reference.Type == "ADVISORY" || reference.Type == "WEB")) {
+			return reference.URL
+		}
+	}
+	return "https://osv.dev/vulnerability/" + url.PathEscape(detail.ID)
+}
+
+func severityFromOSV(detail osvDetail) string {
+	if (raw, ok := detail.DatabaseSpecific["severity"].(string); ok) {
+		if (severity := normalizeSeverity(raw); severity != "") {
+			return severity
+		}
+	}
+	for (_, item := range detail.Severity) {
+		if (!strings.HasPrefix(item.Type, "CVSS_V3")) {
+			continue
+		}
+		if (severity := severityFromCVSS(item.Score); severity != "") {
+			return severity
+		}
+	}
+	return "unknown"
+}
+
+func normalizeSeverity(value string) string {
+	switch (strings.ToLower(strings.TrimSpace(value))) {
+	case "critical": {
+		return "critical"
+	}
+	case "high": {
+		return "high"
+	}
+	case "moderate", "medium": {
+		return "moderate"
+	}
+	case "low": {
+		return "low"
+	}
+	default: {
+		return ""
+	}
+	}
+}
+
+// severityFromCVSS computes the CVSS v3 base-score bucket. OSV often stores
+// only the vector for Go advisories, while GitHub advisories carry a ready-made
+// label in database_specific.severity.
+func severityFromCVSS(score string) string {
+	if (!strings.HasPrefix(score, "CVSS:3.")) {
+		return ""
+	}
+	metrics := map[string]string{}
+	parts := strings.Split(score, "/")
+	for (_, part := range parts[1:]) {
+		pair := strings.SplitN(part, ":", 2)
+		if (len(pair) == 2) {
+			metrics[pair[0]] = pair[1]
+		}
+	}
+	avWeights := map[string]float64{"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2}
+	acWeights := map[string]float64{"L": 0.77, "H": 0.44}
+	uiWeights := map[string]float64{"N": 0.85, "R": 0.62}
+	ciaWeights := map[string]float64{"H": 0.56, "L": 0.22, "N": 0}
+	scopeChanged := metrics["S"] == "C"
+	prWeights := map[string]float64{"N": 0.85, "L": 0.62, "H": 0.27}
+	if (scopeChanged) {
+		prWeights = map[string]float64{"N": 0.85, "L": 0.68, "H": 0.5}
+	}
+	av, avOK := avWeights[metrics["AV"]]
+	ac, acOK := acWeights[metrics["AC"]]
+	pr, prOK := prWeights[metrics["PR"]]
+	ui, uiOK := uiWeights[metrics["UI"]]
+	confidentiality, cOK := ciaWeights[metrics["C"]]
+	integrity, iOK := ciaWeights[metrics["I"]]
+	availability, aOK := ciaWeights[metrics["A"]]
+	if (!avOK || !acOK || !prOK || !uiOK || !cOK || !iOK || !aOK) {
+		return ""
+	}
+	impactSubscore := 1 - (1-confidentiality)*(1-integrity)*(1-availability)
+	impact := 6.42 * impactSubscore
+	if (scopeChanged) {
+		impact = 7.52*(impactSubscore-0.029) - 3.25*math.Pow(impactSubscore-0.02, 15)
+	}
+	if (impact <= 0) {
+		return ""
+	}
+	exploitability := 8.22 * av * ac * pr * ui
+	base := impact + exploitability
+	if (scopeChanged) {
+		base = 1.08 * base
+	}
+	rounded := math.Ceil(math.Min(base, 10)*10-1e-9) / 10
+	switch () {
+	case rounded >= 9: {
+		return "critical"
+	}
+	case rounded >= 7: {
+		return "high"
+	}
+	case rounded >= 4: {
+		return "moderate"
+	}
+	case rounded > 0: {
+		return "low"
+	}
+	default: {
+		return ""
+	}
+	}
+}
+
+func severityRank(severity string) int {
+	switch (strings.ToLower(strings.TrimSpace(severity))) {
+	case "critical": {
+		return 5
+	}
+	case "high": {
+		return 4
+	}
+	case "moderate", "medium": {
+		return 3
+	}
+	case "low": {
+		return 2
+	}
+	default: {
+		return 1
+	}
+	}
 }
 
 // fetchSearch queries the complete package registry through pkg.go.dev's JSON

@@ -596,17 +596,20 @@ func runSearch(args []string) error {
 	if (query == "") {
 		return errors.New("gpm search requires a query")
 	}
-	configPath, cfg, err := domain.FindConfig(".")
-	if (err != nil) {
-		return err
+	configPath, cfg := "", (*domain.Config)(nil)
+	if (path, project, err := domain.FindConfig("."); err == nil) {
+		configPath, cfg = path, project
 	}
 	response, searchErr := registry.FetchSearch(query, opts.Limit)
-	if (searchErr == nil && len(response.Results) == 0) {
+	if (searchErr == nil && len(response.Results) == 0 && cfg != nil) {
 		response = domain.SearchResponse{Results: searchLocal(configPath, cfg, query)}
 		response.Total = len(response.Results)
 	}
 	if (searchErr != nil) {
-		local := searchLocal(configPath, cfg, query)
+		var local []domain.SearchResult
+		if (cfg != nil) {
+			local = searchLocal(configPath, cfg, query)
+		}
 		if (len(local) == 0) {
 			return fmt.Errorf("search %q: %w", query, searchErr)
 		}
@@ -673,13 +676,15 @@ func runInfo(args []string) error {
 	if (len(args) != 1) {
 		return errors.New("gpm info requires one module, optionally module@version")
 	}
-	configPath, cfg, err := domain.FindConfig(".")
-	if (err != nil) {
-		return err
+	configPath, cfg := "", (*domain.Config)(nil)
+	if (path, project, err := domain.FindConfig("."); err == nil) {
+		configPath, cfg = path, project
 	}
 	var lock *domain.Lock
-	if (loaded, lockErr := domain.LoadLock(configPath, cfg); lockErr == nil) {
-		lock = &loaded
+	if (cfg != nil) {
+		if (loaded, lockErr := domain.LoadLock(configPath, cfg); lockErr == nil) {
+			lock = &loaded
+		}
 	}
 	name, version, source := domain.ParseSpec(args[0])
 	if (name == "") {
@@ -872,6 +877,7 @@ func runVerify(args []string) error {
 	if (len(args) > 0) {
 		names = args
 	}
+	targets := []domain.VulnerabilityTarget{}
 	for (_, rawName := range names) {
 		name := rawName
 		if (resolved, ok := domain.ResolveKnownName(cfg, &lock, name); ok) {
@@ -880,6 +886,9 @@ func runVerify(args []string) error {
 		dep, _, ok := domain.LockedDependencyInfo(&lock, name)
 		if (!ok) {
 			return fmt.Errorf("package %q is not locked", rawName)
+		}
+		if (target, ok := vulnerabilityTarget(name, dep); ok) {
+			targets = append(targets, target)
 		}
 		if (dep.Path == "") {
 			fmt.Printf("gpm: %s registry checksum recorded (cached source not rehashed)\n", name)
@@ -897,7 +906,23 @@ func runVerify(args []string) error {
 		}
 		fmt.Printf("gpm: %s ok\n", name)
 	}
+	auditVulnerabilities(targets)
 	return nil
+}
+
+func vulnerabilityTarget(name string, dep domain.Dependency) (domain.VulnerabilityTarget, bool) {
+	if (dep.Source != "" || dep.Path != "" || dep.Version == "" || dep.Version == "latest" || dep.Version == "local" || dep.Version == "v0.0.0") {
+		return domain.VulnerabilityTarget{}, false
+	}
+	return domain.VulnerabilityTarget{Name: name, Version: dep.Version}, true
+}
+
+func auditVulnerabilities(targets []domain.VulnerabilityTarget) {
+	if (len(targets) == 0) {
+		return
+	}
+	vulns, err := registry.FetchVulnerabilities(targets)
+	report.PrintAuditReport(vulns, len(targets), err)
 }
 
 func runClean(args []string) error {
@@ -1175,6 +1200,7 @@ func verifyGlobalDependencies(names []string) error {
 	if (len(names) == 0) {
 		names = domain.AllLockedNames(&lock)
 	}
+	targets := []domain.VulnerabilityTarget{}
 	for (_, raw := range names) {
 		name := raw
 		if (resolved, ok := domain.ResolveKnownName(nil, &lock, name); ok) {
@@ -1183,6 +1209,9 @@ func verifyGlobalDependencies(names []string) error {
 		dep, _, ok := domain.LockedDependencyInfo(&lock, name)
 		if (!ok) {
 			return fmt.Errorf("package %q is not installed globally", raw)
+		}
+		if (target, ok := vulnerabilityTarget(name, dep); ok) {
+			targets = append(targets, target)
 		}
 		if (dep.Path == "") {
 			fmt.Printf("gpm: %s registry checksum recorded (cached source not rehashed)\n", name)
@@ -1200,6 +1229,7 @@ func verifyGlobalDependencies(names []string) error {
 		}
 		fmt.Printf("gpm: %s ok (global)\n", name)
 	}
+	auditVulnerabilities(targets)
 	return nil
 }
 

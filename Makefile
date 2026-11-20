@@ -205,6 +205,51 @@ smoke: build
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking discovery commands without a manifest...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gpm-discovery-smoke-$$$$"; \
+		mkdir -p "$$tmpdir/home"; \
+		(cd "$$tmpdir" && \
+			test ! -e gecko.json && \
+			output="$$(HOME="$$tmpdir/home" "$(abspath $(GPM))" search cobra --json --limit 1 2>/dev/null || true)" && \
+			if printf '%s\n' "$$output" | grep -q '^{'; then \
+				printf '%s\n' "$$output" | grep -q '"name": "github.com/spf13/cobra"' || exit 1; \
+			else \
+				echo 'gpm: discovery search smoke skipped (registry unavailable)'; \
+			fi && \
+			output="$$(HOME="$$tmpdir/home" "$(abspath $(GPM))" info github.com/spf13/cobra@v1.8.1 2>/dev/null || true)" && \
+			if printf '%s\n' "$$output" | grep -q '^name: github.com/spf13/cobra$$'; then \
+				printf '%s\n' "$$output" | grep -q '^sum: h1:' || exit 1; \
+			else \
+				echo 'gpm: discovery info smoke skipped (registry unavailable)'; \
+			fi && \
+			test ! -e gecko.json); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking gpm verify vulnerability audit...$(RESET)"
+	@tmpdir="$${TMPDIR:-/tmp}/gpm-audit-smoke-$$$$"; \
+		mkdir -p "$$tmpdir/home"; \
+		(cd "$$tmpdir" && \
+			"$(abspath $(GPM))" init >/dev/null && \
+			if HOME="$$tmpdir/home" "$(abspath $(GPM))" info github.com/gin-gonic/gin@v1.3.0 >/dev/null 2>&1; then \
+				HOME="$$tmpdir/home" "$(abspath $(GPM))" add github.com/gin-gonic/gin@v1.3.0 >/dev/null && \
+				output="$$(HOME="$$tmpdir/home" "$(abspath $(GPM))" verify 2>&1)" && \
+				printf '%s\n' "$$output" | grep -q 'gpm: github.com/gin-gonic/gin registry checksum recorded' && \
+				if printf '%s\n' "$$output" | grep -q 'Checked 1 registry package(s) with OSV'; then \
+					printf '%s\n' "$$output" | grep -q '╭' && \
+					printf '%s\n' "$$output" | grep -q 'vulnerabilities found' && \
+					printf '%s\n' "$$output" | grep -q 'Package:  github.com/gin-gonic/gin@v1.3.0' && \
+					printf '%s\n' "$$output" | grep -q 'Severity:' && \
+					printf '%s\n' "$$output" | grep -q 'Advisory: '; \
+				else \
+					echo 'gpm: audit smoke skipped (advisory service unavailable)'; \
+				fi; \
+			else \
+				echo 'gpm: audit smoke skipped (registry unavailable)'; \
+			fi); \
+		status=$$?; \
+		rm -rf "$$tmpdir"; \
+		exit $$status
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking global installs with -g/--global...$(RESET)"
 	@tmpdir="$${TMPDIR:-/tmp}/gpm-global-smoke-$$$$"; \
 		mkdir -p "$$tmpdir/lib" "$$tmpdir/home"; \
@@ -252,16 +297,21 @@ smoke: build
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
-	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking the manifest requirement for every project command...$(RESET)"
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking the manifest requirement for project commands...$(RESET)"
 	@tmpdir="$${TMPDIR:-/tmp}/gpm-all-manifest-smoke-$$$$"; \
 		mkdir -p "$$tmpdir/home" "$$tmpdir/lib"; \
 		printf 'package tool\n' > "$$tmpdir/lib/tool.gk"; \
 		(cd "$$tmpdir" && \
 			test ! -e gecko.json && \
-			for cmd in add install info search show update remove list verify clean run start dev build; do \
+			for cmd in add install show update remove list verify clean run start dev build; do \
 				output="$$("$(abspath $(GPM))" "$$cmd" 2>&1 || true)"; \
 				printf '%s\n' "$$output" | grep -q 'gecko.json is required' || exit 1; \
 				printf '%s\n' "$$output" | grep -q 'gpm init' || exit 1; \
+			done && \
+			for cmd in search info; do \
+				output="$$("$(abspath $(GPM))" "$$cmd" 2>&1 || true)"; \
+				! printf '%s\n' "$$output" | grep -q 'gecko.json is required' || exit 1; \
+				! printf '%s\n' "$$output" | grep -q 'gpm init' || exit 1; \
 			done && \
 			HOME="$$tmpdir/home" "$(abspath $(GPM))" add -g "example.com/tool=$$tmpdir/lib" >/dev/null && \
 			HOME="$$tmpdir/home" "$(abspath $(GPM))" list -g | grep -q '^example.com/tool@' && \

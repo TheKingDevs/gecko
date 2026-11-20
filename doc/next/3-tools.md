@@ -13,6 +13,18 @@ When the lockfile and the package cache are already current, `gpm install`
 reports `Lockfile is up to date` and `Already up to date`. Run
 `scripts/gpm-progress-demo.sh` to see the live progress line in a pseudo-terminal.
 
+`gpm search` and `gpm info` are discovery commands and no longer require a
+`gecko.json`; they work from any directory. They still use declared, locked and
+cached packages as a local fallback when a project is present and the registry
+is unavailable.
+
+`gpm verify` now audits locked registry versions against the OSV advisory
+database after checking checksums. Local, source-checked and placeholder
+versions are skipped because they have no meaningful public advisory lookup.
+Results are printed in a pnpm-style box with severity, fixed version and
+advisory link. Advisory lookups are best effort: checksum verification still
+succeeds when OSV is unavailable, and a warning is included in the report.
+
 ### Gecko command {#go-command}
 
 `gecko.json` accepts a `"type"` field with value `"typed"` or `"common"`.
