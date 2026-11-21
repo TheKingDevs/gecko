@@ -266,8 +266,12 @@ In `"type": "typed"` projects, `gecko build` and `gecko run` reject inferred
 `var`/`const` declarations with `typed mode requires explicit types: use 'name:
 Type'`. Arrow parameters, constructor/method/function parameters, and result
 annotations on value-returning methods and functions must also be explicit.
-Missing `"type"` means `"common"`, where those annotations may be omitted.
-`gecko fmt` is mode-independent.
+Missing `"type"` means `"common"`, where those annotations may be omitted and
+explicit annotations still work. An explicit `void` result is also valid:
+`func test(): void { ... }` is a function with no return value in both modes.
+Frontend type errors print the source line with carets under the offending
+span and a Python-like `TypeError:` trailer; use `GECKO_COLOR=always` or
+`NO_COLOR` to control ANSI colors. `gecko fmt` is mode-independent.
 
 `:=` is rejected with:
 `':=' is not Gecko syntax: use 'var name = value'`.
@@ -327,8 +331,9 @@ interface fields, generic parameters (`[T: any]`, including
 `var name = "gecko"` is fine when no type is written. In common mode, top-level
 function parameters and results may also be omitted: untyped parameters become
 `interface{}` and omitted results are inferred from `return` expressions (or
-`interface{}` when they do not agree). Typed mode requires them when a value is
-returned.
+`interface{}` when they do not agree). Explicit annotations can be mixed with
+that inference, including `): void` for a function with no return value.
+Typed mode requires annotations when a value is returned, but accepts `void`.
 
 **`struct` is not Gecko syntax.** `type Point struct { X: int }` is rejected
 with `'struct' is not Gecko syntax: use 'interface Name { Field: Type }'`.
@@ -750,6 +755,19 @@ only one of them. Build and run the package explicitly:
 gecko build .
 gecko run .
 ```
+
+### Package management & vulnerability remediation
+
+```sh
+gpm add example.com/lib                 # latest
+gpm add example.com/lib@v1.2.3         # pinned
+gpm add "example.com/lib=./local-lib"  # local directory
+gpm install                            # restore declared packages
+gpm verify                             # checksum + OSV vulnerability audit
+gpm update example.com/lib             # move to latest
+```
+
+When `gpm verify` reports vulnerabilities: check severity/advisory/fix; apply `gpm add <module>@<fixed>` or `gpm update <module>` (use `-D`/`-g` as needed); if no fix, assess/replace/remove/mitigate; re-run `gpm verify`.
 
 ### After a diagnostic
 

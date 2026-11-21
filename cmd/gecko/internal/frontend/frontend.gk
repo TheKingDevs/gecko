@@ -11,6 +11,7 @@ package frontend
 
 import (
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,13 +44,333 @@ type gkError struct {
 	file      string
 	line, col int
 	msg       string
+	src       []byte
+	start, end int
 }
 
+const (
+	gkColorReset  = "\x1b[0m"
+	gkColorBold   = "\x1b[1m"
+	gkColorDim    = "\x1b[2m"
+	gkColorRed    = "\x1b[31m"
+	gkColorBrightRed = "\x1b[91m"
+	gkColorMagenta = "\x1b[35m"
+)
+
 func (e *gkError) Error() string {
-	if (e.file == "") {
-		return fmt.Sprintf("%d:%d: %s", e.line, e.col, e.msg)
+	head := fmt.Sprintf("%d:%d: %s", e.line, e.col, e.msg)
+	if (e.file != "") {
+		head = fmt.Sprintf("%s:%d:%d: %s", e.file, e.line, e.col, e.msg)
 	}
-	return fmt.Sprintf("%s:%d:%d: %s", e.file, e.line, e.col, e.msg)
+	snippet := e.snippet()
+	if (snippet == "") {
+		return head
+	}
+	errName, detail := gkErrorKind(e.msg)
+	if (errName == "") {
+		return head + "\n" + snippet
+	}
+	return head + "\n" + snippet + "\n\n" + gkPaint(gkColorBold+gkColorMagenta, errName) + ": " + gkPaint(gkColorMagenta, detail)
+}
+
+// gkErrorKind pulls the leading error name out of a diagnostic so the
+// Python-style trailer can repeat it in the same shape as a traceback.
+func gkErrorKind(msg string) (name, detail string) {
+	for (_, prefix := range []string{"TypeError: ", "SyntaxError: "}) {
+		if (strings.HasPrefix(msg, prefix)) {
+			return strings.TrimSuffix(prefix, ": "), strings.TrimPrefix(msg, prefix)
+		}
+	}
+	return "", ""
+}
+
+// snippet renders a Python-like source frame with a caret under the offending
+// token range. The first machine-readable line from Error stays unchanged, so
+// existing tooling can still match file:line:column: message.
+func (e *gkError) snippet() string {
+	if (len(e.src) == 0 || e.line <= 0) {
+		return ""
+	}
+	lineStart, lineEnd := gkLineBounds(e.src, e.line)
+	if (lineStart < 0) {
+		return ""
+	}
+	start, end := e.start, e.end
+	if (start < lineStart || start > lineEnd) {
+		start = lineStart + e.col - 1
+	}
+	if (end <= start || end > lineEnd) {
+		end = start + 1
+	}
+	if (start < lineStart) {
+		start = lineStart
+	}
+	if (end > lineEnd) {
+		end = lineEnd
+	}
+	before := gkExpandTabs(string(e.src[lineStart:start]))
+	mark := gkExpandTabs(string(e.src[start:end]))
+	after := strings.TrimRight(gkExpandTabs(string(e.src[end:lineEnd])), "\r")
+	caretCount := gkDisplayWidth(mark)
+	if (caretCount < 1) {
+		caretCount = 1
+	}
+	caret := gkPaint(gkColorBold+gkColorBrightRed, strings.Repeat("^", caretCount))
+	heading := "  File " + gkPaint(gkColorMagenta, strconv.Quote(e.file)) +
+		" " + gkPaint(gkColorMagenta, "line") + " " + gkPaint(gkColorMagenta, strconv.Itoa(e.line))
+	return heading + "\n    " + before + gkPaint(gkColorRed, mark) + after +
+		"\n    " + strings.Repeat(" ", gkDisplayWidth(before)) + caret
+}
+
+func gkLineBounds(src []byte, line int) (start, end int) {
+	if (line <= 0) {
+		return -1, -1
+	}
+	cur, start := 1, 0
+	for (i := 0; i <= len(src); i++) {
+		if (i < len(src) && src[i] != '\n') {
+			continue
+		}
+		if (cur == line) {
+			end = i
+			if (end > start && src[end-1] == '\r') {
+				end--
+			}
+			return start, end
+		}
+		cur++
+		start = i + 1
+	}
+	return -1, -1
+}
+
+// gkExpandTabs gives tab-indented source a stable visual width for carets.
+func gkExpandTabs(text string) string {
+	if (!strings.Contains(text, "\t")) {
+		return text
+	}
+	var out strings.Builder
+	col := 0
+	for (_, r := range text) {
+		if (r == '\t') {
+			n := 4 - col%4
+			out.WriteString(strings.Repeat(" ", n))
+			col += n
+			continue
+		}
+		out.WriteRune(r)
+		col++
+	}
+	return out.String()
+}
+
+func gkDisplayWidth(text string) int {
+	return len([]rune(text))
+}
+
+func gkPaint(code, text string) string {
+	if (!gkUseColor()) {
+		return text
+	}
+	return code + text + gkColorReset
+}
+
+// gkUseColor mirrors gpm's color switches: GECKO_COLOR forces a mode, NO_COLOR
+// disables it, FORCE_COLOR enables it, and a TTY stderr enables it by default.
+func gkUseColor() bool {
+	switch (strings.ToLower(os.Getenv("GECKO_COLOR"))) {
+	case "always", "1", "true": {
+		return true
+	}
+	case "never", "0", "false": {
+		return false
+	}
+	}
+	if (_, ok := os.LookupEnv("NO_COLOR"); ok) {
+		return false
+	}
+	if (v := os.Getenv("FORCE_COLOR")); v != "" && v != "0" {
+		return true
+	}
+	info, err := os.Stderr.Stat()
+	if (err != nil || info.Mode()&os.ModeCharDevice == 0) {
+		return false
+	}
+	return strings.ToLower(os.Getenv("TERM")) != "dumb"
+}
+
+// GkDoc is Gecko's TSDoc-style documentation comment. A leading /** ... */
+// block is kept as a normal comment token, but the frontend also understands
+// its tags so documentation can be checked against the declaration it describes.
+type gkGkDocTag struct {
+	tag                    string
+	typeText               string
+	name                   string
+	desc                   string
+	tagStart, tagEnd       int
+	typeStart, typeEnd     int
+	nameStart, nameEnd     int
+}
+
+func gkIsGkDocComment(tok gkToken) bool {
+	if (tok.kind != gkTokenComment) {
+		return false
+	}
+	text := tok.text
+	return len(text) >= 4 && strings.HasPrefix(text, "/**") && strings.HasSuffix(text, "*/")
+}
+
+func gkIsGkDocSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r'
+}
+
+func gkParseGkDoc(tok gkToken) []gkGkDocTag {
+	tags := []gkGkDocTag{}
+	if (!gkIsGkDocComment(tok)) {
+		return tags
+	}
+	text := tok.text
+	body := text[3 : len(text)-2]
+	lineOffset := 0
+	for (lineOffset < len(body)) {
+		lineEnd := strings.IndexByte(body[lineOffset:], '\n')
+		if (lineEnd < 0) {
+			lineEnd = len(body)
+		} else {
+			lineEnd += lineOffset
+		}
+		tags = append(tags, gkParseGkDocLine(tok, body[lineOffset:lineEnd], 3+lineOffset)...)
+		lineOffset = lineEnd + 1
+	}
+	return tags
+}
+
+func gkParseGkDocLine(tok gkToken, line string, lineOffset int) []gkGkDocTag {
+	tags := []gkGkDocTag{}
+	at := strings.IndexByte(line, '@')
+	if (at < 0) {
+		return tags
+	}
+	prefix := strings.TrimSpace(line[:at])
+	if (prefix != "" && prefix != "*") {
+		return tags
+	}
+	rest := line[at+1:]
+	tagLen := 0
+	for (tagLen < len(rest) && !gkIsGkDocSpace(rest[tagLen]) && rest[tagLen] != ':') {
+		tagLen++
+	}
+	if (tagLen == 0) {
+		return tags
+	}
+	base := tok.offset + lineOffset + at + 1
+	tag := gkGkDocTag{tag: rest[:tagLen], tagStart: base, tagEnd: base + tagLen}
+	pos := tagLen
+	if (pos < len(rest) && rest[pos] == ':') {
+		pos++
+	}
+	for (pos < len(rest) && gkIsGkDocSpace(rest[pos])) {
+		pos++
+	}
+	if (pos < len(rest) && rest[pos] == '{') {
+		close := strings.IndexByte(rest[pos:], '}')
+		if (close >= 0) {
+			close += pos
+			rawType := rest[pos+1 : close]
+			tag.typeText = strings.TrimSpace(rawType)
+			lead := len(rawType) - len(strings.TrimLeft(rawType, " \t\r"))
+			tag.typeStart = base + pos + 1 + lead
+			tag.typeEnd = tag.typeStart + len(tag.typeText)
+			pos = close + 1
+			for (pos < len(rest) && gkIsGkDocSpace(rest[pos])) {
+				pos++
+			}
+		}
+	}
+	if (tag.tag == "param") {
+		nameStart := pos
+		for (pos < len(rest) && !gkIsGkDocSpace(rest[pos]) && rest[pos] != '-') {
+			pos++
+		}
+		tag.name = rest[nameStart:pos]
+		tag.nameStart = base + nameStart
+		tag.nameEnd = base + pos
+		for (pos < len(rest) && gkIsGkDocSpace(rest[pos])) {
+			pos++
+		}
+		if (pos < len(rest) && rest[pos] == '-') {
+			pos++
+			for (pos < len(rest) && gkIsGkDocSpace(rest[pos])) {
+				pos++
+			}
+			tag.desc = strings.TrimSpace(rest[pos:])
+		}
+	}
+	tags = append(tags, tag)
+	return tags
+}
+
+func gkIsKnownGkDocTypeWord(word string, declared map[string]bool) bool {
+	switch (word) {
+	case "String", "string", "Number", "number", "float", "float32", "float64",
+		"Int", "int", "int8", "int16", "int32", "int64", "uint", "uint8",
+		"uint16", "uint32", "uint64", "uintptr", "Boolean", "boolean", "bool",
+		"Byte", "byte", "rune", "Any", "any", "error", "complex64", "complex128",
+		"map", "chan", "func", "interface": {
+		return true
+	}
+	}
+	return declared[word]
+}
+
+func gkIsValidGkDocType(tokens []gkToken, declared map[string]bool) bool {
+	identifiers := 0
+	for (i, tok := range tokens) {
+		if (gkIsTriviaToken(tok)) {
+			continue
+		}
+		if (tok.kind != gkTokenIdent) {
+			continue
+		}
+		identifiers++
+		if (gkIsKnownGkDocTypeWord(tok.text, declared)) {
+			continue
+		}
+		prevDot := i > 0 && gkIsPunctToken(tokens[i-1], ".")
+		nextDot := i+1 < len(tokens) && gkIsPunctToken(tokens[i+1], ".")
+		if (prevDot || nextDot) {
+			continue
+		}
+		return false
+	}
+	return identifiers > 0
+}
+
+func gkMapGkDocType(text string, declared map[string]bool) string {
+	text = strings.TrimSpace(text)
+	if (text == "") {
+		return ""
+	}
+	tokens := gkTokenize([]byte(text))
+	if (!gkIsValidGkDocType(tokens, declared)) {
+		return ""
+	}
+	return gkMapTypeTokens(tokens)
+}
+
+func gkCollectTypeNames(tokens []gkToken) map[string]bool {
+	names := map[string]bool{}
+	for (i, tok := range tokens) {
+		if (tok.kind != gkTokenIdent ||
+			(tok.text != "type" && tok.text != "interface" && tok.text != "class")) {
+			continue
+		}
+		j := gkSkipTriviaIndex(tokens, i+1)
+		if (j < len(tokens) && tokens[j].kind == gkTokenIdent) {
+			names[tokens[j].text] = true
+		}
+	}
+	return names
 }
 
 type gkLexer struct {
@@ -199,13 +520,15 @@ type File struct {
 }
 
 type gkDecl struct {
-	kind   gkDeclKind
-	header []gkToken
-	body   *gkBlock
-	raw    []gkToken
-	exp    *gkExport
-	iface  *gkInterface
-	class  *gkClass
+	kind         gkDeclKind
+	header       []gkToken
+	body         *gkBlock
+	raw          []gkToken
+	doc          []gkToken
+	docParamTypes map[string]string
+	exp          *gkExport
+	iface        *gkInterface
+	class        *gkClass
 }
 
 type gkExport struct {
@@ -230,11 +553,13 @@ type gkParam struct {
 }
 
 type gkMethod struct {
-	name         string
-	params       []gkParam
-	resultTokens []gkToken
-	body         *gkBlock
-	ctor         bool
+	name          string
+	params        []gkParam
+	resultTokens  []gkToken
+	body          *gkBlock
+	doc           []gkToken
+	docParamTypes map[string]string
+	ctor          bool
 }
 
 type gkClass struct {
@@ -297,16 +622,32 @@ func (m *NameMap) goName(name string) string {
 	return name
 }
 
+// gkIsVoidResult reports an explicit Gecko void result annotation, which
+// lowers to no Go result at all.
+func gkIsVoidResult(tokens []gkToken) bool {
+	count := 0
+	for (_, tok := range tokens) {
+		if (gkIsTriviaToken(tok)) {
+			continue
+		}
+		if (tok.kind != gkTokenIdent || (tok.text != "void" && tok.text != "Void")) {
+			return false
+		}
+		count++
+	}
+	return count == 1
+}
+
 // gkLowerResultTokens converts a Gecko result annotation to its Go form.
 // It accepts unnamed results (string, (int, error)) and named results
-// (value: string, (n: int, err: error)).
+// (value: string, (n: int, err: error)); void means no result.
 func gkLowerResultTokens(tokens []gkToken) string {
 	start, end := 0, len(tokens)
 	if (start < end && gkIsPunctToken(tokens[start], "(") && gkIsPunctToken(tokens[end-1], ")")) {
 		start++
 		end--
 	}
-	if (start >= end) {
+	if (start >= end || gkIsVoidResult(tokens[start:end])) {
 		return ""
 	}
 	parts := []string{}
@@ -383,7 +724,7 @@ func gkMapTypeTokens(tokens []gkToken) string {
 	var out strings.Builder
 	prev := gkToken{}
 	for (_, tok := range tokens) {
-		if (tok.kind == gkTokenNewline || tok.kind == gkTokenComment) {
+		if (gkIsTriviaToken(tok)) {
 			continue
 		}
 		text := tok.text
@@ -451,14 +792,15 @@ type gkEdit struct {
 }
 
 type gkAnnotationScanner struct {
-	file     string
-	tokens   []gkToken
-	edits    []gkEdit
-	editing  bool
-	typed    bool
-	base     int
-	fullSrc  []byte
-	err      error
+	file       string
+	tokens     []gkToken
+	edits      []gkEdit
+	editing    bool
+	typed      bool
+	base       int
+	fullSrc    []byte
+	paramHints map[string]string
+	err        error
 }
 
 func gkIsPunctToken(tok gkToken, text string) bool {
@@ -617,12 +959,21 @@ func gkLooksLikeTypeStart(tok gkToken) bool {
 }
 
 func (s *gkAnnotationScanner) fail(tok gkToken, format string, args ...interface{}) {
+	s.failSpan(tok, tok, format, args...)
+}
+
+func (s *gkAnnotationScanner) failSpan(from, to gkToken, format string, args ...interface{}) {
 	if (s.err == nil) {
-		line, col := tok.line, tok.col
+		line, col := from.line, from.col
+		start, end := from.offset, to.end
 		if (s.fullSrc != nil) {
-			line, col = gkLineColAt(s.fullSrc, s.base+tok.offset)
+			start, end = s.base+from.offset, s.base+to.end
+			line, col = gkLineColAt(s.fullSrc, start)
 		}
-		s.err = &gkError{file: s.file, line: line, col: col, msg: fmt.Sprintf(format, args...)}
+		s.err = &gkError{
+			file: s.file, line: line, col: col, msg: fmt.Sprintf(format, args...),
+			src: s.fullSrc, start: start, end: end,
+		}
 	}
 }
 
@@ -750,6 +1101,28 @@ func (s *gkAnnotationScanner) scan(from, to int) {
 	}
 }
 
+// checkVarType reports an obvious literal/annotation mismatch with a source
+// span so the diagnostic can point at the offending value. It runs only on the
+// validation pass; the lowering pass must not rewrite the message.
+func (s *gkAnnotationScanner) checkVarType(name gkToken, typeTokens []gkToken, from, to int) {
+	if (s.err != nil || s.editing || len(typeTokens) == 0) {
+		return
+	}
+	expected := gkPrimitiveTypeLabel(typeTokens)
+	if (expected == "") {
+		return
+	}
+	actual := gkInferLiteralType(s.tokens, from, to)
+	if (!gkLiteralTypeMismatch(expected, actual)) {
+		return
+	}
+	first, last := gkTrimLiteralRange(s.tokens, from, to)
+	if (first >= last) {
+		return
+	}
+	s.failSpan(s.tokens[first], s.tokens[last-1], "TypeError: Expected a value %s in %s", expected, name.text)
+}
+
 func (s *gkAnnotationScanner) scanVar(from, to int) int {
 	i := gkSkipTriviaIndex(s.tokens, from+1)
 	if (i < to && gkIsPunctToken(s.tokens[i], "(")) {
@@ -761,6 +1134,7 @@ func (s *gkAnnotationScanner) scanVar(from, to int) int {
 		return close + 1
 	}
 	explicit := false
+	typeTokens := []gkToken{}
 	for (i < to && s.err == nil) {
 		i = gkSkipTriviaIndex(s.tokens, i)
 		if (i >= to || gkIsPunctToken(s.tokens[i], ";") || gkIsPunctToken(s.tokens[i], ")")) {
@@ -780,6 +1154,7 @@ func (s *gkAnnotationScanner) scanVar(from, to int) int {
 				s.fail(s.tokens[i], "missing type after ':' for %q", name.text)
 				return i
 			}
+			typeTokens = s.tokens[i:end]
 			s.editType(i, end)
 			i = end
 		} else if (i >= to || (!gkIsPunctToken(s.tokens[i], "=") && !gkIsPunctToken(s.tokens[i], ","))) {
@@ -793,14 +1168,17 @@ func (s *gkAnnotationScanner) scanVar(from, to int) int {
 				return i
 			}
 			i = gkSkipTriviaIndex(s.tokens, i+1)
+			valueStart := i
 			end := gkFindExprEnd(s.tokens, i)
 			s.scan(i, end)
+			s.checkVarType(name, typeTokens, valueStart, end)
 			i = end
 		}
 		i = gkSkipComments(s.tokens, i)
 		if (i < to && gkIsPunctToken(s.tokens[i], ",")) {
 			i++
 			explicit = false
+			typeTokens = []gkToken{}
 			continue
 		}
 		if (s.typed && !explicit) {
@@ -979,7 +1357,11 @@ func (s *gkAnnotationScanner) scanPart(from, to int, mode gkAnnotationMode) {
 				return
 			}
 			if (name := gkNextIdent(s.tokens, first); name != "") {
-				s.edit(first, last, name+" interface{}")
+				typ := "interface{}"
+				if (hint := s.paramHints[name]; hint != "") {
+					typ = hint
+				}
+				s.edit(first, last, name+" "+typ)
 			} else {
 				s.fail(s.tokens[first], "parameter requires a name")
 			}
@@ -1052,7 +1434,7 @@ func gkIsGoKeyword(name string) bool {
 }
 
 func gkIsTriviaToken(tok gkToken) bool {
-	return tok.kind == gkTokenNewline || tok.kind == gkTokenComment
+	return tok.kind == gkTokenNewline || tok.kind == gkTokenComment || tok.kind == gkTokenEOF
 }
 
 func gkTrimLiteralRange(tokens []gkToken, from, to int) (int, int) {
@@ -1449,6 +1831,62 @@ func gkInferLiteralType(tokens []gkToken, from, to int) string {
 	return ""
 }
 
+// gkPrimitiveTypeLabel returns the Gecko-facing name of a primitive
+// annotation. Named, composite and any types are left to the backing compiler.
+func gkPrimitiveTypeLabel(tokens []gkToken) string {
+	typ := gkMapTypeTokens(tokens)
+	switch (typ) {
+	case "string": {
+		return "string"
+	}
+	case "int": {
+		return "int"
+	}
+	case "float64": {
+		return "number"
+	}
+	case "bool": {
+		return "boolean"
+	}
+	case "byte": {
+		return "byte"
+	}
+	case "rune": {
+		return "rune"
+	}
+	}
+	return ""
+}
+
+// gkLiteralTypeMismatch only reports unambiguous primitive mismatches so
+// assignable untyped constants such as `var n: number = 1` stay valid.
+func gkLiteralTypeMismatch(expected, actual string) bool {
+	if (actual == "") {
+		return false
+	}
+	switch (expected) {
+	case "string": {
+		return actual != "string"
+	}
+	case "boolean": {
+		return actual != "bool"
+	}
+	case "int": {
+		return actual == "string" || actual == "bool"
+	}
+	case "number": {
+		return actual == "string" || actual == "bool"
+	}
+	case "byte": {
+		return actual == "string" || actual == "bool" || actual == "float64"
+	}
+	case "rune": {
+		return actual == "string" || actual == "bool"
+	}
+	}
+	return false
+}
+
 // gkExpectedType returns the declared type for a top-level var/const
 // statement. Nested literals receive their type from the enclosing literal.
 func gkExpectedType(tokens []gkToken, from, to int) string {
@@ -1796,9 +2234,9 @@ func gkCheckAnnotations(file string, src []byte, tokens []gkToken, typed bool) e
 	return s.err
 }
 
-func gkLowerAnnotations(src []byte, file string, base int, fullSrc []byte) ([]byte, error) {
+func gkLowerAnnotations(src []byte, file string, base int, fullSrc []byte, paramHints map[string]string) ([]byte, error) {
 	tokens := gkTokenize(src)
-	s := &gkAnnotationScanner{file: file, tokens: tokens, editing: true, base: base, fullSrc: fullSrc}
+	s := &gkAnnotationScanner{file: file, tokens: tokens, editing: true, base: base, fullSrc: fullSrc, paramHints: paramHints}
 	s.scan(0, len(tokens))
 	s.scanLiterals(0, len(tokens))
 	if (s.err != nil) {
@@ -2270,11 +2708,12 @@ func (*gkCase) gkStmtNode() {}
 // --- Parser --------------------------------------------------------------
 
 type gkParser struct {
-	file   string
-	src    []byte
-	tokens []gkToken
-	pos    int
-	typed  bool
+	file      string
+	src       []byte
+	tokens    []gkToken
+	pos       int
+	typed     bool
+	typeNames map[string]bool
 }
 
 func Parse(src []byte, file string) (*File, error) {
@@ -2299,11 +2738,106 @@ func ParseWithMode(src []byte, file string, typed bool) (*File, error) {
 }
 
 func (p *gkParser) fail(tok gkToken, format string, args ...interface{}) error {
-	return &gkError{file: p.file, line: tok.line, col: tok.col, msg: fmt.Sprintf(format, args...)}
+	return &gkError{
+		file: p.file, line: tok.line, col: tok.col, msg: fmt.Sprintf(format, args...),
+		src: p.src, start: tok.offset, end: tok.end,
+	}
+}
+
+// failOffsets reports a diagnostic over an exact source byte range, which GkDoc
+// uses to point at a tag name or type inside a documentation comment.
+func (p *gkParser) failOffsets(start, end int, format string, args ...interface{}) error {
+	if (start < 0) {
+		start = 0
+	}
+	if (start > len(p.src)) {
+		start = len(p.src)
+	}
+	if (end < start || end > len(p.src)) {
+		end = start
+		if (end < len(p.src)) {
+			end++
+		}
+	}
+	line, col := gkLineColAt(p.src, start)
+	return &gkError{
+		file: p.file, line: line, col: col, msg: fmt.Sprintf(format, args...),
+		src: p.src, start: start, end: end,
+	}
 }
 
 func (p *gkParser) checkAnnotations(tokens []gkToken) error {
 	return gkCheckAnnotations(p.file, p.src, tokens, p.typed)
+}
+
+// checkGkDocParams validates @param tags against a declaration's parameters.
+// In common mode a documented type also becomes the parameter's type during
+// lowering; in typed mode it must agree with the explicit annotation.
+func (p *gkParser) checkGkDocParams(doc []gkToken, owner string, params []gkParam) (map[string]string, error) {
+	hints := map[string]string{}
+	if (len(doc) == 0) {
+		return hints, nil
+	}
+	byName := map[string]gkParam{}
+	for (_, param := range params) {
+		byName[param.name] = param
+	}
+	seen := map[string]bool{}
+	for (_, tok := range doc) {
+		if (!gkIsGkDocComment(tok)) {
+			continue
+		}
+		for (_, tag := range gkParseGkDoc(tok)) {
+			if (tag.tag != "param") {
+				continue
+			}
+			if (tag.name == "") {
+				return nil, p.failOffsets(tag.tagStart, tag.tagEnd,
+					"GkDoc @param requires a name: use @param { Type } name - description")
+			}
+			if (tag.typeText == "") {
+				return nil, p.failOffsets(tag.nameStart, tag.nameEnd,
+					"GkDoc @param %q requires a type: use @param { Type } %s", tag.name, tag.name)
+			}
+			typed := gkMapGkDocType(tag.typeText, p.typeNames)
+			if (typed == "") {
+				return nil, p.failOffsets(tag.typeStart, tag.typeEnd,
+					"GkDoc @param type %q is not a valid Gecko type", tag.typeText)
+			}
+			param, found := byName[tag.name]
+			if (!found) {
+				return nil, p.failOffsets(tag.nameStart, tag.nameEnd,
+					"GkDoc @param %q does not match a parameter in %s", tag.name, owner)
+			}
+			if (seen[tag.name]) {
+				return nil, p.failOffsets(tag.nameStart, tag.nameEnd,
+					"GkDoc @param %q is documented more than once in %s", tag.name, owner)
+			}
+			seen[tag.name] = true
+			declared := gkMapTypeTokens(param.typeTokens)
+			if (declared == "") {
+				hints[tag.name] = typed
+				continue
+			}
+			if (declared != typed) {
+				return nil, p.failOffsets(tag.typeStart, tag.typeEnd,
+					"GkDoc @param %q type does not match %s: expected %s, got %s",
+					tag.name, owner, declared, typed)
+			}
+		}
+	}
+	return hints, nil
+}
+
+func (p *gkParser) checkGkDoc(doc, header []gkToken) (map[string]string, error) {
+	if (len(header) == 0) {
+		return map[string]string{}, nil
+	}
+	name, params, _, ok := gkFuncHeaderParts(header)
+	if (!ok) {
+		return map[string]string{}, nil
+	}
+	return p.checkGkDocParams(doc, name, gkParseParams(params))
 }
 
 func (p *gkParser) cur() gkToken {
@@ -2475,6 +3009,21 @@ func (p *gkParser) gkConsumeSemi() []gkToken {
 
 func (p *gkParser) parseFile() (*File, error) {
 	file := &File{file: p.file, typed: p.typed}
+	p.typeNames = gkCollectTypeNames(p.tokens)
+	pendingDoc := []gkToken{}
+	attachDoc := func(decl *gkDecl) error {
+		if (len(pendingDoc) == 0) {
+			return nil
+		}
+		hints, err := p.checkGkDoc(pendingDoc, decl.header)
+		if (err != nil) {
+			return err
+		}
+		decl.doc = pendingDoc
+		decl.docParamTypes = hints
+		pendingDoc = nil
+		return nil
+	}
 	for (p.cur().kind != gkTokenEOF) {
 		p.skipNewlines()
 		for (gkIsSemi(p.cur())) {
@@ -2482,6 +3031,13 @@ func (p *gkParser) parseFile() (*File, error) {
 		}
 		if (p.cur().kind == gkTokenEOF) {
 			break
+		}
+		if (gkIsGkDocComment(p.cur())) {
+			pendingDoc = append(pendingDoc, p.advance())
+			for (p.cur().kind == gkTokenNewline) {
+				pendingDoc = append(pendingDoc, p.advance())
+			}
+			continue
 		}
 		if (p.cur().kind == gkTokenIdent) {
 			switch (p.cur().text) {
@@ -2491,12 +3047,18 @@ func (p *gkParser) parseFile() (*File, error) {
 					return nil, err
 				}
 				decl.kind = gkDeclFunc
+				if (err := attachDoc(decl); err != nil) {
+					return nil, err
+				}
 				file.decls = append(file.decls, *decl)
 				continue
 			}
 			case "export": {
 				decl, err := p.parseExport()
 				if (err != nil) {
+					return nil, err
+				}
+				if (err := attachDoc(decl); err != nil) {
 					return nil, err
 				}
 				file.decls = append(file.decls, *decl)
@@ -2507,12 +3069,18 @@ func (p *gkParser) parseFile() (*File, error) {
 				if (err != nil) {
 					return nil, err
 				}
+				if (err := attachDoc(decl); err != nil) {
+					return nil, err
+				}
 				file.decls = append(file.decls, *decl)
 				continue
 			}
 			case "class": {
 				decl, err := p.parseClass()
 				if (err != nil) {
+					return nil, err
+				}
+				if (err := attachDoc(decl); err != nil) {
 					return nil, err
 				}
 				file.decls = append(file.decls, *decl)
@@ -2528,6 +3096,9 @@ func (p *gkParser) parseFile() (*File, error) {
 			if (top && tok.kind == gkTokenIdent &&
 				(tok.text == "func" || tok.text == "export" || tok.text == "interface" || tok.text == "class") &&
 				gkIsDeclStart(p.tokens, p.pos, tok.text)) {
+				break
+			}
+			if (top && gkIsGkDocComment(tok)) {
 				break
 			}
 			if (top && gkIsSemi(tok)) {
@@ -2559,7 +3130,14 @@ func (p *gkParser) parseFile() (*File, error) {
 		if (err := p.checkAnnotations(header); err != nil) {
 			return nil, err
 		}
-		file.decls = append(file.decls, gkDecl{header: header, kind: gkDeclRaw})
+		decl := &gkDecl{header: header, kind: gkDeclRaw}
+		if (err := attachDoc(decl); err != nil) {
+			return nil, err
+		}
+		file.decls = append(file.decls, *decl)
+	}
+	if (len(pendingDoc) > 0) {
+		file.decls = append(file.decls, gkDecl{header: pendingDoc, kind: gkDeclRaw})
 	}
 	return file, nil
 }
@@ -2919,10 +3497,15 @@ func (p *gkParser) parseClass() (*gkDecl, error) {
 	}
 	p.advance()
 	class := &gkClass{name: name, parent: parent, methods: []*gkMethod{}, fields: []gkField{}}
+	pendingDoc := []gkToken{}
 	for (p.cur().kind != gkTokenEOF) {
 		for (p.cur().kind == gkTokenNewline || p.cur().kind == gkTokenComment ||
 			p.cur().text == "," || p.cur().text == ";") {
-			p.advance()
+			if (gkIsGkDocComment(p.cur())) {
+				pendingDoc = append(pendingDoc, p.advance())
+			} else {
+				p.advance()
+			}
 		}
 		if (p.cur().kind == gkTokenPunct && p.cur().text == "}") {
 			p.advance()
@@ -2948,6 +3531,15 @@ func (p *gkParser) parseClass() (*gkDecl, error) {
 			method, err := p.parseMethod(memberName, ctor)
 			if (err != nil) {
 				return nil, err
+			}
+			if (len(pendingDoc) > 0) {
+				hints, err := p.checkGkDocParams(pendingDoc, memberName, method.params)
+				if (err != nil) {
+					return nil, err
+				}
+				method.doc = pendingDoc
+				method.docParamTypes = hints
+				pendingDoc = nil
 			}
 			tokens := p.tokens[memberStart:p.pos]
 			if (!ctor && gkTokensContain(tokens, "super")) {
@@ -3498,16 +4090,17 @@ func (p *gkParser) parseSwitch() (*gkSwitch, error) {
 // --- Printer -------------------------------------------------------------
 
 type gkPrinter struct {
-	src      []byte
-	out      *strings.Builder
-	goMode   bool
-	typed    bool
-	file     string
-	names    *NameMap
-	receiver string
-	parent   string
-	inCtor   bool
-	err      error
+	src        []byte
+	out        *strings.Builder
+	goMode     bool
+	typed      bool
+	file       string
+	names      *NameMap
+	paramHints map[string]string
+	receiver   string
+	parent     string
+	inCtor     bool
+	err        error
 }
 
 func Print(src []byte, file *File) []byte {
@@ -3539,9 +4132,12 @@ func gkPrintMode(src []byte, file *File, goMode bool, names *NameMap) ([]byte, e
 			p.out.WriteString("\n\n")
 		}
 		wrote = true
+		p.writeDoc(decl.doc)
 		switch (decl.kind) {
 		case gkDeclFunc: {
+			p.paramHints = decl.docParamTypes
 			header := p.lowerRaw(decl.header)
+			p.paramHints = nil
 			if (goMode && decl.body != nil) {
 				if (typ := funcResults[index]; typ != "") {
 					header = gkAppendFuncResult(header, typ)
@@ -3587,6 +4183,26 @@ func gkPrintMode(src []byte, file *File, goMode bool, names *NameMap) ([]byte, e
 
 func (p *gkPrinter) raw(tokens []gkToken) {
 	p.out.Write(p.lowerRaw(tokens))
+}
+
+// writeDoc preserves GkDoc comments in both formatted and Go output. The
+// original bytes are used so @param braces, casing and line endings survive.
+func (p *gkPrinter) writeDoc(tokens []gkToken) {
+	start, end := -1, -1
+	for (_, tok := range tokens) {
+		if (!gkIsGkDocComment(tok)) {
+			continue
+		}
+		if (start < 0) {
+			start = tok.offset
+		}
+		end = tok.end
+	}
+	if (start < 0 || end > len(p.src) || start > end) {
+		return
+	}
+	p.out.Write(p.src[start:end])
+	p.out.WriteByte('\n')
 }
 
 // lowerRaw lowers a token region without writing it. Function declarations
@@ -3645,7 +4261,7 @@ func (p *gkPrinter) lowerRaw(tokens []gkToken) []byte {
 			}
 			return nil
 		}
-		lowered, err := gkLowerAnnotations(text, p.file, start, p.src)
+		lowered, err := gkLowerAnnotations(text, p.file, start, p.src, p.paramHints)
 		if (err != nil) {
 			if (p.err == nil) {
 				p.err = err
@@ -4313,6 +4929,9 @@ func gkClassFields(class *gkClass) ([]gkField, map[string]string) {
 		for (_, param := range ctor.params) {
 			typ := gkMapTypeTokens(param.typeTokens)
 			if (typ == "") {
+				typ = ctor.docParamTypes[param.name]
+			}
+			if (typ == "") {
 				for (_, assign := range assignments) {
 					if (assign.param == param.name && fieldTypes[assign.field] != "") {
 						typ = fieldTypes[assign.field]
@@ -4666,7 +5285,7 @@ func gkInferMethodResult(method *gkMethod, paramTypes, fieldTypes, methodTypes m
 	return gkInferReturnTypes(exprs, paramTypes, fieldTypes, methodTypes)
 }
 
-func gkFuncParamTypes(header []gkToken) map[string]string {
+func gkFuncParamTypesWithHints(header []gkToken, hints map[string]string) map[string]string {
 	types := map[string]string{}
 	_, params, _, ok := gkFuncHeaderParts(header)
 	if (!ok) {
@@ -4674,6 +5293,9 @@ func gkFuncParamTypes(header []gkToken) map[string]string {
 	}
 	for (_, param := range gkParseParams(params)) {
 		typ := gkMapTypeTokens(param.typeTokens)
+		if (typ == "") {
+			typ = hints[param.name]
+		}
 		if (typ == "") {
 			typ = "interface{}"
 		}
@@ -4720,7 +5342,7 @@ func gkInferFuncResults(file *File) map[int]string {
 			if (len(exprs) == 0) {
 				continue
 			}
-			typ := gkInferReturnTypes(exprs, gkFuncParamTypes(decl.header), map[string]string{}, byName)
+			typ := gkInferReturnTypes(exprs, gkFuncParamTypesWithHints(decl.header, decl.docParamTypes), map[string]string{}, byName)
 			if (typ == "") {
 				remaining = append(remaining, index)
 				continue
@@ -4810,6 +5432,9 @@ func (p *gkPrinter) emitClass(class *gkClass, names *NameMap) {
 				for (_, param := range method.params) {
 					typ := gkMapTypeTokens(param.typeTokens)
 					if (typ == "") {
+						typ = method.docParamTypes[param.name]
+					}
+					if (typ == "") {
 						typ = "interface{}"
 					}
 					methodParams[param.name] = typ
@@ -4854,7 +5479,11 @@ func (p *gkPrinter) emitClass(class *gkClass, names *NameMap) {
 			params = append(params, gkNameOrLower(param.name, names)+" "+paramTypes[param.name])
 		}
 	}
-	p.out.WriteString("\n\nfunc " + ctorName + "(" + strings.Join(params, ", ") + ") *" + typeName + " {\n")
+	p.out.WriteString("\n\n")
+	if (ctor != nil) {
+		p.writeDoc(ctor.doc)
+	}
+	p.out.WriteString("func " + ctorName + "(" + strings.Join(params, ", ") + ") *" + typeName + " {\n")
 	p.out.WriteString("\t_geckoThis := &" + typeName + "{}\n")
 	if (ctor == nil && parentName != "" && gkParentHasDefaultCtor(class.parent, names)) {
 		p.out.WriteString("\t_geckoThis." + parentName + " = *" + gkCtorName(parentName) + "()\n")
@@ -4898,6 +5527,9 @@ func (p *gkPrinter) emitClass(class *gkClass, names *NameMap) {
 		for (_, param := range method.params) {
 			typ := gkMapTypeTokens(param.typeTokens)
 			if (typ == "") {
+				typ = method.docParamTypes[param.name]
+			}
+			if (typ == "") {
 				typ = "interface{}"
 			}
 			methodParams = append(methodParams, gkNameOrLower(param.name, names)+" "+typ)
@@ -4906,7 +5538,9 @@ func (p *gkPrinter) emitClass(class *gkClass, names *NameMap) {
 		if (typ := resultTypes[method.name]; typ != "") {
 			results = " " + typ
 		}
-		p.out.WriteString("\n\nfunc (_geckoThis *" + typeName + ") " +
+		p.out.WriteString("\n\n")
+		p.writeDoc(method.doc)
+		p.out.WriteString("func (_geckoThis *" + typeName + ") " +
 			gkNameOrLower(method.name, names) + "(" + strings.Join(methodParams, ", ") + ")" + results + " {\n")
 		p.receiver = "_geckoThis"
 		p.parent = parentName

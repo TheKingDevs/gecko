@@ -23,7 +23,7 @@ func main() {
   terminator** after declarations, simple statements, and braced statements;
   leading or repeated `;` are ignored as empty statements. The semicolons in
   `for (...;...;...)` keep their loop meaning. `examples/semicolons.gk` is the
-  verified reference. Comments use `//` and `/* ... */`.
+  verified reference. Comments use `//`, `/* ... */`, and GkDoc `/** ... */`.
 - Every `.gk` file compiled by `gecko build` or `gecko run` must be valid Gecko
   syntax, including files copied from installed packages.
 - `print`, `println`, and `input` are native builtins; the example above uses
@@ -58,8 +58,11 @@ Rules:
   `var`/`const` declarations, arrow parameters, constructor/method/function
   parameters, and results of value-returning methods and functions during
   `gecko build`/`run`. Missing `"type"` or `"type": "common"` keeps inference
-  valid, including omitted class and top-level function annotations. The
-  `gecko fmt` command ignores the mode and never rewrites source syntax.
+  valid, including omitted class and top-level function annotations; explicit
+  annotations still work in common mode. An explicit `void` result is valid in
+  both modes. Frontend type errors print the source line with carets under the
+  offending span and a Python-like `TypeError:` trailer. The `gecko fmt`
+  command ignores the mode and never rewrites source syntax.
 - Multiple names can share a type: `var q, r: int = split(7)`.
 - The zero value is available without an initializer:
   `var label: string`, `var n: int`, `var err: error`.
@@ -106,6 +109,32 @@ type MyInt int           // defined type
 `struct` is **not** Gecko syntax. `type Point struct { X: int }` is rejected
 with `'struct' is not Gecko syntax: use 'interface Name { Field: Type }'`.
 Use an `interface` for every named field shape; see below.
+
+## GkDoc
+
+GkDoc is Gecko's TSDoc-style documentation comment. It starts with `/**`, ends
+with `*/`, and may precede a function, method, constructor, or other top-level
+declaration:
+
+```gecko
+/** Auth is a function for authtentication users
+ * @param { String } name - username for login*/
+func Auth(name) {
+	println(`welcome ${name}`)
+}
+```
+
+`@param { Type } name - description` is checked against the declaration's
+parameters. Unknown names, missing or invalid types, duplicate tags, and
+type/annotation mismatches are frontend errors with the same source frame as
+other diagnostics. Gecko type spellings apply: `String`/`string` lower to
+`string`, `number` lowers to `float64`, and named types must be declared in the
+file or be qualified.
+
+In common mode, a GkDoc type supplies the backing type for an otherwise untyped
+parameter, including method and constructor parameters. In typed mode it must
+agree with the explicit annotation. Prose and other tags are preserved
+verbatim, including the exact one-line closing `*/` form shown above.
 
 ## Control flow
 
@@ -263,6 +292,8 @@ Rules:
   functions), otherwise falling back to `interface{}`. Typed mode requires
   explicit parameters and results on value-returning functions.
 - A function with no result omits the result type: `func trace(name: string)`.
+  An explicit no-value result is also accepted and equivalent:
+  `func test(): void { ... }`; it lowers to a Go function with no result.
 - Function types preserve the annotation style: `func(): int`.
 - Closures and named function literals use the same rules:
   `func(): int { return 1 }()`: `func () { println("hi") }()` is valid.
@@ -389,8 +420,9 @@ e.label = "free"
 - In common mode, constructor/method parameters and method results may be
   omitted entirely. An omitted result is inferred from all `return`
   expressions when they agree, and falls back to `interface{}` when they do
-  not. Typed mode requires the corresponding annotations: untyped class
-  parameters and results on value-returning methods are rejected.
+  not. A GkDoc `@param` type can supply a backing type for an untyped parameter.
+  Typed mode requires the corresponding annotations: untyped class parameters
+  and results on value-returning methods are rejected.
 - A parameter assigned to a differently named field (`this.fullName = name`)
   is not promoted a second time.
 - `extends` and `super(...)` handle inheritance:
@@ -918,12 +950,13 @@ gecko fmt -w main.gk     # rewrite in place
 gecko fmt -w .           # format every .gk below the current directory
 ```
 
-`gecko fmt` uses Gecko's own printer. It preserves Gecko parentheses and braced
-case blocks. It is a syntax-aware printer, not a full normalizer: spacing such
-as `var x=1` and `x>0` can remain, and blank lines inside statement blocks may
-be collapsed. Every example in `examples/` is already in canonical `gecko fmt`
-form (`examples/check.sh` diffs formatted output against the source). Run
-`gecko fmt` without `-w` first to see the canonical output for a file. Write
+`gecko fmt` uses Gecko's own printer. It preserves Gecko parentheses, braced
+case blocks, and GkDoc comments (including their original `@param` braces and
+one-line closing `*/`). It is a syntax-aware printer, not a full normalizer:
+spacing such as `var x=1` and `x>0` can remain, and blank lines inside statement
+blocks may be collapsed. Every example in `examples/` is already in canonical
+`gecko fmt` form (`examples/check.sh` diffs formatted output against the source).
+Run `gecko fmt` without `-w` first to see the canonical output for a file. Write
 clean, tab-indented code rather than relying on `fmt` to restyle everything.
 `gecko fmt` rejects Go-isms with diagnostics; it does not auto-fix them.
 

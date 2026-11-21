@@ -194,4 +194,27 @@ Untyped parameters use the backing `interface{}` type, while an omitted method
 or function result is inferred from its `return` expressions when possible
 (otherwise it also becomes `interface{}`). Typed mode continues to require
 explicit constructor/method/function parameters and result annotations on
-value-returning methods and functions; void declarations still omit the result.
+value-returning methods and functions. An explicit `void` result is valid in
+both modes for functions and methods: `func test(): void { ... }` lowers to a
+function with no result.
+
+Frontend type errors now print a Python-style source frame after the usual
+`file:line:column:` line, underlining the offending literal with carets:
+
+```text
+gecko: main.gk:4:18: TypeError: Expected a value string in x
+  File "main.gk" line 4
+        var x: string = 19
+                        ^^
+
+TypeError: Expected a value string in x
+```
+
+Colors follow `GECKO_COLOR`, `NO_COLOR`, `FORCE_COLOR` and terminal detection;
+`GECKO_COLOR` wins over the other switches.
+
+GkDoc comments (`/** ... */`) are now recognized before declarations, methods
+and constructors. `@param { Type } name - description` tags are validated
+against the signature and provide parameter types in common mode; `gecko fmt`
+preserves the original comment, including a description followed immediately by
+`*/`.

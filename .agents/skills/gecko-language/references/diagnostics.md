@@ -7,8 +7,22 @@ gecko: /path/to/main.gk:LINE:COLUMN: message
 ```
 
 The `gecko:` prefix and absolute path come from the CLI wrapper. The stable
-part is `file:line:column: message`. The first error is usually the only one
-worth fixing; later errors are often cascades.
+part is `file:line:column: message`. Frontend type errors add a Python-like
+source frame with carets under the offending bytes and repeat the exception as
+a trailer:
+
+```text
+gecko: /path/to/main.gk:4:18: TypeError: Expected a value string in x
+  File "/path/to/main.gk" line 4
+     var x: string = 19;
+                       ^^
+TypeError: Expected a value string in x
+```
+
+The offending value is red and the carets bright red when output is a TTY or
+color is forced; redirected output is plain. `GECKO_COLOR=always` and
+`GECKO_COLOR=never` override `NO_COLOR`/`FORCE_COLOR`. The first error is
+usually the only one worth fixing; later errors are often cascades.
 
 ## Gecko frontend diagnostics
 
@@ -46,6 +60,10 @@ The payloads below are asserted by `examples/check.sh` and documented in
 | `super requires a class with extends` | `super(...)` in a class without `extends` | Add `extends`, or remove `super` |
 | `super is only valid in a constructor` | `super(...)` in a regular method | Move it to the constructor |
 | `export list cannot be empty` | `export { }` | Name at least one declaration, or remove `export` |
+| `TypeError: Expected a value string in x` | A focused common-mode `var`/`const` initializer disagrees with its explicit primitive type | Change the value or annotation; the source frame underlines the value |
+| `GkDoc @param "wrong" does not match a parameter in Auth` | A GkDoc `@param` names no parameter of the following declaration | Use a real parameter name |
+| `GkDoc @param type "Bogus" is not a valid Gecko type` | A GkDoc type is unknown or malformed | Use a Gecko/Go type or a declared, qualified type |
+| `GkDoc @param "name" type does not match Auth: expected string, got float64` | A GkDoc type disagrees with an explicit annotation | Make the tag and signature agree |
 
 ### Additional exact frontend payloads
 
@@ -74,8 +92,11 @@ habits:
 | `export requires a name or a braced list` / `expected a name in export list` | Supply a name to `export` |
 | `class %s already has a constructor` / `constructor cannot declare a result` | One braced constructor, no result type |
 | `variable types require ':': use '%s: Type'` | The payload includes the offending variable name, e.g. `use 'n: Type'` |
-| `typed mode requires explicit types: use '%s: Type'` | An untyped constructor or method parameter in typed mode; payload includes the parameter name |
-| `typed mode requires explicit types: use '): Type'` | A typed-mode method that returns a value without a result annotation; void methods may omit it |
+| `typed mode requires explicit types: use '%s: Type'` | An untyped constructor, method, or top-level function parameter in typed mode; payload includes the parameter name |
+| `typed mode requires explicit types: use '): Type'` | A typed-mode function or method that returns a value without a result annotation; `void` may be explicit and needs no value |
+| `GkDoc @param requires a name: use @param { Type } name - description` | A GkDoc `@param` tag without a name | Add the parameter name |
+| `GkDoc @param %q requires a type: use @param { Type } %s` | A GkDoc `@param` name without `{ Type }` | Add a braced Gecko type |
+| `GkDoc @param %q is documented more than once in %s` | Duplicate `@param` tags for one parameter | Keep one tag per parameter |
 
 Several `examples/check.sh` assertions are **prefixes** of the full payload
 (for example `expected ':' after field` and the quoted `'struct' is not Gecko
@@ -119,6 +140,10 @@ main.gk:4:4: typed mode requires explicit types: use 'v: Type'
 main.gk:4:14: typed mode requires explicit types: use 'name: Type'
 main.gk:4:8: typed mode requires explicit types: use 'value: Type'
 main.gk:4:2: typed mode requires explicit types: use '): Type'
+main.gk:4:18: TypeError: Expected a value string in x
+main.gk:4:22: GkDoc @param "wrong" does not match a parameter in Auth
+main.gk:4:13: GkDoc @param type "Bogus" is not a valid Gecko type
+main.gk:4:13: GkDoc @param "name" type does not match Auth: expected string, got float64
 ```
 
 Manifest `type` validation is not a source-position diagnostic; both tools report
@@ -182,8 +207,9 @@ the source and keep using `gecko build`.
    is not rewritten unless you pass `-w`. Some layout errors (one-line grouped
    declarations with `:`) pass `fmt` and fail only in the backing build; for
    those, see the backend table above.
-3. **Fix Gecko syntax first.** Use the frontend table. Do not touch type names
-   or control flow until the parser is clean.
+3. **Fix Gecko syntax first.** Use the frontend table. For a GkDoc error, edit
+   the `@param` name or type inside the comment; the carets point to the exact
+   span. Do not touch type names or control flow until the parser is clean.
 4. **Run `gecko build`.** If the frontend passes and the backend fails, use the
    backing-compiler table. The usual causes are undeclared range variables,
    `fallthrough`, unexported members, a cross-package constructor call, a

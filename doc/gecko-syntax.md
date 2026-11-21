@@ -194,6 +194,54 @@ parameters and results may also omit the annotation; see
 require an explicit type at the inferred declaration points instead; see
 [Project manifest](#project-manifest).
 
+## Diagnostics
+
+Frontend errors keep the machine-readable `file:line:column:` prefix on the
+first line, then print a Python-style source frame with carets under the
+offending span:
+
+```text
+gecko: main.gk:4:18: TypeError: Expected a value string in x
+  File "main.gk" line 4
+        var x: string = 19
+                        ^^
+
+TypeError: Expected a value string in x
+```
+
+Only unambiguous primitive literal mismatches are reported before the backing
+compiler runs; assignable untyped constants such as `var n: number = 1` remain
+valid. Colors are enabled by default on a terminal. `NO_COLOR` disables them,
+`FORCE_COLOR` enables them, and `GECKO_COLOR=always` or `GECKO_COLOR=never`
+overrides both, taking precedence like `GPM_COLOR`. Redirected output is plain
+unless color is forced.
+
+## GkDoc
+
+GkDoc is Gecko's TSDoc-style documentation comment. It starts with `/**`, ends
+with `*/`, and may be placed before a function, method, constructor or other
+top-level declaration:
+
+```gecko
+/** Auth is a function for authtentication users
+ * @param { String } name - username for login*/
+func Auth(name) {
+	println(`welcome ${name}`)
+}
+```
+
+`@param { Type } name - description` is checked against the declaration's
+parameters. Unknown parameter names, missing or invalid types, duplicate tags
+and type/annotation mismatches are reported with the same source frame as other
+frontend errors. Gecko type spellings apply: `String` and `string` both lower
+to `string`, `number` lowers to `float64`, and named types must be declared in
+the file or be qualified.
+
+In common mode, a GkDoc type supplies the backing type for an otherwise untyped
+parameter. In typed mode it must agree with the explicit annotation. Other tags
+and prose are preserved verbatim: `gecko fmt` keeps GkDoc blocks, including the
+one-line closing `*/` form shown above.
+
 ## Shorthand literals
 
 Arrays, maps and objects accept JavaScript-style shorthand next to the existing
@@ -277,9 +325,11 @@ func auth(name, pass) {
 Untyped parameters use `interface{}`. An omitted result is inferred from all
 `return` expressions when they agree, including multiple results and calls to
 other functions; otherwise it falls back to `interface{}`. A function with no
-value to return keeps no result annotation. In `"type": "typed"` projects,
+value to return keeps no result annotation. `void` is an explicit no-value
+result, so `func test(): void { ... }` lowers to a function with no result in
+both modes; methods accept `): void` as well. In `"type": "typed"` projects,
 function parameters and the results of value-returning functions must be
-explicit.
+explicit, while `void` functions may state their lack of a result explicitly.
 
 ## Exceptions
 

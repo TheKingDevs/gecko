@@ -23,8 +23,9 @@ mesmo texto.
 > Nos arrows que usam o parâmetro em aritmética (`callbacks.gk`), a anotação
 > ainda é necessária para o compilador de apoio. Em `typed/`, parâmetros de
 > construtor/método/função e o retorno de métodos e funções que produzem valor
-> continuam obrigatórios; declarações sem retorno de valor seguem omitindo a
-> anotação.
+> continuam obrigatórios; declarações sem retorno de valor podem omitir a
+> anotação ou usar `): void` explicitamente. Em `common/`, anotações explícitas
+> convivem com a inferência: `func announce(message): void` é válido.
 
 ## Executar
 
@@ -79,11 +80,17 @@ Cada arquivo da tabela existe em `typed/` e em `common/`.
 | `keywords.gk` | nomes Gecko que colidem com palavras-chave Go (`map`, `type`) |
 | `shorthand_literals.gk` | arrays, mapas e objetos literais com sintaxe abreviada |
 | `typed_mode.gk` | o mesmo programa nos dois modos: `interface`/arrow tipados vs. `class` com inferência |
+| `auth.gk` | função com inferência em `common/`, assinatura explícita em `typed/` e GkDoc `@param` |
+| `void.gk` | resultado `void` explícito em ambos os modos, com saída idêntica |
+| `inheritance.gk` | GkDoc `@param` em construtor de classe |
 
 Os exemplos `invalid_*.gk` são negativos e ficam na raiz (compartilhados):
 `examples/check.sh` confirma que `gecko build` os rejeita com arquivo, linha,
-coluna e diagnóstico corretos. `local_package.gk` e `lib/greet.gk` também ficam
-na raiz porque dependem de um pacote local instalado via `gpm`.
+coluna e diagnóstico corretos. Erros de tipo de literal também mostram um
+fragmento do código com carets no valor e um `TypeError` final, com cor quando
+a saída é um terminal ou `GECKO_COLOR=always`. `local_package.gk` e
+`lib/greet.gk` também ficam na raiz porque dependem de um pacote local instalado
+via `gpm`.
 
 | Arquivo | Erro esperado |
 | --- | --- |
@@ -113,5 +120,13 @@ na raiz porque dependem de um pacote local instalado via `gpm`.
 | `invalid_arrow.gk` | arrow sem bloco `{ ... }` |
 | `invalid_import.gk` | lista de nomes de import vazia |
 | `invalid_import_no_from.gk` | sintaxe de import inválida (sem `from "module"`) |
+| `invalid_type_error.gk` | literal numérico atribuído a `string` (`TypeError` com carets) |
+| `invalid_gkdoc.gk` | `@param` de GkDoc com nome que não existe na função |
+| `invalid_gkdoc_type.gk` | tipo de GkDoc desconhecido |
+| `invalid_gkdoc_mismatch.gk` | tipo de GkDoc diferente da anotação explícita |
+
+Blocos GkDoc (`/** ... */`) são preservados pelo formatador; `@param { Tipo }
+nome - descrição` é validado contra a assinatura e, em `common/`, também fornece
+o tipo do parâmetro quando ele não foi anotado.
 
 As saídas esperadas ficam em `expected/`.

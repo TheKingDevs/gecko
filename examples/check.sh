@@ -95,6 +95,86 @@ check_invalid() {
 		die "$label was not rejected with '$pattern': $output"
 }
 
+check_type_error_diagnostic() {
+	local project="$tmpdir/invalid-type-error"
+	local output
+	output="$(cd "$project" && "$gecko" build 2>&1 || true)"
+	grep -Fq 'main.gk:4:18: TypeError: Expected a value string in x' <<<"$output" ||
+		die "type mismatch did not report the value position: $output"
+	grep -Fq '        var x: string = 19;' <<<"$output" ||
+		die "type mismatch did not show the source line: $output"
+	grep -Fq '                        ^^' <<<"$output" ||
+		die "type mismatch did not underline the value: $output"
+	[[ "$(grep -Fc 'TypeError: Expected a value string in x' <<<"$output")" -ge 2 ]] ||
+		die "type mismatch did not repeat the exception: $output"
+	if grep -q $'\x1b\[' <<<"$output"; then
+		die "type mismatch was colored without a color override: $output"
+	fi
+
+	output="$(cd "$project" && GECKO_COLOR=always "$gecko" build 2>&1 || true)"
+	grep -Fq $'\x1b[31m19\x1b[0m' <<<"$output" ||
+		die "forced color did not paint the offending value: $output"
+	grep -Fq $'\x1b[1m\x1b[91m^^\x1b[0m' <<<"$output" ||
+		die "forced color did not paint the carets: $output"
+
+	output="$(cd "$project" && GECKO_COLOR=never "$gecko" build 2>&1 || true)"
+	if grep -q $'\x1b\[' <<<"$output"; then
+		die "GECKO_COLOR=never still produced color: $output"
+	fi
+
+	output="$(cd "$project" && NO_COLOR=1 FORCE_COLOR=1 "$gecko" build 2>&1 || true)"
+	if grep -q $'\x1b\[' <<<"$output"; then
+		die "NO_COLOR did not override FORCE_COLOR: $output"
+	fi
+}
+
+check_gkdoc_hint() {
+	local project="$tmpdir/gkdoc-hint-common"
+	new_project "$project" common
+	cat > "$project/main.gk" <<'EOF'
+package main
+
+import strings from "strings"
+
+/** Auth is a function for authtentication users
+ * @param { String } name - username for login*/
+func Auth(name) {
+	println(strings.ToUpper(name))
+}
+
+func main() {
+	Auth("gecko")
+}
+EOF
+	local output
+	output="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "GkDoc did not type an untyped common-mode parameter: $output"
+	grep -Fxq 'GECKO' <<<"$output" ||
+		die "GkDoc common-mode hint produced unexpected output: $output"
+
+	project="$tmpdir/gkdoc-hint-typed"
+	new_project "$project" typed
+	cat > "$project/main.gk" <<'EOF'
+package main
+
+import strings from "strings"
+
+/** Auth is a function for authtentication users
+ * @param { String } name - username for login*/
+func Auth(name: string): void {
+	println(strings.ToUpper(name))
+}
+
+func main() {
+	Auth("gecko")
+}
+EOF
+	output="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "GkDoc broke a typed-mode parameter: $output"
+	grep -Fxq 'GECKO' <<<"$output" ||
+		die "GkDoc typed-mode hint produced unexpected output: $output"
+}
+
 check_missing_type_default() {
 	local project="$tmpdir/missing-type"
 	mkdir -p "$project"
@@ -132,6 +212,21 @@ check_common_style() {
 		die 'common auth.gk must omit the function result annotation'
 	grep -Fq 'func auth(name: string, pass: string): boolean {' typed/auth.gk ||
 		die 'typed auth.gk must keep explicit function annotations'
+	grep -Fq 'func announce(message): void {' common/void.gk ||
+		die 'common void.gk must use an explicit void result'
+	grep -Fq 'func announce(message: string): void {' typed/void.gk ||
+		die 'typed void.gk must keep the explicit void result'
+	local mode src
+	for mode in common typed; do
+		src="$mode/auth.gk"
+		grep -Fq '/** Auth is a function for authtentication users' "$src" ||
+			die "$src must include a GkDoc block"
+		grep -Fq ' * @param { String } name - username for login*/' "$src" ||
+			die "$src must use the one-line GkDoc closing form"
+		src="$mode/inheritance.gk"
+		grep -Fq ' * @param { String } kind - animal kind*/' "$src" ||
+			die "$src must document a constructor parameter with GkDoc"
+	done
 }
 
 check_invalid_manifest_type() {
@@ -221,6 +316,12 @@ check_invalid typed-method-param 'main.gk:4:8: typed mode requires explicit type
 check_invalid typed-method-result 'main.gk:4:2: typed mode requires explicit types' 'invalid_typed_method_result.gk'
 check_invalid typed-func-param 'main.gk:3:11: typed mode requires explicit types' 'invalid_typed_func_param.gk'
 check_invalid typed-func-result 'main.gk:3:1: typed mode requires explicit types' 'invalid_typed_func_result.gk'
+check_invalid type-error 'main.gk:4:18: TypeError: Expected a value string in x' 'invalid_type_error.gk'
+check_invalid gkdoc 'main.gk:4:22: GkDoc @param "wrong" does not match a parameter in Auth' 'invalid_gkdoc.gk'
+check_invalid gkdoc-type 'main.gk:4:13: GkDoc @param type "Bogus" is not a valid Gecko type' 'invalid_gkdoc_type.gk'
+check_invalid gkdoc-mismatch 'main.gk:4:13: GkDoc @param "name" type does not match Auth: expected string, got float64' 'invalid_gkdoc_mismatch.gk'
+check_type_error_diagnostic
+check_gkdoc_hint
 check_missing_type_default
 check_invalid_manifest_type
 
