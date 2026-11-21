@@ -154,8 +154,11 @@ func main() {
 
 `public` (or `private`, `protected`, `readonly`) on a constructor parameter
 declares and initializes the field. An unmarked parameter stays local to the
-constructor — it does not create a field. Construction without `new` parses but
-is not the documented style; do not introduce it in new code.
+constructor — it does not create a field. In common mode, constructor/method
+parameters and method results may omit annotations; untyped parameters fall
+back to `interface{}` and omitted results are inferred from `return`
+expressions. Construction without `new` parses but is not the documented style;
+do not introduce it in new code.
 
 ## Translation rules that need thought
 

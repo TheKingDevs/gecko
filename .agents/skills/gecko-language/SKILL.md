@@ -264,8 +264,10 @@ count, name = count+1, "g"  // multiple assignment
 
 In `"type": "typed"` projects, `gecko build` and `gecko run` reject inferred
 `var`/`const` declarations with `typed mode requires explicit types: use 'name:
-Type'`. Arrow parameters must also be annotated. Missing `"type"` means
-`"common"`, where inference stays valid. `gecko fmt` is mode-independent.
+Type'`. Arrow parameters, constructor/method parameters, and result annotations
+on value-returning methods must also be explicit. Missing `"type"` means
+`"common"`, where those class annotations may be omitted. `gecko fmt` is
+mode-independent.
 
 `:=` is rejected with:
 `':=' is not Gecko syntax: use 'var name = value'`.
@@ -432,7 +434,11 @@ println(new Person("Bia", 20).greet())
 - `extends` and `super(...)` handle inheritance; `super(...)` is only valid in
   a constructor of a class with `extends`.
 - A method with no result omits `: Type`; a method with a result uses
-  `name(): Type`.
+  `name(): Type`. In common mode, constructor/method parameters and method
+  results may be omitted: untyped parameters become `interface{}` (or inherit a
+  same-named declared constructor field), and omitted results are inferred from
+  `return` expressions when possible, otherwise `interface{}`. Typed mode
+  requires the annotations whenever a value is returned.
 - The frontend emits an exported `New<ClassName>` helper for every class, which
   is how other packages construct it. Never declare your own `New<ClassName>`
   function — it collides with the generated one.
@@ -719,9 +725,10 @@ gecko run
 gecko build -o hello
 ```
 
-Set `"type": "typed"` in `gecko.json` only when every declaration and arrow
-parameter should be explicit. Invalid values are rejected by both `gecko` and
-`gpm`; see `references/toolchain-cli.md`.
+Set `"type": "typed"` in `gecko.json` only when every declaration, arrow
+parameter, constructor/method parameter, and value-returning method result
+should be explicit. Invalid values are rejected by both `gecko` and `gpm`; see
+`references/toolchain-cli.md`.
 
 ### Existing project
 

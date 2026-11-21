@@ -170,4 +170,24 @@ working.
 The `"type"` field in `gecko.json` controls strict typing. `"typed"` requires
 explicit types on inferred `var`/`const` declarations and arrow parameters;
 `"common"` (the default when the field is missing) keeps inference such as
-`var name = "bia"`.
+`var name = "bia"`. Common mode also lets constructors and methods omit
+parameter and return annotations:
+
+```gecko
+class Person {
+	constructor(name, age) {
+		this.name = name
+		this.age = age
+	}
+
+	greet() {
+		return "Olá, tudo bom?"
+	}
+}
+```
+
+Untyped parameters use the backing `interface{}` type, while an omitted method
+result is inferred from its `return` expressions when possible (otherwise it
+also becomes `interface{}`). Typed mode continues to require explicit
+constructor/method parameters and result annotations on value-returning
+methods; void methods still omit the result.

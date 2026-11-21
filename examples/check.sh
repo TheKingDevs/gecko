@@ -37,9 +37,9 @@ check_example() {
 	local src="$1"
 	local name="${src##*/}"
 	local stem="${name%.gk}"
-	local project="$tmpdir/$stem"
-	local mode=common
-	[[ "$stem" == typed_* ]] && mode=typed
+	local mode="${src%/*}"
+	mode="${mode##*/}"
+	local project="$tmpdir/$mode-$stem"
 
 	new_project "$project" "$mode"
 	cp "$src" "$project/main.gk"
@@ -155,17 +155,16 @@ grep -q '^GKPROXY=' <<<"$env_output" || die 'gecko env is missing GKPROXY'
 help_output="$("$gecko" help 2>&1)"
 grep -q '^Commands:' <<<"$help_output" || die 'gecko help is missing commands'
 
-for src in *.gk; do
-	case "$src" in
-		invalid_*.gk|local_package.gk) continue ;;
-	esac
+# Cada exemplo existe em duas versões: typed/ (tipos explícitos) e common/
+# (inferência). A saída esperada é a mesma e fica compartilhada em expected/.
+for src in typed/*.gk common/*.gk; do
 	check_example "$src"
 done
 check_local_package
 
 # build, explicit output and cross compilation.
 (
-	cd "$tmpdir/00_hello"
+	cd "$tmpdir/common-00_hello"
 	"$gecko" build -o hello >/dev/null 2>&1
 	test -x hello
 	GKOS=linux GKARCH=arm64 "$gecko" build -o hello-arm64 >/dev/null 2>&1
@@ -200,6 +199,9 @@ check_invalid import-grouped 'main.gk:3:8: grouped imports are not supported' 'i
 check_invalid shorthand-object 'main.gk:4:13: shorthand object entries require' 'invalid_shorthand_object.gk'
 check_invalid typed-var 'main.gk:4:11: typed mode requires explicit types' 'invalid_typed_var.gk'
 check_invalid typed-arrow 'main.gk:4:4: typed mode requires explicit types' 'invalid_typed_arrow.gk'
+check_invalid typed-ctor-param 'main.gk:4:14: typed mode requires explicit types' 'invalid_typed_ctor_param.gk'
+check_invalid typed-method-param 'main.gk:4:8: typed mode requires explicit types' 'invalid_typed_method_param.gk'
+check_invalid typed-method-result 'main.gk:4:2: typed mode requires explicit types' 'invalid_typed_method_result.gk'
 check_missing_type_default
 check_invalid_manifest_type
 

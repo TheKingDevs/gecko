@@ -75,9 +75,10 @@ package is installed. Extra keys are ignored. `outDir` is not written by
 
 `gpm init` writes `"type": "common"`. When the field is absent, tools also treat
 the project as `"common"`. Use `"typed"` to reject inferred `var`/`const`
-declarations and untyped arrow parameters during `gecko build`/`run`. Other
-values are rejected by both `gecko` and `gpm`. `gecko fmt` is mode-independent
-and never expands shorthand literals.
+declarations, untyped arrow/constructor/method parameters, and omitted results
+on value-returning methods during `gecko build`/`run`. Other values are rejected
+by both `gecko` and `gpm`. `gecko fmt` is mode-independent and never expands
+shorthand literals.
 
 `gecko-lock.json` is created by `gpm` after the first package install. The
 compiler reads it; do not hand-edit it. It records locked dependency versions,

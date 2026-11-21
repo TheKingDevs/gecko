@@ -186,8 +186,10 @@ bridge emits a backing struct internally, but that is not visible in Gecko
 source.
 
 Inferred declarations stay valid when there is no type to write:
-`var name = "gecko"` is still accepted. In `"type": "typed"` projects the
-build and run paths require an explicit type at these inferred points instead;
+`var name = "gecko"` is still accepted. In `"type": "common"` projects class
+constructor and method parameters and method results may also omit the
+annotation; see [Classes](#classes). In `"type": "typed"` projects the build and
+run paths require an explicit type at the inferred declaration points instead;
 see [Project manifest](#project-manifest).
 
 ## Shorthand literals
@@ -390,6 +392,29 @@ Fields may still be declared before the constructor, or introduced by
 from a declared field with the same name when possible, otherwise it uses the
 backing `interface{}` type.
 
+In `"type": "common"` projects, constructor and method parameters and method
+results may omit annotations entirely:
+
+```gecko
+class Person {
+	constructor(name, age) {
+		this.name = name
+		this.age = age
+	}
+
+	greet() {
+		return "Olá, tudo bom?"
+	}
+}
+```
+
+Untyped constructor and method parameters use `interface{}`; an omitted method
+result is inferred from its `return` expressions when possible and falls back to
+`interface{}`. Explicit annotations keep working. In `"type": "typed"` projects,
+constructor and method parameters must be annotated, and a method that returns a
+value must declare its result. A method with no value to return still omits
+`: Type`.
+
 Inheritance uses `extends`. An optional `super(...)` call in the constructor
 initializes the parent part of the instance. `super(...)` is only valid in a
 constructor of a class that has `extends`.
@@ -440,18 +465,21 @@ source syntax.
 
 ## Project manifest
 
-`gecko.json` is required by every `gecko` build/run command and by every `gpm`
-command except `version` and `help`. `gpm init` writes the base keys `name`,
+`gecko.json` is required by every `gecko` build/run command and by project-level
+`gpm` commands. Discovery commands (`gpm search`, `gpm info`, `gpm version` and
+`gpm help`) work without a manifest. `gpm init` writes the base keys `name`,
 `version`, `description`, `main`, `type` and `scripts`; `dependencies` and
 `devDependencies` are added by `gpm add`/`gpm install`.
 
 The optional `type` field accepts `"common"` or `"typed"`:
 
 - `"common"` is the default when the field is missing. Types may be inferred,
-  so `var name = "gecko"` is valid.
-- `"typed"` rejects inferred `var`/`const` declarations and untyped arrow
-  parameters during build and run. Write `var name: string = "gecko"` and
-  `(v: int) => { ... }` instead.
+  so `var name = "gecko"`, `constructor(name)`, `visit(value)` and `greet()`
+  with an inferred result are valid.
+- `"typed"` rejects inferred `var`/`const` declarations, untyped arrow
+  parameters, untyped constructor/method parameters and omitted results on
+  value-returning methods during build and run. Write `var name: string =
+  "gecko"`, `(v: int) => { ... }` and `greet(): string { ... }` instead.
 
 Invalid values fail with a manifest diagnostic naming the file and listing the
 valid choices. `gecko fmt` is mode-independent and never expands shorthand
@@ -464,6 +492,8 @@ main.gk:5:4: super requires a class with extends
 main.gk:8:4: super is only valid in a constructor
 main.gk:12:2: expected ':' after field "name"
 main.gk:14:1: export list cannot be empty
+main.gk:4:14: typed mode requires explicit types: use 'name: Type'
+main.gk:4:2: typed mode requires explicit types: use '): Type'
 ```
 
 ## Native frontend

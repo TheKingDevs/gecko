@@ -74,6 +74,8 @@ habits:
 | `export requires a name or a braced list` / `expected a name in export list` | Supply a name to `export` |
 | `class %s already has a constructor` / `constructor cannot declare a result` | One braced constructor, no result type |
 | `variable types require ':': use '%s: Type'` | The payload includes the offending variable name, e.g. `use 'n: Type'` |
+| `typed mode requires explicit types: use '%s: Type'` | An untyped constructor or method parameter in typed mode; payload includes the parameter name |
+| `typed mode requires explicit types: use '): Type'` | A typed-mode method that returns a value without a result annotation; void methods may omit it |
 
 Several `examples/check.sh` assertions are **prefixes** of the full payload
 (for example `expected ':' after field` and the quoted `'struct' is not Gecko
@@ -114,6 +116,9 @@ main.gk:3:19: parent class name must be PascalCase: use 'class Animal'
 main.gk:4:13: shorthand object entries require ':': use name: value
 main.gk:4:11: typed mode requires explicit types: use 'name: Type'
 main.gk:4:4: typed mode requires explicit types: use 'v: Type'
+main.gk:4:14: typed mode requires explicit types: use 'name: Type'
+main.gk:4:8: typed mode requires explicit types: use 'value: Type'
+main.gk:4:2: typed mode requires explicit types: use '): Type'
 ```
 
 Manifest `type` validation is not a source-position diagnostic; both tools report

@@ -194,6 +194,7 @@ const (
 
 type File struct {
 	file  string
+	typed bool
 	decls []gkDecl
 }
 
@@ -2457,7 +2458,7 @@ func (p *gkParser) gkConsumeSemi() []gkToken {
 }
 
 func (p *gkParser) parseFile() (*File, error) {
-	file := &File{file: p.file}
+	file := &File{file: p.file, typed: p.typed}
 	for (p.cur().kind != gkTokenEOF) {
 		p.skipNewlines()
 		for (gkIsSemi(p.cur())) {
@@ -2759,6 +2760,50 @@ func gkParseParams(tokens []gkToken) []gkParam {
 	return params
 }
 
+// gkFirstUntypedParam reports the first class parameter that has no ': Type'
+// annotation. Class headers do not go through gkAnnotationScanner, so typed
+// mode needs this check while parsing the method itself.
+func gkFirstUntypedParam(tokens []gkToken) (string, gkToken, bool) {
+	start := 0
+	depth := 0
+	for (i := 0; i <= len(tokens); i++) {
+		if (i < len(tokens)) {
+			tok := tokens[i]
+			if (tok.kind == gkTokenPunct && (tok.text == "(" || tok.text == "[" || tok.text == "{")) {
+				depth++
+			} else if (tok.kind == gkTokenPunct && (tok.text == ")" || tok.text == "]" || tok.text == "}")) {
+				depth--
+			}
+		}
+		if (i < len(tokens) && !(depth == 0 && tokens[i].kind == gkTokenPunct && tokens[i].text == ",")) {
+			continue
+		}
+		part := tokens[start:i]
+		start = i + 1
+		typed := false
+		partDepth := 0
+		for (_, tok := range part) {
+			if (tok.kind == gkTokenPunct && (tok.text == "(" || tok.text == "[" || tok.text == "{")) {
+				partDepth++
+			} else if (tok.kind == gkTokenPunct && (tok.text == ")" || tok.text == "]" || tok.text == "}")) {
+				partDepth--
+			} else if (partDepth == 0 && tok.kind == gkTokenPunct && tok.text == ":") {
+				typed = true
+				break
+			}
+		}
+		if (typed) {
+			continue
+		}
+		for (_, tok := range part) {
+			if (tok.kind == gkTokenIdent && !gkIsClassModifier(tok.text)) {
+				return tok.text, tok, true
+			}
+		}
+	}
+	return "", gkToken{}, false
+}
+
 func (p *gkParser) parseMethod(name string, ctor bool) (*gkMethod, error) {
 	headerStart := p.pos - 1
 	p.skipTrivia()
@@ -2783,7 +2828,8 @@ func (p *gkParser) parseMethod(name string, ctor bool) (*gkMethod, error) {
 	if (p.cur().kind == gkTokenEOF) {
 		return nil, p.fail(p.cur(), "unterminated parameter list for %s", name)
 	}
-	params := gkParseParams(p.tokens[start:p.pos])
+	paramTokens := p.tokens[start:p.pos]
+	params := gkParseParams(paramTokens)
 	p.advance()
 	p.skipTrivia()
 	result := []gkToken{}
@@ -2803,12 +2849,24 @@ func (p *gkParser) parseMethod(name string, ctor bool) (*gkMethod, error) {
 	if (err := p.checkAnnotations(p.tokens[headerStart:p.pos]); err != nil) {
 		return nil, err
 	}
+	if (p.typed) {
+		if (paramName, tok, ok := gkFirstUntypedParam(paramTokens); ok) {
+			return nil, p.fail(tok, "typed mode requires explicit types: use '%s: Type'", paramName)
+		}
+	}
 	if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
 		return nil, p.fail(p.cur(), "expected a body for method %s", name)
 	}
 	body, err := p.parseBlock()
 	if (err != nil) {
 		return nil, err
+	}
+	if (p.typed && !ctor && len(result) == 0) {
+		exprs := [][]gkToken{}
+		gkScanReturnExprs(body.stmts, &exprs)
+		if (len(exprs) > 0) {
+			return nil, p.fail(p.tokens[headerStart], "typed mode requires explicit types: use '): Type'")
+		}
 	}
 	return &gkMethod{name: name, params: params, resultTokens: result, body: body, ctor: ctor}, nil
 }
@@ -3369,6 +3427,7 @@ type gkPrinter struct {
 	src      []byte
 	out      *strings.Builder
 	goMode   bool
+	typed    bool
 	file     string
 	names    *NameMap
 	receiver string
@@ -3390,7 +3449,7 @@ func EmitGo(src []byte, file *File, names *NameMap) ([]byte, error) {
 }
 
 func gkPrintMode(src []byte, file *File, goMode bool, names *NameMap) ([]byte, error) {
-	p := &gkPrinter{src: src, out: &strings.Builder{}, goMode: goMode, file: file.file, names: names}
+	p := &gkPrinter{src: src, out: &strings.Builder{}, goMode: goMode, typed: file.typed, file: file.file, names: names}
 	wrote := false
 	for (_, decl := range file.decls) {
 		// Export declarations disappear from Go output and must not leave
@@ -4171,6 +4230,174 @@ func gkClassFields(class *gkClass) ([]gkField, map[string]string) {
 	return fields, paramTypes
 }
 
+// gkScanReturnExprs collects value-return expressions from a method body.
+// Function literals stay opaque token regions, so their returns are not
+// mistaken for returns of the enclosing method.
+func gkScanReturnExprs(stmts []gkStmt, out *[][]gkToken) {
+	for (_, stmt := range stmts) {
+		switch (node := stmt.(type)) {
+		case *gkSimple: {
+			i := gkNextSignificantToken(node.tokens, 0)
+			if (i < 0 || node.tokens[i].kind != gkTokenIdent || node.tokens[i].text != "return") {
+				continue
+			}
+			from, to := gkTrimLiteralRange(node.tokens, i+1, len(node.tokens))
+			if (from < to) {
+				*out = append(*out, node.tokens[from:to])
+			}
+		}
+		case *gkBlock: {
+			gkScanReturnExprs(node.stmts, out)
+		}
+		case *gkIf: {
+			gkScanReturnExprs(node.body.stmts, out)
+			if (node.elseIf != nil) {
+				gkScanReturnExprs([]gkStmt{node.elseIf}, out)
+			}
+			if (node.elseBlock != nil) {
+				gkScanReturnExprs(node.elseBlock.stmts, out)
+			}
+		}
+		case *gkFor: {
+			gkScanReturnExprs(node.body.stmts, out)
+		}
+		case *gkWhile: {
+			gkScanReturnExprs(node.body.stmts, out)
+		}
+		case *gkTry: {
+			gkScanReturnExprs(node.body.stmts, out)
+			if (node.catchBody != nil) {
+				gkScanReturnExprs(node.catchBody.stmts, out)
+			}
+			if (node.finally != nil) {
+				gkScanReturnExprs(node.finally.stmts, out)
+			}
+		}
+		case *gkSwitch: {
+			for (_, clause := range node.cases) {
+				gkScanReturnExprs(clause.body.stmts, out)
+			}
+		}
+		}
+	}
+}
+
+func gkInferNameType(tokens []gkToken, from, to int, paramTypes, fieldTypes map[string]string) string {
+	start, end := gkTrimLiteralRange(tokens, from, to)
+	if (end == start+3 && gkIsIdentToken(tokens[start], "this") &&
+		gkIsPunctToken(tokens[start+1], ".") && tokens[start+2].kind == gkTokenIdent) {
+		if (typ := fieldTypes[tokens[start+2].text]; typ != "") {
+			return typ
+		}
+	}
+	if (end != start+1 || tokens[start].kind != gkTokenIdent) {
+		return ""
+	}
+	name := tokens[start].text
+	if (name == "nil") {
+		return "interface{}"
+	}
+	if (typ := paramTypes[name]; typ != "") {
+		return typ
+	}
+	return fieldTypes[name]
+}
+
+// gkMethodCallName recognizes a call to another method on the same instance.
+// An unknown result is reported as unresolved so inference can defer that
+// method until its callee has been processed.
+func gkMethodCallName(tokens []gkToken, from, to int) (string, bool) {
+	start, end := gkTrimLiteralRange(tokens, from, to)
+	if (end < start+5 || !gkIsIdentToken(tokens[start], "this") ||
+		!gkIsPunctToken(tokens[start+1], ".") || tokens[start+2].kind != gkTokenIdent ||
+		!gkIsPunctToken(tokens[start+3], "(") || !gkIsPunctToken(tokens[end-1], ")")) {
+		return "", false
+	}
+	depth := 0
+	for (i := start + 3; i < end; i++) {
+		if (gkIsPunctToken(tokens[i], "(")) {
+			depth++
+		} else if (gkIsPunctToken(tokens[i], ")")) {
+			depth--
+		}
+		if (depth == 0 && i != end-1) {
+			return "", false
+		}
+	}
+	return tokens[start+2].text, true
+}
+
+// gkInferReturnType lowers an implicitly typed return expression to a backing
+// Go type. Literals keep their natural type; anything else falls back to the
+// empty interface, which keeps common-mode omission valid without inventing a
+// type the source never declared. Calls to methods whose result is not known
+// yet return "" so emitClass can retry after the callee has been inferred.
+func gkInferReturnType(expr []gkToken, paramTypes, fieldTypes, methodTypes map[string]string) string {
+	from, to := gkTrimLiteralRange(expr, 0, len(expr))
+	if (from >= to) {
+		return ""
+	}
+	entries := gkSplitLiteralEntries(expr, from, to)
+	if (len(entries) == 0) {
+		entries = [][2]int{{from, to}}
+	}
+	types := []string{}
+	for (_, entry := range entries) {
+		start, end := gkTrimLiteralRange(expr, entry[0], entry[1])
+		if (name, ok := gkMethodCallName(expr, start, end); ok) {
+			if (typ := methodTypes[name]; typ != "") {
+				types = append(types, typ)
+				continue
+			}
+			return ""
+		}
+		typ := gkInferLiteralType(expr, start, end)
+		if (typ == "") {
+			if (literal, ok := gkVerboseLiteralValue(expr, start, end); ok) {
+				typ = literal.typ
+			}
+		}
+		if (typ == "") {
+			typ = gkInferNameType(expr, start, end, paramTypes, fieldTypes)
+		}
+		if (typ == "") {
+			typ = "interface{}"
+		}
+		types = append(types, typ)
+	}
+	if (len(types) == 1) {
+		return types[0]
+	}
+	return "(" + strings.Join(types, ", ") + ")"
+}
+
+func gkInferMethodResult(method *gkMethod, paramTypes, fieldTypes, methodTypes map[string]string) string {
+	exprs := [][]gkToken{}
+	gkScanReturnExprs(method.body.stmts, &exprs)
+	if (len(exprs) == 0) {
+		return ""
+	}
+	inferred := ""
+	for (_, expr := range exprs) {
+		typ := gkInferReturnType(expr, paramTypes, fieldTypes, methodTypes)
+		if (typ == "") {
+			return ""
+		}
+		if (inferred == "") {
+			inferred = typ
+			continue
+		}
+		if (typ == inferred) {
+			continue
+		}
+		if (strings.HasPrefix(inferred, "(") || strings.HasPrefix(typ, "(")) {
+			return ""
+		}
+		return "interface{}"
+	}
+	return inferred
+}
+
 func (p *gkPrinter) emitInterface(node *gkInterface, names *NameMap) {
 	p.out.WriteString("type " + gkNameOrLower(node.name, names))
 	if (len(node.typeParams) > 0) {
@@ -4204,6 +4431,57 @@ func (p *gkPrinter) emitClass(class *gkClass, names *NameMap) {
 		parentName = gkNameOrLower(class.parent, names)
 	}
 	fields, paramTypes := gkClassFields(class)
+	fieldTypes := map[string]string{}
+	for (_, field := range fields) {
+		fieldTypes[field.name] = gkMapTypeTokens(field.typeTokens)
+	}
+	resultTypes := map[string]string{}
+	pending := []*gkMethod{}
+	for (_, method := range class.methods) {
+		if (method.ctor) {
+			continue
+		}
+		if (len(method.resultTokens) > 0) {
+			resultTypes[method.name] = gkLowerResultTokens(method.resultTokens)
+			continue
+		}
+		if (!p.typed) {
+			pending = append(pending, method)
+		}
+	}
+	if (!p.typed) {
+		for (len(pending) > 0) {
+			progress := false
+			remaining := []*gkMethod{}
+			for (_, method := range pending) {
+				methodParams := map[string]string{}
+				for (_, param := range method.params) {
+					typ := gkMapTypeTokens(param.typeTokens)
+					if (typ == "") {
+						typ = "interface{}"
+					}
+					methodParams[param.name] = typ
+				}
+				if (typ := gkInferMethodResult(method, methodParams, fieldTypes, resultTypes); typ != "") {
+					resultTypes[method.name] = typ
+					progress = true
+					continue
+				}
+				remaining = append(remaining, method)
+			}
+			if (!progress) {
+				for (_, method := range remaining) {
+					exprs := [][]gkToken{}
+					gkScanReturnExprs(method.body.stmts, &exprs)
+					if (len(exprs) > 0) {
+						resultTypes[method.name] = "interface{}"
+					}
+				}
+				break
+			}
+			pending = remaining
+		}
+	}
 	p.out.WriteString("type " + typeName + " struct {\n")
 	if (parentName != "") {
 		p.out.WriteString("\t" + parentName + "\n")
@@ -4273,8 +4551,8 @@ func (p *gkPrinter) emitClass(class *gkClass, names *NameMap) {
 			methodParams = append(methodParams, gkNameOrLower(param.name, names)+" "+typ)
 		}
 		results := ""
-		if (len(method.resultTokens) > 0) {
-			results = " " + gkLowerResultTokens(method.resultTokens)
+		if (typ := resultTypes[method.name]; typ != "") {
+			results = " " + typ
 		}
 		p.out.WriteString("\n\nfunc (_geckoThis *" + typeName + ") " +
 			gkNameOrLower(method.name, names) + "(" + strings.Join(methodParams, ", ") + ")" + results + " {\n")

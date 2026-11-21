@@ -1,20 +1,45 @@
 # Exemplos Gecko
 
-Cada arquivo `.gk` da raiz deste diretório é um exemplo executável e
-auto-contido. Eles cobrem a linguagem, o frontend nativo e a ponte para a
-toolchain de apoio — não apenas a sintaxe de controle.
+Os exemplos executáveis ficam em duas pastas irmãs, com o mesmo conjunto de
+programas e a mesma saída:
+
+| Pasta | Manifesto | Estilo |
+| --- | --- | --- |
+| `typed/` | `"type": "typed"` | 100% explícito: todo `var`/`const` e todo parâmetro de arrow tem `: Tipo` |
+| `common/` | `"type": "common"` | inferência de tipos: nenhum `var`/`const` anotado |
+
+Eles cobrem a linguagem, o frontend nativo e a ponte para a toolchain de apoio —
+não apenas a sintaxe de controle. A saída esperada é compartilhada em
+`expected/<nome>.txt`: `typed/foo.gk` e `common/foo.gk` produzem exatamente o
+mesmo texto.
+
+> Em `common/`, `var`/`const`, parâmetros de arrow, parâmetros de construtor e
+> método e retornos de método podem omitir tipos. Parâmetros sem tipo usam
+> `interface{}` (ou o tipo de um campo declarado com o mesmo nome no construtor);
+> retornos sem tipo são inferidos a partir dos `return` quando possível e, se
+> não houver tipo inferível, também usam `interface{}`. Assinaturas de `func`,
+> campos de `interface`, parâmetros genéricos e receivers continuam exigindo
+> tipos. Nos arrows que usam o parâmetro em aritmética ou acesso a campo
+> (`callbacks.gk`, `typed_mode.gk`), a anotação ainda é necessária para o
+> compilador de apoio. Em `typed/`, parâmetros de construtor/método e o retorno
+> de métodos que produzem valor continuam obrigatórios; métodos sem retorno de
+> valor seguem omitindo a anotação.
 
 ## Executar
 
 Depois de `make build`, rode um exemplo isolado com:
 
 ```sh
-gecko run examples/00_hello.gk
-gecko run examples/conditions.gk
+gecko run examples/typed/00_hello.gk
+gecko run examples/common/conditions.gk
 ```
 
+O manifesto da raiz do repo não declara `type` (padrão `common`), então para
+testar um arquivo da pasta `typed/` de forma isolada use um projeto com
+`"type": "typed"` — é o que `check.sh` faz automaticamente.
+
 Para validar a suíte inteira (saída esperada, formatação, build, compilação
-cruzada, dependências locais e diagnósticos de erro):
+cruzada, dependências locais e diagnósticos de erro nas duas pastas):
 
 ```sh
 examples/check.sh
@@ -23,6 +48,8 @@ examples/check.sh
 O comando também faz parte de `make test`.
 
 ## Exemplos
+
+Cada arquivo da tabela existe em `typed/` e em `common/`.
 
 | Arquivo | Recursos |
 | --- | --- |
@@ -49,11 +76,13 @@ O comando também faz parte de `make test`.
 | `input.gk` | builtin nativo `input`, com e sem prompt |
 | `visibility.gk` | privado por padrão, `export name` e `export { ... }` |
 | `keywords.gk` | nomes Gecko que colidem com palavras-chave Go (`map`, `type`) |
-| `local_package.gk` | dependência local via `gpm`, import ES-like misto, lockfile e tradução de `.gk` instalado |
-| `lib/greet.gk` | pacote usado por `local_package.gk` |
+| `shorthand_literals.gk` | arrays, mapas e objetos literais com sintaxe abreviada |
+| `typed_mode.gk` | o mesmo programa nos dois modos: declarações explícitas vs. inferidas |
 
-Os exemplos `invalid_*.gk` são negativos: `examples/check.sh` confirma que
-`gecko build` os rejeita com arquivo, linha, coluna e diagnóstico corretos.
+Os exemplos `invalid_*.gk` são negativos e ficam na raiz (compartilhados):
+`examples/check.sh` confirma que `gecko build` os rejeita com arquivo, linha,
+coluna e diagnóstico corretos. `local_package.gk` e `lib/greet.gk` também ficam
+na raiz porque dependem de um pacote local instalado via `gpm`.
 
 | Arquivo | Erro esperado |
 | --- | --- |
@@ -70,6 +99,12 @@ Os exemplos `invalid_*.gk` são negativos: `examples/check.sh` confirma que
 | `invalid_var_type.gk` | tipo de `var` sem `:` |
 | `invalid_param_type.gk` | parâmetro sem `:` |
 | `invalid_result_type.gk` | resultado de função sem `:` |
+| `invalid_shorthand_object.gk` | entrada de objeto abreviado sem `:` |
+| `invalid_typed_var.gk` | `var` inferido em modo `typed` |
+| `invalid_typed_arrow.gk` | parâmetro de arrow sem tipo em modo `typed` |
+| `invalid_typed_ctor_param.gk` | parâmetro de construtor sem tipo em modo `typed` |
+| `invalid_typed_method_param.gk` | parâmetro de método sem tipo em modo `typed` |
+| `invalid_typed_method_result.gk` | retorno de método com valor sem tipo em modo `typed` |
 | `invalid_struct.gk` | `struct` não é sintaxe Gecko |
 | `invalid_template_expr.gk` | expressão vazia em template string |
 | `invalid_catch.gk` | `catch` sem `try` |

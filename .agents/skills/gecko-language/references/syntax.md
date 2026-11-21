@@ -55,9 +55,10 @@ Rules:
   This applies to `var`, `const`, parameters, results, receivers, interface
   fields, generic parameters, and function types.
 - `"type": "typed"` in `gecko.json` requires the annotation on inferred
-  `var`/`const` declarations and arrow parameters during `gecko build`/`run`.
-  Missing `"type"` or `"type": "common"` keeps inference valid. `gecko fmt`
-  ignores the mode and never rewrites source syntax.
+  `var`/`const` declarations, arrow parameters, constructor/method parameters,
+  and results of value-returning methods during `gecko build`/`run`. Missing
+  `"type"` or `"type": "common"` keeps inference valid, including omitted class
+  annotations. `gecko fmt` ignores the mode and never rewrites source syntax.
 - Multiple names can share a type: `var q, r: int = split(7)`.
 - The zero value is available without an initializer:
   `var label: string`, `var n: int`, `var err: error`.
@@ -378,6 +379,11 @@ e.label = "free"
   `this.field = value` inside it. A parameter with no type is inferred from a
   declared field with the same name, otherwise it uses the backing
   `interface{}` type.
+- In common mode, constructor/method parameters and method results may be
+  omitted entirely. An omitted result is inferred from all `return`
+  expressions when they agree, and falls back to `interface{}` when they do
+  not. Typed mode requires the corresponding annotations: untyped class
+  parameters and results on value-returning methods are rejected.
 - A parameter assigned to a differently named field (`this.fullName = name`)
   is not promoted a second time.
 - `extends` and `super(...)` handle inheritance:
