@@ -17,13 +17,13 @@ mesmo texto.
 > método e retornos de método podem omitir tipos. Parâmetros sem tipo usam
 > `interface{}` (ou o tipo de um campo declarado com o mesmo nome no construtor);
 > retornos sem tipo são inferidos a partir dos `return` quando possível e, se
-> não houver tipo inferível, também usam `interface{}`. Assinaturas de `func`,
-> campos de `interface`, parâmetros genéricos e receivers continuam exigindo
-> tipos. Nos arrows que usam o parâmetro em aritmética ou acesso a campo
-> (`callbacks.gk`, `typed_mode.gk`), a anotação ainda é necessária para o
-> compilador de apoio. Em `typed/`, parâmetros de construtor/método e o retorno
-> de métodos que produzem valor continuam obrigatórios; métodos sem retorno de
-> valor seguem omitindo a anotação.
+> não houver tipo inferível, também usam `interface{}`. Canais via `make`,
+> literais vazios, literais com tipo nomeado, assinaturas de `func`, campos de
+> `interface`, parâmetros genéricos e receivers continuam exigindo tipos. Nos
+> arrows que usam o parâmetro em aritmética (`callbacks.gk`), a anotação ainda é
+> necessária para o compilador de apoio. Em `typed/`, parâmetros de
+> construtor/método e o retorno de métodos que produzem valor continuam
+> obrigatórios; métodos sem retorno de valor seguem omitindo a anotação.
 
 ## Executar
 
@@ -77,7 +77,7 @@ Cada arquivo da tabela existe em `typed/` e em `common/`.
 | `visibility.gk` | privado por padrão, `export name` e `export { ... }` |
 | `keywords.gk` | nomes Gecko que colidem com palavras-chave Go (`map`, `type`) |
 | `shorthand_literals.gk` | arrays, mapas e objetos literais com sintaxe abreviada |
-| `typed_mode.gk` | o mesmo programa nos dois modos: declarações explícitas vs. inferidas |
+| `typed_mode.gk` | o mesmo programa nos dois modos: `interface`/arrow tipados vs. `class` com inferência |
 
 Os exemplos `invalid_*.gk` são negativos e ficam na raiz (compartilhados):
 `examples/check.sh` confirma que `gecko build` os rejeita com arquivo, linha,

@@ -118,6 +118,16 @@ JSON
 		die 'gpm rejected a manifest without type'
 }
 
+check_common_style() {
+	local typed
+	typed="$(grep -nE '^[[:space:]]*(var|const)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:' common/*.gk || true)"
+	[[ -z "$typed" ]] || die "common examples still annotate declarations: $typed"
+	typed="$(grep -nE '(map\[[^]]+\]|\[\][A-Za-z_][A-Za-z0-9_]*|\[[0-9]+\]\[[^]]+\])\{[^}]' common/*.gk || true)"
+	[[ -z "$typed" ]] || die "common examples still use verbose typed literals: $typed"
+	typed="$(grep -nE 'constructor\([^)]*:|^\t[A-Za-z_][A-Za-z0-9_]*\([^)]*\):' common/*.gk || true)"
+	[[ -z "$typed" ]] || die "common examples still annotate class declarations: $typed"
+}
+
 check_invalid_manifest_type() {
 	local project="$tmpdir/invalid-manifest-type"
 	new_project "$project"
@@ -160,6 +170,7 @@ grep -q '^Commands:' <<<"$help_output" || die 'gecko help is missing commands'
 for src in typed/*.gk common/*.gk; do
 	check_example "$src"
 done
+check_common_style
 check_local_package
 
 # build, explicit output and cross compilation.
