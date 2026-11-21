@@ -126,6 +126,12 @@ check_common_style() {
 	[[ -z "$typed" ]] || die "common examples still use verbose typed literals: $typed"
 	typed="$(grep -nE 'constructor\([^)]*:|^\t[A-Za-z_][A-Za-z0-9_]*\([^)]*\):' common/*.gk || true)"
 	[[ -z "$typed" ]] || die "common examples still annotate class declarations: $typed"
+	grep -Fq 'func auth(name, pass) {' common/auth.gk ||
+		die 'common auth.gk must omit function parameter and result annotations'
+	grep -Fq 'func label(user) {' common/auth.gk ||
+		die 'common auth.gk must omit the function result annotation'
+	grep -Fq 'func auth(name: string, pass: string): boolean {' typed/auth.gk ||
+		die 'typed auth.gk must keep explicit function annotations'
 }
 
 check_invalid_manifest_type() {
@@ -213,6 +219,8 @@ check_invalid typed-arrow 'main.gk:4:4: typed mode requires explicit types' 'inv
 check_invalid typed-ctor-param 'main.gk:4:14: typed mode requires explicit types' 'invalid_typed_ctor_param.gk'
 check_invalid typed-method-param 'main.gk:4:8: typed mode requires explicit types' 'invalid_typed_method_param.gk'
 check_invalid typed-method-result 'main.gk:4:2: typed mode requires explicit types' 'invalid_typed_method_result.gk'
+check_invalid typed-func-param 'main.gk:3:11: typed mode requires explicit types' 'invalid_typed_func_param.gk'
+check_invalid typed-func-result 'main.gk:3:1: typed mode requires explicit types' 'invalid_typed_func_result.gk'
 check_missing_type_default
 check_invalid_manifest_type
 

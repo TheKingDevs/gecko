@@ -187,10 +187,12 @@ source.
 
 Inferred declarations stay valid when there is no type to write:
 `var name = "gecko"` is still accepted. In `"type": "common"` projects class
-constructor and method parameters and method results may also omit the
-annotation; see [Classes](#classes). In `"type": "typed"` projects the build and
-run paths require an explicit type at the inferred declaration points instead;
-see [Project manifest](#project-manifest).
+constructor and method parameters, method results, and top-level function
+parameters and results may also omit the annotation; see
+[Functions and callbacks](#functions-and-callbacks) and
+[Classes](#classes). In `"type": "typed"` projects the build and run paths
+require an explicit type at the inferred declaration points instead; see
+[Project manifest](#project-manifest).
 
 ## Shorthand literals
 
@@ -262,6 +264,22 @@ func main() {
 	func () { println("anônima") }()
 }
 ```
+
+In `"type": "common"` projects, top-level function parameters and results may
+also be omitted:
+
+```gecko
+func auth(name, pass) {
+	return name == "admin" && pass == "gecko"
+}
+```
+
+Untyped parameters use `interface{}`. An omitted result is inferred from all
+`return` expressions when they agree, including multiple results and calls to
+other functions; otherwise it falls back to `interface{}`. A function with no
+value to return keeps no result annotation. In `"type": "typed"` projects,
+function parameters and the results of value-returning functions must be
+explicit.
 
 ## Exceptions
 
@@ -474,12 +492,14 @@ source syntax.
 The optional `type` field accepts `"common"` or `"typed"`:
 
 - `"common"` is the default when the field is missing. Types may be inferred,
-  so `var name = "gecko"`, `constructor(name)`, `visit(value)` and `greet()`
-  with an inferred result are valid.
+  so `var name = "gecko"`, `constructor(name)`, `visit(value)`,
+  `func auth(name, pass)` and `greet()` with an inferred result are valid.
 - `"typed"` rejects inferred `var`/`const` declarations, untyped arrow
-  parameters, untyped constructor/method parameters and omitted results on
-  value-returning methods during build and run. Write `var name: string =
-  "gecko"`, `(v: int) => { ... }` and `greet(): string { ... }` instead.
+  parameters, untyped constructor/method/function parameters and omitted
+  results on value-returning methods/functions during build and run. Write
+  `var name: string = "gecko"`, `(v: int) => { ... }`,
+  `func auth(name: string, pass: string): boolean` and `greet(): string { ... }`
+  instead.
 
 Invalid values fail with a manifest diagnostic naming the file and listing the
 valid choices. `gecko fmt` is mode-independent and never expands shorthand

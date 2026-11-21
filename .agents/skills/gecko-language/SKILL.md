@@ -264,10 +264,10 @@ count, name = count+1, "g"  // multiple assignment
 
 In `"type": "typed"` projects, `gecko build` and `gecko run` reject inferred
 `var`/`const` declarations with `typed mode requires explicit types: use 'name:
-Type'`. Arrow parameters, constructor/method parameters, and result annotations
-on value-returning methods must also be explicit. Missing `"type"` means
-`"common"`, where those class annotations may be omitted. `gecko fmt` is
-mode-independent.
+Type'`. Arrow parameters, constructor/method/function parameters, and result
+annotations on value-returning methods and functions must also be explicit.
+Missing `"type"` means `"common"`, where those annotations may be omitted.
+`gecko fmt` is mode-independent.
 
 `:=` is rejected with:
 `':=' is not Gecko syntax: use 'var name = value'`.
@@ -324,7 +324,11 @@ This applies to local/top-level declarations, parameters (including variadic
 `items: ...string`), results (single, multiple, named, or unnamed), receivers,
 interface fields, generic parameters (`[T: any]`, including
 `interface Box[T: any]`), and function types (`func(): int`). Inferred
-`var name = "gecko"` is fine when no type is written.
+`var name = "gecko"` is fine when no type is written. In common mode, top-level
+function parameters and results may also be omitted: untyped parameters become
+`interface{}` and omitted results are inferred from `return` expressions (or
+`interface{}` when they do not agree). Typed mode requires them when a value is
+returned.
 
 **`struct` is not Gecko syntax.** `type Point struct { X: int }` is rejected
 with `'struct' is not Gecko syntax: use 'interface Name { Field: Type }'`.
@@ -726,9 +730,9 @@ gecko build -o hello
 ```
 
 Set `"type": "typed"` in `gecko.json` only when every declaration, arrow
-parameter, constructor/method parameter, and value-returning method result
-should be explicit. Invalid values are rejected by both `gecko` and `gpm`; see
-`references/toolchain-cli.md`.
+parameter, constructor/method/function parameter, and value-returning method or
+function result should be explicit. Invalid values are rejected by both `gecko`
+and `gpm`; see `references/toolchain-cli.md`.
 
 ### Existing project
 

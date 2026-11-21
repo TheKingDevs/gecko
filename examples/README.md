@@ -13,17 +13,18 @@ não apenas a sintaxe de controle. A saída esperada é compartilhada em
 `expected/<nome>.txt`: `typed/foo.gk` e `common/foo.gk` produzem exatamente o
 mesmo texto.
 
-> Em `common/`, `var`/`const`, parâmetros de arrow, parâmetros de construtor e
-> método e retornos de método podem omitir tipos. Parâmetros sem tipo usam
-> `interface{}` (ou o tipo de um campo declarado com o mesmo nome no construtor);
-> retornos sem tipo são inferidos a partir dos `return` quando possível e, se
-> não houver tipo inferível, também usam `interface{}`. Canais via `make`,
-> literais vazios, literais com tipo nomeado, assinaturas de `func`, campos de
-> `interface`, parâmetros genéricos e receivers continuam exigindo tipos. Nos
-> arrows que usam o parâmetro em aritmética (`callbacks.gk`), a anotação ainda é
-> necessária para o compilador de apoio. Em `typed/`, parâmetros de
-> construtor/método e o retorno de métodos que produzem valor continuam
-> obrigatórios; métodos sem retorno de valor seguem omitindo a anotação.
+> Em `common/`, `var`/`const`, parâmetros de arrow, parâmetros de construtor,
+> método e função e retornos de método e função podem omitir tipos. Parâmetros sem
+> tipo usam `interface{}` (ou o tipo de um campo declarado com o mesmo nome no
+> construtor); retornos sem tipo são inferidos a partir dos `return` quando
+> possível e, se não houver tipo inferível, também usam `interface{}`. Canais via
+> `make`, literais vazios, literais com tipo nomeado, campos de `interface`,
+> parâmetros genéricos, receivers e callbacks tipados continuam exigindo tipos.
+> Nos arrows que usam o parâmetro em aritmética (`callbacks.gk`), a anotação
+> ainda é necessária para o compilador de apoio. Em `typed/`, parâmetros de
+> construtor/método/função e o retorno de métodos e funções que produzem valor
+> continuam obrigatórios; declarações sem retorno de valor seguem omitindo a
+> anotação.
 
 ## Executar
 

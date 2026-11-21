@@ -55,10 +55,11 @@ Rules:
   This applies to `var`, `const`, parameters, results, receivers, interface
   fields, generic parameters, and function types.
 - `"type": "typed"` in `gecko.json` requires the annotation on inferred
-  `var`/`const` declarations, arrow parameters, constructor/method parameters,
-  and results of value-returning methods during `gecko build`/`run`. Missing
-  `"type"` or `"type": "common"` keeps inference valid, including omitted class
-  annotations. `gecko fmt` ignores the mode and never rewrites source syntax.
+  `var`/`const` declarations, arrow parameters, constructor/method/function
+  parameters, and results of value-returning methods and functions during
+  `gecko build`/`run`. Missing `"type"` or `"type": "common"` keeps inference
+  valid, including omitted class and top-level function annotations. The
+  `gecko fmt` command ignores the mode and never rewrites source syntax.
 - Multiple names can share a type: `var q, r: int = split(7)`.
 - The zero value is available without an initializer:
   `var label: string`, `var n: int`, `var err: error`.
@@ -255,6 +256,12 @@ Rules:
 - Parameters use `name: Type`; a variadic parameter is `items: ...string`.
 - Results use `): Type`; multiple results use `): (int, int)`; named results
   use `): (label: string, ok: boolean)`.
+- In common mode, top-level functions may omit parameter and result
+  annotations: `func auth(name, pass) { ... }`. Untyped parameters use the
+  backing `interface{}` type; omitted results are inferred from all `return`
+  expressions when they agree (including multiple results and calls to other
+  functions), otherwise falling back to `interface{}`. Typed mode requires
+  explicit parameters and results on value-returning functions.
 - A function with no result omits the result type: `func trace(name: string)`.
 - Function types preserve the annotation style: `func(): int`.
 - Closures and named function literals use the same rules:
