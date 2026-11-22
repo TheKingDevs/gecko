@@ -49,12 +49,19 @@ type gkError struct {
 }
 
 const (
-	gkColorReset  = "\x1b[0m"
-	gkColorBold   = "\x1b[1m"
-	gkColorDim    = "\x1b[2m"
-	gkColorRed    = "\x1b[31m"
-	gkColorBrightRed = "\x1b[91m"
-	gkColorMagenta = "\x1b[35m"
+	gkColorReset        = "\x1b[0m"
+	gkColorBold         = "\x1b[1m"
+	gkColorDim          = "\x1b[2m"
+	gkColorRed          = "\x1b[31m"
+	gkColorGreen        = "\x1b[32m"
+	gkColorYellow       = "\x1b[33m"
+	gkColorMagenta      = "\x1b[35m"
+	gkColorCyan         = "\x1b[36m"
+	gkColorGray         = "\x1b[90m"
+	gkColorBrightRed    = "\x1b[91m"
+	gkColorBrightYellow = "\x1b[93m"
+	gkColorBrightBlue   = "\x1b[94m"
+	gkColorBrightCyan   = "\x1b[96m"
 )
 
 func (e *gkError) Error() string {
@@ -70,7 +77,14 @@ func (e *gkError) Error() string {
 	if (errName == "") {
 		return head + "\n" + snippet
 	}
-	return head + "\n" + snippet + "\n\n" + gkPaint(gkColorBold+gkColorMagenta, errName) + ": " + gkPaint(gkColorMagenta, detail)
+	return head + "\n" + snippet + "\n" + gkPaint(gkColorDim, "  = ") +
+		gkPaint(gkColorBold+gkColorMagenta, errName) + ": " + gkPaint(gkColorMagenta, detail)
+}
+
+// ErrorPrefix returns the CLI error label with the shared color switches
+// applied. Keeping it here avoids a second copy of the GECKO_COLOR rules.
+func ErrorPrefix() string {
+	return gkPaint(gkColorBold+gkColorRed, "gecko:")
 }
 
 // gkErrorKind pulls the leading error name out of a diagnostic so the
@@ -84,7 +98,7 @@ func gkErrorKind(msg string) (name, detail string) {
 	return "", ""
 }
 
-// snippet renders a Python-like source frame with a caret under the offending
+// snippet renders a numbered source frame with a caret under the offending
 // token range. The first machine-readable line from Error stays unchanged, so
 // existing tooling can still match file:line:column: message.
 func (e *gkError) snippet() string {
@@ -108,18 +122,203 @@ func (e *gkError) snippet() string {
 	if (end > lineEnd) {
 		end = lineEnd
 	}
-	before := gkExpandTabs(string(e.src[lineStart:start]))
-	mark := gkExpandTabs(string(e.src[start:end]))
-	after := strings.TrimRight(gkExpandTabs(string(e.src[end:lineEnd])), "\r")
-	caretCount := gkDisplayWidth(mark)
-	if (caretCount < 1) {
-		caretCount = 1
+
+	displayLine := gkExpandTabs(string(e.src[lineStart:lineEnd]))
+	startCol := gkDisplayWidth(gkExpandTabs(string(e.src[lineStart:start])))
+	endCol := gkDisplayWidth(gkExpandTabs(string(e.src[lineStart:end])))
+	if (endCol <= startCol) {
+		endCol = startCol + 1
 	}
-	caret := gkPaint(gkColorBold+gkColorBrightRed, strings.Repeat("^", caretCount))
-	heading := "  File " + gkPaint(gkColorMagenta, strconv.Quote(e.file)) +
-		" " + gkPaint(gkColorMagenta, "line") + " " + gkPaint(gkColorMagenta, strconv.Itoa(e.line))
-	return heading + "\n    " + before + gkPaint(gkColorRed, mark) + after +
-		"\n    " + strings.Repeat(" ", gkDisplayWidth(before)) + caret
+	before := gkRuneSlice(displayLine, 0, startCol)
+	mark := gkRuneSlice(displayLine, startCol, endCol)
+	after := gkRuneSlice(displayLine, endCol, gkDisplayWidth(displayLine))
+
+	first := e.line - 2
+	if (first < 1) {
+		first = 1
+	}
+	last := e.line + 2
+	if (total := gkLineCount(e.src); last > total) {
+		last = total
+	}
+	width := 2
+	for (n := first; n <= last; n++) {
+		if (len(strconv.Itoa(n)) > width) {
+			width = len(strconv.Itoa(n))
+		}
+	}
+
+	var out strings.Builder
+	out.WriteString("  " + gkPaint(gkColorBrightCyan, "-->") + " " +
+		gkPaint(gkColorCyan, e.file) + ":" +
+		gkPaint(gkColorBrightYellow, strconv.Itoa(e.line)) + ":" +
+		gkPaint(gkColorBrightYellow, strconv.Itoa(e.col)))
+	out.WriteString("\n" + gkEmptyGutter(width))
+	for (n := first; n <= last; n++) {
+		nStart, nEnd := gkLineBounds(e.src, n)
+		if (nStart < 0) {
+			continue
+		}
+		text := gkExpandTabs(string(e.src[nStart:nEnd]))
+		marker := "  "
+		if (n == e.line) {
+			marker = gkPaint(gkColorBold+gkColorRed, "> ")
+			if (gkLineLooksLikeComment(displayLine)) {
+				text = gkPaint(gkColorGreen, before) +
+					gkPaint(gkColorBold+gkColorRed, mark) + gkPaint(gkColorGreen, after)
+			} else {
+				text = gkHighlightGecko(before) +
+					gkPaint(gkColorBold+gkColorRed, mark) + gkHighlightGecko(after)
+			}
+		} else {
+			text = gkHighlightGecko(text)
+		}
+		out.WriteString("\n" + marker + gkPaint(gkColorDim, gkPaddedLine(n, width)) +
+			" " + gkPaint(gkColorDim, "|") + " " + text)
+		if (n == e.line) {
+			out.WriteString("\n" + gkEmptyGutter(width) + " " +
+				strings.Repeat(" ", startCol) +
+				gkPaint(gkColorBold+gkColorBrightRed, strings.Repeat("^", endCol-startCol)))
+		}
+	}
+	out.WriteString("\n" + gkEmptyGutter(width))
+	return out.String()
+}
+
+func gkEmptyGutter(width int) string {
+	return "  " + strings.Repeat(" ", width) + " " + gkPaint(gkColorDim, "|")
+}
+
+func gkPaddedLine(n, width int) string {
+	return fmt.Sprintf("%0*d", width, n)
+}
+
+func gkLineCount(src []byte) int {
+	if (len(src) == 0) {
+		return 1
+	}
+	count := 1
+	for (_, b := range src) {
+		if (b == '\n') {
+			count++
+		}
+	}
+	return count
+}
+
+func gkRuneSlice(text string, from, to int) string {
+	runes := []rune(text)
+	if (from < 0) {
+		from = 0
+	}
+	if (to > len(runes)) {
+		to = len(runes)
+	}
+	if (from >= to) {
+		return ""
+	}
+	return string(runes[from:to])
+}
+
+func gkLineLooksLikeComment(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") ||
+		strings.HasPrefix(trimmed, "*")
+}
+
+// gkHighlightGecko adds lightweight syntax colors to a diagnostic preview.
+// It never changes the source text, only the ANSI wrapping around tokens.
+func gkHighlightGecko(line string) string {
+	if (!gkUseColor() || line == "") {
+		return line
+	}
+	if (gkLineLooksLikeComment(line)) {
+		return gkPaint(gkColorGreen, line)
+	}
+	var out strings.Builder
+	for (i := 0; i < len(line);) {
+		rest := line[i:]
+		if (strings.HasPrefix(rest, "//") || strings.HasPrefix(rest, "/*")) {
+			out.WriteString(gkPaint(gkColorGreen, rest))
+			break
+		}
+		c := line[i]
+		if (c == '"' || c == '`' || c == '\'') {
+			j := i + 1
+			for (j < len(line)) {
+				if (line[j] == '\\' && c != '`' && j+1 < len(line)) {
+					j += 2
+					continue
+				}
+				if (line[j] == c) {
+					j++
+					break
+				}
+				j++
+			}
+			out.WriteString(gkPaint(gkColorYellow, line[i:j]))
+			i = j
+			continue
+		}
+		if (c >= '0' && c <= '9') {
+			j := i + 1
+			for (j < len(line) && gkIsHighlightWordByte(line[j])) {
+				j++
+			}
+			out.WriteString(gkPaint(gkColorBrightCyan, line[i:j]))
+			i = j
+			continue
+		}
+		if (gkIsHighlightIdentStart(c)) {
+			j := i + 1
+			for (j < len(line) && gkIsHighlightWordByte(line[j])) {
+				j++
+			}
+			word := line[i:j]
+			if (color := gkGeckoWordColor(word); color != "") {
+				out.WriteString(gkPaint(color, word))
+			} else {
+				out.WriteString(word)
+			}
+			i = j
+			continue
+		}
+		if (strings.ContainsRune("{}()[];,:=+-*/<>!&|?.", rune(c))) {
+			out.WriteString(gkPaint(gkColorGray, string(c)))
+		} else {
+			out.WriteByte(c)
+		}
+		i++
+	}
+	return out.String()
+}
+
+func gkIsHighlightIdentStart(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func gkIsHighlightWordByte(c byte) bool {
+	return gkIsHighlightIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+func gkGeckoWordColor(word string) string {
+	switch (word) {
+	case "package", "import", "from", "var", "const", "func", "return", "if", "else",
+		"for", "while", "switch", "case", "default", "class", "constructor",
+		"interface", "export", "new", "this", "extends", "super", "try", "catch",
+		"finally", "throw", "go", "defer", "select", "break", "continue", "type",
+		"public", "private", "protected", "readonly": {
+		return gkColorBrightBlue
+	}
+	case "string", "number", "int", "boolean", "byte", "float", "float64", "rune",
+		"error", "any", "void", "true", "false", "nil", "null": {
+		return gkColorBrightCyan
+	}
+	case "print", "println", "input", "len", "append", "make", "delete", "cap": {
+		return gkColorBrightYellow
+	}
+	}
+	return ""
 }
 
 func gkLineBounds(src []byte, line int) (start, end int) {

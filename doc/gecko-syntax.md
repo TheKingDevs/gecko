@@ -197,24 +197,34 @@ require an explicit type at the inferred declaration points instead; see
 ## Diagnostics
 
 Frontend errors keep the machine-readable `file:line:column:` prefix on the
-first line, then print a Python-style source frame with carets under the
-offending span:
+first line, then print a numbered source frame with carets under the offending
+span:
 
 ```text
 gecko: main.gk:4:18: TypeError: Expected a value string in x
-  File "main.gk" line 4
-        var x: string = 19
-                        ^^
-
-TypeError: Expected a value string in x
+  --> main.gk:4:18
+     |
+  02 |
+  03 | func main() {
+> 04 |     var x: string = 19
+     |                     ^^
+  05 |     println(x)
+  06 | }
+     |
+  = TypeError: Expected a value string in x
 ```
 
-Only unambiguous primitive literal mismatches are reported before the backing
-compiler runs; assignable untyped constants such as `var n: number = 1` remain
-valid. Colors are enabled by default on a terminal. `NO_COLOR` disables them,
-`FORCE_COLOR` enables them, and `GECKO_COLOR=always` or `GECKO_COLOR=never`
-overrides both, taking precedence like `GPM_COLOR`. Redirected output is plain
-unless color is forced.
+On a terminal the frame adds colors: the pointer, path and position are cyan
+and yellow, the line-number gutter is dim, Gecko keywords, types, strings,
+numbers and punctuation are highlighted, the offending span is bold red, and
+the carets are bright red. The `TypeError:` trailer repeats the exception with
+the same color switches as the rest of the diagnostic. Only unambiguous
+primitive literal mismatches are reported before the backing compiler runs;
+assignable untyped constants such as `var n: number = 1` remain valid. Colors
+are enabled by default on a terminal. `NO_COLOR` disables them, `FORCE_COLOR`
+enables them, and `GECKO_COLOR=always` or `GECKO_COLOR=never` overrides both,
+taking precedence like `GPM_COLOR`. Redirected output is plain unless color is
+forced.
 
 ## GkDoc
 

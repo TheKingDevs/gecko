@@ -198,18 +198,26 @@ value-returning methods and functions. An explicit `void` result is valid in
 both modes for functions and methods: `func test(): void { ... }` lowers to a
 function with no result.
 
-Frontend type errors now print a Python-style source frame after the usual
-`file:line:column:` line, underlining the offending literal with carets:
+Frontend type errors now print a numbered source frame after the usual
+`file:line:column:` line. The offending span is underlined with carets and the
+exception is repeated in a compact trailer:
 
 ```text
 gecko: main.gk:4:18: TypeError: Expected a value string in x
-  File "main.gk" line 4
-        var x: string = 19
-                        ^^
-
-TypeError: Expected a value string in x
+  --> main.gk:4:18
+     |
+  02 |
+  03 | func main() {
+> 04 |     var x: string = 19
+     |                     ^^
+  05 |     println(x)
+  06 | }
+     |
+  = TypeError: Expected a value string in x
 ```
 
+Colored frames add Gecko syntax highlighting to the source lines, a dim line
+number gutter, a bright pointer to the offending location, and colored carets.
 Colors follow `GECKO_COLOR`, `NO_COLOR`, `FORCE_COLOR` and terminal detection;
 `GECKO_COLOR` wins over the other switches.
 

@@ -269,9 +269,10 @@ annotations on value-returning methods and functions must also be explicit.
 Missing `"type"` means `"common"`, where those annotations may be omitted and
 explicit annotations still work. An explicit `void` result is also valid:
 `func test(): void { ... }` is a function with no return value in both modes.
-Frontend type errors print the source line with carets under the offending
-span and a Python-like `TypeError:` trailer; use `GECKO_COLOR=always` or
-`NO_COLOR` to control ANSI colors. `gecko fmt` is mode-independent.
+Frontend type errors print a numbered source frame with syntax-colored code and
+carets under the offending span, followed by a `TypeError:` trailer; use
+`GECKO_COLOR=always` or `NO_COLOR` to control ANSI colors. `gecko fmt` is
+mode-independent.
 
 `:=` is rejected with:
 `':=' is not Gecko syntax: use 'var name = value'`.

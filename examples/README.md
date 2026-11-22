@@ -87,8 +87,9 @@ Cada arquivo da tabela existe em `typed/` e em `common/`.
 Os exemplos `invalid_*.gk` são negativos e ficam na raiz (compartilhados):
 `examples/check.sh` confirma que `gecko build` os rejeita com arquivo, linha,
 coluna e diagnóstico corretos. Erros de tipo de literal também mostram um
-fragmento do código com carets no valor e um `TypeError` final, com cor quando
-a saída é um terminal ou `GECKO_COLOR=always`. `local_package.gk` e
+fragmento numerado do código, com destaque de sintaxe Gecko, carets no valor e
+um `TypeError` final, com cor quando a saída é um terminal ou
+`GECKO_COLOR=always`. `local_package.gk` e
 `lib/greet.gk` também ficam na raiz porque dependem de um pacote local instalado
 via `gpm`.
 

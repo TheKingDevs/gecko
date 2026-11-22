@@ -7,22 +7,31 @@ gecko: /path/to/main.gk:LINE:COLUMN: message
 ```
 
 The `gecko:` prefix and absolute path come from the CLI wrapper. The stable
-part is `file:line:column: message`. Frontend type errors add a Python-like
-source frame with carets under the offending bytes and repeat the exception as
-a trailer:
+part is `file:line:column: message`. Frontend type errors add a numbered source
+frame with carets under the offending span and repeat the exception in a
+trailer:
 
 ```text
 gecko: /path/to/main.gk:4:18: TypeError: Expected a value string in x
-  File "/path/to/main.gk" line 4
-     var x: string = 19;
-                       ^^
-TypeError: Expected a value string in x
+  --> /path/to/main.gk:4:18
+     |
+  02 |
+  03 | func main() {
+> 04 |     var x: string = 19;
+     |                     ^^
+  05 |     println(x)
+  06 | }
+     |
+  = TypeError: Expected a value string in x
 ```
 
-The offending value is red and the carets bright red when output is a TTY or
-color is forced; redirected output is plain. `GECKO_COLOR=always` and
-`GECKO_COLOR=never` override `NO_COLOR`/`FORCE_COLOR`. The first error is
-usually the only one worth fixing; later errors are often cascades.
+When output is a TTY or color is forced, the CLI prefix and offending span are
+red, the pointer and positions are cyan/yellow, the gutter and trailer label
+are dim, and Gecko keywords, types, strings, numbers and punctuation are
+highlighted; the carets are bright red. Redirected output is plain.
+`GECKO_COLOR=always` and `GECKO_COLOR=never` override `NO_COLOR`/`FORCE_COLOR`.
+The first error is usually the only one worth fixing; later errors are often
+cascades.
 
 ## Gecko frontend diagnostics
 

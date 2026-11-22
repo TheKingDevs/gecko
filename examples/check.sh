@@ -101,18 +101,36 @@ check_type_error_diagnostic() {
 	output="$(cd "$project" && "$gecko" build 2>&1 || true)"
 	grep -Fq 'main.gk:4:18: TypeError: Expected a value string in x' <<<"$output" ||
 		die "type mismatch did not report the value position: $output"
-	grep -Fq '        var x: string = 19;' <<<"$output" ||
-		die "type mismatch did not show the source line: $output"
-	grep -Fq '                        ^^' <<<"$output" ||
+	grep -Eq '^  --> .*/main\.gk:4:18$' <<<"$output" ||
+		die "type mismatch did not show the source location: $output"
+	grep -Fq '  03 | func main() {' <<<"$output" ||
+		die "type mismatch did not show the preceding numbered line: $output"
+	grep -Fq '> 04 |     var x: string = 19;' <<<"$output" ||
+		die "type mismatch did not show the numbered source line: $output"
+	grep -Fq '|                     ^^' <<<"$output" ||
 		die "type mismatch did not underline the value: $output"
-	[[ "$(grep -Fc 'TypeError: Expected a value string in x' <<<"$output")" -ge 2 ]] ||
+	grep -Fq '  05 |     println(x)' <<<"$output" ||
+		die "type mismatch did not show the following numbered line: $output"
+	grep -Fq '  = TypeError: Expected a value string in x' <<<"$output" ||
 		die "type mismatch did not repeat the exception: $output"
 	if grep -q $'\x1b\[' <<<"$output"; then
 		die "type mismatch was colored without a color override: $output"
 	fi
 
 	output="$(cd "$project" && GECKO_COLOR=always "$gecko" build 2>&1 || true)"
-	grep -Fq $'\x1b[31m19\x1b[0m' <<<"$output" ||
+	grep -Fq $'\x1b[1m\x1b[31mgecko:\x1b[0m' <<<"$output" ||
+		die "forced color did not paint the CLI prefix: $output"
+	grep -Fq $'\x1b[96m-->\x1b[0m' <<<"$output" ||
+		die "forced color did not paint the source pointer: $output"
+	grep -Fq $'\x1b[2m04\x1b[0m' <<<"$output" ||
+		die "forced color did not paint the line-number gutter: $output"
+	grep -Fq $'\x1b[94mvar\x1b[0m' <<<"$output" ||
+		die "forced color did not paint Gecko keywords: $output"
+	grep -Fq $'\x1b[96mstring\x1b[0m' <<<"$output" ||
+		die "forced color did not paint Gecko types: $output"
+	grep -Fq $'\x1b[90m:\x1b[0m' <<<"$output" ||
+		die "forced color did not paint punctuation: $output"
+	grep -Fq $'\x1b[1m\x1b[31m19\x1b[0m' <<<"$output" ||
 		die "forced color did not paint the offending value: $output"
 	grep -Fq $'\x1b[1m\x1b[91m^^\x1b[0m' <<<"$output" ||
 		die "forced color did not paint the carets: $output"
