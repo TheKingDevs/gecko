@@ -105,11 +105,10 @@ func lowerBuiltins(src []byte, suffix string) ([]byte, bool, bool, error) {
 			if (open < len(src) && src[open] == '(') {
 				switch (word) {
 				case "print", "println": {
-					out.WriteString("_geckoFmt.")
 					if (word == "println") {
-						out.WriteString("Println")
+						out.WriteString("_geckoPrintln")
 					} else {
-						out.WriteString("Print")
+						out.WriteString("_geckoPrint")
 					}
 					usedFmt = true
 				}
@@ -129,6 +128,69 @@ func lowerBuiltins(src []byte, suffix string) ([]byte, bool, bool, error) {
 		out.WriteString(word)
 	}
 	return out.Bytes(), usedFmt, usedInput, nil
+}
+
+// nullPrintHelpers wires Gecko's print/println builtins to format nil values
+// as "null" instead of Go's "<nil>". Reflection is needed because a typed nil
+// pointer stored in an interface is not equal to a bare nil interface.
+func nullPrintHelpers(suffix string) string {
+	return fmt.Sprintf(`
+func _geckoPrintArgs%s(args []any) {
+	for i, arg := range args {
+		if arg == nil {
+			args[i] = "null"
+			continue
+		}
+		v := reflect.ValueOf(arg)
+		switch v.Kind() {
+		case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
+			if v.IsNil() {
+				args[i] = "null"
+			}
+		}
+	}
+}
+
+func _geckoPrint%s(args ...any) {
+	_geckoPrintArgs%s(args)
+	_geckoFmt.Print(args...)
+}
+
+func _geckoPrintln%s(args ...any) {
+	_geckoPrintArgs%s(args)
+	_geckoFmt.Println(args...)
+}
+`, suffix, suffix, suffix, suffix, suffix)
+}
+
+// nullSafetyHelpers emits the nil predicate used by lowered '?.', '??' and
+// postfix '!'. Reflection is required because a typed nil pointer stored in an
+// interface does not compare equal to a nil interface.
+func nullSafetyHelpers(suffix string) string {
+	return fmt.Sprintf(`
+func _geckoIsNil%s(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
+		return rv.IsNil()
+	}
+	return false
+}
+
+func _geckoUnwrap%s(v any) any {
+	if _geckoIsNil%s(v) {
+		panic("attempt to unwrap null")
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.Ptr {
+		return rv.Elem().Interface()
+	}
+	return v
+}
+`, suffix, suffix, suffix)
 }
 
 func inputHelper(suffix string) string {
@@ -158,13 +220,16 @@ func _geckoInput_%s(_geckoPrompt ...string) string {
 `, suffix)
 }
 
-func injectBuiltinImports(source string, usedFmt bool, usedInput bool) string {
+func injectBuiltinImports(source string, usedFmt bool, usedInput bool, usedNullSafety bool) string {
 	imports := []string{}
 	if (usedFmt || strings.Contains(source, "_geckoFmt.")) {
 		imports = append(imports, "\t_geckoFmt \"fmt\"")
 	}
 	if (usedInput || strings.Contains(source, "_geckoOs.")) {
 		imports = append(imports, "\t_geckoOs \"os\"")
+	}
+	if (usedNullSafety || strings.Contains(source, "reflect.")) {
+		imports = append(imports, "\t\"reflect\"")
 	}
 	if (len(imports) == 0) {
 		return source
@@ -216,9 +281,23 @@ func SourceWith(data []byte, filename string, names *frontend.NameMap, typed boo
 		return nil, err
 	}
 	source = string(lowered)
+	usedNullSafety := strings.Contains(source, "_geckoIsNil")
+	if (usedNullSafety) {
+		source = strings.ReplaceAll(source, "_geckoUnwrap", "_geckoUnwrap"+suffix)
+		source = strings.ReplaceAll(source, "_geckoIsNil", "_geckoIsNil"+suffix)
+		source += nullSafetyHelpers(suffix)
+	}
+	if (usedFmt) {
+		printerNames := strings.NewReplacer(
+			"_geckoPrintln", "_geckoPrintln"+suffix,
+			"_geckoPrint", "_geckoPrint"+suffix,
+		)
+		source = printerNames.Replace(source)
+		source += nullPrintHelpers(suffix)
+	}
 	if (usedInput) {
 		source += inputHelper(suffix)
 	}
-	source = injectBuiltinImports(source, usedFmt, usedInput)
+	source = injectBuiltinImports(source, usedFmt, usedInput, usedNullSafety)
 	return []byte(source), nil
 }

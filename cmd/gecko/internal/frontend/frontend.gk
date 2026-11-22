@@ -811,7 +811,8 @@ type gkDecl struct {
 }
 
 type gkExport struct {
-	names []string
+	names  []string
+	tokens []gkToken
 }
 
 type gkField struct {
@@ -1002,6 +1003,7 @@ func gkLowerResultTokens(tokens []gkToken) string {
 func gkMapTypeTokens(tokens []gkToken) string {
 	var out strings.Builder
 	prev := gkToken{}
+	optional := false
 	for (_, tok := range tokens) {
 		if (gkIsTriviaToken(tok)) {
 			continue
@@ -1012,6 +1014,10 @@ func gkMapTypeTokens(tokens []gkToken) string {
 				out.WriteByte(' ')
 			}
 			prev = tok
+			continue
+		}
+		if (gkIsPunctToken(tok, "?")) {
+			optional = true
 			continue
 		}
 		switch (text) {
@@ -1040,6 +1046,9 @@ func gkMapTypeTokens(tokens []gkToken) string {
 		out.WriteString(text)
 		prev = tok
 	}
+	if (optional) {
+		return "*" + out.String()
+	}
 	return out.String()
 }
 
@@ -1048,6 +1057,33 @@ func gkTypeNeedsSpace(prev, cur gkToken) bool {
 		return false
 	}
 	return true
+}
+
+// gkMapInferredType rewrites declared type names inside an inferred type to
+// their backing Go spelling. Inference works with Gecko source names, while
+// the emitter needs names such as *user or *Point exactly as the declaration
+// was lowered. Unknown names, builtins and composite punctuation stay intact.
+func gkMapInferredType(typ string, names *NameMap) string {
+	if (names == nil || typ == "" || typ == "interface{}") {
+		return typ
+	}
+	tokens := gkTokenize([]byte(typ))
+	var out strings.Builder
+	last := 0
+	for (_, tok := range tokens) {
+		if (tok.kind != gkTokenIdent) {
+			continue
+		}
+		goName, ok := names.toGo[tok.text]
+		if (!ok || goName == tok.text) {
+			continue
+		}
+		out.WriteString(typ[last:tok.offset])
+		out.WriteString(goName)
+		last = tok.end
+	}
+	out.WriteString(typ[last:])
+	return out.String()
 }
 
 // The annotation scanner validates Gecko's TypeScript-style ':' annotations
@@ -2832,6 +2868,10 @@ func BuildNameMap(files []*File) (*NameMap, error) {
 	declared := map[string]bool{}
 	exports := map[string]bool{}
 	classes := map[string]*gkClass{}
+	interfaces := map[string]*gkInterface{}
+	interfaceFields := map[string]string{}
+	exportTokens := map[string]gkToken{}
+	exportFiles := map[string]*File{}
 	importSpecs := []gkESImport{}
 	for (_, file := range files) {
 		for (i := range file.decls) {
@@ -2839,14 +2879,26 @@ func BuildNameMap(files []*File) (*NameMap, error) {
 			switch (decl.kind) {
 			case gkDeclExport: {
 				if (decl.exp != nil) {
-					for (_, name := range decl.exp.names) {
+					for (i, name := range decl.exp.names) {
 						exports[name] = true
+						if (i < len(decl.exp.tokens)) {
+							exportTokens[name] = decl.exp.tokens[i]
+							exportFiles[name] = file
+						}
 					}
 				}
 			}
 			case gkDeclClass: {
 				if (decl.class != nil) {
 					classes[decl.class.name] = decl.class
+				}
+			}
+			case gkDeclInterface: {
+				if (decl.iface != nil) {
+					interfaces[decl.iface.name] = decl.iface
+					for (_, field := range decl.iface.fields) {
+						interfaceFields[field.name] = decl.iface.name
+					}
 				}
 			}
 			case gkDeclRaw: {
@@ -2861,6 +2913,30 @@ func BuildNameMap(files []*File) (*NameMap, error) {
 				declared[name] = true
 			}
 		}
+	}
+	// Interface fields are part of the interface's visibility: exporting the
+	// interface promotes them, but naming a field directly is a mistake.
+	for (name := range exports) {
+		if (owner, ok := interfaceFields[name]; ok && !declared[name]) {
+			tok := exportTokens[name]
+			file := exportFiles[name]
+			msg := fmt.Sprintf("cannot export interface field %q directly: use 'export %s'", name, owner)
+			return nil, &gkError{
+				file: file.file, line: tok.line, col: tok.col, msg: msg,
+				src: file.src, start: tok.offset, end: tok.end,
+			}
+		}
+	}
+	fieldExports := []string{}
+	for (name := range exports) {
+		if (iface := interfaces[name]; iface != nil) {
+			for (_, field := range iface.fields) {
+				fieldExports = append(fieldExports, field.name)
+			}
+		}
+	}
+	for (_, name := range fieldExports) {
+		exports[name] = true
 	}
 	names := &NameMap{toGo: map[string]string{}, exports: map[string]string{}, classes: classes}
 	owners := map[string]string{}
@@ -2925,19 +3001,7 @@ type gkBlock struct {
 func (*gkBlock) gkStmtNode() {}
 
 type gkSimple struct {
-	tokens     []gkToken
-	publicVar *gkPublicVar
-}
-
-// gkPublicVar is a declaration from a public case clause. The declaration is
-// emitted before the switch so later cases can read it, while the initializer
-// stays in the case that owns it.
-type gkPublicVar struct {
-	name       string
-	temp       string
-	typeTokens []gkToken
-	expr       []gkToken
-	token      gkToken
+	tokens []gkToken
 }
 
 func (*gkSimple) gkStmtNode() {}
@@ -2982,23 +3046,20 @@ type gkThrow struct {
 func (*gkThrow) gkStmtNode() {}
 
 type gkSwitch struct {
-	tag         []gkToken
-	cases       []*gkCase
-	publicVars  []*gkPublicVar
-	sel         bool
-	term        []gkToken
+	tag    []gkToken
+	shared []gkStmt
+	cases  []*gkCase
+	sel    bool
+	term   []gkToken
 }
 
 func (*gkSwitch) gkStmtNode() {}
 
 type gkCase struct {
-	leading    []gkToken
-	label      []gkToken
-	body       *gkBlock
-	publicVars []*gkPublicVar
-	def        bool
-	public     bool
-	private    bool
+	leading []gkToken
+	label   []gkToken
+	body    *gkBlock
+	def     bool
 }
 
 func (*gkCase) gkStmtNode() {}
@@ -3006,13 +3067,12 @@ func (*gkCase) gkStmtNode() {}
 // --- Parser --------------------------------------------------------------
 
 type gkParser struct {
-	file         string
-	src          []byte
-	tokens       []gkToken
-	pos          int
-	typed        bool
-	typeNames    map[string]bool
-	publicVarSeq int
+	file      string
+	src       []byte
+	tokens    []gkToken
+	pos       int
+	typed     bool
+	typeNames map[string]bool
 }
 
 func Parse(src []byte, file string) (*File, error) {
@@ -3245,6 +3305,9 @@ func (p *gkParser) checkRaw(tokens []gkToken) error {
 			continue
 		}
 		switch (tok.text) {
+		case "nil": {
+			return p.fail(tok, "'nil' is not Gecko syntax: use 'null'")
+		}
 		case "if", "for", "while", "switch": {
 			next := gkNextTokenIndex(tokens, i+1)
 			if (next < 0 || tokens[next].kind != gkTokenPunct || tokens[next].text != "(") {
@@ -3460,6 +3523,7 @@ func (p *gkParser) parseExport() (*gkDecl, error) {
 	start := p.pos
 	p.advance() // export
 	names := []string{}
+	nameTokens := []gkToken{}
 	p.skipTrivia()
 	if (p.cur().kind == gkTokenPunct && p.cur().text == "{") {
 		p.advance()
@@ -3474,20 +3538,26 @@ func (p *gkParser) parseExport() (*gkDecl, error) {
 			if (p.cur().kind != gkTokenIdent) {
 				return nil, p.fail(p.cur(), "expected a name in export list")
 			}
-			names = append(names, p.advance().text)
+			name := p.advance()
+			names = append(names, name.text)
+			nameTokens = append(nameTokens, name)
 			p.skipTrivia()
 		}
 	} else {
 		if (p.cur().kind != gkTokenIdent) {
 			return nil, p.fail(p.cur(), "export requires a name or a braced list")
 		}
-		names = append(names, p.advance().text)
+		name := p.advance()
+		names = append(names, name.text)
+		nameTokens = append(nameTokens, name)
 		for (p.cur().kind == gkTokenPunct && p.cur().text == ",") {
 			p.advance()
 			if (p.cur().kind != gkTokenIdent) {
 				return nil, p.fail(p.cur(), "expected a name in export list")
 			}
-			names = append(names, p.advance().text)
+			name := p.advance()
+			names = append(names, name.text)
+			nameTokens = append(nameTokens, name)
 		}
 		for (p.cur().kind != gkTokenEOF && p.cur().kind != gkTokenNewline && p.cur().text != ";") {
 			p.advance()
@@ -3497,7 +3567,7 @@ func (p *gkParser) parseExport() (*gkDecl, error) {
 		return nil, p.fail(p.cur(), "export list cannot be empty")
 	}
 	p.gkConsumeSemi()
-	return &gkDecl{kind: gkDeclExport, raw: p.tokens[start:p.pos], exp: &gkExport{names: names}}, nil
+	return &gkDecl{kind: gkDeclExport, raw: p.tokens[start:p.pos], exp: &gkExport{names: names, tokens: nameTokens}}, nil
 }
 
 func (p *gkParser) parseFields() ([]gkField, error) {
@@ -4302,146 +4372,90 @@ func (p *gkParser) parseWhile() (*gkWhile, error) {
 	return &gkWhile{cond: cond, body: body}, nil
 }
 
-// isCaseClauseAt reports whether a clause (including its optional public or
-// private modifier) starts at the given token index. It lets an unbraced public
-// case stop before the next clause without consuming that clause's comments.
-func (p *gkParser) isCaseClauseAt(index int) bool {
-	if (index < 0 || index >= len(p.tokens)) {
-		return false
-	}
-	tok := p.tokens[index]
-	if (tok.kind != gkTokenIdent) {
-		return false
-	}
-	if (tok.text == "case" || tok.text == "default") {
-		return true
-	}
-	if (tok.text != "public" && tok.text != "private") {
-		return false
-	}
-	next := gkNextTokenIndex(p.tokens, index+1)
-	return next >= 0 && gkIsIdentToken(p.tokens[next], "case")
+// gkIsClauseToken reports whether tok starts a switch or select clause.
+func gkIsClauseToken(tok gkToken) bool {
+	return tok.kind == gkTokenIdent && (tok.text == "case" || tok.text == "default")
 }
 
-// parsePublicCaseBody reads statements up to the next clause or the closing
-// switch brace. Unlike a braced case, its declarations are hoisted by the
-// printer so other cases can observe them.
-func (p *gkParser) parsePublicCaseBody() (*gkBlock, error) {
-	block := &gkBlock{}
+// sharedVarName validates one switch-level declaration and returns its name.
+// Shared declarations are deliberately simple: one named var per statement.
+// Their types and initializers still go through the ordinary var lowering.
+func (p *gkParser) sharedVarName(stmt *gkSimple, failTok gkToken) (gkToken, error) {
+	first := gkNextTokenIndex(stmt.tokens, 0)
+	if (first < 0 || !gkIsIdentToken(stmt.tokens[first], "var")) {
+		return gkToken{}, p.fail(failTok, "switch declarations must be var statements: use 'var name = value' before the first case")
+	}
+	nameIdx := gkNextTokenIndex(stmt.tokens, first+1)
+	if (nameIdx < 0 || nameIdx >= len(stmt.tokens)) {
+		return gkToken{}, p.fail(stmt.tokens[first], "switch variable requires a name")
+	}
+	if (gkIsPunctToken(stmt.tokens[nameIdx], "(")) {
+		return gkToken{}, p.fail(stmt.tokens[nameIdx], "switch declarations cannot be grouped: use one 'var name = value' per line")
+	}
+	if (stmt.tokens[nameIdx].kind != gkTokenIdent) {
+		return gkToken{}, p.fail(stmt.tokens[first], "switch variable requires a name")
+	}
+	nameTok := stmt.tokens[nameIdx]
+	if (nameTok.text == "_") {
+		return gkToken{}, p.fail(nameTok, "switch variable cannot be '_'")
+	}
+	next := gkNextTokenIndex(stmt.tokens, nameIdx+1)
+	if (next >= 0 && gkIsPunctToken(stmt.tokens[next], ",")) {
+		return gkToken{}, p.fail(stmt.tokens[next], "switch supports one variable per declaration: use separate 'var' statements")
+	}
+	return nameTok, nil
+}
+
+// parseSwitchShared reads the optional declarations before the first clause.
+// They are emitted in a wrapper block so every case can see them.
+func (p *gkParser) parseSwitchShared(node *gkSwitch) error {
+	seen := map[string]bool{}
 	for (p.cur().kind != gkTokenEOF) {
 		p.skipNewlines()
 		for (gkIsSemi(p.cur())) {
 			p.advance()
 		}
 		if (p.cur().kind == gkTokenPunct && p.cur().text == "}") {
-			break
+			return nil
 		}
-		if (p.isCaseClauseAt(p.pos)) {
-			break
+		if (gkIsClauseToken(p.cur())) {
+			return nil
 		}
 		if (p.cur().kind == gkTokenComment) {
 			next := gkNextTokenIndex(p.tokens, p.pos+1)
-			if (next >= 0 && p.isCaseClauseAt(next)) {
-				break
+			if (next < 0 || gkIsClauseToken(p.tokens[next]) || gkIsPunctToken(p.tokens[next], "}")) {
+				return nil
 			}
+			stmt, err := p.parseStmt()
+			if (err != nil) {
+				return err
+			}
+			node.shared = append(node.shared, stmt)
+			continue
+		}
+		startTok := p.cur()
+		if (startTok.kind == gkTokenIdent && (startTok.text == "public" || startTok.text == "private")) {
+			return p.fail(startTok, "%s case is not supported: use case <expr>: { ... }", startTok.text)
 		}
 		stmt, err := p.parseStmt()
 		if (err != nil) {
-			return nil, err
+			return err
 		}
-		block.stmts = append(block.stmts, stmt)
-	}
-	return block, nil
-}
-
-// parsePublicVar recognizes the one declaration form a public case can hoist:
-// a single, explicitly typed var, optionally with an initializer.
-func (p *gkParser) parsePublicVar(stmt *gkSimple) (*gkPublicVar, error) {
-	tokens := stmt.tokens
-	i := gkNextTokenIndex(tokens, 0)
-	if (i < 0) {
-		return nil, nil
-	}
-	if (gkIsIdentToken(tokens[i], "const")) {
-		return nil, p.fail(tokens[i], "public case cannot hoist 'const': use 'var name: Type = value'")
-	}
-	if (!gkIsIdentToken(tokens[i], "var")) {
-		return nil, nil
-	}
-	nameIdx := gkNextTokenIndex(tokens, i+1)
-	if (nameIdx < 0 || nameIdx >= len(tokens)) {
-		return nil, p.fail(tokens[i], "public case variable requires a name")
-	}
-	if (gkIsPunctToken(tokens[nameIdx], "(")) {
-		return nil, p.fail(tokens[nameIdx], "public case cannot hoist a grouped declaration: use one 'var name: Type = value' per line")
-	}
-	if (tokens[nameIdx].kind != gkTokenIdent) {
-		return nil, p.fail(tokens[i], "public case variable requires a name")
-	}
-	nameTok := tokens[nameIdx]
-	if (nameTok.text == "_") {
-		return nil, p.fail(nameTok, "public case variable cannot be '_'")
-	}
-	colonIdx := gkNextTokenIndex(tokens, nameIdx+1)
-	if (colonIdx < 0 || colonIdx >= len(tokens)) {
-		return nil, p.fail(nameTok, "public case variable %q requires ':' and a type", nameTok.text)
-	}
-	if (gkIsPunctToken(tokens[colonIdx], ",")) {
-		return nil, p.fail(tokens[colonIdx], "public case supports one variable per declaration: use separate 'var' statements")
-	}
-	if (!gkIsPunctToken(tokens[colonIdx], ":")) {
-		if (gkIsPunctToken(tokens[colonIdx], "=")) {
-			return nil, p.fail(tokens[colonIdx], "public case requires an explicit type: use 'var %s: Type = value'", nameTok.text)
-		}
-		return nil, p.fail(tokens[colonIdx], "variable types require ':': use '%s: Type'", nameTok.text)
-	}
-	typeStart := gkNextTokenIndex(tokens, colonIdx+1)
-	if (typeStart < 0 || typeStart >= len(tokens)) {
-		return nil, p.fail(tokens[colonIdx], "missing type after ':' for %q", nameTok.text)
-	}
-	typeEnd := gkFindTypeEnd(tokens, typeStart, "=,;", false)
-	first, last := gkTrimLiteralRange(tokens, typeStart, typeEnd)
-	if (first >= last) {
-		return nil, p.fail(tokens[colonIdx], "missing type after ':' for %q", nameTok.text)
-	}
-	typeTokens := tokens[first:last]
-	expr := []gkToken{}
-	afterType := gkSkipTriviaIndex(tokens, last)
-	if (afterType < len(tokens) && gkIsPunctToken(tokens[afterType], "=")) {
-		valueStart := gkSkipTriviaIndex(tokens, afterType+1)
-		valueEnd := gkFindExprEnd(tokens, valueStart)
-		first, last = gkTrimLiteralRange(tokens, valueStart, valueEnd)
-		expr = tokens[first:last]
-		if (len(expr) == 0) {
-			return nil, p.fail(tokens[afterType], "public case variable %q requires a value after '='", nameTok.text)
-		}
-		rest := gkSkipTriviaIndex(tokens, valueEnd)
-		if (rest < len(tokens) && gkIsPunctToken(tokens[rest], ",")) {
-			return nil, p.fail(tokens[rest], "public case supports one variable per declaration: use separate 'var' statements")
-		}
-	} else if (afterType < len(tokens) && gkIsPunctToken(tokens[afterType], ",")) {
-		return nil, p.fail(tokens[afterType], "public case supports one variable per declaration: use separate 'var' statements")
-	}
-	return &gkPublicVar{name: nameTok.text, typeTokens: typeTokens, expr: expr, token: nameTok}, nil
-}
-
-func (p *gkParser) collectPublicVars(body *gkBlock) ([]*gkPublicVar, error) {
-	vars := []*gkPublicVar{}
-	for (_, stmt := range body.stmts) {
 		simple, ok := stmt.(*gkSimple)
-		if (!ok) {
-			continue
+		if (!ok || len(simple.tokens) == 0) {
+			return p.fail(startTok, "switch declarations must be var statements: use 'var name = value' before the first case")
 		}
-		pv, err := p.parsePublicVar(simple)
+		nameTok, err := p.sharedVarName(simple, startTok)
 		if (err != nil) {
-			return nil, err
+			return err
 		}
-		if (pv != nil) {
-			simple.publicVar = pv
-			vars = append(vars, pv)
+		if (seen[nameTok.text]) {
+			return p.fail(nameTok, "switch variable %q is already declared in this switch", nameTok.text)
 		}
+		seen[nameTok.text] = true
+		node.shared = append(node.shared, stmt)
 	}
-	return vars, nil
+	return nil
 }
 
 func (p *gkParser) parseSwitch() (*gkSwitch, error) {
@@ -4459,7 +4473,11 @@ func (p *gkParser) parseSwitch() (*gkSwitch, error) {
 		return nil, p.fail(p.cur(), "expected block after %s", keyword.text)
 	}
 	p.advance()
-	seen := map[string]bool{}
+	if (!node.sel) {
+		if (err := p.parseSwitchShared(node); err != nil) {
+			return nil, err
+		}
+	}
 	var leading []gkToken
 	for (p.cur().kind != gkTokenEOF) {
 		p.skipNewlines()
@@ -4473,28 +4491,14 @@ func (p *gkParser) parseSwitch() (*gkSwitch, error) {
 			return node, nil
 		}
 		caseTok := p.cur()
-		modifier := ""
 		if (caseTok.kind == gkTokenIdent && (caseTok.text == "public" || caseTok.text == "private")) {
-			next := gkNextTokenIndex(p.tokens, p.pos+1)
-			if (next >= 0 && gkIsIdentToken(p.tokens[next], "default")) {
-				return nil, p.fail(caseTok, "%s is only valid before case, not default", caseTok.text)
-			}
-			if (next >= 0 && gkIsIdentToken(p.tokens[next], "case")) {
-				if (node.sel) {
-					return nil, p.fail(caseTok, "%s case is only valid in switch, not select", caseTok.text)
-				}
-				modifier = caseTok.text
-				p.advance()
-				caseTok = p.cur()
-			}
+			return nil, p.fail(caseTok, "%s case is not supported: use case <expr>: { ... }", caseTok.text)
 		}
-		if (caseTok.kind != gkTokenIdent || (caseTok.text != "case" && caseTok.text != "default")) {
+		if (!gkIsClauseToken(caseTok)) {
 			return nil, p.fail(caseTok, "expected case or default in %s", keyword.text)
 		}
 		p.advance()
 		clause := &gkCase{def: caseTok.text == "default", leading: leading}
-		clause.public = modifier == "public"
-		clause.private = modifier == "private"
 		leading = nil
 		if (!clause.def) {
 			start := p.pos
@@ -4530,45 +4534,17 @@ func (p *gkParser) parseSwitch() (*gkSwitch, error) {
 			p.advance()
 		}
 		p.skipNewlines()
-		if (clause.public) {
-			if (p.cur().kind == gkTokenPunct && p.cur().text == "{") {
-				return nil, p.fail(p.cur(), "public case must be unbraced: use public case <expr>: without { ... }")
+		if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
+			if (clause.def) {
+				return nil, p.fail(p.cur(), "default clause requires a braced block: use default: { ... }")
 			}
-			body, err := p.parsePublicCaseBody()
-			if (err != nil) {
-				return nil, err
-			}
-			clause.body = body
-			vars, err := p.collectPublicVars(body)
-			if (err != nil) {
-				return nil, err
-			}
-			clause.publicVars = vars
-		} else {
-			if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
-				if (clause.def) {
-					return nil, p.fail(p.cur(), "default clause requires a braced block: use default: { ... }")
-				}
-				if (clause.private) {
-					return nil, p.fail(p.cur(), "private case clause requires a braced block: use private case <expr>: { ... }")
-				}
-				return nil, p.fail(p.cur(), "%s clause requires a braced block: use %s <expr>: { ... }", caseTok.text, caseTok.text)
-			}
-			body, err := p.parseBlock()
-			if (err != nil) {
-				return nil, err
-			}
-			clause.body = body
+			return nil, p.fail(p.cur(), "%s clause requires a braced block: use %s <expr>: { ... }", caseTok.text, caseTok.text)
 		}
-		for (_, pv := range clause.publicVars) {
-			if (seen[pv.name]) {
-				return nil, p.fail(pv.token, "public case variable %q is already declared in this switch", pv.name)
-			}
-			seen[pv.name] = true
-			p.publicVarSeq++
-			pv.temp = fmt.Sprintf("__gecko_public_%d", p.publicVarSeq)
-			node.publicVars = append(node.publicVars, pv)
+		body, err := p.parseBlock()
+		if (err != nil) {
+			return nil, err
 		}
+		clause.body = body
 		node.cases = append(node.cases, clause)
 	}
 	return nil, p.fail(p.cur(), "unterminated %s", keyword.text)
@@ -4605,8 +4581,9 @@ func EmitGo(src []byte, file *File, names *NameMap) ([]byte, error) {
 func gkPrintMode(src []byte, file *File, goMode bool, names *NameMap) ([]byte, error) {
 	p := &gkPrinter{src: src, out: &strings.Builder{}, goMode: goMode, typed: file.typed, file: file.file, names: names}
 	funcResults := map[int]string{}
+	funcParams := map[int]map[string]string{}
 	if (goMode && !file.typed) {
-		funcResults = gkInferFuncResults(file)
+		funcResults, funcParams = gkInferCommonFuncs(file, names)
 	}
 	wrote := false
 	for (index, decl := range file.decls) {
@@ -4622,7 +4599,22 @@ func gkPrintMode(src []byte, file *File, goMode bool, names *NameMap) ([]byte, e
 		p.writeDoc(decl.doc)
 		switch (decl.kind) {
 		case gkDeclFunc: {
-			p.paramHints = decl.docParamTypes
+			hints := map[string]string{}
+			for (name, typ := range decl.docParamTypes) {
+				hints[name] = typ
+			}
+			if (goMode && !file.typed) {
+				for (name, typ := range funcParams[index]) {
+					if (hints[name] == "") {
+						hints[name] = typ
+					}
+				}
+			}
+			if (len(hints) == 0) {
+				p.paramHints = nil
+			} else {
+				p.paramHints = hints
+			}
 			header := p.lowerRaw(decl.header)
 			p.paramHints = nil
 			if (goMode && decl.body != nil) {
@@ -4763,7 +4755,7 @@ func (p *gkPrinter) lowerRaw(tokens []gkToken) []byte {
 			}
 			return nil
 		}
-		applied := gkApplyNames(lowered, p.names)
+		applied := gkApplyNames(gkRewriteNull(gkLowerNullSafety(lowered)), p.names)
 		if (p.receiver != "") {
 			applied = gkRewriteClassTokens(applied, p.receiver, p.parent, p.inCtor)
 		}
@@ -5190,6 +5182,259 @@ func gkCtorName(typeName string) string {
 	return "New" + gkTitle(typeName)
 }
 
+// gkRewriteNull maps the Gecko null literal to Go's nil in lowered output.
+// Selector members (obj.null) and declared identifiers are left alone; the
+// corpus renames any bare `var null` declarations before this keyword exists.
+func gkRewriteNull(src []byte) []byte {
+	tokens := gkTokenize(src)
+	var out strings.Builder
+	last := 0
+	for (i, tok := range tokens) {
+		if (tok.kind != gkTokenIdent || tok.text != "null") {
+			continue
+		}
+		prev, hasPrev := gkPrevSignificantToken(tokens, i)
+		if (hasPrev && prev.kind == gkTokenPunct && prev.text == ".") {
+			continue
+		}
+		last = gkWriteReplacement(&out, src, last, tok, "nil")
+	}
+	out.Write(src[last:])
+	return []byte(out.String())
+}
+
+// gkNullValueEndToken reports whether a token can end the left operand of a
+// postfix null-safety operator. This keeps prefix '!' and '!=' untouched.
+func gkNullValueEndToken(tok gkToken) bool {
+	if (tok.kind == gkTokenIdent || tok.kind == gkTokenNumber ||
+		tok.kind == gkTokenString || tok.kind == gkTokenChar) {
+		return true
+	}
+	if (tok.kind != gkTokenPunct) {
+		return false
+	}
+	return tok.text == ")" || tok.text == "]" || tok.text == "}"
+}
+
+// gkNullExprStart finds the first token of the expression ending just before
+// 'at'. Boundaries are commas, assignments, operators, opening delimiters,
+// newlines and statement keywords at depth zero.
+func gkNullExprStart(tokens []gkToken, at int) int {
+	depth := 0
+	for (i := at - 1; i >= 0; i--) {
+		tok := tokens[i]
+		if (tok.kind == gkTokenNewline) {
+			return i + 1
+		}
+		if (tok.kind == gkTokenComment) {
+			continue
+		}
+		if (tok.kind == gkTokenPunct) {
+			switch (tok.text) {
+			case ")", "]", "}": {
+				depth++
+			}
+			case "(", "[", "{": {
+				if (depth > 0) {
+					depth--
+				} else {
+					return i + 1
+				}
+			}
+			default: {
+				if (depth == 0) {
+					if (tok.text == ".") {
+						continue
+					}
+					if (tok.text == "?") {
+						next := gkNextTokenIndex(tokens, i+1)
+						if (next >= 0 && tokens[next].kind == gkTokenPunct &&
+							(tokens[next].text == "?" || tokens[next].text == ".") &&
+							tokens[next].offset == tok.end) {
+							continue
+						}
+					}
+					return i + 1
+				}
+			}
+			}
+			continue
+		}
+		if (depth == 0 && tok.kind == gkTokenIdent) {
+			switch (tok.text) {
+			case "return", "case", "var", "const", "throw", "yield": {
+				return i + 1
+			}
+			}
+		}
+	}
+	return 0
+}
+
+// gkNullExprEnd finds the end of the right operand of '??'. It stops at the
+// usual statement delimiters and at another optional-chain operator so nested
+// expressions are lowered by a later iteration of the main scan.
+func gkNullExprEnd(tokens []gkToken, from int) int {
+	depth := 0
+	for (i := from; i < len(tokens); i++) {
+		tok := tokens[i]
+		if (tok.kind == gkTokenNewline) {
+			return i
+		}
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]", "}": {
+			if (depth == 0) {
+				return i
+			}
+			depth--
+		}
+		case ",", ";", ":": {
+			if (depth == 0) {
+				return i
+			}
+		}
+		case "?": {
+			if (depth == 0) {
+				next := gkNextTokenIndex(tokens, i+1)
+				if (next >= 0 && tokens[next].kind == gkTokenPunct &&
+					(tokens[next].text == "?" || tokens[next].text == ".") &&
+					tokens[next].offset == tok.end) {
+					return i
+				}
+			}
+		}
+		}
+	}
+	return len(tokens)
+}
+
+// gkNullMemberEnd returns the index after a safe-navigation member: an
+// identifier, an optional call with balanced arguments, and any following
+// ordinary selector chain.
+func gkNullMemberEnd(tokens []gkToken, from int) int {
+	i := from
+	if (i >= len(tokens) || tokens[i].kind != gkTokenIdent) {
+		return from
+	}
+	i++
+	for (i < len(tokens)) {
+		if (tokens[i].kind == gkTokenPunct && tokens[i].text == "(") {
+			depth := 0
+			for (; i < len(tokens); i++) {
+				if (tokens[i].kind != gkTokenPunct) {
+					continue
+				}
+				if (tokens[i].text == "(") {
+					depth++
+				} else if (tokens[i].text == ")") {
+					depth--
+					if (depth == 0) {
+						i++
+						break
+					}
+				}
+			}
+			continue
+		}
+		if (tokens[i].kind == gkTokenPunct && tokens[i].text == ".") {
+			next := gkNextTokenIndex(tokens, i+1)
+			if (next >= 0 && tokens[next].kind == gkTokenIdent) {
+				i = next + 1
+				continue
+			}
+		}
+		break
+	}
+	return i
+}
+
+// gkLowerNullSafety lowers Gecko's '?.', '??' and postfix '!' into Go closures
+// that short-circuit on nil. The generated code keeps the receiver statically
+// typed so ordinary field and method access still compiles.
+func gkLowerNullSafety(src []byte) []byte {
+	tokens := gkTokenize(src)
+	edits := []gkEdit{}
+	for (i := len(tokens) - 1; i >= 0; i--) {
+		tok := tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		next := gkNextTokenIndex(tokens, i+1)
+		if (tok.text == "?" && next >= 0 && tokens[next].kind == gkTokenPunct &&
+			tokens[next].offset == tok.end) {
+			if (tokens[next].text == "?") {
+				end := gkNullExprEnd(tokens, next+1)
+				if (end <= next+1) {
+					continue
+				}
+				start := gkNullExprStart(tokens, i)
+				lhs := string(gkLowerNullSafety(bytesTrimSpace(src[tokens[start].offset:tok.offset])))
+				rhs := string(gkLowerNullSafety(bytesTrimSpace(src[tokens[next].end:tokens[end-1].end])))
+				text := "func() any { _geckoV := " + lhs +
+					"; if _geckoIsNil(_geckoV) { return " + rhs +
+					" }; return _geckoV }()"
+				edits = append(edits, gkEdit{start: tokens[start].offset, end: tokens[end-1].end, text: text})
+				i = start
+				continue
+			}
+			if (tokens[next].text == ".") {
+				member := gkNextTokenIndex(tokens, next+1)
+				if (member < 0 || tokens[member].kind != gkTokenIdent) {
+					continue
+				}
+				memberEnd := gkNullMemberEnd(tokens, member)
+				start := gkNullExprStart(tokens, i)
+				lhs := string(gkLowerNullSafety(bytesTrimSpace(src[tokens[start].offset:tok.offset])))
+				memberText := string(bytesTrimSpace(src[tokens[member].offset:tokens[memberEnd-1].end]))
+				text := "func() any { _geckoV := " + lhs +
+					"; if _geckoIsNil(_geckoV) { return nil }; return _geckoV." +
+					memberText + " }()"
+				edits = append(edits, gkEdit{start: tokens[start].offset, end: tokens[memberEnd-1].end, text: text})
+				i = start
+				continue
+			}
+		}
+		if (tok.text == "!") {
+			prev, ok := gkPrevSignificantToken(tokens, i)
+			if (!ok || !gkNullValueEndToken(prev)) {
+				continue
+			}
+			following := gkNextTokenIndex(tokens, i+1)
+			if (following >= 0 && tokens[following].kind == gkTokenPunct && tokens[following].text == "=") {
+				continue
+			}
+			start := gkNullExprStart(tokens, i)
+			lhs := string(gkLowerNullSafety(bytesTrimSpace(src[tokens[start].offset:tok.offset])))
+			text := "func() any { _geckoV := " + lhs +
+				"; if _geckoIsNil(_geckoV) { panic(\"attempt to unwrap null\") }; return _geckoUnwrap(_geckoV) }()"
+			edits = append(edits, gkEdit{start: tokens[start].offset, end: tok.end, text: text})
+			i = start
+		}
+	}
+	if (len(edits) == 0) {
+		return src
+	}
+	sort.Slice(edits, func(i, j int) bool { return edits[i].start < edits[j].start })
+	var out strings.Builder
+	last := 0
+	for (_, edit := range edits) {
+		if (edit.start < last) {
+			continue
+		}
+		out.Write(src[last:edit.start])
+		out.WriteString(edit.text)
+		last = edit.end
+	}
+	out.Write(src[last:])
+	return []byte(out.String())
+}
+
 // gkApplyNames rewrites identifiers in lowered token regions without touching
 // strings, comments or import paths. Class names become constructor helpers
 // when they are called like Person(...) or new Person(...).
@@ -5372,6 +5617,7 @@ func gkScanAssignments(stmts []gkStmt, out *[]gkAssign) {
 			}
 		}
 		case *gkSwitch: {
+			gkScanAssignments(node.shared, out)
 			for (_, clause := range node.cases) {
 				gkScanAssignments(clause.body.stmts, out)
 			}
@@ -5511,6 +5757,7 @@ func gkScanReturnExprs(stmts []gkStmt, out *[][]gkToken) {
 			}
 		}
 		case *gkSwitch: {
+			gkScanReturnExprs(node.shared, out)
 			for (_, clause := range node.cases) {
 				gkScanReturnExprs(clause.body.stmts, out)
 			}
@@ -5521,23 +5768,62 @@ func gkScanReturnExprs(stmts []gkStmt, out *[][]gkToken) {
 
 func gkInferNameType(tokens []gkToken, from, to int, paramTypes, fieldTypes map[string]string) string {
 	start, end := gkTrimLiteralRange(tokens, from, to)
+	if (start < end && gkIsPunctToken(tokens[start], "(")) {
+		if (close := gkMatchDelimiter(tokens, start); close == end-1) {
+			return gkInferNameType(tokens, start+1, close, paramTypes, fieldTypes)
+		}
+	}
 	if (end == start+3 && gkIsIdentToken(tokens[start], "this") &&
 		gkIsPunctToken(tokens[start+1], ".") && tokens[start+2].kind == gkTokenIdent) {
 		if (typ := fieldTypes[tokens[start+2].text]; typ != "") {
 			return typ
 		}
 	}
+	if (end == start+2 && gkIsPunctToken(tokens[start], "*") && tokens[start+1].kind == gkTokenIdent) {
+		name := tokens[start+1].text
+		typ := paramTypes[name]
+		if (typ == "") {
+			typ = fieldTypes[name]
+		}
+		if (strings.HasPrefix(typ, "*")) {
+			return strings.TrimSpace(typ[1:])
+		}
+		return ""
+	}
 	if (end != start+1 || tokens[start].kind != gkTokenIdent) {
 		return ""
 	}
 	name := tokens[start].text
-	if (name == "nil") {
+	if (name == "null") {
 		return "interface{}"
 	}
 	if (typ := paramTypes[name]; typ != "") {
 		return typ
 	}
 	return fieldTypes[name]
+}
+
+// gkInferNewType recognizes `new Class(...)` and returns the pointer type the
+// constructor helper produces. Class name casing is mapped later, when the
+// inferred type reaches the emitter.
+func gkInferNewType(tokens []gkToken, from, to int) string {
+	from, to = gkTrimLiteralRange(tokens, from, to)
+	if (from >= to || !gkIsIdentToken(tokens[from], "new")) {
+		return ""
+	}
+	name := gkNextTokenIndex(tokens, from+1)
+	if (name < 0 || name >= to || tokens[name].kind != gkTokenIdent) {
+		return ""
+	}
+	open := gkNextTokenIndex(tokens, name+1)
+	if (open < 0 || open >= to || !gkIsPunctToken(tokens[open], "(")) {
+		return ""
+	}
+	close := gkMatchDelimiter(tokens, open)
+	if (close < 0 || close != to-1) {
+		return ""
+	}
+	return "*" + tokens[name].text
 }
 
 // gkMethodCallName recognizes a call to another method on the same instance.
@@ -5613,7 +5899,7 @@ func gkInferOperatorType(tokens []gkToken, from, to int, paramTypes, fieldTypes 
 				}
 				continue
 			}
-			case "+": {
+			case "+", "+=": {
 				if (depth == 0) {
 					plus = true
 					arithmetic = true
@@ -5665,8 +5951,9 @@ func gkInferOperatorType(tokens []gkToken, from, to int, paramTypes, fieldTypes 
 			}
 		}
 		if (i < to && (partDepth != 0 || !gkIsPunctToken(tokens[i], "+") &&
-			!gkIsPunctToken(tokens[i], "-") && !gkIsPunctToken(tokens[i], "*") &&
-			!gkIsPunctToken(tokens[i], "/") && !gkIsPunctToken(tokens[i], "%"))) {
+			!gkIsPunctToken(tokens[i], "+=") && !gkIsPunctToken(tokens[i], "-") &&
+			!gkIsPunctToken(tokens[i], "*") && !gkIsPunctToken(tokens[i], "/") &&
+			!gkIsPunctToken(tokens[i], "%"))) {
 			continue
 		}
 		start, end := gkTrimLiteralRange(tokens, partStart, i)
@@ -5699,8 +5986,27 @@ func gkInferOperatorType(tokens []gkToken, from, to int, paramTypes, fieldTypes 
 // type the source never declared. Calls to methods whose result is not known
 // yet return "" so emitClass can retry after the callee has been inferred.
 func gkInferReturnType(expr []gkToken, paramTypes, fieldTypes, methodTypes map[string]string) string {
-	from, to := gkTrimLiteralRange(expr, 0, len(expr))
+	from, to := gkInferTrim(expr, 0, len(expr))
 	if (from >= to) {
+		return ""
+	}
+	if (gkIsPunctToken(expr[from], "(")) {
+		if (close := gkMatchDelimiter(expr, from); close == to-1) {
+			return gkInferReturnType(expr[from+1:close], paramTypes, fieldTypes, methodTypes)
+		}
+	}
+	if (gkIsPunctToken(expr[from], "&")) {
+		inner := gkInferReturnType(expr[from+1:to], paramTypes, fieldTypes, methodTypes)
+		if (inner != "" && inner != "interface{}") {
+			return "*" + inner
+		}
+		return ""
+	}
+	if (gkIsPunctToken(expr[from], "*")) {
+		inner := gkInferReturnType(expr[from+1:to], paramTypes, fieldTypes, methodTypes)
+		if (strings.HasPrefix(inner, "*")) {
+			return strings.TrimSpace(inner[1:])
+		}
 		return ""
 	}
 	entries := gkSplitLiteralEntries(expr, from, to)
@@ -5718,6 +6024,17 @@ func gkInferReturnType(expr []gkToken, paramTypes, fieldTypes, methodTypes map[s
 			return ""
 		}
 		if (name, ok := gkFuncCallName(expr, start, end); ok) {
+			if (typ := paramTypes[name]; typ != "") {
+				if (!strings.HasPrefix(typ, "func(")) {
+					return ""
+				}
+				result := gkFuncResultType(typ)
+				if (result == "") {
+					return ""
+				}
+				types = append(types, result)
+				continue
+			}
 			if (typ, known := methodTypes[name]; known) {
 				if (typ == "") {
 					return ""
@@ -5725,8 +6042,12 @@ func gkInferReturnType(expr []gkToken, paramTypes, fieldTypes, methodTypes map[s
 				types = append(types, typ)
 				continue
 			}
+			return ""
 		}
 		typ := gkInferLiteralType(expr, start, end)
+		if (typ == "") {
+			typ = gkInferNewType(expr, start, end)
+		}
 		if (typ == "") {
 			typ = gkInferOperatorType(expr, start, end, paramTypes, fieldTypes)
 		}
@@ -5749,12 +6070,37 @@ func gkInferReturnType(expr []gkToken, paramTypes, fieldTypes, methodTypes map[s
 	return "(" + strings.Join(types, ", ") + ")"
 }
 
+// gkIsNullExpr reports whether an expression is exactly the null literal.
+func gkIsNullExpr(expr []gkToken) bool {
+	from, to := gkInferTrim(expr, 0, len(expr))
+	return to == from+1 && gkIsIdentToken(expr[from], "null")
+}
+
+// gkIsNilAssignableType reports whether a null return can flow into the
+// inferred result. Go permits nil for reference types, but not for values such
+// as int or string, where the result must stay interface{}.
+func gkIsNilAssignableType(typ string) bool {
+	typ = strings.TrimSpace(typ)
+	if (typ == "" || typ == "interface{}" || strings.HasPrefix(typ, "*") ||
+		strings.HasPrefix(typ, "[]") || strings.HasPrefix(typ, "map[") ||
+		strings.HasPrefix(typ, "func(") || strings.HasPrefix(typ, "chan ") ||
+		strings.HasPrefix(typ, "<-chan ") || strings.HasPrefix(typ, "chan<-")) {
+		return true
+	}
+	return strings.HasPrefix(typ, "[") && strings.Contains(typ, "]")
+}
+
 func gkInferReturnTypes(exprs [][]gkToken, paramTypes, fieldTypes, resultTypes map[string]string) string {
 	if (len(exprs) == 0) {
 		return ""
 	}
 	inferred := ""
+	sawNull := false
 	for (_, expr := range exprs) {
+		if (gkIsNullExpr(expr)) {
+			sawNull = true
+			continue
+		}
 		typ := gkInferReturnType(expr, paramTypes, fieldTypes, resultTypes)
 		if (typ == "") {
 			return ""
@@ -5771,6 +6117,9 @@ func gkInferReturnTypes(exprs [][]gkToken, paramTypes, fieldTypes, resultTypes m
 		}
 		return "interface{}"
 	}
+	if (sawNull && !gkIsNilAssignableType(inferred)) {
+		return "interface{}"
+	}
 	return inferred
 }
 
@@ -5780,7 +6129,52 @@ func gkInferMethodResult(method *gkMethod, paramTypes, fieldTypes, methodTypes m
 	return gkInferReturnTypes(exprs, paramTypes, fieldTypes, methodTypes)
 }
 
-func gkFuncParamTypesWithHints(header []gkToken, hints map[string]string) map[string]string {
+// gkFuncResultType extracts the result of a lowered function type such as
+// "func(int) string". It returns an empty string for void function types.
+func gkFuncResultType(sig string) string {
+	if (!strings.HasPrefix(sig, "func(")) {
+		return ""
+	}
+	depth := 0
+	for (i := 4; i < len(sig); i++) {
+		if (sig[i] == '(') {
+			depth++
+			continue
+		}
+		if (sig[i] == ')') {
+			depth--
+			if (depth == 0) {
+				return strings.TrimSpace(sig[i+1:])
+			}
+		}
+	}
+	return ""
+}
+
+// gkFuncValueType builds a lowered function type from a declaration's header
+// and its resolved parameter/result types. It lets a function passed as a
+// value type an otherwise untyped callback parameter in common mode.
+func gkFuncValueType(header []gkToken, paramTypes map[string]string, result string) string {
+	_, params, _, ok := gkFuncHeaderParts(header)
+	if (!ok) {
+		return ""
+	}
+	parts := []string{}
+	for (_, param := range gkParseParams(params)) {
+		typ := paramTypes[param.name]
+		if (typ == "") {
+			typ = "interface{}"
+		}
+		parts = append(parts, typ)
+	}
+	sig := "func(" + strings.Join(parts, ", ") + ")"
+	if (result != "") {
+		sig += " " + result
+	}
+	return sig
+}
+
+func gkFuncParamTypesWithHints(header []gkToken, hints map[string]string, inferred map[string]string) map[string]string {
 	types := map[string]string{}
 	_, params, _, ok := gkFuncHeaderParts(header)
 	if (!ok) {
@@ -5792,79 +6186,710 @@ func gkFuncParamTypesWithHints(header []gkToken, hints map[string]string) map[st
 			typ = hints[param.name]
 		}
 		if (typ == "") {
+			typ = inferred[param.name]
+		}
+		if (typ == "") {
 			typ = "interface{}"
+		}
+		if (gkParamIsVariadic(params, param.name) && !strings.HasPrefix(typ, "...")) {
+			typ = "..." + typ
 		}
 		types[param.name] = typ
 	}
 	return types
 }
 
-// gkInferFuncResults resolves omitted top-level function results in source
-// order, retrying calls whose callee has not been inferred yet. Explicit
-// results seed the table so callers can use typed functions as callees.
-func gkInferFuncResults(file *File) map[int]string {
-	results := map[int]string{}
-	byName := map[string]string{}
-	pending := []int{}
+// gkParamIsVariadic reports whether a parameter's type tokens begin with an
+// ellipsis. The lexer emits one punctuation token per dot, so "..." is three
+// consecutive "." tokens rather than a single token.
+func gkParamIsVariadic(params []gkToken, name string) bool {
+	for (_, param := range gkParseParams(params)) {
+		if (param.name != name) {
+			continue
+		}
+		first := gkSkipTriviaIndex(param.typeTokens, 0)
+		if (first+2 < len(param.typeTokens) &&
+			gkIsPunctToken(param.typeTokens[first], ".") &&
+			gkIsPunctToken(param.typeTokens[first+1], ".") &&
+			gkIsPunctToken(param.typeTokens[first+2], ".")) {
+			return true
+		}
+	}
+	return false
+}
+
+// gkCommonFunc records one top-level function whose common-mode types may be
+// omitted. Inferred parameters stay separate from explicit annotations and
+// GkDoc hints so the source spelling is never overwritten by inference.
+type gkCommonFunc struct {
+	index    int
+	name     string
+	header   []gkToken
+	params   []gkParam
+	hints    map[string]string
+	body     *gkBlock
+	explicit bool
+	result   string
+	inferred map[string]string
+	variadic map[string]bool
+}
+
+func (info *gkCommonFunc) declaredType(name string) string {
+	for (_, param := range info.params) {
+		if (param.name != name) {
+			continue
+		}
+		if (typ := gkMapTypeTokens(param.typeTokens); typ != "") {
+			return typ
+		}
+		return info.hints[name]
+	}
+	return ""
+}
+
+type gkCommonCtx struct {
+	infos     []*gkCommonFunc
+	byName    map[string]*gkCommonFunc
+	results   map[string]string
+	funcTypes map[string]string
+	locals    map[*gkCommonFunc]map[string]string
+	names     *NameMap
+}
+
+func (ctx *gkCommonCtx) mapType(typ string) string {
+	return gkMapInferredType(typ, ctx.names)
+}
+
+func (ctx *gkCommonCtx) paramTypes(info *gkCommonFunc) map[string]string {
+	return gkFuncParamTypesWithHints(info.header, info.hints, info.inferred)
+}
+
+// bodyTypes combines parameters with inferred local variables. Call-site and
+// body inference need both: `show(&age)` is only informative once `age` is
+// known, and a local shadowing a parameter must win inside the body.
+func (ctx *gkCommonCtx) bodyTypes(info *gkCommonFunc) map[string]string {
+	types := ctx.paramTypes(info)
+	for (name, typ := range ctx.locals[info]) {
+		types[name] = typ
+	}
+	return types
+}
+
+func (ctx *gkCommonCtx) rebuildFuncTypes() {
+	for (_, info := range ctx.infos) {
+		if (info.result == "") {
+			continue
+		}
+		ctx.funcTypes[info.name] = gkFuncValueType(info.header, ctx.paramTypes(info), info.result)
+	}
+}
+
+// gkInferShorthandLiteralType recognizes JS-like array literals used as call
+// arguments, so a parameter can be inferred from map([1, 2, 3]) without an
+// annotation. Verbose literals are handled by gkInferReturnType instead.
+func gkInferShorthandLiteralType(tokens []gkToken, from, to int) string {
+	from, to = gkTrimLiteralRange(tokens, from, to)
+	if (from >= to || !gkIsPunctToken(tokens[from], "[")) {
+		return ""
+	}
+	close := gkMatchDelimiter(tokens, from)
+	if (close != to-1 || gkIsVerboseArrayType(tokens, from, close)) {
+		return ""
+	}
+	entries := gkSplitLiteralEntries(tokens, from+1, close)
+	if (len(entries) == 0) {
+		return ""
+	}
+	element := ""
+	for (_, entry := range entries) {
+		start, end := gkTrimLiteralRange(tokens, entry[0], entry[1])
+		typ := gkInferLiteralType(tokens, start, end)
+		if (typ == "") {
+			return ""
+		}
+		if (element == "") {
+			element = typ
+		} else if (element != typ) {
+			element = "interface{}"
+		}
+	}
+	return "[]" + element
+}
+
+func (ctx *gkCommonCtx) exprType(tokens []gkToken, from, to int, paramTypes map[string]string) string {
+	from, to = gkInferTrim(tokens, from, to)
+	if (from >= to) {
+		return ""
+	}
+	if (name, ok := gkFuncCallName(tokens, from, to); ok) {
+		if (typ := paramTypes[name]; typ != "") {
+			if (!strings.HasPrefix(typ, "func(")) {
+				return ""
+			}
+			return ctx.mapType(gkFuncResultType(typ))
+		}
+		if (typ, known := ctx.results[name]; known) {
+			return ctx.mapType(typ)
+		}
+		return ""
+	}
+	if (to == from+1 && tokens[from].kind == gkTokenIdent) {
+		if (typ := ctx.funcTypes[tokens[from].text]; typ != "") {
+			return ctx.mapType(typ)
+		}
+		if (typ := paramTypes[tokens[from].text]; typ != "") {
+			return ctx.mapType(typ)
+		}
+	}
+	if (typ := gkInferShorthandLiteralType(tokens, from, to); typ != "") {
+		return ctx.mapType(typ)
+	}
+	return ctx.mapType(gkInferReturnType(tokens[from:to], paramTypes, map[string]string{}, ctx.results))
+}
+
+type gkTokenRegion struct {
+	info   *gkCommonFunc
+	tokens []gkToken
+}
+
+func gkAppendTokenRegion(out *[][]gkToken, tokens []gkToken) {
+	if (len(tokens) > 0) {
+		*out = append(*out, tokens)
+	}
+}
+
+// gkScanStmtTokens collects every opaque expression region in a body. Each
+// region keeps the enclosing function so call-site inference can resolve bare
+// parameter names used as arguments.
+func gkScanStmtTokens(stmts []gkStmt, out *[][]gkToken) {
+	for (_, stmt := range stmts) {
+		switch (node := stmt.(type)) {
+		case *gkSimple: {
+			gkAppendTokenRegion(out, node.tokens)
+		}
+		case *gkBlock: {
+			gkScanStmtTokens(node.stmts, out)
+		}
+		case *gkIf: {
+			gkAppendTokenRegion(out, node.cond)
+			gkScanStmtTokens(node.body.stmts, out)
+			if (node.elseIf != nil) {
+				gkScanStmtTokens([]gkStmt{node.elseIf}, out)
+			}
+			if (node.elseBlock != nil) {
+				gkScanStmtTokens(node.elseBlock.stmts, out)
+			}
+		}
+		case *gkFor: {
+			gkAppendTokenRegion(out, node.cond)
+			gkScanStmtTokens(node.body.stmts, out)
+		}
+		case *gkWhile: {
+			gkAppendTokenRegion(out, node.cond)
+			gkScanStmtTokens(node.body.stmts, out)
+		}
+		case *gkTry: {
+			gkAppendTokenRegion(out, node.catchVar)
+			gkScanStmtTokens(node.body.stmts, out)
+			if (node.catchBody != nil) {
+				gkScanStmtTokens(node.catchBody.stmts, out)
+			}
+			if (node.finally != nil) {
+				gkScanStmtTokens(node.finally.stmts, out)
+			}
+		}
+		case *gkThrow: {
+			gkAppendTokenRegion(out, node.tokens)
+		}
+		case *gkSwitch: {
+			gkAppendTokenRegion(out, node.tag)
+			gkScanStmtTokens(node.shared, out)
+			for (_, clause := range node.cases) {
+				gkAppendTokenRegion(out, clause.label)
+				if (clause.body != nil) {
+					gkScanStmtTokens(clause.body.stmts, out)
+				}
+			}
+		}
+		}
+	}
+}
+
+func gkScanTokenCalls(tokens []gkToken, visit func(string, [][2]int)) {
+	for (i := 0; i+1 < len(tokens); i++) {
+		if (tokens[i].kind != gkTokenIdent || !gkIsPunctToken(tokens[i+1], "(")) {
+			continue
+		}
+		if (i > 0 && gkIsPunctToken(tokens[i-1], ".")) {
+			continue
+		}
+		close := gkMatchDelimiter(tokens, i+1)
+		if (close < 0 || close >= len(tokens)) {
+			continue
+		}
+		visit(tokens[i].text, gkSplitLiteralEntries(tokens, i+2, close))
+		i++
+	}
+}
+
+// gkOperatorAt returns the backing operator at i and its token width. The
+// lexer emits compound and two-character operators as separate punctuation
+// tokens, so "+=" is "+" followed by "=" rather than one token.
+func gkOperatorAt(tokens []gkToken, i int) (string, int) {
+	if (i >= len(tokens) || tokens[i].kind != gkTokenPunct) {
+		return "", 0
+	}
+	text := tokens[i].text
+	if (i+1 < len(tokens) && gkIsPunctToken(tokens[i+1], "=")) {
+		switch (text) {
+		case "+", "-", "*", "/", "%", "=", "!", "<", ">": {
+			return text + "=", 2
+		}
+		}
+	}
+	if (i+1 < len(tokens)) {
+		if (text == "&" && gkIsPunctToken(tokens[i+1], "|")) {
+			return "&&", 2
+		}
+		if (text == "|" && gkIsPunctToken(tokens[i+1], "|")) {
+			return "||", 2
+		}
+	}
+	switch (text) {
+	case "+", "-", "*", "/", "%", "!", "&&", "||": {
+		return text, 1
+	}
+	}
+	return "", 0
+}
+
+// gkInferTrim removes trivia and optional statement semicolons around an
+// expression. Parser token regions keep terminators, but inference should see
+// only the expression itself.
+func gkInferTrim(tokens []gkToken, from, to int) (int, int) {
+	for () {
+		from, to = gkTrimLiteralRange(tokens, from, to)
+		if (from < to && gkIsPunctToken(tokens[from], ";")) {
+			from++
+			continue
+		}
+		if (to > from && gkIsPunctToken(tokens[to-1], ";")) {
+			to--
+			continue
+		}
+		return from, to
+	}
+}
+
+// gkTopLevelComma finds a depth-zero comma in [from, to). It lets operand
+// inference stop at an entry separator such as `return n / 2, n % 2`, where
+// the next operator belongs to a different return value.
+func gkTopLevelComma(tokens []gkToken, from, to int, last bool) int {
+	depth := 0
+	found := -1
+	for (i := from; i < to && i < len(tokens); i++) {
+		tok := tokens[i]
+		if (tok.kind == gkTokenPunct) {
+			if (gkIsPunctToken(tok, "(") || gkIsPunctToken(tok, "[") || gkIsPunctToken(tok, "{")) {
+				depth++
+				continue
+			}
+			if (gkIsPunctToken(tok, ")") || gkIsPunctToken(tok, "]") || gkIsPunctToken(tok, "}")) {
+				if (depth > 0) {
+					depth--
+				}
+				continue
+			}
+			if (depth == 0 && gkIsPunctToken(tok, ",")) {
+				found = i
+				if (!last) {
+					return found
+				}
+			}
+		}
+	}
+	return found
+}
+
+func gkTrimReturnPrefix(tokens []gkToken, from, to int) (int, int) {
+	from, to = gkInferTrim(tokens, from, to)
+	if (from < to && tokens[from].kind == gkTokenIdent &&
+		(tokens[from].text == "return" || tokens[from].text == "throw")) {
+		return gkInferTrim(tokens, from+1, to)
+	}
+	return from, to
+}
+
+func gkIsSingleName(tokens []gkToken, from, to int, name string) bool {
+	from, to = gkInferTrim(tokens, from, to)
+	return to == from+1 && tokens[from].kind == gkTokenIdent && tokens[from].text == name
+}
+
+// gkInferParamFromOperators infers a parameter from the other operand of a
+// binary expression. Comparisons still yield the operand type: `n > 0` makes
+// n an int even though the expression itself is a bool.
+func gkInferParamFromOperators(tokens []gkToken, name string, ctx *gkCommonCtx, paramTypes map[string]string) string {
+	ops := [][2]int{}
+	depth := 0
+	for (i := 0; i < len(tokens); i++) {
+		tok := tokens[i]
+		if (tok.kind == gkTokenPunct) {
+			if (gkIsPunctToken(tok, "(") || gkIsPunctToken(tok, "[") || gkIsPunctToken(tok, "{")) {
+				depth++
+				continue
+			}
+			if (gkIsPunctToken(tok, ")") || gkIsPunctToken(tok, "]") || gkIsPunctToken(tok, "}")) {
+				if (depth > 0) {
+					depth--
+				}
+				continue
+			}
+		}
+		if (depth != 0) {
+			continue
+		}
+		_, width := gkOperatorAt(tokens, i)
+		if (width == 0) {
+			continue
+		}
+		ops = append(ops, [2]int{i, width})
+		i += width - 1
+	}
+	for (k, op := range ops) {
+		leftStart := 0
+		if (k > 0) {
+			leftStart = ops[k-1][0] + ops[k-1][1]
+		}
+		rightEnd := len(tokens)
+		if (k+1 < len(ops)) {
+			rightEnd = ops[k+1][0]
+		}
+		if (comma := gkTopLevelComma(tokens, leftStart, op[0], true); comma >= 0) {
+			leftStart = comma + 1
+		}
+		if (comma := gkTopLevelComma(tokens, op[0]+op[1], rightEnd, false); comma >= 0) {
+			rightEnd = comma
+		}
+		leftFrom, leftTo := gkTrimReturnPrefix(tokens, leftStart, op[0])
+		rightFrom, rightTo := gkInferTrim(tokens, op[0]+op[1], rightEnd)
+		if (gkIsSingleName(tokens, leftFrom, leftTo, name)) {
+			if (typ := ctx.exprType(tokens, rightFrom, rightTo, paramTypes); typ != "" && typ != "interface{}") {
+				return typ
+			}
+		}
+		if (gkIsSingleName(tokens, rightFrom, rightTo, name)) {
+			if (typ := ctx.exprType(tokens, leftFrom, leftTo, paramTypes); typ != "" && typ != "interface{}") {
+				return typ
+			}
+		}
+	}
+	return ""
+}
+
+func gkInferParamCallType(tokens []gkToken, name string, ctx *gkCommonCtx, paramTypes map[string]string, result string) string {
+	if (result == "") {
+		return ""
+	}
+	found := ""
+	gkScanTokenCalls(tokens, func(call string, args [][2]int) {
+		if (call != name || found != "") {
+			return
+		}
+		types := []string{}
+		for (_, arg := range args) {
+			typ := ctx.exprType(tokens, arg[0], arg[1], paramTypes)
+			if (typ == "" || typ == "interface{}") {
+				return
+			}
+			types = append(types, typ)
+		}
+		found = "func(" + strings.Join(types, ", ") + ") " + result
+	})
+	return found
+}
+
+// inferLocals gives inferred local declarations a backing type so address-of
+// and dereference expressions can be used as call arguments. Like the other
+// inference passes, it runs to a fixed point because a local initializer may
+// call a function whose result is inferred later.
+func (ctx *gkCommonCtx) inferLocals() bool {
+	progress := false
+	for (_, info := range ctx.infos) {
+		if (info.body == nil) {
+			continue
+		}
+		types := ctx.locals[info]
+		if (types == nil) {
+			types = map[string]string{}
+			ctx.locals[info] = types
+		}
+		known := ctx.bodyTypes(info)
+		regions := [][]gkToken{}
+		gkScanStmtTokens(info.body.stmts, &regions)
+		for (_, tokens := range regions) {
+			from, to := gkInferTrim(tokens, 0, len(tokens))
+			if (from >= to || !gkIsIdentToken(tokens[from], "var")) {
+				continue
+			}
+			if (from+1 < to && gkIsPunctToken(tokens[from+1], "(")) {
+				continue
+			}
+			eq := -1
+			depth := 0
+			for (i := from + 1; i < to; i++) {
+				tok := tokens[i]
+				if (tok.kind == gkTokenPunct) {
+					switch (tok.text) {
+					case "(", "[", "{": {
+						depth++
+						continue
+					}
+					case ")", "]", "}": {
+						if (depth > 0) {
+							depth--
+						}
+						continue
+					}
+					}
+				}
+				if (depth == 0 && gkIsPunctToken(tok, "=")) {
+					eq = i
+					break
+				}
+			}
+			if (eq < 0 || eq+1 >= to) {
+				continue
+			}
+			names := gkSplitLiteralEntries(tokens, from+1, eq)
+			values := gkSplitLiteralEntries(tokens, eq+1, to)
+			if (len(names) == 0 || len(values) == 0) {
+				continue
+			}
+			for (i, entry := range names) {
+				start, end := gkTrimLiteralRange(tokens, entry[0], entry[1])
+				if (start >= end || tokens[start].kind != gkTokenIdent) {
+					continue
+				}
+				name := tokens[start].text
+				if (name == "_") {
+					continue
+				}
+				typ := ""
+				if (colon := gkFindLiteralColon(tokens, start, end); colon >= 0) {
+					typ = gkMapInferredType(gkMapTypeTokens(tokens[colon+1:end]), ctx.names)
+				} else if (i < len(values)) {
+					value := values[i]
+					typ = ctx.exprType(tokens, value[0], value[1], known)
+				}
+				if (typ == "" || typ == "interface{}" || types[name] == typ) {
+					continue
+				}
+				types[name] = typ
+				known[name] = typ
+				progress = true
+			}
+		}
+	}
+	return progress
+}
+
+func (ctx *gkCommonCtx) inferFromBodies() bool {
+	progress := false
+	for (_, info := range ctx.infos) {
+		if (info.body == nil) {
+			continue
+		}
+		regions := [][]gkToken{}
+		gkScanStmtTokens(info.body.stmts, &regions)
+		for (_, param := range info.params) {
+			if (info.declaredType(param.name) != "" || info.inferred[param.name] != "") {
+				continue
+			}
+			paramTypes := ctx.bodyTypes(info)
+			for (_, tokens := range regions) {
+				if (typ := gkInferParamFromOperators(tokens, param.name, ctx, paramTypes); typ != "") {
+					info.inferred[param.name] = typ
+					progress = true
+					break
+				}
+				if (typ := gkInferParamCallType(tokens, param.name, ctx, paramTypes, info.result); typ != "") {
+					info.inferred[param.name] = typ
+					progress = true
+					break
+				}
+			}
+		}
+	}
+	return progress
+}
+
+func (ctx *gkCommonCtx) inferFromCalls(regions []gkTokenRegion) bool {
+	progress := false
+	for (_, region := range regions) {
+		callerTypes := ctx.bodyTypes(region.info)
+		gkScanTokenCalls(region.tokens, func(name string, args [][2]int) {
+			callee := ctx.byName[name]
+			if (callee == nil || len(callee.params) == 0) {
+				return
+			}
+			last := len(callee.params) - 1
+			for (argIndex, arg := range args) {
+				if (argIndex > last) {
+					break
+				}
+				param := callee.params[argIndex]
+				variadic := strings.HasPrefix(callee.declaredType(param.name), "...") || callee.variadic[param.name]
+				if (argIndex == last && (variadic || len(args) > len(callee.params))) {
+					param = callee.params[last]
+					variadic = true
+				}
+				if (callee.declaredType(param.name) != "" || callee.inferred[param.name] != "") {
+					continue
+				}
+				typ := ctx.exprType(region.tokens, arg[0], arg[1], callerTypes)
+				if (typ == "" || typ == "interface{}") {
+					continue
+				}
+				if (variadic && !strings.HasPrefix(typ, "...")) {
+					typ = "..." + typ
+				}
+				callee.inferred[param.name] = typ
+				if (variadic) {
+					callee.variadic[param.name] = true
+				}
+				progress = true
+			}
+		})
+	}
+	return progress
+}
+
+func (ctx *gkCommonCtx) inferResults() bool {
+	progress := false
+	for (_, info := range ctx.infos) {
+		if (info.result != "" || info.body == nil) {
+			continue
+		}
+		exprs := [][]gkToken{}
+		gkScanReturnExprs(info.body.stmts, &exprs)
+		if (len(exprs) == 0) {
+			continue
+		}
+		typ := gkInferReturnTypes(exprs, ctx.bodyTypes(info), map[string]string{}, ctx.results)
+		if (typ == "" || typ == "interface{}") {
+			// An untyped result is only a fallback: parameter inference may
+			// still make the body more specific on a later pass.
+			continue
+		}
+		typ = ctx.mapType(typ)
+		info.result = typ
+		ctx.results[info.name] = typ
+		progress = true
+	}
+	return progress
+}
+
+// gkInferCommonFuncs resolves omitted parameter and result types together.
+// Bodies infer operand and callback types first; call sites then type the
+// remaining parameters from actual arguments, including functions passed as
+// values and variadic argument lists.
+func gkInferCommonFuncs(file *File, names *NameMap) (map[int]string, map[int]map[string]string) {
+	ctx := &gkCommonCtx{
+		infos:     []*gkCommonFunc{},
+		byName:    map[string]*gkCommonFunc{},
+		results:   map[string]string{},
+		funcTypes: map[string]string{},
+		locals:    map[*gkCommonFunc]map[string]string{},
+		names:     names,
+	}
 	for (i, decl := range file.decls) {
 		if (decl.kind != gkDeclFunc || decl.body == nil) {
 			continue
 		}
-		name, _, result, ok := gkFuncHeaderParts(decl.header)
+		name, params, result, ok := gkFuncHeaderParts(decl.header)
 		if (!ok) {
 			continue
 		}
+		info := &gkCommonFunc{
+			index:    i,
+			name:     name,
+			header:   decl.header,
+			params:   gkParseParams(params),
+			hints:    decl.docParamTypes,
+			body:     decl.body,
+			inferred: map[string]string{},
+			variadic: map[string]bool{},
+		}
 		if (len(result) > 0) {
 			if (typ := gkLowerResultTokens(result); typ != "") {
-				byName[name] = typ
+				info.result = typ
+				info.explicit = true
 			}
-			continue
 		}
-		byName[name] = ""
-		pending = append(pending, i)
+		ctx.infos = append(ctx.infos, info)
+		ctx.byName[name] = info
 	}
-	for (len(pending) > 0) {
+	for (_, info := range ctx.infos) {
+		ctx.results[info.name] = info.result
+	}
+	ctx.rebuildFuncTypes()
+	regions := []gkTokenRegion{}
+	for (_, info := range ctx.infos) {
+		local := [][]gkToken{}
+		gkScanStmtTokens(info.body.stmts, &local)
+		for (_, tokens := range local) {
+			regions = append(regions, gkTokenRegion{info: info, tokens: tokens})
+		}
+	}
+	for () {
 		progress := false
-		remaining := []int{}
-		for (_, index := range pending) {
-			decl := file.decls[index]
-			name, _, _, ok := gkFuncHeaderParts(decl.header)
-			if (!ok) {
-				continue
-			}
-			exprs := [][]gkToken{}
-			gkScanReturnExprs(decl.body.stmts, &exprs)
-			if (len(exprs) == 0) {
-				continue
-			}
-			typ := gkInferReturnTypes(exprs, gkFuncParamTypesWithHints(decl.header, decl.docParamTypes), map[string]string{}, byName)
-			if (typ == "") {
-				remaining = append(remaining, index)
-				continue
-			}
-			results[index] = typ
-			byName[name] = typ
+		if (ctx.inferFromBodies()) {
 			progress = true
 		}
+		if (ctx.inferLocals()) {
+			progress = true
+		}
+		if (ctx.inferResults()) {
+			progress = true
+		}
+		ctx.rebuildFuncTypes()
+		if (ctx.inferFromCalls(regions)) {
+			progress = true
+		}
+		if (ctx.inferLocals()) {
+			progress = true
+		}
+		if (ctx.inferResults()) {
+			progress = true
+		}
+		ctx.rebuildFuncTypes()
 		if (!progress) {
-			for (_, index := range remaining) {
-				decl := file.decls[index]
-				name, _, _, ok := gkFuncHeaderParts(decl.header)
-				exprs := [][]gkToken{}
-				gkScanReturnExprs(decl.body.stmts, &exprs)
-				if (len(exprs) == 0) {
-					continue
-				}
-				results[index] = "interface{}"
-				if (ok) {
-					byName[name] = "interface{}"
-				}
-			}
 			break
 		}
-		pending = remaining
 	}
-	return results
+	results := map[int]string{}
+	params := map[int]map[string]string{}
+	for (_, info := range ctx.infos) {
+		if (info.result == "" && !info.explicit) {
+			exprs := [][]gkToken{}
+			gkScanReturnExprs(info.body.stmts, &exprs)
+			if (len(exprs) > 0) {
+				info.result = "interface{}"
+				ctx.results[info.name] = "interface{}"
+			}
+		}
+		if (info.result != "" && !info.explicit) {
+			results[info.index] = gkMapInferredType(info.result, names)
+		}
+		if (len(info.inferred) > 0) {
+			mapped := map[string]string{}
+			for (name, typ := range info.inferred) {
+				mapped[name] = gkMapInferredType(typ, names)
+			}
+			params[info.index] = mapped
+		}
+	}
+	return results, params
 }
 
 func (p *gkPrinter) emitInterface(node *gkInterface, names *NameMap) {
@@ -5877,7 +6902,7 @@ func (p *gkPrinter) emitInterface(node *gkInterface, names *NameMap) {
 			}
 			p.out.WriteString(param.name)
 			p.out.WriteByte(' ')
-			p.out.WriteString(gkMapTypeTokens(param.typeTokens))
+			p.out.WriteString(gkMapInferredType(gkMapTypeTokens(param.typeTokens), names))
 		}
 		p.out.WriteByte(']')
 	}
@@ -5886,7 +6911,7 @@ func (p *gkPrinter) emitInterface(node *gkInterface, names *NameMap) {
 		p.out.WriteByte('\t')
 		p.out.WriteString(gkNameOrLower(field.name, names))
 		p.out.WriteByte(' ')
-		p.out.WriteString(gkMapTypeTokens(field.typeTokens))
+		p.out.WriteString(gkMapInferredType(gkMapTypeTokens(field.typeTokens), names))
 		p.out.WriteByte('\n')
 	}
 	p.out.WriteString("}")
@@ -5911,7 +6936,7 @@ func (p *gkPrinter) emitClass(class *gkClass, names *NameMap) {
 			continue
 		}
 		if (len(method.resultTokens) > 0) {
-			resultTypes[method.name] = gkLowerResultTokens(method.resultTokens)
+			resultTypes[method.name] = gkMapInferredType(gkLowerResultTokens(method.resultTokens), names)
 			continue
 		}
 		if (!p.typed) {
@@ -5932,10 +6957,10 @@ func (p *gkPrinter) emitClass(class *gkClass, names *NameMap) {
 					if (typ == "") {
 						typ = "interface{}"
 					}
-					methodParams[param.name] = typ
+					methodParams[param.name] = gkMapInferredType(typ, names)
 				}
 				if (typ := gkInferMethodResult(method, methodParams, fieldTypes, resultTypes); typ != "") {
-					resultTypes[method.name] = typ
+					resultTypes[method.name] = gkMapInferredType(typ, names)
 					progress = true
 					continue
 				}
@@ -5962,7 +6987,7 @@ func (p *gkPrinter) emitClass(class *gkClass, names *NameMap) {
 		p.out.WriteByte('\t')
 		p.out.WriteString(gkNameOrLower(field.name, names))
 		p.out.WriteByte(' ')
-		p.out.WriteString(gkMapTypeTokens(field.typeTokens))
+		p.out.WriteString(gkMapInferredType(gkMapTypeTokens(field.typeTokens), names))
 		p.out.WriteByte('\n')
 	}
 	p.out.WriteString("}")
@@ -5971,7 +6996,7 @@ func (p *gkPrinter) emitClass(class *gkClass, names *NameMap) {
 	params := []string{}
 	if (ctor != nil) {
 		for (_, param := range ctor.params) {
-			params = append(params, gkNameOrLower(param.name, names)+" "+paramTypes[param.name])
+			params = append(params, gkNameOrLower(param.name, names)+" "+gkMapInferredType(paramTypes[param.name], names))
 		}
 	}
 	p.out.WriteString("\n\n")
@@ -6027,7 +7052,7 @@ func (p *gkPrinter) emitClass(class *gkClass, names *NameMap) {
 			if (typ == "") {
 				typ = "interface{}"
 			}
-			methodParams = append(methodParams, gkNameOrLower(param.name, names)+" "+typ)
+			methodParams = append(methodParams, gkNameOrLower(param.name, names)+" "+gkMapInferredType(typ, names))
 		}
 		results := ""
 		if (typ := resultTypes[method.name]; typ != "") {
@@ -6078,106 +7103,13 @@ func (p *gkPrinter) block(block *gkBlock, indent string) {
 	}
 }
 
-// emitPublicVarDecl writes the zero-value declaration that gives a public case
-// variable switch-wide scope in the backing language. Its initializer stays in
-// the owning case, so skipped cases never evaluate their expressions.
-func (p *gkPrinter) emitPublicVarDecl(v *gkPublicVar) {
-	p.out.WriteString("var ")
-	p.out.WriteString(gkSafeGoName(v.name))
-	typ := p.lowerRaw(v.typeTokens)
-	if (len(typ) > 0) {
-		p.out.WriteByte(' ')
-		p.out.Write(typ)
-	}
-}
-
-// gkTokenSource returns the original Gecko spelling of a contiguous token span.
-func (p *gkPrinter) gkTokenSource(tokens []gkToken) string {
-	if (len(tokens) == 0) {
-		return ""
-	}
-	start := tokens[0].offset
-	end := tokens[len(tokens)-1].end
-	if (start < 0 || end > len(p.src) || start > end) {
-		return ""
-	}
-	return string(bytesTrimSpace(p.src[start:end]))
-}
-
-// lowerPublicVarValue lowers a hoisted initializer inside a typed declaration.
-// Keeping the declared type in the lowered source lets shorthand literals use
-// it as their expected type, just as they do in an ordinary Gecko declaration.
-func (p *gkPrinter) lowerPublicVarValue(v *gkPublicVar) []byte {
-	if (len(v.expr) == 0) {
-		return nil
-	}
-	var synthetic strings.Builder
-	synthetic.WriteString("var ")
-	synthetic.WriteString(v.temp)
-	synthetic.WriteString(": ")
-	synthetic.WriteString(p.gkTokenSource(v.typeTokens))
-	synthetic.WriteString(" = ")
-	synthetic.WriteString(p.gkTokenSource(v.expr))
-	data := []byte(synthetic.String())
-	tokens := gkTokenize(data)
-	loweredImports, err := gkLowerESImports(data, tokens, p.file, 0, data)
-	if (err != nil) {
-		if (p.err == nil) {
-			p.err = err
-		}
-		return nil
-	}
-	data = loweredImports
-	text, err := gkLowerTemplates(data, p.file)
-	if (err != nil) {
-		if (p.err == nil) {
-			p.err = err
-		}
-		return nil
-	}
-	text, err = syntax.Translate(text, p.file)
-	if (err != nil) {
-		if (p.err == nil) {
-			p.err = err
-		}
-		return nil
-	}
-	lowered, err := gkLowerAnnotations(text, p.file, 0, text, p.paramHints)
-	if (err != nil) {
-		if (p.err == nil) {
-			p.err = err
-		}
-		return nil
-	}
-	applied := gkApplyNames(lowered, p.names)
-	if (p.receiver != "") {
-		applied = gkRewriteClassTokens(applied, p.receiver, p.parent, p.inCtor)
-	}
-	return applied
-}
-
 func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
 	switch (node := stmt.(type)) {
 	case *gkBlock: {
 		p.block(node, indent)
 	}
 	case *gkSimple: {
-		if (p.goMode && node.publicVar != nil) {
-			v := node.publicVar
-			if (len(v.expr) > 0) {
-				lowered := p.lowerPublicVarValue(v)
-				if (len(lowered) > 0) {
-					p.out.Write(lowered)
-					p.out.WriteByte('\n')
-					p.out.WriteString(indent)
-				}
-				p.out.WriteString(gkSafeGoName(v.name))
-				p.out.WriteString(" = ")
-				p.out.WriteString(v.temp)
-			}
-		} else {
-			p.raw(node.tokens)
-		}
+		p.raw(node.tokens)
 	}
 	case *gkIf: {
 		p.out.WriteString("if ")
@@ -6275,22 +7207,15 @@ func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
 		}
 	}
 	case *gkSwitch: {
-		// Public case variables are scoped to the switch, not the enclosing
-		// block. A backing-language wrapper gives every clause access to them
-		// without leaking them into later statements or nested switches.
-		wrapped := p.goMode && len(node.publicVars) > 0
+		// Shared declarations are switch-scoped. In Go output a wrapper block
+		// initializes them once on entry and hides them from later statements;
+		// in source syntax they stay inside the switch before the first case.
+		wrapped := p.goMode && len(node.shared) > 0
 		switchIndent := indent
 		if (wrapped) {
 			p.out.WriteString("{\n")
 			switchIndent = indent + "\t"
-			for (i, v := range node.publicVars) {
-				if (i > 0) {
-					p.out.WriteByte('\n')
-					p.out.WriteString(switchIndent)
-				}
-				p.emitPublicVarDecl(v)
-			}
-			p.out.WriteString("\n")
+			p.stmts(node.shared, switchIndent)
 			p.out.WriteString(switchIndent)
 		}
 		if (node.sel) {
@@ -6307,6 +7232,9 @@ func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
 			p.out.WriteByte(')')
 		}
 		p.out.WriteString(" {\n")
+		if (!wrapped && len(node.shared) > 0) {
+			p.stmts(node.shared, switchIndent)
+		}
 		for (_, clause := range node.cases) {
 			for (_, comment := range clause.leading) {
 				p.out.WriteString(switchIndent)
@@ -6317,23 +7245,12 @@ func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
 			if (clause.def) {
 				p.out.WriteString("default")
 			} else {
-				if (!p.goMode && clause.public) {
-					p.out.WriteString("public ")
-				}
-				if (!p.goMode && clause.private) {
-					p.out.WriteString("private ")
-				}
 				p.out.WriteString("case ")
 				p.raw(clause.label)
 			}
-			if (clause.public) {
-				p.out.WriteString(":\n")
-				p.stmts(clause.body.stmts, switchIndent+"\t")
-			} else {
-				p.out.WriteString(": ")
-				p.block(clause.body, switchIndent)
-				p.out.WriteByte('\n')
-			}
+			p.out.WriteString(": ")
+			p.block(clause.body, switchIndent)
+			p.out.WriteByte('\n')
 		}
 		p.out.WriteString(switchIndent)
 		p.out.WriteByte('}')

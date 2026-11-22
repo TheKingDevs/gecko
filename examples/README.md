@@ -1,31 +1,30 @@
 # Exemplos Gecko
 
-Os exemplos executáveis ficam em duas pastas irmãs, com o mesmo conjunto de
-programas e a mesma saída:
+Os exemplos executáveis ficam em duas pastas irmãs:
 
 | Pasta | Manifesto | Estilo |
 | --- | --- | --- |
 | `typed/` | `"type": "typed"` | 100% explícito: todo `var`/`const` e todo parâmetro de arrow tem `: Tipo` |
-| `common/` | `"type": "common"` | inferência de tipos: nenhum `var`/`const` anotado |
+| `common/` | `"type": "common"` | 100% inferido: nenhuma anotação de tipo no código |
 
 Eles cobrem a linguagem, o frontend nativo e a ponte para a toolchain de apoio —
-não apenas a sintaxe de controle. A saída esperada é compartilhada em
-`expected/<nome>.txt`: `typed/foo.gk` e `common/foo.gk` produzem exatamente o
-mesmo texto.
+não apenas a sintaxe de controle. A saída esperada fica em
+`expected/<nome>.txt`: quando o exemplo existe nas duas pastas, `typed/foo.gk` e
+`common/foo.gk` produzem exatamente o mesmo texto.
 
-> Em `common/`, `var`/`const`, parâmetros de arrow, parâmetros de construtor,
-> método e função e retornos de método e função podem omitir tipos. Parâmetros sem
-> tipo usam `interface{}` (ou o tipo de um campo declarado com o mesmo nome no
-> construtor); retornos sem tipo são inferidos a partir dos `return` quando
-> possível e, se não houver tipo inferível, também usam `interface{}`. Canais via
-> `make`, literais vazios, literais com tipo nomeado, campos de `interface`,
-> parâmetros genéricos, receivers e callbacks tipados continuam exigindo tipos.
-> Nos arrows que usam o parâmetro em aritmética (`callbacks.gk`), a anotação
-> ainda é necessária para o compilador de apoio. Em `typed/`, parâmetros de
-> construtor/método/função e o retorno de métodos e funções que produzem valor
-> continuam obrigatórios; declarações sem retorno de valor podem omitir a
-> anotação ou usar `): void` explicitamente. Em `common/`, anotações explícitas
-> convivem com a inferência: `func announce(message): void` é válido.
+> Em `common/`, `var`/`const`, parâmetros de construtor/método/função e retornos
+> de método e função omitem tipos. Parâmetros de função são inferidos pelo corpo
+> e pelos locais de chamada — incluindo callbacks como `apply(4, twice)` e
+> operações como `n * 2` — sem GkDoc `@param`.
+>
+> Alguns recursos não podem ser expressos sem sintaxe de tipo: campos de
+> `interface`, parâmetros genéricos, receivers, tipo de canal em `make`, literais
+> vazios e resultados nomeados. Seus exemplos ficam na raiz, fora de `common/` e
+> `typed/`, com prefixo `common_`: `common_errors.gk`, `common_generics.gk`,
+> `common_interfaces.gk`, `common_native_interface.gk` e
+> `common_concurrency.gk`. Eles mostram que o modo common também aceita
+> anotações, sem quebrar a regra de inferência integral da pasta `common/`.
+> `common_explicit_types.gk` é um exemplo menor com o mesmo objetivo.
 
 ## Executar
 
@@ -51,29 +50,31 @@ O comando também faz parte de `make test`.
 
 ## Exemplos
 
-Cada arquivo da tabela existe em `typed/` e em `common/`.
+Os arquivos marcados com † existem em `typed/` e, em modo common com anotações,
+na raiz (`common_<nome>.gk`); os demais existem em `typed/` e em `common/`.
 
 | Arquivo | Recursos |
 | --- | --- |
 | `00_hello.gk` | `package`, `main`, `println`, comentário |
-| `variables.gk` | `var`, `const`, tipos com `:`, atribuição, ponteiros, incremento, múltipla atribuição |
+| `variables.gk` | `var`, `const`, tipos com `:`, atribuição, ponteiros inferidos, incremento, múltipla atribuição |
 | `conditions.gk` | `if`/`else if`/`else`, `switch` com e sem tag, `case`/`default` com bloco, `while` |
-| `public_cases.gk` | `public case` sem chaves com escopo compartilhado, `private case` com bloco, variável hoistada com tipo explícito |
+| `switch_scope.gk` | declaração compartilhada antes do primeiro `case`, escopo por caso isolado, inicialização única, variável inferida em `common/` e tipada em `typed/` |
 | `loops.gk` | `for` clássico, `for` condicional, `for ()`, `range`, `break`, `continue`, laços aninhados |
-| `functions.gk` | parâmetros com `:`, retornos simples/múltiplos/nomeados, variádicos, tipos de função, recursão, closures, `defer` |
-| `callbacks.gk` | funções anônimas (`func () {}()`), arrows com e sem tipo, IIFE, callbacks tipados |
+| `functions.gk` | parâmetros e retornos inferidos em `common/`, assinaturas explícitas em `typed/`, variádicos, recursão, `defer` |
+| `callbacks.gk` | funções anônimas (`func () {}()`), arrows sem tipo, IIFE, callbacks inferidos pelo corpo e pelo local de chamada em `common/` |
 | `collections.gk` | slices, arrays, mapas, `make`, `append`, `copy`, `delete`, `len`, `cap`, `range`, `sort` |
 | `strings.gk` | strings, raw strings, runas, concatenação, `strings`, `strconv` |
 | `template_strings.gk` | template strings com `${...}`: variáveis, expressões, strings, ternários e templates aninhados |
-| `interfaces.gk` | `interface` com campos `:`, receivers com `:`, métodos com resultado, ponteiros, `Stringer`, `export` de método e campos |
-| `native_interface.gk` | `interface` nativa, tipos `String`/`Number`, `export` de tipo e campos |
-| `classes.gk` | `class`, campos com `:`, `constructor`, parâmetros-propriedade (`public`), `new`, `this`, resultado de método, inferência de campos, construtor opcional |
+| `interfaces.gk` † | `interface` com campos `:`, receivers com `:` (obrigatório), métodos com resultado, ponteiros, `Stringer`, `export Point` (campos inclusos) e `export` de método |
+| `native_interface.gk` † | `interface` nativa, tipos `String`/`Number`, `export User` (campos inclusos) |
+| `classes.gk` | `class`, `constructor`, parâmetros-propriedade (`public`), `new`, `this`, resultado de método inferido, campos inferidos, construtor opcional |
 | `inheritance.gk` | `extends`, `super`, herança de campos e métodos |
-| `generics.gk` | funções e tipos genéricos com `T: Constraint`, constraints, campos tipados |
-| `errors.gk` | retorno `error`, receiver tipado, `errors.New` com template string, `panic`, `recover`, `defer` |
+| `generics.gk` † | funções e tipos genéricos com `T: Constraint`, constraints, campos tipados |
+| `errors.gk` † | retorno `error`, receiver tipado (obrigatório), `errors.New` com template string, `panic`, `recover`, `defer` |
+| `null_safety.gk` † | `null`, resultado opcional inferido em `common/` e `User?` em `typed/`, `?.`, `??`, `!` |
 | `try_catch.gk` | `try`/`catch`/`finally`, `throw`, template strings em mensagens de erro |
 | `semicolons.gk` | `;` opcional como terminador, instruções vazias, `for (...;...;...)`, declarações e blocos com `;` |
-| `concurrency.gk` | goroutines, canais, `sync.WaitGroup`, `sync.Mutex`, `select` com blocos |
+| `concurrency.gk` † | goroutines, canais, `sync.WaitGroup`, `sync.Mutex`, `select` com blocos |
 | `es_imports.gk` | imports ES-like: `import x from "y"`, `import { a, b } from "c"`, `import a, { b, c } from "d"` |
 | `stdlib.gk` | import com alias, `math`, `sort`, `strconv`, `strings`, `time` |
 | `input.gk` | builtin nativo `input`, com e sem prompt |
@@ -81,30 +82,42 @@ Cada arquivo da tabela existe em `typed/` e em `common/`.
 | `keywords.gk` | nomes Gecko que colidem com palavras-chave Go (`map`, `type`) |
 | `shorthand_literals.gk` | arrays, mapas e objetos literais com sintaxe abreviada |
 | `typed_mode.gk` | o mesmo programa nos dois modos: `interface`/arrow tipados vs. `class` com inferência |
-| `auth.gk` | função com inferência em `common/`, assinatura explícita em `typed/` e GkDoc `@param` |
-| `void.gk` | resultado `void` explícito em ambos os modos, com saída idêntica |
-| `inheritance.gk` | GkDoc `@param` em construtor de classe |
+| `auth.gk` | função com inferência em `common/` e assinatura explícita em `typed/` |
+| `void.gk` | resultado inferido em `common/`, `void` explícito em `typed/`, com saída idêntica |
 
 Os exemplos `invalid_*.gk` são negativos e ficam na raiz (compartilhados):
 `examples/check.sh` confirma que `gecko build` os rejeita com mensagem, arquivo,
 linha e coluna corretos. Todos mostram um fragmento numerado do código, com
 destaque de sintaxe Gecko e carets no trecho ofendido; a mensagem aparece uma
 vez no título e o caminho uma vez no ponteiro. As cores aparecem quando a saída
-é um terminal ou `GECKO_COLOR=always`. `local_package.gk` e
-`lib/greet.gk` também ficam na raiz porque dependem de um pacote local instalado
-via `gpm`.
+é um terminal ou `GECKO_COLOR=always`. `switch_shared_scope.gk` também fica na
+raiz: `check.sh` confirma que o backend Go rejeita o uso de uma variável
+compartilhada depois do `switch`. Os exemplos `common_*.gk` da raiz demonstram
+anotações explícitas em modo common onde elas são necessárias;
+`common_pointers.gk` cobre inferência de ponteiros (`new`, `&valor`, `*p`,
+parâmetros e resultados de ponteiro, valores de método e `null`), e
+`common_null_safety.gk` infere o resultado opcional sem `?` enquanto mantém
+`?.`, `??` e `!`. Receivers de métodos continuam com tipo explícito mesmo em
+modo common. `local_package.gk` e `lib/greet.gk` ficam na raiz porque dependem
+de um pacote local via `gpm`.
 
 | Arquivo | Erro esperado |
 | --- | --- |
 | `invalid_missing_parens.gk` | condição sem parênteses |
 | `invalid_case_block.gk` | `case` sem bloco `{ ... }` |
-| `invalid_public_case_block.gk` | `public case` com bloco `{ ... }` |
-| `invalid_public_case_type.gk` | variável de `public case` sem tipo explícito |
-| `invalid_private_case_block.gk` | `private case` sem bloco `{ ... }` |
+| `invalid_public_case.gk` | `public case` (não suportado) |
+| `invalid_private_case.gk` | `private case` (não suportado) |
+| `invalid_switch_decl.gk` | declaração que não é `var` antes do primeiro `case` |
+| `invalid_switch_duplicate.gk` | nome compartilhado duplicado no mesmo `switch` |
+| `invalid_typed_switch_var.gk` | variável compartilhada sem tipo em modo `typed` |
 | `invalid_short_decl.gk` | uso de `:=` |
 | `invalid_super.gk` | `super` sem `extends` |
 | `invalid_interface_field.gk` | campo de interface sem `:` |
+| `invalid_class_name.gk` | classe com nome não PascalCase |
+| `invalid_interface_name.gk` | interface com nome não PascalCase |
+| `invalid_parent_class_name.gk` | pai de `extends` com nome não PascalCase |
 | `invalid_export.gk` | lista de `export` vazia |
+| `invalid_export_interface_field.gk` | campo de interface exportado diretamente (use `export User`) |
 | `invalid_func_literal.gk` | condição sem parênteses dentro de literal de função |
 | `invalid_method.gk` | condição sem parênteses dentro de método de classe |
 | `invalid_range_short_decl.gk` | `:=` no cabeçalho de `range` |
@@ -125,13 +138,18 @@ via `gpm`.
 | `invalid_arrow.gk` | arrow sem bloco `{ ... }` |
 | `invalid_import.gk` | lista de nomes de import vazia |
 | `invalid_import_no_from.gk` | sintaxe de import inválida (sem `from "module"`) |
+| `invalid_go_import.gk` | import Go-style (sem `from "module"`) |
+| `invalid_grouped_import.gk` | bloco de imports agrupados |
+| `invalid_typed_func_param.gk` | parâmetro de função sem tipo em modo `typed` |
+| `invalid_typed_func_result.gk` | retorno de função com valor sem tipo em modo `typed` |
 | `invalid_type_error.gk` | literal numérico atribuído a `string` (`TypeError` com carets) |
 | `invalid_gkdoc.gk` | `@param` de GkDoc com nome que não existe na função |
 | `invalid_gkdoc_type.gk` | tipo de GkDoc desconhecido |
 | `invalid_gkdoc_mismatch.gk` | tipo de GkDoc diferente da anotação explícita |
 
 Blocos GkDoc (`/** ... */`) são preservados pelo formatador; `@param { Tipo }
-nome - descrição` é validado contra a assinatura e, em `common/`, também fornece
-o tipo do parâmetro quando ele não foi anotado.
+nome - descrição` é validado contra a assinatura e pode fornecer um tipo
+explícito quando desejado. Em `common/`, os exemplos não precisam dele: os
+tipos dos parâmetros vêm da inferência.
 
 As saídas esperadas ficam em `expected/`.
