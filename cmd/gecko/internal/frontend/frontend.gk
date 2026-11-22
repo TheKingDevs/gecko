@@ -2925,7 +2925,19 @@ type gkBlock struct {
 func (*gkBlock) gkStmtNode() {}
 
 type gkSimple struct {
-	tokens []gkToken
+	tokens     []gkToken
+	publicVar *gkPublicVar
+}
+
+// gkPublicVar is a declaration from a public case clause. The declaration is
+// emitted before the switch so later cases can read it, while the initializer
+// stays in the case that owns it.
+type gkPublicVar struct {
+	name       string
+	temp       string
+	typeTokens []gkToken
+	expr       []gkToken
+	token      gkToken
 }
 
 func (*gkSimple) gkStmtNode() {}
@@ -2970,19 +2982,23 @@ type gkThrow struct {
 func (*gkThrow) gkStmtNode() {}
 
 type gkSwitch struct {
-	tag   []gkToken
-	cases []*gkCase
-	sel   bool
-	term  []gkToken
+	tag         []gkToken
+	cases       []*gkCase
+	publicVars  []*gkPublicVar
+	sel         bool
+	term        []gkToken
 }
 
 func (*gkSwitch) gkStmtNode() {}
 
 type gkCase struct {
-	leading []gkToken
-	label   []gkToken
-	body    *gkBlock
-	def     bool
+	leading    []gkToken
+	label      []gkToken
+	body       *gkBlock
+	publicVars []*gkPublicVar
+	def        bool
+	public     bool
+	private    bool
 }
 
 func (*gkCase) gkStmtNode() {}
@@ -2990,12 +3006,13 @@ func (*gkCase) gkStmtNode() {}
 // --- Parser --------------------------------------------------------------
 
 type gkParser struct {
-	file      string
-	src       []byte
-	tokens    []gkToken
-	pos       int
-	typed     bool
-	typeNames map[string]bool
+	file         string
+	src          []byte
+	tokens       []gkToken
+	pos          int
+	typed        bool
+	typeNames    map[string]bool
+	publicVarSeq int
 }
 
 func Parse(src []byte, file string) (*File, error) {
@@ -4285,6 +4302,148 @@ func (p *gkParser) parseWhile() (*gkWhile, error) {
 	return &gkWhile{cond: cond, body: body}, nil
 }
 
+// isCaseClauseAt reports whether a clause (including its optional public or
+// private modifier) starts at the given token index. It lets an unbraced public
+// case stop before the next clause without consuming that clause's comments.
+func (p *gkParser) isCaseClauseAt(index int) bool {
+	if (index < 0 || index >= len(p.tokens)) {
+		return false
+	}
+	tok := p.tokens[index]
+	if (tok.kind != gkTokenIdent) {
+		return false
+	}
+	if (tok.text == "case" || tok.text == "default") {
+		return true
+	}
+	if (tok.text != "public" && tok.text != "private") {
+		return false
+	}
+	next := gkNextTokenIndex(p.tokens, index+1)
+	return next >= 0 && gkIsIdentToken(p.tokens[next], "case")
+}
+
+// parsePublicCaseBody reads statements up to the next clause or the closing
+// switch brace. Unlike a braced case, its declarations are hoisted by the
+// printer so other cases can observe them.
+func (p *gkParser) parsePublicCaseBody() (*gkBlock, error) {
+	block := &gkBlock{}
+	for (p.cur().kind != gkTokenEOF) {
+		p.skipNewlines()
+		for (gkIsSemi(p.cur())) {
+			p.advance()
+		}
+		if (p.cur().kind == gkTokenPunct && p.cur().text == "}") {
+			break
+		}
+		if (p.isCaseClauseAt(p.pos)) {
+			break
+		}
+		if (p.cur().kind == gkTokenComment) {
+			next := gkNextTokenIndex(p.tokens, p.pos+1)
+			if (next >= 0 && p.isCaseClauseAt(next)) {
+				break
+			}
+		}
+		stmt, err := p.parseStmt()
+		if (err != nil) {
+			return nil, err
+		}
+		block.stmts = append(block.stmts, stmt)
+	}
+	return block, nil
+}
+
+// parsePublicVar recognizes the one declaration form a public case can hoist:
+// a single, explicitly typed var, optionally with an initializer.
+func (p *gkParser) parsePublicVar(stmt *gkSimple) (*gkPublicVar, error) {
+	tokens := stmt.tokens
+	i := gkNextTokenIndex(tokens, 0)
+	if (i < 0) {
+		return nil, nil
+	}
+	if (gkIsIdentToken(tokens[i], "const")) {
+		return nil, p.fail(tokens[i], "public case cannot hoist 'const': use 'var name: Type = value'")
+	}
+	if (!gkIsIdentToken(tokens[i], "var")) {
+		return nil, nil
+	}
+	nameIdx := gkNextTokenIndex(tokens, i+1)
+	if (nameIdx < 0 || nameIdx >= len(tokens)) {
+		return nil, p.fail(tokens[i], "public case variable requires a name")
+	}
+	if (gkIsPunctToken(tokens[nameIdx], "(")) {
+		return nil, p.fail(tokens[nameIdx], "public case cannot hoist a grouped declaration: use one 'var name: Type = value' per line")
+	}
+	if (tokens[nameIdx].kind != gkTokenIdent) {
+		return nil, p.fail(tokens[i], "public case variable requires a name")
+	}
+	nameTok := tokens[nameIdx]
+	if (nameTok.text == "_") {
+		return nil, p.fail(nameTok, "public case variable cannot be '_'")
+	}
+	colonIdx := gkNextTokenIndex(tokens, nameIdx+1)
+	if (colonIdx < 0 || colonIdx >= len(tokens)) {
+		return nil, p.fail(nameTok, "public case variable %q requires ':' and a type", nameTok.text)
+	}
+	if (gkIsPunctToken(tokens[colonIdx], ",")) {
+		return nil, p.fail(tokens[colonIdx], "public case supports one variable per declaration: use separate 'var' statements")
+	}
+	if (!gkIsPunctToken(tokens[colonIdx], ":")) {
+		if (gkIsPunctToken(tokens[colonIdx], "=")) {
+			return nil, p.fail(tokens[colonIdx], "public case requires an explicit type: use 'var %s: Type = value'", nameTok.text)
+		}
+		return nil, p.fail(tokens[colonIdx], "variable types require ':': use '%s: Type'", nameTok.text)
+	}
+	typeStart := gkNextTokenIndex(tokens, colonIdx+1)
+	if (typeStart < 0 || typeStart >= len(tokens)) {
+		return nil, p.fail(tokens[colonIdx], "missing type after ':' for %q", nameTok.text)
+	}
+	typeEnd := gkFindTypeEnd(tokens, typeStart, "=,;", false)
+	first, last := gkTrimLiteralRange(tokens, typeStart, typeEnd)
+	if (first >= last) {
+		return nil, p.fail(tokens[colonIdx], "missing type after ':' for %q", nameTok.text)
+	}
+	typeTokens := tokens[first:last]
+	expr := []gkToken{}
+	afterType := gkSkipTriviaIndex(tokens, last)
+	if (afterType < len(tokens) && gkIsPunctToken(tokens[afterType], "=")) {
+		valueStart := gkSkipTriviaIndex(tokens, afterType+1)
+		valueEnd := gkFindExprEnd(tokens, valueStart)
+		first, last = gkTrimLiteralRange(tokens, valueStart, valueEnd)
+		expr = tokens[first:last]
+		if (len(expr) == 0) {
+			return nil, p.fail(tokens[afterType], "public case variable %q requires a value after '='", nameTok.text)
+		}
+		rest := gkSkipTriviaIndex(tokens, valueEnd)
+		if (rest < len(tokens) && gkIsPunctToken(tokens[rest], ",")) {
+			return nil, p.fail(tokens[rest], "public case supports one variable per declaration: use separate 'var' statements")
+		}
+	} else if (afterType < len(tokens) && gkIsPunctToken(tokens[afterType], ",")) {
+		return nil, p.fail(tokens[afterType], "public case supports one variable per declaration: use separate 'var' statements")
+	}
+	return &gkPublicVar{name: nameTok.text, typeTokens: typeTokens, expr: expr, token: nameTok}, nil
+}
+
+func (p *gkParser) collectPublicVars(body *gkBlock) ([]*gkPublicVar, error) {
+	vars := []*gkPublicVar{}
+	for (_, stmt := range body.stmts) {
+		simple, ok := stmt.(*gkSimple)
+		if (!ok) {
+			continue
+		}
+		pv, err := p.parsePublicVar(simple)
+		if (err != nil) {
+			return nil, err
+		}
+		if (pv != nil) {
+			simple.publicVar = pv
+			vars = append(vars, pv)
+		}
+	}
+	return vars, nil
+}
+
 func (p *gkParser) parseSwitch() (*gkSwitch, error) {
 	keyword := p.advance()
 	node := &gkSwitch{sel: keyword.text == "select"}
@@ -4300,6 +4459,7 @@ func (p *gkParser) parseSwitch() (*gkSwitch, error) {
 		return nil, p.fail(p.cur(), "expected block after %s", keyword.text)
 	}
 	p.advance()
+	seen := map[string]bool{}
 	var leading []gkToken
 	for (p.cur().kind != gkTokenEOF) {
 		p.skipNewlines()
@@ -4313,11 +4473,28 @@ func (p *gkParser) parseSwitch() (*gkSwitch, error) {
 			return node, nil
 		}
 		caseTok := p.cur()
+		modifier := ""
+		if (caseTok.kind == gkTokenIdent && (caseTok.text == "public" || caseTok.text == "private")) {
+			next := gkNextTokenIndex(p.tokens, p.pos+1)
+			if (next >= 0 && gkIsIdentToken(p.tokens[next], "default")) {
+				return nil, p.fail(caseTok, "%s is only valid before case, not default", caseTok.text)
+			}
+			if (next >= 0 && gkIsIdentToken(p.tokens[next], "case")) {
+				if (node.sel) {
+					return nil, p.fail(caseTok, "%s case is only valid in switch, not select", caseTok.text)
+				}
+				modifier = caseTok.text
+				p.advance()
+				caseTok = p.cur()
+			}
+		}
 		if (caseTok.kind != gkTokenIdent || (caseTok.text != "case" && caseTok.text != "default")) {
 			return nil, p.fail(caseTok, "expected case or default in %s", keyword.text)
 		}
 		p.advance()
 		clause := &gkCase{def: caseTok.text == "default", leading: leading}
+		clause.public = modifier == "public"
+		clause.private = modifier == "private"
 		leading = nil
 		if (!clause.def) {
 			start := p.pos
@@ -4353,17 +4530,45 @@ func (p *gkParser) parseSwitch() (*gkSwitch, error) {
 			p.advance()
 		}
 		p.skipNewlines()
-		if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
-			if (clause.def) {
-				return nil, p.fail(p.cur(), "default clause requires a braced block: use default: { ... }")
+		if (clause.public) {
+			if (p.cur().kind == gkTokenPunct && p.cur().text == "{") {
+				return nil, p.fail(p.cur(), "public case must be unbraced: use public case <expr>: without { ... }")
 			}
-			return nil, p.fail(p.cur(), "%s clause requires a braced block: use %s <expr>: { ... }", caseTok.text, caseTok.text)
+			body, err := p.parsePublicCaseBody()
+			if (err != nil) {
+				return nil, err
+			}
+			clause.body = body
+			vars, err := p.collectPublicVars(body)
+			if (err != nil) {
+				return nil, err
+			}
+			clause.publicVars = vars
+		} else {
+			if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
+				if (clause.def) {
+					return nil, p.fail(p.cur(), "default clause requires a braced block: use default: { ... }")
+				}
+				if (clause.private) {
+					return nil, p.fail(p.cur(), "private case clause requires a braced block: use private case <expr>: { ... }")
+				}
+				return nil, p.fail(p.cur(), "%s clause requires a braced block: use %s <expr>: { ... }", caseTok.text, caseTok.text)
+			}
+			body, err := p.parseBlock()
+			if (err != nil) {
+				return nil, err
+			}
+			clause.body = body
 		}
-		body, err := p.parseBlock()
-		if (err != nil) {
-			return nil, err
+		for (_, pv := range clause.publicVars) {
+			if (seen[pv.name]) {
+				return nil, p.fail(pv.token, "public case variable %q is already declared in this switch", pv.name)
+			}
+			seen[pv.name] = true
+			p.publicVarSeq++
+			pv.temp = fmt.Sprintf("__gecko_public_%d", p.publicVarSeq)
+			node.publicVars = append(node.publicVars, pv)
 		}
-		clause.body = body
 		node.cases = append(node.cases, clause)
 	}
 	return nil, p.fail(p.cur(), "unterminated %s", keyword.text)
@@ -5873,13 +6078,106 @@ func (p *gkPrinter) block(block *gkBlock, indent string) {
 	}
 }
 
+// emitPublicVarDecl writes the zero-value declaration that gives a public case
+// variable switch-wide scope in the backing language. Its initializer stays in
+// the owning case, so skipped cases never evaluate their expressions.
+func (p *gkPrinter) emitPublicVarDecl(v *gkPublicVar) {
+	p.out.WriteString("var ")
+	p.out.WriteString(gkSafeGoName(v.name))
+	typ := p.lowerRaw(v.typeTokens)
+	if (len(typ) > 0) {
+		p.out.WriteByte(' ')
+		p.out.Write(typ)
+	}
+}
+
+// gkTokenSource returns the original Gecko spelling of a contiguous token span.
+func (p *gkPrinter) gkTokenSource(tokens []gkToken) string {
+	if (len(tokens) == 0) {
+		return ""
+	}
+	start := tokens[0].offset
+	end := tokens[len(tokens)-1].end
+	if (start < 0 || end > len(p.src) || start > end) {
+		return ""
+	}
+	return string(bytesTrimSpace(p.src[start:end]))
+}
+
+// lowerPublicVarValue lowers a hoisted initializer inside a typed declaration.
+// Keeping the declared type in the lowered source lets shorthand literals use
+// it as their expected type, just as they do in an ordinary Gecko declaration.
+func (p *gkPrinter) lowerPublicVarValue(v *gkPublicVar) []byte {
+	if (len(v.expr) == 0) {
+		return nil
+	}
+	var synthetic strings.Builder
+	synthetic.WriteString("var ")
+	synthetic.WriteString(v.temp)
+	synthetic.WriteString(": ")
+	synthetic.WriteString(p.gkTokenSource(v.typeTokens))
+	synthetic.WriteString(" = ")
+	synthetic.WriteString(p.gkTokenSource(v.expr))
+	data := []byte(synthetic.String())
+	tokens := gkTokenize(data)
+	loweredImports, err := gkLowerESImports(data, tokens, p.file, 0, data)
+	if (err != nil) {
+		if (p.err == nil) {
+			p.err = err
+		}
+		return nil
+	}
+	data = loweredImports
+	text, err := gkLowerTemplates(data, p.file)
+	if (err != nil) {
+		if (p.err == nil) {
+			p.err = err
+		}
+		return nil
+	}
+	text, err = syntax.Translate(text, p.file)
+	if (err != nil) {
+		if (p.err == nil) {
+			p.err = err
+		}
+		return nil
+	}
+	lowered, err := gkLowerAnnotations(text, p.file, 0, text, p.paramHints)
+	if (err != nil) {
+		if (p.err == nil) {
+			p.err = err
+		}
+		return nil
+	}
+	applied := gkApplyNames(lowered, p.names)
+	if (p.receiver != "") {
+		applied = gkRewriteClassTokens(applied, p.receiver, p.parent, p.inCtor)
+	}
+	return applied
+}
+
 func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
 	switch (node := stmt.(type)) {
 	case *gkBlock: {
 		p.block(node, indent)
 	}
 	case *gkSimple: {
-		p.raw(node.tokens)
+		if (p.goMode && node.publicVar != nil) {
+			v := node.publicVar
+			if (len(v.expr) > 0) {
+				lowered := p.lowerPublicVarValue(v)
+				if (len(lowered) > 0) {
+					p.out.Write(lowered)
+					p.out.WriteByte('\n')
+					p.out.WriteString(indent)
+				}
+				p.out.WriteString(gkSafeGoName(v.name))
+				p.out.WriteString(" = ")
+				p.out.WriteString(v.temp)
+			}
+		} else {
+			p.raw(node.tokens)
+		}
 	}
 	case *gkIf: {
 		p.out.WriteString("if ")
@@ -5977,6 +6275,24 @@ func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
 		}
 	}
 	case *gkSwitch: {
+		// Public case variables are scoped to the switch, not the enclosing
+		// block. A backing-language wrapper gives every clause access to them
+		// without leaking them into later statements or nested switches.
+		wrapped := p.goMode && len(node.publicVars) > 0
+		switchIndent := indent
+		if (wrapped) {
+			p.out.WriteString("{\n")
+			switchIndent = indent + "\t"
+			for (i, v := range node.publicVars) {
+				if (i > 0) {
+					p.out.WriteByte('\n')
+					p.out.WriteString(switchIndent)
+				}
+				p.emitPublicVarDecl(v)
+			}
+			p.out.WriteString("\n")
+			p.out.WriteString(switchIndent)
+		}
 		if (node.sel) {
 			p.out.WriteString("select")
 		} else if (p.goMode) {
@@ -5993,23 +6309,39 @@ func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
 		p.out.WriteString(" {\n")
 		for (_, clause := range node.cases) {
 			for (_, comment := range clause.leading) {
-				p.out.WriteString(indent)
+				p.out.WriteString(switchIndent)
 				p.raw([]gkToken{comment})
 				p.out.WriteByte('\n')
 			}
-			p.out.WriteString(indent)
+			p.out.WriteString(switchIndent)
 			if (clause.def) {
 				p.out.WriteString("default")
 			} else {
+				if (!p.goMode && clause.public) {
+					p.out.WriteString("public ")
+				}
+				if (!p.goMode && clause.private) {
+					p.out.WriteString("private ")
+				}
 				p.out.WriteString("case ")
 				p.raw(clause.label)
 			}
-			p.out.WriteString(": ")
-			p.block(clause.body, indent)
-			p.out.WriteByte('\n')
+			if (clause.public) {
+				p.out.WriteString(":\n")
+				p.stmts(clause.body.stmts, switchIndent+"\t")
+			} else {
+				p.out.WriteString(": ")
+				p.block(clause.body, switchIndent)
+				p.out.WriteByte('\n')
+			}
 		}
-		p.out.WriteString(indent)
+		p.out.WriteString(switchIndent)
 		p.out.WriteByte('}')
+		if (wrapped) {
+			p.out.WriteString("\n")
+			p.out.WriteString(indent)
+			p.out.WriteByte('}')
+		}
 		if (!p.goMode && len(node.term) > 0) {
 			p.raw(node.term)
 		}

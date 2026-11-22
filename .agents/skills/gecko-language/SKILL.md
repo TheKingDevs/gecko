@@ -5,8 +5,9 @@ description: "MUST use for every Gecko task: creating, editing, reviewing, runni
 
 # Gecko Language
 
-Skill version 1.3.0 (2026-11-20). Language facts are verified against
-`doc/gecko-syntax.md`, `doc/next/2-language.md`, `cmd/gecko/frontend.gk`,
+Skill version 1.4.0 (2026-11-22). Language facts are verified against
+`doc/gecko-syntax.md`, `doc/next/2-language.md`,
+`cmd/gecko/internal/frontend/frontend.gk`,
 `examples/*.gk` and `examples/check.sh`; CLI facts against
 `cmd/gecko/main.gk`, `cmd/gpm/main.gk` and the built `bin/gecko`/`bin/gpm`
 v1.0.0 (`examples: ok`).
@@ -39,9 +40,9 @@ This section overrides the instinct to mirror a Go source file. An agent that
 6. **If you catch yourself typing any of the following in a `.gk` file, stop
    and rewrite that line:** `:=`, `struct`, `type X struct`, `var x int`,
    `func f(a int) int`, `if x {`, `for i := 0;`, `switch x {`,
-   `case 1: doThing()`, `fallthrough`, `fmt.Sprintf` used just for
-   interpolation, `panic`/`recover` in new code, unbraced `=> expr`, bare
-   `catch`, empty `${}`.
+   `case 1: doThing()`, `fallthrough` in a braced clause, `fmt.Sprintf` used
+   just for interpolation, `panic`/`recover` in new code, unbraced `=> expr`,
+   bare `catch`, empty `${}`. `public case 1:` is the only valid unbraced case.
 7. **Imports must be ES-module-style:** `import x from "y"`,
    `import { a } from "y"`, or `import a, { b, c } from "y"`. A parenthesized
    import block, a bare quoted module path after `import`, or an aliased
@@ -65,7 +66,7 @@ Go *build files*, and Go *tooling*.
 | `gecko build`, `gecko run`, `gecko fmt`, `gecko env` | `go build`, `go run`, `go test`, `gofmt`, `go vet` |
 | `gpm init/add/install/run/...` | `go mod`, `go get`, `go install` used as project tooling |
 | `GKOS`, `GKARCH`, `GKTOOLCHAIN`, `GKFLAGS`, ... | `GOOS`, `GOARCH`, `GOTOOLCHAIN`, `GOFLAGS`, ... |
-| ES-style imports (`import fmt from "fmt"`, `import { Sprintf } from "fmt"`) | grouped, plain, or aliased Go-style imports (parenthesized blocks or quoted module paths after `import`), Go's `:=`, Go type syntax, Go-style `case` bodies |
+| ES-style imports (`import fmt from "fmt"`, `import { Sprintf } from "fmt"`), Gecko `public case` bodies | grouped, plain, or aliased Go-style imports (parenthesized blocks or quoted module paths after `import`), Go's `:=`, Go type syntax, Go-style unbraced `case`/`default` bodies |
 | `new Person(...)`, `interface Point { X: number }` (PascalCase names) | lowercase interface/class declaration names, `type Point struct { X int }` (`struct` is not Gecko syntax) |
 | `print`, `println`, `input`, template strings | `fmt.Sprintf` used only because interpolation is unavailable |
 | `try`/`catch`/`finally`/`throw`, arrow functions | unbraced `=> expr`, `catch` without `try` |
@@ -110,9 +111,10 @@ channels, `go`, `defer`, and the Go standard library all work. Grouped imports
 and other Go-style import forms do **not**: use `import name from "module"`,
 `import { name } from "module"`, or `import name, { other } from "module"` for
 every import. What is otherwise forbidden is Go *source syntax*: `:=`, `struct`,
-unparenthesized control headers, Go-style type placement, and unbraced `case`
-bodies. `fmt.Sprintf` is callable through an ES default import of `fmt`, but
-template strings are the native way to interpolate.
+unparenthesized control headers, Go-style type placement, and unbraced plain
+`case`/`default` bodies. `public case` is an explicit Gecko exception.
+`fmt.Sprintf` is callable through an ES default import of `fmt`, but template
+strings are the native way to interpolate.
 
 ## Before you write code
 
@@ -150,7 +152,8 @@ template strings are the native way to interpolate.
   The one-line form `var ( x: int; y = 2 )` passes `gecko fmt` but fails the
   build with `syntax error: unexpected :, expected type`.
 - **P — Parentheses and blocks:** `if (...)`, `for (...)`, `while (...)`,
-  `switch (...)`; every `case`/`default` has `{ ... }`; no `fallthrough`.
+  `switch (...)`; plain `case`/`default` and `private case` have `{ ... }`;
+  `public case` is unbraced; no `fallthrough` in braced clauses.
 - **E — Exports and names:** interface/class declaration names (and `extends`
   parents) must be PascalCase; export `interface` shapes and their fields when
   used across packages or with capitalized names: `export { Type, Field }`.
@@ -177,8 +180,10 @@ Rewrite line by line. Do not paste Go and then "clean it up".
 | `for i := 0; i < n; i++ {` | `var i = 0` then `for (i = 0; i < n; i++) {` | no `var` in the header |
 | `for _, v := range xs {` | `var v = ...` then `for (_, v = range xs) {` | range variables must exist |
 | `switch x {` / `switch {` | `switch (x) {` / `switch () {` | no-tag switch uses `()` |
-| `case 1: do()` | `case 1: { do() }` | every `case`/`default` needs braces |
-| `fallthrough` | restructure the cases | backend error |
+| `case 1: do()` | `case 1: { do() }` | plain `case`/`default` and `private case` need braces |
+| Shared case variable from Go's `case 1: x = v` | `public case 1:` then `var x: T = v` on its own lines | Gecko extension: unbraced, explicitly typed, switch-wide scope |
+| A private Go `case` with local declarations | `private case 1: { ... }` | braced and lexically local |
+| `fallthrough` in a braced case | restructure the cases | backend error; only an unbraced `public case` can end with it |
 | `type Point struct { X int; Y int }` | `interface Point { X: int, Y: int }` | `struct` keyword is rejected; interface names are PascalCase |
 | A lowercase interface or class declaration name | `interface User { ... }` / `class Person { ... }` | declared interface/class names must be PascalCase; `extends` parents too |
 | `type Alias = int`, `type MyInt int` | unchanged | both are valid |
@@ -236,8 +241,32 @@ default: {
 }
 ```
 
-`select` is the exception: it has **no** parentheses, but every clause still
-needs a braced block.
+Need a variable from one case in the others? Mark the owning clause `public`
+and leave its body unbraced. Declare hoisted values with an explicit type;
+braced `private case` clauses stay local:
+
+```gecko
+switch (n) {
+private case 2: {
+	var hidden: string = "two"
+	println(hidden, label)
+}
+public case 1:
+	var label: string = "one"
+	println(label)
+default: {
+	println(label)
+}
+}
+```
+
+Public variables are visible throughout this switch and scoped to it. Their
+zero values are declared before the switch and their initializers run only
+when the owning case is selected. Duplicate public names in one switch are
+rejected; nested switches may reuse names without clobbering the outer value.
+
+`select` is the exception: it has **no** parentheses, and every clause still
+needs a braced block. `public`/`private` are not valid there.
 
 ```gecko
 var done = make(chan string, 1)
@@ -342,24 +371,30 @@ Use an `interface` for a named field shape; the bridge emits a Go struct
 internally. Plain aliases and defined types still work:
 `type Celsius = float64`, `type MyInt int`.
 
-### 4. Brace every `case` and `default`
+### 4. Brace plain and private cases; unbrace public cases
 
 ```gecko
 switch (value) {
 case "a": {
 	handleA()
 }
-case "b", "c": {
-	handleBC()
+private case "b": {
+	handleB()
 }
+public case "c":
+	var label: string = "c"
+	handleC(label)
 default: {
 	handleOther()
 }
 }
 ```
 
-`case "a": handleA()` is rejected. **Do not use `fallthrough`**: Gecko requires
-the braced block, and the backing compiler then reports
+`case "a": handleA()` is rejected. A `public case` is the deliberate exception:
+its body is unbraced and its explicitly typed `var` declarations are scoped to
+the switch. Use `private case` for a braced clause with local declarations.
+`public`/`private` cannot precede `default` or appear in `select`.
+**Do not use `fallthrough` in braced clauses**: the backing compiler reports
 `fallthrough statement out of place`. Restructure the logic instead.
 
 ### 5. Use Gecko type names or Go backing names
@@ -582,8 +617,9 @@ if (total > 0) { println(total) };
 ```
 
 `break`, `continue`, bare blocks `{ ... }`, `return`, `go`, `defer`, `throw`,
-`try`/`catch`/`finally` and `select` are statements. `fallthrough` is not:
-braced cases make it fail with `fallthrough statement out of place`.
+`try`/`catch`/`finally` and `select` are statements. `fallthrough` works only
+as the final statement of an unbraced `public case`; braced cases make it fail
+with `fallthrough statement out of place`.
 
 ### 14. Constants, `iota` and type declarations
 
@@ -844,8 +880,9 @@ Before finishing a Gecko task:
 - [ ] Interface/class declaration names (and `extends` parents) are PascalCase.
 - [ ] Imports are ES-style (`from "..."`); no grouped, plain, or aliased
       Go-style imports remain.
-- [ ] Control headers have parentheses; every `case`/`default` has a braced
-      block.
+- [ ] Control headers have parentheses; plain `case`/`default` and
+      `private case` are braced, while `public case` is unbraced with explicit
+      `var name: Type` declarations.
 - [ ] No `:=`; loop and range variables are declared before the loop.
 - [ ] Every written type uses `name: Type`, including receivers, fields, and
       results; no `struct` keyword. Primitive annotations use lowercase

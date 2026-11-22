@@ -57,6 +57,9 @@ The payloads below are asserted by `examples/check.sh` and documented in
 | `parent class name must be PascalCase: use 'class Animal'` | A lowercase parent in `extends` | `class Dog extends Animal { ... }` |
 | `case clause requires a braced block: use case <expr>: { ... }` | `case 1: doThing()` | `case 1: { ... }` |
 | `default clause requires a braced block: use default: { ... }` | `default: doThing()` | `default: { ... }` |
+| `public case must be unbraced: use public case <expr>: without { ... }` | `public case 1: { ... }` | Remove the braces; use `public case 1:` with statements up to the next clause |
+| `public case requires an explicit type: use 'var label: Type = value'` | `var label = "one"` inside a public case | Add `: string` (or the intended Gecko type) |
+| `private case clause requires a braced block: use private case <expr>: { ... }` | `private case 1: doThing()` | Add `{ ... }` around the private case body |
 | `catch is only valid after try` | A bare `catch (e)` | Put it after a `try { ... }` block |
 | `finally is only valid after try` | A bare `finally` | Put it after a `try { ... }` block |
 | `try requires catch or finally` | `try { ... }` with no handler | Add `catch (e) { ... }`, `finally { ... }`, or both |
@@ -85,6 +88,15 @@ habits:
 | --- | --- |
 | `missing ':' after case` / `missing ':' after default` | A `case`/`default` clause without `:` |
 | `case is only valid inside switch or select` / `default is only valid inside switch or select` | Move the clause into a `switch`/`select` |
+| `public is only valid before case, not default` / `private is only valid before case, not default` | Remove the modifier or apply it to a `case` |
+| `public case is only valid in switch, not select` / `private case is only valid in switch, not select` | Use a plain `case` in `select` |
+| `public case cannot hoist 'const': use 'var name: Type = value'` | Use a typed `var` instead of `const` |
+| `public case cannot hoist a grouped declaration: use one 'var name: Type = value' per line` | Split the group into single `var` statements |
+| `public case supports one variable per declaration: use separate 'var' statements` | Split comma-separated names into separate declarations |
+| `public case variable cannot be '_'` / `public case variable requires a name` | Give the hoisted value a real identifier |
+| `public case variable %q requires ':' and a type` / `missing type after ':' for %q` | Add the declared Gecko type |
+| `public case variable %q requires a value after '='` | Add an initializer or remove `=` |
+| `public case variable %q is already declared in this switch` | Rename one of the public variables in the same switch |
 | `<word> is only valid as a statement, not inside a function literal` | `try`, `catch`, `finally`, or `throw` inside a `func`/arrow literal; restructure |
 | `catch requires one variable name: use catch (e)` / `catch accepts a single variable name` | Use exactly one untyped identifier in `catch (...)` |
 | `try requires a braced block: use try { ... }` / `catch requires a braced block: use catch (e) { ... }` / `finally requires a braced block: use finally { ... }` | Brace every block |

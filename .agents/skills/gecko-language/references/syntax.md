@@ -216,9 +216,32 @@ default: {
 
 - `switch (value)`, not `switch value`.
 - `switch ()` is a switch with no tag; its cases are boolean expressions.
-- Every `case` and `default` requires a braced block.
-- Do not use `fallthrough`. With the required braced blocks the backing compiler
-  reports `fallthrough statement out of place`; restructure the cases instead.
+- Plain `case`/`default` and `private case` require a braced block.
+- `public case <expr>:` is the unbraced Gecko extension. Its body ends at the
+  next clause and its explicitly typed `var name: Type = value` declarations
+  are visible to every clause of that switch:
+
+  ```gecko
+  switch (n) {
+  private case 2: {
+      println(hidden, label)
+  }
+  public case 1:
+      var label: string = "one"
+      var hidden: string = "two"
+      println(label)
+  }
+  ```
+
+  Public variables are hoisted with their zero value before the switch and
+  assigned in the owning case, so skipped cases do not evaluate initializers.
+  They are scoped to the switch. `var` must be single, typed, and named; grouped
+  declarations, `const`, `_`, multiple names, untyped declarations, and
+  duplicate names in one switch are rejected. `public`/`private` cannot precede
+  `default` or appear in `select`.
+- Do not use `fallthrough` in braced cases; the backing compiler reports
+  `fallthrough statement out of place`. An unbraced `public case` may end with
+  it.
 
 ### `select`
 
@@ -970,15 +993,15 @@ clean, tab-indented code rather than relying on `fmt` to restyle everything.
   parents in `extends` must start with an uppercase letter.
 - **Lowercase primitives are canonical:** write `string`, `number`, `boolean`,
   `int`, `byte`, and `any`; the uppercase aliases are accepted but legacy.
-- **No `fallthrough`:** braced case clauses make it fail with
-  `fallthrough statement out of place`.
+- **Only `public case` is unbraced:** plain/private `case` and `default` need
+  braces. Public variables need `var name: Type = value` and are switch-scoped.
 - **No `gecko test` in v1.0.0:** the CLI has `build`, `run`, `fmt`, `env`,
   `version`, and `help` only. Validate with `build` and `run`.
 - **No `var` in a `for` header:** predeclare the variable.
 - **No `:=` anywhere:** including `if`, `for`, range, and `select` clauses.
 - **`select` has no parentheses,** unlike `switch`.
 - **Arrow blocks are mandatory:** `(v) => v * 2` is invalid.
-- **`fallthrough` is unsupported:** restructure braced cases; the backend reports
+- **`fallthrough` only works in an unbraced `public case`:** braced cases report
   `fallthrough statement out of place`.
 - **Labels and `goto` have no Gecko-level support:** they are pass-through tokens
   with no frontend AST node, diagnostic, or example.

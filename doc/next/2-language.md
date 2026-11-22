@@ -131,11 +131,36 @@ See [issue #3939](/issue/3939) for a discussion of this change.
 ## Gecko control syntax
 
 Gecko now requires parentheses around control headers and braced blocks in
-every `case`/`default` clause. Sources that use `if cond {`, `for cond {` or
+plain `case`/`default` clauses. Sources that use `if cond {`, `for cond {` or
 `switch x {` are rejected at compile time by Gecko's own lexer and parser.
 The same frontend powers `gecko fmt`, which preserves the Gecko spelling.
 See [Gecko control syntax](../gecko-syntax.md) for the full set of forms,
 including `while (cond)` and `for ()`.
+
+`switch` clauses can now be marked `public` or `private`. A `public case` is
+unbraced and shares explicitly typed `var name: Type = value` declarations with
+every clause of that switch; a `private case` is braced and keeps its
+declarations local. `gecko fmt` keeps both spellings, while Go lowering adds a
+scoped wrapper and moves only the zero-value declarations out of the clauses.
+Skipped cases never evaluate their initializers. Modifiers before `default` or
+inside `select` are rejected, as are braced public cases, unbraced private
+cases, untyped or grouped public variables, and duplicate public names within
+one switch.
+
+```gecko
+switch (n) {
+public case 1:
+	var label: string = "one"
+	println(label)
+private case 2: {
+	var hidden: string = "two"
+	println(hidden, label)
+}
+default: {
+	println(label)
+}
+}
+```
 
 Backtick strings with `${...}` are template strings. They interpolate
 variables, expressions, string expressions and ternaries in `print`,
@@ -200,7 +225,8 @@ function with no result.
 
 Frontend errors now print a numbered source frame with the message once in the
 headline and the location once in the pointer. The offending span is underlined
-with carets, and every `examples/invalid_*.gk` case gets the same frame:
+with carets, and every `examples/invalid_*.gk` case gets the same frame,
+including the new public/private case fixtures:
 
 ```text
 gecko: TypeError: Expected a value string in x

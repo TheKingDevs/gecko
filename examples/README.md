@@ -58,6 +58,7 @@ Cada arquivo da tabela existe em `typed/` e em `common/`.
 | `00_hello.gk` | `package`, `main`, `println`, comentário |
 | `variables.gk` | `var`, `const`, tipos com `:`, atribuição, ponteiros, incremento, múltipla atribuição |
 | `conditions.gk` | `if`/`else if`/`else`, `switch` com e sem tag, `case`/`default` com bloco, `while` |
+| `public_cases.gk` | `public case` sem chaves com escopo compartilhado, `private case` com bloco, variável hoistada com tipo explícito |
 | `loops.gk` | `for` clássico, `for` condicional, `for ()`, `range`, `break`, `continue`, laços aninhados |
 | `functions.gk` | parâmetros com `:`, retornos simples/múltiplos/nomeados, variádicos, tipos de função, recursão, closures, `defer` |
 | `callbacks.gk` | funções anônimas (`func () {}()`), arrows com e sem tipo, IIFE, callbacks tipados |
@@ -97,6 +98,9 @@ via `gpm`.
 | --- | --- |
 | `invalid_missing_parens.gk` | condição sem parênteses |
 | `invalid_case_block.gk` | `case` sem bloco `{ ... }` |
+| `invalid_public_case_block.gk` | `public case` com bloco `{ ... }` |
+| `invalid_public_case_type.gk` | variável de `public case` sem tipo explícito |
+| `invalid_private_case_block.gk` | `private case` sem bloco `{ ... }` |
 | `invalid_short_decl.gk` | uso de `:=` |
 | `invalid_super.gk` | `super` sem `extends` |
 | `invalid_interface_field.gk` | campo de interface sem `:` |

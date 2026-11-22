@@ -264,8 +264,10 @@ JSON
 
 check_common_style() {
 	local typed
-	typed="$(grep -nE '^[[:space:]]*(var|const)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:' common/*.gk || true)"
+	typed="$(grep -nE '^[[:space:]]*(var|const)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:' common/*.gk | grep -v '^common/public_cases.gk:' || true)"
 	[[ -z "$typed" ]] || die "common examples still annotate declarations: $typed"
+	grep -Fq 'var label: string = "one"' common/public_cases.gk ||
+		die 'common public_cases.gk must type the hoisted public-case variable'
 	typed="$(grep -nE '(map\[[^]]+\]|\[\][A-Za-z_][A-Za-z0-9_]*|\[[0-9]+\]\[[^]]+\])\{[^}]' common/*.gk || true)"
 	[[ -z "$typed" ]] || die "common examples still use verbose typed literals: $typed"
 	typed="$(grep -nE 'constructor\([^)]*:|^\t[A-Za-z_][A-Za-z0-9_]*\([^)]*\):' common/*.gk || true)"
@@ -349,6 +351,9 @@ check_local_package
 
 check_invalid missing-parens 'main.gk:4:2 if requires parentheses: use if (...) { ... }' 'invalid_missing_parens.gk'
 check_invalid case-block 'main.gk:6:3 case clause requires a braced block: use case <expr>: { ... }' 'invalid_case_block.gk'
+check_invalid public-case-block 'main.gk:5:17 public case must be unbraced: use public case <expr>: without { ... }' 'invalid_public_case_block.gk'
+check_invalid public-case-type 'main.gk:6:13 public case requires an explicit type: use '\''var label: Type = value'\''' 'invalid_public_case_type.gk'
+check_invalid private-case-block 'main.gk:6:3 private case clause requires a braced block: use private case <expr>: { ... }' 'invalid_private_case_block.gk'
 check_invalid short-decl "main.gk:4:4 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_short_decl.gk'
 check_invalid super 'main.gk:6:3 super requires a class with extends' 'invalid_super.gk'
 check_invalid interface-field "main.gk:4:7 expected ':' after field \"name\"" 'invalid_interface_field.gk'

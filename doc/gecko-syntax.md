@@ -51,6 +51,24 @@ default: {
 }
 ```
 
+A public case is unbraced and shares its declarations with every clause in that
+switch. A private case is braced and keeps its declarations to itself:
+
+```gecko
+switch (value) {
+public case 1:
+	var label: string = "one"
+	println(label)
+private case 2: {
+	var hidden: string = "two"
+	println(hidden, label)
+}
+default: {
+	println(label)
+}
+}
+```
+
 ## Rules
 
 - `if`, `else if`, `for`, `while` and `switch` require `(...)`. An empty
@@ -71,9 +89,13 @@ default: {
 - `print` and `println` accept template strings. Backtick strings with
   `${...}` interpolate values without `fmt.Printf` or `fmt.Sprintf`; a plain
   backtick string remains a raw string.
-- Every `case` and `default` clause must have a braced block, including
-  clauses in `select`. A clause such as `case "a": fmt.Println("a")` is an
-  error; write `case "a": { fmt.Println("a") }`.
+- Plain `case`/`default` clauses and `private case` clauses must have a braced
+  block, including clauses in `select`. A clause such as
+  `case "a": fmt.Println("a")` is an error; write
+  `case "a": { fmt.Println("a") }`. `public case` is the one unbraced form.
+- `public` and `private` may only precede `case`, and only in `switch` (never in
+  `select` or before `default`). `public case` is unbraced; `private case` must
+  be braced.
 - Parentheses are mandatory even when the condition is a single identifier:
   `if (ok) { ... }`, not `if ok { ... }`.
 - Strings, raw strings, rune literals and comments are never rewritten. A
@@ -81,6 +103,51 @@ default: {
 - The rule applies to every `.gk` source compiled by `gecko build` or
   `gecko run`, including sources copied from installed packages. The
   reskinned Go toolchain under `src/` is build machinery and is exempt.
+
+## Public and private case clauses
+
+`public case <expr>:` is a Gecko extension for switch clauses whose variables
+must be visible to the other clauses of the same switch. Its body has no
+braces and ends at the next clause or the closing switch brace:
+
+```gecko
+var n = 2
+switch (n) {
+public case 1:
+	var text: string = side("one")
+	println(text)
+public case 2:
+	var second: string = side("two")
+	println(second)
+default: {
+	println(`done ${text}`)
+}
+}
+```
+
+- A public variable is a single, explicitly typed `var` declaration:
+  `var name: Type = value`. The initializer is optional, but the type is not.
+  Grouped declarations, `const`, `_`, and multiple names on one statement are
+  rejected.
+- The declaration is hoisted with its zero value before the switch, while the
+  initializer stays in the owning case. A skipped case therefore never
+  evaluates its initializer. Assignments to the same name from two public
+  cases in one switch are rejected; use distinct names.
+- The hoisted variable is scoped to the switch. It is visible in plain,
+  private, and other public clauses of that switch, including earlier clauses,
+  but not after the switch or inside a nested switch that redeclares it.
+- `private case <expr>: { ... }` is braced and lexically local, like a plain
+  `case`. It may be placed before or after public clauses.
+- `gecko fmt` preserves `public case` and `private case`. Go lowering emits an
+  unbraced Go `case` and a scoped wrapper for the hoisted variables.
+
+For example, these are rejected:
+
+```text
+main.gk:5:17: public case must be unbraced: use public case <expr>: without { ... }
+main.gk:6:13: public case requires an explicit type: use 'var label: Type = value'
+main.gk:6:3: private case clause requires a braced block: use private case <expr>: { ... }
+```
 
 ## Statements and semicolons
 
