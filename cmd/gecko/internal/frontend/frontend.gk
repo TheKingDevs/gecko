@@ -12,6 +12,7 @@ package frontend
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,36 +50,41 @@ type gkError struct {
 }
 
 const (
-	gkColorReset        = "\x1b[0m"
-	gkColorBold         = "\x1b[1m"
-	gkColorDim          = "\x1b[2m"
-	gkColorRed          = "\x1b[31m"
-	gkColorGreen        = "\x1b[32m"
-	gkColorYellow       = "\x1b[33m"
-	gkColorMagenta      = "\x1b[35m"
-	gkColorCyan         = "\x1b[36m"
-	gkColorGray         = "\x1b[90m"
-	gkColorBrightRed    = "\x1b[91m"
-	gkColorBrightYellow = "\x1b[93m"
-	gkColorBrightBlue   = "\x1b[94m"
-	gkColorBrightCyan   = "\x1b[96m"
+	gkColorReset         = "\x1b[0m"
+	gkColorBold          = "\x1b[1m"
+	gkColorDim           = "\x1b[2m"
+	gkColorUnderline     = "\x1b[4m"
+	gkColorRed           = "\x1b[31m"
+	gkColorGreen         = "\x1b[32m"
+	gkColorYellow        = "\x1b[33m"
+	gkColorMagenta       = "\x1b[35m"
+	gkColorCyan          = "\x1b[36m"
+	gkColorGray          = "\x1b[90m"
+	gkColorBrightRed     = "\x1b[91m"
+	gkColorBrightGreen   = "\x1b[92m"
+	gkColorBrightYellow  = "\x1b[93m"
+	gkColorBrightBlue    = "\x1b[94m"
+	gkColorBrightMagenta = "\x1b[95m"
+	gkColorBrightCyan    = "\x1b[96m"
 )
 
+// Error keeps the message on one line and the location on one pointer line.
+// Neither the path nor the message is repeated below the source frame.
 func (e *gkError) Error() string {
-	head := fmt.Sprintf("%d:%d: %s", e.line, e.col, e.msg)
-	if (e.file != "") {
-		head = fmt.Sprintf("%s:%d:%d: %s", e.file, e.line, e.col, e.msg)
+	label, detail := gkErrorLabel(e.msg)
+	labelColor := gkColorBold + gkColorBrightMagenta
+	if (label == "error") {
+		labelColor = gkColorBold + gkColorBrightRed
 	}
+	head := gkPaint(labelColor, label) + ": " + gkPaintMessage(detail)
 	snippet := e.snippet()
 	if (snippet == "") {
-		return head
+		if (e.file == "" || e.line <= 0) {
+			return head
+		}
+		return head + "\n" + gkLocation(e.file, e.line, e.col)
 	}
-	errName, detail := gkErrorKind(e.msg)
-	if (errName == "") {
-		return head + "\n" + snippet
-	}
-	return head + "\n" + snippet + "\n" + gkPaint(gkColorDim, "  = ") +
-		gkPaint(gkColorBold+gkColorMagenta, errName) + ": " + gkPaint(gkColorMagenta, detail)
+	return head + "\n" + snippet
 }
 
 // ErrorPrefix returns the CLI error label with the shared color switches
@@ -87,20 +93,77 @@ func ErrorPrefix() string {
 	return gkPaint(gkColorBold+gkColorRed, "gecko:")
 }
 
-// gkErrorKind pulls the leading error name out of a diagnostic so the
-// Python-style trailer can repeat it in the same shape as a traceback.
-func gkErrorKind(msg string) (name, detail string) {
+// gkErrorLabel lifts a typed exception name out of the message so the name is
+// shown once as a colored label instead of repeated after the source frame.
+func gkErrorLabel(msg string) (label, detail string) {
 	for (_, prefix := range []string{"TypeError: ", "SyntaxError: "}) {
 		if (strings.HasPrefix(msg, prefix)) {
 			return strings.TrimSuffix(prefix, ": "), strings.TrimPrefix(msg, prefix)
 		}
 	}
-	return "", ""
+	return "error", msg
+}
+
+// gkPaintMessage colors actionable hints and quoted tokens in the single
+// message line. Plain output is unaffected because gkPaint is a no-op there.
+func gkPaintMessage(msg string) string {
+	if (!gkUseColor() || msg == "") {
+		return msg
+	}
+	var out strings.Builder
+	for (i := 0; i < len(msg);) {
+		if (strings.HasPrefix(msg[i:], "use ") && (i == 0 || msg[i-1] == ' ')) {
+			out.WriteString(gkPaint(gkColorBrightGreen, msg[i:]))
+			break
+		}
+		c := msg[i]
+		if (c == '\'' || c == '"' || c == '`') {
+			j := i + 1
+			for (j < len(msg)) {
+				if (msg[j] == '\\' && c != '`' && j+1 < len(msg)) {
+					j += 2
+					continue
+				}
+				if (msg[j] == c) {
+					j++
+					break
+				}
+				j++
+			}
+			out.WriteString(gkPaint(gkColorBrightYellow, msg[i:j]))
+			i = j
+			continue
+		}
+		out.WriteByte(c)
+		i++
+	}
+	return out.String()
+}
+
+// gkDisplayPath shortens an absolute source path to the current working
+// directory. The pointer stays precise without repeating a long path.
+func gkDisplayPath(file string) string {
+	if (file == "") {
+		return "<source>"
+	}
+	if (wd, err := os.Getwd(); err == nil) {
+		if (rel, err := filepath.Rel(wd, file); err == nil && rel != "") {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return file
+}
+
+func gkLocation(file string, line, col int) string {
+	return "  " + gkPaint(gkColorBrightCyan, "-->") + " " +
+		gkPaint(gkColorUnderline+gkColorCyan, gkDisplayPath(file)) + ":" +
+		gkPaint(gkColorBrightYellow, strconv.Itoa(line)) + ":" +
+		gkPaint(gkColorBrightYellow, strconv.Itoa(col))
 }
 
 // snippet renders a numbered source frame with a caret under the offending
-// token range. The first machine-readable line from Error stays unchanged, so
-// existing tooling can still match file:line:column: message.
+// token range. Error puts the message in its headline and the path, line and
+// column in this pointer, so neither detail needs to be repeated below.
 func (e *gkError) snippet() string {
 	if (len(e.src) == 0 || e.line <= 0) {
 		return ""
@@ -149,10 +212,7 @@ func (e *gkError) snippet() string {
 	}
 
 	var out strings.Builder
-	out.WriteString("  " + gkPaint(gkColorBrightCyan, "-->") + " " +
-		gkPaint(gkColorCyan, e.file) + ":" +
-		gkPaint(gkColorBrightYellow, strconv.Itoa(e.line)) + ":" +
-		gkPaint(gkColorBrightYellow, strconv.Itoa(e.col)))
+	out.WriteString(gkLocation(e.file, e.line, e.col))
 	out.WriteString("\n" + gkEmptyGutter(width))
 	for (n := first; n <= last; n++) {
 		nStart, nEnd := gkLineBounds(e.src, n)
@@ -161,8 +221,10 @@ func (e *gkError) snippet() string {
 		}
 		text := gkExpandTabs(string(e.src[nStart:nEnd]))
 		marker := "  "
+		number := gkPaint(gkColorDim, gkPaddedLine(n, width))
 		if (n == e.line) {
-			marker = gkPaint(gkColorBold+gkColorRed, "> ")
+			marker = gkPaint(gkColorBold+gkColorBrightRed, "> ")
+			number = gkPaint(gkColorBold+gkColorBrightRed, gkPaddedLine(n, width))
 			if (gkLineLooksLikeComment(displayLine)) {
 				text = gkPaint(gkColorGreen, before) +
 					gkPaint(gkColorBold+gkColorRed, mark) + gkPaint(gkColorGreen, after)
@@ -173,7 +235,7 @@ func (e *gkError) snippet() string {
 		} else {
 			text = gkHighlightGecko(text)
 		}
-		out.WriteString("\n" + marker + gkPaint(gkColorDim, gkPaddedLine(n, width)) +
+		out.WriteString("\n" + marker + number +
 			" " + gkPaint(gkColorDim, "|") + " " + text)
 		if (n == e.line) {
 			out.WriteString("\n" + gkEmptyGutter(width) + " " +
@@ -319,6 +381,23 @@ func gkGeckoWordColor(word string) string {
 	}
 	}
 	return ""
+}
+
+// gkOffsetAt maps a 1-based line and column to a source byte offset so
+// translated errors can keep the original source in their diagnostic frame.
+func gkOffsetAt(src []byte, line, col int) int {
+	start, end := gkLineBounds(src, line)
+	if (start < 0) {
+		return 0
+	}
+	offset := start + col - 1
+	if (offset > end) {
+		offset = end
+	}
+	if (offset < 0) {
+		offset = 0
+	}
+	return offset
 }
 
 func gkLineBounds(src []byte, line int) (start, end int) {
@@ -714,6 +793,7 @@ const (
 
 type File struct {
 	file  string
+	src   []byte
 	typed bool
 	decls []gkDecl
 }
@@ -2580,8 +2660,11 @@ type gkESImport struct {
 	alias     string
 }
 
-func gkESImportError(file string, tok gkToken, format string, args ...interface{}) error {
-	return &gkError{file: file, line: tok.line, col: tok.col, msg: fmt.Sprintf(format, args...)}
+func gkESImportError(file string, tok gkToken, src []byte, format string, args ...interface{}) error {
+	return &gkError{
+		file: file, line: tok.line, col: tok.col, msg: fmt.Sprintf(format, args...),
+		src: src, start: tok.offset, end: tok.end,
+	}
 }
 
 // gkESImportEnd returns the end index of the import statement starting after
@@ -2618,7 +2701,7 @@ func gkESImportEnd(tokens []gkToken, from int) int {
 	return len(tokens)
 }
 
-func gkESImportNames(tokens []gkToken, left []int, file string) ([]string, error) {
+func gkESImportNames(tokens []gkToken, left []int, file string, src []byte) ([]string, error) {
 	names := []string{}
 	expectName := true
 	for (_, idx := range left[1 : len(left)-1]) {
@@ -2628,14 +2711,14 @@ func gkESImportNames(tokens []gkToken, left []int, file string) ([]string, error
 			continue
 		}
 		if (tok.kind != gkTokenIdent || !expectName || tok.text == "_") {
-			return nil, gkESImportError(file, tok, "import name requires an identifier")
+			return nil, gkESImportError(file, tok, src, "import name requires an identifier")
 		}
 		names = append(names, tok.text)
 		expectName = false
 	}
 	if (len(names) == 0) {
 		tok := tokens[left[0]]
-		return nil, gkESImportError(file, tok, "import name list cannot be empty")
+		return nil, gkESImportError(file, tok, src, "import name list cannot be empty")
 	}
 	return names, nil
 }
@@ -2643,7 +2726,7 @@ func gkESImportNames(tokens []gkToken, left []int, file string) ([]string, error
 // gkParseESImports recognizes Gecko's ES-module-style imports inside a raw
 // token region. Go-style imports are rejected so every Gecko import uses a
 // local binding and an explicit from "module" clause.
-func gkParseESImports(tokens []gkToken, file string) ([]gkESImport, error) {
+func gkParseESImports(tokens []gkToken, file string, src []byte) ([]gkESImport, error) {
 	specs := []gkESImport{}
 	for (i := 0; i < len(tokens); i++) {
 		tok := tokens[i]
@@ -2659,15 +2742,15 @@ func gkParseESImports(tokens []gkToken, file string) ([]gkESImport, error) {
 			sig = append(sig, j)
 		}
 		if (len(sig) == 0) {
-			return nil, gkESImportError(file, tok, "import requires a module path")
+			return nil, gkESImportError(file, tok, src, "import requires a module path")
 		}
 		first := tokens[sig[0]]
 		if (first.kind == gkTokenPunct && first.text == "(") {
-			return nil, gkESImportError(file, first, "grouped imports are not supported: use import name from \"module\"")
+			return nil, gkESImportError(file, first, src, "grouped imports are not supported: use import name from \"module\"")
 		}
 		if (first.kind == gkTokenString ||
 			(first.kind == gkTokenIdent && len(sig) >= 2 && tokens[sig[1]].kind == gkTokenString)) {
-			return nil, gkESImportError(file, first, "go-style imports are not supported: use import name from \"module\"")
+			return nil, gkESImportError(file, first, src, "go-style imports are not supported: use import name from \"module\"")
 		}
 		fromPos := -1
 		for (n, idx := range sig) {
@@ -2677,15 +2760,15 @@ func gkParseESImports(tokens []gkToken, file string) ([]gkESImport, error) {
 			}
 		}
 		if (fromPos < 0) {
-			return nil, gkESImportError(file, first, "invalid import syntax")
+			return nil, gkESImportError(file, first, src, "invalid import syntax")
 		}
 		if (fromPos+2 != len(sig) || tokens[sig[fromPos+1]].kind != gkTokenString) {
-			return nil, gkESImportError(file, tokens[sig[fromPos]], "import requires 'from \"module\"'")
+			return nil, gkESImportError(file, tokens[sig[fromPos]], src, "import requires 'from \"module\"'")
 		}
 		pathTok := tokens[sig[fromPos+1]]
 		path, err := strconv.Unquote(pathTok.text)
 		if (err != nil || path == "") {
-			return nil, gkESImportError(file, pathTok, "import path must be a non-empty string literal")
+			return nil, gkESImportError(file, pathTok, src, "import path must be a non-empty string literal")
 		}
 		spec := gkESImport{tokens: tokens[i:end], pathToken: pathTok, path: path,
 			alias: "_geckoImport" + strconv.Itoa(tok.offset)}
@@ -2694,7 +2777,7 @@ func gkParseESImports(tokens []gkToken, file string) ([]gkESImport, error) {
 			spec.def = tokens[left[0]].text
 		} else if (len(left) >= 2 && gkIsPunctToken(tokens[left[0]], "{") &&
 			gkIsPunctToken(tokens[left[len(left)-1]], "}")) {
-			spec.names, err = gkESImportNames(tokens, left, file)
+			spec.names, err = gkESImportNames(tokens, left, file, src)
 			if (err != nil) {
 				return nil, err
 			}
@@ -2702,12 +2785,12 @@ func gkParseESImports(tokens []gkToken, file string) ([]gkESImport, error) {
 			gkIsPunctToken(tokens[left[1]], ",") && gkIsPunctToken(tokens[left[2]], "{") &&
 			gkIsPunctToken(tokens[left[len(left)-1]], "}")) {
 			spec.def = tokens[left[0]].text
-			spec.names, err = gkESImportNames(tokens, left[2:], file)
+			spec.names, err = gkESImportNames(tokens, left[2:], file, src)
 			if (err != nil) {
 				return nil, err
 			}
 		} else {
-			return nil, gkESImportError(file, first, "invalid import syntax: use import x, { a, b } from \"module\"")
+			return nil, gkESImportError(file, first, src, "invalid import syntax: use import x, { a, b } from \"module\"")
 		}
 		specs = append(specs, spec)
 		i = end - 1
@@ -2715,20 +2798,20 @@ func gkParseESImports(tokens []gkToken, file string) ([]gkESImport, error) {
 	return specs, nil
 }
 
-func gkLowerESImports(src []byte, tokens []gkToken, file string, base int) ([]byte, error) {
-	specs, err := gkParseESImports(tokens, file)
+func gkLowerESImports(data []byte, tokens []gkToken, file string, base int, src []byte) ([]byte, error) {
+	specs, err := gkParseESImports(tokens, file, src)
 	if (err != nil || len(specs) == 0) {
-		return src, err
+		return data, err
 	}
 	var out strings.Builder
 	last := 0
 	for (_, spec := range specs) {
 		from := spec.tokens[0].offset - base
 		to := spec.tokens[len(spec.tokens)-1].end - base
-		if (from < last || from < 0 || to > len(src) || from > to) {
+		if (from < last || from < 0 || to > len(data) || from > to) {
 			continue
 		}
-		out.Write(src[last:from])
+		out.Write(data[last:from])
 		parts := []string{}
 		if (spec.def != "") {
 			parts = append(parts, "import "+gkSafeGoName(spec.def)+" "+spec.pathToken.text)
@@ -2739,7 +2822,7 @@ func gkLowerESImports(src []byte, tokens []gkToken, file string, base int) ([]by
 		out.WriteString(strings.Join(parts, "\n"))
 		last = to
 	}
-	out.Write(src[last:])
+	out.Write(data[last:])
 	return []byte(out.String()), nil
 }
 
@@ -2767,7 +2850,7 @@ func BuildNameMap(files []*File) (*NameMap, error) {
 				}
 			}
 			case gkDeclRaw: {
-				specs, err := gkParseESImports(decl.header, file.file)
+				specs, err := gkParseESImports(decl.header, file.file, file.src)
 				if (err != nil) {
 					return nil, err
 				}
@@ -3207,7 +3290,7 @@ func (p *gkParser) gkConsumeSemi() []gkToken {
 }
 
 func (p *gkParser) parseFile() (*File, error) {
-	file := &File{file: p.file, typed: p.typed}
+	file := &File{file: p.file, src: p.src, typed: p.typed}
 	p.typeNames = gkCollectTypeNames(p.tokens)
 	pendingDoc := []gkToken{}
 	attachDoc := func(decl *gkDecl) error {
@@ -3323,7 +3406,7 @@ func (p *gkParser) parseFile() (*File, error) {
 		if (err := p.checkRaw(header); err != nil) {
 			return nil, err
 		}
-		if (_, err := gkParseESImports(header, p.file); err != nil) {
+		if (_, err := gkParseESImports(header, p.file, p.src); err != nil) {
 			return nil, err
 		}
 		if (err := p.checkAnnotations(header); err != nil) {
@@ -4418,7 +4501,7 @@ func (p *gkPrinter) lowerRaw(tokens []gkToken) []byte {
 	}
 	data := bytesTrimSpace(p.src[start:end])
 	if (p.goMode) {
-		loweredImports, err := gkLowerESImports(data, tokens, p.file, start)
+		loweredImports, err := gkLowerESImports(data, tokens, p.file, start, p.src)
 		if (err != nil) {
 			if (p.err == nil) {
 				p.err = err
@@ -4436,7 +4519,11 @@ func (p *gkPrinter) lowerRaw(tokens []gkToken) []byte {
 					if (syn.Line == 1) {
 						col = first.col + syn.Col - 1
 					}
-					p.err = &gkError{file: p.file, line: line, col: col, msg: syn.Msg}
+					offset := gkOffsetAt(p.src, line, col)
+					p.err = &gkError{
+						file: p.file, line: line, col: col, msg: syn.Msg,
+						src: p.src, start: offset, end: offset + 1,
+					}
 				} else {
 					p.err = err
 				}
@@ -4453,7 +4540,11 @@ func (p *gkPrinter) lowerRaw(tokens []gkToken) []byte {
 					if (syn.Line == 1) {
 						col = first.col + syn.Col - 1
 					}
-					p.err = &gkError{file: p.file, line: line, col: col, msg: syn.Msg}
+					offset := gkOffsetAt(p.src, line, col)
+					p.err = &gkError{
+						file: p.file, line: line, col: col, msg: syn.Msg,
+						src: p.src, start: offset, end: offset + 1,
+					}
 				} else {
 					p.err = err
 				}

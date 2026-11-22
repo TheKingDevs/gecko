@@ -32,10 +32,10 @@ This section overrides the instinct to mirror a Go source file. An agent that
    emitted Go inside the bridge are repository machinery.** They are not
    examples for user code. Never paste snippets from them into a project.
 5. **Run `gecko fmt <file>` immediately after writing each `.gk` file.** It
-   **detects but does not correct** Go syntax: it exits non-zero and prints
-   `file:line:column` on a frontend error, exactly like `gecko build`. Without
-   `-w` it prints formatted source instead of rewriting the file. Do not write
-   five files and then debug them all at once.
+   **detects but does not correct** Go syntax: it exits non-zero and prints the
+   same message, location pointer and numbered source frame as `gecko build`.
+   Without `-w` it prints formatted source instead of rewriting the file. Do
+   not write five files and then debug them all at once.
 6. **If you catch yourself typing any of the following in a `.gk` file, stop
    and rewrite that line:** `:=`, `struct`, `type X struct`, `var x int`,
    `func f(a int) int`, `if x {`, `for i := 0;`, `switch x {`,
@@ -269,10 +269,10 @@ annotations on value-returning methods and functions must also be explicit.
 Missing `"type"` means `"common"`, where those annotations may be omitted and
 explicit annotations still work. An explicit `void` result is also valid:
 `func test(): void { ... }` is a function with no return value in both modes.
-Frontend type errors print a numbered source frame with syntax-colored code and
-carets under the offending span, followed by a `TypeError:` trailer; use
-`GECKO_COLOR=always` or `NO_COLOR` to control ANSI colors. `gecko fmt` is
-mode-independent.
+Frontend errors print a numbered source frame with syntax-colored code and
+carets under the offending span; the message stays in the headline and the path
+appears once in the pointer. Use `GECKO_COLOR=always` or `NO_COLOR` to control
+ANSI colors. `gecko fmt` is mode-independent.
 
 `:=` is rejected with:
 `':=' is not Gecko syntax: use 'var name = value'`.
@@ -772,7 +772,8 @@ When `gpm verify` reports vulnerabilities: check severity/advisory/fix; apply `g
 
 ### After a diagnostic
 
-1. Read the **first** error and its `file:line:column`.
+1. Read the **first** headline and follow its location pointer to the
+   numbered source frame.
 2. If it is a Gecko syntax diagnostic, fix the spelling using
    `references/migration-from-go.md` and `references/diagnostics.md`.
 3. If it is a backing-compiler diagnostic, check for the Gecko misuse listed in

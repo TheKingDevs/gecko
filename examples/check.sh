@@ -81,8 +81,11 @@ check_local_package() {
 
 check_invalid() {
 	local label="$1"
-	local pattern="$2"
+	local spec="$2"
 	local src="$3"
+	local location="${spec%% *}"
+	local pattern="${spec#* }"
+	location="${location%:}"
 	local project="$tmpdir/invalid-$label"
 	local mode=common
 	[[ "${src##*/}" == invalid_typed_* ]] && mode=typed
@@ -93,15 +96,35 @@ check_invalid() {
 	output="$(cd "$project" && "$gecko" build 2>&1 || true)"
 	grep -Fq "$pattern" <<<"$output" ||
 		die "$label was not rejected with '$pattern': $output"
+	grep -Fq "  --> main.gk:${location#main.gk:}" <<<"$output" ||
+		die "$label did not point at $location: $output"
+	grep -Eq '^> [0-9]+ \|' <<<"$output" ||
+		die "$label did not print a numbered source frame: $output"
+	grep -Eq '^ *\| +[\\^]+$' <<<"$output" ||
+		die "$label did not underline the offending span: $output"
+	grep -Eq '^gecko: (error|TypeError|SyntaxError): ' <<<"$output" ||
+		die "$label did not print a single diagnostic headline: $output"
+	if [[ "$(grep -Fc 'main.gk' <<<"$output")" -ne 1 ]]; then
+		die "$label repeated the source path: $output"
+	fi
+	if [[ "$(grep -Fc -- "$pattern" <<<"$output")" -ne 1 ]]; then
+		die "$label repeated the error message: $output"
+	fi
+	if grep -q '^  = ' <<<"$output"; then
+		die "$label printed a repeated exception trailer: $output"
+	fi
+	if grep -q $'\x1b\[' <<<"$output"; then
+		die "$label was colored without a color override: $output"
+	fi
 }
 
 check_type_error_diagnostic() {
 	local project="$tmpdir/invalid-type-error"
 	local output
 	output="$(cd "$project" && "$gecko" build 2>&1 || true)"
-	grep -Fq 'main.gk:4:18: TypeError: Expected a value string in x' <<<"$output" ||
-		die "type mismatch did not report the value position: $output"
-	grep -Eq '^  --> .*/main\.gk:4:18$' <<<"$output" ||
+	grep -Fxq 'gecko: TypeError: Expected a value string in x' <<<"$output" ||
+		die "type mismatch did not print one typed headline: $output"
+	grep -Fxq '  --> main.gk:4:18' <<<"$output" ||
 		die "type mismatch did not show the source location: $output"
 	grep -Fq '  03 | func main() {' <<<"$output" ||
 		die "type mismatch did not show the preceding numbered line: $output"
@@ -111,8 +134,15 @@ check_type_error_diagnostic() {
 		die "type mismatch did not underline the value: $output"
 	grep -Fq '  05 |     println(x)' <<<"$output" ||
 		die "type mismatch did not show the following numbered line: $output"
-	grep -Fq '  = TypeError: Expected a value string in x' <<<"$output" ||
-		die "type mismatch did not repeat the exception: $output"
+	if grep -q '^  = ' <<<"$output"; then
+		die "type mismatch repeated the exception: $output"
+	fi
+	if [[ "$(grep -Fc 'main.gk' <<<"$output")" -ne 1 ]]; then
+		die "type mismatch repeated the source path: $output"
+	fi
+	if [[ "$(grep -Fc 'Expected a value string in x' <<<"$output")" -ne 1 ]]; then
+		die "type mismatch repeated the error message: $output"
+	fi
 	if grep -q $'\x1b\[' <<<"$output"; then
 		die "type mismatch was colored without a color override: $output"
 	fi
@@ -120,10 +150,18 @@ check_type_error_diagnostic() {
 	output="$(cd "$project" && GECKO_COLOR=always "$gecko" build 2>&1 || true)"
 	grep -Fq $'\x1b[1m\x1b[31mgecko:\x1b[0m' <<<"$output" ||
 		die "forced color did not paint the CLI prefix: $output"
+	grep -Fq $'\x1b[1m\x1b[95mTypeError\x1b[0m' <<<"$output" ||
+		die "forced color did not paint the exception label: $output"
 	grep -Fq $'\x1b[96m-->\x1b[0m' <<<"$output" ||
 		die "forced color did not paint the source pointer: $output"
-	grep -Fq $'\x1b[2m04\x1b[0m' <<<"$output" ||
-		die "forced color did not paint the line-number gutter: $output"
+	grep -Fq $'\x1b[4m\x1b[36mmain.gk\x1b[0m' <<<"$output" ||
+		die "forced color did not underline the source path: $output"
+	grep -Fq $'\x1b[2m03\x1b[0m' <<<"$output" ||
+		die "forced color did not paint context line numbers: $output"
+	grep -Fq $'\x1b[1m\x1b[91m04\x1b[0m' <<<"$output" ||
+		die "forced color did not paint the offending line number: $output"
+	grep -Fq $'\x1b[1m\x1b[91m> \x1b[0m' <<<"$output" ||
+		die "forced color did not paint the line marker: $output"
 	grep -Fq $'\x1b[94mvar\x1b[0m' <<<"$output" ||
 		die "forced color did not paint Gecko keywords: $output"
 	grep -Fq $'\x1b[96mstring\x1b[0m' <<<"$output" ||
@@ -134,6 +172,14 @@ check_type_error_diagnostic() {
 		die "forced color did not paint the offending value: $output"
 	grep -Fq $'\x1b[1m\x1b[91m^^\x1b[0m' <<<"$output" ||
 		die "forced color did not paint the carets: $output"
+
+	local hint_project="$tmpdir/invalid-hint-color"
+	new_project "$hint_project" common
+	cp "$root/examples/invalid_missing_parens.gk" "$hint_project/main.gk"
+	local hint_output
+	hint_output="$(cd "$hint_project" && GECKO_COLOR=always "$gecko" build 2>&1 || true)"
+	grep -Fq $'\x1b[92muse if (...) { ... }\x1b[0m' <<<"$hint_output" ||
+		die "forced color did not paint the actionable hint green: $hint_output"
 
 	output="$(cd "$project" && GECKO_COLOR=never "$gecko" build 2>&1 || true)"
 	if grep -q $'\x1b\[' <<<"$output"; then
@@ -301,43 +347,43 @@ check_local_package
 	test -f hello-arm64
 ) || die 'build or cross build failed'
 
-check_invalid missing-parens 'main.gk:4:2: if requires parentheses' 'invalid_missing_parens.gk'
-check_invalid case-block 'main.gk:6:3: case clause requires a braced block' 'invalid_case_block.gk'
-check_invalid short-decl "main.gk:4:4: ':=' is not Gecko syntax: use 'var name = value'" 'invalid_short_decl.gk'
-check_invalid super 'main.gk:6:3: super requires a class with extends' 'invalid_super.gk'
-check_invalid interface-field "main.gk:4:7: expected ':' after field" 'invalid_interface_field.gk'
-check_invalid interface-name "main.gk:3:11: interface name must be PascalCase" 'invalid_interface_name.gk'
-check_invalid class-name "main.gk:3:7: class name must be PascalCase" 'invalid_class_name.gk'
-check_invalid parent-name "main.gk:3:19: parent class name must be PascalCase" 'invalid_parent_class_name.gk'
-check_invalid export-list 'main.gk:3:10: export list cannot be empty' 'invalid_export.gk'
-check_invalid func-literal 'main.gk:5:3: if requires parentheses' 'invalid_func_literal.gk'
-check_invalid method 'main.gk:5:3: while requires parentheses' 'invalid_method.gk'
-check_invalid range-short-decl "main.gk:5:12: ':=' is not Gecko syntax: use 'var name = value'" 'invalid_range_short_decl.gk'
-check_invalid default-block 'main.gk:9:3: default clause requires a braced block' 'invalid_default_block.gk'
-check_invalid var-type "main.gk:4:8: variable types require ':': use 'n: Type'" 'invalid_var_type.gk'
-check_invalid param-type "main.gk:3:13: parameter requires ':': use 'name: Type'" 'invalid_param_type.gk'
-check_invalid result-type "main.gk:3:15: function results require ':': use '): Type'" 'invalid_result_type.gk'
-check_invalid struct "main.gk:3:12: 'struct' is not Gecko syntax" 'invalid_struct.gk'
-check_invalid template-expr "main.gk:4:13: empty template expression" 'invalid_template_expr.gk'
-check_invalid bare-catch 'main.gk:4:2: catch is only valid after try' 'invalid_catch.gk'
-check_invalid try-no-catch 'main.gk:4:2: try requires catch or finally' 'invalid_try.gk'
-check_invalid arrow-block 'main.gk:4:19: arrow requires a braced block' 'invalid_arrow.gk'
-check_invalid import-empty 'main.gk:3:8: import name list cannot be empty' 'invalid_import.gk'
-check_invalid import-syntax 'main.gk:3:8: invalid import syntax' 'invalid_import_no_from.gk'
-check_invalid import-go 'main.gk:3:8: go-style imports are not supported' 'invalid_go_import.gk'
-check_invalid import-grouped 'main.gk:3:8: grouped imports are not supported' 'invalid_grouped_import.gk'
-check_invalid shorthand-object 'main.gk:4:13: shorthand object entries require' 'invalid_shorthand_object.gk'
-check_invalid typed-var 'main.gk:4:11: typed mode requires explicit types' 'invalid_typed_var.gk'
-check_invalid typed-arrow 'main.gk:4:4: typed mode requires explicit types' 'invalid_typed_arrow.gk'
-check_invalid typed-ctor-param 'main.gk:4:14: typed mode requires explicit types' 'invalid_typed_ctor_param.gk'
-check_invalid typed-method-param 'main.gk:4:8: typed mode requires explicit types' 'invalid_typed_method_param.gk'
-check_invalid typed-method-result 'main.gk:4:2: typed mode requires explicit types' 'invalid_typed_method_result.gk'
-check_invalid typed-func-param 'main.gk:3:11: typed mode requires explicit types' 'invalid_typed_func_param.gk'
-check_invalid typed-func-result 'main.gk:3:1: typed mode requires explicit types' 'invalid_typed_func_result.gk'
-check_invalid type-error 'main.gk:4:18: TypeError: Expected a value string in x' 'invalid_type_error.gk'
-check_invalid gkdoc 'main.gk:4:22: GkDoc @param "wrong" does not match a parameter in Auth' 'invalid_gkdoc.gk'
-check_invalid gkdoc-type 'main.gk:4:13: GkDoc @param type "Bogus" is not a valid Gecko type' 'invalid_gkdoc_type.gk'
-check_invalid gkdoc-mismatch 'main.gk:4:13: GkDoc @param "name" type does not match Auth: expected string, got float64' 'invalid_gkdoc_mismatch.gk'
+check_invalid missing-parens 'main.gk:4:2 if requires parentheses: use if (...) { ... }' 'invalid_missing_parens.gk'
+check_invalid case-block 'main.gk:6:3 case clause requires a braced block: use case <expr>: { ... }' 'invalid_case_block.gk'
+check_invalid short-decl "main.gk:4:4 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_short_decl.gk'
+check_invalid super 'main.gk:6:3 super requires a class with extends' 'invalid_super.gk'
+check_invalid interface-field "main.gk:4:7 expected ':' after field \"name\"" 'invalid_interface_field.gk'
+check_invalid interface-name "main.gk:3:11 interface name must be PascalCase: use 'interface User'" 'invalid_interface_name.gk'
+check_invalid class-name "main.gk:3:7 class name must be PascalCase: use 'class Person'" 'invalid_class_name.gk'
+check_invalid parent-name "main.gk:3:19 parent class name must be PascalCase: use 'class Animal'" 'invalid_parent_class_name.gk'
+check_invalid export-list 'main.gk:3:10 export list cannot be empty' 'invalid_export.gk'
+check_invalid func-literal 'main.gk:5:3 if requires parentheses: use if (...) { ... }' 'invalid_func_literal.gk'
+check_invalid method 'main.gk:5:3 while requires parentheses: use while (...) { ... }' 'invalid_method.gk'
+check_invalid range-short-decl "main.gk:5:12 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_range_short_decl.gk'
+check_invalid default-block 'main.gk:9:3 default clause requires a braced block: use default: { ... }' 'invalid_default_block.gk'
+check_invalid var-type "main.gk:4:8 variable types require ':': use 'n: Type'" 'invalid_var_type.gk'
+check_invalid param-type "main.gk:3:13 parameter requires ':': use 'name: Type'" 'invalid_param_type.gk'
+check_invalid result-type "main.gk:3:15 function results require ':': use '): Type'" 'invalid_result_type.gk'
+check_invalid struct "main.gk:3:12 'struct' is not Gecko syntax: use 'interface Name { Field: Type }'" 'invalid_struct.gk'
+check_invalid template-expr 'main.gk:4:13 empty template expression' 'invalid_template_expr.gk'
+check_invalid bare-catch 'main.gk:4:2 catch is only valid after try' 'invalid_catch.gk'
+check_invalid try-no-catch 'main.gk:4:2 try requires catch or finally' 'invalid_try.gk'
+check_invalid arrow-block 'main.gk:4:19 arrow requires a braced block: use => { ... }' 'invalid_arrow.gk'
+check_invalid import-empty 'main.gk:3:8 import name list cannot be empty' 'invalid_import.gk'
+check_invalid import-syntax 'main.gk:3:8 invalid import syntax' 'invalid_import_no_from.gk'
+check_invalid import-go 'main.gk:3:8 go-style imports are not supported: use import name from "module"' 'invalid_go_import.gk'
+check_invalid import-grouped 'main.gk:3:8 grouped imports are not supported: use import name from "module"' 'invalid_grouped_import.gk'
+check_invalid shorthand-object "main.gk:4:13 shorthand object entries require ':': use name: value" 'invalid_shorthand_object.gk'
+check_invalid typed-var "main.gk:4:11 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_var.gk'
+check_invalid typed-arrow "main.gk:4:4 typed mode requires explicit types: use 'v: Type'" 'invalid_typed_arrow.gk'
+check_invalid typed-ctor-param "main.gk:4:14 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_ctor_param.gk'
+check_invalid typed-method-param "main.gk:4:8 typed mode requires explicit types: use 'value: Type'" 'invalid_typed_method_param.gk'
+check_invalid typed-method-result "main.gk:4:2 typed mode requires explicit types: use '): Type'" 'invalid_typed_method_result.gk'
+check_invalid typed-func-param "main.gk:3:11 typed mode requires explicit types: use 'name: Type'" 'invalid_typed_func_param.gk'
+check_invalid typed-func-result "main.gk:3:1 typed mode requires explicit types: use '): Type'" 'invalid_typed_func_result.gk'
+check_invalid type-error 'main.gk:4:18 Expected a value string in x' 'invalid_type_error.gk'
+check_invalid gkdoc 'main.gk:4:22 GkDoc @param "wrong" does not match a parameter in Auth' 'invalid_gkdoc.gk'
+check_invalid gkdoc-type 'main.gk:4:13 GkDoc @param type "Bogus" is not a valid Gecko type' 'invalid_gkdoc_type.gk'
+check_invalid gkdoc-mismatch 'main.gk:4:13 GkDoc @param "name" type does not match Auth: expected string, got float64' 'invalid_gkdoc_mismatch.gk'
 check_type_error_diagnostic
 check_gkdoc_hint
 check_missing_type_default

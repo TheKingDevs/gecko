@@ -85,11 +85,11 @@ Cada arquivo da tabela existe em `typed/` e em `common/`.
 | `inheritance.gk` | GkDoc `@param` em construtor de classe |
 
 Os exemplos `invalid_*.gk` são negativos e ficam na raiz (compartilhados):
-`examples/check.sh` confirma que `gecko build` os rejeita com arquivo, linha,
-coluna e diagnóstico corretos. Erros de tipo de literal também mostram um
-fragmento numerado do código, com destaque de sintaxe Gecko, carets no valor e
-um `TypeError` final, com cor quando a saída é um terminal ou
-`GECKO_COLOR=always`. `local_package.gk` e
+`examples/check.sh` confirma que `gecko build` os rejeita com mensagem, arquivo,
+linha e coluna corretos. Todos mostram um fragmento numerado do código, com
+destaque de sintaxe Gecko e carets no trecho ofendido; a mensagem aparece uma
+vez no título e o caminho uma vez no ponteiro. As cores aparecem quando a saída
+é um terminal ou `GECKO_COLOR=always`. `local_package.gk` e
 `lib/greet.gk` também ficam na raiz porque dependem de um pacote local instalado
 via `gpm`.
 

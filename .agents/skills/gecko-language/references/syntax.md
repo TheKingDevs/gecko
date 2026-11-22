@@ -60,10 +60,10 @@ Rules:
   `gecko build`/`run`. Missing `"type"` or `"type": "common"` keeps inference
   valid, including omitted class and top-level function annotations; explicit
   annotations still work in common mode. An explicit `void` result is valid in
-  both modes. Frontend type errors print a numbered source frame with carets
-  under the offending span, Gecko syntax colors on a TTY, and a `TypeError:`
-  trailer. The `gecko fmt` command ignores the mode and never rewrites source
-  syntax.
+  both modes. Frontend errors print a numbered source frame with carets under
+  the offending span and Gecko syntax colors on a TTY; the message stays in the
+  headline and the path appears once in the pointer. The `gecko fmt` command
+  ignores the mode and never rewrites source syntax.
 - Multiple names can share a type: `var q, r: int = split(7)`.
 - The zero value is available without an initializer:
   `var label: string`, `var n: int`, `var err: error`.

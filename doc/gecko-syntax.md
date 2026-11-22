@@ -196,35 +196,36 @@ require an explicit type at the inferred declaration points instead; see
 
 ## Diagnostics
 
-Frontend errors keep the machine-readable `file:line:column:` prefix on the
-first line, then print a numbered source frame with carets under the offending
-span:
+Frontend errors print the message once in the headline and the location once
+in the pointer, followed by a numbered source frame with carets under the
+offending span. The path is shortened relative to the current directory:
 
 ```text
-gecko: main.gk:4:18: TypeError: Expected a value string in x
+gecko: TypeError: Expected a value string in x
   --> main.gk:4:18
      |
   02 |
   03 | func main() {
-> 04 |     var x: string = 19
+> 04 |     var x: string = 19;
      |                     ^^
   05 |     println(x)
   06 | }
      |
-  = TypeError: Expected a value string in x
 ```
 
-On a terminal the frame adds colors: the pointer, path and position are cyan
-and yellow, the line-number gutter is dim, Gecko keywords, types, strings,
-numbers and punctuation are highlighted, the offending span is bold red, and
-the carets are bright red. The `TypeError:` trailer repeats the exception with
-the same color switches as the rest of the diagnostic. Only unambiguous
-primitive literal mismatches are reported before the backing compiler runs;
-assignable untyped constants such as `var n: number = 1` remain valid. Colors
-are enabled by default on a terminal. `NO_COLOR` disables them, `FORCE_COLOR`
-enables them, and `GECKO_COLOR=always` or `GECKO_COLOR=never` overrides both,
-taking precedence like `GPM_COLOR`. Redirected output is plain unless color is
-forced.
+On a terminal the frame uses a semantic palette: the CLI prefix is bold red,
+the exception label is bright magenta (or bright red for plain `error`),
+actionable `use ...` hints are bright green, quoted tokens are bright yellow,
+the pointer is bright cyan, the path is underlined cyan, positions and strings
+are yellow, context line numbers are dim gray, the offending line number and
+marker are bright red, Gecko keywords are blue, types and numbers are cyan,
+punctuation is gray, comments are green, the offending span is bold red, and
+the carets are bright red. Only unambiguous primitive literal mismatches are
+reported before the backing compiler runs; assignable untyped constants such
+as `var n: number = 1` remain valid. Colors are enabled by default on a
+terminal. `NO_COLOR` disables them, `FORCE_COLOR` enables them, and
+`GECKO_COLOR=always` or `GECKO_COLOR=never` overrides both, taking precedence
+like `GPM_COLOR`. Redirected output is plain unless color is forced.
 
 ## GkDoc
 

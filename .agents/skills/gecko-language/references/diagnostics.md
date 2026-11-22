@@ -1,19 +1,20 @@
 # Gecko Diagnostics and Fixes
 
-Gecko reports errors as:
+Gecko reports errors as a single headline plus one location pointer:
 
 ```text
-gecko: /path/to/main.gk:LINE:COLUMN: message
+gecko: error: message
+  --> main.gk:LINE:COLUMN
 ```
 
-The `gecko:` prefix and absolute path come from the CLI wrapper. The stable
-part is `file:line:column: message`. Frontend type errors add a numbered source
-frame with carets under the offending span and repeat the exception in a
-trailer:
+The `gecko:` prefix comes from the CLI wrapper. The path appears once in the
+pointer, shortened relative to the working directory, and the message is never
+repeated below the frame. Frontend errors add a numbered source frame with
+carets under the offending span:
 
 ```text
-gecko: /path/to/main.gk:4:18: TypeError: Expected a value string in x
-  --> /path/to/main.gk:4:18
+gecko: TypeError: Expected a value string in x
+  --> main.gk:4:18
      |
   02 |
   03 | func main() {
@@ -22,16 +23,16 @@ gecko: /path/to/main.gk:4:18: TypeError: Expected a value string in x
   05 |     println(x)
   06 | }
      |
-  = TypeError: Expected a value string in x
 ```
 
-When output is a TTY or color is forced, the CLI prefix and offending span are
-red, the pointer and positions are cyan/yellow, the gutter and trailer label
-are dim, and Gecko keywords, types, strings, numbers and punctuation are
-highlighted; the carets are bright red. Redirected output is plain.
-`GECKO_COLOR=always` and `GECKO_COLOR=never` override `NO_COLOR`/`FORCE_COLOR`.
-The first error is usually the only one worth fixing; later errors are often
-cascades.
+When output is a TTY or color is forced, the CLI prefix and line marker are
+bold/bright red, typed labels are bright magenta, hints are bright green, the
+pointer is bright cyan, the path is underlined cyan, positions and strings are
+yellow, context line numbers and punctuation are gray/dim, Gecko keywords are
+blue, types and numbers are cyan, the offending span is bold red, and the
+carets are bright red. Redirected output is plain. `GECKO_COLOR=always` and
+`GECKO_COLOR=never` override `NO_COLOR`/`FORCE_COLOR`. The first error is
+usually the only one worth fixing; later errors are often cascades.
 
 ## Gecko frontend diagnostics
 
@@ -114,45 +115,84 @@ syntax`); the table above gives the complete form.
 Diagnostics apply inside function literals too: an unparenthesized `if` or a
 bare `catch` inside `func() { ... }` is still rejected.
 
-Exact `file:line:column` examples asserted by `examples/check.sh` (all paths
-are copied to `main.gk` in a temp project):
+Exact headline/pointer pairs asserted by `examples/check.sh` (all sources are
+copied to `main.gk` in a temp project):
 
 ```text
-main.gk:4:2: if requires parentheses: use if (...) { ... }
-main.gk:6:3: case clause requires a braced block: use case <expr>: { ... }
-main.gk:4:4: ':=' is not Gecko syntax: use 'var name = value'
-main.gk:6:3: super requires a class with extends
-main.gk:4:7: expected ':' after field
-main.gk:3:10: export list cannot be empty
-main.gk:5:3: if requires parentheses: use if (...) { ... }
-main.gk:5:3: while requires parentheses: use while (...) { ... }
-main.gk:5:12: ':=' is not Gecko syntax: use 'var name = value'
-main.gk:9:3: default clause requires a braced block: use default: { ... }
-main.gk:4:8: variable types require ':': use 'n: Type'
-main.gk:3:13: parameter requires ':': use 'name: Type'
-main.gk:3:15: function results require ':': use '): Type'
-main.gk:3:12: 'struct' is not Gecko syntax
-main.gk:4:13: empty template expression
-main.gk:4:2: catch is only valid after try
-main.gk:4:2: try requires catch or finally
-main.gk:4:19: arrow requires a braced block: use => { ... }
-main.gk:3:8: import name list cannot be empty
-main.gk:3:8: invalid import syntax
-main.gk:3:8: go-style imports are not supported: use import name from "module"
-main.gk:3:8: grouped imports are not supported: use import name from "module"
-main.gk:3:11: interface name must be PascalCase: use 'interface User'
-main.gk:3:7: class name must be PascalCase: use 'class Person'
-main.gk:3:19: parent class name must be PascalCase: use 'class Animal'
-main.gk:4:13: shorthand object entries require ':': use name: value
-main.gk:4:11: typed mode requires explicit types: use 'name: Type'
-main.gk:4:4: typed mode requires explicit types: use 'v: Type'
-main.gk:4:14: typed mode requires explicit types: use 'name: Type'
-main.gk:4:8: typed mode requires explicit types: use 'value: Type'
-main.gk:4:2: typed mode requires explicit types: use '): Type'
-main.gk:4:18: TypeError: Expected a value string in x
-main.gk:4:22: GkDoc @param "wrong" does not match a parameter in Auth
-main.gk:4:13: GkDoc @param type "Bogus" is not a valid Gecko type
-main.gk:4:13: GkDoc @param "name" type does not match Auth: expected string, got float64
+gecko: error: if requires parentheses: use if (...) { ... }
+  --> main.gk:4:2
+gecko: error: case clause requires a braced block: use case <expr>: { ... }
+  --> main.gk:6:3
+gecko: error: ':=' is not Gecko syntax: use 'var name = value'
+  --> main.gk:4:4
+gecko: error: super requires a class with extends
+  --> main.gk:6:3
+gecko: error: expected ':' after field "name"
+  --> main.gk:4:7
+gecko: error: export list cannot be empty
+  --> main.gk:3:10
+gecko: error: if requires parentheses: use if (...) { ... }
+  --> main.gk:5:3
+gecko: error: while requires parentheses: use while (...) { ... }
+  --> main.gk:5:3
+gecko: error: ':=' is not Gecko syntax: use 'var name = value'
+  --> main.gk:5:12
+gecko: error: default clause requires a braced block: use default: { ... }
+  --> main.gk:9:3
+gecko: error: variable types require ':': use 'n: Type'
+  --> main.gk:4:8
+gecko: error: parameter requires ':': use 'name: Type'
+  --> main.gk:3:13
+gecko: error: function results require ':': use '): Type'
+  --> main.gk:3:15
+gecko: error: 'struct' is not Gecko syntax: use 'interface Name { Field: Type }'
+  --> main.gk:3:12
+gecko: error: empty template expression
+  --> main.gk:4:13
+gecko: error: catch is only valid after try
+  --> main.gk:4:2
+gecko: error: try requires catch or finally
+  --> main.gk:4:2
+gecko: error: arrow requires a braced block: use => { ... }
+  --> main.gk:4:19
+gecko: error: import name list cannot be empty
+  --> main.gk:3:8
+gecko: error: invalid import syntax
+  --> main.gk:3:8
+gecko: error: go-style imports are not supported: use import name from "module"
+  --> main.gk:3:8
+gecko: error: grouped imports are not supported: use import name from "module"
+  --> main.gk:3:8
+gecko: error: interface name must be PascalCase: use 'interface User'
+  --> main.gk:3:11
+gecko: error: class name must be PascalCase: use 'class Person'
+  --> main.gk:3:7
+gecko: error: parent class name must be PascalCase: use 'class Animal'
+  --> main.gk:3:19
+gecko: error: shorthand object entries require ':': use name: value
+  --> main.gk:4:13
+gecko: error: typed mode requires explicit types: use 'name: Type'
+  --> main.gk:4:11
+gecko: error: typed mode requires explicit types: use 'v: Type'
+  --> main.gk:4:4
+gecko: error: typed mode requires explicit types: use 'name: Type'
+  --> main.gk:4:14
+gecko: error: typed mode requires explicit types: use 'value: Type'
+  --> main.gk:4:8
+gecko: error: typed mode requires explicit types: use '): Type'
+  --> main.gk:4:2
+gecko: error: typed mode requires explicit types: use 'name: Type'
+  --> main.gk:3:11
+gecko: error: typed mode requires explicit types: use '): Type'
+  --> main.gk:3:1
+gecko: TypeError: Expected a value string in x
+  --> main.gk:4:18
+gecko: error: GkDoc @param "wrong" does not match a parameter in Auth
+  --> main.gk:4:22
+gecko: error: GkDoc @param type "Bogus" is not a valid Gecko type
+  --> main.gk:4:13
+gecko: error: GkDoc @param "name" type does not match Auth: expected string, got float64
+  --> main.gk:4:13
 ```
 
 Manifest `type` validation is not a source-position diagnostic; both tools report
