@@ -88,6 +88,20 @@ gecko build -o hello
 
 `main` é a entrada padrão para `gecko build` e `gecko run` quando nenhum caminho é informado. `outDir` é opcional e não é escrito pelo `gpm init`; quando você o adiciona, `gecko build` grava o binário nesse diretório em vez de `bin/`. Caminhos relativos são resolvidos a partir do diretório que contém `gecko.json`, e um `-o` explícito continua tendo precedência. `gecko version` e `gpm version` funcionam sem um `gecko.json`. Os scripts são executados pelo `gpm`, não pelo compilador: use `gpm run <name>` para qualquer script, ou as abreviações `gpm start`, `gpm dev` e `gpm build` para os nomes convencionais. `dependencies` e `devDependencies` são a fonte da verdade para o `gpm`, mas são omitidas até que o primeiro pacote seja instalado. Uma instalação normal adiciona `dependencies`; `-D` / `--save-dev` adiciona `devDependencies`. Configurações de registro, cache de pacotes e lockfile estão deliberadamente ausentes: o Gecko mantém esses padrões internamente para que projetos não entrem em conflito entre si. Chaves extras são ignoradas.
 
+`source.root` e `alias` são opcionais. Com `"source": { "root": "src" }`, todos os `.gk` de `src/` entram no build e imports locais podem ser curtos, como `import user from "model/user"`. O nome do módulo gerado é o nome do projeto sanitizado; sem `source.root`, o esquema antigo `gecko.local/<nome>` permanece. Em `alias`, cada chave aponta para uma lista de diretórios relativos e `$root` expande para `source.root` (ou para o diretório de `gecko.json`). O primeiro destino existente vence:
+
+```json
+{
+  "source": { "root": "src" },
+  "alias": {
+    "@root": ["$root"],
+    "@models": ["$root/legacy", "$root/models"]
+  }
+}
+```
+
+Assim, `import config from "@root"` usa a raiz do módulo e `import models from "@models"` usa `src/models` quando `src/legacy` não existe. Um alias também pode substituir um nome da biblioteca padrão ou de uma dependência; fora isso, esses caminhos permanecem normais. `-module <path>` altera o módulo gerado e os imports locais. Specifiers `./`, `../`, absolutos ou com `..` são rejeitados no build, e `gecko fmt` nunca os reescreve.
+
 `gecko build` descobre todos os arquivos `.gk` a partir dos caminhos informados, sempre lê `gecko.json`, aplica as dependências de `gecko-lock.json` (incluindo as dependências de desenvolvimento) quando o lockfile existe e grava um binário nativo (por padrão em `bin/`). As fontes instaladas em `packages/` são usadas primeiro; pacotes globais instalados em `~/.gecko/packages` são usados quando o projeto não tem uma cópia local com o mesmo nome. `gecko run` compila e executa o único pacote `main`. Não existe `gecko init` nem `gecko script`: a configuração de projeto e a execução de scripts pertencem ao `gpm`.
 
 ### Gerenciamento de pacotes com gpm

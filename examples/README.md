@@ -101,6 +101,14 @@ parâmetros e resultados de ponteiro, valores de método e `null`), e
 modo common. `local_package.gk` e `lib/greet.gk` ficam na raiz porque dependem
 de um pacote local via `gpm`.
 
+Os diretórios `source-imports/`, `alias-only/` e `alias-collision/` são projetos
+completos usados por `check.sh`: o primeiro cobre `source.root`, imports locais
+curtos, aliases com fallback e `$root`, `-module`, preservação dos campos pelo
+`gpm`, dependências de módulo e paridade com o programa Go equivalente em
+`source-imports/reference/`; o segundo cobre aliases e o caminho
+`gecko.local/<nome>` quando não há `source.root`; o terceiro cobre aliases que
+substituem nomes da biblioteca padrão e de dependências.
+
 | Arquivo | Erro esperado |
 | --- | --- |
 | `invalid_missing_parens.gk` | condição sem parênteses |

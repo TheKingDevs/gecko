@@ -824,7 +824,7 @@ The dependency module path is the import path. The package name is the
 
 ### Local project packages
 
-For packages inside the same project, import paths are prefixed with
+For projects without `source.root`, import paths are prefixed with
 `gecko.local/` + the sanitized `name` from `gecko.json`:
 
 ```gecko
@@ -833,12 +833,20 @@ import utils from "gecko.local/myapp/src/utils"
 ```
 
 A path without that prefix fails in the backing build with
-`package myapp/src/greet is not in std (...)`, and running `gecko build` from a
-multi-package project without `.` fails with
-`no required module provides package gecko.local/myapp/...`. Use `gecko build .`
-and `gecko run .` for those projects. Put flags before the path:
-`gecko build -o out .` works; `gecko build . -o out` fails with
-`gecko: stat -o: no such file or directory`.
+`package myapp/src/greet is not in std (...)`. With
+`"source": { "root": "src" }`, `src` becomes the module root and short paths
+work instead:
+
+```gecko
+import services from "services"       // src/services/*.gk
+import utils from "util/helpers"      // src/util/helpers/*.gk
+```
+
+The manifest may also define `alias` keys whose values are fallback directory
+lists; `$root` expands to `source.root` (or to the manifest directory). The
+first existing target wins, and aliases take precedence over standard-library
+and dependency names. Relative (`./`, `../`), absolute and `..`-escaping import
+specifiers are rejected with a source diagnostic.
 
 ## Visibility and cross-package use
 

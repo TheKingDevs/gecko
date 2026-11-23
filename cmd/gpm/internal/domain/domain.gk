@@ -25,11 +25,17 @@ type Config struct {
 	Version         string            `json:"version"`
 	Description     string            `json:"description"`
 	Main            string            `json:"main"`
-	Type            string            `json:"type,omitempty"`
-	OutDir          string            `json:"outDir,omitempty"`
-	Scripts         map[string]string `json:"scripts"`
-	Dependencies    map[string]string `json:"dependencies,omitempty"`
-	DevDependencies map[string]string `json:"devDependencies,omitempty"`
+	Type            string              `json:"type,omitempty"`
+	OutDir          string              `json:"outDir,omitempty"`
+	Source          *SourceConfig       `json:"source,omitempty"`
+	Alias           map[string][]string `json:"alias,omitempty"`
+	Scripts         map[string]string   `json:"scripts"`
+	Dependencies    map[string]string   `json:"dependencies,omitempty"`
+	DevDependencies map[string]string   `json:"devDependencies,omitempty"`
+}
+
+type SourceConfig struct {
+	Root string `json:"root,omitempty"`
 }
 
 type Dependency struct {
@@ -122,6 +128,80 @@ func NormalizeType(typ *string, path string) error {
 	}
 }
 
+func pathEscapes(rel string) bool {
+	rel = filepath.ToSlash(rel)
+	if (rel == ".." || strings.HasPrefix(rel, "../") || strings.Contains(rel, "/../") || strings.HasSuffix(rel, "/..")) {
+		return true
+	}
+	return false
+}
+
+func NormalizeSource(cfg *Config, path string) error {
+	if (cfg.Source == nil) {
+		return nil
+	}
+	root := strings.TrimSpace(cfg.Source.Root)
+	if (root == "") {
+		return fmt.Errorf("invalid source.root in %s: use a relative directory", path)
+	}
+	if (filepath.IsAbs(root) || strings.HasPrefix(root, "/") || strings.Contains(root, ":")) {
+		return fmt.Errorf("invalid source.root %q in %s: use a relative directory", root, path)
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(strings.ReplaceAll(root, "\\", "/")))
+	base := filepath.Dir(path)
+	rel, err := filepath.Rel(base, filepath.Join(base, cleaned))
+	if (err != nil || pathEscapes(rel)) {
+		return fmt.Errorf("invalid source.root %q in %s: path escapes the project", root, path)
+	}
+	cfg.Source.Root = filepath.ToSlash(cleaned)
+	return nil
+}
+
+func aliasTargetPath(target string) string {
+	if (target == "$root") {
+		return "."
+	}
+	if (strings.HasPrefix(target, "$root/")) {
+		return strings.TrimPrefix(target, "$root/")
+	}
+	return target
+}
+
+func NormalizeAlias(cfg *Config, path string) error {
+	if (cfg.Alias == nil) {
+		return nil
+	}
+	normalized := map[string][]string{}
+	for (key, targets := range cfg.Alias) {
+		name := strings.TrimSpace(key)
+		if (name == "" || name == "." || strings.ContainsAny(name, "/\\") || strings.Contains(name, "..")) {
+			return fmt.Errorf("invalid alias %q in %s: use a short key without path separators", key, path)
+		}
+		if (len(targets) == 0) {
+			return fmt.Errorf("invalid alias %q in %s: provide at least one target", key, path)
+		}
+		if (_, duplicate := normalized[name]; duplicate) {
+			return fmt.Errorf("duplicate alias %q in %s: equivalent keys are not allowed", key, path)
+		}
+		values := []string{}
+		for (_, target := range targets) {
+			original := target
+			target = strings.TrimSpace(target)
+			if (target == "" || filepath.IsAbs(target) || strings.HasPrefix(target, "/") || strings.Contains(target, ":")) {
+				return fmt.Errorf("invalid target %q for alias %q in %s: use a relative directory", original, key, path)
+			}
+			cleaned := filepath.ToSlash(filepath.Clean(filepath.FromSlash(strings.ReplaceAll(aliasTargetPath(target), "\\", "/"))))
+			if (pathEscapes(cleaned)) {
+				return fmt.Errorf("invalid target %q for alias %q in %s: path escapes the project", original, key, path)
+			}
+			values = append(values, original)
+		}
+		normalized[name] = values
+	}
+	cfg.Alias = normalized
+	return nil
+}
+
 func FindConfig(start string) (string, *Config, error) {
 	dir, err := filepath.Abs(start)
 	if (err != nil) {
@@ -135,6 +215,12 @@ func FindConfig(start string) (string, *Config, error) {
 				return "", nil, fmt.Errorf("invalid %s: %w", path, err)
 			}
 			if (err := NormalizeType(&cfg.Type, path); err != nil) {
+				return "", nil, err
+			}
+			if (err := NormalizeSource(&cfg, path); err != nil) {
+				return "", nil, err
+			}
+			if (err := NormalizeAlias(&cfg, path); err != nil) {
 				return "", nil, err
 			}
 			return path, &cfg, nil

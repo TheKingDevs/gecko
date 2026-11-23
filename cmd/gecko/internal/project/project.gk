@@ -54,9 +54,67 @@ func ChooseModule(flagModule: string, cfg: *Config): string {
 		if (name == "") {
 			name = "gecko-app"
 		}
-		modulePath = "gecko.local/" + name
+		if (SourceRoot(cfg) != "") {
+			modulePath = name
+		} else {
+			modulePath = "gecko.local/" + name
+		}
 	}
 	return modulePath
+}
+
+func PathEscapes(rel: string): boolean {
+	rel = filepath.ToSlash(rel)
+	if (rel == ".." || strings.HasPrefix(rel, "../") || strings.Contains(rel, "/../") || strings.HasSuffix(rel, "/..")) {
+		return true
+	}
+	return false
+}
+
+func SourceRoot(cfg: *Config): string {
+	if (cfg.Source == null || cfg.Source.Root == "") {
+		return ""
+	}
+	return filepath.ToSlash(filepath.Clean(cfg.Source.Root))
+}
+
+func SourceRootAbs(configPath: string, cfg: *Config): string {
+	var root: string = SourceRoot(cfg)
+	if (root == "") {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(configPath), filepath.FromSlash(root))
+}
+
+// AliasDirs expands manifest aliases to absolute directories. base is the
+// generated module root: source.root when configured, otherwise the project
+// directory used by the build. Targets are checked by NormalizeAlias first.
+
+func AliasDirs(base: string, cfg: *Config): map[string][]string {
+	var result: map[string][]string = map[string][]string{}
+	if (cfg.Alias == null) {
+		return result
+	}
+	var key: string
+	for (key = range cfg.Alias) {
+		var dirs: []string = []string{}
+		var target: string
+		for (_, target = range cfg.Alias[key]) {
+			dirs = append(dirs, filepath.Clean(filepath.Join(base, filepath.FromSlash(aliasTargetPath(target)))))
+		}
+		result[key] = dirs
+	}
+	return result
+}
+
+func aliasTargetPath(target: string): string {
+	if (target == "$root") {
+		return "."
+	}
+	if (strings.HasPrefix(target, "$root/")) {
+		return strings.TrimPrefix(target, "$root/")
+	}
+	return target
 }
 
 func NormalizeDependencyVersion(version: string): string {
@@ -98,6 +156,12 @@ func FindConfig(start: string): (_gkret0: string, _gkret1: *Config, _gkret2: err
 			if (err = NormalizeType(&cfg.Type, path); err != null) {
 				return "", null, err
 			}
+			if (err = NormalizeSource(&cfg, path); err != null) {
+				return "", null, err
+			}
+			if (err = NormalizeAlias(&cfg, path); err != null) {
+				return "", null, err
+			}
 			return path, &cfg, null
 		}
 		if (!errors.Is(err, os.ErrNotExist)) {
@@ -127,6 +191,68 @@ func NormalizeType(typ: *string, path: string): error {
 	}
 }
 
+func NormalizeSource(cfg: *Config, path: string): error {
+	if (cfg.Source == null) {
+		return null
+	}
+	var root: string = strings.TrimSpace(cfg.Source.Root)
+	if (root == "") {
+		return fmt.Errorf("invalid source.root in %s: use a relative directory", path)
+	}
+	if (filepath.IsAbs(root) || strings.HasPrefix(root, "/") || strings.Contains(root, ":")) {
+		return fmt.Errorf("invalid source.root %q in %s: use a relative directory", root, path)
+	}
+	var cleaned: string = filepath.Clean(filepath.FromSlash(strings.ReplaceAll(root, "\\", "/")))
+	var base: string = filepath.Dir(path)
+	var rel: string
+	var err: error
+	rel, err = filepath.Rel(base, filepath.Join(base, cleaned))
+	if (err != null || PathEscapes(rel)) {
+		return fmt.Errorf("invalid source.root %q in %s: path escapes the project", root, path)
+	}
+	cfg.Source.Root = filepath.ToSlash(cleaned)
+	return null
+}
+
+func NormalizeAlias(cfg: *Config, path: string): error {
+	if (cfg.Alias == null) {
+		return null
+	}
+	var normalized: map[string][]string = map[string][]string{}
+	var key: string
+	for (key = range cfg.Alias) {
+		var name: string = strings.TrimSpace(key)
+		if (name == "" || name == "." || strings.ContainsAny(name, "/\\") || strings.Contains(name, "..")) {
+			return fmt.Errorf("invalid alias %q in %s: use a short key without path separators", key, path)
+		}
+		var targets: []string = cfg.Alias[key]
+		if (len(targets) == 0) {
+			return fmt.Errorf("invalid alias %q in %s: provide at least one target", key, path)
+		}
+		var duplicate: bool
+		if (_, duplicate = normalized[name]; duplicate) {
+			return fmt.Errorf("duplicate alias %q in %s: equivalent keys are not allowed", key, path)
+		}
+		var values: []string = []string{}
+		var target: string
+		for (_, target = range cfg.Alias[key]) {
+			var original: string = target
+			target = strings.TrimSpace(target)
+			if (target == "" || filepath.IsAbs(target) || strings.HasPrefix(target, "/") || strings.Contains(target, ":")) {
+				return fmt.Errorf("invalid target %q for alias %q in %s: use a relative directory", original, key, path)
+			}
+			var cleaned: string = filepath.ToSlash(filepath.Clean(filepath.FromSlash(strings.ReplaceAll(aliasTargetPath(target), "\\", "/"))))
+			if (PathEscapes(cleaned)) {
+				return fmt.Errorf("invalid target %q for alias %q in %s: path escapes the project", original, key, path)
+			}
+			values = append(values, original)
+		}
+		normalized[name] = values
+	}
+	cfg.Alias = normalized
+	return null
+}
+
 func DefaultBuildOutput(cwd: string, configPath: string, cfg: *Config): string {
 	var name: string = Sanitize(cfg.Name)
 	if (cfg.OutDir == "") {
@@ -151,9 +277,15 @@ interface Config {
 	Main: string `json:"main"`
 	Type: string `json:"type,omitempty"`
 	OutDir: string `json:"outDir,omitempty"`
+	Source: *SourceConfig `json:"source,omitempty"`
+	Alias: map[string][]string `json:"alias,omitempty"`
 	Scripts: map[string]string `json:"scripts"`
 	Dependencies: map[string]string `json:"dependencies"`
 	DevDependencies: map[string]string `json:"devDependencies"`
+}
+
+interface SourceConfig {
+	Root: string `json:"root,omitempty"`
 }
 
 interface Dependency {
@@ -179,6 +311,8 @@ const (
 	MainFile            = "main.gk"
 )
 
+export AliasDirs
+
 export ChooseModule
 
 export Config
@@ -199,12 +333,24 @@ export LockPathFor
 
 export MainFile
 
+export NormalizeAlias
+
 export NormalizeDependencyVersion
 
+export NormalizeSource
+
 export NormalizeType
+
+export PathEscapes
 
 export Sanitize
 
 export SortedDependencyNames
 
+export SourceConfig
+
 export SourceExtension
+
+export SourceRoot
+
+export SourceRootAbs

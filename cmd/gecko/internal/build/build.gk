@@ -157,11 +157,38 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 		return err__gk2_
 	}
 	var typed: bool = cfg.Type == "typed"
+	var sourceRoot: string = project.SourceRootAbs(configPath, cfg)
+	var sourceBase: string = cwd
+	var importBase: string = filepath.Dir(configPath)
+	if (sourceRoot != "") {
+		sourceBase = sourceRoot
+		importBase = sourceRoot
+	}
 	if (len(inputs) == 0) {
-		if (cfg.Main != "") {
+		if (sourceRoot != "") {
+			inputs = []string{sourceRoot}
+		} else if (cfg.Main != "") {
 			inputs = []string{cfg.Main}
 		} else {
 			inputs = []string{project.MainFile}
+		}
+	}
+	var aliases: map[string][]string = project.AliasDirs(importBase, cfg)
+	if (len(aliases) > 0) {
+		var aliasDirs: []string
+		for (_, aliasDirs = range aliases) {
+			var dir: string
+			for (_, dir = range aliasDirs) {
+				if (strings.Contains("/"+filepath.ToSlash(dir)+"/", "/packages/")) {
+					continue
+				}
+				var info: os.FileInfo
+				var infoErr: error
+				info, infoErr = os.Stat(dir)
+				if (infoErr == null && info.IsDir()) {
+					inputs = append(inputs, dir)
+				}
+			}
 		}
 	}
 	var lock: project.Lock = project.Lock{Dependencies: map[string]project.Dependency{}}
@@ -189,6 +216,11 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 		if (_, exists = lock.Dependencies[name]; !exists) {
 			lock.Dependencies[name] = dep
 		}
+	}
+	var dependencies: map[string]bool = map[string]bool{}
+	var dependencyName: string
+	for (dependencyName = range lock.Dependencies) {
+		dependencies[dependencyName] = true
 	}
 	var ext: string = project.SourceExtension
 	var sources: []string
@@ -268,16 +300,24 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 		}
 		namesByDir[dir__gk2] = names
 	}
+	var resolver: *frontend.ImportResolver = frontend.NewImportResolver(modulePath, importBase, sourceRoot != "", aliases, sources, dependencies)
 	var unit__gk2: SourceUnit
 	for (_, unit__gk2 = range units) {
-		var rel: string = sourcefs.RelativeSourcePath(unit__gk2.path, cwd)
+		if (sourceRoot != "") {
+			var relCheck: string
+			relCheck, err__gk2_ = filepath.Rel(sourceRoot, unit__gk2.path)
+			if (err__gk2_ != null || project.PathEscapes(relCheck)) {
+				return fmt.Errorf("source %q is outside source.root %q", unit__gk2.path, sourceRoot)
+			}
+		}
+		var rel: string = sourcefs.RelativeSourcePath(unit__gk2.path, sourceBase)
 		rel = strings.TrimSuffix(rel, ext) + ".go"
 		var destination: string = filepath.Join(work, filepath.FromSlash(rel))
 		if (err__gk2_ = os.MkdirAll(filepath.Dir(destination), 0o755); err__gk2_ != null) {
 			return err__gk2_
 		}
 		var translated: []byte
-		translated, err__gk2_ = translate.SourceWith(unit__gk2.data, unit__gk2.path, namesByDir[filepath.Dir(unit__gk2.path)], typed)
+		translated, err__gk2_ = translate.SourceWithImports(unit__gk2.data, unit__gk2.path, namesByDir[filepath.Dir(unit__gk2.path)], typed, resolver)
 		if (err__gk2_ != null) {
 			return err__gk2_
 		}
