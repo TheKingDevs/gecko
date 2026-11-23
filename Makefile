@@ -79,6 +79,15 @@ smoke: build
 		exit $$status
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Validating the native frontend test project...$(RESET)"
 	@if [ -x examples/native-frontend/check.sh ]; then examples/native-frontend/check.sh; fi
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking the self-hosted CLI uses native diagnostics...$(RESET)"
+	@if grep -q 'fmt\.' cmd/gecko/main.gk || grep -q 'import fmt from' cmd/gecko/main.gk; then \
+		echo 'cmd/gecko/main.gk still depends on fmt' >&2; \
+		exit 1; \
+	fi
+	@if ! grep -Eq '(print|println)\(os\.Stderr,' cmd/gecko/main.gk || ! grep -q 'quote(' cmd/gecko/main.gk; then \
+		echo 'cmd/gecko/main.gk is not using native stderr output' >&2; \
+		exit 1; \
+	fi
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Running the example suite...$(RESET)"
 	@examples/check.sh
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking gpm 1.0.0 and lazy manifest sections...$(RESET)"

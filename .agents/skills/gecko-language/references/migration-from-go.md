@@ -402,10 +402,13 @@ Do not over-correct the migration. These Go-looking pieces are valid Gecko
 - `go`, `defer`, channels, `<-`, `select`, `make`, `len`, `cap`, `append`,
   `copy`, `delete`, `close`, `panic`, `recover`, and Go's standard library.
 
-Only `print`, `println`, and `input` are rewritten by the Gecko frontend. The
-rest are Go universe names passed through to the backing compiler, which is why
-they keep their Go spelling. `min`, `max`, and `clear` are not documented or
-verified Gecko builtins. Slicing, type assertions, labels/`goto`, and a ternary
+Only `print`, `println`, `quote`, and `input` are rewritten by the Gecko
+frontend. `print`/`println` accept an optional leading writer (for example
+`println(os.Stderr, err)`), and `quote(x)` is the native replacement for
+`fmt.Sprintf("%q", x)`. The rest are Go universe names passed through to the
+backing compiler, which is why they keep their Go spelling. `min`, `max`, and
+`clear` are not documented or verified Gecko builtins. Slicing, type
+assertions, labels/`goto`, and a ternary
 outside `${...}` are also pass-through, but have no Gecko AST, diagnostic, or
 example coverage: do not introduce them in new code.
 

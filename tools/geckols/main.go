@@ -64,7 +64,7 @@ var builtinTypes = map[string]bool{
 
 var builtinFuncs = map[string]bool{
 	"append": true, "input": true, "len": true, "make": true,
-	"panic": true, "print": true, "println": true,
+	"panic": true, "print": true, "println": true, "quote": true,
 }
 
 type token struct {

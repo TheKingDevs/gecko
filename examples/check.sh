@@ -262,6 +262,35 @@ EOF
 		die "GkDoc typed-mode hint produced unexpected output: $output"
 }
 
+check_native_print() {
+	local project="$tmpdir/native-print"
+	new_project "$project" common
+	cat > "$project/main.gk" <<'EOF'
+package main
+
+import os from "os"
+
+func main() {
+	println(os.Stderr, `stderr ${quote("a\"b")}`)
+	println("stdout")
+}
+EOF
+
+	local stdout_output stderr_output
+	stdout_output="$(cd "$project" && "$gecko" run 2>/dev/null)" ||
+		die "native print failed: $stdout_output"
+	stderr_output="$(cd "$project" && "$gecko" run 2>&1 >/dev/null)" ||
+		die "native print failed: $stderr_output"
+	[[ "$stdout_output" == 'stdout' ]] ||
+		die "native print wrote unexpected stdout: $stdout_output"
+	[[ "$stderr_output" == 'stderr "a\"b"' ]] ||
+		die "native print wrote unexpected stderr: $stderr_output"
+
+	"$gecko" fmt "$project/main.gk" > "$project/formatted.gk"
+	diff -u "$project/main.gk" "$project/formatted.gk" ||
+		die 'the native print fixture is not formatted'
+}
+
 check_null_value_return() {
 	local project="$tmpdir/null-value-return"
 	new_project "$project" common
@@ -445,6 +474,17 @@ grep -q '^GKPROXY=' <<<"$env_output" || die 'gecko env is missing GKPROXY'
 help_output="$("$gecko" help 2>&1)"
 grep -q '^Commands:' <<<"$help_output" || die 'gecko help is missing commands'
 
+stdout_output="$("$gecko" help missing-topic 2>/dev/null || true)"
+stderr_output="$("$gecko" help missing-topic 2>&1 >/dev/null || true)"
+[[ -z "$stdout_output" ]] || die "help error wrote to stdout: $stdout_output"
+grep -Fxq 'gecko: no help for "missing-topic"' <<<"$stderr_output" ||
+	die "help error did not use native stderr/quote: $stderr_output"
+stdout_output="$("$gecko" missing-command 2>/dev/null || true)"
+stderr_output="$("$gecko" missing-command 2>&1 >/dev/null || true)"
+[[ -z "$stdout_output" ]] || die "unknown command wrote to stdout: $stdout_output"
+grep -Fxq 'gecko: unknown command "missing-command"' <<<"$stderr_output" ||
+	die "unknown command did not use native stderr/quote: $stderr_output"
+
 # Os exemplos pareados existem em typed/ (tipos explícitos) e common/
 # (inferência); os exemplos com sintaxe de tipo obrigatória ficam na raiz como
 # common_*.gk. A saída esperada fica compartilhada em expected/.
@@ -456,6 +496,7 @@ for stem in concurrency errors generics interfaces native_interface null_safety 
 	check_example "common_$stem.gk" common "$stem"
 done
 check_common_style
+check_native_print
 check_null_value_return
 check_local_package
 

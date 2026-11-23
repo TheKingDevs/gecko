@@ -68,7 +68,7 @@ Go *build files*, and Go *tooling*.
 | `GKOS`, `GKARCH`, `GKTOOLCHAIN`, `GKFLAGS`, ... | `GOOS`, `GOARCH`, `GOTOOLCHAIN`, `GOFLAGS`, ... |
 | ES-style imports (`import fmt from "fmt"`, `import { Sprintf } from "fmt"`), switch-shared `var` declarations before the first `case` | grouped, plain, or aliased Go-style imports (parenthesized blocks or quoted module paths after `import`), Go's `:=`, Go type syntax, Go-style unbraced `case`/`default` bodies, `public`/`private` case modifiers |
 | `new Person(...)`, `interface Point { X: number }` (PascalCase names) | lowercase interface/class declaration names, `type Point struct { X int }` (`struct` is not Gecko syntax) |
-| `print`, `println`, `input`, template strings | `fmt.Sprintf` used only because interpolation is unavailable |
+| `print`, `println`, `quote`, `input`, template strings, `print(os.Stderr, ...)` for stderr | `fmt.Sprintf` / `fmt.Fprintf` used only because interpolation or stderr output is "unavailable" |
 | `try`/`catch`/`finally`/`throw`, arrow functions | unbraced `=> expr`, `catch` without `try` |
 
 ### Go-looking constructs that ARE valid Gecko
@@ -433,7 +433,9 @@ nullable pointer, so value-type optionals are initialized with an address
 returns `new User(...)` and `null` infers the optional pointer result, so
 `var user = find(1)` needs no `?` annotation. Use `null` for the null literal —
 `nil` in Gecko source is rejected with a diagnostic. `print`/`println` render
-null values as `null`, never `<nil>`.
+null values as `null`, never `<nil>`. An optional leading writer sends output
+to stderr (`println(os.Stderr, err)`); `quote(x)` renders Go-style quoted text
+for diagnostics. Both are native — no `fmt` import or `eprint` keyword.
 
 ### 6. Export deliberately
 
@@ -551,9 +553,11 @@ println(`nested ${`hi ${name}`}`)       // nested hi Gecko
 The ternary form is available inside a template expression only, not as a
 general operator elsewhere. Empty `${}` is a syntax error.
 
-`print`, `println`, and `input` are native builtins; no import is needed.
-`input("prompt")` reads one full line and returns a string; the prompt is
-optional.
+`print`, `println`, `quote`, and `input` are native builtins; no import is
+needed. `input("prompt")` reads one full line and returns a string; the prompt
+is optional. `print`/`println` accept an optional leading writer, so
+`println(os.Stderr, err)` writes diagnostics to stderr. `quote(x)` renders
+`x` with Go-style quoting for those diagnostics.
 
 ### 10. Exceptions: `try` / `catch` / `finally` / `throw`
 
@@ -698,15 +702,20 @@ class fields and methods; `??` and `!` yield an untyped value in common mode.
 
 ### 16. Native builtins
 
-`print`, `println` and `input` are native and need no import. `input()` and
-`input("prompt")` read a full line and return a string. `fmt.Printf`/
-`fmt.Sprintf` are ordinary standard-library calls and remain callable, but
-template strings are the native interpolation mechanism:
+`print`, `println`, `quote` and `input` are native and need no import. `input()`
+and `input("prompt")` read a full line and return a string. `print`/`println`
+take an optional writer as their first argument (default: stdout), and
+`quote(x)` renders Go-style quoted text. `fmt.Printf`/`fmt.Sprintf` are
+ordinary standard-library calls and remain callable, but template strings are
+the native interpolation mechanism:
 
 ```gecko
+import os from "os"
+
 var name = input("name? ")
 println(`hello ${name}`)
 println(len("gecko"), 3 + 4)
+println(os.Stderr, `saved ${quote(name)}`)
 ```
 
 Other familiar functions (`len`, `cap`, `append`, `make`, `new`, `delete`,

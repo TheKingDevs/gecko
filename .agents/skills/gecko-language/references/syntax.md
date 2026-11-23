@@ -26,8 +26,11 @@ func main() {
   verified reference. Comments use `//`, `/* ... */`, and GkDoc `/** ... */`.
 - Every `.gk` file compiled by `gecko build` or `gecko run` must be valid Gecko
   syntax, including files copied from installed packages.
-- `print`, `println`, and `input` are native builtins; the example above uses
-  `fmt.Println` to show an ES default import of a standard-library package.
+- `print`, `println`, `input`, and `quote` are native builtins; the example
+  above uses `fmt.Println` to show an ES default import of a standard-library
+  package. `print`/`println` take an optional writer first argument, for
+  example `println(os.Stderr, err)`, and `quote(x)` renders Go-style quoted
+  text without `fmt.Sprintf("%q", x)`.
 
 ## Declarations and assignment
 
@@ -613,6 +616,7 @@ println(`${a + b}`)                       // 5
 println(`${"ab" + "cd"}`)                 // abcd
 println(`${a > b ? "big" : "small"}`)      // small
 println(`nested ${`hi ${name}`}`)          // nested hi Gecko
+println(`name = ${quote("Gecko")}`)        // name = "Gecko"
 ```
 
 The ternary form is available only inside a template expression. An empty
@@ -621,15 +625,20 @@ The ternary form is available only inside a template expression. An empty
 
 ## Native builtins and the Go bridge
 
-Only `print`, `println`, and `input` are rewritten by the Gecko frontend; no
-import is needed for them.
+Only `print`, `println`, `quote`, and `input` are rewritten by the Gecko
+frontend; no import is needed for them. An optional first writer argument
+redirects `print`/`println` output; `quote(x)` renders `x` with Go-style
+quoting.
 
 ```gecko
+import os from "os"
+
 func main() {
 	var name = input("Name: ")
 	var age = input()
 	println(`Hello, ${name}`)
 	println(`Age: ${age}`)
+	println(os.Stderr, `saved ${quote(name)}`)
 }
 ```
 

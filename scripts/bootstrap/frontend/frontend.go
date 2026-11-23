@@ -376,7 +376,7 @@ func gkGeckoWordColor(word string) string {
 		"error", "any", "void", "true", "false", "nil", "null": {
 		return gkColorBrightCyan
 	}
-	case "print", "println", "input", "len", "append", "make", "delete", "cap": {
+	case "print", "println", "quote", "input", "len", "append", "make", "delete", "cap": {
 		return gkColorBrightYellow
 	}
 	}

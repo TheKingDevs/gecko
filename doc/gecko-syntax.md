@@ -89,9 +89,15 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
   ignored. Semicolons inside `for (...;...;...)` headers keep their Go meaning.
   `gecko fmt` preserves terminators attached to statements and declarations;
   redundant empty semicolons are normalized away.
-- `print`, `println` and `input` are native. No `fmt` import is needed;
+- `print`, `println`, `input` and `quote` are native. No `fmt` import is needed;
   `input("prompt")` reads a full line from stdin and returns it as a string.
   The prompt is optional, so `input()` is also valid.
+- `print` and `println` accept an optional writer as the first argument, so
+  `print(os.Stderr, msg)` and `println(os.Stderr, err)` write diagnostics to
+  stderr without a new keyword. Without a writer they write to stdout. Any
+  value implementing `Write([]byte) (int, error)` can be the writer.
+- `quote(x)` renders a string with Go-style quoting and escaping; it is the
+  native replacement for `fmt.Sprintf("%q", x)` in diagnostics.
 - `print` and `println` accept template strings. Backtick strings with
   `${...}` interpolate values without `fmt.Printf` or `fmt.Sprintf`; a plain
   backtick string remains a raw string.
@@ -428,6 +434,16 @@ println(`${a + b}`)                        // 5
 println(`${"ab" + "cd"}`)                  // abcd
 println(`${a > b ? "big" : "small"}`)      // small
 println(`nested ${`hi ${name}`}`)          // nested hi Gecko
+println(`name = ${quote("Gecko")}`)        // name = "Gecko"
+```
+
+`quote` is useful when a template must show a value with its quotes and
+escapes, for example in a CLI diagnostic:
+
+```gecko
+import os from "os"
+
+println(os.Stderr, `gecko: unknown command ${quote(command)}`)
 ```
 
 The ternary form is available inside a template expression and selects one

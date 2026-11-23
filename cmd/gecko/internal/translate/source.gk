@@ -4,7 +4,9 @@
 
 // Package translate lowers emitted Gecko Go source: it applies the
 // cmd/gecko -> cmd/go rewrite rules and rewrites native builtins such as
-// print, println and input without asking the user to import helpers.
+// print, println, quote and input without asking the user to import helpers.
+// print and println accept an optional writer as first argument, so
+// print(os.Stderr, ...) needs no fmt.Fprintf in Gecko source.
 package translate
 
 import bytes from "bytes"
@@ -78,8 +80,10 @@ func builtinSuffix(filename: string): string {
 	return fmt.Sprintf("%x", hash)
 }
 
-// lowerBuiltins rewrites Gecko's native print, println and input calls to
-// backing Go runtime calls. The generated aliases need no import in .gk source.
+// lowerBuiltins rewrites Gecko's native print, println, quote and input calls
+// to backing Go runtime calls. The generated aliases need no import in .gk
+// source. A writer passed as the first print/println argument selects stderr
+// or any other io.Writer without introducing a new keyword.
 
 func lowerBuiltins(src: []byte, suffix: string): (_gkret0: []byte, _gkret1: bool, _gkret2: bool, _gkret3: error) {
 	var out: bytes.Buffer
@@ -115,6 +119,10 @@ func lowerBuiltins(src: []byte, suffix: string): (_gkret0: []byte, _gkret1: bool
 					}
 					usedFmt = true
 				}
+				case "quote": {
+					out.WriteString("_geckoQuote")
+					usedFmt = true
+				}
 				case "input": {
 					out.WriteString("_geckoInput_")
 					out.WriteString(suffix)
@@ -137,13 +145,28 @@ func lowerBuiltins(src: []byte, suffix: string): (_gkret0: []byte, _gkret1: bool
 	return out.Bytes(), usedFmt, usedInput, null
 }
 
-// nullPrintHelpers wires Gecko's print/println builtins to format nil values
-// as "null" instead of Go's "<nil>". Reflection is needed because a typed nil
-// pointer stored in an interface is not equal to a bare nil interface.
+// nullPrintHelpers wires Gecko's print/println/quote builtins to format nil
+// values as "null" instead of Go's "<nil>". A writer passed as the first
+// argument redirects the output; quote renders its argument with Go's %q
+// quoting rules. Reflection is needed because a typed nil pointer stored in an
+// interface is not equal to a bare nil interface.
 
 func nullPrintHelpers(suffix: string): string {
 	return (fmt.Sprintf(`
-func _geckoPrintArgs%s(args []any) {
+type _geckoWriteTarget%s interface {
+	Write(p []byte) (int, error)
+}
+
+func _geckoSplitWriter%s(args []any) (_geckoWriteTarget%s, []any) {
+	if (len(args) > 0) {
+		if w, ok := args[0].(_geckoWriteTarget%s); ok {
+			return w, args[1:]
+		}
+	}
+	return nil, args
+}
+
+func _geckoNormalizePrintArgs%s(args []any) {
 	for i, arg := range args {
 		if arg == nil {
 			args[i] = "null"
@@ -160,15 +183,29 @@ func _geckoPrintArgs%s(args []any) {
 }
 
 func _geckoPrint%s(args ...any) {
-	_geckoPrintArgs%s(args)
-	_geckoFmt.Print(args...)
+	w, rest := _geckoSplitWriter%s(args)
+	_geckoNormalizePrintArgs%s(rest)
+	if (w != nil) {
+		_geckoFmt.Fprint(w, rest...)
+		return
+	}
+	_geckoFmt.Print(rest...)
 }
 
 func _geckoPrintln%s(args ...any) {
-	_geckoPrintArgs%s(args)
-	_geckoFmt.Println(args...)
+	w, rest := _geckoSplitWriter%s(args)
+	_geckoNormalizePrintArgs%s(rest)
+	if (w != nil) {
+		_geckoFmt.Fprintln(w, rest...)
+		return
+	}
+	_geckoFmt.Println(rest...)
 }
-`, suffix, suffix, suffix, suffix, suffix))
+
+func _geckoQuote%s(v any) string {
+	return _geckoFmt.Sprintf("%%q", v)
+}
+`, suffix, suffix, suffix, suffix, suffix, suffix, suffix, suffix, suffix, suffix, suffix, suffix))
 }
 
 // nullSafetyHelpers emits the nil predicate used by lowered '?.', '??' and
@@ -308,6 +345,7 @@ func SourceWith(data: []byte, filename: string, names: *frontend.NameMap, typed:
 		var printerNames: *strings.Replacer = (strings.NewReplacer(
 			"_geckoPrintln", "_geckoPrintln"+suffix,
 			"_geckoPrint", "_geckoPrint"+suffix,
+			"_geckoQuote", "_geckoQuote"+suffix,
 		))
 		source = printerNames.Replace(source)
 		source += nullPrintHelpers(suffix)
