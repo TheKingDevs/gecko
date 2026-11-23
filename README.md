@@ -103,6 +103,7 @@ gpm add example.com/lib@v1.2.3             # adicionar uma versão específica
 gpm add example.com/lib@latest             # adicionar explicitamente a versão mais recente
 gpm add -D example.com/test@v1.0.0         # adicionar às devDependencies
 gpm install                               # instalar todos os pacotes declarados
+gpm i                                     # alias de install
 gpm install example.com/lib               # instalar um pacote, adicionando-o se necessário
 gpm install example.com/lib@v1.2.3         # adicionar ou mudar para uma versão específica
 gpm install example.com/lib@latest         # adicionar ou mudar para a versão mais recente
@@ -115,13 +116,14 @@ gpm search greet                          # buscar no registro completo de pacot
 gpm search --limit 50 --json greet        # resultados legíveis por máquinas
 gpm show example.com/greet                # mostrar um pacote travado ou em cache
 gpm info example.com/lib@v1.2.3            # mostrar metadados do registro
-gpm verify                                # verificar checksums e auditar vulnerabilidades conhecidas (OSV)
+gpm verify                                # verificar checksums e mostrar card de vulnerabilidades
+gpm audit                                 # auditar e corrigir vulnerabilidades conhecidas (OSV)
 gpm update example.com/lib                # mover um pacote para a versão mais recente
 gpm remove example.com/greet              # remover uma dependência
 gpm clean                                 # limpar o cache interno de pacotes
 ```
 
-Por padrão, os pacotes são instalados no projeto e registrados em `gecko.json`/`gecko-lock.json`. Adicione `-g` ou `--global` a `add`, `install`, `remove`, `list`, `show`, `verify` ou `clean` para trabalhar com pacotes do usuário:
+Por padrão, os pacotes são instalados no projeto e registrados em `gecko.json`/`gecko-lock.json`. Adicione `-g` ou `--global` a `add`, `install` (`i`), `remove`, `list`, `show`, `verify`, `audit` ou `clean` para trabalhar com pacotes do usuário:
 
 ```sh
 gpm add -g example.com/tool                # instalar para o usuário atual
@@ -129,6 +131,7 @@ gpm install -g                             # reinstalar todos os pacotes do usu�
 gpm list -g                                # listar pacotes do usuário
 gpm show -g example.com/tool               # inspecionar um pacote do usuário
 gpm verify -g                              # verificar checksums e vulnerabilidades dos pacotes do usuário
+gpm audit -g                               # auditar e corrigir vulnerabilidades dos pacotes do usuário
 gpm remove -g example.com/tool             # remover um pacote do usuário
 gpm clean -g                               # limpar o cache de pacotes do usuário
 ```
@@ -139,21 +142,26 @@ Os pacotes globais ficam no diretório Gecko do próprio usuário, com um `globa
 
 `gpm search` consulta o registro público completo de pacotes Go por meio da API JSON do pkg.go.dev, com resultados ordenados por relevância. Use `--limit` (até 100) e `--json` para scripts; `find`, `s` e `se` são aliases. `gpm info` usa o proxy de módulos Go e o banco de dados de checksums como registro de apoio do Gecko. Quando esses serviços estão inacessíveis, `gpm search` recorre ao índice de módulos e depois aos pacotes declarados, travados e em cache, `gpm info` recorre aos metadados travados e `gpm show` continua funcionando a partir do lockfile e do cache local. Os endpoints do registro, o diretório de cache (`.gecko/packages`) e o nome do lockfile (`gecko-lock.json`) são fixados pelo Gecko e não podem ser substituídos por um projeto.
 
-### Auditoria de vulnerabilidades
+### Verificação e auditoria
 
-`gpm verify` verifica checksums em cache e audita versões de registry travadas no OSV. O relatório mostra severidade, advisory/aliases, URL, resumo e `Fix: update to <versão>` quando disponível.
+`gpm verify` verifica checksums dos pacotes instalados/travados e mostra o card de vulnerabilidades conhecidas (OSV). `gpm audit` faz a auditoria e aplica correções automaticamente quando há versão corrigida disponível, atualizando manifesto/lockfile.
 
 ```sh
-gpm verify                  # projeto
-gpm verify <module>         # pacote específico
-gpm verify -g               # pacotes globais do usuário
+gpm verify                  # checksums + card de vulnerabilidades
+gpm verify <module>         # checksums + auditoria de pacote(s) específico(s)
+gpm verify -g               # checksums + auditoria globais do usuário
+
+gpm audit                   # auditar e corrigir vulnerabilidades do projeto
+gpm audit <module>          # auditar/corrigir pacote(s) específico(s)
+gpm audit -g                # auditar/corrigir pacotes globais do usuário
 ```
 
-Quando houver vulnerabilidade:
+Fluxo recomendado:
 
-1. Se houver fix: aplique `gpm add <module>@<versao-corrigida>` (ou `-D`/`-g` conforme o caso) ou `gpm update <module>` se a latest já corrigiu.
-2. Se não houver fix: avalie impacto, substitua/remova (`gpm remove <module>`) ou mitigue e acompanhe o advisory.
-3. Revalide com `gpm verify`.
+1. Rode `gpm verify` para ver checksums e o card de falhas/vulnerabilidades.
+2. Rode `gpm audit` para aplicar correções automaticamente.
+3. Se `gpm audit` reportar vulnerabilidade sem fix, avalie impacto, substitua/remova (`gpm remove <module>`) ou mitigue e acompanhe o advisory.
+4. Revalide com `gpm verify`.
 
 ### Builds multiplataforma
 

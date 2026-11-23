@@ -142,6 +142,7 @@ gpm add example.com/lib@v1.2.3             # add a specific version
 gpm add example.com/lib@latest             # add the latest version explicitly
 gpm add -D example.com/test@v1.0.0         # add to devDependencies
 gpm install                               # install every declared package
+gpm i                                     # alias for install
 gpm install example.com/lib               # install a package, adding it if needed
 gpm install example.com/lib@v1.2.3         # add or switch to a specific version
 gpm install example.com/lib@latest         # add or switch to the latest version
@@ -154,23 +155,25 @@ gpm search greet                          # search the full package registry
 gpm search --limit 50 --json greet        # machine-readable results
 gpm show example.com/greet                # show a locked/cached package
 gpm info example.com/lib@v1.2.3            # show registry metadata
-gpm verify                                # verify checksums and audit known vulnerabilities (OSV)
+gpm verify                                # verify checksums and show vulnerability report card
+gpm audit                                 # audit and fix known vulnerabilities (OSV)
 gpm update example.com/lib                # move a package to its latest version
 gpm remove example.com/greet              # drop a dependency
 gpm clean                                 # clear the internal package cache
 ```
 
 By default, packages are installed into the project and recorded in
-`gecko.json`/`gecko-lock.json`. Add `-g` or `--global` to `add`, `install`,
-`remove`, `list`, `show`, `verify` or `clean` to work with user-wide packages
-instead:
+`gecko.json`/`gecko-lock.json`. Add `-g` or `--global` to `add`, `install` (`i`),
+`remove`, `list`, `show`, `verify`, `audit` or `clean` to work with user-wide
+packages instead:
 
 ```sh
 gpm add -g example.com/tool                # install for the current user
 gpm install -g                             # reinstall all user-wide packages
 gpm list -g                                # list user-wide packages
 gpm show -g example.com/tool               # inspect a user-wide package
-gpm verify -g                              # verify user-wide checksums and vulnerabilities
+gpm verify -g                              # verify checksums and vulnerabilities for user-wide packages
+gpm audit -g                               # audit and fix vulnerabilities for user-wide packages
 gpm remove -g example.com/tool             # remove a user-wide package
 gpm clean -g                               # clear the user-wide package cache
 ```
@@ -196,21 +199,26 @@ metadata, and `gpm show` still works from the lockfile and local cache. The
 registry endpoints, cache directory (`.gecko/packages`) and lockfile name
 (`gecko-lock.json`) are fixed by Gecko and cannot be overridden by a project.
 
-### Vulnerability auditing
+### Verification and auditing
 
-`gpm verify` checks cached checksums and audits locked registry versions against OSV. Reports include severity, advisory ID/aliases, URL, summary, and `Fix: update to <version>` when available.
+`gpm verify` verifies cached/locked package checksums and shows the known-vulnerability report card (OSV). `gpm audit` audits and automatically applies fixes when a patched version is available, updating the manifest/lockfile.
 
 ```sh
-gpm verify                  # project
-gpm verify <module>         # specific package(s)
-gpm verify -g               # user-wide packages
+gpm verify                  # checksums + vulnerability report card
+gpm verify <module>         # checksums + audit for specific package(s)
+gpm verify -g               # checksums + audit for user-wide packages
+
+gpm audit                   # audit and fix project vulnerabilities
+gpm audit <module>          # audit/fix specific package(s)
+gpm audit -g                # audit/fix user-wide packages
 ```
 
-When a vulnerability is found:
+Recommended flow:
 
-1. If a fix exists: apply `gpm add <module>@<fixed-version>` (add `-D`/`-g` as needed) or `gpm update <module>` if latest is fixed.
-2. If no fix exists: assess impact, replace/remove (`gpm remove <module>`), or mitigate and track the advisory.
-3. Re-run `gpm verify`.
+1. Run `gpm verify` to see checksums and the vulnerability/failure card.
+2. Run `gpm audit` to apply available fixes automatically.
+3. If `gpm audit` reports vulnerabilities with no fix, assess impact, replace/remove (`gpm remove <module>`), or mitigate and track the advisory.
+4. Re-run `gpm verify`.
 
 ### Cross-Platform Builds
 

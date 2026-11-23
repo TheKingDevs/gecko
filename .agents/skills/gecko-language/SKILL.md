@@ -835,12 +835,13 @@ gecko run .
 gpm add example.com/lib                 # latest
 gpm add example.com/lib@v1.2.3         # pinned
 gpm add "example.com/lib=./local-lib"  # local directory
-gpm install                            # restore declared packages
-gpm verify                             # checksum + OSV vulnerability audit
+gpm install                            # restore declared packages; alias: gpm i
+gpm verify                             # verify checksums + vulnerability card
+gpm audit                              # audit and auto-fix vulnerabilities (OSV)
 gpm update example.com/lib             # move to latest
 ```
 
-When `gpm verify` reports vulnerabilities: check severity/advisory/fix; apply `gpm add <module>@<fixed>` or `gpm update <module>` (use `-D`/`-g` as needed); if no fix, assess/replace/remove/mitigate; re-run `gpm verify`.
+When `gpm verify` reports vulnerabilities, run `gpm audit` to auto-apply available fixes. If no fix is available, assess/replace/remove/mitigate and re-run `gpm verify`.
 
 ### After a diagnostic
 

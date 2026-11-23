@@ -981,6 +981,7 @@ func runVerify(args: []string): error {
 		names__gk2 = args
 	}
 	var verifyReport = report.NewVerifyReport(len(names__gk2), false)
+	var targets = []domain.VulnerabilityTarget{}
 	var rawName: string
 	for (_, rawName = range names__gk2) {
 		var name = rawName
@@ -996,23 +997,30 @@ func runVerify(args: []string): error {
 		verifyReport.Start(name)
 		if (dep.Path == "") {
 			verifyReport.Recorded(name)
-			continue
+		} else {
+			var err__gk3______: error
+			if (_, err__gk3______ = os.Stat(dep.Path); errors.Is(err__gk3______, os.ErrNotExist)) {
+				return fmt.Errorf("package %q is not installed; run 'gpm install'", name)
+			}
+			var sum, err__gk4____ = store.HashDir(dep.Path)
+			if (err__gk4____ != null) {
+				return err__gk4____
+			}
+			if (sum != dep.Sum) {
+				return fmt.Errorf("checksum mismatch for %s: got %s, want %s", name, sum, dep.Sum)
+			}
+			verifyReport.OK(name)
 		}
-		var err__gk3______: error
-		if (_, err__gk3______ = os.Stat(dep.Path); errors.Is(err__gk3______, os.ErrNotExist)) {
-			return fmt.Errorf("package %q is not installed; run 'gpm install'", name)
+		var target: domain.VulnerabilityTarget
+		var okTarget: bool
+		if (target, okTarget = vulnerabilityTarget(name, dep); okTarget) {
+			targets = append(targets, target)
 		}
-		var sum, err__gk4____ = store.HashDir(dep.Path)
-		if (err__gk4____ != null) {
-			return err__gk4____
-		}
-		if (sum != dep.Sum) {
-			return fmt.Errorf("checksum mismatch for %s: got %s, want %s", name, sum, dep.Sum)
-		}
-		verifyReport.OK(name)
 	}
-	verifyReport.Finish(null)
-	return null
+	var vulns, auditErr = registry.FetchVulnerabilities(targets)
+	verifyReport.Finish(auditErr)
+	report.PrintAuditReport(vulns, len(targets), auditErr)
+	return auditErr
 }
 
 func runAudit(args: []string): error {
@@ -1052,7 +1060,7 @@ func runAudit(args: []string): error {
 			targets = append(targets, target)
 		}
 	}
-	return auditVulnerabilities(targets)
+	return auditAndFixVulnerabilities(configPath, cfg, &lock, store.CacheRoot(configPath), targets, false)
 }
 
 func vulnerabilityTarget(name: string, dep: domain.Dependency): (_gkret0: domain.VulnerabilityTarget, _gkret1: bool) {
@@ -1070,6 +1078,116 @@ func auditVulnerabilities(targets: []domain.VulnerabilityTarget): error {
 	var vulns, err = registry.FetchVulnerabilities(targets)
 	report.PrintAuditReport(vulns, len(targets), err)
 	return err
+}
+
+func pickAuditFix(vulns: []domain.Vulnerability): string {
+	var fix = ""
+	var vuln: domain.Vulnerability
+	for (_, vuln = range vulns) {
+		if (vuln.FixVersion == "") {
+			return ""
+		}
+		if (fix == "" || vuln.FixVersion > fix) {
+			fix = vuln.FixVersion
+		}
+	}
+	return fix
+}
+
+func auditAndFixVulnerabilities(configPath: string, cfg: *domain.Config, lock: *domain.Lock, cache: string, targets: []domain.VulnerabilityTarget, global: bool): error {
+	if (len(targets) == 0) {
+		fmt.Println(report.AuditPaint(report.ColorGreen, "✔ No auditable registry packages found"))
+		return null
+	}
+	var vulns, err = registry.FetchVulnerabilities(targets)
+	if (err != null) {
+		return err
+	}
+	if (len(vulns) == 0) {
+		fmt.Println(report.AuditPaint(report.ColorGreen, "✔ No known vulnerabilities found"))
+		return null
+	}
+	var byPkg = map[string][]domain.Vulnerability{}
+	var vuln: domain.Vulnerability
+	for (_, vuln = range vulns) {
+		byPkg[vuln.Package] = append(byPkg[vuln.Package], vuln)
+	}
+	var names = []string{}
+	var name: string
+	for (name = range byPkg) {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var fixCount = 0
+	var name__gk2: string
+	for (_, name__gk2 = range names) {
+		var fix = pickAuditFix(byPkg[name__gk2])
+		var dep, _, ok = domain.LockedDependencyInfo(lock, name__gk2)
+		if (ok && fix != "" && fix != dep.Version) {
+			fixCount++
+		}
+	}
+	var progress = report.NewAuditFixReport(fixCount)
+	if (fixCount == 0) {
+		fmt.Println(report.AuditPaint(report.ColorYellow, "⚠ Vulnerabilities found, but no automatic fixes are available"))
+	}
+	var changed = false
+	var unresolved = []string{}
+	for (_, name = range names) {
+		var pkgVulns = byPkg[name]
+		var fix = pickAuditFix(pkgVulns)
+		var dep, depDev, ok = domain.LockedDependencyInfo(lock, name)
+		if (!ok) {
+			unresolved = append(unresolved, name+" (not locked)")
+			continue
+		}
+		if (fix == "") {
+			progress.Skip(name+"@"+dep.Version, "no fix available")
+			unresolved = append(unresolved, name+"@"+dep.Version+" (no fix available)")
+			continue
+		}
+		if (fix == dep.Version) {
+			continue
+		}
+		progress.Start(name, dep.Version, fix)
+		var newDep, resolveErr = resolvePackage(name, fix, dep.Source)
+		if (resolveErr != null) {
+			progress.Fail(name, resolveErr.Error())
+			unresolved = append(unresolved, name+" ("+resolveErr.Error()+")")
+			continue
+		}
+		var installErr = installDependency(cache, name, &newDep)
+		if (installErr != null) {
+			progress.Fail(name, installErr.Error())
+			unresolved = append(unresolved, name+" ("+installErr.Error()+")")
+			continue
+		}
+		if (!global) {
+			var cfgDeps = domain.ConfigDependencies(cfg, depDev)
+			cfgDeps[name] = fix
+		}
+		domain.SetLockedDependency(lock, name, newDep, depDev)
+		changed = true
+		progress.Fixed(name, fix)
+	}
+	if (changed) {
+		var writeErr: error
+		if (global) {
+			writeErr = store.WriteGlobalLock(*lock)
+		} else {
+			if (writeErr = domain.WriteJSON(configPath, cfg); writeErr == null) {
+				writeErr = domain.WriteJSON(domain.LockPathFor(configPath), *lock)
+			}
+		}
+		if (writeErr != null) {
+			return writeErr
+		}
+	}
+	progress.Finish()
+	if (len(unresolved) > 0) {
+		return fmt.Errorf("audit: unresolved vulnerabilities: %s", strings.Join(unresolved, "; "))
+	}
+	return null
 }
 
 func runClean(args: []string): error {
@@ -1368,6 +1486,7 @@ func verifyGlobalDependencies(names: []string): error {
 		names = domain.AllLockedNames(&lock)
 	}
 	var verifyReport = report.NewVerifyReport(len(names), true)
+	var targets = []domain.VulnerabilityTarget{}
 	var raw: string
 	for (_, raw = range names) {
 		var name = raw
@@ -1383,23 +1502,30 @@ func verifyGlobalDependencies(names: []string): error {
 		verifyReport.Start(name)
 		if (dep.Path == "") {
 			verifyReport.Recorded(name)
-			continue
+		} else {
+			var err__gk2___________________: error
+			if (_, err__gk2___________________ = os.Stat(dep.Path); errors.Is(err__gk2___________________, os.ErrNotExist)) {
+				return fmt.Errorf("package %q is not installed globally; run 'gpm install -g %s'", name, name)
+			}
+			var sum, err__gk3__________ = store.HashDir(dep.Path)
+			if (err__gk3__________ != null) {
+				return err__gk3__________
+			}
+			if (sum != dep.Sum) {
+				return fmt.Errorf("checksum mismatch for %s: got %s, want %s", name, sum, dep.Sum)
+			}
+			verifyReport.OK(name)
 		}
-		var err__gk2___________________: error
-		if (_, err__gk2___________________ = os.Stat(dep.Path); errors.Is(err__gk2___________________, os.ErrNotExist)) {
-			return fmt.Errorf("package %q is not installed globally; run 'gpm install -g %s'", name, name)
+		var target: domain.VulnerabilityTarget
+		var okTarget: bool
+		if (target, okTarget = vulnerabilityTarget(name, dep); okTarget) {
+			targets = append(targets, target)
 		}
-		var sum, err__gk3__________ = store.HashDir(dep.Path)
-		if (err__gk3__________ != null) {
-			return err__gk3__________
-		}
-		if (sum != dep.Sum) {
-			return fmt.Errorf("checksum mismatch for %s: got %s, want %s", name, sum, dep.Sum)
-		}
-		verifyReport.OK(name)
 	}
-	verifyReport.Finish(null)
-	return null
+	var vulns, auditErr = registry.FetchVulnerabilities(targets)
+	verifyReport.Finish(auditErr)
+	report.PrintAuditReport(vulns, len(targets), auditErr)
+	return auditErr
 }
 
 func auditGlobalDependencies(names: []string): error {
@@ -1429,7 +1555,16 @@ func auditGlobalDependencies(names: []string): error {
 			targets = append(targets, target)
 		}
 	}
-	return auditVulnerabilities(targets)
+	var cache, cacheErr = store.GlobalCacheRoot()
+	if (cacheErr != null) {
+		return cacheErr
+	}
+	var lockPath, lockPathErr = store.GlobalLockPath()
+	if (lockPathErr != null) {
+		return lockPathErr
+	}
+	var empty = &domain.Config{}
+	return auditAndFixVulnerabilities(lockPath, empty, &lock, cache, targets, true)
 }
 
 func cleanGlobalCache(): error {

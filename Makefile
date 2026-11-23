@@ -198,13 +198,12 @@ smoke: build
 		(cd "$$tmpdir" && \
 			"$(abspath $(GPM))" init >/dev/null && \
 			output="$$("$(abspath $(GPM))" add "example.com/tool=./lib")" && \
-			printf '%s\n' "$$output" | grep -q '^Progress .* resolved 1  reused 0  downloaded 1' && \
 			printf '%s\n' "$$output" | grep -F -q 'Packages: +1' && \
 			printf '%s\n' "$$output" | grep -F -q '+ example.com/tool' && \
 			printf '%s\n' "$$output" | grep -q '^dependencies:$$' && \
 			printf '%s\n' "$$output" | grep -q 'Done in .* using gpm v1.0.0$$' && \
 			output="$$(GPM_COLOR=always "$(abspath $(GPM))" install example.com/tool=./lib)" && \
-			printf '%s\n' "$$output" | grep -q "$$(printf '\033\[1m\033\[36mProgress')" && \
+			printf '%s\n' "$$output" | grep -q "$$(printf '\033\[1m\033\[36mPackages: +1')" && \
 			printf '%s\n' "$$output" | grep -F -q "$$(printf '\033[32m')" && \
 			printf '%s\n' "$$output" | grep -F -q 'Done in' && \
 			output="$$("$(abspath $(GPM))" install)" && \
@@ -236,7 +235,7 @@ smoke: build
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
-	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking gpm verify vulnerability audit...$(RESET)"
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking gpm verify and audit...$(RESET)"
 	@tmpdir="$${TMPDIR:-/tmp}/gpm-audit-smoke-$$$$"; \
 		mkdir -p "$$tmpdir/home"; \
 		(cd "$$tmpdir" && \
@@ -247,10 +246,16 @@ smoke: build
 				printf '%s\n' "$$output" | grep -q 'gpm: github.com/gin-gonic/gin registry checksum recorded' && \
 				if printf '%s\n' "$$output" | grep -q 'Checked 1 registry package(s) with OSV'; then \
 					printf '%s\n' "$$output" | grep -q '╭' && \
+					printf '%s\n' "$$output" | grep -q 'vulnerabilities found'; \
+				fi && \
+				output="$$(HOME="$$tmpdir/home" "$(abspath $(GPM))" audit 2>&1)" && \
+				if printf '%s\n' "$$output" | grep -q 'Checked 1 registry package(s) with OSV'; then \
+					printf '%s\n' "$$output" | grep -q '╭' && \
 					printf '%s\n' "$$output" | grep -q 'vulnerabilities found' && \
 					printf '%s\n' "$$output" | grep -q 'Package:  github.com/gin-gonic/gin@v1.3.0' && \
 					printf '%s\n' "$$output" | grep -q 'Severity:' && \
-					printf '%s\n' "$$output" | grep -q 'Advisory: '; \
+					printf '%s\n' "$$output" | grep -q 'Advisory: ' && \
+					printf '%s\n' "$$output" | grep -Eq 'Audit fixes applied|Updated github.com/gin-gonic/gin@'; \
 				else \
 					echo 'gpm: audit smoke skipped (advisory service unavailable)'; \
 				fi; \

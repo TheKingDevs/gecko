@@ -18,12 +18,11 @@ reports `Lockfile is up to date` and `Already up to date`. Run
 cached packages as a local fallback when a project is present and the registry
 is unavailable.
 
-`gpm verify` now audits locked registry versions against the OSV advisory
-database after checking checksums. Local, source-checked and placeholder
-versions are skipped because they have no meaningful public advisory lookup.
-Results are printed in a boxed summary with severity, fixed version and
-advisory link. Advisory lookups are best effort: checksum verification still
-succeeds when OSV is unavailable, and a warning is included in the report.
+`gpm verify` verifies cached package checksums and shows the OSV vulnerability
+report card. `gpm audit` audits locked registry versions against the OSV
+advisory database and automatically applies available fixes, updating
+`gecko.json`/`gecko-lock.json`. `gpm install` also accepts the `i` alias
+(`gpm i`).
 
 ### Gecko command {#go-command}
 
