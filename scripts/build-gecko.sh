@@ -18,7 +18,7 @@ cp "$project_root/scripts/gkbuild.go" "$work_dir/tools/gkbuild/main.go"
 cp -R "$project_root/scripts/bootstrap/frontend" "$work_dir/scripts/bootstrap/frontend"
 cp -R "$project_root/scripts/bootstrap/syntax" "$work_dir/scripts/bootstrap/syntax"
 
-printf 'module gecko.local/bootstrap\n\ngo 1.26\n' > "$work_dir/go.mod"
+printf 'module gecko\n\ngo 1.26\n' > "$work_dir/go.mod"
 
 cd "$work_dir"
 go_binary="$(command -v go)"

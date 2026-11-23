@@ -5,6 +5,7 @@
 - Gecko is a reskinned fork of the Go toolchain. Most of `src/` is Go source with mechanically renamed identifiers (`.gk` files, `gkroot`, `cmd/gecko`, `internal/gk*`). Do not "fix" those renames.
 - The CLI sources under `cmd/gecko/` and `cmd/gpm/` are native Gecko now. `scripts/build-gecko.sh` lowers them with the frozen frontend seed (`scripts/gkbuild.go` + `scripts/bootstrap/`) and builds the generated Go in a temp dir with a throwaway `go.mod`.
 - `scripts/bootstrap/frontend/` and `scripts/bootstrap/syntax/` are frozen bootstrap helpers used by `gkbuild`; they are not user-facing examples.
+- The CLI sources import each other as `gecko/cmd/...`: `scripts/build-gecko.sh` builds them in a throwaway module named `gecko`. Keep user-project `gecko.local/<name>/...` resolution in `project.gk` unchanged.
 - The final binaries are built with `go` from **PATH**, not the vendored `.bootstrap/go/bin/go`.
 - There is no root `go.mod` or `go.work`; `go test ./...` from the repo root does not work.
 

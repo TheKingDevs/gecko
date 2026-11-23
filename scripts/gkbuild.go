@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"gecko.local/bootstrap/scripts/bootstrap/frontend"
+	"gecko/scripts/bootstrap/frontend"
 )
 
 type sourceUnit struct {
