@@ -83,50 +83,34 @@ check_local_package() {
 		die "lib/greet.gk is not formatted"
 }
 
-check_source_root() {
-	local project="$tmpdir/source-root"
+check_source_imports() {
+	local project="$tmpdir/source-imports"
 	mkdir -p "$project"
-	cp -R source-root/. "$project/"
+	cp -R source-imports/. "$project/"
 
 	local actual
 	actual="$(cd "$project" && "$gecko" run 2>&1)" ||
-		die "source-root project failed to run: $actual"
-	diff -u "expected/source_root.txt" <(printf '%s\n' "$actual") ||
-		die "source-root project produced unexpected output"
+		die "source-imports project failed to run: $actual"
+	diff -u "expected/source_imports.txt" <(printf '%s\n' "$actual") ||
+		die "source-imports project produced unexpected output"
 
-	# source.root is relative to gecko.json, not the current directory.
+	# source.root is resolved from gecko.json, not from the current directory.
 	actual="$(cd "$project/src" && "$gecko" run 2>&1)" ||
-		die "source-root project failed to run from a subdirectory: $actual"
-	diff -u "expected/source_root.txt" <(printf '%s\n' "$actual") ||
-		die "source-root project produced unexpected output from a subdirectory"
+		die "source-imports project failed to run from a subdirectory: $actual"
+	diff -u "expected/source_imports.txt" <(printf '%s\n' "$actual") ||
+		die "source-imports project produced unexpected output from a subdirectory"
 
 	local file formatted
-	for file in src/config.gk src/models/user.gk src/cmd/app/main.gk dep_main.gk; do
-		formatted="$tmpdir/source-root-$(printf '%s' "$file" | tr / -).formatted"
+	for file in src/config.gk src/models/user.gk src/model/user/user.gk src/cmd/app/main.gk dep_main.gk module_main.gk; do
+		formatted="$tmpdir/source-imports-$(printf '%s' "$file" | tr / -).formatted"
 		"$gecko" fmt "$project/$file" > "$formatted" ||
 			die "$file is not valid Gecko"
 		diff -u "$project/$file" "$formatted" ||
 			die "$file is not formatted"
 	done
 
-	# With source.root configured, the legacy local prefix is no longer the
-	# project import scheme and must fail instead of being silently accepted.
-	sed 's|pgk/models|gecko.local/pgk/src/models|' "$project/src/cmd/app/main.gk" > "$project/src/cmd/app/main.legacy.gk"
-	mv "$project/src/cmd/app/main.legacy.gk" "$project/src/cmd/app/main.gk"
-	local stdout stderr status
-	set +e
-	stdout="$(cd "$project" && "$gecko" build 2>"$tmpdir/source-root.stderr")"
-	status=$?
-	set -e
-	stderr="$(cat "$tmpdir/source-root.stderr")"
-	[[ $status -ne 0 ]] || die 'legacy gecko.local import was accepted with source.root'
-	[[ -z "$stdout" ]] || die "build wrote to stdout: $stdout"
-	grep -Fq 'gecko.local/pgk/src/models' <<<"$stderr" ||
-		die "legacy import failure did not name the import: $stderr"
-
-	# gpm rewrites gecko.json after dependency changes; source.root must survive
-	# and a normal module import must still work beside the local prefix.
-	cp -R source-root/. "$project/"
+	# gpm rewrites gecko.json after dependency changes; source, alias and their
+	# $root targets must survive verbatim.
 	mkdir -p "$project/lib"
 	cp lib/greet.gk "$project/lib/greet.gk"
 	(cd "$project" && "$gpm" add "example.com/greet=./lib" >/dev/null)
@@ -135,39 +119,229 @@ import json, sys
 with open(sys.argv[1]) as f:
     data = json.load(f)
 assert data["source"]["root"] == "src", data
+assert data["alias"]["@root"] == ["$root"], data
+assert data["alias"]["@models"] == ["$root/legacy", "$root/models"], data
 PY
+
+	# A module dependency keeps its own path beside the local short imports.
 	cp "$project/dep_main.gk" "$project/src/cmd/app/main.gk"
 	actual="$(cd "$project" && "$gecko" run 2>&1)" ||
-		die "source-root project with a module import failed to run: $actual"
-	diff -u "expected/source_root_dep.txt" <(printf '%s\n' "$actual") ||
-		die "source-root project with a module import produced unexpected output"
+		die "source-imports project with a module import failed to run: $actual"
+	diff -u "expected/source_imports_dep.txt" <(printf '%s\n' "$actual") ||
+		die "source-imports project with a module import produced unexpected output"
+
+	# -module changes the generated module path and local import resolution.
+	cp "$project/module_main.gk" "$project/src/cmd/app/main.gk"
+	actual="$(cd "$project" && "$gecko" run -module custom 2>&1)" ||
+		die "source-imports project with -module failed to run: $actual"
+	diff -u "expected/source_imports_module.txt" <(printf '%s\n' "$actual") ||
+		die "source-imports project with -module produced unexpected output"
+
+	# The same program written in Go must produce the same result.
+	if command -v go >/dev/null 2>&1; then
+		local reference="$tmpdir/source-imports-reference"
+		mkdir -p "$reference"
+		cp -R source-imports/reference/. "$reference/"
+		actual="$(cd "$reference" && go run ./cmd/app 2>&1)" ||
+			die "Go reference failed to run: $actual"
+		diff -u "expected/source_imports.txt" <(printf '%s\n' "$actual") ||
+			die "Gecko and Go syntax produced different results"
+	fi
 }
 
-check_invalid_source_root() {
-	local label root expected
-	for label in empty absolute escape; do
+check_alias_without_root() {
+	local project="$tmpdir/alias-only"
+	mkdir -p "$project/lib"
+	cp -R alias-only/. "$project/"
+	cp lib/greet.gk "$project/lib/greet.gk"
+
+	local actual
+	actual="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "alias-only project failed to run: $actual"
+	diff -u "expected/alias_only.txt" <(printf '%s\n' "$actual") ||
+		die "alias-only project produced unexpected output"
+
+	"$gecko" fmt "$project/main.gk" > "$tmpdir/alias-only.formatted" ||
+		die "alias-only/main.gk is not valid Gecko"
+	diff -u "$project/main.gk" "$tmpdir/alias-only.formatted" ||
+		die "alias-only/main.gk is not formatted"
+}
+
+check_alias_collisions() {
+	local project="$tmpdir/alias-collision"
+	mkdir -p "$project"
+	cp -R alias-collision/. "$project/"
+
+	local file formatted
+	for file in main.gk localstrings/strings.gk localgreet/greet.gk dep/greet.gk; do
+		formatted="$tmpdir/alias-collision-$(printf '%s' "$file" | tr / -).formatted"
+		"$gecko" fmt "$project/$file" > "$formatted" ||
+			die "$file is not valid Gecko"
+		diff -u "$project/$file" "$formatted" ||
+			die "$file is not formatted"
+	done
+
+	(cd "$project" && "$gpm" add "greet=./dep" >/dev/null)
+	python3 - "$project/gecko.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+assert data["alias"]["strings"] == ["$root/localstrings"], data
+assert data["alias"]["greet"] == ["$root/localgreet"], data
+PY
+
+	local actual
+	actual="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "alias-collision project failed to run: $actual"
+	diff -u "expected/alias_collision.txt" <(printf '%s\n' "$actual") ||
+		die "aliases did not take precedence over stdlib and dependency names"
+
+	python3 - "$project/gecko.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+del data["alias"]
+with open(sys.argv[1], "w") as f:
+    json.dump(data, f, indent=2)
+PY
+	actual="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "alias-collision project failed to run without aliases: $actual"
+	diff -u "expected/alias_collision_plain.txt" <(printf '%s\n' "$actual") ||
+		die "stdlib and dependency names changed without aliases"
+}
+
+check_multiple_main_packages() {
+	local project="$tmpdir/multiple-main"
+	mkdir -p "$project/src/cmd/app" "$project/src/cmd/other"
+	cat > "$project/gecko.json" <<'JSON'
+{
+  "name": "multiple-main",
+  "version": "1.0.0",
+  "description": "Two main packages.",
+  "main": "src/cmd/app/main.gk",
+  "type": "common",
+  "source": { "root": "src" },
+  "scripts": {}
+}
+JSON
+	cat > "$project/src/cmd/app/main.gk" <<'EOF'
+package main
+
+func main() {
+	println("a")
+}
+EOF
+	cat > "$project/src/cmd/other/main.gk" <<'EOF'
+package main
+
+func main() {
+	println("b")
+}
+EOF
+
+	local stdout status
+	set +e
+	stdout="$(cd "$project" && "$gecko" build 2>"$tmpdir/multiple-main.stderr")"
+	status=$?
+	set -e
+	[[ $status -ne 0 ]] || die "gecko accepted two main packages"
+	[[ -z "$stdout" ]] || die "gecko wrote two-main failure to stdout: $stdout"
+	grep -Fq "found 2 main packages" "$tmpdir/multiple-main.stderr" ||
+		die "gecko did not report two main packages: $(cat "$tmpdir/multiple-main.stderr")"
+}
+
+check_invalid_import_specifiers() {
+	local label spec
+	for label in dot dot-dot absolute escape backslash; do
 		case "$label" in
-		empty)
-			root='{}'
-			expected='use a relative directory'
+		dot)
+			spec="./config"
+			;;
+		dot-dot)
+			spec="../config"
 			;;
 		absolute)
-			root="{\"root\": \"$tmpdir/outside\"}"
-			expected='use a relative directory'
+			spec="/tmp/config"
 			;;
 		escape)
-			root='{"root": "../outside"}'
-			expected='path escapes the project'
+			spec="model/../config"
+			;;
+		backslash)
+			spec='model\\user'
 			;;
 		esac
-		local project="$tmpdir/invalid-source-root-$label"
+		local project="$tmpdir/invalid-import-$label"
 		new_project "$project"
-		python3 - "$project/gecko.json" "$root" <<'PY'
+		printf 'package main\n\nimport x from "%s"\n\nfunc main() {\n\tprintln("x")\n}\n' "$spec" > "$project/main.gk"
+
+		local stdout status
+		set +e
+		stdout="$(cd "$project" && "$gecko" build 2>"$tmpdir/invalid-import.stderr")"
+		status=$?
+		set -e
+		[[ $status -ne 0 ]] || die "gecko accepted import $spec"
+		[[ -z "$stdout" ]] || die "gecko wrote import $spec failure to stdout: $stdout"
+		grep -Fq "is not allowed" "$tmpdir/invalid-import.stderr" ||
+			die "gecko did not reject import $spec: $(cat "$tmpdir/invalid-import.stderr")"
+	done
+}
+
+check_invalid_import_config() {
+	local label field config expected
+	for label in \
+		source-empty source-absolute source-escape \
+		alias-empty-targets alias-absolute-target alias-escape-target alias-key-path \
+		alias-duplicate-key; do
+		case "$label" in
+		source-empty)
+			field=source
+			config='{}'
+			expected='use a relative directory'
+			;;
+		source-absolute)
+			field=source
+			config="{\"root\": \"$tmpdir/outside\"}"
+			expected='use a relative directory'
+			;;
+		source-escape)
+			field=source
+			config='{"root": "../outside"}'
+			expected='path escapes the project'
+			;;
+		alias-empty-targets)
+			field=alias
+			config='{"@x": []}'
+			expected='provide at least one target'
+			;;
+		alias-absolute-target)
+			field=alias
+			config="{\"@x\": [\"$tmpdir/outside\"]}"
+			expected='use a relative directory'
+			;;
+		alias-escape-target)
+			field=alias
+			config='{"@x": ["$root/../outside"]}'
+			expected='path escapes the project'
+			;;
+		alias-key-path)
+			field=alias
+			config='{"@x/y": ["$root"]}'
+			expected='short key without path separators'
+			;;
+		alias-duplicate-key)
+			field=alias
+			config='{"@x": ["$root"], " @x ": ["$root"]}'
+			expected='duplicate alias'
+			;;
+		esac
+		local project="$tmpdir/invalid-import-config-$label"
+		new_project "$project"
+		python3 - "$project/gecko.json" "$field" "$config" <<'PY'
 import json, sys
-path, source = sys.argv[1:]
+path, field, value = sys.argv[1:]
 with open(path) as f:
     data = json.load(f)
-data["source"] = json.loads(source)
+data[field] = json.loads(value)
 with open(path, "w") as f:
     json.dump(data, f, indent=2)
 PY
@@ -177,18 +351,18 @@ PY
 		for tool in gecko gpm; do
 			set +e
 			if [[ "$tool" == gecko ]]; then
-				stdout="$(cd "$project" && "$gecko" build 2>"$tmpdir/invalid-source-root.stderr")"
+				stdout="$(cd "$project" && "$gecko" build 2>"$tmpdir/invalid-import-config.stderr")"
 			else
-				stdout="$(cd "$project" && "$gpm" verify 2>"$tmpdir/invalid-source-root.stderr")"
+				stdout="$(cd "$project" && "$gpm" verify 2>"$tmpdir/invalid-import-config.stderr")"
 			fi
 			status=$?
 			set -e
 			local stderr
-			stderr="$(cat "$tmpdir/invalid-source-root.stderr")"
-			[[ $status -ne 0 ]] || die "$tool accepted source.root $root"
-			[[ -z "$stdout" ]] || die "$tool wrote invalid source.root to stdout: $stdout"
+			stderr="$(cat "$tmpdir/invalid-import-config.stderr")"
+			[[ $status -ne 0 ]] || die "$tool accepted invalid $field config $config"
+			[[ -z "$stdout" ]] || die "$tool wrote invalid config to stdout: $stdout"
 			grep -Fq "$expected" <<<"$stderr" ||
-				die "$tool did not reject source.root $root: $stderr"
+				die "$tool did not reject $field config $config: $stderr"
 		done
 	done
 }
@@ -230,38 +404,6 @@ check_invalid() {
 	if grep -q $'\x1b\[' <<<"$output"; then
 		die "$label was colored without a color override: $output"
 	fi
-}
-
-check_template_format_diagnostics() {
-	local label location pattern src project stdout stderr status
-	for label in verb args; do
-		case "$label" in
-		verb)
-			location='4:16'
-			pattern='gecko: error: invalid format verb "z"'
-			src='invalid_template_format.gk'
-			;;
-		args)
-			location='4:17'
-			pattern='gecko: error: format spec requires 2 dynamic argument(s), got 1'
-			src='invalid_template_format_args.gk'
-			;;
-		esac
-		project="$tmpdir/invalid-template-format-$label"
-		new_project "$project" common
-		cp "$src" "$project/main.gk"
-		set +e
-		stdout="$(cd "$project" && "$gecko" build 2>"$tmpdir/template-format-$label.stderr")"
-		status=$?
-		set -e
-		stderr="$(cat "$tmpdir/template-format-$label.stderr")"
-		[[ $status -ne 0 ]] || die "$label did not reject the template format spec"
-		[[ -z "$stdout" ]] || die "$label wrote a format diagnostic to stdout: $stdout"
-		grep -Fxq "$pattern" <<<"$stderr" ||
-			die "$label did not print '$pattern': $stderr"
-		grep -Fxq "  --> main.gk:$location" <<<"$stderr" ||
-			die "$label did not point at main.gk:$location: $stderr"
-	done
 }
 
 check_backend_failure() {
@@ -402,78 +544,6 @@ EOF
 		die "GkDoc broke a typed-mode parameter: $output"
 	grep -Fxq 'GECKO' <<<"$output" ||
 		die "GkDoc typed-mode hint produced unexpected output: $output"
-}
-
-check_native_print() {
-	local project="$tmpdir/native-print"
-	new_project "$project" common
-	cat > "$project/main.gk" <<'EOF'
-package main
-
-import os from "os"
-
-func main() {
-	println(os.Stderr, `stderr ${quote("a\"b")}`)
-	println("stdout")
-}
-EOF
-
-	local stdout_output stderr_output
-	stdout_output="$(cd "$project" && "$gecko" run 2>/dev/null)" ||
-		die "native print failed: $stdout_output"
-	stderr_output="$(cd "$project" && "$gecko" run 2>&1 >/dev/null)" ||
-		die "native print failed: $stderr_output"
-	[[ "$stdout_output" == 'stdout' ]] ||
-		die "native print wrote unexpected stdout: $stdout_output"
-	[[ "$stderr_output" == 'stderr "a\"b"' ]] ||
-		die "native print wrote unexpected stderr: $stderr_output"
-
-	"$gecko" fmt "$project/main.gk" > "$project/formatted.gk"
-	diff -u "$project/main.gk" "$project/formatted.gk" ||
-		die 'the native print fixture is not formatted'
-}
-
-check_fmt_parity() {
-	local project="$tmpdir/fmt-parity"
-	new_project "$project" common
-	cat > "$project/main.gk" <<'EOF'
-package main
-
-func main() {
-	var n = 42
-	var price = 12.3456
-	var s = "Gecko"
-	var width = 8
-	println(`dec=${n:05d} float=${price:*.*f, width, 3} text=${s:q} percent=100%`)
-	println(`${n % 2 == 0 ? "even" : "odd"} ${(n % 2 == 0 ? 1 : 0):04d}`)
-}
-EOF
-	cat > "$project/main.go" <<'EOF'
-package main
-
-import "fmt"
-
-func main() {
-	n := 42
-	price := 12.3456
-	s := "Gecko"
-	width := 8
-	fmt.Println(fmt.Sprintf("dec=%05d float=%*.*f text=%q percent=100%%", n, width, 3, price, s))
-	even := map[bool]string{true: "even", false: "odd"}[n%2 == 0]
-	selected := map[bool]int{true: 1, false: 0}[n%2 == 0]
-	fmt.Println(fmt.Sprintf("%s %04d", even, selected))
-}
-EOF
-	local gecko_output go_output
-	gecko_output="$(cd "$project" && "$gecko" run 2>&1)" ||
-		die "template formatting failed: $gecko_output"
-	go_output="$(cd "$project" && go run main.go 2>&1)" ||
-		die "equivalent Go formatting failed: $go_output"
-	diff -u <(printf '%s\n' "$go_output") <(printf '%s\n' "$gecko_output") ||
-		die 'Gecko template formatting differs from the equivalent Go fmt.Sprintf output'
-	"$gecko" fmt "$project/main.gk" > "$project/formatted.gk"
-	diff -u "$project/main.gk" "$project/formatted.gk" ||
-		die 'the template formatting parity fixture is not formatted'
 }
 
 check_null_value_return() {
@@ -659,20 +729,72 @@ grep -q '^GKPROXY=' <<<"$env_output" || die 'gecko env is missing GKPROXY'
 help_output="$("$gecko" help 2>&1)"
 grep -q '^Commands:' <<<"$help_output" || die 'gecko help is missing commands'
 
-stdout_output="$("$gecko" help missing-topic 2>/dev/null || true)"
-stderr_output="$("$gecko" help missing-topic 2>&1 >/dev/null || true)"
-[[ -z "$stdout_output" ]] || die "help error wrote to stdout: $stdout_output"
-grep -Fxq 'gecko: no help for "missing-topic"' <<<"$stderr_output" ||
-	die "help error did not use native stderr/quote: $stderr_output"
-stdout_output="$("$gecko" missing-command 2>/dev/null || true)"
-stderr_output="$("$gecko" missing-command 2>&1 >/dev/null || true)"
-[[ -z "$stdout_output" ]] || die "unknown command wrote to stdout: $stdout_output"
-grep -Fxq 'gecko: unknown command "missing-command"' <<<"$stderr_output" ||
-	die "unknown command did not use native stderr/quote: $stderr_output"
+check_parity_benchmark() {
+	command -v go >/dev/null 2>&1 || return 0
+	local project="$tmpdir/parity-gecko"
+	local reference="$tmpdir/parity-go"
+	mkdir -p "$project" "$reference"
+	new_project "$project"
+	cp parity/gecko/main.gk "$project/main.gk"
+	cp parity/go/main.go "$reference/main.go"
 
-legacy_output_calls="$(grep -RInE --include='*.gk' 'fmt\.(Print|Printf|Fprint|Fprintf|Fprintln)\(' "$root/cmd/gecko" || true)"
-[[ -z "$legacy_output_calls" ]] ||
-	die "self-hosted CLI still uses fmt for output: $legacy_output_calls"
+	(cd "$project" && "$gecko" build -o gecko-bin >/dev/null 2>&1) ||
+		die 'parity: gecko build failed'
+	(cd "$reference" && go build -o go-bin main.go) ||
+		die 'parity: go build failed'
+
+	"$gecko" fmt "$project/main.gk" > "$tmpdir/parity.formatted" ||
+		die 'parity: gecko source is not valid Gecko'
+	diff -u "$project/main.gk" "$tmpdir/parity.formatted" ||
+		die 'parity: gecko source is not formatted'
+
+	local reps="${GK_PARITY_REPS:-9}"
+	local report status
+	set +e
+	report="$(python3 - "$project/gecko-bin" "$reference/go-bin" "$reps" <<'PY'
+import subprocess
+import sys
+import time
+
+gecko_bin, go_bin = sys.argv[1:3]
+reps = int(sys.argv[3])
+times = {"gecko": [], "go": []}
+outputs = {}
+
+def run(name, path):
+	start = time.perf_counter_ns()
+	result = subprocess.run([path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+	elapsed = time.perf_counter_ns() - start
+	if result.returncode != 0:
+		print("parity: %s exited %d: %s" % (name, result.returncode, result.stderr.decode(errors="replace")), file=sys.stderr)
+		sys.exit(1)
+	return elapsed, result.stdout
+
+# Warm both binaries once so page-cache and linker-relocation work is excluded.
+run("gecko", gecko_bin)
+run("go", go_bin)
+for i in range(reps):
+	order = (("gecko", gecko_bin), ("go", go_bin))
+	if i % 2:
+		order = tuple(reversed(order))
+	for name, path in order:
+		elapsed, output = run(name, path)
+		times[name].append(elapsed)
+		outputs[name] = output
+if outputs["gecko"] != outputs["go"]:
+	print("parity: Gecko and Go produced different output", file=sys.stderr)
+	sys.exit(1)
+gecko_best = min(times["gecko"])
+go_best = min(times["go"])
+print("parity: gecko=%.3fms go=%.3fms output=%s" % (gecko_best / 1e6, go_best / 1e6, outputs["gecko"].decode().strip()))
+sys.exit(0 if gecko_best <= go_best else 1)
+PY
+)"
+	status=$?
+	set -e
+	[[ -z "$report" ]] || printf '%s\n' "$report"
+	[[ $status -eq 0 ]] || die "gecko is slower than go in the parity benchmark"
+}
 
 # Os exemplos pareados existem em typed/ (tipos explícitos) e common/
 # (inferência); os exemplos com sintaxe de tipo obrigatória ficam na raiz como
@@ -685,12 +807,15 @@ for stem in concurrency errors generics interfaces native_interface null_safety 
 	check_example "common_$stem.gk" common "$stem"
 done
 check_common_style
-check_native_print
-check_fmt_parity
 check_null_value_return
 check_local_package
-check_source_root
-check_invalid_source_root
+check_source_imports
+check_parity_benchmark
+check_alias_without_root
+check_alias_collisions
+check_multiple_main_packages
+check_invalid_import_specifiers
+check_invalid_import_config
 
 # build, explicit output and cross compilation.
 (
@@ -727,7 +852,6 @@ check_invalid param-type "main.gk:3:13 parameter requires ':': use 'name: Type'"
 check_invalid result-type "main.gk:3:15 function results require ':': use '): Type'" 'invalid_result_type.gk'
 check_invalid struct "main.gk:3:12 'struct' is not Gecko syntax: use 'interface Name { Field: Type }'" 'invalid_struct.gk'
 check_invalid template-expr 'main.gk:4:13 empty template expression' 'invalid_template_expr.gk'
-check_template_format_diagnostics
 check_invalid bare-catch 'main.gk:4:2 catch is only valid after try' 'invalid_catch.gk'
 check_invalid try-no-catch 'main.gk:4:2 try requires catch or finally' 'invalid_try.gk'
 check_invalid arrow-block 'main.gk:4:19 arrow requires a braced block: use => { ... }' 'invalid_arrow.gk'

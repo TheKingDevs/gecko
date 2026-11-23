@@ -48,6 +48,11 @@ This section overrides the instinct to mirror a Go source file. An agent that
    import block, a bare quoted module path after `import`, or an aliased
    Go-style import is rejected with diagnostics; rewrite each as an ES-style
    `from` import instead. Do not keep Go-style imports because they look harmless.
+8. **Local imports are module-relative.** Without `source.root`, use
+   `gecko.local/<manifest-name>/...`; with `"source": { "root": "src" }`, use
+   short paths such as `import user from "model/user"`. Manifest `alias` keys
+   may map to fallback directories with `$root`. `./`, `../`, absolute and
+   `..`-escaping specifiers are build errors, not rewritten by `gecko fmt`.
 
 ## The one rule
 

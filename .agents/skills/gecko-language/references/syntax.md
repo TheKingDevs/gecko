@@ -26,11 +26,8 @@ func main() {
   verified reference. Comments use `//`, `/* ... */`, and GkDoc `/** ... */`.
 - Every `.gk` file compiled by `gecko build` or `gecko run` must be valid Gecko
   syntax, including files copied from installed packages.
-- `print`, `println`, `input`, and `quote` are native builtins; the example
-  above uses `fmt.Println` to show an ES default import of a standard-library
-  package. `print`/`println` take an optional writer first argument, for
-  example `println(os.Stderr, err)`, and `quote(x)` renders Go-style quoted
-  text without `fmt.Sprintf("%q", x)`.
+- `print`, `println`, and `input` are native builtins; the example above uses
+  `fmt.Println` to show an ES default import of a standard-library package.
 
 ## Declarations and assignment
 
@@ -616,7 +613,6 @@ println(`${a + b}`)                       // 5
 println(`${"ab" + "cd"}`)                 // abcd
 println(`${a > b ? "big" : "small"}`)      // small
 println(`nested ${`hi ${name}`}`)          // nested hi Gecko
-println(`name = ${quote("Gecko")}`)        // name = "Gecko"
 ```
 
 The ternary form is available only inside a template expression. An empty
@@ -625,20 +621,15 @@ The ternary form is available only inside a template expression. An empty
 
 ## Native builtins and the Go bridge
 
-Only `print`, `println`, `quote`, and `input` are rewritten by the Gecko
-frontend; no import is needed for them. An optional first writer argument
-redirects `print`/`println` output; `quote(x)` renders `x` with Go-style
-quoting.
+Only `print`, `println`, and `input` are rewritten by the Gecko frontend; no
+import is needed for them.
 
 ```gecko
-import os from "os"
-
 func main() {
 	var name = input("Name: ")
 	var age = input()
 	println(`Hello, ${name}`)
 	println(`Age: ${age}`)
-	println(os.Stderr, `saved ${quote(name)}`)
 }
 ```
 
@@ -833,11 +824,8 @@ The dependency module path is the import path. The package name is the
 
 ### Local project packages
 
-There are two local import schemes. Which one a project uses is decided by
-`gecko.json`.
-
-When `source.root` is absent, import paths are prefixed with `gecko.local/` +
-the sanitized `name` from `gecko.json`:
+For projects without `source.root`, import paths are prefixed with
+`gecko.local/` + the sanitized `name` from `gecko.json`:
 
 ```gecko
 import services from "gecko.local/myapp/src/services"
@@ -845,38 +833,25 @@ import utils from "gecko.local/myapp/src/utils"
 ```
 
 A path without that prefix fails in the backing build with
-`package myapp/src/greet is not in std (...)`. Multi-package projects must be
-built with `gecko build .` and `gecko run .`. Put flags before the path:
-`gecko build -o out .` works; `gecko build . -o out` fails with
-`gecko: stat -o: no such file or directory`.
-
-When `gecko.json` declares a source root, the prefix is the sanitized project
-name and paths are resolved under `source.root`:
-
-```json
-{
-  "name": "myapp",
-  "source": { "root": "src" }
-}
-```
+`package myapp/src/greet is not in std (...)`. With
+`"source": { "root": "src" }`, `src` becomes the module root and short paths
+work instead:
 
 ```gecko
-import { User } from "myapp/models"     // src/models
-import config from "myapp"              // src (the root itself)
+import services from "services"       // src/services/*.gk
+import utils from "util/helpers"      // src/util/helpers/*.gk
 ```
 
-`gecko build` and `gecko run` discover the whole source root, so dot builds are
-not required for these imports. In this mode `gecko.local/myapp/...` is no
-longer the project scheme and fails in the backing build. Standard-library and
-`gpm` module imports keep working unchanged.
+The manifest may also define `alias` keys whose values are fallback directory
+lists; `$root` expands to `source.root` (or to the manifest directory). The
+first existing target wins, and aliases take precedence over standard-library
+and dependency names. Relative (`./`, `../`), absolute and `..`-escaping import
+specifiers are rejected with a source diagnostic.
 
 ## Visibility and cross-package use
 
 Every declaration starts private. Export it with `export name` or
-`export { a, b }`; the export applies package-wide. A single braced list can
-export multiple names at once — `export { a, b }` is equivalent to separate
-`export a` and `export b` statements, and multiline lists with trailing commas
-are allowed.
+`export { a, b }`; the export applies package-wide.
 
 ```gecko
 func hidden() {
@@ -884,10 +859,9 @@ func hidden() {
 }
 
 var token = "same package only"
-var other = "same package only"
 
 export hidden
-export { token, other }
+export { token }
 ```
 
 Private declarations are usable from any file in the same package. Other

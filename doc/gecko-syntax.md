@@ -220,6 +220,57 @@ Duplicate binding names are rejected with a compile error. Invalid forms,
 such as an empty name list, a missing `from "module"` clause or a Go-style
 import, are diagnosed with file, line and column.
 
+### Project-local imports
+
+When `gecko.json` sets `source.root`, that directory becomes the generated
+module root. Imports may then use short project-relative paths instead of
+repeating the module name:
+
+```json
+{ "source": { "root": "src" } }
+```
+
+```gecko
+import models from "models"        // src/models/*.gk
+import user from "model/user"      // src/model/user/user.gk
+import root from "my-project"      // the module path itself (src/*.gk)
+```
+
+Standard library and dependency specifiers keep their normal paths unless an
+alias uses the same key, in which case the alias wins. Without `source.root`,
+the legacy `gecko.local/<name>` paths continue to work unchanged. Explicit
+`-module <path>` changes the module path used for both short imports and
+module-qualified imports.
+
+Import specifiers must be module-relative. `./`, `../`, absolute paths and
+`..` escapes are rejected at build time with a source diagnostic; they are
+never rewritten by the formatter.
+
+The manifest can also define aliases. Each value is a list of directories,
+relative to `source.root` when configured or to the directory holding
+`gecko.json` otherwise. `$root` expands to that base directory. The first
+existing destination wins:
+
+```json
+{
+  "alias": {
+    "@root": ["$root"],
+    "@models": ["$root/legacy", "$root/models"]
+  }
+}
+```
+
+```gecko
+import config from "@root"         // module root
+import models from "@models"       // first existing target: src/models
+```
+
+Formatted source (`gecko fmt`) never rewrites import specifiers; resolution
+happens only during a build. Alias keys must be unique, short names without
+path separators, and targets must be relative paths that stay inside the
+project. Equivalent keys such as `@x` and ` @x ` are rejected rather than
+silently overwritten.
+
 ## Type annotations
 
 Types use a `:` after the declared name, following the TypeScript style. The
@@ -775,6 +826,14 @@ The optional `type` field accepts `"common"` or `"typed"`:
   `var name: string = "gecko"`, `(v: int) => { ... }`,
   `func auth(name: string, pass: string): boolean` and `greet(): string { ... }`
   instead.
+
+The optional `source` object accepts a relative `root`. When present, all
+`.gk` files under that directory are built, paths in the generated module start
+there, and project-local import specifiers become relative to it. The optional
+`alias` object maps short keys to arrays of relative directories; `$root` means
+`source.root` when configured and the manifest directory otherwise. Both
+fields survive `gpm` rewrites. Absolute paths and `..` escapes are rejected
+with a manifest diagnostic.
 
 Invalid values fail with a manifest diagnostic naming the file and listing the
 valid choices. `gecko fmt` is mode-independent and never expands shorthand

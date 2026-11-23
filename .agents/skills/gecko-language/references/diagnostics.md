@@ -223,9 +223,9 @@ feature.
 | `syntax error: unexpected : in grouped declaration; possibly missing semicolon or newline or )` | Same cause in a one-line annotated `const` group | Use the multiline group form |
 | `unknown field Value in struct literal of type box, but does have value` | `PascalCase` interface/class field used without the owning declaration's `export` in the same package | Add `export Box` for an interface or `export Value` for a class field, or declare the field lowercase |
 | `p.URL undefined (... has no field or method URL, but does have unexported uRL)` | Cross-package field not exported | Add `export Proxy` (interface) or `export URL` (class field) in the defining package |
-| `no required module provides package gecko.local/<name>/...` | `gecko build` without `.` in a multi-package project that has no `source.root` | Use `gecko build .` (or `gecko run .`), or declare `source.root` and use `<name>/...` imports |
-| `package <name>/src/... is not in std (...)` | Local import missing the scheme required by the manifest | Without `source.root`, add `gecko.local/<manifest-name>/`; with `source.root`, import `<manifest-name>/<path under root>` |
-| `no required module provides package gecko.local/<name>/...` when `source.root` is set | Legacy local prefix used after opting into a source root | Replace it with `<manifest-name>/...` (`<name>` maps to the root itself) |
+| `no required module provides package gecko.local/<name>/...` | `gecko build` without `.` in a multi-package project | Use `gecko build .` (or `gecko run .`) |
+| `package <name>/src/... is not in std (...)` | Local import missing the `gecko.local/<manifest-name>/` prefix in a project without `source.root` | Add the prefix from `gecko.json` `name`, or set `source.root` and use a short local path |
+| `import "./x" is not allowed; use a module-relative path or an alias` | Relative, absolute or `..`-escaping import specifier | Use a module-relative path, a manifest alias or `source.root` |
 | `gecko: stat -o: no such file or directory` | Flags placed after the path: `gecko build . -o out` | Put flags first: `gecko build -o out .` |
 | `undefined: i` / `undefined: v` at a range loop | `for (i, v = range xs)` without declaring `i`/`v` | Declare both before the loop |
 | `fallthrough statement out of place` | `fallthrough` inside a required braced case block | Remove it; restructure the cases |

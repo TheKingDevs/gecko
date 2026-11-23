@@ -2960,7 +2960,103 @@ func gkParseESImports(tokens: []GkToken, file: string, src: []byte): (_gkret0: [
 	return specs, null
 }
 
-func gkLowerESImports(data: []byte, tokens: []GkToken, file: string, base: int, src: []byte): (_gkret0: []byte, _gkret1: error) {
+// ImportResolver maps user-facing import specifiers to the module paths used by
+// the generated Go build. The CLI builds one from the manifest; gecko fmt does
+// not resolve imports, so source text is never rewritten by the formatter.
+
+interface ImportResolver {
+	modulePath: string
+	sourceBase: string
+	shortLocal: boolean
+	aliases: map[string][]string
+	packages: map[string]bool
+	dependencies: map[string]bool
+}
+
+func NewImportResolver(modulePath: string, sourceBase: string, shortLocal: boolean, aliases: map[string][]string, sources: []string, dependencies: map[string]bool): *ImportResolver {
+	var packages: map[string]bool = map[string]bool{}
+	var source: string
+	for (_, source = range sources) {
+		packages[gkImportRel(sourceBase, filepath.Dir(source))] = true
+	}
+	return &ImportResolver{modulePath: modulePath, sourceBase: sourceBase, shortLocal: shortLocal, aliases: aliases, packages: packages, dependencies: dependencies}
+}
+
+func gkImportRel(base: string, dir: string): string {
+	var rel: string
+	var err: error
+	rel, err = filepath.Rel(base, dir)
+	if (err != null) {
+		return ""
+	}
+	rel = filepath.ToSlash(rel)
+	if (rel == ".." || strings.HasPrefix(rel, "../") || strings.Contains(rel, "/../") || strings.HasSuffix(rel, "/..")) {
+		return ""
+	}
+	if (rel == ".") {
+		return ""
+	}
+	return rel
+}
+
+func gkJoinImportPath(prefix: string, suffix: string): string {
+	if (prefix == "") {
+		return strings.TrimPrefix(suffix, "/")
+	}
+	if (suffix == "" || suffix == ".") {
+		return prefix
+	}
+	return prefix + "/" + strings.TrimPrefix(suffix, "/")
+}
+
+func (r: *ImportResolver) Resolve(path: string): (_gkret0: string, _gkret1: error) {
+	if (path == "" || path == ".." || strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../") || strings.HasPrefix(path, "/") || strings.Contains(path, "\\") || strings.Contains(path, "/../") || strings.HasSuffix(path, "/..")) {
+		return "", fmt.Errorf("import %q is not allowed; use a module-relative path or an alias", path)
+	}
+	var name: string = path
+	var suffix: string = ""
+	var slash: int = strings.IndexByte(path, '/')
+	if (slash >= 0) {
+		name = path[:slash]
+		suffix = path[slash+1:]
+	}
+	var candidates: []string
+	var ok: bool
+	if (candidates, ok = r.aliases[name]; ok) {
+		var candidate: string
+		for (_, candidate = range candidates) {
+			var rel: string = gkImportRel(r.sourceBase, candidate)
+			var root: bool = (rel == "" && filepath.Clean(candidate) == filepath.Clean(r.sourceBase))
+			if (rel == "" && !root) {
+				continue
+			}
+			var pkg: string = gkJoinImportPath(rel, suffix)
+			if (pkg == "") {
+				if (root) {
+					return r.modulePath, null
+				}
+				continue
+			}
+			if (!r.packages[pkg]) {
+				continue
+			}
+			return gkJoinImportPath(r.modulePath, pkg), null
+		}
+		return "", fmt.Errorf("import alias %q has no matching source directory", name)
+	}
+	if (r.modulePath != "" && (path == r.modulePath || strings.HasPrefix(path, r.modulePath+"/"))) {
+		return path, null
+	}
+	if (r.dependencies[name]) {
+		return path, null
+	}
+	if (r.shortLocal && r.packages[path]) {
+		return gkJoinImportPath(r.modulePath, path), null
+	}
+	return path, null
+}
+
+func gkLowerESImports(data: []byte, tokens: []GkToken, file: string, base: int, src: []byte, imports: *ImportResolver): (_gkret0: []byte, _gkret1: error) {
 	var specs, err = gkParseESImports(tokens, file, src)
 	if (err != null || len(specs) == 0) {
 		return data, err
@@ -2975,12 +3071,23 @@ func gkLowerESImports(data: []byte, tokens: []GkToken, file: string, base: int, 
 			continue
 		}
 		out.Write(data[last:from])
+		var literal: string = spec.pathToken.text
+		if (imports != null) {
+			var resolved: string
+			resolved, err = imports.Resolve(spec.path)
+			if (err != null) {
+				return null, gkESImportError(file, spec.pathToken, src, "%s", err.Error())
+			}
+			if (resolved != spec.path) {
+				literal = strconv.Quote(resolved)
+			}
+		}
 		var parts: []string = []string{}
 		if (spec.def != "") {
-			parts = append(parts, "import "+gkSafeGoName(spec.def)+" "+spec.pathToken.text)
+			parts = append(parts, "import "+gkSafeGoName(spec.def)+" "+literal)
 		}
 		if (len(spec.names) > 0) {
-			parts = append(parts, "import "+spec.alias+" "+spec.pathToken.text)
+			parts = append(parts, "import "+spec.alias+" "+literal)
 		}
 		out.WriteString(strings.Join(parts, "\n"))
 		last = to
@@ -4786,6 +4893,7 @@ interface GkPrinter {
 	typed: bool
 	sourceFile: string
 	names: *NameMap
+	imports: *ImportResolver
 	paramHints: map[string]string
 	receiver: string
 	parent: string
@@ -4794,7 +4902,7 @@ interface GkPrinter {
 }
 
 func Print(src: []byte, file: *File): []byte {
-	var out, _ = gkPrintMode(src, file, false, null)
+	var out, _ = gkPrintMode(src, file, false, null, null)
 	return out
 }
 
@@ -4803,11 +4911,18 @@ func Print(src: []byte, file: *File): []byte {
 // token regions (expressions, function literals) are lowered in place.
 
 func EmitGo(src: []byte, file: *File, names: *NameMap): (_gkret0: []byte, _gkret1: error) {
-	return gkPrintMode(src, file, true, names)
+	return gkPrintMode(src, file, true, names, null)
 }
 
-func gkPrintMode(src: []byte, file: *File, goMode: bool, names: *NameMap): (_gkret0: []byte, _gkret1: error) {
-	var p: *GkPrinter = &GkPrinter{src: src, out: &strings.Builder{}, goMode: goMode, typed: file.typed, sourceFile: file.sourceFile, names: names}
+// EmitGoWithImports is the build-facing variant that resolves project-local
+// and aliased specifiers while lowering to Go.
+
+func EmitGoWithImports(src: []byte, file: *File, names: *NameMap, imports: *ImportResolver): (_gkret0: []byte, _gkret1: error) {
+	return gkPrintMode(src, file, true, names, imports)
+}
+
+func gkPrintMode(src: []byte, file: *File, goMode: bool, names: *NameMap, imports: *ImportResolver): (_gkret0: []byte, _gkret1: error) {
+	var p: *GkPrinter = &GkPrinter{src: src, out: &strings.Builder{}, goMode: goMode, typed: file.typed, sourceFile: file.sourceFile, names: names, imports: imports}
 	var funcResults: map[int]string = map[int]string{}
 	var funcParams: map[int]map[string]string = map[int]map[string]string{}
 	if (goMode && !file.typed) {
@@ -4936,7 +5051,7 @@ func (p: *GkPrinter) lowerRaw(tokens: []GkToken): []byte {
 	}
 	var data: []byte = bytesTrimSpace(p.src[start:end])
 	if (p.goMode) {
-		var loweredImports, err = gkLowerESImports(data, tokens, p.sourceFile, start, p.src)
+		var loweredImports, err = gkLowerESImports(data, tokens, p.sourceFile, start, p.src, p.imports)
 		if (err != null) {
 			if (p.err == null) {
 				p.err = err
@@ -5687,13 +5802,13 @@ func gkLowerTernaryExpr(src: []byte, file: string): (_gkret0: []byte, _gkret1: e
 		return null, err
 	}
 	var out: strings.Builder
-	out.WriteString("map[bool]any{true: (")
-	out.Write(thenLowered)
-	out.WriteString("), false: (")
-	out.Write(elseLowered)
-	out.WriteString(")}[(")
+	out.WriteString("_geckoTernary((")
 	out.Write(condLowered)
-	out.WriteString(")]")
+	out.WriteString("), (")
+	out.Write(thenLowered)
+	out.WriteString("), (")
+	out.Write(elseLowered)
+	out.WriteString("))")
 	return []byte(out.String()), null
 }
 
@@ -8253,6 +8368,8 @@ export BuildNameMap
 
 export EmitGo
 
+export EmitGoWithImports
+
 export Error
 
 export ErrorPrefix
@@ -8319,7 +8436,11 @@ export GkTry
 
 export GkWhile
 
+export ImportResolver
+
 export NameMap
+
+export NewImportResolver
 
 export Parse
 

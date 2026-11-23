@@ -105,6 +105,14 @@ resolvidos para `src` e `src/models`, preservação do campo por `gpm`, uso
 simultâneo de um módulo `gpm`, e rejeição do prefixo antigo `gecko.local/...` e
 de raízes absolutas ou que saem do projeto.
 
+Os diretórios `source-imports/`, `alias-only/` e `alias-collision/` são projetos
+completos usados por `check.sh`: o primeiro cobre `source.root`, imports locais
+curtos, aliases com fallback e `$root`, `-module`, preservação dos campos pelo
+`gpm`, dependências de módulo e paridade com o programa Go equivalente em
+`source-imports/reference/`; o segundo cobre aliases e o caminho
+`gecko.local/<nome>` quando não há `source.root`; o terceiro cobre aliases que
+substituem nomes da biblioteca padrão e de dependências.
+
 | Arquivo | Erro esperado |
 | --- | --- |
 | `invalid_missing_parens.gk` | condição sem parênteses |
