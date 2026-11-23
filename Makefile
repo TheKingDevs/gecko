@@ -82,10 +82,10 @@ smoke: build
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Running the example suite...$(RESET)"
 	@examples/check.sh
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking gpm 1.0.0 and lazy manifest sections...$(RESET)"
-	@test "$$($(GPM) version)" = "gpm 1.0.0"
+	@test "$$($(GPM) version)" = "gpm v1.0.0 (linux/amd64)" || $$($(GPM) version) | grep -q "^gpm v1.0.0 ("
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-version-smoke-$$$$"; \
 		mkdir -p "$$tmpdir"; \
-		(cd "$$tmpdir" && test ! -e gecko.json && "$(abspath $(GECKO))" version | grep -q '^gecko v1.0.0 (' && "$(abspath $(GPM))" version | grep -q '^gpm 1.0.0$$' && "$(abspath $(GPM))" init -y >/dev/null && test -f gecko.json); \
+		(cd "$$tmpdir" && test ! -e gecko.json && "$(abspath $(GECKO))" version | grep -q '^gecko v1.0.0 (' && "$(abspath $(GPM))" version | grep -q '^gpm v1.0.0 (' && "$(abspath $(GPM))" init -y >/dev/null && test -f gecko.json); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
@@ -182,7 +182,7 @@ smoke: build
 		status=$$?; \
 		rm -rf "$$tmpdir"; \
 		exit $$status
-	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking pnpm-style add/install output...$(RESET)"
+	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking add/install output format...$(RESET)"
 	@tmpdir="$${TMPDIR:-/tmp}/gpm-output-smoke-$$$$"; \
 		mkdir -p "$$tmpdir/lib"; \
 		printf 'package tool\n\nfunc Hello() string { return "ok" }\n' > "$$tmpdir/lib/tool.gk"; \
@@ -193,7 +193,8 @@ smoke: build
 			printf '%s\n' "$$output" | grep -F -q 'Packages: +1' && \
 			printf '%s\n' "$$output" | grep -F -q '+ example.com/tool' && \
 			printf '%s\n' "$$output" | grep -q '^dependencies:$$' && \
-			printf '%s\n' "$$output" | grep -q '^Done in .* using gpm v1.0.0$$' && \
+			printf '%s\n' "$$output" | grep -q '^Done in .*$$' && \
+			! printf '%s\n' "$$output" | grep -q 'using gpm v' && \
 			output="$$(GPM_COLOR=always "$(abspath $(GPM))" install example.com/tool=./lib)" && \
 			printf '%s\n' "$$output" | grep -q "$$(printf '\033\[36mProgress:')" && \
 			printf '%s\n' "$$output" | grep -q "$$(printf '\033\[32m, done')" && \
@@ -319,7 +320,7 @@ smoke: build
 			HOME="$$tmpdir/home" "$(abspath $(GPM))" remove -g tool >/dev/null && \
 			test ! -e gecko.json && \
 			test ! -e gecko-lock.json && \
-			"$(abspath $(GPM))" version | grep -q '^gpm 1.0.0$$' && \
+			"$(abspath $(GPM))" version | grep -q '^gpm v1.0.0 (' && \
 			"$(abspath $(GECKO))" version | grep -q '^gecko v1.0.0'); \
 		status=$$?; \
 		rm -rf "$$tmpdir"; \

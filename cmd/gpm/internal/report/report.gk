@@ -19,21 +19,34 @@ import (
 const (
 	defaultVersion = "1.0.0"
 
-	colorReset  = "\x1b[0m"
-	colorBold   = "\x1b[1m"
-	colorDim    = "\x1b[2m"
-	colorRed    = "\x1b[31m"
-	colorGreen  = "\x1b[32m"
-	colorYellow = "\x1b[33m"
-	colorCyan   = "\x1b[36m"
-
-	auditWidth = 78
+	colorReset   = "\x1b[0m"
+	colorBold    = "\x1b[1m"
+	colorDim     = "\x1b[2m"
+	colorRed     = "\x1b[31m"
+	colorGreen   = "\x1b[32m"
+	colorYellow  = "\x1b[33m"
+	colorBlue    = "\x1b[34m"
+	colorMagenta = "\x1b[35m"
+	colorCyan    = "\x1b[36m"
+	colorWhite   = "\x1b[37m"
 )
 
-// installReport renders add/install output in the pnpm style: progress lines,
-// a package count bar and a final dependency summary. On a terminal the
-// progress line is redrawn in place and colored. Redirected output keeps plain
-// lines so logs and tests remain readable.
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+func auditWidth() int {
+	width, _ := TerminalSize()
+	if (width > 100) {
+		width = 100
+	}
+	if (width < 52) {
+		width = 52
+	}
+	return width
+}
+
+// InstallReport renders add/install output with live progress, spinner
+// animation on terminals, responsive widths, and colored summaries. Redirected
+// output keeps plain lines so logs and tests remain readable.
 type InstallReport struct {
 	started        time.Time
 	expected       int
@@ -46,6 +59,7 @@ type InstallReport struct {
 	color          bool
 	live           bool
 	progressActive bool
+	frame          int
 }
 
 type InstallReportEntry struct {
@@ -106,6 +120,10 @@ func isTerminal(file *os.File) bool {
 		return false
 	}
 	return info.Mode()&os.ModeCharDevice != 0
+}
+
+func (r *InstallReport) tick() {
+	r.frame = (r.frame + 1) % len(spinnerFrames)
 }
 
 func (r *InstallReport) paint(code string, text string) string {
@@ -169,19 +187,96 @@ func (r *InstallReport) SetDev(name string, dev bool) {
 	}
 }
 
-func (r *InstallReport) progressText(done bool) string {
-	line := r.paint(colorCyan, "Progress:") +
-		" resolved " + r.paint(colorCyan, fmt.Sprint(r.resolved)) +
-		", reused " + r.paint(colorCyan, fmt.Sprint(r.reused)) +
-		", downloaded " + r.paint(colorCyan, fmt.Sprint(r.downloaded)) +
-		", added " + r.paint(colorCyan, fmt.Sprint(r.added))
-	if (done) {
-		line += r.paint(colorGreen, ", done")
+func (r *InstallReport) spinner() string {
+	if (!r.live) {
+		return ""
 	}
-	return line
+	if (r.expected > 0 && r.resolved >= r.expected && r.added >= r.expected) {
+		return r.paint(colorGreen, "✔")
+	}
+	return r.paint(colorCyan, spinnerFrames[r.frame%len(spinnerFrames)])
+}
+
+func (r *InstallReport) progressBar(width int) string {
+	if (width < 8) {
+		return ""
+	}
+	total := r.expected
+	if (total <= 0) {
+		total = 1
+	}
+	done := r.added
+	if (done > total) {
+		done = total
+	}
+	filled := (done * width) / total
+	if (filled < 0) {
+		filled = 0
+	}
+	if (filled > width) {
+		filled = width
+	}
+	bar := strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
+	if (r.added >= r.expected && r.expected > 0) {
+		return r.paint(colorGreen, bar)
+	}
+	return r.paint(colorCyan, bar)
+}
+
+func (r *InstallReport) progressText(done bool) string {
+	width, _ := TerminalSize()
+	spin := r.spinner()
+	prefix := ""
+	if (spin != "") {
+		prefix = spin + " "
+	}
+	label := r.paint(colorBold+colorCyan, "Progress")
+	stats := fmt.Sprintf("resolved %d  reused %d  downloaded %d  added %d/%d",
+		r.resolved, r.reused, r.downloaded, r.added, r.expected)
+	if (done) {
+		stats += r.paint(colorGreen, "  done")
+	}
+	// Compact layout for narrow terminals.
+	if (width < 72) {
+		line := prefix + label + " " + stats
+		return truncateRunes(line, width-1)
+	}
+	barWidth := width - len([]rune(stripANSI(prefix+label+"  []  "+stats)))
+	if (barWidth > 28) {
+		barWidth = 28
+	}
+	if (barWidth < 10) {
+		barWidth = 10
+	}
+	line := fmt.Sprintf("%s%s [%s] %s", prefix, label, r.progressBar(barWidth), stats)
+	return truncateRunes(line, width-1)
+}
+
+func stripANSI(value string) string {
+	var b strings.Builder
+	inEsc := false
+	for (i := 0; i < len(value); i++) {
+		c := value[i]
+		if (inEsc) {
+			if (c == 'm') {
+				inEsc = false
+			}
+			continue
+		}
+		if (c == 0x1b && i+1 < len(value) && value[i+1] == '[') {
+			inEsc = true
+			i++
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 func (r *InstallReport) PrintProgress(done bool) {
+	if (!done) {
+		r.tick()
+	}
 	line := r.progressText(done)
 	if (r.live) {
 		fmt.Printf("\r\x1b[2K%s", line)
@@ -212,18 +307,17 @@ func (r *InstallReport) Finish() {
 	}
 	r.printReportGroup(depsLabel, r.entries, false)
 	r.printReportGroup(devLabel, r.entries, true)
-	fmt.Printf("\nDone in %s using gpm v%s\n",
-		r.paint(colorDim, FormatElapsed(time.Since(r.started))),
-		r.paint(colorDim, defaultVersion))
+	elapsed := r.paint(colorBold+colorMagenta, FormatElapsed(time.Since(r.started)))
+	version := r.paint(colorDim, "gpm v"+defaultVersion)
+	fmt.Printf("\n%s Done in %s using %s\n", r.paint(colorGreen, "✔"), elapsed, version)
 }
 
 func (r *InstallReport) UpToDate() {
 	r.Stop()
 	fmt.Println(r.paint(colorGreen, "Lockfile is up to date, resolution step is skipped"))
 	fmt.Println(r.paint(colorGreen, "Already up to date"))
-	fmt.Printf("\nDone in %s using gpm v%s\n",
-		r.paint(colorDim, FormatElapsed(time.Since(r.started))),
-		r.paint(colorDim, defaultVersion))
+	elapsed := r.paint(colorBold+colorMagenta, FormatElapsed(time.Since(r.started)))
+	fmt.Printf("\nDone in %s\n", elapsed)
 }
 
 func (r *InstallReport) printReportGroup(label string, entries []InstallReportEntry, dev bool) {
@@ -236,66 +330,75 @@ func (r *InstallReport) printReportGroup(label string, entries []InstallReportEn
 	if (count == 0) {
 		return
 	}
+	width, _ := TerminalSize()
 	fmt.Printf("\n%s:\n", r.paint(colorBold+colorCyan, label))
 	for (_, entry := range entries) {
 		if (entry.dev == dev) {
-			fmt.Printf("%s %s %s\n", r.paint(colorGreen, "+"), entry.name, r.paint(colorDim, entry.version))
+			name := entry.name
+			version := entry.version
+			maxName := width - len([]rune(version)) - 4
+			if (maxName < 12) {
+				maxName = 12
+			}
+			name = truncateRunes(name, maxName)
+			fmt.Printf("%s %s %s\n", r.paint(colorGreen, "+"), r.paint(colorWhite, name), r.paint(colorDim, version))
 		}
 	}
 }
 
 // PrintAuditReport renders the vulnerability part of gpm verify in the same
-// boxed style pnpm uses for audit results. Colors follow the same terminal and
+// boxed style used for audit results. Colors follow the same terminal and
 // GPM_COLOR rules as install progress.
 func PrintAuditReport(vulns []domain.Vulnerability, checked int, auditErr error) {
 	if (checked == 0) {
 		return
 	}
+	width := auditWidth()
 	title, titleColor := auditTitle(vulns, auditErr)
 	fmt.Println()
-	fmt.Println(auditPaint(colorDim, auditBorder("╭", "─", "╮")))
-	fmt.Println(auditLine(auditCenter(truncateRunes(title, auditWidth-4), auditWidth-4), colorBold+titleColor))
-	fmt.Println(auditLine("", ""))
-	fmt.Println(auditLine("Checked "+strconv.Itoa(checked)+" registry package(s) with OSV", colorDim))
+	fmt.Println(auditPaint(colorDim, auditBorder(width, "╭", "─", "╮")))
+	fmt.Println(auditLine(width, auditCenter(truncateRunes(title, width-4), width-4), colorBold+titleColor))
+	fmt.Println(auditLine(width, "", ""))
+	fmt.Println(auditLine(width, "Checked "+strconv.Itoa(checked)+" registry package(s) with OSV", colorDim))
 	if (auditErr != nil) {
 		message := "Advisory lookup incomplete: " + strings.Join(strings.Fields(auditErr.Error()), " ")
-		fmt.Println(auditLine("", ""))
-		fmt.Println(auditLine(truncateRunes(message, auditWidth-4), colorYellow))
+		fmt.Println(auditLine(width, "", ""))
+		fmt.Println(auditLine(width, truncateRunes(message, width-4), colorYellow))
 	}
 	if (len(vulns) > 0) {
-		fmt.Println(auditBorder("├", "─", "┤"))
+		fmt.Println(auditPaint(colorDim, auditBorder(width, "├", "─", "┤")))
 		for (i, vulnerability := range vulns) {
 			if (i > 0) {
-				fmt.Println(auditBorder("├", "─", "┤"))
+				fmt.Println(auditPaint(colorDim, auditBorder(width, "├", "─", "┤")))
 			}
-			printAuditVulnerability(vulnerability)
+			printAuditVulnerability(width, vulnerability)
 		}
 	}
-	fmt.Println(auditPaint(colorDim, auditBorder("╰", "─", "╯")))
+	fmt.Println(auditPaint(colorDim, auditBorder(width, "╰", "─", "╯")))
 }
 
-func printAuditVulnerability(vulnerability domain.Vulnerability) {
+func printAuditVulnerability(width int, vulnerability domain.Vulnerability) {
 	label := auditSeverityLabel(vulnerability.Severity)
 	title := vulnerability.ID
 	if (len(vulnerability.Aliases) > 0) {
 		title += " · " + strings.Join(vulnerability.Aliases, ", ")
 	}
-	fmt.Println(auditLine("", ""))
-	fmt.Println(auditLine(truncateRunes(title, auditWidth-4), colorBold+auditSeverityColor(label)))
-	fmt.Println(auditLine("", ""))
-	fmt.Println(auditLine("Package:  "+vulnerability.Package+"@"+vulnerability.Version, ""))
-	fmt.Println(auditLine("Severity: "+label, auditSeverityColor(label)))
+	fmt.Println(auditLine(width, "", ""))
+	fmt.Println(auditLine(width, truncateRunes(title, width-4), colorBold+auditSeverityColor(label)))
+	fmt.Println(auditLine(width, "", ""))
+	fmt.Println(auditLine(width, "Package:  "+vulnerability.Package+"@"+vulnerability.Version, ""))
+	fmt.Println(auditLine(width, "Severity: "+label, auditSeverityColor(label)))
 	if (vulnerability.FixVersion != "") {
-		fmt.Println(auditLine("Fix:      update to "+vulnerability.FixVersion, colorGreen))
+		fmt.Println(auditLine(width, "Fix:      update to "+vulnerability.FixVersion, colorGreen))
 	}
 	if (vulnerability.URL != "") {
-		fmt.Println(auditLine("Advisory: "+vulnerability.URL, colorDim))
+		fmt.Println(auditLine(width, "Advisory: "+vulnerability.URL, colorDim))
 	}
-	fmt.Println(auditLine("", ""))
-	for (_, line := range auditWrap(vulnerability.Summary, auditWidth-4)) {
-		fmt.Println(auditLine(line, ""))
+	fmt.Println(auditLine(width, "", ""))
+	for (_, line := range auditWrap(vulnerability.Summary, width-4)) {
+		fmt.Println(auditLine(width, line, ""))
 	}
-	fmt.Println(auditLine("", ""))
+	fmt.Println(auditLine(width, "", ""))
 }
 
 func auditTitle(vulns []domain.Vulnerability, auditErr error) (string, string) {
@@ -314,7 +417,7 @@ func auditTitle(vulns []domain.Vulnerability, auditErr error) (string, string) {
 		counts[auditSeverityLabel(vulnerability.Severity)]++
 	}
 	parts := []string{}
-	for (_, level := range []string{"critical", "high", "moderate", "low", "unknown"}) {
+	for (_, level := range []string) {"critical", "high", "moderate", "low", "unknown"} {
 		if (count := counts[level]; count > 0) {
 			parts = append(parts, strconv.Itoa(count)+" "+level)
 		}
@@ -391,12 +494,18 @@ func auditPaint(code string, text string) string {
 	return code + text + colorReset
 }
 
-func auditBorder(left string, fill string, right string) string {
-	return left + strings.Repeat(fill, auditWidth-2) + right
+func auditBorder(width int, left string, fill string, right string) string {
+	if (width < 4) {
+		width = 4
+	}
+	return left + strings.Repeat(fill, width-2) + right
 }
 
-func auditLine(text string, code string) string {
-	return "│ " + auditPaint(code, padRunes(truncateRunes(text, auditWidth-4), auditWidth-4)) + " │"
+func auditLine(width int, text string, code string) string {
+	if (width < 4) {
+		width = 4
+	}
+	return auditPaint(colorDim, "│ ") + auditPaint(code, padRunes(truncateRunes(text, width-4), width-4)) + auditPaint(colorDim, " │")
 }
 
 func padRunes(text string, width int) string {

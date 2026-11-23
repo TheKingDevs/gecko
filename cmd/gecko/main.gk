@@ -7,6 +7,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"gecko.local/bootstrap/cmd/gecko/internal/build"
 	"gecko.local/bootstrap/cmd/gecko/internal/frontend"
@@ -69,22 +70,64 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `Gecko %s — fast, easy, cross-platform.
+	color := helpColorEnabled(os.Stderr)
+	title := helpPaint(color, "\x1b[1m\x1b[36m", fmt.Sprintf("Gecko %s", project.DefaultVersion))
+	dim := func(s string) string { return helpPaint(color, "\x1b[2m", s) }
+	section := func(s string) string { return helpPaint(color, "\x1b[1m\x1b[33m", s) }
+	cmd := func(s string) string { return helpPaint(color, "\x1b[1m\x1b[32m", s) }
+	flag := func(s string) string { return helpPaint(color, "\x1b[36m", s) }
 
-Usage:
+	fmt.Fprintf(os.Stderr, `%s %s
+
+%s
   gecko <command> [options] [paths]
 
-Commands:
-  build      Compile .gk sources into a native binary or library.
-  run        Build and run the main package.
-  fmt        Format .gk sources with the Gecko frontend.
-  env        Show the Gecko build environment.
-  version    Show the Gecko version.
-  help       Show this message.
+%s
+  %s      Compile .gk sources into a native binary or library.
+  %s        Build and run the main package.
+  %s        Format .gk sources with the Gecko frontend.
+  %s        Show the Gecko build environment.
+  %s    Show the Gecko version.
+  %s       Show this message.
 
-Run 'gecko <command> --help' for details.
+Run %s for details.
 
-`, project.DefaultVersion)
+`,
+		title, dim("— Gecko is a compiler for Gecko source code."),
+		section("Usage:"),
+		section("Commands:"),
+		cmd("build"), cmd("run"), cmd("fmt"), cmd("env"), cmd("version"), cmd("help"),
+		flag("'gecko <command> --help'"),
+	)
+}
+
+func helpColorEnabled(file *os.File) bool {
+	switch (strings.ToLower(os.Getenv("GPM_COLOR"))) {
+	case "always", "1", "true": {
+		return true
+	}
+	case "never", "0", "false": {
+		return false
+	}
+	}
+	if (os.Getenv("NO_COLOR") != "") {
+		return false
+	}
+	if (force := os.Getenv("FORCE_COLOR"); force != "" && force != "0") {
+		return true
+	}
+	info, err := file.Stat()
+	if (err != nil) {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb"
+}
+
+func helpPaint(color bool, code string, text string) string {
+	if (!color || code == "") {
+		return text
+	}
+	return code + text + "\x1b[0m"
 }
 
 func helpRequested(command string, args []string) bool {
@@ -104,8 +147,106 @@ func printCommandHelp(name string) bool {
 	if (text == "") {
 		return false
 	}
-	fmt.Print(text)
+	fmt.Print(colorizeCommandHelp(os.Stdout, text))
 	return true
+}
+
+func colorizeCommandHelp(file *os.File, text string) string {
+	color := helpColorEnabled(file)
+	if (!color) {
+		return text
+	}
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	inCode := false
+	for (i, line := range lines) {
+		trimmed := strings.TrimSpace(line)
+		if (strings.HasPrefix(trimmed, "```")) {
+			inCode = !inCode
+			out = append(out, helpPaint(color, "\x1b[2m", line))
+			continue
+		}
+		if (inCode) {
+			out = append(out, helpPaint(color, "\x1b[36m", line))
+			continue
+		}
+		if (i == 0) {
+			out = append(out, colorizeHelpTitle(line))
+			continue
+		}
+		if (isHelpSection(trimmed)) {
+			out = append(out, helpPaint(color, "\x1b[1m\x1b[33m", line))
+			continue
+		}
+		if (strings.HasPrefix(trimmed, "-")) {
+			out = append(out, colorizeHelpOption(line))
+			continue
+		}
+		if (strings.HasPrefix(line, "  gecko ")) {
+			out = append(out, "  "+helpPaint(color, "\x1b[36m", strings.TrimPrefix(line, "  ")))
+			continue
+		}
+		out = append(out, colorizeHelpInline(line))
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
+func isHelpSection(line string) bool {
+	switch (line) {
+	case "Usage:", "Options:", "Commands:", "Examples:": {
+		return true
+	}
+	}
+	return false
+}
+
+func colorizeHelpTitle(line string) string {
+	idx := strings.Index(line, " — ")
+	if (idx < 0) {
+		return helpPaint(true, "\x1b[1m\x1b[36m", line)
+	}
+	return helpPaint(true, "\x1b[1m\x1b[36m", line[:idx]) + helpPaint(true, "\x1b[2m", line[idx:])
+}
+
+func colorizeHelpOption(line string) string {
+	trimmed := strings.TrimLeft(line, " ")
+	indent := line[:len(line)-len(trimmed)]
+	split := len(trimmed)
+	for (i := 0; i+2 <= len(trimmed); i++) {
+		if (trimmed[i:i+2] == "  ") {
+			split = i
+			break
+		}
+	}
+	if (split == len(trimmed)) {
+		return indent + helpPaint(true, "\x1b[1m\x1b[32m", trimmed)
+	}
+	opt := strings.TrimRight(trimmed[:split], " \t")
+	desc := trimmed[split:]
+	return indent + helpPaint(true, "\x1b[1m\x1b[32m", opt) + colorizeHelpInline(desc)
+}
+
+func colorizeHelpInline(line string) string {
+	if (!strings.Contains(line, "'") && !strings.Contains(line, "\"")) {
+		return line
+	}
+	var b strings.Builder
+	for (i := 0; i < len(line);) {
+		ch := line[i]
+		if (ch == '\'' || ch == '"') {
+			end := strings.IndexByte(line[i+1:], ch)
+			if (end >= 0) {
+				end += i + 1
+				token := line[i : end+1]
+				b.WriteString(helpPaint(true, "\x1b[36m", token))
+				i = end + 1
+				continue
+			}
+		}
+		b.WriteByte(ch)
+		i++
+	}
+	return b.String()
 }
 
 func commandUsage(name string) string {

@@ -1,0 +1,156 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package report
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"time"
+)
+
+// VerifyReport renders modern, responsive verify output. It keeps legacy
+// substrings that smoke tests and scripts grep for.
+type VerifyReport struct {
+	started  time.Time
+	total    int
+	current  int
+	ok       int
+	recorded int
+	global   bool
+	color    bool
+	live     bool
+	active   bool
+	frame    int
+}
+
+func NewVerifyReport(total int, global bool) *VerifyReport {
+	r := &VerifyReport{
+		started: time.Now(),
+		total:   total,
+		global:  global,
+		color:   useColor(),
+		live:    useLive(),
+	}
+	r.header()
+	return r
+}
+
+func (r *VerifyReport) paint(code string, text string) string {
+	if (!r.color || code == "") {
+		return text
+	}
+	return code + text + colorReset
+}
+
+func (r *VerifyReport) header() {
+	if (r.total <= 0) {
+		return
+	}
+	width, _ := TerminalSize()
+	scope := "project"
+	if (r.global) {
+		scope = "global"
+	}
+	title := fmt.Sprintf("Verifying %d %s package(s)", r.total, scope)
+	fmt.Println(r.paint(colorBold+colorCyan, truncateRunes(title, width-1)))
+}
+
+func (r *VerifyReport) tick() {
+	r.frame = (r.frame + 1) % len(spinnerFrames)
+}
+
+func (r *VerifyReport) clearActive() {
+	if (!r.active) {
+		return
+	}
+	if (r.live) {
+		fmt.Printf("\r\x1b[2K")
+	}
+	r.active = false
+}
+
+func (r *VerifyReport) progressLine(name string) {
+	width, _ := TerminalSize()
+	r.tick()
+	spin := r.paint(colorCyan, spinnerFrames[r.frame%len(spinnerFrames)])
+	count := r.paint(colorDim, fmt.Sprintf("[%d/%d]", r.current, r.total))
+	line := fmt.Sprintf("%s %s verifying %s", spin, count, name)
+	line = truncateRunes(line, width-1)
+	if (r.live) {
+		fmt.Printf("\r\x1b[2K%s", line)
+		r.active = true
+		return
+	}
+	fmt.Println(line)
+}
+
+func (r *VerifyReport) Start(name string) {
+	r.current++
+	r.progressLine(name)
+}
+
+func (r *VerifyReport) OK(name string) {
+	r.ok++
+	r.clearActive()
+	width, _ := TerminalSize()
+	suffix := ""
+	if (r.global) {
+		suffix = " (global)"
+	}
+	// Keep "ok" and optional " (global)" substrings for smoke tests.
+	msg := fmt.Sprintf("gpm: %s ok%s", name, suffix)
+	if (r.live) {
+		icon := r.paint(colorGreen, "✔")
+		label := r.paint(colorWhite, truncateRunes(msg, width-4))
+		fmt.Println(icon + " " + label)
+		return
+	}
+	fmt.Println(msg)
+}
+
+func (r *VerifyReport) Recorded(name string) {
+	r.recorded++
+	r.clearActive()
+	width, _ := TerminalSize()
+	// Keep legacy substring for smoke tests.
+	msg := fmt.Sprintf("gpm: %s registry checksum recorded (cached source not rehashed)", name)
+	if (r.live) {
+		icon := r.paint(colorYellow, "ℹ")
+		label := r.paint(colorWhite, truncateRunes(msg, width-4))
+		fmt.Println(icon + " " + label)
+		return
+	}
+	fmt.Println(msg)
+}
+
+func (r *VerifyReport) Finish(auditErr error) {
+	r.clearActive()
+	if (r.total <= 0) {
+		return
+	}
+	width, _ := TerminalSize()
+	parts := []string{}
+	parts = append(parts, fmt.Sprintf("%d ok", r.ok))
+	if (r.recorded > 0) {
+		parts = append(parts, fmt.Sprintf("%d recorded", r.recorded))
+	}
+	status := strings.Join(parts, ", ")
+	elapsed := FormatElapsed(time.Since(r.started))
+	summary := fmt.Sprintf("Verify summary: %s in %s", status, elapsed)
+	if (auditErr != nil) {
+		summary += " (audit incomplete)"
+	}
+	fmt.Println(r.paint(colorDim, truncateRunes(summary, width-1)))
+}
+
+// VerifyFail prints a failure line. The caller should return the actual error.
+func VerifyFail(name string, detail string) {
+	if (useColor() && useLive()) {
+		fmt.Fprintf(os.Stderr, "%s %s\n", "\x1b[31m✖\x1b[0m", detail)
+		return
+	}
+	fmt.Fprintln(os.Stderr, detail)
+}

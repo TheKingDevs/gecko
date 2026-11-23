@@ -44,13 +44,11 @@ Minimal manifest:
 {
   "name": "hello",
   "version": "1.0.0",
-  "description": "A Gecko project.",
+  "description": "",
   "main": "main.gk",
   "type": "common",
   "scripts": {
-    "start": "gecko run",
-    "dev": "gecko run",
-    "build": "gecko build"
+    "test": "echo \"Error: no test specified\" && exit 1"
   }
 }
 ```
@@ -248,7 +246,7 @@ and locks packages without invoking the compiler. The compiler only reads
 | `gpm search <term>...` | Search the registry; aliases `find`, `s`, `se`; `--limit N`/`--limit=N`, `--searchlimit N`/`--searchlimit=N` (default 20, max 100), `--json` |
 | `gpm show <module>` | Inspect a locked or cached package; `-g` |
 | `gpm info <module>[@version]` | Show registry metadata and checksums |
-| `gpm verify [module...]` | Verify cached checksums; `-g` |
+| `gpm verify [module...]` | Verify cached checksums and audit known registry vulnerabilities via OSV; `-g` |
 | `gpm clean` | Clear the internal package cache; `-g` |
 | `gpm run <name> [args...]` | Execute a script from `gecko.json` |
 | `gpm start` | Shorthand for the `start` script |
@@ -329,6 +327,32 @@ gpm build
 
 Never use `gecko run <script-name>` for scripts; `gecko run` treats its
 argument as a source path.
+
+## Vulnerability audit and remediation
+
+`gpm verify` checks cached package checksums and audits locked registry package versions against the OSV advisory database.
+
+```sh
+gpm verify                      # verify all locked project packages + OSV audit
+gpm verify <module>             # verify/audit specific package(s)
+gpm verify -g                   # verify/audit user-wide packages
+```
+
+When vulnerabilities are found, the report shows package, version, severity, advisory ID/aliases, URL, summary, and `Fix: update to <version>` when OSV provides a fixed version.
+
+**Remediation workflow:**
+
+1. **Identify the fix** from the report (`Fix: update to ...`, advisory URL, severity).
+2. **Apply the fix**:
+   - Known fixed version: `gpm add <module>@<fixed-version>` (use `-D` for dev deps, `-g` for global).
+   - Move to latest: `gpm update <module>` (re-resolves latest and rewrites `gecko.json`/`gecko-lock.json`); confirm the resolved version includes the fix.
+   - No fix available: evaluate impact, replace/remove the dependency (`gpm remove <module>`), or mitigate and track upstream.
+3. **Re-verify**: `gpm verify` or `gpm verify <module>` (add `-g` for global).
+
+**Notes:**
+- OSV audit targets locked registry versions with meaningful public versions. Local/source dependencies and non-auditable versions are excluded from OSV targeting; checksum verification still applies where applicable.
+- If the advisory lookup is incomplete, `gpm verify` reports the lookup issue but still prints any vulnerabilities it could retrieve.
+- `gpm update` targets latest; prefer `gpm add <module>@<fixed>` when you need a specific patched version.
 
 ## Common command failures
 

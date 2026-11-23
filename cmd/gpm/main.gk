@@ -15,6 +15,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"gecko.local/bootstrap/cmd/gpm/internal/domain"
 	"gecko.local/bootstrap/cmd/gpm/internal/usecase"
@@ -138,36 +139,83 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `gpm %s — Gecko Package Manager
+	color := helpColorEnabled(os.Stderr)
+	title := helpPaint(color, "\x1b[1m\x1b[36m", fmt.Sprintf("gpm %s", defaultVersion))
+	dim := func(s string) string { return helpPaint(color, "\x1b[2m", s) }
+	section := func(s string) string { return helpPaint(color, "\x1b[1m\x1b[33m", s) }
+	cmd := func(s string) string { return helpPaint(color, "\x1b[1m\x1b[32m", s) }
+	flag := func(s string) string { return helpPaint(color, "\x1b[36m", s) }
 
-Usage:
+	fmt.Fprintf(os.Stderr, `%s %s
+
+%s
   gpm <command> [options]
 
-Commands:
-  init       Create gecko.json.
-  add        Add a dependency.
-  remove     Remove a dependency.
-  install    Install declared dependencies.
-  update     Update dependencies.
-  run        Run a script from gecko.json.
-  list       List dependencies.
-  search     Search for packages.
-  show       Show a locked or cached package.
-  info       Show package metadata.
-  verify     Verify checksums and audit known vulnerabilities.
-  clean      Clear the package cache.
-  version    Show versions.
-  help       Show this message.
+%s
+  %s       Create gecko.json.
+  %s        Add a dependency.
+  %s     Remove a dependency.
+  %s    Install declared dependencies.
+  %s     Update dependencies.
+  %s        Run a script from gecko.json.
+  %s       List dependencies.
+  %s     Search for packages.
+  %s       Show a locked or cached package.
+  %s       Show package metadata.
+  %s     Verify checksums and audit known vulnerabilities.
+  %s      Clear the package cache.
+  %s    Show versions.
+  %s       Show this message.
 
-Use -g/--global with add, install, remove, list, show, verify or clean to work
+Use %s with add, install, remove, list, show, verify or clean to work
 with packages installed for the user instead of the current project.
 
-Install progress uses colors on a terminal. Set GPM_COLOR=never to disable or
-GPM_COLOR=always to force them in redirected output.
+Install progress uses colors on a terminal. Set %s to disable or
+%s to force them in redirected output.
 
-Run 'gpm <command> --help' for details.
+Run %s for details.
 
-`, defaultVersion)
+`,
+		title, dim("— Gecko Package Manager"),
+		section("Usage:"),
+		section("Commands:"),
+		cmd("init"), cmd("add"), cmd("remove"), cmd("install"), cmd("update"),
+		cmd("run"), cmd("list"), cmd("search"), cmd("show"), cmd("info"),
+		cmd("verify"), cmd("clean"), cmd("version"), cmd("help"),
+		flag("-g/--global"),
+		flag("GPM_COLOR=never"),
+		flag("GPM_COLOR=always"),
+		flag("'gpm <command> --help'"),
+	)
+}
+
+func helpColorEnabled(file *os.File) bool {
+	switch (strings.ToLower(os.Getenv("GPM_COLOR"))) {
+	case "always", "1", "true": {
+		return true
+	}
+	case "never", "0", "false": {
+		return false
+	}
+	}
+	if (os.Getenv("NO_COLOR") != "") {
+		return false
+	}
+	if (force := os.Getenv("FORCE_COLOR"); force != "" && force != "0") {
+		return true
+	}
+	info, err := file.Stat()
+	if (err != nil) {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb"
+}
+
+func helpPaint(color bool, code string, text string) string {
+	if (!color || code == "") {
+		return text
+	}
+	return code + text + "\x1b[0m"
 }
 
 func helpRequested(command string, args []string) bool {
@@ -198,8 +246,125 @@ func printCommandHelp(name string) bool {
 	if (text == "") {
 		return false
 	}
-	fmt.Print(text)
+	fmt.Print(colorizeCommandHelp(os.Stdout, text))
 	return true
+}
+
+func colorizeCommandHelp(file *os.File, text string) string {
+	color := helpColorEnabled(file)
+	if (!color) {
+		return text
+	}
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	inCode := false
+	for (i, line := range lines) {
+		trimmed := strings.TrimSpace(line)
+		if (strings.HasPrefix(trimmed, "```")) {
+			inCode = !inCode
+			out = append(out, helpPaint(color, "\x1b[2m", line))
+			continue
+		}
+		if (inCode) {
+			out = append(out, helpPaint(color, "\x1b[36m", line))
+			continue
+		}
+		if (i == 0) {
+			out = append(out, colorizeHelpTitle(line))
+			continue
+		}
+		if (isHelpSection(trimmed)) {
+			out = append(out, helpPaint(color, "\x1b[1m\x1b[33m", line))
+			continue
+		}
+		if (strings.HasPrefix(trimmed, "-") || strings.HasPrefix(trimmed, "--")) {
+			out = append(out, colorizeHelpOption(line))
+			continue
+		}
+		if (strings.HasPrefix(line, "  gpm ")) {
+			out = append(out, "  "+helpPaint(color, "\x1b[36m", strings.TrimPrefix(line, "  ")))
+			continue
+		}
+		if (strings.HasPrefix(trimmed, "Alias:") || strings.HasPrefix(trimmed, "Aliases:")) {
+			out = append(out, colorizeHelpLabeledLine(line))
+			continue
+		}
+		out = append(out, colorizeHelpInline(line))
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
+func isHelpSection(line string) bool {
+	switch (line) {
+	case "Usage:", "Options:", "Specs:", "Commands:", "Examples:": {
+		return true
+	}
+	}
+	return false
+}
+
+func colorizeHelpTitle(line string) string {
+	idx := strings.Index(line, " — ")
+	if (idx < 0) {
+		return helpPaint(true, "\x1b[1m\x1b[36m", line)
+	}
+	return helpPaint(true, "\x1b[1m\x1b[36m", line[:idx]) + helpPaint(true, "\x1b[2m", line[idx:])
+}
+
+func colorizeHelpOption(line string) string {
+	trimmed := strings.TrimLeft(line, " ")
+	indent := line[:len(line)-len(trimmed)]
+	split := len(trimmed)
+	for (i, r := range trimmed) {
+		if (r == ' ' || r == '\t') {
+			// find gap between option and description: two+ spaces
+			if (i+2 <= len(trimmed) && trimmed[i:i+2] == "  ") {
+				split = i
+				break
+			}
+		}
+	}
+	if (split == len(trimmed)) {
+		return indent + helpPaint(true, "\x1b[1m\x1b[32m", trimmed)
+	}
+	opt := strings.TrimRight(trimmed[:split], " \t")
+	desc := trimmed[split:]
+	return indent + helpPaint(true, "\x1b[1m\x1b[32m", opt) + colorizeHelpInline(desc)
+}
+
+func colorizeHelpLabeledLine(line string) string {
+	trimmed := strings.TrimLeft(line, " ")
+	indent := line[:len(line)-len(trimmed)]
+	idx := strings.Index(trimmed, ":")
+	if (idx < 0) {
+		return colorizeHelpInline(line)
+	}
+	label := trimmed[:idx+1]
+	rest := trimmed[idx+1:]
+	return indent + helpPaint(true, "\x1b[1m\x1b[33m", label) + colorizeHelpInline(rest)
+}
+
+func colorizeHelpInline(line string) string {
+	if (!strings.Contains(line, "'") && !strings.Contains(line, "\"")) {
+		return line
+	}
+	var b strings.Builder
+	for (i := 0; i < len(line);) {
+		ch := line[i]
+		if (ch == '\'' || ch == '"') {
+			end := strings.IndexByte(line[i+1:], ch)
+			if (end >= 0) {
+				end += i + 1
+				token := line[i : end+1]
+				b.WriteString(helpPaint(true, "\x1b[36m", token))
+				i = end + 1
+				continue
+			}
+		}
+		b.WriteByte(ch)
+		i++
+	}
+	return b.String()
 }
 
 func commandUsage(name string) string {
@@ -377,7 +542,7 @@ Options:
 
 Verifies cached checksums for every locked package, or only the named ones,
 then queries the OSV advisory database for the locked registry versions. The
-audit result is printed in a pnpm-style summary.
+audit result is printed in a summary report.
 `
 	}
 	case "clean": {

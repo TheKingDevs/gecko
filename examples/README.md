@@ -58,7 +58,6 @@ Cada arquivo da tabela existe em `typed/` e em `common/`.
 | `00_hello.gk` | `package`, `main`, `println`, comentário |
 | `variables.gk` | `var`, `const`, tipos com `:`, atribuição, ponteiros, incremento, múltipla atribuição |
 | `conditions.gk` | `if`/`else if`/`else`, `switch` com e sem tag, `case`/`default` com bloco, `while` |
-| `public_cases.gk` | `public case` sem chaves com escopo compartilhado, `private case` com bloco, variável hoistada com tipo explícito |
 | `loops.gk` | `for` clássico, `for` condicional, `for ()`, `range`, `break`, `continue`, laços aninhados |
 | `functions.gk` | parâmetros com `:`, retornos simples/múltiplos/nomeados, variádicos, tipos de função, recursão, closures, `defer` |
 | `callbacks.gk` | funções anônimas (`func () {}()`), arrows com e sem tipo, IIFE, callbacks tipados |
@@ -66,7 +65,6 @@ Cada arquivo da tabela existe em `typed/` e em `common/`.
 | `strings.gk` | strings, raw strings, runas, concatenação, `strings`, `strconv` |
 | `template_strings.gk` | template strings com `${...}`: variáveis, expressões, strings, ternários e templates aninhados |
 | `interfaces.gk` | `interface` com campos `:`, receivers com `:`, métodos com resultado, ponteiros, `Stringer`, `export` de método e campos |
-| `native_interface.gk` | `interface` nativa, tipos `String`/`Number`, `export` de tipo e campos |
 | `classes.gk` | `class`, campos com `:`, `constructor`, parâmetros-propriedade (`public`), `new`, `this`, resultado de método, inferência de campos, construtor opcional |
 | `inheritance.gk` | `extends`, `super`, herança de campos e métodos |
 | `generics.gk` | funções e tipos genéricos com `T: Constraint`, constraints, campos tipados |
@@ -80,7 +78,6 @@ Cada arquivo da tabela existe em `typed/` e em `common/`.
 | `visibility.gk` | privado por padrão, `export name` e `export { ... }` |
 | `keywords.gk` | nomes Gecko que colidem com palavras-chave Go (`map`, `type`) |
 | `shorthand_literals.gk` | arrays, mapas e objetos literais com sintaxe abreviada |
-| `typed_mode.gk` | o mesmo programa nos dois modos: `interface`/arrow tipados vs. `class` com inferência |
 | `auth.gk` | função com inferência em `common/`, assinatura explícita em `typed/` e GkDoc `@param` |
 | `void.gk` | resultado `void` explícito em ambos os modos, com saída idêntica |
 | `inheritance.gk` | GkDoc `@param` em construtor de classe |

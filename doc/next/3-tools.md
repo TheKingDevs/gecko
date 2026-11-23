@@ -2,7 +2,7 @@
 
 ### gpm {#gpm}
 
-`gpm add` and `gpm install` now use a pnpm-style report: a progress line,
+`gpm add` and `gpm install` now use a compact progress report: a progress line,
 a `Packages: +N` counter, a grouped `dependencies` / `devDependencies` summary
 and a final timing line. The progress line is redrawn in place on a terminal
 and updated after each resolve and install. Redirected output stays plain for
@@ -21,7 +21,7 @@ is unavailable.
 `gpm verify` now audits locked registry versions against the OSV advisory
 database after checking checksums. Local, source-checked and placeholder
 versions are skipped because they have no meaningful public advisory lookup.
-Results are printed in a pnpm-style box with severity, fixed version and
+Results are printed in a boxed summary with severity, fixed version and
 advisory link. Advisory lookups are best effort: checksum verification still
 succeeds when OSV is unavailable, and a warning is included in the report.
 

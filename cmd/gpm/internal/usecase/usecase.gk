@@ -26,7 +26,7 @@ import (
 const defaultVersion = "1.0.0"
 
 func runVersion() error {
-	fmt.Printf("gpm %s\n", defaultVersion)
+	fmt.Printf("gpm v%s (%s/%s)\n", defaultVersion, runtime.GOOS, runtime.GOARCH)
 	return nil
 }
 
@@ -813,7 +813,8 @@ func searchLocal(configPath string, cfg *domain.Config, query string) []domain.S
 		}
 		seen[name] = true
 		seen[store.CacheKey(name)] = true
-		results = append(results, domain.SearchResult{Name: name, Version: spec})
+		author, repo := registry.SearchAuthorRepo(name)
+		results = append(results, domain.SearchResult{Name: name, Module: name, Version: spec, Author: author, Repo: repo})
 	}
 
 	lock, err := domain.LoadLock(configPath, cfg)
@@ -831,10 +832,14 @@ func searchLocal(configPath string, cfg *domain.Config, query string) []domain.S
 			}
 			seen[name] = true
 			seen[store.CacheKey(name)] = true
+			author, repo := registry.SearchAuthorRepo(name)
 			results = append(results, domain.SearchResult{
 				Name:        name,
+				Module:      name,
 				Version:     dep.Version,
 				Description: dep.Description,
+				Author:      author,
+				Repo:        repo,
 			})
 		}
 	}
@@ -853,7 +858,8 @@ func searchLocal(configPath string, cfg *domain.Config, query string) []domain.S
 			continue
 		}
 		seen[name] = true
-		results = append(results, domain.SearchResult{Name: name, Path: filepath.Join(cache, entry.Name())})
+		author, repo := registry.SearchAuthorRepo(name)
+		results = append(results, domain.SearchResult{Name: name, Module: name, Path: filepath.Join(cache, entry.Name()), Author: author, Repo: repo})
 	}
 	sort.Slice(results, func(i, j int) bool {
 		return registry.ResultName(results[i]) < registry.ResultName(results[j])
@@ -878,6 +884,7 @@ func runVerify(args []string) error {
 		names = args
 	}
 	targets := []domain.VulnerabilityTarget{}
+	verifyReport := report.NewVerifyReport(len(names), false)
 	for (_, rawName := range names) {
 		name := rawName
 		if (resolved, ok := domain.ResolveKnownName(cfg, &lock, name); ok) {
@@ -887,11 +894,12 @@ func runVerify(args []string) error {
 		if (!ok) {
 			return fmt.Errorf("package %q is not locked", rawName)
 		}
+		verifyReport.Start(name)
 		if (target, ok := vulnerabilityTarget(name, dep); ok) {
 			targets = append(targets, target)
 		}
 		if (dep.Path == "") {
-			fmt.Printf("gpm: %s registry checksum recorded (cached source not rehashed)\n", name)
+			verifyReport.Recorded(name)
 			continue
 		}
 		if (_, err := os.Stat(dep.Path); errors.Is(err, os.ErrNotExist)) {
@@ -904,9 +912,10 @@ func runVerify(args []string) error {
 		if (sum != dep.Sum) {
 			return fmt.Errorf("checksum mismatch for %s: got %s, want %s", name, sum, dep.Sum)
 		}
-		fmt.Printf("gpm: %s ok\n", name)
+		verifyReport.OK(name)
 	}
-	auditVulnerabilities(targets)
+	auditErr := auditVulnerabilities(targets)
+	verifyReport.Finish(auditErr)
 	return nil
 }
 
@@ -917,12 +926,13 @@ func vulnerabilityTarget(name string, dep domain.Dependency) (domain.Vulnerabili
 	return domain.VulnerabilityTarget{Name: name, Version: dep.Version}, true
 }
 
-func auditVulnerabilities(targets []domain.VulnerabilityTarget) {
+func auditVulnerabilities(targets []domain.VulnerabilityTarget) error {
 	if (len(targets) == 0) {
-		return
+		return nil
 	}
 	vulns, err := registry.FetchVulnerabilities(targets)
 	report.PrintAuditReport(vulns, len(targets), err)
+	return err
 }
 
 func runClean(args []string) error {
@@ -1201,6 +1211,7 @@ func verifyGlobalDependencies(names []string) error {
 		names = domain.AllLockedNames(&lock)
 	}
 	targets := []domain.VulnerabilityTarget{}
+	verifyReport := report.NewVerifyReport(len(names), true)
 	for (_, raw := range names) {
 		name := raw
 		if (resolved, ok := domain.ResolveKnownName(nil, &lock, name); ok) {
@@ -1210,11 +1221,12 @@ func verifyGlobalDependencies(names []string) error {
 		if (!ok) {
 			return fmt.Errorf("package %q is not installed globally", raw)
 		}
+		verifyReport.Start(name)
 		if (target, ok := vulnerabilityTarget(name, dep); ok) {
 			targets = append(targets, target)
 		}
 		if (dep.Path == "") {
-			fmt.Printf("gpm: %s registry checksum recorded (cached source not rehashed)\n", name)
+			verifyReport.Recorded(name)
 			continue
 		}
 		if (_, err := os.Stat(dep.Path); errors.Is(err, os.ErrNotExist)) {
@@ -1227,9 +1239,10 @@ func verifyGlobalDependencies(names []string) error {
 		if (sum != dep.Sum) {
 			return fmt.Errorf("checksum mismatch for %s: got %s, want %s", name, sum, dep.Sum)
 		}
-		fmt.Printf("gpm: %s ok (global)\n", name)
+		verifyReport.OK(name)
 	}
-	auditVulnerabilities(targets)
+	auditErr := auditVulnerabilities(targets)
+	verifyReport.Finish(auditErr)
 	return nil
 }
 

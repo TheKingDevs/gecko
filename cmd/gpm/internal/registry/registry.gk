@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -655,12 +656,15 @@ func FetchPkgSearch(query string, limit int) (domain.SearchResponse, error) {
 			if (imports < 0) {
 				imports = 0
 			}
+			author, repo := searchAuthorRepo(name)
 			response.Results = append(response.Results, domain.SearchResult{
 				Name:        name,
 				Module:      item.ModulePath,
 				Path:        item.PackagePath,
 				Version:     item.Version,
 				Description: item.Synopsis,
+				Author:      author,
+				Repo:        repo,
 				Imports:     imports,
 			})
 			if (len(response.Results) >= limit) {
@@ -781,17 +785,194 @@ func PrintSearchResults(response domain.SearchResponse, opts domain.SearchOption
 		fmt.Println("gpm: no packages found")
 		return
 	}
-	const nameWidth = 46
-	const descriptionWidth = 42
-	const versionWidth = 14
-	fmt.Printf("%-*s  %-*s  %-*s  %s\n", nameWidth, "NAME", descriptionWidth, "DESCRIPTION", versionWidth, "VERSION", "IMPORTS")
-	for (_, result := range response.Results) {
-		fmt.Printf("%-*s  %-*s  %-*s  %s\n",
-			nameWidth, Truncate(ResultName(result), nameWidth),
-			descriptionWidth, Truncate(result.Description, descriptionWidth),
-			versionWidth, Truncate(result.Version, versionWidth),
-			FormatCount(result.Imports))
+	color := searchColorEnabled()
+	width := searchWidth()
+	for (i, result := range response.Results) {
+		if (i > 0) {
+			fmt.Println()
+		}
+		printSearchResult(result, width, color)
 	}
+}
+
+func searchWidth() int {
+	width, _ := reportTerminalSize()
+	if (width < 52) {
+		width = 52
+	}
+	return width
+}
+
+func searchColorEnabled() bool {
+	switch (strings.ToLower(os.Getenv("GPM_COLOR"))) {
+	case "always", "1", "true": {
+		return true
+	}
+	case "never", "0", "false": {
+		return false
+	}
+	}
+	if (os.Getenv("NO_COLOR") != "") {
+		return false
+	}
+	if (force := os.Getenv("FORCE_COLOR"); force != "" && force != "0") {
+		return true
+	}
+	info, err := os.Stdout.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb"
+}
+
+func reportTerminalSize() (int, int) {
+	width := parsePositiveSearchInt(os.Getenv("COLUMNS"))
+	height := parsePositiveSearchInt(os.Getenv("LINES"))
+	if (width <= 0 || height <= 0) {
+		// Fall back to stty if available; ignore errors.
+		cmd := execCommand("stty", "size")
+		if (tty, err := os.Open("/dev/tty"); err == nil) {
+			cmd.Stdin = tty
+			out, err := cmd.Output()
+			tty.Close()
+			if (err == nil) {
+				fields := strings.Fields(string(out))
+				if (len(fields) == 2) {
+					if (height <= 0) {
+						height = parsePositiveSearchInt(fields[0])
+					}
+					if (width <= 0) {
+						width = parsePositiveSearchInt(fields[1])
+					}
+				}
+			}
+		}
+	}
+	if (width <= 0) {
+		width = 80
+	}
+	if (height <= 0) {
+		height = 24
+	}
+	return width, height
+}
+
+func parsePositiveSearchInt(value string) int {
+	value = strings.TrimSpace(value)
+	if (value == "") {
+		return 0
+	}
+	n, err := strconv.Atoi(value)
+	if (err != nil || n <= 0) {
+		return 0
+	}
+	return n
+}
+
+func execCommand(name string, args ...string) *exec.Cmd {
+	return exec.Command(name, args...)
+}
+
+func searchPaint(color bool, code string, text string) string {
+	if (!color || code == "") {
+		return text
+	}
+	return code + text + "\x1b[0m"
+}
+
+func printSearchResult(result domain.SearchResult, width int, color bool) {
+	short := searchShortName(result)
+	labelWidth := 12
+	if (width < 70) {
+		labelWidth = 10
+	}
+	valueWidth := width - labelWidth - 1
+	if (valueWidth < 20) {
+		valueWidth = 20
+	}
+
+	printSearchField("name:", short, labelWidth, valueWidth, color, "\x1b[1m\x1b[36m")
+	full := ResultName(result)
+	if (full != "" && full != short) {
+		printSearchField("module:", full, labelWidth, valueWidth, color, "\x1b[37m")
+	}
+	if (result.Version != "") {
+		printSearchField("version:", result.Version, labelWidth, valueWidth, color, "\x1b[33m")
+	}
+	if (result.Description != "") {
+		printSearchField("description:", result.Description, labelWidth, valueWidth, color, "")
+	}
+	author := result.Author
+	if (author == "") {
+		author = searchAuthorFromModule(ResultName(result))
+	}
+	if (author != "") {
+		printSearchField("author:", author, labelWidth, valueWidth, color, "")
+	}
+	repo := result.Repo
+	if (repo == "") {
+		repo = searchRepoURL(ResultName(result))
+	}
+	if (repo != "") {
+		printSearchField("repo:", repo, labelWidth, valueWidth, color, "\x1b[34m")
+	}
+	if (result.Imports > 0) {
+		printSearchField("imports:", FormatCount(result.Imports), labelWidth, valueWidth, color, "\x1b[2m")
+	}
+}
+
+func printSearchField(label string, value string, labelWidth int, valueWidth int, color bool, valueCode string) {
+	labelText := fmt.Sprintf("%-*s", labelWidth, label)
+	fmt.Printf("%s %s\n", searchPaint(color, "\x1b[2m", labelText), searchPaint(color, valueCode, Truncate(value, valueWidth)))
+}
+
+func searchShortName(result domain.SearchResult) string {
+	name := ResultName(result)
+	base := domain.ModuleBase(name)
+	if (base == "" || base == "module") {
+		base = name
+	}
+	return base
+}
+
+func searchAuthorFromModule(module string) string {
+	module = strings.TrimSuffix(strings.TrimSpace(module), "/")
+	if (module == "") {
+		return ""
+	}
+	parts := strings.Split(module, "/")
+	if (len(parts) >= 3 && parts[0] == "github.com") {
+		return parts[1]
+	}
+	if (len(parts) >= 1) {
+		return parts[0]
+	}
+	return ""
+}
+
+func searchRepoURL(module string) string {
+	module = strings.TrimSuffix(strings.TrimSpace(module), "/")
+	parts := strings.Split(module, "/")
+	if (len(parts) >= 3) {
+		host := parts[0]
+		switch (host) {
+		case "github.com", "gitlab.com", "bitbucket.org": {
+			return "https://" + host + "/" + parts[1] + "/" + parts[2]
+		}
+		}
+	}
+	if (strings.HasPrefix(module, "golang.org/x/") && len(parts) >= 3) {
+		return "https://github.com/golang/" + parts[2]
+	}
+	if (strings.HasPrefix(module, "google.golang.org/") || strings.HasPrefix(module, "cloud.google.com/go")) {
+		return "https://github.com/googleapis/google-cloud-go"
+	}
+	return ""
+}
+
+func searchAuthorRepo(module string) (string, string) {
+	return searchAuthorFromModule(module), searchRepoURL(module)
+}
+
+func SearchAuthorRepo(module string) (string, string) {
+	return searchAuthorRepo(module)
 }
 
 // resolveModuleName maps a bare package name such as "cobra" to a full module

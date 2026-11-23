@@ -264,10 +264,8 @@ JSON
 
 check_common_style() {
 	local typed
-	typed="$(grep -nE '^[[:space:]]*(var|const)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:' common/*.gk | grep -v '^common/public_cases.gk:' || true)"
+	typed="$(grep -nE '^[[:space:]]*(var|const)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:' common/*.gk || true)"
 	[[ -z "$typed" ]] || die "common examples still annotate declarations: $typed"
-	grep -Fq 'var label: string = "one"' common/public_cases.gk ||
-		die 'common public_cases.gk must type the hoisted public-case variable'
 	typed="$(grep -nE '(map\[[^]]+\]|\[\][A-Za-z_][A-Za-z0-9_]*|\[[0-9]+\]\[[^]]+\])\{[^}]' common/*.gk || true)"
 	[[ -z "$typed" ]] || die "common examples still use verbose typed literals: $typed"
 	typed="$(grep -nE 'constructor\([^)]*:|^\t[A-Za-z_][A-Za-z0-9_]*\([^)]*\):' common/*.gk || true)"
@@ -326,7 +324,7 @@ PY
 version_output="$("$gecko" version)"
 grep -q '^gecko v1.0.0 (' <<<"$version_output" || die 'unexpected gecko version'
 version_output="$("$gpm" version)"
-grep -q '^gpm 1.0.0$' <<<"$version_output" || die 'unexpected gpm version'
+grep -Eq '^gpm v1\.0\.0 \([a-z0-9]+/[a-z0-9]+\)$' <<<"$version_output" || die 'unexpected gpm version'
 env_output="$("$gecko" env)"
 grep -q '^GKPROXY=' <<<"$env_output" || die 'gecko env is missing GKPROXY'
 help_output="$("$gecko" help 2>&1)"
