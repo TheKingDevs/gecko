@@ -485,6 +485,10 @@ stderr_output="$("$gecko" missing-command 2>&1 >/dev/null || true)"
 grep -Fxq 'gecko: unknown command "missing-command"' <<<"$stderr_output" ||
 	die "unknown command did not use native stderr/quote: $stderr_output"
 
+legacy_output_calls="$(grep -RInE --include='*.gk' 'fmt\.(Print|Printf|Fprint|Fprintf|Fprintln)\(' "$root/cmd/gecko" || true)"
+[[ -z "$legacy_output_calls" ]] ||
+	die "self-hosted CLI still uses fmt for output: $legacy_output_calls"
+
 # Os exemplos pareados existem em typed/ (tipos explícitos) e common/
 # (inferência); os exemplos com sintaxe de tipo obrigatória ficam na raiz como
 # common_*.gk. A saída esperada fica compartilhada em expected/.
