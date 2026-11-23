@@ -99,7 +99,11 @@ parâmetros e resultados de ponteiro, valores de método e `null`), e
 `common_null_safety.gk` infere o resultado opcional sem `?` enquanto mantém
 `?.`, `??` e `!`. Receivers de métodos continuam com tipo explícito mesmo em
 modo common. `local_package.gk` e `lib/greet.gk` ficam na raiz porque dependem
-de um pacote local via `gpm`.
+de um pacote local via `gpm`. O diretório `source-root/` demonstra o campo
+opcional `source.root`: `check.sh` valida imports `pgk` e `pgk/models`
+resolvidos para `src` e `src/models`, preservação do campo por `gpm`, uso
+simultâneo de um módulo `gpm`, e rejeição do prefixo antigo `gecko.local/...` e
+de raízes absolutas ou que saem do projeto.
 
 | Arquivo | Erro esperado |
 | --- | --- |

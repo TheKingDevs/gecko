@@ -63,6 +63,7 @@ Fields:
 | `main` | Default source path for `gecko build`/`gecko run` when no path is given |
 | `type` | `"common"` (default when missing) allows inference; `"typed"` requires explicit types in build/run paths |
 | `outDir` | Optional output directory for `gecko build`; relative paths resolve from the manifest directory |
+| `source` | Optional object with a relative `root`; when present, it becomes the generated module root and local imports use the sanitized project name (`pgk/models` → `src/models`) |
 | `scripts` | Named shell commands executed by `gpm run` |
 | `dependencies` | Written by `gpm` when a regular package is added |
 | `devDependencies` | Written by `gpm -D` when a dev package is added |
@@ -113,7 +114,8 @@ Options:
 
 Behavior:
 
-- With no paths, uses the `main` entry from `gecko.json` (default `main.gk`).
+- With no paths, uses the `main` entry from `gecko.json` (default `main.gk`),
+  unless `source.root` is set, in which case the whole source root is discovered.
 - If `main` names a single file, only that file is included. For a `main`
   package split across files, pass the package directory: `gecko build .`.
 - Discovers `.gk` files from the given paths, always reads `gecko.json`, and
@@ -143,8 +145,9 @@ package:
 gecko run requires exactly one main package, found N
 ```
 
-With no paths it uses the manifest `main` entry. If that entry names one file,
-sibling files in the same package are not included. For a multi-file `main`
+With no paths it uses the manifest `main` entry, or the whole `source.root`
+when one is declared. If that entry names one file, sibling files in the same
+package are not included. For a multi-file `main`
 package, use:
 
 ```sh

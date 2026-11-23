@@ -25,6 +25,7 @@
 - Every `gpm` command except `version`/`help` requires `gecko.json`. A fresh manifest has only `name`, `version`, `description`, `main`, `scripts`; `dependencies`/`devDependencies` are written by `gpm`, not by hand (`-D` → dev).
 - Scripts run via `gpm run|start|dev|build`, never `gecko`. `start`/`dev`/`build` are manifest script names, not real subcommands — they are absent from `gpm help`.
 - `gecko build` always reads `gecko.json` and applies `gecko-lock.json` when present. `gpm add`/`install` accept `module`, `module@version`, `module@latest`; the first one creates the lockfile.
+- Optional `"source": { "root": "src" }` makes the source root the generated module root: local imports use the sanitized manifest name (`pgk`, `pgk/models`) and plain `gecko build`/`run` discovers that tree. Without it, `gecko.local/<name>/...` and all module imports are unchanged.
 - Packages resolve from the public Go module proxy/checksum DB; `gpm search` uses the pkg.go.dev search API. Registry endpoints, cache and lockfile locations are internal — don't add config knobs for them.
 
 ## Repo conventions that bite

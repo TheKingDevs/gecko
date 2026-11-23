@@ -158,9 +158,11 @@ strings are the native way to interpolate.
 - **E — Exports and names:** interface/class declaration names (and `extends`
   parents) must be PascalCase; export the whole interface (its fields come with
   it) with `export Type`. Never export an interface field by name.
-- **B — Build with a dot:** local imports use `gecko.local/<manifest-name>/...`
-  and multi-package projects use `gecko build .` / `gecko run .` (flags before
-  the path: `gecko build -o out .`).
+- **B — Match the manifest:** without `source.root`, local imports use
+  `gecko.local/<manifest-name>/...` and multi-package projects use
+  `gecko build .` / `gecko run .` (flags before the path: `gecko build -o out .`).
+  With `"source": { "root": "src" }`, use `<manifest-name>/...` instead:
+  `pgk/models` maps to `src/models`, and plain build/run discovers the tree.
 
 ## Go → Gecko rewrite table (use when transcribing)
 
@@ -197,7 +199,7 @@ Rewrite line by line. Do not paste Go and then "clean it up".
 | `panic(x)` / `defer recover()` | `throw x` / `try { ... } catch (e) { ... }` | legacy forms still work |
 | `go func(n int) { ... }(i)` | `go func(n: int) { ... }(i)` | only annotations change |
 | `[]struct{ Name string }{{"a"}}` | `interface` shape + `[]Shape{Shape{Name: "a"}}` | no inline `struct` |
-| A Go-style local import such as `me/app/src/lib` | `import lib from "gecko.local/app/src/lib"` | prefix comes from `gecko.json` `name` |
+| A Go-style local import such as `me/app/src/lib` | `import lib from "gecko.local/app/src/lib"` without `source.root`; `import lib from "app/lib"` when `source.root` is `src` | prefix comes from `gecko.json` `name`; with a source root, paths are relative to that root |
 | `go.mod` / `go.sum` | `gecko.json` / `gecko-lock.json` | use `gpm init`, `gpm add` |
 | `go build`, `go run`, `go test`, `gofmt` | `gecko build`, `gecko run`, `gecko fmt` | no `gecko test` in v1.0.0 |
 | `GOOS`/`GOARCH` | `GKOS`/`GKARCH` or `-os`/`-arch` | Go variables are stripped |

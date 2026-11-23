@@ -833,8 +833,11 @@ The dependency module path is the import path. The package name is the
 
 ### Local project packages
 
-For packages inside the same project, import paths are prefixed with
-`gecko.local/` + the sanitized `name` from `gecko.json`:
+There are two local import schemes. Which one a project uses is decided by
+`gecko.json`.
+
+When `source.root` is absent, import paths are prefixed with `gecko.local/` +
+the sanitized `name` from `gecko.json`:
 
 ```gecko
 import services from "gecko.local/myapp/src/services"
@@ -842,12 +845,30 @@ import utils from "gecko.local/myapp/src/utils"
 ```
 
 A path without that prefix fails in the backing build with
-`package myapp/src/greet is not in std (...)`, and running `gecko build` from a
-multi-package project without `.` fails with
-`no required module provides package gecko.local/myapp/...`. Use `gecko build .`
-and `gecko run .` for those projects. Put flags before the path:
+`package myapp/src/greet is not in std (...)`. Multi-package projects must be
+built with `gecko build .` and `gecko run .`. Put flags before the path:
 `gecko build -o out .` works; `gecko build . -o out` fails with
 `gecko: stat -o: no such file or directory`.
+
+When `gecko.json` declares a source root, the prefix is the sanitized project
+name and paths are resolved under `source.root`:
+
+```json
+{
+  "name": "myapp",
+  "source": { "root": "src" }
+}
+```
+
+```gecko
+import { User } from "myapp/models"     // src/models
+import config from "myapp"              // src (the root itself)
+```
+
+`gecko build` and `gecko run` discover the whole source root, so dot builds are
+not required for these imports. In this mode `gecko.local/myapp/...` is no
+longer the project scheme and fails in the backing build. Standard-library and
+`gpm` module imports keep working unchanged.
 
 ## Visibility and cross-package use
 

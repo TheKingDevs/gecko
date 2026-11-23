@@ -54,9 +54,36 @@ func ChooseModule(flagModule: string, cfg: *Config): string {
 		if (name == "") {
 			name = "gecko-app"
 		}
-		modulePath = "gecko.local/" + name
+		if (SourceRoot(cfg) != "") {
+			modulePath = name
+		} else {
+			modulePath = "gecko.local/" + name
+		}
 	}
 	return modulePath
+}
+
+func PathEscapes(rel: string): boolean {
+	rel = filepath.ToSlash(rel)
+	if (rel == ".." || strings.HasPrefix(rel, "../") || strings.Contains(rel, "/../") || strings.HasSuffix(rel, "/..")) {
+		return true
+	}
+	return false
+}
+
+func SourceRoot(cfg: *Config): string {
+	if (cfg.Source == null || cfg.Source.Root == "") {
+		return ""
+	}
+	return filepath.ToSlash(filepath.Clean(cfg.Source.Root))
+}
+
+func SourceRootAbs(configPath: string, cfg: *Config): string {
+	var root: string = SourceRoot(cfg)
+	if (root == "") {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(configPath), filepath.FromSlash(root))
 }
 
 func NormalizeDependencyVersion(version: string): string {
@@ -98,6 +125,9 @@ func FindConfig(start: string): (_gkret0: string, _gkret1: *Config, _gkret2: err
 			if (err = NormalizeType(&cfg.Type, path); err != null) {
 				return "", null, err
 			}
+			if (err = NormalizeSource(&cfg, path); err != null) {
+				return "", null, err
+			}
 			return path, &cfg, null
 		}
 		if (!errors.Is(err, os.ErrNotExist)) {
@@ -127,6 +157,29 @@ func NormalizeType(typ: *string, path: string): error {
 	}
 }
 
+func NormalizeSource(cfg: *Config, path: string): error {
+	if (cfg.Source == null) {
+		return null
+	}
+	var root: string = strings.TrimSpace(cfg.Source.Root)
+	if (root == "") {
+		return fmt.Errorf("invalid source.root in %s: use a relative directory", path)
+	}
+	if (filepath.IsAbs(root)) {
+		return fmt.Errorf("invalid source.root %q in %s: use a relative directory", root, path)
+	}
+	var cleaned: string = filepath.Clean(filepath.FromSlash(root))
+	var base: string = filepath.Dir(path)
+	var rel: string
+	var err: error
+	rel, err = filepath.Rel(base, filepath.Join(base, cleaned))
+	if (err != null || PathEscapes(rel)) {
+		return fmt.Errorf("invalid source.root %q in %s: path escapes the project", root, path)
+	}
+	cfg.Source.Root = filepath.ToSlash(cleaned)
+	return null
+}
+
 func DefaultBuildOutput(cwd: string, configPath: string, cfg: *Config): string {
 	var name: string = Sanitize(cfg.Name)
 	if (cfg.OutDir == "") {
@@ -151,9 +204,14 @@ interface Config {
 	Main: string `json:"main"`
 	Type: string `json:"type,omitempty"`
 	OutDir: string `json:"outDir,omitempty"`
+	Source: *SourceConfig `json:"source,omitempty"`
 	Scripts: map[string]string `json:"scripts"`
 	Dependencies: map[string]string `json:"dependencies"`
 	DevDependencies: map[string]string `json:"devDependencies"`
+}
+
+interface SourceConfig {
+	Root: string `json:"root,omitempty"`
 }
 
 interface Dependency {
@@ -201,10 +259,20 @@ export MainFile
 
 export NormalizeDependencyVersion
 
+export NormalizeSource
+
 export NormalizeType
+
+export PathEscapes
 
 export Sanitize
 
 export SortedDependencyNames
 
+export SourceConfig
+
 export SourceExtension
+
+export SourceRoot
+
+export SourceRootAbs

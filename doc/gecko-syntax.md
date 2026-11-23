@@ -716,6 +716,24 @@ source syntax.
 `version`, `description`, `main`, `type` and `scripts`; `dependencies` and
 `devDependencies` are added by `gpm add`/`gpm install`.
 
+The optional `source` object declares a relative source root:
+
+```json
+{
+  "name": "pgk",
+  "main": "src/main.gk",
+  "source": { "root": "src" }
+}
+```
+
+With `source.root`, `gecko build` and `gecko run` discover sources under that
+directory by default, and project-local imports use the sanitized `name` as the
+prefix: `pgk` resolves to `src`, `pgk/models` resolves to `src/models`, and so
+on. The generated module is the project name itself, so `gecko.local/<name>/...`
+is not used in this mode. `source.root` must be a relative path inside the
+project. When the field is absent, all current module imports and the
+`gecko.local/<name>/...` scheme are unchanged.
+
 The optional `type` field accepts `"common"` or `"typed"`:
 
 - `"common"` is the default when the field is missing. Types may be inferred,

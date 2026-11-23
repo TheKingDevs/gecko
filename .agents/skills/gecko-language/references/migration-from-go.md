@@ -360,9 +360,10 @@ tooling, not about banning Go libraries. A bare quoted module path after
 Do not create a `go.mod` inside a Gecko project just to make a Go command work.
 Use `gpm`; it owns the manifest and lockfile.
 
-For packages inside the same project, imports use the prefix
-`gecko.local/<manifest-name>/...`, where `<manifest-name>` is the sanitized
-`name` in `gecko.json`. A multi-package project must be built with the dot:
+For packages inside the same project there are two schemes. Without
+`source.root`, imports use `gecko.local/<manifest-name>/...`, where
+`<manifest-name>` is the sanitized `name` in `gecko.json`, and a multi-package
+project must be built with the dot:
 
 ```sh
 gecko build .              # works
@@ -371,6 +372,12 @@ gecko build -o out .       # works: flags before the path
 gecko build                # fails to resolve gecko.local/<name>/... imports
 gecko build . -o out       # fails: gecko: stat -o: no such file or directory
 ```
+
+With `"source": { "root": "src" }` in `gecko.json`, use the project name itself
+instead: `import { User } from "myapp/models"` resolves to `src/models`, and
+`myapp` resolves to `src`. The whole source root is discovered by plain
+`gecko build` / `gecko run`, so dot builds are optional. The legacy
+`gecko.local/...` prefix is not used in this mode.
 
 Use `gpm run build` / `gpm run start` with scripts containing `gecko build .`
 and `gecko run .` to make this repeatable.
@@ -488,8 +495,10 @@ once any imports are written as ES-style `from` imports:
 - [ ] Export public declarations, fields, and methods.
 - [ ] Replace `go.mod`/`go.sum` with `gecko.json`/`gecko-lock.json`.
 - [ ] Replace Go commands with `gecko`/`gpm` commands.
-- [ ] Local imports use `gecko.local/<manifest-name>/...`; multi-package builds
-      use `gecko build .` / `gecko run .` and flags before the path.
+- [ ] Local imports match the manifest: `gecko.local/<manifest-name>/...` when
+      `source.root` is absent, or `<manifest-name>/...` under `source.root`.
+      Multi-package builds use `gecko build .` / `gecko run .` with flags before
+      the path, except that a source root is discovered by plain build/run.
 - [ ] Test functions are written as `func TestX(t: *testing.T)`; there is no
       `gecko test` subcommand, so validate with `gecko build`/`gecko run`.
 - [ ] Run the pre-flight `rg` scan, then `gecko fmt`, `gecko build`, and

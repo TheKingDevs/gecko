@@ -195,6 +195,17 @@ an empty object; use `map[K]V{}` or an annotation for an empty map. Verbose form
 such as `[]int{1, 2}`, `map[string]int{"ana": 20}` and `Point{X: 1, Y: 2}` keep
 working.
 
+### Project source root
+
+`gecko.json` may now declare `"source": { "root": "src" }`. When present,
+sources under that directory are discovered automatically by `gecko build` and
+`gecko run`, and local imports are written relative to the project name:
+`import { User } from "pgk/models"` resolves to `src/models` when the manifest
+name is `pgk`. The name prefix also covers the root itself, so `pgk` maps to
+`src`. This replaces the older `gecko.local/<name>/...` form for projects that
+opt in; projects without `source.root` keep the old resolution exactly as
+before. External and `gpm` module imports are unaffected.
+
 The `"type"` field in `gecko.json` controls strict typing. `"typed"` requires
 explicit types on inferred `var`/`const` declarations and arrow parameters;
 `"common"` (the default when the field is missing) keeps inference such as

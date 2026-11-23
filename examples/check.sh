@@ -83,6 +83,116 @@ check_local_package() {
 		die "lib/greet.gk is not formatted"
 }
 
+check_source_root() {
+	local project="$tmpdir/source-root"
+	mkdir -p "$project"
+	cp -R source-root/. "$project/"
+
+	local actual
+	actual="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "source-root project failed to run: $actual"
+	diff -u "expected/source_root.txt" <(printf '%s\n' "$actual") ||
+		die "source-root project produced unexpected output"
+
+	# source.root is relative to gecko.json, not the current directory.
+	actual="$(cd "$project/src" && "$gecko" run 2>&1)" ||
+		die "source-root project failed to run from a subdirectory: $actual"
+	diff -u "expected/source_root.txt" <(printf '%s\n' "$actual") ||
+		die "source-root project produced unexpected output from a subdirectory"
+
+	local file formatted
+	for file in src/config.gk src/models/user.gk src/cmd/app/main.gk dep_main.gk; do
+		formatted="$tmpdir/source-root-$(printf '%s' "$file" | tr / -).formatted"
+		"$gecko" fmt "$project/$file" > "$formatted" ||
+			die "$file is not valid Gecko"
+		diff -u "$project/$file" "$formatted" ||
+			die "$file is not formatted"
+	done
+
+	# With source.root configured, the legacy local prefix is no longer the
+	# project import scheme and must fail instead of being silently accepted.
+	sed 's|pgk/models|gecko.local/pgk/src/models|' "$project/src/cmd/app/main.gk" > "$project/src/cmd/app/main.legacy.gk"
+	mv "$project/src/cmd/app/main.legacy.gk" "$project/src/cmd/app/main.gk"
+	local stdout stderr status
+	set +e
+	stdout="$(cd "$project" && "$gecko" build 2>"$tmpdir/source-root.stderr")"
+	status=$?
+	set -e
+	stderr="$(cat "$tmpdir/source-root.stderr")"
+	[[ $status -ne 0 ]] || die 'legacy gecko.local import was accepted with source.root'
+	[[ -z "$stdout" ]] || die "build wrote to stdout: $stdout"
+	grep -Fq 'gecko.local/pgk/src/models' <<<"$stderr" ||
+		die "legacy import failure did not name the import: $stderr"
+
+	# gpm rewrites gecko.json after dependency changes; source.root must survive
+	# and a normal module import must still work beside the local prefix.
+	cp -R source-root/. "$project/"
+	mkdir -p "$project/lib"
+	cp lib/greet.gk "$project/lib/greet.gk"
+	(cd "$project" && "$gpm" add "example.com/greet=./lib" >/dev/null)
+	python3 - "$project/gecko.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+assert data["source"]["root"] == "src", data
+PY
+	cp "$project/dep_main.gk" "$project/src/cmd/app/main.gk"
+	actual="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "source-root project with a module import failed to run: $actual"
+	diff -u "expected/source_root_dep.txt" <(printf '%s\n' "$actual") ||
+		die "source-root project with a module import produced unexpected output"
+}
+
+check_invalid_source_root() {
+	local label root expected
+	for label in empty absolute escape; do
+		case "$label" in
+		empty)
+			root='{}'
+			expected='use a relative directory'
+			;;
+		absolute)
+			root="{\"root\": \"$tmpdir/outside\"}"
+			expected='use a relative directory'
+			;;
+		escape)
+			root='{"root": "../outside"}'
+			expected='path escapes the project'
+			;;
+		esac
+		local project="$tmpdir/invalid-source-root-$label"
+		new_project "$project"
+		python3 - "$project/gecko.json" "$root" <<'PY'
+import json, sys
+path, source = sys.argv[1:]
+with open(path) as f:
+    data = json.load(f)
+data["source"] = json.loads(source)
+with open(path, "w") as f:
+    json.dump(data, f, indent=2)
+PY
+		printf 'package main\n\nfunc main() { println("x") }\n' > "$project/main.gk"
+
+		local tool stdout status
+		for tool in gecko gpm; do
+			set +e
+			if [[ "$tool" == gecko ]]; then
+				stdout="$(cd "$project" && "$gecko" build 2>"$tmpdir/invalid-source-root.stderr")"
+			else
+				stdout="$(cd "$project" && "$gpm" verify 2>"$tmpdir/invalid-source-root.stderr")"
+			fi
+			status=$?
+			set -e
+			local stderr
+			stderr="$(cat "$tmpdir/invalid-source-root.stderr")"
+			[[ $status -ne 0 ]] || die "$tool accepted source.root $root"
+			[[ -z "$stdout" ]] || die "$tool wrote invalid source.root to stdout: $stdout"
+			grep -Fq "$expected" <<<"$stderr" ||
+				die "$tool did not reject source.root $root: $stderr"
+		done
+	done
+}
+
 check_invalid() {
 	local label="$1"
 	local spec="$2"
@@ -503,6 +613,8 @@ check_common_style
 check_native_print
 check_null_value_return
 check_local_package
+check_source_root
+check_invalid_source_root
 
 # build, explicit output and cross compilation.
 (
