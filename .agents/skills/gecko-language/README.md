@@ -1,8 +1,8 @@
 # Gecko Language Skill
 
 A complete, project-local agent skill for writing **Gecko** code correctly and
-for keeping Gecko project code separate from the repository's Go bootstrap
-machinery.
+for keeping Gecko project and CLI code distinct from the repository's Go-derived
+`src/` machinery.
 
 The skill is built from the actual Gecko repository at version `1.0.0`: the
 language docs, `examples/check.sh`, the CLI sources, and end-to-end builds with
@@ -36,8 +36,9 @@ forms, so agents neither copy forbidden syntax nor "fix" valid syntax.
 - `gecko build/run/fmt/env`, `GK*` variables, and the full `gpm` command surface.
 - `gecko.json`, `gecko-lock.json`, scripts, local dependencies, and
   cross-compilation.
-- The boundary between user `.gk` files and the repository's Go bootstrap
-  sources (`src/**/*.gk`, `cmd/gecko/*.gk`, `cmd/gpm/*.gk`).
+- The boundary between user `.gk` files and the repository's Go-derived
+  `src/**/*.gk` tree; `cmd/gecko/*.gk` and `cmd/gpm/*.gk` are native Gecko
+  sources lowered by `gkbuild`.
 - Go-to-Gecko migration tables and exact diagnostics.
 
 ## Layout
@@ -154,7 +155,7 @@ It never invokes `go`, `gofmt`, or any Go project command.
 - multi-file packages
 - `gecko fmt` vs `gofmt`
 - fixing a parser diagnostic
-- the `cmd/gecko` bootstrap boundary
+- the `src/` bootstrap boundary and the native `cmd/` CLI sources
 - Go interfaces vs Gecko interfaces
 - custom error types and the `export Error` rule
 - refreshing local dependencies with `gpm`
@@ -183,7 +184,7 @@ files.
 - Language rules: `doc/gecko-syntax.md`, `doc/next/2-language.md`, and the
   `examples/*.gk` suite.
 - Toolchain behavior: `cmd/gecko/main.gk`, `cmd/gpm/main.gk`,
-  `scripts/gksyntax.go`, `scripts/build-gecko.sh`, and the `Makefile`.
+  `scripts/gkbuild.go`, `scripts/build-gecko.sh`, and the `Makefile`.
 - End-to-end checks: `examples/check.sh` (`examples: ok`), plus temporary
   projects exercising builds, runs, formatting, cross-package exports,
   multi-file packages, local dependencies, and error diagnostics.
@@ -196,7 +197,8 @@ the Go project. When updating this skill:
 1. Re-read `doc/gecko-syntax.md` and the `examples/` suite first.
 2. Run `make build` and `examples/check.sh`.
 3. Re-verify any command or diagnostic you change.
-4. Keep user-facing `.gk` rules separate from `src/` and `cmd/` bootstrap rules.
+4. Keep user-facing `.gk` rules separate from the Go-derived `src/` tree;
+   `cmd/` sources are native Gecko too.
 5. Update `evals/evals.json` when a new trap or command is added.
 
 This skill is not part of the Gecko compiler and does not change its behavior.
