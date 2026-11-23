@@ -99,8 +99,12 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
 - `quote(x)` renders a string with Go-style quoting and escaping; it is the
   native replacement for `fmt.Sprintf("%q", x)` in diagnostics.
 - `print` and `println` accept template strings. Backtick strings with
-  `${...}` interpolate values without `fmt.Printf` or `fmt.Sprintf`; a plain
+  `${...}` interpolate values without `fmt.Printf` or `fmt.Sprintf`. A plain
   backtick string remains a raw string.
+- An interpolation may carry a `fmt` format spec after `:`, such as
+  `${n:04d}` or `${price:.2f}`. Flags, width, precision, verbs, argument
+  indexes and dynamic width/precision are supported natively; no `fmt` import
+  is needed in Gecko source.
 - Every `case` and `default` clause must have a braced block, including clauses
   in `select`. A clause such as `case "a": fmt.Println("a")` is an error; write
   `case "a": { fmt.Println("a") }`. There is no fallthrough.
@@ -436,6 +440,32 @@ println(`${a > b ? "big" : "small"}`)      // small
 println(`nested ${`hi ${name}`}`)          // nested hi Gecko
 println(`name = ${quote("Gecko")}`)        // name = "Gecko"
 ```
+
+A colon after the expression starts a format spec. The spec uses `fmt`'s
+grammar without the leading `%`, so every flag, width, precision and verb is
+available. Multiple specs in the same template are fused into one formatting
+pass. Literal `%` in the surrounding text is printed as-is.
+
+```gecko
+var n = 42
+var price = 12.3456
+var s = "Gecko"
+var width = 8
+
+println(`${n:05d}`)                        // 00042
+println(`${n:+d} ${n:#x} ${n:b}`)           // +42 0x2a 101010
+println(`${price:.2f} ${price:e}`)          // 12.35 1.234560e+01
+println(`${s:q} ${s:-10s}`)                 // "Gecko" Gecko
+println(`${price:*.*f, width, 3}`)          //   12.346
+println(`progress: 100% (${n:03d})`)        // progress: 100% (042)
+```
+
+Dynamic width and precision are comma-separated expressions after the spec;
+they are consumed in the same order as `%*.*f` in `fmt`. Explicit argument
+indexes such as `${value:[1]d}` follow `fmt` rules too. A ternary colon or a
+colon inside a slice, map or nested template is not a format spec; wrap the
+ternary in parentheses when formatting its result: `${(ok ? 1 : 0):04d}`.
+Malformed specs are compile errors with a Gecko source frame.
 
 `quote` is useful when a template must show a value with its quotes and
 escapes, for example in a CLI diagnostic:

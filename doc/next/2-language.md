@@ -169,6 +169,12 @@ Backtick strings with `${...}` are template strings. They interpolate
 variables, expressions, string expressions and ternaries in `print`,
 `println`, assignments and return values, without `fmt.Printf` or
 `fmt.Sprintf`. A backtick string without `${...}` remains a raw string.
+An interpolation can now include a `fmt` format spec after `:`, written
+without the leading percent: `${n:04d}`, `${price:.2f}`, `${s:q}` or
+`${price:*.*f, width, 3}`. All flags, widths, precisions, verbs and argument
+indexes are supported natively, and several specs in one template are fused
+into a single `Sprintf` call. No `fmt` import is required in Gecko source.
+Malformed specs produce a Gecko diagnostic with the source location.
 
 ```go
 string('a')     // "a"

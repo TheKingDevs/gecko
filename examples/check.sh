@@ -232,6 +232,38 @@ check_invalid() {
 	fi
 }
 
+check_template_format_diagnostics() {
+	local label location pattern src project stdout stderr status
+	for label in verb args; do
+		case "$label" in
+		verb)
+			location='4:16'
+			pattern='gecko: error: invalid format verb "z"'
+			src='invalid_template_format.gk'
+			;;
+		args)
+			location='4:17'
+			pattern='gecko: error: format spec requires 2 dynamic argument(s), got 1'
+			src='invalid_template_format_args.gk'
+			;;
+		esac
+		project="$tmpdir/invalid-template-format-$label"
+		new_project "$project" common
+		cp "$src" "$project/main.gk"
+		set +e
+		stdout="$(cd "$project" && "$gecko" build 2>"$tmpdir/template-format-$label.stderr")"
+		status=$?
+		set -e
+		stderr="$(cat "$tmpdir/template-format-$label.stderr")"
+		[[ $status -ne 0 ]] || die "$label did not reject the template format spec"
+		[[ -z "$stdout" ]] || die "$label wrote a format diagnostic to stdout: $stdout"
+		grep -Fxq "$pattern" <<<"$stderr" ||
+			die "$label did not print '$pattern': $stderr"
+		grep -Fxq "  --> main.gk:$location" <<<"$stderr" ||
+			die "$label did not point at main.gk:$location: $stderr"
+	done
+}
+
 check_backend_failure() {
 	local label="$1"
 	local pattern="$2"
@@ -399,6 +431,49 @@ EOF
 	"$gecko" fmt "$project/main.gk" > "$project/formatted.gk"
 	diff -u "$project/main.gk" "$project/formatted.gk" ||
 		die 'the native print fixture is not formatted'
+}
+
+check_fmt_parity() {
+	local project="$tmpdir/fmt-parity"
+	new_project "$project" common
+	cat > "$project/main.gk" <<'EOF'
+package main
+
+func main() {
+	var n = 42
+	var price = 12.3456
+	var s = "Gecko"
+	var width = 8
+	println(`dec=${n:05d} float=${price:*.*f, width, 3} text=${s:q} percent=100%`)
+	println(`${n % 2 == 0 ? "even" : "odd"} ${(n % 2 == 0 ? 1 : 0):04d}`)
+}
+EOF
+	cat > "$project/main.go" <<'EOF'
+package main
+
+import "fmt"
+
+func main() {
+	n := 42
+	price := 12.3456
+	s := "Gecko"
+	width := 8
+	fmt.Println(fmt.Sprintf("dec=%05d float=%*.*f text=%q percent=100%%", n, width, 3, price, s))
+	even := map[bool]string{true: "even", false: "odd"}[n%2 == 0]
+	selected := map[bool]int{true: 1, false: 0}[n%2 == 0]
+	fmt.Println(fmt.Sprintf("%s %04d", even, selected))
+}
+EOF
+	local gecko_output go_output
+	gecko_output="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "template formatting failed: $gecko_output"
+	go_output="$(cd "$project" && go run main.go 2>&1)" ||
+		die "equivalent Go formatting failed: $go_output"
+	diff -u <(printf '%s\n' "$go_output") <(printf '%s\n' "$gecko_output") ||
+		die 'Gecko template formatting differs from the equivalent Go fmt.Sprintf output'
+	"$gecko" fmt "$project/main.gk" > "$project/formatted.gk"
+	diff -u "$project/main.gk" "$project/formatted.gk" ||
+		die 'the template formatting parity fixture is not formatted'
 }
 
 check_null_value_return() {
@@ -611,6 +686,7 @@ for stem in concurrency errors generics interfaces native_interface null_safety 
 done
 check_common_style
 check_native_print
+check_fmt_parity
 check_null_value_return
 check_local_package
 check_source_root
@@ -651,6 +727,7 @@ check_invalid param-type "main.gk:3:13 parameter requires ':': use 'name: Type'"
 check_invalid result-type "main.gk:3:15 function results require ':': use '): Type'" 'invalid_result_type.gk'
 check_invalid struct "main.gk:3:12 'struct' is not Gecko syntax: use 'interface Name { Field: Type }'" 'invalid_struct.gk'
 check_invalid template-expr 'main.gk:4:13 empty template expression' 'invalid_template_expr.gk'
+check_template_format_diagnostics
 check_invalid bare-catch 'main.gk:4:2 catch is only valid after try' 'invalid_catch.gk'
 check_invalid try-no-catch 'main.gk:4:2 try requires catch or finally' 'invalid_try.gk'
 check_invalid arrow-block 'main.gk:4:19 arrow requires a braced block: use => { ... }' 'invalid_arrow.gk'

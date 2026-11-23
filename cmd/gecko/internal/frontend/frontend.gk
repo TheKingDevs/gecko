@@ -5209,7 +5209,329 @@ func gkTemplateHasInterpolation(src: []byte, i: int): bool {
 	return false
 }
 
+// gkSkipTemplateTrivia advances past a comment or quoted region inside a
+// template expression. Quoted regions stay opaque so ':' inside a string,
+// slice or nested template never starts a format specification.
+
+func gkSkipTemplateTrivia(src: []byte, i: int): int {
+	if (i+1 < len(src) && src[i] == '/') {
+		if (src[i+1] == '/') {
+			var j: int = i + 2
+			for (j < len(src) && src[j] != '\n') {
+				j++
+			}
+			return j
+		}
+		if (src[i+1] == '*') {
+			var j: int = i + 2
+			for (j+1 < len(src) && !(src[j] == '*' && src[j+1] == '/')) {
+				j++
+			}
+			if (j+1 < len(src)) {
+				return j + 2
+			}
+			return len(src)
+		}
+	}
+	if (src[i] == '"' || src[i] == '\'' || src[i] == '`') {
+		return gkScanQuotedBytes(src, i)
+	}
+	return i
+}
+
+// gkTemplateFormatColon finds the top-level ':' that starts a format
+// specification. A ternary colon is consumed first, so `${c ? a : b}` remains
+// plain interpolation while `${(c ? a : b):04d}` is formatted.
+
+func gkTemplateFormatColon(src: []byte): int {
+	var depthParen, depthBracket, depthBrace = (0), (0), (0)
+	var question: bool = false
+	var i: int
+	for (i = 0; i < len(src);) {
+		var next: int = gkSkipTemplateTrivia(src, i)
+		if (next != i) {
+			i = next
+			continue
+		}
+		switch (src[i]) {
+		case '(': {
+			depthParen++
+		}
+		case ')': {
+			if (depthParen > 0) {
+				depthParen--
+			}
+		}
+		case '[': {
+			depthBracket++
+		}
+		case ']': {
+			if (depthBracket > 0) {
+				depthBracket--
+			}
+		}
+		case '{': {
+			depthBrace++
+		}
+		case '}': {
+			if (depthBrace > 0) {
+				depthBrace--
+			}
+		}
+		case '?': {
+			if (depthParen == 0 && depthBracket == 0 && depthBrace == 0) {
+				question = true
+			}
+		}
+		case ':': {
+			if (depthParen == 0 && depthBracket == 0 && depthBrace == 0) {
+				if (question) {
+					question = false
+				} else {
+					return i
+				}
+			}
+		}
+		}
+		i++
+	}
+	return -1
+}
+
+// gkTemplateFormatFields splits a format specification from its dynamic
+// width/precision arguments on top-level commas.
+
+func gkTemplateFormatFields(src: []byte): []string {
+	var fields: []string = []string{}
+	var depthParen, depthBracket, depthBrace = (0), (0), (0)
+	var start: int = 0
+	var i: int
+	for (i = 0; i < len(src);) {
+		var next: int = gkSkipTemplateTrivia(src, i)
+		if (next != i) {
+			i = next
+			continue
+		}
+		switch (src[i]) {
+		case '(': {
+			depthParen++
+		}
+		case ')': {
+			if (depthParen > 0) {
+				depthParen--
+			}
+		}
+		case '[': {
+			depthBracket++
+		}
+		case ']': {
+			if (depthBracket > 0) {
+				depthBracket--
+			}
+		}
+		case '{': {
+			depthBrace++
+		}
+		case '}': {
+			if (depthBrace > 0) {
+				depthBrace--
+			}
+		}
+		case ',': {
+			if (depthParen == 0 && depthBracket == 0 && depthBrace == 0) {
+				fields = append(fields, string(src[start:i]))
+				start = i + 1
+			}
+		}
+		}
+		i++
+	}
+	fields = append(fields, string(src[start:]))
+	return fields
+}
+
+func gkFormatIndex(src: []byte, spec: []byte, at: int, i: int, file: string): (_gkret0: int, _gkret1: int, _gkret2: error) {
+	var j: int = i + 1
+	if (j >= len(spec) || spec[j] < '0' || spec[j] > '9') {
+		return 0, i, gkTemplateSyntaxErr(src, file, at+i, "format argument index requires a number")
+	}
+	var value: int = 0
+	for (j < len(spec) && spec[j] >= '0' && spec[j] <= '9') {
+		value = value*10 + int(spec[j]-'0')
+		j++
+	}
+	if (j >= len(spec) || spec[j] != ']') {
+		return 0, i, gkTemplateSyntaxErr(src, file, at+i, "format argument index needs a closing ']'")
+	}
+	if (value == 0) {
+		return 0, i, gkTemplateSyntaxErr(src, file, at+i, "format argument index must be positive")
+	}
+	return value, j + 1, null
+}
+
+func gkFormatVerbAllowed(c: byte): bool {
+	return strings.IndexByte("bcdoOqxXUeEfFgGstTpvw", c) >= 0
+}
+
+// gkValidateFormatSpec accepts the fmt grammar without the leading percent:
+// [index][flags][width][.precision]verb. Dynamic width/precision use '*' and
+// are supplied by comma-separated expressions after the spec.
+
+func gkValidateFormatSpec(src: []byte, spec: []byte, at: int, file: string): (_gkret0: string, _gkret1: int, _gkret2: int, _gkret3: error) {
+	var raw: []byte = spec
+	var shift: int = 0
+	if (len(raw) > 0 && raw[0] == '%') {
+		raw = raw[1:]
+		shift = 1
+	}
+	if (len(raw) == 0) {
+		return "", 0, 0, gkTemplateSyntaxErr(src, file, at+shift, "format spec requires a verb")
+	}
+	var i: int = 0
+	var maxIndex: int = 0
+	var indexed: bool = false
+	var err: error = null
+	if (raw[0] == '[') {
+		var index: int
+		index, i, err = gkFormatIndex(src, raw, at+shift, i, file)
+		if (err != null) {
+			return "", 0, 0, err
+		}
+		if (index > maxIndex) {
+			maxIndex = index
+		}
+		indexed = true
+	}
+	for (i < len(raw)) {
+		var flag: bool = true
+		switch (raw[i]) {
+		case '+', '-', '#', '0', ' ': {
+			if (indexed) {
+				return "", 0, 0, gkTemplateSyntaxErr(src, file, at+shift+i, "format flags are not supported with an explicit argument index")
+			}
+			i++
+		}
+		default: {
+			flag = false
+		}
+		}
+		if (!flag) {
+			break
+		}
+	}
+	var stars: int = 0
+	if (i < len(raw) && raw[i] == '[') {
+		var index: int
+		index, i, err = gkFormatIndex(src, raw, at+shift, i, file)
+		if (err != null) {
+			return "", 0, 0, err
+		}
+		if (index > maxIndex) {
+			maxIndex = index
+		}
+		indexed = true
+		if (i >= len(raw) || raw[i] != '*') {
+			return "", 0, 0, gkTemplateSyntaxErr(src, file, at+shift+i, "indexed width requires '*'")
+		}
+	}
+	if (i < len(raw) && raw[i] == '*') {
+		stars++
+		i++
+	} else {
+		if (indexed && i < len(raw) && raw[i] >= '0' && raw[i] <= '9') {
+			return "", 0, 0, gkTemplateSyntaxErr(src, file, at+shift+i, "numeric width is not supported with an explicit argument index")
+		}
+		for (i < len(raw) && raw[i] >= '0' && raw[i] <= '9') {
+			i++
+		}
+	}
+	if (i < len(raw) && raw[i] == '[') {
+		var index: int
+		index, i, err = gkFormatIndex(src, raw, at+shift, i, file)
+		if (err != null) {
+			return "", 0, 0, err
+		}
+		if (index > maxIndex) {
+			maxIndex = index
+		}
+		indexed = true
+	}
+	if (i < len(raw) && raw[i] == '.') {
+		if (indexed) {
+			return "", 0, 0, gkTemplateSyntaxErr(src, file, at+shift+i, "precision is not supported with an explicit argument index")
+		}
+		i++
+		if (i >= len(raw)) {
+			return "", 0, 0, gkTemplateSyntaxErr(src, file, at+shift+i, "format precision requires digits or '*'")
+		}
+		if (raw[i] == '[') {
+			var index: int
+			index, i, err = gkFormatIndex(src, raw, at+shift, i, file)
+			if (err != null) {
+				return "", 0, 0, err
+			}
+			if (index > maxIndex) {
+				maxIndex = index
+			}
+			if (i >= len(raw) || raw[i] != '*') {
+				return "", 0, 0, gkTemplateSyntaxErr(src, file, at+shift+i, "indexed precision requires '*'")
+			}
+		}
+		if (i < len(raw) && raw[i] == '*') {
+			stars++
+			i++
+		} else {
+			if (i >= len(raw) || raw[i] < '0' || raw[i] > '9') {
+				return "", 0, 0, gkTemplateSyntaxErr(src, file, at+shift+i, "format precision requires digits or '*'")
+			}
+			for (i < len(raw) && raw[i] >= '0' && raw[i] <= '9') {
+				i++
+			}
+		}
+	}
+	if (i >= len(raw)) {
+		return "", 0, 0, gkTemplateSyntaxErr(src, file, at+shift+i, "format spec requires a verb")
+	}
+	var verb: byte = raw[i]
+	if (!gkFormatVerbAllowed(verb)) {
+		return "", 0, 0, gkTemplateSyntaxErr(src, file, at+shift+i, fmt.Sprintf("invalid format verb %q", string(verb)))
+	}
+	i++
+	if (i < len(raw)) {
+		return "", 0, 0, gkTemplateSyntaxErr(src, file, at+shift+i, "unexpected text after format verb")
+	}
+	return "%" + string(raw), stars, maxIndex, null
+}
+
 func gkLowerTernaryExpr(src: []byte, file: string): (_gkret0: []byte, _gkret1: error) {
+	var trimmed: []byte = bytesTrimSpace(src)
+	if (len(trimmed) > 1 && trimmed[0] == '(') {
+		var depth: int = 0
+		var wrapped: bool = false
+		var k: int
+		for (k = 0; k < len(trimmed); k++) {
+			if (trimmed[k] == '(') {
+				depth++
+			} else if (trimmed[k] == ')') {
+				depth--
+				if (depth == 0) {
+					wrapped = k == len(trimmed)-1
+					break
+				}
+			}
+		}
+		if (wrapped) {
+			var innerLowered, innerErr = gkLowerTernaryExpr(trimmed[1:len(trimmed)-1], file)
+			if (innerErr != null) {
+				return null, innerErr
+			}
+			var out: strings.Builder
+			out.WriteByte('(')
+			out.Write(innerLowered)
+			out.WriteByte(')')
+			return []byte(out.String()), null
+		}
+	}
 	var depthParen, depthBracket, depthBrace = (0), (0), (0)
 	var question: int = -1
 	var i: int
@@ -5375,64 +5697,235 @@ func gkLowerTernaryExpr(src: []byte, file: string): (_gkret0: []byte, _gkret1: e
 	return []byte(out.String()), null
 }
 
+func gkEscapeTemplateFormatText(text: []byte): string {
+	var escaped: []byte = []byte{}
+	var i: int
+	for (i = 0; i < len(text); i++) {
+		if (text[i] == '%') {
+			escaped = append(escaped, '%', '%')
+		} else {
+			escaped = append(escaped, text[i])
+		}
+	}
+	return gkEscapeTemplateText(escaped)
+}
+
+// gkLowerTemplateLiteral lowers an interpolated template. Formatted
+// interpolations are fused into a single fmt.Sprintf call so a template with
+// several specs costs one formatting pass instead of one per interpolation.
+// Explicit argument indexes opt out of fusion because they are relative to a
+// single format string.
+
 func gkLowerTemplateLiteral(src: []byte, i: int, file: string): (_gkret0: string, _gkret1: int, _gkret2: error) {
 	if (!gkTemplateHasInterpolation(src, i)) {
 		var j: int = gkScanQuotedBytes(src, i)
 		return string(src[i:j]), j, null
 	}
-	var j__gk2____: int = i + 1
-	var start: int = j__gk2____
-	var parts: strings.Builder
-	for (j__gk2____ < len(src)) {
-		if (src[j__gk2____] == '`') {
-			if (j__gk2____ > start) {
-				parts.WriteString(", \"")
-				parts.WriteString(gkEscapeTemplateText(src[start:j__gk2____]))
-				parts.WriteString("\"")
+	var j: int = i + 1
+	var start: int = j
+	var kinds: []int = []int{}
+	var texts: []string = []string{}
+	var argsList: [][]string = [][]string{}
+	var indexedList: []bool = []bool{}
+	for (j < len(src)) {
+		if (src[j] == '`') {
+			if (j > start) {
+				kinds = append(kinds, 0)
+				texts = append(texts, string(src[start:j]))
+				argsList = append(argsList, []string{})
+				indexedList = append(indexedList, false)
 			}
-			var expr: string = parts.String()
-			if (strings.HasPrefix(expr, ", ")) {
-				expr = expr[2:]
-			}
-			return "_geckoFmt.Sprint(" + expr + ")", j__gk2____ + 1, null
+			break
 		}
-		if (src[j__gk2____] == '$' && j__gk2____+1 < len(src) && src[j__gk2____+1] == '{') {
-			if (j__gk2____ > start) {
-				parts.WriteString(", \"")
-				parts.WriteString(gkEscapeTemplateText(src[start:j__gk2____]))
-				parts.WriteString("\"")
+		if (src[j] == '$' && j+1 < len(src) && src[j+1] == '{') {
+			if (j > start) {
+				kinds = append(kinds, 0)
+				texts = append(texts, string(src[start:j]))
+				argsList = append(argsList, []string{})
+				indexedList = append(indexedList, false)
 			}
-			var end, ok = gkFindTemplateExprEnd(src, j__gk2____+2)
+			var end, ok = gkFindTemplateExprEnd(src, j+2)
 			if (!ok) {
-				return "", j__gk2____, gkTemplateSyntaxErr(src, file, j__gk2____+1, "unterminated template expression")
+				return "", j, gkTemplateSyntaxErr(src, file, j+1, "unterminated template expression")
 			}
-			var inner: string = strings.TrimSpace(string(src[j__gk2____+2 : end]))
-			if (inner == "") {
-				return "", j__gk2____, gkTemplateSyntaxErr(src, file, j__gk2____+2, "empty template expression")
+			var inner: []byte = src[j+2 : end]
+			var specAt: int = gkTemplateFormatColon(inner)
+			var exprPart: []byte
+			var specText: string = ""
+			var formatArgs: []string = []string{}
+			if (specAt >= 0) {
+				exprPart = inner[:specAt]
+				var fields: []string = gkTemplateFormatFields(inner[specAt+1:])
+				specText = strings.TrimRight(fields[0], " \t\r\n")
+				formatArgs = fields[1:]
+			} else {
+				exprPart = inner
 			}
-			var exprLowered, err = gkLowerTemplates([]byte(inner), file)
+			var exprText: string = strings.TrimSpace(string(exprPart))
+			if (exprText == "") {
+				return "", j, gkTemplateSyntaxErr(src, file, j+2, "empty template expression")
+			}
+			var exprLowered, err = gkLowerTemplates([]byte(exprText), file)
 			if (err != null) {
-				return "", j__gk2____, err
+				return "", j, err
 			}
 			exprLowered, err = gkLowerTernaryExpr(exprLowered, file)
 			if (err != null) {
-				return "", j__gk2____, err
+				return "", j, err
 			}
-			parts.WriteString(", (")
-			parts.Write(exprLowered)
-			parts.WriteString(")")
-			j__gk2____ = end + 1
-			start = j__gk2____
+			if (specAt < 0) {
+				kinds = append(kinds, 1)
+				texts = append(texts, string(exprLowered))
+				argsList = append(argsList, []string{})
+				indexedList = append(indexedList, false)
+			} else {
+				var format: string
+				var stars: int
+				var maxIndex: int
+				format, stars, maxIndex, err = gkValidateFormatSpec(src, []byte(specText), j+2+specAt+1, file)
+				if (err != null) {
+					return "", j, err
+				}
+				if (len(formatArgs) != stars) {
+					return "", j, gkTemplateSyntaxErr(src, file, j+2+specAt,
+						fmt.Sprintf("format spec requires %d dynamic argument(s), got %d", stars, len(formatArgs)))
+				}
+				if (maxIndex > 1+len(formatArgs)) {
+					return "", j, gkTemplateSyntaxErr(src, file, j+2+specAt,
+						fmt.Sprintf("format argument index %d exceeds the %d available values", maxIndex, 1+len(formatArgs)))
+				}
+				var loweredArgs: []string = []string{}
+				var argText: string
+				for (_, argText = range formatArgs) {
+					var argExpr: string = strings.TrimSpace(argText)
+					if (argExpr == "") {
+						return "", j, gkTemplateSyntaxErr(src, file, j+2+specAt, "empty format argument")
+					}
+					var argLowered, argErr = gkLowerTemplates([]byte(argExpr), file)
+					if (argErr != null) {
+						return "", j, argErr
+					}
+					argLowered, argErr = gkLowerTernaryExpr(argLowered, file)
+					if (argErr != null) {
+						return "", j, argErr
+					}
+					loweredArgs = append(loweredArgs, string(argLowered))
+				}
+				loweredArgs = append(loweredArgs, string(exprLowered))
+				kinds = append(kinds, 2)
+				texts = append(texts, format)
+				argsList = append(argsList, loweredArgs)
+				indexedList = append(indexedList, maxIndex > 0)
+			}
+			j = end + 1
+			start = j
 			continue
 		}
-		j__gk2____++
+		j++
 	}
-	return "", j__gk2____, gkTemplateSyntaxErr(src, file, i, "unterminated template string")
+	if (j >= len(src)) {
+		return "", j, gkTemplateSyntaxErr(src, file, i, "unterminated template string")
+	}
+	var out: strings.Builder
+	var pending: strings.Builder
+	var fmtText: strings.Builder
+	var fmtArgs: []string = []string{}
+	var hasFormat: bool = false
+	var parts: int = 0
+	var fa: string
+	var k: int
+	for (k = 0; k < len(kinds); k++) {
+		var kind: int = kinds[k]
+		if (kind == 1 || (kind == 2 && indexedList[k])) {
+			if (hasFormat) {
+				out.WriteString(", _geckoFmt.Sprintf(\"")
+				out.WriteString(fmtText.String())
+				out.WriteString("\"")
+				for (_, fa = range fmtArgs) {
+					out.WriteString(", (")
+					out.WriteString(fa)
+					out.WriteString(")")
+				}
+				out.WriteString(")")
+				parts++
+				fmtText.Reset()
+				fmtArgs = []string{}
+				hasFormat = false
+			}
+			if (pending.Len() > 0) {
+				out.WriteString(", \"")
+				out.WriteString(gkEscapeTemplateText([]byte(pending.String())))
+				out.WriteString("\"")
+				parts++
+				pending.Reset()
+			}
+			if (kind == 1) {
+				out.WriteString(", (")
+				out.WriteString(texts[k])
+				out.WriteString(")")
+			} else {
+				out.WriteString(", _geckoFmt.Sprintf(\"")
+				out.WriteString(gkEscapeTemplateText([]byte(texts[k])))
+				out.WriteString("\"")
+				for (_, fa = range argsList[k]) {
+					out.WriteString(", (")
+					out.WriteString(fa)
+					out.WriteString(")")
+				}
+				out.WriteString(")")
+			}
+			parts++
+			continue
+		}
+		if (kind == 0) {
+			if (hasFormat) {
+				fmtText.WriteString(gkEscapeTemplateFormatText([]byte(texts[k])))
+			} else {
+				pending.WriteString(texts[k])
+			}
+			continue
+		}
+		if (pending.Len() > 0) {
+			fmtText.WriteString(gkEscapeTemplateFormatText([]byte(pending.String())))
+			pending.Reset()
+		}
+		fmtText.WriteString(gkEscapeTemplateText([]byte(texts[k])))
+		for (_, fa = range argsList[k]) {
+			fmtArgs = append(fmtArgs, fa)
+		}
+		hasFormat = true
+	}
+	if (hasFormat) {
+		out.WriteString(", _geckoFmt.Sprintf(\"")
+		out.WriteString(fmtText.String())
+		out.WriteString("\"")
+		for (_, fa = range fmtArgs) {
+			out.WriteString(", (")
+			out.WriteString(fa)
+			out.WriteString(")")
+		}
+		out.WriteString(")")
+		parts++
+	} else if (pending.Len() > 0) {
+		out.WriteString(", \"")
+		out.WriteString(gkEscapeTemplateText([]byte(pending.String())))
+		out.WriteString("\"")
+		parts++
+	}
+	var expr: string = out.String()
+	if (strings.HasPrefix(expr, ", ")) {
+		expr = expr[2:]
+	}
+	if (parts == 1 && strings.HasPrefix(expr, "_geckoFmt.Sprintf(")) {
+		return expr, j + 1, null
+	}
+	return "_geckoFmt.Sprint(" + expr + ")", j + 1, null
 }
 
 // gkLowerTemplates rewrites interpolated backtick template strings into
-// _geckoFmt.Sprint(parts...) in Go-lowered regions. Plain backtick strings are
-// left unchanged so existing raw-string semantics are preserved.
+// _geckoFmt.Sprint(parts...) in Go-lowered regions. An interpolation with a
+// format spec becomes _geckoFmt.Sprintf("%spec", value) instead. Plain
+// backtick strings are left unchanged so raw-string semantics are preserved.
 
 func gkLowerTemplates(src: []byte, file: string): (_gkret0: []byte, _gkret1: error) {
 	var out: strings.Builder
