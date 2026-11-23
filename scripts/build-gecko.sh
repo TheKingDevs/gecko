@@ -27,12 +27,24 @@ gofmt_binary="$(dirname "$go_binary")/gofmt"
 CGO_ENABLED=0 "$go_binary" build -o "$work_dir/gksyntax" ./tools/gksyntax
 CGO_ENABLED=0 "$go_binary" build -o "$work_dir/gkbuild" ./tools/gkbuild
 
-# GPM stays on the legacy bootstrap path: only control syntax is rewritten.
+# GPM is migrated one package at a time. Legacy files keep the gksyntax path;
+# files already written in native Gecko syntax go through the frozen frontend.
+native_gpm=()
+legacy_gpm=()
 while IFS= read -r -d '' source; do
-	mv "$source" "${source%.gk}.go"
+	if grep -qE '^import[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]+from[[:space:]]+"' "$source"; then
+		native_gpm+=("$source")
+	else
+		mv "$source" "${source%.gk}.go"
+		legacy_gpm+=("${source%.gk}.go")
+	fi
 done < <(find "$work_dir/cmd/gpm" -type f -name '*.gk' -print0)
-mapfile -d '' gpm_sources < <(find cmd/gpm -type f -name '*.go' -print0 | sort -z)
-"$work_dir/gksyntax" "${gpm_sources[@]}"
+if [[ "${#legacy_gpm[@]}" -gt 0 ]]; then
+	"$work_dir/gksyntax" "${legacy_gpm[@]}"
+fi
+if [[ "${#native_gpm[@]}" -gt 0 ]]; then
+	"$work_dir/gkbuild" "${native_gpm[@]}"
+fi
 
 # The compiler itself is now translated from genuine Gecko syntax by the
 # frozen frontend seed, so class, interface, ES imports and inference all work.
