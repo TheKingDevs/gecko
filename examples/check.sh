@@ -729,6 +729,73 @@ grep -q '^GKPROXY=' <<<"$env_output" || die 'gecko env is missing GKPROXY'
 help_output="$("$gecko" help 2>&1)"
 grep -q '^Commands:' <<<"$help_output" || die 'gecko help is missing commands'
 
+check_parity_benchmark() {
+	command -v go >/dev/null 2>&1 || return 0
+	local project="$tmpdir/parity-gecko"
+	local reference="$tmpdir/parity-go"
+	mkdir -p "$project" "$reference"
+	new_project "$project"
+	cp parity/gecko/main.gk "$project/main.gk"
+	cp parity/go/main.go "$reference/main.go"
+
+	(cd "$project" && "$gecko" build -o gecko-bin >/dev/null 2>&1) ||
+		die 'parity: gecko build failed'
+	(cd "$reference" && go build -o go-bin main.go) ||
+		die 'parity: go build failed'
+
+	"$gecko" fmt "$project/main.gk" > "$tmpdir/parity.formatted" ||
+		die 'parity: gecko source is not valid Gecko'
+	diff -u "$project/main.gk" "$tmpdir/parity.formatted" ||
+		die 'parity: gecko source is not formatted'
+
+	local reps="${GK_PARITY_REPS:-9}"
+	local report status
+	set +e
+	report="$(python3 - "$project/gecko-bin" "$reference/go-bin" "$reps" <<'PY'
+import subprocess
+import sys
+import time
+
+gecko_bin, go_bin = sys.argv[1:3]
+reps = int(sys.argv[3])
+times = {"gecko": [], "go": []}
+outputs = {}
+
+def run(name, path):
+	start = time.perf_counter_ns()
+	result = subprocess.run([path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+	elapsed = time.perf_counter_ns() - start
+	if result.returncode != 0:
+		print("parity: %s exited %d: %s" % (name, result.returncode, result.stderr.decode(errors="replace")), file=sys.stderr)
+		sys.exit(1)
+	return elapsed, result.stdout
+
+# Warm both binaries once so page-cache and linker-relocation work is excluded.
+run("gecko", gecko_bin)
+run("go", go_bin)
+for i in range(reps):
+	order = (("gecko", gecko_bin), ("go", go_bin))
+	if i % 2:
+		order = tuple(reversed(order))
+	for name, path in order:
+		elapsed, output = run(name, path)
+		times[name].append(elapsed)
+		outputs[name] = output
+if outputs["gecko"] != outputs["go"]:
+	print("parity: Gecko and Go produced different output", file=sys.stderr)
+	sys.exit(1)
+gecko_best = min(times["gecko"])
+go_best = min(times["go"])
+print("parity: gecko=%.3fms go=%.3fms output=%s" % (gecko_best / 1e6, go_best / 1e6, outputs["gecko"].decode().strip()))
+sys.exit(0 if gecko_best <= go_best else 1)
+PY
+)"
+	status=$?
+	set -e
+	[[ -z "$report" ]] || printf '%s\n' "$report"
+	[[ $status -eq 0 ]] || die "gecko is slower than go in the parity benchmark"
+}
+
 # Os exemplos pareados existem em typed/ (tipos explícitos) e common/
 # (inferência); os exemplos com sintaxe de tipo obrigatória ficam na raiz como
 # common_*.gk. A saída esperada fica compartilhada em expected/.
@@ -743,6 +810,7 @@ check_common_style
 check_null_value_return
 check_local_package
 check_source_imports
+check_parity_benchmark
 check_alias_without_root
 check_alias_collisions
 check_multiple_main_packages
