@@ -11,10 +11,9 @@ trap 'rm -rf "$work_dir"' EXIT
 output_dir="${GK_OUTPUT_DIR:-$project_root/bin}"
 output_suffix="${GK_OUTPUT_SUFFIX:-}"
 
-mkdir -p "$work_dir/cmd" "$work_dir/tools/gksyntax" "$work_dir/tools/gkbuild" "$work_dir/scripts/bootstrap" "$output_dir"
+mkdir -p "$work_dir/cmd" "$work_dir/tools/gkbuild" "$work_dir/scripts/bootstrap" "$output_dir"
 cp -R "$project_root/cmd/gecko" "$work_dir/cmd/gecko"
 cp -R "$project_root/cmd/gpm" "$work_dir/cmd/gpm"
-cp "$project_root/scripts/gksyntax.go" "$work_dir/tools/gksyntax/main.go"
 cp "$project_root/scripts/gkbuild.go" "$work_dir/tools/gkbuild/main.go"
 cp -R "$project_root/scripts/bootstrap/frontend" "$work_dir/scripts/bootstrap/frontend"
 cp -R "$project_root/scripts/bootstrap/syntax" "$work_dir/scripts/bootstrap/syntax"
@@ -24,18 +23,17 @@ printf 'module gecko.local/bootstrap\n\ngo 1.26\n' > "$work_dir/go.mod"
 cd "$work_dir"
 go_binary="$(command -v go)"
 gofmt_binary="$(dirname "$go_binary")/gofmt"
-CGO_ENABLED=0 "$go_binary" build -o "$work_dir/gksyntax" ./tools/gksyntax
 CGO_ENABLED=0 "$go_binary" build -o "$work_dir/gkbuild" ./tools/gkbuild
 
-# GPM stays on the legacy bootstrap path: only control syntax is rewritten.
-while IFS= read -r -d '' source; do
-	mv "$source" "${source%.gk}.go"
-done < <(find "$work_dir/cmd/gpm" -type f -name '*.gk' -print0)
-mapfile -d '' gpm_sources < <(find cmd/gpm -type f -name '*.go' -print0 | sort -z)
-"$work_dir/gksyntax" "${gpm_sources[@]}"
+# GPM is now translated from genuine Gecko syntax by the frozen frontend seed,
+# just like the compiler itself.
+mapfile -d '' gpm_sources < <(find cmd/gpm -type f -name '*.gk' -print0 | sort -z)
+if [[ "${#gpm_sources[@]}" -eq 0 ]]; then
+	echo "gecko: no .gk GPM sources found under cmd/gpm" >&2
+	exit 1
+fi
+"$work_dir/gkbuild" "${gpm_sources[@]}"
 
-# The compiler itself is now translated from genuine Gecko syntax by the
-# frozen frontend seed, so class, interface, ES imports and inference all work.
 mapfile -d '' gecko_sources < <(find cmd/gecko -type f -name '*.gk' -print0 | sort -z)
 if [[ "${#gecko_sources[@]}" -eq 0 ]]; then
 	echo "gecko: no .gk compiler sources found under cmd/gecko" >&2
