@@ -852,7 +852,10 @@ and `gecko run .` for those projects. Put flags before the path:
 ## Visibility and cross-package use
 
 Every declaration starts private. Export it with `export name` or
-`export { a, b }`; the export applies package-wide.
+`export { a, b }`; the export applies package-wide. A single braced list can
+export multiple names at once — `export { a, b }` is equivalent to separate
+`export a` and `export b` statements, and multiline lists with trailing commas
+are allowed.
 
 ```gecko
 func hidden() {
@@ -860,9 +863,10 @@ func hidden() {
 }
 
 var token = "same package only"
+var other = "same package only"
 
 export hidden
-export { token }
+export { token, other }
 ```
 
 Private declarations are usable from any file in the same package. Other

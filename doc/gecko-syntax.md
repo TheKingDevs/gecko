@@ -548,7 +548,9 @@ main.gk:52:19: arrow requires a braced block: use => { ... }
 
 Every declaration starts private. Promote it with `export <name>` or with a
 braced list; the export applies to the whole package, so references in other
-files use the exported name too.
+files use the exported name too. A single braced list may export several names
+at once: `export { x, y }` is equivalent to `export x` followed by `export y`.
+The list can span multiple lines and accept a trailing comma.
 
 ```gecko
 func teste() {
@@ -556,9 +558,10 @@ func teste() {
 }
 
 var x = 12
+var y = 20
 
 export teste
-export { x }
+export { x, y }
 ```
 
 A private name keeps its Gecko spelling in the backing Go bridge. An exported

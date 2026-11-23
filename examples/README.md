@@ -78,7 +78,7 @@ na raiz (`common_<nome>.gk`); os demais existem em `typed/` e em `common/`.
 | `es_imports.gk` | imports ES-like: `import x from "y"`, `import { a, b } from "c"`, `import a, { b, c } from "d"` |
 | `stdlib.gk` | import com alias, `math`, `sort`, `strconv`, `strings`, `time` |
 | `input.gk` | builtin nativo `input`, com e sem prompt |
-| `visibility.gk` | privado por padrão, `export name` e `export { ... }` |
+| `visibility.gk` | privado por padrão, `export name` e `export { ... }` com múltiplos nomes |
 | `keywords.gk` | nomes Gecko que colidem com palavras-chave Go (`map`, `type`) |
 | `shorthand_literals.gk` | arrays, mapas e objetos literais com sintaxe abreviada |
 | `typed_mode.gk` | o mesmo programa nos dois modos: `interface`/arrow tipados vs. `class` com inferência |
