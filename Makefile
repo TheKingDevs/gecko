@@ -189,15 +189,15 @@ smoke: build
 		(cd "$$tmpdir" && \
 			"$(abspath $(GPM))" init >/dev/null && \
 			output="$$("$(abspath $(GPM))" add "example.com/tool=./lib")" && \
-			printf '%s\n' "$$output" | grep -q '^Progress: resolved 1, reused 0, downloaded 1, added 0$$' && \
+			printf '%s\n' "$$output" | grep -q '^Progress .* resolved 1  reused 0  downloaded 1' && \
 			printf '%s\n' "$$output" | grep -F -q 'Packages: +1' && \
 			printf '%s\n' "$$output" | grep -F -q '+ example.com/tool' && \
 			printf '%s\n' "$$output" | grep -q '^dependencies:$$' && \
-			printf '%s\n' "$$output" | grep -q '^Done in .*$$' && \
-			! printf '%s\n' "$$output" | grep -q 'using gpm v' && \
+			printf '%s\n' "$$output" | grep -q 'Done in .* using gpm v1.0.0$$' && \
 			output="$$(GPM_COLOR=always "$(abspath $(GPM))" install example.com/tool=./lib)" && \
-			printf '%s\n' "$$output" | grep -q "$$(printf '\033\[36mProgress:')" && \
-			printf '%s\n' "$$output" | grep -q "$$(printf '\033\[32m, done')" && \
+			printf '%s\n' "$$output" | grep -q "$$(printf '\033\[1m\033\[36mProgress')" && \
+			printf '%s\n' "$$output" | grep -F -q "$$(printf '\033[32m')" && \
+			printf '%s\n' "$$output" | grep -F -q 'Done in' && \
 			output="$$("$(abspath $(GPM))" install)" && \
 			printf '%s\n' "$$output" | grep -q '^Lockfile is up to date, resolution step is skipped$$' && \
 			printf '%s\n' "$$output" | grep -q '^Already up to date$$' && \

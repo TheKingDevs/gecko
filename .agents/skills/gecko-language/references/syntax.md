@@ -75,8 +75,8 @@ Rules:
   variable first, then assign it in the header:
 
 ```gecko
-var err: error = nil
-if (err = maybe(); err != nil) {
+var err: error = null
+if (err = maybe(); err != null) {
 	println("failed")
 }
 ```
@@ -86,8 +86,8 @@ identifiers. Predeclare every variable before the header:
 
 ```gecko
 var n = 0
-var err: error = nil
-if (n, err = strconv.Atoi("42"); err == nil) {
+var err: error = null
+if (n, err = strconv.Atoi("42"); err == null) {
 	println(n)
 }
 ```
@@ -216,32 +216,32 @@ default: {
 
 - `switch (value)`, not `switch value`.
 - `switch ()` is a switch with no tag; its cases are boolean expressions.
-- Plain `case`/`default` and `private case` require a braced block.
-- `public case <expr>:` is the unbraced Gecko extension. Its body ends at the
-  next clause and its explicitly typed `var name: Type = value` declarations
-  are visible to every clause of that switch:
+- Every `case`/`default` requires a braced block. `public case` and
+  `private case` are rejected.
+- Variables needed by every clause are declared before the first `case`,
+  directly inside the switch. They follow the ordinary `var` rules: inferred
+  in `common` mode, explicitly typed in `typed` mode. Each declaration is one
+  named `var` statement; grouped declarations, `const`, `_`, multiple names, and
+  duplicate shared names in one switch are rejected:
 
   ```gecko
   switch (n) {
-  private case 2: {
-      println(hidden, label)
+  var label = "one"
+  case 2: {
+      var local = "two"
+      println(label, local)
   }
-  public case 1:
-      var label: string = "one"
-      var hidden: string = "two"
+  case 1: {
       println(label)
+  }
   }
   ```
 
-  Public variables are hoisted with their zero value before the switch and
-  assigned in the owning case, so skipped cases do not evaluate initializers.
-  They are scoped to the switch. `var` must be single, typed, and named; grouped
-  declarations, `const`, `_`, multiple names, untyped declarations, and
-  duplicate names in one switch are rejected. `public`/`private` cannot precede
-  `default` or appear in `select`.
-- Do not use `fallthrough` in braced cases; the backing compiler reports
-  `fallthrough statement out of place`. An unbraced `public case` may end with
-  it.
+  Shared variables are initialized once on switch entry, visible in every
+  clause of that switch, and not visible after it. Each clause is an isolated
+  scope, so the same local name may appear in different clauses.
+- Do not use `fallthrough`; the backing compiler reports `fallthrough statement
+  out of place`.
 
 ### `select`
 
@@ -310,11 +310,17 @@ Rules:
 - Results use `): Type`; multiple results use `): (int, int)`; named results
   use `): (label: string, ok: boolean)`.
 - In common mode, top-level functions may omit parameter and result
-  annotations: `func auth(name, pass) { ... }`. Untyped parameters use the
-  backing `interface{}` type; omitted results are inferred from all `return`
-  expressions when they agree (including multiple results and calls to other
-  functions), otherwise falling back to `interface{}`. Typed mode requires
-  explicit parameters and results on value-returning functions.
+  annotations: `func auth(name, pass) { ... }`. Untyped parameters are inferred
+  from body uses and call sites, including callbacks passed as values;
+  unresolved parameters use the backing `interface{}` type. Pointer expressions
+  participate: `new User(...)` and `&value` infer pointer results, `*p` infers
+  the pointee type, and `&local` infers a pointer parameter. A literal `null`
+  return stays compatible with an inferred pointer result, so a function with
+  `new User(...)` and `null` returns infers an optional result without `?`, and
+  `var user = find(1)` keeps that type. Omitted results are inferred from all
+  `return` expressions when they agree (including multiple results and calls to
+  other functions), otherwise falling back to `interface{}`. Typed mode
+  requires explicit parameters and results on value-returning functions.
 - A function with no result omits the result type: `func trace(name: string)`.
   An explicit no-value result is also accepted and equivalent:
   `func test(): void { ... }`; it lowers to a Go function with no result.
@@ -341,11 +347,13 @@ func (p: *Point) move(dx: int, dy: int) {
 }
 ```
 
-The receiver uses `name: Type`; use `*Type` for a pointer receiver. Interface
-and class declaration names are `PascalCase`; `String()` above is a method
-identifier, not a type name. Methods are declarations like any other and are
-private unless exported. Declare `X`/`Y` with `export { X, Y }` when using
-capitalized field names.
+The receiver uses `name: Type`; use `*Type` for a pointer receiver. The receiver
+type is required even in common mode, where only the method's parameters and
+results may be inferred. Interface and class declaration names are
+`PascalCase`; `String()` above is a method identifier, not a type name. Methods
+are declarations like any other and are private unless exported. Export the
+whole interface with `export Point`; capitalized fields such as `X`/`Y` are
+exported with it and must not be exported by name.
 
 ### Arrow functions
 
@@ -562,7 +570,7 @@ Verified Gecko spellings include:
 
 - identifiers and calls, including parenthesized IIFEs;
 - interpreted strings `"..."`, raw backticks `` `...` ``, rune literals `'é'`,
-  numbers, `true`/`false`, `nil`;
+  numbers, `true`/`false`, `null`;
 - address-of `&x`, dereference `*p`, pointer literals `&Point{...}`;
 - arithmetic `+ - * / %`, `++`/`--`, `+=`, comparisons, `&&`, `||`, unary `!`;
 - channel send/receive `<-` and variadic parameters `items: ...string`;
@@ -712,7 +720,7 @@ func validate(age: int): error {
 	if (age < 0) {
 		return &ValidationError{field: "age"}
 	}
-	return nil
+	return null
 }
 ```
 
@@ -727,7 +735,7 @@ method names, so without `export Error` the build fails with
 func safe(age: int): (err: error) {
 	defer func() {
 		var r = recover()
-		if (r != nil) {
+		if (r != null) {
 			err = errors.New(`panic: ${r}`)
 		}
 	}()
@@ -855,10 +863,11 @@ Prefer `PascalCase` public names so the source and bridge names match.
 A lowercase name keeps its spelling in the bridge. A declared `PascalCase`
 name that is **not** exported is lowered (`X` becomes `x`), so a literal such
 as `point{X: 1}` fails with `unknown field X in struct literal ... but does
-have x` even in the same package. Either declare the field lowercase or export
-it: `export { X, Y }`.
+have x` even in the same package. For an interface, declare the field lowercase
+or export the whole type: `export Point`. For a class field, export the field
+itself: `export X`.
 
-The rule applies to struct/class fields and methods too. Export any method
+The rule applies to class fields and methods too. Export any method
 that must be visible outside the package or satisfy a Go interface, such as
 `Error` for the `error` interface.
 
@@ -869,12 +878,14 @@ Verified diagnostics for missing exports:
 unknown field Value in struct literal of type box, but does have value
 b.Value undefined (type *box has no field or method Value, but does have field value)
 
-# cross-package, interface fields not exported
+# cross-package, interface not exported
 unknown field URL in struct literal of type models.Proxy, but does have unexported uRL
 p.URL undefined (type models.Proxy has no field or method URL, but does have unexported field uRL)
 ```
 
-Add `export { Box, Value }` or `export { Proxy, URL, Source }` as appropriate.
+Add `export Box` or `export Proxy` as appropriate. Export the interface, never
+its fields by name: `export URL` is rejected with
+`cannot export interface field "URL" directly: use 'export Proxy'`.
 Real external struct literals such as `http.Client{Timeout: ...}` use the
 library's own exported fields and are unaffected.
 
@@ -892,7 +903,8 @@ interface User {
 	Age: number
 }
 
-export { Point, X, Y, User, Name, Age }
+export Point
+export User
 ```
 
 ```gecko
@@ -904,7 +916,8 @@ var u = model.User{Name: "Ana", Age: 30}
 println(p.X, p.Y, u.Name, u.Age)
 ```
 
-Export each field individually.
+Exporting an interface exports its fields too. Do not list `X`, `Y`, `Name` or
+`Age` in an export statement.
 
 ### Cross-package classes use a generated constructor
 
@@ -993,16 +1006,16 @@ clean, tab-indented code rather than relying on `fmt` to restyle everything.
   parents in `extends` must start with an uppercase letter.
 - **Lowercase primitives are canonical:** write `string`, `number`, `boolean`,
   `int`, `byte`, and `any`; the uppercase aliases are accepted but legacy.
-- **Only `public case` is unbraced:** plain/private `case` and `default` need
-  braces. Public variables need `var name: Type = value` and are switch-scoped.
+- **Every case is braced:** `public case`/`private case` are rejected. Shared
+  switch values are `var` declarations before the first `case`.
 - **No `gecko test` in v1.0.0:** the CLI has `build`, `run`, `fmt`, `env`,
   `version`, and `help` only. Validate with `build` and `run`.
 - **No `var` in a `for` header:** predeclare the variable.
 - **No `:=` anywhere:** including `if`, `for`, range, and `select` clauses.
 - **`select` has no parentheses,** unlike `switch`.
 - **Arrow blocks are mandatory:** `(v) => v * 2` is invalid.
-- **`fallthrough` only works in an unbraced `public case`:** braced cases report
-  `fallthrough statement out of place`.
+- **`fallthrough` is unsupported:** it reports `fallthrough statement out of
+  place`.
 - **Labels and `goto` have no Gecko-level support:** they are pass-through tokens
   with no frontend AST node, diagnostic, or example.
 - **Ternary is only a template feature:** `a > b ? x : y` outside `${...}` is
@@ -1016,4 +1029,5 @@ clean, tab-indented code rather than relying on `fmt` to restyle everything.
   never declare `NewPerson` yourself.
 - **Gecko interfaces are data shapes:** do not model Go method-set interfaces
   with them.
-- **Capitalized unexported fields are lowered:** export them or use lowercase.
+- **Capitalized unexported fields are lowered:** export the owning interface
+  (`export Type`), export class fields individually, or use lowercase.

@@ -131,30 +131,33 @@ See [issue #3939](/issue/3939) for a discussion of this change.
 ## Gecko control syntax
 
 Gecko now requires parentheses around control headers and braced blocks in
-plain `case`/`default` clauses. Sources that use `if cond {`, `for cond {` or
-`switch x {` are rejected at compile time by Gecko's own lexer and parser.
-The same frontend powers `gecko fmt`, which preserves the Gecko spelling.
-See [Gecko control syntax](../gecko-syntax.md) for the full set of forms,
-including `while (cond)` and `for ()`.
+every `case`/`default` clause. Sources that use `if cond {`, `for cond {`,
+`switch x {`, or an unbraced case are rejected at compile time by Gecko's own
+lexer and parser. The same frontend powers `gecko fmt`, which preserves the
+Gecko spelling. See [Gecko control syntax](../gecko-syntax.md) for the full set
+of forms, including `while (cond)` and `for ()`.
 
-`switch` clauses can now be marked `public` or `private`. A `public case` is
-unbraced and shares explicitly typed `var name: Type = value` declarations with
-every clause of that switch; a `private case` is braced and keeps its
-declarations local. `gecko fmt` keeps both spellings, while Go lowering adds a
-scoped wrapper and moves only the zero-value declarations out of the clauses.
-Skipped cases never evaluate their initializers. Modifiers before `default` or
-inside `select` are rejected, as are braced public cases, unbraced private
-cases, untyped or grouped public variables, and duplicate public names within
-one switch.
+Variables shared by several switch clauses are now declared before the first
+`case`, directly inside the switch. They use the ordinary `var` rules (`common`
+infers the type; `typed` requires an annotation), are initialized once on switch
+entry, and are visible to every clause but not after the switch. Each clause is
+an isolated braced scope, so the same local name can be used in different cases
+without a conflict. There is no fallthrough. `public case` and `private case`
+are rejected; `public` and `private` remain valid only as existing class
+parameter-property and field modifiers. `select` is unchanged: braced clauses
+and no shared section.
 
 ```gecko
+var n = 2
 switch (n) {
-public case 1:
-	var label: string = "one"
-	println(label)
-private case 2: {
-	var hidden: string = "two"
-	println(hidden, label)
+var label = "one"
+case 1: {
+	var local = "first"
+	println(label, local)
+}
+case 2: {
+	var local = "second"
+	println(label, local)
 }
 default: {
 	println(label)
@@ -215,9 +218,30 @@ func auth(name, pass) {
 }
 ```
 
-Untyped parameters use the backing `interface{}` type, while an omitted method
-or function result is inferred from its `return` expressions when possible
-(otherwise it also becomes `interface{}`). Typed mode continues to require
+Untyped class parameters use the backing `interface{}` type, while top-level
+function parameters are inferred from body uses and call sites, including
+callbacks passed as values. Pointer expressions take part in that inference:
+`new User(...)` and `&value` yield pointer results, `*p` yields the pointee
+type, and an address-of argument infers a pointer parameter; `null` returns stay
+compatible with an inferred pointer result. An omitted result can therefore be
+optional without writing `?`:
+
+```gecko
+func find(id) {
+	if (id == 1) {
+		return new User("bia")
+	}
+	return null
+}
+
+var user = find(1)
+println(user?.name)
+```
+
+An omitted method or function result is inferred from its `return` expressions
+when possible (otherwise it also becomes `interface{}`). Free-standing methods
+still need a typed receiver, such as `func (p: *Point) move(dx, dy)`; their
+parameters and results may still be inferred. Typed mode continues to require
 explicit constructor/method/function parameters and result annotations on
 value-returning methods and functions. An explicit `void` result is valid in
 both modes for functions and methods: `func test(): void { ... }` lowers to a
@@ -226,7 +250,7 @@ function with no result.
 Frontend errors now print a numbered source frame with the message once in the
 headline and the location once in the pointer. The offending span is underlined
 with carets, and every `examples/invalid_*.gk` case gets the same frame,
-including the new public/private case fixtures:
+including the new switch-scope fixtures:
 
 ```text
 gecko: TypeError: Expected a value string in x

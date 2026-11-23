@@ -7,22 +7,21 @@
 // print, println and input without asking the user to import helpers.
 package translate
 
-import (
-	"bytes"
-	"fmt"
-	"regexp"
-	"strings"
+import bytes from "bytes"
+import fmt from "fmt"
+import regexp from "regexp"
+import strings from "strings"
+import frontend from "gecko.local/bootstrap/cmd/gecko/internal/frontend"
+import syntax from "gecko.local/bootstrap/cmd/gecko/internal/syntax"
 
-	"gecko.local/bootstrap/cmd/gecko/internal/frontend"
-	"gecko.local/bootstrap/cmd/gecko/internal/syntax"
-)
+interface GkAnon0 {
+	pattern: *regexp.Regexp
+	with: string
+}
 
 // rewriteRules must stay in this order: more specific names are replaced
 // before their shorter prefixes.
-var rewriteRules = []struct {
-	pattern *regexp.Regexp
-	with    string
-}{
+var rewriteRules = ([]GkAnon0{
 	{regexp.MustCompile(`\binternal/gkarch\b`), "internal/goarch"},
 	{regexp.MustCompile(`\binternal/gkexperiment\b`), "internal/goexperiment"},
 	{regexp.MustCompile(`\binternal/gkdebugs\b`), "internal/godebugs"},
@@ -49,28 +48,30 @@ var rewriteRules = []struct {
 	{regexp.MustCompile(`\bgkbin\b`), "gobin"},
 	{regexp.MustCompile(`\bgkenv\b`), "goenv"},
 	{regexp.MustCompile(`\bgkfmt\b`), "gofmt"},
-}
+})
 
 // prevWord returns the word immediately before at, or "." for a selector.
 // It prevents rewriting fields such as obj.print as Gecko builtins.
-func prevWord(src []byte, at int) string {
-	j := at - 1
+
+func prevWord(src: []byte, at: int): string {
+	var j: int = at - 1
 	for (j >= 0 && syntax.IsSpace(src[j])) {
 		j--
 	}
 	if (j >= 0 && src[j] == '.') {
 		return "."
 	}
-	end := j + 1
+	var end: int = j + 1
 	for (j >= 0 && syntax.IsIdentByte(src[j])) {
 		j--
 	}
 	return string(src[j+1 : end])
 }
 
-func builtinSuffix(filename string) string {
-	hash := uint32(2166136261)
-	for (_, c := range []byte(filename)) {
+func builtinSuffix(filename: string): string {
+	var hash: uint32 = uint32(2166136261)
+	var c: byte
+	for (_, c = range []byte(filename)) {
 		hash ^= uint32(c)
 		hash *= 16777619
 	}
@@ -79,13 +80,15 @@ func builtinSuffix(filename string) string {
 
 // lowerBuiltins rewrites Gecko's native print, println and input calls to
 // backing Go runtime calls. The generated aliases need no import in .gk source.
-func lowerBuiltins(src []byte, suffix string) ([]byte, bool, bool, error) {
-	var out bytes.Buffer
-	i := 0
-	usedFmt := false
-	usedInput := false
+
+func lowerBuiltins(src: []byte, suffix: string): (_gkret0: []byte, _gkret1: bool, _gkret2: bool, _gkret3: error) {
+	var out: bytes.Buffer
+	var i: int = 0
+	var usedFmt: bool = false
+	var usedInput: bool = false
 	for (i < len(src)) {
-		if (next := syntax.CopyTrivia(&out, src, i); next != i) {
+		var next: int
+		if (next = syntax.CopyTrivia(&out, src, i); next != i) {
 			i = next
 			continue
 		}
@@ -94,22 +97,21 @@ func lowerBuiltins(src []byte, suffix string) ([]byte, bool, bool, error) {
 			i++
 			continue
 		}
-		start := i
+		var start: int = i
 		for (i < len(src) && syntax.IsIdentByte(src[i])) {
 			i++
 		}
-		word := string(src[start:i])
-		prev := prevWord(src, start)
+		var word: string = string(src[start:i])
+		var prev: string = prevWord(src, start)
 		if (prev != "." && prev != "func" && prev != "type" && prev != "var" && prev != "const") {
-			open := syntax.SkipTrivia(src, i)
+			var open: int = syntax.SkipTrivia(src, i)
 			if (open < len(src) && src[open] == '(') {
 				switch (word) {
 				case "print", "println": {
-					out.WriteString("_geckoFmt.")
 					if (word == "println") {
-						out.WriteString("Println")
+						out.WriteString("_geckoPrintln")
 					} else {
-						out.WriteString("Print")
+						out.WriteString("_geckoPrint")
 					}
 					usedFmt = true
 				}
@@ -132,11 +134,76 @@ func lowerBuiltins(src []byte, suffix string) ([]byte, bool, bool, error) {
 		}
 		out.WriteString(word)
 	}
-	return out.Bytes(), usedFmt, usedInput, nil
+	return out.Bytes(), usedFmt, usedInput, null
 }
 
-func inputHelper(suffix string) string {
-	return fmt.Sprintf(`
+// nullPrintHelpers wires Gecko's print/println builtins to format nil values
+// as "null" instead of Go's "<nil>". Reflection is needed because a typed nil
+// pointer stored in an interface is not equal to a bare nil interface.
+
+func nullPrintHelpers(suffix: string): string {
+	return (fmt.Sprintf(`
+func _geckoPrintArgs%s(args []any) {
+	for i, arg := range args {
+		if arg == nil {
+			args[i] = "null"
+			continue
+		}
+		v := reflect.ValueOf(arg)
+		switch v.Kind() {
+		case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
+			if v.IsNil() {
+				args[i] = "null"
+			}
+		}
+	}
+}
+
+func _geckoPrint%s(args ...any) {
+	_geckoPrintArgs%s(args)
+	_geckoFmt.Print(args...)
+}
+
+func _geckoPrintln%s(args ...any) {
+	_geckoPrintArgs%s(args)
+	_geckoFmt.Println(args...)
+}
+`, suffix, suffix, suffix, suffix, suffix))
+}
+
+// nullSafetyHelpers emits the nil predicate used by lowered '?.', '??' and
+// postfix '!'. Reflection is required because a typed nil pointer stored in an
+// interface does not compare equal to a nil interface.
+
+func nullSafetyHelpers(suffix: string): string {
+	return (fmt.Sprintf(`
+func _geckoIsNil%s(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
+		return rv.IsNil()
+	}
+	return false
+}
+
+func _geckoUnwrap%s(v any) any {
+	if _geckoIsNil%s(v) {
+		panic("attempt to unwrap null")
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.Ptr {
+		return rv.Elem().Interface()
+	}
+	return v
+}
+`, suffix, suffix, suffix))
+}
+
+func inputHelper(suffix: string): string {
+	return (fmt.Sprintf(`
 func _geckoInput_%s(_geckoPrompt ...string) string {
 	if len(_geckoPrompt) > 0 {
 		_geckoFmt.Print(_geckoPrompt[0])
@@ -159,25 +226,30 @@ func _geckoInput_%s(_geckoPrompt ...string) string {
 	}
 	return string(_geckoLine)
 }
-`, suffix)
+`, suffix))
 }
 
-func injectBuiltinImports(source string, usedFmt bool, usedInput bool) string {
-	imports := []string{}
+func injectBuiltinImports(source: string, usedFmt: bool, usedInput: bool, usedNullSafety: bool): string {
+	var imports: []string = []string{}
 	if (usedFmt || strings.Contains(source, "_geckoFmt.")) {
 		imports = append(imports, "\t_geckoFmt \"fmt\"")
 	}
 	if (usedInput || strings.Contains(source, "_geckoOs.")) {
 		imports = append(imports, "\t_geckoOs \"os\"")
 	}
+	if (usedNullSafety || strings.Contains(source, "reflect.")) {
+		imports = append(imports, "\t\"reflect\"")
+	}
 	if (len(imports) == 0) {
 		return source
 	}
-	block := "import (\n" + strings.Join(imports, "\n") + "\n)"
-	lines := strings.Split(source, "\n")
-	for (i, line := range lines) {
+	var block: string = "import (\n" + strings.Join(imports, "\n") + "\n)"
+	var lines: []string = strings.Split(source, "\n")
+	var i: int
+	var line: string
+	for (i, line = range lines) {
 		if (strings.HasPrefix(strings.TrimSpace(line), "package ")) {
-			result := append([]string{}, lines[:i+1]...)
+			var result: []string = append([]string{}, lines[:i+1]...)
 			result = append(result, "")
 			result = append(result, strings.Split(block, "\n")...)
 			result = append(result, "")
@@ -188,41 +260,65 @@ func injectBuiltinImports(source string, usedFmt bool, usedInput bool) string {
 	return block + "\n" + source
 }
 
-func Source(data []byte, filename string, typed bool) ([]byte, error) {
-	file, err := frontend.ParseWithMode(data, filename, typed)
-	if (err != nil) {
-		return nil, err
+func Source(data: []byte, filename: string, typed: bool): (_gkret0: []byte, _gkret1: error) {
+	var file, err = frontend.ParseWithMode(data, filename, typed)
+	if (err != null) {
+		return null, err
 	}
-	names, err := frontend.BuildNameMap([]*frontend.File{file})
-	if (err != nil) {
-		return nil, err
+	var names: *frontend.NameMap
+	names, err = frontend.BuildNameMap([]*frontend.File{file})
+	if (err != null) {
+		return null, err
 	}
 	return SourceWith(data, filename, names, typed)
 }
 
-func SourceWith(data []byte, filename string, names *frontend.NameMap, typed bool) ([]byte, error) {
-	file, err := frontend.ParseWithMode(data, filename, typed)
-	if (err != nil) {
-		return nil, err
+func SourceWith(data: []byte, filename: string, names: *frontend.NameMap, typed: bool): (_gkret0: []byte, _gkret1: error) {
+	var file, err = frontend.ParseWithMode(data, filename, typed)
+	if (err != null) {
+		return null, err
 	}
-	text, err := frontend.EmitGo(data, file, names)
-	if (err != nil) {
-		return nil, err
+	var text: []byte
+	text, err = frontend.EmitGo(data, file, names)
+	if (err != null) {
+		return null, err
 	}
-	source := string(text)
+	var source: string = string(text)
 	source = strings.ReplaceAll(source, "//gk:", "//go:")
-	for (_, rule := range rewriteRules) {
+	var rule: GkAnon0
+	for (_, rule = range rewriteRules) {
 		source = rule.pattern.ReplaceAllString(source, rule.with)
 	}
-	suffix := builtinSuffix(filename)
-	lowered, usedFmt, usedInput, err := lowerBuiltins([]byte(source), suffix)
-	if (err != nil) {
-		return nil, err
+	var suffix: string = builtinSuffix(filename)
+	var lowered: []byte
+	var usedFmt: bool
+	var usedInput: bool
+	lowered, usedFmt, usedInput, err = lowerBuiltins([]byte(source), suffix)
+	if (err != null) {
+		return null, err
 	}
 	source = string(lowered)
+	var usedNullSafety: bool = strings.Contains(source, "_geckoIsNil")
+	if (usedNullSafety) {
+		source = strings.ReplaceAll(source, "_geckoUnwrap", "_geckoUnwrap"+suffix)
+		source = strings.ReplaceAll(source, "_geckoIsNil", "_geckoIsNil"+suffix)
+		source += nullSafetyHelpers(suffix)
+	}
+	if (usedFmt) {
+		var printerNames: *strings.Replacer = (strings.NewReplacer(
+			"_geckoPrintln", "_geckoPrintln"+suffix,
+			"_geckoPrint", "_geckoPrint"+suffix,
+		))
+		source = printerNames.Replace(source)
+		source += nullPrintHelpers(suffix)
+	}
 	if (usedInput) {
 		source += inputHelper(suffix)
 	}
-	source = injectBuiltinImports(source, usedFmt, usedInput)
-	return []byte(source), nil
+	source = injectBuiltinImports(source, usedFmt, usedInput, usedNullSafety)
+	return []byte(source), null
 }
+
+export Source
+
+export SourceWith

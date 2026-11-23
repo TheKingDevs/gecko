@@ -37,8 +37,12 @@ check_example() {
 	local src="$1"
 	local name="${src##*/}"
 	local stem="${name%.gk}"
-	local mode="${src%/*}"
-	mode="${mode##*/}"
+	local mode="${2:-}"
+	local expected_stem="${3:-$stem}"
+	if [[ -z "$mode" ]]; then
+		mode="${src%/*}"
+		mode="${mode##*/}"
+	fi
 	local project="$tmpdir/$mode-$stem"
 
 	new_project "$project" "$mode"
@@ -50,7 +54,7 @@ check_example() {
 	else
 		actual="$(cd "$project" && "$gecko" run 2>&1)"
 	fi
-	diff -u "expected/$stem.txt" <(printf '%s\n' "$actual") ||
+	diff -u "expected/$expected_stem.txt" <(printf '%s\n' "$actual") ||
 		die "$name produced unexpected output"
 
 	"$gecko" fmt "$project/main.gk" > "$project/formatted.txt"
@@ -115,6 +119,25 @@ check_invalid() {
 	fi
 	if grep -q $'\x1b\[' <<<"$output"; then
 		die "$label was colored without a color override: $output"
+	fi
+}
+
+check_backend_failure() {
+	local label="$1"
+	local pattern="$2"
+	local src="$3"
+	local project="$tmpdir/backend-$label"
+
+	new_project "$project" common
+	cp "$src" "$project/main.gk"
+	local output
+	output="$(cd "$project" && "$gecko" build 2>&1 || true)"
+	grep -Fq "$pattern" <<<"$output" ||
+		die "$label was not rejected by the Go backend with '$pattern': $output"
+	grep -Fq 'gecko: exit status 1' <<<"$output" ||
+		die "$label did not report the backend failure: $output"
+	if grep -q '  --> main.gk:' <<<"$output"; then
+		die "$label was rejected by the Gecko frontend instead of the backend: $output"
 	fi
 }
 
@@ -239,6 +262,34 @@ EOF
 		die "GkDoc typed-mode hint produced unexpected output: $output"
 }
 
+check_null_value_return() {
+	local project="$tmpdir/null-value-return"
+	new_project "$project" common
+	cat > "$project/main.gk" <<'EOF'
+package main
+
+func maybe(ok) {
+	if (ok) {
+		return 1
+	}
+	return null
+}
+
+func main() {
+	println(maybe(true))
+	println(maybe(false) == null)
+}
+EOF
+	local output
+	output="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "a null return did not stay compatible with an inferred value result: $output"
+	[[ "$output" == $'1\ntrue' ]] ||
+		die "null/value result inference produced unexpected output: $output"
+	"$gecko" fmt "$project/main.gk" > "$project/formatted.gk"
+	diff -u "$project/main.gk" "$project/formatted.gk" ||
+		die 'the null/value inference fixture is not formatted'
+}
+
 check_missing_type_default() {
 	local project="$tmpdir/missing-type"
 	mkdir -p "$project"
@@ -266,18 +317,80 @@ check_common_style() {
 	local typed
 	typed="$(grep -nE '^[[:space:]]*(var|const)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:' common/*.gk || true)"
 	[[ -z "$typed" ]] || die "common examples still annotate declarations: $typed"
+	grep -Fq 'var label = makeLabel("one")' common/switch_scope.gk ||
+		die 'common switch_scope.gk must infer the switch-shared variable'
+	grep -Fq 'var label: string = makeLabel("one")' typed/switch_scope.gk ||
+		die 'typed switch_scope.gk must type the switch-shared variable'
+	grep -Fq 'var local = "first"' common/switch_scope.gk ||
+		die 'common switch_scope.gk must isolate case-local declarations'
+	grep -Fq 'var local = "second"' common/switch_scope.gk ||
+		die 'common switch_scope.gk must isolate case-local declarations'
+	typed="$(grep -RnE '(public|private) case' common typed || true)"
+	[[ -z "$typed" ]] || die "examples still use public/private case: $typed"
 	typed="$(grep -nE '(map\[[^]]+\]|\[\][A-Za-z_][A-Za-z0-9_]*|\[[0-9]+\]\[[^]]+\])\{[^}]' common/*.gk || true)"
 	[[ -z "$typed" ]] || die "common examples still use verbose typed literals: $typed"
 	typed="$(grep -nE 'constructor\([^)]*:|^\t[A-Za-z_][A-Za-z0-9_]*\([^)]*\):' common/*.gk || true)"
 	[[ -z "$typed" ]] || die "common examples still annotate class declarations: $typed"
+	typed="$(grep -nE ': *(int|string|bool|boolean|float64|void|error|any|number|\[\]|map\[)|interface |make\(chan|\bnew\(' common/*.gk | grep -v '@param' || true)"
+	[[ -z "$typed" ]] || die "common examples still contain type syntax: $typed"
+	hints="$(grep -Rn '@param' common/*.gk || true)"
+	[[ -z "$hints" ]] || die "common examples still use GkDoc @param hints: $hints"
+	grep -Fq 'func twice(n) {' common/callbacks.gk ||
+		die 'common callbacks.gk must infer the doubled operand type'
+	grep -Fq 'func apply(v, f) {' common/callbacks.gk ||
+		die 'common callbacks.gk must infer the callback parameter type'
+	grep -Fq 'println(apply(4, twice))' common/callbacks.gk ||
+		die 'common callbacks.gk must exercise the callback call site'
+	typed="$(grep -nE '^func [A-Za-z_][A-Za-z0-9_]*\([^)]*:|^func [A-Za-z_][A-Za-z0-9_]*\([^)]*\): ' common/callbacks.gk common/functions.gk common/keywords.gk common/semicolons.gk common/try_catch.gk common/void.gk || true)"
+	[[ -z "$typed" ]] || die "common examples still annotate function signatures: $typed"
+	grep -Fq 'var name: string = "bia"' common_explicit_types.gk ||
+		die 'common_explicit_types.gk must show explicit annotations in common mode'
+	grep -Fq 'return new User(name)' common_pointers.gk ||
+		die 'common_pointers.gk must infer a pointer result from new'
+	grep -Fq 'return &Point{x: n, y: n + 1}' common_pointers.gk ||
+		die 'common_pointers.gk must infer a pointer result from an address-of literal'
+	grep -Fq 'func deref(p) {' common_pointers.gk ||
+		die 'common_pointers.gk must infer a pointer parameter from dereference'
+	grep -Fq 'show(&age)' common_pointers.gk ||
+		die 'common_pointers.gk must infer a pointer parameter from an address-of local'
+	grep -Fq 'var getter = c.get' common_pointers.gk ||
+		die 'common_pointers.gk must exercise pointer receiver method values'
+	grep -Fq 'return null' common_pointers.gk ||
+		die 'common_pointers.gk must mix null with an inferred pointer result'
+	typed="$(grep -nF 'User?' common_null_safety.gk || true)"
+	[[ -z "$typed" ]] || die "common_null_safety.gk still annotates an inferred optional pointer: $typed"
+	grep -Fq 'func find(id: int) {' common_null_safety.gk ||
+		die 'common_null_safety.gk must infer the optional result from new/null returns'
+	grep -Fq 'var user = find(1)' common_null_safety.gk ||
+		die 'common_null_safety.gk must infer the optional local from the call'
+	grep -Fq ': User?' typed/null_safety.gk ||
+		die 'typed null_safety.gk must keep the explicit optional type'
+	grep -Fq 'func (p: *Point) move(dx: int, dy: int)' common_interfaces.gk ||
+		die 'common_interfaces.gk must keep its explicit pointer receiver'
+	grep -Fq 'func (e: *ValidationError) Error(): string' common_errors.gk ||
+		die 'common_errors.gk must keep its explicit pointer receiver'
+	grep -Fq 'export User' common_native_interface.gk ||
+		die 'common_native_interface.gk must export the whole interface'
+	grep -Fq 'export User' typed/native_interface.gk ||
+		die 'typed/native_interface.gk must export the whole interface'
+	grep -Fq 'export Point' common_interfaces.gk ||
+		die 'common_interfaces.gk must export the whole interface'
+	grep -Fq 'export Point' typed/interfaces.gk ||
+		die 'typed/interfaces.gk must export the whole interface'
+	grep -Fq 'export ValidationError' common_errors.gk ||
+		die 'common_errors.gk must export the whole interface'
+	grep -Fq 'export ValidationError' typed/errors.gk ||
+		die 'typed/errors.gk must export the whole interface'
+	fields="$(grep -nE '^export (name|age|X|Y|field)$' common_native_interface.gk typed/native_interface.gk common_interfaces.gk typed/interfaces.gk common_errors.gk typed/errors.gk || true)"
+	[[ -z "$fields" ]] || die "interface fields cannot be exported directly: $fields"
 	grep -Fq 'func auth(name, pass) {' common/auth.gk ||
 		die 'common auth.gk must omit function parameter and result annotations'
 	grep -Fq 'func label(user) {' common/auth.gk ||
 		die 'common auth.gk must omit the function result annotation'
 	grep -Fq 'func auth(name: string, pass: string): boolean {' typed/auth.gk ||
 		die 'typed auth.gk must keep explicit function annotations'
-	grep -Fq 'func announce(message): void {' common/void.gk ||
-		die 'common void.gk must use an explicit void result'
+	grep -Fq 'func announce(message) {' common/void.gk ||
+		die 'common void.gk must infer the result'
 	grep -Fq 'func announce(message: string): void {' typed/void.gk ||
 		die 'typed void.gk must keep the explicit void result'
 	local mode src
@@ -285,12 +398,14 @@ check_common_style() {
 		src="$mode/auth.gk"
 		grep -Fq '/** Auth is a function for authtentication users' "$src" ||
 			die "$src must include a GkDoc block"
-		grep -Fq ' * @param { String } name - username for login*/' "$src" ||
-			die "$src must use the one-line GkDoc closing form"
 		src="$mode/inheritance.gk"
-		grep -Fq ' * @param { String } kind - animal kind*/' "$src" ||
-			die "$src must document a constructor parameter with GkDoc"
+		grep -Fq '/** Animal creates an animal' "$src" ||
+			die "$src must include a GkDoc block"
 	done
+	grep -Fq ' * @param { String } name - username for login*/' typed/auth.gk ||
+		die 'typed/auth.gk must use the one-line GkDoc closing form'
+	grep -Fq ' * @param { String } kind - animal kind*/' typed/inheritance.gk ||
+		die 'typed/inheritance.gk must document a constructor parameter with GkDoc'
 }
 
 check_invalid_manifest_type() {
@@ -330,12 +445,18 @@ grep -q '^GKPROXY=' <<<"$env_output" || die 'gecko env is missing GKPROXY'
 help_output="$("$gecko" help 2>&1)"
 grep -q '^Commands:' <<<"$help_output" || die 'gecko help is missing commands'
 
-# Cada exemplo existe em duas versões: typed/ (tipos explícitos) e common/
-# (inferência). A saída esperada é a mesma e fica compartilhada em expected/.
+# Os exemplos pareados existem em typed/ (tipos explícitos) e common/
+# (inferência); os exemplos com sintaxe de tipo obrigatória ficam na raiz como
+# common_*.gk. A saída esperada fica compartilhada em expected/.
 for src in typed/*.gk common/*.gk; do
 	check_example "$src"
 done
+check_example 'common_explicit_types.gk' common
+for stem in concurrency errors generics interfaces native_interface null_safety pointers; do
+	check_example "common_$stem.gk" common "$stem"
+done
 check_common_style
+check_null_value_return
 check_local_package
 
 # build, explicit output and cross compilation.
@@ -349,9 +470,13 @@ check_local_package
 
 check_invalid missing-parens 'main.gk:4:2 if requires parentheses: use if (...) { ... }' 'invalid_missing_parens.gk'
 check_invalid case-block 'main.gk:6:3 case clause requires a braced block: use case <expr>: { ... }' 'invalid_case_block.gk'
-check_invalid public-case-block 'main.gk:5:17 public case must be unbraced: use public case <expr>: without { ... }' 'invalid_public_case_block.gk'
-check_invalid public-case-type 'main.gk:6:13 public case requires an explicit type: use '\''var label: Type = value'\''' 'invalid_public_case_type.gk'
-check_invalid private-case-block 'main.gk:6:3 private case clause requires a braced block: use private case <expr>: { ... }' 'invalid_private_case_block.gk'
+check_invalid public-case 'main.gk:5:2 public case is not supported: use case <expr>: { ... }' 'invalid_public_case.gk'
+check_invalid private-case 'main.gk:5:2 private case is not supported: use case <expr>: { ... }' 'invalid_private_case.gk'
+check_invalid switch-decl 'main.gk:5:2 switch declarations must be var statements: use '\''var name = value'\'' before the first case' 'invalid_switch_decl.gk'
+check_invalid switch-duplicate 'main.gk:6:6 switch variable "label" is already declared in this switch' 'invalid_switch_duplicate.gk'
+check_invalid typed-switch-var 'main.gk:5:12 typed mode requires explicit types: use '\''label: Type'\''' 'invalid_typed_switch_var.gk'
+check_backend_failure switch-shared-scope 'undefined: label' 'switch_shared_scope.gk'
+check_invalid nil "main.gk:4:10 'nil' is not Gecko syntax: use 'null'" 'invalid_nil.gk'
 check_invalid short-decl "main.gk:4:4 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_short_decl.gk'
 check_invalid super 'main.gk:6:3 super requires a class with extends' 'invalid_super.gk'
 check_invalid interface-field "main.gk:4:7 expected ':' after field \"name\"" 'invalid_interface_field.gk'
@@ -359,6 +484,7 @@ check_invalid interface-name "main.gk:3:11 interface name must be PascalCase: us
 check_invalid class-name "main.gk:3:7 class name must be PascalCase: use 'class Person'" 'invalid_class_name.gk'
 check_invalid parent-name "main.gk:3:19 parent class name must be PascalCase: use 'class Animal'" 'invalid_parent_class_name.gk'
 check_invalid export-list 'main.gk:3:10 export list cannot be empty' 'invalid_export.gk'
+check_invalid export-interface-field 'main.gk:7:8 cannot export interface field "name" directly: use '\''export User'\''' 'invalid_export_interface_field.gk'
 check_invalid func-literal 'main.gk:5:3 if requires parentheses: use if (...) { ... }' 'invalid_func_literal.gk'
 check_invalid method 'main.gk:5:3 while requires parentheses: use while (...) { ... }' 'invalid_method.gk'
 check_invalid range-short-decl "main.gk:5:12 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_range_short_decl.gk'

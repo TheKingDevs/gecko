@@ -57,9 +57,10 @@ The payloads below are asserted by `examples/check.sh` and documented in
 | `parent class name must be PascalCase: use 'class Animal'` | A lowercase parent in `extends` | `class Dog extends Animal { ... }` |
 | `case clause requires a braced block: use case <expr>: { ... }` | `case 1: doThing()` | `case 1: { ... }` |
 | `default clause requires a braced block: use default: { ... }` | `default: doThing()` | `default: { ... }` |
-| `public case must be unbraced: use public case <expr>: without { ... }` | `public case 1: { ... }` | Remove the braces; use `public case 1:` with statements up to the next clause |
-| `public case requires an explicit type: use 'var label: Type = value'` | `var label = "one"` inside a public case | Add `: string` (or the intended Gecko type) |
-| `private case clause requires a braced block: use private case <expr>: { ... }` | `private case 1: doThing()` | Add `{ ... }` around the private case body |
+| `public case is not supported: use case <expr>: { ... }` | `public case 1:` | Use a plain `case` with a braced block |
+| `private case is not supported: use case <expr>: { ... }` | `private case 1:` | Use a plain `case` with a braced block |
+| `switch declarations must be var statements: use 'var name = value' before the first case` | A non-`var` statement before the first `case` | Remove it or move it into a clause; declare shared values with `var` |
+| `switch variable "label" is already declared in this switch` | Two shared `var label` declarations in one switch | Rename one declaration |
 | `catch is only valid after try` | A bare `catch (e)` | Put it after a `try { ... }` block |
 | `finally is only valid after try` | A bare `finally` | Put it after a `try { ... }` block |
 | `try requires catch or finally` | `try { ... }` with no handler | Add `catch (e) { ... }`, `finally { ... }`, or both |
@@ -73,6 +74,7 @@ The payloads below are asserted by `examples/check.sh` and documented in
 | `super requires a class with extends` | `super(...)` in a class without `extends` | Add `extends`, or remove `super` |
 | `super is only valid in a constructor` | `super(...)` in a regular method | Move it to the constructor |
 | `export list cannot be empty` | `export { }` | Name at least one declaration, or remove `export` |
+| `cannot export interface field "name" directly: use 'export User'` | `export name` where `name` is a field of `interface User` | Export the whole interface: `export User` |
 | `TypeError: Expected a value string in x` | A focused common-mode `var`/`const` initializer disagrees with its explicit primitive type | Change the value or annotation; the source frame underlines the value |
 | `GkDoc @param "wrong" does not match a parameter in Auth` | A GkDoc `@param` names no parameter of the following declaration | Use a real parameter name |
 | `GkDoc @param type "Bogus" is not a valid Gecko type` | A GkDoc type is unknown or malformed | Use a Gecko/Go type or a declared, qualified type |
@@ -88,15 +90,13 @@ habits:
 | --- | --- |
 | `missing ':' after case` / `missing ':' after default` | A `case`/`default` clause without `:` |
 | `case is only valid inside switch or select` / `default is only valid inside switch or select` | Move the clause into a `switch`/`select` |
-| `public is only valid before case, not default` / `private is only valid before case, not default` | Remove the modifier or apply it to a `case` |
-| `public case is only valid in switch, not select` / `private case is only valid in switch, not select` | Use a plain `case` in `select` |
-| `public case cannot hoist 'const': use 'var name: Type = value'` | Use a typed `var` instead of `const` |
-| `public case cannot hoist a grouped declaration: use one 'var name: Type = value' per line` | Split the group into single `var` statements |
-| `public case supports one variable per declaration: use separate 'var' statements` | Split comma-separated names into separate declarations |
-| `public case variable cannot be '_'` / `public case variable requires a name` | Give the hoisted value a real identifier |
-| `public case variable %q requires ':' and a type` / `missing type after ':' for %q` | Add the declared Gecko type |
-| `public case variable %q requires a value after '='` | Add an initializer or remove `=` |
-| `public case variable %q is already declared in this switch` | Rename one of the public variables in the same switch |
+| `%s case is not supported: use case <expr>: { ... }` | `public`/`private` before a clause | Use a plain braced `case`/`default` |
+| `switch variable requires a name` | A shared declaration with no identifier | Give it a name |
+| `switch declarations cannot be grouped: use one 'var name = value' per line` | A grouped shared declaration | Split it into single `var` statements |
+| `switch variable cannot be '_'` | `var _ = ...` before the first case | Give the shared value a real identifier |
+| `switch supports one variable per declaration: use separate 'var' statements` | Comma-separated shared names | Split them into separate declarations |
+| `typed mode requires explicit types: use 'label: Type'` | An untyped shared `var` in `typed` mode | Add the Gecko type annotation |
+| `switch variable %q is already declared in this switch` | Duplicate shared names | Rename one declaration |
 | `<word> is only valid as a statement, not inside a function literal` | `try`, `catch`, `finally`, or `throw` inside a `func`/arrow literal; restructure |
 | `catch requires one variable name: use catch (e)` / `catch accepts a single variable name` | Use exactly one untyped identifier in `catch (...)` |
 | `try requires a braced block: use try { ... }` / `catch requires a braced block: use catch (e) { ... }` / `finally requires a braced block: use finally { ... }` | Brace every block |
@@ -221,15 +221,15 @@ feature.
 | `var declaration not allowed in for initializer` | `for (var i = 0; ...)` | Declare `var i = 0` before the loop |
 | `syntax error: unexpected :, expected type` | One-line grouped `var ( x: int; y = 2 )` or `const ( A: int = iota; B )` | Put each annotated name on its own line, or drop the annotation |
 | `syntax error: unexpected : in grouped declaration; possibly missing semicolon or newline or )` | Same cause in a one-line annotated `const` group | Use the multiline group form |
-| `unknown field Value in struct literal of type box, but does have value` | `PascalCase` interface/class field used without `export` in the same package | Add `export { Box, Value }` or declare the field lowercase |
-| `p.URL undefined (... has no field or method URL, but does have unexported uRL)` | Cross-package field not exported | Add `export { Proxy, URL, Source }` in the defining package |
+| `unknown field Value in struct literal of type box, but does have value` | `PascalCase` interface/class field used without the owning declaration's `export` in the same package | Add `export Box` for an interface or `export Value` for a class field, or declare the field lowercase |
+| `p.URL undefined (... has no field or method URL, but does have unexported uRL)` | Cross-package field not exported | Add `export Proxy` (interface) or `export URL` (class field) in the defining package |
 | `no required module provides package gecko.local/<name>/...` | `gecko build` without `.` in a multi-package project | Use `gecko build .` (or `gecko run .`) |
 | `package <name>/src/... is not in std (...)` | Local import missing the `gecko.local/<manifest-name>/` prefix | Add the prefix from `gecko.json` `name` |
 | `gecko: stat -o: no such file or directory` | Flags placed after the path: `gecko build . -o out` | Put flags first: `gecko build -o out .` |
 | `undefined: i` / `undefined: v` at a range loop | `for (i, v = range xs)` without declaring `i`/`v` | Declare both before the loop |
 | `fallthrough statement out of place` | `fallthrough` inside a required braced case block | Remove it; restructure the cases |
 | `p.Greet undefined (... has no field or method Greet, but does have unexported method greet)` | Class/struct method exists but was not exported | Add `export Greet` (or export the method's actual name) |
-| `p.Name undefined (... has no field or method Name, but does have field name)` | Field exists but was not exported | Add `export Name` |
+| `p.Name undefined (... has no field or method Name, but does have field name)` | Field exists but its owner was not exported | Add `export User` for an interface or `export Name` for a class field |
 | `*ValidationError does not implement error (missing method Error)` | The `Error` method was declared but not exported, so the bridge lowered it | Add `export Error` in the same package |
 | `cannot convert "Ana" (untyped string constant) to type model.Person` | Calling `model.Person(...)` across packages instead of the generated constructor | Call `model.NewPerson(...)` (or use `new Person(...)` with a named ES import) |
 | `NewPerson redeclared in this block` | You declared `func NewPerson(...)`; the frontend already generates it for `class Person` | Remove your function and call `model.NewPerson(...)` |

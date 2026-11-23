@@ -170,7 +170,7 @@ declare the variable before the header.
 
 ```gecko
 var err = validate(age)
-if (err != nil) {
+if (err != null) {
 	println(err)
 }
 ```
@@ -327,11 +327,12 @@ func Greet(name: string): string {
 export Greet
 ```
 
-For an interface or class, export the type **and** each field/method consumers
-need. The frontend generates an exported `New<Class>` constructor helper, so
-cross-package code calls `model.NewPerson("Ana")`; do not write your own
-`NewPerson` or you will get `NewPerson redeclared in this block`. See
-`syntax.md` for all ES import forms.
+Export an interface as a whole with `export Type`; its fields are exported with
+it and must not be exported by name. For a class, export the type **and** each
+field/method consumers need. The frontend generates an exported `New<Class>`
+constructor helper, so cross-package code calls `model.NewPerson("Ana")`; do not
+write your own `NewPerson` or you will get `NewPerson redeclared in this block`.
+See `syntax.md` for all ES import forms.
 
 ### Go standard-library imports are allowed through ES syntax
 
@@ -397,7 +398,7 @@ Do not over-correct the migration. These Go-looking pieces are valid Gecko
 
 - `[]T{...}`, `[N]T{...}`, `map[K]V{...}`, `&T{...}`, type aliases/defined
   types, `const` groups with `iota`, multi-value `var`, and assignment-based
-  `if (v, err = f(); err == nil)`;
+  `if (v, err = f(); err == null)`;
 - `go`, `defer`, channels, `<-`, `select`, `make`, `len`, `cap`, `append`,
   `copy`, `delete`, `close`, `panic`, `recover`, and Go's standard library.
 
@@ -467,8 +468,9 @@ once any imports are written as ES-style `from` imports:
       names (`string`, `number`, `boolean`, `int`, `byte`, `any`); uppercase
       aliases are legacy. In grouped `var`/`const`, keep each annotated name on
       its own line.
-- [ ] If a `PascalCase` interface/class field is used in a literal, export the
-      type and the field (`export { Type, Field }`) or use lowercase fields.
+- [ ] If a `PascalCase` interface field is used in a literal, export the whole
+      interface (`export Type`) or use lowercase fields. For a class field,
+      export the class and the field separately.
 - [ ] Parenthesize `if`, `else if`, `for`, `while`, and `switch`; leave
       `select` unparenthesized.
 - [ ] Brace every `case` and `default`.

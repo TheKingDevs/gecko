@@ -51,23 +51,29 @@ default: {
 }
 ```
 
-A public case is unbraced and shares its declarations with every clause in that
-switch. A private case is braced and keeps its declarations to itself:
+Declarations placed before the first clause are shared by every clause in that
+switch. Each clause has its own braced scope:
 
 ```gecko
+var outer = "outer"
 switch (value) {
-public case 1:
-	var label: string = "one"
-	println(label)
-private case 2: {
-	var hidden: string = "two"
-	println(hidden, label)
+var label = "one"
+case 1: {
+	var local = "first"
+	println(outer, label, local)
+}
+case 2: {
+	var local = "second"
+	println(outer, label, local)
 }
 default: {
-	println(label)
+	println(outer, label)
 }
 }
 ```
+
+The same switch has three lexical levels: the enclosing block (`outer`), the
+switch-shared declarations (`label`), and each isolated case block (`local`).
 
 ## Rules
 
@@ -89,13 +95,12 @@ default: {
 - `print` and `println` accept template strings. Backtick strings with
   `${...}` interpolate values without `fmt.Printf` or `fmt.Sprintf`; a plain
   backtick string remains a raw string.
-- Plain `case`/`default` clauses and `private case` clauses must have a braced
-  block, including clauses in `select`. A clause such as
-  `case "a": fmt.Println("a")` is an error; write
-  `case "a": { fmt.Println("a") }`. `public case` is the one unbraced form.
-- `public` and `private` may only precede `case`, and only in `switch` (never in
-  `select` or before `default`). `public case` is unbraced; `private case` must
-  be braced.
+- Every `case` and `default` clause must have a braced block, including clauses
+  in `select`. A clause such as `case "a": fmt.Println("a")` is an error; write
+  `case "a": { fmt.Println("a") }`. There is no fallthrough.
+- `public case` and `private case` are not supported. `public` and `private`
+  remain valid only where Gecko already supports them: class parameter
+  properties and class fields. Cross-package visibility still uses `export`.
 - Parentheses are mandatory even when the condition is a single identifier:
   `if (ok) { ... }`, not `if ok { ... }`.
 - Strings, raw strings, rune literals and comments are never rewritten. A
@@ -104,49 +109,54 @@ default: {
   `gecko run`, including sources copied from installed packages. The
   reskinned Go toolchain under `src/` is build machinery and is exempt.
 
-## Public and private case clauses
+## Switch-shared declarations
 
-`public case <expr>:` is a Gecko extension for switch clauses whose variables
-must be visible to the other clauses of the same switch. Its body has no
-braces and ends at the next clause or the closing switch brace:
+Variables that several clauses need go before the first `case`, directly inside
+the switch. They use the ordinary `var` rules for the project mode:
 
 ```gecko
 var n = 2
 switch (n) {
-public case 1:
-	var text: string = side("one")
-	println(text)
-public case 2:
-	var second: string = side("two")
-	println(second)
+var label = side("one")
+case 1: {
+	println(label)
+}
+case 2: {
+	var label = "case-local"
+	println(label)
+}
 default: {
-	println(`done ${text}`)
+	println(label)
 }
 }
+println("outer scope is still here")
 ```
 
-- A public variable is a single, explicitly typed `var` declaration:
-  `var name: Type = value`. The initializer is optional, but the type is not.
-  Grouped declarations, `const`, `_`, and multiple names on one statement are
-  rejected.
-- The declaration is hoisted with its zero value before the switch, while the
-  initializer stays in the owning case. A skipped case therefore never
-  evaluates its initializer. Assignments to the same name from two public
-  cases in one switch are rejected; use distinct names.
-- The hoisted variable is scoped to the switch. It is visible in plain,
-  private, and other public clauses of that switch, including earlier clauses,
-  but not after the switch or inside a nested switch that redeclares it.
-- `private case <expr>: { ... }` is braced and lexically local, like a plain
-  `case`. It may be placed before or after public clauses.
-- `gecko fmt` preserves `public case` and `private case`. Go lowering emits an
-  unbraced Go `case` and a scoped wrapper for the hoisted variables.
+- A shared declaration is one named `var` statement per line, such as
+  `var label = value`. Grouped declarations, `const`, `_`, and multiple names on
+  one statement are rejected. In `common` mode the type is inferred; in `typed`
+  mode it must be explicit: `var label: string = value`.
+- Shared declarations are initialized once when the switch is entered, before
+  any clause runs. They are visible in every clause of that switch, including
+  clauses that appear before the declaration conceptually only through the
+  switch order; a clause cannot declare the same name as another clause's
+  local variable without shadowing it locally.
+- Shared variables are switch-scoped. They are not visible after the switch or
+  in a nested switch that redeclares the same name.
+- Case-local declarations live inside their own braced clause. The same local
+  name may be used in different clauses without a conflict and does not leak.
+- `select` has no shared section, no modifiers, and uses the same braced
+  clauses.
+- `gecko fmt` preserves the shared declarations inside the switch. Go lowering
+  emits them once in a wrapper block before the generated `switch`, while every
+  clause becomes its own Go block.
 
 For example, these are rejected:
 
 ```text
-main.gk:5:17: public case must be unbraced: use public case <expr>: without { ... }
-main.gk:6:13: public case requires an explicit type: use 'var label: Type = value'
-main.gk:6:3: private case clause requires a braced block: use private case <expr>: { ... }
+main.gk:5:2: public case is not supported: use case <expr>: { ... }
+main.gk:5:2: switch declarations must be var statements: use 'var name = value' before the first case
+main.gk:6:6: switch variable "label" is already declared in this switch
 ```
 
 ## Statements and semicolons
@@ -261,6 +271,62 @@ parameters and results may also omit the annotation; see
 require an explicit type at the inferred declaration points instead; see
 [Project manifest](#project-manifest).
 
+## Optional values and null safety
+
+`null` is the Gecko null literal. Writing `nil` in Gecko source is a compile
+error that suggests `null` instead. `print` and `println` render null values as
+`null`.
+
+A `?` suffix makes an explicit type optional. It maps to a nullable pointer in
+the Go bridge, so `User?` can hold either a `User` value or `null`. For value
+types, initialize an optional with the address of a variable (`var n: int = 5`
+followed by `var x: int? = &n`); reading `x!` or `*x` yields the value. In
+`"type": "common"` the annotation is unnecessary: `new User(...)` together with
+`return null` infers the nullable pointer result, and `var user = find(1)` keeps
+that inferred type.
+
+```gecko
+// typed mode
+func find(id: int): User? {
+	if (id == 1) {
+		return new User("bia")
+	}
+	return null
+}
+```
+
+```gecko
+// common mode
+func find(id: int) {
+	if (id == 1) {
+		return new User("bia")
+	}
+	return null
+}
+```
+
+Three operators keep optional values ergonomic:
+
+| Syntax | Meaning |
+| --- | --- |
+| `value?.field` / `value?.method()` | Access a member only when the receiver is not null; otherwise evaluate to `null`. Later links of the same chain are skipped too. |
+| `value ?? fallback` | Return `value` when it is not null, otherwise evaluate and return `fallback`. The fallback is lazy. |
+| `value!` | Force unwrap: return the value, or panic when it is null. |
+
+```gecko
+var user = find(1)
+println(user?.name)
+println(user?.greet())
+println(find(2)?.name ?? "sem usuario")
+println(user!)
+```
+
+In typed mode the first line is `var user: User? = find(1)`.
+
+`?.` keeps the receiver statically typed, so field and method access follow the
+usual member rules. `??` and `!` produce an untyped value in `"common"` mode;
+write an explicit type when you need to use the result in arithmetic.
+
 ## Diagnostics
 
 Frontend errors print the message once in the headline and the location once
@@ -315,10 +381,11 @@ frontend errors. Gecko type spellings apply: `String` and `string` both lower
 to `string`, `number` lowers to `float64`, and named types must be declared in
 the file or be qualified.
 
-In common mode, a GkDoc type supplies the backing type for an otherwise untyped
-parameter. In typed mode it must agree with the explicit annotation. Other tags
-and prose are preserved verbatim: `gecko fmt` keeps GkDoc blocks, including the
-one-line closing `*/` form shown above.
+In common mode, a GkDoc type can supply an explicit backing type for a parameter,
+but no hint is required: top-level parameters are inferred from their bodies and
+call sites. In typed mode a GkDoc type must agree with the explicit annotation.
+Other tags and prose are preserved verbatim: `gecko fmt` keeps GkDoc blocks,
+including the one-line closing `*/` form shown above.
 
 ## Shorthand literals
 
@@ -400,10 +467,17 @@ func auth(name, pass) {
 }
 ```
 
-Untyped parameters use `interface{}`. An omitted result is inferred from all
-`return` expressions when they agree, including multiple results and calls to
-other functions; otherwise it falls back to `interface{}`. A function with no
-value to return keeps no result annotation. `void` is an explicit no-value
+Untyped parameters are inferred from the function body and its call sites.
+Operand uses such as `n * 2`, call sites such as `sum(2, 3)`, and callbacks
+passed as values such as `apply(4, twice)` all contribute. Pointer expressions
+participate too: `new User(name)` and `&value` produce pointer results, `*p`
+produces the pointee type, and `&local` or a pointer-returning call infers a
+pointer parameter. A literal `null` return does not widen an otherwise
+consistent pointer result. A parameter that stays unresolved uses `interface{}`.
+An omitted result is inferred from all `return` expressions when they agree,
+including multiple results and calls to other functions; otherwise it falls
+back to `interface{}`. A function with no value to return keeps no result
+annotation. `void` is an explicit no-value
 result, so `func test(): void { ... }` lowers to a function with no result in
 both modes; methods accept `): void` as well. In `"type": "typed"` projects,
 function parameters and the results of value-returning functions must be
@@ -476,7 +550,9 @@ name is capitalized in that bridge so other Go packages can import it; Gecko
 source still uses the original name. Names that would collide with Go keywords
 are given a safe backing name automatically.
 
-`export` may also name fields and methods of interfaces and classes.
+`export` may also name fields and methods of classes. An interface is exported
+as a whole: `export User` also exports its fields, and naming an interface
+field in an export list is an error.
 
 ## Interfaces
 
@@ -497,8 +573,10 @@ func describe(user: User): string {
 }
 ```
 
-The backing bridge emits a struct with the mapped field types. Field names
-follow the same visibility rule as top-level declarations.
+The backing bridge emits a struct with the mapped field types. Export the whole
+interface to expose its fields: `export User`. Do not export `name` or `age`
+separately; the frontend rejects a direct interface-field export with
+`cannot export interface field "name" directly: use 'export User'`.
 
 ## Classes
 
@@ -556,10 +634,12 @@ class Person {
 
 Untyped constructor and method parameters use `interface{}`; an omitted method
 result is inferred from its `return` expressions when possible and falls back to
-`interface{}`. Explicit annotations keep working. In `"type": "typed"` projects,
-constructor and method parameters must be annotated, and a method that returns a
-value must declare its result. A method with no value to return still omits
-`: Type`.
+`interface{}`. Explicit annotations keep working. Free-standing methods on
+interface-shaped types still need a typed receiver even in common mode, such as
+`func (p: *Point) move(dx: int, dy: int)`; only their parameters and results may
+be inferred. In `"type": "typed"` projects, constructor and method parameters
+must be annotated, and a method that returns a value must declare its result. A
+method with no value to return still omits `: Type`.
 
 Inheritance uses `extends`. An optional `super(...)` call in the constructor
 initializes the parent part of the instance. `super(...)` is only valid in a
@@ -640,6 +720,7 @@ main.gk:5:4: super requires a class with extends
 main.gk:8:4: super is only valid in a constructor
 main.gk:12:2: expected ':' after field "name"
 main.gk:14:1: export list cannot be empty
+main.gk:7:8: cannot export interface field "name" directly: use 'export User'
 main.gk:4:14: typed mode requires explicit types: use 'name: Type'
 main.gk:4:2: typed mode requires explicit types: use '): Type'
 ```

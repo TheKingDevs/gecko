@@ -40,9 +40,9 @@ This section overrides the instinct to mirror a Go source file. An agent that
 6. **If you catch yourself typing any of the following in a `.gk` file, stop
    and rewrite that line:** `:=`, `struct`, `type X struct`, `var x int`,
    `func f(a int) int`, `if x {`, `for i := 0;`, `switch x {`,
-   `case 1: doThing()`, `fallthrough` in a braced clause, `fmt.Sprintf` used
-   just for interpolation, `panic`/`recover` in new code, unbraced `=> expr`,
-   bare `catch`, empty `${}`. `public case 1:` is the only valid unbraced case.
+   `case 1: doThing()`, `fallthrough`, `public case 1:`, `private case 1:`,
+   `fmt.Sprintf` used just for interpolation, `panic`/`recover` in new code,
+   unbraced `=> expr`, bare `catch`, empty `${}`. Every case needs `{ ... }`.
 7. **Imports must be ES-module-style:** `import x from "y"`,
    `import { a } from "y"`, or `import a, { b, c } from "y"`. A parenthesized
    import block, a bare quoted module path after `import`, or an aliased
@@ -66,7 +66,7 @@ Go *build files*, and Go *tooling*.
 | `gecko build`, `gecko run`, `gecko fmt`, `gecko env` | `go build`, `go run`, `go test`, `gofmt`, `go vet` |
 | `gpm init/add/install/run/...` | `go mod`, `go get`, `go install` used as project tooling |
 | `GKOS`, `GKARCH`, `GKTOOLCHAIN`, `GKFLAGS`, ... | `GOOS`, `GOARCH`, `GOTOOLCHAIN`, `GOFLAGS`, ... |
-| ES-style imports (`import fmt from "fmt"`, `import { Sprintf } from "fmt"`), Gecko `public case` bodies | grouped, plain, or aliased Go-style imports (parenthesized blocks or quoted module paths after `import`), Go's `:=`, Go type syntax, Go-style unbraced `case`/`default` bodies |
+| ES-style imports (`import fmt from "fmt"`, `import { Sprintf } from "fmt"`), switch-shared `var` declarations before the first `case` | grouped, plain, or aliased Go-style imports (parenthesized blocks or quoted module paths after `import`), Go's `:=`, Go type syntax, Go-style unbraced `case`/`default` bodies, `public`/`private` case modifiers |
 | `new Person(...)`, `interface Point { X: number }` (PascalCase names) | lowercase interface/class declaration names, `type Point struct { X int }` (`struct` is not Gecko syntax) |
 | `print`, `println`, `input`, template strings | `fmt.Sprintf` used only because interpolation is unavailable |
 | `try`/`catch`/`finally`/`throw`, arrow functions | unbraced `=> expr`, `catch` without `try` |
@@ -111,8 +111,9 @@ channels, `go`, `defer`, and the Go standard library all work. Grouped imports
 and other Go-style import forms do **not**: use `import name from "module"`,
 `import { name } from "module"`, or `import name, { other } from "module"` for
 every import. What is otherwise forbidden is Go *source syntax*: `:=`, `struct`,
-unparenthesized control headers, Go-style type placement, and unbraced plain
-`case`/`default` bodies. `public case` is an explicit Gecko exception.
+unparenthesized control headers, Go-style type placement, and unbraced
+`case`/`default` bodies. `public`/`private` case modifiers are not Gecko syntax;
+switch-shared `var` declarations are written before the first `case`.
 `fmt.Sprintf` is callable through an ES default import of `fmt`, but template
 strings are the native way to interpolate.
 
@@ -152,11 +153,11 @@ strings are the native way to interpolate.
   The one-line form `var ( x: int; y = 2 )` passes `gecko fmt` but fails the
   build with `syntax error: unexpected :, expected type`.
 - **P — Parentheses and blocks:** `if (...)`, `for (...)`, `while (...)`,
-  `switch (...)`; plain `case`/`default` and `private case` have `{ ... }`;
-  `public case` is unbraced; no `fallthrough` in braced clauses.
+  `switch (...)`; every `case`/`default` has `{ ... }`. Variables needed by all
+  clauses go before the first `case`; no `fallthrough`.
 - **E — Exports and names:** interface/class declaration names (and `extends`
-  parents) must be PascalCase; export `interface` shapes and their fields when
-  used across packages or with capitalized names: `export { Type, Field }`.
+  parents) must be PascalCase; export the whole interface (its fields come with
+  it) with `export Type`. Never export an interface field by name.
 - **B — Build with a dot:** local imports use `gecko.local/<manifest-name>/...`
   and multi-package projects use `gecko build .` / `gecko run .` (flags before
   the path: `gecko build -o out .`).
@@ -172,18 +173,21 @@ Rewrite line by line. Do not paste Go and then "clean it up".
 | `var x int` | `var x: int` | type goes after the name with `:` |
 | `func f(a int, b string) bool` | `func f(a: int, b: string): boolean` | parameters and results |
 | `func (p *Point) Move(dx int)` | `func (p: *Point) Move(dx: int)` | receiver gets a type annotation |
-| `if err != nil {` | `if (err != nil) {` | parentheses mandatory, even for one identifier |
-| `if v, err := f(); err == nil {` | predeclare, then `if (v, err = f(); err == nil) {` | if-init uses `=`, never `:=` |
-| `if info, ok := f(); ok {` | `var info: *T`, `var ok = false`, then `if (info, ok = f(); ok) {` | multi-value if-init, including blank identifiers |
-| `if removed, err := f(); err != nil {` | `var removed: boolean`, `var err: error = nil`, then `if (removed, err = f(); err != nil) {` | same pattern with `_`/named values |
-| `interface X { Value: int }` used as `X{Value: 1}` | add `export { X, Value }` or use lowercase fields | capitalization is lowered without `export` |
+| `if err != nil {` | `if (err != null) {` | parentheses mandatory; Gecko spells the null literal `null`, never `nil` |
+| `if v, err := f(); err == nil {` | predeclare, then `if (v, err = f(); err == null) {` | if-init uses `=`, never `:=` |
+| `if info, ok := f(); ok {` | `var info: *T?`, `var ok = false`, then `if (info, ok = f(); ok) {` | multi-value if-init, including blank identifiers |
+| `if removed, err := f(); err != nil {` | `var removed: boolean`, `var err: error = null`, then `if (removed, err = f(); err != null) {` | same pattern with `_`/named values |
+| `p *Point` as an optional result | `p: Point?` | `T?` is Gecko's optional type |
+| `if p != nil { return p.X }` | `return p?.X ?? 0` | safe navigation and lazy null coalescing |
+| `if p == nil { panic(...) }` | `return p!` | postfix `!` force-unwraps and panics on null |
+| `interface X { Value: int }` used as `X{Value: 1}` | add `export X` or use lowercase fields | exporting the interface exports its fields |
 | `for i := 0; i < n; i++ {` | `var i = 0` then `for (i = 0; i < n; i++) {` | no `var` in the header |
 | `for _, v := range xs {` | `var v = ...` then `for (_, v = range xs) {` | range variables must exist |
 | `switch x {` / `switch {` | `switch (x) {` / `switch () {` | no-tag switch uses `()` |
-| `case 1: do()` | `case 1: { do() }` | plain `case`/`default` and `private case` need braces |
-| Shared case variable from Go's `case 1: x = v` | `public case 1:` then `var x: T = v` on its own lines | Gecko extension: unbraced, explicitly typed, switch-wide scope |
-| A private Go `case` with local declarations | `private case 1: { ... }` | braced and lexically local |
-| `fallthrough` in a braced case | restructure the cases | backend error; only an unbraced `public case` can end with it |
+| `case 1: do()` | `case 1: { do() }` | every `case`/`default` needs braces |
+| Shared case variable from Go's `case 1: x = v` | `var x = v` before the first `case` | switch-shared scope; typed mode requires `var x: T = v` |
+| A private Go `case` with local declarations | `case 1: { ... }` | each clause is braced and lexically local |
+| `fallthrough` in a case | restructure the cases | not supported in Gecko |
 | `type Point struct { X int; Y int }` | `interface Point { X: int, Y: int }` | `struct` keyword is rejected; interface names are PascalCase |
 | A lowercase interface or class declaration name | `interface User { ... }` / `class Person { ... }` | declared interface/class names must be PascalCase; `extends` parents too |
 | `type Alias = int`, `type MyInt int` | unchanged | both are valid |
@@ -241,32 +245,34 @@ default: {
 }
 ```
 
-Need a variable from one case in the others? Mark the owning clause `public`
-and leave its body unbraced. Declare hoisted values with an explicit type;
-braced `private case` clauses stay local:
+Need a variable from one case in the others? Declare it before the first
+`case`, directly inside the switch. In `common` mode the type is inferred; in
+`typed` mode add an annotation. Every clause keeps its own braced scope:
 
 ```gecko
 switch (n) {
-private case 2: {
-	var hidden: string = "two"
-	println(hidden, label)
+var label = "one"
+case 2: {
+	var local = "two"
+	println(label, local)
 }
-public case 1:
-	var label: string = "one"
+case 1: {
 	println(label)
+}
 default: {
 	println(label)
 }
 }
 ```
 
-Public variables are visible throughout this switch and scoped to it. Their
-zero values are declared before the switch and their initializers run only
-when the owning case is selected. Duplicate public names in one switch are
-rejected; nested switches may reuse names without clobbering the outer value.
+Shared variables are initialized once on switch entry, visible in every clause
+of that switch, and not visible after it. The same local name may be used in
+different clauses; duplicate shared names in one switch are rejected. Nested
+switches may reuse names without clobbering the outer value. `public case` and
+`private case` are rejected.
 
-`select` is the exception: it has **no** parentheses, and every clause still
-needs a braced block. `public`/`private` are not valid there.
+`select` has **no** parentheses and no shared section; every clause still needs
+a braced block.
 
 ```gecko
 var done = make(chan string, 1)
@@ -359,11 +365,19 @@ This applies to local/top-level declarations, parameters (including variadic
 interface fields, generic parameters (`[T: any]`, including
 `interface Box[T: any]`), and function types (`func(): int`). Inferred
 `var name = "gecko"` is fine when no type is written. In common mode, top-level
-function parameters and results may also be omitted: untyped parameters become
-`interface{}` and omitted results are inferred from `return` expressions (or
-`interface{}` when they do not agree). Explicit annotations can be mixed with
+function parameters and results may also be omitted: parameters are inferred
+from body uses and call sites (including callbacks passed as values), and
+omitted results are inferred from `return` expressions (or `interface{}` when
+they do not agree). Pointer expressions participate: `new User(...)` and
+`&value` yield pointer results, `*p` yields the pointee type, and `&local`
+infers a pointer parameter; a `null` return does not widen a consistent pointer
+result, so `func find(id) { ... return new User(...) ... return null }` and
+`var user = find(1)` infer an optional pointer without writing `?`. Unresolved
+parameters fall back to `interface{}`. Explicit annotations can be mixed with
 that inference, including `): void` for a function with no return value.
-Typed mode requires annotations when a value is returned, but accepts `void`.
+Free-standing methods still need a typed receiver (`func (p: *Point) move()`),
+even in common mode. Typed mode requires annotations when a value is returned,
+but accepts `void`.
 
 **`struct` is not Gecko syntax.** `type Point struct { X: int }` is rejected
 with `'struct' is not Gecko syntax: use 'interface Name { Field: Type }'`.
@@ -371,31 +385,29 @@ Use an `interface` for a named field shape; the bridge emits a Go struct
 internally. Plain aliases and defined types still work:
 `type Celsius = float64`, `type MyInt int`.
 
-### 4. Brace plain and private cases; unbrace public cases
+### 4. Brace every case; declare shared values before the first case
 
 ```gecko
 switch (value) {
+var label = "shared"
 case "a": {
-	handleA()
+	handleA(label)
 }
-private case "b": {
-	handleB()
+case "b": {
+	var label = "local"
+	handleB(label)
 }
-public case "c":
-	var label: string = "c"
-	handleC(label)
 default: {
-	handleOther()
+	handleOther(label)
 }
 }
 ```
 
-`case "a": handleA()` is rejected. A `public case` is the deliberate exception:
-its body is unbraced and its explicitly typed `var` declarations are scoped to
-the switch. Use `private case` for a braced clause with local declarations.
-`public`/`private` cannot precede `default` or appear in `select`.
-**Do not use `fallthrough` in braced clauses**: the backing compiler reports
-`fallthrough statement out of place`. Restructure the logic instead.
+`case "a": handleA()` is rejected; every clause needs `{ ... }`. Put values
+needed by all clauses before the first `case`; each case body is its own scope.
+`public case` and `private case` are rejected in both `switch` and `select`.
+**Do not use `fallthrough`**: the backing compiler reports `fallthrough
+statement out of place`. Restructure the logic instead.
 
 ### 5. Use Gecko type names or Go backing names
 
@@ -415,6 +427,14 @@ compatibility but are legacy; do not introduce them in new code.
 structure; only element names are mapped. Method/identifier names such as
 `String()` are not type annotations and are never rewritten.
 
+A `?` suffix marks an explicit type optional (`User?`, `int?`). It lowers to a
+nullable pointer, so value-type optionals are initialized with an address
+(`var n: int = 5` then `var x: int? = &n`). In common mode, a function that
+returns `new User(...)` and `null` infers the optional pointer result, so
+`var user = find(1)` needs no `?` annotation. Use `null` for the null literal —
+`nil` in Gecko source is rejected with a diagnostic. `print`/`println` render
+null values as `null`, never `<nil>`.
+
 ### 6. Export deliberately
 
 Every declaration is private by default. Promote it with `export name` or
@@ -433,16 +453,16 @@ export { token }
 ```
 
 Cross-package consumers see a bridge name with the first letter capitalized:
-`export sum` becomes `Sum`; `export { Point, x }` becomes `Point`, `X`. Prefer
+`export sum` becomes `Sum`; `export { token, x }` becomes `Token`, `X`. Prefer
 declaring public API names in `PascalCase` and exporting those.
 
-Exporting an interface, struct-shaped type, or class **does not** export its
-fields or methods. Export each member consumers need. Also lowercase names
-stay lowercase in the bridge, while a declared `PascalCase` name that is not
-exported is lowered (`X` becomes `x`) — so a literal `Point{X: 1}` fails with
-`unknown field X ... but does have x` unless you either declare the field
-lowercase (`x: number`) or add `export { X }`. This applies inside the same
-package too.
+Exporting an interface exports the whole shape, including its fields. Use
+`export User`, not `export { User, name, age }`: naming an interface field in an
+export list is an error. Class fields and methods are separate declarations and
+still need their own `export` when consumers use them. Lowercase names stay
+lowercase in the bridge, while a declared `PascalCase` name that is not exported
+is lowered (`X` becomes `x`), so a literal `Point{X: 1}` needs either a lowercase
+field (`x: number`) or `export Point`.
 
 Methods that must satisfy a Go interface need exporting as well:
 `export Error` is required for a custom type to implement `error`.
@@ -482,8 +502,9 @@ println(new Person("Bia", 20).greet())
   `name(): Type`. In common mode, constructor/method parameters and method
   results may be omitted: untyped parameters become `interface{}` (or inherit a
   same-named declared constructor field), and omitted results are inferred from
-  `return` expressions when possible, otherwise `interface{}`. Typed mode
-  requires the annotations whenever a value is returned.
+  `return` expressions when possible, otherwise `interface{}`. Free-standing
+  methods still need a typed receiver (`func (p: *Point) move()`), even in
+  common mode. Typed mode requires the annotations whenever a value is returned.
 - The frontend emits an exported `New<ClassName>` helper for every class, which
   is how other packages construct it. Never declare your own `New<ClassName>`
   function — it collides with the generated one.
@@ -617,9 +638,8 @@ if (total > 0) { println(total) };
 ```
 
 `break`, `continue`, bare blocks `{ ... }`, `return`, `go`, `defer`, `throw`,
-`try`/`catch`/`finally` and `select` are statements. `fallthrough` works only
-as the final statement of an unbraced `public case`; braced cases make it fail
-with `fallthrough statement out of place`.
+`try`/`catch`/`finally` and `select` are statements. `fallthrough` is not
+supported; the backing compiler reports `fallthrough statement out of place`.
 
 ### 14. Constants, `iota` and type declarations
 
@@ -670,6 +690,11 @@ shorthand verbatim; expansion happens only in Go emission.
 Indexing, slicing, `len`, `append`, `make`, `delete`, channel send/receive and
 type assertions keep their familiar shape. Range and if-init variables must be
 declared before use; Gecko never declares a variable with `:=`.
+
+Optional values use `value?.member` for short-circuiting member access,
+`value ?? fallback` for lazy null coalescing and `value!` to force-unwrap
+(panicking on null). `?.` keeps the receiver's static type, so it works on
+class fields and methods; `??` and `!` yield an untyped value in common mode.
 
 ### 16. Native builtins
 
@@ -731,7 +756,7 @@ defer println("done")
 
 ### 19. Errors
 
-Error values and `nil` keep their usual shape. A custom error type needs its
+Error values and `null` keep their usual shape. A custom error type needs its
 `Error` method **exported** so the bridge can satisfy the backing `error`
 interface:
 
@@ -740,7 +765,7 @@ interface ValidationError {
 	field: string
 }
 
-export { field }
+export ValidationError
 
 func (e: *ValidationError) Error(): string {
 	return `invalid ${e.field}`
@@ -880,9 +905,10 @@ Before finishing a Gecko task:
 - [ ] Interface/class declaration names (and `extends` parents) are PascalCase.
 - [ ] Imports are ES-style (`from "..."`); no grouped, plain, or aliased
       Go-style imports remain.
-- [ ] Control headers have parentheses; plain `case`/`default` and
-      `private case` are braced, while `public case` is unbraced with explicit
-      `var name: Type` declarations.
+- [ ] Control headers have parentheses; every `case`/`default` is braced.
+      Shared switch values are ordinary `var` declarations before the first
+      `case` (typed in `typed` mode, inferred in `common` mode); no
+      `public`/`private` case modifiers.
 - [ ] No `:=`; loop and range variables are declared before the loop.
 - [ ] Every written type uses `name: Type`, including receivers, fields, and
       results; no `struct` keyword. Primitive annotations use lowercase
