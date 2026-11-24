@@ -1,11 +1,12 @@
 # Performance regression bench
 
 `bench/perf.py` builds every fixture under `bench/fixtures/` as Go and as
-Gecko in both `common` and `typed` modes. Each binary is warmed up, then all
-three are run in rotating interleaved order so scheduler drift affects every
-mode equally. RSS is sampled by a background thread, never inside the measured
-wall-clock region. The report records median, mean, standard deviation, p95,
-minimum latency, peak RSS and the output SHA256.
+Gecko in both `common` and `typed` modes. The suite covers the map-heavy
+compute workload and a loopback HTTP request/response workload. Each binary is
+warmed up, then all three are run in rotating interleaved order so scheduler
+drift affects every mode equally. RSS is sampled by a background thread, never
+inside the measured wall-clock region. The report records median, mean,
+standard deviation, p95, minimum latency, peak RSS and the output SHA256.
 
 Run locally:
 
