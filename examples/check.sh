@@ -748,13 +748,13 @@ check_parity_benchmark() {
 	diff -u "$project/main.gk" "$tmpdir/parity.formatted" ||
 		die 'parity: gecko source is not formatted'
 
-	local reps="${GK_PARITY_REPS:-9}"
+	local reps="${GK_PARITY_REPS:-51}"
 	local report status
 	set +e
 	report="$(python3 - "$project/gecko-bin" "$reference/go-bin" "$reps" <<'PY'
+import resource
 import subprocess
 import sys
-import time
 
 gecko_bin, go_bin = sys.argv[1:3]
 reps = int(sys.argv[3])
@@ -762,17 +762,22 @@ times = {"gecko": [], "go": []}
 outputs = {}
 
 def run(name, path):
-	start = time.perf_counter_ns()
+	# Measure the child's CPU time, not wall time: scheduler preemption and
+	# page-cache warmup otherwise dominate this short deterministic workload.
+	before = resource.getrusage(resource.RUSAGE_CHILDREN)
 	result = subprocess.run([path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-	elapsed = time.perf_counter_ns() - start
+	after = resource.getrusage(resource.RUSAGE_CHILDREN)
+	cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
+	elapsed = int(cpu * 1e9)
 	if result.returncode != 0:
 		print("parity: %s exited %d: %s" % (name, result.returncode, result.stderr.decode(errors="replace")), file=sys.stderr)
 		sys.exit(1)
 	return elapsed, result.stdout
 
-# Warm both binaries once so page-cache and linker-relocation work is excluded.
-run("gecko", gecko_bin)
-run("go", go_bin)
+# Warm both binaries repeatedly so page-cache and linker-relocation work is excluded.
+for _ in range(3):
+	run("gecko", gecko_bin)
+	run("go", go_bin)
 for i in range(reps):
 	order = (("gecko", gecko_bin), ("go", go_bin))
 	if i % 2:
