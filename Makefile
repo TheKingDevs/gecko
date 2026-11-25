@@ -14,7 +14,7 @@ RESET  := \033[0m
 GECKO := ./bin/gecko
 GPM   := ./bin/gpm
 
-.PHONY: help build build-cross test smoke clean install
+.PHONY: help build build-cross test smoke bench check-direct clean install
 
 help:
 	@echo "$(BOLD)$(GREEN)╔══════════════════════════════════════════════════════════════╗$(RESET)"
@@ -27,6 +27,8 @@ help:
 	@echo "  $(CYAN)build-cross$(RESET)  $(DARK)- Cross-compile both tools for supported platforms$(RESET)"
 	@echo "  $(CYAN)test$(RESET)         $(DARK)- Build and run smoke tests for gecko and gpm$(RESET)"
 	@echo "  $(CYAN)smoke$(RESET)        $(DARK)- Compile/run a .gk program and exercise gpm$(RESET)"
+	@echo "  $(CYAN)bench$(RESET)        $(DARK)- Compare paired Go/Gecko projects against the checked-in baseline$(RESET)"
+	@echo "  $(CYAN)check-direct$(RESET) $(DARK)- Run direct-build fixtures and fuzz gate$(RESET)"
 	@echo "  $(CYAN)install$(RESET)      $(DARK)- Install gecko and gpm into ~/.local/bin$(RESET)"
 	@echo "  $(CYAN)clean$(RESET)        $(DARK)- Remove build artifacts$(RESET)"
 	@echo "  $(CYAN)help$(RESET)         $(DARK)- Show this help message$(RESET)"
@@ -49,6 +51,14 @@ build-cross: build
 
 test: build smoke
 	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Tests completed$(RESET)"
+
+bench: build
+	@echo "$(BOLD)$(GREEN)[BENCH]$(RESET) $(DARK)Checking runtime and parity against compiler/bench-baseline.json...$(RESET)"
+	@python3 compiler/scripts/bench-gate.py --gecko $(abspath $(GECKO))$(if $(BENCH_PROJECTS), --projects $(BENCH_PROJECTS),)
+
+check-direct: build
+	@echo "$(BOLD)$(GREEN)[CHECK-DIRECT]$(RESET) $(DARK)Running direct-build fixtures and fuzz gate...$(RESET)"
+	@GECKO_DIRECT_CACHE=$${TMPDIR:-/tmp}/gecko-direct-cache bash compiler/scripts/check-direct.sh
 
 smoke: build
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Compiling and running a Gecko program...$(RESET)"

@@ -1,0 +1,319 @@
+#!/usr/bin/env bash
+# Compile a Gecko source file or project directly to a binary with no
+# intermediate Go source text. The installed Go toolchain is copied once, its
+# syntax frontend and package loader are patched, and go build discovers real
+# .gk files natively. No virtual .go paths or overlays are used.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+patch_script="$root/compiler/patches/apply.py"
+cache="${GECKO_DIRECT_CACHE:-/tmp/opencode/gecko-direct}"
+
+usage="usage: $0 [-build-only] [-o BINARY] [-module PATH] [-os OS] [-arch ARCH] PATH [EXPECTED.out]"
+output=""
+build_only=""
+module_path=""
+target_os=""
+target_arch=""
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		-o)
+			[[ $# -ge 2 ]] || { printf '%s\n' "$usage" >&2; exit 2; }
+			output="$2"
+			shift 2
+			;;
+		-module)
+			[[ $# -ge 2 ]] || { printf '%s\n' "$usage" >&2; exit 2; }
+			module_path="$2"
+			shift 2
+			;;
+		-os)
+			[[ $# -ge 2 ]] || { printf '%s\n' "$usage" >&2; exit 2; }
+			target_os="$2"
+			shift 2
+			;;
+		-arch)
+			[[ $# -ge 2 ]] || { printf '%s\n' "$usage" >&2; exit 2; }
+			target_arch="$2"
+			shift 2
+			;;
+		-build-only|--build-only)
+			build_only=1
+			shift
+			;;
+		--)
+			shift
+			break
+			;;
+		*)
+			break
+			;;
+	esac
+done
+
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+	printf '%s\n' "$usage" >&2
+	exit 2
+fi
+
+target="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+expected="${2:-}"
+project=""
+src=""
+if [[ -d "$target" ]]; then
+	project="$target"
+	[[ -f "$project/gecko.json" ]] || { echo "missing gecko.json: $project" >&2; exit 2; }
+	if [[ -z "$module_path" ]]; then
+		module_path="$(python3 - "$project/gecko.json" <<'PY'
+import json
+import sys
+
+config = json.load(open(sys.argv[1], encoding="utf-8"))
+name = config.get("name") or "gecko-app"
+source = config.get("source")
+root = source.get("root", "") if isinstance(source, dict) else ""
+print(name if root else "gecko.local/" + name)
+PY
+)"
+	fi
+else
+	src="$target"
+	[[ -f "$src" ]] || { echo "missing source: $src" >&2; exit 2; }
+fi
+[[ -n "$module_path" ]] || module_path="geckodirect"
+
+# The bridge titles fields of exported declarations through the package name
+# map. The direct compiler needs the same list so cross-package literals and
+# selectors use Go's exported spelling.
+exported_fields() {
+	python3 - "$1" <<'PY'
+import pathlib
+import re
+import sys
+
+target = pathlib.Path(sys.argv[1])
+if target.is_file():
+    files = [target]
+else:
+    files = [
+        path for path in target.rglob("*.gk")
+        if path.is_file() and ".gecko" not in path.parts and ".deps" not in path.parts
+    ]
+text = "\n".join(
+    path.read_text(encoding="utf-8", errors="replace") for path in files
+)
+exported = set(re.findall(r"(?m)^\s*export\s+([A-Za-z_]\w*)", text))
+for match in re.finditer(r"(?m)^\s*export\s*\{([^}]*)\}", text):
+    exported.update(re.findall(r"[A-Za-z_]\w*", match.group(1)))
+fields = set()
+for match in re.finditer(r"\binterface\s+([A-Za-z_]\w*)\s*\{([^}]*)\}", text):
+    if match.group(1) in exported:
+        fields.update(re.findall(r"([A-Za-z_]\w*)\s*:", match.group(2)))
+print(",".join(sorted(fields)))
+PY
+}
+
+export GECKO_EXPORTED_FIELDS="$(exported_fields "${project:-$src}")"
+
+base_goroot="${BASE_GOROOT:-$(go env GOROOT)}"
+host_os="$(go env GOHOSTOS)"
+host_arch="$(go env GOHOSTARCH)"
+host_triplet="${host_os}_${host_arch}"
+# Only apply.py changes the patched toolchain. Keeping this script out of the
+# key avoids rebuilding GOROOT for driver-only fixes.
+cache_key="$(sha256sum "$patch_script" | cut -c1-12)"
+build="$cache/$cache_key"
+patched_compile="$build/goroot/pkg/tool/$host_triplet/compile"
+
+if [[ ! -x "$build/compile" || ! -x "$build/go" || ! -x "$patched_compile" ]]; then
+	echo "building patched compiler (cache key $cache_key)..."
+	# Each patched GOROOT copy is ~300 MB. Keep only the current build so
+	# repeated patch iterations cannot exhaust a small tmpfs.
+	if [[ -d "$cache" ]]; then
+		chmod -R u+w "$cache" 2>/dev/null || true
+		find "$cache" -mindepth 1 -maxdepth 1 -type d ! -name "$cache_key" -exec rm -rf {} +
+	fi
+	rm -rf "$build"
+	mkdir -p "$build"
+	cp -a "$base_goroot" "$build/goroot"
+	chmod -R u+w "$build/goroot"
+	stamp="$(python3 "$patch_script" "$build/goroot")"
+	printf '%s\n' "$stamp" > "$build/patch-stamp"
+	# The patched toolchain must always be built for the host. Otherwise a
+	# cross-target GOOS/GOARCH inherited from the caller would poison the cached
+	# compile/go binaries and break later host builds.
+	(
+		cd "$build/goroot/src/cmd/compile"
+		env GOROOT="$build/goroot" GO111MODULE=off GOOS="$host_os" GOARCH="$host_arch" \
+			GOFLAGS= GOWORK= GOTOOLCHAIN=local \
+			go build -o "$build/compile" .
+	)
+	# The stock cmd/go binary has the unpatched go/parser compiled in, so it
+	# cannot discover ES-style imports or the injected fmt import. Rebuild it
+	# from the patched source and use that binary for all builds.
+	(
+		cd "$build/goroot/src/cmd/go"
+		env GOROOT="$build/goroot" GO111MODULE=off GOOS="$host_os" GOARCH="$host_arch" \
+			GOFLAGS= GOWORK= GOTOOLCHAIN=local \
+			go build -o "$build/go" .
+	)
+	# Replacing the GOROOT tool directly avoids a toolexec shell hop on every
+	# compile invocation. The rest of this GOROOT is an isolated copy.
+	cp "$build/compile" "$patched_compile"
+	chmod +x "$patched_compile"
+fi
+
+# A stable work directory lets cmd/go reuse its build cache across invocations.
+# The directory name includes every source digest, so edits cannot reuse stale
+# artifacts. flock keeps concurrent builds of the same source from racing.
+if [[ -n "$project" ]]; then
+	src_hash="$( {
+		sha256sum "$project/gecko.json"
+		cd "$project"
+		find . -type f -name '*.gk' -not -path './.gecko/*' -print0 | sort -z | xargs -0 sha256sum
+	} | sha256sum | cut -c1-12)"
+else
+	src_hash="$(sha256sum "$src" | cut -c1-12)"
+fi
+flag_hash="$(printf '%s|%s|%s' "$module_path" "$target_os" "$target_arch" | sha256sum | cut -c1-8)"
+work="$cache/work/$cache_key-$src_hash-$flag_hash"
+mkdir -p "$work"
+exec 9>"$work.lock"
+flock 9
+
+if [[ -n "$project" ]]; then
+	proj="$work/project"
+	rm -rf "$proj"
+	mkdir -p "$proj"
+	python3 - "$project" "$proj" "$module_path" <<'PY'
+import json
+import pathlib
+import shutil
+import sys
+
+project, work = map(pathlib.Path, sys.argv[1:3])
+module_path = sys.argv[3]
+config = json.loads((project / "gecko.json").read_text())
+
+source_rel = ""
+source_cfg = config.get("source")
+if isinstance(source_cfg, dict) and isinstance(source_cfg.get("root"), str):
+    source_rel = source_cfg["root"]
+source_root = (project / source_rel).resolve() if source_rel else project
+
+main_rel = config.get("main", "")
+main_path = (project / main_rel).resolve() if isinstance(main_rel, str) and main_rel else source_root / "main.gk"
+try:
+    main_from_root = main_path.relative_to(source_root)
+except ValueError:
+    main_from_root = pathlib.Path(main_rel or "main.gk")
+build_rel = str(main_from_root.parent)
+(work / ".gecko-build-dir").write_text(build_rel)
+(work / ".gecko-module-path").write_text(module_path)
+(work / ".gecko-short-local").write_text("1" if source_rel else "0")
+
+sources = sorted(
+    path.relative_to(source_root)
+    for path in source_root.rglob("*.gk")
+    if path.is_file() and ".gecko" not in path.parts and ".deps" not in path.parts
+)
+for rel in sources:
+    dst = work / rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source_root / rel, dst)
+
+main_count = sum(
+    "func main(" in (source_root / rel).read_text(encoding="utf-8", errors="replace")
+    for rel in sources
+)
+if main_count > 1:
+    raise SystemExit(f"found {main_count} main packages")
+
+deps = config.get("dependencies", {})
+gomod = [f"module {module_path}", "", "go 1.26", ""]
+for name, target in sorted(deps.items()):
+    if not isinstance(target, str) or not target.startswith("./"):
+        continue
+    gomod += [f"require {name} v0.0.0", "", f"replace {name} => {target}", ""]
+    dep_rel = target[2:]
+    dep_src = project / dep_rel
+    dep_dst = work / dep_rel
+    dep_dst.mkdir(parents=True, exist_ok=True)
+    if dep_src.is_dir():
+        for path in dep_src.rglob("*.gk"):
+            if path.is_file() and ".gecko" not in path.parts:
+                rel = path.relative_to(dep_src)
+                dst = dep_dst / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, dst)
+    (dep_dst / "go.mod").write_text(f"module {name}\n\ngo 1.26\n")
+(work / "go.mod").write_text("\n".join(gomod))
+
+aliases = {}
+for key, targets in (config.get("alias") or {}).items():
+    if not isinstance(targets, list):
+        continue
+    for target in targets:
+        if not isinstance(target, str):
+            continue
+        rel = target
+        if rel == "$root":
+            rel = "."
+        elif rel.startswith("$root/"):
+            rel = rel[len("$root/"):]
+        candidate = work / rel
+        if rel == ".":
+            aliases[key] = module_path
+            break
+        if candidate.is_dir():
+            aliases[key] = module_path + "/" + pathlib.PurePosixPath(rel).as_posix()
+            break
+(work / ".gecko-aliases.json").write_text(json.dumps(aliases, sort_keys=True))
+PY
+	build_rel="$(cat "$proj/.gecko-build-dir")"
+	if [[ -n "$build_rel" ]]; then
+		build_dir="$proj/$build_rel"
+	else
+		build_dir="$proj"
+	fi
+	export GECKO_MODULE_PATH="$(cat "$proj/.gecko-module-path")"
+	export GECKO_IMPORT_ALIASES="$(cat "$proj/.gecko-aliases.json")"
+	export GECKO_IMPORT_BASE="$proj"
+	if [[ "$(cat "$proj/.gecko-short-local")" == "1" ]]; then
+		export GECKO_SHORT_LOCAL=1
+	else
+		unset GECKO_SHORT_LOCAL || true
+	fi
+	(
+		cd "$build_dir"
+		env GOROOT="$build/goroot" GOOS="${target_os:-$host_os}" \
+			GOARCH="${target_arch:-$host_arch}" \
+			"$build/go" build -o "$work/app" .
+	)
+else
+	printf '%s\n' "module $module_path" "" "go 1.26" > "$work/go.mod"
+	cp "$src" "$work/main.gk"
+	export GECKO_MODULE_PATH="$module_path"
+	export GECKO_IMPORT_ALIASES='{}'
+	export GECKO_IMPORT_BASE="$work"
+	unset GECKO_SHORT_LOCAL || true
+	(
+		cd "$work"
+		env GOROOT="$build/goroot" GOOS="${target_os:-$host_os}" \
+			GOARCH="${target_arch:-$host_arch}" \
+			"$build/go" build -o app .
+	)
+fi
+
+if [[ -n "$output" ]]; then
+	cp "$work/app" "$output"
+	chmod +x "$output"
+fi
+
+if [[ -z "$build_only" ]]; then
+	actual="$("$work/app")"
+	printf '%s\n' "$actual"
+	if [[ -n "$expected" ]]; then
+		diff -u "$expected" <(printf '%s\n' "$actual")
+	fi
+fi

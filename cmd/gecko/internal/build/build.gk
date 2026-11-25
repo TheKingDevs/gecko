@@ -256,6 +256,11 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	if (err__gk2_ != null) {
 		return err__gk2_
 	}
+	var buildEnv: []string
+	buildEnv, err__gk2_ = toolchain.BuildEnvironment(goBin, *osFlag, *archFlag)
+	if (err__gk2_ != null) {
+		return err__gk2_
+	}
 	var work: string
 	work, err__gk2_ = os.MkdirTemp("", "gecko-build-")
 	if (err__gk2_ != null) {
@@ -342,6 +347,84 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 		}
 	}
 	var resolver: *frontend.ImportResolver = frontend.NewImportResolver(modulePath, importBase, sourceRoot != "", aliases, sources, dependencies)
+	/* Run the bridge's frontend validation in memory before the direct build,
+	 * so invalid sources produce native Gecko diagnostics instead of raw
+	 * compiler errors. The generated text is discarded: it never reaches the
+	 * patched toolchain or the filesystem. */
+	var unit__gkValidate: SourceUnit
+	for (_, unit__gkValidate = range units) {
+		var dir__gkValidate: string = filepath.Dir(unit__gkValidate.path)
+		var validateErr: error
+		_, validateErr = translate.SourceWithImports(unit__gkValidate.data, unit__gkValidate.path, namesByDir[dir__gkValidate], typed, resolver)
+		if (validateErr != null) {
+			return validateErr
+		}
+	}
+	/* Default frontend: compile the real .gk sources with the patched toolchain.
+	 * Parsing, import resolution and source validation above reject invalid
+	 * programs with native diagnostics before this point. GKDIRECT=0 keeps the
+	 * legacy bridge; direct failures fall back to it automatically. */
+	var useDirect: bool = os.Getenv("GKDIRECT") != "0"
+	if (useDirect) {
+		var script: string = os.Getenv("GECKO_DIRECT_SCRIPT")
+		if (script == "") {
+			var exePath: string
+			exePath, err__gk2_ = os.Executable()
+			if (err__gk2_ == null) {
+				script = filepath.Join(filepath.Dir(exePath), "..", "compiler", "scripts", "direct.sh")
+			}
+		}
+		if (script != "") {
+			script, err__gk2_ = filepath.Abs(script)
+			if (err__gk2_ != null) {
+				return err__gk2_
+			}
+			var directOutput: string = *outputFlag
+			if (directOutput == "") {
+				if (doRun) {
+					var runDir: string
+					runDir, err__gk2_ = os.MkdirTemp("", "gecko-direct-run-")
+					if (err__gk2_ != null) {
+						return err__gk2_
+					}
+					directOutput = filepath.Join(runDir, "app")
+				} else {
+					directOutput = project.DefaultBuildOutput(cwd, configPath, cfg)
+				}
+			}
+			directOutput, err__gk2_ = filepath.Abs(directOutput)
+			if (err__gk2_ != null) {
+				return err__gk2_
+			}
+			if (err__gk2_ = os.MkdirAll(filepath.Dir(directOutput), 0o755); err__gk2_ != null) {
+				return err__gk2_
+			}
+			var projectDir: string = filepath.Dir(configPath)
+			var directArgs: []string = []string{"-build-only", "-o", directOutput, "-module", modulePath}
+			if (*osFlag != "") {
+				directArgs = append(directArgs, "-os", *osFlag)
+			}
+			if (*archFlag != "") {
+				directArgs = append(directArgs, "-arch", *archFlag)
+			}
+			directArgs = append(directArgs, projectDir)
+			var directCallArgs: []string = append([]string{script}, directArgs...)
+			var directLog: string
+			var directErr: error
+			directLog, directErr = toolchain.RunGoCaptured("bash", buildEnv, projectDir, directCallArgs...)
+			if (directErr == null) {
+				if (!doRun) {
+					println(os.Stderr, `gecko: built ${directOutput}`)
+					return null
+				}
+				return toolchain.RunBinary(directOutput, buildEnv)
+			}
+			if (os.Getenv("GKDEBUG") == "direct") {
+				println(os.Stderr, `gecko: direct build failed, using bridge: ${directErr}`)
+				println(os.Stderr, directLog)
+			}
+		}
+	}
 	var unit__gk2: SourceUnit
 	for (_, unit__gk2 = range units) {
 		if (sourceRoot != "") {
@@ -376,11 +459,6 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	}
 	if (len(mainDirs) > 1) {
 		return errors.New(`found ${len(mainDirs)} main packages; build one explicit path at a time`)
-	}
-	var buildEnv: []string
-	buildEnv, err__gk2_ = toolchain.BuildEnvironment(goBin, *osFlag, *archFlag)
-	if (err__gk2_ != null) {
-		return err__gk2_
 	}
 	var output: string = *outputFlag
 	if (len(mainDirs) == 1) {
