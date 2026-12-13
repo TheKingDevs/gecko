@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|list|ring|adler32|fnv|heap|all]
+# migrate-check.sh [cmp|errors|utf16|list|ring|adler32|fnv|heap|hash|bits|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -377,6 +377,241 @@ EOF
 42 0'
 }
 
+check_hash() {
+	local project="$work/hash"
+	mkdir -p "$project/lib"
+	cp "$root/src/hash/hash.gk" "$project/lib/hash.gk"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import hash from "example.com/hash"
+import io from "io"
+
+interface Fake {
+	n: int
+}
+
+export Fake
+
+func (f: *Fake) Write(p: []byte): (n: int, err: error) {
+	f.n += len(p)
+	return len(p), null
+}
+
+export Write
+
+func (f: *Fake) Read(p: []byte): (n: int, err: error) {
+	if (len(p) == 0) {
+		return 0, null
+	}
+	p[0] = byte(f.n)
+	return 1, io.EOF
+}
+
+export Read
+
+func (f: *Fake) Sum(b: []byte): []byte {
+	return append(b, byte(f.n))
+}
+
+export Sum
+
+func (f: *Fake) Reset() {
+	f.n = 0
+}
+
+export Reset
+
+func (f: *Fake) Size(): int {
+	return 1
+}
+
+export Size
+
+func (f: *Fake) BlockSize(): int {
+	return 64
+}
+
+export BlockSize
+
+func (f: *Fake) Sum32(): uint32 {
+	return uint32(f.n)
+}
+
+export Sum32
+
+func (f: *Fake) Sum64(): uint64 {
+	return uint64(f.n) * 10
+}
+
+export Sum64
+
+func (f: *Fake) Clone(): (c: hash.Cloner, err: error) {
+	return &Fake{n: f.n}, null
+}
+
+export Clone
+
+func main() {
+	var h32: hash.Hash32 = &Fake{}
+	var h64: hash.Hash64 = &Fake{}
+	var n: int
+	var err: error
+	n, err = h32.Write([]byte("abc"))
+	println(n, err == null, h32.Sum32(), h32.Sum([]byte{9}), h32.Size(), h32.BlockSize())
+	n, err = h64.Write([]byte("ab"))
+	println(n, err == null, h64.Sum64())
+	h32.Reset()
+	println(h32.Sum32())
+	var base: hash.Hash = h64
+	println(base.Size(), base.BlockSize())
+	var cloner: hash.Cloner = &Fake{n: 5}
+	var cloned: hash.Cloner
+	cloned, err = cloner.Clone()
+	println(err == null, cloned.Sum([]byte{}))
+	cloned.Write([]byte("x"))
+	println(cloner.Sum([]byte{}), cloned.Sum([]byte{}))
+	var xof: hash.XOF = &Fake{n: 7}
+	var buf = make([]byte, 4)
+	n, err = xof.Read(buf)
+	println(n, err == io.EOF, buf[0], xof.BlockSize())
+	xof.Reset()
+	println(xof.BlockSize())
+}
+EOF
+	check_project hash '3 true 3 [9 3] 1 64
+2 true 20
+0
+1 64
+true [5]
+[5] [6]
+1 true 7 64
+64'
+}
+
+check_bits() {
+	local project="$work/bits"
+	mkdir -p "$project/lib"
+	cp "$root/src/math/bits/bits.gk" "$root/src/math/bits/bits_tables.gk" "$root/src/math/bits/bits_errors.gk" "$project/lib/"
+	echo "migrate-check: bits/bits_errors_bootstrap.gk skipped in isolated project (build tag compiler_bootstrap)"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import bits from "example.com/bits"
+
+func main() {
+	println(bits.UintSize)
+	println(bits.LeadingZeros(0), bits.LeadingZeros(1), bits.LeadingZeros8(0), bits.LeadingZeros8(0x0f), bits.LeadingZeros16(0x00ff), bits.LeadingZeros32(0x0000ffff), bits.LeadingZeros64(1))
+	println(bits.TrailingZeros(0), bits.TrailingZeros(8), bits.TrailingZeros8(0), bits.TrailingZeros8(0x10), bits.TrailingZeros16(0), bits.TrailingZeros16(0x8000), bits.TrailingZeros32(0x80000000), bits.TrailingZeros64(0))
+	println(bits.OnesCount(0xff), bits.OnesCount8(0xa5), bits.OnesCount16(0xffff), bits.OnesCount32(0x12345678), bits.OnesCount64(0xffffffffffffffff), bits.OnesCount64(0))
+	println(bits.RotateLeft8(0x81, 1), bits.RotateLeft8(0x81, -1), bits.RotateLeft16(0x8001, 1), bits.RotateLeft32(0x80000001, 1), bits.RotateLeft64(0x8000000000000001, 1), bits.RotateLeft(1, 63), bits.RotateLeft8(0xff, 8))
+	println(bits.Reverse8(0x81), bits.Reverse16(0x8001), bits.Reverse32(0x80000001), bits.Reverse64(0x8000000000000001), bits.Reverse(1))
+	println(bits.ReverseBytes16(0x1234), bits.ReverseBytes32(0x12345678), bits.ReverseBytes64(0x0123456789abcdef), bits.ReverseBytes(0x0102030405060708))
+	println(bits.Len(0), bits.Len(1), bits.Len8(0xff), bits.Len16(0x00ff), bits.Len16(0x0100), bits.Len32(0xffffffff), bits.Len64(0x8000000000000000), bits.Len64(0))
+	var sum: uint
+	var carry: uint
+	sum, carry = bits.Add(0xffffffffffffffff, 1, 0)
+	println(sum, carry)
+	sum, carry = bits.Add(1, 2, 1)
+	println(sum, carry)
+	var s32: uint32
+	var c32: uint32
+	s32, c32 = bits.Add32(0xffffffff, 1, 1)
+	println(s32, c32)
+	var s64: uint64
+	var c64: uint64
+	s64, c64 = bits.Add64(0xffffffffffffffff, 0, 1)
+	println(s64, c64)
+	var diff: uint
+	var borrow: uint
+	diff, borrow = bits.Sub(0, 1, 0)
+	println(diff, borrow)
+	diff, borrow = bits.Sub(5, 3, 1)
+	println(diff, borrow)
+	var d32: uint32
+	var b32: uint32
+	d32, b32 = bits.Sub32(0, 0, 1)
+	println(d32, b32)
+	var d64: uint64
+	var b64: uint64
+	d64, b64 = bits.Sub64(0, 1, 1)
+	println(d64, b64)
+	var hi: uint
+	var lo: uint
+	hi, lo = bits.Mul(0xffffffffffffffff, 0xffffffffffffffff)
+	println(hi, lo)
+	var h32: uint32
+	var l32: uint32
+	h32, l32 = bits.Mul32(0xffffffff, 0xffffffff)
+	println(h32, l32)
+	var h64: uint64
+	var l64: uint64
+	h64, l64 = bits.Mul64(0x0123456789abcdef, 0xfedcba9876543210)
+	println(h64, l64)
+	var quo: uint
+	var rem: uint
+	quo, rem = bits.Div(1, 0, 3)
+	println(quo, rem)
+	var q32: uint32
+	var r32: uint32
+	q32, r32 = bits.Div32(1, 0, 3)
+	println(q32, r32)
+	var q64: uint64
+	var r64: uint64
+	q64, r64 = bits.Div64(0x0123456789abcdef, 0xfedcba9876543210, 0x1111111111111111)
+	println(q64, r64)
+	q64, r64 = bits.Div64(0, 100, 7)
+	println(q64, r64)
+	println(bits.Rem(1, 0, 3), bits.Rem32(0xffffffff, 0xffffffff, 7), bits.Rem64(0xffffffffffffffff, 0xffffffffffffffff, 7))
+	try {
+		bits.Div64(5, 0, 5)
+		println("no panic")
+	} catch (e) {
+		println("panic", e)
+	}
+	try {
+		bits.Div64(0, 1, 0)
+		println("no panic")
+	} catch (e) {
+		println("panic", e)
+	}
+	try {
+		bits.Div32(3, 0, 3)
+		println("no panic")
+	} catch (e) {
+		println("panic", e)
+	}
+}
+EOF
+	check_project bits '64
+64 63 8 4 8 16 63
+64 3 8 4 16 15 31 64
+8 4 16 13 64 0
+3 192 3 3 3 9223372036854775808 255
+129 32769 2147483649 9223372036854775809 9223372036854775808
+13330 2018915346 17279655951921914625 578437695752307201
+0 1 8 8 9 32 64 0
+0 1
+4 0
+1 1
+0 1
+18446744073709551615 1
+1 0
+4294967295 1
+18446744073709551614 1
+18446744073709551614 1
+4294967294 1
+81621149086635842 2465395958572223728
+6148914691236517205 1
+1431655765 1
+1229782938247303440 0
+14 2
+1 1 3
+panic runtime error: integer overflow
+panic runtime error: integer divide by zero
+panic runtime error: integer overflow'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -385,7 +620,9 @@ ring) check_ring ;;
 adler32) check_adler32 ;;
 fnv) check_fnv ;;
 heap) check_heap ;;
+hash) check_hash ;;
+bits) check_bits ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_list; check_ring; check_adler32; check_fnv; check_heap ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|list|ring|adler32|fnv|heap|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|list|ring|adler32|fnv|heap|hash|bits|all]" >&2; exit 2 ;;
 esac
