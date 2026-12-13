@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|list|ring|adler32|all]
+# migrate-check.sh [cmp|errors|utf16|list|ring|adler32|fnv|heap|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -288,13 +288,104 @@ check_adler32() {
 	echo "migrate-check: adler32 skipped-isolated (imports internal/byteorder)"
 }
 
+check_fnv() {
+	# fnv.gk imports internal/byteorder, which only resolves inside
+	# the std tree, so the isolated project cannot build it; the package
+	# is reported as skipped here and must be proven by swapping the
+	# files into a copy of the distribution goroot (see migration notes).
+	echo "migrate-check: fnv skipped-isolated (imports internal/byteorder)"
+}
+
+check_heap() {
+	local project="$work/heap"
+	mkdir -p "$project/lib"
+	cp "$root/src/container/heap/heap.gk" "$project/lib/heap.gk"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import heap from "example.com/heap"
+
+type IntHeap []int
+
+func (h: IntHeap) Len(): int {
+	return len(h)
+}
+
+export Len
+
+func (h: IntHeap) Less(i: int, j: int): boolean {
+	return h[i] < h[j]
+}
+
+export Less
+
+func (h: IntHeap) Swap(i: int, j: int) {
+	h[i], h[j] = h[j], h[i]
+}
+
+export Swap
+
+func (h: *IntHeap) Push(x: any) {
+	(*h) = append(*h, x.(int))
+}
+
+export Push
+
+func (h: *IntHeap) Pop(): any {
+	var old = *h
+	var n = len(old)
+	var x = old[n-1]
+	(*h) = old[0 : n-1]
+	return x
+}
+
+export Pop
+
+func main() {
+	var h = &IntHeap{2, 1, 5}
+	heap.Init(h)
+	println((*h)[0], h.Len())
+	heap.Push(h, 3)
+	heap.Push(h, 0)
+	println((*h)[0], h.Len())
+	var out: []int
+	for (h.Len() > 0) {
+		out = append(out, heap.Pop(h).(int))
+	}
+	println(out)
+	var h2 = &IntHeap{10, 20, 30, 40}
+	heap.Init(h2)
+	println(heap.Remove(h2, 1), (*h2)[0], h2.Len())
+	(*h2)[0] = 99
+	heap.Fix(h2, 0)
+	println((*h2)[0])
+	var h3 = &IntHeap{7}
+	heap.Init(h3)
+	println(heap.Pop(h3), h3.Len())
+	var h4 = &IntHeap{}
+	heap.Init(h4)
+	heap.Push(h4, 42)
+	println(heap.Pop(h4), h4.Len())
+}
+EOF
+	check_project heap '1 3
+0 5
+[0 1 2 3 5]
+20 10 3
+30
+7 0
+42 0'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
 list) check_list ;;
 ring) check_ring ;;
 adler32) check_adler32 ;;
+fnv) check_fnv ;;
+heap) check_heap ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_list; check_ring; check_adler32 ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|list|ring|adler32|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_list; check_ring; check_adler32; check_fnv; check_heap ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|list|ring|adler32|fnv|heap|all]" >&2; exit 2 ;;
 esac
