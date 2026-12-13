@@ -1885,6 +1885,74 @@ a\.b\*c [ b b c cadaaae]
 error parsing regexp: missing closing ): `(unclosed`'
 }
 
+check_json() {
+	local project="$work/json"
+	mkdir -p "$project/lib"
+	# The !goexperiment.jsonv2 build tag only evaluates inside the
+	# goroot; strip it from the isolated copies.
+	cp "$root/src/encoding/json/decode.gk" "$root/src/encoding/json/encode.gk" "$root/src/encoding/json/fold.gk" "$root/src/encoding/json/indent.gk" "$root/src/encoding/json/scanner.gk" "$root/src/encoding/json/stream.gk" "$root/src/encoding/json/tables.gk" "$root/src/encoding/json/tags.gk" "$project/lib/"
+	sed -i '/^\/\/go:build !goexperiment.jsonv2$/d' "$project/lib/"*.gk
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import json from "example.com/json"
+import strings from "strings"
+import bytes from "bytes"
+
+interface Person {
+	Name: string
+	Age: int
+	Tags: []string
+}
+
+func main() {
+	var data, err = json.Marshal(Person{Name: "gecko <&>", Age: 3, Tags: ["a", "b"]})
+	println(string(data), err == null)
+	var back: Person
+	err = json.Unmarshal(data, &back)
+	println(back.Name, back.Age, back.Tags, err == null)
+	var m: map[string]any
+	json.Unmarshal([]byte("{\"n\":1.5,\"a\":[true,null]}"), &m)
+	println(m["n"], m["a"])
+	var dec = json.NewDecoder(strings.NewReader("{\"a\":1} [2,3]"))
+	dec.UseNumber()
+	for (dec.More()) {
+		var v: any
+		var e = dec.Decode(&v)
+		println(v, e == null)
+	}
+	var buf: bytes.Buffer
+	var enc = json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.Encode(map[string]string{"html": "<b>"})
+	print(buf.String())
+	println(json.Valid([]byte("{\"ok\":true}")), json.Valid([]byte("{bad}")))
+	var compact: bytes.Buffer
+	json.Compact(&compact, []byte("{ \"a\" : [ 1, 2 ] }"))
+	println(compact.String())
+	var bad: Person
+	var e2 = json.Unmarshal([]byte("{\"Age\":\"x\"}"), &bad)
+	println(e2.Error())
+	var _, e3 = json.Marshal(make(chan int))
+	println(e3.Error())
+	var num = json.Number("3.14")
+	var f, _ = num.Float64()
+	println(f, num.String())
+}
+EOF
+	check_project json '{"Name":"gecko \u003c\u0026\u003e","Age":3,"Tags":["a","b"]} true
+gecko <&> 3 [a b] true
+1.5 [true <nil>]
+map[a:1] true
+[2 3] true
+{"html":"<b>"}
+true false
+{"a":[1,2]}
+json: cannot unmarshal string into Gecko struct field Person.Age of type int
+json: unsupported type: chan int
+3.14 3.14'
+}
+
 check_exec() {
 	# os/exec imports internal/godebug and internal/syscall/*, which
 	# only resolve inside the goroot, so the isolated-project check
@@ -1956,7 +2024,8 @@ regexp) check_regexp ;;
 os) check_os ;;
 exec) check_exec ;;
 signal) check_signal ;;
+json) check_json ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|all]" >&2; exit 2 ;;
 esac
