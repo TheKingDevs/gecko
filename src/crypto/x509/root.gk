@@ -4,16 +4,17 @@
 
 package x509
 
-import (
-	"internal/gkdebug"
-	"io/fs"
-	"os"
-	"path/filepath"
-	"runtime"
-	"strings"
-	"sync"
-	_ "unsafe" // for linkname
-)
+import gkdebug from "internal/godebug" // renamed in the src tree
+import fs from "io/fs"
+import os from "os"
+import filepath from "path/filepath"
+import runtime from "runtime"
+import strings from "strings"
+import sync from "sync"
+import _ from "unsafe" // for linkname
+
+var once: sync.Once
+var systemRootsMu: sync.RWMutex
 
 // systemRoots should be an internal detail,
 // but widely used packages access it using linkname.
@@ -24,16 +25,13 @@ import (
 // See github.com/TheKingDevs/gecko/issue/67401.
 //
 //go:linkname systemRoots
-var (
-	once             sync.Once
-	systemRootsMu    sync.RWMutex
-	systemRoots      *CertPool
-	systemRootsErr   error
-	fallbacksSet     bool
-	useFallbackRoots bool
-)
+var systemRoots: *CertPool
 
-func systemRootsPool() *CertPool {
+var systemRootsErr: error
+var fallbacksSet: boolean
+var useFallbackRoots: boolean
+
+func systemRootsPool(): *CertPool {
 	once.Do(initSystemRoots)
 	systemRootsMu.RLock()
 	defer systemRootsMu.RUnlock()
@@ -43,28 +41,22 @@ func systemRootsPool() *CertPool {
 func initSystemRoots() {
 	systemRootsMu.Lock()
 	defer systemRootsMu.Unlock()
-
-	fallbackRoots := systemRoots
+	var fallbackRoots = systemRoots
 	systemRoots, systemRootsErr = loadSystemRoots()
-	if systemRootsErr != nil {
-		systemRoots = nil
+	if (systemRootsErr != null) {
+		systemRoots = null
 	}
-
-	if fallbackRoots == nil {
+	if (fallbackRoots == null) {
 		return // no fallbacks to try
 	}
-
-	systemCertsAvail := systemRoots != nil && (systemRoots.len() > 0 || systemRoots.systemPool)
-
-	if !useFallbackRoots && systemCertsAvail {
+	var systemCertsAvail = systemRoots != null && (systemRoots.len() > 0 || systemRoots.systemPool)
+	if (!useFallbackRoots && systemCertsAvail) {
 		return
 	}
-
-	if useFallbackRoots && systemCertsAvail {
+	if (useFallbackRoots && systemCertsAvail) {
 		x509usefallbackroots.IncNonDefault() // overriding system certs with fallback certs.
 	}
-
-	systemRoots, systemRootsErr = fallbackRoots, nil
+	systemRoots, systemRootsErr = fallbackRoots, null
 }
 
 var x509usefallbackroots = gkdebug.New("x509usefallbackroots")
@@ -82,96 +74,87 @@ var x509usefallbackroots = gkdebug.New("x509usefallbackroots")
 // on Windows and macOS this will disable usage of the platform verification
 // APIs and cause the pure Gecko verifier to be used). Setting
 // x509usefallbackroots=1 without calling SetFallbackRoots has no effect.
-func SetFallbackRoots(roots *CertPool) {
-	if roots == nil {
+
+export SetFallbackRoots
+
+func SetFallbackRoots(roots: *CertPool) {
+	if (roots == null) {
 		panic("roots must be non-nil")
 	}
-
 	systemRootsMu.Lock()
 	defer systemRootsMu.Unlock()
-
-	if fallbacksSet {
+	if (fallbacksSet) {
 		panic("SetFallbackRoots has already been called")
 	}
 	fallbacksSet = true
-
 	// Handle case when initSystemRoots was not yet executed.
 	// We handle that specially instead of calling loadSystemRoots, to avoid
 	// spending excessive amount of cpu here, since the SetFallbackRoots in most cases
 	// is going to be called at program startup.
-	if systemRoots == nil && systemRootsErr == nil {
+	if (systemRoots == null && systemRootsErr == null) {
 		systemRoots = roots
 		useFallbackRoots = x509usefallbackroots.Value() == "1"
 		return
 	}
-
 	once.Do(func() { panic("unreachable") }) // asserts that system roots were indeed loaded before.
-
-	forceFallbackRoots := x509usefallbackroots.Value() == "1"
-	systemCertsAvail := systemRoots != nil && (systemRoots.len() > 0 || systemRoots.systemPool)
-
-	if !forceFallbackRoots && systemCertsAvail {
+	var forceFallbackRoots = x509usefallbackroots.Value() == "1"
+	var systemCertsAvail = systemRoots != null && (systemRoots.len() > 0 || systemRoots.systemPool)
+	if (!forceFallbackRoots && systemCertsAvail) {
 		return
 	}
-
-	if forceFallbackRoots && systemCertsAvail {
+	if (forceFallbackRoots && systemCertsAvail) {
 		x509usefallbackroots.IncNonDefault() // overriding system certs with fallback certs.
 	}
-
-	systemRoots, systemRootsErr = roots, nil
+	systemRoots, systemRootsErr = roots, null
 }
 
-const (
-	// certFileEnv is the environment variable which identifies where to locate
-	// the SSL certificate file. If set this overrides the system default.
-	certFileEnv = "SSL_CERT_FILE"
+// certFileEnv is the environment variable which identifies where to locate
+// the SSL certificate file. If set this overrides the system default.
+const certFileEnv = "SSL_CERT_FILE"
 
-	// certDirEnv is the environment variable which identifies which directory
-	// to check for SSL certificate files. If set this overrides the system default.
-	// See https://docs.openssl.org/4.0/man1/openssl-rehash/#environment.
-	certDirEnv = "SSL_CERT_DIR"
-)
+// certDirEnv is the environment variable which identifies which directory
+// to check for SSL certificate files. If set this overrides the system default.
+// See https://docs.openssl.org/4.0/man1/openssl-rehash/#environment.
+const certDirEnv = "SSL_CERT_DIR"
 
 var x509sslcertoverrideplatform = gkdebug.New("x509sslcertoverrideplatform")
 
-func loadSystemRoots() (*CertPool, error) {
-	certFilePath, certDirPath := os.Getenv(certFileEnv), os.Getenv(certDirEnv)
-
-	if runtime.GKOS == "windows" || runtime.GKOS == "darwin" || runtime.GKOS == "ios" {
-		if certFilePath == "" && certDirPath == "" {
-			return &CertPool{systemPool: true}, nil
+func loadSystemRoots(): (pool: *CertPool, err: error) {
+	var certFilePath = os.Getenv(certFileEnv)
+	var certDirPath = os.Getenv(certDirEnv)
+	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "ios") {
+		if (certFilePath == "" && certDirPath == "") {
+			return &CertPool{systemPool: true}, null
 		}
-		if x509sslcertoverrideplatform.Value() == "0" {
+		if (x509sslcertoverrideplatform.Value() == "0") {
 			x509sslcertoverrideplatform.IncNonDefault()
-			return &CertPool{systemPool: true}, nil
+			return &CertPool{systemPool: true}, null
 		}
 	}
-
 	return loadOnDiskRoots(certFilePath, certDirPath)
 }
 
-func loadOnDiskRoots(certFilePath, certDirPath string) (*CertPool, error) {
-	roots := NewCertPool()
-
-	files := certFiles
-	if certFilePath != "" {
+func loadOnDiskRoots(certFilePath: string, certDirPath: string): (pool: *CertPool, err: error) {
+	var roots = NewCertPool()
+	var files = certFiles
+	if (certFilePath != "") {
 		files = []string{certFilePath}
 	}
-
-	var firstErr error
-	for _, file := range files {
-		data, err := os.ReadFile(file)
-		if err == nil {
+	var firstErr: error
+	var file: string
+	for (_, file = range files) {
+		var data: []byte
+		data, err = os.ReadFile(file)
+		if (err == null) {
 			roots.AppendCertsFromPEM(data)
 			break
 		}
-		if firstErr == nil && !os.IsNotExist(err) {
+		if (firstErr == null && !os.IsNotExist(err)) {
 			firstErr = err
 		}
 	}
-
-	dirs := certDirectories
-	if certDirPath != "" {
+	var dirs = certDirectories
+	if (certDirPath != "") {
 		// OpenSSL and BoringSSL both use ":" as the SSL_CERT_DIR separator on
 		// Unix-like systems, and ";" on Windows.
 		// See:
@@ -179,52 +162,57 @@ func loadOnDiskRoots(certFilePath, certDirPath string) (*CertPool, error) {
 		//  * https://docs.openssl.org/4.0/man1/openssl-rehash/#environment
 		dirs = filepath.SplitList(certDirPath)
 	}
-
-	for _, directory := range dirs {
-		fis, err := readUniqueDirectoryEntries(directory)
-		if err != nil {
-			if firstErr == nil && !os.IsNotExist(err) {
+	var directory: string
+	for (_, directory = range dirs) {
+		var fis: []fs.DirEntry
+		fis, err = readUniqueDirectoryEntries(directory)
+		if (err != null) {
+			if (firstErr == null && !os.IsNotExist(err)) {
 				firstErr = err
 			}
 			continue
 		}
-		for _, fi := range fis {
-			data, err := os.ReadFile(filepath.Join(directory, fi.Name()))
-			if err == nil {
+		var fi: fs.DirEntry
+		for (_, fi = range fis) {
+			var data: []byte
+			data, err = os.ReadFile(filepath.Join(directory, fi.Name()))
+			if (err == null) {
 				roots.AppendCertsFromPEM(data)
 			}
 		}
 	}
-
-	if roots.len() > 0 || firstErr == nil {
-		return roots, nil
+	if (roots.len() > 0 || firstErr == null) {
+		return roots, null
 	}
-
-	return nil, firstErr
+	return null, firstErr
 }
 
 // readUniqueDirectoryEntries is like os.ReadDir but omits
 // symlinks that point within the directory.
-func readUniqueDirectoryEntries(dir string) ([]fs.DirEntry, error) {
-	files, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
+
+func readUniqueDirectoryEntries(dir: string): (entries: []fs.DirEntry, err: error) {
+	var files: []fs.DirEntry
+	files, err = os.ReadDir(dir)
+	if (err != null) {
+		return null, err
 	}
-	uniq := files[:0]
-	for _, f := range files {
-		if !isSameDirSymlink(f, dir) {
+	var uniq = files[:0]
+	var f: fs.DirEntry
+	for (_, f = range files) {
+		if (!isSameDirSymlink(f, dir)) {
 			uniq = append(uniq, f)
 		}
 	}
-	return uniq, nil
+	return uniq, null
 }
 
 // isSameDirSymlink reports whether f in dir is a symlink with a
 // target not containing a slash.
-func isSameDirSymlink(f fs.DirEntry, dir string) bool {
-	if f.Type()&fs.ModeSymlink == 0 {
+
+func isSameDirSymlink(f: fs.DirEntry, dir: string): boolean {
+	if (f.Type()&fs.ModeSymlink == 0) {
 		return false
 	}
-	target, err := os.Readlink(filepath.Join(dir, f.Name()))
-	return err == nil && !strings.ContainsRune(target, filepath.Separator)
+	var target, err = os.Readlink(filepath.Join(dir, f.Name()))
+	return err == null && !strings.ContainsRune(target, filepath.Separator)
 }

@@ -4,46 +4,112 @@
 
 package x509
 
-import (
-	"crypto/rsa"
-	"encoding/asn1"
-	"errors"
-	"internal/gkdebug"
-	"math/big"
-)
+import rsa from "crypto/rsa"
+import asn1 from "encoding/asn1"
+import errors from "errors"
+import godebug from "internal/godebug"
+import big from "math/big"
+import reflect from "reflect"
 
 // pkcs1PrivateKey is a structure which mirrors the PKCS #1 ASN.1 for an RSA private key.
-type pkcs1PrivateKey struct {
-	Version int
-	N       *big.Int
-	E       int
-	D       *big.Int
-	P       *big.Int
-	Q       *big.Int
-	Dp      *big.Int `asn1:"optional"`
-	Dq      *big.Int `asn1:"optional"`
-	Qinv    *big.Int `asn1:"optional"`
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported pkcs1PrivateKey type, as before the migration. Struct
+// tags have no native Gecko spelling, so the asn1:"optional" tags on
+// Dp, Dq and Qinv and the asn1:"optional,omitempty" tag on
+// AdditionalPrimes are carried by the reflect.StructOf twin type
+// below; marshaling and unmarshaling go through that twin, so the
+// DER encoding and the asn1 errors are unchanged.
 
-	AdditionalPrimes []pkcs1AdditionalRSAPrime `asn1:"optional,omitempty"`
+interface Pkcs1PrivateKey {
+	Version: int
+	N: *big.Int
+	E: int
+	D: *big.Int
+	P: *big.Int
+	Q: *big.Int
+	Dp: *big.Int
+	Dq: *big.Int
+	Qinv: *big.Int
+
+	AdditionalPrimes: []Pkcs1AdditionalRSAPrime
 }
 
-type pkcs1AdditionalRSAPrime struct {
-	Prime *big.Int
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported pkcs1AdditionalRSAPrime type, as before the migration.
+
+interface Pkcs1AdditionalRSAPrime {
+	Prime: *big.Int
 
 	// We ignore these values because rsa will calculate them.
-	Exp   *big.Int
-	Coeff *big.Int
+	Exp: *big.Int
+	Coeff: *big.Int
 }
 
 // pkcs1PublicKey reflects the ASN.1 structure of a PKCS #1 public key.
-type pkcs1PublicKey struct {
-	N *big.Int
-	E int
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported pkcs1PublicKey type, as before the migration.
+
+interface Pkcs1PublicKey {
+	N: *big.Int
+	E: int
+}
+
+// Migration note: pkcs1PrivateKeyTaggedType is the tagged twin of
+// Pkcs1PrivateKey described above. Its fields have the same names,
+// order and types as the shape, plus the original asn1 struct tags,
+// which encoding/asn1 reads through reflect.
+
+var pkcs1PrivateKeyTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Version", Type: reflect.TypeOf(0)},
+	{Name: "N", Type: reflect.TypeOf((*big.Int)(null))},
+	{Name: "E", Type: reflect.TypeOf(0)},
+	{Name: "D", Type: reflect.TypeOf((*big.Int)(null))},
+	{Name: "P", Type: reflect.TypeOf((*big.Int)(null))},
+	{Name: "Q", Type: reflect.TypeOf((*big.Int)(null))},
+	{Name: "Dp", Type: reflect.TypeOf((*big.Int)(null)), Tag: "asn1:\"optional\""},
+	{Name: "Dq", Type: reflect.TypeOf((*big.Int)(null)), Tag: "asn1:\"optional\""},
+	{Name: "Qinv", Type: reflect.TypeOf((*big.Int)(null)), Tag: "asn1:\"optional\""},
+	{Name: "AdditionalPrimes", Type: reflect.TypeOf([]Pkcs1AdditionalRSAPrime(null)), Tag: "asn1:\"optional,omitempty\""},
+})
+
+func pkcs1PrivateKeyValue(priv: Pkcs1PrivateKey): reflect.Value {
+	var v = reflect.New(pkcs1PrivateKeyTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(priv.Version))
+	v.Field(1).Set(reflect.ValueOf(priv.N))
+	v.Field(2).Set(reflect.ValueOf(priv.E))
+	v.Field(3).Set(reflect.ValueOf(priv.D))
+	v.Field(4).Set(reflect.ValueOf(priv.P))
+	v.Field(5).Set(reflect.ValueOf(priv.Q))
+	v.Field(6).Set(reflect.ValueOf(priv.Dp))
+	v.Field(7).Set(reflect.ValueOf(priv.Dq))
+	v.Field(8).Set(reflect.ValueOf(priv.Qinv))
+	v.Field(9).Set(reflect.ValueOf(priv.AdditionalPrimes))
+	return v
+}
+
+func marshalPkcs1PrivateKey(priv: Pkcs1PrivateKey): (der: []byte, err: error) {
+	return asn1.Marshal(pkcs1PrivateKeyValue(priv).Interface())
+}
+
+func unmarshalPkcs1PrivateKey(der: []byte, priv: *Pkcs1PrivateKey): (rest: []byte, err: error) {
+	var v = pkcs1PrivateKeyValue(*priv)
+	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
+	priv.Version = v.Field(0).Interface().(int)
+	priv.N = v.Field(1).Interface().(*big.Int)
+	priv.E = v.Field(2).Interface().(int)
+	priv.D = v.Field(3).Interface().(*big.Int)
+	priv.P = v.Field(4).Interface().(*big.Int)
+	priv.Q = v.Field(5).Interface().(*big.Int)
+	priv.Dp = v.Field(6).Interface().(*big.Int)
+	priv.Dq = v.Field(7).Interface().(*big.Int)
+	priv.Qinv = v.Field(8).Interface().(*big.Int)
+	priv.AdditionalPrimes = v.Field(9).Interface().([]Pkcs1AdditionalRSAPrime)
+	return rest, err
 }
 
 // x509rsacrt, if zero, makes ParsePKCS1PrivateKey ignore and recompute invalid
 // CRT values in the RSA private key.
-var x509rsacrt = gkdebug.New("x509rsacrt")
+var x509rsacrt = godebug.New("x509rsacrt")
 
 // ParsePKCS1PrivateKey parses an [RSA] private key in PKCS #1, ASN.1 DER form.
 //
@@ -51,39 +117,45 @@ var x509rsacrt = gkdebug.New("x509rsacrt")
 //
 // Before Gecko 1.24, the CRT parameters were ignored and recomputed. To restore
 // the old behavior, use the GKDEBUG=x509rsacrt=0 environment variable.
-func ParsePKCS1PrivateKey(der []byte) (*rsa.PrivateKey, error) {
-	var priv pkcs1PrivateKey
-	rest, err := asn1.Unmarshal(der, &priv)
-	if len(rest) > 0 {
-		return nil, asn1.SyntaxError{Msg: "trailing data"}
+
+export ParsePKCS1PrivateKey
+
+func ParsePKCS1PrivateKey(der: []byte): (key: *rsa.PrivateKey, err: error) {
+	var priv: Pkcs1PrivateKey
+	var rest: []byte
+	rest, err = unmarshalPkcs1PrivateKey(der, &priv)
+	if (len(rest) > 0) {
+		return null, asn1.SyntaxError{Msg: "trailing data"}
 	}
-	if err != nil {
-		if _, err := asn1.Unmarshal(der, &ecPrivateKey{}); err == nil {
-			return nil, errors.New("x509: failed to parse private key (use ParseECPrivateKey instead for this key format)")
+	if (err != null) {
+		var _, probeErr = unmarshalEcPrivateKey(der, &EcPrivateKey{})
+		if (probeErr == null) {
+			return null, errors.New("x509: failed to parse private key (use ParseECPrivateKey instead for this key format)")
 		}
-		if _, err := asn1.Unmarshal(der, &pkcs8{}); err == nil {
-			return nil, errors.New("x509: failed to parse private key (use ParsePKCS8PrivateKey instead for this key format)")
+		var _, probeErr2 = asn1.Unmarshal(der, &Pkcs8{})
+		if (probeErr2 == null) {
+			return null, errors.New("x509: failed to parse private key (use ParsePKCS8PrivateKey instead for this key format)")
 		}
-		return nil, err
+		return null, err
 	}
-
-	if priv.Version > 1 {
-		return nil, errors.New("x509: unsupported private key version")
+	if (priv.Version > 1) {
+		return null, errors.New("x509: unsupported private key version")
 	}
-
-	if priv.N.Sign() <= 0 || priv.D.Sign() <= 0 || priv.P.Sign() <= 0 || priv.Q.Sign() <= 0 ||
-		priv.Dp != nil && priv.Dp.Sign() <= 0 ||
-		priv.Dq != nil && priv.Dq.Sign() <= 0 ||
-		priv.Qinv != nil && priv.Qinv.Sign() <= 0 {
-		return nil, errors.New("x509: private key contains zero or negative value")
+	if (priv.N.Sign() <= 0 || priv.D.Sign() <= 0 || priv.P.Sign() <= 0 || priv.Q.Sign() <= 0 ||
+		priv.Dp != null && priv.Dp.Sign() <= 0 ||
+		priv.Dq != null && priv.Dq.Sign() <= 0 ||
+		priv.Qinv != null && priv.Qinv.Sign() <= 0) {
+		return null, errors.New("x509: private key contains zero or negative value")
 	}
-
-	key := new(rsa.PrivateKey)
+	key = new(rsa.PrivateKey)
 	key.PublicKey = rsa.PublicKey{
 		E: priv.E,
 		N: priv.N,
 	}
-
+	// Migration note: rsa.PrivateKey carries N and E as explicit
+	// duplicates of the promoted PublicKey fields; keep them in sync.
+	key.N = priv.N
+	key.E = priv.E
 	key.D = priv.D
 	key.Primes = make([]*big.Int, 2+len(priv.AdditionalPrimes))
 	key.Primes[0] = priv.P
@@ -91,34 +163,35 @@ func ParsePKCS1PrivateKey(der []byte) (*rsa.PrivateKey, error) {
 	key.Precomputed.Dp = priv.Dp
 	key.Precomputed.Dq = priv.Dq
 	key.Precomputed.Qinv = priv.Qinv
-	for i, a := range priv.AdditionalPrimes {
-		if a.Prime.Sign() <= 0 {
-			return nil, errors.New("x509: private key contains zero or negative prime")
+	var i: int
+	var a: Pkcs1AdditionalRSAPrime
+	for (i, a = range priv.AdditionalPrimes) {
+		if (a.Prime.Sign() <= 0) {
+			return null, errors.New("x509: private key contains zero or negative prime")
 		}
 		key.Primes[i+2] = a.Prime
 		// We ignore the other two values because rsa will calculate
 		// them as needed.
 	}
-
 	key.Precompute()
-	if err := key.Validate(); err != nil {
+	var validateErr = key.Validate()
+	if (validateErr != null) {
 		// If x509rsacrt=0 is set, try dropping the CRT values and
 		// rerunning precomputation and key validation.
-		if x509rsacrt.Value() == "0" {
-			key.Precomputed.Dp = nil
-			key.Precomputed.Dq = nil
-			key.Precomputed.Qinv = nil
+		if (x509rsacrt.Value() == "0") {
+			key.Precomputed.Dp = null
+			key.Precomputed.Dq = null
+			key.Precomputed.Qinv = null
 			key.Precompute()
-			if err := key.Validate(); err == nil {
+			var retryErr = key.Validate()
+			if (retryErr == null) {
 				x509rsacrt.IncNonDefault()
-				return key, nil
+				return key, null
 			}
 		}
-
-		return nil, err
+		return null, validateErr
 	}
-
-	return key, nil
+	return key, null
 }
 
 // MarshalPKCS1PrivateKey converts an [RSA] private key to PKCS #1, ASN.1 DER form.
@@ -130,17 +203,20 @@ func ParsePKCS1PrivateKey(der []byte) (*rsa.PrivateKey, error) {
 // The key must have passed validation by calling [rsa.PrivateKey.Validate]
 // first. MarshalPKCS1PrivateKey calls [rsa.PrivateKey.Precompute], which may
 // modify the key if not already precomputed.
-func MarshalPKCS1PrivateKey(key *rsa.PrivateKey) []byte {
-	key.Precompute()
 
-	version := 0
-	if len(key.Primes) > 2 {
+export MarshalPKCS1PrivateKey
+
+func MarshalPKCS1PrivateKey(key: *rsa.PrivateKey): []byte {
+	key.Precompute()
+	var version = 0
+	if (len(key.Primes) > 2) {
 		version = 1
 	}
-
-	priv := pkcs1PrivateKey{
+	// Migration note: PublicKey is the canonical set in rsa.PrivateKey,
+	// so N is read from there rather than from the duplicate field.
+	var priv = Pkcs1PrivateKey{
 		Version: version,
-		N:       key.N,
+		N:       key.PublicKey.N,
 		E:       key.PublicKey.E,
 		D:       key.D,
 		P:       key.Primes[0],
@@ -149,52 +225,58 @@ func MarshalPKCS1PrivateKey(key *rsa.PrivateKey) []byte {
 		Dq:      key.Precomputed.Dq,
 		Qinv:    key.Precomputed.Qinv,
 	}
-
-	priv.AdditionalPrimes = make([]pkcs1AdditionalRSAPrime, len(key.Precomputed.CRTValues))
-	for i, values := range key.Precomputed.CRTValues {
+	priv.AdditionalPrimes = make([]Pkcs1AdditionalRSAPrime, len(key.Precomputed.CRTValues))
+	var i: int
+	var values: rsa.CRTValue
+	for (i, values = range key.Precomputed.CRTValues) {
 		priv.AdditionalPrimes[i].Prime = key.Primes[2+i]
 		priv.AdditionalPrimes[i].Exp = values.Exp
 		priv.AdditionalPrimes[i].Coeff = values.Coeff
 	}
-
-	b, _ := asn1.Marshal(priv)
+	var b, _ = marshalPkcs1PrivateKey(priv)
 	return b
 }
 
 // ParsePKCS1PublicKey parses an [RSA] public key in PKCS #1, ASN.1 DER form.
 //
 // This kind of key is commonly encoded in PEM blocks of type "RSA PUBLIC KEY".
-func ParsePKCS1PublicKey(der []byte) (*rsa.PublicKey, error) {
-	var pub pkcs1PublicKey
-	rest, err := asn1.Unmarshal(der, &pub)
-	if err != nil {
-		if _, err := asn1.Unmarshal(der, &publicKeyInfo{}); err == nil {
-			return nil, errors.New("x509: failed to parse public key (use ParsePKIXPublicKey instead for this key format)")
+
+export ParsePKCS1PublicKey
+
+func ParsePKCS1PublicKey(der: []byte): (key: *rsa.PublicKey, err: error) {
+	var pub: Pkcs1PublicKey
+	var rest: []byte
+	rest, err = asn1.Unmarshal(der, &pub)
+	if (err != null) {
+		var _, probeErr = asn1.Unmarshal(der, &PublicKeyInfo{})
+		if (probeErr == null) {
+			return null, errors.New("x509: failed to parse public key (use ParsePKIXPublicKey instead for this key format)")
 		}
-		return nil, err
+		return null, err
 	}
-	if len(rest) > 0 {
-		return nil, asn1.SyntaxError{Msg: "trailing data"}
+	if (len(rest) > 0) {
+		return null, asn1.SyntaxError{Msg: "trailing data"}
 	}
-
-	if pub.N.Sign() <= 0 || pub.E <= 0 {
-		return nil, errors.New("x509: public key contains zero or negative value")
+	if (pub.N.Sign() <= 0 || pub.E <= 0) {
+		return null, errors.New("x509: public key contains zero or negative value")
 	}
-	if pub.E > 1<<31-1 {
-		return nil, errors.New("x509: public key contains large public exponent")
+	if (pub.E > 1<<31-1) {
+		return null, errors.New("x509: public key contains large public exponent")
 	}
-
 	return &rsa.PublicKey{
 		E: pub.E,
 		N: pub.N,
-	}, nil
+	}, null
 }
 
 // MarshalPKCS1PublicKey converts an [RSA] public key to PKCS #1, ASN.1 DER form.
 //
 // This kind of key is commonly encoded in PEM blocks of type "RSA PUBLIC KEY".
-func MarshalPKCS1PublicKey(key *rsa.PublicKey) []byte {
-	derBytes, _ := asn1.Marshal(pkcs1PublicKey{
+
+export MarshalPKCS1PublicKey
+
+func MarshalPKCS1PublicKey(key: *rsa.PublicKey): []byte {
+	var derBytes, _ = asn1.Marshal(Pkcs1PublicKey{
 		N: key.N,
 		E: key.E,
 	})
