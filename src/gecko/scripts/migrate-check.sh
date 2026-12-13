@@ -2353,6 +2353,44 @@ check_x509() {
 	echo "migrate-check: x509 skipped-isolated (imports internal/godebug, golang.org/x/crypto/cryptobyte)"
 }
 
+check_pkix() {
+	local project="$work/pkix"
+	mkdir -p "$project/lib"
+	cp "$root/src/crypto/x509/pkix/pkix.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import pkix from "example.com/pkix"
+import asn1 from "encoding/asn1"
+import hex from "encoding/hex"
+import time from "time"
+
+func main() {
+	var name = pkix.Name{
+		Country: ["BR", "US"], Organization: ["Org"], CommonName: "a,b+c",
+		ExtraNames: []pkix.AttributeTypeAndValue{{Type: asn1.ObjectIdentifier{2, 5, 4, 42}, Value: "x"}},
+	}
+	println(name.String())
+	var der, err = asn1.Marshal(name.ToRDNSequence())
+	println(err == null, hex.EncodeToString(der))
+	var seq: pkix.RDNSequence
+	var rest, err2 = asn1.Unmarshal(der, &seq)
+	var name2: pkix.Name
+	name2.FillFromRDNSequence(&seq)
+	println(err2 == null, len(rest), seq.String(), name2.Country, name2.CommonName, len(name2.Names))
+	var ext = pkix.Extension{Id: asn1.ObjectIdentifier{1, 2, 3, 9}, Critical: true, Value: []byte{5, 0}}
+	println(ext.Id.String(), ext.Critical, ext.Value)
+	var list = pkix.CertificateList{TBSCertList: pkix.TBSCertificateList{NextUpdate: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)}}
+	println(list.HasExpired(time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)))
+}
+EOF
+	check_project pkix '2.5.4.42=x,CN=a\,b\+c,O=Org,C=BR+C=US
+true 3042311630090603550406130242523009060355040613025553310c300a060355040a13034f7267310e300c06035504031305612c622b63310a3008060355042a130178
+true 0 2.5.4.42=x,CN=a\,b\+c,O=Org,C=BR+C=US [BR US] a,b+c 5
+1.2.3.9 true [5 0]
+true'
+}
+
 check_gob() {
 	# encoding/gob imports internal/saferio, which only resolves
 	# inside the goroot, so the isolated-project check cannot build
@@ -2474,7 +2512,8 @@ ed25519) check_ed25519 ;;
 ecdsa) check_ecdsa ;;
 rsa) check_rsa ;;
 x509) check_x509 ;;
+pkix) check_pkix ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509 ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|all]" >&2; exit 2 ;;
 esac
