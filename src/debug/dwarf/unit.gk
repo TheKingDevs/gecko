@@ -4,197 +4,220 @@
 
 package dwarf
 
-import (
-	"sort"
-	"strconv"
-)
+import sort from "sort"
+import strconv from "strconv"
 
 // DWARF debug info is split into a sequence of compilation units.
 // Each unit has its own abbreviation table and address size.
 
-type unit struct {
-	base   Offset // byte offset of header within the aggregate info
-	off    Offset // byte offset of data within the aggregate info
-	data   []byte
-	atable abbrevTable
-	*unit5 // info specific to DWARF 5 units
-	asize  int
-	vers   int
-	is64   bool  // True for 64-bit DWARF format
-	utype  uint8 // DWARF 5 unit type
+// Migration note: the shape name is PascalCase; it lowers to the
+// unexported unit type, as before the migration. Embedding has no
+// native Gecko spelling, so the embedded *unit5 is an explicit
+// unit5 field; its fields are not duplicated, as their names would
+// collide with the addrBase, strOffsetsBase, rngListsBase and
+// locListsBase methods below, and consumers already spell
+// u.unit5.<field>.
+
+interface Unit {
+	base: Offset // byte offset of header within the aggregate info
+	off: Offset  // byte offset of data within the aggregate info
+	data: []byte
+	atable: abbrevTable
+	unit5: *Unit5 // info specific to DWARF 5 units
+	asize: int
+	vers: int
+	is64: boolean // True for 64-bit DWARF format
+	utype: uint8  // DWARF 5 unit type
 }
 
-type unit5 struct {
-	addrBase       uint64
-	strOffsetsBase uint64
-	rngListsBase   uint64
-	locListsBase   uint64
+// Migration note: the shape name is PascalCase; it lowers to the
+// unexported unit5 type, as before the migration.
+
+interface Unit5 {
+	addrBase: uint64
+	strOffsetsBase: uint64
+	rngListsBase: uint64
+	locListsBase: uint64
 }
 
 // Implement the dataFormat interface.
 
-func (u *unit) version() int {
+func (u: *Unit) version(): int {
 	return u.vers
 }
 
-func (u *unit) dwarf64() (bool, bool) {
+func (u: *Unit) dwarf64(): (dwarf64: boolean, isKnown: boolean) {
 	return u.is64, true
 }
 
-func (u *unit) addrsize() int {
+func (u: *Unit) addrsize(): int {
 	return u.asize
 }
 
-func (u *unit) addrBase() uint64 {
-	if u.unit5 != nil {
+func (u: *Unit) addrBase(): uint64 {
+	if (u.unit5 != null) {
 		return u.unit5.addrBase
 	}
 	return 0
 }
 
-func (u *unit) strOffsetsBase() uint64 {
-	if u.unit5 != nil {
+func (u: *Unit) strOffsetsBase(): uint64 {
+	if (u.unit5 != null) {
 		return u.unit5.strOffsetsBase
 	}
 	return 0
 }
 
-func (u *unit) rngListsBase() uint64 {
-	if u.unit5 != nil {
+func (u: *Unit) rngListsBase(): uint64 {
+	if (u.unit5 != null) {
 		return u.unit5.rngListsBase
 	}
 	return 0
 }
 
-func (u *unit) locListsBase() uint64 {
-	if u.unit5 != nil {
+func (u: *Unit) locListsBase(): uint64 {
+	if (u.unit5 != null) {
 		return u.unit5.locListsBase
 	}
 	return 0
 }
 
-func (d *Data) parseUnits() ([]unit, error) {
+func (d: *Data) parseUnits(): (out: []Unit, err: error) {
 	// Count units.
-	nunit := 0
-	b := makeBuf(d, unknownFormat{}, "info", 0, d.info)
-	for len(b.data) > 0 {
-		len, _ := b.unitLength()
-		if len != Offset(uint32(len)) {
+	var nunit = 0
+	var b = makeBuf(d, UnknownFormat{}, "info", 0, d.info)
+	for (len(b.data) > 0) {
+		var len, _ = b.unitLength()
+		if (len != Offset(uint32(len))) {
 			b.error("unit length overflow")
 			break
 		}
 		b.skip(int(len))
-		if len > 0 {
+		if (len > 0) {
 			nunit++
 		}
 	}
-	if b.err != nil {
-		return nil, b.err
+	if (b.err != null) {
+		return null, b.err
 	}
-
 	// Again, this time writing them down.
-	b = makeBuf(d, unknownFormat{}, "info", 0, d.info)
-	units := make([]unit, nunit)
-	for i := range units {
-		u := &units[i]
+	b = makeBuf(d, UnknownFormat{}, "info", 0, d.info)
+	var units = make([]Unit, nunit)
+	var i: int
+	for (i = range units) {
+		var u = &units[i]
 		u.base = b.off
-		var n Offset
-		if b.err != nil {
-			return nil, b.err
+		var n: Offset
+		if (b.err != null) {
+			return null, b.err
 		}
-		for n == 0 {
+		for (n == 0) {
 			n, u.is64 = b.unitLength()
 		}
-		dataOff := b.off
-		vers := b.uint16()
-		if vers < 2 || vers > 5 {
+		var dataOff = b.off
+		var vers = b.uint16()
+		if (vers < 2 || vers > 5) {
 			b.error("unsupported DWARF version " + strconv.Itoa(int(vers)))
 			break
 		}
 		u.vers = int(vers)
-		if vers >= 5 {
+		if (vers >= 5) {
 			u.utype = b.uint8()
 			u.asize = int(b.uint8())
 		}
-		var abbrevOff uint64
-		if u.is64 {
+		var abbrevOff: uint64
+		if (u.is64) {
 			abbrevOff = b.uint64()
 		} else {
 			abbrevOff = uint64(b.uint32())
 		}
-		atable, err := d.parseAbbrev(abbrevOff, u.vers)
-		if err != nil {
-			if b.err == nil {
+		var atable, err = d.parseAbbrev(abbrevOff, u.vers)
+		if (err != null) {
+			if (b.err == null) {
 				b.err = err
 			}
 			break
 		}
 		u.atable = atable
-		if vers < 5 {
+		if (vers < 5) {
 			u.asize = int(b.uint8())
 		}
-
-		switch u.utype {
-		case utSkeleton, utSplitCompile:
+		switch (u.utype) {
+		case utSkeleton, utSplitCompile: {
 			b.uint64() // unit ID
-		case utType, utSplitType:
+		}
+		case utType, utSplitType: {
 			b.uint64()  // type signature
-			if u.is64 { // type offset
+			if (u.is64) {
+				// type offset
 				b.uint64()
 			} else {
 				b.uint32()
 			}
 		}
-
+		}
 		u.off = b.off
 		u.data = b.bytes(int(n - (b.off - dataOff)))
 	}
-	if b.err != nil {
-		return nil, b.err
+	if (b.err != null) {
+		return null, b.err
 	}
-	return units, nil
+	return units, null
 }
 
 // offsetToUnit returns the index of the unit containing offset off.
 // It returns -1 if no unit contains this offset.
-func (d *Data) offsetToUnit(off Offset) int {
+
+func (d: *Data) offsetToUnit(off: Offset): int {
 	// Find the unit after off
-	next := sort.Search(len(d.unit), func(i int) bool {
+	var next = sort.Search(len(d.unit), func(i: int): boolean {
 		return d.unit[i].off > off
 	})
-	if next == 0 {
+	if (next == 0) {
 		return -1
 	}
-	u := &d.unit[next-1]
-	if u.off <= off && off < u.off+Offset(len(u.data)) {
+	var u = &d.unit[next-1]
+	if (u.off <= off && off < u.off+Offset(len(u.data))) {
 		return next - 1
 	}
 	return -1
 }
 
-func (d *Data) collectDwarf5BaseOffsets(u *unit) error {
-	if u.unit5 == nil {
+func (d: *Data) collectDwarf5BaseOffsets(u: *Unit): error {
+	if (u.unit5 == null) {
 		panic("expected unit5 to be set up already")
 	}
-	b := makeBuf(d, u, "info", u.off, u.data)
-	cu := b.entry(nil, u)
-	if cu == nil {
+	var b = makeBuf(d, u, "info", u.off, u.data)
+	var cu = b.entry(null, u)
+	if (cu == null) {
 		// Unknown abbreviation table entry or some other fatal
 		// problem; bail early on the assumption that this will be
 		// detected at some later point.
 		return b.err
 	}
-	if iAddrBase, ok := cu.Val(AttrAddrBase).(int64); ok {
+	var iAddrBase: int64
+	var iAddrBaseOK: boolean
+	iAddrBase, iAddrBaseOK = cu.Val(AttrAddrBase).(int64)
+	if (iAddrBaseOK) {
 		u.unit5.addrBase = uint64(iAddrBase)
 	}
-	if iStrOffsetsBase, ok := cu.Val(AttrStrOffsetsBase).(int64); ok {
+	var iStrOffsetsBase: int64
+	var iStrOffsetsBaseOK: boolean
+	iStrOffsetsBase, iStrOffsetsBaseOK = cu.Val(AttrStrOffsetsBase).(int64)
+	if (iStrOffsetsBaseOK) {
 		u.unit5.strOffsetsBase = uint64(iStrOffsetsBase)
 	}
-	if iRngListsBase, ok := cu.Val(AttrRnglistsBase).(int64); ok {
+	var iRngListsBase: int64
+	var iRngListsBaseOK: boolean
+	iRngListsBase, iRngListsBaseOK = cu.Val(AttrRnglistsBase).(int64)
+	if (iRngListsBaseOK) {
 		u.unit5.rngListsBase = uint64(iRngListsBase)
 	}
-	if iLocListsBase, ok := cu.Val(AttrLoclistsBase).(int64); ok {
+	var iLocListsBase: int64
+	var iLocListsBaseOK: boolean
+	iLocListsBase, iLocListsBaseOK = cu.Val(AttrLoclistsBase).(int64)
+	if (iLocListsBaseOK) {
 		u.unit5.locListsBase = uint64(iLocListsBase)
 	}
-	return nil
+	return null
 }

@@ -4,10 +4,8 @@
 
 package dwarf
 
-import (
-	"fmt"
-	"strconv"
-)
+import fmt from "fmt"
+import strconv from "strconv"
 
 // Parse the type units stored in a DWARF4 .debug_types section. Each
 // type unit defines a single primary type and an 8-byte signature.
@@ -15,57 +13,93 @@ import (
 
 // The typeUnit format is a single type with a signature. It holds
 // the same data as a compilation unit.
-type typeUnit struct {
-	unit
-	toff  Offset // Offset to signature type within data.
-	name  string // Name of .debug_type section.
-	cache Type   // Cache the type, nil to start.
+//
+// Migration note: the shape name is PascalCase; it lowers to the
+// unexported typeUnit type, as before the migration. Embedding has
+// no native Gecko spelling, so the embedded unit is an explicit
+// unit field and the methods it promoted are forwarded below.
+// Consumers in this package spell tu.unit.<field> for the unit
+// fields instead of relying on promoted fields, so there is no
+// duplicated state to keep in sync.
+
+interface TypeUnit {
+	unit: Unit
+	toff: Offset // Offset to signature type within data.
+	name: string // Name of .debug_type section.
+	cache: Type  // Cache the type, null to start.
+}
+
+func (tu: *TypeUnit) version(): int {
+	return tu.unit.version()
+}
+
+func (tu: *TypeUnit) dwarf64(): (dwarf64: boolean, isKnown: boolean) {
+	return tu.unit.dwarf64()
+}
+
+func (tu: *TypeUnit) addrsize(): int {
+	return tu.unit.addrsize()
+}
+
+func (tu: *TypeUnit) addrBase(): uint64 {
+	return tu.unit.addrBase()
+}
+
+func (tu: *TypeUnit) strOffsetsBase(): uint64 {
+	return tu.unit.strOffsetsBase()
+}
+
+func (tu: *TypeUnit) rngListsBase(): uint64 {
+	return tu.unit.rngListsBase()
+}
+
+func (tu: *TypeUnit) locListsBase(): uint64 {
+	return tu.unit.locListsBase()
 }
 
 // Parse a .debug_types section.
-func (d *Data) parseTypes(name string, types []byte) error {
-	b := makeBuf(d, unknownFormat{}, name, 0, types)
-	for len(b.data) > 0 {
-		base := b.off
-		n, dwarf64 := b.unitLength()
-		if n != Offset(uint32(n)) {
+
+func (d: *Data) parseTypes(name: string, types: []byte): error {
+	var b = makeBuf(d, UnknownFormat{}, name, 0, types)
+	for (len(b.data) > 0) {
+		var base = b.off
+		var n, dwarf64 = b.unitLength()
+		if (n != Offset(uint32(n))) {
 			b.error("type unit length overflow")
 			return b.err
 		}
-		hdroff := b.off
-		vers := int(b.uint16())
-		if vers != 4 {
+		var hdroff = b.off
+		var vers = int(b.uint16())
+		if (vers != 4) {
 			b.error("unsupported DWARF version " + strconv.Itoa(vers))
 			return b.err
 		}
-		var ao uint64
-		if !dwarf64 {
+		var ao: uint64
+		if (!dwarf64) {
 			ao = uint64(b.uint32())
 		} else {
 			ao = b.uint64()
 		}
-		atable, err := d.parseAbbrev(ao, vers)
-		if err != nil {
+		var atable, err = d.parseAbbrev(ao, vers)
+		if (err != null) {
 			return err
 		}
-		asize := b.uint8()
-		sig := b.uint64()
-
-		var toff uint32
-		if !dwarf64 {
+		var asize = b.uint8()
+		var sig = b.uint64()
+		var toff: uint32
+		if (!dwarf64) {
 			toff = b.uint32()
 		} else {
-			to64 := b.uint64()
-			if to64 != uint64(uint32(to64)) {
+			var to64 = b.uint64()
+			if (to64 != uint64(uint32(to64))) {
 				b.error("type unit type offset overflow")
 				return b.err
 			}
 			toff = uint32(to64)
 		}
-
-		boff := b.off
-		d.typeSigs[sig] = &typeUnit{
-			unit: unit{
+		var boff = b.off
+		d.typeSigs[sig] = &TypeUnit{
+			unit: Unit{
 				base:   base,
 				off:    boff,
 				data:   b.bytes(int(n - (b.off - hdroff))),
@@ -77,84 +111,98 @@ func (d *Data) parseTypes(name string, types []byte) error {
 			toff: Offset(toff),
 			name: name,
 		}
-		if b.err != nil {
+		if (b.err != null) {
 			return b.err
 		}
 	}
-	return nil
+	return null
 }
 
 // Return the type for a type signature.
-func (d *Data) sigToType(sig uint64) (Type, error) {
-	tu := d.typeSigs[sig]
-	if tu == nil {
-		return nil, fmt.Errorf("no type unit with signature %v", sig)
-	}
-	if tu.cache != nil {
-		return tu.cache, nil
-	}
 
-	b := makeBuf(d, tu, tu.name, tu.off, tu.data)
-	r := &typeUnitReader{d: d, tu: tu, b: b}
-	t, err := d.readType(tu.name, r, tu.toff, make(map[Offset]Type), nil)
-	if err != nil {
-		return nil, err
+func (d: *Data) sigToType(sig: uint64): (out: Type, err: error) {
+	var tu = d.typeSigs[sig]
+	if (tu == null) {
+		return null, fmt.Errorf("no type unit with signature %v", sig)
 	}
-
+	if (tu.cache != null) {
+		return tu.cache, null
+	}
+	var b = makeBuf(d, tu, tu.name, tu.unit.off, tu.unit.data)
+	var r = &TypeUnitReader{d: d, tu: tu, b: b}
+	var t: Type
+	t, err = d.readType(tu.name, r, tu.toff, make(map[Offset]Type), null)
+	if (err != null) {
+		return null, err
+	}
 	tu.cache = t
-	return t, nil
+	return t, null
 }
 
 // typeUnitReader is a typeReader for a tagTypeUnit.
-type typeUnitReader struct {
-	d   *Data
-	tu  *typeUnit
-	b   buf
-	err error
+// Migration note: the shape name is PascalCase; it lowers to the
+// unexported typeUnitReader type, as before the migration.
+
+interface TypeUnitReader {
+	d: *Data
+	tu: *TypeUnit
+	b: Buf
+	err: error
 }
 
 // Seek to a new position in the type unit.
-func (tur *typeUnitReader) Seek(off Offset) {
-	tur.err = nil
-	doff := off - tur.tu.off
-	if doff < 0 || doff >= Offset(len(tur.tu.data)) {
-		tur.err = fmt.Errorf("%s: offset %d out of range; max %d", tur.tu.name, doff, len(tur.tu.data))
+
+export Seek
+
+func (tur: *TypeUnitReader) Seek(off: Offset) {
+	tur.err = null
+	var doff = off - tur.tu.unit.off
+	if (doff < 0 || doff >= Offset(len(tur.tu.unit.data))) {
+		tur.err = fmt.Errorf("%s: offset %d out of range; max %d", tur.tu.name, doff, len(tur.tu.unit.data))
 		return
 	}
-	tur.b = makeBuf(tur.d, tur.tu, tur.tu.name, off, tur.tu.data[doff:])
+	tur.b = makeBuf(tur.d, tur.tu, tur.tu.name, off, tur.tu.unit.data[doff:])
 }
 
 // AddressSize returns the size in bytes of addresses in the current type unit.
-func (tur *typeUnitReader) AddressSize() int {
+
+export AddressSize
+
+func (tur: *TypeUnitReader) AddressSize(): int {
 	return tur.tu.unit.asize
 }
 
 // Next reads the next [Entry] from the type unit.
-func (tur *typeUnitReader) Next() (*Entry, error) {
-	if tur.err != nil {
-		return nil, tur.err
+
+export Next
+
+func (tur: *TypeUnitReader) Next(): (out: *Entry, err: error) {
+	if (tur.err != null) {
+		return null, tur.err
 	}
-	if len(tur.tu.data) == 0 {
-		return nil, nil
+	if (len(tur.tu.unit.data) == 0) {
+		return null, null
 	}
-	e := tur.b.entry(nil, &tur.tu.unit)
-	if tur.b.err != nil {
+	var e = tur.b.entry(null, &tur.tu.unit)
+	if (tur.b.err != null) {
 		tur.err = tur.b.err
-		return nil, tur.err
+		return null, tur.err
 	}
-	return e, nil
+	return e, null
 }
 
 // clone returns a new reader for the type unit.
-func (tur *typeUnitReader) clone() typeReader {
-	return &typeUnitReader{
+
+func (tur: *TypeUnitReader) clone(): typeReader {
+	return &TypeUnitReader{
 		d:  tur.d,
 		tu: tur.tu,
-		b:  makeBuf(tur.d, tur.tu, tur.tu.name, tur.tu.off, tur.tu.data),
+		b:  makeBuf(tur.d, tur.tu, tur.tu.name, tur.tu.unit.off, tur.tu.unit.data),
 	}
 }
 
 // offset returns the current offset.
-func (tur *typeUnitReader) offset() Offset {
+
+func (tur: *TypeUnitReader) offset(): Offset {
 	return tur.b.off
 }
