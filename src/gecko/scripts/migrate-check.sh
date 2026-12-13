@@ -2963,6 +2963,167 @@ check_zip() {
 	echo "migrate-check: zip skipped-isolated (imports internal/godebug)"
 }
 
+check_flag() {
+	# flag only imports embedded std packages, so the isolated
+	# project builds it for real.
+	local project="$work/flag"
+	mkdir -p "$project/lib"
+	cp "$root/src/flag/flag.gk" "$project/lib/flag.gk"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import bytes from "bytes"
+import flag from "example.com/flag"
+import fmt from "fmt"
+import time from "time"
+
+interface Custom {
+	s: string
+}
+
+export Set
+
+func (c: *Custom) Set(v: string): error {
+	c.s = "custom:" + v
+	return null
+}
+
+export String
+
+func (c: *Custom) String(): string {
+	return c.s
+}
+
+export Get
+
+func (c: *Custom) Get(): any {
+	return c.s
+}
+
+interface TextVal {
+	s: string
+}
+
+export MarshalText
+
+func (t: *TextVal) MarshalText(): (out: []byte, err: error) {
+	return []byte(t.s), null
+}
+
+export UnmarshalText
+
+func (t: *TextVal) UnmarshalText(b: []byte): error {
+	t.s = "text:" + string(b)
+	return null
+}
+
+func main() {
+	var buf: bytes.Buffer
+	var fs = flag.NewFlagSet("test", flag.ContinueOnError)
+	fs.SetOutput(&buf)
+	var b = fs.Bool("b", false, "bool flag")
+	var i = fs.Int("i", 7, "int `num` here")
+	var s = fs.String("s", "def", "string flag")
+	var d = fs.Duration("d", 2*time.Second, "duration flag")
+	var custom = &Custom{s: "init"}
+	fs.Var(custom, "custom", "custom flag")
+	var tv = &TextVal{s: "tdef"}
+	fs.TextVar(tv, "tv", &TextVal{s: "tdef"}, "text flag")
+	var fnGot = ""
+	fs.Func("fn", "func flag", func(v: string): error {
+		fnGot = "fn:" + v
+		return null
+	})
+	var bfGot = ""
+	fs.BoolFunc("bf", "boolfunc flag", func(v: string): error {
+		bfGot = "bf:" + v
+		return null
+	})
+	println("pre", *b, *i, *s, *d, custom.s, tv.s, fs.Name(), fs.Parsed())
+	var err = fs.Parse([]string{"-b", "-i=42", "--s", "hi", "-d=3s", "-custom=x", "-tv=y", "-fn=z", "-bf", "--", "rest"})
+	println("parse", err == null, *b, *i, *s, *d, custom.s, tv.s, fnGot, bfGot, fs.NFlag(), fs.NArg(), fs.Arg(0), fs.Parsed())
+	var names = ""
+	fs.Visit(func(f: *flag.Flag) {
+		names += f.Name + ","
+	})
+	println("visit", names)
+	names = ""
+	var f: *flag.Flag
+	for (f = range fs.All()) {
+		names += f.Name + ","
+	}
+	println("all", names)
+	println("lookup", fs.Lookup("i").Name, fs.Lookup("i").DefValue, fs.Lookup("i").IsSet, fs.Lookup("nope") == null)
+	println("set", fs.Set("i", "100") == null, *i, fs.Set("nope", "1"), fs.Set("i", "xyz"))
+	var g, ok = fs.Lookup("s").Value.(flag.Getter)
+	println("getter", ok, g.Get())
+	var un, uu = flag.UnquoteUsage(fs.Lookup("i"))
+	println("unquote", un, "|", uu)
+	buf.Reset()
+	fs.PrintDefaults()
+	fmt.Printf("defaults:\n%s", buf.String())
+	var buf2: bytes.Buffer
+	var fs2 = flag.NewFlagSet("help", flag.ContinueOnError)
+	fs2.SetOutput(&buf2)
+	fs2.Bool("x", false, "x flag")
+	println("errhelp", fs2.Parse([]string{"-h"}) == flag.ErrHelp)
+	var buf3: bytes.Buffer
+	var fs3 = flag.NewFlagSet("unk", flag.ContinueOnError)
+	fs3.SetOutput(&buf3)
+	println("unknown", fs3.Parse([]string{"-unknown=1"}))
+	println("invalid", fs3.Parse([]string{"-unknown"}))
+	func() {
+		defer func() {
+			println("panic recovered", recover())
+		}()
+		var fs4 = flag.NewFlagSet("panicky", flag.PanicOnError)
+		var buf4: bytes.Buffer
+		fs4.SetOutput(&buf4)
+		fs4.Parse([]string{"-nope"})
+	}()
+	println("eh", int(flag.ContinueOnError), int(flag.ExitOnError), int(flag.PanicOnError), int(fs.ErrorHandling()))
+}
+EOF
+	check_project flag 'pre false 7 def 2s init tdef test false
+parse true true 42 hi 3s custom:x text:y fn:z bf:true 8 1 rest true
+visit b,bf,custom,d,fn,i,s,tv,
+all b,bf,custom,d,fn,i,s,tv,
+lookup i 7 true true
+set true 100 no such flag -nope parse error
+getter true hi
+unquote num | int num here
+defaults:
+  -b	bool flag
+  -bf
+    	boolfunc flag
+  -custom value
+    	custom flag (default init)
+  -d duration
+    	duration flag (default 2s)
+  -fn value
+    	func flag
+  -i num
+    	int num here (default 7)
+  -s string
+    	string flag (default "def")
+  -tv value
+    	text flag (default tdef)
+errhelp true
+unknown flag provided but not defined: -unknown
+invalid flag provided but not defined: -unknown
+panic recovered flag provided but not defined: -nope
+eh 0 1 2 0'
+}
+
+check_log() {
+	# log.gk imports log/internal, which only resolves inside the std
+	# tree (use of internal package log/internal not allowed from an
+	# isolated project), so the isolated project cannot build it; the
+	# package is reported as skipped here and must be proven by swapping
+	# the file into a copy of the distribution goroot (see migration notes).
+	echo "migrate-check: log skipped-isolated (imports log/internal)"
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -3061,7 +3222,9 @@ metrics) check_metrics ;;
 trace) check_trace ;;
 tar) check_tar ;;
 zip) check_zip ;;
+flag) check_flag ;;
+log) check_log ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|all]" >&2; exit 2 ;;
 esac
