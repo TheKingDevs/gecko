@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|all]
+# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -1587,7 +1587,7 @@ func main() {
 	w2.UseCRLF = true
 	w2.Comma = ';'
 	println(w2.WriteAll([["a;b", "c\nd"], ["e", "f"]]) == null)
-	print(buf2.String())
+	print(strings.ReplaceAll(buf2.String(), "\r", "<CR>"))
 	var pe = &csv.ParseError{StartLine: 1, Line: 2, Column: 3, Err: csv.ErrQuote}
 	println(pe.Error(), errors.Is(pe, csv.ErrQuote), csv.ErrTrailingComma.Error())
 }
@@ -1605,9 +1605,9 @@ true
 a,"b,c","d""e"," f",,"\."
 x,y
 true
-"a;b";"c
-d"
-e;f
+"a;b";"c<CR>
+d"<CR>
+e;f<CR>
 record on line 1; parse error on line 2, column 3: extraneous or missing " in quoted-field true extra delimiter at end of line'
 }
 
@@ -1632,6 +1632,20 @@ check_context() {
 	# inside the std tree; proven by swapping into a distribution
 	# copy (see migration notes).
 	echo "migrate-check: context skipped-isolated (imports internal/reflectlite)"
+}
+
+check_sync() {
+	# sync imports internal/sync, internal/race, internal/synctest and
+	# internal/runtime/atomic, which only resolve inside the std tree;
+	# proven by swapping into a distribution copy (see migration notes).
+	echo "migrate-check: sync skipped-isolated (imports internal/sync, internal/race, internal/synctest, internal/runtime/atomic)"
+}
+
+check_maphash() {
+	# hash/maphash imports internal/abi and internal/runtime/maps,
+	# which only resolve inside the std tree; proven by swapping into
+	# a distribution copy (see migration notes).
+	echo "migrate-check: maphash skipped-isolated (imports internal/abi, internal/runtime/maps)"
 }
 
 case "$which" in
@@ -1664,7 +1678,9 @@ csv) check_csv ;;
 crc32) check_crc32 ;;
 crc64) check_crc64 ;;
 context) check_context ;;
+sync) check_sync ;;
+maphash) check_maphash ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|all]" >&2; exit 2 ;;
 esac
