@@ -4,7 +4,7 @@
 
 package flate
 
-// dictDecoder implements the LZ77 sliding dictionary as used in decompression.
+// DictDecoder implements the LZ77 sliding dictionary as used in decompression.
 // LZ77 decompresses data through sequences of two forms of commands:
 //
 //   - Literal insertions: Runs of one or more symbols are inserted into the data
@@ -24,31 +24,34 @@ package flate
 // For performance reasons, this implementation performs little to no sanity
 // checks about the arguments. As such, the invariants documented for each
 // method call must be respected.
-type dictDecoder struct {
-	hist []byte // Sliding window history
+// Migration note: the shape is named DictDecoder because a Gecko
+// shape must be PascalCase; it lowers to the unexported type
+// dictDecoder, as before the migration.
+
+interface DictDecoder {
+	hist: []byte // Sliding window history
 
 	// Invariant: 0 <= rdPos <= wrPos <= len(hist)
-	wrPos int  // Current output position in buffer
-	rdPos int  // Have emitted hist[:rdPos] already
-	full  bool // Has a full window length been written yet?
+	wrPos: int // Current output position in buffer
+	rdPos: int // Have emitted hist[:rdPos] already
+	full: boolean // Has a full window length been written yet?
 }
 
-// init initializes dictDecoder to have a sliding window dictionary of the given
+// init initializes DictDecoder to have a sliding window dictionary of the given
 // size. If a preset dict is provided, it will initialize the dictionary with
 // the contents of dict.
-func (dd *dictDecoder) init(size int, dict []byte) {
-	*dd = dictDecoder{hist: dd.hist}
 
-	if cap(dd.hist) < size {
+func (dd: *DictDecoder) init(size: int, dict: []byte) {
+	(*dd) = DictDecoder{hist: dd.hist}
+	if (cap(dd.hist) < size) {
 		dd.hist = make([]byte, size)
 	}
 	dd.hist = dd.hist[:size]
-
-	if len(dict) > len(dd.hist) {
+	if (len(dict) > len(dd.hist)) {
 		dict = dict[len(dict)-len(dd.hist):]
 	}
 	dd.wrPos = copy(dd.hist, dict)
-	if dd.wrPos == len(dd.hist) {
+	if (dd.wrPos == len(dd.hist)) {
 		dd.wrPos = 0
 		dd.full = true
 	}
@@ -56,41 +59,47 @@ func (dd *dictDecoder) init(size int, dict []byte) {
 }
 
 // histSize reports the total amount of historical data in the dictionary.
-func (dd *dictDecoder) histSize() int {
-	if dd.full {
+
+func (dd: *DictDecoder) histSize(): int {
+	if (dd.full) {
 		return len(dd.hist)
 	}
 	return dd.wrPos
 }
 
 // availRead reports the number of bytes that can be flushed by readFlush.
-func (dd *dictDecoder) availRead() int {
+
+func (dd: *DictDecoder) availRead(): int {
 	return dd.wrPos - dd.rdPos
 }
 
 // availWrite reports the available amount of output buffer space.
-func (dd *dictDecoder) availWrite() int {
+
+func (dd: *DictDecoder) availWrite(): int {
 	return len(dd.hist) - dd.wrPos
 }
 
 // writeSlice returns a slice of the available buffer to write data to.
 //
 // This invariant will be kept: len(s) <= availWrite()
-func (dd *dictDecoder) writeSlice() []byte {
+
+func (dd: *DictDecoder) writeSlice(): []byte {
 	return dd.hist[dd.wrPos:]
 }
 
 // writeMark advances the writer pointer by cnt.
 //
 // This invariant must be kept: 0 <= cnt <= availWrite()
-func (dd *dictDecoder) writeMark(cnt int) {
+
+func (dd: *DictDecoder) writeMark(cnt: int) {
 	dd.wrPos += cnt
 }
 
 // writeByte writes a single byte to the dictionary.
 //
 // This invariant must be kept: 0 < availWrite()
-func (dd *dictDecoder) writeByte(c byte) {
+
+func (dd: *DictDecoder) writeByte(c: byte) {
 	dd.hist[dd.wrPos] = c
 	dd.wrPos++
 }
@@ -100,12 +109,12 @@ func (dd *dictDecoder) writeByte(c byte) {
 // length if the available space in the output buffer is too small.
 //
 // This invariant must be kept: 0 < dist <= histSize()
-func (dd *dictDecoder) writeCopy(dist, length int) int {
-	dstBase := dd.wrPos
-	dstPos := dstBase
-	srcPos := dstPos - dist
-	endPos := min(dstPos+length, len(dd.hist))
 
+func (dd: *DictDecoder) writeCopy(dist: int, length: int): int {
+	var dstBase = dd.wrPos
+	var dstPos = dstBase
+	var srcPos = dstPos - dist
+	var endPos = min(dstPos+length, len(dd.hist))
 	// Copy non-overlapping section after destination position.
 	//
 	// This section is non-overlapping in that the copy length for this section
@@ -113,12 +122,11 @@ func (dd *dictDecoder) writeCopy(dist, length int) int {
 	// if a distance refers to data that wraps-around in the buffer.
 	// Thus, a backwards copy is performed here; that is, the exact bytes in
 	// the source prior to the copy is placed in the destination.
-	if srcPos < 0 {
+	if (srcPos < 0) {
 		srcPos += len(dd.hist)
 		dstPos += copy(dd.hist[dstPos:endPos], dd.hist[srcPos:])
 		srcPos = 0
 	}
-
 	// Copy possibly overlapping section before destination position.
 	//
 	// This section can overlap if the copy length for this section is larger
@@ -128,15 +136,14 @@ func (dd *dictDecoder) writeCopy(dist, length int) int {
 	// possibly dependent on the resulting bytes in the destination as the copy
 	// progresses along. This is functionally equivalent to the following:
 	//
-	//	for i := 0; i < endPos-dstPos; i++ {
+	//	for (i = 0; i < endPos-dstPos; i++) {
 	//		dd.hist[dstPos+i] = dd.hist[srcPos+i]
 	//	}
 	//	dstPos = endPos
 	//
-	for dstPos < endPos {
+	for (dstPos < endPos) {
 		dstPos += copy(dd.hist[dstPos:endPos], dd.hist[srcPos:dstPos])
 	}
-
 	dd.wrPos = dstPos
 	return dstPos - dstBase
 }
@@ -147,31 +154,31 @@ func (dd *dictDecoder) writeCopy(dist, length int) int {
 // This method is designed to be inlined for performance reasons.
 //
 // This invariant must be kept: 0 < dist <= histSize()
-func (dd *dictDecoder) tryWriteCopy(dist, length int) int {
-	dstPos := dd.wrPos
-	endPos := dstPos + length
-	if dstPos < dist || endPos > len(dd.hist) {
+
+func (dd: *DictDecoder) tryWriteCopy(dist: int, length: int): int {
+	var dstPos = dd.wrPos
+	var endPos = dstPos + length
+	if (dstPos < dist || endPos > len(dd.hist)) {
 		return 0
 	}
-	dstBase := dstPos
-	srcPos := dstPos - dist
-
+	var dstBase = dstPos
+	var srcPos = dstPos - dist
 	// Copy possibly overlapping section before destination position.
-	for dstPos < endPos {
+	for (dstPos < endPos) {
 		dstPos += copy(dd.hist[dstPos:endPos], dd.hist[srcPos:dstPos])
 	}
-
 	dd.wrPos = dstPos
 	return dstPos - dstBase
 }
 
 // readFlush returns a slice of the historical buffer that is ready to be
 // emitted to the user. The data returned by readFlush must be fully consumed
-// before calling any other dictDecoder methods.
-func (dd *dictDecoder) readFlush() []byte {
-	toRead := dd.hist[dd.rdPos:dd.wrPos]
+// before calling any other DictDecoder methods.
+
+func (dd: *DictDecoder) readFlush(): []byte {
+	var toRead = dd.hist[dd.rdPos:dd.wrPos]
 	dd.rdPos = dd.wrPos
-	if dd.wrPos == len(dd.hist) {
+	if (dd.wrPos == len(dd.hist)) {
 		dd.wrPos, dd.rdPos = 0, 0
 		dd.full = true
 	}
