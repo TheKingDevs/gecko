@@ -4,31 +4,32 @@
 
 package http
 
-import (
-	"context"
-	"errors"
-	"fmt"
-	"io"
-	"net"
-	"net/http/httptrace"
-	"net/url"
-	"sync"
-)
+import context from "context"
+import errors from "errors"
+import fmt from "fmt"
+import io from "io"
+import net from "net"
+import httptrace from "net/http/httptrace"
+import url from "net/url"
+import sync from "sync"
 
 // A ClientConn is a client connection to an HTTP server.
 //
 // Unlike a [Transport], a ClientConn represents a single connection.
 // Most users should use a Transport rather than creating client connections directly.
-type ClientConn struct {
-	cc genericClientConn
 
-	stateHookMu      sync.Mutex
-	userStateHook    func(*ClientConn)
-	stateHookRunning bool
-	lastAvailable    int
-	lastInFlight     int
-	lastClosed       bool
+interface ClientConn {
+	cc: genericClientConn
+
+	stateHookMu: sync.Mutex
+	userStateHook: func(cc: *ClientConn)
+	stateHookRunning: boolean
+	lastAvailable: int
+	lastInFlight: int
+	lastClosed: boolean
 }
+
+export ClientConn
 
 // newClientConner is the interface implemented by HTTP/2 transports to create new client conns.
 //
@@ -74,7 +75,7 @@ type newClientConner interface {
 	// However, if the connection closes asynchronously
 	// (because, for example, the other end of the conn closed it),
 	// the state hook needs to inform us.
-	NewClientConn(nc net.Conn, internalStateHook func()) (RoundTripper, error)
+	NewClientConn(nc: net.Conn, internalStateHook: func()): (rt: RoundTripper, err: error)
 }
 
 // externalClientConn is an interface implemented by HTTP/2 and HTTP/3 client conns
@@ -82,19 +83,27 @@ type newClientConner interface {
 //
 // See the newClientConner doc comment for more information.
 type externalClientConn interface {
-	Close() error
-	Err() error
-	RoundTrip(req *Request) (*Response, error)
-	Reserve() error
+	Close(): error
+	Err(): error
+	RoundTrip(req: *Request): (resp: *Response, err: error)
+	Reserve(): error
 	Release()
-	Available() int
-	InFlight() int
+	Available(): int
+	InFlight(): int
 }
 
 // genericClientConn is an internal interface representing any client connection
 // (HTTP/1, HTTP/2, HTTP/3, or custom RoundTripper).
+// Migration note: interface embedding has no native Gecko spelling,
+// so the embedded externalClientConn methods are listed explicitly.
 type genericClientConn interface {
-	externalClientConn
+	Close(): error
+	Err(): error
+	RoundTrip(req: *Request): (resp: *Response, err: error)
+	Reserve(): error
+	Release()
+	Available(): int
+	InFlight(): int
 
 	// Proto reports the connection's protocol.
 	// For HTTP/1, /2, /3, this is 1, 2, or 3.
@@ -102,13 +111,13 @@ type genericClientConn interface {
 	// 0 indicates this "connection" is backed by a RoundTripper returned
 	// from TLSNextProto or a similar source. Historically, this means the "connection"
 	// is backed by an http2.Transport, with its own connection pool.
-	Proto() int
+	Proto(): int
 
 	// NetConn is the net.Conn to use in httptrace.GotConnInfo.
-	NetConn() net.Conn
+	NetConn(): net.Conn
 
 	// CloseWithError closes the connection, with an error given as the reason.
-	CloseWithError(err error)
+	CloseWithError(err: error)
 }
 
 // NewClientConn creates a new client connection to the given address.
@@ -131,35 +140,39 @@ type genericClientConn interface {
 // It does not count against the MaxIdleConns and MaxConnsPerHost limits.
 //
 // The caller is responsible for closing the new connection.
-func (t *Transport) NewClientConn(ctx context.Context, scheme, address string) (*ClientConn, error) {
-	t.nextProtoOnce.Do(t.onceSetNextProtoDefaults)
 
-	if t.h2Config != nil {
+export NewClientConn
+
+func (t: *Transport) NewClientConn(ctx: context.Context, scheme: string, address: string): (cc: *ClientConn, err: error) {
+	t.nextProtoOnce.Do(t.onceSetNextProtoDefaults)
+	if (t.h2Config != null) {
 		// Handle x/net/http2.Transport.NewClientConn passing us a net.Conn
 		// to create a ClientConn from.
-		if cc, err := t.http2NewClientConnFromContext(ctx); err != errors.ErrUnsupported {
+		var cc, err = t.http2NewClientConnFromContext(ctx)
+		if (err != errors.ErrUnsupported) {
 			return cc, err
 		}
 	}
-
-	switch scheme {
-	case "http", "https":
-	default:
-		return nil, fmt.Errorf("net/http: invalid scheme %q", scheme)
+	switch (scheme) {
+	case "http", "https": {
 	}
-
-	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return nil, err
+	default: {
+		return null, fmt.Errorf("net/http: invalid scheme %q", scheme)
 	}
-	if port == "" {
+	}
+	var host: string
+	var port: string
+	host, port, err = net.SplitHostPort(address)
+	if (err != null) {
+		return null, err
+	}
+	if (port == "") {
 		port = schemePort(scheme)
 	}
-
-	var proxyURL *url.URL
-	if t.Proxy != nil {
+	var proxyURL: *url.URL
+	if (t.Proxy != null) {
 		// Transport.Proxy takes a *Request, so create a fake one to pass it.
-		req := &Request{
+		var req = &Request{
 			ctx:    ctx,
 			Method: "GET",
 			URL: &url.URL{
@@ -174,34 +187,32 @@ func (t *Transport) NewClientConn(ctx context.Context, scheme, address string) (
 			Body:       NoBody,
 			Host:       host,
 		}
-		var err error
+		var err: error
 		proxyURL, err = t.Proxy(req)
-		if err != nil {
-			return nil, err
+		if (err != null) {
+			return null, err
 		}
 	}
-
-	cm := connectMethod{
+	var cm = ConnectMethod{
 		targetScheme: scheme,
 		targetAddr:   net.JoinHostPort(host, port),
 		proxyURL:     proxyURL,
 	}
-
 	// The state hook is a bit tricky:
-	// The persistConn has a state hook which calls ClientConn.maybeRunStateHook,
+	// The PersistConn has a state hook which calls ClientConn.maybeRunStateHook,
 	// which in turn calls the user-provided state hook (if any).
 	//
 	// ClientConn.maybeRunStateHook handles debouncing hook calls for both
 	// HTTP/1 and HTTP/2.
 	//
-	// Since there's no need to change the persistConn's hook, we set it at creation time.
-	cc := &ClientConn{}
+	// Since there's no need to change the PersistConn's hook, we set it at creation time.
+	cc = &ClientConn{}
 	const isClientConn = true
-	gc, err := t.dialConn(ctx, cm, isClientConn, cc.maybeRunStateHook)
-	if err != nil {
-		return nil, err
+	var gc: genericClientConn
+	gc, err = t.dialConn(ctx, cm, isClientConn, cc.maybeRunStateHook)
+	if (err != null) {
+		return null, err
 	}
-
 	// Note that cc.maybeRunStateHook may have been called
 	// in the short window between dialConn and now.
 	// This is fine.
@@ -209,12 +220,15 @@ func (t *Transport) NewClientConn(ctx context.Context, scheme, address string) (
 	defer cc.stateHookMu.Unlock()
 	cc.cc = gc
 	cc.lastAvailable = gc.Available()
-	return cc, nil
+	return cc, null
 }
 
 // Close closes the connection.
 // Outstanding RoundTrip calls are interrupted.
-func (cc *ClientConn) Close() error {
+
+export Close
+
+func (cc: *ClientConn) Close(): error {
 	defer cc.maybeRunStateHook()
 	return cc.cc.Close()
 }
@@ -222,32 +236,37 @@ func (cc *ClientConn) Close() error {
 // Err reports any fatal connection errors.
 // It returns nil if the connection is usable.
 // If it returns non-nil, the connection can no longer be used.
-func (cc *ClientConn) Err() error {
+
+export Err
+
+func (cc: *ClientConn) Err(): error {
 	return cc.cc.Err()
 }
 
-func validateClientConnRequest(req *Request) error {
-	if req.URL == nil {
+func validateClientConnRequest(req: *Request): error {
+	if (req.URL == null) {
 		return errors.New("http: nil Request.URL")
 	}
-	if req.Header == nil {
+	if (req.Header == null) {
 		return errors.New("http: nil Request.Header")
 	}
 	// Validate the outgoing headers.
-	if err := validateHeadersWithProtocol(req.Header); err != "" {
+	var err = validateHeadersWithProtocol(req.Header)
+	if (err != "") {
 		return fmt.Errorf("http: invalid header %s", err)
 	}
 	// Validate the outgoing trailers too.
-	if err := validateTrailers(req.Trailer); err != "" {
+	err = validateTrailers(req.Trailer)
+	if (err != "") {
 		return fmt.Errorf("http: invalid trailer %s", err)
 	}
-	if req.Method != "" && !validMethod(req.Method) {
+	if (req.Method != "" && !validMethod(req.Method)) {
 		return fmt.Errorf("http: invalid method %q", req.Method)
 	}
-	if req.URL.Host == "" {
+	if (req.URL.Host == "") {
 		return errors.New("http: no Host in request URL")
 	}
-	return nil
+	return null
 }
 
 // RoundTrip implements the [RoundTripper] interface.
@@ -258,28 +277,33 @@ func validateClientConnRequest(req *Request) error {
 // If the connection is at its concurrency limit,
 // RoundTrip waits for the connection to become available
 // before sending the request.
-func (cc *ClientConn) RoundTrip(req *Request) (*Response, error) {
+
+export RoundTrip
+
+func (cc: *ClientConn) RoundTrip(req: *Request): (resp: *Response, err: error) {
 	defer cc.maybeRunStateHook()
-	if req.URL == nil && req.Method == ":ping" {
+	if (req.URL == null && req.Method == ":ping") {
 		// Undocumented feature for sending a PING frame to a HTTP/2 connection,
 		// included to support x/net/http2.ClientConn.Ping.
-		pinger, ok := cc.cc.(interface {
-			Ping(context.Context) error
+		var pinger, ok = cc.cc.(interface {
+			Ping(ctx: context.Context): error
 		})
-		if !ok {
-			return nil, errors.New("http: ClientConn does not support PING")
+		if (!ok) {
+			return null, errors.New("http: ClientConn does not support PING")
 		}
-		if err := pinger.Ping(req.Context()); err != nil {
-			return nil, err
+		var err = pinger.Ping(req.Context())
+		if (err != null) {
+			return null, err
 		}
 		return &Response{
 			StatusCode: 200,
 			Body:       NoBody,
-		}, nil
+		}, null
 	}
-	if err := validateClientConnRequest(req); err != nil {
+	err = validateClientConnRequest(req)
+	if (err != null) {
 		cc.Release()
-		return nil, err
+		return null, err
 	}
 	return cc.cc.RoundTrip(req)
 }
@@ -287,14 +311,20 @@ func (cc *ClientConn) RoundTrip(req *Request) (*Response, error) {
 // Available reports the number of requests that may be sent
 // to the connection without blocking.
 // It returns 0 if the connection is closed.
-func (cc *ClientConn) Available() int {
+
+export Available
+
+func (cc: *ClientConn) Available(): int {
 	return cc.cc.Available()
 }
 
 // InFlight reports the number of requests in flight,
 // including reserved requests.
 // It returns 0 if the connection is closed.
-func (cc *ClientConn) InFlight() int {
+
+export InFlight
+
+func (cc: *ClientConn) InFlight(): int {
 	return cc.cc.InFlight()
 }
 
@@ -311,42 +341,49 @@ func (cc *ClientConn) InFlight() int {
 //
 // If the connection is closed or at its concurrency limit,
 // Reserve returns an error.
-func (cc *ClientConn) Reserve() error {
+
+export Reserve
+
+func (cc: *ClientConn) Reserve(): error {
 	defer cc.maybeRunStateHook()
 	return cc.cc.Reserve()
 }
 
 // Release releases an unused concurrency slot reserved by Reserve.
 // If there are no reserved concurrency slots, it has no effect.
-func (cc *ClientConn) Release() {
+
+export Release
+
+func (cc: *ClientConn) Release() {
 	defer cc.maybeRunStateHook()
 	cc.cc.Release()
 }
 
 // shouldRunStateHook returns the user's state hook if we should call it,
 // or nil if we don't need to call it at this time.
-func (cc *ClientConn) shouldRunStateHook(stopRunning bool) func(*ClientConn) {
+
+func (cc: *ClientConn) shouldRunStateHook(stopRunning: boolean): func(cc: *ClientConn) {
 	cc.stateHookMu.Lock()
 	defer cc.stateHookMu.Unlock()
-	if cc.cc == nil {
-		return nil
+	if (cc.cc == null) {
+		return null
 	}
-	if stopRunning {
+	if (stopRunning) {
 		cc.stateHookRunning = false
 	}
-	if cc.userStateHook == nil {
-		return nil
+	if (cc.userStateHook == null) {
+		return null
 	}
-	if cc.stateHookRunning {
-		return nil
+	if (cc.stateHookRunning) {
+		return null
 	}
 	var (
 		available = cc.Available()
 		inFlight  = cc.InFlight()
-		closed    = cc.Err() != nil
+		closed    = cc.Err() != null
 	)
-	var hook func(*ClientConn)
-	if available > cc.lastAvailable || inFlight < cc.lastInFlight || closed != cc.lastClosed {
+	var hook: func(cc: *ClientConn)
+	if (available > cc.lastAvailable || inFlight < cc.lastInFlight || closed != cc.lastClosed) {
 		hook = cc.userStateHook
 		cc.stateHookRunning = true
 	}
@@ -356,10 +393,10 @@ func (cc *ClientConn) shouldRunStateHook(stopRunning bool) func(*ClientConn) {
 	return hook
 }
 
-func (cc *ClientConn) maybeRunStateHook() error {
-	hook := cc.shouldRunStateHook(false)
-	if hook == nil {
-		return nil
+func (cc: *ClientConn) maybeRunStateHook(): error {
+	var hook = cc.shouldRunStateHook(false)
+	if (hook == null) {
+		return null
 	}
 	// Run the hook synchronously.
 	//
@@ -373,15 +410,15 @@ func (cc *ClientConn) maybeRunStateHook() error {
 	// If we do need to run the hook again, do so in a new goroutine to avoid blocking
 	// the current goroutine indefinitely.
 	hook = cc.shouldRunStateHook(true)
-	if hook != nil {
+	if (hook != null) {
 		go func() {
-			for hook != nil {
+			for (hook != null) {
 				hook(cc)
 				hook = cc.shouldRunStateHook(true)
 			}
 		}()
 	}
-	return nil
+	return null
 }
 
 // SetStateHook arranges for f to be called when the state of the connection changes.
@@ -396,114 +433,219 @@ func (cc *ClientConn) maybeRunStateHook() error {
 // f is called when Available increases (more requests may be sent on the connection),
 // InFlight decreases (existing requests complete), or Err begins returning non-nil
 // (the connection is no longer usable).
-func (cc *ClientConn) SetStateHook(f func(*ClientConn)) {
+
+export SetStateHook
+
+func (cc: *ClientConn) SetStateHook(f: func(cc: *ClientConn)) {
 	cc.stateHookMu.Lock()
 	cc.userStateHook = f
 	cc.stateHookMu.Unlock()
 	cc.maybeRunStateHook()
 }
 
-// The following makes persistConn implement genericClientConn for HTTP/1 connections.
-// TODO: Move to somewhere more associated with persistConn; these functions are here
-// because they predate persistConn implementing genericClientConn.
+// The following makes PersistConn implement genericClientConn for HTTP/1 connections.
+// TODO: Move to somewhere more associated with PersistConn; these functions are here
+// because they predate PersistConn implementing genericClientConn.
 
-func (pc *persistConn) RoundTrip(req *Request) (*Response, error) {
-	ctx := req.Context()
-	trace := httptrace.ContextClientTrace(ctx)
+// Migration note: the RoundTrip/roundTripWithCancel split below is
+// ported from the current goroot clientconn.go (drift); the cancel
+// function is now invoked by RoundTrip on any error from
+// roundTripWithCancel, as in the current upstream code.
 
+export RoundTrip
+
+func (pc: *PersistConn) RoundTrip(req: *Request): (resp: *Response, err: error) {
 	// Convert Request.Cancel into context cancellation.
-	ctx, cancel := context.WithCancelCause(req.Context())
-	if req.Cancel != nil {
+	var ctx, cancel = context.WithCancelCause(req.Context())
+	if (req.Cancel != null) {
 		go awaitLegacyCancel(ctx, cancel, req)
 	}
-
-	treq := &transportRequest{Request: req, trace: trace, ctx: ctx, cancel: cancel}
-	resp, err := pc.roundTrip(treq)
-	if err != nil {
+	resp, err = pc.roundTripWithCancel(ctx, cancel, req)
+	if (err != null) {
 		cancel(err)
-		return nil, err
+	}
+	return resp, err
+}
+
+func (pc: *PersistConn) roundTripWithCancel(ctx: context.Context, cancel: context.CancelCauseFunc, req: *Request): (resp: *Response, err: error) {
+	var trace = httptrace.ContextClientTrace(ctx)
+	var treq = &TransportRequest{Request: req, trace: trace, ctx: ctx, cancel: cancel}
+	resp, err = pc.roundTrip(treq)
+	if (err != null) {
+		return null, err
 	}
 	resp.Request = req
-	return resp, nil
+	return resp, null
 }
 
-func (pc *persistConn) Close() error {
+export Close
+
+func (pc: *PersistConn) Close(): error {
 	pc.CloseWithError(errors.New("ClientConn closed"))
-	return nil
+	return null
 }
 
-func (pc *persistConn) Err() error {
+export Err
+
+func (pc: *PersistConn) Err(): error {
 	select {
-	case <-pc.closech:
+	case <-pc.closech: {
 		return pc.closed
-	default:
-		return nil
+	}
+	default: {
+		return null
+	}
 	}
 }
 
-func (pc *persistConn) Available() int {
+export Available
+
+func (pc: *PersistConn) Available(): int {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
-	if pc.closed != nil || pc.reserved || pc.inFlight {
+	if (pc.closed != null || pc.reserved || pc.inFlight) {
 		return 0
 	}
 	return 1
 }
 
-func (pc *persistConn) InFlight() int {
+export InFlight
+
+func (pc: *PersistConn) InFlight(): int {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
-	if pc.closed == nil && (pc.reserved || pc.inFlight) {
+	if (pc.closed == null && (pc.reserved || pc.inFlight)) {
 		return 1
 	}
 	return 0
 }
 
-func (pc *persistConn) Reserve() error {
+export Reserve
+
+func (pc: *PersistConn) Reserve(): error {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
-	if pc.closed != nil {
+	if (pc.closed != null) {
 		return pc.closed
 	}
 	select {
-	case <-pc.availch:
-	default:
+	case <-pc.availch: {
+	}
+	default: {
 		return errors.New("connection is unavailable")
 	}
+	}
 	pc.reserved = true
-	return nil
+	return null
 }
 
-func (pc *persistConn) Release() {
+export Release
+
+func (pc: *PersistConn) Release() {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
-	if pc.reserved {
+	if (pc.reserved) {
 		select {
-		case pc.availch <- struct{}{}:
-		default:
+		case pc.availch <- TransportSignal{}: {
+		}
+		default: {
 			panic("cannot release reservation")
+		}
 		}
 		pc.reserved = false
 	}
 }
 
-func (pc *persistConn) Proto() int        { return 1 }
-func (pc *persistConn) NetConn() net.Conn { return pc.conn }
+export Proto
 
-// externalHTTP2Conn wraps an externalClientConn to implement genericClientConn.
-type externalHTTP2Conn struct {
-	externalClientConn
+func (pc: *PersistConn) Proto(): int {
+	return 1
 }
 
-func (cc externalHTTP2Conn) Proto() int           { return 2 }
-func (cc externalHTTP2Conn) NetConn() net.Conn    { return nil }
-func (cc externalHTTP2Conn) CloseWithError(error) { cc.Close() }
+export NetConn
 
-func (cc externalHTTP2Conn) Ping(ctx context.Context) error {
-	pinger, ok := cc.externalClientConn.(interface {
-		Ping(context.Context) error
+func (pc: *PersistConn) NetConn(): net.Conn {
+	return pc.conn
+}
+
+// externalHTTP2Conn wraps an externalClientConn to implement genericClientConn.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported externalHTTP2Conn type, as before the migration.
+// Embedding has no native spelling, so the embedded
+// externalClientConn is an explicit field and its methods are
+// forwarded below.
+
+interface ExternalHTTP2Conn {
+	externalClientConn: externalClientConn
+}
+
+export Close
+
+func (cc: ExternalHTTP2Conn) Close(): error {
+	return cc.externalClientConn.Close()
+}
+
+export Err
+
+func (cc: ExternalHTTP2Conn) Err(): error {
+	return cc.externalClientConn.Err()
+}
+
+export RoundTrip
+
+func (cc: ExternalHTTP2Conn) RoundTrip(req: *Request): (resp: *Response, err: error) {
+	return cc.externalClientConn.RoundTrip(req)
+}
+
+export Reserve
+
+func (cc: ExternalHTTP2Conn) Reserve(): error {
+	return cc.externalClientConn.Reserve()
+}
+
+export Release
+
+func (cc: ExternalHTTP2Conn) Release() {
+	cc.externalClientConn.Release()
+}
+
+export Available
+
+func (cc: ExternalHTTP2Conn) Available(): int {
+	return cc.externalClientConn.Available()
+}
+
+export InFlight
+
+func (cc: ExternalHTTP2Conn) InFlight(): int {
+	return cc.externalClientConn.InFlight()
+}
+
+export Proto
+
+func (cc: ExternalHTTP2Conn) Proto(): int {
+	return 2
+}
+
+export NetConn
+
+func (cc: ExternalHTTP2Conn) NetConn(): net.Conn {
+	return null
+}
+
+export CloseWithError
+
+func (cc: ExternalHTTP2Conn) CloseWithError(err: error) {
+	cc.Close()
+}
+
+export Ping
+
+func (cc: ExternalHTTP2Conn) Ping(ctx: context.Context): error {
+	var pinger, ok = cc.externalClientConn.(interface {
+		Ping(ctx: context.Context): error
 	})
-	if !ok {
+	if (!ok) {
 		return errors.New("http: ClientConn does not support PING")
 	}
 	return pinger.Ping(ctx)
@@ -514,50 +656,95 @@ func (cc externalHTTP2Conn) Ping(ctx context.Context) error {
 //
 // An altClientConn is, historically, backed by an http2 Transport which manages its
 // own connection pool, and is not really a "connection".
-type altClientConn struct {
-	rt     RoundTripper
-	proto  int
-	mu     sync.Mutex
-	closed error
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported altClientConn type, as before the migration.
+
+interface AltClientConn {
+	rt: RoundTripper
+	proto: int
+	mu: sync.Mutex
+	closed: error
 }
 
-func (cc *altClientConn) Proto() int           { return cc.proto }
-func (cc *altClientConn) NetConn() net.Conn    { return nil }
-func (cc *altClientConn) CloseWithError(error) { cc.Close() }
-func (cc *altClientConn) Reserve() error       { return nil }
-func (cc *altClientConn) Release()             {}
-func (cc *altClientConn) Available() int       { return 1 }
-func (cc *altClientConn) InFlight() int        { return 0 }
+export Proto
 
-func (cc *altClientConn) RoundTrip(req *Request) (*Response, error) {
+func (cc: *AltClientConn) Proto(): int {
+	return cc.proto
+}
+
+export NetConn
+
+func (cc: *AltClientConn) NetConn(): net.Conn {
+	return null
+}
+
+export CloseWithError
+
+func (cc: *AltClientConn) CloseWithError(err: error) {
+	cc.Close()
+}
+
+export Reserve
+
+func (cc: *AltClientConn) Reserve(): error {
+	return null
+}
+
+export Release
+
+func (cc: *AltClientConn) Release() {
+}
+
+export Available
+
+func (cc: *AltClientConn) Available(): int {
+	return 1
+}
+
+export InFlight
+
+func (cc: *AltClientConn) InFlight(): int {
+	return 0
+}
+
+export RoundTrip
+
+func (cc: *AltClientConn) RoundTrip(req: *Request): (resp: *Response, err: error) {
 	return cc.rt.RoundTrip(req)
 }
 
-func (cc *altClientConn) Ping(ctx context.Context) error {
-	pinger, ok := cc.rt.(interface {
-		Ping(context.Context) error
+export Ping
+
+func (cc: *AltClientConn) Ping(ctx: context.Context): error {
+	var pinger, ok = cc.rt.(interface {
+		Ping(ctx: context.Context): error
 	})
-	if !ok {
+	if (!ok) {
 		return errors.New("http: ClientConn does not support PING")
 	}
 	return pinger.Ping(ctx)
 }
 
-func (cc *altClientConn) Close() error {
+export Close
+
+func (cc: *AltClientConn) Close(): error {
 	cc.mu.Lock()
-	if cc.closed != nil {
+	if (cc.closed != null) {
 		cc.mu.Unlock()
-		return nil
+		return null
 	}
 	cc.closed = net.ErrClosed
 	cc.mu.Unlock()
-	if c, ok := cc.rt.(io.Closer); ok {
+	var c, ok = cc.rt.(io.Closer)
+	if (ok) {
 		return c.Close()
 	}
-	return nil
+	return null
 }
 
-func (cc *altClientConn) Err() error {
+export Err
+
+func (cc: *AltClientConn) Err(): error {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
 	return cc.closed

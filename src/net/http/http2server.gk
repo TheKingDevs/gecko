@@ -6,15 +6,13 @@
 
 package http
 
-import (
-	"context"
-	"crypto/tls"
-	"io"
-	"log"
-	"net"
-	"net/http/internal/http2"
-	"time"
-)
+import context from "context"
+import tls from "crypto/tls"
+import io from "io"
+import log from "log"
+import net from "net"
+import http2 from "net/http/internal/http2"
+import time from "time"
 
 // This file connects the net/http Server to the HTTP/2 server
 // in the net/http/internal/http2 package. It is omitted when
@@ -24,46 +22,41 @@ const omitHTTP2Server = false
 
 type http2Server = http2.Server
 
-func (s *Server) configureHTTP2() {
-	h2srv := &http2.Server{}
-
+func (s: *Server) configureHTTP2() {
+	var h2srv = &http2.Server{}
 	// Historically, we've configured the HTTP/2 idle timeout in this fashion:
 	// Set once at configuration time.
-	if s.IdleTimeout != 0 {
+	if (s.IdleTimeout != 0) {
 		s.h2IdleTimeout = s.IdleTimeout
 	} else {
 		s.h2IdleTimeout = s.ReadTimeout
 	}
-
-	if s.TLSConfig == nil {
+	if (s.TLSConfig == null) {
 		s.TLSConfig = &tls.Config{}
 	}
-	s.nextProtoErr = h2srv.Configure(http2ServerConfig{s}, s.TLSConfig)
-	if s.nextProtoErr != nil {
+	s.nextProtoErr = h2srv.Configure(Http2ServerConfig{s}, s.TLSConfig)
+	if (s.nextProtoErr != null) {
 		return
 	}
-
 	s.RegisterOnShutdown(h2srv.GracefulShutdown)
-
-	if s.TLSNextProto == nil {
-		s.TLSNextProto = make(map[string]func(*Server, *tls.Conn, Handler))
+	if (s.TLSNextProto == null) {
+		s.TLSNextProto = make(map[string]func(s: *Server, c: *tls.Conn, h: Handler))
 	}
 	// Historically, the presence of a TLSNextProto["h2"] key has been the signal to
 	// enable/disable HTTP/2 support. Set a value in the map, but we'll never use it.
-	s.TLSNextProto["h2"] = func(hs *Server, c *tls.Conn, h Handler) {
+	s.TLSNextProto["h2"] = func(hs: *Server, c: *tls.Conn, h: Handler) {
 		c.Close()
 	}
-
 	s.h2 = h2srv
 }
 
-func (s *Server) setHTTP2Config(conf http2ExternalServerConfig) {
-	if s.h2Config != nil {
+func (s: *Server) setHTTP2Config(conf: http2ExternalServerConfig) {
+	if (s.h2Config != null) {
 		panic("http: HTTP/2 Server already registered")
 	}
 	s.h2Config = conf
-	s.h2Config.ServeConnFunc(func(ctx context.Context, nc net.Conn, h Handler, sawClientPreface bool, upgradeReq *Request, settings []byte) {
-		s.serveHTTP2Conn(ctx, nc, h, sawClientPreface, upgradeReq, settings, nil)
+	s.h2Config.ServeConnFunc(func(ctx: context.Context, nc: net.Conn, h: Handler, sawClientPreface: boolean, upgradeReq: *Request, settings: []byte) {
+		s.serveHTTP2Conn(ctx, ServeHTTP2ConnOpts{conn: nc, handler: h, sawClientPreface: sawClientPreface, upgradeReq: upgradeReq, settings: settings})
 	})
 	s.configureHTTP2()
 }
@@ -72,119 +65,246 @@ func (s *Server) setHTTP2Config(conf http2ExternalServerConfig) {
 // connection is done being served (an idle HTTP/2 connection doesn't hold
 // onto a goroutine); onClose, if non-nil, runs once the connection is done
 // and has been closed.
-func (s *Server) serveHTTP2Conn(ctx context.Context, nc net.Conn, h Handler, sawClientPreface bool, upgradeReq *Request, settings []byte, onClose func()) {
+
+func (s: *Server) serveHTTP2Conn(ctx: context.Context, opts: ServeHTTP2ConnOpts) {
 	s.setupHTTP2_ServeTLS()
-	var serverUpgradeReq *http2.ServerRequest
-	if upgradeReq != nil {
-		serverUpgradeReq = http2ServerRequestFromRequest(upgradeReq)
+	var serverUpgradeReq: *http2.ServerRequest
+	if (opts.upgradeReq != null) {
+		serverUpgradeReq = http2ServerRequestFromRequest(opts.upgradeReq)
 	}
-	nc.SetReadDeadline(time.Time{})
-	nc.SetWriteDeadline(time.Time{})
-	s.h2.ServeConn(nc, &http2.ServeConnOpts{
+	opts.conn.SetReadDeadline(time.Time{})
+	opts.conn.SetWriteDeadline(time.Time{})
+	s.h2.ServeConn(opts.conn, &http2.ServeConnOpts{
 		Context: ctx,
-		HandleRequest: func(w *http2.ResponseWriter, req *http2.ServerRequest) error {
-			return s.handleRequest(http2ResponseWriter{w}, &Request{
-				ctx:           req.Context,
-				Proto:         "HTTP/2.0",
-				ProtoMajor:    2,
-				ProtoMinor:    0,
-				Method:        req.Method,
-				URL:           req.URL,
-				Header:        Header(req.Header),
-				RequestURI:    req.RequestURI,
-				Trailer:       Header(req.Trailer),
-				Body:          req.Body,
-				Host:          req.Host,
+		HandleRequest: func(w: *http2.ResponseWriter, req: *http2.ServerRequest): error {
+			return s.handleRequest(Http2ResponseWriter{w}, &Request{
+				ctx: req.Context,
+				Proto: "HTTP/2.0",
+				ProtoMajor: 2,
+				ProtoMinor: 0,
+				Method: req.Method,
+				URL: req.URL,
+				Header: Header(req.Header),
+				RequestURI: req.RequestURI,
+				Trailer: Header(req.Trailer),
+				Body: req.Body,
+				Host: req.Host,
 				ContentLength: req.ContentLength,
-				RemoteAddr:    req.RemoteAddr,
-				TLS:           req.TLS,
-			}, h)
+				RemoteAddr: req.RemoteAddr,
+				TLS: req.TLS,
+			}, opts.disableOptionsHandler, opts.handler)
 		},
-		BaseConfig:       http2ServerConfig{s},
-		SawClientPreface: sawClientPreface,
-		UpgradeRequest:   serverUpgradeReq,
-		Settings:         settings,
-		OnClose:          onClose,
+		BaseConfig: Http2ServerConfig{s},
+		SawClientPreface: opts.sawClientPreface,
+		UpgradeRequest: serverUpgradeReq,
+		Settings: opts.settings,
+		OnClose: opts.onClose,
 	})
 }
 
-func http2ServerRequestFromRequest(req *Request) *http2.ServerRequest {
+func http2ServerRequestFromRequest(req: *Request): *http2.ServerRequest {
 	return &http2.ServerRequest{
-		Context:       req.Context(),
-		Proto:         req.Proto,
-		ProtoMajor:    req.ProtoMajor,
-		ProtoMinor:    req.ProtoMinor,
-		Method:        req.Method,
-		URL:           req.URL,
-		Header:        http2.Header(req.Header),
-		Trailer:       http2.Header(req.Trailer),
-		Body:          req.Body,
-		Host:          req.Host,
+		Context: req.Context(),
+		Proto: req.Proto,
+		ProtoMajor: req.ProtoMajor,
+		ProtoMinor: req.ProtoMinor,
+		Method: req.Method,
+		URL: req.URL,
+		Header: http2.Header(req.Header),
+		Trailer: http2.Header(req.Trailer),
+		Body: req.Body,
+		Host: req.Host,
 		ContentLength: req.ContentLength,
-		RemoteAddr:    req.RemoteAddr,
-		RequestURI:    req.RequestURI,
-		TLS:           req.TLS,
+		RemoteAddr: req.RemoteAddr,
+		RequestURI: req.RequestURI,
+		TLS: req.TLS,
 	}
 }
 
-type http2ResponseWriter struct {
-	*http2.ResponseWriter
+// Migration note: embedding has no native spelling, so the embedded
+// *http2.ResponseWriter is an explicit ResponseWriter field and its
+// remaining methods are forwarded below. The shape name is
+// PascalCase; it lowers to the unexported http2ResponseWriter type,
+// as before the migration.
+
+interface Http2ResponseWriter {
+	ResponseWriter: *http2.ResponseWriter
 }
+
+export ResponseWriter
 
 // Optional http.ResponseWriter interfaces implemented.
 var (
-	_ CloseNotifier   = http2ResponseWriter{}
-	_ Flusher         = http2ResponseWriter{}
-	_ io.StringWriter = http2ResponseWriter{}
+	_: CloseNotifier = Http2ResponseWriter{}
+	_: Flusher = Http2ResponseWriter{}
+	_: io.StringWriter = Http2ResponseWriter{}
 )
 
-func (w http2ResponseWriter) Flush()            { w.ResponseWriter.FlushError() }
-func (w http2ResponseWriter) FlushError() error { return w.ResponseWriter.FlushError() }
+export Flush
 
-func (w http2ResponseWriter) Header() Header { return Header(w.ResponseWriter.Header()) }
+func (w: Http2ResponseWriter) Flush() {
+	w.ResponseWriter.FlushError()
+}
 
-func (w http2ResponseWriter) Push(target string, opts *PushOptions) error {
-	var (
-		method string
-		header http2.Header
-	)
-	if opts != nil {
+export FlushError
+
+func (w: Http2ResponseWriter) FlushError(): error {
+	return w.ResponseWriter.FlushError()
+}
+
+export Header
+
+func (w: Http2ResponseWriter) Header(): Header {
+	return Header(w.ResponseWriter.Header())
+}
+
+export Push
+
+func (w: Http2ResponseWriter) Push(target: string, opts: *PushOptions): error {
+	var method: string
+	var header: http2.Header
+	if (opts != null) {
 		method = opts.Method
 		header = http2.Header(opts.Header)
 	}
-	err := w.ResponseWriter.Push(target, method, header)
-	if err == http2.ErrNotSupported {
+	var err = w.ResponseWriter.Push(target, method, header)
+	if (err == http2.ErrNotSupported) {
 		err = ErrNotSupported
 	}
 	return err
 }
 
-type http2ServerConfig struct {
-	s *Server
+// SetReadDeadline forwards http2.ResponseWriter.SetReadDeadline.
+
+export SetReadDeadline
+
+func (w: Http2ResponseWriter) SetReadDeadline(deadline: time.Time): error {
+	return w.ResponseWriter.SetReadDeadline(deadline)
 }
 
-func (s http2ServerConfig) MaxHeaderBytes() int      { return s.s.MaxHeaderBytes }
-func (s http2ServerConfig) MaxHeaderValueCount() int { return s.s.maxHeaderValueCount() }
-func (s http2ServerConfig) ConnState(c net.Conn, st http2.ConnState) {
-	if s.s.ConnState != nil {
+// SetWriteDeadline forwards http2.ResponseWriter.SetWriteDeadline.
+
+export SetWriteDeadline
+
+func (w: Http2ResponseWriter) SetWriteDeadline(deadline: time.Time): error {
+	return w.ResponseWriter.SetWriteDeadline(deadline)
+}
+
+// EnableFullDuplex forwards http2.ResponseWriter.EnableFullDuplex.
+
+export EnableFullDuplex
+
+func (w: Http2ResponseWriter) EnableFullDuplex(): error {
+	return w.ResponseWriter.EnableFullDuplex()
+}
+
+// CloseNotify forwards http2.ResponseWriter.CloseNotify.
+
+export CloseNotify
+
+func (w: Http2ResponseWriter) CloseNotify(): <-chan boolean {
+	return w.ResponseWriter.CloseNotify()
+}
+
+// WriteHeader forwards http2.ResponseWriter.WriteHeader.
+
+export WriteHeader
+
+func (w: Http2ResponseWriter) WriteHeader(code: int) {
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// Write forwards http2.ResponseWriter.Write.
+
+export Write
+
+func (w: Http2ResponseWriter) Write(p: []byte): (n: int, err: error) {
+	return w.ResponseWriter.Write(p)
+}
+
+// WriteString forwards http2.ResponseWriter.WriteString.
+
+export WriteString
+
+func (w: Http2ResponseWriter) WriteString(s: string): (n: int, err: error) {
+	return w.ResponseWriter.WriteString(s)
+}
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported http2ServerConfig type, as before the migration.
+
+interface Http2ServerConfig {
+	s: *Server
+}
+
+export MaxHeaderBytes
+
+func (s: Http2ServerConfig) MaxHeaderBytes(): int {
+	return s.s.MaxHeaderBytes
+}
+
+export MaxHeaderValueCount
+
+func (s: Http2ServerConfig) MaxHeaderValueCount(): int {
+	return s.s.maxHeaderValueCount()
+}
+
+export ConnState
+
+func (s: Http2ServerConfig) ConnState(c: net.Conn, st: http2.ConnState) {
+	if (s.s.ConnState != null) {
 		s.s.ConnState(c, ConnState(st))
 	}
 }
-func (s http2ServerConfig) DoKeepAlives() bool             { return s.s.doKeepAlives() }
-func (s http2ServerConfig) WriteTimeout() time.Duration    { return s.s.WriteTimeout }
-func (s http2ServerConfig) SendPingTimeout() time.Duration { return s.s.ReadTimeout }
-func (s http2ServerConfig) ErrorLog() *log.Logger          { return s.s.ErrorLog }
-func (s http2ServerConfig) ReadTimeout() time.Duration     { return s.s.ReadTimeout }
-func (s http2ServerConfig) DisableClientPriority() bool    { return s.s.DisableClientPriority }
 
-func (s http2ServerConfig) IdleTimeout() time.Duration {
-	if s.s.h2Config != nil {
+export DoKeepAlives
+
+func (s: Http2ServerConfig) DoKeepAlives(): boolean {
+	return s.s.doKeepAlives()
+}
+
+export WriteTimeout
+
+func (s: Http2ServerConfig) WriteTimeout(): time.Duration {
+	return s.s.WriteTimeout
+}
+
+export SendPingTimeout
+
+func (s: Http2ServerConfig) SendPingTimeout(): time.Duration {
+	return s.s.ReadTimeout
+}
+
+export ErrorLog
+
+func (s: Http2ServerConfig) ErrorLog(): *log.Logger {
+	return s.s.ErrorLog
+}
+
+export ReadTimeout
+
+func (s: Http2ServerConfig) ReadTimeout(): time.Duration {
+	return s.s.ReadTimeout
+}
+
+export DisableClientPriority
+
+func (s: Http2ServerConfig) DisableClientPriority(): boolean {
+	return s.s.DisableClientPriority
+}
+
+export IdleTimeout
+
+func (s: Http2ServerConfig) IdleTimeout(): time.Duration {
+	if (s.s.h2Config != null) {
 		return s.s.h2Config.IdleTimeout()
 	}
 	return s.s.h2IdleTimeout
 }
 
-func (s http2ServerConfig) HTTP2Config() http2.Config {
+export HTTP2Config
+
+func (s: Http2ServerConfig) HTTP2Config(): http2.Config {
 	return mergeHTTP2Config(s.s.HTTP2, s.s.h2Config)
 }
 
@@ -204,10 +324,16 @@ func (s http2ServerConfig) HTTP2Config() http2.Config {
 // (see http.Server.Serve) which we can use to query the current state of the http2.Server.
 type http2ExternalServerConfig interface {
 	// Various configuration settings:
-	HTTP2Config() HTTP2Config
-	IdleTimeout() time.Duration
+	HTTP2Config(): HTTP2Config
+	IdleTimeout(): time.Duration
 
 	// ServeConnFunc provides a function to the x/net/http2.Server which it
 	// can use to serve a new connection.
-	ServeConnFunc(func(ctx context.Context, nc net.Conn, h Handler, sawClientPreface bool, upgradeReq *Request, settings []byte))
+	ServeConnFunc(f: func(ctx: context.Context, nc: net.Conn, h: Handler, sawClientPreface: boolean, upgradeReq: *Request, settings: []byte))
 }
+
+export HTTP2Config
+
+export IdleTimeout
+
+export ServeConnFunc

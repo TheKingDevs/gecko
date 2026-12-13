@@ -9,34 +9,32 @@
 
 package http
 
-import (
-	"bufio"
-	"context"
-	"crypto/tls"
-	"errors"
-	"fmt"
-	"internal/gkdebug"
-	"io"
-	"log"
-	"maps"
-	"math/rand/v2"
-	"net"
-	"net/http/httptrace"
-	"net/http/internal"
-	"net/http/internal/ascii"
-	"net/http/internal/httpcommon"
-	"net/textproto"
-	"net/url"
-	"reflect"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"time"
-	_ "unsafe"
+import bufio from "bufio"
+import context from "context"
+import tls from "crypto/tls"
+import errors from "errors"
+import fmt from "fmt"
+import gkdebug from "internal/godebug" // renamed in the src tree
+import io from "io"
+import log from "log"
+import maps from "maps"
+import rand from "math/rand/v2"
+import net from "net"
+import httptrace from "net/http/httptrace"
+import internal from "net/http/internal"
+import ascii from "net/http/internal/ascii"
+import httpcommon from "net/http/internal/httpcommon"
+import textproto from "net/textproto"
+import url from "net/url"
+import reflect from "reflect"
+import strings from "strings"
+import sync from "sync"
+import atomic from "sync/atomic"
+import time from "time"
+import _ from "unsafe"
 
-	"golang.org/x/net/http/httpguts"
-	"golang.org/x/net/http/httpproxy"
-)
+import httpguts from "golang.org/x/net/http/httpguts"
+import httpproxy from "golang.org/x/net/http/httpproxy"
 
 // DefaultTransport is the default implementation of [Transport] and is
 // used by [DefaultClient]. It establishes network connections as needed
@@ -44,7 +42,7 @@ import (
 // as directed by the environment variables HTTP_PROXY, HTTPS_PROXY
 // and NO_PROXY (or the lowercase versions thereof, which take
 // precedence over the uppercase versions).
-var DefaultTransport RoundTripper = &Transport{
+var DefaultTransport: RoundTripper = &Transport{
 	Proxy: ProxyFromEnvironment,
 	DialContext: defaultTransportDialContext(&net.Dialer{
 		Timeout:   30 * time.Second,
@@ -57,9 +55,13 @@ var DefaultTransport RoundTripper = &Transport{
 	ExpectContinueTimeout: 1 * time.Second,
 }
 
+export DefaultTransport
+
 // DefaultMaxIdleConnsPerHost is the default value of [Transport]'s
 // MaxIdleConnsPerHost.
 const DefaultMaxIdleConnsPerHost = 2
+
+export DefaultMaxIdleConnsPerHost
 
 // Transport is an implementation of [RoundTripper] that supports HTTP,
 // HTTPS, and HTTP proxies (for either HTTP or HTTPS with CONNECT).
@@ -95,11 +97,15 @@ const DefaultMaxIdleConnsPerHost = 2
 // "Idempotency-Key" or "X-Idempotency-Key" entry. If the idempotency key
 // value is a zero-length slice, the request is treated as idempotent but the
 // header is not sent on the wire.
-type Transport struct {
-	pool clientConnPool
 
-	altMu    sync.Mutex   // guards changing altProto only
-	altProto atomic.Value // of nil or map[string]RoundTripper, key is URI scheme
+interface Transport {
+	pool: ClientConnPool
+
+	reqMu: sync.Mutex
+	reqCanceler: map[*Request]context.CancelCauseFunc
+
+	altMu: sync.Mutex // guards changing altProto only
+	altProto: atomic.Value // of nil or map[string]RoundTripper, key is URI scheme
 
 	// Proxy specifies a function to return a proxy for a given
 	// Request. If the function returns a non-nil error, the
@@ -115,12 +121,12 @@ type Transport struct {
 	// in a Proxy-Authorization header.
 	//
 	// If Proxy is nil or returns a nil *URL, no proxy is used.
-	Proxy func(*Request) (*url.URL, error)
+	Proxy: func(req: *Request): (out: *url.URL, err: error)
 
 	// OnProxyConnectResponse is called when the Transport gets an HTTP response from
 	// a proxy for a CONNECT request. It's called before the check for a 200 OK response.
 	// If it returns an error, the request fails with that error.
-	OnProxyConnectResponse func(ctx context.Context, proxyURL *url.URL, connectReq *Request, connectRes *Response) error
+	OnProxyConnectResponse: func(ctx: context.Context, proxyURL: *url.URL, connectReq: *Request, connectRes: *Response): error
 
 	// DialContext specifies the dial function for creating unencrypted TCP connections.
 	// If DialContext is nil (and the deprecated Dial below is also nil),
@@ -130,7 +136,7 @@ type Transport struct {
 	// A RoundTrip call that initiates a dial may end up using
 	// a connection dialed previously when the earlier connection
 	// becomes idle before the later DialContext completes.
-	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	DialContext: func(ctx: context.Context, network: string, addr: string): (out: net.Conn, err: error)
 
 	// Dial specifies the dial function for creating unencrypted TCP connections.
 	//
@@ -142,7 +148,7 @@ type Transport struct {
 	// Deprecated: Use DialContext instead, which allows the transport
 	// to cancel dials as soon as they are no longer needed.
 	// If both are set, DialContext takes priority.
-	Dial func(network, addr string) (net.Conn, error)
+	Dial: func(network: string, addr: string): (out: net.Conn, err: error)
 
 	// DialTLSContext specifies an optional dial function for creating
 	// TLS connections for non-proxied HTTPS requests.
@@ -157,7 +163,7 @@ type Transport struct {
 	//
 	// To support ALPN protocol negotiation, the returned net.Conn should be
 	// a *tls.Conn or implement the same ConnectionState method as *tls.Conn.
-	DialTLSContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	DialTLSContext: func(ctx: context.Context, network: string, addr: string): (out: net.Conn, err: error)
 
 	// DialTLS specifies an optional dial function for creating
 	// TLS connections for non-proxied HTTPS requests.
@@ -165,24 +171,24 @@ type Transport struct {
 	// Deprecated: Use DialTLSContext instead, which allows the transport
 	// to cancel dials as soon as they are no longer needed.
 	// If both are set, DialTLSContext takes priority.
-	DialTLS func(network, addr string) (net.Conn, error)
+	DialTLS: func(network: string, addr: string): (out: net.Conn, err: error)
 
 	// TLSClientConfig specifies the TLS configuration to use with
 	// tls.Client.
 	// If nil, the default configuration is used.
 	// If non-nil, HTTP/2 support may not be enabled by default.
-	TLSClientConfig *tls.Config
+	TLSClientConfig: *tls.Config
 
 	// TLSHandshakeTimeout specifies the maximum amount of time to
 	// wait for a TLS handshake. Zero means no timeout.
-	TLSHandshakeTimeout time.Duration
+	TLSHandshakeTimeout: time.Duration
 
 	// DisableKeepAlives, if true, disables HTTP keep-alives and
 	// will only use the connection to the server for a single
 	// HTTP request.
 	//
 	// This is unrelated to the similarly named TCP keep-alives.
-	DisableKeepAlives bool
+	DisableKeepAlives: boolean
 
 	// DisableCompression, if true, prevents the Transport from
 	// requesting compression with an "Accept-Encoding: gzip"
@@ -192,35 +198,35 @@ type Transport struct {
 	// decoded in the Response.Body. However, if the user
 	// explicitly requested gzip it is not automatically
 	// uncompressed.
-	DisableCompression bool
+	DisableCompression: boolean
 
 	// MaxIdleConns controls the maximum number of idle (keep-alive)
 	// connections across all hosts. Zero means no limit.
-	MaxIdleConns int
+	MaxIdleConns: int
 
 	// MaxIdleConnsPerHost, if non-zero, controls the maximum idle
 	// (keep-alive) connections to keep per-host. If zero,
 	// DefaultMaxIdleConnsPerHost is used.
-	MaxIdleConnsPerHost int
+	MaxIdleConnsPerHost: int
 
 	// MaxConnsPerHost optionally limits the total number of
 	// connections per host, including connections in the dialing,
 	// active, and idle states. On limit violation, dials will block.
 	//
 	// Zero means no limit.
-	MaxConnsPerHost int
+	MaxConnsPerHost: int
 
 	// IdleConnTimeout is the maximum amount of time an idle
 	// (keep-alive) connection will remain idle before closing
 	// itself.
 	// Zero means no limit.
-	IdleConnTimeout time.Duration
+	IdleConnTimeout: time.Duration
 
 	// ResponseHeaderTimeout, if non-zero, specifies the amount of
 	// time to wait for a server's response headers after fully
 	// writing the request (including its body, if any). This
 	// time does not include the time to read the response body.
-	ResponseHeaderTimeout time.Duration
+	ResponseHeaderTimeout: time.Duration
 
 	// ExpectContinueTimeout, if non-zero, specifies the amount of
 	// time to wait for a server's first response headers after fully
@@ -229,7 +235,7 @@ type Transport struct {
 	// causes the body to be sent immediately, without
 	// waiting for the server to approve.
 	// This time does not include the time to send the request header.
-	ExpectContinueTimeout time.Duration
+	ExpectContinueTimeout: time.Duration
 
 	// TLSNextProto specifies how the Transport switches to an
 	// alternate protocol (such as HTTP/2) after a TLS ALPN
@@ -244,12 +250,12 @@ type Transport struct {
 	//
 	// Historically, TLSNextProto was used to disable HTTP/2 support.
 	// The Transport.Protocols field now provides a simpler way to do this.
-	TLSNextProto map[string]func(authority string, c *tls.Conn) RoundTripper
+	TLSNextProto: map[string]func(authority: string, c: *tls.Conn): RoundTripper
 
 	// ProxyConnectHeader optionally specifies headers to send to
 	// proxies during CONNECT requests.
 	// To set the header dynamically, see GetProxyConnectHeader.
-	ProxyConnectHeader Header
+	ProxyConnectHeader: Header
 
 	// GetProxyConnectHeader optionally specifies a func to return
 	// headers to send to proxyURL during a CONNECT request to the
@@ -258,43 +264,43 @@ type Transport struct {
 	// that error. It can return (nil, nil) to not add headers.
 	// If GetProxyConnectHeader is non-nil, ProxyConnectHeader is
 	// ignored.
-	GetProxyConnectHeader func(ctx context.Context, proxyURL *url.URL, target string) (Header, error)
+	GetProxyConnectHeader: func(ctx: context.Context, proxyURL: *url.URL, target: string): (out: Header, err: error)
 
 	// MaxResponseHeaderBytes specifies a limit on how many
 	// response bytes are allowed in the server's response
 	// header.
 	//
 	// Zero means to use a default limit.
-	MaxResponseHeaderBytes int64
+	MaxResponseHeaderBytes: int64
 
 	// WriteBufferSize specifies the size of the write buffer used
 	// when writing to the transport.
 	// If zero, a default (currently 4KB) is used.
-	WriteBufferSize int
+	WriteBufferSize: int
 
 	// ReadBufferSize specifies the size of the read buffer used
 	// when reading from the transport.
 	// If zero, a default (currently 4KB) is used.
-	ReadBufferSize int
+	ReadBufferSize: int
 
 	// nextProtoOnce guards initialization of TLSNextProto and
 	// h2Transport (via onceSetNextProtoDefaults)
-	nextProtoOnce      sync.Once
-	closeIdleFunc      closeIdleConnectionser // non-nil if http2 wired up
-	h2Transport        *http2Transport
-	h2Config           http2ExternalTransportConfig
-	h3Transport        http3Transport // non-nil if http3 wired up
-	tlsNextProtoWasNil bool           // whether TLSNextProto was nil when the Once fired
+	nextProtoOnce: sync.Once
+	closeIdleFunc: closeIdleConnectionser // non-nil if http2 wired up
+	h2Transport: *http2Transport
+	h2Config: http2ExternalTransportConfig
+	h3Transport: http3Transport // non-nil if http3 wired up
+	tlsNextProtoWasNil: boolean // whether TLSNextProto was nil when the Once fired
 
 	// ForceAttemptHTTP2 controls whether HTTP/2 is enabled when a non-zero
 	// Dial, DialTLS, or DialContext func or TLSClientConfig is provided.
 	// By default, use of any those fields conservatively disables HTTP/2.
 	// To use a custom dialer or TLS config and still attempt HTTP/2
 	// upgrades, set this to true.
-	ForceAttemptHTTP2 bool
+	ForceAttemptHTTP2: boolean
 
 	// HTTP2 configures HTTP/2 connections.
-	HTTP2 *HTTP2Config
+	HTTP2: *HTTP2Config
 
 	// Protocols is the set of protocols supported by the transport.
 	//
@@ -304,34 +310,89 @@ type Transport struct {
 	// If Protocols is nil, the default is usually HTTP/1 only.
 	// If ForceAttemptHTTP2 is true, or if TLSNextProto contains an "h2" entry,
 	// the default is HTTP/1 and HTTP/2.
-	Protocols *Protocols
+	Protocols: *Protocols
 }
 
-func (t *Transport) writeBufferSize() int {
-	if t.WriteBufferSize > 0 {
+export Transport
+
+export Proxy
+
+export OnProxyConnectResponse
+
+export DialContext
+
+export Dial
+
+export DialTLSContext
+
+export DialTLS
+
+export TLSClientConfig
+
+export TLSHandshakeTimeout
+
+export DisableKeepAlives
+
+export DisableCompression
+
+export MaxIdleConns
+
+export MaxIdleConnsPerHost
+
+export MaxConnsPerHost
+
+export IdleConnTimeout
+
+export ResponseHeaderTimeout
+
+export ExpectContinueTimeout
+
+export TLSNextProto
+
+export ProxyConnectHeader
+
+export GetProxyConnectHeader
+
+export MaxResponseHeaderBytes
+
+export WriteBufferSize
+
+export ReadBufferSize
+
+export ForceAttemptHTTP2
+
+export HTTP2
+
+export Protocols
+
+func (t: *Transport) writeBufferSize(): int {
+	if (t.WriteBufferSize > 0) {
 		return t.WriteBufferSize
 	}
 	return 4 << 10
 }
 
-func (t *Transport) readBufferSize() int {
-	if t.ReadBufferSize > 0 {
+func (t: *Transport) readBufferSize(): int {
+	if (t.ReadBufferSize > 0) {
 		return t.ReadBufferSize
 	}
 	return 4 << 10
 }
 
-func (t *Transport) maxHeaderResponseSize() int64 {
-	if t.MaxResponseHeaderBytes > 0 {
+func (t: *Transport) maxHeaderResponseSize(): int64 {
+	if (t.MaxResponseHeaderBytes > 0) {
 		return t.MaxResponseHeaderBytes
 	}
 	return 10 << 20 // conservative default; same as http2
 }
 
 // Clone returns a deep copy of t's exported fields.
-func (t *Transport) Clone() *Transport {
+
+export Clone
+
+func (t: *Transport) Clone(): *Transport {
 	t.nextProtoOnce.Do(t.onceSetNextProtoDefaults)
-	t2 := &Transport{
+	var t2 = &Transport{
 		Proxy:                  t.Proxy,
 		OnProxyConnectResponse: t.OnProxyConnectResponse,
 		DialContext:            t.DialContext,
@@ -354,21 +415,21 @@ func (t *Transport) Clone() *Transport {
 		WriteBufferSize:        t.WriteBufferSize,
 		ReadBufferSize:         t.ReadBufferSize,
 	}
-	if t.TLSClientConfig != nil {
+	if (t.TLSClientConfig != null) {
 		t2.TLSClientConfig = t.TLSClientConfig.Clone()
 	}
-	if t.HTTP2 != nil {
+	if (t.HTTP2 != null) {
 		t2.HTTP2 = &HTTP2Config{}
-		*t2.HTTP2 = *t.HTTP2
+		(*t2.HTTP2) = (*t.HTTP2)
 	}
-	if t.Protocols != nil {
+	if (t.Protocols != null) {
 		t2.Protocols = &Protocols{}
-		*t2.Protocols = *t.Protocols
+		(*t2.Protocols) = (*t.Protocols)
 	}
-	if !t.tlsNextProtoWasNil {
-		npm := maps.Clone(t.TLSNextProto)
-		if npm == nil {
-			npm = make(map[string]func(authority string, c *tls.Conn) RoundTripper)
+	if (!t.tlsNextProtoWasNil) {
+		var npm = maps.Clone(t.TLSNextProto)
+		if (npm == null) {
+			npm = make(map[string]func(authority: string, c: *tls.Conn): RoundTripper)
 		}
 		t2.TLSNextProto = npm
 	}
@@ -388,74 +449,80 @@ type closeIdleConnectionser interface {
 	CloseIdleConnections()
 }
 
-func (t *Transport) hasCustomTLSDialer() bool {
-	return t.DialTLS != nil || t.DialTLSContext != nil
+func (t: *Transport) hasCustomTLSDialer(): boolean {
+	return t.DialTLS != null || t.DialTLSContext != null
 }
 
 var http2client = gkdebug.New("http2client")
 
 // onceSetNextProtoDefaults initializes TLSNextProto.
 // It must be called via t.nextProtoOnce.Do.
-func (t *Transport) onceSetNextProtoDefaults() {
-	t.tlsNextProtoWasNil = (t.TLSNextProto == nil)
-	if http2client.Value() == "0" {
+
+func (t: *Transport) onceSetNextProtoDefaults() {
+	t.tlsNextProtoWasNil = (t.TLSNextProto == null)
+	if (http2client.Value() == "0") {
 		http2client.IncNonDefault()
 		return
 	}
-
 	// If they've already configured http2 with
 	// golang.org/x/net/http2 instead of the bundled copy, try to
 	// get at its http2.Transport value (via the "https"
 	// altproto map) so we can call CloseIdleConnections on it if
 	// requested. (Issue 22891)
-	altProto, _ := t.altProto.Load().(map[string]RoundTripper)
-	if rv := reflect.ValueOf(altProto["https"]); rv.IsValid() && rv.Type().Kind() == reflect.Struct && rv.Type().NumField() == 1 {
-		if v := rv.Field(0); v.CanInterface() {
-			if h2i, ok := v.Interface().(closeIdleConnectionser); ok {
+	var altProto, _ = t.altProto.Load().(map[string]RoundTripper)
+	var rv = reflect.ValueOf(altProto["https"])
+	if (rv.IsValid() && rv.Type().Kind() == reflect.Struct && rv.Type().NumField() == 1) {
+		var v = rv.Field(0)
+		if (v.CanInterface()) {
+			var h2i, ok = v.Interface().(closeIdleConnectionser)
+			if (ok) {
 				t.closeIdleFunc = h2i
 				return
 			}
 		}
 	}
-
-	if _, ok := t.TLSNextProto["h2"]; ok {
+	var _, ok = t.TLSNextProto["h2"]
+	if (ok) {
 		// There's an existing HTTP/2 implementation installed.
 		return
 	}
-	protocols := t.protocols()
-	if !protocols.HTTP2() && !protocols.UnencryptedHTTP2() {
+	var protocols = t.protocols()
+	if (!protocols.HTTP2() && !protocols.UnencryptedHTTP2()) {
 		return
 	}
-	if omitHTTP2Client {
+	if (omitHTTP2Client) {
 		return
 	}
-
 	t.configureHTTP2(protocols)
 }
 
-func (t *Transport) protocols() Protocols {
-	if t.Protocols != nil {
+func (t: *Transport) protocols(): Protocols {
+	if (t.Protocols != null) {
 		return *t.Protocols // user-configured set
 	}
-	var p Protocols
+	var p: Protocols
 	p.SetHTTP1(true) // default always includes HTTP/1
-	switch {
-	case t.TLSNextProto != nil:
+	switch () {
+	case t.TLSNextProto != null: {
 		// Setting TLSNextProto to an empty map is a documented way
 		// to disable HTTP/2 on a Transport.
-		if t.TLSNextProto["h2"] != nil {
+		if (t.TLSNextProto["h2"] != null) {
 			p.SetHTTP2(true)
 		}
-	case !t.ForceAttemptHTTP2 && (t.TLSClientConfig != nil || t.Dial != nil || t.DialContext != nil || t.hasCustomTLSDialer()):
+	}
+	case !t.ForceAttemptHTTP2 && (t.TLSClientConfig != null || t.Dial != null || t.DialContext != null || t.hasCustomTLSDialer()): {
 		// Be conservative and don't automatically enable
 		// http2 if they've specified a custom TLS config or
 		// custom dialers. Let them opt-in themselves via
 		// Transport.Protocols.SetHTTP2(true) so we don't surprise them
 		// by modifying their tls.Config. Issue 14275.
 		// However, if ForceAttemptHTTP2 is true, it overrides the above checks.
-	case http2client.Value() == "0":
-	default:
+	}
+	case http2client.Value() == "0": {
+	}
+	default: {
 		p.SetHTTP2(true)
+	}
 	}
 	return p
 }
@@ -477,43 +544,53 @@ func (t *Transport) protocols() Protocols {
 //
 // As a special case, if req.URL.Host is "localhost" or a loopback address
 // (with or without a port number), then a nil URL and nil error will be returned.
-func ProxyFromEnvironment(req *Request) (*url.URL, error) {
+
+export ProxyFromEnvironment
+
+func ProxyFromEnvironment(req: *Request): (out: *url.URL, err: error) {
 	return envProxyFunc()(req.URL)
 }
 
 // ProxyURL returns a proxy function (for use in a [Transport])
 // that always returns the same URL.
-func ProxyURL(fixedURL *url.URL) func(*Request) (*url.URL, error) {
-	return func(*Request) (*url.URL, error) {
-		return fixedURL, nil
+
+export ProxyURL
+
+func ProxyURL(fixedURL: *url.URL): func(req: *Request): (out: *url.URL, err: error) {
+	return func(req: *Request): (out: *url.URL, err: error) {
+		return fixedURL, null
 	}
 }
 
-// transportRequest is a wrapper around a *Request that adds
+// TransportRequest is a wrapper around a *Request that adds
 // optional extra headers to write and stores any error to return
 // from roundTrip.
-type transportRequest struct {
-	*Request                        // original request, not to be mutated
-	extra    Header                 // extra headers to write, or nil
-	trace    *httptrace.ClientTrace // optional
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported TransportRequest type, as before the migration. Embedding has no native
+// spelling, so the embedded *Request is an explicit Request field.
 
-	ctx    context.Context // canceled when we are done with the request
-	cancel context.CancelCauseFunc
+interface TransportRequest {
+	Request: *Request // original request, not to be mutated
+	extra: Header // extra headers to write, or nil
+	trace: *httptrace.ClientTrace // optional
 
-	mu  sync.Mutex // guards err
-	err error      // first setError value for mapRoundTripError to consider
+	ctx: context.Context // canceled when we are done with the request
+	cancel: context.CancelCauseFunc
+
+	mu: sync.Mutex // guards err
+	err: error // first setError value for mapRoundTripError to consider
 }
 
-func (tr *transportRequest) extraHeaders() Header {
-	if tr.extra == nil {
+func (tr: *TransportRequest) extraHeaders(): Header {
+	if (tr.extra == null) {
 		tr.extra = make(Header)
 	}
 	return tr.extra
 }
 
-func (tr *transportRequest) setError(err error) {
+func (tr: *TransportRequest) setError(err: error) {
 	tr.mu.Lock()
-	if tr.err == nil {
+	if (tr.err == null) {
 		tr.err = err
 	}
 	tr.mu.Unlock()
@@ -521,8 +598,9 @@ func (tr *transportRequest) setError(err error) {
 
 // useRegisteredProtocol reports whether an alternate protocol (as registered
 // with Transport.RegisterProtocol) should be respected for this request.
-func (t *Transport) useRegisteredProtocol(req *Request) bool {
-	if req.URL.Scheme == "https" && req.requiresHTTP1() {
+
+func (t: *Transport) useRegisteredProtocol(req: *Request): boolean {
+	if (req.URL.Scheme == "https" && req.requiresHTTP1()) {
 		// If this request requires HTTP/1, don't use the
 		// "https" alternate protocol, which is used by the
 		// HTTP/2 code to take over requests if there's an
@@ -535,11 +613,12 @@ func (t *Transport) useRegisteredProtocol(req *Request) bool {
 // alternateRoundTripper returns the alternate RoundTripper to use
 // for this request if the Request's URL scheme requires one,
 // or nil for the normal case of using the Transport.
-func (t *Transport) alternateRoundTripper(req *Request) RoundTripper {
-	if !t.useRegisteredProtocol(req) {
-		return nil
+
+func (t: *Transport) alternateRoundTripper(req: *Request): RoundTripper {
+	if (!t.useRegisteredProtocol(req)) {
+		return null
 	}
-	if req.URL.Scheme == "https" && t.h2Config != nil && t.h2Config.ExternalRoundTrip() {
+	if (req.URL.Scheme == "https" && t.h2Config != null && t.h2Config.ExternalRoundTrip()) {
 		// This Transport has been configured to use an x/net/http2 Transport
 		// with a user-provided ClientConnPool. We're going to pass off the
 		// RoundTrip to x/net/http2 so it can use that pool.
@@ -548,25 +627,28 @@ func (t *Transport) alternateRoundTripper(req *Request) RoundTripper {
 		// to continue supporting any users who are using it.
 		return t.h2Config
 	}
-	altProto, _ := t.altProto.Load().(map[string]RoundTripper)
+	var altProto, _ = t.altProto.Load().(map[string]RoundTripper)
 	return altProto[req.URL.Scheme]
 }
 
-func validateTrailers(hdrs Header) string {
+func validateTrailers(hdrs: Header): string {
 	return validateHeaderFields(hdrs, false)
 }
 
-func validateHeadersWithProtocol(hdrs Header) string {
+func validateHeadersWithProtocol(hdrs: Header): string {
 	return validateHeaderFields(hdrs, true)
 }
 
-func validateHeaderFields(hdrs Header, allowProtocol bool) string {
-	for k, vv := range hdrs {
-		if !httpguts.ValidHeaderFieldName(k) && !(allowProtocol && k == ":protocol") {
+func validateHeaderFields(hdrs: Header, allowProtocol: boolean): string {
+	var k: string
+	var vv: []string
+	for (k, vv = range hdrs) {
+		if (!httpguts.ValidHeaderFieldName(k) && !(allowProtocol && k == ":protocol")) {
 			return fmt.Sprintf("field name %q", k)
 		}
-		for _, v := range vv {
-			if !httpguts.ValidHeaderFieldValue(v) {
+		var v: string
+		for (_, v = range vv) {
+			if (!httpguts.ValidHeaderFieldValue(v)) {
 				// Don't include the value in the error,
 				// because it may be sensitive.
 				return fmt.Sprintf("field value for %q", k)
@@ -577,114 +659,124 @@ func validateHeaderFields(hdrs Header, allowProtocol bool) string {
 }
 
 // roundTrip implements a RoundTripper over HTTP.
-func (t *Transport) roundTrip(req *Request) (_ *Response, err error) {
-	t.nextProtoOnce.Do(t.onceSetNextProtoDefaults)
-	ctx := req.Context()
 
-	if req.URL == nil {
+func (t: *Transport) roundTrip(req: *Request): (_: *Response, err: error) {
+	t.nextProtoOnce.Do(t.onceSetNextProtoDefaults)
+	var ctx = req.Context()
+	if (req.URL == null) {
 		req.closeBody()
-		return nil, errors.New("http: nil Request.URL")
+		return null, errors.New("http: nil Request.URL")
 	}
-	if req.Header == nil {
+	if (req.Header == null) {
 		req.closeBody()
-		return nil, errors.New("http: nil Request.Header")
+		return null, errors.New("http: nil Request.Header")
 	}
-	scheme := req.URL.Scheme
-	isHTTP := scheme == "http" || scheme == "https"
-	if isHTTP {
+	var scheme = req.URL.Scheme
+	var isHTTP = scheme == "http" || scheme == "https"
+	if (isHTTP) {
 		// Validate the outgoing headers. Permit the :protocol pseudo-header
 		// used by extended CONNECT requests over HTTP/2 and HTTP/3.
-		if err := validateHeadersWithProtocol(req.Header); err != "" {
+		var err = validateHeadersWithProtocol(req.Header)
+		if (err != "") {
 			req.closeBody()
-			return nil, fmt.Errorf("net/http: invalid header %s", err)
+			return null, fmt.Errorf("net/http: invalid header %s", err)
 		}
-
 		// Validate the outgoing trailers too.
-		if err := validateTrailers(req.Trailer); err != "" {
+		err = validateTrailers(req.Trailer)
+		if (err != "") {
 			req.closeBody()
-			return nil, fmt.Errorf("net/http: invalid trailer %s", err)
+			return null, fmt.Errorf("net/http: invalid trailer %s", err)
 		}
 	}
-
-	origReq := req
+	var origReq = req
 	req = setupRewindBody(req)
-
-	retry := 0
-	if altRT := t.alternateRoundTripper(req); altRT != nil {
-		if resp, err := altRT.RoundTrip(req); err != ErrSkipAltProtocol {
+	var retry = 0
+	var altRT = t.alternateRoundTripper(req)
+	if (altRT != null) {
+		var resp, err = altRT.RoundTrip(req)
+		if (err != ErrSkipAltProtocol) {
 			return resp, err
 		}
 		req, err = rewindBody(req)
-		if err != nil {
-			return nil, err
+		if (err != null) {
+			return null, err
 		}
 	}
-	if !isHTTP {
+	if (!isHTTP) {
 		req.closeBody()
-		return nil, badStringError("unsupported protocol scheme", scheme)
+		return null, badStringError("unsupported protocol scheme", scheme)
 	}
-	if req.Method != "" && !validMethod(req.Method) {
+	if (req.Method != "" && !validMethod(req.Method)) {
 		req.closeBody()
-		return nil, fmt.Errorf("net/http: invalid method %q", req.Method)
+		return null, fmt.Errorf("net/http: invalid method %q", req.Method)
 	}
-	if req.URL.Host == "" {
+	if (req.URL.Host == "") {
 		req.closeBody()
-		return nil, errors.New("http: no Host in request URL")
+		return null, errors.New("http: no Host in request URL")
 	}
-
 	// Transport request context.
 	//
 	// RoundTrip cancels this context before returning.
-	// On the HTTP/1 path, persistConn.RoundTrip creates its own context
-	// that persistConn.readLoop cancels after reading the response body.
-	ctx, cancel := context.WithCancelCause(req.Context())
-
+	// On the HTTP/1 path, PersistConn.RoundTrip creates its own context
+	// that PersistConn.readLoop cancels after reading the response body.
+	var cancel: context.CancelCauseFunc
+	ctx, cancel = context.WithCancelCause(req.Context())
 	// Convert Request.Cancel into context cancellation.
-	if origReq.Cancel != nil {
+	if (origReq.Cancel != null) {
 		go awaitLegacyCancel(ctx, cancel, origReq)
 	}
-
+	// Convert Transport.CancelRequest into context cancellation,
+	// but only when GKDEBUG=httptransportcancelrequest=1.
+	// Migration note: ported from the newer upstream source in the
+	// distribution tree, which the src tree had not yet picked up.
+	if (httptransportcancelrequest.Value() == "1") {
+		cancel = t.prepareTransportCancel(origReq, cancel)
+	}
 	defer func() {
-		if err != nil {
+		if (cancel == null) {
+			return
+		}
+		if (err != null) {
 			cancel(err)
 		} else {
 			cancel(errRequestDone)
 		}
 	}()
-
-	for {
+	for () {
 		select {
-		case <-ctx.Done():
+		case <-ctx.Done(): {
 			req.closeBody()
-			return nil, context.Cause(ctx)
-		default:
+			return null, context.Cause(ctx)
 		}
-
-		cm, err := t.connectMethodForRequest(req)
-		if err != nil {
+		default: {
+		}
+		}
+		var cm, err = t.connectMethodForRequest(req)
+		if (err != null) {
 			req.closeBody()
-			return nil, err
+			return null, err
 		}
-
 		// Get the cached or newly-created connection to either the
 		// host (for http or https), the http proxy, or the http proxy
 		// pre-CONNECTed to https server. In any case, we'll be ready
 		// to send it requests.
-		pconn, canRetry, err := t.getConn(ctx, cm, req.wantsClose())
-		if err != nil {
+		var pconn: *PoolConn
+		var canRetry: boolean
+		pconn, canRetry, err = t.getConn(ctx, cm, req.wantsClose())
+		if (err != null) {
 			req.closeBody()
-			return nil, err
+			return null, err
 		}
-
-		resp, err := pconn.cc.RoundTrip(req)
-		if err == nil {
+		var resp: *Response
+		resp, err = pconn.cc.RoundTrip(req)
+		if (err == null) {
 			resp.Request = origReq
-			return resp, nil
+			return resp, null
 		}
-
 		// Failed. Clean up and determine whether to retry.
-		var shouldRetry, backoff bool
-		if http2isNoCachedConnError(err) {
+		var shouldRetry: boolean
+		var backoff: boolean
+		if (http2isNoCachedConnError(err)) {
 			// Don't do backoff, because the request was never sent.
 			shouldRetry = true
 			backoff = false
@@ -692,79 +784,92 @@ func (t *Transport) roundTrip(req *Request) (_ *Response, err error) {
 		} else {
 			shouldRetry, backoff = shouldRetryRequest(retry, canRetry, req, err)
 		}
-		if !shouldRetry {
+		if (!shouldRetry) {
 			// Issue 16465: return underlying net.Conn.Read error from peek,
 			// as we've historically done.
-			if e, ok := err.(nothingWrittenError); ok {
-				err = e.error
+			var nothingErr, isNothingErr = err.(NothingWrittenError)
+			if (isNothingErr) {
+				err = nothingErr.error
 			}
-			if e, ok := err.(transportReadFromServerError); ok {
-				err = e.err
+			var readErr, isReadErr = err.(TransportReadFromServerError)
+			if (isReadErr) {
+				err = readErr.err
 			}
-			if b, ok := req.Body.(*readTrackingBody); ok && !b.didClose.Load() {
+			var b, isTrackingBody = req.Body.(*ReadTrackingBody)
+			if (isTrackingBody && !b.didClose.Load()) {
 				// Issue 49621: Close the request body if pconn.roundTrip
 				// didn't do so already. This can happen if the pconn
 				// write loop exits without reading the write request.
 				req.closeBody()
 			}
-			return nil, err
+			return null, err
 		}
 		testHookRoundTripRetried()
-
 		// Rewind the body if we're able to.
 		req, err = rewindBody(req)
-		if err != nil {
-			return nil, err
+		if (err != null) {
+			return null, err
 		}
-
-		if !backoff {
+		if (!backoff) {
 			continue
 		}
-		if pconn.cc.Proto() == 2 && retry > 0 {
+		if (pconn.cc.Proto() >= 2 && retry > 0) {
 			// After the first retry, do exponential backoff with 10% jitter.
-			backoff := float64(uint(1) << (uint(retry) - 1))
+			var backoff = float64(uint(1) << (uint(retry) - 1))
 			backoff += backoff * (0.1 * rand.Float64())
-			d := time.Duration(float64(time.Second) * backoff)
+			var d = time.Duration(float64(time.Second) * backoff)
 			select {
-			case <-time.After(d):
-			case <-ctx.Done():
+			case <-time.After(d): {
+			}
+			case <-ctx.Done(): {
 				req.closeBody()
-				return nil, context.Cause(ctx)
+				return null, context.Cause(ctx)
+			}
 			}
 		}
 		retry++
 	}
 }
 
-func http2isNoCachedConnError(err error) bool {
-	_, ok := err.(interface{ IsHTTP2NoCachedConnError() })
+func http2isNoCachedConnError(err: error): boolean {
+	var _, ok = err.(interface{ IsHTTP2NoCachedConnError() })
 	return ok
 }
 
-func awaitLegacyCancel(ctx context.Context, cancel context.CancelCauseFunc, req *Request) {
+func awaitLegacyCancel(ctx: context.Context, cancel: context.CancelCauseFunc, req: *Request) {
 	select {
-	case <-req.Cancel:
+	case <-req.Cancel: {
 		cancel(errRequestCanceled)
-	case <-ctx.Done():
+	}
+	case <-ctx.Done(): {
+	}
 	}
 }
 
 var errCannotRewind = errors.New("net/http: cannot rewind body after connection loss")
 
-type readTrackingBody struct {
-	io.ReadCloser
-	didRead  bool // not atomic.Bool because only one goroutine (the user's) should be accessing
-	didClose atomic.Bool
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported readTrackingBody type, as before the migration. Embedding has no native
+// spelling, so the embedded io.ReadCloser is an explicit ReadCloser field.
+
+interface ReadTrackingBody {
+	ReadCloser: io.ReadCloser
+	didRead: boolean // not atomic.Bool because only one goroutine (the user's) should be accessing
+	didClose: atomic.Bool
 }
 
-func (r *readTrackingBody) Read(data []byte) (int, error) {
+export Read
+
+func (r: *ReadTrackingBody) Read(data: []byte): (n: int, err: error) {
 	r.didRead = true
 	return r.ReadCloser.Read(data)
 }
 
-func (r *readTrackingBody) Close() error {
-	if !r.didClose.CompareAndSwap(false, true) {
-		return nil
+export Close
+
+func (r: *ReadTrackingBody) Close(): error {
+	if (!r.didClose.CompareAndSwap(false, true)) {
+		return null
 	}
 	return r.ReadCloser.Close()
 }
@@ -773,12 +878,13 @@ func (r *readTrackingBody) Close() error {
 // that can report whether the body needs rewinding.
 // This lets rewindBody avoid an error result when the request
 // does not have GetBody but the body hasn't been read at all yet.
-func setupRewindBody(req *Request) *Request {
-	if req.Body == nil || req.Body == NoBody {
+
+func setupRewindBody(req: *Request): *Request {
+	if (req.Body == null || req.Body == NoBody) {
 		return req
 	}
-	newReq := *req
-	newReq.Body = &readTrackingBody{ReadCloser: req.Body}
+	var newReq = *req
+	newReq.Body = &ReadTrackingBody{ReadCloser: req.Body}
 	return &newReq
 }
 
@@ -786,33 +892,36 @@ func setupRewindBody(req *Request) *Request {
 // It returns req unmodified if the body does not need rewinding.
 // rewindBody takes care of closing req.Body when appropriate
 // (in all cases except when rewindBody returns req unmodified).
-func rewindBody(req *Request) (rewound *Request, err error) {
-	if req.Body == nil || req.Body == NoBody || (!req.Body.(*readTrackingBody).didRead && !req.Body.(*readTrackingBody).didClose.Load()) {
-		return req, nil // nothing to rewind
+
+func rewindBody(req: *Request): (rewound: *Request, err: error) {
+	if (req.Body == null || req.Body == NoBody || (!req.Body.(*ReadTrackingBody).didRead && !req.Body.(*ReadTrackingBody).didClose.Load())) {
+		return req, null // nothing to rewind
 	}
-	if !req.Body.(*readTrackingBody).didClose.Load() {
+	if (!req.Body.(*ReadTrackingBody).didClose.Load()) {
 		req.closeBody()
 	}
-	if req.GetBody == nil {
-		return nil, errCannotRewind
+	if (req.GetBody == null) {
+		return null, errCannotRewind
 	}
-	body, err := req.GetBody()
-	if err != nil {
-		return nil, err
+	var body: io.ReadCloser
+	body, err = req.GetBody()
+	if (err != null) {
+		return null, err
 	}
-	newReq := *req
-	newReq.Body = &readTrackingBody{ReadCloser: body}
-	return &newReq, nil
+	var newReq = *req
+	newReq.Body = &ReadTrackingBody{ReadCloser: body}
+	return &newReq, null
 }
 
 // shouldRetryRequest reports whether we should retry sending a failed
 // HTTP request on a new connection. The non-nil input error is the
 // error from roundTrip.
-func shouldRetryRequest(retry int, canRetry bool, req *Request, err error) (shouldRetry, backoff bool) {
-	if retry > 6 {
+
+func shouldRetryRequest(retry: int, canRetry: boolean, req: *Request, err: error): (shouldRetry: boolean, backoff: boolean) {
+	if (retry > 6) {
 		return false, false
 	}
-	if http2isNoCachedConnError(err) {
+	if (http2isNoCachedConnError(err)) {
 		// Issue 16582: if the user started a bunch of
 		// requests at once, they can all pick the same conn
 		// and violate the server's max concurrent streams.
@@ -821,20 +930,21 @@ func shouldRetryRequest(retry int, canRetry bool, req *Request, err error) (shou
 		// this request.
 		return true, false
 	}
-	if err == errMissingHost {
+	if (err == errMissingHost) {
 		// User error.
 		return false, false
 	}
-	if e, ok := errors.AsType[internal.RetryableError](err); ok {
+	var e, ok = errors.AsType[internal.RetryableError](err)
+	if (ok) {
 		// This request was never processed by a server, and may be retried.
 		// This comes before the fresh-connection check, because this includes
-		// cases such as an HTTP/2 server sending a GKAWAY for the first batch
+		// cases such as an HTTP/2 server sending a GOAWAY for the first batch
 		// of requests sent to it (perhaps because it started shutting down just
 		// as we contacted it, or because we sent requests in excess of its concurrency
 		// limit before processing its initial SETTINGS frame).
 		return true, e.Backoff
 	}
-	if !canRetry {
+	if (!canRetry) {
 		// This was a fresh connection. There's no reason the server
 		// should've hung up on us.
 		//
@@ -844,21 +954,23 @@ func shouldRetryRequest(retry int, canRetry bool, req *Request, err error) (shou
 		// our request (as opposed to sending an error).
 		return false, false
 	}
-	if _, ok := err.(nothingWrittenError); ok {
+	_, ok = err.(NothingWrittenError)
+	if (ok) {
 		// We never wrote anything, so it's safe to retry, if there's no body or we
 		// can "rewind" the body with GetBody.
-		return req.outgoingLength() == 0 || req.GetBody != nil, false
+		return req.outgoingLength() == 0 || req.GetBody != null, false
 	}
-	if !req.isReplayable() {
+	if (!req.isReplayable()) {
 		// Don't retry non-idempotent requests.
 		return false, false
 	}
-	if _, ok := err.(transportReadFromServerError); ok {
+	_, ok = err.(TransportReadFromServerError)
+	if (ok) {
 		// We got some non-EOF net.Conn.Read failure reading
 		// the 1st response byte from the server.
 		return true, false
 	}
-	if err == errServerClosedIdle {
+	if (err == errServerClosedIdle) {
 		// The server replied with io.EOF while we were trying to
 		// read the response. Probably an unfortunately keep-alive
 		// timeout, just as the client was writing a request.
@@ -870,6 +982,8 @@ func shouldRetryRequest(retry int, canRetry bool, req *Request, err error) (shou
 // ErrSkipAltProtocol is a sentinel error value defined by Transport.RegisterProtocol.
 var ErrSkipAltProtocol = internal.ErrSkipAltProtocol
 
+export ErrSkipAltProtocol
+
 // RegisterProtocol registers a new protocol with scheme.
 // The [Transport] will pass requests using the given scheme to rt.
 // It is rt's responsibility to simulate HTTP request semantics.
@@ -880,87 +994,136 @@ var ErrSkipAltProtocol = internal.ErrSkipAltProtocol
 // If rt.RoundTrip returns [ErrSkipAltProtocol], the Transport will
 // handle the [Transport.RoundTrip] itself for that one request, as if the
 // protocol were not registered.
-func (t *Transport) RegisterProtocol(scheme string, rt RoundTripper) {
-	if err := t.registerProtocol(scheme, rt); err != nil {
+
+export RegisterProtocol
+
+func (t: *Transport) RegisterProtocol(scheme: string, rt: RoundTripper) {
+	var err = t.registerProtocol(scheme, rt)
+	if (err != null) {
 		panic(err)
 	}
 }
 
-func (t *Transport) registerProtocol(scheme string, rt RoundTripper) error {
+func (t: *Transport) registerProtocol(scheme: string, rt: RoundTripper): error {
 	t.altMu.Lock()
 	defer t.altMu.Unlock()
-
-	if scheme == "http/2" {
-		if t.h2Config != nil {
+	if (scheme == "http/2") {
+		if (t.h2Config != null) {
 			panic("http: HTTP/2 Transport already registered")
 		}
-		var ok bool
-		if t.h2Config, ok = rt.(http2ExternalTransportConfig); !ok {
+		var ok: boolean
+		t.h2Config, ok = rt.(http2ExternalTransportConfig)
+		if (!ok) {
 			panic("http: HTTP/2 configuration does not implement ExternalTransportConfig")
 		}
 		t.registerHTTP2Config()
 	}
-
-	if scheme == "http/3" {
-		if t.h3Transport != nil {
+	if (scheme == "http/3") {
+		if (t.h3Transport != null) {
 			panic("http: HTTP/3 Transport already registered")
 		}
-		var ok bool
-		if t.h3Transport, ok = rt.(http3Transport); !ok {
+		var ok: boolean
+		t.h3Transport, ok = rt.(http3Transport)
+		if (!ok) {
 			panic("http: HTTP/3 RoundTripper does not implement DialClientConn")
 		}
 		// Notify the HTTP/3 transport of successful registration.
 		// (Since RegisterProtocol doesn't return anything, we call a method here.)
-		if r, ok := rt.(interface {
-			Registered(*Transport)
-		}); ok {
+		var r, registeredOk = rt.(interface {
+			Registered(t: *Transport)
+		})
+		if (registeredOk) {
 			r.Registered(t)
 		}
-		return nil
+		return null
 	}
-
-	oldMap, _ := t.altProto.Load().(map[string]RoundTripper)
-	if _, exists := oldMap[scheme]; exists {
+	var oldMap, _ = t.altProto.Load().(map[string]RoundTripper)
+	var _, exists = oldMap[scheme]
+	if (exists) {
 		return errors.New("protocol " + scheme + " already registered")
 	}
-	newMap := maps.Clone(oldMap)
-	if newMap == nil {
+	var newMap = maps.Clone(oldMap)
+	if (newMap == null) {
 		newMap = make(map[string]RoundTripper)
 	}
 	newMap[scheme] = rt
 	t.altProto.Store(newMap)
-	return nil
+	return null
 }
 
 // CloseIdleConnections closes any connections which were previously
 // connected from previous requests but are now sitting idle in
 // a "keep-alive" state. It does not interrupt any connections currently
 // in use.
-func (t *Transport) CloseIdleConnections() {
+
+export CloseIdleConnections
+
+func (t: *Transport) CloseIdleConnections() {
 	t.nextProtoOnce.Do(t.onceSetNextProtoDefaults)
-
 	t.poolCloseIdleConnections()
-
 	// Tell various associated transports to close their connections.
-
 	// Probably an older x/net/http2 transport registered via Transport.RegisterProtocol.
 	// This is a legacy path; modern users just use internal/http2.
 	// (Note that we don't use this path when x/net/http2 wraps the net/http transport;
 	// this is supporting pre-wrapping x/net/http2.)
-	if t2 := t.closeIdleFunc; t2 != nil {
+	var t2 = t.closeIdleFunc
+	if (t2 != null) {
 		t2.CloseIdleConnections()
 	}
 	// HTTP/3 transport, probably from internal/http3.
-	if cc, ok := t.h3Transport.(closeIdleConnectionser); ok {
+	var cc, ok = t.h3Transport.(closeIdleConnectionser)
+	if (ok) {
 		cc.CloseIdleConnections()
 	}
 }
 
+// GKDEBUG=httptransportcancelrequest=1 restores Transport.CancelRequest (for now).
+var httptransportcancelrequest = gkdebug.New("httptransportcancelrequest")
+
+// prepareTransportCancel sets up state to convert Transport.CancelRequest into context cancellation.
+
+func (t: *Transport) prepareTransportCancel(req: *Request, origCancel: context.CancelCauseFunc): context.CancelCauseFunc {
+	var cancel = func(err: error) {
+		origCancel(err)
+		t.reqMu.Lock()
+		delete(t.reqCanceler, req)
+		t.reqMu.Unlock()
+	}
+	t.reqMu.Lock()
+	if (t.reqCanceler == null) {
+		t.reqCanceler = make(map[*Request]context.CancelCauseFunc)
+	}
+	t.reqCanceler[req] = cancel
+	t.reqMu.Unlock()
+	return cancel
+}
+
+var cancelRequestOnce: sync.Once
+
 // CancelRequest is obsolete and does nothing.
+//
+// CancelRequest was changed to do nothing in Gecko 1.28.
+// GKDEBUG=httptransportcancelrequest=1 temporarily reenables the pre-Gecko 1.28 behavior
+// of CancelRequest. This GKDEBUG will be removed in a later version of Gecko.
 //
 // Deprecated: Use [NewRequestWithContext] to create a request with a
 // cancelable context instead.
-func (t *Transport) CancelRequest(req *Request) {
+
+export CancelRequest
+
+func (t: *Transport) CancelRequest(req: *Request) {
+	if (httptransportcancelrequest.Value() != "1") {
+		log.Println("net/http: Use of unsupported Transport.CancelRequest. Use NewRequestWithContext instead.")
+		return
+	}
+	t.reqMu.Lock()
+	var cancel = t.reqCanceler[req]
+	delete(t.reqCanceler, req)
+	t.reqMu.Unlock()
+	if (cancel != null) {
+		httptransportcancelrequest.IncNonDefault()
+		cancel(errRequestCanceled)
+	}
 }
 
 //
@@ -968,13 +1131,14 @@ func (t *Transport) CancelRequest(req *Request) {
 //
 
 var (
-	envProxyOnce      sync.Once
-	envProxyFuncValue func(*url.URL) (*url.URL, error)
+	envProxyOnce: sync.Once
+	envProxyFuncValue: func(u: *url.URL): (out: *url.URL, err: error)
 )
 
 // envProxyFunc returns a function that reads the
 // environment variable to determine the proxy address.
-func envProxyFunc() func(*url.URL) (*url.URL, error) {
+
+func envProxyFunc(): func(u: *url.URL): (out: *url.URL, err: error) {
 	envProxyOnce.Do(func() {
 		envProxyFuncValue = httpproxy.FromEnvironment().ProxyFunc()
 	})
@@ -982,15 +1146,16 @@ func envProxyFunc() func(*url.URL) (*url.URL, error) {
 }
 
 // resetProxyConfig is used by tests.
+
 func resetProxyConfig() {
 	envProxyOnce = sync.Once{}
-	envProxyFuncValue = nil
+	envProxyFuncValue = null
 }
 
-func (t *Transport) connectMethodForRequest(req *Request) (cm connectMethod, err error) {
+func (t: *Transport) connectMethodForRequest(req: *Request): (cm: ConnectMethod, err: error) {
 	cm.targetScheme = req.URL.Scheme
 	cm.targetAddr = canonicalAddr(req.URL)
-	if t.Proxy != nil {
+	if (t.Proxy != null) {
 		cm.proxyURL, err = t.Proxy(req)
 	}
 	cm.onlyH1 = req.requiresHTTP1()
@@ -999,13 +1164,15 @@ func (t *Transport) connectMethodForRequest(req *Request) (cm connectMethod, err
 
 // proxyAuth returns the Proxy-Authorization header to set
 // on requests, if applicable.
-func (cm *connectMethod) proxyAuth() string {
-	if cm.proxyURL == nil {
+
+func (cm: *ConnectMethod) proxyAuth(): string {
+	if (cm.proxyURL == null) {
 		return ""
 	}
-	if u := cm.proxyURL.User; u != nil {
-		username := u.Username()
-		password, _ := u.Password()
+	var u = cm.proxyURL.User
+	if (u != null) {
+		var username = u.Username()
+		var password, _ = u.Password()
 		return "Basic " + basicAuth(username, password)
 	}
 	return ""
@@ -1037,18 +1204,28 @@ var (
 // ECONNRESET sort of thing which varies by platform. But it might be
 // the user's custom net.Conn.Read error too, so we carry it along for
 // them to return from Transport.RoundTrip.
-type transportReadFromServerError struct {
-	err error
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported transportReadFromServerError type, as before the migration.
+
+interface TransportReadFromServerError {
+	err: error
 }
 
-func (e transportReadFromServerError) Unwrap() error { return e.err }
+export Unwrap
 
-func (e transportReadFromServerError) Error() string {
+func (e: TransportReadFromServerError) Unwrap(): error {
+	return e.err
+}
+
+export Error
+
+func (e: TransportReadFromServerError) Error(): string {
 	return fmt.Sprintf("net/http: Transport failed to read from server: %v", e.err)
 }
 
-func (t *Transport) maxIdleConnsPerHost() int {
-	if v := t.MaxIdleConnsPerHost; v != 0 {
+func (t: *Transport) maxIdleConnsPerHost(): int {
+	var v = t.MaxIdleConnsPerHost
+	if (v != 0) {
 		return v
 	}
 	return DefaultMaxIdleConnsPerHost
@@ -1056,38 +1233,43 @@ func (t *Transport) maxIdleConnsPerHost() int {
 
 // roundTripDone records that an in-flight request has completed.
 // It returns an error if the connection should now be closed.
-func (pc *persistConn) roundTripDone(trace *httptrace.ClientTrace) error {
-	putIdle := func(err error) {
-		if !pc.isClientConn && trace != nil && trace.PutIdleConn != nil && err != errKeepAlivesDisabled && err != errCloseIdle && !pc.t.closeConnsOnIdle() {
+
+func (pc: *PersistConn) roundTripDone(trace: *httptrace.ClientTrace): error {
+	var putIdle = func(err: error) {
+		if (!pc.isClientConn && trace != null && trace.PutIdleConn != null && err != errKeepAlivesDisabled && err != errCloseIdle && !pc.t.closeConnsOnIdle()) {
 			trace.PutIdleConn(err)
 		}
 	}
-	if err := func() error {
+	var putIdleErr = func(): error {
 		pc.mu.Lock()
 		defer pc.mu.Unlock()
-		if pc.closed != nil {
+		if (pc.closed != null) {
 			return errConnBroken
 		}
-		if !pc.inFlight {
+		if (!pc.inFlight) {
 			panic("pconn is not in flight")
 		}
 		pc.inFlight = false
+		var signal: TransportSignal
 		select {
-		case pc.availch <- struct{}{}:
-		default:
-			panic("unable to make pconn available")
+		case pc.availch <- signal: {
 		}
-		return nil
-	}(); err != nil {
-		putIdle(err)
-		return err
+		default: {
+			panic("unable to make pconn available")
+			}
+		}
+		return null
+	}()
+	if (putIdleErr != null) {
+		putIdle(putIdleErr)
+		return putIdleErr
 	}
-	var err error
-	if pc.internalStateHook != nil {
+	var err: error
+	if (pc.internalStateHook != null) {
 		err = pc.internalStateHook()
 	}
 	putIdle(err)
-	if err != nil {
+	if (err != null) {
 		return err
 	}
 	// The state hook (or another request reusing pc while PutIdleConn ran)
@@ -1097,19 +1279,19 @@ func (pc *persistConn) roundTripDone(trace *httptrace.ClientTrace) error {
 	return pc.closed
 }
 
-var zeroDialer net.Dialer
+var zeroDialer: net.Dialer
 
-func (t *Transport) dial(ctx context.Context, network, addr string) (net.Conn, error) {
-	if t.DialContext != nil {
-		c, err := t.DialContext(ctx, network, addr)
-		if c == nil && err == nil {
+func (t: *Transport) dial(ctx: context.Context, network: string, addr: string): (out: net.Conn, err: error) {
+	if (t.DialContext != null) {
+		var c, err = t.DialContext(ctx, network, addr)
+		if (c == null && err == null) {
 			err = errors.New("net/http: Transport.DialContext hook returned (nil, nil)")
 		}
 		return c, err
 	}
-	if t.Dial != nil {
-		c, err := t.Dial(network, addr)
-		if c == nil && err == nil {
+	if (t.Dial != null) {
+		var c, err = t.Dial(network, addr)
+		if (c == null && err == null) {
 			err = errors.New("net/http: Transport.Dial hook returned (nil, nil)")
 		}
 		return c, err
@@ -1117,403 +1299,418 @@ func (t *Transport) dial(ctx context.Context, network, addr string) (net.Conn, e
 	return zeroDialer.DialContext(ctx, network, addr)
 }
 
-func (t *Transport) customDialTLS(ctx context.Context, network, addr string) (conn net.Conn, err error) {
-	if t.DialTLSContext != nil {
+func (t: *Transport) customDialTLS(ctx: context.Context, network: string, addr: string): (conn: net.Conn, err: error) {
+	if (t.DialTLSContext != null) {
 		conn, err = t.DialTLSContext(ctx, network, addr)
 	} else {
 		conn, err = t.DialTLS(network, addr)
 	}
-	if conn == nil && err == nil {
+	if (conn == null && err == null) {
 		err = errors.New("net/http: Transport.DialTLS or DialTLSContext returned (nil, nil)")
 	}
-	return
+	return conn, err
 }
 
 // getConn dials and creates a new connection to the target as
-// specified in the connectMethod. This includes doing a proxy CONNECT
+// specified in the ConnectMethod. This includes doing a proxy CONNECT
 // and/or setting up TLS. If this doesn't return an error, the connection
 // is ready to write requests to.
-func (t *Transport) getConn(ctx context.Context, cm connectMethod, connClose bool) (_ *poolConn, canRetry bool, err error) {
-	trace := httptrace.ContextClientTrace(ctx)
-	if trace != nil && trace.GetConn != nil {
+
+func (t: *Transport) getConn(ctx: context.Context, cm: ConnectMethod, connClose: boolean): (_: *PoolConn, canRetry: boolean, err: error) {
+	var trace = httptrace.ContextClientTrace(ctx)
+	if (trace != null && trace.GetConn != null) {
 		trace.GetConn(cm.addr())
 	}
-
-	pconn, info, err := t.poolGetConn(ctx, cm, connClose)
-	if err != nil {
-		return nil, false, err
+	var pconn: *PoolConn
+	var info: httptrace.GotConnInfo
+	pconn, info, err = t.poolGetConn(ctx, cm, connClose)
+	if (err != null) {
+		return null, false, err
 	}
 	info.Reused = pconn.reused.Swap(true)
-	if !pconn.isAlt() && trace != nil && trace.GotConn != nil {
+	if (!pconn.isAlt() && trace != null && trace.GotConn != null) {
 		trace.GotConn(info)
 	}
 	canRetry = info.Reused || info.WasIdle
-	return pconn, canRetry, nil
+	return pconn, canRetry, null
 }
 
-func (t *Transport) tlsConfigForDial(host string) (*tls.Config, error) {
-	firstTLSHost, _, err := net.SplitHostPort(host)
-	if err != nil {
-		return nil, err
+func (t: *Transport) tlsConfigForDial(host: string): (out: *tls.Config, err: error) {
+	var firstTLSHost: string
+	firstTLSHost, _, err = net.SplitHostPort(host)
+	if (err != null) {
+		return null, err
 	}
-	cfg := cloneTLSConfig(t.TLSClientConfig)
-	if cfg.ServerName == "" {
+	var cfg = cloneTLSConfig(t.TLSClientConfig)
+	if (cfg.ServerName == "") {
 		cfg.ServerName = firstTLSHost
 	}
-	return cfg, nil
+	return cfg, null
 }
 
 // Add TLS to a persistent connection, i.e. negotiate a TLS session. If pconn is already a TLS
 // tunnel, this function establishes a nested TLS session inside the encrypted channel.
 // The remote endpoint's name may be overridden by TLSClientConfig.ServerName.
-func (pconn *persistConn) addTLS(ctx context.Context, addr string, trace *httptrace.ClientTrace) error {
-	cfg, err := pconn.t.tlsConfigForDial(addr)
-	if err != nil {
+
+func (pconn: *PersistConn) addTLS(ctx: context.Context, addr: string, onlyH1: boolean, trace: *httptrace.ClientTrace): error {
+	var cfg, err = pconn.t.tlsConfigForDial(addr)
+	if (err != null) {
 		pconn.conn.Close()
 		return err
 	}
-	if pconn.cacheKey.onlyH1 {
-		cfg.NextProtos = nil
+	if (pconn.cacheKey.onlyH1 || onlyH1) {
+		cfg.NextProtos = null
 	}
-	plainConn := pconn.conn
-	tlsConn := tls.Client(plainConn, cfg)
-	errc := make(chan error, 2)
-	var timer *time.Timer // for canceling TLS handshake
-	if d := pconn.t.TLSHandshakeTimeout; d != 0 {
+	var plainConn = pconn.conn
+	var tlsConn = tls.Client(plainConn, cfg)
+	var errc = make(chan error, 2)
+	var timer: *time.Timer // for canceling TLS handshake
+	var d = pconn.t.TLSHandshakeTimeout
+	if (d != 0) {
 		timer = time.AfterFunc(d, func() {
-			errc <- tlsHandshakeTimeoutError{}
+			errc <- TlsHandshakeTimeoutError{}
 		})
 	}
 	go func() {
-		if trace != nil && trace.TLSHandshakeStart != nil {
+		if (trace != null && trace.TLSHandshakeStart != null) {
 			trace.TLSHandshakeStart()
 		}
-		err := tlsConn.HandshakeContext(ctx)
-		if timer != nil {
+		var err = tlsConn.HandshakeContext(ctx)
+		if (timer != null) {
 			timer.Stop()
 		}
 		errc <- err
 	}()
-	if err := <-errc; err != nil {
+	err = <-errc
+	if (err != null) {
 		plainConn.Close()
-		if err == (tlsHandshakeTimeoutError{}) {
+		if (err == (TlsHandshakeTimeoutError{})) {
 			// Now that we have closed the connection,
 			// wait for the call to HandshakeContext to return.
-			<-errc
+			_ = <-errc
 		}
-		if trace != nil && trace.TLSHandshakeDone != nil {
+		if (trace != null && trace.TLSHandshakeDone != null) {
 			trace.TLSHandshakeDone(tls.ConnectionState{}, err)
 		}
 		return err
 	}
-	cs := tlsConn.ConnectionState()
-	if trace != nil && trace.TLSHandshakeDone != nil {
-		trace.TLSHandshakeDone(cs, nil)
+	var cs = tlsConn.ConnectionState()
+	if (trace != null && trace.TLSHandshakeDone != null) {
+		trace.TLSHandshakeDone(cs, null)
 	}
 	pconn.tlsState = &cs
 	pconn.conn = tlsConn
-	return nil
+	return null
 }
 
 type erringRoundTripper interface {
-	RoundTripErr() error
+	RoundTripErr(): error
 }
 
 var testHookProxyConnectTimeout = context.WithTimeout
 
-func (t *Transport) dialConn(ctx context.Context, cm connectMethod, isClientConn bool, internalStateHook func() error) (_ genericClientConn, err error) {
+func (t: *Transport) dialConn(ctx: context.Context, cm: ConnectMethod, isClientConn: boolean, internalStateHook: func(): error): (_: genericClientConn, err: error) {
 	// TODO: actually support HTTP/3. Among other things:
 	// - make HTTP/3 play well with proxy.
 	// - implement happy eyeball between HTTP/3 and HTTP/1 & HTTP/2.
 	// - clean up the connection pooling logic.
-	if p := t.protocols(); p.http3() {
-		if p.HTTP1() || p.HTTP2() || p.UnencryptedHTTP2() {
-			return nil, errors.New("http: when using HTTP3, Transport.Protocols must contain only HTTP3")
+	var p = t.protocols()
+	if (p.http3()) {
+		if (p.HTTP1() || p.HTTP2() || p.UnencryptedHTTP2()) {
+			return null, errors.New("http: when using HTTP3, Transport.Protocols must contain only HTTP3")
 		}
-		if t.h3Transport == nil {
-			return nil, errors.New("http: Transport.Protocols contains HTTP3, but Transport does not support HTTP/3")
+		if (t.h3Transport == null) {
+			return null, errors.New("http: Transport.Protocols contains HTTP3, but Transport does not support HTTP/3")
 		}
-		tlsConfig, err := t.tlsConfigForDial(cm.addr())
-		if err != nil {
-			return nil, err
+		var tlsConfig, err = t.tlsConfigForDial(cm.addr())
+		if (err != null) {
+			return null, err
 		}
 		tlsConfig.NextProtos = []string{"h3"}
-		rt, err := t.h3Transport.DialClientConn(ctx, cm.addr(), cm.proxyURL, tlsConfig, internalStateHook)
-		if err != nil {
-			return nil, err
+		var rt: RoundTripper
+		rt, err = t.h3Transport.DialClientConn(ctx, cm.addr(), cm.proxyURL, tlsConfig, internalStateHook)
+		if (err != null) {
+			return null, err
 		}
-		return rt.(genericClientConn), nil
+		return rt.(genericClientConn), null
 	}
-
-	// TODO: Don't allocate persistConn until we know that we're using HTTP/1.
-	pconn := &persistConn{
+	// TODO: Don't allocate PersistConn until we know that we're using HTTP/1.
+	var pconn = &PersistConn{
 		t:                 t,
 		cacheKey:          cm.key(),
-		reqch:             make(chan requestAndChan, 1),
-		writech:           make(chan writeRequest, 1),
-		closech:           make(chan struct{}),
+		reqch:             make(chan RequestAndChan, 1),
+		writech:           make(chan WriteRequest, 1),
+		closech:           make(chan TransportSignal),
 		writeErrCh:        make(chan error, 1),
-		writeLoopDone:     make(chan struct{}),
+		writeLoopDone:     make(chan TransportSignal),
 		isClientConn:      isClientConn,
 		internalStateHook: internalStateHook,
 	}
-	trace := httptrace.ContextClientTrace(ctx)
-	wrapErr := func(err error) error {
-		if cm.proxyURL != nil {
+	var trace = httptrace.ContextClientTrace(ctx)
+	var wrapErr = func(err: error): error {
+		if (cm.proxyURL != null) {
 			// Return a typed error, per Issue 16997
 			return &net.OpError{Op: "proxyconnect", Net: "tcp", Err: err}
 		}
 		return err
 	}
-
-	if cc, err := t.http2ExternalDial(ctx, cm, isClientConn, internalStateHook); err != errors.ErrUnsupported {
-		if err != nil {
-			return nil, err
+	var cc, dialErr = t.http2ExternalDial(ctx, cm, isClientConn, internalStateHook)
+	if (dialErr != errors.ErrUnsupported) {
+		if (dialErr != null) {
+			return null, dialErr
 		}
-		return cc, nil
+		return cc, null
 	}
-
-	if cm.scheme() == "https" && t.hasCustomTLSDialer() {
-		var err error
+	if (cm.scheme() == "https" && t.hasCustomTLSDialer()) {
+		var err: error
 		pconn.conn, err = t.customDialTLS(ctx, "tcp", cm.addr())
-		if err != nil {
-			return nil, wrapErr(err)
+		if (err != null) {
+			return null, wrapErr(err)
 		}
 		type connectionStater interface {
-			ConnectionState() tls.ConnectionState
+			ConnectionState(): tls.ConnectionState
 		}
 		type handshaker interface {
-			HandshakeContext(context.Context) error
+			HandshakeContext(ctx: context.Context): error
 		}
-		if cstater, ok := pconn.conn.(connectionStater); ok {
-			if trace != nil && trace.TLSHandshakeStart != nil {
+		var cstater, ok = pconn.conn.(connectionStater)
+		if (ok) {
+			if (trace != null && trace.TLSHandshakeStart != null) {
 				trace.TLSHandshakeStart()
 			}
-			if handshaker, ok := cstater.(handshaker); ok {
+			var handshaker, ok = cstater.(handshaker)
+			if (ok) {
 				// Handshake here, in case DialTLS didn't. TLSNextProto below
 				// depends on it for knowing the connection state.
-				if err := handshaker.HandshakeContext(ctx); err != nil {
+				var err = handshaker.HandshakeContext(ctx)
+				if (err != null) {
 					go pconn.conn.Close()
-					if trace != nil && trace.TLSHandshakeDone != nil {
+					if (trace != null && trace.TLSHandshakeDone != null) {
 						trace.TLSHandshakeDone(tls.ConnectionState{}, err)
 					}
-					return nil, err
+					return null, err
 				}
 			}
-			cs := cstater.ConnectionState()
-			if trace != nil && trace.TLSHandshakeDone != nil {
-				trace.TLSHandshakeDone(cs, nil)
+			var cs = cstater.ConnectionState()
+			if (trace != null && trace.TLSHandshakeDone != null) {
+				trace.TLSHandshakeDone(cs, null)
 			}
 			pconn.tlsState = &cs
 		}
 	} else {
-		conn, err := t.dial(ctx, "tcp", cm.addr())
-		if err != nil {
-			return nil, wrapErr(err)
+		var conn, err = t.dial(ctx, "tcp", cm.addr())
+		if (err != null) {
+			return null, wrapErr(err)
 		}
 		pconn.conn = conn
-		if cm.scheme() == "https" {
-			if err = pconn.addTLS(ctx, cm.addr(), trace); err != nil {
-				return nil, wrapErr(err)
+		if (cm.scheme() == "https") {
+			var onlyH1 = cm.proxyURL != null // don't negotiate HTTP/2 with a proxy
+			err = pconn.addTLS(ctx, cm.addr(), onlyH1, trace)
+			if (err != null) {
+				return null, wrapErr(err)
 			}
 		}
 	}
-
 	// Proxy setup.
-	switch {
-	case cm.proxyURL == nil:
+	switch () {
+	case cm.proxyURL == null: {
 		// Do nothing. Not using a proxy.
-	case cm.proxyURL.Scheme == "socks5" || cm.proxyURL.Scheme == "socks5h":
-		conn := pconn.conn
-		d := socksNewDialer("tcp", conn.RemoteAddr().String())
-		if u := cm.proxyURL.User; u != nil {
-			auth := &socksUsernamePassword{
+	}
+	case cm.proxyURL.Scheme == "socks5" || cm.proxyURL.Scheme == "socks5h": {
+		var conn = pconn.conn
+		var d = socksNewDialer("tcp", conn.RemoteAddr().String())
+		var u = cm.proxyURL.User
+		if (u != null) {
+			var auth = &SocksUsernamePassword{
 				Username: u.Username(),
 			}
 			auth.Password, _ = u.Password()
-			d.AuthMethods = []socksAuthMethod{
+			d.AuthMethods = []SocksAuthMethod{
 				socksAuthMethodNotRequired,
 				socksAuthMethodUsernamePassword,
 			}
 			d.Authenticate = auth.Authenticate
 		}
-		if _, err := d.DialWithConn(ctx, conn, "tcp", cm.targetAddr); err != nil {
+		var _, err = d.DialWithConn(ctx, conn, "tcp", cm.targetAddr)
+		if (err != null) {
 			conn.Close()
-			return nil, err
+			return null, err
 		}
-	case cm.targetScheme == "http":
+	}
+	case cm.targetScheme == "http": {
 		pconn.isProxy = true
-		if pa := cm.proxyAuth(); pa != "" {
-			pconn.mutateHeaderFunc = func(h Header) {
+		var pa = cm.proxyAuth()
+		if (pa != "") {
+			pconn.mutateHeaderFunc = func(h: Header) {
 				h.Set("Proxy-Authorization", pa)
 			}
 		}
-	case cm.targetScheme == "https":
-		conn := pconn.conn
-		var hdr Header
-		if t.GetProxyConnectHeader != nil {
-			var err error
+	}
+	case cm.targetScheme == "https": {
+		var conn = pconn.conn
+		var hdr: Header
+		if (t.GetProxyConnectHeader != null) {
+			var err: error
 			hdr, err = t.GetProxyConnectHeader(ctx, cm.proxyURL, cm.targetAddr)
-			if err != nil {
+			if (err != null) {
 				conn.Close()
-				return nil, err
+				return null, err
 			}
 		} else {
 			hdr = t.ProxyConnectHeader
 		}
-		if hdr == nil {
+		if (hdr == null) {
 			hdr = make(Header)
 		}
-		if pa := cm.proxyAuth(); pa != "" {
+		var pa = cm.proxyAuth()
+		if (pa != "") {
 			hdr = hdr.Clone()
 			hdr.Set("Proxy-Authorization", pa)
 		}
-		connectReq := &Request{
+		var connectReq = &Request{
 			Method: "CONNECT",
 			URL:    &url.URL{Opaque: cm.targetAddr},
 			Host:   cm.targetAddr,
 			Header: hdr,
 		}
-
 		// Set a (long) timeout here to make sure we don't block forever
 		// and leak a goroutine if the connection stops replying after
 		// the TCP connect.
-		connectCtx, cancel := testHookProxyConnectTimeout(ctx, 1*time.Minute)
+		var connectCtx, cancel = testHookProxyConnectTimeout(ctx, 1*time.Minute)
 		defer cancel()
-
-		didReadResponse := make(chan struct{}) // closed after CONNECT write+read is done or fails
+		var didReadResponse = make(chan TransportSignal) // closed after CONNECT write+read is done or fails
 		var (
-			resp *Response
-			err  error // write or read error
+			resp: *Response
+			err: error // write or read error
 		)
 		// Write the CONNECT request & read the response.
 		go func() {
 			defer close(didReadResponse)
 			err = connectReq.Write(conn)
-			if err != nil {
+			if (err != null) {
 				return
 			}
 			// Okay to use and discard buffered reader here, because
 			// TLS server will not speak until spoken to.
-			br := bufio.NewReader(&io.LimitedReader{R: conn, N: t.maxHeaderResponseSize()})
+			var br = bufio.NewReader(&io.LimitedReader{R: conn, N: t.maxHeaderResponseSize()})
 			resp, err = ReadResponse(br, connectReq)
 		}()
 		select {
-		case <-connectCtx.Done():
+		case <-connectCtx.Done(): {
 			conn.Close()
-			<-didReadResponse
-			return nil, connectCtx.Err()
-		case <-didReadResponse:
+			_ = <-didReadResponse
+			return null, connectCtx.Err()
+		}
+		case <-didReadResponse: {
 			// resp or err now set
 		}
-		if err != nil {
-			conn.Close()
-			return nil, err
 		}
-
-		if t.OnProxyConnectResponse != nil {
+		if (err != null) {
+			conn.Close()
+			return null, err
+		}
+		if (t.OnProxyConnectResponse != null) {
 			err = t.OnProxyConnectResponse(ctx, cm.proxyURL, connectReq, resp)
-			if err != nil {
+			if (err != null) {
 				conn.Close()
-				return nil, err
+				return null, err
 			}
 		}
-
-		if resp.StatusCode != 200 {
-			_, text, ok := strings.Cut(resp.Status, " ")
+		if (resp.StatusCode != 200) {
+			var _, text, ok = strings.Cut(resp.Status, " ")
 			conn.Close()
-			if !ok {
-				return nil, errors.New("unknown status code")
+			if (!ok) {
+				return null, errors.New("unknown status code")
 			}
-			return nil, errors.New(text)
+			return null, errors.New(text)
 		}
 	}
-
-	if cm.proxyURL != nil && cm.targetScheme == "https" {
-		if err := pconn.addTLS(ctx, cm.targetAddr, trace); err != nil {
-			return nil, err
+	}
+	if (cm.proxyURL != null && cm.targetScheme == "https") {
+		const onlyH1 = false // HTTP/2 tunneled through a proxy is fine
+		var err = pconn.addTLS(ctx, cm.targetAddr, onlyH1, trace)
+		if (err != null) {
+			return null, err
 		}
 	}
-
-	// Possible unencrypted HTTP/2 with prior knowledge.
-	unencryptedHTTP2 := pconn.tlsState == nil &&
-		t.Protocols != nil &&
-		t.Protocols.UnencryptedHTTP2() &&
-		!t.Protocols.HTTP1()
-
-	http2 := unencryptedHTTP2 ||
-		(pconn.tlsState != nil && pconn.tlsState.NegotiatedProtocol == "h2")
-
-	if http2 && t.h2Transport != nil {
-		// HTTP/2, backed by internal/http2.
-		cc, err := t.http2NewClientConn(pconn.conn, isClientConn, internalStateHook)
-		if err == nil {
-			return cc, nil
+	// Never try to use HTTP/2 on a proxy connection.
+	if (!pconn.isProxy) {
+		// Possible unencrypted HTTP/2 with prior knowledge.
+		var unencryptedHTTP2 = (pconn.tlsState == null &&
+			t.Protocols != null &&
+			t.Protocols.UnencryptedHTTP2() &&
+			!t.Protocols.HTTP1())
+		var http2 = (unencryptedHTTP2 ||
+			(pconn.tlsState != null && pconn.tlsState.NegotiatedProtocol == "h2"))
+		if (http2 && t.h2Transport != null) {
+			// HTTP/2, backed by internal/http2.
+			var cc, err = t.http2NewClientConn(pconn.conn, isClientConn, internalStateHook)
+			if (err == null) {
+				return cc, null
+			}
+			if (err != errors.ErrUnsupported) {
+				return null, err
+			}
 		}
-		if err != errors.ErrUnsupported {
-			return nil, err
+		if (isClientConn && (unencryptedHTTP2 || (pconn.tlsState != null && pconn.tlsState.NegotiatedProtocol == "h2"))) {
+			// NewClientConn, using an HTTP/2 implementation installed via the legacy
+			// RegisterProtocol path. This shouldn't really be used by anything any more.
+			var altProto, _ = t.altProto.Load().(map[string]RoundTripper)
+			var h2, ok = altProto["https"].(newClientConner)
+			if (!ok) {
+				return null, errors.New("http: HTTP/2 implementation does not support NewClientConn (update golang.org/x/net?)")
+			}
+			var stateHook: func()
+			if (internalStateHook != null) {
+				stateHook = func() { internalStateHook() }
+			}
+			var rt, err = h2.NewClientConn(pconn.conn, stateHook)
+			if (err != null) {
+				pconn.conn.Close()
+				return null, err
+			}
+			var cc, ccOk = rt.(externalClientConn)
+			if (!ccOk) {
+				return null, errors.New("http: NewClientConn returned something that is not a ClientConn")
+			}
+			return ExternalHTTP2Conn{cc}, null
 		}
-	}
-
-	if isClientConn && (unencryptedHTTP2 || (pconn.tlsState != nil && pconn.tlsState.NegotiatedProtocol == "h2")) {
-		// NewClientConn, using an HTTP/2 implementation installed via the legacy
-		// RegisterProtocol path. This shouldn't really be used by anything any more.
-		altProto, _ := t.altProto.Load().(map[string]RoundTripper)
-		h2, ok := altProto["https"].(newClientConner)
-		if !ok {
-			return nil, errors.New("http: HTTP/2 implementation does not support NewClientConn (update golang.org/x/net?)")
+		var wrapTLSNextProtoRoundTripper = func(rt: RoundTripper): (out: genericClientConn, err: error) {
+			var e, ok = rt.(erringRoundTripper)
+			if (ok) {
+				// pconn.conn was closed by next (http2configureTransports.upgradeFn).
+				return null, e.RoundTripErr()
+			}
+			return &AltClientConn{rt: rt}, null
 		}
-		var stateHook func()
-		if internalStateHook != nil {
-			stateHook = func() { internalStateHook() }
-		}
-		rt, err := h2.NewClientConn(pconn.conn, stateHook)
-		if err != nil {
-			pconn.conn.Close()
-			return nil, err
-		}
-		cc, ok := rt.(externalClientConn)
-		if !ok {
-			return nil, errors.New("http: NewClientConn returned something that is not a ClientConn")
-		}
-		return externalHTTP2Conn{cc}, nil
-	}
-
-	wrapTLSNextProtoRoundTripper := func(rt RoundTripper) (genericClientConn, error) {
-		if e, ok := rt.(erringRoundTripper); ok {
-			// pconn.conn was closed by next (http2configureTransports.upgradeFn).
-			return nil, e.RoundTripErr()
-		}
-		return &altClientConn{rt: rt}, nil
-	}
-	if unencryptedHTTP2 {
-		// Unencrypted HTTP/2 using the legacy TLSNextProto.
-		next, ok := t.TLSNextProto[nextProtoUnencryptedHTTP2]
-		if !ok {
-			return nil, errors.New("http: Transport does not support unencrypted HTTP/2")
-		}
-		alt := next(cm.targetAddr, unencryptedTLSConn(pconn.conn))
-		return wrapTLSNextProtoRoundTripper(alt)
-	}
-
-	if s := pconn.tlsState; s != nil && s.NegotiatedProtocolIsMutual && s.NegotiatedProtocol != "" {
-		// Encrypted HTTP/2 using the legacy TLSNextProto.
-		tlsConn, tlsConnOK := pconn.conn.(*tls.Conn)
-		if next, ok := t.TLSNextProto[s.NegotiatedProtocol]; tlsConnOK && ok {
-			alt := next(cm.targetAddr, tlsConn)
+		if (unencryptedHTTP2) {
+			// Unencrypted HTTP/2 using the legacy TLSNextProto.
+			var next, ok = t.TLSNextProto[nextProtoUnencryptedHTTP2]
+			if (!ok) {
+				return null, errors.New("http: Transport does not support unencrypted HTTP/2")
+			}
+			var alt = next(cm.targetAddr, unencryptedTLSConn(pconn.conn))
 			return wrapTLSNextProtoRoundTripper(alt)
 		}
+		var s = pconn.tlsState
+		if (s != null && s.NegotiatedProtocolIsMutual && s.NegotiatedProtocol != "") {
+			// Encrypted HTTP/2 using the legacy TLSNextProto.
+			var tlsConn, tlsConnOK = pconn.conn.(*tls.Conn)
+			var next, ok = t.TLSNextProto[s.NegotiatedProtocol]
+			if (tlsConnOK && ok) {
+				var alt = next(cm.targetAddr, tlsConn)
+				return wrapTLSNextProtoRoundTripper(alt)
+			}
+		}
 	}
-
 	// All HTTP/1 connections.
-	pconn.availch = make(chan struct{}, 1)
-	pconn.availch <- struct{}{}
+	pconn.availch = make(chan TransportSignal, 1)
+	pconn.availch <- TransportSignal{}
 	pconn.br = bufio.NewReaderSize(pconn, t.readBufferSize())
-	pconn.bw = bufio.NewWriterSize(persistConnWriter{pconn}, t.writeBufferSize())
-
+	pconn.bw = bufio.NewWriterSize(PersistConnWriter{pconn}, t.writeBufferSize())
 	go pconn.readLoop()
 	go pconn.writeLoop()
-	return pconn, nil
+	return pconn, null
 }
 
 // persistConnWriter is the io.Writer written to by pc.bw.
@@ -1522,33 +1719,41 @@ func (t *Transport) dialConn(ctx context.Context, cm connectMethod, isClientConn
 // the wire.
 // This is exactly 1 pointer field wide so it can go into an interface
 // without allocation.
-type persistConnWriter struct {
-	pc *persistConn
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported persistConnWriter type, as before the migration.
+
+interface PersistConnWriter {
+	pc: *PersistConn
 }
 
-func (w persistConnWriter) Write(p []byte) (n int, err error) {
+export Write
+
+func (w: PersistConnWriter) Write(p: []byte): (n: int, err: error) {
 	n, err = w.pc.conn.Write(p)
 	w.pc.nwrite += int64(n)
-	return
+	return n, err
 }
 
 // ReadFrom exposes persistConnWriter's underlying Conn to io.Copy and if
 // the Conn implements io.ReaderFrom, it can take advantage of optimizations
 // such as sendfile.
-func (w persistConnWriter) ReadFrom(r io.Reader) (n int64, err error) {
+
+export ReadFrom
+
+func (w: PersistConnWriter) ReadFrom(r: io.Reader): (n: int64, err: error) {
 	n, err = io.Copy(w.pc.conn, r)
 	w.pc.nwrite += n
-	return
+	return n, err
 }
 
-var _ io.ReaderFrom = (*persistConnWriter)(nil)
+var _: io.ReaderFrom = (*PersistConnWriter)(null)
 
-// connectMethod is the map key (in its String form) for keeping persistent
+// ConnectMethod is the map key (in its String form) for keeping persistent
 // TCP connections alive for subsequent HTTP requests.
 //
 // A connect method may be of the following types:
 //
-//	connectMethod.key().String()      Description
+//	ConnectMethod.key().String()      Description
 //	------------------------------    -------------------------
 //	|http|foo.com                     http directly to server, no proxy
 //	|https|foo.com                    https directly to server, no proxy
@@ -1559,27 +1764,30 @@ var _ io.ReaderFrom = (*persistConnWriter)(nil)
 //	socks5://proxy.com|https|foo.com  socks5 to proxy, then https to foo.com
 //	https://proxy.com|https|foo.com   https to proxy, then CONNECT to foo.com
 //	https://proxy.com|http            https to proxy, http to anywhere after that
-type connectMethod struct {
-	_            incomparable
-	proxyURL     *url.URL // nil for no proxy, else full proxy URL
-	targetScheme string   // "http" or "https"
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported ConnectMethod type, as before the migration.
+
+interface ConnectMethod {
+	_: Incomparable
+	proxyURL: *url.URL // nil for no proxy, else full proxy URL
+	targetScheme: string // "http" or "https"
 	// If proxyURL specifies an http or https proxy, and targetScheme is http (not https),
 	// then targetAddr is not included in the connect method key, because the socket can
 	// be reused for different targetAddr values.
-	targetAddr string
-	onlyH1     bool // whether to disable HTTP/2 and force HTTP/1
+	targetAddr: string
+	onlyH1: boolean // whether to disable HTTP/2 and force HTTP/1
 }
 
-func (cm *connectMethod) key() connectMethodKey {
-	proxyStr := ""
-	targetAddr := cm.targetAddr
-	if cm.proxyURL != nil {
+func (cm: *ConnectMethod) key(): ConnectMethodKey {
+	var proxyStr = ""
+	var targetAddr = cm.targetAddr
+	if (cm.proxyURL != null) {
 		proxyStr = cm.proxyURL.String()
-		if (cm.proxyURL.Scheme == "http" || cm.proxyURL.Scheme == "https") && cm.targetScheme == "http" {
+		if ((cm.proxyURL.Scheme == "http" || cm.proxyURL.Scheme == "https") && cm.targetScheme == "http") {
 			targetAddr = ""
 		}
 	}
-	return connectMethodKey{
+	return ConnectMethodKey{
 		proxy:  proxyStr,
 		scheme: cm.targetScheme,
 		addr:   targetAddr,
@@ -1588,113 +1796,138 @@ func (cm *connectMethod) key() connectMethodKey {
 }
 
 // scheme returns the first hop scheme: http, https, or socks5
-func (cm *connectMethod) scheme() string {
-	if cm.proxyURL != nil {
+
+func (cm: *ConnectMethod) scheme(): string {
+	if (cm.proxyURL != null) {
 		return cm.proxyURL.Scheme
 	}
 	return cm.targetScheme
 }
 
 // addr returns the first hop "host:port" to which we need to TCP connect.
-func (cm *connectMethod) addr() string {
-	if cm.proxyURL != nil {
+
+func (cm: *ConnectMethod) addr(): string {
+	if (cm.proxyURL != null) {
 		return canonicalAddr(cm.proxyURL)
 	}
 	return cm.targetAddr
 }
 
-// connectMethodKey is the map key version of connectMethod, with a
+// connectMethodKey is the map key version of ConnectMethod, with a
 // stringified proxy URL (or the empty string) instead of a pointer to
 // a URL.
-type connectMethodKey struct {
-	proxy, scheme, addr string
-	onlyH1              bool
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported connectMethodKey type, as before the migration.
+
+interface ConnectMethodKey {
+	proxy: string
+	scheme: string
+	addr: string
+	onlyH1: boolean
 }
 
-func (k connectMethodKey) String() string {
+export String
+
+func (k: ConnectMethodKey) String(): string {
 	// Only used by tests.
-	var h1 string
-	if k.onlyH1 {
+	var h1: string
+	if (k.onlyH1) {
 		h1 = ",h1"
 	}
 	return fmt.Sprintf("%s|%s%s|%s", k.proxy, k.scheme, h1, k.addr)
 }
 
-// persistConn wraps an HTTP/1 client connection, usually a persistent one
+// Migration note: struct{} has no native Gecko spelling, so signal
+// channels carry this empty shape (lowering to the unexported
+// transportSignal type); package-internal sends of struct{}{} on
+// those channels need the new name. Case clauses cannot send a
+// composite literal, so those sends use a predeclared variable.
+
+interface TransportSignal {
+}
+
+// PersistConn wraps an HTTP/1 client connection, usually a persistent one
 // (but may be used for non-keep-alive requests as well).
-type persistConn struct {
-	t            *Transport
-	cacheKey     connectMethodKey
-	conn         net.Conn
-	tlsState     *tls.ConnectionState
-	br           *bufio.Reader       // from conn
-	bw           *bufio.Writer       // to conn
-	nwrite       int64               // bytes written
-	reqch        chan requestAndChan // written by roundTrip; read by readLoop
-	writech      chan writeRequest   // written by roundTrip; read by writeLoop
-	closech      chan struct{}       // closed when conn closed
-	availch      chan struct{}       // contains a value when conn is usable
-	isProxy      bool
-	isClientConn bool
-	sawEOF       bool  // whether we've seen EOF from conn; owned by readLoop
-	readLimit    int64 // bytes allowed to be read; owned by readLoop
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported PersistConn type, as before the migration.
+
+interface PersistConn {
+	t: *Transport
+	cacheKey: ConnectMethodKey
+	conn: net.Conn
+	tlsState: *tls.ConnectionState
+	br: *bufio.Reader // from conn
+	bw: *bufio.Writer // to conn
+	nwrite: int64 // bytes written
+	reqch: chan RequestAndChan // written by roundTrip; read by readLoop
+	writech: chan WriteRequest // written by roundTrip; read by writeLoop
+	closech: chan TransportSignal // closed when conn closed
+	availch: chan TransportSignal // contains a value when conn is usable
+	isProxy: boolean
+	isClientConn: boolean
+	sawEOF: boolean // whether we've seen EOF from conn; owned by readLoop
+	readLimit: int64 // bytes allowed to be read; owned by readLoop
 	// writeErrCh passes the request write error (usually nil)
 	// from the writeLoop goroutine to the readLoop which passes
 	// it off to the res.Body reader, which then uses it to decide
 	// whether or not a connection can be reused. Issue 7569.
-	writeErrCh chan error
+	writeErrCh: chan error
 
-	writeLoopDone chan struct{} // closed when write loop ends
+	writeLoopDone: chan TransportSignal // closed when write loop ends
 
-	mu                   sync.Mutex // guards following fields
-	numExpectedResponses int
-	closed               error        // set non-nil when conn is closed, before closech is closed
-	canceledErr          error        // set non-nil if conn is canceled
-	reserved             bool         // concurrency slot reserved
-	inFlight             bool         // request is in flight
-	internalStateHook    func() error // called when connection state changes
+	mu: sync.Mutex // guards following fields
+	numExpectedResponses: int
+	closed: error // set non-nil when conn is closed, before closech is closed
+	canceledErr: error // set non-nil if conn is canceled
+	reserved: boolean // concurrency slot reserved
+	inFlight: boolean // request is in flight
+	internalStateHook: func(): error // called when connection state changes
 
 	// mutateHeaderFunc is an optional func to modify extra
 	// headers on each outbound request before it's written. (the
 	// original Request given to RoundTrip is not modified)
-	mutateHeaderFunc func(Header)
+	mutateHeaderFunc: func(h: Header)
 }
 
-func (pc *persistConn) maxHeaderResponseSize() int64 {
+func (pc: *PersistConn) maxHeaderResponseSize(): int64 {
 	return pc.t.maxHeaderResponseSize()
 }
 
-func (pc *persistConn) Read(p []byte) (n int, err error) {
-	if pc.readLimit <= 0 {
+export Read
+
+func (pc: *PersistConn) Read(p: []byte): (n: int, err: error) {
+	if (pc.readLimit <= 0) {
 		return 0, fmt.Errorf("read limit of %d bytes exhausted", pc.maxHeaderResponseSize())
 	}
-	if int64(len(p)) > pc.readLimit {
+	if (int64(len(p)) > pc.readLimit) {
 		p = p[:pc.readLimit]
 	}
 	n, err = pc.conn.Read(p)
-	if err == io.EOF {
+	if (err == io.EOF) {
 		pc.sawEOF = true
 	}
 	pc.readLimit -= int64(n)
-	return
+	return n, err
 }
 
 // isBroken reports whether this connection is in a known broken state.
-func (pc *persistConn) isBroken() bool {
+
+func (pc: *PersistConn) isBroken(): boolean {
 	pc.mu.Lock()
-	b := pc.closed != nil
+	var b = pc.closed != null
 	pc.mu.Unlock()
 	return b
 }
 
 // canceled returns non-nil if the connection was closed due to context cancellation.
-func (pc *persistConn) canceled() error {
+
+func (pc: *PersistConn) canceled(): error {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
 	return pc.canceledErr
 }
 
-func (pc *persistConn) cancelRequest(err error) {
+func (pc: *PersistConn) cancelRequest(err: error) {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
 	pc.canceledErr = err
@@ -1702,57 +1935,55 @@ func (pc *persistConn) cancelRequest(err error) {
 }
 
 // mapRoundTripError returns the appropriate error value for
-// persistConn.roundTrip.
+// PersistConn.roundTrip.
 //
-// The provided err is the first error that (*persistConn).roundTrip
+// The provided err is the first error that (*PersistConn).roundTrip
 // happened to receive from its select statement.
 //
 // The startBytesWritten value should be the value of pc.nwrite before the roundTrip
 // started writing the request.
-func (pc *persistConn) mapRoundTripError(req *transportRequest, startBytesWritten int64, err error) error {
-	if err == nil {
-		return nil
-	}
 
+func (pc: *PersistConn) mapRoundTripError(req: *TransportRequest, startBytesWritten: int64, err: error): error {
+	if (err == null) {
+		return null
+	}
 	// Wait for the writeLoop goroutine to terminate to avoid data
 	// races on callers who mutate the request on failure.
 	//
 	// When resc in pc.roundTrip and hence rc.ch receives a responseAndError
-	// with a non-nil error it implies that the persistConn is either closed
+	// with a non-nil error it implies that the PersistConn is either closed
 	// or closing. Waiting on pc.writeLoopDone is hence safe as all callers
 	// close closech which in turn ensures writeLoop returns.
-	<-pc.writeLoopDone
-
+	_ = <-pc.writeLoopDone
 	// If the request was canceled, that's better than network
 	// failures that were likely the result of tearing down the
 	// connection.
-	if cerr := pc.canceled(); cerr != nil {
+	var cerr = pc.canceled()
+	if (cerr != null) {
 		return cerr
 	}
-
 	// See if an error was set explicitly.
 	req.mu.Lock()
-	reqErr := req.err
+	var reqErr = req.err
 	req.mu.Unlock()
-	if reqErr != nil {
+	if (reqErr != null) {
 		return reqErr
 	}
-
-	if err == errServerClosedIdle {
+	if (err == errServerClosedIdle) {
 		// Don't decorate
 		return err
 	}
-
-	if _, ok := err.(transportReadFromServerError); ok {
-		if pc.nwrite == startBytesWritten {
-			return nothingWrittenError{err}
+	var _, ok = err.(TransportReadFromServerError)
+	if (ok) {
+		if (pc.nwrite == startBytesWritten) {
+			return NothingWrittenError{err}
 		}
 		// Don't decorate
 		return err
 	}
-	if pc.isBroken() {
-		if pc.nwrite == startBytesWritten {
-			return nothingWrittenError{err}
+	if (pc.isBroken()) {
+		if (pc.nwrite == startBytesWritten) {
+			return NothingWrittenError{err}
 		}
 		return fmt.Errorf("net/http: HTTP/1.x transport connection broken: %w", err)
 	}
@@ -1774,115 +2005,115 @@ const maxPostCloseReadBytes = 256 << 10
 // has been closed.
 const maxPostCloseReadTime = 50 * time.Millisecond
 
-func maybeDrainBody(r io.Reader) bool {
-	drainedCh := make(chan bool, 1)
+func maybeDrainBody(r: io.Reader): boolean {
+	var drainedCh = make(chan boolean, 1)
 	go func() {
 		// When we drain the body and (hopefully) reach EOF, we might
 		// potentially need to deal with trailers. Make sure they are discarded
 		// so the connection can actually be reused.
-		if b, ok := r.(*body); ok {
+		var b, ok = r.(*Body)
+		if (ok) {
 			b.discardTrailer()
 		}
-		if _, err := io.CopyN(io.Discard, r, maxPostCloseReadBytes+1); err == io.EOF {
+		var _, err = io.CopyN(io.Discard, r, maxPostCloseReadBytes+1)
+		if (err == io.EOF) {
 			drainedCh <- true
 		} else {
 			drainedCh <- false
 		}
 	}()
+	var drained: boolean
 	select {
-	case drained := <-drainedCh:
+	case drained = <-drainedCh: {
 		return drained
-	case <-time.After(maxPostCloseReadTime):
+	}
+	case <-time.After(maxPostCloseReadTime): {
 		return false
+	}
 	}
 }
 
-type bodyReadStatus uint8
+// Migration note: the defined type name is PascalCase; it lowers to
+// the unexported bodyReadStatus type, as before the migration.
+
+type BodyReadStatus (uint8)
 
 const (
-	bodyReadEOF bodyReadStatus = iota
+	bodyReadEOF: BodyReadStatus = iota
 	bodyReadClosedEarly
 	bodyReadError
 )
 
-func (pc *persistConn) readLoop() {
-	closeErr := errReadLoopExiting // default value, if not changed below
+func (pc: *PersistConn) readLoop() {
+	var closeErr = errReadLoopExiting // default value, if not changed below
 	defer func() {
 		pc.CloseWithError(closeErr)
-		if pc.internalStateHook != nil {
+		if (pc.internalStateHook != null) {
 			pc.internalStateHook()
 		}
 	}()
-
-	tryPutIdleConn := func(trace *httptrace.ClientTrace) bool {
-		if err := pc.roundTripDone(trace); err != nil {
+	var tryPutIdleConn = func(trace: *httptrace.ClientTrace): boolean {
+		var err = pc.roundTripDone(trace)
+		if (err != null) {
 			closeErr = err
 			return false
 		}
 		return true
 	}
-
 	// eofc is used to block caller goroutines reading from Response.Body
 	// at EOF until this goroutines has (potentially) added the connection
 	// back to the idle pool.
 	//
 	// (We also use this channel to coordinate bodyless responses with RoundTrip,
 	// see waitc below.)
-	eofc := make(chan struct{})
+	var eofc = make(chan TransportSignal)
 	defer close(eofc) // unblock reader on errors
-
 	// Read this once, before loop starts. (to avoid races in tests)
 	testHookMu.Lock()
-	testHookReadLoopBeforeNextRead := testHookReadLoopBeforeNextRead
+	var testHookReadLoopBeforeNextRead = testHookReadLoopBeforeNextRead
 	testHookMu.Unlock()
-
-	alive := true
-	for alive {
+	var alive = true
+	for (alive) {
 		pc.readLimit = pc.maxHeaderResponseSize()
-		_, err := pc.br.Peek(1)
-
+		var _, err = pc.br.Peek(1)
 		pc.mu.Lock()
-		if pc.numExpectedResponses == 0 {
+		if (pc.numExpectedResponses == 0) {
 			pc.readLoopPeekFailLocked(err)
 			pc.mu.Unlock()
 			return
 		}
 		pc.mu.Unlock()
-
-		rc := <-pc.reqch
-		trace := rc.treq.trace
-
-		var resp *Response
-		if err == nil {
+		var rc = <-pc.reqch
+		var trace = rc.treq.trace
+		var resp: *Response
+		if (err == null) {
 			resp, err = pc.readResponse(rc, trace)
 		} else {
-			err = transportReadFromServerError{err}
+			err = TransportReadFromServerError{err}
 			closeErr = err
 		}
-
-		if err != nil {
-			if pc.readLimit <= 0 {
+		if (err != null) {
+			if (pc.readLimit <= 0) {
 				err = fmt.Errorf("net/http: server response headers exceeded %d bytes; aborted", pc.maxHeaderResponseSize())
 			}
-
+			var responseAndError = ResponseAndError{err: err}
 			select {
-			case rc.ch <- responseAndError{err: err}:
-			case <-rc.callerGone:
+			case rc.ch <- responseAndError: {
+			}
+			case <-rc.callerGone: {
 				return
+			}
 			}
 			return
 		}
 		pc.readLimit = maxInt64 // effectively no limit for response bodies
-
 		pc.mu.Lock()
 		pc.numExpectedResponses--
 		pc.mu.Unlock()
-
-		bodyWritable := resp.bodyIsWritable()
-		isConnect := rc.treq.Request.Method == "CONNECT"
-		hasBody := rc.treq.Request.Method != "HEAD" && resp.ContentLength != 0
-
-		if resp.Close || rc.treq.Request.wantsClose() || resp.StatusCode <= 199 || bodyWritable || isConnect {
+		var bodyWritable = resp.bodyIsWritable()
+		var isConnect = rc.treq.Request.Method == "CONNECT"
+		var hasBody = rc.treq.Request.Method != "HEAD" && resp.ContentLength != 0
+		if (resp.Close || rc.treq.Request.wantsClose() || resp.StatusCode <= 199 || bodyWritable || isConnect) {
 			// Don't do keep-alive on error if either party requested a close
 			// or we get an unexpected informational (1xx) response.
 			// StatusCode 100 is already handled above.
@@ -1892,8 +2123,7 @@ func (pc *persistConn) readLoop() {
 			// but for safety we'll drop the connection even after getting a non-2xx.
 			alive = false
 		}
-
-		if !hasBody || bodyWritable {
+		if (!hasBody || bodyWritable) {
 			// Three things need to happen, in order:
 			//
 			// 1. Notify roundTrip that we have a response.
@@ -1907,50 +2137,50 @@ func (pc *persistConn) readLoop() {
 			//
 			// We send roundTrip a channel to wait on, which we will signal
 			// once the conn is back in the pool (or possibly closed).
-			waitc := eofc // no body, never going to use eofc
+			var waitc = eofc // no body, never going to use eofc
+			var responseAndError = ResponseAndError{res: resp, waitc: waitc}
 			select {
-			case rc.ch <- responseAndError{res: resp, waitc: waitc}:
-			case <-rc.callerGone:
+			case rc.ch <- responseAndError: {
+			}
+			case <-rc.callerGone: {
 				return
 			}
-
+			}
 			// Put the idle conn back into the pool before roundTrip returns the
 			// response to its caller.
-			alive = alive &&
+			alive = (alive &&
 				!pc.sawEOF &&
 				pc.wroteRequest() &&
-				tryPutIdleConn(trace)
-			if bodyWritable {
+				tryPutIdleConn(trace))
+			if (bodyWritable) {
 				closeErr = errCallerOwnsConn
 			}
 			rc.treq.cancel(errRequestDone)
-
 			// Tell roundTrip that we've put the conn back into the pool.
-			waitc <- struct{}{}
-
+			waitc <- TransportSignal{}
 			// Now that they've read from the unbuffered channel, they're safely
 			// out of the select that also waits on this goroutine to die, so
 			// we're allowed to exit now if needed (if alive is false)
 			testHookReadLoopBeforeNextRead()
 			continue
 		}
-
-		waitForBodyRead := make(chan bodyReadStatus, 1)
-		body := &bodyEOFSignal{
+		var waitForBodyRead = make(chan BodyReadStatus, 1)
+		var body = &BodyEOFSignal{
 			body: resp.Body,
-			earlyCloseFn: func() error {
+			earlyCloseFn: func(): error {
 				waitForBodyRead <- bodyReadClosedEarly
-				<-eofc // will be closed by deferred call at the end of the function
-				return nil
+				_ = <-eofc // will be closed by deferred call at the end of the function
+				return null
 			},
-			fn: func(err error) error {
-				if err == io.EOF {
+			fn: func(err: error): error {
+				if (err == io.EOF) {
 					waitForBodyRead <- bodyReadEOF
-					<-eofc // see comment above eofc declaration
+					_ = <-eofc // see comment above eofc declaration
 				} else {
 					waitForBodyRead <- bodyReadError
-					if err != nil {
-						if cerr := pc.canceled(); cerr != nil {
+					if (err != null) {
+						var cerr = pc.canceled()
+						if (cerr != null) {
 							return cerr
 						}
 					}
@@ -1958,76 +2188,83 @@ func (pc *persistConn) readLoop() {
 				return err
 			},
 		}
-
 		resp.Body = body
-		if rc.addedGzip && ascii.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+		if (rc.addedGzip && ascii.EqualFold(resp.Header.Get("Content-Encoding"), "gzip")) {
 			resp.Body = &httpcommon.GzipReader{Body: body}
 			resp.Header.Del("Content-Encoding")
 			resp.Header.Del("Content-Length")
 			resp.ContentLength = -1
 			resp.Uncompressed = true
 		}
-
+		var responseAndError = ResponseAndError{res: resp}
 		select {
-		case rc.ch <- responseAndError{res: resp}:
-		case <-rc.callerGone:
+		case rc.ch <- responseAndError: {
+		}
+		case <-rc.callerGone: {
 			return
 		}
-
+		}
 		// Before looping back to the top of this function and peeking on
 		// the bufio.Reader, wait for the caller goroutine to finish
 		// reading the response body. (or for cancellation or death)
+		var status: BodyReadStatus
 		select {
-		case status := <-waitForBodyRead:
-			tryPutIdle := func() {
-				alive = alive &&
+		case status = <-waitForBodyRead: {
+			var tryPutIdle = func() {
+				alive = (alive &&
 					!pc.sawEOF &&
 					pc.wroteRequest() &&
-					tryPutIdleConn(trace)
+					tryPutIdleConn(trace))
 			}
-			switch status {
-			case bodyReadEOF:
+			switch (status) {
+			case bodyReadEOF: {
 				tryPutIdle()
-				eofc <- struct{}{}
-			case bodyReadClosedEarly:
+				eofc <- TransportSignal{}
+			}
+			case bodyReadClosedEarly: {
 				// Read resp before signaling eofc: the send lets the caller's
 				// Close return, and resp belongs to the caller after that.
-				tryDrain := alive && (pc.isClientConn || !pc.t.closeConnsOnIdle()) && resp.ContentLength <= maxPostCloseReadBytes
-				eofc <- struct{}{}
-				if tryDrain && maybeDrainBody(body.body) {
+				var tryDrain = alive && (pc.isClientConn || !pc.t.closeConnsOnIdle()) && resp.ContentLength <= maxPostCloseReadBytes
+				eofc <- TransportSignal{}
+				if (tryDrain && maybeDrainBody(body.body)) {
 					tryPutIdle()
 				} else {
 					alive = false
 				}
-			case bodyReadError:
+			}
+			case bodyReadError: {
 				alive = false
 			}
-		case <-rc.treq.ctx.Done():
+			}
+		}
+		case <-rc.treq.ctx.Done(): {
 			alive = false
 			pc.cancelRequest(context.Cause(rc.treq.ctx))
-		case <-pc.closech:
+		}
+		case <-pc.closech: {
 			alive = false
 		}
-
+		}
 		rc.treq.cancel(errRequestDone)
 		testHookReadLoopBeforeNextRead()
 	}
 }
 
-func (pc *persistConn) readLoopPeekFailLocked(peekErr error) {
-	if pc.closed != nil {
+func (pc: *PersistConn) readLoopPeekFailLocked(peekErr: error) {
+	if (pc.closed != null) {
 		return
 	}
-	if n := pc.br.Buffered(); n > 0 {
-		buf, _ := pc.br.Peek(n)
-		if is408Message(buf) {
+	var n = pc.br.Buffered()
+	if (n > 0) {
+		var buf, _ = pc.br.Peek(n)
+		if (is408Message(buf)) {
 			pc.closeLocked(errServerClosedIdle)
 			return
 		} else {
 			log.Printf("Unsolicited response received on idle HTTP channel starting with %q; err=%v", buf, peekErr)
 		}
 	}
-	if peekErr == io.EOF {
+	if (peekErr == io.EOF) {
 		// common case.
 		pc.closeLocked(errServerClosedIdle)
 	} else {
@@ -2038,11 +2275,12 @@ func (pc *persistConn) readLoopPeekFailLocked(peekErr error) {
 // is408Message reports whether buf has the prefix of an
 // HTTP 408 Request Timeout response.
 // See github.com/TheKingDevs/gecko/issue/32310.
-func is408Message(buf []byte) bool {
-	if len(buf) < len("HTTP/1.x 408") {
+
+func is408Message(buf: []byte): boolean {
+	if (len(buf) < len("HTTP/1.x 408")) {
 		return false
 	}
-	if string(buf[:7]) != "HTTP/1." {
+	if (string(buf[:7]) != "HTTP/1.") {
 		return false
 	}
 	return string(buf[8:12]) == " 408"
@@ -2051,34 +2289,36 @@ func is408Message(buf []byte) bool {
 // readResponse reads an HTTP response (or two, in the case of "Expect:
 // 100-continue") from the server. It returns the final non-100 one.
 // trace is optional.
-func (pc *persistConn) readResponse(rc requestAndChan, trace *httptrace.ClientTrace) (resp *Response, err error) {
-	if trace != nil && trace.GotFirstResponseByte != nil {
-		if peek, err := pc.br.Peek(1); err == nil && len(peek) == 1 {
+
+func (pc: *PersistConn) readResponse(rc: RequestAndChan, trace: *httptrace.ClientTrace): (resp: *Response, err: error) {
+	if (trace != null && trace.GotFirstResponseByte != null) {
+		var peek, err = pc.br.Peek(1)
+		if (err == null && len(peek) == 1) {
 			trace.GotFirstResponseByte()
 		}
 	}
-
-	continueCh := rc.continueCh
-	for {
+	var continueCh = rc.continueCh
+	for () {
 		resp, err = ReadResponse(pc.br, rc.treq.Request)
-		if err != nil {
-			return
+		if (err != null) {
+			return resp, err
 		}
-		resCode := resp.StatusCode
-		if continueCh != nil && resCode == StatusContinue {
-			if trace != nil && trace.Got100Continue != nil {
+		var resCode = resp.StatusCode
+		if (continueCh != null && resCode == StatusContinue) {
+			if (trace != null && trace.Got100Continue != null) {
 				trace.Got100Continue()
 			}
-			continueCh <- struct{}{}
-			continueCh = nil
+			continueCh <- TransportSignal{}
+			continueCh = null
 		}
-		is1xx := 100 <= resCode && resCode <= 199
+		var is1xx = 100 <= resCode && resCode <= 199
 		// treat 101 as a terminal status, see issue 26161
-		is1xxNonTerminal := is1xx && resCode != StatusSwitchingProtocols
-		if is1xxNonTerminal {
-			if trace != nil && trace.Got1xxResponse != nil {
-				if err := trace.Got1xxResponse(resCode, textproto.MIMEHeader(resp.Header)); err != nil {
-					return nil, err
+		var is1xxNonTerminal = is1xx && resCode != StatusSwitchingProtocols
+		if (is1xxNonTerminal) {
+			if (trace != null && trace.Got1xxResponse != null) {
+				var err = trace.Got1xxResponse(resCode, textproto.MIMEHeader(resp.Header))
+				if (err != null) {
+					return null, err
 				}
 				// If the 1xx response was delivered to the user,
 				// then they're responsible for limiting the number of
@@ -2093,10 +2333,10 @@ func (pc *persistConn) readResponse(rc requestAndChan, trace *httptrace.ClientTr
 		}
 		break
 	}
-	if resp.isProtocolSwitch() && isProtocolSwitchHeader(rc.treq.Request.Header) {
+	if (resp.isProtocolSwitch() && isProtocolSwitchHeader(rc.treq.Request.Header)) {
 		resp.Body = newReadWriteCloserBody(pc.br, pc.conn)
 	}
-	if continueCh != nil {
+	if (continueCh != null) {
 		// We send an "Expect: 100-continue" header, but the server
 		// responded with a terminal status and no 100 Continue.
 		//
@@ -2109,42 +2349,46 @@ func (pc *persistConn) readResponse(rc requestAndChan, trace *httptrace.ClientTr
 		// Conceivably, it's one that doesn't need us to send the body.
 		// Given that we'll send the body if ExpectContinueTimeout expires,
 		// be consistent and always send it if we aren't closing the connection.
-		if resp.Close || rc.treq.Request.Close {
+		if (resp.Close || rc.treq.Request.Close) {
 			close(continueCh) // don't send the body; the connection will close
 		} else {
-			continueCh <- struct{}{} // send the body
+			continueCh <- TransportSignal{} // send the body
 		}
 	}
-
 	resp.TLS = pc.tlsState
-	return
+	return resp, err
 }
 
 // waitForContinue returns the function to block until
 // any response, timeout or connection close. After any of them,
 // the function returns a bool which indicates if the body should be sent.
-func (pc *persistConn) waitForContinue(continueCh <-chan struct{}) func() bool {
-	if continueCh == nil {
-		return nil
+
+func (pc: *PersistConn) waitForContinue(continueCh: <-chan TransportSignal): func(): boolean {
+	if (continueCh == null) {
+		return null
 	}
-	return func() bool {
-		timer := time.NewTimer(pc.t.ExpectContinueTimeout)
+	return func(): boolean {
+		var timer = time.NewTimer(pc.t.ExpectContinueTimeout)
 		defer timer.Stop()
 
+		var ok: boolean
 		select {
-		case _, ok := <-continueCh:
+		case _, ok = <-continueCh: {
 			return ok
-		case <-timer.C:
+		}
+		case <-timer.C: {
 			return true
-		case <-pc.closech:
+		}
+		case <-pc.closech: {
 			return false
+			}
 		}
 	}
 }
 
-func newReadWriteCloserBody(br *bufio.Reader, rwc io.ReadWriteCloser) io.ReadWriteCloser {
-	body := &readWriteCloserBody{ReadWriteCloser: rwc}
-	if br.Buffered() != 0 {
+func newReadWriteCloserBody(br: *bufio.Reader, rwc: io.ReadWriteCloser): io.ReadWriteCloser {
+	var body = &ReadWriteCloserBody{ReadWriteCloser: rwc}
+	if (br.Buffered() != 0) {
 		body.br = br
 	}
 	return body
@@ -2155,51 +2399,89 @@ func newReadWriteCloserBody(br *bufio.Reader, rwc io.ReadWriteCloser) io.ReadWri
 // connection (TCP, unless using custom dialers). This is then
 // the concrete type for a Response.Body on the 101 Switching
 // Protocols response, as used by WebSockets, h2c, etc.
-type readWriteCloserBody struct {
-	_  incomparable
-	br *bufio.Reader // used until empty
-	io.ReadWriteCloser
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported readWriteCloserBody type, as before the migration. Embedding has no native
+// spelling, so the embedded io.ReadWriteCloser is an explicit
+// ReadWriteCloser field, with forwarding Write and Close methods.
+
+interface ReadWriteCloserBody {
+	_: Incomparable
+	br: *bufio.Reader // used until empty
+	ReadWriteCloser: io.ReadWriteCloser
 }
 
-func (b *readWriteCloserBody) Read(p []byte) (n int, err error) {
-	if b.br != nil {
-		if n := b.br.Buffered(); len(p) > n {
+export Read
+
+func (b: *ReadWriteCloserBody) Read(p: []byte): (n: int, err: error) {
+	if (b.br != null) {
+		var n = b.br.Buffered()
+		if (len(p) > n) {
 			p = p[:n]
 		}
 		n, err = b.br.Read(p)
-		if b.br.Buffered() == 0 {
-			b.br = nil
+		if (b.br.Buffered() == 0) {
+			b.br = null
 		}
 		return n, err
 	}
 	return b.ReadWriteCloser.Read(p)
 }
 
-func (b *readWriteCloserBody) CloseWrite() error {
-	if cw, ok := b.ReadWriteCloser.(interface{ CloseWrite() error }); ok {
+export CloseWrite
+
+func (b: *ReadWriteCloserBody) CloseWrite(): error {
+	var cw, ok = b.ReadWriteCloser.(interface{ CloseWrite(): error })
+	if (ok) {
 		return cw.CloseWrite()
 	}
 	return fmt.Errorf("CloseWrite: %w", ErrNotSupported)
 }
 
-// nothingWrittenError wraps a write errors which ended up writing zero bytes.
-type nothingWrittenError struct {
-	error
+export Write
+
+func (b: *ReadWriteCloserBody) Write(p: []byte): (n: int, err: error) {
+	return b.ReadWriteCloser.Write(p)
 }
 
-func (nwe nothingWrittenError) Unwrap() error {
+export Close
+
+func (b: *ReadWriteCloserBody) Close(): error {
+	return b.ReadWriteCloser.Close()
+}
+
+// nothingWrittenError wraps a write errors which ended up writing zero bytes.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported nothingWrittenError type, as before the migration. Embedding has no native
+// spelling, so the embedded error is an explicit error field, with a
+// forwarding Error method.
+
+interface NothingWrittenError {
+	error: error
+}
+
+export Unwrap
+
+func (nwe: NothingWrittenError) Unwrap(): error {
 	return nwe.error
 }
 
-func (pc *persistConn) writeLoop() {
+export Error
+
+func (nwe: NothingWrittenError) Error(): string {
+	return nwe.error.Error()
+}
+
+func (pc: *PersistConn) writeLoop() {
 	defer close(pc.writeLoopDone)
-	for {
+	for () {
+		var wr: WriteRequest
 		select {
-		case wr := <-pc.writech:
-			startBytesWritten := pc.nwrite
-			err := wr.req.Request.write(pc.bw, pc.isProxy, wr.req.extra, pc.waitForContinue(wr.continueCh))
-			if bre, ok := err.(requestBodyReadError); ok {
-				err = bre.error
+		case wr = <-pc.writech: {
+			var startBytesWritten = pc.nwrite
+			var err = wr.req.Request.write(pc.bw, pc.isProxy, wr.req.extra, pc.waitForContinue(wr.continueCh))
+			var bre, ok = err.(RequestBodyReadError)
+			if (ok) {
+				err = bre.err
 				// Errors reading from the user's
 				// Request.Body are high priority.
 				// Set it here before sending on the
@@ -2209,29 +2491,31 @@ func (pc *persistConn) writeLoop() {
 				// errors.
 				wr.req.setError(err)
 			}
-			if err == nil {
+			if (err == null) {
 				err = pc.bw.Flush()
 			}
-			if err != nil {
-				if pc.nwrite == startBytesWritten {
-					err = nothingWrittenError{err}
+			if (err != null) {
+				if (pc.nwrite == startBytesWritten) {
+					err = NothingWrittenError{err}
 				}
 			}
 			pc.writeErrCh <- err // to the body reader, which might recycle us
 			wr.ch <- err         // to the roundTrip function
-			if err != nil {
+			if (err != null) {
 				// The conn will be closed by either roundTrip or readLoop.
 				return
 			}
-		case <-pc.closech:
+		}
+		case <-pc.closech: {
 			return
+		}
 		}
 	}
 }
 
 // maxWriteWaitBeforeConnReuse is how long the a Transport RoundTrip
 // will wait to see the Request's Body.Write result after getting a
-// response from the server. See comments in (*persistConn).wroteRequest.
+// response from the server. See comments in (*PersistConn).wroteRequest.
 //
 // In tests, we set this to a large value to avoid flakiness from inconsistent
 // recycling of connections.
@@ -2239,13 +2523,16 @@ var maxWriteWaitBeforeConnReuse = 50 * time.Millisecond
 
 // wroteRequest is a check before recycling a connection that the previous write
 // (from writeLoop above) happened and was successful.
-func (pc *persistConn) wroteRequest() bool {
+
+func (pc: *PersistConn) wroteRequest(): boolean {
+	var err: error
 	select {
-	case err := <-pc.writeErrCh:
+	case err = <-pc.writeErrCh: {
 		// Common case: the write happened well before the response, so
 		// avoid creating a timer.
-		return err == nil
-	default:
+		return err == null
+	}
+	default: {
 		// Rare case: the request was written in writeLoop above but
 		// before it could send to pc.writeErrCh, the reader read it
 		// all, processed it, and called us here. In this case, give the
@@ -2256,71 +2543,105 @@ func (pc *persistConn) wroteRequest() bool {
 		// but the server has already replied. In this case, we don't
 		// want to wait too long, and we want to return false so this
 		// connection isn't re-used.
-		t := time.NewTimer(maxWriteWaitBeforeConnReuse)
+		var t = time.NewTimer(maxWriteWaitBeforeConnReuse)
 		defer t.Stop()
 		select {
-		case err := <-pc.writeErrCh:
-			return err == nil
-		case <-t.C:
+		case err = <-pc.writeErrCh: {
+			return err == null
+		}
+		case <-t.C: {
 			return false
 		}
+		}
+	}
 	}
 }
 
 // responseAndError is how the goroutine reading from an HTTP/1 server
 // communicates with the goroutine doing the RoundTrip.
-type responseAndError struct {
-	_     incomparable
-	res   *Response       // else use this response (see res method)
-	waitc <-chan struct{} // read from this before returning from RoundTrip (see readLoop)
-	err   error
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported responseAndError type, as before the migration.
+
+interface ResponseAndError {
+	_: Incomparable
+	res: *Response // else use this response (see res method)
+	waitc: <-chan TransportSignal // read from this before returning from RoundTrip (see readLoop)
+	err: error
 }
 
-type requestAndChan struct {
-	_    incomparable
-	treq *transportRequest
-	ch   chan responseAndError // unbuffered; always send in select on callerGone
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported requestAndChan type, as before the migration.
+
+interface RequestAndChan {
+	_: Incomparable
+	treq: *TransportRequest
+	ch: chan ResponseAndError // unbuffered; always send in select on callerGone
 
 	// whether the Transport (as opposed to the user client code)
 	// added the Accept-Encoding gzip header. If the Transport
 	// set it, only then do we transparently decode the gzip.
-	addedGzip bool
+	addedGzip: boolean
 
 	// Optional blocking chan for Expect: 100-continue (for send).
 	// If the request has an "Expect: 100-continue" header and
 	// the server responds 100 Continue, readLoop send a value
 	// to writeLoop via this chan.
-	continueCh chan<- struct{}
+	continueCh: chan<- TransportSignal
 
-	callerGone <-chan struct{} // closed when roundTrip caller has returned
+	callerGone: <-chan TransportSignal // closed when roundTrip caller has returned
 }
 
 // A writeRequest is sent by the caller's goroutine to the
 // writeLoop's goroutine to write a request while the read loop
 // concurrently waits on both the write response and the server's
 // reply.
-type writeRequest struct {
-	req *transportRequest
-	ch  chan<- error
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported writeRequest type, as before the migration.
+
+interface WriteRequest {
+	req: *TransportRequest
+	ch: chan<- error
 
 	// Optional blocking chan for Expect: 100-continue (for receive).
 	// If not nil, writeLoop blocks sending request body until
 	// it receives from this chan.
-	continueCh <-chan struct{}
+	continueCh: <-chan TransportSignal
 }
 
-// httpTimeoutError represents a timeout.
+// TimeoutError represents a timeout.
 // It implements net.Error and wraps context.DeadlineExceeded.
-type timeoutError struct {
-	err string
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported TimeoutError type, as before the migration.
+
+interface TimeoutError {
+	err: string
 }
 
-func (e *timeoutError) Error() string     { return e.err }
-func (e *timeoutError) Timeout() bool     { return true }
-func (e *timeoutError) Temporary() bool   { return true }
-func (e *timeoutError) Is(err error) bool { return err == context.DeadlineExceeded }
+export Error
 
-var errTimeout error = &timeoutError{"net/http: timeout awaiting response headers"}
+func (e: *TimeoutError) Error(): string {
+	return e.err
+}
+
+export Timeout
+
+func (e: *TimeoutError) Timeout(): boolean {
+	return true
+}
+
+export Temporary
+
+func (e: *TimeoutError) Temporary(): boolean {
+	return true
+}
+
+export Is
+
+func (e: *TimeoutError) Is(err: error): boolean {
+	return err == context.DeadlineExceeded
+}
+
+var errTimeout: error = &TimeoutError{"net/http: timeout awaiting response headers"}
 
 // errRequestCanceled is set to be identical to the one from h2 to facilitate
 // testing.
@@ -2331,7 +2652,8 @@ var errRequestCanceledConn = errors.New("net/http: request canceled while waitin
 // It should not be seen by the user.
 var errRequestDone = errors.New("net/http: request completed")
 
-func nop() {}
+func nop() {
+}
 
 // testHooks. Always non-nil.
 var (
@@ -2339,57 +2661,57 @@ var (
 	testHookWaitResLoop      = nop
 	testHookRoundTripRetried = nop
 
-	testHookMu                     sync.Locker = fakeLocker{} // guards following
+	testHookMu: sync.Locker = FakeLocker{} // guards following
 	testHookReadLoopBeforeNextRead             = nop
 )
 
-func (pc *persistConn) waitForAvailability(ctx context.Context) error {
+func (pc: *PersistConn) waitForAvailability(ctx: context.Context): error {
 	select {
-	case <-pc.availch:
-		return nil
-	case <-pc.closech:
+	case <-pc.availch: {
+		return null
+	}
+	case <-pc.closech: {
 		return pc.closed
-	case <-ctx.Done():
+	}
+	case <-ctx.Done(): {
 		return ctx.Err()
+	}
 	}
 }
 
 const postRequestWriteErrorWaitTime = 50 * time.Millisecond
 
-func (pc *persistConn) roundTrip(req *transportRequest) (resp *Response, err error) {
+func (pc: *PersistConn) roundTrip(req: *TransportRequest): (resp: *Response, err: error) {
 	testHookEnterRoundTrip()
-
 	pc.mu.Lock()
-	if !pc.reserved {
+	if (!pc.reserved) {
 		select {
-		case <-pc.availch:
-		default:
+		case <-pc.availch: {
+		}
+		default: {
 			pc.mu.Unlock()
-			if err := pc.waitForAvailability(req.ctx); err != nil {
-				return nil, err
+			var err = pc.waitForAvailability(req.ctx)
+			if (err != null) {
+				return null, err
 			}
 			pc.mu.Lock()
+		}
 		}
 	}
 	pc.reserved = false
 	pc.inFlight = true
 	pc.numExpectedResponses++
-	headerFn := pc.mutateHeaderFunc
+	var headerFn = pc.mutateHeaderFunc
 	pc.mu.Unlock()
-
-	if headerFn != nil {
+	if (headerFn != null) {
 		headerFn(req.extraHeaders())
 	}
-
 	// Ask for a compressed version if the caller didn't set their
 	// own value for Accept-Encoding. We only attempt to
 	// uncompress the gzip stream if we were the layer that
 	// requested it.
-	requestedGzip := false
-	if !pc.t.DisableCompression &&
-		req.Header.Get("Accept-Encoding") == "" &&
-		req.Header.Get("Range") == "" &&
-		req.Method != "HEAD" {
+	var requestedGzip = false
+	if (!pc.t.DisableCompression && req.Request.Header.Get("Accept-Encoding") == "" && req.Request.Header.Get("Range") == "" && req.Request.Method != "HEAD") {
 		// Request gzip only, not deflate. Deflate is ambiguous and
 		// not as universally supported anyway.
 		// See: https://zlib.net/zlib_faq.html#faq39
@@ -2405,69 +2727,60 @@ func (pc *persistConn) roundTrip(req *transportRequest) (resp *Response, err err
 		requestedGzip = true
 		req.extraHeaders().Set("Accept-Encoding", "gzip")
 	}
-
-	var continueCh chan struct{}
-	if req.ProtoAtLeast(1, 1) && req.Body != nil && req.expectsContinue() {
-		continueCh = make(chan struct{}, 1)
+	var continueCh: chan TransportSignal
+	if (req.Request.ProtoAtLeast(1, 1) && req.Request.Body != null && req.Request.expectsContinue()) {
+		continueCh = make(chan TransportSignal, 1)
 	}
-
-	if pc.t.DisableKeepAlives &&
-		!req.wantsClose() &&
-		!isProtocolSwitchHeader(req.Header) &&
-		!pc.isClientConn {
+	if (pc.t.DisableKeepAlives && !req.Request.wantsClose() && !isProtocolSwitchHeader(req.Request.Header) && !pc.isClientConn) {
 		req.extraHeaders().Set("Connection", "close")
 	}
-
-	gone := make(chan struct{})
+	var gone = make(chan TransportSignal)
 	defer close(gone)
-
 	const debugRoundTrip = false
-
 	// Write the request concurrently with waiting for a response,
 	// in case the server decides to reply before reading our full
 	// request body.
-	startBytesWritten := pc.nwrite
-	writeErrCh := make(chan error, 1)
-	pc.writech <- writeRequest{req, writeErrCh, continueCh}
-
-	resc := make(chan responseAndError)
-	pc.reqch <- requestAndChan{
+	var startBytesWritten = pc.nwrite
+	var writeErrCh = make(chan error, 1)
+	pc.writech <- WriteRequest{req, writeErrCh, continueCh}
+	var resc = make(chan ResponseAndError)
+	pc.reqch <- RequestAndChan{
 		treq:       req,
 		ch:         resc,
 		addedGzip:  requestedGzip,
 		continueCh: continueCh,
 		callerGone: gone,
 	}
-
-	handleResponse := func(re responseAndError) (*Response, error) {
-		if (re.res == nil) == (re.err == nil) {
-			panic(fmt.Sprintf("internal error: exactly one of res or err should be set; nil=%v", re.res == nil))
+	var handleResponse = func(re: ResponseAndError): (out: *Response, err: error) {
+		if ((re.res == null) == (re.err == null)) {
+			panic(fmt.Sprintf("internal error: exactly one of res or err should be set; nil=%v", re.res == null))
 		}
-		if debugRoundTrip {
+		if (debugRoundTrip) {
 			req.logf("resc recv: %p, %T/%#v", re.res, re.err, re.err)
 		}
-		if re.waitc != nil {
-			<-re.waitc
+		if (re.waitc != null) {
+			_ = <-re.waitc
 		}
-		if re.err != nil {
-			return nil, pc.mapRoundTripError(req, startBytesWritten, re.err)
+		if (re.err != null) {
+			return null, pc.mapRoundTripError(req, startBytesWritten, re.err)
 		}
-		return re.res, nil
+		return re.res, null
 	}
-
-	var writeErr error
-	var respHeaderTimer <-chan time.Time
-	ctxDoneChan := req.ctx.Done()
-	pcClosed := pc.closech
-	for {
+	var writeErr: error
+	var respHeaderTimer: <-chan time.Time
+	var ctxDoneChan = req.ctx.Done()
+	var pcClosed = pc.closech
+	for () {
 		testHookWaitResLoop()
+		var err: error
+		var re: ResponseAndError
 		select {
-		case err := <-writeErrCh:
-			if debugRoundTrip {
+		case err = <-writeErrCh: {
+			if (debugRoundTrip) {
 				req.logf("writeErrCh recv: %T/%#v", err, err)
 			}
-			timeout := pc.t.ResponseHeaderTimeout
-			if err != nil {
+			var timeout = pc.t.ResponseHeaderTimeout
+			if (err != null) {
 				// If this is something other than a network write error
 				// (presumably an error reading from the user-provided body),
 				// then return immediately.
@@ -2477,71 +2790,87 @@ func (pc *persistConn) roundTrip(req *transportRequest) (resp *Response, err err
 				// time to see if a response shows up.
 				//
 				// See #11745.
-				if _, ok := errors.AsType[*net.OpError](err); !ok {
+				var _, ok = errors.AsType[*net.OpError](err)
+				if (!ok) {
 					pc.CloseWithError(fmt.Errorf("write error: %w", err))
-					return nil, pc.mapRoundTripError(req, startBytesWritten, err)
+					return null, pc.mapRoundTripError(req, startBytesWritten, err)
 				}
 				writeErr = err
-				if timeout == 0 {
+				if (timeout == 0) {
 					timeout = postRequestWriteErrorWaitTime
 				} else {
 					timeout = min(timeout, postRequestWriteErrorWaitTime)
 				}
 			}
-			if timeout > 0 {
-				if debugRoundTrip {
+			if (timeout > 0) {
+				if (debugRoundTrip) {
 					req.logf("starting timer for %v", timeout)
 				}
-				timer := time.NewTimer(timeout)
+				var timer = time.NewTimer(timeout)
 				respHeaderTimer = timer.C
 			}
-		case <-pcClosed:
+		}
+		case <-pcClosed: {
 			select {
-			case re := <-resc:
+			case re = <-resc: {
 				// The pconn closing raced with the response to the request,
 				// probably after the server wrote a response and immediately
 				// closed the connection. Use the response.
 				return handleResponse(re)
-			default:
 			}
-			if debugRoundTrip {
+			default: {
+			}
+			}
+			if (debugRoundTrip) {
 				req.logf("closech recv: %T %#v", pc.closed, pc.closed)
 			}
-			return nil, pc.mapRoundTripError(req, startBytesWritten, pc.closed)
-		case <-respHeaderTimer:
-			if debugRoundTrip {
+			return null, pc.mapRoundTripError(req, startBytesWritten, pc.closed)
+		}
+		case <-respHeaderTimer: {
+			if (debugRoundTrip) {
 				req.logf("timeout waiting for response headers.")
 			}
-			if writeErr != nil {
+			if (writeErr != null) {
 				// Error writing request body, and we haven't read response
 				// headers within postRequestWriteErrorWaitTime.
 				pc.CloseWithError(fmt.Errorf("write error: %w", writeErr))
-				return nil, pc.mapRoundTripError(req, startBytesWritten, writeErr)
+				return null, pc.mapRoundTripError(req, startBytesWritten, writeErr)
 			}
 			pc.CloseWithError(errTimeout)
-			return nil, errTimeout
-		case re := <-resc:
+			return null, errTimeout
+		}
+		case re = <-resc: {
 			return handleResponse(re)
-		case <-ctxDoneChan:
+		}
+		case <-ctxDoneChan: {
 			select {
-			case re := <-resc:
+			case re = <-resc: {
 				// readLoop is responsible for canceling req.ctx after
 				// it reads the response body. Check for a response racing
 				// the context close, and use the response if available.
 				return handleResponse(re)
-			default:
+			}
+			default: {
+			}
 			}
 			pc.cancelRequest(context.Cause(req.ctx))
+		}
 		}
 	}
 }
 
 // tLogKey is a context WithValue key for test debugging contexts containing
 // a t.Logf func. See export_test.gk's Request.WithT method.
-type tLogKey struct{}
+// Migration note: struct{} has no native Gecko spelling, so this is
+// an empty shape. The shape name is PascalCase; it lowers to the
+// unexported tLogKey type, as before the migration.
 
-func (tr *transportRequest) logf(format string, args ...any) {
-	if logf, ok := tr.Request.Context().Value(tLogKey{}).(func(string, ...any)); ok {
+interface TLogKey {
+}
+
+func (tr: *TransportRequest) logf(format: string, args: ...any) {
+	var logf, ok = tr.Request.Context().Value(TLogKey{}).(func(format: string, args: ...any))
+	if (ok) {
 		logf(time.Now().Format(time.RFC3339Nano)+": "+format, args...)
 	}
 }
@@ -2551,51 +2880,60 @@ func (tr *transportRequest) logf(format string, args ...any) {
 //
 // The provided err is only for testing and debugging; in normal
 // circumstances it should never be seen by users.
-func (pc *persistConn) CloseWithError(err error) {
+
+export CloseWithError
+
+func (pc: *PersistConn) CloseWithError(err: error) {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
 	pc.closeLocked(err)
 }
 
-func (pc *persistConn) closeLocked(err error) {
-	if err == nil {
+func (pc: *PersistConn) closeLocked(err: error) {
+	if (err == null) {
 		panic("nil error")
 	}
-	if pc.closed == nil {
+	if (pc.closed == null) {
 		pc.closed = err
-		if err != errCallerOwnsConn {
+		if (err != errCallerOwnsConn) {
 			pc.conn.Close()
 		}
 		close(pc.closech)
 	}
-	pc.mutateHeaderFunc = nil
+	pc.mutateHeaderFunc = null
 }
 
-func schemePort(scheme string) string {
-	switch scheme {
-	case "http":
+func schemePort(scheme: string): string {
+	switch (scheme) {
+	case "http": {
 		return "80"
-	case "https":
+	}
+	case "https": {
 		return "443"
-	case "socks5", "socks5h":
+	}
+	case "socks5", "socks5h": {
 		return "1080"
-	default:
+	}
+	default: {
 		return ""
+	}
 	}
 }
 
-func idnaASCIIFromURL(url *url.URL) string {
-	addr := url.Hostname()
-	if v, err := idnaASCII(addr); err == nil && v != "" {
+func idnaASCIIFromURL(url: *url.URL): string {
+	var addr = url.Hostname()
+	var v, err = idnaASCII(addr)
+	if (err == null && v != "") {
 		addr = v
 	}
 	return addr
 }
 
 // canonicalAddr returns url.Host but always with a ":port" suffix.
-func canonicalAddr(url *url.URL) string {
-	port := url.Port()
-	if port == "" {
+
+func canonicalAddr(url: *url.URL): string {
+	var port = url.Port()
+	if (port == "") {
 		port = schemePort(url.Scheme)
 	}
 	return net.JoinHostPort(idnaASCIIFromURL(url), port)
@@ -2612,86 +2950,125 @@ func canonicalAddr(url *url.URL) string {
 // If earlyCloseFn is non-nil and Close is called before any final error from
 // Read is seen, earlyCloseFn is called instead of fn, and its return value is
 // the return value from Close.
-type bodyEOFSignal struct {
-	body         io.ReadCloser
-	mu           sync.Mutex        // guards following 4 fields
-	closed       bool              // whether Close has been called
-	rerr         error             // sticky Read error
-	fn           func(error) error // called on final body.Read non-nil error (or body.Close if earlyCloseFn is not run)
-	earlyCloseFn func() error      // called if body.Close is called before body.Read ever returns a non-nil error
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported bodyEOFSignal type, as before the migration.
+
+interface BodyEOFSignal {
+	body: io.ReadCloser
+	mu: sync.Mutex // guards following 4 fields
+	closed: boolean // whether Close has been called
+	rerr: error // sticky Read error
+	fn: func(err: error): error // called on final body.Read non-nil error (or body.Close if earlyCloseFn is not run)
+	earlyCloseFn: func(): error // called if body.Close is called before body.Read ever returns a non-nil error
 }
 
 var errReadOnClosedResBody = errors.New("http: read on closed response body")
 
-func (es *bodyEOFSignal) Read(p []byte) (n int, err error) {
+export Read
+
+func (es: *BodyEOFSignal) Read(p: []byte): (n: int, err: error) {
 	es.mu.Lock()
-	closed, rerr := es.closed, es.rerr
+	var closed = es.closed
+	var rerr = es.rerr
 	es.mu.Unlock()
-	if closed {
+	if (closed) {
 		return 0, errReadOnClosedResBody
 	}
-	if rerr != nil {
+	if (rerr != null) {
 		return 0, rerr
 	}
-
 	n, err = es.body.Read(p)
-	if err != nil {
+	if (err != null) {
 		es.mu.Lock()
 		defer es.mu.Unlock()
-		if es.rerr == nil {
+		if (es.rerr == null) {
 			es.rerr = err
 		}
 		err = es.condfn(err)
 	}
-	return
+	return n, err
 }
 
-func (es *bodyEOFSignal) Close() error {
+export Close
+
+func (es: *BodyEOFSignal) Close(): error {
 	es.mu.Lock()
 	defer es.mu.Unlock()
-	if es.closed {
-		return nil
+	if (es.closed) {
+		return null
 	}
 	es.closed = true
-	if es.earlyCloseFn != nil && es.rerr == nil {
-		earlyCloseFn := es.earlyCloseFn
-		es.earlyCloseFn = nil
-		es.fn = nil
+	if (es.earlyCloseFn != null && es.rerr == null) {
+		var earlyCloseFn = es.earlyCloseFn
+		es.earlyCloseFn = null
+		es.fn = null
 		return earlyCloseFn()
 	}
-	if es.rerr != nil && es.rerr != io.EOF {
+	if (es.rerr != null && es.rerr != io.EOF) {
 		// Read already returned this error and readLoop gave up the
 		// connection. Draining would only read the same error again.
-		return nil
+		return null
 	}
-	err := es.body.Close()
+	var err = es.body.Close()
 	return es.condfn(err)
 }
 
 // caller must hold es.mu.
-func (es *bodyEOFSignal) condfn(err error) error {
-	if es.fn == nil {
+
+func (es: *BodyEOFSignal) condfn(err: error): error {
+	if (es.fn == null) {
 		return err
 	}
-	fn := es.fn
-	es.fn = nil
-	es.earlyCloseFn = nil
+	var fn = es.fn
+	es.fn = null
+	es.earlyCloseFn = null
 	return fn(err)
 }
 
-type tlsHandshakeTimeoutError struct{}
+// Migration note: struct{} has no native Gecko spelling, so this is
+// an empty shape. The shape name is PascalCase; it lowers to the
+// unexported tlsHandshakeTimeoutError type, as before the migration.
 
-func (tlsHandshakeTimeoutError) Timeout() bool   { return true }
-func (tlsHandshakeTimeoutError) Temporary() bool { return true }
-func (tlsHandshakeTimeoutError) Error() string   { return "net/http: TLS handshake timeout" }
+interface TlsHandshakeTimeoutError {
+}
+
+export Timeout
+
+func (_: TlsHandshakeTimeoutError) Timeout(): boolean {
+	return true
+}
+
+export Temporary
+
+func (_: TlsHandshakeTimeoutError) Temporary(): boolean {
+	return true
+}
+
+export Error
+
+func (_: TlsHandshakeTimeoutError) Error(): string {
+	return "net/http: TLS handshake timeout"
+}
 
 // fakeLocker is a sync.Locker which does nothing. It's used to guard
 // test-only fields when not under test, to avoid runtime atomic
 // overhead.
-type fakeLocker struct{}
+// Migration note: struct{} has no native Gecko spelling, so this is
+// an empty shape. The shape name is PascalCase; it lowers to the
+// unexported fakeLocker type, as before the migration.
 
-func (fakeLocker) Lock()   {}
-func (fakeLocker) Unlock() {}
+interface FakeLocker {
+}
+
+export Lock
+
+func (_: FakeLocker) Lock() {
+}
+
+export Unlock
+
+func (_: FakeLocker) Unlock() {
+}
 
 // cloneTLSConfig returns a shallow clone of cfg, or a new zero tls.Config if
 // cfg is nil. This is safe to call even if cfg is in active use by a TLS
@@ -2706,8 +3083,9 @@ func (fakeLocker) Unlock() {}
 // See github.com/TheKingDevs/gecko/issue/67401.
 //
 //go:linkname cloneTLSConfig
-func cloneTLSConfig(cfg *tls.Config) *tls.Config {
-	if cfg == nil {
+
+func cloneTLSConfig(cfg: *tls.Config): *tls.Config {
+	if (cfg == null) {
 		return &tls.Config{}
 	}
 	return cfg.Clone()

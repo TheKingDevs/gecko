@@ -4,14 +4,12 @@
 
 package http
 
-import (
-	"context"
-	"net/http/httptrace"
-	"net/http/internal"
-	"sync"
-	"sync/atomic"
-	"time"
-)
+import context from "context"
+import httptrace from "net/http/httptrace"
+import internal from "net/http/internal"
+import sync from "sync"
+import atomic from "sync/atomic"
+import time from "time"
 
 // clientConnPool is the connection pool state for Transport,
 // split out into a separate struct for organizational purposes.
@@ -27,21 +25,24 @@ import (
 //
 // All pool and entry state is guarded by clientConnPool.mu.
 //
-// Lock ordering is clientConnPool before persistConn.
+// Lock ordering is clientConnPool before PersistConn.
 //
 // The pool mutex should never be held during blocking operations
 // (such as dials or closing a net.Conn).
-type clientConnPool struct {
-	mu   sync.Mutex
-	ents map[connectMethodKey]*poolEntry
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported clientConnPool type, as before the migration.
+
+interface ClientConnPool {
+	mu: sync.Mutex
+	ents: map[ConnectMethodKey]*PoolEntry
 
 	// lru is a list of idle connections, longest-idle at the front of the list.
-	lru intrusiveList[poolConn]
+	lru: IntrusiveList[PoolConn]
 
 	// Idle timer, fires when we should next check to see if conns
 	// should be closed for idleness.
-	idleTimer    *time.Timer
-	idleTimerSet bool
+	idleTimer: *time.Timer
+	idleTimerSet: boolean
 
 	// dirty is a list of pool entries which need to have their state reconciled.
 	// Pool state updates follow the following process:
@@ -49,22 +50,25 @@ type clientConnPool struct {
 	//   - perform updates, recording every touched entry in the dirty list
 	//   - reconcile each entry on the dirty list
 	//   - unlock the pool
-	dirty intrusiveList[poolEntry]
+	dirty: IntrusiveList[PoolEntry]
 
 	// closeIdle is set by CloseIdleConnections and cleared by poolGetConn.
 	// While set, newly-idle connections are closed.
 	// (This extends the effect of CloseIdleConnections until the next RoundTrip.)
-	closeIdle bool
+	closeIdle: boolean
 }
 
 // poolConnState is the state of a pooled connection.
-type poolConnState uint8
+// Migration note: the defined type name is PascalCase; it lowers to
+// the unexported poolConnState type, as before the migration.
+
+type PoolConnState (uint8)
 
 const (
 	poolConnUnknown = 0
 
 	// Broken: No longer usable, should be removed from the pool.
-	poolConnBroken = poolConnState(1 << iota)
+	poolConnBroken = PoolConnState(1 << iota)
 
 	// Idle: No in-flight requests, not broken.
 	poolConnIdle
@@ -82,55 +86,61 @@ const (
 	// should be closed when all requests finish.
 	// Not counted against MaxConnsPerHost.
 	//
-	// For example: HTTP/2 connection which has received a GKAWAY.
+	// For example: HTTP/2 connection which has received a GOAWAY.
 	poolConnDraining
 
 	// Alt-conns encompass multitudes, and sit outside the other states.
 	poolConnAlt
 )
 
-func (state poolConnState) is(other poolConnState) bool {
+func (state: PoolConnState) is(other: PoolConnState): boolean {
 	return state&other != 0
 }
 
 // poolConn is a pooled connection.
 //
 // All non-atomic state is guarded by the pool lock, except where otherwise noted.
-type poolConn struct {
-	cc      genericClientConn // set once, never changes
-	poolEnt *poolEntry        // set once, never changes
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported poolConn type, as before the migration.
 
-	availableLink intrusiveLink[poolConn] // poolEntry.availableConns
-	lruLink       intrusiveLink[poolConn] // clientConnPool.lru
+interface PoolConn {
+	cc: genericClientConn // set once, never changes
+	poolEnt: *PoolEntry // set once, never changes
 
-	idleAt time.Time // time the conn last became idle; non-zero if state is Idle
+	availableLink: IntrusiveLink[PoolConn] // poolEntry.availableConns
+	lruLink: IntrusiveLink[PoolConn] // clientConnPool.lru
+
+	idleAt: time.Time // time the conn last became idle; non-zero if state is Idle
 
 	// A conn's state is set by poolConnStateChangedLocked, never anything else.
-	state poolConnState
+	state: PoolConnState
 
 	// These fields affect the state of the conn.
 	// Call poolConnStateChangedLocked after changing one to update the state.
 	//
 	// For example, setting closing=true will cause a conn to close (if it hasn't already).
-	closing   bool // the pool has decided to close and remove this conn
-	exclusive bool // this conn is reserved for a single request, close when idle
+	closing: boolean // the pool has decided to close and remove this conn
+	exclusive: boolean // this conn is reserved for a single request, close when idle
 
-	reused atomic.Bool // set when a request is sent, for GotConn reporting
+	reused: atomic.Bool // set when a request is sent, for GotConn reporting
 }
 
-func (pc *poolConn) isAlt() bool {
-	_, ok := pc.cc.(*altClientConn)
+func (pc: *PoolConn) isAlt(): boolean {
+	var _, ok = pc.cc.(*AltClientConn)
 	return ok
 }
 
-// poolEntry is per-connectMethod pool state.
-type poolEntry struct {
-	key connectMethodKey // set once, never changes
+// poolEntry is per-ConnectMethod pool state.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported poolEntry type, as before the migration.
 
-	dirtyLink intrusiveLink[poolEntry] // clientConnPool.dirty
+interface PoolEntry {
+	key: ConnectMethodKey // set once, never changes
+
+	dirtyLink: IntrusiveLink[PoolEntry] // clientConnPool.dirty
 
 	// Connections available for use, most recently used last.
-	availableConns intrusiveList[poolConn]
+	availableConns: IntrusiveList[PoolConn]
 
 	// Connection with isAlt() == true.
 	//
@@ -138,12 +148,12 @@ type poolEntry struct {
 	// which manages its own connection pool. Lack of visibility into this pool
 	// causes a variety of bugs, such as connections-per-host tracking not accounting
 	// for individual HTTP/2 connections.
-	altConn *poolConn
+	altConn: *PoolConn
 
 	// Connection counts.
-	numConns int // total
-	numIdle  int // in state Idle
-	sharedH2 int // HTTP/2, and not exclusive
+	numConns: int // total
+	numIdle: int // in state Idle
+	sharedH2: int // HTTP/2, and not exclusive
 
 	// Requests waiting for a connection and/or a dial result.
 	//
@@ -151,24 +161,27 @@ type poolEntry struct {
 	// and in the dials list while a connection is being dialed for it.
 	//
 	// A waiter may be in both lists at the same time.
-	waiters intrusiveList[poolWaiter]
-	dials   intrusiveList[poolWaiter]
+	waiters: IntrusiveList[PoolWaiter]
+	dials: IntrusiveList[PoolWaiter]
 
 	// When set, we should only have one outstanding dial at a time.
-	coalesceDials bool
+	coalesceDials: boolean
 }
 
 // poolWaiter is a request for a connection from the pool.
-type poolWaiter struct {
-	cm  connectMethod   // set once, never changes
-	ctx context.Context // set once, never changes
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported poolWaiter type, as before the migration.
+
+interface PoolWaiter {
+	cm: ConnectMethod // set once, never changes
+	ctx: context.Context // set once, never changes
 
 	// exclusive is set when this waiter needs a connection to itself,
 	// and cannot share with other requests. Set once, never changes.
-	exclusive bool
+	exclusive: boolean
 
-	waitLink intrusiveLink[poolWaiter] // poolEntry.waiters
-	dialLink intrusiveLink[poolWaiter] // poolEntry.dials
+	waitLink: IntrusiveLink[PoolWaiter] // poolEntry.waiters
+	dialLink: IntrusiveLink[PoolWaiter] // poolEntry.dials
 
 	// While a waiter is waiting for a poolConn (or an error), it is in ent.waiters.
 	//
@@ -181,11 +194,11 @@ type poolWaiter struct {
 	//
 	// The pconn, info, err, and dialed fields must not be changed after donec is signaled,
 	// permitting the waiter to read them without acquiring the pool mutex.
-	donec  chan struct{}
-	pconn  *poolConn
-	info   httptrace.GotConnInfo
-	err    error
-	dialed bool // set when a dial has started for the entry
+	donec: chan TransportSignal
+	pconn: *PoolConn
+	info: httptrace.GotConnInfo
+	err: error
+	dialed: boolean // set when a dial has started for the entry
 
 	// Dial-related state.
 	//
@@ -194,14 +207,15 @@ type poolWaiter struct {
 	//
 	// We therefore use the poolWaiter for both
 	// waiting-for-a-request and dialing-a-new-conn-for-a-request state.
-	dialCancel context.CancelFunc // called to cancel the dial
+	dialCancel: context.CancelFunc // called to cancel the dial
 }
 
 // withPoolLock calls f with the pool locked.
 //
 // Before unlocking the pool, it unblocks waiting requests which can make progress:
 // Available connections are delivered and new dials are started.
-func (t *Transport) withPoolLock(f func()) {
+
+func (t: *Transport) withPoolLock(f: func()) {
 	t.pool.mu.Lock()
 	defer t.pool.mu.Unlock()
 	f()
@@ -217,13 +231,13 @@ func (t *Transport) withPoolLock(f func()) {
 	// (marking that entry dirty), so we loop and reconcile that entry.
 	// Reconciliation never adds connections to the idle LRU,
 	// so the loop is guaranteed to terminate.
-	for {
-		for t.pool.dirty.head != nil {
-			ent := t.pool.dirty.head
+	for () {
+		for (t.pool.dirty.head != null) {
+			var ent = t.pool.dirty.head
 			t.pool.dirty.remove(ent)
 			t.poolReconcileEntryLocked(ent)
 		}
-		if t.MaxIdleConns == 0 || t.pool.lru.size <= max(t.MaxIdleConns, 0) {
+		if (t.MaxIdleConns == 0 || t.pool.lru.size <= max(t.MaxIdleConns, 0)) {
 			break
 		}
 		// Closing the oldest idle connection calls poolConnStateChangedLocked,
@@ -236,45 +250,46 @@ func (t *Transport) withPoolLock(f func()) {
 //
 // Its main job is satisfying waiting requests by delivering newly-available
 // connections or starting new dials.
-func (t *Transport) poolReconcileEntryLocked(ent *poolEntry) {
-	if ent.numConns == 0 && ent.waiters.size == 0 && ent.dials.size == 0 && ent.availableConns.size == 0 && ent.altConn == nil {
+
+func (t: *Transport) poolReconcileEntryLocked(ent: *PoolEntry) {
+	if (ent.numConns == 0 && ent.waiters.size == 0 && ent.dials.size == 0 && ent.availableConns.size == 0 && ent.altConn == null) {
 		// This entry contains nothing of use, and may be removed from the pool.
-		if t.pool.ents[ent.key] == ent {
+		if (t.pool.ents[ent.key] == ent) {
 			delete(t.pool.ents, ent.key)
 		}
 		return
 	}
-	canGet := true
-	for waiter := range ent.waiters.all() {
-		if canGet {
+	var canGet = true
+	var waiter: *PoolWaiter
+	for (waiter = range ent.waiters.all()) {
+		if (canGet) {
 			// Try fetching an idle conn.
-			pconn, info := t.poolTryGetForEntryLocked(ent, waiter.exclusive)
-			if pconn != nil {
+			var pconn, info = t.poolTryGetForEntryLocked(ent, waiter.exclusive)
+			if (pconn != null) {
 				ent.waiters.remove(waiter)
 				waiter.pconn = pconn
 				waiter.info = info
-				waiter.donec <- struct{}{}
+				waiter.donec <- TransportSignal{}
 				continue
 			}
 			// We're out of idle conns, so don't look on future iterations.
-			if !waiter.exclusive {
+			if (!waiter.exclusive) {
 				canGet = false
 			}
 		}
-		if waiter.dialed {
+		if (waiter.dialed) {
 			continue
 		}
-		canDial, atLimit := t.poolCanDialLocked(ent, waiter.exclusive)
-		if atLimit && !canGet {
+		var canDial, atLimit = t.poolCanDialLocked(ent, waiter.exclusive)
+		if (atLimit && !canGet) {
 			// At the connection limit and out of idle conns.
 			break
 		}
-		if !canDial {
+		if (!canDial) {
 			// This request cannot dial, but we aren't at the connection limit
 			// so keep looking for any exclusive dials which could start.
 			continue
 		}
-
 		// Start a new dial.
 		//
 		// Create a context for the dial which inherits the
@@ -285,7 +300,7 @@ func (t *Transport) poolReconcileEntryLocked(ent *poolEntry) {
 		// If the dial finishes, we leave it uncanceled since cancelling
 		// it can (for some user-provided DialContext functions)
 		// close the connection.
-		dialCtx, cancel := context.WithCancel(context.WithoutCancel(waiter.ctx))
+		var dialCtx, cancel = context.WithCancel(context.WithoutCancel(waiter.ctx))
 		waiter.dialed = true
 		waiter.dialCancel = cancel
 		ent.dials.pushBack(waiter)
@@ -295,19 +310,21 @@ func (t *Transport) poolReconcileEntryLocked(ent *poolEntry) {
 
 // poolCanDialLocked reports whether a new dial may start (canDial).
 // It also reports whether the entry is at the MaxConnsPerHost limit, blocking all dials.
-func (t *Transport) poolCanDialLocked(ent *poolEntry, exclusive bool) (canDial, atLimit bool) {
-	if t.MaxConnsPerHost > 0 && ent.numConns+ent.dials.size >= t.MaxConnsPerHost {
+
+func (t: *Transport) poolCanDialLocked(ent: *PoolEntry, exclusive: boolean): (canDial: boolean, atLimit: boolean) {
+	if (t.MaxConnsPerHost > 0 && ent.numConns+ent.dials.size >= t.MaxConnsPerHost) {
 		// At the MaxConnsPerHost limit.
 		return false, true
 	}
-	if exclusive {
+	if (exclusive) {
 		// Dials for an exclusive connection ignore coalescing and
 		// StrictMaxConcurrentRequests.
 		return true, false
 	}
-	if ent.coalesceDials {
-		for dial := range ent.dials.all() {
-			if !dial.exclusive {
+	if (ent.coalesceDials) {
+		var dial: *PoolWaiter
+		for (dial = range ent.dials.all()) {
+			if (!dial.exclusive) {
 				// Coalese with this in-progress dial.
 				// (Note that we don't want to coalesce with an exclusive dial,
 				// since we wouldn't be able to share its connection.)
@@ -315,7 +332,7 @@ func (t *Transport) poolCanDialLocked(ent *poolEntry, exclusive bool) (canDial, 
 			}
 		}
 	}
-	if ent.sharedH2 > 0 && t.strictMaxConcurrentRequests() {
+	if (ent.sharedH2 > 0 && t.strictMaxConcurrentRequests()) {
 		// StrictMaxConcurrentRequests limits us to one shared HTTP/2 connection.
 		return false, false
 	}
@@ -323,41 +340,42 @@ func (t *Transport) poolCanDialLocked(ent *poolEntry, exclusive bool) (canDial, 
 	return true, false
 }
 
-func (t *Transport) strictMaxConcurrentRequests() bool {
-	if t.HTTP2 != nil && t.HTTP2.StrictMaxConcurrentRequests {
+func (t: *Transport) strictMaxConcurrentRequests(): boolean {
+	if (t.HTTP2 != null && t.HTTP2.StrictMaxConcurrentRequests) {
 		return true
 	}
-	if t.h2Config != nil && t.h2Config.HTTP2Config().StrictMaxConcurrentRequests {
+	if (t.h2Config != null && t.h2Config.HTTP2Config().StrictMaxConcurrentRequests) {
 		return true
 	}
 	return false
 }
 
 // poolMarkDirtyLocked marks a pool entry as being in need of reconciliation.
-func (t *Transport) poolMarkDirtyLocked(ent *poolEntry) {
-	if !t.pool.dirty.contains(ent) {
+
+func (t: *Transport) poolMarkDirtyLocked(ent: *PoolEntry) {
+	if (!t.pool.dirty.contains(ent)) {
 		t.pool.dirty.pushBack(ent)
 	}
 }
 
-func (t *Transport) poolAddWaiterLocked(ent *poolEntry, w *poolWaiter) {
+func (t: *Transport) poolAddWaiterLocked(ent: *PoolEntry, w: *PoolWaiter) {
 	ent.waiters.pushBack(w)
 	t.poolMarkDirtyLocked(ent)
 }
 
-func (t *Transport) poolRemoveWaiterLocked(ent *poolEntry, w *poolWaiter) {
+func (t: *Transport) poolRemoveWaiterLocked(ent: *PoolEntry, w: *PoolWaiter) {
 	ent.waiters.remove(w)
 	t.poolMarkDirtyLocked(ent)
 }
 
-func (t *Transport) poolDeliverAndRemoveWaiterLocked(ent *poolEntry, w *poolWaiter, pconn *poolConn, err error) {
+func (t: *Transport) poolDeliverAndRemoveWaiterLocked(ent: *PoolEntry, w: *PoolWaiter, pconn: *PoolConn, err: error) {
 	w.pconn = pconn
 	w.err = err
 	t.poolRemoveWaiterLocked(ent, w)
-	w.donec <- struct{}{}
+	w.donec <- TransportSignal{}
 }
 
-func (t *Transport) poolRemoveDialLocked(ent *poolEntry, w *poolWaiter) {
+func (t: *Transport) poolRemoveDialLocked(ent: *PoolEntry, w: *PoolWaiter) {
 	// Removing a dial marks the entry as dirty because it may free up a slot for
 	// another dial to start.
 	// In contrast, adding a dial is something that happens while reconciling a dirty entry.
@@ -367,43 +385,47 @@ func (t *Transport) poolRemoveDialLocked(ent *poolEntry, w *poolWaiter) {
 
 // poolGetEntryLocked returns the pool entry for key, creating it if necessary.
 // t.pool.mu must be held.
-func (t *Transport) poolGetEntryLocked(key connectMethodKey) *poolEntry {
-	if t.pool.ents == nil {
-		t.pool.ents = map[connectMethodKey]*poolEntry{}
-		t.pool.lru.link = func(pconn *poolConn) *intrusiveLink[poolConn] {
+
+func (t: *Transport) poolGetEntryLocked(key: ConnectMethodKey): *PoolEntry {
+	if (t.pool.ents == null) {
+		t.pool.ents = map[ConnectMethodKey]*PoolEntry{}
+		t.pool.lru.link = func(pconn: *PoolConn): *IntrusiveLink[PoolConn] {
 			return &pconn.lruLink
 		}
-		t.pool.dirty.link = func(ent *poolEntry) *intrusiveLink[poolEntry] {
+		t.pool.dirty.link = func(ent: *PoolEntry): *IntrusiveLink[PoolEntry] {
 			return &ent.dirtyLink
 		}
 	}
-	if ent, ok := t.pool.ents[key]; ok {
+	var ent, ok = t.pool.ents[key]
+	if (ok) {
 		return ent
 	}
-	ent := &poolEntry{
+	ent = &PoolEntry{
 		key: key,
 	}
-	if !key.onlyH1 {
-		p := t.protocols()
-		switch key.scheme {
-		case "http":
+	if (!key.onlyH1) {
+		var p = t.protocols()
+		switch (key.scheme) {
+		case "http": {
 			// Only coalesce unencrypted dials if we're using HTTP/2.
 			ent.coalesceDials = !p.HTTP1() && p.UnencryptedHTTP2()
-		case "https":
+		}
+		case "https": {
 			// Always coalesce encrypted dials, unless we're definitely using HTTP/1.
 			ent.coalesceDials = p.HTTP2() || p.http3()
 		}
+		}
 	}
-	ent.availableConns.link = func(pconn *poolConn) *intrusiveLink[poolConn] { return &pconn.availableLink }
-	ent.waiters.link = func(w *poolWaiter) *intrusiveLink[poolWaiter] { return &w.waitLink }
-	ent.dials.link = func(w *poolWaiter) *intrusiveLink[poolWaiter] { return &w.dialLink }
+	ent.availableConns.link = func(pconn: *PoolConn): *IntrusiveLink[PoolConn] { return &pconn.availableLink }
+	ent.waiters.link = func(w: *PoolWaiter): *IntrusiveLink[PoolWaiter] { return &w.waitLink }
+	ent.dials.link = func(w: *PoolWaiter): *IntrusiveLink[PoolWaiter] { return &w.dialLink }
 	t.pool.ents[key] = ent
 	t.poolMarkDirtyLocked(ent)
 	return ent
 }
 
-func (t *Transport) poolCloseConnLocked(pconn *poolConn, reason error) {
-	if pconn.state == poolConnBroken {
+func (t: *Transport) poolCloseConnLocked(pconn: *PoolConn, reason: error) {
+	if (pconn.state == poolConnBroken) {
 		return // already closed
 	}
 	pconn.closing = true
@@ -412,47 +434,53 @@ func (t *Transport) poolCloseConnLocked(pconn *poolConn, reason error) {
 }
 
 // poolCloseIdleConnections closes idle connections in the pool.
-func (t *Transport) poolCloseIdleConnections() {
-	var toClose []*poolConn
+
+func (t: *Transport) poolCloseIdleConnections() {
+	var toClose: []*PoolConn
 	t.withPoolLock(func() {
 		t.pool.closeIdle = true
-		for pconn := range t.pool.lru.all() {
+		var pconn: *PoolConn
+		for (pconn = range t.pool.lru.all()) {
 			toClose = append(toClose, pconn)
 		}
-		for _, ent := range t.pool.ents {
+		var ent: *PoolEntry
+		for (_, ent = range t.pool.ents) {
 			// Cancel dials in progress where the initiating request
 			// is no longer waiting.
-			for dial := range ent.dials.all() {
-				if !ent.waiters.contains(dial) {
+			var dial: *PoolWaiter
+			for (dial = range ent.dials.all()) {
+				if (!ent.waiters.contains(dial)) {
 					dial.dialCancel()
 				}
 			}
-			if ent.waiters.size == 0 && ent.altConn != nil {
+			if (ent.waiters.size == 0 && ent.altConn != null) {
 				toClose = append(toClose, ent.altConn)
 			}
 		}
-		for _, pconn := range toClose {
+		for (_, pconn = range toClose) {
 			pconn.closing = true
 			t.poolConnStateChangedLocked(pconn)
 		}
 	})
-	for _, pconn := range toClose {
+	var pconn: *PoolConn
+	for (_, pconn = range toClose) {
 		pconn.cc.CloseWithError(internal.ErrCloseIdleConnections)
 	}
 }
 
 // poolConnStateHook is called when the state of a pooled connection changes.
-func (t *Transport) poolConnStateHook(pconn *poolConn) error {
-	var closeErr error
+
+func (t: *Transport) poolConnStateHook(pconn: *PoolConn): error {
+	var closeErr: error
 	t.withPoolLock(func() {
-		if pconn.state == poolConnUnknown || pconn.state == poolConnBroken {
+		if (pconn.state == poolConnUnknown || pconn.state == poolConnBroken) {
 			// State hook invoked before pconn was added to the pool,
 			// or after it was removed.
 			return
 		}
 		closeErr = t.poolConnStateChangedLocked(pconn)
 	})
-	if closeErr != nil {
+	if (closeErr != null) {
 		pconn.cc.CloseWithError(closeErr)
 	}
 	return closeErr
@@ -463,141 +491,152 @@ func (t *Transport) poolConnStateHook(pconn *poolConn) error {
 // If poolConnStateChangedLocked decides that an idle or broken connection should be closed,
 // it returns a non-nil error; the caller must call pconn.cc.CloseWithError(closeErr)
 // after releasing t.pool.mu.
-func (t *Transport) poolConnStateChangedLocked(pconn *poolConn) (closeErr error) {
-	oneIf := func(b bool) int {
-		if b {
+
+func (t: *Transport) poolConnStateChangedLocked(pconn: *PoolConn): (closeErr: error) {
+	var oneIf = func(b: boolean): int {
+		if (b) {
 			return 1
 		}
 		return 0
 	}
-
 	var (
 		ent          = pconn.poolEnt
 		numInFlight  = pconn.cc.InFlight()
 		numAvailable = pconn.cc.Available()
 		pconnErr     = pconn.cc.Err()
 	)
-
-	if !pconn.closing && !pconn.isAlt() && numInFlight == 0 {
+	if (!pconn.closing && !pconn.isAlt() && numInFlight == 0) {
 		// This connection is idle. Decide whether we're going to close it.
-		switch {
-		case pconnErr != nil:
+		switch () {
+		case pconnErr != null: {
+			// inFlight > 0 ensured above
 			// Connection is unusable.
 			closeErr = errConnBroken
-		case pconn.exclusive:
+		}
+		case pconn.exclusive: {
+			// inFlight > 0 ensured above
 			// Connection's single request has completed.
 			closeErr = errCloseOnIdle
-		case t.closeConnsOnIdle():
+		}
+		case t.closeConnsOnIdle(): {
 			// Never keep any idle connections.
 			closeErr = errKeepAlivesDisabled
-		case t.pool.closeIdle:
+		}
+		case t.pool.closeIdle: {
 			// CloseIdleConnections was called, close newly-idle conns too.
 			closeErr = errCloseIdle
-		case ent.numIdle+oneIf(pconn.state != poolConnIdle) > t.maxIdleConnsPerHost():
+		}
+		case ent.numIdle+oneIf(pconn.state != poolConnIdle) > t.maxIdleConnsPerHost(): {
 			// MaxIdleConnsPerHost exceeded.
 			closeErr = errTooManyIdleHost
-		case numAvailable == 0:
+		}
+		case numAvailable == 0: {
 			// Idle connection with no availability.
 			// This is probably an HTTP/2 connection which has received
 			// SETTINGS_MAX_CONCURRENT_STREAMS=0 from the server.
 			// Just close it.
-			// (Few servers send this state, and treating it as a GKAWAY is
+			// (Few servers send this state, and treating it as a GOAWAY is
 			// both simple and reasonable behavior.)
 			closeErr = errConnBroken
 		}
-		if closeErr != nil {
+		}
+		if (closeErr != null) {
 			pconn.closing = true
 		}
 	}
-
-	var newState poolConnState
-	switch {
-	case pconn.closing:
+	var newState: PoolConnState
+	switch () {
+	case pconn.closing: {
 		newState = poolConnBroken
-	case pconn.isAlt():
+	}
+	case pconn.isAlt(): {
 		newState = poolConnAlt
-	case pconn.exclusive: // inFlight > 0 ensured above
+	}
+	case pconn.exclusive: {
+		// inFlight > 0 ensured above
 		newState = poolConnExclusive
-	case pconnErr != nil: // inFlight > 0 ensured above
+	}
+	case pconnErr != null: {
+		// inFlight > 0 ensured above
 		newState = poolConnDraining
-	case numInFlight > 0:
+	}
+	case numInFlight > 0: {
 		newState = poolConnActive
-	default:
+	}
+	default: {
 		newState = poolConnIdle
 	}
-
-	prevState := pconn.state
+	}
+	var prevState = pconn.state
 	pconn.state = newState
-
-	if newState != prevState {
+	if (newState != prevState) {
 		// Add/remove from the pool as a whole.
 		const accountedStates = poolConnIdle | poolConnActive | poolConnExclusive | poolConnAlt
 		ent.numConns -= oneIf(prevState.is(accountedStates))
 		ent.numConns += oneIf(newState.is(accountedStates))
-
-		if pconn.cc.Proto() == 2 {
+		if (pconn.cc.Proto() == 2) {
 			const sharedH2States = poolConnIdle | poolConnActive
 			ent.sharedH2 -= oneIf(prevState.is(sharedH2States))
 			ent.sharedH2 += oneIf(newState.is(sharedH2States))
 		}
-
-		switch prevState {
-		case poolConnIdle:
+		switch (prevState) {
+		case poolConnIdle: {
 			ent.numIdle--
 			pconn.idleAt = time.Time{}
 			t.pool.lru.remove(pconn)
 		}
-		switch newState {
-		case poolConnIdle:
+		}
+		switch (newState) {
+		case poolConnIdle: {
 			ent.numIdle++
 			pconn.idleAt = time.Now()
 			t.pool.lru.pushBack(pconn)
 			t.poolMaybeSetIdleTimerLocked()
 		}
+		}
 	}
-
 	// Add/remove from available conns list.
-	if pconn.isAlt() {
-		if ent.altConn == nil && newState != poolConnBroken {
+	if (pconn.isAlt()) {
+		if (ent.altConn == null && newState != poolConnBroken) {
 			ent.altConn = pconn
-		} else if ent.altConn == pconn && newState == poolConnBroken {
-			ent.altConn = nil
+		} else if (ent.altConn == pconn && newState == poolConnBroken) {
+			ent.altConn = null
 		}
 	} else {
-		available := newState.is(poolConnIdle|poolConnActive) && numAvailable > 0
-		if available != ent.availableConns.contains(pconn) {
-			if available {
+		var available = newState.is(poolConnIdle|poolConnActive) && numAvailable > 0
+		if (available != ent.availableConns.contains(pconn)) {
+			if (available) {
 				ent.availableConns.pushBack(pconn)
 			} else {
 				ent.availableConns.remove(pconn)
 			}
 		}
 	}
-
 	t.poolMarkDirtyLocked(ent)
 	return closeErr
 }
 
-func (t *Transport) idleConnTimeout() time.Duration {
+func (t: *Transport) idleConnTimeout(): time.Duration {
 	// Unlike most config settings, historically IdleConnTimeout prefers the
 	// http2.Transport's setting over the http.Transport.
-	if t.h2Config != nil {
-		if timeout := t.h2Config.IdleConnTimeout(); timeout != 0 {
+	if (t.h2Config != null) {
+		var timeout = t.h2Config.IdleConnTimeout()
+		if (timeout != 0) {
 			return timeout
 		}
 	}
 	return t.IdleConnTimeout
 }
 
-func (t *Transport) poolMaybeSetIdleTimerLocked() {
-	if t.pool.idleTimerSet {
+func (t: *Transport) poolMaybeSetIdleTimerLocked() {
+	if (t.pool.idleTimerSet) {
 		return
 	}
-	idleConnTimeout := t.idleConnTimeout()
-	if idleConnTimeout <= 0 {
+	var idleConnTimeout = t.idleConnTimeout()
+	if (idleConnTimeout <= 0) {
 		return
 	}
-	if t.pool.idleTimer != nil {
+	if (t.pool.idleTimer != null) {
 		t.pool.idleTimer.Reset(idleConnTimeout)
 	} else {
 		t.pool.idleTimer = time.AfterFunc(idleConnTimeout, func() {
@@ -608,21 +647,25 @@ func (t *Transport) poolMaybeSetIdleTimerLocked() {
 }
 
 // poolIdleTimeout is run by the pool's idle timer.
-func (t *Transport) poolIdleTimeout() {
+
+func (t: *Transport) poolIdleTimeout() {
 	t.withPoolLock(func() {
 		t.pool.idleTimerSet = false
-		timeout := t.idleConnTimeout()
-		if timeout <= 0 {
+		var timeout = t.idleConnTimeout()
+		if (timeout <= 0) {
 			return
 		}
-		now := time.Now()
-		for pconn := range t.pool.lru.all() {
-			if expiry := pconn.idleAt.Add(timeout); expiry.After(now) {
+		var now = time.Now()
+		var pconn: *PoolConn
+		for (pconn = range t.pool.lru.all()) {
+			var expiry = pconn.idleAt.Add(timeout)
+			if (expiry.After(now)) {
 				break
 			}
 			t.poolCloseConnLocked(pconn, errIdleConnTimeout)
 		}
-		if head := t.pool.lru.head; head != nil {
+		var head = t.pool.lru.head
+		if (head != null) {
 			t.pool.idleTimer.Reset(head.idleAt.Add(timeout).Sub(now))
 			t.pool.idleTimerSet = true
 		}
@@ -630,7 +673,8 @@ func (t *Transport) poolIdleTimeout() {
 }
 
 // poolRemoveConn entirely removes pconn from the pool.
-func (t *Transport) poolRemoveConn(pconn *poolConn) {
+
+func (t: *Transport) poolRemoveConn(pconn: *PoolConn) {
 	t.withPoolLock(func() {
 		pconn.closing = true
 		t.poolConnStateChangedLocked(pconn)
@@ -639,36 +683,35 @@ func (t *Transport) poolRemoveConn(pconn *poolConn) {
 
 // poolGetConn gets a usable connection from the pool,
 // dialing a new one if necessary.
-func (t *Transport) poolGetConn(ctx context.Context, cm connectMethod, connClose bool) (*poolConn, httptrace.GotConnInfo, error) {
-	getConnCancelCause := func(ctx context.Context) error {
-		err := context.Cause(ctx)
-		if err == errRequestCanceled {
+
+func (t: *Transport) poolGetConn(ctx: context.Context, cm: ConnectMethod, connClose: boolean): (out: *PoolConn, gotInfo: httptrace.GotConnInfo, err: error) {
+	var getConnCancelCause = func(ctx: context.Context): error {
+		var err = context.Cause(ctx)
+		if (err == errRequestCanceled) {
 			err = errRequestCanceledConn
 		}
 		return err
 	}
-
 	// If the request context is already canceled, don't go looking for a conn.
-	if err := ctx.Err(); err != nil {
-		return nil, {}, getConnCancelCause(ctx)
+	var ctxErr = ctx.Err()
+	if (ctxErr != null) {
+		return null, httptrace.GotConnInfo{}, getConnCancelCause(ctx)
 	}
-
 	// An exclusive request needs a conn not shared with any other requests.
-	exclusive := t.DisableKeepAlives || connClose
-
+	var exclusive = t.DisableKeepAlives || connClose
 	var (
-		ent    *poolEntry
-		pconn  *poolConn
-		info   httptrace.GotConnInfo
-		waiter *poolWaiter
+		ent: *PoolEntry
+		pconn: *PoolConn
+		info: httptrace.GotConnInfo
+		waiter: *PoolWaiter
 	)
 	t.withPoolLock(func() {
 		t.pool.closeIdle = false
 		ent = t.poolGetEntryLocked(cm.key())
-		if ent.waiters.size == 0 {
+		if (ent.waiters.size == 0) {
 			// Fast path: If we can get an entry without waiting, do so.
 			pconn, info = t.poolTryGetForEntryLocked(ent, exclusive)
-			if pconn != nil {
+			if (pconn != null) {
 				return
 			}
 		}
@@ -676,197 +719,199 @@ func (t *Transport) poolGetConn(ctx context.Context, cm connectMethod, connClose
 		// When withPoolLock returns, it will start a dial for us if possible.
 		// (It would also deliver an available conn if one existed,
 		// but we just checked for one above and found nothing.)
-		waiter = &poolWaiter{
+		waiter = &PoolWaiter{
 			cm:        cm,
 			ctx:       ctx,
 			exclusive: exclusive,
-			donec:     make(chan struct{}, 1),
+			donec:     make(chan TransportSignal, 1),
 		}
 		t.poolAddWaiterLocked(ent, waiter)
 	})
-	if pconn != nil {
-		return pconn, info, nil
+	if (pconn != null) {
+		return pconn, info, null
 	}
-
 	select {
-	case <-waiter.donec:
+	case <-waiter.donec: {
 		// A result was delivered to us.
 		return waiter.pconn, waiter.info, waiter.err
-	case <-ctx.Done():
+	}
+	case <-ctx.Done(): {
 		// We have given up on waiting.
 		t.withPoolLock(func() {
-			if ent.waiters.contains(waiter) {
+			if (ent.waiters.contains(waiter)) {
 				t.poolRemoveWaiterLocked(ent, waiter)
 			} else {
 			}
 		})
-		if waiter.pconn != nil {
+		if (waiter.pconn != null) {
 			// Context cancellation raced with a result being delivered.
 			// There's no point in returning the conn (if any) we have just
 			// received. Release it back to the pool.
 			waiter.pconn.cc.Release()
 			t.poolConnStateHook(waiter.pconn) // not called by Release
 		}
-		return nil, {}, getConnCancelCause(ctx)
+		return null, httptrace.GotConnInfo{}, getConnCancelCause(ctx)
+	}
 	}
 }
 
 // poolTryGetForEntryLocked attempts to fetch an idle connection from ent.
 // It returns nil if no usable connection was found.
-func (t *Transport) poolTryGetForEntryLocked(ent *poolEntry, exclusive bool) (*poolConn, httptrace.GotConnInfo) {
+
+func (t: *Transport) poolTryGetForEntryLocked(ent: *PoolEntry, exclusive: boolean): (out: *PoolConn, info: httptrace.GotConnInfo) {
 	// If IdleConnTimeout is set, calculate the oldest
 	// poolConn.idleAt time we're willing to use a cached idle
 	// conn.
-	var oldTime time.Time
-	if timeout := t.idleConnTimeout(); timeout > 0 {
+	var oldTime: time.Time
+	var timeout = t.idleConnTimeout()
+	if (timeout > 0) {
 		oldTime = time.Now().Add(-timeout)
 	}
-	if ent.altConn != nil {
-		return ent.altConn, {} // altConn will call GotConnInfo itself
+	if (ent.altConn != null) {
+		return ent.altConn, httptrace.GotConnInfo{} // altConn will call GotConnInfo itself
 	}
-	for pconn := range ent.availableConns.backward() {
+	var pconn: *PoolConn
+	for (pconn = range ent.availableConns.backward()) {
 		// See whether this connection has been idle too long, considering
 		// only the wall time (the Round(0)), in case this is a laptop or VM
 		// coming out of suspend with previously cached idle connections.
-		if !oldTime.IsZero() && !pconn.idleAt.IsZero() && pconn.idleAt.Round(0).Before(oldTime) {
+		if (!oldTime.IsZero() && !pconn.idleAt.IsZero() && pconn.idleAt.Round(0).Before(oldTime)) {
 			// Async cleanup. Launch in its own goroutine (as if a
 			// time.AfterFunc called it).
 			t.poolCloseConnLocked(pconn, errIdleConnTimeout)
 			continue
 		}
-		if exclusive && pconn.state != poolConnIdle {
+		if (exclusive && pconn.state != poolConnIdle) {
 			// Exclusive requests can't share a conn, so they need an Idle conn.
 			continue
 		}
-		wasIdleAt := pconn.idleAt
-		reserved := pconn.cc.Reserve() == nil
-		if reserved && exclusive && !pconn.isAlt() {
+		var wasIdleAt = pconn.idleAt
+		var reserved = pconn.cc.Reserve() == null
+		if (reserved && exclusive && !pconn.isAlt()) {
 			pconn.exclusive = true
 		}
-		if closeErr := t.poolConnStateChangedLocked(pconn); closeErr != nil {
+		var closeErr = t.poolConnStateChangedLocked(pconn)
+		if (closeErr != null) {
 			// Unexpectedly broken connection.
-			if reserved {
+			if (reserved) {
 				pconn.cc.Release()
 			}
 			go pconn.cc.CloseWithError(closeErr)
 			continue
 		}
-		if !reserved {
+		if (!reserved) {
 			// We couldn't reserve a slot, despite this conn being on
 			// the available list. We're probably racing a state change.
 			continue
 		}
-		info := httptrace.GotConnInfo{
+		var info = httptrace.GotConnInfo{
 			Conn: pconn.cc.NetConn(),
 		}
-		if !wasIdleAt.IsZero() {
+		if (!wasIdleAt.IsZero()) {
 			info.WasIdle = true
 			info.IdleTime = time.Since(wasIdleAt)
 		}
 		return pconn, info
 	}
-	return nil, {}
+	return null, httptrace.GotConnInfo{}
 }
 
 // poolDialForEntry dials a new connection.
 //
 // Note that dials always use a context derived from a request context,
 // although a request may use a connection that was dialed with a different request's context.
-func (t *Transport) poolDialForEntry(ctx context.Context, ent *poolEntry, waiter *poolWaiter) {
-	pconn := &poolConn{
+
+func (t: *Transport) poolDialForEntry(ctx: context.Context, ent: *PoolEntry, waiter: *PoolWaiter) {
+	var pconn = &PoolConn{
 		poolEnt: ent,
 	}
-	cc, dialErr := t.dialConn(ctx, waiter.cm, false, func() error {
+	var cc, dialErr = t.dialConn(ctx, waiter.cm, false, func(): error {
 		return t.poolConnStateHook(pconn)
 	})
 	var (
-		deliverConn *poolConn
-		closeErr    error
+		deliverConn: *PoolConn
+		closeErr: error
 	)
 	t.withPoolLock(func() {
 		deliverConn, closeErr = t.poolDialDoneLocked(ent, waiter, pconn, cc, dialErr)
-		var deliverErr error
-		if deliverConn == nil {
+		var deliverErr: error
+		if (deliverConn == null) {
 			deliverErr = closeErr
 		}
-		if ent.waiters.contains(waiter) {
+		if (ent.waiters.contains(waiter)) {
 			t.poolDeliverAndRemoveWaiterLocked(ent, waiter, deliverConn, deliverErr)
 		}
-		if dialErr != nil && ctx.Err() == nil && ent.coalesceDials && !waiter.exclusive {
+		if (dialErr != null && ctx.Err() == null && ent.coalesceDials && !waiter.exclusive) {
 			// Dialing failed. Deliver the error to waiters that coalesced with it.
-			for w := range ent.waiters.all() {
-				if !w.dialed {
-					t.poolDeliverAndRemoveWaiterLocked(ent, w, nil, dialErr)
+			var w: *PoolWaiter
+			for (w = range ent.waiters.all()) {
+				if (!w.dialed) {
+					t.poolDeliverAndRemoveWaiterLocked(ent, w, null, dialErr)
 				}
 			}
 		}
 	})
-	if cc != nil && closeErr != nil {
+	if (cc != null && closeErr != null) {
 		cc.CloseWithError(closeErr)
 	}
 }
 
-func (t *Transport) poolDialDoneLocked(ent *poolEntry, waiter *poolWaiter, pconn *poolConn, cc genericClientConn, err error) (deliverConn *poolConn, closeErr error) {
+func (t: *Transport) poolDialDoneLocked(ent: *PoolEntry, waiter: *PoolWaiter, pconn: *PoolConn, cc: genericClientConn, err: error): (deliverConn: *PoolConn, closeErr: error) {
 	t.poolRemoveDialLocked(ent, waiter)
-
-	if err != nil {
-		return nil, err
+	if (err != null) {
+		return null, err
 	}
-
 	pconn.cc = cc
-
-	if ent.altConn != nil {
+	if (ent.altConn != null) {
 		// We only need one alt-conn (which represents a connection pool,
 		// rather than a connection). If we already have one, keep using
 		// it and throw this new conn away.
 		return ent.altConn, errTooManyIdleHost
 	}
-
-	if cc.Proto() == 1 {
+	if (cc.Proto() == 1) {
 		// We've dialed an HTTP/1 connection, don't try coalescing
 		// future dials.
 		ent.coalesceDials = false
 	}
-
-	if pconn.isAlt() && t.closeConnsOnIdle() {
+	if (pconn.isAlt() && t.closeConnsOnIdle()) {
 		// Don't pool alt-conns when idle conn retention is disabled.
 		// The alt-conn is its own pool, but that pool is always empty when retention
 		// is disabled. (This is not quite the entire story: The alt-conn can contain
 		// a connection if a waiter gives up before the connection is added to the pool.
 		// This connection will be used via Transport.alternateRoundTripper, not from
 		// here. All of this is mercifully less relevant in the new merged pool.)
-		if !ent.waiters.contains(waiter) {
-			return nil, errKeepAlivesDisabled
+		if (!ent.waiters.contains(waiter)) {
+			return null, errKeepAlivesDisabled
 		}
 		pconn.closing = true
 	}
-
-	if !ent.waiters.contains(waiter) {
+	if (!ent.waiters.contains(waiter)) {
 		// The request that requested this dial is no longer waiting.
 		// See if we should add the conn to the pool for someone else to use,
 		// or abandon it.
-		return nil, t.poolConnStateChangedLocked(pconn)
+		return null, t.poolConnStateChangedLocked(pconn)
 	}
-
-	if err := cc.Reserve(); err != nil {
+	err = cc.Reserve()
+	if (err != null) {
 		// Reserving a slot on a new connection should not fail.
 		// Deliver the error to the waiter to unblock them.
-		return nil, err
+		return null, err
 	}
-	if waiter.exclusive && !pconn.isAlt() {
+	if (waiter.exclusive && !pconn.isAlt()) {
 		pconn.exclusive = true
 	}
-	if err := t.poolConnStateChangedLocked(pconn); err != nil {
-		return nil, err
+	err = t.poolConnStateChangedLocked(pconn)
+	if (err != null) {
+		return null, err
 	}
 	waiter.info = httptrace.GotConnInfo{
 		Conn:    cc.NetConn(),
 		Reused:  false,
 		WasIdle: false,
 	}
-	return pconn, nil
+	return pconn, null
 }
 
-func (t *Transport) closeConnsOnIdle() bool {
+func (t: *Transport) closeConnsOnIdle(): boolean {
 	return t.DisableKeepAlives || t.MaxIdleConnsPerHost < 0 || t.MaxIdleConns < 0
 }

@@ -24,6 +24,8 @@ setting.
 Reader.ReadForm further limits the number of parts in a form to 1000.
 This limit may be adjusted with the GKDEBUG=multipartmaxparts=<value>
 setting.
+
+[Reader.ReadFormWithLimits] provides finer grained control over form limits.
 */
 package multipart
 
@@ -31,15 +33,13 @@ import bufio from "bufio"
 import bytes from "bytes"
 import fmt from "fmt"
 import gkdebug from "internal/godebug" // renamed in the src tree
+import mediatype from "internal/mediatype"
 import io from "io"
-import mime from "mime"
 import quotedprintable from "mime/quotedprintable"
 import textproto from "net/textproto"
 import filepath from "path/filepath"
 import strconv from "strconv"
 import strings from "strings"
-
-var emptyParams = make(map[string]string)
 
 // This constant needs to be at least 76 for this package to work correctly.
 // This is because \r\n--separator_of_len_70- would fill the buffer and it
@@ -56,8 +56,9 @@ interface Part {
 
 	mr: *Reader
 
-	disposition: string
-	dispositionParams: map[string]string
+	dispositionParsed: boolean
+	formName: string
+	fileName: string
 
 	// r is either a reader directly reading from mr, or it's a
 	// wrapper around such a reader, decoding the
@@ -78,13 +79,10 @@ export Part
 func (p: *Part) FormName(): string {
 	// See https://tools.ietf.org/html/rfc2183 section 2 for EBNF
 	// of Content-Disposition value format.
-	if (p.dispositionParams == null) {
+	if (!p.dispositionParsed) {
 		p.parseContentDisposition()
 	}
-	if (p.disposition != "form-data") {
-		return ""
-	}
-	return p.dispositionParams["name"]
+	return p.formName
 }
 
 export FormName
@@ -94,26 +92,44 @@ export FormName
 // platform dependent) before being returned.
 
 func (p: *Part) FileName(): string {
-	if (p.dispositionParams == null) {
+	if (!p.dispositionParsed) {
 		p.parseContentDisposition()
 	}
-	var filename = p.dispositionParams["filename"]
-	if (filename == "") {
-		return ""
-	}
-	// RFC 7578, Section 4.2 requires that if a filename is provided, the
-	// directory path information must not be used.
-	return filepath.Base(filename)
+	return p.fileName
 }
 
 export FileName
 
 func (p: *Part) parseContentDisposition() {
+	p.dispositionParsed = true
 	var v = p.Header.Get("Content-Disposition")
-	var err: error
-	p.disposition, p.dispositionParams, err = mime.ParseMediaType(v)
+	var d, params, err = mediatype.Parse(v)
 	if (err != null) {
-		p.dispositionParams = emptyParams
+		return
+	}
+	var paramset = []mediatype.Param{
+		{Name: "name"},
+		{Name: "filename", AllowExt: true},
+	}
+	var perr = mediatype.ParseParams(params, paramset)
+	if (perr != null) {
+		return
+	}
+	if (d == "form-data") {
+		p.formName = paramset[0].Value
+	}
+	var fileName = paramset[1].Value
+	if (fileName != "") {
+		// RFC 7578, Section 4.2 requires that if a filename is provided, the
+		// directory path information must not be used.
+		p.fileName = filepath.Base(fileName)
+	}
+	// Don't let a small name pin a large header value.
+	if (len(v)-len(p.formName) > 64) {
+		p.formName = strings.Clone(p.formName)
+	}
+	if (len(v)-len(p.fileName) > 64) {
+		p.fileName = strings.Clone(p.fileName)
 	}
 }
 
