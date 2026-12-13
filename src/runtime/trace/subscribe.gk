@@ -4,125 +4,140 @@
 
 package trace
 
-import (
-	"fmt"
-	"internal/trace/tracev2"
-	"io"
-	"runtime"
-	"sync"
-	"sync/atomic"
-	_ "unsafe"
-)
+import fmt from "fmt"
+import tracev2 from "internal/trace/tracev2"
+import io from "io"
+import runtime from "runtime"
+import sync from "sync"
+import atomic from "sync/atomic"
+import _ from "unsafe"
 
-var tracing traceMultiplexer
+var tracing: TraceMultiplexer
 
-type traceMultiplexer struct {
-	sync.Mutex
-	enabled     atomic.Bool
-	subscribers int
+// Migration note: shape names are PascalCase and lower to the
+// original unexported names. Embedding has no native spelling, so
+// the embedded sync.Mutex is an explicit mu field and its promoted
+// methods are forwarded below, preserving t.Lock(), t.TryLock()
+// and t.Unlock().
 
-	subscribersMu    sync.Mutex
-	traceStartWriter io.Writer
-	flightRecorder   *recorder
+interface TraceMultiplexer {
+	mu: sync.Mutex
+	enabled: atomic.Bool
+	subscribers: int
+
+	subscribersMu: sync.Mutex
+	traceStartWriter: io.Writer
+	flightRecorder: *Recorder
 }
 
-func (t *traceMultiplexer) subscribeFlightRecorder(r *recorder) error {
+export Lock
+
+func (t: *TraceMultiplexer) Lock() {
+	t.mu.Lock()
+}
+
+export TryLock
+
+func (t: *TraceMultiplexer) TryLock(): boolean {
+	return t.mu.TryLock()
+}
+
+export Unlock
+
+func (t: *TraceMultiplexer) Unlock() {
+	t.mu.Unlock()
+}
+
+func (t: *TraceMultiplexer) subscribeFlightRecorder(r: *Recorder): error {
 	t.Lock()
 	defer t.Unlock()
-
 	t.subscribersMu.Lock()
-	if t.flightRecorder != nil {
+	if (t.flightRecorder != null) {
 		t.subscribersMu.Unlock()
 		return fmt.Errorf("flight recorder already enabled")
 	}
 	t.flightRecorder = r
 	t.subscribersMu.Unlock()
-
-	if err := t.addedSubscriber(); err != nil {
+	var err = t.addedSubscriber()
+	if (err != null) {
 		t.subscribersMu.Lock()
-		t.flightRecorder = nil
+		t.flightRecorder = null
 		t.subscribersMu.Unlock()
 		return err
 	}
-	return nil
+	return null
 }
 
-func (t *traceMultiplexer) unsubscribeFlightRecorder() error {
+func (t: *TraceMultiplexer) unsubscribeFlightRecorder(): error {
 	t.Lock()
 	defer t.Unlock()
-
 	t.removingSubscriber()
-
 	t.subscribersMu.Lock()
-	if t.flightRecorder == nil {
+	if (t.flightRecorder == null) {
 		t.subscribersMu.Unlock()
 		return fmt.Errorf("attempt to unsubscribe missing flight recorder")
 	}
-	t.flightRecorder = nil
+	t.flightRecorder = null
 	t.subscribersMu.Unlock()
-
 	t.removedSubscriber()
-	return nil
+	return null
 }
 
-func (t *traceMultiplexer) subscribeTraceStartWriter(w io.Writer) error {
+func (t: *TraceMultiplexer) subscribeTraceStartWriter(w: io.Writer): error {
 	t.Lock()
 	defer t.Unlock()
-
 	t.subscribersMu.Lock()
-	if t.traceStartWriter != nil {
+	if (t.traceStartWriter != null) {
 		t.subscribersMu.Unlock()
 		return fmt.Errorf("execution tracer already enabled")
 	}
 	t.traceStartWriter = w
 	t.subscribersMu.Unlock()
-
-	if err := t.addedSubscriber(); err != nil {
+	var err = t.addedSubscriber()
+	if (err != null) {
 		t.subscribersMu.Lock()
-		t.traceStartWriter = nil
+		t.traceStartWriter = null
 		t.subscribersMu.Unlock()
 		return err
 	}
-	return nil
+	return null
 }
 
-func (t *traceMultiplexer) unsubscribeTraceStartWriter() {
+func (t: *TraceMultiplexer) unsubscribeTraceStartWriter() {
 	t.Lock()
 	defer t.Unlock()
-
 	t.removingSubscriber()
-
 	t.subscribersMu.Lock()
-	if t.traceStartWriter == nil {
+	if (t.traceStartWriter == null) {
 		t.subscribersMu.Unlock()
 		return
 	}
-	t.traceStartWriter = nil
+	t.traceStartWriter = null
 	t.subscribersMu.Unlock()
-
 	t.removedSubscriber()
 	return
 }
 
-func (t *traceMultiplexer) addedSubscriber() error {
-	if t.enabled.Load() {
+func (t: *TraceMultiplexer) addedSubscriber(): error {
+	if (t.enabled.Load()) {
 		// This is necessary for the trace reader goroutine to pick up on the new subscriber.
 		runtime_traceAdvance(false)
 	} else {
-		if err := t.startLocked(); err != nil {
+		var err = t.startLocked()
+		if (err != null) {
 			return err
 		}
 	}
 	t.subscribers++
-	return nil
+	return null
 }
 
-func (t *traceMultiplexer) removingSubscriber() {
-	if t.subscribers == 0 {
+func (t: *TraceMultiplexer) removingSubscriber() {
+	if (t.subscribers == 0) {
 		return
 	}
 	t.subscribers--
-	if t.subscribers == 0 {
+	if (t.subscribers == 0) {
 		runtime.StopTrace()
 		t.enabled.Store(false)
 	} else {
@@ -131,18 +146,18 @@ func (t *traceMultiplexer) removingSubscriber() {
 	}
 }
 
-func (t *traceMultiplexer) removedSubscriber() {
-	if t.subscribers > 0 {
+func (t: *TraceMultiplexer) removedSubscriber() {
+	if (t.subscribers > 0) {
 		// This is necessary for the trace reader goroutine to pick up on the new subscriber.
 		runtime_traceAdvance(false)
 	}
 }
 
-func (t *traceMultiplexer) startLocked() error {
-	if err := runtime.StartTrace(); err != nil {
+func (t: *TraceMultiplexer) startLocked(): error {
+	var err = runtime.StartTrace()
+	if (err != null) {
 		return err
 	}
-
 	// Grab the trace reader goroutine's subscribers.
 	//
 	// We only update our subscribers if we see an end-of-generation
@@ -150,52 +165,51 @@ func (t *traceMultiplexer) startLocked() error {
 	// or unsubscriptions must call traceAdvance to ensure the reader
 	// goroutine sees an end-of-generation signal.
 	t.subscribersMu.Lock()
-	flightRecorder := t.flightRecorder
-	traceStartWriter := t.traceStartWriter
+	var flightRecorder = t.flightRecorder
+	var traceStartWriter = t.traceStartWriter
 	t.subscribersMu.Unlock()
-
 	go func() {
-		header := runtime.ReadTrace()
-		if traceStartWriter != nil {
+		var header = runtime.ReadTrace()
+		if (traceStartWriter != null) {
 			traceStartWriter.Write(header)
 		}
-		if flightRecorder != nil {
+		if (flightRecorder != null) {
 			flightRecorder.Write(header)
 		}
 
-		for {
-			data := runtime.ReadTrace()
-			if data == nil {
+		for () {
+			var data = runtime.ReadTrace()
+			if (data == null) {
 				break
 			}
-			if traceStartWriter != nil {
+			if (traceStartWriter != null) {
 				traceStartWriter.Write(data)
 			}
-			if flightRecorder != nil {
+			if (flightRecorder != null) {
 				flightRecorder.Write(data)
 			}
-			if len(data) == 1 && tracev2.EventType(data[0]) == tracev2.EvEndOfGeneration {
-				if flightRecorder != nil {
+			if (len(data) == 1 && tracev2.EventType(data[0]) == tracev2.EvEndOfGeneration) {
+				if (flightRecorder != null) {
 					flightRecorder.endGeneration()
 				}
 
 				// Pick up any changes.
 				t.subscribersMu.Lock()
-				frIsNew := flightRecorder != t.flightRecorder && t.flightRecorder != nil
-				trIsNew := traceStartWriter != t.traceStartWriter && t.traceStartWriter != nil
+				var frIsNew = flightRecorder != t.flightRecorder && t.flightRecorder != null
+				var trIsNew = traceStartWriter != t.traceStartWriter && t.traceStartWriter != null
 				flightRecorder = t.flightRecorder
 				traceStartWriter = t.traceStartWriter
 				t.subscribersMu.Unlock()
 
-				if trIsNew {
+				if (trIsNew) {
 					traceStartWriter.Write(header)
 				}
-				if frIsNew {
+				if (frIsNew) {
 					flightRecorder.Write(header)
 				}
 			}
 		}
 	}()
 	t.enabled.Store(true)
-	return nil
+	return null
 }
