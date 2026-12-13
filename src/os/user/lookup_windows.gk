@@ -4,90 +4,93 @@
 
 package user
 
-import (
-	"errors"
-	"fmt"
-	"internal/syscall/windows"
-	"internal/syscall/windows/registry"
-	"runtime"
-	"syscall"
-	"unsafe"
-)
+import errors from "errors"
+import fmt from "fmt"
+import windows from "internal/syscall/windows"
+import registry from "internal/syscall/windows/registry"
+import os from "os"
+import runtime from "runtime"
+import syscall from "syscall"
+import unsafe from "unsafe"
 
-func isDomainJoined() (bool, error) {
-	var domain *uint16
-	var status uint32
-	err := syscall.NetGetJoinInformation(nil, &domain, &status)
-	if err != nil {
+func isDomainJoined(): (out: boolean, err: error) {
+	var domain: *uint16
+	var status: uint32
+	err = syscall.NetGetJoinInformation(null, &domain, &status)
+	if (err != null) {
 		return false, err
 	}
 	syscall.NetApiBufferFree((*byte)(unsafe.Pointer(domain)))
-	return status == syscall.NetSetupDomainName, nil
+	return status == syscall.NetSetupDomainName, null
 }
 
-func lookupFullNameDomain(domainAndUser string) (string, error) {
+func lookupFullNameDomain(domainAndUser: string): (out: string, err: error) {
 	return syscall.TranslateAccountName(domainAndUser,
 		syscall.NameSamCompatible, syscall.NameDisplay, 50)
 }
 
-func lookupFullNameServer(servername, username string) (string, error) {
-	s, e := syscall.UTF16PtrFromString(servername)
-	if e != nil {
+func lookupFullNameServer(servername: string, username: string): (out: string, err: error) {
+	var s, e = syscall.UTF16PtrFromString(servername)
+	if (e != null) {
 		return "", e
 	}
-	u, e := syscall.UTF16PtrFromString(username)
-	if e != nil {
+	var u: *uint16
+	u, e = syscall.UTF16PtrFromString(username)
+	if (e != null) {
 		return "", e
 	}
-	var p *byte
+	var p: *byte
 	e = syscall.NetUserGetInfo(s, u, 10, &p)
-	if e != nil {
+	if (e != null) {
 		return "", e
 	}
 	defer syscall.NetApiBufferFree(p)
-	i := (*syscall.UserInfo10)(unsafe.Pointer(p))
-	return windows.UTF16PtrToString(i.FullName), nil
+	var i = (*syscall.UserInfo10)(unsafe.Pointer(p))
+	return windows.UTF16PtrToString(i.FullName), null
 }
 
-func lookupFullName(domain, username, domainAndUser string) (string, error) {
-	joined, err := isDomainJoined()
-	if err == nil && joined {
-		name, err := lookupFullNameDomain(domainAndUser)
-		if err == nil {
-			return name, nil
+func lookupFullName(domain: string, username: string, domainAndUser: string): (out: string, err: error) {
+	var joined: boolean
+	joined, err = isDomainJoined()
+	if (err == null && joined) {
+		var name, err = lookupFullNameDomain(domainAndUser)
+		if (err == null) {
+			return name, null
 		}
 	}
-	name, err := lookupFullNameServer(domain, username)
-	if err == nil {
-		return name, nil
+	var name: string
+	name, err = lookupFullNameServer(domain, username)
+	if (err == null) {
+		return name, null
 	}
 	// domain worked neither as a domain nor as a server
 	// could be domain server unavailable
 	// pretend username is fullname
-	return username, nil
+	return username, null
 }
 
 // getProfilesDirectory retrieves the path to the root directory
 // where user profiles are stored.
-func getProfilesDirectory() (string, error) {
-	n := uint32(100)
-	for {
-		b := make([]uint16, n)
-		e := windows.GetProfilesDirectory(&b[0], &n)
-		if e == nil {
-			return syscall.UTF16ToString(b), nil
+
+func getProfilesDirectory(): (out: string, err: error) {
+	var n = uint32(100)
+	for () {
+		var b = make([]uint16, n)
+		var e = windows.GetProfilesDirectory(&b[0], &n)
+		if (e == null) {
+			return syscall.UTF16ToString(b), null
 		}
-		if e != syscall.ERROR_INSUFFICIENT_BUFFER {
+		if (e != syscall.ERROR_INSUFFICIENT_BUFFER) {
 			return "", e
 		}
-		if n <= uint32(len(b)) {
+		if (n <= uint32(len(b))) {
 			return "", e
 		}
 	}
 }
 
-func isServiceAccount(sid *syscall.SID) bool {
-	if !windows.IsValidSid(sid) {
+func isServiceAccount(sid: *syscall.SID): boolean {
+	if (!windows.IsValidSid(sid)) {
 		// We don't accept SIDs from the public API, so this should never happen.
 		// Better be on the safe side and validate anyway.
 		return false
@@ -98,40 +101,43 @@ func isServiceAccount(sid *syscall.SID) bool {
 	// - "S-1-5-18": LocalSystem
 	// - "S-1-5-19": LocalService
 	// - "S-1-5-20": NetworkService
-	if windows.GetSidSubAuthorityCount(sid) != windows.SID_REVISION ||
-		windows.GetSidIdentifierAuthority(sid) != windows.SECURITY_NT_AUTHORITY {
+	if (windows.GetSidSubAuthorityCount(sid) != windows.SID_REVISION ||
+		windows.GetSidIdentifierAuthority(sid) != windows.SECURITY_NT_AUTHORITY) {
 		return false
 	}
-	switch windows.GetSidSubAuthority(sid, 0) {
-	case windows.SECURITY_LOCAL_SYSTEM_RID,
-		windows.SECURITY_LOCAL_SERVICE_RID,
-		windows.SECURITY_NETWORK_SERVICE_RID:
+	switch (windows.GetSidSubAuthority(sid, 0)) {
+	case windows.SECURITY_LOCAL_SYSTEM_RID, windows.SECURITY_LOCAL_SERVICE_RID, windows.SECURITY_NETWORK_SERVICE_RID: {
 		return true
+	}
 	}
 	return false
 }
 
-func isValidUserAccountType(sid *syscall.SID, sidType uint32) bool {
-	switch sidType {
-	case syscall.SidTypeUser:
+func isValidUserAccountType(sid: *syscall.SID, sidType: uint32): boolean {
+	switch (sidType) {
+	case syscall.SidTypeUser: {
 		return true
-	case syscall.SidTypeWellKnownGroup:
+	}
+	case syscall.SidTypeWellKnownGroup: {
 		return isServiceAccount(sid)
 	}
+	}
 	return false
 }
 
-func isValidGroupAccountType(sidType uint32) bool {
-	switch sidType {
-	case syscall.SidTypeGroup:
+func isValidGroupAccountType(sidType: uint32): boolean {
+	switch (sidType) {
+	case syscall.SidTypeGroup: {
 		return true
-	case syscall.SidTypeWellKnownGroup:
+	}
+	case syscall.SidTypeWellKnownGroup: {
 		// Some well-known groups are also considered service accounts,
 		// so isValidUserAccountType would return true for them.
 		// We have historically allowed them in LookupGroup and LookupGroupId,
 		// so don't treat them as invalid here.
 		return true
-	case syscall.SidTypeAlias:
+	}
+	case syscall.SidTypeAlias: {
 		// https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-samr/7b2aeb27-92fc-41f6-8437-deb65d950921#gt_0387e636-5654-4910-9519-1f8326cf5ec0
 		// SidTypeAlias should also be treated as a group type next to SidTypeGroup
 		// and SidTypeWellKnownGroup:
@@ -140,45 +146,50 @@ func isValidGroupAccountType(sidType uint32) bool {
 		// Tests show that "Administrators" can be considered of type SidTypeAlias.
 		return true
 	}
+	}
 	return false
 }
 
 // lookupUsernameAndDomain obtains the username and domain for usid.
-func lookupUsernameAndDomain(usid *syscall.SID) (username, domain string, sidType uint32, e error) {
+
+func lookupUsernameAndDomain(usid: *syscall.SID): (username: string, domain: string, sidType: uint32, e: error) {
 	username, domain, sidType, e = usid.LookupAccount("")
-	if e != nil {
+	if (e != null) {
 		return "", "", 0, e
 	}
-	if !isValidUserAccountType(usid, sidType) {
+	if (!isValidUserAccountType(usid, sidType)) {
 		return "", "", 0, fmt.Errorf("user: should be user account type, not %d", sidType)
 	}
-	return username, domain, sidType, nil
+	return username, domain, sidType, null
 }
 
 // findHomeDirInRegistry finds the user home path based on the uid.
-func findHomeDirInRegistry(uid string) (dir string, e error) {
-	k, e := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`+uid, registry.QUERY_VALUE)
-	if e != nil {
+
+func findHomeDirInRegistry(uid: string): (dir: string, e: error) {
+	var k: registry.Key
+	k, e = registry.OpenKey(registry.LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\"+uid, registry.QUERY_VALUE)
+	if (e != null) {
 		return "", e
 	}
 	defer k.Close()
 	dir, _, e = k.GetStringValue("ProfileImagePath")
-	if e != nil {
+	if (e != null) {
 		return "", e
 	}
-	return dir, nil
+	return dir, null
 }
 
 // lookupGroupName accepts the name of a group and retrieves the group SID.
-func lookupGroupName(groupname string) (string, error) {
-	sid, _, t, e := syscall.LookupSID("", groupname)
-	if e != nil {
-		if errors.Is(e, windows.ERROR_NONE_MAPPED) {
+
+func lookupGroupName(groupname: string): (out: string, err: error) {
+	var sid, _, t, e = syscall.LookupSID("", groupname)
+	if (e != null) {
+		if (errors.Is(e, windows.ERROR_NONE_MAPPED)) {
 			return "", fmt.Errorf("%w: %w", UnknownGroupError(groupname), e)
 		}
 		return "", e
 	}
-	if !isValidGroupAccountType(t) {
+	if (!isValidGroupAccountType(t)) {
 		return "", fmt.Errorf("lookupGroupName: should be group account type, not %d", t)
 	}
 	return sid.String()
@@ -186,62 +197,67 @@ func lookupGroupName(groupname string) (string, error) {
 
 // listGroupsForUsernameAndDomain accepts username and domain and retrieves
 // a SID list of the local groups where this user is a member.
-func listGroupsForUsernameAndDomain(username, domain string) ([]string, error) {
+
+func listGroupsForUsernameAndDomain(username: string, domain: string): (out: []string, err: error) {
 	// Check if both the domain name and user should be used.
-	var query string
-	joined, err := isDomainJoined()
-	if err == nil && joined && len(domain) != 0 {
-		query = domain + `\` + username
+	var query: string
+	var joined: boolean
+	joined, err = isDomainJoined()
+	if (err == null && joined && len(domain) != 0) {
+		query = domain + "\\" + username
 	} else {
 		query = username
 	}
-	q, err := syscall.UTF16PtrFromString(query)
-	if err != nil {
-		return nil, err
+	var q: *uint16
+	q, err = syscall.UTF16PtrFromString(query)
+	if (err != null) {
+		return null, err
 	}
-	var p0 *byte
-	var entriesRead, totalEntries uint32
+	var p0: *byte
+	var entriesRead: uint32
+	var totalEntries: uint32
 	// https://learn.microsoft.com/en-us/windows/win32/api/lmaccess/nf-lmaccess-netusergetlocalgroups
 	// NetUserGetLocalGroups() would return a list of LocalGroupUserInfo0
 	// elements which hold the names of local groups where the user participates.
 	// The list does not follow any sorting order.
-	err = windows.NetUserGetLocalGroups(nil, q, 0, windows.LG_INCLUDE_INDIRECT, &p0, windows.MAX_PREFERRED_LENGTH, &entriesRead, &totalEntries)
-	if err != nil {
-		return nil, err
+	err = windows.NetUserGetLocalGroups(null, q, 0, windows.LG_INCLUDE_INDIRECT, &p0, windows.MAX_PREFERRED_LENGTH, &entriesRead, &totalEntries)
+	if (err != null) {
+		return null, err
 	}
 	defer syscall.NetApiBufferFree(p0)
-	if entriesRead == 0 {
-		return nil, nil
+	if (entriesRead == 0) {
+		return null, null
 	}
-	entries := (*[1024]windows.LocalGroupUserInfo0)(unsafe.Pointer(p0))[:entriesRead:entriesRead]
-	var sids []string
-	for _, entry := range entries {
-		if entry.Name == nil {
+	var entries = (*[1024]windows.LocalGroupUserInfo0)(unsafe.Pointer(p0))[:entriesRead:entriesRead]
+	var sids: []string
+	var entry: windows.LocalGroupUserInfo0
+	for (_, entry = range entries) {
+		if (entry.Name == null) {
 			continue
 		}
-		sid, err := lookupGroupName(windows.UTF16PtrToString(entry.Name))
-		if err != nil {
-			return nil, err
+		var sid, err = lookupGroupName(windows.UTF16PtrToString(entry.Name))
+		if (err != null) {
+			return null, err
 		}
 		sids = append(sids, sid)
 	}
-	return sids, nil
+	return sids, null
 }
 
-func newUser(uid, gid, dir, username, domain string) (*User, error) {
-	domainAndUser := domain + `\` + username
-	name, e := lookupFullName(domain, username, domainAndUser)
-	if e != nil {
-		return nil, e
+func newUser(uid: string, gid: string, dir: string, username: string, domain: string): (out: *User, err: error) {
+	var domainAndUser = domain + "\\" + username
+	var name, e = lookupFullName(domain, username, domainAndUser)
+	if (e != null) {
+		return null, e
 	}
-	u := &User{
+	var u = &User{
 		Uid:      uid,
 		Gid:      gid,
 		Username: domainAndUser,
 		Name:     name,
 		HomeDir:  dir,
 	}
-	return u, nil
+	return u, null
 }
 
 var (
@@ -251,43 +267,50 @@ var (
 	groupBuffer = 0
 )
 
-func current() (*User, error) {
+func current(): (out: *User, err: error) {
 	// Use runAsProcessOwner to ensure that we can access the process token
 	// when calling syscall.OpenCurrentProcessToken if the current thread
 	// is impersonating a different user. See https://github.com/TheKingDevs/gecko/issue/68647.
-	var usr *User
-	err := runAsProcessOwner(func() error {
-		t, e := syscall.OpenCurrentProcessToken()
-		if e != nil {
+	var usr: *User
+	err = runAsProcessOwner(func(): error {
+		var t, e = syscall.OpenCurrentProcessToken()
+		if (e != null) {
 			return e
 		}
 		defer t.Close()
-		u, e := t.GetTokenUser()
-		if e != nil {
+		var u: *syscall.Tokenuser
+		u, e = t.GetTokenUser()
+		if (e != null) {
 			return e
 		}
-		pg, e := t.GetTokenPrimaryGroup()
-		if e != nil {
+		var pg: *syscall.Tokenprimarygroup
+		pg, e = t.GetTokenPrimaryGroup()
+		if (e != null) {
 			return e
 		}
-		uid, e := u.User.Sid.String()
-		if e != nil {
+		var uid: string
+		uid, e = u.User.Sid.String()
+		if (e != null) {
 			return e
 		}
-		gid, e := pg.PrimaryGroup.String()
-		if e != nil {
+		var gid: string
+		gid, e = pg.PrimaryGroup.String()
+		if (e != null) {
 			return e
 		}
-		dir, e := t.GetUserProfileDirectory()
-		if e != nil {
+		var dir: string
+		dir, e = t.GetUserProfileDirectory()
+		if (e != null) {
 			return e
 		}
-		username, e := windows.GetUserName(syscall.NameSamCompatible)
-		if e != nil {
+		var username: string
+		username, e = windows.GetUserName(syscall.NameSamCompatible)
+		if (e != null) {
 			return e
 		}
-		displayName, e := windows.GetUserName(syscall.NameDisplay)
-		if e != nil {
+		var displayName: string
+		displayName, e = windows.GetUserName(syscall.NameDisplay)
+		if (e != null) {
 			// Historically, the username is used as fallback
 			// when the display name can't be retrieved.
 			displayName = username
@@ -299,7 +322,7 @@ func current() (*User, error) {
 			Name:     displayName,
 			HomeDir:  dir,
 		}
-		return nil
+		return null
 	})
 	return usr, err
 }
@@ -307,27 +330,33 @@ func current() (*User, error) {
 // runAsProcessOwner runs f in the context of the current process owner,
 // that is, removing any impersonation that may be in effect before calling f,
 // and restoring the impersonation afterwards.
-func runAsProcessOwner(f func() error) error {
-	var impersonationRollbackErr error
+
+func runAsProcessOwner(f: func(): error): error {
+	var impersonationRollbackErr: error
 	runtime.LockOSThread()
 	defer func() {
 		// If impersonation failed, the thread is running with the wrong token,
 		// so it's better to terminate it.
 		// This is achieved by not calling runtime.UnlockOSThread.
-		if impersonationRollbackErr != nil {
-			println("os/user: failed to revert to previous token:", impersonationRollbackErr.Error())
+		if (impersonationRollbackErr != null) {
+			// Migration note: the original builtin println wrote to
+			// stderr; native print/println are not used in the
+			// standard library, so this keeps the same destination
+			// and text through fmt.
+			fmt.Fprintf(os.Stderr, "os/user: failed to revert to previous token: %s\n", impersonationRollbackErr.Error())
 			runtime.Goexit()
 		} else {
 			runtime.UnlockOSThread()
 		}
 	}()
-	prevToken, isProcessToken, err := getCurrentToken()
-	if err != nil {
+	var prevToken, isProcessToken, err = getCurrentToken()
+	if (err != null) {
 		return fmt.Errorf("os/user: failed to get current token: %w", err)
 	}
 	defer prevToken.Close()
-	if !isProcessToken {
-		if err = windows.RevertToSelf(); err != nil {
+	if (!isProcessToken) {
+		err = windows.RevertToSelf()
+		if (err != null) {
 			return fmt.Errorf("os/user: failed to revert to self: %w", err)
 		}
 		defer func() {
@@ -339,11 +368,12 @@ func runAsProcessOwner(f func() error) error {
 
 // getCurrentToken returns the current thread token, or
 // the process token if the thread doesn't have a token.
-func getCurrentToken() (t syscall.Token, isProcessToken bool, err error) {
-	thread, _ := windows.GetCurrentThread()
+
+func getCurrentToken(): (t: syscall.Token, isProcessToken: boolean, err: error) {
+	var thread, _ = windows.GetCurrentThread()
 	// Need TOKEN_DUPLICATE and TOKEN_IMPERSONATE to use the token in ImpersonateLoggedOnUser.
 	err = windows.OpenThreadToken(thread, syscall.TOKEN_QUERY|syscall.TOKEN_DUPLICATE|syscall.TOKEN_IMPERSONATE, true, &t)
-	if errors.Is(err, windows.ERROR_NO_TOKEN) {
+	if (errors.Is(err, windows.ERROR_NO_TOKEN)) {
 		// Not impersonating, use the process token.
 		isProcessToken = true
 		t, err = syscall.OpenCurrentProcessToken()
@@ -354,17 +384,19 @@ func getCurrentToken() (t syscall.Token, isProcessToken bool, err error) {
 // lookupUserPrimaryGroup obtains the primary group SID for a user using this method:
 // https://support.microsoft.com/en-us/help/297951/how-to-use-the-primarygroupid-attribute-to-find-the-primary-group-for
 // The method follows this formula: domainRID + "-" + primaryGroupRID
-func lookupUserPrimaryGroup(username, domain string) (string, error) {
+
+func lookupUserPrimaryGroup(username: string, domain: string): (out: string, err: error) {
 	// get the domain RID
-	sid, _, t, e := syscall.LookupSID("", domain)
-	if e != nil {
+	var sid, _, t, e = syscall.LookupSID("", domain)
+	if (e != null) {
 		return "", e
 	}
-	if t != syscall.SidTypeDomain {
+	if (t != syscall.SidTypeDomain) {
 		return "", fmt.Errorf("lookupUserPrimaryGroup: should be domain account type, not %d", t)
 	}
-	domainRID, e := sid.String()
-	if e != nil {
+	var domainRID: string
+	domainRID, e = sid.String()
+	if (e != null) {
 		return "", e
 	}
 	// If the user has joined a domain use the RID of the default primary group
@@ -380,9 +412,10 @@ func lookupUserPrimaryGroup(username, domain string) (string, error) {
 	// on Windows for performance reasons, even if it's possible to do that.
 	// The .NET Developer's Guide to Directory Services Programming - Page 409
 	// https://books.google.bg/books?id=kGApqjobEfsC&lpg=PA410&ots=p7oo-eOQL7&dq=primary%20group%20RID&hl=bg&pg=PA409#v=onepage&q&f=false
-	joined, err := isDomainJoined()
-	if err == nil && joined {
-		return domainRID + "-513", nil
+	var joined: boolean
+	joined, err = isDomainJoined()
+	if (err == null && joined) {
+		return domainRID + "-513", null
 	}
 	// For non-domain users call NetUserGetInfo() with level 4, which
 	// in this case would not have any network overhead.
@@ -390,35 +423,38 @@ func lookupUserPrimaryGroup(username, domain string) (string, error) {
 	// but the group will be called "None" instead:
 	// https://www.adampalmer.me/iodigitalsec/2013/08/10/windows-null-session-enumeration/
 	// "Group 'None' (RID: 513)"
-	u, e := syscall.UTF16PtrFromString(username)
-	if e != nil {
+	var u: *uint16
+	u, e = syscall.UTF16PtrFromString(username)
+	if (e != null) {
 		return "", e
 	}
-	d, e := syscall.UTF16PtrFromString(domain)
-	if e != nil {
+	var d: *uint16
+	d, e = syscall.UTF16PtrFromString(domain)
+	if (e != null) {
 		return "", e
 	}
-	var p *byte
+	var p: *byte
 	e = syscall.NetUserGetInfo(d, u, 4, &p)
-	if e != nil {
+	if (e != null) {
 		return "", e
 	}
 	defer syscall.NetApiBufferFree(p)
-	i := (*windows.UserInfo4)(unsafe.Pointer(p))
-	return fmt.Sprintf("%s-%d", domainRID, i.PrimaryGroupID), nil
+	var i = (*windows.UserInfo4)(unsafe.Pointer(p))
+	return fmt.Sprintf("%s-%d", domainRID, i.PrimaryGroupID), null
 }
 
-func newUserFromSid(usid *syscall.SID) (*User, error) {
-	username, domain, sidType, e := lookupUsernameAndDomain(usid)
-	if e != nil {
-		return nil, e
+func newUserFromSid(usid: *syscall.SID): (out: *User, err: error) {
+	var username, domain, sidType, e = lookupUsernameAndDomain(usid)
+	if (e != null) {
+		return null, e
 	}
-	uid, e := usid.String()
-	if e != nil {
-		return nil, e
+	var uid: string
+	uid, e = usid.String()
+	if (e != null) {
+		return null, e
 	}
-	var gid string
-	if sidType == syscall.SidTypeWellKnownGroup {
+	var gid: string
+	if (sidType == syscall.SidTypeWellKnownGroup) {
 		// The SID does not contain a domain; this function's domain variable has
 		// been populated with the SID's identifier authority. This happens with
 		// special service user accounts such as "NT AUTHORITY\LocalSystem".
@@ -426,8 +462,8 @@ func newUserFromSid(usid *syscall.SID) (*User, error) {
 		gid = uid
 	} else {
 		gid, e = lookupUserPrimaryGroup(username, domain)
-		if e != nil {
-			return nil, e
+		if (e != null) {
+			return null, e
 		}
 	}
 	// If this user has logged in at least once their home path should be stored
@@ -439,113 +475,126 @@ func newUserFromSid(usid *syscall.SID) (*User, error) {
 	// might have decided to move it outside of the default location,
 	// (e.g. C:\users). Reference:
 	// https://answers.microsoft.com/en-us/windows/forum/windows_7-security/how-do-i-set-a-home-directory-outside-cusers-for-a/aed68262-1bf4-4a4d-93dc-7495193a440f
-	dir, e := findHomeDirInRegistry(uid)
-	if e != nil {
+	var dir: string
+	dir, e = findHomeDirInRegistry(uid)
+	if (e != null) {
 		// If the home path does not exist in the registry, the user might
 		// have not logged in yet; fall back to using getProfilesDirectory().
 		// Find the username based on a SID and append that to the result of
 		// getProfilesDirectory(). The domain is not relevant here.
 		dir, e = getProfilesDirectory()
-		if e != nil {
-			return nil, e
+		if (e != null) {
+			return null, e
 		}
-		dir += `\` + username
+		dir += "\\" + username
 	}
 	return newUser(uid, gid, dir, username, domain)
 }
 
-func lookupUser(username string) (*User, error) {
-	sid, _, t, e := syscall.LookupSID("", username)
-	if e != nil {
-		if errors.Is(e, windows.ERROR_NONE_MAPPED) {
-			return nil, fmt.Errorf("%w: %w", UnknownUserError(username), e)
+func lookupUser(username: string): (out: *User, err: error) {
+	var sid, _, t, e = syscall.LookupSID("", username)
+	if (e != null) {
+		if (errors.Is(e, windows.ERROR_NONE_MAPPED)) {
+			return null, fmt.Errorf("%w: %w", UnknownUserError(username), e)
 		}
-		return nil, e
+		return null, e
 	}
-	if !isValidUserAccountType(sid, t) {
-		return nil, fmt.Errorf("user: should be user account type, not %d", t)
-	}
-	return newUserFromSid(sid)
-}
-
-func lookupUserId(uid string) (*User, error) {
-	sid, e := syscall.StringToSid(uid)
-	if e != nil {
-		return nil, e
+	if (!isValidUserAccountType(sid, t)) {
+		return null, fmt.Errorf("user: should be user account type, not %d", t)
 	}
 	return newUserFromSid(sid)
 }
 
-func lookupGroup(groupname string) (*Group, error) {
-	sid, err := lookupGroupName(groupname)
-	if err != nil {
-		return nil, err
+func lookupUserId(uid: string): (out: *User, err: error) {
+	var sid, e = syscall.StringToSid(uid)
+	if (e != null) {
+		return null, e
 	}
-	return &Group{Name: groupname, Gid: sid}, nil
+	return newUserFromSid(sid)
 }
 
-func lookupGroupId(gid string) (*Group, error) {
-	sid, err := syscall.StringToSid(gid)
-	if err != nil {
-		return nil, err
+func lookupGroup(groupname: string): (out: *Group, err: error) {
+	var sid: string
+	sid, err = lookupGroupName(groupname)
+	if (err != null) {
+		return null, err
 	}
-	groupname, _, t, err := sid.LookupAccount("")
-	if err != nil {
-		return nil, err
-	}
-	if !isValidGroupAccountType(t) {
-		return nil, fmt.Errorf("lookupGroupId: should be group account type, not %d", t)
-	}
-	return &Group{Name: groupname, Gid: gid}, nil
+	return &Group{Name: groupname, Gid: sid}, null
 }
 
-func listGroups(user *User) ([]string, error) {
-	var sids []string
-	if u, err := Current(); err == nil && u.Uid == user.Uid {
+func lookupGroupId(gid: string): (out: *Group, err: error) {
+	var sid: *syscall.SID
+	sid, err = syscall.StringToSid(gid)
+	if (err != null) {
+		return null, err
+	}
+	var groupname: string
+	var t: uint32
+	groupname, _, t, err = sid.LookupAccount("")
+	if (err != null) {
+		return null, err
+	}
+	if (!isValidGroupAccountType(t)) {
+		return null, fmt.Errorf("lookupGroupId: should be group account type, not %d", t)
+	}
+	return &Group{Name: groupname, Gid: gid}, null
+}
+
+func listGroups(user: *User): (out: []string, err: error) {
+	var sids: []string
+	var u: *User
+	u, err = Current()
+	if (err == null && u.Uid == user.Uid) {
 		// It is faster and more reliable to get the groups
 		// of the current user from the current process token.
-		err := runAsProcessOwner(func() error {
-			t, err := syscall.OpenCurrentProcessToken()
-			if err != nil {
+		err = runAsProcessOwner(func(): error {
+			var t, err = syscall.OpenCurrentProcessToken()
+			if (err != null) {
 				return err
 			}
 			defer t.Close()
-			groups, err := windows.GetTokenGroups(t)
-			if err != nil {
+			var groups: *windows.TOKEN_GROUPS
+			groups, err = windows.GetTokenGroups(t)
+			if (err != null) {
 				return err
 			}
-			for _, g := range groups.AllGroups() {
-				sid, err := g.Sid.String()
-				if err != nil {
+			var g: windows.SID_AND_ATTRIBUTES
+			for (_, g = range groups.AllGroups()) {
+				var sid: string
+				sid, err = g.Sid.String()
+				if (err != null) {
 					return err
 				}
 				sids = append(sids, sid)
 			}
-			return nil
+			return null
 		})
-		if err != nil {
-			return nil, err
+		if (err != null) {
+			return null, err
 		}
 	} else {
-		sid, err := syscall.StringToSid(user.Uid)
-		if err != nil {
-			return nil, err
+		var sid, err = syscall.StringToSid(user.Uid)
+		if (err != null) {
+			return null, err
 		}
-		username, domain, _, err := lookupUsernameAndDomain(sid)
-		if err != nil {
-			return nil, err
+		var username: string
+		var domain: string
+		username, domain, _, err = lookupUsernameAndDomain(sid)
+		if (err != null) {
+			return null, err
 		}
 		sids, err = listGroupsForUsernameAndDomain(username, domain)
-		if err != nil {
-			return nil, err
+		if (err != null) {
+			return null, err
 		}
 	}
 	// Add the primary group of the user to the list if it is not already there.
 	// This is done only to comply with the POSIX concept of a primary group.
-	for _, sid := range sids {
-		if sid == user.Gid {
-			return sids, nil
+	var sid: string
+	for (_, sid = range sids) {
+		if (sid == user.Gid) {
+			return sids, null
 		}
 	}
-	return append(sids, user.Gid), nil
+	return append(sids, user.Gid), null
 }
