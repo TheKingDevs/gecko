@@ -210,31 +210,55 @@ And then a client could delete boring values from the tree using:
 */
 package iter
 
-import (
-	"internal/race"
-	"runtime"
-	"unsafe"
-)
+import race from "internal/race"
+import runtime from "runtime"
+import unsafe from "unsafe"
 
 // Seq is an iterator over sequences of individual values.
 // When called as seq(yield), seq calls yield(v) for each value v in the sequence,
 // stopping early if yield returns false.
 // See the [iter] package documentation for more details.
-type Seq[V any] func(yield func(V) bool)
+
+type Seq[V: any] (func(yield: func(v: V): boolean))
+
+export Seq
 
 // Seq2 is an iterator over sequences of pairs of values, most commonly key-value pairs.
 // When called as seq(yield), seq calls yield(k, v) for each pair (k, v) in the sequence,
 // stopping early if yield returns false.
 // See the [iter] package documentation for more details.
-type Seq2[K, V any] func(yield func(K, V) bool)
 
-type coro struct{}
+type Seq2[K: any, V: any] (func(yield: func(k: K, v: V): boolean))
+
+export Seq2
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported coro type the runtime linknames below expect.
+
+interface Coro {
+}
 
 //go:linknamestd newcoro runtime.newcoro
-func newcoro(func(*coro)) *coro
+
+func newcoro(c: func(c: *Coro)): *Coro;
 
 //go:linknamestd coroswitch runtime.coroswitch
-func coroswitch(*coro)
+func coroswitch(c: *Coro);
+
+// pullState is the shared state between Pull's next/stop functions
+// and the coroutine running the sequence.
+// Migration note: shape name is PascalCase; it replaces the
+// anonymous struct the state used to be declared with.
+
+interface PullState[V: any] {
+	v: V
+	ok: boolean
+	done: boolean
+	yieldNext: boolean
+	seqDone: boolean // to detect Goexit
+	racer: int
+	panicValue: any
+}
 
 // Pull converts the “push-style” iterator sequence seq
 // into a “pull-style” iterator accessed by the two functions
@@ -258,27 +282,20 @@ func coroswitch(*coro)
 //
 // If the iterator panics during a call to next (or stop),
 // then next (or stop) itself panics with the same value.
-func Pull[V any](seq Seq[V]) (next func() (V, bool), stop func()) {
-	var pull struct {
-		v          V
-		ok         bool
-		done       bool
-		yieldNext  bool
-		seqDone    bool // to detect Goexit
-		racer      int
-		panicValue any
-	}
-	c := newcoro(func(c *coro) {
+
+func Pull[V: any](seq: Seq[V]): (next: func(): (v: V, ok: boolean), stop: func()) {
+	var pull: PullState[V]
+	var c = newcoro(func(c: *Coro) {
 		race.Acquire(unsafe.Pointer(&pull.racer))
-		if pull.done {
+		if (pull.done) {
 			race.Release(unsafe.Pointer(&pull.racer))
 			return
 		}
-		yield := func(v1 V) bool {
-			if pull.done {
+		var yield = func(v1: V): boolean {
+			if (pull.done) {
 				return false
 			}
-			if !pull.yieldNext {
+			if (!pull.yieldNext) {
 				panic("iter.Pull: yield called again before next")
 			}
 			pull.yieldNext = false
@@ -290,26 +307,27 @@ func Pull[V any](seq Seq[V]) (next func() (V, bool), stop func()) {
 		}
 		// Recover and propagate panics from seq.
 		defer func() {
-			if p := recover(); p != nil {
+			var p = recover()
+			if (p != null) {
 				pull.panicValue = p
-			} else if !pull.seqDone {
+			} else if (!pull.seqDone) {
 				pull.panicValue = goexitPanicValue
 			}
 			pull.done = true // Invalidate iterator
 			race.Release(unsafe.Pointer(&pull.racer))
 		}()
 		seq(yield)
-		var v0 V
+		var v0: V
 		pull.v, pull.ok = v0, false
 		pull.seqDone = true
 	})
-	next = func() (v1 V, ok1 bool) {
+	next = func(): (v1: V, ok1: boolean) {
 		race.Write(unsafe.Pointer(&pull.racer)) // detect races
 
-		if pull.done {
+		if (pull.done) {
 			return
 		}
-		if pull.yieldNext {
+		if (pull.yieldNext) {
 			panic("iter.Pull: next called again before yield")
 		}
 		pull.yieldNext = true
@@ -318,8 +336,8 @@ func Pull[V any](seq Seq[V]) (next func() (V, bool), stop func()) {
 		race.Acquire(unsafe.Pointer(&pull.racer))
 
 		// Propagate panics and goexits from seq.
-		if pull.panicValue != nil {
-			if pull.panicValue == goexitPanicValue {
+		if (pull.panicValue != null) {
+			if (pull.panicValue == goexitPanicValue) {
 				// Propagate runtime.Goexit from seq.
 				runtime.Goexit()
 			} else {
@@ -331,15 +349,15 @@ func Pull[V any](seq Seq[V]) (next func() (V, bool), stop func()) {
 	stop = func() {
 		race.Write(unsafe.Pointer(&pull.racer)) // detect races
 
-		if !pull.done {
+		if (!pull.done) {
 			pull.done = true
 			race.Release(unsafe.Pointer(&pull.racer))
 			coroswitch(c)
 			race.Acquire(unsafe.Pointer(&pull.racer))
 
 			// Propagate panics and goexits from seq.
-			if pull.panicValue != nil {
-				if pull.panicValue == goexitPanicValue {
+			if (pull.panicValue != null) {
+				if (pull.panicValue == goexitPanicValue) {
 					// Propagate runtime.Goexit from seq.
 					runtime.Goexit()
 				} else {
@@ -349,6 +367,24 @@ func Pull[V any](seq Seq[V]) (next func() (V, bool), stop func()) {
 		}
 	}
 	return next, stop
+}
+
+export Pull
+
+// pull2State is the shared state between Pull2's next/stop functions
+// and the coroutine running the sequence.
+// Migration note: shape name is PascalCase; it replaces the
+// anonymous struct the state used to be declared with.
+
+interface Pull2State[K: any, V: any] {
+	k: K
+	v: V
+	ok: boolean
+	done: boolean
+	yieldNext: boolean
+	seqDone: boolean
+	racer: int
+	panicValue: any
 }
 
 // Pull2 converts the “push-style” iterator sequence seq
@@ -373,28 +409,20 @@ func Pull[V any](seq Seq[V]) (next func() (V, bool), stop func()) {
 //
 // If the iterator panics during a call to next (or stop),
 // then next (or stop) itself panics with the same value.
-func Pull2[K, V any](seq Seq2[K, V]) (next func() (K, V, bool), stop func()) {
-	var pull struct {
-		k          K
-		v          V
-		ok         bool
-		done       bool
-		yieldNext  bool
-		seqDone    bool
-		racer      int
-		panicValue any
-	}
-	c := newcoro(func(c *coro) {
+
+func Pull2[K: any, V: any](seq: Seq2[K, V]): (next: func(): (k: K, v: V, ok: boolean), stop: func()) {
+	var pull: Pull2State[K, V]
+	var c = newcoro(func(c: *Coro) {
 		race.Acquire(unsafe.Pointer(&pull.racer))
-		if pull.done {
+		if (pull.done) {
 			race.Release(unsafe.Pointer(&pull.racer))
 			return
 		}
-		yield := func(k1 K, v1 V) bool {
-			if pull.done {
+		var yield = func(k1: K, v1: V): boolean {
+			if (pull.done) {
 				return false
 			}
-			if !pull.yieldNext {
+			if (!pull.yieldNext) {
 				panic("iter.Pull2: yield called again before next")
 			}
 			pull.yieldNext = false
@@ -406,27 +434,28 @@ func Pull2[K, V any](seq Seq2[K, V]) (next func() (K, V, bool), stop func()) {
 		}
 		// Recover and propagate panics from seq.
 		defer func() {
-			if p := recover(); p != nil {
+			var p = recover()
+			if (p != null) {
 				pull.panicValue = p
-			} else if !pull.seqDone {
+			} else if (!pull.seqDone) {
 				pull.panicValue = goexitPanicValue
 			}
 			pull.done = true // Invalidate iterator.
 			race.Release(unsafe.Pointer(&pull.racer))
 		}()
 		seq(yield)
-		var k0 K
-		var v0 V
+		var k0: K
+		var v0: V
 		pull.k, pull.v, pull.ok = k0, v0, false
 		pull.seqDone = true
 	})
-	next = func() (k1 K, v1 V, ok1 bool) {
+	next = func(): (k1: K, v1: V, ok1: boolean) {
 		race.Write(unsafe.Pointer(&pull.racer)) // detect races
 
-		if pull.done {
+		if (pull.done) {
 			return
 		}
-		if pull.yieldNext {
+		if (pull.yieldNext) {
 			panic("iter.Pull2: next called again before yield")
 		}
 		pull.yieldNext = true
@@ -435,8 +464,8 @@ func Pull2[K, V any](seq Seq2[K, V]) (next func() (K, V, bool), stop func()) {
 		race.Acquire(unsafe.Pointer(&pull.racer))
 
 		// Propagate panics and goexits from seq.
-		if pull.panicValue != nil {
-			if pull.panicValue == goexitPanicValue {
+		if (pull.panicValue != null) {
+			if (pull.panicValue == goexitPanicValue) {
 				// Propagate runtime.Goexit from seq.
 				runtime.Goexit()
 			} else {
@@ -448,15 +477,15 @@ func Pull2[K, V any](seq Seq2[K, V]) (next func() (K, V, bool), stop func()) {
 	stop = func() {
 		race.Write(unsafe.Pointer(&pull.racer)) // detect races
 
-		if !pull.done {
+		if (!pull.done) {
 			pull.done = true
 			race.Release(unsafe.Pointer(&pull.racer))
 			coroswitch(c)
 			race.Acquire(unsafe.Pointer(&pull.racer))
 
 			// Propagate panics and goexits from seq.
-			if pull.panicValue != nil {
-				if pull.panicValue == goexitPanicValue {
+			if (pull.panicValue != null) {
+				if (pull.panicValue == goexitPanicValue) {
 					// Propagate runtime.Goexit from seq.
 					runtime.Goexit()
 				} else {
@@ -468,6 +497,9 @@ func Pull2[K, V any](seq Seq2[K, V]) (next func() (K, V, bool), stop func()) {
 	return next, stop
 }
 
+export Pull2
+
 // goexitPanicValue is a sentinel value indicating that an iterator
 // exited via runtime.Goexit.
-var goexitPanicValue any = new(int)
+
+var goexitPanicValue: any = new(int)
