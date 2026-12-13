@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|list|ring|adler32|fnv|heap|hash|bits|all]
+# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -132,6 +132,260 @@ EOF
 [65533]
 [97 128512 65533]
 []'
+}
+
+check_utf8() {
+	local project="$work/utf8"
+	mkdir -p "$project/lib"
+	cp "$root/src/unicode/utf8/utf8.gk" "$project/lib/utf8.gk"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import utf8 from "example.com/utf8"
+
+func main() {
+	println(utf8.RuneError, utf8.RuneSelf, utf8.MaxRune, utf8.UTFMax)
+	println(utf8.FullRune([]byte{}), utf8.FullRune([]byte("a")), utf8.FullRune([]byte{0xc3}), utf8.FullRune([]byte{0xc3, 0x28}), utf8.FullRune([]byte{0xe2, 0x82}), utf8.FullRune([]byte{0xff}))
+	println(utf8.FullRuneInString(""), utf8.FullRuneInString("é"), utf8.FullRuneInString("\xc3"))
+	var r: rune
+	var size: int
+	r, size = utf8.DecodeRune([]byte("a"))
+	println(r, size)
+	r, size = utf8.DecodeRune([]byte("é"))
+	println(r, size)
+	r, size = utf8.DecodeRuneInString("€x")
+	println(r, size)
+	r, size = utf8.DecodeRuneInString("😀")
+	println(r, size)
+	r, size = utf8.DecodeRune([]byte{})
+	println(r, size)
+	r, size = utf8.DecodeRune([]byte{0xff})
+	println(r, size)
+	r, size = utf8.DecodeRune([]byte{0xc0, 0x80})
+	println(r, size)
+	r, size = utf8.DecodeLastRune([]byte("aé"))
+	println(r, size)
+	r, size = utf8.DecodeLastRuneInString("")
+	println(r, size)
+	r, size = utf8.DecodeLastRune([]byte{'a', 0x80})
+	println(r, size)
+	r, size = utf8.DecodeLastRuneInString("ab😀")
+	println(r, size)
+	println(utf8.RuneLen('a'), utf8.RuneLen(0xe9), utf8.RuneLen(0x20ac), utf8.RuneLen(0x1f600), utf8.RuneLen(-1), utf8.RuneLen(0xd800), utf8.RuneLen(0x110000))
+	var buf = make([]byte, 4)
+	println(utf8.EncodeRune(buf, 'a'), buf[:1])
+	println(utf8.EncodeRune(buf, 0xe9), buf[:2])
+	println(utf8.EncodeRune(buf, 0x20ac), buf[:3])
+	println(utf8.EncodeRune(buf, 0x1f600), buf[:4])
+	println(utf8.EncodeRune(buf, -1), buf[:3])
+	println(utf8.AppendRune([]byte("x"), 0xe9))
+	println(utf8.AppendRune([]byte{}, 0x110000))
+	println(utf8.RuneCount([]byte("aé€😀")), utf8.RuneCount([]byte{0xff, 'a', 0xc3}), utf8.RuneCountInString(""), utf8.RuneCountInString("héllo"))
+	println(utf8.RuneStart('a'), utf8.RuneStart(0x80), utf8.RuneStart(0xc3))
+	println(utf8.Valid([]byte("abcdefghijklmnopqrstuvwxyz0123456789")), utf8.Valid([]byte("é")), utf8.Valid([]byte{0xff}), utf8.Valid([]byte{0xc0, 0x80}), utf8.Valid([]byte{0xed, 0xa0, 0x80}), utf8.Valid([]byte{}))
+	println(utf8.ValidString("abcdefghijklmnopqrstuvwxyz0123456789é"), utf8.ValidString("\xff"), utf8.ValidString(""))
+	println(utf8.ValidRune('a'), utf8.ValidRune(0xd800), utf8.ValidRune(0x10ffff), utf8.ValidRune(0x110000), utf8.ValidRune(-1))
+}
+EOF
+	check_project utf8 '65533 128 1114111 4
+false true false true false true
+false true false
+97 1
+233 2
+8364 3
+128512 4
+65533 0
+65533 1
+65533 1
+233 2
+65533 0
+65533 1
+128512 4
+1 2 3 4 -1 -1 -1
+1 [97]
+2 [195 169]
+3 [226 130 172]
+4 [240 159 152 128]
+3 [239 191 189]
+[120 195 169]
+[239 191 189]
+4 3 0 5
+true false true
+true true false false false true
+true false true
+true false true false false'
+}
+
+check_slices() {
+	local project="$work/slices"
+	mkdir -p "$project/lib"
+	cp "$root/src/slices/slices.gk" "$root/src/slices/sort.gk" "$root/src/slices/iter.gk" "$root/src/slices/zsortanyfunc.gk" "$root/src/slices/zsortordered.gk" "$project/lib/"
+	# zsort*.gk are generated (DO NOT EDIT in the repo) and use Go-style
+	# imports, which only resolve inside the std tree; adapt just the
+	# import spelling in this throwaway copy.
+	sed -i 's|^import "cmp"$|import cmp from "cmp"|' "$project/lib/zsortordered.gk"
+	sed -i 's|func(a, b E) int|func(a: E, b: E): int|g' "$project/lib/zsortanyfunc.gk"
+	echo "migrate-check: slices/zsort*.gk generated, copied with import spelling adapted in temp copy only"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import slices from "example.com/slices"
+import cmp from "cmp"
+
+func main() {
+	var nullSlice: []int = null
+	println(slices.Equal([]int{1, 2}, []int{1, 2}), slices.Equal([]int{1}, []int{1, 2}), slices.Equal(nullSlice, []int{}))
+	println(slices.EqualFunc([]string{"a", "bb"}, []int{1, 2}, func(a: string, b: int): boolean { return len(a) == b }))
+	println(slices.Compare([]int{1, 2}, []int{1, 3}), slices.Compare([]int{1}, []int{1, 0}), slices.Compare([]string{"b"}, []string{"a"}), slices.Compare([]int{}, []int{}))
+	println(slices.CompareFunc([]int{1, 9}, []int{2}, func(a: int, b: int): int { return cmp.Compare(b, a) }))
+	println(slices.Index([]string{"a", "b", "b"}, "b"), slices.Index([]int{1}, 9))
+	println(slices.IndexFunc([]int{1, 3, 4}, func(e: int): boolean { return e%2 == 0 }))
+	println(slices.Contains([]int{1, 2}, 2), slices.ContainsFunc([]int{1, 3}, func(e: int): boolean { return e > 5 }))
+	println(slices.Insert([]int{1, 4}, 1, 2, 3))
+	println(slices.Insert([]int{1, 2}, 2, 3))
+	var self = make([]int, 3, 6)
+	self[0] = 1
+	self[1] = 2
+	self[2] = 3
+	println(slices.Insert(self, 1, self[2]))
+	println(slices.Delete([]int{1, 2, 3, 4}, 1, 3))
+	println(slices.DeleteFunc([]int{1, 2, 3, 4, 5}, func(e: int): boolean { return e%2 == 0 }))
+	println(slices.Replace([]int{1, 2, 3, 4}, 1, 3, 9))
+	println(slices.Replace([]int{1, 2}, 1, 1, 7, 8))
+	println(slices.Replace([]int{1, 2, 3}, 2, 3, 7, 8, 9))
+	var orig = []int{1, 2}
+	var cloned = slices.Clone(orig)
+	cloned[0] = 99
+	println(orig, cloned, slices.Clone(nullSlice) == null)
+	println(slices.Compact([]int{1, 1, 2, 2, 2, 3, 1}))
+	println(slices.CompactFunc([]string{"a", "A", "b", "B", "c"}, func(a: string, b: string): boolean { return a == "A" && b == "a" || a == "B" && b == "b" }))
+	var grown = slices.Grow([]int{1}, 10)
+	println(len(grown), cap(grown) >= 11)
+	var clipped = slices.Clip(grown)
+	println(len(clipped), cap(clipped))
+	var rev = []int{1, 2, 3, 4}
+	slices.Reverse(rev)
+	println(rev)
+	println(slices.Concat([]int{1}, []int{2, 3}, []int{}), slices.Concat(nullSlice) == null)
+	println(slices.Repeat([]string{"ab"}, 3), slices.Repeat([]int{1}, 0) == null)
+	var xs = []int{5, 2, 8, 2, 9, 1}
+	slices.Sort(xs)
+	println(xs, slices.IsSorted(xs))
+	var words = []string{"pear", "fig", "apple"}
+	slices.SortFunc(words, func(a: string, b: string): int { return cmp.Compare(len(a), len(b)) })
+	println(words)
+	var pairs = []string{"b1", "a1", "b2", "a2"}
+	slices.SortStableFunc(pairs, func(a: string, b: string): int { return cmp.Compare(a[0], b[0]) })
+	println(pairs)
+	println(slices.IsSorted([]int{1, 3, 2}), slices.IsSortedFunc([]int{3, 2, 1}, func(a: int, b: int): int { return cmp.Compare(b, a) }))
+	println(slices.Min([]int{3, 1, 2}), slices.Max([]string{"a", "c", "b"}))
+	println(slices.MinFunc(words, func(a: string, b: string): int { return cmp.Compare(len(a), len(b)) }))
+	println(slices.MaxFunc(words, func(a: string, b: string): int { return cmp.Compare(len(a), len(b)) }))
+	var idx: int
+	var found: boolean
+	idx, found = slices.BinarySearch([]int{1, 3, 5, 7}, 5)
+	println(idx, found)
+	idx, found = slices.BinarySearch([]int{1, 3, 5, 7}, 4)
+	println(idx, found)
+	idx, found = slices.BinarySearchFunc([]string{"a", "bb", "ccc"}, 2, func(e: string, t: int): int { return cmp.Compare(len(e), t) })
+	println(idx, found)
+	var i: int
+	var v: string
+	for (i, v = range slices.All([]string{"x", "y"})) {
+		print(i, v, " ")
+	}
+	println()
+	for (i, v = range slices.Backward([]string{"x", "y", "z"})) {
+		print(i, v, " ")
+	}
+	println()
+	var n: int
+	for (n = range slices.Values([]int{7, 8})) {
+		print(n, " ")
+	}
+	println()
+	println(slices.AppendSeq([]int{1}, slices.Values([]int{2, 3})))
+	println(slices.Collect(slices.Values([]string{"a", "b"})))
+	println(slices.Sorted(slices.Values([]int{3, 1, 2})))
+	println(slices.SortedFunc(slices.Values([]string{"bb", "a"}), func(a: string, b: string): int { return cmp.Compare(len(a), len(b)) }))
+	println(slices.SortedStableFunc(slices.Values([]string{"b1", "a1", "b2"}), func(a: string, b: string): int { return cmp.Compare(a[0], b[0]) }))
+	var chunk: []int
+	for (chunk = range slices.Chunk([]int{1, 2, 3, 4, 5}, 2)) {
+		print(chunk, " ")
+	}
+	println()
+	try {
+		slices.Min([]int{})
+		println("no panic")
+	} catch (e) {
+		println("panic", e)
+	}
+	try {
+		slices.Chunk([]int{1}, 0)
+		println("no panic")
+	} catch (e) {
+		println("panic", e)
+	}
+	try {
+		slices.Grow([]int{1}, -1)
+		println("no panic")
+	} catch (e) {
+		println("panic", e)
+	}
+	try {
+		slices.Repeat([]int{1}, -2)
+		println("no panic")
+	} catch (e) {
+		println("panic", e)
+	}
+}
+EOF
+	check_project slices 'true false true
+true
+-1 -1 1 0
+1
+1 -1
+2
+true false
+[1 2 3 4]
+[1 2 3]
+[1 3 2 3]
+[1 4]
+[1 3 5]
+[1 9 4]
+[1 7 8 2]
+[1 2 7 8 9]
+[1 2] [99 2] true
+[1 2 3 1]
+[a b c]
+1 true
+1 1
+[4 3 2 1]
+[1 2 3] true
+[ab ab ab] false
+[1 2 2 5 8 9] true
+[fig pear apple]
+[a1 a2 b1 b2]
+false true
+1 c
+fig
+apple
+2 true
+2 false
+1 true
+0x 1y 
+2z 1y 0x 
+7 8 
+[1 2 3]
+[a b]
+[1 2 3]
+[a bb]
+[a1 b1 b2]
+[1 2] [3 4] [5] 
+panic slices.Min: empty list
+panic cannot be less than 1
+panic cannot be negative
+panic cannot be negative'
 }
 
 check_list() {
@@ -615,6 +869,8 @@ panic runtime error: integer overflow'
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
+utf8) check_utf8 ;;
+slices) check_slices ;;
 list) check_list ;;
 ring) check_ring ;;
 adler32) check_adler32 ;;
@@ -623,6 +879,6 @@ heap) check_heap ;;
 hash) check_hash ;;
 bits) check_bits ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|list|ring|adler32|fnv|heap|hash|bits|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|all]" >&2; exit 2 ;;
 esac
