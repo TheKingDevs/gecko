@@ -6,21 +6,29 @@
 
 package reflect
 
-import (
-	"internal/abi"
-	"internal/gkarch"
-	"unsafe"
-)
+import abi from "internal/abi"
+import goarch from "internal/goarch"
+import unsafe from "unsafe"
 
-// makeFuncImpl is the closure value implementing the function
+// MakeFuncImpl is the closure value implementing the function
 // returned by MakeFunc.
 // The first three words of this type must be kept in sync with
-// methodValue and runtime.reflectMethodValue.
+// MethodValue and runtime.reflectMethodValue.
 // Any changes should be reflected in all three.
-type makeFuncImpl struct {
-	makeFuncCtxt
-	ftyp *funcType
-	fn   func([]Value) []Value
+//
+// Migration note: shape name is PascalCase; without an export it
+// lowers to the unexported makeFuncImpl type, as before the
+// migration. Embedding has no native Gecko spelling, so the
+// embedded makeFuncCtxt is an explicit makeFuncCtxt field in the
+// same first position, preserving the layout the runtime reads;
+// its fn/stack/argLen/regPtrs are reached through it
+// (impl.makeFuncCtxt.fn and so on), while the fn field below is
+// the outer one, exactly as the shadowing worked before.
+
+interface MakeFuncImpl {
+	makeFuncCtxt: MakeFuncCtxt
+	ftyp: *funcType
+	fn: func(args: []Value): (results: []Value)
 }
 
 // MakeFunc returns a new function of the given [Type]
@@ -44,22 +52,20 @@ type makeFuncImpl struct {
 //
 // The Examples section of the documentation includes an illustration
 // of how to use MakeFunc to build a swap function for different types.
-func MakeFunc(typ Type, fn func(args []Value) (results []Value)) Value {
-	t := typ.common()
+
+func MakeFunc(typ: Type, fn: func(args: []Value): (results: []Value)): Value {
+	var t = typ.common()
 	typ = toType(t) // for #80332, ensure t's exported methods are not shadowed
-	if typ.Kind() != Func {
+	if (typ.Kind() != Func) {
 		panic("reflect: call of MakeFunc with non-Func type")
 	}
-
-	ftyp := (*funcType)(unsafe.Pointer(t))
-
-	code := funcHandle(abi.FuncPCABI0(makeFuncStub))
-
-	// makeFuncImpl contains a stack map for use by the runtime
-	_, _, abid := funcLayout(ftyp, nil)
-
-	impl := &makeFuncImpl{
-		makeFuncCtxt: makeFuncCtxt{
+	var ftyp = (*funcType)(unsafe.Pointer(t))
+	var code = funcHandle(abi.FuncPCABI0(makeFuncStub))
+	// MakeFuncImpl contains a stack map for use by the runtime
+	var abid: AbiDesc
+	_, _, abid = funcLayout(ftyp, null)
+	var impl = &MakeFuncImpl{
+		makeFuncCtxt: MakeFuncCtxt{
 			fn:      code,
 			stack:   abid.stackPtrs,
 			argLen:  abid.stackCallArgsSize,
@@ -68,55 +74,66 @@ func MakeFunc(typ Type, fn func(args []Value) (results []Value)) Value {
 		ftyp: ftyp,
 		fn:   fn,
 	}
-
 	return Value{t, unsafe.Pointer(impl), flag(Func)}
 }
+
+export MakeFunc
 
 // makeFuncStub is an assembly function that is the code half of
 // the function returned from MakeFunc. It expects a *callReflectFunc
 // as its context register, and its job is to invoke callReflect(ctxt, frame)
 // where ctxt is the context register and frame is a pointer to the first
 // word in the passed-in argument frame.
-func makeFuncStub()
+
+func makeFuncStub();
 
 // The first 3 words of this type must be kept in sync with
-// makeFuncImpl and runtime.reflectMethodValue.
+// MakeFuncImpl and runtime.reflectMethodValue.
 // Any changes should be reflected in all three.
-type methodValue struct {
-	makeFuncCtxt
-	method int
-	rcvr   Value
+//
+// Migration note: shape name is PascalCase; without an export it
+// lowers to the unexported methodValue type, as before the
+// migration. Embedding has no native Gecko spelling, so the
+// embedded makeFuncCtxt is an explicit makeFuncCtxt field in the
+// same first position, preserving the layout the runtime reads;
+// its fn/stack/argLen/regPtrs are no longer promoted and are
+// reached through it (fv.makeFuncCtxt.fn and so on).
+
+interface MethodValue {
+	makeFuncCtxt: MakeFuncCtxt
+	method: int
+	rcvr: Value
 }
 
 // makeMethodValue implements Value.Method(i). It creates a method func
 // value closure containing the receiver v and method index i, with the
 // flagMethod bit set so that direct calls via reflect can use a fast path.
-func makeMethodValue(v Value, i int) Value {
-	var mtyp *abi.Type
-	typ := v.typ()
-	if typ.Kind() == abi.Interface {
-		tt := (*interfaceType)(unsafe.Pointer(typ))
-		if uint(i) >= uint(len(tt.Methods)) {
+
+func makeMethodValue(v: Value, i: int): Value {
+	var mtyp: *abi.Type
+	var typ = v.typ()
+	if (typ.Kind() == abi.Interface) {
+		var tt = (*InterfaceType)(unsafe.Pointer(typ))
+		if (uint(i) >= uint(len(tt.InterfaceType.Methods))) {
 			panic("reflect: internal error: invalid method index")
 		}
-		m := &tt.Methods[i]
+		var m = &tt.InterfaceType.Methods[i]
 		mtyp = typeOffFor(typ, m.Typ)
 	} else {
-		ms := typ.ExportedMethods()
-		if uint(i) >= uint(len(ms)) {
+		var ms = typ.ExportedMethods()
+		if (uint(i) >= uint(len(ms))) {
 			panic("reflect: internal error: invalid method index")
 		}
-		m := ms[i]
+		var m = ms[i]
 		mtyp = typeOffFor(typ, m.Mtyp)
 	}
-	ftyp := mtyp.FuncType()
-
-	code := methodValueCallCode()
-
-	// methodValue contains a stack map for use by the runtime
-	_, _, abid := funcLayout(ftyp, nil)
-	fv := &methodValue{
-		makeFuncCtxt: makeFuncCtxt{
+	var ftyp = mtyp.FuncType()
+	var code = methodValueCallCode()
+	// MethodValue contains a stack map for use by the runtime
+	var abid: AbiDesc
+	_, _, abid = funcLayout(ftyp, null)
+	var fv = &MethodValue{
+		makeFuncCtxt: MakeFuncCtxt{
 			fn:      code,
 			stack:   abid.stackPtrs,
 			argLen:  abid.stackCallArgsSize,
@@ -125,28 +142,33 @@ func makeMethodValue(v Value, i int) Value {
 		method: i,
 		rcvr:   v,
 	}
-
 	return Value{ftyp.Common(), unsafe.Pointer(fv), v.flag.ro() | flagMethod | flag(Func)}
 }
 
-func methodValueCallCode() uintptr {
+func methodValueCallCode(): uintptr {
 	return funcHandle(abi.FuncPCABI0(methodValueCall))
 }
 
 // methodValueCall is an assembly function that is the code half of
-// the function returned from makeMethodValue. It expects a *methodValue
+// the function returned from makeMethodValue. It expects a *MethodValue
 // as its context register, and its job is to invoke callMethod(ctxt, frame)
 // where ctxt is the context register and frame is a pointer to the first
 // word in the passed-in argument frame.
-func methodValueCall()
+
+func methodValueCall();
 
 // This structure must be kept in sync with runtime.reflectMethodValue.
 // Any changes should be reflected in all both.
-type makeFuncCtxt struct {
-	fn      uintptr
-	stack   *bitVector // ptrmap for both stack args and results
-	argLen  uintptr    // just args
-	regPtrs abi.IntArgRegBitmap
+//
+// Migration note: shape name is PascalCase; without an export it
+// lowers to the unexported makeFuncCtxt type, as before the
+// migration.
+
+interface MakeFuncCtxt {
+	fn: uintptr
+	stack: *BitVector // ptrmap for both stack args and results
+	argLen: uintptr    // just args
+	regPtrs: abi.IntArgRegBitmap
 }
 
 // moveMakeFuncArgPtrs uses ctxt.regPtrs to copy integer pointer arguments
@@ -160,22 +182,25 @@ type makeFuncCtxt struct {
 // memory.
 //
 //go:nosplit
-func moveMakeFuncArgPtrs(ctxt *makeFuncCtxt, args *abi.RegArgs) {
-	for i, arg := range args.Ints {
+
+func moveMakeFuncArgPtrs(ctxt: *MakeFuncCtxt, args: *abi.RegArgs) {
+	var i: int
+	var arg: uintptr
+	for (i, arg = range args.Ints) {
 		// Avoid write barriers! Because our write barrier enqueues what
 		// was there before, we might enqueue garbage.
 		// Also avoid bounds checks, we don't have the stack space for it.
 		// (Normally the prove pass removes them, but for -N builds we
 		// use too much stack.)
 		// ptr := &args.Ptrs[i] (but cast from *unsafe.Pointer to *uintptr)
-		ptr := (*uintptr)(add(unsafe.Pointer(unsafe.SliceData(args.Ptrs[:])), uintptr(i)*gkarch.PtrSize, "always in [0:IntArgRegs]"))
-		if ctxt.regPtrs.Get(i) {
-			*ptr = arg
+		var ptr = (*uintptr)(add(unsafe.Pointer(unsafe.SliceData(args.Ptrs[:])), uintptr(i)*goarch.PtrSize, "always in [0:IntArgRegs]"))
+		if (ctxt.regPtrs.Get(i)) {
+			(*ptr) = arg
 		} else {
 			// We *must* zero this space ourselves because it's defined in
 			// assembly code and the GC will scan these pointers. Otherwise,
 			// there will be garbage here.
-			*ptr = 0
+			(*ptr) = 0
 		}
 	}
 }

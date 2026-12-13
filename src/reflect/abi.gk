@@ -4,11 +4,11 @@
 
 package reflect
 
-import (
-	"internal/abi"
-	"internal/gkarch"
-	"unsafe"
-)
+import abi from "internal/abi"
+import goarch from "internal/goarch"
+import strconv from "internal/strconv"
+import os from "os"
+import unsafe from "unsafe"
 
 // These variables are used by the register assignment
 // algorithm in this file.
@@ -34,82 +34,100 @@ var (
 	floatRegSize = uintptr(abi.EffectiveFloatRegSize)
 )
 
-// abiStep represents an ABI "instruction." Each instruction
+// AbiStep represents an ABI "instruction." Each instruction
 // describes one part of how to translate between a Gecko value
 // in memory and a call frame.
-type abiStep struct {
-	kind abiStepKind
+//
+// Migration note: shape name is PascalCase; without an export it
+// lowers to the unexported abiStep type, as before the migration.
+
+interface AbiStep {
+	kind: abiStepKind
 
 	// offset and size together describe a part of a Gecko value
 	// in memory.
-	offset uintptr
-	size   uintptr // size in bytes of the part
+	offset: uintptr
+	size: uintptr // size in bytes of the part
 
 	// These fields describe the ABI side of the translation.
-	stkOff uintptr // stack offset, used if kind == abiStepStack
-	ireg   int     // integer register index, used if kind == abiStepIntReg or kind == abiStepPointer
-	freg   int     // FP register index, used if kind == abiStepFloatReg
+	stkOff: uintptr // stack offset, used if kind == abiStepStack
+	ireg: int       // integer register index, used if kind == abiStepIntReg or kind == abiStepPointer
+	freg: int       // FP register index, used if kind == abiStepFloatReg
 }
 
-// abiStepKind is the "op-code" for an abiStep instruction.
-type abiStepKind int
+// abiStepKind is the "op-code" for an AbiStep instruction.
+type abiStepKind (int)
 
 const (
-	abiStepBad      abiStepKind = iota
+	abiStepBad: abiStepKind = iota
 	abiStepStack                // copy to/from stack
 	abiStepIntReg               // copy to/from integer register
 	abiStepPointer              // copy pointer to/from integer register
 	abiStepFloatReg             // copy to/from FP register
 )
 
-// abiSeq represents a sequence of ABI instructions for copying
+// AbiSeq represents a sequence of ABI instructions for copying
 // from a series of reflect.Values to a call frame (for call arguments)
 // or vice-versa (for call results).
 //
-// An abiSeq should be populated by calling its addArg method.
-type abiSeq struct {
+// An AbiSeq should be populated by calling its addArg method.
+//
+// Migration note: shape name is PascalCase; without an export it
+// lowers to the unexported abiSeq type, as before the migration.
+
+interface AbiSeq {
 	// steps is the set of instructions.
 	//
 	// The instructions are grouped together by whole arguments,
 	// with the starting index for the instructions
 	// of the i'th Gecko value available in valueStart.
 	//
-	// For instance, if this abiSeq represents 3 arguments
+	// For instance, if this AbiSeq represents 3 arguments
 	// passed to a function, then the 2nd argument's steps
 	// begin at steps[valueStart[1]].
 	//
 	// Because reflect accepts Gecko arguments in distinct
-	// Values and each Value is stored separately, each abiStep
+	// Values and each Value is stored separately, each AbiStep
 	// that begins a new argument will have its offset
 	// field == 0.
-	steps      []abiStep
-	valueStart []int
+	steps: []AbiStep
+	valueStart: []int
 
-	stackBytes   uintptr // stack space used
-	iregs, fregs int     // registers used
+	stackBytes: uintptr // stack space used
+	iregs: int          // registers used
+	fregs: int          // registers used
 }
 
-func (a *abiSeq) dump() {
-	for i, p := range a.steps {
-		println("part", i, p.kind, p.offset, p.size, p.stkOff, p.ireg, p.freg)
+// Migration note: the original builtin print/println wrote to
+// stderr; native print/println are not used in the standard
+// library (they would inject helpers and import fmt, which
+// reflect cannot import), so the debug output in this file
+// keeps the same destination and text through os.Stderr.
+
+func (a: *AbiSeq) dump() {
+	var i: int
+	var p: AbiStep
+	for (i, p = range a.steps) {
+		os.Stderr.WriteString("part " + strconv.Itoa(i) + " " + strconv.Itoa(int(p.kind)) + " " + strconv.Itoa(int(p.offset)) + " " + strconv.Itoa(int(p.size)) + " " + strconv.Itoa(int(p.stkOff)) + " " + strconv.Itoa(p.ireg) + " " + strconv.Itoa(p.freg) + "\n")
 	}
-	print("values ")
-	for _, i := range a.valueStart {
-		print(i, " ")
+	os.Stderr.WriteString("values ")
+	for (_, i = range a.valueStart) {
+		os.Stderr.WriteString(strconv.Itoa(i) + " ")
 	}
-	println()
-	println("stack", a.stackBytes)
-	println("iregs", a.iregs)
-	println("fregs", a.fregs)
+	os.Stderr.WriteString("\n")
+	os.Stderr.WriteString("stack " + strconv.Itoa(int(a.stackBytes)) + "\n")
+	os.Stderr.WriteString("iregs " + strconv.Itoa(a.iregs) + "\n")
+	os.Stderr.WriteString("fregs " + strconv.Itoa(a.fregs) + "\n")
 }
 
 // stepsForValue returns the ABI instructions for translating
 // the i'th Gecko argument or return value represented by this
-// abiSeq to the Gecko ABI.
-func (a *abiSeq) stepsForValue(i int) []abiStep {
-	s := a.valueStart[i]
-	var e int
-	if i == len(a.valueStart)-1 {
+// AbiSeq to the Gecko ABI.
+
+func (a: *AbiSeq) stepsForValue(i: int): []AbiStep {
+	var s = a.valueStart[i]
+	var e: int
+	if (i == len(a.valueStart)-1) {
 		e = len(a.steps)
 	} else {
 		e = a.valueStart[i+1]
@@ -117,15 +135,16 @@ func (a *abiSeq) stepsForValue(i int) []abiStep {
 	return a.steps[s:e]
 }
 
-// addArg extends the abiSeq with a new Gecko value of type t.
+// addArg extends the AbiSeq with a new Gecko value of type t.
 //
 // If the value was stack-assigned, returns the single
-// abiStep describing that translation, and nil otherwise.
-func (a *abiSeq) addArg(t *abi.Type) *abiStep {
+// AbiStep describing that translation, and null otherwise.
+
+func (a: *AbiSeq) addArg(t: *abi.Type): *AbiStep {
 	// We'll always be adding a new value, so do that first.
-	pStart := len(a.steps)
+	var pStart = len(a.steps)
 	a.valueStart = append(a.valueStart, pStart)
-	if t.Size() == 0 {
+	if (t.Size() == 0) {
 		// If the size of the argument type is zero, then
 		// in order to degrade gracefully into ABI0, we need
 		// to stack-assign this type. The reason is that
@@ -141,33 +160,41 @@ func (a *abiSeq) addArg(t *abi.Type) *abiStep {
 		// stack-assigned. So we need a special case here
 		// at the top.
 		a.stackBytes = align(a.stackBytes, uintptr(t.Align()))
-		return nil
+		return null
 	}
 	// Hold a copy of "a" so that we can roll back if
 	// register assignment fails.
-	aOld := *a
-	if !a.regAssign(t, 0) {
+	var aOld = *a
+	if (!a.regAssign(t, 0)) {
 		// Register assignment failed. Roll back any changes
 		// and stack-assign.
-		*a = aOld
+		(*a) = aOld
 		a.stackAssign(t.Size(), uintptr(t.Align()))
 		return &a.steps[len(a.steps)-1]
 	}
-	return nil
+	return null
 }
 
-// addRcvr extends the abiSeq with a new method call
+// addRcvr extends the AbiSeq with a new method call
 // receiver according to the interface calling convention.
 //
 // If the receiver was stack-assigned, returns the single
-// abiStep describing that translation, and nil otherwise.
+// AbiStep describing that translation, and null otherwise.
 // Returns true if the receiver is a pointer.
-func (a *abiSeq) addRcvr(rcvr *abi.Type) (*abiStep, bool) {
+
+func (a: *AbiSeq) addRcvr(rcvr: *abi.Type): (step: *AbiStep, ptr: boolean) {
 	// The receiver is always one word.
 	a.valueStart = append(a.valueStart, len(a.steps))
-	var ok, ptr bool
-	if !rcvr.IsDirectIface() || rcvr.Pointers() {
-		ok = a.assignIntN(0, gkarch.PtrSize, 1, 0b1)
+	var ok: boolean
+	// The receiver is passed the way it is stored in an interface. A
+	// pointer to a not-in-heap type is not direct-iface, so it is passed
+	// as a pointer to the pointer, which is an ordinary GC pointer, unlike
+	// the same pointer passed as an argument (see regAssign).
+	//
+	// Migration note: the comment above is drift ported from the
+	// shipped goroot; the src copy had dropped it.
+	if (!rcvr.IsDirectIface() || rcvr.Pointers()) {
+		ok = a.assignIntN(0, goarch.PtrSize, 1, 0b1)
 		ptr = true
 	} else {
 		// TODO(mknyszek): Is this case even possible?
@@ -176,14 +203,14 @@ func (a *abiSeq) addRcvr(rcvr *abi.Type) (*abiStep, bool) {
 		// in the reflect package which only conditionally added
 		// a pointer bit to the reflect.(Value).Call stack frame's
 		// GC bitmap.
-		ok = a.assignIntN(0, gkarch.PtrSize, 1, 0b0)
+		ok = a.assignIntN(0, goarch.PtrSize, 1, 0b0)
 		ptr = false
 	}
-	if !ok {
-		a.stackAssign(gkarch.PtrSize, gkarch.PtrSize)
+	if (!ok) {
+		a.stackAssign(goarch.PtrSize, goarch.PtrSize)
 		return &a.steps[len(a.steps)-1], ptr
 	}
-	return nil, ptr
+	return null, ptr
 }
 
 // regAssign attempts to reserve argument registers for a value of
@@ -195,56 +222,94 @@ func (a *abiSeq) addRcvr(rcvr *abi.Type) (*abiStep, bool) {
 //
 // This method along with the assign* methods represent the
 // complete register-assignment algorithm for the Gecko ABI.
-func (a *abiSeq) regAssign(t *abi.Type, offset uintptr) bool {
-	switch Kind(t.Kind()) {
-	case UnsafePointer, Pointer, Chan, Map, Func:
+
+func (a: *AbiSeq) regAssign(t: *abi.Type, offset: uintptr): boolean {
+	switch (Kind(t.Kind())) {
+	case Pointer: {
+		// Migration note: drift ported from the shipped goroot:
+		// Pointer and Slice below now check Pointers, so a
+		// pointer (or slice data pointer) to a not-in-heap type
+		// travels as an integer instead of a GC pointer.
+		if (!t.Pointers()) {
+			// A pointer to a not-in-heap type is not a GC pointer.
+			// It may hold any bit pattern, so it must travel as an
+			// integer and never be shown to the garbage collector.
+			// The compiler passes it the same way.
+			return a.assignIntN(offset, t.Size(), 1, 0b0)
+		}
 		return a.assignIntN(offset, t.Size(), 1, 0b1)
-	case Bool, Int, Uint, Int8, Uint8, Int16, Uint16, Int32, Uint32, Uintptr:
+	}
+	case UnsafePointer, Chan, Map, Func: {
+		return a.assignIntN(offset, t.Size(), 1, 0b1)
+	}
+	case Bool, Int, Uint, Int8, Uint8, Int16, Uint16, Int32, Uint32, Uintptr: {
 		return a.assignIntN(offset, t.Size(), 1, 0b0)
-	case Int64, Uint64:
-		switch gkarch.PtrSize {
-		case 4:
+	}
+	case Int64, Uint64: {
+		switch (goarch.PtrSize) {
+		case 4: {
 			return a.assignIntN(offset, 4, 2, 0b0)
-		case 8:
+		}
+		case 8: {
 			return a.assignIntN(offset, 8, 1, 0b0)
 		}
-	case Float32, Float64:
+		}
+	}
+	case Float32, Float64: {
 		return a.assignFloatN(offset, t.Size(), 1)
-	case Complex64:
+	}
+	case Complex64: {
 		return a.assignFloatN(offset, 4, 2)
-	case Complex128:
+	}
+	case Complex128: {
 		return a.assignFloatN(offset, 8, 2)
-	case String:
-		return a.assignIntN(offset, gkarch.PtrSize, 2, 0b01)
-	case Interface:
-		return a.assignIntN(offset, gkarch.PtrSize, 2, 0b10)
-	case Slice:
-		return a.assignIntN(offset, gkarch.PtrSize, 3, 0b001)
-	case Array:
-		tt := (*arrayType)(unsafe.Pointer(t))
-		switch tt.Len {
-		case 0:
+	}
+	case String: {
+		return a.assignIntN(offset, goarch.PtrSize, 2, 0b01)
+	}
+	case Interface: {
+		return a.assignIntN(offset, goarch.PtrSize, 2, 0b10)
+	}
+	case Slice: {
+		if (!t.Pointers()) {
+			// Likewise the data pointer of a slice of a
+			// not-in-heap type.
+			return a.assignIntN(offset, goarch.PtrSize, 3, 0b000)
+		}
+		return a.assignIntN(offset, goarch.PtrSize, 3, 0b001)
+	}
+	case Array: {
+		var tt = (*arrayType)(unsafe.Pointer(t))
+		switch (tt.Len) {
+		case 0: {
 			// There's nothing to assign, so don't modify
 			// a.steps but succeed so the caller doesn't
 			// try to stack-assign this value.
 			return true
-		case 1:
+		}
+		case 1: {
 			return a.regAssign(tt.Elem, offset)
-		default:
+		}
+		default: {
 			return false
 		}
-	case Struct:
-		st := (*structType)(unsafe.Pointer(t))
-		for i := range st.Fields {
-			f := &st.Fields[i]
-			if !a.regAssign(f.Typ, offset+f.Offset) {
+		}
+	}
+	case Struct: {
+		var st = (*StructType)(unsafe.Pointer(t))
+		var i: int
+		for (i = range st.StructType.Fields) {
+			var f = &st.StructType.Fields[i]
+			if (!a.regAssign(f.Typ, offset+f.Offset)) {
 				return false
 			}
 		}
 		return true
-	default:
-		print("t.Kind == ", t.Kind(), "\n")
+	}
+	default: {
+		os.Stderr.WriteString("t.Kind == " + strconv.Itoa(int(t.Kind())) + "\n")
 		panic("unknown type kind")
+	}
 	}
 	panic("unhandled register assignment path")
 }
@@ -258,22 +323,24 @@ func (a *abiSeq) regAssign(t *abi.Type, offset uintptr) bool {
 // n must be <= 8.
 //
 // Returns whether assignment succeeded.
-func (a *abiSeq) assignIntN(offset, size uintptr, n int, ptrMap uint8) bool {
-	if n > 8 || n < 0 {
+
+func (a: *AbiSeq) assignIntN(offset: uintptr, size: uintptr, n: int, ptrMap: uint8): boolean {
+	if (n > 8 || n < 0) {
 		panic("invalid n")
 	}
-	if ptrMap != 0 && size != gkarch.PtrSize {
+	if (ptrMap != 0 && size != goarch.PtrSize) {
 		panic("non-empty pointer map passed for non-pointer-size values")
 	}
-	if a.iregs+n > intArgRegs {
+	if (a.iregs+n > intArgRegs) {
 		return false
 	}
-	for i := 0; i < n; i++ {
-		kind := abiStepIntReg
-		if ptrMap&(uint8(1)<<i) != 0 {
+	var i: int
+	for (i = 0; i < n; i++) {
+		var kind = abiStepIntReg
+		if (ptrMap&(uint8(1)<<i) != 0) {
 			kind = abiStepPointer
 		}
-		a.steps = append(a.steps, abiStep{
+		a.steps = append(a.steps, AbiStep{
 			kind:   kind,
 			offset: offset + uintptr(i)*size,
 			size:   size,
@@ -290,15 +357,17 @@ func (a *abiSeq) assignIntN(offset, size uintptr, n int, ptrMap uint8) bool {
 // next n floating-point registers.
 //
 // Returns whether assignment succeeded.
-func (a *abiSeq) assignFloatN(offset, size uintptr, n int) bool {
-	if n < 0 {
+
+func (a: *AbiSeq) assignFloatN(offset: uintptr, size: uintptr, n: int): boolean {
+	if (n < 0) {
 		panic("invalid n")
 	}
-	if a.fregs+n > floatArgRegs || floatRegSize < size {
+	if (a.fregs+n > floatArgRegs || floatRegSize < size) {
 		return false
 	}
-	for i := 0; i < n; i++ {
-		a.steps = append(a.steps, abiStep{
+	var i: int
+	for (i = 0; i < n; i++) {
+		a.steps = append(a.steps, AbiStep{
 			kind:   abiStepFloatReg,
 			offset: offset + uintptr(i)*size,
 			size:   size,
@@ -313,9 +382,10 @@ func (a *abiSeq) assignFloatN(offset, size uintptr, n int) bool {
 // large with alignment "alignment" to the stack.
 //
 // Should not be called directly; use addArg instead.
-func (a *abiSeq) stackAssign(size, alignment uintptr) {
+
+func (a: *AbiSeq) stackAssign(size: uintptr, alignment: uintptr) {
 	a.stackBytes = align(a.stackBytes, alignment)
-	a.steps = append(a.steps, abiStep{
+	a.steps = append(a.steps, AbiStep{
 		kind:   abiStepStack,
 		offset: 0, // Only used for whole arguments, so the memory offset is 0.
 		size:   size,
@@ -324,11 +394,16 @@ func (a *abiSeq) stackAssign(size, alignment uintptr) {
 	a.stackBytes += size
 }
 
-// abiDesc describes the ABI for a function or method.
-type abiDesc struct {
+// AbiDesc describes the ABI for a function or method.
+//
+// Migration note: shape name is PascalCase; without an export it
+// lowers to the unexported abiDesc type, as before the migration.
+
+interface AbiDesc {
 	// call and ret represent the translation steps for
 	// the call and return paths of a Gecko function.
-	call, ret abiSeq
+	call: AbiSeq
+	ret: AbiSeq
 
 	// These fields describe the stack space allocated
 	// for the call. stackCallArgsSize is the amount of space
@@ -337,14 +412,16 @@ type abiDesc struct {
 	// spill is the size in bytes of additional space reserved
 	// to spill argument registers into in case of preemption in
 	// reflectcall's stack frame.
-	stackCallArgsSize, retOffset, spill uintptr
+	stackCallArgsSize: uintptr
+	retOffset: uintptr
+	spill: uintptr
 
 	// stackPtrs is a bitmap that indicates whether
 	// each word in the ABI stack space (stack-assigned
 	// args + return values) is a pointer. Used
 	// as the heap pointer bitmap for stack space
 	// passed to reflectcall.
-	stackPtrs *bitVector
+	stackPtrs: *BitVector
 
 	// inRegPtrs is a bitmap whose i'th bit indicates
 	// whether the i'th integer argument register contains
@@ -354,37 +431,55 @@ type abiDesc struct {
 	// outRegPtrs is the same, but for result values.
 	// Used by reflectcall to make result pointers visible
 	// to the GC.
-	inRegPtrs, outRegPtrs abi.IntArgRegBitmap
+	inRegPtrs: abi.IntArgRegBitmap
+	outRegPtrs: abi.IntArgRegBitmap
 }
 
-func (a *abiDesc) dump() {
-	println("ABI")
-	println("call")
+func (a: *AbiDesc) dump() {
+	os.Stderr.WriteString("ABI\n")
+	os.Stderr.WriteString("call\n")
 	a.call.dump()
-	println("ret")
+	os.Stderr.WriteString("ret\n")
 	a.ret.dump()
-	println("stackCallArgsSize", a.stackCallArgsSize)
-	println("retOffset", a.retOffset)
-	println("spill", a.spill)
-	print("inRegPtrs:")
+	os.Stderr.WriteString("stackCallArgsSize " + strconv.Itoa(int(a.stackCallArgsSize)) + "\n")
+	os.Stderr.WriteString("retOffset " + strconv.Itoa(int(a.retOffset)) + "\n")
+	os.Stderr.WriteString("spill " + strconv.Itoa(int(a.spill)) + "\n")
+	os.Stderr.WriteString("inRegPtrs:")
 	dumpPtrBitMap(a.inRegPtrs)
-	println()
-	print("outRegPtrs:")
+	os.Stderr.WriteString("\n")
+	os.Stderr.WriteString("outRegPtrs:")
 	dumpPtrBitMap(a.outRegPtrs)
-	println()
+	os.Stderr.WriteString("\n")
 }
 
-func dumpPtrBitMap(b abi.IntArgRegBitmap) {
-	for i := 0; i < intArgRegs; i++ {
-		x := 0
-		if b.Get(i) {
+func dumpPtrBitMap(b: abi.IntArgRegBitmap) {
+	var i: int
+	for (i = 0; i < intArgRegs; i++) {
+		var x = 0
+		if (b.Get(i)) {
 			x = 1
 		}
-		print(" ", x)
+		os.Stderr.WriteString(" " + strconv.Itoa(x))
 	}
 }
 
-func newAbiDesc(t *funcType, rcvr *abi.Type) abiDesc {
+func newAbiDesc(t: *funcType, rcvr: *abi.Type): AbiDesc {
+	// Migration note: drift ported from the shipped goroot: the
+	// SIMD and allocatability checks below (and the checkNoSIMD,
+	// checkInOutAllocatable, panicSIMD and containsSIMD helpers
+	// after this function) were missing from the src copy.
+	//
+	// For ABIs that pass arguments in floating-point registers, the
+	// compiler also passes SIMD values in vector registers, but reflect
+	// doesn't support this yet (see checkNoSIMD). ABIs that pass arguments
+	// in memory (for example, wasm) pass SIMD values in memory, too, so
+	// they work. This checks the constant rather than floatArgRegs because
+	// what matters is how the compiler passes arguments, which tests that
+	// change floatArgRegs don't change.
+	if (abi.FloatArgRegs > 0) {
+		checkNoSIMD(t)
+	}
+	checkInOutAllocatable(t)
 	// We need to add space for this argument to
 	// the frame so that it can spill args into it.
 	//
@@ -393,69 +488,72 @@ func newAbiDesc(t *funcType, rcvr *abi.Type) abiDesc {
 	//
 	// TODO(mknyszek): Remove this when we no longer have
 	// caller reserved spill space.
-	spill := uintptr(0)
-
+	var spill = uintptr(0)
 	// Compute gc program & stack bitmap for stack arguments
-	stackPtrs := new(bitVector)
-
+	var stackPtrs = new(BitVector)
 	// Compute the stack frame pointer bitmap and register
 	// pointer bitmap for arguments.
-	inRegPtrs := abi.IntArgRegBitmap{}
-
-	// Compute abiSeq for input parameters.
-	var in abiSeq
-	if rcvr != nil {
-		stkStep, isPtr := in.addRcvr(rcvr)
-		if stkStep != nil {
-			if isPtr {
+	var inRegPtrs = abi.IntArgRegBitmap{}
+	// Compute AbiSeq for input parameters.
+	// Migration note: the local is renamed from in to inSeq (and
+	// out to outSeq for symmetry), since in is a Gecko keyword.
+	var inSeq: AbiSeq
+	if (rcvr != null) {
+		var stkStep: *AbiStep
+		var isPtr: boolean
+		stkStep, isPtr = inSeq.addRcvr(rcvr)
+		if (stkStep != null) {
+			if (isPtr) {
 				stackPtrs.append(1)
 			} else {
 				stackPtrs.append(0)
 			}
 		} else {
-			spill += gkarch.PtrSize
+			spill += goarch.PtrSize
 		}
 	}
-	for i, arg := range t.InSlice() {
-		stkStep := in.addArg(arg)
-		if stkStep != nil {
+	var i: int
+	var arg: *abi.Type
+	for (i, arg = range t.InSlice()) {
+		var stkStep = inSeq.addArg(arg)
+		if (stkStep != null) {
 			addTypeBits(stackPtrs, stkStep.stkOff, arg)
 		} else {
 			spill = align(spill, uintptr(arg.Align()))
 			spill += arg.Size()
-			for _, st := range in.stepsForValue(i) {
-				if st.kind == abiStepPointer {
+			var st: AbiStep
+			for (_, st = range inSeq.stepsForValue(i)) {
+				if (st.kind == abiStepPointer) {
 					inRegPtrs.Set(st.ireg)
 				}
 			}
 		}
 	}
-	spill = align(spill, gkarch.PtrSize)
-
+	spill = align(spill, goarch.PtrSize)
 	// From the input parameters alone, we now know
 	// the stackCallArgsSize and retOffset.
-	stackCallArgsSize := in.stackBytes
-	retOffset := align(in.stackBytes, gkarch.PtrSize)
-
+	var stackCallArgsSize = inSeq.stackBytes
+	var retOffset = align(inSeq.stackBytes, goarch.PtrSize)
 	// Compute the stack frame pointer bitmap and register
 	// pointer bitmap for return values.
-	outRegPtrs := abi.IntArgRegBitmap{}
-
-	// Compute abiSeq for output parameters.
-	var out abiSeq
+	var outRegPtrs = abi.IntArgRegBitmap{}
+	// Compute AbiSeq for output parameters.
 	// Stack-assigned return values do not share
 	// space with arguments like they do with registers,
 	// so we need to inject a stack offset here.
 	// Fake it by artificially extending stackBytes by
 	// the return offset.
-	out.stackBytes = retOffset
-	for i, res := range t.OutSlice() {
-		stkStep := out.addArg(res)
-		if stkStep != nil {
+	var outSeq: AbiSeq
+	outSeq.stackBytes = retOffset
+	var res: *abi.Type
+	for (i, res = range t.OutSlice()) {
+		var stkStep = outSeq.addArg(res)
+		if (stkStep != null) {
 			addTypeBits(stackPtrs, stkStep.stkOff, res)
 		} else {
-			for _, st := range out.stepsForValue(i) {
-				if st.kind == abiStepPointer {
+			var st: AbiStep
+			for (_, st = range outSeq.stepsForValue(i)) {
+				if (st.kind == abiStepPointer) {
 					outRegPtrs.Set(st.ireg)
 				}
 			}
@@ -463,48 +561,140 @@ func newAbiDesc(t *funcType, rcvr *abi.Type) abiDesc {
 	}
 	// Undo the faking from earlier so that stackBytes
 	// is accurate.
-	out.stackBytes -= retOffset
-	return abiDesc{in, out, stackCallArgsSize, retOffset, spill, stackPtrs, inRegPtrs, outRegPtrs}
+	outSeq.stackBytes -= retOffset
+	return AbiDesc{inSeq, outSeq, stackCallArgsSize, retOffset, spill, stackPtrs, inRegPtrs, outRegPtrs}
+}
+
+// checkNoSIMD panics if any parameter or result of t is, or contains, a SIMD
+// vector or mask type.
+//
+// The compiler passes each SIMD value in a single vector register, but the
+// register assignment algorithm in this file doesn't model that, and
+// abi.RegArgs can't hold a whole vector register. For now, just panic if we
+// see this.
+//
+// A method receiver is not checked: it is always passed as a single
+// pointer-shaped word (see addRcvr), so methods such as String that take only
+// a SIMD receiver can still be called.
+//
+// TODO(go.dev/issue/83549): Support SIMD values in reflect calls.
+
+func checkNoSIMD(t: *funcType) {
+	var arg: *abi.Type
+	for (_, arg = range t.InSlice()) {
+		if (containsSIMD(arg)) {
+			panicSIMD(t)
+		}
+	}
+	var res: *abi.Type
+	for (_, res = range t.OutSlice()) {
+		if (containsSIMD(res)) {
+			panicSIMD(t)
+		}
+	}
+}
+
+// checkInOutAllocatable panics if any parameter or result of t has a
+// not-in-heap type.
+//
+// To call a function, or to run a function made by MakeFunc, reflect
+// copies each argument and result between Values and the argument
+// frame, and the Values of results and of MakeFunc arguments refer to
+// memory that reflect allocates. A value of not-in-heap type may not
+// be copied like that.
+//
+// A method receiver is not checked: it is always passed as a single
+// pointer-shaped word (see addRcvr), which for a value receiver points
+// to the value where it is.
+
+func checkInOutAllocatable(t: *funcType) {
+	var arg: *abi.Type
+	for (_, arg = range t.InSlice()) {
+		mustBeAllocatable("function with parameter of type", arg)
+	}
+	var res: *abi.Type
+	for (_, res = range t.OutSlice()) {
+		mustBeAllocatable("function with result of type", res)
+	}
+}
+
+func panicSIMD(t: *funcType) {
+	panic("reflect: function type " + stringFor(&t.Type) +
+		" has SIMD vector parameters or results, which reflect does not support")
+}
+
+// containsSIMD reports whether t is a SIMD vector or mask type, or an array or
+// struct that contains one.
+
+func containsSIMD(t: *abi.Type): boolean {
+	if (t.UFlags()&abi.UFlagSIMD != 0) {
+		return true
+	}
+	switch (t.Kind()) {
+	case abi.Array: {
+		return containsSIMD(t.Elem())
+	}
+	case abi.Struct: {
+		var st = (*StructType)(unsafe.Pointer(t))
+		var i: int
+		for (i = range st.StructType.Fields) {
+			if (containsSIMD(st.StructType.Fields[i].Typ)) {
+				return true
+			}
+		}
+	}
+	}
+	return false
 }
 
 // intFromReg loads an argSize sized integer from reg and places it at to.
 //
 // argSize must be non-zero, fit in a register, and a power-of-two.
-func intFromReg(r *abi.RegArgs, reg int, argSize uintptr, to unsafe.Pointer) {
+
+func intFromReg(r: *abi.RegArgs, reg: int, argSize: uintptr, to: unsafe.Pointer) {
 	memmove(to, r.IntRegArgAddr(reg, argSize), argSize)
 }
 
 // intToReg loads an argSize sized integer and stores it into reg.
 //
 // argSize must be non-zero, fit in a register, and a power-of-two.
-func intToReg(r *abi.RegArgs, reg int, argSize uintptr, from unsafe.Pointer) {
+
+func intToReg(r: *abi.RegArgs, reg: int, argSize: uintptr, from: unsafe.Pointer) {
 	memmove(r.IntRegArgAddr(reg, argSize), from, argSize)
 }
 
 // floatFromReg loads a float value from its register representation in r.
 //
 // argSize must be 4 or 8.
-func floatFromReg(r *abi.RegArgs, reg int, argSize uintptr, to unsafe.Pointer) {
-	switch argSize {
-	case 4:
-		*(*float32)(to) = archFloat32FromReg(r.Floats[reg])
-	case 8:
-		*(*float64)(to) = *(*float64)(unsafe.Pointer(&r.Floats[reg]))
-	default:
+
+func floatFromReg(r: *abi.RegArgs, reg: int, argSize: uintptr, to: unsafe.Pointer) {
+	switch (argSize) {
+	case 4: {
+		(*(*float32)(to)) = archFloat32FromReg(r.Floats[reg])
+	}
+	case 8: {
+		(*(*float64)(to)) = *(*float64)(unsafe.Pointer(&r.Floats[reg]))
+	}
+	default: {
 		panic("bad argSize")
+	}
 	}
 }
 
 // floatToReg stores a float value in its register representation in r.
 //
 // argSize must be either 4 or 8.
-func floatToReg(r *abi.RegArgs, reg int, argSize uintptr, from unsafe.Pointer) {
-	switch argSize {
-	case 4:
+
+func floatToReg(r: *abi.RegArgs, reg: int, argSize: uintptr, from: unsafe.Pointer) {
+	switch (argSize) {
+	case 4: {
 		r.Floats[reg] = archFloat32ToReg(*(*float32)(from))
-	case 8:
+	}
+	case 8: {
 		r.Floats[reg] = *(*uint64)(from)
-	default:
+	}
+	default: {
 		panic("bad argSize")
+	}
 	}
 }

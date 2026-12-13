@@ -4,17 +4,16 @@
 
 package reflect
 
-import (
-	"errors"
-	"internal/abi"
-	"internal/gkarch"
-	"internal/strconv"
-	"internal/unsafeheader"
-	"iter"
-	"math"
-	"runtime"
-	"unsafe"
-)
+import errors from "errors"
+import abi from "internal/abi"
+import goarch from "internal/goarch"
+import strconv from "internal/strconv"
+import unsafeheader from "internal/unsafeheader"
+import iter from "iter"
+import math from "math"
+import os from "os"
+import runtime from "runtime"
+import unsafe from "unsafe"
 
 // Value is the reflection interface to a Gecko value.
 //
@@ -37,14 +36,24 @@ import (
 // To compare two Values, compare the results of the Interface method.
 // Using == on two Values does not compare the underlying values
 // they represent.
-type Value struct {
+//
+// Migration note: embedding has no native Gecko spelling in a
+// shape, so the embedded flag is an explicit flag field in the
+// same third position (positional Value literals keep their
+// typ_/ptr/flag order and layout); the methods formerly promoted
+// from flag (kind, ro, mustBe, mustBeExported,
+// mustBeExportedSlow, mustBeAssignable,
+// mustBeAssignableSlow and panicNotMap) are forwarded on Value below, so both
+// v.kind()/v.mustBe(...) and v.flag.ro() keep working.
+
+interface Value {
 	// typ_ holds the type of the value represented by a Value.
 	// Access using the typ method to avoid escape of v.
-	typ_ *abi.Type
+	typ_: *abi.Type
 
 	// Pointer-valued data or, if flagIndir is set, pointer to data.
 	// Valid when either flagIndir is set or typ.pointers() is true.
-	ptr unsafe.Pointer
+	ptr: unsafe.Pointer
 
 	// flag holds metadata about the value.
 	//
@@ -58,33 +67,35 @@ type Value struct {
 	//	- flagMethod: v is a method value.
 	// If !typ.IsDirectIface(), code can assume that flagIndir is set.
 	// If flag.kind() != Func, code can assume that flagMethod is unset.
-	flag
+	flag: flag
 
 	// A method value represents a curried method invocation
 	// like r.Read for some receiver r. The Value's ptr points to a
-	// heap-allocated methodValue closure, which contains the receiver
+	// heap-allocated MethodValue closure, which contains the receiver
 	// and the method information, and the flag has flagMethod set.
 }
 
-type flag uintptr
+export Value
+
+type flag (uintptr)
 
 const (
-	flagKindWidth      = 5 // there are 27 kinds
-	flagKindMask  flag = 1<<flagKindWidth - 1
-	flagStickyRO  flag = 1 << 5
-	flagEmbedRO   flag = 1 << 6
-	flagIndir     flag = 1 << 7
-	flagAddr      flag = 1 << 8
-	flagMethod    flag = 1 << 9
-	flagRO        flag = flagStickyRO | flagEmbedRO
+	flagKindWidth         = 5 // there are 27 kinds
+	flagKindMask: flag    = 1<<flagKindWidth - 1
+	flagStickyRO: flag    = 1 << 5
+	flagEmbedRO: flag     = 1 << 6
+	flagIndir: flag       = 1 << 7
+	flagAddr: flag        = 1 << 8
+	flagMethod: flag      = 1 << 9
+	flagRO: flag          = flagStickyRO | flagEmbedRO
 )
 
-func (f flag) kind() Kind {
+func (f: flag) kind(): Kind {
 	return Kind(f & flagKindMask)
 }
 
-func (f flag) ro() flag {
-	if f&flagRO != 0 {
+func (f: flag) ro(): flag {
+	if (f&flagRO != 0) {
 		return flagStickyRO
 	}
 	return 0
@@ -93,7 +104,8 @@ func (f flag) ro() flag {
 // typ returns the *abi.Type stored in the Value. This method is fast,
 // but it doesn't always return the correct type for the Value.
 // See abiType and Type, which do return the correct type.
-func (v Value) typ() *abi.Type {
+
+func (v: Value) typ(): *abi.Type {
 	// Types are either static (for compiler-created types) or
 	// heap-allocated but always reachable (for reflection-created
 	// types, held in the central map). So there is no need to
@@ -105,18 +117,20 @@ func (v Value) typ() *abi.Type {
 // pointer returns the underlying pointer represented by v.
 // v.Kind() must be Pointer, Map, Chan, Func, or UnsafePointer
 // if v.Kind() == Pointer, the base type must not be not-in-heap.
-func (v Value) pointer() unsafe.Pointer {
-	if v.typ().Size() != gkarch.PtrSize || !v.typ().Pointers() {
+
+func (v: Value) pointer(): unsafe.Pointer {
+	if (v.typ().Size() != goarch.PtrSize || !v.typ().Pointers()) {
 		panic("can't call pointer on a non-pointer Value")
 	}
-	if v.flag&flagIndir != 0 {
+	if (v.flag&flagIndir != 0) {
 		return *(*unsafe.Pointer)(v.ptr)
 	}
 	return v.ptr
 }
 
 // packEface converts v to the empty interface.
-func packEface(v Value) any {
+
+func packEface(v: Value): any {
 	return *(*any)(unsafe.Pointer(&abi.EmptyInterface{
 		Type: v.typ(),
 		Data: packEfaceData(v),
@@ -125,40 +139,45 @@ func packEface(v Value) any {
 
 // packEfaceData is a helper that packs the Data part of an interface,
 // if v were to be stored in an interface.
-func packEfaceData(v Value) unsafe.Pointer {
-	t := v.typ()
-	switch {
-	case !t.IsDirectIface():
-		if v.flag&flagIndir == 0 {
+
+func packEfaceData(v: Value): unsafe.Pointer {
+	var t = v.typ()
+	switch () {
+	case !t.IsDirectIface(): {
+		if (v.flag&flagIndir == 0) {
 			panic("bad indir")
 		}
 		// Value is indirect, and so is the interface we're making.
-		ptr := v.ptr
-		if v.flag&flagAddr != 0 {
-			c := unsafe_New(t)
+		var ptr = v.ptr
+		if (v.flag&flagAddr != 0) {
+			var c = unsafe_New(t)
 			typedmemmove(t, c, ptr)
 			ptr = c
 		}
 		return ptr
-	case v.flag&flagIndir != 0:
+	}
+	case v.flag&flagIndir != 0: {
 		// Value is indirect, but interface is direct. We need
 		// to load the data at v.ptr into the interface data word.
 		return *(*unsafe.Pointer)(v.ptr)
-	default:
+	}
+	default: {
 		// Value is direct, and so is the interface.
 		return v.ptr
+	}
 	}
 }
 
 // unpackEface converts the empty interface i to a Value.
-func unpackEface(i any) Value {
-	e := (*abi.EmptyInterface)(unsafe.Pointer(&i))
-	t := e.Type
-	if t == nil {
+
+func unpackEface(i: any): Value {
+	var e = (*abi.EmptyInterface)(unsafe.Pointer(&i))
+	var t = e.Type
+	if (t == null) {
 		return Value{}
 	}
-	f := flag(t.Kind())
-	if !t.IsDirectIface() {
+	var f = flag(t.Kind())
+	if (!t.IsDirectIface()) {
 		f |= flagIndir
 	}
 	return Value{t, e.Data, f}
@@ -167,31 +186,38 @@ func unpackEface(i any) Value {
 // A ValueError occurs when a Value method is invoked on
 // a [Value] that does not support it. Such cases are documented
 // in the description of each method.
-type ValueError struct {
-	Method string
-	Kind   Kind
+
+interface ValueError {
+	Method: string
+	Kind: Kind
 }
 
-func (e *ValueError) Error() string {
-	if e.Kind == 0 {
+export ValueError
+
+func (e: *ValueError) Error(): string {
+	if (e.Kind == 0) {
 		return "reflect: call of " + e.Method + " on zero Value"
 	}
 	return "reflect: call of " + e.Method + " on " + e.Kind.String() + " Value"
 }
 
+export Error
+
 // valueMethodName returns the name of the exported calling method on Value.
-func valueMethodName() string {
-	var pc [5]uintptr
-	n := runtime.Callers(1, pc[:])
-	frames := runtime.CallersFrames(pc[:n])
-	var frame runtime.Frame
-	for more := true; more; {
+
+func valueMethodName(): string {
+	var pc: [5]uintptr
+	var n = runtime.Callers(1, pc[:])
+	var frames = runtime.CallersFrames(pc[:n])
+	var frame: runtime.Frame
+	var more: boolean
+	for (more = true; more;) {
 		const prefix = "reflect.Value."
 		frame, more = frames.Next()
-		name := frame.Function
-		if len(name) > len(prefix) && name[:len(prefix)] == prefix {
-			methodName := name[len(prefix):]
-			if len(methodName) > 0 && 'A' <= methodName[0] && methodName[0] <= 'Z' {
+		var name = frame.Function
+		if (len(name) > len(prefix) && name[:len(prefix)] == prefix) {
+			var methodName = name[len(prefix):]
+			if (len(methodName) > 0 && 'A' <= methodName[0] && methodName[0] <= 'Z') {
 				return name
 			}
 		}
@@ -199,38 +225,45 @@ func valueMethodName() string {
 	return "unknown method"
 }
 
-// nonEmptyInterface is the header for an interface value with methods.
-type nonEmptyInterface struct {
-	itab *abi.ITab
-	word unsafe.Pointer
+// NonEmptyInterface is the header for an interface value with methods.
+//
+// Migration note: shape name is PascalCase; without an export it
+// lowers to the unexported nonEmptyInterface type, as before the
+// migration.
+
+interface NonEmptyInterface {
+	itab: *abi.ITab
+	word: unsafe.Pointer
 }
 
 // mustBe panics if f's kind is not expected.
-// Making this a method on flag instead of on Value
-// (and embedding flag in Value) means that we can write
-// the very clear v.mustBe(Bool) and have it compile into
-// v.flag.mustBe(Bool), which will only bother to copy the
-// single important word for the receiver.
-func (f flag) mustBe(expected Kind) {
+// Making this a method on flag instead of on Value means that
+// the check itself only needs the single important word for the
+// receiver; Value forwards to it below (see the embedding note
+// on Value), so we can still write the very clear
+// v.mustBe(Bool).
+
+func (f: flag) mustBe(expected: Kind) {
 	// TODO(mvdan): use f.kind() again once mid-stack inlining gets better
-	if Kind(f&flagKindMask) != expected {
+	if (Kind(f&flagKindMask) != expected) {
 		panic(&ValueError{valueMethodName(), f.kind()})
 	}
 }
 
 // mustBeExported panics if f records that the value was obtained using
 // an unexported field.
-func (f flag) mustBeExported() {
-	if f == 0 || f&flagRO != 0 {
+
+func (f: flag) mustBeExported() {
+	if (f == 0 || f&flagRO != 0) {
 		f.mustBeExportedSlow()
 	}
 }
 
-func (f flag) mustBeExportedSlow() {
-	if f == 0 {
+func (f: flag) mustBeExportedSlow() {
+	if (f == 0) {
 		panic(&ValueError{valueMethodName(), Invalid})
 	}
-	if f&flagRO != 0 {
+	if (f&flagRO != 0) {
 		panic("reflect: " + valueMethodName() + " using value obtained using unexported field")
 	}
 }
@@ -238,23 +271,57 @@ func (f flag) mustBeExportedSlow() {
 // mustBeAssignable panics if f records that the value is not assignable,
 // which is to say that either it was obtained using an unexported field
 // or it is not addressable.
-func (f flag) mustBeAssignable() {
-	if f&flagRO != 0 || f&flagAddr == 0 {
+
+func (f: flag) mustBeAssignable() {
+	if (f&flagRO != 0 || f&flagAddr == 0) {
 		f.mustBeAssignableSlow()
 	}
 }
 
-func (f flag) mustBeAssignableSlow() {
-	if f == 0 {
+func (f: flag) mustBeAssignableSlow() {
+	if (f == 0) {
 		panic(&ValueError{valueMethodName(), Invalid})
 	}
 	// Assignable if addressable and not read-only.
-	if f&flagRO != 0 {
+	if (f&flagRO != 0) {
 		panic("reflect: " + valueMethodName() + " using value obtained using unexported field")
 	}
-	if f&flagAddr == 0 {
+	if (f&flagAddr == 0) {
 		panic("reflect: " + valueMethodName() + " using unaddressable value")
 	}
+}
+
+// Migration note: the flag methods below were promoted to Value
+// through the embedded flag field; with the explicit flag field
+// they are forwarded here, preserving both spellings used in
+// this package (v.kind(), v.mustBe(...) and v.flag.ro()).
+
+func (v: Value) kind(): Kind {
+	return v.flag.kind()
+}
+
+func (v: Value) ro(): flag {
+	return v.flag.ro()
+}
+
+func (v: Value) mustBe(expected: Kind) {
+	v.flag.mustBe(expected)
+}
+
+func (v: Value) mustBeExported() {
+	v.flag.mustBeExported()
+}
+
+func (v: Value) mustBeExportedSlow() {
+	v.flag.mustBeExportedSlow()
+}
+
+func (v: Value) mustBeAssignable() {
+	v.flag.mustBeAssignable()
+}
+
+func (v: Value) mustBeAssignableSlow() {
+	v.flag.mustBeAssignableSlow()
 }
 
 // Addr returns a pointer value representing the address of v.
@@ -263,70 +330,118 @@ func (f flag) mustBeAssignableSlow() {
 // Addr is typically used to obtain a pointer to a struct field
 // or slice element in order to call a method that requires a
 // pointer receiver.
-func (v Value) Addr() Value {
-	if v.flag&flagAddr == 0 {
+
+func (v: Value) Addr(): Value {
+	if (v.flag&flagAddr == 0) {
 		panic("reflect.Value.Addr of unaddressable value")
 	}
 	// Preserve flagRO instead of using v.flag.ro() so that
 	// v.Addr().Elem() is equivalent to v (#32772)
-	fl := v.flag & flagRO
-	return Value{ptrTo(v.typ()), v.ptr, fl | flag(Pointer)}
+	var fl = v.flag & flagRO
+	return pointerValue(ptrTo(v.typ()), v.ptr, fl)
+}
+
+export Addr
+
+// pointerValue returns a Value of pointer type pt whose value is the
+// address p, with the additional flag bits fl. Every pointer Value
+// built from an address rather than from an existing Value or
+// interface must be made here.
+//
+// All "normal" pointer types are direct-iface, but there are uncommon
+// exceptions that aren't. Notably, pointers to not-in-heap types are not
+// direct-iface: they are effectively uintptrs dressed up as pointers, so
+// they are not scanned by the GC (pt.PtrBytes == 0) or touched by the
+// write barrier, and they must not be stored directly in the pointer slot
+// of an interface or a Value. Like any Value whose type is not
+// direct-iface, the result then has flagIndir set and refers to
+// pointer-free memory holding p, stored as a uintptr.
+//
+// Migration note: ported from the embedded goroot drift, which
+// routed Addr, NewAt and cvtSliceArrayPtr through this helper
+// instead of building the pointer Value directly.
+
+func pointerValue(pt: *abi.Type, p: unsafe.Pointer, fl: flag): Value {
+	if (pt.IsDirectIface()) {
+		return Value{pt, p, fl | flag(Pointer)}
+	}
+	var box = unsafe_New(pt)
+	(*(*uintptr)(box)) = uintptr(p)
+	return Value{pt, box, fl | flagIndir | flag(Pointer)}
 }
 
 // Bool returns v's underlying value.
 // It panics if v's kind is not [Bool].
-func (v Value) Bool() bool {
+
+func (v: Value) Bool(): boolean {
 	// panicNotBool is split out to keep Bool inlineable.
-	if v.kind() != Bool {
+	if (v.kind() != Bool) {
 		v.panicNotBool()
 	}
-	return *(*bool)(v.ptr)
+	return *(*boolean)(v.ptr)
 }
 
-func (v Value) panicNotBool() {
+export Bool
+
+func (v: Value) panicNotBool() {
 	v.mustBe(Bool)
 }
 
-var bytesType = rtypeOf(([]byte)(nil))
+// Migration note: forwarding of the panicNotMap method formerly
+// promoted from the embedded flag (defined on flag in map.gk);
+// see the Value shape note.
+
+func (v: Value) panicNotMap() {
+	v.flag.panicNotMap()
+}
+
+var bytesType = rtypeOf(([]byte)(null))
 
 // Bytes returns v's underlying value.
 // It panics if v's underlying value is not a slice of bytes or
 // an addressable array of bytes.
-func (v Value) Bytes() []byte {
+
+func (v: Value) Bytes(): []byte {
 	// bytesSlow is split out to keep Bytes inlineable for unnamed []byte.
-	if v.typ_ == bytesType { // ok to use v.typ_ directly as comparison doesn't cause escape
+	if (v.typ_ == bytesType) {
+		// ok to use v.typ_ directly as comparison doesn't cause escape
 		return *(*[]byte)(v.ptr)
 	}
 	return v.bytesSlow()
 }
 
-func (v Value) bytesSlow() []byte {
-	switch v.kind() {
-	case Slice:
-		if v.typ().Elem().Kind() != abi.Uint8 {
+export Bytes
+
+func (v: Value) bytesSlow(): []byte {
+	switch (v.kind()) {
+	case Slice: {
+		if (v.typ().Elem().Kind() != abi.Uint8) {
 			panic("reflect.Value.Bytes of non-byte slice")
 		}
 		// Slice is always bigger than a word; assume flagIndir.
 		return *(*[]byte)(v.ptr)
-	case Array:
-		if v.typ().Elem().Kind() != abi.Uint8 {
+	}
+	case Array: {
+		if (v.typ().Elem().Kind() != abi.Uint8) {
 			panic("reflect.Value.Bytes of non-byte array")
 		}
-		if !v.CanAddr() {
+		if (!v.CanAddr()) {
 			panic("reflect.Value.Bytes of unaddressable byte array")
 		}
-		p := (*byte)(v.ptr)
-		n := int((*arrayType)(unsafe.Pointer(v.typ())).Len)
+		var p = (*byte)(v.ptr)
+		var n = int((*arrayType)(unsafe.Pointer(v.typ())).Len)
 		return unsafe.Slice(p, n)
+	}
 	}
 	panic(&ValueError{"reflect.Value.Bytes", v.kind()})
 }
 
 // runes returns v's underlying value.
 // It panics if v's underlying value is not a slice of runes (int32s).
-func (v Value) runes() []rune {
+
+func (v: Value) runes(): []rune {
 	v.mustBe(Slice)
-	if v.typ().Elem().Kind() != abi.Int32 {
+	if (v.typ().Elem().Kind() != abi.Int32) {
 		panic("reflect.Value.Bytes of non-rune slice")
 	}
 	// Slice is always bigger than a word; assume flagIndir.
@@ -344,9 +459,12 @@ func (v Value) runes() []rune {
 //   - [Value.Addr], [Value.UnsafeAddr], or [Value.Grow],
 //   - [Value.Set] and related methods (see [Value.CanSet]), and
 //   - [Value.Bytes], [Value.Slice] and [Value.Slice3] when v is an array.
-func (v Value) CanAddr() bool {
+
+func (v: Value) CanAddr(): boolean {
 	return v.flag&flagAddr != 0
 }
+
+export CanAddr
 
 // CanSet reports whether the value of v can be changed.
 // A [Value] can be changed only if it is addressable and was not
@@ -354,9 +472,12 @@ func (v Value) CanAddr() bool {
 // If CanSet returns false, calling [Value.Set] or any type-specific
 // setter (e.g., [Value.SetBool], [Value.SetInt]) will panic.
 // Calling [Value.Grow] will also panic.
-func (v Value) CanSet() bool {
+
+func (v: Value) CanSet(): boolean {
 	return v.flag&(flagAddr|flagRO) == flagAddr
 }
+
+export CanSet
 
 // Call calls the function v with the input arguments in.
 // For example, if len(in) == 3, v.Call(in) represents the Gecko call v(in[0], in[1], in[2]).
@@ -367,11 +488,14 @@ func (v Value) CanSet() bool {
 // If v is a variadic function, Call creates the variadic slice parameter
 // itself, copying in the corresponding values.
 // It panics if the Value was obtained by accessing unexported struct fields.
-func (v Value) Call(in []Value) []Value {
+
+func (v: Value) Call(in: []Value): []Value {
 	v.mustBe(Func)
 	v.mustBeExported()
 	return v.call("Call", in)
 }
+
+export Call
 
 // CallSlice calls the variadic function v with the input arguments in,
 // assigning the slice in[len(in)-1] to v's final variadic argument.
@@ -381,106 +505,115 @@ func (v Value) Call(in []Value) []Value {
 // As in Gecko, each input argument must be assignable to the
 // type of the function's corresponding input parameter.
 // It panics if the Value was obtained by accessing unexported struct fields.
-func (v Value) CallSlice(in []Value) []Value {
+
+func (v: Value) CallSlice(in: []Value): []Value {
 	v.mustBe(Func)
 	v.mustBeExported()
 	return v.call("CallSlice", in)
 }
 
-var callGC bool // for testing; see TestCallMethodJump and TestCallArgLive
+export CallSlice
+
+var callGC: boolean // for testing; see TestCallMethodJump and TestCallArgLive
 
 const debugReflectCall = false
 
-func (v Value) call(op string, in []Value) []Value {
+// Migration note: the original builtin print/println wrote to
+// stderr; native print/println are not used in the standard
+// library (they would inject helpers and import fmt, which
+// reflect cannot import), so the debug output in this file
+// keeps the same destination and text through os.Stderr.
+
+func (v: Value) call(op: string, in: []Value): []Value {
 	// Get function pointer, type.
-	t := (*funcType)(unsafe.Pointer(v.typ()))
+	var t = (*funcType)(unsafe.Pointer(v.typ()))
 	var (
-		fn       unsafe.Pointer
-		rcvr     Value
-		rcvrtype *abi.Type
+		fn: unsafe.Pointer
+		rcvr: Value
+		rcvrtype: *abi.Type
 	)
-	if v.flag&flagMethod != 0 {
-		fv := (*methodValue)(v.ptr)
+	if (v.flag&flagMethod != 0) {
+		var fv = (*MethodValue)(v.ptr)
 		rcvr = fv.rcvr
 		rcvrtype, t, fn = methodReceiver(op, fv.rcvr, fv.method)
-	} else if v.flag&flagIndir != 0 {
+	} else if (v.flag&flagIndir != 0) {
 		fn = *(*unsafe.Pointer)(v.ptr)
 	} else {
 		fn = v.ptr
 	}
-
-	if fn == nil {
+	if (fn == null) {
 		panic("reflect.Value.Call: call of nil function")
 	}
-
-	isSlice := op == "CallSlice"
-	n := t.NumIn()
-	isVariadic := t.IsVariadic()
-	if isSlice {
-		if !isVariadic {
+	var isSlice = op == "CallSlice"
+	var n = t.NumIn()
+	var isVariadic = t.IsVariadic()
+	if (isSlice) {
+		if (!isVariadic) {
 			panic("reflect: CallSlice of non-variadic function")
 		}
-		if len(in) < n {
+		if (len(in) < n) {
 			panic("reflect: CallSlice with too few input arguments")
 		}
-		if len(in) > n {
+		if (len(in) > n) {
 			panic("reflect: CallSlice with too many input arguments")
 		}
 	} else {
-		if isVariadic {
+		if (isVariadic) {
 			n--
 		}
-		if len(in) < n {
+		if (len(in) < n) {
 			panic("reflect: Call with too few input arguments")
 		}
-		if !isVariadic && len(in) > n {
+		if (!isVariadic && len(in) > n) {
 			panic("reflect: Call with too many input arguments")
 		}
 	}
-	for _, x := range in {
-		if x.Kind() == Invalid {
+	var x: Value
+	for (_, x = range in) {
+		if (x.Kind() == Invalid) {
 			panic("reflect: " + op + " using zero Value argument")
 		}
 	}
-	for i := 0; i < n; i++ {
-		if xt, targ := in[i].Type(), t.In(i); !xt.AssignableTo(toRType(targ)) {
+	var i: int
+	for (i = 0; i < n; i++) {
+		var xt = in[i].Type()
+		var targ = t.In(i)
+		if (!xt.AssignableTo(toRType(targ))) {
 			panic("reflect: " + op + " using " + xt.String() + " as type " + stringFor(targ))
 		}
 	}
-	if !isSlice && isVariadic {
+	if (!isSlice && isVariadic) {
 		// prepare slice for remaining values
-		m := len(in) - n
-		slice := MakeSlice(toRType(t.In(n)), m, m)
-		elem := toRType(t.In(n)).Elem() // FIXME cast to slice type and Elem()
-		for i := 0; i < m; i++ {
-			x := in[n+i]
-			if xt := x.Type(); !xt.AssignableTo(elem) {
+		var m = len(in) - n
+		var slice = MakeSlice(toRType(t.In(n)), m, m)
+		var elem = toRType(t.In(n)).Elem() // FIXME cast to slice type and Elem()
+		var i: int
+		for (i = 0; i < m; i++) {
+			var x = in[n+i]
+			var xt = x.Type()
+			if (!xt.AssignableTo(elem)) {
 				panic("reflect: cannot use " + xt.String() + " as type " + elem.String() + " in " + op)
 			}
 			slice.Index(i).Set(x)
 		}
-		origIn := in
+		var origIn = in
 		in = make([]Value, n+1)
 		copy(in[:n], origIn)
 		in[n] = slice
 	}
-
-	nin := len(in)
-	if nin != t.NumIn() {
+	var nin = len(in)
+	if (nin != t.NumIn()) {
 		panic("reflect.Value.Call: wrong argument count")
 	}
-	nout := t.NumOut()
-
+	var nout = t.NumOut()
 	// Register argument space.
-	var regArgs abi.RegArgs
-
+	var regArgs: abi.RegArgs
 	// Compute frame type.
-	frametype, framePool, abid := funcLayout(t, rcvrtype)
-
+	var frametype, framePool, abid = funcLayout(t, rcvrtype)
 	// Allocate a chunk of memory for frame if needed.
-	var stackArgs unsafe.Pointer
-	if frametype.Size() != 0 {
-		if nout == 0 {
+	var stackArgs: unsafe.Pointer
+	if (frametype.Size() != 0) {
+		if (nout == 0) {
 			stackArgs = framePool.Get().(unsafe.Pointer)
 		} else {
 			// Can't use pool if the function has return values.
@@ -488,143 +621,161 @@ func (v Value) call(op string, in []Value) []Value {
 			stackArgs = unsafe_New(frametype)
 		}
 	}
-	frameSize := frametype.Size()
-
-	if debugReflectCall {
-		println("reflect.call", stringFor(&t.Type))
+	var frameSize = frametype.Size()
+	if (debugReflectCall) {
+		os.Stderr.WriteString("reflect.call ")
+		os.Stderr.WriteString(stringFor(&t.Type))
+		os.Stderr.WriteString("\n")
 		abid.dump()
 	}
-
 	// Copy inputs into args.
-
 	// Handle receiver.
-	inStart := 0
-	if rcvrtype != nil {
+	var inStart = 0
+	if (rcvrtype != null) {
 		// Guaranteed to only be one word in size,
 		// so it will only take up exactly 1 abiStep (either
 		// in a register or on the stack).
-		switch st := abid.call.steps[0]; st.kind {
-		case abiStepStack:
+		var st = abid.call.steps[0]
+		switch (st.kind) {
+		case abiStepStack: {
 			storeRcvr(rcvr, stackArgs)
-		case abiStepPointer:
+		}
+		case abiStepPointer: {
 			storeRcvr(rcvr, unsafe.Pointer(&regArgs.Ptrs[st.ireg]))
-			fallthrough
-		case abiStepIntReg:
+			// Migration note: fallthrough has no native Gecko
+			// spelling, so the IntReg store below is duplicated
+			// here, in the same order.
 			storeRcvr(rcvr, unsafe.Pointer(&regArgs.Ints[st.ireg]))
-		case abiStepFloatReg:
+		}
+		case abiStepIntReg: {
+			storeRcvr(rcvr, unsafe.Pointer(&regArgs.Ints[st.ireg]))
+		}
+		case abiStepFloatReg: {
 			storeRcvr(rcvr, unsafe.Pointer(&regArgs.Floats[st.freg]))
-		default:
+		}
+		default: {
 			panic("unknown ABI parameter kind")
+		}
 		}
 		inStart = 1
 	}
-
 	// Handle arguments.
-	for i, v := range in {
-		v.mustBeExported()
-		targ := toRType(t.In(i))
+	// Migration note: the range value is renamed from v (which
+	// shadowed the receiver) to arg, since range variables are
+	// pre-declared in Gecko; i is reused from the loop above.
+	var arg: Value
+	for (i, arg = range in) {
+		arg.mustBeExported()
+		var targ = toRType(t.In(i))
 		// TODO(mknyszek): Figure out if it's possible to get some
 		// scratch space for this assignment check. Previously, it
 		// was possible to use space in the argument frame.
-		v = v.assignTo("reflect.Value.Call", &targ.t, nil)
-	stepsLoop:
-		for _, st := range abid.call.stepsForValue(i + inStart) {
-			switch st.kind {
-			case abiStepStack:
+		arg = arg.assignTo("reflect.Value.Call", &targ.t, null)
+		// Migration note: the stepsLoop label has no native Gecko
+		// spelling, so a stack step sets stepsDone and the next
+		// iteration breaks out of the steps loop, exactly as the
+		// labeled break did.
+		var stepsDone = false
+		var st: AbiStep
+		for (_, st = range abid.call.stepsForValue(i + inStart)) {
+			if (stepsDone) {
+				break
+			}
+			switch (st.kind) {
+			case abiStepStack: {
 				// Copy values to the "stack."
-				addr := add(stackArgs, st.stkOff, "precomputed stack arg offset")
-				if v.flag&flagIndir != 0 {
-					typedmemmove(&targ.t, addr, v.ptr)
+				var addr = add(stackArgs, st.stkOff, "precomputed stack arg offset")
+				if (arg.flag&flagIndir != 0) {
+					typedmemmove(&targ.t, addr, arg.ptr)
 				} else {
-					*(*unsafe.Pointer)(addr) = v.ptr
+					(*(*unsafe.Pointer)(addr)) = arg.ptr
 				}
 				// There's only one step for a stack-allocated value.
-				break stepsLoop
-			case abiStepIntReg, abiStepPointer:
+				stepsDone = true
+			}
+			case abiStepIntReg, abiStepPointer: {
 				// Copy values to "integer registers."
-				if v.flag&flagIndir != 0 {
-					offset := add(v.ptr, st.offset, "precomputed value offset")
-					if st.kind == abiStepPointer {
+				if (arg.flag&flagIndir != 0) {
+					var offset = add(arg.ptr, st.offset, "precomputed value offset")
+					if (st.kind == abiStepPointer) {
 						// Duplicate this pointer in the pointer area of the
 						// register space. Otherwise, there's the potential for
-						// this to be the last reference to v.ptr.
+						// this to be the last reference to arg.ptr.
 						regArgs.Ptrs[st.ireg] = *(*unsafe.Pointer)(offset)
 					}
 					intToReg(&regArgs, st.ireg, st.size, offset)
 				} else {
-					if st.kind == abiStepPointer {
+					if (st.kind == abiStepPointer) {
 						// See the comment in abiStepPointer case above.
-						regArgs.Ptrs[st.ireg] = v.ptr
+						regArgs.Ptrs[st.ireg] = arg.ptr
 					}
-					regArgs.Ints[st.ireg] = uintptr(v.ptr)
+					regArgs.Ints[st.ireg] = uintptr(arg.ptr)
 				}
-			case abiStepFloatReg:
+			}
+			case abiStepFloatReg: {
 				// Copy values to "float registers."
-				if v.flag&flagIndir == 0 {
+				if (arg.flag&flagIndir == 0) {
 					panic("attempted to copy pointer to FP register")
 				}
-				offset := add(v.ptr, st.offset, "precomputed value offset")
+				var offset = add(arg.ptr, st.offset, "precomputed value offset")
 				floatToReg(&regArgs, st.freg, st.size, offset)
-			default:
+			}
+			default: {
 				panic("unknown ABI part kind")
+			}
 			}
 		}
 	}
 	// TODO(mknyszek): Remove this when we no longer have
 	// caller reserved spill space.
-	frameSize = align(frameSize, gkarch.PtrSize)
+	frameSize = align(frameSize, goarch.PtrSize)
 	frameSize += abid.spill
-
 	// Mark pointers in registers for the return path.
 	regArgs.ReturnIsPtr = abid.outRegPtrs
-
-	if debugReflectCall {
+	if (debugReflectCall) {
 		regArgs.Dump()
 	}
-
 	// For testing; see TestCallArgLive.
-	if callGC {
+	if (callGC) {
 		runtime.GC()
 	}
-
 	// Call.
 	call(frametype, fn, stackArgs, uint32(frametype.Size()), uint32(abid.retOffset), uint32(frameSize), &regArgs)
-
 	// For testing; see TestCallMethodJump.
-	if callGC {
+	if (callGC) {
 		runtime.GC()
 	}
-
-	var ret []Value
-	if nout == 0 {
-		if stackArgs != nil {
+	var ret: []Value
+	if (nout == 0) {
+		if (stackArgs != null) {
 			typedmemclr(frametype, stackArgs)
 			framePool.Put(stackArgs)
 		}
 	} else {
-		if stackArgs != nil {
+		if (stackArgs != null) {
 			// Zero the now unused input area of args,
 			// because the Values returned by this function contain pointers to the args object,
 			// and will thus keep the args object alive indefinitely.
 			typedmemclrpartial(frametype, stackArgs, 0, abid.retOffset)
 		}
-
 		// Wrap Values around return values in args.
 		ret = make([]Value, nout)
-		for i := 0; i < nout; i++ {
-			tv := t.Out(i)
-			if tv.Size() == 0 {
+		var i: int
+		for (i = 0; i < nout; i++) {
+			var tv = t.Out(i)
+			if (tv.Size() == 0) {
 				// For zero-sized return value, args+off may point to the next object.
 				// In this case, return the zero value instead.
 				ret[i] = Zero(toRType(tv))
 				continue
 			}
-			steps := abid.ret.stepsForValue(i)
-			if st := steps[0]; st.kind == abiStepStack {
+			var steps = abid.ret.stepsForValue(i)
+			var st = steps[0]
+			if (st.kind == abiStepStack) {
 				// This value is on the stack. If part of a value is stack
 				// allocated, the entire value is according to the ABI. So
 				// just make an indirection into the allocated frame.
-				fl := flagIndir | flag(tv.Kind())
+				var fl = flagIndir | flag(tv.Kind())
 				ret[i] = Value{tv, add(stackArgs, st.stkOff, "tv.Size() != 0"), fl}
 				// Note: this does introduce false sharing between results -
 				// if any result is live, they are all live.
@@ -632,19 +783,21 @@ func (v Value) call(op string, in []Value) []Value {
 				// cleared that space it isn't as big a deal.)
 				continue
 			}
-
 			// Handle pointers passed in registers.
-			if tv.IsDirectIface() {
+			if (tv.IsDirectIface()) {
 				// Pointer-valued data gets put directly
 				// into v.ptr.
-				if steps[0].kind != abiStepPointer {
-					print("kind=", steps[0].kind, ", type=", stringFor(tv), "\n")
+				if (steps[0].kind != abiStepPointer) {
+					os.Stderr.WriteString("kind=")
+					os.Stderr.WriteString(strconv.Itoa(int(steps[0].kind)))
+					os.Stderr.WriteString(", type=")
+					os.Stderr.WriteString(stringFor(tv))
+					os.Stderr.WriteString("\n")
 					panic("mismatch between ABI description and types")
 				}
 				ret[i] = Value{tv, regArgs.Ptrs[steps[0].ireg], flag(tv.Kind())}
 				continue
 			}
-
 			// All that's left is values passed in registers that we need to
 			// create space for and copy values back into.
 			//
@@ -654,28 +807,32 @@ func (v Value) call(op string, in []Value) []Value {
 			// additional space to the allocated stack frame and storing the
 			// register-allocated return values into the allocated stack frame and
 			// referring there in the resulting Value.
-			s := unsafe_New(tv)
-			for _, st := range steps {
-				switch st.kind {
-				case abiStepIntReg:
-					offset := add(s, st.offset, "precomputed value offset")
+			var s = unsafe_New(tv)
+			for (_, st = range steps) {
+				switch (st.kind) {
+				case abiStepIntReg: {
+					var offset = add(s, st.offset, "precomputed value offset")
 					intFromReg(&regArgs, st.ireg, st.size, offset)
-				case abiStepPointer:
-					s := add(s, st.offset, "precomputed value offset")
-					*((*unsafe.Pointer)(s)) = regArgs.Ptrs[st.ireg]
-				case abiStepFloatReg:
-					offset := add(s, st.offset, "precomputed value offset")
+				}
+				case abiStepPointer: {
+					var s = add(s, st.offset, "precomputed value offset")
+					(*((*unsafe.Pointer)(s))) = regArgs.Ptrs[st.ireg]
+				}
+				case abiStepFloatReg: {
+					var offset = add(s, st.offset, "precomputed value offset")
 					floatFromReg(&regArgs, st.freg, st.size, offset)
-				case abiStepStack:
+				}
+				case abiStepStack: {
 					panic("register-based return value has stack component")
-				default:
+				}
+				default: {
 					panic("unknown ABI part kind")
+				}
 				}
 			}
 			ret[i] = Value{tv, s, flagIndir | flag(tv.Kind())}
 		}
 	}
-
 	return ret
 }
 
@@ -699,8 +856,9 @@ func (v Value) call(op string, in []Value) []Value {
 //
 // regs contains the argument values passed in registers and will contain
 // the values returned from ctxt.fn in registers.
-func callReflect(ctxt *makeFuncImpl, frame unsafe.Pointer, retValid *bool, regs *abi.RegArgs) {
-	if callGC {
+
+func callReflect(ctxt: *MakeFuncImpl, frame: unsafe.Pointer, retValid: *boolean, regs: *abi.RegArgs) {
+	if (callGC) {
 		// Call GC upon entry during testing.
 		// Getting our stack scanned here is the biggest hazard, because
 		// our caller (makeFuncStub) could have failed to place the last
@@ -708,29 +866,30 @@ func callReflect(ctxt *makeFuncImpl, frame unsafe.Pointer, retValid *bool, regs 
 		// won't be visible to the GC.
 		runtime.GC()
 	}
-	ftyp := ctxt.ftyp
-	f := ctxt.fn
-
-	_, _, abid := funcLayout(ftyp, nil)
-
+	var ftyp = ctxt.ftyp
+	var f = ctxt.fn
+	var _, _, abid = funcLayout(ftyp, null)
 	// Copy arguments into Values.
-	ptr := frame
-	in := make([]Value, 0, int(ftyp.InCount))
-	for i, typ := range ftyp.InSlice() {
-		if typ.Size() == 0 {
+	var ptr = frame
+	var in = make([]Value, 0, int(ftyp.InCount))
+	var i: int
+	var typ: *abi.Type
+	for (i, typ = range ftyp.InSlice()) {
+		if (typ.Size() == 0) {
 			in = append(in, Zero(toRType(typ)))
 			continue
 		}
-		v := Value{typ, nil, flag(typ.Kind())}
-		steps := abid.call.stepsForValue(i)
-		if st := steps[0]; st.kind == abiStepStack {
-			if !typ.IsDirectIface() {
+		var v = Value{typ, null, flag(typ.Kind())}
+		var steps = abid.call.stepsForValue(i)
+		var st = steps[0]
+		if (st.kind == abiStepStack) {
+			if (!typ.IsDirectIface()) {
 				// value cannot be inlined in interface data.
 				// Must make a copy, because f might keep a reference to it,
 				// and we cannot let f keep a reference to the stack frame
 				// after this function returns, not even a read-only reference.
 				v.ptr = unsafe_New(typ)
-				if typ.Size() > 0 {
+				if (typ.Size() > 0) {
 					typedmemmove(typ, v.ptr, add(ptr, st.stkOff, "typ.size > 0"))
 				}
 				v.flag |= flagIndir
@@ -738,33 +897,43 @@ func callReflect(ctxt *makeFuncImpl, frame unsafe.Pointer, retValid *bool, regs 
 				v.ptr = *(*unsafe.Pointer)(add(ptr, st.stkOff, "1-ptr"))
 			}
 		} else {
-			if !typ.IsDirectIface() {
+			if (!typ.IsDirectIface()) {
 				// All that's left is values passed in registers that we need to
 				// create space for the values.
 				v.flag |= flagIndir
 				v.ptr = unsafe_New(typ)
-				for _, st := range steps {
-					switch st.kind {
-					case abiStepIntReg:
-						offset := add(v.ptr, st.offset, "precomputed value offset")
+				var st: AbiStep
+				for (_, st = range steps) {
+					switch (st.kind) {
+					case abiStepIntReg: {
+						var offset = add(v.ptr, st.offset, "precomputed value offset")
 						intFromReg(regs, st.ireg, st.size, offset)
-					case abiStepPointer:
-						s := add(v.ptr, st.offset, "precomputed value offset")
-						*((*unsafe.Pointer)(s)) = regs.Ptrs[st.ireg]
-					case abiStepFloatReg:
-						offset := add(v.ptr, st.offset, "precomputed value offset")
+					}
+					case abiStepPointer: {
+						var s = add(v.ptr, st.offset, "precomputed value offset")
+						(*((*unsafe.Pointer)(s))) = regs.Ptrs[st.ireg]
+					}
+					case abiStepFloatReg: {
+						var offset = add(v.ptr, st.offset, "precomputed value offset")
 						floatFromReg(regs, st.freg, st.size, offset)
-					case abiStepStack:
+					}
+					case abiStepStack: {
 						panic("register-based return value has stack component")
-					default:
+					}
+					default: {
 						panic("unknown ABI part kind")
+					}
 					}
 				}
 			} else {
 				// Pointer-valued data gets put directly
 				// into v.ptr.
-				if steps[0].kind != abiStepPointer {
-					print("kind=", steps[0].kind, ", type=", stringFor(typ), "\n")
+				if (steps[0].kind != abiStepPointer) {
+					os.Stderr.WriteString("kind=")
+					os.Stderr.WriteString(strconv.Itoa(int(steps[0].kind)))
+					os.Stderr.WriteString(", type=")
+					os.Stderr.WriteString(stringFor(typ))
+					os.Stderr.WriteString("\n")
 					panic("mismatch between ABI description and types")
 				}
 				v.ptr = regs.Ptrs[steps[0].ireg]
@@ -772,30 +941,29 @@ func callReflect(ctxt *makeFuncImpl, frame unsafe.Pointer, retValid *bool, regs 
 		}
 		in = append(in, v)
 	}
-
 	// Call underlying function.
-	out := f(in)
-	numOut := ftyp.NumOut()
-	if len(out) != numOut {
+	var out = f(in)
+	var numOut = ftyp.NumOut()
+	if (len(out) != numOut) {
 		panic("reflect: wrong return count from function created by MakeFunc")
 	}
-
 	// Copy results back into argument frame and register space.
-	if numOut > 0 {
-		for i, typ := range ftyp.OutSlice() {
-			v := out[i]
-			if v.typ() == nil {
+	if (numOut > 0) {
+		var i: int
+		var typ: *abi.Type
+		for (i, typ = range ftyp.OutSlice()) {
+			var v = out[i]
+			if (v.typ() == null) {
 				panic("reflect: function created by MakeFunc using " + funcName(f) +
 					" returned zero Value")
 			}
-			if v.flag&flagRO != 0 {
+			if (v.flag&flagRO != 0) {
 				panic("reflect: function created by MakeFunc using " + funcName(f) +
 					" returned value obtained from unexported field")
 			}
-			if typ.Size() == 0 {
+			if (typ.Size() == 0) {
 				continue
 			}
-
 			// Convert v to type typ if v is assignable to a variable
 			// of type t in the language spec.
 			// See issue 28761.
@@ -810,29 +978,38 @@ func callReflect(ctxt *makeFuncImpl, frame unsafe.Pointer, retValid *bool, regs 
 			// We must clear the destination before calling assignTo,
 			// in case assignTo writes (with memory barriers) to the
 			// target location used as scratch space. See issue 39541.
-			v = v.assignTo("reflect.MakeFunc", typ, nil)
-		stepsLoop:
-			for _, st := range abid.ret.stepsForValue(i) {
-				switch st.kind {
-				case abiStepStack:
+			v = v.assignTo("reflect.MakeFunc", typ, null)
+			// Migration note: the stepsLoop label has no native
+			// Gecko spelling, so a stack step sets stepsDone and
+			// the next iteration breaks out of the steps loop,
+			// exactly as the labeled break did.
+			var stepsDone = false
+			var st: AbiStep
+			for (_, st = range abid.ret.stepsForValue(i)) {
+				if (stepsDone) {
+					break
+				}
+				switch (st.kind) {
+				case abiStepStack: {
 					// Copy values to the "stack."
-					addr := add(ptr, st.stkOff, "precomputed stack arg offset")
+					var addr = add(ptr, st.stkOff, "precomputed stack arg offset")
 					// Do not use write barriers. The stack space used
 					// for this call is not adequately zeroed, and we
 					// are careful to keep the arguments alive until we
 					// return to makeFuncStub's caller.
-					if v.flag&flagIndir != 0 {
+					if (v.flag&flagIndir != 0) {
 						memmove(addr, v.ptr, st.size)
 					} else {
 						// This case must be a pointer type.
-						*(*uintptr)(addr) = uintptr(v.ptr)
+						(*(*uintptr)(addr)) = uintptr(v.ptr)
 					}
 					// There's only one step for a stack-allocated value.
-					break stepsLoop
-				case abiStepIntReg, abiStepPointer:
+					stepsDone = true
+				}
+				case abiStepIntReg, abiStepPointer: {
 					// Copy values to "integer registers."
-					if v.flag&flagIndir != 0 {
-						offset := add(v.ptr, st.offset, "precomputed value offset")
+					if (v.flag&flagIndir != 0) {
+						var offset = add(v.ptr, st.offset, "precomputed value offset")
 						intToReg(regs, st.ireg, st.size, offset)
 					} else {
 						// Only populate the Ints space on the return path.
@@ -842,30 +1019,30 @@ func callReflect(ctxt *makeFuncImpl, frame unsafe.Pointer, retValid *bool, regs 
 						// are always visible to the GC.
 						regs.Ints[st.ireg] = uintptr(v.ptr)
 					}
-				case abiStepFloatReg:
+				}
+				case abiStepFloatReg: {
 					// Copy values to "float registers."
-					if v.flag&flagIndir == 0 {
+					if (v.flag&flagIndir == 0) {
 						panic("attempted to copy pointer to FP register")
 					}
-					offset := add(v.ptr, st.offset, "precomputed value offset")
+					var offset = add(v.ptr, st.offset, "precomputed value offset")
 					floatToReg(regs, st.freg, st.size, offset)
-				default:
+				}
+				default: {
 					panic("unknown ABI part kind")
+				}
 				}
 			}
 		}
 	}
-
 	// Announce that the return values are valid.
 	// After this point the runtime can depend on the return values being valid.
-	*retValid = true
-
+	(*retValid) = true
 	// We have to make sure that the out slice lives at least until
 	// the runtime knows the return values are valid. Otherwise, the
 	// return values might not be scanned by anyone during a GC.
 	// (out would be dead, and the return slots not yet alive.)
 	runtime.KeepAlive(out)
-
 	// runtime.getArgInfo expects to be able to find ctxt on the
 	// stack when it finds our caller, makeFuncStub. Make sure it
 	// doesn't get garbage collected.
@@ -879,19 +1056,20 @@ func callReflect(ctxt *makeFuncImpl, frame unsafe.Pointer, retValid *bool, regs 
 // The return value rcvrtype gives the method's actual receiver type.
 // The return value t gives the method type signature (without the receiver).
 // The return value fn is a pointer to the method code.
-func methodReceiver(op string, v Value, methodIndex int) (rcvrtype *abi.Type, t *funcType, fn unsafe.Pointer) {
-	i := methodIndex
-	if v.typ().Kind() == abi.Interface {
-		tt := (*interfaceType)(unsafe.Pointer(v.typ()))
-		if uint(i) >= uint(len(tt.Methods)) {
+
+func methodReceiver(op: string, v: Value, methodIndex: int): (rcvrtype: *abi.Type, t: *funcType, fn: unsafe.Pointer) {
+	var i = methodIndex
+	if (v.typ().Kind() == abi.Interface) {
+		var tt = (*InterfaceType)(unsafe.Pointer(v.typ()))
+		if (uint(i) >= uint(len(tt.InterfaceType.Methods))) {
 			panic("reflect: internal error: invalid method index")
 		}
-		m := &tt.Methods[i]
-		if !tt.nameOff(m.Name).IsExported() {
+		var m = &tt.InterfaceType.Methods[i]
+		if (!tt.nameOff(m.Name).IsExported()) {
 			panic("reflect: " + op + " of unexported method")
 		}
-		iface := (*nonEmptyInterface)(v.ptr)
-		if iface.itab == nil {
+		var iface = (*NonEmptyInterface)(v.ptr)
+		if (iface.itab == null) {
 			panic("reflect: " + op + " of method on nil interface value")
 		}
 		rcvrtype = iface.itab.Type
@@ -899,15 +1077,15 @@ func methodReceiver(op string, v Value, methodIndex int) (rcvrtype *abi.Type, t 
 		t = (*funcType)(unsafe.Pointer(tt.typeOff(m.Typ)))
 	} else {
 		rcvrtype = v.typ()
-		ms := v.typ().ExportedMethods()
-		if uint(i) >= uint(len(ms)) {
+		var ms = v.typ().ExportedMethods()
+		if (uint(i) >= uint(len(ms))) {
 			panic("reflect: internal error: invalid method index")
 		}
-		m := ms[i]
-		if !nameOffFor(v.typ(), m.Name).IsExported() {
+		var m = ms[i]
+		if (!nameOffFor(v.typ(), m.Name).IsExported()) {
 			panic("reflect: " + op + " of unexported method")
 		}
-		ifn := funcHandle(uintptr(textOffFor(v.typ(), m.Ifn)))
+		var ifn = funcHandle(uintptr(textOffFor(v.typ(), m.Ifn)))
 		fn = unsafe.Pointer(&ifn)
 		t = (*funcType)(unsafe.Pointer(typeOffFor(v.typ(), m.Mtyp)))
 	}
@@ -918,22 +1096,24 @@ func methodReceiver(op string, v Value, methodIndex int) (rcvrtype *abi.Type, t 
 // encode that receiver at the start of the argument list.
 // Reflect uses the "interface" calling convention for
 // methods, which always uses one word to record the receiver.
-func storeRcvr(v Value, p unsafe.Pointer) {
-	t := v.typ()
-	if t.Kind() == abi.Interface {
+
+func storeRcvr(v: Value, p: unsafe.Pointer) {
+	var t = v.typ()
+	if (t.Kind() == abi.Interface) {
 		// the interface data word becomes the receiver word
-		iface := (*nonEmptyInterface)(v.ptr)
-		*(*unsafe.Pointer)(p) = iface.word
-	} else if v.flag&flagIndir != 0 && t.IsDirectIface() {
-		*(*unsafe.Pointer)(p) = *(*unsafe.Pointer)(v.ptr)
+		var iface = (*NonEmptyInterface)(v.ptr)
+		(*(*unsafe.Pointer)(p)) = iface.word
+	} else if (v.flag&flagIndir != 0 && t.IsDirectIface()) {
+		(*(*unsafe.Pointer)(p)) = *(*unsafe.Pointer)(v.ptr)
 	} else {
-		*(*unsafe.Pointer)(p) = v.ptr
+		(*(*unsafe.Pointer)(p)) = v.ptr
 	}
 }
 
 // align returns the result of rounding x up to a multiple of n.
 // n must be a power of two.
-func align(x, n uintptr) uintptr {
+
+func align(x: uintptr, n: uintptr): uintptr {
 	return (x + n - 1) &^ (n - 1)
 }
 
@@ -956,10 +1136,10 @@ func align(x, n uintptr) uintptr {
 //
 // regs contains the argument values passed in registers and will contain
 // the values returned from ctxt.fn in registers.
-func callMethod(ctxt *methodValue, frame unsafe.Pointer, retValid *bool, regs *abi.RegArgs) {
-	rcvr := ctxt.rcvr
-	rcvrType, valueFuncType, methodFn := methodReceiver("call", rcvr, ctxt.method)
 
+func callMethod(ctxt: *MethodValue, frame: unsafe.Pointer, retValid: *boolean, regs: *abi.RegArgs) {
+	var rcvr = ctxt.rcvr
+	var rcvrType, valueFuncType, methodFn = methodReceiver("call", rcvr, ctxt.method)
 	// There are two ABIs at play here.
 	//
 	// methodValueCall was invoked with the ABI assuming there was no
@@ -968,61 +1148,68 @@ func callMethod(ctxt *methodValue, frame unsafe.Pointer, retValid *bool, regs *a
 	// Meanwhile, we need to actually call the method with a receiver, which
 	// has its own ABI ("method ABI"). Everything that follows is a translation
 	// between the two.
-	_, _, valueABI := funcLayout(valueFuncType, nil)
-	valueFrame, valueRegs := frame, regs
-	methodFrameType, methodFramePool, methodABI := funcLayout(valueFuncType, rcvrType)
-
+	var _, _, valueABI = funcLayout(valueFuncType, null)
+	var valueFrame = frame
+	var valueRegs = regs
+	var methodFrameType, methodFramePool, methodABI = funcLayout(valueFuncType, rcvrType)
 	// Make a new frame that is one word bigger so we can store the receiver.
 	// This space is used for both arguments and return values.
-	methodFrame := methodFramePool.Get().(unsafe.Pointer)
-	var methodRegs abi.RegArgs
-
+	var methodFrame = methodFramePool.Get().(unsafe.Pointer)
+	var methodRegs: abi.RegArgs
 	// Deal with the receiver. It's guaranteed to only be one word in size.
-	switch st := methodABI.call.steps[0]; st.kind {
-	case abiStepStack:
+	var st = methodABI.call.steps[0]
+	switch (st.kind) {
+	case abiStepStack: {
 		// Only copy the receiver to the stack if the ABI says so.
 		// Otherwise, it'll be in a register already.
 		storeRcvr(rcvr, methodFrame)
-	case abiStepPointer:
+	}
+	case abiStepPointer: {
 		// Put the receiver in a register.
 		storeRcvr(rcvr, unsafe.Pointer(&methodRegs.Ptrs[st.ireg]))
-		fallthrough
-	case abiStepIntReg:
+		// Migration note: fallthrough has no native Gecko
+		// spelling, so the IntReg store below is duplicated
+		// here, in the same order.
 		storeRcvr(rcvr, unsafe.Pointer(&methodRegs.Ints[st.ireg]))
-	case abiStepFloatReg:
+	}
+	case abiStepIntReg: {
+		storeRcvr(rcvr, unsafe.Pointer(&methodRegs.Ints[st.ireg]))
+	}
+	case abiStepFloatReg: {
 		storeRcvr(rcvr, unsafe.Pointer(&methodRegs.Floats[st.freg]))
-	default:
+	}
+	default: {
 		panic("unknown ABI parameter kind")
 	}
-
+	}
 	// Translate the rest of the arguments.
-	for i, t := range valueFuncType.InSlice() {
-		valueSteps := valueABI.call.stepsForValue(i)
-		methodSteps := methodABI.call.stepsForValue(i + 1)
-
+	var i: int
+	var t: *abi.Type
+	for (i, t = range valueFuncType.InSlice()) {
+		var valueSteps = valueABI.call.stepsForValue(i)
+		var methodSteps = methodABI.call.stepsForValue(i + 1)
 		// Zero-sized types are trivial: nothing to do.
-		if len(valueSteps) == 0 {
-			if len(methodSteps) != 0 {
+		if (len(valueSteps) == 0) {
+			if (len(methodSteps) != 0) {
 				panic("method ABI and value ABI do not align")
 			}
 			continue
 		}
-
 		// There are four cases to handle in translating each
 		// argument:
 		// 1. Stack -> stack translation.
 		// 2. Stack -> registers translation.
 		// 3. Registers -> stack translation.
 		// 4. Registers -> registers translation.
-
 		// If the value ABI passes the value on the stack,
 		// then the method ABI does too, because it has strictly
 		// fewer arguments. Simply copy between the two.
-		if vStep := valueSteps[0]; vStep.kind == abiStepStack {
-			mStep := methodSteps[0]
+		var vStep = valueSteps[0]
+		if (vStep.kind == abiStepStack) {
+			var mStep = methodSteps[0]
 			// Handle stack -> stack translation.
-			if mStep.kind == abiStepStack {
-				if vStep.size != mStep.size {
+			if (mStep.kind == abiStepStack) {
+				if (vStep.size != mStep.size) {
 					panic("method ABI and value ABI do not align")
 				}
 				typedmemmove(t,
@@ -1031,82 +1218,104 @@ func callMethod(ctxt *methodValue, frame unsafe.Pointer, retValid *bool, regs *a
 				continue
 			}
 			// Handle stack -> register translation.
-			for _, mStep := range methodSteps {
-				from := add(valueFrame, vStep.stkOff+mStep.offset, "precomputed stack offset")
-				switch mStep.kind {
-				case abiStepPointer:
+			for (_, mStep = range methodSteps) {
+				var from = add(valueFrame, vStep.stkOff+mStep.offset, "precomputed stack offset")
+				switch (mStep.kind) {
+				case abiStepPointer: {
 					// Do the pointer copy directly so we get a write barrier.
 					methodRegs.Ptrs[mStep.ireg] = *(*unsafe.Pointer)(from)
-					fallthrough // We need to make sure this ends up in Ints, too.
-				case abiStepIntReg:
+					// Migration note: fallthrough has no native
+					// Gecko spelling, so the IntReg store below
+					// is duplicated here: we need to make sure
+					// this ends up in Ints, too.
 					intToReg(&methodRegs, mStep.ireg, mStep.size, from)
-				case abiStepFloatReg:
+				}
+				case abiStepIntReg: {
+					intToReg(&methodRegs, mStep.ireg, mStep.size, from)
+				}
+				case abiStepFloatReg: {
 					floatToReg(&methodRegs, mStep.freg, mStep.size, from)
-				default:
+				}
+				default: {
 					panic("unexpected method step")
+				}
 				}
 			}
 			continue
 		}
 		// Handle register -> stack translation.
-		if mStep := methodSteps[0]; mStep.kind == abiStepStack {
-			for _, vStep := range valueSteps {
-				to := add(methodFrame, mStep.stkOff+vStep.offset, "precomputed stack offset")
-				switch vStep.kind {
-				case abiStepPointer:
+		var mStep = methodSteps[0]
+		if (mStep.kind == abiStepStack) {
+			var vStep: AbiStep
+			for (_, vStep = range valueSteps) {
+				var to = add(methodFrame, mStep.stkOff+vStep.offset, "precomputed stack offset")
+				switch (vStep.kind) {
+				case abiStepPointer: {
 					// Do the pointer copy directly so we get a write barrier.
-					*(*unsafe.Pointer)(to) = valueRegs.Ptrs[vStep.ireg]
-				case abiStepIntReg:
+					(*(*unsafe.Pointer)(to)) = valueRegs.Ptrs[vStep.ireg]
+				}
+				case abiStepIntReg: {
 					intFromReg(valueRegs, vStep.ireg, vStep.size, to)
-				case abiStepFloatReg:
+				}
+				case abiStepFloatReg: {
 					floatFromReg(valueRegs, vStep.freg, vStep.size, to)
-				default:
+				}
+				default: {
 					panic("unexpected value step")
+				}
 				}
 			}
 			continue
 		}
 		// Handle register -> register translation.
-		if len(valueSteps) != len(methodSteps) {
+		if (len(valueSteps) != len(methodSteps)) {
 			// Because it's the same type for the value, and it's assigned
 			// to registers both times, it should always take up the same
 			// number of registers for each ABI.
 			panic("method ABI and value ABI don't align")
 		}
-		for i, vStep := range valueSteps {
-			mStep := methodSteps[i]
-			if mStep.kind != vStep.kind {
+		// Migration note: the range index is renamed from i
+		// (which shadowed the outer argument index) to j, since
+		// range variables are pre-declared in Gecko; vStep is
+		// reused from the hoisted declaration above.
+		var j: int
+		for (j, vStep = range valueSteps) {
+			var mStep = methodSteps[j]
+			if (mStep.kind != vStep.kind) {
 				panic("method ABI and value ABI don't align")
 			}
-			switch vStep.kind {
-			case abiStepPointer:
+			switch (vStep.kind) {
+			case abiStepPointer: {
 				// Copy this too, so we get a write barrier.
 				methodRegs.Ptrs[mStep.ireg] = valueRegs.Ptrs[vStep.ireg]
-				fallthrough
-			case abiStepIntReg:
+				// Migration note: fallthrough has no native Gecko
+				// spelling, so the IntReg store below is
+				// duplicated here, in the same order.
 				methodRegs.Ints[mStep.ireg] = valueRegs.Ints[vStep.ireg]
-			case abiStepFloatReg:
+			}
+			case abiStepIntReg: {
+				methodRegs.Ints[mStep.ireg] = valueRegs.Ints[vStep.ireg]
+			}
+			case abiStepFloatReg: {
 				methodRegs.Floats[mStep.freg] = valueRegs.Floats[vStep.freg]
-			default:
+			}
+			default: {
 				panic("unexpected value step")
+			}
 			}
 		}
 	}
-
-	methodFrameSize := methodFrameType.Size()
+	var methodFrameSize = methodFrameType.Size()
 	// TODO(mknyszek): Remove this when we no longer have
 	// caller reserved spill space.
-	methodFrameSize = align(methodFrameSize, gkarch.PtrSize)
+	methodFrameSize = align(methodFrameSize, goarch.PtrSize)
 	methodFrameSize += methodABI.spill
-
 	// Mark pointers in registers for the return path.
 	methodRegs.ReturnIsPtr = methodABI.outRegPtrs
-
 	// Call.
 	// Call copies the arguments from scratch to the stack, calls fn,
 	// and then copies the results back into scratch.
 	call(methodFrameType, methodFn, methodFrame, uint32(methodFrameType.Size()), uint32(methodABI.retOffset), uint32(methodFrameSize), &methodRegs)
-
 	// Copy return values.
 	//
 	// This is somewhat simpler because both ABIs have an identical
@@ -1116,29 +1325,26 @@ func callMethod(ctxt *methodValue, frame unsafe.Pointer, retValid *bool, regs *a
 	// Ignore any changes to args.
 	// Avoid constructing out-of-bounds pointers if there are no return values.
 	// because the arguments may be laid out differently.
-	if valueRegs != nil {
-		*valueRegs = methodRegs
+	if (valueRegs != null) {
+		(*valueRegs) = methodRegs
 	}
-	if retSize := methodFrameType.Size() - methodABI.retOffset; retSize > 0 {
-		valueRet := add(valueFrame, valueABI.retOffset, "valueFrame's size > retOffset")
-		methodRet := add(methodFrame, methodABI.retOffset, "methodFrame's size > retOffset")
+	var retSize = methodFrameType.Size() - methodABI.retOffset
+	if (retSize > 0) {
+		var valueRet = add(valueFrame, valueABI.retOffset, "valueFrame's size > retOffset")
+		var methodRet = add(methodFrame, methodABI.retOffset, "methodFrame's size > retOffset")
 		// This copies to the stack. Write barriers are not needed.
 		memmove(valueRet, methodRet, retSize)
 	}
-
 	// Tell the runtime it can now depend on the return values
 	// being properly initialized.
-	*retValid = true
-
+	(*retValid) = true
 	// Clear the scratch space and put it back in the pool.
 	// This must happen after the statement above, so that the return
 	// values will always be scanned by someone.
 	typedmemclr(methodFrameType, methodFrame)
 	methodFramePool.Put(methodFrame)
-
 	// See the comment in callReflect.
 	runtime.KeepAlive(ctxt)
-
 	// Keep valueRegs alive because it may hold live pointer results.
 	// The caller (methodValueCall) has it as a stack object, which is only
 	// scanned when there is a reference to it.
@@ -1146,10 +1352,11 @@ func callMethod(ctxt *methodValue, frame unsafe.Pointer, retValid *bool, regs *a
 }
 
 // funcName returns the name of f, for use in error messages.
-func funcName(f func([]Value) []Value) string {
-	pc := *(*uintptr)(unsafe.Pointer(&f))
-	rf := runtime.FuncForPC(pc)
-	if rf != nil {
+
+func funcName(f: func(args: []Value): []Value): string {
+	var pc = *(*uintptr)(unsafe.Pointer(&f))
+	var rf = runtime.FuncForPC(pc)
+	if (rf != null) {
 		return rf.Name()
 	}
 	return "closure"
@@ -1157,26 +1364,32 @@ func funcName(f func([]Value) []Value) string {
 
 // Cap returns v's capacity.
 // It panics if v's Kind is not [Array], [Chan], [Slice] or pointer to [Array].
-func (v Value) Cap() int {
+
+func (v: Value) Cap(): int {
 	// capNonSlice is split out to keep Cap inlineable for slice kinds.
-	if v.kind() == Slice {
+	if (v.kind() == Slice) {
 		return (*unsafeheader.Slice)(v.ptr).Cap
 	}
 	return v.capNonSlice()
 }
 
-func (v Value) capNonSlice() int {
-	k := v.kind()
-	switch k {
-	case Array:
+export Cap
+
+func (v: Value) capNonSlice(): int {
+	var k = v.kind()
+	switch (k) {
+	case Array: {
 		return v.typ().Len()
-	case Chan:
+	}
+	case Chan: {
 		return chancap(v.pointer())
-	case Ptr:
-		if v.typ().Elem().Kind() == abi.Array {
+	}
+	case Ptr: {
+		if (v.typ().Elem().Kind() == abi.Array) {
 			return v.typ().Elem().Len()
 		}
 		panic("reflect: call of reflect.Value.Cap on ptr to non-array Value")
+	}
 	}
 	panic(&ValueError{"reflect.Value.Cap", v.kind()})
 }
@@ -1184,39 +1397,51 @@ func (v Value) capNonSlice() int {
 // Close closes the channel v.
 // It panics if v's Kind is not [Chan] or
 // v is a receive-only channel.
-func (v Value) Close() {
+
+func (v: Value) Close() {
 	v.mustBe(Chan)
 	v.mustBeExported()
-	tt := (*chanType)(unsafe.Pointer(v.typ()))
-	if ChanDir(tt.Dir)&SendDir == 0 {
+	var tt = (*chanType)(unsafe.Pointer(v.typ()))
+	if (ChanDir(tt.Dir)&SendDir == 0) {
 		panic("reflect: close of receive-only channel")
 	}
-
 	chanclose(v.pointer())
 }
 
+export Close
+
 // CanComplex reports whether [Value.Complex] can be used without panicking.
-func (v Value) CanComplex() bool {
-	switch v.kind() {
-	case Complex64, Complex128:
+
+func (v: Value) CanComplex(): boolean {
+	switch (v.kind()) {
+	case Complex64, Complex128: {
 		return true
-	default:
+	}
+	default: {
 		return false
+	}
 	}
 }
 
+export CanComplex
+
 // Complex returns v's underlying value, as a complex128.
 // It panics if v's Kind is not [Complex64] or [Complex128]
-func (v Value) Complex() complex128 {
-	k := v.kind()
-	switch k {
-	case Complex64:
+
+func (v: Value) Complex(): complex128 {
+	var k = v.kind()
+	switch (k) {
+	case Complex64: {
 		return complex128(*(*complex64)(v.ptr))
-	case Complex128:
+	}
+	case Complex128: {
 		return *(*complex128)(v.ptr)
+	}
 	}
 	panic(&ValueError{"reflect.Value.Complex", v.kind()})
 }
+
+export Complex
 
 // Elem returns the value that the interface v contains
 // or that the pointer v points to.
@@ -1224,19 +1449,21 @@ func (v Value) Complex() complex128 {
 // If v is an interface, the returned Value is not addressable.
 // It panics if v's Kind is not [Interface] or [Pointer].
 // It returns the zero Value if v is nil.
-func (v Value) Elem() Value {
-	k := v.kind()
-	switch k {
-	case Interface:
-		x := unpackEface(packIfaceValueIntoEmptyIface(v))
-		if x.flag != 0 {
+
+func (v: Value) Elem(): Value {
+	var k = v.kind()
+	switch (k) {
+	case Interface: {
+		var x = unpackEface(packIfaceValueIntoEmptyIface(v))
+		if (x.flag != 0) {
 			x.flag |= v.flag.ro()
 		}
 		return x
-	case Pointer:
-		ptr := v.ptr
-		if v.flag&flagIndir != 0 {
-			if !v.typ().IsDirectIface() {
+	}
+	case Pointer: {
+		var ptr = v.ptr
+		if (v.flag&flagIndir != 0) {
+			if (!v.typ().IsDirectIface()) {
 				// This is a pointer to a not-in-heap object. ptr points to a uintptr
 				// in the heap. That uintptr is the address of a not-in-heap object.
 				// In general, pointers to not-in-heap objects can be total junk.
@@ -1247,50 +1474,53 @@ func (v Value) Elem() Value {
 				// Since it is a not-in-heap pointer, all pointers to the heap are
 				// forbidden! That makes the test pretty easy.
 				// See issue 48399.
-				if !verifyNotInHeapPtr(*(*uintptr)(ptr)) {
+				if (!verifyNotInHeapPtr(*(*uintptr)(ptr))) {
 					panic("reflect: reflect.Value.Elem on an invalid notinheap pointer")
 				}
 			}
 			ptr = *(*unsafe.Pointer)(ptr)
 		}
 		// The returned value's address is v's value.
-		if ptr == nil {
+		if (ptr == null) {
 			return Value{}
 		}
-		tt := (*ptrType)(unsafe.Pointer(v.typ()))
-		typ := tt.Elem
-		fl := v.flag&flagRO | flagIndir | flagAddr
+		var tt = (*PtrType)(unsafe.Pointer(v.typ()))
+		var typ = tt.PtrType.Elem
+		var fl = v.flag&flagRO | flagIndir | flagAddr
 		fl |= flag(typ.Kind())
 		return Value{typ, ptr, fl}
+	}
 	}
 	panic(&ValueError{"reflect.Value.Elem", v.kind()})
 }
 
+export Elem
+
 // Field returns the i'th field of the struct v.
 // The field value of an addressable struct is addressable.
 // It panics if v's Kind is not [Struct] or i is out of range.
-func (v Value) Field(i int) Value {
-	if v.kind() != Struct {
+
+func (v: Value) Field(i: int): Value {
+	if (v.kind() != Struct) {
 		panic(&ValueError{"reflect.Value.Field", v.kind()})
 	}
-	tt := (*structType)(unsafe.Pointer(v.typ()))
-	if uint(i) >= uint(len(tt.Fields)) {
+	var tt = (*StructType)(unsafe.Pointer(v.typ()))
+	if (uint(i) >= uint(len(tt.StructType.Fields))) {
 		panic("reflect: Field index out of range")
 	}
-	field := &tt.Fields[i]
-	typ := field.Typ
-
+	var field = &tt.StructType.Fields[i]
+	var typ = field.Typ
 	// Inherit permission bits from v, but clear flagEmbedRO.
-	fl := v.flag&(flagStickyRO|flagIndir|flagAddr) | flag(typ.Kind())
+	var fl = v.flag&(flagStickyRO|flagIndir|flagAddr) | flag(typ.Kind())
 	// Using an unexported field forces flagRO.
-	if !field.Name.IsExported() {
-		if field.Embedded() {
+	if (!field.Name.IsExported()) {
+		if (field.Embedded()) {
 			fl |= flagEmbedRO
 		} else {
 			fl |= flagStickyRO
 		}
 	}
-	if fl&flagIndir == 0 && typ.Size() == 0 {
+	if (fl&flagIndir == 0 && typ.Size() == 0) {
 		// Special case for picking a field out of a direct struct.
 		// A direct struct must have a pointer field and possibly a
 		// bunch of zero-sized fields. We must return the zero-sized
@@ -1301,29 +1531,33 @@ func (v Value) Field(i int) Value {
 		// Don't use nil, see issue 77779.
 		return Value{typ, unsafe.Pointer(&zeroVal[0]), fl | flagIndir}
 	}
-
 	// Either flagIndir is set and v.ptr points at struct,
 	// or flagIndir is not set and v.ptr is the actual struct data.
 	// In the former case, we want v.ptr + offset.
 	// In the latter case, we must have field.offset = 0,
 	// so v.ptr + field.offset is still the correct address.
-	ptr := add(v.ptr, field.Offset, "same as non-reflect &v.field")
+	var ptr = add(v.ptr, field.Offset, "same as non-reflect &v.field")
 	return Value{typ, ptr, fl}
 }
+
+export Field
 
 // FieldByIndex returns the nested field corresponding to index.
 // The field value of an addressable struct is addressable.
 // It panics if evaluation requires stepping through a nil pointer or
 // a field that is not a struct.
-func (v Value) FieldByIndex(index []int) Value {
-	if len(index) == 1 {
+
+func (v: Value) FieldByIndex(index: []int): Value {
+	if (len(index) == 1) {
 		return v.Field(index[0])
 	}
 	v.mustBe(Struct)
-	for i, x := range index {
-		if i > 0 {
-			if v.Kind() == Pointer && v.typ().Elem().Kind() == abi.Struct {
-				if v.IsNil() {
+	var i: int
+	var x: int
+	for (i, x = range index) {
+		if (i > 0) {
+			if (v.Kind() == Pointer && v.typ().Elem().Kind() == abi.Struct) {
+				if (v.IsNil()) {
 					panic("reflect: indirection through nil pointer to embedded struct")
 				}
 				v = v.Elem()
@@ -1334,19 +1568,24 @@ func (v Value) FieldByIndex(index []int) Value {
 	return v
 }
 
+export FieldByIndex
+
 // FieldByIndexErr returns the nested field corresponding to index.
 // The field value of an addressable struct is addressable.
 // It returns an error if evaluation requires stepping through a nil pointer,
 // but panics if it must step through a field that is not a struct.
-func (v Value) FieldByIndexErr(index []int) (Value, error) {
-	if len(index) == 1 {
-		return v.Field(index[0]), nil
+
+func (v: Value) FieldByIndexErr(index: []int): (value: Value, err: error) {
+	if (len(index) == 1) {
+		return v.Field(index[0]), null
 	}
 	v.mustBe(Struct)
-	for i, x := range index {
-		if i > 0 {
-			if v.Kind() == Ptr && v.typ().Elem().Kind() == abi.Struct {
-				if v.IsNil() {
+	var i: int
+	var x: int
+	for (i, x = range index) {
+		if (i > 0) {
+			if (v.Kind() == Ptr && v.typ().Elem().Kind() == abi.Struct) {
+				if (v.IsNil()) {
 					return Value{}, errors.New("reflect: indirection through nil pointer to embedded struct field " + nameFor(v.typ().Elem()))
 				}
 				v = v.Elem()
@@ -1354,140 +1593,181 @@ func (v Value) FieldByIndexErr(index []int) (Value, error) {
 		}
 		v = v.Field(x)
 	}
-	return v, nil
+	return v, null
 }
+
+export FieldByIndexErr
 
 // FieldByName returns the struct field with the given name.
 // It returns the zero Value if no field was found.
 // It panics if v's Kind is not [Struct].
-func (v Value) FieldByName(name string) Value {
+
+func (v: Value) FieldByName(name: string): Value {
 	v.mustBe(Struct)
-	if f, ok := toRType(v.typ()).FieldByName(name); ok {
+	var f, ok = toRType(v.typ()).FieldByName(name)
+	if (ok) {
 		return v.FieldByIndex(f.Index)
 	}
 	return Value{}
 }
+
+export FieldByName
 
 // FieldByNameFunc returns the struct field with a name
 // that satisfies the match function.
 // It panics if v's Kind is not [Struct].
 // It returns the zero Value if no field was found.
-func (v Value) FieldByNameFunc(match func(string) bool) Value {
-	if f, ok := toRType(v.typ()).FieldByNameFunc(match); ok {
+
+func (v: Value) FieldByNameFunc(match: func(name: string): boolean): Value {
+	var f, ok = toRType(v.typ()).FieldByNameFunc(match)
+	if (ok) {
 		return v.FieldByIndex(f.Index)
 	}
 	return Value{}
 }
 
+export FieldByNameFunc
+
 // CanFloat reports whether [Value.Float] can be used without panicking.
-func (v Value) CanFloat() bool {
-	switch v.kind() {
-	case Float32, Float64:
+
+func (v: Value) CanFloat(): boolean {
+	switch (v.kind()) {
+	case Float32, Float64: {
 		return true
-	default:
+	}
+	default: {
 		return false
+	}
 	}
 }
 
+export CanFloat
+
 // Float returns v's underlying value, as a float64.
 // It panics if v's Kind is not [Float32] or [Float64]
-func (v Value) Float() float64 {
-	k := v.kind()
-	switch k {
-	case Float32:
+
+func (v: Value) Float(): float64 {
+	var k = v.kind()
+	switch (k) {
+	case Float32: {
 		return float64(*(*float32)(v.ptr))
-	case Float64:
+	}
+	case Float64: {
 		return *(*float64)(v.ptr)
+	}
 	}
 	panic(&ValueError{"reflect.Value.Float", v.kind()})
 }
+
+export Float
 
 var uint8Type = rtypeOf(uint8(0))
 
 // Index returns v's i'th element.
 // The element of a slice or an addressable array is addressable.
 // It panics if v's Kind is not [Array], [Slice], or [String] or i is out of range.
-func (v Value) Index(i int) Value {
-	switch v.kind() {
-	case Array:
-		tt := (*arrayType)(unsafe.Pointer(v.typ()))
-		if uint(i) >= uint(tt.Len) {
+
+func (v: Value) Index(i: int): Value {
+	switch (v.kind()) {
+	case Array: {
+		var tt = (*arrayType)(unsafe.Pointer(v.typ()))
+		if (uint(i) >= uint(tt.Len)) {
 			panic("reflect: array index out of range")
 		}
-		typ := tt.Elem
-		offset := uintptr(i) * typ.Size()
-
+		var typ = tt.Elem
+		var offset = uintptr(i) * typ.Size()
 		// Either flagIndir is set and v.ptr points at array,
 		// or flagIndir is not set and v.ptr is the actual array data.
 		// In the former case, we want v.ptr + offset.
 		// In the latter case, we must be doing Index(0), so offset = 0,
 		// so v.ptr + offset is still the correct address.
-		val := add(v.ptr, offset, "same as &v[i], i < tt.len")
-		fl := v.flag&(flagIndir|flagAddr) | v.flag.ro() | flag(typ.Kind()) // bits same as overall array
+		var val = add(v.ptr, offset, "same as &v[i], i < tt.len")
+		var fl = v.flag&(flagIndir|flagAddr) | v.flag.ro() | flag(typ.Kind()) // bits same as overall array
 		return Value{typ, val, fl}
-
-	case Slice:
+	}
+	case Slice: {
 		// Element flag same as Elem of Pointer.
 		// Addressable, indirect, possibly read-only.
-		s := (*unsafeheader.Slice)(v.ptr)
-		if uint(i) >= uint(s.Len) {
+		var s = (*unsafeheader.Slice)(v.ptr)
+		if (uint(i) >= uint(s.Len)) {
 			panic("reflect: slice index out of range")
 		}
-		tt := (*sliceType)(unsafe.Pointer(v.typ()))
-		typ := tt.Elem
-		val := arrayAt(s.Data, i, typ.Size(), "i < s.Len")
-		fl := flagAddr | flagIndir | v.flag.ro() | flag(typ.Kind())
+		var tt = (*SliceType)(unsafe.Pointer(v.typ()))
+		var typ = tt.SliceType.Elem
+		var val = arrayAt(s.Data, i, typ.Size(), "i < s.Len")
+		var fl = flagAddr | flagIndir | v.flag.ro() | flag(typ.Kind())
 		return Value{typ, val, fl}
-
-	case String:
-		s := (*unsafeheader.String)(v.ptr)
-		if uint(i) >= uint(s.Len) {
+	}
+	case String: {
+		var s = (*unsafeheader.String)(v.ptr)
+		if (uint(i) >= uint(s.Len)) {
 			panic("reflect: string index out of range")
 		}
-		p := arrayAt(s.Data, i, 1, "i < s.Len")
-		fl := v.flag.ro() | flag(Uint8) | flagIndir
+		var p = arrayAt(s.Data, i, 1, "i < s.Len")
+		var fl = v.flag.ro() | flag(Uint8) | flagIndir
 		return Value{uint8Type, p, fl}
+	}
 	}
 	panic(&ValueError{"reflect.Value.Index", v.kind()})
 }
 
+export Index
+
 // CanInt reports whether Int can be used without panicking.
-func (v Value) CanInt() bool {
-	switch v.kind() {
-	case Int, Int8, Int16, Int32, Int64:
+
+func (v: Value) CanInt(): boolean {
+	switch (v.kind()) {
+	case Int, Int8, Int16, Int32, Int64: {
 		return true
-	default:
+	}
+	default: {
 		return false
+	}
 	}
 }
 
+export CanInt
+
 // Int returns v's underlying value, as an int64.
 // It panics if v's Kind is not [Int], [Int8], [Int16], [Int32], or [Int64].
-func (v Value) Int() int64 {
-	k := v.kind()
-	p := v.ptr
-	switch k {
-	case Int:
+
+func (v: Value) Int(): int64 {
+	var k = v.kind()
+	var p = v.ptr
+	switch (k) {
+	case Int: {
 		return int64(*(*int)(p))
-	case Int8:
+	}
+	case Int8: {
 		return int64(*(*int8)(p))
-	case Int16:
+	}
+	case Int16: {
 		return int64(*(*int16)(p))
-	case Int32:
+	}
+	case Int32: {
 		return int64(*(*int32)(p))
-	case Int64:
+	}
+	case Int64: {
 		return *(*int64)(p)
+	}
 	}
 	panic(&ValueError{"reflect.Value.Int", v.kind()})
 }
 
+export Int
+
 // CanInterface reports whether [Value.Interface] can be used without panicking.
-func (v Value) CanInterface() bool {
-	if v.flag == 0 {
+
+func (v: Value) CanInterface(): boolean {
+	if (v.flag == 0) {
 		panic(&ValueError{"reflect.Value.CanInterface", Invalid})
 	}
-	return v.flag&flagRO == 0
+	// Migration note: goroot drift also reports false for
+	// not-in-heap types, which Interface now refuses.
+	return v.flag&flagRO == 0 && !v.typ().NotInHeap()
 }
+
+export CanInterface
 
 // Interface returns v's current value as an interface{}.
 // It is equivalent to:
@@ -1496,26 +1776,28 @@ func (v Value) CanInterface() bool {
 //
 // It panics if the Value was obtained by accessing
 // unexported struct fields.
-func (v Value) Interface() (i any) {
+
+func (v: Value) Interface(): (i: any) {
 	return valueInterface(v, true)
 }
 
-func valueInterface(v Value, safe bool) any {
-	if v.flag == 0 {
+export Interface
+
+func valueInterface(v: Value, safe: boolean): any {
+	if (v.flag == 0) {
 		panic(&ValueError{"reflect.Value.Interface", Invalid})
 	}
-	if safe && v.flag&flagRO != 0 {
+	if (safe && v.flag&flagRO != 0) {
 		// Do not allow access to unexported values via Interface,
 		// because they might be pointers that should not be
 		// writable or methods or function that should not be callable.
 		panic("reflect.Value.Interface: cannot return value obtained from unexported field or method")
 	}
-
-	if v.kind() == Interface {
+	mustBeAllocatable("conversion to interface of value of type", v.typ())
+	if (v.kind() == Interface) {
 		// Special case: return the element inside the interface.
 		return packIfaceValueIntoEmptyIface(v)
 	}
-
 	return packEface(v)
 }
 
@@ -1533,19 +1815,19 @@ func valueInterface(v Value, safe bool) any {
 //   - ok == true when v.Type() != reflect.TypeFor[T]().
 //     For example, when T is an interface type and v holds a value whose
 //     concrete type implements T.
-func TypeAssert[T any](v Value) (T, bool) {
-	if v.flag == 0 {
+
+func TypeAssert[T: any](v: Value): (value: T, ok: boolean) {
+	if (v.flag == 0) {
 		panic(&ValueError{"reflect.TypeAssert", Invalid})
 	}
-	if v.flag&flagRO != 0 {
+	if (v.flag&flagRO != 0) {
 		// Do not allow access to unexported values via TypeAssert,
 		// because they might be pointers that should not be
 		// writable or methods or function that should not be callable.
 		panic("reflect.TypeAssert: cannot return value obtained from unexported field or method")
 	}
-
-	typ := abi.TypeFor[T]()
-
+	mustBeAllocatable("conversion to interface of value of type", v.typ())
+	var typ = abi.TypeFor[T]()
 	// If v is an interface, return the element inside the interface.
 	//
 	// T is a concrete type and v is an interface. For example:
@@ -1565,49 +1847,51 @@ func TypeAssert[T any](v Value) (T, bool) {
 	//	var v error = nil
 	//	val := ValueOf(&v).Elem()
 	//	TypeAssert[error](val) == val.Interface().(error)
-	if v.kind() == Interface {
-		v, ok := packIfaceValueIntoEmptyIface(v).(T)
+	if (v.kind() == Interface) {
+		var v, ok = packIfaceValueIntoEmptyIface(v).(T)
 		return v, ok
 	}
-
 	// If T is an interface and v is a concrete type. For example:
 	//
 	//	TypeAssert[any](ValueOf(1)) == ValueOf(1).Interface().(any)
 	//	TypeAssert[error](ValueOf(&someError{})) == ValueOf(&someError{}).Interface().(error)
-	if typ.Kind() == abi.Interface {
+	if (typ.Kind() == abi.Interface) {
 		// To avoid allocating memory, in case the type assertion fails,
 		// first do the type assertion with a nil Data pointer.
-		iface := *(*any)(unsafe.Pointer(&abi.EmptyInterface{Type: v.typ(), Data: nil}))
-		if out, ok := iface.(T); ok {
+		var iface = *(*any)(unsafe.Pointer(&abi.EmptyInterface{Type: v.typ(), Data: null}))
+		var out, ok = iface.(T)
+		if (ok) {
 			// Now populate the Data field properly, we update the Data ptr
 			// directly to avoid an additional type asertion. We can re-use the
 			// itab we already got from the runtime (through the previous type assertion).
 			(*abi.CommonInterface)(unsafe.Pointer(&out)).Data = packEfaceData(v)
 			return out, true
 		}
-		var zero T
+		var zero: T
 		return zero, false
 	}
-
 	// Both v and T must be concrete types.
 	// The only way for an type-assertion to match is if the types are equal.
-	if typ != v.typ() {
-		var zero T
+	if (typ != v.typ()) {
+		var zero: T
 		return zero, false
 	}
-	if v.flag&flagIndir == 0 {
+	if (v.flag&flagIndir == 0) {
 		return *(*T)(unsafe.Pointer(&v.ptr)), true
 	}
 	return *(*T)(v.ptr), true
 }
 
+export TypeAssert
+
 // packIfaceValueIntoEmptyIface converts an interface Value into an empty interface.
 //
 // Precondition: v.kind() == Interface
-func packIfaceValueIntoEmptyIface(v Value) any {
+
+func packIfaceValueIntoEmptyIface(v: Value): any {
 	// Empty interface has one layout, all interfaces with
 	// methods have a second layout.
-	if v.NumMethod() == 0 {
+	if (v.NumMethod() == 0) {
 		return *(*any)(v.ptr)
 	}
 	return *(*interface {
@@ -1624,7 +1908,8 @@ func packIfaceValueIntoEmptyIface(v Value) any {
 //
 // Deprecated: The memory representation of interface values is not
 // compatible with InterfaceData.
-func (v Value) InterfaceData() [2]uintptr {
+
+func (v: Value) InterfaceData(): [2]uintptr {
 	v.mustBe(Interface)
 	// The compiler loses track as it converts to uintptr. Force escape.
 	escapes(v.ptr)
@@ -1636,6 +1921,8 @@ func (v Value) InterfaceData() [2]uintptr {
 	return *(*[2]uintptr)(v.ptr)
 }
 
+export InterfaceData
+
 // IsNil reports whether its argument v is nil. The argument must be
 // a chan, func, interface, map, pointer, or slice value; if it is
 // not, IsNil panics. Note that IsNil is not always equivalent to a
@@ -1643,152 +1930,175 @@ func (v Value) InterfaceData() [2]uintptr {
 // by calling [ValueOf] with an uninitialized interface variable i,
 // i==nil will be true but v.IsNil will panic as v will be the zero
 // Value.
-func (v Value) IsNil() bool {
-	k := v.kind()
-	switch k {
-	case Chan, Func, Map, Pointer, UnsafePointer:
-		ptr := v.ptr
-		if v.flag&flagIndir != 0 {
+
+func (v: Value) IsNil(): boolean {
+	var k = v.kind()
+	switch (k) {
+	case Chan, Func, Map, Pointer, UnsafePointer: {
+		var ptr = v.ptr
+		if (v.flag&flagIndir != 0) {
 			ptr = *(*unsafe.Pointer)(ptr)
 		}
-		return ptr == nil
-	case Interface, Slice:
+		return ptr == null
+	}
+	case Interface, Slice: {
 		// Both interface and slice are nil if first word is 0.
 		// Both are always bigger than a word; assume flagIndir.
-		return *(*unsafe.Pointer)(v.ptr) == nil
+		return *(*unsafe.Pointer)(v.ptr) == null
+	}
 	}
 	panic(&ValueError{"reflect.Value.IsNil", v.kind()})
 }
+
+export IsNil
 
 // IsValid reports whether v represents a value.
 // It returns false if v is the zero Value.
 // If [Value.IsValid] returns false, all other methods except String panic.
 // Most functions and methods never return an invalid Value.
 // If one does, its documentation states the conditions explicitly.
-func (v Value) IsValid() bool {
+
+func (v: Value) IsValid(): boolean {
 	return v.flag != 0
 }
 
+export IsValid
+
 // IsZero reports whether v is the zero value for its type.
 // It panics if the argument is invalid.
-func (v Value) IsZero() bool {
-	switch v.kind() {
-	case Bool:
+
+func (v: Value) IsZero(): boolean {
+	switch (v.kind()) {
+	case Bool: {
 		return !v.Bool()
-	case Int, Int8, Int16, Int32, Int64:
+	}
+	case Int, Int8, Int16, Int32, Int64: {
 		return v.Int() == 0
-	case Uint, Uint8, Uint16, Uint32, Uint64, Uintptr:
+	}
+	case Uint, Uint8, Uint16, Uint32, Uint64, Uintptr: {
 		return v.Uint() == 0
-	case Float32, Float64:
+	}
+	case Float32, Float64: {
 		return v.Float() == 0
-	case Complex64, Complex128:
+	}
+	case Complex64, Complex128: {
 		return v.Complex() == 0
-	case Array:
-		if v.flag&flagIndir == 0 {
-			return v.ptr == nil
+	}
+	case Array: {
+		if (v.flag&flagIndir == 0) {
+			return v.ptr == null
 		}
-		if v.ptr == unsafe.Pointer(&zeroVal[0]) {
+		if (v.ptr == unsafe.Pointer(&zeroVal[0])) {
 			return true
 		}
-		typ := (*abi.ArrayType)(unsafe.Pointer(v.typ()))
+		var typ = (*abi.ArrayType)(unsafe.Pointer(v.typ()))
 		// If the type is comparable, then compare directly with zero.
-		if typ.Equal != nil && typ.Size() <= abi.ZeroValSize {
+		if (typ.Equal != null && typ.Size() <= abi.ZeroValSize) {
 			// v.ptr doesn't escape, as Equal functions are compiler generated
 			// and never escape. The escape analysis doesn't know, as it is a
 			// function pointer call.
 			return typ.Equal(abi.NoEscape(v.ptr), unsafe.Pointer(&zeroVal[0]))
 		}
-		if typ.TFlag&abi.TFlagRegularMemory != 0 {
+		if (typ.TFlag&abi.TFlagRegularMemory != 0) {
 			// For some types where the zero value is a value where all bits of this type are 0
 			// optimize it.
 			return isZero(unsafe.Slice(((*byte)(v.ptr)), typ.Size()))
 		}
-		n := int(typ.Len)
-		for i := 0; i < n; i++ {
-			if !v.Index(i).IsZero() {
+		var n = int(typ.Len)
+		var i: int
+		for (i = 0; i < n; i++) {
+			if (!v.Index(i).IsZero()) {
 				return false
 			}
 		}
 		return true
-	case Chan, Func, Interface, Map, Pointer, Slice, UnsafePointer:
+	}
+	case Chan, Func, Interface, Map, Pointer, Slice, UnsafePointer: {
 		return v.IsNil()
-	case String:
+	}
+	case String: {
 		return v.Len() == 0
-	case Struct:
-		if v.flag&flagIndir == 0 {
-			return v.ptr == nil
+	}
+	case Struct: {
+		if (v.flag&flagIndir == 0) {
+			return v.ptr == null
 		}
-		if v.ptr == unsafe.Pointer(&zeroVal[0]) {
+		if (v.ptr == unsafe.Pointer(&zeroVal[0])) {
 			return true
 		}
-		typ := (*abi.StructType)(unsafe.Pointer(v.typ()))
+		var typ = (*abi.StructType)(unsafe.Pointer(v.typ()))
 		// If the type is comparable, then compare directly with zero.
-		if typ.Equal != nil && typ.Size() <= abi.ZeroValSize {
+		if (typ.Equal != null && typ.Size() <= abi.ZeroValSize) {
 			// See noescape justification above.
 			return typ.Equal(abi.NoEscape(v.ptr), unsafe.Pointer(&zeroVal[0]))
 		}
-		if typ.TFlag&abi.TFlagRegularMemory != 0 {
+		if (typ.TFlag&abi.TFlagRegularMemory != 0) {
 			// For some types where the zero value is a value where all bits of this type are 0
 			// optimize it.
 			return isZero(unsafe.Slice(((*byte)(v.ptr)), typ.Size()))
 		}
-
-		n := v.NumField()
-		for i := 0; i < n; i++ {
-			if !v.Field(i).IsZero() && v.Type().Field(i).Name != "_" {
+		var n = v.NumField()
+		var i: int
+		for (i = 0; i < n; i++) {
+			if (!v.Field(i).IsZero() && v.Type().Field(i).Name != "_") {
 				return false
 			}
 		}
 		return true
-	default:
+	}
+	default: {
 		// This should never happen, but will act as a safeguard for later,
 		// as a default value doesn't makes sense here.
 		panic(&ValueError{"reflect.Value.IsZero", v.Kind()})
 	}
+	}
 }
+
+export IsZero
 
 // isZero For all zeros, performance is not as good as
 // return bytealg.Count(b, byte(0)) == len(b)
-func isZero(b []byte) bool {
-	if len(b) == 0 {
+
+func isZero(b: []byte): boolean {
+	if (len(b) == 0) {
 		return true
 	}
 	const n = 32
 	// Align memory addresses to 8 bytes.
-	for uintptr(unsafe.Pointer(&b[0]))%8 != 0 {
-		if b[0] != 0 {
+	for (uintptr(unsafe.Pointer(&b[0]))%8 != 0) {
+		if (b[0] != 0) {
 			return false
 		}
 		b = b[1:]
-		if len(b) == 0 {
+		if (len(b) == 0) {
 			return true
 		}
 	}
-	for len(b)%8 != 0 {
-		if b[len(b)-1] != 0 {
+	for (len(b)%8 != 0) {
+		if (b[len(b)-1] != 0) {
 			return false
 		}
 		b = b[:len(b)-1]
 	}
-	if len(b) == 0 {
+	if (len(b) == 0) {
 		return true
 	}
-	w := unsafe.Slice((*uint64)(unsafe.Pointer(&b[0])), len(b)/8)
-	for len(w)%n != 0 {
-		if w[0] != 0 {
+	var w = unsafe.Slice((*uint64)(unsafe.Pointer(&b[0])), len(b)/8)
+	for (len(w)%n != 0) {
+		if (w[0] != 0) {
 			return false
 		}
 		w = w[1:]
 	}
-	for len(w) >= n {
-		if w[0] != 0 || w[1] != 0 || w[2] != 0 || w[3] != 0 ||
+	for (len(w) >= n) {
+		if (w[0] != 0 || w[1] != 0 || w[2] != 0 || w[3] != 0 ||
 			w[4] != 0 || w[5] != 0 || w[6] != 0 || w[7] != 0 ||
 			w[8] != 0 || w[9] != 0 || w[10] != 0 || w[11] != 0 ||
 			w[12] != 0 || w[13] != 0 || w[14] != 0 || w[15] != 0 ||
 			w[16] != 0 || w[17] != 0 || w[18] != 0 || w[19] != 0 ||
 			w[20] != 0 || w[21] != 0 || w[22] != 0 || w[23] != 0 ||
 			w[24] != 0 || w[25] != 0 || w[26] != 0 || w[27] != 0 ||
-			w[28] != 0 || w[29] != 0 || w[30] != 0 || w[31] != 0 {
+			w[28] != 0 || w[29] != 0 || w[30] != 0 || w[31] != 0) {
 			return false
 		}
 		w = w[n:]
@@ -1798,102 +2108,140 @@ func isZero(b []byte) bool {
 
 // SetZero sets v to be the zero value of v's type.
 // It panics if [Value.CanSet] returns false.
-func (v Value) SetZero() {
+
+func (v: Value) SetZero() {
 	v.mustBeAssignable()
-	switch v.kind() {
-	case Bool:
-		*(*bool)(v.ptr) = false
-	case Int:
-		*(*int)(v.ptr) = 0
-	case Int8:
-		*(*int8)(v.ptr) = 0
-	case Int16:
-		*(*int16)(v.ptr) = 0
-	case Int32:
-		*(*int32)(v.ptr) = 0
-	case Int64:
-		*(*int64)(v.ptr) = 0
-	case Uint:
-		*(*uint)(v.ptr) = 0
-	case Uint8:
-		*(*uint8)(v.ptr) = 0
-	case Uint16:
-		*(*uint16)(v.ptr) = 0
-	case Uint32:
-		*(*uint32)(v.ptr) = 0
-	case Uint64:
-		*(*uint64)(v.ptr) = 0
-	case Uintptr:
-		*(*uintptr)(v.ptr) = 0
-	case Float32:
-		*(*float32)(v.ptr) = 0
-	case Float64:
-		*(*float64)(v.ptr) = 0
-	case Complex64:
-		*(*complex64)(v.ptr) = 0
-	case Complex128:
-		*(*complex128)(v.ptr) = 0
-	case String:
-		*(*string)(v.ptr) = ""
-	case Slice:
-		*(*unsafeheader.Slice)(v.ptr) = unsafeheader.Slice{}
-	case Interface:
-		*(*abi.EmptyInterface)(v.ptr) = abi.EmptyInterface{}
-	case Chan, Func, Map, Pointer, UnsafePointer:
-		*(*unsafe.Pointer)(v.ptr) = nil
-	case Array, Struct:
+	switch (v.kind()) {
+	case Bool: {
+		(*(*boolean)(v.ptr)) = false
+	}
+	case Int: {
+		(*(*int)(v.ptr)) = 0
+	}
+	case Int8: {
+		(*(*int8)(v.ptr)) = 0
+	}
+	case Int16: {
+		(*(*int16)(v.ptr)) = 0
+	}
+	case Int32: {
+		(*(*int32)(v.ptr)) = 0
+	}
+	case Int64: {
+		(*(*int64)(v.ptr)) = 0
+	}
+	case Uint: {
+		(*(*uint)(v.ptr)) = 0
+	}
+	case Uint8: {
+		(*(*uint8)(v.ptr)) = 0
+	}
+	case Uint16: {
+		(*(*uint16)(v.ptr)) = 0
+	}
+	case Uint32: {
+		(*(*uint32)(v.ptr)) = 0
+	}
+	case Uint64: {
+		(*(*uint64)(v.ptr)) = 0
+	}
+	case Uintptr: {
+		(*(*uintptr)(v.ptr)) = 0
+	}
+	case Float32: {
+		(*(*float32)(v.ptr)) = 0
+	}
+	case Float64: {
+		(*(*float64)(v.ptr)) = 0
+	}
+	case Complex64: {
+		(*(*complex64)(v.ptr)) = 0
+	}
+	case Complex128: {
+		(*(*complex128)(v.ptr)) = 0
+	}
+	case String: {
+		(*(*string)(v.ptr)) = ""
+	}
+	case Slice: {
+		(*(*unsafeheader.Slice)(v.ptr)) = unsafeheader.Slice{}
+	}
+	case Interface: {
+		(*(*abi.EmptyInterface)(v.ptr)) = abi.EmptyInterface{}
+	}
+	case Chan, Func, Map, Pointer, UnsafePointer: {
+		(*(*unsafe.Pointer)(v.ptr)) = null
+	}
+	case Array, Struct: {
 		typedmemclr(v.typ(), v.ptr)
-	default:
+	}
+	default: {
 		// This should never happen, but will act as a safeguard for later,
 		// as a default value doesn't makes sense here.
 		panic(&ValueError{"reflect.Value.SetZero", v.Kind()})
 	}
+	}
 }
+
+export SetZero
 
 // Kind returns v's Kind.
 // If v is the zero Value ([Value.IsValid] returns false), Kind returns Invalid.
-func (v Value) Kind() Kind {
+
+func (v: Value) Kind(): Kind {
 	return v.kind()
 }
 
+export Kind
+
 // Len returns v's length.
 // It panics if v's Kind is not [Array], [Chan], [Map], [Slice], [String], or pointer to [Array].
-func (v Value) Len() int {
+
+func (v: Value) Len(): int {
 	// lenNonSlice is split out to keep Len inlineable for slice kinds.
-	if v.kind() == Slice {
+	if (v.kind() == Slice) {
 		return (*unsafeheader.Slice)(v.ptr).Len
 	}
 	return v.lenNonSlice()
 }
 
-func (v Value) lenNonSlice() int {
-	switch k := v.kind(); k {
-	case Array:
-		tt := (*arrayType)(unsafe.Pointer(v.typ()))
+export Len
+
+func (v: Value) lenNonSlice(): int {
+	var k = v.kind()
+	switch (k) {
+	case Array: {
+		var tt = (*arrayType)(unsafe.Pointer(v.typ()))
 		return int(tt.Len)
-	case Chan:
+	}
+	case Chan: {
 		return chanlen(v.pointer())
-	case Map:
+	}
+	case Map: {
 		return maplen(v.pointer())
-	case String:
+	}
+	case String: {
 		// String is bigger than a word; assume flagIndir.
 		return (*unsafeheader.String)(v.ptr).Len
-	case Ptr:
-		if v.typ().Elem().Kind() == abi.Array {
+	}
+	case Ptr: {
+		if (v.typ().Elem().Kind() == abi.Array) {
 			return v.typ().Elem().Len()
 		}
 		panic("reflect: call of reflect.Value.Len on ptr to non-array Value")
+	}
 	}
 	panic(&ValueError{"reflect.Value.Len", v.kind()})
 }
 
 // copyVal returns a Value containing the map key or value at ptr,
 // allocating a new variable as needed.
-func copyVal(typ *abi.Type, fl flag, ptr unsafe.Pointer) Value {
-	if !typ.IsDirectIface() {
+
+func copyVal(typ: *abi.Type, fl: flag, ptr: unsafe.Pointer): Value {
+	if (!typ.IsDirectIface()) {
 		// Copy result so future changes to the map
 		// won't change the underlying value.
-		c := unsafe_New(typ)
+		var c = unsafe_New(typ)
 		typedmemmove(typ, c, ptr)
 		return Value{typ, c, fl | flagIndir}
 	}
@@ -1907,30 +2255,36 @@ func copyVal(typ *abi.Type, fl flag, ptr unsafe.Pointer) Value {
 //
 // Calling this method will force the linker to retain all exported methods in all packages.
 // This may make the executable binary larger but will not affect execution time.
-func (v Value) Method(i int) Value {
-	if v.typ() == nil {
+
+func (v: Value) Method(i: int): Value {
+	if (v.typ() == null) {
 		panic(&ValueError{"reflect.Value.Method", Invalid})
 	}
-	if uint(i) >= uint(toRType(v.typ()).NumMethod()) {
+	if (uint(i) >= uint(toRType(v.typ()).NumMethod())) {
 		panic("reflect: Method index out of range")
 	}
-	if v.typ().Kind() == abi.Interface && v.IsNil() {
+	if (v.typ().Kind() == abi.Interface && v.IsNil()) {
 		panic("reflect: Method on nil interface value")
 	}
 	return makeMethodValue(v, i)
 }
+
+export Method
 
 // NumMethod returns the number of methods in the value's method set.
 //
 // For a non-interface type, it returns the number of exported methods.
 //
 // For an interface type, it returns the number of exported and unexported methods.
-func (v Value) NumMethod() int {
-	if v.typ() == nil {
+
+func (v: Value) NumMethod(): int {
+	if (v.typ() == null) {
 		panic(&ValueError{"reflect.Value.NumMethod", Invalid})
 	}
 	return toRType(v.typ()).NumMethod()
 }
+
+export NumMethod
 
 // MethodByName returns a function value corresponding to the method
 // of v with the given name.
@@ -1941,53 +2295,69 @@ func (v Value) NumMethod() int {
 // Calling this method will cause the linker to retain all methods with this name in all packages.
 // If the linker can't determine the name, it will retain all exported methods.
 // This may make the executable binary larger but will not affect execution time.
-func (v Value) MethodByName(name string) Value {
-	if v.typ() == nil {
+
+func (v: Value) MethodByName(name: string): Value {
+	if (v.typ() == null) {
 		panic(&ValueError{"reflect.Value.MethodByName", Invalid})
 	}
-	i := toRType(v.typ()).methodIndex(name)
-	if i < 0 {
+	var i = toRType(v.typ()).methodIndex(name)
+	if (i < 0) {
 		return Value{}
 	}
 	return v.Method(i)
 }
 
+export MethodByName
+
 // NumField returns the number of fields in the struct v.
 // It panics if v's Kind is not [Struct].
-func (v Value) NumField() int {
+
+func (v: Value) NumField(): int {
 	v.mustBe(Struct)
-	tt := (*structType)(unsafe.Pointer(v.typ()))
-	return len(tt.Fields)
+	var tt = (*StructType)(unsafe.Pointer(v.typ()))
+	return len(tt.StructType.Fields)
 }
+
+export NumField
 
 // OverflowComplex reports whether the complex128 x cannot be represented by v's type.
 // It panics if v's Kind is not [Complex64] or [Complex128].
-func (v Value) OverflowComplex(x complex128) bool {
-	k := v.kind()
-	switch k {
-	case Complex64:
+
+func (v: Value) OverflowComplex(x: complex128): boolean {
+	var k = v.kind()
+	switch (k) {
+	case Complex64: {
 		return overflowFloat32(real(x)) || overflowFloat32(imag(x))
-	case Complex128:
+	}
+	case Complex128: {
 		return false
+	}
 	}
 	panic(&ValueError{"reflect.Value.OverflowComplex", v.kind()})
 }
 
+export OverflowComplex
+
 // OverflowFloat reports whether the float64 x cannot be represented by v's type.
 // It panics if v's Kind is not [Float32] or [Float64].
-func (v Value) OverflowFloat(x float64) bool {
-	k := v.kind()
-	switch k {
-	case Float32:
+
+func (v: Value) OverflowFloat(x: float64): boolean {
+	var k = v.kind()
+	switch (k) {
+	case Float32: {
 		return overflowFloat32(x)
-	case Float64:
+	}
+	case Float64: {
 		return false
+	}
 	}
 	panic(&ValueError{"reflect.Value.OverflowFloat", v.kind()})
 }
 
-func overflowFloat32(x float64) bool {
-	if x < 0 {
+export OverflowFloat
+
+func overflowFloat32(x: float64): boolean {
+	if (x < 0) {
 		x = -x
 	}
 	return math.MaxFloat32 < x && x <= math.MaxFloat64
@@ -1995,29 +2365,37 @@ func overflowFloat32(x float64) bool {
 
 // OverflowInt reports whether the int64 x cannot be represented by v's type.
 // It panics if v's Kind is not [Int], [Int8], [Int16], [Int32], or [Int64].
-func (v Value) OverflowInt(x int64) bool {
-	k := v.kind()
-	switch k {
-	case Int, Int8, Int16, Int32, Int64:
-		bitSize := v.typ().Size() * 8
-		trunc := (x << (64 - bitSize)) >> (64 - bitSize)
+
+func (v: Value) OverflowInt(x: int64): boolean {
+	var k = v.kind()
+	switch (k) {
+	case Int, Int8, Int16, Int32, Int64: {
+		var bitSize = v.typ().Size() * 8
+		var trunc = (x << (64 - bitSize)) >> (64 - bitSize)
 		return x != trunc
+	}
 	}
 	panic(&ValueError{"reflect.Value.OverflowInt", v.kind()})
 }
 
+export OverflowInt
+
 // OverflowUint reports whether the uint64 x cannot be represented by v's type.
 // It panics if v's Kind is not [Uint], [Uintptr], [Uint8], [Uint16], [Uint32], or [Uint64].
-func (v Value) OverflowUint(x uint64) bool {
-	k := v.kind()
-	switch k {
-	case Uint, Uintptr, Uint8, Uint16, Uint32, Uint64:
-		bitSize := v.typ_.Size() * 8 // ok to use v.typ_ directly as Size doesn't escape
-		trunc := (x << (64 - bitSize)) >> (64 - bitSize)
+
+func (v: Value) OverflowUint(x: uint64): boolean {
+	var k = v.kind()
+	switch (k) {
+	case Uint, Uintptr, Uint8, Uint16, Uint32, Uint64: {
+		var bitSize = v.typ_.Size() * 8 // ok to use v.typ_ directly as Size doesn't escape
+		var trunc = (x << (64 - bitSize)) >> (64 - bitSize)
 		return x != trunc
+	}
 	}
 	panic(&ValueError{"reflect.Value.OverflowUint", v.kind()})
 }
+
+export OverflowUint
 
 //go:nocheckptr
 // This prevents inlining Value.Pointer when -d=checkptr is enabled,
@@ -2042,71 +2420,86 @@ func (v Value) OverflowUint(x uint64) bool {
 // element of the underlying bytes of string.
 //
 // It's preferred to use uintptr(Value.UnsafePointer()) to get the equivalent result.
-func (v Value) Pointer() uintptr {
+
+func (v: Value) Pointer(): uintptr {
 	// The compiler loses track as it converts to uintptr. Force escape.
 	escapes(v.ptr)
-
-	k := v.kind()
-	switch k {
-	case Pointer:
-		if !v.typ().Pointers() {
-			val := *(*uintptr)(v.ptr)
+	var k = v.kind()
+	switch (k) {
+	case Pointer: {
+		if (!v.typ().Pointers()) {
+			var val = *(*uintptr)(v.ptr)
 			// Since it is a not-in-heap pointer, all pointers to the heap are
 			// forbidden! See comment in Value.Elem and issue #48399.
-			if !verifyNotInHeapPtr(val) {
+			if (!verifyNotInHeapPtr(val)) {
 				panic("reflect: reflect.Value.Pointer on an invalid notinheap pointer")
 			}
 			return val
 		}
-		fallthrough
-	case Chan, Map, UnsafePointer:
+		// Migration note: fallthrough has no native Gecko
+		// spelling, so the Chan/Map/UnsafePointer return below
+		// is duplicated here.
 		return uintptr(v.pointer())
-	case Func:
-		p := v.pointer()
+	}
+	case Chan, Map, UnsafePointer: {
+		return uintptr(v.pointer())
+	}
+	case Func: {
+		var p = v.pointer()
 		// Non-nil func value points at data block.
 		// First word of data block is actual code.
-		if p != nil {
+		if (p != null) {
 			p = *(*unsafe.Pointer)(p)
 		}
 		return funcValuePC(uintptr(p))
-	case Slice:
+	}
+	case Slice: {
 		return uintptr((*unsafeheader.Slice)(v.ptr).Data)
-	case String:
+	}
+	case String: {
 		return uintptr((*unsafeheader.String)(v.ptr).Data)
+	}
 	}
 	panic(&ValueError{"reflect.Value.Pointer", v.kind()})
 }
+
+export Pointer
 
 // Recv receives and returns a value from the channel v.
 // It panics if v's Kind is not [Chan].
 // The receive blocks until a value is ready.
 // The boolean value ok is true if the value x corresponds to a send
 // on the channel, false if it is a zero value received because the channel is closed.
-func (v Value) Recv() (x Value, ok bool) {
+
+func (v: Value) Recv(): (x: Value, ok: boolean) {
 	v.mustBe(Chan)
 	v.mustBeExported()
 	return v.recv(false)
 }
 
+export Recv
+
 // internal recv, possibly non-blocking (nb).
 // v is known to be a channel.
-func (v Value) recv(nb bool) (val Value, ok bool) {
-	tt := (*chanType)(unsafe.Pointer(v.typ()))
-	if ChanDir(tt.Dir)&RecvDir == 0 {
+
+func (v: Value) recv(nb: boolean): (val: Value, ok: boolean) {
+	var tt = (*chanType)(unsafe.Pointer(v.typ()))
+	if (ChanDir(tt.Dir)&RecvDir == 0) {
 		panic("reflect: recv on send-only channel")
 	}
-	t := tt.Elem
-	val = Value{t, nil, flag(t.Kind())}
-	var p unsafe.Pointer
-	if !t.IsDirectIface() {
+	var t = tt.Elem
+	val = Value{t, null, flag(t.Kind())}
+	var p: unsafe.Pointer
+	if (!t.IsDirectIface()) {
 		p = unsafe_New(t)
 		val.ptr = p
 		val.flag |= flagIndir
 	} else {
 		p = unsafe.Pointer(&val.ptr)
 	}
-	selected, ok := chanrecv(v.pointer(), nb, p)
-	if !selected {
+	var selected: boolean
+	selected, ok = chanrecv(v.pointer(), nb, p)
+	if (!selected) {
 		val = Value{}
 	}
 	return
@@ -2115,23 +2508,27 @@ func (v Value) recv(nb bool) (val Value, ok bool) {
 // Send sends x on the channel v.
 // It panics if v's kind is not [Chan] or if x's type is not the same type as v's element type.
 // As in Gecko, x's value must be assignable to the channel's element type.
-func (v Value) Send(x Value) {
+
+func (v: Value) Send(x: Value) {
 	v.mustBe(Chan)
 	v.mustBeExported()
 	v.send(x, false)
 }
 
+export Send
+
 // internal send, possibly non-blocking.
 // v is known to be a channel.
-func (v Value) send(x Value, nb bool) (selected bool) {
-	tt := (*chanType)(unsafe.Pointer(v.typ()))
-	if ChanDir(tt.Dir)&SendDir == 0 {
+
+func (v: Value) send(x: Value, nb: boolean): (selected: boolean) {
+	var tt = (*chanType)(unsafe.Pointer(v.typ()))
+	if (ChanDir(tt.Dir)&SendDir == 0) {
 		panic("reflect: send on recv-only channel")
 	}
 	x.mustBeExported()
-	x = x.assignTo("reflect.Value.Send", tt.Elem, nil)
-	var p unsafe.Pointer
-	if x.flag&flagIndir != 0 {
+	x = x.assignTo("reflect.Value.Send", tt.Elem, null)
+	var p: unsafe.Pointer
+	if (x.flag&flagIndir != 0) {
 		p = x.ptr
 	} else {
 		p = unsafe.Pointer(&x.ptr)
@@ -2143,11 +2540,12 @@ func (v Value) send(x Value, nb bool) (selected bool) {
 // It panics if [Value.CanSet] returns false.
 // As in Gecko, x's value must be assignable to v's type and
 // must not be derived from an unexported field.
-func (v Value) Set(x Value) {
+
+func (v: Value) Set(x: Value) {
 	v.mustBeAssignable()
 	x.mustBeExported() // do not let unexported x leak
-	var target unsafe.Pointer
-	if v.kind() == Interface {
+	var target: unsafe.Pointer
+	if (v.kind() == Interface) {
 		// x.assignTo below uses target as a scratch space, which
 		// then will be assigned back to v in the code below.
 		// So it is a self-assignment, therefore does not cause
@@ -2156,298 +2554,360 @@ func (v Value) Set(x Value) {
 		target = abi.NoEscape(v.ptr)
 	}
 	x = x.assignTo("reflect.Set", v.typ(), target)
-	if x.flag&flagIndir != 0 {
-		if x.ptr == unsafe.Pointer(&zeroVal[0]) {
+	if (x.flag&flagIndir != 0) {
+		if (x.ptr == unsafe.Pointer(&zeroVal[0])) {
 			typedmemclr(v.typ(), v.ptr)
 		} else {
 			typedmemmove(v.typ(), v.ptr, x.ptr)
 		}
 	} else {
-		*(*unsafe.Pointer)(v.ptr) = x.ptr
+		(*(*unsafe.Pointer)(v.ptr)) = x.ptr
 	}
 }
 
+export Set
+
 // SetBool sets v's underlying value.
 // It panics if v's Kind is not [Bool] or if [Value.CanSet] returns false.
-func (v Value) SetBool(x bool) {
+
+func (v: Value) SetBool(x: boolean) {
 	v.mustBeAssignable()
 	v.mustBe(Bool)
-	*(*bool)(v.ptr) = x
+	(*(*boolean)(v.ptr)) = x
 }
+
+export SetBool
 
 // SetBytes sets v's underlying value.
 // It panics if v's underlying value is not a slice of bytes
 // or if [Value.CanSet] returns false.
-func (v Value) SetBytes(x []byte) {
+
+func (v: Value) SetBytes(x: []byte) {
 	v.mustBeAssignable()
 	v.mustBe(Slice)
-	if toRType(v.typ()).Elem().Kind() != Uint8 { // TODO add Elem method, fix mustBe(Slice) to return slice.
+	if (toRType(v.typ()).Elem().Kind() != Uint8) {
+		// TODO add Elem method, fix mustBe(Slice) to return slice.
 		panic("reflect.Value.SetBytes of non-byte slice")
 	}
-	*(*[]byte)(v.ptr) = x
+	(*(*[]byte)(v.ptr)) = x
 }
+
+export SetBytes
 
 // setRunes sets v's underlying value.
 // It panics if v's underlying value is not a slice of runes (int32s)
 // or if [Value.CanSet] returns false.
-func (v Value) setRunes(x []rune) {
+
+func (v: Value) setRunes(x: []rune) {
 	v.mustBeAssignable()
 	v.mustBe(Slice)
-	if v.typ().Elem().Kind() != abi.Int32 {
+	if (v.typ().Elem().Kind() != abi.Int32) {
 		panic("reflect.Value.setRunes of non-rune slice")
 	}
-	*(*[]rune)(v.ptr) = x
+	(*(*[]rune)(v.ptr)) = x
 }
 
 // SetComplex sets v's underlying value to x.
 // It panics if v's Kind is not [Complex64] or [Complex128],
 // or if [Value.CanSet] returns false.
-func (v Value) SetComplex(x complex128) {
+
+func (v: Value) SetComplex(x: complex128) {
 	v.mustBeAssignable()
-	switch k := v.kind(); k {
-	default:
+	var k = v.kind()
+	switch (k) {
+	default: {
 		panic(&ValueError{"reflect.Value.SetComplex", v.kind()})
-	case Complex64:
-		*(*complex64)(v.ptr) = complex64(x)
-	case Complex128:
-		*(*complex128)(v.ptr) = x
+	}
+	case Complex64: {
+		(*(*complex64)(v.ptr)) = complex64(x)
+	}
+	case Complex128: {
+		(*(*complex128)(v.ptr)) = x
+	}
 	}
 }
+
+export SetComplex
 
 // SetFloat sets v's underlying value to x.
 // It panics if v's Kind is not [Float32] or [Float64],
 // or if [Value.CanSet] returns false.
-func (v Value) SetFloat(x float64) {
+
+func (v: Value) SetFloat(x: float64) {
 	v.mustBeAssignable()
-	switch k := v.kind(); k {
-	default:
+	var k = v.kind()
+	switch (k) {
+	default: {
 		panic(&ValueError{"reflect.Value.SetFloat", v.kind()})
-	case Float32:
-		*(*float32)(v.ptr) = float32(x)
-	case Float64:
-		*(*float64)(v.ptr) = x
+	}
+	case Float32: {
+		(*(*float32)(v.ptr)) = float32(x)
+	}
+	case Float64: {
+		(*(*float64)(v.ptr)) = x
+	}
 	}
 }
+
+export SetFloat
 
 // SetInt sets v's underlying value to x.
 // It panics if v's Kind is not [Int], [Int8], [Int16], [Int32], or [Int64],
 // or if [Value.CanSet] returns false.
-func (v Value) SetInt(x int64) {
+
+func (v: Value) SetInt(x: int64) {
 	v.mustBeAssignable()
-	switch k := v.kind(); k {
-	default:
+	var k = v.kind()
+	switch (k) {
+	default: {
 		panic(&ValueError{"reflect.Value.SetInt", v.kind()})
-	case Int:
-		*(*int)(v.ptr) = int(x)
-	case Int8:
-		*(*int8)(v.ptr) = int8(x)
-	case Int16:
-		*(*int16)(v.ptr) = int16(x)
-	case Int32:
-		*(*int32)(v.ptr) = int32(x)
-	case Int64:
-		*(*int64)(v.ptr) = x
+	}
+	case Int: {
+		(*(*int)(v.ptr)) = int(x)
+	}
+	case Int8: {
+		(*(*int8)(v.ptr)) = int8(x)
+	}
+	case Int16: {
+		(*(*int16)(v.ptr)) = int16(x)
+	}
+	case Int32: {
+		(*(*int32)(v.ptr)) = int32(x)
+	}
+	case Int64: {
+		(*(*int64)(v.ptr)) = x
+	}
 	}
 }
+
+export SetInt
 
 // SetLen sets v's length to n.
 // It panics if v's Kind is not [Slice], or if n is negative or
 // greater than the capacity of the slice,
 // or if [Value.CanSet] returns false.
-func (v Value) SetLen(n int) {
+
+func (v: Value) SetLen(n: int) {
 	v.mustBeAssignable()
 	v.mustBe(Slice)
-	s := (*unsafeheader.Slice)(v.ptr)
-	if uint(n) > uint(s.Cap) {
+	var s = (*unsafeheader.Slice)(v.ptr)
+	if (uint(n) > uint(s.Cap)) {
 		panic("reflect: slice length out of range in SetLen")
 	}
 	s.Len = n
 }
 
+export SetLen
+
 // SetCap sets v's capacity to n.
 // It panics if v's Kind is not [Slice], or if n is smaller than the length or
 // greater than the capacity of the slice,
 // or if [Value.CanSet] returns false.
-func (v Value) SetCap(n int) {
+
+func (v: Value) SetCap(n: int) {
 	v.mustBeAssignable()
 	v.mustBe(Slice)
-	s := (*unsafeheader.Slice)(v.ptr)
-	if n < s.Len || n > s.Cap {
+	var s = (*unsafeheader.Slice)(v.ptr)
+	if (n < s.Len || n > s.Cap) {
 		panic("reflect: slice capacity out of range in SetCap")
 	}
 	s.Cap = n
 }
 
+export SetCap
+
 // SetUint sets v's underlying value to x.
 // It panics if v's Kind is not [Uint], [Uintptr], [Uint8], [Uint16], [Uint32], or [Uint64],
 // or if [Value.CanSet] returns false.
-func (v Value) SetUint(x uint64) {
+
+func (v: Value) SetUint(x: uint64) {
 	v.mustBeAssignable()
-	switch k := v.kind(); k {
-	default:
+	var k = v.kind()
+	switch (k) {
+	default: {
 		panic(&ValueError{"reflect.Value.SetUint", v.kind()})
-	case Uint:
-		*(*uint)(v.ptr) = uint(x)
-	case Uint8:
-		*(*uint8)(v.ptr) = uint8(x)
-	case Uint16:
-		*(*uint16)(v.ptr) = uint16(x)
-	case Uint32:
-		*(*uint32)(v.ptr) = uint32(x)
-	case Uint64:
-		*(*uint64)(v.ptr) = x
-	case Uintptr:
-		*(*uintptr)(v.ptr) = uintptr(x)
+	}
+	case Uint: {
+		(*(*uint)(v.ptr)) = uint(x)
+	}
+	case Uint8: {
+		(*(*uint8)(v.ptr)) = uint8(x)
+	}
+	case Uint16: {
+		(*(*uint16)(v.ptr)) = uint16(x)
+	}
+	case Uint32: {
+		(*(*uint32)(v.ptr)) = uint32(x)
+	}
+	case Uint64: {
+		(*(*uint64)(v.ptr)) = x
+	}
+	case Uintptr: {
+		(*(*uintptr)(v.ptr)) = uintptr(x)
+	}
 	}
 }
+
+export SetUint
 
 // SetPointer sets the [unsafe.Pointer] value v to x.
 // It panics if v's Kind is not [UnsafePointer]
 // or if [Value.CanSet] returns false.
-func (v Value) SetPointer(x unsafe.Pointer) {
+
+func (v: Value) SetPointer(x: unsafe.Pointer) {
 	v.mustBeAssignable()
 	v.mustBe(UnsafePointer)
-	*(*unsafe.Pointer)(v.ptr) = x
+	(*(*unsafe.Pointer)(v.ptr)) = x
 }
+
+export SetPointer
 
 // SetString sets v's underlying value to x.
 // It panics if v's Kind is not [String] or if [Value.CanSet] returns false.
-func (v Value) SetString(x string) {
+
+func (v: Value) SetString(x: string) {
 	v.mustBeAssignable()
 	v.mustBe(String)
-	*(*string)(v.ptr) = x
+	(*(*string)(v.ptr)) = x
 }
+
+export SetString
 
 // Slice returns v[i:j].
 // It panics if v's Kind is not [Array], [Slice] or [String], or if v is an unaddressable array,
 // or if the indexes are out of bounds.
-func (v Value) Slice(i, j int) Value {
-	var (
-		cap  int
-		typ  *sliceType
-		base unsafe.Pointer
-	)
-	switch kind := v.kind(); kind {
-	default:
-		panic(&ValueError{"reflect.Value.Slice", v.kind()})
 
-	case Array:
-		if v.flag&flagAddr == 0 {
+func (v: Value) Slice(i: int, j: int): Value {
+	var (
+		cap: int
+		typ: *SliceType
+		base: unsafe.Pointer
+	)
+	var kind = v.kind()
+	switch (kind) {
+	default: {
+		panic(&ValueError{"reflect.Value.Slice", v.kind()})
+	}
+	case Array: {
+		if (v.flag&flagAddr == 0) {
 			panic("reflect.Value.Slice: slice of unaddressable array")
 		}
-		tt := (*arrayType)(unsafe.Pointer(v.typ()))
+		var tt = (*arrayType)(unsafe.Pointer(v.typ()))
 		cap = int(tt.Len)
-		typ = (*sliceType)(unsafe.Pointer(tt.Slice))
+		typ = (*SliceType)(unsafe.Pointer(tt.Slice))
 		base = v.ptr
-
-	case Slice:
-		typ = (*sliceType)(unsafe.Pointer(v.typ()))
-		s := (*unsafeheader.Slice)(v.ptr)
+	}
+	case Slice: {
+		typ = (*SliceType)(unsafe.Pointer(v.typ()))
+		var s = (*unsafeheader.Slice)(v.ptr)
 		base = s.Data
 		cap = s.Cap
-
-	case String:
-		s := (*unsafeheader.String)(v.ptr)
-		if i < 0 || j < i || j > s.Len {
+	}
+	case String: {
+		var s = (*unsafeheader.String)(v.ptr)
+		if (i < 0 || j < i || j > s.Len) {
 			panic("reflect.Value.Slice: string slice index out of bounds")
 		}
-		var t unsafeheader.String
-		if i < s.Len {
+		var t: unsafeheader.String
+		if (i < s.Len) {
 			t = unsafeheader.String{Data: arrayAt(s.Data, i, 1, "i < s.Len"), Len: j - i}
 		}
 		return Value{v.typ(), unsafe.Pointer(&t), v.flag}
 	}
-
-	if i < 0 || j < i || j > cap {
+	}
+	if (i < 0 || j < i || j > cap) {
 		panic("reflect.Value.Slice: slice index out of bounds")
 	}
-
 	// Declare slice so that gc can see the base pointer in it.
-	var x []unsafe.Pointer
-
+	var x: []unsafe.Pointer
 	// Reinterpret as *unsafeheader.Slice to edit.
-	s := (*unsafeheader.Slice)(unsafe.Pointer(&x))
+	var s = (*unsafeheader.Slice)(unsafe.Pointer(&x))
 	s.Len = j - i
 	s.Cap = cap - i
-	if cap-i > 0 {
-		s.Data = arrayAt(base, i, typ.Elem.Size(), "i < cap")
+	if (cap-i > 0) {
+		s.Data = arrayAt(base, i, typ.SliceType.Elem.Size(), "i < cap")
 	} else {
 		// do not advance pointer, to avoid pointing beyond end of slice
 		s.Data = base
 	}
-
-	fl := v.flag.ro() | flagIndir | flag(Slice)
-	return Value{typ.Common(), unsafe.Pointer(&x), fl}
+	var fl = v.flag.ro() | flagIndir | flag(Slice)
+	return Value{&typ.SliceType.Type, unsafe.Pointer(&x), fl}
 }
+
+export Slice
 
 // Slice3 is the 3-index form of the slice operation: it returns v[i:j:k].
 // It panics if v's Kind is not [Array] or [Slice], or if v is an unaddressable array,
 // or if the indexes are out of bounds.
-func (v Value) Slice3(i, j, k int) Value {
-	var (
-		cap  int
-		typ  *sliceType
-		base unsafe.Pointer
-	)
-	switch kind := v.kind(); kind {
-	default:
-		panic(&ValueError{"reflect.Value.Slice3", v.kind()})
 
-	case Array:
-		if v.flag&flagAddr == 0 {
+func (v: Value) Slice3(i: int, j: int, k: int): Value {
+	var (
+		cap: int
+		typ: *SliceType
+		base: unsafe.Pointer
+	)
+	var kind = v.kind()
+	switch (kind) {
+	default: {
+		panic(&ValueError{"reflect.Value.Slice3", v.kind()})
+	}
+	case Array: {
+		if (v.flag&flagAddr == 0) {
 			panic("reflect.Value.Slice3: slice of unaddressable array")
 		}
-		tt := (*arrayType)(unsafe.Pointer(v.typ()))
+		var tt = (*arrayType)(unsafe.Pointer(v.typ()))
 		cap = int(tt.Len)
-		typ = (*sliceType)(unsafe.Pointer(tt.Slice))
+		typ = (*SliceType)(unsafe.Pointer(tt.Slice))
 		base = v.ptr
-
-	case Slice:
-		typ = (*sliceType)(unsafe.Pointer(v.typ()))
-		s := (*unsafeheader.Slice)(v.ptr)
+	}
+	case Slice: {
+		typ = (*SliceType)(unsafe.Pointer(v.typ()))
+		var s = (*unsafeheader.Slice)(v.ptr)
 		base = s.Data
 		cap = s.Cap
 	}
-
-	if i < 0 || j < i || k < j || k > cap {
+	}
+	if (i < 0 || j < i || k < j || k > cap) {
 		panic("reflect.Value.Slice3: slice index out of bounds")
 	}
-
 	// Declare slice so that the garbage collector
 	// can see the base pointer in it.
-	var x []unsafe.Pointer
-
+	var x: []unsafe.Pointer
 	// Reinterpret as *unsafeheader.Slice to edit.
-	s := (*unsafeheader.Slice)(unsafe.Pointer(&x))
+	var s = (*unsafeheader.Slice)(unsafe.Pointer(&x))
 	s.Len = j - i
 	s.Cap = k - i
-	if k-i > 0 {
-		s.Data = arrayAt(base, i, typ.Elem.Size(), "i < k <= cap")
+	if (k-i > 0) {
+		s.Data = arrayAt(base, i, typ.SliceType.Elem.Size(), "i < k <= cap")
 	} else {
 		// do not advance pointer, to avoid pointing beyond end of slice
 		s.Data = base
 	}
-
-	fl := v.flag.ro() | flagIndir | flag(Slice)
-	return Value{typ.Common(), unsafe.Pointer(&x), fl}
+	var fl = v.flag.ro() | flagIndir | flag(Slice)
+	return Value{&typ.SliceType.Type, unsafe.Pointer(&x), fl}
 }
+
+export Slice3
 
 // String returns the string v's underlying value, as a string.
 // String is a special case because of Gecko's String method convention.
 // Unlike the other getters, it does not panic if v's Kind is not [String].
-// Instead, it returns a string of the form "<T value>" where T is v's type.
+// Instead, it returns a string of the form "<T Value>" where T is v's type.
 // The fmt package treats Values specially. It does not call their String
 // method implicitly but instead prints the concrete values they hold.
-func (v Value) String() string {
+
+func (v: Value) String(): string {
 	// stringNonString is split out to keep String inlineable for string kinds.
-	if v.kind() == String {
+	if (v.kind() == String) {
 		return *(*string)(v.ptr)
 	}
 	return v.stringNonString()
 }
 
-func (v Value) stringNonString() string {
-	if v.kind() == Invalid {
+export String
+
+func (v: Value) stringNonString(): string {
+	if (v.kind() == Invalid) {
 		return "<invalid Value>"
 	}
 	// If you call String on a reflect.Value of other type, it's better to
@@ -2460,68 +2920,91 @@ func (v Value) stringNonString() string {
 // If the receive delivers a value, x is the transferred value and ok is true.
 // If the receive cannot finish without blocking, x is the zero Value and ok is false.
 // If the channel is closed, x is the zero value for the channel's element type and ok is false.
-func (v Value) TryRecv() (x Value, ok bool) {
+
+func (v: Value) TryRecv(): (x: Value, ok: boolean) {
 	v.mustBe(Chan)
 	v.mustBeExported()
 	return v.recv(true)
 }
 
+export TryRecv
+
 // TrySend attempts to send x on the channel v but will not block.
 // It panics if v's Kind is not [Chan].
 // It reports whether the value was sent.
 // As in Gecko, x's value must be assignable to the channel's element type.
-func (v Value) TrySend(x Value) bool {
+
+func (v: Value) TrySend(x: Value): boolean {
 	v.mustBe(Chan)
 	v.mustBeExported()
 	return v.send(x, true)
 }
 
+export TrySend
+
 // Type returns v's type.
-func (v Value) Type() Type {
-	if v.flag == 0 {
+
+func (v: Value) Type(): Type {
+	if (v.flag == 0) {
 		panic(&ValueError{"reflect.Value.Type", Invalid})
 	}
-	return (*rtype)(abi.NoEscape(unsafe.Pointer(v.typ_))) // inline of toRType(v.typ()), for own inlining in inline test
+	return (*Rtype)(abi.NoEscape(unsafe.Pointer(v.typ_))) // inline of toRType(v.typ()), for own inlining in inline test
 }
 
-func (v Value) abiType() *abi.Type {
-	if v.flag == 0 {
+export Type
+
+func (v: Value) abiType(): *abi.Type {
+	if (v.flag == 0) {
 		panic(&ValueError{"reflect.Value.Type", Invalid})
 	}
 	return v.typ()
 }
 
 // CanUint reports whether [Value.Uint] can be used without panicking.
-func (v Value) CanUint() bool {
-	switch v.kind() {
-	case Uint, Uint8, Uint16, Uint32, Uint64, Uintptr:
+
+func (v: Value) CanUint(): boolean {
+	switch (v.kind()) {
+	case Uint, Uint8, Uint16, Uint32, Uint64, Uintptr: {
 		return true
-	default:
+	}
+	default: {
 		return false
+	}
 	}
 }
 
+export CanUint
+
 // Uint returns v's underlying value, as a uint64.
 // It panics if v's Kind is not [Uint], [Uintptr], [Uint8], [Uint16], [Uint32], or [Uint64].
-func (v Value) Uint() uint64 {
-	k := v.kind()
-	p := v.ptr
-	switch k {
-	case Uint:
+
+func (v: Value) Uint(): uint64 {
+	var k = v.kind()
+	var p = v.ptr
+	switch (k) {
+	case Uint: {
 		return uint64(*(*uint)(p))
-	case Uint8:
+	}
+	case Uint8: {
 		return uint64(*(*uint8)(p))
-	case Uint16:
+	}
+	case Uint16: {
 		return uint64(*(*uint16)(p))
-	case Uint32:
+	}
+	case Uint32: {
 		return uint64(*(*uint32)(p))
-	case Uint64:
+	}
+	case Uint64: {
 		return *(*uint64)(p)
-	case Uintptr:
+	}
+	case Uintptr: {
 		return uint64(*(*uintptr)(p))
+	}
 	}
 	panic(&ValueError{"reflect.Value.Uint", v.kind()})
 }
+
+export Uint
 
 //go:nocheckptr
 // This prevents inlining Value.UnsafeAddr when -d=checkptr is enabled,
@@ -2532,17 +3015,20 @@ func (v Value) Uint() uint64 {
 // It panics if v is not addressable.
 //
 // It's preferred to use uintptr(Value.Addr().UnsafePointer()) to get the equivalent result.
-func (v Value) UnsafeAddr() uintptr {
-	if v.typ() == nil {
+
+func (v: Value) UnsafeAddr(): uintptr {
+	if (v.typ() == null) {
 		panic(&ValueError{"reflect.Value.UnsafeAddr", Invalid})
 	}
-	if v.flag&flagAddr == 0 {
+	if (v.flag&flagAddr == 0) {
 		panic("reflect.Value.UnsafeAddr of unaddressable value")
 	}
 	// The compiler loses track as it converts to uintptr. Force escape.
 	escapes(v.ptr)
 	return uintptr(v.ptr)
 }
+
+export UnsafeAddr
 
 // UnsafePointer returns v's value as a [unsafe.Pointer].
 // It panics if v's Kind is not [Chan], [Func], [Map], [Pointer], [Slice], [String] or [UnsafePointer].
@@ -2558,36 +3044,47 @@ func (v Value) UnsafeAddr() uintptr {
 //
 // If v's Kind is [String], the returned pointer is to the first
 // element of the underlying bytes of string.
-func (v Value) UnsafePointer() unsafe.Pointer {
-	k := v.kind()
-	switch k {
-	case Pointer:
-		if !v.typ().Pointers() {
+
+func (v: Value) UnsafePointer(): unsafe.Pointer {
+	var k = v.kind()
+	switch (k) {
+	case Pointer: {
+		if (!v.typ().Pointers()) {
 			// Since it is a not-in-heap pointer, all pointers to the heap are
 			// forbidden! See comment in Value.Elem and issue #48399.
-			if !verifyNotInHeapPtr(*(*uintptr)(v.ptr)) {
+			if (!verifyNotInHeapPtr(*(*uintptr)(v.ptr))) {
 				panic("reflect: reflect.Value.UnsafePointer on an invalid notinheap pointer")
 			}
 			return *(*unsafe.Pointer)(v.ptr)
 		}
-		fallthrough
-	case Chan, Map, UnsafePointer:
+		// Migration note: fallthrough has no native Gecko
+		// spelling, so the Chan/Map/UnsafePointer return below
+		// is duplicated here.
 		return v.pointer()
-	case Func:
-		p := v.pointer()
+	}
+	case Chan, Map, UnsafePointer: {
+		return v.pointer()
+	}
+	case Func: {
+		var p = v.pointer()
 		// Non-nil func value points at data block.
 		// First word of data block is actual code.
-		if p != nil {
+		if (p != null) {
 			p = *(*unsafe.Pointer)(p)
 		}
 		return unsafe.Pointer(funcValuePC(uintptr(p)))
-	case Slice:
+	}
+	case Slice: {
 		return (*unsafeheader.Slice)(v.ptr).Data
-	case String:
+	}
+	case String: {
 		return (*unsafeheader.String)(v.ptr).Data
+	}
 	}
 	panic(&ValueError{"reflect.Value.UnsafePointer", v.kind()})
 }
+
+export UnsafePointer
 
 // Fields returns an iterator over each [StructField] of v along with its [Value].
 //
@@ -2595,19 +3092,24 @@ func (v Value) UnsafePointer() unsafe.Pointer {
 // for each index i in the range [0, NumField()).
 //
 // It panics if v's Kind is not Struct.
-func (v Value) Fields() iter.Seq2[StructField, Value] {
-	t := v.Type()
-	if t.Kind() != Struct {
+
+func (v: Value) Fields(): iter.Seq2[StructField, Value] {
+	var t = v.Type()
+	if (t.Kind() != Struct) {
 		panic("reflect: Fields of non-struct type " + t.String())
 	}
-	return func(yield func(StructField, Value) bool) {
-		for i := range v.NumField() {
-			if !yield(t.Field(i), v.Field(i)) {
+	return func(yield: func(field: StructField, value: Value): boolean) {
+		var i: int
+		var numField = v.NumField()
+		for (i = 0; i < numField; i++) {
+			if (!yield(t.Field(i), v.Field(i))) {
 				return
 			}
 		}
 	}
 }
+
+export Fields
 
 // Methods returns an iterator over each [Method] of v along with the corresponding
 // method [Value]; this is a function with v bound as the receiver. As such, the
@@ -2620,17 +3122,21 @@ func (v Value) Fields() iter.Seq2[StructField, Value] {
 //
 // Calling this method will force the linker to retain all exported methods in all packages.
 // This may make the executable binary larger but will not affect execution time.
-func (v Value) Methods() iter.Seq2[Method, Value] {
-	rtype := v.Type()
-	n := v.NumMethod()
-	return func(yield func(Method, Value) bool) {
-		for i := range n {
-			if !yield(rtype.Method(i), v.Method(i)) {
+
+func (v: Value) Methods(): iter.Seq2[Method, Value] {
+	var typ = v.Type()
+	var n = v.NumMethod()
+	return func(yield: func(method: Method, value: Value): boolean) {
+		var i: int
+		for (i = 0; i < n; i++) {
+			if (!yield(typ.Method(i), v.Method(i))) {
 				return
 			}
 		}
 	}
 }
+
+export Methods
 
 // StringHeader is the runtime representation of a string.
 // It cannot be used safely or portably and its representation may
@@ -2640,10 +3146,13 @@ func (v Value) Methods() iter.Seq2[Method, Value] {
 // a separate, correctly typed pointer to the underlying data.
 //
 // Deprecated: Use unsafe.String or unsafe.StringData instead.
-type StringHeader struct {
-	Data uintptr
-	Len  int
+
+interface StringHeader {
+	Data: uintptr
+	Len: int
 }
+
+export StringHeader
 
 // SliceHeader is the runtime representation of a slice.
 // It cannot be used safely or portably and its representation may
@@ -2653,14 +3162,17 @@ type StringHeader struct {
 // a separate, correctly typed pointer to the underlying data.
 //
 // Deprecated: Use unsafe.Slice or unsafe.SliceData instead.
-type SliceHeader struct {
-	Data uintptr
-	Len  int
-	Cap  int
+
+interface SliceHeader {
+	Data: uintptr
+	Len: int
+	Cap: int
 }
 
-func typesMustMatch(what string, t1, t2 Type) {
-	if t1 != t2 {
+export SliceHeader
+
+func typesMustMatch(what: string, t1: Type, t2: Type) {
+	if (t1 != t2) {
 		panic(what + ": " + t1.String() + " != " + t2.String())
 	}
 }
@@ -2672,7 +3184,8 @@ func typesMustMatch(what string, t1, t2 Type) {
 // because then the result will point outside the array.
 // whySafe must explain why i < len. (Passing "i < len" is fine;
 // the benefit is to surface this assumption at the call site.)
-func arrayAt(p unsafe.Pointer, i int, eltSize uintptr, whySafe string) unsafe.Pointer {
+
+func arrayAt(p: unsafe.Pointer, i: int, eltSize: uintptr, whySafe: string): unsafe.Pointer {
 	return add(p, uintptr(i)*eltSize, "i < len")
 }
 
@@ -2682,23 +3195,31 @@ func arrayAt(p unsafe.Pointer, i int, eltSize uintptr, whySafe string) unsafe.Po
 //
 // It panics if v's Kind is not a [Slice], or if n is negative or too large to
 // allocate the memory, or if [Value.CanSet] returns false.
-func (v Value) Grow(n int) {
+
+func (v: Value) Grow(n: int) {
 	v.mustBeAssignable()
 	v.mustBe(Slice)
 	v.grow(n)
 }
 
+export Grow
+
 // grow is identical to Grow but does not check for assignability.
-func (v Value) grow(n int) {
-	p := (*unsafeheader.Slice)(v.ptr)
-	switch {
-	case n < 0:
+
+func (v: Value) grow(n: int) {
+	var p = (*unsafeheader.Slice)(v.ptr)
+	switch () {
+	case n < 0: {
 		panic("reflect.Value.Grow: negative len")
-	case p.Len+n < 0:
+	}
+	case p.Len+n < 0: {
 		panic("reflect.Value.Grow: slice overflow")
-	case p.Len+n > p.Cap:
-		t := v.typ().Elem()
-		*p = growslice(t, *p, n)
+	}
+	case p.Len+n > p.Cap: {
+		var t = v.typ().Elem()
+		mustBeAllocatable("Grow of slice of type", t)
+		(*p) = growslice(t, *p, n)
+	}
 	}
 }
 
@@ -2708,16 +3229,15 @@ func (v Value) grow(n int) {
 // does not change the length of the slice in place,
 // extendSlice returns a new slice value with the length
 // incremented by the number of specified elements.
-func (v Value) extendSlice(n int) Value {
+
+func (v: Value) extendSlice(n: int): Value {
 	v.mustBeExported()
 	v.mustBe(Slice)
-
 	// Shallow copy the slice header to avoid mutating the source slice.
-	sh := *(*unsafeheader.Slice)(v.ptr)
-	s := &sh
+	var sh = *(*unsafeheader.Slice)(v.ptr)
+	var s = &sh
 	v.ptr = unsafe.Pointer(s)
 	v.flag = flagIndir | flag(Slice) // equivalent flag to MakeSlice
-
 	v.grow(n) // fine to treat as assignable since we allocate a new slice header
 	s.Len += n
 	return v
@@ -2726,43 +3246,57 @@ func (v Value) extendSlice(n int) Value {
 // Clear clears the contents of a map or zeros the contents of a slice.
 //
 // It panics if v's Kind is not [Map] or [Slice].
-func (v Value) Clear() {
-	switch v.Kind() {
-	case Slice:
-		sh := *(*unsafeheader.Slice)(v.ptr)
-		st := (*sliceType)(unsafe.Pointer(v.typ()))
-		typedarrayclear(st.Elem, sh.Data, sh.Len)
-	case Map:
+
+func (v: Value) Clear() {
+	switch (v.Kind()) {
+	case Slice: {
+		var sh = *(*unsafeheader.Slice)(v.ptr)
+		var st = (*SliceType)(unsafe.Pointer(v.typ()))
+		typedarrayclear(st.SliceType.Elem, sh.Data, sh.Len)
+	}
+	case Map: {
 		mapclear(v.typ(), v.pointer())
-	default:
+	}
+	default: {
 		panic(&ValueError{"reflect.Value.Clear", v.Kind()})
+	}
 	}
 }
 
+export Clear
+
 // Append appends the values x to a slice s and returns the resulting slice.
 // As in Gecko, each x's value must be assignable to the slice's element type.
-func Append(s Value, x ...Value) Value {
+
+func Append(s: Value, x: ...Value): Value {
 	s.mustBe(Slice)
-	n := s.Len()
+	var n = s.Len()
 	s = s.extendSlice(len(x))
-	for i, v := range x {
+	var i: int
+	var v: Value
+	for (i, v = range x) {
 		s.Index(n + i).Set(v)
 	}
 	return s
 }
 
+export Append
+
 // AppendSlice appends a slice t to a slice s and returns the resulting slice.
 // The slices s and t must have the same element type.
-func AppendSlice(s, t Value) Value {
+
+func AppendSlice(s: Value, t: Value): Value {
 	s.mustBe(Slice)
 	t.mustBe(Slice)
 	typesMustMatch("reflect.AppendSlice", s.Type().Elem(), t.Type().Elem())
-	ns := s.Len()
-	nt := t.Len()
+	var ns = s.Len()
+	var nt = t.Len()
 	s = s.extendSlice(nt)
 	Copy(s.Slice(ns, ns+nt), t)
 	return s
 }
+
+export AppendSlice
 
 // Copy copies the contents of src into dst until either
 // dst has been filled or src has been exhausted.
@@ -2772,89 +3306,103 @@ func AppendSlice(s, t Value) Value {
 // It dst is an [Array], it panics if [Value.CanSet] returns false.
 //
 // As a special case, src can have kind [String] if the element type of dst is kind [Uint8].
-func Copy(dst, src Value) int {
-	dk := dst.kind()
-	if dk != Array && dk != Slice {
+
+func Copy(dst: Value, src: Value): int {
+	var dk = dst.kind()
+	if (dk != Array && dk != Slice) {
 		panic(&ValueError{"reflect.Copy", dk})
 	}
-	if dk == Array {
+	if (dk == Array) {
 		dst.mustBeAssignable()
 	}
 	dst.mustBeExported()
-
-	sk := src.kind()
-	var stringCopy bool
-	if sk != Array && sk != Slice {
+	var sk = src.kind()
+	var stringCopy: boolean
+	if (sk != Array && sk != Slice) {
 		stringCopy = sk == String && dst.typ().Elem().Kind() == abi.Uint8
-		if !stringCopy {
+		if (!stringCopy) {
 			panic(&ValueError{"reflect.Copy", sk})
 		}
 	}
 	src.mustBeExported()
-
-	de := dst.typ().Elem()
-	if !stringCopy {
-		se := src.typ().Elem()
+	var de = dst.typ().Elem()
+	if (!stringCopy) {
+		var se = src.typ().Elem()
 		typesMustMatch("reflect.Copy", toType(de), toType(se))
 	}
-
-	var ds, ss unsafeheader.Slice
-	if dk == Array {
+	var ds: unsafeheader.Slice
+	var ss: unsafeheader.Slice
+	if (dk == Array) {
 		ds.Data = dst.ptr
 		ds.Len = dst.Len()
 		ds.Cap = ds.Len
 	} else {
 		ds = *(*unsafeheader.Slice)(dst.ptr)
 	}
-	if sk == Array {
+	if (sk == Array) {
 		ss.Data = src.ptr
 		ss.Len = src.Len()
 		ss.Cap = ss.Len
-	} else if sk == Slice {
+	} else if (sk == Slice) {
 		ss = *(*unsafeheader.Slice)(src.ptr)
 	} else {
-		sh := *(*unsafeheader.String)(src.ptr)
+		var sh = *(*unsafeheader.String)(src.ptr)
 		ss.Data = sh.Data
 		ss.Len = sh.Len
 		ss.Cap = sh.Len
 	}
-
 	return typedslicecopy(de.Common(), ds, ss)
 }
 
-// A runtimeSelect is a single case passed to rselect.
+export Copy
+
+// A RuntimeSelect is a single case passed to rselect.
 // This must match ../runtime/select.gk:/runtimeSelect
-type runtimeSelect struct {
-	dir SelectDir      // SelectSend, SelectRecv or SelectDefault
-	typ *rtype         // channel type
-	ch  unsafe.Pointer // channel
-	val unsafe.Pointer // ptr to data (SendDir) or ptr to receive buffer (RecvDir)
+//
+// Migration note: shape name is PascalCase; without an export it
+// lowers to the unexported runtimeSelect type, with the same
+// field order and layout the runtime reads.
+
+interface RuntimeSelect {
+	dir: SelectDir      // SelectSend, SelectRecv or SelectDefault
+	typ: *Rtype         // channel type
+	ch: unsafe.Pointer  // channel
+	val: unsafe.Pointer // ptr to data (SendDir) or ptr to receive buffer (RecvDir)
 }
 
 // rselect runs a select. It returns the index of the chosen case.
 // If the case was a receive, val is filled in with the received value.
-// The conventional OK bool indicates whether the receive corresponds
+// The conventional OK boolean indicates whether the receive corresponds
 // to a sent value.
 //
-// rselect generally doesn't escape the runtimeSelect slice, except
+// rselect generally doesn't escape the RuntimeSelect slice, except
 // that for the send case the value to send needs to escape. We don't
 // have a way to represent that in the function signature. So we handle
 // that with a forced escape in function Select.
 //
 //go:noescape
-func rselect([]runtimeSelect) (chosen int, recvOK bool)
+
+func rselect(cases: []RuntimeSelect): (chosen: int, recvOK: boolean);
 
 // A SelectDir describes the communication direction of a select case.
-type SelectDir int
+type SelectDir (int)
+
+export SelectDir
 
 // NOTE: These values must match ../runtime/select.gk:/selectDir.
 
 const (
-	_             SelectDir = iota
-	SelectSend              // case Chan <- Send
-	SelectRecv              // case <-Chan:
-	SelectDefault           // default
+	_: SelectDir = iota
+	SelectSend    // case Chan <- Send
+	SelectRecv    // case <-Chan:
+	SelectDefault // default
 )
+
+export SelectSend
+
+export SelectRecv
+
+export SelectDefault
 
 // A SelectCase describes a single case in a select operation.
 // The kind of case depends on Dir, the communication direction.
@@ -2872,11 +3420,13 @@ const (
 // Normally Chan's underlying value must be a channel and Send must be a zero Value.
 // If Chan is a zero Value, then the case is ignored, but Send must still be a zero Value.
 // When a receive operation is selected, the received Value is returned by Select.
-type SelectCase struct {
-	Dir  SelectDir // direction of case
-	Chan Value     // channel to use (for send or receive)
-	Send Value     // value to send (for send)
+interface SelectCase {
+	Dir: SelectDir // direction of case
+	Chan: Value    // channel to use (for send or receive)
+	Send: Value    // value to send (for send)
 }
+
+export SelectCase
 
 // stackAllocSelectCases represents the length of a slice that we
 // pre-allocate in [Select] to avoid heap allocations.
@@ -2890,7 +3440,8 @@ const stackAllocSelectCases = 4
 // boolean indicating whether the value corresponds to a send on the channel
 // (as opposed to a zero value received because the channel is closed).
 // Select supports a maximum of 65536 cases.
-func Select(cases []SelectCase) (chosen int, recv Value, recvOK bool) {
+
+func Select(cases: []SelectCase): (chosen: int, recv: Value, recvOK: boolean) {
 	// This function is specially designed to be inlined, such that when called as:
 	//
 	// Select([]SelectCase{})
@@ -2903,69 +3454,70 @@ func Select(cases []SelectCase) (chosen int, recv Value, recvOK bool) {
 	// cannot be infered at compile-time, thus in [select0] we allocate a
 	// [stackAllocSelectCases]-length slice, which will avoid memory allocations
 	// when the len(cases) <= stackAllocSelectCases and len(cases) is not compile-known.
-
-	var runcases []runtimeSelect
-	if len(cases) > stackAllocSelectCases {
-		runcases = make([]runtimeSelect, len(cases))
+	var runcases: []RuntimeSelect
+	if (len(cases) > stackAllocSelectCases) {
+		runcases = make([]RuntimeSelect, len(cases))
 	}
 	chosen, recv, recvOK = select0(cases, runcases)
 	return
 }
 
-func select0(cases []SelectCase, runcases []runtimeSelect) (chosen int, recv Value, recvOK bool) {
-	if len(cases) > 65536 {
+export Select
+
+func select0(cases: []SelectCase, runcases: []RuntimeSelect): (chosen: int, recv: Value, recvOK: boolean) {
+	if (len(cases) > 65536) {
 		panic("reflect.Select: too many cases (max 65536)")
 	}
-
 	// See [Select] for more details on this.
-	if runcases == nil {
-		runcases = make([]runtimeSelect, len(cases), stackAllocSelectCases)
+	if (runcases == null) {
+		runcases = make([]RuntimeSelect, len(cases), stackAllocSelectCases)
 	}
-
-	haveDefault := false
-
+	var haveDefault = false
 	// NOTE: Do not trust that caller is not modifying cases data underfoot.
 	// The range is safe because the caller cannot modify our copy of the len
 	// and each iteration makes its own copy of the value c.
-	for i, c := range cases {
-		rc := &runcases[i]
+	var i: int
+	var c: SelectCase
+	for (i, c = range cases) {
+		var rc = &runcases[i]
 		rc.dir = c.Dir
-		switch c.Dir {
-		default:
+		switch (c.Dir) {
+		default: {
 			panic("reflect.Select: invalid Dir")
-
-		case SelectDefault: // default
-			if haveDefault {
+		}
+		case SelectDefault: {
+			// default
+			if (haveDefault) {
 				panic("reflect.Select: multiple default cases")
 			}
 			haveDefault = true
-			if c.Chan.IsValid() {
+			if (c.Chan.IsValid()) {
 				panic("reflect.Select: default case has Chan value")
 			}
-			if c.Send.IsValid() {
+			if (c.Send.IsValid()) {
 				panic("reflect.Select: default case has Send value")
 			}
-
-		case SelectSend:
-			ch := c.Chan
-			if !ch.IsValid() {
+		}
+		case SelectSend: {
+			var ch = c.Chan
+			if (!ch.IsValid()) {
 				break
 			}
 			ch.mustBe(Chan)
 			ch.mustBeExported()
-			tt := (*chanType)(unsafe.Pointer(ch.typ()))
-			if ChanDir(tt.Dir)&SendDir == 0 {
+			var tt = (*chanType)(unsafe.Pointer(ch.typ()))
+			if (ChanDir(tt.Dir)&SendDir == 0) {
 				panic("reflect.Select: SendDir case using recv-only channel")
 			}
 			rc.ch = ch.pointer()
 			rc.typ = toRType(&tt.Type)
-			v := c.Send
-			if !v.IsValid() {
+			var v = c.Send
+			if (!v.IsValid()) {
 				panic("reflect.Select: SendDir case missing Send value")
 			}
 			v.mustBeExported()
-			v = v.assignTo("reflect.Select", tt.Elem, nil)
-			if v.flag&flagIndir != 0 {
+			v = v.assignTo("reflect.Select", tt.Elem, null)
+			if (v.flag&flagIndir != 0) {
 				rc.val = v.ptr
 			} else {
 				rc.val = unsafe.Pointer(&v.ptr)
@@ -2973,34 +3525,34 @@ func select0(cases []SelectCase, runcases []runtimeSelect) (chosen int, recv Val
 			// The value to send needs to escape. See the comment at rselect for
 			// why we need forced escape.
 			escapes(rc.val)
-
-		case SelectRecv:
-			if c.Send.IsValid() {
+		}
+		case SelectRecv: {
+			if (c.Send.IsValid()) {
 				panic("reflect.Select: RecvDir case has Send value")
 			}
-			ch := c.Chan
-			if !ch.IsValid() {
+			var ch = c.Chan
+			if (!ch.IsValid()) {
 				break
 			}
 			ch.mustBe(Chan)
 			ch.mustBeExported()
-			tt := (*chanType)(unsafe.Pointer(ch.typ()))
-			if ChanDir(tt.Dir)&RecvDir == 0 {
+			var tt = (*chanType)(unsafe.Pointer(ch.typ()))
+			if (ChanDir(tt.Dir)&RecvDir == 0) {
 				panic("reflect.Select: RecvDir case using send-only channel")
 			}
 			rc.ch = ch.pointer()
 			rc.typ = toRType(&tt.Type)
 			rc.val = unsafe_New(tt.Elem)
 		}
+		}
 	}
-
 	chosen, recvOK = rselect(runcases)
-	if runcases[chosen].dir == SelectRecv {
-		tt := (*chanType)(unsafe.Pointer(runcases[chosen].typ))
-		t := tt.Elem
-		p := runcases[chosen].val
-		fl := flag(t.Kind())
-		if !t.IsDirectIface() {
+	if (runcases[chosen].dir == SelectRecv) {
+		var tt = (*chanType)(unsafe.Pointer(runcases[chosen].typ))
+		var t = tt.Elem
+		var p = runcases[chosen].val
+		var fl = flag(t.Kind())
+		if (!t.IsDirectIface()) {
 			recv = Value{t, p, fl | flagIndir}
 		} else {
 			recv = Value{t, *(*unsafe.Pointer)(p), fl}
@@ -3016,179 +3568,252 @@ func select0(cases []SelectCase, runcases []runtimeSelect) (chosen int, recv Val
 // implemented in package runtime
 
 //go:noescape
-func unsafe_New(*abi.Type) unsafe.Pointer
+
+func unsafe_New(typ: *abi.Type): unsafe.Pointer;
 
 //go:noescape
-func unsafe_NewArray(*abi.Type, int) unsafe.Pointer
+func unsafe_NewArray(typ: *abi.Type, n: int): unsafe.Pointer;
 
 // MakeSlice creates a new zero-initialized slice value
 // for the specified slice type, length, and capacity.
-func MakeSlice(typ Type, len, cap int) Value {
+func MakeSlice(typ: Type, len: int, cap: int): Value {
 	typ = toType(typ.common())
-	if typ.Kind() != Slice {
+	if (typ.Kind() != Slice) {
 		panic("reflect.MakeSlice of non-slice type")
 	}
-	if len < 0 {
+	if (len < 0) {
 		panic("reflect.MakeSlice: negative len")
 	}
-	if cap < 0 {
+	if (cap < 0) {
 		panic("reflect.MakeSlice: negative cap")
 	}
-	if len > cap {
+	if (len > cap) {
 		panic("reflect.MakeSlice: len > cap")
 	}
-
-	s := unsafeheader.Slice{Data: unsafe_NewArray(&(typ.Elem().(*rtype).t), cap), Len: len, Cap: cap}
-	return Value{&typ.(*rtype).t, unsafe.Pointer(&s), flagIndir | flag(Slice)}
+	var et = &(typ.Elem().(*Rtype).t)
+	if (cap > 0) {
+		// A slice with no capacity has no backing array, so making
+		// one allocates no value of the element type and is allowed
+		// whatever that type is. Code that handles slices of any
+		// type makes such empty slices.
+		mustBeAllocatable("MakeSlice of slice of type", et)
+	}
+	var s = unsafeheader.Slice{Data: unsafe_NewArray(et, cap), Len: len, Cap: cap}
+	return Value{&typ.(*Rtype).t, unsafe.Pointer(&s), flagIndir | flag(Slice)}
 }
+
+export MakeSlice
 
 // SliceAt returns a [Value] representing a slice whose underlying
 // data starts at p, with length and capacity equal to n.
 //
 // This is like [unsafe.Slice].
-func SliceAt(typ Type, p unsafe.Pointer, n int) Value {
+
+func SliceAt(typ: Type, p: unsafe.Pointer, n: int): Value {
 	unsafeslice(typ.common(), p, n)
-	s := unsafeheader.Slice{Data: p, Len: n, Cap: n}
+	var s = unsafeheader.Slice{Data: p, Len: n, Cap: n}
 	return Value{SliceOf(typ).common(), unsafe.Pointer(&s), flagIndir | flag(Slice)}
 }
 
+export SliceAt
+
 // MakeChan creates a new channel with the specified type and buffer size.
-func MakeChan(typ Type, buffer int) Value {
+
+func MakeChan(typ: Type, buffer: int): Value {
 	typ = toType(typ.common())
-	if typ.Kind() != Chan {
+	if (typ.Kind() != Chan) {
 		panic("reflect.MakeChan of non-chan type")
 	}
-	if buffer < 0 {
+	if (buffer < 0) {
 		panic("reflect.MakeChan: negative buffer size")
 	}
-	if typ.ChanDir() != BothDir {
+	if (typ.ChanDir() != BothDir) {
 		panic("reflect.MakeChan: unidirectional channel type")
 	}
-	t := typ.common()
-	ch := makechan(t, buffer)
+	var t = typ.common()
+	var ch = makechan(t, buffer)
 	return Value{t, ch, flag(Chan)}
 }
 
+export MakeChan
+
 // MakeMap creates a new map with the specified type.
-func MakeMap(typ Type) Value {
+
+func MakeMap(typ: Type): Value {
 	return MakeMapWithSize(typ, 0)
 }
 
+export MakeMap
+
 // MakeMapWithSize creates a new map with the specified type
 // and initial space for approximately n elements.
-func MakeMapWithSize(typ Type, n int) Value {
+
+func MakeMapWithSize(typ: Type, n: int): Value {
 	typ = toType(typ.common())
-	if typ.Kind() != Map {
+	if (typ.Kind() != Map) {
 		panic("reflect.MakeMapWithSize of non-map type")
 	}
-	t := typ.common()
-	m := makemap(t, n)
+	var t = typ.common()
+	var m = makemap(t, n)
 	return Value{t, m, flag(Map)}
 }
+
+export MakeMapWithSize
 
 // Indirect returns the value that v points to.
 // If v is a nil pointer, Indirect returns a zero Value.
 // If v is not a pointer, Indirect returns v.
-func Indirect(v Value) Value {
-	if v.Kind() != Pointer {
+
+func Indirect(v: Value): Value {
+	if (v.Kind() != Pointer) {
 		return v
 	}
 	return v.Elem()
 }
 
+export Indirect
+
 // ValueOf returns a new Value initialized to the concrete value
 // stored in the interface i. ValueOf(nil) returns the zero Value.
-func ValueOf(i any) Value {
-	if i == nil {
+
+func ValueOf(i: any): Value {
+	if (i == null) {
 		return Value{}
 	}
 	return unpackEface(i)
 }
+
+export ValueOf
 
 // Zero returns a Value representing the zero value for the specified type.
 // The result is different from the zero value of the Value struct,
 // which represents no value at all.
 // For example, Zero(TypeOf(42)) returns a Value with Kind [Int] and value 0.
 // The returned value is neither addressable nor settable.
-func Zero(typ Type) Value {
-	if typ == nil {
+
+func Zero(typ: Type): Value {
+	if (typ == null) {
 		panic("reflect: Zero(nil)")
 	}
-	t := &typ.(*rtype).t
-	fl := flag(t.Kind())
-	if !t.IsDirectIface() {
-		var p unsafe.Pointer
-		if t.Size() <= abi.ZeroValSize {
+	var t = &typ.(*Rtype).t
+	// Zero is allowed for a not-in-heap type, one that contains
+	// runtime/cgo.Incomplete, although reflect otherwise refuses to copy
+	// values of such a type into memory of its own. The result is not
+	// addressable, so it can only be read or copied in place with Set.
+	// For a type of up to abi.ZeroValSize bytes, which includes the
+	// incomplete C types cgo declares (they have size zero in Gecko), it
+	// refers to shared zero memory and allocates nothing. A larger zero
+	// value is allocated in the heap, which is safe: the only reference
+	// to it is the Value's own pointer, which the GC traces. The danger
+	// with a not-in-heap value in the heap is a *T referring to it, which
+	// the GC does not trace, and since the result is not addressable, no
+	// *T can be made from it. Generic code such as decoders often resets
+	// a value with v.Set(Zero(v.Type())), so rejecting Zero would break
+	// such code for these types.
+	var fl = flag(t.Kind())
+	if (!t.IsDirectIface()) {
+		var p: unsafe.Pointer
+		if (t.Size() <= abi.ZeroValSize) {
 			p = unsafe.Pointer(&zeroVal[0])
 		} else {
 			p = unsafe_New(t)
 		}
 		return Value{t, p, fl | flagIndir}
 	}
-	return Value{t, nil, fl}
+	return Value{t, null, fl}
 }
 
+export Zero
+
 //go:linkname zeroVal runtime.zeroVal
-var zeroVal [abi.ZeroValSize]byte
+var zeroVal: [abi.ZeroValSize]byte
 
 // New returns a Value representing a pointer to a new zero value
 // for the specified type. That is, the returned Value's Type is [PointerTo](typ).
-func New(typ Type) Value {
-	if typ == nil {
+
+func New(typ: Type): Value {
+	if (typ == null) {
 		panic("reflect: New(nil)")
 	}
-	t := &typ.(*rtype).t
-	pt := ptrTo(t)
-	if !pt.IsDirectIface() {
-		// This is a pointer to a not-in-heap type.
-		panic("reflect: New of type that may not be allocated in heap (possibly undefined cgo C type)")
-	}
-	ptr := unsafe_New(t)
-	fl := flag(Pointer)
+	var t = &typ.(*Rtype).t
+	mustBeAllocatable("New of type", t)
+	var pt = ptrTo(t)
+	var ptr = unsafe_New(t)
+	var fl = flag(Pointer)
 	return Value{pt, ptr, fl}
+}
+
+export New
+
+// mustBeAllocatable panics if t is a not-in-heap type.
+// what describes the operation that would allocate a value of type t.
+//
+// It must guard every allocation of a t that a *t or a []t can come to
+// refer to, because the garbage collector does not trace those and
+// would free the value while it is in use. A not-in-heap type may also
+// not be the key or element type of a map or the element type of a
+// channel, as in the compiler.
+//
+// It must also guard every operation that copies a value of type t
+// into memory that reflect allocates for it, such as storing it in an
+// interface or passing it to a function. A value of such a type can
+// only be used where it is.
+//
+// Migration note: ported from the embedded goroot drift, which
+// replaced the ad-hoc not-in-heap check in New with this helper
+// and applied it in Interface, TypeAssert, Grow, MakeSlice and
+// Convert (and the matching CanInterface/CanConvert reports).
+
+func mustBeAllocatable(what: string, t: *abi.Type) {
+	if (t.NotInHeap()) {
+		panic("reflect: " + what + " that may not be allocated in heap (possibly undefined cgo C type)")
+	}
 }
 
 // NewAt returns a Value representing a pointer to a value of the
 // specified type, using p as that pointer.
-func NewAt(typ Type, p unsafe.Pointer) Value {
-	fl := flag(Pointer)
-	t := typ.(*rtype)
-	return Value{t.ptrTo(), p, fl}
+
+func NewAt(typ: Type, p: unsafe.Pointer): Value {
+	var t = typ.(*Rtype)
+	return pointerValue(t.ptrTo(), p, 0)
 }
+
+export NewAt
 
 // assignTo returns a value v that can be assigned directly to dst.
 // It panics if v is not assignable to dst.
 // For a conversion to an interface type, target, if not nil,
 // is a suggested scratch space to use.
 // target must be initialized memory (or nil).
-func (v Value) assignTo(context string, dst *abi.Type, target unsafe.Pointer) Value {
-	switch {
-	case directlyAssignable(dst, v.typ()):
+
+func (v: Value) assignTo(context: string, dst: *abi.Type, target: unsafe.Pointer): Value {
+	switch () {
+	case directlyAssignable(dst, v.typ()): {
 		// Overwrite type so that they match.
 		// Same memory layout, so no harm done.
-		fl := v.flag&(flagAddr|flagIndir) | v.flag.ro()
+		var fl = v.flag&(flagAddr|flagIndir) | v.flag.ro()
 		fl |= flag(dst.Kind())
 		return Value{dst, v.ptr, fl}
-
-	case implements(dst, v.typ()):
-		if v.Kind() == Interface && v.IsNil() {
-			// A nil ReadWriter passed to nil Reader is OK,
+	}
+	case implements(dst, v.typ()): {
+		if (v.Kind() == Interface && v.IsNil()) {
+			// A nil ReadWriter assigned to a Reader is OK,
 			// but using ifaceE2I below will panic.
-			// Avoid the panic by returning a nil dst (e.g., Reader) explicitly.
-			return Value{dst, nil, flag(Interface)}
+			// Avoid the panic by returning a nil interface of type dst (e.g., Reader) explicitly.
+			return Value{dst, unsafe.Pointer(&zeroVal), flagIndir | flag(Interface)}
 		}
-		x := valueInterface(v, false)
-		if target == nil {
+		var x = valueInterface(v, false)
+		if (target == null) {
 			target = unsafe_New(dst)
 		}
-		if dst.NumMethod() == 0 {
-			*(*any)(target) = x
+		if (dst.NumMethod() == 0) {
+			(*(*any)(target)) = x
 		} else {
 			ifaceE2I(dst, x, target)
 		}
 		return Value{dst, target, flagIndir | flag(Interface)}
 	}
-
+	}
 	// Failed.
 	panic(context + ": value of type " + stringFor(v.typ()) + " is not assignable to type " + stringFor(dst))
 }
@@ -3196,76 +3821,103 @@ func (v Value) assignTo(context string, dst *abi.Type, target unsafe.Pointer) Va
 // Convert returns the value v converted to type t.
 // If the usual Gecko conversion rules do not allow conversion
 // of the value v to type t, or if converting v to type t panics, Convert panics.
-func (v Value) Convert(t Type) Value {
-	t = toType(t.common())
-	op := convertOp(t.common(), v.typ())
-	if op == nil {
+
+func (v: Value) Convert(t: Type): Value {
+	var tt = t.common()
+	t = toType(tt)
+	var op = convertOp(tt, v.typ())
+	if (op == null) {
 		panic("reflect.Value.Convert: value of type " + stringFor(v.typ()) + " cannot be converted to type " + t.String())
 	}
+	mustBeAllocatable("Convert of value of type", v.typ())
+	mustBeAllocatable("Convert to type", tt)
 	return op(v, t)
 }
 
+export Convert
+
 // CanConvert reports whether the value v can be converted to type t.
 // If v.CanConvert(t) returns true then v.Convert(t) will not panic.
-func (v Value) CanConvert(t Type) bool {
-	vt := v.Type()
+
+func (v: Value) CanConvert(t: Type): boolean {
+	var vt = v.Type()
 	t = toType(t.common())
-	if !vt.ConvertibleTo(t) {
+	if (!vt.ConvertibleTo(t)) {
+		return false
+	}
+	// Converting from or to a type that may not be allocated in the
+	// heap would copy a value of that type, so Convert panics.
+	if (vt.common().NotInHeap() || t.common().NotInHeap()) {
 		return false
 	}
 	// Converting from slice to array or to pointer-to-array can panic
 	// depending on the value.
-	switch {
-	case vt.Kind() == Slice && t.Kind() == Array:
-		if t.Len() > v.Len() {
-			return false
-		}
-	case vt.Kind() == Slice && t.Kind() == Pointer && t.Elem().Kind() == Array:
-		n := t.Elem().Len()
-		if n > v.Len() {
+	switch () {
+	case vt.Kind() == Slice && t.Kind() == Array: {
+		if (t.Len() > v.Len()) {
 			return false
 		}
 	}
+	case vt.Kind() == Slice && t.Kind() == Pointer && t.Elem().Kind() == Array: {
+		var n = t.Elem().Len()
+		if (n > v.Len()) {
+			return false
+		}
+	}
+	}
 	return true
 }
+
+export CanConvert
 
 // Comparable reports whether the value v is comparable.
 // If the type of v is an interface, this checks the dynamic type.
 // If this reports true then v.Interface() == x will not panic for any x,
 // nor will v.Equal(u) for any Value u.
-func (v Value) Comparable() bool {
-	k := v.Kind()
-	switch k {
-	case Invalid:
-		return false
 
-	case Array:
-		switch v.Type().Elem().Kind() {
-		case Interface, Array, Struct:
-			for i := 0; i < v.Type().Len(); i++ {
-				if !v.Index(i).Comparable() {
+func (v: Value) Comparable(): boolean {
+	var k = v.Kind()
+	switch (k) {
+	case Invalid: {
+		return false
+	}
+	case Array: {
+		var t = v.Type()
+		if (!t.Comparable()) {
+			return false
+		}
+		switch (t.Elem().Kind()) {
+		case Interface, Array, Struct: {
+			var i: int
+			var n = t.Len()
+			for (i = 0; i < n; i++) {
+				if (!v.Index(i).Comparable()) {
 					return false
 				}
 			}
-			return true
 		}
-		return v.Type().Comparable()
-
-	case Interface:
+		}
+		return true
+	}
+	case Interface: {
 		return v.IsNil() || v.Elem().Comparable()
-
-	case Struct:
-		for _, value := range v.Fields() {
-			if !value.Comparable() {
+	}
+	case Struct: {
+		var value: Value
+		for (_, value = range v.Fields()) {
+			if (!value.Comparable()) {
 				return false
 			}
 		}
 		return true
-
-	default:
+	}
+	default: {
 		return v.Type().Comparable()
 	}
+	}
 }
+
+export Comparable
 
 // Equal reports true if v is equal to u.
 // For two invalid values, Equal will report true.
@@ -3275,240 +3927,283 @@ func (v Value) Comparable() bool {
 // and report false if it finds non-equal elements.
 // During all comparisons, if values of the same type are compared,
 // and the type is not comparable, Equal will panic.
-func (v Value) Equal(u Value) bool {
-	if v.Kind() == Interface {
+
+func (v: Value) Equal(u: Value): boolean {
+	if (v.Kind() == Interface) {
 		v = v.Elem()
 	}
-	if u.Kind() == Interface {
+	if (u.Kind() == Interface) {
 		u = u.Elem()
 	}
-
-	if !v.IsValid() || !u.IsValid() {
+	if (!v.IsValid() || !u.IsValid()) {
 		return v.IsValid() == u.IsValid()
 	}
-
-	if v.Kind() != u.Kind() || v.Type() != u.Type() {
+	if (v.Kind() != u.Kind() || v.Type() != u.Type()) {
 		return false
 	}
-
 	// Handle each Kind directly rather than calling valueInterface
 	// to avoid allocating.
-	switch v.Kind() {
-	default:
+	switch (v.Kind()) {
+	default: {
 		panic("reflect.Value.Equal: invalid Kind")
-	case Bool:
+	}
+	case Bool: {
 		return v.Bool() == u.Bool()
-	case Int, Int8, Int16, Int32, Int64:
+	}
+	case Int, Int8, Int16, Int32, Int64: {
 		return v.Int() == u.Int()
-	case Uint, Uint8, Uint16, Uint32, Uint64, Uintptr:
+	}
+	case Uint, Uint8, Uint16, Uint32, Uint64, Uintptr: {
 		return v.Uint() == u.Uint()
-	case Float32, Float64:
+	}
+	case Float32, Float64: {
 		return v.Float() == u.Float()
-	case Complex64, Complex128:
+	}
+	case Complex64, Complex128: {
 		return v.Complex() == u.Complex()
-	case String:
+	}
+	case String: {
 		return v.String() == u.String()
-	case Chan, Pointer, UnsafePointer:
+	}
+	case Chan, Pointer, UnsafePointer: {
 		return v.Pointer() == u.Pointer()
-	case Array:
+	}
+	case Array: {
 		// u and v have the same type so they have the same length
-		vl := v.Len()
-		if vl == 0 {
+		var vl = v.Len()
+		if (vl == 0) {
 			// panic on [0]func()
-			if !v.Type().Elem().Comparable() {
+			if (!v.Type().Elem().Comparable()) {
 				break
 			}
 			return true
 		}
-		for i := 0; i < vl; i++ {
-			if !v.Index(i).Equal(u.Index(i)) {
+		var i: int
+		for (i = 0; i < vl; i++) {
+			if (!v.Index(i).Equal(u.Index(i))) {
 				return false
 			}
 		}
 		return true
-	case Struct:
+	}
+	case Struct: {
 		// u and v have the same type so they have the same fields
-		nf := v.NumField()
-		for i := 0; i < nf; i++ {
-			if !v.Field(i).Equal(u.Field(i)) {
+		var nf = v.NumField()
+		var i: int
+		for (i = 0; i < nf; i++) {
+			if (!v.Field(i).Equal(u.Field(i))) {
 				return false
 			}
 		}
 		return true
-	case Func, Map, Slice:
+	}
+	case Func, Map, Slice: {
 		break
+	}
 	}
 	panic("reflect.Value.Equal: values of type " + v.Type().String() + " are not comparable")
 }
 
+export Equal
+
 // convertOp returns the function to convert a value of type src
 // to a value of type dst. If the conversion is illegal, convertOp returns nil.
-func convertOp(dst, src *abi.Type) func(Value, Type) Value {
-	switch Kind(src.Kind()) {
-	case Int, Int8, Int16, Int32, Int64:
-		switch Kind(dst.Kind()) {
-		case Int, Int8, Int16, Int32, Int64, Uint, Uint8, Uint16, Uint32, Uint64, Uintptr:
+
+func convertOp(dst: *abi.Type, src: *abi.Type): func(v: Value, t: Type): Value {
+	switch (Kind(src.Kind())) {
+	case Int, Int8, Int16, Int32, Int64: {
+		switch (Kind(dst.Kind())) {
+		case Int, Int8, Int16, Int32, Int64, Uint, Uint8, Uint16, Uint32, Uint64, Uintptr: {
 			return cvtInt
-		case Float32, Float64:
+		}
+		case Float32: {
+			return cvtIntFloat32
+		}
+		case Float64: {
 			return cvtIntFloat
-		case String:
+		}
+		case String: {
 			return cvtIntString
 		}
-
-	case Uint, Uint8, Uint16, Uint32, Uint64, Uintptr:
-		switch Kind(dst.Kind()) {
-		case Int, Int8, Int16, Int32, Int64, Uint, Uint8, Uint16, Uint32, Uint64, Uintptr:
+		}
+	}
+	case Uint, Uint8, Uint16, Uint32, Uint64, Uintptr: {
+		switch (Kind(dst.Kind())) {
+		case Int, Int8, Int16, Int32, Int64, Uint, Uint8, Uint16, Uint32, Uint64, Uintptr: {
 			return cvtUint
-		case Float32, Float64:
+		}
+		case Float32: {
+			return cvtUintFloat32
+		}
+		case Float64: {
 			return cvtUintFloat
-		case String:
+		}
+		case String: {
 			return cvtUintString
 		}
-
-	case Float32, Float64:
-		switch Kind(dst.Kind()) {
-		case Int, Int8, Int16, Int32, Int64:
+		}
+	}
+	case Float32, Float64: {
+		switch (Kind(dst.Kind())) {
+		case Int, Int8, Int16, Int32, Int64: {
 			return cvtFloatInt
-		case Uint, Uint8, Uint16, Uint32, Uint64, Uintptr:
+		}
+		case Uint, Uint8, Uint16, Uint32, Uint64, Uintptr: {
 			return cvtFloatUint
-		case Float32, Float64:
+		}
+		case Float32, Float64: {
 			return cvtFloat
 		}
-
-	case Complex64, Complex128:
-		switch Kind(dst.Kind()) {
-		case Complex64, Complex128:
+		}
+	}
+	case Complex64, Complex128: {
+		switch (Kind(dst.Kind())) {
+		case Complex64, Complex128: {
 			return cvtComplex
 		}
-
-	case String:
-		if dst.Kind() == abi.Slice {
-			switch Kind(dst.Elem().Kind()) {
-			case Uint8:
+		}
+	}
+	case String: {
+		if (dst.Kind() == abi.Slice) {
+			switch (Kind(dst.Elem().Kind())) {
+			case Uint8: {
 				return cvtStringBytes
-			case Int32:
+			}
+			case Int32: {
 				return cvtStringRunes
 			}
+			}
 		}
-
-	case Slice:
-		if dst.Kind() == abi.String {
-			switch Kind(src.Elem().Kind()) {
-			case Uint8:
+	}
+	case Slice: {
+		if (dst.Kind() == abi.String) {
+			switch (Kind(src.Elem().Kind())) {
+			case Uint8: {
 				return cvtBytesString
-			case Int32:
+			}
+			case Int32: {
 				return cvtRunesString
+			}
 			}
 		}
 		// "x is a slice, T is a pointer-to-array type,
 		// and the slice and array types have identical element types."
-		if dst.Kind() == abi.Pointer && dst.Elem().Kind() == abi.Array && src.Elem() == dst.Elem().Elem() {
+		if (dst.Kind() == abi.Pointer && dst.Elem().Kind() == abi.Array && src.Elem() == dst.Elem().Elem()) {
 			return cvtSliceArrayPtr
 		}
 		// "x is a slice, T is an array type,
 		// and the slice and array types have identical element types."
-		if dst.Kind() == abi.Array && src.Elem() == dst.Elem() {
+		if (dst.Kind() == abi.Array && src.Elem() == dst.Elem()) {
 			return cvtSliceArray
 		}
-
-	case Chan:
-		if dst.Kind() == abi.Chan && specialChannelAssignability(dst, src) {
+	}
+	case Chan: {
+		if (dst.Kind() == abi.Chan && specialChannelAssignability(dst, src)) {
 			return cvtDirect
 		}
 	}
-
+	}
 	// dst and src have same underlying type.
-	if haveIdenticalUnderlyingType(dst, src, false) {
+	if (haveIdenticalUnderlyingType(dst, src, false)) {
 		return cvtDirect
 	}
-
 	// dst and src are non-defined pointer types with same underlying base type.
-	if dst.Kind() == abi.Pointer && nameFor(dst) == "" &&
+	if (dst.Kind() == abi.Pointer && nameFor(dst) == "" &&
 		src.Kind() == abi.Pointer && nameFor(src) == "" &&
-		haveIdenticalUnderlyingType(elem(dst), elem(src), false) {
+		haveIdenticalUnderlyingType(elem(dst), elem(src), false)) {
 		return cvtDirect
 	}
-
-	if implements(dst, src) {
-		if src.Kind() == abi.Interface {
+	if (implements(dst, src)) {
+		if (src.Kind() == abi.Interface) {
 			return cvtI2I
 		}
 		return cvtT2I
 	}
-
-	return nil
+	return null
 }
 
 // makeInt returns a Value of type t equal to bits (possibly truncated),
 // where t is a signed or unsigned int type.
-func makeInt(f flag, bits uint64, t Type) Value {
-	typ := t.common()
-	ptr := unsafe_New(typ)
-	switch typ.Size() {
-	case 1:
-		*(*uint8)(ptr) = uint8(bits)
-	case 2:
-		*(*uint16)(ptr) = uint16(bits)
-	case 4:
-		*(*uint32)(ptr) = uint32(bits)
-	case 8:
-		*(*uint64)(ptr) = bits
+
+func makeInt(f: flag, bits: uint64, t: Type): Value {
+	var typ = t.common()
+	var ptr = unsafe_New(typ)
+	switch (typ.Size()) {
+	case 1: {
+		(*(*uint8)(ptr)) = uint8(bits)
+	}
+	case 2: {
+		(*(*uint16)(ptr)) = uint16(bits)
+	}
+	case 4: {
+		(*(*uint32)(ptr)) = uint32(bits)
+	}
+	case 8: {
+		(*(*uint64)(ptr)) = bits
+	}
 	}
 	return Value{typ, ptr, f | flagIndir | flag(typ.Kind())}
 }
 
 // makeFloat returns a Value of type t equal to v (possibly truncated to float32),
 // where t is a float32 or float64 type.
-func makeFloat(f flag, v float64, t Type) Value {
-	typ := t.common()
-	ptr := unsafe_New(typ)
-	switch typ.Size() {
-	case 4:
-		*(*float32)(ptr) = float32(v)
-	case 8:
-		*(*float64)(ptr) = v
+
+func makeFloat(f: flag, v: float64, t: Type): Value {
+	var typ = t.common()
+	var ptr = unsafe_New(typ)
+	switch (typ.Size()) {
+	case 4: {
+		(*(*float32)(ptr)) = float32(v)
+	}
+	case 8: {
+		(*(*float64)(ptr)) = v
+	}
 	}
 	return Value{typ, ptr, f | flagIndir | flag(typ.Kind())}
 }
 
 // makeFloat32 returns a Value of type t equal to v, where t is a float32 type.
-func makeFloat32(f flag, v float32, t Type) Value {
-	typ := t.common()
-	ptr := unsafe_New(typ)
-	*(*float32)(ptr) = v
+
+func makeFloat32(f: flag, v: float32, t: Type): Value {
+	var typ = t.common()
+	var ptr = unsafe_New(typ)
+	(*(*float32)(ptr)) = v
 	return Value{typ, ptr, f | flagIndir | flag(typ.Kind())}
 }
 
 // makeComplex returns a Value of type t equal to v (possibly truncated to complex64),
 // where t is a complex64 or complex128 type.
-func makeComplex(f flag, v complex128, t Type) Value {
-	typ := t.common()
-	ptr := unsafe_New(typ)
-	switch typ.Size() {
-	case 8:
-		*(*complex64)(ptr) = complex64(v)
-	case 16:
-		*(*complex128)(ptr) = v
+
+func makeComplex(f: flag, v: complex128, t: Type): Value {
+	var typ = t.common()
+	var ptr = unsafe_New(typ)
+	switch (typ.Size()) {
+	case 8: {
+		(*(*complex64)(ptr)) = complex64(v)
+	}
+	case 16: {
+		(*(*complex128)(ptr)) = v
+	}
 	}
 	return Value{typ, ptr, f | flagIndir | flag(typ.Kind())}
 }
 
-func makeString(f flag, v string, t Type) Value {
-	ret := New(t).Elem()
+func makeString(f: flag, v: string, t: Type): Value {
+	var ret = New(t).Elem()
 	ret.SetString(v)
 	ret.flag = ret.flag&^flagAddr | f
 	return ret
 }
 
-func makeBytes(f flag, v []byte, t Type) Value {
-	ret := New(t).Elem()
+func makeBytes(f: flag, v: []byte, t: Type): Value {
+	var ret = New(t).Elem()
 	ret.SetBytes(v)
 	ret.flag = ret.flag&^flagAddr | f
 	return ret
 }
 
-func makeRunes(f flag, v []rune, t Type) Value {
-	ret := New(t).Elem()
+func makeRunes(f: flag, v: []rune, t: Type): Value {
+	var ret = New(t).Elem()
 	ret.setRunes(v)
 	ret.flag = ret.flag&^flagAddr | f
 	return ret
@@ -3520,38 +4215,62 @@ func makeRunes(f flag, v []rune, t Type) Value {
 // to type t, where t is any signed or unsigned int type.
 
 // convertOp: intXX -> [u]intXX
-func cvtInt(v Value, t Type) Value {
+
+func cvtInt(v: Value, t: Type): Value {
 	return makeInt(v.flag.ro(), uint64(v.Int()), t)
 }
 
 // convertOp: uintXX -> [u]intXX
-func cvtUint(v Value, t Type) Value {
+
+func cvtUint(v: Value, t: Type): Value {
 	return makeInt(v.flag.ro(), v.Uint(), t)
 }
 
 // convertOp: floatXX -> intXX
-func cvtFloatInt(v Value, t Type) Value {
+
+func cvtFloatInt(v: Value, t: Type): Value {
 	return makeInt(v.flag.ro(), uint64(int64(v.Float())), t)
 }
 
 // convertOp: floatXX -> uintXX
-func cvtFloatUint(v Value, t Type) Value {
+
+func cvtFloatUint(v: Value, t: Type): Value {
 	return makeInt(v.flag.ro(), uint64(v.Float()), t)
 }
 
-// convertOp: intXX -> floatXX
-func cvtIntFloat(v Value, t Type) Value {
+// convertOp: intXX -> float64
+
+func cvtIntFloat(v: Value, t: Type): Value {
 	return makeFloat(v.flag.ro(), float64(v.Int()), t)
 }
 
-// convertOp: uintXX -> floatXX
-func cvtUintFloat(v Value, t Type) Value {
+// convertOp: uintXX -> float64
+
+func cvtUintFloat(v: Value, t: Type): Value {
 	return makeFloat(v.flag.ro(), float64(v.Uint()), t)
 }
 
+// convertOp: intXX -> float32
+//
+// Migration note: ported from the embedded goroot drift, which
+// split the float32 conversions out of cvtIntFloat/cvtUintFloat
+// so they no longer round twice through float64.
+
+func cvtIntFloat32(v: Value, t: Type): Value {
+	// Convert directly, as converting through float64 rounds twice.
+	return makeFloat32(v.flag.ro(), float32(v.Int()), t)
+}
+
+// convertOp: uintXX -> float32
+
+func cvtUintFloat32(v: Value, t: Type): Value {
+	return makeFloat32(v.flag.ro(), float32(v.Uint()), t)
+}
+
 // convertOp: floatXX -> floatXX
-func cvtFloat(v Value, t Type) Value {
-	if v.Type().Kind() == Float32 && t.Kind() == Float32 {
+
+func cvtFloat(v: Value, t: Type): Value {
+	if (v.Type().Kind() == Float32 && t.Kind() == Float32) {
 		// Don't do any conversion if both types have underlying type float32.
 		// This avoids converting to float64 and back, which will
 		// convert a signaling NaN to a quiet NaN. See issue 36400.
@@ -3561,82 +4280,93 @@ func cvtFloat(v Value, t Type) Value {
 }
 
 // convertOp: complexXX -> complexXX
-func cvtComplex(v Value, t Type) Value {
+
+func cvtComplex(v: Value, t: Type): Value {
 	return makeComplex(v.flag.ro(), v.Complex(), t)
 }
 
 // convertOp: intXX -> string
-func cvtIntString(v Value, t Type) Value {
-	s := "\uFFFD"
-	if x := v.Int(); int64(rune(x)) == x {
+
+func cvtIntString(v: Value, t: Type): Value {
+	var s = "\uFFFD"
+	var x = v.Int()
+	if (int64(rune(x)) == x) {
 		s = string(rune(x))
 	}
 	return makeString(v.flag.ro(), s, t)
 }
 
 // convertOp: uintXX -> string
-func cvtUintString(v Value, t Type) Value {
-	s := "\uFFFD"
-	if x := v.Uint(); uint64(rune(x)) == x {
+
+func cvtUintString(v: Value, t: Type): Value {
+	var s = "\uFFFD"
+	var x = v.Uint()
+	if (uint64(rune(x)) == x) {
 		s = string(rune(x))
 	}
 	return makeString(v.flag.ro(), s, t)
 }
 
 // convertOp: []byte -> string
-func cvtBytesString(v Value, t Type) Value {
+
+func cvtBytesString(v: Value, t: Type): Value {
 	return makeString(v.flag.ro(), string(v.Bytes()), t)
 }
 
 // convertOp: string -> []byte
-func cvtStringBytes(v Value, t Type) Value {
+
+func cvtStringBytes(v: Value, t: Type): Value {
 	return makeBytes(v.flag.ro(), []byte(v.String()), t)
 }
 
 // convertOp: []rune -> string
-func cvtRunesString(v Value, t Type) Value {
+
+func cvtRunesString(v: Value, t: Type): Value {
 	return makeString(v.flag.ro(), string(v.runes()), t)
 }
 
 // convertOp: string -> []rune
-func cvtStringRunes(v Value, t Type) Value {
+
+func cvtStringRunes(v: Value, t: Type): Value {
 	return makeRunes(v.flag.ro(), []rune(v.String()), t)
 }
 
 // convertOp: []T -> *[N]T
-func cvtSliceArrayPtr(v Value, t Type) Value {
-	n := t.Elem().Len()
-	if n > v.Len() {
+
+func cvtSliceArrayPtr(v: Value, t: Type): Value {
+	var n = t.Elem().Len()
+	if (n > v.Len()) {
 		panic("reflect: cannot convert slice with length " + strconv.Itoa(v.Len()) + " to pointer to array with length " + strconv.Itoa(n))
 	}
-	h := (*unsafeheader.Slice)(v.ptr)
-	return Value{t.common(), h.Data, v.flag&^(flagIndir|flagAddr|flagKindMask) | flag(Pointer)}
+	var h = (*unsafeheader.Slice)(v.ptr)
+	return pointerValue(t.common(), h.Data, v.flag&^(flagIndir|flagAddr|flagKindMask))
 }
 
 // convertOp: []T -> [N]T
-func cvtSliceArray(v Value, t Type) Value {
-	n := t.Len()
-	if n > v.Len() {
+
+func cvtSliceArray(v: Value, t: Type): Value {
+	var n = t.Len()
+	if (n > v.Len()) {
 		panic("reflect: cannot convert slice with length " + strconv.Itoa(v.Len()) + " to array with length " + strconv.Itoa(n))
 	}
-	h := (*unsafeheader.Slice)(v.ptr)
-	typ := t.common()
-	ptr := h.Data
-	c := unsafe_New(typ)
+	var h = (*unsafeheader.Slice)(v.ptr)
+	var typ = t.common()
+	var ptr = h.Data
+	var c = unsafe_New(typ)
 	typedmemmove(typ, c, ptr)
 	ptr = c
-
 	return Value{typ, ptr, v.flag&^(flagAddr|flagKindMask) | flag(Array)}
 }
 
 // convertOp: direct copy
-func cvtDirect(v Value, typ Type) Value {
-	f := v.flag
-	t := typ.common()
-	ptr := v.ptr
-	if f&flagAddr != 0 {
+
+func cvtDirect(v: Value, typ: Type): Value {
+	var f = v.flag
+	var t = typ.common()
+	var ptr = v.ptr
+	if (f&flagAddr != 0) {
 		// indirect, mutable word - make a copy
-		c := unsafe_New(t)
+		var c = unsafe_New(t)
 		typedmemmove(t, c, ptr)
 		ptr = c
 		f &^= flagAddr
@@ -3645,11 +4375,12 @@ func cvtDirect(v Value, typ Type) Value {
 }
 
 // convertOp: concrete -> interface
-func cvtT2I(v Value, typ Type) Value {
-	target := unsafe_New(typ.common())
-	x := valueInterface(v, false)
-	if typ.NumMethod() == 0 {
-		*(*any)(target) = x
+
+func cvtT2I(v: Value, typ: Type): Value {
+	var target = unsafe_New(typ.common())
+	var x = valueInterface(v, false)
+	if (typ.NumMethod() == 0) {
+		(*(*any)(target)) = x
 	} else {
 		ifaceE2I(typ.common(), x, target)
 	}
@@ -3657,9 +4388,10 @@ func cvtT2I(v Value, typ Type) Value {
 }
 
 // convertOp: interface -> interface
-func cvtI2I(v Value, typ Type) Value {
-	if v.IsNil() {
-		ret := Zero(typ)
+
+func cvtI2I(v: Value, typ: Type): Value {
+	if (v.IsNil()) {
+		var ret = Zero(typ)
 		ret.flag |= v.flag.ro()
 		return ret
 	}
@@ -3669,13 +4401,14 @@ func cvtI2I(v Value, typ Type) Value {
 // implemented in ../runtime
 //
 //go:noescape
-func chancap(ch unsafe.Pointer) int
+
+func chancap(ch: unsafe.Pointer): int;
 
 //go:noescape
-func chanclose(ch unsafe.Pointer)
+func chanclose(ch: unsafe.Pointer);
 
 //go:noescape
-func chanlen(ch unsafe.Pointer) int
+func chanlen(ch: unsafe.Pointer): int;
 
 // Note: some of the noescape annotations below are technically a lie,
 // but safe in the context of this package. Functions like chansend0
@@ -3685,27 +4418,27 @@ func chanlen(ch unsafe.Pointer) int
 // proper escape behavior.
 
 //go:noescape
-func chanrecv(ch unsafe.Pointer, nb bool, val unsafe.Pointer) (selected, received bool)
+func chanrecv(ch: unsafe.Pointer, nb: boolean, val: unsafe.Pointer): (selected: boolean, received: boolean);
 
 //go:noescape
-func chansend0(ch unsafe.Pointer, val unsafe.Pointer, nb bool) bool
+func chansend0(ch: unsafe.Pointer, val: unsafe.Pointer, nb: boolean): boolean;
 
-func chansend(ch unsafe.Pointer, val unsafe.Pointer, nb bool) bool {
+func chansend(ch: unsafe.Pointer, val: unsafe.Pointer, nb: boolean): boolean {
 	contentEscapes(val)
 	return chansend0(ch, val, nb)
 }
 
-func makechan(typ *abi.Type, size int) (ch unsafe.Pointer)
-func makemap(t *abi.Type, cap int) (m unsafe.Pointer)
+func makechan(typ: *abi.Type, size: int): (ch: unsafe.Pointer);
+func makemap(t: *abi.Type, cap: int): (m: unsafe.Pointer);
 
 //go:noescape
-func mapaccess(t *abi.Type, m unsafe.Pointer, key unsafe.Pointer) (val unsafe.Pointer)
+func mapaccess(t: *abi.Type, m: unsafe.Pointer, key: unsafe.Pointer): (val: unsafe.Pointer);
 
 //go:noescape
-func mapaccess_faststr(t *abi.Type, m unsafe.Pointer, key string) (val unsafe.Pointer)
+func mapaccess_faststr(t: *abi.Type, m: unsafe.Pointer, key: string): (val: unsafe.Pointer);
 
 //go:noescape
-func mapassign0(t *abi.Type, m unsafe.Pointer, key, val unsafe.Pointer)
+func mapassign0(t: *abi.Type, m: unsafe.Pointer, key: unsafe.Pointer, val: unsafe.Pointer);
 
 // mapassign should be an internal detail,
 // but widely used packages access it using linkname.
@@ -3717,31 +4450,33 @@ func mapassign0(t *abi.Type, m unsafe.Pointer, key, val unsafe.Pointer)
 // See github.com/TheKingDevs/gecko/issue/67401.
 //
 //go:linkname mapassign
-func mapassign(t *abi.Type, m unsafe.Pointer, key, val unsafe.Pointer) {
+func mapassign(t: *abi.Type, m: unsafe.Pointer, key: unsafe.Pointer, val: unsafe.Pointer) {
 	contentEscapes(key)
 	contentEscapes(val)
 	mapassign0(t, m, key, val)
 }
 
 //go:noescape
-func mapassign_faststr0(t *abi.Type, m unsafe.Pointer, key string, val unsafe.Pointer)
 
-func mapassign_faststr(t *abi.Type, m unsafe.Pointer, key string, val unsafe.Pointer) {
+func mapassign_faststr0(t: *abi.Type, m: unsafe.Pointer, key: string, val: unsafe.Pointer);
+
+func mapassign_faststr(t: *abi.Type, m: unsafe.Pointer, key: string, val: unsafe.Pointer) {
 	contentEscapes((*unsafeheader.String)(unsafe.Pointer(&key)).Data)
 	contentEscapes(val)
 	mapassign_faststr0(t, m, key, val)
 }
 
 //go:noescape
-func mapdelete(t *abi.Type, m unsafe.Pointer, key unsafe.Pointer)
+
+func mapdelete(t: *abi.Type, m: unsafe.Pointer, key: unsafe.Pointer);
 
 //go:noescape
-func mapdelete_faststr(t *abi.Type, m unsafe.Pointer, key string)
+func mapdelete_faststr(t: *abi.Type, m: unsafe.Pointer, key: string);
 
 //go:noescape
-func maplen(m unsafe.Pointer) int
+func maplen(m: unsafe.Pointer): int;
 
-func mapclear(t *abi.Type, m unsafe.Pointer)
+func mapclear(t: *abi.Type, m: unsafe.Pointer);
 
 // call calls fn with "stackArgsSize" bytes of stack arguments laid out
 // at stackArgs and register arguments laid out in regArgs. frameSize is
@@ -3769,74 +4504,82 @@ func mapclear(t *abi.Type, m unsafe.Pointer)
 //
 //go:noescape
 //go:linkname call runtime.reflectcall
-func call(stackArgsType *abi.Type, f, stackArgs unsafe.Pointer, stackArgsSize, stackRetOffset, frameSize uint32, regArgs *abi.RegArgs)
+func call(stackArgsType: *abi.Type, f: unsafe.Pointer, stackArgs: unsafe.Pointer, stackArgsSize: uint32, stackRetOffset: uint32, frameSize: uint32, regArgs: *abi.RegArgs);
 
-func ifaceE2I(t *abi.Type, src any, dst unsafe.Pointer)
+func ifaceE2I(t: *abi.Type, src: any, dst: unsafe.Pointer);
 
 // memmove copies size bytes to dst from src. No write barriers are used.
 //
 //go:noescape
-func memmove(dst, src unsafe.Pointer, size uintptr)
+func memmove(dst: unsafe.Pointer, src: unsafe.Pointer, size: uintptr);
 
 // typedmemmove copies a value of type t to dst from src.
 //
 //go:noescape
-func typedmemmove(t *abi.Type, dst, src unsafe.Pointer)
+func typedmemmove(t: *abi.Type, dst: unsafe.Pointer, src: unsafe.Pointer);
 
 // typedmemclr zeros the value at ptr of type t.
 //
 //go:noescape
-func typedmemclr(t *abi.Type, ptr unsafe.Pointer)
+func typedmemclr(t: *abi.Type, ptr: unsafe.Pointer);
 
 // typedmemclrpartial is like typedmemclr but assumes that
 // dst points off bytes into the value and only clears size bytes.
 //
 //go:noescape
-func typedmemclrpartial(t *abi.Type, ptr unsafe.Pointer, off, size uintptr)
+func typedmemclrpartial(t: *abi.Type, ptr: unsafe.Pointer, off: uintptr, size: uintptr);
 
 // typedslicecopy copies a slice of elemType values from src to dst,
 // returning the number of elements copied.
 //
 //go:noescape
-func typedslicecopy(t *abi.Type, dst, src unsafeheader.Slice) int
+func typedslicecopy(t: *abi.Type, dst: unsafeheader.Slice, src: unsafeheader.Slice): int;
 
 // typedarrayclear zeroes the value at ptr of an array of elemType,
 // only clears len elem.
 //
 //go:noescape
-func typedarrayclear(elemType *abi.Type, ptr unsafe.Pointer, len int)
+func typedarrayclear(elemType: *abi.Type, ptr: unsafe.Pointer, len: int);
 
 //go:noescape
-func typehash(t *abi.Type, p unsafe.Pointer, h uintptr) uintptr
+func typehash(t: *abi.Type, p: unsafe.Pointer, h: uintptr): uintptr;
 
-func verifyNotInHeapPtr(p uintptr) bool
-
-//go:noescape
-func growslice(t *abi.Type, old unsafeheader.Slice, num int) unsafeheader.Slice
+func verifyNotInHeapPtr(p: uintptr): boolean;
 
 //go:noescape
-func unsafeslice(t *abi.Type, ptr unsafe.Pointer, len int)
+func growslice(t: *abi.Type, old: unsafeheader.Slice, num: int): unsafeheader.Slice;
+
+//go:noescape
+func unsafeslice(t: *abi.Type, ptr: unsafe.Pointer, len: int);
 
 // Dummy annotation marking that the value x escapes,
 // for use in cases where the reflect code is so clever that
 // the compiler cannot follow.
-func escapes(x any) {
-	if dummy.b {
+func escapes(x: any) {
+	if (dummy.b) {
 		dummy.x = x
 	}
 }
 
-var dummy struct {
-	b bool
-	x any
+// Migration note: the original anonymous struct becomes the
+// named shape DummyState (lowering to the new unexported
+// dummyState type), since a shape cannot be declared inline in
+// a var declaration.
+
+interface DummyState {
+	b: boolean
+	x: any
 }
+
+var dummy: DummyState
 
 // Dummy annotation marking that the content of value x
 // escapes (i.e. modeling roughly heap=*x),
 // for use in cases where the reflect code is so clever that
 // the compiler cannot follow.
-func contentEscapes(x unsafe.Pointer) {
-	if dummy.b {
+
+func contentEscapes(x: unsafe.Pointer) {
+	if (dummy.b) {
 		escapes(*(*any)(x)) // the dereference may not always be safe, but never executed
 	}
 }
