@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|all]
+# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|parse|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -1976,6 +1976,52 @@ check_template() {
 	echo "migrate-check: template skipped-isolated (imports internal/fmtsort)"
 }
 
+check_htmltemplate() {
+	# html/template imports internal/godebug and text/template, which
+	# only resolve inside the goroot, so the isolated-project check
+	# cannot build it. It is reported as skipped here and must be
+	# proven by swapping the files into a copy of the distribution
+	# goroot (see migration notes).
+	echo "migrate-check: htmltemplate skipped-isolated (imports internal/godebug)"
+}
+
+check_parse() {
+	local project="$work/parse"
+	mkdir -p "$project/lib"
+	cp "$root/src/text/template/parse/lex.gk" "$root/src/text/template/parse/node.gk" "$root/src/text/template/parse/parse.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import parse from "example.com/parse"
+
+func main() {
+	var trees, err = parse.Parse("main", "hi {{if .Ok}}yes {{.Name}}{{else}}no{{end}} {{range .Items}}{{.}};{{else}}empty{{end}} {{with .User}}{{.}}{{end}}", "", "")
+	println(err == null, len(trees))
+	var tree = trees["main"]
+	println(tree.Name, tree.Root.Type() == parse.NodeList, parse.IsEmptyTree(tree.Root))
+	println(tree.Root.String())
+	var treeCopy = tree.Copy()
+	println(treeCopy.Root.String() == tree.Root.String(), treeCopy.Root.CopyList().String() == tree.Root.String())
+	var loc, ctx = tree.ErrorContext(tree.Root.Nodes[1])
+	println(loc, ctx)
+	var id = parse.NewIdentifier("shout").SetTree(tree).SetPos(3)
+	println(id.Ident, id.Type() == parse.NodeIdentifier, id.Position(), id.String(), id.Copy().String())
+	var empty, err2 = parse.Parse("empty", "  {{/* c */}}", "", "")
+	println(err2 == null, parse.IsEmptyTree(empty["empty"].Root))
+	var _, err3 = parse.Parse("bad", "{{if}}", "", "")
+	println(err3 != null, err3.Error())
+}
+EOF
+	check_project parse 'true 1
+main true false
+hi {{if .Ok}}yes {{.Name}}{{else}}no{{end}} {{range .Items}}{{.}};{{else}}empty{{end}} {{with .User}}{{.}}{{end}}
+true true
+main:1:8 {{if .Ok}}yes {{.Name}}{{else}}no{{end}}
+shout true 3 shout shout
+true true
+true template: bad:1: missing value for if'
+}
+
 check_os() {
 	# os imports internal/poll, internal/syscall/unix and other
 	# internal packages, which only resolve inside the goroot, so the
@@ -2077,7 +2123,9 @@ json) check_json ;;
 token) check_token ;;
 user) check_user ;;
 template) check_template ;;
+htmltemplate) check_htmltemplate ;;
+parse) check_parse ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|all]" >&2; exit 2 ;;
 esac
