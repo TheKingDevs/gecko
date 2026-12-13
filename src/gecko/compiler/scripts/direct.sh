@@ -6,7 +6,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
-patch_script="$root/src/gecko/compiler/patches/apply.py"
+overlay_script="$root/src/gecko/compiler/scripts/apply-overlay.sh"
+overlay_dir="$root/src/gecko/compiler/overlay"
 # The patched toolchain in this cache is executed on every build, so the
 # default cache must be private to the user. A predictable path in a shared
 # /tmp lets another local user pre-plant compiler binaries (cache poisoning).
@@ -125,15 +126,16 @@ base_goroot="${BASE_GOROOT:-$(go env GOROOT)}"
 host_os="$(go env GOHOSTOS)"
 host_arch="$(go env GOHOSTARCH)"
 host_triplet="${host_os}_${host_arch}"
-# Only apply.py changes the patched toolchain. Keeping this script out of the
-# key avoids rebuilding GOROOT for driver-only fixes.
+# Only the compiler overlay changes the patched toolchain. Keeping this
+# script out of the key avoids rebuilding GOROOT for driver-only fixes.
 go_version="$(go env GOVERSION)"
 GECKO_GO_DIRECTIVE="$(printf '%s' "$go_version" | sed -E 's/^go([0-9]+\.[0-9]+).*/\1/')"
 export GECKO_GO_DIRECTIVE
 # The key covers the patches AND the base toolchain: reusing a patched copy
 # of a different Go version/architecture than the installed one is a silent
 # downgrade.
-cache_key="$(printf '%s|%s|%s|%s' "$(sha256sum "$patch_script" | cut -d' ' -f1)" "$go_version" "$host_triplet" "$base_goroot" | sha256sum | cut -c1-16)"
+overlay_hash="$(cd "$overlay_dir" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+cache_key="$(printf '%s|%s|%s|%s' "$overlay_hash" "$go_version" "$host_triplet" "$base_goroot" | sha256sum | cut -c1-16)"
 build="$cache/$cache_key"
 patched_compile="$build/goroot/pkg/tool/$host_triplet/compile"
 
@@ -175,7 +177,7 @@ if [[ ! -f "$build/.complete" || ! -x "$build/compile" || ! -x "$build/go" || ! 
 	mkdir -p "$build"
 	cp -a "$base_goroot" "$build/goroot"
 	chmod -R u+w "$build/goroot"
-	stamp="$(python3 "$patch_script" "$build/goroot")"
+	stamp="$(bash "$overlay_script" "$build/goroot")"
 	printf '%s\n' "$stamp" > "$build/patch-stamp"
 	# The patched toolchain must always be built for the host. Otherwise a
 	# cross-target GOOS/GOARCH inherited from the caller would poison the cached

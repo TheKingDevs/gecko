@@ -9,7 +9,7 @@
 - End users do **not** need Go installed. `make dist` produces the
   self-contained distribution in `dist/gecko` (`bin/gecko`, `bin/gpm`,
   `libexec/gecko/goroot` with the patched compiler/driver and stdlib).
-  Only the internal bootstrap/packaging step may use Go and Python.
+  Only the internal bootstrap/packaging step may use Go.
 - Go module compatibility is a feature: dependencies resolved by `gpm` keep
   their `.go` sources and are compiled by the bundled driver alongside `.gk`
   sources. The module proxy/checksum DB are the package source until Gecko
@@ -19,8 +19,8 @@
   - Package manager: `src/cmd/gpm`
   - Bootstrap seed (internal only): `src/cmd/gkbuild`
   - Build/packaging scripts: `src/gecko/scripts`
-  - Compiler patches: `src/gecko/compiler/` (being materialized into the
-    compiler tree in `src/cmd/compile` and `src/cmd/gecko`)
+  - Compiler source: `src/gecko/compiler/overlay/` (real files mirroring
+    GOROOT paths, copied over the pinned bootstrap tree at packaging)
 - Most of `src/` is the Go-derived toolchain/stdlib tree with mechanically
   renamed identifiers (`.gk` files, `gkroot`, `cmd/gecko`, `internal/gk*`).
   The Gecko compiler accepts this tree as the compatible subset of `.gk`;

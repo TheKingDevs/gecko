@@ -2,7 +2,7 @@
 # Build the self-contained Gecko distribution in dist/gecko.
 #
 # This is an internal bootstrap/packaging step: it may use the Go toolchain
-# and Python available to the release builder. The produced distribution is
+# available to the release builder. The produced distribution is
 # what end users install, and it needs neither: bin/gecko drives the bundled
 # compiler driver in libexec/gecko, which compiles .gk sources directly to
 # native executables and resolves Go module dependencies (.go packages)
@@ -15,7 +15,6 @@ libexec="$dist/libexec/gecko"
 goroot="$libexec/goroot"
 
 command -v go >/dev/null || { echo "gecko: internal bootstrap Go toolchain not found on PATH" >&2; exit 1; }
-command -v python3 >/dev/null || { echo "gecko: python3 is required to apply compiler patches during packaging" >&2; exit 1; }
 
 base_goroot="$(go env GOROOT)"
 host_os="$(go env GOHOSTOS)"
@@ -38,7 +37,7 @@ cp -a "$base_goroot" "$goroot"
 chmod -R u+w "$goroot"
 # Prune before building so packaging never needs a second full tree.
 rm -rf "$goroot/doc" "$goroot/misc" "$goroot/test" "$goroot/api"
-python3 "$root/src/gecko/compiler/patches/apply.py" "$goroot" >/dev/null
+bash "$root/src/gecko/compiler/scripts/apply-overlay.sh" "$goroot" >/dev/null
 
 # Rebuild the patched compiler frontend and module driver for the host.
 (
