@@ -6,38 +6,43 @@ package fcgi
 
 // This file implements FastCGI from the perspective of a child process.
 
-import (
-	"context"
-	"errors"
-	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"net/http/cgi"
-	"os"
-	"strings"
-	"time"
-)
+import context from "context"
+import errors from "errors"
+import fmt from "fmt"
+import io from "io"
+import net from "net"
+import http from "net/http"
+import cgi from "net/http/cgi"
+import os from "os"
+import strings from "strings"
+import time from "time"
 
 // request holds the state for an in-progress request. As soon as it's complete,
 // it's converted to an http.Request.
-type request struct {
-	pw        *io.PipeWriter
-	reqId     uint16
-	params    map[string]string
-	buf       [1024]byte
-	rawParams []byte
-	keepConn  bool
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported request type, as before the migration.
+
+interface Request {
+	pw: *io.PipeWriter
+	reqId: uint16
+	params: map[string]string
+	buf: [1024]byte
+	rawParams: []byte
+	keepConn: boolean
 }
 
 // envVarsContextKey uniquely identifies a mapping of CGI
 // environment variables to their values in a request context
-type envVarsContextKey struct{}
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported envVarsContextKey type, as before the migration.
 
-func newRequest(reqId uint16, flags uint8) *request {
-	r := &request{
-		reqId:    reqId,
-		params:   map[string]string{},
+interface EnvVarsContextKey {
+}
+
+func newRequest(reqId: uint16, flags: uint8): *Request {
+	var r = &Request{
+		reqId: reqId,
+		params: map[string]string{},
 		keepConn: flags&flagKeepConn != 0,
 	}
 	r.rawParams = r.buf[:0]
@@ -45,76 +50,87 @@ func newRequest(reqId uint16, flags uint8) *request {
 }
 
 // parseParams reads an encoded []byte into Params.
-func (r *request) parseParams() {
-	text := r.rawParams
-	r.rawParams = nil
-	for len(text) > 0 {
-		keyLen, n := readSize(text)
-		if n == 0 {
+
+func (r: *Request) parseParams() {
+	var text = r.rawParams
+	r.rawParams = null
+	for (len(text) > 0) {
+		var keyLen, n = readSize(text)
+		if (n == 0) {
 			return
 		}
 		text = text[n:]
-		valLen, n := readSize(text)
-		if n == 0 {
+		var valLen: uint32
+		valLen, n = readSize(text)
+		if (n == 0) {
 			return
 		}
 		text = text[n:]
-		if uint64(keyLen)+uint64(valLen) > uint64(len(text)) {
+		if (uint64(keyLen)+uint64(valLen) > uint64(len(text))) {
 			return
 		}
-		key := readString(text, keyLen)
+		var key = readString(text, keyLen)
 		text = text[keyLen:]
-		val := readString(text, valLen)
+		var val = readString(text, valLen)
 		text = text[valLen:]
 		r.params[key] = val
 	}
 }
 
 // response implements http.ResponseWriter.
-type response struct {
-	req            *request
-	header         http.Header
-	code           int
-	wroteHeader    bool
-	wroteCGIHeader bool
-	w              *bufWriter
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported response type, as before the migration.
+
+interface Response {
+	req: *Request
+	header: http.Header
+	code: int
+	wroteHeader: boolean
+	wroteCGIHeader: boolean
+	w: *BufWriter
 }
 
-func newResponse(c *child, req *request) *response {
-	return &response{
-		req:    req,
+func newResponse(c: *Child, req: *Request): *Response {
+	return &Response{
+		req: req,
 		header: http.Header{},
-		w:      newWriter(c.conn, typeStdout, req.reqId),
+		w: newWriter(c.conn, typeStdout, req.reqId),
 	}
 }
 
-func (r *response) Header() http.Header {
+export Header
+
+func (r: *Response) Header(): http.Header {
 	return r.header
 }
 
-func (r *response) Write(p []byte) (n int, err error) {
-	if !r.wroteHeader {
+export Write
+
+func (r: *Response) Write(p: []byte): (n: int, err: error) {
+	if (!r.wroteHeader) {
 		r.WriteHeader(http.StatusOK)
 	}
-	if !r.wroteCGIHeader {
+	if (!r.wroteCGIHeader) {
 		r.writeCGIHeader(p)
 	}
 	return r.w.Write(p)
 }
 
-func (r *response) WriteHeader(code int) {
-	if r.wroteHeader {
+export WriteHeader
+
+func (r: *Response) WriteHeader(code: int) {
+	if (r.wroteHeader) {
 		return
 	}
 	r.wroteHeader = true
 	r.code = code
-	if code == http.StatusNotModified {
+	if (code == http.StatusNotModified) {
 		// Must not have body.
 		r.header.Del("Content-Type")
 		r.header.Del("Content-Length")
 		r.header.Del("Transfer-Encoding")
 	}
-	if r.header.Get("Date") == "" {
+	if (r.header.Get("Date") == "") {
 		r.header.Set("Date", time.Now().UTC().Format(http.TimeFormat))
 	}
 }
@@ -123,13 +139,15 @@ func (r *response) WriteHeader(code int) {
 // p is not written by writeHeader, but is the first chunk of the body
 // that will be written. It is sniffed for a Content-Type if none is
 // set explicitly.
-func (r *response) writeCGIHeader(p []byte) {
-	if r.wroteCGIHeader {
+
+func (r: *Response) writeCGIHeader(p: []byte) {
+	if (r.wroteCGIHeader) {
 		return
 	}
 	r.wroteCGIHeader = true
 	fmt.Fprintf(r.w, "Status: %d %s\r\n", r.code, http.StatusText(r.code))
-	if _, hasType := r.header["Content-Type"]; r.code != http.StatusNotModified && !hasType {
+	var _, hasType = r.header["Content-Type"]
+	if (r.code != http.StatusNotModified && !hasType) {
 		r.header.Set("Content-Type", http.DetectContentType(p))
 	}
 	r.header.Write(r.w)
@@ -137,42 +155,51 @@ func (r *response) writeCGIHeader(p []byte) {
 	r.w.Flush()
 }
 
-func (r *response) Flush() {
-	if !r.wroteHeader {
+export Flush
+
+func (r: *Response) Flush() {
+	if (!r.wroteHeader) {
 		r.WriteHeader(http.StatusOK)
 	}
 	r.w.Flush()
 }
 
-func (r *response) Close() error {
+export Close
+
+func (r: *Response) Close(): error {
 	r.Flush()
 	return r.w.Close()
 }
 
-type child struct {
-	conn    *conn
-	handler http.Handler
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported child type, as before the migration.
 
-	requests map[uint16]*request // keyed by request ID
+interface Child {
+	conn: *Conn
+	handler: http.Handler
+
+	requests: map[uint16]*Request // keyed by request ID
 }
 
-func newChild(rwc io.ReadWriteCloser, handler http.Handler) *child {
-	return &child{
-		conn:     newConn(rwc),
-		handler:  handler,
-		requests: make(map[uint16]*request),
+func newChild(rwc: io.ReadWriteCloser, handler: http.Handler): *Child {
+	return &Child{
+		conn: newConn(rwc),
+		handler: handler,
+		requests: make(map[uint16]*Request),
 	}
 }
 
-func (c *child) serve() {
+func (c: *Child) serve() {
 	defer c.conn.Close()
 	defer c.cleanUp()
-	var rec record
-	for {
-		if err := rec.read(c.conn.rwc); err != nil {
+	var rec: Record
+	for () {
+		var err = rec.read(c.conn.rwc)
+		if (err != null) {
 			return
 		}
-		if err := c.handleRecord(&rec); err != nil {
+		err = c.handleRecord(&rec)
+		if (err != null) {
 			return
 		}
 	}
@@ -184,52 +211,59 @@ var emptyBody = io.NopCloser(strings.NewReader(""))
 
 // ErrRequestAborted is returned by Read when a handler attempts to read the
 // body of a request that has been aborted by the web server.
+
+export ErrRequestAborted
+
 var ErrRequestAborted = errors.New("fcgi: request aborted by web server")
 
 // ErrConnClosed is returned by Read when a handler attempts to read the body of
 // a request after the connection to the web server has been closed.
+
+export ErrConnClosed
+
 var ErrConnClosed = errors.New("fcgi: connection to web server closed")
 
-func (c *child) handleRecord(rec *record) error {
-	req, ok := c.requests[rec.h.Id]
-	if !ok && rec.h.Type != typeBeginRequest && rec.h.Type != typeGetValues {
+func (c: *Child) handleRecord(rec: *Record): error {
+	var req, ok = c.requests[rec.h.Id]
+	if (!ok && rec.h.Type != typeBeginRequest && rec.h.Type != typeGetValues) {
 		// The spec says to ignore unknown request IDs.
-		return nil
+		return null
 	}
-
-	switch rec.h.Type {
-	case typeBeginRequest:
-		if req != nil {
+	switch (rec.h.Type) {
+	case typeBeginRequest: {
+		if (req != null) {
 			// The server is trying to begin a request with the same ID
 			// as an in-progress request. This is an error.
 			return errors.New("fcgi: received ID that is already in-flight")
 		}
-
-		var br beginRequest
-		if err := br.read(rec.content()); err != nil {
+		var br: BeginRequest
+		var err = br.read(rec.content())
+		if (err != null) {
 			return err
 		}
-		if br.role != roleResponder {
+		if (br.role != roleResponder) {
 			c.conn.writeEndRequest(rec.h.Id, 0, statusUnknownRole)
-			return nil
+			return null
 		}
 		req = newRequest(rec.h.Id, br.flags)
 		c.requests[rec.h.Id] = req
-		return nil
-	case typeParams:
+		return null
+	}
+	case typeParams: {
 		// NOTE(eds): Technically a key-value pair can straddle the boundary
 		// between two packets. We buffer until we've received all parameters.
-		if len(rec.content()) > 0 {
+		if (len(rec.content()) > 0) {
 			req.rawParams = append(req.rawParams, rec.content()...)
-			return nil
+			return null
 		}
 		req.parseParams()
-		return nil
-	case typeStdin:
-		content := rec.content()
-		if req.pw == nil {
-			var body io.ReadCloser
-			if len(content) > 0 {
+		return null
+	}
+	case typeStdin: {
+		var content = rec.content()
+		if (req.pw == null) {
+			var body: io.ReadCloser
+			if (len(content) > 0) {
 				// body could be an io.LimitReader, but it shouldn't matter
 				// as long as both sides are behaving.
 				body, req.pw = io.Pipe()
@@ -238,74 +272,81 @@ func (c *child) handleRecord(rec *record) error {
 			}
 			go c.serveRequest(req, body)
 		}
-		if len(content) > 0 {
+		if (len(content) > 0) {
 			// TODO(eds): This blocks until the handler reads from the pipe.
 			// If the handler takes a long time, it might be a problem.
 			req.pw.Write(content)
 		} else {
 			delete(c.requests, req.reqId)
-			if req.pw != nil {
+			if (req.pw != null) {
 				req.pw.Close()
 			}
 		}
-		return nil
-	case typeGetValues:
-		values := map[string]string{"FCGI_MPXS_CONNS": "1"}
+		return null
+	}
+	case typeGetValues: {
+		var values = map[string]string{"FCGI_MPXS_CONNS": "1"}
 		c.conn.writePairs(typeGetValuesResult, 0, values)
-		return nil
-	case typeData:
+		return null
+	}
+	case typeData: {
 		// If the filter role is implemented, read the data stream here.
-		return nil
-	case typeAbortRequest:
+		return null
+	}
+	case typeAbortRequest: {
 		delete(c.requests, rec.h.Id)
 		c.conn.writeEndRequest(rec.h.Id, 0, statusRequestComplete)
-		if req.pw != nil {
+		if (req.pw != null) {
 			req.pw.CloseWithError(ErrRequestAborted)
 		}
-		if !req.keepConn {
+		if (!req.keepConn) {
 			// connection will close upon return
 			return errCloseConn
 		}
-		return nil
-	default:
-		b := make([]byte, 8)
+		return null
+	}
+	default: {
+		var b = make([]byte, 8)
 		b[0] = byte(rec.h.Type)
 		c.conn.writeRecord(typeUnknownType, 0, b)
-		return nil
+		return null
+	}
 	}
 }
 
 // filterOutUsedEnvVars returns a new map of env vars without the
 // variables in the given envVars map that are read for creating each http.Request
-func filterOutUsedEnvVars(envVars map[string]string) map[string]string {
-	withoutUsedEnvVars := make(map[string]string)
-	for k, v := range envVars {
-		if addFastCGIEnvToContext(k) {
+
+func filterOutUsedEnvVars(envVars: map[string]string): map[string]string {
+	var withoutUsedEnvVars = make(map[string]string)
+	var k: string
+	var v: string
+	for (k, v = range envVars) {
+		if (addFastCGIEnvToContext(k)) {
 			withoutUsedEnvVars[k] = v
 		}
 	}
 	return withoutUsedEnvVars
 }
 
-func (c *child) serveRequest(req *request, body io.ReadCloser) {
-	r := newResponse(c, req)
-	httpReq, err := cgi.RequestFromMap(req.params)
-	if err != nil {
+func (c: *Child) serveRequest(req: *Request, body: io.ReadCloser) {
+	var r = newResponse(c, req)
+	var httpReq, err = cgi.RequestFromMap(req.params)
+	if (err != null) {
 		// there was an error reading the request
 		r.WriteHeader(http.StatusInternalServerError)
 		c.conn.writeRecord(typeStderr, req.reqId, []byte(err.Error()))
 	} else {
 		httpReq.Body = body
-		withoutUsedEnvVars := filterOutUsedEnvVars(req.params)
-		envVarCtx := context.WithValue(httpReq.Context(), envVarsContextKey{}, withoutUsedEnvVars)
+		var withoutUsedEnvVars = filterOutUsedEnvVars(req.params)
+		var envVarCtx = context.WithValue(httpReq.Context(), EnvVarsContextKey{}, withoutUsedEnvVars)
 		httpReq = httpReq.WithContext(envVarCtx)
 		c.handler.ServeHTTP(r, httpReq)
 	}
 	// Make sure we serve something even if nothing was written to r
-	r.Write(nil)
+	r.Write(null)
 	r.Close()
 	c.conn.writeEndRequest(req.reqId, 0, statusRequestComplete)
-
 	// Consume the entire body, so the host isn't still writing to
 	// us when we close the socket below in the !keepConn case,
 	// otherwise we'd send a RST. (github.com/TheKingDevs/gecko/issue/4183)
@@ -315,15 +356,15 @@ func (c *child) serveRequest(req *request, body io.ReadCloser) {
 	// For now just bound it a little and
 	io.CopyN(io.Discard, body, 100<<20)
 	body.Close()
-
-	if !req.keepConn {
+	if (!req.keepConn) {
 		c.conn.Close()
 	}
 }
 
-func (c *child) cleanUp() {
-	for _, req := range c.requests {
-		if req.pw != nil {
+func (c: *Child) cleanUp() {
+	var req: *Request
+	for (_, req = range c.requests) {
+		if (req.pw != null) {
 			// race with call to Close in c.serveRequest doesn't matter because
 			// Pipe(Reader|Writer).Close are idempotent
 			req.pw.CloseWithError(ErrConnClosed)
@@ -336,24 +377,27 @@ func (c *child) cleanUp() {
 // to reply to them.
 // If l is nil, Serve accepts connections from os.Stdin.
 // If handler is nil, [http.DefaultServeMux] is used.
-func Serve(l net.Listener, handler http.Handler) error {
-	if l == nil {
-		var err error
+
+export Serve
+
+func Serve(l: net.Listener, handler: http.Handler): error {
+	if (l == null) {
+		var err: error
 		l, err = net.FileListener(os.Stdin)
-		if err != nil {
+		if (err != null) {
 			return err
 		}
 		defer l.Close()
 	}
-	if handler == nil {
+	if (handler == null) {
 		handler = http.DefaultServeMux
 	}
-	for {
-		rw, err := l.Accept()
-		if err != nil {
+	for () {
+		var rw, err = l.Accept()
+		if (err != null) {
 			return err
 		}
-		c := newChild(rw, handler)
+		var c = newChild(rw, handler)
 		go c.serve()
 	}
 }
@@ -363,32 +407,38 @@ func Serve(l net.Listener, handler http.Handler) error {
 // is hidden in the request's context. As an example, if REMOTE_USER is set for a
 // request, it will not be found anywhere in r, but it will be included in
 // ProcessEnv's response (via r's context).
-func ProcessEnv(r *http.Request) map[string]string {
-	env, _ := r.Context().Value(envVarsContextKey{}).(map[string]string)
+
+export ProcessEnv
+
+func ProcessEnv(r: *http.Request): map[string]string {
+	var env, _ = r.Context().Value(EnvVarsContextKey{}).(map[string]string)
 	return env
 }
 
 // addFastCGIEnvToContext reports whether to include the FastCGI environment variable s
 // in the http.Request.Context, accessible via ProcessEnv.
-func addFastCGIEnvToContext(s string) bool {
+
+func addFastCGIEnvToContext(s: string): boolean {
 	// Exclude things supported by net/http natively:
-	switch s {
+	switch (s) {
 	case "CONTENT_LENGTH", "CONTENT_TYPE", "HTTPS",
 		"PATH_INFO", "QUERY_STRING", "REMOTE_ADDR",
 		"REMOTE_HOST", "REMOTE_PORT", "REQUEST_METHOD",
-		"REQUEST_URI", "SCRIPT_NAME", "SERVER_PROTOCOL":
+		"REQUEST_URI", "SCRIPT_NAME", "SERVER_PROTOCOL": {
 		return false
 	}
-	if strings.HasPrefix(s, "HTTP_") {
+	}
+	if (strings.HasPrefix(s, "HTTP_")) {
 		return false
 	}
 	// Explicitly include FastCGI-specific things.
 	// This list is redundant with the default "return true" below.
 	// Consider this documentation of the sorts of things we expect
 	// to maybe see.
-	switch s {
-	case "REMOTE_USER":
+	switch (s) {
+	case "REMOTE_USER": {
 		return true
+	}
 	}
 	// Unknown, so include it to be safe.
 	return true
