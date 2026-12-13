@@ -3288,6 +3288,81 @@ check_httppprof() {
 	echo "migrate-check: httppprof skipped-isolated (imports internal/godebug)"
 }
 
+check_syslog() {
+	local project="$work/syslog"
+	mkdir -p "$project/lib"
+	cp "$root/src/log/syslog/syslog.gk" "$root/src/log/syslog/syslog_unix.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import syslog from "example.com/syslog"
+import net from "net"
+import strings from "strings"
+import time from "time"
+
+func main() {
+	println(syslog.LOG_EMERG, syslog.LOG_DEBUG, syslog.LOG_KERN, syslog.LOG_LOCAL7)
+	var pc, err = net.ListenPacket("udp", "127.0.0.1:0")
+	println(err == null)
+	var w, werr = syslog.Dial("udp", pc.LocalAddr().String(), syslog.LOG_LOCAL0|syslog.LOG_INFO, "w64tag")
+	println(werr == null)
+	var n, nerr = w.Write([]byte("ola"))
+	println(n, nerr == null)
+	println(w.Warning("aviso") == null)
+	var buf = make([]byte, 512)
+	pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var rn, _, rerr = pc.ReadFrom(buf)
+	var msg = string(buf[:rn])
+	println(rerr == null, strings.HasPrefix(msg, "<134>"), strings.Contains(msg, " w64tag["), strings.HasSuffix(msg, "]: ola\n"))
+	rn, _, rerr = pc.ReadFrom(buf)
+	msg = string(buf[:rn])
+	println(rerr == null, strings.HasPrefix(msg, "<132>"), strings.HasSuffix(msg, "]: aviso\n"))
+	var _, berr = syslog.Dial("udp", pc.LocalAddr().String(), 999, "x")
+	println(berr != null, w.Close() == null, pc.Close() == null)
+}
+EOF
+	check_project syslog '0 7 0 184
+true
+true
+3 true
+true
+true true true true
+true true true
+true true true'
+}
+
+check_cgi() {
+	echo "migrate-check: cgi skipped-isolated (imports golang.org/x/net/http/httpguts)"
+}
+
+check_fcgi() {
+	local project="$work/fcgi"
+	mkdir -p "$project/lib"
+	cp "$root/src/net/http/fcgi/child.gk" "$root/src/net/http/fcgi/fcgi.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import fcgi from "example.com/fcgi"
+import http from "net/http"
+import net from "net"
+
+func main() {
+	println(fcgi.ErrRequestAborted.Error(), fcgi.ErrConnClosed.Error())
+	var req, _ = http.NewRequest("GET", "http://example.test/", null)
+	var env = fcgi.ProcessEnv(req)
+	println(env["REMOTE_USER"], env["CUSTOM_X"], env["NOPE_X"] == "")
+	var ln, err = net.Listen("tcp", "127.0.0.1:0")
+	println(err == null, ln.Close() == null)
+	var serr = fcgi.Serve(ln, http.HandlerFunc(func(w: http.ResponseWriter, r: *http.Request) {}))
+	println(serr != null)
+}
+EOF
+	check_project fcgi 'fcgi: request aborted by web server fcgi: connection to web server closed
+  true
+true true
+true'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -3396,7 +3471,10 @@ mail) check_mail ;;
 cookiejar) check_cookiejar ;;
 httptrace) check_httptrace ;;
 httppprof) check_httppprof ;;
+syslog) check_syslog ;;
+cgi) check_cgi ;;
+fcgi) check_fcgi ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|all]" >&2; exit 2 ;;
 esac
