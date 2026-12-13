@@ -33,7 +33,7 @@ GK_OUTPUT_DIR="$dist/bin" bash "$root/src/gecko/scripts/build-gecko.sh"
 # Bundled compiler root: stdlib/runtime sources plus pkg/tool. This is the
 # Gecko toolchain's own root; it is not a Go installation for the user and
 # no `go` binary is shipped.
-cp -a "$base_goroot" "$goroot"
+cp -a --no-preserve=ownership "$base_goroot" "$goroot"
 chmod -R u+w "$goroot"
 # Prune before building so packaging never needs a second full tree.
 rm -rf "$goroot/doc" "$goroot/misc" "$goroot/test" "$goroot/api"
