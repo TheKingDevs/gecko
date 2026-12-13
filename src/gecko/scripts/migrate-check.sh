@@ -2071,6 +2071,93 @@ check_user() {
 	echo "migrate-check: user skipped-isolated (imports internal/syscall/unix, cgo)"
 }
 
+check_xml() {
+	local project="$work/xml"
+	mkdir -p "$project/lib"
+	cp "$root/src/encoding/xml/marshal.gk" "$root/src/encoding/xml/read.gk" "$root/src/encoding/xml/typeinfo.gk" "$root/src/encoding/xml/xml.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import strings from "strings"
+import xml from "example.com/xml"
+
+interface Pessoa {
+	XMLName: xml.Name
+	Nome: string
+	Idade: int
+	Tags: []string
+}
+
+func main() {
+	var data, err = xml.Marshal(Pessoa{Nome: "gecko & co", Idade: 3, Tags: ["a", "b"]})
+	println(string(data), err == null)
+	var q: Pessoa
+	var err2 = xml.Unmarshal(data, &q)
+	println(q.Nome, q.Idade, q.Tags, err2 == null)
+	var dec = xml.NewDecoder(strings.NewReader("<a v=\"1\">texto<b/></a>"))
+	var tok, terr = dec.Token()
+	var se, ok = tok.(xml.StartElement)
+	println(terr == null, ok, se.Name.Local, se.Attr[0].Value)
+	var bad = xml.NewDecoder(strings.NewReader("<a></b>"))
+	bad.Token()
+	var _, berr = bad.Token()
+	println(berr != null, berr.Error())
+	println(xml.HTMLEntity["copy"], len(xml.HTMLAutoClose) > 0, strings.TrimSpace(xml.Header))
+}
+EOF
+	check_project xml '<Pessoa><Nome>gecko &amp; co</Nome><Idade>3</Idade><Tags>a</Tags><Tags>b</Tags></Pessoa> true
+gecko & co 3 [a b] true
+true true a 1
+true XML syntax error on line 1: element <a> closed by </b>
+© true <?xml version="1.0" encoding="UTF-8"?>'
+}
+
+check_ast() {
+	local project="$work/ast"
+	mkdir -p "$project/lib"
+	cp "$root/src/gecko/ast/ast.gk" "$root/src/gecko/ast/commentmap.gk" "$root/src/gecko/ast/directive.gk" "$root/src/gecko/ast/filter.gk" "$root/src/gecko/ast/import.gk" "$root/src/gecko/ast/print.gk" "$root/src/gecko/ast/resolve.gk" "$root/src/gecko/ast/scope.gk" "$root/src/gecko/ast/walk.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import strings from "strings"
+import token from "go/token"
+import ast from "example.com/ast"
+
+func main() {
+	var file = &ast.File{
+		Name: ast.NewIdent("demo"),
+		Decls: []ast.Decl{
+			&ast.FuncDecl{Name: ast.NewIdent("Main"), Type: &ast.FuncType{Params: &ast.FieldList{}}, Body: &ast.BlockStmt{List: []ast.Stmt{&ast.ReturnStmt{}}}},
+		},
+	}
+	println(file.Name.Name, len(file.Decls), ast.IsExported("Main"), ast.IsExported("main"))
+	var names: []string
+	ast.Inspect(file, func(n: ast.Node): boolean {
+		var id, isID = n.(*ast.Ident)
+		if (isID) {
+			names = append(names, id.Name)
+		}
+		return true
+	})
+	println(strings.Join(names, ","))
+	var dir, ok = ast.ParseDirective(0, "//go:build linux")
+	println(ok, dir.Tool, dir.Name, dir.Args)
+	var scope = ast.NewScope(null)
+	var obj = ast.NewObj(ast.Fun, "F")
+	println(scope.Insert(obj) == null, scope.Lookup("F") == obj, obj.Kind.String())
+	var cg = &ast.CommentGroup{List: []*ast.Comment{&ast.Comment{Text: "// ola"}}}
+	println(strings.TrimSpace(cg.Text()))
+	println(token.FUNC.String())
+}
+EOF
+	check_project ast 'demo 1 true false
+demo,Main
+true go build linux
+true true func
+ola
+func'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -2125,7 +2212,9 @@ user) check_user ;;
 template) check_template ;;
 htmltemplate) check_htmltemplate ;;
 parse) check_parse ;;
+xml) check_xml ;;
+ast) check_ast ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|all]" >&2; exit 2 ;;
 esac
