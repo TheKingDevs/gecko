@@ -2158,6 +2158,70 @@ ola
 func'
 }
 
+
+check_scanner() {
+	local project="$work/scanner"
+	mkdir -p "$project/lib"
+	cp "$root/src/gecko/scanner/errors.gk" "$root/src/gecko/scanner/scanner.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import scanner from "example.com/scanner"
+import token from "go/token"
+
+func main() {
+	var src = "package demo // hi\nfunc F() int { return 0x10 }"
+	var s: scanner.Scanner
+	s.Init(token.NewFileSet().AddFile("x.go", -1, len(src)), []byte(src), null, scanner.ScanComments)
+	var out = ""
+	for () {
+		var _, tok, lit = s.Scan()
+		out += tok.String() + " "
+		if (lit != "") {
+			out += lit + " "
+		}
+		if (tok == token.EOF) {
+			break
+		}
+	}
+	println(out)
+	var el: scanner.ErrorList
+	el.Add(token.Position{Filename: "a.go", Line: 1, Column: 1}, "boom")
+	println(el.Len(), el.Error(), scanner.ScanComments)
+}
+EOF
+	check_project scanner 'package package IDENT demo COMMENT // hi ; 
+ func func IDENT F ( ) IDENT int { return return INT 0x10 } ; 
+ EOF 
+1 a.go:1:1: boom 1'
+}
+
+check_parser() {
+	local project="$work/parser"
+	mkdir -p "$project/lib"
+	cp "$root/src/gecko/parser/interface.gk" "$root/src/gecko/parser/parser.gk" "$root/src/gecko/parser/resolver.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import parser from "example.com/parser"
+import token from "go/token"
+
+func main() {
+	var file, err = parser.ParseFile(token.NewFileSet(), "demo.go", "package demo\nfunc Hello() int { return 42 }\n", parser.ParseComments)
+	println(err == null, file.Name.Name, len(file.Decls))
+	var expr, err2 = parser.ParseExpr("a + b*2")
+	println(err2 == null, expr.End()-expr.Pos())
+	var _, err3 = parser.ParseFile(token.NewFileSet(), "bad.go", "package {", parser.AllErrors)
+	println(err3 != null, err3.Error())
+	println(parser.PackageClauseOnly, parser.AllErrors)
+}
+EOF
+	check_project parser 'true demo 1
+true 7
+true bad.go:1:9: expected '\''IDENT'\'', found '\''{'\'' (and 1 more errors)
+1 32'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -2214,7 +2278,9 @@ htmltemplate) check_htmltemplate ;;
 parse) check_parse ;;
 xml) check_xml ;;
 ast) check_ast ;;
+scanner) check_scanner ;;
+parser) check_parser ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|all]" >&2; exit 2 ;;
 esac
