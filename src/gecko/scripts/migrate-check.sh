@@ -3747,6 +3747,91 @@ check_mldsa() {
 	echo "migrate-check: mldsa skipped-isolated (imports crypto/internal/fips140/mldsa)"
 }
 
+check_iotest() {
+	local project="$work/iotest"
+	mkdir -p "$project/lib"
+	cp "$root/src/testing/iotest/logger.gk" "$root/src/testing/iotest/reader.gk" "$root/src/testing/iotest/writer.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import iotest from "example.com/iotest"
+import bytes from "bytes"
+import io from "io"
+import strings from "strings"
+
+func main() {
+	var one, err = io.ReadAll(iotest.OneByteReader(strings.NewReader("gecko")))
+	println(string(one), err)
+	var half, err2 = io.ReadAll(iotest.HalfReader(strings.NewReader("gecko!")))
+	println(string(half), err2)
+	var data, err3 = io.ReadAll(iotest.DataErrReader(strings.NewReader("ola")))
+	println(string(data), err3)
+	var timeout = iotest.TimeoutReader(strings.NewReader("ab"))
+	var buf = make([]byte, 1)
+	var n, err4 = timeout.Read(buf)
+	println(n, string(buf[:n]), err4)
+	var n2, err5 = timeout.Read(buf)
+	println(n2, err5, err5 == iotest.ErrTimeout)
+	var n3, err6 = timeout.Read(buf)
+	println(n3, string(buf[:n3]), err6)
+	var errR, err7 = io.ReadAll(iotest.ErrReader(io.EOF))
+	println(len(errR), err7)
+	var out: bytes.Buffer
+	var trunc = iotest.TruncateWriter(&out, 3)
+	var wn, werr = trunc.Write([]byte("gecko"))
+	println(wn, werr, out.String())
+	println(iotest.TestReader(strings.NewReader("gecko"), []byte("gecko")))
+	println(iotest.TestReader(strings.NewReader("gecko"), []byte("outro")))
+}
+EOF
+	check_project iotest 'gecko null
+gecko! null
+ola null
+1 a null
+0 timeout true
+1 b null
+0 null
+5 null gec
+null
+ReadAll(small amounts) = "gecko"
+	want "outro"'
+}
+
+check_fstest() {
+	local project="$work/fstest"
+	mkdir -p "$project/lib"
+	cp "$root/src/testing/fstest/mapfs.gk" "$root/src/testing/fstest/testfs.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import fstest from "example.com/fstest"
+import fs from "io/fs"
+
+func main() {
+	var fsys = fstest.MapFS{
+		"ola.txt": &fstest.MapFile{Data: []byte("ola gecko")},
+		"dir/inner.txt": &fstest.MapFile{Data: []byte("dentro")},
+	}
+	var data, err = fs.ReadFile(fsys, "ola.txt")
+	println(string(data), err)
+	var entries, err2 = fs.ReadDir(fsys, "dir")
+	println(len(entries), entries[0].Name(), err2)
+	var info, err3 = fs.Stat(fsys, "dir/inner.txt")
+	println(info.Name(), info.Size(), info.IsDir(), err3)
+	var matches, err4 = fs.Glob(fsys, "*.txt")
+	println(matches, err4)
+	println(fstest.TestFS(fsys, "ola.txt", "dir/inner.txt"))
+	println(fstest.TestFS(fsys, "missing.txt") != null)
+}
+EOF
+	check_project fstest 'ola gecko null
+1 inner.txt null
+inner.txt 6 false null
+[ola.txt] null
+null
+true'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -3879,8 +3964,10 @@ dsa) check_dsa ;;
 elliptic) check_elliptic ;;
 hpke) check_hpke ;;
 mlkem) check_mlkem ;;
-mldsa) check_mldsa ;;
+mldsa) check_mldsa; check_iotest; check_fstest ;;
+iotest) check_iotest ;;
+fstest) check_fstest ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|all]" >&2; exit 2 ;;
 esac
