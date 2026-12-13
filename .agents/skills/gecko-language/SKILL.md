@@ -1,15 +1,15 @@
 ---
 name: gecko-language
-description: "MUST use for every Gecko task: creating, editing, reviewing, running, formatting, or debugging .gk sources, gecko.json/gecko-lock.json, and gecko/gpm commands. Also MUST use when transcribing, porting, or translating a Go project into Gecko: never copy .go files to .gk, never write Go syntax into .gk, and never use Go build tooling in a Gecko project. Covers the full Gecko language (declarations, control flow, functions, arrows, classes, interfaces, generics, collections, concurrency, exceptions, template strings, imports, visibility), the native frontend and bridge, the Gecko toolchain, diagnostics, and the boundary between user code and the repository's Go-derived bootstrap sources."
+description: "MUST use for every Gecko task: creating, editing, reviewing, running, formatting, or debugging .gk sources, gecko.json/gecko-lock.json, and gecko/gpm commands. Also MUST use when transcribing, porting, or translating a Go project into Gecko: never copy .go files to .gk, never write Go syntax into .gk, and never use Go build tooling in a Gecko project. Covers the full Gecko language (declarations, control flow, functions, arrows, classes, interfaces, generics, collections, concurrency, exceptions, template strings, imports, visibility), the native frontend and direct compiler, the Gecko toolchain, diagnostics, and the boundary between user code and the repository's Go-derived bootstrap sources."
 ---
 
 # Gecko Language
 
-Skill version 1.4.0 (2026-11-22). Language facts are verified against
+Skill version 1.5.0 (2026-12-12). Language facts are verified against
 `doc/gecko-syntax.md`, `doc/next/2-language.md`,
-`cmd/gecko/internal/frontend/frontend.gk`,
-`examples/*.gk` and `examples/check.sh`; CLI facts against
-`cmd/gecko/main.gk`, `cmd/gpm/main.gk` and the built `bin/gecko`/`bin/gpm`
+`src/cmd/gecko/internal/gkfrontend/frontend.gk`,
+`src/gecko/examples/*.gk` and `src/gecko/examples/check.sh`; CLI facts against
+`src/cmd/gecko/gkmain/main.gk`, `src/cmd/gpm/main.gk` and the built `bin/gecko`/`bin/gpm`
 v1.0.0 (`examples: ok`).
 
 ## HARD GATE — read this before writing any `.gk` line
@@ -29,9 +29,12 @@ This section overrides the instinct to mirror a Go source file. An agent that
    A Gecko project is identified by `gecko.json` and `.gk` sources. When
    porting `/some/go/project` into `/some/gecko/project`, carry over the
    *behavior*, not the syntax, build files, or module path.
-4. **The Go-looking `.gk` files under `src/`, `cmd/gecko/`, `cmd/gpm/` and the
-   emitted Go inside the bridge are repository machinery.** They are not
+4. **The Go-looking `.gk` files in the Go-derived part of `src/` are
+   repository machinery** (the compatible subset of `.gk` that the Gecko
+   compiler accepts for its own toolchain/stdlib tree). They are not
    examples for user code. Never paste snippets from them into a project.
+   Custom Gecko code lives in `src/cmd/gecko/`, `src/cmd/gpm/` and
+   `src/gecko/scripts/`.
 5. **Run `gecko fmt <file>` immediately after writing each `.gk` file.** It
    **detects but does not correct** Go syntax: it exits non-zero and prints the
    same message, location pointer and numbered source frame as `gecko build`.
@@ -61,7 +64,9 @@ diagnostics, and formatter. Never write Go source syntax into a `.gk` file, and
 never run Go project commands in a Gecko project.
 
 This does **not** forbid ES-style `import x from "y"` or `go func`.
-Gecko currently reuses the Go standard library and the Go backend bridge.
+Gecko compiles `.gk` directly to a native executable with its bundled
+toolchain; users do not need Go installed. Go module dependencies keep
+their `.go` sources and are compiled alongside `.gk` sources.
 It forbids Go *source syntax* (including grouped/plain/aliased Go-style imports),
 Go *build files*, and Go *tooling*.
 

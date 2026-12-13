@@ -2,12 +2,19 @@
 
 ## 1. Entender o projeto antes de agir
 
-- Tratar este repositório como um fork "reskinned" do toolchain Go:
-  - A maior parte de `src/` usa identificadores renomeados mecanicamente
-    (`.gk`, `gkroot`, `cmd/gecko`, `internal/gk*`, etc.).
-  - `.gk` não é uma linguagem nova; **não "corrigir" renomes**.
-  - `cmd/gecko/main.gk` reverte renomes em tempo de build (ex.: `//gk:`→`//go:`,
-    `cmd/gecko`→`cmd/go`, `gkroot`→`goroot`, `internal/gk*`→`internal/go*`).
+- Gecko é linguagem e toolchain próprios: `gecko build` compila `.gk`
+  direto para executável nativo com a toolchain distribuída junto
+  (`make dist` → `dist/gecko`); usuário final não precisa de Go instalado.
+  Go só é permitido no bootstrap/packaging interno e como fonte de módulos
+  (dependências `.go` compiladas ao lado das fontes `.gk`).
+  - Todo código customizado do projeto vive em `src/`: CLI em
+    `src/cmd/gecko/`, gpm em `src/cmd/gpm/`, bootstrap em `src/cmd/gkbuild/`,
+    scripts em `src/gecko/scripts/`.
+  - A maior parte de `src/` é a árvore derivada do Go (toolchain/stdlib) com
+    identificadores renomeados mecanicamente (`.gk`, `gkroot`, `cmd/gecko`,
+    `internal/gk*`); o compilador Gecko aceita essa árvore como subconjunto
+    compatível de `.gk`. Migrar arquivos para sintaxe Gecko nativa de forma
+    incremental e testada; **não "corrigir" renomes** em massa.
 - Ler `AGENTS.md` da raiz e instruções locais relevantes (ex.:
   `src/simd/AGENTS.md`) antes de editar.
 - Investigar arquivos desconhecidos ou mudanças existentes antes de sobrescrever
@@ -16,14 +23,15 @@
 ## 2. Build, ambiente e ferramentas
 
 - Não existe `go.mod`/`go.work` na raiz; **não** usar `go test ./...` na raiz.
-- Build principal: `make build` (gera `bin/gecko` e `bin/gpm` v1.0.0; requer
-  `go` no PATH). `scripts/build-gecko.sh` usa `go` do PATH, não
-  `.bootstrap/go/bin/go`.
-- `bin/`, `pkg/`, `.gecko/` e `.bootstrap/` são artefatos ignorados pelo git;
+- Build principal: `make build` (gera `bin/gecko` e `bin/gpm`; bootstrap
+  interno, requer `go` no PATH da máquina de build). `make dist` gera a
+  distribuição self-contained em `dist/gecko`, que é o que o usuário final
+  instala — validar com PATH sem `go`.
+- `bin/`, `dist/`, `pkg/`, `.gecko/` e `.bootstrap/` são artefatos ignorados pelo git;
   reconstruir em vez de depurar binários obsoletos.
-- Variáveis de ambiente do Gecko usam prefixo `GK*` (mapeamento 1:1 com Go):
-  `GKOS`→`GOOS`, `GKARCH`→`GOARCH`, `GKTOOLCHAIN`→`GOTOOLCHAIN`,
-  `GKFLAGS`→`GOFLAGS`, etc. Usar `gecko env` para inspecionar.
+- Variáveis de ambiente do Gecko usam prefixo `GK*` (`GKOS`, `GKARCH`,
+  `GKPROXY`, `GKSUMDB`, `GKCACHE`, `GKFLAGS`, ...). `GECKO_HOME` aponta para
+  a distribuição. Usar `gecko env` para inspecionar a toolchain.
 - `make test` = `build` + `smoke`. `make build-cross` faz cross-compilação para
   linux/darwin/windows × amd64/arm64 via `GKOS`/`GKARCH`.
 - `test/README.md` menciona `bin/gecko test`, mas o `gecko` construído atualmente
