@@ -4,14 +4,19 @@
 
 package runtime
 
+// Migration note: drift ported from the shipped goroot (memoryClass*
+// helpers, computeDerived split, pending godebug metric queue,
+// godebug/gomaxprocs spellings).
+
 // Metrics implementation exported to runtime/metrics.
 
-import (
-	"internal/gkdebugs"
-	"internal/runtime/atomic"
-	"internal/runtime/gc"
-	"unsafe"
-)
+import godebugs from "internal/godebugs"
+import atomic from "internal/runtime/atomic"
+import gc from "internal/runtime/gc"
+import unsafe from "unsafe"
+
+// Migration note: throw is a Gecko keyword; calls use throwRuntime,
+// bound to runtime.throw by its definition (see panic.gk).
 
 var (
 	// metrics is a map of runtime/metrics keys to data used by the runtime
@@ -20,23 +25,23 @@ var (
 	//
 	// These fields are protected by metricsSema which should be
 	// locked/unlocked with metricsLock() / metricsUnlock().
-	metricsSema uint32 = 1
-	metricsInit bool
-	metrics     map[string]metricData
+	metricsSema: uint32 = 1
+	metricsInit: boolean
+	metrics: map[string]MetricData
 
-	sizeClassBuckets []float64
-	timeHistBuckets  []float64
+	sizeClassBuckets: []float64
+	timeHistBuckets: []float64
 )
 
-type metricData struct {
+interface MetricData {
 	// deps is the set of runtime statistics that this metric
 	// depends on. Before compute is called, the statAggregate
 	// which will be passed must ensure() these dependencies.
-	deps statDepSet
+	deps: StatDepSet
 
 	// compute is a function that populates a metricValue
 	// given a populated statAggregate structure.
-	compute func(in *statAggregate, out *metricValue)
+	compute: func(inArg: *StatAggregate, out: *MetricValue)
 }
 
 func metricsLock() {
@@ -44,13 +49,13 @@ func metricsLock() {
 	// expensive enough that queueing up goroutines and handing off between
 	// them will be noticeably better-behaved.
 	semacquire1(&metricsSema, true, 0, 0, waitReasonSemacquire)
-	if raceenabled {
+	if (raceenabled) {
 		raceacquire(unsafe.Pointer(&metricsSema))
 	}
 }
 
 func metricsUnlock() {
-	if raceenabled {
+	if (raceenabled) {
 		racerelease(unsafe.Pointer(&metricsSema))
 	}
 	semrelease(&metricsSema)
@@ -59,17 +64,18 @@ func metricsUnlock() {
 // initMetrics initializes the metrics map if it hasn't been yet.
 //
 // metricsSema must be held.
+
 func initMetrics() {
-	if metricsInit {
+	if (metricsInit) {
 		return
 	}
-
 	sizeClassBuckets = make([]float64, gc.NumSizeClasses, gc.NumSizeClasses+1)
 	// Skip size class 0 which is a stand-in for large objects, but large
 	// objects are tracked separately (and they actually get placed in
 	// the last bucket, not the first).
 	sizeClassBuckets[0] = 1 // The smallest allocation is 1 byte in size.
-	for i := 1; i < gc.NumSizeClasses; i++ {
+	var i = 0
+	for (i = 1; i < gc.NumSizeClasses; i++) {
 		// Size classes have an inclusive upper-bound
 		// and exclusive lower bound (e.g. 48-byte size class is
 		// (32, 48]) whereas we want and inclusive lower-bound
@@ -84,509 +90,532 @@ func initMetrics() {
 		sizeClassBuckets[i] = float64(gc.SizeClassToSize[i] + 1)
 	}
 	sizeClassBuckets = append(sizeClassBuckets, float64Inf())
-
 	timeHistBuckets = timeHistogramMetricsBuckets()
-	metrics = map[string]metricData{
+	metrics = map[string]MetricData{
 		"/cgo/go-to-c-calls:calls": {
-			compute: func(_ *statAggregate, out *metricValue) {
+			compute: func (_: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
 				out.scalar = uint64(NumCgoCall())
 			},
 		},
 		"/cpu/classes/gc/mark/assist:cpu-seconds": {
 			deps: makeStatDepSet(cpuStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindFloat64
-				out.scalar = float64bits(nsToSec(in.cpuStats.GCAssistTime))
+				out.scalar = float64bits(nsToSec(inArg.CpuStats.CpuStats.GCAssistTime))
 			},
 		},
 		"/cpu/classes/gc/mark/dedicated:cpu-seconds": {
 			deps: makeStatDepSet(cpuStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindFloat64
-				out.scalar = float64bits(nsToSec(in.cpuStats.GCDedicatedTime))
+				out.scalar = float64bits(nsToSec(inArg.CpuStats.CpuStats.GCDedicatedTime))
 			},
 		},
 		"/cpu/classes/gc/mark/idle:cpu-seconds": {
 			deps: makeStatDepSet(cpuStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindFloat64
-				out.scalar = float64bits(nsToSec(in.cpuStats.GCIdleTime))
+				out.scalar = float64bits(nsToSec(inArg.CpuStats.CpuStats.GCIdleTime))
 			},
 		},
 		"/cpu/classes/gc/pause:cpu-seconds": {
 			deps: makeStatDepSet(cpuStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindFloat64
-				out.scalar = float64bits(nsToSec(in.cpuStats.GCPauseTime))
+				out.scalar = float64bits(nsToSec(inArg.CpuStats.CpuStats.GCPauseTime))
 			},
 		},
 		"/cpu/classes/gc/total:cpu-seconds": {
 			deps: makeStatDepSet(cpuStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindFloat64
-				out.scalar = float64bits(nsToSec(in.cpuStats.GCTotalTime))
+				out.scalar = float64bits(nsToSec(inArg.CpuStats.CpuStats.GCTotalTime))
 			},
 		},
 		"/cpu/classes/idle:cpu-seconds": {
 			deps: makeStatDepSet(cpuStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindFloat64
-				out.scalar = float64bits(nsToSec(in.cpuStats.IdleTime))
+				out.scalar = float64bits(nsToSec(inArg.CpuStats.CpuStats.IdleTime))
 			},
 		},
 		"/cpu/classes/scavenge/assist:cpu-seconds": {
 			deps: makeStatDepSet(cpuStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindFloat64
-				out.scalar = float64bits(nsToSec(in.cpuStats.ScavengeAssistTime))
+				out.scalar = float64bits(nsToSec(inArg.CpuStats.CpuStats.ScavengeAssistTime))
 			},
 		},
 		"/cpu/classes/scavenge/background:cpu-seconds": {
 			deps: makeStatDepSet(cpuStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindFloat64
-				out.scalar = float64bits(nsToSec(in.cpuStats.ScavengeBgTime))
+				out.scalar = float64bits(nsToSec(inArg.CpuStats.CpuStats.ScavengeBgTime))
 			},
 		},
 		"/cpu/classes/scavenge/total:cpu-seconds": {
 			deps: makeStatDepSet(cpuStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindFloat64
-				out.scalar = float64bits(nsToSec(in.cpuStats.ScavengeTotalTime))
+				out.scalar = float64bits(nsToSec(inArg.CpuStats.CpuStats.ScavengeTotalTime))
 			},
 		},
 		"/cpu/classes/total:cpu-seconds": {
 			deps: makeStatDepSet(cpuStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindFloat64
-				out.scalar = float64bits(nsToSec(in.cpuStats.TotalTime))
+				out.scalar = float64bits(nsToSec(inArg.CpuStats.CpuStats.TotalTime))
 			},
 		},
 		"/cpu/classes/user:cpu-seconds": {
 			deps: makeStatDepSet(cpuStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindFloat64
-				out.scalar = float64bits(nsToSec(in.cpuStats.UserTime))
+				out.scalar = float64bits(nsToSec(inArg.CpuStats.CpuStats.UserTime))
 			},
 		},
 		"/gc/cleanups/executed:cleanups": {
 			deps: makeStatDepSet(finalStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.finalStats.cleanupsExecuted
+				out.scalar = inArg.finalStats.cleanupsExecuted
 			},
 		},
 		"/gc/cleanups/queued:cleanups": {
 			deps: makeStatDepSet(finalStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.finalStats.cleanupsQueued
+				out.scalar = inArg.finalStats.cleanupsQueued
 			},
 		},
 		"/gc/cycles/automatic:gc-cycles": {
 			deps: makeStatDepSet(sysStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.sysStats.gcCyclesDone - in.sysStats.gcCyclesForced
+				out.scalar = inArg.sysStats.gcCyclesDone - inArg.sysStats.gcCyclesForced
 			},
 		},
 		"/gc/cycles/forced:gc-cycles": {
 			deps: makeStatDepSet(sysStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.sysStats.gcCyclesForced
+				out.scalar = inArg.sysStats.gcCyclesForced
 			},
 		},
 		"/gc/cycles/total:gc-cycles": {
 			deps: makeStatDepSet(sysStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.sysStats.gcCyclesDone
+				out.scalar = inArg.sysStats.gcCyclesDone
 			},
 		},
 		"/gc/finalizers/executed:finalizers": {
 			deps: makeStatDepSet(finalStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.finalStats.finalizersExecuted
+				out.scalar = inArg.finalStats.finalizersExecuted
 			},
 		},
 		"/gc/finalizers/queued:finalizers": {
 			deps: makeStatDepSet(finalStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.finalStats.finalizersQueued
+				out.scalar = inArg.finalStats.finalizersQueued
 			},
 		},
 		"/gc/scan/globals:bytes": {
 			deps: makeStatDepSet(gcStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.gcStats.globalsScan
+				out.scalar = inArg.gcStats.globalsScan
 			},
 		},
 		"/gc/scan/heap:bytes": {
 			deps: makeStatDepSet(gcStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.gcStats.heapScan
+				out.scalar = inArg.gcStats.heapScan
 			},
 		},
 		"/gc/scan/stack:bytes": {
 			deps: makeStatDepSet(gcStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.gcStats.stackScan
+				out.scalar = inArg.gcStats.stackScan
 			},
 		},
 		"/gc/scan/total:bytes": {
 			deps: makeStatDepSet(gcStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.gcStats.totalScan
+				out.scalar = inArg.gcStats.totalScan
 			},
 		},
 		"/gc/heap/allocs-by-size:bytes": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
-				hist := out.float64HistOrInit(sizeClassBuckets)
-				hist.counts[len(hist.counts)-1] = in.heapStats.largeAllocCount
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
+				var hist = out.float64HistOrInit(sizeClassBuckets)
+				hist.counts[len(hist.counts)-1] = inArg.heapStats.HeapStatsDelta.largeAllocCount
 				// Cut off the first index which is ostensibly for size class 0,
 				// but large objects are tracked separately so it's actually unused.
-				for i, count := range in.heapStats.smallAllocCount[1:] {
+				var i = 0
+				var count: uint64
+				for (i, count = range inArg.heapStats.HeapStatsDelta.smallAllocCount[1:]) {
 					hist.counts[i] = count
 				}
 			},
 		},
 		"/gc/heap/allocs:bytes": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.heapStats.totalAllocated
+				out.scalar = inArg.heapStats.totalAllocated
 			},
 		},
 		"/gc/heap/allocs:objects": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.heapStats.totalAllocs
+				out.scalar = inArg.heapStats.totalAllocs
 			},
 		},
 		"/gc/heap/frees-by-size:bytes": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
-				hist := out.float64HistOrInit(sizeClassBuckets)
-				hist.counts[len(hist.counts)-1] = in.heapStats.largeFreeCount
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
+				var hist = out.float64HistOrInit(sizeClassBuckets)
+				hist.counts[len(hist.counts)-1] = inArg.heapStats.HeapStatsDelta.largeFreeCount
 				// Cut off the first index which is ostensibly for size class 0,
 				// but large objects are tracked separately so it's actually unused.
-				for i, count := range in.heapStats.smallFreeCount[1:] {
+				var i = 0
+				var count: uint64
+				for (i, count = range inArg.heapStats.HeapStatsDelta.smallFreeCount[1:]) {
 					hist.counts[i] = count
 				}
 			},
 		},
 		"/gc/heap/frees:bytes": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.heapStats.totalFreed
+				out.scalar = inArg.heapStats.totalFreed
 			},
 		},
 		"/gc/heap/frees:objects": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.heapStats.totalFrees
+				out.scalar = inArg.heapStats.totalFrees
 			},
 		},
 		"/gc/heap/goal:bytes": {
 			deps: makeStatDepSet(sysStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.sysStats.heapGoal
+				out.scalar = inArg.sysStats.heapGoal
 			},
 		},
 		"/gc/gomemlimit:bytes": {
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
 				out.scalar = uint64(gcController.memoryLimit.Load())
 			},
 		},
 		"/gc/gogc:percent": {
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
 				out.scalar = uint64(gcController.gcPercent.Load())
 			},
 		},
 		"/gc/heap/live:bytes": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
 				out.scalar = gcController.heapMarked
 			},
 		},
 		"/gc/heap/objects:objects": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.heapStats.numObjects
+				out.scalar = inArg.heapStats.numObjects
 			},
 		},
 		"/gc/heap/tiny/allocs:objects": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.heapStats.tinyAllocCount
+				out.scalar = inArg.heapStats.HeapStatsDelta.tinyAllocCount
 			},
 		},
 		"/gc/limiter/last-enabled:gc-cycle": {
-			compute: func(_ *statAggregate, out *metricValue) {
+			compute: func (_: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
 				out.scalar = uint64(gcCPULimiter.lastEnabledCycle.Load())
 			},
 		},
 		"/gc/pauses:seconds": {
-			compute: func(_ *statAggregate, out *metricValue) {
+			compute: func (_: *StatAggregate, out: *MetricValue) {
 				// N.B. this is identical to /sched/pauses/total/gc:seconds.
 				sched.stwTotalTimeGC.write(out)
 			},
 		},
 		"/gc/stack/starting-size:bytes": {
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
 				out.scalar = uint64(startingStackSize)
 			},
 		},
 		"/memory/classes/heap/free:bytes": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = uint64(in.heapStats.committed - in.heapStats.inHeap -
-					in.heapStats.inStacks - in.heapStats.inWorkBufs)
+				out.scalar = inArg.memoryClassHeapFree()
 			},
 		},
 		"/memory/classes/heap/objects:bytes": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.heapStats.inObjects
+				out.scalar = inArg.memoryClassHeapObjects()
 			},
 		},
 		"/memory/classes/heap/released:bytes": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = uint64(in.heapStats.released)
+				out.scalar = inArg.memoryClassHeapReleased()
 			},
 		},
 		"/memory/classes/heap/stacks:bytes": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = uint64(in.heapStats.inStacks)
+				out.scalar = inArg.memoryClassHeapStacks()
 			},
 		},
 		"/memory/classes/heap/unused:bytes": {
 			deps: makeStatDepSet(heapStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = uint64(in.heapStats.inHeap) - in.heapStats.inObjects
+				out.scalar = inArg.memoryClassHeapUnused()
 			},
 		},
 		"/memory/classes/metadata/mcache/free:bytes": {
 			deps: makeStatDepSet(sysStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.sysStats.mCacheSys - in.sysStats.mCacheInUse
+				out.scalar = inArg.memoryClassMetadataMCacheFree()
 			},
 		},
 		"/memory/classes/metadata/mcache/inuse:bytes": {
 			deps: makeStatDepSet(sysStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.sysStats.mCacheInUse
+				out.scalar = inArg.sysStats.mCacheInUse
 			},
 		},
 		"/memory/classes/metadata/mspan/free:bytes": {
 			deps: makeStatDepSet(sysStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.sysStats.mSpanSys - in.sysStats.mSpanInUse
+				out.scalar = inArg.memoryClassMetadataMSpanFree()
 			},
 		},
 		"/memory/classes/metadata/mspan/inuse:bytes": {
 			deps: makeStatDepSet(sysStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.sysStats.mSpanInUse
+				out.scalar = inArg.sysStats.mSpanInUse
 			},
 		},
 		"/memory/classes/metadata/other:bytes": {
 			deps: makeStatDepSet(heapStatsDep, sysStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = uint64(in.heapStats.inWorkBufs) + in.sysStats.gcMiscSys
+				out.scalar = inArg.memoryClassMetadataOther()
 			},
 		},
 		"/memory/classes/os-stacks:bytes": {
 			deps: makeStatDepSet(sysStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.sysStats.stacksSys
+				out.scalar = inArg.sysStats.stacksSys
 			},
 		},
 		"/memory/classes/other:bytes": {
 			deps: makeStatDepSet(sysStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.sysStats.otherSys
+				out.scalar = inArg.sysStats.otherSys
 			},
 		},
 		"/memory/classes/profiling/buckets:bytes": {
 			deps: makeStatDepSet(sysStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.sysStats.buckHashSys
+				out.scalar = inArg.sysStats.buckHashSys
 			},
 		},
 		"/memory/classes/total:bytes": {
 			deps: makeStatDepSet(heapStatsDep, sysStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = uint64(in.heapStats.committed+in.heapStats.released) +
-					in.sysStats.stacksSys + in.sysStats.mSpanSys +
-					in.sysStats.mCacheSys + in.sysStats.buckHashSys +
-					in.sysStats.gcMiscSys + in.sysStats.otherSys
+				out.scalar = inArg.memoryClassTotal()
 			},
 		},
 		"/sched/gomaxprocs:threads": {
-			compute: func(_ *statAggregate, out *metricValue) {
+			compute: func (_: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = uint64(gkmaxprocs)
+				out.scalar = uint64(gomaxprocs)
 			},
 		},
 		"/sched/goroutines:goroutines": {
 			deps: makeStatDepSet(schedStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.schedStats.gTotal
+				out.scalar = inArg.schedStats.gTotal
 			},
 		},
 		"/sched/goroutines/not-in-go:goroutines": {
 			deps: makeStatDepSet(schedStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.schedStats.gNonGo
+				out.scalar = inArg.schedStats.gNonGo
 			},
 		},
 		"/sched/goroutines/running:goroutines": {
 			deps: makeStatDepSet(schedStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.schedStats.gRunning
+				out.scalar = inArg.schedStats.gRunning
 			},
 		},
 		"/sched/goroutines/runnable:goroutines": {
 			deps: makeStatDepSet(schedStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.schedStats.gRunnable
+				out.scalar = inArg.schedStats.gRunnable
 			},
 		},
 		"/sched/goroutines/waiting:goroutines": {
 			deps: makeStatDepSet(schedStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.schedStats.gWaiting
+				out.scalar = inArg.schedStats.gWaiting
 			},
 		},
 		"/sched/goroutines-created:goroutines": {
 			deps: makeStatDepSet(schedStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.schedStats.gCreated
+				out.scalar = inArg.schedStats.gCreated
 			},
 		},
 		"/sched/latencies:seconds": {
-			compute: func(_ *statAggregate, out *metricValue) {
+			compute: func (_: *StatAggregate, out: *MetricValue) {
 				sched.timeToRun.write(out)
 			},
 		},
 		"/sched/pauses/stopping/gc:seconds": {
-			compute: func(_ *statAggregate, out *metricValue) {
+			compute: func (_: *StatAggregate, out: *MetricValue) {
 				sched.stwStoppingTimeGC.write(out)
 			},
 		},
 		"/sched/pauses/stopping/other:seconds": {
-			compute: func(_ *statAggregate, out *metricValue) {
+			compute: func (_: *StatAggregate, out: *MetricValue) {
 				sched.stwStoppingTimeOther.write(out)
 			},
 		},
 		"/sched/pauses/total/gc:seconds": {
-			compute: func(_ *statAggregate, out *metricValue) {
+			compute: func (_: *StatAggregate, out: *MetricValue) {
 				sched.stwTotalTimeGC.write(out)
 			},
 		},
 		"/sched/pauses/total/other:seconds": {
-			compute: func(_ *statAggregate, out *metricValue) {
+			compute: func (_: *StatAggregate, out: *MetricValue) {
 				sched.stwTotalTimeOther.write(out)
 			},
 		},
 		"/sched/threads/total:threads": {
 			deps: makeStatDepSet(schedStatsDep),
-			compute: func(in *statAggregate, out *metricValue) {
+			compute: func(inArg: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindUint64
-				out.scalar = in.schedStats.threads
+				out.scalar = inArg.schedStats.threads
 			},
 		},
 		"/sync/mutex/wait/total:seconds": {
-			compute: func(_ *statAggregate, out *metricValue) {
+			compute: func (_: *StatAggregate, out: *MetricValue) {
 				out.kind = metricKindFloat64
 				out.scalar = float64bits(nsToSec(totalMutexWaitTimeNanos()))
 			},
 		},
 	}
-
-	for _, info := range gkdebugs.All {
-		if !info.Opaque {
-			metrics["/gkdebug/non-default-behavior/"+info.Name+":events"] = metricData{compute: compute0}
+	var info: godebugs.Info
+	for (_, info = range godebugs.All) {
+		if (!info.Opaque) {
+			metrics["/godebug/non-default-behavior/"+info.Name+":events"] = MetricData{compute: compute0}
 		}
 	}
-
+	var pending: PendingGodebugMetric
+	for (_, pending = range pendingGodebugMetrics) {
+		registerGodebugMetric(pending.name, pending.read)
+	}
+	pendingGodebugMetrics = null
 	metricsInit = true
 }
 
-func compute0(_ *statAggregate, out *metricValue) {
+func compute0(_: *StatAggregate, out: *MetricValue) {
 	out.kind = metricKindUint64
 	out.scalar = 0
 }
 
-type metricReader func() uint64
+type MetricReader (func(): uint64)
 
-func (f metricReader) compute(_ *statAggregate, out *metricValue) {
+func (f: MetricReader) compute(_: *StatAggregate, out: *MetricValue) {
 	out.kind = metricKindUint64
 	out.scalar = f()
 }
 
-//go:linkname gkdebug_registerMetric internal/gkdebug.registerMetric
-func gkdebug_registerMetric(name string, read func() uint64) {
-	metricsLock()
-	initMetrics()
-	d, ok := metrics[name]
-	if !ok {
-		throw("runtime: unexpected metric registration for " + name)
+interface PendingGodebugMetric {
+	name: string
+	read: func(): uint64
+}
+
+// pendingGodebugMetrics queues readers until first metrics use, allowing
+// initMetrics to be dead-code eliminated. It is protected by metricsSema.
+var pendingGodebugMetrics: []PendingGodebugMetric
+
+// registerGodebugMetric installs a reader in an initialized metrics map.
+// metricsSema must be held.
+
+func registerGodebugMetric(name: string, read: func(): uint64) {
+	var d, ok = metrics[name]
+	if (!ok) {
+		throwRuntime("runtime: unexpected metric registration for " + name)
 	}
-	d.compute = metricReader(read).compute
+	d.compute = MetricReader(read).compute
 	metrics[name] = d
+}
+
+//go:linkname godebug_registerMetric internal/godebug.registerMetric
+
+func godebug_registerMetric(name: string, read: func(): uint64) {
+	metricsLock()
+	if (metricsInit) {
+		registerGodebugMetric(name, read)
+	} else {
+		pendingGodebugMetrics = append(pendingGodebugMetrics, PendingGodebugMetric{name, read})
+	}
 	metricsUnlock()
 }
 
 // statDep is a dependency on a group of statistics
 // that a metric might have.
-type statDep uint
+type StatDep (uint)
 
 const (
-	heapStatsDep  statDep = iota // corresponds to heapStatsAggregate
+	heapStatsDep: StatDep = iota // corresponds to heapStatsAggregate
 	sysStatsDep                  // corresponds to sysStatsAggregate
 	cpuStatsDep                  // corresponds to cpuStatsAggregate
 	gcStatsDep                   // corresponds to gcStatsAggregate
@@ -598,39 +627,47 @@ const (
 // statDepSet represents a set of statDeps.
 //
 // Under the hood, it's a bitmap.
-type statDepSet [1]uint64
+type StatDepSet ([1]uint64)
 
 // makeStatDepSet creates a new statDepSet from a list of statDeps.
-func makeStatDepSet(deps ...statDep) statDepSet {
-	var s statDepSet
-	for _, d := range deps {
+
+func makeStatDepSet(deps: ...StatDep): StatDepSet {
+	var s: StatDepSet
+	var d: StatDep
+	for (_, d = range deps) {
 		s[d/64] |= 1 << (d % 64)
 	}
 	return s
 }
 
 // difference returns set difference of s from b as a new set.
-func (s statDepSet) difference(b statDepSet) statDepSet {
-	var c statDepSet
-	for i := range s {
+
+func (s: StatDepSet) difference(b: StatDepSet): StatDepSet {
+	var c: StatDepSet
+	var i = 0
+	for (i = range s) {
 		c[i] = s[i] &^ b[i]
 	}
 	return c
 }
 
 // union returns the union of the two sets as a new set.
-func (s statDepSet) union(b statDepSet) statDepSet {
-	var c statDepSet
-	for i := range s {
+
+func (s: StatDepSet) union(b: StatDepSet): StatDepSet {
+	var c: StatDepSet
+	var i = 0
+	for (i = range s) {
 		c[i] = s[i] | b[i]
 	}
 	return c
 }
 
 // empty returns true if there are no dependencies in the set.
-func (s *statDepSet) empty() bool {
-	for _, c := range s {
-		if c != 0 {
+
+func (s: *StatDepSet) empty(): boolean {
+	var c: uint64
+	for (_, c = range s) {
+		if (c != 0) {
 			return false
 		}
 	}
@@ -638,7 +675,8 @@ func (s *statDepSet) empty() bool {
 }
 
 // has returns true if the set contains a given statDep.
-func (s *statDepSet) has(d statDep) bool {
+
+func (s: *StatDepSet) has(d: StatDep): boolean {
 	return s[d/64]&(1<<(d%64)) != 0
 }
 
@@ -647,46 +685,56 @@ func (s *statDepSet) has(d statDep) bool {
 // depend on each other in some way to make sense of the runtime's
 // current heap memory use. They're also sharded across Ps, so it
 // makes sense to grab them all at once.
-type heapStatsAggregate struct {
-	heapStatsDelta
+
+interface HeapStatsAggregate {
+	// Migration note: embedding has no native spelling; the delta is
+	// an explicit field and promoted accesses go through it.
+	HeapStatsDelta: HeapStatsDelta
 
 	// Derived from values in heapStatsDelta.
 
 	// inObjects is the bytes of memory occupied by objects,
-	inObjects uint64
+	inObjects: uint64
 
 	// numObjects is the number of live objects in the heap.
-	numObjects uint64
+	numObjects: uint64
 
 	// totalAllocated is the total bytes of heap objects allocated
 	// over the lifetime of the program.
-	totalAllocated uint64
+	totalAllocated: uint64
 
 	// totalFreed is the total bytes of heap objects freed
 	// over the lifetime of the program.
-	totalFreed uint64
+	totalFreed: uint64
 
 	// totalAllocs is the number of heap objects allocated over
 	// the lifetime of the program.
-	totalAllocs uint64
+	totalAllocs: uint64
 
 	// totalFrees is the number of heap objects freed over
 	// the lifetime of the program.
-	totalFrees uint64
+	totalFrees: uint64
 }
 
 // compute populates the heapStatsAggregate with values from the runtime.
-func (a *heapStatsAggregate) compute() {
-	memstats.heapStats.read(&a.heapStatsDelta)
 
+func (a: *HeapStatsAggregate) compute() {
+	memstats.heapStats.read(&a.HeapStatsDelta)
+	a.computeDerived()
+}
+
+// computeDerived populates the derived fields of a from its heapStatsDelta.
+
+func (a: *HeapStatsAggregate) computeDerived() {
 	// Calculate derived stats.
-	a.totalAllocs = a.largeAllocCount
-	a.totalFrees = a.largeFreeCount
-	a.totalAllocated = a.largeAlloc
-	a.totalFreed = a.largeFree
-	for i := range a.smallAllocCount {
-		na := a.smallAllocCount[i]
-		nf := a.smallFreeCount[i]
+	a.totalAllocs = a.HeapStatsDelta.largeAllocCount
+	a.totalFrees = a.HeapStatsDelta.largeFreeCount
+	a.totalAllocated = a.HeapStatsDelta.largeAlloc
+	a.totalFreed = a.HeapStatsDelta.largeFree
+	var i = 0
+	for (i = range a.HeapStatsDelta.smallAllocCount) {
+		var na = a.HeapStatsDelta.smallAllocCount[i]
+		var nf = a.HeapStatsDelta.smallFreeCount[i]
 		a.totalAllocs += na
 		a.totalFrees += nf
 		a.totalAllocated += na * uint64(gc.SizeClassToSize[i])
@@ -703,22 +751,24 @@ func (a *heapStatsAggregate) compute() {
 // may be acquired at different times, especially with respect to
 // heapStatsAggregate, means there could be some skew, but because of
 // these stats are independent, there's no real consistency issue here.
-type sysStatsAggregate struct {
-	stacksSys      uint64
-	mSpanSys       uint64
-	mSpanInUse     uint64
-	mCacheSys      uint64
-	mCacheInUse    uint64
-	buckHashSys    uint64
-	gcMiscSys      uint64
-	otherSys       uint64
-	heapGoal       uint64
-	gcCyclesDone   uint64
-	gcCyclesForced uint64
+
+interface SysStatsAggregate {
+	stacksSys: uint64
+	mSpanSys: uint64
+	mSpanInUse: uint64
+	mCacheSys: uint64
+	mCacheInUse: uint64
+	buckHashSys: uint64
+	gcMiscSys: uint64
+	otherSys: uint64
+	heapGoal: uint64
+	gcCyclesDone: uint64
+	gcCyclesForced: uint64
 }
 
 // compute populates the sysStatsAggregate with values from the runtime.
-func (a *sysStatsAggregate) compute() {
+
+func (a: *SysStatsAggregate) compute() {
 	a.stacksSys = memstats.stacks_sys.load()
 	a.buckHashSys = memstats.buckhash_sys.load()
 	a.gcMiscSys = memstats.gcMiscSys.load()
@@ -726,8 +776,7 @@ func (a *sysStatsAggregate) compute() {
 	a.heapGoal = gcController.heapGoal()
 	a.gcCyclesDone = uint64(memstats.numgc)
 	a.gcCyclesForced = uint64(memstats.numforcedgc)
-
-	systemstack(func() {
+	systemstack(func () {
 		lock(&mheap_.lock)
 		a.mSpanSys = memstats.mspan_sys.load()
 		a.mSpanInUse = uint64(mheap_.spanalloc.inuse)
@@ -737,15 +786,58 @@ func (a *sysStatsAggregate) compute() {
 	})
 }
 
+func (a: *StatAggregate) memoryClassHeapFree(): uint64 {
+	return uint64(a.heapStats.HeapStatsDelta.committed - a.heapStats.HeapStatsDelta.inHeap - a.heapStats.HeapStatsDelta.inStacks - a.heapStats.HeapStatsDelta.inWorkBufs)
+}
+
+func (a: *StatAggregate) memoryClassHeapObjects(): uint64 {
+	return a.heapStats.inObjects
+}
+
+func (a: *StatAggregate) memoryClassHeapReleased(): uint64 {
+	return uint64(a.heapStats.HeapStatsDelta.released)
+}
+
+func (a: *StatAggregate) memoryClassHeapStacks(): uint64 {
+	return uint64(a.heapStats.HeapStatsDelta.inStacks)
+}
+
+func (a: *StatAggregate) memoryClassHeapUnused(): uint64 {
+	return uint64(a.heapStats.HeapStatsDelta.inHeap) - a.heapStats.inObjects
+}
+
+func (a: *StatAggregate) memoryClassMetadataMCacheFree(): uint64 {
+	return a.sysStats.mCacheSys - a.sysStats.mCacheInUse
+}
+
+func (a: *StatAggregate) memoryClassMetadataMSpanFree(): uint64 {
+	return a.sysStats.mSpanSys - a.sysStats.mSpanInUse
+}
+
+func (a: *StatAggregate) memoryClassMetadataOther(): uint64 {
+	return uint64(a.heapStats.HeapStatsDelta.inWorkBufs) + a.sysStats.gcMiscSys
+}
+
+func (a: *StatAggregate) memoryClassTotal(): uint64 {
+	return uint64(a.heapStats.HeapStatsDelta.committed+a.heapStats.HeapStatsDelta.released) +
+	a.sysStats.stacksSys + a.sysStats.mSpanSys +
+	a.sysStats.mCacheSys + a.sysStats.buckHashSys +
+	a.sysStats.gcMiscSys + a.sysStats.otherSys
+}
+
 // cpuStatsAggregate represents CPU stats obtained from the runtime
 // acquired together to avoid skew and inconsistencies.
-type cpuStatsAggregate struct {
-	cpuStats
+
+interface CpuStatsAggregate {
+	// Migration note: embedding has no native spelling; see
+	// HeapStatsAggregate.
+	CpuStats: CpuStats
 }
 
 // compute populates the cpuStatsAggregate with values from the runtime.
-func (a *cpuStatsAggregate) compute() {
-	a.cpuStats = work.cpuStats
+
+func (a: *CpuStatsAggregate) compute() {
+	a.CpuStats = work.CpuStats
 	// TODO(mknyszek): Update the CPU stats again so that we're not
 	// just relying on the STW snapshot. The issue here is that currently
 	// this will cause non-monotonicity in the "user" CPU time metric.
@@ -755,15 +847,17 @@ func (a *cpuStatsAggregate) compute() {
 
 // gcStatsAggregate represents various GC stats obtained from the runtime
 // acquired together to avoid skew and inconsistencies.
-type gcStatsAggregate struct {
-	heapScan    uint64
-	stackScan   uint64
-	globalsScan uint64
-	totalScan   uint64
+
+interface GcStatsAggregate {
+	heapScan: uint64
+	stackScan: uint64
+	globalsScan: uint64
+	totalScan: uint64
 }
 
 // compute populates the gcStatsAggregate with values from the runtime.
-func (a *gcStatsAggregate) compute() {
+
+func (a: *GcStatsAggregate) compute() {
 	a.heapScan = gcController.heapScan.Load()
 	a.stackScan = gcController.lastStackScan.Load()
 	a.globalsScan = gcController.globalsScan.Load()
@@ -772,108 +866,110 @@ func (a *gcStatsAggregate) compute() {
 
 // finalStatsAggregate represents various finalizer/cleanup stats obtained
 // from the runtime acquired together to avoid skew and inconsistencies.
-type finalStatsAggregate struct {
-	finalizersQueued   uint64
-	finalizersExecuted uint64
-	cleanupsQueued     uint64
-	cleanupsExecuted   uint64
+
+interface FinalStatsAggregate {
+	finalizersQueued: uint64
+	finalizersExecuted: uint64
+	cleanupsQueued: uint64
+	cleanupsExecuted: uint64
 }
 
 // compute populates the finalStatsAggregate with values from the runtime.
-func (a *finalStatsAggregate) compute() {
+
+func (a: *FinalStatsAggregate) compute() {
 	a.finalizersQueued, a.finalizersExecuted = finReadQueueStats()
 	a.cleanupsQueued, a.cleanupsExecuted = gcCleanups.readQueueStats()
 }
 
 // schedStatsAggregate contains stats about the scheduler, including
 // an approximate count of goroutines in each state.
-type schedStatsAggregate struct {
-	gTotal    uint64
-	gRunning  uint64
-	gRunnable uint64
-	gNonGo    uint64
-	gWaiting  uint64
-	gCreated  uint64
-	threads   uint64
+
+interface SchedStatsAggregate {
+	gTotal: uint64
+	gRunning: uint64
+	gRunnable: uint64
+	gNonGo: uint64
+	gWaiting: uint64
+	gCreated: uint64
+	threads: uint64
 }
 
 // compute populates the schedStatsAggregate with values from the runtime.
-func (a *schedStatsAggregate) compute() {
+
+func (a: *SchedStatsAggregate) compute() {
 	// Lock the scheduler so the global run queue can't change and
 	// the number of Ps can't change. This doesn't prevent the
 	// local run queues from changing, so the results are still
 	// approximate.
 	lock(&sched.lock)
-
 	// The total count of threads owned by Gecko is the number of Ms
 	// minus extra Ms on the list or in use.
 	a.threads = uint64(mcount()) - uint64(extraMInUse.Load()) - uint64(extraMLength.Load())
-
 	// Collect running/runnable from per-P run queues.
 	a.gCreated += sched.goroutinesCreated.Load()
-	for _, p := range allp {
-		if p == nil || p.status == _Pdead {
+	var p: *P
+	for (_, p = range allp) {
+		if (p == null || p.status == _Pdead) {
 			break
 		}
 		a.gCreated += p.goroutinesCreated
-		switch p.status {
-		case _Prunning:
-			if thread, ok := setBlockOnExitSyscall(p); ok {
+		switch (p.status) {
+		case _Prunning: {
+			var thread: SyscallingThread
+			var ok: boolean
+			if (thread, ok = setBlockOnExitSyscall(p); ok) {
 				thread.resume()
 				a.gNonGo++
 			} else {
 				a.gRunning++
 			}
-		case _Pgcstop:
+		}
+		case _Pgcstop: {
 			// The world is stopping or stopped.
 			// This is fine. The results will be
 			// slightly odd since nothing else
 			// is running, but it will be accurate.
 		}
-
-		for {
-			h := atomic.Load(&p.runqhead)
-			t := atomic.Load(&p.runqtail)
-			next := atomic.Loaduintptr((*uintptr)(&p.runnext))
-			runnable := int32(t - h)
-			if atomic.Load(&p.runqhead) != h || runnable < 0 {
+		}
+		for () {
+			var h = atomic.Load(&p.runqhead)
+			var t = atomic.Load(&p.runqtail)
+			var next = atomic.Loaduintptr((*uintptr)(&p.runnext))
+			var runnable = int32(t - h)
+			if (atomic.Load(&p.runqhead) != h || runnable < 0) {
 				continue
 			}
-			if next != 0 {
+			if (next != 0) {
 				runnable++
 			}
 			a.gRunnable += uint64(runnable)
 			break
 		}
 	}
-
 	// Global run queue.
 	a.gRunnable += uint64(sched.runq.size)
-
 	// Account for Gs that are in _Gsyscall without a P.
-	nGsyscallNoP := sched.nGsyscallNoP.Load()
-
+	var nGsyscallNoP = sched.nGsyscallNoP.Load()
 	// nGsyscallNoP can go negative during temporary races.
-	if nGsyscallNoP >= 0 {
+	if (nGsyscallNoP >= 0) {
 		a.gNonGo += uint64(nGsyscallNoP)
 	}
-
 	// Compute the number of blocked goroutines. We have to
 	// include system goroutines in this count because we included
 	// them above.
 	a.gTotal = uint64(gcount(true))
-	if a.gTotal < a.gRunning+a.gRunnable+a.gNonGo {
+	if (a.gTotal < a.gRunning+a.gRunnable+a.gNonGo) {
 		a.gWaiting = 0
 	} else {
 		a.gWaiting = a.gTotal - (a.gRunning + a.gRunnable + a.gNonGo)
 	}
-
 	unlock(&sched.lock)
 }
 
 // nsToSec takes a duration in nanoseconds and converts it to seconds as
 // a float64.
-func nsToSec(ns int64) float64 {
+
+func nsToSec(ns: int64): float64 {
 	return float64(ns) / 1e9
 }
 
@@ -882,40 +978,49 @@ func nsToSec(ns int64) float64 {
 // It contains multiple aggregates of runtime statistics, as well
 // as a set of these aggregates that it has populated. The aggregates
 // are populated lazily by its ensure method.
-type statAggregate struct {
-	ensured    statDepSet
-	heapStats  heapStatsAggregate
-	sysStats   sysStatsAggregate
-	cpuStats   cpuStatsAggregate
-	gcStats    gcStatsAggregate
-	finalStats finalStatsAggregate
-	schedStats schedStatsAggregate
+
+interface StatAggregate {
+	ensured: StatDepSet
+	heapStats: HeapStatsAggregate
+	sysStats: SysStatsAggregate
+	CpuStats: CpuStatsAggregate
+	gcStats: GcStatsAggregate
+	finalStats: FinalStatsAggregate
+	schedStats: SchedStatsAggregate
 }
 
 // ensure populates statistics aggregates determined by deps if they
 // haven't yet been populated.
-func (a *statAggregate) ensure(deps *statDepSet) {
-	missing := deps.difference(a.ensured)
-	if missing.empty() {
+
+func (a: *StatAggregate) ensure(deps: *StatDepSet) {
+	var missing = deps.difference(a.ensured)
+	if (missing.empty()) {
 		return
 	}
-	for i := statDep(0); i < numStatsDeps; i++ {
-		if !missing.has(i) {
+	var i: StatDep = 0
+	for (i = StatDep(0); i < numStatsDeps; i++) {
+		if (!missing.has(i)) {
 			continue
 		}
-		switch i {
-		case heapStatsDep:
+		switch (i) {
+		case heapStatsDep: {
 			a.heapStats.compute()
-		case sysStatsDep:
+		}
+		case sysStatsDep: {
 			a.sysStats.compute()
-		case cpuStatsDep:
-			a.cpuStats.compute()
-		case gcStatsDep:
+		}
+		case cpuStatsDep: {
+			a.CpuStats.compute()
+		}
+		case gcStatsDep: {
 			a.gcStats.compute()
-		case finalStatsDep:
+		}
+		case finalStatsDep: {
 			a.finalStats.compute()
-		case schedStatsDep:
+		}
+		case schedStatsDep: {
 			a.schedStats.compute()
+		}
 		}
 	}
 	a.ensured = a.ensured.union(missing)
@@ -923,12 +1028,12 @@ func (a *statAggregate) ensure(deps *statDepSet) {
 
 // metricKind is a runtime copy of runtime/metrics.ValueKind and
 // must be kept structurally identical to that type.
-type metricKind int
+type MetricKind (int)
 
 const (
 	// These values must be kept identical to their corresponding Kind* values
 	// in the runtime/metrics package.
-	metricKindBad metricKind = iota
+	metricKindBad: MetricKind = iota
 	metricKindUint64
 	metricKindFloat64
 	metricKindFloat64Histogram
@@ -936,33 +1041,36 @@ const (
 
 // metricSample is a runtime copy of runtime/metrics.Sample and
 // must be kept structurally identical to that type.
-type metricSample struct {
-	name  string
-	value metricValue
+
+interface MetricSample {
+	name: string
+	value: MetricValue
 }
 
 // metricValue is a runtime copy of runtime/metrics.Sample and
 // must be kept structurally identical to that type.
-type metricValue struct {
-	kind    metricKind
-	scalar  uint64         // contains scalar values for scalar Kinds.
-	pointer unsafe.Pointer // contains non-scalar values.
+
+interface MetricValue {
+	kind: MetricKind
+	scalar: uint64 // contains scalar values for scalar Kinds.
+	pointer: unsafe.Pointer // contains non-scalar values.
 }
 
 // float64HistOrInit tries to pull out an existing float64Histogram
 // from the value, but if none exists, then it allocates one with
 // the given buckets.
-func (v *metricValue) float64HistOrInit(buckets []float64) *metricFloat64Histogram {
-	var hist *metricFloat64Histogram
-	if v.kind == metricKindFloat64Histogram && v.pointer != nil {
-		hist = (*metricFloat64Histogram)(v.pointer)
+
+func (v: *MetricValue) float64HistOrInit(buckets: []float64): *MetricFloat64Histogram {
+	var hist: *MetricFloat64Histogram
+	if (v.kind == metricKindFloat64Histogram && v.pointer != null) {
+		hist = (*MetricFloat64Histogram)(v.pointer)
 	} else {
 		v.kind = metricKindFloat64Histogram
-		hist = new(metricFloat64Histogram)
+		hist = new(MetricFloat64Histogram)
 		v.pointer = unsafe.Pointer(hist)
 	}
 	hist.buckets = buckets
-	if len(hist.counts) != len(hist.buckets)-1 {
+	if (len(hist.counts) != len(hist.buckets)-1) {
 		hist.counts = make([]uint64, len(buckets)-1)
 	}
 	return hist
@@ -970,9 +1078,10 @@ func (v *metricValue) float64HistOrInit(buckets []float64) *metricFloat64Histogr
 
 // metricFloat64Histogram is a runtime copy of runtime/metrics.Float64Histogram
 // and must be kept structurally identical to that type.
-type metricFloat64Histogram struct {
-	counts  []uint64
-	buckets []float64
+
+interface MetricFloat64Histogram {
+	counts: []uint64
+	buckets: []float64
 }
 
 // agg is used by readMetrics, and is protected by metricsSema.
@@ -980,45 +1089,43 @@ type metricFloat64Histogram struct {
 // Managed as a global variable because its pointer will be
 // an argument to a dynamically-defined function, and we'd
 // like to avoid it escaping to the heap.
-var agg statAggregate
+var agg: StatAggregate
 
-type metricName struct {
-	name string
-	kind metricKind
+interface MetricName {
+	name: string
+	kind: MetricKind
 }
 
 // readMetricNames is the implementation of runtime/metrics.readMetricNames,
 // used by the runtime/metrics test and otherwise unreferenced.
 //
 //go:linkname readMetricNames runtime/metrics_test.runtime_readMetricNames
-func readMetricNames() []string {
+
+func readMetricNames(): []string {
 	metricsLock()
 	initMetrics()
-	n := len(metrics)
+	var n = len(metrics)
 	metricsUnlock()
-
-	list := make([]string, 0, n)
-
+	var list = make([]string, 0, n)
 	metricsLock()
-	for name := range metrics {
+	var name: string
+	for (name = range metrics) {
 		list = append(list, name)
 	}
 	metricsUnlock()
-
 	return list
 }
 
 // readMetrics is the implementation of runtime/metrics.Read.
 //
 //go:linkname readMetrics runtime/metrics.runtime_readMetrics
-func readMetrics(samplesp unsafe.Pointer, len int, cap int) {
-	metricsLock()
 
+func readMetrics(samplesp: unsafe.Pointer, samplesLen: int, samplesCap: int) {
+	metricsLock()
 	// Ensure the map is initialized.
 	initMetrics()
-
 	// Read the metrics.
-	readMetricsLocked(samplesp, len, cap)
+	readMetricsLocked(samplesp, samplesLen, samplesCap)
 	metricsUnlock()
 }
 
@@ -1026,26 +1133,25 @@ func readMetrics(samplesp unsafe.Pointer, len int, cap int) {
 //
 // Broken out for more robust testing. metricsLock must be held and
 // initMetrics must have been called already.
-func readMetricsLocked(samplesp unsafe.Pointer, len int, cap int) {
+
+func readMetricsLocked(samplesp: unsafe.Pointer, samplesLen: int, samplesCap: int) {
 	// Construct a slice from the args.
-	sl := slice{samplesp, len, cap}
-	samples := *(*[]metricSample)(unsafe.Pointer(&sl))
-
+	var sl = Slice{samplesp, samplesLen, samplesCap}
+	var samples = *(*[]MetricSample)(unsafe.Pointer(&sl))
 	// Clear agg defensively.
-	agg = statAggregate{}
-
+	agg = StatAggregate{}
 	// Sample.
-	for i := range samples {
-		sample := &samples[i]
-		data, ok := metrics[sample.name]
-		if !ok {
+	var i = 0
+	for (i = range samples) {
+		var sample = &samples[i]
+		var data, ok = metrics[sample.name]
+		if (!ok) {
 			sample.value.kind = metricKindBad
 			continue
 		}
 		// Ensure we have all the stats we need.
 		// agg is populated lazily.
 		agg.ensure(&data.deps)
-
 		// Compute the value based on the stats we have.
 		data.compute(&agg, &sample.value)
 	}

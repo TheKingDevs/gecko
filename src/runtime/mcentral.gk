@@ -12,16 +12,15 @@
 
 package runtime
 
-import (
-	"internal/runtime/atomic"
-	"internal/runtime/gc"
-	"internal/runtime/sys"
-)
+import atomic from "internal/runtime/atomic"
+import gc from "internal/runtime/gc"
+import sys from "internal/runtime/sys"
 
 // Central list of free objects of a given size.
-type mcentral struct {
-	_         sys.NotInHeap
-	spanclass spanClass
+
+interface Mcentral {
+	_: sys.NotInHeap
+	spanclass: SpanClass
 
 	// partial and full contain two mspan sets: one of swept in-use
 	// spans, and one of unswept in-use spans. These two trade
@@ -41,12 +40,13 @@ type mcentral struct {
 	// to the appropriate swept list. As a result, the parts of the
 	// sweeper and mcentral that do consume from the unswept list may
 	// encounter swept spans, and these should be ignored.
-	partial [2]spanSet // list of spans with a free object
-	full    [2]spanSet // list of spans with no free objects
+	partial: [2]SpanSet // list of spans with a free object
+	full: [2]SpanSet // list of spans with no free objects
 }
 
 // Initialize a single central free list.
-func (c *mcentral) init(spc spanClass) {
+
+func (c: *Mcentral) init(spc: SpanClass) {
 	c.spanclass = spc
 	lockInit(&c.partial[0].spineLock, lockRankSpanSetSpine)
 	lockInit(&c.partial[1].spineLock, lockRankSpanSetSpine)
@@ -56,41 +56,44 @@ func (c *mcentral) init(spc spanClass) {
 
 // partialUnswept returns the spanSet which holds partially-filled
 // unswept spans for this sweepgen.
-func (c *mcentral) partialUnswept(sweepgen uint32) *spanSet {
+
+func (c: *Mcentral) partialUnswept(sweepgen: uint32): *SpanSet {
 	return &c.partial[1-sweepgen/2%2]
 }
 
 // partialSwept returns the spanSet which holds partially-filled
 // swept spans for this sweepgen.
-func (c *mcentral) partialSwept(sweepgen uint32) *spanSet {
+
+func (c: *Mcentral) partialSwept(sweepgen: uint32): *SpanSet {
 	return &c.partial[sweepgen/2%2]
 }
 
 // fullUnswept returns the spanSet which holds unswept spans without any
 // free slots for this sweepgen.
-func (c *mcentral) fullUnswept(sweepgen uint32) *spanSet {
+
+func (c: *Mcentral) fullUnswept(sweepgen: uint32): *SpanSet {
 	return &c.full[1-sweepgen/2%2]
 }
 
 // fullSwept returns the spanSet which holds swept spans without any
 // free slots for this sweepgen.
-func (c *mcentral) fullSwept(sweepgen uint32) *spanSet {
+
+func (c: *Mcentral) fullSwept(sweepgen: uint32): *SpanSet {
 	return &c.full[sweepgen/2%2]
 }
 
 // Allocate a span to use in an mcache.
-func (c *mcentral) cacheSpan() *mspan {
-	// Deduct credit for this span allocation and sweep if necessary.
-	spanBytes := uintptr(gc.SizeClassToNPages[c.spanclass.sizeclass()]) * pageSize
-	deductSweepCredit(spanBytes, 0)
 
-	traceDone := false
-	trace := traceAcquire()
-	if trace.ok() {
+func (c: *Mcentral) cacheSpan(): *Mspan {
+	// Deduct credit for this span allocation and sweep if necessary.
+	var spanBytes = uintptr(gc.SizeClassToNPages[c.spanclass.sizeclass()]) * pageSize
+	deductSweepCredit(spanBytes, 0)
+	var traceDone = false
+	var trace = traceAcquire()
+	if (trace.ok()) {
 		trace.GCSweepStart()
 		traceRelease(trace)
 	}
-
 	// If we sweep spanBudget spans without finding any free
 	// space, just allocate a fresh span. This limits the amount
 	// of time we can spend trying to find free space and
@@ -104,97 +107,105 @@ func (c *mcentral) cacheSpan() *mspan {
 	// still has very poor throughput. We could instead keep a
 	// running free-to-used budget and switch to fresh span
 	// allocation if the budget runs low.
-	spanBudget := 100
-
-	var s *mspan
-	var sl sweepLocker
-
+	var spanBudget = 100
+	var s: *Mspan
+	var sl: SweepLocker
+	// Migration note: the original goto havespan is a haveSpan flag;
+	// sweep.active.end still runs exactly once on every path that
+	// began it, and spanBudget is shared by both loops as before.
 	// Try partial swept spans first.
-	sg := mheap_.sweepgen
-	if s = c.partialSwept(sg).pop(); s != nil {
-		goto havespan
+	var sg = mheap_.sweepgen
+	var haveSpan = false
+	if (s = c.partialSwept(sg).pop(); s != null) {
+		haveSpan = true
 	}
-
-	sl = sweep.active.begin()
-	if sl.valid {
-		// Now try partial unswept spans.
-		for ; spanBudget >= 0; spanBudget-- {
-			s = c.partialUnswept(sg).pop()
-			if s == nil {
-				break
-			}
-			if s, ok := sl.tryAcquire(s); ok {
-				// We got ownership of the span, so let's sweep it and use it.
-				s.sweep(true)
-				sweep.active.end(sl)
-				goto havespan
-			}
-			// We failed to get ownership of the span, which means it's being or
-			// has been swept by an asynchronous sweeper that just couldn't remove it
-			// from the unswept list. That sweeper took ownership of the span and
-			// responsibility for either freeing it to the heap or putting it on the
-			// right swept list. Either way, we should just ignore it (and it's unsafe
-			// for us to do anything else).
-		}
-		// Now try full unswept spans, sweeping them and putting them into the
-		// right list if we fail to get a span.
-		for ; spanBudget >= 0; spanBudget-- {
-			s = c.fullUnswept(sg).pop()
-			if s == nil {
-				break
-			}
-			if s, ok := sl.tryAcquire(s); ok {
-				// We got ownership of the span, so let's sweep it.
-				s.sweep(true)
-				// Check if there's any free space.
-				freeIndex := s.nextFreeIndex()
-				if freeIndex != s.nelems {
-					s.freeindex = freeIndex
-					sweep.active.end(sl)
-					goto havespan
+	if (!haveSpan) {
+		sl = sweep.active.begin()
+		if (sl.valid) {
+			// Now try partial unswept spans.
+			for (; spanBudget >= 0; spanBudget--) {
+				s = c.partialUnswept(sg).pop()
+				if (s == null) {
+					break
 				}
-				// Add it to the swept list, because sweeping didn't give us any free space.
-				c.fullSwept(sg).push(s.mspan)
+				var locked, ok = sl.tryAcquire(s)
+				if (ok) {
+					// We got ownership of the span, so let's sweep it and use it.
+					locked.sweep(true)
+					sweep.active.end(sl)
+					haveSpan = true
+					break
+				}
+				// We failed to get ownership of the span, which means it's being or
+				// has been swept by an asynchronous sweeper that just couldn't remove it
+				// from the unswept list. That sweeper took ownership of the span and
+				// responsibility for either freeing it to the heap or putting it on the
+				// right swept list. Either way, we should just ignore it (and it's unsafe
+				// for us to do anything else).
 			}
-			// See comment for partial unswept spans.
+			if (!haveSpan) {
+				// Now try full unswept spans, sweeping them and putting them into the
+				// right list if we fail to get a span.
+				for (; spanBudget >= 0; spanBudget--) {
+					s = c.fullUnswept(sg).pop()
+					if (s == null) {
+						break
+					}
+					var locked, ok = sl.tryAcquire(s)
+					if (ok) {
+						// We got ownership of the span, so let's sweep it.
+						locked.sweep(true)
+						// Check if there's any free space.
+						var freeIndex = locked.Mspan.nextFreeIndex()
+						if (freeIndex != locked.Mspan.nelems) {
+							locked.Mspan.freeindex = freeIndex
+							sweep.active.end(sl)
+							haveSpan = true
+							break
+						}
+						// Add it to the swept list, because sweeping didn't give us any free space.
+						c.fullSwept(sg).push(locked.Mspan)
+					}
+					// See comment for partial unswept spans.
+				}
+			}
+			if (!haveSpan) {
+				sweep.active.end(sl)
+			}
 		}
-		sweep.active.end(sl)
 	}
-	trace = traceAcquire()
-	if trace.ok() {
-		trace.GCSweepDone()
-		traceDone = true
-		traceRelease(trace)
+	if (!haveSpan) {
+		trace = traceAcquire()
+		if (trace.ok()) {
+			trace.GCSweepDone()
+			traceDone = true
+			traceRelease(trace)
+		}
+		// We failed to get a span from the mcentral so get one from mheap.
+		s = c.grow()
+		if (s == null) {
+			return null
+		}
 	}
-
-	// We failed to get a span from the mcentral so get one from mheap.
-	s = c.grow()
-	if s == nil {
-		return nil
-	}
-
 	// At this point s is a span that should have free slots.
-havespan:
-	if !traceDone {
-		trace := traceAcquire()
-		if trace.ok() {
+	if (!traceDone) {
+		var trace = traceAcquire()
+		if (trace.ok()) {
 			trace.GCSweepDone()
 			traceRelease(trace)
 		}
 	}
-	n := int(s.nelems) - int(s.allocCount)
-	if n == 0 || s.freeindex == s.nelems || s.allocCount == s.nelems {
-		throw("span has no free objects")
+	var n = int(s.nelems) - int(s.allocCount)
+	if (n == 0 || s.freeindex == s.nelems || s.allocCount == s.nelems) {
+		throwRuntime("span has no free objects")
 	}
-	freeByteBase := s.freeindex &^ (64 - 1)
-	whichByte := freeByteBase / 8
+	var freeByteBase = s.freeindex &^ (64 - 1)
+	var whichByte = freeByteBase / 8
 	// Init alloc bits cache.
 	s.refillAllocCache(whichByte)
-
 	// Adjust the allocCache so that s.freeindex corresponds to the low bit in
 	// s.allocCache.
 	s.allocCache >>= s.freeindex % 64
-
 	return s
 }
 
@@ -202,16 +213,15 @@ havespan:
 //
 // s must have a span class corresponding to this
 // mcentral and it must not be empty.
-func (c *mcentral) uncacheSpan(s *mspan) {
-	if s.allocCount == 0 {
-		throw("uncaching span but s.allocCount == 0")
+
+func (c: *Mcentral) uncacheSpan(s: *Mspan) {
+	if (s.allocCount == 0) {
+		throwRuntime("uncaching span but s.allocCount == 0")
 	}
-
-	sg := mheap_.sweepgen
-	stale := s.sweepgen == sg+1
-
+	var sg = mheap_.sweepgen
+	var stale = s.sweepgen == sg+1
 	// Fix up sweepgen.
-	if stale {
+	if (stale) {
 		// Span was cached before sweep began. It's our
 		// responsibility to sweep it.
 		//
@@ -223,9 +233,8 @@ func (c *mcentral) uncacheSpan(s *mspan) {
 		// Indicate that s is no longer cached.
 		atomic.Store(&s.sweepgen, sg)
 	}
-
 	// Put the span in the appropriate place.
-	if stale {
+	if (stale) {
 		// It's stale, so just sweep it. Sweeping will put it on
 		// the right list.
 		//
@@ -233,10 +242,10 @@ func (c *mcentral) uncacheSpan(s *mspan) {
 		// aren't in the global sweep lists, so mark termination
 		// itself holds up sweep completion until all mcaches
 		// have been swept.
-		ss := sweepLocked{s}
+		var ss = SweepLocked{s}
 		ss.sweep(false)
 	} else {
-		if int(s.nelems)-int(s.allocCount) > 0 {
+		if (int(s.nelems)-int(s.allocCount) > 0) {
 			// Put it back on the partial swept list.
 			c.partialSwept(sg).push(s)
 		} else {
@@ -248,11 +257,12 @@ func (c *mcentral) uncacheSpan(s *mspan) {
 }
 
 // grow allocates a new empty span from the heap and initializes it for c's size class.
-func (c *mcentral) grow() *mspan {
-	npages := uintptr(gc.SizeClassToNPages[c.spanclass.sizeclass()])
-	s := mheap_.alloc(npages, c.spanclass)
-	if s == nil {
-		return nil
+
+func (c: *Mcentral) grow(): *Mspan {
+	var npages = uintptr(gc.SizeClassToNPages[c.spanclass.sizeclass()])
+	var s = mheap_.alloc(npages, c.spanclass)
+	if (s == null) {
+		return null
 	}
 	s.initHeapBits()
 	return s

@@ -4,215 +4,243 @@
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/byteorder"
-	"internal/runtime/atomic"
-	"internal/stringslite"
-	"unsafe"
-)
+import abi from "internal/abi"
+import byteorder from "internal/byteorder"
+import atomic from "internal/runtime/atomic"
+import stringslite from "internal/stringslite"
+import unsafe from "unsafe"
 
-type mOS struct {
-	waitsemacount uint32
-	notesig       *int8
-	errstr        *byte
-	ignoreHangup  bool
+// Migration note: the shape is MOS (PascalCase); M embeds it as an
+// explicit MOS field, so promoted accesses are written mp.mOS.*.
+
+interface MOS {
+	waitsemacount: uint32
+	notesig: *int8
+	errstr: *byte
+	ignoreHangup: boolean
 }
 
-func dupfd(old, new int32) int32
-func closefd(fd int32) int32
+// Migration note: the parameter/local new is renamed to newVal,
+// because new is a Gecko keyword.
+
+func dupfd(old: int32, newVal: int32): int32;
+func closefd(fd: int32): int32;
 
 //go:noescape
-func open(name *byte, mode, perm int32) int32
+func open(name: *byte, mode: int32, perm: int32): int32;
 
 //go:noescape
-func pread(fd int32, buf unsafe.Pointer, nbytes int32, offset int64) int32
+func pread(fd: int32, buf: unsafe.Pointer, nbytes: int32, offset: int64): int32;
 
 //go:noescape
-func pwrite(fd int32, buf unsafe.Pointer, nbytes int32, offset int64) int32
+func pwrite(fd: int32, buf: unsafe.Pointer, nbytes: int32, offset: int64): int32;
 
-func seek(fd int32, offset int64, whence int32) int64
-
-//go:noescape
-func exits(msg *byte)
+func seek(fd: int32, offset: int64, whence: int32): int64;
 
 //go:noescape
-func brk_(addr unsafe.Pointer) int32
-
-func sleep(ms int32) int32
-
-func rfork(flags int32) int32
+func exits(msg: *byte);
 
 //go:noescape
-func plan9_semacquire(addr *uint32, block int32) int32
+func brk_(addr: unsafe.Pointer): int32;
+
+func sleep(ms: int32): int32;
+
+func rfork(flags: int32): int32;
 
 //go:noescape
-func plan9_tsemacquire(addr *uint32, ms int32) int32
+func plan9_semacquire(addr: *uint32, block: int32): int32;
 
 //go:noescape
-func plan9_semrelease(addr *uint32, count int32) int32
+func plan9_tsemacquire(addr: *uint32, ms: int32): int32;
 
 //go:noescape
-func notify(fn unsafe.Pointer) int32
-
-func noted(mode int32) int32
+func plan9_semrelease(addr: *uint32, count: int32): int32;
 
 //go:noescape
-func nsec(*int64) int64
+func notify(fn: unsafe.Pointer): int32;
+
+func noted(mode: int32): int32;
 
 //go:noescape
-func sigtramp(ureg, note unsafe.Pointer)
-
-func setfpmasks()
+func nsec(_: *int64): int64;
 
 //go:noescape
-func tstart_plan9(newm *m)
+func sigtramp(ureg: unsafe.Pointer, note: unsafe.Pointer);
 
-func errstr() string
+func setfpmasks();
 
-type _Plink uintptr
+//go:noescape
+func tstart_plan9(newm: *M);
+
+func errstr(): string;
+
+type _Plink (uintptr)
 
 func sigpanic() {
-	gp := getg()
-	note := gostringnocopy((*byte)(unsafe.Pointer(gp.m.notesig)))
-
-	haveAddr := false
-	if gp.sig == _SIGRFAULT || gp.sig == _SIGWFAULT {
-		i := indexNoFloat(note, "addr=")
-		if i >= 0 {
+	var gp = getg()
+	var note = gostringnocopy((*byte)(unsafe.Pointer(gp.m.mOS.notesig)))
+	var haveAddr = false
+	if (gp.sig == _SIGRFAULT || gp.sig == _SIGWFAULT) {
+		var i = indexNoFloat(note, "addr=")
+		if (i >= 0) {
 			i += 5
-		} else if i = indexNoFloat(note, "va="); i >= 0 {
-			i += 3
+		} else {
+			i = indexNoFloat(note, "va=")
+			if (i >= 0) {
+				i += 3
+			}
 		}
-		if i >= 0 {
+		if (i >= 0) {
 			gp.sigcode1 = uintptr(atolwhex(note[i:]))
 			haveAddr = true
 		}
 	}
-
-	if !canpanic() {
-		throw("unexpected signal during runtime execution")
+	if (!canpanic()) {
+		throwRuntime("unexpected signal during runtime execution")
 	}
-
-	switch gp.sig {
-	case _SIGRFAULT, _SIGWFAULT:
-		if !haveAddr || gp.sigcode1 < 0x1000 {
+	switch (gp.sig) {
+	case _SIGRFAULT, _SIGWFAULT: {
+		if (!haveAddr || gp.sigcode1 < 0x1000) {
 			panicmem()
 		}
-		if gp.paniconfault {
+		if (gp.paniconfault) {
 			panicmemAddr(gp.sigcode1)
 		}
-		if inUserArenaChunk(gp.sigcode1) {
+		if (inUserArenaChunk(gp.sigcode1)) {
 			// We could check that the arena chunk is explicitly set to fault,
 			// but the fact that we faulted on accessing it is enough to prove
 			// that it is.
-			print("accessed data from freed user arena ", hex(gp.sigcode1), "\n")
+			// Migration note: builtin print would inject fmt/os helpers
+			// into the runtime; expanded to printlock/print*/printunlock,
+			// which is what the compiler emits for print in this package.
+			printlock()
+			printstring("accessed data from freed user arena ")
+			printhex(uint64(gp.sigcode1))
+			printstring("\n")
+			printunlock()
 		} else {
-			print("unexpected fault address ", hex(gp.sigcode1), "\n")
+			printlock()
+			printstring("unexpected fault address ")
+			printhex(uint64(gp.sigcode1))
+			printstring("\n")
+			printunlock()
 		}
-		throw("fault")
-	case _SIGTRAP:
-		if gp.paniconfault {
+		throwRuntime("fault")
+	}
+	case _SIGTRAP: {
+		if (gp.paniconfault) {
 			panicmem()
 		}
-		throw(note)
-	case _SIGINTDIV:
+		throwRuntime(note)
+	}
+	case _SIGINTDIV: {
 		panicdivide()
-	case _SIGFLOAT:
+	}
+	case _SIGFLOAT: {
 		panicfloat()
-	default:
-		panic(errorString(note))
+	}
+	default: {
+		panic(ErrorString(note))
+	}
 	}
 }
 
 // indexNoFloat is bytealg.IndexString but safe to use in a note
 // handler.
-func indexNoFloat(s, t string) int {
-	if len(t) == 0 {
+
+func indexNoFloat(s: string, t: string): int {
+	if (len(t) == 0) {
 		return 0
 	}
-	for i := 0; i < len(s); i++ {
-		if s[i] == t[0] && stringslite.HasPrefix(s[i:], t) {
+	var i = 0
+	for (; i < len(s); i++) {
+		if (s[i] == t[0] && stringslite.HasPrefix(s[i:], t)) {
 			return i
 		}
 	}
 	return -1
 }
 
-func atolwhex(p string) int64 {
-	for stringslite.HasPrefix(p, " ") || stringslite.HasPrefix(p, "\t") {
+func atolwhex(p: string): int64 {
+	for (stringslite.HasPrefix(p, " ") || stringslite.HasPrefix(p, "\t")) {
 		p = p[1:]
 	}
-	neg := false
-	if stringslite.HasPrefix(p, "-") || stringslite.HasPrefix(p, "+") {
+	var neg = false
+	if (stringslite.HasPrefix(p, "-") || stringslite.HasPrefix(p, "+")) {
 		neg = p[0] == '-'
 		p = p[1:]
-		for stringslite.HasPrefix(p, " ") || stringslite.HasPrefix(p, "\t") {
+		for (stringslite.HasPrefix(p, " ") || stringslite.HasPrefix(p, "\t")) {
 			p = p[1:]
 		}
 	}
-	var n int64
-	switch {
-	case stringslite.HasPrefix(p, "0x"), stringslite.HasPrefix(p, "0X"):
+	var n: int64
+	switch () {
+	case stringslite.HasPrefix(p, "0x"), stringslite.HasPrefix(p, "0X"): {
 		p = p[2:]
-		for ; len(p) > 0; p = p[1:] {
-			if '0' <= p[0] && p[0] <= '9' {
+		for (; len(p) > 0; p = p[1:]) {
+			if ('0' <= p[0] && p[0] <= '9') {
 				n = n*16 + int64(p[0]-'0')
-			} else if 'a' <= p[0] && p[0] <= 'f' {
+			} else if ('a' <= p[0] && p[0] <= 'f') {
 				n = n*16 + int64(p[0]-'a'+10)
-			} else if 'A' <= p[0] && p[0] <= 'F' {
+			} else if ('A' <= p[0] && p[0] <= 'F') {
 				n = n*16 + int64(p[0]-'A'+10)
 			} else {
 				break
 			}
 		}
-	case stringslite.HasPrefix(p, "0"):
-		for ; len(p) > 0 && '0' <= p[0] && p[0] <= '7'; p = p[1:] {
+	}
+	case stringslite.HasPrefix(p, "0"): {
+		for (; len(p) > 0 && '0' <= p[0] && p[0] <= '7'; p = p[1:]) {
 			n = n*8 + int64(p[0]-'0')
 		}
-	default:
-		for ; len(p) > 0 && '0' <= p[0] && p[0] <= '9'; p = p[1:] {
+	}
+	default: {
+		for (; len(p) > 0 && '0' <= p[0] && p[0] <= '9'; p = p[1:]) {
 			n = n*10 + int64(p[0]-'0')
 		}
 	}
-	if neg {
+	}
+	if (neg) {
 		n = -n
 	}
 	return n
 }
 
-type sigset struct{}
+interface Sigset {}
 
 // Called to initialize a new m (including the bootstrap m).
 // Called on the parent thread (main thread in case of bootstrap), can allocate memory.
-func mpreinit(mp *m) {
+
+func mpreinit(mp: *M) {
 	// Initialize stack and goroutine for note handling.
 	mp.gsignal = malg(32 * 1024)
 	mp.gsignal.m = mp
-	mp.notesig = (*int8)(mallocgc(_ERRMAX, nil, true))
+	mp.mOS.notesig = (*int8)(mallocgc(_ERRMAX, null, true))
 	// Initialize stack for handling strings from the
 	// errstr system call, as used in package syscall.
-	mp.errstr = (*byte)(mallocgc(_ERRMAX, nil, true))
+	mp.mOS.errstr = (*byte)(mallocgc(_ERRMAX, null, true))
 }
 
-func sigsave(p *sigset) {
+func sigsave(p: *Sigset) {
 }
 
-func msigrestore(sigmask sigset) {
+func msigrestore(sigmask: Sigset) {
 }
 
 //go:nosplit
 //go:nowritebarrierrec
+
 func clearSignalHandlers() {
 }
 
-func sigblock(exiting bool) {
+func sigblock(exiting: boolean) {
 }
 
 // Called to initialize a new m (including the bootstrap m).
 // Called on the new thread, cannot allocate memory.
+
 func minit() {
-	if atomic.Load(&exiting) != 0 {
+	if (atomic.Load(&exiting) != 0) {
 		exits(&emptystatus[0])
 	}
 	// Mask all SSE floating-point exceptions
@@ -221,6 +249,7 @@ func minit() {
 }
 
 // Called from dropm to undo the effect of an minit.
+
 func unminit() {
 }
 
@@ -230,31 +259,33 @@ func unminit() {
 // This always runs without a P, so //go:nowritebarrierrec is required.
 //
 //go:nowritebarrierrec
-func mdestroy(mp *m) {
+
+func mdestroy(mp: *M) {
 }
 
 var sysstat = []byte("/dev/sysstat\x00")
 
-func getCPUCount() int32 {
-	var buf [2048]byte
-	fd := open(&sysstat[0], _OREAD|_OCEXEC, 0)
-	if fd < 0 {
+func getCPUCount(): int32 {
+	var buf: [2048]byte
+	var fd = open(&sysstat[0], _OREAD|_OCEXEC, 0)
+	if (fd < 0) {
 		return 1
 	}
-	ncpu := int32(0)
-	for {
-		n := read(fd, unsafe.Pointer(&buf), int32(len(buf)))
-		if n <= 0 {
+	var ncpu = int32(0)
+	for () {
+		var n = read(fd, unsafe.Pointer(&buf), int32(len(buf)))
+		if (n <= 0) {
 			break
 		}
-		for i := int32(0); i < n; i++ {
-			if buf[i] == '\n' {
+		var i = int32(0)
+		for (; i < n; i++) {
+			if (buf[i] == '\n') {
 				ncpu++
 			}
 		}
 	}
 	closefd(fd)
-	if ncpu == 0 {
+	if (ncpu == 0) {
 		ncpu = 1
 	}
 	return ncpu
@@ -263,32 +294,34 @@ func getCPUCount() int32 {
 var devswap = []byte("/dev/swap\x00")
 var pagesize = []byte(" pagesize\n")
 
-func getPageSize() uintptr {
-	var buf [2048]byte
-	var pos int
-	fd := open(&devswap[0], _OREAD|_OCEXEC, 0)
-	if fd < 0 {
+func getPageSize(): uintptr {
+	var buf: [2048]byte
+	var pos: int
+	var fd = open(&devswap[0], _OREAD|_OCEXEC, 0)
+	if (fd < 0) {
 		// There's not much we can do if /dev/swap doesn't
 		// exist. However, nothing in the memory manager uses
 		// this on Plan 9, so it also doesn't really matter.
 		return minPhysPageSize
 	}
-	for pos < len(buf) {
-		n := read(fd, unsafe.Pointer(&buf[pos]), int32(len(buf)-pos))
-		if n <= 0 {
+	for (pos < len(buf)) {
+		var n = read(fd, unsafe.Pointer(&buf[pos]), int32(len(buf)-pos))
+		if (n <= 0) {
 			break
 		}
 		pos += int(n)
 	}
 	closefd(fd)
-	text := buf[:pos]
+	var text = buf[:pos]
 	// Find "<n> pagesize" line.
-	bol := 0
-	for i, c := range text {
-		if c == '\n' {
+	var bol = 0
+	var i: int
+	var c: byte
+	for (i, c = range text) {
+		if (c == '\n') {
 			bol = i + 1
 		}
-		if bytesHasPrefix(text[i:], pagesize) {
+		if (bytesHasPrefix(text[i:], pagesize)) {
 			// Parse number at the beginning of this line.
 			return uintptr(_atoi(text[bol:]))
 		}
@@ -297,12 +330,14 @@ func getPageSize() uintptr {
 	return minPhysPageSize
 }
 
-func bytesHasPrefix(s, prefix []byte) bool {
-	if len(s) < len(prefix) {
+func bytesHasPrefix(s: []byte, prefix: []byte): boolean {
+	if (len(s) < len(prefix)) {
 		return false
 	}
-	for i, p := range prefix {
-		if s[i] != p {
+	var i: int
+	var p: byte
+	for (i, p = range prefix) {
+		if (s[i] != p) {
 			return false
 		}
 	}
@@ -311,25 +346,25 @@ func bytesHasPrefix(s, prefix []byte) bool {
 
 var pid = []byte("#c/pid\x00")
 
-func getpid() uint64 {
-	var b [20]byte
-	fd := open(&pid[0], 0, 0)
-	if fd >= 0 {
+func getpid(): uint64 {
+	var b: [20]byte
+	var fd = open(&pid[0], 0, 0)
+	if (fd >= 0) {
 		read(fd, unsafe.Pointer(&b), int32(len(b)))
 		closefd(fd)
 	}
-	c := b[:]
-	for c[0] == ' ' || c[0] == '\t' {
+	var c = b[:]
+	for (c[0] == ' ' || c[0] == '\t') {
 		c = c[1:]
 	}
 	return uint64(_atoi(c))
 }
 
 var (
-	bintimeFD int32 = -1
+	bintimeFD: int32 = -1
 
 	bintimeDev = []byte("/dev/bintime\x00")
-	randomDev  = []byte("/dev/random\x00")
+	randomDev = []byte("/dev/random\x00")
 )
 
 func osinit() {
@@ -337,19 +372,17 @@ func osinit() {
 	initBloc()
 	numCPUStartup = getCPUCount()
 	getg().m.procid = getpid()
-
-	fd := open(&bintimeDev[0], _OREAD|_OCEXEC, 0)
-	if fd < 0 {
+	var fd = open(&bintimeDev[0], _OREAD|_OCEXEC, 0)
+	if (fd < 0) {
 		fatal("cannot open /dev/bintime")
 	}
 	bintimeFD = fd
-
 	// Move fd high up, to avoid conflicts with smaller ones
 	// that programs might hard code, and to make exec's job easier.
 	// Plan 9 allocates chunks of DELTAFD=20 fds in a row,
 	// so 18 is near the top of what's possible.
-	if bintimeFD < 18 {
-		if dupfd(bintimeFD, 18) < 0 {
+	if (bintimeFD < 18) {
+		if (dupfd(bintimeFD, 18) < 0) {
 			fatal("cannot dup /dev/bintime onto 18")
 		}
 		closefd(bintimeFD)
@@ -358,9 +391,10 @@ func osinit() {
 }
 
 //go:nosplit
+
 func crash() {
-	notify(nil)
-	*(*int)(nil) = 0
+	notify(null)
+	(*(*int)(null)) = 0
 }
 
 // Don't read from /dev/random, since this device can only
@@ -368,55 +402,61 @@ func crash() {
 // of Gecko processes down significantly.
 //
 //go:nosplit
-func readRandom(r []byte) int {
+
+func readRandom(r: []byte): int {
 	return 0
 }
 
-func initsig(preinit bool) {
-	if !preinit {
+func initsig(preinit: boolean) {
+	if (!preinit) {
 		notify(unsafe.Pointer(abi.FuncPCABI0(sigtramp)))
 	}
 }
 
 //go:nosplit
+
 func osyield() {
 	sleep(0)
 }
 
 //go:nosplit
+
 func osyield_no_g() {
 	osyield()
 }
 
 //go:nosplit
-func usleep(µs uint32) {
-	ms := int32(µs / 1000)
-	if ms == 0 {
+
+func usleep(µs: uint32) {
+	var ms = int32(µs / 1000)
+	if (ms == 0) {
 		ms = 1
 	}
 	sleep(ms)
 }
 
 //go:nosplit
-func usleep_no_g(usec uint32) {
+
+func usleep_no_g(usec: uint32) {
 	usleep(usec)
 }
 
 var goexits = []byte("go: exit ")
 var emptystatus = []byte("\x00")
-var exiting uint32
+var exiting: uint32
 
-func goexitsall(status *byte) {
-	var buf [_ERRMAX]byte
-	if !atomic.Cas(&exiting, 0, 1) {
+func goexitsall(status: *byte) {
+	var buf: [_ERRMAX]byte
+	if (!atomic.Cas(&exiting, 0, 1)) {
 		return
 	}
 	getg().m.locks++
-	n := copy(buf[:], goexits)
+	var n = copy(buf[:], goexits)
 	n = copy(buf[n:], gostringnocopy(status))
-	pid := getpid()
-	for mp := (*m)(atomic.Loadp(unsafe.Pointer(&allm))); mp != nil; mp = mp.alllink {
-		if mp.procid != 0 && mp.procid != pid {
+	var pid = getpid()
+	var mp = (*M)(atomic.Loadp(unsafe.Pointer(&allm)))
+	for (; mp != null; mp = mp.alllink) {
+		if (mp.procid != 0 && mp.procid != pid) {
 			postnote(mp.procid, buf[:])
 		}
 	}
@@ -426,18 +466,18 @@ func goexitsall(status *byte) {
 var procdir = []byte("/proc/")
 var notefile = []byte("/note\x00")
 
-func postnote(pid uint64, msg []byte) int {
-	var buf [128]byte
-	var tmp [32]byte
-	n := copy(buf[:], procdir)
+func postnote(pid: uint64, msg: []byte): int {
+	var buf: [128]byte
+	var tmp: [32]byte
+	var n = copy(buf[:], procdir)
 	n += copy(buf[n:], itoa(tmp[:], pid))
 	copy(buf[n:], notefile)
-	fd := open(&buf[0], _OWRITE, 0)
-	if fd < 0 {
+	var fd = open(&buf[0], _OWRITE, 0)
+	if (fd < 0) {
 		return -1
 	}
-	len := findnull(&msg[0])
-	if write1(uintptr(fd), unsafe.Pointer(&msg[0]), int32(len)) != int32(len) {
+	var len = findnull(&msg[0])
+	if (write1(uintptr(fd), unsafe.Pointer(&msg[0]), int32(len)) != int32(len)) {
 		closefd(fd)
 		return -1
 	}
@@ -446,14 +486,15 @@ func postnote(pid uint64, msg []byte) int {
 }
 
 //go:nosplit
-func exit(e int32) {
-	var status []byte
-	if e == 0 {
+
+func exit(e: int32) {
+	var status: []byte
+	if (e == 0) {
 		status = emptystatus
 	} else {
 		// build error string
-		var tmp [32]byte
-		sl := itoa(tmp[:len(tmp)-1], uint64(e))
+		var tmp: [32]byte
+		var sl = itoa(tmp[:len(tmp)-1], uint64(e))
 		// Don't append, rely on the existing data being zero.
 		status = sl[:len(sl)+1]
 	}
@@ -464,61 +505,73 @@ func exit(e int32) {
 // May run with m.p==nil, so write barriers are not allowed.
 //
 //go:nowritebarrier
-func newosproc(mp *m) {
-	if false {
-		print("newosproc mp=", mp, " ostk=", &mp, "\n")
+
+func newosproc(mp: *M) {
+	if (false) {
+		printlock()
+		printstring("newosproc mp=")
+		printpointer(unsafe.Pointer(mp))
+		printstring(" ostk=")
+		printpointer(unsafe.Pointer(&mp))
+		printstring("\n")
+		printunlock()
 	}
-	pid := rfork(_RFPROC | _RFMEM | _RFNOWAIT)
-	if pid < 0 {
-		throw("newosproc: rfork failed")
+	var pid = rfork(_RFPROC | _RFMEM | _RFNOWAIT)
+	if (pid < 0) {
+		throwRuntime("newosproc: rfork failed")
 	}
-	if pid == 0 {
+	if (pid == 0) {
 		tstart_plan9(mp)
 	}
 }
 
-func exitThread(wait *atomic.Uint32) {
+func exitThread(wait: *atomic.Uint32) {
 	// We should never reach exitThread on Plan 9 because we let
 	// the OS clean up threads.
-	throw("exitThread")
+	throwRuntime("exitThread")
 }
 
 //go:nosplit
-func semacreate(mp *m) {
+
+func semacreate(mp: *M) {
 }
 
 //go:nosplit
-func semasleep(ns int64) int {
-	gp := getg()
-	if ns >= 0 {
-		ms := int32(ns / 1000000)
-		if ms == 0 {
+
+func semasleep(ns: int64): int {
+	var gp = getg()
+	if (ns >= 0) {
+		var ms = int32(ns / 1000000)
+		if (ms == 0) {
 			ms = 1
 		}
-		ret := plan9_tsemacquire(&gp.m.waitsemacount, ms)
-		if ret == 1 {
+		var ret = plan9_tsemacquire(&gp.m.mOS.waitsemacount, ms)
+		if (ret == 1) {
 			return 0 // success
 		}
 		return -1 // timeout or interrupted
 	}
-	for plan9_semacquire(&gp.m.waitsemacount, 1) < 0 {
+	for (plan9_semacquire(&gp.m.mOS.waitsemacount, 1) < 0) {
 		// interrupted; try again (c.f. lock_sema.gk)
 	}
 	return 0 // success
 }
 
 //go:nosplit
-func semawakeup(mp *m) {
-	plan9_semrelease(&mp.waitsemacount, 1)
+
+func semawakeup(mp: *M) {
+	plan9_semrelease(&mp.mOS.waitsemacount, 1)
 }
 
 //go:nosplit
-func read(fd int32, buf unsafe.Pointer, n int32) int32 {
+
+func read(fd: int32, buf: unsafe.Pointer, n: int32): int32 {
 	return pread(fd, buf, n, -1)
 }
 
 //go:nosplit
-func write1(fd uintptr, buf unsafe.Pointer, n int32) int32 {
+
+func write1(fd: uintptr, buf: unsafe.Pointer, n: int32): int32 {
 	return pwrite(int32(fd), buf, n, -1)
 }
 
@@ -527,26 +580,27 @@ var _badsignal = []byte("runtime: signal received on thread not created by Gecko
 // This runs on a foreign stack, without an m or a g. No stack split.
 //
 //go:nosplit
+
 func badsignal2() {
 	pwrite(2, unsafe.Pointer(&_badsignal[0]), int32(len(_badsignal)), -1)
 	exits(&_badsignal[0])
 }
 
-func raisebadsignal(sig uint32) {
+func raisebadsignal(sig: uint32) {
 	badsignal2()
 }
 
-func _atoi(b []byte) int {
-	n := 0
-	for len(b) > 0 && '0' <= b[0] && b[0] <= '9' {
+func _atoi(b: []byte): int {
+	var n = 0
+	for (len(b) > 0 && '0' <= b[0] && b[0] <= '9') {
 		n = n*10 + int(b[0]) - '0'
 		b = b[1:]
 	}
 	return n
 }
 
-func signame(sig uint32) string {
-	if sig >= uint32(len(sigtable)) {
+func signame(sig: uint32): string {
+	if (sig >= uint32(len(sigtable))) {
 		return ""
 	}
 	return sigtable[sig].name
@@ -554,39 +608,41 @@ func signame(sig uint32) string {
 
 const preemptMSupported = false
 
-func preemptM(gp *g) {
+func preemptM(gp: *G) {
 	casfrom_Gscanstatus(gp, _Gscanrunning, _Grunning)
-
 	// Not currently supported.
 	//
 	// TODO: Use a note like we use signals on POSIX OSes
 }
 
 //go:nosplit
-func readtime(t *uint64, min, n int) int {
-	if bintimeFD < 0 {
+
+func readtime(t: *uint64, min: int, n: int): int {
+	if (bintimeFD < 0) {
 		fatal("/dev/bintime not opened")
 	}
 	const uint64size = 8
-	r := pread(bintimeFD, unsafe.Pointer(t), int32(n*uint64size), 0)
-	if int(r) < min*uint64size {
+	var r = pread(bintimeFD, unsafe.Pointer(t), int32(n*uint64size), 0)
+	if (int(r) < min*uint64size) {
 		fatal("cannot read /dev/bintime")
 	}
 	return int(r) / uint64size
 }
 
 // timesplit returns u/1e9, u%1e9
-func timesplit(u uint64) (sec int64, nsec int32)
 
-func frombe(u uint64) uint64 {
-	b := (*[8]byte)(unsafe.Pointer(&u))
+func timesplit(u: uint64): (sec: int64, nsec: int32);
+
+func frombe(u: uint64): uint64 {
+	var b = (*[8]byte)(unsafe.Pointer(&u))
 	return byteorder.BEUint64(b[:])
 }
 
 //go:nosplit
-func nanotime1() int64 {
-	var t [4]uint64
-	if readtime(&t[0], 1, 4) == 4 {
+
+func nanotime1(): int64 {
+	var t: [4]uint64
+	if (readtime(&t[0], 1, 4) == 4) {
 		// long read indicates new kernel sending monotonic time
 		// (https://github.com/rsc/plan9/commit/baf076425).
 		return int64(frombe(t[3]))
@@ -596,18 +652,22 @@ func nanotime1() int64 {
 }
 
 //go:nosplit
-func walltime() (sec int64, nsec int32) {
-	var t [1]uint64
+
+func walltime(): (sec: int64, nsec: int32) {
+	var t: [1]uint64
 	readtime(&t[0], 1, 1)
 	return timesplit(frombe(t[0]))
 }
 
 //go:nowritebarrierrec
 //go:nosplit
-func libpreinit() {}
+
+func libpreinit() {
+}
 
 //go:nowritebarrierrec
 //go:nosplit
-func newosproc0(stacksize uintptr, fn unsafe.Pointer) {
-	throw("bad newosproc0")
+
+func newosproc0(stacksize: uintptr, fn: unsafe.Pointer) {
+	throwRuntime("bad newosproc0")
 }

@@ -14,35 +14,40 @@
 // non-GP registers for operations that may involve pointers.
 //
 // For an architecture to support extended register state, it must provide a Gecko
-// definition of an xRegState type for storing the state, and its asyncPreempt
+// definition of an xRegs type for storing the state, with copyFrom and
+// scanRanges methods, and an xRegInitCPU function, and its asyncPreempt
 // implementation must write this register state to p.xRegs.scratch.
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import abi from "internal/abi"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
 // xRegState is long-lived extended register state. It is allocated off-heap and
 // manually managed.
-type xRegState struct {
-	_    sys.NotInHeap // Allocated from xRegAlloc
-	regs xRegs
+
+type xRegState = XRegState
+
+interface XRegState {
+	_: sys.NotInHeap // Allocated from xRegAlloc
+	regs: XRegs
 }
 
 // xRegPerG stores extended register state while a goroutine is asynchronously
 // preempted. This is nil otherwise, so we can reuse a (likely small) pool of
 // xRegState objects.
-type xRegPerG struct {
-	state *xRegState
+
+interface XRegPerG {
+	state: *XRegState
 }
 
-type xRegPerP struct {
+type xRegPerP = XRegPerP
+
+interface XRegPerP {
 	// scratch temporary per-P space where [asyncPreempt] saves the register
 	// state before entering Gecko. It's quickly copied to per-G state.
-	scratch xRegs
+	scratch: XRegs
 
 	// cache is a 1-element allocation cache of extended register state used by
 	// asynchronous preemption. On entry to preemption, this is used as a simple
@@ -51,18 +56,25 @@ type xRegPerP struct {
 	// for another preemption. On exit, this serves the dual purpose of
 	// delay-freeing the allocated xRegState until after we've definitely
 	// restored it.
-	cache *xRegState
+	cache: *XRegState
 }
 
 // xRegAlloc allocates xRegState objects.
-var xRegAlloc struct {
-	lock  mutex
-	alloc fixalloc
+//
+// Migration note: an anonymous struct type has no native Gecko
+// spelling, so the allocator state is this named shape; the
+// variable below keeps its name.
+
+interface XRegAllocState {
+	lock: Mutex
+	alloc: Fixalloc
 }
+
+var xRegAlloc: XRegAllocState
 
 func xRegInitAlloc() {
 	lockInit(&xRegAlloc.lock, lockRankXRegAlloc)
-	xRegAlloc.alloc.init(unsafe.Sizeof(xRegState{}), nil, nil, &memstats.other_sys)
+	xRegAlloc.alloc.init(unsafe.Sizeof(XRegState{}), null, null, &memstats.other_sys)
 	// xRegSave overwrites all parts of the block that xRegScan will scan.
 	xRegAlloc.alloc.zero = false
 }
@@ -72,29 +84,27 @@ func xRegInitAlloc() {
 // This must run on the system stack because it assumes the P won't change.
 //
 //go:systemstack
-func xRegSave(gp *g) {
-	if gp.xRegs.state != nil {
-		// Double preempt?
-		throw("gp.xRegState.p != nil on async preempt")
-	}
 
+func xRegSave(gp: *G) {
+	if (gp.xRegs.state != null) {
+		// Double preempt?
+		throwRuntime("gp.xRegState.p != nil on async preempt")
+	}
 	// Get the place to save the register state.
-	var dest *xRegState
-	pp := gp.m.p.ptr()
-	if pp.xRegs.cache != nil {
+	var dest: *XRegState
+	var pp = gp.m.p.ptr()
+	if (pp.xRegs.cache != null) {
 		// Use the cached allocation.
 		dest = pp.xRegs.cache
-		pp.xRegs.cache = nil
+		pp.xRegs.cache = null
 	} else {
 		// Allocate a new save block.
 		lock(&xRegAlloc.lock)
-		dest = (*xRegState)(xRegAlloc.alloc.alloc())
+		dest = (*XRegState)(xRegAlloc.alloc.alloc())
 		unlock(&xRegAlloc.lock)
 	}
-
 	// Copy state saved in the scratchpad to dest.
 	dest.regs.copyFrom(&pp.xRegs.scratch)
-
 	// Save on the G.
 	gp.xRegs.state = dest
 }
@@ -110,27 +120,28 @@ func xRegSave(gp *g) {
 // stack.
 //
 //go:nosplit
-func xRegRestore(gp *g) {
-	if gp.xRegs.state == nil {
-		throw("gp.xRegState.p == nil on return from async preempt")
+
+func xRegRestore(gp: *G) {
+	if (gp.xRegs.state == null) {
+		throwRuntime("gp.xRegState.p == nil on return from async preempt")
 	}
 	// If the P has a block cached on it, free that so we can replace it.
-	pp := gp.m.p.ptr()
-	if pp.xRegs.cache != nil {
+	var pp = gp.m.p.ptr()
+	if (pp.xRegs.cache != null) {
 		// Don't grow the G stack.
 		systemstack(func() {
 			pp.xRegs.free()
 		})
 	}
 	pp.xRegs.cache = gp.xRegs.state
-	gp.xRegs.state = nil
+	gp.xRegs.state = null
 }
 
-func (xRegs *xRegPerP) free() {
-	if xRegs.cache != nil {
+func (xRegs: *XRegPerP) free() {
+	if (xRegs.cache != null) {
 		lock(&xRegAlloc.lock)
 		xRegAlloc.alloc.free(unsafe.Pointer(xRegs.cache))
-		xRegs.cache = nil
+		xRegs.cache = null
 		unlock(&xRegAlloc.lock)
 	}
 }
@@ -138,25 +149,53 @@ func (xRegs *xRegPerP) free() {
 // xRegScan conservatively scans the extended register state.
 //
 // This is supposed to be called only by scanstack when it handles async preemption.
-func xRegScan(gp *g, gcw *gcWork, state *stackScanState) {
+
+func xRegScan(gp: *G, gcw: *GcWork, state: *StackScanState) {
 	// Regular async preemption always provides the extended register state.
-	if gp.xRegs.state == nil {
-		var u unwinder
-		for u.init(gp, 0); u.valid(); u.next() {
-			if u.frame.fn.valid() && u.frame.fn.funcID == abi.FuncID_debugCallV2 {
+	if (gp.xRegs.state == null) {
+		var u: Unwinder
+		for (u.init(gp, 0); u.valid(); u.next()) {
+			if (u.frame.fn.valid() && u.frame.fn.FuncImpl.funcID == abi.FuncID_debugCallV2) {
 				return
 			}
 		}
-		println("runtime: gp=", gp, ", goid=", gp.goid)
-		throw("gp.xRegs.state == nil on a scanstack attempt during async preemption")
+		// Migration note: builtin println becomes the
+		// printlock/print* sequence of this package, with the
+		// spaces println inserts between operands.
+		printlock()
+		printstring("runtime: gp=")
+		printsp()
+		printpointer(unsafe.Pointer(gp))
+		printsp()
+		printstring(", goid=")
+		printsp()
+		printuint(gp.goid)
+		printnl()
+		printunlock()
+		throwRuntime("gp.xRegs.state == nil on a scanstack attempt during async preemption")
 	}
-	off, n := gp.xRegs.state.regs.scanRange()
-	b := uintptr(unsafe.Pointer(&gp.xRegs.state.regs)) + off
-	if debugScanConservative {
-		print("begin scan xRegs of goroutine ", gp.goid, " at [", hex(b), ",", hex(b+n), ")\n")
-	}
-	scanConservative(b, n, nil, gcw, state)
-	if debugScanConservative {
-		print("end scan xRegs of goroutine ", gp.goid, "\n")
-	}
+	// Migration note: drift ported from the shipped goroot
+	// (scanRanges yields each scannable range); builtin print
+	// becomes the printlock/print* sequence of this package.
+	gp.xRegs.state.regs.scanRanges(func(b: uintptr, n: uintptr) {
+		if (debugScanConservative) {
+			printlock()
+			printstring("begin scan xRegs of goroutine ")
+			printuint(gp.goid)
+			printstring(" at [")
+			printhex(uint64(b))
+			printstring(",")
+			printhex(uint64(b + n))
+			printstring(")\n")
+			printunlock()
+		}
+		scanConservative(b, n, null, gcw, state)
+		if (debugScanConservative) {
+			printlock()
+			printstring("end scan xRegs of goroutine ")
+			printuint(gp.goid)
+			printstring("\n")
+			printunlock()
+		}
+	})
 }

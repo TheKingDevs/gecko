@@ -25,13 +25,14 @@
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/byteorder"
-	"internal/runtime/atomic"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import abi from "internal/abi"
+import byteorder from "internal/byteorder"
+import atomic from "internal/runtime/atomic"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
+
+// Migration note: throw is a Gecko keyword; calls use throwRuntime,
+// bound to runtime.throw by its definition (see panic.gk).
 
 // debugLogBytes is the size of each per-M ring buffer. This is
 // allocated off-heap to avoid blowing up the M and hence the GC'd
@@ -59,83 +60,80 @@ const debugLogStringLimit = debugLogBytes / 8
 //
 //go:nosplit
 //go:nowritebarrierrec
-func dlog() dlogger {
+
+func dlog(): dlogger {
 	// dlog1 is defined to either dlogImpl or dlogFake.
 	return dlog1()
 }
 
 //go:nosplit
 //go:nowritebarrierrec
-func dlogFake() dloggerFake {
-	return dloggerFake{}
+
+func dlogFake(): DloggerFake {
+	return DloggerFake{}
 }
 
 //go:nosplit
 //go:nowritebarrierrec
-func dlogImpl() *dloggerImpl {
+
+func dlogImpl(): *DloggerImpl {
 	// Get the time.
-	tick, nano := uint64(cputicks()), uint64(nanotime())
-
+	var tick = uint64(cputicks())
+	var nano = uint64(nanotime())
 	// Try to get a cached logger.
-	l := getCachedDlogger()
-
+	var l = getCachedDlogger()
 	// If we couldn't get a cached logger, try to get one from the
 	// global pool.
-	if l == nil {
-		allp := (*uintptr)(unsafe.Pointer(&allDloggers))
-		all := (*dloggerImpl)(unsafe.Pointer(atomic.Loaduintptr(allp)))
-		for l1 := all; l1 != nil; l1 = l1.allLink {
-			if l1.owned.Load() == 0 && l1.owned.CompareAndSwap(0, 1) {
+	if (l == null) {
+		var allp = (*uintptr)(unsafe.Pointer(&allDloggers))
+		var all = (*DloggerImpl)(unsafe.Pointer(atomic.Loaduintptr(allp)))
+		var l1: *DloggerImpl
+		for (l1 = all; l1 != null; l1 = l1.allLink) {
+			if (l1.owned.Load() == 0 && l1.owned.CompareAndSwap(0, 1)) {
 				l = l1
 				break
 			}
 		}
 	}
-
 	// If that failed, allocate a new logger.
-	if l == nil {
+	if (l == null) {
 		// Use sysAllocOS instead of sysAlloc because we want to interfere
 		// with the runtime as little as possible, and sysAlloc updates accounting.
-		l = (*dloggerImpl)(sysAllocOS(unsafe.Sizeof(dloggerImpl{}), "debug log"))
-		if l == nil {
-			throw("failed to allocate debug log")
+		l = (*DloggerImpl)(sysAllocOS(unsafe.Sizeof(DloggerImpl{}), "debug log"))
+		if (l == null) {
+			throwRuntime("failed to allocate debug log")
 		}
 		l.w.r.data = &l.w.data
 		l.owned.Store(1)
-
 		// Prepend to allDloggers list.
-		headp := (*uintptr)(unsafe.Pointer(&allDloggers))
-		for {
-			head := atomic.Loaduintptr(headp)
-			l.allLink = (*dloggerImpl)(unsafe.Pointer(head))
-			if atomic.Casuintptr(headp, head, uintptr(unsafe.Pointer(l))) {
+		var headp = (*uintptr)(unsafe.Pointer(&allDloggers))
+		for () {
+			var head = atomic.Loaduintptr(headp)
+			l.allLink = (*DloggerImpl)(unsafe.Pointer(head))
+			if (atomic.Casuintptr(headp, head, uintptr(unsafe.Pointer(l)))) {
 				break
 			}
 		}
 	}
-
 	// If the time delta is getting too high, write a new sync
 	// packet. We set the limit so we don't write more than 6
 	// bytes of delta in the record header.
 	const deltaLimit = 1<<(3*7) - 1 // ~2ms between sync packets
-	if tick-l.w.tick > deltaLimit || nano-l.w.nano > deltaLimit {
+	if (tick-l.w.tick > deltaLimit || nano-l.w.nano > deltaLimit) {
 		l.w.writeSync(tick, nano)
 	}
-
 	// Reserve space for framing header.
 	l.w.ensure(debugLogHeaderSize)
 	l.w.write += debugLogHeaderSize
-
 	// Write record header.
 	l.w.uvarint(tick - l.w.tick)
 	l.w.uvarint(nano - l.w.nano)
-	gp := getg()
-	if gp != nil && gp.m != nil && gp.m.p != 0 {
+	var gp = getg()
+	if (gp != null && gp.m != null && gp.m.p != 0) {
 		l.w.varint(int64(gp.m.p.ptr().id))
 	} else {
 		l.w.varint(-1)
 	}
-
 	return l
 }
 
@@ -143,45 +141,48 @@ func dlogImpl() *dloggerImpl {
 //
 // To obtain a dloggerImpl, call dlog(). When done with the dloggerImpl, call
 // end().
-type dloggerImpl struct {
-	_ sys.NotInHeap
-	w debugLogWriter
+
+interface DloggerImpl {
+	_: sys.NotInHeap
+	w: DebugLogWriter
 
 	// allLink is the next dlogger in the allDloggers list.
-	allLink *dloggerImpl
+	allLink: *DloggerImpl
 
 	// owned indicates that this dlogger is owned by an M. This is
 	// accessed atomically.
-	owned atomic.Uint32
+	owned: atomic.Uint32
 }
 
 // allDloggers is a list of all dloggers, linked through
 // dlogger.allLink. This is accessed atomically. This is prepend only,
 // so it doesn't need to protect against ABA races.
-var allDloggers *dloggerImpl
+var allDloggers: *DloggerImpl
 
 // A dloggerFake is a no-op implementation of dlogger.
-type dloggerFake struct{}
+
+interface DloggerFake {
+}
 
 //go:nosplit
-func (l dloggerFake) end() {}
+
+func (l: DloggerFake) end() {
+}
 
 //go:nosplit
-func (l *dloggerImpl) end() {
+
+func (l: *DloggerImpl) end() {
 	// Fill in framing header.
-	size := l.w.write - l.w.r.end
-	if !l.w.writeFrameAt(l.w.r.end, size) {
-		throw("record too large")
+	var size = l.w.write - l.w.r.end
+	if (!l.w.writeFrameAt(l.w.r.end, size)) {
+		throwRuntime("record too large")
 	}
-
 	// Commit the record.
 	l.w.r.end = l.w.write
-
 	// Attempt to return this logger to the cache.
-	if putCachedDlogger(l) {
+	if (putCachedDlogger(l)) {
 		return
 	}
-
 	// Return the logger to the global pool.
 	l.owned.Store(0)
 }
@@ -204,11 +205,15 @@ const (
 )
 
 //go:nosplit
-func (l dloggerFake) b(x bool) dloggerFake { return l }
+
+func (l: DloggerFake) b(x: boolean): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) b(x bool) *dloggerImpl {
-	if x {
+
+func (l: *DloggerImpl) b(x: boolean): *DloggerImpl {
+	if (x) {
 		l.w.byte(debugLogBoolTrue)
 	} else {
 		l.w.byte(debugLogBoolFalse)
@@ -217,135 +222,193 @@ func (l *dloggerImpl) b(x bool) *dloggerImpl {
 }
 
 //go:nosplit
-func (l dloggerFake) i(x int) dloggerFake { return l }
+
+func (l: DloggerFake) i(x: int): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) i(x int) *dloggerImpl {
+
+func (l: *DloggerImpl) i(x: int): *DloggerImpl {
 	return l.i64(int64(x))
 }
 
 //go:nosplit
-func (l dloggerFake) i8(x int8) dloggerFake { return l }
+
+func (l: DloggerFake) i8(x: int8): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) i8(x int8) *dloggerImpl {
+
+func (l: *DloggerImpl) i8(x: int8): *DloggerImpl {
 	return l.i64(int64(x))
 }
 
 //go:nosplit
-func (l dloggerFake) i16(x int16) dloggerFake { return l }
+
+func (l: DloggerFake) i16(x: int16): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) i16(x int16) *dloggerImpl {
+
+func (l: *DloggerImpl) i16(x: int16): *DloggerImpl {
 	return l.i64(int64(x))
 }
 
 //go:nosplit
-func (l dloggerFake) i32(x int32) dloggerFake { return l }
+
+func (l: DloggerFake) i32(x: int32): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) i32(x int32) *dloggerImpl {
+
+func (l: *DloggerImpl) i32(x: int32): *DloggerImpl {
 	return l.i64(int64(x))
 }
 
 //go:nosplit
-func (l dloggerFake) i64(x int64) dloggerFake { return l }
+
+func (l: DloggerFake) i64(x: int64): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) i64(x int64) *dloggerImpl {
+
+func (l: *DloggerImpl) i64(x: int64): *DloggerImpl {
 	l.w.byte(debugLogInt)
 	l.w.varint(x)
 	return l
 }
 
 //go:nosplit
-func (l dloggerFake) u(x uint) dloggerFake { return l }
+
+func (l: DloggerFake) u(x: uint): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) u(x uint) *dloggerImpl {
+
+func (l: *DloggerImpl) u(x: uint): *DloggerImpl {
 	return l.u64(uint64(x))
 }
 
 //go:nosplit
-func (l dloggerFake) uptr(x uintptr) dloggerFake { return l }
+
+func (l: DloggerFake) uptr(x: uintptr): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) uptr(x uintptr) *dloggerImpl {
+
+func (l: *DloggerImpl) uptr(x: uintptr): *DloggerImpl {
 	return l.u64(uint64(x))
 }
 
 //go:nosplit
-func (l dloggerFake) u8(x uint8) dloggerFake { return l }
+
+func (l: DloggerFake) u8(x: uint8): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) u8(x uint8) *dloggerImpl {
+
+func (l: *DloggerImpl) u8(x: uint8): *DloggerImpl {
 	return l.u64(uint64(x))
 }
 
 //go:nosplit
-func (l dloggerFake) u16(x uint16) dloggerFake { return l }
+
+func (l: DloggerFake) u16(x: uint16): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) u16(x uint16) *dloggerImpl {
+
+func (l: *DloggerImpl) u16(x: uint16): *DloggerImpl {
 	return l.u64(uint64(x))
 }
 
 //go:nosplit
-func (l dloggerFake) u32(x uint32) dloggerFake { return l }
+
+func (l: DloggerFake) u32(x: uint32): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) u32(x uint32) *dloggerImpl {
+
+func (l: *DloggerImpl) u32(x: uint32): *DloggerImpl {
 	return l.u64(uint64(x))
 }
 
 //go:nosplit
-func (l dloggerFake) u64(x uint64) dloggerFake { return l }
+
+func (l: DloggerFake) u64(x: uint64): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) u64(x uint64) *dloggerImpl {
+
+func (l: *DloggerImpl) u64(x: uint64): *DloggerImpl {
 	l.w.byte(debugLogUint)
 	l.w.uvarint(x)
 	return l
 }
 
 //go:nosplit
-func (l dloggerFake) hex(x uint64) dloggerFake { return l }
+
+func (l: DloggerFake) Hex(x: uint64): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) hex(x uint64) *dloggerImpl {
+
+func (l: *DloggerImpl) Hex(x: uint64): *DloggerImpl {
 	l.w.byte(debugLogHex)
 	l.w.uvarint(x)
 	return l
 }
 
 //go:nosplit
-func (l dloggerFake) p(x any) dloggerFake { return l }
+
+func (l: DloggerFake) p(x: any): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) p(x any) *dloggerImpl {
+
+func (l: *DloggerImpl) p(x: any): *DloggerImpl {
 	l.w.byte(debugLogPtr)
-	if x == nil {
+	if (x == null) {
 		l.w.uvarint(0)
 	} else {
-		v := efaceOf(&x)
-		switch v._type.Kind() {
-		case abi.Chan, abi.Func, abi.Map, abi.Pointer, abi.UnsafePointer:
+		var v = efaceOf(&x)
+		switch (v._type.Kind()) {
+		case abi.Chan, abi.Func, abi.Map, abi.Pointer, abi.UnsafePointer: {
 			l.w.uvarint(uint64(uintptr(v.data)))
-		default:
-			throw("not a pointer type")
+		}
+		default: {
+			throwRuntime("not a pointer type")
+		}
 		}
 	}
 	return l
 }
 
 //go:nosplit
-func (l dloggerFake) s(x string) dloggerFake { return l }
+
+func (l: DloggerFake) s(x: string): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) s(x string) *dloggerImpl {
-	strData := unsafe.StringData(x)
-	datap := &firstmoduledata
-	if len(x) > 4 && datap.etext <= uintptr(unsafe.Pointer(strData)) && uintptr(unsafe.Pointer(strData)) < datap.end {
+
+func (l: *DloggerImpl) s(x: string): *DloggerImpl {
+	var strData = unsafe.StringData(x)
+	var datap = &firstmoduledata
+	if (len(x) > 4 && datap.etext <= uintptr(unsafe.Pointer(strData)) && uintptr(unsafe.Pointer(strData)) < datap.end) {
 		// String constants are in the rodata section, which
 		// isn't recorded in moduledata. But it has to be
 		// somewhere between etext and end.
@@ -356,16 +419,16 @@ func (l *dloggerImpl) s(x string) *dloggerImpl {
 		l.w.byte(debugLogString)
 		// We can't use unsafe.Slice as it may panic, which isn't safe
 		// in this (potentially) nowritebarrier context.
-		var b []byte
-		bb := (*slice)(unsafe.Pointer(&b))
+		var b: []byte
+		var bb = (*Slice)(unsafe.Pointer(&b))
 		bb.array = unsafe.Pointer(strData)
 		bb.len, bb.cap = len(x), len(x)
-		if len(b) > debugLogStringLimit {
+		if (len(b) > debugLogStringLimit) {
 			b = b[:debugLogStringLimit]
 		}
 		l.w.uvarint(uint64(len(b)))
 		l.w.bytes(b)
-		if len(b) != len(x) {
+		if (len(b) != len(x)) {
 			l.w.byte(debugLogOverflow)
 			l.w.uvarint(uint64(len(x) - len(b)))
 		}
@@ -374,49 +437,59 @@ func (l *dloggerImpl) s(x string) *dloggerImpl {
 }
 
 //go:nosplit
-func (l dloggerFake) hexdump(p unsafe.Pointer, bytes uintptr) dloggerFake { return l }
 
-//go:nosplit
-func (l *dloggerImpl) hexdump(p unsafe.Pointer, bytes uintptr) *dloggerImpl {
-	var b []byte
-	bb := (*slice)(unsafe.Pointer(&b))
-	bb.array = unsafe.Pointer(p)
-	bb.len, bb.cap = int(bytes), int(bytes)
-	if len(b) > debugLogStringLimit {
-		b = b[:debugLogStringLimit]
-	}
-
-	l.w.byte(debugLogHexdump)
-	l.w.uvarint(uint64(uintptr(p)))
-	l.w.uvarint(uint64(len(b)))
-	l.w.bytes(b)
-
-	if uintptr(len(b)) != bytes {
-		l.w.byte(debugLogOverflow)
-		l.w.uvarint(uint64(bytes) - uint64(len(b)))
-	}
-
+func (l: DloggerFake) hexdump(p: unsafe.Pointer, bytes: uintptr): DloggerFake {
 	return l
 }
 
 //go:nosplit
-func (l dloggerFake) pc(x uintptr) dloggerFake { return l }
+
+func (l: *DloggerImpl) hexdump(p: unsafe.Pointer, bytes: uintptr): *DloggerImpl {
+	var b: []byte
+	var bb = (*Slice)(unsafe.Pointer(&b))
+	bb.array = unsafe.Pointer(p)
+	bb.len, bb.cap = int(bytes), int(bytes)
+	if (len(b) > debugLogStringLimit) {
+		b = b[:debugLogStringLimit]
+	}
+	l.w.byte(debugLogHexdump)
+	l.w.uvarint(uint64(uintptr(p)))
+	l.w.uvarint(uint64(len(b)))
+	l.w.bytes(b)
+	if (uintptr(len(b)) != bytes) {
+		l.w.byte(debugLogOverflow)
+		l.w.uvarint(uint64(bytes) - uint64(len(b)))
+	}
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) pc(x uintptr) *dloggerImpl {
+
+func (l: DloggerFake) pc(x: uintptr): DloggerFake {
+	return l
+}
+
+//go:nosplit
+
+func (l: *DloggerImpl) pc(x: uintptr): *DloggerImpl {
 	l.w.byte(debugLogPC)
 	l.w.uvarint(uint64(x))
 	return l
 }
 
 //go:nosplit
-func (l dloggerFake) traceback(x []uintptr) dloggerFake { return l }
+
+func (l: DloggerFake) traceback(x: []uintptr): DloggerFake {
+	return l
+}
 
 //go:nosplit
-func (l *dloggerImpl) traceback(x []uintptr) *dloggerImpl {
+
+func (l: *DloggerImpl) traceback(x: []uintptr): *DloggerImpl {
 	l.w.byte(debugLogTraceback)
 	l.w.uvarint(uint64(len(x)))
-	for _, pc := range x {
+	var pc: uintptr
+	for (_, pc = range x) {
 		l.w.uvarint(uint64(pc))
 	}
 	return l
@@ -435,28 +508,30 @@ func (l *dloggerImpl) traceback(x []uintptr) *dloggerImpl {
 // overwrite old records. Hence, it maintains a reader that consumes
 // the log as it gets overwritten. That reader state is where an
 // actual log reader would start.
-type debugLogWriter struct {
-	_     sys.NotInHeap
-	write uint64
-	data  debugLogBuf
+
+interface DebugLogWriter {
+	_: sys.NotInHeap
+	write: uint64
+	data: DebugLogBuf
 
 	// tick and nano are the time bases from the most recently
 	// written sync record.
-	tick, nano uint64
+	tick: uint64
+	nano: uint64
 
 	// r is a reader that consumes records as they get overwritten
 	// by the writer. It also acts as the initial reader state
 	// when printing the log.
-	r debugLogReader
+	r: DebugLogReader
 
 	// buf is a scratch buffer for encoding. This is here to
 	// reduce stack usage.
-	buf [10]byte
+	buf: [10]byte
 }
 
-type debugLogBuf struct {
-	_ sys.NotInHeap
-	b [debugLogBytes]byte
+interface DebugLogBuf {
+	_: sys.NotInHeap
+	b: [debugLogBytes]byte
 }
 
 const (
@@ -469,30 +544,33 @@ const (
 )
 
 //go:nosplit
-func (l *debugLogWriter) ensure(n uint64) {
-	for l.write+n >= l.r.begin+uint64(len(l.data.b)) {
+
+func (l: *DebugLogWriter) ensure(n: uint64) {
+	for (l.write+n >= l.r.begin+uint64(len(l.data.b))) {
 		// Consume record at begin.
-		if l.r.skip() == ^uint64(0) {
+		if (l.r.skip() == ^uint64(0)) {
 			// Wrapped around within a record.
 			//
 			// TODO(austin): It would be better to just
 			// eat the whole buffer at this point, but we
 			// have to communicate that to the reader
 			// somehow.
-			throw("record wrapped around")
+			throwRuntime("record wrapped around")
 		}
 	}
 }
 
 //go:nosplit
-func (l *debugLogWriter) writeFrameAt(pos, size uint64) bool {
+
+func (l: *DebugLogWriter) writeFrameAt(pos: uint64, size: uint64): boolean {
 	l.data.b[pos%uint64(len(l.data.b))] = uint8(size)
 	l.data.b[(pos+1)%uint64(len(l.data.b))] = uint8(size >> 8)
 	return size <= 0xFFFF
 }
 
 //go:nosplit
-func (l *debugLogWriter) writeSync(tick, nano uint64) {
+
+func (l: *DebugLogWriter) writeSync(tick: uint64, nano: uint64) {
 	l.tick, l.nano = tick, nano
 	l.ensure(debugLogHeaderSize)
 	l.writeFrameAt(l.write, 0)
@@ -503,36 +581,40 @@ func (l *debugLogWriter) writeSync(tick, nano uint64) {
 }
 
 //go:nosplit
-func (l *debugLogWriter) writeUint64LE(x uint64) {
-	var b [8]byte
+
+func (l: *DebugLogWriter) writeUint64LE(x: uint64) {
+	var b: [8]byte
 	byteorder.LEPutUint64(b[:], x)
 	l.bytes(b[:])
 }
 
 //go:nosplit
-func (l *debugLogWriter) byte(x byte) {
+
+func (l: *DebugLogWriter) byte(x: byte) {
 	l.ensure(1)
-	pos := l.write
+	var pos = l.write
 	l.write++
 	l.data.b[pos%uint64(len(l.data.b))] = x
 }
 
 //go:nosplit
-func (l *debugLogWriter) bytes(x []byte) {
+
+func (l: *DebugLogWriter) bytes(x: []byte) {
 	l.ensure(uint64(len(x)))
-	pos := l.write
+	var pos = l.write
 	l.write += uint64(len(x))
-	for len(x) > 0 {
-		n := copy(l.data.b[pos%uint64(len(l.data.b)):], x)
+	for (len(x) > 0) {
+		var n = copy(l.data.b[pos%uint64(len(l.data.b)):], x)
 		pos += uint64(n)
 		x = x[n:]
 	}
 }
 
 //go:nosplit
-func (l *debugLogWriter) varint(x int64) {
-	var u uint64
-	if x < 0 {
+
+func (l: *DebugLogWriter) varint(x: int64) {
+	var u: uint64
+	if (x < 0) {
 		u = (^uint64(x) << 1) | 1 // complement i, bit 0 is 1
 	} else {
 		u = (uint64(x) << 1) // do not complement i, bit 0 is 0
@@ -541,9 +623,10 @@ func (l *debugLogWriter) varint(x int64) {
 }
 
 //go:nosplit
-func (l *debugLogWriter) uvarint(u uint64) {
-	i := 0
-	for u >= 0x80 {
+
+func (l: *DebugLogWriter) uvarint(u: uint64) {
+	var i = 0
+	for (u >= 0x80) {
 		l.buf[i] = byte(u) | 0x80
 		u >>= 7
 		i++
@@ -553,31 +636,34 @@ func (l *debugLogWriter) uvarint(u uint64) {
 	l.bytes(l.buf[:i])
 }
 
-type debugLogReader struct {
-	data *debugLogBuf
+interface DebugLogReader {
+	data: *DebugLogBuf
 
 	// begin and end are the positions in the log of the beginning
 	// and end of the log data, modulo len(data).
-	begin, end uint64
+	begin: uint64
+	end: uint64
 
 	// tick and nano are the current time base at begin.
-	tick, nano uint64
+	tick: uint64
+	nano: uint64
 }
 
 //go:nosplit
-func (r *debugLogReader) skip() uint64 {
+
+func (r: *DebugLogReader) skip(): uint64 {
 	// Read size at pos.
-	if r.begin+debugLogHeaderSize > r.end {
+	if (r.begin+debugLogHeaderSize > r.end) {
 		return ^uint64(0)
 	}
-	size := uint64(r.readUint16LEAt(r.begin))
-	if size == 0 {
+	var size = uint64(r.readUint16LEAt(r.begin))
+	if (size == 0) {
 		// Sync packet.
 		r.tick = r.readUint64LEAt(r.begin + debugLogHeaderSize)
 		r.nano = r.readUint64LEAt(r.begin + debugLogHeaderSize + 8)
 		size = debugLogSyncSize
 	}
-	if r.begin+size > r.end {
+	if (r.begin+size > r.end) {
 		return ^uint64(0)
 	}
 	r.begin += size
@@ -585,33 +671,36 @@ func (r *debugLogReader) skip() uint64 {
 }
 
 //go:nosplit
-func (r *debugLogReader) readUint16LEAt(pos uint64) uint16 {
+
+func (r: *DebugLogReader) readUint16LEAt(pos: uint64): uint16 {
 	return uint16(r.data.b[pos%uint64(len(r.data.b))]) |
-		uint16(r.data.b[(pos+1)%uint64(len(r.data.b))])<<8
+	uint16(r.data.b[(pos+1)%uint64(len(r.data.b))])<<8
 }
 
 //go:nosplit
-func (r *debugLogReader) readUint64LEAt(pos uint64) uint64 {
-	var b [8]byte
-	for i := range b {
+
+func (r: *DebugLogReader) readUint64LEAt(pos: uint64): uint64 {
+	var b: [8]byte
+	var i = 0
+	for (i = range b) {
 		b[i] = r.data.b[pos%uint64(len(r.data.b))]
 		pos++
 	}
 	return byteorder.LEUint64(b[:])
 }
 
-func (r *debugLogReader) peek() (tick uint64) {
+func (r: *DebugLogReader) peek(): (tick: uint64) {
 	// Consume any sync records.
-	size := uint64(0)
-	for size == 0 {
-		if r.begin+debugLogHeaderSize > r.end {
+	var size = uint64(0)
+	for (size == 0) {
+		if (r.begin+debugLogHeaderSize > r.end) {
 			return ^uint64(0)
 		}
 		size = uint64(r.readUint16LEAt(r.begin))
-		if size != 0 {
+		if (size != 0) {
 			break
 		}
-		if r.begin+debugLogSyncSize > r.end {
+		if (r.begin+debugLogSyncSize > r.end) {
 			return ^uint64(0)
 		}
 		// Sync packet.
@@ -619,59 +708,58 @@ func (r *debugLogReader) peek() (tick uint64) {
 		r.nano = r.readUint64LEAt(r.begin + debugLogHeaderSize + 8)
 		r.begin += debugLogSyncSize
 	}
-
 	// Peek tick delta.
-	if r.begin+size > r.end {
+	if (r.begin+size > r.end) {
 		return ^uint64(0)
 	}
-	pos := r.begin + debugLogHeaderSize
-	var u uint64
-	for i := uint(0); ; i += 7 {
-		b := r.data.b[pos%uint64(len(r.data.b))]
+	var pos = r.begin + debugLogHeaderSize
+	var u: uint64
+	var i: uint = 0
+	for (i = uint(0); ; i += 7) {
+		var b = r.data.b[pos%uint64(len(r.data.b))]
 		pos++
 		u |= uint64(b&^0x80) << i
-		if b&0x80 == 0 {
+		if (b&0x80 == 0) {
 			break
 		}
 	}
-	if pos > r.begin+size {
+	if (pos > r.begin+size) {
 		return ^uint64(0)
 	}
 	return r.tick + u
 }
 
-func (r *debugLogReader) header() (end, tick, nano uint64, p int) {
+func (r: *DebugLogReader) header(): (end: uint64, tick: uint64, nano: uint64, p: int) {
 	// Read size. We've already skipped sync packets and checked
 	// bounds in peek.
-	size := uint64(r.readUint16LEAt(r.begin))
+	var size = uint64(r.readUint16LEAt(r.begin))
 	end = r.begin + size
 	r.begin += debugLogHeaderSize
-
 	// Read tick, nano, and p.
 	tick = r.uvarint() + r.tick
 	nano = r.uvarint() + r.nano
 	p = int(r.varint())
-
 	return
 }
 
-func (r *debugLogReader) uvarint() uint64 {
-	var u uint64
-	for i := uint(0); ; i += 7 {
-		b := r.data.b[r.begin%uint64(len(r.data.b))]
+func (r: *DebugLogReader) uvarint(): uint64 {
+	var u: uint64
+	var i: uint = 0
+	for (i = uint(0); ; i += 7) {
+		var b = r.data.b[r.begin%uint64(len(r.data.b))]
 		r.begin++
 		u |= uint64(b&^0x80) << i
-		if b&0x80 == 0 {
+		if (b&0x80 == 0) {
 			break
 		}
 	}
 	return u
 }
 
-func (r *debugLogReader) varint() int64 {
-	u := r.uvarint()
-	var v int64
-	if u&1 == 0 {
+func (r: *DebugLogReader) varint(): int64 {
+	var u = r.uvarint()
+	var v: int64
+	if (u&1 == 0) {
 		v = int64(u >> 1)
 	} else {
 		v = ^int64(u >> 1)
@@ -679,93 +767,132 @@ func (r *debugLogReader) varint() int64 {
 	return v
 }
 
-func (r *debugLogReader) printVal() bool {
-	typ := r.data.b[r.begin%uint64(len(r.data.b))]
+// Migration note: the print/println builtins would inject fmt/os;
+// the print* helpers below are the runtime's own (printlock is
+// recursive, matching the compiler-emitted print locking).
+
+func (r: *DebugLogReader) printVal(): boolean {
+	var typ = r.data.b[r.begin%uint64(len(r.data.b))]
 	r.begin++
-
-	switch typ {
-	default:
-		print("<unknown field type ", hex(typ), " pos ", r.begin-1, " end ", r.end, ">\n")
+	switch (typ) {
+	default: {
+		printlock()
+		printstring("<unknown field type ")
+		printhex(uint64(Hex(typ)))
+		printstring(" pos ")
+		printuint(r.begin - 1)
+		printstring(" end ")
+		printuint(r.end)
+		printstring(">\n")
+		printunlock()
 		return false
-
-	case debugLogUnknown:
-		print("<unknown kind>")
-
-	case debugLogBoolTrue:
-		print(true)
-
-	case debugLogBoolFalse:
-		print(false)
-
-	case debugLogInt:
-		print(r.varint())
-
-	case debugLogUint:
-		print(r.uvarint())
-
-	case debugLogHex, debugLogPtr:
-		print(hex(r.uvarint()))
-
-	case debugLogString:
-		sl := r.uvarint()
-		if r.begin+sl > r.end {
+	}
+	case debugLogUnknown: {
+		printlock()
+		printstring("<unknown kind>")
+		printunlock()
+	}
+	case debugLogBoolTrue: {
+		printlock()
+		printbool(true)
+		printunlock()
+	}
+	case debugLogBoolFalse: {
+		printlock()
+		printbool(false)
+		printunlock()
+	}
+	case debugLogInt: {
+		printlock()
+		printint(r.varint())
+		printunlock()
+	}
+	case debugLogUint: {
+		printlock()
+		printuint(r.uvarint())
+		printunlock()
+	}
+	case debugLogHex, debugLogPtr: {
+		printlock()
+		printhex(uint64(Hex(r.uvarint())))
+		printunlock()
+	}
+	case debugLogString: {
+		var sl = r.uvarint()
+		if (r.begin+sl > r.end) {
 			r.begin = r.end
-			print("<string length corrupted>")
-			break
-		}
-		for sl > 0 {
-			b := r.data.b[r.begin%uint64(len(r.data.b)):]
-			if uint64(len(b)) > sl {
-				b = b[:sl]
+			printlock()
+			printstring("<string length corrupted>")
+			printunlock()
+		} else {
+			for (sl > 0) {
+				var b = r.data.b[r.begin%uint64(len(r.data.b)):]
+				if (uint64(len(b)) > sl) {
+					b = b[:sl]
+				}
+				r.begin += uint64(len(b))
+				sl -= uint64(len(b))
+				gwrite(b)
 			}
-			r.begin += uint64(len(b))
-			sl -= uint64(len(b))
-			gwrite(b)
 		}
-
-	case debugLogConstString:
-		len, ptr := int(r.uvarint()), uintptr(r.uvarint())
+	}
+	case debugLogConstString: {
+		var slen = int(r.uvarint())
+		var ptr = uintptr(r.uvarint())
 		ptr += firstmoduledata.etext
 		// We can't use unsafe.String as it may panic, which isn't safe
 		// in this (potentially) nowritebarrier context.
-		str := stringStruct{
+		var str = StringStruct{
 			str: unsafe.Pointer(ptr),
-			len: len,
+			len: slen,
 		}
-		s := *(*string)(unsafe.Pointer(&str))
-		print(s)
-
-	case debugLogOverflow:
-		print("..(", r.uvarint(), " more bytes)..")
-
-	case debugLogHexdump:
-		p := uintptr(r.uvarint())
-		bl := r.uvarint()
-		if r.begin+bl > r.end {
+		var s = *(*string)(unsafe.Pointer(&str))
+		printlock()
+		printstring(s)
+		printunlock()
+	}
+	case debugLogOverflow: {
+		printlock()
+		printstring("..(")
+		printuint(r.uvarint())
+		printstring(" more bytes)..")
+		printunlock()
+	}
+	case debugLogHexdump: {
+		var p = uintptr(r.uvarint())
+		var bl = r.uvarint()
+		if (r.begin+bl > r.end) {
 			r.begin = r.end
-			print("<hexdump length corrupted>")
-			break
-		}
-		println() // Start on a new line
-		hd := hexdumper{addr: p}
-		for bl > 0 {
-			b := r.data.b[r.begin%uint64(len(r.data.b)):]
-			if uint64(len(b)) > bl {
-				b = b[:bl]
+			printlock()
+			printstring("<hexdump length corrupted>")
+			printunlock()
+		} else {
+			printlock()
+			printnl() // Start on a new line
+			printunlock()
+			var hd = Hexdumper{addr: p}
+			for (bl > 0) {
+				var b = r.data.b[r.begin%uint64(len(r.data.b)):]
+				if (uint64(len(b)) > bl) {
+					b = b[:bl]
+				}
+				r.begin += uint64(len(b))
+				bl -= uint64(len(b))
+				hd.write(b)
 			}
-			r.begin += uint64(len(b))
-			bl -= uint64(len(b))
-			hd.write(b)
+			hd.close()
 		}
-		hd.close()
-
-	case debugLogPC:
+	}
+	case debugLogPC: {
 		printDebugLogPC(uintptr(r.uvarint()), false)
-
-	case debugLogTraceback:
-		n := int(r.uvarint())
-		for i := 0; i < n; i++ {
-			print("\n\t")
+	}
+	case debugLogTraceback: {
+		var n = int(r.uvarint())
+		var i = 0
+		for (i = 0; i < n; i++) {
+			printlock()
+			printstring("\n\t")
+			printunlock()
 			// gentraceback PCs are always return PCs.
 			// Convert them to call PCs.
 			//
@@ -773,13 +900,25 @@ func (r *debugLogReader) printVal() bool {
 			printDebugLogPC(uintptr(r.uvarint()), true)
 		}
 	}
-
+	}
 	return true
 }
 
+// Migration note: the anonymous/local readState struct has no native
+// Gecko spelling; this named shape keeps the same layout, with the
+// embedded reader as an explicit field.
+
+interface DebugLogReadState {
+	DebugLogReader: DebugLogReader
+	first: boolean
+	lost: uint64
+	nextTick: uint64
+}
+
 // printDebugLog prints the debug log.
+
 func printDebugLog() {
-	if dlogEnabled {
+	if (dlogEnabled) {
 		printDebugLogImpl()
 	}
 }
@@ -787,134 +926,159 @@ func printDebugLog() {
 func printDebugLogImpl() {
 	// This function should not panic or throw since it is used in
 	// the fatal panic path and this may deadlock.
-
 	printlock()
-
 	// Get the list of all debug logs.
-	allp := (*uintptr)(unsafe.Pointer(&allDloggers))
-	all := (*dloggerImpl)(unsafe.Pointer(atomic.Loaduintptr(allp)))
-
+	var allp = (*uintptr)(unsafe.Pointer(&allDloggers))
+	var all = (*DloggerImpl)(unsafe.Pointer(atomic.Loaduintptr(allp)))
 	// Count the logs.
-	n := 0
-	for l := all; l != nil; l = l.allLink {
+	var n = 0
+	var l: *DloggerImpl
+	for (l = all; l != null; l = l.allLink) {
 		n++
 	}
-	if n == 0 {
+	if (n == 0) {
 		printunlock()
 		return
 	}
-
 	// Prepare read state for all logs.
-	type readState struct {
-		debugLogReader
-		first    bool
-		lost     uint64
-		nextTick uint64
-	}
 	// Use sysAllocOS instead of sysAlloc because we want to interfere
 	// with the runtime as little as possible, and sysAlloc updates accounting.
-	state1 := sysAllocOS(unsafe.Sizeof(readState{})*uintptr(n), "debug log")
-	if state1 == nil {
-		println("failed to allocate read state for", n, "logs")
+	var state1 = sysAllocOS(unsafe.Sizeof(DebugLogReadState{})*uintptr(n), "debug log")
+	if (state1 == null) {
+		printlock()
+		printstring("failed to allocate read state for ")
+		printint(int64(n))
+		printstring(" logs")
+		printnl()
+		printunlock()
 		printunlock()
 		return
 	}
-	state := (*[1 << 20]readState)(state1)[:n]
+	var state = unsafe.Slice((*DebugLogReadState)(state1), n)
 	{
-		l := all
-		for i := range state {
-			s := &state[i]
-			s.debugLogReader = l.w.r
+		var l = all
+		var i = 0
+		for (i = range state) {
+			var s = &state[i]
+			s.DebugLogReader = l.w.r
 			s.first = true
 			s.lost = l.w.r.begin
-			s.nextTick = s.peek()
+			s.nextTick = s.DebugLogReader.peek()
 			l = l.allLink
 		}
 	}
-
 	// Print records.
-	for {
+	for () {
 		// Find the next record.
-		var best struct {
-			tick uint64
-			i    int
-		}
-		best.tick = ^uint64(0)
-		for i := range state {
-			if state[i].nextTick < best.tick {
-				best.tick = state[i].nextTick
-				best.i = i
+		var bestTick: uint64 = ^uint64(0)
+		var bestI = 0
+		var i = 0
+		for (i = range state) {
+			if (state[i].nextTick < bestTick) {
+				bestTick = state[i].nextTick
+				bestI = i
 			}
 		}
-		if best.tick == ^uint64(0) {
+		if (bestTick == ^uint64(0)) {
 			break
 		}
-
 		// Print record.
-		s := &state[best.i]
-		if s.first {
-			print(">> begin log ", best.i)
-			if s.lost != 0 {
-				print("; lost first ", s.lost>>10, "KB")
+		var s = &state[bestI]
+		if (s.first) {
+			printlock()
+			printstring(">> begin log ")
+			printint(int64(bestI))
+			printunlock()
+			if (s.lost != 0) {
+				printlock()
+				printstring("; lost first ")
+				printuint(s.lost >> 10)
+				printstring("KB")
+				printunlock()
 			}
-			print(" <<\n")
+			printlock()
+			printstring(" <<\n")
+			printunlock()
 			s.first = false
 		}
-
-		end, _, nano, p := s.header()
-		oldEnd := s.end
-		s.end = end
-
-		print("[")
-		var tmpbuf [21]byte
-		pnano := int64(nano) - runtimeInitTime
-		if pnano < 0 {
+		var end, _, nano, p = s.DebugLogReader.header()
+		var oldEnd = s.DebugLogReader.end
+		s.DebugLogReader.end = end
+		printlock()
+		printstring("[")
+		printunlock()
+		var tmpbuf: [21]byte
+		var pnano = int64(nano) - runtimeInitTime
+		if (pnano < 0) {
 			// Logged before runtimeInitTime was set.
 			pnano = 0
 		}
-		pnanoBytes := itoaDiv(tmpbuf[:], uint64(pnano), 9)
-		print(slicebytetostringtmp((*byte)(noescape(unsafe.Pointer(&pnanoBytes[0]))), len(pnanoBytes)))
-		print(" P ", p, "] ")
-
-		for i := 0; s.begin < s.end; i++ {
-			if i > 0 {
-				print(" ")
+		var pnanoBytes = itoaDiv(tmpbuf[:], uint64(pnano), 9)
+		printlock()
+		printstring(slicebytetostringtmp((*byte)(noescape(unsafe.Pointer(&pnanoBytes[0]))), len(pnanoBytes)))
+		printunlock()
+		printlock()
+		printstring(" P ")
+		printint(int64(p))
+		printstring("] ")
+		printunlock()
+		var i2 = 0
+		for (i2 = 0; s.DebugLogReader.begin < s.DebugLogReader.end; i2++) {
+			if (i2 > 0) {
+				printlock()
+				printstring(" ")
+				printunlock()
 			}
-			if !s.printVal() {
+			if (!s.DebugLogReader.printVal()) {
 				// Abort this P log.
-				print("<aborting P log>")
+				printlock()
+				printstring("<aborting P log>")
+				printunlock()
 				end = oldEnd
 				break
 			}
 		}
-		println()
-
+		printlock()
+		printnl()
+		printunlock()
 		// Move on to the next record.
-		s.begin = end
-		s.end = oldEnd
-		s.nextTick = s.peek()
+		s.DebugLogReader.begin = end
+		s.DebugLogReader.end = oldEnd
+		s.nextTick = s.DebugLogReader.peek()
 	}
-
 	printunlock()
 }
 
 // printDebugLogPC prints a single symbolized PC. If returnPC is true,
 // pc is a return PC that must first be converted to a call PC.
-func printDebugLogPC(pc uintptr, returnPC bool) {
-	fn := findfunc(pc)
-	if returnPC && (!fn.valid() || pc > fn.entry()) {
+
+func printDebugLogPC(pc: uintptr, returnPC: boolean) {
+	var fn = findfunc(pc)
+	if (returnPC && (!fn.valid() || pc > fn.entry())) {
 		// TODO(austin): Don't back up if the previous frame
 		// was a sigpanic.
 		pc--
 	}
-
-	print(hex(pc))
-	if !fn.valid() {
-		print(" [unknown PC]")
+	printlock()
+	printhex(uint64(Hex(pc)))
+	printunlock()
+	if (!fn.valid()) {
+		printlock()
+		printstring(" [unknown PC]")
+		printunlock()
 	} else {
-		name := funcname(fn)
-		file, line := funcline(fn, pc)
-		print(" [", name, "+", hex(pc-fn.entry()),
-			" ", file, ":", line, "]")
+		var name = funcname(fn)
+		var file, line = funcline(fn, pc)
+		printlock()
+		printstring(" [")
+		printstring(name)
+		printstring("+")
+		printhex(uint64(Hex(pc - fn.entry())))
+		printstring(" ")
+		printstring(file)
+		printstring(":")
+		printint(int64(line))
+		printstring("]")
+		printunlock()
 	}
 }

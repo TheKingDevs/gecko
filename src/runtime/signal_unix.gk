@@ -6,39 +6,39 @@
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/gkexperiment"
-	"internal/runtime/atomic"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import abi from "internal/abi"
+import goexperiment from "internal/goexperiment"
+import atomic from "internal/runtime/atomic"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
-// sigTabT is the type of an entry in the global sigtable array.
+// SigTabT is the type of an entry in the global sigtable array.
 // sigtable is inherently system dependent, and appears in OS-specific files,
-// but sigTabT is the same for all Unixy systems.
+// but SigTabT is the same for all Unixy systems.
 // The sigtable array is indexed by a system signal number to get the flags
 // and printable name of each signal.
-type sigTabT struct {
-	flags int32
-	name  string
+
+interface SigTabT {
+	flags: int32
+	name:  string
 }
 
 //go:linkname os_sigpipe os.sigpipe
+
 func os_sigpipe() {
 	systemstack(sigpipe)
 }
 
-func signame(sig uint32) string {
-	if sig >= uint32(len(sigtable)) {
+func signame(sig: uint32): string {
+	if (sig >= uint32(len(sigtable))) {
 		return ""
 	}
 	return sigtable[sig].name
 }
 
 const (
-	_SIG_DFL uintptr = 0
-	_SIG_IGN uintptr = 1
+	_SIG_DFL: uintptr = 0
+	_SIG_IGN: uintptr = 1
 )
 
 // sigPreempt is the signal used for non-cooperative preemption.
@@ -80,71 +80,77 @@ const sigPreempt = _SIGURG
 //
 // This is read by the signal handler; accesses should use
 // atomic.Loaduintptr and atomic.Storeuintptr.
-var fwdSig [_NSIG]uintptr
+var fwdSig: [_NSIG]uintptr
 
 // handlingSig is indexed by signal number and is non-zero if we are
 // currently handling the signal. Or, to put it another way, whether
 // the signal handler is currently set to the Gecko signal handler or not.
 // This is uint32 rather than bool so that we can use atomic instructions.
-var handlingSig [_NSIG]uint32
+var handlingSig: [_NSIG]uint32
 
 // channels for synchronizing signal mask updates with the signal mask
 // thread
 var (
-	disableSigChan  chan uint32
-	enableSigChan   chan uint32
-	maskUpdatedChan chan struct{}
+	disableSigChan:  chan uint32
+	enableSigChan:   chan uint32
+	maskUpdatedChan: chan Empty
 )
 
 func init() {
 	// _NSIG is the number of signals on this operating system.
 	// sigtable should describe what to do for all the possible signals.
-	if len(sigtable) != _NSIG {
-		print("runtime: len(sigtable)=", len(sigtable), " _NSIG=", _NSIG, "\n")
-		throw("bad sigtable len")
+	if (len(sigtable) != _NSIG) {
+		// Migration note: builtin print/println are written with the
+		// runtime's own printlock/print* helpers, since print in
+		// this package would inject fmt/os and create a cycle.
+		printlock()
+		printstring("runtime: len(sigtable)=")
+		printint(int64(len(sigtable)))
+		printstring(" _NSIG=")
+		printint(int64(_NSIG))
+		printstring("\n")
+		printunlock()
+		throwRuntime("bad sigtable len")
 	}
 }
 
-var signalsOK bool
+var signalsOK: boolean
 
 // Initialize signals.
 // Called by libpreinit so runtime may not be initialized.
 //
 //go:nosplit
 //go:nowritebarrierrec
-func initsig(preinit bool) {
-	if !preinit {
+
+func initsig(preinit: boolean) {
+	if (!preinit) {
 		// It's now OK for signal handlers to run.
 		signalsOK = true
 	}
-
 	// For c-archive/c-shared this is called by libpreinit with
 	// preinit == true.
-	if (isarchive || islibrary) && !preinit {
+	if ((isarchive || islibrary) && !preinit) {
 		return
 	}
-
-	for i := uint32(0); i < _NSIG; i++ {
-		t := &sigtable[i]
-		if t.flags == 0 || t.flags&_SigDefault != 0 {
+	var i = uint32(0)
+	for (i = uint32(0); i < _NSIG; i++) {
+		var t = &sigtable[i]
+		if (t.flags == 0 || t.flags&_SigDefault != 0) {
 			continue
 		}
-
 		// We don't need to use atomic operations here because
 		// there shouldn't be any other goroutines running yet.
 		fwdSig[i] = getsig(i)
-
-		if !sigInstallGoHandler(i) {
+		if (!sigInstallGoHandler(i)) {
 			// Even if we are not installing a signal handler,
 			// set SA_ONSTACK if necessary.
-			if fwdSig[i] != _SIG_DFL && fwdSig[i] != _SIG_IGN {
+			if (fwdSig[i] != _SIG_DFL && fwdSig[i] != _SIG_IGN) {
 				setsigstack(i)
-			} else if fwdSig[i] == _SIG_IGN {
+			} else if (fwdSig[i] == _SIG_IGN) {
 				sigInitIgnored(i)
 			}
 			continue
 		}
-
 		handlingSig[i] = 1
 		setsig(i, abi.FuncPCABIInternal(sighandler))
 	}
@@ -152,57 +158,54 @@ func initsig(preinit bool) {
 
 //go:nosplit
 //go:nowritebarrierrec
-func sigInstallGoHandler(sig uint32) bool {
+
+func sigInstallGoHandler(sig: uint32): boolean {
 	// For some signals, we respect an inherited SIG_IGN handler
 	// rather than insist on installing our own default handler.
 	// Even these signals can be fetched using the os/signal package.
-	switch sig {
-	case _SIGHUP, _SIGINT:
-		if atomic.Loaduintptr(&fwdSig[sig]) == _SIG_IGN {
+	switch (sig) {
+	case _SIGHUP, _SIGINT: {
+		if (atomic.Loaduintptr(&fwdSig[sig]) == _SIG_IGN) {
 			return false
 		}
 	}
-
-	if (GKOS == "linux" || GKOS == "android") && !iscgo && sig == sigPerThreadSyscall {
+	}
+	if ((GOOS == "linux" || GOOS == "android") && !iscgo && sig == sigPerThreadSyscall) {
 		// sigPerThreadSyscall is the same signal used by glibc for
 		// per-thread syscalls on Linux. We use it for the same purpose
 		// in non-cgo binaries.
 		return true
 	}
-
-	t := &sigtable[sig]
-	if t.flags&_SigSetStack != 0 {
+	var t = &sigtable[sig]
+	if (t.flags&_SigSetStack != 0) {
 		return false
 	}
-
 	// When built using c-archive or c-shared, only install signal
 	// handlers for synchronous signals and SIGPIPE and sigPreempt.
-	if (isarchive || islibrary) && t.flags&_SigPanic == 0 && sig != _SIGPIPE && sig != sigPreempt {
+	if ((isarchive || islibrary) && t.flags&_SigPanic == 0 && sig != _SIGPIPE && sig != sigPreempt) {
 		return false
 	}
-
 	return true
 }
 
 // sigenable enables the Gecko signal handler to catch the signal sig.
 // It is only called while holding the os/signal.handlers lock,
 // via os/signal.enableSignal and signal_enable.
-func sigenable(sig uint32) {
-	if sig >= uint32(len(sigtable)) {
+
+func sigenable(sig: uint32) {
+	if (sig >= uint32(len(sigtable))) {
 		return
 	}
-
 	// SIGPROF is handled specially for profiling.
-	if sig == _SIGPROF {
+	if (sig == _SIGPROF) {
 		return
 	}
-
-	t := &sigtable[sig]
-	if t.flags&_SigNotify != 0 {
+	var t = &sigtable[sig]
+	if (t.flags&_SigNotify != 0) {
 		ensureSigM()
 		enableSigChan <- sig
-		<-maskUpdatedChan
-		if atomic.Cas(&handlingSig[sig], 0, 1) {
+		_ = <-maskUpdatedChan
+		if (atomic.Cas(&handlingSig[sig], 0, 1)) {
 			atomic.Storeuintptr(&fwdSig[sig], getsig(sig))
 			setsig(sig, abi.FuncPCABIInternal(sighandler))
 		}
@@ -212,26 +215,24 @@ func sigenable(sig uint32) {
 // sigdisable disables the Gecko signal handler for the signal sig.
 // It is only called while holding the os/signal.handlers lock,
 // via os/signal.disableSignal and signal_disable.
-func sigdisable(sig uint32) {
-	if sig >= uint32(len(sigtable)) {
+
+func sigdisable(sig: uint32) {
+	if (sig >= uint32(len(sigtable))) {
 		return
 	}
-
 	// SIGPROF is handled specially for profiling.
-	if sig == _SIGPROF {
+	if (sig == _SIGPROF) {
 		return
 	}
-
-	t := &sigtable[sig]
-	if t.flags&_SigNotify != 0 {
+	var t = &sigtable[sig]
+	if (t.flags&_SigNotify != 0) {
 		ensureSigM()
 		disableSigChan <- sig
-		<-maskUpdatedChan
-
+		_ = <-maskUpdatedChan
 		// If initsig does not install a signal handler for a
 		// signal, then to go back to the state before Notify
 		// we should remove the one we installed.
-		if !sigInstallGoHandler(sig) {
+		if (!sigInstallGoHandler(sig)) {
 			atomic.Store(&handlingSig[sig], 0)
 			setsig(sig, atomic.Loaduintptr(&fwdSig[sig]))
 		}
@@ -241,18 +242,17 @@ func sigdisable(sig uint32) {
 // sigignore ignores the signal sig.
 // It is only called while holding the os/signal.handlers lock,
 // via os/signal.ignoreSignal and signal_ignore.
-func sigignore(sig uint32) {
-	if sig >= uint32(len(sigtable)) {
+
+func sigignore(sig: uint32) {
+	if (sig >= uint32(len(sigtable))) {
 		return
 	}
-
 	// SIGPROF is handled specially for profiling.
-	if sig == _SIGPROF {
+	if (sig == _SIGPROF) {
 		return
 	}
-
-	t := &sigtable[sig]
-	if t.flags&_SigNotify != 0 {
+	var t = &sigtable[sig]
+	if (t.flags&_SigNotify != 0) {
 		atomic.Store(&handlingSig[sig], 0)
 		setsig(sig, _SIG_IGN)
 	}
@@ -265,9 +265,11 @@ func sigignore(sig uint32) {
 //
 //go:nosplit
 //go:nowritebarrierrec
+
 func clearSignalHandlers() {
-	for i := uint32(0); i < _NSIG; i++ {
-		if atomic.Load(&handlingSig[i]) != 0 {
+	var i = uint32(0)
+	for (i = uint32(0); i < _NSIG; i++) {
+		if (atomic.Load(&handlingSig[i]) != 0) {
 			setsig(i, _SIG_DFL)
 		}
 	}
@@ -277,11 +279,12 @@ func clearSignalHandlers() {
 // It is called with prof.signalLock held. hz is the new timer, and is 0 if
 // profiling is being disabled. Enable or disable the signal as
 // required for -buildmode=c-archive.
-func setProcessCPUProfilerTimer(hz int32) {
-	if hz != 0 {
+
+func setProcessCPUProfilerTimer(hz: int32) {
+	if (hz != 0) {
 		// Enable the Gecko signal handler if not enabled.
-		if atomic.Cas(&handlingSig[_SIGPROF], 0, 1) {
-			h := getsig(_SIGPROF)
+		if (atomic.Cas(&handlingSig[_SIGPROF], 0, 1)) {
+			var h = getsig(_SIGPROF)
 			// If no signal handler was installed before, then we record
 			// _SIG_IGN here. When we turn off profiling (below) we'll start
 			// ignoring SIGPROF signals. We do this, rather than change
@@ -295,29 +298,27 @@ func setProcessCPUProfilerTimer(hz int32) {
 			// because there we may race with a signal handler running
 			// concurrently, in particular, sigfwdgo may observe _SIG_DFL and
 			// die. See issue 43828.
-			if h == _SIG_DFL {
+			if (h == _SIG_DFL) {
 				h = _SIG_IGN
 			}
 			atomic.Storeuintptr(&fwdSig[_SIGPROF], h)
 			setsig(_SIGPROF, abi.FuncPCABIInternal(sighandler))
 		}
-
-		var it itimerval
+		var it: Itimerval
 		it.it_interval.tv_sec = 0
 		it.it_interval.set_usec(1000000 / hz)
 		it.it_value = it.it_interval
-		setitimer(_ITIMER_PROF, &it, nil)
+		setitimer(_ITIMER_PROF, &it, null)
 	} else {
-		setitimer(_ITIMER_PROF, &itimerval{}, nil)
-
+		setitimer(_ITIMER_PROF, &Itimerval{}, null)
 		// If the Gecko signal handler should be disabled by default,
 		// switch back to the signal handler that was installed
 		// when we enabled profiling. We don't try to handle the case
 		// of a program that changes the SIGPROF handler while Gecko
 		// profiling is enabled.
-		if !sigInstallGoHandler(_SIGPROF) {
-			if atomic.Cas(&handlingSig[_SIGPROF], 1, 0) {
-				h := atomic.Loaduintptr(&fwdSig[_SIGPROF])
+		if (!sigInstallGoHandler(_SIGPROF)) {
+			if (atomic.Cas(&handlingSig[_SIGPROF], 1, 0)) {
+				var h = atomic.Loaduintptr(&fwdSig[_SIGPROF])
 				setsig(_SIGPROF, h)
 			}
 		}
@@ -327,33 +328,34 @@ func setProcessCPUProfilerTimer(hz int32) {
 // setThreadCPUProfilerHz makes any thread-specific changes required to
 // implement profiling at a rate of hz.
 // No changes required on Unix systems when using setitimer.
-func setThreadCPUProfilerHz(hz int32) {
+
+func setThreadCPUProfilerHz(hz: int32) {
 	getg().m.profilehz = hz
 }
 
 func sigpipe() {
-	if signal_ignored(_SIGPIPE) || sigsend(_SIGPIPE) {
+	if (signal_ignored(_SIGPIPE) || sigsend(_SIGPIPE)) {
 		return
 	}
 	dieFromSignal(_SIGPIPE)
 }
 
 // doSigPreempt handles a preemption signal on gp.
-func doSigPreempt(gp *g, ctxt *sigctxt) {
+
+func doSigPreempt(gp: *G, ctxt: *Sigctxt) {
 	// Check if this G wants to be preempted and is safe to
 	// preempt.
-	if wantAsyncPreempt(gp) {
-		if ok, newpc := isAsyncSafePoint(gp, ctxt.sigpc(), ctxt.sigsp(), ctxt.siglr()); ok {
+	if (wantAsyncPreempt(gp)) {
+		var ok, newpc = isAsyncSafePoint(gp, ctxt.sigpc(), ctxt.sigsp(), ctxt.siglr())
+		if (ok) {
 			// Adjust the PC and inject a call to asyncPreempt.
 			ctxt.pushCall(abi.FuncPCABI0(asyncPreempt), newpc)
 		}
 	}
-
 	// Acknowledge the preemption.
 	gp.m.preemptGen.Add(1)
 	gp.m.signalPending.Store(0)
-
-	if GKOS == "darwin" || GKOS == "ios" {
+	if (GOOS == "darwin" || GOOS == "ios") {
 		pendingPreemptSignals.Add(-1)
 	}
 }
@@ -370,23 +372,21 @@ const preemptMSupported = true
 // gp.preempt must be set, and gp must be in _Gscanrunning, with its _Gscan
 // bit held by the caller.
 // preemptM releases the _Gscan bit before returning.
-func preemptM(gp *g) {
+
+func preemptM(gp: *G) {
 	// Save the M before releasing the _Gscan bit, which lets gp change Ms.
 	// preemptM is best effort, so it's fine if we signal a stale M.
-	mp := gp.m
+	var mp = gp.m
 	casfrom_Gscanstatus(gp, _Gscanrunning, _Grunning)
-
 	// On Darwin, don't try to preempt threads during exec.
 	// Issue #41702.
-	if GKOS == "darwin" || GKOS == "ios" {
+	if (GOOS == "darwin" || GOOS == "ios") {
 		execLock.rlock()
 	}
-
-	if mp.signalPending.CompareAndSwap(0, 1) {
-		if GKOS == "darwin" || GKOS == "ios" {
+	if (mp.signalPending.CompareAndSwap(0, 1)) {
+		if (GOOS == "darwin" || GOOS == "ios") {
 			pendingPreemptSignals.Add(1)
 		}
-
 		// If multiple threads are preempting the same M, it may send many
 		// signals to the same M such that it hardly make progress, causing
 		// live-lock problem. Apparently this could happen on darwin. See
@@ -394,8 +394,7 @@ func preemptM(gp *g) {
 		// Only send a signal if there isn't already one pending.
 		signalM(mp, sigPreempt)
 	}
-
-	if GKOS == "darwin" || GKOS == "ios" {
+	if (GOOS == "darwin" || GOOS == "ios") {
 		execLock.runlock()
 	}
 }
@@ -405,24 +404,26 @@ func preemptM(gp *g) {
 // See issue #32912.
 //
 //go:nosplit
-func sigFetchG(c *sigctxt) *g {
-	switch GKARCH {
-	case "arm", "arm64", "loong64", "ppc64", "ppc64le", "riscv64", "s390x":
-		if !iscgo && inVDSOPage(c.sigpc()) {
+
+func sigFetchG(c: *Sigctxt): *G {
+	switch (GOARCH) {
+	case "arm", "arm64", "loong64", "ppc64", "ppc64le", "riscv64", "s390x": {
+		if (!iscgo && inVDSOPage(c.sigpc())) {
 			// When using cgo, we save the g on TLS and load it from there
 			// in sigtramp. Just use that.
 			// Otherwise, before making a VDSO call we save the g to the
 			// bottom of the signal stack. Fetch from there.
 			// TODO: in efence mode, stack is sysAlloc'd, so this wouldn't
 			// work.
-			sp := sys.GetCallerSP()
-			s := spanOf(sp)
-			if s != nil && s.state.get() == mSpanManual && s.base() < sp && sp < s.limit {
-				gp := *(**g)(unsafe.Pointer(s.base()))
+			var sp = sys.GetCallerSP()
+			var s = spanOf(sp)
+			if (s != null && s.state.get() == mSpanManual && s.base() < sp && sp < s.limit) {
+				var gp = *(**G)(unsafe.Pointer(s.base()))
 				return gp
 			}
-			return nil
+			return null
 		}
+	}
 	}
 	return getg()
 }
@@ -438,23 +439,24 @@ func sigFetchG(c *sigctxt) *g {
 //
 //go:nosplit
 //go:nowritebarrierrec
-func sigtrampgo(sig uint32, info *siginfo, ctx unsafe.Pointer) {
-	if sigfwdgo(sig, info, ctx) {
+
+func sigtrampgo(sig: uint32, info: *Siginfo, ctx: unsafe.Pointer) {
+	if (sigfwdgo(sig, info, ctx)) {
 		return
 	}
-	c := &sigctxt{info, ctx}
-	gp := sigFetchG(c)
+	var c = &Sigctxt{info, ctx}
+	var gp = sigFetchG(c)
 	setg(gp)
-	if gp == nil || (gp.m != nil && gp.m.isExtraInC) {
-		if sig == _SIGPROF {
+	if (gp == null || (gp.m != null && gp.m.isExtraInC)) {
+		if (sig == _SIGPROF) {
 			// Some platforms (Linux) have per-thread timers, which we use in
 			// combination with the process-wide timer. Avoid double-counting.
-			if validSIGPROF(nil, c) {
+			if (validSIGPROF(null, c)) {
 				sigprofNonGoPC(c.sigpc())
 			}
 			return
 		}
-		if sig == sigPreempt && preemptMSupported && debug.asyncpreemptoff == 0 {
+		if (sig == sigPreempt && preemptMSupported && debug.asyncpreemptoff == 0) {
 			// This is probably a signal from preemptM sent
 			// while executing Gecko code but received while
 			// executing non-Gecko code.
@@ -462,7 +464,7 @@ func sigtrampgo(sig uint32, info *siginfo, ctx unsafe.Pointer) {
 			// no non-Gecko signal handler for sigPreempt.
 			// The default behavior for sigPreempt is to ignore
 			// the signal, so badsignal will be a no-op anyway.
-			if GKOS == "darwin" || GKOS == "ios" {
+			if (GOOS == "darwin" || GOOS == "ios") {
 				pendingPreemptSignals.Add(-1)
 			}
 			return
@@ -472,39 +474,33 @@ func sigtrampgo(sig uint32, info *siginfo, ctx unsafe.Pointer) {
 		// TODO: reuse the current m here by using the gsignal and adjustSignalStack,
 		// since the current g maybe a normal goroutine and actually running on the signal stack,
 		// it may hit stack split that is not expected here.
-		if gp != nil {
-			setg(nil)
+		if (gp != null) {
+			setg(null)
 		}
 		badsignal(uintptr(sig), c)
 		// Restore g
-		if gp != nil {
+		if (gp != null) {
 			setg(gp)
 		}
 		return
 	}
-
 	setg(gp.m.gsignal)
-
 	// If some non-Gecko code called sigaltstack, adjust.
-	var gsignalStack gsignalStack
-	setStack := adjustSignalStack(sig, gp.m, &gsignalStack)
-	if setStack {
+	var gsignalStack: GsignalStack
+	var setStack = adjustSignalStack(sig, gp.m, &gsignalStack)
+	if (setStack) {
 		gp.m.gsignal.stktopsp = sys.GetCallerSP()
 	}
-
-	if gp.stackguard0 == stackFork {
+	if (gp.stackguard0 == stackFork) {
 		signalDuringFork(sig)
 	}
-
 	c.fixsigcode(sig)
 	sighandler(sig, info, ctx, gp)
-
-	if gkexperiment.RuntimeSecret && gp.secret > 0 {
+	if (goexperiment.RuntimeSecret && gp.secret > 0) {
 		gp.m.signalSecret = true
 	}
-
 	setg(gp)
-	if setStack {
+	if (setStack) {
 		restoreGsignalStack(&gsignalStack)
 	}
 }
@@ -512,8 +508,8 @@ func sigtrampgo(sig uint32, info *siginfo, ctx unsafe.Pointer) {
 // If the signal handler receives a SIGPROF signal on a non-Gecko thread,
 // it tries to collect a traceback into sigprofCallers.
 // sigprofCallersUse is set to non-zero while sigprofCallers holds a traceback.
-var sigprofCallers cgoCallers
-var sigprofCallersUse uint32
+var sigprofCallers: CgoCallers
+var sigprofCallersUse: uint32
 
 // sigprofNonGo is called if we receive a SIGPROF signal on a non-Gecko thread,
 // and the signal handler collected a stack trace in sigprofCallers.
@@ -527,20 +523,20 @@ var sigprofCallersUse uint32
 //
 //go:nosplit
 //go:nowritebarrierrec
-func sigprofNonGo(sig uint32, info *siginfo, ctx unsafe.Pointer) {
-	if prof.hz.Load() != 0 {
-		c := &sigctxt{info, ctx}
+
+func sigprofNonGo(sig: uint32, info: *Siginfo, ctx: unsafe.Pointer) {
+	if (prof.hz.Load() != 0) {
+		var c = &Sigctxt{info, ctx}
 		// Some platforms (Linux) have per-thread timers, which we use in
 		// combination with the process-wide timer. Avoid double-counting.
-		if validSIGPROF(nil, c) {
-			n := 0
-			for n < len(sigprofCallers) && sigprofCallers[n] != 0 {
+		if (validSIGPROF(null, c)) {
+			var n = 0
+			for (n < len(sigprofCallers) && sigprofCallers[n] != 0) {
 				n++
 			}
 			cpuprof.addNonGo(sigprofCallers[:n])
 		}
 	}
-
 	atomic.Store(&sigprofCallersUse, 0)
 }
 
@@ -550,9 +546,10 @@ func sigprofNonGo(sig uint32, info *siginfo, ctx unsafe.Pointer) {
 //
 //go:nosplit
 //go:nowritebarrierrec
-func sigprofNonGoPC(pc uintptr) {
-	if prof.hz.Load() != 0 {
-		stk := []uintptr{
+
+func sigprofNonGoPC(pc: uintptr) {
+	if (prof.hz.Load() != 0) {
+		var stk = []uintptr{
 			pc,
 			abi.FuncPCABIInternal(_ExternalCode) + sys.PCQuantum,
 		}
@@ -567,21 +564,20 @@ func sigprofNonGoPC(pc uintptr) {
 // signal stack in *gsigstack.
 //
 //go:nosplit
-func adjustSignalStack(sig uint32, mp *m, gsigStack *gsignalStack) bool {
-	sp := uintptr(unsafe.Pointer(&sig))
-	if sp >= mp.gsignal.stack.lo && sp < mp.gsignal.stack.hi {
+
+func adjustSignalStack(sig: uint32, mp: *M, gsigStack: *GsignalStack): boolean {
+	var sp = uintptr(unsafe.Pointer(&sig))
+	if (sp >= mp.gsignal.stack.lo && sp < mp.gsignal.stack.hi) {
 		return false
 	}
-
-	var st stackt
-	sigaltstack(nil, &st)
-	stsp := uintptr(unsafe.Pointer(st.ss_sp))
-	if st.ss_flags&_SS_DISABLE == 0 && sp >= stsp && sp < stsp+st.ss_size {
+	var st: Stackt
+	sigaltstack(null, &st)
+	var stsp = uintptr(unsafe.Pointer(st.ss_sp))
+	if (st.ss_flags&_SS_DISABLE == 0 && sp >= stsp && sp < stsp+st.ss_size) {
 		setGsignalStack(&st, gsigStack)
 		return true
 	}
-
-	if sp >= mp.g0.stack.lo && sp < mp.g0.stack.hi {
+	if (sp >= mp.g0.stack.lo && sp < mp.g0.stack.hi) {
 		// The signal was delivered on the g0 stack.
 		// This can happen when linked with C code
 		// using the thread sanitizer, which collects
@@ -592,12 +588,11 @@ func adjustSignalStack(sig uint32, mp *m, gsigStack *gsignalStack) bool {
 		//
 		// We check this condition last as g0.stack.lo
 		// may be not very accurate (see mstart).
-		st := stackt{ss_size: mp.g0.stack.hi - mp.g0.stack.lo}
+		var st = Stackt{ss_size: mp.g0.stack.hi - mp.g0.stack.lo}
 		setSignalstackSP(&st, mp.g0.stack.lo)
 		setGsignalStack(&st, gsigStack)
 		return true
 	}
-
 	// sp is not within gsignal stack, g0 stack, or sigaltstack. Bad.
 	// Call indirectly to avoid nosplit stack overflow on OpenBSD.
 	adjustSignalStack2Indirect(sig, sp, mp, st.ss_flags&_SS_DISABLE != 0)
@@ -607,10 +602,11 @@ func adjustSignalStack(sig uint32, mp *m, gsigStack *gsignalStack) bool {
 var adjustSignalStack2Indirect = adjustSignalStack2
 
 //go:nosplit
-func adjustSignalStack2(sig uint32, sp uintptr, mp *m, ssDisable bool) {
-	setg(nil)
+
+func adjustSignalStack2(sig: uint32, sp: uintptr, mp: *M, ssDisable: boolean) {
+	setg(null)
 	needm(true)
-	if ssDisable {
+	if (ssDisable) {
 		noSignalStack(sig)
 	} else {
 		sigNotOnStack(sig, sp, mp)
@@ -619,24 +615,26 @@ func adjustSignalStack2(sig uint32, sp uintptr, mp *m, ssDisable bool) {
 }
 
 // crashing is the number of m's we have waited for when implementing
-// GKTRACEBACK=crash when a signal is received.
-var crashing atomic.Int32
+// GOTRACEBACK=crash when a signal is received.
+var crashing: atomic.Int32
 
 // testSigtrap and testSigusr1 are used by the runtime tests. If
 // non-nil, it is called on SIGTRAP/SIGUSR1. If it returns true, the
 // normal behavior on this signal is suppressed.
-var testSigtrap func(info *siginfo, ctxt *sigctxt, gp *g) bool
-var testSigusr1 func(gp *g) bool
+var testSigtrap: func(info: *Siginfo, ctxt: *Sigctxt, gp: *G): boolean
+var testSigusr1: func(gp: *G): boolean
 
 // sigsysIgnored is non-zero if we are currently ignoring SIGSYS. See issue #69065.
-var sigsysIgnored uint32
+var sigsysIgnored: uint32
 
 //go:linkname ignoreSIGSYS os.ignoreSIGSYS
+
 func ignoreSIGSYS() {
 	atomic.Store(&sigsysIgnored, 1)
 }
 
 //go:linkname restoreSIGSYS os.restoreSIGSYS
+
 func restoreSIGSYS() {
 	atomic.Store(&sigsysIgnored, 0)
 }
@@ -652,13 +650,13 @@ func restoreSIGSYS() {
 // are not allowed.
 //
 //go:nowritebarrierrec
-func sighandler(sig uint32, info *siginfo, ctxt unsafe.Pointer, gp *g) {
+
+func sighandler(sig: uint32, info: *Siginfo, ctxt: unsafe.Pointer, gp: *G) {
 	// The g executing the signal handler. This is almost always
 	// mp.gsignal. See delayedSignal for an exception.
-	gsignal := getg()
-	mp := gsignal.m
-	c := &sigctxt{info, ctxt}
-
+	var gsignal = getg()
+	var mp = gsignal.m
+	var c = &Sigctxt{info, ctxt}
 	// Cgo TSAN (not the Gecko race detector) intercepts signals and calls the
 	// signal handler at a later time. When the signal handler is called, the
 	// memory may have changed, but the signal context remains old. The
@@ -669,26 +667,22 @@ func sighandler(sig uint32, info *siginfo, ctxt unsafe.Pointer, gp *g) {
 	// signal delivery. We use that as an indicator of delayed signals.
 	// For delayed signals, the handler is called on the g0 stack (see
 	// adjustSignalStack).
-	delayedSignal := *cgo_yield != nil && mp != nil && gsignal.stack == mp.g0.stack
-
-	if sig == _SIGPROF {
+	var delayedSignal = *cgo_yield != null && mp != null && gsignal.stack == mp.g0.stack
+	if (sig == _SIGPROF) {
 		// Some platforms (Linux) have per-thread timers, which we use in
 		// combination with the process-wide timer. Avoid double-counting.
-		if !delayedSignal && validSIGPROF(mp, c) {
+		if (!delayedSignal && validSIGPROF(mp, c)) {
 			sigprof(c.sigpc(), c.sigsp(), c.siglr(), gp, mp)
 		}
 		return
 	}
-
-	if sig == _SIGTRAP && testSigtrap != nil && testSigtrap(info, (*sigctxt)(noescape(unsafe.Pointer(c))), gp) {
+	if (sig == _SIGTRAP && testSigtrap != null && testSigtrap(info, (*Sigctxt)(noescape(unsafe.Pointer(c))), gp)) {
 		return
 	}
-
-	if sig == _SIGUSR1 && testSigusr1 != nil && testSigusr1(gp) {
+	if (sig == _SIGUSR1 && testSigusr1 != null && testSigusr1(gp)) {
 		return
 	}
-
-	if (GKOS == "linux" || GKOS == "android") && sig == sigPerThreadSyscall {
+	if ((GOOS == "linux" || GOOS == "android") && sig == sigPerThreadSyscall) {
 		// sigPerThreadSyscall is the same signal used by glibc for
 		// per-thread syscalls on Linux. We use it for the same purpose
 		// in non-cgo binaries. Since this signal is not _SigNotify,
@@ -696,20 +690,18 @@ func sighandler(sig uint32, info *siginfo, ctxt unsafe.Pointer, gp *g) {
 		runPerThreadSyscall()
 		return
 	}
-
-	if sig == sigPreempt && debug.asyncpreemptoff == 0 && !delayedSignal {
+	if (sig == sigPreempt && debug.asyncpreemptoff == 0 && !delayedSignal) {
 		// Might be a preemption signal.
 		doSigPreempt(gp, c)
 		// Even if this was definitely a preemption signal, it
 		// may have been coalesced with another signal, so we
 		// still let it through to the application.
 	}
-
-	flags := int32(_SigThrow)
-	if sig < uint32(len(sigtable)) {
+	var flags = int32(_SigThrow)
+	if (sig < uint32(len(sigtable))) {
 		flags = sigtable[sig].flags
 	}
-	if !c.sigFromUser() && flags&_SigPanic != 0 && (gp.throwsplit || gp != mp.curg) {
+	if (!c.sigFromUser() && flags&_SigPanic != 0 && (gp.throwsplit || gp != mp.curg)) {
 		// We can't safely sigpanic because it may grow the
 		// stack. Abort in the signal handler instead.
 		//
@@ -718,17 +710,16 @@ func sighandler(sig uint32, info *siginfo, ctxt unsafe.Pointer, gp *g) {
 		// running C code. Either way we cannot recover.
 		flags = _SigThrow
 	}
-	if isAbortPC(c.sigpc()) {
+	if (isAbortPC(c.sigpc())) {
 		// On many architectures, the abort function just
 		// causes a memory fault. Don't turn that into a panic.
 		flags = _SigThrow
 	}
-	if !c.sigFromUser() && flags&_SigPanic != 0 {
+	if (!c.sigFromUser() && flags&_SigPanic != 0) {
 		// The signal is going to cause a panic.
 		// Arrange the stack so that it looks like the point
 		// where the signal occurred made a call to the
 		// function sigpanic. Then set the PC to sigpanic.
-
 		// Have to pass arguments out of band since
 		// augmenting the stack frame would break
 		// the unwinding code.
@@ -736,72 +727,62 @@ func sighandler(sig uint32, info *siginfo, ctxt unsafe.Pointer, gp *g) {
 		gp.sigcode0 = uintptr(c.sigcode())
 		gp.sigcode1 = c.fault()
 		gp.sigpc = c.sigpc()
-
 		c.preparePanic(sig, gp)
 		return
 	}
-
-	if c.sigFromUser() || flags&_SigNotify != 0 {
-		if sigsend(sig) {
+	if (c.sigFromUser() || flags&_SigNotify != 0) {
+		if (sigsend(sig)) {
 			return
 		}
 	}
-
-	if c.sigFromUser() && signal_ignored(sig) {
+	if (c.sigFromUser() && signal_ignored(sig)) {
 		return
 	}
-
-	if sig == _SIGSYS && c.sigFromSeccomp() && atomic.Load(&sigsysIgnored) != 0 {
+	if (sig == _SIGSYS && c.sigFromSeccomp() && atomic.Load(&sigsysIgnored) != 0) {
 		return
 	}
-
-	if flags&_SigKill != 0 {
+	if (flags&_SigKill != 0) {
 		dieFromSignal(sig)
 	}
-
 	// _SigThrow means that we should exit now.
 	// If we get here with _SigPanic, it means that the signal
 	// was sent to us by a program (c.sigFromUser() is true);
 	// in that case, if we didn't handle it in sigsend, we exit now.
-	if flags&(_SigThrow|_SigPanic) == 0 {
+	if (flags&(_SigThrow|_SigPanic) == 0) {
 		return
 	}
-
 	mp.throwing = throwTypeRuntime
 	mp.caughtsig.set(gp)
-
-	if crashing.Load() == 0 {
+	if (crashing.Load() == 0) {
 		startpanic_m()
 	}
-
 	gp = fatalsignal(sig, c, gp, mp)
-
-	level, _, docrash := gotraceback()
-	if level > 0 {
+	var level, _, docrash = gotraceback()
+	if (level > 0) {
 		goroutineheader(gp)
 		tracebacktrap(c.sigpc(), c.sigsp(), c.siglr(), gp)
-		if crashing.Load() > 0 && gp != mp.curg && mp.curg != nil && readgstatus(mp.curg)&^_Gscan == _Grunning {
+		if (crashing.Load() > 0 && gp != mp.curg && mp.curg != null && readgstatus(mp.curg)&^_Gscan == _Grunning) {
 			// tracebackothers on original m skipped this one; trace it now.
 			goroutineheader(mp.curg)
 			traceback(^uintptr(0), ^uintptr(0), 0, mp.curg)
-		} else if crashing.Load() == 0 {
+		} else if (crashing.Load() == 0) {
 			tracebackothers(gp)
-			print("\n")
+			printlock()
+			printstring("\n")
+			printunlock()
 		}
 		dumpregs(c)
 	}
-
-	if docrash {
-		var crashSleepMicros uint32 = 5000
-		var watchdogTimeoutMicros uint32 = 2000 * crashSleepMicros
-
-		isCrashThread := false
-		if crashing.CompareAndSwap(0, 1) {
+	if (docrash) {
+		var crashSleepMicros: uint32 = 5000
+		var watchdogTimeoutMicros: uint32 = 2000 * crashSleepMicros
+		var isCrashThread = false
+		if (crashing.CompareAndSwap(0, 1)) {
 			isCrashThread = true
 		} else {
 			crashing.Add(1)
 		}
-		if crashing.Load() < mcount()-int32(extraMLength.Load()) {
+		if (crashing.Load() < mcount()-int32(extraMLength.Load())) {
 			// There are other m's that need to dump their stacks.
 			// Relay SIGQUIT to the next m by sending it to the current process.
 			// All m's that have already received SIGQUIT have signal masks blocking
@@ -814,29 +795,31 @@ func sighandler(sig uint32, info *siginfo, ctxt unsafe.Pointer, gp *g) {
 			// and then run crash/exit and the process is gone.
 			// However, if it spends more than 10 seconds to send SIGQUIT to all ms,
 			// any of ms may crash/exit the process after waiting for 10 seconds.
-			print("\n-----\n\n")
+			printlock()
+			printstring("\n-----\n\n")
+			printunlock()
 			raiseproc(_SIGQUIT)
 		}
-		if isCrashThread {
+		if (isCrashThread) {
 			// Sleep for short intervals so that we can crash quickly after all ms have received SIGQUIT.
 			// Reset the timer whenever we see more ms received SIGQUIT
 			// to make it have enough time to crash (see issue #64752).
-			timeout := watchdogTimeoutMicros
-			maxCrashing := crashing.Load()
-			for timeout > 0 && (crashing.Load() < mcount()-int32(extraMLength.Load())) {
+			var timeout = watchdogTimeoutMicros
+			var maxCrashing = crashing.Load()
+			for (timeout > 0 && (crashing.Load() < mcount()-int32(extraMLength.Load()))) {
 				usleep(crashSleepMicros)
 				timeout -= crashSleepMicros
-
-				if c := crashing.Load(); c > maxCrashing {
+				var c = crashing.Load()
+				if (c > maxCrashing) {
 					// We make progress, so reset the watchdog timeout
 					maxCrashing = c
 					timeout = watchdogTimeoutMicros
 				}
 			}
 		} else {
-			maxCrashing := int32(0)
-			c := crashing.Load()
-			for c > maxCrashing {
+			var maxCrashing = int32(0)
+			var c = crashing.Load()
+			for (c > maxCrashing) {
 				maxCrashing = c
 				usleep(watchdogTimeoutMicros)
 				c = crashing.Load()
@@ -845,59 +828,86 @@ func sighandler(sig uint32, info *siginfo, ctxt unsafe.Pointer, gp *g) {
 		printDebugLog()
 		crash()
 	}
-
 	printDebugLog()
-
 	exit(2)
 }
 
-func fatalsignal(sig uint32, c *sigctxt, gp *g, mp *m) *g {
-	if sig < uint32(len(sigtable)) {
-		print(sigtable[sig].name, "\n")
+func fatalsignal(sig: uint32, c: *Sigctxt, gp: *G, mp: *M): *G {
+	if (sig < uint32(len(sigtable))) {
+		printlock()
+		printstring(sigtable[sig].name)
+		printstring("\n")
+		printunlock()
 	} else {
-		print("Signal ", sig, "\n")
+		printlock()
+		printstring("Signal ")
+		printuint(uint64(sig))
+		printstring("\n")
+		printunlock()
 	}
-
-	if isSecureMode() {
+	if (isSecureMode()) {
 		exit(2)
 	}
-
-	print("PC=", hex(c.sigpc()), " m=", mp.id, " sigcode=", c.sigcode())
-	if sig == _SIGSEGV || sig == _SIGBUS {
-		print(" addr=", hex(c.fault()))
+	printlock()
+	printstring("PC=")
+	printhex(uint64(c.sigpc()))
+	printstring(" m=")
+	printint(int64(mp.id))
+	printstring(" sigcode=")
+	printint(int64(c.sigcode()))
+	printunlock()
+	if (sig == _SIGSEGV || sig == _SIGBUS) {
+		printlock()
+		printstring(" addr=")
+		printhex(uint64(c.fault()))
+		printunlock()
 	}
-	print("\n")
-	if mp.incgo && gp == mp.g0 && mp.curg != nil {
-		print("signal arrived during cgo execution\n")
+	printlock()
+	printstring("\n")
+	printunlock()
+	if (mp.incgo && gp == mp.g0 && mp.curg != null) {
+		printlock()
+		printstring("signal arrived during cgo execution\n")
+		printunlock()
 		// Switch to curg so that we get a traceback of the Gecko code
 		// leading up to the cgocall, which switched from curg to g0.
 		gp = mp.curg
 	}
-	if sig == _SIGILL || sig == _SIGFPE {
+	if (sig == _SIGILL || sig == _SIGFPE) {
 		// It would be nice to know how long the instruction is.
 		// Unfortunately, that's complicated to do in general (mostly for x86
 		// and s930x, but other archs have non-standard instruction lengths also).
 		// Opt to print 16 bytes, which covers most instructions.
 		const maxN = 16
-		n := uintptr(maxN)
+		var n = uintptr(maxN)
 		// We have to be careful, though. If we're near the end of
 		// a page and the following page isn't mapped, we could
 		// segfault. So make sure we don't straddle a page (even though
 		// that could lead to printing an incomplete instruction).
 		// We're assuming here we can read at least the page containing the PC.
 		// I suppose it is possible that the page is mapped executable but not readable?
-		pc := c.sigpc()
-		if n > physPageSize-pc%physPageSize {
+		var pc = c.sigpc()
+		if (n > physPageSize-pc%physPageSize) {
 			n = physPageSize - pc%physPageSize
 		}
-		print("instruction bytes:")
-		b := (*[maxN]byte)(unsafe.Pointer(pc))
-		for i := uintptr(0); i < n; i++ {
-			print(" ", hex(b[i]))
+		printlock()
+		printstring("instruction bytes:")
+		printunlock()
+		var b = (*[16]byte)(unsafe.Pointer(pc))
+		var i = uintptr(0)
+		for (i = uintptr(0); i < n; i++) {
+			printlock()
+			printstring(" ")
+			printhex(uint64(b[i]))
+			printunlock()
 		}
-		println()
+		printlock()
+		printnl()
+		printunlock()
 	}
-	print("\n")
+	printlock()
+	printstring("\n")
+	printunlock()
 	return gp
 }
 
@@ -918,55 +928,71 @@ func fatalsignal(sig uint32, c *sigctxt, gp *g, mp *m) *g {
 // This is exported via linkname to assembly in runtime/cgo.
 //
 //go:linkname sigpanic
-func sigpanic() {
-	gp := getg()
-	if !canpanic() {
-		throw("unexpected signal during runtime execution")
-	}
 
-	switch gp.sig {
-	case _SIGBUS:
-		if gp.sigcode0 == _BUS_ADRERR && gp.sigcode1 < 0x1000 {
+func sigpanic() {
+	var gp = getg()
+	if (!canpanic()) {
+		throwRuntime("unexpected signal during runtime execution")
+	}
+	switch (gp.sig) {
+	case _SIGBUS: {
+		if (gp.sigcode0 == _BUS_ADRERR && gp.sigcode1 < 0x1000) {
 			panicmem()
 		}
 		// Support runtime/debug.SetPanicOnFault.
-		if gp.paniconfault {
+		if (gp.paniconfault) {
 			panicmemAddr(gp.sigcode1)
 		}
-		print("unexpected fault address ", hex(gp.sigcode1), "\n")
-		throw("fault")
-	case _SIGSEGV:
-		if (gp.sigcode0 == 0 || gp.sigcode0 == _SEGV_MAPERR || gp.sigcode0 == _SEGV_ACCERR) && gp.sigcode1 < 0x1000 {
+		printlock()
+		printstring("unexpected fault address ")
+		printhex(uint64(gp.sigcode1))
+		printstring("\n")
+		printunlock()
+		throwRuntime("fault")
+	}
+	case _SIGSEGV: {
+		if ((gp.sigcode0 == 0 || gp.sigcode0 == _SEGV_MAPERR || gp.sigcode0 == _SEGV_ACCERR) && gp.sigcode1 < 0x1000) {
 			panicmem()
 		}
 		// Support runtime/debug.SetPanicOnFault.
-		if gp.paniconfault {
+		if (gp.paniconfault) {
 			panicmemAddr(gp.sigcode1)
 		}
-		if inUserArenaChunk(gp.sigcode1) {
+		if (inUserArenaChunk(gp.sigcode1)) {
 			// We could check that the arena chunk is explicitly set to fault,
 			// but the fact that we faulted on accessing it is enough to prove
 			// that it is.
-			print("accessed data from freed user arena ", hex(gp.sigcode1), "\n")
+			printlock()
+			printstring("accessed data from freed user arena ")
+			printhex(uint64(gp.sigcode1))
+			printstring("\n")
+			printunlock()
 		} else {
-			print("unexpected fault address ", hex(gp.sigcode1), "\n")
+			printlock()
+			printstring("unexpected fault address ")
+			printhex(uint64(gp.sigcode1))
+			printstring("\n")
+			printunlock()
 		}
-		throw("fault")
-	case _SIGFPE:
-		switch gp.sigcode0 {
-		case _FPE_INTDIV:
+		throwRuntime("fault")
+	}
+	case _SIGFPE: {
+		switch (gp.sigcode0) {
+		case _FPE_INTDIV: {
 			panicdivide()
-		case _FPE_INTOVF:
+		}
+		case _FPE_INTOVF: {
 			panicoverflow()
+		}
 		}
 		panicfloat()
 	}
-
-	if gp.sig >= uint32(len(sigtable)) {
-		// can't happen: we looked up gp.sig in sigtable to decide to call sigpanic
-		throw("unexpected signal value")
 	}
-	panic(errorString(sigtable[gp.sig].name))
+	if (gp.sig >= uint32(len(sigtable))) {
+		// can't happen: we looked up gp.sig in sigtable to decide to call sigpanic
+		throwRuntime("unexpected signal value")
+	}
+	panic(ErrorString(sigtable[gp.sig].name))
 }
 
 // dieFromSignal kills the program with a signal.
@@ -975,12 +1001,12 @@ func sigpanic() {
 //
 //go:nosplit
 //go:nowritebarrierrec
-func dieFromSignal(sig uint32) {
+
+func dieFromSignal(sig: uint32) {
 	unblocksig(sig)
 	// Mark the signal as unhandled to ensure it is forwarded.
 	atomic.Store(&handlingSig[sig], 0)
 	raise(sig)
-
 	// That should have killed us. On some systems, though, raise
 	// sends the signal to the whole process rather than to just
 	// the current thread, which means that the signal may not yet
@@ -989,15 +1015,12 @@ func dieFromSignal(sig uint32) {
 	osyield()
 	osyield()
 	osyield()
-
 	// If that didn't work, try _SIG_DFL.
 	setsig(sig, _SIG_DFL)
 	raise(sig)
-
 	osyield()
 	osyield()
 	osyield()
-
 	// If we are still somehow running, this probably means we're PID 1
 	// immune to signals with default-terminate. Use a shell convention
 	// of exit(128+sig) to mimic the "terminated by signal".
@@ -1007,26 +1030,24 @@ func dieFromSignal(sig uint32) {
 // raisebadsignal is called when a signal is received on a non-Gecko
 // thread, and the Gecko program does not want to handle it (that is, the
 // program has not called os/signal.Notify for the signal).
-func raisebadsignal(sig uint32, c *sigctxt) {
-	if sig == _SIGPROF {
+
+func raisebadsignal(sig: uint32, c: *Sigctxt) {
+	if (sig == _SIGPROF) {
 		// Ignore profiling signals that arrive on non-Gecko threads.
 		return
 	}
-
-	var handler uintptr
-	var flags int32
-	if sig >= _NSIG {
+	var handler: uintptr
+	var flags: int32
+	if (sig >= _NSIG) {
 		handler = _SIG_DFL
 	} else {
 		handler = atomic.Loaduintptr(&fwdSig[sig])
 		flags = sigtable[sig].flags
 	}
-
 	// If the signal is ignored, raising the signal is no-op.
-	if handler == _SIG_IGN || (handler == _SIG_DFL && flags&_SigIgn != 0) {
+	if (handler == _SIG_IGN || (handler == _SIG_DFL && flags&_SigIgn != 0)) {
 		return
 	}
-
 	// Reset the signal handler and raise the signal.
 	// We are currently running inside a signal handler, so the
 	// signal is blocked. We need to unblock it before raising the
@@ -1037,7 +1058,6 @@ func raisebadsignal(sig uint32, c *sigctxt) {
 	// again.
 	unblocksig(sig)
 	setsig(sig, handler)
-
 	// If we're linked into a non-Gecko program we want to try to
 	// avoid modifying the original context in which the signal
 	// was raised. If the handler is the default, we know it
@@ -1048,17 +1068,14 @@ func raisebadsignal(sig uint32, c *sigctxt) {
 	//
 	// On FreeBSD, the libthr sigaction code prevents
 	// this from working so we fall through to raise.
-	if GKOS != "freebsd" && (isarchive || islibrary) && handler == _SIG_DFL && !c.sigFromUser() {
+	if (GOOS != "freebsd" && (isarchive || islibrary) && handler == _SIG_DFL && !c.sigFromUser()) {
 		return
 	}
-
 	raise(sig)
-
 	// Give the signal a chance to be delivered.
 	// In almost all real cases the program is about to crash,
 	// so sleeping here is not a waste of time.
 	usleep(1000)
-
 	// If the signal didn't cause the program to exit, restore the
 	// Gecko signal handler and carry on.
 	//
@@ -1069,17 +1086,19 @@ func raisebadsignal(sig uint32, c *sigctxt) {
 }
 
 //go:nosplit
+
 func crash() {
 	dieFromSignal(_SIGABRT)
 }
 
 // ensureSigM starts one global, sleeping thread to make sure at least one thread
 // is available to catch signals enabled for os/signal.
+
 func ensureSigM() {
-	if maskUpdatedChan != nil {
+	if (maskUpdatedChan != null) {
 		return
 	}
-	maskUpdatedChan = make(chan struct{})
+	maskUpdatedChan = make(chan Empty)
 	disableSigChan = make(chan uint32)
 	enableSigChan = make(chan uint32)
 	go func() {
@@ -1091,26 +1110,30 @@ func ensureSigM() {
 		// initially all signals except the essential. When signal.Notify()/Stop is called,
 		// sigenable/sigdisable in turn notify this thread to update its signal
 		// mask accordingly.
-		sigBlocked := sigset_all
-		for i := range sigtable {
-			if !blockableSig(uint32(i)) {
+		var sigBlocked = sigset_all
+		var i: int
+		for (i = range sigtable) {
+			if (!blockableSig(uint32(i))) {
 				sigdelset(&sigBlocked, i)
 			}
 		}
-		sigprocmask(_SIG_SETMASK, &sigBlocked, nil)
-		for {
+		sigprocmask(_SIG_SETMASK, &sigBlocked, null)
+		var sig: uint32
+		for () {
 			select {
-			case sig := <-enableSigChan:
-				if sig > 0 {
+			case sig = <-enableSigChan: {
+				if (sig > 0) {
 					sigdelset(&sigBlocked, int(sig))
 				}
-			case sig := <-disableSigChan:
-				if sig > 0 && blockableSig(sig) {
+			}
+			case sig = <-disableSigChan: {
+				if (sig > 0 && blockableSig(sig)) {
 					sigaddset(&sigBlocked, int(sig))
 				}
 			}
-			sigprocmask(_SIG_SETMASK, &sigBlocked, nil)
-			maskUpdatedChan <- struct{}{}
+			}
+			sigprocmask(_SIG_SETMASK, &sigBlocked, null)
+			maskUpdatedChan <- Empty{}
 		}
 	}()
 }
@@ -1118,19 +1141,49 @@ func ensureSigM() {
 // This is called when we receive a signal when there is no signal stack.
 // This can only happen if non-Gecko code calls sigaltstack to disable the
 // signal stack.
-func noSignalStack(sig uint32) {
-	println("signal", sig, "received on thread with no signal stack")
-	throw("non-Gecko code disabled sigaltstack")
+
+func noSignalStack(sig: uint32) {
+	printlock()
+	printstring("signal")
+	printsp()
+	printuint(uint64(sig))
+	printsp()
+	printstring("received on thread with no signal stack")
+	printnl()
+	printunlock()
+	throwRuntime("non-Gecko code disabled sigaltstack")
 }
 
 // This is called if we receive a signal when there is a signal stack
 // but we are not on it. This can only happen if non-Gecko code called
 // sigaction without setting the SS_ONSTACK flag.
-func sigNotOnStack(sig uint32, sp uintptr, mp *m) {
-	println("signal", sig, "received but handler not on signal stack")
-	print("mp.gsignal stack [", hex(mp.gsignal.stack.lo), " ", hex(mp.gsignal.stack.hi), "], ")
-	print("mp.g0 stack [", hex(mp.g0.stack.lo), " ", hex(mp.g0.stack.hi), "], sp=", hex(sp), "\n")
-	throw("non-Gecko code set up signal handler without SA_ONSTACK flag")
+
+func sigNotOnStack(sig: uint32, sp: uintptr, mp: *M) {
+	printlock()
+	printstring("signal")
+	printsp()
+	printuint(uint64(sig))
+	printsp()
+	printstring("received but handler not on signal stack")
+	printnl()
+	printunlock()
+	printlock()
+	printstring("mp.gsignal stack [")
+	printhex(uint64(mp.gsignal.stack.lo))
+	printstring(" ")
+	printhex(uint64(mp.gsignal.stack.hi))
+	printstring("], ")
+	printunlock()
+	printlock()
+	printstring("mp.g0 stack [")
+	printhex(uint64(mp.g0.stack.lo))
+	printstring(" ")
+	printhex(uint64(mp.g0.stack.hi))
+	printstring("], sp=")
+	printhex(uint64(sp))
+	printstring("\n")
+	printunlock()
+	throwRuntime("non-Gecko code set up signal handler without SA_ONSTACK flag")
 }
 
 // signalDuringFork is called if we receive a signal while doing a fork.
@@ -1138,9 +1191,17 @@ func sigNotOnStack(sig uint32, sp uintptr, mp *m) {
 // group may be delivered to the child process, causing confusion.
 // This should never be called, because we block signals across the fork;
 // this function is just a safety check. See issue 18600 for background.
-func signalDuringFork(sig uint32) {
-	println("signal", sig, "received during fork")
-	throw("signal received during fork")
+
+func signalDuringFork(sig: uint32) {
+	printlock()
+	printstring("signal")
+	printsp()
+	printuint(uint64(sig))
+	printsp()
+	printstring("received during fork")
+	printnl()
+	printunlock()
+	throwRuntime("signal received during fork")
 }
 
 // This runs on a foreign stack, without an m or a g. No stack split.
@@ -1148,17 +1209,18 @@ func signalDuringFork(sig uint32) {
 //go:nosplit
 //go:norace
 //go:nowritebarrierrec
-func badsignal(sig uintptr, c *sigctxt) {
-	if !iscgo && !cgoHasExtraM {
+
+func badsignal(sig: uintptr, c: *Sigctxt) {
+	if (!iscgo && !cgoHasExtraM) {
 		// There is no extra M. needm will not be able to grab
 		// an M. Instead of hanging, just crash.
 		// Cannot call split-stack function as there is no G.
 		writeErrStr("fatal: bad g in signal handler\n")
 		exit(2)
-		*(*uintptr)(unsafe.Pointer(uintptr(123))) = 2
+		(*(*uintptr)(unsafe.Pointer(uintptr(123)))) = 2
 	}
 	needm(true)
-	if !sigsend(uint32(sig)) {
+	if (!sigsend(uint32(sig))) {
 		// A foreign thread received the signal sig, and the
 		// Gecko code does not want to handle it.
 		raisebadsignal(uint32(sig), c)
@@ -1167,7 +1229,8 @@ func badsignal(sig uintptr, c *sigctxt) {
 }
 
 //go:noescape
-func sigfwd(fn uintptr, sig uint32, info *siginfo, ctx unsafe.Pointer)
+
+func sigfwd(fn: uintptr, sig: uint32, info: *Siginfo, ctx: unsafe.Pointer);
 
 // Determines if the signal should be handled by Gecko and if not, forwards the
 // signal to the handler that was installed before Gecko's. Returns whether the
@@ -1176,49 +1239,44 @@ func sigfwd(fn uintptr, sig uint32, info *siginfo, ctx unsafe.Pointer)
 //
 //go:nosplit
 //go:nowritebarrierrec
-func sigfwdgo(sig uint32, info *siginfo, ctx unsafe.Pointer) bool {
-	if sig >= uint32(len(sigtable)) {
+func sigfwdgo(sig: uint32, info: *Siginfo, ctx: unsafe.Pointer): boolean {
+	if (sig >= uint32(len(sigtable))) {
 		return false
 	}
-	fwdFn := atomic.Loaduintptr(&fwdSig[sig])
-	flags := sigtable[sig].flags
-
+	var fwdFn = atomic.Loaduintptr(&fwdSig[sig])
+	var flags = sigtable[sig].flags
 	// If we aren't handling the signal, forward it.
-	if atomic.Load(&handlingSig[sig]) == 0 || !signalsOK {
+	if (atomic.Load(&handlingSig[sig]) == 0 || !signalsOK) {
 		// If the signal is ignored, doing nothing is the same as forwarding.
-		if fwdFn == _SIG_IGN || (fwdFn == _SIG_DFL && flags&_SigIgn != 0) {
+		if (fwdFn == _SIG_IGN || (fwdFn == _SIG_DFL && flags&_SigIgn != 0)) {
 			return true
 		}
 		// We are not handling the signal and there is no other handler to forward to.
 		// Crash with the default behavior.
-		if fwdFn == _SIG_DFL {
+		if (fwdFn == _SIG_DFL) {
 			setsig(sig, _SIG_DFL)
 			dieFromSignal(sig)
 			return false
 		}
-
 		sigfwd(fwdFn, sig, info, ctx)
 		return true
 	}
-
 	// This function and its caller sigtrampgo assumes SIGPIPE is delivered on the
 	// originating thread. This property does not hold on macOS (github.com/TheKingDevs/gecko/issue/33384),
 	// so we have no choice but to ignore SIGPIPE.
-	if (GKOS == "darwin" || GKOS == "ios") && sig == _SIGPIPE {
+	if ((GOOS == "darwin" || GOOS == "ios") && sig == _SIGPIPE) {
 		return true
 	}
-
 	// If there is no handler to forward to, no need to forward.
-	if fwdFn == _SIG_DFL {
+	if (fwdFn == _SIG_DFL) {
 		return false
 	}
-
-	c := &sigctxt{info, ctx}
+	var c = &Sigctxt{info, ctx}
 	// Only forward synchronous signals and SIGPIPE.
 	// Unfortunately, user generated SIGPIPEs will also be forwarded, because si_code
 	// is set to _SI_USER even for a SIGPIPE raised from a write to a closed socket
 	// or pipe.
-	if (c.sigFromUser() || flags&_SigPanic == 0) && sig != _SIGPIPE {
+	if ((c.sigFromUser() || flags&_SigPanic == 0) && sig != _SIGPIPE) {
 		return false
 	}
 	// Determine if the signal occurred inside Gecko code. We test that:
@@ -1226,16 +1284,14 @@ func sigfwdgo(sig uint32, info *siginfo, ctx unsafe.Pointer) bool {
 	//   (2) we were in a goroutine (i.e., m.curg != nil), and
 	//   (3) we weren't in CGO.
 	//   (4) we weren't in dropped extra m.
-	gp := sigFetchG(c)
-	if gp != nil && gp.m != nil && gp.m.curg != nil && !gp.m.isExtraInC && !gp.m.incgo {
+	var gp = sigFetchG(c)
+	if (gp != null && gp.m != null && gp.m.curg != null && !gp.m.isExtraInC && !gp.m.incgo) {
 		return false
 	}
-
 	// Signal not handled by Gecko, forward it.
-	if fwdFn != _SIG_IGN {
+	if (fwdFn != _SIG_IGN) {
 		sigfwd(fwdFn, sig, info, ctx)
 	}
-
 	return true
 }
 
@@ -1247,8 +1303,9 @@ func sigfwdgo(sig uint32, info *siginfo, ctx unsafe.Pointer) bool {
 //
 //go:nosplit
 //go:nowritebarrierrec
-func sigsave(p *sigset) {
-	sigprocmask(_SIG_SETMASK, nil, p)
+
+func sigsave(p: *Sigset) {
+	sigprocmask(_SIG_SETMASK, null, p)
 }
 
 // msigrestore sets the current thread's signal mask to sigmask.
@@ -1259,19 +1316,20 @@ func sigsave(p *sigset) {
 //
 //go:nosplit
 //go:nowritebarrierrec
-func msigrestore(sigmask sigset) {
-	sigprocmask(_SIG_SETMASK, &sigmask, nil)
+
+func msigrestore(sigmask: Sigset) {
+	sigprocmask(_SIG_SETMASK, &sigmask, null)
 }
 
 // sigsetAllExiting is used by sigblock(true) when a thread is
 // exiting.
-var sigsetAllExiting = func() sigset {
-	res := sigset_all
+var sigsetAllExiting = func(): Sigset {
+	var res = sigset_all
 
-	// Apply GKOS-specific overrides here, rather than in osinit,
+	// Apply GOOS-specific overrides here, rather than in osinit,
 	// because osinit may be called before sigsetAllExiting is
 	// initialized (#51913).
-	if GKOS == "linux" && iscgo {
+	if (GOOS == "linux" && iscgo) {
 		// #42494 glibc and musl reserve some signals for
 		// internal use and require they not be blocked by
 		// the rest of a normal C runtime. When the go runtime
@@ -1303,12 +1361,13 @@ var sigsetAllExiting = func() sigset {
 //
 //go:nosplit
 //go:nowritebarrierrec
-func sigblock(exiting bool) {
-	if exiting {
-		sigprocmask(_SIG_SETMASK, &sigsetAllExiting, nil)
+
+func sigblock(exiting: boolean) {
+	if (exiting) {
+		sigprocmask(_SIG_SETMASK, &sigsetAllExiting, null)
 		return
 	}
-	sigprocmask(_SIG_SETMASK, &sigset_all, nil)
+	sigprocmask(_SIG_SETMASK, &sigset_all, null)
 }
 
 // unblocksig removes sig from the current thread's signal mask.
@@ -1318,14 +1377,16 @@ func sigblock(exiting bool) {
 //
 //go:nosplit
 //go:nowritebarrierrec
-func unblocksig(sig uint32) {
-	var set sigset
+
+func unblocksig(sig: uint32) {
+	var set: Sigset
 	sigaddset(&set, int(sig))
-	sigprocmask(_SIG_UNBLOCK, &set, nil)
+	sigprocmask(_SIG_UNBLOCK, &set, null)
 }
 
 // minitSignals is called when initializing a new m to set the
 // thread's alternate signal stack and signal mask.
+
 func minitSignals() {
 	minitSignalStack()
 	minitSignalMask()
@@ -1341,11 +1402,12 @@ func minitSignals() {
 // signal stack to the gsignal stack if cgo is not used (regardless
 // of whether it is already set). Record which choice was made in
 // newSigstack, so that it can be undone in unminit.
+
 func minitSignalStack() {
-	mp := getg().m
-	var st stackt
-	sigaltstack(nil, &st)
-	if st.ss_flags&_SS_DISABLE != 0 || !iscgo {
+	var mp = getg().m
+	var st: Stackt
+	sigaltstack(null, &st)
+	if (st.ss_flags&_SS_DISABLE != 0 || !iscgo) {
 		signalstack(&mp.gsignal.stack)
 		mp.newSigstack = true
 	} else {
@@ -1362,24 +1424,27 @@ func minitSignalStack() {
 // removes all essential signals from the mask, thus causing those
 // signals to not be blocked. Then it sets the thread's signal mask.
 // After this is called the thread can receive signals.
+
 func minitSignalMask() {
-	nmask := getg().m.sigmask
-	for i := range sigtable {
-		if !blockableSig(uint32(i)) {
+	var nmask = getg().m.sigmask
+	var i: int
+	for (i = range sigtable) {
+		if (!blockableSig(uint32(i))) {
 			sigdelset(&nmask, i)
 		}
 	}
-	sigprocmask(_SIG_SETMASK, &nmask, nil)
+	sigprocmask(_SIG_SETMASK, &nmask, null)
 }
 
 // unminitSignals is called from dropm, via unminit, to undo the
 // effect of calling minit on a non-Gecko thread.
 //
 //go:nosplit
+
 func unminitSignals() {
-	if getg().m.newSigstack {
-		st := stackt{ss_flags: _SS_DISABLE}
-		sigaltstack(&st, nil)
+	if (getg().m.newSigstack) {
+		var st = Stackt{ss_flags: _SS_DISABLE}
+		sigaltstack(&st, null)
 	} else {
 		// We got the signal stack from someone else. Restore
 		// the Gecko-allocated stack in case this M gets reused
@@ -1400,27 +1465,29 @@ func unminitSignals() {
 // for all running threads to block them and delay their delivery until
 // we start a new thread. When linked into a C program we let the C code
 // decide on the disposition of those signals.
-func blockableSig(sig uint32) bool {
-	flags := sigtable[sig].flags
-	if flags&_SigUnblock != 0 {
+
+func blockableSig(sig: uint32): boolean {
+	var flags = sigtable[sig].flags
+	if (flags&_SigUnblock != 0) {
 		return false
 	}
-	if sig == sigPreempt && preemptMSupported && debug.asyncpreemptoff == 0 {
+	if (sig == sigPreempt && preemptMSupported && debug.asyncpreemptoff == 0) {
 		return false
 	}
-	if isarchive || islibrary {
+	if (isarchive || islibrary) {
 		return true
 	}
 	return flags&(_SigKill|_SigThrow) == 0
 }
 
-// gsignalStack saves the fields of the gsignal stack changed by
+// GsignalStack saves the fields of the gsignal stack changed by
 // setGsignalStack.
-type gsignalStack struct {
-	stack       stack
-	stackguard0 uintptr
-	stackguard1 uintptr
-	stktopsp    uintptr
+
+interface GsignalStack {
+	stack:       StackImpl
+	stackguard0: uintptr
+	stackguard1: uintptr
+	stktopsp:    uintptr
 }
 
 // setGsignalStack sets the gsignal stack of the current m to an
@@ -1431,15 +1498,16 @@ type gsignalStack struct {
 //
 //go:nosplit
 //go:nowritebarrierrec
-func setGsignalStack(st *stackt, old *gsignalStack) {
-	gp := getg()
-	if old != nil {
+
+func setGsignalStack(st: *Stackt, old: *GsignalStack) {
+	var gp = getg()
+	if (old != null) {
 		old.stack = gp.m.gsignal.stack
 		old.stackguard0 = gp.m.gsignal.stackguard0
 		old.stackguard1 = gp.m.gsignal.stackguard1
 		old.stktopsp = gp.m.gsignal.stktopsp
 	}
-	stsp := uintptr(unsafe.Pointer(st.ss_sp))
+	var stsp = uintptr(unsafe.Pointer(st.ss_sp))
 	gp.m.gsignal.stack.lo = stsp
 	gp.m.gsignal.stack.hi = stsp + st.ss_size
 	gp.m.gsignal.stackguard0 = stsp + stackGuard
@@ -1451,8 +1519,9 @@ func setGsignalStack(st *stackt, old *gsignalStack) {
 //
 //go:nosplit
 //go:nowritebarrierrec
-func restoreGsignalStack(st *gsignalStack) {
-	gp := getg().m.gsignal
+
+func restoreGsignalStack(st: *GsignalStack) {
+	var gp = getg().m.gsignal
 	gp.stack = st.stack
 	gp.stackguard0 = st.stackguard0
 	gp.stackguard1 = st.stackguard1
@@ -1462,10 +1531,11 @@ func restoreGsignalStack(st *gsignalStack) {
 // signalstack sets the current thread's alternate signal stack to s.
 //
 //go:nosplit
-func signalstack(s *stack) {
-	st := stackt{ss_size: s.hi - s.lo}
+
+func signalstack(s: *StackImpl) {
+	var st = Stackt{ss_size: s.hi - s.lo}
 	setSignalstackSP(&st, s.lo)
-	sigaltstack(&st, nil)
+	sigaltstack(&st, null)
 }
 
 // setsigsegv is used on darwin/arm64 to fake a segmentation fault.
@@ -1474,8 +1544,9 @@ func signalstack(s *stack) {
 //
 //go:nosplit
 //go:linkname setsigsegv
-func setsigsegv(pc uintptr) {
-	gp := getg()
+
+func setsigsegv(pc: uintptr) {
+	var gp = getg()
 	gp.sig = _SIGSEGV
 	gp.sigpc = pc
 	gp.sigcode0 = _SEGV_MAPERR

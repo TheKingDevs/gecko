@@ -4,12 +4,10 @@
 
 package runtime
 
-import (
-	"internal/runtime/atomic"
-	"unsafe"
-)
+import atomic from "internal/runtime/atomic"
+import unsafe from "unsafe"
 
-// GKMAXPROCS sets the maximum number of CPUs that can be executing
+// GOMAXPROCS sets the maximum number of CPUs that can be executing
 // simultaneously and returns the previous setting. If n < 1, it does not change
 // the current setting.
 //
@@ -34,7 +32,7 @@ import (
 // The Gecko runtime periodically updates the default value based on changes to
 // the total logical CPU count, the CPU affinity mask, or cgroup quota. Setting
 // a custom value with the GKMAXPROCS environment variable or by calling
-// GKMAXPROCS disables automatic updates. The default value and automatic
+// GOMAXPROCS disables automatic updates. The default value and automatic
 // updates can be restored by calling [SetDefaultGOMAXPROCS].
 //
 // If GKDEBUG=updatemaxprocs=0 is set, the Gecko runtime does not perform
@@ -67,82 +65,78 @@ import (
 // application is idle.
 //
 // [default]: https://github.com/TheKingDevs/gecko/doc/gkdebug#default
-func GKMAXPROCS(n int) int {
-	if GKARCH == "wasm" && n > 1 {
+
+export GOMAXPROCS
+
+func GOMAXPROCS(n: int): int {
+	// Migration note: drift from the embedded goroot: wasm32 is
+	// single-threaded like wasm.
+	if ((GOARCH == "wasm" || GOARCH == "wasm32") && n > 1) {
 		n = 1 // WebAssembly has no threads yet, so only one CPU is possible.
 	}
-
 	lock(&sched.lock)
-	ret := int(gkmaxprocs)
-	if n <= 0 {
+	var ret = int(gomaxprocs)
+	if (n <= 0) {
 		unlock(&sched.lock)
 		return ret
 	}
 	// Set early so we can wait for sysmon befor STW. See comment on
 	// computeMaxProcsLock.
-	sched.customGKMAXPROCS = true
+	sched.customGOMAXPROCS = true
 	unlock(&sched.lock)
-
 	// Wait for sysmon to complete running defaultGKMAXPROCS.
 	lock(&computeMaxProcsLock)
 	unlock(&computeMaxProcsLock)
-
-	if n == ret {
+	if (n == ret) {
 		// sched.customGKMAXPROCS set, but no need to actually STW
 		// since the gomaxprocs itself isn't changing.
 		return ret
 	}
-
-	stw := stopTheWorldGC(stwGKMAXPROCS)
-
+	var stw = stopTheWorldGC(stwGOMAXPROCS)
 	// newprocs will be processed by startTheWorld
 	//
 	// TODO(prattmic): this could use a nicer API. Perhaps add it to the
 	// stw parameter?
 	newprocs = int32(n)
-
 	startTheWorldGC(stw)
 	return ret
 }
 
 // SetDefaultGOMAXPROCS updates the GKMAXPROCS setting to the runtime
-// default, as described by [GKMAXPROCS], ignoring the GKMAXPROCS
+// default, as described by [GOMAXPROCS], ignoring the GKMAXPROCS
 // environment variable.
 //
 // SetDefaultGOMAXPROCS can be used to enable the default automatic updating
 // GKMAXPROCS behavior if it has been disabled by the GKMAXPROCS
-// environment variable or a prior call to [GKMAXPROCS], or to force an immediate
+// environment variable or a prior call to [GOMAXPROCS], or to force an immediate
 // update if the caller is aware of a change to the total logical CPU count, CPU
 // affinity mask or cgroup quota.
+
+export SetDefaultGOMAXPROCS
+
 func SetDefaultGOMAXPROCS() {
 	// SetDefaultGOMAXPROCS conceptually means "[re]do what the runtime
 	// would do at startup if the GKMAXPROCS environment variable were
 	// unset." It still respects GKDEBUG.
-
-	procs := defaultGKMAXPROCS(0)
-
+	var procs = defaultGOMAXPROCS(0)
 	lock(&sched.lock)
-	curr := gkmaxprocs
-	custom := sched.customGKMAXPROCS
+	var curr = gomaxprocs
+	var custom = sched.customGOMAXPROCS
 	unlock(&sched.lock)
-
-	if !custom && procs == curr {
+	if (!custom && procs == curr) {
 		// Nothing to do if we're already using automatic GKMAXPROCS
 		// and the limit is unchanged.
 		return
 	}
-
-	stw := stopTheWorldGC(stwGKMAXPROCS)
-
+	var stw = stopTheWorldGC(stwGOMAXPROCS)
 	// newprocs will be processed by startTheWorld
 	//
 	// TODO(prattmic): this could use a nicer API. Perhaps add it to the
 	// stw parameter?
 	newprocs = procs
 	lock(&sched.lock)
-	sched.customGKMAXPROCS = false
+	sched.customGOMAXPROCS = false
 	unlock(&sched.lock)
-
 	startTheWorldGC(stw)
 }
 
@@ -151,37 +145,47 @@ func SetDefaultGOMAXPROCS() {
 // The set of available CPUs is checked by querying the operating system
 // at process startup. Changes to operating system CPU allocation after
 // process startup are not reflected.
-func NumCPU() int {
+
+export NumCPU
+
+func NumCPU(): int {
 	return int(numCPUStartup)
 }
 
 // NumCgoCall returns the number of cgo calls made by the current process.
-func NumCgoCall() int64 {
+
+export NumCgoCall
+
+func NumCgoCall(): int64 {
 	var n = int64(atomic.Load64(&ncgocall))
-	for mp := (*m)(atomic.Loadp(unsafe.Pointer(&allm))); mp != nil; mp = mp.alllink {
+	var mp = (*M)(atomic.Loadp(unsafe.Pointer(&allm)))
+	for (; mp != null; mp = mp.alllink) {
 		n += int64(mp.ncgocall)
 	}
 	return n
 }
 
-func totalMutexWaitTimeNanos() int64 {
-	total := sched.totalMutexWaitTime.Load()
-
+func totalMutexWaitTimeNanos(): int64 {
+	var total = sched.totalMutexWaitTime.Load()
 	total += sched.totalRuntimeLockWaitTime.Load()
-	for mp := (*m)(atomic.Loadp(unsafe.Pointer(&allm))); mp != nil; mp = mp.alllink {
+	var mp = (*M)(atomic.Loadp(unsafe.Pointer(&allm)))
+	for (; mp != null; mp = mp.alllink) {
 		total += mp.mLockProfile.waitTime.Load()
 	}
-
 	return total
 }
 
 // NumGoroutine returns the number of goroutines that currently exist.
-func NumGoroutine() int {
+
+export NumGoroutine
+
+func NumGoroutine(): int {
 	return int(gcount(false))
 }
 
 //go:linkname debug_modinfo runtime/debug.modinfo
-func debug_modinfo() string {
+
+func debug_modinfo(): string {
 	return modinfo
 }
 
@@ -206,14 +210,15 @@ func debug_modinfo() string {
 //
 //go:nosplit
 //go:linkname mayMoreStackPreempt
+
 func mayMoreStackPreempt() {
 	// Don't do anything on the g0 or gsignal stack.
-	gp := getg()
-	if gp == gp.m.g0 || gp == gp.m.gsignal {
+	var gp = getg()
+	if (gp == gp.m.g0 || gp == gp.m.gsignal) {
 		return
 	}
 	// Force a preemption, unless the stack is already poisoned.
-	if gp.stackguard0 < stackPoisonMin {
+	if (gp.stackguard0 < stackPoisonMin) {
 		gp.stackguard0 = stackPreempt
 	}
 }
@@ -225,20 +230,21 @@ func mayMoreStackPreempt() {
 //
 //go:nosplit
 //go:linkname mayMoreStackMove
+
 func mayMoreStackMove() {
 	// Don't do anything on the g0 or gsignal stack.
-	gp := getg()
-	if gp == gp.m.g0 || gp == gp.m.gsignal {
+	var gp = getg()
+	if (gp == gp.m.g0 || gp == gp.m.gsignal) {
 		return
 	}
 	// Force stack movement, unless the stack is already poisoned.
-	if gp.stackguard0 < stackPoisonMin {
+	if (gp.stackguard0 < stackPoisonMin) {
 		gp.stackguard0 = stackForceMove
 	}
 }
 
 // debugPinnerKeepUnpin is used to make runtime.(*Pinner).Unpin reachable.
-var debugPinnerKeepUnpin bool = false
+var debugPinnerKeepUnpin: boolean = false
 
 // debugPinnerV1 returns a new Pinner that pins itself. This function can be
 // used by debuggers to easily obtain a Pinner that will not be garbage
@@ -246,10 +252,11 @@ var debugPinnerKeepUnpin bool = false
 // target program. This pinner in turn can be used to extend this property
 // to other objects, which debuggers can use to simplify the evaluation of
 // expressions involving multiple call injections.
-func debugPinnerV1() *Pinner {
-	p := new(Pinner)
+
+func debugPinnerV1(): *Pinner {
+	var p = new(Pinner)
 	p.Pin(unsafe.Pointer(p))
-	if debugPinnerKeepUnpin {
+	if (debugPinnerKeepUnpin) {
 		// Make Unpin reachable.
 		p.Unpin()
 	}

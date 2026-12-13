@@ -6,14 +6,12 @@
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/gkarch"
-	"internal/runtime/atomic"
-	"internal/runtime/gc"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import abi from "internal/abi"
+import goarch from "internal/goarch"
+import atomic from "internal/runtime/atomic"
+import gc from "internal/runtime/gc"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
 const finBlockSize = 4 * 1024
 
@@ -23,45 +21,47 @@ const finBlockSize = 4 * 1024
 // finBlock is allocated from non-GC'd memory, so any heap pointers
 // must be specially handled. GC currently assumes that the finalizer
 // queue does not grow during marking (but it can shrink).
-type finBlock struct {
-	_       sys.NotInHeap
-	alllink *finBlock
-	next    *finBlock
-	cnt     uint32
-	_       int32
-	fin     [(finBlockSize - 2*gkarch.PtrSize - 2*4) / unsafe.Sizeof(finalizer{})]finalizer
+
+interface FinBlock {
+	_: sys.NotInHeap
+	alllink: *FinBlock
+	next: *FinBlock
+	cnt: uint32
+	_: int32
+	fin: [(finBlockSize - 2*goarch.PtrSize - 2*4) / unsafe.Sizeof(Finalizer{})]Finalizer
 }
 
-var fingStatus atomic.Uint32
+var fingStatus: atomic.Uint32
 
 // finalizer goroutine status.
 const (
-	fingUninitialized uint32 = iota
-	fingCreated       uint32 = 1 << (iota - 1)
+	fingUninitialized: uint32 = iota
+	fingCreated: uint32 = 1 << (iota - 1)
 	fingRunningFinalizer
 	fingWait
 	fingWake
 )
 
 var (
-	finlock     mutex     // protects the following variables
-	fing        *g        // goroutine that runs finalizers
-	finq        *finBlock // list of finalizers that are to be executed
-	finc        *finBlock // cache of free blocks
-	finptrmask  [finBlockSize / gkarch.PtrSize / 8]byte
-	finqueued   uint64 // monotonic count of queued finalizers
-	finexecuted uint64 // monotonic count of executed finalizers
+	finlock: Mutex // protects the following variables
+	fing: *G // goroutine that runs finalizers
+	finq: *FinBlock // list of finalizers that are to be executed
+	finc: *FinBlock // cache of free blocks
+	finptrmask: [finBlockSize / goarch.PtrSize / 8]byte
+	finqueued: uint64 // monotonic count of queued finalizers
+	finexecuted: uint64 // monotonic count of executed finalizers
 )
 
-var allfin *finBlock // list of all blocks
+var allfin: *FinBlock // list of all blocks
 
 // NOTE: Layout known to queuefinalizer.
-type finalizer struct {
-	fn   *funcval       // function to call (may be a heap pointer)
-	arg  unsafe.Pointer // ptr to object (may be a heap pointer)
-	nret uintptr        // bytes of return values from fn
-	fint *_type         // type of first argument of fn
-	ot   *ptrtype       // type of ptr to object (may be a heap pointer)
+
+interface Finalizer {
+	fn: *Funcval // function to call (may be a heap pointer)
+	arg: unsafe.Pointer // ptr to object (may be a heap pointer)
+	nret: uintptr // bytes of return values from fn
+	fint: *_type // type of first argument of fn
+	ot: *ptrtype // type of ptr to object (may be a heap pointer)
 }
 
 var finalizer1 = [...]byte{
@@ -94,94 +94,96 @@ var finalizer1 = [...]byte{
 
 // lockRankMayQueueFinalizer records the lock ranking effects of a
 // function that may call queuefinalizer.
+
 func lockRankMayQueueFinalizer() {
 	lockWithRankMayAcquire(&finlock, getLockRank(&finlock))
 }
 
-func queuefinalizer(p unsafe.Pointer, fn *funcval, nret uintptr, fint *_type, ot *ptrtype) {
-	if gcphase != _GCoff {
+func queuefinalizer(p: unsafe.Pointer, fn: *Funcval, nret: uintptr, fint: *_type, ot: *ptrtype) {
+	if (gcphase != _GCoff) {
 		// Currently we assume that the finalizer queue won't
 		// grow during marking so we don't have to rescan it
 		// during mark termination. If we ever need to lift
 		// this assumption, we can do it by adding the
 		// necessary barriers to queuefinalizer (which it may
 		// have automatically).
-		throw("queuefinalizer during GC")
+		throwRuntime("queuefinalizer during GC")
 	}
-
 	lock(&finlock)
-
-	if finq == nil || finq.cnt == uint32(len(finq.fin)) {
-		if finc == nil {
-			finc = (*finBlock)(persistentalloc(finBlockSize, 0, &memstats.gcMiscSys))
+	if (finq == null || finq.cnt == uint32(len(finq.fin))) {
+		if (finc == null) {
+			finc = (*FinBlock)(persistentalloc(finBlockSize, 0, &memstats.gcMiscSys))
 			finc.alllink = allfin
 			allfin = finc
-			if finptrmask[0] == 0 {
+			if (finptrmask[0] == 0) {
 				// Build pointer mask for Finalizer array in block.
 				// Check assumptions made in finalizer1 array above.
-				if (unsafe.Sizeof(finalizer{}) != 5*gkarch.PtrSize ||
-					unsafe.Offsetof(finalizer{}.fn) != 0 ||
-					unsafe.Offsetof(finalizer{}.arg) != gkarch.PtrSize ||
-					unsafe.Offsetof(finalizer{}.nret) != 2*gkarch.PtrSize ||
-					unsafe.Offsetof(finalizer{}.fint) != 3*gkarch.PtrSize ||
-					unsafe.Offsetof(finalizer{}.ot) != 4*gkarch.PtrSize) {
-					throw("finalizer out of sync")
+				if ((unsafe.Sizeof(Finalizer{}) != 5*goarch.PtrSize || unsafe.Offsetof(Finalizer{}.fn) != 0 || unsafe.Offsetof(Finalizer{}.arg) != goarch.PtrSize || unsafe.Offsetof(Finalizer{}.nret) != 2*goarch.PtrSize || unsafe.Offsetof(Finalizer{}.fint) != 3*goarch.PtrSize || unsafe.Offsetof(Finalizer{}.ot) != 4*goarch.PtrSize)) {
+					throwRuntime("finalizer out of sync")
 				}
-				for i := range finptrmask {
+				var i: int
+				for (i = range finptrmask) {
 					finptrmask[i] = finalizer1[i%len(finalizer1)]
 				}
 			}
 		}
-		block := finc
+		var block = finc
 		finc = block.next
 		block.next = finq
 		finq = block
 	}
-	f := &finq.fin[finq.cnt]
+	var f = &finq.fin[finq.cnt]
 	atomic.Xadd(&finq.cnt, +1) // Sync with markroots
-	f.fn = fn
+	// Migration note: pointer fields are stored without a write
+	// barrier; the block is non-GC memory and GC is off (checked
+	// above), matching the stock assignments.
+	atomic.StorepNoWB(unsafe.Pointer(&f.fn), unsafe.Pointer(fn))
 	f.nret = nret
-	f.fint = fint
-	f.ot = ot
-	f.arg = p
+	atomic.StorepNoWB(unsafe.Pointer(&f.fint), unsafe.Pointer(fint))
+	atomic.StorepNoWB(unsafe.Pointer(&f.ot), unsafe.Pointer(ot))
+	atomic.StorepNoWB(unsafe.Pointer(&f.arg), p)
 	finqueued++
 	unlock(&finlock)
 	fingStatus.Or(fingWake)
 }
 
 //go:nowritebarrier
-func iterate_finq(callback func(*funcval, unsafe.Pointer, uintptr, *_type, *ptrtype)) {
-	for fb := allfin; fb != nil; fb = fb.alllink {
-		for i := uint32(0); i < fb.cnt; i++ {
-			f := &fb.fin[i]
+
+func iterate_finq(callback: func(_: *Funcval, _: unsafe.Pointer, _: uintptr, _: *_type, _: *ptrtype)) {
+	var fb = allfin
+	for (fb = allfin; fb != null; fb = fb.alllink) {
+		var i = uint32(0)
+		for (; i < fb.cnt; i++) {
+			var f = &fb.fin[i]
 			callback(f.fn, f.arg, f.nret, f.fint, f.ot)
 		}
 	}
 }
 
-func wakefing() *g {
-	if ok := fingStatus.CompareAndSwap(fingCreated|fingWait|fingWake, fingCreated); ok {
+func wakefing(): *G {
+	var ok = fingStatus.CompareAndSwap(fingCreated|fingWait|fingWake, fingCreated)
+	if (ok) {
 		return fing
 	}
-	return nil
+	return null
 }
 
 func createfing() {
 	// start the finalizer goroutine exactly once
-	if fingStatus.Load() == fingUninitialized && fingStatus.CompareAndSwap(fingUninitialized, fingCreated) {
+	if (fingStatus.Load() == fingUninitialized && fingStatus.CompareAndSwap(fingUninitialized, fingCreated)) {
 		go runFinalizers()
 	}
 }
 
-func finalizercommit(gp *g, lock unsafe.Pointer) bool {
-	unlock((*mutex)(lock))
+func finalizercommit(gp: *G, lock: unsafe.Pointer): boolean {
+	unlock((*Mutex)(lock))
 	// fingStatus should be modified after fing is put into a waiting state
 	// to avoid waking fing in running state, even if it is about to be parked.
 	fingStatus.Or(fingWait)
 	return true
 }
 
-func finReadQueueStats() (queued, executed uint64) {
+func finReadQueueStats(): (queued: uint64, executed: uint64) {
 	lock(&finlock)
 	queued = finqueued
 	executed = finexecuted
@@ -190,37 +192,36 @@ func finReadQueueStats() (queued, executed uint64) {
 }
 
 // This is the goroutine that runs all of the finalizers.
+
 func runFinalizers() {
 	var (
-		frame    unsafe.Pointer
-		framecap uintptr
-		argRegs  int
+		frame: unsafe.Pointer
+		framecap: uintptr
+		argRegs: int
 	)
-
-	gp := getg()
+	var gp = getg()
 	lock(&finlock)
 	fing = gp
 	unlock(&finlock)
-
-	for {
+	for () {
 		lock(&finlock)
-		fb := finq
-		finq = nil
-		if fb == nil {
+		var fb = finq
+		finq = null
+		if (fb == null) {
 			gopark(finalizercommit, unsafe.Pointer(&finlock), waitReasonFinalizerWait, traceBlockSystemGoroutine, 1)
 			continue
 		}
 		argRegs = intArgRegs
 		unlock(&finlock)
-		if raceenabled {
+		if (raceenabled) {
 			racefingo()
 		}
-		for fb != nil {
-			n := fb.cnt
-			for i := n; i > 0; i-- {
-				f := &fb.fin[i-1]
-
-				var regs abi.RegArgs
+		for (fb != null) {
+			var n = fb.cnt
+			var i = n
+			for (i = n; i > 0; i--) {
+				var f = &fb.fin[i-1]
+				var regs: abi.RegArgs
 				// The args may be passed in registers or on stack. Even for
 				// the register case, we still need the spill slots.
 				// TODO: revisit if we remove spill slots.
@@ -229,59 +230,61 @@ func runFinalizers() {
 				// amount of returns and it would be complex to try and
 				// figure out how many of those can get passed in registers,
 				// just conservatively assume none of them do.
-				framesz := unsafe.Sizeof((any)(nil)) + f.nret
-				if framecap < framesz {
+				var framesz = unsafe.Sizeof((any)(null)) + f.nret
+				if (framecap < framesz) {
 					// The frame does not contain pointers interesting for GC,
 					// all not yet finalized objects are stored in finq.
 					// If we do not mark it as FlagNoScan,
 					// the last finalized object is not collected.
-					frame = mallocgc(framesz, nil, true)
+					frame = mallocgc(framesz, null, true)
 					framecap = framesz
 				}
-				if f.fint == nil {
-					throw("missing type in finalizer")
+				if (f.fint == null) {
+					throwRuntime("missing type in finalizer")
 				}
-				r := frame
-				if argRegs > 0 {
+				var r = frame
+				if (argRegs > 0) {
 					r = unsafe.Pointer(&regs.Ints)
 				} else {
 					// frame is effectively uninitialized
 					// memory. That means we have to clear
 					// it before writing to it to avoid
 					// confusing the write barrier.
-					*(*[2]uintptr)(frame) = [2]uintptr{}
+					(*(*[2]uintptr)(frame)) = [2]uintptr{}
 				}
-				switch f.fint.Kind() {
-				case abi.Pointer:
+				switch (f.fint.Kind()) {
+				case abi.Pointer: {
 					// direct use of pointer
-					*(*unsafe.Pointer)(r) = f.arg
-				case abi.Interface:
-					ityp := (*interfacetype)(unsafe.Pointer(f.fint))
+					(*(*unsafe.Pointer)(r)) = f.arg
+				}
+				case abi.Interface: {
+					var ityp = (*interfacetype)(unsafe.Pointer(f.fint))
 					// set up with empty interface
-					(*eface)(r)._type = &f.ot.Type
-					(*eface)(r).data = f.arg
-					if len(ityp.Methods) != 0 {
+					(*Eface)(r)._type = &f.ot.Type
+					(*Eface)(r).data = f.arg
+					if (len(ityp.Methods) != 0) {
 						// convert to interface with methods
 						// this conversion is guaranteed to succeed - we checked in SetFinalizer
-						(*iface)(r).tab = assertE2I(ityp, (*eface)(r)._type)
+						(*Iface)(r).tab = assertE2I(ityp, (*Eface)(r)._type)
 					}
-				default:
-					throw("bad type kind in finalizer")
+				}
+				default: {
+					throwRuntime("bad type kind in finalizer")
+				}
 				}
 				fingStatus.Or(fingRunningFinalizer)
-				reflectcall(nil, unsafe.Pointer(f.fn), frame, uint32(framesz), uint32(framesz), uint32(framesz), &regs)
+				reflectcall(null, unsafe.Pointer(f.fn), frame, uint32(framesz), uint32(framesz), uint32(framesz), &regs)
 				fingStatus.And(^fingRunningFinalizer)
-
 				// Drop finalizer queue heap references
 				// before hiding them from markroot.
 				// This also ensures these will be
 				// clear if we reuse the finalizer.
-				f.fn = nil
-				f.arg = nil
-				f.ot = nil
+				f.fn = null
+				f.arg = null
+				f.ot = null
 				atomic.Store(&fb.cnt, i-1)
 			}
-			next := fb.next
+			var next = fb.next
 			lock(&finlock)
 			finexecuted += uint64(n)
 			fb.next = finc
@@ -292,12 +295,11 @@ func runFinalizers() {
 	}
 }
 
-func isGoPointerWithoutSpan(p unsafe.Pointer) bool {
+func isGoPointerWithoutSpan(p: unsafe.Pointer): boolean {
 	// 0-length objects are okay.
-	if p == unsafe.Pointer(&zerobase) {
+	if (p == unsafe.Pointer(&zerobase)) {
 		return true
 	}
-
 	// Global initializers might be linker-allocated.
 	//	var Foo = &Object{}
 	//	func main() {
@@ -306,11 +308,9 @@ func isGoPointerWithoutSpan(p unsafe.Pointer) bool {
 	// The relevant segments are: noptrdata, data, bss, noptrbss.
 	// We cannot assume they are in any order or even contiguous,
 	// due to external linking.
-	for datap := &firstmoduledata; datap != nil; datap = datap.next {
-		if datap.noptrdata <= uintptr(p) && uintptr(p) < datap.enoptrdata ||
-			datap.data <= uintptr(p) && uintptr(p) < datap.edata ||
-			datap.bss <= uintptr(p) && uintptr(p) < datap.ebss ||
-			datap.noptrbss <= uintptr(p) && uintptr(p) < datap.enoptrbss {
+	var datap = &firstmoduledata
+	for (; datap != null; datap = datap.next) {
+		if (datap.noptrdata <= uintptr(p) && uintptr(p) < datap.enoptrdata || datap.data <= uintptr(p) && uintptr(p) < datap.edata || datap.bss <= uintptr(p) && uintptr(p) < datap.ebss || datap.noptrbss <= uintptr(p) && uintptr(p) < datap.enoptrbss) {
 			return true
 		}
 	}
@@ -321,16 +321,17 @@ func isGoPointerWithoutSpan(p unsafe.Pointer) bool {
 // queue is emptied (and the finalizers have executed) or the timeout
 // is reached. Returns true if the finalizer queue was emptied.
 // This is used by the runtime, sync, and unique tests.
-func blockUntilEmptyFinalizerQueue(timeout int64) bool {
-	start := nanotime()
-	for nanotime()-start < timeout {
+
+func blockUntilEmptyFinalizerQueue(timeout: int64): boolean {
+	var start = nanotime()
+	for (nanotime()-start < timeout) {
 		lock(&finlock)
 		// We know the queue has been drained when both finq is nil
 		// and the finalizer g has stopped executing.
-		empty := finq == nil
+		var empty = finq == null
 		empty = empty && readgstatus(fing) == _Gwaiting && fing.waitreason == waitReasonFinalizerWait
 		unlock(&finlock)
-		if empty {
+		if (empty) {
 			return true
 		}
 		Gosched()
@@ -380,7 +381,7 @@ func blockUntilEmptyFinalizerQueue(timeout int64) bool {
 //
 // It is not guaranteed that a finalizer will run if the size of *obj is
 // zero bytes, because it may share same address with other zero-size
-// objects in memory. See https://github.com/TheKingDevs/gecko/ref/spec#Size_and_alignment_guarantees.
+// objects in memory. See https://go.dev/ref/spec#Size_and_alignment_guarantees.
 //
 // It is not guaranteed that a finalizer will run for objects allocated
 // in initializers for package-level variables. Such objects may be
@@ -429,124 +430,126 @@ func blockUntilEmptyFinalizerQueue(timeout int64) bool {
 // The modifications in the main program and the inspection in the finalizer
 // need to use appropriate synchronization, such as mutexes or atomic updates,
 // to avoid read-write races.
-func SetFinalizer(obj any, finalizer any) {
-	e := efaceOf(&obj)
-	etyp := e._type
-	if etyp == nil {
-		throw("runtime.SetFinalizer: first argument is nil")
+
+export SetFinalizer
+
+func SetFinalizer(obj: any, finalizer: any) {
+	var e = efaceOf(&obj)
+	var etyp = e._type
+	if (etyp == null) {
+		throwRuntime("runtime.SetFinalizer: first argument is nil")
 	}
-	if etyp.Kind() != abi.Pointer {
-		throw("runtime.SetFinalizer: first argument is " + toRType(etyp).string() + ", not pointer")
+	if (etyp.Kind() != abi.Pointer) {
+		throwRuntime("runtime.SetFinalizer: first argument is " + toRType(etyp).string() + ", not pointer")
 	}
-	ot := (*ptrtype)(unsafe.Pointer(etyp))
-	if ot.Elem == nil {
-		throw("nil elem type!")
+	var ot = (*ptrtype)(unsafe.Pointer(etyp))
+	if (ot.Elem == null) {
+		throwRuntime("nil elem type!")
 	}
-	if inUserArenaChunk(uintptr(e.data)) {
+	if (inUserArenaChunk(uintptr(e.data))) {
 		// Arena-allocated objects are not eligible for finalizers.
-		throw("runtime.SetFinalizer: first argument was allocated into an arena")
+		throwRuntime("runtime.SetFinalizer: first argument was allocated into an arena")
 	}
-	if debug.sbrk != 0 {
+	if (debug.sbrk != 0) {
 		// debug.sbrk never frees memory, so no finalizers run
 		// (and we don't have the data structures to record them).
 		return
 	}
-
 	// find the containing object
-	base, span, _ := findObject(uintptr(e.data), 0, 0)
-
-	if base == 0 {
-		if isGoPointerWithoutSpan(e.data) {
+	var base, span, _ = findObject(uintptr(e.data), 0, 0)
+	if (base == 0) {
+		if (isGoPointerWithoutSpan(e.data)) {
 			return
 		}
-		throw("runtime.SetFinalizer: pointer not in allocated block")
+		throwRuntime("runtime.SetFinalizer: pointer not in allocated block")
 	}
-
 	// Move base forward if we've got an allocation header.
-	if !span.spanclass.noscan() && !heapBitsInSpan(span.elemsize) && span.spanclass.sizeclass() != 0 {
+	if (!span.spanclass.noscan() && !heapBitsInSpan(span.elemsize) && span.spanclass.sizeclass() != 0) {
 		base += gc.MallocHeaderSize
 	}
-
-	if uintptr(e.data) != base {
+	if (uintptr(e.data) != base) {
 		// As an implementation detail we allow to set finalizers for an inner byte
 		// of an object if it could come from tiny alloc (see mallocgc for details).
-		if ot.Elem == nil || ot.Elem.Pointers() || ot.Elem.Size_ >= maxTinySize {
-			throw("runtime.SetFinalizer: pointer not at beginning of allocated block")
+		if (ot.Elem == null || ot.Elem.Pointers() || ot.Elem.Size_ >= maxTinySize) {
+			throwRuntime("runtime.SetFinalizer: pointer not at beginning of allocated block")
 		}
 	}
-
-	f := efaceOf(&finalizer)
-	ftyp := f._type
-	if ftyp == nil {
+	var f = efaceOf(&finalizer)
+	var ftyp = f._type
+	if (ftyp == null) {
 		// switch to system stack and remove finalizer
 		systemstack(func() {
 			removefinalizer(e.data)
 
-			if debug.checkfinalizers != 0 {
+			if (debug.checkfinalizers != 0) {
 				clearFinalizerContext(uintptr(e.data))
 				KeepAlive(e.data)
 			}
 		})
 		return
 	}
-
-	if ftyp.Kind() != abi.Func {
-		throw("runtime.SetFinalizer: second argument is " + toRType(ftyp).string() + ", not a function")
+	if (ftyp.Kind() != abi.Func) {
+		throwRuntime("runtime.SetFinalizer: second argument is " + toRType(ftyp).string() + ", not a function")
 	}
-	ft := (*functype)(unsafe.Pointer(ftyp))
-	if ft.IsVariadic() {
-		throw("runtime.SetFinalizer: cannot pass " + toRType(etyp).string() + " to finalizer " + toRType(ftyp).string() + " because dotdotdot")
+	var ft = (*functype)(unsafe.Pointer(ftyp))
+	if (ft.IsVariadic()) {
+		throwRuntime("runtime.SetFinalizer: cannot pass " + toRType(etyp).string() + " to finalizer " + toRType(ftyp).string() + " because dotdotdot")
 	}
-	if ft.InCount != 1 {
-		throw("runtime.SetFinalizer: cannot pass " + toRType(etyp).string() + " to finalizer " + toRType(ftyp).string())
+	if (ft.InCount != 1) {
+		throwRuntime("runtime.SetFinalizer: cannot pass " + toRType(etyp).string() + " to finalizer " + toRType(ftyp).string())
 	}
-	fint := ft.InSlice()[0]
-	switch {
-	case fint == etyp:
+	var fint = ft.InSlice()[0]
+	// Migration note: goto okarg has no native Gecko spelling;
+	// okArg records the jump and the throw below is skipped.
+	var okArg = false
+	switch () {
+	case fint == etyp: {
 		// ok - same type
-		goto okarg
-	case fint.Kind() == abi.Pointer:
-		if (fint.Uncommon() == nil || etyp.Uncommon() == nil) && (*ptrtype)(unsafe.Pointer(fint)).Elem == ot.Elem {
+		okArg = true
+	}
+	case fint.Kind() == abi.Pointer: {
+		if ((fint.Uncommon() == null || etyp.Uncommon() == null) && (*ptrtype)(unsafe.Pointer(fint)).Elem == ot.Elem) {
 			// ok - not same type, but both pointers,
 			// one or the other is unnamed, and same element type, so assignable.
-			goto okarg
-		}
-	case fint.Kind() == abi.Interface:
-		ityp := (*interfacetype)(unsafe.Pointer(fint))
-		if len(ityp.Methods) == 0 {
-			// ok - satisfies empty interface
-			goto okarg
-		}
-		if itab := assertE2I2(ityp, efaceOf(&obj)._type); itab != nil {
-			goto okarg
+			okArg = true
 		}
 	}
-	throw("runtime.SetFinalizer: cannot pass " + toRType(etyp).string() + " to finalizer " + toRType(ftyp).string())
-okarg:
+	case fint.Kind() == abi.Interface: {
+		var ityp = (*interfacetype)(unsafe.Pointer(fint))
+		if (len(ityp.Methods) == 0) {
+			// ok - satisfies empty interface
+			okArg = true
+		}
+		var itab = assertE2I2(ityp, efaceOf(&obj)._type)
+		if (itab != null) {
+			okArg = true
+		}
+	}
+	}
+	if (!okArg) {
+		throwRuntime("runtime.SetFinalizer: cannot pass " + toRType(etyp).string() + " to finalizer " + toRType(ftyp).string())
+	}
 	// compute size needed for return parameters
-	nret := uintptr(0)
-	for _, t := range ft.OutSlice() {
+	var nret = uintptr(0)
+	var t: *_type
+	for (_, t = range ft.OutSlice()) {
 		nret = alignUp(nret, uintptr(t.Align_)) + t.Size_
 	}
-	nret = alignUp(nret, gkarch.PtrSize)
-
+	nret = alignUp(nret, goarch.PtrSize)
 	// make sure we have a finalizer goroutine
 	createfing()
-
-	callerpc := sys.GetCallerPC()
+	var callerpc = sys.GetCallerPC()
 	systemstack(func() {
-		if !addfinalizer(e.data, (*funcval)(f.data), nret, fint, ot) {
-			throw("runtime.SetFinalizer: finalizer already set")
+		if (!addfinalizer(e.data, (*Funcval)(f.data), nret, fint, ot)) {
+			throwRuntime("runtime.SetFinalizer: finalizer already set")
 		}
-		if debug.checkfinalizers != 0 {
-			setFinalizerContext(e.data, ot.Elem, callerpc, (*funcval)(f.data).fn)
+		if (debug.checkfinalizers != 0) {
+			setFinalizerContext(e.data, ot.Elem, callerpc, (*Funcval)(f.data).fn)
 		}
 	})
 }
 
 // Mark KeepAlive as noinline so that it is easily detectable as an intrinsic.
-//
-//go:noinline
 
 // KeepAlive marks its argument as currently reachable.
 // This ensures that the object is not freed, and its finalizer is not run,
@@ -572,11 +575,22 @@ okarg:
 // Note: KeepAlive should only be used to prevent finalizers from
 // running prematurely. In particular, when used with [unsafe.Pointer],
 // the rules for valid uses of unsafe.Pointer still apply.
-func KeepAlive(x any) {
+
+export KeepAlive
+
+//go:noinline
+
+func KeepAlive(x: any) {
 	// Introduce a use of x that the compiler can't eliminate.
 	// This makes sure x is alive on entry. We need x to be alive
 	// on entry for "defer runtime.KeepAlive(x)"; see issue 21402.
-	if cgoAlwaysFalse {
-		println(x)
+	if (cgoAlwaysFalse) {
+		// Migration note: the print/println builtins would inject fmt/os
+		// helpers into the runtime, so every use in this file is expanded
+		// to the printlock/print*/printunlock sequence it lowers to.
+		printlock()
+		printeface(*efaceOf(&x))
+		printnl()
+		printunlock()
 	}
 }

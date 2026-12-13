@@ -4,12 +4,10 @@
 
 package runtime
 
-import (
-	"internal/gkarch"
-	"internal/runtime/atomic"
-	"internal/runtime/syscall/windows"
-	"unsafe"
-)
+import goarch from "internal/goarch"
+import atomic from "internal/runtime/atomic"
+import windows from "internal/runtime/syscall/windows"
+import unsafe from "unsafe"
 
 // Sources are used to identify the event that created an overlapped entry.
 // The source values are arbitrary. There is no risk of collision with user
@@ -25,118 +23,139 @@ const (
 	// sourceBits is the number of bits needed to represent a source.
 	// 4 bits can hold 16 different sources, which is more than enough.
 	// It is set to a low value so the overlapped entry key can
-	// contain as much bits as possible for the pollDesc pointer.
+	// contain as much bits as possible for the PollDesc pointer.
 	sourceBits  = 4 // 4 bits can hold 16 different sources, which is more than enough.
 	sourceMasks = 1<<sourceBits - 1
 )
 
 // packNetpollKey creates a key from a source and a tag.
 // Bits that don't fit in the result are discarded.
-func packNetpollKey(source uint8, pd *pollDesc) uintptr {
+
+func packNetpollKey(source: uint8, pd: *PollDesc): uintptr {
 	// TODO: Consider combining the source with pd.fdseq to detect stale pollDescs.
-	if source > (1<<sourceBits)-1 {
+	if (source > (1<<sourceBits)-1) {
 		// Also fail on 64-bit systems, even though it can hold more bits.
-		throw("runtime: source value is too large")
+		throwRuntime("runtime: source value is too large")
 	}
-	if gkarch.PtrSize == 4 {
+	if (goarch.PtrSize == 4) {
 		return uintptr(unsafe.Pointer(pd))<<sourceBits | uintptr(source)
 	}
 	return uintptr(taggedPointerPack(unsafe.Pointer(pd), uintptr(source)))
 }
 
 // unpackNetpollSource returns the source packed key.
-func unpackNetpollSource(key uintptr) uint8 {
-	if gkarch.PtrSize == 4 {
+
+func unpackNetpollSource(key: uintptr): uint8 {
+	if (goarch.PtrSize == 4) {
 		return uint8(key & sourceMasks)
 	}
-	return uint8(taggedPointer(key).tag())
+	return uint8(TaggedPointer(key).tag())
 }
 
-// pollOperation must be the same as beginning of internal/poll.operation.
+// PollOperation must be the same as beginning of internal/poll.operation.
 // Keep these in sync.
-type pollOperation struct {
+
+interface PollOperation {
 	// used by windows
-	_ windows.Overlapped
+	_: windows.Overlapped
 	// used by netpoll
-	pd   *pollDesc
-	mode int32
+	pd:   *PollDesc
+	mode: int32
 }
 
-// pollOperationFromOverlappedEntry returns the pollOperation contained in
+// pollOperationFromOverlappedEntry returns the PollOperation contained in
 // e. It can return nil if the entry is not from internal/poll.
 // See github.com/TheKingDevs/gecko/issue/58870
-func pollOperationFromOverlappedEntry(e *overlappedEntry) *pollOperation {
-	if e.ov == nil {
-		return nil
+
+func pollOperationFromOverlappedEntry(e: *OverlappedEntry): *PollOperation {
+	if (e.ov == null) {
+		return null
 	}
-	op := (*pollOperation)(unsafe.Pointer(e.ov))
-	// Check that the key matches the pollDesc pointer.
-	var keyMatch bool
-	if gkarch.PtrSize == 4 {
+	var op = (*PollOperation)(unsafe.Pointer(e.ov))
+	// Check that the key matches the PollDesc pointer.
+	var keyMatch: boolean
+	if (goarch.PtrSize == 4) {
 		keyMatch = e.key&^sourceMasks == uintptr(unsafe.Pointer(op.pd))<<sourceBits
 	} else {
-		keyMatch = (*pollDesc)(taggedPointer(e.key).pointer()) == op.pd
+		keyMatch = (*PollDesc)(TaggedPointer(e.key).pointer()) == op.pd
 	}
-	if !keyMatch {
-		return nil
+	if (!keyMatch) {
+		return null
 	}
 	return op
 }
 
-// overlappedEntry contains the information returned by a call to GetQueuedCompletionStatusEx.
+// OverlappedEntry contains the information returned by a call to GetQueuedCompletionStatusEx.
 // https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-overlapped_entry
-type overlappedEntry struct {
-	key      uintptr
-	ov       *windows.Overlapped
-	internal uintptr
-	qty      uint32
+
+interface OverlappedEntry {
+	key:      uintptr
+	ov:       *windows.Overlapped
+	internal: uintptr
+	qty:      uint32
 }
 
 var (
-	iocphandle uintptr = windows.INVALID_HANDLE_VALUE // completion port io handle
+	iocphandle: uintptr = windows.INVALID_HANDLE_VALUE // completion port io handle
 
-	netpollWakeSig atomic.Uint32 // used to avoid duplicate calls of netpollBreak
+	netpollWakeSig: atomic.Uint32 // used to avoid duplicate calls of netpollBreak
 )
 
 func netpollinit() {
 	iocphandle = stdcall(_CreateIoCompletionPort, windows.INVALID_HANDLE_VALUE, 0, 0, windows.DWORD_MAX)
-	if iocphandle == 0 {
-		println("runtime: CreateIoCompletionPort failed (errno=", getlasterror(), ")")
-		throw("runtime: netpollinit failed")
+	if (iocphandle == 0) {
+		// Migration note: builtin print/println are written with the
+		// runtime's own printlock/print* helpers, since print in
+		// this package would inject fmt/os and create a cycle.
+		printlock()
+		printstring("runtime: CreateIoCompletionPort failed (errno=")
+		printsp()
+		printuint(uint64(getlasterror()))
+		printsp()
+		printstring(")")
+		printnl()
+		printunlock()
+		throwRuntime("runtime: netpollinit failed")
 	}
 }
 
-func netpollIsPollDescriptor(fd uintptr) bool {
+func netpollIsPollDescriptor(fd: uintptr): boolean {
 	return fd == iocphandle
 }
 
-func netpollopen(fd uintptr, pd *pollDesc) int32 {
-	key := packNetpollKey(netpollSourceReady, pd)
-	if stdcall(_CreateIoCompletionPort, fd, iocphandle, key, 0) == 0 {
+func netpollopen(fd: uintptr, pd: *PollDesc): int32 {
+	var key = packNetpollKey(netpollSourceReady, pd)
+	if (stdcall(_CreateIoCompletionPort, fd, iocphandle, key, 0) == 0) {
 		return int32(getlasterror())
 	}
 	return 0
 }
 
-func netpollclose(fd uintptr) int32 {
+func netpollclose(fd: uintptr): int32 {
 	// nothing to do
 	return 0
 }
 
-func netpollarm(pd *pollDesc, mode int) {
-	throw("runtime: unused")
+func netpollarm(pd: *PollDesc, mode: int) {
+	throwRuntime("runtime: unused")
 }
 
 func netpollBreak() {
 	// Failing to cas indicates there is an in-flight wakeup, so we're done here.
-	if !netpollWakeSig.CompareAndSwap(0, 1) {
+	if (!netpollWakeSig.CompareAndSwap(0, 1)) {
 		return
 	}
-
-	key := packNetpollKey(netpollSourceBreak, nil)
-	if stdcall(_PostQueuedCompletionStatus, iocphandle, 0, key, 0) == 0 {
-		println("runtime: netpoll: PostQueuedCompletionStatus failed (errno=", getlasterror(), ")")
-		throw("runtime: netpoll: PostQueuedCompletionStatus failed")
+	var key = packNetpollKey(netpollSourceBreak, null)
+	if (stdcall(_PostQueuedCompletionStatus, iocphandle, 0, key, 0) == 0) {
+		printlock()
+		printstring("runtime: netpoll: PostQueuedCompletionStatus failed (errno=")
+		printsp()
+		printuint(uint64(getlasterror()))
+		printsp()
+		printstring(")")
+		printnl()
+		printunlock()
+		throwRuntime("runtime: netpoll: PostQueuedCompletionStatus failed")
 	}
 }
 
@@ -148,90 +167,110 @@ func netpollBreak() {
 // delay < 0: blocks indefinitely
 // delay == 0: does not block, just polls
 // delay > 0: block for up to that many nanoseconds
-func netpoll(delay int64) (gList, int32) {
-	if iocphandle == windows.INVALID_HANDLE_VALUE {
-		return gList{}, 0
+
+func netpoll(delay: int64): (out: GList, out2: int32) {
+	if (iocphandle == windows.INVALID_HANDLE_VALUE) {
+		return GList{}, 0
 	}
-
-	var entries [64]overlappedEntry
-	var wait uint32
-	var toRun gList
-	mp := getg().m
-
-	if delay >= 1e15 {
+	var entries: [64]OverlappedEntry
+	var wait: uint32
+	var toRun: GList
+	var mp = getg().m
+	if (delay >= 1e15) {
 		// An arbitrary cap on how long to wait for a timer.
 		// 1e15 ns == ~11.5 days.
 		delay = 1e15
 	}
-
-	if delay > 0 && mp.waitIocpHandle != 0 {
+	if (delay > 0 && mp.mOS.waitIocpHandle != 0) {
 		// GetQueuedCompletionStatusEx doesn't use a high resolution timer internally,
 		// so we use a separate higher resolution timer associated with a wait completion
 		// packet to wake up the poller. Note that the completion packet can be delivered
 		// to another thread, and the Gecko scheduler expects netpoll to only block up to delay,
 		// so we still need to use a timeout with GetQueuedCompletionStatusEx.
 		// TODO: Improve the Gecko scheduler to support non-blocking timers.
-		signaled := netpollQueueTimer(delay)
-		if signaled {
+		var signaled = netpollQueueTimer(delay)
+		if (signaled) {
 			// There is a small window between the SetWaitableTimer and the NtAssociateWaitCompletionPacket
 			// where the timer can expire. We can return immediately in this case.
-			return gList{}, 0
+			return GList{}, 0
 		}
 	}
-	if delay < 0 {
+	if (delay < 0) {
 		wait = windows.INFINITE
-	} else if delay == 0 {
+	} else if (delay == 0) {
 		wait = 0
-	} else if delay < 1e6 {
+	} else if (delay < 1e6) {
 		wait = 1
 	} else {
 		wait = uint32(delay / 1e6)
 	}
-	n := len(entries) / int(gkmaxprocs)
-	if n < 8 {
+	var n = len(entries) / int(gomaxprocs)
+	if (n < 8) {
 		n = 8
 	}
-	if delay != 0 {
+	if (delay != 0) {
 		mp.blocked = true
 	}
-	if stdcall(_GetQueuedCompletionStatusEx, iocphandle, uintptr(unsafe.Pointer(&entries[0])), uintptr(n), uintptr(unsafe.Pointer(&n)), uintptr(wait), 0) == 0 {
+	if (stdcall(_GetQueuedCompletionStatusEx, iocphandle, uintptr(unsafe.Pointer(&entries[0])), uintptr(n), uintptr(unsafe.Pointer(&n)), uintptr(wait), 0) == 0) {
 		mp.blocked = false
-		errno := getlasterror()
-		if errno == windows.WAIT_TIMEOUT {
-			return gList{}, 0
+		var errno = getlasterror()
+		if (errno == windows.WAIT_TIMEOUT) {
+			return GList{}, 0
 		}
-		println("runtime: GetQueuedCompletionStatusEx failed (errno=", errno, ")")
-		throw("runtime: netpoll failed")
+		printlock()
+		printstring("runtime: GetQueuedCompletionStatusEx failed (errno=")
+		printsp()
+		printuint(uint64(errno))
+		printsp()
+		printstring(")")
+		printnl()
+		printunlock()
+		throwRuntime("runtime: netpoll failed")
 	}
 	mp.blocked = false
-	delta := int32(0)
-	for i := 0; i < n; i++ {
-		e := &entries[i]
-		switch unpackNetpollSource(e.key) {
-		case netpollSourceReady:
-			op := pollOperationFromOverlappedEntry(e)
-			if op == nil {
+	var delta = int32(0)
+	var i = 0
+	for (i = 0; i < n; i++) {
+		var e = &entries[i]
+		switch (unpackNetpollSource(e.key)) {
+		case netpollSourceReady: {
+			var op = pollOperationFromOverlappedEntry(e)
+			if (op == null) {
 				// Entry from outside the Gecko runtime and internal/poll, ignore.
 				continue
 			}
 			// Entry from internal/poll.
-			mode := op.mode
-			if mode != 'r' && mode != 'w' {
-				println("runtime: GetQueuedCompletionStatusEx returned net_op with invalid mode=", mode)
-				throw("runtime: netpoll failed")
+			var mode = op.mode
+			if (mode != 'r' && mode != 'w') {
+				printlock()
+				printstring("runtime: GetQueuedCompletionStatusEx returned net_op with invalid mode=")
+				printsp()
+				printint(int64(mode))
+				printnl()
+				printunlock()
+				throwRuntime("runtime: netpoll failed")
 			}
 			delta += netpollready(&toRun, op.pd, mode)
-		case netpollSourceBreak:
+		}
+		case netpollSourceBreak: {
 			netpollWakeSig.Store(0)
-			if delay == 0 {
+			if (delay == 0) {
 				// Forward the notification to the blocked poller.
 				netpollBreak()
 			}
-		case netpollSourceTimer:
+		}
+		case netpollSourceTimer: {
 			// TODO: We could avoid calling NtCancelWaitCompletionPacket for expired wait completion packets.
-		default:
-			println("runtime: GetQueuedCompletionStatusEx returned net_op with invalid key=", e.key)
-			throw("runtime: netpoll failed")
+		}
+		default: {
+			printlock()
+			printstring("runtime: GetQueuedCompletionStatusEx returned net_op with invalid key=")
+			printsp()
+			printuint(uint64(e.key))
+			printnl()
+			printunlock()
+			throwRuntime("runtime: netpoll failed")
+		}
 		}
 	}
 	return toRun, delta
@@ -239,8 +278,9 @@ func netpoll(delay int64) (gList, int32) {
 
 // netpollQueueTimer queues a timer to wake up the poller after the given delay.
 // It returns true if the timer expired during this call.
-func netpollQueueTimer(delay int64) (signaled bool) {
-	mp := getg().m
+
+func netpollQueueTimer(delay: int64): (signaled: boolean) {
+	var mp = getg().m
 	// A wait completion packet can only be associated with one timer at a time,
 	// so we need to cancel the previous one if it exists. This wouldn't be necessary
 	// if the poller would only be woken up by the timer, in which case the association
@@ -248,32 +288,51 @@ func netpollQueueTimer(delay int64) (signaled bool) {
 	// such as a netpollBreak, so we can get to this point with a timer that hasn't
 	// expired yet. In this case, the completion packet can still be picked up by
 	// another thread, so defer the cancellation until it is really necessary.
-	errno := stdcall(_NtCancelWaitCompletionPacket, mp.waitIocpHandle, 1)
-	switch errno {
-	case windows.STATUS_CANCELLED:
+	var errno = stdcall(_NtCancelWaitCompletionPacket, mp.mOS.waitIocpHandle, 1)
+	switch (errno) {
+	// Migration note: the fallthrough from STATUS_CANCELLED is a
+	// combined case list.
+	case windows.STATUS_CANCELLED, windows.STATUS_SUCCESS: {
 		// STATUS_CANCELLED is returned when the associated timer has already expired,
 		// in which automatically cancels the wait completion packet.
-		fallthrough
-	case windows.STATUS_SUCCESS:
-		dt := -delay / 100 // relative sleep (negative), 100ns units
-		if stdcall(_SetWaitableTimer, mp.waitIocpTimer, uintptr(unsafe.Pointer(&dt)), 0, 0, 0, 0) == 0 {
-			println("runtime: SetWaitableTimer failed; errno=", getlasterror())
-			throw("runtime: netpoll failed")
+		var dt = -delay / 100 // relative sleep (negative), 100ns units
+		if (stdcall(_SetWaitableTimer, mp.mOS.waitIocpTimer, uintptr(unsafe.Pointer(&dt)), 0, 0, 0, 0) == 0) {
+			printlock()
+			printstring("runtime: SetWaitableTimer failed; errno=")
+			printsp()
+			printuint(uint64(getlasterror()))
+			printnl()
+			printunlock()
+			throwRuntime("runtime: netpoll failed")
 		}
-		key := packNetpollKey(netpollSourceTimer, nil)
-		if errno := stdcall(_NtAssociateWaitCompletionPacket, mp.waitIocpHandle, iocphandle, mp.waitIocpTimer, key, 0, 0, 0, uintptr(unsafe.Pointer(&signaled))); errno != 0 {
-			println("runtime: NtAssociateWaitCompletionPacket failed; errno=", errno)
-			throw("runtime: netpoll failed")
+		var key = packNetpollKey(netpollSourceTimer, null)
+		var errno = stdcall(_NtAssociateWaitCompletionPacket, mp.mOS.waitIocpHandle, iocphandle, mp.mOS.waitIocpTimer, key, 0, 0, 0, uintptr(unsafe.Pointer(&signaled)))
+		if (errno != 0) {
+			printlock()
+			printstring("runtime: NtAssociateWaitCompletionPacket failed; errno=")
+			printsp()
+			printuint(uint64(errno))
+			printnl()
+			printunlock()
+			throwRuntime("runtime: netpoll failed")
 		}
-	case windows.STATUS_PENDING:
+	}
+	case windows.STATUS_PENDING: {
 		// STATUS_PENDING is returned if the wait operation can't be canceled yet.
 		// This can happen if this thread was woken up by another event, such as a netpollBreak,
 		// and the timer expired just while calling NtCancelWaitCompletionPacket, in which case
 		// this call fails to cancel the association to avoid a race condition.
 		// This is a rare case, so we can just avoid using the high resolution timer this time.
-	default:
-		println("runtime: NtCancelWaitCompletionPacket failed; errno=", errno)
-		throw("runtime: netpoll failed")
+	}
+	default: {
+		printlock()
+		printstring("runtime: NtCancelWaitCompletionPacket failed; errno=")
+		printsp()
+		printuint(uint64(errno))
+		printnl()
+		printunlock()
+		throwRuntime("runtime: netpoll failed")
+	}
 	}
 	return signaled
 }

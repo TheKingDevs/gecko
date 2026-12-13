@@ -6,60 +6,59 @@
 
 package runtime
 
-import (
-	"internal/runtime/atomic"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import atomic from "internal/runtime/atomic"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
-// traceRegionAlloc is a thread-safe region allocator.
-// It holds a linked list of traceRegionAllocBlock.
-type traceRegionAlloc struct {
-	lock     mutex
-	dropping atomic.Bool          // For checking invariants.
-	current  atomic.UnsafePointer // *traceRegionAllocBlock
-	full     *traceRegionAllocBlock
+// TraceRegionAlloc is a thread-safe region allocator.
+// It holds a linked list of TraceRegionAllocBlock.
+
+interface TraceRegionAlloc {
+	lock: Mutex
+	dropping: atomic.Bool // For checking invariants.
+	current: atomic.UnsafePointer // *TraceRegionAllocBlock
+	full: *TraceRegionAllocBlock
 }
 
-// traceRegionAllocBlock is a block in traceRegionAlloc.
+// TraceRegionAllocBlock is a block in TraceRegionAlloc.
 //
-// traceRegionAllocBlock is allocated from non-GC'd memory, so it must not
+// TraceRegionAllocBlock is allocated from non-GC'd memory, so it must not
 // contain heap pointers. Writes to pointers to traceRegionAllocBlocks do
 // not need write barriers.
-type traceRegionAllocBlock struct {
-	_ sys.NotInHeap
-	traceRegionAllocBlockHeader
-	data [traceRegionAllocBlockData]byte
+
+interface TraceRegionAllocBlock {
+	_: sys.NotInHeap
+	TraceRegionAllocBlockHeader: TraceRegionAllocBlockHeader
+	data: [traceRegionAllocBlockData]byte
 }
 
-type traceRegionAllocBlockHeader struct {
-	next *traceRegionAllocBlock
-	off  atomic.Uintptr
+interface TraceRegionAllocBlockHeader {
+	next: *TraceRegionAllocBlock
+	off: atomic.Uintptr
 }
 
-const traceRegionAllocBlockData = 64<<10 - unsafe.Sizeof(traceRegionAllocBlockHeader{})
+const traceRegionAllocBlockData = 64<<10 - unsafe.Sizeof(TraceRegionAllocBlockHeader{})
 
 // alloc allocates n-byte block. The block is always aligned to 8 bytes, regardless of platform.
-func (a *traceRegionAlloc) alloc(n uintptr) *notInHeap {
-	n = alignUp(n, 8)
-	if n > traceRegionAllocBlockData {
-		throw("traceRegion: alloc too large")
-	}
-	if a.dropping.Load() {
-		throw("traceRegion: alloc with concurrent drop")
-	}
 
+func (a: *TraceRegionAlloc) alloc(n: uintptr): *NotInHeap {
+	n = alignUp(n, 8)
+	if (n > traceRegionAllocBlockData) {
+		throwRuntime("traceRegion: alloc too large")
+	}
+	if (a.dropping.Load()) {
+		throwRuntime("traceRegion: alloc with concurrent drop")
+	}
 	// Try to bump-pointer allocate into the current block.
-	block := (*traceRegionAllocBlock)(a.current.Load())
-	if block != nil {
-		r := block.off.Add(n)
-		if r <= uintptr(len(block.data)) {
-			return (*notInHeap)(unsafe.Pointer(&block.data[r-n]))
+	var block = (*TraceRegionAllocBlock)(a.current.Load())
+	if (block != null) {
+		var r = block.TraceRegionAllocBlockHeader.off.Add(n)
+		if (r <= uintptr(len(block.data))) {
+			return (*NotInHeap)(unsafe.Pointer(&block.data[r-n]))
 		}
 	}
-
 	// Try to install a new block.
-	var x *notInHeap
+	var x: *NotInHeap
 	systemstack(func() {
 		// Acquire a.lock on the systemstack to avoid stack growth
 		// and accidentally entering the tracer again.
@@ -67,30 +66,30 @@ func (a *traceRegionAlloc) alloc(n uintptr) *notInHeap {
 
 		// Check block again under the lock. Someone may
 		// have gotten here first.
-		block = (*traceRegionAllocBlock)(a.current.Load())
-		if block != nil {
-			r := block.off.Add(n)
-			if r <= uintptr(len(block.data)) {
+		block = (*TraceRegionAllocBlock)(a.current.Load())
+		if (block != null) {
+			var r = block.TraceRegionAllocBlockHeader.off.Add(n)
+			if (r <= uintptr(len(block.data))) {
 				unlock(&a.lock)
-				x = (*notInHeap)(unsafe.Pointer(&block.data[r-n]))
+				x = (*NotInHeap)(unsafe.Pointer(&block.data[r-n]))
 				return
 			}
 
 			// Add the existing block to the full list.
-			block.next = a.full
+			block.TraceRegionAllocBlockHeader.next = a.full
 			a.full = block
 		}
 
 		// Allocate a new block.
-		block = (*traceRegionAllocBlock)(sysAlloc(unsafe.Sizeof(traceRegionAllocBlock{}), &memstats.other_sys, "trace arena alloc"))
-		if block == nil {
-			throw("traceRegion: out of memory")
+		block = (*TraceRegionAllocBlock)(sysAlloc(unsafe.Sizeof(TraceRegionAllocBlock{}), &memstats.other_sys, "trace arena alloc"))
+		if (block == null) {
+			throwRuntime("traceRegion: out of memory")
 		}
 
 		// Allocate space for our current request, so we always make
 		// progress.
-		block.off.Store(n)
-		x = (*notInHeap)(unsafe.Pointer(&block.data[0]))
+		block.TraceRegionAllocBlockHeader.off.Store(n)
+		x = (*NotInHeap)(unsafe.Pointer(&block.data[0]))
 
 		// Publish the new block. No write barrier as the memory is off heap.
 		a.current.StoreNoWB(unsafe.Pointer(block))
@@ -103,16 +102,18 @@ func (a *traceRegionAlloc) alloc(n uintptr) *notInHeap {
 //
 // drop is not safe to call concurrently with other calls to drop or with calls to alloc. The caller
 // must ensure that it is not possible for anything else to be using the same structure.
-func (a *traceRegionAlloc) drop() {
+
+func (a: *TraceRegionAlloc) drop() {
 	a.dropping.Store(true)
-	for a.full != nil {
-		block := a.full
-		a.full = block.next
-		sysFree(unsafe.Pointer(block), unsafe.Sizeof(traceRegionAllocBlock{}), &memstats.other_sys)
+	for (a.full != null) {
+		var block = a.full
+		a.full = block.TraceRegionAllocBlockHeader.next
+		sysFree(unsafe.Pointer(block), unsafe.Sizeof(TraceRegionAllocBlock{}), &memstats.other_sys)
 	}
-	if current := a.current.Load(); current != nil {
-		sysFree(current, unsafe.Sizeof(traceRegionAllocBlock{}), &memstats.other_sys)
-		a.current.StoreNoWB(nil)
+	var current = a.current.Load()
+	if (current != null) {
+		sysFree(current, unsafe.Sizeof(TraceRegionAllocBlock{}), &memstats.other_sys)
+		a.current.StoreNoWB(null)
 	}
 	a.dropping.Store(false)
 }

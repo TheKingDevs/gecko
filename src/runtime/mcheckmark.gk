@@ -12,20 +12,19 @@
 
 package runtime
 
-import (
-	"internal/gkarch"
-	"internal/runtime/atomic"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import goarch from "internal/goarch"
+import atomic from "internal/runtime/atomic"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
 // A checkmarksMap stores the GC marks in "checkmarks" mode. It is a
 // per-arena bitmap with a bit for every word in the arena. The mark
 // is stored on the bit corresponding to the first word of the marked
 // allocation.
-type checkmarksMap struct {
-	_ sys.NotInHeap
-	b [heapArenaBytes / gkarch.PtrSize / 8]uint8
+
+interface CheckmarksMap {
+	_: sys.NotInHeap
+	b: [heapArenaBytes / goarch.PtrSize / 8]uint8
 }
 
 // If useCheckmark is true, marking of an object uses the checkmark
@@ -35,19 +34,19 @@ var useCheckmark = false
 // startCheckmarks prepares for the checkmarks phase.
 //
 // The world must be stopped.
+
 func startCheckmarks() {
 	assertWorldStopped()
-
 	// Clear all checkmarks.
-	clearCheckmarks := func(ai arenaIdx) {
-		arena := mheap_.arenas[ai.l1()][ai.l2()]
-		bitmap := arena.checkmarks
+	var clearCheckmarks = func(ai: ArenaIdx) {
+		var arena = mheap_.arenas[ai.l1()][ai.l2()]
+		var bitmap = arena.checkmarks
 
-		if bitmap == nil {
+		if (bitmap == null) {
 			// Allocate bitmap on first use.
-			bitmap = (*checkmarksMap)(persistentalloc(unsafe.Sizeof(*bitmap), 0, &memstats.gcMiscSys))
-			if bitmap == nil {
-				throw("out of memory allocating checkmarks bitmap")
+			bitmap = (*CheckmarksMap)(persistentalloc(unsafe.Sizeof(*bitmap), 0, &memstats.gcMiscSys))
+			if (bitmap == null) {
+				throwRuntime("out of memory allocating checkmarks bitmap")
 			}
 			arena.checkmarks = bitmap
 		} else {
@@ -55,21 +54,22 @@ func startCheckmarks() {
 			clear(bitmap.b[:])
 		}
 	}
-	for _, ai := range mheap_.heapArenas {
+	var ai: ArenaIdx
+	for (_, ai = range mheap_.heapArenas) {
 		clearCheckmarks(ai)
 	}
-	for _, ai := range mheap_.userArenaArenas {
+	for (_, ai = range mheap_.userArenaArenas) {
 		clearCheckmarks(ai)
 	}
-
 	// Enable checkmarking.
 	useCheckmark = true
 }
 
 // endCheckmarks ends the checkmarks phase.
+
 func endCheckmarks() {
-	if !gcIsMarkDone() {
-		throw("GC work not flushed")
+	if (!gcIsMarkDone()) {
+		throwRuntime("GC work not flushed")
 	}
 	useCheckmark = false
 }
@@ -77,26 +77,37 @@ func endCheckmarks() {
 // setCheckmark throws if marking object is a checkmarks violation,
 // and otherwise sets obj's checkmark. It returns true if obj was
 // already checkmarked.
-func setCheckmark(obj, base, off uintptr, mbits markBits) bool {
-	if !mbits.isMarked() {
-		printlock()
-		print("runtime: checkmarks found unexpected unmarked object obj=", hex(obj), "\n")
-		print("runtime: found obj at *(", hex(base), "+", hex(off), ")\n")
 
+func setCheckmark(obj: uintptr, base: uintptr, off: uintptr, mbits: MarkBits): boolean {
+	if (!mbits.isMarked()) {
+		printlock()
+		// Migration note: the print/println builtins would inject fmt/os
+		// helpers into the runtime, so every use in this file is expanded
+		// to the printlock/print*/printunlock sequence it lowers to.
+		printlock()
+		printstring("runtime: checkmarks found unexpected unmarked object obj=")
+		printhex(uint64(obj))
+		printstring("\n")
+		printunlock()
+		printlock()
+		printstring("runtime: found obj at *(")
+		printhex(uint64(base))
+		printstring("+")
+		printhex(uint64(off))
+		printstring(")\n")
+		printunlock()
 		// Dump the source (base) object
 		gcDumpObject("base", base, off)
-
 		// Dump the object
 		gcDumpObject("obj", obj, ^uintptr(0))
-
 		getg().m.traceback = 2
-		throw("checkmark found unmarked object")
+		throwRuntime("checkmark found unmarked object")
 	}
-	bytep, mask := getCheckmark(obj)
-	if bytep == nil {
+	var bytep, mask = getCheckmark(obj)
+	if (bytep == null) {
 		return false
 	}
-	if atomic.Load8(bytep)&mask != 0 {
+	if (atomic.Load8(bytep)&mask != 0) {
 		// Already checkmarked.
 		return true
 	}
@@ -104,15 +115,15 @@ func setCheckmark(obj, base, off uintptr, mbits markBits) bool {
 	return false
 }
 
-func getCheckmark(obj uintptr) (bytep *byte, mask uint8) {
-	ai := arenaIndex(obj)
-	arena := mheap_.arenas[ai.l1()][ai.l2()]
-	if arena == nil {
+func getCheckmark(obj: uintptr): (bytep: *byte, mask: uint8) {
+	var ai = arenaIndex(obj)
+	var arena = mheap_.arenas[ai.l1()][ai.l2()]
+	if (arena == null) {
 		// Non-heap pointer.
-		return nil, 0
+		return null, 0
 	}
-	wordIdx := (obj - alignDown(obj, heapArenaBytes)) / gkarch.PtrSize
-	arenaWord := wordIdx / 8
+	var wordIdx = (obj - alignDown(obj, heapArenaBytes)) / goarch.PtrSize
+	var arenaWord = wordIdx / 8
 	mask = byte(1 << (wordIdx % 8))
 	bytep = &arena.checkmarks.b[arenaWord]
 	return bytep, mask
@@ -123,9 +134,9 @@ func getCheckmark(obj uintptr) (bytep *byte, mask uint8) {
 // during the concurrent mark process.
 //
 // The world must be stopped to call runCheckmark.
-func runCheckmark(prepareRootSet func(*gcWork)) {
-	assertWorldStopped()
 
+func runCheckmark(prepareRootSet: func(_: *GcWork)) {
+	assertWorldStopped()
 	// Turn off gcwaiting because that will force
 	// gcDrain to return early if this goroutine
 	// happens to have its preemption flag set.
@@ -134,7 +145,7 @@ func runCheckmark(prepareRootSet func(*gcWork)) {
 	sched.gcwaiting.Store(false)
 	startCheckmarks()
 	gcResetMarkState()
-	gcw := &getg().m.p.ptr().gcw
+	var gcw = &getg().m.p.ptr().gcw
 	prepareRootSet(gcw)
 	gcDrain(gcw, 0)
 	wbBufFlush1(getg().m.p.ptr())
@@ -145,148 +156,233 @@ func runCheckmark(prepareRootSet func(*gcWork)) {
 
 // checkFinalizersAndCleanups uses checkmarks to check for potential issues
 // with the program's use of cleanups and finalizers.
+
+// Migration note: local shape hoisted to package level; the direct
+// compiler does not accept local interface declarations.
+
+interface CheckReport {
+	issues: int
+	ptr: uintptr
+	sp: *Special
+}
+
 func checkFinalizersAndCleanups() {
 	assertWorldStopped()
-
 	const (
 		reportCycle = 1 << iota
 		reportTiny
 	)
-
 	// Find the arena and page index into that arena for this shard.
-	type report struct {
-		issues int
-		ptr    uintptr
-		sp     *special
-	}
-	var reports [50]report
-	var nreports int
-	var more bool
-	var lastTinyBlock uintptr
-
-	forEachSpecial(func(p uintptr, s *mspan, sp *special) bool {
+	var reports: [50]CheckReport
+	var nreports: int
+	var more: boolean
+	var lastTinyBlock: uintptr
+	forEachSpecial(func(p: uintptr, s: *Mspan, sp: *Special): boolean {
 		// N.B. The tiny block specials are sorted first in the specials list.
-		if sp.kind == _KindSpecialTinyBlock {
+		if (sp.kind == _KindSpecialTinyBlock) {
 			lastTinyBlock = s.base() + sp.offset
 			return true
 		}
 
 		// We only care about finalizers and cleanups.
-		if sp.kind != _KindSpecialFinalizer && sp.kind != _KindSpecialCleanup {
+		if (sp.kind != _KindSpecialFinalizer && sp.kind != _KindSpecialCleanup) {
 			return true
 		}
 
 		// Run a checkmark GC using this cleanup and/or finalizer as a root.
-		if debug.checkfinalizers > 1 {
-			print("Scan trace for cleanup/finalizer on ", hex(p), ":\n")
+		if (debug.checkfinalizers > 1) {
+			printlock()
+			printstring("Scan trace for cleanup/finalizer on ")
+			printhex(uint64(p))
+			printstring(":\n")
+			printunlock()
 		}
-		runCheckmark(func(gcw *gcWork) {
-			switch sp.kind {
-			case _KindSpecialFinalizer:
-				gcScanFinalizer((*specialfinalizer)(unsafe.Pointer(sp)), s, gcw)
-			case _KindSpecialCleanup:
-				gcScanCleanup((*specialCleanup)(unsafe.Pointer(sp)), gcw)
+		runCheckmark(func(gcw: *GcWork) {
+			switch (sp.kind) {
+			case _KindSpecialFinalizer: {
+				gcScanFinalizer((*Specialfinalizer)(unsafe.Pointer(sp)), s, gcw)
+				}
+			case _KindSpecialCleanup: {
+				gcScanCleanup((*SpecialCleanup)(unsafe.Pointer(sp)), gcw)
+				}
 			}
 		})
-		if debug.checkfinalizers > 1 {
-			println()
+		if (debug.checkfinalizers > 1) {
+			printlock()
+			printnl()
+			printunlock()
 		}
 
 		// Now check to see if the object the special is attached to was marked.
 		// The roots above do not directly mark p, so if it is marked, then p
 		// must be reachable from the finalizer and/or cleanup, preventing
 		// reclamation.
-		bytep, mask := getCheckmark(p)
-		if bytep == nil {
+		var bytep, mask = getCheckmark(p)
+		if (bytep == null) {
 			return true
 		}
-		var issues int
-		if atomic.Load8(bytep)&mask != 0 {
+		var issues: int
+		if (atomic.Load8(bytep)&mask != 0) {
 			issues |= reportCycle
 		}
-		if p >= lastTinyBlock && p < lastTinyBlock+maxTinySize {
+		if (p >= lastTinyBlock && p < lastTinyBlock+maxTinySize) {
 			issues |= reportTiny
 		}
-		if issues != 0 {
-			if nreports >= len(reports) {
+		if (issues != 0) {
+			if (nreports >= len(reports)) {
 				more = true
 				return false
 			}
-			reports[nreports] = report{issues, p, sp}
+			reports[nreports] = CheckReport{issues, p, sp}
 			nreports++
 		}
 		return true
 	})
-
-	if nreports > 0 {
-		lastPtr := uintptr(0)
-		println("WARNING: LIKELY CLEANUP/FINALIZER ISSUES")
-		println()
-		for _, r := range reports[:nreports] {
-			var ctx *specialCheckFinalizer
-			var kind string
-			if r.sp.kind == _KindSpecialFinalizer {
+	if (nreports > 0) {
+		var lastPtr = uintptr(0)
+		printlock()
+		printstring("WARNING: LIKELY CLEANUP/FINALIZER ISSUES")
+		printnl()
+		printunlock()
+		printlock()
+		printnl()
+		printunlock()
+		var r: CheckReport
+		for (_, r = range reports[:nreports]) {
+			var ctx: *SpecialCheckFinalizer
+			var kind: string
+			if (r.sp.kind == _KindSpecialFinalizer) {
 				kind = "finalizer"
 				ctx = getCleanupContext(r.ptr, 0)
 			} else {
 				kind = "cleanup"
-				ctx = getCleanupContext(r.ptr, ((*specialCleanup)(unsafe.Pointer(r.sp))).id)
+				ctx = getCleanupContext(r.ptr, ((*SpecialCleanup)(unsafe.Pointer(r.sp))).id)
 			}
-
 			// N.B. reports is sorted 'enough' that cleanups/finalizers on the same pointer will
 			// appear consecutively because the specials list is sorted.
-			if lastPtr != r.ptr {
-				if lastPtr != 0 {
-					println()
+			if (lastPtr != r.ptr) {
+				if (lastPtr != 0) {
+					printlock()
+					printnl()
+					printunlock()
 				}
-				print("Value of type ", toRType(ctx.ptrType).string(), " at ", hex(r.ptr), "\n")
-				if r.issues&reportCycle != 0 {
-					if r.sp.kind == _KindSpecialFinalizer {
-						println("  is reachable from finalizer")
+				printlock()
+				printstring("Value of type ")
+				printstring(toRType(ctx.ptrType).string())
+				printstring(" at ")
+				printhex(uint64(r.ptr))
+				printstring("\n")
+				printunlock()
+				if (r.issues&reportCycle != 0) {
+					if (r.sp.kind == _KindSpecialFinalizer) {
+						printlock()
+						printstring("  is reachable from finalizer")
+						printnl()
+						printunlock()
 					} else {
-						println("  is reachable from cleanup or cleanup argument")
+						printlock()
+						printstring("  is reachable from cleanup or cleanup argument")
+						printnl()
+						printunlock()
 					}
 				}
-				if r.issues&reportTiny != 0 {
-					println("  is in a tiny block with other (possibly long-lived) values")
+				if (r.issues&reportTiny != 0) {
+					printlock()
+					printstring("  is in a tiny block with other (possibly long-lived) values")
+					printnl()
+					printunlock()
 				}
-				if r.issues&reportTiny != 0 && r.issues&reportCycle != 0 {
-					if r.sp.kind == _KindSpecialFinalizer {
-						println("  may be in the same tiny block as finalizer")
+				if (r.issues&reportTiny != 0 && r.issues&reportCycle != 0) {
+					if (r.sp.kind == _KindSpecialFinalizer) {
+						printlock()
+						printstring("  may be in the same tiny block as finalizer")
+						printnl()
+						printunlock()
 					} else {
-						println("  may be in the same tiny block as cleanup or cleanup argument")
+						printlock()
+						printstring("  may be in the same tiny block as cleanup or cleanup argument")
+						printnl()
+						printunlock()
 					}
 				}
 			}
-			println()
-
-			println("Has", kind, "at", hex(uintptr(unsafe.Pointer(r.sp))))
-			funcInfo := findfunc(ctx.funcPC)
-			if funcInfo.valid() {
-				file, line := funcline(funcInfo, ctx.funcPC)
-				print("  ", funcname(funcInfo), "()\n")
-				print("      ", file, ":", line, " +", hex(ctx.funcPC-funcInfo.entry()), "\n")
+			printlock()
+			printnl()
+			printunlock()
+			printlock()
+			printstring("Has")
+			printsp()
+			printstring(kind)
+			printsp()
+			printstring("at")
+			printsp()
+			printhex(uint64(uintptr(unsafe.Pointer(r.sp))))
+			printnl()
+			printunlock()
+			var funcInfo = findfunc(ctx.funcPC)
+			if (funcInfo.valid()) {
+				var file, line = funcline(funcInfo, ctx.funcPC)
+				printlock()
+				printstring("  ")
+				printstring(funcname(funcInfo))
+				printstring("()\n")
+				printunlock()
+				printlock()
+				printstring("      ")
+				printstring(file)
+				printstring(":")
+				printint(int64(line))
+				printstring(" +")
+				printhex(uint64(ctx.funcPC-funcInfo.entry()))
+				printstring("\n")
+				printunlock()
 			} else {
-				print("  <bad pc ", hex(ctx.funcPC), ">\n")
+				printlock()
+				printstring("  <bad pc ")
+				printhex(uint64(ctx.funcPC))
+				printstring(">\n")
+				printunlock()
 			}
-
-			println("created at: ")
-			createInfo := findfunc(ctx.createPC)
-			if createInfo.valid() {
-				file, line := funcline(createInfo, ctx.createPC)
-				print("  ", funcname(createInfo), "()\n")
-				print("      ", file, ":", line, " +", hex(ctx.createPC-createInfo.entry()), "\n")
+			printlock()
+			printstring("created at: ")
+			printnl()
+			printunlock()
+			var createInfo = findfunc(ctx.createPC)
+			if (createInfo.valid()) {
+				var file, line = funcline(createInfo, ctx.createPC)
+				printlock()
+				printstring("  ")
+				printstring(funcname(createInfo))
+				printstring("()\n")
+				printunlock()
+				printlock()
+				printstring("      ")
+				printstring(file)
+				printstring(":")
+				printint(int64(line))
+				printstring(" +")
+				printhex(uint64(ctx.createPC-createInfo.entry()))
+				printstring("\n")
+				printunlock()
 			} else {
-				print("  <bad pc ", hex(ctx.createPC), ">\n")
+				printlock()
+				printstring("  <bad pc ")
+				printhex(uint64(ctx.createPC))
+				printstring(">\n")
+				printunlock()
 			}
-
 			lastPtr = r.ptr
 		}
-		println()
-		if more {
-			println("... too many potential issues ...")
+		printlock()
+		printnl()
+		printunlock()
+		if (more) {
+			printlock()
+			printstring("... too many potential issues ...")
+			printnl()
+			printunlock()
 		}
-		throw("detected possible issues with cleanups and/or finalizers")
+		throwRuntime("detected possible issues with cleanups and/or finalizers")
 	}
 }
 
@@ -295,22 +391,24 @@ func checkFinalizersAndCleanups() {
 // Used by debug.checkfinalizers.
 //
 // The world must be stopped.
-func forEachSpecial(yield func(p uintptr, s *mspan, sp *special) bool) {
+
+func forEachSpecial(yield: func(p: uintptr, s: *Mspan, sp: *Special): boolean) {
 	assertWorldStopped()
-
 	// Find the arena and page index into that arena for this shard.
-	for _, ai := range mheap_.markArenas {
-		ha := mheap_.arenas[ai.l1()][ai.l2()]
-
+	var ai: ArenaIdx
+	for (_, ai = range mheap_.markArenas) {
+		var ha = mheap_.arenas[ai.l1()][ai.l2()]
 		// Construct slice of bitmap which we'll iterate over.
-		for i := range ha.pageSpecials[:] {
+		var i: int
+		for (i = range ha.pageSpecials[:]) {
 			// Find set bits, which correspond to spans with specials.
-			specials := atomic.Load8(&ha.pageSpecials[i])
-			if specials == 0 {
+			var specials = atomic.Load8(&ha.pageSpecials[i])
+			if (specials == 0) {
 				continue
 			}
-			for j := uint(0); j < 8; j++ {
-				if specials&(1<<j) == 0 {
+			var j = uint(0)
+			for (; j < 8; j++) {
+				if (specials&(1<<j) == 0) {
 					continue
 				}
 				// Find the span for this bit.
@@ -319,12 +417,12 @@ func forEachSpecial(yield func(p uintptr, s *mspan, sp *special) bool) {
 				// specials implies that the span is in-use, and since we're
 				// currently marking we can be sure that we don't have to worry
 				// about the span being freed and re-used.
-				s := ha.spans[uint(i)*8+j]
-
+				var s = ha.spans[uint(i)*8+j]
 				// Lock the specials to prevent a special from being
 				// removed from the list while we're traversing it.
-				for sp := s.specials; sp != nil; sp = sp.next {
-					if !yield(s.base()+sp.offset, s, sp) {
+				var sp = s.specials
+				for (sp = s.specials; sp != null; sp = sp.next) {
+					if (!yield(s.base()+sp.offset, s, sp)) {
 						return
 					}
 				}

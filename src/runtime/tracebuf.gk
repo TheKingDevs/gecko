@@ -6,30 +6,29 @@
 
 package runtime
 
-import (
-	"internal/runtime/sys"
-	"internal/trace/tracev2"
-	"unsafe"
-)
+import sys from "internal/runtime/sys"
+import tracev2 from "internal/trace/tracev2"
+import unsafe from "unsafe"
 
 // Maximum number of bytes required to encode uint64 in base-128.
 const traceBytesPerNumber = 10
 
-// traceWriter is the interface for writing all trace data.
+// TraceWriter is the interface for writing all trace data.
 //
 // This type is passed around as a value, and all of its methods return
-// a new traceWriter. This allows for chaining together calls in a fluent-style
+// a new TraceWriter. This allows for chaining together calls in a fluent-style
 // API. This is partly stylistic, and very slightly for performance, since
 // the compiler can destructure this value and pass it between calls as
 // just regular arguments. However, this style is not load-bearing, and
 // we can change it if it's deemed too error-prone.
-type traceWriter struct {
-	traceLocker
-	exp tracev2.Experiment
-	*traceBuf
+
+interface TraceWriter {
+	TraceLocker: TraceLocker
+	exp: tracev2.Experiment
+	TraceBuf: *TraceBuf
 }
 
-// writer returns a traceWriter that writes into the current M's stream.
+// writer returns a TraceWriter that writes into the current M's stream.
 //
 // Once this is called, the caller must guard against stack growth until
 // end is called on it. Therefore, it's highly recommended to use this
@@ -40,29 +39,31 @@ type traceWriter struct {
 // nosplit to allow for safe reentrant tracing from stack growth paths.
 //
 //go:nosplit
-func (tl traceLocker) writer() traceWriter {
-	if debugTraceReentrancy {
+
+func (tl: TraceLocker) writer(): TraceWriter {
+	if (debugTraceReentrancy) {
 		// Checks that the invariants of this function are being upheld.
-		gp := getg()
-		if gp == gp.m.curg {
+		var gp = getg()
+		if (gp == gp.m.curg) {
 			tl.mp.trace.oldthrowsplit = gp.throwsplit
 			gp.throwsplit = true
 		}
 	}
-	return traceWriter{traceLocker: tl, traceBuf: tl.mp.trace.buf[tl.gen%2][tracev2.NoExperiment]}
+	return TraceWriter{TraceLocker: tl, TraceBuf: tl.mp.trace.buf[tl.gen%2][tracev2.NoExperiment]}
 }
 
-// unsafeTraceWriter produces a traceWriter that doesn't lock the trace.
+// unsafeTraceWriter produces a TraceWriter that doesn't lock the trace.
 //
 // It should only be used in contexts where either:
-// - Another traceLocker is held.
+// - Another TraceLocker is held.
 // - trace.gen is prevented from advancing.
 //
-// This does not have the same stack growth restrictions as traceLocker.writer.
+// This does not have the same stack growth restrictions as TraceLocker.writer.
 //
 // buf may be nil.
-func unsafeTraceWriter(gen uintptr, buf *traceBuf) traceWriter {
-	return traceWriter{traceLocker: traceLocker{gen: gen}, traceBuf: buf}
+
+func unsafeTraceWriter(gen: uintptr, buf: *TraceBuf): TraceWriter {
+	return TraceWriter{TraceLocker: TraceLocker{gen: gen}, TraceBuf: buf}
 }
 
 // event writes out the bytes of an event into the event stream.
@@ -71,26 +72,25 @@ func unsafeTraceWriter(gen uintptr, buf *traceBuf) traceWriter {
 // have any stack growth.
 //
 //go:nosplit
-func (w traceWriter) event(ev tracev2.EventType, args ...traceArg) traceWriter {
+
+func (w: TraceWriter) event(ev: tracev2.EventType, args: ...TraceArg): TraceWriter {
 	// N.B. Everything in this call must be nosplit to maintain
 	// the stack growth related invariants for writing events.
-
 	// Make sure we have room.
 	w, _ = w.ensure(1 + (len(args)+1)*traceBytesPerNumber)
-
 	// Compute the timestamp diff that we'll put in the trace.
-	ts := traceClockNow()
-	if ts <= w.traceBuf.lastTime {
-		ts = w.traceBuf.lastTime + 1
+	var ts = traceClockNow()
+	if (ts <= w.TraceBuf.TraceBufHeader.lastTime) {
+		ts = w.TraceBuf.TraceBufHeader.lastTime + 1
 	}
-	tsDiff := uint64(ts - w.traceBuf.lastTime)
-	w.traceBuf.lastTime = ts
-
+	var tsDiff = uint64(ts - w.TraceBuf.TraceBufHeader.lastTime)
+	w.TraceBuf.TraceBufHeader.lastTime = ts
 	// Write out event.
-	w.byte(byte(ev))
-	w.varint(tsDiff)
-	for _, arg := range args {
-		w.varint(uint64(arg))
+	w.TraceBuf.byte(byte(ev))
+	w.TraceBuf.varint(tsDiff)
+	var arg: TraceArg
+	for (_, arg = range args) {
+		w.TraceBuf.varint(uint64(arg))
 	}
 	return w
 }
@@ -101,19 +101,20 @@ func (w traceWriter) event(ev tracev2.EventType, args ...traceArg) traceWriter {
 // have any stack growth.
 //
 //go:nosplit
-func (w traceWriter) end() {
-	if w.mp == nil {
+
+func (w: TraceWriter) end() {
+	if (w.TraceLocker.mp == null) {
 		// Tolerate a nil mp. It makes code that creates traceWriters directly
 		// less error-prone.
 		return
 	}
-	w.mp.trace.buf[w.gen%2][w.exp] = w.traceBuf
-	if debugTraceReentrancy {
+	w.TraceLocker.mp.trace.buf[w.TraceLocker.gen%2][w.exp] = w.TraceBuf
+	if (debugTraceReentrancy) {
 		// The writer is no longer live, we can drop throwsplit (if it wasn't
 		// already set upon entry).
-		gp := getg()
-		if gp == gp.m.curg {
-			gp.throwsplit = w.mp.trace.oldthrowsplit
+		var gp = getg()
+		if (gp == gp.m.curg) {
+			gp.throwsplit = w.TraceLocker.mp.trace.oldthrowsplit
 		}
 	}
 }
@@ -126,150 +127,159 @@ func (w traceWriter) end() {
 // have any stack growth.
 //
 //go:nosplit
-func (w traceWriter) ensure(maxSize int) (traceWriter, bool) {
-	refill := w.traceBuf == nil || !w.available(maxSize)
-	if refill {
+
+func (w: TraceWriter) ensure(maxSize: int): (out: TraceWriter, flushed: boolean) {
+	var refill = w.TraceBuf == null || !w.TraceBuf.available(maxSize)
+	if (refill) {
 		w = w.refill()
 	}
 	return w, refill
 }
 
-// flush puts w.traceBuf on the queue of full buffers.
+// flush puts w.TraceBuf on the queue of full buffers.
 //
 // nosplit because it's part of writing an event for an M, which must not
 // have any stack growth.
 //
 //go:nosplit
-func (w traceWriter) flush() traceWriter {
+
+func (w: TraceWriter) flush(): TraceWriter {
 	systemstack(func() {
 		lock(&trace.lock)
-		if w.traceBuf != nil {
-			traceBufFlush(w.traceBuf, w.gen)
+		if (w.TraceBuf != null) {
+			traceBufFlush(w.TraceBuf, w.TraceLocker.gen)
 		}
 		unlock(&trace.lock)
 	})
-	w.traceBuf = nil
+	w.TraceBuf = null
 	return w
 }
 
-// refill puts w.traceBuf on the queue of full buffers and refresh's w's buffer.
-func (w traceWriter) refill() traceWriter {
+// refill puts w.TraceBuf on the queue of full buffers and refresh's w's buffer.
+
+func (w: TraceWriter) refill(): TraceWriter {
 	systemstack(func() {
 		lock(&trace.lock)
-		if w.traceBuf != nil {
-			traceBufFlush(w.traceBuf, w.gen)
+		if (w.TraceBuf != null) {
+			traceBufFlush(w.TraceBuf, w.TraceLocker.gen)
 		}
-		if trace.empty != nil {
-			w.traceBuf = trace.empty
-			trace.empty = w.traceBuf.link
+		if (trace.empty != null) {
+			w.TraceBuf = trace.empty
+			trace.empty = w.TraceBuf.TraceBufHeader.link
 			unlock(&trace.lock)
 		} else {
 			unlock(&trace.lock)
-			w.traceBuf = (*traceBuf)(sysAlloc(unsafe.Sizeof(traceBuf{}), &memstats.other_sys, "trace buffer"))
-			if w.traceBuf == nil {
-				throw("trace: out of memory")
+			w.TraceBuf = (*TraceBuf)(sysAlloc(unsafe.Sizeof(TraceBuf{}), &memstats.other_sys, "trace buffer"))
+			if (w.TraceBuf == null) {
+				throwRuntime("trace: out of memory")
 			}
 		}
 	})
 	// Initialize the buffer.
-	ts := traceClockNow()
-	if ts <= w.traceBuf.lastTime {
-		ts = w.traceBuf.lastTime + 1
+	var ts = traceClockNow()
+	if (ts <= w.TraceBuf.TraceBufHeader.lastTime) {
+		ts = w.TraceBuf.TraceBufHeader.lastTime + 1
 	}
-	w.traceBuf.lastTime = ts
-	w.traceBuf.link = nil
-	w.traceBuf.pos = 0
-
+	w.TraceBuf.TraceBufHeader.lastTime = ts
+	w.TraceBuf.TraceBufHeader.link = null
+	w.TraceBuf.TraceBufHeader.pos = 0
 	// Tolerate a nil mp.
-	mID := ^uint64(0)
-	if w.mp != nil {
-		mID = w.mp.procid
+	var mID = ^uint64(0)
+	if (w.TraceLocker.mp != null) {
+		mID = w.TraceLocker.mp.procid
 	}
-
 	// Write the buffer's header.
-	if w.exp == tracev2.NoExperiment {
-		w.byte(byte(tracev2.EvEventBatch))
+	if (w.exp == tracev2.NoExperiment) {
+		w.TraceBuf.byte(byte(tracev2.EvEventBatch))
 	} else {
-		w.byte(byte(tracev2.EvExperimentalBatch))
-		w.byte(byte(w.exp))
+		w.TraceBuf.byte(byte(tracev2.EvExperimentalBatch))
+		w.TraceBuf.byte(byte(w.exp))
 	}
-	w.varint(uint64(w.gen))
-	w.varint(mID)
-	w.varint(uint64(ts))
-	w.traceBuf.lenPos = w.varintReserve()
+	w.TraceBuf.varint(uint64(w.TraceLocker.gen))
+	w.TraceBuf.varint(mID)
+	w.TraceBuf.varint(uint64(ts))
+	w.TraceBuf.TraceBufHeader.lenPos = w.TraceBuf.varintReserve()
 	return w
 }
 
-// expWriter returns a traceWriter that writes into the current M's stream for
+// expWriter returns a TraceWriter that writes into the current M's stream for
 // the given experiment.
-func (tl traceLocker) expWriter(exp tracev2.Experiment) traceWriter {
-	return traceWriter{traceLocker: tl, traceBuf: tl.mp.trace.buf[tl.gen%2][exp], exp: exp}
+
+func (tl: TraceLocker) expWriter(exp: tracev2.Experiment): TraceWriter {
+	return TraceWriter{TraceLocker: tl, TraceBuf: tl.mp.trace.buf[tl.gen%2][exp], exp: exp}
 }
 
-// unsafeTraceExpWriter produces a traceWriter for experimental trace batches
+// unsafeTraceExpWriter produces a TraceWriter for experimental trace batches
 // that doesn't lock the trace. Data written to experimental batches need not
 // conform to the standard trace format.
 //
 // It should only be used in contexts where either:
-// - Another traceLocker is held.
+// - Another TraceLocker is held.
 // - trace.gen is prevented from advancing.
 //
-// This does not have the same stack growth restrictions as traceLocker.writer.
+// This does not have the same stack growth restrictions as TraceLocker.writer.
 //
 // buf may be nil.
-func unsafeTraceExpWriter(gen uintptr, buf *traceBuf, exp tracev2.Experiment) traceWriter {
-	return traceWriter{traceLocker: traceLocker{gen: gen}, traceBuf: buf, exp: exp}
+
+func unsafeTraceExpWriter(gen: uintptr, buf: *TraceBuf, exp: tracev2.Experiment): TraceWriter {
+	return TraceWriter{TraceLocker: TraceLocker{gen: gen}, TraceBuf: buf, exp: exp}
 }
 
-// traceBufQueue is a FIFO of traceBufs.
-type traceBufQueue struct {
-	head, tail *traceBuf
+// TraceBufQueue is a FIFO of traceBufs.
+
+interface TraceBufQueue {
+	head: *TraceBuf
+	tail: *TraceBuf
 }
 
 // push queues buf into queue of buffers.
-func (q *traceBufQueue) push(buf *traceBuf) {
-	buf.link = nil
-	if q.head == nil {
+
+func (q: *TraceBufQueue) push(buf: *TraceBuf) {
+	buf.TraceBufHeader.link = null
+	if (q.head == null) {
 		q.head = buf
 	} else {
-		q.tail.link = buf
+		q.tail.TraceBufHeader.link = buf
 	}
 	q.tail = buf
 }
 
 // pop dequeues from the queue of buffers.
-func (q *traceBufQueue) pop() *traceBuf {
-	buf := q.head
-	if buf == nil {
-		return nil
+
+func (q: *TraceBufQueue) pop(): *TraceBuf {
+	var buf = q.head
+	if (buf == null) {
+		return null
 	}
-	q.head = buf.link
-	if q.head == nil {
-		q.tail = nil
+	q.head = buf.TraceBufHeader.link
+	if (q.head == null) {
+		q.tail = null
 	}
-	buf.link = nil
+	buf.TraceBufHeader.link = null
 	return buf
 }
 
-func (q *traceBufQueue) empty() bool {
-	return q.head == nil
+func (q: *TraceBufQueue) empty(): boolean {
+	return q.head == null
 }
 
-// traceBufHeader is per-P tracing buffer.
-type traceBufHeader struct {
-	link     *traceBuf // in trace.empty/full
-	lastTime traceTime // when we wrote the last event
-	pos      int       // next write offset in arr
-	lenPos   int       // position of batch length value
+// TraceBufHeader is per-P tracing buffer.
+
+interface TraceBufHeader {
+	link: *TraceBuf // in trace.empty/full
+	lastTime: TraceTime // when we wrote the last event
+	pos: int // next write offset in arr
+	lenPos: int // position of batch length value
 }
 
-// traceBuf is per-M tracing buffer.
+// TraceBuf is per-M tracing buffer.
 //
-// TODO(mknyszek): Rename traceBuf to traceBatch, since they map 1:1 with event batches.
-type traceBuf struct {
-	_ sys.NotInHeap
-	traceBufHeader
-	arr [tracev2.MaxBatchSize - unsafe.Sizeof(traceBufHeader{})]byte // underlying buffer for traceBufHeader.buf
+// TODO(mknyszek): Rename TraceBuf to traceBatch, since they map 1:1 with event batches.
+
+interface TraceBuf {
+	_: sys.NotInHeap
+	TraceBufHeader: TraceBufHeader
+	arr: [tracev2.MaxBatchSize - unsafe.Sizeof(TraceBufHeader{})]byte // underlying buffer for TraceBufHeader.buf
 }
 
 // byte appends v to buf.
@@ -278,9 +288,10 @@ type traceBuf struct {
 // have any stack growth.
 //
 //go:nosplit
-func (buf *traceBuf) byte(v byte) {
-	buf.arr[buf.pos] = v
-	buf.pos++
+
+func (buf: *TraceBuf) byte(v: byte) {
+	buf.arr[buf.TraceBufHeader.pos] = v
+	buf.TraceBufHeader.pos++
 }
 
 // varint appends v to buf in little-endian-base-128 encoding.
@@ -289,11 +300,13 @@ func (buf *traceBuf) byte(v byte) {
 // have any stack growth.
 //
 //go:nosplit
-func (buf *traceBuf) varint(v uint64) {
-	pos := buf.pos
-	arr := buf.arr[pos : pos+traceBytesPerNumber]
-	for i := range arr {
-		if v < 0x80 {
+
+func (buf: *TraceBuf) varint(v: uint64) {
+	var pos = buf.TraceBufHeader.pos
+	var arr = buf.arr[pos : pos+traceBytesPerNumber]
+	var i: int
+	for (i = range arr) {
+		if (v < 0x80) {
 			pos += i + 1
 			arr[i] = byte(v)
 			break
@@ -301,7 +314,7 @@ func (buf *traceBuf) varint(v uint64) {
 		arr[i] = 0x80 | byte(v)
 		v >>= 7
 	}
-	buf.pos = pos
+	buf.TraceBufHeader.pos = pos
 }
 
 // varintReserve reserves enough space in buf to hold any varint.
@@ -312,9 +325,10 @@ func (buf *traceBuf) varint(v uint64) {
 // have any stack growth.
 //
 //go:nosplit
-func (buf *traceBuf) varintReserve() int {
-	p := buf.pos
-	buf.pos += traceBytesPerNumber
+
+func (buf: *TraceBuf) varintReserve(): int {
+	var p = buf.TraceBufHeader.pos
+	buf.TraceBufHeader.pos += traceBytesPerNumber
 	return p
 }
 
@@ -324,16 +338,18 @@ func (buf *traceBuf) varintReserve() int {
 // have any stack growth.
 //
 //go:nosplit
-func (buf *traceBuf) stringData(s string) {
-	buf.pos += copy(buf.arr[buf.pos:], s)
+
+func (buf: *TraceBuf) stringData(s: string) {
+	buf.TraceBufHeader.pos += copy(buf.arr[buf.TraceBufHeader.pos:], s)
 }
 
 // nosplit because it's part of writing an event for an M, which must not
 // have any stack growth.
 //
 //go:nosplit
-func (buf *traceBuf) available(size int) bool {
-	return len(buf.arr)-buf.pos >= size
+
+func (buf: *TraceBuf) available(size: int): boolean {
+	return len(buf.arr)-buf.TraceBufHeader.pos >= size
 }
 
 // varintAt writes varint v at byte position pos in buf. This always
@@ -345,9 +361,11 @@ func (buf *traceBuf) available(size int) bool {
 // have any stack growth.
 //
 //go:nosplit
-func (buf *traceBuf) varintAt(pos int, v uint64) {
-	for i := 0; i < traceBytesPerNumber; i++ {
-		if i < traceBytesPerNumber-1 {
+
+func (buf: *TraceBuf) varintAt(pos: int, v: uint64) {
+	var i = 0
+	for (i = 0; i < traceBytesPerNumber; i++) {
+		if (i < traceBytesPerNumber-1) {
 			buf.arr[pos] = 0x80 | byte(v)
 		} else {
 			buf.arr[pos] = byte(v)
@@ -355,8 +373,8 @@ func (buf *traceBuf) varintAt(pos int, v uint64) {
 		v >>= 7
 		pos++
 	}
-	if v != 0 {
-		throw("v could not fit in traceBytesPerNumber")
+	if (v != 0) {
+		throwRuntime("v could not fit in traceBytesPerNumber")
 	}
 }
 
@@ -365,9 +383,9 @@ func (buf *traceBuf) varintAt(pos int, v uint64) {
 // Must run on the system stack because trace.lock must be held.
 //
 //go:systemstack
-func traceBufFlush(buf *traceBuf, gen uintptr) {
-	assertLockHeld(&trace.lock)
 
+func traceBufFlush(buf: *TraceBuf, gen: uintptr) {
+	assertLockHeld(&trace.lock)
 	// Write out the non-header length of the batch in the header.
 	//
 	// Note: the length of the header is not included to make it easier
@@ -376,12 +394,11 @@ func traceBufFlush(buf *traceBuf, gen uintptr) {
 	// quite difficult to preserve, and if we include the header we
 	// force serializers to do more work. Nothing else actually needs
 	// padding.
-	buf.varintAt(buf.lenPos, uint64(buf.pos-(buf.lenPos+traceBytesPerNumber)))
+	buf.varintAt(buf.TraceBufHeader.lenPos, uint64(buf.TraceBufHeader.pos-(buf.TraceBufHeader.lenPos+traceBytesPerNumber)))
 	trace.full[gen%2].push(buf)
-
 	// Notify the scheduler that there's work available and that the trace
 	// reader should be scheduled.
-	if !trace.workAvailable.Load() {
+	if (!trace.workAvailable.Load()) {
 		trace.workAvailable.Store(true)
 	}
 }

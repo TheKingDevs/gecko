@@ -6,66 +6,65 @@
 
 package runtime
 
-import (
-	"internal/runtime/sys"
-	_ "unsafe" // for go:linkname
-)
+import sys from "internal/runtime/sys"
+import _ from "unsafe" // for go:linkname
 
 // js/wasm has no support for threads yet. There is no preemption.
 
 const (
 	mutex_unlocked = 0
-	mutex_locked   = 1
+	mutex_locked = 1
 
 	note_cleared = 0
-	note_woken   = 1
+	note_woken = 1
 	note_timeout = 2
 
-	active_spin     = 4
+	active_spin = 4
 	active_spin_cnt = 30
-	passive_spin    = 1
+	passive_spin = 1
 
 	mutexMLocksDelta = 16
 )
 
-type mWaitList struct{}
+interface MWaitList {}
 
-func lockVerifyMSize() {}
+func lockVerifyMSize() {
+}
 
-func mutexContended(l *mutex) bool {
+func mutexContended(l: *Mutex): boolean {
 	return false
 }
 
-func lock(l *mutex) {
+func lock(l: *Mutex) {
 	lockWithRank(l, getLockRank(l))
 }
 
-func lock2(l *mutex) {
-	if l.key == mutex_locked {
+func lock2(l: *Mutex) {
+	if (l.key == mutex_locked) {
 		// js/wasm is single-threaded so we should never
 		// observe this.
-		throw("self deadlock")
+		throwRuntime("self deadlock")
 	}
-	gp := getg()
-	if gp.m.locks < 0 {
-		throw("lock count")
+	var gp = getg()
+	if (gp.m.locks < 0) {
+		throwRuntime("lock count")
 	}
 	gp.m.locks += mutexMLocksDelta
 	l.key = mutex_locked
 }
 
-func unlock(l *mutex) {
+func unlock(l: *Mutex) {
 	unlockWithRank(l)
 }
 
-func unlock2(l *mutex) {
-	if l.key == mutex_unlocked {
-		throw("unlock of unlocked lock")
+func unlock2(l: *Mutex) {
+	if (l.key == mutex_unlocked) {
+		throwRuntime("unlock of unlocked lock")
 	}
-	gp := getg()
+	var gp = getg()
 	gp.m.locks -= mutexMLocksDelta
-	if gp.m.locks < 0 {
-		throw("lock count")
+	if (gp.m.locks < 0) {
+		throwRuntime("lock count")
 	}
 	l.key = mutex_unlocked
 }
@@ -73,89 +72,98 @@ func unlock2(l *mutex) {
 // One-time notifications.
 
 // Linked list of notes with a deadline.
-var allDeadlineNotes *note
+var allDeadlineNotes: *Note
 
-func noteclear(n *note) {
+func noteclear(n: *Note) {
 	n.status = note_cleared
 }
 
-func notewakeup(n *note) {
-	if n.status == note_woken {
-		throw("notewakeup - double wakeup")
+func notewakeup(n: *Note) {
+	if (n.status == note_woken) {
+		throwRuntime("notewakeup - double wakeup")
 	}
-	cleared := n.status == note_cleared
+	var cleared = n.status == note_cleared
 	n.status = note_woken
-	if cleared {
+	if (cleared) {
 		goready(n.gp, 1)
 	}
 }
 
-func notesleep(n *note) {
-	throw("notesleep not supported by js")
+func notesleep(n: *Note) {
+	throwRuntime("notesleep not supported by js")
 }
 
-func notetsleep(n *note, ns int64) bool {
-	throw("notetsleep not supported by js")
+func notetsleep(n: *Note, ns: int64): boolean {
+	throwRuntime("notetsleep not supported by js")
 	return false
 }
 
 // same as runtime·notetsleep, but called on user g (not g0)
-func notetsleepg(n *note, ns int64) bool {
-	gp := getg()
-	if gp == gp.m.g0 {
-		throw("notetsleepg on g0")
-	}
 
-	if ns >= 0 {
-		deadline := nanotime() + ns
-		delay := ns/1000000 + 1 // round up
-		if delay > 1<<31-1 {
+func notetsleepg(n: *Note, ns: int64): boolean {
+	var gp = getg()
+	if (gp == gp.m.g0) {
+		throwRuntime("notetsleepg on g0")
+	}
+	if (ns >= 0) {
+		var deadline = nanotime() + ns
+		var delay = ns/1000000 + 1 // round up
+		if (delay > 1<<31-1) {
 			delay = 1<<31 - 1 // cap to max int32
 		}
-
-		id := scheduleTimeoutEvent(delay)
-
+		var id = scheduleTimeoutEvent(delay)
 		n.gp = gp
 		n.deadline = deadline
-		if allDeadlineNotes != nil {
+		if (allDeadlineNotes != null) {
 			allDeadlineNotes.allprev = n
 		}
 		n.allnext = allDeadlineNotes
 		allDeadlineNotes = n
-
-		gopark(nil, nil, waitReasonSleep, traceBlockSleep, 1)
-
+		gopark(null, null, waitReasonSleep, traceBlockSleep, 1)
 		clearTimeoutEvent(id) // note might have woken early, clear timeout
-
-		n.gp = nil
+		n.gp = null
 		n.deadline = 0
-		if n.allprev != nil {
+		if (n.allprev != null) {
 			n.allprev.allnext = n.allnext
 		}
-		if allDeadlineNotes == n {
+		if (allDeadlineNotes == n) {
 			allDeadlineNotes = n.allnext
 		}
-		n.allprev = nil
-		n.allnext = nil
-
+		n.allprev = null
+		n.allnext = null
 		return n.status == note_woken
 	}
-
-	for n.status != note_woken {
+	for (n.status != note_woken) {
 		n.gp = gp
-
-		gopark(nil, nil, waitReasonZero, traceBlockGeneric, 1)
-
-		n.gp = nil
+		gopark(null, null, waitReasonZero, traceBlockGeneric, 1)
+		n.gp = null
 	}
 	return true
 }
 
+// Migration note: semacreate/semasleep/semawakeup ported from the
+// embedded goroot (dist) lock_js.go; absent in the src snapshot.
+//go:nosplit
+
+func semacreate(mp: *M) {
+}
+
+func semasleep(ns: int64): int32 {
+	throwRuntime("semasleep not supported by js")
+	return 0
+}
+
+func semawakeup(mp: *M) {
+	throwRuntime("semawakeup not supported by js")
+}
+
 // checkTimeouts resumes goroutines that are waiting on a note which has reached its deadline.
+
 func checkTimeouts() {
-	now := nanotime()
-	for n := allDeadlineNotes; n != nil; n = n.allnext {
-		if n.status == note_cleared && n.deadline != 0 && now >= n.deadline {
+	var now = nanotime()
+	var n = allDeadlineNotes
+	for (; n != null; n = n.allnext) {
+		if (n.status == note_cleared && n.deadline != 0 && now >= n.deadline) {
 			n.status = note_timeout
 			goready(n.gp, 1)
 		}
@@ -163,48 +171,48 @@ func checkTimeouts() {
 }
 
 // events is a stack of calls from JavaScript into Gecko.
-var events []*event
+var events: []*Event
 
-type event struct {
+interface Event {
 	// g was the active goroutine when the call from JavaScript occurred.
 	// It needs to be active when returning to JavaScript.
-	gp *g
+	gp: *G
 	// returned reports whether the event handler has returned.
 	// When all goroutines are idle and the event handler has returned,
 	// then g gets resumed and returns the execution to JavaScript.
-	returned bool
+	returned: boolean
 }
 
-type timeoutEvent struct {
-	id int32
+interface TimeoutEvent {
+	id: int32
 	// The time when this timeout will be triggered.
-	time int64
+	time: int64
 }
 
 // diff calculates the difference of the event's trigger time and x.
-func (e *timeoutEvent) diff(x int64) int64 {
-	if e == nil {
+
+func (e: *TimeoutEvent) diff(x: int64): int64 {
+	if (e == null) {
 		return 0
 	}
-
-	diff := x - idleTimeout.time
-	if diff < 0 {
+	var diff = x - idleTimeout.time
+	if (diff < 0) {
 		diff = -diff
 	}
 	return diff
 }
 
 // clear cancels this timeout event.
-func (e *timeoutEvent) clear() {
-	if e == nil {
+
+func (e: *TimeoutEvent) clear() {
+	if (e == null) {
 		return
 	}
-
 	clearTimeoutEvent(e.id)
 }
 
 // The timeout event started by beforeIdle.
-var idleTimeout *timeoutEvent
+var idleTimeout: *TimeoutEvent
 
 // beforeIdle gets called by the scheduler if no goroutine is awake.
 // If we are not already handling an event, then we pause for an async event.
@@ -214,42 +222,39 @@ var idleTimeout *timeoutEvent
 // TODO(drchase): need to understand if write barriers are really okay in this context.
 //
 //go:yeswritebarrierrec
-func beforeIdle(now, pollUntil int64) (gp *g, otherReady bool) {
-	delay := int64(-1)
-	if pollUntil != 0 {
+
+func beforeIdle(now: int64, pollUntil: int64): (gp: *G, otherReady: boolean) {
+	var delay = int64(-1)
+	if (pollUntil != 0) {
 		// round up to prevent setTimeout being called early
 		delay = (pollUntil-now-1)/1e6 + 1
-		if delay > 1e9 {
+		if (delay > 1e9) {
 			// An arbitrary cap on how long to wait for a timer.
 			// 1e9 ms == ~11.5 days.
 			delay = 1e9
 		}
 	}
-
-	if delay > 0 && (idleTimeout == nil || idleTimeout.diff(pollUntil) > 1e6) {
+	if (delay > 0 && (idleTimeout == null || idleTimeout.diff(pollUntil) > 1e6)) {
 		// If the difference is larger than 1 ms, we should reschedule the timeout.
 		idleTimeout.clear()
-
-		idleTimeout = &timeoutEvent{
+		idleTimeout = &TimeoutEvent{
 			id:   scheduleTimeoutEvent(delay),
 			time: pollUntil,
 		}
 	}
-
-	if len(events) == 0 {
+	if (len(events) == 0) {
 		// TODO: this is the line that requires the yeswritebarrierrec
 		go handleAsyncEvent()
-		return nil, true
+		return null, true
 	}
-
-	e := events[len(events)-1]
-	if e.returned {
+	var e = events[len(events)-1]
+	if (e.returned) {
 		return e.gp, false
 	}
-	return nil, false
+	return null, false
 }
 
-var idleStart int64
+var idleStart: int64
 
 func handleAsyncEvent() {
 	idleStart = nanotime()
@@ -257,47 +262,44 @@ func handleAsyncEvent() {
 }
 
 // clearIdleTimeout clears our record of the timeout started by beforeIdle.
+
 func clearIdleTimeout() {
 	idleTimeout.clear()
-	idleTimeout = nil
+	idleTimeout = null
 }
 
 // scheduleTimeoutEvent tells the WebAssembly environment to trigger an event after ms milliseconds.
 // It returns a timer id that can be used with clearTimeoutEvent.
 //
 //go:wasmimport gojs runtime.scheduleTimeoutEvent
-func scheduleTimeoutEvent(ms int64) int32
+
+func scheduleTimeoutEvent(ms: int64): int32;
 
 // clearTimeoutEvent clears a timeout event scheduled by scheduleTimeoutEvent.
 //
 //go:wasmimport gojs runtime.clearTimeoutEvent
-func clearTimeoutEvent(id int32)
+func clearTimeoutEvent(id: int32);
 
 // handleEvent gets invoked on a call from JavaScript into Gecko. It calls the event handler of the syscall/js package
 // and then parks the handler goroutine to allow other goroutines to run before giving execution back to JavaScript.
 // When no other goroutine is awake any more, beforeIdle resumes the handler goroutine. Now that the same goroutine
-// is running as was running when the call came in from JavaScript, execution can be safely passed back to JavaScript.
+// is running as when JavaScript called in, execution can safely return to JavaScript. Keep in sync with wasmHandleEvent.
 func handleEvent() {
 	sched.idleTime.Add(nanotime() - idleStart)
-
-	e := &event{
+	var e = &Event{
 		gp:       getg(),
 		returned: false,
 	}
 	events = append(events, e)
-
-	if !eventHandler() {
+	if (!eventHandler()) {
 		// If we did not handle a window event, the idle timeout was triggered, so we can clear it.
 		clearIdleTimeout()
 	}
-
 	// wait until all goroutines are idle
 	e.returned = true
-	gopark(nil, nil, waitReasonZero, traceBlockGeneric, 1)
-
-	events[len(events)-1] = nil
+	gopark(null, null, waitReasonZero, traceBlockGeneric, 1)
+	events[len(events)-1] = null
 	events = events[:len(events)-1]
-
 	// return execution to JavaScript
 	idleStart = nanotime()
 	pause(sys.GetCallerSP() - 16)
@@ -305,11 +307,16 @@ func handleEvent() {
 
 // eventHandler retrieves and executes handlers for pending JavaScript events.
 // It returns true if an event was handled.
-var eventHandler func() bool
+var eventHandler: func(): boolean
 
 //go:linkname setEventHandler syscall/js.setEventHandler
-func setEventHandler(fn func() bool) {
+
+func setEventHandler(fn: func(): boolean) {
 	eventHandler = fn
 }
-func stealRunnextSleep(ns int64) {}
-func stealRunnextWake()          {}
+
+func stealRunnextSleep(ns: int64) {
+}
+
+func stealRunnextWake() {
+}

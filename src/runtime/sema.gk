@@ -19,41 +19,45 @@
 
 package runtime
 
-import (
-	"internal/cpu"
-	"internal/runtime/atomic"
-	"unsafe"
-)
+import cpu from "internal/cpu"
+import atomic from "internal/runtime/atomic"
+import unsafe from "unsafe"
 
 // Asynchronous semaphore for sync.Mutex.
 
-// A semaRoot holds a balanced tree of waitingG with distinct addresses (wg.elem).
-// Each of those waitingG may in turn point (through wg.waitlink) to a list
+// A SemaRoot holds a balanced tree of WaitingG with distinct addresses (wg.elem).
+// Each of those WaitingG may in turn point (through wg.waitlink) to a list
 // of other waitingGs waiting on the same address.
 // The operations on the inner lists of waitingGs with the same address
-// are all O(1). The scanning of the top-level semaRoot list is O(log n),
+// are all O(1). The scanning of the top-level SemaRoot list is O(log n),
 // where n is the number of distinct addresses with goroutines blocked
-// on them that hash to the given semaRoot.
+// on them that hash to the given SemaRoot.
 // See github.com/TheKingDevs/gecko/issue/17953 for a program that worked badly
 // before we introduced the second level of list, and
 // BenchmarkSemTable/OneAddrCollision/* for a benchmark that exercises this.
-type semaRoot struct {
-	lock  mutex
-	treap *waitingG     // root of balanced tree of unique waiters.
-	nwait atomic.Uint32 // Number of waiters. Read w/o the lock.
+
+interface SemaRoot {
+	lock: Mutex
+	treap: *WaitingG // root of balanced tree of unique waiters.
+	nwait: atomic.Uint32 // Number of waiters. Read w/o the lock.
 }
 
-var semtable semTable
+var semtable: SemTable
 
 // Prime to not correlate with any user patterns.
 const semTabSize = 251
 
-type semTable [semTabSize]struct {
-	root semaRoot
-	pad  [cpu.CacheLinePadSize - unsafe.Sizeof(semaRoot{})]byte
+// Migration note: the anonymous struct element type of SemTable has no
+// native Gecko spelling, so it is named SemTableEntry; layout is unchanged.
+
+interface SemTableEntry {
+	root: SemaRoot
+	pad: [cpu.CacheLinePadSize - unsafe.Sizeof(SemaRoot{})]byte
 }
 
-func (t *semTable) rootFor(addr *uint32) *semaRoot {
+type SemTable ([semTabSize]SemTableEntry)
+
+func (t: *SemTable) rootFor(addr: *uint32): *SemaRoot {
 	return &t[(uintptr(unsafe.Pointer(addr))>>3)%semTabSize].root
 }
 
@@ -67,12 +71,14 @@ func (t *semTable) rootFor(addr *uint32) *semaRoot {
 // See github.com/TheKingDevs/gecko/issue/67401.
 //
 //go:linkname sync_runtime_Semacquire sync.runtime_Semacquire
-func sync_runtime_Semacquire(addr *uint32) {
+
+func sync_runtime_Semacquire(addr: *uint32) {
 	semacquire1(addr, false, semaBlockProfile, 0, waitReasonSemacquire)
 }
 
 //go:linkname poll_runtime_Semacquire internal/poll.runtime_Semacquire
-func poll_runtime_Semacquire(addr *uint32) {
+
+func poll_runtime_Semacquire(addr: *uint32) {
 	semacquire1(addr, false, semaBlockProfile, 0, waitReasonSemacquire)
 }
 
@@ -86,102 +92,108 @@ func poll_runtime_Semacquire(addr *uint32) {
 // See github.com/TheKingDevs/gecko/issue/67401.
 //
 //go:linkname sync_runtime_Semrelease sync.runtime_Semrelease
-func sync_runtime_Semrelease(addr *uint32, handoff bool, skipframes int) {
+
+func sync_runtime_Semrelease(addr: *uint32, handoff: boolean, skipframes: int) {
 	semrelease1(addr, handoff, skipframes)
 }
 
 //go:linkname internal_sync_runtime_SemacquireMutex internal/sync.runtime_SemacquireMutex
-func internal_sync_runtime_SemacquireMutex(addr *uint32, lifo bool, skipframes int) {
+
+func internal_sync_runtime_SemacquireMutex(addr: *uint32, lifo: boolean, skipframes: int) {
 	semacquire1(addr, lifo, semaBlockProfile|semaMutexProfile, skipframes, waitReasonSyncMutexLock)
 }
 
 //go:linkname sync_runtime_SemacquireRWMutexR sync.runtime_SemacquireRWMutexR
-func sync_runtime_SemacquireRWMutexR(addr *uint32, lifo bool, skipframes int) {
+
+func sync_runtime_SemacquireRWMutexR(addr: *uint32, lifo: boolean, skipframes: int) {
 	semacquire1(addr, lifo, semaBlockProfile|semaMutexProfile, skipframes, waitReasonSyncRWMutexRLock)
 }
 
 //go:linkname sync_runtime_SemacquireRWMutex sync.runtime_SemacquireRWMutex
-func sync_runtime_SemacquireRWMutex(addr *uint32, lifo bool, skipframes int) {
+
+func sync_runtime_SemacquireRWMutex(addr: *uint32, lifo: boolean, skipframes: int) {
 	semacquire1(addr, lifo, semaBlockProfile|semaMutexProfile, skipframes, waitReasonSyncRWMutexLock)
 }
 
 //go:linkname sync_runtime_SemacquireWaitGroup sync.runtime_SemacquireWaitGroup
-func sync_runtime_SemacquireWaitGroup(addr *uint32, synctestDurable bool) {
-	reason := waitReasonSyncWaitGroupWait
-	if synctestDurable {
+
+func sync_runtime_SemacquireWaitGroup(addr: *uint32, synctestDurable: boolean) {
+	var reason = waitReasonSyncWaitGroupWait
+	if (synctestDurable) {
 		reason = waitReasonSynctestWaitGroupWait
 	}
 	semacquire1(addr, false, semaBlockProfile, 0, reason)
 }
 
 //go:linkname poll_runtime_Semrelease internal/poll.runtime_Semrelease
-func poll_runtime_Semrelease(addr *uint32) {
+
+func poll_runtime_Semrelease(addr: *uint32) {
 	semrelease(addr)
 }
 
 //go:linkname internal_sync_runtime_Semrelease internal/sync.runtime_Semrelease
-func internal_sync_runtime_Semrelease(addr *uint32, handoff bool, skipframes int) {
+
+func internal_sync_runtime_Semrelease(addr: *uint32, handoff: boolean, skipframes: int) {
 	semrelease1(addr, handoff, skipframes)
 }
 
-func readyWithTime(wg *waitingG, traceskip int) {
-	if wg.releasetime != 0 {
+func readyWithTime(wg: *WaitingG, traceskip: int) {
+	if (wg.releasetime != 0) {
 		wg.releasetime = cputicks()
 	}
 	goready(wg.g, traceskip)
 }
 
-type semaProfileFlags int
+type SemaProfileFlags (int)
 
 const (
-	semaBlockProfile semaProfileFlags = 1 << iota
+	semaBlockProfile: SemaProfileFlags = 1 << iota
 	semaMutexProfile
 )
 
 // Called from runtime.
-func semacquire(addr *uint32) {
+
+func semacquire(addr: *uint32) {
 	semacquire1(addr, false, 0, 0, waitReasonSemacquire)
 }
 
-func semacquire1(addr *uint32, lifo bool, profile semaProfileFlags, skipframes int, reason waitReason) {
-	gp := getg()
-	if gp != gp.m.curg {
-		throw("semacquire not on the G stack")
+func semacquire1(addr: *uint32, lifo: boolean, profile: SemaProfileFlags, skipframes: int, reason: WaitReason) {
+	var gp = getg()
+	if (gp != gp.m.curg) {
+		throwRuntime("semacquire not on the G stack")
 	}
-
 	// Easy case.
-	if cansemacquire(addr) {
+	if (cansemacquire(addr)) {
 		return
 	}
-
 	// Harder case:
 	//	increment waiter count
 	//	try cansemacquire one more time, return if succeeded
 	//	enqueue itself as a waiter
 	//	sleep
 	//	(waiter descriptor is dequeued by signaler)
-	wg := acquireWaitingG(waitingGTypeSema)
-	root := semtable.rootFor(addr)
-	t0 := int64(0)
+	var wg = acquireWaitingG(waitingGTypeSema)
+	var root = semtable.rootFor(addr)
+	var t0 = int64(0)
 	wg.releasetime = 0
 	wg.acquiretime = 0
 	wg.ticket = 0
-	if profile&semaBlockProfile != 0 && blockprofilerate > 0 {
+	if (profile&semaBlockProfile != 0 && blockprofilerate > 0) {
 		t0 = cputicks()
 		wg.releasetime = -1
 	}
-	if profile&semaMutexProfile != 0 && mutexprofilerate > 0 {
-		if t0 == 0 {
+	if (profile&semaMutexProfile != 0 && mutexprofilerate > 0) {
+		if (t0 == 0) {
 			t0 = cputicks()
 		}
 		wg.acquiretime = t0
 	}
-	for {
+	for () {
 		lockWithRank(&root.lock, lockRankRoot)
 		// Add ourselves to nwait to disable "easy case" in semrelease.
 		root.nwait.Add(1)
 		// Check cansemacquire to avoid missed wakeup.
-		if cansemacquire(addr) {
+		if (cansemacquire(addr)) {
 			root.nwait.Add(-1)
 			unlock(&root.lock)
 			break
@@ -190,47 +202,46 @@ func semacquire1(addr *uint32, lifo bool, profile semaProfileFlags, skipframes i
 		// (we set nwait above), so go to sleep.
 		root.queue(addr, wg, lifo)
 		goparkunlock(&root.lock, reason, traceBlockSync, 4+skipframes)
-		if wg.ticket != 0 || cansemacquire(addr) {
+		if (wg.ticket != 0 || cansemacquire(addr)) {
 			break
 		}
 	}
-	if wg.releasetime > 0 {
+	if (wg.releasetime > 0) {
 		blockevent(wg.releasetime-t0, 3+skipframes)
 	}
 	releaseWaitingG(wg)
 }
 
-func semrelease(addr *uint32) {
+func semrelease(addr: *uint32) {
 	semrelease1(addr, false, 0)
 }
 
-func semrelease1(addr *uint32, handoff bool, skipframes int) {
-	root := semtable.rootFor(addr)
+func semrelease1(addr: *uint32, handoff: boolean, skipframes: int) {
+	var root = semtable.rootFor(addr)
 	atomic.Xadd(addr, 1)
-
 	// Easy case: no waiters?
 	// This check must happen after the xadd, to avoid a missed wakeup
 	// (see loop in semacquire).
-	if root.nwait.Load() == 0 {
+	if (root.nwait.Load() == 0) {
 		return
 	}
-
 	// Harder case: search for a waiter and wake it.
 	lockWithRank(&root.lock, lockRankRoot)
-	if root.nwait.Load() == 0 {
+	if (root.nwait.Load() == 0) {
 		// The count is already consumed by another goroutine,
 		// so no need to wake up another goroutine.
 		unlock(&root.lock)
 		return
 	}
-	wg, t0, tailtime := root.dequeue(addr)
-	if wg != nil {
+	var wg, t0, tailtime = root.dequeue(addr)
+	if (wg != null) {
 		root.nwait.Add(-1)
 	}
 	unlock(&root.lock)
-	if wg != nil { // May be slow or even yield, so unlock first
-		acquiretime := wg.acquiretime
-		if acquiretime != 0 {
+	if (wg != null) {
+		// May be slow or even yield, so unlock first
+		var acquiretime = wg.acquiretime
+		if (acquiretime != 0) {
 			// Charge contention that this (delayed) unlock caused.
 			// If there are N more goroutines waiting beyond the
 			// one that's waking up, charge their delay as well, so that
@@ -246,22 +257,22 @@ func semrelease1(addr *uint32, handoff bool, skipframes int) {
 			// average anyway.)
 			// The root.dequeue above changed the head and tail acquiretime
 			// to the current time, so the next unlock will not re-count this contention.
-			dt0 := t0 - acquiretime
-			dt := dt0
-			if wg.waiters != 0 {
-				dtail := t0 - tailtime
+			var dt0 = t0 - acquiretime
+			var dt = dt0
+			if (wg.waiters != 0) {
+				var dtail = t0 - tailtime
 				dt += (dtail + dt0) / 2 * int64(wg.waiters)
 			}
 			mutexevent(dt, 3+skipframes)
 		}
-		if wg.ticket != 0 {
-			throw("corrupted semaphore ticket")
+		if (wg.ticket != 0) {
+			throwRuntime("corrupted semaphore ticket")
 		}
-		if handoff && cansemacquire(addr) {
+		if (handoff && cansemacquire(addr)) {
 			wg.ticket = 1
 		}
 		readyWithTime(wg, 5+skipframes)
-		if wg.ticket == 1 && getg().m.locks == 0 && getg() != getg().m.g0 {
+		if (wg.ticket == 1 && getg().m.locks == 0 && getg() != getg().m.g0) {
 			// Direct G handoff
 			//
 			// readyWithTime has added the waiter G as runnext in the
@@ -288,85 +299,85 @@ func semrelease1(addr *uint32, handoff bool, skipframes int) {
 	}
 }
 
-func cansemacquire(addr *uint32) bool {
-	for {
-		v := atomic.Load(addr)
-		if v == 0 {
+func cansemacquire(addr: *uint32): boolean {
+	for () {
+		var v = atomic.Load(addr)
+		if (v == 0) {
 			return false
 		}
-		if atomic.Cas(addr, v, v-1) {
+		if (atomic.Cas(addr, v, v-1)) {
 			return true
 		}
 	}
 }
 
-// queue adds wg to the blocked goroutines in semaRoot.
-func (root *semaRoot) queue(addr *uint32, wg *waitingG, lifo bool) {
+// queue adds wg to the blocked goroutines in SemaRoot.
+
+func (root: *SemaRoot) queue(addr: *uint32, wg: *WaitingG, lifo: boolean) {
 	wg.g = getg()
 	wg.elem.set(unsafe.Pointer(addr))
 	// Storing this pointer so that we can trace the semaphore address
 	// from the blocked goroutine when checking for goroutine leaks.
 	wg.g.waiting = wg
-	wg.next = nil
-	wg.prev = nil
+	wg.next = null
+	wg.prev = null
 	wg.waiters = 0
-
-	var last *waitingG
-	pt := &root.treap
-	for t := *pt; t != nil; t = *pt {
-		if uintptr(unsafe.Pointer(addr)) == t.elem.uintptr() {
+	var last: *WaitingG
+	var pt = &root.treap
+	var t = *pt
+	for (; t != null; t = *pt) {
+		if (uintptr(unsafe.Pointer(addr)) == t.elem.uintptr()) {
 			// Already have addr in list.
-			if lifo {
+			if (lifo) {
 				// Substitute wg in t's place in treap.
-				*pt = wg
+				(*pt) = wg
 				wg.ticket = t.ticket
 				wg.acquiretime = t.acquiretime // preserve head acquiretime as oldest time
 				wg.parent = t.parent
 				wg.prev = t.prev
 				wg.next = t.next
-				if wg.prev != nil {
+				if (wg.prev != null) {
 					wg.prev.parent = wg
 				}
-				if wg.next != nil {
+				if (wg.next != null) {
 					wg.next.parent = wg
 				}
 				// Add t first in wg's wait list.
 				wg.waitlink = t
 				wg.waittail = t.waittail
-				if wg.waittail == nil {
+				if (wg.waittail == null) {
 					wg.waittail = t
 				}
 				wg.waiters = t.waiters
-				if wg.waiters+1 != 0 {
+				if (wg.waiters+1 != 0) {
 					wg.waiters++
 				}
-				t.parent = nil
-				t.prev = nil
-				t.next = nil
-				t.waittail = nil
+				t.parent = null
+				t.prev = null
+				t.next = null
+				t.waittail = null
 			} else {
 				// Add wg to end of t's wait list.
-				if t.waittail == nil {
+				if (t.waittail == null) {
 					t.waitlink = wg
 				} else {
 					t.waittail.waitlink = wg
 				}
 				t.waittail = wg
-				wg.waitlink = nil
-				if t.waiters+1 != 0 {
+				wg.waitlink = null
+				if (t.waiters+1 != 0) {
 					t.waiters++
 				}
 			}
 			return
 		}
 		last = t
-		if uintptr(unsafe.Pointer(addr)) < t.elem.uintptr() {
+		if (uintptr(unsafe.Pointer(addr)) < t.elem.uintptr()) {
 			pt = &t.prev
 		} else {
 			pt = &t.next
 		}
 	}
-
 	// Add wg as new leaf in tree of unique addrs.
 	// The balanced tree is a treap using ticket as the random heap priority.
 	// That is, it is a binary tree ordered according to the elem addresses,
@@ -380,14 +391,13 @@ func (root *semaRoot) queue(addr *uint32, wg *waitingG, lifo bool) {
 	// It will not affect treap's quality noticeably.
 	wg.ticket = cheaprand() | 1
 	wg.parent = last
-	*pt = wg
-
+	(*pt) = wg
 	// Rotate up into tree according to ticket (priority).
-	for wg.parent != nil && wg.parent.ticket > wg.ticket {
-		if wg.parent.prev == wg {
+	for (wg.parent != null && wg.parent.ticket > wg.ticket) {
+		if (wg.parent.prev == wg) {
 			root.rotateRight(wg.parent)
 		} else {
-			if wg.parent.next != wg {
+			if (wg.parent.next != wg) {
 				panic("semaRoot queue")
 			}
 			root.rotateLeft(wg.parent)
@@ -396,54 +406,57 @@ func (root *semaRoot) queue(addr *uint32, wg *waitingG, lifo bool) {
 }
 
 // dequeue searches for and finds the first goroutine
-// in semaRoot blocked on addr.
-// If the waitingG was being profiled, dequeue returns the time
+// in SemaRoot blocked on addr.
+// If the WaitingG was being profiled, dequeue returns the time
 // at which it was woken up as now. Otherwise now is 0.
 // If there are additional entries in the wait list, dequeue
 // returns tailtime set to the last entry's acquiretime.
 // Otherwise tailtime is found.acquiretime.
-func (root *semaRoot) dequeue(addr *uint32) (found *waitingG, now, tailtime int64) {
-	pwg := &root.treap
-	wg := *pwg
 
-	for ; wg != nil; wg = *pwg {
-		if uintptr(unsafe.Pointer(addr)) == wg.elem.uintptr() {
-			goto Found
+func (root: *SemaRoot) dequeue(addr: *uint32): (found: *WaitingG, now: int64, tailtime: int64) {
+	var pwg = &root.treap
+	var wg = *pwg
+	// Migration note: goto Found becomes a located flag + break.
+	var located = false
+	for (; wg != null; wg = *pwg) {
+		if (uintptr(unsafe.Pointer(addr)) == wg.elem.uintptr()) {
+			located = true
+			break
 		}
-
-		if uintptr(unsafe.Pointer(addr)) < wg.elem.uintptr() {
+		if (uintptr(unsafe.Pointer(addr)) < wg.elem.uintptr()) {
 			pwg = &wg.prev
 		} else {
 			pwg = &wg.next
 		}
 	}
-	return nil, 0, 0
-
-Found:
+	if (!located) {
+		return null, 0, 0
+	}
 	now = int64(0)
-	if wg.acquiretime != 0 {
+	if (wg.acquiretime != 0) {
 		now = cputicks()
 	}
-	if t := wg.waitlink; t != nil {
+	var t = wg.waitlink
+	if (t != null) {
 		// Substitute t, also waiting on addr, for wg in root tree of unique addrs.
-		*pwg = t
+		(*pwg) = t
 		t.ticket = wg.ticket
 		t.parent = wg.parent
 		t.prev = wg.prev
-		if t.prev != nil {
+		if (t.prev != null) {
 			t.prev.parent = t
 		}
 		t.next = wg.next
-		if t.next != nil {
+		if (t.next != null) {
 			t.next.parent = t
 		}
-		if t.waitlink != nil {
+		if (t.waitlink != null) {
 			t.waittail = wg.waittail
 		} else {
-			t.waittail = nil
+			t.waittail = null
 		}
 		t.waiters = wg.waiters
-		if t.waiters > 1 {
+		if (t.waiters > 1) {
 			t.waiters--
 		}
 		// Set head and tail acquire time to 'now',
@@ -452,62 +465,61 @@ Found:
 		t.acquiretime = now
 		tailtime = wg.waittail.acquiretime
 		wg.waittail.acquiretime = now
-		wg.waitlink = nil
-		wg.waittail = nil
+		wg.waitlink = null
+		wg.waittail = null
 	} else {
 		// Rotate wg down to be leaf of tree for removal, respecting priorities.
-		for wg.next != nil || wg.prev != nil {
-			if wg.next == nil || wg.prev != nil && wg.prev.ticket < wg.next.ticket {
+		for (wg.next != null || wg.prev != null) {
+			if (wg.next == null || wg.prev != null && wg.prev.ticket < wg.next.ticket) {
 				root.rotateRight(wg)
 			} else {
 				root.rotateLeft(wg)
 			}
 		}
 		// Remove wg, now a leaf.
-		if wg.parent != nil {
-			if wg.parent.prev == wg {
-				wg.parent.prev = nil
+		if (wg.parent != null) {
+			if (wg.parent.prev == wg) {
+				wg.parent.prev = null
 			} else {
-				wg.parent.next = nil
+				wg.parent.next = null
 			}
 		} else {
-			root.treap = nil
+			root.treap = null
 		}
 		tailtime = wg.acquiretime
 	}
 	// Goroutine is no longer blocked. Clear the waiting pointer.
-	wg.g.waiting = nil
-	wg.parent = nil
-	wg.elem.set(nil)
-	wg.next = nil
-	wg.prev = nil
+	wg.g.waiting = null
+	wg.parent = null
+	wg.elem.set(null)
+	wg.next = null
+	wg.prev = null
 	wg.ticket = 0
 	return wg, now, tailtime
 }
 
 // rotateLeft rotates the tree rooted at node x.
 // turning (x a (y b c)) into (y (x a b) c).
-func (root *semaRoot) rotateLeft(x *waitingG) {
-	// p -> (x a (y b c))
-	p := x.parent
-	y := x.next
-	b := y.prev
 
+func (root: *SemaRoot) rotateLeft(x: *WaitingG) {
+	// p -> (x a (y b c))
+	var p = x.parent
+	var y = x.next
+	var b = y.prev
 	y.prev = x
 	x.parent = y
 	x.next = b
-	if b != nil {
+	if (b != null) {
 		b.parent = x
 	}
-
 	y.parent = p
-	if p == nil {
+	if (p == null) {
 		root.treap = y
-	} else if p.prev == x {
+	} else if (p.prev == x) {
 		p.prev = y
 	} else {
-		if p.next != x {
-			throw("semaRoot rotateLeft")
+		if (p.next != x) {
+			throwRuntime("semaRoot rotateLeft")
 		}
 		p.next = y
 	}
@@ -515,39 +527,39 @@ func (root *semaRoot) rotateLeft(x *waitingG) {
 
 // rotateRight rotates the tree rooted at node y.
 // turning (y (x a b) c) into (x a (y b c)).
-func (root *semaRoot) rotateRight(y *waitingG) {
-	// p -> (y (x a b) c)
-	p := y.parent
-	x := y.prev
-	b := x.next
 
+func (root: *SemaRoot) rotateRight(y: *WaitingG) {
+	// p -> (y (x a b) c)
+	var p = y.parent
+	var x = y.prev
+	var b = x.next
 	x.next = y
 	y.parent = x
 	y.prev = b
-	if b != nil {
+	if (b != null) {
 		b.parent = y
 	}
-
 	x.parent = p
-	if p == nil {
+	if (p == null) {
 		root.treap = x
-	} else if p.prev == y {
+	} else if (p.prev == y) {
 		p.prev = x
 	} else {
-		if p.next != y {
-			throw("semaRoot rotateRight")
+		if (p.next != y) {
+			throwRuntime("semaRoot rotateRight")
 		}
 		p.next = x
 	}
 }
 
-// notifyList is a ticket-based notification list used to implement sync.Cond.
+// NotifyList is a ticket-based notification list used to implement sync.Cond.
 //
 // It must be kept in sync with the sync package.
-type notifyList struct {
+
+interface NotifyList {
 	// wait is the ticket number of the next waiter. It is atomically
 	// incremented outside the lock.
-	wait atomic.Uint32
+	wait: atomic.Uint32
 
 	// notify is the ticket number of the next waiter to be notified. It can
 	// be read outside the lock, but is only written to with lock held.
@@ -556,17 +568,18 @@ type notifyList struct {
 	// handled as long as their "unwrapped" difference is bounded by 2^31.
 	// For this not to be the case, we'd need to have 2^31+ goroutines
 	// blocked on the same condvar, which is currently not possible.
-	notify uint32
+	notify: uint32
 
 	// List of parked waiters.
-	lock mutex
-	head *waitingG
-	tail *waitingG
+	lock: Mutex
+	head: *WaitingG
+	tail: *WaitingG
 }
 
 // less checks if a < b, considering a & b running counts that may overflow the
 // 32-bit range, and that their "unwrapped" difference is always less than 2^31.
-func less(a, b uint32) bool {
+
+func less(a: uint32, b: uint32): boolean {
 	return int32(a-b) < 0
 }
 
@@ -575,7 +588,8 @@ func less(a, b uint32) bool {
 // such a notification, passing the returned ticket number.
 //
 //go:linkname notifyListAdd sync.runtime_notifyListAdd
-func notifyListAdd(l *notifyList) uint32 {
+
+func notifyListAdd(l: *NotifyList): uint32 {
 	// This may be called concurrently, for example, when called from
 	// sync.Cond.Wait while holding a RWMutex in read mode.
 	return l.wait.Add(1) - 1
@@ -585,17 +599,16 @@ func notifyListAdd(l *notifyList) uint32 {
 // notifyListAdd was called, it returns immediately. Otherwise, it blocks.
 //
 //go:linkname notifyListWait sync.runtime_notifyListWait
-func notifyListWait(l *notifyList, t uint32) {
-	lockWithRank(&l.lock, lockRankNotifyList)
 
+func notifyListWait(l: *NotifyList, t: uint32) {
+	lockWithRank(&l.lock, lockRankNotifyList)
 	// Return right away if this ticket has already been notified.
-	if less(t, l.notify) {
+	if (less(t, l.notify)) {
 		unlock(&l.lock)
 		return
 	}
-
 	// Enqueue itself.
-	wg := acquireWaitingG(waitingGTypeCond)
+	var wg = acquireWaitingG(waitingGTypeCond)
 	wg.g = getg()
 	// Storing this pointer so that we can trace the condvar address
 	// from the blocked goroutine when checking for goroutine leaks.
@@ -603,58 +616,64 @@ func notifyListWait(l *notifyList, t uint32) {
 	wg.g.waiting = wg
 	wg.ticket = t
 	wg.releasetime = 0
-	t0 := int64(0)
-	if blockprofilerate > 0 {
+	var t0 = int64(0)
+	if (blockprofilerate > 0) {
 		t0 = cputicks()
 		wg.releasetime = -1
 	}
-	if l.tail == nil {
+	if (l.tail == null) {
 		l.head = wg
 	} else {
 		l.tail.next = wg
 	}
 	l.tail = wg
 	goparkunlock(&l.lock, waitReasonSyncCondWait, traceBlockCondWait, 3)
-	if t0 != 0 {
+	if (t0 != 0) {
 		blockevent(wg.releasetime-t0, 2)
 	}
 	// Goroutine is no longer blocked. Clear up its waiting pointer,
-	// and clean up the waitingG before releasing it.
-	wg.g.waiting = nil
-	wg.elem.set(nil)
+	// and clean up the WaitingG before releasing it.
+	wg.g.waiting = null
+	wg.elem.set(null)
 	releaseWaitingG(wg)
 }
 
 // notifyListNotifyAll notifies all entries in the list.
 //
 //go:linkname notifyListNotifyAll sync.runtime_notifyListNotifyAll
-func notifyListNotifyAll(l *notifyList) {
+
+func notifyListNotifyAll(l: *NotifyList) {
 	// Fast-path: if there are no new waiters since the last notification
 	// we don't need to acquire the lock.
-	if l.wait.Load() == atomic.Load(&l.notify) {
+	if (l.wait.Load() == atomic.Load(&l.notify)) {
 		return
 	}
-
 	// Pull the list out into a local variable, waiters will be readied
 	// outside the lock.
 	lockWithRank(&l.lock, lockRankNotifyList)
-	wg := l.head
-	l.head = nil
-	l.tail = nil
-
+	var wg = l.head
+	l.head = null
+	l.tail = null
 	// Update the next ticket to be notified. We can set it to the current
 	// value of wait because any previous waiters are already in the list
 	// or will notice that they have already been notified when trying to
 	// add themselves to the list.
 	atomic.Store(&l.notify, l.wait.Load())
 	unlock(&l.lock)
-
-	// Gecko through the local list and ready all waiters.
-	for wg != nil {
-		next := wg.next
-		wg.next = nil
-		if wg.g.bubble != nil && getg().bubble != wg.g.bubble {
-			println("semaphore wake of synctest goroutine", wg.g.goid, "from outside bubble")
+	// Go through the local list and ready all waiters.
+	for (wg != null) {
+		var next = wg.next
+		wg.next = null
+		if (wg.g.bubble != null && getg().bubble != wg.g.bubble) {
+			// Migration note: println builtin expanded to printlock/print* (see coro.gk).
+			printlock()
+			printstring("semaphore wake of synctest goroutine")
+			printsp()
+			printuint(wg.g.goid)
+			printsp()
+			printstring("from outside bubble")
+			printnl()
+			printunlock()
 			fatal("semaphore wake of synctest goroutine from outside bubble")
 		}
 		readyWithTime(wg, 4)
@@ -665,25 +684,22 @@ func notifyListNotifyAll(l *notifyList) {
 // notifyListNotifyOne notifies one entry in the list.
 //
 //go:linkname notifyListNotifyOne sync.runtime_notifyListNotifyOne
-func notifyListNotifyOne(l *notifyList) {
+
+func notifyListNotifyOne(l: *NotifyList) {
 	// Fast-path: if there are no new waiters since the last notification
 	// we don't need to acquire the lock at all.
-	if l.wait.Load() == atomic.Load(&l.notify) {
+	if (l.wait.Load() == atomic.Load(&l.notify)) {
 		return
 	}
-
 	lockWithRank(&l.lock, lockRankNotifyList)
-
 	// Re-check under the lock if we need to do anything.
-	t := l.notify
-	if t == l.wait.Load() {
+	var t = l.notify
+	if (t == l.wait.Load()) {
 		unlock(&l.lock)
 		return
 	}
-
 	// Update the next notify ticket number.
 	atomic.Store(&l.notify, t+1)
-
 	// Try to find the g that needs to be notified.
 	// If it hasn't made it to the list yet we won't find it,
 	// but it won't park itself once it sees the new notify number.
@@ -697,21 +713,31 @@ func notifyListNotifyOne(l *notifyList) {
 	// be too long. This applies even when the g is missing:
 	// it hasn't yet gotten to sleep and has lost the race to
 	// the (few) other g's that we find on the list.
-	for p, wg := (*waitingG)(nil), l.head; wg != nil; p, wg = wg, wg.next {
-		if wg.ticket == t {
-			n := wg.next
-			if p != nil {
+	var p = (*WaitingG)(null)
+	var wg = l.head
+	for (; wg != null; p, wg = wg, wg.next) {
+		if (wg.ticket == t) {
+			var n = wg.next
+			if (p != null) {
 				p.next = n
 			} else {
 				l.head = n
 			}
-			if n == nil {
+			if (n == null) {
 				l.tail = p
 			}
 			unlock(&l.lock)
-			wg.next = nil
-			if wg.g.bubble != nil && getg().bubble != wg.g.bubble {
-				println("semaphore wake of synctest goroutine", wg.g.goid, "from outside bubble")
+			wg.next = null
+			if (wg.g.bubble != null && getg().bubble != wg.g.bubble) {
+				// Migration note: println builtin expanded to printlock/print* (see coro.gk).
+				printlock()
+				printstring("semaphore wake of synctest goroutine")
+				printsp()
+				printuint(wg.g.goid)
+				printsp()
+				printstring("from outside bubble")
+				printnl()
+				printunlock()
 				fatal("semaphore wake of synctest goroutine from outside bubble")
 			}
 			readyWithTime(wg, 4)
@@ -722,14 +748,22 @@ func notifyListNotifyOne(l *notifyList) {
 }
 
 //go:linkname notifyListCheck sync.runtime_notifyListCheck
-func notifyListCheck(sz uintptr) {
-	if sz != unsafe.Sizeof(notifyList{}) {
-		print("runtime: bad notifyList size - sync=", sz, " runtime=", unsafe.Sizeof(notifyList{}), "\n")
-		throw("bad notifyList size")
+
+func notifyListCheck(sz: uintptr) {
+	if (sz != unsafe.Sizeof(NotifyList{})) {
+		printlock()
+		printstring("runtime: bad notifyList size - sync=")
+		printuint(uint64(sz))
+		printstring(" runtime=")
+		printuint(uint64(unsafe.Sizeof(NotifyList{})))
+		printstring("\n")
+		printunlock()
+		throwRuntime("bad notifyList size")
 	}
 }
 
 //go:linkname internal_sync_nanotime internal/sync.runtime_nanotime
-func internal_sync_nanotime() int64 {
+
+func internal_sync_nanotime(): int64 {
 	return nanotime()
 }

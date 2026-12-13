@@ -84,55 +84,69 @@
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/gkarch"
-	"internal/gkexperiment"
-	"internal/runtime/sys"
-	"unsafe"
-)
+// Migration note: drift ported from the shipped goroot:
+// runtimecgopurego experiment, lockOSThread around cgoSyscall,
+// systemstack around cgoGetStackBound, cgoCtxt as *[]uintptr.
+
+import abi from "internal/abi"
+import goarch from "internal/goarch"
+import goexperiment from "internal/goexperiment"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
 // Addresses collected in a cgo backtrace when crashing.
 // Length must match arg.Max in x_cgo_callers in runtime/cgo/gcc_traceback.c.
-type cgoCallers [32]uintptr
+// Migration note: defined type name is PascalCase; it lowers
+// to the unexported cgoCallers type.
+type CgoCallers ([32]uintptr)
 
 // argset matches runtime/cgo/linux_syscall.c:argset_t
-type argset struct {
-	args   unsafe.Pointer
-	retval uintptr
+
+// Migration note: shape name is PascalCase; it lowers to
+// the unexported argset type. Layout is unchanged.
+
+interface Argset {
+	args: unsafe.Pointer
+	retval: uintptr
 }
 
 // cgoSyscall is populated by runtime/cgo on platforms where libc setxid
 // syscall wrappers are implemented in Gecko.
 //
 //go:linknamestd cgoSyscall
-var cgoSyscall func(fn unsafe.Pointer, a0, a1, a2 uintptr) uintptr
+var cgoSyscall: func(fn: unsafe.Pointer, a0: uintptr, a1: uintptr, a2: uintptr): uintptr
 
 // wrapper for syscall package to call cgocall for libc (cgo) calls.
 //
 //go:linkname syscall_cgocaller syscall.cgocaller
 //go:nosplit
 //go:uintptrescapes
-func syscall_cgocaller(fn unsafe.Pointer, args ...uintptr) uintptr {
-	if gkexperiment.CgoBindings && cgoSyscall != nil {
-		var a0, a1, a2 uintptr
-		if len(args) > 0 {
+
+func syscall_cgocaller(fn: unsafe.Pointer, args: ...uintptr): uintptr {
+	if (goexperiment.RuntimeCgoPurego && cgoSyscall != null) {
+		var a0: uintptr
+		var a1: uintptr
+		var a2: uintptr
+		if (len(args) > 0) {
 			a0 = args[0]
 		}
-		if len(args) > 1 {
+		if (len(args) > 1) {
 			a1 = args[1]
 		}
-		if len(args) > 2 {
+		if (len(args) > 2) {
 			a2 = args[2]
 		}
-		return cgoSyscall(noescape(fn), a0, a1, a2)
+		lockOSThread()
+		var r = cgoSyscall(noescape(fn), a0, a1, a2)
+		unlockOSThread()
+		return r
 	}
-	as := argset{args: unsafe.Pointer(&args[0])}
+	var as = Argset{args: unsafe.Pointer(&args[0])}
 	cgocall(fn, unsafe.Pointer(&as))
 	return as.retval
 }
 
-var ncgocall uint64 // number of cgo calls in total for dead m
+var ncgocall: uint64 // number of cgo calls in total for dead m
 
 // Call from Gecko to C.
 //
@@ -150,25 +164,21 @@ var ncgocall uint64 // number of cgo calls in total for dead m
 //
 //go:linkname cgocall
 //go:nosplit
-func cgocall(fn, arg unsafe.Pointer) int32 {
-	if !iscgo && GKOS != "solaris" && GKOS != "illumos" && GKOS != "windows" {
-		throw("cgocall unavailable")
-	}
 
-	if fn == nil {
-		throw("cgocall nil")
+func cgocall(fn: unsafe.Pointer, arg: unsafe.Pointer): int32 {
+	if (!iscgo && GOOS != "solaris" && GOOS != "illumos" && GOOS != "windows") {
+		throwRuntime("cgocall unavailable")
 	}
-
-	if raceenabled {
+	if (fn == null) {
+		throwRuntime("cgocall nil")
+	}
+	if (raceenabled) {
 		racereleasemerge(unsafe.Pointer(&racecgosync))
 	}
-
-	mp := getg().m
+	var mp = getg().m
 	mp.ncgocall++
-
 	// Reset traceback.
 	mp.cgoCallers[0] = 0
-
 	// Announce we are entering a system call
 	// so that the scheduler knows to create another
 	// M to run goroutines while we are in the
@@ -183,7 +193,7 @@ func cgocall(fn, arg unsafe.Pointer) int32 {
 	// "system call", run the Gecko code (which may grow the stack),
 	// and then re-enter the "system call" reusing the PC and SP
 	// saved by entersyscall here.
-	if GKOS == "windows" && mp.syncIOWorker && sched.npidle.Load() == 0 {
+	if (GOOS == "windows" && mp.syncIOWorker && sched.npidle.Load() == 0) {
 		// Synchronous pipe I/O may need a peer goroutine to make progress.
 		// If no other P is idle, release ours now instead of waiting for
 		// sysmon to retake it. Otherwise, let a short call keep its P.
@@ -191,7 +201,6 @@ func cgocall(fn, arg unsafe.Pointer) int32 {
 	} else {
 		entersyscall()
 	}
-
 	mp.incgo = true
 	// We use ncgo as a check during execution tracing for whether there is
 	// any C on the call stack, which there will be after this point. If
@@ -200,40 +209,32 @@ func cgocall(fn, arg unsafe.Pointer) int32 {
 	// on a stack, so it's preferable to update it here, after we emit a
 	// trace event in entersyscall above.
 	mp.ncgo++
-
-	errno := asmcgocall(fn, arg)
-
+	var errno = asmcgocall(fn, arg)
 	// Update accounting before exitsyscall because exitsyscall may
 	// reschedule us on to a different M.
 	mp.incgo = false
 	mp.ncgo--
-
 	// After exitsyscall we can be rescheduled on a different M,
 	// so we need to restore the original M's winsyscall.
-	winsyscall := mp.winsyscall
-
+	var winsyscall = mp.winsyscall
 	exitsyscall()
-
 	getg().m.winsyscall = winsyscall
-
 	// Note that raceacquire must be called only after exitsyscall has
 	// wired this M to a P.
-	if raceenabled {
+	if (raceenabled) {
 		raceacquire(unsafe.Pointer(&racecgosync))
 	}
-
-	if sys.DITSupported {
+	if (sys.DITSupported) {
 		// C code may have enabled or disabled DIT on this thread, restore
 		// our state to the expected one.
-		ditEnabled := sys.DITEnabled()
-		gp := getg()
-		if !gp.ditWanted && ditEnabled {
+		var ditEnabled = sys.DITEnabled()
+		var gp = getg()
+		if (!gp.ditWanted && ditEnabled) {
 			sys.DisableDIT()
-		} else if gp.ditWanted && !ditEnabled {
+		} else if (gp.ditWanted && !ditEnabled) {
 			sys.EnableDIT()
 		}
 	}
-
 	// From the garbage collector's perspective, time can move
 	// backwards in the sequence above. If there's a callback into
 	// Gecko code, GC will see this function at the call to
@@ -247,7 +248,6 @@ func cgocall(fn, arg unsafe.Pointer) int32 {
 	KeepAlive(fn)
 	KeepAlive(arg)
 	KeepAlive(mp)
-
 	return errno
 }
 
@@ -257,25 +257,23 @@ func cgocall(fn, arg unsafe.Pointer) int32 {
 // the M.
 //
 //go:nosplit
-func callbackUpdateSystemStack(mp *m, sp uintptr, signal bool) {
-	g0 := mp.g0
 
-	if !mp.isextra {
+func callbackUpdateSystemStack(mp: *M, sp: uintptr, signal: boolean) {
+	var g0 = mp.g0
+	if (!mp.isextra) {
 		// We allocated the stack for standard Ms. Don't replace the
 		// stack bounds with estimated ones when we already initialized
 		// with the exact ones.
 		return
 	}
-
-	inBound := sp > g0.stack.lo && sp <= g0.stack.hi
-	if inBound && mp.g0StackAccurate {
+	var inBound = sp > g0.stack.lo && sp <= g0.stack.hi
+	if (inBound && mp.g0StackAccurate) {
 		// This M has called into Gecko before and has the stack bounds
 		// initialized. We have the accurate stack bounds, and the SP
 		// is in bounds. We expect it continues to run within the same
 		// bounds.
 		return
 	}
-
 	// We don't have an accurate stack bounds (either it never calls
 	// into Gecko before, or we couldn't get the accurate bounds), or the
 	// current SP is not within the previous bounds (the stack may have
@@ -289,7 +287,6 @@ func callbackUpdateSystemStack(mp *m, sp uintptr, signal bool) {
 	// our dummy bounds. If we failed to update in that case, we could find
 	// ourselves seemingly called near the bottom of the stack bounds, where
 	// we quickly run out of space.
-
 	// Set the stack bounds to match the current stack. If we don't
 	// actually know how big the stack is, like we don't know how big any
 	// scheduling stack is, but we assume there's at least 32 kB. If we
@@ -300,15 +297,17 @@ func callbackUpdateSystemStack(mp *m, sp uintptr, signal bool) {
 	g0.stackguard0 = g0.stack.lo + stackGuard
 	g0.stackguard1 = g0.stackguard0
 	mp.g0StackAccurate = false
-	if !signal && ((gkexperiment.CgoBindings && cgoGetStackBound != nil) || _cgo_getstackbound != nil) {
+	if (!signal && ((goexperiment.RuntimeCgoPurego && cgoGetStackBound != null) || _cgo_getstackbound != null)) {
 		// Don't adjust if called from the signal handler.
 		// We are on the signal stack, not the pthread stack.
 		// (We could get the stack bounds from sigaltstack, but
 		// we're getting out of the signal handler very soon
 		// anyway. Not worth it.)
-		var bounds [2]uintptr
-		if gkexperiment.CgoBindings && cgoGetStackBound != nil {
-			bounds[0], bounds[1] = cgoGetStackBound()
+		var bounds: [2]uintptr
+		if (goexperiment.RuntimeCgoPurego && cgoGetStackBound != null) {
+			systemstack(func() {
+				bounds[0], bounds[1] = cgoGetStackBound()
+			})
 		} else {
 			asmcgocall(_cgo_getstackbound, unsafe.Pointer(&bounds))
 		}
@@ -320,7 +319,7 @@ func callbackUpdateSystemStack(mp *m, sp uintptr, signal bool) {
 		// Don't use these bounds if they don't contain SP. Perhaps we
 		// were called by something not using the standard thread
 		// stack.
-		if bounds[0] != 0 && sp > bounds[0] && sp <= bounds[1] {
+		if (bounds[0] != 0 && sp > bounds[0] && sp <= bounds[1]) {
 			g0.stack.lo = bounds[0]
 			g0.stack.hi = bounds[1]
 			g0.stackguard0 = g0.stack.lo + stackGuard
@@ -333,31 +332,33 @@ func callbackUpdateSystemStack(mp *m, sp uintptr, signal bool) {
 // Call from C back to Gecko. fn must point to an ABIInternal Gecko entry-point.
 //
 //go:nosplit
-func cgocallbackg(fn, frame unsafe.Pointer, ctxt uintptr) {
-	gp := getg()
-	if gp != gp.m.curg {
-		println("runtime: bad g in cgocallback")
+
+func cgocallbackg(fn: unsafe.Pointer, frame: unsafe.Pointer, ctxt: uintptr) {
+	var gp = getg()
+	if (gp != gp.m.curg) {
+		// Migration note: the print builtin would inject fmt/os into
+		// the runtime, so this is the printlock/print* sequence it
+		// lowers to.
+		printlock()
+		printstring("runtime: bad g in cgocallback")
+		printnl()
+		printunlock()
 		exit(2)
 	}
-
-	sp := gp.m.g0.sched.sp // system sp saved by cgocallback.
-	oldStack := gp.m.g0.stack
-	oldAccurate := gp.m.g0StackAccurate
+	var sp = gp.m.g0.sched.sp // system sp saved by cgocallback.
+	var oldStack = gp.m.g0.stack
+	var oldAccurate = gp.m.g0StackAccurate
 	callbackUpdateSystemStack(gp.m, sp, false)
-
 	// The call from C is on gp.m's g0 stack, so we must ensure
 	// that we stay on that M. We have to do this before calling
 	// exitsyscall, since it would otherwise be free to move us to
 	// a different M. The call to unlockOSThread is in this function
 	// after cgocallbackg1, or in the case of panicking, in unwindm.
 	lockOSThread()
-
-	checkm := gp.m
-
+	var checkm = gp.m
 	// Save current syscall parameters, so m.winsyscall can be
 	// used again if callback decide to make syscall.
-	winsyscall := gp.m.winsyscall
-
+	var winsyscall = gp.m.winsyscall
 	// entersyscall saves the caller's SP to allow the GC to trace the Gecko
 	// stack. However, since we're returning to an earlier stack frame and
 	// need to pair with the entersyscall() call made by cgocall, we must
@@ -367,42 +368,34 @@ func cgocallbackg(fn, frame unsafe.Pointer, ctxt uintptr) {
 	// When we call into Gecko, the stack is free to be moved. If these locals
 	// aren't visible in the stack maps, they won't get updated properly,
 	// and will end up being stale when restored by reentersyscall.
-	savedsp := unsafe.Pointer(gp.syscallsp)
-	savedpc := gp.syscallpc
-	savedbp := unsafe.Pointer(gp.syscallbp)
+	var savedsp = unsafe.Pointer(gp.syscallsp)
+	var savedpc = gp.syscallpc
+	var savedbp = unsafe.Pointer(gp.syscallbp)
 	exitsyscall() // coming out of cgo call
 	gp.m.incgo = false
-	if gp.m.isextra {
+	if (gp.m.isextra) {
 		gp.m.isExtraInC = false
 	}
-
-	if gp.nocgocallback {
+	if (gp.nocgocallback) {
 		panic("runtime: function marked with #cgo nocallback called back into Gecko")
 	}
-
 	cgocallbackg1(fn, frame, ctxt)
-
 	// At this point we're about to call unlockOSThread.
 	// The following code must not change to a different m.
 	// This is enforced by checking incgo in the schedule function.
 	gp.m.incgo = true
 	unlockOSThread()
-
-	if gp.m.isextra && gp.m.ncgo == 0 {
+	if (gp.m.isextra && gp.m.ncgo == 0) {
 		// There are no active cgocalls above this frame (ncgo == 0),
 		// thus there can't be more Gecko frames above this frame.
 		gp.m.isExtraInC = true
 	}
-
-	if gp.m != checkm {
-		throw("m changed unexpectedly in cgocallbackg")
+	if (gp.m != checkm) {
+		throwRuntime("m changed unexpectedly in cgocallbackg")
 	}
-
 	// going back to cgo call
 	reentersyscall(savedpc, uintptr(savedsp), uintptr(savedbp))
-
 	gp.m.winsyscall = winsyscall
-
 	// Restore the old g0 stack bounds
 	gp.m.g0.stack = oldStack
 	gp.m.g0.stackguard0 = oldStack.lo + stackGuard
@@ -410,36 +403,55 @@ func cgocallbackg(fn, frame unsafe.Pointer, ctxt uintptr) {
 	gp.m.g0StackAccurate = oldAccurate
 }
 
-func cgocallbackg1(fn, frame unsafe.Pointer, ctxt uintptr) {
-	gp := getg()
+// Migration note: drift ported from the shipped goroot:
+// gp.cgoCtxt is now a *[]uintptr allocated on first use, and
+// cgoCtxtTop is new. The G shape must match.
+// cgoCtxtTop returns the index of the innermost cgo traceback context
+// of gp, or -1 if gp has none.
+//
+//go:nosplit
 
-	if gp.m.needextram || extraMWaiters.Load() > 0 {
+func (gp: *G) cgoCtxtTop(): int {
+	var c = gp.cgoCtxt
+	if (c == null) {
+		return -1
+	}
+	return len(*c) - 1
+}
+
+func cgocallbackg1(fn: unsafe.Pointer, frame: unsafe.Pointer, ctxt: uintptr) {
+	var gp = getg()
+	if (gp.m.needextram || extraMWaiters.Load() > 0) {
 		gp.m.needextram = false
 		systemstack(newextram)
 	}
-
-	if ctxt != 0 {
-		s := append(gp.cgoCtxt, ctxt)
-
-		// Now we need to set gp.cgoCtxt = s, but we could get
+	if (ctxt != 0) {
+		var c = gp.cgoCtxt
+		if (c == null) {
+			// Few goroutines ever have a cgo traceback context,
+			// so the slice is allocated on first use and kept
+			// when the g is reused.
+			c = new([]uintptr)
+			gp.cgoCtxt = c
+		}
+		var s = append(*c, ctxt)
+		// Now we need to set *gp.cgoCtxt = s, but we could get
 		// a SIGPROF signal while manipulating the slice, and
 		// the SIGPROF handler could pick up gp.cgoCtxt while
 		// tracing up the stack. We need to ensure that the
 		// handler always sees a valid slice, so set the
 		// values in an order such that it always does.
-		p := (*slice)(unsafe.Pointer(&gp.cgoCtxt))
+		var p = (*Slice)(unsafe.Pointer(c))
 		atomicstorep(unsafe.Pointer(&p.array), unsafe.Pointer(&s[0]))
 		p.cap = cap(s)
 		p.len = len(s)
-
-		defer func(gp *g) {
+		defer func(c: *[]uintptr) {
 			// Decrease the length of the slice by one, safely.
-			p := (*slice)(unsafe.Pointer(&gp.cgoCtxt))
+			var p = (*Slice)(unsafe.Pointer(c))
 			p.len--
-		}(gp)
+		}(c)
 	}
-
-	if gp.m.ncgo == 0 {
+	if (gp.m.ncgo == 0) {
 		// The C call to Gecko came from a thread not currently running
 		// any Gecko. In the case of -buildmode=c-archive or c-shared,
 		// this call may be coming in before package initialization
@@ -450,87 +462,78 @@ func cgocallbackg1(fn, frame unsafe.Pointer, ctxt uintptr) {
 		//
 		// In race mode, skip the optimization and always use the
 		// channel, which has the race instrumentation.
-		if raceenabled || !mainInitDone.Load() {
-			<-mainInitDoneChan
+		if (raceenabled || !mainInitDone.Load()) {
+			var _ = <-mainInitDoneChan
 		}
 	}
-
 	// Check whether the profiler needs to be turned on or off; this route to
 	// run Gecko code does not use runtime.execute, so bypasses the check there.
-	hz := sched.profilehz
-	if gp.m.profilehz != hz {
+	var hz = sched.profilehz
+	if (gp.m.profilehz != hz) {
 		setThreadCPUProfiler(hz)
 	}
-
 	// Add entry to defer stack in case of panic.
-	restore := true
+	var restore = true
 	defer unwindm(&restore)
-
-	var ditStateM, ditStateG bool
-	if debug.dataindependenttiming == 1 && gp.m.isextra {
+	var ditStateM: boolean
+	var ditStateG: boolean
+	if (debug.dataindependenttiming == 1 && gp.m.isextra) {
 		// We only need to enable DIT for threads that were created by C, as it
 		// should already by enabled on threads that were created by Gecko.
 		ditStateM = sys.EnableDIT()
-	} else if sys.DITSupported && debug.dataindependenttiming != 1 {
+	} else if (sys.DITSupported && debug.dataindependenttiming != 1) {
 		// C code may have enabled or disabled DIT on this thread. Set the flag
 		// on the M and G accordingly, saving their previous state to restore
 		// on return from the callback.
 		ditStateM, ditStateG = gp.m.ditEnabled, gp.ditWanted
-		ditEnabled := sys.DITEnabled()
+		var ditEnabled = sys.DITEnabled()
 		gp.ditWanted = ditEnabled
 		gp.m.ditEnabled = ditEnabled
 	}
-
-	if raceenabled {
+	if (raceenabled) {
 		raceacquire(unsafe.Pointer(&racecgosync))
 	}
-
 	// Invoke callback. This function is generated by cmd/cgo and
 	// will unpack the argument frame and call the Gecko function.
-	var cb func(frame unsafe.Pointer)
-	cbFV := funcval{uintptr(fn)}
-	*(*unsafe.Pointer)(unsafe.Pointer(&cb)) = noescape(unsafe.Pointer(&cbFV))
+	var cb: func(frame: unsafe.Pointer)
+	var cbFV = Funcval{uintptr(fn)}
+	(*(*unsafe.Pointer)(unsafe.Pointer(&cb))) = noescape(unsafe.Pointer(&cbFV))
 	cb(frame)
-
-	if raceenabled {
+	if (raceenabled) {
 		racereleasemerge(unsafe.Pointer(&racecgosync))
 	}
-
-	if debug.dataindependenttiming == 1 && !ditStateM {
+	if (debug.dataindependenttiming == 1 && !ditStateM) {
 		// Only unset DIT if it wasn't already enabled when cgocallback was called.
 		sys.DisableDIT()
-	} else if sys.DITSupported && debug.dataindependenttiming != 1 {
+	} else if (sys.DITSupported && debug.dataindependenttiming != 1) {
 		// Restore DIT state on M and G.
 		gp.ditWanted = ditStateG
 		gp.m.ditEnabled = ditStateM
-		if !ditStateM {
+		if (!ditStateM) {
 			sys.DisableDIT()
 		}
 	}
-
 	// Do not unwind m->g0->sched.sp.
 	// Our caller, cgocallback, will do that.
 	restore = false
 }
 
-func unwindm(restore *bool) {
-	if *restore {
+func unwindm(restore: *boolean) {
+	if (*restore) {
 		// Restore sp saved by cgocallback during
 		// unwind of g's stack (see comment at top of file).
-		mp := acquirem()
-		sched := &mp.g0.sched
+		var mp = acquirem()
+		var sched = &mp.g0.sched
 		sched.sp = *(*uintptr)(unsafe.Pointer(sched.sp + alignUp(sys.MinFrameSize, sys.StackAlign)))
-
 		// Do the accounting that cgocall will not have a chance to do
 		// during an unwind.
 		//
 		// In the case where a Gecko call originates from C, ncgo is 0
 		// and there is no matching cgocall to end.
-		if mp.ncgo > 0 {
+		if (mp.ncgo > 0) {
 			mp.incgo = false
 			mp.ncgo--
 		}
-
 		// Undo the call to lockOSThread in cgocallbackg, only on the
 		// panicking path. In normal return case cgocallbackg will call
 		// unlockOSThread, ensuring no preemption point after the unlock.
@@ -538,22 +541,23 @@ func unwindm(restore *bool) {
 		// panicking out of the callback and unwinding the g0 stack,
 		// instead of reentering cgo (which requires the same thread).
 		unlockOSThread()
-
 		releasem(mp)
 	}
 }
 
 // called from assembly.
+
 func badcgocallback() {
-	throw("misaligned stack in cgocallback")
+	throwRuntime("misaligned stack in cgocallback")
 }
 
 // called from (incomplete) assembly.
+
 func cgounimpl() {
-	throw("cgo not implemented")
+	throwRuntime("cgo not implemented")
 }
 
-var racecgosync uint64 // represents possible synchronization in C code
+var racecgosync: uint64 // represents possible synchronization in C code
 
 // Pointer checking for cgo code.
 
@@ -587,67 +591,72 @@ var racecgosync uint64 // represents possible synchronization in C code
 
 // cgoCheckPointer checks if the argument contains a Gecko pointer that
 // points to an unpinned Gecko pointer, and panics if it does.
-func cgoCheckPointer(ptr any, arg any) {
-	if !gkexperiment.CgoCheck2 && debug.cgocheck == 0 {
+
+func cgoCheckPointer(ptr: any, arg: any) {
+	if (!goexperiment.CgoCheck2 && debug.cgocheck == 0) {
 		return
 	}
-
-	ep := efaceOf(&ptr)
-	t := ep._type
-
-	top := true
-	if arg != nil && (t.Kind() == abi.Pointer || t.Kind() == abi.UnsafePointer) {
-		p := ep.data
-		if !t.IsDirectIface() {
+	var ep = efaceOf(&ptr)
+	var t = ep._type
+	var top = true
+	if (arg != null && (t.Kind() == abi.Pointer || t.Kind() == abi.UnsafePointer)) {
+		var p = ep.data
+		if (!t.IsDirectIface()) {
 			p = *(*unsafe.Pointer)(p)
 		}
-		if p == nil || !cgoIsGoPointer(p) {
+		if (p == null || !cgoIsGoPointer(p)) {
 			return
 		}
-		aep := efaceOf(&arg)
-		switch aep._type.Kind() {
-		case abi.Bool:
-			if t.Kind() == abi.UnsafePointer {
+		var aep = efaceOf(&arg)
+		switch (aep._type.Kind()) {
+		case abi.Bool: {
+			if (t.Kind() == abi.UnsafePointer) {
 				// We don't know the type of the element.
 				break
 			}
-			pt := (*ptrtype)(unsafe.Pointer(t))
+			var pt = (*ptrtype)(unsafe.Pointer(t))
 			cgoCheckArg(pt.Elem, p, true, false, cgoCheckPointerFail)
 			return
-		case abi.Slice:
+		}
+		case abi.Slice: {
 			// Check the slice rather than the pointer.
 			ep = aep
 			t = ep._type
-		case abi.Array:
+		}
+		case abi.Array: {
 			// Check the array rather than the pointer.
 			// Pass top as false since we have a pointer
 			// to the array.
 			ep = aep
 			t = ep._type
 			top = false
-		case abi.Pointer:
+		}
+		case abi.Pointer: {
 			// The Gecko code is indexing into a pointer to an array,
 			// and we have been passed the pointer-to-array.
 			// Check the array rather than the pointer.
-			pt := (*abi.PtrType)(unsafe.Pointer(aep._type))
+			var pt = (*abi.PtrType)(unsafe.Pointer(aep._type))
 			t = pt.Elem
-			if t.Kind() != abi.Array {
-				throw("can't happen")
+			if (t.Kind() != abi.Array) {
+				throwRuntime("can't happen")
 			}
 			ep = aep
 			top = false
-		default:
-			throw("can't happen")
+		}
+		default: {
+			throwRuntime("can't happen")
+		}
 		}
 	}
-
 	cgoCheckArg(t, ep.data, !t.IsDirectIface(), top, cgoCheckPointerFail)
 }
 
-type cgoErrorMsg int
+// Migration note: defined type name is PascalCase; it lowers
+// to the unexported cgoErrorMsg type.
+type CgoErrorMsg (int)
 
 const (
-	cgoCheckPointerFail cgoErrorMsg = iota
+	cgoCheckPointerFail: CgoErrorMsg = iota
 	cgoResultFail
 )
 
@@ -656,116 +665,126 @@ const (
 // itself, depending on indir. The top parameter is whether we are at the top
 // level, where Gecko pointers are allowed. Gecko pointers to pinned objects are
 // allowed as long as they don't reference other unpinned pointers.
-func cgoCheckArg(t *_type, p unsafe.Pointer, indir, top bool, msg cgoErrorMsg) {
-	if !t.Pointers() || p == nil {
+
+func cgoCheckArg(t: *_type, p: unsafe.Pointer, indir: boolean, top: boolean, msg: CgoErrorMsg) {
+	if (!t.Pointers() || p == null) {
 		// If the type has no pointers there is nothing to do.
 		return
 	}
-
-	switch t.Kind() {
-	default:
-		throw("can't happen")
-	case abi.Array:
-		at := (*arraytype)(unsafe.Pointer(t))
-		if !indir {
-			if at.Len != 1 {
-				throw("can't happen")
+	switch (t.Kind()) {
+	default: {
+		throwRuntime("can't happen")
+	}
+	case abi.Array: {
+		var at = (*arraytype)(unsafe.Pointer(t))
+		if (!indir) {
+			if (at.Len != 1) {
+				throwRuntime("can't happen")
 			}
 			cgoCheckArg(at.Elem, p, !at.Elem.IsDirectIface(), top, msg)
 			return
 		}
-		for i := uintptr(0); i < at.Len; i++ {
+		var i = uintptr(0)
+		for (i = uintptr(0); i < at.Len; i++) {
 			cgoCheckArg(at.Elem, p, true, top, msg)
 			p = add(p, at.Elem.Size_)
 		}
-	case abi.Chan, abi.Map:
+	}
+	case abi.Chan, abi.Map: {
 		// These types contain internal pointers that will
 		// always be allocated in the Gecko heap. It's never OK
 		// to pass them to C.
 		panic(cgoFormatErr(msg, t.Kind()))
-	case abi.Func:
-		if indir {
+	}
+	case abi.Func: {
+		if (indir) {
 			p = *(*unsafe.Pointer)(p)
 		}
-		if !cgoIsGoPointer(p) {
+		if (!cgoIsGoPointer(p)) {
 			return
 		}
 		panic(cgoFormatErr(msg, t.Kind()))
-	case abi.Interface:
-		it := *(**_type)(p)
-		if it == nil {
+	}
+	case abi.Interface: {
+		var it = *(**_type)(p)
+		if (it == null) {
 			return
 		}
 		// A type known at compile time is OK since it's
 		// constant. A type not known at compile time will be
 		// in the heap and will not be OK.
-		if inheap(uintptr(unsafe.Pointer(it))) {
+		if (inheap(uintptr(unsafe.Pointer(it)))) {
 			panic(cgoFormatErr(msg, t.Kind()))
 		}
-		p = *(*unsafe.Pointer)(add(p, gkarch.PtrSize))
-		if !cgoIsGoPointer(p) {
+		p = *(*unsafe.Pointer)(add(p, goarch.PtrSize))
+		if (!cgoIsGoPointer(p)) {
 			return
 		}
-		if !top && !isPinned(p) {
+		if (!top && !isPinned(p)) {
 			panic(cgoFormatErr(msg, t.Kind()))
 		}
 		cgoCheckArg(it, p, !it.IsDirectIface(), false, msg)
-	case abi.Slice:
-		st := (*slicetype)(unsafe.Pointer(t))
-		s := (*slice)(p)
+	}
+	case abi.Slice: {
+		var st = (*slicetype)(unsafe.Pointer(t))
+		var s = (*Slice)(p)
 		p = s.array
-		if p == nil || !cgoIsGoPointer(p) {
+		if (p == null || !cgoIsGoPointer(p)) {
 			return
 		}
-		if !top && !isPinned(p) {
+		if (!top && !isPinned(p)) {
 			panic(cgoFormatErr(msg, t.Kind()))
 		}
-		if !st.Elem.Pointers() {
+		if (!st.Elem.Pointers()) {
 			return
 		}
-		for i := 0; i < s.cap; i++ {
+		var i = 0
+		for (i = 0; i < s.cap; i++) {
 			cgoCheckArg(st.Elem, p, true, false, msg)
 			p = add(p, st.Elem.Size_)
 		}
-	case abi.String:
-		ss := (*stringStruct)(p)
-		if !cgoIsGoPointer(ss.str) {
+	}
+	case abi.String: {
+		var ss = (*StringStruct)(p)
+		if (!cgoIsGoPointer(ss.str)) {
 			return
 		}
-		if !top && !isPinned(ss.str) {
+		if (!top && !isPinned(ss.str)) {
 			panic(cgoFormatErr(msg, t.Kind()))
 		}
-	case abi.Struct:
-		st := (*structtype)(unsafe.Pointer(t))
-		if !indir {
-			if len(st.Fields) != 1 {
-				throw("can't happen")
+	}
+	case abi.Struct: {
+		var st = (*structtype)(unsafe.Pointer(t))
+		if (!indir) {
+			if (len(st.Fields) != 1) {
+				throwRuntime("can't happen")
 			}
 			cgoCheckArg(st.Fields[0].Typ, p, !st.Fields[0].Typ.IsDirectIface(), top, msg)
 			return
 		}
-		for _, f := range st.Fields {
-			if !f.Typ.Pointers() {
+		var f: abi.StructField
+		for (_, f = range st.Fields) {
+			if (!f.Typ.Pointers()) {
 				continue
 			}
 			cgoCheckArg(f.Typ, add(p, f.Offset), true, top, msg)
 		}
-	case abi.Pointer, abi.UnsafePointer:
-		if indir {
+	}
+	case abi.Pointer, abi.UnsafePointer: {
+		if (indir) {
 			p = *(*unsafe.Pointer)(p)
-			if p == nil {
+			if (p == null) {
 				return
 			}
 		}
-
-		if !cgoIsGoPointer(p) {
+		if (!cgoIsGoPointer(p)) {
 			return
 		}
-		if !top && !isPinned(p) {
+		if (!top && !isPinned(p)) {
 			panic(cgoFormatErr(msg, t.Kind()))
 		}
-
 		cgoCheckUnknownPointer(p, msg)
+	}
 	}
 }
 
@@ -773,29 +792,31 @@ func cgoCheckArg(t *_type, p unsafe.Pointer, indir, top bool, msg cgoErrorMsg) {
 // memory. It checks whether that Gecko memory contains any other
 // pointer into unpinned Gecko memory. If it does, we panic.
 // The return values are unused but useful to see in panic tracebacks.
-func cgoCheckUnknownPointer(p unsafe.Pointer, msg cgoErrorMsg) (base, i uintptr) {
-	if inheap(uintptr(p)) {
-		b, span, _ := findObject(uintptr(p), 0, 0)
+
+func cgoCheckUnknownPointer(p: unsafe.Pointer, msg: CgoErrorMsg): (base: uintptr, i: uintptr) {
+	if (inheap(uintptr(p))) {
+		var b, span, _ = findObject(uintptr(p), 0, 0)
 		base = b
-		if base == 0 {
+		if (base == 0) {
 			return
 		}
-		tp := span.typePointersOfUnchecked(base)
-		for {
-			var addr uintptr
-			if tp, addr = tp.next(base + span.elemsize); addr == 0 {
+		var tp = span.typePointersOfUnchecked(base)
+		for () {
+			var addr: uintptr
+			tp, addr = tp.next(base + span.elemsize)
+			if (addr == 0) {
 				break
 			}
-			pp := *(*unsafe.Pointer)(unsafe.Pointer(addr))
-			if cgoIsGoPointer(pp) && !isPinned(pp) {
+			var pp = *(*unsafe.Pointer)(unsafe.Pointer(addr))
+			if (cgoIsGoPointer(pp) && !isPinned(pp)) {
 				panic(cgoFormatErr(msg, abi.Pointer))
 			}
 		}
 		return
 	}
-
-	for _, datap := range activeModules() {
-		if cgoInRange(p, datap.data, datap.edata) || cgoInRange(p, datap.bss, datap.ebss) {
+	var datap: *Moduledata
+	for (_, datap = range activeModules()) {
+		if (cgoInRange(p, datap.data, datap.edata) || cgoInRange(p, datap.bss, datap.ebss)) {
 			// We have no way to know the size of the object.
 			// We have to assume that it might contain a pointer.
 			panic(cgoFormatErr(msg, abi.Pointer))
@@ -803,7 +824,6 @@ func cgoCheckUnknownPointer(p unsafe.Pointer, msg cgoErrorMsg) (base, i uintptr)
 		// In the text or noptr sections, we know that the
 		// pointer does not point to a Gecko pointer.
 	}
-
 	return
 }
 
@@ -813,21 +833,20 @@ func cgoCheckUnknownPointer(p unsafe.Pointer, msg cgoErrorMsg) (base, i uintptr)
 //
 //go:nosplit
 //go:nowritebarrierrec
-func cgoIsGoPointer(p unsafe.Pointer) bool {
-	if p == nil {
+
+func cgoIsGoPointer(p: unsafe.Pointer): boolean {
+	if (p == null) {
 		return false
 	}
-
-	if inHeapOrStack(uintptr(p)) {
+	if (inHeapOrStack(uintptr(p))) {
 		return true
 	}
-
-	for _, datap := range activeModules() {
-		if cgoInRange(p, datap.data, datap.edata) || cgoInRange(p, datap.bss, datap.ebss) {
+	var datap: *Moduledata
+	for (_, datap = range activeModules()) {
+		if (cgoInRange(p, datap.data, datap.edata) || cgoInRange(p, datap.bss, datap.ebss)) {
 			return true
 		}
 	}
-
 	return false
 }
 
@@ -835,21 +854,22 @@ func cgoIsGoPointer(p unsafe.Pointer) bool {
 //
 //go:nosplit
 //go:nowritebarrierrec
-func cgoInRange(p unsafe.Pointer, start, end uintptr) bool {
+
+func cgoInRange(p: unsafe.Pointer, start: uintptr, end: uintptr): boolean {
 	return start <= uintptr(p) && uintptr(p) < end
 }
 
 // cgoCheckResult is called to check the result parameter of an
 // exported Gecko function. It panics if the result is or contains any
 // other pointer into unpinned Gecko memory.
-func cgoCheckResult(val any) {
-	if !gkexperiment.CgoCheck2 && debug.cgocheck == 0 {
+
+func cgoCheckResult(val: any) {
+	if (!goexperiment.CgoCheck2 && debug.cgocheck == 0) {
 		return
 	}
-
-	ep := efaceOf(&val)
-	t := ep._type
-	if t == nil {
+	var ep = efaceOf(&val)
+	var t = ep._type
+	if (t == null) {
 		return
 	}
 	cgoCheckArg(t, ep.data, !t.IsDirectIface(), false, cgoResultFail)
@@ -857,69 +877,77 @@ func cgoCheckResult(val any) {
 
 // cgoFormatErr is called by cgoCheckArg and cgoCheckUnknownPointer
 // to format panic error messages.
-func cgoFormatErr(error cgoErrorMsg, kind abi.Kind) errorString {
-	var msg, kindname string
-	var cgoFunction string = "unknown"
-	var offset int
-	var buf [20]byte
 
+func cgoFormatErr(errKind: CgoErrorMsg, kind: abi.Kind): ErrorString {
+	var msg: string
+	var kindname: string
+	var cgoFunction: string = "unknown"
+	var offset: int
+	var buf: [20]byte
 	// We expect one of these abi.Kind from cgoCheckArg
-	switch kind {
-	case abi.Chan:
+	switch (kind) {
+	case abi.Chan: {
 		kindname = "channel"
-	case abi.Func:
+	}
+	case abi.Func: {
 		kindname = "function"
-	case abi.Interface:
+	}
+	case abi.Interface: {
 		kindname = "interface"
-	case abi.Map:
+	}
+	case abi.Map: {
 		kindname = "map"
-	case abi.Pointer:
-		kindname = "pointer"
-	case abi.Slice:
-		kindname = "slice"
-	case abi.String:
-		kindname = "string"
-	case abi.Struct:
-		kindname = "struct"
-	case abi.UnsafePointer:
-		kindname = "unsafe pointer"
-	default:
+	}
+	case abi.Pointer: {
 		kindname = "pointer"
 	}
-
+	case abi.Slice: {
+		kindname = "slice"
+	}
+	case abi.String: {
+		kindname = "string"
+	}
+	case abi.Struct: {
+		kindname = "struct"
+	}
+	case abi.UnsafePointer: {
+		kindname = "unsafe pointer"
+	}
+	default: {
+		kindname = "pointer"
+	}
+	}
 	// The cgo function name might need an offset to be obtained
-	if error == cgoResultFail {
+	if (errKind == cgoResultFail) {
 		offset = 21
 	}
-
 	// Relatively to cgoFormatErr, this is the stack frame:
 	// 0. cgoFormatErr
 	// 1. cgoCheckArg or cgoCheckUnknownPointer
 	// 2. cgoCheckPointer or cgoCheckResult
 	// 3. cgo function
-	pc, path, line, ok := Caller(3)
-	if ok && error == cgoResultFail {
-		function := FuncForPC(pc)
-
-		if function != nil {
+	var pc, path, line, ok = Caller(3)
+	if (ok && errKind == cgoResultFail) {
+		var function = FuncForPC(pc)
+		if (function != null) {
 			// Expected format of cgo function name:
 			// - caller: _cgoexp_3c910ddb72c4_foo
-			if offset > len(function.Name()) {
+			if (offset > len(function.Name())) {
 				cgoFunction = function.Name()
 			} else {
 				cgoFunction = function.Name()[offset:]
 			}
 		}
 	}
-
-	switch error {
-	case cgoResultFail:
+	switch (errKind) {
+	case cgoResultFail: {
 		msg = path + ":" + string(itoa(buf[:], uint64(line)))
 		msg += ": result of Gecko function " + cgoFunction + " called from cgo"
 		msg += " is unpinned Gecko " + kindname + " or points to unpinned Gecko " + kindname
-	case cgoCheckPointerFail:
+	}
+	case cgoCheckPointerFail: {
 		msg += "argument of cgo function has Gecko pointer to unpinned Gecko " + kindname
 	}
-
-	return errorString(msg)
+	}
+	return ErrorString(msg)
 }

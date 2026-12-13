@@ -32,18 +32,16 @@
 // a few cache lines in size and whose metadata is stored the same way (at the
 // end of the span).
 
-//go:build gkexperiment.greenteagc
+//go:build goexperiment.greenteagc
 
 package runtime
 
-import (
-	"internal/gkarch"
-	"internal/runtime/atomic"
-	"internal/runtime/gc"
-	"internal/runtime/gc/scan"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import goarch from "internal/goarch"
+import atomic from "internal/runtime/atomic"
+import gc from "internal/runtime/gc"
+import scan from "internal/runtime/gc/scan"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
 const doubleCheckGreenTea = false
 
@@ -63,11 +61,16 @@ const doubleCheckGreenTea = false
 // object in the span, as well as state for acquiring ownership of
 // the span for queuing. This avoids the need to look at the mspan when
 // scanning.
-type spanInlineMarkBits struct {
-	scans [63]uint8         // scanned bits.
-	owned spanScanOwnership // see the comment on spanScanOwnership.
-	marks [63]uint8         // mark bits.
-	class spanClass
+
+// Migration note: the class field (and the init parameter) is
+// renamed to cls because class is a Gecko keyword; layout is
+// unchanged.
+
+interface SpanInlineMarkBits {
+	scans: [63]uint8 // scanned bits.
+	owned: SpanScanOwnership // see the comment on spanScanOwnership.
+	marks: [63]uint8 // mark bits.
+	cls: SpanClass
 }
 
 // spanScanOwnership indicates whether some thread has acquired
@@ -76,23 +79,24 @@ type spanInlineMarkBits struct {
 // fast-track span scans that only apply to a single mark, skipping
 // the relatively costly merge-and-diff process for scans and marks
 // by allowing one to just set the mark directly.
-type spanScanOwnership uint8
+type SpanScanOwnership (uint8)
 
 const (
-	spanScanUnowned  spanScanOwnership = 0         // Indicates the span is not acquired for scanning.
-	spanScanOneMark                    = 1 << iota // Indicates that only one mark bit is set relative to the scan bits.
-	spanScanManyMark                               // Indicates one or more scan bits may be set relative to the mark bits.
+	spanScanUnowned: SpanScanOwnership = 0 // Indicates the span is not acquired for scanning.
+	spanScanOneMark = 1 << iota // Indicates that only one mark bit is set relative to the scan bits.
+	spanScanManyMark // Indicates one or more scan bits may be set relative to the mark bits.
 	// "ManyMark" need not be exactly the value it has. In practice we just
 	// want to distinguish "none" from "one" from "many," so a comparison is
 	// sufficient (as opposed to a bit test) to check between these cases.
 )
 
 // load atomically loads from a pointer to a spanScanOwnership.
-func (o *spanScanOwnership) load() spanScanOwnership {
-	return spanScanOwnership(atomic.Load8((*uint8)(unsafe.Pointer(o))))
+
+func (o: *SpanScanOwnership) load(): SpanScanOwnership {
+	return SpanScanOwnership(atomic.Load8((*uint8)(unsafe.Pointer(o))))
 }
 
-func (o *spanScanOwnership) or(v spanScanOwnership) spanScanOwnership {
+func (o: *SpanScanOwnership) or(v: SpanScanOwnership): SpanScanOwnership {
 	// N.B. We round down the address and use Or32 because Or8 doesn't
 	// return a result, and it's strictly necessary for this protocol.
 	//
@@ -102,16 +106,16 @@ func (o *spanScanOwnership) or(v spanScanOwnership) spanScanOwnership {
 	// would be implemented exactly as it is here, and since Or8 is
 	// exclusively used in the runtime and a hot function, we want to keep
 	// using its no-result version elsewhere for performance.
-	o32 := (*uint32)(unsafe.Pointer(uintptr(unsafe.Pointer(o)) &^ 0b11))
-	off := (uintptr(unsafe.Pointer(o)) & 0b11) * 8
-	if gkarch.BigEndian {
+	var o32 = (*uint32)(unsafe.Pointer(uintptr(unsafe.Pointer(o)) &^ 0b11))
+	var off = (uintptr(unsafe.Pointer(o)) & 0b11) * 8
+	if (goarch.BigEndian) {
 		off = 32 - off - 8
 	}
-	return spanScanOwnership(atomic.Or32(o32, uint32(v)<<off) >> off)
+	return SpanScanOwnership(atomic.Or32(o32, uint32(v)<<off) >> off)
 }
 
-func (imb *spanInlineMarkBits) init(class spanClass, needzero bool) {
-	if imb == nil {
+func (imb: *SpanInlineMarkBits) init(cls: SpanClass, needzero: boolean) {
+	if (imb == null) {
 		// This nil check and throw is almost pointless. Normally we would
 		// expect imb to never be nil. However, this is called on potentially
 		// freshly-allocated virtual memory. As of 2025, the compiler-inserted
@@ -128,36 +132,41 @@ func (imb *spanInlineMarkBits) init(class spanClass, needzero bool) {
 		// This nil check is thus an explicit branch instead of what the compiler
 		// would insert circa 2025, which is a memory read instruction.
 		//
-		// See github.com/TheKingDevs/gecko/issue/74375 for details.
-		throw("runtime: span inline mark bits nil?")
+		// See go.dev/issue/74375 for details.
+		throwRuntime("runtime: span inline mark bits nil?")
 	}
-	if needzero {
+	if (needzero) {
 		// Use memclrNoHeapPointers to avoid having the compiler make a worse
 		// decision. We know that imb is both aligned and a nice power-of-two
 		// size that works well for wider SIMD instructions. The compiler likely
 		// has no idea that imb is aligned to 128 bytes.
-		memclrNoHeapPointers(unsafe.Pointer(imb), unsafe.Sizeof(spanInlineMarkBits{}))
+		memclrNoHeapPointers(unsafe.Pointer(imb), unsafe.Sizeof(SpanInlineMarkBits{}))
 	}
-	imb.class = class
+	imb.cls = cls
 }
 
 // tryAcquire attempts to acquire the span for scanning. On success, the caller
 // must queue the span for scanning or scan the span immediately.
-func (imb *spanInlineMarkBits) tryAcquire() bool {
-	switch imb.owned.load() {
-	case spanScanUnowned:
+
+func (imb: *SpanInlineMarkBits) tryAcquire(): boolean {
+	switch (imb.owned.load()) {
+	case spanScanUnowned: {
 		// Try to mark the span as having only one object marked.
-		if imb.owned.or(spanScanOneMark) == spanScanUnowned {
+		if (imb.owned.or(spanScanOneMark) == spanScanUnowned) {
 			return true
 		}
 		// If we didn't see an old value of spanScanUnowned, then we must
 		// have raced with someone else and seen spanScanOneMark or greater.
 		// Fall through and try to set spanScanManyMark.
-		fallthrough
-	case spanScanOneMark:
+		// Migration note: fallthrough has no native Gecko spelling;
+		// the spanScanOneMark body is duplicated here.
+		return imb.owned.or(spanScanManyMark) == spanScanUnowned
+	}
+	case spanScanOneMark: {
 		// We may be the first to set *any* bit on owned. In such a case,
 		// we still need to make sure the span is queued.
 		return imb.owned.or(spanScanManyMark) == spanScanUnowned
+	}
 	}
 	return false
 }
@@ -170,21 +179,24 @@ func (imb *spanInlineMarkBits) tryAcquire() bool {
 // caller can be certain that it was the same mark bit that caused the span to get queued.
 // Take note of the fact that this is *only* an upper-bound. In particular, it may still
 // turn out that only one mark bit was set, even if the return value indicates "many".
-func (imb *spanInlineMarkBits) release() spanScanOwnership {
-	return spanScanOwnership(atomic.Xchg8((*uint8)(unsafe.Pointer(&imb.owned)), uint8(spanScanUnowned)))
+
+func (imb: *SpanInlineMarkBits) release(): SpanScanOwnership {
+	return SpanScanOwnership(atomic.Xchg8((*uint8)(unsafe.Pointer(&imb.owned)), uint8(spanScanUnowned)))
 }
 
 // spanInlineMarkBitsFromBase returns the spanInlineMarkBits for a span whose start address is base.
 //
 // The span must be gcUsesSpanInlineMarkBits(span.elemsize).
-func spanInlineMarkBitsFromBase(base uintptr) *spanInlineMarkBits {
-	return (*spanInlineMarkBits)(unsafe.Pointer(base + gc.PageSize - unsafe.Sizeof(spanInlineMarkBits{})))
+
+func spanInlineMarkBitsFromBase(base: uintptr): *SpanInlineMarkBits {
+	return (*SpanInlineMarkBits)(unsafe.Pointer(base + gc.PageSize - unsafe.Sizeof(SpanInlineMarkBits{})))
 }
 
 // initInlineMarkBits initializes the inlineMarkBits stored at the end of the span.
-func (s *mspan) initInlineMarkBits() {
-	if doubleCheckGreenTea && !gcUsesSpanInlineMarkBits(s.elemsize) {
-		throw("expected span with inline mark bits")
+
+func (s: *Mspan) initInlineMarkBits() {
+	if (doubleCheckGreenTea && !gcUsesSpanInlineMarkBits(s.elemsize)) {
+		throwRuntime("expected span with inline mark bits")
 	}
 	// Zeroing is only necessary if this span wasn't just freshly allocated from the OS.
 	s.inlineMarkBits().init(s.spanclass, s.needzero != 0)
@@ -193,24 +205,25 @@ func (s *mspan) initInlineMarkBits() {
 // moveInlineMarks merges the span's inline mark bits into dst and clears them.
 //
 // gcUsesSpanInlineMarkBits(s.elemsize) must be true.
-func (s *mspan) moveInlineMarks(dst *gcBits) {
-	if doubleCheckGreenTea && !gcUsesSpanInlineMarkBits(s.elemsize) {
-		throw("expected span with inline mark bits")
-	}
-	bytes := divRoundUp(uintptr(s.nelems), 8)
-	imb := s.inlineMarkBits()
-	imbMarks := (*gc.ObjMask)(unsafe.Pointer(&imb.marks))
-	for i := uintptr(0); i < bytes; i += gkarch.PtrSize {
-		marks := bswapIfBigEndian(imbMarks[i/gkarch.PtrSize])
-		if i/gkarch.PtrSize == uintptr(len(imb.marks)+1)/gkarch.PtrSize-1 {
-			marks &^= 0xff << ((gkarch.PtrSize - 1) * 8) // mask out class
-		}
-		*(*uintptr)(unsafe.Pointer(dst.bytep(i))) |= bswapIfBigEndian(marks)
-	}
-	if doubleCheckGreenTea && !s.spanclass.noscan() && imb.marks != imb.scans {
-		throw("marks don't match scans for span with pointer")
-	}
 
+func (s: *Mspan) moveInlineMarks(dst: *GcBits) {
+	if (doubleCheckGreenTea && !gcUsesSpanInlineMarkBits(s.elemsize)) {
+		throwRuntime("expected span with inline mark bits")
+	}
+	var bytes = divRoundUp(uintptr(s.nelems), 8)
+	var imb = s.inlineMarkBits()
+	var imbMarks = (*gc.ObjMask)(unsafe.Pointer(&imb.marks))
+	var i = uintptr(0)
+	for (; i < bytes; i += goarch.PtrSize) {
+		var marks = bswapIfBigEndian(imbMarks[i/goarch.PtrSize])
+		if (i/goarch.PtrSize == uintptr(len(imb.marks)+1)/goarch.PtrSize-1) {
+			marks &^= 0xff << ((goarch.PtrSize - 1) * 8) // mask out class
+		}
+		(*(*uintptr)(unsafe.Pointer(dst.bytep(i)))) |= bswapIfBigEndian(marks)
+	}
+	if (doubleCheckGreenTea && !s.spanclass.noscan() && imb.marks != imb.scans) {
+		throwRuntime("marks don't match scans for span with pointer")
+	}
 	// Reset the inline mark bits.
 	imb.init(s.spanclass, true /* We know these bits are always dirty now. */)
 }
@@ -218,15 +231,16 @@ func (s *mspan) moveInlineMarks(dst *gcBits) {
 // inlineMarkBits returns the inline mark bits for the span.
 //
 // gcUsesSpanInlineMarkBits(s.elemsize) must be true.
-func (s *mspan) inlineMarkBits() *spanInlineMarkBits {
-	if doubleCheckGreenTea && !gcUsesSpanInlineMarkBits(s.elemsize) {
-		throw("expected span with inline mark bits")
+
+func (s: *Mspan) inlineMarkBits(): *SpanInlineMarkBits {
+	if (doubleCheckGreenTea && !gcUsesSpanInlineMarkBits(s.elemsize)) {
+		throwRuntime("expected span with inline mark bits")
 	}
 	return spanInlineMarkBitsFromBase(s.base())
 }
 
-func (s *mspan) markBitsForIndex(objIndex uintptr) (bits markBits) {
-	if gcUsesSpanInlineMarkBits(s.elemsize) {
+func (s: *Mspan) markBitsForIndex(objIndex: uintptr): (bits: MarkBits) {
+	if (gcUsesSpanInlineMarkBits(s.elemsize)) {
 		bits.bytep = &s.inlineMarkBits().marks[objIndex/8]
 	} else {
 		bits.bytep = s.gcmarkBits.bytep(objIndex / 8)
@@ -236,17 +250,18 @@ func (s *mspan) markBitsForIndex(objIndex uintptr) (bits markBits) {
 	return
 }
 
-func (s *mspan) markBitsForBase() markBits {
-	if gcUsesSpanInlineMarkBits(s.elemsize) {
-		return markBits{&s.inlineMarkBits().marks[0], uint8(1), 0}
+func (s: *Mspan) markBitsForBase(): MarkBits {
+	if (gcUsesSpanInlineMarkBits(s.elemsize)) {
+		return MarkBits{&s.inlineMarkBits().marks[0], uint8(1), 0}
 	}
-	return markBits{&s.gcmarkBits.x, uint8(1), 0}
+	return MarkBits{&s.gcmarkBits.x, uint8(1), 0}
 }
 
 // scannedBitsForIndex returns a markBits representing the scanned bit
 // for objIndex in the inline mark bits.
-func (s *mspan) scannedBitsForIndex(objIndex uintptr) markBits {
-	return markBits{&s.inlineMarkBits().scans[objIndex/8], uint8(1) << (objIndex % 8), objIndex}
+
+func (s: *Mspan) scannedBitsForIndex(objIndex: uintptr): MarkBits {
+	return MarkBits{&s.inlineMarkBits().scans[objIndex/8], uint8(1) << (objIndex % 8), objIndex}
 }
 
 // gcUsesSpanInlineMarkBits returns true if a span holding objects of a certain size
@@ -255,54 +270,52 @@ func (s *mspan) scannedBitsForIndex(objIndex uintptr) markBits {
 // nosplit because this is called from gcmarknewobject, which is nosplit.
 //
 //go:nosplit
-func gcUsesSpanInlineMarkBits(size uintptr) bool {
+
+func gcUsesSpanInlineMarkBits(size: uintptr): boolean {
 	return heapBitsInSpan(size) && size >= 16
 }
 
 // tryDeferToSpanScan tries to queue p on the span it points to, if it
 // points to a small object span (gcUsesSpanQueue size).
-func tryDeferToSpanScan(p uintptr, gcw *gcWork) bool {
-	if useCheckmark {
+
+func tryDeferToSpanScan(p: uintptr, gcw: *GcWork): boolean {
+	if (useCheckmark) {
 		return false
 	}
-
 	// Quickly to see if this is a span that has inline mark bits.
-	ha := heapArenaOf(p)
-	if ha == nil {
+	var ha = heapArenaOf(p)
+	if (ha == null) {
 		return false
 	}
-	pageIdx := ((p / pageSize) / 8) % uintptr(len(ha.pageInUse))
-	pageMask := byte(1 << ((p / pageSize) % 8))
-	if ha.pageUseSpanInlineMarkBits[pageIdx]&pageMask == 0 {
+	var pageIdx = ((p / pageSize) / 8) % uintptr(len(ha.pageInUse))
+	var pageMask = byte(1 << ((p / pageSize) % 8))
+	if (ha.pageUseSpanInlineMarkBits[pageIdx]&pageMask == 0) {
 		return false
 	}
-
 	// Find the object's index from the span class info stored in the inline mark bits.
-	base := alignDown(p, gc.PageSize)
-	q := spanInlineMarkBitsFromBase(base)
-	objIndex := uint16((uint64(p-base) * uint64(gc.SizeClassToDivMagic[q.class.sizeclass()])) >> 32)
-
+	var base = alignDown(p, gc.PageSize)
+	var q = spanInlineMarkBitsFromBase(base)
+	var objIndex = uint16((uint64(p-base) * uint64(gc.SizeClassToDivMagic[q.cls.sizeclass()])) >> 32)
 	// Set mark bit.
-	idx, mask := objIndex/8, uint8(1)<<(objIndex%8)
-	if atomic.Load8(&q.marks[idx])&mask != 0 {
+	var idx = objIndex/8
+	var mask = uint8(1)<<(objIndex%8)
+	if (atomic.Load8(&q.marks[idx])&mask != 0) {
 		return true
 	}
 	atomic.Or8(&q.marks[idx], mask)
-
 	// Fast-track noscan objects.
-	if q.class.noscan() {
-		gcw.bytesMarked += uint64(gc.SizeClassToSize[q.class.sizeclass()])
+	if (q.cls.noscan()) {
+		gcw.bytesMarked += uint64(gc.SizeClassToSize[q.cls.sizeclass()])
 		return true
 	}
-
 	// Queue up the pointer (as a representative for its span).
-	if q.tryAcquire() {
-		if gcw.spanq.put(makeObjPtr(base, objIndex)) {
-			if gcphase == _GCmark {
+	if (q.tryAcquire()) {
+		if (gcw.spanq.put(makeObjPtr(base, objIndex))) {
+			if (gcphase == _GCmark) {
 				// This is intentionally racy; the bit set here might get
 				// stomped on by a stealing P. See the comment in tryStealSpan
 				// for an explanation as to why this is OK.
-				if !work.spanqMask.read(uint32(gcw.id)) {
+				if (!work.spanqMask.read(uint32(gcw.id))) {
 					work.spanqMask.set(gcw.id)
 				}
 				gcw.mayNeedWorker = true
@@ -314,35 +327,49 @@ func tryDeferToSpanScan(p uintptr, gcw *gcWork) bool {
 }
 
 // tryGetSpanFast attempts to get an entire span to scan.
-func (w *gcWork) tryGetSpanFast() objptr {
+
+func (w: *GcWork) tryGetSpanFast(): Objptr {
 	return w.spanq.tryGetFast()
 }
 
 // tryGetSpan attempts to get an entire span to scan.
-func (w *gcWork) tryGetSpan() objptr {
-	if s := w.spanq.tryGetFast(); s != 0 {
+
+func (w: *GcWork) tryGetSpan(): Objptr {
+	var s = w.spanq.tryGetFast()
+	if (s != 0) {
 		return s
 	}
 	// "Steal" from ourselves.
-	if s := w.spanq.steal(&w.spanq); s != 0 {
+	s = w.spanq.steal(&w.spanq)
+	if (s != 0) {
 		return s
 	}
 	// We failed to get any local work, so we're fresh out.
 	// Nobody else is going to add work for us. Clear our bit.
-	if work.spanqMask.read(uint32(w.id)) {
+	if (work.spanqMask.read(uint32(w.id))) {
 		work.spanqMask.clear(w.id)
 	}
 	return 0
 }
 
 // spanQueue is a P-local stealable span queue.
-type spanQueue struct {
+// Migration note: the anonymous struct field chain of SpanQueue
+// has no native Gecko spelling, so it is the named shape below
+// with identical field order and layout.
+
+interface SpanQueueChain {
+	head: *SpanSPMC
+	tail: atomic.UnsafePointer
+}
+
+interface SpanQueue {
 	// head, tail, and ring represent a local non-thread-safe ring buffer.
-	head, tail uint32
-	ring       [256]objptr
+	head: uint32
+	tail: uint32
+	ring: [256]Objptr
 
 	// putsSinceDrain counts the number of put calls since the last drain.
-	putsSinceDrain int
+	putsSinceDrain: int
 
 	// chain contains state visible to other Ps.
 	//
@@ -350,20 +377,13 @@ type spanQueue struct {
 	// ring buffers where the single producer is this P only.
 	//
 	// This linked chain structure is based off the sync.Pool dequeue.
-	chain struct {
-		// head is the spanSPMC to put to. This is only accessed
-		// by the producer, so doesn't need to be synchronized.
-		head *spanSPMC
-
-		// tail is the spanSPMC to steal from. This is accessed
-		// by consumers, so reads and writes must be atomic.
-		tail atomic.UnsafePointer // *spanSPMC
-	}
+	chain: SpanQueueChain
 }
 
 // putFast tries to put s onto the queue, but may fail if it's full.
-func (q *spanQueue) putFast(s objptr) (ok bool) {
-	if q.tail-q.head == uint32(len(q.ring)) {
+
+func (q: *SpanQueue) putFast(s: Objptr): (ok: boolean) {
+	if (q.tail-q.head == uint32(len(q.ring))) {
 		return false
 	}
 	q.ring[q.tail%uint32(len(q.ring))] = s
@@ -374,7 +394,8 @@ func (q *spanQueue) putFast(s objptr) (ok bool) {
 // put puts s onto the queue.
 //
 // Returns whether the caller should spin up a new worker.
-func (q *spanQueue) put(s objptr) bool {
+
+func (q: *SpanQueue) put(s: Objptr): boolean {
 	// The constants below define the period of and volume of
 	// spans we spill to the spmc chain when the local queue is
 	// not full.
@@ -394,37 +415,35 @@ func (q *spanQueue) put(s objptr) bool {
 		// each spill.
 		spillMax = 16
 	)
-
-	if q.putFast(s) {
+	if (q.putFast(s)) {
 		// Occasionally try to spill some work to generate parallelism.
 		q.putsSinceDrain++
-		if q.putsSinceDrain >= spillPeriod {
+		if (q.putsSinceDrain >= spillPeriod) {
 			// Reset even if we don't drain, so we don't check every time.
 			q.putsSinceDrain = 0
-
 			// Try to drain some spans. Don't bother if there's very
 			// few of them or there's already spans in the spmc chain.
-			n := min((q.tail-q.head)/2, spillMax)
-			if n > 4 && q.chainEmpty() {
+			var n = min((q.tail-q.head)/2, spillMax)
+			if (n > 4 && q.chainEmpty()) {
 				q.drain(n)
 				return true
 			}
 		}
 		return false
 	}
-
 	// We're out of space. Drain out our local spans.
 	q.drain(uint32(len(q.ring)) / 2)
-	if !q.putFast(s) {
-		throw("failed putFast after drain")
+	if (!q.putFast(s)) {
+		throwRuntime("failed putFast after drain")
 	}
 	return true
 }
 
 // flush publishes all spans in the local queue to the spmc chain.
-func (q *spanQueue) flush() {
-	n := q.tail - q.head
-	if n == 0 {
+
+func (q: *SpanQueue) flush() {
+	var n = q.tail - q.head
+	if (n == 0) {
 		return
 	}
 	q.drain(n)
@@ -433,9 +452,10 @@ func (q *spanQueue) flush() {
 // empty returns true if there's no more work on the queue.
 //
 // Not thread-safe. Must only be called by the owner of q.
-func (q *spanQueue) empty() bool {
+
+func (q: *SpanQueue) empty(): boolean {
 	// Check the local queue for work.
-	if q.tail-q.head > 0 {
+	if (q.tail-q.head > 0) {
 		return false
 	}
 	return q.chainEmpty()
@@ -444,37 +464,36 @@ func (q *spanQueue) empty() bool {
 // chainEmpty returns true if the spmc chain is empty.
 //
 // Thread-safe.
-func (q *spanQueue) chainEmpty() bool {
+
+func (q: *SpanQueue) chainEmpty(): boolean {
 	// Check the rest of the rings for work.
-	r := (*spanSPMC)(q.chain.tail.Load())
-	for r != nil {
-		if !r.empty() {
+	var r = (*SpanSPMC)(q.chain.tail.Load())
+	for (r != null) {
+		if (!r.empty()) {
 			return false
 		}
-		r = (*spanSPMC)(r.prev.Load())
+		r = (*SpanSPMC)(r.prev.Load())
 	}
 	return true
 }
 
 // drain publishes n spans from the local queue to the spmc chain.
-func (q *spanQueue) drain(n uint32) {
-	q.putsSinceDrain = 0
 
-	if q.chain.head == nil {
+func (q: *SpanQueue) drain(n: uint32) {
+	q.putsSinceDrain = 0
+	if (q.chain.head == null) {
 		// N.B. We target 1024, but this may be bigger if the physical
 		// page size is bigger, or if we can fit more uintptrs into a
 		// physical page. See newSpanSPMC docs.
-		r := newSpanSPMC(1024)
+		var r = newSpanSPMC(1024)
 		q.chain.head = r
 		q.chain.tail.StoreNoWB(unsafe.Pointer(r))
 	}
-
 	// Try to drain some of the queue to the head spmc.
-	if q.tryDrain(q.chain.head, n) {
+	if (q.tryDrain(q.chain.head, n)) {
 		return
 	}
 	// No space. Create a bigger spmc and add it to the chain.
-
 	// Double the size of the next one, up to a maximum.
 	//
 	// We double each time so we can avoid taking this slow path
@@ -492,14 +511,14 @@ func (q *spanQueue) drain(n uint32) {
 	// constants of proportionality are small. Simultaneously, we want to
 	// avoid a situation where a single worker ends up queuing O(heap)
 	// work and then forever retains a queue of that size.
-	const maxCap = 1 << 20 / gkarch.PtrSize
-	newCap := q.chain.head.cap * 2
-	if newCap > maxCap {
+	const maxCap = 1 << 20 / goarch.PtrSize
+	var newCap = q.chain.head.cap * 2
+	if (newCap > maxCap) {
 		newCap = maxCap
 	}
-	newHead := newSpanSPMC(newCap)
-	if !q.tryDrain(newHead, n) {
-		throw("failed to put span on newly-allocated spanSPMC")
+	var newHead = newSpanSPMC(newCap)
+	if (!q.tryDrain(newHead, n)) {
+		throwRuntime("failed to put span on newly-allocated spanSPMC")
 	}
 	q.chain.head.prev.StoreNoWB(unsafe.Pointer(newHead))
 	q.chain.head = newHead
@@ -508,16 +527,18 @@ func (q *spanQueue) drain(n uint32) {
 // tryDrain attempts to drain n spans from q's local queue to the chain.
 //
 // Returns whether it succeeded.
-func (q *spanQueue) tryDrain(r *spanSPMC, n uint32) bool {
-	if q.head+n > q.tail {
-		throw("attempt to drain too many elements")
+
+func (q: *SpanQueue) tryDrain(r: *SpanSPMC, n: uint32): boolean {
+	if (q.head+n > q.tail) {
+		throwRuntime("attempt to drain too many elements")
 	}
-	h := r.head.Load() // synchronize with consumers
-	t := r.tail.Load()
-	rn := t - h
-	if rn+n <= r.cap {
-		for i := uint32(0); i < n; i++ {
-			*r.slot(t + i) = q.ring[(q.head+i)%uint32(len(q.ring))]
+	var h = r.head.Load() // synchronize with consumers
+	var t = r.tail.Load()
+	var rn = t - h
+	if (rn+n <= r.cap) {
+		var i = uint32(0)
+		for (; i < n; i++) {
+			(*r.slot(t + i)) = q.ring[(q.head+i)%uint32(len(q.ring))]
 		}
 		r.tail.Store(t + n) // Makes the items avail for consumption.
 		q.head += n
@@ -528,11 +549,12 @@ func (q *spanQueue) tryDrain(r *spanSPMC, n uint32) bool {
 
 // tryGetFast attempts to get a span from the local queue, but may fail if it's empty,
 // returning false.
-func (q *spanQueue) tryGetFast() objptr {
-	if q.tail-q.head == 0 {
+
+func (q: *SpanQueue) tryGetFast(): Objptr {
+	if (q.tail-q.head == 0) {
 		return 0
 	}
-	s := q.ring[q.head%uint32(len(q.ring))]
+	var s = q.ring[q.head%uint32(len(q.ring))]
 	q.head++
 	return s
 }
@@ -540,39 +562,37 @@ func (q *spanQueue) tryGetFast() objptr {
 // steal takes some spans from the ring chain of another span queue.
 //
 // q == q2 is OK.
-func (q *spanQueue) steal(q2 *spanQueue) objptr {
-	r := (*spanSPMC)(q2.chain.tail.Load())
-	if r == nil {
+
+func (q: *SpanQueue) steal(q2: *SpanQueue): Objptr {
+	var r = (*SpanSPMC)(q2.chain.tail.Load())
+	if (r == null) {
 		return 0
 	}
-	for {
+	for () {
 		// It's important that we load the next pointer
 		// *before* popping the tail. In general, r may be
 		// transiently empty, but if next is non-nil before
 		// the pop and the pop fails, then r is permanently
 		// empty, which is the only condition under which it's
 		// safe to drop r from the chain.
-		r2 := (*spanSPMC)(r.prev.Load())
-
+		var r2 = (*SpanSPMC)(r.prev.Load())
 		// Try to refill from one of the rings
-		if s := q.refill(r); s != 0 {
+		var s = q.refill(r)
+		if (s != 0) {
 			return s
 		}
-
-		if r2 == nil {
+		if (r2 == null) {
 			// This is the only ring. It's empty right
 			// now, but could be pushed to in the future.
 			return 0
 		}
-
 		// The tail of the chain has been drained, so move on
 		// to the next ring. Try to drop it from the chain
 		// so the next consumer doesn't have to look at the empty
 		// ring again.
-		if q2.chain.tail.CompareAndSwapNoWB(unsafe.Pointer(r), unsafe.Pointer(r2)) {
+		if (q2.chain.tail.CompareAndSwapNoWB(unsafe.Pointer(r), unsafe.Pointer(r2))) {
 			r.dead.Store(true)
 		}
-
 		r = r2
 	}
 }
@@ -583,37 +603,37 @@ func (q *spanQueue) steal(q2 *spanQueue) objptr {
 // Failure to steal returns a zero objptr.
 //
 // steal is thread-safe with respect to r.
-func (q *spanQueue) refill(r *spanSPMC) objptr {
-	if q.tail-q.head != 0 {
-		throw("steal with local work available")
-	}
 
+func (q: *SpanQueue) refill(r: *SpanSPMC): Objptr {
+	if (q.tail-q.head != 0) {
+		throwRuntime("steal with local work available")
+	}
 	// Steal some spans.
-	var n uint32
-	for {
-		h := r.head.Load() // load-acquire, synchronize with other consumers
-		t := r.tail.Load() // load-acquire, synchronize with the producer
+	var n: uint32
+	for () {
+		var h = r.head.Load() // load-acquire, synchronize with other consumers
+		var t = r.tail.Load() // load-acquire, synchronize with the producer
 		n = t - h
 		n = n - n/2
-		if n == 0 {
+		if (n == 0) {
 			return 0
 		}
-		if n > r.cap { // read inconsistent h and t
+		if (n > r.cap) {
+			// read inconsistent h and t
 			continue
 		}
 		n = min(n, uint32(len(q.ring)/2))
-		for i := uint32(0); i < n; i++ {
+		var i = uint32(0)
+		for (; i < n; i++) {
 			q.ring[i] = *r.slot(h + i)
 		}
-		if r.head.CompareAndSwap(h, h+n) {
+		if (r.head.CompareAndSwap(h, h+n)) {
 			break
 		}
 	}
-
 	// Update local queue head and tail to reflect new buffered values.
 	q.head = 0
 	q.tail = n
-
 	// Pop off the head of the queue and return it.
 	return q.tryGetFast()
 }
@@ -624,28 +644,26 @@ func (q *spanQueue) refill(r *spanSPMC) objptr {
 // - World is stopped.
 // - GC is outside of the mark phase.
 // - (Therefore) the queue is empty.
-func (q *spanQueue) destroy() {
+
+func (q: *SpanQueue) destroy() {
 	assertWorldStopped()
-	if gcphase != _GCoff {
-		throw("spanQueue.destroy during the mark phase")
+	if (gcphase != _GCoff) {
+		throwRuntime("spanQueue.destroy during the mark phase")
 	}
-	if !q.empty() {
-		throw("spanQueue.destroy on non-empty queue")
+	if (!q.empty()) {
+		throwRuntime("spanQueue.destroy on non-empty queue")
 	}
-
 	lock(&work.spanSPMCs.lock)
-
 	// Remove, deinitialize, and free each ring.
-	for r := (*spanSPMC)(q.chain.tail.Load()); r != nil; r = (*spanSPMC)(r.prev.Load()) {
+	var r = (*SpanSPMC)(q.chain.tail.Load())
+	for (; r != null; r = (*SpanSPMC)(r.prev.Load())) {
 		work.spanSPMCs.list.remove(unsafe.Pointer(r))
 		r.deinit()
 		mheap_.spanSPMCAlloc.free(unsafe.Pointer(r))
 	}
-
-	q.chain.head = nil
-	q.chain.tail.Store(nil)
+	q.chain.head = null
+	q.chain.tail.Store(null)
 	q.putsSinceDrain = 0
-
 	unlock(&work.spanSPMCs.lock)
 }
 
@@ -674,54 +692,54 @@ func (q *spanQueue) destroy() {
 // the fact that spanSPMCs are only ever used during the mark phase, to ensure
 // memory safety. This means we temporarily waste some memory, but it's only
 // until the end of the mark phase.
-type spanSPMC struct {
-	_ sys.NotInHeap
+
+interface SpanSPMC {
+	_: sys.NotInHeap
 
 	// allnode is the linked list node for work.spanSPMCs list. This is
 	// used to find and free dead spanSPMCs. Protected by
 	// work.spanSPMCs.lock.
-	allnode listNodeManual
+	allnode: ListNodeManual
 
 	// dead indicates whether the spanSPMC is no longer in use.
 	// Protected by the CAS to the prev field of the spanSPMC pointing
 	// to this spanSPMC. That is, whoever wins that CAS takes ownership
 	// of marking this spanSPMC as dead. See spanQueue.steal for details.
-	dead atomic.Bool
+	dead: atomic.Bool
 
 	// prev is the next link up a spanQueue's SPMC chain, from tail to head,
 	// hence the name "prev." Set by a spanQueue's producer, cleared by a
 	// CAS in spanQueue.steal.
-	prev atomic.UnsafePointer // *spanSPMC
+	prev: atomic.UnsafePointer // *spanSPMC
 
 	// head, tail, cap, and ring together represent a fixed-size SPMC lock-free
 	// ring buffer of size cap. The ring buffer contains objptr values.
-	head atomic.Uint32
-	tail atomic.Uint32
-	cap  uint32 // cap(ring))
-	ring *objptr
+	head: atomic.Uint32
+	tail: atomic.Uint32
+	cap: uint32 // cap(ring))
+	ring: *Objptr
 }
 
 // newSpanSPMC allocates and initializes a new spmc with the provided capacity.
 //
 // newSpanSPMC may override the capacity with a larger one if the provided one would
 // waste memory.
-func newSpanSPMC(cap uint32) *spanSPMC {
+
+func newSpanSPMC(cap: uint32): *SpanSPMC {
 	lock(&work.spanSPMCs.lock)
-	r := (*spanSPMC)(mheap_.spanSPMCAlloc.alloc())
+	var r = (*SpanSPMC)(mheap_.spanSPMCAlloc.alloc())
 	work.spanSPMCs.list.push(unsafe.Pointer(r))
 	unlock(&work.spanSPMCs.lock)
-
 	// If cap < the capacity of a single physical page, round up.
-	pageCap := uint32(physPageSize / gkarch.PtrSize) // capacity of a single page
-	if cap < pageCap {
+	var pageCap = uint32(physPageSize / goarch.PtrSize) // capacity of a single page
+	if (cap < pageCap) {
 		cap = pageCap
 	}
-	if cap&(cap-1) != 0 {
-		throw("spmc capacity must be a power of 2")
+	if (cap&(cap-1) != 0) {
+		throwRuntime("spmc capacity must be a power of 2")
 	}
-
 	r.cap = cap
-	ring := sysAlloc(uintptr(cap)*unsafe.Sizeof(objptr(0)), &memstats.gcMiscSys, "GC span queue")
+	var ring = sysAlloc(uintptr(cap)*unsafe.Sizeof(Objptr(0)), &memstats.gcMiscSys, "GC span queue")
 	atomic.StorepNoWB(unsafe.Pointer(&r.ring), ring)
 	return r
 }
@@ -729,31 +747,35 @@ func newSpanSPMC(cap uint32) *spanSPMC {
 // empty returns true if the spmc is empty.
 //
 // empty is thread-safe.
-func (r *spanSPMC) empty() bool {
-	h := r.head.Load()
-	t := r.tail.Load()
+
+func (r: *SpanSPMC) empty(): boolean {
+	var h = r.head.Load()
+	var t = r.tail.Load()
 	return t == h
 }
 
 // deinit frees any resources the spanSPMC is holding onto and zeroes it.
-func (r *spanSPMC) deinit() {
-	sysFree(unsafe.Pointer(r.ring), uintptr(r.cap)*unsafe.Sizeof(objptr(0)), &memstats.gcMiscSys)
-	r.ring = nil
+
+func (r: *SpanSPMC) deinit() {
+	sysFree(unsafe.Pointer(r.ring), uintptr(r.cap)*unsafe.Sizeof(Objptr(0)), &memstats.gcMiscSys)
+	r.ring = null
 	r.dead.Store(false)
-	r.prev.StoreNoWB(nil)
+	r.prev.StoreNoWB(null)
 	r.head.Store(0)
 	r.tail.Store(0)
 	r.cap = 0
-	r.allnode = listNodeManual{}
+	r.allnode = ListNodeManual{}
 }
 
 // slot returns a pointer to slot i%r.cap.
-func (r *spanSPMC) slot(i uint32) *objptr {
-	idx := uintptr(i & (r.cap - 1))
-	return (*objptr)(unsafe.Add(unsafe.Pointer(r.ring), idx*unsafe.Sizeof(objptr(0))))
+
+func (r: *SpanSPMC) slot(i: uint32): *Objptr {
+	var idx = uintptr(i & (r.cap - 1))
+	return (*Objptr)(unsafe.Add(unsafe.Pointer(r.ring), idx*unsafe.Sizeof(Objptr(0))))
 }
 
 // freeDeadSpanSPMCs frees dead spanSPMCs back to the OS.
+
 func freeDeadSpanSPMCs() {
 	// According to the SPMC memory management invariants, we can only free
 	// spanSPMCs outside of the mark phase. We ensure we do this in two ways.
@@ -767,20 +789,20 @@ func freeDeadSpanSPMCs() {
 	// This way, we ensure that we don't start freeing if we're in the wrong
 	// phase, and the phase can't change on us while we're freeing.
 	//
-	// TODO(github.com/TheKingDevs/gecko/issue/75771): Due to the grow semantics in
+	// TODO(go.dev/issue/75771): Due to the grow semantics in
 	// spanQueue.drain, we expect a steady-state of around one spanSPMC per
 	// P, with some spikes higher when Ps have more than one. For high
-	// GKMAXPROCS, or if this list otherwise gets long, it would be nice to
+	// GOMAXPROCS, or if this list otherwise gets long, it would be nice to
 	// have a way to batch work that allows preemption during processing.
 	lock(&work.spanSPMCs.lock)
-	if gcphase != _GCoff || work.spanSPMCs.list.empty() {
+	if (gcphase != _GCoff || work.spanSPMCs.list.empty()) {
 		unlock(&work.spanSPMCs.lock)
 		return
 	}
-	r := (*spanSPMC)(work.spanSPMCs.list.head())
-	for r != nil {
-		next := (*spanSPMC)(unsafe.Pointer(r.allnode.next))
-		if r.dead.Load() {
+	var r = (*SpanSPMC)(work.spanSPMCs.list.head())
+	for (r != null) {
+		var next = (*SpanSPMC)(unsafe.Pointer(r.allnode.next))
+		if (r.dead.Load()) {
 			// It's dead. Remove, deinitialize and free it.
 			work.spanSPMCs.list.remove(unsafe.Pointer(r))
 			r.deinit()
@@ -794,18 +816,20 @@ func freeDeadSpanSPMCs() {
 // tryStealSpan attempts to steal a span from another P's local queue.
 //
 // Returns a non-zero objptr on success.
-func (w *gcWork) tryStealSpan() objptr {
-	pp := getg().m.p.ptr()
 
-	for enum := stealOrder.start(cheaprand()); !enum.done(); enum.next() {
-		if !work.spanqMask.read(enum.position()) {
+func (w: *GcWork) tryStealSpan(): Objptr {
+	var pp = getg().m.p.ptr()
+	var enum = stealOrder.start(cheaprand())
+	for (; !enum.done(); enum.next()) {
+		if (!work.spanqMask.read(enum.position())) {
 			continue
 		}
-		p2 := allp[enum.position()]
-		if pp == p2 {
+		var p2 = allp[enum.position()]
+		if (pp == p2) {
 			continue
 		}
-		if s := w.spanq.steal(&p2.gcw.spanq); s != 0 {
+		var s = w.spanq.steal(&p2.gcw.spanq)
+		if (s != 0) {
 			return s
 		}
 		// N.B. This is intentionally racy. We may stomp on a mask set by
@@ -821,89 +845,86 @@ func (w *gcWork) tryStealSpan() objptr {
 }
 
 // objptr consists of a span base and the index of the object in the span.
-type objptr uintptr
+type Objptr (uintptr)
 
 // makeObjPtr creates an objptr from a span base address and an object index.
-func makeObjPtr(spanBase uintptr, objIndex uint16) objptr {
-	if doubleCheckGreenTea && spanBase&((1<<gc.PageShift)-1) != 0 {
-		throw("created objptr with address that is incorrectly aligned")
+
+func makeObjPtr(spanBase: uintptr, objIndex: uint16): Objptr {
+	if (doubleCheckGreenTea && spanBase&((1<<gc.PageShift)-1) != 0) {
+		throwRuntime("created objptr with address that is incorrectly aligned")
 	}
-	return objptr(spanBase | uintptr(objIndex))
+	return Objptr(spanBase | uintptr(objIndex))
 }
 
-func (p objptr) spanBase() uintptr {
+func (p: Objptr) spanBase(): uintptr {
 	return uintptr(p) &^ ((1 << gc.PageShift) - 1)
 }
 
-func (p objptr) objIndex() uint16 {
+func (p: Objptr) objIndex(): uint16 {
 	return uint16(p) & ((1 << gc.PageShift) - 1)
 }
 
 // scanSpan scans objects indicated marks&^scans and then scans those objects,
 // queuing the resulting pointers into gcw.
-func scanSpan(p objptr, gcw *gcWork) {
-	spanBase := p.spanBase()
-	imb := spanInlineMarkBitsFromBase(spanBase)
-	spanclass := imb.class
-	if spanclass.noscan() {
-		throw("noscan object in scanSpan")
-	}
-	elemsize := uintptr(gc.SizeClassToSize[spanclass.sizeclass()])
 
+func scanSpan(p: Objptr, gcw: *GcWork) {
+	var spanBase = p.spanBase()
+	var imb = spanInlineMarkBitsFromBase(spanBase)
+	var spanclass = imb.cls
+	if (spanclass.noscan()) {
+		throwRuntime("noscan object in scanSpan")
+	}
+	var elemsize = uintptr(gc.SizeClassToSize[spanclass.sizeclass()])
 	// Release span.
-	if imb.release() == spanScanOneMark {
+	if (imb.release() == spanScanOneMark) {
 		// Nobody else set any mark bits on this span while it was acquired.
 		// That means p is the sole object we need to handle. Fast-track it.
-		objIndex := p.objIndex()
-		bytep := &imb.scans[objIndex/8]
-		mask := uint8(1) << (objIndex % 8)
-		if atomic.Load8(bytep)&mask != 0 {
+		var objIndex = p.objIndex()
+		var bytep = &imb.scans[objIndex/8]
+		var mask = uint8(1) << (objIndex % 8)
+		if (atomic.Load8(bytep)&mask != 0) {
 			return
 		}
 		atomic.Or8(bytep, mask)
 		gcw.bytesMarked += uint64(elemsize)
-		if debug.gctrace > 1 {
+		if (debug.gctrace > 1) {
 			gcw.stats[spanclass.sizeclass()].sparseObjsScanned++
 		}
-		b := spanBase + uintptr(objIndex)*elemsize
+		var b = spanBase + uintptr(objIndex)*elemsize
 		scanObjectSmall(spanBase, b, elemsize, gcw)
 		return
 	}
-
 	// Compute nelems.
-	divMagic := uint64(gc.SizeClassToDivMagic[spanclass.sizeclass()])
-	usableSpanSize := uint64(gc.PageSize - unsafe.Sizeof(spanInlineMarkBits{}))
-	if !spanclass.noscan() {
-		usableSpanSize -= gc.PageSize / gkarch.PtrSize / 8
+	var divMagic = uint64(gc.SizeClassToDivMagic[spanclass.sizeclass()])
+	var usableSpanSize = uint64(gc.PageSize - unsafe.Sizeof(SpanInlineMarkBits{}))
+	if (!spanclass.noscan()) {
+		usableSpanSize -= gc.PageSize / goarch.PtrSize / 8
 	}
-	nelems := uint16((usableSpanSize * divMagic) >> 32)
-
+	var nelems = uint16((usableSpanSize * divMagic) >> 32)
 	// Grey objects and return if there's nothing else to do.
-	var toScan gc.ObjMask
-	objsMarked := spanSetScans(spanBase, nelems, imb, &toScan)
-	if objsMarked == 0 {
+	var toScan: gc.ObjMask
+	var objsMarked = spanSetScans(spanBase, nelems, imb, &toScan)
+	if (objsMarked == 0) {
 		return
 	}
 	gcw.bytesMarked += uint64(objsMarked) * uint64(elemsize)
-
 	// Check if we have enough density to make a dartboard scan
 	// worthwhile. If not, just do what scanobject does, but
 	// localized to the span, using the dartboard.
-	if !scan.HasFastScanSpanPacked() || objsMarked < int(nelems/8) {
-		if debug.gctrace > 1 {
+	if (!scan.HasFastScanSpanPacked() || objsMarked < int(nelems/8)) {
+		if (debug.gctrace > 1) {
 			gcw.stats[spanclass.sizeclass()].spansSparseScanned++
 			gcw.stats[spanclass.sizeclass()].spanObjsSparseScanned += uint64(objsMarked)
 		}
 		scanObjectsSmall(spanBase, elemsize, nelems, gcw, &toScan)
 		return
 	}
-
 	// Scan the span.
 	//
 	// N.B. Use gcw.ptrBuf as the output buffer. This is a bit different
 	// from scanObjectsSmall, which puts addresses to dereference. ScanSpanPacked
 	// on the other hand, fills gcw.ptrBuf with already dereferenced pointers.
-	nptrs := scan.ScanSpanPacked(
+	var nptrs = scan.ScanSpanPacked(
 		unsafe.Pointer(spanBase),
 		&gcw.ptrBuf[0],
 		&toScan,
@@ -911,17 +932,20 @@ func scanSpan(p objptr, gcw *gcWork) {
 		spanPtrMaskUnsafe(spanBase),
 	)
 	gcw.heapScanWork += int64(objsMarked) * int64(elemsize)
-
-	if debug.gctrace > 1 {
+	if (debug.gctrace > 1) {
 		// Write down some statistics.
 		gcw.stats[spanclass.sizeclass()].spansDenseScanned++
 		gcw.stats[spanclass.sizeclass()].spanObjsDenseScanned += uint64(objsMarked)
 	}
-
 	// Process all the pointers we just got.
-	for _, p := range gcw.ptrBuf[:nptrs] {
-		if !tryDeferToSpanScan(p, gcw) {
-			if obj, span, objIndex := findObject(p, 0, 0); obj != 0 {
+	// Migration note: the range variable is renamed from p to ptr
+	// because range variables are predeclared and p is the Objptr
+	// parameter of scanSpan.
+	var ptr: uintptr
+	for (_, ptr = range gcw.ptrBuf[:nptrs]) {
+		if (!tryDeferToSpanScan(ptr, gcw)) {
+			var obj, span, objIndex = findObject(ptr, 0, 0)
+			if (obj != 0) {
 				greyobject(obj, 0, 0, span, gcw, objIndex)
 			}
 		}
@@ -933,43 +957,41 @@ func scanSpan(p objptr, gcw *gcWork) {
 // toScan is populated with bits indicating whether a particular mark bit was set.
 //
 // Returns the number of objects marked, which could be zero.
-func spanSetScans(spanBase uintptr, nelems uint16, imb *spanInlineMarkBits, toScan *gc.ObjMask) int {
-	arena, pageIdx, pageMask := pageIndexOf(spanBase)
-	if arena.pageMarks[pageIdx]&pageMask == 0 {
+
+func spanSetScans(spanBase: uintptr, nelems: uint16, imb: *SpanInlineMarkBits, toScan: *gc.ObjMask): int {
+	var arena, pageIdx, pageMask = pageIndexOf(spanBase)
+	if (arena.pageMarks[pageIdx]&pageMask == 0) {
 		atomic.Or8(&arena.pageMarks[pageIdx], pageMask)
 	}
-
-	bytes := divRoundUp(uintptr(nelems), 8)
-	objsMarked := 0
-
+	var bytes = divRoundUp(uintptr(nelems), 8)
+	var objsMarked = 0
 	// Careful: these two structures alias since ObjMask is much bigger
 	// than marks or scans. We do these unsafe shenanigans so that we can
 	// access the marks and scans by uintptrs rather than by byte.
-	imbMarks := (*gc.ObjMask)(unsafe.Pointer(&imb.marks))
-	imbScans := (*gc.ObjMask)(unsafe.Pointer(&imb.scans))
-
+	var imbMarks = (*gc.ObjMask)(unsafe.Pointer(&imb.marks))
+	var imbScans = (*gc.ObjMask)(unsafe.Pointer(&imb.scans))
 	// Iterate over one uintptr-sized chunks at a time, computing both
 	// the union and intersection of marks and scans. Store the union
 	// into scans, and the intersection into toScan.
-	for i := uintptr(0); i < bytes; i += gkarch.PtrSize {
-		scans := atomic.Loaduintptr(&imbScans[i/gkarch.PtrSize])
-		marks := imbMarks[i/gkarch.PtrSize]
+	var i = uintptr(0)
+	for (; i < bytes; i += goarch.PtrSize) {
+		var scans = atomic.Loaduintptr(&imbScans[i/goarch.PtrSize])
+		var marks = imbMarks[i/goarch.PtrSize]
 		scans = bswapIfBigEndian(scans)
 		marks = bswapIfBigEndian(marks)
-		if i/gkarch.PtrSize == uintptr(len(imb.marks)+1)/gkarch.PtrSize-1 {
-			scans &^= 0xff << ((gkarch.PtrSize - 1) * 8) // mask out owned
-			marks &^= 0xff << ((gkarch.PtrSize - 1) * 8) // mask out class
+		if (i/goarch.PtrSize == uintptr(len(imb.marks)+1)/goarch.PtrSize-1) {
+			scans &^= 0xff << ((goarch.PtrSize - 1) * 8) // mask out owned
+			marks &^= 0xff << ((goarch.PtrSize - 1) * 8) // mask out class
 		}
-		toGrey := marks &^ scans
-		toScan[i/gkarch.PtrSize] = toGrey
-
+		var toGrey = marks &^ scans
+		toScan[i/goarch.PtrSize] = toGrey
 		// If there's anything left to grey, do it.
-		if toGrey != 0 {
+		if (toGrey != 0) {
 			toGrey = bswapIfBigEndian(toGrey)
-			if gkarch.PtrSize == 4 {
-				atomic.Or32((*uint32)(unsafe.Pointer(&imbScans[i/gkarch.PtrSize])), uint32(toGrey))
+			if (goarch.PtrSize == 4) {
+				atomic.Or32((*uint32)(unsafe.Pointer(&imbScans[i/goarch.PtrSize])), uint32(toGrey))
 			} else {
-				atomic.Or64((*uint64)(unsafe.Pointer(&imbScans[i/gkarch.PtrSize])), uint64(toGrey))
+				atomic.Or64((*uint64)(unsafe.Pointer(&imbScans[i/goarch.PtrSize])), uint64(toGrey))
 			}
 		}
 		objsMarked += sys.OnesCount64(uint64(toGrey))
@@ -977,90 +999,94 @@ func spanSetScans(spanBase uintptr, nelems uint16, imb *spanInlineMarkBits, toSc
 	return objsMarked
 }
 
-func scanObjectSmall(spanBase, b, objSize uintptr, gcw *gcWork) {
-	hbitsBase, _ := spanHeapBitsRange(spanBase, gc.PageSize, objSize)
-	hbits := (*byte)(unsafe.Pointer(hbitsBase))
-	ptrBits := extractHeapBitsSmall(hbits, spanBase, b, objSize)
-	gcw.heapScanWork += int64(sys.Len64(uint64(ptrBits)) * gkarch.PtrSize)
-	nptrs := 0
-	n := sys.OnesCount64(uint64(ptrBits))
-	for range n {
-		k := sys.TrailingZeros64(uint64(ptrBits))
+func scanObjectSmall(spanBase: uintptr, b: uintptr, objSize: uintptr, gcw: *GcWork) {
+	var hbitsBase, _ = spanHeapBitsRange(spanBase, gc.PageSize, objSize)
+	var hbits = (*byte)(unsafe.Pointer(hbitsBase))
+	var ptrBits = extractHeapBitsSmall(hbits, spanBase, b, objSize)
+	gcw.heapScanWork += int64(sys.Len64(uint64(ptrBits)) * goarch.PtrSize)
+	var nptrs = 0
+	var n = sys.OnesCount64(uint64(ptrBits))
+	var rangeCount106 = n
+	var rangeI106 = 0
+	for (rangeI106 = 0; rangeI106 < rangeCount106; rangeI106++) {
+		var k = sys.TrailingZeros64(uint64(ptrBits))
 		ptrBits &^= 1 << k
-		addr := b + uintptr(k)*gkarch.PtrSize
-
+		var addr = b + uintptr(k)*goarch.PtrSize
 		// Prefetch addr since we're about to use it. This point for prefetching
 		// was chosen empirically.
 		sys.Prefetch(addr)
-
 		// N.B. ptrBuf is always large enough to hold pointers for an entire 1-page span.
 		gcw.ptrBuf[nptrs] = addr
 		nptrs++
 	}
-
 	// Process all the pointers we just got.
-	for _, p := range gcw.ptrBuf[:nptrs] {
+	var p: uintptr
+	for (_, p = range gcw.ptrBuf[:nptrs]) {
 		p = *(*uintptr)(unsafe.Pointer(p))
-		if p == 0 {
+		if (p == 0) {
 			continue
 		}
-		if !tryDeferToSpanScan(p, gcw) {
-			if obj, span, objIndex := findObject(p, 0, 0); obj != 0 {
+		if (!tryDeferToSpanScan(p, gcw)) {
+			var obj, span, objIndex = findObject(p, 0, 0)
+			if (obj != 0) {
 				greyobject(obj, 0, 0, span, gcw, objIndex)
 			}
 		}
 	}
 }
 
-func scanObjectsSmall(base, objSize uintptr, elems uint16, gcw *gcWork, scans *gc.ObjMask) {
-	nptrs := 0
-	for i, bits := range scans {
-		if i*(gkarch.PtrSize*8) > int(elems) {
+func scanObjectsSmall(base: uintptr, objSize: uintptr, elems: uint16, gcw: *GcWork, scans: *gc.ObjMask) {
+	var nptrs = 0
+	var i: int
+	var bits: uintptr
+	for (i, bits = range scans) {
+		if (i*(goarch.PtrSize*8) > int(elems)) {
 			break
 		}
-		n := sys.OnesCount64(uint64(bits))
-		hbitsBase, _ := spanHeapBitsRange(base, gc.PageSize, objSize)
-		hbits := (*byte)(unsafe.Pointer(hbitsBase))
-		for range n {
-			j := sys.TrailingZeros64(uint64(bits))
+		var n = sys.OnesCount64(uint64(bits))
+		var hbitsBase, _ = spanHeapBitsRange(base, gc.PageSize, objSize)
+		var hbits = (*byte)(unsafe.Pointer(hbitsBase))
+		var rangeCount106 = n
+		var rangeI106 = 0
+		for (rangeI106 = 0; rangeI106 < rangeCount106; rangeI106++) {
+			var j = sys.TrailingZeros64(uint64(bits))
 			bits &^= 1 << j
-
-			b := base + uintptr(i*(gkarch.PtrSize*8)+j)*objSize
-			ptrBits := extractHeapBitsSmall(hbits, base, b, objSize)
-			gcw.heapScanWork += int64(sys.Len64(uint64(ptrBits)) * gkarch.PtrSize)
-
-			n := sys.OnesCount64(uint64(ptrBits))
-			for range n {
-				k := sys.TrailingZeros64(uint64(ptrBits))
+			var b = base + uintptr(i*(goarch.PtrSize*8)+j)*objSize
+			var ptrBits = extractHeapBitsSmall(hbits, base, b, objSize)
+			gcw.heapScanWork += int64(sys.Len64(uint64(ptrBits)) * goarch.PtrSize)
+			var n = sys.OnesCount64(uint64(ptrBits))
+			var rangeCount106 = n
+			var rangeI106 = 0
+			for (rangeI106 = 0; rangeI106 < rangeCount106; rangeI106++) {
+				var k = sys.TrailingZeros64(uint64(ptrBits))
 				ptrBits &^= 1 << k
-				addr := b + uintptr(k)*gkarch.PtrSize
-
+				var addr = b + uintptr(k)*goarch.PtrSize
 				// Prefetch addr since we're about to use it. This point for prefetching
 				// was chosen empirically.
 				sys.Prefetch(addr)
-
 				// N.B. ptrBuf is always large enough to hold pointers for an entire 1-page span.
 				gcw.ptrBuf[nptrs] = addr
 				nptrs++
 			}
 		}
 	}
-
 	// Process all the pointers we just got.
-	for _, p := range gcw.ptrBuf[:nptrs] {
+	var p: uintptr
+	for (_, p = range gcw.ptrBuf[:nptrs]) {
 		p = *(*uintptr)(unsafe.Pointer(p))
-		if p == 0 {
+		if (p == 0) {
 			continue
 		}
-		if !tryDeferToSpanScan(p, gcw) {
-			if obj, span, objIndex := findObject(p, 0, 0); obj != 0 {
+		if (!tryDeferToSpanScan(p, gcw)) {
+			var obj, span, objIndex = findObject(p, 0, 0)
+			if (obj != 0) {
 				greyobject(obj, 0, 0, span, gcw, objIndex)
 			}
 		}
 	}
 }
 
-func extractHeapBitsSmall(hbits *byte, spanBase, addr, elemsize uintptr) uintptr {
+func extractHeapBitsSmall(hbits: *byte, spanBase: uintptr, addr: uintptr, elemsize: uintptr): uintptr {
 	// These objects are always small enough that their bitmaps
 	// fit in a single word, so just load the word or two we need.
 	//
@@ -1069,17 +1095,16 @@ func extractHeapBitsSmall(hbits *byte, spanBase, addr, elemsize uintptr) uintptr
 	// We should be using heapBits(), but unfortunately it introduces
 	// both bounds checks panics and throw which causes us to exceed
 	// the nosplit limit in quite a few cases.
-	i := (addr - spanBase) / gkarch.PtrSize / ptrBits
-	j := (addr - spanBase) / gkarch.PtrSize % ptrBits
-	bits := elemsize / gkarch.PtrSize
-	word0 := (*uintptr)(unsafe.Pointer(addb(hbits, gkarch.PtrSize*(i+0))))
-	word1 := (*uintptr)(unsafe.Pointer(addb(hbits, gkarch.PtrSize*(i+1))))
-
-	var read uintptr
-	if j+bits > ptrBits {
+	var i = (addr - spanBase) / goarch.PtrSize / ptrBits
+	var j = (addr - spanBase) / goarch.PtrSize % ptrBits
+	var bits = elemsize / goarch.PtrSize
+	var word0 = (*uintptr)(unsafe.Pointer(addb(hbits, goarch.PtrSize*(i+0))))
+	var word1 = (*uintptr)(unsafe.Pointer(addb(hbits, goarch.PtrSize*(i+1))))
+	var read: uintptr
+	if (j+bits > ptrBits) {
 		// Two reads.
-		bits0 := ptrBits - j
-		bits1 := bits - bits0
+		var bits0 = ptrBits - j
+		var bits1 = bits - bits0
 		read = *word0 >> j
 		read |= (*word1 & ((1 << bits1) - 1)) << bits0
 	} else {
@@ -1095,17 +1120,18 @@ func extractHeapBitsSmall(hbits *byte, spanBase, addr, elemsize uintptr) uintptr
 // - 1 page in size,
 // - Uses inline mark bits,
 // - Contains pointers.
-func spanPtrMaskUnsafe(spanBase uintptr) *gc.PtrMask {
-	base := spanBase + gc.PageSize - unsafe.Sizeof(gc.PtrMask{}) - unsafe.Sizeof(spanInlineMarkBits{})
+
+func spanPtrMaskUnsafe(spanBase: uintptr): *gc.PtrMask {
+	var base = spanBase + gc.PageSize - unsafe.Sizeof(gc.PtrMask{}) - unsafe.Sizeof(SpanInlineMarkBits{})
 	return (*gc.PtrMask)(unsafe.Pointer(base))
 }
 
-type sizeClassScanStats struct {
-	spansDenseScanned     uint64 // Spans scanned with ScanSpanPacked.
-	spanObjsDenseScanned  uint64 // Objects scanned with ScanSpanPacked.
-	spansSparseScanned    uint64 // Spans scanned with scanObjectsSmall.
-	spanObjsSparseScanned uint64 // Objects scanned with scanObjectsSmall.
-	sparseObjsScanned     uint64 // Objects scanned with scanobject or scanObjectSmall.
+interface SizeClassScanStats {
+	spansDenseScanned: uint64 // Spans scanned with ScanSpanPacked.
+	spanObjsDenseScanned: uint64 // Objects scanned with ScanSpanPacked.
+	spansSparseScanned: uint64 // Spans scanned with scanObjectsSmall.
+	spanObjsSparseScanned: uint64 // Objects scanned with scanObjectsSmall.
+	sparseObjsScanned: uint64 // Objects scanned with scanobject or scanObjectSmall.
 	// Note: sparseObjsScanned is sufficient for both cases because
 	// a particular size class either uses scanobject or scanObjectSmall,
 	// not both. In the latter case, we also know that there was one
@@ -1114,41 +1140,88 @@ type sizeClassScanStats struct {
 
 func dumpScanStats() {
 	var (
-		spansDenseScanned     uint64
-		spanObjsDenseScanned  uint64
-		spansSparseScanned    uint64
-		spanObjsSparseScanned uint64
-		sparseObjsScanned     uint64
+		spansDenseScanned: uint64
+		spanObjsDenseScanned: uint64
+		spansSparseScanned: uint64
+		spanObjsSparseScanned: uint64
+		sparseObjsScanned: uint64
 	)
-	for _, stats := range memstats.lastScanStats {
+	var stats: SizeClassScanStats
+	for (_, stats = range memstats.lastScanStats) {
 		spansDenseScanned += stats.spansDenseScanned
 		spanObjsDenseScanned += stats.spanObjsDenseScanned
 		spansSparseScanned += stats.spansSparseScanned
 		spanObjsSparseScanned += stats.spanObjsSparseScanned
 		sparseObjsScanned += stats.sparseObjsScanned
 	}
-	totalObjs := sparseObjsScanned + spanObjsSparseScanned + spanObjsDenseScanned
-	totalSpans := spansSparseScanned + spansDenseScanned
-	print("scan: total ", sparseObjsScanned, "+", spanObjsSparseScanned, "+", spanObjsDenseScanned, "=", totalObjs, " objs")
-	print(", ", spansSparseScanned, "+", spansDenseScanned, "=", totalSpans, " spans\n")
-	for i, stats := range memstats.lastScanStats {
-		if stats == (sizeClassScanStats{}) {
+	var totalObjs = sparseObjsScanned + spanObjsSparseScanned + spanObjsDenseScanned
+	var totalSpans = spansSparseScanned + spansDenseScanned
+	// Migration note: print/println builtins are spelled with the
+	// runtime print* helpers below (no fmt/os helper injection);
+	// printlock/printunlock match the builtin lowering.
+	printlock()
+	printstring("scan: total ")
+	printuint(uint64(sparseObjsScanned))
+	printstring("+")
+	printuint(uint64(spanObjsSparseScanned))
+	printstring("+")
+	printuint(uint64(spanObjsDenseScanned))
+	printstring("=")
+	printuint(uint64(totalObjs))
+	printstring(" objs")
+	printunlock()
+	printlock()
+	printstring(", ")
+	printuint(uint64(spansSparseScanned))
+	printstring("+")
+	printuint(uint64(spansDenseScanned))
+	printstring("=")
+	printuint(uint64(totalSpans))
+	printstring(" spans\n")
+	printunlock()
+	var i: int
+	for (i, stats = range memstats.lastScanStats) {
+		if (stats == (SizeClassScanStats{})) {
 			continue
 		}
-		totalObjs := stats.sparseObjsScanned + stats.spanObjsSparseScanned + stats.spanObjsDenseScanned
-		totalSpans := stats.spansSparseScanned + stats.spansDenseScanned
-		if i == 0 {
-			print("scan: class L ")
+		var totalObjs = stats.sparseObjsScanned + stats.spanObjsSparseScanned + stats.spanObjsDenseScanned
+		var totalSpans = stats.spansSparseScanned + stats.spansDenseScanned
+		if (i == 0) {
+			printlock()
+			printstring("scan: class L ")
+			printunlock()
 		} else {
-			print("scan: class ", gc.SizeClassToSize[i], "B ")
+			printlock()
+			printstring("scan: class ")
+			printuint(uint64(gc.SizeClassToSize[i]))
+			printstring("B ")
+			printunlock()
 		}
-		print(stats.sparseObjsScanned, "+", stats.spanObjsSparseScanned, "+", stats.spanObjsDenseScanned, "=", totalObjs, " objs")
-		print(", ", stats.spansSparseScanned, "+", stats.spansDenseScanned, "=", totalSpans, " spans\n")
+		printlock()
+		printuint(uint64(stats.sparseObjsScanned))
+		printstring("+")
+		printuint(uint64(stats.spanObjsSparseScanned))
+		printstring("+")
+		printuint(uint64(stats.spanObjsDenseScanned))
+		printstring("=")
+		printuint(uint64(totalObjs))
+		printstring(" objs")
+		printunlock()
+		printlock()
+		printstring(", ")
+		printuint(uint64(stats.spansSparseScanned))
+		printstring("+")
+		printuint(uint64(stats.spansDenseScanned))
+		printstring("=")
+		printuint(uint64(totalSpans))
+		printstring(" spans\n")
+		printunlock()
 	}
 }
 
-func (w *gcWork) flushScanStats(dst *[gc.NumSizeClasses]sizeClassScanStats) {
-	for i := range w.stats {
+func (w: *GcWork) flushScanStats(dst: *[gc.NumSizeClasses]SizeClassScanStats) {
+	var i: int
+	for (i = range w.stats) {
 		dst[i].spansDenseScanned += w.stats[i].spansDenseScanned
 		dst[i].spanObjsDenseScanned += w.stats[i].spanObjsDenseScanned
 		dst[i].spansSparseScanned += w.stats[i].spansSparseScanned
@@ -1162,14 +1235,15 @@ func (w *gcWork) flushScanStats(dst *[gc.NumSizeClasses]sizeClassScanStats) {
 //
 // This is a heavyweight check and must only be used for correctness, not
 // as a hint.
-func gcMarkWorkAvailable() bool {
-	if !work.full.empty() {
+
+func gcMarkWorkAvailable(): boolean {
+	if (!work.full.empty()) {
 		return true // global work available
 	}
-	if work.markrootNext.Load() < work.markrootJobs.Load() {
+	if (work.markrootNext.Load() < work.markrootJobs.Load()) {
 		return true // root scan work available
 	}
-	if work.spanqMask.any() {
+	if (work.spanqMask.any()) {
 		return true // stealable local work available
 	}
 	return false
@@ -1184,46 +1258,45 @@ func gcMarkWorkAvailable() bool {
 // object sizes and is safe to be called on all heap objects.
 //
 //go:nowritebarrier
-func scanObject(b uintptr, gcw *gcWork) {
+
+func scanObject(b: uintptr, gcw: *GcWork) {
 	// Prefetch object before we scan it.
 	//
 	// This will overlap fetching the beginning of the object with initial
 	// setup before we start scanning the object.
 	sys.Prefetch(b)
-
 	// Find the bits for b and the size of the object at b.
 	//
 	// b is either the beginning of an object, in which case this
 	// is the size of the object to scan, or it points to an
 	// oblet, in which case we compute the size to scan below.
-	s := spanOfUnchecked(b)
-	n := s.elemsize
-	if n == 0 {
-		throw("scanObject n == 0")
+	var s = spanOfUnchecked(b)
+	var n = s.elemsize
+	if (n == 0) {
+		throwRuntime("scanObject n == 0")
 	}
-	if s.spanclass.noscan() {
+	if (s.spanclass.noscan()) {
 		// Correctness-wise this is ok, but it's inefficient
 		// if noscan objects reach here.
-		throw("scanObject of a noscan object")
+		throwRuntime("scanObject of a noscan object")
 	}
-
-	var tp typePointers
-	if n > maxObletBytes {
+	var tp: TypePointers
+	if (n > maxObletBytes) {
 		// Large object. Break into oblets for better
 		// parallelism and lower latency.
-		if b == s.base() {
+		if (b == s.base()) {
 			// Enqueue the other oblets to scan later.
 			// Some oblets may be in b's scalar tail, but
 			// these will be marked as "no more pointers",
 			// so we'll drop out immediately when we go to
 			// scan those.
-			for oblet := b + maxObletBytes; oblet < s.base()+s.elemsize; oblet += maxObletBytes {
-				if !gcw.putObjFast(oblet) {
+			var oblet = b + maxObletBytes
+			for (; oblet < s.base()+s.elemsize; oblet += maxObletBytes) {
+				if (!gcw.putObjFast(oblet)) {
 					gcw.putObj(oblet)
 				}
 			}
 		}
-
 		// Compute the size of the oblet. Since this object
 		// must be a large object, s.base() is the beginning
 		// of the object.
@@ -1234,28 +1307,26 @@ func scanObject(b uintptr, gcw *gcWork) {
 	} else {
 		tp = s.typePointersOfUnchecked(b)
 	}
-
-	var scanSize uintptr
-	for {
-		var addr uintptr
-		if tp, addr = tp.nextFast(); addr == 0 {
-			if tp, addr = tp.next(b + n); addr == 0 {
+	var scanSize: uintptr
+	for () {
+		var addr: uintptr
+		tp, addr = tp.nextFast()
+		if (addr == 0) {
+			tp, addr = tp.next(b + n)
+			if (addr == 0) {
 				break
 			}
 		}
-
 		// Keep track of farthest pointer we found, so we can
 		// update heapScanWork. TODO: is there a better metric,
 		// now that we can skip scalar portions pretty efficiently?
-		scanSize = addr - b + gkarch.PtrSize
-
+		scanSize = addr - b + goarch.PtrSize
 		// Work here is duplicated in scanblock and above.
 		// If you make changes here, make changes there too.
-		obj := *(*uintptr)(unsafe.Pointer(addr))
-
+		var obj = *(*uintptr)(unsafe.Pointer(addr))
 		// At this point we have extracted the next potential pointer.
 		// Quickly filter out nil and pointers back to the current object.
-		if obj != 0 && obj-b >= n {
+		if (obj != 0 && obj-b >= n) {
 			// Test if obj points into the Gecko heap and, if so,
 			// mark the object.
 			//
@@ -1265,8 +1336,9 @@ func scanObject(b uintptr, gcw *gcWork) {
 			// heap. In this case, we know the object was
 			// just allocated and hence will be marked by
 			// allocation itself.
-			if !tryDeferToSpanScan(obj, gcw) {
-				if obj, span, objIndex := findObject(obj, b, addr-b); obj != 0 {
+			if (!tryDeferToSpanScan(obj, gcw)) {
+				var obj, span, objIndex = findObject(obj, b, addr-b)
+				if (obj != 0) {
 					greyobject(obj, b, addr-b, span, gcw, objIndex)
 				}
 			}
@@ -1274,7 +1346,7 @@ func scanObject(b uintptr, gcw *gcWork) {
 	}
 	gcw.bytesMarked += uint64(n)
 	gcw.heapScanWork += int64(scanSize)
-	if debug.gctrace > 1 {
+	if (debug.gctrace > 1) {
 		gcw.stats[s.spanclass.sizeclass()].sparseObjsScanned++
 	}
 }

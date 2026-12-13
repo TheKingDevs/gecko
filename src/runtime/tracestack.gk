@@ -6,12 +6,10 @@
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/gkarch"
-	"internal/trace/tracev2"
-	"unsafe"
-)
+import abi from "internal/abi"
+import goarch from "internal/goarch"
+import tracev2 from "internal/trace/tracev2"
+import unsafe from "unsafe"
 
 const (
 	// logicalStackSentinel is a sentinel value at pcBuf[0] signifying that
@@ -28,46 +26,67 @@ const (
 // skip controls the number of leaf frames to omit in order to hide tracer internals
 // from stack traces, see CL 5523.
 //
-// Avoid calling this function directly. Prefer traceEventWriter.stack.
-func traceStack(skip int, gp *g, tab *traceStackTable) uint64 {
-	pcBuf := getg().m.profStack
+// Avoid calling this function directly. Prefer TraceEventWriter.stack.
 
+func traceStack(skip: int, gp: *G, tab: *TraceStackTable): uint64 {
+	var pcBuf = getg().m.profStack
 	// Figure out gp and mp for the backtrace.
-	var mp *m
-	if gp == nil {
+	var mp: *M
+	if (gp == null) {
 		mp = getg().m
 		gp = mp.curg
 	}
-
 	// Double-check that we own the stack we're about to trace.
-	if debug.traceCheckStackOwnership != 0 && gp != nil {
-		status := readgstatus(gp)
+	if (debug.traceCheckStackOwnership != 0 && gp != null) {
+		var status = readgstatus(gp)
 		// If the scan bit is set, assume we're the ones that acquired it.
-		if status&_Gscan == 0 {
+		if (status&_Gscan == 0) {
 			// Use the trace status to check this. There are a number of cases
 			// where a running goroutine might be in _Gwaiting, and these cases
 			// are totally fine for taking a stack trace. They're captured
 			// correctly in goStatusToTraceGoStatus.
-			switch goStatusToTraceGoStatus(status, gp.waitreason) {
-			case tracev2.GoRunning, tracev2.GoSyscall:
-				if getg() == gp || mp.curg == gp {
-					break
+			// Migration note: the original fallthrough into default is
+			// spelled out by duplicating the default body in the first
+			// case, guarded by the negation of the break condition.
+			// Builtin print is spelled with printlock/print* helpers;
+			// native print would inject helpers and import fmt.
+			switch (goStatusToTraceGoStatus(status, gp.waitreason)) {
+			case tracev2.GoRunning, tracev2.GoSyscall: {
+				if (!(getg() == gp || mp.curg == gp)) {
+					printlock()
+					printstring("runtime: gp=")
+					printpointer(unsafe.Pointer(gp))
+					printstring(" gp.goid=")
+					printuint(gp.goid)
+					printstring(" status=")
+					printstring(gStatusStrings[status])
+					printstring("\n")
+					printunlock()
+					throwRuntime("attempted to trace stack of a goroutine this thread does not own")
 				}
-				fallthrough
-			default:
-				print("runtime: gp=", unsafe.Pointer(gp), " gp.goid=", gp.goid, " status=", gStatusStrings[status], "\n")
-				throw("attempted to trace stack of a goroutine this thread does not own")
+			}
+			default: {
+				printlock()
+				printstring("runtime: gp=")
+				printpointer(unsafe.Pointer(gp))
+				printstring(" gp.goid=")
+				printuint(gp.goid)
+				printstring(" status=")
+				printstring(gStatusStrings[status])
+				printstring("\n")
+				printunlock()
+				throwRuntime("attempted to trace stack of a goroutine this thread does not own")
+			}
 			}
 		}
 	}
-
-	if gp != nil && mp == nil {
+	if (gp != null && mp == null) {
 		// We're getting the backtrace for a G that's not currently executing.
 		// It may still have an M, if it's locked to some M.
 		mp = gp.lockedm.ptr()
 	}
-	nstk := 1
-	if tracefpunwindoff() || (mp != nil && mp.hasCgoOnStack()) {
+	var nstk = 1
+	if (tracefpunwindoff() || (mp != null && mp.hasCgoOnStack())) {
 		// Slow path: Unwind using default unwinder. Used when frame pointer
 		// unwinding is unavailable or disabled (tracefpunwindoff), or might
 		// produce incomplete results or crashes (hasCgoOnStack). Note that no
@@ -75,17 +94,17 @@ func traceStack(skip int, gp *g, tab *traceStackTable) uint64 {
 		// motivation is to take advantage of a potentially registered cgo
 		// symbolizer.
 		pcBuf[0] = logicalStackSentinel
-		if getg() == gp {
+		if (getg() == gp) {
 			nstk += callers(skip+1, pcBuf[1:])
-		} else if gp != nil {
+		} else if (gp != null) {
 			nstk += gcallers(gp, skip, pcBuf[1:])
 		}
 	} else {
 		// Fast path: Unwind using frame pointers.
 		pcBuf[0] = uintptr(skip)
-		if getg() == gp {
+		if (getg() == gp) {
 			nstk += fpTracebackPCs(unsafe.Pointer(getfp()), pcBuf[1:])
-		} else if gp != nil {
+		} else if (gp != null) {
 			// Three cases:
 			//
 			// (1) We're called on the g0 stack through mcall(fn) or systemstack(fn). To
@@ -102,19 +121,19 @@ func traceStack(skip int, gp *g, tab *traceStackTable) uint64 {
 			// (3) We're called against a gp that we're not currently executing on, but that is in
 			// a syscall, in which case gp.syscallsp != 0. gp.syscall* contains the most up-to-date
 			// information about where it stopped, and like case (1), we match gcallers here.
-			if gp.syscallsp != 0 {
+			if (gp.syscallsp != 0) {
 				pcBuf[1] = gp.syscallpc
 				nstk += 1 + fpTracebackPCs(unsafe.Pointer(gp.syscallbp), pcBuf[2:])
 			} else {
 				pcBuf[1] = gp.sched.pc
-				if gp.syncSafePoint {
+				if (gp.syncSafePoint) {
 					// We're stopped in morestack, which is an odd state because gp.sched.bp
 					// refers to our parent frame, since we haven't had the chance to push our
 					// frame pointer to the stack yet. If we just start walking from gp.sched.bp,
 					// we'll skip a frame as a result. Luckily, we can find the PC we want right
 					// at gp.sched.sp on non-LR platforms, and we have it directly on LR platforms.
 					// See issue github.com/TheKingDevs/gecko/issue/68090.
-					if usesLR {
+					if (usesLR) {
 						pcBuf[2] = gp.sched.lr
 					} else {
 						pcBuf[2] = *(*uintptr)(unsafe.Pointer(gp.sched.sp))
@@ -126,128 +145,130 @@ func traceStack(skip int, gp *g, tab *traceStackTable) uint64 {
 			}
 		}
 	}
-	if nstk > 0 {
+	if (nstk > 0) {
 		nstk-- // skip runtime.goexit
 	}
-	if nstk > 0 && gp.goid == 1 {
+	if (nstk > 0 && gp.goid == 1) {
 		nstk-- // skip runtime.main
 	}
-	id := tab.put(pcBuf[:nstk])
+	var id = tab.put(pcBuf[:nstk])
 	return id
 }
 
-// traceStackTable maps stack traces (arrays of PC's) to unique IDs.
+// TraceStackTable maps stack traces (arrays of PC's) to unique IDs.
 //
 // ID 0 is reserved for a zero-length stack.
-type traceStackTable struct {
-	tab traceMap
+
+interface TraceStackTable {
+	tab: TraceMap
 }
 
 // put returns a unique id for the stack trace pcs and caches it in the table,
 // if it sees the trace for the first time.
-func (t *traceStackTable) put(pcs []uintptr) uint64 {
+
+func (t: *TraceStackTable) put(pcs: []uintptr): uint64 {
 	// Even though put will handle this for us, taking the address of pcs forces a bounds check
 	// that will fail if len(pcs) == 0.
-	if len(pcs) == 0 {
+	if (len(pcs) == 0) {
 		return 0 // ID 0 is reserved for zero-length stacks.
 	}
-	id, _ := t.tab.put(noescape(unsafe.Pointer(&pcs[0])), uintptr(len(pcs))*unsafe.Sizeof(uintptr(0)))
+	var id, _ = t.tab.put(noescape(unsafe.Pointer(&pcs[0])), uintptr(len(pcs))*unsafe.Sizeof(uintptr(0)))
 	return id
 }
 
 // dump writes all previously cached stacks to trace buffers,
 // releases all memory and resets state. It must only be called once the caller
 // can guarantee that there are no more writers to the table.
-func (t *traceStackTable) dump(gen uintptr) {
-	stackBuf := make([]uintptr, tracev2.MaxFramesPerStack)
-	w := unsafeTraceWriter(gen, nil)
-	if root := (*traceMapNode)(t.tab.root.Load()); root != nil {
+
+func (t: *TraceStackTable) dump(gen: uintptr) {
+	var stackBuf = make([]uintptr, tracev2.MaxFramesPerStack)
+	var w = unsafeTraceWriter(gen, null)
+	var root = (*TraceMapNode)(t.tab.root.Load())
+	if (root != null) {
 		w = dumpStacksRec(root, w, stackBuf)
 	}
 	w.flush().end()
 	t.tab.reset()
 }
 
-func dumpStacksRec(node *traceMapNode, w traceWriter, stackBuf []uintptr) traceWriter {
-	stack := unsafe.Slice((*uintptr)(unsafe.Pointer(&node.data[0])), uintptr(len(node.data))/unsafe.Sizeof(uintptr(0)))
-
+func dumpStacksRec(node: *TraceMapNode, w: TraceWriter, stackBuf: []uintptr): TraceWriter {
+	var stack = unsafe.Slice((*uintptr)(unsafe.Pointer(&node.data[0])), uintptr(len(node.data))/unsafe.Sizeof(uintptr(0)))
 	// N.B. This might allocate, but that's OK because we're not writing to the M's buffer,
 	// but one we're about to create (with ensure).
-	n := fpunwindExpand(stackBuf, stack)
-	frames := makeTraceFrames(w.gen, stackBuf[:n])
-
+	var n = fpunwindExpand(stackBuf, stack)
+	var frames = makeTraceFrames(w.TraceLocker.gen, stackBuf[:n])
 	// The maximum number of bytes required to hold the encoded stack, given that
 	// it contains N frames.
-	maxBytes := 1 + (2+4*len(frames))*traceBytesPerNumber
-
+	var maxBytes = 1 + (2+4*len(frames))*traceBytesPerNumber
 	// Estimate the size of this record. This
 	// bound is pretty loose, but avoids counting
 	// lots of varint sizes.
 	//
 	// Add 1 because we might also write tracev2.EvStacks.
-	var flushed bool
+	var flushed: boolean
 	w, flushed = w.ensure(1 + maxBytes)
-	if flushed {
-		w.byte(byte(tracev2.EvStacks))
+	if (flushed) {
+		w.TraceBuf.byte(byte(tracev2.EvStacks))
 	}
-
 	// Emit stack event.
-	w.byte(byte(tracev2.EvStack))
-	w.varint(node.id)
-	w.varint(uint64(len(frames)))
-	for _, frame := range frames {
-		w.varint(uint64(frame.PC))
-		w.varint(frame.funcID)
-		w.varint(frame.fileID)
-		w.varint(frame.line)
+	w.TraceBuf.byte(byte(tracev2.EvStack))
+	w.TraceBuf.varint(node.id)
+	w.TraceBuf.varint(uint64(len(frames)))
+	var frame: TraceFrame
+	for (_, frame = range frames) {
+		w.TraceBuf.varint(uint64(frame.PC))
+		w.TraceBuf.varint(frame.funcID)
+		w.TraceBuf.varint(frame.fileID)
+		w.TraceBuf.varint(frame.line)
 	}
-
 	// Recursively walk all child nodes.
-	for i := range node.children {
-		child := node.children[i].Load()
-		if child == nil {
+	var i: int
+	for (i = range node.children) {
+		var child = node.children[i].Load()
+		if (child == null) {
 			continue
 		}
-		w = dumpStacksRec((*traceMapNode)(child), w, stackBuf)
+		w = dumpStacksRec((*TraceMapNode)(child), w, stackBuf)
 	}
 	return w
 }
 
 // makeTraceFrames returns the frames corresponding to pcs. It may
 // allocate and may emit trace events.
-func makeTraceFrames(gen uintptr, pcs []uintptr) []traceFrame {
-	frames := make([]traceFrame, 0, len(pcs))
-	ci := CallersFrames(pcs)
-	for {
-		f, more := ci.Next()
+
+func makeTraceFrames(gen: uintptr, pcs: []uintptr): []TraceFrame {
+	var frames = make([]TraceFrame, 0, len(pcs))
+	var ci = CallersFrames(pcs)
+	for () {
+		var f, more = ci.Next()
 		frames = append(frames, makeTraceFrame(gen, f))
-		if !more {
+		if (!more) {
 			return frames
 		}
 	}
 }
 
-type traceFrame struct {
-	PC     uintptr
-	funcID uint64
-	fileID uint64
-	line   uint64
+interface TraceFrame {
+	PC: uintptr
+	funcID: uint64
+	fileID: uint64
+	line: uint64
 }
 
-// makeTraceFrame sets up a traceFrame for a frame.
-func makeTraceFrame(gen uintptr, f Frame) traceFrame {
-	var frame traceFrame
-	frame.PC = f.PC
+// makeTraceFrame sets up a TraceFrame for a frame.
 
-	fn := f.Function
+func makeTraceFrame(gen: uintptr, f: Frame): TraceFrame {
+	var frame: TraceFrame
+	frame.PC = f.PC
+	var fn = f.Function
 	const maxLen = 1 << 10
-	if len(fn) > maxLen {
+	if (len(fn) > maxLen) {
 		fn = fn[len(fn)-maxLen:]
 	}
 	frame.funcID = trace.stringTab[gen%2].put(gen, fn)
 	frame.line = uint64(f.Line)
-	file := f.File
-	if len(file) > maxLen {
+	var file = f.File
+	if (len(file) > maxLen) {
 		file = file[len(file)-maxLen:]
 	}
 	frame.fileID = trace.stringTab[gen%2].put(gen, file)
@@ -255,19 +276,21 @@ func makeTraceFrame(gen uintptr, f Frame) traceFrame {
 }
 
 // tracefpunwindoff returns true if frame pointer unwinding for the tracer is
-// disabled via GKDEBUG or not supported by the architecture.
-func tracefpunwindoff() bool {
-	return debug.tracefpunwindoff != 0 || (gkarch.ArchFamily != gkarch.AMD64 && gkarch.ArchFamily != gkarch.ARM64)
+// disabled via GODEBUG or not supported by the architecture.
+
+func tracefpunwindoff(): boolean {
+	return debug.tracefpunwindoff != 0 || (goarch.ArchFamily != goarch.AMD64 && goarch.ArchFamily != goarch.ARM64)
 }
 
 // fpTracebackPCs populates pcBuf with the return addresses for each frame and
 // returns the number of PCs written to pcBuf. The returned PCs correspond to
 // "physical frames" rather than "logical frames"; that is if A is inlined into
 // B, this will return a PC for only B.
-func fpTracebackPCs(fp unsafe.Pointer, pcBuf []uintptr) (i int) {
-	for i = 0; i < len(pcBuf) && fp != nil; i++ {
+
+func fpTracebackPCs(fp: unsafe.Pointer, pcBuf: []uintptr): (i: int) {
+	for (i = 0; i < len(pcBuf) && fp != null; i++) {
 		// return addr sits one word above the frame pointer
-		pcBuf[i] = *(*uintptr)(unsafe.Pointer(uintptr(fp) + gkarch.PtrSize))
+		pcBuf[i] = *(*uintptr)(unsafe.Pointer(uintptr(fp) + goarch.PtrSize))
 		// follow the frame pointer to the next one
 		fp = unsafe.Pointer(*(*uintptr)(fp))
 	}
@@ -275,7 +298,8 @@ func fpTracebackPCs(fp unsafe.Pointer, pcBuf []uintptr) (i int) {
 }
 
 //go:linkname pprof_fpunwindExpand
-func pprof_fpunwindExpand(dst, src []uintptr) int {
+
+func pprof_fpunwindExpand(dst: []uintptr, src: []uintptr): int {
 	return fpunwindExpand(dst, src)
 }
 
@@ -288,52 +312,60 @@ func pprof_fpunwindExpand(dst, src []uintptr) int {
 // sentinel value in pcBuf[0]. Logical frames are simply returned without the
 // sentinel. Physical frames are turned into logical frames via inline unwinding
 // and by applying the skip value that's stored in pcBuf[0].
-func fpunwindExpand(dst, pcBuf []uintptr) int {
-	if len(pcBuf) == 0 {
+
+func fpunwindExpand(dst: []uintptr, pcBuf: []uintptr): int {
+	if (len(pcBuf) == 0) {
 		return 0
-	} else if len(pcBuf) > 0 && pcBuf[0] == logicalStackSentinel {
+	} else if (len(pcBuf) > 0 && pcBuf[0] == logicalStackSentinel) {
 		// pcBuf contains logical rather than inlined frames, skip has already been
 		// applied, just return it without the sentinel value in pcBuf[0].
 		return copy(dst, pcBuf[1:])
 	}
-
-	var (
-		n          int
-		lastFuncID = abi.FuncIDNormal
-		skip       = pcBuf[0]
-		// skipOrAdd skips or appends retPC to newPCBuf and returns true if more
-		// pcs can be added.
-		skipOrAdd = func(retPC uintptr) bool {
-			if skip > 0 {
-				skip--
-			} else if n < len(dst) {
-				dst[n] = retPC
-				n++
-			}
-			return n < len(dst)
+	var n: int
+	var lastFuncID = abi.FuncIDNormal
+	var skip = pcBuf[0]
+	// skipOrAdd skips or appends retPC to newPCBuf and returns true if more
+	// pcs can be added.
+	var skipOrAdd = func(retPC: uintptr): boolean {
+		if (skip > 0) {
+			skip--
+		} else if (n < len(dst)) {
+			dst[n] = retPC
+			n++
 		}
-	)
-
-outer:
-	for _, retPC := range pcBuf[1:] {
-		callPC := retPC - 1
-		fi := findfunc(callPC)
-		if !fi.valid() {
+		return n < len(dst)
+	}
+	// Migration note: the original outer label with break outer is
+	// spelled with an outerDone flag checked at the top of the
+	// outer loop; labels/goto have no native Gecko spelling.
+	var outerDone = false
+	var retPC: uintptr
+	for (_, retPC = range pcBuf[1:]) {
+		if (outerDone) {
+			break
+		}
+		var callPC = retPC - 1
+		var fi = findfunc(callPC)
+		if (!fi.valid()) {
 			// There is no funcInfo if callPC belongs to a C function. In this case
 			// we still keep the pc, but don't attempt to expand inlined frames.
-			if more := skipOrAdd(retPC); !more {
-				break outer
+			var more = skipOrAdd(retPC)
+			if (!more) {
+				outerDone = true
 			}
 			continue
 		}
-
-		u, uf := newInlineUnwinder(fi, callPC)
-		for ; uf.valid(); uf = u.next(uf) {
-			sf := u.srcFunc(uf)
-			if sf.funcID == abi.FuncIDWrapper && elideWrapperCalling(lastFuncID) {
+		var u, uf = newInlineUnwinder(fi, callPC)
+		for (; uf.valid(); uf = u.next(uf)) {
+			var sf = u.srcFunc(uf)
+			if (sf.funcID == abi.FuncIDWrapper && elideWrapperCalling(lastFuncID)) {
 				// ignore wrappers
-			} else if more := skipOrAdd(uf.pc + 1); !more {
-				break outer
+			} else {
+				var more = skipOrAdd(uf.pc + 1)
+				if (!more) {
+					outerDone = true
+					break
+				}
 			}
 			lastFuncID = sf.funcID
 		}
@@ -344,13 +376,14 @@ outer:
 // startPCForTrace returns the start PC of a goroutine for tracing purposes.
 // If pc is a wrapper, it returns the PC of the wrapped function. Otherwise it
 // returns pc.
-func startPCForTrace(pc uintptr) uintptr {
-	f := findfunc(pc)
-	if !f.valid() {
+
+func startPCForTrace(pc: uintptr): uintptr {
+	var f = findfunc(pc)
+	if (!f.valid()) {
 		return pc // may happen for locked g in extra M since its pc is 0.
 	}
-	w := funcdata(f, abi.FUNCDATA_WrapInfo)
-	if w == nil {
+	var w = funcdata(f, abi.FUNCDATA_WrapInfo)
+	if (w == null) {
 		return pc // not a wrapper
 	}
 	return f.datap.textAddr(*(*uint32)(w))

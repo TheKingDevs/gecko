@@ -4,18 +4,17 @@
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/gkarch"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import abi from "internal/abi"
+import goarch from "internal/goarch"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
-// A stkframe holds information about a single physical stack frame.
-type stkframe struct {
+// A Stkframe holds information about a single physical stack frame.
+
+interface Stkframe {
 	// fn is the function being run in this frame. If there is
 	// inlining, this is the outermost function.
-	fn funcInfo
+	fn: FuncInfo
 
 	// pc is the program counter within fn.
 	//
@@ -41,7 +40,7 @@ type stkframe struct {
 	//   instruction in a function. Conventionally, we use pc-1
 	//   for symbolic information, unless pc == fn.entry(), in
 	//   which case we use pc.
-	pc uintptr
+	pc: uintptr
 
 	// continpc is the PC where execution will continue in fn, or
 	// 0 if execution will not continue in this frame.
@@ -51,35 +50,37 @@ type stkframe struct {
 	// deferreturn or 0 if this frame will never execute again.
 	//
 	// This is the PC to use to look up GC liveness for this frame.
-	continpc uintptr
+	continpc: uintptr
 
-	lr   uintptr // program counter at caller aka link register
-	sp   uintptr // stack pointer at pc
-	fp   uintptr // stack pointer at caller aka frame pointer
-	varp uintptr // top of local variables
-	argp uintptr // pointer to function arguments
+	lr:   uintptr // program counter at caller aka link register
+	sp:   uintptr // stack pointer at pc
+	fp:   uintptr // stack pointer at caller aka frame pointer
+	varp: uintptr // top of local variables
+	argp: uintptr // pointer to function arguments
 }
 
-// reflectMethodValue is a partial duplicate of reflect.makeFuncImpl
+// ReflectMethodValue is a partial duplicate of reflect.makeFuncImpl
 // and reflect.methodValue.
-type reflectMethodValue struct {
-	fn     uintptr
-	stack  *bitvector // ptrmap for both args and results
-	argLen uintptr    // just args
+
+interface ReflectMethodValue {
+	fn:     uintptr
+	stack:  *Bitvector // ptrmap for both args and results
+	argLen: uintptr    // just args
 }
 
 // argBytes returns the argument frame size for a call to frame.fn.
-func (frame *stkframe) argBytes() uintptr {
-	if frame.fn.args != abi.ArgsSizeUnknown {
-		return uintptr(frame.fn.args)
+
+func (frame: *Stkframe) argBytes(): uintptr {
+	if (frame.fn.FuncImpl.args != abi.ArgsSizeUnknown) {
+		return uintptr(frame.fn.FuncImpl.args)
 	}
 	// This is an uncommon and complicated case. Fall back to fully
 	// fetching the argument map to compute its size.
-	argMap, _ := frame.argMapInternal()
-	return uintptr(argMap.n) * gkarch.PtrSize
+	var argMap, _ = frame.argMapInternal()
+	return uintptr(argMap.n) * goarch.PtrSize
 }
 
-// argMapInternal is used internally by stkframe to fetch special
+// argMapInternal is used internally by Stkframe to fetch special
 // argument maps.
 //
 // argMap.n is always populated with the size of the argument map.
@@ -91,27 +92,27 @@ func (frame *stkframe) argBytes() uintptr {
 //
 // hasReflectStackObj indicates that this frame also has a reflect
 // function stack object, which the caller must synthesize.
-func (frame *stkframe) argMapInternal() (argMap bitvector, hasReflectStackObj bool) {
-	f := frame.fn
-	if f.args != abi.ArgsSizeUnknown {
-		argMap.n = f.args / gkarch.PtrSize
+
+func (frame: *Stkframe) argMapInternal(): (argMap: Bitvector, hasReflectStackObj: boolean) {
+	var f = frame.fn
+	if (f.FuncImpl.args != abi.ArgsSizeUnknown) {
+		argMap.n = f.FuncImpl.args / goarch.PtrSize
 		return
 	}
 	// Extract argument bitmaps for reflect stubs from the calls they made to reflect.
-	switch funcname(f) {
-	case "reflect.makeFuncStub", "reflect.methodValueCall":
+	switch (funcname(f)) {
+	case "reflect.makeFuncStub", "reflect.methodValueCall": {
 		// These take a *reflect.methodValue as their
 		// context register and immediately save it to 0(SP).
 		// Get the methodValue from 0(SP).
-		arg0 := frame.sp + sys.MinFrameSize
-
-		minSP := frame.fp
-		if !usesLR {
+		var arg0 = frame.sp + sys.MinFrameSize
+		var minSP = frame.fp
+		if (!usesLR) {
 			// The CALL itself pushes a return PC slot.
 			// Undo that adjustment.
 			minSP -= retPCSize
 		}
-		if arg0 >= minSP {
+		if (arg0 >= minSP) {
 			// The function hasn't started yet.
 			// This only happens if f was the
 			// start function of a new goroutine
@@ -123,48 +124,66 @@ func (frame *stkframe) argMapInternal() (argMap bitvector, hasReflectStackObj bo
 			// doesn't have locals yet, but we
 			// also know its argument map is
 			// empty.
-			if frame.pc != f.entry() {
-				print("runtime: confused by ", funcname(f), ": no frame (sp=", hex(frame.sp), " fp=", hex(frame.fp), ") at entry+", hex(frame.pc-f.entry()), "\n")
-				throw("reflect mismatch")
+			if (frame.pc != f.entry()) {
+				// Migration note: print builtins would inject fmt/os into package
+				// runtime, so they are expanded to printlock/print* calls with
+				// identical output.
+				printlock()
+				printstring("runtime: confused by ")
+				printstring(funcname(f))
+				printstring(": no frame (sp=")
+				printhex(uint64(frame.sp))
+				printstring(" fp=")
+				printhex(uint64(frame.fp))
+				printstring(") at entry+")
+				printhex(uint64(frame.pc-f.entry()))
+				printstring("\n")
+				printunlock()
+				throwRuntime("reflect mismatch")
 			}
-			return bitvector{}, false // No locals, so also no stack objects
+			return Bitvector{}, false // No locals, so also no stack objects
 		}
 		hasReflectStackObj = true
-		mv := *(**reflectMethodValue)(unsafe.Pointer(arg0))
+		var mv = *(**ReflectMethodValue)(unsafe.Pointer(arg0))
 		// Figure out whether the return values are valid.
 		// Reflect will update this value after it copies
 		// in the return values.
-		retValid := *(*bool)(unsafe.Pointer(arg0 + 4*gkarch.PtrSize))
-		fnPC := funcValuePC(mv.fn)
-		if fnPC != f.entry() {
-			print("runtime: confused by ", funcname(f), "\n")
-			throw("reflect mismatch")
+		var retValid = *(*bool)(unsafe.Pointer(arg0 + 4*goarch.PtrSize))
+		var fnPC = funcValuePC(mv.fn)
+		if (fnPC != f.entry()) {
+			printlock()
+			printstring("runtime: confused by ")
+			printstring(funcname(f))
+			printstring("\n")
+			printunlock()
+			throwRuntime("reflect mismatch")
 		}
 		argMap = *mv.stack
-		if !retValid {
+		if (!retValid) {
 			// argMap.n includes the results, but
 			// those aren't valid, so drop them.
-			n := int32((mv.argLen &^ (gkarch.PtrSize - 1)) / gkarch.PtrSize)
-			if n < argMap.n {
+			var n = int32((mv.argLen &^ (goarch.PtrSize - 1)) / goarch.PtrSize)
+			if (n < argMap.n) {
 				argMap.n = n
 			}
 		}
+	}
 	}
 	return
 }
 
 // getStackMap returns the locals and arguments live pointer maps, and
 // stack object list for frame.
-func (frame *stkframe) getStackMap(debug bool) (locals, args bitvector, objs []stackObjectRecord) {
-	targetpc := frame.continpc
-	if targetpc == 0 {
+
+func (frame: *Stkframe) getStackMap(debug: boolean): (locals: Bitvector, args: Bitvector, objs: []StackObjectRecord) {
+	var targetpc = frame.continpc
+	if (targetpc == 0) {
 		// Frame is dead. Return empty bitvectors.
 		return
 	}
-
-	f := frame.fn
-	pcdata := int32(-1)
-	if targetpc != f.entry() {
+	var f = frame.fn
+	var pcdata = int32(-1)
+	if (targetpc != f.entry()) {
 		// Back up to the CALL. If we're at the function entry
 		// point, we want to use the entry map (-1), even if
 		// the first instruction of the function changes the
@@ -172,82 +191,129 @@ func (frame *stkframe) getStackMap(debug bool) (locals, args bitvector, objs []s
 		targetpc--
 		pcdata = pcdatavalue(f, abi.PCDATA_StackMapIndex, targetpc)
 	}
-	if pcdata == -1 {
+	if (pcdata == -1) {
 		// We do not have a valid pcdata value but there might be a
-		// stackmap for this function. It is likely that we are looking
+		// Stackmap for this function. It is likely that we are looking
 		// at the function prologue, assume so and hope for the best.
 		pcdata = 0
 	}
-
 	// Local variables.
-	size := frame.varp - frame.sp
-	var minsize uintptr
-	switch gkarch.ArchFamily {
-	case gkarch.ARM64:
+	var size = frame.varp - frame.sp
+	var minsize: uintptr
+	switch (goarch.ArchFamily) {
+	case goarch.ARM64: {
 		minsize = sys.StackAlign
-	default:
+	}
+	default: {
 		minsize = sys.MinFrameSize
 	}
-	if size > minsize {
-		stackid := pcdata
-		stkmap := (*stackmap)(funcdata(f, abi.FUNCDATA_LocalsPointerMaps))
-		if stkmap == nil || stkmap.n <= 0 {
-			print("runtime: frame ", funcname(f), " untyped locals ", hex(frame.varp-size), "+", hex(size), "\n")
-			throw("missing stackmap")
+	}
+	if (size > minsize) {
+		var stackid = pcdata
+		var stkmap = (*Stackmap)(funcdata(f, abi.FUNCDATA_LocalsPointerMaps))
+		if (stkmap == null || stkmap.n <= 0) {
+			printlock()
+			printstring("runtime: frame ")
+			printstring(funcname(f))
+			printstring(" untyped locals ")
+			printhex(uint64(frame.varp-size))
+			printstring("+")
+			printhex(uint64(size))
+			printstring("\n")
+			printunlock()
+			throwRuntime("missing stackmap")
 		}
 		// If nbit == 0, there's no work to do.
-		if stkmap.nbit > 0 {
-			if stackid < 0 || stackid >= stkmap.n {
+		if (stkmap.nbit > 0) {
+			if (stackid < 0 || stackid >= stkmap.n) {
 				// don't know where we are
-				print("runtime: pcdata is ", stackid, " and ", stkmap.n, " locals stack map entries for ", funcname(f), " (targetpc=", hex(targetpc), ")\n")
-				throw("bad symbol table")
+				printlock()
+				printstring("runtime: pcdata is ")
+				printint(int64(stackid))
+				printstring(" and ")
+				printint(int64(stkmap.n))
+				printstring(" locals stack map entries for ")
+				printstring(funcname(f))
+				printstring(" (targetpc=")
+				printhex(uint64(targetpc))
+				printstring(")\n")
+				printunlock()
+				throwRuntime("bad symbol table")
 			}
 			locals = stackmapdata(stkmap, stackid)
-			if stackDebug >= 3 && debug {
-				print("      locals ", stackid, "/", stkmap.n, " ", locals.n, " words ", locals.bytedata, "\n")
+			if (stackDebug >= 3 && debug) {
+				printlock()
+				printstring("      locals ")
+				printint(int64(stackid))
+				printstring("/")
+				printint(int64(stkmap.n))
+				printstring(" ")
+				printint(int64(locals.n))
+				printstring(" words ")
+				printpointer(unsafe.Pointer(locals.bytedata))
+				printstring("\n")
+				printunlock()
 			}
-		} else if stackDebug >= 3 && debug {
-			print("      no locals to adjust\n")
+		} else if (stackDebug >= 3 && debug) {
+			printlock()
+			printstring("      no locals to adjust\n")
+			printunlock()
 		}
 	}
-
 	// Arguments. First fetch frame size and special-case argument maps.
-	var isReflect bool
+	var isReflect: boolean
 	args, isReflect = frame.argMapInternal()
-	if args.n > 0 && args.bytedata == nil {
+	if (args.n > 0 && args.bytedata == null) {
 		// Non-empty argument frame, but not a special map.
 		// Fetch the argument map at pcdata.
-		stackmap := (*stackmap)(funcdata(f, abi.FUNCDATA_ArgsPointerMaps))
-		if stackmap == nil || stackmap.n <= 0 {
-			print("runtime: frame ", funcname(f), " untyped args ", hex(frame.argp), "+", hex(args.n*gkarch.PtrSize), "\n")
-			throw("missing stackmap")
+		var stackmap = (*Stackmap)(funcdata(f, abi.FUNCDATA_ArgsPointerMaps))
+		if (stackmap == null || stackmap.n <= 0) {
+			printlock()
+			printstring("runtime: frame ")
+			printstring(funcname(f))
+			printstring(" untyped args ")
+			printhex(uint64(frame.argp))
+			printstring("+")
+			printhex(uint64(args.n*goarch.PtrSize))
+			printstring("\n")
+			printunlock()
+			throwRuntime("missing stackmap")
 		}
-		if pcdata < 0 || pcdata >= stackmap.n {
+		if (pcdata < 0 || pcdata >= stackmap.n) {
 			// don't know where we are
-			print("runtime: pcdata is ", pcdata, " and ", stackmap.n, " args stack map entries for ", funcname(f), " (targetpc=", hex(targetpc), ")\n")
-			throw("bad symbol table")
+			printlock()
+			printstring("runtime: pcdata is ")
+			printint(int64(pcdata))
+			printstring(" and ")
+			printint(int64(stackmap.n))
+			printstring(" args stack map entries for ")
+			printstring(funcname(f))
+			printstring(" (targetpc=")
+			printhex(uint64(targetpc))
+			printstring(")\n")
+			printunlock()
+			throwRuntime("bad symbol table")
 		}
-		if stackmap.nbit == 0 {
+		if (stackmap.nbit == 0) {
 			args.n = 0
 		} else {
 			args = stackmapdata(stackmap, pcdata)
 		}
 	}
-
 	// stack objects.
-	if (GKARCH == "amd64" || GKARCH == "arm64" || GKARCH == "loong64" || GKARCH == "ppc64" || GKARCH == "ppc64le" || GKARCH == "riscv64" || GKARCH == "s390x") &&
-		unsafe.Sizeof(abi.RegArgs{}) > 0 && isReflect {
+	if ((GOARCH == "amd64" || GOARCH == "arm64" || GOARCH == "loong64" || GOARCH == "ppc64" || GOARCH == "ppc64le" || GOARCH == "riscv64" || GOARCH == "s390x") &&
+		unsafe.Sizeof(abi.RegArgs{}) > 0 && isReflect) {
 		// For reflect.makeFuncStub and reflect.methodValueCall,
 		// we need to fake the stack object record.
 		// These frames contain an internal/abi.RegArgs at a hard-coded offset.
 		// This offset matches the assembly code on amd64 and arm64.
 		objs = methodValueCallFrameObjs[:]
 	} else {
-		p := funcdata(f, abi.FUNCDATA_StackObjects)
-		if p != nil {
-			n := *(*uintptr)(p)
-			p = add(p, gkarch.PtrSize)
-			r0 := (*stackObjectRecord)(noescape(p))
+		var p = funcdata(f, abi.FUNCDATA_StackObjects)
+		if (p != null) {
+			var n = *(*uintptr)(p)
+			p = add(p, goarch.PtrSize)
+			var r0 = (*StackObjectRecord)(noescape(p))
 			objs = unsafe.Slice(r0, int(n))
 			// Note: the noescape above is needed to keep
 			// getStackMap from "leaking param content:
@@ -256,29 +322,29 @@ func (frame *stkframe) getStackMap(debug bool) (locals, args bitvector, objs []s
 			// gcinfo tests into heap gcinfo tests :(
 		}
 	}
-
 	return
 }
 
-var methodValueCallFrameObjs [1]stackObjectRecord // initialized in stkobjinit
+var methodValueCallFrameObjs: [1]StackObjectRecord // initialized in stkobjinit
 
 func stkobjinit() {
-	var abiRegArgsEface any = abi.RegArgs{}
-	abiRegArgsType := efaceOf(&abiRegArgsEface)._type
+	var abiRegArgsEface: any = abi.RegArgs{}
+	var abiRegArgsType = efaceOf(&abiRegArgsEface)._type
 	// Set methodValueCallFrameObjs[0].gcdataoff so that
-	// stackObjectRecord.gcdata() will work correctly with it.
-	ptr := uintptr(unsafe.Pointer(&methodValueCallFrameObjs[0]))
-	var mod *moduledata
-	for datap := &firstmoduledata; datap != nil; datap = datap.next {
-		if datap.noptrbss <= ptr && ptr < datap.enoptrbss {
+	// StackObjectRecord.gcdata() will work correctly with it.
+	var ptr = uintptr(unsafe.Pointer(&methodValueCallFrameObjs[0]))
+	var mod: *Moduledata
+	var datap = &firstmoduledata
+	for (; datap != null; datap = datap.next) {
+		if (datap.noptrbss <= ptr && ptr < datap.enoptrbss) {
 			mod = datap
 			break
 		}
 	}
-	if mod == nil {
-		throw("methodValueCallFrameObjs is not in a module")
+	if (mod == null) {
+		throwRuntime("methodValueCallFrameObjs is not in a module")
 	}
-	methodValueCallFrameObjs[0] = stackObjectRecord{
+	methodValueCallFrameObjs[0] = StackObjectRecord{
 		off:       -int32(alignUp(abiRegArgsType.Size_, 8)), // It's always the highest address local.
 		size:      int32(abiRegArgsType.Size_),
 		ptrBytes:  int32(abiRegArgsType.PtrBytes),

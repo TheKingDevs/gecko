@@ -6,11 +6,9 @@
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/runtime/atomic"
-	"unsafe"
-)
+import abi from "internal/abi"
+import atomic from "internal/runtime/atomic"
+import unsafe from "unsafe"
 
 const (
 	threadStackSize = 0x100000 // size of a thread stack allocated by OS
@@ -18,78 +16,106 @@ const (
 
 // funcDescriptor is a structure representing a function descriptor
 // A variable with this type is always created in assembler
-type funcDescriptor struct {
-	fn         uintptr
-	toc        uintptr
-	envPointer uintptr // unused in Golang
+
+interface FuncDescriptor {
+	fn: uintptr
+	toc: uintptr
+	envPointer: uintptr // unused in Golang
 }
 
-type mOS struct {
-	waitsema uintptr // semaphore for parking on locks
-	perrno   uintptr // pointer to tls errno
-	libcall  libcall
+// Migration note: the shape is MOS (PascalCase); M embeds it as an
+// explicit MOS field, so promoted accesses are written mp.mOS.*.
+
+interface MOS {
+	waitsema: uintptr // semaphore for parking on locks
+	perrno: uintptr // pointer to tls errno
+	libcall: Libcall
 }
 
 //go:nosplit
-func semacreate(mp *m) {
-	if mp.waitsema != 0 {
+
+func semacreate(mp: *M) {
+	if (mp.mOS.waitsema != 0) {
 		return
 	}
-
-	var sem *semt
-
+	var sem: *Semt
 	// Call libc's malloc rather than malloc. This will
 	// allocate space on the C heap. We can't call mallocgc
 	// here because it could cause a deadlock.
-	sem = (*semt)(malloc(unsafe.Sizeof(*sem)))
-	if sem_init(sem, 0, 0) != 0 {
-		throw("sem_init")
+	sem = (*Semt)(malloc(unsafe.Sizeof(*sem)))
+	if (sem_init(sem, 0, 0) != 0) {
+		throwRuntime("sem_init")
 	}
-	mp.waitsema = uintptr(unsafe.Pointer(sem))
+	mp.mOS.waitsema = uintptr(unsafe.Pointer(sem))
 }
 
 //go:nosplit
-func semasleep(ns int64) int32 {
-	mp := getg().m
-	if ns >= 0 {
-		var ts timespec
 
-		if clock_gettime(_CLOCK_REALTIME, &ts) != 0 {
-			throw("clock_gettime")
+func semasleep(ns: int64): int32 {
+	var mp = getg().m
+	if (ns >= 0) {
+		var ts: Timespec
+		if (clock_gettime(_CLOCK_REALTIME, &ts) != 0) {
+			throwRuntime("clock_gettime")
 		}
 		ts.tv_sec += ns / 1e9
 		ts.tv_nsec += ns % 1e9
-		if ts.tv_nsec >= 1e9 {
+		if (ts.tv_nsec >= 1e9) {
 			ts.tv_sec++
 			ts.tv_nsec -= 1e9
 		}
-
-		if r, err := sem_timedwait((*semt)(unsafe.Pointer(mp.waitsema)), &ts); r != 0 {
-			if err == _ETIMEDOUT || err == _EAGAIN || err == _EINTR {
+		var r, err = sem_timedwait((*Semt)(unsafe.Pointer(mp.mOS.waitsema)), &ts)
+		if (r != 0) {
+			if (err == _ETIMEDOUT || err == _EAGAIN || err == _EINTR) {
 				return -1
 			}
-			println("sem_timedwait err ", err, " ts.tv_sec ", ts.tv_sec, " ts.tv_nsec ", ts.tv_nsec, " ns ", ns, " id ", mp.id)
-			throw("sem_timedwait")
+			// Migration note: builtin print would inject fmt/os helpers
+			// into the runtime; expanded to printlock/print*/printunlock,
+			// which is what the compiler emits for print in this package.
+			printlock()
+			printstring("sem_timedwait err ")
+			printsp()
+			printuint(uint64(err))
+			printsp()
+			printstring(" ts.tv_sec ")
+			printsp()
+			printint(int64(ts.tv_sec))
+			printsp()
+			printstring(" ts.tv_nsec ")
+			printsp()
+			printint(int64(ts.tv_nsec))
+			printsp()
+			printstring(" ns ")
+			printsp()
+			printint(int64(ns))
+			printsp()
+			printstring(" id ")
+			printsp()
+			printint(int64(mp.id))
+			printnl()
+			printunlock()
+			throwRuntime("sem_timedwait")
 		}
 		return 0
 	}
-	for {
-		r1, err := sem_wait((*semt)(unsafe.Pointer(mp.waitsema)))
-		if r1 == 0 {
+	for () {
+		var r1, err = sem_wait((*Semt)(unsafe.Pointer(mp.mOS.waitsema)))
+		if (r1 == 0) {
 			break
 		}
-		if err == _EINTR {
+		if (err == _EINTR) {
 			continue
 		}
-		throw("sem_wait")
+		throwRuntime("sem_wait")
 	}
 	return 0
 }
 
 //go:nosplit
-func semawakeup(mp *m) {
-	if sem_post((*semt)(unsafe.Pointer(mp.waitsema))) != 0 {
-		throw("sem_post")
+
+func semawakeup(mp: *M) {
+	if (sem_post((*Semt)(unsafe.Pointer(mp.mOS.waitsema))) != 0) {
+		throwRuntime("sem_post")
 	}
 }
 
@@ -97,12 +123,11 @@ func osinit() {
 	// Call miniterrno so that we can safely make system calls
 	// before calling minit on m0.
 	miniterrno()
-
 	numCPUStartup = getCPUCount()
 	physPageSize = sysconf(__SC_PAGE_SIZE)
 }
 
-func getCPUCount() int32 {
+func getCPUCount(): int32 {
 	return int32(sysconf(__SC_NPROCESSORS_ONLN))
 }
 
@@ -112,47 +137,44 @@ func getCPUCount() int32 {
 // This function is not safe to use after initialization as it does not pass an M as fnarg.
 //
 //go:nosplit
-func newosproc0(stacksize uintptr, fn unsafe.Pointer) {
+
+func newosproc0(stacksize: uintptr, fn: unsafe.Pointer) {
 	var (
-		attr pthread_attr
-		oset sigset
-		tid  pthread
+		attr: Pthread_attr
+		oset: Sigset
+		tid: Pthread
 	)
-
-	if pthread_attr_init(&attr) != 0 {
+	if (pthread_attr_init(&attr) != 0) {
 		writeErrStr(failthreadcreate)
 		exit(1)
 	}
-
-	if pthread_attr_setstacksize(&attr, threadStackSize) != 0 {
+	if (pthread_attr_setstacksize(&attr, threadStackSize) != 0) {
 		writeErrStr(failthreadcreate)
 		exit(1)
 	}
-
-	if pthread_attr_setdetachstate(&attr, _PTHREAD_CREATE_DETACHED) != 0 {
+	if (pthread_attr_setdetachstate(&attr, _PTHREAD_CREATE_DETACHED) != 0) {
 		writeErrStr(failthreadcreate)
 		exit(1)
 	}
-
 	// Disable signals during create, so that the new thread starts
 	// with signals disabled. It will enable them in minit.
 	sigprocmask(_SIG_SETMASK, &sigset_all, &oset)
-	var ret int32
-	for tries := 0; tries < 20; tries++ {
+	var ret: int32
+	var tries = 0
+	for (; tries < 20; tries++) {
 		// pthread_create can fail with EAGAIN for no reasons
 		// but it will be ok if it retries.
-		ret = pthread_create(&tid, &attr, fn, nil)
-		if ret != _EAGAIN {
+		ret = pthread_create(&tid, &attr, fn, null)
+		if (ret != _EAGAIN) {
 			break
 		}
 		usleep(uint32(tries+1) * 1000) // Milliseconds.
 	}
-	sigprocmask(_SIG_SETMASK, &oset, nil)
-	if ret != 0 {
+	sigprocmask(_SIG_SETMASK, &oset, null)
+	if (ret != 0) {
 		writeErrStr(failthreadcreate)
 		exit(1)
 	}
-
 }
 
 // Called to do synchronous initialization of Gecko code built with
@@ -161,6 +183,7 @@ func newosproc0(stacksize uintptr, fn unsafe.Pointer) {
 //
 //go:nosplit
 //go:nowritebarrierrec
+
 func libpreinit() {
 	// On AIX, pthread_create expects a function descriptor pointer,
 	// not a raw code address. Set rt0LibGoFn to the descriptor
@@ -170,18 +193,19 @@ func libpreinit() {
 }
 
 // Ms related functions
-func mpreinit(mp *m) {
+
+func mpreinit(mp: *M) {
 	mp.gsignal = malg(32 * 1024) // AIX wants >= 8K
 	mp.gsignal.m = mp
 }
 
 // errno address must be retrieved by calling _Errno libc function.
 // This will return a pointer to errno.
-func miniterrno() {
-	mp := getg().m
-	r, _ := syscall0(&libc__Errno)
-	mp.perrno = r
 
+func miniterrno() {
+	var mp = getg().m
+	var r, _ = syscall0(&libc__Errno)
+	mp.mOS.perrno = r
 }
 
 func minit() {
@@ -201,63 +225,69 @@ func unminit() {
 // This always runs without a P, so //go:nowritebarrierrec is required.
 //
 //go:nowritebarrierrec
-func mdestroy(mp *m) {
+
+func mdestroy(mp: *M) {
 }
 
 // tstart is a function descriptor to _tstart defined in assembly.
-var tstart funcDescriptor
+var tstart: FuncDescriptor
 
 // rt0LibGoDesc is a function descriptor to rt0_lib_go defined in assembly.
-var rt0LibGoDesc funcDescriptor
+var rt0LibGoDesc: FuncDescriptor
 
-func newosproc(mp *m) {
+func newosproc(mp: *M) {
 	var (
-		attr pthread_attr
-		oset sigset
-		tid  pthread
+		attr: Pthread_attr
+		oset: Sigset
+		tid: Pthread
 	)
-
-	if pthread_attr_init(&attr) != 0 {
-		throw("pthread_attr_init")
+	if (pthread_attr_init(&attr) != 0) {
+		throwRuntime("pthread_attr_init")
 	}
-
-	if pthread_attr_setstacksize(&attr, threadStackSize) != 0 {
-		throw("pthread_attr_setstacksize")
+	if (pthread_attr_setstacksize(&attr, threadStackSize) != 0) {
+		throwRuntime("pthread_attr_setstacksize")
 	}
-
-	if pthread_attr_setdetachstate(&attr, _PTHREAD_CREATE_DETACHED) != 0 {
-		throw("pthread_attr_setdetachstate")
+	if (pthread_attr_setdetachstate(&attr, _PTHREAD_CREATE_DETACHED) != 0) {
+		throwRuntime("pthread_attr_setdetachstate")
 	}
-
 	// Disable signals during create, so that the new thread starts
 	// with signals disabled. It will enable them in minit.
 	sigprocmask(_SIG_SETMASK, &sigset_all, &oset)
-	ret := retryOnEAGAIN(func() int32 {
+	var ret = retryOnEAGAIN(func(): int32 {
 		return pthread_create(&tid, &attr, unsafe.Pointer(&tstart), unsafe.Pointer(mp))
 	})
-	sigprocmask(_SIG_SETMASK, &oset, nil)
-	if ret != 0 {
-		print("runtime: failed to create new OS thread (have ", mcount(), " already; errno=", ret, ")\n")
-		if ret == _EAGAIN {
-			println("runtime: may need to increase max user processes (ulimit -u)")
+	sigprocmask(_SIG_SETMASK, &oset, null)
+	if (ret != 0) {
+		printlock()
+		printstring("runtime: failed to create new OS thread (have ")
+		printint(int64(mcount()))
+		printstring(" already; errno=")
+		printint(int64(ret))
+		printstring(")\n")
+		printunlock()
+		if (ret == _EAGAIN) {
+			printlock()
+			printstring("runtime: may need to increase max user processes (ulimit -u)")
+			printnl()
+			printunlock()
 		}
-		throw("newosproc")
+		throwRuntime("newosproc")
 	}
-
 }
 
-func exitThread(wait *atomic.Uint32) {
+func exitThread(wait: *atomic.Uint32) {
 	// We should never reach exitThread on AIX because we let
 	// libc clean up threads.
-	throw("exitThread")
+	throwRuntime("exitThread")
 }
 
 var urandom_dev = []byte("/dev/urandom\x00")
 
 //go:nosplit
-func readRandom(r []byte) int {
-	fd := open(&urandom_dev[0], 0 /* O_RDONLY */, 0)
-	n := read(fd, unsafe.Pointer(&r[0]), int32(len(r)))
+
+func readRandom(r: []byte): int {
+	var fd = open(&urandom_dev[0], 0 /* O_RDONLY */, 0)
+	var n = read(fd, unsafe.Pointer(&r[0]), int32(len(r)))
 	closefd(fd)
 	return int(n)
 }
@@ -273,115 +303,126 @@ const (
 )
 
 // sigtramp is a function descriptor to _sigtramp defined in assembly
-var sigtramp funcDescriptor
+var sigtramp: FuncDescriptor
 
 //go:nosplit
 //go:nowritebarrierrec
-func setsig(i uint32, fn uintptr) {
-	var sa sigactiont
+
+func setsig(i: uint32, fn: uintptr) {
+	var sa: Sigactiont
 	sa.sa_flags = _SA_SIGINFO | _SA_ONSTACK | _SA_RESTART
 	sa.sa_mask = sigset_all
-	if fn == abi.FuncPCABIInternal(sighandler) { // abi.FuncPCABIInternal(sighandler) matches the callers in signal_unix.gk
+	if (fn == abi.FuncPCABIInternal(sighandler)) {
+		// abi.FuncPCABIInternal(sighandler) matches the callers in signal_unix.gk
 		fn = uintptr(unsafe.Pointer(&sigtramp))
 	}
 	sa.sa_handler = fn
-	sigaction(uintptr(i), &sa, nil)
-
+	sigaction(uintptr(i), &sa, null)
 }
 
 //go:nosplit
 //go:nowritebarrierrec
-func setsigstack(i uint32) {
-	var sa sigactiont
-	sigaction(uintptr(i), nil, &sa)
-	if sa.sa_flags&_SA_ONSTACK != 0 {
+
+func setsigstack(i: uint32) {
+	var sa: Sigactiont
+	sigaction(uintptr(i), null, &sa)
+	if (sa.sa_flags&_SA_ONSTACK != 0) {
 		return
 	}
 	sa.sa_flags |= _SA_ONSTACK
-	sigaction(uintptr(i), &sa, nil)
+	sigaction(uintptr(i), &sa, null)
 }
 
 //go:nosplit
 //go:nowritebarrierrec
-func getsig(i uint32) uintptr {
-	var sa sigactiont
-	sigaction(uintptr(i), nil, &sa)
+
+func getsig(i: uint32): uintptr {
+	var sa: Sigactiont
+	sigaction(uintptr(i), null, &sa)
 	return sa.sa_handler
 }
 
 // setSignalstackSP sets the ss_sp field of a stackt.
 //
 //go:nosplit
-func setSignalstackSP(s *stackt, sp uintptr) {
-	*(*uintptr)(unsafe.Pointer(&s.ss_sp)) = sp
+
+func setSignalstackSP(s: *Stackt, sp: uintptr) {
+	(*(*uintptr)(unsafe.Pointer(&s.ss_sp))) = sp
 }
 
 //go:nosplit
-func (c *sigctxt) fixsigcode(sig uint32) {
-	switch sig {
-	case _SIGPIPE:
+
+func (c: *Sigctxt) fixsigcode(sig: uint32) {
+	switch (sig) {
+	case _SIGPIPE: {
 		// For SIGPIPE, c.sigcode() isn't set to _SI_USER as on Linux.
 		// Therefore, raisebadsignal won't raise SIGPIPE again if
 		// it was deliver in a non-Gecko thread.
 		c.set_sigcode(_SI_USER)
 	}
+	}
 }
 
 //go:nosplit
 //go:nowritebarrierrec
-func sigaddset(mask *sigset, i int) {
+
+func sigaddset(mask: *Sigset, i: int) {
 	(*mask)[(i-1)/64] |= 1 << ((uint32(i) - 1) & 63)
 }
 
-func sigdelset(mask *sigset, i int) {
+func sigdelset(mask: *Sigset, i: int) {
 	(*mask)[(i-1)/64] &^= 1 << ((uint32(i) - 1) & 63)
 }
 
-func setProcessCPUProfiler(hz int32) {
+func setProcessCPUProfiler(hz: int32) {
 	setProcessCPUProfilerTimer(hz)
 }
 
-func setThreadCPUProfiler(hz int32) {
+func setThreadCPUProfiler(hz: int32) {
 	setThreadCPUProfilerHz(hz)
 }
 
 //go:nosplit
-func validSIGPROF(mp *m, c *sigctxt) bool {
+
+func validSIGPROF(mp: *M, c: *Sigctxt): boolean {
 	return true
 }
 
 const (
-	_CLOCK_REALTIME  = 9
+	_CLOCK_REALTIME = 9
 	_CLOCK_MONOTONIC = 10
 )
 
 //go:nosplit
-func nanotime1() int64 {
-	tp := &timespec{}
-	if clock_gettime(_CLOCK_REALTIME, tp) != 0 {
-		throw("syscall clock_gettime failed")
+
+func nanotime1(): int64 {
+	var tp = &Timespec{}
+	if (clock_gettime(_CLOCK_REALTIME, tp) != 0) {
+		throwRuntime("syscall clock_gettime failed")
 	}
 	return tp.tv_sec*1000000000 + tp.tv_nsec
 }
 
-func walltime() (sec int64, nsec int32) {
-	ts := &timespec{}
-	if clock_gettime(_CLOCK_REALTIME, ts) != 0 {
-		throw("syscall clock_gettime failed")
+func walltime(): (sec: int64, nsec: int32) {
+	var ts = &Timespec{}
+	if (clock_gettime(_CLOCK_REALTIME, ts) != 0) {
+		throwRuntime("syscall clock_gettime failed")
 	}
 	return ts.tv_sec, int32(ts.tv_nsec)
 }
 
 //go:nosplit
-func fcntl(fd, cmd, arg int32) (int32, int32) {
-	r, errno := syscall3(&libc_fcntl, uintptr(fd), uintptr(cmd), uintptr(arg))
-	return int32(r), int32(errno)
+
+func fcntl(fd: int32, cmd: int32, arg: int32): (ret: int32, errno: int32) {
+	var r, e = syscall3(&libc_fcntl, uintptr(fd), uintptr(cmd), uintptr(arg))
+	return int32(r), int32(e)
 }
 
 //go:nosplit
-func setNonblock(fd int32) {
-	flags, _ := fcntl(fd, _F_GETFL, 0)
-	if flags != -1 {
+
+func setNonblock(fd: int32) {
+	var flags, _ = fcntl(fd, _F_GETFL, 0)
+	if (flags != -1) {
 		fcntl(fd, _F_SETFL, flags|_O_NONBLOCK)
 	}
 }
@@ -391,46 +432,63 @@ func setNonblock(fd int32) {
 const sigPerThreadSyscall = 1 << 31
 
 //go:nosplit
+
 func runPerThreadSyscall() {
-	throw("runPerThreadSyscall only valid on linux")
+	throwRuntime("runPerThreadSyscall only valid on linux")
 }
 
 //go:nosplit
-func getuid() int32 {
-	r, errno := syscall0(&libc_getuid)
-	if errno != 0 {
-		print("getuid failed ", errno)
-		throw("getuid")
+
+func getuid(): int32 {
+	var r, errno = syscall0(&libc_getuid)
+	if (errno != 0) {
+		printlock()
+		printstring("getuid failed ")
+		printuint(uint64(errno))
+		printunlock()
+		throwRuntime("getuid")
 	}
 	return int32(r)
 }
 
 //go:nosplit
-func geteuid() int32 {
-	r, errno := syscall0(&libc_geteuid)
-	if errno != 0 {
-		print("geteuid failed ", errno)
-		throw("geteuid")
+
+func geteuid(): int32 {
+	var r, errno = syscall0(&libc_geteuid)
+	if (errno != 0) {
+		printlock()
+		printstring("geteuid failed ")
+		printuint(uint64(errno))
+		printunlock()
+		throwRuntime("geteuid")
 	}
 	return int32(r)
 }
 
 //go:nosplit
-func getgid() int32 {
-	r, errno := syscall0(&libc_getgid)
-	if errno != 0 {
-		print("getgid failed ", errno)
-		throw("getgid")
+
+func getgid(): int32 {
+	var r, errno = syscall0(&libc_getgid)
+	if (errno != 0) {
+		printlock()
+		printstring("getgid failed ")
+		printuint(uint64(errno))
+		printunlock()
+		throwRuntime("getgid")
 	}
 	return int32(r)
 }
 
 //go:nosplit
-func getegid() int32 {
-	r, errno := syscall0(&libc_getegid)
-	if errno != 0 {
-		print("getegid failed ", errno)
-		throw("getegid")
+
+func getegid(): int32 {
+	var r, errno = syscall0(&libc_getegid)
+	if (errno != 0) {
+		printlock()
+		printstring("getegid failed ")
+		printuint(uint64(errno))
+		printunlock()
+		throwRuntime("getegid")
 	}
 	return int32(r)
 }

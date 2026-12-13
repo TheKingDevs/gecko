@@ -18,14 +18,18 @@
 // The nextFreeFastStub, nextFreeFastTiny, heapSetTypeNoHeaderStub, and writeHeapBitsSmallStub
 // functions are also inlined by _mkmalloc.
 
+// Migration note: this file is the template the _mkmalloc
+// generator clones and inlines; only the spelling was adapted
+// to native Gecko syntax (including the postOnly flag replacing
+// label/goto and printlock/print* replacing the print builtin),
+// so the generator must learn this spelling before regenerating
+// malloc_generated.gk and the tables.
 package runtime
 
-import (
-	"internal/gkarch"
-	"internal/gkexperiment"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import goarch from "internal/goarch"
+import goexperiment from "internal/goexperiment"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
 // These identifiers will all be replaced by the inliner. So their values don't
 // really matter: they just need to be set so that the stub functions, which
@@ -41,121 +45,111 @@ const size_ = 0
 const isTiny_ = false
 const isSlowPath_ = false
 
-func malloc0(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
-	if doubleCheckMalloc {
-		if gcphase == _GCmarktermination {
-			throw("mallocgc called with gcphase == _GCmarktermination")
+func malloc0(size: uintptr, typ: *_type, needzero: boolean): unsafe.Pointer {
+	if (doubleCheckMalloc) {
+		if (gcphase == _GCmarktermination) {
+			throwRuntime("mallocgc called with gcphase == _GCmarktermination")
 		}
 	}
-
 	// Short-circuit zero-sized allocation requests.
 	return unsafe.Pointer(&zerobase)
 }
 
-func mallocPanic(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
+func mallocPanic(size: uintptr, typ: *_type, needzero: boolean): unsafe.Pointer {
 	panic("not defined for sizeclass")
 }
 
-func mallocgcSlowPathStub(size uintptr, typ *_type, needzero bool, spc spanClass, elemsize uintptr) unsafe.Pointer {
+func mallocgcSlowPathStub(size: uintptr, typ: *_type, needzero: boolean, spc: SpanClass, elemsize: uintptr): unsafe.Pointer {
 	return mallocStub(size, typ, needzero)
 }
 
 // WARNING: mallocStub does not do any work for sanitizers so callers need
 // to steer out of this codepath early if sanitizers are enabled.
-func mallocStub(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
-	if doubleCheckMalloc {
-		if gcphase == _GCmarktermination {
-			throw("mallocgc called with gcphase == _GCmarktermination")
+
+func mallocStub(size: uintptr, typ: *_type, needzero: boolean): unsafe.Pointer {
+	if (doubleCheckMalloc) {
+		if (gcphase == _GCmarktermination) {
+			throwRuntime("mallocgc called with gcphase == _GCmarktermination")
 		}
 	}
-
-	var mp *m
-	if !isSlowPath_ {
+	var mp: *M
+	if (!isSlowPath_) {
 		// Fast path.
-
 		// The fast path assumes that GC marking is not running. We
 		// must acquirem to ensure the GC does not start after we
 		// check.
 		mp = acquirem()
-
 		// Do we need to fall back to slow path?
-		forceSlowPath := debug.malloc || gcBlackenEnabled != 0 || (gkexperiment.RuntimeSecret && getg().secret > 0)
-
-		if forceSlowPath {
+		var forceSlowPath = debug.malloc || gcBlackenEnabled != 0 || (goexperiment.RuntimeSecret && getg().secret > 0)
+		if (forceSlowPath) {
 			releasem(mp) // Slow path will reacquire.
-			if isTiny_ {
+			if (isTiny_) {
 				return mallocgcTinySlowPath(size, typ, needzero)
 			} else {
-				const spc = spanClass(sizeclass_<<1) | spanClass(noscanint_)
+				const spc = SpanClass(sizeclass_<<1) | SpanClass(noscanint_)
 				const elemsize = uintptr(elemsize_)
 				return mallocgcSlowPathStub(size, typ, needzero, spc, elemsize)
 			}
 		}
-
 		// It's possible for any malloc to trigger sweeping, which may
 		// in turn queue finalizers. Record this dynamic lock edge.
 		// N.B. Compiled away if lockrank experiment is not enabled.
 		lockRankMayQueueFinalizer()
 	} else {
 		// Slow path.
-		if isTiny_ {
+		if (isTiny_) {
 			// secret code, need to avoid the tiny allocator since
 			// it might keep co-located values alive longer and
 			// prevent timely zero-ing.
 			//
 			// Call directly into the NoScan allocator.
 			// See github.com/TheKingDevs/gecko/issue/76356
-			gp := getg()
-			if gkexperiment.RuntimeSecret && gp.secret > 0 {
+			var gp = getg()
+			if (goexperiment.RuntimeSecret && gp.secret > 0) {
 				return mallocgcSmallNoScanSC2(size, typ, needzero)
 			}
 		}
-
 		// It's possible for any malloc to trigger sweeping, which may
 		// in turn queue finalizers. Record this dynamic lock edge.
 		// N.B. Compiled away if lockrank experiment is not enabled.
 		lockRankMayQueueFinalizer()
-
 		// Pre-malloc debug hooks.
-		if debug.malloc {
-			if x := preMallocgcDebug(size, typ); x != nil {
+		if (debug.malloc) {
+			var x = preMallocgcDebug(size, typ)
+			if (x != null) {
 				return x
 			}
 		}
-
 		// Assist the GC if needed. (On the reuse path, we currently
 		// compensate for this; changes here might require changes
 		// there.)
-		if gcBlackenEnabled != 0 {
+		if (gcBlackenEnabled != 0) {
 			deductAssistCredit(size)
 		}
-
 		mp = acquirem()
 	}
-
 	// Actually do the allocation.
 	return inlinedMalloc(mp, size, typ, needzero)
 }
 
-func postMallocgc(x unsafe.Pointer, typ *_type, size uintptr, elemsize uintptr) {
-	if isSlowPath_ && !isTiny_ {
-		gp := getg()
-		if gkexperiment.RuntimeSecret && gp.secret > 0 {
+func postMallocgc(x: unsafe.Pointer, typ: *_type, size: uintptr, elemsize: uintptr) {
+	if (isSlowPath_ && !isTiny_) {
+		var gp = getg()
+		if (goexperiment.RuntimeSecret && gp.secret > 0) {
 			// Mark any object allocated while in secret mode as secret.
 			// This ensures we zero it immediately when freeing it.
 			addSecret(x, size)
 		}
 	}
-
 	// Adjust our GC assist debt to account for internal fragmentation.
-	if isSlowPath_ && gcBlackenEnabled != 0 && elemsize != 0 {
-		if assistG := getg().m.curg; assistG != nil {
+	if (isSlowPath_ && gcBlackenEnabled != 0 && elemsize != 0) {
+		var assistG = getg().m.curg
+		if (assistG != null) {
 			assistG.gcAssistBytes -= int64(elemsize - size)
 		}
 	}
-
 	// Post-malloc debug hooks.
-	if isSlowPath_ && debug.malloc {
+	if (isSlowPath_ && debug.malloc) {
 		postMallocgcDebug(x, elemsize, typ)
 	}
 }
@@ -166,13 +160,14 @@ func postMallocgc(x unsafe.Pointer, typ *_type, size uintptr, elemsize uintptr) 
 // Caller must be preemptible.
 //
 // Defined here so it can be inlined by mkmalloc.
-func deductAssistCredit(size uintptr) {
-	assistG := getg()
-	if assistG.m.curg != nil {
+
+func deductAssistCredit(size: uintptr) {
+	var assistG = getg()
+	if (assistG.m.curg != null) {
 		assistG = assistG.m.curg
 	}
 	assistG.gcAssistBytes -= int64(size)
-	if assistG.gcAssistBytes < 0 {
+	if (assistG.gcAssistBytes < 0) {
 		gcAssistAlloc(assistG)
 	}
 }
@@ -186,186 +181,183 @@ func deductAssistCredit(size uintptr) {
 //
 // The caller must acquirem prior to calling inlinedMalloc, which will releasem
 // before returning.
-func inlinedMalloc(mp *m, size uintptr, typ *_type, needzero bool) unsafe.Pointer {
+
+func inlinedMalloc(mp: *M, size: uintptr, typ: *_type, needzero: boolean): unsafe.Pointer {
 	return unsafe.Pointer(uintptr(0))
 }
 
-func doubleCheckSmallScanNoHeader(size uintptr, typ *_type, mp *m) {
-	if mp.mallocing != 0 {
-		throw("malloc deadlock")
+func doubleCheckSmallScanNoHeader(size: uintptr, typ: *_type, mp: *M) {
+	if (mp.mallocing != 0) {
+		throwRuntime("malloc deadlock")
 	}
-	if mp.gsignal == getg() {
-		throw("malloc during signal")
+	if (mp.gsignal == getg()) {
+		throwRuntime("malloc during signal")
 	}
-	if typ == nil || !typ.Pointers() {
-		throw("noscan allocated in scan-only path")
+	if (typ == null || !typ.Pointers()) {
+		throwRuntime("noscan allocated in scan-only path")
 	}
-	if !heapBitsInSpan(size) {
-		throw("heap bits in not in span for non-header-only path")
+	if (!heapBitsInSpan(size)) {
+		throwRuntime("heap bits in not in span for non-header-only path")
 	}
 }
 
 // The caller must acquirem prior to calling smallStub, which will releasem
 // before returning.
-func smallStub(mp *m, size uintptr, typ *_type, needzero bool) unsafe.Pointer {
+
+func smallStub(mp: *M, size: uintptr, typ: *_type, needzero: boolean): unsafe.Pointer {
 	const sizeclass = sizeclass_
 	const elemsize = elemsize_
-
 	// Set mp.mallocing to keep from being preempted by GC.
-	if doubleCheckMalloc {
-		if isNoScan_ {
+	if (doubleCheckMalloc) {
+		if (isNoScan_) {
 			doubleCheckSmallNoScan(typ, mp)
 		}
-		if !isNoScan_ {
+		if (!isNoScan_) {
 			doubleCheckSmallScanNoHeader(size, typ, mp)
 		}
 	}
 	mp.mallocing = 1
-
-	checkGCTrigger := false
-	c := getMCache(mp)
-	const spc = spanClass(sizeclass<<1) | spanClass(noscanint_)
-	span := c.alloc[spc]
-
-	var v gclinkptr
-	var x unsafe.Pointer
-	if isNoScan_ {
+	var checkGCTrigger = false
+	var c = getMCache(mp)
+	const spc = SpanClass(sizeclass<<1) | SpanClass(noscanint_)
+	var span = c.alloc[spc]
+	var v: Gclinkptr
+	var x: unsafe.Pointer
+	// Migration note: Gecko has no label/goto, so the jump to the
+	// post section below is a flag guarding the allocation path.
+	var postOnly: boolean
+	if (isNoScan_) {
 		// First, check for a reusable object.
-		if runtimeFreegcEnabled && c.hasReusableNoscan(spc) {
+		if (runtimeFreegcEnabled && c.hasReusableNoscan(spc)) {
 			// We have a reusable object, use it.
 			x = mallocgcSmallNoscanReuse(c, span, spc, elemsize, needzero)
 			mp.mallocing = 0
 			releasem(mp)
-			if isSlowPath_ {
+			if (isSlowPath_) {
 				// postMallocgc only does anything in the slow path.
-				goto post
+				postOnly = true
 			} else {
 				return x
 			}
 		}
 	}
-	// This is in a block so that the goto above doesn't jump past the
-	// definition of nextFreeFastResult that's introduced when nextFreeFastStub
-	// is inlined.
-	{
-		v = nextFreeFastStub(span, elemsize)
-		if v == 0 {
-			v, span, checkGCTrigger = c.nextFree(spc)
+	if (!postOnly) {
+		// This is in a block so that the postOnly path above doesn't jump past the
+		// definition of nextFreeFastResult that's introduced when nextFreeFastStub
+		// is inlined.
+		{
+			v = nextFreeFastStub(span, elemsize)
+			if (v == 0) {
+				v, span, checkGCTrigger = c.nextFree(spc)
+			}
+			x = unsafe.Pointer(v)
 		}
-		x = unsafe.Pointer(v)
-	}
-	if isNoScan_ {
-		if needzero && span.needzero != 0 {
-			memclrNoHeapPointers(x, elemsize)
+		if (isNoScan_) {
+			if (needzero && span.needzero != 0) {
+				memclrNoHeapPointers(x, elemsize)
+			}
 		}
-	}
-	if !isNoScan_ {
-		if span.needzero != 0 {
-			memclrNoHeapPointers(x, elemsize)
+		if (!isNoScan_) {
+			if (span.needzero != 0) {
+				memclrNoHeapPointers(x, elemsize)
+			}
+			if (goarch.PtrSize == 8 && elemsize == 8) {
+				// initHeapBits already set the pointer bits for the 8-byte sizeclass
+				// on 64-bit platforms.
+				c.scanAlloc += 8
+			} else {
+				var dataSize = size // make the inliner happy
+				var x = uintptr(x)
+				var scanSize = heapSetTypeNoHeaderStub(x, dataSize, typ, span)
+				c.scanAlloc += scanSize
+			}
 		}
-		if gkarch.PtrSize == 8 && elemsize == 8 {
-			// initHeapBits already set the pointer bits for the 8-byte sizeclass
-			// on 64-bit platforms.
-			c.scanAlloc += 8
+		// Ensure that the stores above that initialize x to
+		// type-safe memory and set the heap bits occur before
+		// the caller can make x observable to the garbage
+		// collector. Otherwise, on weakly ordered machines,
+		// the garbage collector could follow a pointer to x,
+		// but see uninitialized memory or stale heap bits.
+		publicationBarrier()
+		if (isSlowPath_ && writeBarrier.enabled) {
+			// Allocate black during GC.
+			// All slots hold nil so no scanning is needed.
+			// This may be racing with GC so do it atomically if there can be
+			// a race marking the bit.
+			gcmarknewobject(span, uintptr(x))
 		} else {
-			dataSize := size // make the inliner happy
-			x := uintptr(x)
-			scanSize := heapSetTypeNoHeaderStub(x, dataSize, typ, span)
-			c.scanAlloc += scanSize
+			// Track the last free index before the mark phase. This field
+			// is only used by the garbage collector. During the mark phase
+			// this is used by the conservative scanner to filter out objects
+			// that are both free and recently-allocated. It's safe to do that
+			// because we allocate-black if the GC is enabled. The conservative
+			// scanner produces pointers out of thin air, so without additional
+			// synchronization it might otherwise observe a partially-initialized
+			// object, which could crash the program.
+			span.freeIndexForScan = span.freeindex
+		}
+		// Note cache c only valid while m acquired; see #47302
+		//
+		// N.B. Use the full size because that matches how the GC
+		// will update the mem profile on the "free" side.
+		//
+		// TODO(mknyszek): We should really count the header as part
+		// of gc_sys or something. The code below just pretends it is
+		// internal fragmentation and matches the GC's accounting by
+		// using the whole allocation slot.
+		c.nextSample -= int64(elemsize)
+		if (c.nextSample < 0 || MemProfileRate != c.memProfRate) {
+			profilealloc(mp, x, elemsize)
+		}
+		mp.mallocing = 0
+		releasem(mp)
+		if (checkGCTrigger) {
+			var t = (GcTrigger{kind: gcTriggerHeap})
+			if (t.test()) {
+				gcStart(t)
+			}
 		}
 	}
-
-	// Ensure that the stores above that initialize x to
-	// type-safe memory and set the heap bits occur before
-	// the caller can make x observable to the garbage
-	// collector. Otherwise, on weakly ordered machines,
-	// the garbage collector could follow a pointer to x,
-	// but see uninitialized memory or stale heap bits.
-	publicationBarrier()
-
-	if isSlowPath_ && writeBarrier.enabled {
-		// Allocate black during GC.
-		// All slots hold nil so no scanning is needed.
-		// This may be racing with GC so do it atomically if there can be
-		// a race marking the bit.
-		gcmarknewobject(span, uintptr(x))
-	} else {
-		// Track the last free index before the mark phase. This field
-		// is only used by the garbage collector. During the mark phase
-		// this is used by the conservative scanner to filter out objects
-		// that are both free and recently-allocated. It's safe to do that
-		// because we allocate-black if the GC is enabled. The conservative
-		// scanner produces pointers out of thin air, so without additional
-		// synchronization it might otherwise observe a partially-initialized
-		// object, which could crash the program.
-		span.freeIndexForScan = span.freeindex
-	}
-
-	// Note cache c only valid while m acquired; see #47302
-	//
-	// N.B. Use the full size because that matches how the GC
-	// will update the mem profile on the "free" side.
-	//
-	// TODO(mknyszek): We should really count the header as part
-	// of gc_sys or something. The code below just pretends it is
-	// internal fragmentation and matches the GC's accounting by
-	// using the whole allocation slot.
-	c.nextSample -= int64(elemsize)
-	if c.nextSample < 0 || MemProfileRate != c.memProfRate {
-		profilealloc(mp, x, elemsize)
-	}
-	mp.mallocing = 0
-	releasem(mp)
-
-	if checkGCTrigger {
-		if t := (gcTrigger{kind: gcTriggerHeap}); t.test() {
-			gcStart(t)
-		}
-	}
-
-post:
-	if isSlowPath_ {
+	if (isSlowPath_) {
 		postMallocgc(x, typ, size, elemsize)
 	}
-
 	return x
 }
 
-func doubleCheckSmallNoScan(typ *_type, mp *m) {
-	if mp.mallocing != 0 {
-		throw("malloc deadlock")
+func doubleCheckSmallNoScan(typ: *_type, mp: *M) {
+	if (mp.mallocing != 0) {
+		throwRuntime("malloc deadlock")
 	}
-	if mp.gsignal == getg() {
-		throw("malloc during signal")
+	if (mp.gsignal == getg()) {
+		throwRuntime("malloc during signal")
 	}
-	if typ != nil && typ.Pointers() {
-		throw("expected noscan type for noscan alloc")
+	if (typ != null && typ.Pointers()) {
+		throwRuntime("expected noscan type for noscan alloc")
 	}
 }
 
-func doubleCheckTiny(size uintptr, typ *_type, mp *m) {
-	if mp.mallocing != 0 {
-		throw("malloc deadlock")
+func doubleCheckTiny(size: uintptr, typ: *_type, mp: *M) {
+	if (mp.mallocing != 0) {
+		throwRuntime("malloc deadlock")
 	}
-	if mp.gsignal == getg() {
-		throw("malloc during signal")
+	if (mp.gsignal == getg()) {
+		throwRuntime("malloc during signal")
 	}
-	if typ != nil && typ.Pointers() {
-		throw("expected noscan for tiny alloc")
+	if (typ != null && typ.Pointers()) {
+		throwRuntime("expected noscan for tiny alloc")
 	}
 }
 
 // The caller must acquirem prior to calling tinyStub, which will releasem
 // before returning.
-func tinyStub(mp *m, size uintptr, typ *_type, needzero bool) unsafe.Pointer {
-	const elemsize = elemsize_
 
+func tinyStub(mp: *M, size: uintptr, typ: *_type, needzero: boolean): unsafe.Pointer {
+	const elemsize = elemsize_
 	// Set mp.mallocing to keep from being preempted by GC.
-	if doubleCheckMalloc {
+	if (doubleCheckMalloc) {
 		doubleCheckTiny(size, typ, mp)
 	}
 	mp.mallocing = 1
-
 	// Tiny allocator.
 	//
 	// Tiny allocator combines several tiny allocation requests
@@ -395,12 +387,12 @@ func tinyStub(mp *m, size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	// standalone escaping variables. On a json benchmark
 	// the allocator reduces number of allocations by ~12% and
 	// reduces heap size by ~20%.
-	c := getMCache(mp)
-	off := c.tinyoffset
+	var c = getMCache(mp)
+	var off = c.tinyoffset
 	// Align tiny pointer for required (conservative) alignment.
-	if size&7 == 0 {
+	if (size&7 == 0) {
 		off = alignUp(off, 8)
-	} else if gkarch.PtrSize == 4 && size == 12 {
+	} else if (goarch.PtrSize == 4 && size == 12) {
 		// Conservatively align 12-byte objects to 8 bytes on 32-bit
 		// systems so that objects whose first field is a 64-bit
 		// value is aligned to 8 bytes and does not cause a fault on
@@ -408,14 +400,14 @@ func tinyStub(mp *m, size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 		// TODO(mknyszek): Remove this workaround if/when issue 36606
 		// is resolved.
 		off = alignUp(off, 8)
-	} else if size&3 == 0 {
+	} else if (size&3 == 0) {
 		off = alignUp(off, 4)
-	} else if size&1 == 0 {
+	} else if (size&1 == 0) {
 		off = alignUp(off, 2)
 	}
-	if off+size <= maxTinySize && c.tiny != 0 {
+	if (off+size <= maxTinySize && c.tiny != 0) {
 		// The object fits into existing tiny block.
-		x := unsafe.Pointer(c.tiny + off)
+		var x = unsafe.Pointer(c.tiny + off)
 		c.tinyoffset = off + size
 		c.tinyAllocs++
 		mp.mallocing = 0
@@ -425,23 +417,22 @@ func tinyStub(mp *m, size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 		return x
 	}
 	// Allocate a new maxTinySize block.
-	checkGCTrigger := false
-	span := c.alloc[tinySpanClass]
-	v := nextFreeFastTiny(span)
-	if v == 0 {
+	var checkGCTrigger = false
+	var span = c.alloc[tinySpanClass]
+	var v = nextFreeFastTiny(span)
+	if (v == 0) {
 		v, span, checkGCTrigger = c.nextFree(tinySpanClass)
 	}
-	x := unsafe.Pointer(v)
+	var x = unsafe.Pointer(v)
 	(*[2]uint64)(x)[0] = 0 // Always zero
 	(*[2]uint64)(x)[1] = 0
 	// See if we need to replace the existing tiny block with the new one
 	// based on amount of remaining free space.
-	if !raceenabled && (size < c.tinyoffset || c.tiny == 0) {
+	if (!raceenabled && (size < c.tinyoffset || c.tiny == 0)) {
 		// Note: disabled when race detector is on, see comment near end of this function.
 		c.tiny = uintptr(x)
 		c.tinyoffset = size
 	}
-
 	// Ensure that the stores above that initialize x to
 	// type-safe memory and set the heap bits occur before
 	// the caller can make x observable to the garbage
@@ -449,8 +440,7 @@ func tinyStub(mp *m, size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	// the garbage collector could follow a pointer to x,
 	// but see uninitialized memory or stale heap bits.
 	publicationBarrier()
-
-	if isSlowPath_ && writeBarrier.enabled {
+	if (isSlowPath_ && writeBarrier.enabled) {
 		// Allocate black during GC.
 		// All slots hold nil so no scanning is needed.
 		// This may be racing with GC so do it atomically if there can be
@@ -467,7 +457,6 @@ func tinyStub(mp *m, size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 		// object, which could crash the program.
 		span.freeIndexForScan = span.freeindex
 	}
-
 	// Note cache c only valid while m acquired; see #47302
 	//
 	// N.B. Use the full size because that matches how the GC
@@ -478,69 +467,69 @@ func tinyStub(mp *m, size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	// internal fragmentation and matches the GC's accounting by
 	// using the whole allocation slot.
 	c.nextSample -= int64(elemsize)
-	if c.nextSample < 0 || MemProfileRate != c.memProfRate {
+	if (c.nextSample < 0 || MemProfileRate != c.memProfRate) {
 		profilealloc(mp, x, elemsize)
 	}
 	mp.mallocing = 0
 	releasem(mp)
-
-	if checkGCTrigger {
-		if t := (gcTrigger{kind: gcTriggerHeap}); t.test() {
+	if (checkGCTrigger) {
+		var t = (GcTrigger{kind: gcTriggerHeap})
+		if (t.test()) {
 			gcStart(t)
 		}
 	}
 	postMallocgc(x, typ, size, elemsize)
-
 	return x
 }
 
 // TODO(matloob): Should we let the go compiler inline this instead of using mkmalloc?
 // We won't be able to use elemsize_ but that's probably ok.
-func nextFreeFastTiny(span *mspan) gclinkptr {
+
+func nextFreeFastTiny(span: *Mspan): Gclinkptr {
 	const nbytes = 8192
-	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) / elemsize_)
-	var nextFreeFastResult gclinkptr
-	if span.allocCache != 0 {
-		theBit := sys.TrailingZeros64(span.allocCache) // Is there a free object in the allocCache?
-		result := span.freeindex + uint16(theBit)
-		if result < nelems {
-			freeidx := result + 1
-			if !(freeidx%64 == 0 && freeidx != nelems) {
+	const nelems = uint16((nbytes - unsafe.Sizeof(SpanInlineMarkBits{})) / elemsize_)
+	var nextFreeFastResult: Gclinkptr
+	if (span.allocCache != 0) {
+		var theBit = sys.TrailingZeros64(span.allocCache) // Is there a free object in the allocCache?
+		var result = span.freeindex + uint16(theBit)
+		if (result < nelems) {
+			var freeidx = result + 1
+			if (!(freeidx%64 == 0 && freeidx != nelems)) {
 				span.allocCache >>= uint(theBit + 1)
 				span.freeindex = freeidx
 				span.allocCount++
-				nextFreeFastResult = gclinkptr(uintptr(result)*elemsize_ + span.base())
+				nextFreeFastResult = Gclinkptr(uintptr(result)*elemsize_ + span.base())
 			}
 		}
 	}
 	return nextFreeFastResult
 }
 
-func nextFreeFastStub(span *mspan, elemsize uintptr) gclinkptr {
-	var nextFreeFastResult gclinkptr
-	if span.allocCache != 0 {
-		theBit := sys.TrailingZeros64(span.allocCache) // Is there a free object in the allocCache?
-		result := span.freeindex + uint16(theBit)
-		if result < span.nelems {
-			freeidx := result + 1
-			if !(freeidx%64 == 0 && freeidx != span.nelems) {
+func nextFreeFastStub(span: *Mspan, elemsize: uintptr): Gclinkptr {
+	var nextFreeFastResult: Gclinkptr
+	if (span.allocCache != 0) {
+		var theBit = sys.TrailingZeros64(span.allocCache) // Is there a free object in the allocCache?
+		var result = span.freeindex + uint16(theBit)
+		if (result < span.nelems) {
+			var freeidx = result + 1
+			if (!(freeidx%64 == 0 && freeidx != span.nelems)) {
 				span.allocCache >>= uint(theBit + 1)
 				span.freeindex = freeidx
 				span.allocCount++
-				nextFreeFastResult = gclinkptr(uintptr(result)*elemsize + span.base())
+				nextFreeFastResult = Gclinkptr(uintptr(result)*elemsize + span.base())
 			}
 		}
 	}
 	return nextFreeFastResult
 }
 
-func heapSetTypeNoHeaderStub(x, dataSize uintptr, typ *_type, span *mspan) uintptr {
-	if doubleCheckHeapSetType && (!heapBitsInSpan(dataSize) || !heapBitsInSpan(elemsize_)) {
-		throw("tried to write heap bits, but no heap bits in span")
+func heapSetTypeNoHeaderStub(x: uintptr, dataSize: uintptr, typ: *_type, span: *Mspan): uintptr {
+	if (doubleCheckHeapSetType && (!heapBitsInSpan(dataSize) || !heapBitsInSpan(elemsize_))) {
+		throwRuntime("tried to write heap bits, but no heap bits in span")
 	}
-	scanSize := writeHeapBitsSmallStub(span, x, dataSize, typ)
-	if doubleCheckHeapSetType {
-		doubleCheckHeapType(x, dataSize, typ, nil, span)
+	var scanSize = writeHeapBitsSmallStub(span, x, dataSize, typ)
+	if (doubleCheckHeapSetType) {
+		doubleCheckHeapType(x, dataSize, typ, null, span)
 	}
 	return scanSize
 }
@@ -552,41 +541,40 @@ func heapSetTypeNoHeaderStub(x, dataSize uintptr, typ *_type, span *mspan) uintp
 // heapBitsInSpan(dataSize) must be true. dataSize must be >= typ.Size_.
 //
 //go:nosplit
-func writeHeapBitsSmallStub(span *mspan, x, dataSize uintptr, typ *_type) uintptr {
+
+func writeHeapBitsSmallStub(span: *Mspan, x: uintptr, dataSize: uintptr, typ: *_type): uintptr {
 	// The objects here are always really small, so a single load is sufficient.
-	src0 := readUintptr(getGCMask(typ))
-
+	var src0 = readUintptr(getGCMask(typ))
 	const elemsize = elemsize_
-
 	// Create repetitions of the bitmap if we have a small slice backing store.
-	var scanSize uintptr
-	src := src0
-	if typ.Size_ == gkarch.PtrSize {
-		src = (1 << (dataSize / gkarch.PtrSize)) - 1
+	var scanSize: uintptr
+	var src = src0
+	if (typ.Size_ == goarch.PtrSize) {
+		src = (1 << (dataSize / goarch.PtrSize)) - 1
 		// This object is all pointers, so scanSize is just dataSize.
 		scanSize = dataSize
 	} else {
 		// N.B. We rely on dataSize being an exact multiple of the type size.
 		// The alternative is to be defensive and mask out src to the length
 		// of dataSize. The purpose is to save on one additional masking operation.
-		if doubleCheckHeapSetType && !asanenabled && dataSize%typ.Size_ != 0 {
-			throw("runtime: (*mspan).writeHeapBitsSmall: dataSize is not a multiple of typ.Size_")
+		if (doubleCheckHeapSetType && !asanenabled && dataSize%typ.Size_ != 0) {
+			throwRuntime("runtime: (*mspan).writeHeapBitsSmall: dataSize is not a multiple of typ.Size_")
 		}
 		scanSize = typ.PtrBytes
-		for i := typ.Size_; i < dataSize; i += typ.Size_ {
-			src |= src0 << (i / gkarch.PtrSize)
+		var i: uintptr
+		for (i = typ.Size_; i < dataSize; i += typ.Size_) {
+			src |= src0 << (i / goarch.PtrSize)
 			scanSize += typ.Size_
 		}
 	}
-
 	// Since we're never writing more than one uintptr's worth of bits, we're either going
 	// to do one or two writes.
-	dstBase, _ := spanHeapBitsRange(span.base(), pageSize, elemsize)
-	dst := unsafe.Pointer(dstBase)
-	o := (x - span.base()) / gkarch.PtrSize
-	i := o / ptrBits
-	j := o % ptrBits
-	var bits uintptr = elemsize / gkarch.PtrSize
+	var dstBase, _ = spanHeapBitsRange(span.base(), pageSize, elemsize)
+	var dst = unsafe.Pointer(dstBase)
+	var o = (x - span.base()) / goarch.PtrSize
+	var i = o / ptrBits
+	var j = o % ptrBits
+	var bits: uintptr = elemsize / goarch.PtrSize
 	// In the if statement below, we have to do two uintptr writes if the bits
 	// we need to write straddle across two different memory locations. But if
 	// the number of bits we're writing divides evenly into the number of bits
@@ -596,33 +584,58 @@ func writeHeapBitsSmallStub(span *mspan, x, dataSize uintptr, typ *_type) uintpt
 	// 'two writes' branch of the if statement and always do only one write without
 	// the check.
 	var bitsIsPowerOfTwo = bits&(bits-1) == 0
-	if bits > ptrBits || (!bitsIsPowerOfTwo && j+bits > ptrBits) {
+	if (bits > ptrBits || (!bitsIsPowerOfTwo && j+bits > ptrBits)) {
 		// Two writes.
-		bits0 := ptrBits - j
-		bits1 := bits - bits0
-		dst0 := (*uintptr)(add(dst, (i+0)*gkarch.PtrSize))
-		dst1 := (*uintptr)(add(dst, (i+1)*gkarch.PtrSize))
-		*dst0 = (*dst0)&(^uintptr(0)>>bits0) | (src << j)
-		*dst1 = (*dst1)&^((1<<bits1)-1) | (src >> bits0)
+		var bits0 = ptrBits - j
+		var bits1 = bits - bits0
+		var dst0 = (*uintptr)(add(dst, (i+0)*goarch.PtrSize))
+		var dst1 = (*uintptr)(add(dst, (i+1)*goarch.PtrSize))
+		(*dst0) = (*dst0)&(^uintptr(0)>>bits0) | (src << j)
+		(*dst1) = (*dst1)&^((1<<bits1)-1) | (src >> bits0)
 	} else {
 		// One write.
-		dst := (*uintptr)(add(dst, i*gkarch.PtrSize))
-		*dst = (*dst)&^(((1<<(min(bits, ptrBits)))-1)<<j) | (src << j) // We're taking the min so this compiles on 32 bit platforms. But if bits > ptrbits we always take the other branch
+		var dst = (*uintptr)(add(dst, i*goarch.PtrSize))
+		(*dst) = (*dst)&^(((1<<(min(bits, ptrBits)))-1)<<j) | (src << j) // We're taking the min so this compiles on 32 bit platforms. But if bits > ptrbits we always take the other branch
 	}
-
 	const doubleCheck = false
-	if doubleCheck {
+	if (doubleCheck) {
 		writeHeapBitsDoubleCheck(span, x, dataSize, src, src0, i, j, bits, typ)
 	}
 	return scanSize
 }
 
-func writeHeapBitsDoubleCheck(span *mspan, x, dataSize, src, src0, i, j, bits uintptr, typ *_type) {
-	srcRead := span.heapBitsSmallForAddr(x)
-	if srcRead != src {
-		print("runtime: x=", hex(x), " i=", i, " j=", j, " bits=", bits, "\n")
-		print("runtime: dataSize=", dataSize, " typ.Size_=", typ.Size_, " typ.PtrBytes=", typ.PtrBytes, "\n")
-		print("runtime: src0=", hex(src0), " src=", hex(src), " srcRead=", hex(srcRead), "\n")
-		throw("bad pointer bits written for small object")
+func writeHeapBitsDoubleCheck(span: *Mspan, x: uintptr, dataSize: uintptr, src: uintptr, src0: uintptr, i: uintptr, j: uintptr, bits: uintptr, typ: *_type) {
+	var srcRead = span.heapBitsSmallForAddr(x)
+	if (srcRead != src) {
+		printlock()
+		printstring("runtime: x=")
+		printhex(uint64(x))
+		printstring(" i=")
+		printuint(uint64(i))
+		printstring(" j=")
+		printuint(uint64(j))
+		printstring(" bits=")
+		printuint(uint64(bits))
+		printstring("\n")
+		printunlock()
+		printlock()
+		printstring("runtime: dataSize=")
+		printuint(uint64(dataSize))
+		printstring(" typ.Size_=")
+		printuint(uint64(typ.Size_))
+		printstring(" typ.PtrBytes=")
+		printuint(uint64(typ.PtrBytes))
+		printstring("\n")
+		printunlock()
+		printlock()
+		printstring("runtime: src0=")
+		printhex(uint64(src0))
+		printstring(" src=")
+		printhex(uint64(src))
+		printstring(" srcRead=")
+		printhex(uint64(srcRead))
+		printstring("\n")
+		printunlock()
+		throwRuntime("bad pointer bits written for small object")
 	}
 }

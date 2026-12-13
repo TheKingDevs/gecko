@@ -6,54 +6,58 @@
 
 package runtime
 
-import (
-	"internal/runtime/atomic"
-	"internal/trace/tracev2"
-	_ "unsafe" // for go:linkname
-)
+import atomic from "internal/runtime/atomic"
+import tracev2 from "internal/trace/tracev2"
+import _ from "unsafe" // for go:linkname
 
-// gTraceState is per-G state for the tracer.
-type gTraceState struct {
-	traceSchedResourceState
+// GTraceState is per-G state for the tracer.
+
+interface GTraceState {
+	TraceSchedResourceState: TraceSchedResourceState
 }
 
-// reset resets the gTraceState for a new goroutine.
-func (s *gTraceState) reset() {
-	s.seq = [2]uint64{}
-	// N.B. s.statusTraced is managed and cleared separately.
+// reset resets the GTraceState for a new goroutine.
+
+func (s: *GTraceState) reset() {
+	s.TraceSchedResourceState.seq = [2]uint64{}
+	// N.B. s.TraceSchedResourceState.statusTraced is managed and cleared separately.
 }
 
-// mTraceState is per-M state for the tracer.
-type mTraceState struct {
-	writing       atomic.Bool                          // flag indicating that this M is writing to a trace buffer.
-	buf           [2][tracev2.NumExperiments]*traceBuf // Per-M traceBuf for writing. Indexed by trace.gen%2.
-	link          *m                                   // Snapshot of alllink or freelink.
-	reentered     uint32                               // Whether we've reentered tracing from within tracing.
-	entryGen      uintptr                              // The generation value on first entry.
-	oldthrowsplit bool                                 // gp.throwsplit upon calling traceLocker.writer. For debugging.
+// MTraceState is per-M state for the tracer.
+
+interface MTraceState {
+	writing: atomic.Bool // flag indicating that this M is writing to a trace buffer.
+	buf: [2][tracev2.NumExperiments]*TraceBuf // Per-M TraceBuf for writing. Indexed by trace.gen%2.
+	link: *M // Snapshot of alllink or freelink.
+	reentered: uint32 // Whether we've reentered tracing from within tracing.
+	entryGen: uintptr // The generation value on first entry.
+	oldthrowsplit: boolean // gp.throwsplit upon calling TraceLocker.writer. For debugging.
 }
 
-// pTraceState is per-P state for the tracer.
-type pTraceState struct {
-	traceSchedResourceState
+// PTraceState is per-P state for the tracer.
+
+interface PTraceState {
+	TraceSchedResourceState: TraceSchedResourceState
 
 	// mSyscallID is the ID of the M this was bound to before entering a syscall.
-	mSyscallID int64
+	mSyscallID: int64
 
 	// maySweep indicates the sweep events should be traced.
 	// This is used to defer the sweep start event until a span
 	// has actually been swept.
-	maySweep bool
+	maySweep: boolean
 
 	// inSweep indicates that at least one sweep event has been traced.
-	inSweep bool
+	inSweep: boolean
 
 	// swept and reclaimed track the number of bytes swept and reclaimed
 	// by sweeping in the current sweep loop (while maySweep was true).
-	swept, reclaimed uintptr
+	swept: uintptr
+	reclaimed: uintptr
 }
 
 // traceLockInit initializes global trace locks.
+
 func traceLockInit() {
 	// Sharing a lock rank here is fine because they should never be accessed
 	// together. If they are, we want to find out immediately.
@@ -74,21 +78,22 @@ func traceLockInit() {
 // nosplit because traceAcquire is nosplit.
 //
 //go:nosplit
+
 func lockRankMayTraceFlush() {
 	lockWithRankMayAcquire(&trace.lock, getLockRank(&trace.lock))
 }
 
-// traceBlockReason is an enumeration of reasons a goroutine might block.
+// TraceBlockReason is an enumeration of reasons a goroutine might block.
 // This is the interface the rest of the runtime uses to tell the
 // tracer why a goroutine blocked. The tracer then propagates this information
 // into the trace however it sees fit.
 //
 // Note that traceBlockReasons should not be compared, since reasons that are
 // distinct by name may *not* be distinct by value.
-type traceBlockReason uint8
+type TraceBlockReason (uint8)
 
 const (
-	traceBlockGeneric traceBlockReason = iota
+	traceBlockGeneric: TraceBlockReason = iota
 	traceBlockForever
 	traceBlockNet
 	traceBlockSelect
@@ -127,14 +132,14 @@ var traceBlockReasonStrings = [...]string{
 	traceBlockSynctest:           "synctest",
 }
 
-// traceGoStopReason is an enumeration of reasons a goroutine might yield.
+// TraceGoStopReason is an enumeration of reasons a goroutine might yield.
 //
 // Note that traceGoStopReasons should not be compared, since reasons that are
 // distinct by name may *not* be distinct by value.
-type traceGoStopReason uint8
+type TraceGoStopReason (uint8)
 
 const (
-	traceGoStopGeneric traceGoStopReason = iota
+	traceGoStopGeneric: TraceGoStopReason = iota
 	traceGoStopGoSched
 	traceGoStopPreempted
 )
@@ -148,7 +153,8 @@ var traceGoStopReasonStrings = [...]string{
 // traceEnabled returns true if the trace is currently enabled.
 //
 //go:nosplit
-func traceEnabled() bool {
+
+func traceEnabled(): boolean {
 	return trace.enabled
 }
 
@@ -156,21 +162,24 @@ func traceEnabled() bool {
 // and alloc/free events are also enabled.
 //
 //go:nosplit
-func traceAllocFreeEnabled() bool {
+
+func traceAllocFreeEnabled(): boolean {
 	return trace.enabledWithAllocFree
 }
 
 // traceShuttingDown returns true if the trace is currently shutting down.
-func traceShuttingDown() bool {
+
+func traceShuttingDown(): boolean {
 	return trace.shutdown.Load()
 }
 
-// traceLocker represents an M writing trace events. While a traceLocker value
+// TraceLocker represents an M writing trace events. While a TraceLocker value
 // is valid, the tracer observes all operations on the G/M/P or trace events being
 // written as happening atomically.
-type traceLocker struct {
-	mp  *m
-	gen uintptr
+
+interface TraceLocker {
+	mp: *M
+	gen: uintptr
 }
 
 // debugTraceReentrancy checks if the trace is reentrant.
@@ -185,9 +194,10 @@ const debugTraceReentrancy = false
 // nosplit because it's called on the syscall path when stack movement is forbidden.
 //
 //go:nosplit
-func traceAcquire() traceLocker {
-	if !traceEnabled() {
-		return traceLocker{}
+
+func traceAcquire(): TraceLocker {
+	if (!traceEnabled()) {
+		return TraceLocker{}
 	}
 	return traceAcquireEnabled()
 }
@@ -199,23 +209,21 @@ func traceAcquire() traceLocker {
 // nosplit because it's called by traceAcquire, which is nosplit.
 //
 //go:nosplit
-func traceAcquireEnabled() traceLocker {
-	// Any time we acquire a traceLocker, we may flush a trace buffer. But
+
+func traceAcquireEnabled(): TraceLocker {
+	// Any time we acquire a TraceLocker, we may flush a trace buffer. But
 	// buffer flushes are rare. Record the lock edge even if it doesn't happen
 	// this time.
 	lockRankMayTraceFlush()
-
 	// Prevent preemption.
-	mp := acquirem()
-
+	var mp = acquirem()
 	// Check if we're already tracing. It's safe to be reentrant in general,
-	// because this function (and the invariants of traceLocker.writer) ensure
+	// because this function (and the invariants of TraceLocker.writer) ensure
 	// that it is.
-	if mp.trace.writing.Load() {
+	if (mp.trace.writing.Load()) {
 		mp.trace.reentered++
-		return traceLocker{mp, mp.trace.entryGen}
+		return TraceLocker{mp, mp.trace.entryGen}
 	}
-
 	// Set the write flag. This prevents traceAdvance from moving forward
 	// until all Ms are observed to be outside of a write critical section.
 	//
@@ -223,31 +231,31 @@ func traceAcquireEnabled() traceLocker {
 	// usage of the write flag here, make sure to also look at what traceCPUSample is
 	// doing.
 	mp.trace.writing.Store(true)
-
 	// N.B. This load of gen appears redundant with the one in traceEnabled.
 	// However, it's very important that the gen we use for writing to the trace
-	// is acquired under a traceLocker so traceAdvance can make sure no stale
+	// is acquired under a TraceLocker so traceAdvance can make sure no stale
 	// gen values are being used.
 	//
 	// Because we're doing this load again, it also means that the trace
 	// might end up being disabled when we load it. In that case we need to undo
 	// what we did and bail.
-	gen := trace.gen.Load()
-	if gen == 0 {
+	var gen = trace.gen.Load()
+	if (gen == 0) {
 		mp.trace.writing.Store(false)
 		releasem(mp)
-		return traceLocker{}
+		return TraceLocker{}
 	}
 	mp.trace.entryGen = gen
-	return traceLocker{mp, gen}
+	return TraceLocker{mp, gen}
 }
 
-// ok returns true if the traceLocker is valid (i.e. tracing is enabled).
+// ok returns true if the TraceLocker is valid (i.e. tracing is enabled).
 //
 // nosplit because it's called on the syscall path when stack movement is forbidden.
 //
 //go:nosplit
-func (tl traceLocker) ok() bool {
+
+func (tl: TraceLocker) ok(): boolean {
 	return tl.gen != 0
 }
 
@@ -256,8 +264,9 @@ func (tl traceLocker) ok() bool {
 // nosplit because it's called on the syscall path when stack movement is forbidden.
 //
 //go:nosplit
-func traceRelease(tl traceLocker) {
-	if tl.mp.trace.reentered > 0 {
+
+func traceRelease(tl: TraceLocker) {
+	if (tl.mp.trace.reentered > 0) {
 		tl.mp.trace.reentered--
 	} else {
 		tl.mp.trace.writing.Store(false)
@@ -268,33 +277,44 @@ func traceRelease(tl traceLocker) {
 // traceExitingSyscall marks a goroutine as exiting the syscall slow path.
 //
 // Must be paired with a traceExitedSyscall call.
+
 func traceExitingSyscall() {
 	trace.exitingSyscall.Add(1)
 }
 
 // traceExitedSyscall marks a goroutine as having exited the syscall slow path.
+
 func traceExitedSyscall() {
 	trace.exitingSyscall.Add(-1)
 }
 
 // Gomaxprocs emits a ProcsChange event.
-func (tl traceLocker) Gomaxprocs(procs int32) {
-	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvProcsChange, traceArg(procs), tl.stack(1))
+
+export Gomaxprocs
+
+func (tl: TraceLocker) Gomaxprocs(procs: int32) {
+	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvProcsChange, TraceArg(procs), tl.stack(1))
 }
 
 // ProcStart traces a ProcStart event.
 //
 // Must be called with a valid P.
-func (tl traceLocker) ProcStart() {
-	pp := tl.mp.p.ptr()
+
+export ProcStart
+
+func (tl: TraceLocker) ProcStart() {
+	var pp = tl.mp.p.ptr()
 	// Procs are typically started within the scheduler when there is no user goroutine. If there is a user goroutine,
 	// it must be in _Gsyscall because the only time a goroutine is allowed to have its Proc moved around from under it
 	// is during a syscall.
-	tl.eventWriter(tracev2.GoSyscall, tracev2.ProcIdle).event(tracev2.EvProcStart, traceArg(pp.id), pp.trace.nextSeq(tl.gen))
+	tl.eventWriter(tracev2.GoSyscall, tracev2.ProcIdle).event(tracev2.EvProcStart, TraceArg(pp.id), pp.trace.TraceSchedResourceState.nextSeq(tl.gen))
 }
 
 // ProcStop traces a ProcStop event.
-func (tl traceLocker) ProcStop(pp *p) {
+
+export ProcStop
+
+func (tl: TraceLocker) ProcStop(pp: *P) {
 	// The only time a goroutine is allowed to have its Proc moved around
 	// from under it is during a syscall.
 	tl.eventWriter(tracev2.GoSyscall, tracev2.ProcRunning).event(tracev2.EvProcStop)
@@ -304,8 +324,11 @@ func (tl traceLocker) ProcStop(pp *p) {
 //
 // Must be emitted by an actively running goroutine on an active P. This restriction can be changed
 // easily and only depends on where it's currently called.
-func (tl traceLocker) GCActive() {
-	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGCActive, traceArg(trace.seqGC))
+
+export GCActive
+
+func (tl: TraceLocker) GCActive() {
+	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGCActive, TraceArg(trace.seqGC))
 	// N.B. Only one GC can be running at a time, so this is naturally
 	// serialized by the caller.
 	trace.seqGC++
@@ -315,8 +338,11 @@ func (tl traceLocker) GCActive() {
 //
 // Must be emitted by an actively running goroutine on an active P. This restriction can be changed
 // easily and only depends on where it's currently called.
-func (tl traceLocker) GCStart() {
-	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGCBegin, traceArg(trace.seqGC), tl.stack(3))
+
+export GCStart
+
+func (tl: TraceLocker) GCStart() {
+	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGCBegin, TraceArg(trace.seqGC), tl.stack(3))
 	// N.B. Only one GC can be running at a time, so this is naturally
 	// serialized by the caller.
 	trace.seqGC++
@@ -326,22 +352,31 @@ func (tl traceLocker) GCStart() {
 //
 // Must be emitted by an actively running goroutine on an active P. This restriction can be changed
 // easily and only depends on where it's currently called.
-func (tl traceLocker) GCDone() {
-	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGCEnd, traceArg(trace.seqGC))
+
+export GCDone
+
+func (tl: TraceLocker) GCDone() {
+	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGCEnd, TraceArg(trace.seqGC))
 	// N.B. Only one GC can be running at a time, so this is naturally
 	// serialized by the caller.
 	trace.seqGC++
 }
 
 // STWStart traces a STWBegin event.
-func (tl traceLocker) STWStart(reason stwReason) {
+
+export STWStart
+
+func (tl: TraceLocker) STWStart(reason: StwReason) {
 	// Although the current P may be in _Pgcstop here, we model the P as running during the STW. This deviates from the
 	// runtime's state tracking, but it's more accurate and doesn't result in any loss of information.
 	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvSTWBegin, tl.string(reason.String()), tl.stack(2))
 }
 
 // STWDone traces a STWEnd event.
-func (tl traceLocker) STWDone() {
+
+export STWDone
+
+func (tl: TraceLocker) STWDone() {
 	// Although the current P may be in _Pgcstop here, we model the P as running during the STW. This deviates from the
 	// runtime's state tracking, but it's more accurate and doesn't result in any loss of information.
 	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvSTWEnd)
@@ -354,12 +389,15 @@ func (tl traceLocker) STWDone() {
 // must be no preemption points between these two calls.
 //
 // Must be called with a valid P.
-func (tl traceLocker) GCSweepStart() {
+
+export GCSweepStart
+
+func (tl: TraceLocker) GCSweepStart() {
 	// Delay the actual GCSweepBegin event until the first span
 	// sweep. If we don't sweep anything, don't emit any events.
-	pp := tl.mp.p.ptr()
-	if pp.trace.maySweep {
-		throw("double traceGCSweepStart")
+	var pp = tl.mp.p.ptr()
+	if (pp.trace.maySweep) {
+		throwRuntime("double traceGCSweepStart")
 	}
 	pp.trace.maySweep, pp.trace.swept, pp.trace.reclaimed = true, 0, 0
 }
@@ -372,10 +410,13 @@ func (tl traceLocker) GCSweepStart() {
 // pair; however, it will not emit any trace events in this case.
 //
 // Must be called with a valid P.
-func (tl traceLocker) GCSweepSpan(bytesSwept uintptr) {
-	pp := tl.mp.p.ptr()
-	if pp.trace.maySweep {
-		if pp.trace.swept == 0 {
+
+export GCSweepSpan
+
+func (tl: TraceLocker) GCSweepSpan(bytesSwept: uintptr) {
+	var pp = tl.mp.p.ptr()
+	if (pp.trace.maySweep) {
+		if (pp.trace.swept == 0) {
 			tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGCSweepBegin, tl.stack(1))
 			pp.trace.inSweep = true
 		}
@@ -388,47 +429,62 @@ func (tl traceLocker) GCSweepSpan(bytesSwept uintptr) {
 // a GCSweepEnd event.
 //
 // Must be called with a valid P.
-func (tl traceLocker) GCSweepDone() {
-	pp := tl.mp.p.ptr()
-	if !pp.trace.maySweep {
-		throw("missing traceGCSweepStart")
+
+export GCSweepDone
+
+func (tl: TraceLocker) GCSweepDone() {
+	var pp = tl.mp.p.ptr()
+	if (!pp.trace.maySweep) {
+		throwRuntime("missing traceGCSweepStart")
 	}
-	if pp.trace.inSweep {
-		tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGCSweepEnd, traceArg(pp.trace.swept), traceArg(pp.trace.reclaimed))
+	if (pp.trace.inSweep) {
+		tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGCSweepEnd, TraceArg(pp.trace.swept), TraceArg(pp.trace.reclaimed))
 		pp.trace.inSweep = false
 	}
 	pp.trace.maySweep = false
 }
 
 // GCMarkAssistStart emits a MarkAssistBegin event.
-func (tl traceLocker) GCMarkAssistStart() {
+
+export GCMarkAssistStart
+
+func (tl: TraceLocker) GCMarkAssistStart() {
 	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGCMarkAssistBegin, tl.stack(1))
 }
 
 // GCMarkAssistDone emits a MarkAssistEnd event.
-func (tl traceLocker) GCMarkAssistDone() {
+
+export GCMarkAssistDone
+
+func (tl: TraceLocker) GCMarkAssistDone() {
 	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGCMarkAssistEnd)
 }
 
 // GoCreate emits a GoCreate event.
-func (tl traceLocker) GoCreate(newg *g, pc uintptr, blocked bool) {
-	newg.trace.setStatusTraced(tl.gen)
-	ev := tracev2.EvGoCreate
-	if blocked {
+
+export GoCreate
+
+func (tl: TraceLocker) GoCreate(newg: *G, pc: uintptr, blocked: boolean) {
+	newg.trace.TraceSchedResourceState.setStatusTraced(tl.gen)
+	var ev = tracev2.EvGoCreate
+	if (blocked) {
 		ev = tracev2.EvGoCreateBlocked
 	}
-	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(ev, traceArg(newg.goid), tl.startPC(pc), tl.stack(2))
+	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(ev, TraceArg(newg.goid), tl.startPC(pc), tl.stack(2))
 }
 
 // GoStart emits a GoStart event.
 //
 // Must be called with a valid P.
-func (tl traceLocker) GoStart() {
-	gp := getg().m.curg
-	pp := gp.m.p
-	w := tl.eventWriter(tracev2.GoRunnable, tracev2.ProcRunning)
-	w.event(tracev2.EvGoStart, traceArg(gp.goid), gp.trace.nextSeq(tl.gen))
-	if pp.ptr().gcMarkWorkerMode != gcMarkWorkerNotWorker {
+
+export GoStart
+
+func (tl: TraceLocker) GoStart() {
+	var gp = getg().m.curg
+	var pp = gp.m.p
+	var w = tl.eventWriter(tracev2.GoRunnable, tracev2.ProcRunning)
+	w.event(tracev2.EvGoStart, TraceArg(gp.goid), gp.trace.TraceSchedResourceState.nextSeq(tl.gen))
+	if (pp.ptr().gcMarkWorkerMode != gcMarkWorkerNotWorker) {
 		w.event(tracev2.EvGoLabel, trace.markWorkerLabels[tl.gen%2][pp.ptr().gcMarkWorkerMode])
 	}
 }
@@ -436,57 +492,79 @@ func (tl traceLocker) GoStart() {
 // GoEnd emits a GoDestroy event.
 //
 // TODO(mknyszek): Rename this to GoDestroy.
-func (tl traceLocker) GoEnd() {
+
+export GoEnd
+
+func (tl: TraceLocker) GoEnd() {
 	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGoDestroy)
 }
 
 // GoSched emits a GoStop event with a GoSched reason.
-func (tl traceLocker) GoSched() {
+
+export GoSched
+
+func (tl: TraceLocker) GoSched() {
 	tl.GoStop(traceGoStopGoSched)
 }
 
 // GoPreempt emits a GoStop event with a GoPreempted reason.
-func (tl traceLocker) GoPreempt() {
+
+export GoPreempt
+
+func (tl: TraceLocker) GoPreempt() {
 	tl.GoStop(traceGoStopPreempted)
 }
 
 // GoStop emits a GoStop event with the provided reason.
-func (tl traceLocker) GoStop(reason traceGoStopReason) {
+
+export GoStop
+
+func (tl: TraceLocker) GoStop(reason: TraceGoStopReason) {
 	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGoStop, trace.goStopReasons[tl.gen%2][reason], tl.stack(0))
 }
 
 // GoPark emits a GoBlock event with the provided reason.
 //
-// TODO(mknyszek): Replace traceBlockReason with waitReason. It's silly
-// that we have both, and waitReason is way more descriptive.
-func (tl traceLocker) GoPark(reason traceBlockReason, skip int) {
+// TODO(mknyszek): Replace TraceBlockReason with WaitReason. It's silly
+// that we have both, and WaitReason is way more descriptive.
+
+export GoPark
+
+func (tl: TraceLocker) GoPark(reason: TraceBlockReason, skip: int) {
 	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGoBlock, trace.goBlockReasons[tl.gen%2][reason], tl.stack(skip))
 }
 
 // GoUnpark emits a GoUnblock event.
-func (tl traceLocker) GoUnpark(gp *g, skip int) {
+
+export GoUnpark
+
+func (tl: TraceLocker) GoUnpark(gp: *G, skip: int) {
 	// Emit a GoWaiting status if necessary for the unblocked goroutine.
 	tl.emitUnblockStatus(gp, tl.gen)
-	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGoUnblock, traceArg(gp.goid), gp.trace.nextSeq(tl.gen), tl.stack(skip))
+	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGoUnblock, TraceArg(gp.goid), gp.trace.TraceSchedResourceState.nextSeq(tl.gen), tl.stack(skip))
 }
 
 // GoSwitch emits a GoSwitch event. If destroy is true, the calling goroutine
 // is simultaneously being destroyed.
-func (tl traceLocker) GoSwitch(nextg *g, destroy bool) {
+
+export GoSwitch
+
+func (tl: TraceLocker) GoSwitch(nextg: *G, destroy: boolean) {
 	// Emit a GoWaiting status if necessary for the unblocked goroutine.
 	tl.emitUnblockStatus(nextg, tl.gen)
-	w := tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning)
-	ev := tracev2.EvGoSwitch
-	if destroy {
+	var w = tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning)
+	var ev = tracev2.EvGoSwitch
+	if (destroy) {
 		ev = tracev2.EvGoSwitchDestroy
 	}
-	w.event(ev, traceArg(nextg.goid), nextg.trace.nextSeq(tl.gen))
+	w.event(ev, TraceArg(nextg.goid), nextg.trace.TraceSchedResourceState.nextSeq(tl.gen))
 }
 
 // emitUnblockStatus emits a GoStatus GoWaiting event for a goroutine about to be
 // unblocked to the trace writer.
-func (tl traceLocker) emitUnblockStatus(gp *g, gen uintptr) {
-	if !gp.trace.statusWasTraced(gen) && gp.trace.acquireStatus(gen) {
+
+func (tl: TraceLocker) emitUnblockStatus(gp: *G, gen: uintptr) {
+	if (!gp.trace.TraceSchedResourceState.statusWasTraced(gen) && gp.trace.TraceSchedResourceState.acquireStatus(gen)) {
 		// TODO(github.com/TheKingDevs/gecko/issue/65634): Although it would be nice to add a stack trace here of gp,
 		// we cannot safely do so. gp is in _Gwaiting and so we don't have ownership of its stack.
 		// We can fix this by acquiring the goroutine's scan bit.
@@ -497,11 +575,14 @@ func (tl traceLocker) emitUnblockStatus(gp *g, gen uintptr) {
 // GoSysCall emits a GoSyscallBegin event.
 //
 // Must be called with a valid P.
-func (tl traceLocker) GoSysCall() {
+
+export GoSysCall
+
+func (tl: TraceLocker) GoSysCall() {
 	// Scribble down the M that the P is currently attached to.
-	pp := tl.mp.p.ptr()
+	var pp = tl.mp.p.ptr()
 	pp.trace.mSyscallID = int64(tl.mp.procid)
-	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGoSyscallBegin, pp.trace.nextSeq(tl.gen), tl.stack(1))
+	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvGoSyscallBegin, pp.trace.TraceSchedResourceState.nextSeq(tl.gen), tl.stack(1))
 }
 
 // GoSysExit emits a GoSyscallEnd event, possibly along with a GoSyscallBlocked event
@@ -513,10 +594,13 @@ func (tl traceLocker) GoSysCall() {
 // - The goroutine lost its P, it ran some other code, and then got it back. It's now running with that P.
 // - The goroutine lost its P and was unable to reacquire it, and is now running without a P.
 // - The goroutine lost its P and acquired a different one, and is now running with that P.
-func (tl traceLocker) GoSysExit(lostP bool) {
-	ev := tracev2.EvGoSyscallEnd
-	procStatus := tracev2.ProcSyscall // Procs implicitly enter tracev2.ProcSyscall on GoSyscallBegin.
-	if lostP {
+
+export GoSysExit
+
+func (tl: TraceLocker) GoSysExit(lostP: boolean) {
+	var ev = tracev2.EvGoSyscallEnd
+	var procStatus = tracev2.ProcSyscall // Procs implicitly enter tracev2.ProcSyscall on GoSyscallBegin.
+	if (lostP) {
 		ev = tracev2.EvGoSyscallEndBlocked
 		procStatus = tracev2.ProcRunning // If a G has a P when emitting this event, it reacquired a P and is indeed running.
 	} else {
@@ -528,52 +612,59 @@ func (tl traceLocker) GoSysExit(lostP bool) {
 // ProcSteal indicates that our current M stole a P from another M.
 //
 // The caller must have ownership of pp.
-func (tl traceLocker) ProcSteal(pp *p) {
-	// Grab the M ID we stole from.
-	mStolenFrom := pp.trace.mSyscallID
-	pp.trace.mSyscallID = -1
 
+export ProcSteal
+
+func (tl: TraceLocker) ProcSteal(pp: *P) {
+	// Grab the M ID we stole from.
+	var mStolenFrom = pp.trace.mSyscallID
+	pp.trace.mSyscallID = -1
 	// Emit the status of the P we're stealing. We may be just about to do this when creating the event
 	// writer but it's not guaranteed, even if we're stealing from a syscall. Although it might seem like
 	// from a syscall context we're always stealing a P for ourselves, we may have not wired it up yet (so
 	// it wouldn't be visible to eventWriter) or we may not even intend to wire it up to ourselves
 	// at all and plan to hand it back to the runtime.
-	if !pp.trace.statusWasTraced(tl.gen) && pp.trace.acquireStatus(tl.gen) {
+	if (!pp.trace.TraceSchedResourceState.statusWasTraced(tl.gen) && pp.trace.TraceSchedResourceState.acquireStatus(tl.gen)) {
 		// Careful: don't use the event writer. We never want status or in-progress events
 		// to trigger more in-progress events.
 		tl.writer().writeProcStatus(uint64(pp.id), tracev2.ProcSyscallAbandoned, pp.trace.inSweep).end()
 	}
-
 	// The status of the proc and goroutine, if we need to emit one here, is not evident from the
 	// context of just emitting this event alone. There are two cases. Either we're trying to steal
 	// the P just to get its attention (e.g. STW or sysmon retake) or we're trying to steal a P for
 	// ourselves specifically to keep running. The two contexts look different, but can be summarized
 	// fairly succinctly. In the former, we're a regular running goroutine and proc, if we have either.
 	// In the latter, we're a goroutine in a syscall.
-	goStatus := tracev2.GoRunning
-	procStatus := tracev2.ProcRunning
-	if tl.mp.curg != nil && tl.mp.curg.syscallsp != 0 {
+	var goStatus = tracev2.GoRunning
+	var procStatus = tracev2.ProcRunning
+	if (tl.mp.curg != null && tl.mp.curg.syscallsp != 0) {
 		goStatus = tracev2.GoSyscall
 		procStatus = tracev2.ProcSyscallAbandoned
 	}
-	tl.eventWriter(goStatus, procStatus).event(tracev2.EvProcSteal, traceArg(pp.id), pp.trace.nextSeq(tl.gen), traceArg(mStolenFrom))
+	tl.eventWriter(goStatus, procStatus).event(tracev2.EvProcSteal, TraceArg(pp.id), pp.trace.TraceSchedResourceState.nextSeq(tl.gen), TraceArg(mStolenFrom))
 }
 
 // HeapAlloc emits a HeapAlloc event.
-func (tl traceLocker) HeapAlloc(live uint64) {
-	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvHeapAlloc, traceArg(live))
+
+export HeapAlloc
+
+func (tl: TraceLocker) HeapAlloc(live: uint64) {
+	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvHeapAlloc, TraceArg(live))
 }
 
 // HeapGoal reads the current heap goal and emits a HeapGoal event.
-func (tl traceLocker) HeapGoal() {
-	heapGoal := gcController.heapGoal()
+
+export HeapGoal
+
+func (tl: TraceLocker) HeapGoal() {
+	var heapGoal = gcController.heapGoal()
 	// The heapGoal calculations will result in strange numbers if the GC if off. See github.com/TheKingDevs/gecko/issue/63864.
 	// Check gcPercent before using the heapGoal in the trace.
-	if heapGoal == ^uint64(0) || gcController.gcPercent.Load() < 0 {
+	if (heapGoal == ^uint64(0) || gcController.gcPercent.Load() < 0) {
 		// Heap-based triggering is disabled.
 		heapGoal = 0
 	}
-	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvHeapGoal, traceArg(heapGoal))
+	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvHeapGoal, TraceArg(heapGoal))
 }
 
 // GoCreateSyscall indicates that a goroutine has transitioned from dead to GoSyscall.
@@ -582,27 +673,32 @@ func (tl traceLocker) HeapGoal() {
 //
 // This occurs when C code calls into Gecko. On pthread platforms it occurs only when
 // a C thread calls into Gecko code for the first time.
-func (tl traceLocker) GoCreateSyscall(gp *g) {
+
+export GoCreateSyscall
+
+func (tl: TraceLocker) GoCreateSyscall(gp: *G) {
 	// N.B. We should never trace a status for this goroutine (which we're currently running on),
 	// since we want this to appear like goroutine creation.
-	gp.trace.setStatusTraced(tl.gen)
-
+	gp.trace.TraceSchedResourceState.setStatusTraced(tl.gen)
 	// We might have a P left over on the thread from the last cgo callback,
 	// but in a syscall context, it is NOT ours. Act as if we do not have a P,
 	// and don't record a status.
-	tl.rawEventWriter().event(tracev2.EvGoCreateSyscall, traceArg(gp.goid))
+	tl.rawEventWriter().event(tracev2.EvGoCreateSyscall, TraceArg(gp.goid))
 }
 
 // GoDestroySyscall indicates that a goroutine has transitioned from GoSyscall to dead.
 //
 // This occurs when Gecko code returns back to C. On pthread platforms it occurs only when
 // the C thread is destroyed.
-func (tl traceLocker) GoDestroySyscall() {
+
+export GoDestroySyscall
+
+func (tl: TraceLocker) GoDestroySyscall() {
 	// Write the status for the goroutine if necessary.
-	if gp := tl.mp.curg; gp != nil && !gp.trace.statusWasTraced(tl.gen) && gp.trace.acquireStatus(tl.gen) {
+	var gp = tl.mp.curg
+	if (gp != null && !gp.trace.TraceSchedResourceState.statusWasTraced(tl.gen) && gp.trace.TraceSchedResourceState.acquireStatus(tl.gen)) {
 		tl.writer().writeGoStatus(gp.goid, int64(tl.mp.procid), tracev2.GoSyscall, false, 0 /* no stack */).end()
 	}
-
 	// We might have a P left over on the thread from the last cgo callback,
 	// but in a syscall context, it is NOT ours. Act as if we do not have a P,
 	// and don't record a status.
@@ -615,26 +711,28 @@ func (tl traceLocker) GoDestroySyscall() {
 // trace_userTaskCreate emits a UserTaskCreate event.
 //
 //go:linkname trace_userTaskCreate runtime/trace.userTaskCreate
-func trace_userTaskCreate(id, parentID uint64, taskType string) {
-	tl := traceAcquire()
-	if !tl.ok() {
+
+func trace_userTaskCreate(id: uint64, parentID: uint64, taskType: string) {
+	var tl = traceAcquire()
+	if (!tl.ok()) {
 		// Need to do this check because the caller won't have it.
 		return
 	}
-	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvUserTaskBegin, traceArg(id), traceArg(parentID), tl.string(taskType), tl.stack(3))
+	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvUserTaskBegin, TraceArg(id), TraceArg(parentID), tl.string(taskType), tl.stack(3))
 	traceRelease(tl)
 }
 
 // trace_userTaskEnd emits a UserTaskEnd event.
 //
 //go:linkname trace_userTaskEnd runtime/trace.userTaskEnd
-func trace_userTaskEnd(id uint64) {
-	tl := traceAcquire()
-	if !tl.ok() {
+
+func trace_userTaskEnd(id: uint64) {
+	var tl = traceAcquire()
+	if (!tl.ok()) {
 		// Need to do this check because the caller won't have it.
 		return
 	}
-	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvUserTaskEnd, traceArg(id), tl.stack(2))
+	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvUserTaskEnd, TraceArg(id), tl.stack(2))
 	traceRelease(tl)
 }
 
@@ -644,35 +742,40 @@ func trace_userTaskEnd(id uint64) {
 // TODO(mknyszek): Just make this two functions.
 //
 //go:linkname trace_userRegion runtime/trace.userRegion
-func trace_userRegion(id, mode uint64, name string) {
-	tl := traceAcquire()
-	if !tl.ok() {
+
+func trace_userRegion(id: uint64, mode: uint64, name: string) {
+	var tl = traceAcquire()
+	if (!tl.ok()) {
 		// Need to do this check because the caller won't have it.
 		return
 	}
-	var ev tracev2.EventType
-	switch mode {
-	case 0:
+	var ev: tracev2.EventType
+	switch (mode) {
+	case 0: {
 		ev = tracev2.EvUserRegionBegin
-	case 1:
+	}
+	case 1: {
 		ev = tracev2.EvUserRegionEnd
-	default:
+	}
+	default: {
 		return
 	}
-	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(ev, traceArg(id), tl.string(name), tl.stack(3))
+	}
+	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(ev, TraceArg(id), tl.string(name), tl.stack(3))
 	traceRelease(tl)
 }
 
 // trace_userLog emits a UserRegionBegin or UserRegionEnd event.
 //
 //go:linkname trace_userLog runtime/trace.userLog
-func trace_userLog(id uint64, category, message string) {
-	tl := traceAcquire()
-	if !tl.ok() {
+
+func trace_userLog(id: uint64, category: string, message: string) {
+	var tl = traceAcquire()
+	if (!tl.ok()) {
 		// Need to do this check because the caller won't have it.
 		return
 	}
-	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvUserLog, traceArg(id), tl.string(category), tl.uniqueString(message), tl.stack(3))
+	tl.eventWriter(tracev2.GoRunning, tracev2.ProcRunning).event(tracev2.EvUserLog, TraceArg(id), tl.string(category), tl.uniqueString(message), tl.stack(3))
 	traceRelease(tl)
 }
 
@@ -682,9 +785,9 @@ func trace_userLog(id uint64, category, message string) {
 // mp must not be able to emit trace events anymore.
 //
 // sched.lock must be held to synchronize with traceAdvance.
-func traceThreadDestroy(mp *m) {
-	assertLockHeld(&sched.lock)
 
+func traceThreadDestroy(mp: *M) {
+	assertLockHeld(&sched.lock)
 	// Flush all outstanding buffers to maintain the invariant
 	// that an M only has active buffers while on sched.freem
 	// or allm.
@@ -692,19 +795,22 @@ func traceThreadDestroy(mp *m) {
 	// Perform a traceAcquire/traceRelease on behalf of mp to
 	// synchronize with the tracer trying to flush our buffer
 	// as well.
-	if debugTraceReentrancy && mp.trace.writing.Load() {
-		throw("bad use of trace.writing")
+	if (debugTraceReentrancy && mp.trace.writing.Load()) {
+		throwRuntime("bad use of trace.writing")
 	}
 	mp.trace.writing.Store(true)
 	systemstack(func() {
 		lock(&trace.lock)
-		for i := range mp.trace.buf {
-			for exp, buf := range mp.trace.buf[i] {
-				if buf != nil {
+		var i: int
+		for (i = range mp.trace.buf) {
+			var exp: int
+			var buf: *TraceBuf
+			for (exp, buf = range mp.trace.buf[i]) {
+				if (buf != null) {
 					// N.B. traceBufFlush accepts a generation, but it
 					// really just cares about gen%2.
 					traceBufFlush(buf, uintptr(i))
-					mp.trace.buf[i][exp] = nil
+					mp.trace.buf[i][exp] = null
 				}
 			}
 		}

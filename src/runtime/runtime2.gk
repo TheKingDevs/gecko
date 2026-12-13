@@ -4,14 +4,20 @@
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/chacha8rand"
-	"internal/gkarch"
-	"internal/runtime/atomic"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import abi from "internal/abi"
+import chacha8rand from "internal/chacha8rand"
+import goarch from "internal/goarch"
+import atomic from "internal/runtime/atomic"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
+
+// Migration note: struct{} has no native Gecko spelling, so
+// the empty shape for this package is defined here; chan
+// struct{} elsewhere in the package is chan Empty, and
+// struct{}{} is Empty{}.
+
+interface Empty {
+}
 
 // defined constants
 const (
@@ -155,8 +161,8 @@ const (
 	// the scheduler on Ps with non-empty run queues.
 	_Pgcstop
 
-	// _Pdead means a P is no longer used (GKMAXPROCS shrank). We
-	// reuse Ps if GKMAXPROCS increases. A dead P is mostly
+	// _Pdead means a P is no longer used (GOMAXPROCS shrank). We
+	// reuse Ps if GOMAXPROCS increases. A dead P is mostly
 	// stripped of its resources, though a few things remain
 	// (e.g., trace buffers).
 	_Pdead
@@ -167,32 +173,36 @@ const (
 // but on the contention path they sleep in the kernel.
 // A zeroed Mutex is unlocked (no need to initialize each lock).
 // Initialization is helpful for static lock ranking, but not required.
-type mutex struct {
+// Migration note: embedding has no native Gecko spelling, so
+// the embedded lockRankStruct is an explicit LockRankStruct
+// field in the same position; the layout is identical.
+
+interface Mutex {
 	// Empty struct if lock ranking is disabled, otherwise includes the lock rank
-	lockRankStruct
+	LockRankStruct: LockRankStruct
 	// Futex-based impl treats it as uint32 key,
 	// while sema-based impl as M* waitm.
 	// Used to be a union, but unions break precise GC.
-	key uintptr
+	key: uintptr
 }
 
-type funcval struct {
-	fn uintptr
+interface Funcval {
+	fn: uintptr
 	// variable-size, fn-specific data here
 }
 
-type iface struct {
-	tab  *itab
-	data unsafe.Pointer
+interface Iface {
+	tab: *itab
+	data: unsafe.Pointer
 }
 
-type eface struct {
-	_type *_type
-	data  unsafe.Pointer
+interface Eface {
+	_type: *_type
+	data: unsafe.Pointer
 }
 
-func efaceOf(ep *any) *eface {
-	return (*eface)(unsafe.Pointer(ep))
+func efaceOf(ep: *any): *Eface {
+	return (*Eface)(unsafe.Pointer(ep))
 }
 
 // The guintptr, muintptr, and puintptr are all used to bypass write barriers.
@@ -239,40 +249,57 @@ func efaceOf(ep *any) *eface {
 // alternate arena. Using guintptr doesn't make that problem any worse.
 // Note that pollDesc.rg, pollDesc.wg also store g in uintptr form,
 // so they would need to be updated too if g's start moving.
-type guintptr uintptr
+type Guintptr (uintptr)
 
 //go:nosplit
-func (gp guintptr) ptr() *g { return (*g)(unsafe.Pointer(gp)) }
 
-//go:nosplit
-func (gp *guintptr) set(g *g) { *gp = guintptr(unsafe.Pointer(g)) }
-
-//go:nosplit
-func (gp *guintptr) cas(old, new guintptr) bool {
-	return atomic.Casuintptr((*uintptr)(unsafe.Pointer(gp)), uintptr(old), uintptr(new))
+func (gp: Guintptr) ptr(): *G {
+	return (*G)(unsafe.Pointer(gp))
 }
 
 //go:nosplit
-func (gp *g) guintptr() guintptr {
-	return guintptr(unsafe.Pointer(gp))
+
+func (gp: *Guintptr) set(g: *G) {
+	(*gp) = Guintptr(unsafe.Pointer(g))
 }
 
-// setGNoWB performs *gp = new without a write barrier.
+//go:nosplit
+// Migration note: new is a Gecko keyword, so the parameter
+// is renamed (parameter names are not part of the ABI).
+
+func (gp: *Guintptr) cas(old: Guintptr, newValue: Guintptr): boolean {
+	return atomic.Casuintptr((*uintptr)(unsafe.Pointer(gp)), uintptr(old), uintptr(newValue))
+}
+
+//go:nosplit
+
+func (gp: *G) guintptr(): Guintptr {
+	return Guintptr(unsafe.Pointer(gp))
+}
+
+// setGNoWB performs *gp = newValue without a write barrier.
 // For times when it's impractical to use a guintptr.
 //
 //go:nosplit
 //go:nowritebarrier
-func setGNoWB(gp **g, new *g) {
-	(*guintptr)(unsafe.Pointer(gp)).set(new)
+
+func setGNoWB(gp: **G, newValue: *G) {
+	(*Guintptr)(unsafe.Pointer(gp)).set(newValue)
 }
 
-type puintptr uintptr
+type Puintptr (uintptr)
 
 //go:nosplit
-func (pp puintptr) ptr() *p { return (*p)(unsafe.Pointer(pp)) }
+
+func (pp: Puintptr) ptr(): *P {
+	return (*P)(unsafe.Pointer(pp))
+}
 
 //go:nosplit
-func (pp *puintptr) set(p *p) { *pp = puintptr(unsafe.Pointer(p)) }
+
+func (pp: *Puintptr) set(p: *P) {
+	(*pp) = Puintptr(unsafe.Pointer(p))
+}
 
 // muintptr is a *m that is not tracked by the garbage collector.
 //
@@ -283,24 +310,31 @@ func (pp *puintptr) set(p *p) { *pp = puintptr(unsafe.Pointer(p)) }
 //
 //  2. Any muintptr in the heap must be owned by the M itself so it can
 //     ensure it is not in use when the last true *m is released.
-type muintptr uintptr
+type Muintptr (uintptr)
 
 //go:nosplit
-func (mp muintptr) ptr() *m { return (*m)(unsafe.Pointer(mp)) }
+
+func (mp: Muintptr) ptr(): *M {
+	return (*M)(unsafe.Pointer(mp))
+}
 
 //go:nosplit
-func (mp *muintptr) set(m *m) { *mp = muintptr(unsafe.Pointer(m)) }
 
-// setMNoWB performs *mp = new without a write barrier.
+func (mp: *Muintptr) set(m: *M) {
+	(*mp) = Muintptr(unsafe.Pointer(m))
+}
+
+// setMNoWB performs *mp = newValue without a write barrier.
 // For times when it's impractical to use an muintptr.
 //
 //go:nosplit
 //go:nowritebarrier
-func setMNoWB(mp **m, new *m) {
-	(*muintptr)(unsafe.Pointer(mp)).set(new)
+
+func setMNoWB(mp: **M, newValue: *M) {
+	(*Muintptr)(unsafe.Pointer(mp)).set(newValue)
 }
 
-type gobuf struct {
+interface Gobuf {
 	// ctxt is unusual with respect to GC: it may be a
 	// heap-allocated funcval, so GC needs to track it, but it
 	// needs to be set and cleared from assembly, where it's
@@ -311,12 +345,12 @@ type gobuf struct {
 	// and restores it doesn't need write barriers. It's still
 	// typed as a pointer so that any other writes from Gecko get
 	// write barriers.
-	sp   uintptr
-	pc   uintptr
-	g    guintptr
-	ctxt unsafe.Pointer
-	lr   uintptr // link register; on wasm32, PC_F paired with pc
-	bp   uintptr // for framepointer-enabled architectures
+	sp: uintptr
+	pc: uintptr
+	g: Guintptr
+	ctxt: unsafe.Pointer
+	lr: uintptr // link register; on wasm32, PC_F paired with pc
+	bp: uintptr // for framepointer-enabled architectures
 }
 
 // maybeTraceablePtr is a special pointer that is conditionally trackable
@@ -330,31 +364,35 @@ type gobuf struct {
 //
 // Do not set fields manually. Use methods instead.
 // Extend this type with additional methods if needed.
-type maybeTraceablePtr struct {
-	vp unsafe.Pointer // For liveness only.
-	vu uintptr        // Source of truth.
+
+interface MaybeTraceablePtr {
+	vp: unsafe.Pointer // For liveness only.
+	vu: uintptr // Source of truth.
 }
 
-// untrack unsets the pointer but preserves the address.
+// setUntraceable unsets the pointer but preserves the address.
 // This is used to hide the pointer from the GC.
 //
 //go:nosplit
-func (p *maybeTraceablePtr) setUntraceable() {
-	p.vp = nil
+
+func (p: *MaybeTraceablePtr) setUntraceable() {
+	p.vp = null
 }
 
 // setTraceable resets the pointer to the stored address.
 // This is used to make the pointer visible to the GC.
 //
 //go:nosplit
-func (p *maybeTraceablePtr) setTraceable() {
+
+func (p: *MaybeTraceablePtr) setTraceable() {
 	p.vp = unsafe.Pointer(p.vu)
 }
 
 // set sets the pointer to the data element and updates the address.
 //
 //go:nosplit
-func (p *maybeTraceablePtr) set(v unsafe.Pointer) {
+
+func (p: *MaybeTraceablePtr) set(v: unsafe.Pointer) {
 	p.vp = v
 	p.vu = uintptr(v)
 }
@@ -362,14 +400,16 @@ func (p *maybeTraceablePtr) set(v unsafe.Pointer) {
 // get retrieves the pointer to the data element.
 //
 //go:nosplit
-func (p *maybeTraceablePtr) get() unsafe.Pointer {
+
+func (p: *MaybeTraceablePtr) get(): unsafe.Pointer {
 	return unsafe.Pointer(p.vu)
 }
 
 // uintptr returns the uintptr address of the pointer.
 //
 //go:nosplit
-func (p *maybeTraceablePtr) uintptr() uintptr {
+
+func (p: *MaybeTraceablePtr) uintptr(): uintptr {
 	return p.vu
 }
 
@@ -377,26 +417,57 @@ func (p *maybeTraceablePtr) uintptr() uintptr {
 // to track hchan pointers.
 //
 // Do not set fields manually. Use methods instead.
-type maybeTraceableChan struct {
-	maybeTraceablePtr
+// Migration note: embedding has no native Gecko spelling, so
+// the embedded maybeTraceablePtr is an explicit
+// MaybeTraceablePtr field in the same position (layout
+// identical); promoted accesses are spelled through it, and
+// the promoted methods used outside this file are forwarded
+// below.
+
+interface MaybeTraceableChan {
+	MaybeTraceablePtr: MaybeTraceablePtr
 }
 
 //go:nosplit
-func (p *maybeTraceableChan) set(c *hchan) {
-	p.maybeTraceablePtr.set(unsafe.Pointer(c))
+
+func (p: *MaybeTraceableChan) set(c: *Hchan) {
+	p.MaybeTraceablePtr.set(unsafe.Pointer(c))
 }
 
 //go:nosplit
-func (p *maybeTraceableChan) get() *hchan {
-	return (*hchan)(p.maybeTraceablePtr.get())
+
+func (p: *MaybeTraceableChan) get(): *Hchan {
+	return (*Hchan)(p.MaybeTraceablePtr.get())
+}
+
+// Migration note: forwarding of the promoted setUntraceable,
+// setTraceable and uintptr methods of the embedded
+// maybeTraceablePtr (see the MaybeTraceableChan shape).
+
+//go:nosplit
+
+func (p: *MaybeTraceableChan) setUntraceable() {
+	p.MaybeTraceablePtr.setUntraceable()
+}
+
+//go:nosplit
+
+func (p: *MaybeTraceableChan) setTraceable() {
+	p.MaybeTraceablePtr.setTraceable()
+}
+
+//go:nosplit
+
+func (p: *MaybeTraceableChan) uintptr(): uintptr {
+	return p.MaybeTraceablePtr.uintptr()
 }
 
 // waitingGType describes which type of synchronization primitive a waitingG is
 // used with.
-type waitingGType uint8
+type WaitingGType (uint8)
 
 const (
-	waitingGTypeNone waitingGType = iota
+	waitingGTypeNone: WaitingGType = iota
 
 	// Channel operations, including select.
 	waitingGTypeChan
@@ -419,9 +490,10 @@ const (
 //
 // waitingGs are allocated from a special pool. Use acquireWaitingG and
 // releaseWaitingG to allocate and free them.
-type waitingG struct {
+
+interface WaitingG {
 	// Which type of waitingG is this. Immutable after allocation.
-	typ waitingGType
+	typ: WaitingGType
 
 	// For channels, the following fields are protected by the
 	// hchan.lock of the channel this waitingG is blocking on. shrinkstack
@@ -430,58 +502,61 @@ type waitingG struct {
 	// For semaphores, all fields are only accessed when holding a semaRoot
 	// lock.
 
-	g *g
+	g: *G
 
-	next *waitingG
-	prev *waitingG
+	next: *WaitingG
+	prev: *WaitingG
 
-	elem maybeTraceablePtr // data element (may point to stack)
+	elem: MaybeTraceablePtr // data element (may point to stack)
 
 	// The following fields are never accessed concurrently.
 	// For channels, waitlink is only accessed by g.
 
-	acquiretime int64
-	releasetime int64
-	ticket      uint32
+	acquiretime: int64
+	releasetime: int64
+	ticket: uint32
 
 	// isSelect indicates g is participating in a select, so
 	// g.selectDone must be CAS'd to win the wake-up race.
-	isSelect bool
+	isSelect: boolean
 
 	// success indicates whether communication over channel c
 	// succeeded. It is true if the goroutine was awoken because a
 	// value was delivered over channel c, and false if awoken
 	// because c was closed.
-	success bool
+	success: boolean
 
 	// waiters is a count of semaRoot waiting list other than head of list,
 	// clamped to a uint16 to fit in unused space.
 	// Only meaningful at the head of the list.
 	// (If we wanted to be overly clever, we could store a high 16 bits
 	// in the second entry in the list.)
-	waiters uint16
+	waiters: uint16
 
-	parent   *waitingG          // semaRoot binary tree
-	waitlink *waitingG          // g.waiting list or semaRoot
-	waittail *waitingG          // semaRoot
-	c        maybeTraceableChan // channel
+	parent: *WaitingG // semaRoot binary tree
+	waitlink: *WaitingG // g.waiting list or semaRoot
+	waittail: *WaitingG // semaRoot
+	c: MaybeTraceableChan // channel
 }
 
-type libcall struct {
-	fn   uintptr
-	n    uintptr // number of parameters
-	args uintptr // parameters
-	r1   uintptr // return values
-	r2   uintptr
-	err  uintptr // error number
+type libcall = Libcall
+
+interface Libcall {
+	fn: uintptr
+	n: uintptr // number of parameters
+	args: uintptr // parameters
+	r1: uintptr // return values
+	r2: uintptr
+	err: uintptr // error number
 }
 
 // Stack describes a Gecko execution stack.
 // The bounds of the stack are exactly [lo, hi),
 // with no implicit data structures on either side.
-type stack struct {
-	lo uintptr
-	hi uintptr
+
+interface StackImpl { // Migration note: renamed; Stack is the exported function.
+	lo: uintptr
+	hi: uintptr
 }
 
 // A stackOff is a position on a goroutine's stack, recorded as its distance
@@ -491,7 +566,7 @@ type stack struct {
 // the stack, so unlike an address, a stackOff remains valid across stack copies
 // without any adjustment. And unlike a pointer, it does not keep stack objects
 // alive during stack scanning.
-type stackOff uintptr
+type StackOff (uintptr)
 
 // toStackOff returns the stackOff of addr, which must be on gp's stack
 // (or exactly gp.stack.hi, which can be a frame boundary). It throws if addr
@@ -502,20 +577,34 @@ type stackOff uintptr
 // move in this function's prologue would leave stale.
 //
 //go:nosplit
-func (gp *g) toStackOff(addr uintptr) stackOff {
-	if addr < gp.stack.lo || addr > gp.stack.hi {
+
+func (gp: *G) toStackOff(addr: uintptr): StackOff {
+	if (addr < gp.stack.lo || addr > gp.stack.hi) {
 		badStackOff(gp, addr)
 	}
-	return stackOff(gp.stack.hi - addr)
+	return StackOff(gp.stack.hi - addr)
 }
 
 // badStackOff reports a toStackOff of an address that is not on gp's stack.
 // It is out of line to keep toStackOff inlinable.
 //
 //go:noinline
-func badStackOff(gp *g, addr uintptr) {
-	print("runtime: address ", hex(addr), " not on goroutine ", gp.goid, " stack [", hex(gp.stack.lo), ", ", hex(gp.stack.hi), "]\n")
-	throw("toStackOff: address not on stack")
+
+func badStackOff(gp: *G, addr: uintptr) {
+	// Migration note: builtin print becomes the
+	// printlock/print* sequence of this package.
+	printlock()
+	printstring("runtime: address ")
+	printhex(uint64(addr))
+	printstring(" not on goroutine ")
+	printuint(gp.goid)
+	printstring(" stack [")
+	printhex(uint64(gp.stack.lo))
+	printstring(", ")
+	printhex(uint64(gp.stack.hi))
+	printstring("]\n")
+	printunlock()
+	throwRuntime("toStackOff: address not on stack")
 }
 
 // fromStackOff returns the current address of off on gp's stack. The result is
@@ -525,17 +614,96 @@ func badStackOff(gp *g, addr uintptr) {
 // loaded other absolute stack addresses to compare against the result.
 //
 //go:nosplit
-func (gp *g) fromStackOff(off stackOff) uintptr {
+
+func (gp: *G) fromStackOff(off: StackOff): uintptr {
 	return gp.stack.hi - uintptr(off)
 }
 
 // heldLockInfo gives info on a held lock and the rank of that lock
-type heldLockInfo struct {
-	lockAddr uintptr
-	rank     lockRank
+
+interface HeldLockInfo {
+	lockAddr: uintptr
+	rank: LockRank
 }
 
-type g struct {
+// Migration note: lowercase aliases keep the asm offset symbols
+// (g_stack, m_tls, p_xRegs, stack_lo) that the stock .s files use;
+// the shapes themselves lower to G, M, P and StackImpl.
+type g (G)
+
+type m (M)
+
+type p (P)
+
+type stack (StackImpl)
+
+type gobuf (Gobuf)
+
+type moduledata (Moduledata)
+
+type mOS = MOS
+
+type eface (Eface)
+
+type iface (Iface)
+
+type slice (Slice)
+
+type stringStruct (StringStruct)
+
+type stringStructDWARF (StringStructDWARF)
+
+type funcval (Funcval)
+
+type hchan (Hchan)
+
+type waitq (Waitq)
+
+type _panic (Panic)
+
+type _defer (DeferImpl)
+
+type mspan (Mspan)
+
+type mcache (Mcache)
+
+type mheap (Mheap)
+
+type timer (Timer)
+
+type timers (Timers)
+
+type waitingG (WaitingG)
+
+
+// Migration note: referencing the aliases keeps their DWARF type
+// entries (runtime.eface and friends) that the linker looks up.
+var (
+	_: *eface
+	_: *iface
+	_: *slice
+	_: *stringStruct
+	_: *stringStructDWARF
+	_: *funcval
+	_: *hchan
+	_: *waitq
+	_: *_panic
+	_: *_defer
+	_: *mspan
+	_: *mcache
+	_: *mheap
+	_: *timer
+	_: *timers
+	_: *waitingG
+	_: *g
+	_: *m
+	_: *p
+	_: *stack
+	_: *gobuf
+	_: *moduledata
+)
+
+interface G {
 	// Stack parameters.
 	// stack describes the actual stack memory: [stack.lo, stack.hi).
 	// stackguard0 is the stack pointer compared in the Gecko stack growth prologue.
@@ -543,18 +711,18 @@ type g struct {
 	// stackguard1 is the stack pointer compared in the //go:systemstack stack growth prologue.
 	// It is stack.lo+StackGuard on g0 and gsignal stacks.
 	// It is ~0 on other goroutine stacks, to trigger a call to morestackc (and crash).
-	stack       stack   // offset known to runtime/cgo
-	stackguard0 uintptr // offset known to cmd/internal/obj/*
-	stackguard1 uintptr // offset known to cmd/internal/obj/*
+	stack: StackImpl // offset known to runtime/cgo
+	stackguard0: uintptr // offset known to cmd/internal/obj/*
+	stackguard1: uintptr // offset known to cmd/internal/obj/*
 
-	_panic    *_panic // innermost panic
-	_defer    *_defer // innermost defer
-	m         *m      // current m
-	sched     gobuf
-	syscallsp uintptr // if status==Gsyscall, syscallsp = sched.sp to use during gc
-	syscallpc uintptr // if status==Gsyscall, syscallpc = sched.pc to use during gc
-	syscallbp uintptr // if status==Gsyscall, syscallbp = sched.bp to use in fpTraceback
-	stktopsp  uintptr // expected sp at top of stack, to check in traceback
+	_panic: *Panic // innermost panic
+	_defer: *DeferImpl // innermost defer
+	m: *M // current m
+	sched: Gobuf
+	syscallsp: uintptr // if status==Gsyscall, syscallsp = sched.sp to use during gc
+	syscallpc: uintptr // if status==Gsyscall, syscallpc = sched.pc to use during gc
+	syscallbp: uintptr // if status==Gsyscall, syscallbp = sched.bp to use in fpTraceback
+	stktopsp: uintptr // expected sp at top of stack, to check in traceback
 	// param is a generic pointer parameter field used to pass
 	// values in particular contexts where other storage for the
 	// parameter would be difficult to find. It is currently used
@@ -568,52 +736,57 @@ type g struct {
 	//    closure in the runtime is forbidden.
 	// 4. When a panic is recovered and control returns to the respective frame,
 	//    param may point to a savedOpenDeferState.
-	param        unsafe.Pointer
-	atomicstatus atomic.Uint32
-	wasmCont     wasmContPerG // GKWASM=stackswitch only; fills the padding before goid
-	goid         uint64
-	schedlink    guintptr
-	waitsince    int64      // approx time when the g become blocked
-	waitreason   waitReason // if status==Gwaiting
+	param: unsafe.Pointer
+	atomicstatus: atomic.Uint32
+	// Migration note: drift ported from the shipped goroot
+	// (per-G tracer state moved here, before wasmCont; the
+	// diverted-output writebuf moved from G to M, and cgoCtxt
+	// became a pointer, below).
+	trace: GTraceState // per-G tracer state
+	wasmCont: WasmContPerG // GOWASM=stackswitch only
+	goid: uint64
+	schedlink: Guintptr
+	waitsince: int64 // approx time when the g become blocked
+	waitreason: WaitReason // if status==Gwaiting
 
-	preempt       bool // preemption signal, duplicates stackguard0 = stackpreempt
-	preemptStop   bool // transition to _Gpreempted on preemption; otherwise, just deschedule
-	preemptShrink bool // shrink stack at synchronous safe point
+	preempt: boolean // preemption signal, duplicates stackguard0 = stackpreempt
+	preemptStop: boolean // transition to _Gpreempted on preemption; otherwise, just deschedule
+	preemptShrink: boolean // shrink stack at synchronous safe point
 
 	// asyncSafePoint is set if g is stopped at an asynchronous
 	// safe point. This means there are frames on the stack
 	// without precise pointer information.
-	asyncSafePoint bool
+	asyncSafePoint: boolean
 
-	paniconfault bool // panic (instead of crash) on unexpected fault address
-	gcscandone   bool // g has scanned stack; protected by _Gscan bit in status
-	throwsplit   bool // must not split stack
+	paniconfault: boolean // panic (instead of crash) on unexpected fault address
+	gcscandone: boolean // g has scanned stack; protected by _Gscan bit in status
+	throwsplit: boolean // must not split stack
 	// activeStackChans indicates that there are unlocked channels
 	// pointing into this goroutine's stack. If true, stack
 	// copying needs to acquire channel locks to protect these
 	// areas of the stack.
-	activeStackChans bool
+	activeStackChans: boolean
 	// parkingOnChan indicates that the goroutine is about to
 	// park on a chansend or chanrecv. Used to signal an unsafe point
 	// for stack shrinking.
-	parkingOnChan atomic.Bool
+	parkingOnChan: atomic.Bool
 	// inMarkAssist indicates whether the goroutine is in mark assist.
 	// Used by the execution tracer.
-	inMarkAssist bool
-	coroexit     bool // argument to coroswitch_m
+	inMarkAssist: boolean
+	coroexit: boolean // argument to coroswitch_m
 
-	raceignore      int8  // ignore race detection events
-	nocgocallback   bool  // whether disable callback from C
-	tracking        bool  // whether we're tracking this G for sched latency statistics
-	trackingSeq     uint8 // used to decide whether to track this G
-	trackingStamp   int64 // timestamp of when the G last started being tracked
-	runnableTime    int64 // the amount of time spent runnable, cleared when running, only used when tracking
-	lockedm         muintptr
-	fipsIndicator   uint8
-	fipsOnlyBypass  bool
-	ditWanted       bool // set if g wants to be executed with DIT enabled
-	syncSafePoint   bool // set if g is stopped at a synchronous safe point.
-	runningCleanups atomic.Bool
+	raceignore: int8 // ignore race detection events
+	nocgocallback: boolean // whether disable callback from C
+	tracking: boolean // whether we're tracking this G for sched latency statistics
+	trackingSeq: uint8 // used to decide whether to track this G
+	trackingStamp: int64 // timestamp of when the G last started being tracked
+	runnableTime: int64 // the amount of time spent runnable, cleared when running, only used when tracking
+	lockedm: Muintptr
+	fipsIndicator: uint8
+	fipsOnlyBypass: boolean
+	ditWanted: boolean // set if g wants to be executed with DIT enabled
+	syncSafePoint: boolean // set if g is stopped at a synchronous safe point.
+	runningCleanups: atomic.Bool
 
 	// waiting references the synchronization primitives that g is
 	// currently or soon waiting on.
@@ -631,42 +804,38 @@ type g struct {
 	//
 	// Note that waiting need not be set atomically with parking. Thus the
 	// G may be preempted with waiting set.
-	waiting *waitingG
+	waiting: *WaitingG
 
-	sig        uint32
-	secret     int32 // current nesting of runtime/secret.Do calls.
-	writebuf   []byte
-	sigcode0   uintptr
-	sigcode1   uintptr
-	sigpc      uintptr
-	parentGoid uint64          // goid of goroutine that created this goroutine
-	gopc       uintptr         // pc of go statement that created this goroutine
-	ancestors  *[]ancestorInfo // ancestor information goroutine(s) that created this goroutine (only used if debug.tracebackancestors)
-	startpc    uintptr         // pc of goroutine function
-	racectx    uintptr
-	cgoCtxt    []uintptr      // cgo traceback context
-	labels     unsafe.Pointer // profiler labels
-	timer      *timer         // cached timer for time.Sleep
-	sleepWhen  int64          // when to sleep until
-	selectDone atomic.Uint32  // are we participating in a select and did someone win the race?
+	sig: uint32
+	secret: int32 // current nesting of runtime/secret.Do calls.
+	sigcode0: uintptr
+	sigcode1: uintptr
+	sigpc: uintptr
+	parentGoid: uint64 // goid of goroutine that created this goroutine
+	gopc: uintptr // pc of go statement that created this goroutine
+	ancestors: *[]AncestorInfo // ancestor information goroutine(s) that created this goroutine (only used if debug.tracebackancestors)
+	startpc: uintptr // pc of goroutine function
+	racectx: uintptr
+	cgoCtxt: *[]uintptr // cgo traceback contexts, allocated on first use (see cgocallbackg1)
+	labels: unsafe.Pointer // profiler labels
+	timer: *Timer // cached timer for time.Sleep
+	sleepWhen: int64 // when to sleep until
+	selectDone: atomic.Uint32 // are we participating in a select and did someone win the race?
 
 	// goroutineProfiled indicates the status of this goroutine's stack for the
 	// current in-progress goroutine profile
-	goroutineProfiled goroutineProfileStateHolder
+	goroutineProfiled: GoroutineProfileStateHolder
 
-	coroarg *coro // argument during coroutine transfers
-	bubble  *synctestBubble
+	coroarg: *Coro // argument during coroutine transfers
+	bubble: *SynctestBubble
 
 	// xRegs stores the extended register state if this G has been
 	// asynchronously preempted.
-	xRegs xRegPerG
+	xRegs: XRegPerG
 
 	// valgrind is the Valgrind state of this G's stack. It is empty
 	// unless the runtime is built with Valgrind support (see valgrind.gk).
-	valgrind valgrindPerG
-
-	// Per-G tracer state.
-	trace gTraceState
+	valgrind: ValgrindPerG
 
 	// Per-G GC state
 
@@ -677,7 +846,7 @@ type g struct {
 	// scan work. We track this in bytes to make it fast to update
 	// and check for debt in the malloc hot path. The assist ratio
 	// determines how this corresponds to scan work debt.
-	gcAssistBytes int64
+	gcAssistBytes: int64
 }
 
 // gTrackingPeriod is the number of transitions out of _Grunning between
@@ -688,7 +857,7 @@ const (
 	// tlsSlots is the number of pointer-sized slots reserved for TLS on some platforms,
 	// like Windows.
 	tlsSlots = 6
-	tlsSize  = tlsSlots * gkarch.PtrSize
+	tlsSize  = tlsSlots * goarch.PtrSize
 )
 
 // Values for m.freeWait.
@@ -698,25 +867,25 @@ const (
 	freeMWait  = 2 // M still in use.
 )
 
-type m struct {
-	g0      *g     // goroutine with scheduling stack
-	morebuf gobuf  // gobuf arg to morestack
-	divmod  uint32 // div/mod denominator for arm - known to liblink (cmd/internal/obj/arm/obj5.gk)
+interface M {
+	g0: *G // goroutine with scheduling stack
+	morebuf: Gobuf // gobuf arg to morestack
+	divmod: uint32 // div/mod denominator for arm - known to liblink (cmd/internal/obj/arm/obj5.gk)
 
 	// Fields whose offsets are not known to debuggers.
 
-	procid     uint64            // for debuggers, but offset not hard-coded
-	gsignal    *g                // signal-handling g
-	goSigStack gsignalStack      // Gecko-allocated signal handling stack
-	sigmask    sigset            // storage for saved signal mask
-	tls        [tlsSlots]uintptr // thread-local storage (for x86 extern register)
-	mstartfn   func()
-	curg       *g       // current running goroutine
-	caughtsig  guintptr // goroutine running during fatal signal
+	procid: uint64 // for debuggers, but offset not hard-coded
+	gsignal: *G // signal-handling g
+	goSigStack: GsignalStack // Gecko-allocated signal handling stack
+	sigmask: Sigset // storage for saved signal mask
+	tls: [tlsSlots]uintptr // thread-local storage (for x86 extern register)
+	mstartfn: func()
+	curg: *G // current running goroutine
+	caughtsig: Guintptr // goroutine running during fatal signal
 
 	// Indicates whether we've received a signal while
 	// running in secret mode.
-	signalSecret bool
+	signalSecret: boolean
 
 	// p is the currently attached P for executing Gecko code, nil if not executing user Gecko code.
 	//
@@ -724,106 +893,123 @@ type m struct {
 	// In _Gsyscall the scheduler may mutate this instead. The point of synchronization
 	// is the _Gscan bit on curg's status. The scheduler must arrange to prevent curg
 	// from transitioning out of _Gsyscall if it intends to mutate p.
-	p puintptr
+	p: Puintptr
 
-	nextp           puintptr // The next P to install before executing. Implies exclusive ownership of this P.
-	oldp            puintptr // The P that was attached before executing a syscall.
-	id              int64
-	mallocing       int32
-	throwing        throwType
-	preemptoff      string // if != "", keep curg running on this m
-	locks           int32
-	dying           int32
-	profilehz       int32
-	spinning        bool // m is out of work and is actively looking for work
-	blocked         bool // m is blocked on a note
-	newSigstack     bool // minit on C thread called sigaltstack
-	printlock       int8
-	incgo           bool          // m is executing a cgo call
-	isextra         bool          // m is an extra m
-	isExtraInC      bool          // m is an extra m that does not have any Gecko frames
-	isExtraInSig    bool          // m is an extra m in a signal handler
-	freeWait        atomic.Uint32 // Whether it is safe to free g0 and delete m (one of freeMRef, freeMStack, freeMWait)
-	needextram      bool
-	g0StackAccurate bool // whether the g0 stack has accurate bounds
-	traceback       uint8
-	allpSnapshot    []*p          // Snapshot of allp for use after dropping P in findRunnable, nil otherwise.
-	ncgocall        uint64        // number of cgo calls in total
-	ncgo            int32         // number of cgo calls currently in progress
-	cgoCallersUse   atomic.Uint32 // if non-zero, cgoCallers in use temporarily
-	cgoCallers      *cgoCallers   // cgo traceback if crashing in cgo call
-	park            note
-	alllink         *m // on allm
-	schedlink       muintptr
-	idleNode        listNodeManual
-	lockedg         guintptr
-	createstack     [32]uintptr // stack that created this thread, it's used for StackRecord.Stack0, so it must align with it.
-	lockedExt       uint32      // tracking for external LockOSThread
-	lockedInt       uint32      // tracking for internal lockOSThread
-	mWaitList       mWaitList   // list of runtime lock waiters
-	ditEnabled      bool        // set if DIT is currently enabled on this M
-	syncIOWorker    bool        // dedicated Windows synchronous pipe I/O worker; immutable after startup
+	nextp: Puintptr // The next P to install before executing. Implies exclusive ownership of this P.
+	oldp: Puintptr // The P that was attached before executing a syscall.
+	id: int64
+	mallocing: int32
+	throwing: ThrowType
+	preemptoff: string // if != "", keep curg running on this m
+	locks: int32
+	dying: int32
+	profilehz: int32
+	spinning: boolean // m is out of work and is actively looking for work
+	blocked: boolean // m is blocked on a note
+	newSigstack: boolean // minit on C thread called sigaltstack
+	printlock: int8
+	incgo: boolean // m is executing a cgo call
+	isextra: boolean // m is an extra m
+	isExtraInC: boolean // m is an extra m that does not have any Gecko frames
+	isExtraInSig: boolean // m is an extra m in a signal handler
+	freeWait: atomic.Uint32 // Whether it is safe to free g0 and delete m (one of freeMRef, freeMStack, freeMWait)
+	needextram: boolean
+	g0StackAccurate: boolean // whether the g0 stack has accurate bounds
+	traceback: uint8
+	allpSnapshot: []*P // Snapshot of allp for use after dropping P in findRunnable, nil otherwise.
+	ncgocall: uint64 // number of cgo calls in total
+	ncgo: int32 // number of cgo calls currently in progress
+	cgoCallersUse: atomic.Uint32 // if non-zero, cgoCallers in use temporarily
+	cgoCallers: *CgoCallers // cgo traceback if crashing in cgo call
+	park: Note
+	alllink: *M // on allm
+	schedlink: Muintptr
+	idleNode: ListNodeManual
+	lockedg: Guintptr
+	createstack: [32]uintptr // stack that created this thread, it's used for StackRecord.Stack0, so it must align with it.
+	lockedExt: uint32 // tracking for external LockOSThread
+	lockedInt: uint32 // tracking for internal lockOSThread
+	mWaitList: MWaitList // list of runtime lock waiters
+	ditEnabled: boolean // set if DIT is currently enabled on this M
+	syncIOWorker: boolean // dedicated Windows synchronous pipe I/O worker; immutable after startup
 
-	mLockProfile mLockProfile // fields relating to runtime.lock contention
-	profStack    []uintptr    // used for memory/block/mutex stack traces
+	mLockProfile: MLockProfile // fields relating to runtime.lock contention
+	profStack: []uintptr // used for memory/block/mutex stack traces
 
 	// wait* are used to carry arguments from gopark into park_m, because
 	// there's no stack to put them on. That is their sole purpose.
-	waitunlockf          func(*g, unsafe.Pointer) bool
-	waitlock             unsafe.Pointer
-	waitTraceSkip        int
-	waitTraceBlockReason traceBlockReason
+	waitunlockf: func(gp: *G, lock: unsafe.Pointer): boolean
+	waitlock: unsafe.Pointer
+	waitTraceSkip: int
+	waitTraceBlockReason: TraceBlockReason
 
-	syscalltick uint32
-	freelink    *m // on sched.freem
-	trace       mTraceState
+	syscalltick: uint32
+	freelink: *M // on sched.freem
+	trace: MTraceState
 
 	// These are here to avoid using the G stack so the stack can move during the call.
-	libcallpc  uintptr // for cpu profiler
-	libcallsp  uintptr
-	libcallg   guintptr
-	winsyscall winlibcall // stores syscall parameters on windows
+	libcallpc: uintptr // for cpu profiler
+	libcallsp: uintptr
+	libcallg: Guintptr
+	winsyscall: Winlibcall // stores syscall parameters on windows
 
-	vdsoSP uintptr // SP for traceback while in VDSO call (0 if not in call)
-	vdsoPC uintptr // PC for traceback while in VDSO call
+	vdsoSP: uintptr // SP for traceback while in VDSO call (0 if not in call)
+	vdsoPC: uintptr // PC for traceback while in VDSO call
 
 	// preemptGen counts the number of completed preemption
 	// signals. This is used to detect when a preemption is
 	// requested, but fails.
-	preemptGen atomic.Uint32
+	preemptGen: atomic.Uint32
 
 	// Whether this is a pending preemption signal on this M.
-	signalPending atomic.Uint32
+	signalPending: atomic.Uint32
 
 	// pcvalue lookup cache
-	pcvalueCache pcvalueCache
+	pcvalueCache: PcvalueCache
 
-	dlogPerM
+	// Migration note: embedding has no native Gecko spelling,
+	// so the embedded dlogPerM and mOS are explicit fields in
+	// the same positions (layout identical); promoted field
+	// accesses elsewhere must be spelled mp.DlogPerM.* and
+	// mp.mOS.*.
+	DlogPerM: DlogPerM
 
-	mOS
+	mOS: MOS // field name keeps the asm offset symbol m_mOS
 
-	chacha8     chacha8rand.State
-	cheaprand   uint32
-	cheaprand64 uint64
+	chacha8: chacha8rand.State
+	cheaprand: uint32
+	cheaprand64: uint64
 
 	// Up to 10 locks held by this m, maintained by the lock ranking code.
-	locksHeldLen int
-	locksHeld    [10]heldLockInfo
+	locksHeldLen: int
+	locksHeld: [10]HeldLockInfo
 
 	// self points this M until mexit clears it to return nil.
-	self mWeakPointer
+	self: MWeakPointer
+
+	// While writebufg is set, its print output goes to writebuf (see
+	// gwrite). Output of any other goroutine on this M, for example a
+	// signal handler running on gsignal, still goes to standard error.
+	// writebufg must not move to another M while it is set.
+	writebuf: []byte
+	writebufg: Guintptr
 }
 
 const mRedZoneSize = (16 << 3) * asanenabledBit // redZoneSize(2048)
 
-type mPadded struct {
-	m
+// Migration note: embedding has no native Gecko spelling, so
+// the embedded m is an explicit M field in the same position
+// (layout identical); &new(MPadded).m elsewhere becomes
+// &new(MPadded).M.
+
+interface MPadded {
+	M: M
 
 	// Size the runtime.m structure so it fits in the 2048-byte size class, and
 	// not in the next-smallest (1792-byte) size class. That leaves the 11 low
 	// bits of muintptr values available for flags, as required by
 	// lock_spinbit.gk.
-	_ [(1 - gkarch.IsWasm) * (2048 - mallocHeaderSize - mRedZoneSize - unsafe.Sizeof(m{}))]byte
+	_: [(1 - (goarch.IsWasm | goarch.IsWasm32)) * (2048 - mallocHeaderSize - mRedZoneSize - unsafe.Sizeof(M{}))]byte
 }
 
 // mWeakPointer is a "weak" pointer to an M. A weak pointer for each M is
@@ -834,40 +1020,56 @@ type mPadded struct {
 //
 // Note that get may race with M exit. A successful get will keep the m object
 // alive, but the M itself may be exited and thus not actually usable.
-type mWeakPointer struct {
-	m *atomic.Pointer[m]
+
+interface MWeakPointer {
+	m: *atomic.Pointer[M]
 }
 
-func newMWeakPointer(mp *m) mWeakPointer {
-	w := mWeakPointer{m: new(atomic.Pointer[m])}
+func newMWeakPointer(mp: *M): MWeakPointer {
+	var w = MWeakPointer{m: new(atomic.Pointer[M])}
 	w.m.Store(mp)
 	return w
 }
 
-func (w mWeakPointer) get() *m {
-	if w.m == nil {
-		return nil
+func (w: MWeakPointer) get(): *M {
+	if (w.m == null) {
+		return null
 	}
 	return w.m.Load()
 }
 
 // clear sets the weak pointer to nil. It cannot be used on zero value
 // mWeakPointers.
-func (w mWeakPointer) clear() {
-	w.m.Store(nil)
+
+func (w: MWeakPointer) clear() {
+	w.m.Store(null)
 }
 
-type p struct {
-	id          int32
-	status      uint32 // one of pidle/prunning/...
-	link        puintptr
-	schedtick   uint32     // incremented on every scheduler call
-	syscalltick uint32     // incremented on every system call
-	sysmontick  sysmontick // last tick observed by sysmon
-	m           muintptr   // back-link to associated m (nil if idle)
-	mcache      *mcache
-	pcache      pageCache
-	raceprocctx uintptr
+// Migration note: an anonymous struct type has no native
+// Gecko spelling, so the per-P mspan cache is this named
+// shape; the P.mspancache field below keeps its name.
+
+interface MspancacheState {
+	// We need an explicit length here because this field is used
+	// in allocation codepaths where write barriers are not allowed,
+	// and eliminating the write barrier/keeping it eliminated from
+	// slice updates is tricky, more so than just managing the length
+	// ourselves.
+	len: int
+	buf: [128]*Mspan
+}
+
+interface P {
+	id: int32
+	status: uint32 // one of pidle/prunning/...
+	link: Puintptr
+	schedtick: uint32 // incremented on every scheduler call
+	syscalltick: uint32 // incremented on every system call
+	sysmontick: Sysmontick // last tick observed by sysmon
+	m: Muintptr // back-link to associated m (nil if idle)
+	mcache: *Mcache
+	pcache: PageCache
+	raceprocctx: uintptr
 
 	// oldm is the previous m this p ran on.
 	//
@@ -878,19 +1080,19 @@ type p struct {
 	// Note that this m may be idle, running, or exiting. It should only be
 	// used with mgetSpecific, which will take ownership of the m only if
 	// it is idle.
-	oldm mWeakPointer
+	oldm: MWeakPointer
 
-	deferpool    []*_defer // pool of available defer structs (see panic.gk)
-	deferpoolbuf [32]*_defer
+	deferpool: []*DeferImpl // pool of available defer structs (see panic.gk)
+	deferpoolbuf: [32]*DeferImpl
 
 	// Cache of goroutine ids, amortizes accesses to runtime·sched.goidgen.
-	goidcache    uint64
-	goidcacheend uint64
+	goidcache: uint64
+	goidcacheend: uint64
 
 	// Queue of runnable goroutines. Accessed without lock.
-	runqhead uint32
-	runqtail uint32
-	runq     [256]guintptr
+	runqhead: uint32
+	runqtail: uint32
+	runq: [256]Guintptr
 	// runnext, if non-nil, is a runnable G that was ready'd by
 	// the current G and should be run next instead of what's in
 	// runq if there's time remaining in the running G's time
@@ -903,53 +1105,45 @@ type p struct {
 	//
 	// Note that while other P's may atomically CAS this to zero,
 	// only the owner P can CAS it to a valid G.
-	runnext guintptr
+	runnext: Guintptr
 
 	// Available G's (status == Gdead)
-	gFree gList
+	gFree: GList
 
-	waitingGCache []*waitingG
-	waitingGBuf   [128]*waitingG
+	waitingGCache: []*WaitingG
+	waitingGBuf: [128]*WaitingG
 
 	// Cache of mspan objects from the heap.
-	mspancache struct {
-		// We need an explicit length here because this field is used
-		// in allocation codepaths where write barriers are not allowed,
-		// and eliminating the write barrier/keeping it eliminated from
-		// slice updates is tricky, more so than just managing the length
-		// ourselves.
-		len int
-		buf [128]*mspan
-	}
+	mspancache: MspancacheState
 
 	// Cache of a single pinner object to reduce allocations from repeated
 	// pinner creation.
-	pinnerCache *pinner
+	pinnerCache: *PinnerImpl
 
 	// Cache of one unused pin counter. Accessed by this P with preemption
 	// disabled, or during STW. Returned to the allocator when the P is destroyed.
-	pinCounterCache *specialPinCounter
+	pinCounterCache: *SpecialPinCounter
 
-	trace pTraceState
+	trace: PTraceState
 
-	palloc persistentAlloc // per-P to avoid mutex
+	palloc: PersistentAlloc // per-P to avoid mutex
 
 	// Per-P GC state
-	gcAssistTime         int64        // Nanoseconds in assistAlloc
-	gcFractionalMarkTime atomic.Int64 // Nanoseconds in fractional mark worker
+	gcAssistTime: int64 // Nanoseconds in assistAlloc
+	gcFractionalMarkTime: atomic.Int64 // Nanoseconds in fractional mark worker
 
 	// limiterEvent tracks events for the GC CPU limiter.
-	limiterEvent limiterEvent
+	limiterEvent: LimiterEvent
 
 	// gcMarkWorkerMode is the mode for the next mark worker to run in.
 	// That is, this is used to communicate with the worker goroutine
 	// selected for immediate execution by
 	// gcController.findRunnableGCWorker. When scheduling other goroutines,
 	// this field must be set to gcMarkWorkerNotWorker.
-	gcMarkWorkerMode gcMarkWorkerMode
+	gcMarkWorkerMode: GcMarkWorkerMode
 	// gcMarkWorkerStartTime is the nanotime() at which the most recent
 	// mark worker started.
-	gcMarkWorkerStartTime int64
+	gcMarkWorkerStartTime: int64
 
 	// nextGCMarkWorker is the next mark worker to run. This may be set
 	// during start-the-world to assign a worker to this P. The P runs this
@@ -961,213 +1155,235 @@ type p struct {
 	// gcBgMarkWorkerNode.
 	//
 	// Only accessed by this P or during STW.
-	nextGCMarkWorker *gcBgMarkWorkerNode
+	nextGCMarkWorker: *GcBgMarkWorkerNode
 
 	// gcw is this P's GC work buffer cache. The work buffer is
 	// filled by write barriers, drained by mutator assists, and
 	// disposed on certain GC state transitions.
-	gcw gcWork
+	gcw: GcWork
 
 	// wbBuf is this P's GC write barrier buffer.
 	//
 	// TODO: Consider caching this in the running G.
-	wbBuf wbBuf
+	wbBuf: WbBuf
 
-	runSafePointFn uint32 // if 1, run sched.safePointFn at next safe point
+	runSafePointFn: uint32 // if 1, run sched.safePointFn at next safe point
 
 	// statsSeq is a counter indicating whether this P is currently
 	// writing any stats. Its value is even when not, odd when it is.
-	statsSeq atomic.Uint32
+	statsSeq: atomic.Uint32
 
 	// Timer heap.
-	timers timers
+	timers: Timers
 
 	// Cleanups.
-	cleanups       *cleanupBlock
-	cleanupsQueued uint64 // monotonic count of cleanups queued by this P
+	cleanups: *CleanupBlock
+	cleanupsQueued: uint64 // monotonic count of cleanups queued by this P
 
 	// maxStackScanDelta accumulates the amount of stack space held by
 	// live goroutines (i.e. those eligible for stack scanning).
 	// Flushed to gcController.maxStackScan once maxStackScanSlack
 	// or -maxStackScanSlack is reached.
-	maxStackScanDelta int64
+	maxStackScanDelta: int64
 
 	// gc-time statistics about current goroutines
 	// Note that this differs from maxStackScan in that this
 	// accumulates the actual stack observed to be used at GC time (hi - sp),
 	// not an instantaneous measure of the total stack size that might need
 	// to be scanned (hi - lo).
-	scannedStackSize uint64 // stack size of goroutines scanned by this P
-	scannedStacks    uint64 // number of goroutines scanned by this P
+	scannedStackSize: uint64 // stack size of goroutines scanned by this P
+	scannedStacks: uint64 // number of goroutines scanned by this P
 
 	// preempt is set to indicate that this P should be enter the
 	// scheduler ASAP (regardless of what G is running on it).
-	preempt bool
+	preempt: boolean
 
 	// gcStopTime is the nanotime timestamp that this P last entered _Pgcstop.
-	gcStopTime int64
+	gcStopTime: int64
 
 	// goroutinesCreated is the total count of goroutines created by this P.
-	goroutinesCreated uint64
+	goroutinesCreated: uint64
 
 	// xRegs is the per-P extended register state used by asynchronous
 	// preemption. This is an empty struct on platforms that don't use extended
 	// register state.
-	xRegs xRegPerP
+	xRegs: XRegPerP
 
 	// Padding is no longer needed. False sharing is now not a worry because p is large enough
 	// that its size class is an integer multiple of the cache line size (for any of our architectures).
 }
 
-type schedt struct {
-	goidgen    atomic.Uint64
-	lastpoll   atomic.Int64 // time of last network poll, 0 if currently polling
-	pollUntil  atomic.Int64 // time to which current poll is sleeping
-	pollingNet atomic.Int32 // 1 if some P doing non-blocking network poll
+// Migration note: an anonymous struct type has no native
+// Gecko spelling, so sched.disable is this named shape; the
+// field below keeps its name.
 
-	lock mutex
+interface SchedtDisableState {
+	// user disables scheduling of user goroutines.
+	user: boolean
+	runnable: GQueue // pending runnable Gs
+}
+
+// Migration note: an anonymous struct type has no native
+// Gecko spelling, so sched.gFree is this named shape; the
+// field below keeps its name.
+
+interface SchedtGFreeState {
+	lock: Mutex
+	stack: GList // Gs with stacks
+	noStack: GList // Gs without stacks
+}
+
+interface Schedt {
+	goidgen: atomic.Uint64
+	lastpoll: atomic.Int64 // time of last network poll, 0 if currently polling
+	pollUntil: atomic.Int64 // time to which current poll is sleeping
+	pollingNet: atomic.Int32 // 1 if some P doing non-blocking network poll
+
+	lock: Mutex
 
 	// When increasing nmidle, nmidlelocked, nmsys, or nmfreed, be
 	// sure to call checkdead().
 
-	midle        listHeadManual // idle m's waiting for work
-	nmidle       int32          // number of idle m's waiting for work
-	nmidlelocked int32          // number of locked m's waiting for work
-	mnext        int64          // number of m's that have been created and next M ID
-	maxmcount    int32          // maximum number of m's allowed (or die)
-	nmsys        int32          // number of system m's not counted for deadlock
-	nmfreed      int64          // cumulative number of freed m's
+	midle: ListHeadManual // idle m's waiting for work
+	nmidle: int32 // number of idle m's waiting for work
+	nmidlelocked: int32 // number of locked m's waiting for work
+	mnext: int64 // number of m's that have been created and next M ID
+	maxmcount: int32 // maximum number of m's allowed (or die)
+	nmsys: int32 // number of system m's not counted for deadlock
+	nmfreed: int64 // cumulative number of freed m's
 
-	ngsys        atomic.Int32 // number of system goroutines
-	nGsyscallNoP atomic.Int32 // number of goroutines in syscalls without a P but whose M is not isExtraInC
+	ngsys: atomic.Int32 // number of system goroutines
+	nGsyscallNoP: atomic.Int32 // number of goroutines in syscalls without a P but whose M is not isExtraInC
 
-	pidle        puintptr // idle p's
-	npidle       atomic.Int32
-	nmspinning   atomic.Int32  // See "Worker thread parking/unparking" comment in proc.gk.
-	needspinning atomic.Uint32 // See "Delicate dance" comment in proc.gk. Boolean. Must hold sched.lock to set to 1.
+	pidle: Puintptr // idle p's
+	npidle: atomic.Int32
+	nmspinning: atomic.Int32 // See "Worker thread parking/unparking" comment in proc.gk.
+	needspinning: atomic.Uint32 // See "Delicate dance" comment in proc.gk. Boolean. Must hold sched.lock to set to 1.
 
 	// Global runnable queue.
-	runq gQueue
+	runq: GQueue
 
 	// disable controls selective disabling of the scheduler.
 	//
 	// Use schedEnableUser to control this.
 	//
 	// disable is protected by sched.lock.
-	disable struct {
-		// user disables scheduling of user goroutines.
-		user     bool
-		runnable gQueue // pending runnable Gs
-	}
+	disable: SchedtDisableState
 
 	// Global cache of dead G's.
-	gFree struct {
-		lock    mutex
-		stack   gList // Gs with stacks
-		noStack gList // Gs without stacks
-	}
+	gFree: SchedtGFreeState
 
 	// Central cache of waitingG structs.
-	waitingGLock  mutex
-	waitingGCache *waitingG
+	waitingGLock: Mutex
+	waitingGCache: *WaitingG
 
 	// Central pool of available defer structs.
-	deferlock mutex
-	deferpool *_defer
+	deferlock: Mutex
+	deferpool: *DeferImpl
 
 	// freem is the list of m's waiting to be freed when their
 	// m.exited is set. Linked through m.freelink.
-	freem *m
+	freem: *M
 
 	// gcwaiting indicates that the gc is waiting to run. When runqgrab delays
 	// before stealing runnext, platforms with futex sleep on this address.
-	gcwaiting  gcWaitingWord
-	stopwait   int32
-	stopnote   note
-	sysmonwait atomic.Bool
-	sysmonnote note
+	gcwaiting: GcWaitingWord
+	stopwait: int32
+	stopnote: Note
+	sysmonwait: atomic.Bool
+	sysmonnote: Note
 
 	// safePointFn should be called on each P at the next GC
 	// safepoint if p.runSafePointFn is set.
-	safePointFn   func(*p)
-	safePointWait int32
-	safePointNote note
+	safePointFn: func(pp: *P)
+	safePointWait: int32
+	safePointNote: Note
 
-	profilehz int32 // cpu profiling rate
+	profilehz: int32 // cpu profiling rate
 
-	procresizetime int64 // nanotime() of last change to gomaxprocs
-	totaltime      int64 // ∫gomaxprocs dt up to procresizetime
+	procresizetime: int64 // nanotime() of last change to gomaxprocs
+	totaltime: int64 // ∫gomaxprocs dt up to procresizetime
 
-	customGKMAXPROCS bool // GKMAXPROCS was manually set from the environment or runtime.GKMAXPROCS
+	customGOMAXPROCS: boolean // GOMAXPROCS was manually set from the environment or runtime.GOMAXPROCS
 
 	// sysmonlock protects sysmon's actions on the runtime.
 	//
 	// Acquire and hold this mutex to block sysmon from interacting
 	// with the rest of the runtime.
-	sysmonlock mutex
+	sysmonlock: Mutex
 
 	// timeToRun is a distribution of scheduling latencies, defined
 	// as the sum of time a G spends in the _Grunnable state before
 	// it transitions to _Grunning.
-	timeToRun timeHistogram
+	timeToRun: TimeHistogram
 
 	// idleTime is the total CPU time Ps have "spent" idle.
 	//
 	// Reset on each GC cycle.
-	idleTime atomic.Int64
+	idleTime: atomic.Int64
 
 	// totalMutexWaitTime is the sum of time goroutines have spent in _Gwaiting
 	// with a waitreason of the form waitReasonSync{RW,}Mutex{R,}Lock.
-	totalMutexWaitTime atomic.Int64
+	totalMutexWaitTime: atomic.Int64
 
 	// stwStoppingTimeGC/Other are distributions of stop-the-world stopping
 	// latencies, defined as the time taken by stopTheWorldWithSema to get
 	// all Ps to stop. stwStoppingTimeGC covers all GC-related STWs,
 	// stwStoppingTimeOther covers the others.
-	stwStoppingTimeGC    timeHistogram
-	stwStoppingTimeOther timeHistogram
+	stwStoppingTimeGC: TimeHistogram
+	stwStoppingTimeOther: TimeHistogram
 
 	// stwTotalTimeGC/Other are distributions of stop-the-world total
 	// latencies, defined as the total time from stopTheWorldWithSema to
 	// startTheWorldWithSema. This is a superset of
 	// stwStoppingTimeGC/Other. stwTotalTimeGC covers all GC-related STWs,
 	// stwTotalTimeOther covers the others.
-	stwTotalTimeGC    timeHistogram
-	stwTotalTimeOther timeHistogram
+	stwTotalTimeGC: TimeHistogram
+	stwTotalTimeOther: TimeHistogram
 
 	// totalRuntimeLockWaitTime (plus the value of lockWaitTime on each M in
 	// allm) is the sum of time goroutines have spent in _Grunnable and with an
 	// M, but waiting for locks within the runtime. This field stores the value
 	// for Ms that have exited.
-	totalRuntimeLockWaitTime atomic.Int64
+	totalRuntimeLockWaitTime: atomic.Int64
 
 	// goroutinesCreated (plus the value of goroutinesCreated on each P in allp)
 	// is the sum of all goroutines created by the program.
-	goroutinesCreated atomic.Uint64
+	goroutinesCreated: atomic.Uint64
 }
 
 // gcWaitingWord is an atomic boolean, whose address is also available as a
 // *uint32 for futexsleep.
-type gcWaitingWord struct {
-	val uint32
+
+interface GcWaitingWord {
+	val: uint32
 }
 
+export Store
+
 //go:nosplit
-func (p *gcWaitingWord) Store(v bool) {
-	var val uint32
-	if v {
+
+func (p: *GcWaitingWord) Store(v: boolean) {
+	var val: uint32
+	if (v) {
 		val = 1
 	}
 	atomic.Store(&p.val, val)
 }
 
+export Load
+
 //go:nosplit
-func (p *gcWaitingWord) Load() bool {
+
+func (p: *GcWaitingWord) Load(): boolean {
 	return atomic.Load(&p.val) != 0
 }
 
+export Addr
+
 //go:nosplit
-func (p *gcWaitingWord) Addr() *uint32 {
+
+func (p: *GcWaitingWord) Addr(): *uint32 {
 	return &p.val
 }
 
@@ -1187,26 +1403,30 @@ const (
 // Layout of in-memory per-function information prepared by linker
 // See https://github.com/TheKingDevs/gecko/s/go12symtab.
 // Keep in sync with linker (../cmd/link/internal/ld/pcln.gk:/pclntab)
-// and with package debug/gksym and with symtab.gk in package runtime.
-type _func struct {
-	sys.NotInHeap // Only in static data
+// and with package debug/gosym and with symtab.gk in package runtime.
+// Migration note: embedding has no native Gecko spelling, so
+// the embedded sys.NotInHeap is an explicit NotInHeap field
+// in the same position (layout identical).
 
-	entryOff uint32 // start pc, as offset from moduledata.text
-	nameOff  int32  // function name, as index into moduledata.funcnametab.
+interface FuncImpl {
+	NotInHeap: sys.NotInHeap // Only in static data
 
-	args        int32  // in/out args size
-	deferreturn uint32 // offset of start of a deferreturn call instruction from entry, if any.
+	entryOff: uint32 // start pc, as offset from moduledata.text
+	nameOff: int32 // function name, as index into moduledata.funcnametab.
 
-	pcsp      uint32
-	pcfile    uint32
-	pcln      uint32
-	npcdata   uint32
-	cuOffset  uint32     // runtime.cutab offset of this function's CU
-	startLine int32      // line number of start of function (func keyword/TEXT directive)
-	funcID    abi.FuncID // set for certain special runtime functions
-	flag      abi.FuncFlag
-	_         [1]byte // pad
-	nfuncdata uint8   // must be last, must end on a uint32-aligned boundary
+	args: int32 // in/out args size
+	deferreturn: uint32 // offset of start of a deferreturn call instruction from entry, if any.
+
+	pcsp: uint32
+	pcfile: uint32
+	pcln: uint32
+	npcdata: uint32
+	cuOffset: uint32 // runtime.cutab offset of this function's CU
+	startLine: int32 // line number of start of function (func keyword/TEXT directive)
+	funcID: abi.FuncID // set for certain special runtime functions
+	flag: abi.FuncFlag
+	_: [1]byte // pad
+	nfuncdata: uint8 // must be last, must end on a uint32-aligned boundary
 
 	// The end of the struct is followed immediately by two variable-length
 	// arrays that reference the pcdata and funcdata locations for this
@@ -1236,28 +1456,30 @@ type _func struct {
 // by the first uintptr.
 //
 // TODO(austin): Can we merge this with inlinedCall?
-type funcinl struct {
-	ones      uint32  // set to ^0 to distinguish from _func
-	entry     uintptr // entry of the real (the "outermost") frame
-	name      string
-	file      string
-	line      int32
-	startLine int32
+
+interface Funcinl {
+	ones: uint32 // set to ^0 to distinguish from _func
+	entry: uintptr // entry of the real (the "outermost") frame
+	name: string
+	file: string
+	line: int32
+	startLine: int32
 }
 
 type itab = abi.ITab
 
 // Lock-free stack node.
 // Also known to export_test.gk.
-type lfnode struct {
-	next    uint64
-	pushcnt uintptr
+
+interface Lfnode {
+	next: uint64
+	pushcnt: uintptr
 }
 
-type forcegcstate struct {
-	lock mutex
-	g    *g
-	idle atomic.Bool
+interface Forcegcstate {
+	lock: Mutex
+	g: *G
+	idle: atomic.Bool
 }
 
 // A _defer holds an entry on the list of deferred calls.
@@ -1268,17 +1490,18 @@ type forcegcstate struct {
 // All defers are logically part of the stack, so write barriers to
 // initialize them are not required. All defers must be manually scanned,
 // and for heap defers, marked.
-type _defer struct {
-	heap      bool
-	rangefunc bool    // true for rangefunc list
-	sp        uintptr // sp at time of defer
-	pc        uintptr // pc at time of defer
-	fn        func()  // can be nil for open-coded defers
-	link      *_defer // next defer on G; can point to either heap or stack!
+
+interface DeferImpl {
+	heap: boolean
+	rangefunc: boolean // true for rangefunc list
+	sp: uintptr // sp at time of defer
+	pc: uintptr // pc at time of defer
+	fn: func() // can be nil for open-coded defers
+	link: *DeferImpl // next defer on G; can point to either heap or stack!
 
 	// If rangefunc is true, *head is the head of the atomic linked list
 	// during a range-over-func execution.
-	head *atomic.Pointer[_defer]
+	head: *atomic.Pointer[DeferImpl]
 }
 
 // A _panic holds information about an active panic.
@@ -1296,58 +1519,61 @@ type _defer struct {
 // stack arguments it passes to its callee), and a pointer would keep that
 // object alive after it is dead. See github.com/TheKingDevs/gecko/issue/82394 and
 // github.com/TheKingDevs/gecko/issue/82917.
-type _panic struct {
-	arg  any     // argument to panic
-	link *_panic // link to earlier panic
+
+interface Panic {
+	arg: any // argument to panic
+	link: *Panic // link to earlier panic
 
 	// startPC and startSP track where _panic.start was called.
 	// (These are the SP and PC of the gopanic frame itself.)
-	startPC uintptr
-	startSP stackOff
+	startPC: uintptr
+	startSP: StackOff
 
 	// The current stack frame that we're running deferred calls for.
-	pc uintptr
-	sp stackOff
-	fp stackOff
+	pc: uintptr
+	sp: StackOff
+	fp: StackOff
 
 	// retpc stores the PC where the panic should jump back to, if the
 	// function last returned by _panic.nextDefer() recovers the panic.
-	retpc uintptr
+	retpc: uintptr
 
 	// Extra state for handling open-coded defers.
-	deferBitsPtr *uint8
-	slotsPtr     unsafe.Pointer
+	deferBitsPtr: *uint8
+	slotsPtr: unsafe.Pointer
 
-	recoverAtToken *recoverAtToken // identify this panic to gorecoverat
+	recoverAtToken: *RecoverAtToken // identify this panic to gorecoverat
 
-	recovered   bool // whether this panic has been recovered
-	repanicked  bool // whether this panic repanicked
-	goexit      bool
-	deferreturn bool
+	recovered: boolean // whether this panic has been recovered
+	repanicked: boolean // whether this panic repanicked
+	goexit: boolean
+	deferreturn: boolean
 }
 
 // savedOpenDeferState tracks the extra state from _panic that's
 // necessary for deferreturn to pick up where gopanic left off,
 // without needing to unwind the stack.
-type savedOpenDeferState struct {
-	retpc           uintptr
-	deferBitsOffset uintptr
-	slotsOffset     uintptr
+
+interface SavedOpenDeferState {
+	retpc: uintptr
+	deferBitsOffset: uintptr
+	slotsOffset: uintptr
 }
 
 // ancestorInfo records details of where a goroutine was started.
-type ancestorInfo struct {
-	pcs  []uintptr // pcs from the stack of this goroutine
-	goid uint64    // goroutine id of this goroutine; original goroutine possibly dead
-	gopc uintptr   // pc of go statement that created this goroutine
+
+interface AncestorInfo {
+	pcs: []uintptr // pcs from the stack of this goroutine
+	goid: uint64 // goroutine id of this goroutine; original goroutine possibly dead
+	gopc: uintptr // pc of go statement that created this goroutine
 }
 
 // A waitReason explains why a goroutine has been stopped.
 // See gopark. Do not re-use waitReasons, add new ones.
-type waitReason uint8
+type WaitReason (uint8)
 
 const (
-	waitReasonZero                  waitReason = iota // ""
+	waitReasonZero: WaitReason = iota // ""
 	waitReasonGCAssistMarking                         // "GC assist marking"
 	waitReasonIOWait                                  // "IO wait"
 	waitReasonDumpingHeap                             // "dumping heap"
@@ -1359,7 +1585,7 @@ const (
 	waitReasonGCScavengeWait                          // "GC scavenge wait"
 	waitReasonFinalizerWait                           // "finalizer wait"
 	waitReasonForceGCIdle                             // "force gc (idle)"
-	waitReasonUpdateGKMAXPROCSIdle                    // "GKMAXPROCS updater (idle)"
+	waitReasonUpdateGOMAXPROCSIdle                    // "GOMAXPROCS updater (idle)"
 	waitReasonSemacquire                              // "semacquire"
 	waitReasonSleep                                   // "sleep"
 	waitReasonChanReceiveNilChan                      // "chan receive (nil chan)"
@@ -1415,7 +1641,7 @@ var waitReasonStrings = [...]string{
 	waitReasonChanSend:              "chan send",
 	waitReasonFinalizerWait:         "finalizer wait",
 	waitReasonForceGCIdle:           "force gc (idle)",
-	waitReasonUpdateGKMAXPROCSIdle:  "GKMAXPROCS updater (idle)",
+	waitReasonUpdateGOMAXPROCSIdle:  "GOMAXPROCS updater (idle)",
 	waitReasonSemacquire:            "semacquire",
 	waitReasonSleep:                 "sleep",
 	waitReasonSyncCondWait:          "sync.Cond.Wait",
@@ -1446,8 +1672,10 @@ var waitReasonStrings = [...]string{
 	waitReasonCleanupWait:           "cleanup wait",
 }
 
-func (w waitReason) String() string {
-	if w < 0 || w >= waitReason(len(waitReasonStrings)) {
+export String
+
+func (w: WaitReason) String(): string {
+	if (w < 0 || w >= WaitReason(len(waitReasonStrings))) {
 		return "unknown wait reason"
 	}
 	return waitReasonStrings[w]
@@ -1457,17 +1685,19 @@ func (w waitReason) String() string {
 // sync.Mutex.Lock or sync.RWMutex.[R]Lock.
 //
 //go:nosplit
-func (w waitReason) isMutexWait() bool {
+
+func (w: WaitReason) isMutexWait(): boolean {
 	return w == waitReasonSyncMutexLock ||
-		w == waitReasonSyncRWMutexRLock ||
-		w == waitReasonSyncRWMutexLock
+	w == waitReasonSyncRWMutexRLock ||
+	w == waitReasonSyncRWMutexLock
 }
 
 // isSyncWait returns true if the goroutine is blocked because of
 // sync library primitive operations.
 //
 //go:nosplit
-func (w waitReason) isSyncWait() bool {
+
+func (w: WaitReason) isSyncWait(): boolean {
 	return waitReasonSyncCondWait <= w && w <= waitReasonSyncWaitGroupWait
 }
 
@@ -1475,13 +1705,14 @@ func (w waitReason) isSyncWait() bool {
 // channel operations or a select statement with at least one case.
 //
 //go:nosplit
-func (w waitReason) isChanWait() bool {
+
+func (w: WaitReason) isChanWait(): boolean {
 	return w == waitReasonSelect ||
-		w == waitReasonChanReceive ||
-		w == waitReasonChanSend
+	w == waitReasonChanReceive ||
+	w == waitReasonChanSend
 }
 
-func (w waitReason) isWaitingForSuspendG() bool {
+func (w: WaitReason) isWaitingForSuspendG(): boolean {
 	return isWaitingForSuspendG[w]
 }
 
@@ -1491,7 +1722,7 @@ func (w waitReason) isWaitingForSuspendG() bool {
 // The G is always actually executing on the system stack in these cases.
 //
 // TODO(mknyszek): Consider replacing this with a new dedicated G status.
-var isWaitingForSuspendG = [len(waitReasonStrings)]bool{
+var isWaitingForSuspendG = [48]boolean{ // len(waitReasonStrings), spelled out for the direct compiler
 	waitReasonStoppingTheWorld:      true,
 	waitReasonGCMarkTermination:     true,
 	waitReasonGarbageCollection:     true,
@@ -1504,12 +1735,12 @@ var isWaitingForSuspendG = [len(waitReasonStrings)]bool{
 	waitReasonFlushProcCaches:       true,
 }
 
-func (w waitReason) isIdleInSynctest() bool {
+func (w: WaitReason) isIdleInSynctest(): boolean {
 	return isIdleInSynctest[w]
 }
 
 // isIdleInSynctest indicates that a goroutine is considered idle by synctest.Wait.
-var isIdleInSynctest = [len(waitReasonStrings)]bool{
+var isIdleInSynctest = [48]boolean{ // len(waitReasonStrings), spelled out for the direct compiler
 	waitReasonChanReceiveNilChan:    true,
 	waitReasonChanSendNilChan:       true,
 	waitReasonSelectNoCases:         true,
@@ -1526,23 +1757,23 @@ var isIdleInSynctest = [len(waitReasonStrings)]bool{
 
 var (
 	// Linked-list of all Ms. Written under sched.lock, read atomically.
-	allm *m
+	allm: *M
 
-	gkmaxprocs    int32
-	numCPUStartup int32
-	forcegc       forcegcstate
-	sched         schedt
-	newprocs      int32
+	gomaxprocs: int32
+	numCPUStartup: int32
+	forcegc: Forcegcstate
+	sched: Schedt
+	newprocs: int32
 )
 
 var (
 	// allpLock protects P-less reads and size changes of allp, idlepMask,
 	// and timerpMask, and all writes to allp.
-	allpLock mutex
+	allpLock: Mutex
 
 	// len(allp) == gomaxprocs; may change at safe points, otherwise
 	// immutable.
-	allp []*p
+	allp: []*P
 
 	// Bitmask of Ps in _Pidle list, one bit per P. Reads and writes must
 	// be atomic. Length may change at safe points.
@@ -1554,7 +1785,7 @@ var (
 	// corrupting the bitmap.
 	//
 	// N.B., procresize takes ownership of all Ps in stopTheWorldWithSema.
-	idlepMask pMask
+	idlepMask: PMask
 
 	// Bitmask of Ps that may have a timer, one bit per P. Reads and writes
 	// must be atomic. Length may change at safe points.
@@ -1582,7 +1813,7 @@ var (
 	//
 	// TODO(prattmic): Additional targeted updates may improve the above cases.
 	// e.g., updating the mask when stealing a timer.
-	timerpMask pMask
+	timerpMask: PMask
 )
 
 // goarmsoftfp is used by runtime/cgo assembly.
@@ -1592,17 +1823,17 @@ var (
 var (
 	// Pool of GC parked background workers. Entries are type
 	// *gcBgMarkWorkerNode.
-	gcBgMarkWorkerPool lfstack
+	gcBgMarkWorkerPool: Lfstack
 
 	// Total number of gcBgMarkWorker goroutines. Protected by worldsema.
-	gcBgMarkWorkerCount int32
+	gcBgMarkWorkerCount: int32
 
 	// Information about what cpu features are available.
 	// Packages outside the runtime should not use these
 	// as they are not an external api.
 	// Set on startup in asm_{386,amd64}.s
-	processorVersionInfo uint32
-	isIntel              bool
+	processorVersionInfo: uint32
+	isIntel: boolean
 )
 
 // set by cmd/link on arm systems
@@ -1618,27 +1849,28 @@ var (
 //
 //go:linkname goarm
 var (
-	goarm       uint8
-	goarmsoftfp uint8
+	goarm: uint8
+	goarmsoftfp: uint8
 )
 
 // Set by the linker so the runtime can determine the buildmode.
 var (
-	islibrary bool // -buildmode=c-shared
-	isarchive bool // -buildmode=c-archive
+	islibrary: boolean // -buildmode=c-shared
+	isarchive: boolean // -buildmode=c-archive
 )
 
 // Must agree with internal/buildcfg.FramePointerEnabled.
-const framepointer_enabled = GKARCH == "amd64" || GKARCH == "arm64"
+const framepointer_enabled = GOARCH == "amd64" || GOARCH == "arm64"
 
 // getcallerfp returns the frame pointer of the caller of the caller
 // of this function.
 //
 //go:nosplit
 //go:noinline
-func getcallerfp() uintptr {
-	fp := getfp() // This frame's FP.
-	if fp != 0 {
+
+func getcallerfp(): uintptr {
+	var fp = getfp() // This frame's FP.
+	if (fp != 0) {
 		fp = *(*uintptr)(unsafe.Pointer(fp)) // The caller's FP.
 		fp = *(*uintptr)(unsafe.Pointer(fp)) // The caller's caller's FP.
 	}

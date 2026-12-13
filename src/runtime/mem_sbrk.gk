@@ -2,11 +2,15 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build plan9 || wasm
+//go:build plan9 || wasm || wasm32
 
 package runtime
 
-import "unsafe"
+// Migration note: drift ported from the bundled goroot:
+// wasm32 build tag and overflow guards in memAllocNoGrow
+// and sysReserveAlignedSbrk.
+
+import unsafe from "unsafe"
 
 const isSbrkPlatform = true
 
@@ -32,21 +36,26 @@ const memDebug = false
 // the middle of the address space, the memory goes to a free
 // list.
 
-var bloc uintptr    // The runtime's sense of break. Can go up or down.
-var blocMax uintptr // The break of the OS. Only increase.
-var memlock mutex
+var bloc: uintptr    // The runtime's sense of break. Can go up or down.
+var blocMax: uintptr // The break of the OS. Only increase.
+var memlock: Mutex
 
-type memHdr struct {
-	next memHdrPtr
-	size uintptr
+interface MemHdr {
+	next: MemHdrPtr
+	size: uintptr
 }
 
-var memFreelist memHdrPtr // sorted in ascending order
+var memFreelist: MemHdrPtr // sorted in ascending order
 
-type memHdrPtr uintptr
+type MemHdrPtr (uintptr)
 
-func (p memHdrPtr) ptr() *memHdr   { return (*memHdr)(unsafe.Pointer(p)) }
-func (p *memHdrPtr) set(x *memHdr) { *p = memHdrPtr(unsafe.Pointer(x)) }
+func (p: MemHdrPtr) ptr(): *MemHdr {
+	return (*MemHdr)(unsafe.Pointer(p))
+}
+
+func (p: *MemHdrPtr) set(x: *MemHdr) {
+	(*p) = MemHdrPtr(unsafe.Pointer(x))
+}
 
 // memAlloc allocates n bytes from the brk reservation, or if it's full,
 // the system.
@@ -58,8 +67,10 @@ func (p *memHdrPtr) set(x *memHdr) { *p = memHdrPtr(unsafe.Pointer(x)) }
 // lead to a self-deadlock.
 //
 //go:systemstack
-func memAlloc(n uintptr) unsafe.Pointer {
-	if p := memAllocNoGrow(n); p != nil {
+
+func memAlloc(n: uintptr): unsafe.Pointer {
+	var p = memAllocNoGrow(n)
+	if (p != null) {
 		return p
 	}
 	return sbrk(n)
@@ -74,27 +85,32 @@ func memAlloc(n uintptr) unsafe.Pointer {
 // lead to a self-deadlock.
 //
 //go:systemstack
-func memAllocNoGrow(n uintptr) unsafe.Pointer {
+
+func memAllocNoGrow(n: uintptr): unsafe.Pointer {
+	if (n > ^uintptr(0)-(physPageSize-1)) {
+		return null
+	}
 	n = memRound(n)
-	var prevp *memHdr
-	for p := memFreelist.ptr(); p != nil; p = p.next.ptr() {
-		if p.size >= n {
-			if p.size == n {
-				if prevp != nil {
+	var prevp: *MemHdr
+	var p = memFreelist.ptr()
+	for (; p != null; p = p.next.ptr()) {
+		if (p.size >= n) {
+			if (p.size == n) {
+				if (prevp != null) {
 					prevp.next = p.next
 				} else {
 					memFreelist = p.next
 				}
 			} else {
 				p.size -= n
-				p = (*memHdr)(add(unsafe.Pointer(p), p.size))
+				p = (*MemHdr)(add(unsafe.Pointer(p), p.size))
 			}
-			*p = memHdr{}
+			(*p) = MemHdr{}
 			return unsafe.Pointer(p)
 		}
 		prevp = p
 	}
-	return nil
+	return null
 }
 
 // memFree makes [ap, ap+n) available for reallocation by memAlloc.
@@ -106,45 +122,46 @@ func memAllocNoGrow(n uintptr) unsafe.Pointer {
 // lead to a self-deadlock.
 //
 //go:systemstack
-func memFree(ap unsafe.Pointer, n uintptr) {
+
+func memFree(ap: unsafe.Pointer, n: uintptr) {
 	n = memRound(n)
 	memclrNoHeapPointers(ap, n)
-	bp := (*memHdr)(ap)
+	var bp = (*MemHdr)(ap)
 	bp.size = n
-	bpn := uintptr(ap)
-	if memFreelist == 0 {
+	var bpn = uintptr(ap)
+	if (memFreelist == 0) {
 		bp.next = 0
 		memFreelist.set(bp)
 		return
 	}
-	p := memFreelist.ptr()
-	if bpn < uintptr(unsafe.Pointer(p)) {
+	var p = memFreelist.ptr()
+	if (bpn < uintptr(unsafe.Pointer(p))) {
 		memFreelist.set(bp)
-		if bpn+bp.size == uintptr(unsafe.Pointer(p)) {
+		if (bpn+bp.size == uintptr(unsafe.Pointer(p))) {
 			bp.size += p.size
 			bp.next = p.next
-			*p = memHdr{}
+			(*p) = MemHdr{}
 		} else {
 			bp.next.set(p)
 		}
 		return
 	}
-	for ; p.next != 0; p = p.next.ptr() {
-		if bpn > uintptr(unsafe.Pointer(p)) && bpn < uintptr(unsafe.Pointer(p.next)) {
+	for (; p.next != 0; p = p.next.ptr()) {
+		if (bpn > uintptr(unsafe.Pointer(p)) && bpn < uintptr(unsafe.Pointer(p.next))) {
 			break
 		}
 	}
-	if bpn+bp.size == uintptr(unsafe.Pointer(p.next)) {
+	if (bpn+bp.size == uintptr(unsafe.Pointer(p.next))) {
 		bp.size += p.next.ptr().size
 		bp.next = p.next.ptr().next
-		*p.next.ptr() = memHdr{}
+		(*p.next.ptr()) = MemHdr{}
 	} else {
 		bp.next = p.next
 	}
-	if uintptr(unsafe.Pointer(p))+p.size == bpn {
+	if (uintptr(unsafe.Pointer(p))+p.size == bpn) {
 		p.size += bp.size
 		p.next = bp.next
-		*bp = memHdr{}
+		(*bp) = MemHdr{}
 	} else {
 		p.next.set(bp)
 	}
@@ -159,33 +176,69 @@ func memFree(ap unsafe.Pointer, n uintptr) {
 // lead to a self-deadlock.
 //
 //go:systemstack
+
 func memCheck() {
-	if !memDebug {
+	if (!memDebug) {
 		return
 	}
-	for p := memFreelist.ptr(); p != nil && p.next != 0; p = p.next.ptr() {
-		if uintptr(unsafe.Pointer(p)) == uintptr(unsafe.Pointer(p.next)) {
-			print("runtime: ", unsafe.Pointer(p), " == ", unsafe.Pointer(p.next), "\n")
-			throw("mem: infinite loop")
+	var p = memFreelist.ptr()
+	for (; p != null && p.next != 0; p = p.next.ptr()) {
+		if (uintptr(unsafe.Pointer(p)) == uintptr(unsafe.Pointer(p.next))) {
+			// Migration note: builtin print would inject fmt/os helpers
+			// into the runtime; expanded to printlock/print*/printunlock,
+			// which is what the compiler emits for print in this package.
+			printlock()
+			printstring("runtime: ")
+			printpointer(unsafe.Pointer(p))
+			printstring(" == ")
+			printpointer(unsafe.Pointer(p.next))
+			printstring("\n")
+			printunlock()
+			throwRuntime("mem: infinite loop")
 		}
-		if uintptr(unsafe.Pointer(p)) > uintptr(unsafe.Pointer(p.next)) {
-			print("runtime: ", unsafe.Pointer(p), " > ", unsafe.Pointer(p.next), "\n")
-			throw("mem: unordered list")
+		if (uintptr(unsafe.Pointer(p)) > uintptr(unsafe.Pointer(p.next))) {
+			printlock()
+			printstring("runtime: ")
+			printpointer(unsafe.Pointer(p))
+			printstring(" > ")
+			printpointer(unsafe.Pointer(p.next))
+			printstring("\n")
+			printunlock()
+			throwRuntime("mem: unordered list")
 		}
-		if uintptr(unsafe.Pointer(p))+p.size > uintptr(unsafe.Pointer(p.next)) {
-			print("runtime: ", unsafe.Pointer(p), "+", p.size, " > ", unsafe.Pointer(p.next), "\n")
-			throw("mem: overlapping blocks")
+		if (uintptr(unsafe.Pointer(p))+p.size > uintptr(unsafe.Pointer(p.next))) {
+			printlock()
+			printstring("runtime: ")
+			printpointer(unsafe.Pointer(p))
+			printstring("+")
+			printuint(uint64(p.size))
+			printstring(" > ")
+			printpointer(unsafe.Pointer(p.next))
+			printstring("\n")
+			printunlock()
+			throwRuntime("mem: overlapping blocks")
 		}
-		for b := add(unsafe.Pointer(p), unsafe.Sizeof(memHdr{})); uintptr(b) < uintptr(unsafe.Pointer(p))+p.size; b = add(b, 1) {
-			if *(*byte)(b) != 0 {
-				print("runtime: value at addr ", b, " with offset ", uintptr(b)-uintptr(unsafe.Pointer(p)), " in block ", p, " of size ", p.size, " is not zero\n")
-				throw("mem: uninitialised memory")
+		var b = add(unsafe.Pointer(p), unsafe.Sizeof(MemHdr{}))
+		for (; uintptr(b) < uintptr(unsafe.Pointer(p))+p.size; b = add(b, 1)) {
+			if (*(*byte)(b) != 0) {
+				printlock()
+				printstring("runtime: value at addr ")
+				printpointer(b)
+				printstring(" with offset ")
+				printuint(uint64(uintptr(b)-uintptr(unsafe.Pointer(p))))
+				printstring(" in block ")
+				printpointer(unsafe.Pointer(p))
+				printstring(" of size ")
+				printuint(uint64(p.size))
+				printstring(" is not zero\n")
+				printunlock()
+				throwRuntime("mem: uninitialised memory")
 			}
 		}
 	}
 }
 
-func memRound(p uintptr) uintptr {
+func memRound(p: uintptr): uintptr {
 	return alignUp(p, physPageSize)
 }
 
@@ -194,8 +247,8 @@ func initBloc() {
 	blocMax = bloc
 }
 
-func sysAllocOS(n uintptr, _ string) unsafe.Pointer {
-	var p uintptr
+func sysAllocOS(n: uintptr, _: string): unsafe.Pointer {
+	var p: uintptr
 	systemstack(func() {
 		lock(&memlock)
 		p = uintptr(memAlloc(n))
@@ -205,14 +258,14 @@ func sysAllocOS(n uintptr, _ string) unsafe.Pointer {
 	return unsafe.Pointer(p)
 }
 
-func sysFreeOS(v unsafe.Pointer, n uintptr) {
-	if v == nil {
+func sysFreeOS(v: unsafe.Pointer, n: uintptr) {
+	if (v == null) {
 		// A failed sysReserveOS returns nil, so freeing it is a no-op.
 		return
 	}
 	systemstack(func() {
 		lock(&memlock)
-		if uintptr(v)+n == bloc {
+		if (uintptr(v)+n == bloc) {
 			// Address range being freed is at the end of memory,
 			// so record a new lower value for end of memory.
 			// Can't actually shrink address space because segment is shared.
@@ -226,37 +279,37 @@ func sysFreeOS(v unsafe.Pointer, n uintptr) {
 	})
 }
 
-func sysUnusedOS(v unsafe.Pointer, n uintptr) {
+func sysUnusedOS(v: unsafe.Pointer, n: uintptr) {
 }
 
-func sysUsedOS(v unsafe.Pointer, n uintptr) {
+func sysUsedOS(v: unsafe.Pointer, n: uintptr) {
 }
 
-func sysHugePageOS(v unsafe.Pointer, n uintptr) {
+func sysHugePageOS(v: unsafe.Pointer, n: uintptr) {
 }
 
-func sysNoHugePageOS(v unsafe.Pointer, n uintptr) {
+func sysNoHugePageOS(v: unsafe.Pointer, n: uintptr) {
 }
 
-func sysHugePageCollapseOS(v unsafe.Pointer, n uintptr) {
+func sysHugePageCollapseOS(v: unsafe.Pointer, n: uintptr) {
 }
 
-func sysMapOS(v unsafe.Pointer, n uintptr, _ string) {
+func sysMapOS(v: unsafe.Pointer, n: uintptr, _: string) {
 }
 
-func sysFaultOS(v unsafe.Pointer, n uintptr) {
+func sysFaultOS(v: unsafe.Pointer, n: uintptr) {
 }
 
-func sysReserveOS(v unsafe.Pointer, n uintptr, _ string) unsafe.Pointer {
-	var p uintptr
+func sysReserveOS(v: unsafe.Pointer, n: uintptr, _: string): unsafe.Pointer {
+	var p: uintptr
 	systemstack(func() {
 		lock(&memlock)
-		if uintptr(v) == bloc {
+		if (uintptr(v) == bloc) {
 			// Address hint is the current end of memory,
 			// so try to extend the address space.
 			p = uintptr(sbrk(n))
 		}
-		if p == 0 && v == nil {
+		if (p == 0 && v == null) {
 			p = uintptr(memAlloc(n))
 			memCheck()
 		}
@@ -265,19 +318,25 @@ func sysReserveOS(v unsafe.Pointer, n uintptr, _ string) unsafe.Pointer {
 	return unsafe.Pointer(p)
 }
 
-func sysReserveAlignedSbrk(size, align uintptr) (unsafe.Pointer, uintptr) {
-	var p uintptr
+func sysReserveAlignedSbrk(size: uintptr, align: uintptr): (reservedP: unsafe.Pointer, reservedSize: uintptr) {
+	if (size > ^uintptr(0)-align || size+align > ^uintptr(0)-(physPageSize-1)) {
+		return null, 0
+	}
+	var p: uintptr
 	systemstack(func() {
 		lock(&memlock)
-		if base := memAllocNoGrow(size + align); base != nil {
+		var base = memAllocNoGrow(size + align)
+		if (base != null) {
 			// We can satisfy the reservation from the free list.
 			// Trim off the unaligned parts.
-			start := alignUp(uintptr(base), align)
-			if startLen := start - uintptr(base); startLen > 0 {
+			var start = alignUp(uintptr(base), align)
+			var startLen = start - uintptr(base)
+			if (startLen > 0) {
 				memFree(base, startLen)
 			}
-			end := start + size
-			if endLen := (uintptr(base) + size + align) - end; endLen > 0 {
+			var end = start + size
+			var endLen = (uintptr(base) + size + align) - end
+			if (endLen > 0) {
 				memFree(unsafe.Pointer(end), endLen)
 			}
 			memCheck()
@@ -288,19 +347,27 @@ func sysReserveAlignedSbrk(size, align uintptr) (unsafe.Pointer, uintptr) {
 
 		// Round up bloc to align, then allocate size.
 		p = alignUp(bloc, align)
-		r := sbrk(p + size - bloc)
-		if r == nil {
+		if (p < bloc || size > ^uintptr(0)-p) {
 			p, size = 0, 0
-		} else if l := p - uintptr(r); l > 0 {
+			unlock(&memlock)
+			return
+		}
+		var r = sbrk(p + size - bloc)
+		if (r == null) {
+			p, size = 0, 0
+		} else {
+			var l = p - uintptr(r)
+if (l > 0) {
 			// Free the area we skipped over for alignment.
 			memFree(r, l)
 			memCheck()
+		}
 		}
 		unlock(&memlock)
 	})
 	return unsafe.Pointer(p), size
 }
 
-func needZeroAfterSysUnusedOS() bool {
+func needZeroAfterSysUnusedOS(): boolean {
 	return true
 }

@@ -4,11 +4,9 @@
 
 package runtime
 
-import (
-	"internal/runtime/atomic"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import atomic from "internal/runtime/atomic"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
 const (
 	// For the time histogram type, we use an HDR histogram.
@@ -81,19 +79,20 @@ const (
 // buckets and linearly distributed sub-buckets.
 //
 // The histogram is safe for concurrent reads and writes.
-type timeHistogram struct {
-	counts [timeHistNumBuckets * timeHistNumSubBuckets]atomic.Uint64
+
+interface TimeHistogram {
+	counts: [timeHistNumBuckets * timeHistNumSubBuckets]atomic.Uint64
 
 	// underflow counts all the times we got a negative duration
 	// sample. Because of how time works on some platforms, it's
 	// possible to measure negative durations. We could ignore them,
 	// but we record them anyway because it's better to have some
 	// signal that it's happening than just missing samples.
-	underflow atomic.Uint64
+	underflow: atomic.Uint64
 
 	// overflow counts all the times we got a duration that exceeded
 	// the range counts represents.
-	overflow atomic.Uint64
+	overflow: atomic.Uint64
 }
 
 // record adds the given duration to the distribution.
@@ -102,9 +101,10 @@ type timeHistogram struct {
 // may run in sensitive locations.
 //
 //go:nosplit
-func (h *timeHistogram) record(duration int64) {
+
+func (h: *TimeHistogram) record(duration: int64) {
 	// If the duration is negative, capture that in underflow.
-	if duration < 0 {
+	if (duration < 0) {
 		h.underflow.Add(1)
 		return
 	}
@@ -115,8 +115,10 @@ func (h *timeHistogram) record(duration int64) {
 	// bucket is the bucket index, which is the bucketBit minus the
 	// highest bit of the minimum, plus one to leave room for the catch-all
 	// bucket for samples lower than the minimum.
-	var bucketBit, bucket uint
-	if l := sys.Len64(uint64(duration)); l < timeHistMinBucketBits {
+	var bucketBit: uint
+	var bucket: uint
+	var l = sys.Len64(uint64(duration))
+	if (l < timeHistMinBucketBits) {
 		bucketBit = timeHistMinBucketBits
 		bucket = 0 // bucketBit - timeHistMinBucketBits
 	} else {
@@ -125,23 +127,25 @@ func (h *timeHistogram) record(duration int64) {
 	}
 	// If the bucket we computed is greater than the number of buckets,
 	// count that in overflow.
-	if bucket >= timeHistNumBuckets {
+	if (bucket >= timeHistNumBuckets) {
 		h.overflow.Add(1)
 		return
 	}
 	// The sub-bucket index is just next timeHistSubBucketBits after the bucketBit.
-	subBucket := uint(duration>>(bucketBit-1-timeHistSubBucketBits)) % timeHistNumSubBuckets
+	var subBucket = uint(duration>>(bucketBit-1-timeHistSubBucketBits)) % timeHistNumSubBuckets
 	h.counts[bucket*timeHistNumSubBuckets+subBucket].Add(1)
 }
 
 // write dumps the histogram to the passed metricValue as a float64 histogram.
-func (h *timeHistogram) write(out *metricValue) {
-	hist := out.float64HistOrInit(timeHistBuckets)
+
+func (h: *TimeHistogram) write(out: *MetricValue) {
+	var hist = out.float64HistOrInit(timeHistBuckets)
 	// The bottom-most bucket, containing negative values, is tracked
 	// separately as underflow, so fill that in manually and then iterate
 	// over the rest.
 	hist.counts[0] = h.underflow.Load()
-	for i := range h.counts {
+	var i: int
+	for (i = range h.counts) {
 		hist.counts[i+1] = h.counts[i].Load()
 	}
 	hist.counts[len(hist.counts)-1] = h.overflow.Load()
@@ -152,45 +156,48 @@ const (
 	fNegInf = 0xFFF0000000000000
 )
 
-func float64Inf() float64 {
-	inf := uint64(fInf)
+func float64Inf(): float64 {
+	var inf = uint64(fInf)
 	return *(*float64)(unsafe.Pointer(&inf))
 }
 
-func float64NegInf() float64 {
-	inf := uint64(fNegInf)
+func float64NegInf(): float64 {
+	var inf = uint64(fNegInf)
 	return *(*float64)(unsafe.Pointer(&inf))
 }
 
 // timeHistogramMetricsBuckets generates a slice of boundaries for
 // the timeHistogram. These boundaries are represented in seconds,
 // not nanoseconds like the timeHistogram represents durations.
-func timeHistogramMetricsBuckets() []float64 {
-	b := make([]float64, timeHistTotalBuckets+1)
+
+func timeHistogramMetricsBuckets(): []float64 {
+	var b = make([]float64, timeHistTotalBuckets+1)
 	// Underflow bucket.
 	b[0] = float64NegInf()
-
-	for j := 0; j < timeHistNumSubBuckets; j++ {
+	var j = 0
+	for (; j < timeHistNumSubBuckets; j++) {
 		// No bucket bit for the first few buckets. Just sub-bucket bits after the
 		// min bucket bit.
-		bucketNanos := uint64(j) << (timeHistMinBucketBits - 1 - timeHistSubBucketBits)
+		var bucketNanos = uint64(j) << (timeHistMinBucketBits - 1 - timeHistSubBucketBits)
 		// Convert nanoseconds to seconds via a division.
 		// These values will all be exactly representable by a float64.
 		b[j+1] = float64(bucketNanos) / 1e9
 	}
 	// Generate the rest of the buckets. It's easier to reason
 	// about if we cut out the 0'th bucket.
-	for i := timeHistMinBucketBits; i < timeHistMaxBucketBits; i++ {
-		for j := 0; j < timeHistNumSubBuckets; j++ {
+	var i = timeHistMinBucketBits
+	for (; i < timeHistMaxBucketBits; i++) {
+		var jInit = 0
+		for (; jInit < timeHistNumSubBuckets; jInit++) {
 			// Set the bucket bit.
-			bucketNanos := uint64(1) << (i - 1)
+			var bucketNanos = uint64(1) << (i - 1)
 			// Set the sub-bucket bits.
-			bucketNanos |= uint64(j) << (i - 1 - timeHistSubBucketBits)
+			bucketNanos |= uint64(jInit) << (i - 1 - timeHistSubBucketBits)
 			// The index for this bucket is going to be the (i+1)'th bucket
 			// (note that we're starting from zero, but handled the first bucket
 			// earlier, so we need to compensate), and the j'th sub bucket.
 			// Add 1 because we left space for -Inf.
-			bucketIndex := (i-timeHistMinBucketBits+1)*timeHistNumSubBuckets + j + 1
+			var bucketIndex = (i-timeHistMinBucketBits+1)*timeHistNumSubBuckets + jInit + 1
 			// Convert nanoseconds to seconds via a division.
 			// These values will all be exactly representable by a float64.
 			b[bucketIndex] = float64(bucketNanos) / 1e9

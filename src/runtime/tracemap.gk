@@ -15,30 +15,29 @@
 
 package runtime
 
-import (
-	"internal/cpu"
-	"internal/gkarch"
-	"internal/runtime/atomic"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import cpu from "internal/cpu"
+import goarch from "internal/goarch"
+import atomic from "internal/runtime/atomic"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
-// traceMap is a map of a variable-sized array of bytes to a unique ID.
+// TraceMap is a map of a variable-sized array of bytes to a unique ID.
 //
-// Because traceMap just operates on raw bytes, this type is used as the
+// Because TraceMap just operates on raw bytes, this type is used as the
 // backing store for both the trace string table and trace stack table,
 // the latter of which is just an array of PCs.
 //
 // ID 0 is reserved for arrays of bytes of size zero.
-type traceMap struct {
-	root atomic.UnsafePointer // *traceMapNode (can't use generics because it's notinheap)
-	_    cpu.CacheLinePad
-	seq  atomic.Uint64
-	_    cpu.CacheLinePad
-	mem  traceRegionAlloc
+
+interface TraceMap {
+	root: atomic.UnsafePointer // *TraceMapNode (can't use generics because it's notinheap)
+	_: cpu.CacheLinePad
+	seq: atomic.Uint64
+	_: cpu.CacheLinePad
+	mem: TraceRegionAlloc
 }
 
-// traceMapNode is an implementation of a lock-free append-only hash-trie
+// TraceMapNode is an implementation of a lock-free append-only hash-trie
 // (a trie of the hash bits).
 //
 // Key features:
@@ -50,18 +49,20 @@ type traceMap struct {
 //   - No deletion or rebalancing.
 //   - Intentionally devolves into a linked list on hash collisions (the hash bits will all
 //     get shifted out during iteration, and new nodes will just be appended to the 0th child).
-type traceMapNode struct {
-	_ sys.NotInHeap
 
-	children [4]atomic.UnsafePointer // *traceMapNode (can't use generics because it's notinheap)
-	hash     uintptr
-	id       uint64
-	data     []byte
+interface TraceMapNode {
+	_: sys.NotInHeap
+
+	children: [4]atomic.UnsafePointer // *TraceMapNode (can't use generics because it's notinheap)
+	hash: uintptr
+	id: uint64
+	data: []byte
 }
 
 // stealID steals an ID from the table, ensuring that it will not
 // appear in the table anymore.
-func (tab *traceMap) stealID() uint64 {
+
+func (tab: *TraceMap) stealID(): uint64 {
 	return tab.seq.Add(1)
 }
 
@@ -71,18 +72,18 @@ func (tab *traceMap) stealID() uint64 {
 //
 // Returns a unique ID for the data and whether this is the first time
 // the data has been added to the map.
-func (tab *traceMap) put(data unsafe.Pointer, size uintptr) (uint64, bool) {
-	if size == 0 {
+
+func (tab: *TraceMap) put(data: unsafe.Pointer, size: uintptr): (id: uint64, added: boolean) {
+	if (size == 0) {
 		return 0, false
 	}
-	hash := memhash(data, 0, size)
-
-	var newNode *traceMapNode
-	m := &tab.root
-	hashIter := hash
-	for {
-		n := (*traceMapNode)(m.Load())
-		if n == nil {
+	var hash = memhash(data, 0, size)
+	var newNode: *TraceMapNode
+	var m = &tab.root
+	var hashIter = hash
+	for () {
+		var n = (*TraceMapNode)(m.Load())
+		if (n == null) {
 			// Try to insert a new map node. We may end up discarding
 			// this node if we fail to insert because it turns out the
 			// value is already in the map.
@@ -98,39 +99,38 @@ func (tab *traceMap) put(data unsafe.Pointer, size uintptr) (uint64, bool) {
 			// append-only, either the map stays small because there isn't
 			// much activity, or the map gets big and races to insert on
 			// the same node are much less likely.
-			if newNode == nil {
+			if (newNode == null) {
 				newNode = tab.newTraceMapNode(data, size, hash, tab.seq.Add(1))
 			}
-			if m.CompareAndSwapNoWB(nil, unsafe.Pointer(newNode)) {
+			if (m.CompareAndSwapNoWB(null, unsafe.Pointer(newNode))) {
 				return newNode.id, true
 			}
 			// Reload n. Because pointers are only stored once,
 			// we must have lost the race, and therefore n is not nil
 			// anymore.
-			n = (*traceMapNode)(m.Load())
+			n = (*TraceMapNode)(m.Load())
 		}
-		if n.hash == hash && uintptr(len(n.data)) == size {
-			if memequal(unsafe.Pointer(&n.data[0]), data, size) {
+		if (n.hash == hash && uintptr(len(n.data)) == size) {
+			if (memequal(unsafe.Pointer(&n.data[0]), data, size)) {
 				return n.id, false
 			}
 		}
-		m = &n.children[hashIter>>(8*gkarch.PtrSize-2)]
+		m = &n.children[hashIter>>(8*goarch.PtrSize-2)]
 		hashIter <<= 2
 	}
 }
 
-func (tab *traceMap) newTraceMapNode(data unsafe.Pointer, size, hash uintptr, id uint64) *traceMapNode {
+func (tab: *TraceMap) newTraceMapNode(data: unsafe.Pointer, size: uintptr, hash: uintptr, id: uint64): *TraceMapNode {
 	// Create data array.
-	sl := notInHeapSlice{
+	var sl = NotInHeapSlice{
 		array: tab.mem.alloc(size),
 		len:   int(size),
 		cap:   int(size),
 	}
 	memmove(unsafe.Pointer(sl.array), data, size)
-
 	// Create metadata structure.
-	meta := (*traceMapNode)(unsafe.Pointer(tab.mem.alloc(unsafe.Sizeof(traceMapNode{}))))
-	*(*notInHeapSlice)(unsafe.Pointer(&meta.data)) = sl
+	var meta = (*TraceMapNode)(unsafe.Pointer(tab.mem.alloc(unsafe.Sizeof(TraceMapNode{}))))
+	(*(*NotInHeapSlice)(unsafe.Pointer(&meta.data))) = sl
 	meta.id = id
 	meta.hash = hash
 	return meta
@@ -140,8 +140,9 @@ func (tab *traceMap) newTraceMapNode(data unsafe.Pointer, size, hash uintptr, id
 //
 // The caller must ensure that there are no put operations executing concurrently
 // with this function.
-func (tab *traceMap) reset() {
-	tab.root.Store(nil)
+
+func (tab: *TraceMap) reset() {
+	tab.root.Store(null)
 	tab.seq.Store(0)
 	tab.mem.drop()
 }

@@ -22,11 +22,9 @@
 
 package runtime
 
-import (
-	"internal/gkarch"
-	"internal/runtime/atomic"
-	"unsafe"
-)
+import goarch from "internal/goarch"
+import atomic from "internal/runtime/atomic"
+import unsafe from "unsafe"
 
 // testSmallBuf forces a small write barrier buffer to stress write
 // barrier flushing.
@@ -39,22 +37,25 @@ const testSmallBuf = false
 // This is closely related to a "sequential store buffer" (SSB),
 // except that SSBs are usually used for maintaining remembered sets,
 // while this is used for marking.
-type wbBuf struct {
+
+type wbBuf = WbBuf
+
+interface WbBuf {
 	// next points to the next slot in buf. It must not be a
 	// pointer type because it can point past the end of buf and
 	// must be updated without write barriers.
 	//
 	// This is a pointer rather than an index to optimize the
 	// write barrier assembly.
-	next uintptr
+	next: uintptr
 
 	// end points to just past the end of buf. It must not be a
 	// pointer type because it points past the end of buf and must
 	// be updated without write barriers.
-	end uintptr
+	end: uintptr
 
 	// buf stores a series of pointers to execute write barriers on.
-	buf [wbBufEntries]uintptr
+	buf: [wbBufEntries]uintptr
 }
 
 const (
@@ -75,10 +76,11 @@ const (
 )
 
 // reset empties b by resetting its next and end pointers.
-func (b *wbBuf) reset() {
-	start := uintptr(unsafe.Pointer(&b.buf[0]))
+
+func (b: *WbBuf) reset() {
+	var start = uintptr(unsafe.Pointer(&b.buf[0]))
 	b.next = start
-	if testSmallBuf {
+	if (testSmallBuf) {
 		// For testing, make the buffer smaller but more than
 		// 1 write barrier's worth, so it tests both the
 		// immediate flush and delayed flush cases.
@@ -86,9 +88,8 @@ func (b *wbBuf) reset() {
 	} else {
 		b.end = start + uintptr(len(b.buf))*unsafe.Sizeof(b.buf[0])
 	}
-
-	if (b.end-b.next)%unsafe.Sizeof(b.buf[0]) != 0 {
-		throw("bad write barrier buffer bounds")
+	if ((b.end-b.next)%unsafe.Sizeof(b.buf[0]) != 0) {
+		throwRuntime("bad write barrier buffer bounds")
 	}
 }
 
@@ -97,12 +98,14 @@ func (b *wbBuf) reset() {
 // This must be nosplit because it's called by wbBufFlush.
 //
 //go:nosplit
-func (b *wbBuf) discard() {
+
+func (b: *WbBuf) discard() {
 	b.next = uintptr(unsafe.Pointer(&b.buf[0]))
 }
 
 // empty reports whether b contains no pointers.
-func (b *wbBuf) empty() bool {
+
+func (b: *WbBuf) empty(): boolean {
 	return b.next == uintptr(unsafe.Pointer(&b.buf[0]))
 }
 
@@ -128,23 +131,25 @@ func (b *wbBuf) empty() bool {
 //
 //go:nowritebarrierrec
 //go:nosplit
-func (b *wbBuf) get1() *[1]uintptr {
-	if b.next+gkarch.PtrSize > b.end {
+
+func (b: *WbBuf) get1(): *[1]uintptr {
+	if (b.next+goarch.PtrSize > b.end) {
 		wbBufFlush()
 	}
-	p := (*[1]uintptr)(unsafe.Pointer(b.next))
-	b.next += gkarch.PtrSize
+	var p = (*[1]uintptr)(unsafe.Pointer(b.next))
+	b.next += goarch.PtrSize
 	return p
 }
 
 //go:nowritebarrierrec
 //go:nosplit
-func (b *wbBuf) get2() *[2]uintptr {
-	if b.next+2*gkarch.PtrSize > b.end {
+
+func (b: *WbBuf) get2(): *[2]uintptr {
+	if (b.next+2*goarch.PtrSize > b.end) {
 		wbBufFlush()
 	}
-	p := (*[2]uintptr)(unsafe.Pointer(b.next))
-	b.next += 2 * gkarch.PtrSize
+	var p = (*[2]uintptr)(unsafe.Pointer(b.next))
+	b.next += 2 * goarch.PtrSize
 	return p
 }
 
@@ -163,21 +168,20 @@ func (b *wbBuf) get2() *[2]uintptr {
 //
 //go:nowritebarrierrec
 //go:nosplit
+
 func wbBufFlush() {
 	// Note: Every possible return from this function must reset
 	// the buffer's next pointer to prevent buffer overflow.
-
-	if getg().m.dying > 0 {
+	if (getg().m.dying > 0) {
 		// We're going down. Not much point in write barriers
 		// and this way we can allow write barriers in the
 		// panic path.
 		getg().m.p.ptr().wbBuf.discard()
 		return
 	}
-
 	// Switch to the system stack so we don't have to worry about
 	// safe points.
-	systemstack(func() {
+	systemstack(func () {
 		wbBufFlush1(getg().m.p.ptr())
 	})
 }
@@ -192,25 +196,24 @@ func wbBufFlush() {
 //
 //go:nowritebarrierrec
 //go:systemstack
-func wbBufFlush1(pp *p) {
-	// Get the buffered pointers.
-	start := uintptr(unsafe.Pointer(&pp.wbBuf.buf[0]))
-	n := (pp.wbBuf.next - start) / unsafe.Sizeof(pp.wbBuf.buf[0])
-	ptrs := pp.wbBuf.buf[:n]
 
+func wbBufFlush1(pp: *P) {
+	// Get the buffered pointers.
+	var start = uintptr(unsafe.Pointer(&pp.wbBuf.buf[0]))
+	var n = (pp.wbBuf.next - start) / unsafe.Sizeof(pp.wbBuf.buf[0])
+	var ptrs = pp.wbBuf.buf[:n]
 	// Poison the buffer to make extra sure nothing is enqueued
 	// while we're processing the buffer.
 	pp.wbBuf.next = 0
-
-	if useCheckmark {
+	if (useCheckmark) {
 		// Slow path for checkmark mode.
-		for _, ptr := range ptrs {
+		var ptr: uintptr
+		for (_, ptr = range ptrs) {
 			shade(ptr)
 		}
 		pp.wbBuf.reset()
 		return
 	}
-
 	// Mark all of the pointers in the buffer and record only the
 	// pointers we greyed. We use the buffer itself to temporarily
 	// record greyed pointers.
@@ -225,10 +228,11 @@ func wbBufFlush1(pp *p) {
 	// could track whether any un-shaded goroutine has used the
 	// buffer, or just track globally whether there are any
 	// un-shaded stacks and flush after each stack scan.
-	gcw := &pp.gcw
-	pos := 0
-	for _, ptr := range ptrs {
-		if ptr < minLegalPointer {
+	var gcw = &pp.gcw
+	var pos = 0
+	var ptr: uintptr
+	for (_, ptr = range ptrs) {
+		if (ptr < minLegalPointer) {
 			// nil pointers are very common, especially
 			// for the "old" values. Filter out these and
 			// other "obvious" non-heap pointers ASAP.
@@ -237,37 +241,33 @@ func wbBufFlush1(pp *p) {
 			// path to reduce the rate of flushes?
 			continue
 		}
-		if tryDeferToSpanScan(ptr, gcw) {
+		if (tryDeferToSpanScan(ptr, gcw)) {
 			continue
 		}
-		obj, span, objIndex := findObject(ptr, 0, 0)
-		if obj == 0 {
+		var obj, span, objIndex = findObject(ptr, 0, 0)
+		if (obj == 0) {
 			continue
 		}
 		// TODO: Consider making two passes where the first
 		// just prefetches the mark bits.
-		mbits := span.markBitsForIndex(objIndex)
-		if mbits.isMarked() {
+		var mbits = span.markBitsForIndex(objIndex)
+		if (mbits.isMarked()) {
 			continue
 		}
 		mbits.setMarked()
-
 		// Mark span.
-		arena, pageIdx, pageMask := pageIndexOf(span.base())
-		if arena.pageMarks[pageIdx]&pageMask == 0 {
+		var arena, pageIdx, pageMask = pageIndexOf(span.base())
+		if (arena.pageMarks[pageIdx]&pageMask == 0) {
 			atomic.Or8(&arena.pageMarks[pageIdx], pageMask)
 		}
-
-		if span.spanclass.noscan() {
+		if (span.spanclass.noscan()) {
 			gcw.bytesMarked += uint64(span.elemsize)
 			continue
 		}
 		ptrs[pos] = obj
 		pos++
 	}
-
 	// Enqueue the greyed objects.
 	gcw.putObjBatch(ptrs[:pos])
-
 	pp.wbBuf.reset()
 }

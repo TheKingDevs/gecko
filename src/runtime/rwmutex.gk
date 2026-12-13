@@ -4,39 +4,38 @@
 
 package runtime
 
-import (
-	"internal/runtime/atomic"
-)
+import atomic from "internal/runtime/atomic"
 
-// This is a copy of sync/rwmutex.gk rewritten to work in the runtime.
+// This is a copy of sync/Rwmutex.gk rewritten to work in the runtime.
 
-// A rwmutex is a reader/writer mutual exclusion lock.
+// A Rwmutex is a reader/writer mutual exclusion lock.
 // The lock can be held by an arbitrary number of readers or a single writer.
 // This is a variant of sync.RWMutex, for the runtime package.
-// Like mutex, rwmutex blocks the calling M.
+// Like mutex, Rwmutex blocks the calling M.
 // It does not interact with the goroutine scheduler.
-type rwmutex struct {
-	rLock      mutex    // protects readers, readerPass, writer
-	readers    muintptr // list of pending readers
-	readerPass uint32   // number of pending readers to skip readers list
 
-	wLock  mutex    // serializes writers
-	writer muintptr // pending writer waiting for completing readers
+interface Rwmutex {
+	rLock: Mutex // protects readers, readerPass, writer
+	readers: Muintptr // list of pending readers
+	readerPass: uint32 // number of pending readers to skip readers list
 
-	readerCount atomic.Int32 // number of pending readers
-	readerWait  atomic.Int32 // number of departing readers
+	wLock: Mutex // serializes writers
+	writer: Muintptr // pending writer waiting for completing readers
 
-	readRank lockRank // semantic lock rank for read locking
+	readerCount: atomic.Int32 // number of pending readers
+	readerWait: atomic.Int32 // number of departing readers
+
+	readRank: LockRank // semantic lock rank for read locking
 }
 
-// Lock ranking an rwmutex has two aspects:
+// Lock ranking an Rwmutex has two aspects:
 //
-// Semantic ranking: this rwmutex represents some higher level lock that
+// Semantic ranking: this Rwmutex represents some higher level lock that
 // protects some resource (e.g., allocmLock protects creation of new Ms). The
 // read and write locks of that resource need to be represented in the lock
 // rank.
 //
-// Internal ranking: as an implementation detail, rwmutex uses two mutexes:
+// Internal ranking: as an implementation detail, Rwmutex uses two mutexes:
 // rLock and wLock. These have lock order requirements: wLock must be locked
 // before rLock. This also needs to be represented in the lock rank.
 //
@@ -53,13 +52,13 @@ type rwmutex struct {
 //   - readRankInternal is a leaf lock.
 //   - readRank is taken before readRankInternal.
 //   - writeRank is taken before readRankInternal.
-//   - readRank is placed in the lock order wherever a read lock of this rwmutex
+//   - readRank is placed in the lock order wherever a read lock of this Rwmutex
 //     belongs.
 //   - writeRank is placed in the lock order wherever a write lock of this
-//     rwmutex belongs.
-func (rw *rwmutex) init(readRank, readRankInternal, writeRank lockRank) {
-	rw.readRank = readRank
+//     Rwmutex belongs.
 
+func (rw: *Rwmutex) init(readRank: LockRank, readRankInternal: LockRank, writeRank: LockRank) {
+	rw.readRank = readRank
 	lockInit(&rw.rLock, readRankInternal)
 	lockInit(&rw.wLock, writeRank)
 }
@@ -67,48 +66,50 @@ func (rw *rwmutex) init(readRank, readRankInternal, writeRank lockRank) {
 const rwmutexMaxReaders = 1 << 30
 
 // rlock locks rw for reading.
-func (rw *rwmutex) rlock() {
+
+func (rw: *Rwmutex) rlock() {
 	// The reader must not be allowed to lose its P or else other
 	// things blocking on the lock may consume all of the Ps and
 	// deadlock (issue #20903). Alternatively, we could drop the P
 	// while sleeping.
 	acquireLockRankAndM(rw.readRank)
 	lockWithRankMayAcquire(&rw.rLock, getLockRank(&rw.rLock))
-
-	if rw.readerCount.Add(1) < 0 {
+	if (rw.readerCount.Add(1) < 0) {
 		// A writer is pending. Park on the reader queue.
 		systemstack(func() {
 			lock(&rw.rLock)
-			if rw.readerPass > 0 {
+			if (rw.readerPass > 0) {
 				// Writer finished.
 				rw.readerPass -= 1
 				unlock(&rw.rLock)
 			} else {
 				// Queue this reader to be woken by
 				// the writer.
-				m := getg().m
-				m.schedlink = rw.readers
-				rw.readers.set(m)
+				var mp = getg().m
+				mp.schedlink = rw.readers
+				rw.readers.set(mp)
 				unlock(&rw.rLock)
-				notesleep(&m.park)
-				noteclear(&m.park)
+				notesleep(&mp.park)
+				noteclear(&mp.park)
 			}
 		})
 	}
 }
 
 // runlock undoes a single rlock call on rw.
-func (rw *rwmutex) runlock() {
-	if r := rw.readerCount.Add(-1); r < 0 {
-		if r+1 == 0 || r+1 == -rwmutexMaxReaders {
-			throw("runlock of unlocked rwmutex")
+
+func (rw: *Rwmutex) runlock() {
+	var r = rw.readerCount.Add(-1)
+	if (r < 0) {
+		if (r+1 == 0 || r+1 == -rwmutexMaxReaders) {
+			throwRuntime("runlock of unlocked rwmutex")
 		}
 		// A writer is pending.
-		if rw.readerWait.Add(-1) == 0 {
+		if (rw.readerWait.Add(-1) == 0) {
 			// The last reader unblocks the writer.
 			lock(&rw.rLock)
-			w := rw.writer.ptr()
-			if w != nil {
+			var w = rw.writer.ptr()
+			if (w != null) {
 				notewakeup(&w.park)
 			}
 			unlock(&rw.rLock)
@@ -118,21 +119,22 @@ func (rw *rwmutex) runlock() {
 }
 
 // lock locks rw for writing.
-func (rw *rwmutex) lock() {
+
+func (rw: *Rwmutex) lock() {
 	// Resolve competition with other writers and stick to our P.
 	lock(&rw.wLock)
-	m := getg().m
+	var mp = getg().m
 	// Announce that there is a pending writer.
-	r := rw.readerCount.Add(-rwmutexMaxReaders) + rwmutexMaxReaders
+	var r = rw.readerCount.Add(-rwmutexMaxReaders) + rwmutexMaxReaders
 	// Wait for any active readers to complete.
 	lock(&rw.rLock)
-	if r != 0 && rw.readerWait.Add(r) != 0 {
+	if (r != 0 && rw.readerWait.Add(r) != 0) {
 		// Wait for reader to wake us up.
 		systemstack(func() {
-			rw.writer.set(m)
+			rw.writer.set(mp)
 			unlock(&rw.rLock)
-			notesleep(&m.park)
-			noteclear(&m.park)
+			notesleep(&mp.park)
+			noteclear(&mp.park)
 		})
 	} else {
 		unlock(&rw.rLock)
@@ -140,18 +142,19 @@ func (rw *rwmutex) lock() {
 }
 
 // unlock unlocks rw for writing.
-func (rw *rwmutex) unlock() {
+
+func (rw: *Rwmutex) unlock() {
 	// Announce to readers that there is no active writer.
-	r := rw.readerCount.Add(rwmutexMaxReaders)
-	if r >= rwmutexMaxReaders {
-		throw("unlock of unlocked rwmutex")
+	var r = rw.readerCount.Add(rwmutexMaxReaders)
+	if (r >= rwmutexMaxReaders) {
+		throwRuntime("unlock of unlocked rwmutex")
 	}
 	// Unblock blocked readers.
 	lock(&rw.rLock)
-	for rw.readers.ptr() != nil {
-		reader := rw.readers.ptr()
+	for (rw.readers.ptr() != null) {
+		var reader = rw.readers.ptr()
 		rw.readers = reader.schedlink
-		reader.schedlink.set(nil)
+		reader.schedlink.set(null)
 		notewakeup(&reader.park)
 		r -= 1
 	}

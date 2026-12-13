@@ -4,30 +4,29 @@
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/gkarch"
-	"internal/runtime/atomic"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import abi from "internal/abi"
+import goarch from "internal/goarch"
+import atomic from "internal/runtime/atomic"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
 const itabInitSize = 512
 
 var (
-	itabLock      mutex                               // lock for accessing itab table
+	itabLock:      Mutex                               // lock for accessing itab table
 	itabTable     = &itabTableInit                    // pointer to current table
-	itabTableInit = itabTableType{size: itabInitSize} // starter table
+	itabTableInit = ItabTableType{size: itabInitSize} // starter table
 )
 
 // Note: change the formula in the mallocgc call in itabAdd if you change these fields.
-type itabTableType struct {
-	size    uintptr             // length of entries array. Always a power of 2.
-	count   uintptr             // current number of filled entries.
-	entries [itabInitSize]*itab // really [size] large
+
+interface ItabTableType {
+	size:    uintptr             // length of entries array. Always a power of 2.
+	count:   uintptr             // current number of filled entries.
+	entries: [itabInitSize]*itab // really [size] large
 }
 
-func itabHashFunc(inter *interfacetype, typ *_type) uintptr {
+func itabHashFunc(inter: *interfacetype, typ: *_type): uintptr {
 	// compiler has provided some good hash codes for us.
 	return uintptr(inter.Type.Hash ^ typ.Hash)
 }
@@ -41,57 +40,55 @@ func itabHashFunc(inter *interfacetype, typ *_type) uintptr {
 // See github.com/TheKingDevs/gecko/issue/67401.
 //
 //go:linkname getitab
-func getitab(inter *interfacetype, typ *_type, canfail bool) *itab {
-	if len(inter.Methods) == 0 {
-		throw("internal error - misuse of itab")
-	}
 
+func getitab(inter: *interfacetype, typ: *_type, canfail: boolean): *itab {
+	if (len(inter.Methods) == 0) {
+		throwRuntime("internal error - misuse of itab")
+	}
 	// easy case
-	if typ.TFlag&abi.TFlagUncommon == 0 {
-		if canfail {
-			return nil
+	if (typ.TFlag&abi.TFlagUncommon == 0) {
+		if (canfail) {
+			return null
 		}
-		name := toRType(&inter.Type).nameOff(inter.Methods[0].Name)
-		panic(&TypeAssertionError{nil, typ, &inter.Type, name.Name()})
+		var name = toRType(&inter.Type).nameOff(inter.Methods[0].Name)
+		panic(&TypeAssertionError{null, typ, &inter.Type, name.Name()})
 	}
-
-	var m *itab
-
+	var m: *itab
 	// First, look in the existing table to see if we can find the itab we need.
 	// This is by far the most common case, so do it without locks.
 	// Use atomic to ensure we see any previous writes done by the thread
 	// that updates the itabTable field (with atomic.Storep in itabAdd).
-	t := (*itabTableType)(atomic.Loadp(unsafe.Pointer(&itabTable)))
-	if m = t.find(inter, typ); m != nil {
-		goto finish
+	var t = (*ItabTableType)(atomic.Loadp(unsafe.Pointer(&itabTable)))
+	m = t.find(inter, typ)
+	// Migration note: the finish label/goto becomes this if/else
+	// nesting; lock/unlock pairing is unchanged.
+	if (m == null) {
+		// Not found.  Grab the lock and try again.
+		lock(&itabLock)
+		m = itabTable.find(inter, typ)
+		if (m != null) {
+			unlock(&itabLock)
+		} else {
+			// Entry doesn't exist yet. Make a new entry & add it.
+			m = (*itab)(persistentalloc(unsafe.Sizeof(itab{})+uintptr(len(inter.Methods)-1)*goarch.PtrSize, 0, &memstats.other_sys))
+			m.Inter = inter
+			m.Type = typ
+			// The hash is used in type switches. However, compiler statically generates itab's
+			// for all interface/type pairs used in switches (which are added to itabTable
+			// in itabsinit). The dynamically-generated itab's never participate in type switches,
+			// and thus the hash is irrelevant.
+			// Note: m.Hash is _not_ the hash used for the runtime itabTable hash table.
+			m.Hash = 0
+			itabInit(m, true)
+			itabAdd(m)
+			unlock(&itabLock)
+		}
 	}
-
-	// Not found.  Grab the lock and try again.
-	lock(&itabLock)
-	if m = itabTable.find(inter, typ); m != nil {
-		unlock(&itabLock)
-		goto finish
-	}
-
-	// Entry doesn't exist yet. Make a new entry & add it.
-	m = (*itab)(persistentalloc(unsafe.Sizeof(itab{})+uintptr(len(inter.Methods)-1)*gkarch.PtrSize, 0, &memstats.other_sys))
-	m.Inter = inter
-	m.Type = typ
-	// The hash is used in type switches. However, compiler statically generates itab's
-	// for all interface/type pairs used in switches (which are added to itabTable
-	// in itabsinit). The dynamically-generated itab's never participate in type switches,
-	// and thus the hash is irrelevant.
-	// Note: m.Hash is _not_ the hash used for the runtime itabTable hash table.
-	m.Hash = 0
-	itabInit(m, true)
-	itabAdd(m)
-	unlock(&itabLock)
-finish:
-	if m.Fun[0] != 0 {
+	if (m.Fun[0] != 0) {
 		return m
 	}
-	if canfail {
-		return nil
+	if (canfail) {
+		return null
 	}
 	// this can only happen if the conversion
 	// was already done once using the , ok form
@@ -104,22 +101,24 @@ finish:
 
 // find finds the given interface/type pair in t.
 // Returns nil if the given interface/type pair isn't present.
-func (t *itabTableType) find(inter *interfacetype, typ *_type) *itab {
+
+func (t: *ItabTableType) find(inter: *interfacetype, typ: *_type): *itab {
 	// Implemented using quadratic probing.
 	// Probe sequence is h(i) = h0 + i*(i+1)/2 mod 2^k.
 	// We're guaranteed to hit all table entries using this probe sequence.
-	mask := t.size - 1
-	h := itabHashFunc(inter, typ) & mask
-	for i := uintptr(1); ; i++ {
-		p := (**itab)(add(unsafe.Pointer(&t.entries), h*gkarch.PtrSize))
+	var mask = t.size - 1
+	var h = itabHashFunc(inter, typ) & mask
+	var i = uintptr(1)
+	for (; ; i++) {
+		var p = (**itab)(add(unsafe.Pointer(&t.entries), h*goarch.PtrSize))
 		// Use atomic read here so if we see m != nil, we also see
 		// the initializations of the fields of m.
 		// m := *p
-		m := (*itab)(atomic.Loadp(unsafe.Pointer(p)))
-		if m == nil {
-			return nil
+		var m = (*itab)(atomic.Loadp(unsafe.Pointer(p)))
+		if (m == null) {
+			return null
 		}
-		if m.Inter == inter && m.Type == typ {
+		if (m.Inter == inter && m.Type == typ) {
 			return m
 		}
 		h += i
@@ -129,31 +128,31 @@ func (t *itabTableType) find(inter *interfacetype, typ *_type) *itab {
 
 // itabAdd adds the given itab to the itab hash table.
 // itabLock must be held.
-func itabAdd(m *itab) {
+
+func itabAdd(m: *itab) {
 	// Bugs can lead to calling this while mallocing is set,
 	// typically because this is called while panicking.
 	// Crash reliably, rather than only when we need to grow
 	// the hash table.
-	if getg().m.mallocing != 0 {
-		throw("malloc deadlock")
+	if (getg().m.mallocing != 0) {
+		throwRuntime("malloc deadlock")
 	}
-
-	t := itabTable
-	if t.count >= 3*(t.size/4) { // 75% load factor
+	var t = itabTable
+	if (t.count >= 3*(t.size/4)) {
+		// 75% load factor
 		// Grow hash table.
 		// t2 = new(itabTableType) + some additional entries
 		// We lie and tell malloc we want pointer-free memory because
 		// all the pointed-to values are not in the heap.
-		t2 := (*itabTableType)(mallocgc((2+2*t.size)*gkarch.PtrSize, nil, true))
+		var t2 = (*ItabTableType)(mallocgc((2+2*t.size)*goarch.PtrSize, null, true))
 		t2.size = t.size * 2
-
 		// Copy over entries.
 		// Note: while copying, other threads may look for an itab and
 		// fail to find it. That's ok, they will then try to get the itab lock
 		// and as a consequence wait until this copying is complete.
 		iterate_itabs(t2.add)
-		if t2.count != t.count {
-			throw("mismatched count during itab table copy")
+		if (t2.count != t.count) {
+			throwRuntime("mismatched count during itab table copy")
 		}
 		// Publish new hash table. Use an atomic write: see comment in getitab.
 		atomicstorep(unsafe.Pointer(&itabTable), unsafe.Pointer(t2))
@@ -166,22 +165,24 @@ func itabAdd(m *itab) {
 
 // add adds the given itab to itab table t.
 // itabLock must be held.
-func (t *itabTableType) add(m *itab) {
+
+func (t: *ItabTableType) add(m: *itab) {
 	// See comment in find about the probe sequence.
 	// Insert new itab in the first empty spot in the probe sequence.
-	mask := t.size - 1
-	h := itabHashFunc(m.Inter, m.Type) & mask
-	for i := uintptr(1); ; i++ {
-		p := (**itab)(add(unsafe.Pointer(&t.entries), h*gkarch.PtrSize))
-		m2 := *p
-		if m2 != nil && m2.Inter == m.Inter && m2.Type == m.Type {
+	var mask = t.size - 1
+	var h = itabHashFunc(m.Inter, m.Type) & mask
+	var i = uintptr(1)
+	for (; ; i++) {
+		var p = (**itab)(add(unsafe.Pointer(&t.entries), h*goarch.PtrSize))
+		var m2 = *p
+		if (m2 != null && m2.Inter == m.Inter && m2.Type == m.Type) {
 			// A plugin has its own copy of the itabs that the main program
 			// also has. Type switches and type assertions compare against
 			// the itab that is already in the table, so don't add a second
 			// itab for the same interface/type pair.
 			return
 		}
-		if m2 == nil {
+		if (m2 == null) {
 			// Use atomic write here so if a reader sees m, it also
 			// sees the correctly initialized fields of m.
 			// NoWB is ok because m is not in heap memory.
@@ -206,59 +207,66 @@ func (t *itabTableType) add(m *itab) {
 // //go:nowritebarrier enforces that (see the methods store below).
 //
 //go:nowritebarrier
-func itabInit(m *itab, firstTime bool) string {
-	inter := m.Inter
-	typ := m.Type
-	x := typ.Uncommon()
 
+func itabInit(m: *itab, firstTime: boolean): string {
+	var inter = m.Inter
+	var typ = m.Type
+	var x = typ.Uncommon()
 	// both inter and typ have method sorted by name,
 	// and interface names are unique,
 	// so can iterate over both in lock step;
 	// the loop is O(ni+nt) not O(ni*nt).
-	ni := len(inter.Methods)
-	nt := int(x.Mcount)
-	xmhdr := unsafe.Slice((*abi.Method)(add(unsafe.Pointer(x), uintptr(x.Moff))), nt)
-	j := 0
+	var ni = len(inter.Methods)
+	var nt = int(x.Mcount)
+	var xmhdr = unsafe.Slice((*abi.Method)(add(unsafe.Pointer(x), uintptr(x.Moff))), nt)
+	var j = 0
 	// These are code pointers, not heap pointers. Use a uintptr slice so the
 	// store emits no write barrier: on wasm a code pointer can look like a
 	// heap pointer and make the GC crash (see issue 80472).
-	methods := unsafe.Slice(&m.Fun[0], ni)
-	var fun0 uintptr
-imethods:
-	for k := 0; k < ni; k++ {
-		i := &inter.Methods[k]
-		itype := toRType(&inter.Type).typeOff(i.Typ)
-		name := toRType(&inter.Type).nameOff(i.Name)
-		iname := name.Name()
-		ipkg := pkgPath(name)
-		if ipkg == "" {
+	var methods = unsafe.Slice(&m.Fun[0], ni)
+	var fun0: uintptr
+	// Migration note: the imethods label/continue becomes the found
+	// flag below; j is deliberately not advanced past a matched
+	// method, exactly as the labeled continue left it.
+	var k = 0
+	for (; k < ni; k++) {
+		var i = &inter.Methods[k]
+		var itype = toRType(&inter.Type).typeOff(i.Typ)
+		var name = toRType(&inter.Type).nameOff(i.Name)
+		var iname = name.Name()
+		var ipkg = pkgPath(name)
+		if (ipkg == "") {
 			ipkg = inter.PkgPath.Name()
 		}
-		for ; j < nt; j++ {
-			t := &xmhdr[j]
-			rtyp := toRType(typ)
-			tname := rtyp.nameOff(t.Name)
-			if rtyp.typeOff(t.Mtyp) == itype && tname.Name() == iname {
-				pkgPath := pkgPath(tname)
-				if pkgPath == "" {
+		var found = false
+		for (; j < nt; j++) {
+			var t = &xmhdr[j]
+			var rtyp = toRType(typ)
+			var tname = rtyp.nameOff(t.Name)
+			if (rtyp.typeOff(t.Mtyp) == itype && tname.Name() == iname) {
+				var pkgPath = pkgPath(tname)
+				if (pkgPath == "") {
 					pkgPath = rtyp.nameOff(x.PkgPath).Name()
 				}
-				if tname.IsExported() || pkgPath == ipkg {
-					ifn := funcHandle(uintptr(rtyp.textOff(t.Ifn)))
-					if k == 0 {
+				if (tname.IsExported() || pkgPath == ipkg) {
+					var ifn = funcHandle(uintptr(rtyp.textOff(t.Ifn)))
+					if (k == 0) {
 						fun0 = ifn // we'll set m.Fun[0] at the end
-					} else if firstTime {
+					} else if (firstTime) {
 						methods[k] = ifn
 					}
-					continue imethods
+					found = true
+					break
 				}
 			}
 		}
-		// didn't find method
-		// Leaves m.Fun[0] set to 0.
-		return iname
+		if (!found) {
+			// didn't find method
+			// Leaves m.Fun[0] set to 0.
+			return iname
+		}
 	}
-	if firstTime {
+	if (firstTime) {
 		m.Fun[0] = fun0
 	}
 	return ""
@@ -267,7 +275,8 @@ imethods:
 func itabsinit() {
 	lockInit(&itabLock, lockRankItab)
 	lock(&itabLock)
-	for _, md := range activeModules() {
+	var md: *Moduledata
+	for (_, md = range activeModules()) {
 		addModuleItabs(md)
 	}
 	unlock(&itabLock)
@@ -275,11 +284,12 @@ func itabsinit() {
 
 // addModuleItabs adds the pre-compiled itabs from md to the itab hash table.
 // This is an optimization to let us skip creating itabs we already have.
-func addModuleItabs(md *moduledata) {
-	p := md.types + md.itaboffset
-	end := p + md.itabsize
-	for p < end {
-		itab := (*itab)(unsafe.Pointer(p))
+
+func addModuleItabs(md: *Moduledata) {
+	var p = md.types + md.itaboffset
+	var end = p + md.itabsize
+	for (p < end) {
+		var itab = (*itab)(unsafe.Pointer(p))
 		itabAdd(itab)
 		p += uintptr(itab.Size())
 	}
@@ -289,15 +299,17 @@ func addModuleItabs(md *moduledata) {
 // have = the dynamic type we have.
 // want = the static type we're trying to convert to.
 // iface = the static type we're converting from.
-func panicdottypeE(have, want, iface *_type) {
+
+func panicdottypeE(have: *_type, want: *_type, iface: *_type) {
 	panic(&TypeAssertionError{iface, have, want, ""})
 }
 
 // panicdottypeI is called when doing an i.(T) conversion and the conversion fails.
 // Same args as panicdottypeE, but "have" is the dynamic itab we have.
-func panicdottypeI(have *itab, want, iface *_type) {
-	var t *_type
-	if have != nil {
+
+func panicdottypeI(have: *itab, want: *_type, iface: *_type) {
+	var t: *_type
+	if (have != null) {
 		t = have.Type
 	}
 	panicdottypeE(t, want, iface)
@@ -305,8 +317,9 @@ func panicdottypeI(have *itab, want, iface *_type) {
 
 // panicnildottype is called when doing an i.(T) conversion and the interface i is nil.
 // want = the static type we're trying to convert to.
-func panicnildottype(want *_type) {
-	panic(&TypeAssertionError{nil, nil, want, ""})
+
+func panicnildottype(want: *_type) {
+	panic(&TypeAssertionError{null, null, want, ""})
 	// TODO: Add the static type we're converting from as well.
 	// It might generate a better error message.
 	// Just to match other nil conversion errors, we don't for now.
@@ -319,25 +332,25 @@ func panicnildottype(want *_type) {
 // We then construct interface values of these types,
 // and then extract the type word to use as needed.
 type (
-	uint16InterfacePtr uint16
-	uint32InterfacePtr uint32
-	uint64InterfacePtr uint64
-	stringInterfacePtr string
-	sliceInterfacePtr  []byte
+	Uint16InterfacePtr (uint16)
+	Uint32InterfacePtr (uint32)
+	Uint64InterfacePtr (uint64)
+	StringInterfacePtr (string)
+	SliceInterfacePtr ([]byte)
 )
 
 var (
-	uint16Eface any = uint16InterfacePtr(0)
-	uint32Eface any = uint32InterfacePtr(0)
-	uint64Eface any = uint64InterfacePtr(0)
-	stringEface any = stringInterfacePtr("")
-	sliceEface  any = sliceInterfacePtr(nil)
+	uint16Eface: any = Uint16InterfacePtr(0)
+	uint32Eface: any = Uint32InterfacePtr(0)
+	uint64Eface: any = Uint64InterfacePtr(0)
+	stringEface: any = StringInterfacePtr("")
+	sliceEface:  any = SliceInterfacePtr(null)
 
-	uint16Type *_type = efaceOf(&uint16Eface)._type
-	uint32Type *_type = efaceOf(&uint32Eface)._type
-	uint64Type *_type = efaceOf(&uint64Eface)._type
-	stringType *_type = efaceOf(&stringEface)._type
-	sliceType  *_type = efaceOf(&sliceEface)._type
+	uint16Type: *_type = efaceOf(&uint16Eface)._type
+	uint32Type: *_type = efaceOf(&uint32Eface)._type
+	uint64Type: *_type = efaceOf(&uint64Eface)._type
+	stringType: *_type = efaceOf(&stringEface)._type
+	sliceType:  *_type = efaceOf(&sliceEface)._type
 )
 
 // The conv and assert functions below do very similar things.
@@ -349,59 +362,60 @@ var (
 
 // convT converts a value of type t, which is pointed to by v, to a pointer that can
 // be used as the second word of an interface value.
-func convT(t *_type, v unsafe.Pointer) unsafe.Pointer {
-	if raceenabled {
+
+func convT(t: *_type, v: unsafe.Pointer): unsafe.Pointer {
+	if (raceenabled) {
 		raceReadObjectPC(t, v, sys.GetCallerPC(), abi.FuncPCABIInternal(convT))
 	}
-	if msanenabled {
+	if (msanenabled) {
 		msanread(v, t.Size_)
 	}
-	if asanenabled {
+	if (asanenabled) {
 		asanread(v, t.Size_)
 	}
-	x := mallocgc(t.Size_, t, true)
+	var x = mallocgc(t.Size_, t, true)
 	typedmemmove(t, x, v)
 	return x
 }
-func convTnoptr(t *_type, v unsafe.Pointer) unsafe.Pointer {
+
+func convTnoptr(t: *_type, v: unsafe.Pointer): unsafe.Pointer {
 	// TODO: maybe take size instead of type?
-	if raceenabled {
+	if (raceenabled) {
 		raceReadObjectPC(t, v, sys.GetCallerPC(), abi.FuncPCABIInternal(convTnoptr))
 	}
-	if msanenabled {
+	if (msanenabled) {
 		msanread(v, t.Size_)
 	}
-	if asanenabled {
+	if (asanenabled) {
 		asanread(v, t.Size_)
 	}
-
-	x := mallocgc(t.Size_, t, false)
+	var x = mallocgc(t.Size_, t, false)
 	memmove(x, v, t.Size_)
 	return x
 }
 
-func convT16(val uint16) (x unsafe.Pointer) {
-	if val < uint16(len(staticuint64s)) {
+func convT16(val: uint16): (x: unsafe.Pointer) {
+	if (val < uint16(len(staticuint64s))) {
 		x = unsafe.Pointer(&staticuint64s[val])
-		if gkarch.BigEndian {
+		if (goarch.BigEndian) {
 			x = add(x, 6)
 		}
 	} else {
 		x = mallocgc(2, uint16Type, false)
-		*(*uint16)(x) = val
+		(*(*uint16)(x)) = val
 	}
 	return
 }
 
-func convT32(val uint32) (x unsafe.Pointer) {
-	if val < uint32(len(staticuint64s)) {
+func convT32(val: uint32): (x: unsafe.Pointer) {
+	if (val < uint32(len(staticuint64s))) {
 		x = unsafe.Pointer(&staticuint64s[val])
-		if gkarch.BigEndian {
+		if (goarch.BigEndian) {
 			x = add(x, 4)
 		}
 	} else {
 		x = mallocgc(4, uint32Type, false)
-		*(*uint32)(x) = val
+		(*(*uint32)(x)) = val
 	}
 	return
 }
@@ -415,12 +429,13 @@ func convT32(val uint32) (x unsafe.Pointer) {
 // See github.com/TheKingDevs/gecko/issue/67401.
 //
 //go:linkname convT64
-func convT64(val uint64) (x unsafe.Pointer) {
-	if val < uint64(len(staticuint64s)) {
+
+func convT64(val: uint64): (x: unsafe.Pointer) {
+	if (val < uint64(len(staticuint64s))) {
 		x = unsafe.Pointer(&staticuint64s[val])
 	} else {
 		x = mallocgc(8, uint64Type, false)
-		*(*uint64)(x) = val
+		(*(*uint64)(x)) = val
 	}
 	return
 }
@@ -434,12 +449,13 @@ func convT64(val uint64) (x unsafe.Pointer) {
 // See github.com/TheKingDevs/gecko/issue/67401.
 //
 //go:linkname convTstring
-func convTstring(val string) (x unsafe.Pointer) {
-	if val == "" {
+
+func convTstring(val: string): (x: unsafe.Pointer) {
+	if (val == "") {
 		x = unsafe.Pointer(&zeroVal[0])
 	} else {
 		x = mallocgc(unsafe.Sizeof(val), stringType, true)
-		*(*string)(x) = val
+		(*(*string)(x)) = val
 	}
 	return
 }
@@ -453,28 +469,29 @@ func convTstring(val string) (x unsafe.Pointer) {
 // See github.com/TheKingDevs/gecko/issue/67401.
 //
 //go:linkname convTslice
-func convTslice(val []byte) (x unsafe.Pointer) {
+
+func convTslice(val: []byte): (x: unsafe.Pointer) {
 	// Note: this must work for any element type, not just byte.
-	if (*slice)(unsafe.Pointer(&val)).array == nil {
+	if ((*Slice)(unsafe.Pointer(&val)).array == null) {
 		x = unsafe.Pointer(&zeroVal[0])
 	} else {
 		x = mallocgc(unsafe.Sizeof(val), sliceType, true)
-		*(*[]byte)(x) = val
+		(*(*[]byte)(x)) = val
 	}
 	return
 }
 
-func assertE2I(inter *interfacetype, t *_type) *itab {
-	if t == nil {
+func assertE2I(inter: *interfacetype, t: *_type): *itab {
+	if (t == null) {
 		// explicit conversions require non-nil interface value.
-		panic(&TypeAssertionError{nil, nil, &inter.Type, ""})
+		panic(&TypeAssertionError{null, null, &inter.Type, ""})
 	}
 	return getitab(inter, t, false)
 }
 
-func assertE2I2(inter *interfacetype, t *_type) *itab {
-	if t == nil {
-		return nil
+func assertE2I2(inter: *interfacetype, t: *_type): *itab {
+	if (t == null) {
+		return null
 	}
 	return getitab(inter, t, true)
 }
@@ -482,74 +499,66 @@ func assertE2I2(inter *interfacetype, t *_type) *itab {
 // typeAssert builds an itab for the concrete type t and the
 // interface type s.Inter. If the conversion is not possible it
 // panics if s.CanFail is false and returns nil if s.CanFail is true.
-func typeAssert(s *abi.TypeAssert, t *_type) *itab {
-	var tab *itab
-	if t == nil {
-		if !s.CanFail {
-			panic(&TypeAssertionError{nil, nil, &s.Inter.Type, ""})
+
+func typeAssert(s: *abi.TypeAssert, t: *_type): *itab {
+	var tab: *itab
+	if (t == null) {
+		if (!s.CanFail) {
+			panic(&TypeAssertionError{null, null, &s.Inter.Type, ""})
 		}
 	} else {
 		tab = getitab(s.Inter, t, s.CanFail)
 	}
-
-	if !abi.UseInterfaceSwitchCache(gkarch.ArchFamily) {
+	if (!abi.UseInterfaceSwitchCache(goarch.ArchFamily)) {
 		return tab
 	}
-
 	// Maybe update the cache, so the next time the generated code
 	// doesn't need to call into the runtime.
-	if cheaprand()&1023 != 0 {
+	if (cheaprand()&1023 != 0) {
 		// Only bother updating the cache ~1 in 1000 times.
 		return tab
 	}
 	// Load the current cache.
-	oldC := (*abi.TypeAssertCache)(atomic.Loadp(unsafe.Pointer(&s.Cache)))
-
-	if cheaprand()&uint32(oldC.Mask) != 0 {
+	var oldC = (*abi.TypeAssertCache)(atomic.Loadp(unsafe.Pointer(&s.Cache)))
+	if (cheaprand()&uint32(oldC.Mask) != 0) {
 		// As cache gets larger, choose to update it less often
 		// so we can amortize the cost of building a new cache.
 		return tab
 	}
-
 	// Make a new cache.
-	newC := buildTypeAssertCache(oldC, t, tab)
-
+	var newC = buildTypeAssertCache(oldC, t, tab)
 	// Update cache. Use compare-and-swap so if multiple threads
 	// are fighting to update the cache, at least one of their
 	// updates will stick.
 	atomic_casPointer((*unsafe.Pointer)(unsafe.Pointer(&s.Cache)), unsafe.Pointer(oldC), unsafe.Pointer(newC))
-
 	return tab
 }
 
-func buildTypeAssertCache(oldC *abi.TypeAssertCache, typ *_type, tab *itab) *abi.TypeAssertCache {
-	oldEntries := unsafe.Slice(&oldC.Entries[0], oldC.Mask+1)
-
+func buildTypeAssertCache(oldC: *abi.TypeAssertCache, typ: *_type, tab: *itab): *abi.TypeAssertCache {
+	var oldEntries = unsafe.Slice(&oldC.Entries[0], oldC.Mask+1)
 	// Count the number of entries we need.
-	n := 1
-	for _, e := range oldEntries {
-		if e.Typ != 0 {
+	var n = 1
+	var e: abi.TypeAssertCacheEntry
+	for (_, e = range oldEntries) {
+		if (e.Typ != 0) {
 			n++
 		}
 	}
-
 	// Figure out how big a table we need.
 	// We need at least one more slot than the number of entries
 	// so that we are guaranteed an empty slot (for termination).
-	newN := n * 2                         // make it at most 50% full
+	var newN = n * 2                         // make it at most 50% full
 	newN = 1 << sys.Len64(uint64(newN-1)) // round up to a power of 2
-
 	// Allocate the new table.
-	newSize := unsafe.Sizeof(abi.TypeAssertCache{}) + uintptr(newN-1)*unsafe.Sizeof(abi.TypeAssertCacheEntry{})
-	newC := (*abi.TypeAssertCache)(mallocgc(newSize, nil, true))
+	var newSize = unsafe.Sizeof(abi.TypeAssertCache{}) + uintptr(newN-1)*unsafe.Sizeof(abi.TypeAssertCacheEntry{})
+	var newC = (*abi.TypeAssertCache)(mallocgc(newSize, null, true))
 	newC.Mask = uintptr(newN - 1)
-	newEntries := unsafe.Slice(&newC.Entries[0], newN)
-
+	var newEntries = unsafe.Slice(&newC.Entries[0], newN)
 	// Fill the new table.
-	addEntry := func(typ *_type, tab *itab) {
-		h := int(typ.Hash) & (newN - 1)
-		for {
-			if newEntries[h].Typ == 0 {
+	var addEntry = func(typ: *_type, tab: *itab) {
+		var h = int(typ.Hash) & (newN - 1)
+		for () {
+			if (newEntries[h].Typ == 0) {
 				newEntries[h].Typ = uintptr(unsafe.Pointer(typ))
 				newEntries[h].Itab = uintptr(unsafe.Pointer(tab))
 				return
@@ -557,13 +566,12 @@ func buildTypeAssertCache(oldC *abi.TypeAssertCache, typ *_type, tab *itab) *abi
 			h = (h + 1) & (newN - 1)
 		}
 	}
-	for _, e := range oldEntries {
-		if e.Typ != 0 {
+	for (_, e = range oldEntries) {
+		if (e.Typ != 0) {
 			addEntry((*_type)(unsafe.Pointer(e.Typ)), (*itab)(unsafe.Pointer(e.Itab)))
 		}
 	}
 	addEntry(typ, tab)
-
 	return newC
 }
 
@@ -576,86 +584,79 @@ var emptyTypeAssertCache = abi.TypeAssertCache{Mask: 0}
 // an itab for the pair <t, s.Cases[i]>.
 // If there is no match, return N,nil, where N is the number
 // of cases.
-func interfaceSwitch(s *abi.InterfaceSwitch, t *_type) (int, *itab) {
-	cases := unsafe.Slice(&s.Cases[0], s.NCases)
 
+func interfaceSwitch(s: *abi.InterfaceSwitch, t: *_type): (caseIndex: int, tabResult: *itab) {
+	var cases = unsafe.Slice(&s.Cases[0], s.NCases)
 	// Results if we don't find a match.
-	case_ := len(cases)
-	var tab *itab
-
+	var case_ = len(cases)
+	var tab: *itab
 	// Look through each case in order.
-	for i, c := range cases {
+	var i: int
+	var c: *abi.InterfaceType
+	for (i, c = range cases) {
 		tab = getitab(c, t, true)
-		if tab != nil {
+		if (tab != null) {
 			case_ = i
 			break
 		}
 	}
-
-	if !abi.UseInterfaceSwitchCache(gkarch.ArchFamily) {
+	if (!abi.UseInterfaceSwitchCache(goarch.ArchFamily)) {
 		return case_, tab
 	}
-
 	// Maybe update the cache, so the next time the generated code
 	// doesn't need to call into the runtime.
-	if cheaprand()&1023 != 0 {
+	if (cheaprand()&1023 != 0) {
 		// Only bother updating the cache ~1 in 1000 times.
 		// This ensures we don't waste memory on switches, or
 		// switch arguments, that only happen a few times.
 		return case_, tab
 	}
 	// Load the current cache.
-	oldC := (*abi.InterfaceSwitchCache)(atomic.Loadp(unsafe.Pointer(&s.Cache)))
-
-	if cheaprand()&uint32(oldC.Mask) != 0 {
+	var oldC = (*abi.InterfaceSwitchCache)(atomic.Loadp(unsafe.Pointer(&s.Cache)))
+	if (cheaprand()&uint32(oldC.Mask) != 0) {
 		// As cache gets larger, choose to update it less often
 		// so we can amortize the cost of building a new cache
 		// (that cost is linear in oldc.Mask).
 		return case_, tab
 	}
-
 	// Make a new cache.
-	newC := buildInterfaceSwitchCache(oldC, t, case_, tab)
-
+	var newC = buildInterfaceSwitchCache(oldC, t, case_, tab)
 	// Update cache. Use compare-and-swap so if multiple threads
 	// are fighting to update the cache, at least one of their
 	// updates will stick.
 	atomic_casPointer((*unsafe.Pointer)(unsafe.Pointer(&s.Cache)), unsafe.Pointer(oldC), unsafe.Pointer(newC))
-
 	return case_, tab
 }
 
 // buildInterfaceSwitchCache constructs an interface switch cache
 // containing all the entries from oldC plus the new entry
 // (typ,case_,tab).
-func buildInterfaceSwitchCache(oldC *abi.InterfaceSwitchCache, typ *_type, case_ int, tab *itab) *abi.InterfaceSwitchCache {
-	oldEntries := unsafe.Slice(&oldC.Entries[0], oldC.Mask+1)
 
+func buildInterfaceSwitchCache(oldC: *abi.InterfaceSwitchCache, typ: *_type, case_: int, tab: *itab): *abi.InterfaceSwitchCache {
+	var oldEntries = unsafe.Slice(&oldC.Entries[0], oldC.Mask+1)
 	// Count the number of entries we need.
-	n := 1
-	for _, e := range oldEntries {
-		if e.Typ != 0 {
+	var n = 1
+	var e: abi.InterfaceSwitchCacheEntry
+	for (_, e = range oldEntries) {
+		if (e.Typ != 0) {
 			n++
 		}
 	}
-
 	// Figure out how big a table we need.
 	// We need at least one more slot than the number of entries
 	// so that we are guaranteed an empty slot (for termination).
-	newN := n * 2                         // make it at most 50% full
+	var newN = n * 2                         // make it at most 50% full
 	newN = 1 << sys.Len64(uint64(newN-1)) // round up to a power of 2
-
 	// Allocate the new table.
-	newSize := unsafe.Sizeof(abi.InterfaceSwitchCache{}) + uintptr(newN-1)*unsafe.Sizeof(abi.InterfaceSwitchCacheEntry{})
-	newC := (*abi.InterfaceSwitchCache)(mallocgc(newSize, nil, true))
+	var newSize = unsafe.Sizeof(abi.InterfaceSwitchCache{}) + uintptr(newN-1)*unsafe.Sizeof(abi.InterfaceSwitchCacheEntry{})
+	var newC = (*abi.InterfaceSwitchCache)(mallocgc(newSize, null, true))
 	newC.Mask = uintptr(newN - 1)
-	newEntries := unsafe.Slice(&newC.Entries[0], newN)
-
+	var newEntries = unsafe.Slice(&newC.Entries[0], newN)
 	// Fill the new table.
-	addEntry := func(typ *_type, case_ int, tab *itab) {
-		h := int(typ.Hash) & (newN - 1)
-		for {
-			if newEntries[h].Typ == 0 {
+	var addEntry = func(typ: *_type, case_: int, tab: *itab) {
+		var h = int(typ.Hash) & (newN - 1)
+		for () {
+			if (newEntries[h].Typ == 0) {
 				newEntries[h].Typ = uintptr(unsafe.Pointer(typ))
 				newEntries[h].Case = case_
 				newEntries[h].Itab = uintptr(unsafe.Pointer(tab))
@@ -664,13 +665,12 @@ func buildInterfaceSwitchCache(oldC *abi.InterfaceSwitchCache, typ *_type, case_
 			h = (h + 1) & (newN - 1)
 		}
 	}
-	for _, e := range oldEntries {
-		if e.Typ != 0 {
+	for (_, e = range oldEntries) {
+		if (e.Typ != 0) {
 			addEntry((*_type)(unsafe.Pointer(e.Typ)), e.Case, (*itab)(unsafe.Pointer(e.Itab)))
 		}
 	}
 	addEntry(typ, case_, tab)
-
 	return newC
 }
 
@@ -688,22 +688,25 @@ var emptyInterfaceSwitchCache = abi.InterfaceSwitchCache{Mask: 0}
 // Do not remove or change the type signature.
 //
 //go:linkname reflect_ifaceE2I reflect.ifaceE2I
-func reflect_ifaceE2I(inter *interfacetype, e eface, dst *iface) {
-	*dst = iface{assertE2I(inter, e._type), e.data}
+
+func reflect_ifaceE2I(inter: *interfacetype, e: Eface, dst: *Iface) {
+	(*dst) = Iface{assertE2I(inter, e._type), e.data}
 }
 
 //go:linkname reflectlite_ifaceE2I internal/reflectlite.ifaceE2I
-func reflectlite_ifaceE2I(inter *interfacetype, e eface, dst *iface) {
-	*dst = iface{assertE2I(inter, e._type), e.data}
+
+func reflectlite_ifaceE2I(inter: *interfacetype, e: Eface, dst: *Iface) {
+	(*dst) = Iface{assertE2I(inter, e._type), e.data}
 }
 
-func iterate_itabs(fn func(*itab)) {
+func iterate_itabs(fn: func(arg0: *itab)) {
 	// Note: only runs during stop the world or with itabLock held,
 	// so no other locks/atomics needed.
-	t := itabTable
-	for i := uintptr(0); i < t.size; i++ {
-		m := *(**itab)(add(unsafe.Pointer(&t.entries), i*gkarch.PtrSize))
-		if m != nil {
+	var t = itabTable
+	var i = uintptr(0)
+	for (; i < t.size; i++) {
+		var m = *(**itab)(add(unsafe.Pointer(&t.entries), i*goarch.PtrSize))
+		if (m != null) {
 			fn(m)
 		}
 	}
@@ -712,19 +715,21 @@ func iterate_itabs(fn func(*itab)) {
 // staticuint64s is used to avoid allocating in convTx for small integer values.
 // staticuint64s[0] == 0, staticuint64s[1] == 1, and so forth.
 // It is defined in assembler code so that it is read-only.
-var staticuint64s [256]uint64
+var staticuint64s: [256]uint64
 
 // getStaticuint64s is called by the reflect package to get a pointer
 // to the read-only array.
 //
 //go:linkname getStaticuint64s
-func getStaticuint64s() *[256]uint64 {
+
+func getStaticuint64s(): *[256]uint64 {
 	return &staticuint64s
 }
 
 // The linker redirects a reference of a method that it determined
 // unreachable to a reference to this function, so it will throw if
 // ever called.
+
 func unreachableMethod() {
-	throw("unreachable method called. linker bug?")
+	throwRuntime("unreachable method called. linker bug?")
 }

@@ -7,10 +7,8 @@
 
 package runtime
 
-import (
-	"internal/gkarch"
-	"unsafe"
-)
+import goarch from "internal/goarch"
+import unsafe from "unsafe"
 
 const cgoWriteBarrierFail = "unpinned Gecko pointer stored into non-Gecko memory"
 
@@ -22,49 +20,56 @@ const cgoWriteBarrierFail = "unpinned Gecko pointer stored into non-Gecko memory
 //
 //go:nosplit
 //go:nowritebarrier
-func cgoCheckPtrWrite(dst *unsafe.Pointer, src unsafe.Pointer) {
-	if !mainStarted {
+
+func cgoCheckPtrWrite(dst: *unsafe.Pointer, src: unsafe.Pointer) {
+	if (!mainStarted) {
 		// Something early in startup hates this function.
 		// Don't start doing any actual checking until the
 		// runtime has set itself up.
 		return
 	}
-	if !cgoIsGoPointer(src) {
+	if (!cgoIsGoPointer(src)) {
 		return
 	}
-	if cgoIsGoPointer(unsafe.Pointer(dst)) {
+	if (cgoIsGoPointer(unsafe.Pointer(dst))) {
 		return
 	}
-
 	// If we are running on the system stack then dst might be an
 	// address on the stack, which is OK.
-	gp := getg()
-	if gp == gp.m.g0 || gp == gp.m.gsignal {
+	var gp = getg()
+	if (gp == gp.m.g0 || gp == gp.m.gsignal) {
 		return
 	}
-
 	// Allocating memory can write to various mfixalloc structs
 	// that look like they are non-Gecko memory.
-	if gp.m.mallocing != 0 {
+	if (gp.m.mallocing != 0) {
 		return
 	}
-
 	// If the object is pinned, it's safe to store it in C memory. The GC
 	// ensures it will not be moved or freed.
-	if isPinned(src) {
+	if (isPinned(src)) {
 		return
 	}
-
 	// It's OK if writing to memory allocated by persistentalloc.
 	// Do this check last because it is more expensive and rarely true.
 	// If it is false the expense doesn't matter since we are crashing.
-	if inPersistentAlloc(uintptr(unsafe.Pointer(dst))) {
+	if (inPersistentAlloc(uintptr(unsafe.Pointer(dst)))) {
 		return
 	}
-
 	systemstack(func() {
-		println("write of unpinned Gecko pointer", hex(uintptr(src)), "to non-Gecko memory", hex(uintptr(unsafe.Pointer(dst))))
-		throw(cgoWriteBarrierFail)
+		// Migration note: print builtin replaced by the runtime
+		// printlock/print* sequence (see cgocall.gk).
+		printlock()
+		printstring("write of unpinned Gecko pointer")
+		printsp()
+		printhex(uint64(uintptr(src)))
+		printsp()
+		printstring("to non-Gecko memory")
+		printsp()
+		printhex(uint64(uintptr(unsafe.Pointer(dst))))
+		printnl()
+		printunlock()
+		throwRuntime(cgoWriteBarrierFail)
 	})
 }
 
@@ -76,7 +81,8 @@ func cgoCheckPtrWrite(dst *unsafe.Pointer, src unsafe.Pointer) {
 //
 //go:nosplit
 //go:nowritebarrier
-func cgoCheckMemmove(typ *_type, dst, src unsafe.Pointer) {
+
+func cgoCheckMemmove(typ: *_type, dst: unsafe.Pointer, src: unsafe.Pointer) {
 	cgoCheckMemmove2(typ, dst, src, 0, typ.Size_)
 }
 
@@ -88,14 +94,15 @@ func cgoCheckMemmove(typ *_type, dst, src unsafe.Pointer) {
 //
 //go:nosplit
 //go:nowritebarrier
-func cgoCheckMemmove2(typ *_type, dst, src unsafe.Pointer, off, size uintptr) {
-	if !typ.Pointers() {
+
+func cgoCheckMemmove2(typ: *_type, dst: unsafe.Pointer, src: unsafe.Pointer, off: uintptr, size: uintptr) {
+	if (!typ.Pointers()) {
 		return
 	}
-	if !cgoIsGoPointer(src) {
+	if (!cgoIsGoPointer(src)) {
 		return
 	}
-	if cgoIsGoPointer(dst) {
+	if (cgoIsGoPointer(dst)) {
 		return
 	}
 	cgoCheckTypedBlock(typ, src, off, size)
@@ -109,18 +116,20 @@ func cgoCheckMemmove2(typ *_type, dst, src unsafe.Pointer, off, size uintptr) {
 //
 //go:nosplit
 //go:nowritebarrier
-func cgoCheckSliceCopy(typ *_type, dst, src unsafe.Pointer, n int) {
-	if !typ.Pointers() {
+
+func cgoCheckSliceCopy(typ: *_type, dst: unsafe.Pointer, src: unsafe.Pointer, n: int) {
+	if (!typ.Pointers()) {
 		return
 	}
-	if !cgoIsGoPointer(src) {
+	if (!cgoIsGoPointer(src)) {
 		return
 	}
-	if cgoIsGoPointer(dst) {
+	if (cgoIsGoPointer(dst)) {
 		return
 	}
-	p := src
-	for i := 0; i < n; i++ {
+	var p = src
+	var i = 0
+	for (i = 0; i < n; i++) {
 		cgoCheckTypedBlock(typ, p, 0, typ.Size_)
 		p = add(p, typ.Size_)
 	}
@@ -132,15 +141,16 @@ func cgoCheckSliceCopy(typ *_type, dst, src unsafe.Pointer, n int) {
 //
 //go:nosplit
 //go:nowritebarrier
-func cgoCheckTypedBlock(typ *_type, src unsafe.Pointer, off, size uintptr) {
+
+func cgoCheckTypedBlock(typ: *_type, src: unsafe.Pointer, off: uintptr, size: uintptr) {
 	// Anything past typ.PtrBytes is not a pointer.
-	if typ.PtrBytes <= off {
+	if (typ.PtrBytes <= off) {
 		return
 	}
-	if ptrdataSize := typ.PtrBytes - off; size > ptrdataSize {
+	var ptrdataSize = typ.PtrBytes - off
+	if (size > ptrdataSize) {
 		size = ptrdataSize
 	}
-
 	cgoCheckBits(src, getGCMask(typ), off, size)
 }
 
@@ -150,28 +160,30 @@ func cgoCheckTypedBlock(typ *_type, src unsafe.Pointer, off, size uintptr) {
 //
 //go:nosplit
 //go:nowritebarrier
-func cgoCheckBits(src unsafe.Pointer, gcbits *byte, off, size uintptr) {
-	skipMask := off / gkarch.PtrSize / 8
-	skipBytes := skipMask * gkarch.PtrSize * 8
-	ptrmask := addb(gcbits, skipMask)
+
+func cgoCheckBits(src: unsafe.Pointer, gcbits: *byte, off: uintptr, size: uintptr) {
+	var skipMask = off / goarch.PtrSize / 8
+	var skipBytes = skipMask * goarch.PtrSize * 8
+	var ptrmask = addb(gcbits, skipMask)
 	src = add(src, skipBytes)
 	off -= skipBytes
 	size += off
-	var bits uint32
-	for i := uintptr(0); i < size; i += gkarch.PtrSize {
-		if i&(gkarch.PtrSize*8-1) == 0 {
+	var bits: uint32
+	var i = uintptr(0)
+	for (i = uintptr(0); i < size; i += goarch.PtrSize) {
+		if (i&(goarch.PtrSize*8-1) == 0) {
 			bits = uint32(*ptrmask)
 			ptrmask = addb(ptrmask, 1)
 		} else {
 			bits >>= 1
 		}
-		if off > 0 {
-			off -= gkarch.PtrSize
+		if (off > 0) {
+			off -= goarch.PtrSize
 		} else {
-			if bits&1 != 0 {
-				v := *(*unsafe.Pointer)(add(src, i))
-				if cgoIsGoPointer(v) && !isPinned(v) {
-					throw(cgoWriteBarrierFail)
+			if (bits&1 != 0) {
+				var v = *(*unsafe.Pointer)(add(src, i))
+				if (cgoIsGoPointer(v) && !isPinned(v)) {
+					throwRuntime(cgoWriteBarrierFail)
 				}
 			}
 		}

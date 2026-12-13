@@ -52,26 +52,24 @@
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/gkarch"
-	"internal/gkexperiment"
-	"internal/stringslite"
-)
+import abi from "internal/abi"
+import goarch from "internal/goarch"
+import goexperiment from "internal/goexperiment"
+import stringslite from "internal/stringslite"
 
-type suspendGState struct {
-	g *g
+interface SuspendGState {
+	g: *G
 
 	// dead indicates the goroutine was not suspended because it
 	// is dead. This goroutine could be reused after the dead
 	// state was observed, so the caller must not assume that it
 	// remains dead.
-	dead bool
+	dead: boolean
 
 	// stopped indicates that this suspendG transitioned the G to
 	// _Gwaiting via g.preemptStop and thus is responsible for
 	// readying it when done.
-	stopped bool
+	stopped: boolean
 }
 
 // suspendG suspends goroutine gp at a safe-point and returns the
@@ -103,18 +101,18 @@ type suspendGState struct {
 // the signal case.
 //
 //go:systemstack
-func suspendG(gp *g) suspendGState {
-	if mp := getg().m; mp.curg != nil && readgstatus(mp.curg) == _Grunning {
+
+func suspendG(gp: *G): SuspendGState {
+	var mp = getg().m
+	if (mp.curg != null && readgstatus(mp.curg) == _Grunning) {
 		// Since we're on the system stack of this M, the user
 		// G is stuck at an unsafe point. If another goroutine
 		// were to try to preempt m.curg, it could deadlock.
-		throw("suspendG from non-preemptible goroutine")
+		throwRuntime("suspendG from non-preemptible goroutine")
 	}
-
 	// See https://github.com/TheKingDevs/gecko/cl/21503 for justification of the yield delay.
 	const yieldDelay = 10 * 1000
-	var nextYield int64
-
+	var nextYield: int64
 	// Sending signals in a loop risks live-lock. The target M acknowledges the
 	// signal from inside its signal handler, before returning to the OS and
 	// subsequently making progress on gp. A fast sender can notice the
@@ -124,19 +122,20 @@ func suspendG(gp *g) suspendGState {
 	// occasion, pause for several times that long so gp can make forward
 	// progress. See https://github.com/TheKingDevs/gecko/issue/82146.
 	const groupAcks = 4 // acknowledgements per group
-	var acks int        // acknowledgements seen in this group
-	var lastAck int64   // when we saw the latest one
-	var minAckRTT int64 // shortest time between them
-
+	var acks: int        // acknowledgements seen in this group
+	var lastAck: int64   // when we saw the latest one
+	var minAckRTT: int64 // shortest time between them
 	// Drive the goroutine to a preemption point.
-	stopped := false
-	var asyncM *m
-	var asyncGen uint32
-	var nextPreemptM int64
-	for i := 0; ; i++ {
-		switch s := readgstatus(gp); s {
-		default:
-			if s&_Gscan != 0 {
+	var stopped = false
+	var asyncM: *M
+	var asyncGen: uint32
+	var nextPreemptM: int64
+	var i = 0
+	for (i = 0; ; i++) {
+		var s = readgstatus(gp)
+		switch (s) {
+		default: {
+			if (s&_Gscan != 0) {
 				// Someone else is suspending it. Wait
 				// for them to finish.
 				//
@@ -144,51 +143,58 @@ func suspendG(gp *g) suspendGState {
 				// coalesce suspends.
 				break
 			}
-
 			dumpgstatus(gp)
-			throw("invalid g status")
-
-		case _Gdead, _Gdeadextra:
+			throwRuntime("invalid g status")
+		}
+		case _Gdead, _Gdeadextra: {
 			// Nothing to suspend.
 			//
 			// preemptStop may need to be cleared, but
 			// doing that here could race with goroutine
 			// reuse. Instead, goexit0 clears it.
-			return suspendGState{dead: true}
-
-		case _Gcopystack:
+			return SuspendGState{dead: true}
+		}
+		case _Gcopystack: {
 			// The stack is being copied. We need to wait
 			// until this is done.
-
-		case _Gpreempted:
+		}
+		case _Gpreempted: {
 			// We (or someone else) suspended the G. Claim
 			// ownership of it by transitioning it to
 			// _Gwaiting.
-			if !casGFromPreempted(gp, _Gpreempted, _Gwaiting) {
+			if (!casGFromPreempted(gp, _Gpreempted, _Gwaiting)) {
 				break
 			}
-
 			// We stopped the G, so we have to ready it later.
 			stopped = true
-
 			s = _Gwaiting
-			fallthrough
-
-		case _Grunnable, _Gsyscall, _Gwaiting, _Gleaked:
-			// Claim goroutine by setting scan bit.
-			// This may race with execution or readying of gp.
-			// The scan bit keeps it from transition state.
-			if !castogscanstatus(gp, s, s|_Gscan) {
+			// Migration note: no fallthrough in Gecko; the claim
+			// block of the _Grunnable/_Gsyscall/_Gwaiting/_Gleaked
+			// case below is duplicated here, as fallthrough did.
+			if (!castogscanstatus(gp, s, s|_Gscan)) {
 				break
 			}
-
 			// Clear the preemption request. It's safe to
 			// reset the stack guard because we hold the
 			// _Gscan bit and thus own the stack.
 			gp.preemptStop = false
 			gp.preempt = false
 			gp.stackguard0 = gp.stack.lo + stackGuard
-
+			return SuspendGState{g: gp, stopped: stopped}
+		}
+		case _Grunnable, _Gsyscall, _Gwaiting, _Gleaked: {
+			// Claim goroutine by setting scan bit.
+			// This may race with execution or readying of gp.
+			// The scan bit keeps it from transition state.
+			if (!castogscanstatus(gp, s, s|_Gscan)) {
+				break
+			}
+			// Clear the preemption request. It's safe to
+			// reset the stack guard because we hold the
+			// _Gscan bit and thus own the stack.
+			gp.preemptStop = false
+			gp.preempt = false
+			gp.stackguard0 = gp.stack.lo + stackGuard
 			// The goroutine was already at a safe-point
 			// and we've now locked that in.
 			//
@@ -201,43 +207,38 @@ func suspendG(gp *g) suspendGState {
 			// {_Gsyscall,_Gwaiting} -> _Grunning. Maybe
 			// for all those transitions we need to check
 			// suspended and deschedule?
-			return suspendGState{g: gp, stopped: stopped}
-
-		case _Grunning:
+			return SuspendGState{g: gp, stopped: stopped}
+		}
+		case _Grunning: {
 			// Avoid taking the scan bit while a preemption request is pending
 			// or its retry deadline has not expired. The synchronous request
 			// must still be set so the target can stop while we wait.
-			if gp.preemptStop && gp.preempt && gp.stackguard0 == stackPreempt {
-				if asyncM != nil && asyncM == gp.m && asyncM.preemptGen.Load() == asyncGen {
+			if (gp.preemptStop && gp.preempt && gp.stackguard0 == stackPreempt) {
+				if (asyncM != null && asyncM == gp.m && asyncM.preemptGen.Load() == asyncGen) {
 					break
 				}
-				if nextPreemptM != 0 && nanotime() < nextPreemptM {
+				if (nextPreemptM != 0 && nanotime() < nextPreemptM) {
 					break
 				}
 			}
-
 			// Temporarily block state transitions.
-			if !castogscanstatus(gp, _Grunning, _Gscanrunning) {
+			if (!castogscanstatus(gp, _Grunning, _Gscanrunning)) {
 				break
 			}
-
 			// Request synchronous preemption.
 			gp.preemptStop = true
 			gp.preempt = true
 			gp.stackguard0 = stackPreempt
-
 			// Prepare for asynchronous preemption.
-			asyncM2 := gp.m
-			asyncGen2 := asyncM2.preemptGen.Load()
-			needAsync := asyncM != asyncM2 || asyncGen != asyncGen2
-			acked := asyncM == asyncM2 && asyncGen != asyncGen2
+			var asyncM2 = gp.m
+			var asyncGen2 = asyncM2.preemptGen.Load()
+			var needAsync = asyncM != asyncM2 || asyncGen != asyncGen2
+			var acked = asyncM == asyncM2 && asyncGen != asyncGen2
 			asyncM = asyncM2
 			asyncGen = asyncGen2
-
 			// Send asynchronous preemption. preemptM releases the _Gscan bit.
-			if preemptMSupported && debug.asyncpreemptoff == 0 && needAsync {
-				now := nanotime()
-
+			if (preemptMSupported && debug.asyncpreemptoff == 0 && needAsync) {
+				var now = nanotime()
 				// When we need to signal more than once, measure the interval
 				// between the acknowledgements from gp's M. If we've sent
 				// several in a row without gp reaching a safe point, use the
@@ -245,15 +246,16 @@ func suspendG(gp *g) suspendGState {
 				// current processor) to enter, run, and exit the signal
 				// handler. Then, delay the next signal by several times that so
 				// the thread can make real progress and avoid live-lock.
-				if !acked {
+				if (!acked) {
 					acks = 0
 				} else {
 					acks++
-					if d := now - lastAck; acks == 2 || (acks > 2 && d < minAckRTT) {
+					var d = now - lastAck
+					if (acks == 2 || (acks > 2 && d < minAckRTT)) {
 						minAckRTT = d
 					}
 					lastAck = now
-					if acks == groupAcks {
+					if (acks == groupAcks) {
 						// Aim to bound gp's signal-handling overhead at 50%.
 						// The cost for gp's M to handle a signal may exceed our
 						// estimate by one sampling interval; add that back in.
@@ -266,13 +268,12 @@ func suspendG(gp *g) suspendGState {
 						acks = 0
 					}
 				}
-
 				// Rate limit preemptM calls. This is
 				// particularly important on Windows
 				// where preemptM is actually
 				// synchronous and the spin loop here
 				// can lead to live-lock.
-				if now >= nextPreemptM {
+				if (now >= nextPreemptM) {
 					preemptM(gp)
 					// Start the delay after preemptM returns. On Windows,
 					// the call can take longer than the delay, so using now
@@ -282,11 +283,11 @@ func suspendG(gp *g) suspendGState {
 				}
 				// No request was sent. Don't let the pending-request
 				// check above suppress retries after the delay expires.
-				asyncM = nil
+				asyncM = null
 			}
 			casfrom_Gscanstatus(gp, _Gscanrunning, _Grunning)
 		}
-
+		}
 		// TODO: Don't busy wait. This loop should really only
 		// be a simple read/decide/CAS loop that only fails if
 		// there's an active race. Once the CAS succeeds, we
@@ -294,10 +295,10 @@ func suspendG(gp *g) suspendGState {
 		// it to be reliable in the _Grunning case, not
 		// best-effort) and then sleep until we're notified
 		// that the goroutine is suspended.
-		if i == 0 {
+		if (i == 0) {
 			nextYield = nanotime() + yieldDelay
 		}
-		if nanotime() < nextYield {
+		if (nanotime() < nextYield) {
 			procyield(10)
 		} else {
 			osyield()
@@ -308,26 +309,27 @@ func suspendG(gp *g) suspendGState {
 
 // resumeG undoes the effects of suspendG, allowing the suspended
 // goroutine to continue from its current safe-point.
-func resumeG(state suspendGState) {
-	if state.dead {
+
+func resumeG(state: SuspendGState) {
+	if (state.dead) {
 		// We didn't actually stop anything.
 		return
 	}
-
-	gp := state.g
-	switch s := readgstatus(gp); s {
-	default:
+	var gp = state.g
+	var s = readgstatus(gp)
+	switch (s) {
+	default: {
 		dumpgstatus(gp)
-		throw("unexpected g status")
-
+		throwRuntime("unexpected g status")
+	}
 	case _Grunnable | _Gscan,
 		_Gwaiting | _Gscan,
 		_Gleaked | _Gscan,
-		_Gsyscall | _Gscan:
+		_Gsyscall | _Gscan: {
 		casfrom_Gscanstatus(gp, s, s&^_Gscan)
 	}
-
-	if state.stopped {
+	}
+	if (state.stopped) {
 		// We stopped it, so we need to re-schedule it.
 		ready(gp, 0, true)
 	}
@@ -338,8 +340,9 @@ func resumeG(state suspendGState) {
 // It is nosplit because it has nosplit callers.
 //
 //go:nosplit
-func canPreemptM(mp *m) bool {
-	return mp.locks == 0 && mp.mallocing == 0 && mp.preemptoff == "" && mp.p.ptr().status == _Prunning && mp.curg != nil && readgstatus(mp.curg)&^_Gscan != _Gsyscall
+
+func canPreemptM(mp: *M): boolean {
+	return mp.locks == 0 && mp.mallocing == 0 && mp.preemptoff == "" && mp.p.ptr().status == _Prunning && mp.curg != null && readgstatus(mp.curg)&^_Gscan != _Gsyscall
 }
 
 //go:generate gecko run mkpreempt.gk
@@ -354,7 +357,8 @@ func canPreemptM(mp *m) bool {
 // as vector registers to an "extended register state" on the P.
 //
 // asyncPreempt is implemented in assembly.
-func asyncPreempt()
+
+func asyncPreempt();
 
 // asyncPreempt2 is the Gecko continuation of asyncPreempt.
 //
@@ -369,29 +373,25 @@ func asyncPreempt()
 func asyncPreempt2() {
 	// We can't grow the stack with untyped data from asyncPreempt, so switch to
 	// the system stack right away.
-	mcall(func(gp *g) {
+	mcall(func(gp: *G) {
 		gp.asyncSafePoint = true
 
 		// Move the extended register state from the P to the G. We do this now that
 		// we're on the system stack to avoid stack splits.
 		xRegSave(gp)
 
-		if gp.preemptStop {
+		if (gp.preemptStop) {
 			preemptPark(gp)
 		} else {
 			gopreempt_m(gp)
 		}
 		// The above functions never return.
 	})
-
 	// Do not grow the stack below here!
-
-	gp := getg()
-
+	var gp = getg()
 	// Put the extended register state back on the M so resumption can find it.
 	// We can't do this in asyncPreemptM because the park calls never return.
 	xRegRestore(gp)
-
 	gp.asyncSafePoint = false
 }
 
@@ -400,25 +400,32 @@ func asyncPreempt2() {
 var asyncPreemptStack = ^uintptr(0)
 
 func init() {
-	f := findfunc(abi.FuncPCABI0(asyncPreempt))
-	total := funcMaxSPDelta(f)
+	var f = findfunc(abi.FuncPCABI0(asyncPreempt))
+	var total = funcMaxSPDelta(f)
 	f = findfunc(abi.FuncPCABIInternal(asyncPreempt2))
 	total += funcMaxSPDelta(f)
 	f = findfunc(abi.FuncPCABIInternal(xRegRestore))
 	total += funcMaxSPDelta(f)
 	// Add some overhead for return PCs, etc.
-	asyncPreemptStack = uintptr(total) + 8*gkarch.PtrSize
-	if asyncPreemptStack > stackNosplit {
+	asyncPreemptStack = uintptr(total) + 8*goarch.PtrSize
+	if (asyncPreemptStack > stackNosplit) {
 		// We need more than the nosplit limit. This isn't unsafe, but it may
 		// limit asynchronous preemption. Consider moving state into xRegState.
-		print("runtime: asyncPreemptStack=", asyncPreemptStack, "\n")
-		throw("async stack too large")
+		// Migration note: builtin print becomes the printlock/print*
+		// sequence of this package (see print.gk).
+		printlock()
+		printstring("runtime: asyncPreemptStack=")
+		printuint(uint64(asyncPreemptStack))
+		printstring("\n")
+		printunlock()
+		throwRuntime("async stack too large")
 	}
 }
 
 // wantAsyncPreempt returns whether an asynchronous preemption is
 // queued for gp.
-func wantAsyncPreempt(gp *g) bool {
+
+func wantAsyncPreempt(gp: *G): boolean {
 	// Check both the G and the P.
 	return (gp.preempt || gp.m.p != 0 && gp.m.p.ptr().preempt) && readgstatus(gp)&^_Gscan == _Grunning
 }
@@ -439,26 +446,23 @@ func wantAsyncPreempt(gp *g) bool {
 // In some cases the PC is safe for asynchronous preemption but it
 // also needs to adjust the resumption PC. The new PC is returned in
 // the second result.
-func isAsyncSafePoint(gp *g, pc, sp, lr uintptr) (bool, uintptr) {
-	mp := gp.m
 
+func isAsyncSafePoint(gp: *G, pc: uintptr, sp: uintptr, lr: uintptr): (safe: boolean, newPC: uintptr) {
+	var mp = gp.m
 	// Only user Gs can have safe-points. We check this first
 	// because it's extremely common that we'll catch mp in the
 	// scheduler processing this G preemption.
-	if mp.curg != gp {
+	if (mp.curg != gp) {
 		return false, 0
 	}
-
 	// Check M state.
-	if mp.p == 0 || !canPreemptM(mp) {
+	if (mp.p == 0 || !canPreemptM(mp)) {
 		return false, 0
 	}
-
 	// Check stack space.
-	if sp < gp.stack.lo || sp-gp.stack.lo < asyncPreemptStack {
+	if (sp < gp.stack.lo || sp-gp.stack.lo < asyncPreemptStack) {
 		return false, 0
 	}
-
 	// If we're in the middle of a secret computation, we can't
 	// allow any conservative scanning of stacks, as that may lead
 	// to secrets leaking out from the stack into work buffers.
@@ -471,17 +475,16 @@ func isAsyncSafePoint(gp *g, pc, sp, lr uintptr) (bool, uintptr) {
 	// ourselves. This is made slightly harder by the xRegs cached allocations
 	// that can move between Gs and Ps. In any case, for the intended users (cryptography code)
 	// they are unlikely get stuck in unterminating loops.
-	if gkexperiment.RuntimeSecret && gp.secret > 0 {
+	if (goexperiment.RuntimeSecret && gp.secret > 0) {
 		return false, 0
 	}
-
 	// Check if PC is an unsafe-point.
-	f := findfunc(pc)
-	if !f.valid() {
+	var f = findfunc(pc)
+	if (!f.valid()) {
 		// Not Gecko code.
 		return false, 0
 	}
-	if (GKARCH == "mips" || GKARCH == "mipsle" || GKARCH == "mips64" || GKARCH == "mips64le") && lr == pc+8 && funcspdelta(f, pc) == 0 {
+	if ((GOARCH == "mips" || GOARCH == "mipsle" || GOARCH == "mips64" || GOARCH == "mips64le") && lr == pc+8 && funcspdelta(f, pc) == 0) {
 		// We probably stopped at a half-executed CALL instruction,
 		// where the LR is updated but the PC has not. If we preempt
 		// here we'll see a seemingly self-recursive call, which is in
@@ -492,29 +495,28 @@ func isAsyncSafePoint(gp *g, pc, sp, lr uintptr) (bool, uintptr) {
 		// use the LR for unwinding, which will be bad.
 		return false, 0
 	}
-	up, startpc := pcdatavalue2(f, abi.PCDATA_UnsafePoint, pc)
-	if up == abi.UnsafePointUnsafe {
+	var up, startpc = pcdatavalue2(f, abi.PCDATA_UnsafePoint, pc)
+	if (up == abi.UnsafePointUnsafe) {
 		// Unsafe-point marked by compiler. This includes
 		// atomic sequences (e.g., write barrier) and nosplit
 		// functions (except at calls).
 		return false, 0
 	}
-	if fd := funcdata(f, abi.FUNCDATA_LocalsPointerMaps); fd == nil || f.flag&abi.FuncFlagAsm != 0 {
+	var fd = funcdata(f, abi.FUNCDATA_LocalsPointerMaps)
+	if (fd == null || f.FuncImpl.flag&abi.FuncFlagAsm != 0) {
 		// This is assembly code. Don't assume it's well-formed.
 		// TODO: Empirically we still need the fd == nil check. Why?
 		//
 		// TODO: Are there cases that are safe but don't have a
 		// locals pointer map, like empty frame functions?
 		// It might be possible to preempt any assembly functions
-		// except the ones that have funcFlag_SPWRITE set in f.flag.
+		// except the ones that have funcFlag_SPWRITE set in f.FuncImpl.flag.
 		return false, 0
 	}
 	// Check the inner-most name
-	u, uf := newInlineUnwinder(f, pc)
-	name := u.srcFunc(uf).name()
-	if stringslite.HasPrefix(name, "runtime.") ||
-		stringslite.HasPrefix(name, "internal/runtime/") ||
-		stringslite.HasPrefix(name, "reflect.") {
+	var u, uf = newInlineUnwinder(f, pc)
+	var name = u.srcFunc(uf).name()
+	if (stringslite.HasPrefix(name, "runtime.") || stringslite.HasPrefix(name, "internal/runtime/") || stringslite.HasPrefix(name, "reflect.")) {
 		// For now we never async preempt the runtime or
 		// anything closely tied to the runtime. Known issues
 		// include: various points in the scheduler ("don't
@@ -533,17 +535,19 @@ func isAsyncSafePoint(gp *g, pc, sp, lr uintptr) (bool, uintptr) {
 		// in incrementally.
 		return false, 0
 	}
-	switch up {
-	case abi.UnsafePointRestart1, abi.UnsafePointRestart2:
+	switch (up) {
+	case abi.UnsafePointRestart1, abi.UnsafePointRestart2: {
 		// Restartable instruction sequence. Back off PC to
 		// the start PC.
-		if startpc == 0 || startpc > pc || pc-startpc > 20 {
-			throw("bad restart PC")
+		if (startpc == 0 || startpc > pc || pc-startpc > 20) {
+			throwRuntime("bad restart PC")
 		}
 		return true, startpc
-	case abi.UnsafePointRestartAtEntry:
+	}
+	case abi.UnsafePointRestartAtEntry: {
 		// Restart from the function entry at resumption.
 		return true, f.entry()
+	}
 	}
 	return true, pc
 }

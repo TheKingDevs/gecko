@@ -6,15 +6,14 @@
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/gkarch"
-	"internal/runtime/atomic"
-	"unsafe"
-)
+import abi from "internal/abi"
+import goarch from "internal/goarch"
+import atomic from "internal/runtime/atomic"
+import unsafe from "unsafe"
 
 //go:linkname maps_typeString internal/runtime/maps.typeString
-func maps_typeString(typ *abi.Type) string {
+
+func maps_typeString(typ: *abi.Type): string {
 	return toRType(typ).string()
 }
 
@@ -24,36 +23,41 @@ type textOff = abi.TextOff
 
 type _type = abi.Type
 
-// rtype is a wrapper that allows us to define additional methods.
-type rtype struct {
-	*abi.Type // embedding is okay here (unlike reflect) because none of this is public
+// Rtype is a wrapper that allows us to define additional methods.
+// Migration note: the embedded *abi.Type becomes the explicit Type
+// field (same layout); promoted accesses below use t.Type explicitly.
+
+interface Rtype {
+	Type: *abi.Type // embedding is okay here (unlike reflect) because none of this is public
 }
 
-func (t rtype) string() string {
-	s := t.nameOff(t.Str).Name()
-	if t.TFlag&abi.TFlagExtraStar != 0 {
+func (t: Rtype) string(): string {
+	var s = t.nameOff(t.Type.Str).Name()
+	if (t.Type.TFlag&abi.TFlagExtraStar != 0) {
 		return s[1:]
 	}
 	return s
 }
 
-func (t rtype) uncommon() *uncommontype {
-	return t.Uncommon()
+func (t: Rtype) uncommon(): *uncommontype {
+	return t.Type.Uncommon()
 }
 
-func (t rtype) name() string {
-	if t.TFlag&abi.TFlagNamed == 0 {
+func (t: Rtype) name(): string {
+	if (t.Type.TFlag&abi.TFlagNamed == 0) {
 		return ""
 	}
-	s := t.string()
-	i := len(s) - 1
-	sqBrackets := 0
-	for i >= 0 && (s[i] != '.' || sqBrackets != 0) {
-		switch s[i] {
-		case ']':
+	var s = t.string()
+	var i = len(s) - 1
+	var sqBrackets = 0
+	for (i >= 0 && (s[i] != '.' || sqBrackets != 0)) {
+		switch (s[i]) {
+		case ']': {
 			sqBrackets++
-		case '[':
+		}
+		case '[': {
 			sqBrackets--
+		}
 		}
 		i--
 	}
@@ -64,17 +68,21 @@ func (t rtype) name() string {
 // available. This is not the same as the reflect package's PkgPath
 // method, in that it returns the package path for struct and interface
 // types, not just named types.
-func (t rtype) pkgpath() string {
-	if u := t.uncommon(); u != nil {
+
+func (t: Rtype) pkgpath(): string {
+	var u = t.uncommon()
+	if (u != null) {
 		return t.nameOff(u.PkgPath).Name()
 	}
-	switch t.Kind() {
-	case abi.Struct:
-		st := (*structtype)(unsafe.Pointer(t.Type))
+	switch (t.Type.Kind()) {
+	case abi.Struct: {
+		var st = (*structtype)(unsafe.Pointer(t.Type))
 		return st.PkgPath.Name()
-	case abi.Interface:
-		it := (*interfacetype)(unsafe.Pointer(t.Type))
+	}
+	case abi.Interface: {
+		var it = (*interfacetype)(unsafe.Pointer(t.Type))
 		return it.PkgPath.Name()
+	}
 	}
 	return ""
 }
@@ -84,8 +92,9 @@ func (t rtype) pkgpath() string {
 // nosplit because it is used during write barriers and must not be preempted.
 //
 //go:nosplit
-func getGCMask(t *_type) *byte {
-	if t.TFlag&abi.TFlagGCMaskOnDemand != 0 {
+
+func getGCMask(t: *_type): *byte {
+	if (t.TFlag&abi.TFlagGCMaskOnDemand != 0) {
 		// Split the rest into getGCMaskOnDemand so getGCMask itself is inlineable.
 		return getGCMaskOnDemand(t)
 	}
@@ -94,82 +103,85 @@ func getGCMask(t *_type) *byte {
 
 // inProgress is a byte whose address is a sentinel indicating that
 // some thread is currently building the GC bitmask for a type.
-var inProgress byte
+var inProgress: byte
 
 // nosplit because it is used during write barriers and must not be preempted.
 //
 //go:nosplit
-func getGCMaskOnDemand(t *_type) *byte {
+
+func getGCMaskOnDemand(t: *_type): *byte {
 	// For large types, GCData doesn't point directly to a bitmask.
 	// Instead it points to a pointer to a bitmask, and the runtime
 	// is responsible for (on first use) creating the bitmask and
 	// storing a pointer to it in that slot.
 	// TODO: we could use &t.GCData as the slot, but types are
 	// in read-only memory currently.
-	addr := unsafe.Pointer(t.GCData)
-
-	if GKOS == "aix" {
+	var addr = unsafe.Pointer(t.GCData)
+	if (GOOS == "aix") {
 		addr = add(addr, firstmoduledata.data-aixStaticDataBase)
 	}
-
-	for {
-		p := (*byte)(atomic.Loadp(addr))
-		switch p {
-		default: // Already built.
+	for () {
+		var p = (*byte)(atomic.Loadp(addr))
+		switch (p) {
+		default: {
+			// Already built.
 			return p
-		case &inProgress: // Someone else is currently building it.
+		}
+		case &inProgress: {
+			// Someone else is currently building it.
 			// Just wait until the builder is done.
 			// We can't block here, so spinning while having
 			// the OS thread yield is about the best we can do.
 			osyield()
 			continue
-		case nil: // Not built yet.
+		}
+		case null: {
+			// Not built yet.
 			// Attempt to get exclusive access to build it.
-			if !atomic.Casp1((*unsafe.Pointer)(addr), nil, unsafe.Pointer(&inProgress)) {
+			if (!atomic.Casp1((*unsafe.Pointer)(addr), null, unsafe.Pointer(&inProgress))) {
 				continue
 			}
-
 			// Build gcmask for this type.
-			bytes := gkarch.PtrSize * divRoundUp(t.PtrBytes/gkarch.PtrSize, 8*gkarch.PtrSize)
-			p = (*byte)(persistentalloc(bytes, gkarch.PtrSize, &memstats.other_sys))
+			var bytes = goarch.PtrSize * divRoundUp(t.PtrBytes/goarch.PtrSize, 8*goarch.PtrSize)
+			p = (*byte)(persistentalloc(bytes, goarch.PtrSize, &memstats.other_sys))
 			systemstack(func() {
-				buildGCMask(t, bitCursor{ptr: p, n: 0})
+				buildGCMask(t, BitCursor{ptr: p, n: 0})
 			})
-
 			// Store the newly-built gcmask for future callers.
 			atomic.StorepNoWB(addr, unsafe.Pointer(p))
 			return p
+		}
 		}
 	}
 }
 
 // A bitCursor is a simple cursor to memory to which we
 // can write a set of bits.
-type bitCursor struct {
-	ptr *byte   // base of region
-	n   uintptr // cursor points to bit n of region
+
+interface BitCursor {
+	ptr: *byte   // base of region
+	n:   uintptr // cursor points to bit n of region
 }
 
 // Write to b cnt bits starting at bit 0 of data.
 // Requires cnt>0.
-func (b bitCursor) write(data *byte, cnt uintptr) {
-	// Starting byte for writing.
-	p := addb(b.ptr, b.n/8)
 
+func (b: BitCursor) write(data: *byte, cnt: uintptr) {
+	// Starting byte for writing.
+	var p = addb(b.ptr, b.n/8)
 	// Note: if we're starting halfway through a byte, we load the
 	// existing lower bits so we don't clobber them.
-	n := b.n % 8                    // # of valid bits in buf
-	buf := uintptr(*p) & (1<<n - 1) // buffered bits to start
-
+	var n = b.n % 8                    // # of valid bits in buf
+	var buf = uintptr(*p) & (1<<n - 1) // buffered bits to start
 	// Work 8 bits at a time.
-	for cnt > 8 {
+	for (cnt > 8) {
 		// Read 8 more bits, now buf has 8-15 valid bits in it.
 		buf |= uintptr(*data) << n
 		n += 8
 		data = addb(data, 1)
 		cnt -= 8
 		// Write 8 of the buffered bits out.
-		*p = byte(buf)
+		(*p) = byte(buf)
 		buf >>= 8
 		n -= 8
 		p = addb(p, 1)
@@ -177,83 +189,93 @@ func (b bitCursor) write(data *byte, cnt uintptr) {
 	// Read remaining bits.
 	buf |= (uintptr(*data) & (1<<cnt - 1)) << n
 	n += cnt
-
 	// Flush remaining bits.
-	if n > 8 {
-		*p = byte(buf)
+	if (n > 8) {
+		(*p) = byte(buf)
 		buf >>= 8
 		n -= 8
 		p = addb(p, 1)
 	}
-	*p &^= 1<<n - 1
-	*p |= byte(buf)
+	(*p) &^= 1<<n - 1
+	(*p) |= byte(buf)
 }
 
-func (b bitCursor) offset(cnt uintptr) bitCursor {
-	return bitCursor{ptr: b.ptr, n: b.n + cnt}
+func (b: BitCursor) offset(cnt: uintptr): BitCursor {
+	return BitCursor{ptr: b.ptr, n: b.n + cnt}
 }
 
 // buildGCMask writes the ptr/nonptr bitmap for t to dst.
 // t must have a pointer.
-func buildGCMask(t *_type, dst bitCursor) {
+
+func buildGCMask(t: *_type, dst: BitCursor) {
 	// Note: we want to avoid a situation where buildGCMask gets into a
 	// very deep recursion, because M stacks are fixed size and pretty small
 	// (16KB). We do that by ensuring that any recursive
 	// call operates on a type at most half the size of its parent.
 	// Thus, the recursive chain can be at most 64 calls deep (on a
 	// 64-bit machine).
-	// Recursion is avoided by using a "tail call" (jumping to the
-	// "top" label) for any recursive call with a large subtype.
-top:
-	if t.PtrBytes == 0 {
-		throw("pointerless type")
-	}
-	if t.TFlag&abi.TFlagGCMaskOnDemand == 0 {
-		// copy t.GCData to dst
-		dst.write(t.GCData, t.PtrBytes/gkarch.PtrSize)
+	// Recursion is avoided by using a "tail call" (looping back to
+	// the top) for any recursive call with a large subtype.
+	// Migration note: the top label/goto tail call becomes this
+	// loop; continue restarts with the large subtype, and the return
+	// after the switch ends the normal path.
+	for () {
+		if (t.PtrBytes == 0) {
+			throwRuntime("pointerless type")
+		}
+		if (t.TFlag&abi.TFlagGCMaskOnDemand == 0) {
+			// copy t.GCData to dst
+			dst.write(t.GCData, t.PtrBytes/goarch.PtrSize)
+			return
+		}
+		// The above case should handle all kinds except
+		// possibly arrays and structs.
+		switch (t.Kind()) {
+		case abi.Array: {
+			var a = t.ArrayType()
+			if (a.Len == 1) {
+				// Avoid recursive call for element type that
+				// isn't smaller than the parent type.
+				t = a.Elem
+				continue
+			}
+			var e = a.Elem
+			var i = uintptr(0)
+			for (; i < a.Len; i++) {
+				buildGCMask(e, dst)
+				dst = dst.offset(e.Size_ / goarch.PtrSize)
+			}
+		}
+		case abi.Struct: {
+			var s = t.StructType()
+			var bigField: abi.StructField
+			var f: abi.StructField
+			for (_, f = range s.Fields) {
+				var ft = f.Typ
+				if (!ft.Pointers()) {
+					continue
+				}
+				if (ft.Size_ > t.Size_/2) {
+					// Avoid recursive call for field type that
+					// is larger than half of the parent type.
+					// There can be only one.
+					bigField = f
+					continue
+				}
+				buildGCMask(ft, dst.offset(f.Offset/goarch.PtrSize))
+			}
+			if (bigField.Typ != null) {
+				// Note: this case causes bits to be written out of order.
+				t = bigField.Typ
+				dst = dst.offset(bigField.Offset / goarch.PtrSize)
+				continue
+			}
+		}
+		default: {
+			throwRuntime("unexpected kind")
+		}
+		}
 		return
-	}
-	// The above case should handle all kinds except
-	// possibly arrays and structs.
-	switch t.Kind() {
-	case abi.Array:
-		a := t.ArrayType()
-		if a.Len == 1 {
-			// Avoid recursive call for element type that
-			// isn't smaller than the parent type.
-			t = a.Elem
-			goto top
-		}
-		e := a.Elem
-		for i := uintptr(0); i < a.Len; i++ {
-			buildGCMask(e, dst)
-			dst = dst.offset(e.Size_ / gkarch.PtrSize)
-		}
-	case abi.Struct:
-		s := t.StructType()
-		var bigField abi.StructField
-		for _, f := range s.Fields {
-			ft := f.Typ
-			if !ft.Pointers() {
-				continue
-			}
-			if ft.Size_ > t.Size_/2 {
-				// Avoid recursive call for field type that
-				// is larger than half of the parent type.
-				// There can be only one.
-				bigField = f
-				continue
-			}
-			buildGCMask(ft, dst.offset(f.Offset/gkarch.PtrSize))
-		}
-		if bigField.Typ != nil {
-			// Note: this case causes bits to be written out of order.
-			t = bigField.Typ
-			dst = dst.offset(bigField.Offset / gkarch.PtrSize)
-			goto top
-		}
-	default:
-		throw("unexpected kind")
 	}
 }
 
@@ -270,132 +292,232 @@ top:
 // do not overlap with any compile-time module offsets.
 //
 // Entries are created by reflect.addReflectOff.
-var reflectOffs struct {
-	lock mutex
-	next int32
-	m    map[int32]unsafe.Pointer
-	minv map[unsafe.Pointer]int32
+// Migration note: the anonymous struct type of reflectOffs has no
+// Gecko spelling, so it becomes the named shape ReflectOffs with
+// identical field order and types.
+
+interface ReflectOffs {
+	lock: Mutex
+	next: int32
+	m: map[int32]unsafe.Pointer
+	minv: map[unsafe.Pointer]int32
 }
+
+var reflectOffs: ReflectOffs
 
 func reflectOffsLock() {
 	lock(&reflectOffs.lock)
-	if raceenabled {
+	if (raceenabled) {
 		raceacquire(unsafe.Pointer(&reflectOffs.lock))
 	}
 }
 
 func reflectOffsUnlock() {
-	if raceenabled {
+	if (raceenabled) {
 		racerelease(unsafe.Pointer(&reflectOffs.lock))
 	}
 	unlock(&reflectOffs.lock)
 }
 
-func resolveNameOff(ptrInModule unsafe.Pointer, off nameOff) name {
-	if off == 0 {
+func resolveNameOff(ptrInModule: unsafe.Pointer, off: nameOff): name {
+	if (off == 0) {
 		return name{}
 	}
-	base := uintptr(ptrInModule)
-	for md := &firstmoduledata; md != nil; md = md.next {
-		if base >= md.types && base < md.etypes {
-			res := md.types + uintptr(off)
-			if res > md.etypes {
-				println("runtime: nameOff", hex(off), "out of range", hex(md.types), "-", hex(md.etypes))
-				throw("runtime: name offset out of range")
+	var base = uintptr(ptrInModule)
+	var md = &firstmoduledata
+	for (; md != null; md = md.next) {
+		if (base >= md.types && base < md.etypes) {
+			var res = md.types + uintptr(off)
+			if (res > md.etypes) {
+				// Migration note: builtin println expanded to printlock/print*/
+				// printsp/printnl/printunlock (see chan.gk); Hex via printhex.
+				printlock()
+				printstring("runtime: nameOff")
+				printsp()
+				printhex(uint64(off))
+				printsp()
+				printstring("out of range")
+				printsp()
+				printhex(uint64(md.types))
+				printsp()
+				printstring("-")
+				printsp()
+				printhex(uint64(md.etypes))
+				printnl()
+				printunlock()
+				throwRuntime("runtime: name offset out of range")
 			}
 			return name{Bytes: (*byte)(unsafe.Pointer(res))}
 		}
 	}
-
 	// No module found. see if it is a run time name.
 	reflectOffsLock()
-	res, found := reflectOffs.m[int32(off)]
+	var res, found = reflectOffs.m[int32(off)]
 	reflectOffsUnlock()
-	if !found {
-		println("runtime: nameOff", hex(off), "base", hex(base), "not in ranges:")
-		for next := &firstmoduledata; next != nil; next = next.next {
-			println("\ttypes", hex(next.types), "etypes", hex(next.etypes))
+	if (!found) {
+		printlock()
+		printstring("runtime: nameOff")
+		printsp()
+		printhex(uint64(off))
+		printsp()
+		printstring("base")
+		printsp()
+		printhex(uint64(base))
+		printsp()
+		printstring("not in ranges:")
+		printnl()
+		printunlock()
+		var next = &firstmoduledata
+		for (; next != null; next = next.next) {
+			printlock()
+			printstring("\ttypes")
+			printsp()
+			printhex(uint64(next.types))
+			printsp()
+			printstring("etypes")
+			printsp()
+			printhex(uint64(next.etypes))
+			printnl()
+			printunlock()
 		}
-		throw("runtime: name offset base pointer out of range")
+		throwRuntime("runtime: name offset base pointer out of range")
 	}
 	return name{Bytes: (*byte)(res)}
 }
 
-func (t rtype) nameOff(off nameOff) name {
+func (t: Rtype) nameOff(off: nameOff): name {
 	return resolveNameOff(unsafe.Pointer(t.Type), off)
 }
 
-func resolveTypeOff(ptrInModule unsafe.Pointer, off typeOff) *_type {
-	if off == 0 || off == -1 {
+func resolveTypeOff(ptrInModule: unsafe.Pointer, off: typeOff): *_type {
+	if (off == 0 || off == -1) {
 		// -1 is the sentinel value for unreachable code.
 		// See cmd/link/internal/ld/data.gk:relocsym.
-		return nil
+		return null
 	}
-	base := uintptr(ptrInModule)
-	var md *moduledata
-	for next := &firstmoduledata; next != nil; next = next.next {
-		if base >= next.types && base < next.etypes {
+	var base = uintptr(ptrInModule)
+	var md: *Moduledata
+	var next = &firstmoduledata
+	for (; next != null; next = next.next) {
+		if (base >= next.types && base < next.etypes) {
 			md = next
 			break
 		}
 	}
-	if md == nil {
+	if (md == null) {
 		reflectOffsLock()
-		res := reflectOffs.m[int32(off)]
+		var res = reflectOffs.m[int32(off)]
 		reflectOffsUnlock()
-		if res == nil {
-			println("runtime: typeOff", hex(off), "base", hex(base), "not in ranges:")
-			for next := &firstmoduledata; next != nil; next = next.next {
-				println("\ttypes", hex(next.types), "etypes", hex(next.etypes))
+		if (res == null) {
+			printlock()
+			printstring("runtime: typeOff")
+			printsp()
+			printhex(uint64(off))
+			printsp()
+			printstring("base")
+			printsp()
+			printhex(uint64(base))
+			printsp()
+			printstring("not in ranges:")
+			printnl()
+			printunlock()
+			var nextInit = &firstmoduledata
+			for (; nextInit != null; nextInit = nextInit.next) {
+				printlock()
+				printstring("\ttypes")
+				printsp()
+				printhex(uint64(nextInit.types))
+				printsp()
+				printstring("etypes")
+				printsp()
+				printhex(uint64(nextInit.etypes))
+				printnl()
+				printunlock()
 			}
-			throw("runtime: type offset base pointer out of range")
+			throwRuntime("runtime: type offset base pointer out of range")
 		}
 		return (*_type)(res)
 	}
-	res := md.types + uintptr(off)
-	resType := (*_type)(unsafe.Pointer(res))
-	if t := md.typemap[resType]; t != nil {
+	var res = md.types + uintptr(off)
+	var resType = (*_type)(unsafe.Pointer(res))
+	var t = md.typemap[resType]
+	if (t != null) {
 		return t
 	}
-	if res > md.etypes {
-		println("runtime: typeOff", hex(off), "out of range", hex(md.types), "-", hex(md.etypes))
-		throw("runtime: type offset out of range")
+	if (res > md.etypes) {
+		printlock()
+		printstring("runtime: typeOff")
+		printsp()
+		printhex(uint64(off))
+		printsp()
+		printstring("out of range")
+		printsp()
+		printhex(uint64(md.types))
+		printsp()
+		printstring("-")
+		printsp()
+		printhex(uint64(md.etypes))
+		printnl()
+		printunlock()
+		throwRuntime("runtime: type offset out of range")
 	}
 	return resType
 }
 
-func (t rtype) typeOff(off typeOff) *_type {
+func (t: Rtype) typeOff(off: typeOff): *_type {
 	return resolveTypeOff(unsafe.Pointer(t.Type), off)
 }
 
-func (t rtype) textOff(off textOff) unsafe.Pointer {
-	if off == -1 {
+func (t: Rtype) textOff(off: textOff): unsafe.Pointer {
+	if (off == -1) {
 		// -1 is the sentinel value for unreachable code.
 		// See cmd/link/internal/ld/data.gk:relocsym.
 		return unsafe.Pointer(abi.FuncPCABIInternal(unreachableMethod))
 	}
-	base := uintptr(unsafe.Pointer(t.Type))
-	var md *moduledata
-	for next := &firstmoduledata; next != nil; next = next.next {
-		if base >= next.types && base < next.etypes {
+	var base = uintptr(unsafe.Pointer(t.Type))
+	var md: *Moduledata
+	var next = &firstmoduledata
+	for (; next != null; next = next.next) {
+		if (base >= next.types && base < next.etypes) {
 			md = next
 			break
 		}
 	}
-	if md == nil {
+	if (md == null) {
 		reflectOffsLock()
-		res := reflectOffs.m[int32(off)]
+		var res = reflectOffs.m[int32(off)]
 		reflectOffsUnlock()
-		if res == nil {
-			println("runtime: textOff", hex(off), "base", hex(base), "not in ranges:")
-			for next := &firstmoduledata; next != nil; next = next.next {
-				println("\ttypes", hex(next.types), "etypes", hex(next.etypes))
+		if (res == null) {
+			printlock()
+			printstring("runtime: textOff")
+			printsp()
+			printhex(uint64(off))
+			printsp()
+			printstring("base")
+			printsp()
+			printhex(uint64(base))
+			printsp()
+			printstring("not in ranges:")
+			printnl()
+			printunlock()
+			var nextInit2 = &firstmoduledata
+			for (; nextInit2 != null; nextInit2 = nextInit2.next) {
+				printlock()
+				printstring("\ttypes")
+				printsp()
+				printhex(uint64(nextInit2.types))
+				printsp()
+				printstring("etypes")
+				printsp()
+				printhex(uint64(nextInit2.etypes))
+				printnl()
+				printunlock()
 			}
-			throw("runtime: text offset base pointer out of range")
+			throwRuntime("runtime: text offset base pointer out of range")
 		}
 		return res
 	}
-	res := md.textAddr(uint32(off))
+	var res = md.textAddr(uint32(off))
 	return unsafe.Pointer(res)
 }
 
@@ -417,67 +539,74 @@ type name = abi.Name
 
 type structtype = abi.StructType
 
-func pkgPath(n name) string {
-	if n.Bytes == nil || *n.Data(0)&(1<<2) == 0 {
+func pkgPath(n: name): string {
+	if (n.Bytes == null || *n.Data(0)&(1<<2) == 0) {
 		return ""
 	}
-	i, l := n.ReadVarint(1)
-	off := 1 + i + l
-	if *n.Data(0)&(1<<1) != 0 {
-		i2, l2 := n.ReadVarint(off)
+	var i, l = n.ReadVarint(1)
+	var off = 1 + i + l
+	if (*n.Data(0)&(1<<1) != 0) {
+		var i2, l2 = n.ReadVarint(off)
 		off += i2 + l2
 	}
-	var nameOff nameOff
+	var nameOff: nameOff
 	copy((*[4]byte)(unsafe.Pointer(&nameOff))[:], (*[4]byte)(unsafe.Pointer(n.Data(off)))[:])
-	pkgPathName := resolveNameOff(unsafe.Pointer(n.Bytes), nameOff)
+	var pkgPathName = resolveNameOff(unsafe.Pointer(n.Bytes), nameOff)
 	return pkgPathName.Name()
 }
 
 // typelinksinit scans the types from extra modules and builds the
 // moduledata typemap used to de-duplicate type pointers.
+
 func typelinksinit() {
 	lockInit(&moduleToTypelinksLock, lockRankTypelinks)
-
-	if firstmoduledata.next == nil {
+	if (firstmoduledata.next == null) {
 		return
 	}
-
-	modules := activeModules()
-	prev := modules[0]
-	prevTypelinks := moduleTypelinks(modules[0])
-	typehash := make(map[uint32][]*_type, len(prevTypelinks))
-	for _, md := range modules[1:] {
+	var modules = activeModules()
+	var prev = modules[0]
+	var prevTypelinks = moduleTypelinks(modules[0])
+	var typehash = make(map[uint32][]*_type, len(prevTypelinks))
+	var md: *Moduledata
+	for (_, md = range modules[1:]) {
 		// Collect types from the previous module into typehash.
-	collect:
-		for _, tl := range prevTypelinks {
-			t := tl
-			if prev.typemap != nil {
+		// Migration note: the collect label/continue becomes the
+		// seen flag below; append happens only when not seen.
+		var tl: *_type
+		for (_, tl = range prevTypelinks) {
+			var t = tl
+			if (prev.typemap != null) {
 				t = prev.typemap[tl]
 			}
 			// Add to typehash if not seen before.
-			tlist := typehash[t.Hash]
-			for _, tcur := range tlist {
-				if tcur == t {
-					continue collect
+			var tlist = typehash[t.Hash]
+			var seen = false
+			var tcur: *_type
+			for (_, tcur = range tlist) {
+				if (tcur == t) {
+					seen = true
+					break
 				}
 			}
-			typehash[t.Hash] = append(tlist, t)
+			if (!seen) {
+				typehash[t.Hash] = append(tlist, t)
+			}
 		}
-
-		mdTypelinks := moduleTypelinks(md)
-
-		if md.typemap == nil {
+		var mdTypelinks = moduleTypelinks(md)
+		if (md.typemap == null) {
 			// If any of this module's typelinks match a type from a
 			// prior module, prefer that prior type by adding the offset
 			// to this module's typemap.
-			tm := make(map[*_type]*_type, len(mdTypelinks))
+			var tm = make(map[*_type]*_type, len(mdTypelinks))
 			pinnedTypemaps = append(pinnedTypemaps, tm)
 			md.typemap = tm
-			for _, t := range mdTypelinks {
-				set := t
-				for _, candidate := range typehash[t.Hash] {
-					seen := map[_typePair]struct{}{}
-					if typesEqual(t, candidate, seen) {
+			var t: *_type
+			for (_, t = range mdTypelinks) {
+				var set = t
+				var candidate: *_type
+				for (_, candidate = range typehash[t.Hash]) {
+					var seen = map[TypePair]Empty{}
+					if (typesEqual(t, candidate, seen)) {
 						set = candidate
 						break
 					}
@@ -485,7 +614,6 @@ func typelinksinit() {
 				md.typemap[t] = set
 			}
 		}
-
 		prev = md
 		prevTypelinks = mdTypelinks
 	}
@@ -494,8 +622,8 @@ func typelinksinit() {
 // moduleToTypelinks maps from moduledata to typelinks.
 // We build this lazily as needed, since most programs do not need it.
 var (
-	moduleToTypelinks     map[*moduledata][]*_type
-	moduleToTypelinksLock mutex
+	moduleToTypelinks:     map[*Moduledata][]*_type
+	moduleToTypelinksLock: Mutex
 )
 
 // moduleTypelinks takes a moduledata and returns the type
@@ -505,25 +633,23 @@ var (
 // type descriptor for all types. The returned types are sorted
 // by type string; the sorting is done by the linker.
 // This slice is constructed as needed.
-func moduleTypelinks(md *moduledata) []*_type {
+
+func moduleTypelinks(md: *Moduledata): []*_type {
 	lock(&moduleToTypelinksLock)
-	if raceenabled {
+	if (raceenabled) {
 		raceacquire(unsafe.Pointer(&moduleToTypelinksLock))
 	}
-
-	if typelinks, ok := moduleToTypelinks[md]; ok {
-		if raceenabled {
+	var typelinks, ok = moduleToTypelinks[md]
+	if (ok) {
+		if (raceenabled) {
 			racerelease(unsafe.Pointer(&moduleToTypelinksLock))
 		}
 		unlock(&moduleToTypelinksLock)
 		return typelinks
 	}
-
 	// Allocate a very rough estimate of the number of types.
-	ret := make([]*_type, 0, md.typedesclen/(2*unsafe.Sizeof(_type{})))
-
-	td := md.types
-
+	var ret = make([]*_type, 0, md.typedesclen/(2*unsafe.Sizeof(_type{})))
+	var td = md.types
 	// We have to increment by the pointer size to match the
 	// increment in cmd/link/internal/ld/data.gk createRelroSect
 	// in allocateDataSections.
@@ -532,37 +658,32 @@ func moduleTypelinks(md *moduledata) []*_type {
 	// has a non-zero size, but in that case the runtime.types
 	// symbol itself pushes the other symbols forward.
 	// So either way this increment is correct.
-	td += gkarch.PtrSize
-
-	etypedesc := md.types + md.typedesclen
-	for td < etypedesc {
-		td = alignUp(td, gkarch.PtrSize)
-
-		typ := (*_type)(unsafe.Pointer(td))
+	td += goarch.PtrSize
+	var etypedesc = md.types + md.typedesclen
+	for (td < etypedesc) {
+		td = alignUp(td, goarch.PtrSize)
+		var typ = (*_type)(unsafe.Pointer(td))
 		ret = append(ret, typ)
-
 		td += uintptr(typ.DescriptorSize())
 	}
-
-	if moduleToTypelinks == nil {
-		moduleToTypelinks = make(map[*moduledata][]*_type)
+	if (moduleToTypelinks == null) {
+		moduleToTypelinks = make(map[*Moduledata][]*_type)
 	}
 	moduleToTypelinks[md] = ret
-
-	if raceenabled {
+	if (raceenabled) {
 		racerelease(unsafe.Pointer(&moduleToTypelinksLock))
 	}
 	unlock(&moduleToTypelinksLock)
 	return ret
 }
 
-type _typePair struct {
-	t1 *_type
-	t2 *_type
+interface TypePair {
+	t1: *_type
+	t2: *_type
 }
 
-func toRType(t *abi.Type) rtype {
-	return rtype{t}
+func toRType(t: *abi.Type): Rtype {
+	return Rtype{t}
 }
 
 // typesEqual reports whether two types are equal.
@@ -577,146 +698,168 @@ func toRType(t *abi.Type) rtype {
 // back into earlier ones.
 //
 // Only typelinksinit needs this function.
-func typesEqual(t, v *_type, seen map[_typePair]struct{}) bool {
-	tp := _typePair{t, v}
-	if _, ok := seen[tp]; ok {
+
+func typesEqual(t: *_type, v: *_type, seen: map[TypePair]Empty): boolean {
+	var tp = TypePair{t, v}
+	var _, ok = seen[tp]
+	if (ok) {
 		return true
 	}
-
 	// mark these types as seen, and thus equivalent which prevents an infinite loop if
 	// the two types are identical, but recursively defined and loaded from
 	// different modules
-	seen[tp] = struct{}{}
-
-	if t == v {
+	seen[tp] = Empty{}
+	if (t == v) {
 		return true
 	}
-	kind := t.Kind()
-	if kind != v.Kind() {
+	var kind = t.Kind()
+	if (kind != v.Kind()) {
 		return false
 	}
-	rt, rv := toRType(t), toRType(v)
-	if rt.string() != rv.string() {
+	var rt = toRType(t)
+	var rv = toRType(v)
+	if (rt.string() != rv.string()) {
 		return false
 	}
-	ut := t.Uncommon()
-	uv := v.Uncommon()
-	if ut != nil || uv != nil {
-		if ut == nil || uv == nil {
+	var ut = t.Uncommon()
+	var uv = v.Uncommon()
+	if (ut != null || uv != null) {
+		if (ut == null || uv == null) {
 			return false
 		}
-		pkgpatht := rt.nameOff(ut.PkgPath).Name()
-		pkgpathv := rv.nameOff(uv.PkgPath).Name()
-		if pkgpatht != pkgpathv {
+		var pkgpatht = rt.nameOff(ut.PkgPath).Name()
+		var pkgpathv = rv.nameOff(uv.PkgPath).Name()
+		if (pkgpatht != pkgpathv) {
 			return false
 		}
 	}
-	if abi.Bool <= kind && kind <= abi.Complex128 {
+	if (abi.Bool <= kind && kind <= abi.Complex128) {
 		return true
 	}
-	switch kind {
-	case abi.String, abi.UnsafePointer:
+	switch (kind) {
+	case abi.String, abi.UnsafePointer: {
 		return true
-	case abi.Array:
-		at := (*arraytype)(unsafe.Pointer(t))
-		av := (*arraytype)(unsafe.Pointer(v))
+	}
+	case abi.Array: {
+		var at = (*arraytype)(unsafe.Pointer(t))
+		var av = (*arraytype)(unsafe.Pointer(v))
 		return typesEqual(at.Elem, av.Elem, seen) && at.Len == av.Len
-	case abi.Chan:
-		ct := (*chantype)(unsafe.Pointer(t))
-		cv := (*chantype)(unsafe.Pointer(v))
+	}
+	case abi.Chan: {
+		var ct = (*chantype)(unsafe.Pointer(t))
+		var cv = (*chantype)(unsafe.Pointer(v))
 		return ct.Dir == cv.Dir && typesEqual(ct.Elem, cv.Elem, seen)
-	case abi.Func:
-		ft := (*functype)(unsafe.Pointer(t))
-		fv := (*functype)(unsafe.Pointer(v))
-		if ft.OutCount != fv.OutCount || ft.InCount != fv.InCount {
+	}
+	case abi.Func: {
+		var ft = (*functype)(unsafe.Pointer(t))
+		var fv = (*functype)(unsafe.Pointer(v))
+		if (ft.OutCount != fv.OutCount || ft.InCount != fv.InCount) {
 			return false
 		}
-		tin, vin := ft.InSlice(), fv.InSlice()
-		for i := 0; i < len(tin); i++ {
-			if !typesEqual(tin[i], vin[i], seen) {
+		var tin = ft.InSlice()
+		var vin = fv.InSlice()
+		var i = 0
+		for (; i < len(tin); i++) {
+			if (!typesEqual(tin[i], vin[i], seen)) {
 				return false
 			}
 		}
-		tout, vout := ft.OutSlice(), fv.OutSlice()
-		for i := 0; i < len(tout); i++ {
-			if !typesEqual(tout[i], vout[i], seen) {
+		var tout = ft.OutSlice()
+		var vout = fv.OutSlice()
+		i = 0
+		for (; i < len(tout); i++) {
+			if (!typesEqual(tout[i], vout[i], seen)) {
 				return false
 			}
 		}
 		return true
-	case abi.Interface:
-		it := (*interfacetype)(unsafe.Pointer(t))
-		iv := (*interfacetype)(unsafe.Pointer(v))
-		if it.PkgPath.Name() != iv.PkgPath.Name() {
+	}
+	case abi.Interface: {
+		var it = (*interfacetype)(unsafe.Pointer(t))
+		var iv = (*interfacetype)(unsafe.Pointer(v))
+		if (it.PkgPath.Name() != iv.PkgPath.Name()) {
 			return false
 		}
-		if len(it.Methods) != len(iv.Methods) {
+		if (len(it.Methods) != len(iv.Methods)) {
 			return false
 		}
-		for i := range it.Methods {
-			tm := &it.Methods[i]
-			vm := &iv.Methods[i]
+		var i: int
+		for (i = range it.Methods) {
+			var tm = &it.Methods[i]
+			var vm = &iv.Methods[i]
 			// Note the mhdr array can be relocated from
 			// another module. See #17724.
-			tname := resolveNameOff(unsafe.Pointer(tm), tm.Name)
-			vname := resolveNameOff(unsafe.Pointer(vm), vm.Name)
-			if tname.Name() != vname.Name() {
+			var tname = resolveNameOff(unsafe.Pointer(tm), tm.Name)
+			var vname = resolveNameOff(unsafe.Pointer(vm), vm.Name)
+			if (tname.Name() != vname.Name()) {
 				return false
 			}
-			if pkgPath(tname) != pkgPath(vname) {
+			if (pkgPath(tname) != pkgPath(vname)) {
 				return false
 			}
-			tityp := resolveTypeOff(unsafe.Pointer(tm), tm.Typ)
-			vityp := resolveTypeOff(unsafe.Pointer(vm), vm.Typ)
-			if !typesEqual(tityp, vityp, seen) {
+			var tityp = resolveTypeOff(unsafe.Pointer(tm), tm.Typ)
+			var vityp = resolveTypeOff(unsafe.Pointer(vm), vm.Typ)
+			if (!typesEqual(tityp, vityp, seen)) {
 				return false
 			}
 		}
 		return true
-	case abi.Map:
-		mt := (*abi.MapType)(unsafe.Pointer(t))
-		mv := (*abi.MapType)(unsafe.Pointer(v))
+	}
+	case abi.Map: {
+		var mt = (*abi.MapType)(unsafe.Pointer(t))
+		var mv = (*abi.MapType)(unsafe.Pointer(v))
 		return typesEqual(mt.Key, mv.Key, seen) && typesEqual(mt.Elem, mv.Elem, seen)
-	case abi.Pointer:
-		pt := (*ptrtype)(unsafe.Pointer(t))
-		pv := (*ptrtype)(unsafe.Pointer(v))
+	}
+	case abi.Pointer: {
+		var pt = (*ptrtype)(unsafe.Pointer(t))
+		var pv = (*ptrtype)(unsafe.Pointer(v))
 		return typesEqual(pt.Elem, pv.Elem, seen)
-	case abi.Slice:
-		st := (*slicetype)(unsafe.Pointer(t))
-		sv := (*slicetype)(unsafe.Pointer(v))
+	}
+	case abi.Slice: {
+		var st = (*slicetype)(unsafe.Pointer(t))
+		var sv = (*slicetype)(unsafe.Pointer(v))
 		return typesEqual(st.Elem, sv.Elem, seen)
-	case abi.Struct:
-		st := (*structtype)(unsafe.Pointer(t))
-		sv := (*structtype)(unsafe.Pointer(v))
-		if len(st.Fields) != len(sv.Fields) {
+	}
+	case abi.Struct: {
+		var st = (*structtype)(unsafe.Pointer(t))
+		var sv = (*structtype)(unsafe.Pointer(v))
+		if (len(st.Fields) != len(sv.Fields)) {
 			return false
 		}
-		if st.PkgPath.Name() != sv.PkgPath.Name() {
+		if (st.PkgPath.Name() != sv.PkgPath.Name()) {
 			return false
 		}
-		for i := range st.Fields {
-			tf := &st.Fields[i]
-			vf := &sv.Fields[i]
-			if tf.Name.Name() != vf.Name.Name() {
+		var i: int
+		for (i = range st.Fields) {
+			var tf = &st.Fields[i]
+			var vf = &sv.Fields[i]
+			if (tf.Name.Name() != vf.Name.Name()) {
 				return false
 			}
-			if !typesEqual(tf.Typ, vf.Typ, seen) {
+			if (!typesEqual(tf.Typ, vf.Typ, seen)) {
 				return false
 			}
-			if tf.Name.Tag() != vf.Name.Tag() {
+			if (tf.Name.Tag() != vf.Name.Tag()) {
 				return false
 			}
-			if tf.Offset != vf.Offset {
+			if (tf.Offset != vf.Offset) {
 				return false
 			}
-			if tf.Name.IsEmbedded() != vf.Name.IsEmbedded() {
+			if (tf.Name.IsEmbedded() != vf.Name.IsEmbedded()) {
 				return false
 			}
 		}
 		return true
-	default:
-		println("runtime: impossible type kind", kind)
-		throw("runtime: impossible type kind")
+	}
+	default: {
+		printlock()
+		printstring("runtime: impossible type kind")
+		printsp()
+		printuint(uint64(kind))
+		printnl()
+		printunlock()
+		throwRuntime("runtime: impossible type kind")
 		return false
+	}
 	}
 }

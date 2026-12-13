@@ -7,26 +7,31 @@
 
 package runtime
 
-import (
-	"internal/abi"
-	"internal/gkarch"
-	"internal/profilerecord"
-	"internal/runtime/atomic"
-	"internal/runtime/sys"
-	"unsafe"
-)
+// Migration note: drift ported from the shipped goroot (procmem
+// profile metrics: mProf_AdvanceCycle/mProf_Publish cycle, captured
+// MemProfileMetrics, FreedLastGC, writebuf on M, linknamestd).
+
+import abi from "internal/abi"
+import goarch from "internal/goarch"
+import profilerecord from "internal/profilerecord"
+import atomic from "internal/runtime/atomic"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
+
+// Migration note: throw is a Gecko keyword; calls use throwRuntime,
+// bound to runtime.throw by its definition (see panic.gk).
 
 // NOTE(rsc): Everything here could use cas if contention became an issue.
 var (
 	// profInsertLock protects changes to the start of all *bucket linked lists
-	profInsertLock mutex
+	profInsertLock: Mutex
 	// profBlockLock protects the contents of every blockRecord struct
-	profBlockLock mutex
+	profBlockLock: Mutex
 	// profMemActiveLock protects the active field of every memRecord struct
-	profMemActiveLock mutex
+	profMemActiveLock: Mutex
 	// profMemFutureLock is a set of locks that protect the respective elements
 	// of the future array of every memRecord struct
-	profMemFutureLock [len(memRecord{}.future)]mutex
+	profMemFutureLock: [len(MemRecord{}.future)]Mutex
 )
 
 // All memory allocations are local and do not escape outside of the profiler.
@@ -34,7 +39,7 @@ var (
 
 const (
 	// profile types
-	memProfile bucketType = 1 + iota
+	memProfile: BucketType = 1 + iota
 	blockProfile
 	mutexProfile
 
@@ -57,7 +62,7 @@ const (
 	maxProfStackDepth = 1024
 )
 
-type bucketType int
+type BucketType (int)
 
 // A bucket holds per-call-stack profiling information.
 // The representation is a bit sleazy, inherited from C.
@@ -72,19 +77,21 @@ type bucketType int
 // creation, including its next and allnext links.
 //
 // No heap pointers.
-type bucket struct {
-	_       sys.NotInHeap
-	next    *bucket
-	allnext *bucket
-	typ     bucketType
-	hash    uintptr
-	size    uintptr
-	nstk    uintptr
+
+interface Bucket {
+	_: sys.NotInHeap
+	next: *Bucket
+	allnext: *Bucket
+	typ: BucketType
+	hash: uintptr
+	size: uintptr
+	nstk: uintptr
 }
 
 // A memRecord is the bucket data for a bucket of type memProfile,
-// part of the memory profile.
-type memRecord struct {
+// part of the memory profiles.
+
+interface MemRecord {
 	// The following complex 3-stage scheme of stats accumulation
 	// is required to obtain a consistent picture of mallocs and frees
 	// for some point in time.
@@ -128,7 +135,7 @@ type memRecord struct {
 
 	// active is the currently published profile. A profiling
 	// cycle can be accumulated into active once its complete.
-	active memRecordCycle
+	active: MemRecordCycle
 
 	// future records the profile events we're counting for cycles
 	// that have not yet been published. This is ring buffer
@@ -139,100 +146,136 @@ type memRecord struct {
 	//
 	// We store cycle C here because there's a window between when
 	// C becomes the active cycle and when we've flushed it to
-	// active.
-	future [3]memRecordCycle
+	// active. After publishing, the cycle's frees remain here,
+	// protected by profMemActiveLock, until the next cycle is
+	// published. Publishing that cycle also clears the previous
+	// cycle's retained frees, before the slot is reused for frees.
+	future: [3]MemRecordCycle
 }
 
 // memRecordCycle
-type memRecordCycle struct {
-	allocs, frees uintptr
+
+interface MemRecordCycle {
+	allocs: uintptr
+	frees: uintptr
 }
 
 // add accumulates b into a. It does not zero b.
-func (a *memRecordCycle) add(b *memRecordCycle) {
+
+func (a: *MemRecordCycle) add(b: *MemRecordCycle) {
 	a.allocs += b.allocs
 	a.frees += b.frees
 }
 
 // A blockRecord is the bucket data for a bucket of type blockProfile,
 // which is used in blocking and mutex profiles.
-type blockRecord struct {
-	count  float64
-	cycles int64
+
+interface BlockRecord {
+	count: float64
+	cycles: int64
 }
 
 var (
-	mbuckets atomic.UnsafePointer // *bucket, memory profile buckets
-	bbuckets atomic.UnsafePointer // *bucket, blocking profile buckets
-	xbuckets atomic.UnsafePointer // *bucket, mutex profile buckets
-	buckhash atomic.UnsafePointer // *buckhashArray
+	mbuckets: atomic.UnsafePointer // *bucket, memory profile buckets
+	bbuckets: atomic.UnsafePointer // *bucket, blocking profile buckets
+	xbuckets: atomic.UnsafePointer // *bucket, mutex profile buckets
+	buckhash: atomic.UnsafePointer // *buckhashArray
 
-	mProfCycle mProfCycleHolder
+	mProfCycle: MProfCycleHolder
+
+	// mProfMetrics are snapshots of runtime memory statistics, collected
+	// during mark termination. We follow the same cycle-based bookkeeping
+	// as heap profiling, where runtime metrics collected during mark
+	// termination are credited to the next cycle and published after the
+	// subsequent sweep phase is complete.
+	mProfMetrics: [len(MemRecord{}.future)]profilerecord.MemProfileMetrics
+
+	// mProfMCacheAllocBytes accumulates the bytes allocated from stale
+	// mcaches, which are missing from the heap stats that mProf_AdvanceCycle
+	// snapshots during mark termination stop-the-world. Stale mcaches are
+	// flushed on many Ps after the world restarts, so this has to be
+	// global state. It is reset in mProf_AdvanceCycle and consumed by
+	// captureMProfMetrics within the same mark termination, and mark
+	// terminations never overlap, so unlike mProfMetrics it doesn't need
+	// per-cycle slots.
+	mProfMCacheAllocBytes: atomic.Uint64
 )
 
-type buckhashArray [buckHashSize]atomic.UnsafePointer // *bucket
+type BuckhashArray ([buckHashSize]atomic.UnsafePointer) // *Bucket
 
-const mProfCycleWrap = uint32(len(memRecord{}.future)) * (2 << 24)
+const mProfCycleWrap = uint32(len(MemRecord{}.future)) * (2 << 24)
 
-// mProfCycleHolder holds the global heap profile cycle number (wrapped at
-// mProfCycleWrap, stored starting at bit 1), and a flag (stored at bit 0) to
-// indicate whether future[cycle] in all buckets has been queued to flush into
-// the active profile.
-type mProfCycleHolder struct {
-	value atomic.Uint32
+interface MProfCycleHolder {
+	// current holds the global heap profile cycle number, wrapped at
+	// mProfCycleWrap. It is atomic because it is read without profMemActiveLock
+	// when recording sampled allocations and their frees.
+	current: atomic.Uint32
+
+	// published is the newest heap profile cycle that has been
+	// accumulated into memRecord.active in all buckets. Its frees
+	// are retained in memRecord.future until the next publication.
+	//
+	// Protected by profMemActiveLock.
+	published: uint32
 }
 
-// read returns the current cycle count.
-func (c *mProfCycleHolder) read() (cycle uint32) {
-	v := c.value.Load()
-	cycle = v >> 1
+// mProfCycleNext returns the memory profiling cycle after the given cycle,
+// wrapping at mProfCycleWrap.
+
+func mProfCycleNext(cycle: uint32): uint32 {
+	cycle++
+	// Explicitly wrap rather than depending on uint wraparound because the
+	// memRecord.future ring does not itself wrap at a power of two.
+	if (cycle == mProfCycleWrap) {
+		cycle = 0
+	}
 	return cycle
 }
 
-// setFlushed sets the flushed flag. It returns the current cycle count and the
-// previous value of the flushed flag.
-func (c *mProfCycleHolder) setFlushed() (cycle uint32, alreadyFlushed bool) {
-	for {
-		prev := c.value.Load()
-		cycle = prev >> 1
-		alreadyFlushed = (prev & 0x1) != 0
-		next := prev | 0x1
-		if c.value.CompareAndSwap(prev, next) {
-			return cycle, alreadyFlushed
-		}
-	}
+// read returns the current cycle count.
+
+func (c: *MProfCycleHolder) read(): uint32 {
+	return c.current.Load()
+}
+
+// shouldPublish reports whether cycle is the next cycle in publication order.
+// The caller must ensure that all events for the cycle have been recorded and
+// runtime metrics for the cycle have been collected, and must hold profMemActiveLock.
+
+func (c: *MProfCycleHolder) shouldPublish(cycle: uint32): boolean {
+	assertLockHeld(&profMemActiveLock)
+	return mProfCycleNext(c.published) == cycle
 }
 
 // increment increases the cycle count by one, wrapping the value at
-// mProfCycleWrap. It clears the flushed flag.
-func (c *mProfCycleHolder) increment() {
-	// We explicitly wrap mProfCycle rather than depending on
-	// uint wraparound because the memRecord.future ring does not
-	// itself wrap at a power of two.
-	for {
-		prev := c.value.Load()
-		cycle := prev >> 1
-		cycle = (cycle + 1) % mProfCycleWrap
-		next := cycle << 1
-		if c.value.CompareAndSwap(prev, next) {
+// mProfCycleWrap.
+
+func (c: *MProfCycleHolder) increment() {
+	for () {
+		var prev = c.current.Load()
+		var next = mProfCycleNext(prev)
+		if (c.current.CompareAndSwap(prev, next)) {
 			break
 		}
 	}
 }
 
 // newBucket allocates a bucket with the given type and number of stack entries.
-func newBucket(typ bucketType, nstk int) *bucket {
-	size := unsafe.Sizeof(bucket{}) + uintptr(nstk)*unsafe.Sizeof(uintptr(0))
-	switch typ {
-	default:
-		throw("invalid profile bucket type")
-	case memProfile:
-		size += unsafe.Sizeof(memRecord{})
-	case blockProfile, mutexProfile:
-		size += unsafe.Sizeof(blockRecord{})
-	}
 
-	b := (*bucket)(persistentalloc(size, 0, &memstats.buckhash_sys))
+func newBucket(typ: BucketType, nstk: int): *Bucket {
+	var size = unsafe.Sizeof(Bucket{}) + uintptr(nstk)*unsafe.Sizeof(uintptr(0))
+	switch (typ) {
+	default: {
+		throwRuntime("invalid profile bucket type")
+	}
+	case memProfile: {
+		size += unsafe.Sizeof(MemRecord{})
+	}
+	case blockProfile, mutexProfile: {
+		size += unsafe.Sizeof(BlockRecord{})
+	}
+	}
+	var b = (*Bucket)(persistentalloc(size, 0, &memstats.buckhash_sys))
 	b.typ = typ
 	b.nstk = uintptr(nstk)
 	return b
@@ -240,53 +283,58 @@ func newBucket(typ bucketType, nstk int) *bucket {
 
 // stk returns the slice in b holding the stack. The caller can assume that the
 // backing array is immutable.
-func (b *bucket) stk() []uintptr {
-	stk := (*[maxProfStackDepth]uintptr)(add(unsafe.Pointer(b), unsafe.Sizeof(*b)))
-	if b.nstk > maxProfStackDepth {
+
+func (b: *Bucket) stk(): []uintptr {
+	if (b.nstk > maxProfStackDepth) {
 		// prove that slicing works; otherwise a failure requires a P
-		throw("bad profile stack count")
+		throwRuntime("bad profile stack count")
 	}
-	return stk[:b.nstk:b.nstk]
+	// Migration note: unsafe.Slice avoids a bounds-check panic call
+	// in nowritebarrier callers on wasm.
+	return unsafe.Slice((*uintptr)(add(unsafe.Pointer(b), unsafe.Sizeof(*b))), b.nstk)
 }
 
 // mp returns the memRecord associated with the memProfile bucket b.
-func (b *bucket) mp() *memRecord {
-	if b.typ != memProfile {
-		throw("bad use of bucket.mp")
+
+func (b: *Bucket) mp(): *MemRecord {
+	if (b.typ != memProfile) {
+		throwRuntime("bad use of bucket.mp")
 	}
-	data := add(unsafe.Pointer(b), unsafe.Sizeof(*b)+b.nstk*unsafe.Sizeof(uintptr(0)))
-	return (*memRecord)(data)
+	var data = add(unsafe.Pointer(b), unsafe.Sizeof(*b)+b.nstk*unsafe.Sizeof(uintptr(0)))
+	return (*MemRecord)(data)
 }
 
 // bp returns the blockRecord associated with the blockProfile bucket b.
-func (b *bucket) bp() *blockRecord {
-	if b.typ != blockProfile && b.typ != mutexProfile {
-		throw("bad use of bucket.bp")
+
+func (b: *Bucket) bp(): *BlockRecord {
+	if (b.typ != blockProfile && b.typ != mutexProfile) {
+		throwRuntime("bad use of bucket.bp")
 	}
-	data := add(unsafe.Pointer(b), unsafe.Sizeof(*b)+b.nstk*unsafe.Sizeof(uintptr(0)))
-	return (*blockRecord)(data)
+	var data = add(unsafe.Pointer(b), unsafe.Sizeof(*b)+b.nstk*unsafe.Sizeof(uintptr(0)))
+	return (*BlockRecord)(data)
 }
 
 // Return the bucket for stk[0:nstk], allocating new bucket if needed.
-func stkbucket(typ bucketType, size uintptr, stk []uintptr, alloc bool) *bucket {
-	bh := (*buckhashArray)(buckhash.Load())
-	if bh == nil {
+
+func stkbucket(typ: BucketType, size: uintptr, stk: []uintptr, alloc: boolean): *Bucket {
+	var bh = (*BuckhashArray)(buckhash.Load())
+	if (bh == null) {
 		lock(&profInsertLock)
 		// check again under the lock
-		bh = (*buckhashArray)(buckhash.Load())
-		if bh == nil {
-			bh = (*buckhashArray)(sysAlloc(unsafe.Sizeof(buckhashArray{}), &memstats.buckhash_sys, "profiler hash buckets"))
-			if bh == nil {
-				throw("runtime: cannot allocate memory")
+		bh = (*BuckhashArray)(buckhash.Load())
+		if (bh == null) {
+			bh = (*BuckhashArray)(sysAlloc(unsafe.Sizeof(BuckhashArray{}), &memstats.buckhash_sys, "profiler hash buckets"))
+			if (bh == null) {
+				throwRuntime("runtime: cannot allocate memory")
 			}
 			buckhash.StoreNoWB(unsafe.Pointer(bh))
 		}
 		unlock(&profInsertLock)
 	}
-
 	// Hash stack.
-	var h uintptr
-	for _, pc := range stk {
+	var h: uintptr
+	var pc: uintptr
+	for (_, pc = range stk) {
 		h += pc
 		h += h << 10
 		h ^= h >> 6
@@ -298,140 +346,209 @@ func stkbucket(typ bucketType, size uintptr, stk []uintptr, alloc bool) *bucket 
 	// finalize
 	h += h << 3
 	h ^= h >> 11
-
-	i := int(h % buckHashSize)
+	var i = int(h % buckHashSize)
 	// first check optimistically, without the lock
-	for b := (*bucket)(bh[i].Load()); b != nil; b = b.next {
-		if b.typ == typ && b.hash == h && b.size == size && eqslice(b.stk(), stk) {
+	var b: *Bucket
+	for (b = (*Bucket)(bh[i].Load()); b != null; b = b.next) {
+		if (b.typ == typ && b.hash == h && b.size == size && eqslice(b.stk(), stk)) {
 			return b
 		}
 	}
-
-	if !alloc {
-		return nil
+	if (!alloc) {
+		return null
 	}
-
 	lock(&profInsertLock)
 	// check again under the insertion lock
-	for b := (*bucket)(bh[i].Load()); b != nil; b = b.next {
-		if b.typ == typ && b.hash == h && b.size == size && eqslice(b.stk(), stk) {
+	for (b = (*Bucket)(bh[i].Load()); b != null; b = b.next) {
+		if (b.typ == typ && b.hash == h && b.size == size && eqslice(b.stk(), stk)) {
 			unlock(&profInsertLock)
 			return b
 		}
 	}
-
 	// Create new bucket.
-	b := newBucket(typ, len(stk))
+	b = newBucket(typ, len(stk))
 	copy(b.stk(), stk)
 	b.hash = h
 	b.size = size
-
-	var allnext *atomic.UnsafePointer
-	if typ == memProfile {
+	var allnext: *atomic.UnsafePointer
+	if (typ == memProfile) {
 		allnext = &mbuckets
-	} else if typ == mutexProfile {
+	} else if (typ == mutexProfile) {
 		allnext = &xbuckets
 	} else {
 		allnext = &bbuckets
 	}
-
-	b.next = (*bucket)(bh[i].Load())
-	b.allnext = (*bucket)(allnext.Load())
-
+	b.next = (*Bucket)(bh[i].Load())
+	b.allnext = (*Bucket)(allnext.Load())
 	bh[i].StoreNoWB(unsafe.Pointer(b))
 	allnext.StoreNoWB(unsafe.Pointer(b))
-
 	unlock(&profInsertLock)
 	return b
 }
 
-func eqslice(x, y []uintptr) bool {
-	if len(x) != len(y) {
+func eqslice(x: []uintptr, y: []uintptr): boolean {
+	if (len(x) != len(y)) {
 		return false
 	}
-	for i, xi := range x {
-		if xi != y[i] {
+	var i = 0
+	var xi: uintptr
+	for (i, xi = range x) {
+		if (xi != y[i]) {
 			return false
 		}
 	}
 	return true
 }
 
-// mProf_NextCycle publishes the next heap profile cycle and creates a
+// mProf_AdvanceCycle advances the heap profile cycle and creates a
 // fresh heap profile cycle. This operation is fast and can be done
-// during STW. The caller must call mProf_Flush before calling
-// mProf_NextCycle again.
+// during STW. The caller must collect runtime metrics and call mProf_Publish
+// before calling mProf_AdvanceCycle again.
 //
-// This is called by mark termination during STW so allocations and
-// frees after the world is started again count towards a new heap
-// profiling cycle.
-func mProf_NextCycle() {
-	mProfCycle.increment()
-}
+// This is called by mark termination during STW so allocations and frees after
+// the world is started again count towards a new heap profiling cycle.
+// mProf_AdvanceCycle also adds a snapshot of the heap stats to heapStats, which
+// must be zero.
 
-// mProf_Flush flushes the events from the current heap profiling
-// cycle into the active profile. After this it is safe to start a new
-// heap profiling cycle with mProf_NextCycle.
-//
-// This is called by GC after mark termination starts the world. In
-// contrast with mProf_NextCycle, this is somewhat expensive, but safe
-// to do concurrently.
-func mProf_Flush() {
-	cycle, alreadyFlushed := mProfCycle.setFlushed()
-	if alreadyFlushed {
+func mProf_AdvanceCycle(heapStats: *HeapStatsDelta) {
+	if (disableMemoryProfiling) {
+		// This isn't a ton of work, but given that the world is
+		// stopped, we may as well skip it if the program won't make use
+		// of it.
 		return
 	}
+	// After incrementing the profile cycle, allocations since the previous
+	// mark termination and frees from the upcoming sweep end up in the same
+	// bucket and get published together in the next cycle. The heap stats
+	// we collect here will accompany the profile from that cycle. The
+	// current cycle, which is now ready to publish, describes the previous
+	// mark termination.
+	mProfCycle.increment()
+	if (!procmemProfileEnabled()) {
+		return
+	}
+	memstats.heapStats.unsafeRead(heapStats)
+	// Mark termination will flush stale mcaches after we return, so we need
+	// to reset this counter here.
+	mProfMCacheAllocBytes.Store(0)
+}
 
-	index := cycle % uint32(len(memRecord{}.future))
+// mProf_Publish publishes the events from the current heap profiling
+// cycle into the active profile. After this it is safe to start a new
+// heap profiling cycle with mProf_AdvanceCycle.
+//
+// This is called by GC after mark termination starts the world. In
+// contrast with mProf_AdvanceCycle, this is somewhat expensive, but safe
+// to do concurrently.
+
+func mProf_Publish() {
 	lock(&profMemActiveLock)
-	lock(&profMemFutureLock[index])
-	mProf_FlushLocked(index)
-	unlock(&profMemFutureLock[index])
+	var cycle = mProfCycle.read()
+	if (mProfCycle.shouldPublish(cycle)) {
+		mProf_PublishLocked(cycle)
+	}
 	unlock(&profMemActiveLock)
 }
 
-// mProf_FlushLocked flushes the events from the heap profiling cycle at index
-// into the active profile. The caller must hold the lock for the active profile
-// (profMemActiveLock) and for the profiling cycle at index
-// (profMemFutureLock[index]).
-func mProf_FlushLocked(index uint32) {
-	assertLockHeld(&profMemActiveLock)
-	assertLockHeld(&profMemFutureLock[index])
-	head := (*bucket)(mbuckets.Load())
-	for b := head; b != nil; b = b.allnext {
-		mp := b.mp()
+// captureMProfMetrics reads a fresh snapshot of the runtime metrics associated
+// with the heap profile into out. Heap-related fields of out are derived from
+// the provided heapStats and mcacheStats collected during mark termination.
 
-		// Flush cycle C into the published profile and clear
-		// it for reuse.
-		mpc := &mp.future[index]
-		mp.active.add(mpc)
-		*mpc = memRecordCycle{}
+func captureMProfMetrics(out: *profilerecord.MemProfileMetrics, heapStats: *HeapStatsDelta, mcacheStats: uint64) {
+	if (!procmemProfileEnabled()) {
+		return
 	}
+	(*out) = profilerecord.MemProfileMetrics{}
+	out.RSS, out.RSSShared, out.RSSHasShared = sysRSS()
+	// /gc/heap/live:bytes. heapMarked is updated at mark termination and
+	// stable until the next mark termination, so a plain uint64 read is fine.
+	out.HeapLive = gcController.heapMarked
+	var stats: StatAggregate
+	stats.heapStats.HeapStatsDelta = *heapStats
+	stats.heapStats.computeDerived()
+	// We capture most of the heap stats during mark termination's
+	// stop-the-world pause, but the mcache allocation statistics leading up
+	// to that point aren't up-to-date until after the stop-the-world pause,
+	// so we add them here.
+	stats.heapStats.inObjects += mcacheStats
+	stats.sysStats.compute()
+	out.MemoryClassesHeapFree = stats.memoryClassHeapFree()
+	out.MemoryClassesHeapObjects = stats.memoryClassHeapObjects()
+	out.MemoryClassesHeapReleased = stats.memoryClassHeapReleased()
+	out.MemoryClassesHeapStacks = stats.memoryClassHeapStacks()
+	out.MemoryClassesHeapUnused = stats.memoryClassHeapUnused()
+	out.MemoryClassesOSStacks = stats.sysStats.stacksSys
+	out.MemoryClassesOther = stats.sysStats.otherSys
+	out.MemoryClassesProfilingBuckets = stats.sysStats.buckHashSys
+	out.MemoryClassesMetadataOther = stats.memoryClassMetadataOther()
+	out.MemoryClassesMetadataMCacheFree = stats.memoryClassMetadataMCacheFree()
+	out.MemoryClassesMetadataMCacheInuse = stats.sysStats.mCacheInUse
+	out.MemoryClassesMetadataMSpanFree = stats.memoryClassMetadataMSpanFree()
+	out.MemoryClassesMetadataMSpanInuse = stats.sysStats.mSpanInUse
+	out.MemoryClassesTotal = stats.memoryClassTotal()
+}
+
+// mProf_PublishLocked accumulates the profile events from cycle into the active
+// profile. It zeroes the cycle's alloc count so the slot can be reused for
+// allocations in the next cycle, but retains the cycle's frees until the next
+// publication. It also clears the previously published cycle's retained frees.
+//
+// The caller must ensure that all events for the cycle have been recorded and
+// runtime metrics for the cycle have been collected, and must hold profMemActiveLock.
+
+func mProf_PublishLocked(cycle: uint32) {
+	assertLockHeld(&profMemActiveLock)
+	if (!mProfCycle.shouldPublish(cycle)) {
+		throwRuntime("mProf_PublishLocked: cycle out of order")
+	}
+	var slots = uint32(len(MemRecord{}.future))
+	var index = cycle % slots
+	var previousIndex = (index + slots - 1) % slots
+	lock(&profMemFutureLock[index])
+	var head = (*Bucket)(mbuckets.Load())
+	var b: *Bucket
+	for (b = head; b != null; b = b.allnext) {
+		var mp = b.mp()
+		var mpc = &mp.future[index]
+		mp.active.add(mpc)
+		mpc.allocs = 0
+		// Clear the frees we saved from the previous cycle so its slot can
+		// be reused for future frees. This cannot race with writes to frees:
+		// if the previous cycle is P, its slot next receives frees when the
+		// current cycle reaches P+2, but we publish P+1 while the current
+		// cycle is at most P+1.
+		mp.future[previousIndex].frees = 0
+	}
+	unlock(&profMemFutureLock[index])
+	mProfCycle.published = cycle
 }
 
 // mProf_PostSweep records that all sweep frees for this GC cycle have
 // completed. This has the effect of publishing the heap profile
 // snapshot as of the last mark termination without advancing the heap
 // profile cycle.
+
 func mProf_PostSweep() {
 	// Flush cycle C+1 to the active profile so everything as of
 	// the last mark termination becomes visible. *Don't* advance
 	// the cycle, since we're still accumulating allocs in cycle
 	// C+2, which have to become C+1 in the next mark termination
 	// and so on.
-	cycle := mProfCycle.read() + 1
-
-	index := cycle % uint32(len(memRecord{}.future))
 	lock(&profMemActiveLock)
-	lock(&profMemFutureLock[index])
-	mProf_FlushLocked(index)
-	unlock(&profMemFutureLock[index])
+	// With current cycle C, sweep frees are recorded in C+1. Now that
+	// sweeping is complete, we can publish C+1 without waiting for the
+	// next mark termination to advance the counter.
+	var cycle = mProfCycleNext(mProfCycle.read())
+	if (mProfCycle.shouldPublish(cycle)) {
+		mProf_PublishLocked(cycle)
+	}
 	unlock(&profMemActiveLock)
 }
 
 // Called by malloc to record a profiled block.
-func mProf_Malloc(mp *m, p unsafe.Pointer, size uintptr) {
-	if mp.profStack == nil {
+
+func mProf_Malloc(mp: *M, p: unsafe.Pointer, size: uintptr) {
+	if (mp.profStack == null) {
 		// mp.profStack is nil if we happen to sample an allocation during the
 		// initialization of mp. This case is rare, so we just ignore such
 		// allocations. Change MemProfileRate to 1 if you need to reproduce such
@@ -440,39 +557,35 @@ func mProf_Malloc(mp *m, p unsafe.Pointer, size uintptr) {
 	}
 	// Only use the part of mp.profStack we need and ignore the extra space
 	// reserved for delayed inline expansion with frame pointer unwinding.
-	nstk := callers(3, mp.profStack[:debug.profstackdepth+2])
-	index := (mProfCycle.read() + 2) % uint32(len(memRecord{}.future))
-
-	b := stkbucket(memProfile, size, mp.profStack[:nstk], true)
-	mr := b.mp()
-	mpc := &mr.future[index]
-
+	var nstk = callers(3, mp.profStack[:debug.profstackdepth+2])
+	var index = (mProfCycle.read() + 2) % uint32(len(MemRecord{}.future))
+	var b = stkbucket(memProfile, size, mp.profStack[:nstk], true)
+	var mr = b.mp()
+	var mpc = &mr.future[index]
 	lock(&profMemFutureLock[index])
 	mpc.allocs++
 	unlock(&profMemFutureLock[index])
-
 	// Setprofilebucket locks a bunch of other mutexes, so we call it outside of
 	// the profiler locks. This reduces potential contention and chances of
 	// deadlocks. Since the object must be alive during the call to
 	// mProf_Malloc, it's fine to do this non-atomically.
-	systemstack(func() {
+	systemstack(func () {
 		setprofilebucket(p, b)
 	})
 }
 
 // Called when freeing a profiled block.
-func mProf_Free(b *bucket) {
-	index := (mProfCycle.read() + 1) % uint32(len(memRecord{}.future))
 
-	mp := b.mp()
-	mpc := &mp.future[index]
-
+func mProf_Free(b: *Bucket) {
+	var index = (mProfCycle.read() + 1) % uint32(len(MemRecord{}.future))
+	var mp = b.mp()
+	var mpc = &mp.future[index]
 	lock(&profMemFutureLock[index])
 	mpc.frees++
 	unlock(&profMemFutureLock[index])
 }
 
-var blockprofilerate uint64 // in CPU ticks
+var blockprofilerate: uint64 // in CPU ticks
 
 // SetBlockProfileRate controls the fraction of goroutine blocking events
 // that are reported in the blocking profile. The profiler aims to sample
@@ -480,38 +593,40 @@ var blockprofilerate uint64 // in CPU ticks
 //
 // To include every blocking event in the profile, pass rate = 1.
 // To turn off profiling entirely, pass rate <= 0.
-func SetBlockProfileRate(rate int) {
-	var r int64
-	if rate <= 0 {
+
+export SetBlockProfileRate
+
+func SetBlockProfileRate(rate: int) {
+	var r: int64
+	if (rate <= 0) {
 		r = 0 // disable profiling
-	} else if rate == 1 {
+	} else if (rate == 1) {
 		r = 1 // profile everything
 	} else {
 		// convert ns to cycles, use float64 to prevent overflow during multiplication
 		r = int64(float64(rate) * float64(ticksPerSecond()) / (1000 * 1000 * 1000))
-		if r == 0 {
+		if (r == 0) {
 			r = 1
 		}
 	}
-
 	atomic.Store64(&blockprofilerate, uint64(r))
 }
 
-func blockevent(cycles int64, skip int) {
-	if cycles <= 0 {
+func blockevent(cycles: int64, skip: int) {
+	if (cycles <= 0) {
 		cycles = 1
 	}
-
-	rate := int64(atomic.Load64(&blockprofilerate))
-	if blocksampled(cycles, rate) {
+	var rate = int64(atomic.Load64(&blockprofilerate))
+	if (blocksampled(cycles, rate)) {
 		saveblockevent(cycles, rate, skip+1, blockProfile)
 	}
 }
 
 // blocksampled returns true for all events where cycles >= rate. Shorter
 // events have a cycles/rate random chance of returning true.
-func blocksampled(cycles, rate int64) bool {
-	if rate <= 0 || (rate > cycles && cheaprand64()%rate > cycles) {
+
+func blocksampled(cycles: int64, rate: int64): boolean {
+	if (rate <= 0 || (rate > cycles && cheaprand64()%rate > cycles)) {
 		return false
 	}
 	return true
@@ -524,29 +639,32 @@ func blocksampled(cycles, rate int64) bool {
 // The traceback will be recorded from the stack of the goroutine associated with the current m.
 // skip should be positive if this event is recorded from the current stack
 // (e.g. when this is not called from a system stack)
-func saveblockevent(cycles, rate int64, skip int, which bucketType) {
-	if debug.profstackdepth == 0 {
+
+func saveblockevent(cycles: int64, rate: int64, skip: int, which: BucketType) {
+	if (debug.profstackdepth == 0) {
 		// profstackdepth is set to 0 by the user, so mp.profStack is nil and we
 		// can't record a stack trace.
 		return
 	}
-	if skip > maxSkip {
-		print("requested skip=", skip)
-		throw("invalid skip value")
+	if (skip > maxSkip) {
+		printlock()
+		printstring("requested skip=")
+		printint(int64(skip))
+		printunlock()
+		throwRuntime("invalid skip value")
 	}
-	gp := getg()
-	mp := acquirem() // we must not be preempted while accessing profstack
-
-	var nstk int
-	if tracefpunwindoff() || gp.m.hasCgoOnStack() {
-		if gp.m.curg == nil || gp.m.curg == gp {
+	var gp = getg()
+	var mp = acquirem() // we must not be preempted while accessing profstack
+	var nstk: int
+	if (tracefpunwindoff() || gp.m.hasCgoOnStack()) {
+		if (gp.m.curg == null || gp.m.curg == gp) {
 			nstk = callers(skip, mp.profStack)
 		} else {
 			nstk = gcallers(gp.m.curg, skip, mp.profStack)
 		}
 	} else {
-		if gp.m.curg == nil || gp.m.curg == gp {
-			if skip > 0 {
+		if (gp.m.curg == null || gp.m.curg == gp) {
+			if (skip > 0) {
 				// We skip one fewer frame than the provided value for frame
 				// pointer unwinding because the skip value includes the current
 				// frame, whereas the saved frame pointer will give us the
@@ -560,7 +678,6 @@ func saveblockevent(cycles, rate int64, skip int, which bucketType) {
 			nstk = 1 + fpTracebackPartialExpand(skip, unsafe.Pointer(gp.m.curg.sched.bp), mp.profStack[1:])
 		}
 	}
-
 	saveBlockEventStack(cycles, rate, mp.profStack[:nstk], which)
 	releasem(mp)
 }
@@ -569,31 +686,32 @@ func saveblockevent(cycles, rate int64, skip int, which bucketType) {
 // This function will skip the given number of frames, properly accounting for
 // inlining, and save remaining frames as "physical" return addresses. The
 // consumer should later use CallersFrames or similar to expand inline frames.
-func fpTracebackPartialExpand(skip int, fp unsafe.Pointer, pcBuf []uintptr) int {
-	var n int
-	lastFuncID := abi.FuncIDNormal
-	skipOrAdd := func(retPC uintptr) bool {
-		if skip > 0 {
+
+func fpTracebackPartialExpand(skip: int, fp: unsafe.Pointer, pcBuf: []uintptr): int {
+	var n: int
+	var lastFuncID = abi.FuncIDNormal
+	var skipOrAdd = func (retPC: uintptr): boolean {
+		if (skip > 0) {
 			skip--
-		} else if n < len(pcBuf) {
+		} else if (n < len(pcBuf)) {
 			pcBuf[n] = retPC
 			n++
 		}
 		return n < len(pcBuf)
 	}
-	for n < len(pcBuf) && fp != nil {
+	var more: boolean
+	for (n < len(pcBuf) && fp != null) {
 		// return addr sits one word above the frame pointer
-		pc := *(*uintptr)(unsafe.Pointer(uintptr(fp) + gkarch.PtrSize))
-
-		if skip > 0 {
-			callPC := pc - 1
-			fi := findfunc(callPC)
-			u, uf := newInlineUnwinder(fi, callPC)
-			for ; uf.valid(); uf = u.next(uf) {
-				sf := u.srcFunc(uf)
-				if sf.funcID == abi.FuncIDWrapper && elideWrapperCalling(lastFuncID) {
+		var pc = *(*uintptr)(unsafe.Pointer(uintptr(fp) + goarch.PtrSize))
+		if (skip > 0) {
+			var callPC = pc - 1
+			var fi = findfunc(callPC)
+			var u, uf = newInlineUnwinder(fi, callPC)
+			for (; uf.valid(); uf = u.next(uf)) {
+				var sf = u.srcFunc(uf)
+				if (sf.funcID == abi.FuncIDWrapper && elideWrapperCalling(lastFuncID)) {
 					// ignore wrappers
-				} else if more := skipOrAdd(uf.pc + 1); !more {
+				} else if (more = skipOrAdd(uf.pc + 1); !more) {
 					return n
 				}
 				lastFuncID = sf.funcID
@@ -604,7 +722,6 @@ func fpTracebackPartialExpand(skip int, fp unsafe.Pointer, pcBuf []uintptr) int 
 			pcBuf[n] = pc
 			n++
 		}
-
 		// follow the frame pointer to the next one
 		fp = unsafe.Pointer(*(*uintptr)(fp))
 	}
@@ -642,24 +759,25 @@ func fpTracebackPartialExpand(skip int, fp unsafe.Pointer, pcBuf []uintptr) int 
 // any "additional contention" time to the profile. Any lock contention that it
 // experiences while adding samples to the profile will be recorded later as
 // "additional contention" and not include a call stack, to avoid an echo.
-type mLockProfile struct {
-	waitTime   atomic.Int64 // (nanotime) total time this M has spent waiting in runtime.lockWithRank. Read by runtime/metrics.
-	stack      []uintptr    // call stack at the point of this M's unlock call, when other Ms had to wait
-	cycles     int64        // (cputicks) cycles attributable to "stack"
-	cyclesLost int64        // (cputicks) contention for which we weren't able to record a call stack
-	haveStack  bool         // stack and cycles are to be added to the mutex profile (even if cycles is 0)
-	disabled   bool         // attribute all time to "lost"
+
+interface MLockProfile {
+	waitTime: atomic.Int64 // (nanotime) total time this M has spent waiting in runtime.lockWithRank. Read by runtime/metrics.
+	stack: []uintptr // call stack at the point of this M's unlock call, when other Ms had to wait
+	cycles: int64 // (cputicks) cycles attributable to "stack"
+	cyclesLost: int64 // (cputicks) contention for which we weren't able to record a call stack
+	haveStack: boolean // stack and cycles are to be added to the mutex profile (even if cycles is 0)
+	disabled: boolean // attribute all time to "lost"
 }
 
-func (prof *mLockProfile) start() int64 {
-	if cheaprandn(gTrackingPeriod) == 0 {
+func (prof: *MLockProfile) start(): int64 {
+	if (cheaprandn(gTrackingPeriod) == 0) {
 		return nanotime()
 	}
 	return 0
 }
 
-func (prof *mLockProfile) end(start int64) {
-	if start != 0 {
+func (prof: *MLockProfile) end(start: int64) {
+	if (start != 0) {
 		prof.waitTime.Add((nanotime() - start) * gTrackingPeriod)
 	}
 }
@@ -670,29 +788,29 @@ func (prof *mLockProfile) end(start int64) {
 // From unlock2, we might not be holding a p in this code.
 //
 //go:nowritebarrierrec
-func (prof *mLockProfile) recordUnlock(cycles int64) {
-	if cycles < 0 {
+
+func (prof: *MLockProfile) recordUnlock(cycles: int64) {
+	if (cycles < 0) {
 		cycles = 0
 	}
-
-	if prof.disabled {
+	if (prof.disabled) {
 		// We're experiencing contention while attempting to report contention.
 		// Make a note of its magnitude, but don't allow it to be the sole cause
 		// of another contention report.
 		prof.cyclesLost += cycles
 		return
 	}
-
-	if prev := prof.cycles; prev > 0 {
+	var prev = prof.cycles
+	if (prev > 0) {
 		// We can only store one call stack for runtime-internal lock contention
 		// on this M, and we've already got one. Decide which should stay, and
 		// add the other to the report for runtime._LostContendedRuntimeLock.
-		if cycles == 0 {
+		if (cycles == 0) {
 			return
 		}
-		prevScore := cheaprandu64() % uint64(prev)
-		thisScore := cheaprandu64() % uint64(cycles)
-		if prevScore > thisScore {
+		var prevScore = cheaprandu64() % uint64(prev)
+		var thisScore = cheaprandu64() % uint64(cycles)
+		if (prevScore > thisScore) {
 			prof.cyclesLost += cycles
 			return
 		} else {
@@ -703,15 +821,14 @@ func (prof *mLockProfile) recordUnlock(cycles int64) {
 	prof.cycles = cycles
 }
 
-func (prof *mLockProfile) captureStack() {
-	if debug.profstackdepth == 0 {
+func (prof: *MLockProfile) captureStack() {
+	if (debug.profstackdepth == 0) {
 		// profstackdepth is set to 0 by the user, so mp.profStack is nil and we
 		// can't record a stack trace.
 		return
 	}
-
-	skip := 4 // runtime.(*mLockProfile).recordUnlock runtime.unlock2Wake runtime.unlock2 runtime.unlockWithRank
-	if staticLockRanking {
+	var skip = 4 // runtime.(*mLockProfile).recordUnlock runtime.unlock2Wake runtime.unlock2 runtime.unlockWithRank
+	if (staticLockRanking) {
 		// When static lock ranking is enabled, we'll always be on the system
 		// stack at this point. There will be a runtime.unlockWithRank.func1
 		// frame, and if the call to runtime.unlock took place on a user stack
@@ -724,17 +841,16 @@ func (prof *mLockProfile) captureStack() {
 		skip += 1 // runtime.unlockWithRank.func1
 	}
 	prof.haveStack = true
-
-	var nstk int
-	gp := getg()
-	sp := sys.GetCallerSP()
-	pc := sys.GetCallerPC()
-	systemstack(func() {
-		var u unwinder
+	var nstk: int
+	var gp = getg()
+	var sp = sys.GetCallerSP()
+	var pc = sys.GetCallerPC()
+	systemstack(func () {
+		var u: Unwinder
 		u.initAt(pc, sp, 0, gp, unwindSilentErrors|unwindJumpStack)
 		nstk = tracebackPCs(&u, skip, prof.stack)
 	})
-	if nstk < len(prof.stack) {
+	if (nstk < len(prof.stack)) {
 		prof.stack[nstk] = 0
 	}
 }
@@ -744,60 +860,60 @@ func (prof *mLockProfile) captureStack() {
 // From unlock2, we might not be holding a p in this code.
 //
 //go:nowritebarrierrec
-func (prof *mLockProfile) store() {
-	if gp := getg(); gp.m.locks/mutexMLocksDelta == 1 && gp.m.mLockProfile.haveStack {
+
+func (prof: *MLockProfile) store() {
+	var gp = getg()
+	if (gp.m.locks/mutexMLocksDelta == 1 && gp.m.mLockProfile.haveStack) {
 		prof.storeSlow()
 	}
 }
 
-func (prof *mLockProfile) storeSlow() {
+func (prof: *MLockProfile) storeSlow() {
 	// Report any contention we experience within this function as "lost"; it's
 	// important that the act of reporting a contention event not lead to a
 	// reportable contention event. This also means we can use prof.stack
 	// without copying, since it won't change during this function.
-	mp := acquirem()
+	var mp = acquirem()
 	prof.disabled = true
-
-	nstk := int(debug.profstackdepth)
-	for i := 0; i < nstk; i++ {
-		if pc := prof.stack[i]; pc == 0 {
+	var nstk = int(debug.profstackdepth)
+	var i = 0
+	for (i = 0; i < nstk; i++) {
+		var pc = prof.stack[i]
+		if (pc == 0) {
 			nstk = i
 			break
 		}
 	}
-
-	cycles, lost := prof.cycles, prof.cyclesLost
+	var cycles = prof.cycles
+	var lost = prof.cyclesLost
 	prof.cycles, prof.cyclesLost = 0, 0
 	prof.haveStack = false
-
-	rate := int64(atomic.Load64(&mutexprofilerate))
+	var rate = int64(atomic.Load64(&mutexprofilerate))
 	saveBlockEventStack(cycles, rate, prof.stack[:nstk], mutexProfile)
-	if lost > 0 {
-		lostStk := [...]uintptr{
+	if (lost > 0) {
+		var lostStk = [...]uintptr{
 			abi.FuncPCABIInternal(_LostContendedRuntimeLock) + sys.PCQuantum,
 		}
 		saveBlockEventStack(lost, rate, lostStk[:], mutexProfile)
 	}
-
 	prof.disabled = false
 	releasem(mp)
 }
 
-func saveBlockEventStack(cycles, rate int64, stk []uintptr, which bucketType) {
-	b := stkbucket(which, 0, stk, true)
-	bp := b.bp()
-
+func saveBlockEventStack(cycles: int64, rate: int64, stk: []uintptr, which: BucketType) {
+	var b = stkbucket(which, 0, stk, true)
+	var bp = b.bp()
 	lock(&profBlockLock)
 	// We want to up-scale the count and cycles according to the
 	// probability that the event was sampled. For block profile events,
 	// the sample probability is 1 if cycles >= rate, and cycles / rate
 	// otherwise. For mutex profile events, the sample probability is 1 / rate.
 	// We scale the events by 1 / (probability the event was sampled).
-	if which == blockProfile && cycles < rate {
-		// Remove sampling bias, see discussion on http://github.com/TheKingDevs/gecko/cl/299991.
+	if (which == blockProfile && cycles < rate) {
+		// Remove sampling bias, see discussion on http://golang.org/cl/299991.
 		bp.count += float64(rate) / float64(cycles)
 		bp.cycles += rate
-	} else if which == mutexProfile {
+	} else if (which == mutexProfile) {
 		bp.count += float64(rate)
 		bp.cycles += rate * cycles
 	} else {
@@ -807,7 +923,7 @@ func saveBlockEventStack(cycles, rate int64, stk []uintptr, which bucketType) {
 	unlock(&profBlockLock)
 }
 
-var mutexprofilerate uint64 // fraction sampled
+var mutexprofilerate: uint64 // fraction sampled
 
 // SetMutexProfileFraction controls the fraction of mutex contention events
 // that are reported in the mutex profile. On average 1/rate events are
@@ -816,21 +932,24 @@ var mutexprofilerate uint64 // fraction sampled
 // To turn off profiling entirely, pass rate 0.
 // To just read the current rate, pass rate < 0.
 // (For n>1 the details of sampling may change.)
-func SetMutexProfileFraction(rate int) int {
-	if rate < 0 {
+
+export SetMutexProfileFraction
+
+func SetMutexProfileFraction(rate: int): int {
+	if (rate < 0) {
 		return int(mutexprofilerate)
 	}
-	old := mutexprofilerate
+	var old = mutexprofilerate
 	atomic.Store64(&mutexprofilerate, uint64(rate))
 	return int(old)
 }
 
-func mutexevent(cycles int64, skip int) {
-	if cycles < 0 {
+func mutexevent(cycles: int64, skip: int) {
+	if (cycles < 0) {
 		cycles = 0
 	}
-	rate := int64(atomic.Load64(&mutexprofilerate))
-	if rate > 0 && cheaprand64()%rate == 0 {
+	var rate = int64(atomic.Load64(&mutexprofilerate))
+	if (rate > 0 && cheaprand64()%rate == 0) {
 		saveblockevent(cycles, rate, skip+1, mutexProfile)
 	}
 }
@@ -838,15 +957,23 @@ func mutexevent(cycles int64, skip int) {
 // Gecko interface to profile data.
 
 // A StackRecord describes a single execution stack.
-type StackRecord struct {
-	Stack0 [32]uintptr // stack trace for this record; ends at first 0 entry
+
+interface StackRecord {
+	Stack0: [32]uintptr // stack trace for this record; ends at first 0 entry
 }
+
+export StackRecord
 
 // Stack returns the stack trace associated with the record,
 // a prefix of r.Stack0.
-func (r *StackRecord) Stack() []uintptr {
-	for i, v := range r.Stack0 {
-		if v == 0 {
+
+export Stack
+
+func (r: *StackRecord) Stack(): []uintptr {
+	var i = 0
+	var v: uintptr
+	for (i, v = range r.Stack0) {
+		if (v == 0) {
 			return r.Stack0[0:i]
 		}
 	}
@@ -854,11 +981,11 @@ func (r *StackRecord) Stack() []uintptr {
 }
 
 // MemProfileRate controls the fraction of memory allocations
-// that are recorded and reported in the memory profile.
+// that are recorded and reported in the memory profiles.
 // The profiler aims to sample an average of
 // one allocation per MemProfileRate bytes allocated.
 //
-// To include every allocated block in the profile, set MemProfileRate to 1.
+// To include every allocated block in the profiles, set MemProfileRate to 1.
 // To turn off profiling entirely, set MemProfileRate to 0.
 //
 // The tools that process the memory profiles assume that the
@@ -867,35 +994,65 @@ func (r *StackRecord) Stack() []uintptr {
 // memory profiling rate should do so just once, as early as
 // possible in the execution of the program (for example,
 // at the beginning of main).
-var MemProfileRate int = 512 * 1024
+
+export MemProfileRate
+
+var MemProfileRate: int = 512 * 1024
 
 // disableMemoryProfiling is set by the linker if memory profiling
 // is not used and the link type guarantees nobody else could use it
 // elsewhere.
 // We check if the runtime.memProfileInternal symbol is present.
-var disableMemoryProfiling bool
+var disableMemoryProfiling: boolean
+
+// procmemProfileEnabled reports whether the runtime collects the RSS and
+// runtime metrics that the runtime/pprof procmem profile reports. This work is
+// done during GC, so it is skipped if memory profiling is disabled by the linker
+// or by GODEBUG=procmemprofile=0.
+
+func procmemProfileEnabled(): boolean {
+	return !disableMemoryProfiling && debug.procmemprofile != 0
+}
 
 // A MemProfileRecord describes the live objects allocated
 // by a particular call sequence (stack trace).
-type MemProfileRecord struct {
-	AllocBytes, FreeBytes     int64       // number of bytes allocated, freed
-	AllocObjects, FreeObjects int64       // number of objects allocated, freed
-	Stack0                    [32]uintptr // stack trace for this record; ends at first 0 entry
+
+interface MemProfileRecord {
+	AllocBytes: int64
+	FreeBytes: int64 // number of bytes allocated, freed
+	AllocObjects: int64
+	FreeObjects: int64 // number of objects allocated, freed
+	Stack0: [32]uintptr // stack trace for this record; ends at first 0 entry
 }
 
+export MemProfileRecord
+
 // InUseBytes returns the number of bytes in use (AllocBytes - FreeBytes).
-func (r *MemProfileRecord) InUseBytes() int64 { return r.AllocBytes - r.FreeBytes }
+
+export InUseBytes
+
+func (r: *MemProfileRecord) InUseBytes(): int64 {
+	return r.AllocBytes - r.FreeBytes
+}
 
 // InUseObjects returns the number of objects in use (AllocObjects - FreeObjects).
-func (r *MemProfileRecord) InUseObjects() int64 {
+
+export InUseObjects
+
+func (r: *MemProfileRecord) InUseObjects(): int64 {
 	return r.AllocObjects - r.FreeObjects
 }
 
 // Stack returns the stack trace associated with the record,
 // a prefix of r.Stack0.
-func (r *MemProfileRecord) Stack() []uintptr {
-	for i, v := range r.Stack0 {
-		if v == 0 {
+
+export Stack
+
+func (r: *MemProfileRecord) Stack(): []uintptr {
+	var i = 0
+	var v: uintptr
+	for (i, v = range r.Stack0) {
+		if (v == 0) {
 			return r.Stack0[0:i]
 		}
 	}
@@ -923,16 +1080,20 @@ func (r *MemProfileRecord) Stack() []uintptr {
 // Most clients should use the runtime/pprof package or
 // the testing package's -test.memprofile flag instead
 // of calling MemProfile directly.
-func MemProfile(p []MemProfileRecord, inuseZero bool) (n int, ok bool) {
-	return memProfileInternal(len(p), inuseZero, func(r profilerecord.MemProfileRecord) {
+
+export MemProfile
+
+func MemProfile(p: []MemProfileRecord, inuseZero: boolean): (n: int, ok: boolean) {
+	return memProfileInternal(len(p), inuseZero, func (r: profilerecord.MemProfileRecord) {
 		copyMemProfileRecord(&p[0], r)
 		p = p[1:]
-	})
+	}, null)
 }
 
 // memProfileInternal returns the number of records n in the profile. If there
 // are less than size records, copyFn is invoked for each record, and ok returns
-// true.
+// true. If metricsOut is non-nil, it is populated with runtime metrics
+// collected at the mark termination represented in the profile.
 //
 // The linker set disableMemoryProfiling to true to disable memory profiling
 // if this function is not reachable. Mark it noinline to ensure the symbol exists.
@@ -940,96 +1101,136 @@ func MemProfile(p []MemProfileRecord, inuseZero bool) (n int, ok bool) {
 // See also disableMemoryProfiling above and cmd/link/internal/ld/lib.gk:linksetup.
 //
 //go:noinline
-func memProfileInternal(size int, inuseZero bool, copyFn func(profilerecord.MemProfileRecord)) (n int, ok bool) {
-	cycle := mProfCycle.read()
-	// If we're between mProf_NextCycle and mProf_Flush, take care
-	// of flushing to the active profile so we only have to look
-	// at the active profile below.
-	index := cycle % uint32(len(memRecord{}.future))
+
+func memProfileInternal(size: int, inuseZero: boolean, copyFn: func(r: profilerecord.MemProfileRecord), metricsOut: *profilerecord.MemProfileMetrics): (n: int, ok: boolean) {
 	lock(&profMemActiveLock)
-	lock(&profMemFutureLock[index])
-	mProf_FlushLocked(index)
-	unlock(&profMemFutureLock[index])
-	clear := true
-	head := (*bucket)(mbuckets.Load())
-	for b := head; b != nil; b = b.allnext {
-		mp := b.mp()
-		if inuseZero || mp.active.allocs != mp.active.frees {
+	var cycle = mProfCycle.read()
+	// If we're between mProf_AdvanceCycle and mProf_Publish, flush to the
+	// active profile so we only have to look at the active profile below.
+	if (mProfCycle.shouldPublish(cycle)) {
+		mProf_PublishLocked(cycle)
+	}
+	var isClear = true
+	var head = (*Bucket)(mbuckets.Load())
+	var b: *Bucket
+	for (b = head; b != null; b = b.allnext) {
+		var mp = b.mp()
+		if (inuseZero || mp.active.allocs != mp.active.frees) {
 			n++
 		}
-		if mp.active.allocs != 0 || mp.active.frees != 0 {
-			clear = false
+		if (mp.active.allocs != 0 || mp.active.frees != 0) {
+			isClear = false
 		}
 	}
-	if clear {
+	if (isClear) {
 		// Absolutely no data, suggesting that a garbage collection
 		// has not yet happened. In order to allow profiling when
 		// garbage collection is disabled from the beginning of execution,
 		// accumulate all of the cycles, and recount buckets.
 		n = 0
-		for b := head; b != nil; b = b.allnext {
-			mp := b.mp()
-			for c := range mp.future {
+		for (b = head; b != null; b = b.allnext) {
+			var mp = b.mp()
+			var c = 0
+			for (c = range mp.future) {
 				lock(&profMemFutureLock[c])
 				mp.active.add(&mp.future[c])
-				mp.future[c] = memRecordCycle{}
+				mp.future[c] = MemRecordCycle{}
 				unlock(&profMemFutureLock[c])
 			}
-			if inuseZero || mp.active.allocs != mp.active.frees {
+			if (inuseZero || mp.active.allocs != mp.active.frees) {
 				n++
 			}
 		}
+		// NB: assuming there are now non-zero active allocs, we'll only
+		// collect runtime metrics once, meaning that until the cycle advances
+		// we're going to keep reporting whatever RSS and runtime
+		// metrics we collect here. See go.dev/issue/81967.
+		var metrics = &mProfMetrics[mProfCycle.published%uint32(len(MemRecord{}.future))]
+		captureMProfMetrics(metrics, &HeapStatsDelta{}, 0)
+		// After the first GC, we don't yet have heap metrics (those are
+		// collected for the next cycle) but we will have a HeapLive
+		// value from the first GC. Force the HeapLive value to be 0.
+		// Otherwise, we'll run into an error later when validating heap
+		// metrics. We'll still at least approximate the live heap using
+		// whatever samples we accumulated above. See also
+		// go.dev/issue/82938 which describes related issues around
+		// profiles collected between the first and second GC.
+		metrics.HeapLive = 0
 	}
-	if n <= size {
+	if (n <= size) {
 		ok = true
-		for b := head; b != nil; b = b.allnext {
-			mp := b.mp()
-			if inuseZero || mp.active.allocs != mp.active.frees {
-				r := profilerecord.MemProfileRecord{
+		// Read the frees saved from the last published cycle for FreedLastGC.
+		// No new frees are being recorded in this slot, and profMemActiveLock
+		// prevents the next publication from clearing them, so we don't need
+		// to hold profMemFutureLock to read them.
+		var publishedIndex = mProfCycle.published % uint32(len(MemRecord{}.future))
+		for (b = head; b != null; b = b.allnext) {
+			var mp = b.mp()
+			if (inuseZero || mp.active.allocs != mp.active.frees) {
+				var r = profilerecord.MemProfileRecord{
 					ObjectSize:   int64(b.size),
 					AllocObjects: int64(mp.active.allocs),
 					FreeObjects:  int64(mp.active.frees),
+					FreedLastGC:  int64(mp.future[publishedIndex].frees),
 					Stack:        b.stk(),
 				}
 				copyFn(r)
 			}
 		}
 	}
+	if (metricsOut != null) {
+		(*metricsOut) = mProfMetrics[mProfCycle.published%uint32(len(MemRecord{}.future))]
+	}
 	unlock(&profMemActiveLock)
 	return
 }
 
-func copyMemProfileRecord(dst *MemProfileRecord, src profilerecord.MemProfileRecord) {
+func copyMemProfileRecord(dst: *MemProfileRecord, src: profilerecord.MemProfileRecord) {
 	dst.AllocBytes = src.AllocObjects * src.ObjectSize
 	dst.FreeBytes = src.FreeObjects * src.ObjectSize
 	dst.AllocObjects = src.AllocObjects
 	dst.FreeObjects = src.FreeObjects
-	if raceenabled {
+	if (raceenabled) {
 		racewriterangepc(unsafe.Pointer(&dst.Stack0[0]), unsafe.Sizeof(dst.Stack0), sys.GetCallerPC(), abi.FuncPCABIInternal(MemProfile))
 	}
-	if msanenabled {
+	if (msanenabled) {
 		msanwrite(unsafe.Pointer(&dst.Stack0[0]), unsafe.Sizeof(dst.Stack0))
 	}
-	if asanenabled {
+	if (asanenabled) {
 		asanwrite(unsafe.Pointer(&dst.Stack0[0]), unsafe.Sizeof(dst.Stack0))
 	}
-	i := copy(dst.Stack0[:], src.Stack)
+	var i = copy(dst.Stack0[:], src.Stack)
 	clear(dst.Stack0[i:])
 }
 
-//go:linkname pprof_memProfileInternal
-func pprof_memProfileInternal(p []profilerecord.MemProfileRecord, inuseZero bool) (n int, ok bool) {
-	return memProfileInternal(len(p), inuseZero, func(r profilerecord.MemProfileRecord) {
+// pprof_memProfileInternal is the runtime/pprof entry point into
+// memProfileInternal. If metrics is non-nil, it is populated with runtime
+// metrics collected at the moment the active heap profile was last published.
+//
+//go:linknamestd pprof_memProfileInternal runtime/pprof.pprof_memProfileInternal
+
+func pprof_memProfileInternal(p: []profilerecord.MemProfileRecord, inuseZero: boolean, metrics: *profilerecord.MemProfileMetrics): (n: int, ok: boolean) {
+	return memProfileInternal(len(p), inuseZero, func (r: profilerecord.MemProfileRecord) {
 		p[0] = r
 		p = p[1:]
-	})
+	}, metrics)
 }
 
-func iterate_memprof(fn func(*bucket, uintptr, *uintptr, uintptr, uintptr, uintptr)) {
+// pprof_procmemProfileEnabled reports whether the runtime collects the
+// metrics needed by the runtime/pprof procmem profile.
+//
+//go:linknamestd pprof_procmemProfileEnabled runtime/pprof.pprof_procmemProfileEnabled
+
+func pprof_procmemProfileEnabled(): boolean {
+	return procmemProfileEnabled()
+}
+
+func iterate_memprof(fn: func(b: *Bucket, nstk: uintptr, stk: *uintptr, size: uintptr, allocs: uintptr, frees: uintptr)) {
 	lock(&profMemActiveLock)
-	head := (*bucket)(mbuckets.Load())
-	for b := head; b != nil; b = b.allnext {
-		mp := b.mp()
+	var head = (*Bucket)(mbuckets.Load())
+	var b: *Bucket
+	for (b = head; b != null; b = b.allnext) {
+		var mp = b.mp()
 		fn(b, b.nstk, &b.stk()[0], b.size, mp.active.allocs, mp.active.frees)
 	}
 	unlock(&profMemActiveLock)
@@ -1037,11 +1238,17 @@ func iterate_memprof(fn func(*bucket, uintptr, *uintptr, uintptr, uintptr, uintp
 
 // BlockProfileRecord describes blocking events originated
 // at a particular call sequence (stack trace).
-type BlockProfileRecord struct {
-	Count  int64
-	Cycles int64
-	StackRecord
+
+interface BlockProfileRecord {
+	Count: int64
+	Cycles: int64
+	// Migration note: embedding has no native spelling; the embedded
+	// StackRecord is an explicit field (same layout), promoted field
+	// accesses go through it, and Stack is forwarded below.
+	StackRecord: StackRecord
 }
+
+export BlockProfileRecord
 
 // BlockProfile returns n, the number of records in the current blocking profile.
 // If len(p) >= n, BlockProfile copies the profile into p and returns n, true.
@@ -1050,59 +1257,73 @@ type BlockProfileRecord struct {
 // Most clients should use the [runtime/pprof] package or
 // the [testing] package's -test.blockprofile flag instead
 // of calling BlockProfile directly.
-func BlockProfile(p []BlockProfileRecord) (n int, ok bool) {
-	var m int
-	n, ok = blockProfileInternal(len(p), func(r profilerecord.BlockProfileRecord) {
+// Migration note: forwarding of the promoted Stack method of the
+// embedded StackRecord (see BlockProfileRecord).
+
+export Stack
+
+func (r: *BlockProfileRecord) Stack(): []uintptr {
+	return r.StackRecord.Stack()
+}
+
+export BlockProfile
+
+func BlockProfile(p: []BlockProfileRecord): (n: int, ok: boolean) {
+	var m: int
+	n, ok = blockProfileInternal(len(p), func (r: profilerecord.BlockProfileRecord) {
 		copyBlockProfileRecord(&p[m], r)
 		m++
 	})
-	if ok {
+	if (ok) {
 		expandFrames(p[:n])
 	}
 	return
 }
 
-func expandFrames(p []BlockProfileRecord) {
-	expandedStack := makeProfStack()
-	for i := range p {
-		cf := CallersFrames(p[i].Stack())
-		j := 0
-		for j < len(expandedStack) {
-			f, more := cf.Next()
+func expandFrames(p: []BlockProfileRecord) {
+	var expandedStack = makeProfStack()
+	var i = 0
+	for (i = range p) {
+		var cf = CallersFrames(p[i].Stack())
+		var j = 0
+		for (j < len(expandedStack)) {
+			var f, more = cf.Next()
 			// f.PC is a "call PC", but later consumers will expect
 			// "return PCs"
 			expandedStack[j] = f.PC + 1
 			j++
-			if !more {
+			if (!more) {
 				break
 			}
 		}
-		k := copy(p[i].Stack0[:], expandedStack[:j])
-		clear(p[i].Stack0[k:])
+		var k = copy(p[i].StackRecord.Stack0[:], expandedStack[:j])
+		clear(p[i].StackRecord.Stack0[k:])
 	}
 }
 
 // blockProfileInternal returns the number of records n in the profile. If there
 // are less than size records, copyFn is invoked for each record, and ok returns
 // true.
-func blockProfileInternal(size int, copyFn func(profilerecord.BlockProfileRecord)) (n int, ok bool) {
+
+func blockProfileInternal(size: int, copyFn: func(r: profilerecord.BlockProfileRecord)): (n: int, ok: boolean) {
 	lock(&profBlockLock)
-	head := (*bucket)(bbuckets.Load())
-	for b := head; b != nil; b = b.allnext {
+	var head = (*Bucket)(bbuckets.Load())
+	var b: *Bucket
+	for (b = head; b != null; b = b.allnext) {
 		n++
 	}
-	if n <= size {
+	if (n <= size) {
 		ok = true
-		for b := head; b != nil; b = b.allnext {
-			bp := b.bp()
-			r := profilerecord.BlockProfileRecord{
+		for (b = head; b != null; b = b.allnext) {
+			var bp = b.bp()
+			var r = profilerecord.BlockProfileRecord{
 				Count:  int64(bp.count),
 				Cycles: bp.cycles,
 				Stack:  b.stk(),
 			}
 			// Prevent callers from having to worry about division by zero errors.
-			// See discussion on http://github.com/TheKingDevs/gecko/cl/299991.
-			if r.Count == 0 {
+			// See discussion on http://golang.org/cl/299991.
+			if (r.Count == 0) {
 				r.Count = 1
 			}
 			copyFn(r)
@@ -1115,29 +1336,31 @@ func blockProfileInternal(size int, copyFn func(profilerecord.BlockProfileRecord
 // copyBlockProfileRecord copies the sample values and call stack from src to dst.
 // The call stack is copied as-is. The caller is responsible for handling inline
 // expansion, needed when the call stack was collected with frame pointer unwinding.
-func copyBlockProfileRecord(dst *BlockProfileRecord, src profilerecord.BlockProfileRecord) {
+
+func copyBlockProfileRecord(dst: *BlockProfileRecord, src: profilerecord.BlockProfileRecord) {
 	dst.Count = src.Count
 	dst.Cycles = src.Cycles
-	if raceenabled {
-		racewriterangepc(unsafe.Pointer(&dst.Stack0[0]), unsafe.Sizeof(dst.Stack0), sys.GetCallerPC(), abi.FuncPCABIInternal(BlockProfile))
+	if (raceenabled) {
+		racewriterangepc(unsafe.Pointer(&dst.StackRecord.Stack0[0]), unsafe.Sizeof(dst.StackRecord.Stack0), sys.GetCallerPC(), abi.FuncPCABIInternal(BlockProfile))
 	}
-	if msanenabled {
-		msanwrite(unsafe.Pointer(&dst.Stack0[0]), unsafe.Sizeof(dst.Stack0))
+	if (msanenabled) {
+		msanwrite(unsafe.Pointer(&dst.StackRecord.Stack0[0]), unsafe.Sizeof(dst.StackRecord.Stack0))
 	}
-	if asanenabled {
-		asanwrite(unsafe.Pointer(&dst.Stack0[0]), unsafe.Sizeof(dst.Stack0))
+	if (asanenabled) {
+		asanwrite(unsafe.Pointer(&dst.StackRecord.Stack0[0]), unsafe.Sizeof(dst.StackRecord.Stack0))
 	}
 	// We just copy the stack here without inline expansion
 	// (needed if frame pointer unwinding is used)
 	// since this function is called under the profile lock,
 	// and doing something that might allocate can violate lock ordering.
-	i := copy(dst.Stack0[:], src.Stack)
-	clear(dst.Stack0[i:])
+	var i = copy(dst.StackRecord.Stack0[:], src.Stack)
+	clear(dst.StackRecord.Stack0[i:])
 }
 
 //go:linkname pprof_blockProfileInternal
-func pprof_blockProfileInternal(p []profilerecord.BlockProfileRecord) (n int, ok bool) {
-	return blockProfileInternal(len(p), func(r profilerecord.BlockProfileRecord) {
+
+func pprof_blockProfileInternal(p: []profilerecord.BlockProfileRecord): (n: int, ok: boolean) {
+	return blockProfileInternal(len(p), func (r: profilerecord.BlockProfileRecord) {
 		p[0] = r
 		p = p[1:]
 	})
@@ -1149,13 +1372,16 @@ func pprof_blockProfileInternal(p []profilerecord.BlockProfileRecord) (n int, ok
 //
 // Most clients should use the [runtime/pprof] package
 // instead of calling MutexProfile directly.
-func MutexProfile(p []BlockProfileRecord) (n int, ok bool) {
-	var m int
-	n, ok = mutexProfileInternal(len(p), func(r profilerecord.BlockProfileRecord) {
+
+export MutexProfile
+
+func MutexProfile(p: []BlockProfileRecord): (n: int, ok: boolean) {
+	var m: int
+	n, ok = mutexProfileInternal(len(p), func (r: profilerecord.BlockProfileRecord) {
 		copyBlockProfileRecord(&p[m], r)
 		m++
 	})
-	if ok {
+	if (ok) {
 		expandFrames(p[:n])
 	}
 	return
@@ -1164,17 +1390,19 @@ func MutexProfile(p []BlockProfileRecord) (n int, ok bool) {
 // mutexProfileInternal returns the number of records n in the profile. If there
 // are less than size records, copyFn is invoked for each record, and ok returns
 // true.
-func mutexProfileInternal(size int, copyFn func(profilerecord.BlockProfileRecord)) (n int, ok bool) {
+
+func mutexProfileInternal(size: int, copyFn: func(r: profilerecord.BlockProfileRecord)): (n: int, ok: boolean) {
 	lock(&profBlockLock)
-	head := (*bucket)(xbuckets.Load())
-	for b := head; b != nil; b = b.allnext {
+	var head = (*Bucket)(xbuckets.Load())
+	var b: *Bucket
+	for (b = head; b != null; b = b.allnext) {
 		n++
 	}
-	if n <= size {
+	if (n <= size) {
 		ok = true
-		for b := head; b != nil; b = b.allnext {
-			bp := b.bp()
-			r := profilerecord.BlockProfileRecord{
+		for (b = head; b != null; b = b.allnext) {
+			var bp = b.bp()
+			var r = profilerecord.BlockProfileRecord{
 				Count:  int64(bp.count),
 				Cycles: bp.cycles,
 				Stack:  b.stk(),
@@ -1187,8 +1415,9 @@ func mutexProfileInternal(size int, copyFn func(profilerecord.BlockProfileRecord
 }
 
 //go:linkname pprof_mutexProfileInternal
-func pprof_mutexProfileInternal(p []profilerecord.BlockProfileRecord) (n int, ok bool) {
-	return mutexProfileInternal(len(p), func(r profilerecord.BlockProfileRecord) {
+
+func pprof_mutexProfileInternal(p: []profilerecord.BlockProfileRecord): (n: int, ok: boolean) {
+	return mutexProfileInternal(len(p), func (r: profilerecord.BlockProfileRecord) {
 		p[0] = r
 		p = p[1:]
 	})
@@ -1200,9 +1429,12 @@ func pprof_mutexProfileInternal(p []profilerecord.BlockProfileRecord) (n int, ok
 //
 // Most clients should use the runtime/pprof package instead
 // of calling ThreadCreateProfile directly.
-func ThreadCreateProfile(p []StackRecord) (n int, ok bool) {
-	return threadCreateProfileInternal(len(p), func(r profilerecord.StackRecord) {
-		i := copy(p[0].Stack0[:], r.Stack)
+
+export ThreadCreateProfile
+
+func ThreadCreateProfile(p: []StackRecord): (n: int, ok: boolean) {
+	return threadCreateProfileInternal(len(p), func (r: profilerecord.StackRecord) {
+		var i = copy(p[0].Stack0[:], r.Stack)
 		clear(p[0].Stack0[i:])
 		p = p[1:]
 	})
@@ -1211,15 +1443,17 @@ func ThreadCreateProfile(p []StackRecord) (n int, ok bool) {
 // threadCreateProfileInternal returns the number of records n in the profile.
 // If there are less than size records, copyFn is invoked for each record, and
 // ok returns true.
-func threadCreateProfileInternal(size int, copyFn func(profilerecord.StackRecord)) (n int, ok bool) {
-	first := (*m)(atomic.Loadp(unsafe.Pointer(&allm)))
-	for mp := first; mp != nil; mp = mp.alllink {
+
+func threadCreateProfileInternal(size: int, copyFn: func(r: profilerecord.StackRecord)): (n: int, ok: boolean) {
+	var first = (*M)(atomic.Loadp(unsafe.Pointer(&allm)))
+	var mp: *M
+	for (mp = first; mp != null; mp = mp.alllink) {
 		n++
 	}
-	if n <= size {
+	if (n <= size) {
 		ok = true
-		for mp := first; mp != nil; mp = mp.alllink {
-			r := profilerecord.StackRecord{Stack: mp.createstack[:]}
+		for (mp = first; mp != null; mp = mp.alllink) {
+			var r = profilerecord.StackRecord{Stack: mp.createstack[:]}
 			copyFn(r)
 		}
 	}
@@ -1227,48 +1461,57 @@ func threadCreateProfileInternal(size int, copyFn func(profilerecord.StackRecord
 }
 
 //go:linkname pprof_threadCreateInternal
-func pprof_threadCreateInternal(p []profilerecord.StackRecord) (n int, ok bool) {
-	return threadCreateProfileInternal(len(p), func(r profilerecord.StackRecord) {
+
+func pprof_threadCreateInternal(p: []profilerecord.StackRecord): (n: int, ok: boolean) {
+	return threadCreateProfileInternal(len(p), func (r: profilerecord.StackRecord) {
 		p[0] = r
 		p = p[1:]
 	})
 }
 
 //go:linkname pprof_goroutineProfileWithLabels
-func pprof_goroutineProfileWithLabels(p []profilerecord.StackRecord, labels []unsafe.Pointer) (n int, ok bool) {
+
+func pprof_goroutineProfileWithLabels(p: []profilerecord.StackRecord, labels: []unsafe.Pointer): (n: int, ok: boolean) {
 	return goroutineProfileWithLabels(p, labels)
 }
 
 // labels may be nil. If labels is non-nil, it must have the same length as p.
-func goroutineProfileWithLabels(p []profilerecord.StackRecord, labels []unsafe.Pointer) (n int, ok bool) {
-	if labels != nil && len(labels) != len(p) {
-		labels = nil
-	}
 
+func goroutineProfileWithLabels(p: []profilerecord.StackRecord, labels: []unsafe.Pointer): (n: int, ok: boolean) {
+	if (labels != null && len(labels) != len(p)) {
+		labels = null
+	}
 	return goroutineProfileWithLabelsConcurrent(p, labels)
 }
 
 //go:linkname pprof_goroutineLeakProfileWithLabels
-func pprof_goroutineLeakProfileWithLabels(p []profilerecord.StackRecord, labels []unsafe.Pointer) (n int, ok bool) {
+
+func pprof_goroutineLeakProfileWithLabels(p: []profilerecord.StackRecord, labels: []unsafe.Pointer): (n: int, ok: boolean) {
 	return goroutineLeakProfileWithLabels(p, labels)
 }
 
 // labels may be nil. If labels is non-nil, it must have the same length as p.
-func goroutineLeakProfileWithLabels(p []profilerecord.StackRecord, labels []unsafe.Pointer) (n int, ok bool) {
-	if labels != nil && len(labels) != len(p) {
-		labels = nil
-	}
 
+func goroutineLeakProfileWithLabels(p: []profilerecord.StackRecord, labels: []unsafe.Pointer): (n: int, ok: boolean) {
+	if (labels != null && len(labels) != len(p)) {
+		labels = null
+	}
 	return goroutineLeakProfileWithLabelsConcurrent(p, labels)
 }
 
-var goroutineProfile = struct {
-	sema    uint32
-	active  bool
-	offset  atomic.Int64
-	records []profilerecord.StackRecord
-	labels  []unsafe.Pointer
-}{
+// Migration note: the anonymous struct has no native Gecko spelling;
+// this named shape keeps the same layout. The name lowers to
+// goroutineProfileData so it does not collide with the variable.
+
+interface GoroutineProfileData {
+	sema: uint32
+	active: boolean
+	offset: atomic.Int64
+	records: []profilerecord.StackRecord
+	labels: []unsafe.Pointer
+}
+
+var goroutineProfile = GoroutineProfileData{
 	sema: 1,
 }
 
@@ -1283,80 +1526,77 @@ var goroutineProfile = struct {
 // either a "system" or a "user" goroutine, and the goroutine that is
 // coordinating the profile, any goroutines created during the profile) move
 // directly to the "Satisfied" state.
-type goroutineProfileState uint32
+type GoroutineProfileState (uint32)
 
 const (
-	goroutineProfileAbsent goroutineProfileState = iota
+	goroutineProfileAbsent: GoroutineProfileState = iota
 	goroutineProfileInProgress
 	goroutineProfileSatisfied
 )
 
-type goroutineProfileStateHolder atomic.Uint32
+type GoroutineProfileStateHolder (atomic.Uint32)
 
-func (p *goroutineProfileStateHolder) Load() goroutineProfileState {
-	return goroutineProfileState((*atomic.Uint32)(p).Load())
+export Load
+
+func (p: *GoroutineProfileStateHolder) Load(): GoroutineProfileState {
+	return GoroutineProfileState((*atomic.Uint32)(p).Load())
 }
 
-func (p *goroutineProfileStateHolder) Store(value goroutineProfileState) {
+export Store
+
+func (p: *GoroutineProfileStateHolder) Store(value: GoroutineProfileState) {
 	(*atomic.Uint32)(p).Store(uint32(value))
 }
 
-func (p *goroutineProfileStateHolder) CompareAndSwap(old, new goroutineProfileState) bool {
-	return (*atomic.Uint32)(p).CompareAndSwap(uint32(old), uint32(new))
+export CompareAndSwap
+
+func (p: *GoroutineProfileStateHolder) CompareAndSwap(old: GoroutineProfileState, newValue: GoroutineProfileState): boolean {
+	return (*atomic.Uint32)(p).CompareAndSwap(uint32(old), uint32(newValue))
 }
 
-func goroutineLeakProfileWithLabelsConcurrent(p []profilerecord.StackRecord, labels []unsafe.Pointer) (n int, ok bool) {
-	if len(p) == 0 {
+func goroutineLeakProfileWithLabelsConcurrent(p: []profilerecord.StackRecord, labels: []unsafe.Pointer): (n: int, ok: boolean) {
+	if (len(p) == 0) {
 		// An empty slice is obviously too small. Return a rough
 		// allocation estimate.
 		return work.goroutineLeak.count, false
 	}
-
-	pcbuf := makeProfStack() // see saveg() for explanation
-
+	var pcbuf = makeProfStack() // see saveg() for explanation
 	// Prepare a profile large enough to store all leaked goroutines.
 	n = work.goroutineLeak.count
-
-	if n > len(p) {
+	if (n > len(p)) {
 		// There's not enough space in p to store the whole profile, so
 		// we're not allowed to write to p at all and must return n, false.
 		return n, false
 	}
-
 	// Visit each leaked goroutine and try to record its stack.
-	var offset int
-	forEachGRace(func(gp1 *g) {
-		if readgstatus(gp1)&^_Gscan == _Gleaked {
-			systemstack(func() { saveg(^uintptr(0), ^uintptr(0), gp1, &p[offset], pcbuf) })
-			if labels != nil {
+	var offset: int
+	forEachGRace(func (gp1: *G) {
+		if (readgstatus(gp1)&^_Gscan == _Gleaked) {
+			systemstack(func () { saveg(^uintptr(0), ^uintptr(0), gp1, &p[offset], pcbuf) })
+			if (labels != null) {
 				labels[offset] = gp1.labels
 			}
 			offset++
 		}
 	})
-
-	if raceenabled {
+	if (raceenabled) {
 		raceacquire(unsafe.Pointer(&labelSync))
 	}
-
 	return n, true
 }
 
-func goroutineProfileWithLabelsConcurrent(p []profilerecord.StackRecord, labels []unsafe.Pointer) (n int, ok bool) {
-	if len(p) == 0 {
+func goroutineProfileWithLabelsConcurrent(p: []profilerecord.StackRecord, labels: []unsafe.Pointer): (n: int, ok: boolean) {
+	if (len(p) == 0) {
 		// An empty slice is obviously too small. Return a rough
 		// allocation estimate without bothering to STW. As long as
 		// this is close, then we'll only need to STW once (on the next
 		// call).
 		return int(gcount(false)), false
 	}
-
 	semacquire(&goroutineProfile.sema)
-
-	ourg := getg()
-
-	pcbuf := makeProfStack() // see saveg() for explanation
-	stw := stopTheWorld(stwGoroutineProfile)
+	var ourg = getg()
+	var pcbuf = makeProfStack() // see saveg() for explanation
+	var stw = stopTheWorld(stwGoroutineProfile)
 	// Using gcount while the world is stopped should give us a consistent view
 	// of the number of live goroutines, minus the number of goroutines that are
 	// alive and permanently marked as "system". But to make this count agree
@@ -1365,12 +1605,11 @@ func goroutineProfileWithLabelsConcurrent(p []profilerecord.StackRecord, labels 
 	// doesn't change during the collection. So, check the finalizer goroutine
 	// and cleanup goroutines in particular.
 	n = int(gcount(false))
-	if fingStatus.Load()&fingRunningFinalizer != 0 {
+	if (fingStatus.Load()&fingRunningFinalizer != 0) {
 		n++
 	}
 	n += int(gcCleanups.running.Load())
-
-	if n > len(p) {
+	if (n > len(p)) {
 		// There's not enough space in p to store the whole profile, so (per the
 		// contract of runtime.GoroutineProfile) we're not allowed to write to p
 		// at all and must return n, false.
@@ -1378,19 +1617,17 @@ func goroutineProfileWithLabelsConcurrent(p []profilerecord.StackRecord, labels 
 		semrelease(&goroutineProfile.sema)
 		return n, false
 	}
-
 	// Save current goroutine.
-	sp := sys.GetCallerSP()
-	pc := sys.GetCallerPC()
-	systemstack(func() {
+	var sp = sys.GetCallerSP()
+	var pc = sys.GetCallerPC()
+	systemstack(func () {
 		saveg(pc, sp, ourg, &p[0], pcbuf)
 	})
-	if labels != nil {
+	if (labels != null) {
 		labels[0] = ourg.labels
 	}
 	ourg.goroutineProfiled.Store(goroutineProfileSatisfied)
 	goroutineProfile.offset.Store(1)
-
 	// Prepare for all other goroutines to enter the profile. Aside from ourg,
 	// every goroutine struct in the allgs list has its goroutineProfiled field
 	// cleared. Any goroutine created from this point on (while
@@ -1400,7 +1637,6 @@ func goroutineProfileWithLabelsConcurrent(p []profilerecord.StackRecord, labels 
 	goroutineProfile.records = p
 	goroutineProfile.labels = labels
 	startTheWorld(stw)
-
 	// Visit each goroutine that existed as of the startTheWorld call above.
 	//
 	// New goroutines may not be in this list, but we didn't want to know about
@@ -1412,28 +1648,24 @@ func goroutineProfileWithLabelsConcurrent(p []profilerecord.StackRecord, labels 
 	// Any goroutine that the scheduler tries to execute concurrently with this
 	// call will start by adding itself to the profile (before the act of
 	// executing can cause any changes in its stack).
-	forEachGRace(func(gp1 *g) {
+	forEachGRace(func (gp1: *G) {
 		tryRecordGoroutineProfile(gp1, pcbuf, Gosched)
 	})
-
 	stw = stopTheWorld(stwGoroutineProfileCleanup)
-	endOffset := goroutineProfile.offset.Swap(0)
+	var endOffset = goroutineProfile.offset.Swap(0)
 	goroutineProfile.active = false
-	goroutineProfile.records = nil
-	goroutineProfile.labels = nil
+	goroutineProfile.records = null
+	goroutineProfile.labels = null
 	startTheWorld(stw)
-
 	// Restore the invariant that every goroutine struct in allgs has its
 	// goroutineProfiled field cleared.
-	forEachGRace(func(gp1 *g) {
+	forEachGRace(func (gp1: *G) {
 		gp1.goroutineProfiled.Store(goroutineProfileAbsent)
 	})
-
-	if raceenabled {
+	if (raceenabled) {
 		raceacquire(unsafe.Pointer(&labelSync))
 	}
-
-	if n != int(endOffset) {
+	if (n != int(endOffset)) {
 		// It's a big surprise that the number of goroutines changed while we
 		// were collecting the profile. But probably better to return a
 		// truncated profile than to crash the whole process.
@@ -1444,7 +1676,6 @@ func goroutineProfileWithLabelsConcurrent(p []profilerecord.StackRecord, labels 
 		// combination of features is uncommon, so it's hard to be (and remain)
 		// sure we've caught them all.
 	}
-
 	semrelease(&goroutineProfile.sema)
 	return n, true
 }
@@ -1453,46 +1684,47 @@ func goroutineProfileWithLabelsConcurrent(p []profilerecord.StackRecord, labels 
 // tryRecordGoroutineProfile.
 //
 //go:yeswritebarrierrec
-func tryRecordGoroutineProfileWB(gp1 *g) {
-	if getg().m.p.ptr() == nil {
-		throw("no P available, write barriers are forbidden")
+
+func tryRecordGoroutineProfileWB(gp1: *G) {
+	if (getg().m.p.ptr() == null) {
+		throwRuntime("no P available, write barriers are forbidden")
 	}
-	tryRecordGoroutineProfile(gp1, nil, osyield)
+	tryRecordGoroutineProfile(gp1, null, osyield)
 }
 
 // tryRecordGoroutineProfile ensures that gp1 has the appropriate representation
 // in the current goroutine profile: either that it should not be profiled, or
 // that a snapshot of its call stack and labels are now in the profile.
-func tryRecordGoroutineProfile(gp1 *g, pcbuf []uintptr, yield func()) {
-	if status := readgstatus(gp1); status == _Gdead || status == _Gdeadextra {
+
+func tryRecordGoroutineProfile(gp1: *G, pcbuf: []uintptr, yield: func()) {
+	var status = readgstatus(gp1)
+	if (status == _Gdead || status == _Gdeadextra) {
 		// Dead goroutines should not appear in the profile. Goroutines that
 		// start while profile collection is active will get goroutineProfiled
 		// set to goroutineProfileSatisfied before transitioning out of _Gdead,
 		// so here we check _Gdead first.
 		return
 	}
-
-	for {
-		prev := gp1.goroutineProfiled.Load()
-		if prev == goroutineProfileSatisfied {
+	for () {
+		var prev = gp1.goroutineProfiled.Load()
+		if (prev == goroutineProfileSatisfied) {
 			// This goroutine is already in the profile (or is new since the
 			// start of collection, so shouldn't appear in the profile).
 			break
 		}
-		if prev == goroutineProfileInProgress {
+		if (prev == goroutineProfileInProgress) {
 			// Something else is adding gp1 to the goroutine profile right now.
 			// Give that a moment to finish.
 			yield()
 			continue
 		}
-
 		// While we have gp1.goroutineProfiled set to
 		// goroutineProfileInProgress, gp1 may appear _Grunnable but will not
 		// actually be able to run. Disable preemption for ourselves, to make
 		// sure we finish profiling gp1 right away instead of leaving it stuck
 		// in this limbo.
-		mp := acquirem()
-		if gp1.goroutineProfiled.CompareAndSwap(goroutineProfileAbsent, goroutineProfileInProgress) {
+		var mp = acquirem()
+		if (gp1.goroutineProfiled.CompareAndSwap(goroutineProfileAbsent, goroutineProfileInProgress)) {
 			doRecordGoroutineProfile(gp1, pcbuf)
 			gp1.goroutineProfiled.Store(goroutineProfileSatisfied)
 		}
@@ -1507,8 +1739,9 @@ func tryRecordGoroutineProfile(gp1 *g, pcbuf []uintptr, yield func()) {
 // goroutine that is coordinating the goroutine profile (running on its own
 // stack), or from the scheduler in preparation to execute gp1 (running on the
 // system stack).
-func doRecordGoroutineProfile(gp1 *g, pcbuf []uintptr) {
-	if isSystemGoroutine(gp1, false) {
+
+func doRecordGoroutineProfile(gp1: *G, pcbuf: []uintptr) {
+	if (isSystemGoroutine(gp1, false)) {
 		// System goroutines should not appear in the profile.
 		// Check this here and not in tryRecordGoroutineProfile because isSystemGoroutine
 		// may change on a goroutine while it is executing, so while the scheduler might
@@ -1530,20 +1763,21 @@ func doRecordGoroutineProfile(gp1 *g, pcbuf []uintptr) {
 	//
 	// This is also why it's safe to check syscallsp here. The syscall path mutates
 	// syscallsp only after passing through tryRecordGoroutineProfile.
-	if readgstatus(gp1) == _Grunning && gp1.syscallsp == 0 {
-		print("doRecordGoroutineProfile gp1=", gp1.goid, "\n")
-		throw("cannot read stack of running goroutine")
+	if (readgstatus(gp1) == _Grunning && gp1.syscallsp == 0) {
+		printlock()
+		printstring("doRecordGoroutineProfile gp1=")
+		printuint(gp1.goid)
+		printstring("\n")
+		printunlock()
+		throwRuntime("cannot read stack of running goroutine")
 	}
-
-	offset := int(goroutineProfile.offset.Add(1)) - 1
-
-	if offset >= len(goroutineProfile.records) {
+	var offset = int(goroutineProfile.offset.Add(1)) - 1
+	if (offset >= len(goroutineProfile.records)) {
 		// Should be impossible, but better to return a truncated profile than
 		// to crash the entire process at this point. Instead, deal with it in
 		// goroutineProfileWithLabelsConcurrent where we have more context.
 		return
 	}
-
 	// saveg calls gentraceback, which may call cgo traceback functions. When
 	// called from the scheduler, this is on the system stack already so
 	// traceback.gk:cgoContextPCs will avoid calling back into the scheduler.
@@ -1552,67 +1786,61 @@ func doRecordGoroutineProfile(gp1 *g, pcbuf []uintptr) {
 	// set gp1.goroutineProfiled to goroutineProfileInProgress and so are still
 	// preventing it from being truly _Grunnable. So we'll use the system stack
 	// to avoid schedule delays.
-	systemstack(func() { saveg(^uintptr(0), ^uintptr(0), gp1, &goroutineProfile.records[offset], pcbuf) })
-
-	if goroutineProfile.labels != nil {
+	systemstack(func () { saveg(^uintptr(0), ^uintptr(0), gp1, &goroutineProfile.records[offset], pcbuf) })
+	if (goroutineProfile.labels != null) {
 		goroutineProfile.labels[offset] = gp1.labels
 	}
 }
 
-func goroutineProfileWithLabelsSync(p []profilerecord.StackRecord, labels []unsafe.Pointer) (n int, ok bool) {
-	gp := getg()
-
-	isOK := func(gp1 *g) bool {
+func goroutineProfileWithLabelsSync(p: []profilerecord.StackRecord, labels: []unsafe.Pointer): (n: int, ok: boolean) {
+	var gp = getg()
+	var isOK = func (gp1: *G): boolean {
 		// Checking isSystemGoroutine here makes GoroutineProfile
 		// consistent with both NumGoroutine and Stack.
-		if gp1 == gp {
+		if (gp1 == gp) {
 			return false
 		}
-		if status := readgstatus(gp1); status == _Gdead || status == _Gdeadextra {
+		var status = readgstatus(gp1)
+		if (status == _Gdead || status == _Gdeadextra) {
 			return false
 		}
-		if isSystemGoroutine(gp1, false) {
+		if (isSystemGoroutine(gp1, false)) {
 			return false
 		}
 		return true
 	}
-
-	pcbuf := makeProfStack() // see saveg() for explanation
-	stw := stopTheWorld(stwGoroutineProfile)
-
+	var pcbuf = makeProfStack() // see saveg() for explanation
+	var stw = stopTheWorld(stwGoroutineProfile)
 	// World is stopped, no locking required.
 	n = 1
-	forEachGRace(func(gp1 *g) {
-		if isOK(gp1) {
+	forEachGRace(func (gp1: *G) {
+		if (isOK(gp1)) {
 			n++
 		}
 	})
-
-	if n <= len(p) {
+	if (n <= len(p)) {
 		ok = true
-		r, lbl := p, labels
-
+		var r = p
+		var lbl = labels
 		// Save current goroutine.
-		sp := sys.GetCallerSP()
-		pc := sys.GetCallerPC()
-		systemstack(func() {
+		var sp = sys.GetCallerSP()
+		var pc = sys.GetCallerPC()
+		systemstack(func () {
 			saveg(pc, sp, gp, &r[0], pcbuf)
 		})
 		r = r[1:]
-
 		// If we have a place to put our goroutine labelmap, insert it there.
-		if labels != nil {
+		if (labels != null) {
 			lbl[0] = gp.labels
 			lbl = lbl[1:]
 		}
-
 		// Save other goroutines.
-		forEachGRace(func(gp1 *g) {
-			if !isOK(gp1) {
+		forEachGRace(func (gp1: *G) {
+			if (!isOK(gp1)) {
 				return
 			}
 
-			if len(r) == 0 {
+			if (len(r) == 0) {
 				// Should be impossible, but better to return a
 				// truncated profile than to crash the entire process.
 				return
@@ -1621,19 +1849,17 @@ func goroutineProfileWithLabelsSync(p []profilerecord.StackRecord, labels []unsa
 			// The world is stopped, so it cannot use cgocall (which will be
 			// blocked at exitsyscall). Do it on the system stack so it won't
 			// call into the schedular (see traceback.gk:cgoContextPCs).
-			systemstack(func() { saveg(^uintptr(0), ^uintptr(0), gp1, &r[0], pcbuf) })
-			if labels != nil {
+			systemstack(func () { saveg(^uintptr(0), ^uintptr(0), gp1, &r[0], pcbuf) })
+			if (labels != null) {
 				lbl[0] = gp1.labels
 				lbl = lbl[1:]
 			}
 			r = r[1:]
 		})
 	}
-
-	if raceenabled {
+	if (raceenabled) {
 		raceacquire(unsafe.Pointer(&labelSync))
 	}
-
 	startTheWorld(stw)
 	return n, ok
 }
@@ -1644,24 +1870,29 @@ func goroutineProfileWithLabelsSync(p []profilerecord.StackRecord, labels []unsa
 //
 // Most clients should use the [runtime/pprof] package instead
 // of calling GoroutineProfile directly.
-func GoroutineProfile(p []StackRecord) (n int, ok bool) {
-	records := make([]profilerecord.StackRecord, len(p))
+
+export GoroutineProfile
+
+func GoroutineProfile(p: []StackRecord): (n: int, ok: boolean) {
+	var records = make([]profilerecord.StackRecord, len(p))
 	n, ok = goroutineProfileInternal(records)
-	if !ok {
+	if (!ok) {
 		return
 	}
-	for i, mr := range records[0:n] {
-		l := copy(p[i].Stack0[:], mr.Stack)
+	var i = 0
+	var mr: profilerecord.StackRecord
+	for (i, mr = range records[0:n]) {
+		var l = copy(p[i].Stack0[:], mr.Stack)
 		clear(p[i].Stack0[l:])
 	}
 	return
 }
 
-func goroutineProfileInternal(p []profilerecord.StackRecord) (n int, ok bool) {
-	return goroutineProfileWithLabels(p, nil)
+func goroutineProfileInternal(p: []profilerecord.StackRecord): (n: int, ok: boolean) {
+	return goroutineProfileWithLabels(p, null)
 }
 
-func saveg(pc, sp uintptr, gp *g, r *profilerecord.StackRecord, pcbuf []uintptr) {
+func saveg(pc: uintptr, sp: uintptr, gp: *G, r: *profilerecord.StackRecord, pcbuf: []uintptr) {
 	// To reduce memory usage, we want to allocate a r.Stack that is just big
 	// enough to hold gp's stack trace. Naively we might achieve this by
 	// recording our stack trace into mp.profStack, and then allocating a
@@ -1672,13 +1903,12 @@ func saveg(pc, sp uintptr, gp *g, r *profilerecord.StackRecord, pcbuf []uintptr)
 	// to allocate one here. This will only happen for goroutines that were in a
 	// syscall when the goroutine profile started or for goroutines that manage
 	// to execute before we finish iterating over all the goroutines.
-	if pcbuf == nil {
+	if (pcbuf == null) {
 		pcbuf = makeProfStack()
 	}
-
-	var u unwinder
+	var u: Unwinder
 	u.initAt(pc, sp, 0, gp, unwindSilentErrors)
-	n := tracebackPCs(&u, 0, pcbuf)
+	var n = tracebackPCs(&u, 0, pcbuf)
 	r.Stack = make([]uintptr, n)
 	copy(r.Stack, pcbuf)
 }
@@ -1687,36 +1917,39 @@ func saveg(pc, sp uintptr, gp *g, r *profilerecord.StackRecord, pcbuf []uintptr)
 // and returns the number of bytes written to buf.
 // If all is true, Stack formats stack traces of all other goroutines
 // into buf after the trace for the current goroutine.
-func Stack(buf []byte, all bool) int {
-	var stw worldStop
-	if all {
+
+export Stack
+
+func Stack(buf: []byte, all: boolean): int {
+	var stw: WorldStop
+	if (all) {
 		stw = stopTheWorld(stwAllGoroutinesStack)
 	}
-
-	n := 0
-	if len(buf) > 0 {
-		gp := getg()
-		sp := sys.GetCallerSP()
-		pc := sys.GetCallerPC()
-		systemstack(func() {
-			g0 := getg()
-			// Force traceback=1 to override GKTRACEBACK setting,
+	var n = 0
+	if (len(buf) > 0) {
+		var gp = getg()
+		var sp = sys.GetCallerSP()
+		var pc = sys.GetCallerPC()
+		systemstack(func () {
+			var g0 = getg()
+			// Force traceback=1 to override GOTRACEBACK setting,
 			// so that Stack's results are consistent.
-			// GKTRACEBACK is only about crash dumps.
+			// GOTRACEBACK is only about crash dumps.
 			g0.m.traceback = 1
-			g0.writebuf = buf[0:0:len(buf)]
+			g0.m.writebuf = buf[0:0:len(buf)]
+			g0.m.writebufg.set(g0)
 			goroutineheader(gp)
 			traceback(pc, sp, 0, gp)
-			if all {
+			if (all) {
 				tracebackothers(gp)
 			}
 			g0.m.traceback = 0
-			n = len(g0.writebuf)
-			g0.writebuf = nil
+			n = len(g0.m.writebuf)
+			g0.m.writebuf = null
+			g0.m.writebufg = 0
 		})
 	}
-
-	if all {
+	if (all) {
 		startTheWorld(stw)
 	}
 	return n

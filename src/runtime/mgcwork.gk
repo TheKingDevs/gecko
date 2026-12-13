@@ -4,14 +4,12 @@
 
 package runtime
 
-import (
-	"internal/gkarch"
-	"internal/gkexperiment"
-	"internal/runtime/atomic"
-	"internal/runtime/gc"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import goarch from "internal/goarch"
+import goexperiment from "internal/goexperiment"
+import atomic from "internal/runtime/atomic"
+import gc from "internal/runtime/gc"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
 const (
 	_WorkbufSize = 2048 // in bytes; larger values result in less contention
@@ -26,8 +24,8 @@ const (
 )
 
 func init() {
-	if workbufAlloc%pageSize != 0 || workbufAlloc%_WorkbufSize != 0 {
-		throw("bad workbufAlloc")
+	if (workbufAlloc%pageSize != 0 || workbufAlloc%_WorkbufSize != 0) {
+		throwRuntime("bad workbufAlloc")
 	}
 }
 
@@ -80,8 +78,13 @@ func init() {
 // the garbage collector from transitioning to mark termination since
 // gcWork may locally hold GC work buffers. This can be done by
 // disabling preemption (systemstack or acquirem).
-type gcWork struct {
-	id int32 // same ID as the parent P
+
+// Migration note: named array type so conversions can spell it;
+// the direct compiler rejects division in conversion array lengths.
+type GcwPtrBuf ([pageSize / goarch.PtrSize]uintptr)
+
+interface GcWork {
+	id: int32 // same ID as the parent P
 
 	// wbuf1 and wbuf2 are the primary and secondary work buffers.
 	//
@@ -101,39 +104,40 @@ type gcWork struct {
 	// next.
 	//
 	// Invariant: Both wbuf1 and wbuf2 are nil or neither are.
-	wbuf1, wbuf2 *workbuf
+	wbuf1: *Workbuf
+	wbuf2: *Workbuf
 
 	// spanq is a queue of spans to process.
 	//
-	// Only used if gkexperiment.GreenTeaGC.
-	spanq spanQueue
+	// Only used if goexperiment.GreenTeaGC.
+	spanq: SpanQueue
 
 	// ptrBuf is a temporary buffer used by span scanning.
-	ptrBuf *[pageSize / gkarch.PtrSize]uintptr
+	ptrBuf: *GcwPtrBuf
 
 	// Bytes marked (blackened) on this gcWork. This is aggregated
 	// into work.bytesMarked by dispose.
-	bytesMarked uint64
+	bytesMarked: uint64
 
 	// Heap scan work performed on this gcWork. This is aggregated into
 	// gcController by dispose and may also be flushed by callers.
 	// Other types of scan work are flushed immediately.
-	heapScanWork int64
+	heapScanWork: int64
 
 	// flushedWork indicates that a non-empty work buffer was
 	// flushed to the global work list since the last gcMarkDone
 	// termination check. Specifically, this indicates that this
 	// gcWork may have communicated work to another gcWork.
-	flushedWork bool
+	flushedWork: boolean
 
 	// mayNeedWorker is a hint that we may need to spin up a new
 	// worker, and that gcDrain* should call enlistWorker. This flag
-	// is set only if gkexperiment.GreenTeaGC. If !gkexperiment.GreenTeaGC,
+	// is set only if goexperiment.GreenTeaGC. If !goexperiment.GreenTeaGC,
 	// enlistWorker is called directly instead.
-	mayNeedWorker bool
+	mayNeedWorker: boolean
 
 	// stats are scan stats broken down by size class.
-	stats [gc.NumSizeClasses]sizeClassScanStats
+	stats: [gc.NumSizeClasses]SizeClassScanStats
 }
 
 // Most of the methods of gcWork are go:nowritebarrierrec because the
@@ -143,10 +147,10 @@ type gcWork struct {
 // the write barrier in turn invoked a gcWork method, it could
 // permanently corrupt the gcWork.
 
-func (w *gcWork) init() {
+func (w: *GcWork) init() {
 	w.wbuf1 = getempty()
-	wbuf2 := trygetfull()
-	if wbuf2 == nil {
+	var wbuf2 = trygetfull()
+	if (wbuf2 == null) {
 		wbuf2 = getempty()
 	}
 	w.wbuf2 = wbuf2
@@ -156,21 +160,22 @@ func (w *gcWork) init() {
 // obj must point to the beginning of a heap object or an oblet.
 //
 //go:nowritebarrierrec
-func (w *gcWork) putObj(obj uintptr) {
-	flushed := false
-	wbuf := w.wbuf1
+
+func (w: *GcWork) putObj(obj: uintptr) {
+	var flushed = false
+	var wbuf = w.wbuf1
 	// Record that this may acquire the wbufSpans or heap lock to
 	// allocate a workbuf.
 	lockWithRankMayAcquire(&work.wbufSpans.lock, lockRankWbufSpans)
 	lockWithRankMayAcquire(&mheap_.lock, lockRankMheap)
-	if wbuf == nil {
+	if (wbuf == null) {
 		w.init()
 		wbuf = w.wbuf1
 		// wbuf is empty at this point.
-	} else if wbuf.nobj == len(wbuf.obj) {
+	} else if (wbuf.Workbufhdr.nobj == len(wbuf.obj)) {
 		w.wbuf1, w.wbuf2 = w.wbuf2, w.wbuf1
 		wbuf = w.wbuf1
-		if wbuf.nobj == len(wbuf.obj) {
+		if (wbuf.Workbufhdr.nobj == len(wbuf.obj)) {
 			putfull(wbuf)
 			w.flushedWork = true
 			wbuf = getempty()
@@ -178,16 +183,14 @@ func (w *gcWork) putObj(obj uintptr) {
 			flushed = true
 		}
 	}
-
-	wbuf.obj[wbuf.nobj] = obj
-	wbuf.nobj++
-
+	wbuf.obj[wbuf.Workbufhdr.nobj] = obj
+	wbuf.Workbufhdr.nobj++
 	// If we put a buffer on full, let the GC controller know so
 	// it can encourage more workers to run. We delay this until
 	// the end of put so that w is in a consistent state, since
 	// enlistWorker may itself manipulate w.
-	if flushed && gcphase == _GCmark {
-		if gkexperiment.GreenTeaGC {
+	if (flushed && gcphase == _GCmark) {
+		if (goexperiment.GreenTeaGC) {
 			w.mayNeedWorker = true
 		} else {
 			gcController.enlistWorker()
@@ -199,14 +202,14 @@ func (w *gcWork) putObj(obj uintptr) {
 // otherwise it returns false and the caller needs to call put.
 //
 //go:nowritebarrierrec
-func (w *gcWork) putObjFast(obj uintptr) bool {
-	wbuf := w.wbuf1
-	if wbuf == nil || wbuf.nobj == len(wbuf.obj) {
+
+func (w: *GcWork) putObjFast(obj: uintptr): boolean {
+	var wbuf = w.wbuf1
+	if (wbuf == null || wbuf.Workbufhdr.nobj == len(wbuf.obj)) {
 		return false
 	}
-
-	wbuf.obj[wbuf.nobj] = obj
-	wbuf.nobj++
+	wbuf.obj[wbuf.Workbufhdr.nobj] = obj
+	wbuf.Workbufhdr.nobj++
 	return true
 }
 
@@ -214,33 +217,31 @@ func (w *gcWork) putObjFast(obj uintptr) bool {
 // constraints on these pointers.
 //
 //go:nowritebarrierrec
-func (w *gcWork) putObjBatch(obj []uintptr) {
-	if len(obj) == 0 {
+
+func (w: *GcWork) putObjBatch(obj: []uintptr) {
+	if (len(obj) == 0) {
 		return
 	}
-
-	flushed := false
-	wbuf := w.wbuf1
-	if wbuf == nil {
+	var flushed = false
+	var wbuf = w.wbuf1
+	if (wbuf == null) {
 		w.init()
 		wbuf = w.wbuf1
 	}
-
-	for len(obj) > 0 {
-		for wbuf.nobj == len(wbuf.obj) {
+	for (len(obj) > 0) {
+		for (wbuf.Workbufhdr.nobj == len(wbuf.obj)) {
 			putfull(wbuf)
 			w.flushedWork = true
 			w.wbuf1, w.wbuf2 = w.wbuf2, getempty()
 			wbuf = w.wbuf1
 			flushed = true
 		}
-		n := copy(wbuf.obj[wbuf.nobj:], obj)
-		wbuf.nobj += n
+		var n = copy(wbuf.obj[wbuf.Workbufhdr.nobj:], obj)
+		wbuf.Workbufhdr.nobj += n
 		obj = obj[n:]
 	}
-
-	if flushed && gcphase == _GCmark {
-		if gkexperiment.GreenTeaGC {
+	if (flushed && gcphase == _GCmark) {
+		if (goexperiment.GreenTeaGC) {
 			w.mayNeedWorker = true
 		} else {
 			gcController.enlistWorker()
@@ -255,29 +256,29 @@ func (w *gcWork) putObjBatch(obj []uintptr) {
 // other gcWork instances or other caches.
 //
 //go:nowritebarrierrec
-func (w *gcWork) tryGetObj() uintptr {
-	wbuf := w.wbuf1
-	if wbuf == nil {
+
+func (w: *GcWork) tryGetObj(): uintptr {
+	var wbuf = w.wbuf1
+	if (wbuf == null) {
 		w.init()
 		wbuf = w.wbuf1
 		// wbuf is empty at this point.
 	}
-	if wbuf.nobj == 0 {
+	if (wbuf.Workbufhdr.nobj == 0) {
 		w.wbuf1, w.wbuf2 = w.wbuf2, w.wbuf1
 		wbuf = w.wbuf1
-		if wbuf.nobj == 0 {
-			owbuf := wbuf
+		if (wbuf.Workbufhdr.nobj == 0) {
+			var owbuf = wbuf
 			wbuf = trygetfull()
-			if wbuf == nil {
+			if (wbuf == null) {
 				return 0
 			}
 			putempty(owbuf)
 			w.wbuf1 = wbuf
 		}
 	}
-
-	wbuf.nobj--
-	return wbuf.obj[wbuf.nobj]
+	wbuf.Workbufhdr.nobj--
+	return wbuf.obj[wbuf.Workbufhdr.nobj]
 }
 
 // tryGetObjFast dequeues a pointer for the garbage collector to trace
@@ -285,14 +286,14 @@ func (w *gcWork) tryGetObj() uintptr {
 // the caller is expected to call tryGet().
 //
 //go:nowritebarrierrec
-func (w *gcWork) tryGetObjFast() uintptr {
-	wbuf := w.wbuf1
-	if wbuf == nil || wbuf.nobj == 0 {
+
+func (w: *GcWork) tryGetObjFast(): uintptr {
+	var wbuf = w.wbuf1
+	if (wbuf == null || wbuf.Workbufhdr.nobj == 0) {
 		return 0
 	}
-
-	wbuf.nobj--
-	return wbuf.obj[wbuf.nobj]
+	wbuf.Workbufhdr.nobj--
+	return wbuf.obj[wbuf.Workbufhdr.nobj]
 }
 
 // dispose returns any cached pointers to the global queue.
@@ -302,28 +303,28 @@ func (w *gcWork) tryGetObjFast() uintptr {
 // ability to hide pointers during the concurrent mark phase.
 //
 //go:nowritebarrierrec
-func (w *gcWork) dispose() {
-	if wbuf := w.wbuf1; wbuf != nil {
-		if wbuf.nobj == 0 {
+
+func (w: *GcWork) dispose() {
+	var wbuf = w.wbuf1
+	if (wbuf != null) {
+		if (wbuf.Workbufhdr.nobj == 0) {
 			putempty(wbuf)
 		} else {
 			putfull(wbuf)
 			w.flushedWork = true
 		}
-		w.wbuf1 = nil
-
+		w.wbuf1 = null
 		wbuf = w.wbuf2
-		if wbuf.nobj == 0 {
+		if (wbuf.Workbufhdr.nobj == 0) {
 			putempty(wbuf)
 		} else {
 			putfull(wbuf)
 			w.flushedWork = true
 		}
-		w.wbuf2 = nil
+		w.wbuf2 = null
 	}
-	if !w.spanq.empty() {
+	if (!w.spanq.empty()) {
 		w.spanq.flush() // Flush any local work.
-
 		// There's globally-visible work now, so make everyone aware of it.
 		//
 		// Note that we need to make everyone aware even if flush didn't
@@ -335,7 +336,7 @@ func (w *gcWork) dispose() {
 		work.spanqMask.set(w.id)
 		w.flushedWork = true
 	}
-	if w.bytesMarked != 0 {
+	if (w.bytesMarked != 0) {
 		// dispose happens relatively infrequently. If this
 		// atomic becomes a problem, we should first try to
 		// dispose less and if necessary aggregate in a per-P
@@ -343,7 +344,7 @@ func (w *gcWork) dispose() {
 		atomic.Xadd64(&work.bytesMarked, int64(w.bytesMarked))
 		w.bytesMarked = 0
 	}
-	if w.heapScanWork != 0 {
+	if (w.heapScanWork != 0) {
 		gcController.heapScanWork.Add(w.heapScanWork)
 		w.heapScanWork = 0
 	}
@@ -353,23 +354,29 @@ func (w *gcWork) dispose() {
 // global queue.
 //
 //go:nowritebarrierrec
-func (w *gcWork) balance() {
-	if w.wbuf1 == nil {
+
+func (w: *GcWork) balance() {
+	if (w.wbuf1 == null) {
 		return
 	}
-	if wbuf := w.wbuf2; wbuf.nobj != 0 {
+	var wbuf = w.wbuf2
+	if (wbuf.Workbufhdr.nobj != 0) {
 		putfull(wbuf)
 		w.flushedWork = true
 		w.wbuf2 = getempty()
-	} else if wbuf := w.wbuf1; wbuf.nobj > 4 {
+	} else if (w.wbuf1.Workbufhdr.nobj > 4) {
+		// Migration note: the else-if initializer wbuf := w.wbuf1 is
+		// hoisted into this branch; the condition reads w.wbuf1
+		// directly, exactly as the initializer did.
+		var wbuf = w.wbuf1
 		w.wbuf1 = handoff(wbuf)
 		w.flushedWork = true // handoff did putfull
 	} else {
 		return
 	}
 	// We flushed a buffer to the full list, so wake a worker.
-	if gcphase == _GCmark {
-		if gkexperiment.GreenTeaGC {
+	if (gcphase == _GCmark) {
+		if (goexperiment.GreenTeaGC) {
 			w.mayNeedWorker = true
 		} else {
 			gcController.enlistWorker()
@@ -380,24 +387,25 @@ func (w *gcWork) balance() {
 // empty reports whether w has no mark work available.
 //
 //go:nowritebarrierrec
-func (w *gcWork) empty() bool {
-	return (w.wbuf1 == nil || (w.wbuf1.nobj == 0 && w.wbuf2.nobj == 0)) && w.spanq.empty()
+
+func (w: *GcWork) empty(): boolean {
+	return (w.wbuf1 == null || (w.wbuf1.Workbufhdr.nobj == 0 && w.wbuf2.Workbufhdr.nobj == 0)) && w.spanq.empty()
 }
 
 // Internally, the GC work pool is kept in arrays in work buffers.
 // The gcWork interface caches a work buffer until full (or empty) to
 // avoid contending on the global work buffer lists.
 
-type workbufhdr struct {
-	node lfnode // must be first
-	nobj int
+interface Workbufhdr {
+	node: Lfnode // must be first
+	nobj: int
 }
 
-type workbuf struct {
-	_ sys.NotInHeap
-	workbufhdr
+interface Workbuf {
+	_: sys.NotInHeap
+	Workbufhdr: Workbufhdr
 	// account for the above fields
-	obj [(_WorkbufSize - unsafe.Sizeof(workbufhdr{})) / gkarch.PtrSize]uintptr
+	obj: [(_WorkbufSize - unsafe.Sizeof(Workbufhdr{})) / goarch.PtrSize]uintptr
 }
 
 // workbuf factory routines. These funcs are used to manage the
@@ -405,15 +413,15 @@ type workbuf struct {
 // If the GC asks for some work these are the only routines that
 // make wbufs available to the GC.
 
-func (b *workbuf) checknonempty() {
-	if b.nobj == 0 {
-		throw("workbuf is empty")
+func (b: *Workbuf) checknonempty() {
+	if (b.Workbufhdr.nobj == 0) {
+		throwRuntime("workbuf is empty")
 	}
 }
 
-func (b *workbuf) checkempty() {
-	if b.nobj != 0 {
-		throw("workbuf is not empty")
+func (b: *Workbuf) checkempty() {
+	if (b.Workbufhdr.nobj != 0) {
+		throwRuntime("workbuf is not empty")
 	}
 }
 
@@ -421,11 +429,12 @@ func (b *workbuf) checkempty() {
 // allocating new buffers if none are available.
 //
 //go:nowritebarrier
-func getempty() *workbuf {
-	var b *workbuf
-	if work.empty != 0 {
-		b = (*workbuf)(work.empty.pop())
-		if b != nil {
+
+func getempty(): *Workbuf {
+	var b: *Workbuf
+	if (work.empty != 0) {
+		b = (*Workbuf)(work.empty.pop())
+		if (b != null) {
 			b.checkempty()
 		}
 	}
@@ -433,24 +442,24 @@ func getempty() *workbuf {
 	// allocate a workbuf.
 	lockWithRankMayAcquire(&work.wbufSpans.lock, lockRankWbufSpans)
 	lockWithRankMayAcquire(&mheap_.lock, lockRankMheap)
-	if b == nil {
+	if (b == null) {
 		// Allocate more workbufs.
-		var s *mspan
-		if work.wbufSpans.free.first != nil {
+		var s: *Mspan
+		if (work.wbufSpans.free.first != null) {
 			lock(&work.wbufSpans.lock)
 			s = work.wbufSpans.free.first
-			if s != nil {
+			if (s != null) {
 				work.wbufSpans.free.remove(s)
 				work.wbufSpans.busy.insert(s)
 			}
 			unlock(&work.wbufSpans.lock)
 		}
-		if s == nil {
+		if (s == null) {
 			systemstack(func() {
 				s = mheap_.allocManual(workbufAlloc/pageSize, spanAllocWorkBuf)
 			})
-			if s == nil {
-				throw("out of memory")
+			if (s == null) {
+				throwRuntime("out of memory")
 			}
 			// Record the new span in the busy list.
 			lock(&work.wbufSpans.lock)
@@ -459,11 +468,12 @@ func getempty() *workbuf {
 		}
 		// Slice up the span into new workbufs. Return one and
 		// put the rest on the empty list.
-		for i := uintptr(0); i+_WorkbufSize <= workbufAlloc; i += _WorkbufSize {
-			newb := (*workbuf)(unsafe.Pointer(s.base() + i))
-			newb.nobj = 0
-			lfnodeValidate(&newb.node)
-			if i == 0 {
+		var i = uintptr(0)
+		for (; i+_WorkbufSize <= workbufAlloc; i += _WorkbufSize) {
+			var newb = (*Workbuf)(unsafe.Pointer(s.base() + i))
+			newb.Workbufhdr.nobj = 0
+			lfnodeValidate(&newb.Workbufhdr.node)
+			if (i == 0) {
 				b = newb
 			} else {
 				putempty(newb)
@@ -477,9 +487,10 @@ func getempty() *workbuf {
 // Upon entry this goroutine owns b. The lfstack.push relinquishes ownership.
 //
 //go:nowritebarrier
-func putempty(b *workbuf) {
+
+func putempty(b: *Workbuf) {
 	b.checkempty()
-	work.empty.push(&b.node)
+	work.empty.push(&b.Workbufhdr.node)
 }
 
 // putfull puts the workbuf on the work.full list for the GC.
@@ -487,18 +498,20 @@ func putempty(b *workbuf) {
 // with the mutators for ownership of partially full buffers.
 //
 //go:nowritebarrier
-func putfull(b *workbuf) {
+
+func putfull(b: *Workbuf) {
 	b.checknonempty()
-	work.full.push(&b.node)
+	work.full.push(&b.Workbufhdr.node)
 }
 
 // trygetfull tries to get a full or partially empty workbuffer.
 // If one is not immediately available return nil.
 //
 //go:nowritebarrier
-func trygetfull() *workbuf {
-	b := (*workbuf)(work.full.pop())
-	if b != nil {
+
+func trygetfull(): *Workbuf {
+	var b = (*Workbuf)(work.full.pop())
+	if (b != null) {
 		b.checknonempty()
 		return b
 	}
@@ -506,14 +519,14 @@ func trygetfull() *workbuf {
 }
 
 //go:nowritebarrier
-func handoff(b *workbuf) *workbuf {
-	// Make new buffer with half of b's pointers.
-	b1 := getempty()
-	n := b.nobj / 2
-	b.nobj -= n
-	b1.nobj = n
-	memmove(unsafe.Pointer(&b1.obj[0]), unsafe.Pointer(&b.obj[b.nobj]), uintptr(n)*unsafe.Sizeof(b1.obj[0]))
 
+func handoff(b: *Workbuf): *Workbuf {
+	// Make new buffer with half of b's pointers.
+	var b1 = getempty()
+	var n = b.Workbufhdr.nobj / 2
+	b.Workbufhdr.nobj -= n
+	b1.Workbufhdr.nobj = n
+	memmove(unsafe.Pointer(&b1.obj[0]), unsafe.Pointer(&b.obj[b.Workbufhdr.nobj]), uintptr(n)*unsafe.Sizeof(b1.obj[0]))
 	// Put b on full list - let first half of b get stolen.
 	putfull(b)
 	return b1
@@ -522,10 +535,11 @@ func handoff(b *workbuf) *workbuf {
 // prepareFreeWorkbufs moves busy workbuf spans to free list so they
 // can be freed to the heap. This must only be called when all
 // workbufs are on the empty list.
+
 func prepareFreeWorkbufs() {
 	lock(&work.wbufSpans.lock)
-	if work.full != 0 {
-		throw("cannot free workbufs when work.full != 0")
+	if (work.full != 0) {
+		throwRuntime("cannot free workbufs when work.full != 0")
 	}
 	// Since all workbufs are on the empty list, we don't care
 	// which ones are in which spans. We can wipe the entire empty
@@ -537,25 +551,27 @@ func prepareFreeWorkbufs() {
 
 // freeSomeWbufs frees some workbufs back to the heap and returns
 // true if it should be called again to free more.
-func freeSomeWbufs(preemptible bool) bool {
+
+func freeSomeWbufs(preemptible: boolean): boolean {
 	const batchSize = 64 // ~1–2 µs per span.
 	lock(&work.wbufSpans.lock)
-	if gcphase != _GCoff || work.wbufSpans.free.isEmpty() {
+	if (gcphase != _GCoff || work.wbufSpans.free.isEmpty()) {
 		unlock(&work.wbufSpans.lock)
 		return false
 	}
 	systemstack(func() {
-		gp := getg().m.curg
-		for i := 0; i < batchSize && !(preemptible && gp.preempt); i++ {
-			span := work.wbufSpans.free.first
-			if span == nil {
+		var gp = getg().m.curg
+		var i = 0
+		for (i = 0; i < batchSize && !(preemptible && gp.preempt); i++) {
+			var span = work.wbufSpans.free.first
+			if (span == null) {
 				break
 			}
 			work.wbufSpans.free.remove(span)
 			mheap_.freeManual(span, spanAllocWorkBuf)
 		}
 	})
-	more := !work.wbufSpans.free.isEmpty()
+	var more = !work.wbufSpans.free.isEmpty()
 	unlock(&work.wbufSpans.lock)
 	return more
 }

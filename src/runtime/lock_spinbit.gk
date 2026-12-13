@@ -2,16 +2,14 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !wasm
+//go:build !wasm && !wasm32
 
 package runtime
 
-import (
-	"internal/gkarch"
-	"internal/runtime/atomic"
-	"internal/runtime/gc"
-	"unsafe"
-)
+import goarch from "internal/goarch"
+import atomic from "internal/runtime/atomic"
+import gc from "internal/runtime/gc"
+import unsafe from "unsafe"
 
 // This implementation depends on OS-specific implementations of
 //
@@ -21,14 +19,15 @@ import (
 //	func semasleep(ns int64) int32
 //		If ns < 0, acquire m's semaphore and return 0.
 //		If ns >= 0, try to acquire m's semaphore for at most ns nanoseconds.
-//		Return 0 if the semaphore was acquired, -1 if interrupted or timed out.
+//		Return 0 if the semaphore was acquired.
+//		Return -1, and leave the semaphore state unchanged, if timed out.
 //
 //	func semawakeup(mp *m)
 //		Wake up mp, which is or will soon be sleeping on its semaphore.
 
 // The mutex state consists of four flags and a pointer. The flag at bit 0,
 // mutexLocked, represents the lock itself. Bit 1, mutexSleeping, is a hint that
-// the pointer is non-nil. The fast paths for locking and unlocking the mutex
+// the pointer is non-null. The fast paths for locking and unlocking the mutex
 // are based on atomic 8-bit swap operations on the low byte; bits 2 through 7
 // are unused.
 //
@@ -42,7 +41,7 @@ import (
 // to inspect the list of waiting Ms and to pop an M off of that stack.
 //
 // The upper bits hold a (partial) pointer to the M that most recently went to
-// sleep. The sleeping Ms form a stack linked by their mWaitList.next fields.
+// sleep. The sleeping Ms form a stack linked by their MWaitList.next fields.
 // Because the fast paths use an 8-bit swap on the low byte of the state word,
 // we'll need to reconstruct the full M pointer from the bits we have. Most Ms
 // are allocated on the heap, and have a known alignment and base offset. (The
@@ -51,20 +50,20 @@ import (
 // otherwise.
 
 const (
-	active_spin     = 4  // referenced in proc.gk for sync.Mutex implementation
+	active_spin = 4 // referenced in proc.gk for sync.Mutex implementation
 	active_spin_cnt = 30 // referenced in proc.gk for sync.Mutex implementation
 )
 
 const (
-	mutexLocked      = 0x001
-	mutexSleeping    = 0x002
-	mutexSpinning    = 0x100
+	mutexLocked = 0x001
+	mutexSleeping = 0x002
+	mutexSpinning = 0x100
 	mutexStackLocked = 0x200
-	mutexMMask       = 0x3FF
-	mutexMOffset     = gc.MallocHeaderSize // alignment of heap-allocated Ms (those other than m0)
+	mutexMMask = 0x3FF
+	mutexMOffset = gc.MallocHeaderSize // alignment of heap-allocated Ms (those other than m0)
 
-	mutexActiveSpinCount  = 4
-	mutexActiveSpinSize   = 30
+	mutexActiveSpinCount = 4
+	mutexActiveSpinSize = 30
 	mutexPassiveSpinCount = 1
 
 	mutexTailWakePeriod = 16
@@ -80,50 +79,67 @@ const (
 )
 
 //go:nosplit
-func key8(p *uintptr) *uint8 {
-	if gkarch.BigEndian {
-		return &(*[8]uint8)(unsafe.Pointer(p))[gkarch.PtrSize/1-1]
+
+func key8(p: *uintptr): *uint8 {
+	if (goarch.BigEndian) {
+		return &(*[8]uint8)(unsafe.Pointer(p))[goarch.PtrSize/1-1]
 	}
 	return &(*[8]uint8)(unsafe.Pointer(p))[0]
 }
 
-// mWaitList is part of the M struct, and holds the list of Ms that are waiting
-// for a particular runtime.mutex.
+// MWaitList is part of the M shape, and holds the list of Ms that are waiting
+// for a particular runtime.Mutex.
 //
 // When an M is unable to immediately obtain a lock, it adds itself to the list
-// of Ms waiting for the lock. It does that via this struct's next field,
-// forming a singly-linked list with the mutex's key field pointing to the head
+// of Ms waiting for the lock. It does that via this shape's next field,
+// forming a singly-linked list with the Mutex's key field pointing to the head
 // of the list.
-type mWaitList struct {
-	next       muintptr // next m waiting for lock
-	startTicks int64    // when this m started waiting for the current lock holder, in cputicks
+
+interface MWaitList {
+	next: Muintptr // next m waiting for lock
+	startTicks: int64 // when this m started waiting for the current lock holder, in cputicks
 }
 
 // lockVerifyMSize confirms that we can recreate the low bits of the M pointer.
+
 func lockVerifyMSize() {
-	size := roundupsize(unsafe.Sizeof(mPadded{}), false) + gc.MallocHeaderSize
-	if size&mutexMMask != 0 {
-		print("M structure uses sizeclass ", size, "/", hex(size), " bytes; ",
-			"incompatible with mutex flag mask ", hex(mutexMMask), "\n")
-		throw("runtime.m memory alignment too small for spinbit mutex")
+	var size = roundupsize(unsafe.Sizeof(MPadded{}), false) + gc.MallocHeaderSize
+	if (size&mutexMMask != 0) {
+		// Migration note: print builtin expanded to printlock/print* (see coro.gk).
+		printlock()
+		printstring("M structure uses sizeclass ")
+		printuint(uint64(size))
+		printstring("/")
+		printhex(uint64(size))
+		printstring(" bytes; ")
+		printstring("incompatible with mutex flag mask ")
+		printhex(uint64(mutexMMask))
+		printstring("\n")
+		printunlock()
+		throwRuntime("runtime.m memory alignment too small for spinbit mutex")
 	}
 }
 
-// mutexWaitListHead recovers a full muintptr that was missing its low bits.
+// mutexWaitListHead recovers a full Muintptr that was missing its low bits.
 // With the exception of the static m0 value, it requires allocating runtime.m
 // values in a size class with a particular minimum alignment. The 2048-byte
-// size class allows recovering the full muintptr value even after overwriting
+// size class allows recovering the full Muintptr value even after overwriting
 // the low 11 bits with flags. We can use those 11 bits as 3 flags and an
 // atomically-swapped byte.
 //
 //go:nosplit
-func mutexWaitListHead(v uintptr) muintptr {
-	if highBits := v &^ mutexMMask; highBits == 0 {
+
+func mutexWaitListHead(v: uintptr): Muintptr {
+	var highBits = v &^ mutexMMask
+	// Migration note: the else-if initializer is hoisted; m0bits is only
+	// read in that branch.
+	var m0bits = Muintptr(unsafe.Pointer(&m0))
+	if (highBits == 0) {
 		return 0
-	} else if m0bits := muintptr(unsafe.Pointer(&m0)); highBits == uintptr(m0bits)&^mutexMMask {
+	} else if (highBits == uintptr(m0bits)&^mutexMMask) {
 		return m0bits
 	} else {
-		return muintptr(highBits + mutexMOffset)
+		return Muintptr(highBits + mutexMOffset)
 	}
 }
 
@@ -140,171 +156,170 @@ func mutexWaitListHead(v uintptr) muintptr {
 // additional storage on the M for each lock held.
 //
 //go:nosplit
-func mutexPreferLowLatency(l *mutex) bool {
-	switch l {
-	default:
+
+func mutexPreferLowLatency(l: *Mutex): boolean {
+	switch (l) {
+	default: {
 		return false
-	case &sched.lock:
+	}
+	case &sched.lock: {
 		// We often expect sched.lock to pass quickly between Ms in a way that
 		// each M has unique work to do: for instance when we stop-the-world
 		// (bringing each P to idle) or add new netpoller-triggered work to the
 		// global run queue.
 		return true
 	}
+	}
 }
 
-func mutexContended(l *mutex) bool {
+func mutexContended(l: *Mutex): boolean {
 	return atomic.Loaduintptr(&l.key)&^mutexMMask != 0
 }
 
-func lock(l *mutex) {
+func lock(l: *Mutex) {
 	lockWithRank(l, getLockRank(l))
 }
 
-func lock2(l *mutex) {
-	gp := getg()
-	if gp.m.locks < 0 {
-		throw("runtime·lock: lock count")
+func lock2(l: *Mutex) {
+	var gp = getg()
+	if (gp.m.locks < 0) {
+		throwRuntime("runtime·lock: lock count")
 	}
 	gp.m.locks += mutexMLocksDelta
-
-	k8 := key8(&l.key)
-
+	var k8 = key8(&l.key)
 	// Speculative grab for lock.
-	v8 := atomic.Xchg8(k8, mutexLocked)
-	if v8&mutexLocked == 0 {
-		if v8&mutexSleeping != 0 {
+	var v8 = atomic.Xchg8(k8, mutexLocked)
+	if (v8&mutexLocked == 0) {
+		if (v8&mutexSleeping != 0) {
 			atomic.Or8(k8, mutexSleeping)
 		}
 		return
 	}
 	semacreate(gp.m)
-
-	var startTime int64
+	var startTime: int64
 	// On uniprocessors, no point spinning.
 	// On multiprocessors, spin for mutexActiveSpinCount attempts.
-	spin := 0
-	if numCPUStartup > 1 {
+	var spin = 0
+	if (numCPUStartup > 1) {
 		spin = mutexActiveSpinCount
 	}
-
-	var weSpin, atTail, haveTimers bool
-	v := atomic.Loaduintptr(&l.key)
-tryAcquire:
-	for i := 0; ; i++ {
-		if v&mutexLocked == 0 {
-			if weSpin {
-				next := (v &^ mutexSpinning) | mutexSleeping | mutexLocked
-				if next&^mutexMMask == 0 {
-					// The fast-path Xchg8 may have cleared mutexSleeping. Fix
-					// the hint so unlock2 knows when to use its slow path.
-					next = next &^ mutexSleeping
+	var weSpin: boolean
+	var atTail: boolean
+	var haveTimers: boolean
+	var v = atomic.Loaduintptr(&l.key)
+	// Migration note: the tryAcquire label/continue is an outer restart
+	// loop; breaking the inner loop restarts with i reset to 0, exactly
+	// as continue tryAcquire did.
+	for () {
+		var i = 0
+		for (; ; i++) {
+			if (v&mutexLocked == 0) {
+				if (weSpin) {
+					var next = (v &^ mutexSpinning) | mutexSleeping | mutexLocked
+					if (next&^mutexMMask == 0) {
+						// The fast-path Xchg8 may have cleared mutexSleeping. Fix
+						// the hint so unlock2 knows when to use its slow path.
+						next = next &^ mutexSleeping
+					}
+					if (atomic.Casuintptr(&l.key, v, next)) {
+						gp.m.mLockProfile.end(startTime)
+						return
+					}
+				} else {
+					var prev8 = atomic.Xchg8(k8, mutexLocked|mutexSleeping)
+					if (prev8&mutexLocked == 0) {
+						gp.m.mLockProfile.end(startTime)
+						return
+					}
 				}
-				if atomic.Casuintptr(&l.key, v, next) {
-					gp.m.mLockProfile.end(startTime)
-					return
-				}
-			} else {
-				prev8 := atomic.Xchg8(k8, mutexLocked|mutexSleeping)
-				if prev8&mutexLocked == 0 {
-					gp.m.mLockProfile.end(startTime)
-					return
+				v = atomic.Loaduintptr(&l.key)
+				break
+			}
+			if (!weSpin && v&mutexSpinning == 0 && atomic.Casuintptr(&l.key, v, v|mutexSpinning)) {
+				v |= mutexSpinning
+				weSpin = true
+			}
+			if (weSpin || atTail || mutexPreferLowLatency(l)) {
+				if (i < spin) {
+					procyield(mutexActiveSpinSize)
+					v = atomic.Loaduintptr(&l.key)
+					break
+				} else if (i < spin+mutexPassiveSpinCount) {
+					osyield() // TODO: Consider removing this step. See https://github.com/TheKingDevs/gecko/issue/69268.
+					v = atomic.Loaduintptr(&l.key)
+					break
 				}
 			}
+			// Go to sleep
+			if (v&mutexLocked == 0) {
+				throwRuntime("runtime·lock: sleeping while lock is available")
+			}
+			// Collect times for mutex profile (seen in unlock2 only via MWaitList),
+			// and for "/sync/mutex/wait/total:seconds" metric (to match).
+			if (!haveTimers) {
+				gp.m.mWaitList.startTicks = cputicks()
+				startTime = gp.m.mLockProfile.start()
+				haveTimers = true
+			}
+			// Store the current head of the list of sleeping Ms in our gp.m.mWaitList.next field
+			gp.m.mWaitList.next = mutexWaitListHead(v)
+			// Pack a (partial) pointer to this M with the current lock state bits
+			var next = (uintptr(unsafe.Pointer(gp.m)) &^ mutexMMask) | v&mutexMMask | mutexSleeping
+			if (weSpin) {
+				// If we were spinning, prepare to retire
+				next = next &^ mutexSpinning
+			}
+			if (atomic.Casuintptr(&l.key, v, next)) {
+				weSpin = false
+				// We've pushed ourselves onto the stack of waiters. Wait.
+				semasleep(-1)
+				atTail = gp.m.mWaitList.next == 0 // we were at risk of starving
+				i = 0
+			}
+			gp.m.mWaitList.next = 0
 			v = atomic.Loaduintptr(&l.key)
-			continue tryAcquire
 		}
-
-		if !weSpin && v&mutexSpinning == 0 && atomic.Casuintptr(&l.key, v, v|mutexSpinning) {
-			v |= mutexSpinning
-			weSpin = true
-		}
-
-		if weSpin || atTail || mutexPreferLowLatency(l) {
-			if i < spin {
-				procyield(mutexActiveSpinSize)
-				v = atomic.Loaduintptr(&l.key)
-				continue tryAcquire
-			} else if i < spin+mutexPassiveSpinCount {
-				osyield() // TODO: Consider removing this step. See https://github.com/TheKingDevs/gecko/issue/69268.
-				v = atomic.Loaduintptr(&l.key)
-				continue tryAcquire
-			}
-		}
-
-		// Gecko to sleep
-		if v&mutexLocked == 0 {
-			throw("runtime·lock: sleeping while lock is available")
-		}
-
-		// Collect times for mutex profile (seen in unlock2 only via mWaitList),
-		// and for "/sync/mutex/wait/total:seconds" metric (to match).
-		if !haveTimers {
-			gp.m.mWaitList.startTicks = cputicks()
-			startTime = gp.m.mLockProfile.start()
-			haveTimers = true
-		}
-		// Store the current head of the list of sleeping Ms in our gp.m.mWaitList.next field
-		gp.m.mWaitList.next = mutexWaitListHead(v)
-
-		// Pack a (partial) pointer to this M with the current lock state bits
-		next := (uintptr(unsafe.Pointer(gp.m)) &^ mutexMMask) | v&mutexMMask | mutexSleeping
-		if weSpin { // If we were spinning, prepare to retire
-			next = next &^ mutexSpinning
-		}
-
-		if atomic.Casuintptr(&l.key, v, next) {
-			weSpin = false
-			// We've pushed ourselves onto the stack of waiters. Wait.
-			semasleep(-1)
-			atTail = gp.m.mWaitList.next == 0 // we were at risk of starving
-			i = 0
-		}
-
-		gp.m.mWaitList.next = 0
-		v = atomic.Loaduintptr(&l.key)
 	}
 }
 
-func unlock(l *mutex) {
+func unlock(l: *Mutex) {
 	unlockWithRank(l)
 }
 
 // We might not be holding a p in this code.
 //
 //go:nowritebarrier
-func unlock2(l *mutex) {
-	gp := getg()
 
-	var prev8 uint8
-	var haveStackLock bool
-	var endTicks int64
-	if !mutexSampleContention() {
+func unlock2(l: *Mutex) {
+	var gp = getg()
+	var prev8: uint8
+	var haveStackLock: boolean
+	var endTicks: int64
+	if (!mutexSampleContention()) {
 		// Not collecting a sample for the contention profile, do the quick release
 		prev8 = atomic.Xchg8(key8(&l.key), 0)
 	} else {
 		// If there's contention, we'll sample it. Don't allow another
 		// lock2/unlock2 pair to finish before us and take our blame. Prevent
 		// that by trading for the stack lock with a CAS.
-		v := atomic.Loaduintptr(&l.key)
-		for {
-			if v&^mutexMMask == 0 || v&mutexStackLocked != 0 {
+		var v = atomic.Loaduintptr(&l.key)
+		for () {
+			if (v&^mutexMMask == 0 || v&mutexStackLocked != 0) {
 				// No contention, or (stack lock unavailable) no way to calculate it
 				prev8 = atomic.Xchg8(key8(&l.key), 0)
 				endTicks = 0
 				break
 			}
-
 			// There's contention, the stack lock appeared to be available, and
 			// we'd like to collect a sample for the contention profile.
-			if endTicks == 0 {
+			if (endTicks == 0) {
 				// Read the time before releasing the lock. The profile will be
 				// strictly smaller than what other threads would see by timing
 				// their lock calls.
 				endTicks = cputicks()
 			}
-			next := (v | mutexStackLocked) &^ (mutexLocked | mutexSleeping)
-			if atomic.Casuintptr(&l.key, v, next) {
+			var next = (v | mutexStackLocked) &^ (mutexLocked | mutexSleeping)
+			if (atomic.Casuintptr(&l.key, v, next)) {
 				haveStackLock = true
 				prev8 = uint8(v)
 				// The fast path of lock2 may have cleared mutexSleeping.
@@ -315,84 +330,80 @@ func unlock2(l *mutex) {
 			v = atomic.Loaduintptr(&l.key)
 		}
 	}
-	if prev8&mutexLocked == 0 {
-		throw("unlock of unlocked lock")
+	if (prev8&mutexLocked == 0) {
+		throwRuntime("unlock of unlocked lock")
 	}
-
-	if prev8&mutexSleeping != 0 {
+	if (prev8&mutexSleeping != 0) {
 		unlock2Wake(l, haveStackLock, endTicks)
 	}
-
 	gp.m.mLockProfile.store()
 	gp.m.locks -= mutexMLocksDelta
-	if gp.m.locks < 0 {
-		throw("runtime·unlock: lock count")
+	if (gp.m.locks < 0) {
+		throwRuntime("runtime·unlock: lock count")
 	}
-	if gp.m.locks == 0 && gp.preempt { // restore the preemption request in case we've cleared it in newstack
+	if (gp.m.locks == 0 && gp.preempt) {
+		// restore the preemption request in case we've cleared it in newstack
 		gp.stackguard0 = stackPreempt
 	}
 }
 
 // mutexSampleContention returns whether the current mutex operation should
 // report any contention it discovers.
-func mutexSampleContention() bool {
-	rate := atomic.Load64(&mutexprofilerate)
+
+func mutexSampleContention(): boolean {
+	var rate = atomic.Load64(&mutexprofilerate)
 	return rate > 0 && cheaprandu64()%rate == 0
 }
 
 // unlock2Wake updates the list of Ms waiting on l, waking an M if necessary.
 //
 //go:nowritebarrier
-func unlock2Wake(l *mutex, haveStackLock bool, endTicks int64) {
-	v := atomic.Loaduintptr(&l.key)
 
+func unlock2Wake(l: *Mutex, haveStackLock: boolean, endTicks: int64) {
+	var v = atomic.Loaduintptr(&l.key)
 	// On occasion, seek out and wake the M at the bottom of the stack so it
 	// doesn't starve.
-	antiStarve := cheaprandn(mutexTailWakePeriod) == 0
-
-	if haveStackLock {
-		goto useStackLock
-	}
-
-	if !(antiStarve || // avoiding starvation may require a wake
-		v&mutexSpinning == 0 || // no spinners means we must wake
-		mutexPreferLowLatency(l)) { // prefer waiters be awake as much as possible
-		return
-	}
-
-	for {
-		if v&^mutexMMask == 0 || v&mutexStackLocked != 0 {
-			// No waiting Ms means nothing to do.
-			//
-			// If the stack lock is unavailable, its owner would make the same
-			// wake decisions that we would, so there's nothing for us to do.
-			//
-			// Although: This thread may have a different call stack, which
-			// would result in a different entry in the mutex contention profile
-			// (upon completion of github.com/TheKingDevs/gecko/issue/66999). That could lead to weird
-			// results if a slow critical section ends but another thread
-			// quickly takes the lock, finishes its own critical section,
-			// releases the lock, and then grabs the stack lock. That quick
-			// thread would then take credit (blame) for the delay that this
-			// slow thread caused. The alternative is to have more expensive
-			// atomic operations (a CAS) on the critical path of unlock2.
+	var antiStarve = cheaprandn(mutexTailWakePeriod) == 0
+	// Migration note: goto useStackLock becomes a negated guard around
+	// the stack-lock acquisition below.
+	if (!haveStackLock) {
+		if (!(antiStarve || // avoiding starvation may require a wake
+			v&mutexSpinning == 0 || // no spinners means we must wake
+			mutexPreferLowLatency(l))) {
+			// prefer waiters be awake as much as possible
 			return
 		}
-		// Other M's are waiting for the lock.
-		// Obtain the stack lock, and pop off an M.
-		next := v | mutexStackLocked
-		if atomic.Casuintptr(&l.key, v, next) {
-			break
+		for () {
+			if (v&^mutexMMask == 0 || v&mutexStackLocked != 0) {
+				// No waiting Ms means nothing to do.
+				//
+				// If the stack lock is unavailable, its owner would make the same
+				// wake decisions that we would, so there's nothing for us to do.
+				//
+				// Although: This thread may have a different call stack, which
+				// would result in a different entry in the mutex contention profile
+				// (upon completion of github.com/TheKingDevs/gecko/issue/66999). That could lead to weird
+				// results if a slow critical section ends but another thread
+				// quickly takes the lock, finishes its own critical section,
+				// releases the lock, and then grabs the stack lock. That quick
+				// thread would then take credit (blame) for the delay that this
+				// slow thread caused. The alternative is to have more expensive
+				// atomic operations (a CAS) on the critical path of unlock2.
+				return
+			}
+			// Other M's are waiting for the lock.
+			// Obtain the stack lock, and pop off an M.
+			var next = v | mutexStackLocked
+			if (atomic.Casuintptr(&l.key, v, next)) {
+				break
+			}
+			v = atomic.Loaduintptr(&l.key)
 		}
-		v = atomic.Loaduintptr(&l.key)
+		// We own the mutexStackLocked flag. New Ms may push themselves onto the
+		// stack concurrently, but we're now the only thread that can remove or
+		// modify the Ms that are sleeping in the list.
 	}
-
-	// We own the mutexStackLocked flag. New Ms may push themselves onto the
-	// stack concurrently, but we're now the only thread that can remove or
-	// modify the Ms that are sleeping in the list.
-useStackLock:
-
-	if endTicks != 0 {
+	if (endTicks != 0) {
 		// Find the M at the bottom of the stack of waiters, which has been
 		// asleep for the longest. Take the average of its wait time and the
 		// head M's wait time for the mutex contention profile, matching the
@@ -400,12 +411,14 @@ useStackLock:
 		//
 		// We don't keep track of the tail node (we don't need it often), so do
 		// an O(N) walk on the list of sleeping Ms to find it.
-		head := mutexWaitListHead(v).ptr()
-		for node, n := head, 0; ; {
+		var head = mutexWaitListHead(v).ptr()
+		var node = head
+		var n = 0
+		for (; ;) {
 			n++
-			next := node.mWaitList.next.ptr()
-			if next == nil {
-				cycles := ((endTicks - head.mWaitList.startTicks) + (endTicks - node.mWaitList.startTicks)) / 2
+			var next = node.mWaitList.next.ptr()
+			if (next == null) {
+				var cycles = ((endTicks - head.mWaitList.startTicks) + (endTicks - node.mWaitList.startTicks)) / 2
 				node.mWaitList.startTicks = endTicks
 				head.mWaitList.startTicks = endTicks
 				getg().m.mLockProfile.recordUnlock(cycles * int64(n))
@@ -414,31 +427,29 @@ useStackLock:
 			node = next
 		}
 	}
-
-	var committed *m // If we choose an M within the stack, we've made a promise to wake it
-	for {
-		headM := v &^ mutexMMask
-		flags := v & (mutexMMask &^ mutexStackLocked) // preserve low bits, but release stack lock
-
-		mp := mutexWaitListHead(v).ptr()
-		wakem := committed
-		if committed == nil {
-			if v&mutexSpinning == 0 || mutexPreferLowLatency(l) {
+	var committed: *M // If we choose an M within the stack, we've made a promise to wake it
+	for () {
+		var headM = v &^ mutexMMask
+		var flags = v & (mutexMMask &^ mutexStackLocked) // preserve low bits, but release stack lock
+		var mp = mutexWaitListHead(v).ptr()
+		var wakem = committed
+		if (committed == null) {
+			if (v&mutexSpinning == 0 || mutexPreferLowLatency(l)) {
 				wakem = mp
 			}
-			if antiStarve {
+			if (antiStarve) {
 				// Wake the M at the bottom of the stack of waiters. (This is
 				// O(N) with the number of waiters.)
 				wakem = mp
-				prev := mp
-				for {
-					next := wakem.mWaitList.next.ptr()
-					if next == nil {
+				var prev = mp
+				for () {
+					var next = wakem.mWaitList.next.ptr()
+					if (next == null) {
 						break
 					}
 					prev, wakem = wakem, next
 				}
-				if wakem != mp {
+				if (wakem != mp) {
 					committed = wakem
 					prev.mWaitList.next = wakem.mWaitList.next
 					// An M sets its own startTicks when it first goes to sleep.
@@ -450,20 +461,17 @@ useStackLock:
 				}
 			}
 		}
-
-		if wakem == mp {
+		if (wakem == mp) {
 			headM = uintptr(mp.mWaitList.next) &^ mutexMMask
 		}
-
-		next := headM | flags
-		if atomic.Casuintptr(&l.key, v, next) {
-			if wakem != nil {
+		var next = headM | flags
+		if (atomic.Casuintptr(&l.key, v, next)) {
+			if (wakem != null) {
 				// Claimed an M. Wake it.
 				semawakeup(wakem)
 			}
 			return
 		}
-
 		v = atomic.Loaduintptr(&l.key)
 	}
 }

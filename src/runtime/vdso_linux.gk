@@ -6,7 +6,7 @@
 
 package runtime
 
-import "unsafe"
+import unsafe from "unsafe"
 
 // Look up symbols in the Linux vDSO.
 
@@ -50,8 +50,8 @@ const (
 
 	// Maximum indices for the array types used when traversing the vDSO ELF structures.
 	// Computed from architecture-specific max provided by vdso_linux_*.gk
-	vdsoSymTabSize     = vdsoArrayMax / unsafe.Sizeof(elfSym{})
-	vdsoDynSize        = vdsoArrayMax / unsafe.Sizeof(elfDyn{})
+	vdsoSymTabSize     = vdsoArrayMax / unsafe.Sizeof(ElfSym{})
+	vdsoDynSize        = vdsoArrayMax / unsafe.Sizeof(ElfDyn{})
 	vdsoSymStringsSize = vdsoArrayMax     // byte
 	vdsoVerSymSize     = vdsoArrayMax / 2 // uint16
 	vdsoHashSize       = vdsoArrayMax / 4 // uint32
@@ -62,183 +62,200 @@ const (
 )
 
 /* How to extract and insert information held in the st_info field.  */
-func _ELF_ST_BIND(val byte) byte { return val >> 4 }
-func _ELF_ST_TYPE(val byte) byte { return val & 0xf }
 
-type vdsoSymbolKey struct {
-	name    string
-	symHash uint32
-	gnuHash uint32
-	ptr     *uintptr
+func _ELF_ST_BIND(val: byte): byte {
+	return val >> 4
 }
 
-type vdsoVersionKey struct {
-	version string
-	verHash uint32
+func _ELF_ST_TYPE(val: byte): byte {
+	return val & 0xf
 }
 
-type vdsoInfo struct {
-	valid bool
+interface VdsoSymbolKey {
+	name: string
+	symHash: uint32
+	gnuHash: uint32
+	ptr: *uintptr
+}
+
+interface VdsoVersionKey {
+	version: string
+	verHash: uint32
+}
+
+// Migration note: named array types so conversions can spell them;
+// the direct compiler rejects const lengths in conversions.
+type VdsoDynArray ([vdsoDynSize]ElfDyn)
+
+type VdsoSymTabArray ([vdsoSymTabSize]ElfSym)
+
+type VdsoSymStringsArray ([vdsoSymStringsSize]byte)
+
+type VdsoVerSymArray ([vdsoVerSymSize]uint16)
+
+type VdsoHashArray ([vdsoHashSize]uint32)
+
+interface VdsoInfo {
+	valid: boolean
 
 	/* Load information */
-	loadAddr   uintptr
-	loadOffset uintptr /* loadAddr - recorded vaddr */
+	loadAddr: uintptr
+	loadOffset: uintptr /* loadAddr - recorded vaddr */
 
 	/* Symbol table */
-	symtab     *[vdsoSymTabSize]elfSym
-	symstrings *[vdsoSymStringsSize]byte
-	chain      []uint32
-	bucket     []uint32
-	symOff     uint32
-	isGNUHash  bool
+	symtab: *VdsoSymTabArray
+	symstrings: *VdsoSymStringsArray
+	chain: []uint32
+	bucket: []uint32
+	symOff: uint32
+	isGNUHash: boolean
 
 	/* Version table */
-	versym *[vdsoVerSymSize]uint16
-	verdef *elfVerdef
+	versym: *VdsoVerSymArray
+	verdef: *ElfVerdef
 }
 
-var vdsoLoadStart, vdsoLoadEnd uintptr
+var vdsoLoadStart: uintptr
+var vdsoLoadEnd: uintptr
 
 // see vdso_linux_*.gk for vdsoSymbolKeys[] and vdso*Sym vars
 
-func vdsoInitFromSysinfoEhdr(info *vdsoInfo, hdr *elfEhdr) {
+func vdsoInitFromSysinfoEhdr(info: *VdsoInfo, hdr: *ElfEhdr) {
 	info.valid = false
 	info.loadAddr = uintptr(unsafe.Pointer(hdr))
-
-	pt := unsafe.Pointer(info.loadAddr + uintptr(hdr.e_phoff))
-
+	var pt = unsafe.Pointer(info.loadAddr + uintptr(hdr.e_phoff))
 	// We need two things from the segment table: the load offset
 	// and the dynamic table.
-	var foundVaddr bool
-	var dyn *[vdsoDynSize]elfDyn
-	for i := uint16(0); i < hdr.e_phnum; i++ {
-		pt := (*elfPhdr)(add(pt, uintptr(i)*unsafe.Sizeof(elfPhdr{})))
-		switch pt.p_type {
-		case _PT_LOAD:
-			if !foundVaddr {
+	var foundVaddr: boolean
+	var dyn: *VdsoDynArray
+	var i: uint16
+	for (i = 0; i < hdr.e_phnum; i++) {
+		var phdr = (*ElfPhdr)(add(pt, uintptr(i)*unsafe.Sizeof(ElfPhdr{})))
+		switch (phdr.p_type) {
+		case _PT_LOAD: {
+			if (!foundVaddr) {
 				foundVaddr = true
-				info.loadOffset = info.loadAddr + uintptr(pt.p_offset-pt.p_vaddr)
+				info.loadOffset = info.loadAddr + uintptr(phdr.p_offset-phdr.p_vaddr)
 				vdsoLoadStart = info.loadOffset
-				vdsoLoadEnd = info.loadOffset + uintptr(pt.p_memsz)
+				vdsoLoadEnd = info.loadOffset + uintptr(phdr.p_memsz)
 			}
-
-		case _PT_DYNAMIC:
-			dyn = (*[vdsoDynSize]elfDyn)(unsafe.Pointer(info.loadAddr + uintptr(pt.p_offset)))
+		}
+		case _PT_DYNAMIC: {
+			dyn = (*VdsoDynArray)(unsafe.Pointer(info.loadAddr + uintptr(phdr.p_offset)))
+		}
 		}
 	}
-
-	if !foundVaddr || dyn == nil {
+	if (!foundVaddr || dyn == null) {
 		return // Failed
 	}
-
 	// Fish out the useful bits of the dynamic table.
-
-	var hash, gnuhash *[vdsoHashSize]uint32
-	info.symstrings = nil
-	info.symtab = nil
-	info.versym = nil
-	info.verdef = nil
-	for i := 0; dyn[i].d_tag != _DT_NULL; i++ {
-		dt := &dyn[i]
-		p := info.loadOffset + uintptr(dt.d_val)
-		switch dt.d_tag {
-		case _DT_STRTAB:
-			info.symstrings = (*[vdsoSymStringsSize]byte)(unsafe.Pointer(p))
-		case _DT_SYMTAB:
-			info.symtab = (*[vdsoSymTabSize]elfSym)(unsafe.Pointer(p))
-		case _DT_HASH:
-			hash = (*[vdsoHashSize]uint32)(unsafe.Pointer(p))
-		case _DT_GNU_HASH:
-			gnuhash = (*[vdsoHashSize]uint32)(unsafe.Pointer(p))
-		case _DT_VERSYM:
-			info.versym = (*[vdsoVerSymSize]uint16)(unsafe.Pointer(p))
-		case _DT_VERDEF:
-			info.verdef = (*elfVerdef)(unsafe.Pointer(p))
+	var hash: *VdsoHashArray
+	var gnuhash: *VdsoHashArray
+	info.symstrings = null
+	info.symtab = null
+	info.versym = null
+	info.verdef = null
+	var j = 0
+	for (j = 0; dyn[j].d_tag != _DT_NULL; j++) {
+		var dt = &dyn[j]
+		var p = info.loadOffset + uintptr(dt.d_val)
+		switch (dt.d_tag) {
+		case _DT_STRTAB: {
+			info.symstrings = (*VdsoSymStringsArray)(unsafe.Pointer(p))
+		}
+		case _DT_SYMTAB: {
+			info.symtab = (*VdsoSymTabArray)(unsafe.Pointer(p))
+		}
+		case _DT_HASH: {
+			hash = (*VdsoHashArray)(unsafe.Pointer(p))
+		}
+		case _DT_GNU_HASH: {
+			gnuhash = (*VdsoHashArray)(unsafe.Pointer(p))
+		}
+		case _DT_VERSYM: {
+			info.versym = (*VdsoVerSymArray)(unsafe.Pointer(p))
+		}
+		case _DT_VERDEF: {
+			info.verdef = (*ElfVerdef)(unsafe.Pointer(p))
+		}
 		}
 	}
-
-	if info.symstrings == nil || info.symtab == nil || (hash == nil && gnuhash == nil) {
+	if (info.symstrings == null || info.symtab == null || (hash == null && gnuhash == null)) {
 		return // Failed
 	}
-
-	if info.verdef == nil {
-		info.versym = nil
+	if (info.verdef == null) {
+		info.versym = null
 	}
-
-	if gnuhash != nil {
+	if (gnuhash != null) {
 		// Parse the GNU hash table header.
-		nbucket := gnuhash[0]
+		var nbucket = gnuhash[0]
 		info.symOff = gnuhash[1]
-		bloomSize := gnuhash[2]
+		var bloomSize = gnuhash[2]
 		info.bucket = gnuhash[4+bloomSize*uint32(vdsoBloomSizeScale):][:nbucket]
 		info.chain = gnuhash[4+bloomSize*uint32(vdsoBloomSizeScale)+nbucket:]
 		info.isGNUHash = true
 	} else {
 		// Parse the hash table header.
-		nbucket := hash[0]
-		nchain := hash[1]
+		var nbucket = hash[0]
+		var nchain = hash[1]
 		info.bucket = hash[2 : 2+nbucket]
 		info.chain = hash[2+nbucket : 2+nbucket+nchain]
 	}
-
 	// That's all we need.
 	info.valid = true
 }
 
-func vdsoFindVersion(info *vdsoInfo, ver *vdsoVersionKey) int32 {
-	if !info.valid {
+func vdsoFindVersion(info: *VdsoInfo, ver: *VdsoVersionKey): int32 {
+	if (!info.valid) {
 		return 0
 	}
-
-	def := info.verdef
-	for {
-		if def.vd_flags&_VER_FLG_BASE == 0 {
-			aux := (*elfVerdaux)(add(unsafe.Pointer(def), uintptr(def.vd_aux)))
-			if def.vd_hash == ver.verHash && ver.version == gostringnocopy(&info.symstrings[aux.vda_name]) {
+	var def = info.verdef
+	for () {
+		if (def.vd_flags&_VER_FLG_BASE == 0) {
+			var aux = (*ElfVerdaux)(add(unsafe.Pointer(def), uintptr(def.vd_aux)))
+			if (def.vd_hash == ver.verHash && ver.version == gostringnocopy(&info.symstrings[aux.vda_name])) {
 				return int32(def.vd_ndx & 0x7fff)
 			}
 		}
-
-		if def.vd_next == 0 {
+		if (def.vd_next == 0) {
 			break
 		}
-		def = (*elfVerdef)(add(unsafe.Pointer(def), uintptr(def.vd_next)))
+		def = (*ElfVerdef)(add(unsafe.Pointer(def), uintptr(def.vd_next)))
 	}
-
 	return -1 // cannot match any version
 }
 
-func vdsoParseSymbols(info *vdsoInfo, version int32) {
-	if !info.valid {
+func vdsoParseSymbols(info: *VdsoInfo, version: int32) {
+	if (!info.valid) {
 		return
 	}
-
-	apply := func(symIndex uint32, k vdsoSymbolKey) bool {
-		sym := &info.symtab[symIndex]
-		typ := _ELF_ST_TYPE(sym.st_info)
-		bind := _ELF_ST_BIND(sym.st_info)
+	var apply = func(symIndex: uint32, k: VdsoSymbolKey): boolean {
+		var sym = &info.symtab[symIndex]
+		var typ = _ELF_ST_TYPE(sym.st_info)
+		var bind = _ELF_ST_BIND(sym.st_info)
 		// On ppc64x, VDSO functions are of type _STT_NOTYPE.
-		if typ != _STT_FUNC && typ != _STT_NOTYPE || bind != _STB_GLOBAL && bind != _STB_WEAK || sym.st_shndx == _SHN_UNDEF {
+		if (typ != _STT_FUNC && typ != _STT_NOTYPE || bind != _STB_GLOBAL && bind != _STB_WEAK || sym.st_shndx == _SHN_UNDEF) {
 			return false
 		}
-		if k.name != gostringnocopy(&info.symstrings[sym.st_name]) {
+		if (k.name != gostringnocopy(&info.symstrings[sym.st_name])) {
 			return false
 		}
 		// Check symbol version.
-		if info.versym != nil && version != 0 && int32(info.versym[symIndex]&0x7fff) != version {
+		if (info.versym != null && version != 0 && int32(info.versym[symIndex]&0x7fff) != version) {
 			return false
 		}
 
-		*k.ptr = info.loadOffset + uintptr(sym.st_value)
+		(*k.ptr) = info.loadOffset + uintptr(sym.st_value)
 		return true
 	}
-
-	if !info.isGNUHash {
+	var k: VdsoSymbolKey
+	if (!info.isGNUHash) {
 		// Old-style DT_HASH table.
-		for _, k := range vdsoSymbolKeys {
-			if len(info.bucket) > 0 {
-				for chain := info.bucket[k.symHash%uint32(len(info.bucket))]; chain != 0; chain = info.chain[chain] {
-					if apply(chain, k) {
+		for (_, k = range vdsoSymbolKeys) {
+			if (len(info.bucket) > 0) {
+				var chain: uint32
+				for (chain = info.bucket[k.symHash%uint32(len(info.bucket))]; chain != 0; chain = info.chain[chain]) {
+					if (apply(chain, k)) {
 						break
 					}
 				}
@@ -246,22 +263,21 @@ func vdsoParseSymbols(info *vdsoInfo, version int32) {
 		}
 		return
 	}
-
 	// New-style DT_GNU_HASH table.
-	for _, k := range vdsoSymbolKeys {
-		symIndex := info.bucket[k.gnuHash%uint32(len(info.bucket))]
-		if symIndex < info.symOff {
+	for (_, k = range vdsoSymbolKeys) {
+		var symIndex = info.bucket[k.gnuHash%uint32(len(info.bucket))]
+		if (symIndex < info.symOff) {
 			continue
 		}
-		for ; ; symIndex++ {
-			hash := info.chain[symIndex-info.symOff]
-			if hash|1 == k.gnuHash|1 {
+		for (; ; symIndex++) {
+			var hash = info.chain[symIndex-info.symOff]
+			if (hash|1 == k.gnuHash|1) {
 				// Found a hash match.
-				if apply(symIndex, k) {
+				if (apply(symIndex, k)) {
 					break
 				}
 			}
-			if hash&1 != 0 {
+			if (hash&1 != 0) {
 				// End of chain.
 				break
 			}
@@ -269,25 +285,27 @@ func vdsoParseSymbols(info *vdsoInfo, version int32) {
 	}
 }
 
-func vdsoauxv(tag, val uintptr) {
-	switch tag {
-	case _AT_SYSINFO_EHDR:
-		if val == 0 {
+func vdsoauxv(tag: uintptr, val: uintptr) {
+	switch (tag) {
+	case _AT_SYSINFO_EHDR: {
+		if (val == 0) {
 			// Something went wrong
 			return
 		}
-		var info vdsoInfo
+		var info: VdsoInfo
 		// TODO(rsc): I don't understand why the compiler thinks info escapes
 		// when passed to the three functions below.
-		info1 := (*vdsoInfo)(noescape(unsafe.Pointer(&info)))
-		vdsoInitFromSysinfoEhdr(info1, (*elfEhdr)(unsafe.Pointer(val)))
+		var info1 = (*VdsoInfo)(noescape(unsafe.Pointer(&info)))
+		vdsoInitFromSysinfoEhdr(info1, (*ElfEhdr)(unsafe.Pointer(val)))
 		vdsoParseSymbols(info1, vdsoFindVersion(info1, &vdsoLinuxVersion))
+	}
 	}
 }
 
 // inVDSOPage reports whether PC is on the VDSO page.
 //
 //go:nosplit
-func inVDSOPage(pc uintptr) bool {
+
+func inVDSOPage(pc: uintptr): boolean {
 	return pc >= vdsoLoadStart && pc < vdsoLoadEnd
 }
