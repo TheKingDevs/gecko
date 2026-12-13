@@ -7,33 +7,48 @@
 // JPEG is defined in ITU-T T.81: https://www.w3.org/Graphics/JPEG/itu-t81.pdf.
 package jpeg
 
-import (
-	"image"
-	"image/color"
-	"image/internal/imageutil"
-	"io"
-)
+import image from "image"
+import color from "image/color"
+import imageutil from "image/internal/imageutil"
+import io from "io"
 
 // A FormatError reports that the input is not a valid JPEG.
-type FormatError string
+type FormatError (string)
 
-func (e FormatError) Error() string { return "invalid JPEG format: " + string(e) }
+export FormatError
+
+export Error
+
+func (e: FormatError) Error(): string {
+	return "invalid JPEG format: " + string(e)
+}
 
 // An UnsupportedError reports that the input uses a valid but unimplemented JPEG feature.
-type UnsupportedError string
+type UnsupportedError (string)
 
-func (e UnsupportedError) Error() string { return "unsupported JPEG feature: " + string(e) }
+export UnsupportedError
+
+export Error
+
+func (e: UnsupportedError) Error(): string {
+	return "unsupported JPEG feature: " + string(e)
+}
 
 var errUnsupportedSubsamplingRatio = UnsupportedError("luma/chroma subsampling ratio")
 
 // Component specification, specified in section B.2.2.
-type component struct {
-	h       int   // Horizontal sampling factor.
-	v       int   // Vertical sampling factor.
-	c       uint8 // Component identifier.
-	tq      uint8 // Quantization table destination selector.
-	expandH int   // Horizontal expansion factor for non-standard subsampling.
-	expandV int   // Vertical expansion factor for non-standard subsampling.
+//
+// Migration note: the original component shape is named Component
+// because a Gecko shape must be PascalCase; without an export it
+// lowers to the unexported type component.
+
+interface Component {
+	h: int // Horizontal sampling factor.
+	v: int // Vertical sampling factor.
+	c: uint8 // Component identifier.
+	tq: uint8 // Quantization table destination selector.
+	expandH: int // Horizontal expansion factor for non-standard subsampling.
+	expandV: int // Vertical expansion factor for non-standard subsampling.
 }
 
 const (
@@ -44,6 +59,17 @@ const (
 	maxTq   = 3
 
 	maxComponents = 4
+
+	// maxScans is the maximum number of SOS (Start Of Scan) markers allowed
+	// in a single JPEG image. Real-world progressive encoders typically
+	// produce 6-30 scans; libjpeg's scan script parser and zune-jpeg also
+	// cap scans at 100.
+	//
+	// Migration note: maxScans (and the nScans/coefBits decoder state
+	// and scan validation using it) was ported from the distribution
+	// goroot, which is ahead of this tree, so embedding this package
+	// does not regress that hardening.
+	maxScans = 100
 )
 
 const (
@@ -77,7 +103,9 @@ const (
 // unzig maps from the zig-zag ordering to the natural ordering. For example,
 // unzig[3] is the column and row of the fourth element in zig-zag order. The
 // value is 16, which means first column (16%8 == 0) and third row (16/8 == 2).
-var unzig = [blockSize]int{
+//
+// Migration note: the array length is spelled 64 (blockSize).
+var unzig = [64]int{
 	0, 1, 8, 16, 9, 2, 3, 10,
 	17, 24, 32, 25, 18, 11, 4, 5,
 	12, 19, 26, 33, 40, 48, 41, 34,
@@ -95,84 +123,114 @@ type Reader interface {
 	io.Reader
 }
 
+export Reader
+
 // bits holds the unprocessed bits that have been taken from the byte-stream.
 // The n least significant bits of a form the unread bits, to be read in MSB to
 // LSB order.
-type bits struct {
-	a uint32 // accumulator.
-	m uint32 // mask. m==1<<(n-1) when n>0, with m==0 when n==0.
-	n int32  // the number of unread bits in a.
+//
+// Migration note: the original bits shape is named Bits because a
+// Gecko shape must be PascalCase; without an export it lowers to the
+// unexported type bits.
+
+interface Bits {
+	a: uint32 // accumulator.
+	m: uint32 // mask. m==1<<(n-1) when n>0, with m==0 when n==0.
+	n: int32 // the number of unread bits in a.
 }
 
-type decoder struct {
-	r    io.Reader
-	bits bits
+// Migration note: the anonymous struct that was the decoder's bytes
+// field is hoisted to the DecoderBytes shape (lowering to
+// decoderBytes), as anonymous shapes have no native Gecko spelling.
+
+interface DecoderBytes {
+	// buf[i:j] are the buffered bytes read from the underlying
+	// io.Reader that haven't yet been passed further on.
+	buf: [4096]byte
+	i: int
+	j: int
+	// nUnreadable is the number of bytes to back up i after
+	// overshooting. It can be 0, 1 or 2.
+	nUnreadable: int
+}
+
+// Migration note: the original decoder shape is named Decoder because
+// a Gecko shape must be PascalCase; without an export it lowers to
+// the unexported type decoder. The array lengths are spelled out
+// (maxComponents, maxTc+1, maxTh+1, maxTq+1 and 2*blockSize), as
+// expression and constant lengths do not parse in shape fields.
+
+interface Decoder {
+	r: io.Reader
+	bits: Bits
 	// bytes is a byte buffer, similar to a bufio.Reader, except that it
 	// has to be able to unread more than 1 byte, due to byte stuffing.
 	// Byte stuffing is specified in section F.1.2.3.
-	bytes struct {
-		// buf[i:j] are the buffered bytes read from the underlying
-		// io.Reader that haven't yet been passed further on.
-		buf  [4096]byte
-		i, j int
-		// nUnreadable is the number of bytes to back up i after
-		// overshooting. It can be 0, 1 or 2.
-		nUnreadable int
-	}
-	width, height int
+	bytes: DecoderBytes
+	width: int
+	height: int
 
-	img1        *image.Gray
-	img3        *image.YCbCr
-	blackPix    []byte
-	blackStride int
+	img1: *image.Gray
+	img3: *image.YCbCr
+	blackPix: []byte
+	blackStride: int
 
 	// For non-standard subsampling ratios (flex mode).
-	flex       bool // True if using non-standard subsampling that requires manual pixel expansion.
-	maxH, maxV int  // Maximum horizontal and vertical sampling factors across all components.
+	flex: boolean // True if using non-standard subsampling that requires manual pixel expansion.
+	// maxH and maxV are the maximum horizontal and vertical sampling
+	// factors across all components.
+	maxH: int
+	maxV: int
 
-	ri    int // Restart Interval.
-	nComp int
+	ri: int // Restart Interval.
+	nComp: int
 
 	// As per section 4.5, there are four modes of operation (selected by the
 	// SOF? markers): sequential DCT, progressive DCT, lossless and
 	// hierarchical, although this implementation does not support the latter
 	// two non-DCT modes. Sequential DCT is further split into baseline and
 	// extended, as per section 4.11.
-	baseline    bool
-	progressive bool
+	baseline: boolean
+	progressive: boolean
 
-	jfif                bool
-	adobeTransformValid bool
-	adobeTransform      uint8
-	eobRun              uint16 // End-of-Band run, specified in section G.1.2.2.
+	jfif: boolean
+	adobeTransformValid: boolean
+	adobeTransform: uint8
+	eobRun: uint16 // End-of-Band run, specified in section G.1.2.2.
+	nScans: int
+	// coefBits tracks the lowest successive approximation bit position received
+	// for each component and zig-zag coefficient, stored as al+1 so that 0 means
+	// the coefficient has not yet been received.
+	coefBits: [4][64]uint8
 
-	comp       [maxComponents]component
-	progCoeffs [maxComponents][]block // Saved state between progressive-mode scans.
-	huff       [maxTc + 1][maxTh + 1]huffman
-	quant      [maxTq + 1]block // Quantization tables, in zig-zag order.
-	tmp        [2 * blockSize]byte
+	comp: [4]Component
+	progCoeffs: [4][]block // Saved state between progressive-mode scans.
+	huff: [2][4]Huffman
+	quant: [4]block // Quantization tables, in zig-zag order.
+	tmp: [128]byte
 }
 
 // fill fills up the d.bytes.buf buffer from the underlying io.Reader. It
 // should only be called when there are no unread bytes in d.bytes.
-func (d *decoder) fill() error {
-	if d.bytes.i != d.bytes.j {
+
+func (d: *Decoder) fill(): error {
+	if (d.bytes.i != d.bytes.j) {
 		panic("jpeg: fill called when unread bytes exist")
 	}
 	// Move the last 2 bytes to the start of the buffer, in case we need
 	// to call unreadByteStuffedByte.
-	if d.bytes.j > 2 {
+	if (d.bytes.j > 2) {
 		d.bytes.buf[0] = d.bytes.buf[d.bytes.j-2]
 		d.bytes.buf[1] = d.bytes.buf[d.bytes.j-1]
 		d.bytes.i, d.bytes.j = 2, 2
 	}
 	// Fill in the rest of the buffer.
-	n, err := d.r.Read(d.bytes.buf[d.bytes.j:])
+	var n, err = d.r.Read(d.bytes.buf[d.bytes.j:])
 	d.bytes.j += n
-	if n > 0 {
-		return nil
+	if (n > 0) {
+		return null
 	}
-	if err == io.EOF {
+	if (err == io.EOF) {
 		err = io.ErrUnexpectedEOF
 	}
 	return err
@@ -183,10 +241,11 @@ func (d *decoder) fill() error {
 // requires at least 8 bits for look-up, which means that Huffman decoding can
 // sometimes overshoot and read one or two too many bytes. Two-byte overshoot
 // can happen when expecting to read a 0xff 0x00 byte-stuffed byte.
-func (d *decoder) unreadByteStuffedByte() {
+
+func (d: *Decoder) unreadByteStuffedByte() {
 	d.bytes.i -= d.bytes.nUnreadable
 	d.bytes.nUnreadable = 0
-	if d.bits.n >= 8 {
+	if (d.bits.n >= 8) {
 		d.bits.a >>= 8
 		d.bits.n -= 8
 		d.bits.m >>= 8
@@ -195,16 +254,18 @@ func (d *decoder) unreadByteStuffedByte() {
 
 // readByte returns the next byte, whether buffered or not buffered. It does
 // not care about byte stuffing.
-func (d *decoder) readByte() (x byte, err error) {
-	for d.bytes.i == d.bytes.j {
-		if err = d.fill(); err != nil {
+
+func (d: *Decoder) readByte(): (x: byte, err: error) {
+	for (d.bytes.i == d.bytes.j) {
+		err = d.fill()
+		if (err != null) {
 			return 0, err
 		}
 	}
 	x = d.bytes.buf[d.bytes.i]
 	d.bytes.i++
 	d.bytes.nUnreadable = 0
-	return x, nil
+	return x, null
 }
 
 // errMissingFF00 means that readByteStuffedByte encountered an 0xff byte (a
@@ -212,150 +273,159 @@ func (d *decoder) readByte() (x byte, err error) {
 var errMissingFF00 = FormatError("missing 0xff00 sequence")
 
 // readByteStuffedByte is like readByte but is for byte-stuffed Huffman data.
-func (d *decoder) readByteStuffedByte() (x byte, err error) {
+
+func (d: *Decoder) readByteStuffedByte(): (x: byte, err: error) {
 	// Take the fast path if d.bytes.buf contains at least two bytes.
-	if d.bytes.i+2 <= d.bytes.j {
+	if (d.bytes.i+2 <= d.bytes.j) {
 		x = d.bytes.buf[d.bytes.i]
 		d.bytes.i++
 		d.bytes.nUnreadable = 1
-		if x != 0xff {
+		if (x != 0xff) {
 			return x, err
 		}
-		if d.bytes.buf[d.bytes.i] != 0x00 {
+		if (d.bytes.buf[d.bytes.i] != 0x00) {
 			return 0, errMissingFF00
 		}
 		d.bytes.i++
 		d.bytes.nUnreadable = 2
-		return 0xff, nil
+		return 0xff, null
 	}
-
 	d.bytes.nUnreadable = 0
-
 	x, err = d.readByte()
-	if err != nil {
+	if (err != null) {
 		return 0, err
 	}
 	d.bytes.nUnreadable = 1
-	if x != 0xff {
-		return x, nil
+	if (x != 0xff) {
+		return x, null
 	}
-
 	x, err = d.readByte()
-	if err != nil {
+	if (err != null) {
 		return 0, err
 	}
 	d.bytes.nUnreadable = 2
-	if x != 0x00 {
+	if (x != 0x00) {
 		return 0, errMissingFF00
 	}
-	return 0xff, nil
+	return 0xff, null
 }
 
 // readFull reads exactly len(p) bytes into p. It does not care about byte
 // stuffing.
-func (d *decoder) readFull(p []byte) error {
+
+func (d: *Decoder) readFull(p: []byte): error {
 	// Unread the overshot bytes, if any.
-	if d.bytes.nUnreadable != 0 {
-		if d.bits.n >= 8 {
+	if (d.bytes.nUnreadable != 0) {
+		if (d.bits.n >= 8) {
 			d.unreadByteStuffedByte()
 		}
 		d.bytes.nUnreadable = 0
 	}
-
-	for {
-		n := copy(p, d.bytes.buf[d.bytes.i:d.bytes.j])
+	for (;;) {
+		var n = copy(p, d.bytes.buf[d.bytes.i:d.bytes.j])
 		p = p[n:]
 		d.bytes.i += n
-		if len(p) == 0 {
+		if (len(p) == 0) {
 			break
 		}
-		if err := d.fill(); err != nil {
+		var err = d.fill()
+		if (err != null) {
 			return err
 		}
 	}
-	return nil
+	return null
 }
 
 // ignore ignores the next n bytes.
-func (d *decoder) ignore(n int) error {
+
+func (d: *Decoder) ignore(n: int): error {
 	// Unread the overshot bytes, if any.
-	if d.bytes.nUnreadable != 0 {
-		if d.bits.n >= 8 {
+	if (d.bytes.nUnreadable != 0) {
+		if (d.bits.n >= 8) {
 			d.unreadByteStuffedByte()
 		}
 		d.bytes.nUnreadable = 0
 	}
-
-	for {
-		m := d.bytes.j - d.bytes.i
-		if m > n {
+	for (;;) {
+		var m = d.bytes.j - d.bytes.i
+		if (m > n) {
 			m = n
 		}
 		d.bytes.i += m
 		n -= m
-		if n == 0 {
+		if (n == 0) {
 			break
 		}
-		if err := d.fill(); err != nil {
+		var err = d.fill()
+		if (err != null) {
 			return err
 		}
 	}
-	return nil
+	return null
 }
 
 // Specified in section B.2.2.
-func (d *decoder) processSOF(n int) error {
-	if d.nComp != 0 {
+
+func (d: *Decoder) processSOF(n: int): error {
+	if (d.nComp != 0) {
 		return FormatError("multiple SOF markers")
 	}
-	switch n {
-	case 6 + 3*1: // Grayscale image.
+	switch (n) {
+	case 6 + 3*1: {
+		// Grayscale image.
 		d.nComp = 1
-	case 6 + 3*3: // YCbCr or RGB image.
+	}
+	case 6 + 3*3: {
+		// YCbCr or RGB image.
 		d.nComp = 3
-	case 6 + 3*4: // YCbCrK or CMYK image.
+	}
+	case 6 + 3*4: {
+		// YCbCrK or CMYK image.
 		d.nComp = 4
-	default:
+	}
+	default: {
 		return UnsupportedError("number of components")
 	}
-	if err := d.readFull(d.tmp[:n]); err != nil {
+	}
+	var err = d.readFull(d.tmp[:n])
+	if (err != null) {
 		return err
 	}
 	// We only support 8-bit precision.
-	if d.tmp[0] != 8 {
+	if (d.tmp[0] != 8) {
 		return UnsupportedError("precision")
 	}
 	d.height = int(d.tmp[1])<<8 + int(d.tmp[2])
 	d.width = int(d.tmp[3])<<8 + int(d.tmp[4])
-	if int(d.tmp[5]) != d.nComp {
+	if (int(d.tmp[5]) != d.nComp) {
 		return FormatError("SOF has wrong length")
 	}
-
-	for i := 0; i < d.nComp; i++ {
+	var i = 0
+	for (i = 0; i < d.nComp; i++) {
 		d.comp[i].c = d.tmp[6+3*i]
 		// Section B.2.2 states that "the value of C_i shall be different from
 		// the values of C_1 through C_(i-1)".
-		for j := 0; j < i; j++ {
-			if d.comp[i].c == d.comp[j].c {
+		var j = 0
+		for (j = 0; j < i; j++) {
+			if (d.comp[i].c == d.comp[j].c) {
 				return FormatError("repeated component identifier")
 			}
 		}
-
 		d.comp[i].tq = d.tmp[8+3*i]
-		if d.comp[i].tq > maxTq {
+		if (d.comp[i].tq > maxTq) {
 			return FormatError("bad Tq value")
 		}
-
-		hv := d.tmp[7+3*i]
-		h, v := int(hv>>4), int(hv&0x0f)
-		if h < 1 || 4 < h || v < 1 || 4 < v {
+		var hv = d.tmp[7+3*i]
+		var h = int(hv>>4)
+		var v = int(hv&0x0f)
+		if (h < 1 || 4 < h || v < 1 || 4 < v) {
 			return FormatError("luma/chroma subsampling ratio")
 		}
-		if h == 3 || v == 3 {
+		if (h == 3 || v == 3) {
 			return errUnsupportedSubsamplingRatio
 		}
-		switch d.nComp {
-		case 1:
+		switch (d.nComp) {
+		case 1: {
 			// If a JPEG image has only one component, section A.2 says "this data
 			// is non-interleaved by definition" and section A.2.2 says "[in this
 			// case...] the order of data units within a scan shall be left-to-right
@@ -368,15 +438,15 @@ func (d *decoder) processSOF(n int) error {
 			// the nominal (h, v) is (2, 1), a 20x5 image is encoded in three 8x8
 			// MCUs, not two 16x8 MCUs.
 			h, v = 1, 1
-
-		case 3:
+		}
+		case 3: {
 			// For YCbCr images, we support both standard subsampling ratios
 			// (4:4:4, 4:4:0, 4:2:2, 4:2:0, 4:1:1, 4:1:0) and non-standard ratios
 			// where components may have different sampling factors. The only
 			// restriction is that each component's sampling factors must evenly
 			// divide the maximum factors (validated after the loop).
-
-		case 4:
+		}
+		case 4: {
 			// For 4-component images (either CMYK or YCbCrK), we only support two
 			// hv vectors: [0x11 0x11 0x11 0x11] and [0x22 0x11 0x11 0x22].
 			// Theoretically, 4-component JPEG images could mix and match hv values
@@ -386,160 +456,176 @@ func (d *decoder) processSOF(n int) error {
 			//	  and Y channels subsample, they subsample both horizontally and
 			//	  vertically.
 			//	- for YCbCrK, the Y and K channels have full samples.
-			switch i {
-			case 0:
-				if hv != 0x11 && hv != 0x22 {
-					return errUnsupportedSubsamplingRatio
-				}
-			case 1, 2:
-				if hv != 0x11 {
-					return errUnsupportedSubsamplingRatio
-				}
-			case 3:
-				if d.comp[0].h != h || d.comp[0].v != v {
+			switch (i) {
+			case 0: {
+				if (hv != 0x11 && hv != 0x22) {
 					return errUnsupportedSubsamplingRatio
 				}
 			}
+			case 1, 2: {
+				if (hv != 0x11) {
+					return errUnsupportedSubsamplingRatio
+				}
+			}
+			case 3: {
+				if (d.comp[0].h != h || d.comp[0].v != v) {
+					return errUnsupportedSubsamplingRatio
+				}
+			}
+			}
 		}
-
+		}
 		d.maxH, d.maxV = max(d.maxH, h), max(d.maxV, v)
 		d.comp[i].h = h
 		d.comp[i].v = v
 	}
-
 	// For 3-component images, validate that maxH and maxV are evenly divisible
 	// by each component's sampling factors.
-	if d.nComp == 3 {
-		for i := 0; i < 3; i++ {
-			if d.maxH%d.comp[i].h != 0 || d.maxV%d.comp[i].v != 0 {
+	if (d.nComp == 3) {
+		var i = 0
+		for (i = 0; i < 3; i++) {
+			if (d.maxH%d.comp[i].h != 0 || d.maxV%d.comp[i].v != 0) {
 				return errUnsupportedSubsamplingRatio
 			}
 		}
 	}
-
 	// Compute expansion factors for each component.
-	for i := 0; i < d.nComp; i++ {
+	i = 0
+	for (i = 0; i < d.nComp; i++) {
 		d.comp[i].expandH = d.maxH / d.comp[i].h
 		d.comp[i].expandV = d.maxV / d.comp[i].v
 	}
-
-	return nil
+	return null
 }
 
 // Specified in section B.2.4.1.
-func (d *decoder) processDQT(n int) error {
-loop:
-	for n > 0 {
+
+func (d: *Decoder) processDQT(n: int): error {
+	// Migration note: the original labeled break out of this loop
+	// became the done flag; when a case sets it, the loop condition
+	// fails on the next check and the length check below reports
+	// the same error as before.
+	var done = false
+	for (n > 0 && !done) {
 		n--
-		x, err := d.readByte()
-		if err != nil {
+		var x, err = d.readByte()
+		if (err != null) {
 			return err
 		}
-		tq := x & 0x0f
-		if tq > maxTq {
+		var tq = x & 0x0f
+		if (tq > maxTq) {
 			return FormatError("bad Tq value")
 		}
-		switch x >> 4 {
-		default:
+		switch (x >> 4) {
+		default: {
 			return FormatError("bad Pq value")
-		case 0:
-			if n < blockSize {
-				break loop
-			}
-			n -= blockSize
-			if err := d.readFull(d.tmp[:blockSize]); err != nil {
-				return err
-			}
-			for i := range d.quant[tq] {
-				d.quant[tq][i] = int32(d.tmp[i])
-			}
-		case 1:
-			if n < 2*blockSize {
-				break loop
-			}
-			n -= 2 * blockSize
-			if err := d.readFull(d.tmp[:2*blockSize]); err != nil {
-				return err
-			}
-			for i := range d.quant[tq] {
-				d.quant[tq][i] = int32(d.tmp[2*i])<<8 | int32(d.tmp[2*i+1])
+		}
+		case 0: {
+			if (n < blockSize) {
+				done = true
+			} else {
+				n -= blockSize
+				var err = d.readFull(d.tmp[:blockSize])
+				if (err != null) {
+					return err
+				}
+				var i: int
+				for (i = range d.quant[tq]) {
+					d.quant[tq][i] = int32(d.tmp[i])
+				}
 			}
 		}
+		case 1: {
+			if (n < 2*blockSize) {
+				done = true
+			} else {
+				n -= 2 * blockSize
+				var err = d.readFull(d.tmp[:2*blockSize])
+				if (err != null) {
+					return err
+				}
+				var i: int
+				for (i = range d.quant[tq]) {
+					d.quant[tq][i] = int32(d.tmp[2*i])<<8 | int32(d.tmp[2*i+1])
+				}
+			}
+		}
+		}
 	}
-	if n != 0 {
+	if (n != 0) {
 		return FormatError("DQT has wrong length")
 	}
-	return nil
+	return null
 }
 
 // Specified in section B.2.4.4.
-func (d *decoder) processDRI(n int) error {
-	if n != 2 {
+
+func (d: *Decoder) processDRI(n: int): error {
+	if (n != 2) {
 		return FormatError("DRI has wrong length")
 	}
-	if err := d.readFull(d.tmp[:2]); err != nil {
+	var err = d.readFull(d.tmp[:2])
+	if (err != null) {
 		return err
 	}
 	d.ri = int(d.tmp[0])<<8 + int(d.tmp[1])
-	return nil
+	return null
 }
 
-func (d *decoder) processApp0Marker(n int) error {
-	if n < 5 {
+func (d: *Decoder) processApp0Marker(n: int): error {
+	if (n < 5) {
 		return d.ignore(n)
 	}
-	if err := d.readFull(d.tmp[:5]); err != nil {
+	var err = d.readFull(d.tmp[:5])
+	if (err != null) {
 		return err
 	}
 	n -= 5
-
 	d.jfif = d.tmp[0] == 'J' && d.tmp[1] == 'F' && d.tmp[2] == 'I' && d.tmp[3] == 'F' && d.tmp[4] == '\x00'
-
-	if n > 0 {
+	if (n > 0) {
 		return d.ignore(n)
 	}
-	return nil
+	return null
 }
 
-func (d *decoder) processApp14Marker(n int) error {
-	if n < 12 {
+func (d: *Decoder) processApp14Marker(n: int): error {
+	if (n < 12) {
 		return d.ignore(n)
 	}
-	if err := d.readFull(d.tmp[:12]); err != nil {
+	var err = d.readFull(d.tmp[:12])
+	if (err != null) {
 		return err
 	}
 	n -= 12
-
-	if d.tmp[0] == 'A' && d.tmp[1] == 'd' && d.tmp[2] == 'o' && d.tmp[3] == 'b' && d.tmp[4] == 'e' {
+	if (d.tmp[0] == 'A' && d.tmp[1] == 'd' && d.tmp[2] == 'o' && d.tmp[3] == 'b' && d.tmp[4] == 'e') {
 		d.adobeTransformValid = true
 		d.adobeTransform = d.tmp[11]
 	}
-
-	if n > 0 {
+	if (n > 0) {
 		return d.ignore(n)
 	}
-	return nil
+	return null
 }
 
 // decode reads a JPEG image from r and returns it as an image.Image.
-func (d *decoder) decode(r io.Reader, configOnly bool) (image.Image, error) {
+
+func (d: *Decoder) decode(r: io.Reader, configOnly: boolean): (img: image.Image, err: error) {
 	d.r = r
-
 	// Check for the Start Of Image marker.
-	if err := d.readFull(d.tmp[:2]); err != nil {
-		return nil, err
+	err = d.readFull(d.tmp[:2])
+	if (err != null) {
+		return null, err
 	}
-	if d.tmp[0] != 0xff || d.tmp[1] != soiMarker {
-		return nil, FormatError("missing SOI marker")
+	if (d.tmp[0] != 0xff || d.tmp[1] != soiMarker) {
+		return null, FormatError("missing SOI marker")
 	}
-
 	// Process the remaining segments until the End Of Image marker.
-	for {
-		err := d.readFull(d.tmp[:2])
-		if err != nil {
-			return nil, err
+	for (;;) {
+		var err = d.readFull(d.tmp[:2])
+		if (err != null) {
+			return null, err
 		}
-		for d.tmp[0] != 0xff {
+		for (d.tmp[0] != 0xff) {
 			// Strictly speaking, this is a format error. However, libjpeg is
 			// liberal in what it accepts. As of version 9, next_marker in
 			// jdmarker.c treats this as a warning (JWRN_EXTRANEOUS_DATA) and
@@ -562,27 +648,28 @@ func (d *decoder) decode(r io.Reader, configOnly bool) (image.Image, error) {
 			// "\xff\x00", and so are detected a little further down below.
 			d.tmp[0] = d.tmp[1]
 			d.tmp[1], err = d.readByte()
-			if err != nil {
-				return nil, err
+			if (err != null) {
+				return null, err
 			}
 		}
-		marker := d.tmp[1]
-		if marker == 0 {
+		var marker = d.tmp[1]
+		if (marker == 0) {
 			// Treat "\xff\x00" as extraneous data.
 			continue
 		}
-		for marker == 0xff {
+		for (marker == 0xff) {
 			// Section B.1.1.2 says, "Any marker may optionally be preceded by any
 			// number of fill bytes, which are bytes assigned code X'FF'".
 			marker, err = d.readByte()
-			if err != nil {
-				return nil, err
+			if (err != null) {
+				return null, err
 			}
 		}
-		if marker == eoiMarker { // End Of Image.
+		if (marker == eoiMarker) {
+			// End Of Image.
 			break
 		}
-		if rst0Marker <= marker && marker <= rst7Marker {
+		if (rst0Marker <= marker && marker <= rst7Marker) {
 			// Figures B.2 and B.16 of the specification suggest that restart markers should
 			// only occur between Entropy Coded Segments and not after the final ECS.
 			// However, some encoders may generate incorrect JPEGs with a final restart
@@ -591,83 +678,101 @@ func (d *decoder) decode(r io.Reader, configOnly bool) (image.Image, error) {
 			// so we check for this before we read the 16-bit length of the segment.
 			continue
 		}
-
 		// Read the 16-bit length of the segment. The value includes the 2 bytes for the
 		// length itself, so we subtract 2 to get the number of remaining bytes.
-		if err = d.readFull(d.tmp[:2]); err != nil {
-			return nil, err
+		err = d.readFull(d.tmp[:2])
+		if (err != null) {
+			return null, err
 		}
-		n := int(d.tmp[0])<<8 + int(d.tmp[1]) - 2
-		if n < 0 {
-			return nil, FormatError("short segment length")
+		var n = int(d.tmp[0])<<8 + int(d.tmp[1]) - 2
+		if (n < 0) {
+			return null, FormatError("short segment length")
 		}
-
-		switch marker {
-		case sof0Marker, sof1Marker, sof2Marker:
+		switch (marker) {
+		case sof0Marker, sof1Marker, sof2Marker: {
 			d.baseline = marker == sof0Marker
 			d.progressive = marker == sof2Marker
 			err = d.processSOF(n)
-			if configOnly && d.jfif {
-				return nil, err
+			if (configOnly && d.jfif) {
+				return null, err
 			}
-		case dhtMarker:
-			if configOnly {
+		}
+		case dhtMarker: {
+			if (configOnly) {
 				err = d.ignore(n)
 			} else {
 				err = d.processDHT(n)
 			}
-		case dqtMarker:
-			if configOnly {
+		}
+		case dqtMarker: {
+			if (configOnly) {
 				err = d.ignore(n)
 			} else {
 				err = d.processDQT(n)
 			}
-		case sosMarker:
-			if configOnly {
-				return nil, nil
+		}
+		case sosMarker: {
+			if (configOnly) {
+				return null, null
 			}
 			err = d.processSOS(n)
-		case driMarker:
-			if configOnly {
+		}
+		case driMarker: {
+			if (configOnly) {
 				err = d.ignore(n)
 			} else {
 				err = d.processDRI(n)
 			}
-		case app0Marker:
+		}
+		case app0Marker: {
 			err = d.processApp0Marker(n)
-		case app14Marker:
+		}
+		case app14Marker: {
 			err = d.processApp14Marker(n)
-		default:
-			if app0Marker <= marker && marker <= app15Marker || marker == comMarker {
+		}
+		default: {
+			if (app0Marker <= marker && marker <= app15Marker || marker == comMarker) {
 				err = d.ignore(n)
-			} else if marker < 0xc0 { // See Table B.1 "Marker code assignments".
+			} else if (marker < 0xc0) {
+				// See Table B.1 "Marker code assignments".
 				err = FormatError("unknown marker")
 			} else {
 				err = UnsupportedError("unknown marker")
 			}
 		}
-		if err != nil {
-			return nil, err
+		}
+		if (err != null) {
+			return null, err
 		}
 	}
-
-	if d.progressive {
-		if err := d.reconstructProgressiveImage(); err != nil {
-			return nil, err
+	if (d.progressive) {
+		var err = d.reconstructProgressiveImage()
+		if (err != null) {
+			return null, err
 		}
 	}
-	if d.img1 != nil {
-		return d.img1, nil
+	if (d.img1 != null) {
+		return d.img1, null
 	}
-	if d.img3 != nil {
-		if d.blackPix != nil {
+	if (d.img3 != null) {
+		if (d.blackPix != null) {
 			return d.applyBlack()
-		} else if d.isRGB() {
+		} else if (d.isRGB()) {
 			return d.convertToRGB()
 		}
-		return d.img3, nil
+		return d.img3, null
 	}
-	return nil, FormatError("missing SOS marker")
+	return null, FormatError("missing SOS marker")
+}
+
+// Migration note: the anonymous struct used for the channel
+// translations in applyBlack is hoisted to the ApplyBlackTranslation
+// shape (lowering to applyBlackTranslation), as local shapes have no
+// native Gecko spelling.
+
+interface ApplyBlackTranslation {
+	src: []byte
+	stride: int
 }
 
 // applyBlack combines d.img3 and d.blackPix into a CMYK image. The formula
@@ -677,76 +782,81 @@ func (d *decoder) decode(r io.Reader, configOnly bool) (image.Image, error) {
 // Adobe CMYK JPEG images are inverted, where 255 means no ink instead of full
 // ink, so we apply "v = 255 - v" at various points. Note that a double
 // inversion is a no-op, so inversions might be implicit in the code below.
-func (d *decoder) applyBlack() (image.Image, error) {
-	if !d.adobeTransformValid {
-		return nil, UnsupportedError("unknown color model: 4-component JPEG doesn't have Adobe APP14 metadata")
-	}
 
+func (d: *Decoder) applyBlack(): (img: image.Image, err: error) {
+	if (!d.adobeTransformValid) {
+		return null, UnsupportedError("unknown color model: 4-component JPEG doesn't have Adobe APP14 metadata")
+	}
 	// If the 4-component JPEG image isn't explicitly marked as "Unknown (RGB
 	// or CMYK)" as per
 	// https://www.sno.phy.queensu.ca/~phil/exiftool/TagNames/JPEG.html#Adobe
 	// we assume that it is YCbCrK. This matches libjpeg's jdapimin.c.
-	if d.adobeTransform != adobeTransformUnknown {
+	if (d.adobeTransform != adobeTransformUnknown) {
 		// Convert the YCbCr part of the YCbCrK to RGB, invert the RGB to get
 		// CMY, and patch in the original K. The RGB to CMY inversion cancels
 		// out the 'Adobe inversion' described in the applyBlack doc comment
 		// above, so in practice, only the fourth channel (black) is inverted.
-		bounds := d.img3.Bounds()
-		img := image.NewRGBA(bounds)
-		imageutil.DrawYCbCr(img, bounds, d.img3, bounds.Min)
-		for iBase, y := 0, bounds.Min.Y; y < bounds.Max.Y; iBase, y = iBase+img.Stride, y+1 {
-			for i, x := iBase+3, bounds.Min.X; x < bounds.Max.X; i, x = i+4, x+1 {
-				img.Pix[i] = 255 - d.blackPix[(y-bounds.Min.Y)*d.blackStride+(x-bounds.Min.X)]
+		var bounds = d.img3.Bounds()
+		var rgba = image.NewRGBA(bounds)
+		imageutil.DrawYCbCr(rgba, bounds, d.img3, bounds.Min)
+		var iBase = 0
+		var y = bounds.Min.Y
+		for (iBase, y = 0, bounds.Min.Y; y < bounds.Max.Y; iBase, y = iBase+rgba.Stride, y+1) {
+			var i = iBase+3
+			var x = bounds.Min.X
+			for (i, x = iBase+3, bounds.Min.X; x < bounds.Max.X; i, x = i+4, x+1) {
+				rgba.Pix[i] = 255 - d.blackPix[(y-bounds.Min.Y)*d.blackStride+(x-bounds.Min.X)]
 			}
 		}
 		return &image.CMYK{
-			Pix:    img.Pix,
-			Stride: img.Stride,
-			Rect:   img.Rect,
-		}, nil
+			Pix:    rgba.Pix,
+			Stride: rgba.Stride,
+			Rect:   rgba.Rect,
+		}, null
 	}
-
 	// The first three channels (cyan, magenta, yellow) of the CMYK
 	// were decoded into d.img3, but each channel was decoded into a separate
 	// []byte slice, and some channels may be subsampled. We interleave the
 	// separate channels into an image.CMYK's single []byte slice containing 4
 	// contiguous bytes per pixel.
-	bounds := d.img3.Bounds()
-	img := image.NewCMYK(bounds)
-
-	translations := [4]struct {
-		src    []byte
-		stride int
-	}{
+	var bounds = d.img3.Bounds()
+	var cmyk = image.NewCMYK(bounds)
+	var translations = [4]ApplyBlackTranslation{
 		{d.img3.Y, d.img3.YStride},
 		{d.img3.Cb, d.img3.CStride},
 		{d.img3.Cr, d.img3.CStride},
 		{d.blackPix, d.blackStride},
 	}
-	for t, translation := range translations {
-		subsample := d.comp[t].h != d.comp[0].h || d.comp[t].v != d.comp[0].v
-		for iBase, y := 0, bounds.Min.Y; y < bounds.Max.Y; iBase, y = iBase+img.Stride, y+1 {
-			sy := y - bounds.Min.Y
-			if subsample {
+	var t: int
+	var translation: ApplyBlackTranslation
+	for (t, translation = range translations) {
+		var subsample = d.comp[t].h != d.comp[0].h || d.comp[t].v != d.comp[0].v
+		var iBase = 0
+		var y = bounds.Min.Y
+		for (iBase, y = 0, bounds.Min.Y; y < bounds.Max.Y; iBase, y = iBase+cmyk.Stride, y+1) {
+			var sy = y - bounds.Min.Y
+			if (subsample) {
 				sy /= 2
 			}
-			for i, x := iBase+t, bounds.Min.X; x < bounds.Max.X; i, x = i+4, x+1 {
-				sx := x - bounds.Min.X
-				if subsample {
+			var i = iBase+t
+			var x = bounds.Min.X
+			for (i, x = iBase+t, bounds.Min.X; x < bounds.Max.X; i, x = i+4, x+1) {
+				var sx = x - bounds.Min.X
+				if (subsample) {
 					sx /= 2
 				}
-				img.Pix[i] = 255 - translation.src[sy*translation.stride+sx]
+				cmyk.Pix[i] = 255 - translation.src[sy*translation.stride+sx]
 			}
 		}
 	}
-	return img, nil
+	return cmyk, null
 }
 
-func (d *decoder) isRGB() bool {
-	if d.jfif {
+func (d: *Decoder) isRGB(): boolean {
+	if (d.jfif) {
 		return false
 	}
-	if d.adobeTransformValid && d.adobeTransform == adobeTransformUnknown {
+	if (d.adobeTransformValid && d.adobeTransform == adobeTransformUnknown) {
 		// https://www.sno.phy.queensu.ca/~phil/exiftool/TagNames/JPEG.html#Adobe
 		// says that 0 means Unknown (and in practice RGB) and 1 means YCbCr.
 		return true
@@ -754,7 +864,7 @@ func (d *decoder) isRGB() bool {
 	return d.comp[0].c == 'R' && d.comp[1].c == 'G' && d.comp[2].c == 'B'
 }
 
-func (d *decoder) convertToRGB() (image.Image, error) {
+func (d: *Decoder) convertToRGB(): (img: image.Image, err: error) {
 	// Historically, we only supported 4:4:4, 4:4:0, 4:2:2, 4:2:0, 4:1:1 or
 	// 4:1:0 chroma subsampling ratios. Other configurations (including situations
 	// where Chroma-Blue and Chroma-Red have different subsampling) are very rare,
@@ -769,65 +879,81 @@ func (d *decoder) convertToRGB() (image.Image, error) {
 	// support the intersection of (1) atypical chroma subsampling and (2)
 	// RGB-instead-of-YCbCr. Both of those are very rare and the intersection
 	// is even more so.
-	h0, h1, h2 := d.comp[0].h, d.comp[1].h, d.comp[2].h
-	v0, v1, v2 := d.comp[0].v, d.comp[1].v, d.comp[2].v
-	if (h1 != h2) || (h0%h1 != 0) || (v1 != v2) || (v0%v1 != 0) {
-		return nil, errUnsupportedSubsamplingRatio
+	var h0 = d.comp[0].h
+	var h1 = d.comp[1].h
+	var h2 = d.comp[2].h
+	var v0 = d.comp[0].v
+	var v1 = d.comp[1].v
+	var v2 = d.comp[2].v
+	if ((h1 != h2) || (h0%h1 != 0) || (v1 != v2) || (v0%v1 != 0)) {
+		return null, errUnsupportedSubsamplingRatio
 	}
-
-	cScale := h0 / h1
-	bounds := d.img3.Bounds()
-	img := image.NewRGBA(bounds)
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		po := img.PixOffset(bounds.Min.X, y)
-		yo := d.img3.YOffset(bounds.Min.X, y)
-		co := d.img3.COffset(bounds.Min.X, y)
-		for i, iMax := 0, bounds.Max.X-bounds.Min.X; i < iMax; i++ {
-			img.Pix[po+4*i+0] = d.img3.Y[yo+i]
-			img.Pix[po+4*i+1] = d.img3.Cb[co+i/cScale]
-			img.Pix[po+4*i+2] = d.img3.Cr[co+i/cScale]
-			img.Pix[po+4*i+3] = 255
+	var cScale = h0 / h1
+	var bounds = d.img3.Bounds()
+	var rgba = image.NewRGBA(bounds)
+	var y = bounds.Min.Y
+	for (y = bounds.Min.Y; y < bounds.Max.Y; y++) {
+		var po = rgba.PixOffset(bounds.Min.X, y)
+		var yo = d.img3.YOffset(bounds.Min.X, y)
+		var co = d.img3.COffset(bounds.Min.X, y)
+		var i = 0
+		var iMax = bounds.Max.X-bounds.Min.X
+		for (i, iMax = 0, bounds.Max.X-bounds.Min.X; i < iMax; i++) {
+			rgba.Pix[po+4*i+0] = d.img3.Y[yo+i]
+			rgba.Pix[po+4*i+1] = d.img3.Cb[co+i/cScale]
+			rgba.Pix[po+4*i+2] = d.img3.Cr[co+i/cScale]
+			rgba.Pix[po+4*i+3] = 255
 		}
 	}
-	return img, nil
+	return rgba, null
 }
 
 // Decode reads a JPEG image from r and returns it as an [image.Image].
-func Decode(r io.Reader) (image.Image, error) {
-	var d decoder
+
+export Decode
+
+func Decode(r: io.Reader): (img: image.Image, err: error) {
+	var d: Decoder
 	return d.decode(r, false)
 }
 
 // DecodeConfig returns the color model and dimensions of a JPEG image without
 // decoding the entire image.
-func DecodeConfig(r io.Reader) (image.Config, error) {
-	var d decoder
-	if _, err := d.decode(r, true); err != nil {
+
+export DecodeConfig
+
+func DecodeConfig(r: io.Reader): (cfg: image.Config, err: error) {
+	var d: Decoder
+	_, err = d.decode(r, true)
+	if (err != null) {
 		return image.Config{}, err
 	}
-	switch d.nComp {
-	case 1:
+	switch (d.nComp) {
+	case 1: {
 		return image.Config{
 			ColorModel: color.GrayModel,
 			Width:      d.width,
 			Height:     d.height,
-		}, nil
-	case 3:
-		cm := color.YCbCrModel
-		if d.isRGB() {
+		}, null
+	}
+	case 3: {
+		var cm = color.YCbCrModel
+		if (d.isRGB()) {
 			cm = color.RGBAModel
 		}
 		return image.Config{
 			ColorModel: cm,
 			Width:      d.width,
 			Height:     d.height,
-		}, nil
-	case 4:
+		}, null
+	}
+	case 4: {
 		return image.Config{
 			ColorModel: color.CMYKModel,
 			Width:      d.width,
 			Height:     d.height,
-		}, nil
+		}, null
+	}
 	}
 	return image.Config{}, FormatError("missing SOF marker")
 }
