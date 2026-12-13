@@ -14,7 +14,7 @@ RESET  := \033[0m
 GECKO := ./bin/gecko
 GPM   := ./bin/gpm
 
-.PHONY: help build build-cross test smoke bench check-direct clean install
+.PHONY: help build dist build-cross test smoke bench check-direct security-check clean install
 
 help:
 	@echo "$(BOLD)$(GREEN)╔══════════════════════════════════════════════════════════════╗$(RESET)"
@@ -36,8 +36,13 @@ help:
 
 build:
 	@echo "$(BOLD)$(GREEN)[BUILD]$(RESET) $(DARK)Building Gecko 1.0.0 and GPM 1.0.0...$(RESET)"
-	@bash scripts/build-gecko.sh
+	@bash src/gecko/scripts/build-gecko.sh
 	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Tools are ready in bin/$(RESET)"
+
+dist:
+	@echo "$(BOLD)$(GREEN)[DIST]$(RESET) $(DARK)Building self-contained Gecko distribution...$(RESET)"
+	@bash src/gecko/scripts/build-dist.sh
+	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Distribution is ready in dist/gecko (no Go required for users)$(RESET)"
 
 build-cross: build
 	@echo "$(BOLD)$(GREEN)[BUILD-CROSS]$(RESET) $(DARK)Cross-compiling Gecko and GPM...$(RESET)"
@@ -45,7 +50,7 @@ build-cross: build
 	@for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do \
 		os=$${platform%/*}; arch=$${platform#*/}; \
 		suffix=""; case "$$os" in windows) suffix=".exe";; esac; \
-		GKOS=$$os GKARCH=$$arch GK_OUTPUT_SUFFIX="-$$os-$$arch$$suffix" ./scripts/build-gecko.sh >/dev/null; \
+		GKOS=$$os GKARCH=$$arch GK_OUTPUT_SUFFIX="-$$os-$$arch$$suffix" ./src/gecko/scripts/build-gecko.sh >/dev/null; \
 	done
 	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Cross-compilation completed$(RESET)"
 
@@ -53,12 +58,16 @@ test: build smoke
 	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Tests completed$(RESET)"
 
 bench: build
-	@echo "$(BOLD)$(GREEN)[BENCH]$(RESET) $(DARK)Checking runtime and parity against compiler/bench-baseline.json...$(RESET)"
-	@python3 compiler/scripts/bench-gate.py --gecko $(abspath $(GECKO))$(if $(BENCH_PROJECTS), --projects $(BENCH_PROJECTS),)
+	@echo "$(BOLD)$(GREEN)[BENCH]$(RESET) $(DARK)Checking runtime and parity against src/gecko/compiler/bench-baseline.json...$(RESET)"
+	@python3 src/gecko/compiler/scripts/bench-gate.py --gecko $(abspath $(GECKO))$(if $(BENCH_PROJECTS), --projects $(BENCH_PROJECTS),)
+
+security-check: build
+	@echo "$(BOLD)$(GREEN)[SECURITY]$(RESET) $(DARK)Running security regression checks...$(RESET)"
+	@bash src/gecko/scripts/security-check.sh
 
 check-direct: build
 	@echo "$(BOLD)$(GREEN)[CHECK-DIRECT]$(RESET) $(DARK)Running direct-build fixtures and fuzz gate...$(RESET)"
-	@GECKO_DIRECT_CACHE=$${TMPDIR:-/tmp}/gecko-direct-cache bash compiler/scripts/check-direct.sh
+	@bash src/gecko/compiler/scripts/check-direct.sh
 
 smoke: build
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Compiling and running a Gecko program...$(RESET)"
@@ -88,18 +97,18 @@ smoke: build
 		rm -rf "$$tmpdir"; \
 		exit $$status
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Validating the native frontend test project...$(RESET)"
-	@if [ -x examples/native-frontend/check.sh ]; then examples/native-frontend/check.sh; fi
+	@if [ -x src/gecko/examples/native-frontend/check.sh ]; then src/gecko/examples/native-frontend/check.sh; fi
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking the self-hosted CLI uses native diagnostics...$(RESET)"
-	@if grep -q 'fmt\.' cmd/gecko/main.gk || grep -q 'import fmt from' cmd/gecko/main.gk; then \
-		echo 'cmd/gecko/main.gk still depends on fmt' >&2; \
+	@if grep -q 'fmt\.' src/cmd/gecko/gkmain/main.gk || grep -q 'import fmt from' src/cmd/gecko/gkmain/main.gk; then \
+		echo 'src/cmd/gecko/gkmain/main.gk still depends on fmt' >&2; \
 		exit 1; \
 	fi
-	@if ! grep -Eq '(print|println)\(os\.Stderr,' cmd/gecko/main.gk || ! grep -q 'quote(' cmd/gecko/main.gk; then \
-		echo 'cmd/gecko/main.gk is not using native stderr output' >&2; \
+	@if ! grep -Eq '(print|println)\(os\.Stderr,' src/cmd/gecko/gkmain/main.gk || ! grep -q 'quote(' src/cmd/gecko/gkmain/main.gk; then \
+		echo 'src/cmd/gecko/gkmain/main.gk is not using native stderr output' >&2; \
 		exit 1; \
 	fi
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Running the example suite...$(RESET)"
-	@examples/check.sh
+	@src/gecko/examples/check.sh
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking gpm 1.0.0 and lazy manifest sections...$(RESET)"
 	@test "$$($(GPM) version)" = "gpm v1.0.0 (linux/amd64)" || $$($(GPM) version) | grep -q "^gpm v1.0.0 ("
 	@tmpdir="$${TMPDIR:-/tmp}/gecko-version-smoke-$$$$"; \
@@ -150,11 +159,11 @@ smoke: build
 				"$(abspath $(GPM))" add cobra@v1.8.1 >/dev/null && \
 				python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if d.get("dependencies",{}).get("github.com/spf13/cobra")=="v1.8.1" else 1)' && \
 				python3 -c 'import json,sys; d=json.load(open("gecko-lock.json")); dep=d.get("dependencies",{}).get("github.com/spf13/cobra",{}); sys.exit(0 if dep.get("version")=="v1.8.1" and dep.get("sum","").startswith("h1:") and dep.get("goModSum","").startswith("h1:") else 1)' && \
-				test -f .gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod && \
+				ls .gecko/packages/github.com_spf13_cobra-*@v1.8.1/go.mod >/dev/null && \
 				"$(abspath $(GPM))" clean >/dev/null && \
 				test ! -e .gecko/packages && \
 				"$(abspath $(GPM))" install >/dev/null && \
-				test -f .gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod && \
+				ls .gecko/packages/github.com_spf13_cobra-*@v1.8.1/go.mod >/dev/null && \
 				"$(abspath $(GPM))" info cobra | grep -q '^name: github.com/spf13/cobra$$'; \
 			else \
 				echo 'gpm: registry-backed short-name smoke skipped (registry unavailable)'; \
@@ -192,8 +201,8 @@ smoke: build
 			"$(abspath $(GPM))" install example.com/greet >/dev/null && \
 			new_sum="$$(python3 -c 'import json; print(json.load(open("gecko-lock.json"))["dependencies"]["example.com/greet"]["sum"])')" && \
 			test "$$old_sum" != "$$new_sum" && \
-			test ! -e .gecko/packages/example.com_greet@v0.0.0/old.gk && \
-			test -f .gecko/packages/example.com_greet@v0.0.0/new.gk && \
+			test -z "$$(ls .gecko/packages/example.com_greet-*@v0.0.0/old.gk 2>/dev/null)" && \
+			ls .gecko/packages/example.com_greet-*@v0.0.0/new.gk >/dev/null && \
 			"$(abspath $(GPM))" verify >/dev/null && \
 			"$(abspath $(GPM))" clean >/dev/null && \
 			output="$$("$(abspath $(GPM))" verify 2>&1 || true)" && \
@@ -253,7 +262,7 @@ smoke: build
 			if HOME="$$tmpdir/home" "$(abspath $(GPM))" info github.com/gin-gonic/gin@v1.3.0 >/dev/null 2>&1; then \
 				HOME="$$tmpdir/home" "$(abspath $(GPM))" add github.com/gin-gonic/gin@v1.3.0 >/dev/null && \
 				output="$$(HOME="$$tmpdir/home" "$(abspath $(GPM))" verify 2>&1)" && \
-				printf '%s\n' "$$output" | grep -q 'gpm: github.com/gin-gonic/gin registry checksum recorded' && \
+				printf '%s\n' "$$output" | grep -q 'gpm: github.com/gin-gonic/gin ok' && \
 				if printf '%s\n' "$$output" | grep -q 'Checked 1 registry package(s) with OSV'; then \
 					printf '%s\n' "$$output" | grep -q '╭' && \
 					printf '%s\n' "$$output" | grep -q 'vulnerabilities found'; \
@@ -283,7 +292,7 @@ smoke: build
 			test ! -e gecko.json && \
 			HOME="$$tmpdir/home" "$(abspath $(GPM))" add --global "example.com/tool=$$tmpdir/lib" && \
 			test -f "$$tmpdir/home/.gecko/global-lock.json" && \
-			test -f "$$tmpdir/home/.gecko/packages/example.com_tool@v0.0.0/tool.gk" && \
+			ls $$tmpdir/home/.gecko/packages/example.com_tool-*@v0.0.0/tool.gk >/dev/null && \
 			test ! -e gecko.json && \
 			test ! -e gecko-lock.json && \
 			python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if "example.com/tool" in d.get("dependencies",{}) else 1)' "$$tmpdir/home/.gecko/global-lock.json" && \
@@ -308,14 +317,14 @@ smoke: build
 			"$(abspath $(GPM))" init >/dev/null && \
 			if HOME="$$tmpdir/home" "$(abspath $(GPM))" info github.com/spf13/cobra@v1.8.1 2>/dev/null | grep -q '^sum: h1:'; then \
 				HOME="$$tmpdir/home" "$(abspath $(GPM))" add -g cobra@v1.8.1 >/dev/null && \
-				test -f "$$tmpdir/home/.gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod" && \
+				ls $$tmpdir/home/.gecko/packages/github.com_spf13_cobra-*@v1.8.1/go.mod >/dev/null && \
 				test ! -e gecko-lock.json && \
 				python3 -c 'import json,sys; d=json.load(open("gecko.json")); sys.exit(0 if set(d)=={"name","version","description","main","type","scripts"} else 1)' && \
-				HOME="$$tmpdir/home" "$(abspath $(GPM))" show -g cobra | grep -q '^path: .*github.com_spf13_cobra@v1.8.1$$' && \
+				HOME="$$tmpdir/home" "$(abspath $(GPM))" show -g cobra | grep -Eq '^path: .*github.com_spf13_cobra-[0-9a-f]+@v1.8.1$$' && \
 				HOME="$$tmpdir/home" "$(abspath $(GPM))" clean -g >/dev/null && \
 				test ! -e "$$tmpdir/home/.gecko/packages" && \
 				HOME="$$tmpdir/home" "$(abspath $(GPM))" install -g >/dev/null && \
-				test -f "$$tmpdir/home/.gecko/packages/github.com_spf13_cobra@v1.8.1/go.mod"; \
+				ls $$tmpdir/home/.gecko/packages/github.com_spf13_cobra-*@v1.8.1/go.mod >/dev/null; \
 			else \
 				echo 'gpm: global registry cache smoke skipped (registry unavailable)'; \
 			fi); \

@@ -18,7 +18,7 @@ import (
 	"strings"
 	"unicode"
 
-	"gecko/scripts/bootstrap/syntax"
+	"gecko/cmd/gkbuild/syntax"
 )
 
 type gkTokenKind int

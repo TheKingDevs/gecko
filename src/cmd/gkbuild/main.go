@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"gecko/scripts/bootstrap/frontend"
+	"gecko/cmd/gkbuild/frontend"
 )
 
 type sourceUnit struct {
@@ -26,7 +26,15 @@ func main() {
 		os.Exit(2)
 	}
 	units := []sourceUnit{}
+	seen := map[string]bool{}
 	for _, path := range os.Args[1:] {
+		if filepath.Ext(path) != ".gk" {
+			fail(fmt.Errorf("not a .gk source: %s", path))
+		}
+		if seen[path] {
+			fail(fmt.Errorf("duplicate source: %s", path))
+		}
+		seen[path] = true
 		data, err := os.ReadFile(path)
 		if err != nil {
 			fail(err)
@@ -57,7 +65,13 @@ func main() {
 			fail(err)
 		}
 		out = lowerNativeBuiltins(unit.path, out)
-		destination := strings.TrimSuffix(unit.path, filepath.Ext(unit.path)) + ".go"
+		destination := strings.TrimSuffix(unit.path, ".gk") + ".go"
+		// Never write through a pre-planted symlink: the destination is a
+		// generated file in a scratch tree, so an existing symlink there is
+		// either stale or hostile.
+		if info, err := os.Lstat(destination); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			fail(fmt.Errorf("refusing to write through symlink: %s", destination))
+		}
 		if err := os.WriteFile(destination, out, 0o644); err != nil {
 			fail(err)
 		}

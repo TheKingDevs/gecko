@@ -3,7 +3,7 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
-root="$(cd .. && pwd)"
+root="$(cd ../../.. && pwd)"
 gecko="$root/bin/gecko"
 gpm="$root/bin/gpm"
 
@@ -482,7 +482,7 @@ check_type_error_diagnostic() {
 
 	local hint_project="$tmpdir/invalid-hint-color"
 	new_project "$hint_project" common
-	cp "$root/examples/invalid_missing_parens.gk" "$hint_project/main.gk"
+	cp "$root/src/gecko/examples/invalid_missing_parens.gk" "$hint_project/main.gk"
 	local hint_output
 	hint_output="$(cd "$hint_project" && GECKO_COLOR=always "$gecko" build 2>&1 || true)"
 	grep -Fq $'\x1b[92muse if (...) { ... }\x1b[0m' <<<"$hint_output" ||
