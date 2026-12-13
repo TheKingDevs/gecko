@@ -4,67 +4,87 @@
 
 package signal
 
-import (
-	"context"
-	"os"
-	"slices"
-	"sync"
-)
+import context from "context"
+import os from "os"
+import slices from "slices"
+import sync from "sync"
+import time from "time"
 
-var handlers struct {
-	sync.Mutex
+// Migration note: the anonymous struct with an embedded sync.Mutex is
+// named HandlersState (lowering to handlersState) with an explicit mu
+// field; embedding has no native Gecko spelling, so Lock and Unlock
+// are forwarded to mu below.
+
+interface HandlersState {
+	mu: sync.Mutex
 	// Map a channel to the signals that should be sent to it.
-	m map[chan<- os.Signal]*handler
+	m: map[chan<- os.Signal]*Handler
 	// Map a signal to the number of channels receiving it.
-	ref [numSig]int64
+	ref: [numSig]int64
 	// Map channels to signals while the channel is being stopped.
 	// Not a map because entries live here only very briefly.
 	// We need a separate container because we need m to correspond to ref
 	// at all times, and we also need to keep track of the *handler
 	// value for a channel being stopped. See the Stop function.
-	stopping []stopping
+	stopping: []Stopping
 }
 
-type stopping struct {
-	c chan<- os.Signal
-	h *handler
+var handlers: HandlersState
+
+export Lock
+
+func (h: *HandlersState) Lock() {
+	h.mu.Lock()
 }
 
-type handler struct {
-	mask [(numSig + 31) / 32]uint32
+export Unlock
+
+func (h: *HandlersState) Unlock() {
+	h.mu.Unlock()
 }
 
-func (h *handler) want(sig int) bool {
+interface Stopping {
+	c: chan<- os.Signal
+	h: *Handler
+}
+
+interface Handler {
+	mask: [(numSig + 31) / 32]uint32
+}
+
+func (h: *Handler) want(sig: int): boolean {
 	return (h.mask[sig/32]>>uint(sig&31))&1 != 0
 }
 
-func (h *handler) set(sig int) {
+func (h: *Handler) set(sig: int) {
 	h.mask[sig/32] |= 1 << uint(sig&31)
 }
 
-func (h *handler) clear(sig int) {
+func (h: *Handler) clear(sig: int) {
 	h.mask[sig/32] &^= 1 << uint(sig&31)
 }
 
 // Stop relaying the signals, sigs, to any channels previously registered to
 // receive them and either reset the signal handlers to their original values
 // (action=disableSignal) or ignore the signals (action=ignoreSignal).
-func cancel(sigs []os.Signal, action func(int)) {
+
+func cancel(sigs: []os.Signal, action: func(n: int)) {
 	handlers.Lock()
 	defer handlers.Unlock()
-
-	remove := func(n int) {
-		if n < 0 {
+	var remove = func(n: int) {
+		if (n < 0) {
 			return
 		}
 
-		var zerohandler handler
+		var zerohandler: Handler
 
-		for c, h := range handlers.m {
-			if h.want(n) {
+		var c: chan<- os.Signal
+		var h: *Handler
+		for (c, h = range handlers.m) {
+			if (h.want(n)) {
 				handlers.ref[n]--
 				h.clear(n)
-				if h.mask == zerohandler.mask {
+				if (h.mask == zerohandler.mask) {
 					delete(handlers.m, c)
 				}
 			}
@@ -72,13 +92,14 @@ func cancel(sigs []os.Signal, action func(int)) {
 
 		action(n)
 	}
-
-	if len(sigs) == 0 {
-		for n := 0; n < numSig; n++ {
+	if (len(sigs) == 0) {
+		var n = 0
+		for (n = 0; n < numSig; n++) {
 			remove(n)
 		}
 	} else {
-		for _, s := range sigs {
+		var s: os.Signal
+		for (_, s = range sigs) {
 			remove(signum(s))
 		}
 	}
@@ -88,13 +109,19 @@ func cancel(sigs []os.Signal, action func(int)) {
 // the program, nothing will happen. Ignore undoes the effect of any prior
 // calls to [Notify] for the provided signals.
 // If no signals are provided, all incoming signals will be ignored.
-func Ignore(sig ...os.Signal) {
+
+export Ignore
+
+func Ignore(sig: ...os.Signal) {
 	cancel(sig, ignoreSignal)
 }
 
 // Ignored reports whether sig is currently ignored.
-func Ignored(sig os.Signal) bool {
-	sn := signum(sig)
+
+export Ignored
+
+func Ignored(sig: os.Signal): boolean {
+	var sn = signum(sig)
 	return sn >= 0 && signalIgnored(sn)
 }
 
@@ -103,8 +130,8 @@ var (
 	// initialized watchSignalLoop. If watchSignalLoop is non-nil,
 	// it will be run in a goroutine lazily once Notify is invoked.
 	// See Issue 21576.
-	watchSignalLoopOnce sync.Once
-	watchSignalLoop     func()
+	watchSignalLoopOnce: sync.Once
+	watchSignalLoop: func()
 )
 
 // Notify causes package signal to relay incoming signals to c.
@@ -123,44 +150,44 @@ var (
 // It is allowed to call Notify multiple times with different channels
 // and the same signals: each channel receives copies of incoming
 // signals independently.
-func Notify(c chan<- os.Signal, sig ...os.Signal) {
-	if c == nil {
+
+export Notify
+
+func Notify(c: chan<- os.Signal, sig: ...os.Signal) {
+	if (c == null) {
 		panic("os/signal: Notify using nil channel")
 	}
-
 	handlers.Lock()
 	defer handlers.Unlock()
-
 	// Lazily create the handler. If all of the signals are bogus there is
 	// no need to install a handler at all.
-	getHandler := func() *handler {
-		h := handlers.m[c]
-		if h == nil {
-			if handlers.m == nil {
-				handlers.m = make(map[chan<- os.Signal]*handler)
+	var getHandler = func(): *Handler {
+		var h = handlers.m[c]
+		if (h == null) {
+			if (handlers.m == null) {
+				handlers.m = make(map[chan<- os.Signal]*Handler)
 			}
-			h = new(handler)
+			h = new(Handler)
 			handlers.m[c] = h
 		}
 
 		return h
 	}
-
-	add := func(n int) {
-		if n < 0 {
+	var add = func(n: int) {
+		if (n < 0) {
 			return
 		}
 
-		h := getHandler()
-		if !h.want(n) {
+		var h = getHandler()
+		if (!h.want(n)) {
 			h.set(n)
-			if handlers.ref[n] == 0 {
+			if (handlers.ref[n] == 0) {
 				enableSignal(n)
 
 				// The runtime requires that we enable a
 				// signal before starting the watcher.
 				watchSignalLoopOnce.Do(func() {
-					if watchSignalLoop != nil {
+					if (watchSignalLoop != null) {
 						go watchSignalLoop()
 					}
 				})
@@ -168,13 +195,14 @@ func Notify(c chan<- os.Signal, sig ...os.Signal) {
 			handlers.ref[n]++
 		}
 	}
-
-	if len(sig) == 0 {
-		for n := 0; n < numSig; n++ {
+	if (len(sig) == 0) {
+		var n = 0
+		for (n = 0; n < numSig; n++) {
 			add(n)
 		}
 	} else {
-		for _, s := range sig {
+		var s: os.Signal
+		for (_, s = range sig) {
 			add(signum(s))
 		}
 	}
@@ -183,32 +211,36 @@ func Notify(c chan<- os.Signal, sig ...os.Signal) {
 // Reset undoes the effect of any prior calls to [Notify] for the provided
 // signals.
 // If no signals are provided, all signal handlers will be reset.
-func Reset(sig ...os.Signal) {
+
+export Reset
+
+func Reset(sig: ...os.Signal) {
 	cancel(sig, disableSignal)
 }
 
 // Stop causes package signal to stop relaying incoming signals to c.
 // It undoes the effect of all prior calls to [Notify] using c.
 // When Stop returns, it is guaranteed that c will receive no more signals.
-func Stop(c chan<- os.Signal) {
-	handlers.Lock()
 
-	h := handlers.m[c]
-	if h == nil {
+export Stop
+
+func Stop(c: chan<- os.Signal) {
+	handlers.Lock()
+	var h = handlers.m[c]
+	if (h == null) {
 		handlers.Unlock()
 		return
 	}
 	delete(handlers.m, c)
-
-	for n := 0; n < numSig; n++ {
-		if h.want(n) {
+	var n = 0
+	for (n = 0; n < numSig; n++) {
+		if (h.want(n)) {
 			handlers.ref[n]--
-			if handlers.ref[n] == 0 {
+			if (handlers.ref[n] == 0) {
 				disableSignal(n)
 			}
 		}
 	}
-
 	// Signals will no longer be delivered to the channel.
 	// We want to avoid a race for a signal such as SIGINT:
 	// it should be either delivered to the channel,
@@ -219,54 +251,55 @@ func Stop(c chan<- os.Signal) {
 	// to send it on the channel, put the channel on a list of
 	// channels being stopped and wait for signal delivery to
 	// quiesce before fully removing it.
-
-	handlers.stopping = append(handlers.stopping, stopping{c, h})
-
+	handlers.stopping = append(handlers.stopping, Stopping{c, h})
 	handlers.Unlock()
-
 	signalWaitUntilIdle()
-
 	handlers.Lock()
-
-	for i, s := range handlers.stopping {
-		if s.c == c {
+	var i: int
+	var s: Stopping
+	for (i, s = range handlers.stopping) {
+		if (s.c == c) {
 			handlers.stopping = slices.Delete(handlers.stopping, i, i+1)
 			break
 		}
 	}
-
 	handlers.Unlock()
 }
 
 // Wait until there are no more signals waiting to be delivered.
 // Defined by the runtime package.
-func signalWaitUntilIdle()
 
-func process(sig os.Signal) {
-	n := signum(sig)
-	if n < 0 {
+func signalWaitUntilIdle();
+
+func process(sig: os.Signal) {
+	var n = signum(sig)
+	if (n < 0) {
 		return
 	}
-
 	handlers.Lock()
 	defer handlers.Unlock()
-
-	for c, h := range handlers.m {
-		if h.want(n) {
+	var c: chan<- os.Signal
+	var h: *Handler
+	for (c, h = range handlers.m) {
+		if (h.want(n)) {
 			// send but do not block for it
 			select {
-			case c <- sig:
-			default:
+			case c <- sig: {
+			}
+			default: {
+			}
 			}
 		}
 	}
-
 	// Avoid the race mentioned in Stop.
-	for _, d := range handlers.stopping {
-		if d.h.want(n) {
+	var d: Stopping
+	for (_, d = range handlers.stopping) {
+		if (d.h.want(n)) {
 			select {
-			case d.c <- sig:
-			default:
+			case d.c <- sig: {
+			}
+			default: {
+			}
 			}
 		}
 	}
@@ -290,56 +323,96 @@ func process(sig os.Signal) {
 // The stop function releases resources associated with it, so code should
 // call stop as soon as the operations running in this Context complete and
 // signals no longer need to be diverted to the context.
-func NotifyContext(parent context.Context, signals ...os.Signal) (ctx context.Context, stop context.CancelFunc) {
-	ctx, cancel := context.WithCancelCause(parent)
-	c := &signalCtx{
-		Context: ctx,
-		cancel:  cancel,
+
+export NotifyContext
+
+func NotifyContext(parent: context.Context, signals: ...os.Signal): (ctx: context.Context, stop: context.CancelFunc) {
+	var cancel: context.CancelCauseFunc
+	ctx, cancel = context.WithCancelCause(parent)
+	var c = &SignalCtx{
+		ctx: ctx,
+		cancel: cancel,
 		signals: signals,
 	}
 	c.ch = make(chan os.Signal, 1)
 	Notify(c.ch, c.signals...)
-	if ctx.Err() == nil {
+	if (ctx.Err() == null) {
 		go func() {
+			var s: os.Signal
 			select {
-			case s := <-c.ch:
+			case s = <-c.ch: {
 				c.cancel(signalError(s.String() + " signal received"))
-			case <-c.Done():
+			}
+			case <-c.Done(): {
+			}
 			}
 		}()
 	}
 	return c, c.stop
 }
 
-type signalCtx struct {
-	context.Context
+// Migration note: signalCtx embedded context.Context; embedding has
+// no native Gecko spelling, so the embedded value is an explicit ctx
+// field and the Context methods are forwarded to it below (String is
+// signalCtx's own method, further below).
 
-	cancel  context.CancelCauseFunc
-	signals []os.Signal
-	ch      chan os.Signal
+interface SignalCtx {
+	ctx: context.Context
+
+	cancel: context.CancelCauseFunc
+	signals: []os.Signal
+	ch: chan os.Signal
 }
 
-func (c *signalCtx) stop() {
-	c.cancel(nil)
+export Deadline
+
+func (c: *SignalCtx) Deadline(): (deadline: time.Time, ok: boolean) {
+	return c.ctx.Deadline()
+}
+
+export Done
+
+func (c: *SignalCtx) Done(): <-chan context.Empty {
+	return c.ctx.Done()
+}
+
+export Err
+
+func (c: *SignalCtx) Err(): error {
+	return c.ctx.Err()
+}
+
+export Value
+
+func (c: *SignalCtx) Value(key: any): any {
+	return c.ctx.Value(key)
+}
+
+func (c: *SignalCtx) stop() {
+	c.cancel(null)
 	Stop(c.ch)
 }
 
 type stringer interface {
-	String() string
+	String(): string
 }
 
-func (c *signalCtx) String() string {
-	var buf []byte
+export String
+
+func (c: *SignalCtx) String(): string {
+	var buf: []byte
 	// We know that the type of c.Context is context.cancelCtx, and we know that the
 	// String method of cancelCtx returns a string that ends with ".WithCancel".
-	name := c.Context.(stringer).String()
+	var name = c.ctx.(stringer).String()
 	name = name[:len(name)-len(".WithCancel")]
 	buf = append(buf, "signal.NotifyContext("+name...)
-	if len(c.signals) != 0 {
+	if (len(c.signals) != 0) {
 		buf = append(buf, ", ["...)
-		for i, s := range c.signals {
+		var i: int
+		var s: os.Signal
+		for (i, s = range c.signals) {
 			buf = append(buf, s.String()...)
-			if i != len(c.signals)-1 {
+			if (i != len(c.signals)-1) {
 				buf = append(buf, ' ')
 			}
 		}
@@ -349,14 +422,18 @@ func (c *signalCtx) String() string {
 	return string(buf)
 }
 
-type signalError string
+type signalError (string)
 
-func (s signalError) Error() string {
+export Error
+
+func (s: signalError) Error(): string {
 	return string(s)
 }
 
-func (s signalError) Is(target error) bool {
-	if target == context.Canceled {
+export Is
+
+func (s: signalError) Is(target: error): boolean {
+	if (target == context.Canceled) {
 		return true
 	}
 	return false
