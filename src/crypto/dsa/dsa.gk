@@ -13,31 +13,164 @@
 // DSA for signature generation.
 package dsa
 
-import (
-	"errors"
-	"io"
-	"math/big"
-
-	"crypto/internal/fips140only"
-	"crypto/internal/rand"
-)
+import fips140only from "crypto/internal/fips140only"
+import rand from "crypto/internal/rand"
+import errors from "errors"
+import io from "io"
+import big from "math/big"
 
 // Parameters represents the domain parameters for a key. These parameters can
 // be shared across many keys. The bit length of Q must be a multiple of 8.
-type Parameters struct {
-	P, Q, G *big.Int
+
+interface Parameters {
+	P: *big.Int
+	Q: *big.Int
+	G: *big.Int
 }
+
+export Parameters
+
+export P
+
+export Q
+
+export G
 
 // PublicKey represents a DSA public key.
-type PublicKey struct {
-	Parameters
-	Y *big.Int
+//
+// Migration note: embedding has no native spelling, so the embedded
+// Parameters is an explicit field. P, Q and G duplicate the promoted fields
+// so existing pub.P / pub.Q / pub.G accesses keep compiling; Parameters is
+// the canonical set used internally, and Verify syncs the duplicates from
+// it (or it from the duplicates when only they are set). Mutating one set
+// after construction does not update the other until the next call into
+// this package, and a key built elsewhere with only Parameters set has
+// null duplicates until then.
+
+interface PublicKey {
+	Parameters: Parameters
+	P: *big.Int // duplicate of Parameters.P
+	Q: *big.Int // duplicate of Parameters.Q
+	G: *big.Int // duplicate of Parameters.G
+	Y: *big.Int
 }
 
+export PublicKey
+
+export Parameters
+
+export P
+
+export Q
+
+export G
+
+export Y
+
 // PrivateKey represents a DSA private key.
-type PrivateKey struct {
-	PublicKey
-	X *big.Int
+//
+// Migration note: embedding has no native spelling, so the embedded
+// PublicKey is an explicit field. Parameters, P, Q, G and Y duplicate the
+// promoted fields so existing priv.Parameters / priv.P / priv.Q / priv.G /
+// priv.Y accesses keep compiling; GenerateKey and Sign sync every set from
+// whichever one was populated (an explicit Parameters wins over
+// PublicKey.Parameters, which wins over the duplicates), and GenerateKey
+// keeps both Y fields in sync. Mutating one set after construction does
+// not update the others until the next call into this package.
+
+interface PrivateKey {
+	PublicKey: PublicKey
+	Parameters: Parameters // duplicate of PublicKey.Parameters
+	P: *big.Int             // duplicate of PublicKey.Parameters.P
+	Q: *big.Int             // duplicate of PublicKey.Parameters.Q
+	G: *big.Int             // duplicate of PublicKey.Parameters.G
+	Y: *big.Int             // duplicate of PublicKey.Y
+	X: *big.Int
+}
+
+export PrivateKey
+
+export PublicKey
+
+export Parameters
+
+export P
+
+export Q
+
+export G
+
+export Y
+
+export X
+
+// syncPublicKey reconciles the explicit Parameters field of pub with its
+// P, Q and G duplicates, per field. Parameters wins when both are set.
+
+func syncPublicKey(pub: *PublicKey) {
+	if (pub.Parameters.P != null) {
+		pub.P = pub.Parameters.P
+	} else if (pub.P != null) {
+		pub.Parameters.P = pub.P
+	}
+	if (pub.Parameters.Q != null) {
+		pub.Q = pub.Parameters.Q
+	} else if (pub.Q != null) {
+		pub.Parameters.Q = pub.Q
+	}
+	if (pub.Parameters.G != null) {
+		pub.G = pub.Parameters.G
+	} else if (pub.G != null) {
+		pub.Parameters.G = pub.G
+	}
+}
+
+// syncPrivateKey reconciles every duplicated parameter set of priv (see the
+// Migration note on PrivateKey) and its two Y fields.
+
+func syncPrivateKey(priv: *PrivateKey) {
+	if (priv.Parameters.P != null) {
+		priv.PublicKey.Parameters.P = priv.Parameters.P
+	} else if (priv.PublicKey.Parameters.P != null) {
+		priv.Parameters.P = priv.PublicKey.Parameters.P
+	} else if (priv.P != null) {
+		priv.Parameters.P = priv.P
+		priv.PublicKey.Parameters.P = priv.P
+	} else if (priv.PublicKey.P != null) {
+		priv.Parameters.P = priv.PublicKey.P
+		priv.PublicKey.Parameters.P = priv.PublicKey.P
+	}
+	if (priv.Parameters.Q != null) {
+		priv.PublicKey.Parameters.Q = priv.Parameters.Q
+	} else if (priv.PublicKey.Parameters.Q != null) {
+		priv.Parameters.Q = priv.PublicKey.Parameters.Q
+	} else if (priv.Q != null) {
+		priv.Parameters.Q = priv.Q
+		priv.PublicKey.Parameters.Q = priv.Q
+	} else if (priv.PublicKey.Q != null) {
+		priv.Parameters.Q = priv.PublicKey.Q
+		priv.PublicKey.Parameters.Q = priv.PublicKey.Q
+	}
+	if (priv.Parameters.G != null) {
+		priv.PublicKey.Parameters.G = priv.Parameters.G
+	} else if (priv.PublicKey.Parameters.G != null) {
+		priv.Parameters.G = priv.PublicKey.Parameters.G
+	} else if (priv.G != null) {
+		priv.Parameters.G = priv.G
+		priv.PublicKey.Parameters.G = priv.G
+	} else if (priv.PublicKey.G != null) {
+		priv.Parameters.G = priv.PublicKey.G
+		priv.PublicKey.Parameters.G = priv.PublicKey.G
+	}
+	syncPublicKey(&priv.PublicKey)
+	priv.P = priv.PublicKey.P
+	priv.Q = priv.PublicKey.Q
+	priv.G = priv.PublicKey.G
+	if (priv.Y == null) {
+		priv.Y = priv.PublicKey.Y
+	} else if (priv.PublicKey.Y == null) {
+		priv.PublicKey.Y = priv.Y
+	}
 }
 
 // ErrInvalidPublicKey results when a public key is not usable by this code.
@@ -46,16 +179,28 @@ type PrivateKey struct {
 // this error must be handled.
 var ErrInvalidPublicKey = errors.New("crypto/dsa: invalid public key")
 
+export ErrInvalidPublicKey
+
 // ParameterSizes is an enumeration of the acceptable bit lengths of the primes
 // in a set of DSA parameters. See FIPS 186-3, section 4.2.
-type ParameterSizes int
+type ParameterSizes (int)
+
+export ParameterSizes
 
 const (
-	L1024N160 ParameterSizes = iota
+	L1024N160: ParameterSizes = iota
 	L2048N224
 	L2048N256
 	L3072N256
 )
+
+export L1024N160
+
+export L2048N224
+
+export L2048N256
+
+export L3072N256
 
 // numMRTests is the number of Miller-Rabin primality tests that we perform. We
 // pick the largest recommended number from table C.1 of FIPS 186-3.
@@ -63,140 +208,140 @@ const numMRTests = 64
 
 // GenerateParameters puts a random, valid set of DSA parameters into params.
 // This function can take many seconds, even on fast machines.
-func GenerateParameters(params *Parameters, rand io.Reader, sizes ParameterSizes) error {
-	if fips140only.Enforced() {
+
+export GenerateParameters
+
+func GenerateParameters(params: *Parameters, rand: io.Reader, sizes: ParameterSizes): error {
+	if (fips140only.Enforced()) {
 		return errors.New("crypto/dsa: use of DSA is not allowed in FIPS 140-only mode")
 	}
-
 	// This function doesn't follow FIPS 186-3 exactly in that it doesn't
 	// use a verification seed to generate the primes. The verification
 	// seed doesn't appear to be exported or used by other code and
 	// omitting it makes the code cleaner.
-
-	var L, N int
-	switch sizes {
-	case L1024N160:
+	var L: int
+	var N: int
+	switch (sizes) {
+	case L1024N160: {
 		L = 1024
 		N = 160
-	case L2048N224:
+	}
+	case L2048N224: {
 		L = 2048
 		N = 224
-	case L2048N256:
+	}
+	case L2048N256: {
 		L = 2048
 		N = 256
-	case L3072N256:
+	}
+	case L3072N256: {
 		L = 3072
 		N = 256
-	default:
+	}
+	default: {
 		return errors.New("crypto/dsa: invalid ParameterSizes")
 	}
-
-	qBytes := make([]byte, N/8)
-	pBytes := make([]byte, L/8)
-
-	q := new(big.Int)
-	p := new(big.Int)
-	rem := new(big.Int)
-	one := new(big.Int)
+	}
+	var qBytes = make([]byte, N/8)
+	var pBytes = make([]byte, L/8)
+	var q = new(big.Int)
+	var p = new(big.Int)
+	var rem = new(big.Int)
+	var one = new(big.Int)
 	one.SetInt64(1)
-
-GeneratePrimes:
-	for {
-		if _, err := io.ReadFull(rand, qBytes); err != nil {
+	// Migration note: the labeled break out of both prime search loops is
+	// a found flag, as native Gecko has no labels.
+	var found = false
+	for (!found) {
+		var _, err = io.ReadFull(rand, qBytes)
+		if (err != null) {
 			return err
 		}
-
 		qBytes[len(qBytes)-1] |= 1
 		qBytes[0] |= 0x80
 		q.SetBytes(qBytes)
-
-		if !q.ProbablyPrime(numMRTests) {
+		if (!q.ProbablyPrime(numMRTests)) {
 			continue
 		}
-
-		for i := 0; i < 4*L; i++ {
-			if _, err := io.ReadFull(rand, pBytes); err != nil {
+		var i: int
+		for (i = 0; i < 4*L && !found; i++) {
+			var _, err = io.ReadFull(rand, pBytes)
+			if (err != null) {
 				return err
 			}
-
 			pBytes[len(pBytes)-1] |= 1
 			pBytes[0] |= 0x80
-
 			p.SetBytes(pBytes)
 			rem.Mod(p, q)
 			rem.Sub(rem, one)
 			p.Sub(p, rem)
-			if p.BitLen() < L {
+			if (p.BitLen() < L) {
 				continue
 			}
-
-			if !p.ProbablyPrime(numMRTests) {
+			if (!p.ProbablyPrime(numMRTests)) {
 				continue
 			}
-
 			params.P = p
 			params.Q = q
-			break GeneratePrimes
+			found = true
 		}
 	}
-
-	h := new(big.Int)
+	var h = new(big.Int)
 	h.SetInt64(2)
-	g := new(big.Int)
-
-	pm1 := new(big.Int).Sub(p, one)
-	e := new(big.Int).Div(pm1, q)
-
-	for {
+	var g = new(big.Int)
+	var pm1 = new(big.Int).Sub(p, one)
+	var e = new(big.Int).Div(pm1, q)
+	for () {
 		g.Exp(h, e, p)
-		if g.Cmp(one) == 0 {
+		if (g.Cmp(one) == 0) {
 			h.Add(h, one)
 			continue
 		}
-
 		params.G = g
-		return nil
+		return null
 	}
 }
 
 // GenerateKey generates a public&private key pair. The Parameters of the
 // [PrivateKey] must already be valid (see [GenerateParameters]).
-func GenerateKey(priv *PrivateKey, rand io.Reader) error {
-	if fips140only.Enforced() {
+
+export GenerateKey
+
+func GenerateKey(priv: *PrivateKey, rand: io.Reader): error {
+	if (fips140only.Enforced()) {
 		return errors.New("crypto/dsa: use of DSA is not allowed in FIPS 140-only mode")
 	}
-
-	if priv.P == nil || priv.Q == nil || priv.G == nil {
+	syncPrivateKey(priv)
+	if (priv.P == null || priv.Q == null || priv.G == null) {
 		return errors.New("crypto/dsa: parameters not set up before generating key")
 	}
-
-	x := new(big.Int)
-	xBytes := make([]byte, priv.Q.BitLen()/8)
-
-	for {
-		_, err := io.ReadFull(rand, xBytes)
-		if err != nil {
+	var x = new(big.Int)
+	var xBytes = make([]byte, priv.Q.BitLen()/8)
+	for () {
+		var _, err = io.ReadFull(rand, xBytes)
+		if (err != null) {
 			return err
 		}
 		x.SetBytes(xBytes)
-		if x.Sign() != 0 && x.Cmp(priv.Q) < 0 {
+		if (x.Sign() != 0 && x.Cmp(priv.Q) < 0) {
 			break
 		}
 	}
-
 	priv.X = x
 	priv.Y = new(big.Int)
 	priv.Y.Exp(priv.G, x, priv.P)
-	return nil
+	priv.PublicKey.Y = priv.Y
+	return null
 }
 
 // fermatInverse calculates the inverse of k in GF(P) using Fermat's method.
 // This has better constant-time properties than Euclid's method (implemented
 // in math/big.Int.ModInverse) although math/big itself isn't strictly
 // constant-time so it's not perfect.
-func fermatInverse(k, P *big.Int) *big.Int {
-	two := big.NewInt(2)
-	pMinus2 := new(big.Int).Sub(P, two)
+
+func fermatInverse(k: *big.Int, P: *big.Int): *big.Int {
+	var two = big.NewInt(2)
+	var pMinus2 = new(big.Int).Sub(P, two)
 	return new(big.Int).Exp(k, pMinus2, P)
 }
 
@@ -215,70 +360,62 @@ func fermatInverse(k, P *big.Int) *big.Int {
 //
 // Be aware that calling Sign with an attacker-controlled [PrivateKey] may
 // require an arbitrary amount of CPU.
-func Sign(random io.Reader, priv *PrivateKey, hash []byte) (r, s *big.Int, err error) {
-	if fips140only.Enforced() {
-		return nil, nil, errors.New("crypto/dsa: use of DSA is not allowed in FIPS 140-only mode")
+
+export Sign
+
+func Sign(random: io.Reader, priv: *PrivateKey, hash: []byte): (r: *big.Int, s: *big.Int, err: error) {
+	if (fips140only.Enforced()) {
+		return null, null, errors.New("crypto/dsa: use of DSA is not allowed in FIPS 140-only mode")
 	}
-
 	random = rand.CustomReader(random)
-
+	syncPrivateKey(priv)
 	// FIPS 186-3, section 4.6
-
-	n := priv.Q.BitLen()
-	if priv.Q.Sign() <= 0 || priv.P.Sign() <= 0 || priv.G.Sign() <= 0 || priv.X.Sign() <= 0 || n%8 != 0 {
+	var n = priv.Q.BitLen()
+	if (priv.Q.Sign() <= 0 || priv.P.Sign() <= 0 || priv.G.Sign() <= 0 || priv.X.Sign() <= 0 || n%8 != 0) {
 		err = ErrInvalidPublicKey
-		return
+		return r, s, err
 	}
 	n >>= 3
-
-	var attempts int
-	for attempts = 10; attempts > 0; attempts-- {
-		k := new(big.Int)
-		buf := make([]byte, n)
-		for {
+	var attempts: int
+	for (attempts = 10; attempts > 0; attempts--) {
+		var k = new(big.Int)
+		var buf = make([]byte, n)
+		for () {
 			_, err = io.ReadFull(random, buf)
-			if err != nil {
-				return
+			if (err != null) {
+				return r, s, err
 			}
 			k.SetBytes(buf)
 			// priv.Q must be >= 128 because the test above
 			// requires it to be > 0 and that
 			//    ceil(log_2(Q)) mod 8 = 0
 			// Thus this loop will quickly terminate.
-			if k.Sign() > 0 && k.Cmp(priv.Q) < 0 {
+			if (k.Sign() > 0 && k.Cmp(priv.Q) < 0) {
 				break
 			}
 		}
-
-		kInv := fermatInverse(k, priv.Q)
-
+		var kInv = fermatInverse(k, priv.Q)
 		r = new(big.Int).Exp(priv.G, k, priv.P)
 		r.Mod(r, priv.Q)
-
-		if r.Sign() == 0 {
+		if (r.Sign() == 0) {
 			continue
 		}
-
-		z := k.SetBytes(hash)
-
+		var z = k.SetBytes(hash)
 		s = new(big.Int).Mul(priv.X, r)
 		s.Add(s, z)
 		s.Mod(s, priv.Q)
 		s.Mul(s, kInv)
 		s.Mod(s, priv.Q)
-
-		if s.Sign() != 0 {
+		if (s.Sign() != 0) {
 			break
 		}
 	}
-
 	// Only degenerate private keys will require more than a handful of
 	// attempts.
-	if attempts == 0 {
-		return nil, nil, ErrInvalidPublicKey
+	if (attempts == 0) {
+		return null, null, ErrInvalidPublicKey
 	}
-
-	return
+	return r, s, err
 }
 
 // Verify verifies the signature in r, s of hash using the public key, pub. It
@@ -287,44 +424,41 @@ func Sign(random io.Reader, priv *PrivateKey, hash []byte) (r, s *big.Int, err e
 // Note that FIPS 186-3 section 4.6 specifies that the hash should be truncated
 // to the byte-length of the subgroup. This function does not perform that
 // truncation itself.
-func Verify(pub *PublicKey, hash []byte, r, s *big.Int) bool {
-	if fips140only.Enforced() {
+
+export Verify
+
+func Verify(pub: *PublicKey, hash: []byte, r: *big.Int, s: *big.Int): boolean {
+	if (fips140only.Enforced()) {
 		panic("crypto/dsa: use of DSA is not allowed in FIPS 140-only mode")
 	}
-
+	syncPublicKey(pub)
 	// FIPS 186-3, section 4.7
-
-	if pub.P.Sign() == 0 {
+	if (pub.P.Sign() == 0) {
 		return false
 	}
-
-	if r.Sign() < 1 || r.Cmp(pub.Q) >= 0 {
+	if (r.Sign() < 1 || r.Cmp(pub.Q) >= 0) {
 		return false
 	}
-	if s.Sign() < 1 || s.Cmp(pub.Q) >= 0 {
+	if (s.Sign() < 1 || s.Cmp(pub.Q) >= 0) {
 		return false
 	}
-
-	w := new(big.Int).ModInverse(s, pub.Q)
-	if w == nil {
+	var w = new(big.Int).ModInverse(s, pub.Q)
+	if (w == null) {
 		return false
 	}
-
-	n := pub.Q.BitLen()
-	if n%8 != 0 {
+	var n = pub.Q.BitLen()
+	if (n%8 != 0) {
 		return false
 	}
-	z := new(big.Int).SetBytes(hash)
-
-	u1 := new(big.Int).Mul(z, w)
+	var z = new(big.Int).SetBytes(hash)
+	var u1 = new(big.Int).Mul(z, w)
 	u1.Mod(u1, pub.Q)
-	u2 := w.Mul(r, w)
+	var u2 = w.Mul(r, w)
 	u2.Mod(u2, pub.Q)
-	v := u1.Exp(pub.G, u1, pub.P)
+	var v = u1.Exp(pub.G, u1, pub.P)
 	u2.Exp(pub.Y, u2, pub.P)
 	v.Mul(v, u2)
 	v.Mod(v, pub.P)
 	v.Mod(v, pub.Q)
-
 	return v.Cmp(r) == 0
 }
