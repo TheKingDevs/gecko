@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|all]
+# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -988,6 +988,254 @@ check_strconv() {
 	echo "migrate-check: strconv skipped-isolated (imports internal/bytealg, internal/strconv, internal/stringslite)"
 }
 
+check_sort() {
+	# slice.gk imports internal/reflectlite, which only resolves
+	# inside the std tree, so the isolated project cannot build it;
+	# the package is reported as skipped here and must be proven by
+	# swapping the files into a copy of the distribution goroot
+	# (see migration notes).
+	echo "migrate-check: sort skipped-isolated (imports internal/reflectlite)"
+}
+
+check_io() {
+	local project="$work/io"
+	mkdir -p "$project/lib"
+	cp "$root/src/io/io.gk" "$root/src/io/multi.gk" "$root/src/io/pipe.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import errors from "errors"
+import io from "example.com/io"
+
+interface SlowReader {
+	s: string
+	i: int
+}
+
+func (r: *SlowReader) Read(p: []byte): (n: int, err: error) {
+	if (r.i >= len(r.s)) {
+		return 0, io.EOF
+	}
+	p[0] = r.s[r.i]
+	r.i++
+	return 1, null
+}
+
+export Read
+
+interface DataEOFReader {
+	s: string
+	done: boolean
+}
+
+func (r: *DataEOFReader) Read(p: []byte): (n: int, err: error) {
+	if (r.done) {
+		return 0, io.EOF
+	}
+	r.done = true
+	n = copy(p, r.s)
+	return n, io.EOF
+}
+
+export Read
+
+interface PlainWriter {
+	data: []byte
+}
+
+func (w: *PlainWriter) Write(p: []byte): (n: int, err: error) {
+	w.data = append(w.data, p...)
+	return len(p), null
+}
+
+export Write
+
+interface CappedWriter {
+	limit: int
+	data: []byte
+}
+
+func (w: *CappedWriter) Write(p: []byte): (n: int, err: error) {
+	if (len(p) > w.limit) {
+		p = p[:w.limit]
+	}
+	w.data = append(w.data, p...)
+	return len(p), null
+}
+
+export Write
+
+interface MemReaderAt {
+	s: string
+}
+
+func (r: *MemReaderAt) ReadAt(p: []byte, off: int64): (n: int, err: error) {
+	if (off >= int64(len(r.s))) {
+		return 0, io.EOF
+	}
+	n = copy(p, r.s[off:])
+	if (n < len(p)) {
+		err = io.EOF
+	}
+	return
+}
+
+export ReadAt
+
+interface MemWriterAt {
+	data: []byte
+}
+
+func (w: *MemWriterAt) WriteAt(p: []byte, off: int64): (n: int, err: error) {
+	n = copy(w.data[off:], p)
+	return n, null
+}
+
+export WriteAt
+
+func errName(err: error): string {
+	if (err == null) {
+		return "null"
+	}
+	if (err == io.EOF) {
+		return "EOF"
+	}
+	if (err == io.ErrShortWrite) {
+		return "ErrShortWrite"
+	}
+	if (err == io.ErrShortBuffer) {
+		return "ErrShortBuffer"
+	}
+	if (err == io.ErrUnexpectedEOF) {
+		return "ErrUnexpectedEOF"
+	}
+	if (err == io.ErrClosedPipe) {
+		return "ErrClosedPipe"
+	}
+	return err.Error()
+}
+
+func main() {
+	println("seek", io.SeekStart, io.SeekCurrent, io.SeekEnd)
+	var data: []byte
+	var err: error
+	data, err = io.ReadAll(io.MultiReader(&SlowReader{s: "ab"}, io.MultiReader(&SlowReader{s: "cd"}), &SlowReader{s: "ef"}))
+	println("multireader", string(data), errName(err))
+	data, err = io.ReadAll(io.LimitReader(&SlowReader{s: "012345"}, 3))
+	println("limit", string(data), errName(err))
+	var buf = make([]byte, 4)
+	var n: int
+	n, err = io.ReadFull(&SlowReader{s: "wxyz!"}, buf)
+	println("readfull", n, string(buf), errName(err))
+	n, err = io.ReadFull(&SlowReader{s: "wx"}, buf)
+	println("readfull-unexpected", n, errName(err))
+	n, err = io.ReadAtLeast(&SlowReader{s: "abcdef"}, buf, 5)
+	println("atleast-shortbuf", n, errName(err))
+	var pw = &PlainWriter{}
+	var written: int64
+	written, err = io.Copy(pw, &SlowReader{s: "copy"})
+	println("copy", written, string(pw.data), errName(err))
+	var pw2 = &PlainWriter{}
+	written, err = io.CopyBuffer(pw2, &SlowReader{s: "buffered"}, make([]byte, 3))
+	println("copybuffer", written, string(pw2.data), errName(err))
+	var pw3 = &PlainWriter{}
+	written, err = io.CopyN(pw3, &SlowReader{s: "012345"}, 2)
+	println("copyn", written, string(pw3.data), errName(err))
+	var pw4 = &PlainWriter{}
+	written, err = io.CopyN(pw4, &SlowReader{s: "01"}, 5)
+	println("copyn-eof", written, string(pw4.data), errName(err))
+	var capped = &CappedWriter{limit: 2}
+	written, err = io.Copy(capped, &DataEOFReader{s: "abcdef"})
+	println("copy-shortwrite", written, string(capped.data), errName(err))
+	n, err = io.WriteString(pw, "-ws")
+	println("writestring", n, string(pw.data), errName(err))
+	var mwa = &PlainWriter{}
+	var mwb = &PlainWriter{}
+	var mw = io.MultiWriter(mwa, io.MultiWriter(mwb))
+	n, err = io.WriteString(mw, "multi")
+	println("multiwriter", n, string(mwa.data), string(mwb.data), errName(err))
+	var teeSink = &PlainWriter{}
+	data, err = io.ReadAll(io.TeeReader(&SlowReader{s: "tee"}, teeSink))
+	println("tee", string(data), string(teeSink.data), errName(err))
+	var sr = io.NewSectionReader(&MemReaderAt{s: "0123456789"}, 2, 4)
+	data, err = io.ReadAll(sr)
+	println("section", sr.Size(), string(data), errName(err))
+	var off: int64
+	off, err = sr.Seek(-1, io.SeekEnd)
+	n, err = sr.Read(buf)
+	println("section-seekend", off, n, string(buf[:n]), errName(err))
+	n, err = sr.ReadAt(buf, 1)
+	println("section-readat", n, string(buf[:n]), errName(err))
+	var mem = &MemWriterAt{data: []byte("........")}
+	var ow = io.NewOffsetWriter(mem, 2)
+	n, err = ow.Write([]byte("abc"))
+	println("offsetwriter", n, string(mem.data), errName(err))
+	written, err = io.Copy(io.Discard, &SlowReader{s: "gone"})
+	println("discard-copy", written, errName(err))
+	n, err = io.WriteString(io.Discard, "gone")
+	println("discard-writestring", n, errName(err))
+	var nc = io.NopCloser(&SlowReader{s: "nc"})
+	data, err = io.ReadAll(nc)
+	println("nopcloser", string(data), errName(err), errName(nc.Close()))
+	var pr: *io.PipeReader
+	var pwPipe: *io.PipeWriter
+	pr, pwPipe = io.Pipe()
+	var done = make(chan string, 1)
+	go func() {
+		var wn: int
+		var werr: error
+		wn, werr = pwPipe.Write([]byte("pipe-data"))
+		println("pipe-wrote", wn)
+		done <- errName(werr)
+	}()
+	data, err = io.ReadAll(io.LimitReader(pr, 9))
+	println("pipe-read", string(data), errName(err), <-done)
+	err = pwPipe.Close()
+	n, err = pr.Read(buf)
+	println("pipe-close-eof", n, errName(err))
+	var pr2: *io.PipeReader
+	var pw2Pipe: *io.PipeWriter
+	pr2, pw2Pipe = io.Pipe()
+	var custom = errors.New("custom-close")
+	err = pw2Pipe.CloseWithError(custom)
+	n, err = pr2.Read(buf)
+	println("pipe-closewitherror", n, err == custom)
+	var pr3: *io.PipeReader
+	var pw3Pipe: *io.PipeWriter
+	pr3, pw3Pipe = io.Pipe()
+	err = pr3.Close()
+	n, err = pw3Pipe.Write([]byte("x"))
+	println("pipe-reader-close", n, errName(err))
+}
+EOF
+	check_project io 'seek 0 1 2
+multireader abcdef null
+limit 012 null
+readfull 4 wxyz null
+readfull-unexpected 2 ErrUnexpectedEOF
+atleast-shortbuf 0 ErrShortBuffer
+copy 4 copy null
+copybuffer 8 buffered null
+copyn 2 01 null
+copyn-eof 2 01 EOF
+copy-shortwrite 2 ab ErrShortWrite
+writestring 3 copy-ws null
+multiwriter 5 multi multi null
+tee tee tee null
+section 4 2345 null
+section-seekend 3 1 5 null
+section-readat 3 345 EOF
+offsetwriter 3 ..abc... null
+discard-copy 4 null
+discard-writestring 4 null
+nopcloser nc null null
+pipe-wrote 9
+pipe-read pipe-data null null
+pipe-close-eof 0 EOF
+pipe-closewitherror 0 true
+pipe-reader-close 0 ErrClosedPipe'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -1006,7 +1254,9 @@ path) check_path ;;
 strings) check_strings ;;
 bytes) check_bytes ;;
 strconv) check_strconv ;;
+sort) check_sort ;;
+io) check_io ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|all]" >&2; exit 2 ;;
 esac
