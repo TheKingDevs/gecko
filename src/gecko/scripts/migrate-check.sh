@@ -2585,6 +2585,137 @@ true'
 }
 
 
+
+check_gzip() {
+	# compress/gzip only imports embedded std packages (compress/flate
+	# is still stock in the distribution), so the isolated project
+	# builds it for real.
+	local project="$work/gzip"
+	mkdir -p "$project/lib"
+	cp "$root/src/compress/gzip/gzip.gk" "$root/src/compress/gzip/gunzip.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import gzip from "example.com/gzip"
+import bytes from "bytes"
+import errors from "errors"
+import io from "io"
+import time from "time"
+
+func compress(data: string): []byte {
+	var buf: bytes.Buffer
+	var w = gzip.NewWriter(&buf)
+	w.Write([]byte(data))
+	w.Close()
+	return buf.Bytes()
+}
+
+func main() {
+	println(gzip.NoCompression, gzip.BestSpeed, gzip.BestCompression, gzip.DefaultCompression, gzip.HuffmanOnly)
+	println(gzip.ErrChecksum.Error(), gzip.ErrHeader.Error())
+	var buf: bytes.Buffer
+	var w = gzip.NewWriter(&buf)
+	w.Name = "hello.txt"
+	w.Comment = "a comment"
+	w.Extra = []byte{1, 2, 3}
+	w.ModTime = time.Unix(1234567890, 0)
+	w.OS = 3
+	var n: int
+	var err: error
+	n, err = w.Write([]byte("hello gzip hello gzip"))
+	println(n, err == null, w.Flush() == null)
+	n, err = w.Write([]byte("!"))
+	println(n, err == null, w.Close() == null, w.Close() == null)
+	println(buf.Len(), buf.Bytes()[:10])
+	var r: *gzip.Reader
+	r, err = gzip.NewReader(bytes.NewReader(buf.Bytes()))
+	println(err == null, r.Name, r.Comment, r.Extra, r.ModTime.Unix(), r.OS)
+	println(r.Header.Name, r.Header.Comment, r.Header.Extra, r.Header.ModTime.Unix(), r.Header.OS)
+	var out: []byte
+	out, err = io.ReadAll(r)
+	println(string(out), err == null, r.Close() == null)
+	var buf2: bytes.Buffer
+	var w2: *gzip.Writer
+	w2, err = gzip.NewWriterLevel(&buf2, gzip.BestCompression)
+	println(err == null)
+	w2.Header = gzip.Header{Name: "via-header", Comment: "hc", Extra: []byte{9}, ModTime: time.Unix(42, 0), OS: 7}
+	w2.Write([]byte("data"))
+	w2.Close()
+	var r2: *gzip.Reader
+	r2, err = gzip.NewReader(bytes.NewReader(buf2.Bytes()))
+	println(err == null, r2.Name, r2.Comment, r2.Extra, r2.ModTime.Unix(), r2.OS)
+	out, err = io.ReadAll(r2)
+	println(string(out), err == null)
+	var levels = []int{gzip.NoCompression, gzip.BestSpeed, 5, gzip.BestCompression, gzip.HuffmanOnly, gzip.DefaultCompression}
+	var level: int
+	for (_, level = range levels) {
+		var lb: bytes.Buffer
+		var lw: *gzip.Writer
+		lw, err = gzip.NewWriterLevel(&lb, level)
+		lw.Write([]byte("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+		lw.Close()
+		var lr: *gzip.Reader
+		lr, err = gzip.NewReader(bytes.NewReader(lb.Bytes()))
+		out, err = io.ReadAll(lr)
+		println(level, lb.Len(), len(out), err == null)
+	}
+	var badW: *gzip.Writer
+	badW, err = gzip.NewWriterLevel(&buf, 99)
+	println(badW == null, err.Error())
+	var both = append(compress("first-"), compress("second")...)
+	var mr: *gzip.Reader
+	mr, err = gzip.NewReader(bytes.NewReader(both))
+	out, err = io.ReadAll(mr)
+	println(string(out), err == null)
+	var br = bytes.NewReader(both)
+	mr, err = gzip.NewReader(br)
+	mr.Multistream(false)
+	out, err = io.ReadAll(mr)
+	println(string(out), err == null, br.Len())
+	err = mr.Reset(br)
+	println(err == null)
+	mr.Multistream(false)
+	out, err = io.ReadAll(mr)
+	println(string(out), err == null, br.Len())
+	var corrupt = compress("checksum me")
+	corrupt[len(corrupt)-8] ^= 0xff
+	var cr: *gzip.Reader
+	cr, err = gzip.NewReader(bytes.NewReader(corrupt))
+	println(err == null)
+	out, err = io.ReadAll(cr)
+	println(string(out), errors.Is(err, gzip.ErrChecksum), err.Error())
+	var hr: *gzip.Reader
+	hr, err = gzip.NewReader(bytes.NewReader([]byte("not gzip at all")))
+	println(hr == null, errors.Is(err, gzip.ErrHeader), err.Error())
+}
+EOF
+	check_project gzip '0 1 9 -1 -2
+gzip: invalid checksum gzip: invalid header
+21 true true
+1 true true true
+82 [31 139 8 28 210 2 150 73 0 3]
+true hello.txt a comment [1 2 3] 1234567890 3
+hello.txt a comment [1 2 3] 1234567890 3
+hello gzip hello gzip! true true
+true
+true via-header hc [9] 42 7
+data true
+0 65 40 true
+1 65 40 true
+5 65 40 true
+9 24 40 true
+-2 65 40 true
+-1 65 40 true
+true gzip: invalid compression level: 99
+first-second true
+first- true 31
+true
+second true 0
+true
+checksum me true gzip: invalid checksum
+true true gzip: invalid header'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -2671,7 +2802,8 @@ smtp) check_smtp ;;
 rpc) check_rpc ;;
 asn1) check_asn1 ;;
 pem) check_pem ;;
+gzip) check_gzip ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|all]" >&2; exit 2 ;;
 esac
