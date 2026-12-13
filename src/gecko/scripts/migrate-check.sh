@@ -1976,6 +1976,46 @@ check_os() {
 	echo "migrate-check: os skipped-isolated (imports internal/poll)"
 }
 
+check_token() {
+	local project="$work/token"
+	mkdir -p "$project/lib"
+	cp "$root/src/gecko/token/position.gk" "$root/src/gecko/token/serialize.gk" "$root/src/gecko/token/token.gk" "$root/src/gecko/token/tree.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import token from "example.com/token"
+
+func main() {
+	println(token.ADD.String(), token.ADD.Precedence(), token.GK.String(), token.Lookup("func") == token.FUNC)
+	println(token.IsKeyword("func"), token.IsKeyword("gecko"), token.IsIdentifier("gecko"), token.IsExported("Gecko"))
+	var fset = token.NewFileSet()
+	var file = fset.AddFile("main.gk", -1, 100)
+	file.SetLines([0, 10, 25, 60])
+	var pos = file.Pos(27)
+	var position = fset.Position(pos)
+	println(position.Filename, position.Line, position.Column, position.Offset)
+	println(file.LineCount(), file.LineStart(2) == file.Pos(10))
+	var p = token.Position{Filename: "x.gk", Line: 3, Column: 5}
+	println(p.String(), p.IsValid())
+	println(token.NoPos.IsValid(), fset.Position(token.NoPos).String())
+}
+EOF
+	check_project token '+ 4 go true
+true false true true
+main.gk 3 3 27
+4 true
+x.gk:3:5 true
+false -'
+}
+
+check_user() {
+	# os/user imports internal/syscall/unix (and cgo preambles in the
+	# cgo files), which only resolve inside the goroot, so the
+	# isolated-project check cannot build it. Proven by swapping
+	# into a dist copy instead.
+	echo "migrate-check: user skipped-isolated (imports internal/syscall/unix, cgo)"
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -2025,7 +2065,9 @@ os) check_os ;;
 exec) check_exec ;;
 signal) check_signal ;;
 json) check_json ;;
+token) check_token ;;
+user) check_user ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|all]" >&2; exit 2 ;;
 esac
