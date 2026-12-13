@@ -3941,6 +3941,91 @@ check_testing() {
 	echo "migrate-check: testing skipped-isolated (imports internal/race, internal/sysinfo)"
 }
 
+check_goversion() {
+	# go/version imports internal/gover, which cannot be copied
+	# into an isolated project; it is proven against the
+	# distribution instead.
+	echo "migrate-check: goversion skipped-isolated (imports internal/gover)"
+}
+
+check_encoding() {
+	local project="$work/encoding"
+	mkdir -p "$project/lib"
+	cp "$root/src/encoding/encoding.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import encoding from "example.com/encoding"
+
+interface Blob {
+	S: string
+}
+
+export MarshalBinary
+export UnmarshalBinary
+export AppendBinary
+export MarshalText
+export UnmarshalText
+export AppendText
+
+func (b: Blob) MarshalBinary(): (data: []byte, err: error) {
+	return []byte("B:" + b.S), null
+}
+
+func (b: *Blob) UnmarshalBinary(data: []byte): error {
+	b.S = string(data[2:])
+	return null
+}
+
+func (b: Blob) AppendBinary(buf: []byte): (out: []byte, err: error) {
+	var data, err2 = b.MarshalBinary()
+	return append(buf, data...), err2
+}
+
+func (b: Blob) MarshalText(): (text: []byte, err: error) {
+	return []byte("blob(" + b.S + ")"), null
+}
+
+func (b: *Blob) UnmarshalText(text: []byte): error {
+	b.S = string(text[5 : len(text)-1])
+	return null
+}
+
+func (b: Blob) AppendText(buf: []byte): (out: []byte, err: error) {
+	var text, err2 = b.MarshalText()
+	return append(buf, text...), err2
+}
+
+func main() {
+	var b = Blob{S: "hello"}
+	var bm: encoding.BinaryMarshaler = b
+	var data, err = bm.MarshalBinary()
+	println(string(data), err)
+	var b2: Blob
+	var bu: encoding.BinaryUnmarshaler = &b2
+	println(bu.UnmarshalBinary(data), b2.S)
+	var ba: encoding.BinaryAppender = b
+	var appended, err2 = ba.AppendBinary([]byte("x"))
+	println(string(appended), err2)
+	var tm: encoding.TextMarshaler = b
+	var text, err3 = tm.MarshalText()
+	println(string(text), err3)
+	var b3: Blob
+	var tu: encoding.TextUnmarshaler = &b3
+	println(tu.UnmarshalText(text), b3.S)
+	var ta: encoding.TextAppender = b
+	var appendedText, err4 = ta.AppendText(null)
+	println(string(appendedText), err4)
+}
+EOF
+	check_project encoding 'B:hello null
+null hello
+xB:hello null
+blob(hello) null
+null hello
+blob(hello) null'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -4073,7 +4158,7 @@ dsa) check_dsa ;;
 elliptic) check_elliptic ;;
 hpke) check_hpke ;;
 mlkem) check_mlkem ;;
-mldsa) check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing ;;
+mldsa) check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding ;;
 iotest) check_iotest ;;
 fstest) check_fstest ;;
 quick) check_quick ;;
@@ -4081,7 +4166,9 @@ slogtest) check_slogtest ;;
 synctest) check_synctest ;;
 cryptotest) check_cryptotest ;;
 testing) check_testing ;;
+goversion) check_goversion ;;
+encoding) check_encoding ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|all]" >&2; exit 2 ;;
 esac
