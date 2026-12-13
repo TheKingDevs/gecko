@@ -4,54 +4,55 @@
 
 package gob
 
-import (
-	"encoding"
-	"errors"
-	"fmt"
-	"maps"
-	"os"
-	"reflect"
-	"sync"
-	"sync/atomic"
-	"unicode"
-	"unicode/utf8"
-)
+import encoding from "encoding"
+import errors from "errors"
+import fmt from "fmt"
+import maps from "maps"
+import os from "os"
+import reflect from "reflect"
+import sync from "sync"
+import atomic from "sync/atomic"
+import unicode from "unicode"
+import utf8 from "unicode/utf8"
 
 // userTypeInfo stores the information associated with a type the user has handed
 // to the package. It's computed once and stored in a map keyed by reflection
 // type.
-type userTypeInfo struct {
-	user        reflect.Type // the type the user handed us
-	base        reflect.Type // the base type after all indirections
-	indir       int          // number of indirections to reach the base type
-	externalEnc int          // xGob, xBinary, or xText
-	externalDec int          // xGob, xBinary, or xText
-	encIndir    int8         // number of indirections to reach the receiver type; may be negative
-	decIndir    int8         // number of indirections to reach the receiver type; may be negative
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported userTypeInfo type, as before the migration.
+
+interface UserTypeInfo {
+	user: reflect.Type // the type the user handed us
+	base: reflect.Type // the base type after all indirections
+	indir: int          // number of indirections to reach the base type
+	externalEnc: int          // xGob, xBinary, or xText
+	externalDec: int          // xGob, xBinary, or xText
+	encIndir: int8         // number of indirections to reach the receiver type; may be negative
+	decIndir: int8         // number of indirections to reach the receiver type; may be negative
 }
 
 // externalEncoding bits
 const (
-	xGob    = 1 + iota // GobEncoder or GobDecoder
+	xGob = 1 + iota // GobEncoder or GobDecoder
 	xBinary            // encoding.BinaryMarshaler or encoding.BinaryUnmarshaler
 	xText              // encoding.TextMarshaler or encoding.TextUnmarshaler
 )
 
-var userTypeCache sync.Map // map[reflect.Type]*userTypeInfo
+var userTypeCache: sync.Map // map[reflect.Type]*userTypeInfo
 
 // validUserType returns, and saves, the information associated with user-provided type rt.
 // If the user type is not valid, err will be non-nil. To be used when the error handler
 // is not set up.
-func validUserType(rt reflect.Type) (*userTypeInfo, error) {
-	if ui, ok := userTypeCache.Load(rt); ok {
-		return ui.(*userTypeInfo), nil
-	}
 
+func validUserType(rt: reflect.Type): (info: *UserTypeInfo, err: error) {
+	var ui, ok = userTypeCache.Load(rt)
+	if (ok) {
+		return ui.(*UserTypeInfo), null
+	}
 	// Construct a new userTypeInfo and atomically add it to the userTypeCache.
 	// If we lose the race, we'll waste a little CPU and create a little garbage
 	// but return the existing value anyway.
-
-	ut := new(userTypeInfo)
+	var ut = new(UserTypeInfo)
 	ut.base = rt
 	ut.user = rt
 	// A type that is just a cycle of pointers (such as type T *T) cannot
@@ -59,79 +60,87 @@ func validUserType(rt reflect.Type) (*userTypeInfo, error) {
 	// cycle detection algorithm from Knuth, Vol 2, Section 3.1, Ex 6,
 	// pp 539-540.  As we step through indirections, run another type at
 	// half speed. If they meet up, there's a cycle.
-	slowpoke := ut.base // walks half as fast as ut.base
-	for {
-		pt := ut.base
-		if pt.Kind() != reflect.Pointer {
+	var slowpoke = ut.base // walks half as fast as ut.base
+	for (true) {
+		var pt = ut.base
+		if (pt.Kind() != reflect.Pointer) {
 			break
 		}
 		ut.base = pt.Elem()
-		if ut.base == slowpoke { // ut.base lapped slowpoke
+		if (ut.base == slowpoke) {
+			// ut.base lapped slowpoke
 			// recursive pointer type.
-			return nil, errors.New("can't represent recursive pointer type " + ut.base.String())
+			return null, errors.New("can't represent recursive pointer type " + ut.base.String())
 		}
-		if ut.indir%2 == 0 {
+		if (ut.indir%2 == 0) {
 			slowpoke = slowpoke.Elem()
 		}
 		ut.indir++
 	}
-
-	if ok, indir := implementsInterface(ut.user, gobEncoderInterfaceType); ok {
+	var indir: int8
+	ok, indir = implementsInterface(ut.user, gobEncoderInterfaceType)
+	if (ok) {
 		ut.externalEnc, ut.encIndir = xGob, indir
-	} else if ok, indir := implementsInterface(ut.user, binaryMarshalerInterfaceType); ok {
-		ut.externalEnc, ut.encIndir = xBinary, indir
+	} else {
+		ok, indir = implementsInterface(ut.user, binaryMarshalerInterfaceType)
+		if (ok) {
+			ut.externalEnc, ut.encIndir = xBinary, indir
+		}
 	}
-
 	// NOTE(rsc): Would like to allow MarshalText here, but results in incompatibility
 	// with older encodings for net.IP. See github.com/TheKingDevs/gecko/issue/6760.
 	// } else if ok, indir := implementsInterface(ut.user, textMarshalerInterfaceType); ok {
 	// 	ut.externalEnc, ut.encIndir = xText, indir
 	// }
-
-	if ok, indir := implementsInterface(ut.user, gobDecoderInterfaceType); ok {
+	ok, indir = implementsInterface(ut.user, gobDecoderInterfaceType)
+	if (ok) {
 		ut.externalDec, ut.decIndir = xGob, indir
-	} else if ok, indir := implementsInterface(ut.user, binaryUnmarshalerInterfaceType); ok {
-		ut.externalDec, ut.decIndir = xBinary, indir
+	} else {
+		ok, indir = implementsInterface(ut.user, binaryUnmarshalerInterfaceType)
+		if (ok) {
+			ut.externalDec, ut.decIndir = xBinary, indir
+		}
 	}
-
 	// See note above.
 	// } else if ok, indir := implementsInterface(ut.user, textUnmarshalerInterfaceType); ok {
 	// 	ut.externalDec, ut.decIndir = xText, indir
 	// }
-
-	ui, _ := userTypeCache.LoadOrStore(rt, ut)
-	return ui.(*userTypeInfo), nil
+	ui, _ = userTypeCache.LoadOrStore(rt, ut)
+	return ui.(*UserTypeInfo), null
 }
 
 var (
-	gobEncoderInterfaceType        = reflect.TypeFor[GobEncoder]()
-	gobDecoderInterfaceType        = reflect.TypeFor[GobDecoder]()
-	binaryMarshalerInterfaceType   = reflect.TypeFor[encoding.BinaryMarshaler]()
+	gobEncoderInterfaceType = reflect.TypeFor[GobEncoder]()
+	gobDecoderInterfaceType = reflect.TypeFor[GobDecoder]()
+	binaryMarshalerInterfaceType = reflect.TypeFor[encoding.BinaryMarshaler]()
 	binaryUnmarshalerInterfaceType = reflect.TypeFor[encoding.BinaryUnmarshaler]()
-	textMarshalerInterfaceType     = reflect.TypeFor[encoding.TextMarshaler]()
-	textUnmarshalerInterfaceType   = reflect.TypeFor[encoding.TextUnmarshaler]()
+	textMarshalerInterfaceType = reflect.TypeFor[encoding.TextMarshaler]()
+	textUnmarshalerInterfaceType = reflect.TypeFor[encoding.TextUnmarshaler]()
 
-	wireTypeType = reflect.TypeFor[wireType]()
+	wireTypeType = reflect.TypeFor[WireType]()
 )
 
 // implementsInterface reports whether the type implements the
 // gobEncoder/gobDecoder interface.
 // It also returns the number of indirections required to get to the
 // implementation.
-func implementsInterface(typ, gobEncDecType reflect.Type) (success bool, indir int8) {
-	if typ == nil {
+
+func implementsInterface(typ: reflect.Type, gobEncDecType: reflect.Type): (success: boolean, indir: int8) {
+	if (typ == null) {
 		return
 	}
-	rt := typ
+	var rt = typ
 	// The type might be a pointer and we need to keep
 	// dereferencing to the base type until we find an implementation.
-	for {
-		if rt.Implements(gobEncDecType) {
+	for (true) {
+		if (rt.Implements(gobEncDecType)) {
 			return true, indir
 		}
-		if p := rt; p.Kind() == reflect.Pointer {
+		var p = rt
+		if (p.Kind() == reflect.Pointer) {
 			indir++
-			if indir > 100 { // insane number of indirections
+			if (indir > 100) {
+				// insane number of indirections
 				return false, 0
 			}
 			rt = p.Elem()
@@ -140,9 +149,9 @@ func implementsInterface(typ, gobEncDecType reflect.Type) (success bool, indir i
 		break
 	}
 	// No luck yet, but if this is a base type (non-pointer), the pointer might satisfy.
-	if typ.Kind() != reflect.Pointer {
+	if (typ.Kind() != reflect.Pointer) {
 		// Not a pointer, but does the pointer work?
-		if reflect.PointerTo(typ).Implements(gobEncDecType) {
+		if (reflect.PointerTo(typ).Implements(gobEncDecType)) {
 			return true, -1
 		}
 	}
@@ -151,9 +160,10 @@ func implementsInterface(typ, gobEncDecType reflect.Type) (success bool, indir i
 
 // userType returns, and saves, the information associated with user-provided type rt.
 // If the user type is not valid, it calls error.
-func userType(rt reflect.Type) *userTypeInfo {
-	ut, err := validUserType(rt)
-	if err != nil {
+
+func userType(rt: reflect.Type): *UserTypeInfo {
+	var ut, err = validUserType(rt)
+	if (err != null) {
 		error_(err)
 	}
 	return ut
@@ -163,65 +173,67 @@ func userType(rt reflect.Type) *userTypeInfo {
 // Internally, typeIds are used as keys to a map to recover the underlying type info.
 type typeId int32
 
-var typeLock sync.Mutex // set while building a type
+var typeLock: sync.Mutex // set while building a type
 const firstUserId = 64  // lowest id number granted to user
 
 type gobType interface {
-	id() typeId
-	setId(id typeId)
-	name() string
-	string() string // not public; only for debugging
-	safeString(seen map[typeId]bool) string
+	id(): typeId
+	setId(id: typeId)
+	name(): string
+	string(): string // not public; only for debugging
+	safeString(seen: map[typeId]boolean): string
 }
 
 var (
-	types                = make(map[reflect.Type]gobType, 32)
-	idToTypeSlice        = make([]gobType, 1, firstUserId)
-	builtinIdToTypeSlice [firstUserId]gobType // set in init() after builtins are established
+	types = make(map[reflect.Type]gobType, 32)
+	idToTypeSlice = make([]gobType, 1, firstUserId)
+	builtinIdToTypeSlice: [firstUserId]gobType // set in init() after builtins are established
 )
 
-func idToType(id typeId) gobType {
-	if id < 0 || int(id) >= len(idToTypeSlice) {
-		return nil
+func idToType(id: typeId): gobType {
+	if (id < 0 || int(id) >= len(idToTypeSlice)) {
+		return null
 	}
 	return idToTypeSlice[id]
 }
 
-func builtinIdToType(id typeId) gobType {
-	if id < 0 || int(id) >= len(builtinIdToTypeSlice) {
-		return nil
+func builtinIdToType(id: typeId): gobType {
+	if (id < 0 || int(id) >= len(builtinIdToTypeSlice)) {
+		return null
 	}
 	return builtinIdToTypeSlice[id]
 }
 
-func setTypeId(typ gobType) {
+func setTypeId(typ: gobType) {
 	// When building recursive types, someone may get there before us.
-	if typ.id() != 0 {
+	if (typ.id() != 0) {
 		return
 	}
-	nextId := typeId(len(idToTypeSlice))
+	var nextId = typeId(len(idToTypeSlice))
 	typ.setId(nextId)
 	idToTypeSlice = append(idToTypeSlice, typ)
 }
 
-func (t typeId) gobType() gobType {
-	if t == 0 {
-		return nil
+func (t: typeId) gobType(): gobType {
+	if (t == 0) {
+		return null
 	}
 	return idToType(t)
 }
 
 // string returns the string representation of the type associated with the typeId.
-func (t typeId) string() string {
-	if t.gobType() == nil {
+
+func (t: typeId) string(): string {
+	if (t.gobType() == null) {
 		return "<nil>"
 	}
 	return t.gobType().string()
 }
 
 // Name returns the name of the type associated with the typeId.
-func (t typeId) name() string {
-	if t.gobType() == nil {
+
+func (t: typeId) name(): string {
+	if (t.gobType() == null) {
 		return "<nil>"
 	}
 	return t.gobType().name()
@@ -231,22 +243,65 @@ func (t typeId) name() string {
 // It is a historical artifact, kept for binary compatibility and exported
 // only for the benefit of the package's encoding of type descriptors. It is
 // not intended for direct use by clients.
-type CommonType struct {
-	Name string
-	Id   typeId
+
+interface CommonType {
+	Name: string
+	Id: typeId
 }
 
-func (t *CommonType) id() typeId { return t.Id }
+export CommonType
 
-func (t *CommonType) setId(id typeId) { t.Id = id }
+func (t: *CommonType) id(): typeId {
+	return t.Id
+}
 
-func (t *CommonType) string() string { return t.Name }
+func (t: *CommonType) setId(id: typeId) {
+	t.Id = id
+}
 
-func (t *CommonType) safeString(seen map[typeId]bool) string {
+func (t: *CommonType) string(): string {
 	return t.Name
 }
 
-func (t *CommonType) name() string { return t.Name }
+func (t: *CommonType) safeString(seen: map[typeId]boolean): string {
+	return t.Name
+}
+
+func (t: *CommonType) name(): string {
+	return t.Name
+}
+
+// Migration note: anonymous struct types have no native Gecko
+// spelling, so the reserved bootstrap types below are named shapes
+// with the same single unexported field.
+
+interface Reserved7 {
+	r7: int
+}
+
+interface Reserved6 {
+	r6: int
+}
+
+interface Reserved5 {
+	r5: int
+}
+
+interface Reserved4 {
+	r4: int
+}
+
+interface Reserved3 {
+	r3: int
+}
+
+interface Reserved2 {
+	r2: int
+}
+
+interface Reserved1 {
+	r1: int
+}
 
 // Create and check predefined types
 // The string for tBytes is "bytes" not "[]byte" to signify its specialness.
@@ -255,43 +310,42 @@ var (
 	// Primordial types, needed during initialization.
 	// Always passed as pointers so the interface{} type
 	// goes through without losing its interfaceness.
-	tBool      = bootstrapType("bool", (*bool)(nil))
-	tInt       = bootstrapType("int", (*int)(nil))
-	tUint      = bootstrapType("uint", (*uint)(nil))
-	tFloat     = bootstrapType("float", (*float64)(nil))
-	tBytes     = bootstrapType("bytes", (*[]byte)(nil))
-	tString    = bootstrapType("string", (*string)(nil))
-	tComplex   = bootstrapType("complex", (*complex128)(nil))
-	tInterface = bootstrapType("interface", (*any)(nil))
+	tBool = bootstrapType("bool", (*boolean)(null))
+	tInt = bootstrapType("int", (*int)(null))
+	tUint = bootstrapType("uint", (*uint)(null))
+	tFloat = bootstrapType("float", (*float64)(null))
+	tBytes = bootstrapType("bytes", (*[]byte)(null))
+	tString = bootstrapType("string", (*string)(null))
+	tComplex = bootstrapType("complex", (*complex128)(null))
+	tInterface = bootstrapType("interface", (*any)(null))
 	// Reserve some Ids for compatible expansion
-	tReserved7 = bootstrapType("_reserved7", (*struct{ r7 int })(nil))
-	tReserved6 = bootstrapType("_reserved6", (*struct{ r6 int })(nil))
-	tReserved5 = bootstrapType("_reserved5", (*struct{ r5 int })(nil))
-	tReserved4 = bootstrapType("_reserved4", (*struct{ r4 int })(nil))
-	tReserved3 = bootstrapType("_reserved3", (*struct{ r3 int })(nil))
-	tReserved2 = bootstrapType("_reserved2", (*struct{ r2 int })(nil))
-	tReserved1 = bootstrapType("_reserved1", (*struct{ r1 int })(nil))
+	tReserved7 = bootstrapType("_reserved7", (*Reserved7)(null))
+	tReserved6 = bootstrapType("_reserved6", (*Reserved6)(null))
+	tReserved5 = bootstrapType("_reserved5", (*Reserved5)(null))
+	tReserved4 = bootstrapType("_reserved4", (*Reserved4)(null))
+	tReserved3 = bootstrapType("_reserved3", (*Reserved3)(null))
+	tReserved2 = bootstrapType("_reserved2", (*Reserved2)(null))
+	tReserved1 = bootstrapType("_reserved1", (*Reserved1)(null))
 )
 
 // Predefined because it's needed by the Decoder
 var tWireType = mustGetTypeInfo(wireTypeType).id
-var wireTypeUserInfo *userTypeInfo // userTypeInfo of wireType
+var wireTypeUserInfo: *UserTypeInfo // userTypeInfo of wireType
 
 func init() {
 	// Some magic numbers to make sure there are no surprises.
 	checkId(16, tWireType)
-	checkId(17, mustGetTypeInfo(reflect.TypeFor[arrayType]()).id)
+	checkId(17, mustGetTypeInfo(reflect.TypeFor[ArrayType]()).id)
 	checkId(18, mustGetTypeInfo(reflect.TypeFor[CommonType]()).id)
-	checkId(19, mustGetTypeInfo(reflect.TypeFor[sliceType]()).id)
-	checkId(20, mustGetTypeInfo(reflect.TypeFor[structType]()).id)
-	checkId(21, mustGetTypeInfo(reflect.TypeFor[fieldType]()).id)
-	checkId(23, mustGetTypeInfo(reflect.TypeFor[mapType]()).id)
-
+	checkId(19, mustGetTypeInfo(reflect.TypeFor[SliceType]()).id)
+	checkId(20, mustGetTypeInfo(reflect.TypeFor[StructType]()).id)
+	checkId(21, mustGetTypeInfo(reflect.TypeFor[FieldType]()).id)
+	checkId(23, mustGetTypeInfo(reflect.TypeFor[MapType]()).id)
 	copy(builtinIdToTypeSlice[:], idToTypeSlice)
-
 	// Move the id space upwards to allow for growth in the predefined world
 	// without breaking existing files.
-	if nextId := len(idToTypeSlice); nextId > firstUserId {
+	var nextId = len(idToTypeSlice)
+	if (nextId > firstUserId) {
 		panic(fmt.Sprintln("nextId too large:", nextId))
 	}
 	idToTypeSlice = idToTypeSlice[:firstUserId]
@@ -300,145 +354,258 @@ func init() {
 }
 
 // Array type
-type arrayType struct {
-	CommonType
-	Elem typeId
-	Len  int
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported arrayType type, as before the migration.
+
+interface ArrayType {
+	CommonType: CommonType
+	Elem: typeId
+	Len: int
 }
 
-func newArrayType(name string) *arrayType {
-	a := &arrayType{CommonType{Name: name}, 0, 0}
+// Migration note: embedding has no native Gecko spelling, so
+// ArrayType holds an explicit CommonType field (the same field
+// the gob wire format sends first) and forwards id, setId and name.
+
+func (a: *ArrayType) id(): typeId {
+	return a.CommonType.Id
+}
+
+func (a: *ArrayType) setId(id: typeId) {
+	a.CommonType.Id = id
+}
+
+func (a: *ArrayType) name(): string {
+	return a.CommonType.Name
+}
+
+func newArrayType(name: string): *ArrayType {
+	var a = &ArrayType{CommonType{Name: name}, 0, 0}
 	return a
 }
 
-func (a *arrayType) init(elem gobType, len int) {
+// Migration note: the length parameter is renamed from len, which
+// would collide with the builtin.
+
+func (a: *ArrayType) init(elem: gobType, length: int) {
 	// Set our type id before evaluating the element's, in case it's our own.
 	setTypeId(a)
 	a.Elem = elem.id()
-	a.Len = len
+	a.Len = length
 }
 
-func (a *arrayType) safeString(seen map[typeId]bool) string {
-	if seen[a.Id] {
-		return a.Name
+func (a: *ArrayType) safeString(seen: map[typeId]boolean): string {
+	if (seen[a.CommonType.Id]) {
+		return a.CommonType.Name
 	}
-	seen[a.Id] = true
+	seen[a.CommonType.Id] = true
 	return fmt.Sprintf("[%d]%s", a.Len, a.Elem.gobType().safeString(seen))
 }
 
-func (a *arrayType) string() string { return a.safeString(make(map[typeId]bool)) }
-
-// GobEncoder type (something that implements the GobEncoder interface)
-type gobEncoderType struct {
-	CommonType
+func (a: *ArrayType) string(): string {
+	return a.safeString(make(map[typeId]boolean))
 }
 
-func newGobEncoderType(name string) *gobEncoderType {
-	g := &gobEncoderType{CommonType{Name: name}}
+// GobEncoder type (something that implements the GobEncoder interface)
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported gobEncoderType type, as before the migration.
+
+interface GobEncoderType {
+	CommonType: CommonType
+}
+
+// Migration note: embedding has no native Gecko spelling, so
+// GobEncoderType holds an explicit CommonType field (the same field
+// the gob wire format sends first) and forwards id, setId and name.
+
+func (g: *GobEncoderType) id(): typeId {
+	return g.CommonType.Id
+}
+
+func (g: *GobEncoderType) setId(id: typeId) {
+	g.CommonType.Id = id
+}
+
+func (g: *GobEncoderType) name(): string {
+	return g.CommonType.Name
+}
+
+func newGobEncoderType(name: string): *GobEncoderType {
+	var g = &GobEncoderType{CommonType{Name: name}}
 	setTypeId(g)
 	return g
 }
 
-func (g *gobEncoderType) safeString(seen map[typeId]bool) string {
-	return g.Name
+func (g: *GobEncoderType) safeString(seen: map[typeId]boolean): string {
+	return g.CommonType.Name
 }
 
-func (g *gobEncoderType) string() string { return g.Name }
+func (g: *GobEncoderType) string(): string {
+	return g.CommonType.Name
+}
 
 // Map type
-type mapType struct {
-	CommonType
-	Key  typeId
-	Elem typeId
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported mapType type, as before the migration.
+
+interface MapType {
+	CommonType: CommonType
+	Key: typeId
+	Elem: typeId
 }
 
-func newMapType(name string) *mapType {
-	m := &mapType{CommonType{Name: name}, 0, 0}
+// Migration note: embedding has no native Gecko spelling, so
+// MapType holds an explicit CommonType field (the same field
+// the gob wire format sends first) and forwards id, setId and name.
+
+func (m: *MapType) id(): typeId {
+	return m.CommonType.Id
+}
+
+func (m: *MapType) setId(id: typeId) {
+	m.CommonType.Id = id
+}
+
+func (m: *MapType) name(): string {
+	return m.CommonType.Name
+}
+
+func newMapType(name: string): *MapType {
+	var m = &MapType{CommonType{Name: name}, 0, 0}
 	return m
 }
 
-func (m *mapType) init(key, elem gobType) {
+func (m: *MapType) init(key: gobType, elem: gobType) {
 	// Set our type id before evaluating the element's, in case it's our own.
 	setTypeId(m)
 	m.Key = key.id()
 	m.Elem = elem.id()
 }
 
-func (m *mapType) safeString(seen map[typeId]bool) string {
-	if seen[m.Id] {
-		return m.Name
+func (m: *MapType) safeString(seen: map[typeId]boolean): string {
+	if (seen[m.CommonType.Id]) {
+		return m.CommonType.Name
 	}
-	seen[m.Id] = true
-	key := m.Key.gobType().safeString(seen)
-	elem := m.Elem.gobType().safeString(seen)
+	seen[m.CommonType.Id] = true
+	var key = m.Key.gobType().safeString(seen)
+	var elem = m.Elem.gobType().safeString(seen)
 	return fmt.Sprintf("map[%s]%s", key, elem)
 }
 
-func (m *mapType) string() string { return m.safeString(make(map[typeId]bool)) }
-
-// Slice type
-type sliceType struct {
-	CommonType
-	Elem typeId
+func (m: *MapType) string(): string {
+	return m.safeString(make(map[typeId]boolean))
 }
 
-func newSliceType(name string) *sliceType {
-	s := &sliceType{CommonType{Name: name}, 0}
+// Slice type
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported sliceType type, as before the migration.
+
+interface SliceType {
+	CommonType: CommonType
+	Elem: typeId
+}
+
+// Migration note: embedding has no native Gecko spelling, so
+// SliceType holds an explicit CommonType field (the same field
+// the gob wire format sends first) and forwards id, setId and name.
+
+func (s: *SliceType) id(): typeId {
+	return s.CommonType.Id
+}
+
+func (s: *SliceType) setId(id: typeId) {
+	s.CommonType.Id = id
+}
+
+func (s: *SliceType) name(): string {
+	return s.CommonType.Name
+}
+
+func newSliceType(name: string): *SliceType {
+	var s = &SliceType{CommonType{Name: name}, 0}
 	return s
 }
 
-func (s *sliceType) init(elem gobType) {
+func (s: *SliceType) init(elem: gobType) {
 	// Set our type id before evaluating the element's, in case it's our own.
 	setTypeId(s)
 	// See the comments about ids in newTypeObject. Only slices and
 	// structs have mutual recursion.
-	if elem.id() == 0 {
+	if (elem.id() == 0) {
 		setTypeId(elem)
 	}
 	s.Elem = elem.id()
 }
 
-func (s *sliceType) safeString(seen map[typeId]bool) string {
-	if seen[s.Id] {
-		return s.Name
+func (s: *SliceType) safeString(seen: map[typeId]boolean): string {
+	if (seen[s.CommonType.Id]) {
+		return s.CommonType.Name
 	}
-	seen[s.Id] = true
+	seen[s.CommonType.Id] = true
 	return fmt.Sprintf("[]%s", s.Elem.gobType().safeString(seen))
 }
 
-func (s *sliceType) string() string { return s.safeString(make(map[typeId]bool)) }
+func (s: *SliceType) string(): string {
+	return s.safeString(make(map[typeId]boolean))
+}
 
 // Struct type
-type fieldType struct {
-	Name string
-	Id   typeId
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported fieldType type, as before the migration.
+
+interface FieldType {
+	Name: string
+	Id: typeId
 }
 
-type structType struct {
-	CommonType
-	Field []fieldType
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported structType type, as before the migration.
+
+interface StructType {
+	CommonType: CommonType
+	Field: []FieldType
 }
 
-func (s *structType) safeString(seen map[typeId]bool) string {
-	if s == nil {
+// Migration note: embedding has no native Gecko spelling, so
+// StructType holds an explicit CommonType field (the same field
+// the gob wire format sends first) and forwards id, setId and name.
+
+func (s: *StructType) id(): typeId {
+	return s.CommonType.Id
+}
+
+func (s: *StructType) setId(id: typeId) {
+	s.CommonType.Id = id
+}
+
+func (s: *StructType) name(): string {
+	return s.CommonType.Name
+}
+
+func (s: *StructType) safeString(seen: map[typeId]boolean): string {
+	if (s == null) {
 		return "<nil>"
 	}
-	if _, ok := seen[s.Id]; ok {
-		return s.Name
+	var _, ok = seen[s.CommonType.Id]
+	if (ok) {
+		return s.CommonType.Name
 	}
-	seen[s.Id] = true
-	str := s.Name + " = struct { "
-	for _, f := range s.Field {
+	seen[s.CommonType.Id] = true
+	var str = s.CommonType.Name + " = struct { "
+	var f: FieldType
+	for (_, f = range s.Field) {
 		str += fmt.Sprintf("%s %s; ", f.Name, f.Id.gobType().safeString(seen))
 	}
 	str += "}"
 	return str
 }
 
-func (s *structType) string() string { return s.safeString(make(map[typeId]bool)) }
+func (s: *StructType) string(): string {
+	return s.safeString(make(map[typeId]boolean))
+}
 
-func newStructType(name string) *structType {
-	s := &structType{CommonType{Name: name}, nil}
+func newStructType(name: string): *StructType {
+	var s = &StructType{CommonType{Name: name}, null}
 	// For historical reasons we set the id here rather than init.
 	// See the comment in newTypeObject for details.
 	setTypeId(s)
@@ -450,49 +617,50 @@ func newStructType(name string) *structType {
 // of ut.
 // This is only called from the encoding side. The decoding side
 // works through typeIds and userTypeInfos alone.
-func newTypeObject(name string, ut *userTypeInfo, rt reflect.Type) (gobType, error) {
+
+func newTypeObject(name: string, ut: *UserTypeInfo, rt: reflect.Type): (gt: gobType, err: error) {
 	// Does this type implement GobEncoder?
-	if ut.externalEnc != 0 {
-		return newGobEncoderType(name), nil
+	if (ut.externalEnc != 0) {
+		return newGobEncoderType(name), null
 	}
-	var err error
-	var type0, type1 gobType
+	var type0, type1: gobType
 	defer func() {
-		if err != nil {
+		if (err != null) {
 			delete(types, rt)
 		}
 	}()
 	// Install the top-level type before the subtypes (e.g. struct before
 	// fields) so recursive types can be constructed safely.
-	switch t := rt; t.Kind() {
+	var t = rt
+	switch (t.Kind()) {
 	// All basic types are easy: they are predefined.
-	case reflect.Bool:
-		return tBool.gobType(), nil
-
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return tInt.gobType(), nil
-
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		return tUint.gobType(), nil
-
-	case reflect.Float32, reflect.Float64:
-		return tFloat.gobType(), nil
-
-	case reflect.Complex64, reflect.Complex128:
-		return tComplex.gobType(), nil
-
-	case reflect.String:
-		return tString.gobType(), nil
-
-	case reflect.Interface:
-		return tInterface.gobType(), nil
-
-	case reflect.Array:
-		at := newArrayType(name)
+	case reflect.Bool: {
+		return tBool.gobType(), null
+	}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64: {
+		return tInt.gobType(), null
+	}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr: {
+		return tUint.gobType(), null
+	}
+	case reflect.Float32, reflect.Float64: {
+		return tFloat.gobType(), null
+	}
+	case reflect.Complex64, reflect.Complex128: {
+		return tComplex.gobType(), null
+	}
+	case reflect.String: {
+		return tString.gobType(), null
+	}
+	case reflect.Interface: {
+		return tInterface.gobType(), null
+	}
+	case reflect.Array: {
+		var at = newArrayType(name)
 		types[rt] = at
 		type0, err = getBaseType("", t.Elem())
-		if err != nil {
-			return nil, err
+		if (err != null) {
+			return null, err
 		}
 		// Historical aside:
 		// For arrays, maps, and slices, we set the type id after the elements
@@ -503,101 +671,105 @@ func newTypeObject(name string, ut *userTypeInfo, rt reflect.Type) (gobType, err
 		// done below, were already handling recursion correctly so they
 		// assign the top-level id before those of the field.
 		at.init(type0, t.Len())
-		return at, nil
-
-	case reflect.Map:
-		mt := newMapType(name)
+		return at, null
+	}
+	case reflect.Map: {
+		var mt = newMapType(name)
 		types[rt] = mt
 		type0, err = getBaseType("", t.Key())
-		if err != nil {
-			return nil, err
+		if (err != null) {
+			return null, err
 		}
 		type1, err = getBaseType("", t.Elem())
-		if err != nil {
-			return nil, err
+		if (err != null) {
+			return null, err
 		}
 		mt.init(type0, type1)
-		return mt, nil
-
-	case reflect.Slice:
+		return mt, null
+	}
+	case reflect.Slice: {
 		// []byte == []uint8 is a special case
-		if t.Elem().Kind() == reflect.Uint8 {
-			return tBytes.gobType(), nil
+		if (t.Elem().Kind() == reflect.Uint8) {
+			return tBytes.gobType(), null
 		}
-		st := newSliceType(name)
+		var st = newSliceType(name)
 		types[rt] = st
 		type0, err = getBaseType(t.Elem().Name(), t.Elem())
-		if err != nil {
-			return nil, err
+		if (err != null) {
+			return null, err
 		}
 		st.init(type0)
-		return st, nil
-
-	case reflect.Struct:
-		st := newStructType(name)
+		return st, null
+	}
+	case reflect.Struct: {
+		var st = newStructType(name)
 		types[rt] = st
 		idToTypeSlice[st.id()] = st
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			if !isSent(&f) {
+		var i: int
+		for (i = 0; i < t.NumField(); i++) {
+			var f = t.Field(i)
+			if (!isSent(&f)) {
 				continue
 			}
-			typ := userType(f.Type).base
-			tname := typ.Name()
-			if tname == "" {
-				t := userType(f.Type).base
+			var typ = userType(f.Type).base
+			var tname = typ.Name()
+			if (tname == "") {
+				var t = userType(f.Type).base
 				tname = t.String()
 			}
-			gt, err := getBaseType(tname, f.Type)
-			if err != nil {
-				return nil, err
+			var gt, err = getBaseType(tname, f.Type)
+			if (err != null) {
+				return null, err
 			}
 			// Some mutually recursive types can cause us to be here while
 			// still defining the element. Fix the element type id here.
 			// We could do this more neatly by setting the id at the start of
 			// building every type, but that would break binary compatibility.
-			if gt.id() == 0 {
+			if (gt.id() == 0) {
 				setTypeId(gt)
 			}
-			st.Field = append(st.Field, fieldType{f.Name, gt.id()})
+			st.Field = append(st.Field, FieldType{f.Name, gt.id()})
 		}
-		return st, nil
-
-	default:
-		return nil, errors.New("gob NewTypeObject can't handle type: " + rt.String())
+		return st, null
+	}
+	default: {
+		return null, errors.New("gob NewTypeObject can't handle type: " + rt.String())
+	}
 	}
 }
 
 // isExported reports whether this is an exported - upper case - name.
-func isExported(name string) bool {
-	rune, _ := utf8.DecodeRuneInString(name)
+
+func isExported(name: string): boolean {
+	var rune, _ = utf8.DecodeRuneInString(name)
 	return unicode.IsUpper(rune)
 }
 
 // isSent reports whether this struct field is to be transmitted.
 // It will be transmitted only if it is exported and not a chan or func field
 // or pointer to chan or func.
-func isSent(field *reflect.StructField) bool {
-	if !isExported(field.Name) {
+
+func isSent(field: *reflect.StructField): boolean {
+	if (!isExported(field.Name)) {
 		return false
 	}
 	// If the field is a chan or func or pointer thereto, don't send it.
 	// That is, treat it like an unexported field.
-	typ := field.Type
-	for typ.Kind() == reflect.Pointer {
+	var typ = field.Type
+	for (typ.Kind() == reflect.Pointer) {
 		typ = typ.Elem()
 	}
-	if typ.Kind() == reflect.Chan || typ.Kind() == reflect.Func {
+	if (typ.Kind() == reflect.Chan || typ.Kind() == reflect.Func) {
 		return false
 	}
-
 	return true
 }
 
 // getBaseType returns the Gob type describing the given reflect.Type's base type.
 // typeLock must be held.
-func getBaseType(name string, rt reflect.Type) (gobType, error) {
-	ut := userType(rt)
+
+func getBaseType(name: string, rt: reflect.Type): (gt: gobType, err: error) {
+	var ut = userType(rt)
 	return getType(name, ut, ut.base)
 }
 
@@ -606,20 +778,21 @@ func getBaseType(name string, rt reflect.Type) (gobType, error) {
 // which may be pointers. All other types are handled through the
 // base type, never a pointer.
 // typeLock must be held.
-func getType(name string, ut *userTypeInfo, rt reflect.Type) (gobType, error) {
-	typ, present := types[rt]
-	if present {
-		return typ, nil
+
+func getType(name: string, ut: *UserTypeInfo, rt: reflect.Type): (gt: gobType, err: error) {
+	var typ, present = types[rt]
+	if (present) {
+		return typ, null
 	}
-	typ, err := newTypeObject(name, ut, rt)
-	if err == nil {
+	typ, err = newTypeObject(name, ut, rt)
+	if (err == null) {
 		types[rt] = typ
 	}
 	return typ, err
 }
 
-func checkId(want, got typeId) {
-	if want != got {
+func checkId(want: typeId, got: typeId) {
+	if (want != got) {
 		fmt.Fprintf(os.Stderr, "checkId: %d should be %d\n", int(got), int(want))
 		panic("bootstrap type wrong id: " + got.name() + " " + got.string() + " not " + want.string())
 	}
@@ -627,13 +800,14 @@ func checkId(want, got typeId) {
 
 // used for building the basic types; called only from init().  the incoming
 // interface always refers to a pointer.
-func bootstrapType(name string, e any) typeId {
-	rt := reflect.TypeOf(e).Elem()
-	_, present := types[rt]
-	if present {
+
+func bootstrapType(name: string, e: any): typeId {
+	var rt = reflect.TypeOf(e).Elem()
+	var _, present = types[rt]
+	if (present) {
 		panic("bootstrap type already present: " + name + ", " + rt.String())
 	}
-	typ := &CommonType{Name: name}
+	var typ = &CommonType{Name: name}
 	types[rt] = typ
 	setTypeId(typ)
 	return typ.id()
@@ -650,44 +824,57 @@ func bootstrapType(name string, e any) typeId {
 // are built in encode.gk's init() function.
 // To maintain binary compatibility, if you extend this type, always put
 // the new fields last.
-type wireType struct {
-	ArrayT           *arrayType
-	SliceT           *sliceType
-	StructT          *structType
-	MapT             *mapType
-	GobEncoderT      *gobEncoderType
-	BinaryMarshalerT *gobEncoderType
-	TextMarshalerT   *gobEncoderType
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported wireType type, as before the migration.
+
+interface WireType {
+	ArrayT: *ArrayType
+	SliceT: *SliceType
+	StructT: *StructType
+	MapT: *MapType
+	GobEncoderT: *GobEncoderType
+	BinaryMarshalerT: *GobEncoderType
+	TextMarshalerT: *GobEncoderType
 }
 
-func (w *wireType) string() string {
+func (w: *WireType) string(): string {
 	const unknown = "unknown type"
-	if w == nil {
+	if (w == null) {
 		return unknown
 	}
-	switch {
-	case w.ArrayT != nil:
-		return w.ArrayT.Name
-	case w.SliceT != nil:
-		return w.SliceT.Name
-	case w.StructT != nil:
-		return w.StructT.Name
-	case w.MapT != nil:
-		return w.MapT.Name
-	case w.GobEncoderT != nil:
-		return w.GobEncoderT.Name
-	case w.BinaryMarshalerT != nil:
-		return w.BinaryMarshalerT.Name
-	case w.TextMarshalerT != nil:
-		return w.TextMarshalerT.Name
+	switch (true) {
+	case w.ArrayT != null: {
+		return w.ArrayT.CommonType.Name
+	}
+	case w.SliceT != null: {
+		return w.SliceT.CommonType.Name
+	}
+	case w.StructT != null: {
+		return w.StructT.CommonType.Name
+	}
+	case w.MapT != null: {
+		return w.MapT.CommonType.Name
+	}
+	case w.GobEncoderT != null: {
+		return w.GobEncoderT.CommonType.Name
+	}
+	case w.BinaryMarshalerT != null: {
+		return w.BinaryMarshalerT.CommonType.Name
+	}
+	case w.TextMarshalerT != null: {
+		return w.TextMarshalerT.CommonType.Name
+	}
 	}
 	return unknown
 }
 
-type typeInfo struct {
-	id      typeId
-	encoder atomic.Pointer[encEngine]
-	wire    wireType
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported typeInfo type, as before the migration.
+
+interface TypeInfo {
+	id: typeId
+	encoder: atomic.Pointer[EncEngine]
+	wire: WireType
 }
 
 // typeInfoMap is an atomic pointer to map[reflect.Type]*typeInfo.
@@ -696,99 +883,109 @@ type typeInfo struct {
 // the map and atomically update the pointer to point to the new map.
 // Under heavy read contention, this is significantly faster than a map
 // protected by a mutex.
-var typeInfoMap atomic.Value
+var typeInfoMap: atomic.Value
 
 // typeInfoMapInit is used instead of typeInfoMap during init time,
 // as types are registered sequentially during init and we can save
 // the overhead of making map copies.
 // It is saved to typeInfoMap and set to nil before init finishes.
-var typeInfoMapInit = make(map[reflect.Type]*typeInfo, 16)
+var typeInfoMapInit = make(map[reflect.Type]*TypeInfo, 16)
 
-func lookupTypeInfo(rt reflect.Type) *typeInfo {
-	if m := typeInfoMapInit; m != nil {
+func lookupTypeInfo(rt: reflect.Type): *TypeInfo {
+	var m = typeInfoMapInit
+	if (m != null) {
 		return m[rt]
 	}
-	m, _ := typeInfoMap.Load().(map[reflect.Type]*typeInfo)
+	m, _ = typeInfoMap.Load().(map[reflect.Type]*TypeInfo)
 	return m[rt]
 }
 
-func getTypeInfo(ut *userTypeInfo) (*typeInfo, error) {
-	rt := ut.base
-	if ut.externalEnc != 0 {
+func getTypeInfo(ut: *UserTypeInfo): (info: *TypeInfo, err: error) {
+	var rt = ut.base
+	if (ut.externalEnc != 0) {
 		// We want the user type, not the base type.
 		rt = ut.user
 	}
-	if info := lookupTypeInfo(rt); info != nil {
-		return info, nil
+	info = lookupTypeInfo(rt)
+	if (info != null) {
+		return info, null
 	}
 	return buildTypeInfo(ut, rt)
 }
 
 // buildTypeInfo constructs the type information for the type
 // and stores it in the type info map.
-func buildTypeInfo(ut *userTypeInfo, rt reflect.Type) (*typeInfo, error) {
+
+func buildTypeInfo(ut: *UserTypeInfo, rt: reflect.Type): (info: *TypeInfo, err: error) {
 	typeLock.Lock()
 	defer typeLock.Unlock()
-
-	if info := lookupTypeInfo(rt); info != nil {
-		return info, nil
+	info = lookupTypeInfo(rt)
+	if (info != null) {
+		return info, null
 	}
-
-	gt, err := getBaseType(rt.Name(), rt)
-	if err != nil {
-		return nil, err
+	var gt: gobType
+	gt, err = getBaseType(rt.Name(), rt)
+	if (err != null) {
+		return null, err
 	}
-	info := &typeInfo{id: gt.id()}
-
-	if ut.externalEnc != 0 {
-		userType, err := getType(rt.Name(), ut, rt)
-		if err != nil {
-			return nil, err
+	info = &TypeInfo{id: gt.id()}
+	if (ut.externalEnc != 0) {
+		var userType, err = getType(rt.Name(), ut, rt)
+		if (err != null) {
+			return null, err
 		}
-		gt := userType.id().gobType().(*gobEncoderType)
-		switch ut.externalEnc {
-		case xGob:
+		var gt = userType.id().gobType().(*GobEncoderType)
+		switch (ut.externalEnc) {
+		case xGob: {
 			info.wire.GobEncoderT = gt
-		case xBinary:
+		}
+		case xBinary: {
 			info.wire.BinaryMarshalerT = gt
-		case xText:
+		}
+		case xText: {
 			info.wire.TextMarshalerT = gt
+		}
 		}
 		rt = ut.user
 	} else {
-		t := info.id.gobType()
-		switch typ := rt; typ.Kind() {
-		case reflect.Array:
-			info.wire.ArrayT = t.(*arrayType)
-		case reflect.Map:
-			info.wire.MapT = t.(*mapType)
-		case reflect.Slice:
+		var t = info.id.gobType()
+		var typ = rt
+		switch (typ.Kind()) {
+		case reflect.Array: {
+			info.wire.ArrayT = t.(*ArrayType)
+		}
+		case reflect.Map: {
+			info.wire.MapT = t.(*MapType)
+		}
+		case reflect.Slice: {
 			// []byte == []uint8 is a special case handled separately
-			if typ.Elem().Kind() != reflect.Uint8 {
-				info.wire.SliceT = t.(*sliceType)
+			if (typ.Elem().Kind() != reflect.Uint8) {
+				info.wire.SliceT = t.(*SliceType)
 			}
-		case reflect.Struct:
-			info.wire.StructT = t.(*structType)
+		}
+		case reflect.Struct: {
+			info.wire.StructT = t.(*StructType)
+		}
 		}
 	}
-
-	if m := typeInfoMapInit; m != nil {
+	var m = typeInfoMapInit
+	if (m != null) {
 		m[rt] = info
-		return info, nil
+		return info, null
 	}
-
 	// Create new map with old contents plus new entry.
-	m, _ := typeInfoMap.Load().(map[reflect.Type]*typeInfo)
-	newm := maps.Clone(m)
+	m, _ = typeInfoMap.Load().(map[reflect.Type]*TypeInfo)
+	var newm = maps.Clone(m)
 	newm[rt] = info
 	typeInfoMap.Store(newm)
-	return info, nil
+	return info, null
 }
 
 // Called only when a panic is acceptable and unexpected.
-func mustGetTypeInfo(rt reflect.Type) *typeInfo {
-	t, err := getTypeInfo(userType(rt))
-	if err != nil {
+
+func mustGetTypeInfo(rt: reflect.Type): *TypeInfo {
+	var t, err = getTypeInfo(userType(rt))
+	if (err != null) {
 		panic("getTypeInfo: " + err.Error())
 	}
 	return t
@@ -809,8 +1006,10 @@ type GobEncoder interface {
 	// GobEncode returns a byte slice representing the encoding of the
 	// receiver for transmission to a GobDecoder, usually of the same
 	// concrete type.
-	GobEncode() ([]byte, error)
+	GobEncode(): ([]byte, error)
 }
+
+export GobEncoder
 
 // GobDecoder is the interface describing data that provides its own
 // routine for decoding transmitted values sent by a GobEncoder.
@@ -818,38 +1017,42 @@ type GobDecoder interface {
 	// GobDecode overwrites the receiver, which must be a pointer,
 	// with the value represented by the byte slice, which was written
 	// by GobEncode, usually for the same concrete type.
-	GobDecode([]byte) error
+	GobDecode(data: []byte): error
 }
 
+export GobDecoder
+
 var (
-	nameToConcreteType sync.Map // map[string]reflect.Type
-	concreteTypeToName sync.Map // map[reflect.Type]string
+	nameToConcreteType: sync.Map // map[string]reflect.Type
+	concreteTypeToName: sync.Map // map[reflect.Type]string
 )
 
 // RegisterName is like [Register] but uses the provided name rather than the
 // type's default.
-func RegisterName(name string, value any) {
-	if name == "" {
+
+func RegisterName(name: string, value: any) {
+	if (name == "") {
 		// reserved for nil
 		panic("attempt to register empty name")
 	}
-
-	ut := userType(reflect.TypeOf(value))
-
+	var ut = userType(reflect.TypeOf(value))
 	// Check for incompatible duplicates. The name must refer to the
 	// same user type, and vice versa.
-
 	// Store the name and type provided by the user....
-	if t, dup := nameToConcreteType.LoadOrStore(name, reflect.TypeOf(value)); dup && t != ut.user {
+	var t, dup = nameToConcreteType.LoadOrStore(name, reflect.TypeOf(value))
+	if (dup && t != ut.user) {
 		panic(fmt.Sprintf("gob: registering duplicate types for %q: %s != %s", name, t, ut.user))
 	}
-
 	// but the flattened type in the type table, since that's what decode needs.
-	if n, dup := concreteTypeToName.LoadOrStore(ut.base, name); dup && n != name {
+	var n: any
+	n, dup = concreteTypeToName.LoadOrStore(ut.base, name)
+	if (dup && n != name) {
 		nameToConcreteType.Delete(name)
 		panic(fmt.Sprintf("gob: registering duplicate names for %s: %q != %q", ut.user, n, name))
 	}
 }
+
+export RegisterName
 
 // Register records a type, identified by a value for that type, under its
 // internal type name. That name will identify the concrete type of a value
@@ -857,16 +1060,17 @@ func RegisterName(name string, value any) {
 // transferred as implementations of interface values need to be registered.
 // Expecting to be used only during initialization, it panics if the mapping
 // between types and names is not a bijection.
-func Register(value any) {
-	// Default to printed representation for unnamed types
-	rt := reflect.TypeOf(value)
-	name := rt.String()
 
+func Register(value: any) {
+	// Default to printed representation for unnamed types
+	var rt = reflect.TypeOf(value)
+	var name = rt.String()
 	// But for named types (or pointers to them), qualify with import path (but see inner comment).
 	// Dereference one pointer looking for a named type.
-	star := ""
-	if rt.Name() == "" {
-		if pt := rt; pt.Kind() == reflect.Pointer {
+	var star = ""
+	if (rt.Name() == "") {
+		var pt = rt
+		if (pt.Kind() == reflect.Pointer) {
 			star = "*"
 			// NOTE: The following line should be rt = pt.Elem() to implement
 			// what the comment above claims, but fixing it would break compatibility
@@ -887,16 +1091,17 @@ func Register(value any) {
 			rt = pt
 		}
 	}
-	if rt.Name() != "" {
-		if rt.PkgPath() == "" {
+	if (rt.Name() != "") {
+		if (rt.PkgPath() == "") {
 			name = star + rt.Name()
 		} else {
 			name = star + rt.PkgPath() + "." + rt.Name()
 		}
 	}
-
 	RegisterName(name, value)
 }
+
+export Register
 
 func registerBasics() {
 	Register(int(0))
@@ -916,27 +1121,27 @@ func registerBasics() {
 	Register(uintptr(0))
 	Register(false)
 	Register("")
-	Register([]byte(nil))
-	Register([]int(nil))
-	Register([]int8(nil))
-	Register([]int16(nil))
-	Register([]int32(nil))
-	Register([]int64(nil))
-	Register([]uint(nil))
-	Register([]uint8(nil))
-	Register([]uint16(nil))
-	Register([]uint32(nil))
-	Register([]uint64(nil))
-	Register([]float32(nil))
-	Register([]float64(nil))
-	Register([]complex64(nil))
-	Register([]complex128(nil))
-	Register([]uintptr(nil))
-	Register([]bool(nil))
-	Register([]string(nil))
+	Register([]byte(null))
+	Register([]int(null))
+	Register([]int8(null))
+	Register([]int16(null))
+	Register([]int32(null))
+	Register([]int64(null))
+	Register([]uint(null))
+	Register([]uint8(null))
+	Register([]uint16(null))
+	Register([]uint32(null))
+	Register([]uint64(null))
+	Register([]float32(null))
+	Register([]float64(null))
+	Register([]complex64(null))
+	Register([]complex128(null))
+	Register([]uintptr(null))
+	Register([]boolean(null))
+	Register([]string(null))
 }
 
 func init() {
 	typeInfoMap.Store(typeInfoMapInit)
-	typeInfoMapInit = nil
+	typeInfoMapInit = null
 }
