@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|all]
+# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -866,6 +866,90 @@ panic runtime error: integer divide by zero
 panic runtime error: integer overflow'
 }
 
+check_maps() {
+	# maps.gk imports internal/abi, which only resolves inside the std
+	# tree, so the isolated project cannot build it; the package is
+	# reported as skipped here and must be proven by swapping the files
+	# into a copy of the distribution goroot (see migration notes).
+	echo "migrate-check: maps skipped-isolated (imports internal/abi)"
+}
+
+check_unicode() {
+	local project="$work/unicode"
+	mkdir -p "$project/lib"
+	cp "$root/src/unicode/digit.gk" "$root/src/unicode/casetables.gk" "$root/src/unicode/graphic.gk" "$root/src/unicode/letter.gk" "$root/src/unicode/tables.gk" "$project/lib/"
+	echo "migrate-check: unicode/tables.gk generated, copied as-is (only foldPair spelling adapted in repo)"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import unicode from "example.com/unicode"
+
+func main() {
+	println(unicode.Version, unicode.MaxRune, unicode.ReplacementChar, unicode.MaxASCII, unicode.MaxLatin1)
+	println(unicode.UpperCase, unicode.LowerCase, unicode.TitleCase, unicode.MaxCase, unicode.UpperLower)
+	println(unicode.IsDigit('5'), unicode.IsDigit('a'), unicode.IsDigit(0x0660), unicode.IsDigit(-1))
+	println(unicode.IsLetter('a'), unicode.IsLetter('5'), unicode.IsLetter(0x00e9), unicode.IsLetter(0x4e2d), unicode.IsLetter(' '))
+	println(unicode.IsUpper('A'), unicode.IsUpper('a'), unicode.IsUpper(0x00c9), unicode.IsLower('a'), unicode.IsLower('A'), unicode.IsLower(0x00e9))
+	println(unicode.IsTitle('A'), unicode.IsTitle(0x01c5), unicode.IsTitle(0x01c4))
+	println(unicode.IsGraphic('a'), unicode.IsGraphic(' '), unicode.IsGraphic('\n'), unicode.IsGraphic(0x00a0), unicode.IsGraphic(0x4e2d))
+	println(unicode.IsPrint('a'), unicode.IsPrint(' '), unicode.IsPrint('\n'), unicode.IsPrint(0x00a0), unicode.IsPrint(0x2028))
+	println(unicode.IsControl('\n'), unicode.IsControl('a'), unicode.IsControl(0x7f), unicode.IsControl(0x0085), unicode.IsControl(0x0100))
+	println(unicode.IsMark(0x0301), unicode.IsMark('a'), unicode.IsNumber('5'), unicode.IsNumber(0x00bd), unicode.IsNumber('a'))
+	println(unicode.IsPunct('!'), unicode.IsPunct('a'), unicode.IsPunct(0x00a1), unicode.IsSymbol('$'), unicode.IsSymbol('+'), unicode.IsSymbol('a'))
+	println(unicode.IsSpace(' '), unicode.IsSpace('\t'), unicode.IsSpace(0x00a0), unicode.IsSpace(0x2003), unicode.IsSpace('a'), unicode.IsSpace(0x200b))
+	println(unicode.ToUpper('a'), unicode.ToUpper('z'), unicode.ToUpper(0x00e9), unicode.ToUpper('A'), unicode.ToUpper('5'))
+	println(unicode.ToLower('A'), unicode.ToLower('Z'), unicode.ToLower(0x00c9), unicode.ToLower('a'))
+	println(unicode.ToTitle('a'), unicode.ToTitle(0x01c6), unicode.ToTitle(0x01c4))
+	println(unicode.To(unicode.UpperCase, 'a'), unicode.To(unicode.LowerCase, 'A'), unicode.To(unicode.TitleCase, 'a'), unicode.To(99, 'a'), unicode.To(-1, 'a'))
+	println(unicode.TurkishCase.ToUpper('i'), unicode.TurkishCase.ToLower('I'), unicode.TurkishCase.ToUpper('a'), unicode.TurkishCase.ToTitle('i'))
+	println(unicode.AzeriCase.ToLower(0x0130), unicode.AzeriCase.ToUpper(0x0131))
+	println(unicode.SimpleFold('A'), unicode.SimpleFold('a'), unicode.SimpleFold('K'), unicode.SimpleFold('k'), unicode.SimpleFold(0x212a))
+	println(unicode.SimpleFold('1'), unicode.SimpleFold(-2), unicode.SimpleFold(0x110000), unicode.SimpleFold(0x00b5))
+	println(unicode.Is(unicode.Latin, 'a'), unicode.Is(unicode.Latin, 0x4e2d), unicode.Is(unicode.Han, 0x4e2d), unicode.Is(unicode.Greek, 0x03b1))
+	println(unicode.In('a', unicode.Letter, unicode.Digit), unicode.In('5', unicode.Letter, unicode.Digit), unicode.In('!', unicode.Letter, unicode.Digit))
+	println(unicode.IsOneOf([]*unicode.RangeTable{unicode.Letter, unicode.Digit}, '5'), unicode.IsOneOf([]*unicode.RangeTable{unicode.Letter}, '5'))
+	println(len(unicode.GraphicRanges), len(unicode.PrintRanges), len(unicode.CaseRanges) > 0)
+	println(unicode.Categories["Lu"] == unicode.Lu, unicode.CategoryAliases["Letter"], unicode.Scripts["Latin"] == unicode.Latin)
+	println(unicode.Properties["White_Space"] == unicode.White_Space, unicode.Is(unicode.White_Space, 0x2003))
+	var rt = &unicode.RangeTable{R16: []unicode.Range16{{Lo: 0x41, Hi: 0x5a, Stride: 1}}, LatinOffset: 1}
+	println(unicode.Is(rt, 'B'), unicode.Is(rt, 'b'), rt.R16[0].Lo, rt.LatinOffset)
+	var cr = unicode.CaseRange{Lo: 0x41, Hi: 0x5a, Delta: unicode.CaseRanges[0].Delta}
+	println(cr.Lo, cr.Hi, cr.Delta[unicode.LowerCase])
+	var sc: unicode.SpecialCase = unicode.TurkishCase
+	println(len(sc), sc[0].Lo, sc[0].Delta[unicode.LowerCase])
+}
+EOF
+	check_project unicode '17.0.0 1114111 65533 127 255
+0 1 2 3 1114112
+true false true false
+true false true true false
+true false true true false true
+false true false
+true true false true true
+true true false false false
+true false true true false
+true false true true false
+true false true true true false
+true true true true false false
+65 90 201 65 53
+97 122 233 97
+65 453 453
+65 97 65 65533 65533
+304 305 65 304
+105 73
+97 65 107 8490 75
+49 -2 1114112 924
+true false true true
+true true false
+true false
+6 5 true
+true L true
+true true
+true false 65 1
+65 90 32
+4 73 232'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -878,7 +962,9 @@ fnv) check_fnv ;;
 heap) check_heap ;;
 hash) check_hash ;;
 bits) check_bits ;;
+maps) check_maps; check_unicode ;;
+unicode) check_unicode ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|all]" >&2; exit 2 ;;
 esac
