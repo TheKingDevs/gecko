@@ -15,54 +15,123 @@ resources, or cause panics.
 */
 package pe
 
-import (
-	"bytes"
-	"compress/zlib"
-	"debug/dwarf"
-	"encoding/binary"
-	"errors"
-	"fmt"
-	"internal/saferio"
-	"io"
-	"os"
-	"strings"
-)
+import bytes from "bytes"
+import zlib from "compress/zlib"
+import dwarf from "debug/dwarf"
+import binary from "encoding/binary"
+import errors from "errors"
+import fmt from "fmt"
+import saferio from "internal/saferio"
+import io from "io"
+import os from "os"
+import strings from "strings"
 
 // A File represents an open PE file.
-type File struct {
-	FileHeader
-	OptionalHeader any // of type *OptionalHeader32 or *OptionalHeader64
-	Sections       []*Section
-	Symbols        []*Symbol    // COFF symbols with auxiliary symbol records removed
-	COFFSymbols    []COFFSymbol // all COFF symbols (including auxiliary symbol records)
-	StringTable    StringTable
+//
+// Migration note: embedding has no native Gecko spelling, so the
+// embedded FileHeader is an explicit FileHeader field and its fields
+// are duplicated as promoted fields. The promoted fields are
+// canonical in this package: NewFile (and therefore Open)
+// synchronizes FileHeader from them before returning. Mutating only
+// the FileHeader spelling of a field after construction therefore
+// has no effect on the promoted field or on methods, and mutating a
+// promoted field does not update the FileHeader spelling.
 
-	closer io.Closer
+interface File {
+	FileHeader: FileHeader
+
+	// Promoted FileHeader fields, kept in sync with FileHeader.
+	Machine: uint16
+	NumberOfSections: uint16
+	TimeDateStamp: uint32
+	PointerToSymbolTable: uint32
+	NumberOfSymbols: uint32
+	SizeOfOptionalHeader: uint16
+	Characteristics: uint16
+
+	OptionalHeader: any // of type *OptionalHeader32 or *OptionalHeader64
+	Sections: []*Section
+	Symbols: []*Symbol // COFF symbols with auxiliary symbol records removed
+	COFFSymbols: []COFFSymbol // all COFF symbols (including auxiliary symbol records)
+	StringTable: StringTable
+
+	closer: io.Closer
+}
+
+export File
+
+export FileHeader
+
+export Machine
+
+export NumberOfSections
+
+export TimeDateStamp
+
+export PointerToSymbolTable
+
+export NumberOfSymbols
+
+export SizeOfOptionalHeader
+
+export Characteristics
+
+export OptionalHeader
+
+export Sections
+
+export Symbols
+
+export COFFSymbols
+
+export StringTable
+
+// syncFileHeader copies the promoted FileHeader fields into the
+// FileHeader field, as described on [File].
+
+func (f: *File) syncFileHeader() {
+	f.FileHeader = FileHeader{
+		Machine: f.Machine,
+		NumberOfSections: f.NumberOfSections,
+		TimeDateStamp: f.TimeDateStamp,
+		PointerToSymbolTable: f.PointerToSymbolTable,
+		NumberOfSymbols: f.NumberOfSymbols,
+		SizeOfOptionalHeader: f.SizeOfOptionalHeader,
+		Characteristics: f.Characteristics,
+	}
 }
 
 // Open opens the named file using [os.Open] and prepares it for use as a PE binary.
-func Open(name string) (*File, error) {
-	f, err := os.Open(name)
-	if err != nil {
-		return nil, err
+
+export Open
+
+func Open(name: string): (out: *File, err: error) {
+	var f: *os.File
+	f, err = os.Open(name)
+	if (err != null) {
+		return null, err
 	}
-	ff, err := NewFile(f)
-	if err != nil {
+	var ff: *File
+	ff, err = NewFile(f)
+	if (err != null) {
 		f.Close()
-		return nil, err
+		return null, err
 	}
 	ff.closer = f
-	return ff, nil
+	return ff, null
 }
 
 // Close closes the [File].
 // If the [File] was created using [NewFile] directly instead of [Open],
 // Close has no effect.
-func (f *File) Close() error {
-	var err error
-	if f.closer != nil {
+
+export Close
+
+func (f: *File) Close(): error {
+	var err: error
+	if (f.closer != null) {
 		err = f.closer.Close()
-		f.closer = nil
+		f.closer = null
 	}
 	return err
 }
@@ -70,33 +139,45 @@ func (f *File) Close() error {
 // TODO(brainman): add Load function, as a replacement for NewFile, that does not call removeAuxSymbols (for performance)
 
 // NewFile creates a new [File] for accessing a PE binary in an underlying reader.
-func NewFile(r io.ReaderAt) (*File, error) {
-	f := new(File)
-	sr := io.NewSectionReader(r, 0, 1<<63-1)
 
-	var dosheader [96]byte
-	if _, err := r.ReadAt(dosheader[0:], 0); err != nil {
-		return nil, err
+export NewFile
+
+func NewFile(r: io.ReaderAt): (out: *File, err: error) {
+	var f = new(File)
+	var sr = io.NewSectionReader(r, 0, 1<<63-1)
+	var dosheader: [96]byte
+	_, err = r.ReadAt(dosheader[0:], 0)
+	if (err != null) {
+		return null, err
 	}
-	var base int64
-	if dosheader[0] == 'M' && dosheader[1] == 'Z' {
-		signoff := int64(binary.LittleEndian.Uint32(dosheader[0x3c:]))
-		var sign [4]byte
-		if _, err := r.ReadAt(sign[:], signoff); err != nil {
-			return nil, err
+	var base: int64
+	if (dosheader[0] == 'M' && dosheader[1] == 'Z') {
+		var signoff = int64(binary.LittleEndian.Uint32(dosheader[0x3c:]))
+		var sign: [4]byte
+		_, err = r.ReadAt(sign[:], signoff)
+		if (err != null) {
+			return null, err
 		}
-		if !(sign[0] == 'P' && sign[1] == 'E' && sign[2] == 0 && sign[3] == 0) {
-			return nil, fmt.Errorf("invalid PE file signature: % x", sign)
+		if (!(sign[0] == 'P' && sign[1] == 'E' && sign[2] == 0 && sign[3] == 0)) {
+			return null, fmt.Errorf("invalid PE file signature: % x", sign)
 		}
 		base = signoff + 4
 	} else {
 		base = int64(0)
 	}
 	sr.Seek(base, io.SeekStart)
-	if err := binary.Read(sr, binary.LittleEndian, &f.FileHeader); err != nil {
-		return nil, err
+	err = binary.Read(sr, binary.LittleEndian, &f.FileHeader)
+	if (err != null) {
+		return null, err
 	}
-	switch f.FileHeader.Machine {
+	f.Machine = f.FileHeader.Machine
+	f.NumberOfSections = f.FileHeader.NumberOfSections
+	f.TimeDateStamp = f.FileHeader.TimeDateStamp
+	f.PointerToSymbolTable = f.FileHeader.PointerToSymbolTable
+	f.NumberOfSymbols = f.FileHeader.NumberOfSymbols
+	f.SizeOfOptionalHeader = f.FileHeader.SizeOfOptionalHeader
+	f.Characteristics = f.FileHeader.Characteristics
+	switch (f.FileHeader.Machine) {
 	case IMAGE_FILE_MACHINE_AMD64,
 		IMAGE_FILE_MACHINE_ARM64,
 		IMAGE_FILE_MACHINE_ARMNT,
@@ -104,99 +185,103 @@ func NewFile(r io.ReaderAt) (*File, error) {
 		IMAGE_FILE_MACHINE_RISCV32,
 		IMAGE_FILE_MACHINE_RISCV64,
 		IMAGE_FILE_MACHINE_RISCV128,
-		IMAGE_FILE_MACHINE_UNKNOWN:
+		IMAGE_FILE_MACHINE_UNKNOWN: {
 		// ok
-	default:
-		return nil, fmt.Errorf("unrecognized PE machine: %#x", f.FileHeader.Machine)
 	}
-
-	var err error
-
+	default: {
+		return null, fmt.Errorf("unrecognized PE machine: %#x", f.FileHeader.Machine)
+	}
+	}
 	// Read string table.
 	f.StringTable, err = readStringTable(&f.FileHeader, sr)
-	if err != nil {
-		return nil, err
+	if (err != null) {
+		return null, err
 	}
-
 	// Read symbol table.
 	f.COFFSymbols, err = readCOFFSymbols(&f.FileHeader, sr)
-	if err != nil {
-		return nil, err
+	if (err != null) {
+		return null, err
 	}
 	f.Symbols, err = removeAuxSymbols(f.COFFSymbols, f.StringTable)
-	if err != nil {
-		return nil, err
+	if (err != null) {
+		return null, err
 	}
-
 	// Seek past file header.
 	_, err = sr.Seek(base+int64(binary.Size(f.FileHeader)), io.SeekStart)
-	if err != nil {
-		return nil, err
+	if (err != null) {
+		return null, err
 	}
-
 	// Read optional header.
 	f.OptionalHeader, err = readOptionalHeader(sr, f.FileHeader.SizeOfOptionalHeader)
-	if err != nil {
-		return nil, err
+	if (err != null) {
+		return null, err
 	}
-
 	// Process sections.
 	f.Sections = make([]*Section, f.FileHeader.NumberOfSections)
-	for i := 0; i < int(f.FileHeader.NumberOfSections); i++ {
-		sh := new(SectionHeader32)
-		if err := binary.Read(sr, binary.LittleEndian, sh); err != nil {
-			return nil, err
+	var i: int
+	for (i = 0; i < int(f.FileHeader.NumberOfSections); i++) {
+		var sh = new(SectionHeader32)
+		err = binary.Read(sr, binary.LittleEndian, sh)
+		if (err != null) {
+			return null, err
 		}
-		name, err := sh.fullName(f.StringTable)
-		if err != nil {
-			return nil, err
+		var name: string
+		name, err = sh.fullName(f.StringTable)
+		if (err != null) {
+			return null, err
 		}
-		s := new(Section)
-		s.SectionHeader = SectionHeader{
-			Name:                 name,
-			VirtualSize:          sh.VirtualSize,
-			VirtualAddress:       sh.VirtualAddress,
-			Size:                 sh.SizeOfRawData,
-			Offset:               sh.PointerToRawData,
-			PointerToRelocations: sh.PointerToRelocations,
-			PointerToLineNumbers: sh.PointerToLineNumbers,
-			NumberOfRelocations:  sh.NumberOfRelocations,
-			NumberOfLineNumbers:  sh.NumberOfLineNumbers,
-			Characteristics:      sh.Characteristics,
-		}
-		r2 := r
-		if sh.PointerToRawData == 0 { // .bss must have all 0s
-			r2 = &nobitsSectionReader{}
+		var s = new(Section)
+		s.Name = name
+		s.VirtualSize = sh.VirtualSize
+		s.VirtualAddress = sh.VirtualAddress
+		s.Size = sh.SizeOfRawData
+		s.Offset = sh.PointerToRawData
+		s.PointerToRelocations = sh.PointerToRelocations
+		s.PointerToLineNumbers = sh.PointerToLineNumbers
+		s.NumberOfRelocations = sh.NumberOfRelocations
+		s.NumberOfLineNumbers = sh.NumberOfLineNumbers
+		s.Characteristics = sh.Characteristics
+		s.syncSectionHeader()
+		var r2 = r
+		if (sh.PointerToRawData == 0) {
+			// .bss must have all 0s
+			r2 = &NobitsSectionReader{}
 		}
 		s.sr = io.NewSectionReader(r2, int64(s.SectionHeader.Offset), int64(s.SectionHeader.Size))
 		s.ReaderAt = s.sr
 		f.Sections[i] = s
 	}
-	for i := range f.Sections {
-		var err error
+	for (i = range f.Sections) {
 		f.Sections[i].Relocs, err = readRelocs(&f.Sections[i].SectionHeader, sr)
-		if err != nil {
-			return nil, err
+		if (err != null) {
+			return null, err
 		}
 	}
-
-	return f, nil
+	f.syncFileHeader()
+	return f, null
 }
 
-type nobitsSectionReader struct{}
+// Migration note: the shape name is PascalCase; it lowers to the
+// unexported nobitsSectionReader type, as before the migration.
 
-func (*nobitsSectionReader) ReadAt(p []byte, off int64) (n int, err error) {
+interface NobitsSectionReader {
+}
+
+export ReadAt
+
+func (_: *NobitsSectionReader) ReadAt(p: []byte, off: int64): (n: int, err: error) {
 	return 0, errors.New("unexpected read from section with uninitialized data")
 }
 
 // getString extracts a string from symbol string table.
-func getString(section []byte, start int) (string, bool) {
-	if start < 0 || start >= len(section) {
+
+func getString(section: []byte, start: int): (str: string, ok: boolean) {
+	if (start < 0 || start >= len(section)) {
 		return "", false
 	}
-
-	for end := start; end < len(section); end++ {
-		if section[end] == 0 {
+	var end: int
+	for (end = start; end < len(section); end++) {
+		if (section[end] == 0) {
 			return string(section[start:end]), true
 		}
 	}
@@ -205,201 +290,221 @@ func getString(section []byte, start int) (string, bool) {
 
 // Section returns the first section with the given name, or nil if no such
 // section exists.
-func (f *File) Section(name string) *Section {
-	for _, s := range f.Sections {
-		if s.Name == name {
+
+export Section
+
+func (f: *File) Section(name: string): *Section {
+	var s: *Section
+	for (_, s = range f.Sections) {
+		if (s.Name == name) {
 			return s
 		}
 	}
-	return nil
+	return null
 }
 
-func (f *File) DWARF() (*dwarf.Data, error) {
-	dwarfSuffix := func(s *Section) string {
-		switch {
-		case strings.HasPrefix(s.Name, ".debug_"):
+export DWARF
+
+func (f: *File) DWARF(): (out: *dwarf.Data, err: error) {
+	var dwarfSuffix = func(s: *Section): string {
+		switch () {
+		case strings.HasPrefix(s.Name, ".debug_"): {
 			return s.Name[7:]
-		case strings.HasPrefix(s.Name, ".zdebug_"):
+		}
+		case strings.HasPrefix(s.Name, ".zdebug_"): {
 			return s.Name[8:]
-		default:
+		}
+		default: {
 			return ""
 		}
-
+		}
 	}
-
 	// sectionData gets the data for s and checks its size.
-	sectionData := func(s *Section) ([]byte, error) {
-		b, err := s.Data()
-		if err != nil && uint32(len(b)) < s.Size {
-			return nil, err
+	var sectionData = func(s: *Section): (out: []byte, err: error) {
+		var b: []byte
+		b, err = s.Data()
+		if (err != null && uint32(len(b)) < s.Size) {
+			return null, err
 		}
 
-		if 0 < s.VirtualSize && s.VirtualSize < s.Size {
+		if (0 < s.VirtualSize && s.VirtualSize < s.Size) {
 			b = b[:s.VirtualSize]
 		}
 
-		if len(b) >= 12 && string(b[:4]) == "ZLIB" {
-			dlen := binary.BigEndian.Uint64(b[4:12])
-			r, err := zlib.NewReader(bytes.NewBuffer(b[12:]))
-			if err != nil {
-				return nil, err
+		if (len(b) >= 12 && string(b[:4]) == "ZLIB") {
+			var dlen = binary.BigEndian.Uint64(b[4:12])
+			var r: io.ReadCloser
+			r, err = zlib.NewReader(bytes.NewBuffer(b[12:]))
+			if (err != null) {
+				return null, err
 			}
-			dbuf, err := saferio.ReadData(r, dlen)
-			if err != nil {
-				return nil, err
+			var dbuf: []byte
+			dbuf, err = saferio.ReadData(r, dlen)
+			if (err != null) {
+				return null, err
 			}
-			if err := r.Close(); err != nil {
-				return nil, err
+			err = r.Close()
+			if (err != null) {
+				return null, err
 			}
 			b = dbuf
 		}
-		return b, nil
+		return b, null
 	}
-
 	// There are many other DWARF sections, but these
 	// are the ones the debug/dwarf package uses.
 	// Don't bother loading others.
-	var dat = map[string][]byte{"abbrev": nil, "info": nil, "str": nil, "line": nil, "ranges": nil}
-	for _, s := range f.Sections {
-		suffix := dwarfSuffix(s)
-		if suffix == "" {
+	var dat = map[string][]byte{"abbrev": null, "info": null, "str": null, "line": null, "ranges": null}
+	var s: *Section
+	for (_, s = range f.Sections) {
+		var suffix = dwarfSuffix(s)
+		if (suffix == "") {
 			continue
 		}
-		if _, ok := dat[suffix]; !ok {
+		var _, ok = dat[suffix]
+		if (!ok) {
 			continue
 		}
-
-		b, err := sectionData(s)
-		if err != nil {
-			return nil, err
+		var b: []byte
+		b, err = sectionData(s)
+		if (err != null) {
+			return null, err
 		}
 		dat[suffix] = b
 	}
-
-	d, err := dwarf.New(dat["abbrev"], nil, nil, dat["info"], dat["line"], nil, dat["ranges"], dat["str"])
-	if err != nil {
-		return nil, err
+	var d: *dwarf.Data
+	d, err = dwarf.New(dat["abbrev"], null, null, dat["info"], dat["line"], null, dat["ranges"], dat["str"])
+	if (err != null) {
+		return null, err
 	}
-
 	// Look for DWARF4 .debug_types sections and DWARF5 sections.
-	for i, s := range f.Sections {
-		suffix := dwarfSuffix(s)
-		if suffix == "" {
+	var i: int
+	for (i, s = range f.Sections) {
+		var suffix = dwarfSuffix(s)
+		if (suffix == "") {
 			continue
 		}
-		if _, ok := dat[suffix]; ok {
+		var _, ok = dat[suffix]
+		if (ok) {
 			// Already handled.
 			continue
 		}
-
-		b, err := sectionData(s)
-		if err != nil {
-			return nil, err
+		var b: []byte
+		b, err = sectionData(s)
+		if (err != null) {
+			return null, err
 		}
-
-		if suffix == "types" {
+		if (suffix == "types") {
 			err = d.AddTypes(fmt.Sprintf("types-%d", i), b)
 		} else {
 			err = d.AddSection(".debug_"+suffix, b)
 		}
-		if err != nil {
-			return nil, err
+		if (err != null) {
+			return null, err
 		}
 	}
-
-	return d, nil
+	return d, null
 }
 
 // ImportDirectory represents an entry in a PE file's import directory table.
 //
 // Deprecated: ImportDirectory is an internal detail and should not be used directly.
-type ImportDirectory struct {
-	OriginalFirstThunk uint32
-	TimeDateStamp      uint32
-	ForwarderChain     uint32
-	Name               uint32
-	FirstThunk         uint32
 
-	dll string
+interface ImportDirectory {
+	OriginalFirstThunk: uint32
+	TimeDateStamp: uint32
+	ForwarderChain: uint32
+	Name: uint32
+	FirstThunk: uint32
+
+	dll: string
 }
+
+export ImportDirectory
+
+export OriginalFirstThunk
+
+export TimeDateStamp
+
+export ForwarderChain
+
+export Name
+
+export FirstThunk
 
 // ImportedSymbols returns the names of all symbols
 // referred to by the binary f that are expected to be
 // satisfied by other libraries at dynamic load time.
 // It does not return weak symbols.
-func (f *File) ImportedSymbols() ([]string, error) {
-	if f.OptionalHeader == nil {
-		return nil, nil
+
+export ImportedSymbols
+
+func (f: *File) ImportedSymbols(): (out: []string, err: error) {
+	if (f.OptionalHeader == null) {
+		return null, null
 	}
-
-	_, pe64 := f.OptionalHeader.(*OptionalHeader64)
-
+	var _, pe64 = f.OptionalHeader.(*OptionalHeader64)
 	// grab the number of data directory entries
-	var dd_length uint32
-	if pe64 {
+	var dd_length: uint32
+	if (pe64) {
 		dd_length = f.OptionalHeader.(*OptionalHeader64).NumberOfRvaAndSizes
 	} else {
 		dd_length = f.OptionalHeader.(*OptionalHeader32).NumberOfRvaAndSizes
 	}
-
 	// check that the length of data directory entries is large
 	// enough to include the imports directory.
-	if dd_length < IMAGE_DIRECTORY_ENTRY_IMPORT+1 {
-		return nil, nil
+	if (dd_length < IMAGE_DIRECTORY_ENTRY_IMPORT+1) {
+		return null, null
 	}
-
 	// grab the import data directory entry
-	var idd DataDirectory
-	if pe64 {
+	var idd: DataDirectory
+	if (pe64) {
 		idd = f.OptionalHeader.(*OptionalHeader64).DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT]
 	} else {
 		idd = f.OptionalHeader.(*OptionalHeader32).DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT]
 	}
-
 	// figure out which section contains the import directory table
-	var ds *Section
-	ds = nil
-	for _, s := range f.Sections {
-		if s.Offset == 0 {
+	var ds: *Section
+	ds = null
+	var s: *Section
+	for (_, s = range f.Sections) {
+		if (s.Offset == 0) {
 			continue
 		}
 		// We are using distance between s.VirtualAddress and idd.VirtualAddress
 		// to avoid potential overflow of uint32 caused by addition of s.VirtualSize
 		// to s.VirtualAddress.
-		if s.VirtualAddress <= idd.VirtualAddress && idd.VirtualAddress-s.VirtualAddress < s.VirtualSize {
+		if (s.VirtualAddress <= idd.VirtualAddress && idd.VirtualAddress-s.VirtualAddress < s.VirtualSize) {
 			ds = s
 			break
 		}
 	}
-
 	// didn't find a section, so no import libraries were found
-	if ds == nil {
-		return nil, nil
+	if (ds == null) {
+		return null, null
 	}
-
-	d, err := ds.Data()
-	if err != nil {
-		return nil, err
+	var d: []byte
+	d, err = ds.Data()
+	if (err != null) {
+		return null, err
 	}
-
 	// seek to the virtual address specified in the import data directory
-	seek := idd.VirtualAddress - ds.VirtualAddress
-	if seek >= uint32(len(d)) {
-		return nil, errors.New("optional header data directory virtual size doesn't fit within data seek")
+	var seek = idd.VirtualAddress - ds.VirtualAddress
+	if (seek >= uint32(len(d))) {
+		return null, errors.New("optional header data directory virtual size doesn't fit within data seek")
 	}
 	d = d[seek:]
-
 	// start decoding the import directory
-	var ida []ImportDirectory
-	for len(d) >= 20 {
-		var dt ImportDirectory
+	var ida: []ImportDirectory
+	for (len(d) >= 20) {
+		var dt: ImportDirectory
 		dt.OriginalFirstThunk = binary.LittleEndian.Uint32(d[0:4])
 		dt.TimeDateStamp = binary.LittleEndian.Uint32(d[4:8])
 		dt.ForwarderChain = binary.LittleEndian.Uint32(d[8:12])
 		dt.Name = binary.LittleEndian.Uint32(d[12:16])
 		dt.FirstThunk = binary.LittleEndian.Uint32(d[16:20])
 		d = d[20:]
-		if dt.OriginalFirstThunk == 0 {
+		if (dt.OriginalFirstThunk == 0) {
 			break
 		}
 		ida = append(ida, dt)
@@ -410,71 +515,83 @@ func (f *File) ImportedSymbols() ([]string, error) {
 	//  getString does not extracts a string from symbol string table (as getString doco says).
 	//  Why ds.Data() called again and again in the loop?
 	//  Needs test before rewrite.
-	names, _ := ds.Data()
-	var all []string
-	for _, dt := range ida {
+	var names, _ = ds.Data()
+	var all: []string
+	var dt: ImportDirectory
+	for (_, dt = range ida) {
 		dt.dll, _ = getString(names, int(dt.Name-ds.VirtualAddress))
 		d, _ = ds.Data()
 		// seek to OriginalFirstThunk
-		seek := dt.OriginalFirstThunk - ds.VirtualAddress
-		if seek >= uint32(len(d)) {
-			return nil, errors.New("import directory original first thunk doesn't fit within data seek")
+		var seek = dt.OriginalFirstThunk - ds.VirtualAddress
+		if (seek >= uint32(len(d))) {
+			return null, errors.New("import directory original first thunk doesn't fit within data seek")
 		}
 		d = d[seek:]
-		for len(d) > 0 {
-			if pe64 { // 64bit
-				if len(d) < 8 {
-					return nil, errors.New("thunk parsing needs at least 8-bytes")
+		for (len(d) > 0) {
+			if (pe64) {
+				// 64bit
+				if (len(d) < 8) {
+					return null, errors.New("thunk parsing needs at least 8-bytes")
 				}
-				va := binary.LittleEndian.Uint64(d[0:8])
+				var va = binary.LittleEndian.Uint64(d[0:8])
 				d = d[8:]
-				if va == 0 {
+				if (va == 0) {
 					break
 				}
-				if va&0x8000000000000000 > 0 { // is Ordinal
+				if (va&0x8000000000000000 > 0) {
+					// is Ordinal
 					// TODO add dynimport ordinal support.
 				} else {
-					fn, _ := getString(names, int(uint32(va)-ds.VirtualAddress+2))
+					var fn, _ = getString(names, int(uint32(va)-ds.VirtualAddress+2))
 					all = append(all, fn+":"+dt.dll)
 				}
-			} else { // 32bit
-				if len(d) < 4 {
-					return nil, errors.New("thunk parsing needs at least 4 bytes")
+			} else {
+				// 32bit
+				if (len(d) < 4) {
+					return null, errors.New("thunk parsing needs at least 4 bytes")
 				}
-				va := binary.LittleEndian.Uint32(d[0:4])
+				var va = binary.LittleEndian.Uint32(d[0:4])
 				d = d[4:]
-				if va == 0 {
+				if (va == 0) {
 					break
 				}
-				if va&0x80000000 > 0 { // is Ordinal
+				if (va&0x80000000 > 0) {
+					// is Ordinal
 					// TODO add dynimport ordinal support.
 					//ord := va&0x0000FFFF
 				} else {
-					fn, _ := getString(names, int(va-ds.VirtualAddress+2))
+					var fn, _ = getString(names, int(va-ds.VirtualAddress+2))
 					all = append(all, fn+":"+dt.dll)
 				}
 			}
 		}
 	}
-
-	return all, nil
+	return all, null
 }
 
 // ImportedLibraries returns the names of all libraries
 // referred to by the binary f that are expected to be
 // linked with the binary at dynamic link time.
-func (f *File) ImportedLibraries() ([]string, error) {
+
+export ImportedLibraries
+
+func (f: *File) ImportedLibraries(): (out: []string, err: error) {
 	// TODO
 	// cgo -dynimport don't use this for windows PE, so just return.
-	return nil, nil
+	return null, null
 }
 
 // FormatError is unused.
 // The type is retained for compatibility.
-type FormatError struct {
+
+interface FormatError {
 }
 
-func (e *FormatError) Error() string {
+export FormatError
+
+export Error
+
+func (e: *FormatError) Error(): string {
 	return "unknown error"
 }
 
@@ -482,53 +599,42 @@ func (e *FormatError) Error() string {
 // and its size as seen in the file header.
 // It parses the given size of bytes and returns optional header. It infers whether the
 // bytes being parsed refer to 32 bit or 64 bit version of optional header.
-func readOptionalHeader(r io.ReadSeeker, sz uint16) (any, error) {
+
+func readOptionalHeader(r: io.ReadSeeker, sz: uint16): (out: any, err: error) {
 	// If optional header size is 0, return empty optional header.
-	if sz == 0 {
-		return nil, nil
+	if (sz == 0) {
+		return null, null
 	}
-
-	var (
-		// First couple of bytes in option header state its type.
-		// We need to read them first to determine the type and
-		// validity of optional header.
-		ohMagic   uint16
-		ohMagicSz = binary.Size(ohMagic)
-	)
-
+	// First couple of bytes in option header state its type.
+	// We need to read them first to determine the type and
+	// validity of optional header.
+	var ohMagic: uint16
+	var ohMagicSz = binary.Size(ohMagic)
 	// If optional header size is greater than 0 but less than its magic size, return error.
-	if sz < uint16(ohMagicSz) {
-		return nil, fmt.Errorf("optional header size is less than optional header magic size")
+	if (sz < uint16(ohMagicSz)) {
+		return null, fmt.Errorf("optional header size is less than optional header magic size")
 	}
-
 	// read reads from io.ReadSeeker, r, into data.
-	var err error
-	read := func(data any) bool {
+	var read = func(data: any): boolean {
 		err = binary.Read(r, binary.LittleEndian, data)
-		return err == nil
+		return err == null
 	}
-
-	if !read(&ohMagic) {
-		return nil, fmt.Errorf("failure to read optional header magic: %v", err)
-
+	if (!read(&ohMagic)) {
+		return null, fmt.Errorf("failure to read optional header magic: %v", err)
 	}
-
-	switch ohMagic {
-	case 0x10b: // PE32
-		var (
-			oh32 OptionalHeader32
-			// There can be 0 or more data directories. So the minimum size of optional
-			// header is calculated by subtracting oh32.DataDirectory size from oh32 size.
-			oh32MinSz = binary.Size(oh32) - binary.Size(oh32.DataDirectory)
-		)
-
-		if sz < uint16(oh32MinSz) {
-			return nil, fmt.Errorf("optional header size(%d) is less minimum size (%d) of PE32 optional header", sz, oh32MinSz)
+	switch (ohMagic) {
+	case 0x10b: {
+		// PE32
+		var oh32: OptionalHeader32
+		// There can be 0 or more data directories. So the minimum size of optional
+		// header is calculated by subtracting oh32.DataDirectory size from oh32 size.
+		var oh32MinSz = binary.Size(oh32) - binary.Size(oh32.DataDirectory)
+		if (sz < uint16(oh32MinSz)) {
+			return null, fmt.Errorf("optional header size(%d) is less minimum size (%d) of PE32 optional header", sz, oh32MinSz)
 		}
-
 		// Init oh32 fields
 		oh32.Magic = ohMagic
-		if !read(&oh32.MajorLinkerVersion) ||
+		if (!read(&oh32.MajorLinkerVersion) ||
 			!read(&oh32.MinorLinkerVersion) ||
 			!read(&oh32.SizeOfCode) ||
 			!read(&oh32.SizeOfInitializedData) ||
@@ -556,33 +662,29 @@ func readOptionalHeader(r io.ReadSeeker, sz uint16) (any, error) {
 			!read(&oh32.SizeOfHeapReserve) ||
 			!read(&oh32.SizeOfHeapCommit) ||
 			!read(&oh32.LoaderFlags) ||
-			!read(&oh32.NumberOfRvaAndSizes) {
-			return nil, fmt.Errorf("failure to read PE32 optional header: %v", err)
+			!read(&oh32.NumberOfRvaAndSizes)) {
+			return null, fmt.Errorf("failure to read PE32 optional header: %v", err)
 		}
-
-		dd, err := readDataDirectories(r, sz-uint16(oh32MinSz), oh32.NumberOfRvaAndSizes)
-		if err != nil {
-			return nil, err
+		var dd: []DataDirectory
+		dd, err = readDataDirectories(r, sz-uint16(oh32MinSz), oh32.NumberOfRvaAndSizes)
+		if (err != null) {
+			return null, err
 		}
-
 		copy(oh32.DataDirectory[:], dd)
-
-		return &oh32, nil
-	case 0x20b: // PE32+
-		var (
-			oh64 OptionalHeader64
-			// There can be 0 or more data directories. So the minimum size of optional
-			// header is calculated by subtracting oh64.DataDirectory size from oh64 size.
-			oh64MinSz = binary.Size(oh64) - binary.Size(oh64.DataDirectory)
-		)
-
-		if sz < uint16(oh64MinSz) {
-			return nil, fmt.Errorf("optional header size(%d) is less minimum size (%d) for PE32+ optional header", sz, oh64MinSz)
+		return &oh32, null
+	}
+	case 0x20b: {
+		// PE32+
+		var oh64: OptionalHeader64
+		// There can be 0 or more data directories. So the minimum size of optional
+		// header is calculated by subtracting oh64.DataDirectory size from oh64 size.
+		var oh64MinSz = binary.Size(oh64) - binary.Size(oh64.DataDirectory)
+		if (sz < uint16(oh64MinSz)) {
+			return null, fmt.Errorf("optional header size(%d) is less minimum size (%d) for PE32+ optional header", sz, oh64MinSz)
 		}
-
 		// Init oh64 fields
 		oh64.Magic = ohMagic
-		if !read(&oh64.MajorLinkerVersion) ||
+		if (!read(&oh64.MajorLinkerVersion) ||
 			!read(&oh64.MinorLinkerVersion) ||
 			!read(&oh64.SizeOfCode) ||
 			!read(&oh64.SizeOfInitializedData) ||
@@ -609,36 +711,36 @@ func readOptionalHeader(r io.ReadSeeker, sz uint16) (any, error) {
 			!read(&oh64.SizeOfHeapReserve) ||
 			!read(&oh64.SizeOfHeapCommit) ||
 			!read(&oh64.LoaderFlags) ||
-			!read(&oh64.NumberOfRvaAndSizes) {
-			return nil, fmt.Errorf("failure to read PE32+ optional header: %v", err)
+			!read(&oh64.NumberOfRvaAndSizes)) {
+			return null, fmt.Errorf("failure to read PE32+ optional header: %v", err)
 		}
-
-		dd, err := readDataDirectories(r, sz-uint16(oh64MinSz), oh64.NumberOfRvaAndSizes)
-		if err != nil {
-			return nil, err
+		var dd: []DataDirectory
+		dd, err = readDataDirectories(r, sz-uint16(oh64MinSz), oh64.NumberOfRvaAndSizes)
+		if (err != null) {
+			return null, err
 		}
-
 		copy(oh64.DataDirectory[:], dd)
-
-		return &oh64, nil
-	default:
-		return nil, fmt.Errorf("optional header has unexpected Magic of 0x%x", ohMagic)
+		return &oh64, null
+	}
+	default: {
+		return null, fmt.Errorf("optional header has unexpected Magic of 0x%x", ohMagic)
+	}
 	}
 }
 
 // readDataDirectories accepts an io.ReadSeeker pointing to data directories in the PE file,
 // its size and number of data directories as seen in optional header.
 // It parses the given size of bytes and returns given number of data directories.
-func readDataDirectories(r io.ReadSeeker, sz uint16, n uint32) ([]DataDirectory, error) {
-	ddSz := uint64(binary.Size(DataDirectory{}))
-	if uint64(sz) != uint64(n)*ddSz {
-		return nil, fmt.Errorf("size of data directories(%d) is inconsistent with number of data directories(%d)", sz, n)
-	}
 
-	dd := make([]DataDirectory, n)
-	if err := binary.Read(r, binary.LittleEndian, dd); err != nil {
-		return nil, fmt.Errorf("failure to read data directories: %v", err)
+func readDataDirectories(r: io.ReadSeeker, sz: uint16, n: uint32): (out: []DataDirectory, err: error) {
+	var ddSz = uint64(binary.Size(DataDirectory{}))
+	if (uint64(sz) != uint64(n)*ddSz) {
+		return null, fmt.Errorf("size of data directories(%d) is inconsistent with number of data directories(%d)", sz, n)
 	}
-
-	return dd, nil
+	var dd = make([]DataDirectory, n)
+	err = binary.Read(r, binary.LittleEndian, dd)
+	if (err != null) {
+		return null, fmt.Errorf("failure to read data directories: %v", err)
+	}
+	return dd, null
 }
