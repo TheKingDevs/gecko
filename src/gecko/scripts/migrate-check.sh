@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|all]
+# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|stringslite|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -1236,6 +1236,84 @@ pipe-closewitherror 0 true
 pipe-reader-close 0 ErrClosedPipe'
 }
 
+check_binary() {
+	local project="$work/binary"
+	mkdir -p "$project/lib"
+	cp "$root/src/encoding/binary/binary.gk" "$root/src/encoding/binary/varint.gk" "$root/src/encoding/binary/native_endian_little.gk" "$root/src/encoding/binary/native_endian_big.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import binary from "example.com/binary"
+import bytes from "bytes"
+import fmt from "fmt"
+
+interface Point {
+	X: int32
+	Y: uint16
+	B: boolean
+}
+
+export Point
+
+func main() {
+	var b = make([]byte, 8)
+	binary.LittleEndian.PutUint32(b, 0xdeadbeef)
+	binary.BigEndian.PutUint16(b[4:], 0x1234)
+	fmt.Printf("%x %v %v\n", b, binary.LittleEndian.String(), binary.NativeEndian.String())
+	println(binary.LittleEndian.Uint32(b), binary.BigEndian.Uint16(b[4:]))
+	var buf = &bytes.Buffer{}
+	var err = binary.Write(buf, binary.BigEndian, Point{X: -2, Y: 513, B: true})
+	println(err, buf.Len(), binary.Size(Point{}))
+	var p: Point
+	err = binary.Read(bytes.NewReader(buf.Bytes()), binary.BigEndian, &p)
+	println(err, p.X, p.Y, p.B)
+	var n, err2 = binary.Encode(b, binary.LittleEndian, int64(-1))
+	println(n, err2, b[0], b[7])
+	var v: int64
+	n, err2 = binary.Decode(b, binary.LittleEndian, &v)
+	println(n, err2, v)
+	var app, err3 = binary.Append([]byte{9}, binary.LittleEndian, uint16(0x0201))
+	println(app, err3)
+	var uv = binary.AppendUvarint(null, 300)
+	var x, m = binary.Uvarint(uv)
+	println(uv, x, m)
+	var sv = binary.AppendVarint(null, -65)
+	var y, m2 = binary.Varint(sv)
+	println(sv, y, m2)
+	var z, err4 = binary.ReadUvarint(bytes.NewReader(binary.AppendUvarint(null, 123456)))
+	println(z, err4)
+	var w, err5 = binary.ReadVarint(bytes.NewReader(binary.AppendVarint(null, -123456)))
+	println(w, err5)
+	println(binary.MaxVarintLen16, binary.MaxVarintLen32, binary.MaxVarintLen64, binary.Size([]float64{1, 2}), binary.Size("nope"))
+	var order: binary.ByteOrder = binary.LittleEndian
+	var appOrder: binary.AppendByteOrder = binary.NativeEndian
+	println(order.Uint16([]byte{2, 1}), appOrder.AppendUint32(null, 1))
+}
+EOF
+	check_project binary 'efbeadde12340000 LittleEndian NativeEndian
+3735928559 4660
+null 7 7
+null -2 513 true
+8 null 255 255
+8 null -1
+[9 1 2] null
+[172 2] 300 2
+[129 1] -65 2
+123456 null
+-123456 null
+3 5 10 16 -1
+258 [1 0 0 0]'
+}
+
+check_stringslite() {
+	# internal/stringslite imports internal/bytealg, which only
+	# resolves inside the std tree, so the isolated project cannot
+	# build it; the package is reported as skipped here and must be
+	# proven by swapping the file into a copy of the distribution
+	# goroot (see migration notes).
+	echo "migrate-check: stringslite skipped-isolated (imports internal/bytealg)"
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -1256,7 +1334,9 @@ bytes) check_bytes ;;
 strconv) check_strconv ;;
 sort) check_sort ;;
 io) check_io ;;
+binary) check_binary ;;
+stringslite) check_stringslite ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_stringslite ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|stringslite|all]" >&2; exit 2 ;;
 esac
