@@ -2,26 +2,23 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build gkexperiment.jsonv2
+//go:build goexperiment.jsonv2
 
 package json
 
-import (
-	"cmp"
-	"errors"
-	"fmt"
-	"io"
-	"reflect"
-	"strconv"
-	"strings"
-	"sync"
-
-	"encoding/json/internal"
-	"encoding/json/internal/jsonflags"
-	"encoding/json/internal/jsonopts"
-	"encoding/json/internal/jsonwire"
-	"encoding/json/jsontext"
-)
+import cmp from "cmp"
+import errors from "errors"
+import fmt from "fmt"
+import io from "io"
+import reflect from "reflect"
+import strconv from "strconv"
+import strings from "strings"
+import sync from "sync"
+import internal from "encoding/json/internal"
+import jsonflags from "encoding/json/internal/jsonflags"
+import jsonopts from "encoding/json/internal/jsonopts"
+import jsonwire from "encoding/json/internal/jsonwire"
+import jsontext from "encoding/json/jsontext"
 
 // ErrUnknownName indicates that a JSON object member could not be
 // unmarshaled because the name is not known to the target Gecko struct.
@@ -40,19 +37,21 @@ import (
 // This error is only returned if [RejectUnknownMembers] is true.
 var ErrUnknownName = errors.New("unknown object member name")
 
+export ErrUnknownName
+
 // errAmbiguousName indicates a JSON object member could be unmarshal
 // into multiple candidate Gecko struct fields.
 var errAmbiguousName = errors.New("ambiguous object member name")
 
 const errorPrefix = "json: "
 
-func isSemanticError(err error) bool {
-	_, ok := err.(*SemanticError)
+func isSemanticError(err: error): boolean {
+	var _, ok = err.(*SemanticError)
 	return ok
 }
 
-func isSyntacticError(err error) bool {
-	_, ok := err.(*jsontext.SyntacticError)
+func isSyntacticError(err: error): boolean {
+	var _, ok = err.(*jsontext.SyntacticError)
 	return ok
 }
 
@@ -60,9 +59,10 @@ func isSyntacticError(err error) bool {
 // All errors are considered fatal unless operating under
 // [jsonflags.ReportErrorsWithLegacySemantics] in which case only
 // syntactic errors and I/O errors are considered fatal.
-func isFatalError(err error, flags jsonflags.Flags) bool {
+
+func isFatalError(err: error, flags: jsonflags.Flags): boolean {
 	return !flags.Get(jsonflags.ReportErrorsWithLegacySemantics) ||
-		isSyntacticError(err) || export.IsIOError(err)
+	isSyntacticError(err) || jsontextExport.IsIOError(err)
 }
 
 // SemanticError describes an error determining the meaning
@@ -74,34 +74,41 @@ func isFatalError(err error, flags jsonflags.Flags) bool {
 // populated by the calling context if they are the zero value.
 //
 // The contents of this error as produced by this package may change over time.
-type SemanticError struct {
-	requireKeyedLiterals
-	nonComparable
+// Migration note: embedding has no native Gecko spelling, so the
+// embedded requireKeyedLiterals and nonComparable are explicit
+// unexported fields, preserving keyed-literal-only construction
+// outside the package and non-comparability.
 
-	action string // either "marshal" or "unmarshal"
+interface SemanticError {
+	requireKeyedLiterals: RequireKeyedLiterals
+	nonComparable: nonComparable
+
+	action: string // either "marshal" or "unmarshal"
 
 	// ByteOffset indicates that an error occurred at or after this byte offset.
-	ByteOffset int64
+	ByteOffset: int64
 	// JSONPointer indicates that an error occurred within this JSON value
 	// as indicated using the JSON Pointer notation (see RFC 6901).
-	JSONPointer jsontext.Pointer
+	JSONPointer: jsontext.Pointer
 
 	// JSONKind is the JSON kind that could not be handled.
-	JSONKind jsontext.Kind // may be zero if unknown
+	JSONKind: jsontext.Kind // may be zero if unknown
 	// JSONValue is the JSON number or string that could not be unmarshaled.
 	// It is not populated during marshaling.
-	JSONValue jsontext.Value // may be nil if irrelevant or unknown
+	JSONValue: jsontext.Value // may be null if irrelevant or unknown
 	// GoType is the Gecko type that could not be handled.
-	GoType reflect.Type // may be nil if unknown
+	GoType: reflect.Type // may be null if unknown
 
 	// Err is the underlying error.
-	Err error // may be nil
+	Err: error // may be null
 }
+
+export SemanticError
 
 // coder is implemented by [jsontext.Encoder] or [jsontext.Decoder].
 type coder interface {
-	StackPointer() jsontext.Pointer
-	Options() Options
+	StackPointer(): jsontext.Pointer
+	Options(): Options
 }
 
 // newInvalidFormatError constructs a SemanticError because
@@ -111,23 +118,53 @@ type coder interface {
 // If [jsonflags.ReportErrorsWithLegacySemantics] is specified,
 // then this automatically skips the next value when unmarshaling
 // to ensure that the value is fully consumed.
-func newInvalidFormatError(c coder, t reflect.Type) error {
-	err := fmt.Errorf("invalid format flag %q", c.Options().(*jsonopts.Struct).Format)
-	switch c := c.(type) {
-	case *jsontext.Encoder:
-		err = newMarshalErrorBefore(c, t, err)
-	case *jsontext.Decoder:
-		err = newUnmarshalErrorBeforeWithSkipping(c, t, err)
+
+func newInvalidFormatError(c: coder, t: reflect.Type): error {
+	var err = fmt.Errorf("invalid format flag %q", c.Options().(*jsonopts.Struct).Format)
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var enc, isEncoder = c.(*jsontext.Encoder)
+	if (isEncoder) {
+		err = newMarshalErrorBefore(enc, t, err)
+	}
+	var dec, isDecoder = c.(*jsontext.Decoder)
+	if (isDecoder) {
+		err = newUnmarshalErrorBeforeWithSkipping(dec, t, err)
 	}
 	return err
 }
 
 // newMarshalErrorBefore wraps err in a SemanticError assuming that e
 // is positioned right before the next token or value, which causes an error.
-func newMarshalErrorBefore(e *jsontext.Encoder, t reflect.Type, err error) error {
+
+func newMarshalErrorBefore(e: *jsontext.Encoder, t: reflect.Type, err: error): error {
 	return &SemanticError{action: "marshal", GoType: t, Err: toUnexpectedEOF(err),
-		ByteOffset:  e.OutputOffset() + int64(export.Encoder(e).CountNextDelimWhitespace()),
-		JSONPointer: jsontext.Pointer(export.Encoder(e).AppendStackPointer(nil, +1))}
+		ByteOffset:  e.OutputOffset() + int64(jsontextExport.Encoder(e).CountNextDelimWhitespace()),
+		JSONPointer: jsontext.Pointer(jsontextExport.Encoder(e).AppendStackPointer(null, +1))}
+}
+
+// errLegacyIgnoredError is a placeholder used for errors past the first encountered
+// during decoding. When [jsonflags.ReportErrorsWithLegacySemantics] is specified,
+// decoding proceeds after recoverable errors, and the first error encountered is returned.
+// Rather than creating and discarding errors (including expensive JSONPointers) that
+// will be thrown away, we use this placeholder for everything after the first error.
+//
+// This error should never be user-visible.
+var errLegacyIgnoredError = errors.New("json: error ignored due to prior error (BUG)")
+
+// maybeNewUnmarshalError returns f() if this is the first error for this decode,
+// or errLegacyIgnoredError otherwise.
+
+func maybeNewUnmarshalError(d: *jsontext.Decoder, f: func(): error): error {
+	var xd = jsontextExport.Decoder(d)
+	if (!xd.Struct.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics)) {
+		return f()
+	}
+	if (!xd.HasPriorErr) {
+		xd.HasPriorErr = true
+		return f()
+	}
+	return errLegacyIgnoredError
 }
 
 // newUnmarshalErrorBefore wraps err in a SemanticError assuming that d
@@ -136,24 +173,29 @@ func newMarshalErrorBefore(e *jsontext.Encoder, t reflect.Type, err error) error
 // the receiving Gecko value is invalid to unmarshal into (and not a JSON error).
 // However, if [jsonflags.ReportErrorsWithLegacySemantics] is specified,
 // then it does record the next JSON kind for historical reporting reasons.
-func newUnmarshalErrorBefore(d *jsontext.Decoder, t reflect.Type, err error) error {
-	var k jsontext.Kind
-	if export.Decoder(d).Flags.Get(jsonflags.ReportErrorsWithLegacySemantics) {
-		k = d.PeekKind()
-	}
-	return &SemanticError{action: "unmarshal", GoType: t, Err: toUnexpectedEOF(err),
-		ByteOffset:  d.InputOffset() + int64(export.Decoder(d).CountNextDelimWhitespace()),
-		JSONPointer: jsontext.Pointer(export.Decoder(d).AppendStackPointer(nil, +1)),
-		JSONKind:    k}
+
+func newUnmarshalErrorBefore(d: *jsontext.Decoder, t: reflect.Type, err: error): error {
+	return maybeNewUnmarshalError(d, func(): error {
+		var k: jsontext.Kind
+		if (jsontextExport.Decoder(d).Struct.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics)) {
+			k = d.PeekKind()
+		}
+		return &SemanticError{action: "unmarshal", GoType: t, Err: toUnexpectedEOF(err),
+			ByteOffset:  d.InputOffset() + int64(jsontextExport.Decoder(d).CountNextDelimWhitespace()),
+			JSONPointer: jsontext.Pointer(jsontextExport.Decoder(d).AppendStackPointer(null, +1)),
+			JSONKind:    k}
+	})
 }
 
 // newUnmarshalErrorBeforeWithSkipping is like [newUnmarshalErrorBefore],
 // but automatically skips the next value if
 // [jsonflags.ReportErrorsWithLegacySemantics] is specified.
-func newUnmarshalErrorBeforeWithSkipping(d *jsontext.Decoder, t reflect.Type, err error) error {
+
+func newUnmarshalErrorBeforeWithSkipping(d: *jsontext.Decoder, t: reflect.Type, err: error): error {
 	err = newUnmarshalErrorBefore(d, t, err)
-	if export.Decoder(d).Flags.Get(jsonflags.ReportErrorsWithLegacySemantics) {
-		if err2 := export.Decoder(d).SkipValue(); err2 != nil {
+	if (jsontextExport.Decoder(d).Struct.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics)) {
+		var err2 = jsontextExport.Decoder(d).SkipValue()
+		if (err2 != null) {
 			return err2
 		}
 	}
@@ -162,41 +204,49 @@ func newUnmarshalErrorBeforeWithSkipping(d *jsontext.Decoder, t reflect.Type, er
 
 // newUnmarshalErrorAfter wraps err in a SemanticError assuming that d
 // is positioned right after the previous token or value, which caused an error.
-func newUnmarshalErrorAfter(d *jsontext.Decoder, t reflect.Type, err error) error {
-	tokOrVal := export.Decoder(d).PreviousTokenOrValue()
-	byteOffset := d.InputOffset() - int64(len(tokOrVal))
-	if export.Decoder(d).Flags.Get(jsonflags.ReportErrorsWithLegacySemantics) {
-		// NOTE: In v1, the offset pointed to the end of the bad token or value.
-		if k := jsontext.Value(tokOrVal).Kind(); k == '[' || k == '{' {
-			byteOffset++ // add just the '[' or '{'
-		} else {
-			byteOffset += int64(len(tokOrVal))
+
+func newUnmarshalErrorAfter(d: *jsontext.Decoder, t: reflect.Type, err: error): error {
+	return maybeNewUnmarshalError(d, func(): error {
+		var tokOrVal = jsontextExport.Decoder(d).PreviousTokenOrValue()
+		var byteOffset = d.InputOffset() - int64(len(tokOrVal))
+		if (jsontextExport.Decoder(d).Struct.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics)) {
+			// NOTE: In v1, the offset pointed to the end of the bad token or value.
+			var k = jsontext.Value(tokOrVal).Kind()
+			if (k == '[' || k == '{') {
+				byteOffset++ // add just the '[' or '{'
+			} else {
+				byteOffset += int64(len(tokOrVal))
+			}
 		}
-	}
-	return &SemanticError{action: "unmarshal", GoType: t, Err: toUnexpectedEOF(err),
-		ByteOffset:  byteOffset,
-		JSONPointer: jsontext.Pointer(export.Decoder(d).AppendStackPointer(nil, -1)),
-		JSONKind:    jsontext.Value(tokOrVal).Kind()}
+		return &SemanticError{action: "unmarshal", GoType: t, Err: toUnexpectedEOF(err),
+			ByteOffset:  byteOffset,
+			JSONPointer: jsontext.Pointer(jsontextExport.Decoder(d).AppendStackPointer(null, -1)),
+			JSONKind:    jsontext.Value(tokOrVal).Kind()}
+	})
 }
 
 // newUnmarshalErrorAfterWithValue wraps err in a SemanticError assuming that d
 // is positioned right after the previous token or value, which caused an error.
 // It also stores a copy of the last JSON value if it is a string or number.
-func newUnmarshalErrorAfterWithValue(d *jsontext.Decoder, t reflect.Type, err error) error {
-	serr := newUnmarshalErrorAfter(d, t, err).(*SemanticError)
-	if serr.JSONKind == '"' || serr.JSONKind == '0' {
-		serr.JSONValue = jsontext.Value(export.Decoder(d).PreviousTokenOrValue()).Clone()
+
+func newUnmarshalErrorAfterWithValue(d: *jsontext.Decoder, t: reflect.Type, err: error): error {
+	err = newUnmarshalErrorAfter(d, t, err)
+	var serr, ok = err.(*SemanticError)
+	if (ok && (serr.JSONKind == '"' || serr.JSONKind == '0')) {
+		serr.JSONValue = jsontext.Value(jsontextExport.Decoder(d).PreviousTokenOrValue()).Clone()
 	}
-	return serr
+	return err
 }
 
 // newUnmarshalErrorAfterWithSkipping is like [newUnmarshalErrorAfter],
 // but automatically skips the remainder of the current value if
 // [jsonflags.ReportErrorsWithLegacySemantics] is specified.
-func newUnmarshalErrorAfterWithSkipping(d *jsontext.Decoder, t reflect.Type, err error) error {
+
+func newUnmarshalErrorAfterWithSkipping(d: *jsontext.Decoder, t: reflect.Type, err: error): error {
 	err = newUnmarshalErrorAfter(d, t, err)
-	if export.Decoder(d).Flags.Get(jsonflags.ReportErrorsWithLegacySemantics) {
-		if err2 := export.Decoder(d).SkipValueRemainder(); err2 != nil {
+	if (jsontextExport.Decoder(d).Struct.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics)) {
+		var err2 = jsontextExport.Decoder(d).SkipValueRemainder()
+		if (err2 != null) {
 			return err2
 		}
 	}
@@ -217,46 +267,57 @@ func newUnmarshalErrorAfterWithSkipping(d *jsontext.Decoder, t reflect.Type, err
 //
 // This is used to annotate errors returned by user-provided
 // v2 MarshalJSON or UnmarshalJSON methods or functions.
-func newSemanticErrorWithPosition(c coder, t reflect.Type, prevDepth int, prevLength int64, err error) error {
-	serr, _ := err.(*SemanticError)
-	if serr == nil {
+
+func newSemanticErrorWithPosition(c: coder, t: reflect.Type, prevDepth: int, prevLength: int64, err: error): error {
+	var serr, _ = err.(*SemanticError)
+	if (serr == null) {
 		serr = &SemanticError{Err: err}
 	}
 	serr.Err = toUnexpectedEOF(serr.Err)
-	var currDepth int
-	var currLength int64
-	var coderState interface{ AppendStackPointer([]byte, int) []byte }
-	var offset int64
-	switch c := c.(type) {
-	case *jsontext.Encoder:
-		e := export.Encoder(c)
+	var currDepth: int
+	var currLength: int64
+	var coderState: interface {
+		AppendStackPointer(b: []byte, where: int): []byte
+	}
+	var offset: int64
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order. DecoderState holds
+	// the token state machine as State.Tokens, where embedding
+	// used to promote it as Tokens.
+	var enc, isEncoder = c.(*jsontext.Encoder)
+	if (isEncoder) {
+		var e = jsontextExport.Encoder(enc)
 		serr.action = cmp.Or(serr.action, "marshal")
 		currDepth, currLength = e.Tokens.DepthLength()
-		offset = c.OutputOffset() + int64(export.Encoder(c).CountNextDelimWhitespace())
+		offset = enc.OutputOffset() + int64(jsontextExport.Encoder(enc).CountNextDelimWhitespace())
 		coderState = e
-	case *jsontext.Decoder:
-		d := export.Decoder(c)
+	}
+	var dec, isDecoder = c.(*jsontext.Decoder)
+	if (isDecoder) {
+		var d = jsontextExport.Decoder(dec)
 		serr.action = cmp.Or(serr.action, "unmarshal")
-		currDepth, currLength = d.Tokens.DepthLength()
-		tokOrVal := d.PreviousTokenOrValue()
-		offset = c.InputOffset() - int64(len(tokOrVal))
-		if (prevDepth == currDepth && prevLength == currLength) || len(tokOrVal) == 0 {
+		currDepth, currLength = d.State.Tokens.DepthLength()
+		var tokOrVal = d.PreviousTokenOrValue()
+		offset = dec.InputOffset() - int64(len(tokOrVal))
+		if ((prevDepth == currDepth && prevLength == currLength) || len(tokOrVal) == 0) {
 			// If no Read method was called in the user-defined method or
 			// if the Peek method was called, then use the offset of the next value.
-			offset = c.InputOffset() + int64(export.Decoder(c).CountNextDelimWhitespace())
+			offset = dec.InputOffset() + int64(jsontextExport.Decoder(dec).CountNextDelimWhitespace())
 		}
 		coderState = d
 	}
 	serr.ByteOffset = cmp.Or(serr.ByteOffset, offset)
-	if serr.JSONPointer == "" {
-		where := 0 // default to ambiguous positioning
-		switch {
-		case prevDepth == currDepth && prevLength+0 == currLength:
+	if (serr.JSONPointer == "") {
+		var where = 0 // default to ambiguous positioning
+		switch () {
+		case prevDepth == currDepth && prevLength+0 == currLength: {
 			where = +1
-		case prevDepth == currDepth && prevLength+1 == currLength:
+		}
+		case prevDepth == currDepth && prevLength+1 == currLength: {
 			where = -1
 		}
-		serr.JSONPointer = jsontext.Pointer(coderState.AppendStackPointer(nil, where))
+		}
+		serr.JSONPointer = jsontext.Pointer(coderState.AppendStackPointer(null, where))
 	}
 	serr.GoType = cmp.Or(serr.GoType, t)
 	return serr
@@ -302,19 +363,22 @@ func newSemanticErrorWithPosition(c coder, t reflect.Type, prevDepth int, prevLe
 // that take in an [jsontext.Encoder] or [jsontext.Decoder] since they contain
 // methods to report position relative to the root JSON value.
 // We assume user-constructed errors are correctly precise about position.
-func collapseSemanticErrors(err error) error {
-	if serr1, ok := err.(*SemanticError); ok {
-		if serr2, ok := serr1.Err.(*SemanticError); ok {
+
+func collapseSemanticErrors(err: error): error {
+	var serr1, ok1 = err.(*SemanticError)
+	if (ok1) {
+		var serr2, ok2 = serr1.Err.(*SemanticError)
+		if (ok2) {
 			serr2.ByteOffset = serr1.ByteOffset + serr2.ByteOffset
 			serr2.JSONPointer = serr1.JSONPointer + serr2.JSONPointer
-			*serr1 = *serr2
+			(*serr1) = (*serr2)
 		}
 	}
 	return err
 }
 
-func wrapErrUnsupported(err error, what string) error {
-	if errors.Is(err, errors.ErrUnsupported) {
+func wrapErrUnsupported(err: error, what: string): error {
+	if (errors.Is(err, errors.ErrUnsupported)) {
 		return errors.New(what + " may not return errors.ErrUnsupported")
 	}
 	return err
@@ -326,69 +390,83 @@ func wrapErrUnsupported(err error, what string) error {
 // switching between equivalent renderings of the same error message.
 // The randomization is tied to the Hyrum-proofing already applied
 // on map iteration in Gecko.
-var errorModalVerb = sync.OnceValue(func() string {
-	for phrase := range map[string]struct{}{"cannot": {}, "unable to": {}} {
+// Migration note: struct{} has no native Gecko spelling, so the
+// map values are boolean; only key iteration order matters here.
+var errorModalVerb = sync.OnceValue(func(): string {
+	var phrase: string
+	for (phrase = range map[string]boolean{"cannot": true, "unable to": true}) {
 		return phrase // use whichever phrase we get in the first iteration
 	}
 	return ""
 })
 
-func (e *SemanticError) Error() string {
-	var sb strings.Builder
+export Error
+
+func (e: *SemanticError) Error(): string {
+	var sb: strings.Builder
 	sb.WriteString(errorPrefix)
 	sb.WriteString(errorModalVerb())
-
 	// Format action.
-	var preposition string
-	switch e.action {
-	case "marshal":
+	var preposition: string
+	switch (e.action) {
+	case "marshal": {
 		sb.WriteString(" marshal")
 		preposition = " from"
-	case "unmarshal":
+	}
+	case "unmarshal": {
 		sb.WriteString(" unmarshal")
 		preposition = " into"
-	default:
+	}
+	default: {
 		sb.WriteString(" handle")
 		preposition = " with"
 	}
-
+	}
 	// Format JSON kind.
-	switch e.JSONKind {
-	case 'n':
+	switch (e.JSONKind) {
+	case 'n': {
 		sb.WriteString(" JSON null")
-	case 'f', 't':
+	}
+	case 'f', 't': {
 		sb.WriteString(" JSON boolean")
-	case '"':
+	}
+	case '"': {
 		sb.WriteString(" JSON string")
-	case '0':
+	}
+	case '0': {
 		sb.WriteString(" JSON number")
-	case '{', '}':
+	}
+	case '{', '}': {
 		sb.WriteString(" JSON object")
-	case '[', ']':
+	}
+	case '[', ']': {
 		sb.WriteString(" JSON array")
-	default:
-		if e.action == "" {
+	}
+	default: {
+		if (e.action == "") {
 			preposition = ""
 		}
 	}
-	if len(e.JSONValue) > 0 && len(e.JSONValue) < 100 {
+	}
+	if (len(e.JSONValue) > 0 && len(e.JSONValue) < 100) {
 		sb.WriteByte(' ')
 		sb.Write(e.JSONValue)
 	}
-
 	// Format Gecko type.
-	if e.GoType != nil {
-		typeString := e.GoType.String()
-		if len(typeString) > 100 {
+	if (e.GoType != null) {
+		var typeString = e.GoType.String()
+		if (len(typeString) > 100) {
 			// An excessively long type string most likely occurs for
 			// an anonymous struct declaration with many fields.
 			// Reduce the noise by just printing the kind,
 			// and optionally prepending it with the package name
 			// if the struct happens to include an unexported field.
 			typeString = e.GoType.Kind().String()
-			if e.GoType.Kind() == reflect.Struct && e.GoType.Name() == "" {
-				for i := range e.GoType.NumField() {
-					if pkgPath := e.GoType.Field(i).PkgPath; pkgPath != "" {
+			if (e.GoType.Kind() == reflect.Struct && e.GoType.Name() == "") {
+				var i: int
+				for (i = range e.GoType.NumField()) {
+					var pkgPath = e.GoType.Field(i).PkgPath
+					if (pkgPath != "") {
 						typeString = pkgPath[strings.LastIndexByte(pkgPath, '/')+len("/"):] + ".struct"
 						break
 					}
@@ -399,55 +477,57 @@ func (e *SemanticError) Error() string {
 		sb.WriteString(" Gecko ")
 		sb.WriteString(typeString)
 	}
-
 	// Special handling for unknown names.
-	if e.Err == ErrUnknownName || e.Err == errAmbiguousName {
+	if (e.Err == ErrUnknownName || e.Err == errAmbiguousName) {
 		sb.WriteString(": ")
 		sb.WriteString(e.Err.Error())
 		sb.WriteString(" ")
 		sb.WriteString(strconv.Quote(e.JSONPointer.LastToken()))
-		if parent := e.JSONPointer.Parent(); parent != "" {
+		var parent = e.JSONPointer.Parent()
+		if (parent != "") {
 			sb.WriteString(" within ")
 			sb.WriteString(strconv.Quote(jsonwire.TruncatePointer(string(parent), 100)))
 		}
 		return sb.String()
 	}
-
 	// Format where.
 	// Avoid printing if it overlaps with a wrapped SyntacticError.
-	switch serr, _ := e.Err.(*jsontext.SyntacticError); {
-	case e.JSONPointer != "":
-		if serr == nil || !e.JSONPointer.Contains(serr.JSONPointer) {
+	var serr, _ = e.Err.(*jsontext.SyntacticError)
+	switch () {
+	case e.JSONPointer != "": {
+		if (serr == null || !e.JSONPointer.Contains(serr.JSONPointer)) {
 			sb.WriteString(" within ")
 			sb.WriteString(strconv.Quote(jsonwire.TruncatePointer(string(e.JSONPointer), 100)))
 		}
-	case e.ByteOffset > 0:
-		if serr == nil || !(e.ByteOffset <= serr.ByteOffset) {
+	}
+	case e.ByteOffset > 0: {
+		if (serr == null || !(e.ByteOffset <= serr.ByteOffset)) {
 			sb.WriteString(" after offset ")
 			sb.WriteString(strconv.FormatInt(e.ByteOffset, 10))
 		}
 	}
-
+	}
 	// Format underlying error.
-	if e.Err != nil {
-		errString := e.Err.Error()
-		if isSyntacticError(e.Err) {
+	if (e.Err != null) {
+		var errString = e.Err.Error()
+		if (isSyntacticError(e.Err)) {
 			errString = strings.TrimPrefix(errString, "jsontext: ")
 		}
 		sb.WriteString(": ")
 		sb.WriteString(errString)
 	}
-
 	return sb.String()
 }
 
-func (e *SemanticError) Unwrap() error {
+export Unwrap
+
+func (e: *SemanticError) Unwrap(): error {
 	return e.Err
 }
 
-func newDuplicateNameError(ptr jsontext.Pointer, quotedName []byte, offset int64) error {
-	if quotedName != nil {
-		name, _ := jsonwire.AppendUnquote(nil, quotedName)
+func newDuplicateNameError(ptr: jsontext.Pointer, quotedName: []byte, offset: int64): error {
+	if (quotedName != null) {
+		var name, _ = jsonwire.AppendUnquote(null, quotedName)
 		ptr = ptr.AppendToken(string(name))
 	}
 	return &jsontext.SyntacticError{
@@ -459,8 +539,9 @@ func newDuplicateNameError(ptr jsontext.Pointer, quotedName []byte, offset int64
 
 // newLegacyMarshalerError construct a legacy MarshalerError.
 // For historical reasons, v1 only wrapped Marshaler errors, but not Unmarshaler errors.
-func newLegacyMarshalerError(vm maybeAddressableValue, needAddr bool, err error, funcName string) error {
-	if vm.legacyNotAddressable && !needAddr {
+
+func newLegacyMarshalerError(vm: MaybeAddressableValue, needAddr: boolean, err: error, funcName: string): error {
+	if (vm.legacyNotAddressable && !needAddr) {
 		// For historical reasons, the exact reported type depended on addressability.
 		return internal.NewMarshalerError(vm.Interface(), err, funcName)
 	}
@@ -468,8 +549,9 @@ func newLegacyMarshalerError(vm maybeAddressableValue, needAddr bool, err error,
 }
 
 // toUnexpectedEOF converts [io.EOF] to [io.ErrUnexpectedEOF].
-func toUnexpectedEOF(err error) error {
-	if err == io.EOF {
+
+func toUnexpectedEOF(err: error): error {
+	if (err == io.EOF) {
 		return io.ErrUnexpectedEOF
 	}
 	return err

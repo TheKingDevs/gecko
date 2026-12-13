@@ -2,21 +2,18 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build gkexperiment.jsonv2
+//go:build goexperiment.jsonv2
 
 package json
 
-import (
-	"encoding"
-	"errors"
-	"io"
-	"reflect"
-
-	"encoding/json/internal/jsonflags"
-	"encoding/json/internal/jsonopts"
-	"encoding/json/internal/jsonwire"
-	"encoding/json/jsontext"
-)
+import encoding from "encoding"
+import errors from "errors"
+import io from "io"
+import reflect from "reflect"
+import jsonflags from "encoding/json/internal/jsonflags"
+import jsonopts from "encoding/json/internal/jsonopts"
+import jsonwire from "encoding/json/internal/jsonwire"
+import jsontext from "encoding/json/jsontext"
 
 var errNonStringValue = errors.New("JSON value must be string type")
 
@@ -51,8 +48,10 @@ var (
 // Implementations should assume [Deterministic] is true and return
 // deterministic output.
 type Marshaler interface {
-	MarshalJSON() ([]byte, error)
+	MarshalJSON(): (out: []byte, err: error)
 }
+
+export Marshaler
 
 // MarshalerTo is implemented by types that can marshal themselves.
 // It is recommended that types implement MarshalerTo instead of [Marshaler]
@@ -97,8 +96,10 @@ type Marshaler interface {
 // All other options are automatically handled outside of the MarshalerTo
 // implementation, and thus are not relevant to implementations.
 type MarshalerTo interface {
-	MarshalJSONTo(*jsontext.Encoder) error
+	MarshalJSONTo(enc: *jsontext.Encoder): error
 }
+
+export MarshalerTo
 
 // Unmarshaler is implemented by types that can unmarshal themselves.
 // It is recommended that types implement [UnmarshalerFrom] unless the implementation
@@ -117,8 +118,10 @@ type MarshalerTo interface {
 // of the error may be populated by [json] with additional context.
 // Errors of other types are wrapped within a [SemanticError].
 type Unmarshaler interface {
-	UnmarshalJSON([]byte) error
+	UnmarshalJSON(data: []byte): error
 }
+
+export Unmarshaler
 
 // UnmarshalerFrom is implemented by types that can unmarshal themselves.
 // It is recommended that types implement UnmarshalerFrom instead of [Unmarshaler]
@@ -164,149 +167,155 @@ type Unmarshaler interface {
 // All other options are automatically handled outside of the UnmarshalerFrom
 // implementation, and thus are not relevant to implementations.
 type UnmarshalerFrom interface {
-	UnmarshalJSONFrom(*jsontext.Decoder) error
+	UnmarshalJSONFrom(dec: *jsontext.Decoder): error
 }
+
+export UnmarshalerFrom
 
 // TODO(github.com/TheKingDevs/gecko/issue/81380): Inlining this function prevents the closures
 // below from being analyzed for inlining.
 // This is purposefully and temporarily ugly while waiting for #81380.
 //
 //go:noinline
-func makeMethodMarshaler(fncs *marshaler, t reflect.Type) *marshaler {
+
+func makeMethodMarshaler(fncs: *MarshalerImpl, t: reflect.Type): *MarshalerImpl {
 	// Avoid injecting method marshaler on the pointer or interface version
 	// to avoid ever calling the method on a nil pointer or interface receiver.
 	// Let it be injected on the value receiver (which is always addressable).
-	if t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface {
+	if (t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface) {
 		return fncs
 	}
-
-	if needAddr, ok := implements(t, textMarshalerType); ok {
+	var needAddr, ok = implements(t, textMarshalerType)
+	if (ok) {
 		fncs.nonDefault = true
-		prevMarshal := fncs.fnc
-		fncs.fnc = func(enc *jsontext.Encoder, vm maybeAddressableValue, mo *jsonopts.Struct) error {
-			if mo.Flags.Get(jsonflags.CallMethodsWithLegacySemantics) &&
+		var prevMarshal = fncs.fnc
+		fncs.fnc = func(enc: *jsontext.Encoder, vm: MaybeAddressableValue, mo: *jsonopts.Struct): error {
+			if (mo.Flags.Get(jsonflags.CallMethodsWithLegacySemantics) &&
 				((needAddr && vm.legacyNotAddressable) ||
-					(vm.legacyNotAddressable && export.Encoder(enc).Tokens.Last.NeedObjectName() && t.Kind() == reflect.String)) {
+					(vm.legacyNotAddressable && jsontextExport.Encoder(enc).Tokens.Last.NeedObjectName() && t.Kind() == reflect.String))) {
 				// Do not call MarshalText on unaddressable values and map keys of string kind.
 				// A map key of pointer kind is dereferenced before reaching here,
 				// in which case vm.legacyNotAddressable is false and MarshalText is still called.
 				return prevMarshal(enc, vm, mo)
 			}
-			marshaler := vm.typeAssertInterface[encoding.TextMarshaler](needAddr)
-			if err := export.Encoder(enc).AppendRaw('"', false, func(b []byte) ([]byte, error) {
-				b2, err := marshaler.MarshalText()
+			var marshaler = vm.typeAssertInterface[encoding.TextMarshaler](needAddr)
+			var err = jsontextExport.Encoder(enc).AppendRaw('"', false, func(b: []byte): (out: []byte, err: error) {
+				var b2: []byte
+				b2, err = marshaler.MarshalText()
 				return append(b, b2...), err
-			}); err != nil {
+			})
+			if (err != null) {
 				err = wrapErrUnsupported(err, "MarshalText method")
-				if mo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics) {
+				if (mo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics)) {
 					return newLegacyMarshalerError(vm, needAddr, err, "MarshalText")
 				}
-				if !isSemanticError(err) && !export.IsIOError(err) {
+				if (!isSemanticError(err) && !jsontextExport.IsIOError(err)) {
 					err = newMarshalErrorBefore(enc, t, err)
 				}
 				return err
 			}
-			return nil
+			return null
 		}
 	}
-
-	if needAddr, ok := implements(t, textAppenderType); ok {
+	var needAddr2, ok2 = implements(t, textAppenderType)
+	if (ok2) {
 		fncs.nonDefault = true
-		prevMarshal := fncs.fnc
-		fncs.fnc = func(enc *jsontext.Encoder, vm maybeAddressableValue, mo *jsonopts.Struct) (err error) {
-			if mo.Flags.Get(jsonflags.CallMethodsWithLegacySemantics) &&
-				((needAddr && vm.legacyNotAddressable) ||
-					(vm.legacyNotAddressable && export.Encoder(enc).Tokens.Last.NeedObjectName() && t.Kind() == reflect.String)) {
+		var prevMarshal = fncs.fnc
+		fncs.fnc = func(enc: *jsontext.Encoder, vm: MaybeAddressableValue, mo: *jsonopts.Struct): (err: error) {
+			if (mo.Flags.Get(jsonflags.CallMethodsWithLegacySemantics) &&
+				((needAddr2 && vm.legacyNotAddressable) ||
+					(vm.legacyNotAddressable && jsontextExport.Encoder(enc).Tokens.Last.NeedObjectName() && t.Kind() == reflect.String))) {
 				// Do not call AppendText on unaddressable values and map keys of string kind.
 				// A map key of pointer kind is dereferenced before reaching here,
 				// in which case vm.legacyNotAddressable is false and AppendText is still called.
 				return prevMarshal(enc, vm, mo)
 			}
-			appender := vm.typeAssertInterface[encoding.TextAppender](needAddr)
-			if err := export.Encoder(enc).AppendRaw('"', false, appender.AppendText); err != nil {
+			var appender = vm.typeAssertInterface[encoding.TextAppender](needAddr2)
+			err = jsontextExport.Encoder(enc).AppendRaw('"', false, appender.AppendText)
+			if (err != null) {
 				err = wrapErrUnsupported(err, "AppendText method")
-				if mo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics) {
-					return newLegacyMarshalerError(vm, needAddr, err, "AppendText")
+				if (mo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics)) {
+					return newLegacyMarshalerError(vm, needAddr2, err, "AppendText")
 				}
-				if !isSemanticError(err) && !export.IsIOError(err) {
+				if (!isSemanticError(err) && !jsontextExport.IsIOError(err)) {
 					err = newMarshalErrorBefore(enc, t, err)
 				}
 				return err
 			}
-			return nil
+			return null
 		}
 	}
-
-	if needAddr, ok := implements(t, jsonMarshalerType); ok {
+	var needAddr3, ok3 = implements(t, jsonMarshalerType)
+	if (ok3) {
 		fncs.nonDefault = true
-		prevMarshal := fncs.fnc
-		fncs.fnc = func(enc *jsontext.Encoder, vm maybeAddressableValue, mo *jsonopts.Struct) error {
-			if mo.Flags.Get(jsonflags.CallMethodsWithLegacySemantics) &&
-				((needAddr && vm.legacyNotAddressable) || export.Encoder(enc).Tokens.Last.NeedObjectName()) {
+		var prevMarshal = fncs.fnc
+		fncs.fnc = func(enc: *jsontext.Encoder, vm: MaybeAddressableValue, mo: *jsonopts.Struct): error {
+			if (mo.Flags.Get(jsonflags.CallMethodsWithLegacySemantics) &&
+				((needAddr3 && vm.legacyNotAddressable) || jsontextExport.Encoder(enc).Tokens.Last.NeedObjectName())) {
 				// Do not call MarshalJSON on unaddressable values and map keys.
 				return prevMarshal(enc, vm, mo)
 			}
-			marshaler := vm.typeAssertInterface[Marshaler](needAddr)
-			val, err := marshaler.MarshalJSON()
-			if err != nil {
+			var marshaler = vm.typeAssertInterface[Marshaler](needAddr3)
+			var val, err = marshaler.MarshalJSON()
+			if (err != null) {
 				err = wrapErrUnsupported(err, "MarshalJSON method")
-				if mo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics) {
-					return newLegacyMarshalerError(vm, needAddr, err, "MarshalJSON")
+				if (mo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics)) {
+					return newLegacyMarshalerError(vm, needAddr3, err, "MarshalJSON")
 				}
 				err = newMarshalErrorBefore(enc, t, err)
 				return collapseSemanticErrors(err)
 			}
-			if err := enc.WriteValue(val); err != nil {
-				if mo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics) {
-					return newLegacyMarshalerError(vm, needAddr, err, "MarshalJSON")
+			err = enc.WriteValue(val)
+			if (err != null) {
+				if (mo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics)) {
+					return newLegacyMarshalerError(vm, needAddr3, err, "MarshalJSON")
 				}
-				if isSyntacticError(err) {
+				if (isSyntacticError(err)) {
 					err = newMarshalErrorBefore(enc, t, err)
 				}
 				return err
 			}
-			return nil
+			return null
 		}
 	}
-
-	if needAddr, ok := implements(t, jsonMarshalerToType); ok {
+	var needAddr4, ok4 = implements(t, jsonMarshalerToType)
+	if (ok4) {
 		fncs.nonDefault = true
-		prevMarshal := fncs.fnc
-		fncs.fnc = func(enc *jsontext.Encoder, vm maybeAddressableValue, mo *jsonopts.Struct) error {
-			if mo.Flags.Get(jsonflags.CallMethodsWithLegacySemantics) &&
-				((needAddr && vm.legacyNotAddressable) || export.Encoder(enc).Tokens.Last.NeedObjectName()) {
+		var prevMarshal = fncs.fnc
+		fncs.fnc = func(enc: *jsontext.Encoder, vm: MaybeAddressableValue, mo: *jsonopts.Struct): error {
+			if (mo.Flags.Get(jsonflags.CallMethodsWithLegacySemantics) &&
+				((needAddr4 && vm.legacyNotAddressable) || jsontextExport.Encoder(enc).Tokens.Last.NeedObjectName())) {
 				// Do not call MarshalJSONTo on unaddressable values and map keys.
 				return prevMarshal(enc, vm, mo)
 			}
-			xe := export.Encoder(enc)
-			prevDepth, prevLength := xe.Tokens.DepthLength()
+			var xe = jsontextExport.Encoder(enc)
+			var prevDepth, prevLength = xe.Tokens.DepthLength()
 			xe.Flags.Set(jsonflags.WithinArshalCall | 1)
-			marshaler := vm.typeAssertInterface[MarshalerTo](needAddr)
-			err := marshaler.MarshalJSONTo(enc)
+			var marshaler = vm.typeAssertInterface[MarshalerTo](needAddr4)
+			var err = marshaler.MarshalJSONTo(enc)
 			xe.Flags.Set(jsonflags.WithinArshalCall | 0)
-			currDepth, currLength := xe.Tokens.DepthLength()
-			if (prevDepth != currDepth || prevLength+1 != currLength) && err == nil {
+			var currDepth, currLength = xe.Tokens.DepthLength()
+			if ((prevDepth != currDepth || prevLength+1 != currLength) && err == null) {
 				err = errNonSingularValue
 			}
-			if err != nil {
-				if errors.Is(err, errors.ErrUnsupported) {
-					if prevDepth == currDepth && prevLength == currLength {
+			if (err != null) {
+				if (errors.Is(err, errors.ErrUnsupported)) {
+					if (prevDepth == currDepth && prevLength == currLength) {
 						return prevMarshal(enc, vm, mo)
 					}
 					err = errUnsupportedMutation
 				}
-				if mo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics) {
-					return newLegacyMarshalerError(vm, needAddr, err, "MarshalJSONTo")
+				if (mo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics)) {
+					return newLegacyMarshalerError(vm, needAddr4, err, "MarshalJSONTo")
 				}
-				if !export.IsIOError(err) {
+				if (!jsontextExport.IsIOError(err)) {
 					err = newSemanticErrorWithPosition(enc, t, prevDepth, prevLength, err)
 				}
 				return err
 			}
-			return nil
+			return null
 		}
 	}
-
 	return fncs
 }
 
@@ -315,126 +324,132 @@ func makeMethodMarshaler(fncs *marshaler, t reflect.Type) *marshaler {
 // This is purposefully and temporarily ugly while waiting for #81380.
 //
 //go:noinline
-func makeMethodUnmarshaler(fncs *unmarshaler, t reflect.Type) *unmarshaler {
+
+func makeMethodUnmarshaler(fncs: *UnmarshalerImpl, t: reflect.Type): *UnmarshalerImpl {
 	// Avoid injecting method unmarshaler on the pointer or interface version
 	// to avoid ever calling the method on a nil pointer or interface receiver.
 	// Let it be injected on the value receiver (which is always addressable).
-	if t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface {
+	if (t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface) {
 		return fncs
 	}
-
-	if _, ok := implements(t, textUnmarshalerType); ok {
+	var _, ok = implements(t, textUnmarshalerType)
+	if (ok) {
 		fncs.nonDefault = true
-		fncs.fnc = func(dec *jsontext.Decoder, va alwaysAddressableValue, uo *jsonopts.Struct) error {
-			xd := export.Decoder(dec)
-			var flags jsonwire.ValueFlags
-			val, err := xd.ReadValue(&flags)
-			if err != nil {
+		fncs.fnc = func(dec: *jsontext.Decoder, va: alwaysAddressableValue, uo: *jsonopts.Struct): error {
+			var xd = jsontextExport.Decoder(dec)
+			var flags: jsonwire.ValueFlags
+			var val, err = xd.ReadValue(&flags)
+			if (err != null) {
 				return err // must be a syntactic or I/O error
 			}
-			if val.Kind() == 'n' {
-				if !uo.Flags.Get(jsonflags.MergeWithLegacySemantics) {
+			if (val.Kind() == 'n') {
+				if (!uo.Flags.Get(jsonflags.MergeWithLegacySemantics)) {
 					va.SetZero()
 				}
-				return nil
+				return null
 			}
-			if val.Kind() != '"' {
+			if (val.Kind() != '"') {
 				return newUnmarshalErrorAfter(dec, t, errNonStringValue)
 			}
-			s := jsonwire.UnquoteMayCopy(val, flags.IsVerbatim())
-			unmarshaler, _ := reflect.TypeAssert[encoding.TextUnmarshaler](va.Addr())
-			if err := unmarshaler.UnmarshalText(s); err != nil {
+			var s = jsonwire.UnquoteMayCopy(val, flags.IsVerbatim())
+			var unmarshaler, _ = reflect.TypeAssert[encoding.TextUnmarshaler](va.Addr())
+			err = unmarshaler.UnmarshalText(s)
+			if (err != null) {
 				err = wrapErrUnsupported(err, "UnmarshalText method")
-				if uo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics) {
+				if (uo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics)) {
 					return err // unlike marshal, never wrapped
 				}
-				if !isSemanticError(err) && !isSyntacticError(err) && !export.IsIOError(err) {
+				if (!isSemanticError(err) && !isSyntacticError(err) && !jsontextExport.IsIOError(err)) {
 					err = newUnmarshalErrorAfter(dec, t, err)
 				}
 				return err
 			}
-			return nil
+			return null
 		}
 	}
-
-	if _, ok := implements(t, jsonUnmarshalerType); ok {
+	var _, ok2 = implements(t, jsonUnmarshalerType)
+	if (ok2) {
 		fncs.nonDefault = true
-		prevUnmarshal := fncs.fnc
-		fncs.fnc = func(dec *jsontext.Decoder, va alwaysAddressableValue, uo *jsonopts.Struct) error {
-			if uo.Flags.Get(jsonflags.CallMethodsWithLegacySemantics) &&
-				export.Decoder(dec).Tokens.Last.NeedObjectName() {
+		var prevUnmarshal = fncs.fnc
+		fncs.fnc = func(dec: *jsontext.Decoder, va: alwaysAddressableValue, uo: *jsonopts.Struct): error {
+			if (uo.Flags.Get(jsonflags.CallMethodsWithLegacySemantics) &&
+				jsontextExport.Decoder(dec).State.Tokens.Last.NeedObjectName()) {
 				// Do not call UnmarshalJSON on map keys.
 				return prevUnmarshal(dec, va, uo)
 			}
-			val, err := dec.ReadValue()
-			if err != nil {
+			var val, err = dec.ReadValue()
+			if (err != null) {
 				return err // must be a syntactic or I/O error
 			}
-			unmarshaler, _ := reflect.TypeAssert[Unmarshaler](va.Addr())
-			if err := unmarshaler.UnmarshalJSON(val); err != nil {
+			var unmarshaler, _ = reflect.TypeAssert[Unmarshaler](va.Addr())
+			err = unmarshaler.UnmarshalJSON(val)
+			if (err != null) {
 				err = wrapErrUnsupported(err, "UnmarshalJSON method")
-				if uo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics) {
+				if (uo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics)) {
 					return err // unlike marshal, never wrapped
 				}
 				err = newUnmarshalErrorAfter(dec, t, err)
 				return collapseSemanticErrors(err)
 			}
-			return nil
+			return null
 		}
 	}
-
-	if _, ok := implements(t, jsonUnmarshalerFromType); ok {
+	var _, ok3 = implements(t, jsonUnmarshalerFromType)
+	if (ok3) {
 		fncs.nonDefault = true
-		prevUnmarshal := fncs.fnc
-		fncs.fnc = func(dec *jsontext.Decoder, va alwaysAddressableValue, uo *jsonopts.Struct) error {
-			if uo.Flags.Get(jsonflags.CallMethodsWithLegacySemantics) &&
-				export.Decoder(dec).Tokens.Last.NeedObjectName() {
+		var prevUnmarshal = fncs.fnc
+		fncs.fnc = func(dec: *jsontext.Decoder, va: alwaysAddressableValue, uo: *jsonopts.Struct): error {
+			if (uo.Flags.Get(jsonflags.CallMethodsWithLegacySemantics) &&
+				jsontextExport.Decoder(dec).State.Tokens.Last.NeedObjectName()) {
 				// Do not call UnmarshalJSONFrom on map keys.
 				return prevUnmarshal(dec, va, uo)
 			}
-			xd := export.Decoder(dec)
-			prevDepth, prevLength := xd.Tokens.DepthLength()
-			if prevDepth == 1 && xd.AtEOF() {
+			var xd = jsontextExport.Decoder(dec)
+			var prevDepth, prevLength = xd.State.Tokens.DepthLength()
+			if (prevDepth == 1 && xd.AtEOF()) {
 				return io.EOF // check EOF early to avoid fn reporting an EOF
 			}
-			xd.Flags.Set(jsonflags.WithinArshalCall | 1)
-			unmarshaler, _ := reflect.TypeAssert[UnmarshalerFrom](va.Addr())
-			err := unmarshaler.UnmarshalJSONFrom(dec)
-			xd.Flags.Set(jsonflags.WithinArshalCall | 0)
-			currDepth, currLength := xd.Tokens.DepthLength()
-			if (prevDepth != currDepth || prevLength+1 != currLength) && err == nil {
+			xd.Struct.Flags.Set(jsonflags.WithinArshalCall | 1)
+			var unmarshaler, _ = reflect.TypeAssert[UnmarshalerFrom](va.Addr())
+			var err = unmarshaler.UnmarshalJSONFrom(dec)
+			xd.Struct.Flags.Set(jsonflags.WithinArshalCall | 0)
+			var currDepth, currLength = xd.State.Tokens.DepthLength()
+			if ((prevDepth != currDepth || prevLength+1 != currLength) && err == null) {
 				err = errNonSingularValue
 			}
-			if err != nil {
-				if errors.Is(err, errors.ErrUnsupported) {
-					if prevDepth == currDepth && prevLength == currLength {
+			if (err != null) {
+				if (errors.Is(err, errors.ErrUnsupported)) {
+					if (prevDepth == currDepth && prevLength == currLength) {
 						return prevUnmarshal(dec, va, uo)
 					}
 					err = errUnsupportedMutation
 				}
-				if uo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics) {
-					if err2 := xd.SkipUntil(prevDepth, prevLength+1); err2 != nil {
+				if (uo.Flags.Get(jsonflags.ReportErrorsWithLegacySemantics)) {
+					var err2 = xd.SkipUntil(prevDepth, prevLength+1)
+					if (err2 != null) {
 						return err2
 					}
 					return err // unlike marshal, never wrapped
 				}
-				if !isSyntacticError(err) && !export.IsIOError(err) {
+				if (!isSyntacticError(err) && !jsontextExport.IsIOError(err)) {
 					err = newSemanticErrorWithPosition(dec, t, prevDepth, prevLength, err)
 				}
 				return err
 			}
-			return nil
+			return null
 		}
 	}
-
 	return fncs
 }
 
 // implementsAny is like t.Implements(ifaceType) for a list of interfaces,
 // but checks whether either t or reflect.PointerTo(t) implements the interface.
-func implementsAny(t reflect.Type, ifaceTypes ...reflect.Type) bool {
-	for _, ifaceType := range ifaceTypes {
-		if _, ok := implements(t, ifaceType); ok {
+
+func implementsAny(t: reflect.Type, ifaceTypes: ...reflect.Type): boolean {
+	var ifaceType: reflect.Type
+	for (_, ifaceType = range ifaceTypes) {
+		var _, ok = implements(t, ifaceType)
+		if (ok) {
 			return true
 		}
 	}
@@ -445,13 +460,17 @@ func implementsAny(t reflect.Type, ifaceTypes ...reflect.Type) bool {
 // either t or reflect.PointerTo(t) implements the interface.
 // It also reports whether the value needs to be addressed
 // in order to satisfy the interface.
-func implements(t, ifaceType reflect.Type) (needAddr, ok bool) {
-	switch {
-	case t.Implements(ifaceType):
+
+func implements(t: reflect.Type, ifaceType: reflect.Type): (needAddr: boolean, ok: boolean) {
+	switch () {
+	case t.Implements(ifaceType): {
 		return false, true
-	case reflect.PointerTo(t).Implements(ifaceType):
+	}
+	case reflect.PointerTo(t).Implements(ifaceType): {
 		return true, true
-	default:
+	}
+	default: {
 		return false, false
+	}
 	}
 }
