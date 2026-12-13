@@ -3134,6 +3134,66 @@ check_slog() {
 	echo "migrate-check: slog skipped-isolated (imports log/internal, log/slog/internal, internal/goexperiment)"
 }
 
+check_ascii85() {
+	local project="$work/ascii85"
+	mkdir -p "$project/lib"
+	cp "$root/src/encoding/ascii85/ascii85.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import ascii85 from "example.com/ascii85"
+import bytes from "bytes"
+import fmt from "fmt"
+import io from "io"
+import strings from "strings"
+
+func main() {
+	println(ascii85.MaxEncodedLen(0), ascii85.MaxEncodedLen(1), ascii85.MaxEncodedLen(4), ascii85.MaxEncodedLen(5))
+	var dst = make([]byte, 16)
+	var n = ascii85.Encode(dst, []byte("hello world"))
+	println(n, string(dst[:n]))
+	var zeros = make([]byte, 8)
+	println(ascii85.Encode(zeros, []byte{0, 0, 0, 0, 0}), string(zeros[:3]))
+	var dec = make([]byte, 16)
+	var ndst, nsrc, err = ascii85.Decode(dec, []byte("BOu!rD]j7BEbo7"), true)
+	println(ndst, nsrc, err, string(dec[:ndst]))
+	var nd2, ns2, err2 = ascii85.Decode(dec, []byte("z"), true)
+	println(nd2, ns2, err2, dec[:nd2])
+	var _, _, err3 = ascii85.Decode(dec, []byte("9jv"), true)
+	println(err3)
+	println(ascii85.CorruptInputError(7).Error())
+	var buf: bytes.Buffer
+	var w = ascii85.NewEncoder(&buf)
+	w.Write([]byte("hel"))
+	w.Write([]byte("lo"))
+	println(w.Close(), buf.String())
+	var all, rerr = io.ReadAll(ascii85.NewDecoder(strings.NewReader(buf.String())))
+	println(string(all), rerr)
+	fmt.Printf("%q\n", buf.String())
+}
+EOF
+	check_project ascii85 '0 5 5 10
+14 BOu!rD]j7BEbo7
+3 z!!
+11 14 null hello world
+4 1 null [0 0 0 0]
+illegal ascii85 data at input byte 2
+illegal ascii85 data at input byte 7
+null BOu!rDZ
+hello null
+"BOu!rDZ"'
+}
+
+check_expvar() {
+	# expvar imports internal/godebug, which only resolves inside the
+	# std tree (use of internal package internal/godebug not allowed
+	# from an isolated project), so the isolated project cannot build
+	# it; the package is reported as skipped here and must be proven
+	# by swapping the file into a copy of the distribution goroot
+	# (see migration notes).
+	echo "migrate-check: expvar skipped-isolated (imports internal/godebug)"
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -3235,7 +3295,9 @@ zip) check_zip ;;
 flag) check_flag ;;
 log) check_log ;;
 slog) check_slog ;;
+ascii85) check_ascii85 ;;
+expvar) check_expvar ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|all]" >&2; exit 2 ;;
 esac
