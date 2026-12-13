@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|all]
+# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -1777,6 +1777,76 @@ check_multipart() {
 	echo "migrate-check: multipart skipped-isolated (imports internal/godebug)"
 }
 
+check_quotedprintable() {
+	local project="$work/quotedprintable"
+	mkdir -p "$project/lib"
+	cp "$root/src/mime/quotedprintable/reader.gk" "$root/src/mime/quotedprintable/writer.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import bytes from "bytes"
+import io from "io"
+import qp from "example.com/quotedprintable"
+import strings from "strings"
+
+func main() {
+	var buf: bytes.Buffer
+	var w = qp.NewWriter(&buf)
+	w.Write([]byte("gecko \u00e9 = teste\nsegunda linha\n"))
+	w.Close()
+	println(strings.ReplaceAll(buf.String(), "\r", "<CR>"))
+	var out, err = io.ReadAll(qp.NewReader(strings.NewReader(buf.String())))
+	println(strings.ReplaceAll(string(out), "\r", "<CR>"), err == null)
+	var out2, err2 = io.ReadAll(qp.NewReader(strings.NewReader("soft=\r\nbreak =C3=A9 literal=zz fim=")))
+	println(string(out2), err2 == null)
+	var buf2: bytes.Buffer
+	var w2 = qp.NewWriter(&buf2)
+	w2.Binary = true
+	w2.Write([]byte("a\nb\r\nc"))
+	w2.Close()
+	println(strings.ReplaceAll(buf2.String(), "\r", "<CR>"))
+}
+EOF
+	check_project quotedprintable 'gecko =C3=A9 =3D teste<CR>
+segunda linha<CR>
+
+gecko é = teste<CR>
+segunda linha<CR>
+ true
+softbreak é literal=zz fim true
+a=0Ab=0D=0Ac'
+}
+
+check_syntax() {
+	local project="$work/syntax"
+	mkdir -p "$project/lib"
+	cp "$root/src/regexp/syntax/compile.gk" "$root/src/regexp/syntax/doc.gk" "$root/src/regexp/syntax/op_string.gk" "$root/src/regexp/syntax/parse.gk" "$root/src/regexp/syntax/perl_groups.gk" "$root/src/regexp/syntax/prog.gk" "$root/src/regexp/syntax/regexp.gk" "$root/src/regexp/syntax/simplify.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import syntax from "example.com/syntax"
+
+func main() {
+	var re, err = syntax.Parse("(?P<name>[a-z]+)-([0-9]+)", syntax.Perl)
+	println(err == null, re.String(), re.MaxCap(), re.CapNames())
+	var re2, _ = syntax.Parse("ABC|ABD|AEF|BCX|BCY", syntax.Perl)
+	println(re2.String())
+	var _, err3 = syntax.Parse("\\1", syntax.Perl)
+	println(err3.Error())
+	var re4, _ = syntax.Parse("a+b{2,3}", syntax.Perl)
+	var prog, err4 = syntax.Compile(re4.Simplify())
+	println(err4 == null, prog.NumCap, len(prog.Inst))
+	var prefix, complete = prog.Prefix()
+	println(prefix, complete)
+}
+EOF
+	check_project syntax 'true (?P<name>[a-z]+)-([0-9]+) 2 [ name ]
+A(?:B[CD]|EF)|BC[XY]
+error parsing regexp: invalid escape sequence: `\1`
+true 2 8
+a false'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -1819,7 +1889,9 @@ netip) check_netip ;;
 html) check_html ;;
 mime) check_mime ;;
 multipart) check_multipart ;;
+quotedprintable) check_quotedprintable; check_syntax ;;
+syntax) check_syntax ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable ;;
 *) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|all]" >&2; exit 2 ;;
 esac
