@@ -5,18 +5,16 @@
 // Package printer implements printing of AST nodes.
 package printer
 
-import (
-	"fmt"
-	"gecko/ast"
-	"gecko/build/constraint"
-	"gecko/token"
-	"io"
-	"os"
-	"strings"
-	"sync"
-	"text/tabwriter"
-	"unicode"
-)
+import fmt from "fmt"
+import ast from "go/ast"
+import constraint from "go/build/constraint"
+import token from "go/token"
+import io from "io"
+import os from "os"
+import strings from "strings"
+import sync from "sync"
+import tabwriter from "text/tabwriter"
+import unicode from "unicode"
 
 const (
 	maxNewlines = 2     // max. number of newlines between source text
@@ -24,7 +22,7 @@ const (
 	infinity    = 1 << 30
 )
 
-type whiteSpace byte
+type whiteSpace (byte)
 
 const (
 	ignore   = whiteSpace(0)
@@ -37,38 +35,47 @@ const (
 )
 
 // A pmode value represents the current printer mode.
-type pmode int
+type pmode (int)
 
 const (
-	noExtraBlank     pmode = 1 << iota // disables extra blank after /*-style comment
+	noExtraBlank: pmode = 1 << iota // disables extra blank after /*-style comment
 	noExtraLinebreak                   // disables extra line break after /*-style comment
 )
 
-type commentInfo struct {
-	cindex         int               // index of the next comment
-	comment        *ast.CommentGroup // = printer.comments[cindex-1]; or nil
-	commentOffset  int               // = printer.posFor(printer.comments[cindex-1].List[0].Pos()).Offset; or infinity
-	commentNewline bool              // true if the comment group contains newlines
+// Migration note: shape names are PascalCase; they lower to the
+// unexported commentInfo and printer types, as before the migration.
+// The embedded Config and commentInfo fields have no shape spelling:
+// Config is an explicit field (all uses already spelled p.Config),
+// and the commentInfo fields are flattened into Printer so the
+// promoted p.cindex, p.comment, p.commentOffset and p.commentNewline
+// accesses keep working unchanged. CommentInfo remains for
+// save/restore in commentSizeBefore.
+
+interface CommentInfo {
+	cindex: int // index of the next comment
+	comment: *ast.CommentGroup // = printer.comments[cindex-1]; or nil
+	commentOffset: int // = printer.posFor(printer.comments[cindex-1].List[0].Pos()).Offset; or infinity
+	commentNewline: boolean // true if the comment group contains newlines
 }
 
-type printer struct {
+interface Printer {
 	// Configuration (does not change after initialization)
-	Config
-	fset *token.FileSet
+	Config: Config
+	fset: *token.FileSet
 
 	// Current state
-	output       []byte       // raw printer result
-	indent       int          // current indentation
-	level        int          // level == 0: outside composite literal; level > 0: inside composite literal
-	exprLev      int          // < 0: in control clause, >= 0: in expression (mirrors gecko/parser)
-	mode         pmode        // current printer mode
-	endAlignment bool         // if set, terminate alignment immediately
-	impliedSemi  bool         // if set, a linebreak implies a semicolon
-	lastTok      token.Token  // last token printed (token.ILLEGAL if it's whitespace)
-	prevOpen     token.Token  // previous non-brace "open" token (, [, or token.ILLEGAL
-	wsbuf        []whiteSpace // delayed white space
-	goBuild      []int        // start index of all //go:build comments in output
-	plusBuild    []int        // start index of all // +build comments in output
+	output: []byte // raw printer result
+	indent: int // current indentation
+	level: int // level == 0: outside composite literal; level > 0: inside composite literal
+	exprLev: int // < 0: in control clause, >= 0: in expression (mirrors gecko/parser)
+	mode: pmode // current printer mode
+	endAlignment: boolean // if set, terminate alignment immediately
+	impliedSemi: boolean // if set, a linebreak implies a semicolon
+	lastTok: token.Token // last token printed (token.ILLEGAL if it's whitespace)
+	prevOpen: token.Token // previous non-brace "open" token (, [, or token.ILLEGAL
+	wsbuf: []whiteSpace // delayed white space
+	goBuild: []int // start index of all //go:build comments in output
+	plusBuild: []int // start index of all // +build comments in output
 
 	// Positions
 	// The out position differs from the pos position when the result
@@ -76,29 +83,33 @@ type printer struct {
 	// white space). If there's a difference and SourcePos is set in
 	// ConfigMode, //line directives are used in the output to restore
 	// original source positions for a reader.
-	pos          token.Position // current position in AST (source) space
-	out          token.Position // current position in output space
-	last         token.Position // value of pos after calling writeString
-	linePtr      *int           // if set, record out.Line for the next token in *linePtr
-	sourcePosErr error          // if non-nil, the first error emitting a //line directive
+	pos: token.Position // current position in AST (source) space
+	out: token.Position // current position in output space
+	last: token.Position // value of pos after calling writeString
+	linePtr: *int // if set, record out.Line for the next token in *linePtr
+	sourcePosErr: error // if non-nil, the first error emitting a //line directive
 
 	// The list of all source comments, in order of appearance.
-	comments        []*ast.CommentGroup // may be nil
-	useNodeComments bool                // if not set, ignore lead and line comments of nodes
+	comments: []*ast.CommentGroup // may be nil
+	useNodeComments: boolean // if not set, ignore lead and line comments of nodes
 
 	// Information about p.comments[p.cindex]; set up by nextComment.
-	commentInfo
+	// Flattened from the embedded commentInfo; see the note above.
+	cindex: int
+	comment: *ast.CommentGroup
+	commentOffset: int
+	commentNewline: boolean
 
 	// Cache of already computed node sizes.
-	nodeSizes map[ast.Node]int
+	nodeSizes: map[ast.Node]int
 
 	// Cache of most recently computed line position.
-	cachedPos  token.Pos
-	cachedLine int // line corresponding to cachedPos
+	cachedPos: token.Pos
+	cachedLine: int // line corresponding to cachedPos
 }
 
-func (p *printer) internalError(msg ...any) {
-	if debug {
+func (p: *Printer) internalError(msg: ...any) {
+	if (debug) {
 		fmt.Print(p.pos.String() + ": ")
 		fmt.Println(msg...)
 		panic("gecko/printer")
@@ -108,15 +119,19 @@ func (p *printer) internalError(msg ...any) {
 // commentsHaveNewline reports whether a list of comments belonging to
 // an *ast.CommentGroup contains newlines. Because the position information
 // may only be partially correct, we also have to read the comment text.
-func (p *printer) commentsHaveNewline(list []*ast.Comment) bool {
+
+func (p: *Printer) commentsHaveNewline(list: []*ast.Comment): boolean {
 	// len(list) > 0
-	line := p.lineFor(list[0].Pos())
-	for i, c := range list {
-		if i > 0 && p.lineFor(list[i].Pos()) != line {
+	var line = p.lineFor(list[0].Pos())
+	var i: int
+	var c: *ast.Comment
+	for (i, c = range list) {
+		if (i > 0 && p.lineFor(list[i].Pos()) != line) {
 			// not all comments on the same line
 			return true
 		}
-		if t := c.Text; len(t) >= 2 && (t[1] == '/' || strings.Contains(t, "\n")) {
+		var t = c.Text
+		if (len(t) >= 2 && (t[1] == '/' || strings.Contains(t, "\n"))) {
 			return true
 		}
 	}
@@ -124,11 +139,12 @@ func (p *printer) commentsHaveNewline(list []*ast.Comment) bool {
 	return false
 }
 
-func (p *printer) nextComment() {
-	for p.cindex < len(p.comments) {
-		c := p.comments[p.cindex]
+func (p: *Printer) nextComment() {
+	for (p.cindex < len(p.comments)) {
+		var c = p.comments[p.cindex]
 		p.cindex++
-		if list := c.List; len(list) > 0 {
+		var list = c.List
+		if (len(list) > 0) {
 			p.comment = c
 			p.commentOffset = p.posFor(list[0].Pos()).Offset
 			p.commentNewline = p.commentsHaveNewline(list)
@@ -144,21 +160,27 @@ func (p *printer) nextComment() {
 // commentBefore reports whether the current comment group occurs
 // before the next position in the source code and printing it does
 // not introduce implicit semicolons.
-func (p *printer) commentBefore(next token.Position) bool {
+
+func (p: *Printer) commentBefore(next: token.Position): boolean {
 	return p.commentOffset < next.Offset && (!p.impliedSemi || !p.commentNewline)
 }
 
 // commentSizeBefore returns the estimated size of the
 // comments on the same line before the next position.
-func (p *printer) commentSizeBefore(next token.Position) int {
-	// save/restore current p.commentInfo (p.nextComment() modifies it)
-	defer func(info commentInfo) {
-		p.commentInfo = info
-	}(p.commentInfo)
 
-	size := 0
-	for p.commentBefore(next) {
-		for _, c := range p.comment.List {
+func (p: *Printer) commentSizeBefore(next: token.Position): int {
+	// save/restore the flattened commentInfo fields
+	// (p.nextComment() modifies them)
+	defer func(info: CommentInfo) {
+		p.cindex = info.cindex
+		p.comment = info.comment
+		p.commentOffset = info.commentOffset
+		p.commentNewline = info.commentNewline
+	}(CommentInfo{cindex: p.cindex, comment: p.comment, commentOffset: p.commentOffset, commentNewline: p.commentNewline})
+	var size = 0
+	for (p.commentBefore(next)) {
+		var c: *ast.Comment
+		for (_, c = range p.comment.List) {
 			size += len(c.Text)
 		}
 		p.nextComment()
@@ -170,7 +192,8 @@ func (p *printer) commentSizeBefore(next token.Position) int {
 // token in *linePtr. It is used to compute an accurate line number for a
 // formatted construct, independent of pending (not yet emitted) whitespace
 // or comments.
-func (p *printer) recordLine(linePtr *int) {
+
+func (p: *Printer) recordLine(linePtr: *int) {
 	p.linePtr = linePtr
 }
 
@@ -178,17 +201,18 @@ func (p *printer) recordLine(linePtr *int) {
 // output line and the line argument, ignoring any pending (not yet
 // emitted) whitespace or comments. It is used to compute an accurate
 // size (in number of lines) for a formatted construct.
-func (p *printer) linesFrom(line int) int {
+
+func (p: *Printer) linesFrom(line: int): int {
 	return p.out.Line - line
 }
 
-func (p *printer) posFor(pos token.Pos) token.Position {
+func (p: *Printer) posFor(pos: token.Pos): token.Position {
 	// not used frequently enough to cache entire token.Position
 	return p.fset.PositionFor(pos, false /* absolute position */)
 }
 
-func (p *printer) lineFor(pos token.Pos) int {
-	if pos != p.cachedPos {
+func (p: *Printer) lineFor(pos: token.Pos): int {
+	if (pos != p.cachedPos) {
 		p.cachedPos = pos
 		p.cachedLine = p.fset.PositionFor(pos, false /* absolute position */).Line
 	}
@@ -196,15 +220,15 @@ func (p *printer) lineFor(pos token.Pos) int {
 }
 
 // writeLineDirective writes a //line directive if necessary.
-func (p *printer) writeLineDirective(pos token.Position) {
-	if pos.IsValid() && (p.out.Line != pos.Line || p.out.Filename != pos.Filename) {
-		if strings.ContainsAny(pos.Filename, "\r\n") {
-			if p.sourcePosErr == nil {
+
+func (p: *Printer) writeLineDirective(pos: token.Position) {
+	if (pos.IsValid() && (p.out.Line != pos.Line || p.out.Filename != pos.Filename)) {
+		if (strings.ContainsAny(pos.Filename, "\r\n")) {
+			if (p.sourcePosErr == null) {
 				p.sourcePosErr = fmt.Errorf("gecko/printer: source filename contains unexpected newline character: %q", pos.Filename)
 			}
 			return
 		}
-
 		p.output = append(p.output, tabwriter.Escape) // protect '\n' in //line from tabwriter interpretation
 		p.output = append(p.output, fmt.Sprintf("//line %s:%d\n", pos.Filename, pos.Line)...)
 		p.output = append(p.output, tabwriter.Escape)
@@ -215,14 +239,15 @@ func (p *printer) writeLineDirective(pos token.Position) {
 }
 
 // writeIndent writes indentation.
-func (p *printer) writeIndent() {
+
+func (p: *Printer) writeIndent() {
 	// use "hard" htabs - indentation columns
 	// must not be discarded by the tabwriter
-	n := p.Config.Indent + p.indent // include base indentation
-	for i := 0; i < n; i++ {
+	var n = p.Config.Indent + p.indent // include base indentation
+	var i: int
+	for (i = 0; i < n; i++) {
 		p.output = append(p.output, '\t')
 	}
-
 	// update positions
 	p.pos.Offset += n
 	p.pos.Column += n
@@ -231,33 +256,34 @@ func (p *printer) writeIndent() {
 
 // writeByte writes ch n times to p.output and updates p.pos.
 // Only used to write formatting (white space) characters.
-func (p *printer) writeByte(ch byte, n int) {
-	if p.endAlignment {
+
+func (p: *Printer) writeByte(ch: byte, n: int) {
+	if (p.endAlignment) {
 		// Ignore any alignment control character;
 		// and at the end of the line, break with
 		// a formfeed to indicate termination of
 		// existing columns.
-		switch ch {
-		case '\t', '\v':
+		switch (ch) {
+		case '\t', '\v': {
 			ch = ' '
-		case '\n', '\f':
+		}
+		case '\n', '\f': {
 			ch = '\f'
 			p.endAlignment = false
 		}
+		}
 	}
-
-	if p.out.Column == 1 {
+	if (p.out.Column == 1) {
 		// no need to write line directives before white space
 		p.writeIndent()
 	}
-
-	for i := 0; i < n; i++ {
+	var i: int
+	for (i = 0; i < n; i++) {
 		p.output = append(p.output, ch)
 	}
-
 	// update positions
 	p.pos.Offset += n
-	if ch == '\n' || ch == '\f' {
+	if (ch == '\n' || ch == '\f') {
 		p.pos.Line += n
 		p.out.Line += n
 		p.pos.Column = 1
@@ -278,41 +304,40 @@ func (p *printer) writeByte(ch byte, n int) {
 // needed (i.e., when we don't know that s contains no tabs or line breaks)
 // avoids processing extra escape characters and reduces run time of the
 // printer benchmark by up to 10%.
-func (p *printer) writeString(pos token.Position, s string, isLit bool) {
-	if p.out.Column == 1 {
-		if p.Config.Mode&SourcePos != 0 {
+
+func (p: *Printer) writeString(pos: token.Position, s: string, isLit: boolean) {
+	if (p.out.Column == 1) {
+		if (p.Config.Mode&SourcePos != 0) {
 			p.writeLineDirective(pos)
 		}
 		p.writeIndent()
 	}
-
-	if pos.IsValid() {
+	if (pos.IsValid()) {
 		// update p.pos (if pos is invalid, continue with existing p.pos)
 		// Note: Must do this after handling line beginnings because
 		// writeIndent updates p.pos if there's indentation, but p.pos
 		// is the position of s.
 		p.pos = pos
 	}
-
-	if isLit {
+	if (isLit) {
 		// Protect s such that is passes through the tabwriter
 		// unchanged. Note that valid Gecko programs cannot contain
 		// tabwriter.Escape bytes since they do not appear in legal
 		// UTF-8 sequences.
 		p.output = append(p.output, tabwriter.Escape)
 	}
-
-	if debug {
+	if (debug) {
 		p.output = append(p.output, fmt.Sprintf("/*%s*/", pos)...) // do not update p.pos!
 	}
 	p.output = append(p.output, s...)
-
 	// update positions
-	nlines := 0
-	var li int // index of last newline; valid if nlines > 0
-	for i := 0; i < len(s); i++ {
+	var nlines = 0
+	var li: int // index of last newline; valid if nlines > 0
+	var i: int
+	for (i = 0; i < len(s); i++) {
 		// Raw string literals may contain any character except back quote (`).
-		if ch := s[i]; ch == '\n' || ch == '\f' {
+		var ch = s[i]
+		if (ch == '\n' || ch == '\f') {
 			// account for line break
 			nlines++
 			li = i
@@ -323,21 +348,19 @@ func (p *printer) writeString(pos token.Position, s string, isLit bool) {
 		}
 	}
 	p.pos.Offset += len(s)
-	if nlines > 0 {
+	if (nlines > 0) {
 		p.pos.Line += nlines
 		p.out.Line += nlines
-		c := len(s) - li
+		var c = len(s) - li
 		p.pos.Column = c
 		p.out.Column = c
 	} else {
 		p.pos.Column += len(s)
 		p.out.Column += len(s)
 	}
-
-	if isLit {
+	if (isLit) {
 		p.output = append(p.output, tabwriter.Escape)
 	}
-
 	p.last = p.pos
 }
 
@@ -347,39 +370,43 @@ func (p *printer) writeString(pos token.Position, s string, isLit bool) {
 // pos is the comment position, next the position of the item
 // after all pending comments, prev is the previous comment in
 // a group of comments (or nil), and tok is the next token.
-func (p *printer) writeCommentPrefix(pos, next token.Position, prev *ast.Comment, tok token.Token) {
-	if len(p.output) == 0 {
+
+func (p: *Printer) writeCommentPrefix(pos: token.Position, next: token.Position, prev: *ast.Comment, tok: token.Token) {
+	if (len(p.output) == 0) {
 		// the comment is the first item to be printed - don't write any whitespace
 		return
 	}
-
-	if pos.IsValid() && pos.Filename != p.last.Filename {
+	if (pos.IsValid() && pos.Filename != p.last.Filename) {
 		// comment in a different file - separate with newlines
 		p.writeByte('\f', maxNewlines)
 		return
 	}
-
-	if pos.Line == p.last.Line && (prev == nil || prev.Text[1] != '/') {
+	if (pos.Line == p.last.Line && (prev == null || prev.Text[1] != '/')) {
 		// comment on the same line as last item:
 		// separate with at least one separator
-		hasSep := false
-		if prev == nil {
+		var hasSep = false
+		if (prev == null) {
 			// first comment of a comment group
-			j := 0
-			for i, ch := range p.wsbuf {
-				switch ch {
-				case blank:
+			var j = 0
+			var i: int
+			var ch: whiteSpace
+			for (i, ch = range p.wsbuf) {
+				switch (ch) {
+				case blank: {
 					// ignore any blanks before a comment
 					p.wsbuf[i] = ignore
 					continue
-				case vtab:
+				}
+				case vtab: {
 					// respect existing tabs - important
 					// for proper formatting of commented structs
 					hasSep = true
 					continue
-				case indent:
+				}
+				case indent: {
 					// apply pending indentation
 					continue
+				}
 				}
 				j = i
 				break
@@ -387,9 +414,9 @@ func (p *printer) writeCommentPrefix(pos, next token.Position, prev *ast.Comment
 			p.writeWhitespace(j)
 		}
 		// make sure there is at least one separator
-		if !hasSep {
-			sep := byte('\t')
-			if pos.Line == next.Line {
+		if (!hasSep) {
+			var sep = byte('\t')
+			if (pos.Line == next.Line) {
 				// next item is on the same line as the comment
 				// (which must be a /*-style comment): separate
 				// with a blank instead of a tab
@@ -397,27 +424,30 @@ func (p *printer) writeCommentPrefix(pos, next token.Position, prev *ast.Comment
 			}
 			p.writeByte(sep, 1)
 		}
-
 	} else {
 		// comment on a different line:
 		// separate with at least one line break
-		droppedLinebreak := false
-		j := 0
-		for i, ch := range p.wsbuf {
-			switch ch {
-			case blank, vtab:
+		var droppedLinebreak = false
+		var j = 0
+		var i: int
+		var ch: whiteSpace
+		for (i, ch = range p.wsbuf) {
+			switch (ch) {
+			case blank, vtab: {
 				// ignore any horizontal whitespace before line breaks
 				p.wsbuf[i] = ignore
 				continue
-			case indent:
+			}
+			case indent: {
 				// apply pending indentation
 				continue
-			case unindent:
+			}
+			case unindent: {
 				// if this is not the last unindent, apply it
 				// as it is (likely) belonging to the last
 				// construct (e.g., a multi-line expression list)
 				// and is not part of closing a block
-				if i+1 < len(p.wsbuf) && p.wsbuf[i+1] == unindent {
+				if (i+1 < len(p.wsbuf) && p.wsbuf[i+1] == unindent) {
 					continue
 				}
 				// if the next token is not a closing }, apply the unindent
@@ -426,42 +456,41 @@ func (p *printer) writeCommentPrefix(pos, next token.Position, prev *ast.Comment
 				// closing block and stop (this scenario appears with
 				// comments before a case label where the comments
 				// apply to the next case instead of the current one)
-				if tok != token.RBRACE && pos.Column == next.Column {
+				if (tok != token.RBRACE && pos.Column == next.Column) {
 					continue
 				}
-			case newline, formfeed:
+			}
+			case newline, formfeed: {
 				p.wsbuf[i] = ignore
-				droppedLinebreak = prev == nil // record only if first comment of a group
+				droppedLinebreak = prev == null // record only if first comment of a group
+			}
 			}
 			j = i
 			break
 		}
 		p.writeWhitespace(j)
-
 		// determine number of linebreaks before the comment
-		n := 0
-		if pos.IsValid() && p.last.IsValid() {
+		var n = 0
+		if (pos.IsValid() && p.last.IsValid()) {
 			n = pos.Line - p.last.Line
-			if n < 0 { // should never happen
+			if (n < 0) {
+				// should never happen
 				n = 0
 			}
 		}
-
 		// at the package scope level only (p.indent == 0),
 		// add an extra newline if we dropped one before:
 		// this preserves a blank line before documentation
 		// comments at the package scope level (issue 2570)
-		if p.indent == 0 && droppedLinebreak {
+		if (p.indent == 0 && droppedLinebreak) {
 			n++
 		}
-
 		// make sure there is at least one line break
 		// if the previous comment was a line comment
-		if n == 0 && prev != nil && prev.Text[1] == '/' {
+		if (n == 0 && prev != null && prev.Text[1] == '/') {
 			n = 1
 		}
-
-		if n > 0 {
+		if (n > 0) {
 			// use formfeeds to break columns before a comment;
 			// this is analogous to using formfeeds to separate
 			// individual lines of /*-style comments
@@ -472,9 +501,11 @@ func (p *printer) writeCommentPrefix(pos, next token.Position, prev *ast.Comment
 
 // Returns true if s contains only white space
 // (only tabs and blanks can appear in the printer's context).
-func isBlank(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] > ' ' {
+
+func isBlank(s: string): boolean {
+	var i: int
+	for (i = 0; i < len(s); i++) {
+		if (s[i] > ' ') {
 			return false
 		}
 	}
@@ -482,16 +513,18 @@ func isBlank(s string) bool {
 }
 
 // commonPrefix returns the common prefix of a and b.
-func commonPrefix(a, b string) string {
-	i := 0
-	for i < len(a) && i < len(b) && a[i] == b[i] && (a[i] <= ' ' || a[i] == '*') {
+
+func commonPrefix(a: string, b: string): string {
+	var i = 0
+	for (i < len(a) && i < len(b) && a[i] == b[i] && (a[i] <= ' ' || a[i] == '*')) {
 		i++
 	}
 	return a[0:i]
 }
 
 // trimRight returns s with trailing whitespace removed.
-func trimRight(s string) string {
+
+func trimRight(s: string): string {
 	return strings.TrimRightFunc(s, unicode.IsSpace)
 }
 
@@ -500,12 +533,12 @@ func trimRight(s string) string {
 // The prefix is computed using heuristics such that is likely that the comment
 // contents are nicely laid out after re-printing each line using the printer's
 // current indentation.
-func stripCommonPrefix(lines []string) {
-	if len(lines) <= 1 {
+
+func stripCommonPrefix(lines: []string) {
+	if (len(lines) <= 1) {
 		return // at most one line - nothing to do
 	}
 	// len(lines) > 1
-
 	// The heuristic in this function tries to handle a few
 	// common patterns of /*-style comments: Comments where
 	// the opening /* and closing */ are aligned and the
@@ -513,7 +546,6 @@ func stripCommonPrefix(lines []string) {
 	// blanks or tabs, cases with a vertical "line of stars"
 	// on the left, and cases where the closing */ is on the
 	// same line as the last comment text.
-
 	// Compute maximum common white prefix of all but the first,
 	// last, and blank lines, and replace blank lines with empty
 	// lines (the first line starts with /* and has no prefix).
@@ -525,35 +557,38 @@ func stripCommonPrefix(lines []string) {
 	// Note that the first and last line are never empty (they
 	// contain the opening /* and closing */ respectively) and
 	// thus they can be ignored by the blank line check.
-	prefix := ""
-	prefixSet := false
-	if len(lines) > 2 {
-		for i, line := range lines[1 : len(lines)-1] {
-			if isBlank(line) {
+	var prefix = ""
+	var prefixSet = false
+	if (len(lines) > 2) {
+		var i: int
+		var line: string
+		for (i, line = range lines[1 : len(lines)-1]) {
+			if (isBlank(line)) {
 				lines[1+i] = "" // range starts with lines[1]
 			} else {
-				if !prefixSet {
+				if (!prefixSet) {
 					prefix = line
 					prefixSet = true
 				}
 				prefix = commonPrefix(prefix, line)
 			}
-
 		}
 	}
 	// If we don't have a prefix yet, consider the last line.
-	if !prefixSet {
-		line := lines[len(lines)-1]
+	if (!prefixSet) {
+		var line = lines[len(lines)-1]
 		prefix = commonPrefix(line, line)
 	}
-
 	/*
 	 * Check for vertical "line of stars" and correct prefix accordingly.
 	 */
-	lineOfStars := false
-	if p, _, ok := strings.Cut(prefix, "*"); ok {
+	var lineOfStars = false
+	// Migration note: the Cut result is head, not p, to avoid
+	// shadowing the printer receiver name used elsewhere.
+	var head, _, ok = strings.Cut(prefix, "*")
+	if (ok) {
 		// remove trailing blank from prefix so stars remain aligned
-		prefix = strings.TrimSuffix(p, " ")
+		prefix = strings.TrimSuffix(head, " ")
 		lineOfStars = true
 	} else {
 		// No line of stars present.
@@ -563,30 +598,31 @@ func stripCommonPrefix(lines []string) {
 		// the /* is a tab. If the first comment line is empty but
 		// for the opening /*, assume up to 3 blanks or a tab. This
 		// whitespace may be found as suffix in the common prefix.
-		first := lines[0]
-		if isBlank(first[2:]) {
+		var first = lines[0]
+		if (isBlank(first[2:])) {
 			// no comment text on the first line:
 			// reduce prefix by up to 3 blanks or a tab
 			// if present - this keeps comment text indented
 			// relative to the /* and */'s if it was indented
 			// in the first place
-			i := len(prefix)
-			for n := 0; n < 3 && i > 0 && prefix[i-1] == ' '; n++ {
+			var i = len(prefix)
+			var n: int
+			for (n = 0; n < 3 && i > 0 && prefix[i-1] == ' '; n++) {
 				i--
 			}
-			if i == len(prefix) && i > 0 && prefix[i-1] == '\t' {
+			if (i == len(prefix) && i > 0 && prefix[i-1] == '\t') {
 				i--
 			}
 			prefix = prefix[0:i]
 		} else {
 			// comment text on the first line
-			suffix := make([]byte, len(first))
-			n := 2 // start after opening /*
-			for n < len(first) && first[n] <= ' ' {
+			var suffix = make([]byte, len(first))
+			var n = 2 // start after opening /*
+			for (n < len(first) && first[n] <= ' ') {
 				suffix[n] = first[n]
 				n++
 			}
-			if n > 2 && suffix[2] == '\t' {
+			if (n > 2 && suffix[2] == '\t') {
 				// assume the '\t' compensates for the /*
 				suffix = suffix[2:n]
 			} else {
@@ -599,16 +635,15 @@ func stripCommonPrefix(lines []string) {
 			prefix = strings.TrimSuffix(prefix, string(suffix))
 		}
 	}
-
 	// Handle last line: If it only contains a closing */, align it
 	// with the opening /*, otherwise align the text with the other
 	// lines.
-	last := lines[len(lines)-1]
-	closing := "*/"
-	before, _, _ := strings.Cut(last, closing) // closing always present
-	if isBlank(before) {
+	var last = lines[len(lines)-1]
+	var closing = "*/"
+	var before, _, _ = strings.Cut(last, closing) // closing always present
+	if (isBlank(before)) {
 		// last line only contains closing */
-		if lineOfStars {
+		if (lineOfStars) {
 			closing = " */" // add blank to align final star
 		}
 		lines[len(lines)-1] = prefix + closing
@@ -618,64 +653,65 @@ func stripCommonPrefix(lines []string) {
 		// in prefix computation
 		prefix = commonPrefix(prefix, last)
 	}
-
 	// Remove the common prefix from all but the first and empty lines.
-	for i, line := range lines {
-		if i > 0 && line != "" {
+	var i: int
+	var line: string
+	for (i, line = range lines) {
+		if (i > 0 && line != "") {
 			lines[i] = line[len(prefix):]
 		}
 	}
 }
 
-func (p *printer) writeComment(comment *ast.Comment) {
-	text := comment.Text
-	pos := p.posFor(comment.Pos())
-
+func (p: *Printer) writeComment(comment: *ast.Comment) {
+	var text = comment.Text
+	var pos = p.posFor(comment.Pos())
 	const linePrefix = "//line "
-	if strings.HasPrefix(text, linePrefix) && (!pos.IsValid() || pos.Column == 1) {
+	if (strings.HasPrefix(text, linePrefix) && (!pos.IsValid() || pos.Column == 1)) {
 		// Possibly a //-style line directive.
 		// Suspend indentation temporarily to keep line directive valid.
-		defer func(indent int) { p.indent = indent }(p.indent)
+		// Migration note: the parameter is savedIndent, not indent,
+		// to avoid shadowing the indent whiteSpace constant.
+		defer func(savedIndent: int) { p.indent = savedIndent }(p.indent)
 		p.indent = 0
 	}
-
 	// shortcut common case of //-style comments
-	if text[1] == '/' {
-		if constraint.IsGoBuild(text) {
+	if (text[1] == '/') {
+		if (constraint.IsGoBuild(text)) {
 			p.goBuild = append(p.goBuild, len(p.output))
-		} else if constraint.IsPlusBuild(text) {
+		} else if (constraint.IsPlusBuild(text)) {
 			p.plusBuild = append(p.plusBuild, len(p.output))
 		}
 		p.writeString(pos, trimRight(text), true)
 		return
 	}
-
 	// for /*-style comments, print line by line and let the
 	// write function take care of the proper indentation
-	lines := strings.Split(text, "\n")
-
+	var lines = strings.Split(text, "\n")
 	// The comment started in the first column but is going
 	// to be indented. For an idempotent result, add indentation
 	// to all lines such that they look like they were indented
 	// before - this will make sure the common prefix computation
 	// is the same independent of how many times formatting is
 	// applied (was issue 1835).
-	if pos.IsValid() && pos.Column == 1 && p.indent > 0 {
-		for i, line := range lines[1:] {
+	if (pos.IsValid() && pos.Column == 1 && p.indent > 0) {
+		var i: int
+		var line: string
+		for (i, line = range lines[1:]) {
 			lines[1+i] = "   " + line
 		}
 	}
-
 	stripCommonPrefix(lines)
-
 	// write comment lines, separated by formfeed,
 	// without a line break after the last line
-	for i, line := range lines {
-		if i > 0 {
+	var i: int
+	var line: string
+	for (i, line = range lines) {
+		if (i > 0) {
 			p.writeByte('\f', 1)
 			pos = p.pos
 		}
-		if len(line) > 0 {
+		if (len(line) > 0) {
 			p.writeString(pos, trimRight(line), true)
 		}
 	}
@@ -687,43 +723,49 @@ func (p *printer) writeComment(comment *ast.Comment) {
 // pending whitespace. The writeCommentSuffix result indicates if a
 // newline was written or if a formfeed was dropped from the whitespace
 // buffer.
-func (p *printer) writeCommentSuffix(needsLinebreak bool) (wroteNewline, droppedFF bool) {
-	for i, ch := range p.wsbuf {
-		switch ch {
-		case blank, vtab:
+
+func (p: *Printer) writeCommentSuffix(needsLinebreak: boolean): (wroteNewline: boolean, droppedFF: boolean) {
+	var i: int
+	var ch: whiteSpace
+	for (i, ch = range p.wsbuf) {
+		switch (ch) {
+		case blank, vtab: {
 			// ignore trailing whitespace
 			p.wsbuf[i] = ignore
-		case indent, unindent:
+		}
+		case indent, unindent: {
 			// don't lose indentation information
-		case newline, formfeed:
+		}
+		case newline, formfeed: {
 			// if we need a line break, keep exactly one
 			// but remember if we dropped any formfeeds
-			if needsLinebreak {
+			if (needsLinebreak) {
 				needsLinebreak = false
 				wroteNewline = true
 			} else {
-				if ch == formfeed {
+				if (ch == formfeed) {
 					droppedFF = true
 				}
 				p.wsbuf[i] = ignore
 			}
 		}
+		}
 	}
 	p.writeWhitespace(len(p.wsbuf))
-
 	// make sure we have a line break
-	if needsLinebreak {
+	if (needsLinebreak) {
 		p.writeByte('\n', 1)
 		wroteNewline = true
 	}
-
 	return
 }
 
 // containsLinebreak reports whether the whitespace buffer contains any line breaks.
-func (p *printer) containsLinebreak() bool {
-	for _, ch := range p.wsbuf {
-		if ch == newline || ch == formfeed {
+
+func (p: *Printer) containsLinebreak(): boolean {
+	var ch: whiteSpace
+	for (_, ch = range p.wsbuf) {
+		if (ch == newline || ch == formfeed) {
 			return true
 		}
 	}
@@ -735,22 +777,21 @@ func (p *printer) containsLinebreak() bool {
 // that needs to be written before the next token). A heuristic is used to mix
 // the comments and whitespace. The intersperseComments result indicates if a
 // newline was written or if a formfeed was dropped from the whitespace buffer.
-func (p *printer) intersperseComments(next token.Position, tok token.Token) (wroteNewline, droppedFF bool) {
-	var last *ast.Comment
-	for p.commentBefore(next) {
-		list := p.comment.List
-		changed := false
 
-		if tok != token.IDENT &&
+func (p: *Printer) intersperseComments(next: token.Position, tok: token.Token): (wroteNewline: boolean, droppedFF: boolean) {
+	var last: *ast.Comment
+	for (p.commentBefore(next)) {
+		var list = p.comment.List
+		var changed = false
+		if (tok != token.IDENT &&
 			p.lastTok != token.IMPORT && // do not rewrite cgo's import "C" comments
 			p.posFor(p.comment.Pos()).Column == 1 &&
-			p.posFor(p.comment.End()+1) == next {
+			p.posFor(p.comment.End()+1) == next) {
 			// Unindented comment abutting next token position:
 			// a top-level doc comment.
 			list = formatDocComment(list)
 			changed = true
-
-			if len(p.comment.List) > 0 && len(list) == 0 {
+			if (len(p.comment.List) > 0 && len(list) == 0) {
 				// The doc comment was removed entirely.
 				// Keep preceding whitespace.
 				p.writeCommentPrefix(p.posFor(p.comment.Pos()), next, last, tok)
@@ -762,22 +803,22 @@ func (p *printer) intersperseComments(next token.Position, tok token.Token) (wro
 				return p.writeCommentSuffix(false)
 			}
 		}
-		for _, c := range list {
+		var c: *ast.Comment
+		for (_, c = range list) {
 			p.writeCommentPrefix(p.posFor(c.Pos()), next, last, tok)
 			p.writeComment(c)
 			last = c
 		}
 		// In case list was rewritten, change print state to where
 		// the original list would have ended.
-		if len(p.comment.List) > 0 && changed {
+		if (len(p.comment.List) > 0 && changed) {
 			last = p.comment.List[len(p.comment.List)-1]
 			p.pos = p.posFor(last.End())
 			p.last = p.pos
 		}
 		p.nextComment()
 	}
-
-	if last != nil {
+	if (last != null) {
 		// If the last comment is a /*-style comment and the next item
 		// follows on the same line but is not a comma, and not a "closing"
 		// token immediately following its corresponding "opening" token,
@@ -788,13 +829,13 @@ func (p *printer) intersperseComments(next token.Position, tok token.Token) (wro
 		// TODO(gri) This has become overly complicated. We should be able
 		// to track whether we're inside an expression or statement and
 		// use that information to decide more directly.
-		needsLinebreak := false
-		if p.mode&noExtraBlank == 0 &&
+		var needsLinebreak = false
+		if (p.mode&noExtraBlank == 0 &&
 			last.Text[1] == '*' && p.lineFor(last.Pos()) == next.Line &&
 			tok != token.COMMA &&
 			(tok != token.RPAREN || p.prevOpen == token.LPAREN) &&
-			(tok != token.RBRACK || p.prevOpen == token.LBRACK) {
-			if p.containsLinebreak() && p.mode&noExtraLinebreak == 0 && p.level == 0 {
+			(tok != token.RBRACK || p.prevOpen == token.LBRACK)) {
+			if (p.containsLinebreak() && p.mode&noExtraLinebreak == 0 && p.level == 0) {
 				needsLinebreak = true
 			} else {
 				p.writeByte(' ', 1)
@@ -802,14 +843,13 @@ func (p *printer) intersperseComments(next token.Position, tok token.Token) (wro
 		}
 		// Ensure that there is a line break after a //-style comment,
 		// before EOF, and before a closing '}' unless explicitly disabled.
-		if last.Text[1] == '/' ||
+		if (last.Text[1] == '/' ||
 			tok == token.EOF ||
-			tok == token.RBRACE && p.mode&noExtraLinebreak == 0 {
+			tok == token.RBRACE && p.mode&noExtraLinebreak == 0) {
 			needsLinebreak = true
 		}
 		return p.writeCommentSuffix(needsLinebreak)
 	}
-
 	// no comment was written - we should never reach here since
 	// intersperseComments should not be called in that case
 	p.internalError("intersperseComments called without pending comments")
@@ -817,28 +857,34 @@ func (p *printer) intersperseComments(next token.Position, tok token.Token) (wro
 }
 
 // writeWhitespace writes the first n whitespace entries.
-func (p *printer) writeWhitespace(n int) {
+
+func (p: *Printer) writeWhitespace(n: int) {
 	// write entries
-	for i := 0; i < n; i++ {
-		switch ch := p.wsbuf[i]; ch {
-		case ignore:
+	var i: int
+	for (i = 0; i < n; i++) {
+		var ch = p.wsbuf[i]
+		switch (ch) {
+		case ignore: {
 			// ignore!
-		case indent:
+		}
+		case indent: {
 			p.indent++
-		case unindent:
+		}
+		case unindent: {
 			p.indent--
-			if p.indent < 0 {
+			if (p.indent < 0) {
 				p.internalError("negative indentation:", p.indent)
 				p.indent = 0
 			}
-		case newline, formfeed:
+		}
+		case newline, formfeed: {
 			// A line break immediately followed by a "correcting"
 			// unindent is swapped with the unindent - this permits
 			// proper label positioning. If a comment is between
 			// the line break and the label, the unindent is not
 			// part of the comment whitespace prefix and the comment
 			// will be positioned correctly indented.
-			if i+1 < n && p.wsbuf[i+1] == unindent {
+			if (i+1 < n && p.wsbuf[i+1] == unindent) {
 				// Use a formfeed to terminate the current section.
 				// Otherwise, a long label name on the next line leading
 				// to a wide column may increase the indentation column
@@ -848,14 +894,17 @@ func (p *printer) writeWhitespace(n int) {
 				i-- // do it again
 				continue
 			}
-			fallthrough
-		default:
+			// Migration note: the original fallthrough is
+			// duplicated from the default case below.
 			p.writeByte(byte(ch), 1)
 		}
+		default: {
+			p.writeByte(byte(ch), 1)
+		}
+		}
 	}
-
 	// shift remaining entries down
-	l := copy(p.wsbuf, p.wsbuf[n:])
+	var l = copy(p.wsbuf, p.wsbuf[n:])
 	p.wsbuf = p.wsbuf[:l]
 }
 
@@ -863,30 +912,37 @@ func (p *printer) writeWhitespace(n int) {
 // Printing interface
 
 // nlimit limits n to maxNewlines.
-func nlimit(n int) int {
+
+func nlimit(n: int): int {
 	return min(n, maxNewlines)
 }
 
-func mayCombine(prev token.Token, next byte) (b bool) {
-	switch prev {
-	case token.INT:
+func mayCombine(prev: token.Token, next: byte): (b: boolean) {
+	switch (prev) {
+	case token.INT: {
 		b = next == '.' // 1.
-	case token.ADD:
+	}
+	case token.ADD: {
 		b = next == '+' // ++
-	case token.SUB:
+	}
+	case token.SUB: {
 		b = next == '-' // --
-	case token.QUO:
+	}
+	case token.QUO: {
 		b = next == '*' // /*
-	case token.LSS:
+	}
+	case token.LSS: {
 		b = next == '-' || next == '<' // <- or <<
-	case token.AND:
+	}
+	case token.AND: {
 		b = next == '&' || next == '^' // && or &^
+	}
 	}
 	return
 }
 
-func (p *printer) setPos(pos token.Pos) {
-	if pos.IsValid() {
+func (p: *Printer) setPos(pos: token.Pos) {
+	if (pos.IsValid()) {
 		p.pos = p.posFor(pos) // accurate position of next item
 	}
 }
@@ -901,39 +957,53 @@ func (p *printer) setPos(pos token.Pos) {
 // taking into account the amount and structure of any pending white-
 // space for best comment placement. Then, any leftover whitespace is
 // printed, followed by the actual token.
-func (p *printer) print(args ...any) {
-	for _, arg := range args {
-		// information about the current arg
-		var data string
-		var isLit bool
-		var impliedSemi bool // value for p.impliedSemi after this arg
+//
+// Migration note: the method name print is retained; it is always
+// called as p.print, never as the Gecko print statement.
 
+func (p: *Printer) print(args: ...any) {
+	var arg: any
+	for (_, arg = range args) {
+		// information about the current arg
+		var data: string
+		var isLit: boolean
+		var impliedSemi: boolean // value for p.impliedSemi after this arg
 		// record previous opening token, if any
-		switch p.lastTok {
-		case token.ILLEGAL:
+		switch (p.lastTok) {
+		case token.ILLEGAL: {
 			// ignore (white space)
-		case token.LPAREN, token.LBRACK:
+		}
+		case token.LPAREN, token.LBRACK: {
 			p.prevOpen = p.lastTok
-		default:
+		}
+		default: {
 			// other tokens followed any opening token
 			p.prevOpen = token.ILLEGAL
 		}
-
-		switch x := arg.(type) {
-		case pmode:
+		}
+		// Migration note: the original type switch is spelled out
+		// as type assertions in the same order.
+		var pmodeArg, isPmode = arg.(pmode)
+		var wsArg, isWhiteSpace = arg.(whiteSpace)
+		var identArg, isIdent = arg.(*ast.Ident)
+		var litArg, isBasicLit = arg.(*ast.BasicLit)
+		var tokArg, isToken = arg.(token.Token)
+		var strArg, isString = arg.(string)
+		if (isPmode) {
+			var x = pmodeArg
 			// toggle printer mode
 			p.mode ^= x
 			continue
-
-		case whiteSpace:
-			if x == ignore {
+		} else if (isWhiteSpace) {
+			var x = wsArg
+			if (x == ignore) {
 				// don't add ignore's to the buffer; they
 				// may screw up "correcting" unindents (see
 				// LabeledStmt)
 				continue
 			}
-			i := len(p.wsbuf)
-			if i == cap(p.wsbuf) {
+			var i = len(p.wsbuf)
+			if (i == cap(p.wsbuf)) {
 				// Whitespace sequences are very short so this should
 				// never happen. Handle gracefully (but possibly with
 				// bad comment placement) if it does happen.
@@ -942,7 +1012,7 @@ func (p *printer) print(args ...any) {
 			}
 			p.wsbuf = p.wsbuf[0 : i+1]
 			p.wsbuf[i] = x
-			if x == newline || x == formfeed {
+			if (x == newline || x == formfeed) {
 				// newlines affect the current state (p.impliedSemi)
 				// and not the state after printing arg (impliedSemi)
 				// because comments can be interspersed before the arg
@@ -951,28 +1021,28 @@ func (p *printer) print(args ...any) {
 			}
 			p.lastTok = token.ILLEGAL
 			continue
-
-		case *ast.Ident:
+		} else if (isIdent) {
+			var x = identArg
 			data = x.Name
 			impliedSemi = true
 			p.lastTok = token.IDENT
-
-		case *ast.BasicLit:
+		} else if (isBasicLit) {
+			var x = litArg
 			data = x.Value
 			isLit = true
 			impliedSemi = true
 			p.lastTok = x.Kind
-
-		case token.Token:
-			s := x.String()
-			if mayCombine(p.lastTok, s[0]) {
+		} else if (isToken) {
+			var x = tokArg
+			var s = x.String()
+			if (mayCombine(p.lastTok, s[0])) {
 				// the previous and the current token must be
 				// separated by a blank otherwise they combine
 				// into a different incorrect token sequence
 				// (except for token.INT followed by a '.' this
 				// should never happen because it is taken care
 				// of via binary expression formatting)
-				if len(p.wsbuf) != 0 {
+				if (len(p.wsbuf) != 0) {
 					p.internalError("whitespace buffer not empty")
 				}
 				p.wsbuf = p.wsbuf[0:1]
@@ -980,54 +1050,49 @@ func (p *printer) print(args ...any) {
 			}
 			data = s
 			// some keywords followed by a newline imply a semicolon
-			switch x {
-			case token.BREAK, token.CONTINUE, token.FALLTHROUGH, token.RETURN,
-				token.INC, token.DEC, token.RPAREN, token.RBRACK, token.RBRACE:
+			switch (x) {
+			case token.BREAK, token.CONTINUE, token.FALLTHROUGH, token.RETURN, token.INC, token.DEC, token.RPAREN, token.RBRACK, token.RBRACE: {
 				impliedSemi = true
 			}
+			}
 			p.lastTok = x
-
-		case string:
+		} else if (isString) {
+			var x = strArg
 			// incorrect AST - print error message
 			data = x
 			isLit = true
 			impliedSemi = true
 			p.lastTok = token.STRING
-
-		default:
+		} else {
 			fmt.Fprintf(os.Stderr, "print: unsupported argument %v (%T)\n", arg, arg)
 			panic("gecko/printer type")
 		}
 		// data != ""
-
-		next := p.pos // estimated/accurate position of next item
-		wroteNewline, droppedFF := p.flush(next, p.lastTok)
-
+		var next = p.pos // estimated/accurate position of next item
+		var wroteNewline, droppedFF = p.flush(next, p.lastTok)
 		// intersperse extra newlines if present in the source and
 		// if they don't cause extra semicolons (don't do this in
 		// flush as it will cause extra newlines at the end of a file)
-		if !p.impliedSemi {
-			n := nlimit(next.Line - p.pos.Line)
+		if (!p.impliedSemi) {
+			var n = nlimit(next.Line - p.pos.Line)
 			// don't exceed maxNewlines if we already wrote one
-			if wroteNewline && n == maxNewlines {
+			if (wroteNewline && n == maxNewlines) {
 				n = maxNewlines - 1
 			}
-			if n > 0 {
-				ch := byte('\n')
-				if droppedFF {
+			if (n > 0) {
+				var ch = byte('\n')
+				if (droppedFF) {
 					ch = '\f' // use formfeed since we dropped one before
 				}
 				p.writeByte(ch, n)
 				impliedSemi = false
 			}
 		}
-
 		// the next token starts now - record its line number if requested
-		if p.linePtr != nil {
-			*p.linePtr = p.out.Line
-			p.linePtr = nil
+		if (p.linePtr != null) {
+			(*p.linePtr) = p.out.Line
+			p.linePtr = null
 		}
-
 		p.writeString(next, data, isLit)
 		p.impliedSemi = impliedSemi
 	}
@@ -1037,8 +1102,9 @@ func (p *printer) print(args ...any) {
 // before the position of the next token tok. The flush result indicates
 // if a newline was written or if a formfeed was dropped from the whitespace
 // buffer.
-func (p *printer) flush(next token.Position, tok token.Token) (wroteNewline, droppedFF bool) {
-	if p.commentBefore(next) {
+
+func (p: *Printer) flush(next: token.Position, tok: token.Token): (wroteNewline: boolean, droppedFF: boolean) {
+	if (p.commentBefore(next)) {
 		// if there are comments before the next item, intersperse them
 		wroteNewline, droppedFF = p.intersperseComments(next, tok)
 	} else {
@@ -1049,138 +1115,166 @@ func (p *printer) flush(next token.Position, tok token.Token) (wroteNewline, dro
 }
 
 // getDoc returns the ast.CommentGroup associated with n, if any.
-func getDoc(n ast.Node) *ast.CommentGroup {
-	switch n := n.(type) {
-	case *ast.Field:
-		return n.Doc
-	case *ast.ImportSpec:
-		return n.Doc
-	case *ast.ValueSpec:
-		return n.Doc
-	case *ast.TypeSpec:
-		return n.Doc
-	case *ast.GenDecl:
-		return n.Doc
-	case *ast.FuncDecl:
-		return n.Doc
-	case *ast.File:
-		return n.Doc
+
+func getDoc(n: ast.Node): *ast.CommentGroup {
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var field, isField = n.(*ast.Field)
+	var importSpec, isImportSpec = n.(*ast.ImportSpec)
+	var valueSpec, isValueSpec = n.(*ast.ValueSpec)
+	var typeSpec, isTypeSpec = n.(*ast.TypeSpec)
+	var genDecl, isGenDecl = n.(*ast.GenDecl)
+	var funcDecl, isFuncDecl = n.(*ast.FuncDecl)
+	var file, isFile = n.(*ast.File)
+	if (isField) {
+		return field.Doc
+	} else if (isImportSpec) {
+		return importSpec.Doc
+	} else if (isValueSpec) {
+		return valueSpec.Doc
+	} else if (isTypeSpec) {
+		return typeSpec.Doc
+	} else if (isGenDecl) {
+		return genDecl.Doc
+	} else if (isFuncDecl) {
+		return funcDecl.Doc
+	} else if (isFile) {
+		return file.Doc
 	}
-	return nil
+	return null
 }
 
-func getLastComment(n ast.Node) *ast.CommentGroup {
-	switch n := n.(type) {
-	case *ast.Field:
-		return n.Comment
-	case *ast.ImportSpec:
-		return n.Comment
-	case *ast.ValueSpec:
-		return n.Comment
-	case *ast.TypeSpec:
-		return n.Comment
-	case *ast.GenDecl:
-		if len(n.Specs) > 0 {
-			return getLastComment(n.Specs[len(n.Specs)-1])
+func getLastComment(n: ast.Node): *ast.CommentGroup {
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var field, isField = n.(*ast.Field)
+	var importSpec, isImportSpec = n.(*ast.ImportSpec)
+	var valueSpec, isValueSpec = n.(*ast.ValueSpec)
+	var typeSpec, isTypeSpec = n.(*ast.TypeSpec)
+	var genDecl, isGenDecl = n.(*ast.GenDecl)
+	var file, isFile = n.(*ast.File)
+	if (isField) {
+		return field.Comment
+	} else if (isImportSpec) {
+		return importSpec.Comment
+	} else if (isValueSpec) {
+		return valueSpec.Comment
+	} else if (isTypeSpec) {
+		return typeSpec.Comment
+	} else if (isGenDecl) {
+		if (len(genDecl.Specs) > 0) {
+			return getLastComment(genDecl.Specs[len(genDecl.Specs)-1])
 		}
-	case *ast.File:
-		if len(n.Comments) > 0 {
-			return n.Comments[len(n.Comments)-1]
+	} else if (isFile) {
+		if (len(file.Comments) > 0) {
+			return file.Comments[len(file.Comments)-1]
 		}
 	}
-	return nil
+	return null
 }
 
-func (p *printer) printNode(node any) error {
+func (p: *Printer) printNode(node: any): error {
 	// unpack *CommentedNode, if any
-	var comments []*ast.CommentGroup
-	if cnode, ok := node.(*CommentedNode); ok {
+	var comments: []*ast.CommentGroup
+	var cnode, isCommentedNode = node.(*CommentedNode)
+	if (isCommentedNode) {
 		node = cnode.Node
 		comments = cnode.Comments
 	}
-
-	if comments != nil {
+	if (comments != null) {
 		// commented node - restrict comment list to relevant range
-		n, ok := node.(ast.Node)
-		if !ok {
-			goto unsupported
+		var n, isNode = node.(ast.Node)
+		if (!isNode) {
+			// Migration note: the original goto unsupported is an
+			// early return of the same error.
+			return fmt.Errorf("gecko/printer: unsupported node type %T", node)
 		}
-		beg := n.Pos()
-		end := n.End()
+		var beg = n.Pos()
+		var end = n.End()
 		// if the node has associated documentation,
 		// include that commentgroup in the range
 		// (the comment list is sorted in the order
 		// of the comment appearance in the source code)
-		if doc := getDoc(n); doc != nil {
+		var doc = getDoc(n)
+		if (doc != null) {
 			beg = doc.Pos()
 		}
-		if com := getLastComment(n); com != nil {
-			if e := com.End(); e > end {
+		var com = getLastComment(n)
+		if (com != null) {
+			var e = com.End()
+			if (e > end) {
 				end = e
 			}
 		}
 		// token.Pos values are global offsets, we can
 		// compare them directly
-		i := 0
-		for i < len(comments) && comments[i].End() < beg {
+		var i = 0
+		for (i < len(comments) && comments[i].End() < beg) {
 			i++
 		}
-		j := i
-		for j < len(comments) && comments[j].Pos() < end {
+		var j = i
+		for (j < len(comments) && comments[j].Pos() < end) {
 			j++
 		}
-		if i < j {
+		if (i < j) {
 			p.comments = comments[i:j]
 		}
-	} else if n, ok := node.(*ast.File); ok {
-		// use ast.File comments, if any
-		p.comments = n.Comments
+	} else {
+		var fileNode, isFile = node.(*ast.File)
+		if (isFile) {
+			// use ast.File comments, if any
+			p.comments = fileNode.Comments
+		}
 	}
-
 	// if there are no comments, use node comments
-	p.useNodeComments = p.comments == nil
-
+	p.useNodeComments = p.comments == null
 	// get comments ready for use
 	p.nextComment()
-
 	p.print(pmode(0))
-
 	// format node
-	switch n := node.(type) {
-	case ast.Expr:
-		p.expr(n)
-	case ast.Stmt:
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order, and the original
+	// goto unsupported is an early return of the same error.
+	var exprNode, isExpr = node.(ast.Expr)
+	var stmtNode, isStmt = node.(ast.Stmt)
+	var declNode, isDecl = node.(ast.Decl)
+	var specNode, isSpec = node.(ast.Spec)
+	var stmtList, isStmtList = node.([]ast.Stmt)
+	var declList, isDeclList = node.([]ast.Decl)
+	var fileNode, isFile = node.(*ast.File)
+	if (isExpr) {
+		p.expr(exprNode)
+	} else if (isStmt) {
 		// A labeled statement will un-indent to position the label.
 		// Set p.indent to 1 so we don't get indent "underflow".
-		if _, ok := n.(*ast.LabeledStmt); ok {
+		var _, isLabeled = stmtNode.(*ast.LabeledStmt)
+		if (isLabeled) {
 			p.indent = 1
 		}
-		p.stmt(n, false)
-	case ast.Decl:
-		p.decl(n)
-	case ast.Spec:
-		p.spec(n, 1, false)
-	case []ast.Stmt:
+		p.stmt(stmtNode, false)
+	} else if (isDecl) {
+		p.decl(declNode)
+	} else if (isSpec) {
+		p.spec(specNode, 1, false)
+	} else if (isStmtList) {
 		// A labeled statement will un-indent to position the label.
 		// Set p.indent to 1 so we don't get indent "underflow".
-		for _, s := range n {
-			if _, ok := s.(*ast.LabeledStmt); ok {
+		var stmt: ast.Stmt
+		for (_, stmt = range stmtList) {
+			var _, isLabeled = stmt.(*ast.LabeledStmt)
+			if (isLabeled) {
 				p.indent = 1
 			}
 		}
-		p.stmtList(n, 0, false)
-	case []ast.Decl:
-		p.declList(n)
-	case *ast.File:
-		p.file(n)
-	default:
-		goto unsupported
+		p.stmtList(stmtList, 0, false)
+	} else if (isDeclList) {
+		p.declList(declList)
+	} else if (isFile) {
+		p.file(fileNode)
+	} else {
+		return fmt.Errorf("gecko/printer: unsupported node type %T", node)
 	}
-
 	return p.sourcePosErr
-
-unsupported:
-	return fmt.Errorf("gecko/printer: unsupported node type %T", node)
 }
 
 // ----------------------------------------------------------------------------
@@ -1191,10 +1285,13 @@ unsupported:
 // and vtab characters into newlines and htabs (in case no tabwriter
 // is used). Text bracketed by tabwriter.Escape characters is passed
 // through unchanged.
-type trimmer struct {
-	output io.Writer
-	state  int
-	space  []byte
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported trimmer type, as before the migration.
+
+interface Trimmer {
+	output: io.Writer
+	state: int
+	space: []byte
 }
 
 // trimmer is implemented as a state machine.
@@ -1205,7 +1302,7 @@ const (
 	inText          // inside text
 )
 
-func (p *trimmer) resetSpace() {
+func (p: *Trimmer) resetSpace() {
 	p.state = inSpace
 	p.space = p.space[0:0]
 }
@@ -1218,87 +1315,109 @@ func (p *trimmer) resetSpace() {
 
 var aNewline = []byte("\n")
 
-func (p *trimmer) Write(data []byte) (n int, err error) {
+func (p: *Trimmer) Write(data: []byte): (n: int, err: error) {
 	// invariants:
 	// p.state == inSpace:
 	//	p.space is unwritten
 	// p.state == inEscape, inText:
 	//	data[m:n] is unwritten
-	m := 0
-	var b byte
-	for n, b = range data {
-		if b == '\v' {
+	var m = 0
+	var b: byte
+	for (n, b = range data) {
+		if (b == '\v') {
 			b = '\t' // convert to htab
 		}
-		switch p.state {
-		case inSpace:
-			switch b {
-			case '\t', ' ':
+		switch (p.state) {
+		case inSpace: {
+			switch (b) {
+			case '\t', ' ': {
 				p.space = append(p.space, b)
-			case '\n', '\f':
+			}
+			case '\n', '\f': {
 				p.resetSpace() // discard trailing space
 				_, err = p.output.Write(aNewline)
-			case tabwriter.Escape:
+			}
+			case tabwriter.Escape: {
 				_, err = p.output.Write(p.space)
 				p.state = inEscape
 				m = n + 1 // +1: skip tabwriter.Escape
-			default:
+			}
+			default: {
 				_, err = p.output.Write(p.space)
 				p.state = inText
 				m = n
 			}
-		case inEscape:
-			if b == tabwriter.Escape {
+			}
+		}
+		case inEscape: {
+			if (b == tabwriter.Escape) {
 				_, err = p.output.Write(data[m:n])
 				p.resetSpace()
 			}
-		case inText:
-			switch b {
-			case '\t', ' ':
+		}
+		case inText: {
+			switch (b) {
+			case '\t', ' ': {
 				_, err = p.output.Write(data[m:n])
 				p.resetSpace()
 				p.space = append(p.space, b)
-			case '\n', '\f':
+			}
+			case '\n', '\f': {
 				_, err = p.output.Write(data[m:n])
 				p.resetSpace()
-				if err == nil {
+				if (err == null) {
 					_, err = p.output.Write(aNewline)
 				}
-			case tabwriter.Escape:
+			}
+			case tabwriter.Escape: {
 				_, err = p.output.Write(data[m:n])
 				p.state = inEscape
 				m = n + 1 // +1: skip tabwriter.Escape
 			}
-		default:
+			}
+		}
+		default: {
 			panic("unreachable")
 		}
-		if err != nil {
+		}
+		if (err != null) {
 			return
 		}
 	}
 	n = len(data)
-
-	switch p.state {
-	case inEscape, inText:
+	switch (p.state) {
+	case inEscape, inText: {
 		_, err = p.output.Write(data[m:n])
 		p.resetSpace()
 	}
-
+	}
 	return
 }
+
+export Write
 
 // ----------------------------------------------------------------------------
 // Public interface
 
 // A Mode value is a set of flags (or 0). They control printing.
-type Mode uint
+type Mode (uint)
+
+export Mode
 
 const (
-	RawFormat Mode = 1 << iota // do not use a tabwriter; if set, UseSpaces is ignored
+	RawFormat: Mode = 1 << iota // do not use a tabwriter; if set, UseSpaces is ignored
 	TabIndent                  // use tabs for indentation independent of UseSpaces
 	UseSpaces                  // use spaces instead of tabs for alignment
 	SourcePos                  // emit //line directives to preserve original source positions
 )
+
+export RawFormat
+
+export TabIndent
+
+export UseSpaces
+
+export SourcePos
 
 // The mode below is not included in printer's public API because
 // editing code text is deemed out of scope. Because this mode is
@@ -1313,19 +1432,22 @@ const (
 	// It is currently more convenient and performant for those
 	// packages to apply number normalization during printing,
 	// rather than by modifying the AST in advance.
-	normalizeNumbers Mode = 1 << 30
+	normalizeNumbers: Mode = 1 << 30
 )
 
 // A Config node controls the output of Fprint.
-type Config struct {
-	Mode     Mode // default: 0
-	Tabwidth int  // default: 8
-	Indent   int  // default: 0 (all code is indented at least by this much)
+
+interface Config {
+	Mode: Mode // default: 0
+	Tabwidth: int // default: 8
+	Indent: int // default: 0 (all code is indented at least by this much)
 }
 
+export Config
+
 var printerPool = sync.Pool{
-	New: func() any {
-		return &printer{
+	New: func(): any {
+		return &Printer{
 			// Whitespace sequences are short.
 			wsbuf: make([]whiteSpace, 0, 16),
 			// We start the printer with a 16K output buffer, which is currently
@@ -1335,9 +1457,9 @@ var printerPool = sync.Pool{
 	},
 }
 
-func newPrinter(cfg *Config, fset *token.FileSet, nodeSizes map[ast.Node]int) *printer {
-	p := printerPool.Get().(*printer)
-	*p = printer{
+func newPrinter(cfg: *Config, fset: *token.FileSet, nodeSizes: map[ast.Node]int): *Printer {
+	var p = printerPool.Get().(*Printer)
+	(*p) = Printer{
 		Config:    *cfg,
 		fset:      fset,
 		pos:       token.Position{Line: 1, Column: 1},
@@ -1350,87 +1472,90 @@ func newPrinter(cfg *Config, fset *token.FileSet, nodeSizes map[ast.Node]int) *p
 	return p
 }
 
-func (p *printer) free() {
+func (p: *Printer) free() {
 	// Hard limit on buffer size; see https://github.com/TheKingDevs/gecko/issue/23199.
-	if cap(p.output) > 64<<10 {
+	if (cap(p.output) > 64<<10) {
 		return
 	}
-
 	printerPool.Put(p)
 }
 
 // fprint implements Fprint and takes a nodesSizes map for setting up the printer state.
-func (cfg *Config) fprint(output io.Writer, fset *token.FileSet, node any, nodeSizes map[ast.Node]int) (err error) {
+
+func (cfg: *Config) fprint(output: io.Writer, fset: *token.FileSet, node: any, nodeSizes: map[ast.Node]int): (err: error) {
 	// print node
-	p := newPrinter(cfg, fset, nodeSizes)
+	var p = newPrinter(cfg, fset, nodeSizes)
 	defer p.free()
-	if err = p.printNode(node); err != nil {
+	err = p.printNode(node)
+	if (err != null) {
 		return
 	}
 	// print outstanding comments
 	p.impliedSemi = false // EOF acts like a newline
 	p.flush(token.Position{Offset: infinity, Line: infinity}, token.EOF)
-
 	// output is buffered in p.output now.
 	// fix //go:build and // +build comments if needed.
 	p.fixGoBuildLines()
-
 	// redirect output through a trimmer to eliminate trailing whitespace
 	// (Input to a tabwriter must be untrimmed since trailing tabs provide
 	// formatting information. The tabwriter could provide trimming
 	// functionality but no tabwriter is used when RawFormat is set.)
-	output = &trimmer{output: output}
-
+	output = &Trimmer{output: output}
 	// redirect output through a tabwriter if necessary
-	if cfg.Mode&RawFormat == 0 {
-		minwidth := cfg.Tabwidth
-
-		padchar := byte('\t')
-		if cfg.Mode&UseSpaces != 0 {
+	if (cfg.Mode&RawFormat == 0) {
+		var minwidth = cfg.Tabwidth
+		var padchar = byte('\t')
+		if (cfg.Mode&UseSpaces != 0) {
 			padchar = ' '
 		}
-
-		twmode := tabwriter.DiscardEmptyColumns
-		if cfg.Mode&TabIndent != 0 {
+		var twmode = tabwriter.DiscardEmptyColumns
+		if (cfg.Mode&TabIndent != 0) {
 			minwidth = 0
 			twmode |= tabwriter.TabIndent
 		}
-
 		output = tabwriter.NewWriter(output, minwidth, cfg.Tabwidth, 1, padchar, twmode)
 	}
-
 	// write printer result via tabwriter/trimmer to output
-	if _, err = output.Write(p.output); err != nil {
+	_, err = output.Write(p.output)
+	if (err != null) {
 		return
 	}
-
 	// flush tabwriter, if any
-	if tw, _ := output.(*tabwriter.Writer); tw != nil {
+	var tw, _ = output.(*tabwriter.Writer)
+	if (tw != null) {
 		err = tw.Flush()
 	}
-
 	return
 }
 
 // A CommentedNode bundles an AST node and corresponding comments.
 // It may be provided as argument to any of the [Fprint] functions.
-type CommentedNode struct {
-	Node     any // *ast.File, or ast.Expr, ast.Decl, ast.Spec, or ast.Stmt
-	Comments []*ast.CommentGroup
+
+interface CommentedNode {
+	Node: any // *ast.File, or ast.Expr, ast.Decl, ast.Spec, or ast.Stmt
+	Comments: []*ast.CommentGroup
 }
+
+export CommentedNode
 
 // Fprint "pretty-prints" an AST node to output for a given configuration cfg.
 // Position information is interpreted relative to the file set fset.
 // The node type must be *[ast.File], *[CommentedNode], [][ast.Decl], [][ast.Stmt],
 // or assignment-compatible to [ast.Expr], [ast.Decl], [ast.Spec], or [ast.Stmt].
-func (cfg *Config) Fprint(output io.Writer, fset *token.FileSet, node any) error {
+
+func (cfg: *Config) Fprint(output: io.Writer, fset: *token.FileSet, node: any): error {
 	return cfg.fprint(output, fset, node, make(map[ast.Node]int))
 }
+
+export Fprint
 
 // Fprint "pretty-prints" an AST node to output.
 // It calls [Config.Fprint] with default settings.
 // Note that gkfmt uses tabs for indentation but spaces for alignment;
 // use format.Node (package gecko/format) for output that matches gkfmt.
-func Fprint(output io.Writer, fset *token.FileSet, node any) error {
+
+func Fprint(output: io.Writer, fset: *token.FileSet, node: any): error {
 	return (&Config{Tabwidth: 8}).Fprint(output, fset, node)
 }
+
+export Fprint
