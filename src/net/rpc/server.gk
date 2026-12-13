@@ -4,83 +4,132 @@
 
 package rpc
 
-import (
-	"bufio"
-	"encoding/gob"
-	"errors"
-	"gecko/token"
-	"io"
-	"log"
-	"net"
-	"net/http"
-	"reflect"
-	"strings"
-	"sync"
-)
+import bufio from "bufio"
+import gob from "encoding/gob"
+import errors from "errors"
+import token from "go/token" // renamed in the src tree
+import io from "io"
+import log from "log"
+import net from "net"
+import http from "net/http"
+import reflect from "reflect"
+import strings from "strings"
+import sync from "sync"
 
 const (
 	// Defaults used by HandleHTTP
-	DefaultRPCPath   = "/_goRPC_"
+	DefaultRPCPath = "/_goRPC_"
 	DefaultDebugPath = "/debug/rpc"
 )
+
+export DefaultRPCPath
+
+export DefaultDebugPath
 
 // Precompute the reflect type for error.
 var typeOfError = reflect.TypeFor[error]()
 
-type methodType struct {
-	sync.Mutex // protects counters
-	method     reflect.Method
-	ArgType    reflect.Type
-	ReplyType  reflect.Type
-	numCalls   uint
+// Migration note: shape names are PascalCase; they lower to the
+// unexported methodType, service and gobServerCodec types, as
+// before the migration. Embedding has no native Gecko spelling, so
+// the embedded sync.Mutex in MethodType is an explicit mu field and
+// its Lock and Unlock methods are forwarded below.
+
+interface MethodType {
+	mu: sync.Mutex // protects counters
+	method: reflect.Method
+	ArgType: reflect.Type
+	ReplyType: reflect.Type
+	numCalls: uint
 }
 
-type service struct {
-	name   string                 // name of service
-	rcvr   reflect.Value          // receiver of methods for the service
-	typ    reflect.Type           // type of the receiver
-	method map[string]*methodType // registered methods
+// Lock forwards the embedded sync.Mutex Lock.
+
+export Lock
+
+func (m: *MethodType) Lock() {
+	m.mu.Lock()
+}
+
+// Unlock forwards the embedded sync.Mutex Unlock.
+
+export Unlock
+
+func (m: *MethodType) Unlock() {
+	m.mu.Unlock()
+}
+
+interface Service {
+	name: string                 // name of service
+	rcvr: reflect.Value          // receiver of methods for the service
+	typ: reflect.Type            // type of the receiver
+	method: map[string]*MethodType // registered methods
 }
 
 // Request is a header written before every RPC call. It is used internally
 // but documented here as an aid to debugging, such as when analyzing
 // network traffic.
-type Request struct {
-	ServiceMethod string   // format: "Service.Method"
-	Seq           uint64   // sequence number chosen by client
-	next          *Request // for free list in Server
+
+interface Request {
+	ServiceMethod: string // format: "Service.Method"
+	Seq: uint64           // sequence number chosen by client
+	next: *Request        // for free list in Server
 }
+
+export Request
+
+export ServiceMethod
+
+export Seq
 
 // Response is a header written before every RPC return. It is used internally
 // but documented here as an aid to debugging, such as when analyzing
 // network traffic.
-type Response struct {
-	ServiceMethod string    // echoes that of the Request
-	Seq           uint64    // echoes that of the request
-	Error         string    // error, if any.
-	next          *Response // for free list in Server
+
+interface Response {
+	ServiceMethod: string // echoes that of the Request
+	Seq: uint64           // echoes that of the request
+	Error: string         // error, if any.
+	next: *Response       // for free list in Server
 }
+
+export Response
+
+export ServiceMethod
+
+export Seq
+
+export Error
 
 // Server represents an RPC Server.
-type Server struct {
-	serviceMap sync.Map   // map[string]*service
-	reqLock    sync.Mutex // protects freeReq
-	freeReq    *Request
-	respLock   sync.Mutex // protects freeResp
-	freeResp   *Response
+
+interface Server {
+	serviceMap: sync.Map // map[string]*service
+	reqLock: sync.Mutex  // protects freeReq
+	freeReq: *Request
+	respLock: sync.Mutex // protects freeResp
+	freeResp: *Response
 }
 
+export Server
+
 // NewServer returns a new [Server].
-func NewServer() *Server {
+
+export NewServer
+
+func NewServer(): *Server {
 	return &Server{}
 }
 
 // DefaultServer is the default instance of [*Server].
 var DefaultServer = NewServer()
 
+export DefaultServer
+
 // isExportedOrBuiltinType reports whether t is an exported or builtin type
-func isExportedOrBuiltinType(t reflect.Type) bool {
-	for t.Kind() == reflect.Pointer {
+
+func isExportedOrBuiltinType(t: reflect.Type): boolean {
+	for (; t.Kind() == reflect.Pointer;) {
 		t = t.Elem()
 	}
 	// PkgPath will be non-empty even for an exported type,
@@ -99,13 +148,19 @@ func isExportedOrBuiltinType(t reflect.Type) bool {
 // no suitable methods. It also logs the error using package log.
 // The client accesses each method using a string of the form "Type.Method",
 // where Type is the receiver's concrete type.
-func (server *Server) Register(rcvr any) error {
+
+export Register
+
+func (server: *Server) Register(rcvr: any): error {
 	return server.register(rcvr, "", false)
 }
 
 // RegisterName is like [Register] but uses the provided name for the type
 // instead of the receiver's concrete type.
-func (server *Server) RegisterName(name string, rcvr any) error {
+
+export RegisterName
+
+func (server: *Server) RegisterName(name: string, rcvr: any): error {
 	return server.register(rcvr, name, true)
 }
 
@@ -113,35 +168,32 @@ func (server *Server) RegisterName(name string, rcvr any) error {
 // To debug registration, recompile the package with this set to true.
 const logRegisterError = false
 
-func (server *Server) register(rcvr any, name string, useName bool) error {
-	s := new(service)
+func (server: *Server) register(rcvr: any, name: string, useName: boolean): error {
+	var s = new(Service)
 	s.typ = reflect.TypeOf(rcvr)
 	s.rcvr = reflect.ValueOf(rcvr)
-	sname := name
-	if !useName {
+	var sname = name
+	if (!useName) {
 		sname = reflect.Indirect(s.rcvr).Type().Name()
 	}
-	if sname == "" {
-		s := "rpc.Register: no service name for type " + s.typ.String()
+	if (sname == "") {
+		var s = "rpc.Register: no service name for type " + s.typ.String()
 		log.Print(s)
 		return errors.New(s)
 	}
-	if !useName && !token.IsExported(sname) {
-		s := "rpc.Register: type " + sname + " is not exported"
+	if (!useName && !token.IsExported(sname)) {
+		var s = "rpc.Register: type " + sname + " is not exported"
 		log.Print(s)
 		return errors.New(s)
 	}
 	s.name = sname
-
 	// Install the methods
 	s.method = suitableMethods(s.typ, logRegisterError)
-
-	if len(s.method) == 0 {
-		str := ""
-
+	if (len(s.method) == 0) {
+		var str = ""
 		// To help the user, see if a pointer receiver would work.
-		method := suitableMethods(reflect.PointerTo(s.typ), false)
-		if len(method) != 0 {
+		var method = suitableMethods(reflect.PointerTo(s.typ), false)
+		if (len(method) != 0) {
 			str = "rpc.Register: type " + sname + " has no exported methods of suitable type (hint: pass a pointer to value of that type)"
 		} else {
 			str = "rpc.Register: type " + sname + " has no exported methods of suitable type"
@@ -149,143 +201,163 @@ func (server *Server) register(rcvr any, name string, useName bool) error {
 		log.Print(str)
 		return errors.New(str)
 	}
-
-	if _, dup := server.serviceMap.LoadOrStore(sname, s); dup {
+	var _, dup = server.serviceMap.LoadOrStore(sname, s)
+	if (dup) {
 		return errors.New("rpc: service already defined: " + sname)
 	}
-	return nil
+	return null
 }
 
 // suitableMethods returns suitable Rpc methods of typ. It will log
 // errors if logErr is true.
-func suitableMethods(typ reflect.Type, logErr bool) map[string]*methodType {
-	methods := make(map[string]*methodType)
-	for m := 0; m < typ.NumMethod(); m++ {
-		method := typ.Method(m)
-		mtype := method.Type
-		mname := method.Name
+
+func suitableMethods(typ: reflect.Type, logErr: boolean): map[string]*MethodType {
+	var methods = make(map[string]*MethodType)
+	var m: int
+	for (m = 0; m < typ.NumMethod(); m++) {
+		var method = typ.Method(m)
+		var mtype = method.Type
+		var mname = method.Name
 		// Method must be exported.
-		if !method.IsExported() {
+		if (!method.IsExported()) {
 			continue
 		}
 		// Method needs three ins: receiver, *args, *reply.
-		if mtype.NumIn() != 3 {
-			if logErr {
+		if (mtype.NumIn() != 3) {
+			if (logErr) {
 				log.Printf("rpc.Register: method %q has %d input parameters; needs exactly three\n", mname, mtype.NumIn())
 			}
 			continue
 		}
 		// First arg need not be a pointer.
-		argType := mtype.In(1)
-		if !isExportedOrBuiltinType(argType) {
-			if logErr {
+		var argType = mtype.In(1)
+		if (!isExportedOrBuiltinType(argType)) {
+			if (logErr) {
 				log.Printf("rpc.Register: argument type of method %q is not exported: %q\n", mname, argType)
 			}
 			continue
 		}
 		// Second arg must be a pointer.
-		replyType := mtype.In(2)
-		if replyType.Kind() != reflect.Pointer {
-			if logErr {
+		var replyType = mtype.In(2)
+		if (replyType.Kind() != reflect.Pointer) {
+			if (logErr) {
 				log.Printf("rpc.Register: reply type of method %q is not a pointer: %q\n", mname, replyType)
 			}
 			continue
 		}
 		// Reply type must be exported.
-		if !isExportedOrBuiltinType(replyType) {
-			if logErr {
+		if (!isExportedOrBuiltinType(replyType)) {
+			if (logErr) {
 				log.Printf("rpc.Register: reply type of method %q is not exported: %q\n", mname, replyType)
 			}
 			continue
 		}
 		// Method needs one out.
-		if mtype.NumOut() != 1 {
-			if logErr {
+		if (mtype.NumOut() != 1) {
+			if (logErr) {
 				log.Printf("rpc.Register: method %q has %d output parameters; needs exactly one\n", mname, mtype.NumOut())
 			}
 			continue
 		}
 		// The return type of the method must be error.
-		if returnType := mtype.Out(0); returnType != typeOfError {
-			if logErr {
+		var returnType = mtype.Out(0)
+		if (returnType != typeOfError) {
+			if (logErr) {
 				log.Printf("rpc.Register: return type of method %q is %q, must be error\n", mname, returnType)
 			}
 			continue
 		}
-		methods[mname] = &methodType{method: method, ArgType: argType, ReplyType: replyType}
+		methods[mname] = &MethodType{method: method, ArgType: argType, ReplyType: replyType}
 	}
 	return methods
+}
+
+// Migration note: struct{} has no native Gecko spelling, so the
+// placeholder value below is this empty shape, lowering to the
+// unexported invalidRequestValue type; it is only ever sent as the
+// reply placeholder described below.
+
+interface InvalidRequestValue {
 }
 
 // A value sent as a placeholder for the server's response value when the server
 // receives an invalid request. It is never decoded by the client since the Response
 // contains an error when it is used.
-var invalidRequest = struct{}{}
+var invalidRequest = InvalidRequestValue{}
 
-func (server *Server) sendResponse(sending *sync.Mutex, req *Request, reply any, codec ServerCodec, errmsg string) {
-	resp := server.getResponse()
+func (server: *Server) sendResponse(sending: *sync.Mutex, req: *Request, reply: any, codec: ServerCodec, errmsg: string) {
+	var resp = server.getResponse()
 	// Encode the response header
 	resp.ServiceMethod = req.ServiceMethod
-	if errmsg != "" {
+	if (errmsg != "") {
 		resp.Error = errmsg
 		reply = invalidRequest
 	}
 	resp.Seq = req.Seq
 	sending.Lock()
-	err := codec.WriteResponse(resp, reply)
-	if debugLog && err != nil {
+	var err = codec.WriteResponse(resp, reply)
+	if (debugLog && err != null) {
 		log.Println("rpc: writing response:", err)
 	}
 	sending.Unlock()
 	server.freeResponse(resp)
 }
 
-func (m *methodType) NumCalls() (n uint) {
+export NumCalls
+
+func (m: *MethodType) NumCalls(): (n: uint) {
 	m.Lock()
 	n = m.numCalls
 	m.Unlock()
 	return n
 }
 
-func (s *service) call(server *Server, sending *sync.Mutex, wg *sync.WaitGroup, mtype *methodType, req *Request, argv, replyv reflect.Value, codec ServerCodec) {
-	if wg != nil {
+func (s: *Service) call(server: *Server, sending: *sync.Mutex, wg: *sync.WaitGroup, mtype: *MethodType, req: *Request, argv: reflect.Value, replyv: reflect.Value, codec: ServerCodec) {
+	if (wg != null) {
 		defer wg.Done()
 	}
 	mtype.Lock()
 	mtype.numCalls++
 	mtype.Unlock()
-	function := mtype.method.Func
+	var function = mtype.method.Func
 	// Invoke the method, providing a new value for the reply.
-	returnValues := function.Call([]reflect.Value{s.rcvr, argv, replyv})
+	var returnValues = function.Call([]reflect.Value{s.rcvr, argv, replyv})
 	// The return value for the method is an error.
-	errInter := returnValues[0].Interface()
-	errmsg := ""
-	if errInter != nil {
+	var errInter = returnValues[0].Interface()
+	var errmsg = ""
+	if (errInter != null) {
 		errmsg = errInter.(error).Error()
 	}
 	server.sendResponse(sending, req, replyv.Interface(), codec, errmsg)
 	server.freeRequest(req)
 }
 
-type gobServerCodec struct {
-	rwc    io.ReadWriteCloser
-	dec    *gob.Decoder
-	enc    *gob.Encoder
-	encBuf *bufio.Writer
-	closed bool
+interface GobServerCodec {
+	rwc: io.ReadWriteCloser
+	dec: *gob.Decoder
+	enc: *gob.Encoder
+	encBuf: *bufio.Writer
+	closed: boolean
 }
 
-func (c *gobServerCodec) ReadRequestHeader(r *Request) error {
+export ReadRequestHeader
+
+func (c: *GobServerCodec) ReadRequestHeader(r: *Request): error {
 	return c.dec.Decode(r)
 }
 
-func (c *gobServerCodec) ReadRequestBody(body any) error {
+export ReadRequestBody
+
+func (c: *GobServerCodec) ReadRequestBody(body: any): error {
 	return c.dec.Decode(body)
 }
 
-func (c *gobServerCodec) WriteResponse(r *Response, body any) (err error) {
-	if err = c.enc.Encode(r); err != nil {
-		if c.encBuf.Flush() == nil {
+export WriteResponse
+
+func (c: *GobServerCodec) WriteResponse(r: *Response, body: any): (err: error) {
+	err = c.enc.Encode(r)
+	if (err != null) {
+		if (c.encBuf.Flush() == null) {
 			// Gob couldn't encode the header. Should not happen, so if it does,
 			// shut down the connection to signal that the connection is broken.
 			log.Println("rpc: gob error encoding response:", err)
@@ -293,8 +365,9 @@ func (c *gobServerCodec) WriteResponse(r *Response, body any) (err error) {
 		}
 		return
 	}
-	if err = c.enc.Encode(body); err != nil {
-		if c.encBuf.Flush() == nil {
+	err = c.enc.Encode(body)
+	if (err != null) {
+		if (c.encBuf.Flush() == null) {
 			// Was a gob problem encoding the body but the header has been written.
 			// Shut down the connection to signal that the connection is broken.
 			log.Println("rpc: gob error encoding body:", err)
@@ -305,10 +378,12 @@ func (c *gobServerCodec) WriteResponse(r *Response, body any) (err error) {
 	return c.encBuf.Flush()
 }
 
-func (c *gobServerCodec) Close() error {
-	if c.closed {
+export Close
+
+func (c: *GobServerCodec) Close(): error {
+	if (c.closed) {
 		// Only call c.rwc.Close once; otherwise the semantics are undefined.
-		return nil
+		return null
 	}
 	c.closed = true
 	return c.rwc.Close()
@@ -320,12 +395,15 @@ func (c *gobServerCodec) Close() error {
 // ServeConn uses the gob wire format (see package gob) on the
 // connection. To use an alternate codec, use [ServeCodec].
 // See [NewClient]'s comment for information about concurrent access.
-func (server *Server) ServeConn(conn io.ReadWriteCloser) {
-	buf := bufio.NewWriter(conn)
-	srv := &gobServerCodec{
-		rwc:    conn,
-		dec:    gob.NewDecoder(conn),
-		enc:    gob.NewEncoder(buf),
+
+export ServeConn
+
+func (server: *Server) ServeConn(conn: io.ReadWriteCloser) {
+	var buf = bufio.NewWriter(conn)
+	var srv = &GobServerCodec{
+		rwc: conn,
+		dec: gob.NewDecoder(conn),
+		enc: gob.NewEncoder(buf),
 		encBuf: buf,
 	}
 	server.ServeCodec(srv)
@@ -333,20 +411,23 @@ func (server *Server) ServeConn(conn io.ReadWriteCloser) {
 
 // ServeCodec is like [ServeConn] but uses the specified codec to
 // decode requests and encode responses.
-func (server *Server) ServeCodec(codec ServerCodec) {
-	sending := new(sync.Mutex)
-	wg := new(sync.WaitGroup)
-	for {
-		service, mtype, req, argv, replyv, keepReading, err := server.readRequest(codec)
-		if err != nil {
-			if debugLog && err != io.EOF {
+
+export ServeCodec
+
+func (server: *Server) ServeCodec(codec: ServerCodec) {
+	var sending = new(sync.Mutex)
+	var wg = new(sync.WaitGroup)
+	for () {
+		var service, mtype, req, argv, replyv, keepReading, err = server.readRequest(codec)
+		if (err != null) {
+			if (debugLog && err != io.EOF) {
 				log.Println("rpc:", err)
 			}
-			if !keepReading {
+			if (!keepReading) {
 				break
 			}
 			// send a response if we actually managed to read a header.
-			if req != nil {
+			if (req != null) {
 				server.sendResponse(sending, req, invalidRequest, codec, err.Error())
 				server.freeRequest(req)
 			}
@@ -363,136 +444,136 @@ func (server *Server) ServeCodec(codec ServerCodec) {
 
 // ServeRequest is like [ServeCodec] but synchronously serves a single request.
 // It does not close the codec upon completion.
-func (server *Server) ServeRequest(codec ServerCodec) error {
-	sending := new(sync.Mutex)
-	service, mtype, req, argv, replyv, keepReading, err := server.readRequest(codec)
-	if err != nil {
-		if !keepReading {
+
+export ServeRequest
+
+func (server: *Server) ServeRequest(codec: ServerCodec): error {
+	var sending = new(sync.Mutex)
+	var service, mtype, req, argv, replyv, keepReading, err = server.readRequest(codec)
+	if (err != null) {
+		if (!keepReading) {
 			return err
 		}
 		// send a response if we actually managed to read a header.
-		if req != nil {
+		if (req != null) {
 			server.sendResponse(sending, req, invalidRequest, codec, err.Error())
 			server.freeRequest(req)
 		}
 		return err
 	}
-	service.call(server, sending, nil, mtype, req, argv, replyv, codec)
-	return nil
+	service.call(server, sending, null, mtype, req, argv, replyv, codec)
+	return null
 }
 
-func (server *Server) getRequest() *Request {
+func (server: *Server) getRequest(): *Request {
 	server.reqLock.Lock()
-	req := server.freeReq
-	if req == nil {
+	var req = server.freeReq
+	if (req == null) {
 		req = new(Request)
 	} else {
 		server.freeReq = req.next
-		*req = Request{}
+		(*req) = Request{}
 	}
 	server.reqLock.Unlock()
 	return req
 }
 
-func (server *Server) freeRequest(req *Request) {
+func (server: *Server) freeRequest(req: *Request) {
 	server.reqLock.Lock()
 	req.next = server.freeReq
 	server.freeReq = req
 	server.reqLock.Unlock()
 }
 
-func (server *Server) getResponse() *Response {
+func (server: *Server) getResponse(): *Response {
 	server.respLock.Lock()
-	resp := server.freeResp
-	if resp == nil {
+	var resp = server.freeResp
+	if (resp == null) {
 		resp = new(Response)
 	} else {
 		server.freeResp = resp.next
-		*resp = Response{}
+		(*resp) = Response{}
 	}
 	server.respLock.Unlock()
 	return resp
 }
 
-func (server *Server) freeResponse(resp *Response) {
+func (server: *Server) freeResponse(resp: *Response) {
 	server.respLock.Lock()
 	resp.next = server.freeResp
 	server.freeResp = resp
 	server.respLock.Unlock()
 }
 
-func (server *Server) readRequest(codec ServerCodec) (service *service, mtype *methodType, req *Request, argv, replyv reflect.Value, keepReading bool, err error) {
+func (server: *Server) readRequest(codec: ServerCodec): (service: *Service, mtype: *MethodType, req: *Request, argv: reflect.Value, replyv: reflect.Value, keepReading: boolean, err: error) {
 	service, mtype, req, keepReading, err = server.readRequestHeader(codec)
-	if err != nil {
-		if !keepReading {
+	if (err != null) {
+		if (!keepReading) {
 			return
 		}
 		// discard body
-		codec.ReadRequestBody(nil)
+		codec.ReadRequestBody(null)
 		return
 	}
-
 	// Decode the argument value.
-	argIsValue := false // if true, need to indirect before calling.
-	if mtype.ArgType.Kind() == reflect.Pointer {
+	var argIsValue = false // if true, need to indirect before calling.
+	if (mtype.ArgType.Kind() == reflect.Pointer) {
 		argv = reflect.New(mtype.ArgType.Elem())
 	} else {
 		argv = reflect.New(mtype.ArgType)
 		argIsValue = true
 	}
 	// argv guaranteed to be a pointer now.
-	if err = codec.ReadRequestBody(argv.Interface()); err != nil {
+	err = codec.ReadRequestBody(argv.Interface())
+	if (err != null) {
 		return
 	}
-	if argIsValue {
+	if (argIsValue) {
 		argv = argv.Elem()
 	}
-
 	replyv = reflect.New(mtype.ReplyType.Elem())
-
-	switch mtype.ReplyType.Elem().Kind() {
-	case reflect.Map:
+	switch (mtype.ReplyType.Elem().Kind()) {
+	case reflect.Map: {
 		replyv.Elem().Set(reflect.MakeMap(mtype.ReplyType.Elem()))
-	case reflect.Slice:
+	}
+	case reflect.Slice: {
 		replyv.Elem().Set(reflect.MakeSlice(mtype.ReplyType.Elem(), 0, 0))
+	}
 	}
 	return
 }
 
-func (server *Server) readRequestHeader(codec ServerCodec) (svc *service, mtype *methodType, req *Request, keepReading bool, err error) {
+func (server: *Server) readRequestHeader(codec: ServerCodec): (svc: *Service, mtype: *MethodType, req: *Request, keepReading: boolean, err: error) {
 	// Grab the request header.
 	req = server.getRequest()
 	err = codec.ReadRequestHeader(req)
-	if err != nil {
-		req = nil
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
+	if (err != null) {
+		req = null
+		if (err == io.EOF || err == io.ErrUnexpectedEOF) {
 			return
 		}
 		err = errors.New("rpc: server cannot decode request: " + err.Error())
 		return
 	}
-
 	// We read the header successfully. If we see an error now,
 	// we can still recover and move on to the next request.
 	keepReading = true
-
-	dot := strings.LastIndex(req.ServiceMethod, ".")
-	if dot < 0 {
+	var dot = strings.LastIndex(req.ServiceMethod, ".")
+	if (dot < 0) {
 		err = errors.New("rpc: service/method request ill-formed: " + req.ServiceMethod)
 		return
 	}
-	serviceName := req.ServiceMethod[:dot]
-	methodName := req.ServiceMethod[dot+1:]
-
+	var serviceName = req.ServiceMethod[:dot]
+	var methodName = req.ServiceMethod[dot + 1:]
 	// Look up the request.
-	svci, ok := server.serviceMap.Load(serviceName)
-	if !ok {
+	var svci, ok = server.serviceMap.Load(serviceName)
+	if (!ok) {
 		err = errors.New("rpc: can't find service " + req.ServiceMethod)
 		return
 	}
-	svc = svci.(*service)
+	svc = svci.(*Service)
 	mtype = svc.method[methodName]
-	if mtype == nil {
+	if (mtype == null) {
 		err = errors.New("rpc: can't find method " + req.ServiceMethod)
 	}
 	return
@@ -502,10 +583,13 @@ func (server *Server) readRequestHeader(codec ServerCodec) (svc *service, mtype 
 // for each incoming connection. Accept blocks until the listener
 // returns a non-nil error. The caller typically invokes Accept in a
 // go statement.
-func (server *Server) Accept(lis net.Listener) {
-	for {
-		conn, err := lis.Accept()
-		if err != nil {
+
+export Accept
+
+func (server: *Server) Accept(lis: net.Listener) {
+	for () {
+		var conn, err = lis.Accept()
+		if (err != null) {
 			log.Print("rpc.Serve: accept:", err.Error())
 			return
 		}
@@ -514,11 +598,19 @@ func (server *Server) Accept(lis net.Listener) {
 }
 
 // Register publishes the receiver's methods in the [DefaultServer].
-func Register(rcvr any) error { return DefaultServer.Register(rcvr) }
+
+export Register
+
+func Register(rcvr: any): error {
+	return DefaultServer.Register(rcvr)
+}
 
 // RegisterName is like [Register] but uses the provided name for the type
 // instead of the receiver's concrete type.
-func RegisterName(name string, rcvr any) error {
+
+export RegisterName
+
+func RegisterName(name: string, rcvr: any): error {
 	return DefaultServer.RegisterName(name, rcvr)
 }
 
@@ -531,13 +623,23 @@ func RegisterName(name string, rcvr any) error {
 // argument to force the body of the request to be read and discarded.
 // See [NewClient]'s comment for information about concurrent access.
 type ServerCodec interface {
-	ReadRequestHeader(*Request) error
-	ReadRequestBody(any) error
-	WriteResponse(*Response, any) error
+	ReadRequestHeader(r: *Request): error
+	ReadRequestBody(body: any): error
+	WriteResponse(r: *Response, body: any): error
 
 	// Close can be called multiple times and must be idempotent.
-	Close() error
+	Close(): error
 }
+
+export ServerCodec
+
+export ReadRequestHeader
+
+export ReadRequestBody
+
+export WriteResponse
+
+export Close
 
 // ServeConn runs the [DefaultServer] on a single connection.
 // ServeConn blocks, serving the connection until the client hangs up.
@@ -545,58 +647,81 @@ type ServerCodec interface {
 // ServeConn uses the gob wire format (see package gob) on the
 // connection. To use an alternate codec, use [ServeCodec].
 // See [NewClient]'s comment for information about concurrent access.
-func ServeConn(conn io.ReadWriteCloser) {
+
+export ServeConn
+
+func ServeConn(conn: io.ReadWriteCloser) {
 	DefaultServer.ServeConn(conn)
 }
 
 // ServeCodec is like [ServeConn] but uses the specified codec to
 // decode requests and encode responses.
-func ServeCodec(codec ServerCodec) {
+
+export ServeCodec
+
+func ServeCodec(codec: ServerCodec) {
 	DefaultServer.ServeCodec(codec)
 }
 
 // ServeRequest is like [ServeCodec] but synchronously serves a single request.
 // It does not close the codec upon completion.
-func ServeRequest(codec ServerCodec) error {
+
+export ServeRequest
+
+func ServeRequest(codec: ServerCodec): error {
 	return DefaultServer.ServeRequest(codec)
 }
 
 // Accept accepts connections on the listener and serves requests
 // to [DefaultServer] for each incoming connection.
 // Accept blocks; the caller typically invokes it in a go statement.
-func Accept(lis net.Listener) { DefaultServer.Accept(lis) }
+
+export Accept
+
+func Accept(lis: net.Listener) {
+	DefaultServer.Accept(lis)
+}
 
 // Can connect to RPC service using HTTP CONNECT to rpcPath.
 var connected = "200 Connected to Gecko RPC"
 
 // ServeHTTP implements an [http.Handler] that answers RPC requests.
-func (server *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if req.Method != "CONNECT" {
+
+export ServeHTTP
+
+func (server: *Server) ServeHTTP(w: http.ResponseWriter, req: *http.Request) {
+	if (req.Method != "CONNECT") {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		io.WriteString(w, "405 must CONNECT\n")
 		return
 	}
-	conn, _, err := w.(http.Hijacker).Hijack()
-	if err != nil {
+	var conn, _, err = w.(http.Hijacker).Hijack()
+	if (err != null) {
 		log.Print("rpc hijacking ", req.RemoteAddr, ": ", err.Error())
 		return
 	}
-	io.WriteString(conn, "HTTP/1.0 "+connected+"\n\n")
+	io.WriteString(conn, "HTTP/1.0 " + connected + "\n\n")
 	server.ServeConn(conn)
 }
 
 // HandleHTTP registers an HTTP handler for RPC messages on rpcPath,
 // and a debugging handler on debugPath.
 // It is still necessary to invoke [http.Serve](), typically in a go statement.
-func (server *Server) HandleHTTP(rpcPath, debugPath string) {
+
+export HandleHTTP
+
+func (server: *Server) HandleHTTP(rpcPath: string, debugPath: string) {
 	http.Handle(rpcPath, server)
-	http.Handle(debugPath, debugHTTP{server})
+	http.Handle(debugPath, DebugHTTP{server})
 }
 
 // HandleHTTP registers an HTTP handler for RPC messages to [DefaultServer]
 // on [DefaultRPCPath] and a debugging handler on [DefaultDebugPath].
 // It is still necessary to invoke [http.Serve](), typically in a go statement.
+
+export HandleHTTP
+
 func HandleHTTP() {
 	DefaultServer.HandleHTTP(DefaultRPCPath, DefaultDebugPath)
 }

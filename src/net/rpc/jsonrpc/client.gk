@@ -5,120 +5,195 @@
 // Package jsonrpc implements a JSON-RPC 1.0 ClientCodec and ServerCodec
 // for the rpc package.
 // For JSON-RPC 2.0 support, see https://godoc.org/?q=json-rpc+2.0
+//
+// # Security Considerations
+//
+// This package is not hardened against adversarial peers and is
+// out of scope for the [Gecko Security Policy].
+//
+// [Gecko Security Policy]: https://github.com/TheKingDevs/gecko/security/policy
 package jsonrpc
 
-import (
-	"encoding/json"
-	"fmt"
-	"io"
-	"net"
-	"net/rpc"
-	"sync"
-)
+import json from "encoding/json"
+import fmt from "fmt"
+import io from "io"
+import net from "net"
+import rpc from "net/rpc"
+import reflect from "reflect"
+import sync from "sync"
 
-type clientCodec struct {
-	dec *json.Decoder // for reading JSON values
-	enc *json.Encoder // for writing JSON values
-	c   io.Closer
+// Migration note: shape names are PascalCase; they lower to the
+// unexported clientCodec, clientRequest and clientResponse types,
+// as before the migration. Struct tags have no native Gecko
+// spelling, so the json tags on ClientRequest and ClientResponse
+// are carried by the reflect.StructOf twin types below; encoding
+// and decoding go through those twins, so the JSON wire format is
+// unchanged.
+
+interface ClientCodec {
+	dec: *json.Decoder // for reading JSON values
+	enc: *json.Encoder // for writing JSON values
+	c: io.Closer
 
 	// temporary work space
-	req  clientRequest
-	resp clientResponse
+	req: ClientRequest
+	resp: ClientResponse
 
 	// JSON-RPC responses include the request id but not the request method.
 	// Package rpc expects both.
 	// We save the request method in pending when sending a request
 	// and then look it up by request ID when filling out the rpc Response.
-	mutex   sync.Mutex        // protects pending
-	pending map[uint64]string // map request id to method name
+	mutex: sync.Mutex        // protects pending
+	pending: map[uint64]string // map request id to method name
 }
 
 // NewClientCodec returns a new [rpc.ClientCodec] using JSON-RPC on conn.
-func NewClientCodec(conn io.ReadWriteCloser) rpc.ClientCodec {
-	return &clientCodec{
-		dec:     json.NewDecoder(conn),
-		enc:     json.NewEncoder(conn),
-		c:       conn,
+
+export NewClientCodec
+
+func NewClientCodec(conn: io.ReadWriteCloser): rpc.ClientCodec {
+	return &ClientCodec{
+		dec: json.NewDecoder(conn),
+		enc: json.NewEncoder(conn),
+		c: conn,
 		pending: make(map[uint64]string),
 	}
 }
 
-type clientRequest struct {
-	Method string `json:"method"`
-	Params [1]any `json:"params"`
-	Id     uint64 `json:"id"`
+interface ClientRequest {
+	Method: string
+	Params: [1]any
+	Id: uint64
 }
 
-func (c *clientCodec) WriteRequest(r *rpc.Request, param any) error {
+// Migration note: clientRequestTaggedType is the tagged twin of
+// ClientRequest described above. Its fields have the same names,
+// order and types as the shape, plus the original json struct
+// tags, which encoding/json reads through reflect.
+
+var clientRequestTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Method", Type: reflect.TypeOf(""), Tag: "json:\"method\""},
+	{Name: "Params", Type: reflect.ArrayOf(1, reflect.TypeFor[any]()), Tag: "json:\"params\""},
+	{Name: "Id", Type: reflect.TypeOf(uint64(0)), Tag: "json:\"id\""},
+})
+
+func clientRequestValue(req: ClientRequest): reflect.Value {
+	var v = reflect.New(clientRequestTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(req.Method))
+	v.Field(1).Set(reflect.ValueOf(req.Params))
+	v.Field(2).Set(reflect.ValueOf(req.Id))
+	return v
+}
+
+export WriteRequest
+
+func (c: *ClientCodec) WriteRequest(r: *rpc.Request, param: any): error {
 	c.mutex.Lock()
 	c.pending[r.Seq] = r.ServiceMethod
 	c.mutex.Unlock()
 	c.req.Method = r.ServiceMethod
 	c.req.Params[0] = param
 	c.req.Id = r.Seq
-	return c.enc.Encode(&c.req)
+	return c.enc.Encode(clientRequestValue(c.req).Interface())
 }
 
-type clientResponse struct {
-	Id     uint64           `json:"id"`
-	Result *json.RawMessage `json:"result"`
-	Error  any              `json:"error"`
+interface ClientResponse {
+	Id: uint64
+	Result: *json.RawMessage
+	Error: any
 }
 
-func (r *clientResponse) reset() {
+// Migration note: clientResponseTaggedType is the tagged twin of
+// ClientResponse described above. Its fields have the same names,
+// order and types as the shape, plus the original json struct
+// tags, which encoding/json reads through reflect.
+
+var clientResponseTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Id", Type: reflect.TypeOf(uint64(0)), Tag: "json:\"id\""},
+	{Name: "Result", Type: reflect.TypeOf((*json.RawMessage)(null)), Tag: "json:\"result\""},
+	{Name: "Error", Type: reflect.TypeFor[any](), Tag: "json:\"error\""},
+})
+
+func clientResponseValue(resp: ClientResponse): reflect.Value {
+	var v = reflect.New(clientResponseTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(resp.Id))
+	v.Field(1).Set(reflect.ValueOf(resp.Result))
+	if (resp.Error != null) {
+		v.Field(2).Set(reflect.ValueOf(resp.Error))
+	}
+	return v
+}
+
+func (r: *ClientResponse) reset() {
 	r.Id = 0
-	r.Result = nil
-	r.Error = nil
+	r.Result = null
+	r.Error = null
 }
 
-func (c *clientCodec) ReadResponseHeader(r *rpc.Response) error {
+export ReadResponseHeader
+
+func (c: *ClientCodec) ReadResponseHeader(r: *rpc.Response): error {
 	c.resp.reset()
-	if err := c.dec.Decode(&c.resp); err != nil {
+	var v = clientResponseValue(c.resp)
+	var err = c.dec.Decode(v.Addr().Interface())
+	c.resp.Id = v.Field(0).Interface().(uint64)
+	c.resp.Result = v.Field(1).Interface().(*json.RawMessage)
+	c.resp.Error = v.Field(2).Interface()
+	if (err != null) {
 		return err
 	}
-
 	c.mutex.Lock()
 	r.ServiceMethod = c.pending[c.resp.Id]
 	delete(c.pending, c.resp.Id)
 	c.mutex.Unlock()
-
 	r.Error = ""
 	r.Seq = c.resp.Id
-	if c.resp.Error != nil || c.resp.Result == nil {
-		x, ok := c.resp.Error.(string)
-		if !ok {
+	if (c.resp.Error != null || c.resp.Result == null) {
+		var x, ok = c.resp.Error.(string)
+		if (!ok) {
 			return fmt.Errorf("invalid error %v", c.resp.Error)
 		}
-		if x == "" {
+		if (x == "") {
 			x = "unspecified error"
 		}
 		r.Error = x
 	}
-	return nil
+	return null
 }
 
-func (c *clientCodec) ReadResponseBody(x any) error {
-	if x == nil {
-		return nil
+export ReadResponseBody
+
+func (c: *ClientCodec) ReadResponseBody(x: any): error {
+	if (x == null) {
+		return null
 	}
 	return json.Unmarshal(*c.resp.Result, x)
 }
 
-func (c *clientCodec) Close() error {
+export Close
+
+func (c: *ClientCodec) Close(): error {
 	return c.c.Close()
 }
 
 // NewClient returns a new [rpc.Client] to handle requests to the
 // set of services at the other end of the connection.
-func NewClient(conn io.ReadWriteCloser) *rpc.Client {
+
+export NewClient
+
+func NewClient(conn: io.ReadWriteCloser): *rpc.Client {
 	return rpc.NewClientWithCodec(NewClientCodec(conn))
 }
 
 // Dial connects to a JSON-RPC server at the specified network address.
-func Dial(network, address string) (*rpc.Client, error) {
-	conn, err := net.Dial(network, address)
-	if err != nil {
-		return nil, err
+
+export Dial
+
+func Dial(network: string, address: string): (client: *rpc.Client, err: error) {
+	var conn: net.Conn
+	conn, err = net.Dial(network, address)
+	if (err != null) {
+		return null, err
 	}
-	return NewClient(conn), nil
+	return NewClient(conn), null
 }

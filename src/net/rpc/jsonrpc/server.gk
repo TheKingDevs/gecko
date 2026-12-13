@@ -4,23 +4,30 @@
 
 package jsonrpc
 
-import (
-	"encoding/json"
-	"errors"
-	"io"
-	"net/rpc"
-	"sync"
-)
+import json from "encoding/json"
+import errors from "errors"
+import io from "io"
+import rpc from "net/rpc"
+import reflect from "reflect"
+import sync from "sync"
 
 var errMissingParams = errors.New("jsonrpc: request body missing params")
 
-type serverCodec struct {
-	dec *json.Decoder // for reading JSON values
-	enc *json.Encoder // for writing JSON values
-	c   io.Closer
+// Migration note: shape names are PascalCase; they lower to the
+// unexported serverCodec, serverRequest and serverResponse types,
+// as before the migration. Struct tags have no native Gecko
+// spelling, so the json tags on ServerRequest and ServerResponse
+// are carried by the reflect.StructOf twin types below; encoding
+// and decoding go through those twins, so the JSON wire format is
+// unchanged.
+
+interface ServerCodec {
+	dec: *json.Decoder // for reading JSON values
+	enc: *json.Encoder // for writing JSON values
+	c: io.Closer
 
 	// temporary work space
-	req serverRequest
+	req: ServerRequest
 
 	// JSON-RPC clients can use arbitrary json values as request IDs.
 	// Package rpc expects uint64 request IDs.
@@ -28,107 +35,167 @@ type serverCodec struct {
 	// but save the original request ID in the pending map.
 	// When rpc responds, we use the sequence number in
 	// the response to find the original request ID.
-	mutex   sync.Mutex // protects seq, pending
-	seq     uint64
-	pending map[uint64]*json.RawMessage
+	mutex: sync.Mutex // protects seq, pending
+	seq: uint64
+	pending: map[uint64]*json.RawMessage
 }
 
 // NewServerCodec returns a new [rpc.ServerCodec] using JSON-RPC on conn.
-func NewServerCodec(conn io.ReadWriteCloser) rpc.ServerCodec {
-	return &serverCodec{
-		dec:     json.NewDecoder(conn),
-		enc:     json.NewEncoder(conn),
-		c:       conn,
+
+export NewServerCodec
+
+func NewServerCodec(conn: io.ReadWriteCloser): rpc.ServerCodec {
+	return &ServerCodec{
+		dec: json.NewDecoder(conn),
+		enc: json.NewEncoder(conn),
+		c: conn,
 		pending: make(map[uint64]*json.RawMessage),
 	}
 }
 
-type serverRequest struct {
-	Method string           `json:"method"`
-	Params *json.RawMessage `json:"params"`
-	Id     *json.RawMessage `json:"id"`
+interface ServerRequest {
+	Method: string
+	Params: *json.RawMessage
+	Id: *json.RawMessage
 }
 
-func (r *serverRequest) reset() {
+// Migration note: serverRequestTaggedType is the tagged twin of
+// ServerRequest described above. Its fields have the same names,
+// order and types as the shape, plus the original json struct
+// tags, which encoding/json reads through reflect.
+
+var serverRequestTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Method", Type: reflect.TypeOf(""), Tag: "json:\"method\""},
+	{Name: "Params", Type: reflect.TypeOf((*json.RawMessage)(null)), Tag: "json:\"params\""},
+	{Name: "Id", Type: reflect.TypeOf((*json.RawMessage)(null)), Tag: "json:\"id\""},
+})
+
+func serverRequestValue(req: ServerRequest): reflect.Value {
+	var v = reflect.New(serverRequestTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(req.Method))
+	v.Field(1).Set(reflect.ValueOf(req.Params))
+	v.Field(2).Set(reflect.ValueOf(req.Id))
+	return v
+}
+
+func (r: *ServerRequest) reset() {
 	r.Method = ""
-	r.Params = nil
-	r.Id = nil
+	r.Params = null
+	r.Id = null
 }
 
-type serverResponse struct {
-	Id     *json.RawMessage `json:"id"`
-	Result any              `json:"result"`
-	Error  any              `json:"error"`
+interface ServerResponse {
+	Id: *json.RawMessage
+	Result: any
+	Error: any
 }
 
-func (c *serverCodec) ReadRequestHeader(r *rpc.Request) error {
+// Migration note: serverResponseTaggedType is the tagged twin of
+// ServerResponse described above. Its fields have the same names,
+// order and types as the shape, plus the original json struct
+// tags, which encoding/json reads through reflect.
+
+var serverResponseTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Id", Type: reflect.TypeOf((*json.RawMessage)(null)), Tag: "json:\"id\""},
+	{Name: "Result", Type: reflect.TypeFor[any](), Tag: "json:\"result\""},
+	{Name: "Error", Type: reflect.TypeFor[any](), Tag: "json:\"error\""},
+})
+
+func serverResponseValue(resp: ServerResponse): reflect.Value {
+	var v = reflect.New(serverResponseTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(resp.Id))
+	if (resp.Result != null) {
+		v.Field(1).Set(reflect.ValueOf(resp.Result))
+	}
+	if (resp.Error != null) {
+		v.Field(2).Set(reflect.ValueOf(resp.Error))
+	}
+	return v
+}
+
+export ReadRequestHeader
+
+func (c: *ServerCodec) ReadRequestHeader(r: *rpc.Request): error {
 	c.req.reset()
-	if err := c.dec.Decode(&c.req); err != nil {
+	var v = serverRequestValue(c.req)
+	var err = c.dec.Decode(v.Addr().Interface())
+	c.req.Method = v.Field(0).Interface().(string)
+	c.req.Params = v.Field(1).Interface().(*json.RawMessage)
+	c.req.Id = v.Field(2).Interface().(*json.RawMessage)
+	if (err != null) {
 		return err
 	}
 	r.ServiceMethod = c.req.Method
-
 	// JSON request id can be any JSON value;
 	// RPC package expects uint64.  Translate to
 	// internal uint64 and save JSON on the side.
 	c.mutex.Lock()
 	c.seq++
 	c.pending[c.seq] = c.req.Id
-	c.req.Id = nil
+	c.req.Id = null
 	r.Seq = c.seq
 	c.mutex.Unlock()
-
-	return nil
+	return null
 }
 
-func (c *serverCodec) ReadRequestBody(x any) error {
-	if x == nil {
-		return nil
+export ReadRequestBody
+
+func (c: *ServerCodec) ReadRequestBody(x: any): error {
+	if (x == null) {
+		return null
 	}
-	if c.req.Params == nil {
+	if (c.req.Params == null) {
 		return errMissingParams
 	}
 	// JSON params is array value.
 	// RPC params is struct.
 	// Unmarshal into array containing struct for now.
 	// Should think about making RPC more general.
-	var params [1]any
+	var params: [1]any
 	params[0] = x
 	return json.Unmarshal(*c.req.Params, &params)
 }
 
+// Migration note: the original variable was named null, which is a
+// Gecko keyword, so it is jsonNull here, as in the renamed tree.
 var jsonNull = json.RawMessage([]byte("null"))
 
-func (c *serverCodec) WriteResponse(r *rpc.Response, x any) error {
+export WriteResponse
+
+func (c: *ServerCodec) WriteResponse(r: *rpc.Response, x: any): error {
 	c.mutex.Lock()
-	b, ok := c.pending[r.Seq]
-	if !ok {
+	var b, ok = c.pending[r.Seq]
+	if (!ok) {
 		c.mutex.Unlock()
 		return errors.New("invalid sequence number in response")
 	}
 	delete(c.pending, r.Seq)
 	c.mutex.Unlock()
-
-	if b == nil {
+	if (b == null) {
 		// Invalid request so no id. Use JSON null.
 		b = &jsonNull
 	}
-	resp := serverResponse{Id: b}
-	if r.Error == "" {
+	var resp = ServerResponse{Id: b}
+	if (r.Error == "") {
 		resp.Result = x
 	} else {
 		resp.Error = r.Error
 	}
-	return c.enc.Encode(resp)
+	return c.enc.Encode(serverResponseValue(resp).Interface())
 }
 
-func (c *serverCodec) Close() error {
+export Close
+
+func (c: *ServerCodec) Close(): error {
 	return c.c.Close()
 }
 
 // ServeConn runs the JSON-RPC server on a single connection.
 // ServeConn blocks, serving the connection until the client hangs up.
 // The caller typically invokes ServeConn in a go statement.
-func ServeConn(conn io.ReadWriteCloser) {
+
+export ServeConn
+
+func ServeConn(conn: io.ReadWriteCloser) {
 	rpc.ServeCodec(NewServerCodec(conn))
 }
