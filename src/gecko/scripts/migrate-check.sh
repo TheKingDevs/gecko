@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|all]
+# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -950,6 +950,25 @@ true false 65 1
 4 73 232'
 }
 
+check_path() {
+	# path.gk/match.gk import internal/bytealg, which only resolves
+	# inside the std tree, so the isolated project cannot build them;
+	# the package is reported as skipped here and must be proven by
+	# swapping the files into a copy of the distribution goroot
+	# (see migration notes).
+	echo "migrate-check: path skipped-isolated (imports internal/bytealg)"
+}
+
+check_strings() {
+	# strings imports internal/bytealg, internal/abi and
+	# internal/stringslite, which only resolve inside the std tree,
+	# so the isolated project cannot build it; the package is
+	# reported as skipped here and must be proven by swapping the
+	# files into a copy of the distribution goroot (see migration
+	# notes).
+	echo "migrate-check: strings skipped-isolated (imports internal/bytealg, internal/abi, internal/stringslite)"
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -962,9 +981,11 @@ fnv) check_fnv ;;
 heap) check_heap ;;
 hash) check_hash ;;
 bits) check_bits ;;
-maps) check_maps; check_unicode ;;
+maps) check_maps; check_unicode; check_path; check_strings ;;
 unicode) check_unicode ;;
+path) check_path ;;
+strings) check_strings ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|all]" >&2; exit 2 ;;
 esac
