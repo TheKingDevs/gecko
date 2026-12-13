@@ -1,0 +1,377 @@
+// Copyright 2011 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package x509
+
+import pkix from "crypto/x509/pkix"
+import asn1 from "encoding/asn1"
+import big from "math/big"
+import reflect from "reflect"
+import time from "time"
+
+// Migration note: the pkix shapes carry asn1 struct tags
+// (AlgorithmIdentifier.Parameters and Extension.Critical are
+// asn1:"optional", AttributeTypeAndValueSET.Value is asn1:"set",
+// TBSCertificateList and RevokedCertificate have optional fields),
+// and struct tags have no native Gecko spelling. The reflect.StructOf
+// twin types below have the same field names, order and types as the
+// pkix shapes, plus the original asn1 tags, which encoding/asn1 reads
+// through reflect. Marshaling and unmarshaling of pkix values in this
+// package go through these twins, so the DER encoding and the asn1
+// errors are unchanged from before the pkix migration.
+
+var algorithmIdentifierTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Algorithm", Type: reflect.TypeOf(asn1.ObjectIdentifier(null))},
+	{Name: "Parameters", Type: reflect.TypeOf(asn1.RawValue{}), Tag: "asn1:\"optional\""},
+})
+
+func algorithmIdentifierValue(ai: pkix.AlgorithmIdentifier): reflect.Value {
+	var v = reflect.New(algorithmIdentifierTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(ai.Algorithm))
+	v.Field(1).Set(reflect.ValueOf(ai.Parameters))
+	return v
+}
+
+func algorithmIdentifierFromValue(v: reflect.Value): pkix.AlgorithmIdentifier {
+	var ai: pkix.AlgorithmIdentifier
+	ai.Algorithm = v.Field(0).Interface().(asn1.ObjectIdentifier)
+	ai.Parameters = v.Field(1).Interface().(asn1.RawValue)
+	return ai
+}
+
+var extensionTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Id", Type: reflect.TypeOf(asn1.ObjectIdentifier(null))},
+	{Name: "Critical", Type: reflect.TypeOf(false), Tag: "asn1:\"optional\""},
+	{Name: "Value", Type: reflect.TypeOf([]byte(null))},
+})
+
+func extensionValue(ext: pkix.Extension): reflect.Value {
+	var v = reflect.New(extensionTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(ext.Id))
+	v.Field(1).Set(reflect.ValueOf(ext.Critical))
+	v.Field(2).Set(reflect.ValueOf(ext.Value))
+	return v
+}
+
+func extensionFromValue(v: reflect.Value): pkix.Extension {
+	var ext: pkix.Extension
+	ext.Id = v.Field(0).Interface().(asn1.ObjectIdentifier)
+	ext.Critical = v.Field(1).Interface().(boolean)
+	ext.Value = v.Field(2).Interface().([]byte)
+	return ext
+}
+
+func extensionsValue(exts: []pkix.Extension): reflect.Value {
+	if (exts == null) {
+		return reflect.Zero(reflect.SliceOf(extensionTaggedType))
+	}
+	var slice = reflect.MakeSlice(reflect.SliceOf(extensionTaggedType), len(exts), len(exts))
+	var i: int
+	var ext: pkix.Extension
+	for (i, ext = range exts) {
+		slice.Index(i).Set(extensionValue(ext))
+	}
+	return slice
+}
+
+func extensionsFromValue(v: reflect.Value): []pkix.Extension {
+	if (v.IsNil()) {
+		return null
+	}
+	var exts = make([]pkix.Extension, v.Len())
+	var i: int
+	for (i = 0; i < v.Len(); i++) {
+		exts[i] = extensionFromValue(v.Index(i))
+	}
+	return exts
+}
+
+func unmarshalExtensions(der: []byte, exts: *[]pkix.Extension): (rest: []byte, err: error) {
+	var v = reflect.New(reflect.SliceOf(extensionTaggedType)).Elem()
+	v.Set(extensionsValue(*exts))
+	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
+	(*exts) = extensionsFromValue(v)
+	return rest, err
+}
+
+func extensionSlicesValue(slices: [][]pkix.Extension): reflect.Value {
+	if (slices == null) {
+		return reflect.Zero(reflect.SliceOf(reflect.SliceOf(extensionTaggedType)))
+	}
+	var slice = reflect.MakeSlice(reflect.SliceOf(reflect.SliceOf(extensionTaggedType)), len(slices), len(slices))
+	var i: int
+	var exts: []pkix.Extension
+	for (i, exts = range slices) {
+		slice.Index(i).Set(extensionsValue(exts))
+	}
+	return slice
+}
+
+func extensionSlicesFromValue(v: reflect.Value): [][]pkix.Extension {
+	if (v.IsNil()) {
+		return null
+	}
+	var slices = make([][]pkix.Extension, v.Len())
+	var i: int
+	for (i = 0; i < v.Len(); i++) {
+		slices[i] = extensionsFromValue(v.Index(i))
+	}
+	return slices
+}
+
+var attributeTypeAndValueSETTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Type", Type: reflect.TypeOf(asn1.ObjectIdentifier(null))},
+	{Name: "Value", Type: reflect.TypeOf([][]pkix.AttributeTypeAndValue(null)), Tag: "asn1:\"set\""},
+})
+
+func attributeTypeAndValueSETValue(attr: pkix.AttributeTypeAndValueSET): reflect.Value {
+	var v = reflect.New(attributeTypeAndValueSETTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(attr.Type))
+	v.Field(1).Set(reflect.ValueOf(attr.Value))
+	return v
+}
+
+func attributeTypeAndValueSETFromValue(v: reflect.Value): pkix.AttributeTypeAndValueSET {
+	var attr: pkix.AttributeTypeAndValueSET
+	attr.Type = v.Field(0).Interface().(asn1.ObjectIdentifier)
+	attr.Value = v.Field(1).Interface().([][]pkix.AttributeTypeAndValue)
+	return attr
+}
+
+func marshalAttributeTypeAndValueSETs(attrs: []pkix.AttributeTypeAndValueSET): (der: []byte, err: error) {
+	if (attrs == null) {
+		return asn1.Marshal(reflect.Zero(reflect.SliceOf(attributeTypeAndValueSETTaggedType)).Interface())
+	}
+	var slice = reflect.MakeSlice(reflect.SliceOf(attributeTypeAndValueSETTaggedType), len(attrs), len(attrs))
+	var i: int
+	var attr: pkix.AttributeTypeAndValueSET
+	for (i, attr = range attrs) {
+		slice.Index(i).Set(attributeTypeAndValueSETValue(attr))
+	}
+	return asn1.Marshal(slice.Interface())
+}
+
+func unmarshalAttributeTypeAndValueSET(der: []byte, attr: *pkix.AttributeTypeAndValueSET): (rest: []byte, err: error) {
+	var v = attributeTypeAndValueSETValue(*attr)
+	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
+	(*attr) = attributeTypeAndValueSETFromValue(v)
+	return rest, err
+}
+
+var revokedCertificateTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "SerialNumber", Type: reflect.TypeOf((*big.Int)(null))},
+	{Name: "RevocationTime", Type: reflect.TypeOf(time.Time{})},
+	{Name: "Extensions", Type: reflect.SliceOf(extensionTaggedType), Tag: "asn1:\"optional\""},
+})
+
+func revokedCertificateValue(rc: pkix.RevokedCertificate): reflect.Value {
+	var v = reflect.New(revokedCertificateTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(rc.SerialNumber))
+	v.Field(1).Set(reflect.ValueOf(rc.RevocationTime))
+	v.Field(2).Set(extensionsValue(rc.Extensions))
+	return v
+}
+
+func revokedCertificateFromValue(v: reflect.Value): pkix.RevokedCertificate {
+	var rc: pkix.RevokedCertificate
+	rc.SerialNumber = v.Field(0).Interface().(*big.Int)
+	rc.RevocationTime = v.Field(1).Interface().(time.Time)
+	rc.Extensions = extensionsFromValue(v.Field(2))
+	return rc
+}
+
+func revokedCertificatesValue(rcs: []pkix.RevokedCertificate): reflect.Value {
+	if (rcs == null) {
+		return reflect.Zero(reflect.SliceOf(revokedCertificateTaggedType))
+	}
+	var slice = reflect.MakeSlice(reflect.SliceOf(revokedCertificateTaggedType), len(rcs), len(rcs))
+	var i: int
+	var rc: pkix.RevokedCertificate
+	for (i, rc = range rcs) {
+		slice.Index(i).Set(revokedCertificateValue(rc))
+	}
+	return slice
+}
+
+func revokedCertificatesFromValue(v: reflect.Value): []pkix.RevokedCertificate {
+	if (v.IsNil()) {
+		return null
+	}
+	var rcs = make([]pkix.RevokedCertificate, v.Len())
+	var i: int
+	for (i = 0; i < v.Len(); i++) {
+		rcs[i] = revokedCertificateFromValue(v.Index(i))
+	}
+	return rcs
+}
+
+var pkixTbsCertificateListTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Raw", Type: reflect.TypeOf(asn1.RawContent(null))},
+	{Name: "Version", Type: reflect.TypeOf(0), Tag: "asn1:\"optional,default:0\""},
+	{Name: "Signature", Type: algorithmIdentifierTaggedType},
+	{Name: "Issuer", Type: reflect.TypeOf(pkix.RDNSequence(null))},
+	{Name: "ThisUpdate", Type: reflect.TypeOf(time.Time{})},
+	{Name: "NextUpdate", Type: reflect.TypeOf(time.Time{}), Tag: "asn1:\"optional\""},
+	{Name: "RevokedCertificates", Type: reflect.SliceOf(revokedCertificateTaggedType), Tag: "asn1:\"optional\""},
+	{Name: "Extensions", Type: reflect.SliceOf(extensionTaggedType), Tag: "asn1:\"tag:0,optional,explicit\""},
+})
+
+func pkixTbsCertificateListValue(tbs: pkix.TBSCertificateList): reflect.Value {
+	var v = reflect.New(pkixTbsCertificateListTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(tbs.Raw))
+	v.Field(1).Set(reflect.ValueOf(tbs.Version))
+	v.Field(2).Set(algorithmIdentifierValue(tbs.Signature))
+	v.Field(3).Set(reflect.ValueOf(tbs.Issuer))
+	v.Field(4).Set(reflect.ValueOf(tbs.ThisUpdate))
+	v.Field(5).Set(reflect.ValueOf(tbs.NextUpdate))
+	v.Field(6).Set(revokedCertificatesValue(tbs.RevokedCertificates))
+	v.Field(7).Set(extensionsValue(tbs.Extensions))
+	return v
+}
+
+func pkixTbsCertificateListFromValue(v: reflect.Value): pkix.TBSCertificateList {
+	var tbs: pkix.TBSCertificateList
+	tbs.Raw = v.Field(0).Interface().(asn1.RawContent)
+	tbs.Version = v.Field(1).Interface().(int)
+	tbs.Signature = algorithmIdentifierFromValue(v.Field(2))
+	tbs.Issuer = v.Field(3).Interface().(pkix.RDNSequence)
+	tbs.ThisUpdate = v.Field(4).Interface().(time.Time)
+	tbs.NextUpdate = v.Field(5).Interface().(time.Time)
+	tbs.RevokedCertificates = revokedCertificatesFromValue(v.Field(6))
+	tbs.Extensions = extensionsFromValue(v.Field(7))
+	return tbs
+}
+
+func marshalPkixTbsCertificateList(tbs: pkix.TBSCertificateList): (der: []byte, err: error) {
+	return asn1.Marshal(pkixTbsCertificateListValue(tbs).Interface())
+}
+
+var certificateListTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "TBSCertList", Type: pkixTbsCertificateListTaggedType},
+	{Name: "SignatureAlgorithm", Type: algorithmIdentifierTaggedType},
+	{Name: "SignatureValue", Type: reflect.TypeOf(asn1.BitString{})},
+})
+
+func certificateListValue(list: pkix.CertificateList): reflect.Value {
+	var v = reflect.New(certificateListTaggedType).Elem()
+	v.Field(0).Set(pkixTbsCertificateListValue(list.TBSCertList))
+	v.Field(1).Set(algorithmIdentifierValue(list.SignatureAlgorithm))
+	v.Field(2).Set(reflect.ValueOf(list.SignatureValue))
+	return v
+}
+
+func certificateListFromValue(v: reflect.Value): pkix.CertificateList {
+	var list: pkix.CertificateList
+	list.TBSCertList = pkixTbsCertificateListFromValue(v.Field(0))
+	list.SignatureAlgorithm = algorithmIdentifierFromValue(v.Field(1))
+	list.SignatureValue = v.Field(2).Interface().(asn1.BitString)
+	return list
+}
+
+func marshalCertificateList(list: pkix.CertificateList): (der: []byte, err: error) {
+	return asn1.Marshal(certificateListValue(list).Interface())
+}
+
+func unmarshalCertificateList(der: []byte, list: *pkix.CertificateList): (rest: []byte, err: error) {
+	var v = certificateListValue(*list)
+	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
+	(*list) = certificateListFromValue(v)
+	return rest, err
+}
+
+// Migration note: publicKeyInfoTaggedType is the tagged twin of
+// PublicKeyInfo; its Algorithm field is the tagged twin of
+// pkix.AlgorithmIdentifier above, so the optional Parameters are
+// omitted exactly as before the pkix migration.
+
+var publicKeyInfoTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Raw", Type: reflect.TypeOf(asn1.RawContent(null))},
+	{Name: "Algorithm", Type: algorithmIdentifierTaggedType},
+	{Name: "PublicKey", Type: reflect.TypeOf(asn1.BitString{})},
+})
+
+func publicKeyInfoValue(pki: PublicKeyInfo): reflect.Value {
+	var v = reflect.New(publicKeyInfoTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(pki.Raw))
+	v.Field(1).Set(algorithmIdentifierValue(pki.Algorithm))
+	v.Field(2).Set(reflect.ValueOf(pki.PublicKey))
+	return v
+}
+
+func publicKeyInfoFromValue(v: reflect.Value): PublicKeyInfo {
+	var pki: PublicKeyInfo
+	pki.Raw = v.Field(0).Interface().(asn1.RawContent)
+	pki.Algorithm = algorithmIdentifierFromValue(v.Field(1))
+	pki.PublicKey = v.Field(2).Interface().(asn1.BitString)
+	return pki
+}
+
+func marshalPublicKeyInfo(pki: PublicKeyInfo): (der: []byte, err: error) {
+	return asn1.Marshal(publicKeyInfoValue(pki).Interface())
+}
+
+func unmarshalPublicKeyInfo(der: []byte, pki: *PublicKeyInfo): (rest: []byte, err: error) {
+	var v = publicKeyInfoValue(*pki)
+	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
+	(*pki) = publicKeyInfoFromValue(v)
+	return rest, err
+}
+
+// Migration note: pkcs8TaggedType is the tagged twin of Pkcs8; its
+// Algo field is the tagged twin of pkix.AlgorithmIdentifier above, so
+// the optional Parameters are omitted exactly as before the pkix
+// migration.
+
+var pkcs8TaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Version", Type: reflect.TypeOf(0)},
+	{Name: "Algo", Type: algorithmIdentifierTaggedType},
+	{Name: "PrivateKey", Type: reflect.TypeOf([]byte(null))},
+})
+
+func pkcs8Value(privKey: Pkcs8): reflect.Value {
+	var v = reflect.New(pkcs8TaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(privKey.Version))
+	v.Field(1).Set(algorithmIdentifierValue(privKey.Algo))
+	v.Field(2).Set(reflect.ValueOf(privKey.PrivateKey))
+	return v
+}
+
+func pkcs8FromValue(v: reflect.Value): Pkcs8 {
+	var privKey: Pkcs8
+	privKey.Version = v.Field(0).Interface().(int)
+	privKey.Algo = algorithmIdentifierFromValue(v.Field(1))
+	privKey.PrivateKey = v.Field(2).Interface().([]byte)
+	return privKey
+}
+
+func marshalPkcs8(privKey: Pkcs8): (der: []byte, err: error) {
+	return asn1.Marshal(pkcs8Value(privKey).Interface())
+}
+
+func unmarshalPkcs8(der: []byte, privKey: *Pkcs8): (rest: []byte, err: error) {
+	var v = pkcs8Value(*privKey)
+	rest, err = asn1.Unmarshal(der, v.Addr().Interface())
+	(*privKey) = pkcs8FromValue(v)
+	return rest, err
+}
+
+// Migration note: pkixPublicKeyTaggedType is the tagged twin of
+// PkixPublicKey; its Algo field is the tagged twin of
+// pkix.AlgorithmIdentifier above.
+
+var pkixPublicKeyTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Algo", Type: algorithmIdentifierTaggedType},
+	{Name: "BitString", Type: reflect.TypeOf(asn1.BitString{})},
+})
+
+func pkixPublicKeyValue(publicKey: PkixPublicKey): reflect.Value {
+	var v = reflect.New(pkixPublicKeyTaggedType).Elem()
+	v.Field(0).Set(algorithmIdentifierValue(publicKey.Algo))
+	v.Field(1).Set(reflect.ValueOf(publicKey.BitString))
+	return v
+}
+
+func marshalPkixPublicKey(publicKey: PkixPublicKey): (der: []byte, err: error) {
+	return asn1.Marshal(pkixPublicKeyValue(publicKey).Interface())
+}
