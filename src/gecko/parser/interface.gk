@@ -6,37 +6,41 @@
 
 package parser
 
-import (
-	"bytes"
-	"errors"
-	"gecko/ast"
-	"gecko/token"
-	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
-	"strings"
-)
+import bytes from "bytes"
+import errors from "errors"
+import ast from "go/ast"
+import token from "go/token"
+import io from "io"
+import fs from "io/fs"
+import os from "os"
+import filepath from "path/filepath"
+import strings from "strings"
 
 // If src != nil, readSource converts src to a []byte if possible;
 // otherwise it returns an error. If src == nil, readSource returns
 // the result of reading the file specified by filename.
-func readSource(filename string, src any) ([]byte, error) {
-	if src != nil {
-		switch s := src.(type) {
-		case string:
-			return []byte(s), nil
-		case []byte:
-			return s, nil
-		case *bytes.Buffer:
+
+func readSource(filename: string, src: any): (out: []byte, err: error) {
+	if (src != null) {
+		// Migration note: the original type switch is spelled out
+		// as type assertions in the same order.
+		var str, isString = src.(string)
+		var srcBytes, isBytes = src.([]byte)
+		var buffer, isBuffer = src.(*bytes.Buffer)
+		var reader, isReader = src.(io.Reader)
+		if (isString) {
+			return []byte(str), null
+		} else if (isBytes) {
+			return srcBytes, null
+		} else if (isBuffer) {
 			// is io.Reader, but src is already available in []byte form
-			if s != nil {
-				return s.Bytes(), nil
+			if (buffer != null) {
+				return buffer.Bytes(), null
 			}
-		case io.Reader:
-			return io.ReadAll(s)
+		} else if (isReader) {
+			return io.ReadAll(reader)
 		}
-		return nil, errors.New("invalid source")
+		return null, errors.New("invalid source")
 	}
 	return os.ReadFile(filename)
 }
@@ -44,18 +48,36 @@ func readSource(filename string, src any) ([]byte, error) {
 // A Mode value is a set of flags (or 0).
 // They control the amount of source code parsed and other optional
 // parser functionality.
-type Mode uint
+type Mode (uint)
+
+export Mode
 
 const (
-	PackageClauseOnly    Mode             = 1 << iota // stop parsing after package clause
-	ImportsOnly                                       // stop parsing after import declarations
-	ParseComments                                     // parse comments and add them to AST
-	Trace                                             // print a trace of parsed productions
-	DeclarationErrors                                 // report declaration errors
-	SpuriousErrors                                    // same as AllErrors, for backward-compatibility
-	SkipObjectResolution                              // skip deprecated identifier resolution; see ParseFile
-	AllErrors            = SpuriousErrors             // report all errors (not just the first 10 on different lines)
+	PackageClauseOnly: Mode = 1 << iota // stop parsing after package clause
+	ImportsOnly // stop parsing after import declarations
+	ParseComments // parse comments and add them to AST
+	Trace // print a trace of parsed productions
+	DeclarationErrors // report declaration errors
+	SpuriousErrors // same as AllErrors, for backward-compatibility
+	SkipObjectResolution // skip deprecated identifier resolution; see ParseFile
+	AllErrors = SpuriousErrors // report all errors (not just the first 10 on different lines)
 )
+
+export PackageClauseOnly
+
+export ImportsOnly
+
+export ParseComments
+
+export Trace
+
+export DeclarationErrors
+
+export SpuriousErrors
+
+export SkipObjectResolution
+
+export AllErrors
 
 // ParseFile parses the source code of a single Gecko source file and returns
 // the corresponding [ast.File] node. The source code may be provided via
@@ -81,39 +103,39 @@ const (
 // errors were found, the result is a partial AST (with [ast.Bad]* nodes
 // representing the fragments of erroneous source code). Multiple errors
 // are returned via a scanner.ErrorList which is sorted by source position.
-func ParseFile(fset *token.FileSet, filename string, src any, mode Mode) (f *ast.File, err error) {
-	if fset == nil {
+
+func ParseFile(fset: *token.FileSet, filename: string, src: any, mode: Mode): (f: *ast.File, err: error) {
+	if (fset == null) {
 		panic("parser.ParseFile: no token.FileSet provided (fset == nil)")
 	}
-
 	// get source
-	text, err := readSource(filename, src)
-	if err != nil {
-		return nil, err
+	var text: []byte
+	text, err = readSource(filename, src)
+	if (err != null) {
+		return null, err
 	}
-
-	file := fset.AddFile(filename, -1, len(text))
-
-	var p parser
+	var file = fset.AddFile(filename, -1, len(text))
+	var p: Parser
 	defer func() {
-		if e := recover(); e != nil {
+		var e = recover()
+		if (e != null) {
 			// resume same panic if it's not a bailout
-			bail, ok := e.(bailout)
-			if !ok {
+			var bail, ok = e.(Bailout)
+			if (!ok) {
 				panic(e)
-			} else if bail.msg != "" {
+			} else if (bail.msg != "") {
 				p.errors.Add(p.file.Position(bail.pos), bail.msg)
 			}
 		}
 
 		// set result values
-		if f == nil {
+		if (f == null) {
 			// source is not a valid Gecko source file - satisfy
 			// ParseFile API and return a valid (but) empty
 			// *ast.File
 			f = &ast.File{
 				Name:  new(ast.Ident),
-				Scope: ast.NewScope(nil),
+				Scope: ast.NewScope(null),
 			}
 		}
 
@@ -125,13 +147,13 @@ func ParseFile(fset *token.FileSet, filename string, src any, mode Mode) (f *ast
 		p.errors.Sort()
 		err = p.errors.Err()
 	}()
-
 	// parse source
 	p.init(file, text, mode)
 	f = p.parseFile()
-
 	return
 }
+
+export ParseFile
 
 // ParseDir calls [ParseFile] for all files with names ending in ".gk" in the
 // directory specified by path and returns a map of package name -> package
@@ -150,31 +172,33 @@ func ParseFile(fset *token.FileSet, filename string, src any, mode Mode) (f *ast
 // files with packages. For precise information about the relationship
 // between packages and files, use golang.org/x/tools/go/packages,
 // which can also optionally parse and type-check the files too.
-func ParseDir(fset *token.FileSet, path string, filter func(fs.FileInfo) bool, mode Mode) (pkgs map[string]*ast.Package, first error) {
-	list, err := os.ReadDir(path)
-	if err != nil {
-		return nil, err
-	}
 
+func ParseDir(fset: *token.FileSet, path: string, filter: func(info: fs.FileInfo): boolean, mode: Mode): (pkgs: map[string]*ast.Package, first: error) {
+	var list, err = os.ReadDir(path)
+	if (err != null) {
+		return null, err
+	}
 	pkgs = make(map[string]*ast.Package)
-	for _, d := range list {
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".gk") {
+	var d: fs.DirEntry
+	for (_, d = range list) {
+		if (d.IsDir() || !strings.HasSuffix(d.Name(), ".gk")) {
 			continue
 		}
-		if filter != nil {
-			info, err := d.Info()
-			if err != nil {
-				return nil, err
+		if (filter != null) {
+			var info, err = d.Info()
+			if (err != null) {
+				return null, err
 			}
-			if !filter(info) {
+			if (!filter(info)) {
 				continue
 			}
 		}
-		filename := filepath.Join(path, d.Name())
-		if src, err := ParseFile(fset, filename, nil, mode); err == nil {
-			name := src.Name.Name
-			pkg, found := pkgs[name]
-			if !found {
+		var filename = filepath.Join(path, d.Name())
+		var src, err = ParseFile(fset, filename, null, mode)
+		if (err == null) {
+			var name = src.Name.Name
+			var pkg, found = pkgs[name]
+			if (!found) {
 				pkg = &ast.Package{
 					Name:  name,
 					Files: make(map[string]*ast.File),
@@ -182,13 +206,14 @@ func ParseDir(fset *token.FileSet, path string, filter func(fs.FileInfo) bool, m
 				pkgs[name] = pkg
 			}
 			pkg.Files[filename] = src
-		} else if first == nil {
+		} else if (first == null) {
 			first = err
 		}
 	}
-
 	return
 }
+
+export ParseDir
 
 // ParseExprFrom is a convenience function for parsing an expression.
 // The arguments have the same meaning as for [ParseFile], but the source must
@@ -200,46 +225,46 @@ func ParseDir(fset *token.FileSet, path string, filter func(fs.FileInfo) bool, m
 // errors were found, the result is a partial AST (with [ast.Bad]* nodes
 // representing the fragments of erroneous source code). Multiple errors
 // are returned via a scanner.ErrorList which is sorted by source position.
-func ParseExprFrom(fset *token.FileSet, filename string, src any, mode Mode) (expr ast.Expr, err error) {
-	if fset == nil {
+
+func ParseExprFrom(fset: *token.FileSet, filename: string, src: any, mode: Mode): (expr: ast.Expr, err: error) {
+	if (fset == null) {
 		panic("parser.ParseExprFrom: no token.FileSet provided (fset == nil)")
 	}
-
 	// get source
-	text, err := readSource(filename, src)
-	if err != nil {
-		return nil, err
+	var text: []byte
+	text, err = readSource(filename, src)
+	if (err != null) {
+		return null, err
 	}
-
-	var p parser
+	var p: Parser
 	defer func() {
-		if e := recover(); e != nil {
+		var e = recover()
+		if (e != null) {
 			// resume same panic if it's not a bailout
-			bail, ok := e.(bailout)
-			if !ok {
+			var bail, ok = e.(Bailout)
+			if (!ok) {
 				panic(e)
-			} else if bail.msg != "" {
+			} else if (bail.msg != "") {
 				p.errors.Add(p.file.Position(bail.pos), bail.msg)
 			}
 		}
 		p.errors.Sort()
 		err = p.errors.Err()
 	}()
-
 	// parse expr
-	file := fset.AddFile(filename, -1, len(text))
+	var file = fset.AddFile(filename, -1, len(text))
 	p.init(file, text, mode)
 	expr = p.parseRhs()
-
 	// If a semicolon was inserted, consume it;
 	// report an error if there's more tokens.
-	if p.tok == token.SEMICOLON && p.lit == "\n" {
+	if (p.tok == token.SEMICOLON && p.lit == "\n") {
 		p.next()
 	}
 	p.expect(token.EOF)
-
 	return
 }
+
+export ParseExprFrom
 
 // ParseExpr is a convenience function for obtaining the AST of an expression x.
 // The position information recorded in the AST is undefined. The filename used
@@ -248,6 +273,9 @@ func ParseExprFrom(fset *token.FileSet, filename string, src any, mode Mode) (ex
 // If syntax errors were found, the result is a partial AST (with [ast.Bad]* nodes
 // representing the fragments of erroneous source code). Multiple errors are
 // returned via a scanner.ErrorList which is sorted by source position.
-func ParseExpr(x string) (ast.Expr, error) {
+
+func ParseExpr(x: string): (expr: ast.Expr, err: error) {
 	return ParseExprFrom(token.NewFileSet(), "", []byte(x), 0)
 }
+
+export ParseExpr

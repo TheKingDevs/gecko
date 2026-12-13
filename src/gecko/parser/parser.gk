@@ -24,61 +24,61 @@
 // [golang.org/x/tools/go/packages].
 package parser
 
-import (
-	"fmt"
-	"gecko/ast"
-	"gecko/build/constraint"
-	"gecko/scanner"
-	"gecko/token"
-	"strings"
-)
+import fmt from "fmt"
+import ast from "go/ast"
+import constraint from "go/build/constraint"
+import scanner from "go/scanner"
+import token from "go/token"
+import strings from "strings"
 
 // The parser structure holds the parser's internal state.
-type parser struct {
-	file    *token.File
-	errors  scanner.ErrorList
-	scanner scanner.Scanner
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported parser type, as before the migration.
+
+interface Parser {
+	file: *token.File
+	errors: scanner.ErrorList
+	scanner: scanner.Scanner
 
 	// Tracing/debugging
-	mode   Mode // parsing mode
-	trace  bool // == (mode&Trace != 0)
-	indent int  // indentation used for tracing output
+	mode: Mode // parsing mode
+	trace: boolean // == (mode&Trace != 0)
+	indent: int // indentation used for tracing output
 
 	// Comments
-	comments    []*ast.CommentGroup
-	leadComment *ast.CommentGroup // last lead comment
-	lineComment *ast.CommentGroup // last line comment
-	top         bool              // in top of file (before package clause)
-	goVersion   string            // minimum Gecko version found in //go:build comment
+	comments: []*ast.CommentGroup
+	leadComment: *ast.CommentGroup // last lead comment
+	lineComment: *ast.CommentGroup // last line comment
+	top: boolean // in top of file (before package clause)
+	goVersion: string // minimum Gecko version found in //go:build comment
 
 	// Next token
-	pos token.Pos   // token position
-	tok token.Token // one token look-ahead
-	lit string      // token literal
+	pos: token.Pos // token position
+	tok: token.Token // one token look-ahead
+	lit: string // token literal
 
 	// Error recovery
 	// (used to limit the number of calls to parser.advance
 	// w/o making scanning progress - avoids potential endless
 	// loops across multiple parser functions during error recovery)
-	syncPos token.Pos // last synchronization position
-	syncCnt int       // number of parser.advance calls without progress
+	syncPos: token.Pos // last synchronization position
+	syncCnt: int // number of parser.advance calls without progress
 
 	// Non-syntactic parser control
-	exprLev int  // < 0: in control clause, >= 0: in expression
-	inRhs   bool // if set, the parser is parsing a rhs expression
+	exprLev: int // < 0: in control clause, >= 0: in expression
+	inRhs: boolean // if set, the parser is parsing a rhs expression
 
-	imports []*ast.ImportSpec // list of imports
+	imports: []*ast.ImportSpec // list of imports
 
 	// nestLev is used to track and limit the recursion depth
 	// during parsing.
-	nestLev int
+	nestLev: int
 }
 
-func (p *parser) init(file *token.File, src []byte, mode Mode) {
+func (p: *Parser) init(file: *token.File, src: []byte, mode: Mode) {
 	p.file = file
-	eh := func(pos token.Position, msg string) { p.errors.Add(pos, msg) }
+	var eh = func(pos: token.Position, msg: string) { p.errors.Add(pos, msg) }
 	p.scanner.Init(p.file, src, eh, scanner.ScanComments)
-
 	p.top = true
 	p.mode = mode
 	p.trace = mode&Trace != 0 // for convenience (p.trace is used frequently)
@@ -86,20 +86,21 @@ func (p *parser) init(file *token.File, src []byte, mode Mode) {
 }
 
 // end returns the end position of the current token
-func (p *parser) end() token.Pos {
+
+func (p: *Parser) end(): token.Pos {
 	return p.scanner.End()
 }
 
 // ----------------------------------------------------------------------------
 // Parsing support
 
-func (p *parser) printTrace(a ...any) {
+func (p: *Parser) printTrace(a: ...any) {
 	const dots = ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . "
 	const n = len(dots)
-	pos := p.file.Position(p.pos)
+	var pos = p.file.Position(p.pos)
 	fmt.Printf("%5d:%3d: ", pos.Line, pos.Column)
-	i := 2 * p.indent
-	for i > n {
+	var i = 2 * p.indent
+	for (i > n) {
 		fmt.Print(dots)
 		i -= n
 	}
@@ -108,63 +109,69 @@ func (p *parser) printTrace(a ...any) {
 	fmt.Println(a...)
 }
 
-func trace(p *parser, msg string) *parser {
+func trace(p: *Parser, msg: string): *Parser {
 	p.printTrace(msg, "(")
 	p.indent++
 	return p
 }
 
 // Usage pattern: defer un(trace(p, "..."))
-func un(p *parser) {
+
+func un(p: *Parser) {
 	p.indent--
 	p.printTrace(")")
 }
 
 // maxNestLev is the deepest we're willing to recurse during parsing
-const maxNestLev int = 1e5
+const maxNestLev: int = 1e5
 
-func incNestLev(p *parser) *parser {
+func incNestLev(p: *Parser): *Parser {
 	p.nestLev++
-	if p.nestLev > maxNestLev {
+	if (p.nestLev > maxNestLev) {
 		p.error(p.pos, "exceeded max nesting depth")
-		panic(bailout{})
+		panic(Bailout{})
 	}
 	return p
 }
 
 // decNestLev is used to track nesting depth during parsing to prevent stack exhaustion.
 // It is used along with incNestLev in a similar fashion to how un and trace are used.
-func decNestLev(p *parser) {
+
+func decNestLev(p: *Parser) {
 	p.nestLev--
 }
 
 // Advance to the next token.
-func (p *parser) next0() {
+
+func (p: *Parser) next0() {
 	// Because of one-token look-ahead, print the previous token
 	// when tracing as it provides a more readable output. The
 	// very first token (!p.pos.IsValid()) is not initialized
 	// (it is token.ILLEGAL), so don't print it.
-	if p.trace && p.pos.IsValid() {
-		s := p.tok.String()
-		switch {
-		case p.tok.IsLiteral():
+	if (p.trace && p.pos.IsValid()) {
+		var s = p.tok.String()
+		switch () {
+		case p.tok.IsLiteral(): {
 			p.printTrace(s, p.lit)
-		case p.tok.IsOperator(), p.tok.IsKeyword():
+		}
+		case p.tok.IsOperator(), p.tok.IsKeyword(): {
 			p.printTrace("\"" + s + "\"")
-		default:
+		}
+		default: {
 			p.printTrace(s)
 		}
+		}
 	}
-
-	for {
+	for () {
 		p.pos, p.tok, p.lit = p.scanner.Scan()
-		if p.tok == token.COMMENT {
-			if p.top && strings.HasPrefix(p.lit, "//go:build") {
-				if x, err := constraint.Parse(p.lit); err == nil {
+		if (p.tok == token.COMMENT) {
+			if (p.top && strings.HasPrefix(p.lit, "//go:build")) {
+				var x, err = constraint.Parse(p.lit)
+				if (err == null) {
 					p.goVersion = constraint.GoVersion(x)
 				}
 			}
-			if p.mode&ParseComments == 0 {
+			if (p.mode&ParseComments == 0) {
 				continue
 			}
 		} else {
@@ -176,27 +183,28 @@ func (p *parser) next0() {
 }
 
 // lineFor returns the line of pos, ignoring line directive adjustments.
-func (p *parser) lineFor(pos token.Pos) int {
+
+func (p: *Parser) lineFor(pos: token.Pos): int {
 	return p.file.PositionFor(pos, false).Line
 }
 
 // Consume a comment and return it and the line on which it ends.
-func (p *parser) consumeComment() (comment *ast.Comment, endline int) {
+
+func (p: *Parser) consumeComment(): (comment: *ast.Comment, endline: int) {
 	// /*-style comments may end on a different line than where they start.
 	// Scan the comment for '\n' chars and adjust endline accordingly.
 	endline = p.lineFor(p.pos)
-	if p.lit[1] == '*' {
+	if (p.lit[1] == '*') {
 		// don't use range here - no need to decode Unicode code points
-		for i := 0; i < len(p.lit); i++ {
-			if p.lit[i] == '\n' {
+		var i: int
+		for (i = 0; i < len(p.lit); i++) {
+			if (p.lit[i] == '\n') {
 				endline++
 			}
 		}
 	}
-
 	comment = &ast.Comment{Slash: p.pos, Text: p.lit}
 	p.next0()
-
 	return
 }
 
@@ -204,19 +212,18 @@ func (p *parser) consumeComment() (comment *ast.Comment, endline int) {
 // comments list, and return it together with the line at which
 // the last comment in the group ends. A non-comment token or n
 // empty lines terminate a comment group.
-func (p *parser) consumeCommentGroup(n int) (comments *ast.CommentGroup, endline int) {
-	var list []*ast.Comment
+
+func (p: *Parser) consumeCommentGroup(n: int): (comments: *ast.CommentGroup, endline: int) {
+	var list: []*ast.Comment
 	endline = p.lineFor(p.pos)
-	for p.tok == token.COMMENT && p.lineFor(p.pos) <= endline+n {
-		var comment *ast.Comment
+	for (p.tok == token.COMMENT && p.lineFor(p.pos) <= endline+n) {
+		var comment: *ast.Comment
 		comment, endline = p.consumeComment()
 		list = append(list, comment)
 	}
-
 	// add comment group to the comments list
 	comments = &ast.CommentGroup{List: list}
 	p.comments = append(p.comments, comments)
-
 	return
 }
 
@@ -234,34 +241,31 @@ func (p *parser) consumeCommentGroup(n int) (comments *ast.CommentGroup, endline
 //
 // Lead and line comments may be considered documentation that is
 // stored in the AST.
-func (p *parser) next() {
-	p.leadComment = nil
-	p.lineComment = nil
-	prev := p.pos
+
+func (p: *Parser) next() {
+	p.leadComment = null
+	p.lineComment = null
+	var prev = p.pos
 	p.next0()
-
-	if p.tok == token.COMMENT {
-		var comment *ast.CommentGroup
-		var endline int
-
-		if p.lineFor(p.pos) == p.lineFor(prev) {
+	if (p.tok == token.COMMENT) {
+		var comment: *ast.CommentGroup
+		var endline: int
+		if (p.lineFor(p.pos) == p.lineFor(prev)) {
 			// The comment is on same line as the previous token; it
 			// cannot be a lead comment but may be a line comment.
 			comment, endline = p.consumeCommentGroup(0)
-			if p.lineFor(p.pos) != endline || p.tok == token.SEMICOLON || p.tok == token.EOF {
+			if (p.lineFor(p.pos) != endline || p.tok == token.SEMICOLON || p.tok == token.EOF) {
 				// The next token is on a different line, thus
 				// the last comment group is a line comment.
 				p.lineComment = comment
 			}
 		}
-
 		// consume successor comments, if any
 		endline = -1
-		for p.tok == token.COMMENT {
+		for (p.tok == token.COMMENT) {
 			comment, endline = p.consumeCommentGroup(1)
 		}
-
-		if endline+1 == p.lineFor(p.pos) {
+		if (endline+1 == p.lineFor(p.pos)) {
 			// The next token is following on the line immediately after the
 			// comment group, thus the last comment group is a lead comment.
 			p.leadComment = comment
@@ -271,55 +275,58 @@ func (p *parser) next() {
 
 // A bailout panic is raised to indicate early termination. pos and msg are
 // only populated when bailing out of object resolution.
-type bailout struct {
-	pos token.Pos
-	msg string
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported bailout type, as before the migration.
+
+interface Bailout {
+	pos: token.Pos
+	msg: string
 }
 
-func (p *parser) error(pos token.Pos, msg string) {
-	if p.trace {
+func (p: *Parser) error(pos: token.Pos, msg: string) {
+	if (p.trace) {
 		defer un(trace(p, "error: "+msg))
 	}
-
-	epos := p.file.Position(pos)
-
+	var epos = p.file.Position(pos)
 	// If AllErrors is not set, discard errors reported on the same line
 	// as the last recorded error and stop parsing if there are more than
 	// 10 errors.
-	if p.mode&AllErrors == 0 {
-		n := len(p.errors)
-		if n > 0 && p.errors[n-1].Pos.Line == epos.Line {
+	if (p.mode&AllErrors == 0) {
+		var n = len(p.errors)
+		if (n > 0 && p.errors[n-1].Pos.Line == epos.Line) {
 			return // discard - likely a spurious error
 		}
-		if n > 10 {
-			panic(bailout{})
+		if (n > 10) {
+			panic(Bailout{})
 		}
 	}
-
 	p.errors.Add(epos, msg)
 }
 
-func (p *parser) errorExpected(pos token.Pos, msg string) {
+func (p: *Parser) errorExpected(pos: token.Pos, msg: string) {
 	msg = "expected " + msg
-	if pos == p.pos {
+	if (pos == p.pos) {
 		// the error happened at the current position;
 		// make the error message more specific
-		switch {
-		case p.tok == token.SEMICOLON && p.lit == "\n":
+		switch () {
+		case p.tok == token.SEMICOLON && p.lit == "\n": {
 			msg += ", found newline"
-		case p.tok.IsLiteral():
+		}
+		case p.tok.IsLiteral(): {
 			// print 123 rather than 'INT', etc.
 			msg += ", found " + p.lit
-		default:
+		}
+		default: {
 			msg += ", found '" + p.tok.String() + "'"
+		}
 		}
 	}
 	p.error(pos, msg)
 }
 
-func (p *parser) expect(tok token.Token) token.Pos {
-	pos := p.pos
-	if p.tok != tok {
+func (p: *Parser) expect(tok: token.Token): token.Pos {
+	var pos = p.pos
+	if (p.tok != tok) {
 		p.errorExpected(pos, "'"+tok.String()+"'")
 	}
 	p.next() // make progress
@@ -328,8 +335,9 @@ func (p *parser) expect(tok token.Token) token.Pos {
 
 // expect2 is like expect, but it returns an invalid position
 // if the expected token is not found.
-func (p *parser) expect2(tok token.Token) (pos token.Pos) {
-	if p.tok == tok {
+
+func (p: *Parser) expect2(tok: token.Token): (pos: token.Pos) {
+	if (p.tok == tok) {
 		pos = p.pos
 	} else {
 		p.errorExpected(p.pos, "'"+tok.String()+"'")
@@ -340,8 +348,9 @@ func (p *parser) expect2(tok token.Token) (pos token.Pos) {
 
 // expectClosing is like expect but provides a better error message
 // for the common case of a missing comma before a newline.
-func (p *parser) expectClosing(tok token.Token, context string) token.Pos {
-	if p.tok != tok && p.tok == token.SEMICOLON && p.lit == "\n" {
+
+func (p: *Parser) expectClosing(tok: token.Token, context: string): token.Pos {
+	if (p.tok != tok && p.tok == token.SEMICOLON && p.lit == "\n") {
 		p.error(p.pos, "missing ',' before newline in "+context)
 		p.next()
 	}
@@ -349,16 +358,21 @@ func (p *parser) expectClosing(tok token.Token, context string) token.Pos {
 }
 
 // expectSemi consumes a semicolon and returns the applicable line comment.
-func (p *parser) expectSemi() (comment *ast.CommentGroup) {
-	switch p.tok {
-	case token.RPAREN, token.RBRACE:
-		return nil // semicolon is optional before a closing ')' or '}'
-	case token.COMMA:
-		// permit a ',' instead of a ';' but complain
-		p.errorExpected(p.pos, "';'")
-		fallthrough
-	case token.SEMICOLON:
-		if p.lit == ";" {
+
+func (p: *Parser) expectSemi(): (comment: *ast.CommentGroup) {
+	switch (p.tok) {
+	case token.RPAREN, token.RBRACE: {
+		return null // semicolon is optional before a closing ')' or '}'
+	}
+	// Migration note: the original fallthrough from the COMMA case
+	// into the SEMICOLON case is a combined case here, since Gecko
+	// has no fallthrough; the error is reported first, as before.
+	case token.COMMA, token.SEMICOLON: {
+		if (p.tok == token.COMMA) {
+			// permit a ',' instead of a ';' but complain
+			p.errorExpected(p.pos, "';'")
+		}
+		if (p.lit == ";") {
 			// explicit semicolon
 			p.next()
 			comment = p.lineComment // use following comments
@@ -368,20 +382,22 @@ func (p *parser) expectSemi() (comment *ast.CommentGroup) {
 			p.next()
 		}
 		return comment
-	default:
+	}
+	default: {
 		p.errorExpected(p.pos, "';'")
 		p.advance(stmtStart)
-		return nil
+		return null
+	}
 	}
 }
 
-func (p *parser) atComma(context string, follow token.Token) bool {
-	if p.tok == token.COMMA {
+func (p: *Parser) atComma(context: string, follow: token.Token): boolean {
+	if (p.tok == token.COMMA) {
 		return true
 	}
-	if p.tok != follow {
-		msg := "missing ','"
-		if p.tok == token.SEMICOLON && p.lit == "\n" {
+	if (p.tok != follow) {
+		var msg = "missing ','"
+		if (p.tok == token.SEMICOLON && p.lit == "\n") {
 			msg += " before newline"
 		}
 		p.error(p.pos, msg+" in "+context)
@@ -390,17 +406,18 @@ func (p *parser) atComma(context string, follow token.Token) bool {
 	return false
 }
 
-func assert(cond bool, msg string) {
-	if !cond {
+func assert(cond: boolean, msg: string) {
+	if (!cond) {
 		panic("gecko/parser internal error: " + msg)
 	}
 }
 
 // advance consumes tokens until the current token p.tok
 // is in the 'to' set, or token.EOF. For error recovery.
-func (p *parser) advance(to map[token.Token]bool) {
-	for ; p.tok != token.EOF; p.next() {
-		if to[p.tok] {
+
+func (p: *Parser) advance(to: map[token.Token]boolean) {
+	for (; p.tok != token.EOF; p.next()) {
+		if (to[p.tok]) {
 			// Return only if parser made some progress since last
 			// sync or if it has not reached 10 advance calls without
 			// progress. Otherwise consume at least one token to
@@ -408,11 +425,11 @@ func (p *parser) advance(to map[token.Token]bool) {
 			// both parseOperand and parseStmt call advance and
 			// correctly do not advance, thus the need for the
 			// invocation limit p.syncCnt).
-			if p.pos == p.syncPos && p.syncCnt < 10 {
+			if (p.pos == p.syncPos && p.syncCnt < 10) {
 				p.syncCnt++
 				return
 			}
-			if p.pos > p.syncPos {
+			if (p.pos > p.syncPos) {
 				p.syncPos = p.pos
 				p.syncCnt = 0
 				return
@@ -426,7 +443,7 @@ func (p *parser) advance(to map[token.Token]bool) {
 	}
 }
 
-var stmtStart = map[token.Token]bool{
+var stmtStart = map[token.Token]boolean{
 	token.BREAK:       true,
 	token.CONST:       true,
 	token.CONTINUE:    true,
@@ -443,14 +460,14 @@ var stmtStart = map[token.Token]bool{
 	token.VAR:         true,
 }
 
-var declStart = map[token.Token]bool{
+var declStart = map[token.Token]boolean{
 	token.IMPORT: true,
 	token.CONST:  true,
 	token.TYPE:   true,
 	token.VAR:    true,
 }
 
-var exprEnd = map[token.Token]bool{
+var exprEnd = map[token.Token]boolean{
 	token.COMMA:     true,
 	token.COLON:     true,
 	token.SEMICOLON: true,
@@ -462,10 +479,10 @@ var exprEnd = map[token.Token]bool{
 // ----------------------------------------------------------------------------
 // Identifiers
 
-func (p *parser) parseIdent() *ast.Ident {
-	pos := p.pos
-	name := "_"
-	if p.tok == token.IDENT {
+func (p: *Parser) parseIdent(): *ast.Ident {
+	var pos = p.pos
+	var name = "_"
+	if (p.tok == token.IDENT) {
 		name = p.lit
 		p.next()
 	} else {
@@ -474,17 +491,15 @@ func (p *parser) parseIdent() *ast.Ident {
 	return &ast.Ident{NamePos: pos, Name: name}
 }
 
-func (p *parser) parseIdentList() (list []*ast.Ident) {
-	if p.trace {
+func (p: *Parser) parseIdentList(): (list: []*ast.Ident) {
+	if (p.trace) {
 		defer un(trace(p, "IdentList"))
 	}
-
 	list = append(list, p.parseIdent())
-	for p.tok == token.COMMA {
+	for (p.tok == token.COMMA) {
 		p.next()
 		list = append(list, p.parseIdent())
 	}
-
 	return
 }
 
@@ -492,24 +507,23 @@ func (p *parser) parseIdentList() (list []*ast.Ident) {
 // Common productions
 
 // If lhs is set, result list elements which are identifiers are not resolved.
-func (p *parser) parseExprList() (list []ast.Expr) {
-	if p.trace {
+
+func (p: *Parser) parseExprList(): (list: []ast.Expr) {
+	if (p.trace) {
 		defer un(trace(p, "ExpressionList"))
 	}
-
 	list = append(list, p.parseExpr())
-	for p.tok == token.COMMA {
+	for (p.tok == token.COMMA) {
 		p.next()
 		list = append(list, p.parseExpr())
 	}
-
 	return
 }
 
-func (p *parser) parseList(inRhs bool) []ast.Expr {
-	old := p.inRhs
+func (p: *Parser) parseList(inRhs: boolean): []ast.Expr {
+	var old = p.inRhs
 	p.inRhs = inRhs
-	list := p.parseExprList()
+	var list = p.parseExprList()
 	p.inRhs = old
 	return list
 }
@@ -517,75 +531,70 @@ func (p *parser) parseList(inRhs bool) []ast.Expr {
 // ----------------------------------------------------------------------------
 // Types
 
-func (p *parser) parseType() ast.Expr {
-	if p.trace {
+func (p: *Parser) parseType(): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "Type"))
 	}
-
-	typ := p.tryIdentOrType()
-
-	if typ == nil {
-		pos := p.pos
+	var typ = p.tryIdentOrType()
+	if (typ == null) {
+		var pos = p.pos
 		p.errorExpected(pos, "type")
 		p.advance(exprEnd)
 		return &ast.BadExpr{From: pos, To: p.pos}
 	}
-
 	return typ
 }
 
-func (p *parser) parseQualifiedIdent(ident *ast.Ident) ast.Expr {
-	if p.trace {
+func (p: *Parser) parseQualifiedIdent(ident: *ast.Ident): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "QualifiedIdent"))
 	}
-
-	typ := p.parseTypeName(ident)
-	if p.tok == token.LBRACK {
+	var typ = p.parseTypeName(ident)
+	if (p.tok == token.LBRACK) {
 		typ = p.parseTypeInstance(typ)
 	}
-
 	return typ
 }
 
 // If the result is an identifier, it is not resolved.
-func (p *parser) parseTypeName(ident *ast.Ident) ast.Expr {
-	if p.trace {
+
+func (p: *Parser) parseTypeName(ident: *ast.Ident): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "TypeName"))
 	}
-
-	if ident == nil {
+	if (ident == null) {
 		ident = p.parseIdent()
 	}
-
-	if p.tok == token.PERIOD {
+	if (p.tok == token.PERIOD) {
 		// ident is a package name
 		p.next()
-		sel := p.parseIdent()
+		var sel = p.parseIdent()
 		return &ast.SelectorExpr{X: ident, Sel: sel}
 	}
-
 	return ident
 }
 
 // "[" has already been consumed, and lbrack is its position.
-// If len != nil it is the already consumed array length.
-func (p *parser) parseArrayType(lbrack token.Pos, len ast.Expr) *ast.ArrayType {
-	if p.trace {
+// If length != nil it is the already consumed array length.
+// Migration note: the length parameter is renamed from len, which
+// would collide with the builtin.
+
+func (p: *Parser) parseArrayType(lbrack: token.Pos, length: ast.Expr): *ast.ArrayType {
+	if (p.trace) {
 		defer un(trace(p, "ArrayType"))
 	}
-
-	if len == nil {
+	if (length == null) {
 		p.exprLev++
 		// always permit ellipsis for more fault-tolerant parsing
-		if p.tok == token.ELLIPSIS {
-			len = &ast.Ellipsis{Ellipsis: p.pos}
+		if (p.tok == token.ELLIPSIS) {
+			length = &ast.Ellipsis{Ellipsis: p.pos}
 			p.next()
-		} else if p.tok != token.RBRACK {
-			len = p.parseRhs()
+		} else if (p.tok != token.RBRACK) {
+			length = p.parseRhs()
 		}
 		p.exprLev--
 	}
-	if p.tok == token.COMMA {
+	if (p.tok == token.COMMA) {
 		// Trailing commas are accepted in type parameter
 		// lists but not in array type declarations.
 		// Accept for better error handling but complain.
@@ -593,25 +602,24 @@ func (p *parser) parseArrayType(lbrack token.Pos, len ast.Expr) *ast.ArrayType {
 		p.next()
 	}
 	p.expect(token.RBRACK)
-	elt := p.parseType()
-	return &ast.ArrayType{Lbrack: lbrack, Len: len, Elt: elt}
+	var elt = p.parseType()
+	return &ast.ArrayType{Lbrack: lbrack, Len: length, Elt: elt}
 }
 
-func (p *parser) parseArrayFieldOrTypeInstance(x *ast.Ident) (*ast.Ident, ast.Expr) {
-	if p.trace {
+func (p: *Parser) parseArrayFieldOrTypeInstance(x: *ast.Ident): (name: *ast.Ident, typ: ast.Expr) {
+	if (p.trace) {
 		defer un(trace(p, "ArrayFieldOrTypeInstance"))
 	}
-
-	lbrack := p.expect(token.LBRACK)
-	trailingComma := token.NoPos // if valid, the position of a trailing comma preceding the ']'
-	var args []ast.Expr
-	if p.tok != token.RBRACK {
+	var lbrack = p.expect(token.LBRACK)
+	var trailingComma = token.NoPos // if valid, the position of a trailing comma preceding the ']'
+	var args: []ast.Expr
+	if (p.tok != token.RBRACK) {
 		p.exprLev++
 		args = append(args, p.parseRhs())
-		for p.tok == token.COMMA {
-			comma := p.pos
+		for (p.tok == token.COMMA) {
+			var comma = p.pos
 			p.next()
-			if p.tok == token.RBRACK {
+			if (p.tok == token.RBRACK) {
 				trailingComma = comma
 				break
 			}
@@ -619,138 +627,130 @@ func (p *parser) parseArrayFieldOrTypeInstance(x *ast.Ident) (*ast.Ident, ast.Ex
 		}
 		p.exprLev--
 	}
-	rbrack := p.expect(token.RBRACK)
-
-	if len(args) == 0 {
+	var rbrack = p.expect(token.RBRACK)
+	if (len(args) == 0) {
 		// x []E
-		elt := p.parseType()
+		var elt = p.parseType()
 		return x, &ast.ArrayType{Lbrack: lbrack, Elt: elt}
 	}
-
 	// x [P]E or x[P]
-	if len(args) == 1 {
-		elt := p.tryIdentOrType()
-		if elt != nil {
+	if (len(args) == 1) {
+		var elt = p.tryIdentOrType()
+		if (elt != null) {
 			// x [P]E
-			if trailingComma.IsValid() {
+			if (trailingComma.IsValid()) {
 				// Trailing commas are invalid in array type fields.
 				p.error(trailingComma, "unexpected comma; expecting ]")
 			}
 			return x, &ast.ArrayType{Lbrack: lbrack, Len: args[0], Elt: elt}
 		}
 	}
-
 	// x[P], x[P1, P2], ...
-	return nil, packIndexExpr(x, lbrack, args, rbrack)
+	return null, packIndexExpr(x, lbrack, args, rbrack)
 }
 
-func (p *parser) parseFieldDecl() *ast.Field {
-	if p.trace {
+func (p: *Parser) parseFieldDecl(): *ast.Field {
+	if (p.trace) {
 		defer un(trace(p, "FieldDecl"))
 	}
-
-	doc := p.leadComment
-
-	var names []*ast.Ident
-	var typ ast.Expr
-	switch p.tok {
-	case token.IDENT:
-		name := p.parseIdent()
-		if p.tok == token.PERIOD || p.tok == token.STRING || p.tok == token.SEMICOLON || p.tok == token.RBRACE {
+	var doc = p.leadComment
+	var names: []*ast.Ident
+	var typ: ast.Expr
+	switch (p.tok) {
+	case token.IDENT: {
+		var name = p.parseIdent()
+		if (p.tok == token.PERIOD || p.tok == token.STRING || p.tok == token.SEMICOLON || p.tok == token.RBRACE) {
 			// embedded type
 			typ = name
-			if p.tok == token.PERIOD {
+			if (p.tok == token.PERIOD) {
 				typ = p.parseQualifiedIdent(name)
 			}
 		} else {
 			// name1, name2, ... T
 			names = []*ast.Ident{name}
-			for p.tok == token.COMMA {
+			for (p.tok == token.COMMA) {
 				p.next()
 				names = append(names, p.parseIdent())
 			}
 			// Careful dance: We don't know if we have an embedded instantiated
 			// type T[P1, P2, ...] or a field T of array type []E or [P]E.
-			if len(names) == 1 && p.tok == token.LBRACK {
+			if (len(names) == 1 && p.tok == token.LBRACK) {
 				name, typ = p.parseArrayFieldOrTypeInstance(name)
-				if name == nil {
-					names = nil
+				if (name == null) {
+					names = null
 				}
 			} else {
 				// T P
 				typ = p.parseType()
 			}
 		}
-	case token.MUL:
-		star := p.pos
+	}
+	case token.MUL: {
+		var star = p.pos
 		p.next()
-		if p.tok == token.LPAREN {
+		if (p.tok == token.LPAREN) {
 			// *(T)
 			p.error(p.pos, "cannot parenthesize embedded type")
 			p.next()
-			typ = p.parseQualifiedIdent(nil)
+			typ = p.parseQualifiedIdent(null)
 			// expect closing ')' but no need to complain if missing
-			if p.tok == token.RPAREN {
+			if (p.tok == token.RPAREN) {
 				p.next()
 			}
 		} else {
 			// *T
-			typ = p.parseQualifiedIdent(nil)
+			typ = p.parseQualifiedIdent(null)
 		}
 		typ = &ast.StarExpr{Star: star, X: typ}
-
-	case token.LPAREN:
+	}
+	case token.LPAREN: {
 		p.error(p.pos, "cannot parenthesize embedded type")
 		p.next()
-		if p.tok == token.MUL {
+		if (p.tok == token.MUL) {
 			// (*T)
-			star := p.pos
+			var star = p.pos
 			p.next()
-			typ = &ast.StarExpr{Star: star, X: p.parseQualifiedIdent(nil)}
+			typ = &ast.StarExpr{Star: star, X: p.parseQualifiedIdent(null)}
 		} else {
 			// (T)
-			typ = p.parseQualifiedIdent(nil)
+			typ = p.parseQualifiedIdent(null)
 		}
 		// expect closing ')' but no need to complain if missing
-		if p.tok == token.RPAREN {
+		if (p.tok == token.RPAREN) {
 			p.next()
 		}
-
-	default:
-		pos := p.pos
+	}
+	default: {
+		var pos = p.pos
 		p.errorExpected(pos, "field name or embedded type")
 		p.advance(exprEnd)
 		typ = &ast.BadExpr{From: pos, To: p.pos}
 	}
-
-	var tag *ast.BasicLit
-	if p.tok == token.STRING {
+	}
+	var tag: *ast.BasicLit
+	if (p.tok == token.STRING) {
 		tag = &ast.BasicLit{ValuePos: p.pos, ValueEnd: p.end(), Kind: p.tok, Value: p.lit}
 		p.next()
 	}
-
-	comment := p.expectSemi()
-
-	field := &ast.Field{Doc: doc, Names: names, Type: typ, Tag: tag, Comment: comment}
+	var comment = p.expectSemi()
+	var field = &ast.Field{Doc: doc, Names: names, Type: typ, Tag: tag, Comment: comment}
 	return field
 }
 
-func (p *parser) parseStructType() *ast.StructType {
-	if p.trace {
+func (p: *Parser) parseStructType(): *ast.StructType {
+	if (p.trace) {
 		defer un(trace(p, "StructType"))
 	}
-
-	pos := p.expect(token.STRUCT)
-	lbrace := p.expect(token.LBRACE)
-	var list []*ast.Field
-	for p.tok == token.IDENT || p.tok == token.MUL || p.tok == token.LPAREN {
+	var pos = p.expect(token.STRUCT)
+	var lbrace = p.expect(token.LBRACE)
+	var list: []*ast.Field
+	for (p.tok == token.IDENT || p.tok == token.MUL || p.tok == token.LPAREN) {
 		// a field declaration cannot start with a '(' but we accept
 		// it here for more robust parsing and better error messages
 		// (parseFieldDecl will check and complain if necessary)
 		list = append(list, p.parseFieldDecl())
 	}
-	rbrace := p.expect(token.RBRACE)
-
+	var rbrace = p.expect(token.RBRACE)
 	return &ast.StructType{
 		Struct: pos,
 		Fields: &ast.FieldList{
@@ -761,213 +761,207 @@ func (p *parser) parseStructType() *ast.StructType {
 	}
 }
 
-func (p *parser) parsePointerType() *ast.StarExpr {
-	if p.trace {
+func (p: *Parser) parsePointerType(): *ast.StarExpr {
+	if (p.trace) {
 		defer un(trace(p, "PointerType"))
 	}
-
-	star := p.expect(token.MUL)
-	base := p.parseType()
-
+	var star = p.expect(token.MUL)
+	var base = p.parseType()
 	return &ast.StarExpr{Star: star, X: base}
 }
 
-func (p *parser) parseDotsType() *ast.Ellipsis {
-	if p.trace {
+func (p: *Parser) parseDotsType(): *ast.Ellipsis {
+	if (p.trace) {
 		defer un(trace(p, "DotsType"))
 	}
-
-	pos := p.expect(token.ELLIPSIS)
-	elt := p.parseType()
-
+	var pos = p.expect(token.ELLIPSIS)
+	var elt = p.parseType()
 	return &ast.Ellipsis{Ellipsis: pos, Elt: elt}
 }
 
-type field struct {
-	name *ast.Ident
-	typ  ast.Expr
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported field type, as before the migration.
+
+interface Field {
+	name: *ast.Ident
+	typ: ast.Expr
 }
 
-func (p *parser) parseParamDecl(name *ast.Ident, typeSetsOK bool) (f field) {
+func (p: *Parser) parseParamDecl(name: *ast.Ident, typeSetsOK: boolean): (f: Field) {
 	// TODO(rFindley) refactor to be more similar to paramDeclOrNil in the syntax
 	// package
-	if p.trace {
+	if (p.trace) {
 		defer un(trace(p, "ParamDecl"))
 	}
-
-	ptok := p.tok
-	if name != nil {
+	var ptok = p.tok
+	if (name != null) {
 		p.tok = token.IDENT // force token.IDENT case in switch below
-	} else if typeSetsOK && p.tok == token.TILDE {
+	} else if (typeSetsOK && p.tok == token.TILDE) {
 		// "~" ...
-		return field{nil, p.embeddedElem(nil)}
+		return Field{null, p.embeddedElem(null)}
 	}
-
-	switch p.tok {
-	case token.IDENT:
+	switch (p.tok) {
+	case token.IDENT: {
 		// name
-		if name != nil {
+		if (name != null) {
 			f.name = name
 			p.tok = ptok
 		} else {
 			f.name = p.parseIdent()
 		}
-		switch p.tok {
-		case token.IDENT, token.MUL, token.ARROW, token.FUNC, token.CHAN, token.MAP, token.STRUCT, token.INTERFACE, token.LPAREN:
+		switch (p.tok) {
+		case token.IDENT, token.MUL, token.ARROW, token.FUNC, token.CHAN, token.MAP, token.STRUCT, token.INTERFACE, token.LPAREN: {
 			// name type
 			f.typ = p.parseType()
-
-		case token.LBRACK:
+		}
+		case token.LBRACK: {
 			// name "[" type1, ..., typeN "]" or name "[" n "]" type
 			f.name, f.typ = p.parseArrayFieldOrTypeInstance(f.name)
-
-		case token.ELLIPSIS:
+		}
+		case token.ELLIPSIS: {
 			// name "..." type
 			f.typ = p.parseDotsType()
 			return // don't allow ...type "|" ...
-
-		case token.PERIOD:
+		}
+		case token.PERIOD: {
 			// name "." ...
 			f.typ = p.parseQualifiedIdent(f.name)
-			f.name = nil
-
-		case token.TILDE:
-			if typeSetsOK {
-				f.typ = p.embeddedElem(nil)
-				return
-			}
-
-		case token.OR:
-			if typeSetsOK {
-				// name "|" typeset
-				f.typ = p.embeddedElem(f.name)
-				f.name = nil
+			f.name = null
+		}
+		case token.TILDE: {
+			if (typeSetsOK) {
+				f.typ = p.embeddedElem(null)
 				return
 			}
 		}
-
-	case token.MUL, token.ARROW, token.FUNC, token.LBRACK, token.CHAN, token.MAP, token.STRUCT, token.INTERFACE, token.LPAREN:
+		case token.OR: {
+			if (typeSetsOK) {
+				// name "|" typeset
+				f.typ = p.embeddedElem(f.name)
+				f.name = null
+				return
+			}
+		}
+		}
+	}
+	case token.MUL, token.ARROW, token.FUNC, token.LBRACK, token.CHAN, token.MAP, token.STRUCT, token.INTERFACE, token.LPAREN: {
 		// type
 		f.typ = p.parseType()
-
-	case token.ELLIPSIS:
+	}
+	case token.ELLIPSIS: {
 		// "..." type
 		// (always accepted)
 		f.typ = p.parseDotsType()
 		return // don't allow ...type "|" ...
-
-	default:
+	}
+	default: {
 		// TODO(rfindley): this is incorrect in the case of type parameter lists
 		//                 (should be "']'" in that case)
 		p.errorExpected(p.pos, "')'")
 		p.advance(exprEnd)
 	}
-
+	}
 	// [name] type "|"
-	if typeSetsOK && p.tok == token.OR && f.typ != nil {
+	if (typeSetsOK && p.tok == token.OR && f.typ != null) {
 		f.typ = p.embeddedElem(f.typ)
 	}
-
 	return
 }
 
-func (p *parser) parseParameterList(name0 *ast.Ident, typ0 ast.Expr, closing token.Token, dddok bool) (params []*ast.Field) {
-	if p.trace {
+func (p: *Parser) parseParameterList(name0: *ast.Ident, typ0: ast.Expr, closing: token.Token, dddok: boolean): (params: []*ast.Field) {
+	if (p.trace) {
 		defer un(trace(p, "ParameterList"))
 	}
-
 	// Type parameters are the only parameter list closed by ']'.
-	tparams := closing == token.RBRACK
-
-	pos0 := p.pos
-	if name0 != nil {
+	var tparams = closing == token.RBRACK
+	var pos0 = p.pos
+	if (name0 != null) {
 		pos0 = name0.Pos()
-	} else if typ0 != nil {
+	} else if (typ0 != null) {
 		pos0 = typ0.Pos()
 	}
-
 	// Note: The code below matches the corresponding code in the syntax
 	//       parser closely. Changes must be reflected in either parser.
 	//       For the code to match, we use the local []field list that
 	//       corresponds to []syntax.Field. At the end, the list must be
 	//       converted into an []*ast.Field.
-
-	var list []field
-	var named int // number of parameters that have an explicit name and type
-	var typed int // number of parameters that have an explicit type
-
-	for name0 != nil || p.tok != closing && p.tok != token.EOF {
-		var par field
-		if typ0 != nil {
-			if tparams {
+	var list: []Field
+	var named: int // number of parameters that have an explicit name and type
+	var typed: int // number of parameters that have an explicit type
+	for (name0 != null || p.tok != closing && p.tok != token.EOF) {
+		var par: Field
+		if (typ0 != null) {
+			if (tparams) {
 				typ0 = p.embeddedElem(typ0)
 			}
-			par = field{name0, typ0}
+			par = Field{name0, typ0}
 		} else {
 			par = p.parseParamDecl(name0, tparams)
 		}
-		name0 = nil // 1st name was consumed if present
-		typ0 = nil  // 1st typ was consumed if present
-		if par.name != nil || par.typ != nil {
+		name0 = null // 1st name was consumed if present
+		typ0 = null // 1st typ was consumed if present
+		if (par.name != null || par.typ != null) {
 			list = append(list, par)
-			if par.name != nil && par.typ != nil {
+			if (par.name != null && par.typ != null) {
 				named++
 			}
-			if par.typ != nil {
+			if (par.typ != null) {
 				typed++
 			}
 		}
-		if !p.atComma("parameter list", closing) {
+		if (!p.atComma("parameter list", closing)) {
 			break
 		}
 		p.next()
 	}
-
-	if len(list) == 0 {
+	if (len(list) == 0) {
 		return // not uncommon
 	}
-
 	// distribute parameter types (len(list) > 0)
-	if named == 0 {
+	if (named == 0) {
 		// all unnamed => found names are type names
-		for i := range list {
-			par := &list[i]
-			if typ := par.name; typ != nil {
+		var i: int
+		for (i = range list) {
+			var par = &list[i]
+			var typ = par.name
+			if (typ != null) {
 				par.typ = typ
-				par.name = nil
+				par.name = null
 			}
 		}
-		if tparams {
+		if (tparams) {
 			// This is the same error handling as below, adjusted for type parameters only.
 			// See comment below for details. (github.com/TheKingDevs/gecko/issue/64534)
-			var errPos token.Pos
-			var msg string
-			if named == typed /* same as typed == 0 */ {
+			var errPos: token.Pos
+			var msg: string
+			if (named == typed /* same as typed == 0 */) {
 				errPos = p.pos // position error at closing ]
 				msg = "missing type constraint"
 			} else {
 				errPos = pos0 // position at opening [ or first name
 				msg = "missing type parameter name"
-				if len(list) == 1 {
+				if (len(list) == 1) {
 					msg += " or invalid array length"
 				}
 			}
 			p.error(errPos, msg)
 		}
-	} else if named != len(list) {
+	} else if (named != len(list)) {
 		// some named or we're in a type parameter list => all must be named
-		var errPos token.Pos // left-most error position (or invalid)
-		var typ ast.Expr     // current type (from right to left)
-		for i := range list {
-			if par := &list[len(list)-i-1]; par.typ != nil {
+		var errPos: token.Pos // left-most error position (or invalid)
+		var typ: ast.Expr // current type (from right to left)
+		var i: int
+		for (i = range list) {
+			var par = &list[len(list)-i-1]
+			if (par.typ != null) {
 				typ = par.typ
-				if par.name == nil {
+				if (par.name == null) {
 					errPos = typ.Pos()
-					n := ast.NewIdent("_")
+					var n = ast.NewIdent("_")
 					n.NamePos = errPos // correct position
 					par.name = n
 				}
-			} else if typ != nil {
+			} else if (typ != null) {
 				par.typ = typ
 			} else {
 				// par.typ == nil && typ == nil => we only have a par.name
@@ -975,26 +969,26 @@ func (p *parser) parseParameterList(name0 *ast.Ident, typ0 ast.Expr, closing tok
 				par.typ = &ast.BadExpr{From: errPos, To: p.pos}
 			}
 		}
-		if errPos.IsValid() {
+		if (errPos.IsValid()) {
 			// Not all parameters are named because named != len(list).
 			// If named == typed, there must be parameters that have no types.
 			// They must be at the end of the parameter list, otherwise types
 			// would have been filled in by the right-to-left sweep above and
 			// there would be no error.
 			// If tparams is set, the parameter list is a type parameter list.
-			var msg string
-			if named == typed {
+			var msg: string
+			if (named == typed) {
 				errPos = p.pos // position error at closing token ) or ]
-				if tparams {
+				if (tparams) {
 					msg = "missing type constraint"
 				} else {
 					msg = "missing parameter type"
 				}
 			} else {
-				if tparams {
+				if (tparams) {
 					msg = "missing type parameter name"
 					// github.com/TheKingDevs/gecko/issue/60812
-					if len(list) == 1 {
+					if (len(list) == 1) {
 						msg += " or invalid array length"
 					}
 				} else {
@@ -1004,15 +998,16 @@ func (p *parser) parseParameterList(name0 *ast.Ident, typ0 ast.Expr, closing tok
 			p.error(errPos, msg)
 		}
 	}
-
 	// check use of ...
-	first := true // only report first occurrence
-	for i, _ := range list {
-		f := &list[i]
-		if t, _ := f.typ.(*ast.Ellipsis); t != nil && (!dddok || i+1 < len(list)) {
-			if first {
+	var first = true // only report first occurrence
+	var i: int
+	for (i, _ = range list) {
+		var f = &list[i]
+		var t, _ = f.typ.(*ast.Ellipsis)
+		if (t != null && (!dddok || i+1 < len(list))) {
+			if (first) {
 				first = false
-				if dddok {
+				if (dddok) {
 					p.error(t.Ellipsis, "can only use ... with final parameter")
 				} else {
 					p.error(t.Ellipsis, "invalid use of ...")
@@ -1024,136 +1019,129 @@ func (p *parser) parseParameterList(name0 *ast.Ident, typ0 ast.Expr, closing tok
 			f.typ = &ast.BadExpr{From: t.Pos(), To: t.End()}
 		}
 	}
-
 	// Convert list to []*ast.Field.
 	// If list contains types only, each type gets its own ast.Field.
-	if named == 0 {
+	if (named == 0) {
 		// parameter list consists of types only
-		for _, par := range list {
-			assert(par.typ != nil, "nil type in unnamed parameter list")
+		var par: Field
+		for (_, par = range list) {
+			assert(par.typ != null, "nil type in unnamed parameter list")
 			params = append(params, &ast.Field{Type: par.typ})
 		}
 		return
 	}
-
 	// If the parameter list consists of named parameters with types,
 	// collect all names with the same types into a single ast.Field.
-	var names []*ast.Ident
-	var typ ast.Expr
-	addParams := func() {
-		assert(typ != nil, "nil type in named parameter list")
-		field := &ast.Field{Names: names, Type: typ}
+	var names: []*ast.Ident
+	var typ: ast.Expr
+	var addParams = func() {
+		assert(typ != null, "nil type in named parameter list")
+		var field = &ast.Field{Names: names, Type: typ}
 		params = append(params, field)
-		names = nil
+		names = null
 	}
-	for _, par := range list {
-		if par.typ != typ {
-			if len(names) > 0 {
+	var par: Field
+	for (_, par = range list) {
+		if (par.typ != typ) {
+			if (len(names) > 0) {
 				addParams()
 			}
 			typ = par.typ
 		}
 		names = append(names, par.name)
 	}
-	if len(names) > 0 {
+	if (len(names) > 0) {
 		addParams()
 	}
 	return
 }
 
-func (p *parser) parseTypeParameters() *ast.FieldList {
-	if p.trace {
+func (p: *Parser) parseTypeParameters(): *ast.FieldList {
+	if (p.trace) {
 		defer un(trace(p, "TypeParameters"))
 	}
-
-	lbrack := p.expect(token.LBRACK)
-	var list []*ast.Field
-	if p.tok != token.RBRACK {
-		list = p.parseParameterList(nil, nil, token.RBRACK, false)
+	var lbrack = p.expect(token.LBRACK)
+	var list: []*ast.Field
+	if (p.tok != token.RBRACK) {
+		list = p.parseParameterList(null, null, token.RBRACK, false)
 	}
-	rbrack := p.expect(token.RBRACK)
-
-	if len(list) == 0 {
+	var rbrack = p.expect(token.RBRACK)
+	if (len(list) == 0) {
 		p.error(rbrack, "empty type parameter list")
-		return nil // avoid follow-on errors
+		return null // avoid follow-on errors
 	}
-
 	return &ast.FieldList{Opening: lbrack, List: list, Closing: rbrack}
 }
 
-func (p *parser) parseParameters(result bool) *ast.FieldList {
-	if p.trace {
+func (p: *Parser) parseParameters(result: boolean): *ast.FieldList {
+	if (p.trace) {
 		defer un(trace(p, "Parameters"))
 	}
-
-	if !result || p.tok == token.LPAREN {
-		lparen := p.expect(token.LPAREN)
-		var list []*ast.Field
-		if p.tok != token.RPAREN {
-			list = p.parseParameterList(nil, nil, token.RPAREN, !result)
+	if (!result || p.tok == token.LPAREN) {
+		var lparen = p.expect(token.LPAREN)
+		var list: []*ast.Field
+		if (p.tok != token.RPAREN) {
+			list = p.parseParameterList(null, null, token.RPAREN, !result)
 		}
-		rparen := p.expect(token.RPAREN)
+		var rparen = p.expect(token.RPAREN)
 		return &ast.FieldList{Opening: lparen, List: list, Closing: rparen}
 	}
-
-	if typ := p.tryIdentOrType(); typ != nil {
-		list := make([]*ast.Field, 1)
+	var typ = p.tryIdentOrType()
+	if (typ != null) {
+		var list = make([]*ast.Field, 1)
 		list[0] = &ast.Field{Type: typ}
 		return &ast.FieldList{List: list}
 	}
-
-	return nil
+	return null
 }
 
-func (p *parser) parseFuncType() *ast.FuncType {
-	if p.trace {
+func (p: *Parser) parseFuncType(): *ast.FuncType {
+	if (p.trace) {
 		defer un(trace(p, "FuncType"))
 	}
-
-	pos := p.expect(token.FUNC)
+	var pos = p.expect(token.FUNC)
 	// accept type parameters for more tolerant parsing but complain
-	if p.tok == token.LBRACK {
-		tparams := p.parseTypeParameters()
-		if tparams != nil {
+	if (p.tok == token.LBRACK) {
+		var tparams = p.parseTypeParameters()
+		if (tparams != null) {
 			p.error(tparams.Opening, "function type must have no type parameters")
 		}
 	}
-	params := p.parseParameters(false)
-	results := p.parseParameters(true)
-
+	var params = p.parseParameters(false)
+	var results = p.parseParameters(true)
 	return &ast.FuncType{Func: pos, Params: params, Results: results}
 }
 
-func (p *parser) parseMethodSpec() *ast.Field {
-	if p.trace {
+func (p: *Parser) parseMethodSpec(): *ast.Field {
+	if (p.trace) {
 		defer un(trace(p, "MethodSpec"))
 	}
-
-	doc := p.leadComment
-	var idents []*ast.Ident
-	var typ ast.Expr
-	x := p.parseTypeName(nil)
-	if ident, _ := x.(*ast.Ident); ident != nil {
-		switch {
-		case p.tok == token.LBRACK:
+	var doc = p.leadComment
+	var idents: []*ast.Ident
+	var typ: ast.Expr
+	var x = p.parseTypeName(null)
+	var ident, _ = x.(*ast.Ident)
+	if (ident != null) {
+		switch () {
+		case p.tok == token.LBRACK: {
 			// generic method or embedded instantiated type
-			lbrack := p.pos
+			var lbrack = p.pos
 			p.next()
 			p.exprLev++
-			x := p.parseExpr()
+			var x = p.parseExpr()
 			p.exprLev--
-			if name0, _ := x.(*ast.Ident); name0 != nil && p.tok != token.COMMA && p.tok != token.RBRACK {
+			var name0, _ = x.(*ast.Ident)
+			if (name0 != null && p.tok != token.COMMA && p.tok != token.RBRACK) {
 				// generic method m[T any]
 				//
 				// Interface methods do not have type parameters. We parse them for a
 				// better error message and improved error recovery.
-				_ = p.parseParameterList(name0, nil, token.RBRACK, false)
+				_ = p.parseParameterList(name0, null, token.RBRACK, false)
 				_ = p.expect(token.RBRACK)
 				p.error(lbrack, "interface method must have no type parameters")
-
 				// TODO(rfindley) refactor to share code with parseFuncType.
-				params := p.parseParameters(false)
-				results := p.parseParameters(true)
+				var params = p.parseParameters(false)
+				var results = p.parseParameters(true)
 				idents = []*ast.Ident{ident}
 				typ = &ast.FuncType{
 					Func:    token.NoPos,
@@ -1163,42 +1151,44 @@ func (p *parser) parseMethodSpec() *ast.Field {
 			} else {
 				// embedded instantiated type
 				// TODO(rfindley) should resolve all identifiers in x.
-				list := []ast.Expr{x}
-				if p.atComma("type argument list", token.RBRACK) {
+				var list = []ast.Expr{x}
+				if (p.atComma("type argument list", token.RBRACK)) {
 					p.exprLev++
 					p.next()
-					for p.tok != token.RBRACK && p.tok != token.EOF {
+					for (p.tok != token.RBRACK && p.tok != token.EOF) {
 						list = append(list, p.parseType())
-						if !p.atComma("type argument list", token.RBRACK) {
+						if (!p.atComma("type argument list", token.RBRACK)) {
 							break
 						}
 						p.next()
 					}
 					p.exprLev--
 				}
-				rbrack := p.expectClosing(token.RBRACK, "type argument list")
+				var rbrack = p.expectClosing(token.RBRACK, "type argument list")
 				typ = packIndexExpr(ident, lbrack, list, rbrack)
 			}
-		case p.tok == token.LPAREN:
+		}
+		case p.tok == token.LPAREN: {
 			// ordinary method
 			// TODO(rfindley) refactor to share code with parseFuncType.
-			params := p.parseParameters(false)
-			results := p.parseParameters(true)
+			var params = p.parseParameters(false)
+			var results = p.parseParameters(true)
 			idents = []*ast.Ident{ident}
 			typ = &ast.FuncType{Func: token.NoPos, Params: params, Results: results}
-		default:
+		}
+		default: {
 			// embedded type
 			typ = x
+		}
 		}
 	} else {
 		// embedded, possibly instantiated type
 		typ = x
-		if p.tok == token.LBRACK {
+		if (p.tok == token.LBRACK) {
 			// embedded instantiated interface
 			typ = p.parseTypeInstance(typ)
 		}
 	}
-
 	// Comment is added at the callsite: the field below may joined with
 	// additional type specs using '|'.
 	// TODO(rfindley) this should be refactored.
@@ -1206,15 +1196,15 @@ func (p *parser) parseMethodSpec() *ast.Field {
 	return &ast.Field{Doc: doc, Names: idents, Type: typ}
 }
 
-func (p *parser) embeddedElem(x ast.Expr) ast.Expr {
-	if p.trace {
+func (p: *Parser) embeddedElem(x: ast.Expr): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "EmbeddedElem"))
 	}
-	if x == nil {
+	if (x == null) {
 		x = p.embeddedTerm()
 	}
-	for p.tok == token.OR {
-		t := new(ast.BinaryExpr)
+	for (p.tok == token.OR) {
+		var t = new(ast.BinaryExpr)
 		t.OpPos = p.pos
 		t.Op = token.OR
 		p.next()
@@ -1225,69 +1215,68 @@ func (p *parser) embeddedElem(x ast.Expr) ast.Expr {
 	return x
 }
 
-func (p *parser) embeddedTerm() ast.Expr {
-	if p.trace {
+func (p: *Parser) embeddedTerm(): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "EmbeddedTerm"))
 	}
-	if p.tok == token.TILDE {
-		t := new(ast.UnaryExpr)
+	if (p.tok == token.TILDE) {
+		var t = new(ast.UnaryExpr)
 		t.OpPos = p.pos
 		t.Op = token.TILDE
 		p.next()
 		t.X = p.parseType()
 		return t
 	}
-
-	t := p.tryIdentOrType()
-	if t == nil {
-		pos := p.pos
+	var t = p.tryIdentOrType()
+	if (t == null) {
+		var pos = p.pos
 		p.errorExpected(pos, "~ term or type")
 		p.advance(exprEnd)
 		return &ast.BadExpr{From: pos, To: p.pos}
 	}
-
 	return t
 }
 
-func (p *parser) parseInterfaceType() *ast.InterfaceType {
-	if p.trace {
+func (p: *Parser) parseInterfaceType(): *ast.InterfaceType {
+	if (p.trace) {
 		defer un(trace(p, "InterfaceType"))
 	}
-
-	pos := p.expect(token.INTERFACE)
-	lbrace := p.expect(token.LBRACE)
-
-	var list []*ast.Field
-
-parseElements:
-	for {
-		switch {
-		case p.tok == token.IDENT:
-			f := p.parseMethodSpec()
-			if f.Names == nil {
+	var pos = p.expect(token.INTERFACE)
+	var lbrace = p.expect(token.LBRACE)
+	var list: []*ast.Field
+	// Migration note: the original labeled break out of the loop
+	// is a done flag here, since Gecko has no labels.
+	var done = false
+	for (!done) {
+		switch () {
+		case p.tok == token.IDENT: {
+			var f = p.parseMethodSpec()
+			if (f.Names == null) {
 				f.Type = p.embeddedElem(f.Type)
 			}
 			f.Comment = p.expectSemi()
 			list = append(list, f)
-		case p.tok == token.TILDE:
-			typ := p.embeddedElem(nil)
-			comment := p.expectSemi()
+		}
+		case p.tok == token.TILDE: {
+			var typ = p.embeddedElem(null)
+			var comment = p.expectSemi()
 			list = append(list, &ast.Field{Type: typ, Comment: comment})
-		default:
-			if t := p.tryIdentOrType(); t != nil {
-				typ := p.embeddedElem(t)
-				comment := p.expectSemi()
+		}
+		default: {
+			var t = p.tryIdentOrType()
+			if (t != null) {
+				var typ = p.embeddedElem(t)
+				var comment = p.expectSemi()
 				list = append(list, &ast.Field{Type: typ, Comment: comment})
 			} else {
-				break parseElements
+				done = true
 			}
 		}
+		}
 	}
-
 	// TODO(rfindley): the error produced here could be improved, since we could
 	// accept an identifier, 'type', or a '}' at this point.
-	rbrace := p.expect(token.RBRACE)
-
+	var rbrace = p.expect(token.RBRACE)
 	return &ast.InterfaceType{
 		Interface: pos,
 		Methods: &ast.FieldList{
@@ -1298,31 +1287,28 @@ parseElements:
 	}
 }
 
-func (p *parser) parseMapType() *ast.MapType {
-	if p.trace {
+func (p: *Parser) parseMapType(): *ast.MapType {
+	if (p.trace) {
 		defer un(trace(p, "MapType"))
 	}
-
-	pos := p.expect(token.MAP)
+	var pos = p.expect(token.MAP)
 	p.expect(token.LBRACK)
-	key := p.parseType()
+	var key = p.parseType()
 	p.expect(token.RBRACK)
-	value := p.parseType()
-
+	var value = p.parseType()
 	return &ast.MapType{Map: pos, Key: key, Value: value}
 }
 
-func (p *parser) parseChanType() *ast.ChanType {
-	if p.trace {
+func (p: *Parser) parseChanType(): *ast.ChanType {
+	if (p.trace) {
 		defer un(trace(p, "ChanType"))
 	}
-
-	pos := p.pos
-	dir := ast.SEND | ast.RECV
-	var arrow token.Pos
-	if p.tok == token.CHAN {
+	var pos = p.pos
+	var dir = ast.SEND | ast.RECV
+	var arrow: token.Pos
+	if (p.tok == token.CHAN) {
 		p.next()
-		if p.tok == token.ARROW {
+		if (p.tok == token.ARROW) {
 			arrow = p.pos
 			p.next()
 			dir = ast.SEND
@@ -1332,31 +1318,27 @@ func (p *parser) parseChanType() *ast.ChanType {
 		p.expect(token.CHAN)
 		dir = ast.RECV
 	}
-	value := p.parseType()
-
+	var value = p.parseType()
 	return &ast.ChanType{Begin: pos, Arrow: arrow, Dir: dir, Value: value}
 }
 
-func (p *parser) parseTypeInstance(typ ast.Expr) ast.Expr {
-	if p.trace {
+func (p: *Parser) parseTypeInstance(typ: ast.Expr): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "TypeInstance"))
 	}
-
-	opening := p.expect(token.LBRACK)
+	var opening = p.expect(token.LBRACK)
 	p.exprLev++
-	var list []ast.Expr
-	for p.tok != token.RBRACK && p.tok != token.EOF {
+	var list: []ast.Expr
+	for (p.tok != token.RBRACK && p.tok != token.EOF) {
 		list = append(list, p.parseType())
-		if !p.atComma("type argument list", token.RBRACK) {
+		if (!p.atComma("type argument list", token.RBRACK)) {
 			break
 		}
 		p.next()
 	}
 	p.exprLev--
-
-	closing := p.expectClosing(token.RBRACK, "type argument list")
-
-	if len(list) == 0 {
+	var closing = p.expectClosing(token.RBRACK, "type argument list")
+	if (len(list) == 0) {
 		p.errorExpected(closing, "type argument list")
 		return &ast.IndexExpr{
 			X:      typ,
@@ -1365,192 +1347,185 @@ func (p *parser) parseTypeInstance(typ ast.Expr) ast.Expr {
 			Rbrack: closing,
 		}
 	}
-
 	return packIndexExpr(typ, opening, list, closing)
 }
 
-func (p *parser) tryIdentOrType() ast.Expr {
+func (p: *Parser) tryIdentOrType(): ast.Expr {
 	defer decNestLev(incNestLev(p))
-
-	switch p.tok {
-	case token.IDENT:
-		typ := p.parseTypeName(nil)
-		if p.tok == token.LBRACK {
+	switch (p.tok) {
+	case token.IDENT: {
+		var typ = p.parseTypeName(null)
+		if (p.tok == token.LBRACK) {
 			typ = p.parseTypeInstance(typ)
 		}
 		return typ
-	case token.LBRACK:
-		lbrack := p.expect(token.LBRACK)
-		return p.parseArrayType(lbrack, nil)
-	case token.STRUCT:
+	}
+	case token.LBRACK: {
+		var lbrack = p.expect(token.LBRACK)
+		return p.parseArrayType(lbrack, null)
+	}
+	case token.STRUCT: {
 		return p.parseStructType()
-	case token.MUL:
+	}
+	case token.MUL: {
 		return p.parsePointerType()
-	case token.FUNC:
+	}
+	case token.FUNC: {
 		return p.parseFuncType()
-	case token.INTERFACE:
+	}
+	case token.INTERFACE: {
 		return p.parseInterfaceType()
-	case token.MAP:
+	}
+	case token.MAP: {
 		return p.parseMapType()
-	case token.CHAN, token.ARROW:
+	}
+	case token.CHAN, token.ARROW: {
 		return p.parseChanType()
-	case token.LPAREN:
-		lparen := p.pos
+	}
+	case token.LPAREN: {
+		var lparen = p.pos
 		p.next()
-		typ := p.parseType()
-		rparen := p.expect(token.RPAREN)
+		var typ = p.parseType()
+		var rparen = p.expect(token.RPAREN)
 		return &ast.ParenExpr{Lparen: lparen, X: typ, Rparen: rparen}
 	}
-
+	}
 	// no type found
-	return nil
+	return null
 }
 
 // ----------------------------------------------------------------------------
 // Blocks
 
-func (p *parser) parseStmtList() (list []ast.Stmt) {
-	if p.trace {
+func (p: *Parser) parseStmtList(): (list: []ast.Stmt) {
+	if (p.trace) {
 		defer un(trace(p, "StatementList"))
 	}
-
-	for p.tok != token.CASE && p.tok != token.DEFAULT && p.tok != token.RBRACE && p.tok != token.EOF {
+	for (p.tok != token.CASE && p.tok != token.DEFAULT && p.tok != token.RBRACE && p.tok != token.EOF) {
 		list = append(list, p.parseStmt())
 	}
-
 	return
 }
 
-func (p *parser) parseBody() *ast.BlockStmt {
-	if p.trace {
+func (p: *Parser) parseBody(): *ast.BlockStmt {
+	if (p.trace) {
 		defer un(trace(p, "Body"))
 	}
-
-	lbrace := p.expect(token.LBRACE)
-	list := p.parseStmtList()
-	rbrace := p.expect2(token.RBRACE)
-
+	var lbrace = p.expect(token.LBRACE)
+	var list = p.parseStmtList()
+	var rbrace = p.expect2(token.RBRACE)
 	return &ast.BlockStmt{Lbrace: lbrace, List: list, Rbrace: rbrace}
 }
 
-func (p *parser) parseBlockStmt() *ast.BlockStmt {
-	if p.trace {
+func (p: *Parser) parseBlockStmt(): *ast.BlockStmt {
+	if (p.trace) {
 		defer un(trace(p, "BlockStmt"))
 	}
-
-	lbrace := p.expect(token.LBRACE)
-	list := p.parseStmtList()
-	rbrace := p.expect2(token.RBRACE)
-
+	var lbrace = p.expect(token.LBRACE)
+	var list = p.parseStmtList()
+	var rbrace = p.expect2(token.RBRACE)
 	return &ast.BlockStmt{Lbrace: lbrace, List: list, Rbrace: rbrace}
 }
 
 // ----------------------------------------------------------------------------
 // Expressions
 
-func (p *parser) parseFuncTypeOrLit() ast.Expr {
-	if p.trace {
+func (p: *Parser) parseFuncTypeOrLit(): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "FuncTypeOrLit"))
 	}
-
-	typ := p.parseFuncType()
-	if p.tok != token.LBRACE {
+	var typ = p.parseFuncType()
+	if (p.tok != token.LBRACE) {
 		// function type only
 		return typ
 	}
-
 	p.exprLev++
-	body := p.parseBody()
+	var body = p.parseBody()
 	p.exprLev--
-
 	return &ast.FuncLit{Type: typ, Body: body}
 }
 
 // parseOperand may return an expression or a raw type (incl. array
 // types of the form [...]T). Callers must verify the result.
-func (p *parser) parseOperand() ast.Expr {
-	if p.trace {
+
+func (p: *Parser) parseOperand(): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "Operand"))
 	}
-
-	switch p.tok {
-	case token.IDENT:
+	switch (p.tok) {
+	case token.IDENT: {
 		return p.parseIdent()
-
-	case token.INT, token.FLOAT, token.IMAG, token.CHAR, token.STRING:
-		x := &ast.BasicLit{ValuePos: p.pos, ValueEnd: p.end(), Kind: p.tok, Value: p.lit}
+	}
+	case token.INT, token.FLOAT, token.IMAG, token.CHAR, token.STRING: {
+		var x = &ast.BasicLit{ValuePos: p.pos, ValueEnd: p.end(), Kind: p.tok, Value: p.lit}
 		p.next()
 		return x
-
-	case token.LBRACE:
-		return p.parseLiteralValue(nil)
-
-	case token.LPAREN:
-		lparen := p.pos
+	}
+	case token.LBRACE: {
+		return p.parseLiteralValue(null)
+	}
+	case token.LPAREN: {
+		var lparen = p.pos
 		p.next()
 		p.exprLev++
-		x := p.parseRhs() // types may be parenthesized: (some type)
+		var x = p.parseRhs() // types may be parenthesized: (some type)
 		p.exprLev--
-		rparen := p.expect(token.RPAREN)
+		var rparen = p.expect(token.RPAREN)
 		return &ast.ParenExpr{Lparen: lparen, X: x, Rparen: rparen}
-
-	case token.FUNC:
+	}
+	case token.FUNC: {
 		return p.parseFuncTypeOrLit()
 	}
-
-	if typ := p.tryIdentOrType(); typ != nil { // do not consume trailing type parameters
+	}
+	var typ = p.tryIdentOrType()
+	if (typ != null) {
+		// do not consume trailing type parameters
 		// could be type for composite literal or conversion
-		_, isIdent := typ.(*ast.Ident)
+		var _, isIdent = typ.(*ast.Ident)
 		assert(!isIdent, "type cannot be identifier")
 		return typ
 	}
-
 	// we have an error
-	pos := p.pos
+	var pos = p.pos
 	p.errorExpected(pos, "operand")
 	p.advance(stmtStart)
 	return &ast.BadExpr{From: pos, To: p.pos}
 }
 
-func (p *parser) parseSelector(x ast.Expr) ast.Expr {
-	if p.trace {
+func (p: *Parser) parseSelector(x: ast.Expr): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "Selector"))
 	}
-
-	sel := p.parseIdent()
-
+	var sel = p.parseIdent()
 	return &ast.SelectorExpr{X: x, Sel: sel}
 }
 
-func (p *parser) parseTypeAssertion(x ast.Expr) ast.Expr {
-	if p.trace {
+func (p: *Parser) parseTypeAssertion(x: ast.Expr): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "TypeAssertion"))
 	}
-
-	lparen := p.expect(token.LPAREN)
-	var typ ast.Expr
-	if p.tok == token.TYPE {
+	var lparen = p.expect(token.LPAREN)
+	var typ: ast.Expr
+	if (p.tok == token.TYPE) {
 		// type switch: typ == nil
 		p.next()
 	} else {
 		typ = p.parseType()
 	}
-	rparen := p.expect(token.RPAREN)
-
+	var rparen = p.expect(token.RPAREN)
 	return &ast.TypeAssertExpr{X: x, Type: typ, Lparen: lparen, Rparen: rparen}
 }
 
-func (p *parser) parseIndexOrSliceOrInstance(x ast.Expr) ast.Expr {
-	if p.trace {
+func (p: *Parser) parseIndexOrSliceOrInstance(x: ast.Expr): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "parseIndexOrSliceOrInstance"))
 	}
-
-	lbrack := p.expect(token.LBRACK)
-	if p.tok == token.RBRACK {
+	var lbrack = p.expect(token.LBRACK)
+	if (p.tok == token.RBRACK) {
 		// empty index, slice or index expressions are not permitted;
 		// accept them for parsing tolerance, but complain
 		p.errorExpected(p.pos, "operand")
-		rbrack := p.pos
+		var rbrack = p.pos
 		p.next()
 		return &ast.IndexExpr{
 			X:      x,
@@ -1560,237 +1535,240 @@ func (p *parser) parseIndexOrSliceOrInstance(x ast.Expr) ast.Expr {
 		}
 	}
 	p.exprLev++
-
 	const N = 3 // change the 3 to 2 to disable 3-index slices
-	var args []ast.Expr
-	var index [N]ast.Expr
-	var colons [N - 1]token.Pos
-	if p.tok != token.COLON {
+	var args: []ast.Expr
+	var index: [N]ast.Expr
+	var colons: [N - 1]token.Pos
+	if (p.tok != token.COLON) {
 		// We can't know if we have an index expression or a type instantiation;
 		// so even if we see a (named) type we are not going to be in type context.
 		index[0] = p.parseRhs()
 	}
-	ncolons := 0
-	switch p.tok {
-	case token.COLON:
+	var ncolons = 0
+	switch (p.tok) {
+	case token.COLON: {
 		// slice expression
-		for p.tok == token.COLON && ncolons < len(colons) {
+		for (p.tok == token.COLON && ncolons < len(colons)) {
 			colons[ncolons] = p.pos
 			ncolons++
 			p.next()
-			if p.tok != token.COLON && p.tok != token.RBRACK && p.tok != token.EOF {
+			if (p.tok != token.COLON && p.tok != token.RBRACK && p.tok != token.EOF) {
 				index[ncolons] = p.parseRhs()
 			}
 		}
-	case token.COMMA:
+	}
+	case token.COMMA: {
 		// instance expression
 		args = append(args, index[0])
-		for p.tok == token.COMMA {
+		for (p.tok == token.COMMA) {
 			p.next()
-			if p.tok != token.RBRACK && p.tok != token.EOF {
+			if (p.tok != token.RBRACK && p.tok != token.EOF) {
 				args = append(args, p.parseType())
 			}
 		}
 	}
-
+	}
 	p.exprLev--
-	rbrack := p.expect(token.RBRACK)
-
-	if ncolons > 0 {
+	var rbrack = p.expect(token.RBRACK)
+	if (ncolons > 0) {
 		// slice expression
-		slice3 := false
-		if ncolons == 2 {
+		var slice3 = false
+		if (ncolons == 2) {
 			slice3 = true
 			// Check presence of middle and final index here rather than during type-checking
 			// to prevent erroneous programs from passing through gkfmt (was github.com/TheKingDevs/gecko/issue/7305).
-			if index[1] == nil {
+			if (index[1] == null) {
 				p.error(colons[0], "middle index required in 3-index slice")
 				index[1] = &ast.BadExpr{From: colons[0] + 1, To: colons[1]}
 			}
-			if index[2] == nil {
+			if (index[2] == null) {
 				p.error(colons[1], "final index required in 3-index slice")
 				index[2] = &ast.BadExpr{From: colons[1] + 1, To: rbrack}
 			}
 		}
 		return &ast.SliceExpr{X: x, Lbrack: lbrack, Low: index[0], High: index[1], Max: index[2], Slice3: slice3, Rbrack: rbrack}
 	}
-
-	if len(args) == 0 {
+	if (len(args) == 0) {
 		// index expression
 		return &ast.IndexExpr{X: x, Lbrack: lbrack, Index: index[0], Rbrack: rbrack}
 	}
-
 	// instance expression
 	return packIndexExpr(x, lbrack, args, rbrack)
 }
 
-func (p *parser) parseCallOrConversion(fun ast.Expr) *ast.CallExpr {
-	if p.trace {
+func (p: *Parser) parseCallOrConversion(fun: ast.Expr): *ast.CallExpr {
+	if (p.trace) {
 		defer un(trace(p, "CallOrConversion"))
 	}
-
-	lparen := p.expect(token.LPAREN)
+	var lparen = p.expect(token.LPAREN)
 	p.exprLev++
-	var list []ast.Expr
-	var ellipsis token.Pos
-	for p.tok != token.RPAREN && p.tok != token.EOF && !ellipsis.IsValid() {
+	var list: []ast.Expr
+	var ellipsis: token.Pos
+	for (p.tok != token.RPAREN && p.tok != token.EOF && !ellipsis.IsValid()) {
 		list = append(list, p.parseRhs()) // builtins may expect a type: make(some type, ...)
-		if p.tok == token.ELLIPSIS {
+		if (p.tok == token.ELLIPSIS) {
 			ellipsis = p.pos
 			p.next()
 		}
-		if !p.atComma("argument list", token.RPAREN) {
+		if (!p.atComma("argument list", token.RPAREN)) {
 			break
 		}
 		p.next()
 	}
 	p.exprLev--
-	rparen := p.expectClosing(token.RPAREN, "argument list")
-
+	var rparen = p.expectClosing(token.RPAREN, "argument list")
 	return &ast.CallExpr{Fun: fun, Lparen: lparen, Args: list, Ellipsis: ellipsis, Rparen: rparen}
 }
 
-func (p *parser) parseElement() ast.Expr {
-	if p.trace {
+func (p: *Parser) parseElement(): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "Element"))
 	}
-
-	x := p.parseExpr()
-	if p.tok == token.COLON {
-		colon := p.pos
+	var x = p.parseExpr()
+	if (p.tok == token.COLON) {
+		var colon = p.pos
 		p.next()
 		x = &ast.KeyValueExpr{Key: x, Colon: colon, Value: p.parseExpr()}
 	}
-
 	return x
 }
 
-func (p *parser) parseElementList() (list []ast.Expr) {
-	if p.trace {
+func (p: *Parser) parseElementList(): (list: []ast.Expr) {
+	if (p.trace) {
 		defer un(trace(p, "ElementList"))
 	}
-
-	for p.tok != token.RBRACE && p.tok != token.EOF {
+	for (p.tok != token.RBRACE && p.tok != token.EOF) {
 		list = append(list, p.parseElement())
-		if !p.atComma("composite literal", token.RBRACE) {
+		if (!p.atComma("composite literal", token.RBRACE)) {
 			break
 		}
 		p.next()
 	}
-
 	return
 }
 
-func (p *parser) parseLiteralValue(typ ast.Expr) ast.Expr {
+func (p: *Parser) parseLiteralValue(typ: ast.Expr): ast.Expr {
 	defer decNestLev(incNestLev(p))
-
-	if p.trace {
+	if (p.trace) {
 		defer un(trace(p, "LiteralValue"))
 	}
-
-	lbrace := p.expect(token.LBRACE)
-	var elts []ast.Expr
+	var lbrace = p.expect(token.LBRACE)
+	var elts: []ast.Expr
 	p.exprLev++
-	if p.tok != token.RBRACE {
+	if (p.tok != token.RBRACE) {
 		elts = p.parseElementList()
 	}
 	p.exprLev--
-	rbrace := p.expectClosing(token.RBRACE, "composite literal")
+	var rbrace = p.expectClosing(token.RBRACE, "composite literal")
 	return &ast.CompositeLit{Type: typ, Lbrace: lbrace, Elts: elts, Rbrace: rbrace}
 }
 
-func (p *parser) parsePrimaryExpr(x ast.Expr) ast.Expr {
-	if p.trace {
+func (p: *Parser) parsePrimaryExpr(x: ast.Expr): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "PrimaryExpr"))
 	}
-
-	if x == nil {
+	if (x == null) {
 		x = p.parseOperand()
 	}
 	// We track the nesting here rather than at the entry for the function,
 	// since it can iteratively produce a nested output, and we want to
 	// limit how deep a structure we generate.
-	var n int
+	var n: int
 	defer func() { p.nestLev -= n }()
-	for n = 1; ; n++ {
+	for (n = 1; ; n++) {
 		incNestLev(p)
-		switch p.tok {
-		case token.PERIOD:
+		switch (p.tok) {
+		case token.PERIOD: {
 			p.next()
-			switch p.tok {
-			case token.IDENT:
+			switch (p.tok) {
+			case token.IDENT: {
 				x = p.parseSelector(x)
-			case token.LPAREN:
+			}
+			case token.LPAREN: {
 				x = p.parseTypeAssertion(x)
-			default:
-				pos := p.pos
+			}
+			default: {
+				var pos = p.pos
 				p.errorExpected(pos, "selector or type assertion")
 				// TODO(rFindley) The check for token.RBRACE below is a targeted fix
 				//                to error recovery sufficient to make the x/tools tests to
 				//                pass with the new parsing logic introduced for type
 				//                parameters. Remove this once error recovery has been
 				//                more generally reconsidered.
-				if p.tok != token.RBRACE {
+				if (p.tok != token.RBRACE) {
 					p.next() // make progress
 				}
-				sel := &ast.Ident{NamePos: pos, Name: "_"}
+				var sel = &ast.Ident{NamePos: pos, Name: "_"}
 				x = &ast.SelectorExpr{X: x, Sel: sel}
 			}
-		case token.LBRACK:
+			}
+		}
+		case token.LBRACK: {
 			x = p.parseIndexOrSliceOrInstance(x)
-		case token.LPAREN:
+		}
+		case token.LPAREN: {
 			x = p.parseCallOrConversion(x)
-		case token.LBRACE:
+		}
+		case token.LBRACE: {
 			// operand may have returned a parenthesized complit
 			// type; accept it but complain if we have a complit
-			t := ast.Unparen(x)
+			var t = ast.Unparen(x)
 			// determine if '{' belongs to a composite literal or a block statement
-			switch t.(type) {
-			case *ast.BadExpr, *ast.Ident, *ast.SelectorExpr:
-				if p.exprLev < 0 {
+			// Migration note: the original type switch is spelled out
+			// as type assertions in the same order.
+			var _, isBadExpr = t.(*ast.BadExpr)
+			var _, isIdent = t.(*ast.Ident)
+			var _, isSelectorExpr = t.(*ast.SelectorExpr)
+			var _, isIndexExpr = t.(*ast.IndexExpr)
+			var _, isIndexListExpr = t.(*ast.IndexListExpr)
+			var _, isArrayType = t.(*ast.ArrayType)
+			var _, isStructType = t.(*ast.StructType)
+			var _, isMapType = t.(*ast.MapType)
+			if (isBadExpr || isIdent || isSelectorExpr) {
+				if (p.exprLev < 0) {
 					return x
 				}
 				// x is possibly a composite literal type
-			case *ast.IndexExpr, *ast.IndexListExpr:
-				if p.exprLev < 0 {
+			} else if (isIndexExpr || isIndexListExpr) {
+				if (p.exprLev < 0) {
 					return x
 				}
 				// x is possibly a composite literal type
-			case *ast.ArrayType, *ast.StructType, *ast.MapType:
+			} else if (isArrayType || isStructType || isMapType) {
 				// x is a composite literal type
-			default:
+			} else {
 				return x
 			}
-			if t != x {
+			if (t != x) {
 				p.error(t.Pos(), "cannot parenthesize type in composite literal")
 				// already progressed, no need to advance
 			}
 			x = p.parseLiteralValue(t)
-		default:
+		}
+		default: {
 			return x
+		}
 		}
 	}
 }
 
-func (p *parser) parseUnaryExpr() ast.Expr {
+func (p: *Parser) parseUnaryExpr(): ast.Expr {
 	defer decNestLev(incNestLev(p))
-
-	if p.trace {
+	if (p.trace) {
 		defer un(trace(p, "UnaryExpr"))
 	}
-
-	switch p.tok {
-	case token.ADD, token.SUB, token.NOT, token.XOR, token.AND, token.TILDE:
-		pos, op := p.pos, p.tok
+	switch (p.tok) {
+	case token.ADD, token.SUB, token.NOT, token.XOR, token.AND, token.TILDE: {
+		var pos = p.pos
+		var op = p.tok
 		p.next()
-		x := p.parseUnaryExpr()
+		var x = p.parseUnaryExpr()
 		return &ast.UnaryExpr{OpPos: pos, Op: op, X: x}
-
-	case token.ARROW:
+	}
+	case token.ARROW: {
 		// channel type or receive expression
-		arrow := p.pos
+		var arrow = p.pos
 		p.next()
-
 		// If the next token is token.CHAN we still don't know if it
 		// is a channel type or a receive operation - we only know
 		// once we have found the end of the unary expression. There
@@ -1804,17 +1782,15 @@ func (p *parser) parseUnaryExpr() ast.Expr {
 		//
 		//   <- (chan type)    =>  (<-chan type)
 		//   <- (chan<- type)  =>  (<-chan (<-type))
-
-		x := p.parseUnaryExpr()
-
+		var x = p.parseUnaryExpr()
 		// determine which case we have
-		if typ, ok := x.(*ast.ChanType); ok {
+		var typ, ok = x.(*ast.ChanType)
+		if (ok) {
 			// (<-type)
-
 			// re-associate position info and <-
-			dir := ast.SEND
-			for ok && dir == ast.SEND {
-				if typ.Dir == ast.RECV {
+			var dir = ast.SEND
+			for (ok && dir == ast.SEND) {
+				if (typ.Dir == ast.RECV) {
 					// error: (<-type) is (<-(<-chan T))
 					p.errorExpected(typ.Arrow, "'chan'")
 				}
@@ -1822,30 +1798,28 @@ func (p *parser) parseUnaryExpr() ast.Expr {
 				dir, typ.Dir = typ.Dir, ast.RECV
 				typ, ok = typ.Value.(*ast.ChanType)
 			}
-			if dir == ast.SEND {
+			if (dir == ast.SEND) {
 				p.errorExpected(arrow, "channel type")
 			}
-
 			return x
 		}
-
 		// <-(expr)
 		return &ast.UnaryExpr{OpPos: arrow, Op: token.ARROW, X: x}
-
-	case token.MUL:
+	}
+	case token.MUL: {
 		// pointer type or unary "*" expression
-		pos := p.pos
+		var pos = p.pos
 		p.next()
-		x := p.parseUnaryExpr()
+		var x = p.parseUnaryExpr()
 		return &ast.StarExpr{Star: pos, X: x}
 	}
-
-	return p.parsePrimaryExpr(nil)
+	}
+	return p.parsePrimaryExpr(null)
 }
 
-func (p *parser) tokPrec() (token.Token, int) {
-	tok := p.tok
-	if p.inRhs && tok == token.ASSIGN {
+func (p: *Parser) tokPrec(): (out: token.Token, prec: int) {
+	var tok = p.tok
+	if (p.inRhs && tok == token.ASSIGN) {
 		tok = token.EQL
 	}
 	return tok, tok.Precedence()
@@ -1855,44 +1829,44 @@ func (p *parser) tokPrec() (token.Token, int) {
 // If x is non-nil, it is used as the left operand.
 //
 // TODO(rfindley): parseBinaryExpr has become overloaded. Consider refactoring.
-func (p *parser) parseBinaryExpr(x ast.Expr, prec1 int) ast.Expr {
-	if p.trace {
+
+func (p: *Parser) parseBinaryExpr(x: ast.Expr, prec1: int): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "BinaryExpr"))
 	}
-
-	if x == nil {
+	if (x == null) {
 		x = p.parseUnaryExpr()
 	}
 	// We track the nesting here rather than at the entry for the function,
 	// since it can iteratively produce a nested output, and we want to
 	// limit how deep a structure we generate.
-	var n int
+	var n: int
 	defer func() { p.nestLev -= n }()
-	for n = 1; ; n++ {
+	for (n = 1; ; n++) {
 		incNestLev(p)
-		op, oprec := p.tokPrec()
-		if oprec < prec1 {
+		var op, oprec = p.tokPrec()
+		if (oprec < prec1) {
 			return x
 		}
-		pos := p.expect(op)
-		y := p.parseBinaryExpr(nil, oprec+1)
+		var pos = p.expect(op)
+		var y = p.parseBinaryExpr(null, oprec+1)
 		x = &ast.BinaryExpr{X: x, OpPos: pos, Op: op, Y: y}
 	}
 }
 
 // The result may be a type or even a raw type ([...]int).
-func (p *parser) parseExpr() ast.Expr {
-	if p.trace {
+
+func (p: *Parser) parseExpr(): ast.Expr {
+	if (p.trace) {
 		defer un(trace(p, "Expression"))
 	}
-
-	return p.parseBinaryExpr(nil, token.LowestPrec+1)
+	return p.parseBinaryExpr(null, token.LowestPrec+1)
 }
 
-func (p *parser) parseRhs() ast.Expr {
-	old := p.inRhs
+func (p: *Parser) parseRhs(): ast.Expr {
+	var old = p.inRhs
 	p.inRhs = true
-	x := p.parseExpr()
+	var x = p.parseExpr()
 	p.inRhs = old
 	return x
 }
@@ -1911,26 +1885,25 @@ const (
 // of a range clause (with mode == rangeOk). The returned statement is an
 // assignment with a right-hand side that is a single unary expression of
 // the form "range x". No guarantees are given for the left-hand side.
-func (p *parser) parseSimpleStmt(mode int) (ast.Stmt, bool) {
-	if p.trace {
+
+func (p: *Parser) parseSimpleStmt(mode: int): (stmt: ast.Stmt, isRange: boolean) {
+	if (p.trace) {
 		defer un(trace(p, "SimpleStmt"))
 	}
-
-	x := p.parseList(false)
-
-	switch p.tok {
-	case
-		token.DEFINE, token.ASSIGN, token.ADD_ASSIGN,
+	var x = p.parseList(false)
+	switch (p.tok) {
+	case token.DEFINE, token.ASSIGN, token.ADD_ASSIGN,
 		token.SUB_ASSIGN, token.MUL_ASSIGN, token.QUO_ASSIGN,
 		token.REM_ASSIGN, token.AND_ASSIGN, token.OR_ASSIGN,
-		token.XOR_ASSIGN, token.SHL_ASSIGN, token.SHR_ASSIGN, token.AND_NOT_ASSIGN:
+		token.XOR_ASSIGN, token.SHL_ASSIGN, token.SHR_ASSIGN, token.AND_NOT_ASSIGN: {
 		// assignment statement, possibly part of a range clause
-		pos, tok := p.pos, p.tok
+		var pos = p.pos
+		var tok = p.tok
 		p.next()
-		var y []ast.Expr
-		isRange := false
-		if mode == rangeOk && p.tok == token.RANGE && (tok == token.DEFINE || tok == token.ASSIGN) {
-			pos := p.pos
+		var y: []ast.Expr
+		var isRange = false
+		if (mode == rangeOk && p.tok == token.RANGE && (tok == token.DEFINE || tok == token.ASSIGN)) {
+			var pos = p.pos
 			p.next()
 			y = []ast.Expr{&ast.UnaryExpr{OpPos: pos, Op: token.RANGE, X: p.parseRhs()}}
 			isRange = true
@@ -1939,22 +1912,22 @@ func (p *parser) parseSimpleStmt(mode int) (ast.Stmt, bool) {
 		}
 		return &ast.AssignStmt{Lhs: x, TokPos: pos, Tok: tok, Rhs: y}, isRange
 	}
-
-	if len(x) > 1 {
+	}
+	if (len(x) > 1) {
 		p.errorExpected(x[0].Pos(), "1 expression")
 		// continue with first expression
 	}
-
-	switch p.tok {
-	case token.COLON:
+	switch (p.tok) {
+	case token.COLON: {
 		// labeled statement
-		colon := p.pos
+		var colon = p.pos
 		p.next()
-		if label, isIdent := x[0].(*ast.Ident); mode == labelOk && isIdent {
+		var label, isIdent = x[0].(*ast.Ident)
+		if (mode == labelOk && isIdent) {
 			// Gecko spec: The scope of a label is the body of the function
 			// in which it is declared and excludes the body of any nested
 			// function.
-			stmt := &ast.LabeledStmt{Label: label, Colon: colon, Stmt: p.parseStmt()}
+			var stmt = &ast.LabeledStmt{Label: label, Colon: colon, Stmt: p.parseStmt()}
 			return stmt, false
 		}
 		// The label declaration typically starts at x[0].Pos(), but the label
@@ -1965,111 +1938,108 @@ func (p *parser) parseSimpleStmt(mode int) (ast.Stmt, bool) {
 		// position for error reporting.
 		p.error(colon, "illegal label declaration")
 		return &ast.BadStmt{From: x[0].Pos(), To: colon + 1}, false
-
-	case token.ARROW:
+	}
+	case token.ARROW: {
 		// send statement
-		arrow := p.pos
+		var arrow = p.pos
 		p.next()
-		y := p.parseRhs()
+		var y = p.parseRhs()
 		return &ast.SendStmt{Chan: x[0], Arrow: arrow, Value: y}, false
-
-	case token.INC, token.DEC:
+	}
+	case token.INC, token.DEC: {
 		// increment or decrement
-		s := &ast.IncDecStmt{X: x[0], TokPos: p.pos, Tok: p.tok}
+		var s = &ast.IncDecStmt{X: x[0], TokPos: p.pos, Tok: p.tok}
 		p.next()
 		return s, false
 	}
-
+	}
 	// expression
 	return &ast.ExprStmt{X: x[0]}, false
 }
 
-func (p *parser) parseCallExpr(callType string) *ast.CallExpr {
-	x := p.parseRhs() // could be a conversion: (some type)(x)
-	if t := ast.Unparen(x); t != x {
+func (p: *Parser) parseCallExpr(callType: string): *ast.CallExpr {
+	var x = p.parseRhs() // could be a conversion: (some type)(x)
+	var t = ast.Unparen(x)
+	if (t != x) {
 		p.error(x.Pos(), fmt.Sprintf("expression in %s must not be parenthesized", callType))
 		x = t
 	}
-	if call, isCall := x.(*ast.CallExpr); isCall {
+	var call, isCall = x.(*ast.CallExpr)
+	if (isCall) {
 		return call
 	}
-	if _, isBad := x.(*ast.BadExpr); !isBad {
+	var _, isBad = x.(*ast.BadExpr)
+	if (!isBad) {
 		// only report error if it's a new one
 		p.error(x.End(), fmt.Sprintf("expression in %s must be function call", callType))
 	}
-	return nil
+	return null
 }
 
-func (p *parser) parseGoStmt() ast.Stmt {
-	if p.trace {
+func (p: *Parser) parseGoStmt(): ast.Stmt {
+	if (p.trace) {
 		defer un(trace(p, "GoStmt"))
 	}
-
-	pos := p.expect(token.GK)
-	call := p.parseCallExpr("go")
+	var pos = p.expect(token.GK)
+	var call = p.parseCallExpr("go")
 	p.expectSemi()
-	if call == nil {
+	if (call == null) {
 		return &ast.BadStmt{From: pos, To: pos + 2} // len("go")
 	}
-
 	return &ast.GoStmt{Gecko: pos, Call: call}
 }
 
-func (p *parser) parseDeferStmt() ast.Stmt {
-	if p.trace {
+func (p: *Parser) parseDeferStmt(): ast.Stmt {
+	if (p.trace) {
 		defer un(trace(p, "DeferStmt"))
 	}
-
-	pos := p.expect(token.DEFER)
-	call := p.parseCallExpr("defer")
+	var pos = p.expect(token.DEFER)
+	var call = p.parseCallExpr("defer")
 	p.expectSemi()
-	if call == nil {
+	if (call == null) {
 		return &ast.BadStmt{From: pos, To: pos + 5} // len("defer")
 	}
-
 	return &ast.DeferStmt{Defer: pos, Call: call}
 }
 
-func (p *parser) parseReturnStmt() *ast.ReturnStmt {
-	if p.trace {
+func (p: *Parser) parseReturnStmt(): *ast.ReturnStmt {
+	if (p.trace) {
 		defer un(trace(p, "ReturnStmt"))
 	}
-
-	pos := p.pos
+	var pos = p.pos
 	p.expect(token.RETURN)
-	var x []ast.Expr
-	if p.tok != token.SEMICOLON && p.tok != token.RBRACE {
+	var x: []ast.Expr
+	if (p.tok != token.SEMICOLON && p.tok != token.RBRACE) {
 		x = p.parseList(true)
 	}
 	p.expectSemi()
-
 	return &ast.ReturnStmt{Return: pos, Results: x}
 }
 
-func (p *parser) parseBranchStmt(tok token.Token) *ast.BranchStmt {
-	if p.trace {
+func (p: *Parser) parseBranchStmt(tok: token.Token): *ast.BranchStmt {
+	if (p.trace) {
 		defer un(trace(p, "BranchStmt"))
 	}
-
-	pos := p.expect(tok)
-	var label *ast.Ident
-	if tok == token.GKTO || ((tok == token.CONTINUE || tok == token.BREAK) && p.tok == token.IDENT) {
+	var pos = p.expect(tok)
+	var label: *ast.Ident
+	if (tok == token.GKTO || ((tok == token.CONTINUE || tok == token.BREAK) && p.tok == token.IDENT)) {
 		label = p.parseIdent()
 	}
 	p.expectSemi()
-
 	return &ast.BranchStmt{TokPos: pos, Tok: tok, Label: label}
 }
 
-func (p *parser) makeExpr(s ast.Stmt, want string) ast.Expr {
-	if s == nil {
-		return nil
+func (p: *Parser) makeExpr(s: ast.Stmt, want: string): ast.Expr {
+	if (s == null) {
+		return null
 	}
-	if es, isExpr := s.(*ast.ExprStmt); isExpr {
+	var es, isExpr = s.(*ast.ExprStmt)
+	if (isExpr) {
 		return es.X
 	}
-	found := "simple statement"
-	if _, isAss := s.(*ast.AssignStmt); isAss {
+	var found = "simple statement"
+	var _, isAss = s.(*ast.AssignStmt)
+	if (isAss) {
 		found = "assignment"
 	}
 	p.error(s.Pos(), fmt.Sprintf("expected %s, found %s (missing parentheses around composite literal?)", want, found))
@@ -2079,163 +2049,160 @@ func (p *parser) makeExpr(s ast.Stmt, want string) ast.Expr {
 // parseIfHeader is an adjusted version of parser.header
 // in cmd/compile/internal/syntax/parser.gk, which has
 // been tuned for better error handling.
-func (p *parser) parseIfHeader() (init ast.Stmt, cond ast.Expr) {
-	if p.tok == token.LBRACE {
+
+func (p: *Parser) parseIfHeader(): (init: ast.Stmt, cond: ast.Expr) {
+	if (p.tok == token.LBRACE) {
 		p.error(p.pos, "missing condition in if statement")
 		cond = &ast.BadExpr{From: p.pos, To: p.pos}
 		return
 	}
 	// p.tok != token.LBRACE
-
-	prevLev := p.exprLev
+	var prevLev = p.exprLev
 	p.exprLev = -1
-
-	if p.tok != token.SEMICOLON {
+	if (p.tok != token.SEMICOLON) {
 		// accept potential variable declaration but complain
-		if p.tok == token.VAR {
+		if (p.tok == token.VAR) {
 			p.next()
 			p.error(p.pos, "var declaration not allowed in if initializer")
 		}
 		init, _ = p.parseSimpleStmt(basic)
 	}
-
-	var condStmt ast.Stmt
-	var semi struct {
-		pos token.Pos
-		lit string // ";" or "\n"; valid if pos.IsValid()
+	var condStmt: ast.Stmt
+	var semi: struct {
+		pos: token.Pos
+		lit: string // ";" or "\n"; valid if pos.IsValid()
 	}
-	if p.tok != token.LBRACE {
-		if p.tok == token.SEMICOLON {
+	if (p.tok != token.LBRACE) {
+		if (p.tok == token.SEMICOLON) {
 			semi.pos = p.pos
 			semi.lit = p.lit
 			p.next()
 		} else {
 			p.expect(token.SEMICOLON)
 		}
-		if p.tok != token.LBRACE {
+		if (p.tok != token.LBRACE) {
 			condStmt, _ = p.parseSimpleStmt(basic)
 		}
 	} else {
 		condStmt = init
-		init = nil
+		init = null
 	}
-
-	if condStmt != nil {
+	if (condStmt != null) {
 		cond = p.makeExpr(condStmt, "boolean expression")
-	} else if semi.pos.IsValid() {
-		if semi.lit == "\n" {
+	} else if (semi.pos.IsValid()) {
+		if (semi.lit == "\n") {
 			p.error(semi.pos, "unexpected newline, expecting { after if clause")
 		} else {
 			p.error(semi.pos, "missing condition in if statement")
 		}
 	}
-
 	// make sure we have a valid AST
-	if cond == nil {
+	if (cond == null) {
 		cond = &ast.BadExpr{From: p.pos, To: p.pos}
 	}
-
 	p.exprLev = prevLev
 	return
 }
 
-func (p *parser) parseIfStmt() *ast.IfStmt {
+func (p: *Parser) parseIfStmt(): *ast.IfStmt {
 	defer decNestLev(incNestLev(p))
-
-	if p.trace {
+	if (p.trace) {
 		defer un(trace(p, "IfStmt"))
 	}
-
-	pos := p.expect(token.IF)
-
-	init, cond := p.parseIfHeader()
-	body := p.parseBlockStmt()
-
-	var else_ ast.Stmt
-	if p.tok == token.ELSE {
+	var pos = p.expect(token.IF)
+	var init, cond = p.parseIfHeader()
+	var body = p.parseBlockStmt()
+	var else_: ast.Stmt
+	if (p.tok == token.ELSE) {
 		p.next()
-		switch p.tok {
-		case token.IF:
+		switch (p.tok) {
+		case token.IF: {
 			else_ = p.parseIfStmt()
-		case token.LBRACE:
+		}
+		case token.LBRACE: {
 			else_ = p.parseBlockStmt()
 			p.expectSemi()
-		default:
+		}
+		default: {
 			p.errorExpected(p.pos, "if statement or block")
 			else_ = &ast.BadStmt{From: p.pos, To: p.pos}
+		}
 		}
 	} else {
 		p.expectSemi()
 	}
-
 	return &ast.IfStmt{If: pos, Init: init, Cond: cond, Body: body, Else: else_}
 }
 
-func (p *parser) parseCaseClause() *ast.CaseClause {
-	if p.trace {
+func (p: *Parser) parseCaseClause(): *ast.CaseClause {
+	if (p.trace) {
 		defer un(trace(p, "CaseClause"))
 	}
-
-	pos := p.pos
-	var list []ast.Expr
-	if p.tok == token.CASE {
+	var pos = p.pos
+	var list: []ast.Expr
+	if (p.tok == token.CASE) {
 		p.next()
 		list = p.parseList(true)
 	} else {
 		p.expect(token.DEFAULT)
 	}
-
-	colon := p.expect(token.COLON)
-	body := p.parseStmtList()
-
+	var colon = p.expect(token.COLON)
+	var body = p.parseStmtList()
 	return &ast.CaseClause{Case: pos, List: list, Colon: colon, Body: body}
 }
 
-func isTypeSwitchAssert(x ast.Expr) bool {
-	a, ok := x.(*ast.TypeAssertExpr)
-	return ok && a.Type == nil
+func isTypeSwitchAssert(x: ast.Expr): boolean {
+	var a, ok = x.(*ast.TypeAssertExpr)
+	return ok && a.Type == null
 }
 
-func (p *parser) isTypeSwitchGuard(s ast.Stmt) bool {
-	switch t := s.(type) {
-	case *ast.ExprStmt:
+func (p: *Parser) isTypeSwitchGuard(s: ast.Stmt): boolean {
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var exprStmt, isExprStmt = s.(*ast.ExprStmt)
+	if (isExprStmt) {
 		// x.(type)
-		return isTypeSwitchAssert(t.X)
-	case *ast.AssignStmt:
+		return isTypeSwitchAssert(exprStmt.X)
+	}
+	var assignStmt, isAssignStmt = s.(*ast.AssignStmt)
+	if (isAssignStmt) {
 		// v := x.(type)
-		if len(t.Lhs) == 1 && len(t.Rhs) == 1 && isTypeSwitchAssert(t.Rhs[0]) {
-			switch t.Tok {
-			case token.ASSIGN:
-				// permit v = x.(type) but complain
-				p.error(t.TokPos, "expected ':=', found '='")
-				fallthrough
-			case token.DEFINE:
+		if (len(assignStmt.Lhs) == 1 && len(assignStmt.Rhs) == 1 && isTypeSwitchAssert(assignStmt.Rhs[0])) {
+			// Migration note: the original fallthrough from the ASSIGN
+			// case into the DEFINE case is a combined case here, since
+			// Gecko has no fallthrough; the error is reported first.
+			switch (assignStmt.Tok) {
+			case token.ASSIGN, token.DEFINE: {
+				if (assignStmt.Tok == token.ASSIGN) {
+					// permit v = x.(type) but complain
+					p.error(assignStmt.TokPos, "expected ':=', found '='")
+				}
 				return true
+			}
 			}
 		}
 	}
 	return false
 }
 
-func (p *parser) parseSwitchStmt() ast.Stmt {
-	if p.trace {
+func (p: *Parser) parseSwitchStmt(): ast.Stmt {
+	if (p.trace) {
 		defer un(trace(p, "SwitchStmt"))
 	}
-
-	pos := p.expect(token.SWITCH)
-
-	var s1, s2 ast.Stmt
-	if p.tok != token.LBRACE {
-		prevLev := p.exprLev
+	var pos = p.expect(token.SWITCH)
+	var s1: ast.Stmt
+	var s2: ast.Stmt
+	if (p.tok != token.LBRACE) {
+		var prevLev = p.exprLev
 		p.exprLev = -1
-		if p.tok != token.SEMICOLON {
+		if (p.tok != token.SEMICOLON) {
 			s2, _ = p.parseSimpleStmt(basic)
 		}
-		if p.tok == token.SEMICOLON {
+		if (p.tok == token.SEMICOLON) {
 			p.next()
 			s1 = s2
-			s2 = nil
-			if p.tok != token.LBRACE {
+			s2 = null
+			if (p.tok != token.LBRACE) {
 				// A TypeSwitchGuard may declare a variable in addition
 				// to the variable declared in the initial SimpleStmt.
 				// Introduce extra scope to avoid redeclaration errors:
@@ -2253,60 +2220,57 @@ func (p *parser) parseSwitchStmt() ast.Stmt {
 		}
 		p.exprLev = prevLev
 	}
-
-	typeSwitch := p.isTypeSwitchGuard(s2)
-	lbrace := p.expect(token.LBRACE)
-	var list []ast.Stmt
-	for p.tok == token.CASE || p.tok == token.DEFAULT {
+	var typeSwitch = p.isTypeSwitchGuard(s2)
+	var lbrace = p.expect(token.LBRACE)
+	var list: []ast.Stmt
+	for (p.tok == token.CASE || p.tok == token.DEFAULT) {
 		list = append(list, p.parseCaseClause())
 	}
-	rbrace := p.expect(token.RBRACE)
+	var rbrace = p.expect(token.RBRACE)
 	p.expectSemi()
-	body := &ast.BlockStmt{Lbrace: lbrace, List: list, Rbrace: rbrace}
-
-	if typeSwitch {
+	var body = &ast.BlockStmt{Lbrace: lbrace, List: list, Rbrace: rbrace}
+	if (typeSwitch) {
 		return &ast.TypeSwitchStmt{Switch: pos, Init: s1, Assign: s2, Body: body}
 	}
-
 	return &ast.SwitchStmt{Switch: pos, Init: s1, Tag: p.makeExpr(s2, "switch expression"), Body: body}
 }
 
-func (p *parser) parseCommClause() *ast.CommClause {
-	if p.trace {
+func (p: *Parser) parseCommClause(): *ast.CommClause {
+	if (p.trace) {
 		defer un(trace(p, "CommClause"))
 	}
-
-	pos := p.pos
-	var comm ast.Stmt
-	if p.tok == token.CASE {
+	var pos = p.pos
+	var comm: ast.Stmt
+	if (p.tok == token.CASE) {
 		p.next()
-		lhs := p.parseList(false)
-		if p.tok == token.ARROW {
+		var lhs = p.parseList(false)
+		if (p.tok == token.ARROW) {
 			// SendStmt
-			if len(lhs) > 1 {
+			if (len(lhs) > 1) {
 				p.errorExpected(lhs[0].Pos(), "1 expression")
 				// continue with first expression
 			}
-			arrow := p.pos
+			var arrow = p.pos
 			p.next()
-			rhs := p.parseRhs()
+			var rhs = p.parseRhs()
 			comm = &ast.SendStmt{Chan: lhs[0], Arrow: arrow, Value: rhs}
 		} else {
 			// RecvStmt
-			if tok := p.tok; tok == token.ASSIGN || tok == token.DEFINE {
+			var tok = p.tok
+			if (tok == token.ASSIGN || tok == token.DEFINE) {
 				// RecvStmt with assignment
-				if len(lhs) > 2 {
+				if (len(lhs) > 2) {
 					p.errorExpected(lhs[0].Pos(), "1 or 2 expressions")
 					// continue with first two expressions
 					lhs = lhs[0:2]
 				}
-				pos := p.pos
+				var pos = p.pos
 				p.next()
-				rhs := p.parseRhs()
+				var rhs = p.parseRhs()
 				comm = &ast.AssignStmt{Lhs: lhs, TokPos: pos, Tok: tok, Rhs: []ast.Expr{rhs}}
 			} else {
 				// lhs must be single receive operation
-				if len(lhs) > 1 {
+				if (len(lhs) > 1) {
 					p.errorExpected(lhs[0].Pos(), "1 expression")
 					// continue with first expression
 				}
@@ -2316,91 +2280,90 @@ func (p *parser) parseCommClause() *ast.CommClause {
 	} else {
 		p.expect(token.DEFAULT)
 	}
-
-	colon := p.expect(token.COLON)
-	body := p.parseStmtList()
-
+	var colon = p.expect(token.COLON)
+	var body = p.parseStmtList()
 	return &ast.CommClause{Case: pos, Comm: comm, Colon: colon, Body: body}
 }
 
-func (p *parser) parseSelectStmt() *ast.SelectStmt {
-	if p.trace {
+func (p: *Parser) parseSelectStmt(): *ast.SelectStmt {
+	if (p.trace) {
 		defer un(trace(p, "SelectStmt"))
 	}
-
-	pos := p.expect(token.SELECT)
-	lbrace := p.expect(token.LBRACE)
-	var list []ast.Stmt
-	for p.tok == token.CASE || p.tok == token.DEFAULT {
+	var pos = p.expect(token.SELECT)
+	var lbrace = p.expect(token.LBRACE)
+	var list: []ast.Stmt
+	for (p.tok == token.CASE || p.tok == token.DEFAULT) {
 		list = append(list, p.parseCommClause())
 	}
-	rbrace := p.expect(token.RBRACE)
+	var rbrace = p.expect(token.RBRACE)
 	p.expectSemi()
-	body := &ast.BlockStmt{Lbrace: lbrace, List: list, Rbrace: rbrace}
-
+	var body = &ast.BlockStmt{Lbrace: lbrace, List: list, Rbrace: rbrace}
 	return &ast.SelectStmt{Select: pos, Body: body}
 }
 
-func (p *parser) parseForStmt() ast.Stmt {
-	if p.trace {
+func (p: *Parser) parseForStmt(): ast.Stmt {
+	if (p.trace) {
 		defer un(trace(p, "ForStmt"))
 	}
-
-	pos := p.expect(token.FOR)
-
-	var s1, s2, s3 ast.Stmt
-	var isRange bool
-	if p.tok != token.LBRACE {
-		prevLev := p.exprLev
+	var pos = p.expect(token.FOR)
+	var s1: ast.Stmt
+	var s2: ast.Stmt
+	var s3: ast.Stmt
+	var isRange: boolean
+	if (p.tok != token.LBRACE) {
+		var prevLev = p.exprLev
 		p.exprLev = -1
-		if p.tok != token.SEMICOLON {
-			if p.tok == token.RANGE {
+		if (p.tok != token.SEMICOLON) {
+			if (p.tok == token.RANGE) {
 				// "for range x" (nil lhs in assignment)
-				pos := p.pos
+				var pos = p.pos
 				p.next()
-				y := []ast.Expr{&ast.UnaryExpr{OpPos: pos, Op: token.RANGE, X: p.parseRhs()}}
+				var y = []ast.Expr{&ast.UnaryExpr{OpPos: pos, Op: token.RANGE, X: p.parseRhs()}}
 				s2 = &ast.AssignStmt{Rhs: y}
 				isRange = true
 			} else {
 				s2, isRange = p.parseSimpleStmt(rangeOk)
 			}
 		}
-		if !isRange && p.tok == token.SEMICOLON {
+		if (!isRange && p.tok == token.SEMICOLON) {
 			p.next()
 			s1 = s2
-			s2 = nil
-			if p.tok != token.SEMICOLON {
+			s2 = null
+			if (p.tok != token.SEMICOLON) {
 				s2, _ = p.parseSimpleStmt(basic)
 			}
 			p.expectSemi()
-			if p.tok != token.LBRACE {
+			if (p.tok != token.LBRACE) {
 				s3, _ = p.parseSimpleStmt(basic)
 			}
 		}
 		p.exprLev = prevLev
 	}
-
-	body := p.parseBlockStmt()
+	var body = p.parseBlockStmt()
 	p.expectSemi()
-
-	if isRange {
-		as := s2.(*ast.AssignStmt)
+	if (isRange) {
+		var as = s2.(*ast.AssignStmt)
 		// check lhs
-		var key, value ast.Expr
-		switch len(as.Lhs) {
-		case 0:
+		var key: ast.Expr
+		var value: ast.Expr
+		switch (len(as.Lhs)) {
+		case 0: {
 			// nothing to do
-		case 1:
+		}
+		case 1: {
 			key = as.Lhs[0]
-		case 2:
+		}
+		case 2: {
 			key, value = as.Lhs[0], as.Lhs[1]
-		default:
+		}
+		default: {
 			p.errorExpected(as.Lhs[len(as.Lhs)-1].Pos(), "at most 2 expressions")
 			return &ast.BadStmt{From: pos, To: body.End()}
 		}
+		}
 		// parseSimpleStmt returned a right-hand side that
 		// is a single unary expression of the form "range x"
-		x := as.Rhs[0].(*ast.UnaryExpr).X
+		var x = as.Rhs[0].(*ast.UnaryExpr).X
 		return &ast.RangeStmt{
 			For:    pos,
 			Key:    key,
@@ -2412,7 +2375,6 @@ func (p *parser) parseForStmt() ast.Stmt {
 			Body:   body,
 		}
 	}
-
 	// regular for statement
 	return &ast.ForStmt{
 		For:  pos,
@@ -2423,146 +2385,160 @@ func (p *parser) parseForStmt() ast.Stmt {
 	}
 }
 
-func (p *parser) parseStmt() (s ast.Stmt) {
+func (p: *Parser) parseStmt(): (s: ast.Stmt) {
 	defer decNestLev(incNestLev(p))
-
-	if p.trace {
+	if (p.trace) {
 		defer un(trace(p, "Statement"))
 	}
-
-	switch p.tok {
-	case token.CONST, token.TYPE, token.VAR:
+	switch (p.tok) {
+	case token.CONST, token.TYPE, token.VAR: {
 		s = &ast.DeclStmt{Decl: p.parseDecl(stmtStart)}
-	case
-		// tokens that may start an expression
+	}
+	case // tokens that may start an expression
 		token.IDENT, token.INT, token.FLOAT, token.IMAG, token.CHAR, token.STRING, token.FUNC, token.LPAREN, // operands
 		token.LBRACK, token.STRUCT, token.MAP, token.CHAN, token.INTERFACE, // composite types
-		token.ADD, token.SUB, token.MUL, token.AND, token.XOR, token.ARROW, token.NOT: // unary operators
+		token.ADD, token.SUB, token.MUL, token.AND, token.XOR, token.ARROW, token.NOT: {
+		// unary operators
 		s, _ = p.parseSimpleStmt(labelOk)
 		// because of the required look-ahead, labeled statements are
 		// parsed by parseSimpleStmt - don't expect a semicolon after
 		// them
-		if _, isLabeledStmt := s.(*ast.LabeledStmt); !isLabeledStmt {
+		var _, isLabeledStmt = s.(*ast.LabeledStmt)
+		if (!isLabeledStmt) {
 			p.expectSemi()
 		}
-	case token.GK:
+	}
+	case token.GK: {
 		s = p.parseGoStmt()
-	case token.DEFER:
+	}
+	case token.DEFER: {
 		s = p.parseDeferStmt()
-	case token.RETURN:
+	}
+	case token.RETURN: {
 		s = p.parseReturnStmt()
-	case token.BREAK, token.CONTINUE, token.GKTO, token.FALLTHROUGH:
+	}
+	case token.BREAK, token.CONTINUE, token.GKTO, token.FALLTHROUGH: {
 		s = p.parseBranchStmt(p.tok)
-	case token.LBRACE:
+	}
+	case token.LBRACE: {
 		s = p.parseBlockStmt()
 		p.expectSemi()
-	case token.IF:
+	}
+	case token.IF: {
 		s = p.parseIfStmt()
-	case token.SWITCH:
+	}
+	case token.SWITCH: {
 		s = p.parseSwitchStmt()
-	case token.SELECT:
+	}
+	case token.SELECT: {
 		s = p.parseSelectStmt()
-	case token.FOR:
+	}
+	case token.FOR: {
 		s = p.parseForStmt()
-	case token.SEMICOLON:
+	}
+	case token.SEMICOLON: {
 		// Is it ever possible to have an implicit semicolon
 		// producing an empty statement in a valid program?
 		// (handle correctly anyway)
 		s = &ast.EmptyStmt{Semicolon: p.pos, Implicit: p.lit == "\n"}
 		p.next()
-	case token.RBRACE:
+	}
+	case token.RBRACE: {
 		// a semicolon may be omitted before a closing "}"
 		s = &ast.EmptyStmt{Semicolon: p.pos, Implicit: true}
-	default:
+	}
+	default: {
 		// no statement found
-		pos := p.pos
+		var pos = p.pos
 		p.errorExpected(pos, "statement")
 		p.advance(stmtStart)
 		s = &ast.BadStmt{From: pos, To: p.pos}
 	}
-
+	}
 	return
 }
 
 // ----------------------------------------------------------------------------
 // Declarations
 
-type parseSpecFunction func(doc *ast.CommentGroup, keyword token.Token, iota int) ast.Spec
+// Migration note: type name is PascalCase; it lowers to the
+// unexported parseSpecFunction type, as before the migration.
 
-func (p *parser) parseImportSpec(doc *ast.CommentGroup, _ token.Token, _ int) ast.Spec {
-	if p.trace {
+type ParseSpecFunction func(doc: *ast.CommentGroup, keyword: token.Token, iota: int): ast.Spec
+
+func (p: *Parser) parseImportSpec(doc: *ast.CommentGroup, _: token.Token, _: int): ast.Spec {
+	if (p.trace) {
 		defer un(trace(p, "ImportSpec"))
 	}
-
-	var ident *ast.Ident
-	switch p.tok {
-	case token.IDENT:
+	var ident: *ast.Ident
+	switch (p.tok) {
+	case token.IDENT: {
 		ident = p.parseIdent()
-	case token.PERIOD:
+	}
+	case token.PERIOD: {
 		ident = &ast.Ident{NamePos: p.pos, Name: "."}
 		p.next()
 	}
-
-	pos := p.pos
-	end := p.pos
-	var path string
-	if p.tok == token.STRING {
+	}
+	var pos = p.pos
+	var end = p.pos
+	var path: string
+	if (p.tok == token.STRING) {
 		path = p.lit
 		end = p.end()
 		p.next()
-	} else if p.tok.IsLiteral() {
+	} else if (p.tok.IsLiteral()) {
 		p.error(pos, "import path must be a string")
 		p.next()
 	} else {
 		p.error(pos, "missing import path")
 		p.advance(exprEnd)
 	}
-	comment := p.expectSemi()
-
+	var comment = p.expectSemi()
 	// collect imports
-	spec := &ast.ImportSpec{
+	var spec = &ast.ImportSpec{
 		Doc:     doc,
 		Name:    ident,
 		Path:    &ast.BasicLit{ValuePos: pos, ValueEnd: end, Kind: token.STRING, Value: path},
 		Comment: comment,
 	}
 	p.imports = append(p.imports, spec)
-
 	return spec
 }
 
-func (p *parser) parseValueSpec(doc *ast.CommentGroup, keyword token.Token, iota int) ast.Spec {
-	if p.trace {
+func (p: *Parser) parseValueSpec(doc: *ast.CommentGroup, keyword: token.Token, iota: int): ast.Spec {
+	if (p.trace) {
 		defer un(trace(p, keyword.String()+"Spec"))
 	}
-
-	idents := p.parseIdentList()
-	var typ ast.Expr
-	var values []ast.Expr
-	switch keyword {
-	case token.CONST:
+	var idents = p.parseIdentList()
+	var typ: ast.Expr
+	var values: []ast.Expr
+	switch (keyword) {
+	case token.CONST: {
 		// always permit optional type and initialization for more tolerant parsing
-		if p.tok != token.EOF && p.tok != token.SEMICOLON && p.tok != token.RPAREN {
+		if (p.tok != token.EOF && p.tok != token.SEMICOLON && p.tok != token.RPAREN) {
 			typ = p.tryIdentOrType()
-			if p.tok == token.ASSIGN {
+			if (p.tok == token.ASSIGN) {
 				p.next()
 				values = p.parseList(true)
 			}
 		}
-	case token.VAR:
-		if p.tok != token.ASSIGN {
+	}
+	case token.VAR: {
+		if (p.tok != token.ASSIGN) {
 			typ = p.parseType()
 		}
-		if p.tok == token.ASSIGN {
+		if (p.tok == token.ASSIGN) {
 			p.next()
 			values = p.parseList(true)
 		}
-	default:
+	}
+	default: {
 		panic("unreachable")
 	}
-	comment := p.expectSemi()
-
-	spec := &ast.ValueSpec{
+	}
+	var comment = p.expectSemi()
+	var spec = &ast.ValueSpec{
 		Doc:     doc,
 		Names:   idents,
 		Type:    typ,
@@ -2572,15 +2548,14 @@ func (p *parser) parseValueSpec(doc *ast.CommentGroup, keyword token.Token, iota
 	return spec
 }
 
-func (p *parser) parseGenericType(spec *ast.TypeSpec, openPos token.Pos, name0 *ast.Ident, typ0 ast.Expr) {
-	if p.trace {
+func (p: *Parser) parseGenericType(spec: *ast.TypeSpec, openPos: token.Pos, name0: *ast.Ident, typ0: ast.Expr) {
+	if (p.trace) {
 		defer un(trace(p, "parseGenericType"))
 	}
-
-	list := p.parseParameterList(name0, typ0, token.RBRACK, false)
-	closePos := p.expect(token.RBRACK)
+	var list = p.parseParameterList(name0, typ0, token.RBRACK, false)
+	var closePos = p.expect(token.RBRACK)
 	spec.TypeParams = &ast.FieldList{Opening: openPos, List: list, Closing: closePos}
-	if p.tok == token.ASSIGN {
+	if (p.tok == token.ASSIGN) {
 		// type alias
 		spec.Assign = p.pos
 		p.next()
@@ -2588,20 +2563,18 @@ func (p *parser) parseGenericType(spec *ast.TypeSpec, openPos token.Pos, name0 *
 	spec.Type = p.parseType()
 }
 
-func (p *parser) parseTypeSpec(doc *ast.CommentGroup, _ token.Token, _ int) ast.Spec {
-	if p.trace {
+func (p: *Parser) parseTypeSpec(doc: *ast.CommentGroup, _: token.Token, _: int): ast.Spec {
+	if (p.trace) {
 		defer un(trace(p, "TypeSpec"))
 	}
-
-	name := p.parseIdent()
-	spec := &ast.TypeSpec{Doc: doc, Name: name}
-
-	if p.tok == token.LBRACK {
+	var name = p.parseIdent()
+	var spec = &ast.TypeSpec{Doc: doc, Name: name}
+	if (p.tok == token.LBRACK) {
 		// spec.Name "[" ...
 		// array/slice type or type parameter list
-		lbrack := p.pos
+		var lbrack = p.pos
 		p.next()
-		if p.tok == token.IDENT {
+		if (p.tok == token.IDENT) {
 			// We may have an array type or a type parameter list.
 			// In either case we expect an expression x (which may
 			// just be a name, or a more complex expression) which
@@ -2617,13 +2590,13 @@ func (p *parser) parseTypeSpec(doc *ast.CommentGroup, _ token.Token, _ int) ast.
 			// need to parse a full expression. Notably, name <- x
 			// is not a concern because name <- x is a statement and
 			// not an expression.
-			var x ast.Expr = p.parseIdent()
-			if p.tok != token.LBRACK {
+			var x: ast.Expr = p.parseIdent()
+			if (p.tok != token.LBRACK) {
 				// To parse the expression starting with name, expand
 				// the call sequence we would get by passing in name
 				// to parser.expr, and pass in name to parsePrimaryExpr.
 				p.exprLev++
-				lhs := p.parsePrimaryExpr(x)
+				var lhs = p.parsePrimaryExpr(x)
 				x = p.parseBinaryExpr(lhs, token.LowestPrec+1)
 				p.exprLev--
 			}
@@ -2634,7 +2607,8 @@ func (p *parser) parseTypeSpec(doc *ast.CommentGroup, _ token.Token, _ int) ast.
 			// array declaration; a type parameter type that could also be
 			// an ordinary expression but which is followed by a comma tilts
 			// the decision towards a type parameter list.
-			if pname, ptype := extractName(x, p.tok == token.COMMA); pname != nil && (ptype != nil || p.tok != token.RBRACK) {
+			var pname, ptype = extractName(x, p.tok == token.COMMA)
+			if (pname != null && (ptype != null || p.tok != token.RBRACK)) {
 				// spec.Name "[" pname ...
 				// spec.Name "[" pname ptype ...
 				// spec.Name "[" pname ptype "," ...
@@ -2646,20 +2620,18 @@ func (p *parser) parseTypeSpec(doc *ast.CommentGroup, _ token.Token, _ int) ast.
 			}
 		} else {
 			// array type
-			spec.Type = p.parseArrayType(lbrack, nil)
+			spec.Type = p.parseArrayType(lbrack, null)
 		}
 	} else {
 		// no type parameters
-		if p.tok == token.ASSIGN {
+		if (p.tok == token.ASSIGN) {
 			// type alias
 			spec.Assign = p.pos
 			p.next()
 		}
 		spec.Type = p.parseType()
 	}
-
 	spec.Comment = p.expectSemi()
-
 	return spec
 }
 
@@ -2681,79 +2653,105 @@ func (p *parser) parseTypeSpec(doc *ast.CommentGroup, _ token.Token, _ int) ast.
 //	P*E|F|~G    T/F      P       *E|F|~G
 //	P*E|F|G     T        P       *E|F|G
 //	P*E|F|G     F        nil     P*E|F|G
-func extractName(x ast.Expr, force bool) (*ast.Ident, ast.Expr) {
-	switch x := x.(type) {
-	case *ast.Ident:
-		return x, nil
-	case *ast.BinaryExpr:
-		switch x.Op {
-		case token.MUL:
-			if name, _ := x.X.(*ast.Ident); name != nil && (force || isTypeElem(x.Y)) {
+
+func extractName(x: ast.Expr, force: boolean): (name: *ast.Ident, expr: ast.Expr) {
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var ident, isIdent = x.(*ast.Ident)
+	if (isIdent) {
+		return ident, null
+	}
+	var binaryExpr, isBinaryExpr = x.(*ast.BinaryExpr)
+	if (isBinaryExpr) {
+		switch (binaryExpr.Op) {
+		case token.MUL: {
+			var name, _ = binaryExpr.X.(*ast.Ident)
+			if (name != null && (force || isTypeElem(binaryExpr.Y))) {
 				// x = name *x.Y
-				return name, &ast.StarExpr{Star: x.OpPos, X: x.Y}
+				return name, &ast.StarExpr{Star: binaryExpr.OpPos, X: binaryExpr.Y}
 			}
-		case token.OR:
-			if name, lhs := extractName(x.X, force || isTypeElem(x.Y)); name != nil && lhs != nil {
+		}
+		case token.OR: {
+			var name, lhs = extractName(binaryExpr.X, force || isTypeElem(binaryExpr.Y))
+			if (name != null && lhs != null) {
 				// x = name lhs|x.Y
-				op := *x
+				var op = *binaryExpr
 				op.X = lhs
 				return name, &op
 			}
 		}
-	case *ast.CallExpr:
-		if name, _ := x.Fun.(*ast.Ident); name != nil {
-			if len(x.Args) == 1 && x.Ellipsis == token.NoPos && (force || isTypeElem(x.Args[0])) {
+		}
+	}
+	var callExpr, isCallExpr = x.(*ast.CallExpr)
+	if (isCallExpr) {
+		var name, _ = callExpr.Fun.(*ast.Ident)
+		if (name != null) {
+			if (len(callExpr.Args) == 1 && callExpr.Ellipsis == token.NoPos && (force || isTypeElem(callExpr.Args[0]))) {
 				// x = name (x.Args[0])
 				// (Note that the cmd/compile/internal/syntax parser does not care
 				// about syntax tree fidelity and does not preserve parentheses here.)
 				return name, &ast.ParenExpr{
-					Lparen: x.Lparen,
-					X:      x.Args[0],
-					Rparen: x.Rparen,
+					Lparen: callExpr.Lparen,
+					X:      callExpr.Args[0],
+					Rparen: callExpr.Rparen,
 				}
 			}
 		}
 	}
-	return nil, x
+	return null, x
 }
 
 // isTypeElem reports whether x is a (possibly parenthesized) type element expression.
 // The result is false if x could be a type element OR an ordinary (value) expression.
-func isTypeElem(x ast.Expr) bool {
-	switch x := x.(type) {
-	case *ast.ArrayType, *ast.StructType, *ast.FuncType, *ast.InterfaceType, *ast.MapType, *ast.ChanType:
+
+func isTypeElem(x: ast.Expr): boolean {
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var _, isArrayType = x.(*ast.ArrayType)
+	var _, isStructType = x.(*ast.StructType)
+	var _, isFuncType = x.(*ast.FuncType)
+	var _, isInterfaceType = x.(*ast.InterfaceType)
+	var _, isMapType = x.(*ast.MapType)
+	var _, isChanType = x.(*ast.ChanType)
+	if (isArrayType || isStructType || isFuncType || isInterfaceType || isMapType || isChanType) {
 		return true
-	case *ast.BinaryExpr:
-		return isTypeElem(x.X) || isTypeElem(x.Y)
-	case *ast.UnaryExpr:
-		return x.Op == token.TILDE
-	case *ast.ParenExpr:
-		return isTypeElem(x.X)
+	}
+	var binaryExpr, isBinaryExpr = x.(*ast.BinaryExpr)
+	if (isBinaryExpr) {
+		return isTypeElem(binaryExpr.X) || isTypeElem(binaryExpr.Y)
+	}
+	var unaryExpr, isUnaryExpr = x.(*ast.UnaryExpr)
+	if (isUnaryExpr) {
+		return unaryExpr.Op == token.TILDE
+	}
+	var parenExpr, isParenExpr = x.(*ast.ParenExpr)
+	if (isParenExpr) {
+		return isTypeElem(parenExpr.X)
 	}
 	return false
 }
 
-func (p *parser) parseGenDecl(keyword token.Token, f parseSpecFunction) *ast.GenDecl {
-	if p.trace {
+func (p: *Parser) parseGenDecl(keyword: token.Token, f: ParseSpecFunction): *ast.GenDecl {
+	if (p.trace) {
 		defer un(trace(p, "GenDecl("+keyword.String()+")"))
 	}
-
-	doc := p.leadComment
-	pos := p.expect(keyword)
-	var lparen, rparen token.Pos
-	var list []ast.Spec
-	if p.tok == token.LPAREN {
+	var doc = p.leadComment
+	var pos = p.expect(keyword)
+	var lparen: token.Pos
+	var rparen: token.Pos
+	var list: []ast.Spec
+	if (p.tok == token.LPAREN) {
 		lparen = p.pos
 		p.next()
-		for iota := 0; p.tok != token.RPAREN && p.tok != token.EOF; iota++ {
+		var iota: int
+		for (iota = 0; p.tok != token.RPAREN && p.tok != token.EOF; iota++) {
 			list = append(list, f(p.leadComment, keyword, iota))
 		}
 		rparen = p.expect(token.RPAREN)
 		p.expectSemi()
 	} else {
-		list = append(list, f(nil, keyword, 0))
+		list = append(list, f(null, keyword, 0))
 	}
-
 	return &ast.GenDecl{
 		Doc:    doc,
 		TokPos: pos,
@@ -2764,46 +2762,43 @@ func (p *parser) parseGenDecl(keyword token.Token, f parseSpecFunction) *ast.Gen
 	}
 }
 
-func (p *parser) parseFuncDecl() *ast.FuncDecl {
-	if p.trace {
+func (p: *Parser) parseFuncDecl(): *ast.FuncDecl {
+	if (p.trace) {
 		defer un(trace(p, "FunctionDecl"))
 	}
-
-	doc := p.leadComment
-	pos := p.expect(token.FUNC)
-
-	var recv *ast.FieldList
-	if p.tok == token.LPAREN {
+	var doc = p.leadComment
+	var pos = p.expect(token.FUNC)
+	var recv: *ast.FieldList
+	if (p.tok == token.LPAREN) {
 		recv = p.parseParameters(false)
 	}
-
-	ident := p.parseIdent()
-
-	var tparams *ast.FieldList
-	if p.tok == token.LBRACK {
+	var ident = p.parseIdent()
+	var tparams: *ast.FieldList
+	if (p.tok == token.LBRACK) {
 		tparams = p.parseTypeParameters()
 	}
-	params := p.parseParameters(false)
-	results := p.parseParameters(true)
-
-	var body *ast.BlockStmt
-	switch p.tok {
-	case token.LBRACE:
+	var params = p.parseParameters(false)
+	var results = p.parseParameters(true)
+	var body: *ast.BlockStmt
+	switch (p.tok) {
+	case token.LBRACE: {
 		body = p.parseBody()
 		p.expectSemi()
-	case token.SEMICOLON:
+	}
+	case token.SEMICOLON: {
 		p.next()
-		if p.tok == token.LBRACE {
+		if (p.tok == token.LBRACE) {
 			// opening { of function declaration on next line
 			p.error(p.pos, "unexpected semicolon or newline before {")
 			body = p.parseBody()
 			p.expectSemi()
 		}
-	default:
+	}
+	default: {
 		p.expectSemi()
 	}
-
-	decl := &ast.FuncDecl{
+	}
+	var decl = &ast.FuncDecl{
 		Doc:  doc,
 		Recv: recv,
 		Name: ident,
@@ -2818,89 +2813,81 @@ func (p *parser) parseFuncDecl() *ast.FuncDecl {
 	return decl
 }
 
-func (p *parser) parseDecl(sync map[token.Token]bool) ast.Decl {
-	if p.trace {
+func (p: *Parser) parseDecl(sync: map[token.Token]boolean): ast.Decl {
+	if (p.trace) {
 		defer un(trace(p, "Declaration"))
 	}
-
-	var f parseSpecFunction
-	switch p.tok {
-	case token.IMPORT:
+	var f: ParseSpecFunction
+	switch (p.tok) {
+	case token.IMPORT: {
 		f = p.parseImportSpec
-
-	case token.CONST, token.VAR:
+	}
+	case token.CONST, token.VAR: {
 		f = p.parseValueSpec
-
-	case token.TYPE:
+	}
+	case token.TYPE: {
 		f = p.parseTypeSpec
-
-	case token.FUNC:
+	}
+	case token.FUNC: {
 		return p.parseFuncDecl()
-
-	default:
-		pos := p.pos
+	}
+	default: {
+		var pos = p.pos
 		p.errorExpected(pos, "declaration")
 		p.advance(sync)
 		return &ast.BadDecl{From: pos, To: p.pos}
 	}
-
+	}
 	return p.parseGenDecl(p.tok, f)
 }
 
 // ----------------------------------------------------------------------------
 // Source files
 
-func (p *parser) parseFile() *ast.File {
-	if p.trace {
+func (p: *Parser) parseFile(): *ast.File {
+	if (p.trace) {
 		defer un(trace(p, "File"))
 	}
-
 	// Don't bother parsing the rest if we had errors scanning the first token.
 	// Likely not a Gecko source file at all.
-	if p.errors.Len() != 0 {
-		return nil
+	if (p.errors.Len() != 0) {
+		return null
 	}
-
 	// package clause
-	doc := p.leadComment
-	pos := p.expect(token.PACKAGE)
+	var doc = p.leadComment
+	var pos = p.expect(token.PACKAGE)
 	// Gecko spec: The package clause is not a declaration;
 	// the package name does not appear in any scope.
-	ident := p.parseIdent()
-	if ident.Name == "_" && p.mode&DeclarationErrors != 0 {
+	var ident = p.parseIdent()
+	if (ident.Name == "_" && p.mode&DeclarationErrors != 0) {
 		p.error(p.pos, "invalid package name _")
 	}
 	p.expectSemi()
-
 	// Don't bother parsing the rest if we had errors parsing the package clause.
 	// Likely not a Gecko source file at all.
-	if p.errors.Len() != 0 {
-		return nil
+	if (p.errors.Len() != 0) {
+		return null
 	}
-
-	var decls []ast.Decl
-	if p.mode&PackageClauseOnly == 0 {
+	var decls: []ast.Decl
+	if (p.mode&PackageClauseOnly == 0) {
 		// import decls
-		for p.tok == token.IMPORT {
+		for (p.tok == token.IMPORT) {
 			decls = append(decls, p.parseGenDecl(token.IMPORT, p.parseImportSpec))
 		}
-
-		if p.mode&ImportsOnly == 0 {
+		if (p.mode&ImportsOnly == 0) {
 			// rest of package body
-			prev := token.IMPORT
-			for p.tok != token.EOF {
+			var prev = token.IMPORT
+			for (p.tok != token.EOF) {
 				// Continue to accept import declarations for error tolerance, but complain.
-				if p.tok == token.IMPORT && prev != token.IMPORT {
+				if (p.tok == token.IMPORT && prev != token.IMPORT) {
 					p.error(p.pos, "imports must appear before other declarations")
 				}
 				prev = p.tok
-
 				decls = append(decls, p.parseDecl(declStart))
 			}
 		}
 	}
-
-	f := &ast.File{
+	var f = &ast.File{
 		Doc:     doc,
 		Package: pos,
 		Name:    ident,
@@ -2910,35 +2897,38 @@ func (p *parser) parseFile() *ast.File {
 		Comments:  p.comments,
 		GoVersion: p.goVersion,
 	}
-	var declErr func(token.Pos, string)
-	if p.mode&DeclarationErrors != 0 {
+	var declErr: func(pos: token.Pos, msg: string)
+	if (p.mode&DeclarationErrors != 0) {
 		declErr = p.error
 	}
-	if p.mode&SkipObjectResolution == 0 {
+	if (p.mode&SkipObjectResolution == 0) {
 		resolveFile(f, p.file, declErr)
 	}
-
 	return f
 }
 
 // packIndexExpr returns an IndexExpr x[expr0] or IndexListExpr x[expr0, ...].
-func packIndexExpr(x ast.Expr, lbrack token.Pos, exprs []ast.Expr, rbrack token.Pos) ast.Expr {
-	switch len(exprs) {
-	case 0:
+
+func packIndexExpr(x: ast.Expr, lbrack: token.Pos, exprs: []ast.Expr, rbrack: token.Pos): ast.Expr {
+	switch (len(exprs)) {
+	case 0: {
 		panic("internal error: packIndexExpr with empty expr slice")
-	case 1:
+	}
+	case 1: {
 		return &ast.IndexExpr{
 			X:      x,
 			Lbrack: lbrack,
 			Index:  exprs[0],
 			Rbrack: rbrack,
 		}
-	default:
+	}
+	default: {
 		return &ast.IndexListExpr{
 			X:       x,
 			Lbrack:  lbrack,
 			Indices: exprs,
 			Rbrack:  rbrack,
 		}
+	}
 	}
 }
