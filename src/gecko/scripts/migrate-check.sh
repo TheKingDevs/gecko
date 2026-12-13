@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|stringslite|all]
+# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -1305,6 +1305,210 @@ null -2 513 true
 258 [1 0 0 0]'
 }
 
+check_hex() {
+	local project="$work/hex"
+	mkdir -p "$project/lib"
+	cp "$root/src/encoding/hex/hex.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import hex from "example.com/hex"
+import bytes from "bytes"
+import fmt from "fmt"
+import io from "io"
+import strings from "strings"
+
+func main() {
+	println(hex.EncodedLen(5), hex.DecodedLen(10))
+	println(hex.EncodeToString([]byte("gecko!")))
+	var dst = make([]byte, 4)
+	println(hex.Encode(dst, []byte{0xde, 0xad}), string(dst))
+	println(string(hex.AppendEncode([]byte("x="), []byte{1, 255})))
+	var dec, err = hex.DecodeString("4765636b6f")
+	println(string(dec), err)
+	var buf = make([]byte, 3)
+	var n, err2 = hex.Decode(buf, []byte("00ff10"))
+	println(n, err2, buf)
+	var app, err3 = hex.AppendDecode([]byte{9}, []byte("abcd"))
+	println(app, err3)
+	var bad, err4 = hex.DecodeString("zz")
+	println(len(bad), err4)
+	var odd, err5 = hex.DecodeString("abc")
+	println(odd, err5, err5 == hex.ErrLength)
+	var inv: hex.InvalidByteError = hex.InvalidByteError('z')
+	println(inv.Error())
+	var sb: strings.Builder
+	var enc = hex.NewEncoder(&sb)
+	var wn, werr = enc.Write([]byte("hi"))
+	println(wn, werr, sb.String())
+	var all, rerr = io.ReadAll(hex.NewDecoder(strings.NewReader("68656c6c6f")))
+	println(string(all), rerr)
+	var oddStream, rerr2 = io.ReadAll(hex.NewDecoder(strings.NewReader("abc")))
+	println(oddStream, rerr2)
+	fmt.Printf("%q\n", hex.Dump([]byte("gecko")))
+	var out: bytes.Buffer
+	var dumper = hex.Dumper(&out)
+	dumper.Write([]byte("0123456789abcdefg"))
+	var cerr = dumper.Close()
+	var _, werr2 = dumper.Write([]byte("x"))
+	fmt.Printf("%q %v %v\n", out.String(), cerr, werr2)
+	println(hex.Dump(null) == "")
+}
+EOF
+	check_project hex '10 5
+6765636b6f21
+4 dead
+x=01ff
+Gecko null
+3 null [0 255 16]
+[9 171 205] null
+0 encoding/hex: invalid byte: U+007A '\''z'\''
+[171] encoding/hex: odd length hex string true
+encoding/hex: invalid byte: U+007A '\''z'\''
+2 null 6869
+hello null
+[171] unexpected EOF
+"00000000  67 65 63 6b 6f                                    |gecko|\n"
+"00000000  30 31 32 33 34 35 36 37  38 39 61 62 63 64 65 66  |0123456789abcdef|\n00000010  67                                                |g|\n" <nil> encoding/hex: dumper closed
+true'
+}
+
+check_bufio() {
+	local project="$work/bufio"
+	mkdir -p "$project/lib"
+	cp "$root/src/bufio/bufio.gk" "$root/src/bufio/scan.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import bufio from "example.com/bufio"
+import bytes from "bytes"
+import fmt from "fmt"
+import io from "io"
+import strings from "strings"
+
+func main() {
+	var r = bufio.NewReader(strings.NewReader("hello\nworld\r\nlast"))
+	println(r.Size(), r.Buffered())
+	var peek, perr = r.Peek(5)
+	println(string(peek), perr, r.Buffered())
+	var line, isPrefix, lerr = r.ReadLine()
+	println(string(line), isPrefix, lerr)
+	var rest, rerr = r.ReadString('\n')
+	fmt.Printf("%q %v\n", rest, rerr)
+	var tail, terr = io.ReadAll(r)
+	println(string(tail), terr)
+	var r2 = bufio.NewReaderSize(strings.NewReader("aébc"), 2)
+	var c, cerr = r2.ReadByte()
+	println(c, cerr, r2.UnreadByte())
+	var rn, size, rnerr = r2.ReadRune()
+	println(rn, size, rnerr, r2.UnreadRune())
+	rn, size, rnerr = r2.ReadRune()
+	println(rn, size, rnerr)
+	var disc, derr = r2.Discard(2)
+	println(disc, derr)
+	var slice, serr = r2.ReadSlice('c')
+	println(string(slice), serr)
+	var neg, nerr = r2.Peek(-1)
+	println(neg, nerr == bufio.ErrNegativeCount)
+	var full, ferr = bufio.NewReaderSize(strings.NewReader("abcdefghijklmnopqrst"), 16).ReadSlice('z')
+	println(string(full), ferr == bufio.ErrBufferFull)
+	var byts, berr = bufio.NewReader(strings.NewReader("x,y,z")).ReadBytes(',')
+	println(string(byts), berr)
+	var ub = bufio.NewReader(strings.NewReader("q"))
+	println(ub.UnreadByte() == bufio.ErrInvalidUnreadByte, ub.UnreadRune() == bufio.ErrInvalidUnreadRune)
+	var src = bufio.NewReader(strings.NewReader("streamed"))
+	var sink: bytes.Buffer
+	var wn, werr = src.WriteTo(&sink)
+	println(wn, werr, sink.String())
+	var out: bytes.Buffer
+	var w = bufio.NewWriterSize(&out, 4)
+	println(w.Size(), w.Available(), w.Buffered())
+	var n1, e1 = w.WriteString("hello")
+	println(n1, e1, w.Buffered(), out.String())
+	println(w.WriteByte('!'), w.Flush(), out.String())
+	var n2, e2 = w.WriteRune('é')
+	println(n2, e2, w.Flush(), out.String())
+	var n3, e3 = w.Write([]byte("xyz"))
+	println(n3, e3, w.AvailableBuffer() != null, w.Flush(), out.String())
+	var rf, rferr = w.ReadFrom(strings.NewReader("more"))
+	println(rf, rferr, w.Flush(), out.String())
+	w.Reset(&out)
+	println(w.Buffered(), w.Flush())
+	var rwOut: bytes.Buffer
+	var rw = bufio.NewReadWriter(bufio.NewReader(strings.NewReader("ping\n")), bufio.NewWriter(&rwOut))
+	var rwLine, rwErr = rw.ReadString('\n')
+	var rwN, rwWErr = rw.WriteString("pong")
+	println(rwLine, rwErr, rwN, rwWErr, rw.Flush(), rwOut.String(), rw.Reader != null, rw.Writer != null)
+	var sc = bufio.NewScanner(strings.NewReader("one\ntwo\r\nthree"))
+	for (sc.Scan()) {
+		println(sc.Text(), sc.Bytes())
+	}
+	println(sc.Err())
+	var words = bufio.NewScanner(strings.NewReader("  a  bé c "))
+	words.Split(bufio.ScanWords)
+	for (words.Scan()) {
+		print(words.Text(), "|")
+	}
+	println(words.Err())
+	var runes = bufio.NewScanner(strings.NewReader("aé"))
+	runes.Split(bufio.ScanRunes)
+	for (runes.Scan()) {
+		print(runes.Text(), "|")
+	}
+	println(runes.Err())
+	var byt = bufio.NewScanner(strings.NewReader("ab"))
+	byt.Split(bufio.ScanBytes)
+	for (byt.Scan()) {
+		print(byt.Text(), "|")
+	}
+	println(byt.Err())
+	var adv, tok, aerr = bufio.ScanLines([]byte("x\ny"), false)
+	println(adv, string(tok), aerr)
+	adv, tok, aerr = bufio.ScanWords([]byte(" hi "), true)
+	println(adv, string(tok), aerr)
+	println(bufio.MaxScanTokenSize, bufio.ErrFinalToken, bufio.ErrTooLong, bufio.ErrNegativeAdvance, bufio.ErrAdvanceTooFar, bufio.ErrBadReadCount)
+	var small = bufio.NewScanner(strings.NewReader("toolongtoken"))
+	small.Buffer(make([]byte, 4), 4)
+	println(small.Scan(), small.Err() == bufio.ErrTooLong)
+}
+EOF
+	check_project bufio '4096 0
+hello null 17
+hello false null
+"world\r\n" <nil>
+last null
+97 null null
+97 1 null null
+97 1 null
+2 null
+bc null
+null true
+abcdefghijklmnop true
+x, null
+true true
+8 null streamed
+4 4 0
+5 null 0 hello
+null null hello!
+2 null null hello!é
+3 null true null hello!éxyz
+4 null null hello!éxyzmore
+0 null
+ping
+ null 4 null null pong true true
+one [111 110 101]
+two [116 119 111]
+three [116 104 114 101 101]
+null
+a|bé|c|null
+a|é|null
+a|b|null
+2 x null
+4 hi null
+65536 final token bufio.Scanner: token too long bufio.Scanner: SplitFunc returns negative advance count bufio.Scanner: SplitFunc returns advance count beyond input bufio.Scanner: Read returned impossible count
+false true'
+}
+
 check_stringslite() {
 	# internal/stringslite imports internal/bytealg, which only
 	# resolves inside the std tree, so the isolated project cannot
@@ -1335,8 +1539,10 @@ strconv) check_strconv ;;
 sort) check_sort ;;
 io) check_io ;;
 binary) check_binary ;;
+hex) check_hex ;;
+bufio) check_bufio ;;
 stringslite) check_stringslite ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_stringslite ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|stringslite|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|all]" >&2; exit 2 ;;
 esac
