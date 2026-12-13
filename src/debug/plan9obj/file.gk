@@ -15,44 +15,133 @@ resources, or cause panics.
 */
 package plan9obj
 
-import (
-	"encoding/binary"
-	"errors"
-	"fmt"
-	"internal/saferio"
-	"io"
-	"os"
-)
+import binary from "encoding/binary"
+import errors from "errors"
+import fmt from "fmt"
+import saferio from "internal/saferio"
+import io from "io"
+import os from "os"
 
 // A FileHeader represents a Plan 9 a.out file header.
-type FileHeader struct {
-	Magic       uint32
-	Bss         uint32
-	Entry       uint64
-	PtrSize     int
-	LoadAddress uint64
-	HdrSize     uint64
+
+interface FileHeader {
+	Magic: uint32
+	Bss: uint32
+	Entry: uint64
+	PtrSize: int
+	LoadAddress: uint64
+	HdrSize: uint64
 }
 
+export FileHeader
+
+export Magic
+
+export Bss
+
+export Entry
+
+export PtrSize
+
+export LoadAddress
+
+export HdrSize
+
 // A File represents an open Plan 9 a.out file.
-type File struct {
-	FileHeader
-	Sections []*Section
-	closer   io.Closer
+//
+// Migration note: embedding has no native Gecko spelling, so the
+// embedded FileHeader is an explicit FileHeader field and its fields
+// are duplicated as promoted fields. The promoted fields are
+// canonical in this package: NewFile (and therefore Open)
+// synchronizes FileHeader from them before returning. Mutating only
+// the FileHeader spelling of a field after construction therefore
+// has no effect on the promoted field or on methods, and mutating a
+// promoted field does not update the FileHeader spelling.
+
+interface File {
+	FileHeader: FileHeader
+
+	// Promoted FileHeader fields, kept in sync with FileHeader.
+	Magic: uint32
+	Bss: uint32
+	Entry: uint64
+	PtrSize: int
+	LoadAddress: uint64
+	HdrSize: uint64
+
+	Sections: []*Section
+	closer: io.Closer
+}
+
+export File
+
+export FileHeader
+
+export Magic
+
+export Bss
+
+export Entry
+
+export PtrSize
+
+export LoadAddress
+
+export HdrSize
+
+export Sections
+
+// syncFileHeader copies the promoted FileHeader fields into the
+// FileHeader field, as described on [File].
+
+func (f: *File) syncFileHeader() {
+	f.FileHeader = FileHeader{
+		Magic: f.Magic,
+		Bss: f.Bss,
+		Entry: f.Entry,
+		PtrSize: f.PtrSize,
+		LoadAddress: f.LoadAddress,
+		HdrSize: f.HdrSize,
+	}
 }
 
 // A SectionHeader represents a single Plan 9 a.out section header.
 // This structure doesn't exist on-disk, but eases navigation
 // through the object file.
-type SectionHeader struct {
-	Name   string
-	Size   uint32
-	Offset uint32
+
+interface SectionHeader {
+	Name: string
+	Size: uint32
+	Offset: uint32
 }
 
+export SectionHeader
+
+export Name
+
+export Size
+
+export Offset
+
 // A Section represents a single section in a Plan 9 a.out file.
-type Section struct {
-	SectionHeader
+//
+// Migration note: embedding has no native Gecko spelling, so the
+// embedded SectionHeader is an explicit SectionHeader field and its
+// fields are duplicated as promoted fields, and the embedded
+// io.ReaderAt is an explicit ReaderAt field with a forwarding
+// ReadAt method. The promoted fields are canonical in this package:
+// NewFile synchronizes SectionHeader from them. Mutating only the
+// SectionHeader spelling of a field after construction therefore
+// has no effect on the promoted field or on methods, and mutating a
+// promoted field does not update the SectionHeader spelling.
+
+interface Section {
+	SectionHeader: SectionHeader
+
+	// Promoted SectionHeader fields, kept in sync with SectionHeader.
+	Name: string
+	Size: uint32
+	Offset: uint32
 
 	// Embed ReaderAt for ReadAt method.
 	// Do not embed SectionReader directly
@@ -60,40 +149,94 @@ type Section struct {
 	// If a client wants Read and Seek it must use
 	// Open() to avoid fighting over the seek offset
 	// with other clients.
-	io.ReaderAt
-	sr *io.SectionReader
+	ReaderAt: io.ReaderAt
+	sr: *io.SectionReader
+}
+
+export Section
+
+export SectionHeader
+
+export Name
+
+export Size
+
+export Offset
+
+export ReaderAt
+
+// syncSectionHeader copies the promoted SectionHeader fields into
+// the SectionHeader field, as described on [Section].
+
+func (s: *Section) syncSectionHeader() {
+	s.SectionHeader = SectionHeader{
+		Name: s.Name,
+		Size: s.Size,
+		Offset: s.Offset,
+	}
+}
+
+// ReadAt reads from the Plan 9 a.out section at the given offset. It
+// forwards to the ReaderAt field.
+
+export ReadAt
+
+func (s: *Section) ReadAt(p: []byte, off: int64): (n: int, err: error) {
+	return s.ReaderAt.ReadAt(p, off)
 }
 
 // Data reads and returns the contents of the Plan 9 a.out section.
-func (s *Section) Data() ([]byte, error) {
+
+export Data
+
+func (s: *Section) Data(): (out: []byte, err: error) {
 	return saferio.ReadDataAt(s.sr, uint64(s.Size), 0)
 }
 
 // Open returns a new ReadSeeker reading the Plan 9 a.out section.
-func (s *Section) Open() io.ReadSeeker { return io.NewSectionReader(s.sr, 0, 1<<63-1) }
+
+export Open
+
+func (s: *Section) Open(): io.ReadSeeker {
+	return io.NewSectionReader(s.sr, 0, 1<<63-1)
+}
 
 // A Symbol represents an entry in a Plan 9 a.out symbol table section.
-type Sym struct {
-	Value uint64
-	Type  rune
-	Name  string
+
+interface Sym {
+	Value: uint64
+	Type: rune
+	Name: string
 }
+
+export Sym
+
+export Value
+
+export Type
+
+export Name
 
 /*
  * Plan 9 a.out reader
  */
 
-// formatError is returned by some operations if the data does
+// FormatError is returned by some operations if the data does
 // not have the correct format for an object file.
-type formatError struct {
-	off int
-	msg string
-	val any
+
+interface FormatError {
+	off: int
+	msg: string
+	val: any
 }
 
-func (e *formatError) Error() string {
-	msg := e.msg
-	if e.val != nil {
+export FormatError
+
+export Error
+
+func (e: *FormatError) Error(): string {
+	var msg = e.msg
+	if (e.val != null) {
 		msg += fmt.Sprintf(" '%v'", e.val)
 	}
 	msg += fmt.Sprintf(" in record at byte %#x", e.off)
@@ -101,240 +244,264 @@ func (e *formatError) Error() string {
 }
 
 // Open opens the named file using [os.Open] and prepares it for use as a Plan 9 a.out binary.
-func Open(name string) (*File, error) {
-	f, err := os.Open(name)
-	if err != nil {
-		return nil, err
+
+export Open
+
+func Open(name: string): (out: *File, err: error) {
+	var f: *os.File
+	f, err = os.Open(name)
+	if (err != null) {
+		return null, err
 	}
-	ff, err := NewFile(f)
-	if err != nil {
+	var ff: *File
+	ff, err = NewFile(f)
+	if (err != null) {
 		f.Close()
-		return nil, err
+		return null, err
 	}
 	ff.closer = f
-	return ff, nil
+	return ff, null
 }
 
 // Close closes the [File].
 // If the [File] was created using [NewFile] directly instead of [Open],
 // Close has no effect.
-func (f *File) Close() error {
-	var err error
-	if f.closer != nil {
+
+export Close
+
+func (f: *File) Close(): error {
+	var err: error
+	if (f.closer != null) {
 		err = f.closer.Close()
-		f.closer = nil
+		f.closer = null
 	}
 	return err
 }
 
-func parseMagic(magic []byte) (uint32, error) {
-	m := binary.BigEndian.Uint32(magic)
-	switch m {
-	case Magic386, MagicAMD64, MagicARM:
-		return m, nil
+func parseMagic(magic: []byte): (out: uint32, err: error) {
+	var m = binary.BigEndian.Uint32(magic)
+	switch (m) {
+	case Magic386, MagicAMD64, MagicARM: {
+		return m, null
 	}
-	return 0, &formatError{0, "bad magic number", magic}
+	}
+	return 0, &FormatError{0, "bad magic number", magic}
+}
+
+// Migration note: the anonymous struct type used for the section
+// table in NewFile has no native Gecko spelling, so it is hoisted
+// to this named shape, which lowers to the unexported sectSpec type.
+
+interface SectSpec {
+	name: string
+	size: uint32
 }
 
 // NewFile creates a new [File] for accessing a Plan 9 binary in an underlying reader.
 // The Plan 9 binary is expected to start at position 0 in the ReaderAt.
-func NewFile(r io.ReaderAt) (*File, error) {
-	sr := io.NewSectionReader(r, 0, 1<<63-1)
+
+export NewFile
+
+func NewFile(r: io.ReaderAt): (out: *File, err: error) {
+	var sr = io.NewSectionReader(r, 0, 1<<63-1)
 	// Read and decode Plan 9 magic
-	var magic [4]byte
-	if _, err := r.ReadAt(magic[:], 0); err != nil {
-		return nil, err
+	var magic: [4]byte
+	_, err = r.ReadAt(magic[0:], 0)
+	if (err != null) {
+		return null, err
 	}
-	_, err := parseMagic(magic[:])
-	if err != nil {
-		return nil, err
+	_, err = parseMagic(magic[0:])
+	if (err != null) {
+		return null, err
 	}
-
-	ph := new(prog)
-	if err := binary.Read(sr, binary.BigEndian, ph); err != nil {
-		return nil, err
+	var ph = new(Prog)
+	err = binary.Read(sr, binary.BigEndian, ph)
+	if (err != null) {
+		return null, err
 	}
-
-	f := &File{FileHeader: FileHeader{
-		Magic:       ph.Magic,
-		Bss:         ph.Bss,
-		Entry:       uint64(ph.Entry),
-		PtrSize:     4,
-		LoadAddress: 0x1000,
-		HdrSize:     4 * 8,
-	}}
-
-	if ph.Magic&Magic64 != 0 {
-		if err := binary.Read(sr, binary.BigEndian, &f.Entry); err != nil {
-			return nil, err
+	var f = new(File)
+	f.Magic = ph.Magic
+	f.Bss = ph.Bss
+	f.Entry = uint64(ph.Entry)
+	f.PtrSize = 4
+	f.LoadAddress = 0x1000
+	f.HdrSize = 4 * 8
+	if (ph.Magic&Magic64 != 0) {
+		err = binary.Read(sr, binary.BigEndian, &f.Entry)
+		if (err != null) {
+			return null, err
 		}
 		f.PtrSize = 8
 		f.LoadAddress = 0x200000
 		f.HdrSize += 8
 	}
-
-	var sects = []struct {
-		name string
-		size uint32
-	}{
+	f.syncFileHeader()
+	var sects = []SectSpec{
 		{"text", ph.Text},
 		{"data", ph.Data},
 		{"syms", ph.Syms},
 		{"spsz", ph.Spsz},
 		{"pcsz", ph.Pcsz},
 	}
-
 	f.Sections = make([]*Section, 5)
-
-	off := uint32(f.HdrSize)
-
-	for i, sect := range sects {
-		s := new(Section)
-		s.SectionHeader = SectionHeader{
-			Name:   sect.name,
-			Size:   sect.size,
-			Offset: off,
-		}
+	var off = uint32(f.HdrSize)
+	var i: int
+	var sect: SectSpec
+	for (i, sect = range sects) {
+		var s = new(Section)
+		s.Name = sect.name
+		s.Size = sect.size
+		s.Offset = off
+		s.syncSectionHeader()
 		off += sect.size
 		s.sr = io.NewSectionReader(r, int64(s.Offset), int64(s.Size))
 		s.ReaderAt = s.sr
 		f.Sections[i] = s
 	}
-
-	return f, nil
+	return f, null
 }
 
-func walksymtab(data []byte, ptrsz int, fn func(sym) error) error {
-	var order binary.ByteOrder = binary.BigEndian
-	var s sym
-	p := data
-	for len(p) >= 4 {
+func walksymtab(data: []byte, ptrsz: int, fn: func(s: SymEntry): error): error {
+	var order: binary.ByteOrder = binary.BigEndian
+	var s: SymEntry
+	var p = data
+	for (len(p) >= 4) {
 		// Symbol type, value.
-		if len(p) < ptrsz {
-			return &formatError{len(data), "unexpected EOF", nil}
+		if (len(p) < ptrsz) {
+			return &FormatError{len(data), "unexpected EOF", null}
 		}
 		// fixed-width value
-		if ptrsz == 8 {
+		if (ptrsz == 8) {
 			s.value = order.Uint64(p[0:8])
 			p = p[8:]
 		} else {
 			s.value = uint64(order.Uint32(p[0:4]))
 			p = p[4:]
 		}
-
-		if len(p) < 1 {
-			return &formatError{len(data), "unexpected EOF", nil}
+		if (len(p) < 1) {
+			return &FormatError{len(data), "unexpected EOF", null}
 		}
-		typ := p[0] & 0x7F
+		var typ = p[0] & 0x7F
 		s.typ = typ
 		p = p[1:]
-
 		// Name.
-		var i int
-		var nnul int
-		for i = 0; i < len(p); i++ {
-			if p[i] == 0 {
+		var i: int
+		var nnul: int
+		for (i = 0; i < len(p); i++) {
+			if (p[i] == 0) {
 				nnul = 1
 				break
 			}
 		}
-		switch typ {
-		case 'z', 'Z':
+		switch (typ) {
+		case 'z', 'Z': {
 			p = p[i+nnul:]
-			for i = 0; i+2 <= len(p); i += 2 {
-				if p[i] == 0 && p[i+1] == 0 {
+			for (i = 0; i+2 <= len(p); i += 2) {
+				if (p[i] == 0 && p[i+1] == 0) {
 					nnul = 2
 					break
 				}
 			}
 		}
-		if len(p) < i+nnul {
-			return &formatError{len(data), "unexpected EOF", nil}
+		}
+		if (len(p) < i+nnul) {
+			return &FormatError{len(data), "unexpected EOF", null}
 		}
 		s.name = p[0:i]
 		i += nnul
 		p = p[i:]
-
 		fn(s)
 	}
-	return nil
+	return null
 }
 
 // newTable decodes the Gecko symbol table in data,
 // returning an in-memory representation.
-func newTable(symtab []byte, ptrsz int) ([]Sym, error) {
-	var n int
-	err := walksymtab(symtab, ptrsz, func(s sym) error {
-		n++
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
 
-	fname := make(map[uint16]string)
-	syms := make([]Sym, 0, n)
-	err = walksymtab(symtab, ptrsz, func(s sym) error {
-		n := len(syms)
+func newTable(symtab: []byte, ptrsz: int): (out: []Sym, err: error) {
+	var n: int
+	err = walksymtab(symtab, ptrsz, func(s: SymEntry): error {
+		n += 1
+		return null
+	})
+	if (err != null) {
+		return null, err
+	}
+	var fname = make(map[uint16]string)
+	var syms = make([]Sym, 0, n)
+	err = walksymtab(symtab, ptrsz, func(s: SymEntry): error {
+		var n = len(syms)
 		syms = syms[0 : n+1]
-		ts := &syms[n]
+		var ts = &syms[n]
 		ts.Type = rune(s.typ)
 		ts.Value = s.value
-		switch s.typ {
-		default:
+		switch (s.typ) {
+		default: {
 			ts.Name = string(s.name)
-		case 'z', 'Z':
-			for i := 0; i < len(s.name); i += 2 {
-				eltIdx := binary.BigEndian.Uint16(s.name[i : i+2])
-				elt, ok := fname[eltIdx]
-				if !ok {
-					return &formatError{-1, "bad filename code", eltIdx}
+		}
+		case 'z', 'Z': {
+			var i: int
+			for (i = 0; i < len(s.name); i += 2) {
+				var eltIdx = binary.BigEndian.Uint16(s.name[i : i+2])
+				var elt, ok = fname[eltIdx]
+				if (!ok) {
+					return &FormatError{-1, "bad filename code", eltIdx}
 				}
-				if n := len(ts.Name); n > 0 && ts.Name[n-1] != '/' {
+				var nameLen = len(ts.Name)
+				if (nameLen > 0 && ts.Name[nameLen-1] != '/') {
 					ts.Name += "/"
 				}
 				ts.Name += elt
 			}
 		}
-		switch s.typ {
-		case 'f':
+		}
+		switch (s.typ) {
+		case 'f': {
 			fname[uint16(s.value)] = ts.Name
 		}
-		return nil
+		}
+		return null
 	})
-	if err != nil {
-		return nil, err
+	if (err != null) {
+		return null, err
 	}
-
-	return syms, nil
+	return syms, null
 }
 
 // ErrNoSymbols is returned by [File.Symbols] if there is no such section
 // in the File.
 var ErrNoSymbols = errors.New("no symbol section")
 
+export ErrNoSymbols
+
 // Symbols returns the symbol table for f.
-func (f *File) Symbols() ([]Sym, error) {
-	symtabSection := f.Section("syms")
-	if symtabSection == nil {
-		return nil, ErrNoSymbols
-	}
 
-	symtab, err := symtabSection.Data()
-	if err != nil {
-		return nil, errors.New("cannot load symbol section")
-	}
+export Symbols
 
+func (f: *File) Symbols(): (out: []Sym, err: error) {
+	var symtabSection = f.Section("syms")
+	if (symtabSection == null) {
+		return null, ErrNoSymbols
+	}
+	var symtab: []byte
+	symtab, err = symtabSection.Data()
+	if (err != null) {
+		return null, errors.New("cannot load symbol section")
+	}
 	return newTable(symtab, f.PtrSize)
 }
 
 // Section returns a section with the given name, or nil if no such
 // section exists.
-func (f *File) Section(name string) *Section {
-	for _, s := range f.Sections {
-		if s.Name == name {
+
+export Section
+
+func (f: *File) Section(name: string): *Section {
+	var s: *Section
+	for (_, s = range f.Sections) {
+		if (s.Name == name) {
 			return s
 		}
 	}
-	return nil
+	return null
 }
