@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|all]
+# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -1847,6 +1847,44 @@ true 2 8
 a false'
 }
 
+check_regexp() {
+	local project="$work/regexp"
+	mkdir -p "$project/lib"
+	cp "$root/src/regexp/regexp.gk" "$root/src/regexp/exec.gk" "$root/src/regexp/backtrack.gk" "$root/src/regexp/onepass.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import regexp from "example.com/regexp"
+import strings from "strings"
+
+func main() {
+	var re = regexp.MustCompile("(?P<word>[a-z]+)-([0-9]+)")
+	println(re.String(), re.NumSubexp(), re.SubexpNames(), re.SubexpIndex("word"))
+	println(re.MatchString("abc-123"), re.FindString("..abc-123.."), re.FindStringSubmatch("..abc-123.."))
+	println(re.FindAllString("a-1 b-22 c-333", -1), re.ReplaceAllString("a-1 b-22", "[$word:$2]"))
+	println(regexp.MustCompilePOSIX("a|ab").FindString("ab"), regexp.MustCompile("a|ab").FindString("ab"))
+	println(regexp.QuoteMeta("a.b*c"), regexp.MustCompile("a*").Split("abaabaccadaaae", 5))
+	println(re.FindReaderSubmatchIndex(strings.NewReader("zz abc-123 zz")))
+	var all: []string
+	var m: string
+	for (m = range re.AllString("a-1 b-22")) {
+		all = append(all, m)
+	}
+	println(all)
+	var _, err = regexp.Compile("(unclosed")
+	println(err.Error())
+}
+EOF
+	check_project regexp '(?P<word>[a-z]+)-([0-9]+) 2 [ word ] 1
+true abc-123 [abc-123 abc 123]
+[a-1 b-22 c-333] [a:1] [b:22]
+ab a
+a\.b\*c [ b b c cadaaae]
+[3 10 3 6 7 10]
+[a-1 b-22]
+error parsing regexp: missing closing ): `(unclosed`'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -1891,7 +1929,8 @@ mime) check_mime ;;
 multipart) check_multipart ;;
 quotedprintable) check_quotedprintable; check_syntax ;;
 syntax) check_syntax ;;
+regexp) check_regexp ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|all]" >&2; exit 2 ;;
 esac
