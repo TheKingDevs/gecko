@@ -6,78 +6,87 @@
 
 package types
 
-import (
-	"gecko/ast"
-	"gecko/constant"
-	"gecko/token"
-	. "internal/types/errors"
-)
+import ast from "go/ast"
+import constant from "go/constant"
+import token from "go/token"
+import { Code, InvalidIndex, InvalidSliceExpr, InvalidSyntaxTree, NonIndexableOperand, NonSliceableOperand, SwappedSliceIndices } from "internal/types/errors"
 
 // If e is a valid function instantiation, indexExpr returns true.
 // In that case x represents the uninstantiated function value and
 // it is the caller's responsibility to instantiate the function.
-func (check *Checker) indexExpr(x *operand, e *indexedExpr) (isFuncInst bool) {
+
+func (check: *Checker) indexExpr(x: *Operand, e: *IndexedExpr): (isFuncInst: boolean) {
 	check.exprOrType(x, e.x, true)
 	// x may be generic
-
-	switch x.mode() {
-	case invalid:
+	switch (x.mode()) {
+	case invalid: {
 		check.use(e.indices...)
 		return false
-
-	case typexpr:
+	}
+	case typexpr: {
 		// type instantiation
 		x.invalidate()
 		// TODO(gri) here we re-evaluate e.X - try to avoid this
 		x.typ_ = check.varType(e.orig)
-		if isValid(x.typ()) {
+		if (isValid(x.typ())) {
 			x.mode_ = typexpr
 		}
 		return false
-
-	case value:
-		if sig, _ := x.typ().Underlying().(*Signature); sig != nil && sig.TypeParams().Len() > 0 {
+	}
+	case value: {
+		var sig, _ = x.typ().Underlying().(*Signature)
+		if (sig != null && sig.TypeParams().Len() > 0) {
 			// function instantiation
 			return true
 		}
 	}
-
+	}
 	// x should not be generic at this point, but be safe and check
-	check.nonGeneric(nil, x)
-	if !x.isValid() {
+	check.nonGeneric(null, x)
+	if (!x.isValid()) {
 		return false
 	}
-
 	// We cannot index on an incomplete type; make sure it's complete.
-	if !check.isComplete(x.typ()) {
+	if (!check.isComplete(x.typ())) {
 		x.invalidate()
 		return false
 	}
-	switch typ := x.typ().Underlying().(type) {
-	case *Pointer:
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var underlying = x.typ().Underlying()
+	var pointerTyp, isPointer = underlying.(*Pointer)
+	var mapTyp, isMap = underlying.(*Map)
+	if (isPointer) {
 		// Additionally, if x.typ is a pointer to an array type, indexing implicitly dereferences the value, meaning
 		// its base type must also be complete.
-		if !check.isComplete(typ.base) {
+		if (!check.isComplete(pointerTyp.base)) {
 			x.invalidate()
 			return false
 		}
-	case *Map:
+	} else if (isMap) {
 		// Lastly, if x.typ is a map type, indexing must produce a value of a complete type, meaning
 		// its element type must also be complete.
-		if !check.isComplete(typ.elem) {
+		if (!check.isComplete(mapTyp.elem)) {
 			x.invalidate()
 			return false
 		}
 	}
-
 	// ordinary index expression
-	valid := false
-	length := int64(-1) // valid if >= 0
-	switch typ := x.typ().Underlying().(type) {
-	case *Basic:
-		if isString(typ) {
+	var valid = false
+	var length = int64(-1) // valid if >= 0
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var underlying2 = x.typ().Underlying()
+	var basicTyp, isBasic = underlying2.(*Basic)
+	var arrayTyp, isArray = underlying2.(*Array)
+	var pointerTyp2, isPointer2 = underlying2.(*Pointer)
+	var sliceTyp, isSlice = underlying2.(*Slice)
+	var mapTyp2, isMap2 = underlying2.(*Map)
+	var _, isInterface = underlying2.(*Interface)
+	if (isBasic) {
+		if (isString(basicTyp)) {
 			valid = true
-			if x.mode() == constant_ {
+			if (x.mode() == constant_) {
 				length = constant.StringLen(x.val)
 			}
 			// an indexed string always yields a byte value
@@ -86,81 +95,83 @@ func (check *Checker) indexExpr(x *operand, e *indexedExpr) (isFuncInst bool) {
 			x.mode_ = value
 			x.typ_ = universeByte // use 'byte' name
 		}
-
-	case *Array:
+	} else if (isArray) {
 		valid = true
-		length = typ.len
-		if x.mode() != variable {
+		length = arrayTyp.len
+		if (x.mode() != variable) {
 			x.mode_ = value
 		}
-		x.typ_ = typ.elem
-
-	case *Pointer:
-		if typ, _ := typ.base.Underlying().(*Array); typ != nil {
+		x.typ_ = arrayTyp.elem
+	} else if (isPointer2) {
+		var arrayTyp2, _ = pointerTyp2.base.Underlying().(*Array)
+		if (arrayTyp2 != null) {
 			valid = true
-			length = typ.len
+			length = arrayTyp2.len
 			x.mode_ = variable
-			x.typ_ = typ.elem
+			x.typ_ = arrayTyp2.elem
 		}
-
-	case *Slice:
+	} else if (isSlice) {
 		valid = true
 		x.mode_ = variable
-		x.typ_ = typ.elem
-
-	case *Map:
-		index := check.singleIndex(e)
-		if index == nil {
+		x.typ_ = sliceTyp.elem
+	} else if (isMap2) {
+		var index = check.singleIndex(e)
+		if (index == null) {
 			x.invalidate()
 			return false
 		}
-		var key operand
-		check.genericExpr(newTarget(typ.key, "map key"), &key, index)
-		check.assignment(&key, typ.key, "map key")
+		var key: Operand
+		check.genericExpr(newTarget(mapTyp2.key, "map key"), &key, index)
+		check.assignment(&key, mapTyp2.key, "map key")
 		// ok to continue even if indexing failed - map element type is known
 		x.mode_ = mapindex
-		x.typ_ = typ.elem
+		x.typ_ = mapTyp2.elem
 		x.expr = e.orig
 		return false
-
-	case *Interface:
-		if !isTypeParam(x.typ()) {
-			break
-		}
+	} else if (isInterface && isTypeParam(x.typ())) {
 		// TODO(gri) report detailed failure cause for better error messages
-		var key, elem Type // key != nil: we must have all maps
-		mode := variable   // non-maps result mode
+		var key: Type // key != nil: we must have all maps
+		var elem: Type
+		var mode = variable // non-maps result mode
 		// TODO(gri) factor out closure and use it for non-typeparam cases as well
-		if underIs(x.typ(), func(u Type) bool {
-			l := int64(-1) // valid if >= 0
-			var k, e Type  // k is only set for maps
-			switch t := u.(type) {
-			case *Basic:
-				if isString(t) {
+		if (underIs(x.typ(), func(u: Type): boolean {
+			var l = int64(-1) // valid if >= 0
+			var k: Type // k is only set for maps
+			var e: Type
+			// Migration note: the original type switch is spelled out
+			// as type assertions in the same order.
+			var basicTyp, isBasic = u.(*Basic)
+			var arrayTyp, isArray = u.(*Array)
+			var pointerTyp, isPointer = u.(*Pointer)
+			var sliceTyp, isSlice = u.(*Slice)
+			var mapTyp, isMap = u.(*Map)
+			if (isBasic) {
+				if (isString(basicTyp)) {
 					e = universeByte
 					mode = value
 				}
-			case *Array:
-				l = t.len
-				e = t.elem
-				if x.mode() != variable {
+			} else if (isArray) {
+				l = arrayTyp.len
+				e = arrayTyp.elem
+				if (x.mode() != variable) {
 					mode = value
 				}
-			case *Pointer:
-				if t, _ := t.base.Underlying().(*Array); t != nil {
-					l = t.len
-					e = t.elem
+			} else if (isPointer) {
+				var arrayTyp2, _ = pointerTyp.base.Underlying().(*Array)
+				if (arrayTyp2 != null) {
+					l = arrayTyp2.len
+					e = arrayTyp2.elem
 				}
-			case *Slice:
-				e = t.elem
-			case *Map:
-				k = t.key
-				e = t.elem
+			} else if (isSlice) {
+				e = sliceTyp.elem
+			} else if (isMap) {
+				k = mapTyp.key
+				e = mapTyp.elem
 			}
-			if e == nil {
+			if (e == null) {
 				return false
 			}
-			if elem == nil {
+			if (elem == null) {
 				// first type
 				length = l
 				key, elem = k, e
@@ -168,27 +179,27 @@ func (check *Checker) indexExpr(x *operand, e *indexedExpr) (isFuncInst bool) {
 			}
 			// all map keys must be identical (incl. all nil)
 			// (that is, we cannot mix maps with other types)
-			if !Identical(key, k) {
+			if (!Identical(key, k)) {
 				return false
 			}
 			// all element types must be identical
-			if !Identical(elem, e) {
+			if (!Identical(elem, e)) {
 				return false
 			}
 			// track the minimal length for arrays, if any
-			if l >= 0 && l < length {
+			if (l >= 0 && l < length) {
 				length = l
 			}
 			return true
-		}) {
+		})) {
 			// For maps, the index expression must be assignable to the map key type.
-			if key != nil {
-				index := check.singleIndex(e)
-				if index == nil {
+			if (key != null) {
+				var index = check.singleIndex(e)
+				if (index == null) {
 					x.invalidate()
 					return false
 				}
-				var k operand
+				var k: Operand
 				check.genericExpr(newTarget(key, "map key"), &k, index)
 				check.assignment(&k, key, "map key")
 				// ok to continue even if indexing failed - map element type is known
@@ -197,105 +208,102 @@ func (check *Checker) indexExpr(x *operand, e *indexedExpr) (isFuncInst bool) {
 				x.expr = e.orig
 				return false
 			}
-
 			// no maps
 			valid = true
 			x.mode_ = mode
 			x.typ_ = elem
 		}
 	}
-
-	if !valid {
+	if (!valid) {
 		// types2 uses the position of '[' for the error
 		check.errorf(x, NonIndexableOperand, "cannot index %s", x)
 		check.use(e.indices...)
 		x.invalidate()
 		return false
 	}
-
-	index := check.singleIndex(e)
-	if index == nil {
+	var index = check.singleIndex(e)
+	if (index == null) {
 		x.invalidate()
 		return false
 	}
-
 	// In pathological (invalid) cases (e.g.: type T1 [][[]T1{}[0][0]]T0)
 	// the element type may be accessed before it's set. Make sure we have
 	// a valid type.
-	if x.typ() == nil {
+	if (x.typ() == null) {
 		x.typ_ = Typ[Invalid]
 	}
-
 	check.index(index, length)
 	return false
 }
 
-func (check *Checker) sliceExpr(x *operand, e *ast.SliceExpr) {
-	check.expr(nil, x, e.X)
-	if !x.isValid() {
+func (check: *Checker) sliceExpr(x: *Operand, e: *ast.SliceExpr) {
+	check.expr(null, x, e.X)
+	if (!x.isValid()) {
 		check.use(e.Low, e.High, e.Max)
 		return
 	}
-
 	// determine common underlying type cu
-	var ct, cu Type // type and respective common underlying type
-	var hasString bool
-	for t, u := range typeset(x.typ()) {
-		if u == nil {
+	var ct: Type // type and respective common underlying type
+	var cu: Type
+	var hasString: boolean
+	var t: Type
+	var u: Type
+	for (t, u = range typeset(x.typ())) {
+		if (u == null) {
 			check.errorf(x, NonSliceableOperand, "cannot slice %s: no specific type in %s", x, x.typ())
-			cu = nil
+			cu = null
 			break
 		}
-
 		// Treat strings like byte slices but remember that we saw a string.
-		if isString(u) {
+		if (isString(u)) {
 			u = NewSlice(universeByte)
 			hasString = true
 		}
-
 		// If this is the first type we're seeing, we're done.
-		if cu == nil {
+		if (cu == null) {
 			ct, cu = t, u
 			continue
 		}
-
 		// Otherwise, the current type must have the same underlying type as all previous types.
-		if !Identical(cu, u) {
+		if (!Identical(cu, u)) {
 			check.errorf(x, NonSliceableOperand, "cannot slice %s: %s and %s have different underlying types", x, ct, t)
-			cu = nil
+			cu = null
 			break
 		}
 	}
-	if hasString {
+	if (hasString) {
 		// If we saw a string, proceed with string type,
 		// but don't go from untyped string to string.
 		cu = Typ[String]
-		if !isTypeParam(x.typ()) {
+		if (!isTypeParam(x.typ())) {
 			cu = x.typ().Underlying() // untyped string remains untyped
 		}
 	}
-
 	// Note that we don't permit slice expressions where x is a type expression, so we don't check for that here.
 	// However, if x.typ is a pointer to an array type, slicing implicitly dereferences the value, meaning
 	// its base type must also be complete.
-	if p, ok := x.typ().Underlying().(*Pointer); ok && !check.isComplete(p.base) {
+	var p, ok = x.typ().Underlying().(*Pointer)
+	if (ok && !check.isComplete(p.base)) {
 		x.invalidate()
 		return
 	}
-
-	valid := false
-	length := int64(-1) // valid if >= 0
-	switch u := cu.(type) {
-	case nil:
+	var valid = false
+	var length = int64(-1) // valid if >= 0
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var basicTyp, isBasic = cu.(*Basic)
+	var arrayTyp, isArray = cu.(*Array)
+	var pointerTyp, isPointer = cu.(*Pointer)
+	var _, isSlice = cu.(*Slice)
+	if (cu == null) {
 		// error reported above
 		x.invalidate()
 		return
-
-	case *Basic:
-		if isString(u) {
-			if e.Slice3 {
-				at := e.Max
-				if at == nil {
+	} else if (isBasic) {
+		if (isString(basicTyp)) {
+			if (e.Slice3) {
+				var at = e.Max
+				if (at == null) {
 					at = e // e.Index[2] should be present but be careful
 				}
 				check.error(at, InvalidSliceExpr, invalidOp+"3-index slice of string")
@@ -303,94 +311,104 @@ func (check *Checker) sliceExpr(x *operand, e *ast.SliceExpr) {
 				return
 			}
 			valid = true
-			if x.mode() == constant_ {
+			if (x.mode() == constant_) {
 				length = constant.StringLen(x.val)
 			}
 			// spec: "For untyped string operands the result
 			// is a non-constant value of type string."
-			if x.isUntyped() {
+			if (x.isUntyped()) {
 				x.typ_ = Typ[String]
 			}
 		}
-
-	case *Array:
+	} else if (isArray) {
 		valid = true
-		length = u.len
-		if x.mode() != variable {
+		length = arrayTyp.len
+		if (x.mode() != variable) {
 			check.errorf(x, NonSliceableOperand, "cannot slice unaddressable value %s", x)
 			x.invalidate()
 			return
 		}
-		x.typ_ = &Slice{elem: u.elem}
-
-	case *Pointer:
-		if u, _ := u.base.Underlying().(*Array); u != nil {
+		x.typ_ = &Slice{elem: arrayTyp.elem}
+	} else if (isPointer) {
+		var arrayTyp2, _ = pointerTyp.base.Underlying().(*Array)
+		if (arrayTyp2 != null) {
 			valid = true
-			length = u.len
-			x.typ_ = &Slice{elem: u.elem}
+			length = arrayTyp2.len
+			x.typ_ = &Slice{elem: arrayTyp2.elem}
 		}
-
-	case *Slice:
+	} else if (isSlice) {
 		valid = true
 		// x.typ doesn't change
 	}
-
-	if !valid {
+	if (!valid) {
 		check.errorf(x, NonSliceableOperand, "cannot slice %s", x)
 		x.invalidate()
 		return
 	}
-
 	x.mode_ = value
-
 	// spec: "Only the first index may be omitted; it defaults to 0."
-	if e.Slice3 && (e.High == nil || e.Max == nil) {
+	if (e.Slice3 && (e.High == null || e.Max == null)) {
 		check.error(inNode(e, e.Rbrack), InvalidSyntaxTree, "2nd and 3rd index required in 3-index slice")
 		x.invalidate()
 		return
 	}
-
 	// check indices
-	var ind [3]int64
-	for i, expr := range []ast.Expr{e.Low, e.High, e.Max} {
-		x := int64(-1)
-		switch {
-		case expr != nil:
+	var ind: [3]int64
+	var i: int
+	var expr: ast.Expr
+	for (i, expr = range []ast.Expr{e.Low, e.High, e.Max}) {
+		var x = int64(-1)
+		switch () {
+		case expr != null: {
 			// The "capacity" is only known statically for strings, arrays,
 			// and pointers to arrays, and it is the same as the length for
 			// those types.
-			max := int64(-1)
-			if length >= 0 {
+			var max = int64(-1)
+			if (length >= 0) {
 				max = length + 1
 			}
-			if _, v := check.index(expr, max); v >= 0 {
+			var _, v = check.index(expr, max)
+			if (v >= 0) {
 				x = v
 			}
-		case i == 0:
+		}
+		case i == 0: {
 			// default is 0 for the first index
 			x = 0
-		case length >= 0:
+		}
+		case length >= 0: {
 			// default is length (== capacity) otherwise
 			x = length
 		}
+		}
 		ind[i] = x
 	}
-
 	// constant indices must be in range
 	// (check.index already checks that existing indices >= 0)
-L:
-	for i, x := range ind[:len(ind)-1] {
-		if x > 0 {
-			for j, y := range ind[i+1:] {
-				if y >= 0 && y < x {
+	// Migration note: the original labeled break out of the outer
+	// loop is a reported flag here, since Gecko has no labels; the
+	// outer range variable is xi, renamed from x, which is the
+	// *Operand parameter above.
+	var reported = false
+	var xi: int64
+	for (i, xi = range ind[:len(ind)-1]) {
+		if (xi > 0) {
+			var j: int
+			var y: int64
+			for (j, y = range ind[i+1:]) {
+				if (y >= 0 && y < xi) {
 					// The value y corresponds to the expression e.Index[i+1+j].
 					// Because y >= 0, it must have been set from the expression
 					// when checking indices and thus e.Index[i+1+j] is not nil.
-					at := []ast.Expr{e.Low, e.High, e.Max}[i+1+j]
-					check.errorf(at, SwappedSliceIndices, "invalid slice indices: %d < %d", y, x)
-					break L // only report one error, ok to continue
+					var at = []ast.Expr{e.Low, e.High, e.Max}[i+1+j]
+					check.errorf(at, SwappedSliceIndices, "invalid slice indices: %d < %d", y, xi)
+					reported = true // only report one error, ok to continue
+					break
 				}
 			}
+		}
+		if (reported) {
+			break
 		}
 	}
 }
@@ -398,12 +416,13 @@ L:
 // singleIndex returns the (single) index from the index expression e.
 // If the index is missing, or if there are multiple indices, an error
 // is reported and the result is nil.
-func (check *Checker) singleIndex(expr *indexedExpr) ast.Expr {
-	if len(expr.indices) == 0 {
+
+func (check: *Checker) singleIndex(expr: *IndexedExpr): ast.Expr {
+	if (len(expr.indices) == 0) {
 		check.errorf(expr.orig, InvalidSyntaxTree, "index expression %v with 0 indices", expr)
-		return nil
+		return null
 	}
-	if len(expr.indices) > 1 {
+	if (len(expr.indices) > 1) {
 		// TODO(rFindley) should this get a distinct error code?
 		check.error(expr.indices[1], InvalidIndex, invalidOp+"more than one index")
 	}
@@ -414,66 +433,57 @@ func (check *Checker) singleIndex(expr *indexedExpr) ast.Expr {
 // If max >= 0, it is the upper bound for index.
 // If the result typ is != Typ[Invalid], index is valid and typ is its (possibly named) integer type.
 // If the result val >= 0, index is valid and val is its constant int value.
-func (check *Checker) index(index ast.Expr, max int64) (typ Type, val int64) {
+
+func (check: *Checker) index(index: ast.Expr, max: int64): (typ: Type, val: int64) {
 	typ = Typ[Invalid]
 	val = -1
-
-	var x operand
-	check.expr(nil, &x, index)
-	if !check.isValidIndex(&x, InvalidIndex, "index", false) {
+	var x: Operand
+	check.expr(null, &x, index)
+	if (!check.isValidIndex(&x, InvalidIndex, "index", false)) {
 		return
 	}
-
-	if x.mode() != constant_ {
+	if (x.mode() != constant_) {
 		return x.typ(), -1
 	}
-
-	if x.val.Kind() == constant.Unknown {
+	if (x.val.Kind() == constant.Unknown) {
 		return
 	}
-
-	v, ok := constant.Int64Val(x.val)
+	var v, ok = constant.Int64Val(x.val)
 	assert(ok)
-	if max >= 0 && v >= max {
+	if (max >= 0 && v >= max) {
 		check.errorf(&x, InvalidIndex, invalidArg+"index %s out of bounds [0:%d]", x.val.String(), max)
 		return
 	}
-
 	// 0 <= v [ && v < max ]
 	return x.typ(), v
 }
 
-func (check *Checker) isValidIndex(x *operand, code Code, what string, allowNegative bool) bool {
-	if !x.isValid() {
+func (check: *Checker) isValidIndex(x: *Operand, code: Code, what: string, allowNegative: boolean): boolean {
+	if (!x.isValid()) {
 		return false
 	}
-
 	// spec: "a constant index that is untyped is given type int"
 	check.convertUntyped(x, Typ[Int])
-	if !x.isValid() {
+	if (!x.isValid()) {
 		return false
 	}
-
 	// spec: "the index x must be of integer type or an untyped constant"
-	if !allInteger(x.typ()) {
+	if (!allInteger(x.typ())) {
 		check.errorf(x, code, invalidArg+"%s %s must be integer", what, x)
 		return false
 	}
-
-	if x.mode() == constant_ {
+	if (x.mode() == constant_) {
 		// spec: "a constant index must be non-negative ..."
-		if !allowNegative && constant.Sign(x.val) < 0 {
+		if (!allowNegative && constant.Sign(x.val) < 0) {
 			check.errorf(x, code, invalidArg+"%s %s must not be negative", what, x)
 			return false
 		}
-
 		// spec: "... and representable by a value of type int"
-		if !representableConst(x.val, check, Typ[Int], &x.val) {
+		if (!representableConst(x.val, check, Typ[Int], &x.val)) {
 			check.errorf(x, code, invalidArg+"%s %s overflows int", what, x)
 			return false
 		}
 	}
-
 	return true
 }
 
@@ -486,36 +496,44 @@ func (check *Checker) isValidIndex(x *operand, code Code, what string, allowNega
 //
 // TODO(rfindley): remove this helper, in favor of just having a helper
 // function that returns indices.
-type indexedExpr struct {
-	orig    ast.Expr   // the wrapped expr, which may be distinct from the IndexListExpr below.
-	x       ast.Expr   // expression
-	lbrack  token.Pos  // position of "["
-	indices []ast.Expr // index expressions
-	rbrack  token.Pos  // position of "]"
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported indexedExpr type, as before the migration.
+
+interface IndexedExpr {
+	orig: ast.Expr // the wrapped expr, which may be distinct from the IndexListExpr below.
+	x: ast.Expr // expression
+	lbrack: token.Pos // position of "["
+	indices: []ast.Expr // index expressions
+	rbrack: token.Pos // position of "]"
 }
 
-func (x *indexedExpr) Pos() token.Pos {
+func (x: *IndexedExpr) Pos(): token.Pos {
 	return x.orig.Pos()
 }
 
-func unpackIndexedExpr(n ast.Node) *indexedExpr {
-	switch e := n.(type) {
-	case *ast.IndexExpr:
-		return &indexedExpr{
-			orig:    e,
-			x:       e.X,
-			lbrack:  e.Lbrack,
-			indices: []ast.Expr{e.Index},
-			rbrack:  e.Rbrack,
+export Pos
+
+func unpackIndexedExpr(n: ast.Node): *IndexedExpr {
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var indexExpr, isIndexExpr = n.(*ast.IndexExpr)
+	var indexListExpr, isIndexListExpr = n.(*ast.IndexListExpr)
+	if (isIndexExpr) {
+		return &IndexedExpr{
+			orig: indexExpr,
+			x: indexExpr.X,
+			lbrack: indexExpr.Lbrack,
+			indices: []ast.Expr{indexExpr.Index},
+			rbrack: indexExpr.Rbrack,
 		}
-	case *ast.IndexListExpr:
-		return &indexedExpr{
-			orig:    e,
-			x:       e.X,
-			lbrack:  e.Lbrack,
-			indices: e.Indices,
-			rbrack:  e.Rbrack,
+	} else if (isIndexListExpr) {
+		return &IndexedExpr{
+			orig: indexListExpr,
+			x: indexListExpr.X,
+			lbrack: indexListExpr.Lbrack,
+			indices: indexListExpr.Indices,
+			rbrack: indexListExpr.Rbrack,
 		}
 	}
-	return nil
+	return null
 }

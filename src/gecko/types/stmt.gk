@@ -6,77 +6,77 @@
 
 package types
 
-import (
-	"gecko/ast"
-	"gecko/constant"
-	"gecko/token"
-	. "internal/types/errors"
-	"slices"
-)
+import ast from "go/ast"
+import constant from "go/constant"
+import token from "go/token"
+import { Code, DuplicateCase, DuplicateDefault, InvalidCond, InvalidDefer, InvalidExprSwitch, InvalidGo, InvalidPostDecl, InvalidSelectCase, InvalidSyntaxTree, InvalidTypeSwitch, MisplacedBreak, MisplacedContinue, MisplacedFallthrough, MissingReturn, MultiValAssignOp, NoNewVar, NonNumericIncDec, NotAnExpr, OutOfScopeResult, UncalledBuiltin, UnusedExpr, UnusedResults, UnusedVar } from "internal/types/errors"
+import slices from "slices"
 
 // decl may be nil
-func (check *Checker) funcBody(decl *declInfo, name string, sig *Signature, body *ast.BlockStmt, iota constant.Value) {
-	if check.conf.IgnoreFuncBodies {
+
+func (check: *Checker) funcBody(decl: *DeclInfo, name: string, sig: *Signature, body: *ast.BlockStmt, iota: constant.Value) {
+	if (check.conf.IgnoreFuncBodies) {
 		panic("function body not ignored")
 	}
-
-	if check.conf._Trace {
+	if (check.conf._Trace) {
 		check.trace(body.Pos(), "-- %s: %s", name, sig)
 	}
-
 	// save/restore current environment and set up function environment
 	// (and use 0 indentation at function start)
-	defer func(env environment, indent int) {
+	defer func(env: Environment, indent: int) {
 		check.environment = env
 		check.indent = indent
 	}(check.environment, check.indent)
-	check.environment = environment{
+	check.environment = Environment{
 		decl:    decl,
 		scope:   sig.scope,
-		version: check.version, // TODO(adonovan): would decl.version (if decl != nil) be better?
+		version: check.environment.version, // TODO(adonovan): would decl.version (if decl != nil) be better?
 		iota:    iota,
 		sig:     sig,
 	}
 	check.indent = 0
-
 	check.stmtList(0, body.List)
-
-	if check.hasLabel {
+	if (check.environment.hasLabel) {
 		check.labels(body)
 	}
-
-	if sig.results.Len() > 0 && !check.isTerminating(body, "") {
+	if (sig.results.Len() > 0 && !check.isTerminating(body, "")) {
 		check.error(atPos(body.Rbrace), MissingReturn, "missing return")
 	}
-
 	// spec: "Implementation restriction: A compiler may make it illegal to
 	// declare a variable inside a function body if the variable is never used."
 	check.usage(sig.scope)
 }
 
-func (check *Checker) usage(scope *Scope) {
-	needUse := func(kind VarKind) bool {
+func (check: *Checker) usage(scope: *Scope) {
+	var needUse = func(kind: VarKind): boolean {
 		return !(kind == RecvVar || kind == ParamVar || kind == ResultVar)
 	}
-	var unused []*Var
-	for name, elem := range scope.objects {
+	var unused: []*Var
+	var name: string
+	var elem: Object
+	for (name, elem = range scope.objects) {
 		elem = resolve(name, elem)
-		if v, _ := elem.(*Var); v != nil && needUse(v.kind) && !check.usedVars[v] {
+		var v, _ = elem.(*Var)
+		if (v != null && needUse(v.kind) && !check.usedVars[v]) {
 			unused = append(unused, v)
 		}
 	}
-	slices.SortFunc(unused, func(a, b *Var) int {
-		return cmpPos(a.pos, b.pos)
+	slices.SortFunc(unused, func(a: *Var, b: *Var): int {
+		return cmpPos(a.object.pos, b.object.pos)
 	})
-	for _, v := range unused {
-		check.softErrorf(v, UnusedVar, "declared and not used: %s", v.name)
+	var v: *Var
+	for (_, v = range unused) {
+		check.softErrorf(v, UnusedVar, "declared and not used: %s", v.object.name)
 	}
-
-	for _, scope := range scope.children {
+	// Migration note: the range variable is renamed from scope so
+	// the pre-declared declaration does not shadow the scope
+	// parameter in the range expression.
+	var childScope: *Scope
+	for (_, childScope = range scope.children) {
 		// Don't go inside function literal scopes a second time;
 		// they are handled explicitly by funcBody.
-		if !scope.isFunc {
-			check.usage(scope)
+		if (!childScope.isFunc) {
+			check.usage(childScope)
 		}
 	}
 }
@@ -85,11 +85,11 @@ func (check *Checker) usage(scope *Scope) {
 // control-flow statements are permissible,
 // and provides additional context information
 // for better error messages.
-type stmtContext uint
+type stmtContext (uint)
 
 const (
 	// permissible control-flow statements
-	breakOk stmtContext = 1 << iota
+	breakOk: stmtContext = 1 << iota
 	continueOk
 	fallthroughOk
 
@@ -98,52 +98,60 @@ const (
 	inTypeSwitch
 )
 
-func (check *Checker) simpleStmt(s ast.Stmt) {
-	if s != nil {
+func (check: *Checker) simpleStmt(s: ast.Stmt) {
+	if (s != null) {
 		check.stmt(0, s)
 	}
 }
 
-func trimTrailingEmptyStmts(list []ast.Stmt) []ast.Stmt {
-	for i := len(list); i > 0; i-- {
-		if _, ok := list[i-1].(*ast.EmptyStmt); !ok {
+func trimTrailingEmptyStmts(list: []ast.Stmt): []ast.Stmt {
+	var i: int
+	for (i = len(list); i > 0; i--) {
+		var _, ok = list[i-1].(*ast.EmptyStmt)
+		if (!ok) {
 			return list[:i]
 		}
 	}
-	return nil
+	return null
 }
 
-func (check *Checker) stmtList(ctxt stmtContext, list []ast.Stmt) {
-	ok := ctxt&fallthroughOk != 0
-	inner := ctxt &^ fallthroughOk
+func (check: *Checker) stmtList(ctxt: stmtContext, list: []ast.Stmt) {
+	var ok = ctxt&fallthroughOk != 0
+	var inner = ctxt &^ fallthroughOk
 	list = trimTrailingEmptyStmts(list) // trailing empty statements are "invisible" to fallthrough analysis
-	for i, s := range list {
-		inner := inner
-		if ok && i+1 == len(list) {
+	var i: int
+	var s: ast.Stmt
+	for (i, s = range list) {
+		var inner = inner
+		if (ok && i+1 == len(list)) {
 			inner |= fallthroughOk
 		}
 		check.stmt(inner, s)
 	}
 }
 
-func (check *Checker) multipleDefaults(list []ast.Stmt) {
-	var first ast.Stmt
-	for _, s := range list {
-		var d ast.Stmt
-		switch c := s.(type) {
-		case *ast.CaseClause:
-			if len(c.List) == 0 {
+func (check: *Checker) multipleDefaults(list: []ast.Stmt) {
+	var first: ast.Stmt
+	var s: ast.Stmt
+	for (_, s = range list) {
+		var d: ast.Stmt
+		// Migration note: the original type switch is spelled out
+		// as type assertions in the same order.
+		var caseClause, isCaseClause = s.(*ast.CaseClause)
+		var commClause, isCommClause = s.(*ast.CommClause)
+		if (isCaseClause) {
+			if (len(caseClause.List) == 0) {
 				d = s
 			}
-		case *ast.CommClause:
-			if c.Comm == nil {
+		} else if (isCommClause) {
+			if (commClause.Comm == null) {
 				d = s
 			}
-		default:
+		} else {
 			check.error(s, InvalidSyntaxTree, "case/communication clause expected")
 		}
-		if d != nil {
-			if first != nil {
+		if (d != null) {
+			if (first != null) {
 				check.errorf(d, DuplicateDefault, "multiple defaults (first at %s)", check.fset.Position(first.Pos()))
 			} else {
 				first = d
@@ -152,72 +160,85 @@ func (check *Checker) multipleDefaults(list []ast.Stmt) {
 	}
 }
 
-func (check *Checker) openScope(node ast.Node, comment string) {
-	scope := NewScope(check.scope, node.Pos(), node.End(), comment)
+func (check: *Checker) openScope(node: ast.Node, comment: string) {
+	var scope = NewScope(check.environment.scope, node.Pos(), node.End(), comment)
 	check.recordScope(node, scope)
-	check.scope = scope
+	check.environment.scope = scope
 }
 
-func (check *Checker) closeScope() {
-	check.scope = check.scope.Parent()
+func (check: *Checker) closeScope() {
+	check.environment.scope = check.environment.scope.Parent()
 }
 
-func assignOp(op token.Token) token.Token {
+func assignOp(op: token.Token): token.Token {
 	// token_test.gk verifies the token ordering this function relies on
-	if token.ADD_ASSIGN <= op && op <= token.AND_NOT_ASSIGN {
+	if (token.ADD_ASSIGN <= op && op <= token.AND_NOT_ASSIGN) {
 		return op + (token.ADD - token.ADD_ASSIGN)
 	}
 	return token.ILLEGAL
 }
 
-func (check *Checker) suspendedCall(keyword string, call *ast.CallExpr) {
-	var x operand
-	var msg string
-	var code Code
-	switch check.rawExpr(nil, &x, call, false) {
-	case conversion:
+func (check: *Checker) suspendedCall(keyword: string, call: *ast.CallExpr) {
+	var x: Operand
+	var msg: string
+	var code: Code
+	switch (check.rawExpr(null, &x, call, false)) {
+	case conversion: {
 		msg = "requires function call, not conversion"
 		code = InvalidDefer
-		if keyword == "go" {
+		if (keyword == "go") {
 			code = InvalidGo
 		}
-	case expression:
+	}
+	case expression: {
 		msg = "discards result of"
 		code = UnusedResults
-	case statement:
+	}
+	case statement: {
 		return
-	default:
+	}
+	default: {
 		panic("unreachable")
+	}
 	}
 	check.errorf(&x, code, "%s %s %s", keyword, msg, &x)
 }
 
 // goVal returns the Gecko value for val, or nil.
-func goVal(val constant.Value) any {
+
+func goVal(val: constant.Value): any {
 	// val should exist, but be conservative and check
-	if val == nil {
-		return nil
+	if (val == null) {
+		return null
 	}
 	// Match implementation restriction of other compilers.
 	// gc only checks duplicates for integer, floating-point
 	// and string values, so only create Gecko values for these
 	// types.
-	switch val.Kind() {
-	case constant.Int:
-		if x, ok := constant.Int64Val(val); ok {
-			return x
+	switch (val.Kind()) {
+	case constant.Int: {
+		// Migration note: renamed from x, ok so the hoisted
+		// declarations below do not collide with each other.
+		var intVal, okInt = constant.Int64Val(val)
+		if (okInt) {
+			return intVal
 		}
-		if x, ok := constant.Uint64Val(val); ok {
-			return x
+		var uintVal, okUint = constant.Uint64Val(val)
+		if (okUint) {
+			return uintVal
 		}
-	case constant.Float:
-		if x, ok := constant.Float64Val(val); ok {
-			return x
+	}
+	case constant.Float: {
+		var floatVal, okFloat = constant.Float64Val(val)
+		if (okFloat) {
+			return floatVal
 		}
-	case constant.String:
+	}
+	case constant.String: {
 		return constant.StringVal(val)
 	}
-	return nil
+	}
+	return null
 }
 
 // A valueMap maps a case value (of a basic Gecko type) to a list of positions
@@ -226,62 +247,75 @@ func goVal(val constant.Value) any {
 // Since two case values may have the same "underlying" value but different
 // types we need to also check the value's types (e.g., byte(1) vs myByte(1))
 // when the switch expression is of interface type.
-type (
-	valueMap  map[any][]valueType // underlying Gecko value -> valueType
-	valueType struct {
-		pos token.Pos
-		typ Type
-	}
-)
+type valueMap map[any][]ValueType // underlying Gecko value -> ValueType
 
-func (check *Checker) caseValues(x *operand, values []ast.Expr, seen valueMap) {
-	var T *target
-	if x.isValid() {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported valueType type, as before the migration.
+
+interface ValueType {
+	pos: token.Pos
+	typ: Type
+}
+
+func (check: *Checker) caseValues(x: *Operand, values: []ast.Expr, seen: valueMap) {
+	var T: *Target
+	if (x.isValid()) {
 		T = newTarget(x.typ(), "case")
 	}
-L:
-	for _, e := range values {
-		var v operand
+	// Migration note: the original L label is plain continue here,
+	// and a duplicate flag in the inner loop below, since Gecko has
+	// no labels.
+	var e: ast.Expr
+	for (_, e = range values) {
+		var v: Operand
 		check.expr(T, &v, e)
-		if !x.isValid() || !v.isValid() {
-			continue L
+		if (!x.isValid() || !v.isValid()) {
+			continue
 		}
 		check.convertUntyped(&v, x.typ())
-		if !v.isValid() {
-			continue L
+		if (!v.isValid()) {
+			continue
 		}
 		// Order matters: By comparing v against x, error positions are at the case values.
-		res := v // keep original v unchanged
+		var res = v // keep original v unchanged
 		check.comparison(&res, x, token.EQL, true)
-		if !res.isValid() {
-			continue L
+		if (!res.isValid()) {
+			continue
 		}
-		if v.mode() != constant_ {
-			continue L // we're done
+		if (v.mode() != constant_) {
+			continue // we're done
 		}
 		// look for duplicate values
-		if val := goVal(v.val); val != nil {
+		var val = goVal(v.val)
+		if (val != null) {
 			// look for duplicate types for a given value
 			// (quadratic algorithm, but these lists tend to be very short)
-			for _, vt := range seen[val] {
-				if Identical(v.typ(), vt.typ) {
-					err := check.newError(DuplicateCase)
+			var duplicate = false
+			var vt: ValueType
+			for (_, vt = range seen[val]) {
+				if (Identical(v.typ(), vt.typ)) {
+					var err = check.newError(DuplicateCase)
 					err.addf(&v, "duplicate case %s in expression switch", &v)
 					err.addf(atPos(vt.pos), "previous case")
 					err.report()
-					continue L
+					duplicate = true
+					break
 				}
 			}
-			seen[val] = append(seen[val], valueType{v.Pos(), v.typ()})
+			if (!duplicate) {
+				seen[val] = append(seen[val], ValueType{v.Pos(), v.typ()})
+			}
 		}
 	}
 }
 
 // isNil reports whether the expression e denotes the predeclared value nil.
-func (check *Checker) isNil(e ast.Expr) bool {
+
+func (check: *Checker) isNil(e: ast.Expr): boolean {
 	// The only way to express the nil value is by literally writing nil (possibly in parentheses).
-	if name, _ := ast.Unparen(e).(*ast.Ident); name != nil {
-		_, ok := check.lookup(name.Name).(*Nil)
+	var name, _ = ast.Unparen(e).(*ast.Ident)
+	if (name != null) {
+		var _, ok = check.lookup(name.Name).(*Nil)
 		return ok
 	}
 	return false
@@ -308,344 +342,378 @@ func (check *Checker) isNil(e ast.Expr) bool {
 // If there is exactly one type expression, T is the type of that expression. If there
 // are multiple type expressions, or if predeclared nil is among the types, the result
 // is the type of x. If x is invalid (nil), the result is the invalid type.
-func (check *Checker) caseTypes(x *operand, types []ast.Expr, seen map[Type]ast.Expr) Type {
-	var T Type
-	var dummy operand
-L:
-	for _, e := range types {
+
+func (check: *Checker) caseTypes(x: *Operand, types: []ast.Expr, seen: map[Type]ast.Expr): Type {
+	var T: Type
+	var dummy: Operand
+	// Migration note: the original L label is plain continue here,
+	// and a duplicate flag in the inner loop below, since Gecko has
+	// no labels.
+	var e: ast.Expr
+	for (_, e = range types) {
 		// The spec allows the value nil instead of a type.
-		if check.isNil(e) {
-			T = nil
-			check.expr(nil, &dummy, e) // run e through expr so we get the usual Info recordings
+		if (check.isNil(e)) {
+			T = null
+			check.expr(null, &dummy, e) // run e through expr so we get the usual Info recordings
 		} else {
 			T = check.varType(e)
-			if !isValid(T) {
-				continue L
+			if (!isValid(T)) {
+				continue
 			}
 		}
 		// look for duplicate types
 		// (quadratic algorithm, but type switches tend to be reasonably small)
-		for t, other := range seen {
-			if T == nil && t == nil || T != nil && t != nil && Identical(T, t) {
+		var duplicate = false
+		var t: Type
+		var other: ast.Expr
+		for (t, other = range seen) {
+			if (T == null && t == null || T != null && t != null && Identical(T, t)) {
 				// talk about "case" rather than "type" because of nil case
-				Ts := "nil"
-				if T != nil {
+				var Ts = "nil"
+				if (T != null) {
 					Ts = TypeString(T, check.qualifier)
 				}
-				err := check.newError(DuplicateCase)
+				var err = check.newError(DuplicateCase)
 				err.addf(e, "duplicate case %s in type switch", Ts)
 				err.addf(other, "previous case")
 				err.report()
-				continue L
+				duplicate = true
+				break
 			}
 		}
-		seen[T] = e
-		if x != nil && T != nil {
-			check.typeAssertion(e, x, T, true)
+		if (!duplicate) {
+			seen[T] = e
+			if (x != null && T != null) {
+				check.typeAssertion(e, x, T, true)
+			}
 		}
 	}
-
 	// spec: "In clauses with a case listing exactly one type, the variable has that type;
 	// otherwise, the variable has the type of the expression in the TypeSwitchGuard.
-	if len(types) != 1 || T == nil {
+	if (len(types) != 1 || T == null) {
 		T = Typ[Invalid]
-		if x != nil {
+		if (x != null) {
 			T = x.typ()
 		}
 	}
-
-	assert(T != nil)
+	assert(T != null)
 	return T
 }
 
 // TODO(gri) Once we are certain that typeHash is correct in all situations, use this version of caseTypes instead.
 // (Currently it may be possible that different types have identical names and import paths due to ImporterFrom.)
-func (check *Checker) caseTypes_currently_unused(x *operand, xtyp *Interface, types []ast.Expr, seen map[string]ast.Expr) Type {
-	var T Type
-	var dummy operand
-L:
-	for _, e := range types {
+
+func (check: *Checker) caseTypes_currently_unused(x: *Operand, xtyp: *Interface, types: []ast.Expr, seen: map[string]ast.Expr): Type {
+	var T: Type
+	var dummy: Operand
+	// Migration note: the original L label is plain continue here,
+	// since Gecko has no labels.
+	var e: ast.Expr
+	for (_, e = range types) {
 		// The spec allows the value nil instead of a type.
-		var hash string
-		if check.isNil(e) {
-			check.expr(nil, &dummy, e) // run e through expr so we get the usual Info recordings
-			T = nil
+		var hash: string
+		if (check.isNil(e)) {
+			check.expr(null, &dummy, e) // run e through expr so we get the usual Info recordings
+			T = null
 			hash = "<nil>" // avoid collision with a type named nil
 		} else {
 			T = check.varType(e)
-			if !isValid(T) {
-				continue L
+			if (!isValid(T)) {
+				continue
 			}
 			panic("enable typeHash(T, nil)")
 			// hash = typeHash(T, nil)
 		}
 		// look for duplicate types
-		if other := seen[hash]; other != nil {
+		var other = seen[hash]
+		if (other != null) {
 			// talk about "case" rather than "type" because of nil case
-			Ts := "nil"
-			if T != nil {
+			var Ts = "nil"
+			if (T != null) {
 				Ts = TypeString(T, check.qualifier)
 			}
-			err := check.newError(DuplicateCase)
+			var err = check.newError(DuplicateCase)
 			err.addf(e, "duplicate case %s in type switch", Ts)
 			err.addf(other, "previous case")
 			err.report()
-			continue L
+			continue
 		}
 		seen[hash] = e
-		if T != nil {
+		if (T != null) {
 			check.typeAssertion(e, x, T, true)
 		}
 	}
-
 	// spec: "In clauses with a case listing exactly one type, the variable has that type;
 	// otherwise, the variable has the type of the expression in the TypeSwitchGuard.
-	if len(types) != 1 || T == nil {
+	if (len(types) != 1 || T == null) {
 		T = Typ[Invalid]
-		if x != nil {
+		if (x != null) {
 			T = x.typ()
 		}
 	}
-
-	assert(T != nil)
+	assert(T != null)
 	return T
 }
 
 // stmt typechecks statement s.
-func (check *Checker) stmt(ctxt stmtContext, s ast.Stmt) {
+
+func (check: *Checker) stmt(ctxt: stmtContext, s: ast.Stmt) {
 	// statements must end with the same top scope as they started with
-	if debug {
-		defer func(scope *Scope) {
+	if (debug) {
+		defer func(scope: *Scope) {
 			// don't check if code is panicking
-			if p := recover(); p != nil {
+			var p = recover()
+			if (p != null) {
 				panic(p)
 			}
-			assert(scope == check.scope)
-		}(check.scope)
+			assert(scope == check.environment.scope)
+		}(check.environment.scope)
 	}
-
 	// process collected function literals before scope changes
 	defer check.processDelayed(len(check.delayed))
-
 	// reset context for statements of inner blocks
-	inner := ctxt &^ (fallthroughOk | finalSwitchCase | inTypeSwitch)
-
-	switch s := s.(type) {
-	case *ast.BadStmt, *ast.EmptyStmt:
+	var inner = ctxt &^ (fallthroughOk | finalSwitchCase | inTypeSwitch)
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var _, isBadStmt = s.(*ast.BadStmt)
+	var _, isEmptyStmt = s.(*ast.EmptyStmt)
+	var declStmt, isDeclStmt = s.(*ast.DeclStmt)
+	var labeledStmt, isLabeledStmt = s.(*ast.LabeledStmt)
+	var exprStmt, isExprStmt = s.(*ast.ExprStmt)
+	var sendStmt, isSendStmt = s.(*ast.SendStmt)
+	var incDecStmt, isIncDecStmt = s.(*ast.IncDecStmt)
+	var assignStmt, isAssignStmt = s.(*ast.AssignStmt)
+	var goStmt, isGoStmt = s.(*ast.GoStmt)
+	var deferStmt, isDeferStmt = s.(*ast.DeferStmt)
+	var returnStmt, isReturnStmt = s.(*ast.ReturnStmt)
+	var branchStmt, isBranchStmt = s.(*ast.BranchStmt)
+	var blockStmt, isBlockStmt = s.(*ast.BlockStmt)
+	var ifStmt, isIfStmt = s.(*ast.IfStmt)
+	var switchStmt, isSwitchStmt = s.(*ast.SwitchStmt)
+	var typeSwitchStmt, isTypeSwitchStmt = s.(*ast.TypeSwitchStmt)
+	var selectStmt, isSelectStmt = s.(*ast.SelectStmt)
+	var forStmt, isForStmt = s.(*ast.ForStmt)
+	var rangeStmt, isRangeStmt = s.(*ast.RangeStmt)
+	if (isBadStmt || isEmptyStmt) {
 		// ignore
-
-	case *ast.DeclStmt:
-		check.declStmt(s.Decl)
-
-	case *ast.LabeledStmt:
-		check.hasLabel = true
-		check.stmt(ctxt, s.Stmt)
-
-	case *ast.ExprStmt:
+	} else if (isDeclStmt) {
+		check.declStmt(declStmt.Decl)
+	} else if (isLabeledStmt) {
+		check.environment.hasLabel = true
+		check.stmt(ctxt, labeledStmt.Stmt)
+	} else if (isExprStmt) {
 		// spec: "With the exception of specific built-in functions,
 		// function and method calls and receive operations can appear
 		// in statement context. Such statements may be parenthesized."
-		var x operand
-		kind := check.rawExpr(nil, &x, s.X, false)
-		var msg string
-		var code Code
-		switch x.mode() {
-		default:
-			if kind == statement {
+		var x: Operand
+		var kind = check.rawExpr(null, &x, exprStmt.X, false)
+		var msg: string
+		var code: Code
+		switch (x.mode()) {
+		default: {
+			if (kind == statement) {
 				return
 			}
 			msg = "is not used"
 			code = UnusedExpr
-		case builtin:
+		}
+		case builtin: {
 			msg = "must be called"
 			code = UncalledBuiltin
-		case typexpr:
+		}
+		case typexpr: {
 			msg = "is not an expression"
 			code = NotAnExpr
 		}
+		}
 		check.errorf(&x, code, "%s %s", &x, msg)
-
-	case *ast.SendStmt:
-		var ch, val operand
-		check.expr(nil, &ch, s.Chan)
-		if ch.isValid() {
+	} else if (isSendStmt) {
+		var ch: Operand
+		var val: Operand
+		check.expr(null, &ch, sendStmt.Chan)
+		if (ch.isValid()) {
 			// extract a target type for the sent value
 			// TODO(mark): use T in an upcoming CL
-			T := check.chanElem(inNode(s, s.Arrow), &ch, false)
-			check.genericExpr(newTarget(T, "channel send"), &val, s.Value)
-			if T != nil {
+			var T = check.chanElem(inNode(sendStmt, sendStmt.Arrow), &ch, false)
+			check.genericExpr(newTarget(T, "channel send"), &val, sendStmt.Value)
+			if (T != null) {
 				check.assignment(&val, T, "send")
 			}
 		} else {
 			// no target type, don't drop work on the floor
-			check.genericExpr(nil, &val, s.Value)
+			check.genericExpr(null, &val, sendStmt.Value)
 		}
-
-	case *ast.IncDecStmt:
-		var op token.Token
-		switch s.Tok {
-		case token.INC:
+	} else if (isIncDecStmt) {
+		var op: token.Token
+		switch (incDecStmt.Tok) {
+		case token.INC: {
 			op = token.ADD
-		case token.DEC:
+		}
+		case token.DEC: {
 			op = token.SUB
-		default:
-			check.errorf(inNode(s, s.TokPos), InvalidSyntaxTree, "unknown inc/dec operation %s", s.Tok)
+		}
+		default: {
+			check.errorf(inNode(incDecStmt, incDecStmt.TokPos), InvalidSyntaxTree, "unknown inc/dec operation %s", incDecStmt.Tok)
 			return
 		}
-
-		var x operand
-		check.expr(nil, &x, s.X)
-		if !x.isValid() {
+		}
+		var x: Operand
+		check.expr(null, &x, incDecStmt.X)
+		if (!x.isValid()) {
 			return
 		}
-		if !allNumeric(x.typ()) {
-			check.errorf(s.X, NonNumericIncDec, invalidOp+"%s%s (non-numeric type %s)", s.X, s.Tok, x.typ())
+		if (!allNumeric(x.typ())) {
+			check.errorf(incDecStmt.X, NonNumericIncDec, invalidOp+"%s%s (non-numeric type %s)", incDecStmt.X, incDecStmt.Tok, x.typ())
 			return
 		}
-
-		Y := &ast.BasicLit{ValuePos: s.X.Pos(), Kind: token.INT, Value: "1"} // use x's position
-		check.binary(&x, nil, s.X, Y, op)
-		if !x.isValid() {
+		var Y = &ast.BasicLit{ValuePos: incDecStmt.X.Pos(), Kind: token.INT, Value: "1"} // use x's position
+		check.binary(&x, null, incDecStmt.X, Y, op)
+		if (!x.isValid()) {
 			return
 		}
-		check.assignVar(s.X, nil, &x, "assignment")
-
-	case *ast.AssignStmt:
-		switch s.Tok {
-		case token.ASSIGN, token.DEFINE:
-			if len(s.Lhs) == 0 {
-				check.error(s, InvalidSyntaxTree, "missing lhs in assignment")
+		check.assignVar(incDecStmt.X, null, &x, "assignment")
+	} else if (isAssignStmt) {
+		switch (assignStmt.Tok) {
+		case token.ASSIGN, token.DEFINE: {
+			if (len(assignStmt.Lhs) == 0) {
+				check.error(assignStmt, InvalidSyntaxTree, "missing lhs in assignment")
 				return
 			}
-			if s.Tok == token.DEFINE {
-				check.shortVarDecl(inNode(s, s.TokPos), s.Lhs, s.Rhs)
+			if (assignStmt.Tok == token.DEFINE) {
+				check.shortVarDecl(inNode(assignStmt, assignStmt.TokPos), assignStmt.Lhs, assignStmt.Rhs)
 			} else {
 				// regular assignment
-				check.assignVars(s.Lhs, s.Rhs)
+				check.assignVars(assignStmt.Lhs, assignStmt.Rhs)
 			}
-
-		default:
-			// assignment operations
-			if len(s.Lhs) != 1 || len(s.Rhs) != 1 {
-				check.errorf(inNode(s, s.TokPos), MultiValAssignOp, "assignment operation %s requires single-valued expressions", s.Tok)
-				return
-			}
-			op := assignOp(s.Tok)
-			if op == token.ILLEGAL {
-				check.errorf(atPos(s.TokPos), InvalidSyntaxTree, "unknown assignment operation %s", s.Tok)
-				return
-			}
-			var x operand
-			check.binary(&x, nil, s.Lhs[0], s.Rhs[0], op)
-			if !x.isValid() {
-				return
-			}
-			check.assignVar(s.Lhs[0], nil, &x, "assignment")
 		}
-
-	case *ast.GoStmt:
-		check.suspendedCall("go", s.Call)
-
-	case *ast.DeferStmt:
-		check.suspendedCall("defer", s.Call)
-
-	case *ast.ReturnStmt:
-		res := check.sig.results
+		default: {
+			// assignment operations
+			if (len(assignStmt.Lhs) != 1 || len(assignStmt.Rhs) != 1) {
+				check.errorf(inNode(assignStmt, assignStmt.TokPos), MultiValAssignOp, "assignment operation %s requires single-valued expressions", assignStmt.Tok)
+				return
+			}
+			var op = assignOp(assignStmt.Tok)
+			if (op == token.ILLEGAL) {
+				check.errorf(atPos(assignStmt.TokPos), InvalidSyntaxTree, "unknown assignment operation %s", assignStmt.Tok)
+				return
+			}
+			var x: Operand
+			check.binary(&x, null, assignStmt.Lhs[0], assignStmt.Rhs[0], op)
+			if (!x.isValid()) {
+				return
+			}
+			check.assignVar(assignStmt.Lhs[0], null, &x, "assignment")
+		}
+		}
+	} else if (isGoStmt) {
+		check.suspendedCall("go", goStmt.Call)
+	} else if (isDeferStmt) {
+		check.suspendedCall("defer", deferStmt.Call)
+	} else if (isReturnStmt) {
+		var res = check.environment.sig.results
 		// Return with implicit results allowed for function with named results.
 		// (If one is named, all are named.)
-		if len(s.Results) == 0 && res.Len() > 0 && res.vars[0].name != "" {
+		if (len(returnStmt.Results) == 0 && res.Len() > 0 && res.vars[0].object.name != "") {
 			// spec: "Implementation restriction: A compiler may disallow an empty expression
 			// list in a "return" statement if a different entity (constant, type, or variable)
 			// with the same name as a result parameter is in scope at the place of the return."
-			for _, obj := range res.vars {
-				if alt := check.lookup(obj.name); alt != nil && alt != obj {
-					err := check.newError(OutOfScopeResult)
-					err.addf(s, "result parameter %s not in scope at return", obj.name)
+			var obj: *Var
+			for (_, obj = range res.vars) {
+				var alt = check.lookup(obj.object.name)
+				if (alt != null && alt != obj) {
+					var err = check.newError(OutOfScopeResult)
+					err.addf(returnStmt, "result parameter %s not in scope at return", obj.object.name)
 					err.addf(alt, "inner declaration of %s", obj)
 					err.report()
 					// ok to continue
 				}
 			}
 		} else {
-			var lhs []*Var
-			if res.Len() > 0 {
+			var lhs: []*Var
+			if (res.Len() > 0) {
 				lhs = res.vars
 			}
-			check.initVars(lhs, s.Results, s)
+			check.initVars(lhs, returnStmt.Results, returnStmt)
 		}
-
-	case *ast.BranchStmt:
-		if s.Label != nil {
-			check.hasLabel = true
+	} else if (isBranchStmt) {
+		if (branchStmt.Label != null) {
+			check.environment.hasLabel = true
 			return // checked in 2nd pass (check.labels)
 		}
-		switch s.Tok {
-		case token.BREAK:
-			if ctxt&breakOk == 0 {
-				check.error(s, MisplacedBreak, "break not in for, switch, or select statement")
+		switch (branchStmt.Tok) {
+		case token.BREAK: {
+			if (ctxt&breakOk == 0) {
+				check.error(branchStmt, MisplacedBreak, "break not in for, switch, or select statement")
 			}
-		case token.CONTINUE:
-			if ctxt&continueOk == 0 {
-				check.error(s, MisplacedContinue, "continue not in for statement")
+		}
+		case token.CONTINUE: {
+			if (ctxt&continueOk == 0) {
+				check.error(branchStmt, MisplacedContinue, "continue not in for statement")
 			}
-		case token.FALLTHROUGH:
-			if ctxt&fallthroughOk == 0 {
-				var msg string
-				switch {
-				case ctxt&finalSwitchCase != 0:
+		}
+		case token.FALLTHROUGH: {
+			if (ctxt&fallthroughOk == 0) {
+				var msg: string
+				switch () {
+				case ctxt&finalSwitchCase != 0: {
 					msg = "cannot fallthrough final case in switch"
-				case ctxt&inTypeSwitch != 0:
+				}
+				case ctxt&inTypeSwitch != 0: {
 					msg = "cannot fallthrough in type switch"
-				default:
+				}
+				default: {
 					msg = "fallthrough statement out of place"
 				}
-				check.error(s, MisplacedFallthrough, msg)
+				}
+				check.error(branchStmt, MisplacedFallthrough, msg)
 			}
-		default:
-			check.errorf(s, InvalidSyntaxTree, "branch statement: %s", s.Tok)
 		}
-
-	case *ast.BlockStmt:
-		check.openScope(s, "block")
-		defer check.closeScope()
-
-		check.stmtList(inner, s.List)
-
-	case *ast.IfStmt:
-		check.openScope(s, "if")
-		defer check.closeScope()
-
-		check.simpleStmt(s.Init)
-		var x operand
-		check.expr(nil, &x, s.Cond)
-		if x.isValid() && !allBoolean(x.typ()) {
-			check.error(s.Cond, InvalidCond, "non-boolean condition in if statement")
+		default: {
+			check.errorf(branchStmt, InvalidSyntaxTree, "branch statement: %s", branchStmt.Tok)
 		}
-		check.stmt(inner, s.Body)
+		}
+	} else if (isBlockStmt) {
+		check.openScope(blockStmt, "block")
+		defer check.closeScope()
+		check.stmtList(inner, blockStmt.List)
+	} else if (isIfStmt) {
+		check.openScope(ifStmt, "if")
+		defer check.closeScope()
+		check.simpleStmt(ifStmt.Init)
+		var x: Operand
+		check.expr(null, &x, ifStmt.Cond)
+		if (x.isValid() && !allBoolean(x.typ())) {
+			check.error(ifStmt.Cond, InvalidCond, "non-boolean condition in if statement")
+		}
+		check.stmt(inner, ifStmt.Body)
 		// The parser produces a correct AST but if it was modified
 		// elsewhere the else branch may be invalid. Check again.
-		switch s.Else.(type) {
-		case nil, *ast.BadStmt:
+		// Migration note: the original type switch is spelled out
+		// as type assertions in the same order.
+		// Migration note: renamed from isBadStmt and friends so the
+		// declarations do not shadow the outer assertions above.
+		var _, elseIsBadStmt = ifStmt.Else.(*ast.BadStmt)
+		var _, elseIsIfStmt = ifStmt.Else.(*ast.IfStmt)
+		var _, elseIsBlockStmt = ifStmt.Else.(*ast.BlockStmt)
+		if (ifStmt.Else == null || elseIsBadStmt) {
 			// valid or error already reported
-		case *ast.IfStmt, *ast.BlockStmt:
-			check.stmt(inner, s.Else)
-		default:
-			check.error(s.Else, InvalidSyntaxTree, "invalid else branch in if statement")
+		} else if (elseIsIfStmt || elseIsBlockStmt) {
+			check.stmt(inner, ifStmt.Else)
+		} else {
+			check.error(ifStmt.Else, InvalidSyntaxTree, "invalid else branch in if statement")
 		}
-
-	case *ast.SwitchStmt:
+	} else if (isSwitchStmt) {
 		inner |= breakOk
-		check.openScope(s, "switch")
+		check.openScope(switchStmt, "switch")
 		defer check.closeScope()
-
-		check.simpleStmt(s.Init)
-		var x operand
-		if s.Tag != nil {
-			check.expr(nil, &x, s.Tag)
+		check.simpleStmt(switchStmt.Init)
+		var x: Operand
+		if (switchStmt.Tag != null) {
+			check.expr(null, &x, switchStmt.Tag)
 			// By checking assignment of x to an invisible temporary
 			// (as a compiler would), we get all the relevant checks.
-			check.assignment(&x, nil, "switch expression")
-			if x.isValid() && !Comparable(x.typ()) && !hasNil(x.typ()) {
+			check.assignment(&x, null, "switch expression")
+			if (x.isValid() && !Comparable(x.typ()) && !hasNil(x.typ())) {
 				check.errorf(&x, InvalidExprSwitch, "cannot switch on %s (%s is not comparable)", &x, x.typ())
 				x.invalidate()
 			}
@@ -655,22 +723,22 @@ func (check *Checker) stmt(ctxt stmtContext, s ast.Stmt) {
 			x.mode_ = constant_
 			x.typ_ = Typ[Bool]
 			x.val = constant.MakeBool(true)
-			x.expr = newIdent(s.Body.Lbrace, "true")
+			x.expr = newIdent(switchStmt.Body.Lbrace, "true")
 		}
-
-		check.multipleDefaults(s.Body.List)
-
-		seen := make(valueMap) // map of seen case values to positions and types
-		for i, c := range s.Body.List {
-			clause, _ := c.(*ast.CaseClause)
-			if clause == nil {
+		check.multipleDefaults(switchStmt.Body.List)
+		var seen = make(valueMap) // map of seen case values to positions and types
+		var i: int
+		var c: ast.Stmt
+		for (i, c = range switchStmt.Body.List) {
+			var clause, _ = c.(*ast.CaseClause)
+			if (clause == null) {
 				check.error(c, InvalidSyntaxTree, "incorrect expression switch case")
 				continue
 			}
 			check.caseValues(&x, clause.List, seen)
 			check.openScope(clause, "case")
-			inner := inner
-			if i+1 < len(s.Body.List) {
+			var inner = inner
+			if (i+1 < len(switchStmt.Body.List)) {
 				inner |= fallthroughOk
 			} else {
 				inner |= finalSwitchCase
@@ -678,14 +746,11 @@ func (check *Checker) stmt(ctxt stmtContext, s ast.Stmt) {
 			check.stmtList(inner, clause.Body)
 			check.closeScope()
 		}
-
-	case *ast.TypeSwitchStmt:
+	} else if (isTypeSwitchStmt) {
 		inner |= breakOk | inTypeSwitch
-		check.openScope(s, "type switch")
+		check.openScope(typeSwitchStmt, "type switch")
 		defer check.closeScope()
-
-		check.simpleStmt(s.Init)
-
+		check.simpleStmt(typeSwitchStmt.Init)
 		// A type switch guard must be of the form:
 		//
 		//     TypeSwitchGuard = [ identifier ":=" ] PrimaryExpr "." "(" "type" ")" .
@@ -694,77 +759,77 @@ func (check *Checker) stmt(ctxt stmtContext, s ast.Stmt) {
 		// remaining syntactic errors are considered AST errors here.
 		// TODO(gri) better factoring of error handling (invalid ASTs)
 		//
-		var lhs *ast.Ident // lhs identifier or nil
-		var rhs ast.Expr
-		switch guard := s.Assign.(type) {
-		case *ast.ExprStmt:
-			rhs = guard.X
-		case *ast.AssignStmt:
-			if len(guard.Lhs) != 1 || guard.Tok != token.DEFINE || len(guard.Rhs) != 1 {
-				check.error(s, InvalidSyntaxTree, "incorrect form of type switch guard")
+		var lhs: *ast.Ident // lhs identifier or nil
+		var rhs: ast.Expr
+		// Migration note: the original type switch is spelled out
+		// as type assertions in the same order.
+		// Migration note: renamed from exprStmt, assignStmt so the
+		// declarations do not shadow the outer assertions above.
+		var guardExprStmt, isGuardExprStmt = typeSwitchStmt.Assign.(*ast.ExprStmt)
+		var guardAssignStmt, isGuardAssignStmt = typeSwitchStmt.Assign.(*ast.AssignStmt)
+		if (isGuardExprStmt) {
+			rhs = guardExprStmt.X
+		} else if (isGuardAssignStmt) {
+			if (len(guardAssignStmt.Lhs) != 1 || guardAssignStmt.Tok != token.DEFINE || len(guardAssignStmt.Rhs) != 1) {
+				check.error(typeSwitchStmt, InvalidSyntaxTree, "incorrect form of type switch guard")
 				return
 			}
-
-			lhs, _ = guard.Lhs[0].(*ast.Ident)
-			if lhs == nil {
-				check.error(s, InvalidSyntaxTree, "incorrect form of type switch guard")
+			lhs, _ = guardAssignStmt.Lhs[0].(*ast.Ident)
+			if (lhs == null) {
+				check.error(typeSwitchStmt, InvalidSyntaxTree, "incorrect form of type switch guard")
 				return
 			}
-
-			if lhs.Name == "_" {
+			if (lhs.Name == "_") {
 				// _ := x.(type) is an invalid short variable declaration
 				check.softErrorf(lhs, NoNewVar, "no new variable on left side of :=")
-				lhs = nil // avoid declared and not used error below
+				lhs = null // avoid declared and not used error below
 			} else {
-				check.recordDef(lhs, nil) // lhs variable is implicitly declared in each cause clause
+				check.recordDef(lhs, null) // lhs variable is implicitly declared in each cause clause
 			}
-
-			rhs = guard.Rhs[0]
-
-		default:
-			check.error(s, InvalidSyntaxTree, "incorrect form of type switch guard")
+			rhs = guardAssignStmt.Rhs[0]
+		} else {
+			check.error(typeSwitchStmt, InvalidSyntaxTree, "incorrect form of type switch guard")
 			return
 		}
-
 		// rhs must be of the form: expr.(type) and expr must be an ordinary interface
-		expr, _ := rhs.(*ast.TypeAssertExpr)
-		if expr == nil || expr.Type != nil {
-			check.error(s, InvalidSyntaxTree, "incorrect form of type switch guard")
+		var expr, _ = rhs.(*ast.TypeAssertExpr)
+		if (expr == null || expr.Type != null) {
+			check.error(typeSwitchStmt, InvalidSyntaxTree, "incorrect form of type switch guard")
 			return
 		}
-
-		var sx *operand // switch expression against which cases are compared against; nil if invalid
+		var sx: *Operand // switch expression against which cases are compared against; nil if invalid
 		{
-			var x operand
-			check.expr(nil, &x, expr.X)
-			if x.isValid() {
-				if isTypeParam(x.typ()) {
+			var x: Operand
+			check.expr(null, &x, expr.X)
+			if (x.isValid()) {
+				if (isTypeParam(x.typ())) {
 					check.errorf(&x, InvalidTypeSwitch, "cannot use type switch on type parameter value %s", &x)
-				} else if IsInterface(x.typ()) {
+				} else if (IsInterface(x.typ())) {
 					sx = &x
 				} else {
 					check.errorf(&x, InvalidTypeSwitch, "%s is not an interface", &x)
 				}
 			}
 		}
-
-		check.multipleDefaults(s.Body.List)
-
-		var lhsVars []*Var              // list of implicitly declared lhs variables
-		seen := make(map[Type]ast.Expr) // map of seen types to positions
-		for _, s := range s.Body.List {
-			clause, _ := s.(*ast.CaseClause)
-			if clause == nil {
-				check.error(s, InvalidSyntaxTree, "incorrect type switch case")
+		check.multipleDefaults(typeSwitchStmt.Body.List)
+		var lhsVars: []*Var // list of implicitly declared lhs variables
+		var seen = make(map[Type]ast.Expr) // map of seen types to positions
+		// Migration note: the range variable is renamed from s so the
+		// pre-declared declaration does not shadow the s statement.
+		var clauseStmt: ast.Stmt
+		for (_, clauseStmt = range typeSwitchStmt.Body.List) {
+			var clause, _ = clauseStmt.(*ast.CaseClause)
+			if (clause == null) {
+				check.error(clauseStmt, InvalidSyntaxTree, "incorrect type switch case")
 				continue
 			}
 			// Check each type in this type switch case.
-			T := check.caseTypes(sx, clause.List, seen)
+			var T = check.caseTypes(sx, clause.List, seen)
 			check.openScope(clause, "case")
 			// If lhs exists, declare a corresponding variable in the case-local scope.
-			if lhs != nil {
-				obj := newVar(LocalVar, lhs.Pos(), check.pkg, lhs.Name, T)
-				check.declare(check.scope, nil, obj, clause.Colon)
+			if (lhs != null) {
+				var obj = newVar(LocalVar, lhs.Pos(), check.pkg, lhs.Name, T)
+				check.declare(check.environment.scope, null, obj, clause.Colon)
 				check.recordImplicit(clause, obj)
 				// For the "declared and not used" error, all lhs variables act as
 				// one; i.e., if any one of them is 'used', all of them are 'used'.
@@ -774,105 +839,108 @@ func (check *Checker) stmt(ctxt stmtContext, s ast.Stmt) {
 			check.stmtList(inner, clause.Body)
 			check.closeScope()
 		}
-
 		// If lhs exists, we must have at least one lhs variable that was used.
 		// (We can't use check.usage because that only looks at one scope; and
 		// we don't want to use the same variable for all scopes and change the
 		// variable type underfoot.)
-		if lhs != nil {
-			var used bool
-			for _, v := range lhsVars {
-				if check.usedVars[v] {
+		if (lhs != null) {
+			var used: boolean
+			var v: *Var
+			for (_, v = range lhsVars) {
+				if (check.usedVars[v]) {
 					used = true
 				}
 				check.usedVars[v] = true // avoid usage error when checking entire function
 			}
-			if !used {
+			if (!used) {
 				check.softErrorf(lhs, UnusedVar, "%s declared and not used", lhs.Name)
 			}
 		}
-
-	case *ast.SelectStmt:
+	} else if (isSelectStmt) {
 		inner |= breakOk
-
-		check.multipleDefaults(s.Body.List)
-
-		for _, s := range s.Body.List {
-			clause, _ := s.(*ast.CommClause)
-			if clause == nil {
+		check.multipleDefaults(selectStmt.Body.List)
+		// Migration note: the range variable is renamed from s so the
+		// pre-declared declaration does not shadow the s statement.
+		var commStmt: ast.Stmt
+		for (_, commStmt = range selectStmt.Body.List) {
+			var clause, _ = commStmt.(*ast.CommClause)
+			if (clause == null) {
 				continue // error reported before
 			}
-
 			// clause.Comm must be a SendStmt, RecvStmt, or default case
-			valid := false
-			var rhs ast.Expr // rhs of RecvStmt, or nil
-			switch s := clause.Comm.(type) {
-			case nil, *ast.SendStmt:
+			var valid = false
+			var rhs: ast.Expr // rhs of RecvStmt, or nil
+			// Migration note: the original type switch is spelled out
+			// as type assertions in the same order.
+			// Migration note: renamed from assignStmt, exprStmt so
+			// the declarations do not shadow the outer assertions
+			// above.
+			var _, commIsSendStmt = clause.Comm.(*ast.SendStmt)
+			var commAssignStmt, commIsAssignStmt = clause.Comm.(*ast.AssignStmt)
+			var commExprStmt, commIsExprStmt = clause.Comm.(*ast.ExprStmt)
+			if (clause.Comm == null || commIsSendStmt) {
 				valid = true
-			case *ast.AssignStmt:
-				if len(s.Rhs) == 1 {
-					rhs = s.Rhs[0]
+			} else if (commIsAssignStmt) {
+				if (len(commAssignStmt.Rhs) == 1) {
+					rhs = commAssignStmt.Rhs[0]
 				}
-			case *ast.ExprStmt:
-				rhs = s.X
+			} else if (commIsExprStmt) {
+				rhs = commExprStmt.X
 			}
-
 			// if present, rhs must be a receive operation
-			if rhs != nil {
-				if x, _ := ast.Unparen(rhs).(*ast.UnaryExpr); x != nil && x.Op == token.ARROW {
+			if (rhs != null) {
+				var x, _ = ast.Unparen(rhs).(*ast.UnaryExpr)
+				if (x != null && x.Op == token.ARROW) {
 					valid = true
 				}
 			}
-
-			if !valid {
+			if (!valid) {
 				check.error(clause.Comm, InvalidSelectCase, "select case must be send or receive (possibly with assignment)")
 				continue
 			}
-
-			check.openScope(s, "case")
-			if clause.Comm != nil {
+			check.openScope(commStmt, "case")
+			if (clause.Comm != null) {
 				check.stmt(inner, clause.Comm)
 			}
 			check.stmtList(inner, clause.Body)
 			check.closeScope()
 		}
-
-	case *ast.ForStmt:
+	} else if (isForStmt) {
 		inner |= breakOk | continueOk
-		check.openScope(s, "for")
+		check.openScope(forStmt, "for")
 		defer check.closeScope()
-
-		check.simpleStmt(s.Init)
-		if s.Cond != nil {
-			var x operand
-			check.expr(nil, &x, s.Cond)
-			if x.isValid() && !allBoolean(x.typ()) {
-				check.error(s.Cond, InvalidCond, "non-boolean condition in for statement")
+		check.simpleStmt(forStmt.Init)
+		if (forStmt.Cond != null) {
+			var x: Operand
+			check.expr(null, &x, forStmt.Cond)
+			if (x.isValid() && !allBoolean(x.typ())) {
+				check.error(forStmt.Cond, InvalidCond, "non-boolean condition in for statement")
 			}
 		}
-		check.simpleStmt(s.Post)
+		check.simpleStmt(forStmt.Post)
 		// spec: "The init statement may be a short variable
 		// declaration, but the post statement must not."
-		if s, _ := s.Post.(*ast.AssignStmt); s != nil && s.Tok == token.DEFINE {
-			check.softErrorf(s, InvalidPostDecl, "cannot declare in post statement")
+		// Migration note: renamed from s so the hoisted declaration
+		// does not shadow the s statement for the rest of this case.
+		var postAssignStmt, _ = forStmt.Post.(*ast.AssignStmt)
+		if (postAssignStmt != null && postAssignStmt.Tok == token.DEFINE) {
+			check.softErrorf(postAssignStmt, InvalidPostDecl, "cannot declare in post statement")
 			// Don't call useLHS here because we want to use the lhs in
 			// this erroneous statement so that we don't get errors about
 			// these lhs variables being declared and not used.
-			check.use(s.Lhs...) // avoid follow-up errors
+			check.use(postAssignStmt.Lhs...) // avoid follow-up errors
 		}
-		check.stmt(inner, s.Body)
-
-	case *ast.RangeStmt:
+		check.stmt(inner, forStmt.Body)
+	} else if (isRangeStmt) {
 		inner |= breakOk | continueOk
 		// s.TokPos is invalid when there are no range variables (for range x {});
 		// noNewVarPos is unused in that case, but inNode asserts a valid pos.
-		tokPos := s.TokPos
-		if !tokPos.IsValid() {
-			tokPos = s.For
+		var tokPos = rangeStmt.TokPos
+		if (!tokPos.IsValid()) {
+			tokPos = rangeStmt.For
 		}
-		check.rangeStmt(inner, s, inNode(s, tokPos), s.Key, s.Value, nil, s.X, s.Tok == token.DEFINE)
-
-	default:
+		check.rangeStmt(inner, rangeStmt, inNode(rangeStmt, tokPos), rangeStmt.Key, rangeStmt.Value, null, rangeStmt.X, rangeStmt.Tok == token.DEFINE)
+	} else {
 		check.error(s, InvalidSyntaxTree, "invalid statement")
 	}
 }

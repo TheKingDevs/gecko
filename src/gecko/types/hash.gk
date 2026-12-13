@@ -6,76 +6,109 @@ package types
 
 // This file defines a hash function for Types.
 
-import (
-	"fmt"
-	"hash/maphash"
-)
+import fmt from "fmt"
+import maphash from "hash/maphash"
 
-type (
-	// Hasher defines a hash function and equivalence relation
-	// for [Types] that is consistent with [Identical].
-	// Hashers are stateless.
-	Hasher struct{}
+// Hasher defines a hash function and equivalence relation
+// for [Types] that is consistent with [Identical].
+// Hashers are stateless.
 
-	// HasherIgnoreTags is a variant of [Hasher] that is
-	// consistent with [IdenticalIgnoreTags].
-	HasherIgnoreTags struct{}
-)
+interface Hasher {
+}
 
-var (
-	_ maphash.Hasher[Type] = Hasher{}
-	_ maphash.Hasher[Type] = HasherIgnoreTags{}
-)
+export Hasher
 
-func (Hasher) Hash(h *maphash.Hash, t Type) {
+// HasherIgnoreTags is a variant of [Hasher] that is
+// consistent with [IdenticalIgnoreTags].
+
+interface HasherIgnoreTags {
+}
+
+export HasherIgnoreTags
+
+var _: maphash.Hasher[Type] = Hasher{}
+
+var _: maphash.Hasher[Type] = HasherIgnoreTags{}
+
+func (_: Hasher) Hash(h: *maphash.Hash, t: Type) {
 	// The two hashers use essentially the same hash function,
 	// which ignores tags; only the Equal methods vary.
 	// But for future-proofing we gratuitously force them
 	// to differ by one byte.
 	h.WriteByte(0)
-	hasher{inGenericSig: false}.hash(h, t)
-}
-func (HasherIgnoreTags) Hash(h *maphash.Hash, t Type) {
-	h.WriteByte(1)
-	hasher{inGenericSig: false}.hash(h, t)
+	HasherState{inGenericSig: false}.hash(h, t)
 }
 
-func (Hasher) Equal(x, y Type) bool           { return Identical(x, y) }
-func (HasherIgnoreTags) Equal(x, y Type) bool { return IdenticalIgnoreTags(x, y) }
+export Hash
+
+func (_: HasherIgnoreTags) Hash(h: *maphash.Hash, t: Type) {
+	h.WriteByte(1)
+	HasherState{inGenericSig: false}.hash(h, t)
+}
+
+export Hash
+
+func (_: Hasher) Equal(x: Type, y: Type): boolean {
+	return Identical(x, y)
+}
+
+export Equal
+
+func (_: HasherIgnoreTags) Equal(x: Type, y: Type): boolean {
+	return IdenticalIgnoreTags(x, y)
+}
+
+export Equal
 
 // hasher holds the state of a single hash traversal, namely,
 // whether we are inside the signature of a generic function.
 // This is used to optimize [hasher.hashTypeParam].
-type hasher struct{ inGenericSig bool }
+// Migration note: the shape is named HasherState because a Gecko
+// shape must be PascalCase and Hasher is the exported shape above;
+// it lowers to the unexported hasherState type.
 
-func (hr hasher) hash(h *maphash.Hash, t Type) {
+interface HasherState {
+	inGenericSig: boolean
+
+}
+
+func (hr: HasherState) hash(h: *maphash.Hash, t: Type) {
 	// See [Identical] for rationale.
-	switch t := t.(type) {
-	case *Alias:
-		hr.hash(h, Unalias(t))
-
-	case *Array:
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var tAlias, isAlias = t.(*Alias)
+	var tArray, isArray = t.(*Array)
+	var tBasic, isBasic = t.(*Basic)
+	var tChan, isChan = t.(*Chan)
+	var tInterface, isInterface = t.(*Interface)
+	var tMap, isMap = t.(*Map)
+	var tNamed, isNamed = t.(*Named)
+	var tPointer, isPointer = t.(*Pointer)
+	var tSignature, isSignature = t.(*Signature)
+	var tSlice, isSlice = t.(*Slice)
+	var tStruct, isStruct = t.(*Struct)
+	var tTuple, isTuple = t.(*Tuple)
+	var tTypeParam, isTypeParam = t.(*TypeParam)
+	var _, isUnion = t.(*Union)
+	if (isAlias) {
+		hr.hash(h, Unalias(tAlias))
+	} else if (isArray) {
 		h.WriteByte('A')
-		maphash.WriteComparable(h, t.Len())
-		hr.hash(h, t.Elem())
-
-	case *Basic:
+		maphash.WriteComparable(h, tArray.Len())
+		hr.hash(h, tArray.Elem())
+	} else if (isBasic) {
 		h.WriteByte('B')
-		h.WriteByte(byte(t.Kind()))
-
-	case *Chan:
+		h.WriteByte(byte(tBasic.Kind()))
+	} else if (isChan) {
 		h.WriteByte('C')
-		h.WriteByte(byte(t.Dir()))
-		hr.hash(h, t.Elem())
-
-	case *Interface:
+		h.WriteByte(byte(tChan.Dir()))
+		hr.hash(h, tChan.Elem())
+	} else if (isInterface) {
 		h.WriteByte('I')
-		h.WriteByte(byte(t.NumMethods()))
-
+		h.WriteByte(byte(tInterface.NumMethods()))
 		// Interfaces are identical if they have the same set of methods, with
 		// identical names and types, and they have the same set of type
 		// restrictions. See [Identical] for more details.
-
 		// Hash the methods.
 		//
 		// Because [Identical] treats Methods as an unordered set,
@@ -85,9 +118,10 @@ func (hr hasher) hash(h *maphash.Hash, t Type) {
 		//     commutative operation such as + or ^, and then
 		//     write this value into the primary hasher.
 		// Since (a) requires allocation, we choose (b).
-		var hash uint64
-		for m := range t.Methods() {
-			var subh maphash.Hash
+		var hash: uint64
+		var m: *Func
+		for (m = range tInterface.Methods()) {
+			var subh: maphash.Hash
 			subh.SetSeed(h.Seed())
 			// Ignore m.Pkg().
 			// Use shallow hash on method signature to
@@ -97,81 +131,74 @@ func (hr hasher) hash(h *maphash.Hash, t Type) {
 			hash ^= subh.Sum64()
 		}
 		maphash.WriteComparable(h, hash)
-
 		// Hash type restrictions.
 		// TODO(adonovan): call (fork of) InterfaceTermSet from
 		// golang.org/x/tools/internal/typeparams/normalize.go.
 		// hr.hashTermSet(h, terms)
-
-	case *Map:
+	} else if (isMap) {
 		h.WriteByte('M')
-		hr.hash(h, t.Key())
-		hr.hash(h, t.Elem())
-
-	case *Named:
+		hr.hash(h, tMap.Key())
+		hr.hash(h, tMap.Elem())
+	} else if (isNamed) {
 		h.WriteByte('N')
-		hr.hashTypeName(h, t.Obj())
-		for targ := range t.TypeArgs().Types() {
+		hr.hashTypeName(h, tNamed.Obj())
+		var targ: Type
+		for (targ = range tNamed.TypeArgs().Types()) {
 			hr.hash(h, targ)
 		}
-
-	case *Pointer:
+	} else if (isPointer) {
 		h.WriteByte('P')
-		hr.hash(h, t.Elem())
-
-	case *Signature:
+		hr.hash(h, tPointer.Elem())
+	} else if (isSignature) {
 		h.WriteByte('F')
-		maphash.WriteComparable(h, t.Variadic())
-		tparams := t.TypeParams()
-		if n := tparams.Len(); n > 0 {
+		maphash.WriteComparable(h, tSignature.Variadic())
+		var tparams = tSignature.TypeParams()
+		var n = tparams.Len()
+		if (n > 0) {
 			hr.inGenericSig = true // affects constraints, params, and results
-
 			maphash.WriteComparable(h, n)
-			for tparam := range tparams.TypeParams() {
+			var tparam: *TypeParam
+			for (tparam = range tparams.TypeParams()) {
 				hr.hash(h, tparam.Constraint())
 			}
 		}
-		hr.hashTuple(h, t.Params())
-		hr.hashTuple(h, t.Results())
-
-	case *Slice:
+		hr.hashTuple(h, tSignature.Params())
+		hr.hashTuple(h, tSignature.Results())
+	} else if (isSlice) {
 		h.WriteByte('S')
-		hr.hash(h, t.Elem())
-
-	case *Struct:
+		hr.hash(h, tSlice.Elem())
+	} else if (isStruct) {
 		h.WriteByte('R') // mnemonic: a struct is a record type
-		n := t.NumFields()
+		var n = tStruct.NumFields()
 		h.WriteByte(byte(n))
-		for i := range n {
-			f := t.Field(i)
+		var i: int
+		for (i = range n) {
+			var f = tStruct.Field(i)
 			maphash.WriteComparable(h, f.Anonymous())
 			// Ignore t.Tag(i), so that a single hash function
 			// can be used with both [Identical] and [IdenticalIgnoreTags].
 			h.WriteString(f.Name()) // (ignore f.Pkg)
 			hr.hash(h, f.Type())
 		}
-
-	case *Tuple:
-		hr.hashTuple(h, t)
-
-	case *TypeParam:
-		hr.hashTypeParam(h, t)
-
-	case *Union:
+	} else if (isTuple) {
+		hr.hashTuple(h, tTuple)
+	} else if (isTypeParam) {
+		hr.hashTypeParam(h, tTypeParam)
+	} else if (isUnion) {
 		h.WriteByte('U')
 		// TODO(adonovan): opt: call (fork of) UnionTermSet from
 		// golang.org/x/tools/internal/typeparams/normalize.go.
 		// hr.hashTermSet(h, terms)
-
-	default:
+	} else {
 		panic(fmt.Sprintf("%T: %v", t, t))
 	}
 }
 
-func (hr hasher) hashTuple(h *maphash.Hash, t *Tuple) {
+func (hr: HasherState) hashTuple(h: *maphash.Hash, t: *Tuple) {
 	h.WriteByte('T')
 	h.WriteByte(byte(t.Len()))
-	for v := range t.Variables() {
+	var v: *Var
+	for (v = range t.Variables()) {
 		hr.hash(h, v.Type())
 	}
 }
@@ -186,7 +213,8 @@ func (hr hasher) hashTuple(h *maphash.Hash, t *Tuple) {
 // }
 
 // hashTypeParam encodes a type parameter into hasher h.
-func (hr hasher) hashTypeParam(h *maphash.Hash, t *TypeParam) {
+
+func (hr: HasherState) hashTypeParam(h: *maphash.Hash, t: *TypeParam) {
 	h.WriteByte('P')
 	// Within the signature of a generic function, TypeParams are
 	// identical if they have the same index and constraint, so we
@@ -197,7 +225,7 @@ func (hr hasher) hashTypeParam(h *maphash.Hash, t *TypeParam) {
 	// more discriminating hash consistent with object identity.
 	// This optimization saves [Map] about 4% when hashing all the
 	// Info.Types in the forward closure of net/http.
-	if !hr.inGenericSig {
+	if (!hr.inGenericSig) {
 		// Optimization: outside a generic function signature,
 		// use a more discrimating hash consistent with object identity.
 		hr.hashTypeName(h, t.Obj())
@@ -207,7 +235,8 @@ func (hr hasher) hashTypeParam(h *maphash.Hash, t *TypeParam) {
 }
 
 // hashTypeName hashes the pointer of tname.
-func (hasher) hashTypeName(h *maphash.Hash, tname *TypeName) {
+
+func (_: HasherState) hashTypeName(h: *maphash.Hash, tname: *TypeName) {
 	h.WriteByte('N')
 	// Since Identical uses == to compare TypeNames,
 	// the hash function uses maphash.Comparable.
@@ -228,80 +257,83 @@ func (hasher) hashTypeName(h *maphash.Hash, tname *TypeName) {
 // include m itself; there is no mention of the named type X that
 // might help us break the cycle.
 // (See comment in [Identical], case *Interface, for more.)
-func (hr hasher) shallowHash(h *maphash.Hash, t Type) {
+
+func (hr: HasherState) shallowHash(h: *maphash.Hash, t: Type) {
 	// t is the type of an interface method (Signature),
 	// its params or results (Tuples), or their immediate
 	// elements (mostly Slice, Pointer, Basic, Named),
 	// so there's no need to optimize anything else.
-	switch t := t.(type) {
-	case *Alias:
-		hr.shallowHash(h, Unalias(t))
-
-	case *Array:
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var tAlias, isAlias = t.(*Alias)
+	var tArray, isArray = t.(*Array)
+	var tBasic, isBasic = t.(*Basic)
+	var _, isChan = t.(*Chan)
+	var _, isInterface = t.(*Interface)
+	var _, isMap = t.(*Map)
+	var tNamed, isNamed = t.(*Named)
+	var _, isPointer = t.(*Pointer)
+	var tSignature, isSignature = t.(*Signature)
+	var _, isSlice = t.(*Slice)
+	var tStruct, isStruct = t.(*Struct)
+	var tTuple, isTuple = t.(*Tuple)
+	var tTypeParam, isTypeParam = t.(*TypeParam)
+	var _, isUnion = t.(*Union)
+	if (isAlias) {
+		hr.shallowHash(h, Unalias(tAlias))
+	} else if (isArray) {
 		h.WriteByte('A')
-		maphash.WriteComparable(h, t.Len())
+		maphash.WriteComparable(h, tArray.Len())
 		// ignore t.Elem()
-
-	case *Basic:
+	} else if (isBasic) {
 		h.WriteByte('B')
-		h.WriteByte(byte(t.Kind()))
-
-	case *Chan:
+		h.WriteByte(byte(tBasic.Kind()))
+	} else if (isChan) {
 		h.WriteByte('C')
 		// ignore Dir(), Elem()
-
-	case *Interface:
+	} else if (isInterface) {
 		h.WriteByte('I')
 		// no recursion here
-
-	case *Map:
+	} else if (isMap) {
 		h.WriteByte('M')
 		// ignore Key(), Elem()
-
-	case *Named:
-		hr.hashTypeName(h, t.Obj())
-
-	case *Pointer:
+	} else if (isNamed) {
+		hr.hashTypeName(h, tNamed.Obj())
+	} else if (isPointer) {
 		h.WriteByte('P')
 		// ignore t.Elem()
-
-	case *Signature:
-		h.WriteByte(byte(btoi(t.Variadic())))
+	} else if (isSignature) {
+		h.WriteByte(byte(btoi(tSignature.Variadic())))
 		// The Signature/Tuple recursion is always
 		// finite and invariably shallow.
-		hr.shallowHash(h, t.Params())
-		hr.shallowHash(h, t.Results())
-
-	case *Slice:
+		hr.shallowHash(h, tSignature.Params())
+		hr.shallowHash(h, tSignature.Results())
+	} else if (isSlice) {
 		h.WriteByte('S')
 		// ignore t.Elem()
-
-	case *Struct:
+	} else if (isStruct) {
 		h.WriteByte('R') // mnemonic: a struct is a record type
-		h.WriteByte(byte(t.NumFields()))
+		h.WriteByte(byte(tStruct.NumFields()))
 		// ignore t.Fields()
-
-	case *Tuple:
+	} else if (isTuple) {
 		h.WriteByte('T')
-		h.WriteByte(byte(t.Len()))
-		for v := range t.Variables() {
+		h.WriteByte(byte(tTuple.Len()))
+		var v: *Var
+		for (v = range tTuple.Variables()) {
 			hr.shallowHash(h, v.Type())
 		}
-
-	case *TypeParam:
-		hr.hashTypeParam(h, t)
-
-	case *Union:
+	} else if (isTypeParam) {
+		hr.hashTypeParam(h, tTypeParam)
+	} else if (isUnion) {
 		h.WriteByte('U')
 		// ignore term set
-
-	default:
+	} else {
 		panic(fmt.Sprintf("shallowHash: %T: %v", t, t))
 	}
 }
 
-func btoi(b bool) int {
-	if b {
+func btoi(b: boolean): int {
+	if (b) {
 		return 1
 	} else {
 		return 0

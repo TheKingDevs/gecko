@@ -4,29 +4,28 @@
 
 package types
 
-import (
-	"gecko/ast"
-	"gecko/token"
-	. "internal/types/errors"
-	"slices"
-)
+import ast from "go/ast"
+import token from "go/token"
+import { Code, DuplicateLabel, InvalidSyntaxTree, JumpIntoBlock, JumpOverDecl, MisplacedLabel, UndeclaredLabel, UnusedLabel } from "internal/types/errors"
+import slices from "slices"
 
 // labels checks correct label use in body.
-func (check *Checker) labels(body *ast.BlockStmt) {
+
+func (check: *Checker) labels(body: *ast.BlockStmt) {
 	// set of all labels in this body
-	all := NewScope(nil, body.Pos(), body.End(), "label")
-
-	fwdJumps := check.blockBranches(all, nil, nil, body.List)
-
+	var all = NewScope(null, body.Pos(), body.End(), "label")
+	var fwdJumps = check.blockBranches(all, null, null, body.List)
 	// If there are any forward jumps left, no label was found for
 	// the corresponding goto statements. Either those labels were
 	// never defined, or they are inside blocks and not reachable
 	// for the respective gotos.
-	for _, jmp := range fwdJumps {
-		var msg string
-		var code Code
-		name := jmp.Label.Name
-		if alt := all.Lookup(name); alt != nil {
+	var jmp: *ast.BranchStmt
+	for (_, jmp = range fwdJumps) {
+		var msg: string
+		var code: Code
+		var name = jmp.Label.Name
+		var alt = all.Lookup(name)
+		if (alt != null) {
 			msg = "goto %s jumps into block"
 			code = JumpIntoBlock
 			alt.(*Label).used = true // avoid another error
@@ -36,32 +35,38 @@ func (check *Checker) labels(body *ast.BlockStmt) {
 		}
 		check.errorf(jmp.Label, code, msg, name)
 	}
-
 	// spec: "It is illegal to define a label that is never used."
-	for name, obj := range all.objects {
+	var name: string
+	var obj: Object
+	for (name, obj = range all.objects) {
 		obj = resolve(name, obj)
-		if lbl := obj.(*Label); !lbl.used {
-			check.softErrorf(lbl, UnusedLabel, "label %s declared and not used", lbl.name)
+		var lbl = obj.(*Label)
+		if (!lbl.used) {
+			check.softErrorf(lbl, UnusedLabel, "label %s declared and not used", lbl.object.name)
 		}
 	}
 }
 
 // A block tracks label declarations in a block and its enclosing blocks.
-type block struct {
-	parent *block                      // enclosing block
-	lstmt  *ast.LabeledStmt            // labeled statement to which this block belongs, or nil
-	labels map[string]*ast.LabeledStmt // allocated lazily
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported block type, as before the migration.
+
+interface Block {
+	parent: *Block // enclosing block
+	lstmt: *ast.LabeledStmt // labeled statement to which this block belongs, or nil
+	labels: map[string]*ast.LabeledStmt // allocated lazily
 }
 
 // insert records a new label declaration for the current block.
 // The label must not have been declared before in any block.
-func (b *block) insert(s *ast.LabeledStmt) {
-	name := s.Label.Name
-	if debug {
-		assert(b.gotoTarget(name) == nil)
+
+func (b: *Block) insert(s: *ast.LabeledStmt) {
+	var name = s.Label.Name
+	if (debug) {
+		assert(b.gotoTarget(name) == null)
 	}
-	labels := b.labels
-	if labels == nil {
+	var labels = b.labels
+	if (labels == null) {
 		labels = make(map[string]*ast.LabeledStmt)
 		b.labels = labels
 	}
@@ -70,86 +75,107 @@ func (b *block) insert(s *ast.LabeledStmt) {
 
 // gotoTarget returns the labeled statement in the current
 // or an enclosing block with the given label name, or nil.
-func (b *block) gotoTarget(name string) *ast.LabeledStmt {
-	for s := b; s != nil; s = s.parent {
-		if t := s.labels[name]; t != nil {
+
+func (b: *Block) gotoTarget(name: string): *ast.LabeledStmt {
+	var s: *Block
+	for (s = b; s != null; s = s.parent) {
+		var t = s.labels[name]
+		if (t != null) {
 			return t
 		}
 	}
-	return nil
+	return null
 }
 
 // enclosingTarget returns the innermost enclosing labeled
 // statement with the given label name, or nil.
-func (b *block) enclosingTarget(name string) *ast.LabeledStmt {
-	for s := b; s != nil; s = s.parent {
-		if t := s.lstmt; t != nil && t.Label.Name == name {
+
+func (b: *Block) enclosingTarget(name: string): *ast.LabeledStmt {
+	var s: *Block
+	for (s = b; s != null; s = s.parent) {
+		var t = s.lstmt
+		if (t != null && t.Label.Name == name) {
 			return t
 		}
 	}
-	return nil
+	return null
 }
 
 // blockBranches processes a block's statement list and returns the set of outgoing forward jumps.
 // all is the scope of all declared labels, parent the set of labels declared in the immediately
 // enclosing block, and lstmt is the labeled statement this block is associated with (or nil).
-func (check *Checker) blockBranches(all *Scope, parent *block, lstmt *ast.LabeledStmt, list []ast.Stmt) []*ast.BranchStmt {
-	b := &block{parent: parent, lstmt: lstmt}
 
+func (check: *Checker) blockBranches(all: *Scope, parent: *Block, lstmt: *ast.LabeledStmt, list: []ast.Stmt): []*ast.BranchStmt {
+	var b = &Block{parent: parent, lstmt: lstmt}
 	var (
-		varDeclPos         token.Pos
-		fwdJumps, badJumps []*ast.BranchStmt
+		varDeclPos: token.Pos
+		fwdJumps: []*ast.BranchStmt
+		badJumps: []*ast.BranchStmt
 	)
-
 	// All forward jumps jumping over a variable declaration are possibly
 	// invalid (they may still jump out of the block and be ok).
 	// recordVarDecl records them for the given position.
-	recordVarDecl := func(pos token.Pos) {
+	var recordVarDecl = func(pos: token.Pos) {
 		varDeclPos = pos
 		badJumps = append(badJumps[:0], fwdJumps...) // copy fwdJumps to badJumps
 	}
-
-	jumpsOverVarDecl := func(jmp *ast.BranchStmt) bool {
+	var jumpsOverVarDecl = func(jmp: *ast.BranchStmt): boolean {
 		return varDeclPos.IsValid() && slices.Contains(badJumps, jmp)
 	}
-
-	blockBranches := func(lstmt *ast.LabeledStmt, list []ast.Stmt) {
+	var blockBranches = func(lstmt: *ast.LabeledStmt, list: []ast.Stmt) {
 		// Unresolved forward jumps inside the nested block
 		// become forward jumps in the current block.
 		fwdJumps = append(fwdJumps, check.blockBranches(all, b, lstmt, list)...)
 	}
-
-	var stmtBranches func(*ast.LabeledStmt, ast.Stmt)
-	stmtBranches = func(lstmt *ast.LabeledStmt, s ast.Stmt) {
-		switch s := s.(type) {
-		case *ast.DeclStmt:
-			if d, _ := s.Decl.(*ast.GenDecl); d != nil && d.Tok == token.VAR {
+	var stmtBranches: func(lstmt: *ast.LabeledStmt, s: ast.Stmt)
+	stmtBranches = func(lstmt: *ast.LabeledStmt, s: ast.Stmt) {
+		// Migration note: the original type switch is spelled out
+		// as type assertions in the same order.
+		var declStmt, isDeclStmt = s.(*ast.DeclStmt)
+		var labeledStmt, isLabeledStmt = s.(*ast.LabeledStmt)
+		var branchStmt, isBranchStmt = s.(*ast.BranchStmt)
+		var assignStmt, isAssignStmt = s.(*ast.AssignStmt)
+		var blockStmt, isBlockStmt = s.(*ast.BlockStmt)
+		var ifStmt, isIfStmt = s.(*ast.IfStmt)
+		var caseClause, isCaseClause = s.(*ast.CaseClause)
+		var switchStmt, isSwitchStmt = s.(*ast.SwitchStmt)
+		var typeSwitchStmt, isTypeSwitchStmt = s.(*ast.TypeSwitchStmt)
+		var commClause, isCommClause = s.(*ast.CommClause)
+		var selectStmt, isSelectStmt = s.(*ast.SelectStmt)
+		var forStmt, isForStmt = s.(*ast.ForStmt)
+		var rangeStmt, isRangeStmt = s.(*ast.RangeStmt)
+		if (isDeclStmt) {
+			var d, _ = declStmt.Decl.(*ast.GenDecl)
+			if (d != null && d.Tok == token.VAR) {
 				recordVarDecl(d.Pos())
 			}
 
-		case *ast.LabeledStmt:
+		} else if (isLabeledStmt) {
 			// declare non-blank label
-			if name := s.Label.Name; name != "_" {
-				lbl := NewLabel(s.Label.Pos(), check.pkg, name)
-				if alt := all.Insert(lbl); alt != nil {
-					err := check.newError(DuplicateLabel)
+			var name = labeledStmt.Label.Name
+			if (name != "_") {
+				var lbl = NewLabel(labeledStmt.Label.Pos(), check.pkg, name)
+				var alt = all.Insert(lbl)
+				if (alt != null) {
+					var err = check.newError(DuplicateLabel)
 					err.soft = true
 					err.addf(lbl, "label %s already declared", name)
 					err.addAltDecl(alt)
 					err.report()
 					// ok to continue
 				} else {
-					b.insert(s)
-					check.recordDef(s.Label, lbl)
+					b.insert(labeledStmt)
+					check.recordDef(labeledStmt.Label, lbl)
 				}
 				// resolve matching forward jumps and remove them from fwdJumps
-				i := 0
-				for _, jmp := range fwdJumps {
-					if jmp.Label.Name == name {
+				var i = 0
+				var jmp: *ast.BranchStmt
+				for (_, jmp = range fwdJumps) {
+					if (jmp.Label.Name == name) {
 						// match
 						lbl.used = true
 						check.recordUse(jmp.Label, lbl)
-						if jumpsOverVarDecl(jmp) {
+						if (jumpsOverVarDecl(jmp)) {
 							check.softErrorf(
 								jmp.Label,
 								JumpOverDecl,
@@ -166,106 +192,127 @@ func (check *Checker) blockBranches(all *Scope, parent *block, lstmt *ast.Labele
 					}
 				}
 				fwdJumps = fwdJumps[:i]
-				lstmt = s
+				lstmt = labeledStmt
 			}
-			stmtBranches(lstmt, s.Stmt)
+			stmtBranches(lstmt, labeledStmt.Stmt)
 
-		case *ast.BranchStmt:
-			if s.Label == nil {
+		} else if (isBranchStmt) {
+			if (branchStmt.Label == null) {
 				return // checked in 1st pass (check.stmt)
 			}
 
 			// determine and validate target
-			name := s.Label.Name
-			switch s.Tok {
-			case token.BREAK:
+			var name = branchStmt.Label.Name
+			switch (branchStmt.Tok) {
+			case token.BREAK: {
 				// spec: "If there is a label, it must be that of an enclosing
 				// "for", "switch", or "select" statement, and that is the one
 				// whose execution terminates."
-				valid := false
-				if t := b.enclosingTarget(name); t != nil {
-					switch t.Stmt.(type) {
-					case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.ForStmt, *ast.RangeStmt:
+				var valid = false
+				var t = b.enclosingTarget(name)
+				if (t != null) {
+					// Migration note: the original type switch is spelled out
+					// as type assertions in the same order.
+					// Migration note: renamed from isSwitchStmt and
+					// friends so the declarations do not shadow the
+					// outer assertions above.
+					var _, targetIsSwitchStmt = t.Stmt.(*ast.SwitchStmt)
+					var _, targetIsTypeSwitchStmt = t.Stmt.(*ast.TypeSwitchStmt)
+					var _, targetIsSelectStmt = t.Stmt.(*ast.SelectStmt)
+					var _, targetIsForStmt = t.Stmt.(*ast.ForStmt)
+					var _, targetIsRangeStmt = t.Stmt.(*ast.RangeStmt)
+					if (targetIsSwitchStmt || targetIsTypeSwitchStmt || targetIsSelectStmt || targetIsForStmt || targetIsRangeStmt) {
 						valid = true
+
 					}
 				}
-				if !valid {
-					check.errorf(s.Label, MisplacedLabel, "invalid break label %s", name)
+				if (!valid) {
+					check.errorf(branchStmt.Label, MisplacedLabel, "invalid break label %s", name)
 					return
 				}
 
-			case token.CONTINUE:
+			}
+			case token.CONTINUE: {
 				// spec: "If there is a label, it must be that of an enclosing
 				// "for" statement, and that is the one whose execution advances."
-				valid := false
-				if t := b.enclosingTarget(name); t != nil {
-					switch t.Stmt.(type) {
-					case *ast.ForStmt, *ast.RangeStmt:
+				var valid = false
+				var t = b.enclosingTarget(name)
+				if (t != null) {
+					// Migration note: the original type switch is spelled out
+					// as type assertions in the same order.
+					var _, targetIsForStmt = t.Stmt.(*ast.ForStmt)
+					var _, targetIsRangeStmt = t.Stmt.(*ast.RangeStmt)
+					if (targetIsForStmt || targetIsRangeStmt) {
 						valid = true
+
 					}
 				}
-				if !valid {
-					check.errorf(s.Label, MisplacedLabel, "invalid continue label %s", name)
+				if (!valid) {
+					check.errorf(branchStmt.Label, MisplacedLabel, "invalid continue label %s", name)
 					return
 				}
 
-			case token.GKTO:
-				if b.gotoTarget(name) == nil {
+			}
+			case token.GKTO: {
+				if (b.gotoTarget(name) == null) {
 					// label may be declared later - add branch to forward jumps
-					fwdJumps = append(fwdJumps, s)
+					fwdJumps = append(fwdJumps, branchStmt)
 					return
 				}
 
-			default:
-				check.errorf(s, InvalidSyntaxTree, "branch statement: %s %s", s.Tok, name)
+			}
+			default: {
+				check.errorf(branchStmt, InvalidSyntaxTree, "branch statement: %s %s", branchStmt.Tok, name)
 				return
+
+			}
 			}
 
 			// record label use
-			obj := all.Lookup(name)
+			var obj = all.Lookup(name)
 			obj.(*Label).used = true
-			check.recordUse(s.Label, obj)
+			check.recordUse(branchStmt.Label, obj)
 
-		case *ast.AssignStmt:
-			if s.Tok == token.DEFINE {
-				recordVarDecl(s.Pos())
+		} else if (isAssignStmt) {
+			if (assignStmt.Tok == token.DEFINE) {
+				recordVarDecl(assignStmt.Pos())
 			}
 
-		case *ast.BlockStmt:
-			blockBranches(lstmt, s.List)
+		} else if (isBlockStmt) {
+			blockBranches(lstmt, blockStmt.List)
 
-		case *ast.IfStmt:
-			stmtBranches(lstmt, s.Body)
-			if s.Else != nil {
-				stmtBranches(lstmt, s.Else)
+		} else if (isIfStmt) {
+			stmtBranches(lstmt, ifStmt.Body)
+			if (ifStmt.Else != null) {
+				stmtBranches(lstmt, ifStmt.Else)
 			}
 
-		case *ast.CaseClause:
-			blockBranches(nil, s.Body)
+		} else if (isCaseClause) {
+			blockBranches(null, caseClause.Body)
 
-		case *ast.SwitchStmt:
-			stmtBranches(lstmt, s.Body)
+		} else if (isSwitchStmt) {
+			stmtBranches(lstmt, switchStmt.Body)
 
-		case *ast.TypeSwitchStmt:
-			stmtBranches(lstmt, s.Body)
+		} else if (isTypeSwitchStmt) {
+			stmtBranches(lstmt, typeSwitchStmt.Body)
 
-		case *ast.CommClause:
-			blockBranches(nil, s.Body)
+		} else if (isCommClause) {
+			blockBranches(null, commClause.Body)
 
-		case *ast.SelectStmt:
-			stmtBranches(lstmt, s.Body)
+		} else if (isSelectStmt) {
+			stmtBranches(lstmt, selectStmt.Body)
 
-		case *ast.ForStmt:
-			stmtBranches(lstmt, s.Body)
+		} else if (isForStmt) {
+			stmtBranches(lstmt, forStmt.Body)
 
-		case *ast.RangeStmt:
-			stmtBranches(lstmt, s.Body)
+		} else if (isRangeStmt) {
+			stmtBranches(lstmt, rangeStmt.Body)
+
 		}
 	}
-
-	for _, s := range list {
-		stmtBranches(nil, s)
+	var s: ast.Stmt
+	for (_, s = range list) {
+		stmtBranches(null, s)
 	}
-
 	return fwdJumps
 }

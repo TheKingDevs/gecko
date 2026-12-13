@@ -6,52 +6,50 @@
 
 package types
 
-import (
-	"fmt"
-	"gecko/ast"
-	"gecko/constant"
-	. "internal/types/errors"
-	"strings"
-)
+import fmt from "fmt"
+import ast from "go/ast"
+import constant from "go/constant"
+import { BadDotDotDotSyntax, IncomparableMapKey, InvalidArrayLen, InvalidBlank, InvalidIota, InvalidPkgUse, InvalidSyntaxTree, InvalidTypeArg, MisplacedConstraintIface, NotAGenericType, NotAType, UndeclaredName, WrongTypeArgCount } from "internal/types/errors"
+import strings from "strings"
 
 // ident type-checks identifier e and initializes x with the value or type of e.
 // If an error occurred, x.mode is set to invalid.
 // If wantType is set, the identifier e is expected to denote a type.
-func (check *Checker) ident(x *operand, e *ast.Ident, wantType bool) {
+
+func (check: *Checker) ident(x: *Operand, e: *ast.Ident, wantType: boolean) {
 	x.invalidate()
 	x.expr = e
-
-	scope, obj := check.lookupScope(e.Name)
-	switch obj {
-	case nil:
-		if e.Name == "_" {
+	var scope, obj = check.lookupScope(e.Name)
+	switch (obj) {
+	case null: {
+		if (e.Name == "_") {
 			check.error(e, InvalidBlank, "cannot use _ as value or type")
-		} else if isValidName(e.Name) {
+		} else if (isValidName(e.Name)) {
 			check.errorf(e, UndeclaredName, "undefined: %s", e.Name)
 		}
 		return
-	case universeAny, universeComparable:
-		if !check.verifyVersionf(e, go1_18, "predeclared %s", e.Name) {
+	}
+	case universeAny, universeComparable: {
+		if (!check.verifyVersionf(e, go1_18, "predeclared %s", e.Name)) {
 			return // avoid follow-on errors
 		}
 	}
+	}
 	check.recordUse(e, obj)
-
 	// If we want a type but don't have one, stop right here and avoid potential problems
 	// with missing underlying types. This also gives better error messages in some cases
 	// (see github.com/TheKingDevs/gecko/issue/65344).
-	_, gotType := obj.(*TypeName)
-	if !gotType && wantType {
+	var _, gotType = obj.(*TypeName)
+	if (!gotType && wantType) {
 		check.errorf(e, NotAType, "%s (%s) is not a type", obj.Name(), objectKind(obj))
-
 		// avoid "declared but not used" errors
 		// (don't use Checker.use - we don't want to evaluate too much)
-		if v, _ := obj.(*Var); v != nil && v.pkg == check.pkg /* see Checker.use1 */ {
+		var v, _ = obj.(*Var)
+		if (v != null && v.object.pkg == check.pkg /* see Checker.use1 */) {
 			check.usedVars[v] = true
 		}
 		return
 	}
-
 	// Type-check the object.
 	// Only call Checker.objDecl if the object doesn't have a type yet
 	// (in which case we must actually determine it) or the object is a
@@ -63,108 +61,110 @@ func (check *Checker) ident(x *operand, e *ast.Ident, wantType bool) {
 	//
 	// Note that it is important to avoid calling objDecl on objects from other
 	// packages, to avoid races: see issue #69912.
-	typ := obj.Type()
-	if typ == nil || (gotType && wantType && obj.Pkg() == check.pkg) {
+	var typ = obj.Type()
+	if (typ == null || (gotType && wantType && obj.Pkg() == check.pkg)) {
 		check.objDecl(obj)
 		typ = obj.Type() // type must have been assigned by Checker.objDecl
 	}
-	assert(typ != nil)
-
+	assert(typ != null)
 	// The object may have been dot-imported.
 	// If so, mark the respective package as used.
 	// (This code is only needed for dot-imports. Without them,
 	// we only have to mark variables, see *Var case below).
-	if pkgName := check.dotImportMap[dotImportKey{scope, obj.Name()}]; pkgName != nil {
+	var pkgName = check.dotImportMap[DotImportKey{scope, obj.Name()}]
+	if (pkgName != null) {
 		check.usedPkgNames[pkgName] = true
 	}
-
-	switch obj := obj.(type) {
-	case *PkgName:
-		check.errorf(e, InvalidPkgUse, "use of package %s not in selector", obj.name)
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var pkgNameObj, isPkgName = obj.(*PkgName)
+	var constObj, isConst = obj.(*Const)
+	var _, isTypeName = obj.(*TypeName)
+	var varObj, isVar = obj.(*Var)
+	var funcObj, isFunc = obj.(*Func)
+	var builtinObj, isBuiltin = obj.(*Builtin)
+	var _, isNil = obj.(*Nil)
+	if (isPkgName) {
+		check.errorf(e, InvalidPkgUse, "use of package %s not in selector", pkgNameObj.object.name)
 		return
-
-	case *Const:
-		check.addDeclDep(obj)
-		if !isValid(typ) {
+	} else if (isConst) {
+		check.addDeclDep(constObj)
+		if (!isValid(typ)) {
 			return
 		}
-		if obj == universeIota {
-			if check.iota == nil {
+		if (constObj == universeIota) {
+			if (check.environment.iota == null) {
 				check.error(e, InvalidIota, "cannot use iota outside constant declaration")
 				return
 			}
-			x.val = check.iota
+			x.val = check.environment.iota
 		} else {
-			x.val = obj.val
+			x.val = constObj.val
 		}
-		assert(x.val != nil)
+		assert(x.val != null)
 		x.mode_ = constant_
-
-	case *TypeName:
+	} else if (isTypeName) {
 		x.mode_ = typexpr
-
-	case *Var:
+	} else if (isVar) {
 		// It's ok to mark non-local variables, but ignore variables
 		// from other packages to avoid potential race conditions with
 		// dot-imported variables.
-		if obj.pkg == check.pkg {
-			check.usedVars[obj] = true
+		if (varObj.object.pkg == check.pkg) {
+			check.usedVars[varObj] = true
 		}
-		check.addDeclDep(obj)
-		if !isValid(typ) {
+		check.addDeclDep(varObj)
+		if (!isValid(typ)) {
 			return
 		}
 		x.mode_ = variable
-
-	case *Func:
-		check.addDeclDep(obj)
+	} else if (isFunc) {
+		check.addDeclDep(funcObj)
 		x.mode_ = value
-
-	case *Builtin:
-		x.id = obj.id
+	} else if (isBuiltin) {
+		x.id = builtinObj.id
 		x.mode_ = builtin
-
-	case *Nil:
+	} else if (isNil) {
 		x.mode_ = value
-
-	default:
+	} else {
 		panic("unreachable")
 	}
-
 	x.typ_ = typ
 }
 
 // typ type-checks the type expression e and returns its type, or Typ[Invalid].
 // The type must not be an (uninstantiated) generic type.
-func (check *Checker) typ(e ast.Expr) Type {
-	return check.declaredType(e, nil)
+
+func (check: *Checker) typ(e: ast.Expr): Type {
+	return check.declaredType(e, null)
 }
 
 // varType type-checks the type expression e and returns its type, or Typ[Invalid].
 // The type must not be an (uninstantiated) generic type and it must not be a
 // constraint interface.
-func (check *Checker) varType(e ast.Expr) Type {
-	typ := check.declaredType(e, nil)
+
+func (check: *Checker) varType(e: ast.Expr): Type {
+	var typ = check.declaredType(e, null)
 	check.validVarType(e, typ)
 	return typ
 }
 
 // validVarType reports an error if typ is a constraint interface.
 // The expression e is used for error reporting, if any.
-func (check *Checker) validVarType(e ast.Expr, typ Type) {
+
+func (check: *Checker) validVarType(e: ast.Expr, typ: Type) {
 	// If we have a type parameter there's nothing to do.
-	if isTypeParam(typ) {
+	if (isTypeParam(typ)) {
 		return
 	}
-
 	// We don't want to call typ.Underlying() or complete interfaces while we are in
 	// the middle of type-checking parameter declarations that might belong
 	// to interface methods. Delay this check to the end of type-checking.
 	check.later(func() {
-		if t, _ := typ.Underlying().(*Interface); t != nil {
-			tset := computeInterfaceTypeSet(check, e.Pos(), t) // TODO(gri) is this the correct position?
-			if !tset.IsMethodSet() {
-				if tset.comparable {
+		var t, _ = typ.Underlying().(*Interface)
+		if (t != null) {
+			var tset = computeInterfaceTypeSet(check, e.Pos(), t) // TODO(gri) is this the correct position?
+			if (!tset.IsMethodSet()) {
+				if (tset.comparable) {
 					check.softErrorf(e, MisplacedConstraintIface, "cannot use type %s outside a type constraint: interface is (or embeds) comparable", typ)
 				} else {
 					check.softErrorf(e, MisplacedConstraintIface, "cannot use type %s outside a type constraint: interface contains type constraints", typ)
@@ -178,14 +178,15 @@ func (check *Checker) validVarType(e ast.Expr, typ Type) {
 // If def != nil, e is the type specification for the [Alias] or [Named] type
 // named def, and def.typ.fromRHS will be set to the [Type] of e immediately
 // after its creation.
-func (check *Checker) declaredType(e ast.Expr, def *TypeName) Type {
-	typ := check.typInternal(e, def)
+
+func (check: *Checker) declaredType(e: ast.Expr, def: *TypeName): Type {
+	var typ = check.typInternal(e, def)
 	assert(isTyped(typ))
-	if isGeneric(typ) {
+	if (isGeneric(typ)) {
 		check.errorf(e, WrongTypeArgCount, "cannot use generic type %s without instantiation", typ)
 		typ = Typ[Invalid]
 	}
-	check.recordTypeAndValue(e, typexpr, typ, nil)
+	check.recordTypeAndValue(e, typexpr, typ, null)
 	return typ
 }
 
@@ -196,151 +197,162 @@ func (check *Checker) declaredType(e ast.Expr, def *TypeName) Type {
 // Note: If the type expression was invalid and an error was reported before,
 // cause will not be populated; thus cause alone cannot be used to determine
 // if an error occurred.
-func (check *Checker) genericType(e ast.Expr, cause *string) Type {
-	typ := check.typInternal(e, nil)
+
+func (check: *Checker) genericType(e: ast.Expr, cause: *string): Type {
+	var typ = check.typInternal(e, null)
 	assert(isTyped(typ))
-	if isValid(typ) && !isGeneric(typ) {
-		if cause != nil {
-			*cause = check.sprintf("%s is not a generic type", typ)
+	if (isValid(typ) && !isGeneric(typ)) {
+		if (cause != null) {
+			(*cause) = check.sprintf("%s is not a generic type", typ)
 		}
 		typ = Typ[Invalid]
 	}
 	// TODO(gri) what is the correct call below?
-	check.recordTypeAndValue(e, typexpr, typ, nil)
+	check.recordTypeAndValue(e, typexpr, typ, null)
 	return typ
 }
 
 // goTypeName returns the Gecko type name for typ and
 // removes any occurrences of "types." from that name.
-func goTypeName(typ Type) string {
+
+func goTypeName(typ: Type): string {
 	return strings.ReplaceAll(fmt.Sprintf("%T", typ), "types.", "")
 }
 
 // typInternal drives type checking of types.
 // Must only be called by declaredType or genericType.
-func (check *Checker) typInternal(e0 ast.Expr, def *TypeName) (T Type) {
-	if check.conf._Trace {
+
+func (check: *Checker) typInternal(e0: ast.Expr, def: *TypeName): (T: Type) {
+	if (check.conf._Trace) {
 		check.trace(e0.Pos(), "-- type %s", e0)
 		check.indent++
 		defer func() {
 			check.indent--
-			var under Type
-			if T != nil {
+			var under: Type
+			if (T != null) {
 				// Calling T.Underlying() here may lead to endless instantiations.
 				// Test case: type T[P any] *T[P]
 				under = safeUnderlying(T)
 			}
-			if T == under {
+			if (T == under) {
 				check.trace(e0.Pos(), "=> %s // %s", T, goTypeName(T))
 			} else {
 				check.trace(e0.Pos(), "=> %s (under = %s) // %s", T, under, goTypeName(T))
 			}
 		}()
 	}
-
-	switch e := e0.(type) {
-	case *ast.BadExpr:
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var _, isBadExpr = e0.(*ast.BadExpr)
+	var identExpr, isIdent = e0.(*ast.Ident)
+	var selectorExpr, isSelectorExpr = e0.(*ast.SelectorExpr)
+	var _, isIndexExpr = e0.(*ast.IndexExpr)
+	var _, isIndexListExpr = e0.(*ast.IndexListExpr)
+	var parenExpr, isParenExpr = e0.(*ast.ParenExpr)
+	var arrayType, isArrayType = e0.(*ast.ArrayType)
+	var ellipsisExpr, isEllipsis = e0.(*ast.Ellipsis)
+	var structTypeNode, isStructType = e0.(*ast.StructType)
+	var starExpr, isStarExpr = e0.(*ast.StarExpr)
+	var funcTypeNode, isFuncType = e0.(*ast.FuncType)
+	var interfaceTypeNode, isInterfaceType = e0.(*ast.InterfaceType)
+	var mapType, isMapType = e0.(*ast.MapType)
+	var chanType, isChanType = e0.(*ast.ChanType)
+	if (isBadExpr) {
 		// ignore - error reported before
-
-	case *ast.Ident:
-		var x operand
-		check.ident(&x, e, true)
-
-		switch x.mode() {
-		case typexpr:
+	} else if (isIdent) {
+		var x: Operand
+		check.ident(&x, identExpr, true)
+		switch (x.mode()) {
+		case typexpr: {
 			return x.typ()
-		case invalid:
+		}
+		case invalid: {
 			// ignore - error reported before
-		case novalue:
+		}
+		case novalue: {
 			check.errorf(&x, NotAType, "%s used as type", &x)
-		default:
+		}
+		default: {
 			check.errorf(&x, NotAType, "%s is not a type", &x)
 		}
-
-	case *ast.SelectorExpr:
-		var x operand
-		check.selector(&x, e, true)
-
-		switch x.mode() {
-		case typexpr:
+		}
+	} else if (isSelectorExpr) {
+		var x: Operand
+		check.selector(&x, selectorExpr, true)
+		switch (x.mode()) {
+		case typexpr: {
 			return x.typ()
-		case invalid:
+		}
+		case invalid: {
 			// ignore - error reported before
-		case novalue:
+		}
+		case novalue: {
 			check.errorf(&x, NotAType, "%s used as type", &x)
-		default:
+		}
+		default: {
 			check.errorf(&x, NotAType, "%s is not a type", &x)
 		}
-
-	case *ast.IndexExpr, *ast.IndexListExpr:
-		ix := unpackIndexedExpr(e)
-		check.verifyVersionf(inNode(e, ix.lbrack), go1_18, "type instantiation")
+		}
+	} else if (isIndexExpr || isIndexListExpr) {
+		var ix = unpackIndexedExpr(e0)
+		check.verifyVersionf(inNode(e0, ix.lbrack), go1_18, "type instantiation")
 		return check.instantiatedType(ix)
-
-	case *ast.ParenExpr:
+	} else if (isParenExpr) {
 		// Generic types must be instantiated before they can be used in any form.
 		// Consequently, generic types cannot be parenthesized.
-		return check.declaredType(e.X, def)
-
-	case *ast.ArrayType:
-		if e.Len == nil {
-			typ := new(Slice)
-			typ.elem = check.varType(e.Elt)
+		return check.declaredType(parenExpr.X, def)
+	} else if (isArrayType) {
+		if (arrayType.Len == null) {
+			var typ = new(Slice)
+			typ.elem = check.varType(arrayType.Elt)
 			return typ
 		}
-
-		typ := new(Array)
+		var typ = new(Array)
 		// Provide a more specific error when encountering a [...] array
 		// rather than leaving it to the handling of the ... expression.
-		if _, ok := e.Len.(*ast.Ellipsis); ok {
-			check.error(e.Len, BadDotDotDotSyntax, "invalid use of [...] array (outside a composite literal)")
+		var _, ok = arrayType.Len.(*ast.Ellipsis)
+		if (ok) {
+			check.error(arrayType.Len, BadDotDotDotSyntax, "invalid use of [...] array (outside a composite literal)")
 			typ.len = -1
 		} else {
-			typ.len = check.arrayLength(e.Len)
+			typ.len = check.arrayLength(arrayType.Len)
 		}
-		typ.elem = check.varType(e.Elt)
-		if typ.len >= 0 {
+		typ.elem = check.varType(arrayType.Elt)
+		if (typ.len >= 0) {
 			return typ
 		}
 		// report error if we encountered [...]
-
-	case *ast.Ellipsis:
+	} else if (isEllipsis) {
 		// dots are handled explicitly where they are valid
-		check.error(e, InvalidSyntaxTree, "invalid use of ...")
-
-	case *ast.StructType:
-		typ := new(Struct)
-		check.structType(typ, e)
+		check.error(ellipsisExpr, InvalidSyntaxTree, "invalid use of ...")
+	} else if (isStructType) {
+		var typ = new(Struct)
+		check.structType(typ, structTypeNode)
 		return typ
-
-	case *ast.StarExpr:
-		typ := new(Pointer)
+	} else if (isStarExpr) {
+		var typ = new(Pointer)
 		typ.base = Typ[Invalid] // avoid nil base in invalid recursive type declaration
-		typ.base = check.varType(e.X)
+		typ.base = check.varType(starExpr.X)
 		// If typ.base is invalid, it's unlikely that *base is particularly
 		// useful - even a valid dereferenciation will lead to an invalid
 		// type again, and in some cases we get unexpected follow-on errors
 		// (e.g., github.com/TheKingDevs/gecko/issue/49005). Return an invalid type instead.
-		if !isValid(typ.base) {
+		if (!isValid(typ.base)) {
 			return Typ[Invalid]
 		}
 		return typ
-
-	case *ast.FuncType:
-		typ := new(Signature)
-		check.funcType(typ, nil, e)
+	} else if (isFuncType) {
+		var typ = new(Signature)
+		check.funcType(typ, null, funcTypeNode)
 		return typ
-
-	case *ast.InterfaceType:
-		typ := check.newInterface()
-		check.interfaceType(typ, e, def)
+	} else if (isInterfaceType) {
+		var typ = check.newInterface()
+		check.interfaceType(typ, interfaceTypeNode, def)
 		return typ
-
-	case *ast.MapType:
-		typ := new(Map)
-		typ.key = check.varType(e.Key)
-		typ.elem = check.varType(e.Value)
-
+	} else if (isMapType) {
+		var typ = new(Map)
+		typ.key = check.varType(mapType.Key)
+		typ.elem = check.varType(mapType.Value)
 		// spec: "The comparison operators == and != must be fully defined
 		// for operands of the key type; thus the key type must not be a
 		// function, map, or slice."
@@ -348,48 +360,46 @@ func (check *Checker) typInternal(e0 ast.Expr, def *TypeName) (T Type) {
 		// Delay this check because it requires fully setup types;
 		// it is safe to continue in any case (was github.com/TheKingDevs/gecko/issue/6667).
 		check.later(func() {
-			if !Comparable(typ.key) {
-				var why string
-				if isTypeParam(typ.key) {
+			if (!Comparable(typ.key)) {
+				var why: string
+				if (isTypeParam(typ.key)) {
 					why = " (missing comparable constraint)"
 				}
-				check.errorf(e.Key, IncomparableMapKey, "invalid map key type %s%s", typ.key, why)
+				check.errorf(mapType.Key, IncomparableMapKey, "invalid map key type %s%s", typ.key, why)
 			}
-		}).describef(e.Key, "check map key %s", typ.key)
-
+		}).describef(mapType.Key, "check map key %s", typ.key)
 		return typ
-
-	case *ast.ChanType:
-		typ := new(Chan)
-
-		dir := SendRecv
-		switch e.Dir {
-		case ast.SEND | ast.RECV:
+	} else if (isChanType) {
+		var typ = new(Chan)
+		var dir = SendRecv
+		switch (chanType.Dir) {
+		case ast.SEND | ast.RECV: {
 			// nothing to do
-		case ast.SEND:
+		}
+		case ast.SEND: {
 			dir = SendOnly
-		case ast.RECV:
+		}
+		case ast.RECV: {
 			dir = RecvOnly
-		default:
-			check.errorf(e, InvalidSyntaxTree, "unknown channel direction %d", e.Dir)
+		}
+		default: {
+			check.errorf(chanType, InvalidSyntaxTree, "unknown channel direction %d", chanType.Dir)
 			// ok to continue
 		}
-
+		}
 		typ.dir = dir
-		typ.elem = check.varType(e.Value)
+		typ.elem = check.varType(chanType.Value)
 		return typ
-
-	default:
+	} else {
 		check.errorf(e0, NotAType, "%s is not a type", e0)
 		check.use(e0)
 	}
-
-	typ := Typ[Invalid]
+	var typ = Typ[Invalid]
 	return typ
 }
 
-func (check *Checker) instantiatedType(ix *indexedExpr) (res Type) {
-	if check.conf._Trace {
+func (check: *Checker) instantiatedType(ix: *IndexedExpr): (res: Type) {
+	if (check.conf._Trace) {
 		check.trace(ix.Pos(), "-- instantiating type %s with %s", ix.x, ix.indices)
 		check.indent++
 		defer func() {
@@ -398,37 +408,34 @@ func (check *Checker) instantiatedType(ix *indexedExpr) (res Type) {
 			check.trace(ix.Pos(), "=> %s", res)
 		}()
 	}
-
-	var cause string
-	typ := check.genericType(ix.x, &cause)
-	if cause != "" {
+	var cause: string
+	var typ = check.genericType(ix.x, &cause)
+	if (cause != "") {
 		check.errorf(ix.orig, NotAGenericType, invalidOp+"%s (%s)", ix.orig, cause)
 	}
-	if !isValid(typ) {
+	if (!isValid(typ)) {
 		return typ // error already reported
 	}
 	// typ must be a generic Alias or Named type (but not a *Signature)
-	if _, ok := typ.(*Signature); ok {
+	var _, ok = typ.(*Signature)
+	if (ok) {
 		panic("unexpected generic signature")
 	}
-	gtyp := typ.(genericType)
-
+	var gtyp = typ.(genericType)
 	// evaluate arguments
-	targs := check.typeList(ix.indices)
-	if targs == nil {
+	var targs = check.typeList(ix.indices)
+	if (targs == null) {
 		return Typ[Invalid]
 	}
-
 	// create instance
 	// The instance is not generic anymore as it has type arguments, but unless
 	// instantiation failed, it still satisfies the genericType interface because
 	// it has type parameters, too.
-	ityp := check.instance(ix.Pos(), gtyp, targs, nil, check.context())
-	inst, _ := ityp.(genericType)
-	if inst == nil {
+	var ityp = check.instance(ix.Pos(), gtyp, targs, null, check.context())
+	var inst, _ = ityp.(genericType)
+	if (inst == null) {
 		return Typ[Invalid]
 	}
-
 	// For Named types, orig.tparams may not be set up, so we need to do expansion later.
 	check.later(func() {
 		// This is an instance from the source, not from recursive substitution,
@@ -436,14 +443,15 @@ func (check *Checker) instantiatedType(ix *indexedExpr) (res Type) {
 		// errors.
 		check.recordInstance(ix.orig, targs, inst)
 
-		name := inst.(interface{ Obj() *TypeName }).Obj().name
-		tparams := inst.TypeParams().list()
-		if check.validateTArgLen(ix.Pos(), name, len(tparams), len(targs)) {
+		var name = inst.(interface{ Obj(): *TypeName }).Obj().object.name
+		var tparams = inst.TypeParams().list()
+		if (check.validateTArgLen(ix.Pos(), name, len(tparams), len(targs))) {
 			// check type constraints
-			if i, err := check.verify(ix.Pos(), inst.TypeParams().list(), targs, check.context()); err != nil {
+			var i, err = check.verify(ix.Pos(), inst.TypeParams().list(), targs, check.context())
+			if (err != null) {
 				// best position for error reporting
-				pos := ix.Pos()
-				if i < len(ix.indices) {
+				var pos = ix.Pos()
+				if (i < len(ix.indices)) {
 					pos = ix.indices[i].Pos()
 				}
 				check.softErrorf(atPos(pos), InvalidTypeArg, "%v", err)
@@ -452,51 +460,52 @@ func (check *Checker) instantiatedType(ix *indexedExpr) (res Type) {
 			}
 		}
 	}).describef(ix, "verify instantiation %s", inst)
-
 	return inst
 }
 
 // arrayLength type-checks the array length expression e
 // and returns the constant length >= 0, or a value < 0
 // to indicate an error (and thus an unknown length).
-func (check *Checker) arrayLength(e ast.Expr) int64 {
+
+func (check: *Checker) arrayLength(e: ast.Expr): int64 {
 	// If e is an identifier, the array declaration might be an
 	// attempt at a parameterized type declaration with missing
 	// constraint. Provide an error message that mentions array
 	// length.
-	if name, _ := e.(*ast.Ident); name != nil {
-		obj := check.lookup(name.Name)
-		if obj == nil {
+	var name, _ = e.(*ast.Ident)
+	if (name != null) {
+		var obj = check.lookup(name.Name)
+		if (obj == null) {
 			check.errorf(name, InvalidArrayLen, "undefined array length %s or missing type constraint", name.Name)
 			return -1
 		}
-		if _, ok := obj.(*Const); !ok {
+		var _, ok = obj.(*Const)
+		if (!ok) {
 			check.errorf(name, InvalidArrayLen, "invalid array length %s", name.Name)
 			return -1
 		}
 	}
-
-	var x operand
-	check.expr(nil, &x, e)
-	if x.mode() != constant_ {
-		if x.isValid() {
+	var x: Operand
+	check.expr(null, &x, e)
+	if (x.mode() != constant_) {
+		if (x.isValid()) {
 			check.errorf(&x, InvalidArrayLen, "array length %s must be constant", &x)
 		}
 		return -1
 	}
-
-	if x.isUntyped() || isInteger(x.typ()) {
-		if val := constant.ToInt(x.val); val.Kind() == constant.Int {
-			if representableConst(val, check, Typ[Int], nil) {
-				if n, ok := constant.Int64Val(val); ok && n >= 0 {
+	if (x.isUntyped() || isInteger(x.typ())) {
+		var val = constant.ToInt(x.val)
+		if (val.Kind() == constant.Int) {
+			if (representableConst(val, check, Typ[Int], null)) {
+				var n, ok = constant.Int64Val(val)
+				if (ok && n >= 0) {
 					return n
 				}
 			}
 		}
 	}
-
-	var msg string
-	if isInteger(x.typ()) {
+	var msg: string
+	if (isInteger(x.typ())) {
 		msg = "invalid array length %s"
 	} else {
 		msg = "array length %s must be integer"
@@ -507,14 +516,17 @@ func (check *Checker) arrayLength(e ast.Expr) int64 {
 
 // typeList provides the list of types corresponding to the incoming expression list.
 // If an error occurred, the result is nil, but all list elements were type-checked.
-func (check *Checker) typeList(list []ast.Expr) []Type {
-	res := make([]Type, len(list)) // res != nil even if len(list) == 0
-	for i, x := range list {
-		t := check.varType(x)
-		if !isValid(t) {
-			res = nil
+
+func (check: *Checker) typeList(list: []ast.Expr): []Type {
+	var res = make([]Type, len(list)) // res != nil even if len(list) == 0
+	var i: int
+	var x: ast.Expr
+	for (i, x = range list) {
+		var t = check.varType(x)
+		if (!isValid(t)) {
+			res = null
 		}
-		if res != nil {
+		if (res != null) {
 			res[i] = t
 		}
 	}

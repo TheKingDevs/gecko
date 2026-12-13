@@ -9,82 +9,115 @@
 
 package types
 
-import (
-	"fmt"
-	"gecko/token"
-	"io"
-	"iter"
-	"slices"
-	"strings"
-	"sync"
-	"sync/atomic"
-)
+import fmt from "fmt"
+import token from "go/token"
+import io from "io"
+import iter from "iter"
+import slices from "slices"
+import strings from "strings"
+import sync from "sync"
+import atomic from "sync/atomic"
 
 // A Scope maintains a set of objects and links to its containing
 // (parent) and contained (children) scopes. Objects may be inserted
 // and looked up by name. The zero value for Scope is a ready-to-use
 // empty scope.
-type Scope struct {
-	parent      *Scope
-	children    []*Scope
-	number      int                      // parent.children[number-1] is this scope; 0 if there is no parent
-	objects     map[string]Object        // lazily allocated
-	pos, end    token.Pos                // scope extent; may be invalid
-	comment     string                   // for debugging only
-	isFunc      bool                     // set if this is a function scope (internal use only)
-	sortedNames atomic.Pointer[[]string] // lazy cache of Names(), cleared during mutation
+
+interface Scope {
+	parent: *Scope
+	children: []*Scope
+	number: int // parent.children[number-1] is this scope; 0 if there is no parent
+	objects: map[string]Object // lazily allocated
+	pos: token.Pos // scope extent; may be invalid
+	end: token.Pos // scope extent; may be invalid
+	comment: string // for debugging only
+	isFunc: boolean // set if this is a function scope (internal use only)
+	sortedNames: atomic.Pointer[[]string] // lazy cache of Names(), cleared during mutation
 }
+
+export Scope
 
 // NewScope returns a new, empty scope contained in the given parent
 // scope, if any. The comment is for debugging only.
-func NewScope(parent *Scope, pos, end token.Pos, comment string) *Scope {
-	s := &Scope{parent: parent, pos: pos, end: end, comment: comment}
+
+func NewScope(parent: *Scope, pos: token.Pos, end: token.Pos, comment: string): *Scope {
+	var s = &Scope{parent: parent, pos: pos, end: end, comment: comment}
 	// don't add children to Universe scope!
-	if parent != nil && parent != Universe {
+	if (parent != null && parent != Universe) {
 		parent.children = append(parent.children, s)
 		s.number = len(parent.children)
 	}
 	return s
 }
 
+export NewScope
+
 // Parent returns the scope's containing (parent) scope.
-func (s *Scope) Parent() *Scope { return s.parent }
+
+func (s: *Scope) Parent(): *Scope {
+	return s.parent
+}
+
+export Parent
 
 // Len returns the number of scope objects.
-func (s *Scope) Len() int { return len(s.objects) }
+
+func (s: *Scope) Len(): int {
+	return len(s.objects)
+}
+
+export Len
 
 // Names returns the scope's object names in sorted order.
 // The caller must not mutate the array.
-func (s *Scope) Names() []string {
+
+func (s: *Scope) Names(): []string {
 	// We cache the result to avoid allocation on
 	// each call, as this is a known hotspot.
-	ptr := s.sortedNames.Load()
-	if ptr == nil {
+	var ptr = s.sortedNames.Load()
+	if (ptr == null) {
 		// cache miss
-		names := make([]string, len(s.objects))
-		i := 0
-		for name := range s.objects {
+		var names = make([]string, len(s.objects))
+		var i = 0
+		var name: string
+		for (name = range s.objects) {
 			names[i] = name
 			i++
 		}
 		slices.Sort(names)
 		ptr = &names
-
 		// Don't overwrite if another goroutine got there first.
-		s.sortedNames.CompareAndSwap(nil, &names)
+		s.sortedNames.CompareAndSwap(null, &names)
 	}
 	return *ptr
 }
 
+export Names
+
 // NumChildren returns the number of scopes nested in s.
-func (s *Scope) NumChildren() int { return len(s.children) }
+
+func (s: *Scope) NumChildren(): int {
+	return len(s.children)
+}
+
+export NumChildren
 
 // Child returns the i'th child scope for 0 <= i < NumChildren().
-func (s *Scope) Child(i int) *Scope { return s.children[i] }
+
+func (s: *Scope) Child(i: int): *Scope {
+	return s.children[i]
+}
+
+export Child
 
 // Lookup returns the object in scope s with the given name if such an
 // object exists; otherwise the result is nil.
-func (s *Scope) Lookup(name string) Object { return resolve(name, s.objects[name]) }
+
+func (s: *Scope) Lookup(name: string): Object {
+	return resolve(name, s.objects[name])
+}
+
+export Lookup
 
 // Objects returns the sequence of objects in the scope in name order.
 //
@@ -93,24 +126,30 @@ func (s *Scope) Lookup(name string) Object { return resolve(name, s.objects[name
 // Example:
 //
 //	for obj := range s.Objects() { ... }
-func (s *Scope) Objects() iter.Seq[Object] {
-	return func(yield func(obj Object) bool) {
-		names := s.Names()
-		for _, name := range names {
-			if !yield(s.Lookup(name)) {
+
+func (s: *Scope) Objects(): iter.Seq[Object] {
+	return func(yield: func(obj: Object): boolean) {
+		var names = s.Names()
+		var name: string
+		for (_, name = range names) {
+			if (!yield(s.Lookup(name))) {
 				break
 			}
 		}
 	}
 }
 
+export Objects
+
 // lookupIgnoringCase returns the objects in scope s whose names match
 // the given name ignoring case. If exported is set, only exported names
 // are returned.
-func (s *Scope) lookupIgnoringCase(name string, exported bool) []Object {
-	var matches []Object
-	for _, n := range s.Names() {
-		if (!exported || isExported(n)) && strings.EqualFold(n, name) {
+
+func (s: *Scope) lookupIgnoringCase(name: string, exported: boolean): []Object {
+	var matches: []Object
+	var n: string
+	for (_, n = range s.Names()) {
+		if ((!exported || isExported(n)) && strings.EqualFold(n, name)) {
 			matches = append(matches, s.Lookup(n))
 		}
 	}
@@ -122,9 +161,11 @@ func (s *Scope) lookupIgnoringCase(name string, exported bool) []Object {
 // the same name, Insert leaves s unchanged and returns alt.
 // Otherwise it inserts obj, sets the object's parent scope
 // if not already set, and returns nil.
-func (s *Scope) Insert(obj Object) Object {
-	name := obj.Name()
-	if alt := s.Lookup(name); alt != nil {
+
+func (s: *Scope) Insert(obj: Object): Object {
+	var name = obj.Name()
+	var alt = s.Lookup(name)
+	if (alt != null) {
 		return alt
 	}
 	s.insert(name, obj)
@@ -133,11 +174,13 @@ func (s *Scope) Insert(obj Object) Object {
 	// If we can, than we may not need environment.lookupScope
 	// which is only there so that we get the correct scope for
 	// marking "used" dot-imported packages.
-	if obj.Parent() == nil {
+	if (obj.Parent() == null) {
 		obj.setParent(s)
 	}
-	return nil
+	return null
 }
+
+export Insert
 
 // InsertLazy is like Insert, but allows deferring construction of the
 // inserted object until it's accessed with Lookup. The Object
@@ -146,19 +189,20 @@ func (s *Scope) Insert(obj Object) Object {
 // InsertLazy leaves s unchanged and returns false. Otherwise it
 // records the binding and returns true. The object's parent scope
 // will be set to s after resolve is called.
-func (s *Scope) _InsertLazy(name string, resolve func() Object) bool {
-	if s.objects[name] != nil {
+
+func (s: *Scope) _InsertLazy(name: string, resolve: func(): Object): boolean {
+	if (s.objects[name] != null) {
 		return false
 	}
-	s.insert(name, &lazyObject{parent: s, resolve: resolve})
+	s.insert(name, &LazyObject{parent: s, resolve: resolve})
 	return true
 }
 
-func (s *Scope) insert(name string, obj Object) {
-	if s.objects == nil {
+func (s: *Scope) insert(name: string, obj: Object) {
+	if (s.objects == null) {
 		s.objects = make(map[string]Object)
 	}
-	s.sortedNames.Store(nil) // clear cache
+	s.sortedNames.Store(null) // clear cache
 	s.objects[name] = obj
 }
 
@@ -167,62 +211,72 @@ func (s *Scope) insert(name string, obj Object) {
 // The level of indentation is controlled by n >= 0, with
 // n == 0 for no indentation.
 // If recurse is set, it also writes nested (children) scopes.
-func (s *Scope) WriteTo(w io.Writer, n int, recurse bool) {
+
+func (s: *Scope) WriteTo(w: io.Writer, n: int, recurse: boolean) {
 	const ind = ".  "
-	indn := strings.Repeat(ind, n)
-
+	var indn = strings.Repeat(ind, n)
 	fmt.Fprintf(w, "%s%s scope %p {\n", indn, s.comment, s)
-
-	indn1 := indn + ind
-	for _, name := range s.Names() {
+	var indn1 = indn + ind
+	var name: string
+	for (_, name = range s.Names()) {
 		fmt.Fprintf(w, "%s%s\n", indn1, s.Lookup(name))
 	}
-
-	if recurse {
-		for _, s := range s.children {
-			s.WriteTo(w, n+1, recurse)
+	if (recurse) {
+		// Migration note: the range variable is renamed from s,
+		// which is the receiver in this scope.
+		var child: *Scope
+		for (_, child = range s.children) {
+			child.WriteTo(w, n+1, recurse)
 		}
 	}
-
 	fmt.Fprintf(w, "%s}\n", indn)
 }
 
+export WriteTo
+
 // String returns a string representation of the scope, for debugging.
-func (s *Scope) String() string {
-	var buf strings.Builder
+
+func (s: *Scope) String(): string {
+	var buf: strings.Builder
 	s.WriteTo(&buf, 0, false)
 	return buf.String()
 }
 
+export String
+
 // A lazyObject represents an imported Object that has not been fully
 // resolved yet by its importer.
-type lazyObject struct {
-	parent  *Scope
-	resolve func() Object
-	obj     Object
-	once    sync.Once
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported lazyObject type, as before the migration.
+
+interface LazyObject {
+	parent: *Scope
+	resolve: func(): Object
+	obj: Object
+	once: sync.Once
 }
 
 // resolve returns the Object represented by obj, resolving lazy
 // objects as appropriate.
-func resolve(name string, obj Object) Object {
-	if lazy, ok := obj.(*lazyObject); ok {
-		lazy.once.Do(func() {
-			obj := lazy.resolve()
 
-			if _, ok := obj.(*lazyObject); ok {
+func resolve(name: string, obj: Object): Object {
+	var lazy, ok = obj.(*LazyObject)
+	if (ok) {
+		lazy.once.Do(func() {
+			var obj = lazy.resolve()
+			var _, isLazyObject = obj.(*LazyObject)
+			if (isLazyObject) {
 				panic("recursive lazy object")
 			}
-			if obj.Name() != name {
+			if (obj.Name() != name) {
 				panic("lazy object has unexpected name")
 			}
 
-			if obj.Parent() == nil {
+			if (obj.Parent() == null) {
 				obj.setParent(lazy.parent)
 			}
 			lazy.obj = obj
 		})
-
 		obj = lazy.obj
 	}
 	return obj
@@ -230,18 +284,79 @@ func resolve(name string, obj Object) Object {
 
 // stub implementations so *lazyObject implements Object and we can
 // store them directly into Scope.elems.
-func (*lazyObject) Parent() *Scope                     { panic("unreachable") }
-func (*lazyObject) Pos() token.Pos                     { panic("unreachable") }
-func (*lazyObject) Pkg() *Package                      { panic("unreachable") }
-func (*lazyObject) Name() string                       { panic("unreachable") }
-func (*lazyObject) Type() Type                         { panic("unreachable") }
-func (*lazyObject) Exported() bool                     { panic("unreachable") }
-func (*lazyObject) Id() string                         { panic("unreachable") }
-func (*lazyObject) String() string                     { panic("unreachable") }
-func (*lazyObject) order() uint32                      { panic("unreachable") }
-func (*lazyObject) setType(Type)                       { panic("unreachable") }
-func (*lazyObject) setOrder(uint32)                    { panic("unreachable") }
-func (*lazyObject) setParent(*Scope)                   { panic("unreachable") }
-func (*lazyObject) sameId(*Package, string, bool) bool { panic("unreachable") }
-func (*lazyObject) scopePos() token.Pos                { panic("unreachable") }
-func (*lazyObject) setScopePos(token.Pos)              { panic("unreachable") }
+
+func (_: *LazyObject) Parent(): *Scope {
+	panic("unreachable")
+}
+
+export Parent
+
+func (_: *LazyObject) Pos(): token.Pos {
+	panic("unreachable")
+}
+
+export Pos
+
+func (_: *LazyObject) Pkg(): *Package {
+	panic("unreachable")
+}
+
+export Pkg
+
+func (_: *LazyObject) Name(): string {
+	panic("unreachable")
+}
+
+export Name
+
+func (_: *LazyObject) Type(): Type {
+	panic("unreachable")
+}
+
+export Type
+
+func (_: *LazyObject) Exported(): boolean {
+	panic("unreachable")
+}
+
+export Exported
+
+func (_: *LazyObject) Id(): string {
+	panic("unreachable")
+}
+
+export Id
+
+func (_: *LazyObject) String(): string {
+	panic("unreachable")
+}
+
+export String
+
+func (_: *LazyObject) order(): uint32 {
+	panic("unreachable")
+}
+
+func (_: *LazyObject) setType(_: Type) {
+	panic("unreachable")
+}
+
+func (_: *LazyObject) setOrder(_: uint32) {
+	panic("unreachable")
+}
+
+func (_: *LazyObject) setParent(_: *Scope) {
+	panic("unreachable")
+}
+
+func (_: *LazyObject) sameId(_: *Package, _: string, _: boolean): boolean {
+	panic("unreachable")
+}
+
+func (_: *LazyObject) scopePos(): token.Pos {
+	panic("unreachable")
+}
+
+func (_: *LazyObject) setScopePos(_: token.Pos) {
+	panic("unreachable")
+}
