@@ -4,41 +4,50 @@
 
 package tls
 
-import (
-	"crypto"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/des"
-	"crypto/hmac"
-	"crypto/internal/boring"
-	fipsaes "crypto/internal/fips140/aes"
-	"crypto/internal/fips140/aes/gcm"
-	"crypto/rc4"
-	"crypto/sha1"
-	"crypto/sha256"
-	_ "crypto/sha512" // for crypto.SHA384
-	"fmt"
-	"hash"
-	"internal/cpu"
-	"runtime"
-	_ "unsafe" // for linkname
+import crypto from "crypto"
+import aes from "crypto/aes"
+import cipher from "crypto/cipher"
+import des from "crypto/des"
+import hmac from "crypto/hmac"
+import boring from "crypto/internal/boring"
+import fipsaes from "crypto/internal/fips140/aes"
+import gcm from "crypto/internal/fips140/aes/gcm"
+import rc4 from "crypto/rc4"
+import sha1 from "crypto/sha1"
+import sha256 from "crypto/sha256"
+import _ from "crypto/sha512" // for crypto.SHA384
+import fmt from "fmt"
+import hash from "hash"
+import cpu from "internal/cpu"
+import runtime from "runtime"
+import _ from "unsafe" // for linkname
 
-	"golang.org/x/crypto/chacha20poly1305"
-)
+import chacha20poly1305 from "golang.org/x/crypto/chacha20poly1305"
 
 // CipherSuite is a TLS cipher suite. Note that most functions in this package
 // accept and expose cipher suite IDs instead of this type.
-type CipherSuite struct {
-	ID   uint16
-	Name string
+
+export CipherSuite
+
+export ID
+
+export Name
+
+export SupportedVersions
+
+export Insecure
+
+interface CipherSuite {
+	ID: uint16
+	Name: string
 
 	// Supported versions is the list of TLS protocol versions that can
 	// negotiate this cipher suite.
-	SupportedVersions []uint16
+	SupportedVersions: []uint16
 
 	// Insecure is true if the cipher suite has known security issues
 	// due to its primitives, design, or implementation.
-	Insecure bool
+	Insecure: boolean
 }
 
 var (
@@ -54,7 +63,10 @@ var (
 // The list is sorted by ID. Note that the default cipher suites selected by
 // this package might depend on logic that can't be captured by a static list,
 // and might not match those returned by this function.
-func CipherSuites() []*CipherSuite {
+
+export CipherSuites
+
+func CipherSuites(): (suites: []*CipherSuite) {
 	return []*CipherSuite{
 		{TLS_AES_128_GCM_SHA256, "TLS_AES_128_GCM_SHA256", supportedOnlyTLS13, false},
 		{TLS_AES_256_GCM_SHA384, "TLS_AES_256_GCM_SHA384", supportedOnlyTLS13, false},
@@ -78,7 +90,10 @@ func CipherSuites() []*CipherSuite {
 //
 // Most applications should not use the cipher suites in this list, and should
 // only use those returned by [CipherSuites].
-func InsecureCipherSuites() []*CipherSuite {
+
+export InsecureCipherSuites
+
+func InsecureCipherSuites(): (suites: []*CipherSuite) {
 	// This list includes legacy RSA kex, RC4, CBC_SHA256, and 3DES cipher
 	// suites. See cipherSuitesPreferenceOrder for details.
 	return []*CipherSuite{
@@ -100,14 +115,18 @@ func InsecureCipherSuites() []*CipherSuite {
 // CipherSuiteName returns the standard name for the passed cipher suite ID
 // (e.g. "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"), or a fallback representation
 // of the ID value if the cipher suite is not implemented by this package.
-func CipherSuiteName(id uint16) string {
-	for _, c := range CipherSuites() {
-		if c.ID == id {
+
+export CipherSuiteName
+
+func CipherSuiteName(id: uint16): string {
+	var c: *CipherSuite
+	for (_, c = range CipherSuites()) {
+		if (c.ID == id) {
 			return c.Name
 		}
 	}
-	for _, c := range InsecureCipherSuites() {
-		if c.ID == id {
+	for (_, c = range InsecureCipherSuites()) {
+		if (c.ID == id) {
 			return c.Name
 		}
 	}
@@ -135,70 +154,81 @@ const (
 
 // A cipherSuite is a TLS 1.0–1.2 cipher suite, and defines the key exchange
 // mechanism, as well as the cipher+MAC pair or the AEAD.
-type cipherSuite struct {
-	id uint16
+//
+// Migration note: the shape is named CipherSuiteImpl because a Gecko
+// shape must be PascalCase and CipherSuite is the exported shape
+// above; it lowers to the unexported cipherSuiteImpl type, so
+// package-internal references to cipherSuite need the new name.
+
+interface CipherSuiteImpl {
+	id: uint16
 	// the lengths, in bytes, of the key material needed for each component.
-	keyLen int
-	macLen int
-	ivLen  int
-	ka     func(version uint16) keyAgreement
+	keyLen: int
+	macLen: int
+	ivLen: int
+	ka: func(version: uint16): keyAgreement
 	// flags is a bitmask of the suite* values, above.
-	flags  int
-	cipher func(key, iv []byte, isRead bool) any
-	mac    func(key []byte) hash.Hash
-	aead   func(key, fixedNonce []byte) aead
+	flags: int
+	cipher: func(key: []byte, iv: []byte, isRead: boolean): any
+	mac: func(key: []byte): hash.Hash
+	aead: func(key: []byte, fixedNonce: []byte): aead
 }
 
-var cipherSuites = []*cipherSuite{ // TODO: replace with a map, since the order doesn't matter.
-	{TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, 32, 0, 12, ecdheRSAKA, suiteECDHE | suiteTLS12, nil, nil, aeadChaCha20Poly1305},
-	{TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, 32, 0, 12, ecdheECDSAKA, suiteECDHE | suiteECSign | suiteTLS12, nil, nil, aeadChaCha20Poly1305},
-	{TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, 16, 0, 4, ecdheRSAKA, suiteECDHE | suiteTLS12, nil, nil, aeadAESGCM},
-	{TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, 16, 0, 4, ecdheECDSAKA, suiteECDHE | suiteECSign | suiteTLS12, nil, nil, aeadAESGCM},
-	{TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, 32, 0, 4, ecdheRSAKA, suiteECDHE | suiteTLS12 | suiteSHA384, nil, nil, aeadAESGCM},
-	{TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, 32, 0, 4, ecdheECDSAKA, suiteECDHE | suiteECSign | suiteTLS12 | suiteSHA384, nil, nil, aeadAESGCM},
-	{TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256, 16, 32, 16, ecdheRSAKA, suiteECDHE | suiteTLS12, cipherAES, macSHA256, nil},
-	{TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, 16, 20, 16, ecdheRSAKA, suiteECDHE, cipherAES, macSHA1, nil},
-	{TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256, 16, 32, 16, ecdheECDSAKA, suiteECDHE | suiteECSign | suiteTLS12, cipherAES, macSHA256, nil},
-	{TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA, 16, 20, 16, ecdheECDSAKA, suiteECDHE | suiteECSign, cipherAES, macSHA1, nil},
-	{TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA, 32, 20, 16, ecdheRSAKA, suiteECDHE, cipherAES, macSHA1, nil},
-	{TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA, 32, 20, 16, ecdheECDSAKA, suiteECDHE | suiteECSign, cipherAES, macSHA1, nil},
-	{TLS_RSA_WITH_AES_128_GCM_SHA256, 16, 0, 4, rsaKA, suiteTLS12, nil, nil, aeadAESGCM},
-	{TLS_RSA_WITH_AES_256_GCM_SHA384, 32, 0, 4, rsaKA, suiteTLS12 | suiteSHA384, nil, nil, aeadAESGCM},
-	{TLS_RSA_WITH_AES_128_CBC_SHA256, 16, 32, 16, rsaKA, suiteTLS12, cipherAES, macSHA256, nil},
-	{TLS_RSA_WITH_AES_128_CBC_SHA, 16, 20, 16, rsaKA, 0, cipherAES, macSHA1, nil},
-	{TLS_RSA_WITH_AES_256_CBC_SHA, 32, 20, 16, rsaKA, 0, cipherAES, macSHA1, nil},
-	{TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA, 24, 20, 8, ecdheRSAKA, suiteECDHE, cipher3DES, macSHA1, nil},
-	{TLS_RSA_WITH_3DES_EDE_CBC_SHA, 24, 20, 8, rsaKA, 0, cipher3DES, macSHA1, nil},
-	{TLS_RSA_WITH_RC4_128_SHA, 16, 20, 0, rsaKA, 0, cipherRC4, macSHA1, nil},
-	{TLS_ECDHE_RSA_WITH_RC4_128_SHA, 16, 20, 0, ecdheRSAKA, suiteECDHE, cipherRC4, macSHA1, nil},
-	{TLS_ECDHE_ECDSA_WITH_RC4_128_SHA, 16, 20, 0, ecdheECDSAKA, suiteECDHE | suiteECSign, cipherRC4, macSHA1, nil},
+var cipherSuites = []*CipherSuiteImpl{ // TODO: replace with a map, since the order doesn't matter.
+	{TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, 32, 0, 12, ecdheRSAKA, suiteECDHE | suiteTLS12, null, null, aeadChaCha20Poly1305},
+	{TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, 32, 0, 12, ecdheECDSAKA, suiteECDHE | suiteECSign | suiteTLS12, null, null, aeadChaCha20Poly1305},
+	{TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, 16, 0, 4, ecdheRSAKA, suiteECDHE | suiteTLS12, null, null, aeadAESGCM},
+	{TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, 16, 0, 4, ecdheECDSAKA, suiteECDHE | suiteECSign | suiteTLS12, null, null, aeadAESGCM},
+	{TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, 32, 0, 4, ecdheRSAKA, suiteECDHE | suiteTLS12 | suiteSHA384, null, null, aeadAESGCM},
+	{TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, 32, 0, 4, ecdheECDSAKA, suiteECDHE | suiteECSign | suiteTLS12 | suiteSHA384, null, null, aeadAESGCM},
+	{TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256, 16, 32, 16, ecdheRSAKA, suiteECDHE | suiteTLS12, cipherAES, macSHA256, null},
+	{TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, 16, 20, 16, ecdheRSAKA, suiteECDHE, cipherAES, macSHA1, null},
+	{TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256, 16, 32, 16, ecdheECDSAKA, suiteECDHE | suiteECSign | suiteTLS12, cipherAES, macSHA256, null},
+	{TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA, 16, 20, 16, ecdheECDSAKA, suiteECDHE | suiteECSign, cipherAES, macSHA1, null},
+	{TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA, 32, 20, 16, ecdheRSAKA, suiteECDHE, cipherAES, macSHA1, null},
+	{TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA, 32, 20, 16, ecdheECDSAKA, suiteECDHE | suiteECSign, cipherAES, macSHA1, null},
+	{TLS_RSA_WITH_AES_128_GCM_SHA256, 16, 0, 4, rsaKA, suiteTLS12, null, null, aeadAESGCM},
+	{TLS_RSA_WITH_AES_256_GCM_SHA384, 32, 0, 4, rsaKA, suiteTLS12 | suiteSHA384, null, null, aeadAESGCM},
+	{TLS_RSA_WITH_AES_128_CBC_SHA256, 16, 32, 16, rsaKA, suiteTLS12, cipherAES, macSHA256, null},
+	{TLS_RSA_WITH_AES_128_CBC_SHA, 16, 20, 16, rsaKA, 0, cipherAES, macSHA1, null},
+	{TLS_RSA_WITH_AES_256_CBC_SHA, 32, 20, 16, rsaKA, 0, cipherAES, macSHA1, null},
+	{TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA, 24, 20, 8, ecdheRSAKA, suiteECDHE, cipher3DES, macSHA1, null},
+	{TLS_RSA_WITH_3DES_EDE_CBC_SHA, 24, 20, 8, rsaKA, 0, cipher3DES, macSHA1, null},
+	{TLS_RSA_WITH_RC4_128_SHA, 16, 20, 0, rsaKA, 0, cipherRC4, macSHA1, null},
+	{TLS_ECDHE_RSA_WITH_RC4_128_SHA, 16, 20, 0, ecdheRSAKA, suiteECDHE, cipherRC4, macSHA1, null},
+	{TLS_ECDHE_ECDSA_WITH_RC4_128_SHA, 16, 20, 0, ecdheECDSAKA, suiteECDHE | suiteECSign, cipherRC4, macSHA1, null},
 }
 
 // selectCipherSuite returns the first TLS 1.0–1.2 cipher suite from ids which
 // is also in supportedIDs and passes the ok filter.
-func selectCipherSuite(ids, supportedIDs []uint16, ok func(*cipherSuite) bool) *cipherSuite {
-	for _, id := range ids {
-		candidate := cipherSuiteByID(id)
-		if candidate == nil || !ok(candidate) {
+
+func selectCipherSuite(ids: []uint16, supportedIDs: []uint16, ok: func(suite: *CipherSuiteImpl): boolean): (suite: *CipherSuiteImpl) {
+	var id: uint16
+	for (_, id = range ids) {
+		var candidate = cipherSuiteByID(id)
+		if (candidate == null || !ok(candidate)) {
 			continue
 		}
-
-		for _, suppID := range supportedIDs {
-			if id == suppID {
+		var suppID: uint16
+		for (_, suppID = range supportedIDs) {
+			if (id == suppID) {
 				return candidate
 			}
 		}
 	}
-	return nil
+	return null
 }
 
 // A cipherSuiteTLS13 defines only the pair of the AEAD algorithm and hash
 // algorithm to be used with HKDF. See RFC 8446, Appendix B.4.
-type cipherSuiteTLS13 struct {
-	id     uint16
-	keyLen int
-	aead   func(key, fixedNonce []byte) aead
-	hash   crypto.Hash
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported cipherSuiteTLS13 type, as before the migration.
+
+interface CipherSuiteTLS13 {
+	id: uint16
+	keyLen: int
+	aead: func(key: []byte, fixedNonce: []byte): aead
+	hash: crypto.Hash
 }
 
 // cipherSuitesTLS13 should be an internal detail,
@@ -211,7 +241,7 @@ type cipherSuiteTLS13 struct {
 // See github.com/TheKingDevs/gecko/issue/67401.
 //
 //go:linkname cipherSuitesTLS13
-var cipherSuitesTLS13 = []*cipherSuiteTLS13{ // TODO: replace with a map.
+var cipherSuitesTLS13 = []*CipherSuiteTLS13{ // TODO: replace with a map.
 	{TLS_AES_128_GCM_SHA256, 16, aeadAESGCMTLS13, crypto.SHA256},
 	{TLS_CHACHA20_POLY1305_SHA256, 32, aeadChaCha20Poly1305, crypto.SHA256},
 	{TLS_AES_256_GCM_SHA384, 32, aeadAESGCMTLS13, crypto.SHA384},
@@ -336,7 +366,7 @@ var cipherSuitesPreferenceOrderNoAES = []uint16{
 }
 
 // disabledCipherSuites are not used unless explicitly listed in Config.CipherSuites.
-var disabledCipherSuites = map[uint16]bool{
+var disabledCipherSuites = map[uint16]boolean{
 	// CBC_SHA256
 	TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256: true,
 	TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256:   true,
@@ -363,13 +393,13 @@ var (
 	hasGCMAsmAMD64   = cpu.X86.HasAES && cpu.X86.HasPCLMULQDQ && cpu.X86.HasSSE41 && cpu.X86.HasSSSE3
 	hasGCMAsmARM64   = cpu.ARM64.HasAES && cpu.ARM64.HasPMULL
 	hasGCMAsmS390X   = cpu.S390X.HasAES && cpu.S390X.HasAESCTR && cpu.S390X.HasGHASH
-	hasGCMAsmPPC64   = runtime.GKARCH == "ppc64" || runtime.GKARCH == "ppc64le"
+	hasGCMAsmPPC64   = runtime.GOARCH == "ppc64" || runtime.GOARCH == "ppc64le"
 	hasGCMAsmLOONG64 = cpu.Loong64.HasLSX
 
 	hasAESGCMHardwareSupport = hasGCMAsmAMD64 || hasGCMAsmARM64 || hasGCMAsmS390X || hasGCMAsmPPC64 || hasGCMAsmLOONG64
 )
 
-var aesgcmCiphers = map[uint16]bool{
+var aesgcmCiphers = map[uint16]boolean{
 	// TLS 1.2
 	TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256:   true,
 	TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:   true,
@@ -383,48 +413,53 @@ var aesgcmCiphers = map[uint16]bool{
 // isAESGCMPreferred returns whether we have hardware support for AES-GCM, and the
 // first known cipher in the peer's preference list is an AES-GCM cipher,
 // implying the peer also has hardware support for it.
-func isAESGCMPreferred(ciphers []uint16) bool {
-	if !hasAESGCMHardwareSupport {
+
+func isAESGCMPreferred(ciphers: []uint16): boolean {
+	if (!hasAESGCMHardwareSupport) {
 		return false
 	}
-	for _, cID := range ciphers {
-		if c := cipherSuiteByID(cID); c != nil {
+	var cID: uint16
+	for (_, cID = range ciphers) {
+		var c = cipherSuiteByID(cID)
+		if (c != null) {
 			return aesgcmCiphers[cID]
 		}
-		if c := cipherSuiteTLS13ByID(cID); c != nil {
+		var c13 = cipherSuiteTLS13ByID(cID)
+		if (c13 != null) {
 			return aesgcmCiphers[cID]
 		}
 	}
 	return false
 }
 
-func cipherRC4(key, iv []byte, isRead bool) any {
-	cipher, _ := rc4.NewCipher(key)
+func cipherRC4(key: []byte, iv: []byte, isRead: boolean): any {
+	var cipher, _ = rc4.NewCipher(key)
 	return cipher
 }
 
-func cipher3DES(key, iv []byte, isRead bool) any {
-	block, _ := des.NewTripleDESCipher(key)
-	if isRead {
+func cipher3DES(key: []byte, iv: []byte, isRead: boolean): any {
+	var block, _ = des.NewTripleDESCipher(key)
+	if (isRead) {
 		return cipher.NewCBCDecrypter(block, iv)
 	}
 	return cipher.NewCBCEncrypter(block, iv)
 }
 
-func cipherAES(key, iv []byte, isRead bool) any {
-	block, _ := aes.NewCipher(key)
-	if isRead {
+func cipherAES(key: []byte, iv: []byte, isRead: boolean): any {
+	var block, _ = aes.NewCipher(key)
+	if (isRead) {
 		return cipher.NewCBCDecrypter(block, iv)
 	}
 	return cipher.NewCBCEncrypter(block, iv)
 }
 
 // macSHA1 returns a SHA-1 based constant time MAC.
-func macSHA1(key []byte) hash.Hash {
-	h := sha1.New
+
+func macSHA1(key: []byte): hash.Hash {
+	var h = sha1.New
 	// The BoringCrypto SHA1 does not have a constant-time
 	// checksum function, so don't try to use it.
-	if !boring.Enabled {
+	if (!boring.Enabled) {
 		h = newConstantTimeHash(h)
 	}
 	return hmac.New(h, key)
@@ -432,7 +467,8 @@ func macSHA1(key []byte) hash.Hash {
 
 // macSHA256 returns a SHA-256 based MAC. This is only supported in TLS 1.2 and
 // is currently only used in disabled-by-default cipher suites.
-func macSHA256(key []byte) hash.Hash {
+
+func macSHA256(key: []byte): hash.Hash {
 	return hmac.New(sha256.New, key)
 }
 
@@ -442,7 +478,7 @@ type aead interface {
 	// explicitNonceLen returns the number of bytes of explicit nonce
 	// included in each record. This is eight for older AEADs and
 	// zero for modern ones.
-	explicitNonceLen() int
+	explicitNonceLen(): int
 }
 
 const (
@@ -452,81 +488,121 @@ const (
 
 // prefixNonceAEAD wraps an AEAD and prefixes a fixed portion of the nonce to
 // each call.
-type prefixNonceAEAD struct {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported prefixNonceAEAD type, as before the migration.
+
+interface PrefixNonceAEAD {
 	// nonce contains the fixed part of the nonce in the first four bytes.
-	nonce [aeadNonceLength]byte
-	aead  cipher.AEAD
+	nonce: [aeadNonceLength]byte
+	aead: cipher.AEAD
 }
 
-func (f *prefixNonceAEAD) NonceSize() int        { return aeadNonceLength - noncePrefixLength }
-func (f *prefixNonceAEAD) Overhead() int         { return f.aead.Overhead() }
-func (f *prefixNonceAEAD) explicitNonceLen() int { return f.NonceSize() }
+export NonceSize
 
-func (f *prefixNonceAEAD) Seal(out, nonce, plaintext, additionalData []byte) []byte {
+func (f: *PrefixNonceAEAD) NonceSize(): int {
+	return aeadNonceLength - noncePrefixLength
+}
+
+export Overhead
+
+func (f: *PrefixNonceAEAD) Overhead(): int {
+	return f.aead.Overhead()
+}
+
+func (f: *PrefixNonceAEAD) explicitNonceLen(): int {
+	return f.NonceSize()
+}
+
+export Seal
+
+func (f: *PrefixNonceAEAD) Seal(out: []byte, nonce: []byte, plaintext: []byte, additionalData: []byte): (sealed: []byte) {
 	copy(f.nonce[4:], nonce)
 	return f.aead.Seal(out, f.nonce[:], plaintext, additionalData)
 }
 
-func (f *prefixNonceAEAD) Open(out, nonce, ciphertext, additionalData []byte) ([]byte, error) {
+export Open
+
+func (f: *PrefixNonceAEAD) Open(out: []byte, nonce: []byte, ciphertext: []byte, additionalData: []byte): (opened: []byte, err: error) {
 	copy(f.nonce[4:], nonce)
 	return f.aead.Open(out, f.nonce[:], ciphertext, additionalData)
 }
 
 // xorNonceAEAD wraps an AEAD by XORing in a fixed pattern to the nonce
 // before each call.
-type xorNonceAEAD struct {
-	nonceMask [aeadNonceLength]byte
-	aead      cipher.AEAD
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported xorNonceAEAD type, as before the migration.
+
+interface XorNonceAEAD {
+	nonceMask: [aeadNonceLength]byte
+	aead: cipher.AEAD
 }
 
-func (f *xorNonceAEAD) NonceSize() int        { return 8 } // 64-bit sequence number
-func (f *xorNonceAEAD) Overhead() int         { return f.aead.Overhead() }
-func (f *xorNonceAEAD) explicitNonceLen() int { return 0 }
+export NonceSize
 
-func (f *xorNonceAEAD) Seal(out, nonce, plaintext, additionalData []byte) []byte {
-	for i, b := range nonce {
+func (f: *XorNonceAEAD) NonceSize(): int {
+	return 8 // 64-bit sequence number
+}
+
+export Overhead
+
+func (f: *XorNonceAEAD) Overhead(): int {
+	return f.aead.Overhead()
+}
+
+func (f: *XorNonceAEAD) explicitNonceLen(): int {
+	return 0
+}
+
+export Seal
+
+func (f: *XorNonceAEAD) Seal(out: []byte, nonce: []byte, plaintext: []byte, additionalData: []byte): (sealed: []byte) {
+	var i: int
+	var b: byte
+	for (i, b = range nonce) {
 		f.nonceMask[4+i] ^= b
 	}
-	result := f.aead.Seal(out, f.nonceMask[:], plaintext, additionalData)
-	for i, b := range nonce {
+	var result = f.aead.Seal(out, f.nonceMask[:], plaintext, additionalData)
+	for (i, b = range nonce) {
 		f.nonceMask[4+i] ^= b
 	}
-
 	return result
 }
 
-func (f *xorNonceAEAD) Open(out, nonce, ciphertext, additionalData []byte) ([]byte, error) {
-	for i, b := range nonce {
-		f.nonceMask[4+i] ^= b
-	}
-	result, err := f.aead.Open(out, f.nonceMask[:], ciphertext, additionalData)
-	for i, b := range nonce {
-		f.nonceMask[4+i] ^= b
-	}
+export Open
 
+func (f: *XorNonceAEAD) Open(out: []byte, nonce: []byte, ciphertext: []byte, additionalData: []byte): (opened: []byte, err: error) {
+	var i: int
+	var b: byte
+	for (i, b = range nonce) {
+		f.nonceMask[4+i] ^= b
+	}
+	var result: []byte
+	result, err = f.aead.Open(out, f.nonceMask[:], ciphertext, additionalData)
+	for (i, b = range nonce) {
+		f.nonceMask[4+i] ^= b
+	}
 	return result, err
 }
 
-func aeadAESGCM(key, noncePrefix []byte) aead {
-	if len(noncePrefix) != noncePrefixLength {
+func aeadAESGCM(key: []byte, noncePrefix: []byte): aead {
+	if (len(noncePrefix) != noncePrefixLength) {
 		panic("tls: internal error: wrong nonce length")
 	}
-	aes, err := aes.NewCipher(key)
-	if err != nil {
+	var aes, err = aes.NewCipher(key)
+	if (err != null) {
 		panic(err)
 	}
-	var aead cipher.AEAD
-	if boring.Enabled {
+	var aead: cipher.AEAD
+	if (boring.Enabled) {
 		aead, err = boring.NewGCMTLS(aes)
 	} else {
 		boring.Unreachable()
 		aead, err = gcm.NewGCMForTLS12(aes.(*fipsaes.Block))
 	}
-	if err != nil {
+	if (err != null) {
 		panic(err)
 	}
-
-	ret := &prefixNonceAEAD{aead: aead}
+	var ret = &PrefixNonceAEAD{aead: aead}
 	copy(ret.nonce[:], noncePrefix)
 	return ret
 }
@@ -541,94 +617,121 @@ func aeadAESGCM(key, noncePrefix []byte) aead {
 // See github.com/TheKingDevs/gecko/issue/67401.
 //
 //go:linkname aeadAESGCMTLS13
-func aeadAESGCMTLS13(key, nonceMask []byte) aead {
-	if len(nonceMask) != aeadNonceLength {
+
+func aeadAESGCMTLS13(key: []byte, nonceMask: []byte): aead {
+	if (len(nonceMask) != aeadNonceLength) {
 		panic("tls: internal error: wrong nonce length")
 	}
-	aes, err := aes.NewCipher(key)
-	if err != nil {
+	var aes, err = aes.NewCipher(key)
+	if (err != null) {
 		panic(err)
 	}
-	var aead cipher.AEAD
-	if boring.Enabled {
+	var aead: cipher.AEAD
+	if (boring.Enabled) {
 		aead, err = boring.NewGCMTLS13(aes)
 	} else {
 		boring.Unreachable()
 		aead, err = gcm.NewGCMForTLS13(aes.(*fipsaes.Block))
 	}
-	if err != nil {
+	if (err != null) {
 		panic(err)
 	}
-
-	ret := &xorNonceAEAD{aead: aead}
+	var ret = &XorNonceAEAD{aead: aead}
 	copy(ret.nonceMask[:], nonceMask)
 	return ret
 }
 
-func aeadChaCha20Poly1305(key, nonceMask []byte) aead {
-	if len(nonceMask) != aeadNonceLength {
+func aeadChaCha20Poly1305(key: []byte, nonceMask: []byte): aead {
+	if (len(nonceMask) != aeadNonceLength) {
 		panic("tls: internal error: wrong nonce length")
 	}
-	aead, err := chacha20poly1305.New(key)
-	if err != nil {
+	var aead, err = chacha20poly1305.New(key)
+	if (err != null) {
 		panic(err)
 	}
-
-	ret := &xorNonceAEAD{aead: aead}
+	var ret = &XorNonceAEAD{aead: aead}
 	copy(ret.nonceMask[:], nonceMask)
 	return ret
 }
 
 type constantTimeHash interface {
 	hash.Hash
-	ConstantTimeSum(b []byte) []byte
+	ConstantTimeSum(b: []byte): (sum: []byte)
 }
 
 // cthWrapper wraps any hash.Hash that implements ConstantTimeSum, and replaces
 // with that all calls to Sum. It's used to obtain a ConstantTimeSum-based HMAC.
-type cthWrapper struct {
-	h constantTimeHash
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported cthWrapper type, as before the migration.
+
+interface CthWrapper {
+	h: constantTimeHash
 }
 
-func (c *cthWrapper) Size() int                   { return c.h.Size() }
-func (c *cthWrapper) BlockSize() int              { return c.h.BlockSize() }
-func (c *cthWrapper) Reset()                      { c.h.Reset() }
-func (c *cthWrapper) Write(p []byte) (int, error) { return c.h.Write(p) }
-func (c *cthWrapper) Sum(b []byte) []byte         { return c.h.ConstantTimeSum(b) }
+export Size
 
-func newConstantTimeHash(h func() hash.Hash) func() hash.Hash {
+func (c: *CthWrapper) Size(): int {
+	return c.h.Size()
+}
+
+export BlockSize
+
+func (c: *CthWrapper) BlockSize(): int {
+	return c.h.BlockSize()
+}
+
+export Reset
+
+func (c: *CthWrapper) Reset() {
+	c.h.Reset()
+}
+
+export Write
+
+func (c: *CthWrapper) Write(p: []byte): (n: int, err: error) {
+	return c.h.Write(p)
+}
+
+export Sum
+
+func (c: *CthWrapper) Sum(b: []byte): (sum: []byte) {
+	return c.h.ConstantTimeSum(b)
+}
+
+func newConstantTimeHash(h: func(): hash.Hash): func(): hash.Hash {
 	boring.Unreachable()
-	return func() hash.Hash {
-		return &cthWrapper{h().(constantTimeHash)}
+	return func(): hash.Hash {
+		return &CthWrapper{h().(constantTimeHash)}
 	}
 }
 
 // tls10MAC implements the TLS 1.0 MAC function. RFC 2246, Section 6.2.3.
-func tls10MAC(h hash.Hash, out, seq, header, data, extra []byte) []byte {
+
+func tls10MAC(h: hash.Hash, out: []byte, seq: []byte, header: []byte, data: []byte, extra: []byte): (sum: []byte) {
 	h.Reset()
 	h.Write(seq)
 	h.Write(header)
 	h.Write(data)
-	res := h.Sum(out)
-	if extra != nil {
+	var res = h.Sum(out)
+	if (extra != null) {
 		h.Write(extra)
 	}
 	return res
 }
 
-func rsaKA(version uint16) keyAgreement {
-	return rsaKeyAgreement{}
+func rsaKA(version: uint16): keyAgreement {
+	return RsaKeyAgreement{}
 }
 
-func ecdheECDSAKA(version uint16) keyAgreement {
-	return &ecdheKeyAgreement{
+func ecdheECDSAKA(version: uint16): keyAgreement {
+	return &EcdheKeyAgreement{
 		isRSA:   false,
 		version: version,
 	}
 }
 
-func ecdheRSAKA(version uint16) keyAgreement {
-	return &ecdheKeyAgreement{
+func ecdheRSAKA(version: uint16): keyAgreement {
+	return &EcdheKeyAgreement{
 		isRSA:   true,
 		version: version,
 	}
@@ -636,40 +739,45 @@ func ecdheRSAKA(version uint16) keyAgreement {
 
 // mutualCipherSuite returns a cipherSuite given a list of supported
 // ciphersuites and the id requested by the peer.
-func mutualCipherSuite(have []uint16, want uint16) *cipherSuite {
-	for _, id := range have {
-		if id == want {
+
+func mutualCipherSuite(have: []uint16, want: uint16): (suite: *CipherSuiteImpl) {
+	var id: uint16
+	for (_, id = range have) {
+		if (id == want) {
 			return cipherSuiteByID(id)
 		}
 	}
-	return nil
+	return null
 }
 
-func cipherSuiteByID(id uint16) *cipherSuite {
-	for _, cipherSuite := range cipherSuites {
-		if cipherSuite.id == id {
+func cipherSuiteByID(id: uint16): (suite: *CipherSuiteImpl) {
+	var cipherSuite: *CipherSuiteImpl
+	for (_, cipherSuite = range cipherSuites) {
+		if (cipherSuite.id == id) {
 			return cipherSuite
 		}
 	}
-	return nil
+	return null
 }
 
-func mutualCipherSuiteTLS13(have []uint16, want uint16) *cipherSuiteTLS13 {
-	for _, id := range have {
-		if id == want {
+func mutualCipherSuiteTLS13(have: []uint16, want: uint16): (suite: *CipherSuiteTLS13) {
+	var id: uint16
+	for (_, id = range have) {
+		if (id == want) {
 			return cipherSuiteTLS13ByID(id)
 		}
 	}
-	return nil
+	return null
 }
 
-func cipherSuiteTLS13ByID(id uint16) *cipherSuiteTLS13 {
-	for _, cipherSuite := range cipherSuitesTLS13 {
-		if cipherSuite.id == id {
+func cipherSuiteTLS13ByID(id: uint16): (suite: *CipherSuiteTLS13) {
+	var cipherSuite: *CipherSuiteTLS13
+	for (_, cipherSuite = range cipherSuitesTLS13) {
+		if (cipherSuite.id == id) {
 			return cipherSuite
 		}
 	}
-	return nil
+	return null
 }
 
 // A list of cipher suite IDs that are, or have been, implemented by this
@@ -678,40 +786,96 @@ func cipherSuiteTLS13ByID(id uint16) *cipherSuiteTLS13 {
 // See https://www.iana.org/assignments/tls-parameters/tls-parameters.xml
 const (
 	// TLS 1.0 - 1.2 cipher suites.
-	TLS_RSA_WITH_RC4_128_SHA                      uint16 = 0x0005
-	TLS_RSA_WITH_3DES_EDE_CBC_SHA                 uint16 = 0x000a
-	TLS_RSA_WITH_AES_128_CBC_SHA                  uint16 = 0x002f
-	TLS_RSA_WITH_AES_256_CBC_SHA                  uint16 = 0x0035
-	TLS_RSA_WITH_AES_128_CBC_SHA256               uint16 = 0x003c
-	TLS_RSA_WITH_AES_128_GCM_SHA256               uint16 = 0x009c
-	TLS_RSA_WITH_AES_256_GCM_SHA384               uint16 = 0x009d
-	TLS_ECDHE_ECDSA_WITH_RC4_128_SHA              uint16 = 0xc007
-	TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA          uint16 = 0xc009
-	TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA          uint16 = 0xc00a
-	TLS_ECDHE_RSA_WITH_RC4_128_SHA                uint16 = 0xc011
-	TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA           uint16 = 0xc012
-	TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA            uint16 = 0xc013
-	TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA            uint16 = 0xc014
-	TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256       uint16 = 0xc023
-	TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256         uint16 = 0xc027
-	TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256         uint16 = 0xc02f
-	TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256       uint16 = 0xc02b
-	TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384         uint16 = 0xc030
-	TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384       uint16 = 0xc02c
-	TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256   uint16 = 0xcca8
-	TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 uint16 = 0xcca9
+	TLS_RSA_WITH_RC4_128_SHA: uint16 = 0x0005
+	TLS_RSA_WITH_3DES_EDE_CBC_SHA: uint16 = 0x000a
+	TLS_RSA_WITH_AES_128_CBC_SHA: uint16 = 0x002f
+	TLS_RSA_WITH_AES_256_CBC_SHA: uint16 = 0x0035
+	TLS_RSA_WITH_AES_128_CBC_SHA256: uint16 = 0x003c
+	TLS_RSA_WITH_AES_128_GCM_SHA256: uint16 = 0x009c
+	TLS_RSA_WITH_AES_256_GCM_SHA384: uint16 = 0x009d
+	TLS_ECDHE_ECDSA_WITH_RC4_128_SHA: uint16 = 0xc007
+	TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA: uint16 = 0xc009
+	TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA: uint16 = 0xc00a
+	TLS_ECDHE_RSA_WITH_RC4_128_SHA: uint16 = 0xc011
+	TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA: uint16 = 0xc012
+	TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA: uint16 = 0xc013
+	TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA: uint16 = 0xc014
+	TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256: uint16 = 0xc023
+	TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256: uint16 = 0xc027
+	TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256: uint16 = 0xc02f
+	TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256: uint16 = 0xc02b
+	TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384: uint16 = 0xc030
+	TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384: uint16 = 0xc02c
+	TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256: uint16 = 0xcca8
+	TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256: uint16 = 0xcca9
 
 	// TLS 1.3 cipher suites.
-	TLS_AES_128_GCM_SHA256       uint16 = 0x1301
-	TLS_AES_256_GCM_SHA384       uint16 = 0x1302
-	TLS_CHACHA20_POLY1305_SHA256 uint16 = 0x1303
+	TLS_AES_128_GCM_SHA256: uint16 = 0x1301
+	TLS_AES_256_GCM_SHA384: uint16 = 0x1302
+	TLS_CHACHA20_POLY1305_SHA256: uint16 = 0x1303
 
 	// TLS_FALLBACK_SCSV isn't a standard cipher suite but an indicator
 	// that the client is doing version fallback. See RFC 7507.
-	TLS_FALLBACK_SCSV uint16 = 0x5600
+	TLS_FALLBACK_SCSV: uint16 = 0x5600
 
 	// Legacy names for the corresponding cipher suites with the correct _SHA256
 	// suffix, retained for backward compatibility.
 	TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305   = TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
 	TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305 = TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
 )
+
+export TLS_RSA_WITH_RC4_128_SHA
+
+export TLS_RSA_WITH_3DES_EDE_CBC_SHA
+
+export TLS_RSA_WITH_AES_128_CBC_SHA
+
+export TLS_RSA_WITH_AES_256_CBC_SHA
+
+export TLS_RSA_WITH_AES_128_CBC_SHA256
+
+export TLS_RSA_WITH_AES_128_GCM_SHA256
+
+export TLS_RSA_WITH_AES_256_GCM_SHA384
+
+export TLS_ECDHE_ECDSA_WITH_RC4_128_SHA
+
+export TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA
+
+export TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA
+
+export TLS_ECDHE_RSA_WITH_RC4_128_SHA
+
+export TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA
+
+export TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA
+
+export TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA
+
+export TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256
+
+export TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256
+
+export TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+
+export TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+
+export TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+
+export TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+
+export TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+
+export TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+
+export TLS_AES_128_GCM_SHA256
+
+export TLS_AES_256_GCM_SHA384
+
+export TLS_CHACHA20_POLY1305_SHA256
+
+export TLS_FALLBACK_SCSV
+
+export TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305
+
+export TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305

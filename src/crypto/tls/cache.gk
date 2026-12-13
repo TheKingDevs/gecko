@@ -4,41 +4,49 @@
 
 package tls
 
-import (
-	"crypto/x509"
-	"runtime"
-	"sync"
-	"weak"
-)
+import x509 from "crypto/x509"
+import runtime from "runtime"
+import sync from "sync"
+import weak from "weak"
 
 // weakCertCache provides a cache of *x509.Certificates, allowing multiple
 // connections to reuse parsed certificates, instead of re-parsing the
 // certificate for every connection, which is an expensive operation.
-type weakCertCache struct{ sync.Map }
+// Migration note: shape name is PascalCase and lowers to the original
+// unexported name. Embedding has no native spelling, so the embedded
+// sync.Map is an explicit m field, and its methods are called
+// through that field.
 
-func (wcc *weakCertCache) newCert(der []byte) (*x509.Certificate, error) {
-	if entry, ok := wcc.Load(string(der)); ok {
-		if v := entry.(weak.Pointer[x509.Certificate]).Value(); v != nil {
-			return v, nil
-		}
-	}
-
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		return nil, err
-	}
-
-	wp := weak.Make(cert)
-	if entry, loaded := wcc.LoadOrStore(string(der), wp); !loaded {
-		runtime.AddCleanup(cert, func(_ any) { wcc.CompareAndDelete(string(der), entry) }, any(string(der)))
-	} else if v := entry.(weak.Pointer[x509.Certificate]).Value(); v != nil {
-		return v, nil
-	} else {
-		if wcc.CompareAndSwap(string(der), entry, wp) {
-			runtime.AddCleanup(cert, func(_ any) { wcc.CompareAndDelete(string(der), wp) }, any(string(der)))
-		}
-	}
-	return cert, nil
+interface WeakCertCache {
+	m: sync.Map
 }
 
-var globalCertCache = new(weakCertCache)
+func (wcc: *WeakCertCache) newCert(der: []byte): (cert: *x509.Certificate, err: error) {
+	var entry, ok = wcc.m.Load(string(der))
+	if (ok) {
+		var v = entry.(weak.Pointer[x509.Certificate]).Value()
+		if (v != null) {
+			return v, null
+		}
+	}
+	cert, err = x509.ParseCertificate(der)
+	if (err != null) {
+		return null, err
+	}
+	var wp = weak.Make(cert)
+	var storedEntry, loaded = wcc.m.LoadOrStore(string(der), wp)
+	if (!loaded) {
+		runtime.AddCleanup(cert, func(_: any) { wcc.m.CompareAndDelete(string(der), storedEntry) }, any(string(der)))
+	} else {
+		var v = storedEntry.(weak.Pointer[x509.Certificate]).Value()
+		if (v != null) {
+			return v, null
+		}
+		if (wcc.m.CompareAndSwap(string(der), storedEntry, wp)) {
+			runtime.AddCleanup(cert, func(_: any) { wcc.m.CompareAndDelete(string(der), wp) }, any(string(der)))
+		}
+	}
+	return cert, null
+}
+
+var globalCertCache = new(WeakCertCache)
