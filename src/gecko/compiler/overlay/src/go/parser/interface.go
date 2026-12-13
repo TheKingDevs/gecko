@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -130,7 +131,17 @@ func ParseFile(fset *token.FileSet, filename string, src any, mode Mode) (f *ast
 	p.init(file, text, mode)
 	f = p.parseFile()
 
-	if (strings.HasSuffix(filename, ".gk.go") || strings.HasSuffix(filename, ".gk")) && f != nil {
+	// Standard library packages declare their imports explicitly and sit
+	// below every helper package: injecting runtime imports there would
+	// create import cycles. Migrated std .gk files must not use native
+	// print/input/null-safety helpers.
+	inStd := false
+	if goroot := runtime.GOROOT(); goroot != "" {
+		if rel, err := filepath.Rel(filepath.Join(goroot, "src"), filename); err == nil && !strings.HasPrefix(rel, "..") {
+			inStd = true
+		}
+	}
+	if !inStd && (strings.HasSuffix(filename, ".gk.go") || strings.HasSuffix(filename, ".gk")) && f != nil {
 		// The patched compiler injects fmt for native print/println/template
 		// lowering and bufio/os/reflect/strings for the runtime helpers
 		// (input, null safety). Tell cmd/go about them so importcfg

@@ -39,6 +39,7 @@ chmod -R u+w "$goroot"
 rm -rf "$goroot/doc" "$goroot/misc" "$goroot/test" "$goroot/api"
 bash "$root/src/gecko/compiler/scripts/apply-overlay.sh" "$goroot" >/dev/null
 
+
 # Rebuild the patched compiler frontend and module driver for the host.
 (
 	cd "$goroot/src/cmd/compile"
@@ -56,6 +57,20 @@ mkdir -p "$goroot/pkg/tool/$host_triplet"
 cp "$libexec/compile" "$goroot/pkg/tool/$host_triplet/compile"
 chmod +x "$goroot/pkg/tool/$host_triplet/compile" "$goroot/bin/driver"
 rm -f "$libexec/compile"
+
+# Materialize (after building compile/driver with the stock tree:
+# the bootstrap compiler cannot read .gk-only std packages yet).
+# Materialize standard packages migrated to native Gecko syntax: their
+# .gk sources from src/<package> replace the stock .go sources, so the
+# shipped stdlib is progressively written in Gecko itself.
+while IFS= read -r pkg; do
+	case "$pkg" in ''|'#'*) continue ;; esac
+	rm -f "$goroot/src/$pkg"/*.go
+	for src_file in "$root/src/$pkg"/*.gk; do
+		case "$src_file" in *_test.gk) continue ;; esac
+		cp "$src_file" "$goroot/src/$pkg/"
+	done
+done < "$root/src/gecko/compiler/migrated-std.txt"
 
 # Prune everything a user build does not need. In particular, do not ship a
 # `go`/`gofmt` binary: Gecko is the only user-facing toolchain.
