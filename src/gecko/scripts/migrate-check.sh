@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|all]
+# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -1536,6 +1536,90 @@ check_base32() {
 	echo "migrate-check: base32 skipped-isolated (imports internal/byteorder)"
 }
 
+check_csv() {
+	local project="$work/csv"
+	mkdir -p "$project/lib"
+	cp "$root/src/encoding/csv/reader.gk" "$root/src/encoding/csv/writer.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import csv from "example.com/csv"
+import strings from "strings"
+import bytes from "bytes"
+import errors from "errors"
+import io from "io"
+
+func main() {
+	var r = csv.NewReader(strings.NewReader("a,b,c\n\"x,y\",\"q\"\"z\",w\n# comment\n1,2,3\n"))
+	r.Comment = '#'
+	var all, err = r.ReadAll()
+	println(len(all), err == null, all[1][0], all[1][1], all[2][2], r.InputOffset())
+	var r2 = csv.NewReader(strings.NewReader("  a , b\n\"multi\nline\",d\n"))
+	r2.TrimLeadingSpace = true
+	var rec, _ = r2.Read()
+	var line, col = r2.FieldPos(1)
+	println(rec[0], rec[1], line, col)
+	rec, _ = r2.Read()
+	println(rec[0], rec[1])
+	var r3 = csv.NewReader(strings.NewReader("a,b\nc\n"))
+	r3.Read()
+	var bad, e3 = r3.Read()
+	println(len(bad), errors.Is(e3, csv.ErrFieldCount), e3.Error())
+	var _, e4 = csv.NewReader(strings.NewReader("a\"b,c\n")).Read()
+	println(errors.Is(e4, csv.ErrBareQuote))
+	var _, e5 = csv.NewReader(strings.NewReader("\"ab\"x,c\n")).Read()
+	println(errors.Is(e5, csv.ErrQuote))
+	var r6 = csv.NewReader(strings.NewReader("a;b\r\nc;d\r\n"))
+	r6.Comma = ';'
+	var all6, _ = r6.ReadAll()
+	println(all6[0][0], all6[1][1], len(all6))
+	var _, e8 = csv.NewReader(strings.NewReader("")).Read()
+	println(e8 == io.EOF)
+	var buf: bytes.Buffer
+	var w = csv.NewWriter(&buf)
+	w.Write(["a", "b,c", "d\"e", " f", "", `\.`])
+	w.Write(["x", "y"])
+	w.Flush()
+	println(w.Error() == null)
+	print(buf.String())
+	var buf2: bytes.Buffer
+	var w2 = csv.NewWriter(&buf2)
+	w2.UseCRLF = true
+	w2.Comma = ';'
+	println(w2.WriteAll([["a;b", "c\nd"], ["e", "f"]]) == null)
+	print(buf2.String())
+	var pe = &csv.ParseError{StartLine: 1, Line: 2, Column: 3, Err: csv.ErrQuote}
+	println(pe.Error(), errors.Is(pe, csv.ErrQuote), csv.ErrTrailingComma.Error())
+}
+EOF
+	check_project csv '3 true x,y q"z 3 37
+a  b 1 7
+multi
+line d
+1 true record on line 2: wrong number of fields
+true
+true
+a d 2
+true
+true
+a,"b,c","d""e"," f",,"\."
+x,y
+true
+"a;b";"c
+d"
+e;f
+record on line 1; parse error on line 2, column 3: extraneous or missing " in quoted-field true extra delimiter at end of line'
+}
+
+check_crc32() {
+	# hash/crc32 imports internal/byteorder and internal/cpu, which only
+	# resolve inside the std tree, so the isolated project cannot
+	# build it; the package is reported as skipped here and must be
+	# proven by swapping the files into a copy of the distribution
+	# goroot (see migration notes).
+	echo "migrate-check: crc32 skipped-isolated (imports internal/byteorder, internal/cpu)"
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -1562,7 +1646,9 @@ bufio) check_bufio ;;
 stringslite) check_stringslite ;;
 base64) check_base64 ;;
 base32) check_base32 ;;
+csv) check_csv ;;
+crc32) check_crc32 ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32 ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32 ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|all]" >&2; exit 2 ;;
 esac
