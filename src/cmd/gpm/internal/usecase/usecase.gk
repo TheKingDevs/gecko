@@ -7,6 +7,7 @@ package usecase
 
 import errors from "errors"
 import fmt from "fmt"
+import net from "net"
 import url from "net/url"
 import os from "os"
 import exec from "os/exec"
@@ -1031,6 +1032,50 @@ func searchLocal(configPath: string, cfg: *domain.Config, query: string): []doma
 	return results
 }
 
+/* verifyDependency rehashes the installed package and compares it with
+ * the lockfile. Registry packages (no dep.Path) are hashed with the Go
+ * module dirhash over the cache copy: previously they were reported as
+ * "recorded" without ever looking at the files, so a tampered cache passed
+ * verification. dep.Path must stay inside the managed cache. */
+
+func verifyDependency(cache: string, name: string, dep: domain.Dependency): error {
+	if (dep.Sum == "") {
+		return fmt.Errorf("package %q has no checksum recorded; run 'gpm install' to refresh the lockfile", name)
+	}
+	if (dep.Path != "") {
+		var rel, err = filepath.Rel(cache, dep.Path)
+		if (err != null || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
+			return fmt.Errorf("package %q has an unsafe installed path in the lockfile", name)
+		}
+		if (_, err = os.Stat(dep.Path); errors.Is(err, os.ErrNotExist)) {
+			return fmt.Errorf("package %q is not installed; run 'gpm install'", name)
+		}
+		var sum: string
+		sum, err = store.HashDir(dep.Path)
+		if (err != null) {
+			return err
+		}
+		if (sum != dep.Sum) {
+			return fmt.Errorf("checksum mismatch for %s: got %s, want %s; run 'gpm install' to reinstall", name, sum, dep.Sum)
+		}
+		return null
+	}
+	var path: string = store.CachePath(cache, name, dep.Version)
+	var err: error
+	if (_, err = os.Stat(path); errors.Is(err, os.ErrNotExist)) {
+		return fmt.Errorf("package %q is not installed; run 'gpm install'", name)
+	}
+	var sum: string
+	sum, err = store.ModuleHashDir(path, name, dep.Version)
+	if (err != null) {
+		return err
+	}
+	if (sum != dep.Sum) {
+		return fmt.Errorf("checksum mismatch for %s: got %s, want %s; run 'gpm install' to reinstall", name, sum, dep.Sum)
+	}
+	return null
+}
+
 /**
  * Verifica checksums dos pacotes bloqueados (ou só os nomeados) e
  * mostra o relatório de vulnerabilidades; use `runAudit` para aplicar
@@ -1070,22 +1115,11 @@ func runVerify(args: []string): error {
 			return fmt.Errorf("package %q is not locked", rawName)
 		}
 		verifyReport.Start(name)
-		if (dep.Path == "") {
-			verifyReport.Recorded(name)
-		} else {
-			var err__gk3______: error
-			if (_, err__gk3______ = os.Stat(dep.Path); errors.Is(err__gk3______, os.ErrNotExist)) {
-				return fmt.Errorf("package %q is not installed; run 'gpm install'", name)
-			}
-			var sum, err__gk4____ = store.HashDir(dep.Path)
-			if (err__gk4____ != null) {
-				return err__gk4____
-			}
-			if (sum != dep.Sum) {
-				return fmt.Errorf("checksum mismatch for %s: got %s, want %s", name, sum, dep.Sum)
-			}
-			verifyReport.OK(name)
+		var verifyErr: error = verifyDependency(store.CacheRoot(configPath), name, dep)
+		if (verifyErr != null) {
+			return verifyErr
 		}
+		verifyReport.OK(name)
 		var target: domain.VulnerabilityTarget
 		var okTarget: bool
 		if (target, okTarget = vulnerabilityTarget(name, dep); okTarget) {
@@ -1095,7 +1129,9 @@ func runVerify(args: []string): error {
 	var vulns, auditErr = registry.FetchVulnerabilities(targets)
 	verifyReport.Finish(auditErr)
 	report.PrintAuditReport(vulns, len(targets), auditErr)
-	return auditErr
+	/* Checksums above are the verdict; an unreachable advisory service is
+	 * reported in the card, not turned into a verification failure. */
+	return null
 }
 
 /**
@@ -1163,6 +1199,33 @@ func auditVulnerabilities(targets: []domain.VulnerabilityTarget): error {
 	return err
 }
 
+/* compareVersions compares vX.Y.Z versions numerically. Lexicographic
+ * comparison ranked v1.9.0 above v1.10.0, so audit could pick an older
+ * "fix" and downgrade the package. */
+
+func compareVersions(a: string, b: string): int {
+	var pa: []string = strings.Split(strings.TrimPrefix(strings.Split(a, "-")[0], "v"), ".")
+	var pb: []string = strings.Split(strings.TrimPrefix(strings.Split(b, "-")[0], "v"), ".")
+	var i: int = 0
+	for (i = 0; i < 3; i = i + 1) {
+		var na: int = 0
+		var nb: int = 0
+		if (i < len(pa)) {
+			na, _ = strconv.Atoi(pa[i])
+		}
+		if (i < len(pb)) {
+			nb, _ = strconv.Atoi(pb[i])
+		}
+		if (na != nb) {
+			if (na > nb) {
+				return 1
+			}
+			return -1
+		}
+	}
+	return 0
+}
+
 /** pickAuditFix - pick audit fix. */
 func pickAuditFix(vulns: []domain.Vulnerability): string {
 	var fix = ""
@@ -1171,7 +1234,7 @@ func pickAuditFix(vulns: []domain.Vulnerability): string {
 		if (vuln.FixVersion == "") {
 			return ""
 		}
-		if (fix == "" || vuln.FixVersion > fix) {
+		if (fix == "" || compareVersions(vuln.FixVersion, fix) > 0) {
 			fix = vuln.FixVersion
 		}
 	}
@@ -1208,7 +1271,7 @@ func auditAndFixVulnerabilities(configPath: string, cfg: *domain.Config, lock: *
 	for (_, name__gk2 = range names) {
 		var fix = pickAuditFix(byPkg[name__gk2])
 		var dep, _, ok = domain.LockedDependencyInfo(lock, name__gk2)
-		if (ok && fix != "" && fix != dep.Version) {
+		if (ok && fix != "" && compareVersions(fix, dep.Version) > 0) {
 			fixCount++
 		}
 	}
@@ -1231,7 +1294,7 @@ func auditAndFixVulnerabilities(configPath: string, cfg: *domain.Config, lock: *
 			unresolved = append(unresolved, name+"@"+dep.Version+" (no fix available)")
 			continue
 		}
-		if (fix == dep.Version) {
+		if (compareVersions(fix, dep.Version) <= 0) {
 			continue
 		}
 		progress.Start(name, dep.Version, fix)
@@ -1471,7 +1534,7 @@ func removeGlobalPath(cache: string, path: string): error {
 		return null
 	}
 	var rel, err = filepath.Rel(cache, path)
-	if (err != null || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
+	if (err != null || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
 		return null
 	}
 	return os.RemoveAll(path)
@@ -1598,22 +1661,15 @@ func verifyGlobalDependencies(names: []string): error {
 			return fmt.Errorf("package %q is not installed globally", raw)
 		}
 		verifyReport.Start(name)
-		if (dep.Path == "") {
-			verifyReport.Recorded(name)
-		} else {
-			var err__gk2___________________: error
-			if (_, err__gk2___________________ = os.Stat(dep.Path); errors.Is(err__gk2___________________, os.ErrNotExist)) {
-				return fmt.Errorf("package %q is not installed globally; run 'gpm install -g %s'", name, name)
-			}
-			var sum, err__gk3__________ = store.HashDir(dep.Path)
-			if (err__gk3__________ != null) {
-				return err__gk3__________
-			}
-			if (sum != dep.Sum) {
-				return fmt.Errorf("checksum mismatch for %s: got %s, want %s", name, sum, dep.Sum)
-			}
-			verifyReport.OK(name)
+		var globalCache, cacheErr = store.GlobalCacheRoot()
+		if (cacheErr != null) {
+			return cacheErr
 		}
+		var verifyErr: error = verifyDependency(globalCache, name, dep)
+		if (verifyErr != null) {
+			return verifyErr
+		}
+		verifyReport.OK(name)
 		var target: domain.VulnerabilityTarget
 		var okTarget: bool
 		if (target, okTarget = vulnerabilityTarget(name, dep); okTarget) {
@@ -1623,7 +1679,9 @@ func verifyGlobalDependencies(names: []string): error {
 	var vulns, auditErr = registry.FetchVulnerabilities(targets)
 	verifyReport.Finish(auditErr)
 	report.PrintAuditReport(vulns, len(targets), auditErr)
-	return auditErr
+	/* Checksums above are the verdict; an unreachable advisory service is
+	 * reported in the card, not turned into a verification failure. */
+	return null
 }
 
 /** auditGlobalDependencies - audit global dependencies. */
@@ -1696,6 +1754,9 @@ func resolvePackage(name: string, version: string, source: string): (_gkret0: do
 	if (err != null) {
 		return domain.Dependency{}, err
 	}
+	if (version != "latest" && info.Version != version) {
+		return domain.Dependency{}, fmt.Errorf("registry returned %s for %s, want %s", info.Version, name, version)
+	}
 	applyRegistryInfo(&dep, info)
 	if (dep.Sum == "" || dep.GoModSum == "") {
 		var sum, modSum = registry.FetchModuleSums(name, dep.Version)
@@ -1705,6 +1766,11 @@ func resolvePackage(name: string, version: string, source: string): (_gkret0: do
 		if (dep.GoModSum == "") {
 			dep.GoModSum = modSum
 		}
+	}
+	if (dep.Sum == "" || dep.GoModSum == "") {
+		/* A lockfile without checksums can never be verified; fail the
+		 * resolution instead of recording an unverifiable package. */
+		return domain.Dependency{}, fmt.Errorf("could not obtain checksums for %s@%s from the checksum database", name, dep.Version)
 	}
 	return dep, null
 }
@@ -1717,9 +1783,9 @@ func applyRegistryInfo(dep: *domain.Dependency, info: domain.RegistryInfo) {
 	dep.Description = info.Description
 	dep.Versions = info.Versions
 	dep.Time = info.Time
-	if (info.Source != "") {
-		dep.Source = info.Source
-	}
+	/* info.Source is deliberately ignored: registry metadata must not be
+	 * able to redirect an install to an arbitrary git/http/local source
+	 * that bypasses checksum verification. */
 }
 
 /* installDependency installs every kind of dependency. Registry packages keep
@@ -1742,12 +1808,17 @@ func installRegistryPackage(cache: string, name: string, dep: *domain.Dependency
 	if (version == "" || version == "latest" || version == "local" || version == "v0.0.0") {
 		return null
 	}
+	if (dep.Sum == "") {
+		return fmt.Errorf("package %q has no checksum recorded; refusing to install unverified", name)
+	}
 	var destination = store.CachePath(cache, name, version)
 	var info: os.FileInfo
 	var err: error
 	if (info, err = os.Stat(destination); err == null && info.IsDir()) {
-		var entries, readErr = os.ReadDir(destination)
-		if (readErr == null && len(entries) > 0) {
+		/* Cache hit only counts when the content still matches the
+		 * lockfile checksum; a tampered cache is re-downloaded. */
+		var cachedSum, hashErr = store.ModuleHashDir(destination, name, version)
+		if (hashErr == null && cachedSum == dep.Sum) {
 			return null
 		}
 	}
@@ -1765,6 +1836,13 @@ func installRegistryPackage(cache: string, name: string, dep: *domain.Dependency
 	if (err__gk4_______ = store.DownloadModuleZip(archive, stage); err__gk4_______ != null) {
 		return fmt.Errorf("download %s: %w", archive, err__gk4_______)
 	}
+	var downloadedSum, hashErr = store.ModuleHashDir(stage, name, version)
+	if (hashErr != null) {
+		return hashErr
+	}
+	if (downloadedSum != dep.Sum) {
+		return fmt.Errorf("checksum mismatch for %s@%s: got %s, want %s", name, version, downloadedSum, dep.Sum)
+	}
 	var err__gk5____: error
 	if (err__gk5____ = os.Chmod(stage, 0o755); err__gk5____ != null) {
 		return err__gk5____
@@ -1774,6 +1852,26 @@ func installRegistryPackage(cache: string, name: string, dep: *domain.Dependency
 		return err__gk6__
 	}
 	return os.Rename(stage, destination)
+}
+
+/* isPrivateHostURL reports whether a package source URL points at a
+ * loopback, private or link-local literal host (SSRF guard for sources
+ * coming from a cloned project's manifest/lockfile). */
+
+func isPrivateHostURL(raw: string): bool {
+	var parsed, err = url.Parse(raw)
+	if (err != null) {
+		return true
+	}
+	var host: string = parsed.Hostname()
+	if (host == "localhost" || strings.HasSuffix(host, ".local")) {
+		return true
+	}
+	var ip: net.IP = net.ParseIP(host)
+	if (ip == null) {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
 }
 
 /** installPackage - install package. */
@@ -1803,11 +1901,21 @@ func installPackage(cache: string, name: string, dep: *domain.Dependency): error
 		}
 	} else if (strings.HasPrefix(source, "git+")) {
 		var gitURL = strings.TrimPrefix(source, "git+")
+		/* A URL starting with "-" would be parsed as a git option
+		 * (--upload-pack=<cmd> is command execution), and only known
+		 * transports are allowed. */
+		var gitOK: bool = strings.HasPrefix(gitURL, "https://") || strings.HasPrefix(gitURL, "ssh://") || strings.HasPrefix(gitURL, "git@")
+		if (!gitOK || strings.HasPrefix(gitURL, "-")) {
+			return fmt.Errorf("unsupported git source %q: use git+https://, git+ssh:// or git+git@", source)
+		}
+		if (dep.Version != "" && strings.HasPrefix(dep.Version, "-")) {
+			return fmt.Errorf("invalid version %q", dep.Version)
+		}
 		var args = []string{"clone", "--depth", "1"}
 		if (dep.Version != "" && dep.Version != "latest" && dep.Version != "local" && dep.Version != "v0.0.0") {
 			args = append(args, "--branch", dep.Version)
 		}
-		args = append(args, gitURL, stage)
+		args = append(args, "--", gitURL, stage)
 		var cmd = exec.Command("git", args...)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
@@ -1816,6 +1924,9 @@ func installPackage(cache: string, name: string, dep: *domain.Dependency): error
 			return err__gk5_____
 		}
 	} else if (strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://")) {
+		if (isPrivateHostURL(source)) {
+			return fmt.Errorf("refusing package source on a private or loopback host: %q", source)
+		}
 		var err__gk6___: error
 		if (err__gk6___ = store.DownloadArchive(source, stage); err__gk6___ != null) {
 			return err__gk6___
@@ -1839,6 +1950,17 @@ func installPackage(cache: string, name: string, dep: *domain.Dependency): error
 	var sum, err__gk9_ = store.HashDir(stage)
 	if (err__gk9_ != null) {
 		return err__gk9_
+	}
+	/* Remote sources are pinned by the recorded checksum: re-downloading
+	 * must not silently re-trust whatever the upstream serves today.
+	 * Local directories are exempt; they are the developer's own tree and
+	 * legitimately change between installs. */
+	var isLocalDir: bool = false
+	if (info, err__gk3____________ = os.Stat(source); err__gk3____________ == null && info.IsDir()) {
+		isLocalDir = true
+	}
+	if (!isLocalDir && dep.Sum != "" && dep.Sum != sum) {
+		return fmt.Errorf("checksum mismatch for %s: got %s, want %s (upstream changed?)", name, sum, dep.Sum)
 	}
 	var err__gk10: error
 	if (err__gk10 = os.Chmod(stage, 0o755); err__gk10 != null) {

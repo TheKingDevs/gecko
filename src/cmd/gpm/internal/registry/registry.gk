@@ -51,11 +51,30 @@ func registryClient(): *http.Client {
  * @param { string } module - caminho do módulo como fornecido.
 */
 func EscapeModule(module: string): string {
+	/* Go module proxy escaping: uppercase letters become "!" + lowercase
+	 * (github.com/Azure/... is fetched as github.com/!azure/...). Without
+	 * it those modules 404 or, worse, resolve to a different module.
+	 * "." and ".." segments are neutralized so a crafted name cannot
+	 * traverse the proxy/sumdb path. */
 	var parts: []string = strings.Split(module, "/")
 	var i: int
 	var part: string
 	for (i, part = range parts) {
-		parts[i] = url.PathEscape(part)
+		if (part == "." || part == ".." || part == "") {
+			part = "_"
+		}
+		var escaped: strings.Builder
+		var j: int = 0
+		for (j = 0; j < len(part); j = j + 1) {
+			var c: byte = part[j]
+			if (c >= 'A' && c <= 'Z') {
+				escaped.WriteByte('!')
+				escaped.WriteByte(c + 32)
+			} else {
+				escaped.WriteByte(c)
+			}
+		}
+		parts[i] = url.PathEscape(escaped.String())
 	}
 	return strings.Join(parts, "/")
 }
@@ -84,7 +103,7 @@ func FetchRegistry(module: string, version: string): (_gkret0: domain.RegistryIn
 		return domain.RegistryInfo{}, fmt.Errorf("registry returned %s", response.Status)
 	}
 	var info: domain.RegistryInfo
-	if (err = json.NewDecoder(response.Body).Decode(&info); err != null) {
+	if (err = json.NewDecoder(io.LimitReader(response.Body, 1048576)).Decode(&info); err != null) {
 		return domain.RegistryInfo{}, err
 	}
 	if (info.Version == "") {

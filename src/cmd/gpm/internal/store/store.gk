@@ -11,6 +11,8 @@ import bytes from "bytes"
 import gzip from "compress/gzip"
 import sha256 from "crypto/sha256"
 import base64 from "encoding/base64"
+import hex from "encoding/hex"
+import sort from "sort"
 import json from "encoding/json"
 import errors from "errors"
 import fmt from "fmt"
@@ -117,7 +119,15 @@ func CacheRoot(configPath: string): string {
 
 /** CacheKey - cache key. */
 func CacheKey(name: string): string {
-	return strings.NewReplacer("/", "_", "\\", "_", ":", "_", "@", "_").Replace(name)
+	/* The readable form is lossy ("a/b" vs "a_b" collide, and ".." would
+	 * escape the cache and be RemoveAll'ed by install), so suffix a hash
+	 * of the full name. Keys are always a single safe path segment. */
+	var key: string = strings.NewReplacer("/", "_", "\\", "_", ":", "_", "@", "_").Replace(name)
+	if (key == "" || key == "." || key == "..") {
+		key = "pkg"
+	}
+	var sum: [32]byte = sha256.Sum256([]byte(name))
+	return key + "-" + hex.EncodeToString(sum[:4])
 }
 
 /** CachePath - cache path. */
@@ -191,7 +201,12 @@ func DownloadModuleZip(archiveURL: string, destination: string): error {
 		return fmt.Errorf("download returned %s", response.Status)
 	}
 	var data: []byte
-	data, err = io.ReadAll(response.Body)
+	/* Cap the archive: an unbounded ReadAll lets a hostile or broken
+	 * registry exhaust memory/disk (zip bomb). */
+	data, err = io.ReadAll(io.LimitReader(response.Body, 536870912))
+	if (err == null && int64(len(data)) >= 536870912) {
+		return errors.New("module archive is too large")
+	}
 	if (err != null) {
 		return err
 	}
@@ -227,6 +242,10 @@ func DownloadModuleZip(archiveURL: string, destination: string): error {
 	var out: *os.File
 	var copyErr: error
 	var closeErr: error
+	if (len(reader.File) > 100000) {
+		return errors.New("module archive has too many files")
+	}
+	var totalWritten: int64 = 0
 	for (_, file = range reader.File) {
 		clean = filepath.Clean(file.Name)
 		if (clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean)) {
@@ -268,7 +287,12 @@ func DownloadModuleZip(archiveURL: string, destination: string): error {
 			source.Close()
 			return err
 		}
-		_, copyErr = io.Copy(out, source)
+		var written: int64
+		written, copyErr = io.Copy(out, io.LimitReader(source, 268435456))
+		totalWritten = totalWritten + written
+		if (copyErr == null && (written >= 268435456 || totalWritten > 1073741824)) {
+			copyErr = errors.New("module archive expands too large")
+		}
 		closeErr = out.Close()
 		source.Close()
 		if (copyErr != null) {
@@ -301,6 +325,8 @@ func DownloadArchive(archiveURL: string, destination: string): error {
 	}
 	defer gz.Close()
 	var reader: *tar.Reader = tar.NewReader(gz)
+	var totalWritten: int64 = 0
+	var fileCount: int = 0
 	for () {
 		var header: *tar.Header
 		header, err = reader.Next()
@@ -330,7 +356,13 @@ func DownloadArchive(archiveURL: string, destination: string): error {
 				return err
 			}
 		}
-		case tar.TypeReg: {
+		case tar.TypeReg, 0: {
+			/* 0 is tar.TypeRegA, the pre-POSIX regular-file marker;
+			 * ignoring it silently produced incomplete packages. */
+			fileCount++
+			if (fileCount > 100000 || header.Size > 268435456) {
+				return errors.New("package archive is too large")
+			}
 			if (err = os.MkdirAll(filepath.Dir(target), 0o755); err != null) {
 				return err
 			}
@@ -338,7 +370,13 @@ func DownloadArchive(archiveURL: string, destination: string): error {
 			if (err != null) {
 				return err
 			}
-			if (_, err = io.Copy(file, reader); err != null) {
+			var written: int64
+			written, err = io.Copy(file, io.LimitReader(reader, 268435456))
+			totalWritten = totalWritten + written
+			if (err == null && totalWritten > 1073741824) {
+				err = errors.New("package archive expands too large")
+			}
+			if (err != null) {
 				file.Close()
 				return err
 			}
@@ -351,31 +389,95 @@ func DownloadArchive(archiveURL: string, destination: string): error {
 
 /** HashDir - hash dir. */
 func HashDir(path: string): (_gkret0: string, _gkret1: error) {
+	/* Each entry is hashed as name + NUL + size + NUL + content. The
+	 * previous bare concatenation was ambiguous ({a:"bc"} and {a:"b",c:""}
+	 * collided) and ignored symlinks, so a tampered cache could keep the
+	 * same checksum. Non-regular entries are now an error. */
 	var hash = sha256.New()
 	var err: error
 	err = (filepath.WalkDir(path, func(p: string, entry: fs.DirEntry, err: error): error {
 		if (err != null) {
 			return err
 		}
-		if (entry.IsDir() || !entry.Type().IsRegular()) {
+		if (entry.IsDir()) {
 			return null
+		}
+		if (!entry.Type().IsRegular()) {
+			return fmt.Errorf("non-regular file in package: %s", p)
 		}
 		var rel: string
 		rel, err = filepath.Rel(path, p)
 		if (err != null) {
 			return err
 		}
-		hash.Write([]byte(filepath.ToSlash(rel)))
 		var data: []byte
 		data, err = os.ReadFile(p)
 		if (err != null) {
 			return err
 		}
+		hash.Write([]byte(filepath.ToSlash(rel)))
+		hash.Write([]byte{0})
+		hash.Write([]byte(fmt.Sprintf("%d", len(data))))
+		hash.Write([]byte{0})
 		hash.Write(data)
+		hash.Write([]byte{0})
 		return null
 	}))
 	if (err != null) {
 		return "", err
+	}
+	return "h1:" + base64.StdEncoding.EncodeToString(hash.Sum(null)), null
+}
+
+/* ModuleHashDir computes the Go module checksum (dirhash Hash1) of an
+ * extracted module cache directory: sha256 of sorted
+ * "<sha256(file)>  <module>@<version>/<rel>" lines, files only, as in the module zip. This is the value recorded as dep.Sum for registry packages, so
+ * install and verify can finally compare content against the lockfile. */
+
+func ModuleHashDir(path: string, module: string, version: string): (_gkret0: string, _gkret1: error) {
+	var prefix: string = module + "@" + version + "/"
+	var names: []string = []string{}
+	var contents: map[string][]byte = map[string][]byte{}
+	var err: error
+	err = (filepath.WalkDir(path, func(p: string, entry: fs.DirEntry, err: error): error {
+		if (err != null) {
+			return err
+		}
+		var rel: string
+		rel, err = filepath.Rel(path, p)
+		if (err != null) {
+			return err
+		}
+		if (rel == ".") {
+			return null
+		}
+		var name: string = prefix + filepath.ToSlash(rel)
+		if (entry.IsDir()) {
+			/* Module zips contain only file entries, so directories are
+			 * not part of the checksum. */
+			return null
+		}
+		if (!entry.Type().IsRegular()) {
+			return fmt.Errorf("non-regular file in package: %s", p)
+		}
+		var data: []byte
+		data, err = os.ReadFile(p)
+		if (err != null) {
+			return err
+		}
+		names = append(names, name)
+		contents[name] = data
+		return null
+	}))
+	if (err != null) {
+		return "", err
+	}
+	sort.Strings(names)
+	var hash = sha256.New()
+	var name: string
+	for (_, name = range names) {
+		var fileHash: [32]byte = sha256.Sum256(contents[name])
+		hash.Write([]byte(hex.EncodeToString(fileHash[:]) + "  " + name + "\n"))
 	}
 	return "h1:" + base64.StdEncoding.EncodeToString(hash.Sum(null)), null
 }
@@ -444,6 +546,7 @@ export HashBytes
 export HashDir
 
 export HashFile
+export ModuleHashDir
 
 export LoadGlobalLock
 

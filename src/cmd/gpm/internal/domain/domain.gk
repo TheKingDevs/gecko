@@ -747,7 +747,34 @@ func WriteJSON(path: string, value: any): error {
 		return err
 	}
 	data = append(data, '\n')
-	return os.WriteFile(path, data, 0o644)
+	/* Refuse to write through a symlink (a cloned repo could point
+	 * gecko.json at ~/.bashrc) and write atomically via temp + rename so
+	 * a crash cannot leave a truncated manifest/lockfile. */
+	var info: os.FileInfo
+	info, err = os.Lstat(path)
+	if (err == null && info.Mode()&os.ModeSymlink != 0) {
+		return fmt.Errorf("refusing to write through symlink %s", path)
+	}
+	var tmp: *os.File
+	tmp, err = os.CreateTemp(filepath.Dir(path), ".gecko-json-")
+	if (err != null) {
+		return err
+	}
+	var tmpName: string = tmp.Name()
+	if (_, err = tmp.Write(data); err != null) {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if (err = tmp.Close(); err != null) {
+		os.Remove(tmpName)
+		return err
+	}
+	if (err = os.Rename(tmpName, path); err != null) {
+		os.Remove(tmpName)
+		return err
+	}
+	return null
 }
 
 export AllLockedNames
