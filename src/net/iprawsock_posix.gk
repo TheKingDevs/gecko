@@ -6,154 +6,188 @@
 
 package net
 
-import (
-	"context"
-	"syscall"
-)
+import context from "context"
+import syscall from "syscall"
 
-func sockaddrToIP(sa syscall.Sockaddr) Addr {
-	switch sa := sa.(type) {
-	case *syscall.SockaddrInet4:
-		return &IPAddr{IP: sa.Addr[0:]}
-	case *syscall.SockaddrInet6:
-		return &IPAddr{IP: sa.Addr[0:], Zone: zoneCache.name(int(sa.ZoneId))}
+func sockaddrToIP(sa: syscall.Sockaddr): Addr {
+	// Migration note: the original type switch is spelled out as
+	// type assertions, as Gecko has no type switch spelling.
+	var sa4: *syscall.SockaddrInet4
+	var ok: boolean
+	sa4, ok = sa.(*syscall.SockaddrInet4)
+	if (ok) {
+		return &IPAddr{IP: sa4.Addr[0:]}
 	}
-	return nil
+	var sa6: *syscall.SockaddrInet6
+	sa6, ok = sa.(*syscall.SockaddrInet6)
+	if (ok) {
+		return &IPAddr{IP: sa6.Addr[0:], Zone: zoneCache.name(int(sa6.ZoneId))}
+	}
+	return null
 }
 
-func (a *IPAddr) family() int {
-	if a == nil || len(a.IP) <= IPv4len {
+func (a: *IPAddr) family(): int {
+	if (a == null || len(a.IP) <= IPv4len) {
 		return syscall.AF_INET
 	}
-	if a.IP.To4() != nil {
+	if (a.IP.To4() != null) {
 		return syscall.AF_INET
 	}
 	return syscall.AF_INET6
 }
 
-func (a *IPAddr) sockaddr(family int) (syscall.Sockaddr, error) {
-	if a == nil {
-		return nil, nil
+func (a: *IPAddr) sockaddr(family: int): (sa: syscall.Sockaddr, err: error) {
+	if (a == null) {
+		return null, null
 	}
 	return ipToSockaddr(family, a.IP, 0, a.Zone)
 }
 
-func (a *IPAddr) toLocal(net string) sockaddr {
-	return &IPAddr{loopbackIP(net), a.Zone}
+func (a: *IPAddr) toLocal(net: string): sockaddr {
+	return &IPAddr{IP: loopbackIP(net), Zone: a.Zone}
 }
 
-func (c *IPConn) readFrom(b []byte) (int, *IPAddr, error) {
+func (c: *IPConn) readFrom(b: []byte): (n: int, out: *IPAddr, err: error) {
 	// TODO(cw,rsc): consider using readv if we know the family
 	// type to avoid the header trim/copy
-	var addr *IPAddr
-	n, sa, err := c.fd.readFrom(b)
-	switch sa := sa.(type) {
-	case *syscall.SockaddrInet4:
-		addr = &IPAddr{IP: sa.Addr[0:]}
+	var addr: *IPAddr
+	var sa: syscall.Sockaddr
+	n, sa, err = c.fd.readFrom(b)
+	// Migration note: the original type switch is spelled out as
+	// type assertions, as Gecko has no type switch spelling.
+	var sa4: *syscall.SockaddrInet4
+	var ok: boolean
+	sa4, ok = sa.(*syscall.SockaddrInet4)
+	if (ok) {
+		addr = &IPAddr{IP: sa4.Addr[0:]}
 		n = stripIPv4Header(n, b)
-	case *syscall.SockaddrInet6:
-		addr = &IPAddr{IP: sa.Addr[0:], Zone: zoneCache.name(int(sa.ZoneId))}
+	} else {
+		var sa6: *syscall.SockaddrInet6
+		sa6, ok = sa.(*syscall.SockaddrInet6)
+		if (ok) {
+			addr = &IPAddr{IP: sa6.Addr[0:], Zone: zoneCache.name(int(sa6.ZoneId))}
+		}
 	}
 	return n, addr, err
 }
 
-func stripIPv4Header(n int, b []byte) int {
-	if len(b) < 20 {
+func stripIPv4Header(n: int, b: []byte): int {
+	if (len(b) < 20) {
 		return n
 	}
-	l := int(b[0]&0x0f) << 2
-	if 20 > l || l > len(b) {
+	var l = int(b[0]&0x0f) << 2
+	if (20 > l || l > len(b)) {
 		return n
 	}
-	if b[0]>>4 != 4 {
+	if (b[0]>>4 != 4) {
 		return n
 	}
 	copy(b, b[l:])
 	return n - l
 }
 
-func (c *IPConn) readMsg(b, oob []byte) (n, oobn, flags int, addr *IPAddr, err error) {
-	var sa syscall.Sockaddr
+func (c: *IPConn) readMsg(b: []byte, oob: []byte): (n: int, oobn: int, flags: int, addr: *IPAddr, err: error) {
+	var sa: syscall.Sockaddr
 	n, oobn, flags, sa, err = c.fd.readMsg(b, oob, 0)
-	switch sa := sa.(type) {
-	case *syscall.SockaddrInet4:
-		addr = &IPAddr{IP: sa.Addr[0:]}
-	case *syscall.SockaddrInet6:
-		addr = &IPAddr{IP: sa.Addr[0:], Zone: zoneCache.name(int(sa.ZoneId))}
+	// Migration note: the original type switch is spelled out as
+	// type assertions, as Gecko has no type switch spelling.
+	var sa4: *syscall.SockaddrInet4
+	var ok: boolean
+	sa4, ok = sa.(*syscall.SockaddrInet4)
+	if (ok) {
+		addr = &IPAddr{IP: sa4.Addr[0:]}
+	} else {
+		var sa6: *syscall.SockaddrInet6
+		sa6, ok = sa.(*syscall.SockaddrInet6)
+		if (ok) {
+			addr = &IPAddr{IP: sa6.Addr[0:], Zone: zoneCache.name(int(sa6.ZoneId))}
+		}
 	}
 	return
 }
 
-func (c *IPConn) writeTo(b []byte, addr *IPAddr) (int, error) {
-	if c.fd.isConnected {
+func (c: *IPConn) writeTo(b: []byte, addr: *IPAddr): (n: int, err: error) {
+	if (c.fd.isConnected) {
 		return 0, ErrWriteToConnected
 	}
-	if addr == nil {
+	if (addr == null) {
 		return 0, errMissingAddress
 	}
-	sa, err := addr.sockaddr(c.fd.family)
-	if err != nil {
+	var sa: syscall.Sockaddr
+	sa, err = addr.sockaddr(c.fd.family)
+	if (err != null) {
 		return 0, err
 	}
 	return c.fd.writeTo(b, sa)
 }
 
-func (c *IPConn) writeMsg(b, oob []byte, addr *IPAddr) (n, oobn int, err error) {
-	if c.fd.isConnected {
+func (c: *IPConn) writeMsg(b: []byte, oob: []byte, addr: *IPAddr): (n: int, oobn: int, err: error) {
+	if (c.fd.isConnected) {
 		return 0, 0, ErrWriteToConnected
 	}
-	if addr == nil {
+	if (addr == null) {
 		return 0, 0, errMissingAddress
 	}
-	sa, err := addr.sockaddr(c.fd.family)
-	if err != nil {
+	var sa: syscall.Sockaddr
+	sa, err = addr.sockaddr(c.fd.family)
+	if (err != null) {
 		return 0, 0, err
 	}
 	return c.fd.writeMsg(b, oob, sa)
 }
 
-func (sd *sysDialer) dialIP(ctx context.Context, laddr, raddr *IPAddr) (*IPConn, error) {
-	network, proto, err := parseNetwork(ctx, sd.network, true)
-	if err != nil {
-		return nil, err
+func (sd: *SysDialer) dialIP(ctx: context.Context, laddr: *IPAddr, raddr: *IPAddr): (out: *IPConn, err: error) {
+	var network: string
+	var proto: int
+	network, proto, err = parseNetwork(ctx, sd.network, true)
+	if (err != null) {
+		return null, err
 	}
-	switch network {
-	case "ip", "ip4", "ip6":
-	default:
-		return nil, UnknownNetworkError(sd.network)
+	switch (network) {
+	case "ip", "ip4", "ip6": {
 	}
-	ctrlCtxFn := sd.Dialer.ControlContext
-	if ctrlCtxFn == nil && sd.Dialer.Control != nil {
-		ctrlCtxFn = func(ctx context.Context, network, address string, c syscall.RawConn) error {
+	default: {
+		return null, UnknownNetworkError(sd.network)
+	}
+	}
+	var ctrlCtxFn = sd.Dialer.ControlContext
+	if (ctrlCtxFn == null && sd.Dialer.Control != null) {
+		ctrlCtxFn = func(ctx: context.Context, network: string, address: string, c: syscall.RawConn): error {
 			return sd.Dialer.Control(network, address, c)
 		}
 	}
-	fd, err := internetSocket(ctx, network, laddr, raddr, syscall.SOCK_RAW, proto, "dial", ctrlCtxFn)
-	if err != nil {
-		return nil, err
+	var fd: *NetFD
+	fd, err = internetSocket(ctx, network, laddr, raddr, syscall.SOCK_RAW, proto, "dial", ctrlCtxFn)
+	if (err != null) {
+		return null, err
 	}
-	return newIPConn(fd), nil
+	return newIPConn(fd), null
 }
 
-func (sl *sysListener) listenIP(ctx context.Context, laddr *IPAddr) (*IPConn, error) {
-	network, proto, err := parseNetwork(ctx, sl.network, true)
-	if err != nil {
-		return nil, err
+func (sl: *SysListener) listenIP(ctx: context.Context, laddr: *IPAddr): (out: *IPConn, err: error) {
+	var network: string
+	var proto: int
+	network, proto, err = parseNetwork(ctx, sl.network, true)
+	if (err != null) {
+		return null, err
 	}
-	switch network {
-	case "ip", "ip4", "ip6":
-	default:
-		return nil, UnknownNetworkError(sl.network)
+	switch (network) {
+	case "ip", "ip4", "ip6": {
 	}
-	var ctrlCtxFn func(ctx context.Context, network, address string, c syscall.RawConn) error
-	if sl.ListenConfig.Control != nil {
-		ctrlCtxFn = func(ctx context.Context, network, address string, c syscall.RawConn) error {
+	default: {
+		return null, UnknownNetworkError(sl.network)
+	}
+	}
+	var ctrlCtxFn: func(ctx: context.Context, network: string, address: string, c: syscall.RawConn): error
+	if (sl.ListenConfig.Control != null) {
+		ctrlCtxFn = func(ctx: context.Context, network: string, address: string, c: syscall.RawConn): error {
 			return sl.ListenConfig.Control(network, address, c)
 		}
 	}
-	fd, err := internetSocket(ctx, network, laddr, nil, syscall.SOCK_RAW, proto, "listen", ctrlCtxFn)
-	if err != nil {
-		return nil, err
+	var fd: *NetFD
+	fd, err = internetSocket(ctx, network, laddr, null, syscall.SOCK_RAW, proto, "listen", ctrlCtxFn)
+	if (err != null) {
+		return null, err
 	}
-	return newIPConn(fd), nil
+	return newIPConn(fd), null
 }

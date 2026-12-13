@@ -4,19 +4,17 @@
 
 package net
 
-import (
-	"context"
-	"errors"
-	"internal/poll"
-	"internal/syscall/unix"
-	"sync"
-	"syscall"
-)
+import context from "context"
+import errors from "errors"
+import poll from "internal/poll"
+import unix from "internal/syscall/unix"
+import sync from "sync"
+import syscall from "syscall"
 
 var (
-	mptcpOnce      sync.Once
-	mptcpAvailable bool
-	hasSOLMPTCP    bool // only valid if mptcpAvailable is true
+	mptcpOnce: sync.Once
+	mptcpAvailable: boolean
+	hasSOLMPTCP: boolean // only valid if mptcpAvailable is true
 )
 
 // These constants aren't in the syscall package, which is frozen
@@ -26,44 +24,53 @@ const (
 	_MPTCP_INFO    = 0x1
 )
 
-func supportsMultipathTCP() bool {
+func supportsMultipathTCP(): boolean {
 	mptcpOnce.Do(initMPTCPavailable)
 	return mptcpAvailable
 }
 
 // Check that MPTCP is supported by attempting to create an MPTCP socket and by
 // looking at the returned error if any.
+
 func initMPTCPavailable() {
-	family := syscall.AF_INET
-	if !supportsIPv4() {
+	var family = syscall.AF_INET
+	if (supportsIPv4() == false) {
 		family = syscall.AF_INET6
 	}
-	s, err := sysSocket(family, syscall.SOCK_STREAM, _IPPROTO_MPTCP)
-
-	switch {
-	case errors.Is(err, syscall.EPROTONOSUPPORT): // Not supported: >= v5.6
+	var s, err = sysSocket(family, syscall.SOCK_STREAM, _IPPROTO_MPTCP)
+	switch () {
+	case errors.Is(err, syscall.EPROTONOSUPPORT): {
+		// Not supported: >= v5.6
 		return
-	case errors.Is(err, syscall.EINVAL): // Not supported: < v5.6
+	}
+	case errors.Is(err, syscall.EINVAL): {
+		// Not supported: < v5.6
 		return
-	case err == nil: // Supported and no error
+	}
+	case err == null: {
+		// Supported and no error
 		poll.CloseFunc(s)
-		fallthrough
-	default:
+		// Migration note: the original fallthrough into the
+		// default case is spelled out here, as Gecko has no
+		// fallthrough spelling.
+		mptcpAvailable = true
+	}
+	default: {
 		// another error: MPTCP was not available but it might be later
 		mptcpAvailable = true
 	}
-
+	}
 	// SOL_MPTCP only supported from kernel 5.16.
 	hasSOLMPTCP = unix.KernelVersionGE(5, 16)
 }
 
-func (sd *sysDialer) dialMPTCP(ctx context.Context, laddr, raddr *TCPAddr) (*TCPConn, error) {
-	if supportsMultipathTCP() {
-		if conn, err := sd.doDialTCPProto(ctx, laddr, raddr, _IPPROTO_MPTCP); err == nil {
-			return conn, nil
+func (sd: *SysDialer) dialMPTCP(ctx: context.Context, laddr: *TCPAddr, raddr: *TCPAddr): (out: *TCPConn, err: error) {
+	if (supportsMultipathTCP()) {
+		var conn, err = sd.doDialTCPProto(ctx, laddr, raddr, _IPPROTO_MPTCP)
+		if (err == null) {
+			return conn, null
 		}
 	}
-
 	// Fallback to dialTCP if Multipath TCP isn't supported on this operating
 	// system. But also fallback in case of any error with MPTCP.
 	//
@@ -73,13 +80,13 @@ func (sd *sysDialer) dialMPTCP(ctx context.Context, laddr, raddr *TCPAddr) (*TCP
 	return sd.dialTCP(ctx, laddr, raddr)
 }
 
-func (sl *sysListener) listenMPTCP(ctx context.Context, laddr *TCPAddr) (*TCPListener, error) {
-	if supportsMultipathTCP() {
-		if dial, err := sl.listenTCPProto(ctx, laddr, _IPPROTO_MPTCP); err == nil {
-			return dial, nil
+func (sl: *SysListener) listenMPTCP(ctx: context.Context, laddr: *TCPAddr): (out: *TCPListener, err: error) {
+	if (supportsMultipathTCP()) {
+		var dial, err = sl.listenTCPProto(ctx, laddr, _IPPROTO_MPTCP)
+		if (err == null) {
+			return dial, null
 		}
 	}
-
 	// Fallback to listenTCP if Multipath TCP isn't supported on this operating
 	// system. But also fallback in case of any error with MPTCP.
 	//
@@ -100,9 +107,9 @@ func (sl *sysListener) listenMPTCP(ctx context.Context, laddr *TCPAddr) (*TCPLis
 //
 // Kernel >= 5.16 returns EOPNOTSUPP/ENOPROTOOPT in case of fallback.
 // Older kernels will always return them even if MPTCP is used: not usable.
-func hasFallenBack(fd *netFD) bool {
-	_, err := fd.pfd.GetsockoptInt(_SOL_MPTCP, _MPTCP_INFO)
 
+func hasFallenBack(fd: *NetFD): boolean {
+	var _, err = fd.pfd.GetsockoptInt(_SOL_MPTCP, _MPTCP_INFO)
 	// 2 expected errors in case of fallback depending on the address family
 	//   - AF_INET:  EOPNOTSUPP
 	//   - AF_INET6: ENOPROTOOPT
@@ -114,9 +121,9 @@ func hasFallenBack(fd *netFD) bool {
 // Compared to hasFallenBack method, here only the socket protocol being used is
 // checked: it can be MPTCP but it doesn't mean MPTCP is used on the wire, maybe
 // a fallback to TCP has been done.
-func isUsingMPTCPProto(fd *netFD) bool {
-	proto, _ := fd.pfd.GetsockoptInt(syscall.SOL_SOCKET, syscall.SO_PROTOCOL)
 
+func isUsingMPTCPProto(fd: *NetFD): boolean {
+	var proto, _ = fd.pfd.GetsockoptInt(syscall.SOL_SOCKET, syscall.SO_PROTOCOL)
 	return proto == _IPPROTO_MPTCP
 }
 
@@ -124,14 +131,13 @@ func isUsingMPTCPProto(fd *netFD) bool {
 //
 // Please look at the description of hasFallenBack (kernel >=5.16) and
 // isUsingMPTCPProto methods for more details about what is being checked here.
-func isUsingMultipathTCP(fd *netFD) bool {
-	if !supportsMultipathTCP() {
+
+func isUsingMultipathTCP(fd: *NetFD): boolean {
+	if (supportsMultipathTCP() == false) {
 		return false
 	}
-
-	if hasSOLMPTCP {
-		return !hasFallenBack(fd)
+	if (hasSOLMPTCP) {
+		return hasFallenBack(fd) == false
 	}
-
 	return isUsingMPTCPProto(fd)
 }

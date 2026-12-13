@@ -6,84 +6,96 @@
 
 package net
 
-import (
-	"context"
-	"io"
-	"os"
-	"syscall"
-)
+import context from "context"
+import io from "io"
+import os from "os"
+import syscall from "syscall"
 
-func sockaddrToTCP(sa syscall.Sockaddr) Addr {
-	switch sa := sa.(type) {
-	case *syscall.SockaddrInet4:
-		return &TCPAddr{IP: sa.Addr[0:], Port: sa.Port}
-	case *syscall.SockaddrInet6:
-		return &TCPAddr{IP: sa.Addr[0:], Port: sa.Port, Zone: zoneCache.name(int(sa.ZoneId))}
+func sockaddrToTCP(sa: syscall.Sockaddr): Addr {
+	// Migration note: the original type switch is spelled out as
+	// type assertions in the same order.
+	var sa4: *syscall.SockaddrInet4
+	var ok: boolean
+	sa4, ok = sa.(*syscall.SockaddrInet4)
+	if (ok) {
+		return &TCPAddr{IP: sa4.Addr[0:], Port: sa4.Port}
 	}
-	return nil
+	var sa6: *syscall.SockaddrInet6
+	sa6, ok = sa.(*syscall.SockaddrInet6)
+	if (ok) {
+		return &TCPAddr{IP: sa6.Addr[0:], Port: sa6.Port, Zone: zoneCache.name(int(sa6.ZoneId))}
+	}
+	return null
 }
 
-func (a *TCPAddr) family() int {
-	if a == nil || len(a.IP) <= IPv4len {
+func (a: *TCPAddr) family(): int {
+	if (a == null || len(a.IP) <= IPv4len) {
 		return syscall.AF_INET
 	}
-	if a.IP.To4() != nil {
+	if (a.IP.To4() != null) {
 		return syscall.AF_INET
 	}
 	return syscall.AF_INET6
 }
 
-func (a *TCPAddr) sockaddr(family int) (syscall.Sockaddr, error) {
-	if a == nil {
-		return nil, nil
+func (a: *TCPAddr) sockaddr(family: int): (sa: syscall.Sockaddr, err: error) {
+	if (a == null) {
+		return null, null
 	}
 	return ipToSockaddr(family, a.IP, a.Port, a.Zone)
 }
 
-func (a *TCPAddr) toLocal(net string) sockaddr {
-	return &TCPAddr{loopbackIP(net), a.Port, a.Zone}
+func (a: *TCPAddr) toLocal(net: string): sockaddr {
+	return &TCPAddr{IP: loopbackIP(net), Port: a.Port, Zone: a.Zone}
 }
 
-func (c *TCPConn) readFrom(r io.Reader) (int64, error) {
-	if n, err, handled := spliceFrom(c.fd, r); handled {
+func (c: *TCPConn) readFrom(r: io.Reader): (n: int64, err: error) {
+	var handled: boolean
+	n, err, handled = spliceFrom(c.fd, r)
+	if (handled) {
 		return n, err
 	}
-	if n, err, handled := sendFile(c.fd, r); handled {
+	n, err, handled = sendFile(c.fd, r)
+	if (handled) {
 		return n, err
 	}
 	return genericReadFrom(c, r)
 }
 
-func (c *TCPConn) writeTo(w io.Writer) (int64, error) {
-	if n, err, handled := spliceTo(w, c.fd); handled {
+func (c: *TCPConn) writeTo(w: io.Writer): (n: int64, err: error) {
+	var handled: boolean
+	n, err, handled = spliceTo(w, c.fd)
+	if (handled) {
 		return n, err
 	}
 	return genericWriteTo(c, w)
 }
 
-func (sd *sysDialer) dialTCP(ctx context.Context, laddr, raddr *TCPAddr) (*TCPConn, error) {
-	if h := sd.testHookDialTCP; h != nil {
+func (sd: *SysDialer) dialTCP(ctx: context.Context, laddr: *TCPAddr, raddr: *TCPAddr): (out: *TCPConn, err: error) {
+	var h = sd.testHookDialTCP
+	if (h != null) {
 		return h(ctx, sd.network, laddr, raddr)
 	}
-	if h := testHookDialTCP; h != nil {
+	h = testHookDialTCP
+	if (h != null) {
 		return h(ctx, sd.network, laddr, raddr)
 	}
 	return sd.doDialTCP(ctx, laddr, raddr)
 }
 
-func (sd *sysDialer) doDialTCP(ctx context.Context, laddr, raddr *TCPAddr) (*TCPConn, error) {
+func (sd: *SysDialer) doDialTCP(ctx: context.Context, laddr: *TCPAddr, raddr: *TCPAddr): (out: *TCPConn, err: error) {
 	return sd.doDialTCPProto(ctx, laddr, raddr, 0)
 }
 
-func (sd *sysDialer) doDialTCPProto(ctx context.Context, laddr, raddr *TCPAddr, proto int) (*TCPConn, error) {
-	ctrlCtxFn := sd.Dialer.ControlContext
-	if ctrlCtxFn == nil && sd.Dialer.Control != nil {
-		ctrlCtxFn = func(ctx context.Context, network, address string, c syscall.RawConn) error {
+func (sd: *SysDialer) doDialTCPProto(ctx: context.Context, laddr: *TCPAddr, raddr: *TCPAddr, proto: int): (out: *TCPConn, err: error) {
+	var ctrlCtxFn = sd.Dialer.ControlContext
+	if (ctrlCtxFn == null && sd.Dialer.Control != null) {
+		ctrlCtxFn = func(ctx: context.Context, network: string, address: string, c: syscall.RawConn): error {
 			return sd.Dialer.Control(network, address, c)
 		}
 	}
-	fd, err := internetSocket(ctx, sd.network, laddr, raddr, syscall.SOCK_STREAM, proto, "dial", ctrlCtxFn)
-
+	var fd: *NetFD
+	fd, err = internetSocket(ctx, sd.network, laddr, raddr, syscall.SOCK_STREAM, proto, "dial", ctrlCtxFn)
 	// TCP has a rarely used mechanism called a 'simultaneous connection' in
 	// which Dial("tcp", addr1, addr2) run on the machine at addr1 can
 	// connect to a simultaneous Dial("tcp", addr2, addr1) run on the machine
@@ -108,25 +120,24 @@ func (sd *sysDialer) doDialTCPProto(ctx context.Context, laddr, raddr *TCPAddr, 
 	// a different reason.
 	//
 	// The kernel socket code is no doubt enjoying watching us squirm.
-	for i := 0; i < 2 && (laddr == nil || laddr.Port == 0) && (selfConnect(fd, err) || spuriousENOTAVAIL(err)); i++ {
-		if err == nil {
+	var i = 0
+	for (; i < 2 && (laddr == null || laddr.Port == 0) && (selfConnect(fd, err) || spuriousENOTAVAIL(err)); i++) {
+		if (err == null) {
 			fd.Close()
 		}
 		fd, err = internetSocket(ctx, sd.network, laddr, raddr, syscall.SOCK_STREAM, proto, "dial", ctrlCtxFn)
 	}
-
-	if err != nil {
-		return nil, err
+	if (err != null) {
+		return null, err
 	}
-	return newTCPConn(fd, sd.Dialer.KeepAlive, sd.Dialer.KeepAliveConfig, testPreHookSetKeepAlive, testHookSetKeepAlive), nil
+	return newTCPConn(fd, sd.Dialer.KeepAlive, sd.Dialer.KeepAliveConfig, testPreHookSetKeepAlive, testHookSetKeepAlive), null
 }
 
-func selfConnect(fd *netFD, err error) bool {
+func selfConnect(fd: *NetFD, err: error): boolean {
 	// If the connect failed, we clearly didn't connect to ourselves.
-	if err != nil {
+	if (err != null) {
 		return false
 	}
-
 	// The socket constructor can return an fd with raddr nil under certain
 	// unknown conditions. The errors in the calls there to Getpeername
 	// are discarded, but we can't catch the problem there because those
@@ -135,60 +146,67 @@ func selfConnect(fd *netFD, err error) bool {
 	// a problem, we make sure if this happens we recognize trouble and
 	// ask the DialTCP routine to try again.
 	// TODO: try to understand what's really going on.
-	if fd.laddr == nil || fd.raddr == nil {
+	if (fd.laddr == null || fd.raddr == null) {
 		return true
 	}
-	l := fd.laddr.(*TCPAddr)
-	r := fd.raddr.(*TCPAddr)
+	var l = fd.laddr.(*TCPAddr)
+	var r = fd.raddr.(*TCPAddr)
 	return l.Port == r.Port && l.IP.Equal(r.IP)
 }
 
-func spuriousENOTAVAIL(err error) bool {
-	if op, ok := err.(*OpError); ok {
+func spuriousENOTAVAIL(err: error): boolean {
+	var op, ok = err.(*OpError)
+	if (ok) {
 		err = op.Err
 	}
-	if sys, ok := err.(*os.SyscallError); ok {
+	var sys, ok2 = err.(*os.SyscallError)
+	if (ok2) {
 		err = sys.Err
 	}
 	return err == syscall.EADDRNOTAVAIL
 }
 
-func (ln *TCPListener) ok() bool { return ln != nil && ln.fd != nil }
-
-func (ln *TCPListener) accept() (*TCPConn, error) {
-	fd, err := ln.fd.accept()
-	if err != nil {
-		return nil, err
-	}
-	return newTCPConn(fd, ln.lc.KeepAlive, ln.lc.KeepAliveConfig, testPreHookSetKeepAlive, testHookSetKeepAlive), nil
+func (ln: *TCPListener) ok(): boolean {
+	return ln != null && ln.fd != null
 }
 
-func (ln *TCPListener) close() error {
+func (ln: *TCPListener) accept(): (out: *TCPConn, err: error) {
+	var fd: *NetFD
+	fd, err = ln.fd.accept()
+	if (err != null) {
+		return null, err
+	}
+	return newTCPConn(fd, ln.lc.KeepAlive, ln.lc.KeepAliveConfig, testPreHookSetKeepAlive, testHookSetKeepAlive), null
+}
+
+func (ln: *TCPListener) close(): error {
 	return ln.fd.Close()
 }
 
-func (ln *TCPListener) file() (*os.File, error) {
-	f, err := ln.fd.dup()
-	if err != nil {
-		return nil, err
+func (ln: *TCPListener) file(): (out: *os.File, err: error) {
+	var f: *os.File
+	f, err = ln.fd.dup()
+	if (err != null) {
+		return null, err
 	}
-	return f, nil
+	return f, null
 }
 
-func (sl *sysListener) listenTCP(ctx context.Context, laddr *TCPAddr) (*TCPListener, error) {
+func (sl: *SysListener) listenTCP(ctx: context.Context, laddr: *TCPAddr): (out: *TCPListener, err: error) {
 	return sl.listenTCPProto(ctx, laddr, 0)
 }
 
-func (sl *sysListener) listenTCPProto(ctx context.Context, laddr *TCPAddr, proto int) (*TCPListener, error) {
-	var ctrlCtxFn func(ctx context.Context, network, address string, c syscall.RawConn) error
-	if sl.ListenConfig.Control != nil {
-		ctrlCtxFn = func(ctx context.Context, network, address string, c syscall.RawConn) error {
+func (sl: *SysListener) listenTCPProto(ctx: context.Context, laddr: *TCPAddr, proto: int): (out: *TCPListener, err: error) {
+	var ctrlCtxFn: func(ctx: context.Context, network: string, address: string, c: syscall.RawConn): error
+	if (sl.ListenConfig.Control != null) {
+		ctrlCtxFn = func(ctx: context.Context, network: string, address: string, c: syscall.RawConn): error {
 			return sl.ListenConfig.Control(network, address, c)
 		}
 	}
-	fd, err := internetSocket(ctx, sl.network, laddr, nil, syscall.SOCK_STREAM, proto, "listen", ctrlCtxFn)
-	if err != nil {
-		return nil, err
+	var fd: *NetFD
+	fd, err = internetSocket(ctx, sl.network, laddr, null, syscall.SOCK_STREAM, proto, "listen", ctrlCtxFn)
+	if (err != null) {
+		return null, err
 	}
-	return &TCPListener{fd: fd, lc: sl.ListenConfig}, nil
+	return &TCPListener{fd: fd, lc: sl.ListenConfig}, null
 }

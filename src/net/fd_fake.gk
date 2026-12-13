@@ -6,11 +6,11 @@
 
 package net
 
-import (
-	"internal/poll"
-	"runtime"
-	"time"
-)
+import poll from "internal/poll"
+import os from "os"
+import runtime from "runtime"
+import syscall from "syscall"
+import time from "time"
 
 const (
 	readSyscallName  = "fd_read"
@@ -18,26 +18,32 @@ const (
 )
 
 // Network file descriptor.
-type netFD struct {
-	pfd poll.FD
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported netFD type, as before the migration.
+
+interface NetFD {
+	pfd: poll.FD
 
 	// immutable until Close
-	family      int
-	sotype      int
-	isConnected bool // handshake completed or use of association with peer
-	net         string
-	laddr       Addr
-	raddr       Addr
+	family: int
+	sotype: int
+	isConnected: boolean // handshake completed or use of association with peer
+	net: string
+	laddr: Addr
+	raddr: Addr
 
 	// The only networking available in WASI preview 1 is the ability to
 	// sock_accept on a pre-opened socket, and then fd_read, fd_write,
 	// fd_close, and sock_shutdown on the resulting connection. We
 	// intercept applicable netFD calls on this instance, and then pass
 	// the remainder of the netFD calls to fakeNetFD.
-	*fakeNetFD
+	// Migration note: embedding has no native Gecko spelling, so
+	// the embedded fakeNetFD is an explicit field and the methods
+	// it promoted are forwarded below.
+	fakeNetFD: *FakeNetFD
 }
 
-func newFD(net string, sysfd int) *netFD {
+func newFD(net: string, sysfd: int): *NetFD {
 	return newPollFD(net, poll.FD{
 		Sysfd:         sysfd,
 		IsStream:      true,
@@ -45,9 +51,9 @@ func newFD(net string, sysfd int) *netFD {
 	})
 }
 
-func newPollFD(net string, pfd poll.FD) *netFD {
-	var laddr Addr
-	var raddr Addr
+func newPollFD(net: string, pfd: poll.FD): *NetFD {
+	var laddr: Addr
+	var raddr: Addr
 	// WASI preview 1 does not have functions like getsockname/getpeername,
 	// so we cannot get access to the underlying IP address used by connections.
 	//
@@ -55,18 +61,21 @@ func newPollFD(net string, pfd poll.FD) *netFD {
 	// which can be asserted by a Gecko program. The (*TCPListener).Addr method
 	// documents that the returned value will be of type *TCPAddr, we satisfy
 	// the documented behavior by creating addresses of the expected type here.
-	switch net {
-	case "tcp":
+	switch (net) {
+	case "tcp": {
 		laddr = new(TCPAddr)
 		raddr = new(TCPAddr)
-	case "udp":
+	}
+	case "udp": {
 		laddr = new(UDPAddr)
 		raddr = new(UDPAddr)
-	default:
-		laddr = unknownAddr{}
-		raddr = unknownAddr{}
 	}
-	return &netFD{
+	default: {
+		laddr = UnknownAddr{}
+		raddr = UnknownAddr{}
+	}
+	}
+	return &NetFD{
 		pfd:   pfd,
 		net:   net,
 		laddr: laddr,
@@ -74,60 +83,67 @@ func newPollFD(net string, pfd poll.FD) *netFD {
 	}
 }
 
-func (fd *netFD) init() error {
+func (fd: *NetFD) init(): error {
 	return fd.pfd.Init(fd.net, true)
 }
 
-func (fd *netFD) name() string {
+func (fd: *NetFD) name(): string {
 	return "unknown"
 }
 
-func (fd *netFD) accept() (netfd *netFD, err error) {
-	if fd.fakeNetFD != nil {
+func (fd: *NetFD) accept(): (netfd: *NetFD, err: error) {
+	if (fd.fakeNetFD != null) {
 		return fd.fakeNetFD.accept(fd.laddr)
 	}
-	d, _, errcall, err := fd.pfd.Accept()
-	if err != nil {
-		if errcall != "" {
+	var d: int
+	var errcall: string
+	d, _, errcall, err = fd.pfd.Accept()
+	if (err != null) {
+		if (errcall != "") {
 			err = wrapSyscallError(errcall, err)
 		}
-		return nil, err
+		return null, err
 	}
 	netfd = newFD("tcp", d)
-	if err = netfd.init(); err != nil {
+	err = netfd.init()
+	if (err != null) {
 		netfd.Close()
-		return nil, err
+		return null, err
 	}
-	return netfd, nil
+	return netfd, null
 }
 
-func (fd *netFD) setAddr(laddr, raddr Addr) {
+func (fd: *NetFD) setAddr(laddr: Addr, raddr: Addr) {
 	fd.laddr = laddr
 	fd.raddr = raddr
 	// TODO Replace with runtime.AddCleanup.
-	runtime.SetFinalizer(fd, (*netFD).Close)
+	runtime.SetFinalizer(fd, (*NetFD).Close)
 }
 
-func (fd *netFD) Close() error {
-	if fd.fakeNetFD != nil {
+export Close
+
+func (fd: *NetFD) Close(): error {
+	if (fd.fakeNetFD != null) {
 		return fd.fakeNetFD.Close()
 	}
 	// TODO Replace with runtime.AddCleanup.
-	runtime.SetFinalizer(fd, nil)
+	runtime.SetFinalizer(fd, null)
 	return fd.pfd.Close()
 }
 
-func (fd *netFD) shutdown(how int) error {
-	if fd.fakeNetFD != nil {
-		return nil
+func (fd: *NetFD) shutdown(how: int): error {
+	if (fd.fakeNetFD != null) {
+		return null
 	}
-	err := fd.pfd.Shutdown(how)
+	var err = fd.pfd.Shutdown(how)
 	runtime.KeepAlive(fd)
 	return wrapSyscallError("shutdown", err)
 }
 
-func (fd *netFD) Read(p []byte) (n int, err error) {
-	if fd.fakeNetFD != nil {
+export Read
+
+func (fd: *NetFD) Read(p: []byte): (n: int, err: error) {
+	if (fd.fakeNetFD != null) {
 		return fd.fakeNetFD.Read(p)
 	}
 	n, err = fd.pfd.Read(p)
@@ -135,8 +151,10 @@ func (fd *netFD) Read(p []byte) (n int, err error) {
 	return n, wrapSyscallError(readSyscallName, err)
 }
 
-func (fd *netFD) Write(p []byte) (nn int, err error) {
-	if fd.fakeNetFD != nil {
+export Write
+
+func (fd: *NetFD) Write(p: []byte): (nn: int, err: error) {
+	if (fd.fakeNetFD != null) {
 		return fd.fakeNetFD.Write(p)
 	}
 	nn, err = fd.pfd.Write(p)
@@ -144,28 +162,102 @@ func (fd *netFD) Write(p []byte) (nn int, err error) {
 	return nn, wrapSyscallError(writeSyscallName, err)
 }
 
-func (fd *netFD) SetDeadline(t time.Time) error {
-	if fd.fakeNetFD != nil {
+export SetDeadline
+
+func (fd: *NetFD) SetDeadline(t: time.Time): error {
+	if (fd.fakeNetFD != null) {
 		return fd.fakeNetFD.SetDeadline(t)
 	}
 	return fd.pfd.SetDeadline(t)
 }
 
-func (fd *netFD) SetReadDeadline(t time.Time) error {
-	if fd.fakeNetFD != nil {
+export SetReadDeadline
+
+func (fd: *NetFD) SetReadDeadline(t: time.Time): error {
+	if (fd.fakeNetFD != null) {
 		return fd.fakeNetFD.SetReadDeadline(t)
 	}
 	return fd.pfd.SetReadDeadline(t)
 }
 
-func (fd *netFD) SetWriteDeadline(t time.Time) error {
-	if fd.fakeNetFD != nil {
+export SetWriteDeadline
+
+func (fd: *NetFD) SetWriteDeadline(t: time.Time): error {
+	if (fd.fakeNetFD != null) {
 		return fd.fakeNetFD.SetWriteDeadline(t)
 	}
 	return fd.pfd.SetWriteDeadline(t)
 }
 
-type unknownAddr struct{}
+// The methods below forward to the embedded fakeNetFD, as the
+// original embedding promoted them.
 
-func (unknownAddr) Network() string { return "unknown" }
-func (unknownAddr) String() string  { return "unknown" }
+func (fd: *NetFD) readFrom(p: []byte): (n: int, sa: syscall.Sockaddr, err: error) {
+	return fd.fakeNetFD.readFrom(p)
+}
+
+func (fd: *NetFD) readFromInet4(p: []byte, sa: *syscall.SockaddrInet4): (n: int, err: error) {
+	return fd.fakeNetFD.readFromInet4(p, sa)
+}
+
+func (fd: *NetFD) readFromInet6(p: []byte, sa: *syscall.SockaddrInet6): (n: int, err: error) {
+	return fd.fakeNetFD.readFromInet6(p, sa)
+}
+
+func (fd: *NetFD) readMsg(p: []byte, oob: []byte, flags: int): (n: int, oobn: int, retflags: int, sa: syscall.Sockaddr, err: error) {
+	return fd.fakeNetFD.readMsg(p, oob, flags)
+}
+
+func (fd: *NetFD) readMsgInet4(p: []byte, oob: []byte, flags: int, sa: *syscall.SockaddrInet4): (n: int, oobn: int, retflags: int, err: error) {
+	return fd.fakeNetFD.readMsgInet4(p, oob, flags, sa)
+}
+
+func (fd: *NetFD) readMsgInet6(p: []byte, oob: []byte, flags: int, sa: *syscall.SockaddrInet6): (n: int, oobn: int, retflags: int, err: error) {
+	return fd.fakeNetFD.readMsgInet6(p, oob, flags, sa)
+}
+
+func (fd: *NetFD) writeTo(p: []byte, sa: syscall.Sockaddr): (n: int, err: error) {
+	return fd.fakeNetFD.writeTo(p, sa)
+}
+
+func (fd: *NetFD) writeToInet4(p: []byte, sa: *syscall.SockaddrInet4): (n: int, err: error) {
+	return fd.fakeNetFD.writeToInet4(p, sa)
+}
+
+func (fd: *NetFD) writeToInet6(p: []byte, sa: *syscall.SockaddrInet6): (n: int, err: error) {
+	return fd.fakeNetFD.writeToInet6(p, sa)
+}
+
+func (fd: *NetFD) writeMsg(p: []byte, oob: []byte, sa: syscall.Sockaddr): (n: int, oobn: int, err: error) {
+	return fd.fakeNetFD.writeMsg(p, oob, sa)
+}
+
+func (fd: *NetFD) writeMsgInet4(p: []byte, oob: []byte, sa4: *syscall.SockaddrInet4): (n: int, oobn: int, err: error) {
+	return fd.fakeNetFD.writeMsgInet4(p, oob, sa4)
+}
+
+func (fd: *NetFD) writeMsgInet6(p: []byte, oob: []byte, sa6: *syscall.SockaddrInet6): (n: int, oobn: int, err: error) {
+	return fd.fakeNetFD.writeMsgInet6(p, oob, sa6)
+}
+
+func (fd: *NetFD) dup(): (f: *os.File, err: error) {
+	return fd.fakeNetFD.dup()
+}
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported unknownAddr type, as before the migration.
+
+interface UnknownAddr {
+}
+
+export Network
+
+func (_: UnknownAddr) Network(): string {
+	return "unknown"
+}
+
+export String
+
+func (_: UnknownAddr) String(): string {
+	return "unknown"
+}

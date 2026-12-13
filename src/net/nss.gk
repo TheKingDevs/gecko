@@ -4,111 +4,128 @@
 
 package net
 
-import (
-	"errors"
-	"internal/bytealg"
-	"os"
-	"sync"
-	"time"
-)
+import errors from "errors"
+import bytealg from "internal/bytealg"
+import os from "os"
+import sync from "sync"
+import time from "time"
 
 const (
 	nssConfigPath = "/etc/nsswitch.conf"
 )
 
-var nssConfig nsswitchConfig
+var nssConfig: NsswitchConfig
 
-type nsswitchConfig struct {
-	initOnce sync.Once // guards init of nsswitchConfig
+// Migration note: struct{} has no native Gecko spelling, so the
+// nsswitchConfig semaphore channel carries this empty shape
+// (lowering to the unexported nssSignal type); it is only ever sent
+// on and received from.
+
+interface NssSignal {
+}
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported nsswitchConfig type, as before the migration.
+
+interface NsswitchConfig {
+	initOnce: sync.Once // guards init of nsswitchConfig
 
 	// ch is used as a semaphore that only allows one lookup at a
 	// time to recheck nsswitch.conf
-	ch          chan struct{} // guards lastChecked and modTime
-	lastChecked time.Time     // last time nsswitch.conf was checked
+	ch: chan NssSignal // guards lastChecked and modTime
+	lastChecked: time.Time // last time nsswitch.conf was checked
 
-	mu      sync.Mutex // protects nssConf
-	nssConf *nssConf
+	mu: sync.Mutex // protects nssConf
+	nssConf: *NssConf
 }
 
-func getSystemNSS() *nssConf {
+func getSystemNSS(): *NssConf {
 	nssConfig.tryUpdate()
 	nssConfig.mu.Lock()
-	conf := nssConfig.nssConf
+	var conf = nssConfig.nssConf
 	nssConfig.mu.Unlock()
 	return conf
 }
 
 // init initializes conf and is only called via conf.initOnce.
-func (conf *nsswitchConfig) init() {
+
+func (conf: *NsswitchConfig) init() {
 	conf.nssConf = parseNSSConfFile("/etc/nsswitch.conf")
 	conf.lastChecked = time.Now()
-	conf.ch = make(chan struct{}, 1)
+	conf.ch = make(chan NssSignal, 1)
 }
 
 // tryUpdate tries to update conf.
-func (conf *nsswitchConfig) tryUpdate() {
-	conf.initOnce.Do(conf.init)
 
+func (conf: *NsswitchConfig) tryUpdate() {
+	conf.initOnce.Do(conf.init)
 	// Ensure only one update at a time checks nsswitch.conf
-	if !conf.tryAcquireSema() {
+	if (!conf.tryAcquireSema()) {
 		return
 	}
 	defer conf.releaseSema()
-
-	now := time.Now()
-	if conf.lastChecked.After(now.Add(-5 * time.Second)) {
+	var now = time.Now()
+	if (conf.lastChecked.After(now.Add(-5 * time.Second))) {
 		return
 	}
 	conf.lastChecked = now
-
-	var mtime time.Time
-	if fi, err := os.Stat(nssConfigPath); err == nil {
+	var mtime: time.Time
+	var fi, err = os.Stat(nssConfigPath)
+	if (err == null) {
 		mtime = fi.ModTime()
 	}
-	if mtime.Equal(conf.nssConf.mtime) {
+	if (mtime.Equal(conf.nssConf.mtime)) {
 		return
 	}
-
-	nssConf := parseNSSConfFile(nssConfigPath)
+	var nssConf = parseNSSConfFile(nssConfigPath)
 	conf.mu.Lock()
 	conf.nssConf = nssConf
 	conf.mu.Unlock()
 }
 
-func (conf *nsswitchConfig) acquireSema() {
-	conf.ch <- struct{}{}
+func (conf: *NsswitchConfig) acquireSema() {
+	conf.ch <- NssSignal{}
 }
 
-func (conf *nsswitchConfig) tryAcquireSema() bool {
+func (conf: *NsswitchConfig) tryAcquireSema(): boolean {
 	select {
-	case conf.ch <- struct{}{}:
+	case conf.ch <- NssSignal{}: {
 		return true
-	default:
+	}
+	default: {
 		return false
+	}
 	}
 }
 
-func (conf *nsswitchConfig) releaseSema() {
-	<-conf.ch
+func (conf: *NsswitchConfig) releaseSema() {
+	_ = <-conf.ch
 }
 
 // nssConf represents the state of the machine's /etc/nsswitch.conf file.
-type nssConf struct {
-	mtime   time.Time              // time of nsswitch.conf modification
-	err     error                  // any error encountered opening or parsing the file
-	sources map[string][]nssSource // keyed by database (e.g. "hosts")
+// Migration note: shape names are PascalCase; they lower to the
+// unexported nssConf, nssSource and nssCriterion types, as before
+// the migration.
+
+interface NssConf {
+	mtime: time.Time // time of nsswitch.conf modification
+	err: error // any error encountered opening or parsing the file
+	sources: map[string][]NssSource // keyed by database (e.g. "hosts")
 }
 
-type nssSource struct {
-	source   string // e.g. "compat", "files", "mdns4_minimal"
-	criteria []nssCriterion
+interface NssSource {
+	source: string // e.g. "compat", "files", "mdns4_minimal"
+	criteria: []NssCriterion
 }
 
 // standardCriteria reports all specified criteria have the default
 // status actions.
-func (s nssSource) standardCriteria() bool {
-	for i, crit := range s.criteria {
-		if !crit.standardStatusAction(i == len(s.criteria)-1) {
+
+func (s: NssSource) standardCriteria(): boolean {
+	var i: int
+	var crit: NssCriterion
+	for (i, crit = range s.criteria) {
+		if (!crit.standardStatusAction(i == len(s.criteria)-1)) {
 			return false
 		}
 	}
@@ -117,99 +134,105 @@ func (s nssSource) standardCriteria() bool {
 
 // nssCriterion is the parsed structure of one of the criteria in brackets
 // after an NSS source name.
-type nssCriterion struct {
-	negate bool   // if "!" was present
-	status string // e.g. "success", "unavail" (lowercase)
-	action string // e.g. "return", "continue" (lowercase)
+
+interface NssCriterion {
+	negate: boolean // if "!" was present
+	status: string // e.g. "success", "unavail" (lowercase)
+	action: string // e.g. "return", "continue" (lowercase)
 }
 
 // standardStatusAction reports whether c is equivalent to not
 // specifying the criterion at all. last is whether this criteria is the
 // last in the list.
-func (c nssCriterion) standardStatusAction(last bool) bool {
-	if c.negate {
+
+func (c: NssCriterion) standardStatusAction(last: boolean): boolean {
+	if (c.negate) {
 		return false
 	}
-	var def string
-	switch c.status {
-	case "success":
+	var def: string
+	switch (c.status) {
+	case "success": {
 		def = "return"
-	case "notfound", "unavail", "tryagain":
+	}
+	case "notfound", "unavail", "tryagain": {
 		def = "continue"
-	default:
+	}
+	default: {
 		// Unknown status
 		return false
 	}
-	if last && c.action == "return" {
+	}
+	if (last && c.action == "return") {
 		return true
 	}
 	return c.action == def
 }
 
-func parseNSSConfFile(file string) *nssConf {
-	f, err := open(file)
-	if err != nil {
-		return &nssConf{err: err}
+func parseNSSConfFile(file: string): *NssConf {
+	var f, err = open(file)
+	if (err != null) {
+		return &NssConf{err: err}
 	}
 	defer f.close()
-	fi, err := f.stat()
-	if err != nil {
-		return &nssConf{err: err}
+	var fi, err2 = f.stat()
+	if (err2 != null) {
+		return &NssConf{err: err2}
 	}
-
-	conf := parseNSSConf(f)
+	var conf = parseNSSConf(f)
 	conf.mtime = fi.ModTime()
 	return conf
 }
 
-func parseNSSConf(f *file) *nssConf {
-	conf := new(nssConf)
-	for line, ok := f.readLine(); ok; line, ok = f.readLine() {
+func parseNSSConf(f: *File): *NssConf {
+	var conf = new(NssConf)
+	var line: string
+	var ok: boolean
+	for (line, ok = f.readLine(); ok; line, ok = f.readLine()) {
 		line = trimSpace(removeComment(line))
-		if len(line) == 0 {
+		if (len(line) == 0) {
 			continue
 		}
-		colon := bytealg.IndexByteString(line, ':')
-		if colon == -1 {
+		var colon = bytealg.IndexByteString(line, ':')
+		if (colon == -1) {
 			conf.err = errors.New("no colon on line")
 			return conf
 		}
-		db := trimSpace(line[:colon])
-		srcs := line[colon+1:]
-		for {
+		var db = trimSpace(line[:colon])
+		var srcs = line[colon+1:]
+		for () {
 			srcs = trimSpace(srcs)
-			if len(srcs) == 0 {
+			if (len(srcs) == 0) {
 				break
 			}
-			sp := bytealg.IndexByteString(srcs, ' ')
-			var src string
-			if sp == -1 {
+			var sp = bytealg.IndexByteString(srcs, ' ')
+			var src: string
+			if (sp == -1) {
 				src = srcs
 				srcs = "" // done
 			} else {
 				src = srcs[:sp]
 				srcs = trimSpace(srcs[sp+1:])
 			}
-			var criteria []nssCriterion
+			var criteria: []NssCriterion
 			// See if there's a criteria block in brackets.
-			if len(srcs) > 0 && srcs[0] == '[' {
-				bclose := bytealg.IndexByteString(srcs, ']')
-				if bclose == -1 {
+			if (len(srcs) > 0 && srcs[0] == '[') {
+				var bclose = bytealg.IndexByteString(srcs, ']')
+				if (bclose == -1) {
 					conf.err = errors.New("unclosed criterion bracket")
 					return conf
 				}
-				var err error
+				var err: error
 				criteria, err = parseCriteria(srcs[1:bclose])
-				if err != nil {
+				if (err != null) {
 					conf.err = errors.New("invalid criteria: " + srcs[1:bclose])
 					return conf
 				}
 				srcs = srcs[bclose+1:]
 			}
-			if conf.sources == nil {
-				conf.sources = make(map[string][]nssSource)
+			if (conf.sources == null) {
+				conf.sources = make(map[string][]NssSource)
 			}
-			conf.sources[db] = append(conf.sources[db], nssSource{
+			conf.sources[db] = append(conf.sources[db], NssSource{
 				source:   src,
 				criteria: criteria,
 			})
@@ -219,31 +242,32 @@ func parseNSSConf(f *file) *nssConf {
 }
 
 // parses "foo=bar !foo=bar"
-func parseCriteria(x string) (c []nssCriterion, err error) {
-	err = foreachField(x, func(f string) error {
-		not := false
-		if len(f) > 0 && f[0] == '!' {
+
+func parseCriteria(x: string): (c: []NssCriterion, err: error) {
+	err = foreachField(x, func(f: string): error {
+		var not = false
+		if (len(f) > 0 && f[0] == '!' ) {
 			not = true
 			f = f[1:]
 		}
-		if len(f) < 3 {
+		if (len(f) < 3 ) {
 			return errors.New("criterion too short")
 		}
-		eq := bytealg.IndexByteString(f, '=')
-		if eq == -1 {
+		var eq = bytealg.IndexByteString(f, '=')
+		if (eq == -1 ) {
 			return errors.New("criterion lacks equal sign")
 		}
-		if hasUpperCase(f) {
-			lower := []byte(f)
+		if (hasUpperCase(f) ) {
+			var lower = []byte(f)
 			lowerASCIIBytes(lower)
 			f = string(lower)
 		}
-		c = append(c, nssCriterion{
+		c = append(c, NssCriterion{
 			negate: not,
 			status: f[:eq],
 			action: f[eq+1:],
 		})
-		return nil
+		return null
 	})
 	return
 }
