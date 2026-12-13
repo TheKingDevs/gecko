@@ -14,7 +14,7 @@ RESET  := \033[0m
 GECKO := ./bin/gecko
 GPM   := ./bin/gpm
 
-.PHONY: help build dist build-cross test smoke bench check-direct security-check clean install
+.PHONY: help build dist build-cross test smoke bench check-direct security-check env-check clean install
 
 help:
 	@echo "$(BOLD)$(GREEN)╔══════════════════════════════════════════════════════════════╗$(RESET)"
@@ -60,6 +60,10 @@ test: build smoke
 bench: build
 	@echo "$(BOLD)$(GREEN)[BENCH]$(RESET) $(DARK)Checking runtime and parity against src/gecko/compiler/bench-baseline.json...$(RESET)"
 	@python3 src/gecko/compiler/scripts/bench-gate.py --gecko $(abspath $(GECKO))$(if $(BENCH_PROJECTS), --projects $(BENCH_PROJECTS),)
+
+env-check: dist
+	@echo "$(BOLD)$(GREEN)[ENV]$(RESET) $(DARK)Exercising every GK* environment variable...$(RESET)"
+	@bash src/gecko/scripts/env-check.sh
 
 security-check: build
 	@echo "$(BOLD)$(GREEN)[SECURITY]$(RESET) $(DARK)Running security regression checks...$(RESET)"

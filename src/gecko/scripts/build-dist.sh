@@ -38,6 +38,13 @@ chmod -R u+w "$goroot"
 # Prune before building so packaging never needs a second full tree.
 rm -rf "$goroot/doc" "$goroot/misc" "$goroot/test" "$goroot/api"
 bash "$root/src/gecko/compiler/scripts/apply-overlay.sh" "$goroot" >/dev/null
+# Devel reference trees have no VERSION file; stamp the pinned version so
+# `gecko env` reports the real toolchain version.
+if [[ ! -f "$goroot/VERSION" ]]; then
+	# Must stay a parseable go version: it feeds the generated go.mod
+	# directive. The exact devel pin lives in BOOTSTRAP_GO_VERSION.
+	sed -E 's/^(go[0-9]+\.[0-9]+).*/\1/' "$root/src/gecko/compiler/BOOTSTRAP_GO_VERSION" > "$goroot/VERSION"
+fi
 
 
 # Rebuild the patched compiler frontend and module driver for the host.

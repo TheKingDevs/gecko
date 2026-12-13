@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Exercise every user-facing GK* environment variable against the built
+# distribution: mapping visibility (gecko env), behavioral effect on a real
+# build, forced values (GKENV/GKTOOLCHAIN/GKWORK), ignored checksum-bypass
+# variables (GKPRIVATE/GKNOPROXY/GKNOSUMDB/GKINSECURE) and stray GO*
+# variables losing to their GK* counterparts.
+set -uo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+dist="${GECKO_DIST_DIR:-$root/dist/gecko}"
+gecko="$dist/bin/gecko"
+[[ -x "$gecko" ]] || { echo "env-check: run 'make dist' first" >&2; exit 1; }
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/gecko-env-XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+proj="$tmp/proj"
+mkdir -p "$proj"
+cat > "$proj/gecko.json" <<'JSON'
+{"name":"envtest","version":"1.0.0","description":"","main":"main.gk","type":"common","scripts":{}}
+JSON
+cat > "$proj/main.gk" <<'GK'
+package main
+
+func main() {
+	println("env ok")
+}
+GK
+
+fail=0
+ok()   { printf 'ok: %s\n' "$1"; }
+bad()  { printf 'FAIL: %s\n' "$1"; fail=1; }
+# run_build <name> <expect: ok|fail> [VAR=value ...]
+run_build() {
+	local name="$1" expect="$2"; shift 2
+	rm -f "$proj/app"
+	if (cd "$proj" && env -i HOME="$tmp/home" PATH=/usr/bin:/bin TMPDIR="$tmp" "$@" "$gecko" build -o app >/dev/null 2>&1); then
+		[[ "$expect" == ok ]] && ok "$name" || bad "$name (build succeeded, expected failure)"
+	else
+		[[ "$expect" == fail ]] && ok "$name" || bad "$name (build failed, expected success)"
+	fi
+}
+mkdir -p "$tmp/home"
+
+# --- mapping visibility: every mapped GK* shows in `gecko env` ---
+mapped="GKOS GKARCH GKPATH GKBIN GKPROXY GKSUMDB GKCACHE GKMODCACHE GKFLAGS
+GKWORK GKENV GKTOOLCHAIN GK111MODULE GKAUTH GKVCS GKEXPERIMENT GKDEBUG
+GKTMPDIR GKCOVERDIR GKCACHEPROG GKTELEMETRY GKTELEMETRYDIR GKGCCFLAGS
+GKHOSTOS GKHOSTARCH GKAMD64 GK386 GKARM GKARM64 GKPPC64 GKRISCV64 GKMIPS
+GKMIPS64 GKWASM GKMAXPROCS GKTRACEBACK GKMEMLIMIT GKGC"
+env_args=()
+for v in $mapped; do env_args+=("$v=probe-$v"); done
+listing="$(env -i HOME="$tmp/home" PATH=/usr/bin:/bin "${env_args[@]}" "$gecko" env)"
+for v in $mapped; do
+	grep -q "^$v=probe-$v -> GO" <<<"$listing" && ok "env lists $v" || bad "env lists $v"
+done
+grep -q '^GKROOT=' <<<"$listing" && ok "env lists GKROOT" || bad "env lists GKROOT"
+grep -q '^GKVERSION=' <<<"$listing" && ok "env lists GKVERSION" || bad "env lists GKVERSION"
+# checksum-bypass variables are deliberately not part of the surface
+listing="$(env -i HOME="$tmp/home" PATH=/usr/bin:/bin GKPRIVATE=x GKNOPROXY=x GKNOSUMDB=x GKINSECURE=x "$gecko" env)"
+for v in GKPRIVATE GKNOPROXY GKNOSUMDB GKINSECURE; do
+	grep -q "^$v=" <<<"$listing" && bad "$v must be ignored" || ok "$v ignored"
+done
+
+# --- GKROOT / GECKO_HOME ---
+run_build "GKROOT=goroot" ok "GKROOT=$dist/libexec/gecko/goroot"
+run_build "GKROOT=dist" ok "GKROOT=$dist"
+run_build "GKROOT=invalid fails" fail "GKROOT=$tmp/nope"
+run_build "GECKO_HOME=dist" ok "GECKO_HOME=$dist"
+run_build "GECKO_HOME=invalid fails" fail "GECKO_HOME=$tmp/nope"
+
+# --- target selection ---
+run_build "GKOS/GKARCH cross linux/arm64" ok GKOS=linux GKARCH=arm64
+if file "$proj/app" 2>/dev/null | grep -qi 'aarch64\|ARM'; then ok "cross binary is arm64"; else bad "cross binary is arm64"; fi
+run_build "GKOS invalid fails" fail GKOS=nopeos
+run_build "stray GOOS loses to GKOS" ok GOOS=nopeos GKOS=linux GKARCH=amd64
+run_build "GKAMD64=v2" ok GKAMD64=v2
+run_build "GKARM=7 cross arm" ok GKOS=linux GKARCH=arm GKARM=7
+run_build "GK386=softfloat cross 386" ok GKOS=linux GKARCH=386 GK386=softfloat
+
+# --- caches and paths actually used ---
+run_build "GKCACHE" ok "GKCACHE=$tmp/gkcache"
+[[ -d "$tmp/gkcache" ]] && ok "GKCACHE dir populated" || bad "GKCACHE dir populated"
+run_build "GKMODCACHE+GKPATH" ok "GKMODCACHE=$tmp/gkmodcache" "GKPATH=$tmp/gkpath"
+run_build "GKBIN" ok "GKBIN=$tmp/gkbin"
+mkdir -p "$tmp/gktmp" "$tmp/gkcover" "$tmp/gktelemetry"
+run_build "GKTMPDIR" ok "GKTMPDIR=$tmp/gktmp"
+run_build "GKCOVERDIR" ok "GKCOVERDIR=$tmp/gkcover"
+
+# --- module behavior ---
+run_build "GKPROXY=off local build" ok GKPROXY=off
+run_build "GKSUMDB=off" ok GKSUMDB=off
+run_build "GK111MODULE=on" ok GK111MODULE=on
+run_build "GKAUTH=off" ok GKAUTH=off
+run_build "GKVCS=git:all" ok GKVCS=git:all
+
+# --- flags / experiment / debug reach the driver ---
+run_build "GKFLAGS=-trimpath" ok GKFLAGS=-trimpath
+run_build "GKFLAGS invalid fails" fail GKFLAGS=-no-such-flag-xyz
+run_build "GKEXPERIMENT invalid fails" fail GKEXPERIMENT=no-such-experiment-xyz
+run_build "GKDEBUG=http2client=0" ok GKDEBUG=http2client=0
+
+# --- forced values cannot be overridden ---
+run_build "GKENV forced off" ok "GKENV=$tmp/nope.env"
+run_build "GKTOOLCHAIN forced local" ok GKTOOLCHAIN=go1.0.0
+run_build "GKWORK forced off" ok "GKWORK=$tmp/nope.work"
+
+# --- runtime knobs are accepted ---
+run_build "GKMAXPROCS/GKGC/GKMEMLIMIT/GKTRACEBACK" ok GKMAXPROCS=2 GKGC=50 GKMEMLIMIT=512MiB GKTRACEBACK=single
+run_build "GKTELEMETRY=off" ok GKTELEMETRY=off "GKTELEMETRYDIR=$tmp/gktelemetry"
+run_build "GKGCCFLAGS" ok GKGCCFLAGS=-O2
+
+printf 'env-check: %s\n' "$([[ $fail == 0 ]] && echo ok || echo FAILED)"
+exit "$fail"
