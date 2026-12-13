@@ -4080,6 +4080,133 @@ EOF
 true'
 }
 
+check_ioutil() {
+	local project="$work/ioutil"
+	mkdir -p "$project/lib"
+	cp "$root/src/io/ioutil/ioutil.gk" "$root/src/io/ioutil/tempfile.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import ioutil from "example.com/ioutil"
+import os from "os"
+import strings from "strings"
+
+func main() {
+	var dir, err = ioutil.TempDir("", "gecko-ioutil-*")
+	println(err == null, strings.Contains(dir, "gecko-ioutil-"))
+	defer os.RemoveAll(dir)
+	var path = dir + "/ola.txt"
+	var werr = ioutil.WriteFile(path, []byte("ola"), 0o644)
+	var data, rerr = ioutil.ReadFile(path)
+	println(werr == null, string(data), rerr == null)
+	var entries, derr = ioutil.ReadDir(dir)
+	println(derr == null, len(entries), entries[0].Name(), entries[0].Size())
+	var all, aerr = ioutil.ReadAll(strings.NewReader("gecko"))
+	println(string(all), aerr == null)
+	var f, ferr = ioutil.TempFile(dir, "tmp-*.txt")
+	println(ferr == null, strings.HasSuffix(f.Name(), ".txt"))
+	f.Close()
+	var n, nerr = ioutil.Discard.Write([]byte("x"))
+	println(n, nerr == null)
+	var rc = ioutil.NopCloser(strings.NewReader("y"))
+	var buf = make([]byte, 1)
+	var rn, _ = rc.Read(buf)
+	println(rn, string(buf), rc.Close() == null)
+	var _, merr = ioutil.ReadFile(dir + "/nao-existe")
+	println(merr != null)
+}
+EOF
+	check_project ioutil 'true true
+true ola true
+true 1 ola.txt 3
+gecko true
+true true
+1 true
+1 y true
+true'
+}
+
+check_cmplx() {
+	local project="$work/cmplx"
+	mkdir -p "$project/lib"
+	cp "$root"/src/math/cmplx/*.gk "$project/lib/"
+	rm -f "$project"/lib/*_test.gk
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import cmplx from "example.com/cmplx"
+import math from "math"
+
+func main() {
+	println(cmplx.Abs(complex(3, 4)), cmplx.Phase(complex(0, 1)))
+	println(cmplx.Conj(complex(3, 4)), cmplx.Rect(1, 0))
+	var r, theta = cmplx.Polar(complex(0, 2))
+	println(r, theta)
+	println(cmplx.Exp(0), cmplx.Log(complex(math.E, 0)))
+	println(cmplx.Pow(complex(2, 0), complex(3, 0)), cmplx.Sqrt(complex(-1, 0)))
+	println(cmplx.Sin(0), cmplx.Cos(0), cmplx.Tan(0))
+	println(cmplx.Asin(0), cmplx.Acos(complex(1, 0)), cmplx.Atan(0))
+	println(cmplx.Sinh(0), cmplx.Cosh(0), cmplx.Tanh(0))
+	println(cmplx.Asinh(0), cmplx.Acosh(complex(1, 0)), cmplx.Atanh(0))
+	println(cmplx.IsInf(complex(math.Inf(1), 0)), cmplx.IsNaN(complex(math.NaN(), 0)))
+	println(cmplx.Inf(), cmplx.NaN())
+}
+EOF
+	check_project cmplx '5 1.5707963267948966
+(3-4i) (1+0i)
+2 1.5707963267948966
+(1+0i) (1+0i)
+(8+0i) (0+1i)
+(0+0i) (1-0i) (0+0i)
+(0+0i) (0-0i) (0+0i)
+(0+0i) (1+0i) (0+0i)
+(0+0i) (0+0i) (0+0i)
+true true
+(+Inf+Infi) (NaN+NaNi)'
+}
+
+check_uuid() {
+	local project="$work/uuid"
+	mkdir -p "$project/lib"
+	cp "$root/src/uuid/uuid.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import uuid from "example.com/uuid"
+
+func main() {
+	var u, err = uuid.Parse("550e8400-e29b-41d4-a716-446655440000")
+	println(u.String(), err == null)
+	println(uuid.MustParse("{550e8400-e29b-41d4-a716-446655440000}").String())
+	println(uuid.Nil().String(), uuid.Max().String())
+	var _, ierr = uuid.Parse("nao-e-uuid")
+	println(ierr != null, ierr.Error())
+	println(u.Compare(uuid.Nil()), uuid.Nil().Compare(u), u.Compare(u))
+	var text, terr = u.MarshalText()
+	println(string(text), terr == null)
+	var v: uuid.UUID
+	var uerr = v.UnmarshalText(text)
+	println(v == u, uerr == null)
+	var v4 = uuid.NewV4()
+	println(v4.String()[14], v4.String()[19] == 56 || v4.String()[19] == 57 || v4.String()[19] == 97 || v4.String()[19] == 98)
+	var v7 = uuid.NewV7()
+	println(v7.String()[14], v7.String()[19] == 56 || v7.String()[19] == 57 || v7.String()[19] == 97 || v7.String()[19] == 98)
+	var n = uuid.New()
+	println(n.String()[14])
+}
+EOF
+	check_project uuid '550e8400-e29b-41d4-a716-446655440000 true
+550e8400-e29b-41d4-a716-446655440000
+00000000-0000-0000-0000-000000000000 ffffffff-ffff-ffff-ffff-ffffffffffff
+true invalid uuid
+1 -1 0
+550e8400-e29b-41d4-a716-446655440000 true
+true true
+52 true
+55 true
+52'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -4212,7 +4339,7 @@ dsa) check_dsa ;;
 elliptic) check_elliptic ;;
 hpke) check_hpke ;;
 mlkem) check_mlkem ;;
-mldsa) check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs ;;
+mldsa) check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid ;;
 iotest) check_iotest ;;
 fstest) check_fstest ;;
 quick) check_quick ;;
@@ -4226,7 +4353,10 @@ iter) check_iter ;;
 unique) check_unique ;;
 weak) check_weak ;;
 structs) check_structs ;;
+ioutil) check_ioutil ;;
+cmplx) check_cmplx ;;
+uuid) check_uuid ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|iter|unique|weak|structs|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|iter|unique|weak|structs|ioutil|cmplx|uuid|all]" >&2; exit 2 ;;
 esac
