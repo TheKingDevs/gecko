@@ -75,22 +75,20 @@
 // https://github.com/google/pprof/blob/main/doc/README.md.
 package pprof
 
-import (
-	"bufio"
-	"cmp"
-	"fmt"
-	"internal/abi"
-	"internal/profilerecord"
-	"io"
-	"runtime"
-	"slices"
-	"sort"
-	"strings"
-	"sync"
-	"text/tabwriter"
-	"time"
-	"unsafe"
-)
+import bufio from "bufio"
+import cmp from "cmp"
+import fmt from "fmt"
+import abi from "internal/abi"
+import profilerecord from "internal/profilerecord"
+import io from "io"
+import runtime from "runtime"
+import slices from "slices"
+import sort from "sort"
+import strings from "strings"
+import sync from "sync"
+import tabwriter from "text/tabwriter"
+import time from "time"
+import unsafe from "unsafe"
 
 // BUG(rsc): Profiles are only as good as the kernel support used to generate them.
 // See https://github.com/TheKingDevs/gecko/issue/13841 for details about known problems.
@@ -105,13 +103,15 @@ import (
 //
 // Each Profile has a unique name. A few profiles are predefined:
 //
+//	procmem        - a breakdown of process memory usage
+//	heap           - a sampling of memory allocations of live objects
+//	allocs         - a sampling of all past memory allocations
+//
 //	goroutine      - stack traces of all current goroutines
 //	goroutineleak  - stack traces of all leaked goroutines
-//	allocs         - a sampling of all past memory allocations
-//	heap           - a sampling of memory allocations of live objects
-//	threadcreate   - stack traces that led to the creation of new OS threads
 //	block          - stack traces that led to blocking on synchronization primitives
 //	mutex          - stack traces of holders of contended mutexes
+//	threadcreate   - stack traces that led to the creation of new OS threads
 //
 // These predefined profiles maintain themselves and panic on an explicit
 // [Profile.Add] or [Profile.Remove] method call.
@@ -119,6 +119,34 @@ import (
 // The CPU profile is not available as a Profile. It has a special API,
 // the [StartCPUProfile] and [StopCPUProfile] functions, because it streams
 // output to a writer during profiling.
+//
+// # Process memory profile
+//
+// The process memory (procmem) profile breaks down the process's memory usage
+// into Gecko and non-Gecko memory. Gecko memory is taken from the runtime's memory
+// metrics (see [runtime/metrics]) and split into the heap, stacks, and runtime
+// metadata. The heap includes sampled live objects, as well as dead objects the
+// most recently completed garbage collection found unreachable. Both are
+// attributed to the allocation stacks of sampled objects, scaled to match the
+// runtime's heap metrics.
+//
+// The live heap portion of this profile is equivalent to the inuse_space
+// portion of the heap profile described below.
+//
+// Non-Gecko memory, such as memory allocated by C libraries, is estimated using
+// OS memory statistics (currently resident set size, RSS, on Linux and Darwin),
+// so the profile typically totals RSS. On Linux, it is further split into
+// file-backed/shared memory and anonymous memory. Because the runtime's Gecko
+// memory metrics can include non-resident pages, Gecko memory may occasionally
+// exceed the OS measurement; in that case, the estimated non-Gecko portion is
+// omitted and a warning comment is added to the profile.
+//
+// The breakdown is expressed as virtual frames at the root of each sample,
+// such as [Gecko Memory] and [Non-Gecko Memory]. Their names and structure are
+// intended for human consumption and may change between releases.
+//
+// For most uses, prefer this profile to the heap profile, as it contains
+// additional detail not available in the heap profile.
 //
 // # Heap profile
 //
@@ -134,6 +162,9 @@ import (
 // Pprof's -inuse_space, -inuse_objects, -alloc_space, and -alloc_objects
 // flags select which to display, defaulting to -inuse_space (live objects,
 // scaled by size).
+//
+// For most uses, prefer the procmem profile, which includes the same live heap
+// samples along with the rest of the process's memory usage.
 //
 // # Allocs profile
 //
@@ -170,19 +201,28 @@ import (
 // holds a lock for 1s while 5 other goroutines are waiting for the entire
 // second to acquire the lock, its unlock call stack will report 5s of
 // contention.
-type Profile struct {
-	name  string
-	mu    sync.Mutex
-	m     map[any][]uintptr
-	count func() int
-	write func(io.Writer, int) error
+
+interface Profile {
+	name: string
+	mu: sync.Mutex
+	m: map[any][]uintptr
+	count: func(): int
+	write: func(w: io.Writer, debug: int): error
 }
 
+export Profile
+
 // profiles records all registered profiles.
-var profiles struct {
-	mu sync.Mutex
-	m  map[string]*Profile
+// Migration note: the anonymous struct has no native spelling, so it
+// is the named ProfilesRegistry shape (lowering to the new unexported
+// profilesRegistry type); the profiles variable is unchanged.
+
+interface ProfilesRegistry {
+	mu: sync.Mutex
+	m: map[string]*Profile
 }
+
+var profiles: ProfilesRegistry
 
 var goroutineProfile = &Profile{
 	name:  "goroutine",
@@ -249,20 +289,22 @@ var mutexProfile = &Profile{
 //	.                     | .                           | Write profile
 //	----------------------+-----------------------------+---------------------
 //	Incomplete profile    |+++++++++++++++++++++++++++++| Complete profile
-var goroutineLeakProfileLock sync.Mutex
+
+var goroutineLeakProfileLock: sync.Mutex
 
 func lockProfiles() {
 	profiles.mu.Lock()
-	if profiles.m == nil {
+	if (profiles.m == null) {
 		// Initial built-in profiles.
 		profiles.m = map[string]*Profile{
-			"goroutine":     goroutineProfile,
-			"threadcreate":  threadcreateProfile,
+			"procmem":       procmemProfile,
 			"heap":          heapProfile,
 			"allocs":        allocsProfile,
+			"goroutine":     goroutineProfile,
+			"goroutineleak": goroutineLeakProfile,
 			"block":         blockProfile,
 			"mutex":         mutexProfile,
-			"goroutineleak": goroutineLeakProfile,
+			"threadcreate":  threadcreateProfile,
 		}
 	}
 }
@@ -277,16 +319,19 @@ func unlockProfiles() {
 // separate name spaces for each package.
 // For compatibility with various tools that read pprof data,
 // profile names should not contain spaces.
-func NewProfile(name string) *Profile {
+
+export NewProfile
+
+func NewProfile(name: string): *Profile {
 	lockProfiles()
 	defer unlockProfiles()
-	if name == "" {
+	if (name == "") {
 		panic("pprof: NewProfile with empty name")
 	}
-	if profiles.m[name] != nil {
+	if (profiles.m[name] != null) {
 		panic("pprof: NewProfile name already in use: " + name)
 	}
-	p := &Profile{
+	var p = &Profile{
 		name: name,
 		m:    map[any][]uintptr{},
 	}
@@ -295,39 +340,49 @@ func NewProfile(name string) *Profile {
 }
 
 // Lookup returns the profile with the given name, or nil if no such profile exists.
-func Lookup(name string) *Profile {
+
+export Lookup
+
+func Lookup(name: string): *Profile {
 	lockProfiles()
 	defer unlockProfiles()
 	return profiles.m[name]
 }
 
 // Profiles returns a slice of all the known profiles, sorted by name.
-func Profiles() []*Profile {
+
+export Profiles
+
+func Profiles(): []*Profile {
 	lockProfiles()
 	defer unlockProfiles()
-
-	all := make([]*Profile, 0, len(profiles.m))
-	for _, p := range profiles.m {
-
+	var all = make([]*Profile, 0, len(profiles.m))
+	var p: *Profile
+	for (_, p = range profiles.m) {
 		all = append(all, p)
 	}
-
-	slices.SortFunc(all, func(a, b *Profile) int {
+	slices.SortFunc(all, func(a: *Profile, b: *Profile): int {
 		return strings.Compare(a.name, b.name)
 	})
 	return all
 }
 
 // Name returns this profile's name, which can be passed to [Lookup] to reobtain the profile.
-func (p *Profile) Name() string {
+
+export Name
+
+func (p: *Profile) Name(): string {
 	return p.name
 }
 
 // Count returns the number of execution stacks currently in the profile.
-func (p *Profile) Count() int {
+
+export Count
+
+func (p: *Profile) Count(): int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.count != nil {
+	if (p.count != null) {
 		return p.count()
 	}
 	return len(p.m)
@@ -350,25 +405,26 @@ func (p *Profile) Count() int {
 //
 // Passing skip=0 begins the stack trace at the call to Add inside rpc.NewClient.
 // Passing skip=1 begins the stack trace at the call to NewClient inside mypkg.Run.
-func (p *Profile) Add(value any, skip int) {
-	if p.name == "" {
+
+export Add
+
+func (p: *Profile) Add(value: any, skip: int) {
+	if (p.name == "") {
 		panic("pprof: use of uninitialized Profile")
 	}
-	if p.write != nil {
+	if (p.write != null) {
 		panic("pprof: Add called on built-in Profile " + p.name)
 	}
-
-	stk := make([]uintptr, 32)
-	n := runtime.Callers(skip+1, stk[:])
+	var stk = make([]uintptr, 32)
+	var n = runtime.Callers(skip+1, stk[:])
 	stk = stk[:n]
-	if len(stk) == 0 {
+	if (len(stk) == 0) {
 		// The value for skip is too large, and there's no stack trace to record.
 		stk = []uintptr{abi.FuncPCABIInternal(lostProfileEvent)}
 	}
-
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.m[value] != nil {
+	if (p.m[value] != null) {
 		panic("pprof: Profile.Add of duplicate value")
 	}
 	p.m[value] = stk
@@ -376,7 +432,10 @@ func (p *Profile) Add(value any, skip int) {
 
 // Remove removes the execution stack associated with value from the profile.
 // It is a no-op if the value is not in the profile.
-func (p *Profile) Remove(value any) {
+
+export Remove
+
+func (p: *Profile) Remove(value: any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.m, value)
@@ -397,57 +456,80 @@ func (p *Profile) Remove(value any) {
 // for example, when printing the "goroutine" profile, debug=2 means to
 // print the goroutine stacks in the same form that a Gecko program uses
 // when dying due to an unrecovered panic.
-func (p *Profile) WriteTo(w io.Writer, debug int) error {
-	if p.name == "" {
+
+export WriteTo
+
+func (p: *Profile) WriteTo(w: io.Writer, debug: int): error {
+	if (p.name == "") {
 		panic("pprof: use of zero Profile")
 	}
-	if p.write != nil {
+	if (p.write != null) {
 		return p.write(w, debug)
 	}
-
 	// Obtain consistent snapshot under lock; then process without lock.
 	p.mu.Lock()
-	all := make([][]uintptr, 0, len(p.m))
-	for _, stk := range p.m {
+	var all = make([][]uintptr, 0, len(p.m))
+	var stk: []uintptr
+	for (_, stk = range p.m) {
 		all = append(all, stk)
 	}
 	p.mu.Unlock()
-
 	// Map order is non-deterministic; make output deterministic.
 	slices.SortFunc(all, slices.Compare)
-
 	return printCountProfile(w, debug, p.name, stackProfile(all))
 }
 
-type stackProfile [][]uintptr
+type stackProfile ([][]uintptr)
 
-func (x stackProfile) Len() int              { return len(x) }
-func (x stackProfile) Stack(i int) []uintptr { return x[i] }
-func (x stackProfile) Label(i int) *labelMap { return nil }
+export Len
+
+func (x: stackProfile) Len(): int {
+	return len(x)
+}
+
+export Stack
+
+func (x: stackProfile) Stack(i: int): []uintptr {
+	return x[i]
+}
+
+export Label
+
+func (x: stackProfile) Label(i: int): *LabelMap {
+	return null
+}
 
 // A countProfile is a set of stack traces to be printed as counts
 // grouped by stack trace. There are multiple implementations:
 // all that matters is that we can find out how many traces there are
 // and obtain each trace in turn.
+
 type countProfile interface {
-	Len() int
-	Stack(i int) []uintptr
-	Label(i int) *labelMap
+	Len(): int
+	Stack(i: int): []uintptr
+	Label(i: int): *LabelMap
 }
+
+export Len
+
+export Stack
+
+export Label
 
 // expandInlinedFrames copies the call stack from pcs into dst, expanding any
 // PCs corresponding to inlined calls into the corresponding PCs for the inlined
 // functions. Returns the number of frames copied to dst.
-func expandInlinedFrames(dst, pcs []uintptr) int {
-	cf := runtime.CallersFrames(pcs)
-	var n int
-	for n < len(dst) {
-		f, more := cf.Next()
+
+func expandInlinedFrames(dst: []uintptr, pcs: []uintptr): int {
+	var cf = runtime.CallersFrames(pcs)
+	var n: int
+	for (n < len(dst)) {
+		var f, more = cf.Next()
 		// f.PC is a "call PC", but later consumers will expect
 		// "return PCs"
 		dst[n] = f.PC + 1
 		n++
-		if !more {
+		if (!more) {
 			break
 		}
 	}
@@ -458,92 +540,99 @@ func expandInlinedFrames(dst, pcs []uintptr) int {
 // as the pprof-proto format output. Translations from cycle count to time duration
 // are done because The proto expects count and time (nanoseconds) instead of count
 // and the number of cycles for block, contention profiles.
-func printCountCycleProfile(w io.Writer, countName, cycleName string, records []profilerecord.BlockProfileRecord) error {
+
+func printCountCycleProfile(w: io.Writer, countName: string, cycleName: string, records: []profilerecord.BlockProfileRecord): error {
 	// Output profile in protobuf form.
-	b := newProfileBuilder(w)
+	var b = newProfileBuilder(w)
 	b.pbValueType(tagProfile_PeriodType, countName, "count")
 	b.pb.int64Opt(tagProfile_Period, 1)
 	b.pbValueType(tagProfile_SampleType, countName, "count")
 	b.pbValueType(tagProfile_SampleType, cycleName, "nanoseconds")
-
-	cpuGHz := float64(pprof_cyclesPerSecond()) / 1e9
-
-	values := []int64{0, 0}
-	var locs []uint64
-	expandedStack := pprof_makeProfStack()
-	for _, r := range records {
+	var cpuGHz = float64(pprof_cyclesPerSecond()) / 1e9
+	var values = []int64{0, 0}
+	var locs: []uint64
+	var expandedStack = pprof_makeProfStack()
+	var r: profilerecord.BlockProfileRecord
+	for (_, r = range records) {
 		values[0] = r.Count
 		values[1] = int64(float64(r.Cycles) / cpuGHz)
 		// For count profiles, all stack addresses are
 		// return PCs, which is what appendLocsForStack expects.
-		n := expandInlinedFrames(expandedStack, r.Stack)
+		var n = expandInlinedFrames(expandedStack, r.Stack)
 		locs = b.appendLocsForStack(locs[:0], expandedStack[:n])
-		b.pbSample(values, locs, nil)
+		b.pbSample(values, locs, null)
 	}
 	return b.build()
 }
 
 // printCountProfile prints a countProfile at the specified debug level.
 // The profile will be in compressed proto format unless debug is nonzero.
-func printCountProfile(w io.Writer, debug int, name string, p countProfile) error {
+
+func printCountProfile(w: io.Writer, debug: int, name: string, p: countProfile): error {
 	// Build count of each stack.
-	var buf strings.Builder
-	key := func(stk []uintptr, lbls *labelMap) string {
+	var buf: strings.Builder
+	var key = func(stk: []uintptr, lbls: *LabelMap): string {
 		buf.Reset()
 		fmt.Fprintf(&buf, "@")
-		for _, pc := range stk {
+		var pc: uintptr
+		for (_, pc = range stk) {
 			fmt.Fprintf(&buf, " %#x", pc)
 		}
-		if lbls != nil {
+		if (lbls != null) {
 			buf.WriteString("\n# labels: ")
 			buf.WriteString(lbls.String())
 		}
 		return buf.String()
 	}
-	count := map[string]int{}
-	index := map[string]int{}
-	var keys []string
-	n := p.Len()
-	for i := 0; i < n; i++ {
-		k := key(p.Stack(i), p.Label(i))
-		if count[k] == 0 {
+	var count = map[string]int{}
+	var index = map[string]int{}
+	var keys: []string
+	var n = p.Len()
+	var i: int
+	for (i = 0; i < n; i++) {
+		var k = key(p.Stack(i), p.Label(i))
+		if (count[k] == 0) {
 			index[k] = i
 			keys = append(keys, k)
 		}
 		count[k]++
 	}
-
-	sort.Sort(&keysByCount{keys, count})
-
-	if debug > 0 {
+	sort.Sort(&KeysByCount{keys: keys, count: count})
+	if (debug > 0) {
 		// Print debug profile in legacy format
-		tw := tabwriter.NewWriter(w, 1, 8, 1, '\t', 0)
+		var tw = tabwriter.NewWriter(w, 1, 8, 1, '\t', 0)
 		fmt.Fprintf(tw, "%s profile: total %d\n", name, p.Len())
-		for _, k := range keys {
+		var k: string
+		for (_, k = range keys) {
 			fmt.Fprintf(tw, "%d %s\n", count[k], k)
 			printStackRecord(tw, p.Stack(index[k]), false)
 		}
 		return tw.Flush()
 	}
-
 	// Output profile in protobuf form.
-	b := newProfileBuilder(w)
+	var b = newProfileBuilder(w)
 	b.pbValueType(tagProfile_PeriodType, name, "count")
 	b.pb.int64Opt(tagProfile_Period, 1)
 	b.pbValueType(tagProfile_SampleType, name, "count")
-
-	values := []int64{0}
-	var locs []uint64
-	for _, k := range keys {
+	var values = []int64{0}
+	var locs: []uint64
+	var k: string
+	for (_, k = range keys) {
 		values[0] = int64(count[k])
 		// For count profiles, all stack addresses are
 		// return PCs, which is what appendLocsForStack expects.
 		locs = b.appendLocsForStack(locs[:0], p.Stack(index[k]))
-		idx := index[k]
-		var labels func()
-		if p.Label(idx) != nil {
+		var idx = index[k]
+		var labels: func()
+		if (p.Label(idx) != null) {
 			labels = func() {
-				for _, lbl := range p.Label(idx).Set.List {
+				// Migration note: the label element type lives in a
+				// package this file does not import, so the range is
+				// by index over the captured list.
+				var list = p.Label(idx).Set.List
+				var i: int
+				for (i = range list) {
+					var lbl = list[i]
 					b.pbLabel(tagSample_Label, lbl.Key, lbl.Value, 0)
 				}
 			}
@@ -554,17 +643,34 @@ func printCountProfile(w io.Writer, debug int, name string, p countProfile) erro
 }
 
 // keysByCount sorts keys with higher counts first, breaking ties by key string order.
-type keysByCount struct {
-	keys  []string
-	count map[string]int
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported keysByCount type, as before the migration.
+
+interface KeysByCount {
+	keys: []string
+	count: map[string]int
 }
 
-func (x *keysByCount) Len() int      { return len(x.keys) }
-func (x *keysByCount) Swap(i, j int) { x.keys[i], x.keys[j] = x.keys[j], x.keys[i] }
-func (x *keysByCount) Less(i, j int) bool {
-	ki, kj := x.keys[i], x.keys[j]
-	ci, cj := x.count[ki], x.count[kj]
-	if ci != cj {
+export Len
+
+func (x: *KeysByCount) Len(): int {
+	return len(x.keys)
+}
+
+export Swap
+
+func (x: *KeysByCount) Swap(i: int, j: int) {
+	x.keys[i], x.keys[j] = x.keys[j], x.keys[i]
+}
+
+export Less
+
+func (x: *KeysByCount) Less(i: int, j: int): boolean {
+	var ki = x.keys[i]
+	var kj = x.keys[j]
+	var ci = x.count[ki]
+	var cj = x.count[kj]
+	if (ci != cj) {
 		return ci > cj
 	}
 	return ki < kj
@@ -572,26 +678,27 @@ func (x *keysByCount) Less(i, j int) bool {
 
 // printStackRecord prints the function + source line information
 // for a single stack trace.
-func printStackRecord(w io.Writer, stk []uintptr, allFrames bool) {
-	show := allFrames
-	frames := runtime.CallersFrames(stk)
-	for {
-		frame, more := frames.Next()
-		name := frame.Function
-		if name == "" {
+
+func printStackRecord(w: io.Writer, stk: []uintptr, allFrames: boolean) {
+	var show = allFrames
+	var frames = runtime.CallersFrames(stk)
+	for () {
+		var frame, more = frames.Next()
+		var name = frame.Function
+		if (name == "") {
 			show = true
 			fmt.Fprintf(w, "#\t%#x\n", frame.PC)
-		} else if name != "runtime.goexit" && (show || !(strings.HasPrefix(name, "runtime.") || strings.HasPrefix(name, "internal/runtime/"))) {
+		} else if (name != "runtime.goexit" && (show || !(strings.HasPrefix(name, "runtime.") || strings.HasPrefix(name, "internal/runtime/")))) {
 			// Hide runtime.goexit and any runtime functions at the beginning.
 			// This is useful mainly for allocation traces.
 			show = true
 			fmt.Fprintf(w, "#\t%#x\t%s+%#x\t%s:%d\n", frame.PC, name, frame.PC-frame.Entry, frame.File, frame.Line)
 		}
-		if !more {
+		if (!more) {
 			break
 		}
 	}
-	if !show {
+	if (!show) {
 		// We didn't print anything; do it again,
 		// and this time include runtime functions.
 		printStackRecord(w, stk, true)
@@ -604,116 +711,114 @@ func printStackRecord(w io.Writer, stk []uintptr, allFrames bool) {
 
 // WriteHeapProfile is shorthand for [Lookup]("heap").WriteTo(w, 0).
 // It is preserved for backwards compatibility.
-func WriteHeapProfile(w io.Writer) error {
+
+export WriteHeapProfile
+
+func WriteHeapProfile(w: io.Writer): error {
 	return writeHeap(w, 0)
 }
 
 // countHeap returns the number of records in the heap profile.
-func countHeap() int {
-	n, _ := runtime.MemProfile(nil, true)
+
+func countHeap(): int {
+	var n, _ = pprof_memProfileInternal(null, true, null)
 	return n
 }
 
 // writeHeap writes the current runtime heap profile to w.
-func writeHeap(w io.Writer, debug int) error {
+
+func writeHeap(w: io.Writer, debug: int): error {
 	return writeHeapInternal(w, debug, "")
 }
 
 // writeAlloc writes the current runtime heap profile to w
 // with the total allocation space as the default sample type.
-func writeAlloc(w io.Writer, debug int) error {
+
+func writeAlloc(w: io.Writer, debug: int): error {
 	return writeHeapInternal(w, debug, "alloc_space")
 }
 
-func writeHeapInternal(w io.Writer, debug int, defaultSampleType string) error {
-	var memStats *runtime.MemStats
-	if debug != 0 {
+func writeHeapInternal(w: io.Writer, debug: int, defaultSampleType: string): error {
+	var memStats: *runtime.MemStats
+	if (debug != 0) {
 		// Read mem stats first, so that our other allocations
 		// do not appear in the statistics.
 		memStats = new(runtime.MemStats)
 		runtime.ReadMemStats(memStats)
 	}
-
 	// Find out how many records there are (the call
-	// pprof_memProfileInternal(nil, true) below),
+	// pprof_memProfileInternal(nil, true, nil) below),
 	// allocate that many records, and get the data.
 	// There's a race—more records might be added between
 	// the two calls—so allocate a few extra records for safety
 	// and also try again if we're very unlucky.
 	// The loop should only execute one iteration in the common case.
-	var p []profilerecord.MemProfileRecord
-	n, ok := pprof_memProfileInternal(nil, true)
-	for {
+	var p: []profilerecord.MemProfileRecord
+	var n, ok = pprof_memProfileInternal(null, true, null)
+	for () {
 		// Allocate room for a slightly bigger profile,
 		// in case a few more entries have been added
 		// since the call to MemProfile.
 		p = make([]profilerecord.MemProfileRecord, n+50)
-		n, ok = pprof_memProfileInternal(p, true)
-		if ok {
+		n, ok = pprof_memProfileInternal(p, true, null)
+		if (ok) {
 			p = p[0:n]
 			break
 		}
 		// Profile grew; try again.
 	}
-
-	if debug == 0 {
+	if (debug == 0) {
 		return writeHeapProto(w, p, int64(runtime.MemProfileRate), defaultSampleType)
 	}
-
-	slices.SortFunc(p, func(a, b profilerecord.MemProfileRecord) int {
+	slices.SortFunc(p, func(a: profilerecord.MemProfileRecord, b: profilerecord.MemProfileRecord): int {
 		return cmp.Compare(a.InUseBytes(), b.InUseBytes())
 	})
-
-	b := bufio.NewWriter(w)
-	tw := tabwriter.NewWriter(b, 1, 8, 1, '\t', 0)
+	var b = bufio.NewWriter(w)
+	var tw = tabwriter.NewWriter(b, 1, 8, 1, '\t', 0)
 	w = tw
-
-	var total runtime.MemProfileRecord
-	for i := range p {
-		r := &p[i]
+	var total: runtime.MemProfileRecord
+	var i: int
+	for (i = range p) {
+		var r = &p[i]
 		total.AllocBytes += r.AllocObjects * r.ObjectSize
 		total.AllocObjects += r.AllocObjects
 		total.FreeBytes += r.FreeObjects * r.ObjectSize
 		total.FreeObjects += r.FreeObjects
 	}
-
 	// Technically the rate is MemProfileRate not 2*MemProfileRate,
 	// but early versions of the C++ heap profiler reported 2*MemProfileRate,
 	// so that's what pprof has come to expect.
-	rate := 2 * runtime.MemProfileRate
-
+	var rate = 2 * runtime.MemProfileRate
 	// pprof reads a profile with alloc == inuse as being a "2-column" profile
 	// (objects and bytes, not distinguishing alloc from inuse),
 	// but then such a profile can't be merged using pprof *.prof with
 	// other 4-column profiles where alloc != inuse.
 	// The easiest way to avoid this bug is to adjust allocBytes so it's never == inuseBytes.
 	// pprof doesn't use these header values anymore except for checking equality.
-	inUseBytes := total.InUseBytes()
-	allocBytes := total.AllocBytes
-	if inUseBytes == allocBytes {
+	var inUseBytes = total.InUseBytes()
+	var allocBytes = total.AllocBytes
+	if (inUseBytes == allocBytes) {
 		allocBytes++
 	}
-
 	fmt.Fprintf(w, "heap profile: %d: %d [%d: %d] @ heap/%d\n",
 		total.InUseObjects(), inUseBytes,
 		total.AllocObjects, allocBytes,
 		rate)
-
-	for i := range p {
-		r := &p[i]
+	for (i = range p) {
+		var r = &p[i]
 		fmt.Fprintf(w, "%d: %d [%d: %d] @",
 			r.InUseObjects(), r.InUseBytes(),
 			r.AllocObjects, r.AllocObjects*r.ObjectSize)
-		for _, pc := range r.Stack {
+		var pc: uintptr
+		for (_, pc = range r.Stack) {
 			fmt.Fprintf(w, " %#x", pc)
 		}
 		fmt.Fprintf(w, "\n")
 		printStackRecord(w, r.Stack, false)
 	}
-
 	// Print memstats information too.
 	// Pprof will ignore, but useful for people
-	s := memStats
+	var s = memStats
 	fmt.Fprintf(w, "\n# runtime.MemStats\n")
 	fmt.Fprintf(w, "# Alloc = %d\n", s.Alloc)
 	fmt.Fprintf(w, "# TotalAlloc = %d\n", s.TotalAlloc)
@@ -721,21 +826,18 @@ func writeHeapInternal(w io.Writer, debug int, defaultSampleType string) error {
 	fmt.Fprintf(w, "# Lookups = %d\n", s.Lookups)
 	fmt.Fprintf(w, "# Mallocs = %d\n", s.Mallocs)
 	fmt.Fprintf(w, "# Frees = %d\n", s.Frees)
-
 	fmt.Fprintf(w, "# HeapAlloc = %d\n", s.HeapAlloc)
 	fmt.Fprintf(w, "# HeapSys = %d\n", s.HeapSys)
 	fmt.Fprintf(w, "# HeapIdle = %d\n", s.HeapIdle)
 	fmt.Fprintf(w, "# HeapInuse = %d\n", s.HeapInuse)
 	fmt.Fprintf(w, "# HeapReleased = %d\n", s.HeapReleased)
 	fmt.Fprintf(w, "# HeapObjects = %d\n", s.HeapObjects)
-
 	fmt.Fprintf(w, "# Stack = %d / %d\n", s.StackInuse, s.StackSys)
 	fmt.Fprintf(w, "# MSpan = %d / %d\n", s.MSpanInuse, s.MSpanSys)
 	fmt.Fprintf(w, "# MCache = %d / %d\n", s.MCacheInuse, s.MCacheSys)
 	fmt.Fprintf(w, "# BuckHashSys = %d\n", s.BuckHashSys)
 	fmt.Fprintf(w, "# GCSys = %d\n", s.GCSys)
 	fmt.Fprintf(w, "# OtherSys = %d\n", s.OtherSys)
-
 	fmt.Fprintf(w, "# NextGC = %d\n", s.NextGC)
 	fmt.Fprintf(w, "# LastGC = %d\n", s.LastGC)
 	fmt.Fprintf(w, "# PauseNs = %d\n", s.PauseNs)
@@ -744,38 +846,40 @@ func writeHeapInternal(w io.Writer, debug int, defaultSampleType string) error {
 	fmt.Fprintf(w, "# NumForcedGC = %d\n", s.NumForcedGC)
 	fmt.Fprintf(w, "# GCCPUFraction = %v\n", s.GCCPUFraction)
 	fmt.Fprintf(w, "# DebugGC = %v\n", s.DebugGC)
-
 	// Also flush out MaxRSS on supported platforms.
 	addMaxRSS(w)
-
 	tw.Flush()
 	return b.Flush()
 }
 
 // countThreadCreate returns the size of the current ThreadCreateProfile.
-func countThreadCreate() int {
-	n, _ := runtime.ThreadCreateProfile(nil)
+
+func countThreadCreate(): int {
+	var n, _ = runtime.ThreadCreateProfile(null)
 	return n
 }
 
 // writeThreadCreate writes the current runtime ThreadCreateProfile to w.
-func writeThreadCreate(w io.Writer, debug int) error {
+
+func writeThreadCreate(w: io.Writer, debug: int): error {
 	// Until https://github.com/TheKingDevs/gecko/issues/6104 is addressed, wrap
 	// ThreadCreateProfile because there's no point in tracking labels when we
 	// don't get any stack-traces.
-	return writeRuntimeProfile(w, debug, "threadcreate", func(p []profilerecord.StackRecord, _ []unsafe.Pointer) (n int, ok bool) {
+	return writeRuntimeProfile(w, debug, "threadcreate", func(p: []profilerecord.StackRecord, _: []unsafe.Pointer): (n: int, ok: boolean) {
 		return pprof_threadCreateInternal(p)
 	})
 }
 
 // countGoroutine returns the number of goroutines.
-func countGoroutine() int {
+
+func countGoroutine(): int {
 	return runtime.NumGoroutine()
 }
 
 // writeGoroutine writes the current runtime GoroutineProfile to w.
-func writeGoroutine(w io.Writer, debug int) error {
-	if debug >= 2 {
+
+func writeGoroutine(w: io.Writer, debug: int): error {
+	if (debug >= 2) {
 		return writeGoroutineStacks(w)
 	}
 	return writeRuntimeProfile(w, debug, "goroutine", pprof_goroutineProfileWithLabels)
@@ -783,7 +887,8 @@ func writeGoroutine(w io.Writer, debug int) error {
 
 // writeGoroutineLeak first invokes a GC cycle that performs goroutine leak detection.
 // It then writes the goroutine profile, filtering for leaked goroutines.
-func writeGoroutineLeak(w io.Writer, debug int) error {
+
+func writeGoroutineLeak(w: io.Writer, debug: int): error {
 	// Acquire the goroutine leak detection lock and release
 	// it after the goroutine leak profile is written.
 	//
@@ -792,83 +897,126 @@ func writeGoroutineLeak(w io.Writer, debug int) error {
 	// leak profile writer when multiple profile requests are issued concurrently.
 	goroutineLeakProfileLock.Lock()
 	defer goroutineLeakProfileLock.Unlock()
-
 	// Run the GC with leak detection first so that leaked goroutines
 	// may transition to the leaked state.
 	runtime_goroutineLeakGC()
-
 	// If the debug flag is set sufficiently high, just defer to writing goroutine stacks
 	// like in a regular goroutine profile. Include non-leaked goroutines, too.
-	if debug >= 2 {
+	if (debug >= 2) {
 		return writeGoroutineStacks(w)
 	}
-
 	// Otherwise, write the goroutine leak profile.
 	return writeRuntimeProfile(w, debug, "goroutineleak", pprof_goroutineLeakProfileWithLabels)
 }
 
-func writeGoroutineStacks(w io.Writer) error {
+func writeGoroutineStacks(w: io.Writer): error {
 	// We don't know how big the buffer needs to be to collect
 	// all the goroutines. Start with 1 MB and try a few times, doubling each time.
 	// Give up and use a truncated trace if 64 MB is not enough.
-	buf := make([]byte, 1<<20)
-	for i := 0; ; i++ {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
+	var buf = make([]byte, 1<<20)
+	// Migration note: the original counter was never read; it is
+	// kept, incremented at the end of each non-breaking iteration.
+	var i: int
+	for () {
+		var n = runtime.Stack(buf, true)
+		if (n < len(buf)) {
 			buf = buf[:n]
 			break
 		}
-		if len(buf) >= 64<<20 {
+		if (len(buf) >= 64<<20) {
 			// Filled 64 MB - stop there.
 			break
 		}
 		buf = make([]byte, 2*len(buf))
+		i++
 	}
-	_, err := w.Write(buf)
+	var _, err = w.Write(buf)
 	return err
 }
 
-func writeRuntimeProfile(w io.Writer, debug int, name string, fetch func([]profilerecord.StackRecord, []unsafe.Pointer) (int, bool)) error {
+func writeRuntimeProfile(w: io.Writer, debug: int, name: string, fetch: func(p: []profilerecord.StackRecord, labels: []unsafe.Pointer): (n: int, ok: boolean)): error {
 	// Find out how many records there are (fetch(nil)),
 	// allocate that many records, and get the data.
 	// There's a race—more records might be added between
 	// the two calls—so allocate a few extra records for safety
 	// and also try again if we're very unlucky.
 	// The loop should only execute one iteration in the common case.
-	var p []profilerecord.StackRecord
-	var labels []unsafe.Pointer
-	n, ok := fetch(nil, nil)
-
-	for {
+	var p: []profilerecord.StackRecord
+	var labels: []unsafe.Pointer
+	var n, ok = fetch(null, null)
+	for () {
 		// Allocate room for a slightly bigger profile,
 		// in case a few more entries have been added
 		// since the call to ThreadProfile.
 		p = make([]profilerecord.StackRecord, n+10)
 		labels = make([]unsafe.Pointer, n+10)
 		n, ok = fetch(p, labels)
-		if ok {
+		if (ok) {
 			p = p[0:n]
 			break
 		}
 		// Profile grew; try again.
 	}
-
-	return printCountProfile(w, debug, name, &runtimeProfile{p, labels})
+	return printCountProfile(w, debug, name, &RuntimeProfile{stk: p, labels: labels})
 }
 
-type runtimeProfile struct {
-	stk    []profilerecord.StackRecord
-	labels []unsafe.Pointer
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported runtimeProfile type, as before the migration.
+
+interface RuntimeProfile {
+	stk: []profilerecord.StackRecord
+	labels: []unsafe.Pointer
 }
 
-func (p *runtimeProfile) Len() int              { return len(p.stk) }
-func (p *runtimeProfile) Stack(i int) []uintptr { return p.stk[i].Stack }
-func (p *runtimeProfile) Label(i int) *labelMap { return (*labelMap)(p.labels[i]) }
+export Len
 
-var cpu struct {
-	sync.Mutex
-	profiling bool
-	done      chan bool
+func (p: *RuntimeProfile) Len(): int {
+	return len(p.stk)
+}
+
+export Stack
+
+func (p: *RuntimeProfile) Stack(i: int): []uintptr {
+	return p.stk[i].Stack
+}
+
+export Label
+
+func (p: *RuntimeProfile) Label(i: int): *LabelMap {
+	return (*LabelMap)(p.labels[i])
+}
+
+// Migration note: the anonymous struct has no native spelling, so
+// it is the named CpuState shape (lowering to the new unexported
+// cpuState type); the cpu variable is unchanged. Embedding has no
+// native spelling either, so the embedded sync.Mutex is an explicit
+// mu field and its promoted methods are forwarded below, preserving
+// cpu.Lock(), cpu.TryLock() and cpu.Unlock().
+
+interface CpuState {
+	mu: sync.Mutex
+	profiling: boolean
+	done: chan boolean
+}
+
+var cpu: CpuState
+
+export Lock
+
+func (c: *CpuState) Lock() {
+	c.mu.Lock()
+}
+
+export TryLock
+
+func (c: *CpuState) TryLock(): boolean {
+	return c.mu.TryLock()
+}
+
+export Unlock
+
+func (c: *CpuState) Unlock() {
+	c.mu.Unlock()
 }
 
 // StartCPUProfile enables CPU profiling for the current process.
@@ -882,7 +1030,10 @@ var cpu struct {
 // not to the one used by Gecko. To make it work, call [os/signal.Notify]
 // for [syscall.SIGPROF], but note that doing so may break any profiling
 // being done by the main program.
-func StartCPUProfile(w io.Writer) error {
+
+export StartCPUProfile
+
+func StartCPUProfile(w: io.Writer): error {
 	// The runtime routines allow a variable profiling rate,
 	// but in practice operating systems cannot trigger signals
 	// at more than about 500 Hz, and our processing of the
@@ -893,20 +1044,19 @@ func StartCPUProfile(w io.Writer) error {
 	// convert sample counts to seconds. Instead of requiring
 	// each client to specify the frequency, we hard code it.
 	const hz = 100
-
 	cpu.Lock()
 	defer cpu.Unlock()
-	if cpu.done == nil {
-		cpu.done = make(chan bool)
+	if (cpu.done == null) {
+		cpu.done = make(chan boolean)
 	}
 	// Double-check.
-	if cpu.profiling {
+	if (cpu.profiling) {
 		return fmt.Errorf("cpu profiling already in use")
 	}
 	cpu.profiling = true
 	pprof_setCPUProfileRate(hz)
 	go profileWriter(w)
-	return nil
+	return null
 }
 
 // readProfile, provided by the runtime, returns the next chunk of
@@ -914,25 +1064,28 @@ func StartCPUProfile(w io.Writer) error {
 // If profiling is turned off and all the profile data accumulated while it was
 // on has been returned, readProfile returns eof=true.
 // The caller must save the returned data and tags before calling readProfile again.
-func readProfile() (data []uint64, tags []unsafe.Pointer, eof bool)
 
-func profileWriter(w io.Writer) {
-	b := newProfileBuilder(w)
-	var err error
-	for {
-		if runtime.GKOS == "darwin" || runtime.GKOS == "ios" {
+func readProfile(): (data: []uint64, tags: []unsafe.Pointer, eof: boolean);
+
+
+func profileWriter(w: io.Writer) {
+	var b = newProfileBuilder(w)
+	var err: error
+	for () {
+		if (runtime.GOOS == "darwin" || runtime.GOOS == "ios") {
 			// see runtime_pprof_readProfile
 			time.Sleep(100 * time.Millisecond)
 		}
-		data, tags, eof := readProfile()
-		if e := b.addCPUData(data, tags); e != nil && err == nil {
+		var data, tags, eof = readProfile()
+		var e = b.addCPUData(data, tags)
+		if (e != null && err == null) {
 			err = e
 		}
-		if eof {
+		if (eof) {
 			break
 		}
 	}
-	if err != nil {
+	if (err != null) {
 		// The runtime should never produce an invalid or truncated profile.
 		// It drops records that can't fit into its log buffers.
 		panic("runtime/pprof: converting profile: " + err.Error())
@@ -944,117 +1097,130 @@ func profileWriter(w io.Writer) {
 // StopCPUProfile stops the current CPU profile, if any.
 // StopCPUProfile only returns after all the writes for the
 // profile have completed.
+
+export StopCPUProfile
+
 func StopCPUProfile() {
 	cpu.Lock()
 	defer cpu.Unlock()
-
-	if !cpu.profiling {
+	if (!cpu.profiling) {
 		return
 	}
 	cpu.profiling = false
 	pprof_setCPUProfileRate(0)
-	<-cpu.done
+	var _ = <-cpu.done
 }
 
 // countBlock returns the number of records in the blocking profile.
-func countBlock() int {
-	n, _ := runtime.BlockProfile(nil)
+
+func countBlock(): int {
+	var n, _ = runtime.BlockProfile(null)
 	return n
 }
 
 // countMutex returns the number of records in the mutex profile.
-func countMutex() int {
-	n, _ := runtime.MutexProfile(nil)
+
+func countMutex(): int {
+	var n, _ = runtime.MutexProfile(null)
 	return n
 }
 
 // writeBlock writes the current blocking profile to w.
-func writeBlock(w io.Writer, debug int) error {
+
+func writeBlock(w: io.Writer, debug: int): error {
 	return writeProfileInternal(w, debug, "contention", pprof_blockProfileInternal)
 }
 
 // writeMutex writes the current mutex profile to w.
-func writeMutex(w io.Writer, debug int) error {
+
+func writeMutex(w: io.Writer, debug: int): error {
 	return writeProfileInternal(w, debug, "mutex", pprof_mutexProfileInternal)
 }
 
 // writeProfileInternal writes the current blocking or mutex profile depending on the passed parameters.
-func writeProfileInternal(w io.Writer, debug int, name string, runtimeProfile func([]profilerecord.BlockProfileRecord) (int, bool)) error {
-	var p []profilerecord.BlockProfileRecord
-	n, ok := runtimeProfile(nil)
-	for {
+
+func writeProfileInternal(w: io.Writer, debug: int, name: string, runtimeProfile: func(p: []profilerecord.BlockProfileRecord): (n: int, ok: boolean)): error {
+	var p: []profilerecord.BlockProfileRecord
+	var n, ok = runtimeProfile(null)
+	for () {
 		p = make([]profilerecord.BlockProfileRecord, n+50)
 		n, ok = runtimeProfile(p)
-		if ok {
+		if (ok) {
 			p = p[:n]
 			break
 		}
 	}
-
-	slices.SortFunc(p, func(a, b profilerecord.BlockProfileRecord) int {
+	slices.SortFunc(p, func(a: profilerecord.BlockProfileRecord, b: profilerecord.BlockProfileRecord): int {
 		return cmp.Compare(b.Cycles, a.Cycles)
 	})
-
-	if debug <= 0 {
+	if (debug <= 0) {
 		return printCountCycleProfile(w, "contentions", "delay", p)
 	}
-
-	b := bufio.NewWriter(w)
-	tw := tabwriter.NewWriter(b, 1, 8, 1, '\t', 0)
+	var b = bufio.NewWriter(w)
+	var tw = tabwriter.NewWriter(b, 1, 8, 1, '\t', 0)
 	w = tw
-
 	fmt.Fprintf(w, "--- %v:\n", name)
 	fmt.Fprintf(w, "cycles/second=%v\n", pprof_cyclesPerSecond())
-	if name == "mutex" {
+	if (name == "mutex") {
 		fmt.Fprintf(w, "sampling period=%d\n", runtime.SetMutexProfileFraction(-1))
 	}
-	expandedStack := pprof_makeProfStack()
-	for i := range p {
-		r := &p[i]
+	var expandedStack = pprof_makeProfStack()
+	var i: int
+	for (i = range p) {
+		var r = &p[i]
 		fmt.Fprintf(w, "%v %v @", r.Cycles, r.Count)
-		n := expandInlinedFrames(expandedStack, r.Stack)
-		stack := expandedStack[:n]
-		for _, pc := range stack {
+		var n = expandInlinedFrames(expandedStack, r.Stack)
+		var stack = expandedStack[:n]
+		var pc: uintptr
+		for (_, pc = range stack) {
 			fmt.Fprintf(w, " %#x", pc)
 		}
 		fmt.Fprint(w, "\n")
-		if debug > 0 {
+		if (debug > 0) {
 			printStackRecord(w, stack, true)
 		}
 	}
-
-	if tw != nil {
+	if (tw != null) {
 		tw.Flush()
 	}
 	return b.Flush()
 }
 
 //go:linkname pprof_goroutineProfileWithLabels runtime.pprof_goroutineProfileWithLabels
-func pprof_goroutineProfileWithLabels(p []profilerecord.StackRecord, labels []unsafe.Pointer) (n int, ok bool)
+
+func pprof_goroutineProfileWithLabels(p: []profilerecord.StackRecord, labels: []unsafe.Pointer): (n: int, ok: boolean);
 
 //go:linkname pprof_goroutineLeakProfileWithLabels runtime.pprof_goroutineLeakProfileWithLabels
-func pprof_goroutineLeakProfileWithLabels(p []profilerecord.StackRecord, labels []unsafe.Pointer) (n int, ok bool)
+func pprof_goroutineLeakProfileWithLabels(p: []profilerecord.StackRecord, labels: []unsafe.Pointer): (n: int, ok: boolean);
 
 //go:linkname pprof_cyclesPerSecond runtime/pprof.runtime_cyclesPerSecond
-func pprof_cyclesPerSecond() int64
+func pprof_cyclesPerSecond(): int64;
 
-//go:linkname pprof_memProfileInternal runtime.pprof_memProfileInternal
-func pprof_memProfileInternal(p []profilerecord.MemProfileRecord, inuseZero bool) (n int, ok bool)
+//go:linknamestd pprof_memProfileInternal
+func pprof_memProfileInternal(p: []profilerecord.MemProfileRecord, inuseZero: boolean, metrics: *profilerecord.MemProfileMetrics): (n: int, ok: boolean);
+
+//go:linknamestd pprof_procmemProfileEnabled
+func pprof_procmemProfileEnabled(): boolean;
 
 //go:linkname pprof_blockProfileInternal runtime.pprof_blockProfileInternal
-func pprof_blockProfileInternal(p []profilerecord.BlockProfileRecord) (n int, ok bool)
+func pprof_blockProfileInternal(p: []profilerecord.BlockProfileRecord): (n: int, ok: boolean);
 
 //go:linkname pprof_mutexProfileInternal runtime.pprof_mutexProfileInternal
-func pprof_mutexProfileInternal(p []profilerecord.BlockProfileRecord) (n int, ok bool)
+func pprof_mutexProfileInternal(p: []profilerecord.BlockProfileRecord): (n: int, ok: boolean);
 
 //go:linkname pprof_threadCreateInternal runtime.pprof_threadCreateInternal
-func pprof_threadCreateInternal(p []profilerecord.StackRecord) (n int, ok bool)
+func pprof_threadCreateInternal(p: []profilerecord.StackRecord): (n: int, ok: boolean);
 
 //go:linkname pprof_fpunwindExpand runtime.pprof_fpunwindExpand
-func pprof_fpunwindExpand(dst, src []uintptr) int
+func pprof_fpunwindExpand(dst: []uintptr, src: []uintptr): int;
 
 //go:linkname pprof_makeProfStack runtime.pprof_makeProfStack
-func pprof_makeProfStack() []uintptr
+func pprof_makeProfStack(): []uintptr;
 
 //go:linkname pprof_setCPUProfileRate runtime.pprof_setCPUProfileRate
-func pprof_setCPUProfileRate(hz int)
+func pprof_setCPUProfileRate(hz: int);
+
+// Migration note: a bodiless declaration cannot close a file in
+// the Gecko frontend, so this empty helper follows it.
+func geckoPprofDecls() {
+}

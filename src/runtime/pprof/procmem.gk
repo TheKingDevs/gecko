@@ -1,0 +1,305 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pprof
+
+import errors from "errors"
+import fmt from "fmt"
+import profilerecord from "internal/profilerecord"
+import io from "io"
+import bits from "math/bits"
+import runtime from "runtime"
+import slices from "slices"
+
+// procmemVirtualFrame is a virtual frame name used in the procmem profile to represent
+// memory categories. The bracketed names cannot collide with real Gecko function names.
+// Migration note: the defined type name is PascalCase; it lowers to
+// the unexported procmemVirtualFrame type, as before the migration.
+
+type ProcmemVirtualFrame (string)
+
+const (
+	procmemFrameGeckoMemory: ProcmemVirtualFrame = "[Gecko Memory]"
+	procmemFrameNonGeckoMemory: ProcmemVirtualFrame = "[Non-Gecko Memory]"
+	procmemFrameFileShared: ProcmemVirtualFrame = "[File & Shared]"
+	procmemFrameAnonymous: ProcmemVirtualFrame = "[Anonymous]"
+	procmemFrameStacks: ProcmemVirtualFrame = "[Stacks]"
+	procmemFrameGoroutineStacks: ProcmemVirtualFrame = "[Goroutine Stacks]"
+	procmemFrameOSStacks: ProcmemVirtualFrame = "[OS Stacks]"
+	procmemFrameRuntime: ProcmemVirtualFrame = "[Runtime]"
+	procmemFrameMetadata: ProcmemVirtualFrame = "[Metadata]"
+	procmemFrameMSpan: ProcmemVirtualFrame = "[MSpan]"
+	procmemFrameInUseMSpans: ProcmemVirtualFrame = "[In-Use MSpans]"
+	procmemFrameFreeMSpans: ProcmemVirtualFrame = "[Free MSpans]"
+	procmemFrameMCache: ProcmemVirtualFrame = "[MCache]"
+	procmemFrameInUseMCaches: ProcmemVirtualFrame = "[In-Use MCaches]"
+	procmemFrameFreeMCaches: ProcmemVirtualFrame = "[Free MCaches]"
+	procmemFrameOtherMetadata: ProcmemVirtualFrame = "[Other Metadata]"
+	procmemFrameProfilingBuckets: ProcmemVirtualFrame = "[Profiling Buckets]"
+	procmemFrameOtherRuntime: ProcmemVirtualFrame = "[Other Runtime]"
+	procmemFrameHeap: ProcmemVirtualFrame = "[Heap]"
+	procmemFrameLiveHeap: ProcmemVirtualFrame = "[Live Heap]"
+	procmemFrameDeadHeap: ProcmemVirtualFrame = "[Dead Heap]"
+	procmemFrameUnusedHeap: ProcmemVirtualFrame = "[Unused Heap]"
+	procmemFrameFreeHeap: ProcmemVirtualFrame = "[Free Heap]"
+)
+
+var procmemProfile = &Profile{
+	name: "procmem",
+	count: countProcmem,
+	write: writeProcmem,
+}
+
+func countProcmem(): int {
+	return 0
+}
+
+func writeProcmem(w: io.Writer, debug: int): error {
+	if (debug != 0) {
+		return fmt.Errorf("procmem profile: only debug=0 is supported")
+	}
+	if (!pprof_procmemProfileEnabled()) {
+		return errors.New("procmem profile: disabled by GKDEBUG=procmemprofile=0")
+	}
+	var p, metrics = readMemProfileWithMetrics()
+	var err = validateProcmemMetrics(&metrics)
+	if (err != null) {
+		return fmt.Errorf("procmem profile: %w", err)
+	}
+	return writeProcmemProto(w, p, int64(runtime.MemProfileRate), &metrics)
+}
+
+func readMemProfileWithMetrics(): (p: []profilerecord.MemProfileRecord, metrics: profilerecord.MemProfileMetrics) {
+	var n, ok = pprof_memProfileInternal(null, true, null)
+	for () {
+		p = make([]profilerecord.MemProfileRecord, n+50)
+		n, ok = pprof_memProfileInternal(p, true, &metrics)
+		if (ok) {
+			return p[:n], metrics
+		}
+	}
+}
+
+func validateProcmemMetrics(m: *profilerecord.MemProfileMetrics): error {
+	var leafSum = m.MemoryClassesHeapStacks + m.MemoryClassesOSStacks +
+	m.MemoryClassesMetadataMSpanInuse + m.MemoryClassesMetadataMSpanFree +
+	m.MemoryClassesMetadataMCacheInuse + m.MemoryClassesMetadataMCacheFree +
+	m.MemoryClassesMetadataOther + m.MemoryClassesProfilingBuckets + m.MemoryClassesOther +
+	m.MemoryClassesHeapFree + m.MemoryClassesHeapObjects + m.MemoryClassesHeapUnused +
+	m.MemoryClassesHeapReleased
+	if (leafSum != m.MemoryClassesTotal) {
+		return fmt.Errorf("memory/classes leaf sum (%d) != total (%d)", leafSum, m.MemoryClassesTotal)
+	}
+	var heapTotal = m.MemoryClassesHeapFree + m.MemoryClassesHeapObjects + m.MemoryClassesHeapUnused
+	if (m.HeapLive > heapTotal) {
+		return fmt.Errorf("heap live (%d) > heap total (%d)", m.HeapLive, heapTotal)
+	}
+	return null
+}
+
+// Migration note: the original local heapWeights type declaration is
+// hoisted to package level, as local type declarations have no native
+// Gecko spelling. The shape name is PascalCase and lowers to the
+// original unexported name.
+
+interface HeapWeights {
+	live: int64
+	dead: int64
+}
+
+// Migration note: anonymous struct types have no native Gecko
+// spelling, so the fixed sample elements in writeProcmemProto are
+// this named shape, which lowers to the unexported
+// procmemFixedSample type.
+
+interface ProcmemFixedSample {
+	value: uint64
+	path: []ProcmemVirtualFrame
+}
+
+func writeProcmemProto(w: io.Writer, p: []profilerecord.MemProfileRecord, rate: int64, m: *profilerecord.MemProfileMetrics): error {
+	var b = newProfileBuilder(w)
+	b.pbValueType(tagProfile_PeriodType, "space", "bytes")
+	b.pb.int64Opt(tagProfile_Period, 1)
+	b.pbValueType(tagProfile_SampleType, "procmem_space", "bytes")
+	var weights = make([]HeapWeights, len(p))
+	var liveWeightTotal: int64
+	var deadWeightTotal: int64
+	var i: int
+	var r: profilerecord.MemProfileRecord
+	for (i, r = range p) {
+		_, weights[i].live = scaleHeapSample(r.InUseObjects(), r.ObjectSize, rate)
+		_, weights[i].dead = scaleHeapSample(r.FreedLastGC, r.ObjectSize, rate)
+		if (weights[i].live > 0) {
+			liveWeightTotal += weights[i].live
+		}
+		if (weights[i].dead > 0) {
+			deadWeightTotal += weights[i].dead
+		}
+	}
+	var frames = []ProcmemVirtualFrame{
+		procmemFrameGeckoMemory, procmemFrameNonGeckoMemory, procmemFrameFileShared, procmemFrameAnonymous,
+		procmemFrameStacks, procmemFrameGoroutineStacks, procmemFrameOSStacks,
+		procmemFrameRuntime, procmemFrameMetadata,
+		procmemFrameMSpan, procmemFrameInUseMSpans, procmemFrameFreeMSpans,
+		procmemFrameMCache, procmemFrameInUseMCaches, procmemFrameFreeMCaches,
+		procmemFrameOtherMetadata, procmemFrameProfilingBuckets, procmemFrameOtherRuntime,
+		procmemFrameHeap, procmemFrameLiveHeap, procmemFrameDeadHeap, procmemFrameUnusedHeap, procmemFrameFreeHeap,
+	}
+	var vLoc = make(map[ProcmemVirtualFrame]uint64, len(frames))
+	var frame: ProcmemVirtualFrame
+	for (_, frame = range frames) {
+		var name = string(frame)
+		var funcID = b.reserveFuncID()
+		var fStart = b.pb.startMessage()
+		b.pb.uint64Opt(tagFunction_ID, funcID)
+		b.pb.int64Opt(tagFunction_Name, b.stringIndex(name))
+		b.pb.int64Opt(tagFunction_SystemName, b.stringIndex(name))
+		b.pb.int64Opt(tagFunction_Filename, b.stringIndex("[procmem profile]"))
+		b.pb.endMessage(tagProfile_Function, fStart)
+		var locID = b.reserveLocID()
+		var lStart = b.pb.startMessage()
+		b.pb.uint64Opt(tagLocation_ID, locID)
+		b.pbLine(tagLocation_Line, funcID, 0)
+		b.pb.endMessage(tagProfile_Location, lStart)
+		vLoc[frame] = locID
+	}
+	var sampleLocs: []uint64
+	var emitSample = func(value: int64, vpath: []ProcmemVirtualFrame, realLocs: []uint64, size: int64) {
+		if (value == 0) {
+			return
+		}
+		sampleLocs = append(sampleLocs[:0], realLocs...)
+		var v: ProcmemVirtualFrame
+		for (_, v = range slices.Backward(vpath)) {
+			sampleLocs = append(sampleLocs, vLoc[v])
+		}
+		var labels: func()
+		if (size > 0) {
+			labels = func() { b.pbLabel(tagSample_Label, "bytes", "", size) }
+		}
+		// pbSample encodes the locations before returning, so the slice can be reused.
+		b.pbSample([]int64{value}, sampleLocs, labels)
+	}
+	var fixed = []ProcmemFixedSample{
+		{m.MemoryClassesHeapStacks, []ProcmemVirtualFrame{procmemFrameGeckoMemory, procmemFrameStacks, procmemFrameGoroutineStacks}},
+		{m.MemoryClassesOSStacks, []ProcmemVirtualFrame{procmemFrameGeckoMemory, procmemFrameStacks, procmemFrameOSStacks}},
+		{m.MemoryClassesMetadataMSpanInuse, []ProcmemVirtualFrame{procmemFrameGeckoMemory, procmemFrameRuntime, procmemFrameMetadata, procmemFrameMSpan, procmemFrameInUseMSpans}},
+		{m.MemoryClassesMetadataMSpanFree, []ProcmemVirtualFrame{procmemFrameGeckoMemory, procmemFrameRuntime, procmemFrameMetadata, procmemFrameMSpan, procmemFrameFreeMSpans}},
+		{m.MemoryClassesMetadataMCacheInuse, []ProcmemVirtualFrame{procmemFrameGeckoMemory, procmemFrameRuntime, procmemFrameMetadata, procmemFrameMCache, procmemFrameInUseMCaches}},
+		{m.MemoryClassesMetadataMCacheFree, []ProcmemVirtualFrame{procmemFrameGeckoMemory, procmemFrameRuntime, procmemFrameMetadata, procmemFrameMCache, procmemFrameFreeMCaches}},
+		{m.MemoryClassesMetadataOther, []ProcmemVirtualFrame{procmemFrameGeckoMemory, procmemFrameRuntime, procmemFrameMetadata, procmemFrameOtherMetadata}},
+		{m.MemoryClassesProfilingBuckets, []ProcmemVirtualFrame{procmemFrameGeckoMemory, procmemFrameRuntime, procmemFrameProfilingBuckets}},
+		{m.MemoryClassesOther, []ProcmemVirtualFrame{procmemFrameGeckoMemory, procmemFrameRuntime, procmemFrameOtherRuntime}},
+	}
+	var f: ProcmemFixedSample
+	for (_, f = range fixed) {
+		emitSample(int64(f.value), f.path, null, 0)
+	}
+	var livePath = []ProcmemVirtualFrame{procmemFrameGeckoMemory, procmemFrameHeap, procmemFrameLiveHeap}
+	var deadPath = []ProcmemVirtualFrame{procmemFrameGeckoMemory, procmemFrameHeap, procmemFrameDeadHeap}
+	var geckoMemory = m.MemoryClassesTotal - m.MemoryClassesHeapReleased
+	var heapLive = int64(m.HeapLive)
+	if (heapLive == 0) {
+		// TODO: this is a kludge. The metrics behind m.HeapLive aren't
+		// updated until mark termination, so they'll be zero if we
+		// haven't seen one yet. Use the profiler's own estimate of the
+		// live heap here. Since m.HeapLive won't be included in
+		// geckoMemory, but live heap allocations will likely contribute to
+		// total RSS, add our estimation here to avoid double-counting
+		// the live heap size in the samples we emit and in the non-Gecko
+		// memory estimation.
+		heapLive = liveWeightTotal
+		geckoMemory += uint64(heapLive)
+	}
+	var heapDead = max(int64(m.MemoryClassesHeapObjects)-heapLive, 0)
+	if (liveWeightTotal == 0) {
+		emitSample(heapLive, livePath, null, 0)
+	}
+	if (deadWeightTotal == 0) {
+		emitSample(heapDead, deadPath, null, 0)
+	}
+	emitSample(int64(m.MemoryClassesHeapUnused), []ProcmemVirtualFrame{procmemFrameGeckoMemory, procmemFrameHeap, procmemFrameUnusedHeap}, null, 0)
+	emitSample(int64(m.MemoryClassesHeapFree), []ProcmemVirtualFrame{procmemFrameGeckoMemory, procmemFrameHeap, procmemFrameFreeHeap}, null, 0)
+	// Distribute each heap total in proportion to the sampled weights.
+	// In words: The sampled values sum to W, and we want to scale them to
+	// sum to W'. We could just multiply every value by (W'/W). But we want
+	// to end up with an integer and can come up short of W' after rounding.
+	// Instead, if we say S_N is the sum of the first N values's weights,
+	// then we assign value N a new weight
+	//     floor(S_N * W' / W) - floor(S_{N-1} * W' / W)
+	// Note that if we drop the "floor"s in the expression we get exactly the
+	// weight we want for value N if we allowed fractional values.
+	// Since X - floor(X) is less than one, the absolute difference between
+	// the weight we assign and the ideal weight is at most one for each value.
+	// The last weight we assign is floor(W * W' / W) - floor(S_{N-1} * W' / W),
+	// or W' - floor(S_{N-1} * W' / W). Working backwards we see that the total
+	// weight assigned is W'.
+	var liveCumWeight: int64
+	var deadCumWeight: int64
+	var liveAssigned: int64
+	var deadAssigned: int64
+	var realLocs: []uint64
+	var wt: HeapWeights
+	for (i, wt = range weights) {
+		var liveValue: int64
+		var deadValue: int64
+		if (wt.live > 0) {
+			liveCumWeight += wt.live
+			var target = scaleHeapWeight(heapLive, liveCumWeight, liveWeightTotal)
+			liveValue = target - liveAssigned
+			liveAssigned = target
+		}
+		if (wt.dead > 0) {
+			deadCumWeight += wt.dead
+			var target = scaleHeapWeight(heapDead, deadCumWeight, deadWeightTotal)
+			deadValue = target - deadAssigned
+			deadAssigned = target
+		}
+		if (liveValue == 0 && deadValue == 0) {
+			continue
+		}
+		realLocs = b.appendLocsForStackWithoutRuntime(realLocs[:0], p[i].Stack)
+		emitSample(liveValue, livePath, realLocs, p[i].ObjectSize)
+		emitSample(deadValue, deadPath, realLocs, p[i].ObjectSize)
+	}
+	switch () {
+	case m.RSS == 0: {
+		b.pb.int64(tagProfile_Comment, b.stringIndex("RSS is unavailable on this system"))
+	}
+	case m.RSSHasShared: {
+		// File-backed and shared memory pages are measured directly and
+		// are never Gecko memory, so we always report them in full.
+		// Anonymous non-Gecko memory is only an estimate: anonymous RSS
+		// minus Gecko memory. Gecko memory includes memory the runtime has
+		// mapped but that may not be resident, so the estimate can come
+		// out negative. As in the RSS < geckoMemory case below, we leave a
+		// comment rather than shrink measured values to fit RSS.
+		emitSample(int64(m.RSSShared), []ProcmemVirtualFrame{procmemFrameNonGeckoMemory, procmemFrameFileShared}, null, 0)
+		var anon = m.RSS - m.RSSShared
+		if (anon >= geckoMemory) {
+			emitSample(int64(anon-geckoMemory), []ProcmemVirtualFrame{procmemFrameNonGeckoMemory, procmemFrameAnonymous}, null, 0)
+		} else {
+			b.pb.int64(tagProfile_Comment, b.stringIndex(fmt.Sprintf("Some Gecko Memory is not resident: Gecko Memory (%d bytes) > Anonymous RSS (%d bytes). Anonymous Non-Gecko Memory not shown.", geckoMemory, anon)))
+		}
+	}
+	case m.RSS < geckoMemory: {
+		b.pb.int64(tagProfile_Comment, b.stringIndex(fmt.Sprintf("Some Gecko Memory is not resident: Gecko Memory (%d bytes) > RSS (%d bytes). Non-Gecko Memory not shown.", geckoMemory, m.RSS)))
+	}
+	default: {
+		emitSample(int64(m.RSS-geckoMemory), []ProcmemVirtualFrame{procmemFrameNonGeckoMemory}, null, 0)
+	}
+	}
+	return b.build()
+}
+
+// scaleHeapWeight returns floor(total * weight / weightTotal) using a 128-bit
+// product to avoid overflow. It requires total >= 0, 0 <= weight <= weightTotal,
+// and weightTotal > 0. The quotient is at most total, so it fits in int64.
+
+func scaleHeapWeight(total: int64, weight: int64, weightTotal: int64): int64 {
+	var hi, lo = bits.Mul64(uint64(total), uint64(weight))
+	var q, _ = bits.Div64(hi, lo, uint64(weightTotal))
+	return int64(q)
+}
