@@ -6,15 +6,13 @@
 // as specified in RFC 1952.
 package gzip
 
-import (
-	"bufio"
-	"compress/flate"
-	"encoding/binary"
-	"errors"
-	"hash/crc32"
-	"io"
-	"time"
-)
+import bufio from "bufio"
+import flate from "compress/flate"
+import binary from "encoding/binary"
+import errors from "errors"
+import crc32 from "hash/crc32"
+import io from "io"
+import time from "time"
 
 const (
 	gzipID1     = 0x1f
@@ -27,18 +25,22 @@ const (
 	flagComment = 1 << 4
 )
 
-var (
-	// ErrChecksum is returned when reading GZIP data that has an invalid checksum.
-	ErrChecksum = errors.New("gzip: invalid checksum")
-	// ErrHeader is returned when reading GZIP data that has an invalid header.
-	ErrHeader = errors.New("gzip: invalid header")
-)
+// ErrChecksum is returned when reading GZIP data that has an invalid checksum.
+var ErrChecksum = errors.New("gzip: invalid checksum")
+
+export ErrChecksum
+
+// ErrHeader is returned when reading GZIP data that has an invalid header.
+var ErrHeader = errors.New("gzip: invalid header")
+
+export ErrHeader
 
 var le = binary.LittleEndian
 
 // noEOF converts io.EOF to io.ErrUnexpectedEOF.
-func noEOF(err error) error {
-	if err == io.EOF {
+
+func noEOF(err: error): error {
+	if (err == io.EOF) {
 		return io.ErrUnexpectedEOF
 	}
 	return err
@@ -49,13 +51,26 @@ func noEOF(err error) error {
 //
 // Strings must be UTF-8 encoded and may only contain Unicode code points
 // U+0001 through U+00FF, due to limitations of the GZIP file format.
-type Header struct {
-	Comment string    // comment
-	Extra   []byte    // "extra data"
-	ModTime time.Time // modification time
-	Name    string    // file name
-	OS      byte      // operating system type
+
+interface Header {
+	Comment: string // comment
+	Extra: []byte // "extra data"
+	ModTime: time.Time // modification time
+	Name: string // file name
+	OS: byte // operating system type
 }
+
+export Header
+
+export Comment
+
+export Extra
+
+export ModTime
+
+export Name
+
+export OS
 
 // A Reader is an [io.Reader] that can be read to retrieve
 // uncompressed data from a gzip-format compressed file.
@@ -71,16 +86,44 @@ type Header struct {
 // have the expected length or checksum. Clients should treat data
 // returned by [Reader.Read] as tentative until they receive the [io.EOF]
 // marking the end of the data.
-type Reader struct {
-	Header       // valid after NewReader or Reader.Reset
-	r            flate.Reader
-	decompressor io.ReadCloser
-	digest       uint32 // CRC-32, IEEE polynomial (section 8)
-	size         uint32 // Uncompressed size (section 2.3.1)
-	buf          [512]byte
-	err          error
-	multistream  bool
+//
+// Migration note: embedding has no native Gecko spelling, so the
+// embedded Header is an explicit Header field and its fields are
+// duplicated as promoted fields, synchronized with Header by
+// NewReader and Reader.Reset.
+
+interface Reader {
+	Header: Header // valid after NewReader or Reader.Reset
+
+	// Promoted Header fields, kept in sync with Header.
+	Comment: string
+	Extra: []byte
+	ModTime: time.Time
+	Name: string
+	OS: byte
+
+	r: flate.Reader
+	decompressor: io.ReadCloser
+	digest: uint32 // CRC-32, IEEE polynomial (section 8)
+	size: uint32 // Uncompressed size (section 2.3.1)
+	buf: [512]byte
+	err: error
+	multistream: boolean
 }
+
+export Reader
+
+export Header
+
+export Comment
+
+export Extra
+
+export ModTime
+
+export Name
+
+export OS
 
 // NewReader creates a new [Reader] reading the given reader.
 // If r does not also implement [io.ByteReader],
@@ -89,28 +132,43 @@ type Reader struct {
 // It is the caller's responsibility to call [Reader.Close] when done.
 //
 // The Reader.[Header] fields will be valid in the [Reader] returned.
-func NewReader(r io.Reader) (*Reader, error) {
-	z := new(Reader)
-	if err := z.Reset(r); err != nil {
-		return nil, err
+
+export NewReader
+
+func NewReader(r: io.Reader): (out: *Reader, err: error) {
+	var z = new(Reader)
+	err = z.Reset(r)
+	if (err != null) {
+		return null, err
 	}
-	return z, nil
+	return z, null
 }
 
 // Reset discards the [Reader] z's state and makes it equivalent to the
 // result of its original state from [NewReader], but reading from r instead.
 // This permits reusing a [Reader] rather than allocating a new one.
-func (z *Reader) Reset(r io.Reader) error {
-	*z = Reader{
+
+export Reset
+
+func (z: *Reader) Reset(r: io.Reader): error {
+	(*z) = Reader{
 		decompressor: z.decompressor,
 		multistream:  true,
 	}
-	if rr, ok := r.(flate.Reader); ok {
+	var rr: flate.Reader
+	var ok: boolean
+	rr, ok = r.(flate.Reader)
+	if (ok) {
 		z.r = rr
 	} else {
 		z.r = bufio.NewReader(r)
 	}
 	z.Header, z.err = z.readHeader()
+	z.Comment = z.Header.Comment
+	z.Extra = z.Header.Extra
+	z.ModTime = z.Header.ModTime
+	z.Name = z.Header.Name
+	z.OS = z.Header.OS
 	return z.err
 }
 
@@ -130,7 +188,10 @@ func (z *Reader) Reset(r io.Reader) error {
 // in order to be left positioned just after the gzip stream.
 // To start the next stream, call z.Reset(r) followed by z.Multistream(false).
 // If there is no next stream, z.Reset(r) will return [io.EOF].
-func (z *Reader) Multistream(ok bool) {
+
+export Multistream
+
+func (z: *Reader) Multistream(ok: boolean) {
 	z.multistream = ok
 }
 
@@ -138,41 +199,44 @@ func (z *Reader) Multistream(ok bool) {
 // It treats the bytes read as being encoded as ISO 8859-1 (Latin-1) and
 // will output a string encoded using UTF-8.
 // This method always updates z.digest with the data read.
-func (z *Reader) readString() (string, error) {
-	var err error
-	needConv := false
-	for i := 0; ; i++ {
-		if i >= len(z.buf) {
+
+func (z: *Reader) readString(): (out: string, err: error) {
+	var needConv = false
+	var i: int
+	for (i = 0; ; i++) {
+		if (i >= len(z.buf)) {
 			return "", ErrHeader
 		}
 		z.buf[i], err = z.r.ReadByte()
-		if err != nil {
+		if (err != null) {
 			return "", err
 		}
-		if z.buf[i] > 0x7f {
+		if (z.buf[i] > 0x7f) {
 			needConv = true
 		}
-		if z.buf[i] == 0 {
+		if (z.buf[i] == 0) {
 			// Digest covers the NUL terminator.
 			z.digest = crc32.Update(z.digest, crc32.IEEETable, z.buf[:i+1])
-
 			// Strings are ISO 8859-1, Latin-1 (RFC 1952, section 2.3.1).
-			if needConv {
-				s := make([]rune, 0, i)
-				for _, v := range z.buf[:i] {
+			if (needConv) {
+				var s = make([]rune, 0, i)
+				var v: byte
+				for (_, v = range z.buf[:i]) {
 					s = append(s, rune(v))
 				}
-				return string(s), nil
+				return string(s), null
 			}
-			return string(z.buf[:i]), nil
+			return string(z.buf[:i]), null
 		}
 	}
 }
 
 // readHeader reads the GZIP header according to section 2.3.1.
 // This method does not set z.err.
-func (z *Reader) readHeader() (hdr Header, err error) {
-	if _, err = io.ReadFull(z.r, z.buf[:10]); err != nil {
+
+func (z: *Reader) readHeader(): (hdr: Header, err: error) {
+	_, err = io.ReadFull(z.r, z.buf[:10])
+	if (err != null) {
 		// RFC 1952, section 2.2, says the following:
 		//	A gzip file consists of a series of "members" (compressed data sets).
 		//
@@ -182,11 +246,12 @@ func (z *Reader) readHeader() (hdr Header, err error) {
 		// Thus, it is okay to return io.EOF here.
 		return hdr, err
 	}
-	if z.buf[0] != gzipID1 || z.buf[1] != gzipID2 || z.buf[2] != gzipDeflate {
+	if (z.buf[0] != gzipID1 || z.buf[1] != gzipID2 || z.buf[2] != gzipDeflate) {
 		return hdr, ErrHeader
 	}
-	flg := z.buf[3]
-	if t := int64(le.Uint32(z.buf[4:8])); t > 0 {
+	var flg = z.buf[3]
+	var t = int64(le.Uint32(z.buf[4:8]))
+	if (t > 0) {
 		// Section 2.3.1, the zero value for MTIME means that the
 		// modified time is not set.
 		hdr.ModTime = time.Unix(t, 0)
@@ -194,97 +259,103 @@ func (z *Reader) readHeader() (hdr Header, err error) {
 	// z.buf[8] is XFL and is currently ignored.
 	hdr.OS = z.buf[9]
 	z.digest = crc32.ChecksumIEEE(z.buf[:10])
-
-	if flg&flagExtra != 0 {
-		if _, err = io.ReadFull(z.r, z.buf[:2]); err != nil {
+	if (flg&flagExtra != 0) {
+		_, err = io.ReadFull(z.r, z.buf[:2])
+		if (err != null) {
 			return hdr, noEOF(err)
 		}
 		z.digest = crc32.Update(z.digest, crc32.IEEETable, z.buf[:2])
-		data := make([]byte, le.Uint16(z.buf[:2]))
-		if _, err = io.ReadFull(z.r, data); err != nil {
+		var data = make([]byte, le.Uint16(z.buf[:2]))
+		_, err = io.ReadFull(z.r, data)
+		if (err != null) {
 			return hdr, noEOF(err)
 		}
 		z.digest = crc32.Update(z.digest, crc32.IEEETable, data)
 		hdr.Extra = data
 	}
-
-	var s string
-	if flg&flagName != 0 {
-		if s, err = z.readString(); err != nil {
+	var s: string
+	if (flg&flagName != 0) {
+		s, err = z.readString()
+		if (err != null) {
 			return hdr, noEOF(err)
 		}
 		hdr.Name = s
 	}
-
-	if flg&flagComment != 0 {
-		if s, err = z.readString(); err != nil {
+	if (flg&flagComment != 0) {
+		s, err = z.readString()
+		if (err != null) {
 			return hdr, noEOF(err)
 		}
 		hdr.Comment = s
 	}
-
-	if flg&flagHdrCrc != 0 {
-		if _, err = io.ReadFull(z.r, z.buf[:2]); err != nil {
+	if (flg&flagHdrCrc != 0) {
+		_, err = io.ReadFull(z.r, z.buf[:2])
+		if (err != null) {
 			return hdr, noEOF(err)
 		}
-		digest := le.Uint16(z.buf[:2])
-		if digest != uint16(z.digest) {
+		var digest = le.Uint16(z.buf[:2])
+		if (digest != uint16(z.digest)) {
 			return hdr, ErrHeader
 		}
 	}
-
 	z.digest = 0
-	if z.decompressor == nil {
+	if (z.decompressor == null) {
 		z.decompressor = flate.NewReader(z.r)
 	} else {
-		z.decompressor.(flate.Resetter).Reset(z.r, nil)
+		z.decompressor.(flate.Resetter).Reset(z.r, null)
 	}
-	return hdr, nil
+	return hdr, null
 }
 
 // Read implements [io.Reader], reading uncompressed bytes from its underlying reader.
-func (z *Reader) Read(p []byte) (n int, err error) {
-	if z.err != nil {
+
+export Read
+
+func (z: *Reader) Read(p: []byte): (n: int, err: error) {
+	if (z.err != null) {
 		return 0, z.err
 	}
-
-	for n == 0 {
+	for (n == 0) {
 		n, z.err = z.decompressor.Read(p)
 		z.digest = crc32.Update(z.digest, crc32.IEEETable, p[:n])
 		z.size += uint32(n)
-		if z.err != io.EOF {
+		if (z.err != io.EOF) {
 			// In the normal case we return here.
 			return n, z.err
 		}
-
 		// Finished file; check checksum and size.
-		if _, err := io.ReadFull(z.r, z.buf[:8]); err != nil {
-			z.err = noEOF(err)
+		var readErr: error
+		_, readErr = io.ReadFull(z.r, z.buf[:8])
+		if (readErr != null) {
+			z.err = noEOF(readErr)
 			return n, z.err
 		}
-		digest := le.Uint32(z.buf[:4])
-		size := le.Uint32(z.buf[4:8])
-		if digest != z.digest || size != z.size {
+		var digest = le.Uint32(z.buf[:4])
+		var size = le.Uint32(z.buf[4:8])
+		if (digest != z.digest || size != z.size) {
 			z.err = ErrChecksum
 			return n, z.err
 		}
 		z.digest, z.size = 0, 0
-
 		// File is ok; check if there is another.
-		if !z.multistream {
+		if (!z.multistream) {
 			return n, io.EOF
 		}
-		z.err = nil // Remove io.EOF
-
-		if _, z.err = z.readHeader(); z.err != nil {
+		z.err = null // Remove io.EOF
+		_, z.err = z.readHeader()
+		if (z.err != null) {
 			return n, z.err
 		}
 	}
-
-	return n, nil
+	return n, null
 }
 
 // Close closes the [Reader]. It does not close the underlying reader.
 // In order for the GZIP checksum to be verified, the reader must be
 // fully consumed until the [io.EOF].
-func (z *Reader) Close() error { return z.decompressor.Close() }
+
+export Close
+
+func (z: *Reader) Close(): error {
+	return z.decompressor.Close()
+}
