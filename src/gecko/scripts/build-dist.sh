@@ -72,9 +72,10 @@ rm -f "$libexec/compile"
 # shipped stdlib is progressively written in Gecko itself.
 while IFS= read -r pkg; do
 	case "$pkg" in ''|'#'*) continue ;; esac
-	# The renamed tree keeps go/* packages under src/gecko/*.
+	# The renamed tree keeps go/* packages under src/gecko/* and
+	# debug/gosym under src/debug/gksym.
 	src_pkg="$pkg"
-	case "$pkg" in go/*) src_pkg="gecko/${pkg#go/}" ;; esac
+	case "$pkg" in go/*) src_pkg="gecko/${pkg#go/}" ;; debug/gosym) src_pkg="debug/gksym" ;; esac
 	rm -f "$goroot/src/$pkg"/*.go
 	for src_file in "$root/src/$src_pkg"/*.gk; do
 		case "$src_file" in *_test.gk) continue ;; esac
