@@ -2772,6 +2772,134 @@ true flate: invalid compression level 99: want value in range [-2, 9]
 flate: corrupt input before offset 42 flate: internal error: boom'
 }
 
+check_zlib() {
+	# compress/zlib only imports embedded std packages, so the
+	# isolated project builds it for real.
+	local project="$work/zlib"
+	mkdir -p "$project/lib"
+	cp "$root/src/compress/zlib/reader.gk" "$root/src/compress/zlib/writer.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import bytes from "bytes"
+import zlib from "example.com/zlib"
+import crc32 from "hash/crc32"
+import io from "io"
+import strings from "strings"
+
+func main() {
+	println(zlib.NoCompression, zlib.BestSpeed, zlib.BestCompression, zlib.DefaultCompression, zlib.HuffmanOnly)
+	println(zlib.ErrChecksum.Error(), zlib.ErrDictionary.Error(), zlib.ErrHeader.Error())
+	var data = []byte(strings.Repeat("ola gecko, compressao zlib! abcabcabc 0123456789 ", 400))
+	var levels = []int{zlib.NoCompression, zlib.HuffmanOnly, zlib.BestSpeed, 6, zlib.BestCompression, zlib.DefaultCompression}
+	var level: int
+	for (_, level = range levels) {
+		var buf: bytes.Buffer
+		var w, err = zlib.NewWriterLevel(&buf, level)
+		w.Write(data)
+		w.Flush()
+		w.Close()
+		var r, errR = zlib.NewReader(bytes.NewReader(buf.Bytes()))
+		var out, err2 = io.ReadAll(r)
+		println(level, buf.Len(), crc32.ChecksumIEEE(buf.Bytes()), bytes.Equal(out, data), err == null, errR == null, err2 == null)
+		r.Close()
+	}
+	var dict = []byte("ola gecko, compressao ")
+	var dbuf: bytes.Buffer
+	var dw, _ = zlib.NewWriterLevelDict(&dbuf, zlib.DefaultCompression, dict)
+	dw.Write(data)
+	dw.Close()
+	var dr, _ = zlib.NewReaderDict(bytes.NewReader(dbuf.Bytes()), dict)
+	var dout, _ = io.ReadAll(dr)
+	println("dict", dbuf.Len(), crc32.ChecksumIEEE(dbuf.Bytes()), bytes.Equal(dout, data))
+	var _, errNoDict = zlib.NewReader(bytes.NewReader(dbuf.Bytes()))
+	println(errNoDict == zlib.ErrDictionary)
+	var badW, errBad = zlib.NewWriterLevel(&dbuf, 99)
+	println(badW == null, errBad.Error())
+}
+EOF
+	check_project zlib '0 1 9 -1 -2
+zlib: invalid checksum zlib: invalid dictionary zlib: invalid header
+0 19618 235504500 true true true true
+-2 10939 2707578014 true true true true
+1 134 1448158539 true true true true
+6 134 3951412852 true true true true
+9 134 3093407412 true true true true
+-1 134 3951412852 true true true true
+dict 117 4010399162 true
+true
+true zlib: invalid compression level: 99'
+}
+
+check_lzw() {
+	# compress/lzw only imports embedded std packages, so the
+	# isolated project builds it for real.
+	local project="$work/lzw"
+	mkdir -p "$project/lib"
+	cp "$root/src/compress/lzw/reader.gk" "$root/src/compress/lzw/writer.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import bytes from "bytes"
+import lzw from "example.com/lzw"
+import crc32 from "hash/crc32"
+import io from "io"
+import strings from "strings"
+
+func main() {
+	var data = []byte(strings.Repeat("ola gecko, compressao zlib! abcabcabc 0123456789 ", 400))
+	var orders = []lzw.Order{lzw.LSB, lzw.MSB}
+	var order: lzw.Order
+	for (_, order = range orders) {
+		var buf: bytes.Buffer
+		var w = lzw.NewWriter(&buf, order, 8)
+		w.Write(data)
+		w.Close()
+		var r = lzw.NewReader(bytes.NewReader(buf.Bytes()), order, 8)
+		var out, err = io.ReadAll(r)
+		println("lzw", order, buf.Len(), crc32.ChecksumIEEE(buf.Bytes()), bytes.Equal(out, data), err == null)
+		r.Close()
+	}
+	var badR = lzw.NewWriter(&bytes.Buffer{}, lzw.Order(2), 8)
+	var _, errBadOrder = badR.Write(data)
+	println(errBadOrder.Error())
+}
+EOF
+	check_project lzw 'lzw 0 1727 2351503700 true true
+lzw 1 1727 1183473037 true true
+lzw: unknown order'
+}
+
+check_bzip2() {
+	# compress/bzip2 only imports embedded std packages, so the
+	# isolated project builds it for real.
+	local project="$work/bzip2"
+	mkdir -p "$project/lib"
+	cp "$root"/src/compress/bzip2/{bzip2,bit_reader,huffman,move_to_front}.gk "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import bytes from "bytes"
+import bzip2 from "example.com/bzip2"
+import crc32 from "hash/crc32"
+import io from "io"
+import strings from "strings"
+
+func main() {
+	var data = []byte(strings.Repeat("ola gecko, compressao bzip2! abcabcabc 0123456789 ", 20))
+	var bz = []byte{0x42, 0x5a, 0x68, 0x39, 0x31, 0x41, 0x59, 0x26, 0x53, 0x59, 0x29, 0x55, 0x17, 0x23, 0x00, 0x01, 0xad, 0x99, 0x80, 0x60, 0x04, 0x7f, 0xe0, 0x3a, 0xae, 0xd8, 0x10, 0x30, 0x00, 0xb8, 0x0a, 0x68, 0xd0, 0x06, 0x80, 0x00, 0x29, 0xa3, 0x40, 0x1a, 0x00, 0x00, 0x29, 0x55, 0x34, 0xd2, 0x6d, 0x4c, 0xca, 0x7a, 0x23, 0x4f, 0x51, 0xe4, 0xd4, 0x98, 0x13, 0x62, 0x62, 0x4d, 0x49, 0xa9, 0x3e, 0x49, 0x89, 0x3a, 0x93, 0x22, 0x7f, 0x13, 0xb1, 0x3a, 0x13, 0xb9, 0x33, 0x26, 0x84, 0xfa, 0x26, 0xa4, 0xf0, 0x4d, 0x89, 0xe4, 0x4c, 0xc9, 0xb9, 0x3c, 0x15, 0x60, 0x4f, 0xc2, 0xaf, 0x44, 0xc0, 0x9f, 0xa4, 0xdc, 0x98, 0x13, 0x82, 0x64, 0x4f, 0x42, 0x64, 0x4d, 0xc9, 0xd0, 0x98, 0x93, 0x72, 0x70, 0x4d, 0x89, 0xa1, 0x33, 0x26, 0x84, 0xf6, 0x2e, 0xe4, 0x8a, 0x70, 0xa1, 0x20, 0x52, 0xaa, 0x2e, 0x46}
+	var r = bzip2.NewReader(bytes.NewReader(bz))
+	var out, err = io.ReadAll(r)
+	println(len(bz), len(out), crc32.ChecksumIEEE(out), bytes.Equal(out, data), err == null)
+	var badR = bzip2.NewReader(strings.NewReader("not bzip2 data at all"))
+	var _, errBad = io.ReadAll(badR)
+	println(errBad.Error())
+}
+EOF
+	check_project bzip2 '129 1000 1636542863 true true
+bzip2 data invalid: bad magic value'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -2860,7 +2988,10 @@ asn1) check_asn1 ;;
 pem) check_pem ;;
 gzip) check_gzip ;;
 flate) check_flate ;;
+zlib) check_zlib ;;
+lzw) check_lzw ;;
+bzip2) check_bzip2 ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2 ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|all]" >&2; exit 2 ;;
 esac
