@@ -35,20 +35,20 @@ type parser struct {
 	xnest  int    // expression nesting level (for complit ambiguity resolution)
 	indent []byte // tracing support
 
-	geckoUseFmt      bool              // gecko templates/print calls need fmt
+	geckoUseFmt         bool              // gecko templates/print calls need fmt
 	geckoUseRuntime     bool              // gecko null-safety helpers are needed
-	geckoNamedImports map[string]string // source name -> backing selector
-	geckoClasses      map[string]string // source class -> lowered type name
-	geckoClassInfo    map[string]*geckoClassInfo
-	geckoMethodResults map[string]string
-	geckoNameMap      map[string]string // source identifier -> lowered identifier
-	geckoExportedFields map[string]bool // fields exposed by exported declarations
-	geckoFuncResult   bool              // parsing a function result list
-	geckoExpected     Expr              // expected type for shorthand literals
-	geckoReceiver     string            // current class method receiver
-	geckoParent       string            // current class parent type
-	geckoInCtor       bool              // parsing a constructor body
-	gecko             bool              // source file uses the Gecko grammar
+	geckoNamedImports   map[string]string // source name -> backing selector
+	geckoClasses        map[string]string // source class -> lowered type name
+	geckoClassInfo      map[string]*geckoClassInfo
+	geckoMethodResults  map[string]string
+	geckoNameMap        map[string]string // source identifier -> lowered identifier
+	geckoExportedFields map[string]bool   // fields exposed by exported declarations
+	geckoFuncResult     bool              // parsing a function result list
+	geckoExpected       Expr              // expected type for shorthand literals
+	geckoReceiver       string            // current class method receiver
+	geckoParent         string            // current class parent type
+	geckoInCtor         bool              // parsing a constructor body
+	gecko               bool              // source file uses the Gecko grammar
 }
 
 func (p *parser) init(file *PosBase, r io.Reader, errh ErrorHandler, pragh PragmaHandler, mode Mode) {
@@ -1111,10 +1111,10 @@ func (p *parser) callStmt() *CallStmt {
 	return s
 }
 
-// Operand     = Literal | OperandName | MethodExpr | "(" Expression ")" .
+// Operand     = Literal | OperandName [ TypeArgs ] | "(" Expression ")" .
 // Literal     = BasicLit | CompositeLit | FunctionLit .
 // BasicLit    = int_lit | float_lit | imaginary_lit | rune_lit | string_lit .
-// OperandName = identifier | QualifiedIdent.
+// OperandName = identifier | QualifiedIdent .
 func (p *parser) operand(keep_parens bool) Expr {
 	if trace {
 		defer p.trace("operand " + p.tok.String())()
@@ -1156,6 +1156,14 @@ func (p *parser) operand(keep_parens bool) Expr {
 		} else {
 			return lit
 		}
+
+	case _Lbrace:
+		if p.gecko {
+			pos := p.pos()
+			p.next()
+			return p.geckoBraceLiteral(pos)
+		}
+		return p.literalVal()
 
 	case _Lparen:
 		pos := p.pos()
@@ -1312,17 +1320,6 @@ func (p *parser) operand(keep_parens bool) Expr {
 			return f
 		}
 		return ftyp
-
-	case _Lbrace:
-		if !p.gecko {
-			x := p.badExpr()
-			p.syntaxError("expected expression")
-			p.advance(_Rparen, _Rbrack, _Rbrace)
-			return x
-		}
-		pos := p.pos()
-		p.next()
-		return p.geckoBraceLiteral(pos)
 
 	case _Lbrack:
 		pos := p.pos()
@@ -1606,7 +1603,7 @@ loop:
 				p.syntaxError("cannot parenthesize type in composite literal")
 				// already progressed, no need to advance
 			}
-			n := p.complitexpr()
+			n := p.literalVal()
 			n.Type = x
 			x = n
 
@@ -1633,24 +1630,11 @@ func isValue(x Expr) bool {
 	return false
 }
 
-// Element = Expression | LiteralValue .
-func (p *parser) bare_complitexpr() Expr {
-	if trace {
-		defer p.trace("bare_complitexpr")()
-	}
-
-	if p.tok == _Lbrace {
-		// '{' start_complit braced_keyval_list '}'
-		return p.complitexpr()
-	}
-
-	return p.expr()
-}
-
 // LiteralValue = "{" [ ElementList [ "," ] ] "}" .
-func (p *parser) complitexpr() *CompositeLit {
+// ElementList  = [ Expression ":" ] Expression { "," [ Expression ":" ] Expression } .
+func (p *parser) literalVal() *CompositeLit {
 	if trace {
-		defer p.trace("complitexpr")()
+		defer p.trace("compositeLit")()
 	}
 
 	x := new(CompositeLit)
@@ -1660,14 +1644,25 @@ func (p *parser) complitexpr() *CompositeLit {
 	p.want(_Lbrace)
 	x.Rbrace = p.list("composite literal", _Comma, _Rbrace, func() bool {
 		// value
-		e := p.bare_complitexpr()
+		var e Expr
+		if p.gecko && p.tok == _Lbrace {
+			// Nested element of a typed composite literal: positional or
+			// key:value elements, not a Gecko shortcut map/struct literal.
+			e = p.literalVal()
+		} else {
+			e = p.expr()
+		}
 		if p.tok == _Colon {
 			// key ':' value
 			l := new(KeyValueExpr)
 			l.pos = p.pos()
 			p.next()
 			l.Key = e
-			l.Value = p.bare_complitexpr()
+			if p.gecko && p.tok == _Lbrace {
+				l.Value = p.literalVal()
+			} else {
+				l.Value = p.expr()
+			}
 			e = l
 			x.NKeys++
 		}
@@ -3149,7 +3144,7 @@ func (p *parser) stmtOrNil() Stmt {
 }
 
 // StatementList = { Statement ";" } .
-func (p *parser) stmtList() (l []Stmt) {
+func (p *parser) stmtList() (list []Stmt) {
 	if trace {
 		defer p.trace("stmtList")()
 	}
@@ -3160,7 +3155,7 @@ func (p *parser) stmtList() (l []Stmt) {
 		if s == nil {
 			break
 		}
-		l = append(l, s)
+		list = append(list, s)
 		// ";" is optional before "}"
 		if !p.got(_Semi) && p.tok != _Rbrace {
 			p.syntaxError("at end of statement")

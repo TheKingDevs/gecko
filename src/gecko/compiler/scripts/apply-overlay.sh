@@ -13,7 +13,13 @@ compiler_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 overlay="$compiler_dir/overlay"
 target="${1:?usage: apply-overlay.sh GOROOT_COPY}"
 pinned="$(tr -d '[:space:]' < "$compiler_dir/BOOTSTRAP_GO_VERSION")"
-actual="$(head -n 1 "$target/VERSION" | tr -d '[:space:]')"
+if [[ -f "$target/VERSION" ]]; then
+	actual="$(head -n 1 "$target/VERSION" | tr -d '[:space:]')"
+else
+	# Devel trees (pre-release reference) have no VERSION file; the built
+	# bootstrap binary reports e.g. go1.28-devel_<commit>.
+	actual="$("$target/bin/go" version | awk '{print $3}')"
+fi
 if [[ "$actual" != "$pinned" ]]; then
 	echo "gecko: compiler overlay targets $pinned, tree is $actual; rebase the overlay first" >&2
 	exit 2

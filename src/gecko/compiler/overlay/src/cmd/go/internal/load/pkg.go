@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/build"
 	"go/scanner"
 	"go/token"
 	"internal/godebug"
@@ -33,6 +32,7 @@ import (
 	"cmd/internal/objabi"
 
 	"cmd/go/internal/base"
+	"cmd/go/internal/build"
 	"cmd/go/internal/cfg"
 	"cmd/go/internal/fips140"
 	"cmd/go/internal/fsys"
@@ -75,7 +75,7 @@ type PackagePublic struct {
 	ConflictDir   string                `json:",omitempty"` // Dir is hidden by this other directory
 	ForTest       string                `json:",omitempty"` // package is only for use in named test
 	Export        string                `json:",omitempty"` // file containing export data (set by go list -export)
-	BuildID       string                `json:",omitempty"` // build ID of the compiled package (set by go list -export)
+	BuildID       string                `json:",omitempty"` // build ID of the exported package (set by go list -export)
 	Module        *modinfo.ModulePublic `json:",omitempty"` // info about package's module, if any
 	Match         []string              `json:",omitempty"` // command-line patterns matching this package
 	Goroot        bool                  `json:",omitempty"` // is this package found in the Go root?
@@ -377,7 +377,6 @@ func (p *Package) Resolve(s *modload.Loader, imports []string) []string {
 // CoverSetup holds parameters related to coverage setup for a given package (covermode, etc).
 type CoverSetup struct {
 	Mode    string // coverage mode for this package
-	Cfg     string // path to config file to pass to "go tool cover"
 	GenMeta bool   // ask cover tool to emit a static meta data if set
 }
 
@@ -631,21 +630,6 @@ func (sp *ImportStack) shorterThan(t []string) bool {
 	return false // they are equal
 }
 
-// packageCache is a lookup cache for LoadImport,
-// so that if we look up a package multiple times
-// we return the same pointer each time.
-//
-// TODO: associate the packageCache with the module loader state, so that
-// different module loaders use different caches.
-var packageCache = map[string]*Package{}
-
-// ClearPackageCache clears the package cache.
-// It cannot be used concurrently with calls to LoadImport or other functions
-// that use packageCache without synchronization.
-func ClearPackageCache() {
-	clear(packageCache)
-}
-
 // dirToImportPath returns the pseudo-import path we use for a package
 // outside the Go path. It begins with _/ and then contains the full path
 // to the directory. If the package lives in c:\home\gopher\my\pkg then
@@ -695,9 +679,6 @@ const (
 	// cmdlinePkgLiteral is for a package mentioned on the command line
 	// without using any wildcards or meta-patterns.
 	cmdlinePkgLiteral
-
-	// allow simd/internal/bridge
-	allowSimdInternalBridge
 )
 
 // LoadPackage does Load import, but without a parent package load context
@@ -770,8 +751,9 @@ func loadImport(ld *modload.Loader, ctx context.Context, opts PackageOpts, pre *
 	}
 
 	importPath := bp.ImportPath
-	p := packageCache[importPath]
-	if p != nil {
+	var p *Package
+	if cp := ld.PackageCache()[importPath]; cp != nil {
+		p = cp.(*Package)
 		stk.Push(ImportInfo{Pkg: path, Pos: extractFirstImport(importPos)})
 		p = reusePackage(p, stk)
 		stk.Pop()
@@ -780,7 +762,7 @@ func loadImport(ld *modload.Loader, ctx context.Context, opts PackageOpts, pre *
 		p = new(Package)
 		p.Internal.Local = build.IsLocalImport(path)
 		p.ImportPath = importPath
-		packageCache[importPath] = p
+		ld.PackageCache()[importPath] = p
 
 		setCmdline(p)
 		setToolFlags(ld, p)
@@ -800,12 +782,10 @@ func loadImport(ld *modload.Loader, ctx context.Context, opts PackageOpts, pre *
 		}
 	}
 
-	if mode&allowSimdInternalBridge == 0 || path != SimdBridgePkg { // Special case for just this import.
-		// Checked on every import because the rules depend on the code doing the importing.
-		if perr := disallowInternal(ld, ctx, srcDir, parent, parentPath, p, stk); perr != nil {
-			perr.setPos(importPos)
-			return p, perr
-		}
+	// Checked on every import because the rules depend on the code doing the importing.
+	if perr := disallowInternal(ld, ctx, srcDir, parent, parentPath, p, stk); perr != nil {
+		perr.setPos(importPos)
+		return p, perr
 	}
 	if mode&ResolveImport != 0 {
 		if perr := disallowVendor(srcDir, path, parentPath, p, stk); perr != nil {
@@ -948,6 +928,20 @@ func loadPackageData(ld *modload.Loader, ctx context.Context, path, parentPath, 
 					modroot = gorootSrcCmd
 				}
 			}
+			if modroot == "" && cfg.BuildMod == "vendor" && ld.Enabled() {
+				// (If an enclosing module was chosen instead, modindex.GetPackage
+				// would return ErrNotIndexed because indexing stops at go.mod
+				// boundaries, silently falling back to slow unindexed ImportDir.)
+				// Find the most specific (longest) module root containing r.dir.
+				// In a workspace, one module might be a subdirectory of another
+				// (for example, /path/to/repo and /path/to/repo/submodule).
+				for _, m := range ld.MainModules.Versions() {
+					root := ld.MainModules.ModRoot(m)
+					if root != "" && str.HasFilePathPrefix(r.dir, root) && len(root) > len(modroot) {
+						modroot = root
+					}
+				}
+			}
 			useModindex := modroot != ""
 			if useModindex {
 				// The module index only knows about .go files. A directory with
@@ -1085,7 +1079,7 @@ var preloadWorkerCount = runtime.GOMAXPROCS(0)
 // modified by modload.LoadPackages.
 type preload struct {
 	cancel chan struct{}
-	sema   chan struct{}
+	queue  *par.Queue
 }
 
 // newPreload creates a new preloader. flush must be called later to avoid
@@ -1093,7 +1087,7 @@ type preload struct {
 func newPreload() *preload {
 	pre := &preload{
 		cancel: make(chan struct{}),
-		sema:   make(chan struct{}, preloadWorkerCount),
+		queue:  par.NewQueue(preloadWorkerCount),
 	}
 	return pre
 }
@@ -1104,19 +1098,18 @@ func newPreload() *preload {
 func (pre *preload) preloadMatches(ld *modload.Loader, ctx context.Context, opts PackageOpts, matches []*search.Match) {
 	for _, m := range matches {
 		for _, pkg := range m.Pkgs {
-			select {
-			case <-pre.cancel:
-				return
-			case pre.sema <- struct{}{}:
-				go func(pkg string) {
-					mode := 0 // don't use vendoring or module import resolution
-					bp, loaded, err := loadPackageData(ld, ctx, pkg, "", base.Cwd(), "", false, mode)
-					<-pre.sema
-					if bp != nil && loaded && err == nil && !opts.IgnoreImports {
-						pre.preloadImports(ld, ctx, opts, bp.Imports, bp)
-					}
-				}(pkg)
-			}
+			pre.queue.Add(func() {
+				select {
+				case <-pre.cancel:
+					return
+				default:
+				}
+				mode := 0 // don't use vendoring or module import resolution
+				bp, loaded, err := loadPackageData(ld, ctx, pkg, "", base.Cwd(), "", false, mode)
+				if bp != nil && loaded && err == nil && !opts.IgnoreImports {
+					pre.preloadImports(ld, ctx, opts, bp.Imports, bp)
+				}
+			})
 		}
 	}
 }
@@ -1130,18 +1123,17 @@ func (pre *preload) preloadImports(ld *modload.Loader, ctx context.Context, opts
 		if path == "C" || path == "unsafe" {
 			continue
 		}
-		select {
-		case <-pre.cancel:
-			return
-		case pre.sema <- struct{}{}:
-			go func(path string) {
-				bp, loaded, err := loadPackageData(ld, ctx, path, parent.ImportPath, parent.Dir, parent.Root, parentIsStd, ResolveImport)
-				<-pre.sema
-				if bp != nil && loaded && err == nil && !opts.IgnoreImports {
-					pre.preloadImports(ld, ctx, opts, bp.Imports, bp)
-				}
-			}(path)
-		}
+		pre.queue.Add(func() {
+			select {
+			case <-pre.cancel:
+				return
+			default:
+			}
+			bp, loaded, err := loadPackageData(ld, ctx, path, parent.ImportPath, parent.Dir, parent.Root, parentIsStd, ResolveImport)
+			if bp != nil && loaded && err == nil && !opts.IgnoreImports {
+				pre.preloadImports(ld, ctx, opts, bp.Imports, bp)
+			}
+		})
 	}
 }
 
@@ -1156,9 +1148,7 @@ func (pre *preload) flush() {
 	}
 
 	close(pre.cancel)
-	for i := 0; i < preloadWorkerCount; i++ {
-		pre.sema <- struct{}{}
-	}
+	<-pre.queue.Idle()
 }
 
 func cleanImport(path string) string {
@@ -1723,16 +1713,12 @@ func FindVendor(path string) (index int, ok bool) {
 type TargetDir int
 
 const (
-	ToTool    TargetDir = iota // to GOROOT/pkg/tool (default for cmd/*)
-	ToBin                      // to bin dir inside package root (default for non-cmd/*)
-	StalePath                  // an old import path; fail to build
+	ToTool TargetDir = iota // to GOROOT/pkg/tool (default for cmd/*)
+	ToBin                   // to bin dir inside package root (default for non-cmd/*)
 )
 
 // InstallTargetDir reports the target directory for installing the command p.
 func InstallTargetDir(p *Package) TargetDir {
-	if strings.HasPrefix(p.ImportPath, "code.google.com/p/go.tools/cmd/") {
-		return StalePath
-	}
 	if p.Goroot && strings.HasPrefix(p.ImportPath, "cmd/") && p.Name == "main" {
 		switch p.ImportPath {
 		case "cmd/go", "cmd/gofmt":
@@ -1804,25 +1790,6 @@ func (p *Package) DefaultExecName() string {
 	return p.exeFromImportPath()
 }
 
-// The package used for rewriting "simd"
-const SimdBridgePkg = "simd/internal/bridge"
-
-// hasSimd encodes the conditions under which the presence/absence of
-// imports of "simd" is interesting, i.e., if there is intrinsic
-// support, and hence some rewriting of AST to use the intrinsics.
-// This is used for both build and test (and perhaps in other contexts to
-// be discovered later).
-func hasSimd(imports []string) (hasSimd bool) {
-	if cfg.BuildContext.GOARCH == "wasm" || cfg.BuildContext.GOARCH == "amd64" || cfg.BuildContext.GOARCH == "arm64" {
-		for _, imp := range imports {
-			if imp == "simd" {
-				hasSimd = true
-			}
-		}
-	}
-	return
-}
-
 // load populates p using information from bp, err, which should
 // be the result of calling build.Context.Import.
 // stk contains the import stack, not including path itself.
@@ -1874,15 +1841,6 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 	}
 
 	if useBindir {
-		// Report an error when the old code.google.com/p/go.tools paths are used.
-		if InstallTargetDir(p) == StalePath {
-			// TODO(matloob): remove this branch, and StalePath itself. code.google.com/p/go is so
-			// old, even this code checking for it is stale now!
-			newPath := strings.Replace(p.ImportPath, "code.google.com/p/go.", "golang.org/x/", 1)
-			e := ImportErrorf(p.ImportPath, "the %v command has moved; use %v instead.", p.ImportPath, newPath)
-			setError(e)
-			return
-		}
 		elem := p.DefaultExecName() + cfg.ExeSuffix
 		full := filepath.Join(cfg.BuildContext.GOOS+"_"+cfg.BuildContext.GOARCH, elem)
 		if cfg.BuildContext.GOOS != runtime.GOOS || cfg.BuildContext.GOARCH != runtime.GOARCH {
@@ -1962,12 +1920,6 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 		}
 	}
 
-	allowInternalSimdImport := 0
-	if hasSimd := hasSimd(p.Imports); hasSimd {
-		addImport(SimdBridgePkg, true)
-		allowInternalSimdImport = allowSimdInternalBridge
-	}
-
 	if !opts.IgnoreImports {
 		// Cgo translation adds imports of "unsafe", "runtime/cgo" and "syscall",
 		// except for certain packages, to avoid circular dependencies.
@@ -1982,7 +1934,7 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 		}
 
 		// SWIG adds imports of some standard packages.
-		if p.UsesSwig() {
+		if p.UsesSwig() && cfg.BuildContext.CgoEnabled == build.CgoEnabled && !p.UsesCgoBinding() {
 			addImport("unsafe", true)
 			if cfg.BuildContext.Compiler != "gccgo" {
 				addImport("runtime/cgo", true)
@@ -2028,6 +1980,10 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 	// with the position of the import declaration.
 	stk.Push(ImportInfo{Pkg: path, Pos: extractFirstImport(importPos)})
 	defer stk.Pop()
+
+	if p.BinaryOnly {
+		setError(errors.New("binary-only packages are no longer supported"))
+	}
 
 	pkgPath := p.ImportPath
 	if p.Internal.CmdlineFiles {
@@ -2087,7 +2043,7 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 		if path == "C" {
 			continue
 		}
-		p1, err := loadImport(ld, ctx, opts, nil, path, p.Dir, p, stk, p.Internal.Build.ImportPos[path], ResolveImport|allowInternalSimdImport)
+		p1, err := loadImport(ld, ctx, opts, nil, path, p.Dir, p, stk, p.Internal.Build.ImportPos[path], ResolveImport)
 		if err != nil && p.Error == nil {
 			p.Error = err
 			p.Incomplete = true
@@ -2115,7 +2071,9 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 
 	// If cgo is not enabled, ignore cgo supporting sources
 	// just as we ignore go files containing import "C".
-	if !cfg.BuildContext.CgoEnabled {
+	// Keep them for packages using cgo bindings, which may not
+	// contain them; see below.
+	if cfg.BuildContext.CgoEnabled != build.CgoEnabled && !p.UsesCgoBinding() {
 		p.CFiles = nil
 		p.CXXFiles = nil
 		p.MFiles = nil
@@ -2125,6 +2083,11 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 		// and HFiles are okay (they might be used by the SFiles).
 		// Also Sysofiles are okay (they might not contain object
 		// code; see issue #16050).
+	}
+
+	if cfg.RestrictedBuild() && !p.Standard && len(p.SysoFiles) > 0 {
+		setError(fmt.Errorf(".syso files not allowed when GORESTRICTEDBUILD=1: %s", strings.Join(p.SysoFiles, " ")))
+		return
 	}
 
 	// The gc toolchain only permits C source files with cgo or SWIG.
@@ -2146,6 +2109,25 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 	if len(p.FFiles) > 0 && !p.UsesCgo() && !p.UsesSwig() {
 		setError(fmt.Errorf("Fortran source files not allowed when not using cgo or SWIG: %s", strings.Join(p.FFiles, " ")))
 		return
+	}
+
+	// A package using cgo binding pragmas is built without a C compiler,
+	// so it may not also contain sources that need one: C, C++,
+	// Objective-C, Fortran, C-preprocessed assembly, or SWIG files.
+	if p.UsesCgoBinding() {
+		var files []string
+		for _, list := range [][]string{p.CFiles, p.CXXFiles, p.MFiles, p.FFiles, p.SwigFiles, p.SwigCXXFiles} {
+			files = append(files, list...)
+		}
+		for _, f := range p.SFiles {
+			if strings.HasSuffix(f, ".S") || strings.HasSuffix(f, ".sx") {
+				files = append(files, f)
+			}
+		}
+		if len(files) > 0 {
+			setError(fmt.Errorf("source files requiring a C compiler not allowed in a package using cgo binding pragmas: %s", strings.Join(files, " ")))
+			return
+		}
 	}
 }
 
@@ -2471,12 +2453,22 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 	if buildmode == "default" {
 		if p.Name == "main" {
 			buildmode = "exe"
+			if platform.DefaultPIE(cfg.Goos, cfg.Goarch, cfg.BuildRace) {
+				buildmode = "pie"
+			}
 		} else {
 			buildmode = "archive"
 		}
 	}
 	appendSetting("-buildmode", buildmode)
 	appendSetting("-compiler", cfg.BuildContext.Compiler)
+	if cfg.BuildMod == "vendor" {
+		// https://go.dev/issue/46400
+		// https://go.dev/issue/57782
+		// We can't guarantee that dependencies have been unmodified in vendor mode.
+		// -mod=readonly and -mod=mod are both trusted to the same degree.
+		appendSetting("-mod", "vendor")
+	}
 	if gccgoflags := BuildGccgoflags.String(); gccgoflags != "" && cfg.BuildContext.Compiler == "gccgo" {
 		appendSetting("-gccgoflags", gccgoflags)
 	}
@@ -2516,8 +2508,11 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 		appendSetting("DefaultGODEBUG", p.DefaultGODEBUG)
 	}
 	cgo := "0"
-	if cfg.BuildContext.CgoEnabled {
+	switch cfg.BuildContext.CgoEnabled {
+	case build.CgoEnabled:
 		cgo = "1"
+	case build.CgoBindings:
+		cgo = "bindings"
 	}
 	appendSetting("CGO_ENABLED", cgo)
 	// https://go.dev/issue/52372: only include CGO flags if -trimpath is not set.
@@ -2527,9 +2522,14 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 	//
 	// TODO(bcmills): perhaps we could at least parse the flags and stamp the
 	// subset of flags that are known not to be paths?
-	if cfg.BuildContext.CgoEnabled && !cfg.BuildTrimpath {
-		for _, name := range []string{"CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS"} {
-			appendSetting(name, cfg.Getenv(name))
+	if !cfg.BuildTrimpath {
+		switch cfg.BuildContext.CgoEnabled {
+		case build.CgoEnabled:
+			for _, name := range []string{"CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS"} {
+				appendSetting(name, cfg.Getenv(name))
+			}
+		case build.CgoBindings:
+			appendSetting("CGO_LDFLAGS", cfg.Getenv("CGO_LDFLAGS"))
 		}
 	}
 	appendSetting("GOARCH", cfg.BuildContext.GOARCH)
@@ -2688,7 +2688,7 @@ omitVCS:
 // GNU binutils flagfile specifiers, sometimes called "response files").
 // To be conservative, we reject almost any arg beginning with non-alphanumeric ASCII.
 // We accept leading . _ and / as likely in file system paths.
-// There is a copy of this function in cmd/compile/internal/gc/noder.go.
+// There is a copy of this function in cmd/compile/internal/noder/noder.go.
 func SafeArg(name string) bool {
 	if name == "" {
 		return false
@@ -2704,7 +2704,10 @@ func LinkerDeps(s *modload.Loader, p *Package) ([]string, error) {
 
 	// External linking mode forces an import of runtime/cgo.
 	if what := externalLinkingReason(s, p); what != "" && cfg.BuildContext.Compiler != "gccgo" {
-		if !cfg.BuildContext.CgoEnabled {
+		if cfg.RestrictedBuild() {
+			return nil, fmt.Errorf("%s requires external linking, which is not allowed when GORESTRICTEDBUILD=1", what)
+		}
+		if cfg.BuildContext.CgoEnabled == build.CgoDisabled {
 			return nil, fmt.Errorf("%s requires external (cgo) linking, but cgo is not enabled", what)
 		}
 		deps = append(deps, "runtime/cgo")
@@ -2745,7 +2748,7 @@ func externalLinkingReason(s *modload.Loader, p *Package) (what string) {
 	// Some build modes always require external linking.
 	switch cfg.BuildBuildmode {
 	case "c-shared":
-		if cfg.BuildContext.GOARCH == "wasm" {
+		if cfg.BuildContext.GOARCH == "wasm" || cfg.BuildContext.GOARCH == "wasm32" {
 			break
 		}
 		fallthrough
@@ -2833,6 +2836,12 @@ func (p *Package) UsesSwig() bool {
 // UsesCgo reports whether the package needs to run cgo
 func (p *Package) UsesCgo() bool {
 	return len(p.CgoFiles) > 0
+}
+
+// UsesCgoBinding reports whether the package's cgo files are processed
+// with cmd/cgo -binding, without a C compiler.
+func (p *Package) UsesCgoBinding() bool {
+	return p.UsesCgo() && cfg.BuildContext.Compiler == "gc" && cfg.Experiment != nil && cfg.Experiment.CgoBindings && p.Internal.Build != nil && p.Internal.Build.CgoBindings
 }
 
 // PackageList returns the list of packages in the dag rooted at roots
@@ -2923,6 +2932,13 @@ type PackageOpts struct {
 	// could change the selected versions of modules that provide other packages.
 	ModResolveTests bool
 
+	// ModVetFileEdges indicates whether the module loader should also
+	// follow the edges of the enable declarations of go.vet files, so
+	// that it loads the packages of the analyzers that go test links
+	// into its analysis tool (GOEXPERIMENT=vetfiles; see
+	// AnalysisToolPackage).
+	ModVetFileEdges bool
+
 	// MainOnly is true if the caller only wants to load main packages.
 	// For a literal argument matching a non-main package, a stub may be returned
 	// with an error. For a non-literal argument (with "..."), non-main packages
@@ -2976,6 +2992,7 @@ func PackagesAndErrors(ld *modload.Loader, ctx context.Context, opts PackageOpts
 			ResolveMissingImports: true,
 			LoadTests:             opts.ModResolveTests,
 			SilencePackageErrors:  true,
+			VetFileEdges:          opts.ModVetFileEdges,
 		}
 		matches, _ = modload.LoadPackages(ld, ctx, modOpts, patterns...)
 	} else {
@@ -3292,6 +3309,8 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 	}
 }
 
+var errFileNotFound = errors.New("file not found")
+
 // GoFilesPackage creates a package for building a collection of Go files
 // (typically named on the command line). The target is named p.a for
 // package p or named after the first Go file for package main.
@@ -3325,6 +3344,11 @@ func GoFilesPackage(ld *modload.Loader, ctx context.Context, opts PackageOpts, g
 	for _, file := range gofiles {
 		fi, err := fsys.Stat(file)
 		if err != nil {
+			if os.IsNotExist(err) {
+				// Canonicalize OS-specific errors to errFileNotFound so that error
+				// messages will be easier for users to search for.
+				err = &fs.PathError{Op: "stat", Path: file, Err: errFileNotFound}
+			}
 			base.Fatalf("%s", err)
 		}
 		if fi.IsDir() {
@@ -3597,6 +3621,27 @@ func SelectCoverPackages(s *modload.Loader, roots []*Package, match []func(*modl
 				haveMatch = true
 			}
 		}
+		// If using the race detector, silently ignore attempts to run
+		// coverage on the runtime packages. It will cause the race
+		// detector to be invoked before it has been initialized. Note
+		// the use of "regonly" instead of just ignoring the package
+		// completely-- we do this due to the requirements of the
+		// package ID numbering scheme. See the comment in
+		// $GOROOT/src/internal/coverage/pkid.go dealing with
+		// hard-coding of runtime package IDs.
+		cmode := cfg.BuildCoverMode
+		if cfg.BuildRace && p.Standard && objabi.LookupPkgSpecial(p.ImportPath).Runtime {
+			cmode = "regonly"
+		}
+
+		// If -coverpkg is in effect and for some reason we don't want
+		// coverage data for the main package, make sure that we at
+		// least process it for registration hooks.
+		if includeMain && p.Name == "main" && !haveMatch {
+			haveMatch = true
+			cmode = "regonly"
+		}
+
 		if !haveMatch {
 			continue
 		}
@@ -3625,27 +3670,6 @@ func SelectCoverPackages(s *modload.Loader, roots []*Package, match []func(*modl
 		if cfg.BuildCoverMode == "atomic" && p.Standard &&
 			(p.ImportPath == "sync/atomic" || p.ImportPath == "internal/runtime/atomic") {
 			continue
-		}
-
-		// If using the race detector, silently ignore attempts to run
-		// coverage on the runtime packages. It will cause the race
-		// detector to be invoked before it has been initialized. Note
-		// the use of "regonly" instead of just ignoring the package
-		// completely-- we do this due to the requirements of the
-		// package ID numbering scheme. See the comment in
-		// $GOROOT/src/internal/coverage/pkid.go dealing with
-		// hard-coding of runtime package IDs.
-		cmode := cfg.BuildCoverMode
-		if cfg.BuildRace && p.Standard && objabi.LookupPkgSpecial(p.ImportPath).Runtime {
-			cmode = "regonly"
-		}
-
-		// If -coverpkg is in effect and for some reason we don't want
-		// coverage data for the main package, make sure that we at
-		// least process it for registration hooks.
-		if includeMain && p.Name == "main" && !haveMatch {
-			haveMatch = true
-			cmode = "regonly"
 		}
 
 		// Mark package for instrumentation.
