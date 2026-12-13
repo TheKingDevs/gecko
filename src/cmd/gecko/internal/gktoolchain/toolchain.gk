@@ -1,0 +1,348 @@
+/* Copyright 2026 The Gecko Authors. All rights reserved.
+ * Use of this source code is governed by a BSD-style
+ * license that can be found in the LICENSE file. */
+
+/* Package toolchain isolates discovery of the backing Go toolchain, the
+ * GK-to-Go environment mapping, and process execution. It is the only place
+ * in the Gecko CLI that knows about os/exec. */
+package toolchain
+
+import errors from "errors"
+import os from "os"
+import filepath from "path/filepath"
+import exec from "os/exec"
+import runtime from "runtime"
+import sort from "sort"
+import strings from "strings"
+
+/** SortedEnvNames - sorted env names. */
+func SortedEnvNames(): []string {
+	var names: []string = make([]string, 0, len(gkToGoEnv))
+	var name: string
+	for (name = range gkToGoEnv) {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+/** SortedConfigEnvNames - sorted config env names. */
+func SortedConfigEnvNames(values: map[string]string): []string {
+	var names: []string = make([]string, 0, len(values))
+	var name: string
+	for (name = range values) {
+		var ok: bool
+		if (_, ok = gkToGoEnv[name]; ok) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+/** setEnv - set env. */
+func setEnv(env: []string, key: string, value: string): []string {
+	var prefix: string = key + "="
+	var i: int
+	var item: string
+	for (i, item = range env) {
+		if (strings.HasPrefix(item, prefix)) {
+			env[i] = prefix + value
+			return env
+		}
+	}
+	return append(env, prefix+value)
+}
+
+/** BuildEnvironment - build environment. */
+func BuildEnvironment(toolchainRoot: string, targetOS: string, targetArch: string): (_gkret0: []string, _gkret1: error) {
+	var env: []string = []string{}
+	var reserved: map[string]bool = (map[string]bool{
+		"GOOS": true, "GOARCH": true, "GOPROXY": true, "GOSUMDB": true,
+		"GOCACHE": true, "GOFLAGS": true, "GOWORK": true, "GOTOOLCHAIN": true,
+		"GO111MODULE": true, "GOAMD64": true, "GO386": true, "GOARM": true,
+		"GOARM64": true, "GOPPC64": true, "GOWASM": true,
+		/* GOENV would let a file reintroduce every variable removed above;
+		 * the checksum-bypass variables would silently disable the sums
+		 * gpm recorded. GOROOT must match the go binary actually run. */
+		"GOENV": true, "GOROOT": true, "GOPRIVATE": true,
+		"GONOPROXY": true, "GONOSUMDB": true, "GONOSUMCHECK": true,
+		"GOINSECURE": true,
+	})
+	var item: string
+	for (_, item = range os.Environ()) {
+		var key: string = strings.SplitN(item, "=", 2)[0]
+		if (reserved[key]) {
+			continue
+		}
+		env = append(env, item)
+	}
+	var name: string
+	for (_, name = range SortedConfigEnvNames(DefaultGKEnvironment())) {
+		var mapped: string = gkToGoEnv[name]
+		if (mapped == "") {
+			continue
+		}
+		env = setEnv(env, mapped, DefaultGKEnvironment()[name])
+	}
+	var name__gk2: string
+	for (_, name__gk2 = range SortedEnvNames()) {
+		var value: string
+		var ok: bool
+		if (value, ok = os.LookupEnv(name__gk2); ok) {
+			env = setEnv(env, gkToGoEnv[name__gk2], value)
+		}
+	}
+	/* The bundled Gecko toolchain is the only compiler driver. Pin its root
+	 * and forbid toolchain switching/downloads: a user build must never
+	 * silently become a build with whatever Go happens to be installed. */
+	env = setEnv(env, "GOROOT", toolchainRoot)
+	env = setEnv(env, "GOTOOLCHAIN", "local")
+	env = setEnv(env, "GOENV", "off")
+	env = setEnv(env, "GOWORK", "off")
+	if (envValue(env, "GOCACHE") == "") {
+		var cacheHome: string
+		var cacheErr: error
+		cacheHome, cacheErr = os.UserCacheDir()
+		if (cacheErr == null && cacheHome != "") {
+			env = setEnv(env, "GOCACHE", filepath.Join(cacheHome, "gecko", "build"))
+			env = setEnv(env, "GOMODCACHE", filepath.Join(cacheHome, "gecko", "modules"))
+		}
+	}
+	if (targetOS != "") {
+		env = setEnv(env, "GOOS", targetOS)
+	}
+	if (targetArch != "") {
+		env = setEnv(env, "GOARCH", targetArch)
+	}
+	var wantOS: string = envValue(env, "GOOS")
+	if (wantOS == "") {
+		wantOS = runtime.GOOS
+	}
+	var wantArch: string = envValue(env, "GOARCH")
+	if (wantArch == "") {
+		wantArch = runtime.GOARCH
+	}
+	if (wantOS != runtime.GOOS || wantArch != runtime.GOARCH) {
+		var explicitCGO: bool = false
+		var item__gk2: string
+		for (_, item__gk2 = range env) {
+			if (strings.HasPrefix(item__gk2, "CGO_ENABLED=")) {
+				explicitCGO = true
+				break
+			}
+		}
+		if (!explicitCGO) {
+			env = setEnv(env, "CGO_ENABLED", "0")
+		}
+	}
+	if (envValue(env, "CGO_ENABLED") == "") {
+		/* Native Gecko builds are reproducible without a C compiler. Go
+		 * modules that truly need cgo can opt in with CGO_ENABLED=1. */
+		env = setEnv(env, "CGO_ENABLED", "0")
+	}
+	return env, null
+}
+
+/** envValue - env value. */
+func envValue(env: []string, key: string): string {
+	var prefix: string = key + "="
+	var item: string
+	for (_, item = range env) {
+		if (strings.HasPrefix(item, prefix)) {
+			return strings.TrimPrefix(item, prefix)
+		}
+	}
+	return ""
+}
+
+/** RunDriver - run the bundled compiler driver. */
+func RunDriver(driver: string, env: []string, dir: string, args: ...string): error {
+	var cmd: *exec.Cmd = exec.Command(driver, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
+/* Toolchain is the self-contained Gecko compiler distribution: a patched
+ * module driver plus its own root (stdlib, runtime and pkg/tool). Building
+ * user code uses only this; no Go installation is consulted. */
+interface Toolchain {
+	Driver: string
+	Root: string
+	Version: string
+}
+
+func executableFile(path: string): bool {
+	var info: os.FileInfo
+	var err: error
+	info, err = os.Stat(path)
+	return err == null && !info.IsDir() && info.Mode()&0o111 != 0
+}
+
+func toolchainAt(driver: string, root: string): *Toolchain {
+	if (!executableFile(driver)) {
+		return null
+	}
+	var info: os.FileInfo
+	var err: error
+	info, err = os.Stat(filepath.Join(root, "src", "runtime"))
+	if (err != null || !info.IsDir()) {
+		return null
+	}
+	var version: string = "1.26.0"
+	var data: []byte
+	data, err = os.ReadFile(filepath.Join(root, "VERSION"))
+	if (err == null) {
+		var text: string = strings.TrimSpace(strings.Split(string(data), "\n")[0])
+		text = strings.TrimPrefix(text, "go")
+		if (text != "") {
+			version = text
+		}
+	}
+	return &Toolchain{Driver: driver, Root: root, Version: version}
+}
+
+func toolchainInDist(dist: string): *Toolchain {
+	var libexec: string = filepath.Join(dist, "libexec", "gecko")
+	return toolchainAt(filepath.Join(libexec, "goroot", "bin", "driver"), filepath.Join(libexec, "goroot"))
+}
+
+/* FindToolchain locates the bundled Gecko toolchain. Search order:
+ * GECKO_HOME, the distribution layout relative to this executable, the
+ * in-repo dist/ tree used during development, and finally a previously
+ * built direct-toolchain cache. It never falls back to a Go on PATH. */
+func FindToolchain(): (_gkret0: *Toolchain, _gkret1: error) {
+	var home: string = os.Getenv("GECKO_HOME")
+	if (home != "") {
+		var found: *Toolchain = toolchainInDist(home)
+		if (found != null) {
+			return found, null
+		}
+		return null, errors.New("GECKO_HOME does not contain a Gecko toolchain: " + home)
+	}
+	var exe: string
+	var err: error
+	exe, err = os.Executable()
+	if (err == null) {
+		var exeDir: string = filepath.Dir(exe)
+		var candidates: []string = []string{
+			filepath.Join(exeDir, ".."),
+			filepath.Join(exeDir, "..", "dist", "gecko"),
+			filepath.Join(exeDir, "..", "..", "dist", "gecko"),
+		}
+		var candidate: string
+		for (_, candidate = range candidates) {
+			var found__gk2: *Toolchain = toolchainInDist(filepath.Clean(candidate))
+			if (found__gk2 != null) {
+				return found__gk2, null
+			}
+		}
+	}
+	/* Development cache produced by the direct-toolchain builder. */
+	var cacheHome: string
+	cacheHome, err = os.UserCacheDir()
+	if (err == null && cacheHome != "") {
+		var cacheDir: string = filepath.Join(cacheHome, "gecko", "direct")
+		var entries: []os.DirEntry
+		entries, err = os.ReadDir(cacheDir)
+		if (err == null) {
+			var best: *Toolchain = null
+			var bestTime: int64 = 0
+			var entry: os.DirEntry
+			for (_, entry = range entries) {
+				if (!entry.IsDir()) {
+					continue
+				}
+				var buildDir: string = filepath.Join(cacheDir, entry.Name())
+				if (!executableFile(filepath.Join(buildDir, "go"))) {
+					continue
+				}
+				var marker: os.FileInfo
+				marker, err = os.Stat(filepath.Join(buildDir, ".complete"))
+				if (err != null) {
+					continue
+				}
+				var found__gk3: *Toolchain = toolchainAt(filepath.Join(buildDir, "go"), filepath.Join(buildDir, "goroot"))
+				if (found__gk3 != null && marker.ModTime().Unix() >= bestTime) {
+					best = found__gk3
+					bestTime = marker.ModTime().Unix()
+				}
+			}
+			if (best != null) {
+				return best, null
+			}
+		}
+	}
+	return null, errors.New("Gecko toolchain not found; reinstall Gecko or set GECKO_HOME to its distribution directory")
+}
+
+/* SetEnvValue returns env with key set to value. */
+func SetEnvValue(env: []string, key: string, value: string): []string {
+	return setEnv(env, key, value)
+}
+
+var gkToGoEnv = (map[string]string{
+	"GKOS":        "GOOS",
+	"GKARCH":      "GOARCH",
+	"GKPROXY":     "GOPROXY",
+	"GKSUMDB":     "GOSUMDB",
+	"GKCACHE":     "GOCACHE",
+	"GKFLAGS":     "GOFLAGS",
+	"GKWORK":      "GOWORK",
+	"GK111MODULE": "GO111MODULE",
+	"GKAMD64":     "GOAMD64",
+	"GK386":       "GO386",
+	"GKARM":       "GOARM",
+	"GKARM64":     "GOARM64",
+	"GKPPC64":     "GOPPC64",
+	"GKWASM":      "GOWASM",
+})
+
+/** DefaultGKEnvironment - default gk environment. */
+func DefaultGKEnvironment(): map[string]string {
+	return (map[string]string{
+		"GKPROXY":     "https://proxy.golang.org,direct",
+		"GKSUMDB":     "sum.golang.org",
+	})
+}
+
+/* Mapping returns the backing Go variable for a GK-prefixed variable. */
+
+func Mapping(name: string): string {
+	return gkToGoEnv[name]
+}
+
+/* RunBinary executes the binary produced by a build with the same environment. */
+
+func RunBinary(path: string, env: []string): error {
+	var cmd: *exec.Cmd = exec.Command(path)
+	cmd.Env = env
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
+export BuildEnvironment
+
+export DefaultGKEnvironment
+
+export FindToolchain
+
+export SetEnvValue
+
+export Toolchain
+
+export Mapping
+
+export RunBinary
+
+export RunDriver
+
+export SortedConfigEnvNames
+
+export SortedEnvNames

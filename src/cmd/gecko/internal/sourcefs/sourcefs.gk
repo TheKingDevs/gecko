@@ -7,16 +7,19 @@
  * installed Gecko dependencies into the build workspace. */
 package sourcefs
 
+import sha256 from "crypto/sha256"
+import hex from "encoding/hex"
 import errors from "errors"
+import fmt from "fmt"
 import fs from "io/fs"
 import os from "os"
 import filepath from "path/filepath"
 import regexp from "regexp"
 import sort from "sort"
 import strings from "strings"
-import frontend from "gecko/cmd/gecko/internal/frontend"
+import frontend from "gecko/cmd/gecko/internal/gkfrontend"
 import project from "gecko/cmd/gecko/internal/project"
-import translate from "gecko/cmd/gecko/internal/translate"
+import translate from "gecko/cmd/gecko/internal/gktranslate"
 
 /* The main-package patterns are compiled once and only ever read. */
 var (
@@ -27,14 +30,22 @@ var (
 /** RelativeSourcePath - relative source path. */
 func RelativeSourcePath(source: string, base: string): string {
 	var rel, err = filepath.Rel(base, source)
-	if (err != null || strings.HasPrefix(rel, "..")) {
-		return filepath.Base(source)
+	if (err != null || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
+		/* Outside the base (explicit input): flattening to the basename
+		 * would let two sources silently overwrite each other in the work
+		 * directory, so give each external source a hashed slot. The
+		 * caller also detects destination collisions. */
+		var sum: [32]byte = sha256.Sum256([]byte(source))
+		return "_external/" + hex.EncodeToString(sum[:4]) + "/" + filepath.Base(source)
 	}
 	return filepath.ToSlash(rel)
 }
 
 /** WriteDependencyModule - write dependency module. */
 func WriteDependencyModule(dst: string, modulePath: string, goVersion: string): error {
+	if (!project.ValidateModulePath(modulePath)) {
+		return fmt.Errorf("invalid dependency module path %q", modulePath)
+	}
 	var path: string = filepath.Join(dst, "go.mod")
 	var data, err = os.ReadFile(path)
 	if (err != null || len(strings.TrimSpace(string(data))) == 0) {
@@ -159,6 +170,19 @@ func PrepareDependency(src: string, dst: string, modulePath: string, goVersion: 
 		if (!entry.Type().IsRegular()) {
 			return null
 		}
+		if (strings.HasPrefix(entry.Name(), ".")) {
+			/* Hidden files (.env, credentials) are not package sources
+			 * and must not be copied into the build workspace. */
+			return null
+		}
+		var info: os.FileInfo
+		info, err = entry.Info()
+		if (err != null) {
+			return err
+		}
+		if (info.Size() > 67108864) {
+			return errors.New(`dependency file ${quote(path)} is too large`)
+		}
 var data: []byte
 		data, err = os.ReadFile(path)
 		if (err != null) {
@@ -185,8 +209,158 @@ var translated: []byte
 	return WriteDependencyModule(dst, modulePath, goVersion)
 }
 
+
+/* PrepareDependencyDirect copies an installed package into the build
+ * workspace without translating it: .gk sources stay .gk for the Gecko
+ * compiler and .go sources stay .go, which is what keeps Go modules
+ * compatible. Test files are not part of a build and are skipped so a
+ * dependency's tests cannot break (or be scanned into) a user build. */
+func PrepareDependencyDirect(src: string, dst: string, modulePath: string, goVersion: string): error {
+	var info, err = os.Stat(src)
+	if (err != null) {
+		return err
+	}
+	if (!info.IsDir()) {
+		return errors.New(`dependency source ${quote(src)} is not a directory`)
+	}
+	if (err = os.MkdirAll(dst, 0o755); err != null) {
+		return err
+	}
+	err = (filepath.WalkDir(src, func(path: string, entry: fs.DirEntry, walkErr: error): error {
+		if (walkErr != null) {
+			return walkErr
+		}
+		var rel, err = filepath.Rel(src, path)
+		if (err != null) {
+			return err
+		}
+		if (rel == ".") {
+			return null
+		}
+		if (entry.IsDir()) {
+			if (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "bin" || entry.Name() == "node_modules" || entry.Name() == "testdata") {
+				return filepath.SkipDir
+			}
+			return os.MkdirAll(filepath.Join(dst, rel), 0o755)
+		}
+		if (!entry.Type().IsRegular()) {
+			return null
+		}
+		if (strings.HasPrefix(entry.Name(), ".")) {
+			return null
+		}
+		if (strings.HasSuffix(entry.Name(), "_test.gk") || strings.HasSuffix(entry.Name(), "_test.go")) {
+			return null
+		}
+		var info: os.FileInfo
+		info, err = entry.Info()
+		if (err != null) {
+			return err
+		}
+		if (info.Size() > 67108864) {
+			return errors.New(`dependency file ${quote(path)} is too large`)
+		}
+		var data: []byte
+		data, err = os.ReadFile(path)
+		if (err != null) {
+			return err
+		}
+		var target: string = filepath.Join(dst, rel)
+		if (err = os.MkdirAll(filepath.Dir(target), 0o755); err != null) {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	}))
+	if (err != null) {
+		return err
+	}
+	return WriteDependencyModule(dst, modulePath, goVersion)
+}
+
+/* ExportedFieldNames returns the Gecko field names that the compiler must
+ * title-case at package boundaries for the tree rooted at root. */
+func ExportedFieldNames(root: string, ext: string, typed: bool): (_gkret0: []string, _gkret1: error) {
+	var names: map[string]*frontend.NameMap
+	var err: error
+	names, err = NamesForTree(root, ext, typed)
+	if (err != null) {
+		return null, err
+	}
+	var fields: map[string]bool = map[string]bool{}
+	var nameMap: *frontend.NameMap
+	for (_, nameMap = range names) {
+		var name: string
+		var goName: string
+		for (name, goName = range nameMap.ExportedNames()) {
+			if (name != "" && name != goName) {
+				fields[name] = true
+			}
+		}
+	}
+	var result: []string = make([]string, 0, len(fields))
+	var field: string
+	for (field = range fields) {
+		result = append(result, field)
+	}
+	sort.Strings(result)
+	return result, null
+}
+
+/** validVersionToken - a version that is safe to interpolate into go.mod. */
+func validVersionToken(version: string): bool {
+	if (version == "" || len(version) > 128) {
+		return false
+	}
+	var i: int = 0
+	for (i = 0; i < len(version); i = i + 1) {
+		var c: byte = version[i]
+		var ok: bool = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '+' || c == '_'
+		if (!ok) {
+			return false
+		}
+	}
+	return true
+}
+
+/** validSumToken - an h1: checksum (or empty) safe for go.sum. */
+func validSumToken(sum: string): bool {
+	if (sum == "") {
+		return true
+	}
+	if (!strings.HasPrefix(sum, "h1:") || len(sum) > 128) {
+		return false
+	}
+	var i: int = 3
+	for (i = 3; i < len(sum); i = i + 1) {
+		var c: byte = sum[i]
+		var ok: bool = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '='
+		if (!ok) {
+			return false
+		}
+	}
+	return true
+}
+
 /** WriteModuleFiles - write module files. */
 func WriteModuleFiles(dir: string, modulePath: string, goVersion: string, lock: project.Lock, dependencyDirs: map[string]string): error {
+	/* Everything interpolated into go.mod/go.sum below comes from the
+	 * manifest, the lockfile or a CLI flag. Validate it first: a newline in
+	 * a version or sum would otherwise inject arbitrary directives (for
+	 * example a replace to an attacker-controlled directory). */
+	if (!project.ValidateModulePath(modulePath)) {
+		return fmt.Errorf("invalid module path %q", modulePath)
+	}
+	var checkName: string
+	for (checkName = range lock.Dependencies) {
+		var checkDep: project.Dependency = lock.Dependencies[checkName]
+		if (!project.ValidateModulePath(checkName)) {
+			return fmt.Errorf("invalid dependency name %q in lockfile", checkName)
+		}
+		var checkVersion: string = project.NormalizeDependencyVersion(checkDep.Version)
+		if (!validVersionToken(checkVersion) || !validSumToken(checkDep.Sum) || !validSumToken(checkDep.GoModSum)) {
+			return fmt.Errorf("invalid version or checksum for dependency %q in lockfile", checkName)
+		}
+	}
 	var mod: strings.Builder
 	print(&mod, `module ${modulePath}
 
@@ -266,7 +440,7 @@ func FindMainDirs(root: string): (_gkret0: []string, _gkret1: error) {
 			}
 			return null
 		}
-		if (!strings.HasSuffix(entry.Name(), ".go")) {
+		if (!strings.HasSuffix(entry.Name(), ".gk") && !strings.HasSuffix(entry.Name(), ".go")) {
 			return null
 		}
 var data: []byte
@@ -333,6 +507,9 @@ func CollectSources(root: string, inputs: []string, ext: string): (_gkret0: []st
 					return null
 				}
 				if (strings.HasSuffix(entry.Name(), ext)) {
+					if (!entry.Type().IsRegular()) {
+						return errors.New(`refusing non-regular source file ${quote(path)}`)
+					}
 					add(path)
 				}
 				return null
@@ -358,7 +535,11 @@ export FindMainDirs
 
 export NamesForTree
 
+export ExportedFieldNames
+
 export PrepareDependency
+
+export PrepareDependencyDirect
 
 export RelativeSourcePath
 

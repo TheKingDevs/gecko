@@ -7,6 +7,8 @@
  * lockfile locations stay internal to Gecko. */
 package project
 
+import sha256 from "crypto/sha256"
+import hex from "encoding/hex"
 import json from "encoding/json"
 import errors from "errors"
 import fmt from "fmt"
@@ -137,11 +139,15 @@ func NormalizeDependencyVersion(version: string): string {
 
 /** DependencyKey - dependency key. */
 func DependencyKey(name: string): string {
+	/* The readable prefix alone is lossy ("a/b" and "a_b" collide, and ".."
+	 * would escape the dependency directory), so suffix a hash of the full
+	 * name: keys stay unique and can never be "." or "..". */
 	var key: string = strings.NewReplacer("/", "_", "\\", "_", ":", "_", "@", "_", " ", "_").Replace(name)
-	if (key == "") {
+	if (key == "" || key == "." || key == "..") {
 		key = "dep"
 	}
-	return key
+	var sum: [32]byte = sha256.Sum256([]byte(name))
+	return key + "-" + hex.EncodeToString(sum[:4])
 }
 
 /** LockPathFor - lock path for. */
@@ -157,6 +163,11 @@ func FindConfig(start: string): (_gkret0: string, _gkret1: *Config, _gkret2: err
 	}
 	for () {
 		var path: string = filepath.Join(dir, "gecko.json")
+		var info: os.FileInfo
+		info, err = os.Stat(path)
+		if (err == null && info.Size() > 1048576) {
+			return "", null, fmt.Errorf("invalid %s: manifest is too large", path)
+		}
 		var data: []byte
 		data, err = os.ReadFile(path)
 		if (err == null) {
@@ -171,6 +182,9 @@ func FindConfig(start: string): (_gkret0: string, _gkret1: *Config, _gkret2: err
 				return "", null, err
 			}
 			if (err = NormalizeAlias(&cfg, path); err != null) {
+				return "", null, err
+			}
+			if (err = NormalizeManifestPaths(&cfg, path); err != null) {
 				return "", null, err
 			}
 			return path, &cfg, null
@@ -267,16 +281,77 @@ func NormalizeAlias(cfg: *Config, path: string): error {
 	return null
 }
 
+/* NormalizeManifestPaths confines the manifest-controlled main entry and
+ * outDir to the project directory. Without this, a cloned repository could
+ * compile a source outside the project or make a plain `gecko build`
+ * overwrite an arbitrary file (outDir: "/home/user/.local/bin"). An explicit
+ * -o flag remains the operator's choice and is not restricted here. */
+
+func NormalizeManifestPaths(cfg: *Config, path: string): error {
+	var base: string = filepath.Dir(path)
+	var fields: []string = []string{cfg.Main, cfg.OutDir}
+	var labels: []string = []string{"main", "outDir"}
+	var i: int
+	var value: string
+	for (i, value = range fields) {
+		value = strings.TrimSpace(value)
+		if (value == "") {
+			continue
+		}
+		if (filepath.IsAbs(value) || strings.HasPrefix(value, "/") || strings.HasPrefix(value, "\\") || strings.Contains(value, ":")) {
+			return fmt.Errorf("invalid %s %q in %s: use a relative path inside the project", labels[i], value, path)
+		}
+		var cleaned: string = filepath.Clean(filepath.FromSlash(strings.ReplaceAll(value, "\\", "/")))
+		var rel: string
+		var err: error
+		rel, err = filepath.Rel(base, filepath.Join(base, cleaned))
+		if (err != null || PathEscapes(rel)) {
+			return fmt.Errorf("invalid %s %q in %s: path escapes the project", labels[i], value, path)
+		}
+		if (i == 0) {
+			cfg.Main = filepath.ToSlash(cleaned)
+		} else {
+			cfg.OutDir = filepath.ToSlash(cleaned)
+		}
+	}
+	return null
+}
+
+/* ValidateModulePath rejects module paths and dependency names that could
+ * inject directives into a generated go.mod (newlines, spaces, ".."). */
+
+func ValidateModulePath(value: string): bool {
+	if (value == "" || len(value) > 512) {
+		return false
+	}
+	var segment: string
+	for (_, segment = range strings.Split(value, "/")) {
+		if (segment == "" || segment == "." || segment == "..") {
+			return false
+		}
+		var i: int = 0
+		for (i = 0; i < len(segment); i = i + 1) {
+			var c: byte = segment[i]
+			var ok: bool = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c == '~' || c == '!'
+			if (!ok) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 /** DefaultBuildOutput - default build output. */
 func DefaultBuildOutput(cwd: string, configPath: string, cfg: *Config): string {
 	var name: string = Sanitize(cfg.Name)
+	if (name == "") {
+		name = "gecko-app"
+	}
 	if (cfg.OutDir == "") {
 		return filepath.Join(cwd, "bin", name)
 	}
-	var outDir: string = cfg.OutDir
-	if (!filepath.IsAbs(outDir)) {
-		outDir = filepath.Join(filepath.Dir(configPath), outDir)
-	}
+	/* outDir is validated project-relative by NormalizeManifestPaths. */
+	var outDir: string = filepath.Join(filepath.Dir(configPath), filepath.FromSlash(cfg.OutDir))
 	return filepath.Join(outDir, name)
 }
 
@@ -369,3 +444,5 @@ export SourceExtension
 export SourceRoot
 
 export SourceRootAbs
+export NormalizeManifestPaths
+export ValidateModulePath
