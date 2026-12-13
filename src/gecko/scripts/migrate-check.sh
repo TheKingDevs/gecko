@@ -2222,6 +2222,61 @@ true bad.go:1:9: expected '\''IDENT'\'', found '\''{'\'' (and 1 more errors)
 1 32'
 }
 
+check_constant() {
+	local project="$work/constant"
+	mkdir -p "$project/lib"
+	cp "$root/src/gecko/constant/value.gk" "$root/src/gecko/constant/kind_string.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import constant from "example.com/constant"
+import token from "go/token"
+
+func main() {
+	var x = constant.MakeInt64(40)
+	var y = constant.BinaryOp(x, token.ADD, constant.MakeInt64(2))
+	var v, exact = constant.Int64Val(y)
+	println(y.Kind(), v, exact, constant.Compare(y, token.GTR, x))
+	var f = constant.MakeFromLiteral("1.5", token.FLOAT, 0)
+	println(f.Kind(), f.ExactString(), constant.Sign(f))
+	var s = constant.BinaryOp(constant.MakeString("ge"), token.ADD, constant.MakeString("cko"))
+	println(constant.StringVal(s), constant.StringLen(s), constant.Unknown.String())
+}
+EOF
+	check_project constant 'Int 42 true true
+Float 3/2 1
+gecko 5 Unknown'
+}
+
+check_constraint() {
+	local project="$work/constraint"
+	mkdir -p "$project/lib"
+	cp "$root/src/gecko/build/constraint/expr.gk" "$root/src/gecko/build/constraint/vers.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import constraint from "example.com/constraint"
+
+func main() {
+	var expr, err = constraint.Parse("//go:build linux && (amd64 || arm64) && !cgo")
+	println(err == null, expr.String())
+	println(expr.Eval(func(tag: string): boolean { return tag == "linux" || tag == "amd64" }))
+	println(expr.Eval(func(tag: string): boolean { return tag == "linux" }))
+	var lines, err2 = constraint.PlusBuildLines(expr)
+	println(err2 == null, lines)
+	println(constraint.IsGoBuild("//go:build linux"), constraint.GoVersion(expr))
+	var bad, err3 = constraint.Parse("//go:build linux &&")
+	println(bad == null, err3 != null)
+}
+EOF
+	check_project constraint 'true linux && (amd64 || arm64) && !cgo
+true
+false
+true [// +build linux // +build amd64 arm64 // +build !cgo]
+true 
+true true'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -2280,7 +2335,9 @@ xml) check_xml ;;
 ast) check_ast ;;
 scanner) check_scanner ;;
 parser) check_parser ;;
+constant) check_constant ;;
+constraint) check_constraint ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|all]" >&2; exit 2 ;;
 esac
