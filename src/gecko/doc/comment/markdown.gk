@@ -4,30 +4,57 @@
 
 package comment
 
-import (
-	"bytes"
-	"fmt"
-	"strings"
-)
+import bytes from "bytes"
+import fmt from "fmt"
+import strings from "strings"
 
 // An mdPrinter holds the state needed for printing a Doc as Markdown.
-type mdPrinter struct {
-	*Printer
-	headingPrefix string
-	raw           bytes.Buffer
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported mdPrinter type, as before the migration. Embedding
+// has no native Gecko spelling, so the embedded *Printer is an
+// explicit Printer field and the promoted headingLevel, headingID
+// and docLinkURL methods are forwarded explicitly below.
+
+interface MdPrinter {
+	Printer: *Printer
+	headingPrefix: string
+	raw: bytes.Buffer
+}
+
+// headingLevel forwards to Printer, as the embedded *Printer
+// method did before the migration.
+
+func (p: *MdPrinter) headingLevel(): int {
+	return p.Printer.headingLevel()
+}
+
+// headingID forwards to Printer, as the embedded *Printer
+// method did before the migration.
+
+func (p: *MdPrinter) headingID(h: *Heading): string {
+	return p.Printer.headingID(h)
+}
+
+// docLinkURL forwards to Printer, as the embedded *Printer
+// method did before the migration.
+
+func (p: *MdPrinter) docLinkURL(link: *DocLink): string {
+	return p.Printer.docLinkURL(link)
 }
 
 // Markdown returns a Markdown formatting of the Doc.
 // See the [Printer] documentation for ways to customize the Markdown output.
-func (p *Printer) Markdown(d *Doc) []byte {
-	mp := &mdPrinter{
-		Printer:       p,
+
+func (p: *Printer) Markdown(d: *Doc): []byte {
+	var mp = &MdPrinter{
+		Printer: p,
 		headingPrefix: strings.Repeat("#", p.headingLevel()) + " ",
 	}
-
-	var out bytes.Buffer
-	for i, x := range d.Content {
-		if i > 0 {
+	var out: bytes.Buffer
+	var i: int
+	var x: Block
+	for (i, x = range d.Content) {
+		if (i > 0) {
 			out.WriteByte('\n')
 		}
 		mp.block(&out, x)
@@ -35,86 +62,119 @@ func (p *Printer) Markdown(d *Doc) []byte {
 	return out.Bytes()
 }
 
-// block prints the block x to out.
-func (p *mdPrinter) block(out *bytes.Buffer, x Block) {
-	switch x := x.(type) {
-	default:
-		fmt.Fprintf(out, "?%T", x)
+export Markdown
 
-	case *Paragraph:
+// block prints the block x to out.
+
+func (p: *MdPrinter) block(out: *bytes.Buffer, x: Block) {
+	// Migration note: the original type switch is spelled out
+	// as type assertions in the same order.
+	var xParagraph, isParagraph = x.(*Paragraph)
+	var xHeading, isHeading = x.(*Heading)
+	var xCode, isCode = x.(*Code)
+	var xList, isList = x.(*List)
+	if (isParagraph) {
+		var x = xParagraph
 		p.text(out, x.Text)
 		out.WriteString("\n")
-
-	case *Heading:
+	} else if (isHeading) {
+		var x = xHeading
 		out.WriteString(p.headingPrefix)
 		p.text(out, x.Text)
-		if id := p.headingID(x); id != "" {
+		var id = p.headingID(x)
+		if (id != "") {
 			out.WriteString(" {#")
 			out.WriteString(id)
 			out.WriteString("}")
 		}
 		out.WriteString("\n")
-
-	case *Code:
-		md := x.Text
-		for md != "" {
-			var line string
+	} else if (isCode) {
+		var x = xCode
+		var md = x.Text
+		for (md != "") {
+			var line: string
 			line, md, _ = strings.Cut(md, "\n")
-			if line != "" {
+			if (line != "") {
 				out.WriteString("\t")
 				out.WriteString(line)
 			}
 			out.WriteString("\n")
 		}
-
-	case *List:
-		loose := x.BlankBetween()
-		for i, item := range x.Items {
-			if i > 0 && loose {
+	} else if (isList) {
+		var x = xList
+		// Markdown numbers ordered lists consecutively and limits markers to
+		// nine digits. Use literal labels when that would change the numbering.
+		// Migration note: this literal-label handling is ported from the
+		// reference tip, which the previous spelling had not picked up.
+		var literal = false
+		var i: int
+		var item: *ListItem
+		for (i, item = range x.Items) {
+			var n = item.Number
+			if (n != "" && (len(n) > 9 || len(n) > 1 && n[0] == '0' || i > 0 && n != inc(x.Items[i-1].Number))) {
+				literal = true
+				break
+			}
+		}
+		var loose = x.BlankBetween()
+		for (i, item = range x.Items) {
+			if (i > 0 && loose) {
 				out.WriteString("\n")
 			}
-			if n := item.Number; n != "" {
+			var n = item.Number
+			if (n != "" && !literal) {
 				out.WriteString(" ")
 				out.WriteString(n)
 				out.WriteString(". ")
 			} else {
 				out.WriteString("  - ") // SP SP - SP
+				if (literal) {
+					out.WriteString(item.Number)
+					out.WriteString("\\. ")
+				}
 			}
-			for i, blk := range item.Content {
+			var i: int
+			var blk: Block
+			for (i, blk = range item.Content) {
 				const fourSpace = "    "
-				if i > 0 {
+				if (i > 0) {
 					out.WriteString("\n" + fourSpace)
 				}
 				p.text(out, blk.(*Paragraph).Text)
 				out.WriteString("\n")
 			}
 		}
+	} else {
+		fmt.Fprintf(out, "?%T", x)
 	}
 }
 
 // text prints the text sequence x to out.
-func (p *mdPrinter) text(out *bytes.Buffer, x []Text) {
+
+func (p: *MdPrinter) text(out: *bytes.Buffer, x: []Text) {
 	p.raw.Reset()
 	p.rawText(&p.raw, x)
-	line := bytes.TrimSpace(p.raw.Bytes())
-	if len(line) == 0 {
+	var line = bytes.TrimSpace(p.raw.Bytes())
+	if (len(line) == 0) {
 		return
 	}
-	switch line[0] {
-	case '+', '-', '*', '#':
+	switch (line[0]) {
+	case '+', '-', '*', '#': {
 		// Escape what would be the start of an unordered list or heading.
 		out.WriteByte('\\')
-	case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
-		i := 1
-		for i < len(line) && '0' <= line[i] && line[i] <= '9' {
+	}
+	case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9': {
+		var i = 1
+		for (i < len(line) && '0' <= line[i] && line[i] <= '9') {
 			i++
 		}
-		if i < len(line) && (line[i] == '.' || line[i] == ')') {
+		if (i < len(line) && (line[i] == '.' || line[i] == ')')) {
 			// Escape what would be the start of an ordered list.
 			out.Write(line[:i])
 			out.WriteByte('\\')
 			line = line[i:]
 		}
+	}
 	}
 	out.Write(line)
 }
@@ -122,28 +182,39 @@ func (p *mdPrinter) text(out *bytes.Buffer, x []Text) {
 // rawText prints the text sequence x to out,
 // without worrying about escaping characters
 // that have special meaning at the start of a Markdown line.
-func (p *mdPrinter) rawText(out *bytes.Buffer, x []Text) {
-	for _, t := range x {
-		switch t := t.(type) {
-		case Plain:
+
+func (p: *MdPrinter) rawText(out: *bytes.Buffer, x: []Text) {
+	var t: Text
+	for (_, t = range x) {
+		// Migration note: the original type switch is spelled out
+		// as type assertions in the same order.
+		var tPlain, isPlain = t.(Plain)
+		var tItalic, isItalic = t.(Italic)
+		var tLink, isLink = t.(*Link)
+		var tDocLink, isDocLink = t.(*DocLink)
+		if (isPlain) {
+			var t = tPlain
 			p.escape(out, string(t))
-		case Italic:
+		} else if (isItalic) {
+			var t = tItalic
 			out.WriteString("*")
 			p.escape(out, string(t))
 			out.WriteString("*")
-		case *Link:
+		} else if (isLink) {
+			var t = tLink
 			out.WriteString("[")
 			p.rawText(out, t.Text)
 			out.WriteString("](")
 			out.WriteString(t.URL)
 			out.WriteString(")")
-		case *DocLink:
-			url := p.docLinkURL(t)
-			if url != "" {
+		} else if (isDocLink) {
+			var t = tDocLink
+			var url = p.docLinkURL(t)
+			if (url != "") {
 				out.WriteString("[")
 			}
 			p.rawText(out, t.Text)
-			if url != "" {
+			if (url != "") {
 				out.WriteString("](")
 				url = strings.ReplaceAll(url, "(", "%28")
 				url = strings.ReplaceAll(url, ")", "%29")
@@ -157,11 +228,13 @@ func (p *mdPrinter) rawText(out *bytes.Buffer, x []Text) {
 // escape prints s to out as plain text,
 // escaping special characters to avoid being misinterpreted
 // as Markdown markup sequences.
-func (p *mdPrinter) escape(out *bytes.Buffer, s string) {
-	start := 0
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\n':
+
+func (p: *MdPrinter) escape(out: *bytes.Buffer, s: string) {
+	var start = 0
+	var i: int
+	for (i = 0; i < len(s); i++) {
+		switch (s[i]) {
+		case '\n': {
 			// Turn all \n into spaces, for a few reasons:
 			//   - Avoid introducing paragraph breaks accidentally.
 			//   - Avoid the need to reindent after the newline.
@@ -171,7 +244,8 @@ func (p *mdPrinter) escape(out *bytes.Buffer, s string) {
 			out.WriteByte(' ')
 			start = i + 1
 			continue
-		case '`', '_', '*', '[', '<', '\\':
+		}
+		case '`', '_', '*', '[', '<', '\\': {
 			// Not all of these need to be escaped all the time,
 			// but is valid and easy to do so.
 			// We assume the Markdown is being passed to a
@@ -182,6 +256,7 @@ func (p *mdPrinter) escape(out *bytes.Buffer, s string) {
 			out.WriteByte('\\')
 			out.WriteByte(s[i])
 			start = i + 1
+		}
 		}
 	}
 	out.WriteString(s[start:])
