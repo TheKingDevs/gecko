@@ -2716,6 +2716,62 @@ checksum me true gzip: invalid checksum
 true true gzip: invalid header'
 }
 
+check_flate() {
+	# compress/flate only imports embedded std packages, so the
+	# isolated project builds it for real.
+	local project="$work/flate"
+	mkdir -p "$project/lib"
+	cp "$root"/src/compress/flate/{deflate,deflatefast,dict_decoder,huffman_bit_writer,huffman_code,inflate,level1,level2,level3,level4,level5,level6,load_store,regmask_amd64,regmask_other,token}.gk "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import bytes from "bytes"
+import flate from "example.com/flate"
+import crc32 from "hash/crc32"
+import io from "io"
+import strings from "strings"
+
+func main() {
+	println(flate.NoCompression, flate.BestSpeed, flate.BestCompression, flate.DefaultCompression, flate.HuffmanOnly)
+	var data = []byte(strings.Repeat("ola gecko, compressao deflate! abcabcabc 0123456789 ", 400))
+	var levels = []int{flate.NoCompression, flate.HuffmanOnly, flate.BestSpeed, 6, flate.BestCompression, flate.DefaultCompression}
+	var level: int
+	for (_, level = range levels) {
+		var buf: bytes.Buffer
+		var w, err = flate.NewWriter(&buf, level)
+		w.Write(data)
+		w.Flush()
+		w.Close()
+		var r = flate.NewReader(bytes.NewReader(buf.Bytes()))
+		var out, err2 = io.ReadAll(r)
+		println(level, buf.Len(), crc32.ChecksumIEEE(buf.Bytes()), bytes.Equal(out, data), err == null, err2 == null)
+		r.Close()
+	}
+	var dict = []byte("ola gecko, compressao ")
+	var dbuf: bytes.Buffer
+	var dw, _ = flate.NewWriterDict(&dbuf, flate.DefaultCompression, dict)
+	dw.Write(data)
+	dw.Close()
+	var dr = flate.NewReaderDict(bytes.NewReader(dbuf.Bytes()), dict)
+	var dout, _ = io.ReadAll(dr)
+	println("dict", dbuf.Len(), crc32.ChecksumIEEE(dbuf.Bytes()), bytes.Equal(dout, data))
+	var badW, errBad = flate.NewWriter(&dbuf, 99)
+	println(badW == null, errBad.Error())
+	println(flate.CorruptInputError(42).Error(), flate.InternalError("boom").Error())
+}
+EOF
+	check_project flate '0 1 9 -1 -2
+0 20812 60887378 true true true
+-2 11632 4262243831 true true true
+1 134 1091229278 true true true
+6 133 1561501166 true true true
+9 133 1561501166 true true true
+-1 133 1561501166 true true true
+dict 112 2235939390 true
+true flate: invalid compression level 99: want value in range [-2, 9]
+flate: corrupt input before offset 42 flate: internal error: boom'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -2803,7 +2859,8 @@ rpc) check_rpc ;;
 asn1) check_asn1 ;;
 pem) check_pem ;;
 gzip) check_gzip ;;
+flate) check_flate ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|all]" >&2; exit 2 ;;
 esac
