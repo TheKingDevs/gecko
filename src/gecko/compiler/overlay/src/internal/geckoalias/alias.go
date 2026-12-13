@@ -39,6 +39,17 @@ func Resolve(filename, lit string) string {
 	if !strings.HasSuffix(filename, ".gk") {
 		return lit
 	}
+	// Manifest aliases belong to the user project. Standard library
+	// sources (migrated .gk packages inside the toolchain root) must
+	// resolve imports as written, or a project alias named e.g.
+	// "strings" would rewrite bufio's own strings import into a cycle.
+	if goroot := os.Getenv("GOROOT"); goroot != "" &&
+		strings.HasPrefix(filename, filepath.Join(goroot, "src")+string(filepath.Separator)) {
+		return lit
+	}
+	if strings.Contains(filename, filepath.Join("libexec", "gecko", "goroot", "src")+string(filepath.Separator)) {
+		return lit
+	}
 	raw, quoted := lit, false
 	if unquoted, err := strconv.Unquote(lit); err == nil {
 		raw, quoted = unquoted, true
