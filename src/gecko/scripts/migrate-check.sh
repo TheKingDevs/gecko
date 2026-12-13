@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|list|all]
+# migrate-check.sh [cmp|errors|utf16|list|ring|adler32|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -212,11 +212,89 @@ true 0 true
 x true true'
 }
 
+check_ring() {
+	local project="$work/ring"
+	mkdir -p "$project/lib"
+	cp "$root/src/container/ring/ring.gk" "$project/lib/ring.gk"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import ring from "example.com/ring"
+
+func dump(r: *ring.Ring) {
+	r.Do(func(v: any) {
+		print(v, " ")
+	})
+	println("| len", r.Len())
+}
+
+func main() {
+	println(ring.New(0) == null, ring.New(-3) == null)
+	var r = ring.New(5)
+	println(r.Len(), r.Value == null)
+	var i = 0
+	var p = r
+	for (i = 0; i < 5; i++) {
+		p.Value = i
+		p = p.Next()
+	}
+	dump(r)
+	println(r.Next().Value, r.Prev().Value, r.Move(2).Value, r.Move(-1).Value, r.Move(7).Value, r.Move(0) == r)
+	var s = ring.New(2)
+	s.Value = 10
+	s.Next().Value = 11
+	var back = r.Link(s)
+	println(back.Value)
+	dump(r)
+	var removed = r.Unlink(2)
+	dump(r)
+	dump(removed)
+	println(r.Unlink(0) == null, r.Unlink(-1) == null)
+	var z: ring.Ring
+	println(z.Len(), z.Next() == &z, z.Prev() == &z, z.Move(3) == &z)
+	var one = ring.New(1)
+	one.Value = "x"
+	dump(one)
+	println(one.Next() == one, one.Prev() == one)
+	var empty: *ring.Ring
+	println(empty.Len())
+	empty.Do(func(v: any) {
+		println("never", v)
+	})
+	println("done")
+}
+EOF
+	check_project ring 'true true
+5 true
+0 1 2 3 4 | len 5
+1 4 2 4 2 true
+1
+0 10 11 1 2 3 4 | len 7
+0 1 2 3 4 | len 5
+10 11 | len 2
+true true
+1 true true true
+x | len 1
+true true
+0
+done'
+}
+
+check_adler32() {
+	# adler32.gk imports internal/byteorder, which only resolves inside
+	# the std tree, so the isolated project cannot build it; the package
+	# is reported as skipped here and must be proven by swapping the
+	# files into a copy of the distribution goroot (see migration notes).
+	echo "migrate-check: adler32 skipped-isolated (imports internal/byteorder)"
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
 list) check_list ;;
+ring) check_ring ;;
+adler32) check_adler32 ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_list ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|list|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_list; check_ring; check_adler32 ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|list|ring|adler32|all]" >&2; exit 2 ;;
 esac
