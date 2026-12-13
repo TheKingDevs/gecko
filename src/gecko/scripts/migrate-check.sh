@@ -2360,6 +2360,85 @@ check_http() {
 	echo "migrate-check: http skipped-isolated (imports internal/godebug, net/http/internal/*)"
 }
 
+check_textproto() {
+	local project="$work/textproto"
+	mkdir -p "$project/lib"
+	cp "$root/src/net/textproto/header.gk" "$root/src/net/textproto/pipeline.gk" "$root/src/net/textproto/reader.gk" "$root/src/net/textproto/textproto.gk" "$root/src/net/textproto/writer.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import bufio from "bufio"
+import fmt from "fmt"
+import net from "net"
+import strings from "strings"
+import textproto from "example.com/textproto"
+
+func main() {
+	println(textproto.CanonicalMIMEHeaderKey("content-type"), textproto.TrimString("  ola  "))
+	var h: textproto.MIMEHeader = make(textproto.MIMEHeader)
+	h.Set("x-teste", "1")
+	h.Add("x-teste", "2")
+	println(h.Get("X-Teste"), h.Values("x-teste"))
+	var c1, c2 = net.Pipe()
+	go func() {
+		var tc = textproto.NewConn(c2)
+		var id = tc.Next()
+		tc.StartRequest(id)
+		tc.PrintfLine("PING")
+		tc.EndRequest(id)
+		tc.StartResponse(id)
+		var line, err = tc.ReadLine()
+		tc.EndResponse(id)
+		println("server leu", line, err == null)
+		tc.PrintfLine("250 ok")
+		tc.Close()
+	}()
+	var tc = textproto.NewConn(c1)
+	var line, err = tc.ReadLine()
+	println("client leu", line, err == null)
+	tc.PrintfLine("PONG")
+	var code, msg, err2 = tc.ReadResponse(250)
+	println(code, msg, err2 == null)
+	tc.Close()
+	var r = textproto.NewReader(bufio.NewReader(strings.NewReader("linha1\r\n..ponto\r\n.\r\n")))
+	var data, err3 = r.ReadDotBytes()
+	println(string(data), err3 == null)
+	var sb: strings.Builder
+	var w = textproto.NewWriter(bufio.NewWriter(&sb))
+	var dw = w.DotWriter()
+	dw.Write([]byte("a\n.b\n"))
+	dw.Close()
+	println(fmt.Sprintf("%q", sb.String()))
+	var pe: error = &textproto.Error{Code: 550, Msg: "nope"}
+	println(pe.Error())
+}
+EOF
+	check_project textproto 'Content-Type ola
+1 [1 2]
+client leu PING true
+server leu PONG true
+250 ok true
+linha1
+.ponto
+ true
+"a\r\n..b\r\n.\r\n"
+550 "nope"'
+}
+
+check_smtp() {
+	# net/smtp is proven against the distribution instead: its
+	# client drives a live server through net/textproto, which the
+	# isolated project would take from the stock tree.
+	echo "migrate-check: smtp skipped-isolated (proven against distribution)"
+}
+
+check_rpc() {
+	# net/rpc + jsonrpc are proven against the distribution
+	# instead: jsonrpc imports net/rpc, which the isolated project
+	# would take from the stock tree.
+	echo "migrate-check: rpc skipped-isolated (proven against distribution)"
+}
+
 check_net() {
 	# net imports internal/poll, internal/nettrace and other
 	# internal packages, which cannot be copied into an isolated
@@ -2537,7 +2616,10 @@ pkix) check_pkix ;;
 tls) check_tls ;;
 http) check_http ;;
 net) check_net ;;
+textproto) check_textproto ;;
+smtp) check_smtp ;;
+rpc) check_rpc ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|all]" >&2; exit 2 ;;
 esac
