@@ -3194,6 +3194,88 @@ check_expvar() {
 	echo "migrate-check: expvar skipped-isolated (imports internal/godebug)"
 }
 
+check_suffixarray() {
+	local project="$work/suffixarray"
+	mkdir -p "$project/lib"
+	cp "$root/src/index/suffixarray/suffixarray.gk" "$root/src/index/suffixarray/sais.gk" "$root/src/index/suffixarray/sais2.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import suffixarray from "example.com/suffixarray"
+import bytes from "bytes"
+import regexp from "regexp"
+import strings from "strings"
+
+func main() {
+	var idx = suffixarray.New([]byte("banana bandana banana"))
+	println(idx.Lookup([]byte("banana"), -1), idx.Lookup([]byte("ana"), 2), idx.Lookup([]byte("xyz"), -1))
+	println(bytes.Equal(idx.Bytes(), []byte("banana bandana banana")))
+	println(idx.FindAllIndex(regexp.MustCompile("ban+ana"), -1))
+	var buf: bytes.Buffer
+	println(idx.Write(&buf))
+	var idx2 = suffixarray.New(null)
+	println(idx2.Read(&buf), idx2.Lookup([]byte("dana"), -1))
+	var big = suffixarray.New([]byte(strings.Repeat("gecko ", 5000)))
+	println(len(big.Lookup([]byte("gecko"), -1)), big.Lookup([]byte("cko g"), 3))
+	println(suffixarray.New([]byte{}).Lookup([]byte("a"), -1))
+}
+EOF
+	check_project suffixarray '[15 0] [18 11] null
+true
+[[0 6] [15 21]]
+null
+null [10]
+5000 [29990 29984 29978]
+null'
+}
+
+check_mail() {
+	local project="$work/mail"
+	mkdir -p "$project/lib"
+	cp "$root/src/net/mail/message.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import mail from "example.com/mail"
+import io from "io"
+import strings from "strings"
+import time from "time"
+
+func main() {
+	var raw = "From: Alice <alice@example.com>\r\nTo: bob@example.com, \"Carol C\" <carol@example.org>\r\nDate: Sun, 13 Dec 2026 08:00:00 -0300\r\nMessage-ID: <abc123@example.com>\r\n\r\ncorpo\n"
+	var msg, err = mail.ReadMessage(strings.NewReader(raw))
+	println(err)
+	var from, ferr = msg.Header.AddressList("From")
+	println(ferr, from[0].Name, from[0].Address, from[0].String())
+	var to, terr = msg.Header.AddressList("To")
+	println(terr, len(to), to[0].Address, to[1].Name, to[1].Address)
+	var date, derr = msg.Header.Date()
+	println(derr, date.Format(time.RFC3339))
+	println(msg.Header.Get("Message-Id"), msg.Header.Get("X-Absent") == "")
+	var body, berr = io.ReadAll(msg.Body)
+	println(berr, strings.TrimSpace(string(body)))
+	var addr, aerr = mail.ParseAddress("\"Doe, John\" <john@sub.example.co.uk>")
+	println(aerr, addr.Name, addr.Address)
+	var list, lerr = mail.ParseAddressList("a@x.com, B <b@y.com>")
+	println(lerr, len(list), list[1].String())
+	var _, baderr = mail.ParseAddress("not an address@@")
+	println(baderr != null)
+	var enc = &mail.Address{Name: "José Üser", Address: "jose@example.com"}
+	println(enc.String())
+}
+EOF
+	check_project mail 'null
+null Alice alice@example.com "Alice" <alice@example.com>
+null 2 bob@example.com Carol C carol@example.org
+null 2026-12-13T08:00:00-03:00
+<abc123@example.com> true
+null corpo
+null Doe, John john@sub.example.co.uk
+null 2 "B" <b@y.com>
+true
+=?utf-8?q?Jos=C3=A9_=C3=9Cser?= <jose@example.com>'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -3297,7 +3379,9 @@ log) check_log ;;
 slog) check_slog ;;
 ascii85) check_ascii85 ;;
 expvar) check_expvar ;;
+suffixarray) check_suffixarray ;;
+mail) check_mail ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|all]" >&2; exit 2 ;;
 esac
