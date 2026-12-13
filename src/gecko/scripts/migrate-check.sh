@@ -3561,6 +3561,84 @@ check_randv2() {
 	echo "migrate-check: randv2 skipped-isolated (imports internal/byteorder, internal/chacha8rand)"
 }
 
+check_textscanner() {
+	local project="$work/textscanner"
+	mkdir -p "$project/lib"
+	cp "$root/src/text/scanner/scanner.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import scanner from "example.com/textscanner"
+import strings from "strings"
+
+func main() {
+	var s: scanner.Scanner
+	s.Init(strings.NewReader("x = 42 + 3.5 // nota\ny := 'a' + \"hi\"\n"))
+	s.Filename = "teste.gk"
+	var tok: rune
+	for (tok = s.Scan(); tok != scanner.EOF; tok = s.Scan()) {
+		println(s.Pos(), scanner.TokenString(tok), s.TokenText())
+	}
+	println(s.ErrorCount, s.Line, s.Position.Filename)
+	var p = scanner.Position{Filename: "a.gk", Offset: 5, Line: 2, Column: 3}
+	println(p.String(), p.IsValid())
+	var empty: scanner.Position
+	println(empty.String(), empty.IsValid())
+}
+EOF
+	check_project textscanner 'teste.gk:1:2 Ident x
+teste.gk:1:4 "=" =
+teste.gk:1:7 Int 42
+teste.gk:1:9 "+" +
+teste.gk:1:13 Float 3.5
+teste.gk:2:2 Ident y
+teste.gk:2:4 ":" :
+teste.gk:2:5 "=" =
+teste.gk:2:9 Char '\''a'\''
+teste.gk:2:11 "+" +
+teste.gk:2:16 String "hi"
+0 3 teste.gk
+a.gk:2:3 true
+<input> false'
+}
+
+check_tabwriter() {
+	local project="$work/tabwriter"
+	mkdir -p "$project/lib"
+	cp "$root/src/text/tabwriter/tabwriter.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import tabwriter from "example.com/tabwriter"
+import bytes from "bytes"
+import fmt from "fmt"
+import strings from "strings"
+
+func main() {
+	var buf: bytes.Buffer
+	var w = tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "nome\tidade\tcidade")
+	fmt.Fprintln(w, "gecko\t1\tsp")
+	fmt.Fprintln(w, "adelson\t35\tbrasil")
+	w.Flush()
+	print(strings.ReplaceAll(buf.String(), " ", "."))
+	var buf2: bytes.Buffer
+	var w2 = tabwriter.NewWriter(&buf2, 0, 8, 1, '\t', tabwriter.AlignRight|tabwriter.Debug)
+	fmt.Fprintln(w2, "a\tbb")
+	fmt.Fprintln(w2, "ccc\td")
+	w2.Flush()
+	print(strings.ReplaceAll(buf2.String(), "\t", "<TAB>"))
+	println(tabwriter.Escape, tabwriter.FilterHTML, tabwriter.StripEscape, tabwriter.DiscardEmptyColumns, tabwriter.TabIndent)
+}
+EOF
+	check_project tabwriter 'nome.....idade..cidade
+gecko....1......sp
+adelson..35.....brasil
+a<TAB>|bb
+ccc<TAB>|d
+255 1 2 8 16'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -3681,7 +3759,9 @@ jpeg) check_jpeg ;;
 gif) check_gif ;;
 mathrand) check_mathrand ;;
 randv2) check_randv2 ;;
+textscanner) check_textscanner ;;
+tabwriter) check_tabwriter ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2 ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|all]" >&2; exit 2 ;;
 esac
