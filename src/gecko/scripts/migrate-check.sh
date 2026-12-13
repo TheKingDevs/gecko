@@ -3363,6 +3363,78 @@ true true
 true'
 }
 
+check_color() {
+	local project="$work/color"
+	mkdir -p "$project/lib"
+	cp "$root/src/image/color/color.gk" "$root/src/image/color/ycbcr.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import color from "example.com/color"
+
+func main() {
+	var r, g, b, a = color.RGBA{R: 255, G: 128, B: 0, A: 255}.RGBA()
+	println(r, g, b, a)
+	var nr, ng, nb, na = color.NRGBA{R: 255, G: 0, B: 0, A: 128}.RGBA()
+	println(nr, ng, nb, na)
+	println(color.GrayModel.Convert(color.RGBA{R: 255, G: 0, B: 0, A: 255}))
+	println(color.CMYKModel.Convert(color.RGBA{R: 0, G: 255, B: 255, A: 255}))
+	var y, cb, cr = color.RGBToYCbCr(255, 0, 0)
+	println(y, cb, cr)
+	var rr, gg, bb = color.YCbCrToRGB(y, cb, cr)
+	println(rr, gg, bb)
+	var c, m, yy, k = color.RGBToCMYK(0, 255, 255)
+	println(c, m, yy, k)
+	println(color.RGBAModel.Convert(color.Gray{Y: 128}))
+	var br, bg, bb2, ba = color.Black.RGBA()
+	println(br, bg, bb2, ba)
+	var p = color.Palette{color.Black, color.White}
+	println(p.Index(color.RGBA{R: 200, G: 200, B: 200, A: 255}), p.Convert(color.RGBA{R: 10, G: 10, B: 10, A: 255}))
+	println(color.NYCbCrA{YCbCr: color.YCbCr{Y: 10, Cb: 20, Cr: 30}, A: 40}.YCbCr.Y)
+}
+EOF
+	check_project color '65535 32896 0 65535
+32896 0 0 32896
+{76}
+{255 0 0 0}
+76 85 255
+254 0 0
+255 0 0 0
+{128 128 128 255}
+0 0 0 65535
+1 {0}
+10'
+}
+
+check_palette() {
+	local project="$work/palette"
+	mkdir -p "$project/lib"
+	cp "$root/src/image/color/palette/palette.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import color from "image/color"
+import palette from "example.com/palette"
+
+func main() {
+	println(len(palette.Plan9), len(palette.WebSafe))
+	var p0r, p0g, p0b, p0a = palette.Plan9[0].RGBA()
+	println(p0r, p0g, p0b, p0a)
+	var wsr, wsg, wsb, wsa = palette.WebSafe[215].RGBA()
+	println(wsr, wsg, wsb, wsa)
+	println(color.Palette(palette.WebSafe).Index(color.RGBA{R: 255, G: 0, B: 0, A: 255}))
+	println(color.Palette(palette.Plan9).Convert(color.RGBA{R: 204, G: 0, B: 0, A: 255}))
+	println(color.Palette(palette.Plan9).Index(color.RGBA{R: 204, G: 0, B: 0, A: 255}))
+}
+EOF
+	check_project palette '256 216
+0 0 0 65535
+65535 65535 65535 65535
+180
+{204 0 0 255}
+205'
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -3474,7 +3546,9 @@ httppprof) check_httppprof ;;
 syslog) check_syslog ;;
 cgi) check_cgi ;;
 fcgi) check_fcgi ;;
+color) check_color ;;
+palette) check_palette ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|all]" >&2; exit 2 ;;
 esac
