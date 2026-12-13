@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Build the self-contained Gecko distribution in dist/gecko.
+#
+# This is an internal bootstrap/packaging step: it may use the Go toolchain
+# and Python available to the release builder. The produced distribution is
+# what end users install, and it needs neither: bin/gecko drives the bundled
+# compiler driver in libexec/gecko, which compiles .gk sources directly to
+# native executables and resolves Go module dependencies (.go packages)
+# through the standard module proxy/cache.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+dist="${GECKO_DIST_DIR:-$root/dist/gecko}"
+libexec="$dist/libexec/gecko"
+goroot="$libexec/goroot"
+
+command -v go >/dev/null || { echo "gecko: internal bootstrap Go toolchain not found on PATH" >&2; exit 1; }
+command -v python3 >/dev/null || { echo "gecko: python3 is required to apply compiler patches during packaging" >&2; exit 1; }
+
+base_goroot="$(go env GOROOT)"
+host_os="$(go env GOHOSTOS)"
+host_arch="$(go env GOHOSTARCH)"
+host_triplet="${host_os}_${host_arch}"
+
+rm -rf "$dist"
+mkdir -p "$dist/bin" "$libexec" "$dist/.tmp"
+# Packaging copies a whole toolchain root; keep build temporaries beside the
+# distribution instead of assuming a large shared /tmp.
+export TMPDIR="$dist/.tmp"
+
+# CLI and package manager, written in Gecko (.gk) under cmd/.
+GK_OUTPUT_DIR="$dist/bin" bash "$root/src/gecko/scripts/build-gecko.sh"
+
+# Bundled compiler root: stdlib/runtime sources plus pkg/tool. This is the
+# Gecko toolchain's own root; it is not a Go installation for the user and
+# no `go` binary is shipped.
+cp -a "$base_goroot" "$goroot"
+chmod -R u+w "$goroot"
+# Prune before building so packaging never needs a second full tree.
+rm -rf "$goroot/doc" "$goroot/misc" "$goroot/test" "$goroot/api"
+python3 "$root/src/gecko/compiler/patches/apply.py" "$goroot" >/dev/null
+
+# Rebuild the patched compiler frontend and module driver for the host.
+(
+	cd "$goroot/src/cmd/compile"
+	env GOROOT="$goroot" GO111MODULE=off GOOS="$host_os" GOARCH="$host_arch" \
+		GOFLAGS= GOWORK= GOTOOLCHAIN=local GOENV=off \
+		go build -trimpath -o "$libexec/compile" .
+)
+(
+	cd "$goroot/src/cmd/go"
+	env GOROOT="$goroot" GO111MODULE=off GOOS="$host_os" GOARCH="$host_arch" \
+		GOFLAGS= GOWORK= GOTOOLCHAIN=local GOENV=off \
+		go build -trimpath -o "$goroot/bin/driver" .
+)
+mkdir -p "$goroot/pkg/tool/$host_triplet"
+cp "$libexec/compile" "$goroot/pkg/tool/$host_triplet/compile"
+chmod +x "$goroot/pkg/tool/$host_triplet/compile" "$goroot/bin/driver"
+rm -f "$libexec/compile"
+
+# Prune everything a user build does not need. In particular, do not ship a
+# `go`/`gofmt` binary: Gecko is the only user-facing toolchain.
+# The driver lives in goroot/bin so it derives its root from its own
+# position and the distribution stays relocatable; remove only the stock
+# user-facing Go binaries beside it.
+rm -f "$goroot/bin/go" "$goroot/bin/gofmt"
+rm -rf "$goroot/src/cmd" "$dist/.tmp"
+find "$goroot/src" -name '*_test.go' -delete
+find "$goroot/src" -type d -name testdata -prune -exec rm -rf {} +
+
+# Keep only the tools the driver invokes for builds.
+tool_dir="$goroot/pkg/tool/$host_triplet"
+for tool in "$tool_dir"/*; do
+	case "$(basename "$tool")" in
+		compile|link|asm|cgo|cover|buildid|pack) ;;
+		*) rm -rf "$tool" ;;
+	esac
+done
+
+cat > "$dist/README.md" <<'EOF'
+# Gecko distribution
+
+Install by unpacking this directory anywhere and putting `bin/` on PATH.
+No Go installation is required: `gecko build` compiles `.gk` sources
+directly to a native executable with the bundled Gecko toolchain in
+`libexec/gecko`, and Go module dependencies are resolved by `gpm` and the
+bundled module driver.
+EOF
+
+echo "gecko: distribution built in $dist"
+du -sh "$dist"

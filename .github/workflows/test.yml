@@ -1,0 +1,55 @@
+name: Test
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Build Gecko tools
+        run: make build
+
+      - name: Security regression checks
+        run: make security-check
+
+      - name: Example suite
+        run: bash src/gecko/examples/check.sh
+
+      - name: Direct compiler fixtures
+        run: GK_FUZZ_CASES=0 make check-direct
+
+      - name: Self-contained distribution (no Go on PATH)
+        run: |
+          make dist
+          tmpdir="$(mktemp -d)"
+          mkdir -p "$tmpdir/home"
+          cat > "$tmpdir/gecko.json" <<'JSON'
+          {"name":"hello","version":"1.0.0","description":"","main":"main.gk","scripts":{}}
+          JSON
+          printf 'package main\n\nfunc main() {\n\tprintln("dist-ok")\n}\n' > "$tmpdir/main.gk"
+          cd "$tmpdir"
+          env -i HOME="$tmpdir/home" PATH=/usr/bin:/bin "$GITHUB_WORKSPACE/dist/gecko/bin/gecko" run | grep -q dist-ok
+          env -i HOME="$tmpdir/home" PATH=/usr/bin:/bin "$GITHUB_WORKSPACE/dist/gecko/bin/gecko" build
+          ./bin/hello | grep -q dist-ok
