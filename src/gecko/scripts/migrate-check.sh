@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|all]
+# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|all]
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -1719,6 +1719,64 @@ check_filepath() {
 	echo "migrate-check: filepath skipped-isolated (imports internal/bytealg, internal/filepathlite)"
 }
 
+check_mime() {
+	local project="$work/mime"
+	mkdir -p "$project/lib"
+	cp "$root/src/mime/encodedword.gk" "$root/src/mime/grammar.gk" "$root/src/mime/mediatype.gk" "$root/src/mime/type.gk" "$root/src/mime/type_unix.gk" "$project/lib/"
+	cat >"$project/main.gk" <<'EOF'
+package main
+
+import mime from "example.com/mime"
+import errors from "errors"
+
+func main() {
+	var mt, params, err = mime.ParseMediaType("Text/HTML; Charset=UTF-8; boundary=abc")
+	println(mt, params["charset"], params["boundary"], err == null)
+	var mt2, params2, err2 = mime.ParseMediaType("multipart/form-data; boundary=\"a b\"")
+	println(mt2, params2["boundary"], err2 == null)
+	var _, _, err3 = mime.ParseMediaType("text/html; =bad")
+	println(errors.Is(err3, mime.ErrInvalidMediaParameter))
+	println(mime.FormatMediaType("text/plain", {"charset": "utf-8"}))
+	println(mime.FormatMediaType("application/x-test", {"name": "a b"}))
+	println(mime.TypeByExtension(".html"), mime.TypeByExtension(".PNG"), mime.TypeByExtension(".gkzzunknown") == "")
+	println(mime.AddExtensionType(".gkzztest", "application/x-gkzz") == null, mime.TypeByExtension(".GKZZTEST"))
+	var exts, err4 = mime.ExtensionsByType("application/x-gkzz")
+	println(len(exts), exts[0], err4 == null)
+	println(mime.AddExtensionType("nodot", "text/plain") == null)
+	println(mime.BEncoding.Encode("UTF-8", "plain"), mime.QEncoding.Encode("UTF-8", "caf\u00e9"))
+	println(mime.BEncoding.Encode("UTF-8", "caf\u00e9"))
+	var dec: mime.WordDecoder
+	var out, err5 = dec.Decode("=?UTF-8?q?caf=C3=A9?=")
+	println(out, err5 == null)
+	var hdr, err6 = dec.DecodeHeader("=?UTF-8?B?Y2Fmw6k=?= =?ISO-8859-1?q?caf=E9?=")
+	println(hdr, err6 == null)
+	var _, err7 = dec.Decode("not-a-word")
+	println(err7 == null)
+}
+EOF
+	check_project mime 'text/html UTF-8 abc true
+multipart/form-data a b true
+true
+text/plain; charset=utf-8
+application/x-test; name="a b"
+text/html; charset=utf-8 image/png true
+true application/x-gkzz
+1 .gkzztest true
+false
+plain =?UTF-8?q?caf=C3=A9?=
+=?UTF-8?b?Y2Fmw6k=?=
+café true
+cafécafé true
+false'
+}
+
+check_multipart() {
+	# mime/multipart imports internal/godebug, which only resolves inside
+	# the std tree; proven by swapping into a distribution copy
+	# (see migration notes).
+	echo "migrate-check: multipart skipped-isolated (imports internal/godebug)"
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -1759,7 +1817,9 @@ embed) check_embed ;;
 url) check_url ;;
 netip) check_netip ;;
 html) check_html ;;
+mime) check_mime ;;
+multipart) check_multipart ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|all]" >&2; exit 2 ;;
 esac
