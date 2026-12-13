@@ -125,22 +125,43 @@ def patch_parser_gecko_flag(text: str) -> str:
 
 
 def patch_parser_os_import(text: str) -> str:
-    old = '''import (
+    # Go 1.27 added "path/filepath" to this import block; accept both.
+    variants = [
+        ('''import (
+	"fmt"
+	"go/build/constraint"
+	"io"
+	"path/filepath"
+	"strconv"
+	"strings"
+)''', '''import (
+	"fmt"
+	"go/build/constraint"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)'''),
+        ('''import (
 	"fmt"
 	"go/build/constraint"
 	"io"
 	"strconv"
 	"strings"
-)'''
-    new = '''import (
+)''', '''import (
 	"fmt"
 	"go/build/constraint"
 	"io"
 	"os"
 	"strconv"
 	"strings"
-)'''
-    return replace_once(text, old, new, "parser os import")
+)'''),
+    ]
+    for old, new in variants:
+        if text.count(old) == 1:
+            return text.replace(old, new, 1)
+    raise SystemExit("patch 'parser os import': expected one match, found 0")
 
 
 def patch_scanner(text: str) -> str:
@@ -290,6 +311,14 @@ def patch_param_decl(text: str) -> str:
 	if p.tok == _DotDotDot {'''
     new = '''		f.Name = name
 		if p.gecko && p.got(_Colon) { // Gecko: "name: Type"
+			if p.tok == _DotDotDot { // Gecko: "name: ...Type"
+				t := new(DotsType)
+				t.pos = p.pos()
+				p.next()
+				t.Elem = p.type_()
+				f.Type = t
+				return f
+			}
 			f.Type = p.typeOrNil()
 			if f.Type == nil {
 				f.Type = p.badExpr()
@@ -320,6 +349,10 @@ def patch_func_result(text: str) -> str:
 		p.geckoFuncResult = true
 		defer func() { p.geckoFuncResult = oldResult }()
 		p.got(_Colon) // Gecko: "func f(): T" or "func f(): (name: T)"
+		if p.tok == _Name && (p.lit == "void" || p.lit == "Void") {
+			p.next() // Gecko: "func f(): void" is no result at all
+			return nil
+		}
 	}
 	if p.got(_Lparen) {
 		return p.paramList(nil, nil, _Rparen, false, false)
@@ -454,6 +487,19 @@ def patch_header(text: str) -> str:
     # Gecko headers end at ')' instead of '{'. Replace the delimiter first,
     # then introduce the variable that selects it.
     body = body.replace("_Lbrace", "end")
+    # An empty parenthesized header (switch () / for ()) reaches the early
+    # return with tok == end == _Rparen; consume it instead of leaving it
+    # for the block parser, which then reports a missing '{'.
+    body = replace_once(
+        body,
+        "\tif p.tok == end {\n\t\tif keyword == _If {\n",
+        "\tif p.tok == end {\n"
+        "\t\tif end == _Rparen {\n"
+        "\t\t\tp.next()\n"
+        "\t\t}\n"
+        "\t\tif keyword == _If {\n",
+        "header empty parens",
+    )
     body = replace_once(
         body,
         "\tp.want(keyword)\n",
@@ -870,7 +916,14 @@ def patch_shorthand_operand(text: str) -> str:
 				p.next()
 				switch p.tok {
 				case _Name, _Lbrack, _Map, _Struct, _Interface, _Chan, _Operator:
-					return p.arrayType(pos, length)
+					// "[N]T{...}" is an array composite literal type. The
+					// closing bracket is already consumed, so arrayType
+					// (which expects it) cannot be reused here.
+					t := new(ArrayType)
+					t.pos = pos
+					t.Len = length
+					t.Elem = p.type_()
+					return t
 				}
 				return geckoSingleArrayLiteral(pos, rbrack, length, p.geckoExpected)
 			}
@@ -879,11 +932,45 @@ def patch_shorthand_operand(text: str) -> str:
 		if p.tok == _DotDotDot {
 			p.next()
 			p.want(_Rbrack)
-			return p.arrayType(pos, nil)
+			t := new(ArrayType)
+			t.pos = pos
+			t.Elem = p.type_()
+			return t
 		}
 		return p.geckoArrayLiteral(pos, nil)
 
-	case _Chan, _Map, _Struct, _Interface:
+	case _Map:
+		if !p.gecko {
+			return p.type_()
+		}
+		// Gecko lets "map" be an ordinary identifier (func map(xs) {...}).
+		// It is a map type only when a key type bracket follows.
+		pos := p.pos()
+		p.next()
+		if p.tok != _Lbrack {
+			return NewName(pos, "map")
+		}
+		p.next()
+		t := new(MapType)
+		t.pos = pos
+		t.Key = p.type_()
+		p.want(_Rbrack)
+		t.Value = p.type_()
+		return t
+
+	case _Type:
+		if !p.gecko {
+			x := p.badExpr()
+			p.syntaxError("expected expression")
+			p.advance(_Rparen, _Rbrack, _Rbrace)
+			return x
+		}
+		// Gecko lets "type" be an ordinary identifier (var type = ...).
+		pos := p.pos()
+		p.next()
+		return NewName(pos, "type")
+
+	case _Chan, _Struct, _Interface:
 		return p.type_() // othertype
 """
     return replace_once(text, old, new, "shorthand literal operand")
@@ -909,9 +996,52 @@ def patch_operand_parens(text: str) -> str:
 			return x
 		}
 		var parts []Expr
+		var fields []*Field
 		if p.tok != _Rparen {
 			for {
-				parts = append(parts, p.expr())
+				part := p.expr()
+				parts = append(parts, part)
+				// A name followed by ':' starts a typed arrow parameter
+				// list: (n: int, s: string): int => { ... }. A plain
+				// parenthesized expression never has this shape (ternary
+				// and slice colons are consumed inside expr()).
+				if name, ok := part.(*Name); ok && p.tok == _Colon && fields == nil && len(parts) == 1 {
+					fields = []*Field{}
+					for {
+						p.want(_Colon)
+						var typ Expr
+						if p.tok == _DotDotDot {
+							dots := new(DotsType)
+							dots.pos = p.pos()
+							p.next()
+							dots.Elem = p.type_()
+							typ = dots
+						} else {
+							typ = p.type_()
+						}
+						fields = append(fields, geckoFieldExpr(name.Pos(), name.Value, typ))
+						if !p.got(_Comma) {
+							break
+						}
+						if p.tok != _Name {
+							p.syntaxError("expected arrow parameter name")
+							break
+						}
+						name = p.name()
+						if p.tok != _Colon {
+							fields = append(fields, geckoFieldExpr(name.Pos(), name.Value, NewName(name.Pos(), "any")))
+							if !p.got(_Comma) {
+								break
+							}
+							if p.tok != _Name {
+								p.syntaxError("expected arrow parameter name")
+								break
+							}
+							name = p.name()
+						}
+					}
+					break
+				}
 				if p.tok != _Comma {
 					break
 				}
@@ -920,9 +1050,49 @@ def patch_operand_parens(text: str) -> str:
 		}
 		p.xnest--
 		p.want(_Rparen)
+		var results []*Field
+		if fields != nil && p.tok == _Colon {
+			// Typed arrow result: (n: int): int => ... / ): void => ...
+			p.next()
+			if p.tok == _Name && (p.lit == "void" || p.lit == "Void") {
+				p.next()
+				results = []*Field{}
+			} else if p.tok == _Lparen {
+				p.next()
+				for p.tok != _EOF && p.tok != _Rparen {
+					if p.got(_Comma) {
+						continue
+					}
+					if p.tok == _Name {
+						// Named result "(label: string, ok: bool)": the
+						// name is only a name when ':' follows; a bare
+						// name is an unnamed result type. Parse the name
+						// first, then decide.
+						name := p.name()
+						if p.got(_Colon) {
+							results = append(results, geckoFieldExpr(name.Pos(), name.Value, p.type_()))
+						} else {
+							results = append(results, geckoFieldExpr(name.Pos(), "", p.qualifiedName(name)))
+						}
+					} else {
+						results = append(results, geckoFieldExpr(p.pos(), "", p.type_()))
+					}
+					if p.tok != _Rparen && !p.got(_Comma) {
+						p.syntaxError("expected , in arrow result list")
+						p.advance(_Comma, _Rparen)
+					}
+				}
+				p.want(_Rparen)
+			} else {
+				results = []*Field{geckoFieldExpr(p.pos(), "", p.type_())}
+			}
+		}
 		if p.tok == _Operator && p.op == GeckoArrow {
 			p.next()
-			return p.geckoArrowLit(pos, parts)
+			return p.geckoArrowLit(pos, parts, fields, results)
+		}
+		if fields != nil {
+			p.syntaxError("expected => after typed arrow parameters")
 		}
 		var x Expr
 		if len(parts) == 1 {
@@ -970,6 +1140,183 @@ func isEmptyFuncDecl"""
     return replace_once(text, old, new, "print lowering hook")
 
 
+
+def patch_keyword_names(text: str) -> str:
+    # Gecko does not reserve "map" and "type" as identifiers: a program may
+    # declare func map(xs) or var type = "tipo". The scanner still emits the
+    # keyword tokens (map[K]V and type declarations need them), so the
+    # parser accepts them where a plain name is expected.
+    old = """func (p *parser) name() *Name {
+\t// no tracing to avoid overly verbose output
+
+\tif p.tok == _Name {
+"""
+    new = """func (p *parser) name() *Name {
+\t// no tracing to avoid overly verbose output
+
+\tif p.gecko && (p.tok == _Map || p.tok == _Type) {
+\t\tn := NewName(p.pos(), p.tok.String())
+\t\tp.next()
+\t\treturn n
+\t}
+\tif p.tok == _Name {
+"""
+    text = replace_once(text, old, new, "keyword names in name()")
+    old = """\tif p.tok == _Name {
+\t\tf.Name = p.name()
+\t\tf.TParamList, f.Type = p.funcType("")
+"""
+    new = """\tif p.tok == _Name || (p.gecko && (p.tok == _Map || p.tok == _Type)) {
+\t\tf.Name = p.name()
+\t\tf.TParamList, f.Type = p.funcType("")
+"""
+    text = replace_once(text, old, new, "keyword function names")
+    old = """\tif p.tok == _Name || name != nil {
+\t\t// name
+\t\tif name == nil {
+\t\t\tname = p.name()
+\t\t}
+"""
+    new = """\tif p.tok == _Name || name != nil || (p.gecko && (p.tok == _Map || p.tok == _Type)) {
+\t\t// name
+\t\tif name == nil {
+\t\t\tname = p.name()
+\t\t}
+"""
+    return replace_once(text, old, new, "keyword parameter names")
+
+
+def patch_optional_type(text: str) -> str:
+    # Gecko "T?" is an optional (nullable) type and lowers to *T. Wrap
+    # typeOrNil so every type position (results, vars, params, fields)
+    # accepts the postfix without touching each caller.
+    old = "func (p *parser) typeOrNil() Expr {\n"
+    new = """func (p *parser) typeOrNil() Expr {
+\ttyp := p.typeOrNilBase()
+\tif typ != nil && p.gecko && p.tok == _Operator && p.op == GeckoQuestion {
+\t\tpos := p.pos()
+\t\tp.next() // Gecko: "User?" is *User
+\t\treturn newIndirect(pos, typ)
+\t}
+\treturn typ
+}
+
+func (p *parser) typeOrNilBase() Expr {
+"""
+    return replace_once(text, old, new, "optional type postfix")
+
+
+def patch_switch_scope(text: str) -> str:
+    # Gecko allows statements before the first case clause; they run once,
+    # before the tag is matched, and their scope is the whole switch:
+    #   switch (n) { var label = makeLabel("one"); case 1: { ... } }
+    # Lower to a block wrapping the switch so the declarations keep that
+    # scope and evaluation order.
+    old = """\tcase _Switch:
+\t\treturn p.switchStmt()
+"""
+    new = """\tcase _Switch:
+\t\tif p.gecko {
+\t\t\treturn p.geckoSwitchStmt()
+\t\t}
+\t\treturn p.switchStmt()
+"""
+    return replace_once(text, old, new, "switch scope dispatch")
+
+
+def patch_scanner_template(text: str) -> str:
+    # A Gecko template literal may nest another template inside an
+    # interpolation. The stock raw-string scan stops at the inner
+    # backtick. In Gecko mode, scan with a small stack: template text,
+    # interpolation braces, and quoted strings inside them.
+    old = """func (s *scanner) rawString() {
+\tok := true
+\ts.nextch()
+"""
+    new = """func (s *scanner) rawString() {
+\tif s.gecko {
+\t\ts.geckoTemplateString()
+\t\treturn
+\t}
+\tok := true
+\ts.nextch()
+"""
+    text = replace_once(text, old, new, "template scanner dispatch")
+    helper = r"""// geckoTemplateString scans a backtick literal in Gecko mode. Inside a
+// ${...} interpolation, braces nest and quoted strings (including nested
+// templates) may contain braces or backticks without ending the literal.
+func (s *scanner) geckoTemplateString() {
+	ok := true
+	s.nextch() // opening backtick
+	type frame struct {
+		kind  rune // '`' template text, '{' interpolation, '"' or '\'' quoted
+		depth int  // brace depth for interpolations
+	}
+	stack := []frame{{kind: '`'}}
+	for len(stack) > 0 {
+		if s.ch < 0 {
+			s.errorAtf(0, "string not terminated")
+			ok = false
+			break
+		}
+		top := &stack[len(stack)-1]
+		switch top.kind {
+		case '`':
+			switch s.ch {
+			case '`':
+				stack = stack[:len(stack)-1]
+				s.nextch()
+			case '$':
+				s.nextch()
+				if s.ch == '{' {
+					stack = append(stack, frame{kind: '{', depth: 1})
+					s.nextch()
+				}
+			default:
+				s.nextch()
+			}
+		case '{':
+			switch s.ch {
+			case '"', '\'', '`':
+				stack = append(stack, frame{kind: s.ch})
+				s.nextch()
+			case '{':
+				top.depth++
+				s.nextch()
+			case '}':
+				top.depth--
+				s.nextch()
+				if top.depth == 0 {
+					stack = stack[:len(stack)-1]
+				}
+			default:
+				s.nextch()
+			}
+		default: // quoted string or rune inside an interpolation
+			switch {
+			case s.ch == '\\':
+				s.nextch()
+				if s.ch >= 0 {
+					s.nextch()
+				}
+			case s.ch == top.kind:
+				stack = stack[:len(stack)-1]
+				s.nextch()
+			case s.ch == '\n':
+				stack = stack[:len(stack)-1]
+			default:
+				s.nextch()
+			}
+		}
+	}
+	s.setLit(StringLit, ok)
+}
+"""
+    marker = "func (s *scanner) comment(text string) {"
+    assert text.count(marker) == 1
+    return text.replace(marker, helper + "\n" + marker, 1)
+
+
 GECKO_LOWER = r'''// Copyright 2026 The Gecko Authors. All rights reserved.
 // Use of the source code is governed by a BSD-style license
 // that can be found in the LICENSE file.
@@ -995,7 +1342,7 @@ func (v *geckoPrintVisitor) Visit(n Node) Visitor {
 		if call, ok := n.(*CallExpr); ok {
 			if id, ok := call.Fun.(*Name); ok {
 				switch id.Value {
-				case "print", "println", "quote":
+				case "print", "println", "quote", "input":
 					v.calls = append(v.calls, call)
 				}
 			}
@@ -1174,13 +1521,16 @@ type geckoCommonFunc struct {
 	params   map[string]string
 	order    []string
 	result   string
+	results  []string
+	variadic bool
 	explicit bool
 }
 
 type geckoCommonCtx struct {
-	infos  []*geckoCommonFunc
-	byName map[string]*geckoCommonFunc
-	funcs  map[string]string
+	infos   []*geckoCommonFunc
+	byName  map[string]*geckoCommonFunc
+	funcs   map[string]string
+	globals map[string]string
 }
 
 func geckoTypeString(x Expr) string {
@@ -1263,6 +1613,10 @@ func geckoTypeString(x Expr) string {
 			return out + " (" + strings.Join(results, ", ") + ")"
 		}
 		return out
+	case *DotsType:
+		if elem := geckoTypeString(x.Elem); elem != "" {
+			return "..." + elem
+		}
 	case *ParenExpr:
 		return geckoTypeString(x.X)
 	}
@@ -1270,7 +1624,7 @@ func geckoTypeString(x Expr) string {
 }
 
 func geckoKnownType(typ string) bool {
-	return typ != "" && typ != "any" && typ != geckoUntypedParam && !strings.Contains(typ, geckoUntypedParam)
+	return typ != "" && typ != "any" && typ != "null" && typ != geckoUntypedParam && !strings.Contains(typ, geckoUntypedParam)
 }
 
 func geckoFuncResult(typ string) string {
@@ -1354,7 +1708,7 @@ func geckoExprType(x Expr, env map[string]string, ctx *geckoCommonCtx) string {
 		case "true", "false":
 			return "bool"
 		case "nil", "null":
-			return "any"
+			return "null"
 		}
 	case *SelectorExpr:
 		return ""
@@ -1475,6 +1829,11 @@ func (v *geckoInferVisitor) Visit(n Node) Visitor {
 	}
 	switch n := n.(type) {
 	case *VarDecl:
+		if len(n.NameList) == 1 && n.Type != nil {
+			if typ := geckoTypeString(n.Type); geckoKnownType(typ) {
+				v.env[n.NameList[0].Value] = typ
+			}
+		}
 		if len(n.NameList) == 1 && n.Values != nil {
 			if _, list := n.Values.(*ListExpr); !list {
 				typ := geckoExprType(n.Values, v.env, v.ctx)
@@ -1499,6 +1858,22 @@ func (v *geckoInferVisitor) Visit(n Node) Visitor {
 					v.env[id.Value] = typ
 				}
 			}
+		} else if n.Op != 0 {
+			// Compound assignment (n += 1) pins an untyped parameter to
+			// the type of the right-hand side.
+			geckoInferOperandParam(v, n.Lhs, geckoExprType(n.Rhs, v.env, v.ctx))
+		}
+	case *RangeClause:
+		// for (_, part = range parts): when the value variable has a
+		// known type, an untyped ranged parameter is a slice of it.
+		if id, ok := n.X.(*Name); ok {
+			if list, ok := n.Lhs.(*ListExpr); ok && len(list.ElemList) == 2 {
+				if value, ok := list.ElemList[1].(*Name); ok {
+					if typ := v.env[value.Value]; geckoKnownType(typ) {
+						v.setParam(id.Value, "[]"+typ)
+					}
+				}
+			}
 		}
 	case *Operation:
 		if n.Y != nil && n.Op != Lss && n.Op != Leq && n.Op != Gtr && n.Op != Geq && n.Op != Eql && n.Op != Neq && n.Op != OrOr && n.Op != AndAnd {
@@ -1518,19 +1893,41 @@ func (v *geckoInferVisitor) Visit(n Node) Visitor {
 		}
 		for i, arg := range n.ArgList {
 			if i >= len(callee.order) {
-				break
+				// More arguments than parameters: the last untyped
+				// parameter is variadic (join("g", "e", ...) for
+				// func join(parts) { for (_, part = range parts) }).
+				name := callee.order[len(callee.order)-1]
+				if typ := geckoExprType(arg, v.env, v.ctx); geckoKnownType(typ) {
+					callee.variadic = true
+					if current := callee.params[name]; !geckoKnownType(current) {
+						callee.params[name] = "[]" + typ
+					}
+				}
+				continue
 			}
 			name := callee.order[i]
-			if current, exists := callee.params[name]; !exists || geckoKnownType(current) {
+			if current, exists := callee.params[name]; exists && geckoKnownType(current) && !callee.variadic {
 				continue
 			}
 			if typ := geckoExprType(arg, v.env, v.ctx); geckoKnownType(typ) {
-				callee.params[name] = typ
+				if callee.variadic && i == len(callee.order)-1 {
+					callee.params[name] = "[]" + typ
+				} else if !geckoKnownType(callee.params[name]) {
+					callee.params[name] = typ
+				}
 			}
 		}
 	case *ReturnStmt:
 		if n.Results != nil {
-			v.returns = append(v.returns, geckoExprType(n.Results, v.env, v.ctx))
+			if list, ok := n.Results.(*ListExpr); ok {
+				parts := make([]string, 0, len(list.ElemList))
+				for _, elem := range list.ElemList {
+					parts = append(parts, geckoExprType(elem, v.env, v.ctx))
+				}
+				v.returns = append(v.returns, strings.Join(parts, "\x00"))
+			} else {
+				v.returns = append(v.returns, geckoExprType(n.Results, v.env, v.ctx))
+			}
 		}
 	}
 	return v
@@ -1579,14 +1976,20 @@ func geckoFuncTypeString(info *geckoCommonFunc) string {
 		return ""
 	}
 	parts := make([]string, 0, len(info.order))
-	for _, name := range info.order {
+	for i, name := range info.order {
 		typ := info.params[name]
 		if !geckoKnownType(typ) {
 			typ = geckoUntypedParam
 		}
+		if info.variadic && i == len(info.order)-1 {
+			typ = "..." + geckoElemType(typ)
+		}
 		parts = append(parts, typ)
 	}
 	out := "func(" + strings.Join(parts, ", ") + ")"
+	if len(info.results) > 1 {
+		return out + " (" + strings.Join(info.results, ", ") + ")"
+	}
 	result := info.result
 	if result == "" && info.decl.Type.ResultList != nil && len(info.decl.Type.ResultList) > 0 {
 		result = geckoTypeString(info.decl.Type.ResultList[0].Type)
@@ -1605,11 +2008,28 @@ func geckoRebuildFuncTypes(ctx *geckoCommonCtx) {
 
 func geckoInferCommonTypes(f *File) {
 	ctx := &geckoCommonCtx{
-		byName: make(map[string]*geckoCommonFunc),
-		funcs:  make(map[string]string),
+		byName:  make(map[string]*geckoCommonFunc),
+		funcs:   make(map[string]string),
+		globals: make(map[string]string),
 	}
 	hasUntyped := false
 	for _, decl := range f.DeclList {
+		if vd, ok := decl.(*VarDecl); ok && len(vd.NameList) == 1 {
+			// Package-level vars (var counterN = 0) are visible inside
+			// every function body during inference.
+			typ := ""
+			if vd.Type != nil {
+				typ = geckoTypeString(vd.Type)
+			} else if vd.Values != nil {
+				if _, list := vd.Values.(*ListExpr); !list {
+					typ = geckoExprType(vd.Values, ctx.globals, ctx)
+				}
+			}
+			if geckoKnownType(typ) {
+				ctx.globals[vd.NameList[0].Value] = typ
+			}
+			continue
+		}
 		fn, ok := decl.(*FuncDecl)
 		if !ok || fn.Name == nil || fn.Body == nil || fn.Recv != nil || fn.Type == nil {
 			continue
@@ -1628,7 +2048,18 @@ func geckoInferCommonTypes(f *File) {
 			}
 			info.params[name] = typ
 		}
+		if fn.Type.ResultList == nil {
+			// A missing result list is inferred from return statements in
+			// common mode, even when every parameter is explicitly typed
+			// (func find(id: int) { return new User(...); return null }).
+			hasUntyped = true
+		}
 		if fn.Type.ResultList != nil && len(fn.Type.ResultList) > 0 {
+			for _, field := range fn.Type.ResultList {
+				if field != nil {
+					info.results = append(info.results, geckoTypeString(field.Type))
+				}
+			}
 			if typ := geckoTypeString(fn.Type.ResultList[0].Type); typ != "" {
 				info.result = typ
 				info.explicit = true
@@ -1649,6 +2080,9 @@ func geckoInferCommonTypes(f *File) {
 		}
 		for _, info := range ctx.infos {
 			env := make(map[string]string)
+			for name, typ := range ctx.globals {
+				env[name] = typ
+			}
 			for name, typ := range info.params {
 				if geckoKnownType(typ) {
 					env[name] = typ
@@ -1657,27 +2091,51 @@ func geckoInferCommonTypes(f *File) {
 			v := &geckoInferVisitor{ctx: ctx, info: info, env: env}
 			Walk(info.decl.Body, v)
 			if !info.explicit && len(v.returns) > 0 {
-				first := ""
-				conflict := false
+				// Resolve per result position so multi-value returns
+				// (return label, ok) infer each result independently.
+				var resolved []string
 				for _, typ := range v.returns {
-					if !geckoKnownType(typ) {
+					parts := strings.Split(typ, "\x00")
+					if resolved == nil {
+						resolved = make([]string, len(parts))
+					}
+					if len(parts) != len(resolved) {
 						continue
 					}
-					if first == "" {
-						first = typ
-					} else if first != typ {
-						conflict = true
-						break
+					for i, part := range parts {
+						if part != "null" && !geckoKnownType(part) {
+							continue
+						}
+						if resolved[i] == "" {
+							resolved[i] = part
+						} else if resolved[i] != part {
+							// null/nil returns type as any; they must not
+							// downgrade a concrete nullable result.
+							if part == "null" && (strings.HasPrefix(resolved[i], "*") || strings.HasPrefix(resolved[i], "[]") || strings.HasPrefix(resolved[i], "map[") || strings.HasPrefix(resolved[i], "func(")) {
+								continue
+							}
+							if resolved[i] == "null" && (strings.HasPrefix(part, "*") || strings.HasPrefix(part, "[]") || strings.HasPrefix(part, "map[") || strings.HasPrefix(part, "func(")) {
+								resolved[i] = part
+								continue
+							}
+							resolved[i] = "any"
+						}
 					}
 				}
-				result := ""
-				if first != "" && !conflict {
-					result = first
-				} else if conflict {
-					result = "any"
+				for i, typ := range resolved {
+					if typ == "null" {
+						resolved[i] = "any"
+					}
 				}
-				if result != "" && info.result != result {
-					info.result = result
+				complete := len(resolved) > 0
+				for _, typ := range resolved {
+					if typ == "" {
+						complete = false
+					}
+				}
+				if complete {
+					info.results = resolved
+					info.result = resolved[0]
 				}
 			}
 		}
@@ -1696,18 +2154,31 @@ func geckoInferCommonTypes(f *File) {
 
 	for _, info := range ctx.infos {
 		fields := info.decl.Type.ParamList
-		for _, field := range fields {
+		for i, field := range fields {
 			if field == nil || field.Name == nil {
 				continue
+			}
+			if geckoTypeString(field.Type) != geckoUntypedParam {
+				continue // explicit type: inference must not rewrite it
 			}
 			typ := info.params[field.Name.Value]
 			if !geckoKnownType(typ) {
 				typ = "any"
 			}
-			field.Type = geckoTypeExpr(field.Pos(), typ)
+			if info.variadic && i == len(fields)-1 {
+				dots := new(DotsType)
+				dots.pos = field.Pos()
+				dots.Elem = geckoTypeExpr(field.Pos(), geckoElemType(typ))
+				field.Type = dots
+			} else {
+				field.Type = geckoTypeExpr(field.Pos(), typ)
+			}
 		}
-		if info.decl.Type.ResultList == nil && geckoKnownType(info.result) {
-			info.decl.Type.ResultList = []*Field{geckoFieldNode(info.decl.Pos(), "", info.result)}
+		if info.decl.Type.ResultList == nil && len(info.results) > 0 {
+			for _, typ := range info.results {
+				info.decl.Type.ResultList = append(info.decl.Type.ResultList,
+					geckoFieldNode(info.decl.Pos(), "", typ))
+			}
 		}
 	}
 }
@@ -1722,14 +2193,33 @@ func geckoLowerPrints(f *File) bool {
 	name := NewName(f.PkgName.Pos(), "_geckoFmt")
 	for _, call := range v.calls {
 		id := call.Fun.(*Name)
+		if id.Value == "input" {
+			// input(prompt?) reads one line from stdin; see _geckoInput.
+			call.Fun = NewName(id.Pos(), "_geckoInput")
+			continue
+		}
 		sel := new(SelectorExpr)
 		sel.pos = id.Pos()
 		sel.X = name
+		// println(os.Stderr, ...) writes to that stream, like the bridge.
+		writer := false
+		if (id.Value == "print" || id.Value == "println") && len(call.ArgList) > 1 {
+			if arg, ok := call.ArgList[0].(*SelectorExpr); ok &&
+				(arg.Sel.Value == "Stderr" || arg.Sel.Value == "Stdout") {
+				writer = true
+			}
+		}
 		switch id.Value {
 		case "print":
 			sel.Sel = NewName(id.Pos(), "Print")
+			if writer {
+				sel.Sel = NewName(id.Pos(), "Fprint")
+			}
 		case "println":
 			sel.Sel = NewName(id.Pos(), "Println")
+			if writer {
+				sel.Sel = NewName(id.Pos(), "Fprintln")
+			}
 		case "quote":
 			sel.Sel = NewName(id.Pos(), "Sprintf")
 			spec := geckoBasicLit(`"%q"`, id.Pos())
@@ -1737,7 +2227,7 @@ func geckoLowerPrints(f *File) bool {
 		}
 		call.Fun = sel
 		start := 0
-		if id.Value == "quote" {
+		if id.Value == "quote" || writer {
 			start = 1
 		}
 		for i := start; i < len(call.ArgList); i++ {
@@ -1748,6 +2238,79 @@ func geckoLowerPrints(f *File) bool {
 		}
 	}
 	return true
+}
+
+
+// geckoSwitchStmt parses a Gecko switch. Statements before the first case
+// clause run once before matching and are scoped to the whole switch, so
+// they lower to a block wrapping the switch statement.
+func (p *parser) geckoSwitchStmt() Stmt {
+	s := new(SwitchStmt)
+	s.pos = p.pos()
+
+	s.Init, s.Tag, _ = p.header(_Switch)
+
+	if !p.got(_Lbrace) {
+		p.syntaxError("missing { after switch clause")
+		p.advance(_Case, _Default, _Rbrace)
+	}
+	// stmtList stops at the first case/default, which is exactly the
+	// pre-case statement sequence Gecko allows here.
+	pre := p.stmtList()
+	for p.tok != _EOF && p.tok != _Rbrace {
+		s.Body = append(s.Body, p.caseClause())
+	}
+	s.Rbrace = p.pos()
+	p.want(_Rbrace)
+
+	if len(pre) == 0 {
+		return s
+	}
+	block := geckoBlockNode(s.Pos(), append(pre, s))
+	// Scope positions must be monotonic: the block ends where the
+	// switch ends, not where it starts.
+	block.Rbrace = s.Rbrace
+	return block
+}
+
+// geckoSplitTopCommas splits s on commas that are not nested in brackets
+// or quotes. Template format specs use it for dynamic width/precision:
+// ${price:*.*f, width, 3}.
+func geckoSplitTopCommas(s string) []string {
+	parts := []string{}
+	depth := 0
+	var quote byte
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == '\\' && quote != '`' {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			quote = c
+		case '{', '[', '(':
+			depth++
+		case '}', ']', ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				parts = append(parts, strings.TrimSpace(s[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, strings.TrimSpace(s[start:]))
+	return parts
 }
 
 // geckoClosure wraps statements in an immediately invoked func() any, the
@@ -1776,31 +2339,46 @@ func geckoVoidClosure(pos Pos, body []Stmt) Expr {
 
 // geckoArrowLit builds a Go function literal from a Gecko `(params) => body`
 // expression. Common-mode parameters are untyped in Gecko and become any.
-func (p *parser) geckoArrowLit(pos Pos, parts []Expr) Expr {
+func (p *parser) geckoArrowLit(pos Pos, parts []Expr, fields []*Field, results []*Field) Expr {
 	ft := new(FuncType)
 	ft.pos = pos
 	ft.expr.node.pos = pos
-	params := []*Field{}
-	for _, part := range parts {
-		name, ok := part.(*Name)
-		if !ok {
-			p.syntaxError("arrow parameter must be an identifier")
-			continue
+	params := fields
+	if params == nil {
+		params = []*Field{}
+		for _, part := range parts {
+			name, ok := part.(*Name)
+			if !ok {
+				p.syntaxError("arrow parameter must be an identifier")
+				continue
+			}
+			params = append(params, geckoFieldExpr(name.Pos(), name.Value, NewName(name.Pos(), "any")))
 		}
-		params = append(params, geckoFieldExpr(name.Pos(), name.Value, NewName(name.Pos(), "any")))
 	}
 	ft.ParamList = params
+	paramTypes := make(map[string]string)
+	for _, field := range params {
+		if field != nil && field.Name != nil {
+			paramTypes[field.Name.Value] = geckoTypeString(field.Type)
+		}
+	}
 
 	var body *BlockStmt
 	if p.tok == _Lbrace {
 		body = p.funcBody()
-		if result := geckoInferResult(body, nil, nil, nil); result != "" {
+		if results != nil {
+			ft.ResultList = results
+		} else if result := geckoInferResult(body, paramTypes, nil, nil); result != "" {
 			ft.ResultList = []*Field{geckoFieldNode(pos, "", result)}
 		}
 	} else {
 		x := p.expr()
 		body = geckoBlockNode(pos, []Stmt{geckoReturnNode(x.Pos(), x)})
-		ft.ResultList = []*Field{geckoFieldNode(pos, "", geckoExprResultType(x, nil, nil, nil))}
+		if results != nil {
+			ft.ResultList = results
+		} else {
+			ft.ResultList = []*Field{geckoFieldNode(pos, "", geckoExprResultType(x, paramTypes, nil, nil))}
+		}
 	}
 
 	lit := &FuncLit{Type: ft, Body: body, expr: expr{node: node{pos: pos}}}
@@ -1994,7 +2572,11 @@ func geckoEnsureRuntimeHelpers(p *parser, f *File) {
 	// which otherwise loses the synthetic position base during inlining.
 	const helpers = `package geckohelpers
 
+import _geckoBufio "bufio"
+import _geckoHelperFmt "fmt"
+import _geckoOS "os"
 import _geckoReflect "reflect"
+import _geckoStrings "strings"
 
 //go:noinline
 func _geckoTernary(cond bool, thenValue any, elseValue any) any {
@@ -2029,6 +2611,21 @@ func _geckoUnwrap(v any) any {
 	return v
 }
 
+var _geckoStdin = _geckoBufio.NewReader(_geckoOS.Stdin)
+
+//go:noinline
+func _geckoInput(prompt ...any) string {
+	for _, part := range prompt {
+		_geckoOS.Stdout.WriteString(_geckoSprint(part))
+	}
+	line, _ := _geckoStdin.ReadString('\n')
+	return _geckoStrings.TrimSpace(line)
+}
+
+func _geckoSprint(v any) string {
+	return _geckoHelperFmt.Sprint(v)
+}
+
 //go:noinline
 func _geckoPrintArg(v any) any {
 	if _geckoIsNil(v) {
@@ -2044,6 +2641,28 @@ func _geckoPrintArg(v any) any {
 	hf := q.fileOrNil()
 	if hf == nil {
 		return
+	}
+	// The helpers are parsed as part of the user file, so their imports
+	// went through the project's alias map: a project aliasing "strings"
+	// to a local package would silently rebind _geckoStrings. Pin the
+	// helper imports back to the standard library paths they name.
+	for _, decl := range hf.DeclList {
+		imp, ok := decl.(*ImportDecl)
+		if !ok || imp.LocalPkgName == nil || imp.Path == nil {
+			continue
+		}
+		switch imp.LocalPkgName.Value {
+		case "_geckoBufio":
+			imp.Path.Value = `"bufio"`
+		case "_geckoHelperFmt":
+			imp.Path.Value = `"fmt"`
+		case "_geckoOS":
+			imp.Path.Value = `"os"`
+		case "_geckoReflect":
+			imp.Path.Value = `"reflect"`
+		case "_geckoStrings":
+			imp.Path.Value = `"strings"`
+		}
 	}
 	f.DeclList = append(f.DeclList, hf.DeclList...)
 }
@@ -2078,8 +2697,15 @@ func (p *parser) geckoTemplateLit(lit *BasicLit) Expr {
 		args := []Expr{x}
 		if spec != "" {
 			method = "Sprintf"
-			format := geckoBasicLit(strconv.Quote("%"+spec), lit.Pos())
-			args = append([]Expr{format}, x)
+			// Dynamic width/precision follow the spec, comma-separated:
+			// ${price:*.*f, width, 3} is Sprintf("%*.*f", width, 3, price).
+			fields := geckoSplitTopCommas(spec)
+			format := geckoBasicLit(strconv.Quote("%"+fields[0]), lit.Pos())
+			args = []Expr{format}
+			for _, field := range fields[1:] {
+				args = append(args, p.geckoTemplateExpr(field, lit.Pos()))
+			}
+			args = append(args, x)
 		}
 		sel := &SelectorExpr{expr: expr{node: node{pos: lit.Pos()}}, X: fmtName, Sel: NewName(lit.Pos(), method)}
 		parts = append(parts, &CallExpr{expr: expr{node: node{pos: lit.Pos()}}, Fun: sel, ArgList: args})
@@ -2192,10 +2818,22 @@ func geckoSplitSpec(s string) (string, string) {
 func (p *parser) geckoTemplateExpr(src string, pos Pos) Expr {
 	var q parser
 	q.init(p.file, strings.NewReader(src), func(err error) {}, nil, 0)
+	// The interpolation is part of the enclosing file and scope: class
+	// constructors, named imports and the method receiver must resolve
+	// the same way they do outside the template.
+	q.geckoClasses = p.geckoClasses
+	q.geckoClassInfo = p.geckoClassInfo
+	q.geckoNamedImports = p.geckoNamedImports
+	q.geckoReceiver = p.geckoReceiver
+	q.geckoParent = p.geckoParent
+	q.geckoExpected = p.geckoExpected
 	q.next()
 	x := q.expr()
 	if q.geckoUseRuntime {
 		p.geckoUseRuntime = true
+	}
+	if q.geckoUseFmt {
+		p.geckoUseFmt = true
 	}
 	if q.tok != _EOF {
 		q.syntaxError("invalid template expression")
@@ -2602,6 +3240,16 @@ func geckoExprResultType(x Expr, params, fields, results map[string]string) stri
 	case *Operation:
 		if x.Op == And && x.Y == nil {
 			return "*" + geckoExprResultType(x.X, params, fields, results)
+		}
+		if x.Y != nil {
+			switch x.Op {
+			case Eql, Neq, Lss, Leq, Gtr, Geq, OrOr, AndAnd:
+				return "bool"
+			}
+			if typ := geckoExprResultType(x.X, params, fields, results); typ != "any" {
+				return typ
+			}
+			return geckoExprResultType(x.Y, params, fields, results)
 		}
 	}
 	return "any"
@@ -3617,10 +4265,10 @@ def patch_go_parser_injected_imports(text: str) -> str:
 
 	if (strings.HasSuffix(filename, ".gk.go") || strings.HasSuffix(filename, ".gk")) && f != nil {
 		// The patched compiler injects fmt for native print/println/template
-		// lowering and reflect for null-safety helpers. Tell cmd/go about
-		// them so importcfg contains both packages. This applies only to
-		// Gecko virtual files.
-		for _, path := range []string{`"fmt"`, `"reflect"`} {
+		// lowering and bufio/os/reflect/strings for the runtime helpers
+		// (input, null safety). Tell cmd/go about them so importcfg
+		// contains the packages. This applies only to Gecko files.
+		for _, path := range []string{`"bufio"`, `"fmt"`, `"os"`, `"reflect"`, `"strings"`} {
 			spec := &ast.ImportSpec{Path: &ast.BasicLit{Kind: token.STRING, Value: path}}
 			f.Imports = append(f.Imports, spec)
 			f.Decls = append(f.Decls, &ast.GenDecl{Tok: token.IMPORT, Specs: []ast.Spec{spec}})
@@ -3664,6 +4312,9 @@ def apply(goroot: pathlib.Path) -> str:
     parser_text = patch_pexpr_null(parser_text)
     parser_text = patch_parser_fmt_flag(parser_text)
     parser_text = patch_header(parser_text)
+    parser_text = patch_keyword_names(parser_text)
+    parser_text = patch_optional_type(parser_text)
+    parser_text = patch_switch_scope(parser_text)
     parser_text = patch_interface_decl(parser_text)
     parser_text = patch_file_lower_hook(parser_text)
     parser.write_text(parser_text)
@@ -3673,6 +4324,7 @@ def apply(goroot: pathlib.Path) -> str:
     scanner_text = patch_scanner(scanner_text)
     scanner_text = patch_scanner_arrow(scanner_text)
     scanner_text = patch_scanner_question(scanner_text)
+    scanner_text = patch_scanner_template(scanner_text)
     scanner.write_text(scanner_text)
 
     # go/build must list .gk files in Package.GoFiles, otherwise cmd/go sees a

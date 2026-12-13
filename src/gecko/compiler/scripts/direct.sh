@@ -5,9 +5,12 @@
 # .gk files natively. No virtual .go paths or overlays are used.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-patch_script="$root/compiler/patches/apply.py"
-cache="${GECKO_DIRECT_CACHE:-/tmp/opencode/gecko-direct}"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+patch_script="$root/src/gecko/compiler/patches/apply.py"
+# The patched toolchain in this cache is executed on every build, so the
+# default cache must be private to the user. A predictable path in a shared
+# /tmp lets another local user pre-plant compiler binaries (cache poisoning).
+cache="${GECKO_DIRECT_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/gecko/direct}"
 
 usage="usage: $0 [-build-only] [-o BINARY] [-module PATH] [-os OS] [-arch ARCH] PATH [EXPECTED.out]"
 output=""
@@ -72,6 +75,9 @@ config = json.load(open(sys.argv[1], encoding="utf-8"))
 name = config.get("name") or "gecko-app"
 source = config.get("source")
 root = source.get("root", "") if isinstance(source, dict) else ""
+import re
+if not re.fullmatch(r"[A-Za-z0-9._~-]+", name):
+    raise SystemExit(f"invalid project name in gecko.json: {name!r}")
 print(name if root else "gecko.local/" + name)
 PY
 )"
@@ -121,17 +127,49 @@ host_arch="$(go env GOHOSTARCH)"
 host_triplet="${host_os}_${host_arch}"
 # Only apply.py changes the patched toolchain. Keeping this script out of the
 # key avoids rebuilding GOROOT for driver-only fixes.
-cache_key="$(sha256sum "$patch_script" | cut -c1-12)"
+go_version="$(go env GOVERSION)"
+GECKO_GO_DIRECTIVE="$(printf '%s' "$go_version" | sed -E 's/^go([0-9]+\.[0-9]+).*/\1/')"
+export GECKO_GO_DIRECTIVE
+# The key covers the patches AND the base toolchain: reusing a patched copy
+# of a different Go version/architecture than the installed one is a silent
+# downgrade.
+cache_key="$(printf '%s|%s|%s|%s' "$(sha256sum "$patch_script" | cut -d' ' -f1)" "$go_version" "$host_triplet" "$base_goroot" | sha256sum | cut -c1-16)"
 build="$cache/$cache_key"
 patched_compile="$build/goroot/pkg/tool/$host_triplet/compile"
 
-if [[ ! -x "$build/compile" || ! -x "$build/go" || ! -x "$patched_compile" ]]; then
+# Create the cache private and refuse a pre-planted symlink or a directory
+# owned by someone else: everything under it gets executed.
+if [[ -L "$cache" ]]; then
+	echo "gecko: refusing symlinked direct cache: $cache" >&2
+	exit 2
+fi
+mkdir -p "$cache"
+chmod 700 "$cache" 2>/dev/null || true
+if [[ "$(stat -c %u "$cache" 2>/dev/null || stat -f %u "$cache")" != "$(id -u)" ]]; then
+	echo "gecko: direct cache is not owned by the current user: $cache" >&2
+	exit 2
+fi
+
+# Serialize toolchain construction; concurrent builds must not rm -rf the
+# copy another process is patching.
+exec 8>"$cache/.toolchain.lock"
+flock 8
+
+if [[ ! -f "$build/.complete" || ! -x "$build/compile" || ! -x "$build/go" || ! -x "$patched_compile" ]]; then
 	echo "building patched compiler (cache key $cache_key)..."
 	# Each patched GOROOT copy is ~300 MB. Keep only the current build so
-	# repeated patch iterations cannot exhaust a small tmpfs.
+	# repeated patch iterations cannot exhaust a small tmpfs. Only remove
+	# directories that look like our own toolchain builds (hex key +
+	# patch-stamp); never work/ or anything else that happens to be here.
 	if [[ -d "$cache" ]]; then
-		chmod -R u+w "$cache" 2>/dev/null || true
-		find "$cache" -mindepth 1 -maxdepth 1 -type d ! -name "$cache_key" -exec rm -rf {} +
+		for old in "$cache"/*/; do
+			[[ -d "$old" ]] || continue
+			old_name="$(basename "$old")"
+			if [[ "$old_name" != "$cache_key" && "$old_name" =~ ^[0-9a-f]{12,16}$ && -f "$old/patch-stamp" ]]; then
+				chmod -R u+w "$old" 2>/dev/null || true
+				rm -rf "$old"
+			fi
+		done
 	fi
 	rm -rf "$build"
 	mkdir -p "$build"
@@ -161,7 +199,12 @@ if [[ ! -x "$build/compile" || ! -x "$build/go" || ! -x "$patched_compile" ]]; t
 	# compile invocation. The rest of this GOROOT is an isolated copy.
 	cp "$build/compile" "$patched_compile"
 	chmod +x "$patched_compile"
+	# Written last: the stock compile copied from GOROOT is also executable,
+	# so existence alone does not prove the patched one was installed.
+	touch "$build/.complete"
 fi
+flock -u 8
+exec 8>&-
 
 # A stable work directory lets cmd/go reuse its build cache across invocations.
 # The directory name includes every source digest, so edits cannot reuse stale
@@ -171,11 +214,11 @@ if [[ -n "$project" ]]; then
 		sha256sum "$project/gecko.json"
 		cd "$project"
 		find . -type f -name '*.gk' -not -path './.gecko/*' -print0 | sort -z | xargs -0 sha256sum
-	} | sha256sum | cut -c1-12)"
+	} | sha256sum | cut -c1-16)"
 else
-	src_hash="$(sha256sum "$src" | cut -c1-12)"
+	src_hash="$(sha256sum "$src" | cut -c1-16)"
 fi
-flag_hash="$(printf '%s|%s|%s' "$module_path" "$target_os" "$target_arch" | sha256sum | cut -c1-8)"
+flag_hash="$(printf '%s|%s|%s' "$module_path" "$target_os" "$target_arch" | sha256sum | cut -c1-16)"
 work="$cache/work/$cache_key-$src_hash-$flag_hash"
 mkdir -p "$work"
 exec 9>"$work.lock"
@@ -187,36 +230,72 @@ if [[ -n "$project" ]]; then
 	mkdir -p "$proj"
 	python3 - "$project" "$proj" "$module_path" <<'PY'
 import json
+import os
 import pathlib
+import re
 import shutil
 import sys
 
 project, work = map(pathlib.Path, sys.argv[1:3])
 module_path = sys.argv[3]
 config = json.loads((project / "gecko.json").read_text())
+project = project.resolve()
+
+MODULE_RE = re.compile(r"^[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$")
+
+def fail(msg):
+    raise SystemExit(f"gecko: {msg}")
+
+def inside(base, rel, what):
+    """Resolve rel under base, rejecting absolute paths and escapes.
+
+    The manifest is project-controlled input: source.root, main, dependency
+    targets and aliases must never read or write outside the project (or,
+    for destinations, outside the work directory)."""
+    if not isinstance(rel, str) or rel == "" or "\\" in rel:
+        fail(f"invalid {what}: {rel!r}")
+    candidate = (base / rel).resolve()
+    if candidate != base.resolve() and base.resolve() not in candidate.parents:
+        fail(f"{what} escapes the project: {rel!r}")
+    return candidate
+
+if not MODULE_RE.fullmatch(module_path) or ".." in module_path.split("/"):
+    fail(f"invalid module path: {module_path!r}")
 
 source_rel = ""
 source_cfg = config.get("source")
 if isinstance(source_cfg, dict) and isinstance(source_cfg.get("root"), str):
     source_rel = source_cfg["root"]
-source_root = (project / source_rel).resolve() if source_rel else project
+source_root = inside(project, source_rel, "source.root") if source_rel else project
 
 main_rel = config.get("main", "")
-main_path = (project / main_rel).resolve() if isinstance(main_rel, str) and main_rel else source_root / "main.gk"
+if isinstance(main_rel, str) and main_rel:
+    main_path = inside(project, main_rel, "main")
+else:
+    main_path = source_root / "main.gk"
 try:
     main_from_root = main_path.relative_to(source_root)
 except ValueError:
-    main_from_root = pathlib.Path(main_rel or "main.gk")
+    fail(f"main is outside source.root: {main_rel!r}")
 build_rel = str(main_from_root.parent)
 (work / ".gecko-build-dir").write_text(build_rel)
 (work / ".gecko-module-path").write_text(module_path)
 (work / ".gecko-short-local").write_text("1" if source_rel else "0")
 
-sources = sorted(
-    path.relative_to(source_root)
-    for path in source_root.rglob("*.gk")
-    if path.is_file() and ".gecko" not in path.parts and ".deps" not in path.parts
-)
+def gk_sources(root):
+    found = []
+    for path in sorted(root.rglob("*.gk")):
+        if ".gecko" in path.parts or ".deps" in path.parts:
+            continue
+        # Never follow a symlinked source out of the project.
+        if path.is_symlink() or not path.is_file():
+            continue
+        if root.resolve() not in path.resolve().parents:
+            continue
+        found.append(path.relative_to(root))
+    return found
+
+sources = gk_sources(source_root)
 for rel in sources:
     dst = work / rel
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -230,28 +309,31 @@ if main_count > 1:
     raise SystemExit(f"found {main_count} main packages")
 
 deps = config.get("dependencies", {})
-gomod = [f"module {module_path}", "", "go 1.26", ""]
+if not isinstance(deps, dict):
+    deps = {}
+go_directive = os.environ.get("GECKO_GO_DIRECTIVE", "1.26")
+gomod = [f"module {module_path}", "", f"go {go_directive}", ""]
 for name, target in sorted(deps.items()):
     if not isinstance(target, str) or not target.startswith("./"):
         continue
-    gomod += [f"require {name} v0.0.0", "", f"replace {name} => {target}", ""]
+    if not MODULE_RE.fullmatch(name) or ".." in name.split("/"):
+        fail(f"invalid dependency name: {name!r}")
     dep_rel = target[2:]
-    dep_src = project / dep_rel
-    dep_dst = work / dep_rel
+    dep_src = inside(project, dep_rel, f"dependency {name} target")
+    dep_dst = inside(work, dep_rel, f"dependency {name} destination")
+    gomod += [f"require {name} v0.0.0", "", f"replace {name} => {target}", ""]
     dep_dst.mkdir(parents=True, exist_ok=True)
     if dep_src.is_dir():
-        for path in dep_src.rglob("*.gk"):
-            if path.is_file() and ".gecko" not in path.parts:
-                rel = path.relative_to(dep_src)
-                dst = dep_dst / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, dst)
-    (dep_dst / "go.mod").write_text(f"module {name}\n\ngo 1.26\n")
+        for rel in gk_sources(dep_src):
+            dst = dep_dst / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dep_src / rel, dst)
+    (dep_dst / "go.mod").write_text(f"module {name}\n\ngo {go_directive}\n")
 (work / "go.mod").write_text("\n".join(gomod))
 
 aliases = {}
 for key, targets in (config.get("alias") or {}).items():
-    if not isinstance(targets, list):
+    if not isinstance(targets, list) or "/" in key or "\\" in key or key in ("", ".", ".."):
         continue
     for target in targets:
         if not isinstance(target, str):
@@ -261,12 +343,17 @@ for key, targets in (config.get("alias") or {}).items():
             rel = "."
         elif rel.startswith("$root/"):
             rel = rel[len("$root/"):]
-        candidate = work / rel
         if rel == ".":
             aliases[key] = module_path
             break
+        # Alias targets are relative to the source root in the work tree;
+        # reject anything that would escape it.
+        try:
+            candidate = inside(work, rel, f"alias {key} target")
+        except SystemExit:
+            continue
         if candidate.is_dir():
-            aliases[key] = module_path + "/" + pathlib.PurePosixPath(rel).as_posix()
+            aliases[key] = module_path + "/" + candidate.relative_to(work.resolve()).as_posix()
             break
 (work / ".gecko-aliases.json").write_text(json.dumps(aliases, sort_keys=True))
 PY
@@ -291,7 +378,7 @@ PY
 			"$build/go" build -o "$work/app" .
 	)
 else
-	printf '%s\n' "module $module_path" "" "go 1.26" > "$work/go.mod"
+	printf '%s\n' "module $module_path" "" "go ${GECKO_GO_DIRECTIVE:-1.26}" > "$work/go.mod"
 	cp "$src" "$work/main.gk"
 	export GECKO_MODULE_PATH="$module_path"
 	export GECKO_IMPORT_ALIASES='{}'
@@ -306,7 +393,7 @@ else
 fi
 
 if [[ -n "$output" ]]; then
-	cp "$work/app" "$output"
+	cp -- "$work/app" "$output"
 	chmod +x "$output"
 fi
 
@@ -314,6 +401,6 @@ if [[ -z "$build_only" ]]; then
 	actual="$("$work/app")"
 	printf '%s\n' "$actual"
 	if [[ -n "$expected" ]]; then
-		diff -u "$expected" <(printf '%s\n' "$actual")
+		diff -u -- "$expected" <(printf '%s\n' "$actual")
 	fi
 fi

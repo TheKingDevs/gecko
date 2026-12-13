@@ -14,9 +14,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
-DEFAULT_BASELINE = ROOT / "compiler" / "bench-baseline.json"
-DEFAULT_REPORT = ROOT / "compiler" / "bench-report.json"
+ROOT = HERE.parents[3]
+DEFAULT_BASELINE = ROOT / "src" / "gecko" / "compiler" / "bench-baseline.json"
+DEFAULT_REPORT = ROOT / "src" / "gecko" / "compiler" / "bench-report.json"
 DEFAULT_PROJECTS = HERE.parents[2] / "workspace" / "projects" / "gecko"
 MODES = ("common", "typed")
 

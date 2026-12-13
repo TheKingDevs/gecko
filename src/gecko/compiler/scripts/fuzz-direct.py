@@ -13,10 +13,13 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[4]
 GECKO = ROOT / "bin" / "gecko"
-SCRIPT = ROOT / "compiler" / "scripts" / "direct.sh"
-CACHE = os.environ.get("GECKO_DIRECT_CACHE", "/tmp/opencode/gecko-direct")
+SCRIPT = ROOT / "src" / "gecko" / "compiler" / "scripts" / "direct.sh"
+CACHE = os.environ.get(
+    "GECKO_DIRECT_CACHE",
+    str(pathlib.Path(os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".cache")) / "gecko" / "direct"),
+)
 CASES = int(sys.argv[1]) if len(sys.argv) > 1 else 12
 SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 20261124
 rng = random.Random(SEED)
