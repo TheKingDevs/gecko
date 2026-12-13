@@ -6,159 +6,148 @@
 
 package os
 
-import (
-	"io"
-	"runtime"
-	"syscall"
-)
+import io from "io"
+import runtime from "runtime"
+import syscall from "syscall"
 
-func removeAll(path string) error {
-	if path == "" {
+func removeAll(path: string): error {
+	if (path == "") {
 		// fail silently to retain compatibility with previous behavior
 		// of RemoveAll. See issue 28830.
-		return nil
+		return null
 	}
-
 	// The rmdir system call does not permit removing ".",
 	// so we don't permit it either.
-	if endsWithDot(path) {
+	if (endsWithDot(path)) {
 		return &PathError{Op: "RemoveAll", Path: path, Err: syscall.EINVAL}
 	}
-
 	// Simple case: if Remove works, we're done.
-	err := Remove(path)
-	if err == nil || IsNotExist(err) {
-		return nil
+	var err = Remove(path)
+	if (err == null || IsNotExist(err)) {
+		return null
 	}
-
 	// RemoveAll recurses by deleting the path base from
 	// its parent directory
-	parentDir, base := splitPath(path)
-
-	flag := O_RDONLY
-	if runtime.GKOS == "windows" {
+	var parentDir, base = splitPath(path)
+	var flag = O_RDONLY
+	if (runtime.GOOS == "windows") {
 		// On Windows, the process might not have read permission on the parent directory,
 		// but still can delete files in it. See https://github.com/TheKingDevs/gecko/issue/74134.
 		// We can open a file even if we don't have read permission by passing the
 		// O_WRONLY | O_RDWR flag, which is mapped to FILE_READ_ATTRIBUTES.
 		flag = O_WRONLY | O_RDWR
 	}
-	parent, err := OpenFile(parentDir, flag, 0)
-	if IsNotExist(err) {
+	var parent: *File
+	parent, err = OpenFile(parentDir, flag, 0)
+	if (IsNotExist(err)) {
 		// If parent does not exist, base cannot exist. Fail silently
-		return nil
+		return null
 	}
-	if err != nil {
+	if (err != null) {
 		return err
 	}
 	defer parent.Close()
-
-	if err := removeAllFrom(sysfdType(parent.Fd()), base); err != nil {
-		if pathErr, ok := err.(*PathError); ok {
+	err = removeAllFrom(sysfdType(parent.Fd()), base)
+	if (err != null) {
+		var pathErr, ok = err.(*PathError)
+		if (ok) {
 			pathErr.Path = parentDir + string(PathSeparator) + pathErr.Path
 			err = pathErr
 		}
 		return err
 	}
-	return nil
+	return null
 }
 
-func removeAllFrom(parentFd sysfdType, base string) error {
+func removeAllFrom(parentFd: sysfdType, base: string): error {
 	// Simple case: if Unlink (aka remove) works, we're done.
-	err := removefileat(parentFd, base)
-	if err == nil || IsNotExist(err) {
-		return nil
+	var err = removefileat(parentFd, base)
+	if (err == null || IsNotExist(err)) {
+		return null
 	}
-
 	// EISDIR means that we have a directory, and we need to
 	// remove its contents.
 	// EPERM or EACCES means that we don't have write permission on
 	// the parent directory, but this entry might still be a directory
 	// whose contents need to be removed.
 	// Otherwise just return the error.
-	if err != syscall.EISDIR && err != syscall.EPERM && err != syscall.EACCES {
+	if (err != syscall.EISDIR && err != syscall.EPERM && err != syscall.EACCES) {
 		return &PathError{Op: "unlinkat", Path: base, Err: err}
 	}
-	uErr := err
-
+	var uErr = err
 	// Remove the directory's entries.
-	var recurseErr error
-	for {
+	var recurseErr: error
+	for () {
 		const reqSize = 1024
-		var respSize int
-
+		var respSize: int
 		// Open the directory to recurse into.
-		file, err := openDirAt(parentFd, base)
-		if err != nil {
-			if IsNotExist(err) {
-				return nil
+		var file, err = openDirAt(parentFd, base)
+		if (err != null) {
+			if (IsNotExist(err)) {
+				return null
 			}
-			if err == syscall.ENOTDIR {
+			if (err == syscall.ENOTDIR) {
 				// Not a directory; return the error from the removefileat.
 				return &PathError{Op: "unlinkat", Path: base, Err: uErr}
 			}
-			if _, ok := err.(errSymlink); ok {
+			var ok: boolean
+			_, ok = err.(ErrSymlink)
+			if (ok) {
 				// Not a user-visible error.
 				err = uErr
 			}
 			recurseErr = &PathError{Op: "openfdat", Path: base, Err: err}
 			break
 		}
-
-		for {
-			numErr := 0
-
-			names, readErr := file.Readdirnames(reqSize)
+		for () {
+			var numErr = 0
+			var names, readErr = file.Readdirnames(reqSize)
 			// Errors other than EOF should stop us from continuing.
-			if readErr != nil && readErr != io.EOF {
+			if (readErr != null && readErr != io.EOF) {
 				file.Close()
-				if IsNotExist(readErr) {
-					return nil
+				if (IsNotExist(readErr)) {
+					return null
 				}
 				return &PathError{Op: "readdirnames", Path: base, Err: readErr}
 			}
-
 			respSize = len(names)
-			for _, name := range names {
-				err := removeAllFrom(sysfdType(file.Fd()), name)
-				if err != nil {
-					if pathErr, ok := err.(*PathError); ok {
+			var name: string
+			for (_, name = range names) {
+				var err = removeAllFrom(sysfdType(file.Fd()), name)
+				if (err != null) {
+					var pathErr, ok = err.(*PathError)
+					if (ok) {
 						pathErr.Path = base + string(PathSeparator) + pathErr.Path
 					}
 					numErr++
-					if recurseErr == nil {
+					if (recurseErr == null) {
 						recurseErr = err
 					}
 				}
 			}
-
 			// If we can delete any entry, break to start new iteration.
 			// Otherwise, we discard current names, get next entries and try deleting them.
-			if numErr != reqSize {
+			if (numErr != reqSize) {
 				break
 			}
 		}
-
 		// Removing files from the directory may have caused
 		// the OS to reshuffle it. Simply calling Readdirnames
 		// again may skip some entries. The only reliable way
 		// to avoid this is to close and re-open the
 		// directory. See issue 20841.
 		file.Close()
-
 		// Finish when the end of the directory is reached
-		if respSize < reqSize {
+		if (respSize < reqSize) {
 			break
 		}
 	}
-
 	// Remove the directory itself.
-	unlinkError := removedirat(parentFd, base)
-	if unlinkError == nil || IsNotExist(unlinkError) {
-		return nil
+	var unlinkError = removedirat(parentFd, base)
+	if (unlinkError == null || IsNotExist(unlinkError)) {
+		return null
 	}
-
-	if recurseErr != nil {
+	if (recurseErr != null) {
 		return recurseErr
 	}
 	return &PathError{Op: "unlinkat", Path: base, Err: unlinkError}
@@ -172,10 +161,12 @@ func removeAllFrom(parentFd sysfdType, base string) error {
 // This acts like openFileNolog rather than OpenFile because
 // we are going to (try to) remove the file.
 // The contents of this file are not relevant for test caching.
-func openDirAt(dirfd sysfdType, name string) (*File, error) {
-	fd, err := rootOpenDir(dirfd, name)
-	if err != nil {
-		return nil, err
+
+func openDirAt(dirfd: sysfdType, name: string): (out: *File, err: error) {
+	var fd: sysfdType
+	fd, err = rootOpenDir(dirfd, name)
+	if (err != null) {
+		return null, err
 	}
 	return newDirFile(fd, name)
 }

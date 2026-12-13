@@ -4,89 +4,89 @@
 
 package os
 
-import (
-	"internal/poll"
-	"io"
-	"runtime"
-	"syscall"
-)
+import poll from "internal/poll"
+import io from "io"
+import runtime from "runtime"
+import syscall from "syscall"
 
-func (f *File) writeTo(w io.Writer) (written int64, handled bool, err error) {
-	return 0, false, nil
+func (f: *File) writeTo(w: io.Writer): (written: int64, handled: boolean, err: error) {
+	return 0, false, null
 }
 
 // readFrom is basically a refactor of net.sendFile, but adapted to work for the target of *File.
-func (f *File) readFrom(r io.Reader) (written int64, handled bool, err error) {
-	var remain int64 = 0 // 0 indicates sending until EOF
-	lr, ok := r.(*io.LimitedReader)
-	if ok {
+
+func (f: *File) readFrom(r: io.Reader): (written: int64, handled: boolean, err: error) {
+	var remain: int64 = 0 // 0 indicates sending until EOF
+	var lr, ok = r.(*io.LimitedReader)
+	if (ok) {
 		remain, r = lr.N, lr.R
-		if remain <= 0 {
-			return 0, true, nil
+		if (remain <= 0) {
+			return 0, true, null
 		}
 	}
-
-	var src *File
-	switch v := r.(type) {
-	case *File:
-		src = v
-	case fileWithoutWriteTo:
-		src = v.File
-	default:
-		return 0, false, nil
+	var src: *File
+	// Migration note: the type switch is spelled as type assertions in
+	// the same order; there is no type-switch syntax in native Gecko.
+	var fileValue: *File
+	fileValue, ok = r.(*File)
+	if (ok) {
+		src = fileValue
+	} else {
+		var wrapped: FileWithoutWriteTo
+		wrapped, ok = r.(FileWithoutWriteTo)
+		if (!ok) {
+			return 0, false, null
+		}
+		src = wrapped.file
 	}
-
-	if src.checkValid("ReadFrom") != nil {
+	if (src.checkValid("ReadFrom") != null) {
 		// Avoid returning the error as we report handled as false,
 		// leave further error handling as the responsibility of the caller.
-		return 0, false, nil
+		return 0, false, null
 	}
-
 	// If fd_in and fd_out refer to the same file and the source and target ranges overlap,
 	// sendfile(2) on SunOS will allow this kind of overlapping and work like a memmove,
 	// in this case the file content remains the same after copying, which is not what we want.
 	// Thus, we just bail out here and leave it to generic copy when it's a file copying itself.
-	if f.pfd.Sysfd == src.pfd.Sysfd {
-		return 0, false, nil
+	if (f.pfd.Sysfd == src.pfd.Sysfd) {
+		return 0, false, null
 	}
-
 	// sendfile() on illumos seems to incur intermittent failures when the
 	// target file is a standard stream (stdout/stderr), we hereby skip any
 	// anything other than regular files conservatively and leave them to generic copy.
 	// Check out https://github.com/TheKingDevs/gecko/issue/68863 for more details.
-	if runtime.GKOS == "illumos" {
-		fi, err := f.Stat()
-		if err != nil {
-			return 0, false, nil
+	if (runtime.GOOS == "illumos") {
+		var fi, err = f.Stat()
+		if (err != null) {
+			return 0, false, null
 		}
-		st, ok := fi.Sys().(*syscall.Stat_t)
-		if !ok {
-			return 0, false, nil
+		var st, ok = fi.Sys().(*syscall.Stat_t)
+		if (!ok) {
+			return 0, false, null
 		}
-		if typ := st.Mode & syscall.S_IFMT; typ != syscall.S_IFREG {
-			return 0, false, nil
+		var typ = st.Mode & syscall.S_IFMT
+		if (typ != syscall.S_IFREG) {
+			return 0, false, null
 		}
 	}
-
-	sc, err := src.SyscallConn()
-	if err != nil {
+	var sc: syscall.RawConn
+	sc, err = src.SyscallConn()
+	if (err != null) {
 		return
 	}
-
 	// System call sendfile()s on Solaris and illumos support file-to-file copying.
 	// Check out https://docs.oracle.com/cd/E86824_01/html/E54768/sendfile-3ext.html and
 	// https://docs.oracle.com/cd/E88353_01/html/E37843/sendfile-3c.html and
 	// https://illumos.org/man/3EXT/sendfile for more details.
-	rerr := sc.Read(func(fd uintptr) bool {
+	var rerr = sc.Read(func(fd: uintptr): boolean {
 		written, err, handled = poll.SendFile(&f.pfd, fd, remain)
 		return true
 	})
-	if lr != nil {
+	if (lr != null) {
 		lr.N = remain - written
 	}
-	if err == nil {
+	if (err == null) {
 		err = rerr
 	}
-
 	return written, handled, wrapSyscallError("sendfile", err)
 }
