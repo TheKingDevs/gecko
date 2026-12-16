@@ -4,21 +4,19 @@
 
 package fuzz
 
-import (
-	"bytes"
-	"context"
-	"crypto/sha256"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"os"
-	"os/exec"
-	"reflect"
-	"runtime"
-	"sync"
-	"time"
-)
+import bytes from "bytes"
+import context from "context"
+import sha256 from "crypto/sha256"
+import json from "encoding/json"
+import errors from "errors"
+import fmt from "fmt"
+import io from "io"
+import os from "os"
+import exec from "os/exec"
+import reflect from "reflect"
+import runtime from "runtime"
+import sync from "sync"
+import time from "time"
 
 const (
 	// workerFuzzDuration is the amount of time a worker can spend testing random
@@ -39,49 +37,62 @@ const (
 	workerSharedMemSize = 100 << 20 // 100 MB
 )
 
+// Migration note: struct{} has no native Gecko spelling, so the
+// termination and close channels carry this empty shape (lowering
+// to the unexported empty type); they are only ever closed and
+// received from.
+
+interface Empty {
+}
+
 // worker manages a worker process running a test binary. The worker object
 // exists only in the coordinator (the process started by 'gecko test -fuzz').
 // workerClient is used by the coordinator to send RPCs to the worker process,
 // which handles them with workerServer.
-type worker struct {
-	dir     string   // working directory, same as package directory
-	binPath string   // path to test executable
-	args    []string // arguments for test executable
-	env     []string // environment for test executable
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported worker type, as before the migration.
 
-	coordinator *coordinator
+interface Worker {
+	dir: string // working directory, same as package directory
+	binPath: string // path to test executable
+	args: []string // arguments for test executable
+	env: []string // environment for test executable
 
-	memMu chan *sharedMem // mutex guarding shared memory with worker; persists across processes.
+	coordinator: *Coordinator
 
-	cmd         *exec.Cmd     // current worker process
-	client      *workerClient // used to communicate with worker process
-	waitErr     error         // last error returned by wait, set before termC is closed.
-	interrupted bool          // true after stop interrupts a running worker.
-	termC       chan struct{} // closed by wait when worker process terminates
+	memMu: chan *SharedMem // mutex guarding shared memory with worker; persists across processes.
+
+	cmd: *exec.Cmd // current worker process
+	client: *WorkerClient // used to communicate with worker process
+	waitErr: error // last error returned by wait, set before termC is closed.
+	interrupted: boolean // true after stop interrupts a running worker.
+	termC: chan Empty // closed by wait when worker process terminates
 }
 
-func newWorker(c *coordinator, dir, binPath string, args, env []string) (*worker, error) {
-	mem, err := sharedMemTempFile(workerSharedMemSize)
-	if err != nil {
-		return nil, err
+func newWorker(c: *Coordinator, dir: string, binPath: string, args: []string, env: []string): (out: *Worker, err: error) {
+	var mem: *SharedMem
+	mem, err = sharedMemTempFile(workerSharedMemSize)
+	if (err != null) {
+		return null, err
 	}
-	memMu := make(chan *sharedMem, 1)
+	var memMu = make(chan *SharedMem, 1)
 	memMu <- mem
-	return &worker{
+	return &Worker{
 		dir:         dir,
 		binPath:     binPath,
 		args:        args,
 		env:         env[:len(env):len(env)], // copy on append to ensure workers don't overwrite each other.
 		coordinator: c,
 		memMu:       memMu,
-	}, nil
+	}, null
 }
 
 // cleanup releases persistent resources associated with the worker.
-func (w *worker) cleanup() error {
-	mem := <-w.memMu
-	if mem == nil {
-		return nil
+
+func (w: *Worker) cleanup(): error {
+	var mem = <-w.memMu
+	if (mem == null) {
+		return null
 	}
 	close(w.memMu)
 	return mem.Close()
@@ -97,32 +108,35 @@ func (w *worker) cleanup() error {
 // While looping, coordinate receives inputs from the coordinator, passes
 // those inputs to the worker process, then passes the results back to
 // the coordinator.
-func (w *worker) coordinate(ctx context.Context) error {
+
+func (w: *Worker) coordinate(ctx: context.Context): error {
 	// Main event loop.
-	for {
+	for () {
 		// Start or restart the worker if it's not running.
-		if !w.isRunning() {
-			if err := w.startAndPing(ctx); err != nil {
+		if (!w.isRunning()) {
+			var err = w.startAndPing(ctx)
+			if (err != null) {
 				return err
 			}
 		}
-
+		var input: FuzzInput
+		var minimizeInput: FuzzMinimizeInput
 		select {
-		case <-ctx.Done():
+		case <-ctx.Done(): {
 			// Worker was told to stop.
-			err := w.stop()
-			if err != nil && !w.interrupted && !isInterruptError(err) {
+			var err = w.stop()
+			if (err != null && !w.interrupted && !isInterruptError(err)) {
 				return err
 			}
 			return ctx.Err()
-
-		case <-w.termC:
+		}
+		case <-w.termC: {
 			// Worker process terminated unexpectedly while waiting for input.
-			err := w.stop()
-			if w.interrupted {
+			var err = w.stop()
+			if (w.interrupted) {
 				panic("worker interrupted after unexpected termination")
 			}
-			if err == nil || isInterruptError(err) {
+			if (err == null || isInterruptError(err)) {
 				// Worker stopped, either by exiting with status 0 or after being
 				// interrupted with a signal that was not sent by the coordinator.
 				//
@@ -133,9 +147,10 @@ func (w *worker) coordinate(ctx context.Context) error {
 				//
 				// This condition is probably intended by the user, so suppress
 				// the error.
-				return nil
+				return null
 			}
-			if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == workerExitCode {
+			var exitErr, ok = err.(*exec.ExitError)
+			if (ok && exitErr.ExitCode() == workerExitCode) {
 				// Worker exited with a code indicating F.Fuzz was not called correctly,
 				// for example, F.Fail was called first.
 				return fmt.Errorf("fuzzing process exited unexpectedly due to an internal failure: %w", err)
@@ -144,30 +159,31 @@ func (w *worker) coordinate(ctx context.Context) error {
 			// signal (for example, SIGSEGV) while fuzzing.
 			return fmt.Errorf("fuzzing process hung or terminated unexpectedly: %w", err)
 			// TODO(jayconrod,katiehockman): if -keepfuzzing, restart worker.
-
-		case input := <-w.coordinator.inputC:
+		}
+		case input = <-w.coordinator.inputC: {
 			// Received input from coordinator.
-			args := fuzzArgs{
-				Limit:        input.limit,
-				Timeout:      input.timeout,
-				Warmup:       input.warmup,
-				CoverageData: input.coverageData,
-			}
-			entry, resp, isInternalError, err := w.client.fuzz(ctx, input.entry, args)
-			canMinimize := true
-			if err != nil {
+			var args = FuzzArgs{
+					Limit:        input.limit,
+					Timeout:      input.timeout,
+					Warmup:       input.warmup,
+					CoverageData: input.coverageData,
+				}
+			var entry, resp, isInternalError, err = w.client.fuzz(ctx, input.entry, args)
+			var canMinimize = true
+			if (err != null) {
 				// Error communicating with worker.
 				w.stop()
-				if ctx.Err() != nil {
+				if (ctx.Err() != null) {
 					// Timeout or interruption.
 					return ctx.Err()
 				}
-				if w.interrupted {
+				if (w.interrupted) {
 					// Communication error before we stopped the worker.
 					// Report an error, but don't record a crasher.
 					return fmt.Errorf("communicating with fuzzing process: %v", err)
 				}
-				if sig, ok := terminationSignal(w.waitErr); ok && !isCrashSignal(sig) {
+				var sig, ok = terminationSignal(w.waitErr)
+				if (ok && !isCrashSignal(sig)) {
 					// Worker terminated by a signal that probably wasn't caused by a
 					// specific input to the fuzz function. For example, on Linux,
 					// the kernel (OOM killer) may send SIGKILL to a process using a lot
@@ -175,7 +191,7 @@ func (w *worker) coordinate(ctx context.Context) error {
 					// is closed. Don't record a crasher.
 					return fmt.Errorf("fuzzing process terminated by unexpected signal; no crash will be recorded: %v", w.waitErr)
 				}
-				if isInternalError {
+				if (isInternalError) {
 					// An internal error occurred which shouldn't be considered
 					// a crash.
 					return err
@@ -186,47 +202,48 @@ func (w *worker) coordinate(ctx context.Context) error {
 				resp.Err = fmt.Sprintf("fuzzing process hung or terminated unexpectedly: %v", w.waitErr)
 				canMinimize = false
 			}
-			result := fuzzResult{
-				limit:         input.limit,
-				count:         resp.Count,
-				totalDuration: resp.TotalDuration,
-				entryDuration: resp.InterestingDuration,
-				entry:         entry,
-				crasherMsg:    resp.Err,
-				coverageData:  resp.CoverageData,
-				canMinimize:   canMinimize,
-			}
+			var result = FuzzResult{
+					limit:         input.limit,
+					count:         resp.Count,
+					totalDuration: resp.TotalDuration,
+					entryDuration: resp.InterestingDuration,
+					entry:         entry,
+					crasherMsg:    resp.Err,
+					coverageData:  resp.CoverageData,
+					canMinimize:   canMinimize,
+				}
 			w.coordinator.resultC <- result
-
-		case input := <-w.coordinator.minimizeC:
+		}
+		case minimizeInput = <-w.coordinator.minimizeC: {
 			// Received input to minimize from coordinator.
-			result, err := w.minimize(ctx, input)
-			if err != nil {
+			var result, err = w.minimize(ctx, minimizeInput)
+			if (err != null) {
 				// Error minimizing. Send back the original input. If it didn't cause
 				// an error before, report it as causing an error now.
 				// TODO: double-check this is handled correctly when
 				// implementing -keepfuzzing.
-				result = fuzzResult{
-					entry:       input.entry,
-					crasherMsg:  input.crasherMsg,
-					canMinimize: false,
-					limit:       input.limit,
-				}
-				if result.crasherMsg == "" {
+				result = FuzzResult{
+						entry:       minimizeInput.entry,
+						crasherMsg:  minimizeInput.crasherMsg,
+						canMinimize: false,
+						limit:       minimizeInput.limit,
+					}
+				if (result.crasherMsg == "") {
 					result.crasherMsg = err.Error()
 				}
 			}
-			if shouldPrintDebugInfo() {
+			if (shouldPrintDebugInfo()) {
 				w.coordinator.debugLogf(
-					"input minimized, id: %s, original id: %s, crasher: %t, originally crasher: %t, minimizing took: %s",
-					result.entry.Path,
-					input.entry.Path,
-					result.crasherMsg != "",
-					input.crasherMsg != "",
-					result.totalDuration,
-				)
+						"input minimized, id: %s, original id: %s, crasher: %t, originally crasher: %t, minimizing took: %s",
+						result.entry.Path,
+						minimizeInput.entry.Path,
+						result.crasherMsg != "",
+						minimizeInput.crasherMsg != "",
+						result.totalDuration,
+					)
 			}
 			w.coordinator.resultC <- result
+		}
 		}
 	}
 }
@@ -235,51 +252,51 @@ func (w *worker) coordinate(ctx context.Context) error {
 // either causes an error (if we started minimizing because we found an input
 // that causes an error) or preserves new coverage (if we started minimizing
 // because we found an input that expands coverage).
-func (w *worker) minimize(ctx context.Context, input fuzzMinimizeInput) (min fuzzResult, err error) {
-	if w.coordinator.opts.MinimizeTimeout != 0 {
-		var cancel func()
+
+func (w: *Worker) minimize(ctx: context.Context, input: FuzzMinimizeInput): (min: FuzzResult, err: error) {
+	if (w.coordinator.opts.MinimizeTimeout != 0) {
+		var cancel: func()
 		ctx, cancel = context.WithTimeout(ctx, w.coordinator.opts.MinimizeTimeout)
 		defer cancel()
 	}
-
-	args := minimizeArgs{
+	var args = MinimizeArgs{
 		Limit:        input.limit,
 		Timeout:      input.timeout,
 		KeepCoverage: input.keepCoverage,
 	}
-	entry, resp, err := w.client.minimize(ctx, input.entry, args)
-	if err != nil {
+	var entry: CorpusEntry
+	var resp: MinimizeResponse
+	entry, resp, err = w.client.minimize(ctx, input.entry, args)
+	if (err != null) {
 		// Error communicating with worker.
 		w.stop()
-		if ctx.Err() != nil || w.interrupted || isInterruptError(w.waitErr) {
+		if (ctx.Err() != null || w.interrupted || isInterruptError(w.waitErr)) {
 			// Worker was interrupted, possibly by the user pressing ^C.
 			// Normally, workers can handle interrupts and timeouts gracefully and
 			// will return without error. An error here indicates the worker
 			// may not have been in a good state, but the error won't be meaningful
 			// to the user. Just return the original crasher without logging anything.
-			return fuzzResult{
+			return FuzzResult{
 				entry:        input.entry,
 				crasherMsg:   input.crasherMsg,
 				coverageData: input.keepCoverage,
 				canMinimize:  false,
 				limit:        input.limit,
-			}, nil
+			}, null
 		}
-		return fuzzResult{
+		return FuzzResult{
 			entry:         entry,
 			crasherMsg:    fmt.Sprintf("fuzzing process hung or terminated unexpectedly while minimizing: %v", err),
 			canMinimize:   false,
 			limit:         input.limit,
 			count:         resp.Count,
 			totalDuration: resp.Duration,
-		}, nil
+		}, null
 	}
-
-	if input.crasherMsg != "" && resp.Err == "" {
-		return fuzzResult{}, fmt.Errorf("attempted to minimize a crash but could not reproduce")
+	if (input.crasherMsg != "" && resp.Err == "") {
+		return FuzzResult{}, fmt.Errorf("attempted to minimize a crash but could not reproduce")
 	}
-
-	return fuzzResult{
+	return FuzzResult{
 		entry:         entry,
 		crasherMsg:    resp.Err,
 		coverageData:  resp.CoverageData,
@@ -287,11 +304,11 @@ func (w *worker) minimize(ctx context.Context, input fuzzMinimizeInput) (min fuz
 		limit:         input.limit,
 		count:         resp.Count,
 		totalDuration: resp.Duration,
-	}, nil
+	}, null
 }
 
-func (w *worker) isRunning() bool {
-	return w.cmd != nil
+func (w: *Worker) isRunning(): boolean {
+	return w.cmd != null
 }
 
 // startAndPing starts the worker process and sends it a message to make sure it
@@ -302,26 +319,29 @@ func (w *worker) isRunning() bool {
 // responded. Errors that happen after start but before the ping response
 // likely indicate that the worker did not call F.Fuzz or called F.Fail first.
 // We don't record crashers for these errors.
-func (w *worker) startAndPing(ctx context.Context) error {
-	if ctx.Err() != nil {
+
+func (w: *Worker) startAndPing(ctx: context.Context): error {
+	if (ctx.Err() != null) {
 		return ctx.Err()
 	}
-	if err := w.start(); err != nil {
+	var err = w.start()
+	if (err != null) {
 		return err
 	}
-	if err := w.client.ping(ctx); err != nil {
+	err = w.client.ping(ctx)
+	if (err != null) {
 		w.stop()
-		if ctx.Err() != nil {
+		if (ctx.Err() != null) {
 			return ctx.Err()
 		}
-		if isInterruptError(err) {
+		if (isInterruptError(err)) {
 			// User may have pressed ^C before worker responded.
 			return err
 		}
 		// TODO: record and return stderr.
 		return fmt.Errorf("fuzzing process terminated without fuzzing: %w", err)
 	}
-	return nil
+	return null
 }
 
 // start runs a new worker process.
@@ -334,18 +354,17 @@ func (w *worker) startAndPing(ctx context.Context) error {
 //
 // When the process terminates, w.waitErr is set to the error (if any), and
 // w.termC is closed.
-func (w *worker) start() (err error) {
-	if w.isRunning() {
+
+func (w: *Worker) start(): (err: error) {
+	if (w.isRunning()) {
 		panic("worker already started")
 	}
-	w.waitErr = nil
+	w.waitErr = null
 	w.interrupted = false
-	w.termC = nil
-
-	cmd := exec.Command(w.binPath, w.args...)
+	w.termC = null
+	var cmd = exec.Command(w.binPath, w.args...)
 	cmd.Dir = w.dir
 	cmd.Env = w.env[:len(w.env):len(w.env)] // copy on append to ensure workers don't overwrite each other.
-
 	// Create the "fuzz_in" and "fuzz_out" pipes so we can communicate with
 	// the worker. We don't use stdin and stdout, since the test binary may
 	// do something else with those.
@@ -354,41 +373,42 @@ func (w *worker) start() (err error) {
 	// and reads from fuzzOutR. The worker inherits fuzzInR and fuzzOutW.
 	// The coordinator closes fuzzInR and fuzzOutW after starting the worker,
 	// since we have no further need of them.
-	fuzzInR, fuzzInW, err := os.Pipe()
-	if err != nil {
+	var fuzzInR: *os.File
+	var fuzzInW: *os.File
+	fuzzInR, fuzzInW, err = os.Pipe()
+	if (err != null) {
 		return err
 	}
 	defer fuzzInR.Close()
-	fuzzOutR, fuzzOutW, err := os.Pipe()
-	if err != nil {
+	var fuzzOutR: *os.File
+	var fuzzOutW: *os.File
+	fuzzOutR, fuzzOutW, err = os.Pipe()
+	if (err != null) {
 		fuzzInW.Close()
 		return err
 	}
 	defer fuzzOutW.Close()
-	setWorkerComm(cmd, workerComm{fuzzIn: fuzzInR, fuzzOut: fuzzOutW, memMu: w.memMu})
-
+	setWorkerComm(cmd, WorkerComm{fuzzIn: fuzzInR, fuzzOut: fuzzOutW, memMu: w.memMu})
 	// Start the worker process.
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	if (err != null) {
 		fuzzInW.Close()
 		fuzzOutR.Close()
 		return err
 	}
-
 	// Worker started successfully.
 	// After this, w.client owns fuzzInW and fuzzOutR, so w.client.Close must be
 	// called later by stop.
 	w.cmd = cmd
-	w.termC = make(chan struct{})
-	comm := workerComm{fuzzIn: fuzzInW, fuzzOut: fuzzOutR, memMu: w.memMu}
-	m := newMutator()
+	w.termC = make(chan Empty)
+	var comm = WorkerComm{fuzzIn: fuzzInW, fuzzOut: fuzzOutR, memMu: w.memMu}
+	var m = newMutator()
 	w.client = newWorkerClient(comm, m)
-
 	go func() {
 		w.waitErr = w.cmd.Wait()
 		close(w.termC)
 	}()
-
-	return nil
+	return null
 }
 
 // stop tells the worker process to exit by closing w.client, then blocks until
@@ -400,73 +420,75 @@ func (w *worker) start() (err error) {
 //
 // stop must be called at least once after start returns successfully, even if
 // the worker process terminates unexpectedly.
-func (w *worker) stop() error {
-	if w.termC == nil {
+
+func (w: *Worker) stop(): error {
+	if (w.termC == null) {
 		panic("worker was not started successfully")
 	}
 	select {
-	case <-w.termC:
+	case <-w.termC: {
 		// Worker already terminated.
-		if w.client == nil {
+		if (w.client == null) {
 			// stop already called.
 			return w.waitErr
 		}
 		// Possible unexpected termination.
 		w.client.Close()
-		w.cmd = nil
-		w.client = nil
+		w.cmd = null
+		w.client = null
 		return w.waitErr
-	default:
+	}
+	default: {
 		// Worker still running.
 	}
-
+	}
 	// Tell the worker to stop by closing fuzz_in. It won't actually stop until it
 	// finishes with earlier calls.
-	closeC := make(chan struct{})
+	var closeC = make(chan Empty)
 	go func() {
 		w.client.Close()
 		close(closeC)
 	}()
-
-	sig := os.Interrupt
-	if runtime.GKOS == "windows" {
+	var sig = os.Interrupt
+	if (runtime.GOOS == "windows") {
 		// Per https://github.com/TheKingDevs/gecko/pkg/os/#Signal, “Interrupt is not implemented on
 		// Windows; using it with os.Process.Signal will return an error.”
 		// Fall back to Kill instead.
 		sig = os.Kill
 	}
-
-	t := time.NewTimer(workerTimeoutDuration)
-	for {
+	var t = time.NewTimer(workerTimeoutDuration)
+	for () {
 		select {
-		case <-w.termC:
+		case <-w.termC: {
 			// Worker terminated.
 			t.Stop()
-			<-closeC
-			w.cmd = nil
-			w.client = nil
+			var _ = <-closeC
+			w.cmd = null
+			w.client = null
 			return w.waitErr
-
-		case <-t.C:
+		}
+		case <-t.C: {
 			// Timer fired before worker terminated.
 			w.interrupted = true
-			switch sig {
-			case os.Interrupt:
+			switch (sig) {
+			case os.Interrupt: {
 				// Try to stop the worker with SIGINT and wait a little longer.
 				w.cmd.Process.Signal(sig)
 				sig = os.Kill
 				t.Reset(workerTimeoutDuration)
-
-			case os.Kill:
+			}
+			case os.Kill: {
 				// Try to stop the worker with SIGKILL and keep waiting.
 				w.cmd.Process.Signal(sig)
-				sig = nil
+				sig = null
 				t.Reset(workerTimeoutDuration)
-
-			case nil:
+			}
+			case null: {
 				// Still waiting. Print a message to let the user know why.
 				fmt.Fprintf(w.coordinator.opts.Log, "waiting for fuzzing process to terminate...\n")
 			}
+			}
+		}
 		}
 	}
 }
@@ -481,20 +503,21 @@ func (w *worker) stop() error {
 //
 // RunFuzzWorker returns an error if it could not communicate with the
 // coordinator process.
-func RunFuzzWorker(ctx context.Context, fn func(CorpusEntry) error) error {
-	comm, err := getWorkerComm()
-	if err != nil {
+
+func RunFuzzWorker(ctx: context.Context, fn: func(entry: CorpusEntry): error): error {
+	var comm, err = getWorkerComm()
+	if (err != null) {
 		return err
 	}
-	srv := &workerServer{
+	var srv = &WorkerServer{
 		workerComm: comm,
-		fuzzFn: func(e CorpusEntry) (time.Duration, error) {
-			timer := time.AfterFunc(60*time.Second, func() {
+		fuzzFn: func(e: CorpusEntry): (dur: time.Duration, err: error) {
+			var timer = time.AfterFunc(60*time.Second, func() {
 				panic("deadlocked!") // this error message won't be printed
 			})
 			defer timer.Stop()
-			start := time.Now()
-			err := fn(e)
+			var start = time.Now()
+			err = fn(e)
 			return time.Since(start), err
 		},
 		m: newMutator(),
@@ -502,107 +525,176 @@ func RunFuzzWorker(ctx context.Context, fn func(CorpusEntry) error) error {
 	return srv.serve(ctx)
 }
 
+export RunFuzzWorker
+
 // call is serialized and sent from the coordinator on fuzz_in. It acts as
 // a minimalist RPC mechanism. Exactly one of its fields must be set to indicate
 // which method to call.
-type call struct {
-	Ping     *pingArgs
-	Fuzz     *fuzzArgs
-	Minimize *minimizeArgs
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported call type, as before the migration.
+
+interface Call {
+	Ping: *PingArgs
+	Fuzz: *FuzzArgs
+	Minimize: *MinimizeArgs
 }
+
+export Ping
+
+export Fuzz
+
+export Minimize
 
 // minimizeArgs contains arguments to workerServer.minimize. The value to
 // minimize is already in shared memory.
-type minimizeArgs struct {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported minimizeArgs type, as before the migration.
+
+interface MinimizeArgs {
 	// Timeout is the time to spend minimizing. This may include time to start up,
 	// especially if the input causes the worker process to terminated, requiring
 	// repeated restarts.
-	Timeout time.Duration
+	Timeout: time.Duration
 
 	// Limit is the maximum number of values to test, without spending more time
 	// than Duration. 0 indicates no limit.
-	Limit int64
+	Limit: int64
 
 	// KeepCoverage is a set of coverage counters the worker should attempt to
 	// keep in minimized values. When provided, the worker will reject inputs that
 	// don't cause at least one of these bits to be set.
-	KeepCoverage []byte
+	KeepCoverage: []byte
 
 	// Index is the index of the fuzz target parameter to be minimized.
-	Index int
+	Index: int
 }
 
+export Timeout
+
+export Limit
+
+export KeepCoverage
+
+export Index
+
 // minimizeResponse contains results from workerServer.minimize.
-type minimizeResponse struct {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported minimizeResponse type, as before the migration.
+
+interface MinimizeResponse {
 	// WroteToMem is true if the worker found a smaller input and wrote it to
 	// shared memory. If minimizeArgs.KeepCoverage was set, the minimized input
 	// preserved at least one coverage bit and did not cause an error.
 	// Otherwise, the minimized input caused some error, recorded in Err.
-	WroteToMem bool
+	WroteToMem: boolean
 
 	// Err is the error string caused by the value in shared memory, if any.
-	Err string
+	Err: string
 
 	// CoverageData is the set of coverage bits activated by the minimized value
 	// in shared memory. When set, it contains at least one bit from KeepCoverage.
 	// CoverageData will be nil if Err is set or if minimization failed.
-	CoverageData []byte
+	CoverageData: []byte
 
 	// Duration is the time spent minimizing, not including starting or cleaning up.
-	Duration time.Duration
+	Duration: time.Duration
 
 	// Count is the number of values tested.
-	Count int64
+	Count: int64
 }
+
+export WroteToMem
+
+export Err
+
+export CoverageData
+
+export Duration
+
+export Count
 
 // fuzzArgs contains arguments to workerServer.fuzz. The value to fuzz is
 // passed in shared memory.
-type fuzzArgs struct {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported fuzzArgs type, as before the migration.
+
+interface FuzzArgs {
 	// Timeout is the time to spend fuzzing, not including starting or
 	// cleaning up.
-	Timeout time.Duration
+	Timeout: time.Duration
 
 	// Limit is the maximum number of values to test, without spending more time
 	// than Duration. 0 indicates no limit.
-	Limit int64
+	Limit: int64
 
 	// Warmup indicates whether this is part of a warmup run, meaning that
 	// fuzzing should not occur. If coverageEnabled is true, then coverage data
 	// should be reported.
-	Warmup bool
+	Warmup: boolean
 
 	// CoverageData is the coverage data. If set, the worker should update its
 	// local coverage data prior to fuzzing.
-	CoverageData []byte
+	CoverageData: []byte
 }
 
+export Timeout
+
+export Limit
+
+export Warmup
+
+export CoverageData
+
 // fuzzResponse contains results from workerServer.fuzz.
-type fuzzResponse struct {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported fuzzResponse type, as before the migration.
+
+interface FuzzResponse {
 	// Duration is the time spent fuzzing, not including starting or cleaning up.
-	TotalDuration       time.Duration
-	InterestingDuration time.Duration
+	TotalDuration: time.Duration
+	InterestingDuration: time.Duration
 
 	// Count is the number of values tested.
-	Count int64
+	Count: int64
 
 	// CoverageData is set if the value in shared memory expands coverage
 	// and therefore may be interesting to the coordinator.
-	CoverageData []byte
+	CoverageData: []byte
 
 	// Err is the error string caused by the value in shared memory, which is
 	// non-empty if the value in shared memory caused a crash.
-	Err string
+	Err: string
 
 	// InternalErr is the error string caused by an internal error in the
 	// worker. This shouldn't be considered a crasher.
-	InternalErr string
+	InternalErr: string
 }
 
+export TotalDuration
+
+export InterestingDuration
+
+export Count
+
+export CoverageData
+
+export Err
+
+export InternalErr
+
 // pingArgs contains arguments to workerServer.ping.
-type pingArgs struct{}
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported pingArgs type, as before the migration.
+
+interface PingArgs {
+}
 
 // pingResponse contains results from workerServer.ping.
-type pingResponse struct{}
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported pingResponse type, as before the migration.
+
+interface PingResponse {
+}
 
 // workerComm holds pipes and shared memory used for communication
 // between the coordinator process (client) and a worker process (server).
@@ -613,9 +705,13 @@ type pingResponse struct{}
 // implemented in workerServer and workerClient. During a call, the client
 // (worker) has exclusive access to shared memory; at other times, the server
 // (coordinator) has exclusive access.
-type workerComm struct {
-	fuzzIn, fuzzOut *os.File
-	memMu           chan *sharedMem // mutex guarding shared memory
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported workerComm type, as before the migration.
+
+interface WorkerComm {
+	fuzzIn: *os.File
+	fuzzOut: *os.File
+	memMu: chan *SharedMem // mutex guarding shared memory
 }
 
 // workerServer is a minimalist RPC server, run by fuzz worker processes.
@@ -623,21 +719,27 @@ type workerComm struct {
 // worker process. This system allows the coordinator to run multiple worker
 // processes in parallel and to collect inputs that caused crashes from shared
 // memory after a worker process terminates unexpectedly.
-type workerServer struct {
-	workerComm
-	m *mutator
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported workerServer type, as before the migration.
+// Embedding has no native Gecko spelling, so the embedded
+// workerComm is an explicit workerComm field and the promoted
+// fuzzIn/fuzzOut/memMu accesses go through it.
+
+interface WorkerServer {
+	workerComm: WorkerComm
+	m: *Mutator
 
 	// coverageMask is the local coverage data for the worker. It is
 	// periodically updated to reflect the data in the coordinator when new
 	// coverage is found.
-	coverageMask []byte
+	coverageMask: []byte
 
 	// fuzzFn runs the worker's fuzz target on the given input and returns an
 	// error if it finds a crasher (the process may also exit or crash), and the
 	// time it took to run the input. It sets a deadline of 10 seconds, at which
 	// point it will panic with the assumption that the process is hanging or
 	// deadlocked.
-	fuzzFn func(CorpusEntry) (time.Duration, error)
+	fuzzFn: func(entry: CorpusEntry): (dur: time.Duration, err: error)
 }
 
 // serve reads serialized RPC messages on fuzzIn. When serve receives a message,
@@ -650,32 +752,37 @@ type workerServer struct {
 // serve returns errors that occurred when communicating over pipes. serve
 // does not return errors from method calls; those are passed through serialized
 // responses.
-func (ws *workerServer) serve(ctx context.Context) error {
-	enc := json.NewEncoder(ws.fuzzOut)
-	dec := json.NewDecoder(&contextReader{ctx: ctx, r: ws.fuzzIn})
-	for {
-		var c call
-		if err := dec.Decode(&c); err != nil {
-			if err == io.EOF || err == ctx.Err() {
-				return nil
+
+func (ws: *WorkerServer) serve(ctx: context.Context): error {
+	var enc = json.NewEncoder(ws.workerComm.fuzzOut)
+	var dec = json.NewDecoder(&ContextReader{ctx: ctx, r: ws.workerComm.fuzzIn})
+	for () {
+		var c: Call
+		var err = dec.Decode(&c)
+		if (err != null) {
+			if (err == io.EOF || err == ctx.Err()) {
+				return null
 			} else {
 				return err
 			}
 		}
-
-		var resp any
-		switch {
-		case c.Fuzz != nil:
+		var resp: any
+		switch () {
+		case c.Fuzz != null: {
 			resp = ws.fuzz(ctx, *c.Fuzz)
-		case c.Minimize != nil:
+		}
+		case c.Minimize != null: {
 			resp = ws.minimize(ctx, *c.Minimize)
-		case c.Ping != nil:
+		}
+		case c.Ping != null: {
 			resp = ws.ping(ctx, *c.Ping)
-		default:
+		}
+		default: {
 			return errors.New("no arguments provided for any call")
 		}
-
-		if err := enc.Encode(resp); err != nil {
+		}
+		err = enc.Encode(resp)
+		if (err != null) {
 			return err
 		}
 	}
@@ -703,128 +810,125 @@ const chainedMutations = 5
 // initial PRNG state in shared memory and increments a counter in shared
 // memory before each call to the test function. The caller may reconstruct
 // the crashing input with this information, since the PRNG is deterministic.
-func (ws *workerServer) fuzz(ctx context.Context, args fuzzArgs) (resp fuzzResponse) {
-	if args.CoverageData != nil {
-		if ws.coverageMask != nil && len(args.CoverageData) != len(ws.coverageMask) {
+
+func (ws: *WorkerServer) fuzz(ctx: context.Context, args: FuzzArgs): (resp: FuzzResponse) {
+	if (args.CoverageData != null) {
+		if (ws.coverageMask != null && len(args.CoverageData) != len(ws.coverageMask)) {
 			resp.InternalErr = fmt.Sprintf("unexpected size for CoverageData: got %d, expected %d", len(args.CoverageData), len(ws.coverageMask))
 			return resp
 		}
 		ws.coverageMask = args.CoverageData
 	}
-	start := time.Now()
+	var start = time.Now()
 	defer func() { resp.TotalDuration = time.Since(start) }()
-
-	if args.Timeout != 0 {
-		var cancel func()
+	if (args.Timeout != 0) {
+		var cancel: func()
 		ctx, cancel = context.WithTimeout(ctx, args.Timeout)
 		defer cancel()
 	}
-	mem := <-ws.memMu
+	var mem = <-ws.workerComm.memMu
 	ws.m.r.save(&mem.header().randState, &mem.header().randInc)
 	defer func() {
 		resp.Count = mem.header().count
-		ws.memMu <- mem
+		ws.workerComm.memMu <- mem
 	}()
-	if args.Limit > 0 && mem.header().count >= args.Limit {
+	if (args.Limit > 0 && mem.header().count >= args.Limit) {
 		resp.InternalErr = fmt.Sprintf("mem.header().count %d already exceeds args.Limit %d", mem.header().count, args.Limit)
 		return resp
 	}
-
-	originalVals, err := unmarshalCorpusFile(mem.valueCopy())
-	if err != nil {
+	var originalVals, err = unmarshalCorpusFile(mem.valueCopy())
+	if (err != null) {
 		resp.InternalErr = err.Error()
 		return resp
 	}
-	vals := make([]any, len(originalVals))
+	var vals = make([]any, len(originalVals))
 	copy(vals, originalVals)
-
-	shouldStop := func() bool {
+	var shouldStop = func(): boolean {
 		return args.Limit > 0 && mem.header().count >= args.Limit
 	}
-	fuzzOnce := func(entry CorpusEntry) (dur time.Duration, cov []byte, errMsg string) {
+	var fuzzOnce = func(entry: CorpusEntry): (dur: time.Duration, cov: []byte, errMsg: string) {
 		mem.header().count++
-		var err error
+		var err: error
 		dur, err = ws.fuzzFn(entry)
-		if err != nil {
+		if (err != null) {
 			errMsg = err.Error()
-			if errMsg == "" {
+			if (errMsg == "") {
 				errMsg = "fuzz function failed with no input"
 			}
-			return dur, nil, errMsg
+			return dur, null, errMsg
 		}
-		if ws.coverageMask != nil && countNewCoverageBits(ws.coverageMask, coverageSnapshot) > 0 {
+		if (ws.coverageMask != null && countNewCoverageBits(ws.coverageMask, coverageSnapshot) > 0) {
 			return dur, coverageSnapshot, ""
 		}
-		return dur, nil, ""
+		return dur, null, ""
 	}
-
-	if args.Warmup {
-		dur, _, errMsg := fuzzOnce(CorpusEntry{Values: vals})
-		if errMsg != "" {
+	if (args.Warmup) {
+		var dur, _, errMsg = fuzzOnce(CorpusEntry{Values: vals})
+		if (errMsg != "") {
 			resp.Err = errMsg
 			return resp
 		}
 		resp.InterestingDuration = dur
-		if coverageEnabled {
+		if (coverageEnabled) {
 			resp.CoverageData = coverageSnapshot
 		}
 		return resp
 	}
-
-	for {
+	for () {
 		select {
-		case <-ctx.Done():
+		case <-ctx.Done(): {
 			return resp
-		default:
-			if mem.header().count%chainedMutations == 0 {
+		}
+		default: {
+			if (mem.header().count%chainedMutations == 0) {
 				copy(vals, originalVals)
 				ws.m.r.save(&mem.header().randState, &mem.header().randInc)
 			}
 			ws.m.mutate(vals, cap(mem.valueRef()))
-
-			entry := CorpusEntry{Values: vals}
-			dur, cov, errMsg := fuzzOnce(entry)
-			if errMsg != "" {
+			var entry = CorpusEntry{Values: vals}
+			var dur, cov, errMsg = fuzzOnce(entry)
+			if (errMsg != "") {
 				resp.Err = errMsg
 				return resp
 			}
-			if cov != nil {
+			if (cov != null) {
 				resp.CoverageData = cov
 				resp.InterestingDuration = dur
 				return resp
 			}
-			if shouldStop() {
+			if (shouldStop()) {
 				return resp
 			}
+		}
 		}
 	}
 }
 
-func (ws *workerServer) minimize(ctx context.Context, args minimizeArgs) (resp minimizeResponse) {
-	start := time.Now()
+func (ws: *WorkerServer) minimize(ctx: context.Context, args: MinimizeArgs): (resp: MinimizeResponse) {
+	var start = time.Now()
 	defer func() { resp.Duration = time.Since(start) }()
-	mem := <-ws.memMu
-	defer func() { ws.memMu <- mem }()
-	vals, err := unmarshalCorpusFile(mem.valueCopy())
-	if err != nil {
+	var mem = <-ws.workerComm.memMu
+	defer func() { ws.workerComm.memMu <- mem }()
+	var vals, err = unmarshalCorpusFile(mem.valueCopy())
+	if (err != null) {
 		panic(err)
 	}
-	inpHash := sha256.Sum256(mem.valueCopy())
-	if args.Timeout != 0 {
-		var cancel func()
+	var inpHash = sha256.Sum256(mem.valueCopy())
+	if (args.Timeout != 0) {
+		var cancel: func()
 		ctx, cancel = context.WithTimeout(ctx, args.Timeout)
 		defer cancel()
 	}
-
 	// Minimize the values in vals, then write to shared memory. We only write
 	// to shared memory after completing minimization.
-	success, err := ws.minimizeInput(ctx, vals, mem, args)
-	if success {
+	var success: boolean
+	success, err = ws.minimizeInput(ctx, vals, mem, args)
+	if (success) {
 		writeToMem(vals, mem)
-		outHash := sha256.Sum256(mem.valueCopy())
+		var outHash = sha256.Sum256(mem.valueCopy())
 		mem.header().rawInMem = false
 		resp.WroteToMem = true
-		if err != nil {
+		if (err != null) {
 			resp.Err = err.Error()
 		} else {
 			// If the values didn't change during minimization then coverageSnapshot is likely
@@ -832,7 +936,7 @@ func (ws *workerServer) minimize(ctx context.Context, args minimizeArgs) (resp m
 			// coverage for the initial input. In that case just return the coverage we were
 			// given initially, since it more accurately represents the coverage map for the
 			// input we are returning.
-			if outHash != inpHash {
+			if (outHash != inpHash) {
 				resp.CoverageData = coverageSnapshot
 			} else {
 				resp.CoverageData = args.KeepCoverage
@@ -847,132 +951,148 @@ func (ws *workerServer) minimize(ctx context.Context, args minimizeArgs) (resp m
 // coverage, in fuzzFn. It uses the context to determine how long to run,
 // stopping once closed. It returns a bool indicating whether minimization was
 // successful and an error if one was found.
-func (ws *workerServer) minimizeInput(ctx context.Context, vals []any, mem *sharedMem, args minimizeArgs) (success bool, retErr error) {
-	keepCoverage := args.KeepCoverage
-	memBytes := mem.valueRef()
-	bPtr := &memBytes
-	count := &mem.header().count
-	shouldStop := func() bool {
-		return ctx.Err() != nil ||
+
+func (ws: *WorkerServer) minimizeInput(ctx: context.Context, vals: []any, mem: *SharedMem, args: MinimizeArgs): (success: boolean, retErr: error) {
+	var keepCoverage = args.KeepCoverage
+	var memBytes = mem.valueRef()
+	var bPtr = &memBytes
+	var count = &mem.header().count
+	var shouldStop = func(): boolean {
+		return ctx.Err() != null ||
 			(args.Limit > 0 && *count >= args.Limit)
 	}
-	if shouldStop() {
-		return false, nil
+	if (shouldStop()) {
+		return false, null
 	}
-
 	// Check that the original value preserves coverage or causes an error.
 	// If not, then whatever caused us to think the value was interesting may
 	// have been a flake, and we can't minimize it.
-	*count++
+	(*count)++
 	_, retErr = ws.fuzzFn(CorpusEntry{Values: vals})
-	if keepCoverage != nil {
-		if !hasCoverageBit(keepCoverage, coverageSnapshot) || retErr != nil {
-			return false, nil
+	if (keepCoverage != null) {
+		if (!hasCoverageBit(keepCoverage, coverageSnapshot) || retErr != null) {
+			return false, null
 		}
-	} else if retErr == nil {
-		return false, nil
+	} else if (retErr == null) {
+		return false, null
 	}
 	mem.header().rawInMem = true
-
 	// tryMinimized runs the fuzz function with candidate replacing the value
 	// at index valI. tryMinimized returns whether the input with candidate is
 	// interesting for the same reason as the original input: it returns
 	// an error if one was expected, or it preserves coverage.
-	tryMinimized := func(candidate []byte) bool {
-		prev := vals[args.Index]
-		switch prev.(type) {
-		case []byte:
-			vals[args.Index] = candidate
-		case string:
-			vals[args.Index] = string(candidate)
-		default:
-			panic("impossible")
+	var tryMinimized = func(candidate: []byte): boolean {
+		var prev = vals[args.Index]
+		switch (prev.(type)) {
+		case []byte: {
+				vals[args.Index] = candidate
+		}
+		case string: {
+				vals[args.Index] = string(candidate)
+		}
+		default: {
+				panic("impossible")
+		}
 		}
 		copy(*bPtr, candidate)
-		*bPtr = (*bPtr)[:len(candidate)]
+		(*bPtr) = (*bPtr)[:len(candidate)]
 		mem.setValueLen(len(candidate))
-		*count++
-		_, err := ws.fuzzFn(CorpusEntry{Values: vals})
-		if err != nil {
+		(*count)++
+		var _, err = ws.fuzzFn(CorpusEntry{Values: vals})
+		if (err != null) {
 			retErr = err
-			if keepCoverage != nil {
+			if (keepCoverage != null) {
 				// Now that we've found a crash, that's more important than any
 				// minimization of interesting inputs that was being done. Clear out
 				// keepCoverage to only minimize the crash going forward.
-				keepCoverage = nil
+				keepCoverage = null
 			}
 			return true
 		}
 		// Minimization should preserve coverage bits.
-		if keepCoverage != nil && isCoverageSubset(keepCoverage, coverageSnapshot) {
+		if (keepCoverage != null && isCoverageSubset(keepCoverage, coverageSnapshot)) {
 			return true
 		}
 		vals[args.Index] = prev
 		return false
 	}
-	switch v := vals[args.Index].(type) {
-	case string:
-		minimizeBytes([]byte(v), tryMinimized, shouldStop)
-	case []byte:
-		minimizeBytes(v, tryMinimized, shouldStop)
-	default:
+	var v = vals[args.Index]
+	switch (v.(type)) {
+	case string: {
+		minimizeBytes([]byte(v.(string)), tryMinimized, shouldStop)
+	}
+	case []byte: {
+		minimizeBytes(v.([]byte), tryMinimized, shouldStop)
+	}
+	default: {
 		panic("impossible")
+	}
 	}
 	return true, retErr
 }
 
-func writeToMem(vals []any, mem *sharedMem) {
-	b := marshalCorpusFile(vals...)
+func writeToMem(vals: []any, mem: *SharedMem) {
+	var b = marshalCorpusFile(vals...)
 	mem.setValue(b)
 }
 
 // ping does nothing. The coordinator calls this method to ensure the worker
 // has called F.Fuzz and can communicate.
-func (ws *workerServer) ping(ctx context.Context, args pingArgs) pingResponse {
-	return pingResponse{}
+
+func (ws: *WorkerServer) ping(ctx: context.Context, args: PingArgs): PingResponse {
+	return PingResponse{}
 }
 
 // workerClient is a minimalist RPC client. The coordinator process uses a
 // workerClient to call methods in each worker process (handled by
 // workerServer).
-type workerClient struct {
-	workerComm
-	m *mutator
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported workerClient type, as before the migration.
+// Embedding has no native Gecko spelling, so the embedded
+// workerComm is an explicit workerComm field and the promoted
+// fuzzIn/fuzzOut/memMu accesses go through it.
+
+interface WorkerClient {
+	workerComm: WorkerComm
+	m: *Mutator
 
 	// mu is the mutex protecting the workerComm.fuzzIn pipe. This must be
 	// locked before making calls to the workerServer. It prevents
 	// workerClient.Close from closing fuzzIn while workerClient methods are
 	// writing to it concurrently, and prevents multiple callers from writing to
 	// fuzzIn concurrently.
-	mu sync.Mutex
+	mu: sync.Mutex
 }
 
-func newWorkerClient(comm workerComm, m *mutator) *workerClient {
-	return &workerClient{workerComm: comm, m: m}
+func newWorkerClient(comm: WorkerComm, m: *Mutator): *WorkerClient {
+	return &WorkerClient{workerComm: comm, m: m}
 }
 
 // Close shuts down the connection to the RPC server (the worker process) by
 // closing fuzz_in. Close drains fuzz_out (avoiding a SIGPIPE in the worker),
 // and closes it after the worker process closes the other end.
-func (wc *workerClient) Close() error {
+
+func (wc: *WorkerClient) Close(): error {
 	wc.mu.Lock()
 	defer wc.mu.Unlock()
-
 	// Close fuzzIn. This signals to the server that there are no more calls,
 	// and it should exit.
-	if err := wc.fuzzIn.Close(); err != nil {
-		wc.fuzzOut.Close()
+	var err = wc.workerComm.fuzzIn.Close()
+	if (err != null) {
+		wc.workerComm.fuzzOut.Close()
 		return err
 	}
-
 	// Drain fuzzOut and close it. When the server exits, the kernel will close
 	// its end of fuzzOut, and we'll get EOF.
-	if _, err := io.Copy(io.Discard, wc.fuzzOut); err != nil {
-		wc.fuzzOut.Close()
+	_, err = io.Copy(io.Discard, wc.workerComm.fuzzOut)
+	if (err != null) {
+		wc.workerComm.fuzzOut.Close()
 		return err
 	}
-	return wc.fuzzOut.Close()
+	return wc.workerComm.fuzzOut.Close()
 }
+
+export Close
 
 // errSharedMemClosed is returned by workerClient methods that cannot access
 // shared memory because it was closed and unmapped by another goroutine. That
@@ -985,174 +1105,176 @@ var errSharedMemClosed = errors.New("internal error: shared memory was closed an
 
 // minimize tells the worker to call the minimize method. See
 // workerServer.minimize.
-func (wc *workerClient) minimize(ctx context.Context, entryIn CorpusEntry, args minimizeArgs) (entryOut CorpusEntry, resp minimizeResponse, retErr error) {
+
+func (wc: *WorkerClient) minimize(ctx: context.Context, entryIn: CorpusEntry, args: MinimizeArgs): (entryOut: CorpusEntry, resp: MinimizeResponse, retErr: error) {
 	wc.mu.Lock()
 	defer wc.mu.Unlock()
-
-	mem, ok := <-wc.memMu
-	if !ok {
-		return CorpusEntry{}, minimizeResponse{}, errSharedMemClosed
+	var mem, ok = <-wc.workerComm.memMu
+	if (!ok) {
+		return CorpusEntry{}, MinimizeResponse{}, errSharedMemClosed
 	}
-	defer func() { wc.memMu <- mem }()
+	defer func() { wc.workerComm.memMu <- mem }()
 	mem.header().count = 0
-	inp, err := corpusEntryData(entryIn)
-	if err != nil {
-		return CorpusEntry{}, minimizeResponse{}, err
+	var inp, err = corpusEntryData(entryIn)
+	if (err != null) {
+		return CorpusEntry{}, MinimizeResponse{}, err
 	}
 	mem.setValue(inp)
 	entryOut = entryIn
 	entryOut.Values, err = unmarshalCorpusFile(inp)
-	if err != nil {
-		return CorpusEntry{}, minimizeResponse{}, fmt.Errorf("workerClient.minimize unmarshaling provided value: %v", err)
+	if (err != null) {
+		return CorpusEntry{}, MinimizeResponse{}, fmt.Errorf("workerClient.minimize unmarshaling provided value: %v", err)
 	}
-	for i, v := range entryOut.Values {
-		if !isMinimizable(reflect.TypeOf(v)) {
+	var i: int
+	var v: any
+	for (i, v = range entryOut.Values) {
+		if (!isMinimizable(reflect.TypeOf(v))) {
 			continue
 		}
-
-		wc.memMu <- mem
+		wc.workerComm.memMu <- mem
 		args.Index = i
-		c := call{Minimize: &args}
-		callErr := wc.callLocked(ctx, c, &resp)
-		mem, ok = <-wc.memMu
-		if !ok {
-			return CorpusEntry{}, minimizeResponse{}, errSharedMemClosed
+		var c = Call{Minimize: &args}
+		var callErr = wc.callLocked(ctx, c, &resp)
+		mem, ok = <-wc.workerComm.memMu
+		if (!ok) {
+			return CorpusEntry{}, MinimizeResponse{}, errSharedMemClosed
 		}
-
-		if callErr != nil {
+		if (callErr != null) {
 			retErr = callErr
-			if !mem.header().rawInMem {
+			if (!mem.header().rawInMem) {
 				// An unrecoverable error occurred before minimization began.
-				return entryIn, minimizeResponse{}, retErr
+				return entryIn, MinimizeResponse{}, retErr
 			}
 			// An unrecoverable error occurred during minimization. mem now
 			// holds the raw, unmarshaled bytes of entryIn.Values[i] that
 			// caused the error.
-			switch entryOut.Values[i].(type) {
-			case string:
+			switch (entryOut.Values[i].(type)) {
+			case string: {
 				entryOut.Values[i] = string(mem.valueCopy())
-			case []byte:
+			}
+			case []byte: {
 				entryOut.Values[i] = mem.valueCopy()
-			default:
+			}
+			default: {
 				panic("impossible")
+			}
 			}
 			entryOut.Data = marshalCorpusFile(entryOut.Values...)
 			// Stop minimizing; another unrecoverable error is likely to occur.
 			break
 		}
-
-		if resp.WroteToMem {
+		if (resp.WroteToMem) {
 			// Minimization succeeded, and mem holds the marshaled data.
 			entryOut.Data = mem.valueCopy()
 			entryOut.Values, err = unmarshalCorpusFile(entryOut.Data)
-			if err != nil {
-				return CorpusEntry{}, minimizeResponse{}, fmt.Errorf("workerClient.minimize unmarshaling minimized value: %v", err)
+			if (err != null) {
+				return CorpusEntry{}, MinimizeResponse{}, fmt.Errorf("workerClient.minimize unmarshaling minimized value: %v", err)
 			}
 		}
-
 		// Prepare for next iteration of the loop.
-		if args.Timeout != 0 {
+		if (args.Timeout != 0) {
 			args.Timeout -= resp.Duration
-			if args.Timeout <= 0 {
+			if (args.Timeout <= 0) {
 				break
 			}
 		}
-		if args.Limit != 0 {
+		if (args.Limit != 0) {
 			args.Limit -= mem.header().count
-			if args.Limit <= 0 {
+			if (args.Limit <= 0) {
 				break
 			}
 		}
 	}
 	resp.Count = mem.header().count
-	h := sha256.Sum256(entryOut.Data)
+	var h = sha256.Sum256(entryOut.Data)
 	entryOut.Path = fmt.Sprintf("%x", h[:4])
 	return entryOut, resp, retErr
 }
 
 // fuzz tells the worker to call the fuzz method. See workerServer.fuzz.
-func (wc *workerClient) fuzz(ctx context.Context, entryIn CorpusEntry, args fuzzArgs) (entryOut CorpusEntry, resp fuzzResponse, isInternalError bool, err error) {
+
+func (wc: *WorkerClient) fuzz(ctx: context.Context, entryIn: CorpusEntry, args: FuzzArgs): (entryOut: CorpusEntry, resp: FuzzResponse, isInternalError: boolean, err: error) {
 	wc.mu.Lock()
 	defer wc.mu.Unlock()
-
-	mem, ok := <-wc.memMu
-	if !ok {
-		return CorpusEntry{}, fuzzResponse{}, true, errSharedMemClosed
+	var mem, ok = <-wc.workerComm.memMu
+	if (!ok) {
+		return CorpusEntry{}, FuzzResponse{}, true, errSharedMemClosed
 	}
 	mem.header().count = 0
-	inp, err := corpusEntryData(entryIn)
-	if err != nil {
-		wc.memMu <- mem
-		return CorpusEntry{}, fuzzResponse{}, true, err
+	var inp: []byte
+	inp, err = corpusEntryData(entryIn)
+	if (err != null) {
+		wc.workerComm.memMu <- mem
+		return CorpusEntry{}, FuzzResponse{}, true, err
 	}
 	mem.setValue(inp)
-	wc.memMu <- mem
-
-	c := call{Fuzz: &args}
-	callErr := wc.callLocked(ctx, c, &resp)
-	if resp.InternalErr != "" {
-		return CorpusEntry{}, fuzzResponse{}, true, errors.New(resp.InternalErr)
+	wc.workerComm.memMu <- mem
+	var c = Call{Fuzz: &args}
+	var callErr = wc.callLocked(ctx, c, &resp)
+	if (resp.InternalErr != "") {
+		return CorpusEntry{}, FuzzResponse{}, true, errors.New(resp.InternalErr)
 	}
-	mem, ok = <-wc.memMu
-	if !ok {
-		return CorpusEntry{}, fuzzResponse{}, true, errSharedMemClosed
+	mem, ok = <-wc.workerComm.memMu
+	if (!ok) {
+		return CorpusEntry{}, FuzzResponse{}, true, errSharedMemClosed
 	}
-	defer func() { wc.memMu <- mem }()
+	defer func() { wc.workerComm.memMu <- mem }()
 	resp.Count = mem.header().count
-
-	if !bytes.Equal(inp, mem.valueRef()) {
-		return CorpusEntry{}, fuzzResponse{}, true, errors.New("workerServer.fuzz modified input")
+	if (!bytes.Equal(inp, mem.valueRef())) {
+		return CorpusEntry{}, FuzzResponse{}, true, errors.New("workerServer.fuzz modified input")
 	}
-	needEntryOut := callErr != nil || resp.Err != "" ||
-		(!args.Warmup && resp.CoverageData != nil)
-	if needEntryOut {
-		valuesOut, err := unmarshalCorpusFile(inp)
-		if err != nil {
-			return CorpusEntry{}, fuzzResponse{}, true, fmt.Errorf("unmarshaling fuzz input value after call: %v", err)
+	var needEntryOut = callErr != null || resp.Err != "" ||
+	(!args.Warmup && resp.CoverageData != null)
+	if (needEntryOut) {
+		var valuesOut, err = unmarshalCorpusFile(inp)
+		if (err != null) {
+			return CorpusEntry{}, FuzzResponse{}, true, fmt.Errorf("unmarshaling fuzz input value after call: %v", err)
 		}
 		wc.m.r.restore(mem.header().randState, mem.header().randInc)
-		if !args.Warmup {
+		if (!args.Warmup) {
 			// Only mutate the valuesOut if fuzzing actually occurred.
-			numMutations := ((resp.Count - 1) % chainedMutations) + 1
-			for i := int64(0); i < numMutations; i++ {
+			var numMutations = ((resp.Count - 1) % chainedMutations) + 1
+			var i: int64
+			for (i = 0; i < numMutations; i++) {
 				wc.m.mutate(valuesOut, cap(mem.valueRef()))
 			}
 		}
-		dataOut := marshalCorpusFile(valuesOut...)
-
-		h := sha256.Sum256(dataOut)
-		name := fmt.Sprintf("%x", h[:4])
+		var dataOut = marshalCorpusFile(valuesOut...)
+		var h = sha256.Sum256(dataOut)
+		var name = fmt.Sprintf("%x", h[:4])
 		entryOut = CorpusEntry{
 			Parent:     entryIn.Path,
 			Path:       name,
 			Data:       dataOut,
 			Generation: entryIn.Generation + 1,
 		}
-		if args.Warmup {
+		if (args.Warmup) {
 			// The bytes weren't mutated, so if entryIn was a seed corpus value,
 			// then entryOut is too.
 			entryOut.IsSeed = entryIn.IsSeed
 		}
 	}
-
 	return entryOut, resp, false, callErr
 }
 
 // ping tells the worker to call the ping method. See workerServer.ping.
-func (wc *workerClient) ping(ctx context.Context) error {
+
+func (wc: *WorkerClient) ping(ctx: context.Context): error {
 	wc.mu.Lock()
 	defer wc.mu.Unlock()
-	c := call{Ping: &pingArgs{}}
-	var resp pingResponse
+	var c = Call{Ping: &PingArgs{}}
+	var resp: PingResponse
 	return wc.callLocked(ctx, c, &resp)
 }
 
 // callLocked sends an RPC from the coordinator to the worker process and waits
 // for the response. The callLocked may be canceled with ctx.
-func (wc *workerClient) callLocked(ctx context.Context, c call, resp any) (err error) {
-	enc := json.NewEncoder(wc.fuzzIn)
-	dec := json.NewDecoder(&contextReader{ctx: ctx, r: wc.fuzzOut})
-	if err := enc.Encode(c); err != nil {
+
+func (wc: *WorkerClient) callLocked(ctx: context.Context, c: Call, resp: any): (err: error) {
+	var enc = json.NewEncoder(wc.workerComm.fuzzIn)
+	var dec = json.NewDecoder(&ContextReader{ctx: ctx, r: wc.workerComm.fuzzOut})
+	err = enc.Encode(c)
+	if (err != null) {
 		return err
 	}
 	return dec.Decode(resp)
@@ -1166,30 +1288,34 @@ func (wc *workerClient) callLocked(ctx context.Context, c call, resp any) (err e
 // other file descriptor (the write end) must be closed in all processes that
 // inherit it. This is difficult to do correctly in the situation we care about
 // (process group termination).
-type contextReader struct {
-	ctx context.Context
-	r   io.Reader
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported contextReader type, as before the migration.
+
+interface ContextReader {
+	ctx: context.Context
+	r: io.Reader
 }
 
-func (cr *contextReader) Read(b []byte) (int, error) {
-	if ctxErr := cr.ctx.Err(); ctxErr != nil {
+func (cr: *ContextReader) Read(b: []byte): (n: int, err: error) {
+	var ctxErr = cr.ctx.Err()
+	if (ctxErr != null) {
 		return 0, ctxErr
 	}
-	done := make(chan struct{})
-
+	var done = make(chan Empty)
 	// This goroutine may stay blocked after Read returns because the underlying
 	// read is blocked.
-	var n int
-	var err error
 	go func() {
 		n, err = cr.r.Read(b)
 		close(done)
 	}()
-
 	select {
-	case <-cr.ctx.Done():
+	case <-cr.ctx.Done(): {
 		return 0, cr.ctx.Err()
-	case <-done:
+	}
+	case <-done: {
 		return n, err
 	}
+	}
 }
+
+export Read
