@@ -4,130 +4,340 @@
 
 package traceviewer
 
-import (
-	"encoding/json"
-	"fmt"
-	"internal/trace"
-	"internal/trace/traceviewer/format"
-	"io"
-	"strconv"
-	"time"
-)
+import json from "encoding/json"
+import fmt from "fmt"
+import trace from "internal/trace"
+import format from "internal/trace/traceviewer/format"
+import io from "io"
+import reflect from "reflect"
+import strconv from "strconv"
+import time from "time"
 
-type TraceConsumer struct {
-	ConsumeTimeUnit    func(unit string)
-	ConsumeViewerEvent func(v *format.Event, required bool)
-	ConsumeViewerFrame func(key string, f format.Frame)
-	Flush              func()
+interface TraceConsumer {
+	ConsumeTimeUnit: func(unit: string)
+	ConsumeViewerEvent: func(v: *format.Event, required: boolean)
+	ConsumeViewerFrame: func(key: string, f: format.Frame)
+	Flush: func()
+}
+
+export TraceConsumer
+
+export ConsumeTimeUnit
+
+export ConsumeViewerEvent
+
+export ConsumeViewerFrame
+
+export Flush
+
+// Migration note: the format shapes carry json struct tags, and
+// struct tags have no native Gecko spelling. The reflect.StructOf
+// twin types below have the same field names, order and types as
+// the format shapes, plus the original json tags, which
+// encoding/json reads through reflect. Marshaling of format values
+// in this package goes through these twins, so the JSON written by
+// ViewerDataTraceConsumer and SplittingTraceConsumer is unchanged
+// from before the format migration. The format package itself must
+// stay dependency-free, so the twins live here, in the consumer.
+
+var frameTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Name", Type: reflect.TypeOf(""), Tag: "json:\"name\""},
+	{Name: "Parent", Type: reflect.TypeOf(0), Tag: "json:\"parent,omitempty\""},
+})
+
+func frameValue(f: format.Frame): reflect.Value {
+	var v = reflect.New(frameTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(f.Name))
+	v.Field(1).Set(reflect.ValueOf(f.Parent))
+	return v
+}
+
+func framesValue(frames: map[string]format.Frame): reflect.Value {
+	if (frames == null) {
+		return reflect.Zero(reflect.MapOf(reflect.TypeOf(""), frameTaggedType))
+	}
+	var out = reflect.MakeMapWithSize(reflect.MapOf(reflect.TypeOf(""), frameTaggedType), len(frames))
+	var k: string
+	var f: format.Frame
+	for (k, f = range frames) {
+		out.SetMapIndex(reflect.ValueOf(k), frameValue(f))
+	}
+	return out
+}
+
+var nameArgTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Name", Type: reflect.TypeOf(""), Tag: "json:\"name\""},
+})
+
+func nameArgValue(a: format.NameArg): reflect.Value {
+	var v = reflect.New(nameArgTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(a.Name))
+	return v
+}
+
+var blockedArgTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Blocked", Type: reflect.TypeOf(""), Tag: "json:\"blocked\""},
+})
+
+func blockedArgValue(a: format.BlockedArg): reflect.Value {
+	var v = reflect.New(blockedArgTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(a.Blocked))
+	return v
+}
+
+var sortIndexArgTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Index", Type: reflect.TypeOf(0), Tag: "json:\"sort_index\""},
+})
+
+func sortIndexArgValue(a: format.SortIndexArg): reflect.Value {
+	var v = reflect.New(sortIndexArgTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(a.Index))
+	return v
+}
+
+var schedCtxArgTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "ThreadID", Type: reflect.TypeOf(uint64(0)), Tag: "json:\"thread,omitempty\""},
+	{Name: "ProcID", Type: reflect.TypeOf(uint64(0)), Tag: "json:\"proc,omitempty\""},
+})
+
+func schedCtxArgValue(a: format.SchedCtxArg): reflect.Value {
+	var v = reflect.New(schedCtxArgTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(a.ThreadID))
+	v.Field(1).Set(reflect.ValueOf(a.ProcID))
+	return v
+}
+
+// argValue converts a format.Event Arg value that carries json tags
+// to its tagged twin. Other values, including the untagged counter
+// args and arbitrary caller-supplied args, pass through unchanged,
+// as do typed null pointers, which encoding/json omits.
+
+func argValue(arg: any): any {
+	// Migration note: the type switch became a chain of type
+	// assertions in the same order.
+	var nameArg, isNameArg = arg.(format.NameArg)
+	if (isNameArg) {
+		return nameArgValue(nameArg).Interface()
+	}
+	var nameArgPtr, isNameArgPtr = arg.(*format.NameArg)
+	if (isNameArgPtr) {
+		if (nameArgPtr == null) {
+			return arg
+		}
+		return nameArgValue(*nameArgPtr).Addr().Interface()
+	}
+	var blockedArg, isBlockedArg = arg.(format.BlockedArg)
+	if (isBlockedArg) {
+		return blockedArgValue(blockedArg).Interface()
+	}
+	var blockedArgPtr, isBlockedArgPtr = arg.(*format.BlockedArg)
+	if (isBlockedArgPtr) {
+		if (blockedArgPtr == null) {
+			return arg
+		}
+		return blockedArgValue(*blockedArgPtr).Addr().Interface()
+	}
+	var sortIndexArg, isSortIndexArg = arg.(format.SortIndexArg)
+	if (isSortIndexArg) {
+		return sortIndexArgValue(sortIndexArg).Interface()
+	}
+	var sortIndexArgPtr, isSortIndexArgPtr = arg.(*format.SortIndexArg)
+	if (isSortIndexArgPtr) {
+		if (sortIndexArgPtr == null) {
+			return arg
+		}
+		return sortIndexArgValue(*sortIndexArgPtr).Addr().Interface()
+	}
+	var schedCtxArg, isSchedCtxArg = arg.(format.SchedCtxArg)
+	if (isSchedCtxArg) {
+		return schedCtxArgValue(schedCtxArg).Interface()
+	}
+	var schedCtxArgPtr, isSchedCtxArgPtr = arg.(*format.SchedCtxArg)
+	if (isSchedCtxArgPtr) {
+		if (schedCtxArgPtr == null) {
+			return arg
+		}
+		return schedCtxArgValue(*schedCtxArgPtr).Addr().Interface()
+	}
+	return arg
+}
+
+var eventTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Name", Type: reflect.TypeOf(""), Tag: "json:\"name,omitempty\""},
+	{Name: "Phase", Type: reflect.TypeOf(""), Tag: "json:\"ph\""},
+	{Name: "Scope", Type: reflect.TypeOf(""), Tag: "json:\"s,omitempty\""},
+	{Name: "Time", Type: reflect.TypeOf(float64(0)), Tag: "json:\"ts\""},
+	{Name: "Dur", Type: reflect.TypeOf(float64(0)), Tag: "json:\"dur,omitempty\""},
+	{Name: "PID", Type: reflect.TypeOf(uint64(0)), Tag: "json:\"pid\""},
+	{Name: "TID", Type: reflect.TypeOf(uint64(0)), Tag: "json:\"tid\""},
+	{Name: "ID", Type: reflect.TypeOf(uint64(0)), Tag: "json:\"id,omitempty\""},
+	{Name: "BindPoint", Type: reflect.TypeOf(""), Tag: "json:\"bp,omitempty\""},
+	{Name: "Stack", Type: reflect.TypeOf(0), Tag: "json:\"sf,omitempty\""},
+	{Name: "EndStack", Type: reflect.TypeOf(0), Tag: "json:\"esf,omitempty\""},
+	{Name: "Arg", Type: reflect.TypeFor[any](), Tag: "json:\"args,omitempty\""},
+	{Name: "Cname", Type: reflect.TypeOf(""), Tag: "json:\"cname,omitempty\""},
+	{Name: "Category", Type: reflect.TypeOf(""), Tag: "json:\"cat,omitempty\""},
+})
+
+func eventValue(v: *format.Event): reflect.Value {
+	if (v == null) {
+		return reflect.Zero(reflect.PointerTo(eventTaggedType))
+	}
+	var out = reflect.New(eventTaggedType)
+	var e = out.Elem()
+	e.Field(0).Set(reflect.ValueOf(v.Name))
+	e.Field(1).Set(reflect.ValueOf(v.Phase))
+	e.Field(2).Set(reflect.ValueOf(v.Scope))
+	e.Field(3).Set(reflect.ValueOf(v.Time))
+	e.Field(4).Set(reflect.ValueOf(v.Dur))
+	e.Field(5).Set(reflect.ValueOf(v.PID))
+	e.Field(6).Set(reflect.ValueOf(v.TID))
+	e.Field(7).Set(reflect.ValueOf(v.ID))
+	e.Field(8).Set(reflect.ValueOf(v.BindPoint))
+	e.Field(9).Set(reflect.ValueOf(v.Stack))
+	e.Field(10).Set(reflect.ValueOf(v.EndStack))
+	var arg = argValue(v.Arg)
+	if (arg != null) {
+		e.Field(11).Set(reflect.ValueOf(arg))
+	}
+	e.Field(12).Set(reflect.ValueOf(v.Cname))
+	e.Field(13).Set(reflect.ValueOf(v.Category))
+	return out
+}
+
+var dataTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Events", Type: reflect.SliceOf(reflect.PointerTo(eventTaggedType)), Tag: "json:\"traceEvents\""},
+	{Name: "Frames", Type: reflect.MapOf(reflect.TypeOf(""), frameTaggedType), Tag: "json:\"stackFrames\""},
+	{Name: "TimeUnit", Type: reflect.TypeOf(""), Tag: "json:\"displayTimeUnit\""},
+})
+
+func dataValue(data: format.Data): reflect.Value {
+	var v = reflect.New(dataTaggedType).Elem()
+	if (data.Events != null) {
+		var events = reflect.MakeSlice(reflect.SliceOf(reflect.PointerTo(eventTaggedType)), len(data.Events), len(data.Events))
+		var i: int
+		var ev: *format.Event
+		for (i, ev = range data.Events) {
+			events.Index(i).Set(eventValue(ev))
+		}
+		v.Field(0).Set(events)
+	}
+	v.Field(1).Set(framesValue(data.Frames))
+	v.Field(2).Set(reflect.ValueOf(data.TimeUnit))
+	return v
 }
 
 // ViewerDataTraceConsumer returns a TraceConsumer that writes to w. The
 // startIdx and endIdx are used for splitting large traces. They refer to
 // indexes in the traceEvents output array, not the events in the trace input.
-func ViewerDataTraceConsumer(w io.Writer, startIdx, endIdx int64) TraceConsumer {
-	allFrames := make(map[string]format.Frame)
-	requiredFrames := make(map[string]format.Frame)
-	enc := json.NewEncoder(w)
-	written := 0
-	index := int64(-1)
 
+export ViewerDataTraceConsumer
+
+func ViewerDataTraceConsumer(w: io.Writer, startIdx: int64, endIdx: int64): TraceConsumer {
+	var allFrames = make(map[string]format.Frame)
+	var requiredFrames = make(map[string]format.Frame)
+	var enc = json.NewEncoder(w)
+	var written = 0
+	var index = int64(-1)
 	io.WriteString(w, "{")
 	return TraceConsumer{
-		ConsumeTimeUnit: func(unit string) {
+		ConsumeTimeUnit: func(unit: string) {
 			io.WriteString(w, `"displayTimeUnit":`)
 			enc.Encode(unit)
 			io.WriteString(w, ",")
 		},
-		ConsumeViewerEvent: func(v *format.Event, required bool) {
+		ConsumeViewerEvent: func(v: *format.Event, required: boolean) {
 			index++
-			if !required && (index < startIdx || index > endIdx) {
+			if (!required && (index < startIdx || index > endIdx)) {
 				// not in the range. Skip!
 				return
 			}
-			WalkStackFrames(allFrames, v.Stack, func(id int) {
-				s := strconv.Itoa(id)
+			WalkStackFrames(allFrames, v.Stack, func(id: int) {
+				var s = strconv.Itoa(id)
 				requiredFrames[s] = allFrames[s]
 			})
-			WalkStackFrames(allFrames, v.EndStack, func(id int) {
-				s := strconv.Itoa(id)
+			WalkStackFrames(allFrames, v.EndStack, func(id: int) {
+				var s = strconv.Itoa(id)
 				requiredFrames[s] = allFrames[s]
 			})
-			if written == 0 {
+			if (written == 0) {
 				io.WriteString(w, `"traceEvents": [`)
 			}
-			if written > 0 {
+			if (written > 0) {
 				io.WriteString(w, ",")
 			}
-			enc.Encode(v)
+			enc.Encode(eventValue(v).Interface())
 			// TODO(mknyszek): get rid of the extra \n inserted by enc.Encode.
 			// Same should be applied to splittingTraceConsumer.
 			written++
 		},
-		ConsumeViewerFrame: func(k string, v format.Frame) {
+		ConsumeViewerFrame: func(k: string, v: format.Frame) {
 			allFrames[k] = v
 		},
 		Flush: func() {
 			io.WriteString(w, `], "stackFrames":`)
-			enc.Encode(requiredFrames)
+			enc.Encode(framesValue(requiredFrames).Interface())
 			io.WriteString(w, `}`)
 		},
 	}
 }
 
-func SplittingTraceConsumer(max int) (*splitter, TraceConsumer) {
-	type eventSz struct {
-		Time   float64
-		Sz     int
-		Frames []int
-	}
+// Migration note: shape name is PascalCase and hoisted to package
+// level (a local shape does not parse); it lowers to the
+// unexported eventSz type, as before the migration. Its fields
+// were Time, Sz and Frames on the local type; they are unexported
+// now that the shape is at package level.
 
-	var (
-		// data.Frames contains only the frames for required events.
-		data = format.Data{Frames: make(map[string]format.Frame)}
+interface EventSz {
+	time: float64
+	sz: int
+	frames: []int
+}
 
-		allFrames = make(map[string]format.Frame)
+export SplittingTraceConsumer
 
-		sizes []eventSz
-		cw    countingWriter
-	)
-
-	s := new(splitter)
-
+func SplittingTraceConsumer(max: int): (splitter: *Splitter, consumer: TraceConsumer) {
+	// data.Frames contains only the frames for required events.
+	var data = format.Data{Frames: make(map[string]format.Frame)}
+	var allFrames = make(map[string]format.Frame)
+	var sizes: []EventSz
+	var cw: CountingWriter
+	var s = new(Splitter)
 	return s, TraceConsumer{
-		ConsumeTimeUnit: func(unit string) {
+		ConsumeTimeUnit: func(unit: string) {
 			data.TimeUnit = unit
 		},
-		ConsumeViewerEvent: func(v *format.Event, required bool) {
-			if required {
+		ConsumeViewerEvent: func(v: *format.Event, required: boolean) {
+			if (required) {
 				// Store required events inside data so flush
 				// can include them in the required part of the
 				// trace.
 				data.Events = append(data.Events, v)
-				WalkStackFrames(allFrames, v.Stack, func(id int) {
-					s := strconv.Itoa(id)
+				WalkStackFrames(allFrames, v.Stack, func(id: int) {
+					var s = strconv.Itoa(id)
 					data.Frames[s] = allFrames[s]
 				})
-				WalkStackFrames(allFrames, v.EndStack, func(id int) {
-					s := strconv.Itoa(id)
+				WalkStackFrames(allFrames, v.EndStack, func(id: int) {
+					var s = strconv.Itoa(id)
 					data.Frames[s] = allFrames[s]
 				})
 				return
 			}
-			enc := json.NewEncoder(&cw)
-			enc.Encode(v)
-			size := eventSz{Time: v.Time, Sz: cw.size + 1} // +1 for ",".
+			var enc = json.NewEncoder(&cw)
+			enc.Encode(eventValue(v).Interface())
+			var size = EventSz{time: v.Time, sz: cw.size + 1} // +1 for ",".
 			// Add referenced stack frames. Their size is computed
 			// in flush, where we can dedup across events.
-			WalkStackFrames(allFrames, v.Stack, func(id int) {
-				size.Frames = append(size.Frames, id)
+			WalkStackFrames(allFrames, v.Stack, func(id: int) {
+				size.frames = append(size.frames, id)
 			})
-			WalkStackFrames(allFrames, v.EndStack, func(id int) {
-				size.Frames = append(size.Frames, id) // This may add duplicates. We'll dedup later.
+			WalkStackFrames(allFrames, v.EndStack, func(id: int) {
+				size.frames = append(size.frames, id) // This may add duplicates. We'll dedup later.
 			})
 			sizes = append(sizes, size)
 			cw.size = 0
 		},
-		ConsumeViewerFrame: func(k string, v format.Frame) {
+		ConsumeViewerFrame: func(k: string, v: format.Frame) {
 			allFrames[k] = v
 		},
 		Flush: func() {
@@ -135,48 +345,49 @@ func SplittingTraceConsumer(max int) (*splitter, TraceConsumer) {
 			// This includes thread names and stack frames for
 			// required events.
 			cw.size = 0
-			enc := json.NewEncoder(&cw)
-			enc.Encode(data)
-			requiredSize := cw.size
+			var enc = json.NewEncoder(&cw)
+			enc.Encode(dataValue(data).Interface())
+			var requiredSize = cw.size
 
 			// Then calculate size of each individual event and
 			// their stack frames, grouping them into ranges. We
 			// only include stack frames relevant to the events in
 			// the range to reduce overhead.
 
-			var (
-				start = 0
+			var start = 0
 
-				eventsSize = 0
+			var eventsSize = 0
 
-				frames     = make(map[string]format.Frame)
-				framesSize = 0
-			)
-			for i, ev := range sizes {
-				eventsSize += ev.Sz
+			var frames = make(map[string]format.Frame)
+			var framesSize = 0
+			var i: int
+			var ev: EventSz
+			for (i, ev = range sizes) {
+				eventsSize += ev.sz
 
 				// Add required stack frames. Note that they
 				// may already be in the map.
-				for _, id := range ev.Frames {
-					s := strconv.Itoa(id)
-					_, ok := frames[s]
-					if ok {
+				var id: int
+				for (_, id = range ev.frames) {
+					var s = strconv.Itoa(id)
+					var _, ok = frames[s]
+					if (ok) {
 						continue
 					}
-					f := allFrames[s]
+					var f = allFrames[s]
 					frames[s] = f
 					framesSize += stackFrameEncodedSize(uint(id), f)
 				}
 
-				total := requiredSize + framesSize + eventsSize
-				if total < max {
+				var total = requiredSize + framesSize + eventsSize
+				if (total < max) {
 					continue
 				}
 
 				// Reached max size, commit this range and
 				// start a new range.
-				startTime := time.Duration(sizes[start].Time * 1000)
-				endTime := time.Duration(ev.Time * 1000)
+				var startTime = time.Duration(sizes[start].time * 1000)
+				var endTime = time.Duration(ev.time * 1000)
 				s.Ranges = append(s.Ranges, Range{
 					Name:      fmt.Sprintf("%v-%v", startTime, endTime),
 					Start:     start,
@@ -189,38 +400,49 @@ func SplittingTraceConsumer(max int) (*splitter, TraceConsumer) {
 				framesSize = 0
 				eventsSize = 0
 			}
-			if len(s.Ranges) <= 1 {
-				s.Ranges = nil
+			if (len(s.Ranges) <= 1) {
+				s.Ranges = null
 				return
 			}
 
-			if end := len(sizes) - 1; start < end {
+			var end = len(sizes) - 1
+			if (start < end) {
 				s.Ranges = append(s.Ranges, Range{
-					Name:      fmt.Sprintf("%v-%v", time.Duration(sizes[start].Time*1000), time.Duration(sizes[end].Time*1000)),
+					Name:      fmt.Sprintf("%v-%v", time.Duration(sizes[start].time*1000), time.Duration(sizes[end].time*1000)),
 					Start:     start,
 					End:       end,
-					StartTime: int64(sizes[start].Time * 1000),
-					EndTime:   int64(sizes[end].Time * 1000),
+					StartTime: int64(sizes[start].time * 1000),
+					EndTime:   int64(sizes[end].time * 1000),
 				})
 			}
 		},
 	}
 }
 
-type splitter struct {
-	Ranges []Range
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported splitter type, as before the migration.
+
+interface Splitter {
+	Ranges: []Range
 }
 
-type countingWriter struct {
-	size int
+export Ranges
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported countingWriter type, as before the migration.
+
+interface CountingWriter {
+	size: int
 }
 
-func (cw *countingWriter) Write(data []byte) (int, error) {
+export Write
+
+func (cw: *CountingWriter) Write(data: []byte): (n: int, err: error) {
 	cw.size += len(data)
-	return len(data), nil
+	return len(data), null
 }
 
-func stackFrameEncodedSize(id uint, f format.Frame) int {
+func stackFrameEncodedSize(id: uint, f: format.Frame): int {
 	// We want to know the marginal size of traceviewer.Data.Frames for
 	// each event. Running full JSON encoding of the map for each event is
 	// far too slow.
@@ -242,34 +464,32 @@ func stackFrameEncodedSize(id uint, f format.Frame) int {
 		// counted in baseSize.
 		parentBaseSize = len(`,"parent":`)
 	)
-
-	size := baseSize
-
+	var size = baseSize
 	size += len(f.Name)
-
 	// Bytes for id (always positive).
-	for id > 0 {
+	for (id > 0) {
 		size += 1
 		id /= 10
 	}
-
-	if f.Parent > 0 {
+	if (f.Parent > 0) {
 		size += parentBaseSize
 		// Bytes for parent (always positive).
-		for f.Parent > 0 {
+		for (f.Parent > 0) {
 			size += 1
 			f.Parent /= 10
 		}
 	}
-
 	return size
 }
 
 // WalkStackFrames calls fn for id and all of its parent frames from allFrames.
-func WalkStackFrames(allFrames map[string]format.Frame, id int, fn func(id int)) {
-	for id != 0 {
-		f, ok := allFrames[strconv.Itoa(id)]
-		if !ok {
+
+export WalkStackFrames
+
+func WalkStackFrames(allFrames: map[string]format.Frame, id: int, fn: func(id: int)) {
+	for (id != 0) {
+		var f, ok = allFrames[strconv.Itoa(id)]
+		if (!ok) {
 			break
 		}
 		fn(id)
@@ -277,92 +497,126 @@ func WalkStackFrames(allFrames map[string]format.Frame, id int, fn func(id int))
 	}
 }
 
-type Mode int
+type Mode (int)
+
+export Mode
 
 const (
-	ModeGoroutineOriented Mode = 1 << iota
+	ModeGoroutineOriented: Mode = 1 << iota
 	ModeTaskOriented
 	ModeThreadOriented // Mutually exclusive with ModeGoroutineOriented.
 )
 
+export ModeGoroutineOriented
+
+export ModeTaskOriented
+
+export ModeThreadOriented
+
 // NewEmitter returns a new Emitter that writes to c. The rangeStart and
 // rangeEnd args are used for splitting large traces.
-func NewEmitter(c TraceConsumer, rangeStart, rangeEnd time.Duration) *Emitter {
-	c.ConsumeTimeUnit("ns")
 
+export NewEmitter
+
+func NewEmitter(c: TraceConsumer, rangeStart: time.Duration, rangeEnd: time.Duration): *Emitter {
+	c.ConsumeTimeUnit("ns")
 	return &Emitter{
 		c:          c,
 		rangeStart: rangeStart,
 		rangeEnd:   rangeEnd,
-		frameTree:  frameNode{children: make(map[uint64]frameNode)},
+		frameTree:  FrameNode{children: make(map[uint64]FrameNode)},
 		resources:  make(map[uint64]string),
-		tasks:      make(map[uint64]task),
+		tasks:      make(map[uint64]TaskImpl),
 	}
 }
 
-type Emitter struct {
-	c          TraceConsumer
-	rangeStart time.Duration
-	rangeEnd   time.Duration
+interface Emitter {
+	c: TraceConsumer
+	rangeStart: time.Duration
+	rangeEnd: time.Duration
 
-	heapStats, prevHeapStats     heapStats
-	gstates, prevGstates         [gStateCount]int64
-	threadStats, prevThreadStats [threadStateCount]int64
-	gkmaxprocs                   uint64
-	frameTree                    frameNode
-	frameSeq                     int
-	arrowSeq                     uint64
-	filter                       func(uint64) bool
-	resourceType                 string
-	resources                    map[uint64]string
-	focusResource                uint64
-	tasks                        map[uint64]task
-	asyncSliceSeq                uint64
+	heapStats: HeapStats
+	prevHeapStats: HeapStats
+	gstates: [gStateCount]int64
+	prevGstates: [gStateCount]int64
+	threadStats: [threadStateCount]int64
+	prevThreadStats: [threadStateCount]int64
+	gkmaxprocs: uint64
+	frameTree: FrameNode
+	frameSeq: int
+	arrowSeq: uint64
+	filter: func(id: uint64): boolean
+	resourceType: string
+	resources: map[uint64]string
+	focusResource: uint64
+	tasks: map[uint64]TaskImpl
+	asyncSliceSeq: uint64
 }
 
-type task struct {
-	name      string
-	sortIndex int
+export Emitter
+
+// Migration note: the shape name would collide with the exported
+// Emitter.Task method, so it carries the Impl suffix and lowers to
+// the unexported taskImpl type instead of task, as before the
+// migration in behavior; it is not part of the public API.
+
+interface TaskImpl {
+	name: string
+	sortIndex: int
 }
 
-func (e *Emitter) Gomaxprocs(v uint64) {
-	if v > e.gkmaxprocs {
+export Gomaxprocs
+
+func (e: *Emitter) Gomaxprocs(v: uint64) {
+	if (v > e.gkmaxprocs) {
 		e.gkmaxprocs = v
 	}
 }
 
-func (e *Emitter) Resource(id uint64, name string) {
-	if e.filter != nil && !e.filter(id) {
+export Resource
+
+func (e: *Emitter) Resource(id: uint64, name: string) {
+	if (e.filter != null && !e.filter(id)) {
 		return
 	}
 	e.resources[id] = name
 }
 
-func (e *Emitter) SetResourceType(name string) {
+export SetResourceType
+
+func (e: *Emitter) SetResourceType(name: string) {
 	e.resourceType = name
 }
 
-func (e *Emitter) SetResourceFilter(filter func(uint64) bool) {
+export SetResourceFilter
+
+func (e: *Emitter) SetResourceFilter(filter: func(id: uint64): boolean) {
 	e.filter = filter
 }
 
-func (e *Emitter) Task(id uint64, name string, sortIndex int) {
-	e.tasks[id] = task{name, sortIndex}
+export Task
+
+func (e: *Emitter) Task(id: uint64, name: string, sortIndex: int) {
+	e.tasks[id] = TaskImpl{name, sortIndex}
 }
 
-func (e *Emitter) Slice(s SliceEvent) {
-	if e.filter != nil && !e.filter(s.Resource) {
+export Slice
+
+func (e: *Emitter) Slice(s: SliceEvent) {
+	if (e.filter != null && !e.filter(s.Resource)) {
 		return
 	}
 	e.slice(s, format.ProcsSection, "")
 }
 
-func (e *Emitter) TaskSlice(s SliceEvent) {
+export TaskSlice
+
+func (e: *Emitter) TaskSlice(s: SliceEvent) {
 	e.slice(s, format.TasksSection, pickTaskColor(s.Resource))
 }
 
-func (e *Emitter) slice(s SliceEvent, sectionID uint64, cname string) {
-	if !e.tsWithinRange(s.Ts) && !e.tsWithinRange(s.Ts+s.Dur) {
+func (e: *Emitter) slice(s: SliceEvent, sectionID: uint64, cname: string) {
+	if (!e.tsWithinRange(s.Ts) && !e.tsWithinRange(s.Ts+s.Dur)) {
 		return
 	}
 	e.OptionalEvent(&format.Event{
@@ -379,25 +633,83 @@ func (e *Emitter) slice(s SliceEvent, sectionID uint64, cname string) {
 	})
 }
 
-type SliceEvent struct {
-	Name     string
-	Ts       time.Duration
-	Dur      time.Duration
-	Resource uint64
-	Stack    int
-	EndStack int
-	Arg      any
+interface SliceEvent {
+	Name: string
+	Ts: time.Duration
+	Dur: time.Duration
+	Resource: uint64
+	Stack: int
+	EndStack: int
+	Arg: any
 }
 
-func (e *Emitter) AsyncSlice(s AsyncSliceEvent) {
-	if !e.tsWithinRange(s.Ts) && !e.tsWithinRange(s.Ts+s.Dur) {
+export SliceEvent
+
+export Name
+
+export Ts
+
+export Dur
+
+export Resource
+
+export Stack
+
+export EndStack
+
+export Arg
+
+export AsyncSlice
+
+func (e: *Emitter) AsyncSlice(s: AsyncSliceEvent) {
+	// Migration note: embedding has no native Gecko spelling, so
+	// AsyncSlice synchronizes the duplicated promoted fields with
+	// the explicit SliceEvent field before use: a non-zero promoted
+	// field wins, otherwise the promoted field takes the SliceEvent
+	// value. After this, both spellings agree.
+	if (s.Name != "") {
+		s.SliceEvent.Name = s.Name
+	} else {
+		s.Name = s.SliceEvent.Name
+	}
+	if (s.Ts != 0) {
+		s.SliceEvent.Ts = s.Ts
+	} else {
+		s.Ts = s.SliceEvent.Ts
+	}
+	if (s.Dur != 0) {
+		s.SliceEvent.Dur = s.Dur
+	} else {
+		s.Dur = s.SliceEvent.Dur
+	}
+	if (s.Resource != 0) {
+		s.SliceEvent.Resource = s.Resource
+	} else {
+		s.Resource = s.SliceEvent.Resource
+	}
+	if (s.Stack != 0) {
+		s.SliceEvent.Stack = s.Stack
+	} else {
+		s.Stack = s.SliceEvent.Stack
+	}
+	if (s.EndStack != 0) {
+		s.SliceEvent.EndStack = s.EndStack
+	} else {
+		s.EndStack = s.SliceEvent.EndStack
+	}
+	if (s.Arg != null) {
+		s.SliceEvent.Arg = s.Arg
+	} else {
+		s.Arg = s.SliceEvent.Arg
+	}
+	if (!e.tsWithinRange(s.Ts) && !e.tsWithinRange(s.Ts+s.Dur)) {
 		return
 	}
-	if e.filter != nil && !e.filter(s.Resource) {
+	if (e.filter != null && !e.filter(s.Resource)) {
 		return
 	}
-	cname := ""
-	if s.TaskColorIndex != 0 {
+	var cname = ""
+	if (s.TaskColorIndex != 0) {
 		cname = pickTaskColor(s.TaskColorIndex)
 	}
 	e.asyncSliceSeq++
@@ -426,21 +738,66 @@ func (e *Emitter) AsyncSlice(s AsyncSliceEvent) {
 	})
 }
 
-type AsyncSliceEvent struct {
-	SliceEvent
-	Category       string
-	Scope          string
-	TaskColorIndex uint64 // Take on the same color as the task with this ID.
+// Migration note: embedding has no native Gecko spelling, so the
+// embedded SliceEvent is an explicit SliceEvent field and its
+// fields are duplicated as promoted fields. AsyncSlice synchronizes
+// the two sets (a non-zero promoted field wins) before use, so
+// constructing an AsyncSliceEvent with either spelling, or reading
+// either spelling after a call, behaves as before the migration.
+// Mutating one set after construction does not update the other
+// until the next AsyncSlice call.
+
+interface AsyncSliceEvent {
+	SliceEvent: SliceEvent
+
+	// Promoted SliceEvent fields, kept in sync with SliceEvent.
+	Name: string
+	Ts: time.Duration
+	Dur: time.Duration
+	Resource: uint64
+	Stack: int
+	EndStack: int
+	Arg: any
+
+	Category: string
+	Scope: string
+	TaskColorIndex: uint64 // Take on the same color as the task with this ID.
 }
 
-func (e *Emitter) Instant(i InstantEvent) {
-	if !e.tsWithinRange(i.Ts) {
+export AsyncSliceEvent
+
+export SliceEvent
+
+export Name
+
+export Ts
+
+export Dur
+
+export Resource
+
+export Stack
+
+export EndStack
+
+export Arg
+
+export Category
+
+export Scope
+
+export TaskColorIndex
+
+export Instant
+
+func (e: *Emitter) Instant(i: InstantEvent) {
+	if (!e.tsWithinRange(i.Ts)) {
 		return
 	}
-	if e.filter != nil && !e.filter(i.Resource) {
+	if (e.filter != null && !e.filter(i.Resource)) {
 		return
 	}
-	cname := ""
+	var cname = ""
 	e.OptionalEvent(&format.Event{
 		Name:     i.Name,
 		Category: i.Category,
@@ -455,28 +812,46 @@ func (e *Emitter) Instant(i InstantEvent) {
 	})
 }
 
-type InstantEvent struct {
-	Ts       time.Duration
-	Name     string
-	Category string
-	Resource uint64
-	Stack    int
-	Arg      any
+interface InstantEvent {
+	Ts: time.Duration
+	Name: string
+	Category: string
+	Resource: uint64
+	Stack: int
+	Arg: any
 }
 
-func (e *Emitter) Arrow(a ArrowEvent) {
-	if e.filter != nil && (!e.filter(a.FromResource) || !e.filter(a.ToResource)) {
+export InstantEvent
+
+export Ts
+
+export Name
+
+export Category
+
+export Resource
+
+export Stack
+
+export Arg
+
+export Arrow
+
+func (e: *Emitter) Arrow(a: ArrowEvent) {
+	if (e.filter != null && (!e.filter(a.FromResource) || !e.filter(a.ToResource))) {
 		return
 	}
 	e.arrow(a, format.ProcsSection)
 }
 
-func (e *Emitter) TaskArrow(a ArrowEvent) {
+export TaskArrow
+
+func (e: *Emitter) TaskArrow(a: ArrowEvent) {
 	e.arrow(a, format.TasksSection)
 }
 
-func (e *Emitter) arrow(a ArrowEvent, sectionID uint64) {
-	if !e.tsWithinRange(a.Start) || !e.tsWithinRange(a.End) {
+func (e: *Emitter) arrow(a: ArrowEvent, sectionID: uint64) {
+	if (!e.tsWithinRange(a.Start) || !e.tsWithinRange(a.End)) {
 		return
 	}
 	e.arrowSeq++
@@ -499,35 +874,57 @@ func (e *Emitter) arrow(a ArrowEvent, sectionID uint64) {
 	})
 }
 
-type ArrowEvent struct {
-	Name         string
-	Start        time.Duration
-	End          time.Duration
-	FromResource uint64
-	FromStack    int
-	ToResource   uint64
+interface ArrowEvent {
+	Name: string
+	Start: time.Duration
+	End: time.Duration
+	FromResource: uint64
+	FromStack: int
+	ToResource: uint64
 }
 
-func (e *Emitter) Event(ev *format.Event) {
+export ArrowEvent
+
+export Name
+
+export Start
+
+export End
+
+export FromResource
+
+export FromStack
+
+export ToResource
+
+export Event
+
+func (e: *Emitter) Event(ev: *format.Event) {
 	e.c.ConsumeViewerEvent(ev, true)
 }
 
-func (e *Emitter) HeapAlloc(ts time.Duration, v uint64) {
+export HeapAlloc
+
+func (e: *Emitter) HeapAlloc(ts: time.Duration, v: uint64) {
 	e.heapStats.heapAlloc = v
 	e.emitHeapCounters(ts)
 }
 
-func (e *Emitter) Focus(id uint64) {
+export Focus
+
+func (e: *Emitter) Focus(id: uint64) {
 	e.focusResource = id
 }
 
-func (e *Emitter) GoroutineTransition(ts time.Duration, from, to GState) {
+export GoroutineTransition
+
+func (e: *Emitter) GoroutineTransition(ts: time.Duration, from: GState, to: GState) {
 	e.gstates[from]--
 	e.gstates[to]++
-	if e.prevGstates == e.gstates {
+	if (e.prevGstates == e.gstates) {
 		return
 	}
-	if e.tsWithinRange(ts) {
+	if (e.tsWithinRange(ts)) {
 		e.OptionalEvent(&format.Event{
 			Name:  "Goroutines",
 			Phase: "C",
@@ -543,12 +940,14 @@ func (e *Emitter) GoroutineTransition(ts time.Duration, from, to GState) {
 	e.prevGstates = e.gstates
 }
 
-func (e *Emitter) IncThreadStateCount(ts time.Duration, state ThreadState, delta int64) {
+export IncThreadStateCount
+
+func (e: *Emitter) IncThreadStateCount(ts: time.Duration, state: ThreadState, delta: int64) {
 	e.threadStats[state] += delta
-	if e.prevThreadStats == e.threadStats {
+	if (e.prevThreadStats == e.threadStats) {
 		return
 	}
-	if e.tsWithinRange(ts) {
+	if (e.tsWithinRange(ts)) {
 		e.OptionalEvent(&format.Event{
 			Name:  "Threads",
 			Phase: "C",
@@ -564,27 +963,29 @@ func (e *Emitter) IncThreadStateCount(ts time.Duration, state ThreadState, delta
 	e.prevThreadStats = e.threadStats
 }
 
-func (e *Emitter) HeapGoal(ts time.Duration, v uint64) {
+export HeapGoal
+
+func (e: *Emitter) HeapGoal(ts: time.Duration, v: uint64) {
 	// This cutoff at 1 PiB is a Workaround for https://github.com/TheKingDevs/gecko/gecko/issues/63864.
 	//
 	// TODO(mknyszek): Remove this once the problem has been fixed.
 	const PB = 1 << 50
-	if v > PB {
+	if (v > PB) {
 		v = 0
 	}
 	e.heapStats.nextGC = v
 	e.emitHeapCounters(ts)
 }
 
-func (e *Emitter) emitHeapCounters(ts time.Duration) {
-	if e.prevHeapStats == e.heapStats {
+func (e: *Emitter) emitHeapCounters(ts: time.Duration) {
+	if (e.prevHeapStats == e.heapStats) {
 		return
 	}
-	diff := uint64(0)
-	if e.heapStats.nextGC > e.heapStats.heapAlloc {
+	var diff = uint64(0)
+	if (e.heapStats.nextGC > e.heapStats.heapAlloc) {
 		diff = e.heapStats.nextGC - e.heapStats.heapAlloc
 	}
-	if e.tsWithinRange(ts) {
+	if (e.tsWithinRange(ts)) {
 		e.OptionalEvent(&format.Event{
 			Name:  "Heap",
 			Phase: "C",
@@ -597,8 +998,11 @@ func (e *Emitter) emitHeapCounters(ts time.Duration) {
 }
 
 // Err returns an error if the emitter is in an invalid state.
-func (e *Emitter) Err() error {
-	if e.gstates[GRunnable] < 0 || e.gstates[GRunning] < 0 || e.threadStats[ThreadStateInSyscall] < 0 || e.threadStats[ThreadStateInSyscallRuntime] < 0 {
+
+export Err
+
+func (e: *Emitter) Err(): error {
+	if (e.gstates[GRunnable] < 0 || e.gstates[GRunning] < 0 || e.threadStats[ThreadStateInSyscall] < 0 || e.threadStats[ThreadStateInSyscallRuntime] < 0) {
 		return fmt.Errorf(
 			"runnable=%d running=%d insyscall=%d insyscallRuntime=%d",
 			e.gstates[GRunnable],
@@ -607,49 +1011,52 @@ func (e *Emitter) Err() error {
 			e.threadStats[ThreadStateInSyscallRuntime],
 		)
 	}
-	return nil
+	return null
 }
 
-func (e *Emitter) tsWithinRange(ts time.Duration) bool {
+func (e: *Emitter) tsWithinRange(ts: time.Duration): boolean {
 	return e.rangeStart <= ts && ts <= e.rangeEnd
 }
 
 // OptionalEvent emits ev if it's within the time range of the consumer, i.e.
 // the selected trace split range.
-func (e *Emitter) OptionalEvent(ev *format.Event) {
+
+export OptionalEvent
+
+func (e: *Emitter) OptionalEvent(ev: *format.Event) {
 	e.c.ConsumeViewerEvent(ev, false)
 }
 
-func (e *Emitter) Flush() {
-	e.processMeta(format.StatsSection, "STATS", 0)
+export Flush
 
-	if len(e.tasks) != 0 {
+func (e: *Emitter) Flush() {
+	e.processMeta(format.StatsSection, "STATS", 0)
+	if (len(e.tasks) != 0) {
 		e.processMeta(format.TasksSection, "TASKS", 1)
 	}
-	for id, task := range e.tasks {
+	var id: uint64
+	var task: TaskImpl
+	for (id, task = range e.tasks) {
 		e.threadMeta(format.TasksSection, id, task.name, task.sortIndex)
 	}
-
 	e.processMeta(format.ProcsSection, e.resourceType, 2)
-
 	e.threadMeta(format.ProcsSection, GCP, "GC", -6)
 	e.threadMeta(format.ProcsSection, NetpollP, "Network", -5)
 	e.threadMeta(format.ProcsSection, TimerP, "Timers", -4)
 	e.threadMeta(format.ProcsSection, SyscallP, "Syscalls", -3)
-
-	for id, name := range e.resources {
-		priority := int(id)
-		if e.focusResource != 0 && id == e.focusResource {
+	var name: string
+	for (id, name = range e.resources) {
+		var priority = int(id)
+		if (e.focusResource != 0 && id == e.focusResource) {
 			// Put the focus goroutine on top.
 			priority = -2
 		}
 		e.threadMeta(format.ProcsSection, id, name, priority)
 	}
-
 	e.c.Flush()
 }
 
-func (e *Emitter) threadMeta(sectionID, tid uint64, name string, priority int) {
+func (e: *Emitter) threadMeta(sectionID: uint64, tid: uint64, name: string, priority: int) {
 	e.Event(&format.Event{
 		Name:  "thread_name",
 		Phase: "M",
@@ -666,7 +1073,7 @@ func (e *Emitter) threadMeta(sectionID, tid uint64, name string, priority int) {
 	})
 }
 
-func (e *Emitter) processMeta(sectionID uint64, name string, priority int) {
+func (e: *Emitter) processMeta(sectionID: uint64, name: string, priority: int) {
 	e.Event(&format.Event{
 		Name:  "process_name",
 		Phase: "M",
@@ -683,43 +1090,51 @@ func (e *Emitter) processMeta(sectionID uint64, name string, priority int) {
 
 // Stack emits the given frames and returns a unique id for the stack. No
 // pointers to the given data are being retained beyond the call to Stack.
-func (e *Emitter) Stack(stk []trace.StackFrame) int {
+
+export Stack
+
+func (e: *Emitter) Stack(stk: []trace.StackFrame): int {
 	return e.buildBranch(e.frameTree, stk)
 }
 
 // buildBranch builds one branch in the prefix tree rooted at ctx.frameTree.
-func (e *Emitter) buildBranch(parent frameNode, stk []trace.StackFrame) int {
-	if len(stk) == 0 {
+
+func (e: *Emitter) buildBranch(parent: FrameNode, stk: []trace.StackFrame): int {
+	if (len(stk) == 0) {
 		return parent.id
 	}
-	last := len(stk) - 1
-	frame := stk[last]
+	var last = len(stk) - 1
+	var frame = stk[last]
 	stk = stk[:last]
-
-	node, ok := parent.children[frame.PC]
-	if !ok {
+	var node, ok = parent.children[frame.PC]
+	if (!ok) {
 		e.frameSeq++
 		node.id = e.frameSeq
-		node.children = make(map[uint64]frameNode)
+		node.children = make(map[uint64]FrameNode)
 		parent.children[frame.PC] = node
 		e.c.ConsumeViewerFrame(strconv.Itoa(node.id), format.Frame{Name: fmt.Sprintf("%v:%v", frame.Func, frame.Line), Parent: parent.id})
 	}
 	return e.buildBranch(node, stk)
 }
 
-type heapStats struct {
-	heapAlloc uint64
-	nextGC    uint64
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported heapStats type, as before the migration.
+
+interface HeapStats {
+	heapAlloc: uint64
+	nextGC: uint64
 }
 
-func viewerTime(t time.Duration) float64 {
+func viewerTime(t: time.Duration): float64 {
 	return float64(t) / float64(time.Microsecond)
 }
 
-type GState int
+type GState (int)
+
+export GState
 
 const (
-	GDead GState = iota
+	GDead: GState = iota
 	GRunnable
 	GRunning
 	GWaiting
@@ -728,19 +1143,40 @@ const (
 	gStateCount
 )
 
-type ThreadState int
+export GDead
+
+export GRunnable
+
+export GRunning
+
+export GWaiting
+
+export GWaitingGC
+
+type ThreadState (int)
+
+export ThreadState
 
 const (
-	ThreadStateInSyscall ThreadState = iota
+	ThreadStateInSyscall: ThreadState = iota
 	ThreadStateInSyscallRuntime
 	ThreadStateRunning
 
 	threadStateCount
 )
 
-type frameNode struct {
-	id       int
-	children map[uint64]frameNode
+export ThreadStateInSyscall
+
+export ThreadStateInSyscallRuntime
+
+export ThreadStateRunning
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported frameNode type, as before the migration.
+
+interface FrameNode {
+	id: int
+	children: map[uint64]FrameNode
 }
 
 // Mapping from more reasonable color names to the reserved color names in
@@ -777,8 +1213,8 @@ const (
 	colorPink           = "cq_build_failed"              // 238, 136, 136
 	colorSilver         = "cq_build_abandoned"           // 187, 187, 187
 	colorManzGreen      = "cq_build_attempt_runnig"      // 222, 222, 75
-	colorKellyGreen     = "cq_build_attempt_passed"      // 108, 218, 35
-	colorAnotherGrey    = "cq_build_attempt_failed"      // 187, 187, 187
+	colorKellyGreen     = "cq_build_attempt_passed"     // 108, 218, 35
+	colorAnotherGrey    = "cq_build_attempt_failed"     // 187, 187, 187
 )
 
 var colorForTask = []string{
@@ -807,7 +1243,7 @@ var colorForTask = []string{
 	colorKellyGreen,
 }
 
-func pickTaskColor(id uint64) string {
-	idx := id % uint64(len(colorForTask))
+func pickTaskColor(id: uint64): string {
+	var idx = id % uint64(len(colorForTask))
 	return colorForTask[idx]
 }
