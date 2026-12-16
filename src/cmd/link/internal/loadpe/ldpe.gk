@@ -5,135 +5,356 @@
 // Package loadpe implements a PE/COFF file reader.
 package loadpe
 
-import (
-	"bytes"
-	"cmd/internal/bio"
-	"cmd/internal/objabi"
-	"cmd/internal/sys"
-	"cmd/link/internal/loader"
-	"cmd/link/internal/sym"
-	"debug/pe"
-	"encoding/binary"
-	"errors"
-	"fmt"
-	"io"
-	"strconv"
-	"strings"
-)
+import bytes from "bytes"
+import bio from "cmd/internal/bio"
+import objabi from "cmd/internal/objabi"
+import sys from "cmd/internal/sys"
+import loader from "cmd/link/internal/loader"
+import sym from "cmd/link/internal/sym"
+import pe from "debug/pe"
+import binary from "encoding/binary"
+import errors from "errors"
+import fmt from "fmt"
+import io from "io"
+import strconv from "strconv"
+import strings from "strings"
 
 const (
-	IMAGE_SYM_UNDEFINED              = 0
-	IMAGE_SYM_ABSOLUTE               = -1
-	IMAGE_SYM_DEBUG                  = -2
-	IMAGE_SYM_TYPE_NULL              = 0
-	IMAGE_SYM_TYPE_VOID              = 1
-	IMAGE_SYM_TYPE_CHAR              = 2
-	IMAGE_SYM_TYPE_SHORT             = 3
-	IMAGE_SYM_TYPE_INT               = 4
-	IMAGE_SYM_TYPE_LONG              = 5
-	IMAGE_SYM_TYPE_FLOAT             = 6
-	IMAGE_SYM_TYPE_DOUBLE            = 7
-	IMAGE_SYM_TYPE_STRUCT            = 8
-	IMAGE_SYM_TYPE_UNION             = 9
-	IMAGE_SYM_TYPE_ENUM              = 10
-	IMAGE_SYM_TYPE_MOE               = 11
-	IMAGE_SYM_TYPE_BYTE              = 12
-	IMAGE_SYM_TYPE_WORD              = 13
-	IMAGE_SYM_TYPE_UINT              = 14
-	IMAGE_SYM_TYPE_DWORD             = 15
-	IMAGE_SYM_TYPE_PCODE             = 32768
-	IMAGE_SYM_DTYPE_NULL             = 0
-	IMAGE_SYM_DTYPE_POINTER          = 1
-	IMAGE_SYM_DTYPE_FUNCTION         = 2
-	IMAGE_SYM_DTYPE_ARRAY            = 3
-	IMAGE_SYM_CLASS_END_OF_FUNCTION  = -1
-	IMAGE_SYM_CLASS_NULL             = 0
-	IMAGE_SYM_CLASS_AUTOMATIC        = 1
-	IMAGE_SYM_CLASS_EXTERNAL         = 2
-	IMAGE_SYM_CLASS_STATIC           = 3
-	IMAGE_SYM_CLASS_REGISTER         = 4
-	IMAGE_SYM_CLASS_EXTERNAL_DEF     = 5
-	IMAGE_SYM_CLASS_LABEL            = 6
-	IMAGE_SYM_CLASS_UNDEFINED_LABEL  = 7
+	IMAGE_SYM_UNDEFINED = 0
+	IMAGE_SYM_ABSOLUTE = -1
+	IMAGE_SYM_DEBUG = -2
+	IMAGE_SYM_TYPE_NULL = 0
+	IMAGE_SYM_TYPE_VOID = 1
+	IMAGE_SYM_TYPE_CHAR = 2
+	IMAGE_SYM_TYPE_SHORT = 3
+	IMAGE_SYM_TYPE_INT = 4
+	IMAGE_SYM_TYPE_LONG = 5
+	IMAGE_SYM_TYPE_FLOAT = 6
+	IMAGE_SYM_TYPE_DOUBLE = 7
+	IMAGE_SYM_TYPE_STRUCT = 8
+	IMAGE_SYM_TYPE_UNION = 9
+	IMAGE_SYM_TYPE_ENUM = 10
+	IMAGE_SYM_TYPE_MOE = 11
+	IMAGE_SYM_TYPE_BYTE = 12
+	IMAGE_SYM_TYPE_WORD = 13
+	IMAGE_SYM_TYPE_UINT = 14
+	IMAGE_SYM_TYPE_DWORD = 15
+	IMAGE_SYM_TYPE_PCODE = 32768
+	IMAGE_SYM_DTYPE_NULL = 0
+	IMAGE_SYM_DTYPE_POINTER = 1
+	IMAGE_SYM_DTYPE_FUNCTION = 2
+	IMAGE_SYM_DTYPE_ARRAY = 3
+	IMAGE_SYM_CLASS_END_OF_FUNCTION = -1
+	IMAGE_SYM_CLASS_NULL = 0
+	IMAGE_SYM_CLASS_AUTOMATIC = 1
+	IMAGE_SYM_CLASS_EXTERNAL = 2
+	IMAGE_SYM_CLASS_STATIC = 3
+	IMAGE_SYM_CLASS_REGISTER = 4
+	IMAGE_SYM_CLASS_EXTERNAL_DEF = 5
+	IMAGE_SYM_CLASS_LABEL = 6
+	IMAGE_SYM_CLASS_UNDEFINED_LABEL = 7
 	IMAGE_SYM_CLASS_MEMBER_OF_STRUCT = 8
-	IMAGE_SYM_CLASS_ARGUMENT         = 9
-	IMAGE_SYM_CLASS_STRUCT_TAG       = 10
-	IMAGE_SYM_CLASS_MEMBER_OF_UNION  = 11
-	IMAGE_SYM_CLASS_UNION_TAG        = 12
-	IMAGE_SYM_CLASS_TYPE_DEFINITION  = 13
+	IMAGE_SYM_CLASS_ARGUMENT = 9
+	IMAGE_SYM_CLASS_STRUCT_TAG = 10
+	IMAGE_SYM_CLASS_MEMBER_OF_UNION = 11
+	IMAGE_SYM_CLASS_UNION_TAG = 12
+	IMAGE_SYM_CLASS_TYPE_DEFINITION = 13
 	IMAGE_SYM_CLASS_UNDEFINED_STATIC = 14
-	IMAGE_SYM_CLASS_ENUM_TAG         = 15
-	IMAGE_SYM_CLASS_MEMBER_OF_ENUM   = 16
-	IMAGE_SYM_CLASS_REGISTER_PARAM   = 17
-	IMAGE_SYM_CLASS_BIT_FIELD        = 18
-	IMAGE_SYM_CLASS_FAR_EXTERNAL     = 68 /* Not in PECOFF v8 spec */
-	IMAGE_SYM_CLASS_BLOCK            = 100
-	IMAGE_SYM_CLASS_FUNCTION         = 101
-	IMAGE_SYM_CLASS_END_OF_STRUCT    = 102
-	IMAGE_SYM_CLASS_FILE             = 103
-	IMAGE_SYM_CLASS_SECTION          = 104
-	IMAGE_SYM_CLASS_WEAK_EXTERNAL    = 105
-	IMAGE_SYM_CLASS_CLR_TOKEN        = 107
-	IMAGE_REL_I386_ABSOLUTE          = 0x0000
-	IMAGE_REL_I386_DIR16             = 0x0001
-	IMAGE_REL_I386_REL16             = 0x0002
-	IMAGE_REL_I386_DIR32             = 0x0006
-	IMAGE_REL_I386_DIR32NB           = 0x0007
-	IMAGE_REL_I386_SEG12             = 0x0009
-	IMAGE_REL_I386_SECTION           = 0x000A
-	IMAGE_REL_I386_SECREL            = 0x000B
-	IMAGE_REL_I386_TOKEN             = 0x000C
-	IMAGE_REL_I386_SECREL7           = 0x000D
-	IMAGE_REL_I386_REL32             = 0x0014
-	IMAGE_REL_AMD64_ABSOLUTE         = 0x0000
-	IMAGE_REL_AMD64_ADDR64           = 0x0001
-	IMAGE_REL_AMD64_ADDR32           = 0x0002
-	IMAGE_REL_AMD64_ADDR32NB         = 0x0003
-	IMAGE_REL_AMD64_REL32            = 0x0004
-	IMAGE_REL_AMD64_REL32_1          = 0x0005
-	IMAGE_REL_AMD64_REL32_2          = 0x0006
-	IMAGE_REL_AMD64_REL32_3          = 0x0007
-	IMAGE_REL_AMD64_REL32_4          = 0x0008
-	IMAGE_REL_AMD64_REL32_5          = 0x0009
-	IMAGE_REL_AMD64_SECTION          = 0x000A
-	IMAGE_REL_AMD64_SECREL           = 0x000B
-	IMAGE_REL_AMD64_SECREL7          = 0x000C
-	IMAGE_REL_AMD64_TOKEN            = 0x000D
-	IMAGE_REL_AMD64_SREL32           = 0x000E
-	IMAGE_REL_AMD64_PAIR             = 0x000F
-	IMAGE_REL_AMD64_SSPAN32          = 0x0010
-	IMAGE_REL_ARM_ABSOLUTE           = 0x0000
-	IMAGE_REL_ARM_ADDR32             = 0x0001
-	IMAGE_REL_ARM_ADDR32NB           = 0x0002
-	IMAGE_REL_ARM_BRANCH24           = 0x0003
-	IMAGE_REL_ARM_BRANCH11           = 0x0004
-	IMAGE_REL_ARM_SECTION            = 0x000E
-	IMAGE_REL_ARM_SECREL             = 0x000F
-	IMAGE_REL_ARM_MOV32              = 0x0010
-	IMAGE_REL_THUMB_MOV32            = 0x0011
-	IMAGE_REL_THUMB_BRANCH20         = 0x0012
-	IMAGE_REL_THUMB_BRANCH24         = 0x0014
-	IMAGE_REL_THUMB_BLX23            = 0x0015
-	IMAGE_REL_ARM_PAIR               = 0x0016
-	IMAGE_REL_ARM64_ABSOLUTE         = 0x0000
-	IMAGE_REL_ARM64_ADDR32           = 0x0001
-	IMAGE_REL_ARM64_ADDR32NB         = 0x0002
-	IMAGE_REL_ARM64_BRANCH26         = 0x0003
-	IMAGE_REL_ARM64_PAGEBASE_REL21   = 0x0004
-	IMAGE_REL_ARM64_REL21            = 0x0005
-	IMAGE_REL_ARM64_PAGEOFFSET_12A   = 0x0006
-	IMAGE_REL_ARM64_PAGEOFFSET_12L   = 0x0007
-	IMAGE_REL_ARM64_SECREL           = 0x0008
-	IMAGE_REL_ARM64_SECREL_LOW12A    = 0x0009
-	IMAGE_REL_ARM64_SECREL_HIGH12A   = 0x000A
-	IMAGE_REL_ARM64_SECREL_LOW12L    = 0x000B
-	IMAGE_REL_ARM64_TOKEN            = 0x000C
-	IMAGE_REL_ARM64_SECTION          = 0x000D
-	IMAGE_REL_ARM64_ADDR64           = 0x000E
-	IMAGE_REL_ARM64_BRANCH19         = 0x000F
-	IMAGE_REL_ARM64_BRANCH14         = 0x0010
-	IMAGE_REL_ARM64_REL32            = 0x0011
+	IMAGE_SYM_CLASS_ENUM_TAG = 15
+	IMAGE_SYM_CLASS_MEMBER_OF_ENUM = 16
+	IMAGE_SYM_CLASS_REGISTER_PARAM = 17
+	IMAGE_SYM_CLASS_BIT_FIELD = 18
+	IMAGE_SYM_CLASS_FAR_EXTERNAL = 68 /* Not in PECOFF v8 spec */
+	IMAGE_SYM_CLASS_BLOCK = 100
+	IMAGE_SYM_CLASS_FUNCTION = 101
+	IMAGE_SYM_CLASS_END_OF_STRUCT = 102
+	IMAGE_SYM_CLASS_FILE = 103
+	IMAGE_SYM_CLASS_SECTION = 104
+	IMAGE_SYM_CLASS_WEAK_EXTERNAL = 105
+	IMAGE_SYM_CLASS_CLR_TOKEN = 107
+	IMAGE_REL_I386_ABSOLUTE = 0x0000
+	IMAGE_REL_I386_DIR16 = 0x0001
+	IMAGE_REL_I386_REL16 = 0x0002
+	IMAGE_REL_I386_DIR32 = 0x0006
+	IMAGE_REL_I386_DIR32NB = 0x0007
+	IMAGE_REL_I386_SEG12 = 0x0009
+	IMAGE_REL_I386_SECTION = 0x000A
+	IMAGE_REL_I386_SECREL = 0x000B
+	IMAGE_REL_I386_TOKEN = 0x000C
+	IMAGE_REL_I386_SECREL7 = 0x000D
+	IMAGE_REL_I386_REL32 = 0x0014
+	IMAGE_REL_AMD64_ABSOLUTE = 0x0000
+	IMAGE_REL_AMD64_ADDR64 = 0x0001
+	IMAGE_REL_AMD64_ADDR32 = 0x0002
+	IMAGE_REL_AMD64_ADDR32NB = 0x0003
+	IMAGE_REL_AMD64_REL32 = 0x0004
+	IMAGE_REL_AMD64_REL32_1 = 0x0005
+	IMAGE_REL_AMD64_REL32_2 = 0x0006
+	IMAGE_REL_AMD64_REL32_3 = 0x0007
+	IMAGE_REL_AMD64_REL32_4 = 0x0008
+	IMAGE_REL_AMD64_REL32_5 = 0x0009
+	IMAGE_REL_AMD64_SECTION = 0x000A
+	IMAGE_REL_AMD64_SECREL = 0x000B
+	IMAGE_REL_AMD64_SECREL7 = 0x000C
+	IMAGE_REL_AMD64_TOKEN = 0x000D
+	IMAGE_REL_AMD64_SREL32 = 0x000E
+	IMAGE_REL_AMD64_PAIR = 0x000F
+	IMAGE_REL_AMD64_SSPAN32 = 0x0010
+	IMAGE_REL_ARM_ABSOLUTE = 0x0000
+	IMAGE_REL_ARM_ADDR32 = 0x0001
+	IMAGE_REL_ARM_ADDR32NB = 0x0002
+	IMAGE_REL_ARM_BRANCH24 = 0x0003
+	IMAGE_REL_ARM_BRANCH11 = 0x0004
+	IMAGE_REL_ARM_SECTION = 0x000E
+	IMAGE_REL_ARM_SECREL = 0x000F
+	IMAGE_REL_ARM_MOV32 = 0x0010
+	IMAGE_REL_THUMB_MOV32 = 0x0011
+	IMAGE_REL_THUMB_BRANCH20 = 0x0012
+	IMAGE_REL_THUMB_BRANCH24 = 0x0014
+	IMAGE_REL_THUMB_BLX23 = 0x0015
+	IMAGE_REL_ARM_PAIR = 0x0016
+	IMAGE_REL_ARM64_ABSOLUTE = 0x0000
+	IMAGE_REL_ARM64_ADDR32 = 0x0001
+	IMAGE_REL_ARM64_ADDR32NB = 0x0002
+	IMAGE_REL_ARM64_BRANCH26 = 0x0003
+	IMAGE_REL_ARM64_PAGEBASE_REL21 = 0x0004
+	IMAGE_REL_ARM64_REL21 = 0x0005
+	IMAGE_REL_ARM64_PAGEOFFSET_12A = 0x0006
+	IMAGE_REL_ARM64_PAGEOFFSET_12L = 0x0007
+	IMAGE_REL_ARM64_SECREL = 0x0008
+	IMAGE_REL_ARM64_SECREL_LOW12A = 0x0009
+	IMAGE_REL_ARM64_SECREL_HIGH12A = 0x000A
+	IMAGE_REL_ARM64_SECREL_LOW12L = 0x000B
+	IMAGE_REL_ARM64_TOKEN = 0x000C
+	IMAGE_REL_ARM64_SECTION = 0x000D
+	IMAGE_REL_ARM64_ADDR64 = 0x000E
+	IMAGE_REL_ARM64_BRANCH19 = 0x000F
+	IMAGE_REL_ARM64_BRANCH14 = 0x0010
+	IMAGE_REL_ARM64_REL32 = 0x0011
+
 )
+
+export IMAGE_SYM_UNDEFINED
+
+export IMAGE_SYM_ABSOLUTE
+
+export IMAGE_SYM_DEBUG
+
+export IMAGE_SYM_TYPE_NULL
+
+export IMAGE_SYM_TYPE_VOID
+
+export IMAGE_SYM_TYPE_CHAR
+
+export IMAGE_SYM_TYPE_SHORT
+
+export IMAGE_SYM_TYPE_INT
+
+export IMAGE_SYM_TYPE_LONG
+
+export IMAGE_SYM_TYPE_FLOAT
+
+export IMAGE_SYM_TYPE_DOUBLE
+
+export IMAGE_SYM_TYPE_STRUCT
+
+export IMAGE_SYM_TYPE_UNION
+
+export IMAGE_SYM_TYPE_ENUM
+
+export IMAGE_SYM_TYPE_MOE
+
+export IMAGE_SYM_TYPE_BYTE
+
+export IMAGE_SYM_TYPE_WORD
+
+export IMAGE_SYM_TYPE_UINT
+
+export IMAGE_SYM_TYPE_DWORD
+
+export IMAGE_SYM_TYPE_PCODE
+
+export IMAGE_SYM_DTYPE_NULL
+
+export IMAGE_SYM_DTYPE_POINTER
+
+export IMAGE_SYM_DTYPE_FUNCTION
+
+export IMAGE_SYM_DTYPE_ARRAY
+
+export IMAGE_SYM_CLASS_END_OF_FUNCTION
+
+export IMAGE_SYM_CLASS_NULL
+
+export IMAGE_SYM_CLASS_AUTOMATIC
+
+export IMAGE_SYM_CLASS_EXTERNAL
+
+export IMAGE_SYM_CLASS_STATIC
+
+export IMAGE_SYM_CLASS_REGISTER
+
+export IMAGE_SYM_CLASS_EXTERNAL_DEF
+
+export IMAGE_SYM_CLASS_LABEL
+
+export IMAGE_SYM_CLASS_UNDEFINED_LABEL
+
+export IMAGE_SYM_CLASS_MEMBER_OF_STRUCT
+
+export IMAGE_SYM_CLASS_ARGUMENT
+
+export IMAGE_SYM_CLASS_STRUCT_TAG
+
+export IMAGE_SYM_CLASS_MEMBER_OF_UNION
+
+export IMAGE_SYM_CLASS_UNION_TAG
+
+export IMAGE_SYM_CLASS_TYPE_DEFINITION
+
+export IMAGE_SYM_CLASS_UNDEFINED_STATIC
+
+export IMAGE_SYM_CLASS_ENUM_TAG
+
+export IMAGE_SYM_CLASS_MEMBER_OF_ENUM
+
+export IMAGE_SYM_CLASS_REGISTER_PARAM
+
+export IMAGE_SYM_CLASS_BIT_FIELD
+
+export IMAGE_SYM_CLASS_FAR_EXTERNAL
+
+export IMAGE_SYM_CLASS_BLOCK
+
+export IMAGE_SYM_CLASS_FUNCTION
+
+export IMAGE_SYM_CLASS_END_OF_STRUCT
+
+export IMAGE_SYM_CLASS_FILE
+
+export IMAGE_SYM_CLASS_SECTION
+
+export IMAGE_SYM_CLASS_WEAK_EXTERNAL
+
+export IMAGE_SYM_CLASS_CLR_TOKEN
+
+export IMAGE_REL_I386_ABSOLUTE
+
+export IMAGE_REL_I386_DIR16
+
+export IMAGE_REL_I386_REL16
+
+export IMAGE_REL_I386_DIR32
+
+export IMAGE_REL_I386_DIR32NB
+
+export IMAGE_REL_I386_SEG12
+
+export IMAGE_REL_I386_SECTION
+
+export IMAGE_REL_I386_SECREL
+
+export IMAGE_REL_I386_TOKEN
+
+export IMAGE_REL_I386_SECREL7
+
+export IMAGE_REL_I386_REL32
+
+export IMAGE_REL_AMD64_ABSOLUTE
+
+export IMAGE_REL_AMD64_ADDR64
+
+export IMAGE_REL_AMD64_ADDR32
+
+export IMAGE_REL_AMD64_ADDR32NB
+
+export IMAGE_REL_AMD64_REL32
+
+export IMAGE_REL_AMD64_REL32_1
+
+export IMAGE_REL_AMD64_REL32_2
+
+export IMAGE_REL_AMD64_REL32_3
+
+export IMAGE_REL_AMD64_REL32_4
+
+export IMAGE_REL_AMD64_REL32_5
+
+export IMAGE_REL_AMD64_SECTION
+
+export IMAGE_REL_AMD64_SECREL
+
+export IMAGE_REL_AMD64_SECREL7
+
+export IMAGE_REL_AMD64_TOKEN
+
+export IMAGE_REL_AMD64_SREL32
+
+export IMAGE_REL_AMD64_PAIR
+
+export IMAGE_REL_AMD64_SSPAN32
+
+export IMAGE_REL_ARM_ABSOLUTE
+
+export IMAGE_REL_ARM_ADDR32
+
+export IMAGE_REL_ARM_ADDR32NB
+
+export IMAGE_REL_ARM_BRANCH24
+
+export IMAGE_REL_ARM_BRANCH11
+
+export IMAGE_REL_ARM_SECTION
+
+export IMAGE_REL_ARM_SECREL
+
+export IMAGE_REL_ARM_MOV32
+
+export IMAGE_REL_THUMB_MOV32
+
+export IMAGE_REL_THUMB_BRANCH20
+
+export IMAGE_REL_THUMB_BRANCH24
+
+export IMAGE_REL_THUMB_BLX23
+
+export IMAGE_REL_ARM_PAIR
+
+export IMAGE_REL_ARM64_ABSOLUTE
+
+export IMAGE_REL_ARM64_ADDR32
+
+export IMAGE_REL_ARM64_ADDR32NB
+
+export IMAGE_REL_ARM64_BRANCH26
+
+export IMAGE_REL_ARM64_PAGEBASE_REL21
+
+export IMAGE_REL_ARM64_REL21
+
+export IMAGE_REL_ARM64_PAGEOFFSET_12A
+
+export IMAGE_REL_ARM64_PAGEOFFSET_12L
+
+export IMAGE_REL_ARM64_SECREL
+
+export IMAGE_REL_ARM64_SECREL_LOW12A
+
+export IMAGE_REL_ARM64_SECREL_HIGH12A
+
+export IMAGE_REL_ARM64_SECREL_LOW12L
+
+export IMAGE_REL_ARM64_TOKEN
+
+export IMAGE_REL_ARM64_SECTION
+
+export IMAGE_REL_ARM64_ADDR64
+
+export IMAGE_REL_ARM64_BRANCH19
+
+export IMAGE_REL_ARM64_BRANCH14
+
+export IMAGE_REL_ARM64_REL32
 
 const (
 	// When stored into the PLT value for a symbol, this token tells
@@ -146,29 +367,48 @@ const (
 	// token tells windynrelocsym to redirect references to the
 	// underlying DYNIMPORT symbol X.
 	RedirectToDynImportGotToken = -2
+
 )
+
+export CreateImportStubPltToken
+
+export RedirectToDynImportGotToken
 
 // TODO(brainman): maybe just add ReadAt method to bio.Reader instead of creating peBiobuf
 
 // peBiobuf makes bio.Reader look like io.ReaderAt.
-type peBiobuf bio.Reader
+type peBiobuf (bio.Reader)
 
-func (f *peBiobuf) ReadAt(p []byte, off int64) (int, error) {
-	ret := ((*bio.Reader)(f)).MustSeek(off, 0)
-	if ret < 0 {
+// Migration note: bio.Reader's embedded bufio.Reader is an explicit
+// field now, so the formerly promoted Read is forwarded here.
+
+func (f: *peBiobuf) Read(p: []byte): (n: int, err: error) {
+	return ((*bio.Reader)(f)).Read(p)
+}
+
+export Read
+
+func (f: *peBiobuf) ReadAt(p: []byte, off: int64): (n: int, err: error) {
+	var ret = ((*bio.Reader)(f)).MustSeek(off, 0)
+	if (ret < 0) {
 		return 0, errors.New("fail to seek")
 	}
-	n, err := f.Read(p)
-	if err != nil {
+	var n1, err2 = f.Read(p)
+	n = n1
+	err = err2
+	if (err != null) {
 		return 0, err
 	}
-	return n, nil
+	return n, null
 }
+
+export ReadAt
 
 // makeUpdater creates a loader.SymbolBuilder if one hasn't been created previously.
 // We use this to lazily make SymbolBuilders as we don't always need a builder, and creating them for all symbols might be an error.
-func makeUpdater(l *loader.Loader, bld *loader.SymbolBuilder, s loader.Sym) *loader.SymbolBuilder {
-	if bld != nil {
+
+func makeUpdater(l: *loader.Loader, bld: *loader.SymbolBuilder, s: loader.Sym): *loader.SymbolBuilder {
+	if (bld != null) {
 		return bld
 	}
 	bld = l.MakeSymbolUpdater(s)
@@ -178,23 +418,26 @@ func makeUpdater(l *loader.Loader, bld *loader.SymbolBuilder, s loader.Sym) *loa
 // peImportSymsState tracks the set of DLL import symbols we've seen
 // while reading host objects. We create a singleton instance of this
 // type, which will persist across multiple host objects.
-type peImportSymsState struct {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported peImportSymsState type, as before the migration.
+
+interface PeImportSymsState {
 
 	// Text and non-text sections read in by the host object loader.
-	secSyms []loader.Sym
+	secSyms: []loader.Sym
 
 	// Loader and arch, for use in postprocessing.
-	l    *loader.Loader
-	arch *sys.Arch
+	l: *loader.Loader
+	arch: *sys.Arch
 }
 
-var importSymsState *peImportSymsState
+var importSymsState: *PeImportSymsState
 
-func createImportSymsState(l *loader.Loader, arch *sys.Arch) {
-	if importSymsState != nil {
+func createImportSymsState(l: *loader.Loader, arch: *sys.Arch) {
+	if (importSymsState != null) {
 		return
 	}
-	importSymsState = &peImportSymsState{
+	importSymsState = &PeImportSymsState{
 		l:    l,
 		arch: arch,
 	}
@@ -202,34 +445,49 @@ func createImportSymsState(l *loader.Loader, arch *sys.Arch) {
 
 // peLoaderState holds various bits of useful state information needed
 // while loading a single PE object file.
-type peLoaderState struct {
-	l               *loader.Loader
-	arch            *sys.Arch
-	f               *pe.File
-	pn              string
-	sectsyms        map[*pe.Section]loader.Sym
-	comdats         map[uint16]int64 // key is section index, val is size
-	sectdata        map[*pe.Section][]byte
-	localSymVersion int
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported peLoaderState type, as before the migration.
+
+interface PeLoaderState {
+	l: *loader.Loader
+	arch: *sys.Arch
+	f: *pe.File
+	pn: string
+	sectsyms: map[*pe.Section]loader.Sym
+	comdats: map[uint16]int64 // key is section index, val is size
+	sectdata: map[*pe.Section][]byte
+	localSymVersion: int
 }
 
 // comdatDefinitions records the names of symbols for which we've
 // previously seen a definition in COMDAT. Key is symbol name, value
 // is symbol size (or -1 if we're using the "any" strategy).
-var comdatDefinitions map[string]int64
+var comdatDefinitions: map[string]int64
 
 // Symbols contains the symbols that can be loaded from a PE file.
-type Symbols struct {
-	Textp     []loader.Sym // text symbols
-	Resources []loader.Sym // .rsrc section or set of .rsrc$xx sections
-	PData     []loader.Sym
-	XData     loader.Sym
+
+interface Symbols {
+	Textp: []loader.Sym // text symbols
+	Resources: []loader.Sym // .rsrc section or set of .rsrc$xx sections
+	PData: []loader.Sym
+	XData: loader.Sym
 }
+
+export Symbols
+
+export Textp
+
+export Resources
+
+export PData
+
+export XData
 
 // Load loads the PE file pn from input.
 // Symbols from the object file are created via the loader 'l'.
-func Load(l *loader.Loader, arch *sys.Arch, localSymVersion int, input *bio.Reader, pkg string, length int64, pn string) (*Symbols, error) {
-	state := &peLoaderState{
+
+func Load(l: *loader.Loader, arch: *sys.Arch, localSymVersion: int, input: *bio.Reader, pkg: string, length: int64, pn: string): (out: *Symbols, err: error) {
+	var state = &PeLoaderState{
 		l:               l,
 		arch:            arch,
 		sectsyms:        make(map[*pe.Section]loader.Sym),
@@ -238,213 +496,238 @@ func Load(l *loader.Loader, arch *sys.Arch, localSymVersion int, input *bio.Read
 		pn:              pn,
 	}
 	createImportSymsState(state.l, state.arch)
-	if comdatDefinitions == nil {
+	if (comdatDefinitions == null) {
 		comdatDefinitions = make(map[string]int64)
 	}
-
 	// Some input files are archives containing multiple of
 	// object files, and pe.NewFile seeks to the start of
 	// input file and get confused. Create section reader
 	// to stop pe.NewFile looking before current position.
-	sr := io.NewSectionReader((*peBiobuf)(input), input.Offset(), 1<<63-1)
-
+	var sr = io.NewSectionReader((*peBiobuf)(input), input.Offset(), 1<<63-1)
 	// TODO: replace pe.NewFile with pe.Load (grep for "add Load function" in debug/pe for details)
-	f, err := pe.NewFile(sr)
-	if err != nil {
-		return nil, err
+	var f, err3 = pe.NewFile(sr)
+	err = err3
+	if (err != null) {
+		return null, err
 	}
 	defer f.Close()
 	state.f = f
-
 	var (
-		ls    Symbols
-		pdata loader.Sym
+		ls: Symbols
+		pdata: loader.Sym
+
 	)
-
 	// TODO return error if found .cormeta
-
 	// create symbols for mapped sections
-	for _, sect := range f.Sections {
-		if sect.Characteristics&pe.IMAGE_SCN_MEM_DISCARDABLE != 0 {
+	var sect: *pe.Section
+	for (_, sect = range f.Sections) {
+		if (sect.Characteristics&pe.IMAGE_SCN_MEM_DISCARDABLE != 0) {
 			continue
 		}
-
-		if sect.Characteristics&(pe.IMAGE_SCN_CNT_CODE|pe.IMAGE_SCN_CNT_INITIALIZED_DATA|pe.IMAGE_SCN_CNT_UNINITIALIZED_DATA) == 0 {
+		if (sect.Characteristics&(pe.IMAGE_SCN_CNT_CODE|pe.IMAGE_SCN_CNT_INITIALIZED_DATA|pe.IMAGE_SCN_CNT_UNINITIALIZED_DATA) == 0) {
 			// This has been seen for .idata sections, which we
 			// want to ignore. See issues 5106 and 5273.
 			continue
 		}
-
-		name := fmt.Sprintf("%s(%s)", pkg, sect.Name)
-		s := state.l.LookupOrCreateCgoExport(name, localSymVersion)
-		bld := l.MakeSymbolUpdater(s)
-
-		switch sect.Characteristics & (pe.IMAGE_SCN_CNT_UNINITIALIZED_DATA | pe.IMAGE_SCN_CNT_INITIALIZED_DATA | pe.IMAGE_SCN_MEM_READ | pe.IMAGE_SCN_MEM_WRITE | pe.IMAGE_SCN_CNT_CODE | pe.IMAGE_SCN_MEM_EXECUTE) {
-		case pe.IMAGE_SCN_CNT_INITIALIZED_DATA | pe.IMAGE_SCN_MEM_READ: //.rdata
-			if issehsect(arch, sect) {
+		var name = fmt.Sprintf("%s(%s)", pkg, sect.Name)
+		var s = state.l.LookupOrCreateCgoExport(name, localSymVersion)
+		var bld = l.MakeSymbolUpdater(s)
+		switch (sect.Characteristics & (pe.IMAGE_SCN_CNT_UNINITIALIZED_DATA | pe.IMAGE_SCN_CNT_INITIALIZED_DATA | pe.IMAGE_SCN_MEM_READ | pe.IMAGE_SCN_MEM_WRITE | pe.IMAGE_SCN_CNT_CODE | pe.IMAGE_SCN_MEM_EXECUTE)) {
+		case pe.IMAGE_SCN_CNT_INITIALIZED_DATA | pe.IMAGE_SCN_MEM_READ: {
+			//.rdata
+			if (issehsect(arch, sect)) {
 				bld.SetType(sym.SSEHSECT)
 				bld.SetAlign(4)
 			} else {
 				bld.SetType(sym.SRODATA)
 			}
-
-		case pe.IMAGE_SCN_CNT_UNINITIALIZED_DATA | pe.IMAGE_SCN_MEM_READ | pe.IMAGE_SCN_MEM_WRITE: //.bss
-			bld.SetType(sym.SNOPTRBSS)
-
-		case pe.IMAGE_SCN_CNT_INITIALIZED_DATA | pe.IMAGE_SCN_MEM_READ | pe.IMAGE_SCN_MEM_WRITE: //.data
-			bld.SetType(sym.SNOPTRDATA)
-
-		case pe.IMAGE_SCN_CNT_CODE | pe.IMAGE_SCN_MEM_EXECUTE | pe.IMAGE_SCN_MEM_READ: //.text
-			bld.SetType(sym.STEXT)
-
-		default:
-			return nil, fmt.Errorf("unexpected flags %#06x for PE section %s", sect.Characteristics, sect.Name)
 		}
-
-		if bld.Type() != sym.SNOPTRBSS {
-			data, err := sect.Data()
-			if err != nil {
-				return nil, err
+		case pe.IMAGE_SCN_CNT_UNINITIALIZED_DATA | pe.IMAGE_SCN_MEM_READ | pe.IMAGE_SCN_MEM_WRITE: {
+			//.bss
+			bld.SetType(sym.SNOPTRBSS)
+		}
+		case pe.IMAGE_SCN_CNT_INITIALIZED_DATA | pe.IMAGE_SCN_MEM_READ | pe.IMAGE_SCN_MEM_WRITE: {
+			//.data
+			bld.SetType(sym.SNOPTRDATA)
+		}
+		case pe.IMAGE_SCN_CNT_CODE | pe.IMAGE_SCN_MEM_EXECUTE | pe.IMAGE_SCN_MEM_READ: {
+			//.text
+			bld.SetType(sym.STEXT)
+		}
+		default: {
+			return null, fmt.Errorf("unexpected flags %#06x for PE section %s", sect.Characteristics, sect.Name)
+		}
+		}
+		if (bld.Type() != sym.SNOPTRBSS) {
+			var data, err = sect.Data()
+			if (err != null) {
+				return null, err
 			}
 			state.sectdata[sect] = data
 			bld.SetData(data)
 		}
 		bld.SetSize(int64(sect.Size))
 		state.sectsyms[sect] = s
-		if sect.Name == ".rsrc" || strings.HasPrefix(sect.Name, ".rsrc$") {
+		if (sect.Name == ".rsrc" || strings.HasPrefix(sect.Name, ".rsrc$")) {
 			ls.Resources = append(ls.Resources, s)
-		} else if bld.Type() == sym.SSEHSECT {
-			if sect.Name == ".pdata" {
+		} else if (bld.Type() == sym.SSEHSECT) {
+			if (sect.Name == ".pdata") {
 				pdata = s
-			} else if sect.Name == ".xdata" {
+			} else if (sect.Name == ".xdata") {
 				ls.XData = s
 			}
 		}
 	}
-
 	// Make a prepass over the symbols to collect info about COMDAT symbols.
-	if err := state.preprocessSymbols(); err != nil {
-		return nil, err
+	err = state.preprocessSymbols()
+	if (err != null) {
+		return null, err
 	}
-
 	// load relocations
-	for _, rsect := range f.Sections {
-		if _, found := state.sectsyms[rsect]; !found {
+	var rsect: *pe.Section
+	for (_, rsect = range f.Sections) {
+		var _, found = state.sectsyms[rsect]
+		if (!found) {
 			continue
 		}
-		if rsect.NumberOfRelocations == 0 {
+		if (rsect.NumberOfRelocations == 0) {
 			continue
 		}
-		if rsect.Characteristics&pe.IMAGE_SCN_MEM_DISCARDABLE != 0 {
+		if (rsect.Characteristics&pe.IMAGE_SCN_MEM_DISCARDABLE != 0) {
 			continue
 		}
-		if rsect.Characteristics&(pe.IMAGE_SCN_CNT_CODE|pe.IMAGE_SCN_CNT_INITIALIZED_DATA|pe.IMAGE_SCN_CNT_UNINITIALIZED_DATA) == 0 {
+		if (rsect.Characteristics&(pe.IMAGE_SCN_CNT_CODE|pe.IMAGE_SCN_CNT_INITIALIZED_DATA|pe.IMAGE_SCN_CNT_UNINITIALIZED_DATA) == 0) {
 			// This has been seen for .idata sections, which we
 			// want to ignore. See issues 5106 and 5273.
 			continue
 		}
-
-		splitResources := strings.HasPrefix(rsect.Name, ".rsrc$")
-		issehsect := issehsect(arch, rsect)
-		sb := l.MakeSymbolUpdater(state.sectsyms[rsect])
-		for j, r := range rsect.Relocs {
-			if int(r.SymbolTableIndex) >= len(f.COFFSymbols) {
-				return nil, fmt.Errorf("relocation number %d symbol index idx=%d cannot be large then number of symbols %d", j, r.SymbolTableIndex, len(f.COFFSymbols))
+		var splitResources = strings.HasPrefix(rsect.Name, ".rsrc$")
+		var issehsect = issehsect(arch, rsect)
+		var sb = l.MakeSymbolUpdater(state.sectsyms[rsect])
+		var j: int
+		var r: pe.Reloc
+		for (j, r = range rsect.Relocs) {
+			if (int(r.SymbolTableIndex) >= len(f.COFFSymbols)) {
+				return null, fmt.Errorf("relocation number %d symbol index idx=%d cannot be large then number of symbols %d", j, r.SymbolTableIndex, len(f.COFFSymbols))
 			}
-			pesym := &f.COFFSymbols[r.SymbolTableIndex]
-			_, rSym, err := state.readpesym(pesym)
-			if err != nil {
-				return nil, err
+			var pesym = &f.COFFSymbols[r.SymbolTableIndex]
+			var _, rSym, err = state.readpesym(pesym)
+			if (err != null) {
+				return null, err
 			}
-			if rSym == 0 {
-				name, err := pesym.FullName(f.StringTable)
-				if err != nil {
+			if (rSym == 0) {
+				var name, err = pesym.FullName(f.StringTable)
+				if (err != null) {
 					name = string(pesym.Name[:])
 				}
-				return nil, fmt.Errorf("reloc of invalid sym %s idx=%d type=%d", name, r.SymbolTableIndex, pesym.Type)
+				return null, fmt.Errorf("reloc of invalid sym %s idx=%d type=%d", name, r.SymbolTableIndex, pesym.Type)
 			}
-
-			rSize := uint8(4)
-			rOff := int32(r.VirtualAddress)
-			var rType objabi.RelocType
-			switch arch.Family {
-			default:
-				return nil, fmt.Errorf("%s: unsupported arch %v", pn, arch.Family)
-			case sys.I386:
-				switch r.Type {
-				case IMAGE_REL_I386_REL32:
+			var rSize = uint8(4)
+			var rOff = int32(r.VirtualAddress)
+			var rType: objabi.RelocType
+			switch (arch.Family) {
+			default: {
+				return null, fmt.Errorf("%s: unsupported arch %v", pn, arch.Family)
+			}
+			case sys.I386: {
+				switch (r.Type) {
+				case IMAGE_REL_I386_REL32: {
 					rType = objabi.R_PCREL
-				case IMAGE_REL_I386_DIR32:
+				}
+				case IMAGE_REL_I386_DIR32: {
 					rType = objabi.R_ADDR
-				case IMAGE_REL_I386_DIR32NB:
+				}
+				case IMAGE_REL_I386_DIR32NB: {
 					rType = objabi.R_PEIMAGEOFF
 				}
-			case sys.AMD64:
-				switch r.Type {
-				case IMAGE_REL_AMD64_REL32:
+				}
+			}
+			case sys.AMD64: {
+				switch (r.Type) {
+				case IMAGE_REL_AMD64_REL32: {
 					rType = objabi.R_PCREL
-				case IMAGE_REL_AMD64_ADDR32:
+				}
+				case IMAGE_REL_AMD64_ADDR32: {
 					rType = objabi.R_ADDR
-				case IMAGE_REL_AMD64_ADDR64:
+				}
+				case IMAGE_REL_AMD64_ADDR64: {
 					rType = objabi.R_ADDR
 					rSize = 8
-				case IMAGE_REL_AMD64_ADDR32NB:
+				}
+				case IMAGE_REL_AMD64_ADDR32NB: {
 					rType = objabi.R_PEIMAGEOFF
 				}
-			case sys.ARM64:
-				switch r.Type {
-				case IMAGE_REL_ARM64_ADDR32:
+				}
+			}
+			case sys.ARM64: {
+				switch (r.Type) {
+				case IMAGE_REL_ARM64_ADDR32: {
 					rType = objabi.R_ADDR
-				case IMAGE_REL_ARM64_ADDR64:
+				}
+				case IMAGE_REL_ARM64_ADDR64: {
 					rType = objabi.R_ADDR
 					rSize = 8
-				case IMAGE_REL_ARM64_ADDR32NB:
+				}
+				case IMAGE_REL_ARM64_ADDR32NB: {
 					rType = objabi.R_PEIMAGEOFF
-				case IMAGE_REL_ARM64_BRANCH26:
+				}
+				case IMAGE_REL_ARM64_BRANCH26: {
 					rType = objabi.R_CALLARM64
+				}
 				case IMAGE_REL_ARM64_PAGEBASE_REL21,
 					IMAGE_REL_ARM64_PAGEOFFSET_12A,
-					IMAGE_REL_ARM64_PAGEOFFSET_12L:
+					IMAGE_REL_ARM64_PAGEOFFSET_12L: {
 					rType = objabi.R_ARM64_PCREL
 				}
+				}
 			}
-			if rType == 0 {
-				return nil, fmt.Errorf("%s: %v: unknown relocation type %v", pn, state.sectsyms[rsect], r.Type)
 			}
-			var val int64
-			switch rSize {
-			default:
+			if (rType == 0) {
+				return null, fmt.Errorf("%s: %v: unknown relocation type %v", pn, state.sectsyms[rsect], r.Type)
+			}
+			var val: int64
+			switch (rSize) {
+			default: {
 				panic("unexpected relocation size " + strconv.Itoa(int(rSize)))
-			case 4:
+			}
+			case 4: {
 				val = int64(int32(binary.LittleEndian.Uint32(state.sectdata[rsect][rOff:])))
-			case 8:
+			}
+			case 8: {
 				val = int64(binary.LittleEndian.Uint64(state.sectdata[rsect][rOff:]))
 			}
-			var rAdd int64
-			if arch.Family == sys.ARM64 {
-				switch r.Type {
-				case IMAGE_REL_ARM64_BRANCH26:
+			}
+			var rAdd: int64
+			if (arch.Family == sys.ARM64) {
+				switch (r.Type) {
+				case IMAGE_REL_ARM64_BRANCH26: {
 					// This instruction doesn't support an addend.
-				case IMAGE_REL_ARM64_PAGEOFFSET_12A:
+				}
+				case IMAGE_REL_ARM64_PAGEOFFSET_12A: {
 					// The addend is stored in the immediate field of the instruction.
 					// Get the addend from the instruction.
 					rAdd = (val >> 10) & 0xfff
-				case IMAGE_REL_ARM64_PAGEOFFSET_12L:
+				}
+				case IMAGE_REL_ARM64_PAGEOFFSET_12L: {
 					// Same as IMAGE_REL_ARM64_PAGEOFFSET_12A, but taking into account the shift.
-					shift := uint32(val) >> 30
-					if shift == 0 && (val>>20)&0x048 == 0x048 { // 128-bit vector load
+					var shift = uint32(val) >> 30
+					if (shift == 0 && (val>>20)&0x048 == 0x048) {
+						// 128-bit vector load
 						shift = 4
 					}
 					rAdd = ((val >> 10) & 0xfff) << shift
-				case IMAGE_REL_ARM64_PAGEBASE_REL21:
+				}
+				case IMAGE_REL_ARM64_PAGEBASE_REL21: {
 					// The addend is stored in the immediate field of the instruction
 					// as a byte offset. Get the addend from the instruction and clear
 					// the immediate bits.
-					immlo := (val >> 29) & 3
-					immhi := (val >> 5) & 0x7ffff
+					var immlo = (val >> 29) & 3
+					var immhi = (val >> 5) & 0x7ffff
 					rAdd = (immhi << 2) | immlo
-				default:
+				}
+				default: {
 					rAdd = val
+				}
 				}
 			} else {
 				rAdd = val
@@ -453,162 +736,161 @@ func Load(l *loader.Loader, arch *sys.Arch, localSymVersion int, input *bio.Read
 			// same section but with different values, we have to take
 			// that into account, or in the case of split resources,
 			// the section and its symbols are split into two sections.
-			if issect(pesym) || splitResources {
+			if (issect(pesym) || splitResources) {
 				rAdd += int64(pesym.Value)
 			}
-			if issehsect {
+			if (issehsect) {
 				// .pdata and .xdata sections can contain records
 				// associated to functions that won't be used in
 				// the final binary, in which case the relocation
 				// target symbol won't be reachable.
 				rType |= objabi.R_WEAK
 			}
-
-			rel, _ := sb.AddRel(rType)
+			var rel, _ = sb.AddRel(rType)
 			rel.SetOff(rOff)
 			rel.SetSiz(rSize)
 			rel.SetSym(rSym)
 			rel.SetAdd(rAdd)
-
 		}
-
 		sb.SortRelocs()
 	}
-
 	// enter sub-symbols into symbol table.
-	for i, numaux := 0, 0; i < len(f.COFFSymbols); i += numaux + 1 {
-		pesym := &f.COFFSymbols[i]
-
+	var i = 0
+	var numaux = 0
+	for (; i < len(f.COFFSymbols); i += numaux + 1) {
+		var pesym = &f.COFFSymbols[i]
 		numaux = int(pesym.NumberOfAuxSymbols)
-
-		name, err := pesym.FullName(f.StringTable)
-		if err != nil {
-			return nil, err
+		var name, err = pesym.FullName(f.StringTable)
+		if (err != null) {
+			return null, err
 		}
-		if name == "" {
+		if (name == "") {
 			continue
 		}
-		if issect(pesym) {
+		if (issect(pesym)) {
 			continue
 		}
-		if int(pesym.SectionNumber) > len(f.Sections) {
+		if (int(pesym.SectionNumber) > len(f.Sections)) {
 			continue
 		}
-		if pesym.SectionNumber == IMAGE_SYM_DEBUG {
+		if (pesym.SectionNumber == IMAGE_SYM_DEBUG) {
 			continue
 		}
-		if pesym.SectionNumber == IMAGE_SYM_ABSOLUTE && bytes.Equal(pesym.Name[:], []byte("@feat.00")) {
+		if (pesym.SectionNumber == IMAGE_SYM_ABSOLUTE && bytes.Equal(pesym.Name[:], []byte("@feat.00"))) {
 			// The PE documentation says that, on x86 platforms, the absolute symbol named @feat.00
 			// is used to indicate that the COFF object supports SEH.
 			// Gecko doesn't support SEH on windows/386, so we can ignore this symbol.
 			// See https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#the-sxdata-section
 			continue
 		}
-		var sect *pe.Section
-		if pesym.SectionNumber > 0 {
+		var sect: *pe.Section
+		if (pesym.SectionNumber > 0) {
 			sect = f.Sections[pesym.SectionNumber-1]
-			if _, found := state.sectsyms[sect]; !found {
+			var _, found = state.sectsyms[sect]
+			if (!found) {
 				continue
 			}
 		}
-
-		bld, s, err := state.readpesym(pesym)
-		if err != nil {
-			return nil, err
+		var bld, s, err4 = state.readpesym(pesym)
+		err = err4
+		if (err != null) {
+			return null, err
 		}
-
-		if pesym.SectionNumber == 0 { // extern
-			if l.SymType(s) == sym.SXREF && pesym.Value > 0 { // global data
+		if (pesym.SectionNumber == 0) {
+			// extern
+			if (l.SymType(s) == sym.SXREF && pesym.Value > 0) {
+				// global data
 				bld = makeUpdater(l, bld, s)
 				bld.SetType(sym.SNOPTRDATA)
 				bld.SetSize(int64(pesym.Value))
 			}
-
 			continue
-		} else if pesym.SectionNumber > 0 && int(pesym.SectionNumber) <= len(f.Sections) {
+		} else if (pesym.SectionNumber > 0 && int(pesym.SectionNumber) <= len(f.Sections)) {
 			sect = f.Sections[pesym.SectionNumber-1]
-			if _, found := state.sectsyms[sect]; !found {
-				return nil, fmt.Errorf("%s: %v: missing sect.sym", pn, s)
+			var _, found = state.sectsyms[sect]
+			if (!found) {
+				return null, fmt.Errorf("%s: %v: missing sect.sym", pn, s)
 			}
 		} else {
-			return nil, fmt.Errorf("%s: %v: sectnum < 0!", pn, s)
+			return null, fmt.Errorf("%s: %v: sectnum < 0!", pn, s)
 		}
-
-		if sect == nil {
-			return nil, nil
+		if (sect == null) {
+			return null, null
 		}
-
 		// Check for COMDAT symbol.
-		if sz, ok1 := state.comdats[uint16(pesym.SectionNumber-1)]; ok1 {
-			if psz, ok2 := comdatDefinitions[l.SymName(s)]; ok2 {
-				if sz == psz {
+		var sz, ok1 = state.comdats[uint16(pesym.SectionNumber-1)]
+		if (ok1) {
+			var psz, ok2 = comdatDefinitions[l.SymName(s)]
+			if (ok2) {
+				if (sz == psz) {
 					//  OK to discard, we've seen an instance
 					// already.
 					continue
 				}
 			}
 		}
-		if l.OuterSym(s) != 0 {
-			if l.AttrDuplicateOK(s) {
+		if (l.OuterSym(s) != 0) {
+			if (l.AttrDuplicateOK(s)) {
 				continue
 			}
-			outerName := l.SymName(l.OuterSym(s))
-			sectName := l.SymName(state.sectsyms[sect])
-			return nil, fmt.Errorf("%s: duplicate symbol reference: %s in both %s and %s", pn, l.SymName(s), outerName, sectName)
+			var outerName = l.SymName(l.OuterSym(s))
+			var sectName = l.SymName(state.sectsyms[sect])
+			return null, fmt.Errorf("%s: duplicate symbol reference: %s in both %s and %s", pn, l.SymName(s), outerName, sectName)
 		}
-
 		bld = makeUpdater(l, bld, s)
-		sectsym := state.sectsyms[sect]
+		var sectsym = state.sectsyms[sect]
 		bld.SetType(l.SymType(sectsym))
 		l.AddInteriorSym(sectsym, s)
 		bld.SetValue(int64(pesym.Value))
 		bld.SetSize(4)
-		if l.SymType(sectsym).IsText() {
-			if bld.External() && !bld.DuplicateOK() {
-				return nil, fmt.Errorf("%s: duplicate symbol definition", l.SymName(s))
+		if (l.SymType(sectsym).IsText()) {
+			if (bld.External() && !bld.DuplicateOK()) {
+				return null, fmt.Errorf("%s: duplicate symbol definition", l.SymName(s))
 			}
 			bld.SetExternal(true)
 		}
-		if sz, ok := state.comdats[uint16(pesym.SectionNumber-1)]; ok {
+		var sz5, ok = state.comdats[uint16(pesym.SectionNumber-1)]
+		sz = sz5
+		if (ok) {
 			// This is a COMDAT definition. Record that we're picking
 			// this instance so that we can ignore future defs.
-			if _, ok := comdatDefinitions[l.SymName(s)]; ok {
-				return nil, fmt.Errorf("internal error: preexisting COMDAT definition for %q", name)
+			var _, ok = comdatDefinitions[l.SymName(s)]
+			if (ok) {
+				return null, fmt.Errorf("internal error: preexisting COMDAT definition for %q", name)
 			}
 			comdatDefinitions[l.SymName(s)] = sz
 		}
 	}
-
 	// Sort outer lists by address, adding to textp.
 	// This keeps textp in increasing address order.
-	for _, sect := range f.Sections {
-		s := state.sectsyms[sect]
-		if s == 0 {
+	for (_, sect = range f.Sections) {
+		var s = state.sectsyms[sect]
+		if (s == 0) {
 			continue
 		}
 		l.SortSub(s)
 		importSymsState.secSyms = append(importSymsState.secSyms, s)
-		if l.SymType(s).IsText() {
-			for ; s != 0; s = l.SubSym(s) {
-				if l.AttrOnList(s) {
-					return nil, fmt.Errorf("symbol %s listed multiple times", l.SymName(s))
+		if (l.SymType(s).IsText()) {
+			for (; s != 0; s = l.SubSym(s)) {
+				if (l.AttrOnList(s)) {
+					return null, fmt.Errorf("symbol %s listed multiple times", l.SymName(s))
 				}
 				l.SetAttrOnList(s, true)
 				ls.Textp = append(ls.Textp, s)
 			}
 		}
 	}
-
-	if pdata != 0 {
-		subs, err := processSEH(l, arch, pdata)
-		if err != nil {
-			return nil, err
+	if (pdata != 0) {
+		var subs, err = processSEH(l, arch, pdata)
+		if (err != null) {
+			return null, err
 		}
 		ls.PData = subs
 	}
-
-	return &ls, nil
+	return &ls, null
 }
+
+export Load
 
 // PostProcessImports works to resolve inconsistencies with DLL import
 // symbols; it is needed when building with more "modern" C compilers
@@ -637,72 +919,80 @@ func Load(l *loader.Loader, arch *sys.Arch, localSymVersion int, input *bio.Read
 // an SDYNIMPORT symbol XYZ, we also flag the symbol (via PLT setting)
 // to indicated that the reference will need to be redirected to a
 // stub.
-func PostProcessImports() error {
-	ldr := importSymsState.l
-	arch := importSymsState.arch
-	keeprelocneeded := make(map[loader.Sym]loader.Sym)
-	for _, s := range importSymsState.secSyms {
-		isText := ldr.SymType(s).IsText()
-		relocs := ldr.Relocs(s)
-		for i := 0; i < relocs.Count(); i++ {
-			r := relocs.At(i)
-			rs := r.Sym()
-			if ldr.SymType(rs) == sym.SDYNIMPORT {
+
+func PostProcessImports(): error {
+	var ldr = importSymsState.l
+	var arch = importSymsState.arch
+	var keeprelocneeded = make(map[loader.Sym]loader.Sym)
+	var s: loader.Sym
+	for (_, s = range importSymsState.secSyms) {
+		var isText = ldr.SymType(s).IsText()
+		var relocs = ldr.Relocs(s)
+		var i = 0
+		for (; i < relocs.Count(); i++) {
+			var r = relocs.At(i)
+			var rs = r.Sym()
+			if (ldr.SymType(rs) == sym.SDYNIMPORT) {
 				// Tag the symbol for later stub generation.
 				ldr.SetPlt(rs, CreateImportStubPltToken)
 				continue
 			}
-			isym, err := LookupBaseFromImport(rs, ldr, arch)
-			if err != nil {
+			var isym, err = LookupBaseFromImport(rs, ldr, arch)
+			if (err != null) {
 				return err
 			}
-			if isym == 0 {
+			if (isym == 0) {
 				continue
 			}
-			if ldr.SymType(isym) != sym.SDYNIMPORT {
+			if (ldr.SymType(isym) != sym.SDYNIMPORT) {
 				continue
 			}
 			// For non-text symbols, forward the reference from __imp_X to
 			// X immediately.
-			if !isText {
+			if (!isText) {
 				r.SetSym(isym)
 				continue
 			}
 			// Flag this imp symbol to be processed later in windynrelocsym.
 			ldr.SetGot(rs, RedirectToDynImportGotToken)
 			// Consistency check: should be no PLT token here.
-			splt := ldr.SymPlt(rs)
-			if splt != -1 {
+			var splt = ldr.SymPlt(rs)
+			if (splt != -1) {
 				return fmt.Errorf("internal error: import symbol %q has invalid PLT setting %d", ldr.SymName(rs), splt)
 			}
 			// Flag for dummy relocation.
 			keeprelocneeded[rs] = isym
 		}
 	}
-	for k, v := range keeprelocneeded {
-		sb := ldr.MakeSymbolUpdater(k)
-		r, _ := sb.AddRel(objabi.R_KEEP)
+	var k: loader.Sym
+	var v: loader.Sym
+	for (k, v = range keeprelocneeded) {
+		var sb = ldr.MakeSymbolUpdater(k)
+		var r, _ = sb.AddRel(objabi.R_KEEP)
 		r.SetSym(v)
 	}
-	importSymsState = nil
-	return nil
+	importSymsState = null
+	return null
 }
 
-func issehsect(arch *sys.Arch, s *pe.Section) bool {
+export PostProcessImports
+
+func issehsect(arch: *sys.Arch, s: *pe.Section): boolean {
 	return arch.Family == sys.AMD64 && (s.Name == ".pdata" || s.Name == ".xdata")
 }
 
-func issect(s *pe.COFFSymbol) bool {
+func issect(s: *pe.COFFSymbol): boolean {
 	return s.StorageClass == IMAGE_SYM_CLASS_STATIC && s.Type == 0 && s.Name[0] == '.'
 }
 
-func (state *peLoaderState) readpesym(pesym *pe.COFFSymbol) (*loader.SymbolBuilder, loader.Sym, error) {
-	symname, err := pesym.FullName(state.f.StringTable)
-	if err != nil {
-		return nil, 0, err
+func (state: *PeLoaderState) readpesym(pesym: *pe.COFFSymbol): (out: *loader.SymbolBuilder, out2: loader.Sym, err: error) {
+	var symname, err6 = pesym.FullName(state.f.StringTable)
+	err = err6
+	if (err != null) {
+		return null, 0, err
 	}
-	var name string
-	if issect(pesym) {
+	var name: string
+	if (issect(pesym)) {
 		name = state.l.SymName(state.sectsyms[state.f.Sections[pesym.SectionNumber-1]])
 	} else {
 		name = symname
@@ -712,46 +1002,46 @@ func (state *peLoaderState) readpesym(pesym *pe.COFFSymbol) (*loader.SymbolBuild
 		// to avoid rewriting "_main" to "main" in this specific
 		// instance. See #issuecomment-1143698749 on #35006 for more
 		// details on this problem.
-		if state.arch.Family == sys.I386 && name[0] == '_' && name != "_main" && !strings.HasPrefix(name, "__imp_") {
+		if (state.arch.Family == sys.I386 && name[0] == '_' && name != "_main" && !strings.HasPrefix(name, "__imp_")) {
 			name = name[1:] // _Name => Name
 		}
 	}
-
 	// remove last @XXX
-	if i := strings.LastIndex(name, "@"); i >= 0 {
+	var i = strings.LastIndex(name, "@")
+	if (i >= 0) {
 		name = name[:i]
 	}
-
-	var s loader.Sym
-	var bld *loader.SymbolBuilder
+	var s: loader.Sym
+	var bld: *loader.SymbolBuilder
 	// Microsoft's PE documentation is contradictory. It says that the symbol's complex type
 	// is stored in the pesym.Type most significant byte, but MSVC, LLVM, and mingw store it
 	// in the 4 high bits of the less significant byte.
-	switch uint8(pesym.Type&0xf0) >> 4 {
-	default:
-		return nil, 0, fmt.Errorf("%s: invalid symbol type %d", symname, pesym.Type)
-
-	case IMAGE_SYM_DTYPE_FUNCTION, IMAGE_SYM_DTYPE_NULL:
-		switch pesym.StorageClass {
-		case IMAGE_SYM_CLASS_EXTERNAL: //global
+	switch (uint8(pesym.Type&0xf0) >> 4) {
+	default: {
+		return null, 0, fmt.Errorf("%s: invalid symbol type %d", symname, pesym.Type)
+	}
+	case IMAGE_SYM_DTYPE_FUNCTION, IMAGE_SYM_DTYPE_NULL: {
+		switch (pesym.StorageClass) {
+		case IMAGE_SYM_CLASS_EXTERNAL: {
+			//global
 			s = state.l.LookupOrCreateCgoExport(name, 0)
-
-		case IMAGE_SYM_CLASS_NULL, IMAGE_SYM_CLASS_STATIC, IMAGE_SYM_CLASS_LABEL:
+		}
+		case IMAGE_SYM_CLASS_NULL, IMAGE_SYM_CLASS_STATIC, IMAGE_SYM_CLASS_LABEL: {
 			s = state.l.LookupOrCreateCgoExport(name, state.localSymVersion)
 			bld = makeUpdater(state.l, bld, s)
 			bld.SetDuplicateOK(true)
-
-		default:
-			return nil, 0, fmt.Errorf("%s: invalid symbol binding %d", symname, pesym.StorageClass)
+		}
+		default: {
+			return null, 0, fmt.Errorf("%s: invalid symbol binding %d", symname, pesym.StorageClass)
+		}
 		}
 	}
-
-	if s != 0 && state.l.SymType(s) == 0 && (pesym.StorageClass != IMAGE_SYM_CLASS_STATIC || pesym.Value != 0) {
+	}
+	if (s != 0 && state.l.SymType(s) == 0 && (pesym.StorageClass != IMAGE_SYM_CLASS_STATIC || pesym.Value != 0)) {
 		bld = makeUpdater(state.l, bld, s)
 		bld.SetType(sym.SXREF)
 	}
-
-	return bld, s, nil
+	return bld, s, null
 }
 
 // preprocessSymbols walks the COFF symbols for the PE file we're
@@ -761,42 +1051,48 @@ func (state *peLoaderState) readpesym(pesym *pe.COFFSymbol) (*loader.SymbolBuild
 // above to give such symbols special treatment. This function also
 // gathers information about COMDAT sections/symbols for later use
 // in readpesym().
-func (state *peLoaderState) preprocessSymbols() error {
 
+func (state: *PeLoaderState) preprocessSymbols(): error {
 	// Locate comdat sections.
 	state.comdats = make(map[uint16]int64)
-	for i, s := range state.f.Sections {
-		if s.Characteristics&uint32(pe.IMAGE_SCN_LNK_COMDAT) != 0 {
+	var i: int
+	var s: *pe.Section
+	for (i, s = range state.f.Sections) {
+		if (s.Characteristics&uint32(pe.IMAGE_SCN_LNK_COMDAT) != 0) {
 			state.comdats[uint16(i)] = int64(s.Size)
 		}
 	}
-
 	// Examine symbol defs.
-	for i, numaux := 0, 0; i < len(state.f.COFFSymbols); i += numaux + 1 {
-		pesym := &state.f.COFFSymbols[i]
+	i = 0
+	var numaux = 0
+	for (; i < len(state.f.COFFSymbols); i += numaux + 1) {
+		var pesym = &state.f.COFFSymbols[i]
 		numaux = int(pesym.NumberOfAuxSymbols)
-		if pesym.SectionNumber == 0 { // extern
+		if (pesym.SectionNumber == 0) {
+			// extern
 			continue
 		}
-		symname, err := pesym.FullName(state.f.StringTable)
-		if err != nil {
+		var symname, err = pesym.FullName(state.f.StringTable)
+		if (err != null) {
 			return err
 		}
-		if _, isc := state.comdats[uint16(pesym.SectionNumber-1)]; !isc {
+		var _, isc = state.comdats[uint16(pesym.SectionNumber-1)]
+		if (!isc) {
 			continue
 		}
-		if pesym.StorageClass != uint8(IMAGE_SYM_CLASS_STATIC) {
+		if (pesym.StorageClass != uint8(IMAGE_SYM_CLASS_STATIC)) {
 			continue
 		}
 		// This symbol corresponds to a COMDAT section. Read the
 		// aux data for it.
-		auxsymp, err := state.f.COFFSymbolReadSectionDefAux(i)
-		if err != nil {
+		var auxsymp, err7 = state.f.COFFSymbolReadSectionDefAux(i)
+		err = err7
+		if (err != null) {
 			return fmt.Errorf("unable to read aux info for section def symbol %d %s: pe.COFFSymbolReadComdatInfo returns %v", i, symname, err)
 		}
-		if auxsymp.Selection == pe.IMAGE_COMDAT_SELECT_SAME_SIZE {
+		if (auxsymp.Selection == pe.IMAGE_COMDAT_SELECT_SAME_SIZE) {
 			// This is supported.
-		} else if auxsymp.Selection == pe.IMAGE_COMDAT_SELECT_ANY {
+		} else if (auxsymp.Selection == pe.IMAGE_COMDAT_SELECT_ANY) {
 			// Also supported.
 			state.comdats[uint16(pesym.SectionNumber-1)] = int64(-1)
 		} else {
@@ -806,7 +1102,7 @@ func (state *peLoaderState) preprocessSymbols() error {
 			return fmt.Errorf("internal error: unsupported COMDAT selection strategy found in path=%s sec=%d strategy=%d idx=%d, please file a bug", state.pn, auxsymp.SecNum, auxsymp.Selection, i)
 		}
 	}
-	return nil
+	return null
 }
 
 // LookupBaseFromImport examines the symbol "s" to see if it
@@ -814,18 +1110,21 @@ func (state *peLoaderState) preprocessSymbols() error {
 // if so, it looks up the underlying target of the import symbol and
 // returns it. An error is returned if the symbol is of the form
 // "__imp_XYZ" but no XYZ can be found.
-func LookupBaseFromImport(s loader.Sym, ldr *loader.Loader, arch *sys.Arch) (loader.Sym, error) {
-	sname := ldr.SymName(s)
-	if !strings.HasPrefix(sname, "__imp_") {
-		return 0, nil
+
+func LookupBaseFromImport(s: loader.Sym, ldr: *loader.Loader, arch: *sys.Arch): (out: loader.Sym, err: error) {
+	var sname = ldr.SymName(s)
+	if (!strings.HasPrefix(sname, "__imp_")) {
+		return 0, null
 	}
-	basename := sname[len("__imp_"):]
-	if arch.Family == sys.I386 && basename[0] == '_' {
+	var basename = sname[len("__imp_"):]
+	if (arch.Family == sys.I386 && basename[0] == '_') {
 		basename = basename[1:] // _Name => Name
 	}
-	isym := ldr.Lookup(basename, 0)
-	if isym == 0 {
+	var isym = ldr.Lookup(basename, 0)
+	if (isym == 0) {
 		return 0, fmt.Errorf("internal error: import symbol %q with no underlying sym", sname)
 	}
-	return isym, nil
+	return isym, null
 }
+
+export LookupBaseFromImport

@@ -4,14 +4,12 @@
 
 package ld
 
-import (
-	"cmd/internal/sys"
-	"cmd/link/internal/loader"
-	"encoding/binary"
-	"errors"
-	"log"
-	"os"
-)
+import sys from "cmd/internal/sys"
+import loader from "cmd/link/internal/loader"
+import binary from "encoding/binary"
+import errors from "errors"
+import log from "log"
+import os from "os"
 
 // If fallocate is not supported on this platform, return this error. The error
 // is ignored where needed, and OutBuf writes to heap memory.
@@ -59,40 +57,47 @@ const outbufMode = 0775
 //	  }
 //	  wg.Wait()
 //	}
-type OutBuf struct {
-	arch *sys.Arch
-	off  int64
 
-	buf  []byte // backing store of mmap'd output file
-	heap []byte // backing store for non-mmapped data
+interface OutBuf {
+	arch: *sys.Arch
+	off: int64
 
-	name   string
-	f      *os.File
-	encbuf [8]byte // temp buffer used by WriteN methods
-	isView bool    // true if created from View()
+	buf: []byte // backing store of mmap'd output file
+	heap: []byte // backing store for non-mmapped data
+
+	name: string
+	f: *os.File
+	encbuf: [8]byte // temp buffer used by WriteN methods
+	isView: boolean    // true if created from View()
 }
 
-func (out *OutBuf) Open(name string) error {
-	if out.f != nil {
+export OutBuf
+
+func (out: *OutBuf) Open(name: string): error {
+	if (out.f != null) {
 		return errors.New("cannot open more than one file")
 	}
-	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, outbufMode)
-	if err != nil {
+	var f, err = os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, outbufMode)
+	if (err != null) {
 		return err
 	}
 	out.off = 0
 	out.name = name
 	out.f = f
-	return nil
+	return null
 }
 
-func NewOutBuf(arch *sys.Arch) *OutBuf {
+export Open
+
+func NewOutBuf(arch: *sys.Arch): *OutBuf {
 	return &OutBuf{
 		arch: arch,
 	}
 }
 
-func (out *OutBuf) View(start uint64) *OutBuf {
+export NewOutBuf
+
+func (out: *OutBuf) View(start: uint64): *OutBuf {
 	return &OutBuf{
 		arch:   out.arch,
 		name:   out.name,
@@ -103,75 +108,91 @@ func (out *OutBuf) View(start uint64) *OutBuf {
 	}
 }
 
+export View
+
 var viewCloseError = errors.New("cannot Close OutBuf from View")
 
-func (out *OutBuf) Close() error {
-	if out.isView {
+func (out: *OutBuf) Close(): error {
+	if (out.isView) {
 		return viewCloseError
 	}
-	if out.isMmapped() {
+	if (out.isMmapped()) {
 		out.copyHeap()
 		out.purgeSignatureCache()
 		out.munmap()
 	}
-	if out.f == nil {
-		return nil
+	if (out.f == null) {
+		return null
 	}
-	if len(out.heap) != 0 {
-		if _, err := out.f.Write(out.heap); err != nil {
+	if (len(out.heap) != 0) {
+		var _, err = out.f.Write(out.heap)
+		if (err != null) {
 			return err
 		}
 	}
-	if err := out.f.Close(); err != nil {
+	var err = out.f.Close()
+	if (err != null) {
 		return err
 	}
-	out.f = nil
-	return nil
+	out.f = null
+	return null
 }
+
+export Close
 
 // ErrorClose closes the output file (if any).
 // It is supposed to be called only at exit on error, so it doesn't do
 // any clean up or buffer flushing, just closes the file.
-func (out *OutBuf) ErrorClose() {
-	if out.isView {
+
+func (out: *OutBuf) ErrorClose() {
+	if (out.isView) {
 		panic(viewCloseError)
 	}
-	if out.f == nil {
+	if (out.f == null) {
 		return
 	}
 	out.f.Close() // best effort, ignore error
-	out.f = nil
+	out.f = null
 }
 
+export ErrorClose
+
 // isMmapped returns true if the OutBuf is mmaped.
-func (out *OutBuf) isMmapped() bool {
+
+func (out: *OutBuf) isMmapped(): boolean {
 	return len(out.buf) != 0
 }
 
 // Data returns the whole written OutBuf as a byte slice.
-func (out *OutBuf) Data() []byte {
-	if out.isMmapped() {
+
+func (out: *OutBuf) Data(): []byte {
+	if (out.isMmapped()) {
 		out.copyHeap()
 		return out.buf
 	}
 	return out.heap
 }
 
+export Data
+
 // copyHeap copies the heap to the mmapped section of memory, returning true if
 // a copy takes place.
-func (out *OutBuf) copyHeap() bool {
-	if !out.isMmapped() { // only valuable for mmapped OutBufs.
+
+func (out: *OutBuf) copyHeap(): boolean {
+	if (!out.isMmapped()) {
+		// only valuable for mmapped OutBufs.
 		return false
 	}
-	if out.isView {
+	if (out.isView) {
 		panic("can't copyHeap a view")
 	}
-
-	bufLen := len(out.buf)
-	heapLen := len(out.heap)
-	total := uint64(bufLen + heapLen)
-	if heapLen != 0 {
-		if err := out.Mmap(total); err != nil { // Mmap will copy out.heap over to out.buf
+	var bufLen = len(out.buf)
+	var heapLen = len(out.heap)
+	var total = uint64(bufLen + heapLen)
+	if (heapLen != 0) {
+		var err = out.Mmap(total)
+		if (err != null) {
+			// Mmap will copy out.heap over to out.buf
 			Exitf("mapping output file failed: %v", err)
 		}
 	}
@@ -185,26 +206,27 @@ const maxOutBufHeapLen = 10 << 20
 // We maintain two write buffers, an mmapped section, and a heap section for
 // writing. When the mmapped section is full, we switch over the heap memory
 // for writing.
-func (out *OutBuf) writeLoc(lenToWrite int64) (int64, []byte) {
+
+func (out: *OutBuf) writeLoc(lenToWrite: int64): (result: int64, result2: []byte) {
 	// See if we have enough space in the mmaped area.
-	bufLen := int64(len(out.buf))
-	if out.off+lenToWrite <= bufLen {
+	var bufLen = int64(len(out.buf))
+	if (out.off+lenToWrite <= bufLen) {
 		return out.off, out.buf
 	}
-
 	// Not enough space in the mmaped area, write to heap area instead.
-	heapPos := out.off - bufLen
-	heapLen := int64(len(out.heap))
-	lenNeeded := heapPos + lenToWrite
-	if lenNeeded > heapLen { // do we need to grow the heap storage?
+	var heapPos = out.off - bufLen
+	var heapLen = int64(len(out.heap))
+	var lenNeeded = heapPos + lenToWrite
+	if (lenNeeded > heapLen) {
+		// do we need to grow the heap storage?
 		// The heap variables aren't protected by a mutex. For now, just bomb if you
 		// try to use OutBuf in parallel. (Note this probably could be fixed.)
-		if out.isView {
+		if (out.isView) {
 			panic("cannot write to heap in parallel")
 		}
 		// See if our heap would grow to be too large, and if so, copy it to the end
 		// of the mmapped area.
-		if heapLen > maxOutBufHeapLen && out.copyHeap() {
+		if (heapLen > maxOutBufHeapLen && out.copyHeap()) {
 			heapPos -= heapLen
 			lenNeeded = heapPos + lenToWrite
 			heapLen = 0
@@ -214,110 +236,145 @@ func (out *OutBuf) writeLoc(lenToWrite int64) (int64, []byte) {
 	return heapPos, out.heap
 }
 
-func (out *OutBuf) SeekSet(p int64) {
+func (out: *OutBuf) SeekSet(p: int64) {
 	out.off = p
 }
 
-func (out *OutBuf) Offset() int64 {
+export SeekSet
+
+func (out: *OutBuf) Offset(): int64 {
 	return out.off
 }
 
+export Offset
+
 // Write writes the contents of v to the buffer.
-func (out *OutBuf) Write(v []byte) (int, error) {
-	n := len(v)
-	pos, buf := out.writeLoc(int64(n))
+
+func (out: *OutBuf) Write(v: []byte): (result: int, result2: error) {
+	var n = len(v)
+	var pos, buf = out.writeLoc(int64(n))
 	copy(buf[pos:], v)
 	out.off += int64(n)
-	return n, nil
+	return n, null
 }
 
-func (out *OutBuf) Write8(v uint8) {
-	pos, buf := out.writeLoc(1)
+export Write
+
+func (out: *OutBuf) Write8(v: uint8) {
+	var pos, buf = out.writeLoc(1)
 	buf[pos] = v
 	out.off++
 }
 
+export Write8
+
 // WriteByte is an alias for Write8 to fulfill the io.ByteWriter interface.
-func (out *OutBuf) WriteByte(v byte) error {
+
+func (out: *OutBuf) WriteByte(v: byte): error {
 	out.Write8(v)
-	return nil
+	return null
 }
 
-func (out *OutBuf) Write16(v uint16) {
+export WriteByte
+
+func (out: *OutBuf) Write16(v: uint16) {
 	out.arch.ByteOrder.PutUint16(out.encbuf[:], v)
 	out.Write(out.encbuf[:2])
 }
 
-func (out *OutBuf) Write32(v uint32) {
+export Write16
+
+func (out: *OutBuf) Write32(v: uint32) {
 	out.arch.ByteOrder.PutUint32(out.encbuf[:], v)
 	out.Write(out.encbuf[:4])
 }
 
-func (out *OutBuf) Write32b(v uint32) {
+export Write32
+
+func (out: *OutBuf) Write32b(v: uint32) {
 	binary.BigEndian.PutUint32(out.encbuf[:], v)
 	out.Write(out.encbuf[:4])
 }
 
-func (out *OutBuf) Write64(v uint64) {
+export Write32b
+
+func (out: *OutBuf) Write64(v: uint64) {
 	out.arch.ByteOrder.PutUint64(out.encbuf[:], v)
 	out.Write(out.encbuf[:8])
 }
 
-func (out *OutBuf) Write64b(v uint64) {
+export Write64
+
+func (out: *OutBuf) Write64b(v: uint64) {
 	binary.BigEndian.PutUint64(out.encbuf[:], v)
 	out.Write(out.encbuf[:8])
 }
 
-func (out *OutBuf) WriteString(s string) {
-	pos, buf := out.writeLoc(int64(len(s)))
-	n := copy(buf[pos:], s)
-	if n != len(s) {
+export Write64b
+
+func (out: *OutBuf) WriteString(s: string) {
+	var pos, buf = out.writeLoc(int64(len(s)))
+	var n = copy(buf[pos:], s)
+	if (n != len(s)) {
 		log.Fatalf("WriteString truncated. buffer size: %d, offset: %d, len(s)=%d", len(out.buf), out.off, len(s))
 	}
 	out.off += int64(n)
 }
 
+export WriteString
+
 // WriteStringN writes the first n bytes of s.
 // If n is larger than len(s) then it is padded with zero bytes.
-func (out *OutBuf) WriteStringN(s string, n int) {
+
+func (out: *OutBuf) WriteStringN(s: string, n: int) {
 	out.WriteStringPad(s, n, zeros[:])
 }
 
+export WriteStringN
+
 // WriteStringPad writes the first n bytes of s.
 // If n is larger than len(s) then it is padded with the bytes in pad (repeated as needed).
-func (out *OutBuf) WriteStringPad(s string, n int, pad []byte) {
-	if len(s) >= n {
+
+func (out: *OutBuf) WriteStringPad(s: string, n: int, pad: []byte) {
+	if (len(s) >= n) {
 		out.WriteString(s[:n])
 	} else {
 		out.WriteString(s)
 		n -= len(s)
-		for n > len(pad) {
+		for (n > len(pad)) {
 			out.Write(pad)
 			n -= len(pad)
-
 		}
 		out.Write(pad[:n])
 	}
 }
 
+export WriteStringPad
+
 // WriteSym writes the content of a Symbol, and returns the output buffer
 // that we just wrote, so we can apply further edit to the symbol content.
 // For generator symbols, it also sets the symbol's Data to the output
 // buffer.
-func (out *OutBuf) WriteSym(ldr *loader.Loader, s loader.Sym) []byte {
-	if !ldr.IsGeneratedSym(s) {
-		P := ldr.Data(s)
-		n := int64(len(P))
-		pos, buf := out.writeLoc(n)
+
+func (out: *OutBuf) WriteSym(ldr: *loader.Loader, s: loader.Sym): []byte {
+	var n: int64
+	var pos: int64
+	var buf: []byte
+	if (!ldr.IsGeneratedSym(s)) {
+		var P = ldr.Data(s)
+		n = int64(len(P))
+		pos, buf = out.writeLoc(n)
 		copy(buf[pos:], P)
 		out.off += n
 		ldr.FreeData(s)
 		return buf[pos : pos+n]
 	} else {
-		n := ldr.SymSize(s)
-		pos, buf := out.writeLoc(n)
+		n = ldr.SymSize(s)
+		pos, buf = out.writeLoc(n)
 		out.off += n
 		ldr.MakeSymbolUpdater(s).SetData(buf[pos : pos+n])
 		return buf[pos : pos+n]
 	}
 }
+
+export WriteSym

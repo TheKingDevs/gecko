@@ -30,134 +30,565 @@
 
 package ld
 
-import (
-	"bufio"
-	"cmd/internal/objabi"
-	"cmd/link/internal/loader"
-	"cmd/link/internal/sym"
-	"debug/elf"
-	"fmt"
-)
+import bufio from "bufio"
+import gkobj from "cmd/internal/gkobj"
+import objabi from "cmd/internal/objabi"
+import sys from "cmd/internal/sys"
+import loader from "cmd/link/internal/loader"
+import sym from "cmd/link/internal/sym"
+import elf from "debug/elf"
+import fmt from "fmt"
 
-type Shlib struct {
-	Path string
-	Hash []byte
-	Deps []string
-	File *elf.File
+interface Shlib {
+	Path: string
+	Hash: []byte
+	Deps: []string
+	File: *elf.File
 	// For every symbol defined in the shared library, record its address
 	// in the original shared library address space.
-	symAddr map[string]uint64
+	symAddr: map[string]uint64
 	// For relocations in the shared library, map from the address
 	// (in the shared library address space) at which that
 	// relocation applies to the target symbol.  We only keep
 	// track of a single kind of relocation: a standard absolute
 	// address relocation with no addend. These were R_ADDR
 	// relocations when the shared library was built.
-	relocTarget map[uint64]string
+	relocTarget: map[uint64]string
 }
+
+export Shlib
+
+export Path
+
+export Hash
+
+export Deps
+
+export File
 
 // A relocation that applies to part of the shared library.
-type shlibReloc struct {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported shlibReloc type, as before the migration.
+
+interface ShlibReloc {
 	// Address (in the shared library address space) the relocation applies to.
-	addr uint64
+	addr: uint64
 	// Target symbol name.
-	target string
+	target: string
 }
 
-type shlibRelocs []shlibReloc
+type shlibRelocs ([]ShlibReloc)
 
-func (s shlibRelocs) Len() int           { return len(s) }
-func (s shlibRelocs) Swap(i, j int)      { s[i], s[j] = s[j], s[i] }
-func (s shlibRelocs) Less(i, j int) bool { return s[i].addr < s[j].addr }
+func (s: shlibRelocs) Len(): int {
+	return len(s)
+}
+
+export Len
+
+func (s: shlibRelocs) Swap(i: int, j: int) {
+	s[i], s[j] = s[j], s[i]
+}
+
+export Swap
+
+func (s: shlibRelocs) Less(i: int, j: int): boolean {
+	return s[i].addr < s[j].addr
+}
+
+export Less
 
 // Link holds the context for writing object code from a compiler
 // or for reading that input into the linker.
-type Link struct {
-	Target
-	ErrorReporter
-	ArchSyms
+// Migration note: embedding has no native Gecko spelling, so
+// Target, ErrorReporter and ArchSyms are explicit fields in the
+// same first positions and the promoted Target and ArchSyms
+// fields are duplicated below them. The duplicated fields are
+// authoritative: every ctxt.Arch, ctxt.HeadType, ctxt.LinkMode,
+// ctxt.GKT and similar access reads and writes them, and the
+// forwarded Target methods sync them into Target before
+// delegating. Code that takes &ctxt.Target or &ctxt.ArchSyms
+// must call ctxt.syncTarget() or ctxt.syncArchSyms() first, and
+// writes through those pointers do not update the duplicated
+// fields. ErrorReporter fields are not duplicated; spell them
+// through ctxt.ErrorReporter. The duplicated fields grow the
+// shape beyond the original layout.
 
-	outSem   chan int // limits the number of output writers
-	Out      *OutBuf
-	OutDWARF *OutBuf // for split DWARF file
+interface Link {
+	Target: Target
+	ErrorReporter: ErrorReporter
+	ArchSyms: ArchSyms
 
-	version int // current version number for static/file-local symbols
+	// Duplicated promoted Target fields (authoritative).
+	Arch: *sys.Arch
+	HeadType: objabi.HeadType
+	LinkMode: LinkMode
+	BuildMode: BuildMode
+	linkShared: boolean
+	canUsePlugins: boolean
+	IsELF: boolean
 
-	Debugvlog int
-	Bso       *bufio.Writer
+	// Duplicated promoted ArchSyms fields (authoritative).
+	Rel: loader.Sym
+	Rela: loader.Sym
+	RelPLT: loader.Sym
+	RelaPLT: loader.Sym
+	LinkEditGOT: loader.Sym
+	LinkEditPLT: loader.Sym
+	TOC: loader.Sym
+	DotTOC: []loader.Sym
+	GKT: loader.Sym
+	PLT: loader.Sym
+	GKTPLT: loader.Sym
+	Tlsg: loader.Sym
+	Tlsoffset: int
+	Dynamic: loader.Sym
+	DynSym: loader.Sym
+	DynStr: loader.Sym
+	unreachableMethod: loader.Sym
+	mainInittasks: loader.Sym
 
-	Loaded bool // set after all inputs have been loaded as symbols
+	outSem: chan int // limits the number of output writers
+	Out: *OutBuf
+	OutDWARF: *OutBuf // for split DWARF file
 
-	compressDWARF bool
+	version: int // current version number for static/file-local symbols
 
-	Libdir       []string
-	Library      []*sym.Library
-	LibraryByPkg map[string]*sym.Library
-	Shlibs       []Shlib
-	Textp        []loader.Sym
-	Moduledata   loader.Sym
+	Debugvlog: int
+	Bso: *bufio.Writer
 
-	moduledataTypeDescOffset int64
-	moduledataItabOffset     int64
-	moduledataItabSizeOffset int64
+	Loaded: boolean // set after all inputs have been loaded as symbols
 
-	PackageFile  map[string]string
-	PackageShlib map[string]string
+	compressDWARF: boolean
 
-	tramps           []loader.Sym      // trampolines
-	dwarfTrampolines []dwarfTrampoline // trampolines with statically addressable targets
+	Libdir: []string
+	Library: []*sym.Library
+	LibraryByPkg: map[string]*sym.Library
+	Shlibs: []Shlib
+	Textp: []loader.Sym
+	Moduledata: loader.Sym
 
-	compUnits []*sym.CompilationUnit // DWARF compilation units
-	runtimeCU *sym.CompilationUnit   // One of the runtime CUs, the last one seen.
+	moduledataTypeDescOffset: int64
+	moduledataItabOffset: int64
+	moduledataItabSizeOffset: int64
 
-	loader  *loader.Loader
-	cgodata []cgodata // cgo directives to load, three strings are args for loadcgo
+	PackageFile: map[string]string
+	PackageShlib: map[string]string
 
-	datap  []loader.Sym
-	dynexp []loader.Sym
+	tramps: []loader.Sym      // trampolines
+	dwarfTrampolines: []DwarfTrampoline // trampolines with statically addressable targets
+
+	compUnits: []*sym.CompilationUnit // DWARF compilation units
+	runtimeCU: *sym.CompilationUnit   // One of the runtime CUs, the last one seen.
+
+	loader: *loader.Loader
+	cgodata: []Cgodata // cgo directives to load, three strings are args for loadcgo
+
+	datap: []loader.Sym
+	dynexp: []loader.Sym
 
 	// Elf symtab variables.
-	numelfsym int // starts at 0, 1 is reserved
+	numelfsym: int // starts at 0, 1 is reserved
 
 	// These are symbols that created and written by the linker.
 	// Rather than creating a symbol, and writing all its data into the heap,
 	// you can create a symbol, and just a generation function will be called
 	// after the symbol's been created in the output mmap.
-	generatorSyms map[loader.Sym]generatorFunc
+	generatorSyms: map[loader.Sym]generatorFunc
 }
 
-type cgodata struct {
-	file       string
-	pkg        string
-	directives [][]string
+export Link
+
+export Target
+
+export ErrorReporter
+
+export ArchSyms
+
+export Arch
+
+export HeadType
+
+export LinkMode
+
+export BuildMode
+
+export IsELF
+
+export Rel
+
+export Rela
+
+export RelPLT
+
+export RelaPLT
+
+export LinkEditGOT
+
+export LinkEditPLT
+
+export TOC
+
+export DotTOC
+
+export GKT
+
+export PLT
+
+export GKTPLT
+
+export Tlsg
+
+export Tlsoffset
+
+export Dynamic
+
+export DynSym
+
+export DynStr
+
+export Out
+
+export OutDWARF
+
+export Debugvlog
+
+export Bso
+
+export Loaded
+
+export Libdir
+
+export Library
+
+export LibraryByPkg
+
+export Shlibs
+
+export Textp
+
+export Moduledata
+
+export PackageFile
+
+export PackageShlib
+
+// Migration note: syncTarget and syncArchSyms copy the
+// authoritative duplicated fields into the explicit Target and
+// ArchSyms fields; the forwarded Target methods below call
+// syncTarget before delegating.
+
+func (ctxt: *Link) syncTarget() {
+	ctxt.Target = Target{
+		Arch: ctxt.Arch,
+		HeadType: ctxt.HeadType,
+		LinkMode: ctxt.LinkMode,
+		BuildMode: ctxt.BuildMode,
+		linkShared: ctxt.linkShared,
+		canUsePlugins: ctxt.canUsePlugins,
+		IsELF: ctxt.IsELF,
+	}
 }
 
-func (ctxt *Link) Logf(format string, args ...any) {
+func (ctxt: *Link) syncArchSyms() {
+	ctxt.ArchSyms = ArchSyms{
+		Rel: ctxt.Rel,
+		Rela: ctxt.Rela,
+		RelPLT: ctxt.RelPLT,
+		RelaPLT: ctxt.RelaPLT,
+		LinkEditGOT: ctxt.LinkEditGOT,
+		LinkEditPLT: ctxt.LinkEditPLT,
+		TOC: ctxt.TOC,
+		DotTOC: ctxt.DotTOC,
+		GKT: ctxt.GKT,
+		PLT: ctxt.PLT,
+		GKTPLT: ctxt.GKTPLT,
+		Tlsg: ctxt.Tlsg,
+		Tlsoffset: ctxt.Tlsoffset,
+		Dynamic: ctxt.Dynamic,
+		DynSym: ctxt.DynSym,
+		DynStr: ctxt.DynStr,
+		unreachableMethod: ctxt.unreachableMethod,
+		mainInittasks: ctxt.mainInittasks,
+	}
+}
+
+func (ctxt: *Link) errorUnresolved(ldr: *loader.Loader, s: loader.Sym, rs: loader.Sym) {
+	ctxt.ErrorReporter.errorUnresolved(ldr, s, rs)
+}
+
+func (ctxt: *Link) IsExe(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsExe()
+}
+
+export IsExe
+
+func (ctxt: *Link) IsShared(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsShared()
+}
+
+export IsShared
+
+func (ctxt: *Link) IsPlugin(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsPlugin()
+}
+
+export IsPlugin
+
+func (ctxt: *Link) IsInternal(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsInternal()
+}
+
+export IsInternal
+
+func (ctxt: *Link) IsExternal(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsExternal()
+}
+
+export IsExternal
+
+func (ctxt: *Link) IsPIE(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsPIE()
+}
+
+export IsPIE
+
+func (ctxt: *Link) IsSharedGoLink(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsSharedGoLink()
+}
+
+export IsSharedGoLink
+
+func (ctxt: *Link) IsElf(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsElf()
+}
+
+export IsElf
+
+func (ctxt: *Link) IsDynlinkingGo(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsDynlinkingGo()
+}
+
+export IsDynlinkingGo
+
+func (ctxt: *Link) UseRelro(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.UseRelro()
+}
+
+export UseRelro
+
+func (ctxt: *Link) Is386(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.Is386()
+}
+
+export Is386
+
+func (ctxt: *Link) IsARM(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsARM()
+}
+
+export IsARM
+
+func (ctxt: *Link) IsARM64(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsARM64()
+}
+
+export IsARM64
+
+func (ctxt: *Link) IsAMD64(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsAMD64()
+}
+
+export IsAMD64
+
+func (ctxt: *Link) IsMIPS(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsMIPS()
+}
+
+export IsMIPS
+
+func (ctxt: *Link) IsMIPS64(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsMIPS64()
+}
+
+export IsMIPS64
+
+func (ctxt: *Link) IsLOONG64(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsLOONG64()
+}
+
+export IsLOONG64
+
+func (ctxt: *Link) IsPPC64(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsPPC64()
+}
+
+export IsPPC64
+
+func (ctxt: *Link) IsRISCV64(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsRISCV64()
+}
+
+export IsRISCV64
+
+func (ctxt: *Link) IsS390X(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsS390X()
+}
+
+export IsS390X
+
+func (ctxt: *Link) IsWasm(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsWasm()
+}
+
+export IsWasm
+
+func (ctxt: *Link) IsLinux(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsLinux()
+}
+
+export IsLinux
+
+func (ctxt: *Link) IsDarwin(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsDarwin()
+}
+
+export IsDarwin
+
+func (ctxt: *Link) IsWindows(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsWindows()
+}
+
+export IsWindows
+
+func (ctxt: *Link) IsPlan9(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsPlan9()
+}
+
+export IsPlan9
+
+func (ctxt: *Link) IsAIX(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsAIX()
+}
+
+export IsAIX
+
+func (ctxt: *Link) IsSolaris(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsSolaris()
+}
+
+export IsSolaris
+
+func (ctxt: *Link) IsNetbsd(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsNetbsd()
+}
+
+export IsNetbsd
+
+func (ctxt: *Link) IsOpenbsd(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsOpenbsd()
+}
+
+export IsOpenbsd
+
+func (ctxt: *Link) IsFreebsd(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsFreebsd()
+}
+
+export IsFreebsd
+
+func (ctxt: *Link) IsBigEndian(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.IsBigEndian()
+}
+
+export IsBigEndian
+
+func (ctxt: *Link) UsesLibc(): boolean {
+	ctxt.syncTarget()
+	return ctxt.Target.UsesLibc()
+}
+
+export UsesLibc
+
+func (ctxt: *Link) mustSetHeadType() {
+	ctxt.syncTarget()
+	ctxt.Target.mustSetHeadType()
+}
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported cgodata type, as before the migration.
+
+interface Cgodata {
+	file: string
+	pkg: string
+	directives: [][]string
+}
+
+func (ctxt: *Link) Logf(format: string, args: ...any) {
 	fmt.Fprintf(ctxt.Bso, format, args...)
 	ctxt.Bso.Flush()
 }
 
-func addImports(ctxt *Link, l *sym.Library, pn string) {
-	pkg := objabi.PathToPrefix(l.Pkg)
-	for _, imp := range l.Autolib {
-		lib := addlib(ctxt, pkg, pn, imp.Pkg, imp.Fingerprint)
-		if lib != nil {
+export Logf
+
+func addImports(ctxt: *Link, l: *sym.Library, pn: string) {
+	var pkg = objabi.PathToPrefix(l.Pkg)
+	var imp: gkobj.ImportedPkg
+	for (_, imp = range l.Autolib) {
+		var lib = addlib(ctxt, pkg, pn, imp.Pkg, imp.Fingerprint)
+		if (lib != null) {
 			l.Imports = append(l.Imports, lib)
 		}
 	}
-	l.Autolib = nil
+	l.Autolib = null
 }
 
 // Allocate a new version (i.e. symbol namespace).
-func (ctxt *Link) IncVersion() int {
+
+func (ctxt: *Link) IncVersion(): int {
 	ctxt.version++
 	return ctxt.version - 1
 }
 
+export IncVersion
+
 // returns the maximum version number
-func (ctxt *Link) MaxVersion() int {
+
+func (ctxt: *Link) MaxVersion(): int {
 	return ctxt.version
 }
+
+export MaxVersion
 
 // generatorFunc is a convenience type.
 // Some linker-created Symbols are large and shouldn't really live in the heap.
@@ -175,15 +606,16 @@ func (ctxt *Link) MaxVersion() int {
 //
 // Generator Symbols have their Data set to the mmapped area when the
 // generator is called.
-type generatorFunc func(*Link, loader.Sym)
+type generatorFunc (func(a: *Link, a2: loader.Sym))
 
 // createGeneratorSymbol is a convenience method for creating a generator
 // symbol.
-func (ctxt *Link) createGeneratorSymbol(name string, version int, t sym.SymKind, size int64, gen generatorFunc) loader.Sym {
-	ldr := ctxt.loader
-	s := ldr.LookupOrCreateSym(name, version)
+
+func (ctxt: *Link) createGeneratorSymbol(name: string, version: int, t: sym.SymKind, size: int64, gen: generatorFunc): loader.Sym {
+	var ldr = ctxt.loader
+	var s = ldr.LookupOrCreateSym(name, version)
 	ldr.SetIsGeneratedSym(s, true)
-	sb := ldr.MakeSymbolUpdater(s)
+	var sb = ldr.MakeSymbolUpdater(s)
 	sb.SetType(t)
 	sb.SetSize(size)
 	ctxt.generatorSyms[s] = gen

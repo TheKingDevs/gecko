@@ -4,296 +4,328 @@
 
 package ld
 
-import (
-	"cmd/internal/sys"
-	"cmd/link/internal/loader"
-	"cmd/link/internal/sym"
-	"debug/elf"
-	"encoding/binary"
-	"internal/abi"
-	"log"
-)
+import sys from "cmd/internal/sys"
+import loader from "cmd/link/internal/loader"
+import sym from "cmd/link/internal/sym"
+import elf from "debug/elf"
+import binary from "encoding/binary"
+import abi from "internal/abi"
+import log from "log"
 
 // Decoding the type.* symbols.	 This has to be in sync with
 // ../../runtime/type.gk, or more specifically, with what
 // cmd/compile/internal/reflectdata/reflect.gk stuffs in these.
 
-func decodeInuxi(arch *sys.Arch, p []byte, sz int) uint64 {
-	switch sz {
-	case 2:
+func decodeInuxi(arch: *sys.Arch, p: []byte, sz: int): uint64 {
+	switch (sz) {
+	case 2: {
 		return uint64(arch.ByteOrder.Uint16(p))
-	case 4:
+	}
+	case 4: {
 		return uint64(arch.ByteOrder.Uint32(p))
-	case 8:
+	}
+	case 8: {
 		return arch.ByteOrder.Uint64(p)
-	default:
+	}
+	default: {
 		Exitf("dwarf: decode inuxi %d", sz)
 		panic("unreachable")
 	}
+	}
 }
 
-func commonsize(arch *sys.Arch) int      { return abi.CommonSize(arch.PtrSize) }      // runtime._type
-func structfieldSize(arch *sys.Arch) int { return abi.StructFieldSize(arch.PtrSize) } // runtime.structfield
-func uncommonSize(arch *sys.Arch) int    { return int(abi.UncommonSize()) }           // runtime.uncommontype
+func commonsize(arch: *sys.Arch): int {
+	return abi.CommonSize(arch.PtrSize)
+}
+
+// runtime._type
+
+func structfieldSize(arch: *sys.Arch): int {
+	return abi.StructFieldSize(arch.PtrSize)
+}
+
+// runtime.structfield
+
+func uncommonSize(arch: *sys.Arch): int {
+	return int(abi.UncommonSize())
+}
+
+// runtime.uncommontype
 
 // Type.commonType.kind
-func decodetypeKind(arch *sys.Arch, p []byte) abi.Kind {
+
+func decodetypeKind(arch: *sys.Arch, p: []byte): abi.Kind {
 	return abi.Kind(p[2*arch.PtrSize+7]) //  0x13
 }
 
 // Type.commonType.size
-func decodetypeSize(arch *sys.Arch, p []byte) int64 {
+
+func decodetypeSize(arch: *sys.Arch, p: []byte): int64 {
 	return int64(decodeInuxi(arch, p, arch.PtrSize)) // 0x8 / 0x10
 }
 
 // Type.commonType.ptrdata
-func decodetypePtrdata(arch *sys.Arch, p []byte) int64 {
+
+func decodetypePtrdata(arch: *sys.Arch, p: []byte): int64 {
 	return int64(decodeInuxi(arch, p[arch.PtrSize:], arch.PtrSize)) // 0x8 / 0x10
 }
 
 // Type.commonType.tflag
-func decodetypeHasUncommon(arch *sys.Arch, p []byte) bool {
+
+func decodetypeHasUncommon(arch: *sys.Arch, p: []byte): boolean {
 	return abi.TFlag(p[abi.TFlagOff(arch.PtrSize)])&abi.TFlagUncommon != 0
 }
 
 // Type.commonType.tflag
-func decodetypeGCMaskOnDemand(arch *sys.Arch, p []byte) bool {
+
+func decodetypeGCMaskOnDemand(arch: *sys.Arch, p: []byte): boolean {
 	return abi.TFlag(p[abi.TFlagOff(arch.PtrSize)])&abi.TFlagGCMaskOnDemand != 0
 }
 
 // Type.FuncType.dotdotdot
-func decodetypeFuncDotdotdot(arch *sys.Arch, p []byte) bool {
+
+func decodetypeFuncDotdotdot(arch: *sys.Arch, p: []byte): boolean {
 	return uint16(decodeInuxi(arch, p[commonsize(arch)+2:], 2))&(1<<15) != 0
 }
 
 // Type.FuncType.inCount
-func decodetypeFuncInCount(arch *sys.Arch, p []byte) int {
+
+func decodetypeFuncInCount(arch: *sys.Arch, p: []byte): int {
 	return int(decodeInuxi(arch, p[commonsize(arch):], 2))
 }
 
-func decodetypeFuncOutCount(arch *sys.Arch, p []byte) int {
+func decodetypeFuncOutCount(arch: *sys.Arch, p: []byte): int {
 	return int(uint16(decodeInuxi(arch, p[commonsize(arch)+2:], 2)) & (1<<15 - 1))
 }
 
 // InterfaceType.methods.length
-func decodetypeIfaceMethodCount(arch *sys.Arch, p []byte) int64 {
+
+func decodetypeIfaceMethodCount(arch: *sys.Arch, p: []byte): int64 {
 	return int64(decodeInuxi(arch, p[commonsize(arch)+2*arch.PtrSize:], arch.PtrSize))
 }
 
-func decodeReloc(ldr *loader.Loader, symIdx loader.Sym, relocs *loader.Relocs, off int32) loader.Reloc {
-	for j := 0; j < relocs.Count(); j++ {
-		rel := relocs.At(j)
-		if rel.Off() == off {
+func decodeReloc(ldr: *loader.Loader, symIdx: loader.Sym, relocs: *loader.Relocs, off: int32): loader.Reloc {
+	var j = 0
+	for (j = 0; j < relocs.Count(); j++) {
+		var rel = relocs.At(j)
+		if (rel.Off() == off) {
 			return rel
 		}
 	}
 	return loader.Reloc{}
 }
 
-func decodeRelocSym(ldr *loader.Loader, symIdx loader.Sym, relocs *loader.Relocs, off int32) loader.Sym {
+func decodeRelocSym(ldr: *loader.Loader, symIdx: loader.Sym, relocs: *loader.Relocs, off: int32): loader.Sym {
 	return decodeReloc(ldr, symIdx, relocs, off).Sym()
 }
 
 // decodetypeName decodes the name from a reflect.name.
-func decodetypeName(ldr *loader.Loader, symIdx loader.Sym, relocs *loader.Relocs, off int) string {
-	r := decodeRelocSym(ldr, symIdx, relocs, int32(off))
-	if r == 0 {
+
+func decodetypeName(ldr: *loader.Loader, symIdx: loader.Sym, relocs: *loader.Relocs, off: int): string {
+	var r = decodeRelocSym(ldr, symIdx, relocs, int32(off))
+	if (r == 0) {
 		return ""
 	}
-
-	data := ldr.DataString(r)
-	n := 1 + binary.MaxVarintLen64
-	if len(data) < n {
+	var data = ldr.DataString(r)
+	var n = 1 + binary.MaxVarintLen64
+	if (len(data) < n) {
 		n = len(data)
 	}
-	nameLen, nameLenLen := binary.Uvarint([]byte(data[1:n]))
+	var nameLen, nameLenLen = binary.Uvarint([]byte(data[1:n]))
 	return data[1+nameLenLen : 1+nameLenLen+int(nameLen)]
 }
 
-func decodetypeNameEmbedded(ldr *loader.Loader, symIdx loader.Sym, relocs *loader.Relocs, off int) bool {
-	r := decodeRelocSym(ldr, symIdx, relocs, int32(off))
-	if r == 0 {
+func decodetypeNameEmbedded(ldr: *loader.Loader, symIdx: loader.Sym, relocs: *loader.Relocs, off: int): boolean {
+	var r = decodeRelocSym(ldr, symIdx, relocs, int32(off))
+	if (r == 0) {
 		return false
 	}
-	data := ldr.Data(r)
+	var data = ldr.Data(r)
 	return data[0]&(1<<3) != 0
 }
 
-func decodetypeFuncInType(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym, relocs *loader.Relocs, i int) loader.Sym {
-	uadd := abi.RTypeSize(abi.Func, arch.PtrSize)
-	if decodetypeHasUncommon(arch, ldr.Data(symIdx)) {
+func decodetypeFuncInType(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym, relocs: *loader.Relocs, i: int): loader.Sym {
+	var uadd = abi.RTypeSize(abi.Func, arch.PtrSize)
+	if (decodetypeHasUncommon(arch, ldr.Data(symIdx))) {
 		uadd += uncommonSize(arch)
 	}
 	return decodeRelocSym(ldr, symIdx, relocs, int32(uadd+i*arch.PtrSize))
 }
 
-func decodetypeFuncOutType(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym, relocs *loader.Relocs, i int) loader.Sym {
+func decodetypeFuncOutType(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym, relocs: *loader.Relocs, i: int): loader.Sym {
 	return decodetypeFuncInType(ldr, arch, symIdx, relocs, i+decodetypeFuncInCount(arch, ldr.Data(symIdx)))
 }
 
-func decodetypeArrayElem(ctxt *Link, arch *sys.Arch, symIdx loader.Sym) loader.Sym {
+func decodetypeArrayElem(ctxt: *Link, arch: *sys.Arch, symIdx: loader.Sym): loader.Sym {
 	return decodeTargetSym(ctxt, arch, symIdx, int64(commonsize(arch))) // 0x1c / 0x30
 }
 
-func decodetypeArrayLen(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym) int64 {
-	data := ldr.Data(symIdx)
+func decodetypeArrayLen(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym): int64 {
+	var data = ldr.Data(symIdx)
 	return int64(decodeInuxi(arch, data[commonsize(arch)+2*arch.PtrSize:], arch.PtrSize))
 }
 
-func decodetypeChanElem(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym) loader.Sym {
-	relocs := ldr.Relocs(symIdx)
+func decodetypeChanElem(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym): loader.Sym {
+	var relocs = ldr.Relocs(symIdx)
 	return decodeRelocSym(ldr, symIdx, &relocs, int32(commonsize(arch))) // 0x1c / 0x30
 }
 
-func decodetypeMapKey(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym) loader.Sym {
-	relocs := ldr.Relocs(symIdx)
+func decodetypeMapKey(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym): loader.Sym {
+	var relocs = ldr.Relocs(symIdx)
 	return decodeRelocSym(ldr, symIdx, &relocs, int32(commonsize(arch))) // 0x1c / 0x30
 }
 
-func decodetypeMapValue(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym) loader.Sym {
-	relocs := ldr.Relocs(symIdx)
+func decodetypeMapValue(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym): loader.Sym {
+	var relocs = ldr.Relocs(symIdx)
 	return decodeRelocSym(ldr, symIdx, &relocs, int32(commonsize(arch))+int32(arch.PtrSize)) // 0x20 / 0x38
 }
 
-func decodetypeMapGroup(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym) loader.Sym {
-	relocs := ldr.Relocs(symIdx)
+func decodetypeMapGroup(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym): loader.Sym {
+	var relocs = ldr.Relocs(symIdx)
 	return decodeRelocSym(ldr, symIdx, &relocs, int32(commonsize(arch))+2*int32(arch.PtrSize)) // 0x24 / 0x40
 }
 
-func decodetypePtrElem(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym) loader.Sym {
-	relocs := ldr.Relocs(symIdx)
+func decodetypePtrElem(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym): loader.Sym {
+	var relocs = ldr.Relocs(symIdx)
 	return decodeRelocSym(ldr, symIdx, &relocs, int32(commonsize(arch))) // 0x1c / 0x30
 }
 
-func decodetypeStructFieldCount(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym) int {
-	data := ldr.Data(symIdx)
+func decodetypeStructFieldCount(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym): int {
+	var data = ldr.Data(symIdx)
 	return int(decodeInuxi(arch, data[commonsize(arch)+2*arch.PtrSize:], arch.PtrSize))
 }
 
-func decodetypeStructFieldArrayOff(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym, i int) int {
-	data := ldr.Data(symIdx)
-	off := abi.RTypeSize(abi.Struct, arch.PtrSize)
-	if decodetypeHasUncommon(arch, data) {
+func decodetypeStructFieldArrayOff(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym, i: int): int {
+	var data = ldr.Data(symIdx)
+	var off = abi.RTypeSize(abi.Struct, arch.PtrSize)
+	if (decodetypeHasUncommon(arch, data)) {
 		off += uncommonSize(arch)
 	}
 	off += i * structfieldSize(arch)
 	return off
 }
 
-func decodetypeStructFieldName(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym, i int) string {
-	off := decodetypeStructFieldArrayOff(ldr, arch, symIdx, i)
-	relocs := ldr.Relocs(symIdx)
+func decodetypeStructFieldName(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym, i: int): string {
+	var off = decodetypeStructFieldArrayOff(ldr, arch, symIdx, i)
+	var relocs = ldr.Relocs(symIdx)
 	return decodetypeName(ldr, symIdx, &relocs, off)
 }
 
-func decodetypeStructFieldType(ctxt *Link, arch *sys.Arch, symIdx loader.Sym, i int) loader.Sym {
-	ldr := ctxt.loader
-	off := decodetypeStructFieldArrayOff(ldr, arch, symIdx, i)
+func decodetypeStructFieldType(ctxt: *Link, arch: *sys.Arch, symIdx: loader.Sym, i: int): loader.Sym {
+	var ldr = ctxt.loader
+	var off = decodetypeStructFieldArrayOff(ldr, arch, symIdx, i)
 	return decodeTargetSym(ctxt, arch, symIdx, int64(off+arch.PtrSize))
 }
 
-func decodetypeStructFieldOffset(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym, i int) int64 {
-	off := decodetypeStructFieldArrayOff(ldr, arch, symIdx, i)
-	data := ldr.Data(symIdx)
+func decodetypeStructFieldOffset(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym, i: int): int64 {
+	var off = decodetypeStructFieldArrayOff(ldr, arch, symIdx, i)
+	var data = ldr.Data(symIdx)
 	return int64(decodeInuxi(arch, data[off+2*arch.PtrSize:], arch.PtrSize))
 }
 
-func decodetypeStructFieldEmbedded(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym, i int) bool {
-	off := decodetypeStructFieldArrayOff(ldr, arch, symIdx, i)
-	relocs := ldr.Relocs(symIdx)
+func decodetypeStructFieldEmbedded(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym, i: int): boolean {
+	var off = decodetypeStructFieldArrayOff(ldr, arch, symIdx, i)
+	var relocs = ldr.Relocs(symIdx)
 	return decodetypeNameEmbedded(ldr, symIdx, &relocs, off)
 }
 
 // decodetypeStr returns the contents of an rtype's str field (a nameOff).
-func decodetypeStr(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym) string {
-	relocs := ldr.Relocs(symIdx)
-	str := decodetypeName(ldr, symIdx, &relocs, 4*arch.PtrSize+8)
-	data := ldr.Data(symIdx)
-	if data[abi.TFlagOff(arch.PtrSize)]&byte(abi.TFlagExtraStar) != 0 {
+
+func decodetypeStr(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym): string {
+	var relocs = ldr.Relocs(symIdx)
+	var str = decodetypeName(ldr, symIdx, &relocs, 4*arch.PtrSize+8)
+	var data = ldr.Data(symIdx)
+	if (data[abi.TFlagOff(arch.PtrSize)]&byte(abi.TFlagExtraStar) != 0) {
 		return str[1:]
 	}
 	return str
 }
 
-func decodetypeGcmask(ctxt *Link, s loader.Sym) []byte {
-	if ctxt.loader.SymType(s) == sym.SDYNIMPORT {
-		symData := ctxt.loader.Data(s)
-		addr := decodetypeGcprogShlib(ctxt, symData)
-		ptrdata := decodetypePtrdata(ctxt.Arch, symData)
-		sect := findShlibSection(ctxt, ctxt.loader.SymPkg(s), addr)
-		if sect != nil {
-			bits := ptrdata / int64(ctxt.Arch.PtrSize)
-			r := make([]byte, (bits+7)/8)
+func decodetypeGcmask(ctxt: *Link, s: loader.Sym): []byte {
+	if (ctxt.loader.SymType(s) == sym.SDYNIMPORT) {
+		var symData = ctxt.loader.Data(s)
+		var addr = decodetypeGcprogShlib(ctxt, symData)
+		var ptrdata = decodetypePtrdata(ctxt.Arch, symData)
+		var sect = findShlibSection(ctxt, ctxt.loader.SymPkg(s), addr)
+		if (sect != null) {
+			var bits = ptrdata / int64(ctxt.Arch.PtrSize)
+			var r = make([]byte, (bits+7)/8)
 			// ldshlibsyms avoids closing the ELF file so sect.ReadAt works.
 			// If we remove this read (and the ones in decodetypeGcprog), we
 			// can close the file.
-			_, err := sect.ReadAt(r, int64(addr-sect.Addr))
-			if err != nil {
+			var _, err = sect.ReadAt(r, int64(addr-sect.Addr))
+			if (err != null) {
 				log.Fatal(err)
 			}
 			return r
 		}
 		Exitf("cannot find gcmask for %s", ctxt.loader.SymName(s))
-		return nil
+		return null
 	}
-	relocs := ctxt.loader.Relocs(s)
-	mask := decodeRelocSym(ctxt.loader, s, &relocs, 2*int32(ctxt.Arch.PtrSize)+8+1*int32(ctxt.Arch.PtrSize))
+	var relocs = ctxt.loader.Relocs(s)
+	var mask = decodeRelocSym(ctxt.loader, s, &relocs, 2*int32(ctxt.Arch.PtrSize)+8+1*int32(ctxt.Arch.PtrSize))
 	return ctxt.loader.Data(mask)
 }
 
 // Find the elf.Section of a given shared library that contains a given address.
-func findShlibSection(ctxt *Link, path string, addr uint64) *elf.Section {
-	for _, shlib := range ctxt.Shlibs {
-		if shlib.Path == path {
-			for _, sect := range shlib.File.Sections[1:] { // skip the NULL section
-				if sect.Addr <= addr && addr < sect.Addr+sect.Size {
+
+func findShlibSection(ctxt: *Link, path: string, addr: uint64): *elf.Section {
+	var shlib: Shlib
+	for (_, shlib = range ctxt.Shlibs) {
+		if (shlib.Path == path) {
+			var sect: *elf.Section
+			for (_, sect = range shlib.File.Sections[1:]) {
+				// skip the NULL section
+				if (sect.Addr <= addr && addr < sect.Addr+sect.Size) {
 					return sect
 				}
 			}
 		}
 	}
-	return nil
+	return null
 }
 
-func decodetypeGcprogShlib(ctxt *Link, data []byte) uint64 {
+func decodetypeGcprogShlib(ctxt: *Link, data: []byte): uint64 {
 	return decodeInuxi(ctxt.Arch, data[2*int32(ctxt.Arch.PtrSize)+8+1*int32(ctxt.Arch.PtrSize):], ctxt.Arch.PtrSize)
 }
 
 // decodeItabType returns the itab.Type field from an itab.
-func decodeItabType(ldr *loader.Loader, arch *sys.Arch, symIdx loader.Sym) loader.Sym {
-	relocs := ldr.Relocs(symIdx)
+
+func decodeItabType(ldr: *loader.Loader, arch: *sys.Arch, symIdx: loader.Sym): loader.Sym {
+	var relocs = ldr.Relocs(symIdx)
 	return decodeRelocSym(ldr, symIdx, &relocs, int32(abi.ITabTypeOff(arch.PtrSize)))
 }
 
 // decodeTargetSym finds the symbol pointed to by the pointer slot at offset off in s.
-func decodeTargetSym(ctxt *Link, arch *sys.Arch, s loader.Sym, off int64) loader.Sym {
-	ldr := ctxt.loader
-	if ldr.SymType(s) == sym.SDYNIMPORT {
+
+func decodeTargetSym(ctxt: *Link, arch: *sys.Arch, s: loader.Sym, off: int64): loader.Sym {
+	var ldr = ctxt.loader
+	if (ldr.SymType(s) == sym.SDYNIMPORT) {
 		// In this case, relocations are not associated with a
 		// particular symbol. Instead, they are all listed together
 		// in the containing shared library. Find the relocation
 		// in that shared library record.
-		name := ldr.SymName(s)
-		for _, sh := range ctxt.Shlibs {
-			addr, ok := sh.symAddr[name]
-			if !ok {
+		var name = ldr.SymName(s)
+		var sh: Shlib
+		for (_, sh = range ctxt.Shlibs) {
+			var addr, ok = sh.symAddr[name]
+			if (!ok) {
 				continue
 			}
 			addr += uint64(off)
-			target := sh.relocTarget[addr]
-			if target == "" {
+			var target = sh.relocTarget[addr]
+			if (target == "") {
 				Exitf("can't find relocation in %s at offset %d", name, off)
 			}
-			t := ldr.Lookup(target, 0)
-			if t == 0 {
+			var t = ldr.Lookup(target, 0)
+			if (t == 0) {
 				Exitf("can't find target of relocation in %s at offset %d: %s", name, off, target)
 			}
 			return t
 		}
 	}
-
 	// For the normal case, just find the relocation within the symbol that
 	// lives at the requested offset.
-	relocs := ldr.Relocs(s)
+	var relocs = ldr.Relocs(s)
 	return decodeRelocSym(ldr, s, &relocs, int32(off))
 }

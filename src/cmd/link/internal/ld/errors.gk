@@ -4,61 +4,82 @@
 
 package ld
 
-import (
-	"cmd/internal/obj"
-	"cmd/link/internal/loader"
-	"cmd/link/internal/sym"
-	"sync"
-)
+import obj from "cmd/internal/obj"
+import loader from "cmd/link/internal/loader"
+import sym from "cmd/link/internal/sym"
+import sync from "sync"
 
-type unresolvedSymKey struct {
-	from loader.Sym // Symbol that referenced unresolved "to"
-	to   loader.Sym // Unresolved symbol referenced by "from"
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported unresolvedSymKey type, as before the migration.
+
+interface UnresolvedSymKey {
+	from: loader.Sym // Symbol that referenced unresolved "to"
+	to: loader.Sym // Unresolved symbol referenced by "from"
 }
 
-type symNameFn func(s loader.Sym) string
+type symNameFn (func(s: loader.Sym): string)
 
 // ErrorReporter is used to make error reporting thread safe.
-type ErrorReporter struct {
-	loader.ErrorReporter
-	unresSyms  map[unresolvedSymKey]bool
-	unresMutex sync.Mutex
-	SymName    symNameFn
+// Migration note: embedding has no native Gecko spelling, so
+// the embedded loader.ErrorReporter is an explicit ErrorReporter
+// field in the same first position; Errorf is forwarded below
+// and AfterErrorAction is spelled through the explicit field.
+
+interface ErrorReporter {
+	ErrorReporter: loader.ErrorReporter
+	unresSyms: map[UnresolvedSymKey]boolean
+	unresMutex: sync.Mutex
+	SymName: symNameFn
 }
 
+export ErrorReporter
+
+export SymName
+
+// Migration note: forwarding of the promoted loader.ErrorReporter
+// method (see the ErrorReporter shape).
+
+func (reporter: *ErrorReporter) Errorf(s: loader.Sym, format: string, args: ...any) {
+	reporter.ErrorReporter.Errorf(s, format, args...)
+}
+
+export Errorf
+
 // errorUnresolved prints unresolved symbol error for rs that is referenced from s.
-func (reporter *ErrorReporter) errorUnresolved(ldr *loader.Loader, s, rs loader.Sym) {
+
+func (reporter: *ErrorReporter) errorUnresolved(ldr: *loader.Loader, s: loader.Sym, rs: loader.Sym) {
 	reporter.unresMutex.Lock()
 	defer reporter.unresMutex.Unlock()
-
-	if reporter.unresSyms == nil {
-		reporter.unresSyms = make(map[unresolvedSymKey]bool)
+	if (reporter.unresSyms == null) {
+		reporter.unresSyms = make(map[UnresolvedSymKey]boolean)
 	}
-	k := unresolvedSymKey{from: s, to: rs}
-	if !reporter.unresSyms[k] {
+	var k = UnresolvedSymKey{from: s, to: rs}
+	if (!reporter.unresSyms[k]) {
 		reporter.unresSyms[k] = true
-		name := ldr.SymName(rs)
-
+		var name = ldr.SymName(rs)
 		// Try to find symbol under another ABI.
-		var reqABI, haveABI obj.ABI
+		var reqABI: obj.ABI
+		var haveABI: obj.ABI
 		haveABI = ^obj.ABI(0)
-		reqABI, ok := sym.VersionToABI(ldr.SymVersion(rs))
-		if ok {
-			for abi := obj.ABI(0); abi < obj.ABICount; abi++ {
-				v := sym.ABIToVersion(abi)
-				if v == -1 {
+		var ok: boolean
+		reqABI, ok = sym.VersionToABI(ldr.SymVersion(rs))
+		if (ok) {
+			var abi: obj.ABI
+			for (abi = obj.ABI(0); abi < obj.ABICount; abi++) {
+				var v = sym.ABIToVersion(abi)
+				if (v == -1) {
 					continue
 				}
-				if rs1 := ldr.Lookup(name, v); rs1 != 0 && ldr.SymType(rs1) != sym.Sxxx && ldr.SymType(rs1) != sym.SXREF {
+				var rs1 = ldr.Lookup(name, v)
+				if (rs1 != 0 && ldr.SymType(rs1) != sym.Sxxx && ldr.SymType(rs1) != sym.SXREF) {
 					haveABI = abi
 				}
 			}
 		}
-
 		// Give a special error message for main symbol (see #24809).
-		if name == "main.main" {
+		if (name == "main.main") {
 			reporter.Errorf(s, "function main is undeclared in the main package")
-		} else if haveABI != ^obj.ABI(0) {
+		} else if (haveABI != ^obj.ABI(0)) {
 			reporter.Errorf(s, "relocation target %s not defined for %s (but is defined for %s)", name, reqABI, haveABI)
 		} else {
 			reporter.Errorf(s, "relocation target %s not defined", name)
