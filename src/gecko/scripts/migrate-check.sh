@@ -4696,6 +4696,123 @@ check_internal_unsafeheader() {
 	echo "migrate-check: internal/unsafeheader skipped-isolated (internal package)"
 }
 
+check_internal_buildcfg() {
+	# internal/buildcfg only resolves inside the goroot, so the isolated-project
+	# check cannot build it. Proven in wave 108 by swapping all
+	# thirteen migrated internal packages into one dist copy,
+	# building them plus public consumers with the driver, and
+	# running a consumer program byte-identical to stock.
+	echo "migrate-check: internal/buildcfg skipped-isolated (internal package)"
+}
+
+check_internal_chacha8rand() {
+	# internal/chacha8rand only resolves inside the goroot, so the isolated-project
+	# check cannot build it. Proven in wave 108 by swapping all
+	# thirteen migrated internal packages into one dist copy,
+	# building them plus public consumers with the driver, and
+	# running a consumer program byte-identical to stock.
+	echo "migrate-check: internal/chacha8rand skipped-isolated (internal package)"
+}
+
+check_internal_dag() {
+	# internal/dag only resolves inside the goroot, so the isolated-project
+	# check cannot build it. Proven in wave 108 by swapping all
+	# thirteen migrated internal packages into one dist copy,
+	# building them plus public consumers with the driver, and
+	# running a consumer program byte-identical to stock.
+	echo "migrate-check: internal/dag skipped-isolated (internal package)"
+}
+
+check_internal_exportdata() {
+	# internal/exportdata only resolves inside the goroot, so the isolated-project
+	# check cannot build it. Proven in wave 108 by swapping all
+	# thirteen migrated internal packages into one dist copy,
+	# building them plus public consumers with the driver, and
+	# running a consumer program byte-identical to stock.
+	echo "migrate-check: internal/exportdata skipped-isolated (internal package)"
+}
+
+check_internal_platform() {
+	# internal/platform only resolves inside the goroot, so the isolated-project
+	# check cannot build it. Proven in wave 108 by swapping all
+	# thirteen migrated internal packages into one dist copy,
+	# building them plus public consumers with the driver, and
+	# running a consumer program byte-identical to stock.
+	echo "migrate-check: internal/platform skipped-isolated (internal package)"
+}
+
+check_internal_testlog() {
+	# internal/testlog only resolves inside the goroot, so the isolated-project
+	# check cannot build it. Proven in wave 108 by swapping all
+	# thirteen migrated internal packages into one dist copy,
+	# building them plus public consumers with the driver, and
+	# running a consumer program byte-identical to stock.
+	echo "migrate-check: internal/testlog skipped-isolated (internal package)"
+}
+
+check_internal_analysissuitefix() {
+	# internal/analysis/suite/fix only resolves inside the goroot, so the isolated-project
+	# check cannot build it. Proven in wave 108 by swapping all
+	# thirteen migrated internal packages into one dist copy,
+	# building them plus public consumers with the driver, and
+	# running a consumer program byte-identical to stock.
+	echo "migrate-check: internal/analysis/suite/fix skipped-isolated (internal package)"
+}
+
+check_internal_analysissuitevet() {
+	# internal/analysis/suite/vet only resolves inside the goroot, so the isolated-project
+	# check cannot build it. Proven in wave 108 by swapping all
+	# thirteen migrated internal packages into one dist copy,
+	# building them plus public consumers with the driver, and
+	# running a consumer program byte-identical to stock.
+	echo "migrate-check: internal/analysis/suite/vet skipped-isolated (internal package)"
+}
+
+check_internal_analysisunitchecker() {
+	# internal/analysis/unitchecker only resolves inside the goroot, so the isolated-project
+	# check cannot build it. Proven in wave 108 by swapping all
+	# thirteen migrated internal packages into one dist copy,
+	# building them plus public consumers with the driver, and
+	# running a consumer program byte-identical to stock.
+	echo "migrate-check: internal/analysis/unitchecker skipped-isolated (internal package)"
+}
+
+check_internal_reflectlite() {
+	# internal/reflectlite only resolves inside the goroot, so the isolated-project
+	# check cannot build it. Proven in wave 108 by swapping all
+	# thirteen migrated internal packages into one dist copy,
+	# building them plus public consumers with the driver, and
+	# running a consumer program byte-identical to stock.
+	echo "migrate-check: internal/reflectlite skipped-isolated (internal package)"
+}
+
+check_internal_internalsync() {
+	# internal/sync only resolves inside the goroot, so the isolated-project
+	# check cannot build it. Proven in wave 108 by swapping all
+	# thirteen migrated internal packages into one dist copy,
+	# building them plus public consumers with the driver, and
+	# running a consumer program byte-identical to stock.
+	echo "migrate-check: internal/sync skipped-isolated (internal package)"
+}
+
+check_internal_xcoff() {
+	# internal/xcoff only resolves inside the goroot, so the isolated-project
+	# check cannot build it. Proven in wave 108 by swapping all
+	# thirteen migrated internal packages into one dist copy,
+	# building them plus public consumers with the driver, and
+	# running a consumer program byte-identical to stock.
+	echo "migrate-check: internal/xcoff skipped-isolated (internal package)"
+}
+
+check_internal_filepathlite() {
+	# internal/filepathlite only resolves inside the goroot, so the isolated-project
+	# check cannot build it. Proven in wave 108 by swapping all
+	# thirteen migrated internal packages into one dist copy,
+	# building them plus public consumers with the driver, and
+	# running a consumer program byte-identical to stock.
+	echo "migrate-check: internal/filepathlite skipped-isolated (internal package)"
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -4886,7 +5003,20 @@ internalsingleflight) check_internal_singleflight ;;
 internalsyslist) check_internal_syslist ;;
 internaltxtar) check_internal_txtar ;;
 internalunsafeheader) check_internal_unsafeheader ;;
+internalbuildcfg) check_internal_buildcfg ;;
+internalchacha8rand) check_internal_chacha8rand ;;
+internaldag) check_internal_dag ;;
+internalexportdata) check_internal_exportdata ;;
+internalplatform) check_internal_platform ;;
+internaltestlog) check_internal_testlog ;;
+internalanalysissuitefix) check_internal_analysissuitefix ;;
+internalanalysissuitevet) check_internal_analysissuitevet ;;
+internalanalysisunitchecker) check_internal_analysisunitchecker ;;
+internalreflectlite) check_internal_reflectlite ;;
+internalinternalsync) check_internal_internalsync ;;
+internalxcoff) check_internal_xcoff ;;
+internalfilepathlite) check_internal_filepathlite ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid; check_buildinfo; check_gksym; check_elf; check_dwarf; check_macho; check_pe; check_plan9obj; check_printer; check_format; check_comment; check_doc; check_gobuild; check_runtimedebug; check_plugin; check_coverage; check_analysis; check_jsontext; check_jsonv2; check_math; check_big; check_fmt; check_reflect; check_tzdata; check_syscall; check_syscalljs; check_runtime; check_internal_bisect; check_internal_byteorder; check_internal_cfg; check_internal_diff; check_internal_fmtsort; check_internal_gate; check_internal_lazyregexp; check_internal_lazytemplate; check_internal_nettrace; check_internal_oserror; check_internal_saferio; check_internal_singleflight; check_internal_syslist; check_internal_txtar; check_internal_unsafeheader ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|iter|unique|weak|structs|ioutil|cmplx|uuid|buildinfo|gksym|elf|dwarf|macho|pe|plan9obj|printer|format|comment|doc|gobuild|runtimedebug|plugin|coverage|analysis|jsontext|jsonv2|math|big|fmt|reflect|tzdata|syscall|syscalljs|runtime|internalbisect|internalbyteorder|internalcfg|internaldiff|internalfmtsort|internalgate|internallazyregexp|internallazytemplate|internalnettrace|internaloserror|internalsaferio|internalsingleflight|internalsyslist|internaltxtar|internalunsafeheader|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid; check_buildinfo; check_gksym; check_elf; check_dwarf; check_macho; check_pe; check_plan9obj; check_printer; check_format; check_comment; check_doc; check_gobuild; check_runtimedebug; check_plugin; check_coverage; check_analysis; check_jsontext; check_jsonv2; check_math; check_big; check_fmt; check_reflect; check_tzdata; check_syscall; check_syscalljs; check_runtime; check_internal_bisect; check_internal_byteorder; check_internal_cfg; check_internal_diff; check_internal_fmtsort; check_internal_gate; check_internal_lazyregexp; check_internal_lazytemplate; check_internal_nettrace; check_internal_oserror; check_internal_saferio; check_internal_singleflight; check_internal_syslist; check_internal_txtar; check_internal_unsafeheader; check_internal_buildcfg ; check_internal_chacha8rand ; check_internal_dag ; check_internal_exportdata ; check_internal_platform ; check_internal_testlog ; check_internal_analysissuitefix ; check_internal_analysissuitevet ; check_internal_analysisunitchecker ; check_internal_reflectlite ; check_internal_internalsync ; check_internal_xcoff ; check_internal_filepathlite ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|iter|unique|weak|structs|ioutil|cmplx|uuid|buildinfo|gksym|elf|dwarf|macho|pe|plan9obj|printer|format|comment|doc|gobuild|runtimedebug|plugin|coverage|analysis|jsontext|jsonv2|math|big|fmt|reflect|tzdata|syscall|syscalljs|runtime|internalbisect|internalbyteorder|internalcfg|internaldiff|internalfmtsort|internalgate|internallazyregexp|internallazytemplate|internalnettrace|internaloserror|internalsaferio|internalsingleflight|internalsyslist|internaltxtar|internalunsafeheader|internalbuildcfg|internalchacha8rand|internaldag|internalexportdata|internalplatform|internaltestlog|internalanalysissuitefix|internalanalysissuitevet|internalanalysisunitchecker|internalreflectlite|internalinternalsync|internalxcoff|internalfilepathlite|all]" >&2; exit 2 ;;
 esac
