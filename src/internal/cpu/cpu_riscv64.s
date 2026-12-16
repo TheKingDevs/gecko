@@ -12,8 +12,8 @@ TEXT ·readVLENB(SB), NOSPLIT|NOFRAME, $0-8
 	MOV	X10, ret+0(FP)
 	RET
 
-// func getGKRISCV64level() int32
-TEXT ·getGKRISCV64level(SB), NOSPLIT|NOFRAME, $0-4
+// func getGORISCV64level() int32
+TEXT ·getGORISCV64level(SB), NOSPLIT|NOFRAME, $0-4
 #ifdef GKRISCV64_rva20u64
 	MOV	$20, X10
 #endif

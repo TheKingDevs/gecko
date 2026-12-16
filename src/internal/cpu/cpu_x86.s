@@ -25,8 +25,8 @@ TEXT ·xgetbv(SB),NOSPLIT,$0-8
 	MOVL DX, edx+4(FP)
 	RET
 
-// func getGKAMD64level() int32
-TEXT ·getGKAMD64level(SB),NOSPLIT,$0-4
+// func getGOAMD64level() int32
+TEXT ·getGOAMD64level(SB),NOSPLIT,$0-4
 #ifdef GKAMD64_v4
 	MOVL $4, ret+0(FP)
 #else
