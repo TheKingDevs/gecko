@@ -530,9 +530,11 @@ func (p *parser) fileOrNil() *File {
 		}
 		geckoRewriteExportedFields(f, p.geckoNameMap, p.geckoExportedFields)
 		geckoFoldCompoundAssign(f)
-		if geckoLowerPrints(f) {
+		if lowered, needsFmt := geckoLowerPrints(f); lowered {
 			p.geckoUseRuntime = true
-			geckoEnsureFmt(f)
+			if needsFmt || p.geckoUseFmt {
+				geckoEnsureFmt(f)
+			}
 		} else if p.geckoUseFmt {
 			geckoEnsureFmt(f)
 		}

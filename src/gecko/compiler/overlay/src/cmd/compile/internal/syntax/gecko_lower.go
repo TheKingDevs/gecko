@@ -865,11 +865,15 @@ func geckoInferCommonTypes(f *File) {
 	}
 }
 
-func geckoLowerPrints(f *File) bool {
+// geckoLowerPrints lowers print/println/quote/input calls. It reports
+// whether any call was lowered (runtime helpers are needed) and whether
+// the lowered code references _geckoFmt directly (quote only; print and
+// println go through the helpers, which import fmt themselves).
+func geckoLowerPrints(f *File) (lowered, needsFmt bool) {
 	v := new(geckoPrintVisitor)
 	Walk(f, v)
 	if len(v.calls) == 0 {
-		return false
+		return false, false
 	}
 
 	name := NewName(f.PkgName.Pos(), "_geckoFmt")
@@ -880,46 +884,38 @@ func geckoLowerPrints(f *File) bool {
 			call.Fun = NewName(id.Pos(), "_geckoInput")
 			continue
 		}
+		if id.Value == "print" || id.Value == "println" {
+			// The parser has no type information, so whether the first
+			// argument is a writer is decided at run time by the helper,
+			// exactly like the bridge: a first argument implementing
+			// Write([]byte) (int, error) is the output target (os.Stdout,
+			// os.Stderr, a bytes.Buffer, an http.ResponseWriter, ...),
+			// even when it is the only argument. Anything else prints to
+			// stdout. See _geckoSplitWriter.
+			helper := "_geckoPrint"
+			if id.Value == "println" {
+				helper = "_geckoPrintln"
+			}
+			call.Fun = NewName(id.Pos(), helper)
+			continue
+		}
+		needsFmt = true
 		sel := new(SelectorExpr)
 		sel.pos = id.Pos()
 		sel.X = name
-		// println(os.Stderr, ...) writes to that stream, like the bridge.
-		writer := false
-		if (id.Value == "print" || id.Value == "println") && len(call.ArgList) > 1 {
-			if arg, ok := call.ArgList[0].(*SelectorExpr); ok &&
-				(arg.Sel.Value == "Stderr" || arg.Sel.Value == "Stdout") {
-				writer = true
-			}
-		}
-		switch id.Value {
-		case "print":
-			sel.Sel = NewName(id.Pos(), "Print")
-			if writer {
-				sel.Sel = NewName(id.Pos(), "Fprint")
-			}
-		case "println":
-			sel.Sel = NewName(id.Pos(), "Println")
-			if writer {
-				sel.Sel = NewName(id.Pos(), "Fprintln")
-			}
-		case "quote":
-			sel.Sel = NewName(id.Pos(), "Sprintf")
-			spec := geckoBasicLit(`"%q"`, id.Pos())
-			call.ArgList = append([]Expr{spec}, call.ArgList...)
-		}
+		// quote(x) is fmt.Sprintf("%q", x).
+		sel.Sel = NewName(id.Pos(), "Sprintf")
+		spec := geckoBasicLit(`"%q"`, id.Pos())
+		call.ArgList = append([]Expr{spec}, call.ArgList...)
 		call.Fun = sel
-		start := 0
-		if id.Value == "quote" || writer {
-			start = 1
-		}
-		for i := start; i < len(call.ArgList); i++ {
+		for i := 1; i < len(call.ArgList); i++ {
 			arg := call.ArgList[i]
 			pos := arg.Pos()
 			wrapper := NewName(pos, "_geckoPrintArg")
 			call.ArgList[i] = &CallExpr{Fun: wrapper, ArgList: []Expr{arg}, expr: expr{node: node{pos: pos}}}
 		}
 	}
-	return true
+	return true, needsFmt
 }
 
 
@@ -1314,6 +1310,51 @@ func _geckoPrintArg(v any) any {
 		return "null"
 	}
 	return v
+}
+
+type _geckoWriteTarget interface {
+	Write(p []byte) (int, error)
+}
+
+// _geckoSplitWriter implements the documented print/println writer rule,
+// matching the bridge: when the first argument implements
+// Write([]byte) (int, error) it is the output target and the remaining
+// arguments are the values; otherwise everything prints to stdout. This
+// also applies to a lone writer argument, so println(w) writes just the
+// newline to w; print a writer value itself by converting it first.
+func _geckoSplitWriter(args []any) (_geckoWriteTarget, []any) {
+	if len(args) > 0 {
+		if w, ok := args[0].(_geckoWriteTarget); ok {
+			return w, args[1:]
+		}
+	}
+	return nil, args
+}
+
+func _geckoNormalizePrintArgs(args []any) {
+	for i, arg := range args {
+		args[i] = _geckoPrintArg(arg)
+	}
+}
+
+//go:noinline
+func _geckoPrint(args ...any) (int, error) {
+	w, rest := _geckoSplitWriter(args)
+	_geckoNormalizePrintArgs(rest)
+	if w != nil {
+		return _geckoHelperFmt.Fprint(w, rest...)
+	}
+	return _geckoHelperFmt.Print(rest...)
+}
+
+//go:noinline
+func _geckoPrintln(args ...any) (int, error) {
+	w, rest := _geckoSplitWriter(args)
+	_geckoNormalizePrintArgs(rest)
+	if w != nil {
+		return _geckoHelperFmt.Fprintln(w, rest...)
+	}
+	return _geckoHelperFmt.Println(rest...)
 }
 `
 	var q parser

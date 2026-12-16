@@ -28,7 +28,6 @@ instalar e sem Go na máquina de quem compila ou de quem executa.
 package main
 
 import http from "net/http"
-import fmt from "fmt"
 
 class Greeter {
 	constructor(name) {
@@ -36,7 +35,7 @@ class Greeter {
 	}
 
 	hello() {
-		return fmt.Sprintf("Olá, %s!", this.name)
+		return `Olá, ${this.name}!`
 	}
 }
 
@@ -48,7 +47,7 @@ func main() {
 	println("Ana:", scores["Ana"], "Bia:", scores["Bia"])
 
 	http.HandleFunc("/", func(w: http.ResponseWriter, r: *http.Request) {
-		fmt.Fprintln(w, g.hello())
+		println(w, g.hello())
 	})
 	println("ouvindo em :8080")
 	http.ListenAndServe(":8080", null)

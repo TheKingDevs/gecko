@@ -95,7 +95,14 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
 - `print` and `println` accept an optional writer as the first argument, so
   `print(os.Stderr, msg)` and `println(os.Stderr, err)` write diagnostics to
   stderr without a new keyword. Without a writer they write to stdout. Any
-  value implementing `Write([]byte) (int, error)` can be the writer.
+  value implementing `Write([]byte) (int, error)` can be the writer: a
+  `bytes.Buffer`, a `strings.Builder`, an `io.Writer`, an
+  `http.ResponseWriter` (`println(w, `Olá, ${name}!`)` answers the request).
+  The rule is decided by the first argument's type: if it implements
+  `Write`, it is the output target and the remaining arguments are the
+  values — even when it is the only argument, so `println(w)` writes just
+  the newline to `w`. To print a writer value itself, convert it first
+  (for example `println(buf.String())`).
 - `quote(x)` renders a string with Go-style quoting and escaping; it is the
   native replacement for `fmt.Sprintf("%q", x)` in diagnostics.
 - `print` and `println` accept template strings. Backtick strings with
@@ -106,8 +113,8 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
   indexes and dynamic width/precision are supported natively; no `fmt` import
   is needed in Gecko source.
 - Every `case` and `default` clause must have a braced block, including clauses
-  in `select`. A clause such as `case "a": fmt.Println("a")` is an error; write
-  `case "a": { fmt.Println("a") }`. There is no fallthrough.
+  in `select`. A clause such as `case "a": println("a")` is an error; write
+  `case "a": { println("a") }`. There is no fallthrough.
 - `public case` and `private case` are not supported. `public` and `private`
   remain valid only where Gecko already supports them: class parameter
   properties and class fields. Cross-package visibility still uses `export`.

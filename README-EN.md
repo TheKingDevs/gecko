@@ -30,7 +30,6 @@ machine of whoever builds or runs it.
 package main
 
 import http from "net/http"
-import fmt from "fmt"
 
 class Greeter {
 	constructor(name) {
@@ -38,7 +37,7 @@ class Greeter {
 	}
 
 	hello() {
-		return fmt.Sprintf("Hello, %s!", this.name)
+		return `Hello, ${this.name}!`
 	}
 }
 
@@ -50,7 +49,7 @@ func main() {
 	println("Ana:", scores["Ana"], "Bia:", scores["Bia"])
 
 	http.HandleFunc("/", func(w: http.ResponseWriter, r: *http.Request) {
-		fmt.Fprintln(w, g.hello())
+		println(w, g.hello())
 	})
 	println("listening on :8080")
 	http.ListenAndServe(":8080", null)
