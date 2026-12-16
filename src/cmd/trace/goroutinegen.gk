@@ -4,125 +4,140 @@
 
 package main
 
-import (
-	"internal/trace"
-)
+import trace from "internal/trace"
 
-var _ generator = &goroutineGenerator{}
+var _: generator = &GoroutineGenerator{}
 
-type goroutineGenerator struct {
-	globalRangeGenerator
-	globalMetricGenerator
-	stackSampleGenerator[trace.GoID]
-	logEventGenerator[trace.GoID]
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported goroutineGenerator type, as before the migration.
+// Embedding has no native spelling in a shape, so the embedded
+// generators are explicit fields in the same position and the
+// promoted generator methods are forwarded explicitly below.
 
-	gStates map[trace.GoID]*gState[trace.GoID]
-	focus   trace.GoID
-	filter  map[trace.GoID]struct{}
+interface GoroutineGenerator {
+	GlobalRangeGenerator: GlobalRangeGenerator
+	GlobalMetricGenerator: GlobalMetricGenerator
+	StackSampleGenerator: StackSampleGenerator[trace.GoID]
+	LogEventGenerator: LogEventGenerator[trace.GoID]
+
+	gStates: map[trace.GoID]*GState[trace.GoID]
+	focus: trace.GoID
+	filter: map[trace.GoID]Empty
 }
 
-func newGoroutineGenerator(ctx *traceContext, focus trace.GoID, filter map[trace.GoID]struct{}) *goroutineGenerator {
-	gg := new(goroutineGenerator)
-	rg := func(ev *trace.Event) trace.GoID {
+export GlobalRangeGenerator
+
+export GlobalMetricGenerator
+
+export StackSampleGenerator
+
+export LogEventGenerator
+
+func newGoroutineGenerator(ctx: *TraceContext, focus: trace.GoID, filter: map[trace.GoID]Empty): *GoroutineGenerator {
+	var gg = new(GoroutineGenerator)
+	var rg = func(ev: *trace.Event): trace.GoID{
 		return ev.Goroutine()
 	}
-	gg.stackSampleGenerator.getResource = rg
-	gg.logEventGenerator.getResource = rg
-	gg.gStates = make(map[trace.GoID]*gState[trace.GoID])
+	gg.StackSampleGenerator.getResource = rg
+	gg.LogEventGenerator.getResource = rg
+	gg.gStates = make(map[trace.GoID]*GState[trace.GoID])
 	gg.focus = focus
 	gg.filter = filter
-
 	// Enable a filter on the emitter.
-	if filter != nil {
-		ctx.SetResourceFilter(func(resource uint64) bool {
-			_, ok := filter[trace.GoID(resource)]
+	if (filter != null) {
+		ctx.Emitter.SetResourceFilter(func(resource: uint64): boolean{
+			var _, ok = filter[trace.GoID(resource)]
 			return ok
 		})
 	}
 	return gg
 }
 
-func (g *goroutineGenerator) Sync() {
-	g.globalRangeGenerator.Sync()
+func (g: *GoroutineGenerator) Sync() {
+	g.GlobalRangeGenerator.Sync()
 }
 
-func (g *goroutineGenerator) GoroutineLabel(ctx *traceContext, ev *trace.Event) {
-	l := ev.Label()
+export Sync
+
+func (g: *GoroutineGenerator) GoroutineLabel(ctx: *TraceContext, ev: *trace.Event) {
+	var l = ev.Label()
 	g.gStates[l.Resource.Goroutine()].setLabel(l.Label)
 }
 
-func (g *goroutineGenerator) GoroutineRange(ctx *traceContext, ev *trace.Event) {
-	r := ev.Range()
-	switch ev.Kind() {
-	case trace.EventRangeBegin:
+export GoroutineLabel
+
+func (g: *GoroutineGenerator) GoroutineRange(ctx: *TraceContext, ev: *trace.Event) {
+	var r = ev.Range()
+	switch (ev.Kind()) {
+	case trace.EventRangeBegin: {
 		g.gStates[r.Scope.Goroutine()].rangeBegin(ev.Time(), r.Name, ev.Stack())
-	case trace.EventRangeActive:
+	}
+	case trace.EventRangeActive: {
 		g.gStates[r.Scope.Goroutine()].rangeActive(r.Name)
-	case trace.EventRangeEnd:
-		gs := g.gStates[r.Scope.Goroutine()]
+	}
+	case trace.EventRangeEnd: {
+		var gs = g.gStates[r.Scope.Goroutine()]
 		gs.rangeEnd(ev.Time(), r.Name, ev.Stack(), ctx)
+	}
 	}
 }
 
-func (g *goroutineGenerator) GoroutineTransition(ctx *traceContext, ev *trace.Event) {
-	st := ev.StateTransition()
-	goID := st.Resource.Goroutine()
+export GoroutineRange
 
+func (g: *GoroutineGenerator) GoroutineTransition(ctx: *TraceContext, ev: *trace.Event) {
+	var st = ev.StateTransition()
+	var goID = st.Resource.Goroutine()
 	// If we haven't seen this goroutine before, create a new
 	// gState for it.
-	gs, ok := g.gStates[goID]
-	if !ok {
+	var gs, ok = g.gStates[goID]
+	if (!ok) {
 		gs = newGState[trace.GoID](goID)
 		g.gStates[goID] = gs
 	}
-
 	// Try to augment the name of the goroutine.
 	gs.augmentName(st.Stack)
-
 	// Handle the goroutine state transition.
-	from, to := st.Goroutine()
-	if from == to {
+	var from, to = st.Goroutine()
+	if (from == to) {
 		// Filter out no-op events.
 		return
 	}
-	if from.Executing() && !to.Executing() {
-		if to == trace.GoWaiting {
+	if (from.Executing() && !to.Executing()) {
+		if (to == trace.GoWaiting) {
 			// Goroutine started blocking.
 			gs.block(ev.Time(), ev.Stack(), st.Reason, ctx)
 		} else {
 			gs.stop(ev.Time(), ev.Stack(), ctx)
 		}
 	}
-	if !from.Executing() && to.Executing() {
-		start := ev.Time()
-		if from == trace.GoUndetermined {
+	if (!from.Executing() && to.Executing()) {
+		var start = ev.Time()
+		if (from == trace.GoUndetermined) {
 			// Back-date the event to the start of the trace.
 			start = ctx.startTime
 		}
 		gs.start(start, goID, ctx)
 	}
-
-	if from == trace.GoWaiting {
+	if (from == trace.GoWaiting) {
 		// Goroutine unblocked.
 		gs.unblock(ev.Time(), ev.Stack(), ev.Goroutine(), ctx)
 	}
-	if from == trace.GoNotExist && to == trace.GoRunnable {
+	if (from == trace.GoNotExist && to == trace.GoRunnable) {
 		// Goroutine was created.
 		gs.created(ev.Time(), ev.Goroutine(), ev.Stack())
 	}
-	if from == trace.GoSyscall && to != trace.GoRunning {
+	if (from == trace.GoSyscall && to != trace.GoRunning) {
 		// Exiting blocked syscall.
 		gs.syscallEnd(ev.Time(), true, ctx)
 		gs.blockedSyscallEnd(ev.Time(), ev.Stack(), ctx)
-	} else if from == trace.GoSyscall {
+	} else if (from == trace.GoSyscall) {
 		// Check if we're exiting a syscall in a non-blocking way.
 		gs.syscallEnd(ev.Time(), false, ctx)
 	}
-
 	// Handle syscalls.
-	if to == trace.GoSyscall {
-		start := ev.Time()
-		if from == trace.GoUndetermined {
+	if (to == trace.GoSyscall) {
+		var start = ev.Time()
+		if (from == trace.GoUndetermined) {
 			// Back-date the event to the start of the trace.
 			start = ctx.startTime
 		}
@@ -131,37 +146,68 @@ func (g *goroutineGenerator) GoroutineTransition(ctx *traceContext, ev *trace.Ev
 		// (i.e. the G has been blocked in a syscall).
 		gs.syscallBegin(start, goID, ev.Stack())
 	}
-
 	// Note down the goroutine transition.
-	_, inMarkAssist := gs.activeRanges["GC mark assist"]
-	ctx.GoroutineTransition(ctx.elapsed(ev.Time()), viewerGState(from, inMarkAssist), viewerGState(to, inMarkAssist))
+	var _, inMarkAssist = gs.activeRanges["GC mark assist"]
+	ctx.Emitter.GoroutineTransition(ctx.elapsed(ev.Time()), viewerGState(from, inMarkAssist), viewerGState(to, inMarkAssist))
 }
 
-func (g *goroutineGenerator) ProcRange(ctx *traceContext, ev *trace.Event) {
+export GoroutineTransition
+
+func (g: *GoroutineGenerator) ProcRange(ctx: *TraceContext, ev: *trace.Event) {
 	// TODO(mknyszek): Extend procRangeGenerator to support rendering proc ranges
 	// that overlap with a goroutine's execution.
 }
 
-func (g *goroutineGenerator) ProcTransition(ctx *traceContext, ev *trace.Event) {
+export ProcRange
+
+func (g: *GoroutineGenerator) ProcTransition(ctx: *TraceContext, ev: *trace.Event) {
 	// Not needed. All relevant information for goroutines can be derived from goroutine transitions.
 }
 
-func (g *goroutineGenerator) Finish(ctx *traceContext) {
-	ctx.SetResourceType("G")
+export ProcTransition
 
+func (g: *GoroutineGenerator) Finish(ctx: *TraceContext) {
+	ctx.Emitter.SetResourceType("G")
 	// Finish off global ranges.
-	g.globalRangeGenerator.Finish(ctx)
-
+	g.GlobalRangeGenerator.Finish(ctx)
 	// Finish off all the goroutine slices.
-	for id, gs := range g.gStates {
+	var id: trace.GoID
+	var gs: *GState[trace.GoID]
+	for (id, gs = range g.gStates) {
 		gs.finish(ctx)
-
 		// Tell the emitter about the goroutines we want to render.
-		ctx.Resource(uint64(id), gs.name())
+		ctx.Emitter.Resource(uint64(id), gs.name())
 	}
-
 	// Set the goroutine to focus on.
-	if g.focus != trace.NoGoroutine {
-		ctx.Focus(uint64(g.focus))
+	if (g.focus != trace.NoGoroutine) {
+		ctx.Emitter.Focus(uint64(g.focus))
 	}
 }
+
+export Finish
+
+// Forwarded generator methods (formerly promoted by embedding).
+
+func (g: *GoroutineGenerator) StackSample(ctx: *TraceContext, ev: *trace.Event) {
+	g.StackSampleGenerator.StackSample(ctx, ev)
+}
+
+export StackSample
+
+func (g: *GoroutineGenerator) GlobalRange(ctx: *TraceContext, ev: *trace.Event) {
+	g.GlobalRangeGenerator.GlobalRange(ctx, ev)
+}
+
+export GlobalRange
+
+func (g: *GoroutineGenerator) GlobalMetric(ctx: *TraceContext, ev: *trace.Event) {
+	g.GlobalMetricGenerator.GlobalMetric(ctx, ev)
+}
+
+export GlobalMetric
+
+func (g: *GoroutineGenerator) Log(ctx: *TraceContext, ev: *trace.Event) {
+	g.LogEventGenerator.Log(ctx, ev)
+}
+
+export Log

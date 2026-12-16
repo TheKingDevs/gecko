@@ -4,30 +4,30 @@
 
 package main
 
-import (
-	"bytes"
-	"cmp"
-	"fmt"
-	"html/template"
-	"internal/trace"
-	"internal/trace/traceviewer"
-	"log"
-	"net/http"
-	"slices"
-	"strings"
-	"time"
-)
+import bytes from "bytes"
+import cmp from "cmp"
+import fmt from "fmt"
+import template from "html/template"
+import trace from "internal/trace"
+import traceviewer from "internal/trace/traceviewer"
+import log from "log"
+import http from "net/http"
+import slices from "slices"
+import strings from "strings"
+import time from "time"
 
 // UserTasksHandlerFunc returns a HandlerFunc that reports all tasks found in the trace.
-func UserTasksHandlerFunc(t *parsedTrace) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		tasks := t.summary.Tasks
+
+func UserTasksHandlerFunc(t: *ParsedTrace): http.HandlerFunc {
+	return func(w: http.ResponseWriter, r: *http.Request) {
+		var tasks = t.summary.Tasks
 
 		// Summarize groups of tasks with the same name.
-		summary := make(map[string]taskStats)
-		for _, task := range tasks {
-			stats, ok := summary[task.Name]
-			if !ok {
+		var summary = make(map[string]TaskStats)
+		var task: *trace.UserTaskSummary
+		for (_, task = range tasks) {
+			var stats, ok = summary[task.Name]
+			if (!ok) {
 				stats.Type = task.Name
 			}
 			stats.add(task)
@@ -35,38 +35,52 @@ func UserTasksHandlerFunc(t *parsedTrace) http.HandlerFunc {
 		}
 
 		// Sort tasks by type.
-		userTasks := make([]taskStats, 0, len(summary))
-		for _, stats := range summary {
+		var userTasks = make([]TaskStats, 0, len(summary))
+		var stats: TaskStats
+		for (_, stats = range summary) {
 			userTasks = append(userTasks, stats)
 		}
-		slices.SortFunc(userTasks, func(a, b taskStats) int {
+		slices.SortFunc(userTasks, func(a: TaskStats, b: TaskStats): int{
 			return cmp.Compare(a.Type, b.Type)
 		})
 
 		// Emit table.
-		err := templUserTaskTypes.Execute(w, userTasks)
-		if err != nil {
+		var err = templUserTaskTypes.Execute(w, userTasks)
+		if (err != null) {
 			http.Error(w, fmt.Sprintf("failed to execute template: %v", err), http.StatusInternalServerError)
 			return
 		}
 	}
 }
 
-type taskStats struct {
-	Type      string
-	Count     int                       // Complete + incomplete tasks
-	Histogram traceviewer.TimeHistogram // Complete tasks only
+export UserTasksHandlerFunc
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported taskStats type, as before the migration.
+
+interface TaskStats {
+	Type: string
+	Count: int // Complete + incomplete tasks
+	Histogram: traceviewer.TimeHistogram // Complete tasks only
 }
 
-func (s *taskStats) UserTaskURL(complete bool) func(min, max time.Duration) string {
-	return func(min, max time.Duration) string {
+export Type
+
+export Count
+
+export Histogram
+
+func (s: *TaskStats) UserTaskURL(complete: boolean): func(min: time.Duration, max: time.Duration): string {
+	return func(min: time.Duration, max: time.Duration): string{
 		return fmt.Sprintf("/usertask?type=%s&complete=%v&latmin=%v&latmax=%v", template.URLQueryEscaper(s.Type), template.URLQueryEscaper(complete), template.URLQueryEscaper(min), template.URLQueryEscaper(max))
 	}
 }
 
-func (s *taskStats) add(task *trace.UserTaskSummary) {
+export UserTaskURL
+
+func (s: *TaskStats) add(task: *trace.UserTaskSummary) {
 	s.Count++
-	if task.Complete() {
+	if (task.Complete()) {
 		s.Histogram.Add(task.End.Time().Sub(task.Start.Time()))
 	}
 }
@@ -114,69 +128,117 @@ Search log text: <form action="/usertask"><input name="logtext" type="text"><inp
 </html>
 `))
 
+// Migration note: the event and task shapes local to
+// UserTaskHandlerFunc below, and the anonymous struct used for
+// its template arguments, are named shapes hoisted to package
+// level (a shape local to a function and an anonymous struct
+// type have no native Gecko spelling); they lower to the
+// unexported taskEvent, taskEntry and taskPage types. The
+// template field names are unchanged.
+
+interface TaskEvent {
+	WhenString: string
+	Elapsed: time.Duration
+	Goroutine: trace.GoID
+	What: string
+	// TODO: include stack trace of creation time
+}
+
+export WhenString
+
+export Elapsed
+
+export Goroutine
+
+export What
+
+interface TaskEntry {
+	WhenString: string
+	ID: trace.TaskID
+	Duration: time.Duration
+	Complete: boolean
+	Events: []TaskEvent
+	Start: time.Duration // Time since the beginning of the trace
+	End: time.Duration // Time since the beginning of the trace
+	GCTime: time.Duration
+}
+
+export WhenString
+
+export ID
+
+export Duration
+
+export Complete
+
+export Events
+
+export Start
+
+export End
+
+export GCTime
+
+interface TaskPage {
+	Name: string
+	Tasks: []TaskEntry
+}
+
+export Name
+
+export Tasks
+
 // UserTaskHandlerFunc returns a HandlerFunc that presents the details of the selected tasks.
-func UserTaskHandlerFunc(t *parsedTrace) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		filter, err := newTaskFilter(r)
-		if err != nil {
+
+func UserTaskHandlerFunc(t: *ParsedTrace): http.HandlerFunc {
+	return func(w: http.ResponseWriter, r: *http.Request) {
+		var filter, err = newTaskFilter(r)
+		if (err != null) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		type event struct {
-			WhenString string
-			Elapsed    time.Duration
-			Goroutine  trace.GoID
-			What       string
-			// TODO: include stack trace of creation time
-		}
-		type task struct {
-			WhenString string
-			ID         trace.TaskID
-			Duration   time.Duration
-			Complete   bool
-			Events     []event
-			Start, End time.Duration // Time since the beginning of the trace
-			GCTime     time.Duration
-		}
-		var tasks []task
-		for _, summary := range t.summary.Tasks {
-			if !filter.match(t, summary) {
+		var tasks: []TaskEntry
+		var summary: *trace.UserTaskSummary
+		for (_, summary = range t.summary.Tasks) {
+			if (!filter.match(t, summary)) {
 				continue
 			}
 
 			// Collect all the events for the task.
-			var rawEvents []*trace.Event
-			if summary.Start != nil {
+			var rawEvents: []*trace.Event
+			if (summary.Start != null) {
 				rawEvents = append(rawEvents, summary.Start)
 			}
-			if summary.End != nil {
+			if (summary.End != null) {
 				rawEvents = append(rawEvents, summary.End)
 			}
 			rawEvents = append(rawEvents, summary.Logs...)
-			for _, r := range summary.Regions {
-				if r.Start != nil {
+			var r: *trace.UserRegionSummary
+			for (_, r = range summary.Regions) {
+				if (r.Start != null) {
 					rawEvents = append(rawEvents, r.Start)
 				}
-				if r.End != nil {
+				if (r.End != null) {
 					rawEvents = append(rawEvents, r.End)
 				}
 			}
 
 			// Sort them.
-			slices.SortStableFunc(rawEvents, func(a, b *trace.Event) int {
+			slices.SortStableFunc(rawEvents, func(a: *trace.Event, b: *trace.Event): int{
 				return cmp.Compare(a.Time(), b.Time())
 			})
 
 			// Summarize them.
-			var events []event
-			last := t.startTime()
-			for _, ev := range rawEvents {
-				what := describeEvent(ev)
-				if what == "" {
+			var events: []TaskEvent
+			var last = t.startTime()
+			var ev: *trace.Event
+			for (_, ev = range rawEvents) {
+				var what = describeEvent(ev)
+				if (what == "") {
 					continue
 				}
-				sinceStart := ev.Time().Sub(t.startTime())
-				events = append(events, event{
+				var sinceStart = ev.Time().Sub(t.startTime())
+				events = append(events, TaskEvent{
 					WhenString: fmt.Sprintf("%2.9f", sinceStart.Seconds()),
 					Elapsed:    ev.Time().Sub(last),
 					What:       what,
@@ -184,11 +246,11 @@ func UserTaskHandlerFunc(t *parsedTrace) http.HandlerFunc {
 				})
 				last = ev.Time()
 			}
-			taskSpan := taskInterval(t, summary)
-			taskStart := taskSpan.start.Sub(t.startTime())
+			var taskSpan = taskInterval(t, summary)
+			var taskStart = taskSpan.start.Sub(t.startTime())
 
 			// Produce the task summary.
-			tasks = append(tasks, task{
+			tasks = append(tasks, TaskEntry{
 				WhenString: fmt.Sprintf("%2.9fs", taskStart.Seconds()),
 				Duration:   taskSpan.duration(),
 				ID:         summary.ID,
@@ -199,25 +261,24 @@ func UserTaskHandlerFunc(t *parsedTrace) http.HandlerFunc {
 			})
 		}
 		// Sort the tasks by duration.
-		slices.SortFunc(tasks, func(a, b task) int {
+		slices.SortFunc(tasks, func(a: TaskEntry, b: TaskEntry): int{
 			return cmp.Compare(a.Duration, b.Duration)
 		})
 
 		// Emit table.
-		err = templUserTaskType.Execute(w, struct {
-			Name  string
-			Tasks []task
-		}{
+		err = templUserTaskType.Execute(w, TaskPage{
 			Name:  filter.name,
 			Tasks: tasks,
 		})
-		if err != nil {
+		if (err != null) {
 			log.Printf("failed to execute template: %v", err)
 			http.Error(w, fmt.Sprintf("failed to execute template: %v", err), http.StatusInternalServerError)
 			return
 		}
 	}
 }
+
+export UserTaskHandlerFunc
 
 var templUserTaskType = template.Must(template.New("userTask").Funcs(template.FuncMap{
 	"elapsed":       elapsed,
@@ -304,19 +365,24 @@ Search log text: <form onsubmit="window.location.search+='&logtext='+window.logt
 `))
 
 // taskFilter represents a task filter specified by a user of cmd/trace.
-type taskFilter struct {
-	name string
-	cond []func(*parsedTrace, *trace.UserTaskSummary) bool
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported taskFilter type, as before the migration.
+
+interface TaskFilter {
+	name: string
+	cond: []func(t: *ParsedTrace, task: *trace.UserTaskSummary): boolean
 }
 
 // match returns true if a task, described by its ID and summary, matches
 // the filter.
-func (f *taskFilter) match(t *parsedTrace, task *trace.UserTaskSummary) bool {
-	if t == nil {
+
+func (f: *TaskFilter) match(t: *ParsedTrace, task: *trace.UserTaskSummary): boolean {
+	if (t == null) {
 		return false
 	}
-	for _, c := range f.cond {
-		if !c(t, task) {
+	var c: func(t: *ParsedTrace, task: *trace.UserTaskSummary): boolean
+	for (_, c = range f.cond) {
+		if (!c(t, task)) {
 			return false
 		}
 	}
@@ -324,62 +390,66 @@ func (f *taskFilter) match(t *parsedTrace, task *trace.UserTaskSummary) bool {
 }
 
 // newTaskFilter creates a new task filter from URL query variables.
-func newTaskFilter(r *http.Request) (*taskFilter, error) {
-	if err := r.ParseForm(); err != nil {
-		return nil, err
+
+func newTaskFilter(r: *http.Request): (filter: *TaskFilter, err: error) {
+	if (err = r.ParseForm(); err != null) {
+		return null, err
 	}
-
-	var name []string
-	var conditions []func(*parsedTrace, *trace.UserTaskSummary) bool
-
-	param := r.Form
-	if typ, ok := param["type"]; ok && len(typ) > 0 {
+	var name: []string
+	var conditions: []func(t: *ParsedTrace, task: *trace.UserTaskSummary): boolean
+	var param = r.Form
+	var typ: []string
+	var ok: boolean
+	if (typ, ok = param["type"]; ok && len(typ) > 0) {
 		name = append(name, fmt.Sprintf("%q", typ[0]))
-		conditions = append(conditions, func(_ *parsedTrace, task *trace.UserTaskSummary) bool {
+		conditions = append(conditions, func(_: *ParsedTrace, task: *trace.UserTaskSummary): boolean{
 			return task.Name == typ[0]
 		})
 	}
-	if complete := r.FormValue("complete"); complete == "1" {
+	var complete: string
+	if (complete = r.FormValue("complete"); complete == "1") {
 		name = append(name, "complete")
-		conditions = append(conditions, func(_ *parsedTrace, task *trace.UserTaskSummary) bool {
+		conditions = append(conditions, func(_: *ParsedTrace, task: *trace.UserTaskSummary): boolean{
 			return task.Complete()
 		})
-	} else if complete == "0" {
+	} else if (complete == "0") {
 		name = append(name, "incomplete")
-		conditions = append(conditions, func(_ *parsedTrace, task *trace.UserTaskSummary) bool {
+		conditions = append(conditions, func(_: *ParsedTrace, task: *trace.UserTaskSummary): boolean{
 			return !task.Complete()
 		})
 	}
-	if lat, err := time.ParseDuration(r.FormValue("latmin")); err == nil {
-		name = append(name, fmt.Sprintf("latency >= %s", lat))
-		conditions = append(conditions, func(t *parsedTrace, task *trace.UserTaskSummary) bool {
-			return task.Complete() && taskInterval(t, task).duration() >= lat
+	var latMin: time.Duration
+	if (latMin, err = time.ParseDuration(r.FormValue("latmin")); err == null) {
+		name = append(name, fmt.Sprintf("latency >= %s", latMin))
+		conditions = append(conditions, func(t: *ParsedTrace, task: *trace.UserTaskSummary): boolean{
+			return task.Complete() && taskInterval(t, task).duration() >= latMin
 		})
 	}
-	if lat, err := time.ParseDuration(r.FormValue("latmax")); err == nil {
-		name = append(name, fmt.Sprintf("latency <= %s", lat))
-		conditions = append(conditions, func(t *parsedTrace, task *trace.UserTaskSummary) bool {
-			return task.Complete() && taskInterval(t, task).duration() <= lat
+	var latMax: time.Duration
+	if (latMax, err = time.ParseDuration(r.FormValue("latmax")); err == null) {
+		name = append(name, fmt.Sprintf("latency <= %s", latMax))
+		conditions = append(conditions, func(t: *ParsedTrace, task: *trace.UserTaskSummary): boolean{
+			return task.Complete() && taskInterval(t, task).duration() <= latMax
 		})
 	}
-	if text := r.FormValue("logtext"); text != "" {
+	var text: string
+	if (text = r.FormValue("logtext"); text != "") {
 		name = append(name, fmt.Sprintf("log contains %q", text))
-		conditions = append(conditions, func(_ *parsedTrace, task *trace.UserTaskSummary) bool {
+		conditions = append(conditions, func(_: *ParsedTrace, task: *trace.UserTaskSummary): boolean{
 			return taskMatches(task, text)
 		})
 	}
-
-	return &taskFilter{name: strings.Join(name, ","), cond: conditions}, nil
+	return &TaskFilter{name: strings.Join(name, ","), cond: conditions}, null
 }
 
-func taskInterval(t *parsedTrace, s *trace.UserTaskSummary) interval {
-	var i interval
-	if s.Start != nil {
+func taskInterval(t: *ParsedTrace, s: *trace.UserTaskSummary): Interval {
+	var i: Interval
+	if (s.Start != null) {
 		i.start = s.Start.Time()
 	} else {
 		i.start = t.startTime()
 	}
-	if s.End != nil {
+	if (s.End != null) {
 		i.end = s.End.Time()
 	} else {
 		i.end = t.endTime()
@@ -387,81 +457,89 @@ func taskInterval(t *parsedTrace, s *trace.UserTaskSummary) interval {
 	return i
 }
 
-func taskMatches(t *trace.UserTaskSummary, text string) bool {
-	matches := func(s string) bool {
+func taskMatches(t: *trace.UserTaskSummary, text: string): boolean {
+	var matches = func(s: string): boolean{
 		return strings.Contains(s, text)
 	}
-	if matches(t.Name) {
+	if (matches(t.Name)) {
 		return true
 	}
-	for _, r := range t.Regions {
-		if matches(r.Name) {
+	var r: *trace.UserRegionSummary
+	for (_, r = range t.Regions) {
+		if (matches(r.Name)) {
 			return true
 		}
 	}
-	for _, ev := range t.Logs {
-		log := ev.Log()
-		if matches(log.Category) {
+	var ev: *trace.Event
+	for (_, ev = range t.Logs) {
+		var log = ev.Log()
+		if (matches(log.Category)) {
 			return true
 		}
-		if matches(log.Message) {
+		if (matches(log.Message)) {
 			return true
 		}
 	}
 	return false
 }
 
-func describeEvent(ev *trace.Event) string {
-	switch ev.Kind() {
-	case trace.EventStateTransition:
-		st := ev.StateTransition()
-		if st.Resource.Kind != trace.ResourceGoroutine {
+func describeEvent(ev: *trace.Event): string {
+	switch (ev.Kind()) {
+	case trace.EventStateTransition: {
+		var st = ev.StateTransition()
+		if (st.Resource.Kind != trace.ResourceGoroutine) {
 			return ""
 		}
-		old, new := st.Goroutine()
+		var old, new = st.Goroutine()
 		return fmt.Sprintf("%s -> %s", old, new)
-	case trace.EventRegionBegin:
+	}
+	case trace.EventRegionBegin: {
 		return fmt.Sprintf("region %q begin", ev.Region().Type)
-	case trace.EventRegionEnd:
+	}
+	case trace.EventRegionEnd: {
 		return fmt.Sprintf("region %q end", ev.Region().Type)
-	case trace.EventTaskBegin:
-		t := ev.Task()
+	}
+	case trace.EventTaskBegin: {
+		var t = ev.Task()
 		return fmt.Sprintf("task %q (ID %d, parent %d) begin", t.Type, t.ID, t.Parent)
-	case trace.EventTaskEnd:
+	}
+	case trace.EventTaskEnd: {
 		return "task end"
-	case trace.EventLog:
-		log := ev.Log()
-		if log.Category == "" {
+	}
+	case trace.EventLog: {
+		var log = ev.Log()
+		if (log.Category == "") {
 			return fmt.Sprintf("log %q", log.Message)
 		}
 		return fmt.Sprintf("log (category: %s): %q", log.Category, log.Message)
 	}
+	}
 	return ""
 }
 
-func primaryGoroutine(ev *trace.Event) trace.GoID {
-	if ev.Kind() != trace.EventStateTransition {
+func primaryGoroutine(ev: *trace.Event): trace.GoID {
+	if (ev.Kind() != trace.EventStateTransition) {
 		return ev.Goroutine()
 	}
-	st := ev.StateTransition()
-	if st.Resource.Kind != trace.ResourceGoroutine {
+	var st = ev.StateTransition()
+	if (st.Resource.Kind != trace.ResourceGoroutine) {
 		return trace.NoGoroutine
 	}
 	return st.Resource.Goroutine()
 }
 
-func elapsed(d time.Duration) string {
-	b := fmt.Appendf(nil, "%.9f", d.Seconds())
-
+func elapsed(d: time.Duration): string {
+	var b = fmt.Appendf(null, "%.9f", d.Seconds())
 	// For subsecond durations, blank all zeros before decimal point,
 	// and all zeros between the decimal point and the first non-zero digit.
-	if d < time.Second {
-		dot := bytes.IndexByte(b, '.')
-		for i := 0; i < dot; i++ {
+	if (d < time.Second) {
+		var dot = bytes.IndexByte(b, '.')
+		var i: int
+		for (i = 0; i < dot; i++) {
 			b[i] = ' '
 		}
-		for i := dot + 1; i < len(b); i++ {
-			if b[i] == '0' {
+		for (i = dot + 1; i < len(b); i++) {
+			if (b[i] == '0') {
 				b[i] = ' '
 			} else {
 				break
@@ -471,6 +549,6 @@ func elapsed(d time.Duration) string {
 	return string(b)
 }
 
-func asMillisecond(d time.Duration) float64 {
+func asMillisecond(d: time.Duration): float64 {
 	return float64(d.Nanoseconds()) / float64(time.Millisecond)
 }

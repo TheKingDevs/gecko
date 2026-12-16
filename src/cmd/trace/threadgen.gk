@@ -4,119 +4,136 @@
 
 package main
 
-import (
-	"fmt"
-	"internal/trace"
-	"internal/trace/traceviewer"
-	"internal/trace/traceviewer/format"
-)
+import fmt from "fmt"
+import trace from "internal/trace"
+import traceviewer from "internal/trace/traceviewer"
+import format from "internal/trace/traceviewer/format"
 
-var _ generator = &threadGenerator{}
+var _: generator = &ThreadGenerator{}
 
-type threadGenerator struct {
-	globalRangeGenerator
-	globalMetricGenerator
-	stackSampleGenerator[trace.ThreadID]
-	logEventGenerator[trace.ThreadID]
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported threadGenerator type, as before the migration.
+// Embedding has no native spelling in a shape, so the embedded
+// generators are explicit fields in the same position and the
+// promoted generator methods are forwarded explicitly below.
 
-	gStates map[trace.GoID]*gState[trace.ThreadID]
-	threads map[trace.ThreadID]struct{}
+interface ThreadGenerator {
+	GlobalRangeGenerator: GlobalRangeGenerator
+	GlobalMetricGenerator: GlobalMetricGenerator
+	StackSampleGenerator: StackSampleGenerator[trace.ThreadID]
+	LogEventGenerator: LogEventGenerator[trace.ThreadID]
+
+	gStates: map[trace.GoID]*GState[trace.ThreadID]
+	threads: map[trace.ThreadID]Empty
 }
 
-func newThreadGenerator() *threadGenerator {
-	tg := new(threadGenerator)
-	rg := func(ev *trace.Event) trace.ThreadID {
+export GlobalRangeGenerator
+
+export GlobalMetricGenerator
+
+export StackSampleGenerator
+
+export LogEventGenerator
+
+func newThreadGenerator(): *ThreadGenerator {
+	var tg = new(ThreadGenerator)
+	var rg = func(ev: *trace.Event): trace.ThreadID{
 		return ev.Thread()
 	}
-	tg.stackSampleGenerator.getResource = rg
-	tg.logEventGenerator.getResource = rg
-	tg.gStates = make(map[trace.GoID]*gState[trace.ThreadID])
-	tg.threads = make(map[trace.ThreadID]struct{})
+	tg.StackSampleGenerator.getResource = rg
+	tg.LogEventGenerator.getResource = rg
+	tg.gStates = make(map[trace.GoID]*GState[trace.ThreadID])
+	tg.threads = make(map[trace.ThreadID]Empty)
 	return tg
 }
 
-func (g *threadGenerator) Sync() {
-	g.globalRangeGenerator.Sync()
+func (g: *ThreadGenerator) Sync() {
+	g.GlobalRangeGenerator.Sync()
 }
 
-func (g *threadGenerator) GoroutineLabel(ctx *traceContext, ev *trace.Event) {
-	l := ev.Label()
+export Sync
+
+func (g: *ThreadGenerator) GoroutineLabel(ctx: *TraceContext, ev: *trace.Event) {
+	var l = ev.Label()
 	g.gStates[l.Resource.Goroutine()].setLabel(l.Label)
 }
 
-func (g *threadGenerator) GoroutineRange(ctx *traceContext, ev *trace.Event) {
-	r := ev.Range()
-	switch ev.Kind() {
-	case trace.EventRangeBegin:
+export GoroutineLabel
+
+func (g: *ThreadGenerator) GoroutineRange(ctx: *TraceContext, ev: *trace.Event) {
+	var r = ev.Range()
+	switch (ev.Kind()) {
+	case trace.EventRangeBegin: {
 		g.gStates[r.Scope.Goroutine()].rangeBegin(ev.Time(), r.Name, ev.Stack())
-	case trace.EventRangeActive:
+	}
+	case trace.EventRangeActive: {
 		g.gStates[r.Scope.Goroutine()].rangeActive(r.Name)
-	case trace.EventRangeEnd:
-		gs := g.gStates[r.Scope.Goroutine()]
+	}
+	case trace.EventRangeEnd: {
+		var gs = g.gStates[r.Scope.Goroutine()]
 		gs.rangeEnd(ev.Time(), r.Name, ev.Stack(), ctx)
+	}
 	}
 }
 
-func (g *threadGenerator) GoroutineTransition(ctx *traceContext, ev *trace.Event) {
-	if ev.Thread() != trace.NoThread {
-		if _, ok := g.threads[ev.Thread()]; !ok {
-			g.threads[ev.Thread()] = struct{}{}
+export GoroutineRange
+
+func (g: *ThreadGenerator) GoroutineTransition(ctx: *TraceContext, ev: *trace.Event) {
+	var seen: boolean
+	if (ev.Thread() != trace.NoThread) {
+		if (_, seen = g.threads[ev.Thread()]; !seen) {
+			g.threads[ev.Thread()] = Empty{}
 		}
 	}
-
-	st := ev.StateTransition()
-	goID := st.Resource.Goroutine()
-
+	var st = ev.StateTransition()
+	var goID = st.Resource.Goroutine()
 	// If we haven't seen this goroutine before, create a new
 	// gState for it.
-	gs, ok := g.gStates[goID]
-	if !ok {
+	var gs, ok = g.gStates[goID]
+	if (!ok) {
 		gs = newGState[trace.ThreadID](goID)
 		g.gStates[goID] = gs
 	}
 	// If we haven't already named this goroutine, try to name it.
 	gs.augmentName(st.Stack)
-
 	// Handle the goroutine state transition.
-	from, to := st.Goroutine()
-	if from == to {
+	var from, to = st.Goroutine()
+	if (from == to) {
 		// Filter out no-op events.
 		return
 	}
-	if from.Executing() && !to.Executing() {
-		if to == trace.GoWaiting {
+	if (from.Executing() && !to.Executing()) {
+		if (to == trace.GoWaiting) {
 			// Goroutine started blocking.
 			gs.block(ev.Time(), ev.Stack(), st.Reason, ctx)
 		} else {
 			gs.stop(ev.Time(), ev.Stack(), ctx)
 		}
 	}
-	if !from.Executing() && to.Executing() {
-		start := ev.Time()
-		if from == trace.GoUndetermined {
+	if (!from.Executing() && to.Executing()) {
+		var start = ev.Time()
+		if (from == trace.GoUndetermined) {
 			// Back-date the event to the start of the trace.
 			start = ctx.startTime
 		}
 		gs.start(start, ev.Thread(), ctx)
 	}
-
-	if from == trace.GoWaiting {
+	if (from == trace.GoWaiting) {
 		// Goroutine was unblocked.
 		gs.unblock(ev.Time(), ev.Stack(), ev.Thread(), ctx)
 	}
-	if from == trace.GoNotExist && to == trace.GoRunnable {
+	if (from == trace.GoNotExist && to == trace.GoRunnable) {
 		// Goroutine was created.
 		gs.created(ev.Time(), ev.Thread(), ev.Stack())
 	}
-	if from == trace.GoSyscall {
+	if (from == trace.GoSyscall) {
 		// Exiting syscall.
 		gs.syscallEnd(ev.Time(), to != trace.GoRunning, ctx)
 	}
-
 	// Handle syscalls.
-	if to == trace.GoSyscall {
-		start := ev.Time()
-		if from == trace.GoUndetermined {
+	if (to == trace.GoSyscall) {
+		var start = ev.Time()
+		if (from == trace.GoUndetermined) {
 			// Back-date the event to the start of the trace.
 			start = ctx.startTime
 		}
@@ -125,23 +142,24 @@ func (g *threadGenerator) GoroutineTransition(ctx *traceContext, ev *trace.Event
 		// (i.e. the G has been blocked in a syscall).
 		gs.syscallBegin(start, ev.Thread(), ev.Stack())
 	}
-
 	// Note down the goroutine transition.
-	_, inMarkAssist := gs.activeRanges["GC mark assist"]
-	ctx.GoroutineTransition(ctx.elapsed(ev.Time()), viewerGState(from, inMarkAssist), viewerGState(to, inMarkAssist))
+	var _, inMarkAssist = gs.activeRanges["GC mark assist"]
+	ctx.Emitter.GoroutineTransition(ctx.elapsed(ev.Time()), viewerGState(from, inMarkAssist), viewerGState(to, inMarkAssist))
 }
 
-func (g *threadGenerator) ProcTransition(ctx *traceContext, ev *trace.Event) {
-	if ev.Thread() != trace.NoThread {
-		if _, ok := g.threads[ev.Thread()]; !ok {
-			g.threads[ev.Thread()] = struct{}{}
+export GoroutineTransition
+
+func (g: *ThreadGenerator) ProcTransition(ctx: *TraceContext, ev: *trace.Event) {
+	var ok: boolean
+	if (ev.Thread() != trace.NoThread) {
+		if (_, ok = g.threads[ev.Thread()]; !ok) {
+			g.threads[ev.Thread()] = Empty{}
 		}
 	}
-
-	st := ev.StateTransition()
-	viewerEv := traceviewer.InstantEvent{
+	var st = ev.StateTransition()
+	var viewerEv = traceviewer.InstantEvent{
 		Resource: uint64(ev.Thread()),
-		Stack:    ctx.Stack(viewerFrames(ev.Stack())),
+		Stack:    ctx.Emitter.Stack(viewerFrames(ev.Stack())),
 
 		// Annotate with the thread and proc. The thread is redundant, but this is to
 		// stay consistent with the proc view.
@@ -150,57 +168,86 @@ func (g *threadGenerator) ProcTransition(ctx *traceContext, ev *trace.Event) {
 			ThreadID: uint64(ev.Thread()),
 		},
 	}
-
-	from, to := st.Proc()
-	if from == to {
+	var from, to = st.Proc()
+	if (from == to) {
 		// Filter out no-op events.
 		return
 	}
-	if to.Executing() {
-		start := ev.Time()
-		if from == trace.ProcUndetermined {
+	if (to.Executing()) {
+		var start = ev.Time()
+		if (from == trace.ProcUndetermined) {
 			start = ctx.startTime
 		}
 		viewerEv.Name = "proc start"
 		viewerEv.Ts = ctx.elapsed(start)
 		// TODO(mknyszek): We don't have a state machine for threads, so approximate
 		// running threads with running Ps.
-		ctx.IncThreadStateCount(ctx.elapsed(start), traceviewer.ThreadStateRunning, 1)
+		ctx.Emitter.IncThreadStateCount(ctx.elapsed(start), traceviewer.ThreadStateRunning, 1)
 	}
-	if from.Executing() {
-		start := ev.Time()
+	if (from.Executing()) {
+		var start = ev.Time()
 		viewerEv.Name = "proc stop"
 		viewerEv.Ts = ctx.elapsed(start)
 		// TODO(mknyszek): We don't have a state machine for threads, so approximate
 		// running threads with running Ps.
-		ctx.IncThreadStateCount(ctx.elapsed(start), traceviewer.ThreadStateRunning, -1)
+		ctx.Emitter.IncThreadStateCount(ctx.elapsed(start), traceviewer.ThreadStateRunning, -1)
 	}
 	// TODO(mknyszek): Consider modeling procs differently and have them be
 	// transition to and from NotExist when GKMAXPROCS changes. We can emit
 	// events for this to clearly delineate GKMAXPROCS changes.
-
-	if viewerEv.Name != "" {
-		ctx.Instant(viewerEv)
+	if (viewerEv.Name != "") {
+		ctx.Emitter.Instant(viewerEv)
 	}
 }
 
-func (g *threadGenerator) ProcRange(ctx *traceContext, ev *trace.Event) {
+export ProcTransition
+
+func (g: *ThreadGenerator) ProcRange(ctx: *TraceContext, ev: *trace.Event) {
 	// TODO(mknyszek): Extend procRangeGenerator to support rendering proc ranges on threads.
 }
 
-func (g *threadGenerator) Finish(ctx *traceContext) {
-	ctx.SetResourceType("OS THREADS")
+export ProcRange
 
+func (g: *ThreadGenerator) Finish(ctx: *TraceContext) {
+	ctx.Emitter.SetResourceType("OS THREADS")
 	// Finish off global ranges.
-	g.globalRangeGenerator.Finish(ctx)
-
+	g.GlobalRangeGenerator.Finish(ctx)
 	// Finish off all the goroutine slices.
-	for _, gs := range g.gStates {
+	var gs: *GState[trace.ThreadID]
+	for (_, gs = range g.gStates) {
 		gs.finish(ctx)
 	}
-
 	// Name all the threads to the emitter.
-	for id := range g.threads {
-		ctx.Resource(uint64(id), fmt.Sprintf("Thread %d", id))
+	var id: trace.ThreadID
+	for (id = range g.threads) {
+		ctx.Emitter.Resource(uint64(id), fmt.Sprintf("Thread %d", id))
 	}
 }
+
+export Finish
+
+// Forwarded generator methods (formerly promoted by embedding).
+
+func (g: *ThreadGenerator) StackSample(ctx: *TraceContext, ev: *trace.Event) {
+	g.StackSampleGenerator.StackSample(ctx, ev)
+}
+
+export StackSample
+
+func (g: *ThreadGenerator) GlobalRange(ctx: *TraceContext, ev: *trace.Event) {
+	g.GlobalRangeGenerator.GlobalRange(ctx, ev)
+}
+
+export GlobalRange
+
+func (g: *ThreadGenerator) GlobalMetric(ctx: *TraceContext, ev: *trace.Event) {
+	g.GlobalMetricGenerator.GlobalMetric(ctx, ev)
+}
+
+export GlobalMetric
+
+func (g: *ThreadGenerator) Log(ctx: *TraceContext, ev: *trace.Event) {
+	g.LogEventGenerator.Log(ctx, ev)
+}
+
+export Log

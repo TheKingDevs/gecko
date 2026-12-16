@@ -4,51 +4,54 @@
 
 package main
 
-import (
-	"cmp"
-	"fmt"
-	"html/template"
-	"internal/trace"
-	"internal/trace/traceviewer"
-	"net/http"
-	"net/url"
-	"slices"
-	"sort"
-	"strconv"
-	"strings"
-	"time"
-)
+import cmp from "cmp"
+import fmt from "fmt"
+import template from "html/template"
+import trace from "internal/trace"
+import traceviewer from "internal/trace/traceviewer"
+import http from "net/http"
+import url from "net/url"
+import slices from "slices"
+import sort from "sort"
+import strconv from "strconv"
+import strings from "strings"
+import time from "time"
 
 // UserRegionsHandlerFunc returns a HandlerFunc that reports all regions found in the trace.
-func UserRegionsHandlerFunc(t *parsedTrace) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+
+func UserRegionsHandlerFunc(t: *ParsedTrace): http.HandlerFunc {
+	return func(w: http.ResponseWriter, r: *http.Request) {
 		// Summarize all the regions.
-		summary := make(map[regionFingerprint]regionStats)
-		for _, g := range t.summary.Goroutines {
-			for _, r := range g.Regions {
-				id := fingerprintRegion(r)
-				stats, ok := summary[id]
-				if !ok {
-					stats.regionFingerprint = id
+		var summary = make(map[RegionFingerprint]RegionStats)
+		var g: *trace.GoroutineSummary
+		for (_, g = range t.summary.Goroutines) {
+			var r: *trace.UserRegionSummary
+			for (_, r = range g.Regions) {
+				var id = fingerprintRegion(r)
+				var stats, ok = summary[id]
+				if (!ok) {
+					stats.RegionFingerprint = id
 				}
 				stats.add(t, r)
 				summary[id] = stats
 			}
 		}
 		// Sort regions by PC and name.
-		userRegions := make([]regionStats, 0, len(summary))
-		for _, stats := range summary {
+		var userRegions = make([]RegionStats, 0, len(summary))
+		var stats: RegionStats
+		for (_, stats = range summary) {
 			userRegions = append(userRegions, stats)
 		}
-		slices.SortFunc(userRegions, func(a, b regionStats) int {
-			if c := cmp.Compare(a.Type, b.Type); c != 0 {
+		slices.SortFunc(userRegions, func(a: RegionStats, b: RegionStats): int{
+			var c: int
+			if (c = cmp.Compare(a.RegionFingerprint.Type, b.RegionFingerprint.Type); c != 0) {
 				return c
 			}
-			return cmp.Compare(a.Frame.PC, b.Frame.PC)
+			return cmp.Compare(a.RegionFingerprint.Frame.PC, b.RegionFingerprint.Frame.PC)
 		})
 		// Emit table.
-		err := templUserRegionTypes.Execute(w, userRegions)
-		if err != nil {
+		var err = templUserRegionTypes.Execute(w, userRegions)
+		if (err != null) {
 			http.Error(w, fmt.Sprintf("failed to execute template: %v", err), http.StatusInternalServerError)
 			return
 		}
@@ -57,42 +60,66 @@ func UserRegionsHandlerFunc(t *parsedTrace) http.HandlerFunc {
 
 // regionFingerprint is a way to categorize regions that goes just one step beyond the region's Type
 // by including the top stack frame.
-type regionFingerprint struct {
-	Frame trace.StackFrame
-	Type  string
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported regionFingerprint type, as before the migration.
+
+interface RegionFingerprint {
+	Frame: trace.StackFrame
+	Type: string
 }
 
-func fingerprintRegion(r *trace.UserRegionSummary) regionFingerprint {
-	return regionFingerprint{
+export Frame
+
+export Type
+
+func fingerprintRegion(r: *trace.UserRegionSummary): RegionFingerprint {
+	return RegionFingerprint{
 		Frame: regionTopStackFrame(r),
 		Type:  r.Name,
 	}
 }
 
-func regionTopStackFrame(r *trace.UserRegionSummary) trace.StackFrame {
-	var frame trace.StackFrame
-	if r.Start != nil && r.Start.Stack() != trace.NoStack {
-		for f := range r.Start.Stack().Frames() {
+func regionTopStackFrame(r: *trace.UserRegionSummary): trace.StackFrame {
+	var frame: trace.StackFrame
+	if (r.Start != null && r.Start.Stack() != trace.NoStack) {
+		var f: trace.StackFrame
+		for (f = range r.Start.Stack().Frames()) {
 			frame = f
 		}
 	}
 	return frame
 }
 
-type regionStats struct {
-	regionFingerprint
-	Histogram traceviewer.TimeHistogram
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported regionStats type, as before the migration. Embedding
+// has no native spelling in a shape, so the embedded
+// RegionFingerprint is an explicit field in the same position;
+// promoted field accesses in code and in the template are spelled
+// through it (.RegionFingerprint.Type and friends) instead of
+// being duplicated.
+
+interface RegionStats {
+	RegionFingerprint: RegionFingerprint
+	Histogram: traceviewer.TimeHistogram
 }
 
-func (s *regionStats) UserRegionURL() func(min, max time.Duration) string {
-	return func(min, max time.Duration) string {
-		return fmt.Sprintf("/userregion?type=%s&pc=%x&latmin=%v&latmax=%v", template.URLQueryEscaper(s.Type), s.Frame.PC, template.URLQueryEscaper(min), template.URLQueryEscaper(max))
+export RegionFingerprint
+
+export Histogram
+
+func (s: *RegionStats) UserRegionURL(): func(min: time.Duration, max: time.Duration): string {
+	return func(min: time.Duration, max: time.Duration): string{
+		return fmt.Sprintf("/userregion?type=%s&pc=%x&latmin=%v&latmax=%v", template.URLQueryEscaper(s.RegionFingerprint.Type), s.RegionFingerprint.Frame.PC, template.URLQueryEscaper(min), template.URLQueryEscaper(max))
 	}
 }
 
-func (s *regionStats) add(t *parsedTrace, region *trace.UserRegionSummary) {
+export UserRegionURL
+
+func (s: *RegionStats) add(t: *ParsedTrace, region: *trace.UserRegionSummary) {
 	s.Histogram.Add(regionInterval(t, region).duration())
 }
+
+export UserRegionsHandlerFunc
 
 var templUserRegionTypes = template.Must(template.New("").Parse(`
 <!DOCTYPE html>
@@ -142,8 +169,8 @@ and user-defined task.
 </tr>
 {{range $}}
   <tr>
-    <td><pre>{{printf "%q" .Type}}<br>{{.Frame.Func}} @ {{printf "0x%x" .Frame.PC}}<br>{{.Frame.File}}:{{.Frame.Line}}</pre></td>
-    <td><a href="/userregion?type={{.Type}}&pc={{.Frame.PC | printf "%x"}}">{{.Histogram.Count}}</a></td>
+    <td><pre>{{printf "%q" .RegionFingerprint.Type}}<br>{{.RegionFingerprint.Frame.Func}} @ {{printf "0x%x" .RegionFingerprint.Frame.PC}}<br>{{.RegionFingerprint.Frame.File}}:{{.RegionFingerprint.Frame.Line}}</pre></td>
+    <td><a href="/userregion?type={{.RegionFingerprint.Type}}&pc={{.RegionFingerprint.Frame.PC | printf "%x"}}">{{.Histogram.Count}}</a></td>
     <td>{{.Histogram.ToHTML (.UserRegionURL)}}</td>
   </tr>
 {{end}}
@@ -152,99 +179,140 @@ and user-defined task.
 </html>
 `))
 
+// Migration note: the region shape local to UserRegionHandlerFunc
+// below, and the anonymous struct used for its template
+// arguments, are named shapes hoisted to package level (a shape
+// local to a function and an anonymous struct type have no native
+// Gecko spelling); they lower to the unexported region and
+// regionPage types. Embedding has no native spelling in a shape,
+// so the embedded *trace.UserRegionSummary of Region is an
+// explicit UserRegionSummary field in the same position; promoted
+// field accesses in code and in the template are spelled through
+// it (.UserRegionSummary.TaskID and friends) instead of being
+// duplicated.
+
+interface Region {
+	UserRegionSummary: *trace.UserRegionSummary
+	Goroutine: trace.GoID
+	NonOverlappingStats: map[string]time.Duration
+	HasRangeTime: boolean
+}
+
+export UserRegionSummary
+
+export Goroutine
+
+export NonOverlappingStats
+
+export HasRangeTime
+
+interface RegionPage {
+	MaxTotal: time.Duration
+	Regions: []Region
+	Name: string
+	Filter: *RegionFilter
+	NonOverlappingStats: []string
+	RangeStats: []string
+}
+
+export MaxTotal
+
+export Regions
+
+export Name
+
+export Filter
+
+export NonOverlappingStats
+
+export RangeStats
+
 // UserRegionHandlerFunc returns a HandlerFunc that presents the details of the selected regions.
-func UserRegionHandlerFunc(t *parsedTrace) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+
+func UserRegionHandlerFunc(t: *ParsedTrace): http.HandlerFunc {
+	return func(w: http.ResponseWriter, r: *http.Request) {
 		// Construct the filter from the request.
-		filter, err := newRegionFilter(r)
-		if err != nil {
+		var filter, err = newRegionFilter(r)
+		if (err != null) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 
 		// Collect all the regions with their goroutines.
-		type region struct {
-			*trace.UserRegionSummary
-			Goroutine           trace.GoID
-			NonOverlappingStats map[string]time.Duration
-			HasRangeTime        bool
-		}
-		var regions []region
-		var maxTotal time.Duration
-		validNonOverlappingStats := make(map[string]struct{})
-		validRangeStats := make(map[string]struct{})
-		for _, g := range t.summary.Goroutines {
-			for _, r := range g.Regions {
-				if !filter.match(t, r) {
+		var regions: []Region
+		var maxTotal: time.Duration
+		var validNonOverlappingStats = make(map[string]Empty)
+		var validRangeStats = make(map[string]Empty)
+		var g: *trace.GoroutineSummary
+		var statName: string
+		for (_, g = range t.summary.Goroutines) {
+			var r: *trace.UserRegionSummary
+			for (_, r = range g.Regions) {
+				if (!filter.match(t, r)) {
 					continue
 				}
-				nonOverlappingStats := r.NonOverlappingStats()
-				for name := range nonOverlappingStats {
-					validNonOverlappingStats[name] = struct{}{}
+				var nonOverlappingStats = r.NonOverlappingStats()
+				for (statName = range nonOverlappingStats) {
+					validNonOverlappingStats[statName] = Empty{}
 				}
-				var totalRangeTime time.Duration
-				for name, dt := range r.RangeTime {
-					validRangeStats[name] = struct{}{}
+				var totalRangeTime: time.Duration
+				var dt: time.Duration
+				for (statName, dt = range r.RangeTime) {
+					validRangeStats[statName] = Empty{}
 					totalRangeTime += dt
 				}
-				regions = append(regions, region{
+				regions = append(regions, Region{
 					UserRegionSummary:   r,
 					Goroutine:           g.ID,
 					NonOverlappingStats: nonOverlappingStats,
 					HasRangeTime:        totalRangeTime != 0,
 				})
-				if maxTotal < r.TotalTime {
+				if (maxTotal < r.TotalTime) {
 					maxTotal = r.TotalTime
 				}
 			}
 		}
 
 		// Sort.
-		sortBy := r.FormValue("sortby")
-		if _, ok := validNonOverlappingStats[sortBy]; ok {
-			slices.SortFunc(regions, func(a, b region) int {
+		var sortBy = r.FormValue("sortby")
+		var ok: boolean
+		if (_, ok = validNonOverlappingStats[sortBy]; ok) {
+			slices.SortFunc(regions, func(a: Region, b: Region): int{
 				return cmp.Compare(b.NonOverlappingStats[sortBy], a.NonOverlappingStats[sortBy])
 			})
 		} else {
 			// Sort by total time by default.
-			slices.SortFunc(regions, func(a, b region) int {
-				return cmp.Compare(b.TotalTime, a.TotalTime)
+			slices.SortFunc(regions, func(a: Region, b: Region): int{
+				return cmp.Compare(b.UserRegionSummary.TotalTime, a.UserRegionSummary.TotalTime)
 			})
 		}
 
 		// Write down all the non-overlapping stats and sort them.
-		allNonOverlappingStats := make([]string, 0, len(validNonOverlappingStats))
-		for name := range validNonOverlappingStats {
-			allNonOverlappingStats = append(allNonOverlappingStats, name)
+		var allNonOverlappingStats = make([]string, 0, len(validNonOverlappingStats))
+		for (statName = range validNonOverlappingStats) {
+			allNonOverlappingStats = append(allNonOverlappingStats, statName)
 		}
-		slices.SortFunc(allNonOverlappingStats, func(a, b string) int {
-			if a == b {
+		slices.SortFunc(allNonOverlappingStats, func(a: string, b: string): int{
+			if (a == b) {
 				return 0
 			}
-			if a == "Execution time" {
+			if (a == "Execution time") {
 				return -1
 			}
-			if b == "Execution time" {
+			if (b == "Execution time") {
 				return 1
 			}
 			return cmp.Compare(a, b)
 		})
 
 		// Write down all the range stats and sort them.
-		allRangeStats := make([]string, 0, len(validRangeStats))
-		for name := range validRangeStats {
-			allRangeStats = append(allRangeStats, name)
+		var allRangeStats = make([]string, 0, len(validRangeStats))
+		for (statName = range validRangeStats) {
+			allRangeStats = append(allRangeStats, statName)
 		}
 		sort.Strings(allRangeStats)
 
-		err = templUserRegionType.Execute(w, struct {
-			MaxTotal            time.Duration
-			Regions             []region
-			Name                string
-			Filter              *regionFilter
-			NonOverlappingStats []string
-			RangeStats          []string
-		}{
+		err = templUserRegionType.Execute(w, RegionPage{
 			MaxTotal:            maxTotal,
 			Regions:             regions,
 			Name:                filter.name,
@@ -252,25 +320,27 @@ func UserRegionHandlerFunc(t *parsedTrace) http.HandlerFunc {
 			NonOverlappingStats: allNonOverlappingStats,
 			RangeStats:          allRangeStats,
 		})
-		if err != nil {
+		if (err != null) {
 			http.Error(w, fmt.Sprintf("failed to execute template: %v", err), http.StatusInternalServerError)
 			return
 		}
 	}
 }
 
+export UserRegionHandlerFunc
+
 var templUserRegionType = template.Must(template.New("").Funcs(template.FuncMap{
-	"headerStyle": func(statName string) template.HTMLAttr {
+	"headerStyle": func(statName: string): template.HTMLAttr{
 		return template.HTMLAttr(fmt.Sprintf("style=\"background-color: %s;\"", stat2Color(statName)))
 	},
-	"barStyle": func(statName string, dividend, divisor time.Duration) template.HTMLAttr {
-		width := "0"
-		if divisor != 0 {
+	"barStyle": func(statName: string, dividend: time.Duration, divisor: time.Duration): template.HTMLAttr{
+		var width = "0"
+		if (divisor != 0) {
 			width = fmt.Sprintf("%.2f%%", float64(dividend)/float64(divisor)*100)
 		}
 		return template.HTMLAttr(fmt.Sprintf("style=\"width: %s; background-color: %s;\"", width, stat2Color(statName)))
 	},
-	"filterParams": func(f *regionFilter) template.URL {
+	"filterParams": func(f: *RegionFilter): template.URL{
 		return template.URL(f.params.Encode())
 	},
 }).Parse(`
@@ -382,8 +452,8 @@ All of the columns except total time are non-overlapping.
 {{range .Regions}}
 	<tr>
 		<td> <a href="/trace?goid={{.Goroutine}}">{{.Goroutine}}</a> </td>
-		<td> {{if .TaskID}}<a href="/trace?focustask={{.TaskID}}">{{.TaskID}}</a>{{end}} </td>
-		<td> {{ .TotalTime.String }} </td>
+		<td> {{if .UserRegionSummary.TaskID}}<a href="/trace?focustask={{.UserRegionSummary.TaskID}}">{{.UserRegionSummary.TaskID}}</a>{{end}} </td>
+		<td> {{ .UserRegionSummary.TotalTime.String }} </td>
 		<td>
 			<div class="stacked-bar-graph">
 			{{$Region := .}}
@@ -431,11 +501,11 @@ This must be taken into account when interpreting the data.
 	{{if .HasRangeTime}}
 		<tr>
 			<td> <a href="/trace?goid={{.Goroutine}}">{{.Goroutine}}</a> </td>
-			<td> {{if .TaskID}}<a href="/trace?focustask={{.TaskID}}">{{.TaskID}}</a>{{end}} </td>
-			<td> {{ .TotalTime.String }} </td>
+			<td> {{if .UserRegionSummary.TaskID}}<a href="/trace?focustask={{.UserRegionSummary.TaskID}}">{{.UserRegionSummary.TaskID}}</a>{{end}} </td>
+			<td> {{ .UserRegionSummary.TotalTime.String }} </td>
 			{{$Region := .}}
 			{{range $.RangeStats}}
-				{{$Time := index $Region.RangeTime .}}
+				{{$Time := index $Region.UserRegionSummary.RangeTime .}}
 				<td> {{$Time.String}}</td>
 			{{end}}
 		</tr>
@@ -445,17 +515,22 @@ This must be taken into account when interpreting the data.
 `))
 
 // regionFilter represents a region filter specified by a user of cmd/trace.
-type regionFilter struct {
-	name   string
-	params url.Values
-	cond   []func(*parsedTrace, *trace.UserRegionSummary) bool
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported regionFilter type, as before the migration.
+
+interface RegionFilter {
+	name: string
+	params: url.Values
+	cond: []func(t: *ParsedTrace, r: *trace.UserRegionSummary): boolean
 }
 
 // match returns true if a region, described by its ID and summary, matches
 // the filter.
-func (f *regionFilter) match(t *parsedTrace, s *trace.UserRegionSummary) bool {
-	for _, c := range f.cond {
-		if !c(t, s) {
+
+func (f: *RegionFilter) match(t: *ParsedTrace, s: *trace.UserRegionSummary): boolean {
+	var c: func(t: *ParsedTrace, r: *trace.UserRegionSummary): boolean
+	for (_, c = range f.cond) {
+		if (!c(t, s)) {
 			return false
 		}
 	}
@@ -463,62 +538,64 @@ func (f *regionFilter) match(t *parsedTrace, s *trace.UserRegionSummary) bool {
 }
 
 // newRegionFilter creates a new region filter from URL query variables.
-func newRegionFilter(r *http.Request) (*regionFilter, error) {
-	if err := r.ParseForm(); err != nil {
-		return nil, err
+
+func newRegionFilter(r: *http.Request): (filter: *RegionFilter, err: error) {
+	if (err = r.ParseForm(); err != null) {
+		return null, err
 	}
-
-	var name []string
-	var conditions []func(*parsedTrace, *trace.UserRegionSummary) bool
-	filterParams := make(url.Values)
-
-	param := r.Form
-	if typ, ok := param["type"]; ok && len(typ) > 0 {
+	var name: []string
+	var conditions: []func(t: *ParsedTrace, r: *trace.UserRegionSummary): boolean
+	var filterParams = make(url.Values)
+	var param = r.Form
+	var typ: []string
+	var ok: boolean
+	if (typ, ok = param["type"]; ok && len(typ) > 0) {
 		name = append(name, fmt.Sprintf("%q", typ[0]))
-		conditions = append(conditions, func(_ *parsedTrace, r *trace.UserRegionSummary) bool {
+		conditions = append(conditions, func(_: *ParsedTrace, r: *trace.UserRegionSummary): boolean{
 			return r.Name == typ[0]
 		})
 		filterParams.Add("type", typ[0])
 	}
-	if pc, err := strconv.ParseUint(r.FormValue("pc"), 16, 64); err == nil {
-		encPC := fmt.Sprintf("0x%x", pc)
+	var pc: uint64
+	if (pc, err = strconv.ParseUint(r.FormValue("pc"), 16, 64); err == null) {
+		var encPC = fmt.Sprintf("0x%x", pc)
 		name = append(name, "@ "+encPC)
-		conditions = append(conditions, func(_ *parsedTrace, r *trace.UserRegionSummary) bool {
+		conditions = append(conditions, func(_: *ParsedTrace, r: *trace.UserRegionSummary): boolean{
 			return regionTopStackFrame(r).PC == pc
 		})
 		filterParams.Add("pc", encPC)
 	}
-
-	if lat, err := time.ParseDuration(r.FormValue("latmin")); err == nil {
-		name = append(name, fmt.Sprintf("(latency >= %s)", lat))
-		conditions = append(conditions, func(t *parsedTrace, r *trace.UserRegionSummary) bool {
-			return regionInterval(t, r).duration() >= lat
+	var latMin: time.Duration
+	if (latMin, err = time.ParseDuration(r.FormValue("latmin")); err == null) {
+		name = append(name, fmt.Sprintf("(latency >= %s)", latMin))
+		conditions = append(conditions, func(t: *ParsedTrace, r: *trace.UserRegionSummary): boolean{
+			return regionInterval(t, r).duration() >= latMin
 		})
-		filterParams.Add("latmin", lat.String())
+		filterParams.Add("latmin", latMin.String())
 	}
-	if lat, err := time.ParseDuration(r.FormValue("latmax")); err == nil {
-		name = append(name, fmt.Sprintf("(latency <= %s)", lat))
-		conditions = append(conditions, func(t *parsedTrace, r *trace.UserRegionSummary) bool {
-			return regionInterval(t, r).duration() <= lat
+	var latMax: time.Duration
+	if (latMax, err = time.ParseDuration(r.FormValue("latmax")); err == null) {
+		name = append(name, fmt.Sprintf("(latency <= %s)", latMax))
+		conditions = append(conditions, func(t: *ParsedTrace, r: *trace.UserRegionSummary): boolean{
+			return regionInterval(t, r).duration() <= latMax
 		})
-		filterParams.Add("latmax", lat.String())
+		filterParams.Add("latmax", latMax.String())
 	}
-
-	return &regionFilter{
+	return &RegionFilter{
 		name:   strings.Join(name, " "),
 		cond:   conditions,
 		params: filterParams,
-	}, nil
+	}, null
 }
 
-func regionInterval(t *parsedTrace, s *trace.UserRegionSummary) interval {
-	var i interval
-	if s.Start != nil {
+func regionInterval(t: *ParsedTrace, s: *trace.UserRegionSummary): Interval {
+	var i: Interval
+	if (s.Start != null) {
 		i.start = s.Start.Time()
 	} else {
 		i.start = t.startTime()
 	}
-	if s.End != nil {
+	if (s.End != null) {
 		i.end = s.End.Time()
 	} else {
 		i.end = t.endTime()
