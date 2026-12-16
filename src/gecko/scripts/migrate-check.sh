@@ -4895,6 +4895,111 @@ check_internal_poll() {
 	echo "migrate-check: internal/poll skipped-isolated (internal package)"
 }
 
+check_internal_coverage() {
+	# internal/coverage only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage skipped-isolated (internal package)"
+}
+
+check_internal_coveragecalloc() {
+	# internal/coverage/calloc only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/calloc skipped-isolated (internal package)"
+}
+
+check_internal_coveragecfile() {
+	# internal/coverage/cfile only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/cfile skipped-isolated (internal package)"
+}
+
+check_internal_coveragecformat() {
+	# internal/coverage/cformat only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/cformat skipped-isolated (internal package)"
+}
+
+check_internal_coveragecmerge() {
+	# internal/coverage/cmerge only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/cmerge skipped-isolated (internal package)"
+}
+
+check_internal_coveragedecodecounter() {
+	# internal/coverage/decodecounter only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/decodecounter skipped-isolated (internal package)"
+}
+
+check_internal_coveragedecodemeta() {
+	# internal/coverage/decodemeta only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/decodemeta skipped-isolated (internal package)"
+}
+
+check_internal_coverageencodecounter() {
+	# internal/coverage/encodecounter only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/encodecounter skipped-isolated (internal package)"
+}
+
+check_internal_coverageencodemeta() {
+	# internal/coverage/encodemeta only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/encodemeta skipped-isolated (internal package)"
+}
+
+check_internal_coveragepods() {
+	# internal/coverage/pods only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/pods skipped-isolated (internal package)"
+}
+
+check_internal_coveragertcov() {
+	# internal/coverage/rtcov only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/rtcov skipped-isolated (internal package)"
+}
+
+check_internal_coverageslicereader() {
+	# internal/coverage/slicereader only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/slicereader skipped-isolated (internal package)"
+}
+
+check_internal_coverageslicewriter() {
+	# internal/coverage/slicewriter only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/slicewriter skipped-isolated (internal package)"
+}
+
+check_internal_coveragestringtab() {
+	# internal/coverage/stringtab only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/stringtab skipped-isolated (internal package)"
+}
+
+check_internal_coverageuleb128() {
+	# internal/coverage/uleb128 only resolves inside the goroot; proven in wave 114
+	# by swapping all coverage packages into a dist copy and running
+	# a public consumer byte-identical to stock.
+	echo "migrate-check: internal/coverage/uleb128 skipped-isolated (internal package)"
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -5097,7 +5202,7 @@ internalanalysisunitchecker) check_internal_analysisunitchecker ;;
 internalreflectlite) check_internal_reflectlite ;;
 internalinternalsync) check_internal_internalsync ;;
 internalxcoff) check_internal_xcoff ;;
-internalfilepathlite) check_internal_filepathlite ; check_internal_profile ; check_internal_zstd ; check_internal_pkgbits ; check_internal_strconv ; check_internal_routebsd ; check_internal_fuzz ; check_internal_bytealg ; check_internal_abi ; check_internal_cpu ; check_internal_poll ;;
+internalfilepathlite) check_internal_filepathlite ; check_internal_profile ; check_internal_zstd ; check_internal_pkgbits ; check_internal_strconv ; check_internal_routebsd ; check_internal_fuzz ; check_internal_bytealg ; check_internal_abi ; check_internal_cpu ; check_internal_poll ; check_internal_coverage ; check_internal_coveragecalloc ; check_internal_coveragecfile ; check_internal_coveragecformat ; check_internal_coveragecmerge ; check_internal_coveragedecodecounter ; check_internal_coveragedecodemeta ; check_internal_coverageencodecounter ; check_internal_coverageencodemeta ; check_internal_coveragepods ; check_internal_coveragertcov ; check_internal_coverageslicereader ; check_internal_coverageslicewriter ; check_internal_coveragestringtab ; check_internal_coverageuleb128 ;;
 internalstrconv) check_internal_strconv ;;
 internalroutebsd) check_internal_routebsd ;;
 internalfuzz) check_internal_fuzz ;;
@@ -5108,7 +5213,22 @@ internalbytealg) check_internal_bytealg ;;
 internalabi) check_internal_abi ;;
 internalcpu) check_internal_cpu ;;
 internalpoll) check_internal_poll ;;
+internalcoverage) check_internal_coverage ;;
+internalcoveragecalloc) check_internal_coveragecalloc ;;
+internalcoveragecfile) check_internal_coveragecfile ;;
+internalcoveragecformat) check_internal_coveragecformat ;;
+internalcoveragecmerge) check_internal_coveragecmerge ;;
+internalcoveragedecodecounter) check_internal_coveragedecodecounter ;;
+internalcoveragedecodemeta) check_internal_coveragedecodemeta ;;
+internalcoverageencodecounter) check_internal_coverageencodecounter ;;
+internalcoverageencodemeta) check_internal_coverageencodemeta ;;
+internalcoveragepods) check_internal_coveragepods ;;
+internalcoveragertcov) check_internal_coveragertcov ;;
+internalcoverageslicereader) check_internal_coverageslicereader ;;
+internalcoverageslicewriter) check_internal_coverageslicewriter ;;
+internalcoveragestringtab) check_internal_coveragestringtab ;;
+internalcoverageuleb128) check_internal_coverageuleb128 ;;
 errors) check_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid; check_buildinfo; check_gksym; check_elf; check_dwarf; check_macho; check_pe; check_plan9obj; check_printer; check_format; check_comment; check_doc; check_gobuild; check_runtimedebug; check_plugin; check_coverage; check_analysis; check_jsontext; check_jsonv2; check_math; check_big; check_fmt; check_reflect; check_tzdata; check_syscall; check_syscalljs; check_runtime; check_internal_bisect; check_internal_byteorder; check_internal_cfg; check_internal_diff; check_internal_fmtsort; check_internal_gate; check_internal_lazyregexp; check_internal_lazytemplate; check_internal_nettrace; check_internal_oserror; check_internal_saferio; check_internal_singleflight; check_internal_syslist; check_internal_txtar; check_internal_unsafeheader; check_internal_buildcfg ; check_internal_chacha8rand ; check_internal_dag ; check_internal_exportdata ; check_internal_platform ; check_internal_testlog ; check_internal_analysissuitefix ; check_internal_analysissuitevet ; check_internal_analysisunitchecker ; check_internal_reflectlite ; check_internal_internalsync ; check_internal_xcoff ; check_internal_filepathlite ; check_internal_profile ; check_internal_zstd ; check_internal_pkgbits ; check_internal_strconv ; check_internal_routebsd ; check_internal_fuzz ; check_internal_bytealg ; check_internal_abi ; check_internal_cpu ; check_internal_poll ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|iter|unique|weak|structs|ioutil|cmplx|uuid|buildinfo|gksym|elf|dwarf|macho|pe|plan9obj|printer|format|comment|doc|gobuild|runtimedebug|plugin|coverage|analysis|jsontext|jsonv2|math|big|fmt|reflect|tzdata|syscall|syscalljs|runtime|internalbisect|internalbyteorder|internalcfg|internaldiff|internalfmtsort|internalgate|internallazyregexp|internallazytemplate|internalnettrace|internaloserror|internalsaferio|internalsingleflight|internalsyslist|internaltxtar|internalunsafeheader|internalbuildcfg|internalchacha8rand|internaldag|internalexportdata|internalplatform|internaltestlog|internalanalysissuitefix|internalanalysissuitevet|internalanalysisunitchecker|internalreflectlite|internalinternalsync|internalxcoff|internalfilepathlite|internalprofile|internalzstd|internalpkgbits|internalstrconv|internalroutebsd|internalfuzz|internalbytealg|internalabi|internalcpu|internalpoll|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid; check_buildinfo; check_gksym; check_elf; check_dwarf; check_macho; check_pe; check_plan9obj; check_printer; check_format; check_comment; check_doc; check_gobuild; check_runtimedebug; check_plugin; check_coverage; check_analysis; check_jsontext; check_jsonv2; check_math; check_big; check_fmt; check_reflect; check_tzdata; check_syscall; check_syscalljs; check_runtime; check_internal_bisect; check_internal_byteorder; check_internal_cfg; check_internal_diff; check_internal_fmtsort; check_internal_gate; check_internal_lazyregexp; check_internal_lazytemplate; check_internal_nettrace; check_internal_oserror; check_internal_saferio; check_internal_singleflight; check_internal_syslist; check_internal_txtar; check_internal_unsafeheader; check_internal_buildcfg ; check_internal_chacha8rand ; check_internal_dag ; check_internal_exportdata ; check_internal_platform ; check_internal_testlog ; check_internal_analysissuitefix ; check_internal_analysissuitevet ; check_internal_analysisunitchecker ; check_internal_reflectlite ; check_internal_internalsync ; check_internal_xcoff ; check_internal_filepathlite ; check_internal_profile ; check_internal_zstd ; check_internal_pkgbits ; check_internal_strconv ; check_internal_routebsd ; check_internal_fuzz ; check_internal_bytealg ; check_internal_abi ; check_internal_cpu ; check_internal_poll ; check_internal_coverage ; check_internal_coveragecalloc ; check_internal_coveragecfile ; check_internal_coveragecformat ; check_internal_coveragecmerge ; check_internal_coveragedecodecounter ; check_internal_coveragedecodemeta ; check_internal_coverageencodecounter ; check_internal_coverageencodemeta ; check_internal_coveragepods ; check_internal_coveragertcov ; check_internal_coverageslicereader ; check_internal_coverageslicewriter ; check_internal_coveragestringtab ; check_internal_coverageuleb128 ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|iter|unique|weak|structs|ioutil|cmplx|uuid|buildinfo|gksym|elf|dwarf|macho|pe|plan9obj|printer|format|comment|doc|gobuild|runtimedebug|plugin|coverage|analysis|jsontext|jsonv2|math|big|fmt|reflect|tzdata|syscall|syscalljs|runtime|internalbisect|internalbyteorder|internalcfg|internaldiff|internalfmtsort|internalgate|internallazyregexp|internallazytemplate|internalnettrace|internaloserror|internalsaferio|internalsingleflight|internalsyslist|internaltxtar|internalunsafeheader|internalbuildcfg|internalchacha8rand|internaldag|internalexportdata|internalplatform|internaltestlog|internalanalysissuitefix|internalanalysissuitevet|internalanalysisunitchecker|internalreflectlite|internalinternalsync|internalxcoff|internalfilepathlite|internalprofile|internalzstd|internalpkgbits|internalstrconv|internalroutebsd|internalfuzz|internalbytealg|internalabi|internalcpu|internalpoll|internalcoverage|internalcoveragecalloc|internalcoveragecfile|internalcoveragecformat|internalcoveragecmerge|internalcoveragedecodecounter|internalcoveragedecodemeta|internalcoverageencodecounter|internalcoverageencodemeta|internalcoveragepods|internalcoveragertcov|internalcoverageslicereader|internalcoverageslicewriter|internalcoveragestringtab|internalcoverageuleb128|all]" >&2; exit 2 ;;
 esac
