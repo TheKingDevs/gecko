@@ -4,134 +4,217 @@
 
 package gen
 
-import "sync"
+import sync from "sync"
 
 type Value interface {
-	kind() *kind
-	getOp() *op
+	kind(): *KindShape
+	getOp(): *Op
 }
+
+export Value
 
 type Word interface {
 	Value
 	isWord()
 }
 
+export Word
+
 // wrap is an unfortunate necessity so that we can pass Value types around as
 // values (not pointers), but still have generic functions that can construct a
 // new Value. Ideally we would just have a method on Value to initialize its op,
 // but that needs to have a non-pointer receiver to satisfy the interface and
 // then it can't mutate the Value.
-type wrap[T Value] interface {
+type wrap[T: Value] interface {
 	Value
-	wrap(x *op) T
+	wrap(x: *Op): T
 }
 
-type kind struct {
-	typ string
-	reg regClass
+// Migration note: shape name carries a suffix because Kind would
+// collide with the kind method; it lowers to the unexported kind
+// type, as before the migration.
+
+interface KindShape {
+	typ: string
+	reg: regClass
 }
 
-type void struct {
-	valAny
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported void type, as before the migration. Embedding has no
+// native spelling: the embedded valAny is an explicit ValAny field
+// in the same first position, keeping the layout identical; the
+// promoted initOp and getOp methods are forwarded below.
+
+interface Void {
+	ValAny: ValAny
 }
 
-var voidKind = &kind{typ: "void", reg: regClassNone}
+func (v: *Void) initOp(x: *Op) {
+	v.ValAny.initOp(x)
+}
 
-func (void) kind() *kind { return voidKind }
+func (v: Void) getOp(): *Op {
+	return v.ValAny.getOp()
+}
 
-type Ptr[T Value] struct {
-	valGP
+var voidKind = &KindShape{typ: "void", reg: regClassNone}
+
+func (_: Void) kind(): *KindShape {
+	return voidKind
+}
+
+// Migration note: embedding has no native spelling: the embedded
+// valGP is an explicit ValGP field in the same first position,
+// keeping the Ptr layout identical; the promoted initOp, getOp and
+// isWord methods are forwarded below.
+
+interface Ptr[T: Value] {
+	ValGP: ValGP
+}
+
+export Ptr
+
+func (v: *Ptr[T]) initOp(x: *Op) {
+	v.ValGP.initOp(x)
+}
+
+func (v: Ptr[T]) getOp(): *Op {
+	return v.ValGP.getOp()
+}
+
+func (_: Ptr[T]) isWord() {
 }
 
 // Ptr is a Word
-var _ Word = Ptr[void]{}
+var _: Word = Ptr[Void]{}
 
 var ptrKinds = sync.Map{} // *kind -> *kind
 
-func (Ptr[T]) kind() *kind {
-	var x T
-	xk := x.kind()
-	pk, ok := ptrKinds.Load(xk)
-	if !ok {
-		k := &kind{typ: "Ptr[" + x.kind().typ + "]", reg: regClassGP}
+func (_: Ptr[T]) kind(): *KindShape {
+	var x: T
+	var xk = x.kind()
+	var pk, ok = ptrKinds.Load(xk)
+	if (!ok) {
+		var k = &KindShape{typ: "Ptr[" + x.kind().typ + "]", reg: regClassGP}
 		pk, _ = ptrKinds.LoadOrStore(xk, k)
 	}
-	return pk.(*kind)
+	return pk.(*KindShape)
 }
 
-func (Ptr[T]) wrap(x *op) Ptr[T] {
-	var y Ptr[T]
+func (_: Ptr[T]) wrap(x: *Op): Ptr[T] {
+	var y: Ptr[T]
 	y.initOp(x)
 	return y
 }
 
-func (x Ptr[T]) AddConst(off int) (y Ptr[T]) {
-	base := x.op
-	for base.op == "addConst" {
+func (x: Ptr[T]) AddConst(off: int): (y: Ptr[T]) {
+	var base = x.ValGP.ValAny.op
+	for (base.op == "addConst") {
 		off += base.args[1].c.(int)
 		base = base.args[0]
 	}
-	y.initOp(&op{op: "addConst", kind: y.kind(), args: []*op{base, imm(off)}})
+	y.initOp(&Op{op: "addConst", kind: y.kind(), args: []*Op{base, imm(off)}})
 	return y
 }
 
-func Deref[W wrap[T], T Value](ptr Ptr[W]) T {
-	var off int
-	base := ptr.op
-	for base.op == "addConst" {
+export AddConst
+
+func Deref[W: wrap[T], T: Value](ptr: Ptr[W]): T {
+	var off: int
+	var base = ptr.ValGP.ValAny.op
+	for (base.op == "addConst") {
 		off += base.args[1].c.(int)
 		base = base.args[0]
 	}
-
-	var y W
-	return y.wrap(&op{op: "deref", kind: y.kind(), args: []*op{base}, c: off})
+	var y: W
+	return y.wrap(&Op{op: "deref", kind: y.kind(), args: []*Op{base}, c: off})
 }
 
-type Array[T Value] struct {
-	valAny
+export Deref
+
+// Migration note: embedding has no native spelling: the embedded
+// valAny is an explicit ValAny field in the same first position,
+// keeping the Array layout identical; the promoted initOp and
+// getOp methods are forwarded below.
+
+interface Array[T: Value] {
+	ValAny: ValAny
 }
 
-func ConstArray[T Value](vals []T, name string) (y Array[T]) {
+export Array
+
+func (v: *Array[T]) initOp(x: *Op) {
+	v.ValAny.initOp(x)
+}
+
+func (v: Array[T]) getOp(): *Op {
+	return v.ValAny.getOp()
+}
+
+func ConstArray[T: Value](vals: []T, name: string): (y: Array[T]) {
 	// TODO: This probably doesn't actually work because emitConst won't
 	// understand vals.
-	y.initOp(&op{op: "const", kind: y.kind(), c: vals, name: name})
+	y.initOp(&Op{op: "const", kind: y.kind(), c: vals, name: name})
 	return y
 }
 
-func (Array[T]) kind() *kind {
+export ConstArray
+
+func (_: Array[T]) kind(): *KindShape {
 	// TODO: Cache this like Ptr.kind.
-	var x T
-	return &kind{typ: "Array[" + x.kind().typ + "]", reg: regClassNone}
+	var x: T
+	return &KindShape{typ: "Array[" + x.kind().typ + "]", reg: regClassNone}
 }
 
-type valGP struct {
-	valAny
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported valGP type, as before the migration. Embedding has no
+// native spelling: the embedded valAny is an explicit ValAny field
+// in the same first position, keeping the layout identical; the
+// promoted initOp and getOp methods are forwarded below.
+
+interface ValGP {
+	ValAny: ValAny
 }
 
-func (valGP) isWord() {}
-
-type valAny struct {
-	*op
+func (v: *ValGP) initOp(x: *Op) {
+	v.ValAny.initOp(x)
 }
 
-func (v *valAny) initOp(x *op) {
-	if v.op != nil {
+func (v: ValGP) getOp(): *Op {
+	return v.ValAny.getOp()
+}
+
+func (_: ValGP) isWord() {
+}
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported valAny type, as before the migration. Embedding has
+// no native spelling: the embedded *op is an explicit op field in
+// the same first position, keeping the layout identical.
+
+interface ValAny {
+	op: *Op
+}
+
+func (v: *ValAny) initOp(x: *Op) {
+	if (v.op != null) {
 		panic("double init of val")
 	}
-	if x.kind == nil {
+	if (x.kind == null) {
 		panic("val missing kind")
 	}
 	v.op = x
-
 	// Figure out this value's function.
-	for _, arg := range x.args {
-		if fn := arg.fn; fn != nil {
+	var arg: *Op
+	for (_, arg = range x.args) {
+		var fn = arg.fn
+		if (fn != null) {
 			fn.attach(x)
 			break
 		}
 	}
 }
 
-func (v valAny) getOp() *op {
+func (v: ValAny) getOp(): *Op {
 	return v.op
 }

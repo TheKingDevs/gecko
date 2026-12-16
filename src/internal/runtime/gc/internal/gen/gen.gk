@@ -4,189 +4,215 @@
 
 package gen
 
-import (
-	"container/heap"
-	"encoding/binary"
-	"fmt"
-	"hash/maphash"
-	"io"
-	"log"
-	"os"
-	"reflect"
-	"strings"
-)
+import heap from "container/heap"
+import binary from "encoding/binary"
+import fmt from "fmt"
+import maphash from "hash/maphash"
+import io from "io"
+import log from "log"
+import os from "os"
+import reflect from "reflect"
+import strings from "strings"
 
 const logCompile = true
 
-func fatalf(f string, args ...any) {
+func fatalf(f: string, args: ...any) {
 	panic(fmt.Sprintf(f, args...))
 }
 
-type File struct {
-	w      io.Writer
-	funcs  []*Func
-	consts []fileConst
+interface File {
+	w: io.Writer
+	funcs: []*Func
+	consts: []FileConst
 }
 
-func NewFile(w io.Writer) *File {
+export File
+
+func NewFile(w: io.Writer): *File {
 	return &File{w: w}
 }
 
-func (f *File) AddFunc(fn *Func) {
+export NewFile
+
+func (f: *File) AddFunc(fn: *Func) {
 	f.funcs = append(f.funcs, fn)
 }
 
-type fileConst struct {
-	name string
-	data any
+export AddFunc
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported fileConst type, as before the migration.
+
+interface FileConst {
+	name: string
+	data: any
 }
 
-func (f *File) AddConst(name string, data any) {
+func (f: *File) AddConst(name: string, data: any) {
 	// TODO: It would be nice if this were unified with "const" ops, but the
 	// reason I added this was for []*Func consts, which would take an overhaul
 	// to represent in "const" ops.
-	f.consts = append(f.consts, fileConst{name, data})
+	f.consts = append(f.consts, FileConst{name, data})
 }
 
-type Func struct {
-	name  string
-	nArgs int
-	idGen int
-	ops   []*op
+export AddConst
+
+interface Func {
+	name: string
+	nArgs: int
+	idGen: int
+	ops: []*Op
 }
 
-func NewFunc(name string) *Func {
-	fn := &Func{name: name}
+export Func
+
+func NewFunc(name: string): *Func {
+	var fn = &Func{name: name}
 	return fn
 }
 
+export NewFunc
+
 // attach adds x to fn's op list. If x has any unattached arguments, this adds
 // those first (recursively).
-func (fn *Func) attach(x *op) {
+
+func (fn: *Func) attach(x: *Op) {
 	// Make sure the arguments are attached to the function.
-	for _, arg := range x.args {
-		argFn := arg.fn
-		if argFn == nil {
+	var arg: *Op
+	for (_, arg = range x.args) {
+		var argFn = arg.fn
+		if (argFn == null) {
 			fn.attach(arg)
-		} else if argFn != fn {
+		} else if (argFn != fn) {
 			panic("ops from different functions")
 		}
 	}
-
 	x.fn = fn
 	x.id = fn.idGen
 	fn.idGen++
 	fn.ops = append(fn.ops, x)
 }
 
-func Arg[W wrap[T], T Word](fn *Func) T {
-	loc := locReg{cls: regClassGP, reg: fn.nArgs}
+func Arg[W: wrap[T], T: Word](fn: *Func): T {
+	var loc = LocReg{cls: regClassGP, reg: fn.nArgs}
 	fn.nArgs++
-	var x W
-	o := &op{op: "arg", kind: x.kind(), c: loc}
+	var x: W
+	var o = &Op{op: "arg", kind: x.kind(), c: loc}
 	fn.attach(o)
 	return x.wrap(o)
 }
 
-func Return(results ...Value) {
-	args := make([]*op, len(results))
-	for i, res := range results {
+export Arg
+
+func Return(results: ...Value) {
+	var args = make([]*Op, len(results))
+	var i: int
+	var res: Value
+	for (i, res = range results) {
 		args[i] = res.getOp()
 	}
-	var x void
-	x.initOp(&op{op: "return", kind: voidKind, args: args})
+	var x: Void
+	x.initOp(&Op{op: "return", kind: voidKind, args: args})
 }
 
-type op struct {
-	op   string
-	kind *kind
-	args []*op
+export Return
 
-	id int
-	fn *Func
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported op type, as before the migration.
+
+interface Op {
+	op: string
+	kind: *KindShape
+	args: []*Op
+
+	id: int
+	fn: *Func
 
 	// c depends on "op".
 	//
 	// arg locReg - The register containing the argument value
 	// const any  - The constant value
 	// deref int  - Byte offset from args[0]
-	c    any
-	name string
+	c: any
+	name: string
 }
 
-func (o *op) String() string {
+func (o: *Op) String(): string {
 	return fmt.Sprintf("v%02d", o.id)
 }
 
-func imm(val any) *op {
-	return &op{op: "imm", c: val}
+export String
+
+func imm(val: any): *Op {
+	return &Op{op: "imm", c: val}
 }
 
-func (o *op) equalNoName(o2 *op) bool {
-	if o.op != o2.op || o.c != o2.c || len(o.args) != len(o2.args) {
+func (o: *Op) equalNoName(o2: *Op): boolean {
+	if (o.op != o2.op || o.c != o2.c || len(o.args) != len(o2.args)) {
 		return false
 	}
-	for i, arg := range o.args {
-		if o2.args[i] != arg {
+	var i: int
+	var arg: *Op
+	for (i, arg = range o.args) {
+		if (o2.args[i] != arg) {
 			return false
 		}
 	}
 	return true
 }
 
-func (o *op) write(w io.Writer) {
+func (o: *Op) write(w: io.Writer) {
 	fmt.Fprintf(w, "v%02d = %s", o.id, o.op)
-	for _, arg := range o.args {
+	var arg: *Op
+	for (_, arg = range o.args) {
 		fmt.Fprintf(w, " v%02d", arg.id)
 	}
-	if o.c != nil {
+	if (o.c != null) {
 		fmt.Fprintf(w, " %v", o.c)
 	}
-	if o.name != "" {
+	if (o.name != "") {
 		fmt.Fprintf(w, " %q", o.name)
 	}
-	if o.kind != nil {
+	if (o.kind != null) {
 		fmt.Fprintf(w, " [%s]", o.kind.typ)
 	}
 	fmt.Fprintf(w, "\n")
 }
 
-func (fn *Func) write(w io.Writer) {
+func (fn: *Func) write(w: io.Writer) {
 	fmt.Fprintf(w, "FUNC %s\n", fn.name)
-	for _, op := range fn.ops {
+	var op: *Op
+	for (_, op = range fn.ops) {
 		op.write(w)
 	}
 }
 
-func (f *File) Compile() {
+func (f: *File) Compile() {
 	// TODO: CSE constants across the whole file
-
 	fmt.Fprintf(f.w, `#include "go_asm.h"
 #include "textflag.h"
 
 `)
-
-	for _, c := range f.consts {
+	var c: FileConst
+	for (_, c = range f.consts) {
 		f.emitConst(c.name, c.data)
 	}
-
-	trace := func(fn *Func, step string) {
-		if !logCompile {
+	var trace = func(fn: *Func, step: string) {
+		if (!logCompile) {
 			return
 		}
 		log.Printf("## Compiling %s: %s", fn.name, step)
 		fn.write(os.Stderr)
 	}
-
-	for _, fn := range f.funcs {
+	var fn: *Func
+	for (_, fn = range f.funcs) {
 		trace(fn, "initial")
-
-		for {
-			if fn.cse() {
+		for () {
+			if (fn.cse()) {
 				trace(fn, "post cse")
 				continue
 			}
-			if fn.deadcode() {
+			if (fn.deadcode()) {
 				trace(fn, "post deadcode")
 				continue
 			}
@@ -194,30 +220,33 @@ func (f *File) Compile() {
 		}
 		fn.addLoads()
 		trace(fn, "post addLoads")
-
 		// Assigning locations requires ops to be in dependency order.
 		fn.schedule()
 		trace(fn, "post schedule")
-
-		locs := fn.assignLocs()
-
+		var locs = fn.assignLocs()
 		fn.emit(f, locs)
 	}
 }
 
+export Compile
+
 // cse performs common subexpression elimination.
-func (fn *Func) cse() bool {
+
+func (fn: *Func) cse(): boolean {
 	// Compute structural hashes
-	hashes := make(map[*op]uint64)
-	var h maphash.Hash
-	var bbuf [8]byte
-	for _, op := range fn.ops {
+	var hashes = make(map[*Op]uint64)
+	var h: maphash.Hash
+	var bbuf: [8]byte
+	var op: *Op
+	for (_, op = range fn.ops) {
 		// We ignore the name for canonicalization.
 		h.Reset()
 		h.WriteString(op.op)
 		// TODO: Ideally we would hash o1.c, but we don't have a good way to do that.
-		for _, arg := range op.args {
-			if _, ok := hashes[arg]; !ok {
+		var arg: *Op
+		for (_, arg = range op.args) {
+			var _, ok = hashes[arg]
+			if (!ok) {
 				panic("ops not in dependency order")
 			}
 			binary.NativeEndian.PutUint64(bbuf[:], hashes[arg])
@@ -225,25 +254,26 @@ func (fn *Func) cse() bool {
 		}
 		hashes[op] = h.Sum64()
 	}
-
-	canon := make(map[uint64][]*op)
-	lookup := func(o *op) *op {
-		hash := hashes[o]
-		for _, o2 := range canon[hash] {
-			if o.equalNoName(o2) {
+	var canon = make(map[uint64][]*Op)
+	var lookup = func(o: *Op): *Op {
+		var hash = hashes[o]
+		var o2: *Op
+		for (_, o2 = range canon[hash]) {
+			if (o.equalNoName(o2)) {
 				return o2
 			}
 		}
 		canon[hash] = append(canon[hash], o)
 		return o
 	}
-
 	// Canonicalize ops.
-	dirty := false
-	for _, op := range fn.ops {
-		for i, arg := range op.args {
-			newArg := lookup(arg)
-			if arg != newArg {
+	var dirty = false
+	for (_, op = range fn.ops) {
+		var i: int
+		var arg: *Op
+		for (i, arg = range op.args) {
+			var newArg = lookup(arg)
+			if (arg != newArg) {
 				dirty = true
 				op.args[i] = newArg
 			}
@@ -253,32 +283,36 @@ func (fn *Func) cse() bool {
 }
 
 // deadcode eliminates unused ops.
-func (fn *Func) deadcode() bool {
-	marks := make(map[*op]bool)
-	var mark func(o *op)
-	mark = func(o *op) {
-		if marks[o] {
+
+func (fn: *Func) deadcode(): boolean {
+	var marks = make(map[*Op]boolean)
+	var mark: func(o: *Op)
+	mark = func(o: *Op) {
+		if (marks[o]) {
 			return
 		}
 		marks[o] = true
-		for _, arg := range o.args {
+		var arg: *Op
+		for (_, arg = range o.args) {
 			mark(arg)
 		}
 	}
 	// Mark operations that have a side-effect.
-	for _, op := range fn.ops {
-		switch op.op {
-		case "return":
+	var op: *Op
+	for (_, op = range fn.ops) {
+		switch (op.op) {
+		case "return": {
 			mark(op)
+		}
 		}
 	}
 	// Discard unmarked operations
-	if len(marks) == len(fn.ops) {
+	if (len(marks) == len(fn.ops)) {
 		return false
 	}
-	newOps := make([]*op, 0, len(marks))
-	for _, op := range fn.ops {
-		if marks[op] {
+	var newOps = make([]*Op, 0, len(marks))
+	for (_, op = range fn.ops) {
+		if (marks[op]) {
 			newOps = append(newOps, op)
 		}
 	}
@@ -299,27 +333,31 @@ var canMem = map[string]uint64{
 }
 
 // addLoads inserts load ops for ops that can't take memory inputs directly.
-func (fn *Func) addLoads() {
+
+func (fn: *Func) addLoads() {
 	// A lot of operations can directly take memory locations. If there's only a
 	// single reference to a deref operation, and the operation can do the deref
 	// itself, eliminate the deref. If there's more than one reference, then we
 	// leave the load so we can share the value in the register.
-	nRefs := fn.opRefs()
-	loads := make(map[*op]*op) // deref -> load
-	for _, o := range fn.ops {
-		canMask := canMem[o.op]
-		for i, arg := range o.args {
+	var nRefs = fn.opRefs()
+	var loads = make(map[*Op]*Op) // deref -> load
+	var o: *Op
+	for (_, o = range fn.ops) {
+		var canMask = canMem[o.op]
+		var i: int
+		var arg: *Op
+		for (i, arg = range o.args) {
 			// TODO: Many AVX-512 operations that support memory operands also
 			// support a ".BCST" suffix that performs a broadcasting memory
 			// load. If the const can be broadcast and all uses support
 			// broadcast load, it would be nice to use .BCST. I'm not sure if
 			// that belongs in this pass or a different one.
-			if arg.op == "deref" || arg.op == "const" {
+			if (arg.op == "deref" || arg.op == "const") {
 				// These produce memory locations.
-				if canMask&(1<<i) == 0 || nRefs[arg] > 1 {
+				if (canMask&(1<<i) == 0 || nRefs[arg] > 1) {
 					// This argument needs to be loaded into a register.
-					load, ok := loads[arg]
-					if !ok {
+					var load, ok = loads[arg]
+					if (!ok) {
 						load = makeLoad(arg)
 						fn.attach(load)
 						loads[arg] = load
@@ -331,106 +369,131 @@ func (fn *Func) addLoads() {
 	}
 }
 
-func (fn *Func) opRefs() map[*op]int {
-	refs := make(map[*op]int)
-	for _, o1 := range fn.ops {
-		for _, arg := range o1.args {
+func (fn: *Func) opRefs(): map[*Op]int {
+	var refs = make(map[*Op]int)
+	var o1: *Op
+	for (_, o1 = range fn.ops) {
+		var arg: *Op
+		for (_, arg = range o1.args) {
 			refs[arg]++
 		}
 	}
 	return refs
 }
 
-func makeLoad(deref *op) *op {
-	var inst string
-	switch deref.kind.reg {
-	default:
+func makeLoad(deref: *Op): *Op {
+	var inst: string
+	switch (deref.kind.reg) {
+	default: {
 		fatalf("don't know how to load %v", deref.kind.reg)
-	case regClassGP:
+	}
+	case regClassGP: {
 		inst = "MOVQ"
-	case regClassZ:
+	}
+	case regClassZ: {
 		inst = "VMOVDQU64"
+	}
 	}
 	// The load references deref rather than deref.args[0] because when we
 	// assign locations, the deref op gets the memory location to load from,
 	// while its argument has some other location (like a register). Also, the
 	// offset to deref is attached to the deref op.
-	return &op{op: inst, kind: deref.kind, args: []*op{deref}}
+	return &Op{op: inst, kind: deref.kind, args: []*Op{deref}}
 }
 
-type opHeap []*op
+type opHeap ([]*Op)
 
-func (h opHeap) Len() int      { return len(h) }
-func (h opHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
-func (h opHeap) Less(i, j int) bool {
-	priority := func(o *op) int {
-		if o.op == "deref" || o.op == "const" {
+func (h: opHeap) Len(): int {
+	return len(h)
+}
+
+export Len
+
+func (h: opHeap) Swap(i: int, j: int) {
+	h[i], h[j] = h[j], h[i]
+}
+
+export Swap
+
+func (h: opHeap) Less(i: int, j: int): boolean {
+	var priority = func(o: *Op): int {
+		if (o.op == "deref" || o.op == "const") {
 			// Input to memory load
 			return 1
 		}
-		if len(o.args) > 0 && (o.args[0].op == "deref" || o.args[0].op == "const") {
+		if (len(o.args) > 0 && (o.args[0].op == "deref" || o.args[0].op == "const")) {
 			// Memory load
 			return 2
 		}
 		return 100
 	}
-	if p1, p2 := priority(h[i]), priority(h[j]); p1 != p2 {
+	var p1 = priority(h[i])
+	var p2 = priority(h[j])
+	if (p1 != p2) {
 		return p1 < p2
 	}
 	return h[i].id < h[j].id
 }
 
-func (h *opHeap) Push(x any) {
-	*h = append(*h, x.(*op))
+export Less
+
+func (h: *opHeap) Push(x: any) {
+	(*h) = append(*h, x.(*Op))
 }
 
-func (h *opHeap) Pop() any {
-	old := *h
-	n := len(old)
-	x := old[n-1]
-	*h = old[0 : n-1]
+export Push
+
+func (h: *opHeap) Pop(): any {
+	var old = *h
+	var n = len(old)
+	var x = old[n-1]
+	(*h) = old[0 : n-1]
 	return x
 }
 
+export Pop
+
 // schedule ensures fn's ops are in dependency order.
-func (fn *Func) schedule() {
+
+func (fn: *Func) schedule() {
 	// TODO: This tends to generate a huge amount of register pressure, mostly
 	// because it floats loads as early as possible and partly because it has no
 	// concept of rematerialization and CSE can make rematerializable values
 	// live for a very long time. It some sense it doesn't matter because we
 	// don't run out of registers for anything we need.
-
-	missing := make(map[*op]int)
-	uses := make(map[*op][]*op)
-	var h opHeap
-	for _, op := range fn.ops {
-		if len(op.args) == 0 {
+	var missing = make(map[*Op]int)
+	var uses = make(map[*Op][]*Op)
+	var h: opHeap
+	var op: *Op
+	for (_, op = range fn.ops) {
+		if (len(op.args) == 0) {
 			h = append(h, op)
 		} else {
 			missing[op] = len(op.args)
 		}
-		for _, arg := range op.args {
+		var arg: *Op
+		for (_, arg = range op.args) {
 			uses[arg] = append(uses[arg], op)
 		}
 	}
 	heap.Init(&h)
-
-	newOps := make([]*op, 0, len(fn.ops))
-	for len(h) > 0 {
-		if false {
+	var newOps = make([]*Op, 0, len(fn.ops))
+	for (len(h) > 0) {
+		if (false) {
 			log.Printf("schedule: %s", h)
 		}
-		top := h[0]
+		var top = h[0]
 		newOps = append(newOps, top)
 		heap.Pop(&h)
-		for _, o := range uses[top] {
+		var o: *Op
+		for (_, o = range uses[top]) {
 			missing[o]--
-			if missing[o] == 0 {
+			if (missing[o] == 0) {
 				heap.Push(&h, o)
 			}
 		}
 	}
-	if len(newOps) != len(fn.ops) {
+	if (len(newOps) != len(fn.ops)) {
 		log.Print("schedule didn't schedule all ops")
 		log.Print("before:")
 		fn.write(os.Stderr)
@@ -439,60 +502,60 @@ func (fn *Func) schedule() {
 		fn.write(os.Stderr)
 		log.Fatal("bad schedule")
 	}
-
 	fn.ops = newOps
 }
 
-func (fn *Func) emit(f *File, locs map[*op]loc) {
-	w := f.w
-
+func (fn: *Func) emit(f: *File, locs: map[*Op]loc) {
+	var w = f.w
 	// Emit constants first
-	for _, o := range fn.ops {
-		if o.op == "const" {
-			name := locs[o].(locMem).name
+	var o: *Op
+	for (_, o = range fn.ops) {
+		if (o.op == "const") {
+			var name = locs[o].(LocMem).name
 			f.emitConst(name, o.c)
 		}
 	}
-
 	fmt.Fprintf(w, "TEXT %s(SB), NOSPLIT, $0-0\n", fn.name)
-
 	// Emit body
-	for _, o := range fn.ops {
-		switch o.op {
-		case "const", "arg", "return", "deref", "imm":
+	for (_, o = range fn.ops) {
+		switch (o.op) {
+		case "const", "arg", "return", "deref", "imm": {
 			// Does not produce code
 			continue
 		}
-		switch o.op {
-		case "addConst":
+		}
+		switch (o.op) {
+		case "addConst": {
 			fatalf("addConst not lowered")
 		}
-
-		opName := o.op
+		}
+		var opName = o.op
 		// A ".mask" suffix is used to distinguish AVX-512 ops that use the same
 		// mnemonic for regular and masked mode.
 		opName = strings.TrimSuffix(opName, ".mask")
-
 		fmt.Fprintf(w, "\t%s", opName)
-		if o.op == "VGF2P8AFFINEQB" {
+		if (o.op == "VGF2P8AFFINEQB") {
 			// Hidden immediate, but always 0
 			//
 			// TODO: Replace this with an imm input.
 			fmt.Fprintf(w, " $0,")
 		}
-		for i, arg := range o.args {
-			if i == 0 {
+		var i: int
+		var arg: *Op
+		for (i, arg = range o.args) {
+			if (i == 0) {
 				fmt.Fprintf(w, " ")
 			} else {
 				fmt.Fprintf(w, ", ")
 			}
-			if arg.op == "imm" {
+			if (arg.op == "imm") {
 				fmt.Fprintf(w, "$0x%x", arg.c)
 			} else {
 				fmt.Fprint(w, locs[arg].LocString())
 			}
 		}
-		if _, ok := opRMW[o.op]; ok {
+		var _, ok = opRMW[o.op]
+		if (ok) {
 			// Read-modify-write instructions, so the output is already in the
 			// arguments above.
 		} else {
@@ -504,13 +567,18 @@ func (fn *Func) emit(f *File, locs map[*op]loc) {
 	fmt.Fprintf(w, "\n")
 }
 
-func (f *File) emitConst(name string, data any) {
-	switch data := data.(type) {
-	case []*Func:
-		fmt.Fprintf(f.w, "GLOBL %s(SB), RODATA, $%#x\n", name, len(data)*8)
-		for i, fn := range data {
+func (f: *File) emitConst(name: string, data: any) {
+	// Migration note: the type switch is a hoisted type assertion;
+	// the Gecko compiler rejects a var declaration in a switch
+	// initializer.
+	var funcs, isFuncs = data.([]*Func)
+	if (isFuncs) {
+		fmt.Fprintf(f.w, "GLOBL %s(SB), RODATA, $%#x\n", name, len(funcs)*8)
+		var i: int
+		var fn: *Func
+		for (i, fn = range funcs) {
 			fmt.Fprintf(f.w, "DATA  %s+%#02x(SB)/8, ", name, 8*i)
-			if fn == nil {
+			if (fn == null) {
 				fmt.Fprintf(f.w, "$0\n")
 			} else {
 				fmt.Fprintf(f.w, "$%s(SB)\n", fn.name)
@@ -519,19 +587,21 @@ func (f *File) emitConst(name string, data any) {
 		fmt.Fprintf(f.w, "\n")
 		return
 	}
-
 	// Assume it's a numeric slice or array
-	rv := reflect.ValueOf(data)
-	sz := int(rv.Type().Elem().Size())
+	var rv = reflect.ValueOf(data)
+	var sz = int(rv.Type().Elem().Size())
 	fmt.Fprintf(f.w, "GLOBL %s(SB), RODATA, $%#x\n", name, rv.Len()*sz)
-	for wi := 0; wi < sz*rv.Len()/8; wi++ { // Iterate over words
-		var word uint64
-		for j := 0; j < 8/sz; j++ { // Iterate over elements in this word
-			d := rv.Index(wi*8/sz + j).Uint()
+	var wi: int
+	for (wi = 0; wi < sz*rv.Len()/8; wi++) {
+		// Iterate over words
+		var word: uint64
+		var j: int
+		for (j = 0; j < 8/sz; j++) {
+			// Iterate over elements in this word
+			var d = rv.Index(wi*8/sz + j).Uint()
 			word |= d << (j * sz * 8)
 		}
 		fmt.Fprintf(f.w, "DATA  %s+%#02x(SB)/8, $%#016x\n", name, 8*wi, word)
 	}
-
 	fmt.Fprintf(f.w, "\n")
 }

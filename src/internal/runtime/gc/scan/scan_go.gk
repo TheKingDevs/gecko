@@ -4,53 +4,50 @@
 
 package scan
 
-import (
-	"internal/gkarch"
-	"internal/runtime/gc"
-	"internal/runtime/sys"
-	"unsafe"
-)
+import goarch from "internal/goarch"
+import gc from "internal/runtime/gc"
+import sys from "internal/runtime/sys"
+import unsafe from "unsafe"
 
 // ScanSpanPackedGo is an optimized pure Gecko implementation of ScanSpanPacked.
-func ScanSpanPackedGo(mem unsafe.Pointer, bufp *uintptr, objMarks *gc.ObjMask, sizeClass uintptr, ptrMask *gc.PtrMask) (count int32) {
-	buf := newUnsafeBuf(bufp)
-	objBytes := uintptr(gc.SizeClassToSize[sizeClass])
+
+func ScanSpanPackedGo(mem: unsafe.Pointer, bufp: *uintptr, objMarks: *gc.ObjMask, sizeClass: uintptr, ptrMask: *gc.PtrMask): (count: int32) {
+	var buf = newUnsafeBuf(bufp)
+	var objBytes = uintptr(gc.SizeClassToSize[sizeClass])
 	// TODO(austin): Trim objMarks to the number of objects in this size class?
-	for markI, markWord := range objMarks {
-		for range sys.OnesCount64(uint64(markWord)) {
-			bitI := sys.TrailingZeros64(uint64(markWord))
+	var markI: int
+	var markWord: uintptr
+	for (markI, markWord = range objMarks) {
+		var nBits = sys.OnesCount64(uint64(markWord))
+		var bit: int
+		for (bit = 0; bit < nBits; bit++) {
+			var bitI = sys.TrailingZeros64(uint64(markWord))
 			markWord &^= 1 << bitI
-
-			objIndex := markI*gkarch.PtrBits + bitI
-
+			var objIndex = markI*goarch.PtrBits + bitI
 			// objStartInSpan is the index of the word from mem where the
 			// object stats. objEndInSpan points to the next object, i.e.
 			// it's an exclusive upper bound.
-			objStartInSpan := objBytes * uintptr(objIndex) / gkarch.PtrSize
-			objEndInSpan := objStartInSpan + objBytes/gkarch.PtrSize
-
+			var objStartInSpan = objBytes * uintptr(objIndex) / goarch.PtrSize
+			var objEndInSpan = objStartInSpan + objBytes/goarch.PtrSize
 			// TODO: Another way to do this would be to extract the pointer mask
 			// for this object (it's at most 64 bits) and do a bit iteration
 			// over that.
-
-			for wordI := objStartInSpan; wordI < objEndInSpan; wordI++ {
-				val := *(*uintptr)(unsafe.Add(mem, wordI*gkarch.PtrSize))
+			var wordI: uintptr
+			for (wordI = objStartInSpan; wordI < objEndInSpan; wordI++) {
+				var val = *(*uintptr)(unsafe.Add(mem, wordI*goarch.PtrSize))
 				// Check if we should enqueue this word.
 				//
 				// We load the word before the check because, even though this
 				// can lead to loading much more than necessary, it's faster.
-				// Most likely this is because it warms up the hardware
-				// prefetcher much better, and gives us more time before we need
-				// the value.
 				//
 				// We discard values that can't possibly be useful pointers
 				// here, too, because this filters out a lot of words and does
 				// so with as little processing as possible.
 				//
 				// TODO: This is close to, but not entirely branchless.
-				isPtr := bool2int(ptrMask[wordI/gkarch.PtrBits]&(1<<(wordI%gkarch.PtrBits)) != 0)
-				isNonNil := bool2int(val >= 4096)
-				pred := isPtr&isNonNil != 0
+				var isPtr = bool2int(ptrMask[wordI/goarch.PtrBits]&(1<<(wordI%goarch.PtrBits)) != 0)
+				var isNonNil = bool2int(val >= 4096)
+				var pred = isPtr&isNonNil != 0
 				buf.addIf(val, pred)
 			}
 		}
@@ -62,14 +59,20 @@ func ScanSpanPackedGo(mem unsafe.Pointer, bufp *uintptr, objMarks *gc.ObjMask, s
 	return int32(buf.n)
 }
 
+export ScanSpanPackedGo
+
 // unsafeBuf allows for appending to a buffer without bounds-checks or branches.
-type unsafeBuf[T any] struct {
-	base *T
-	n    int
+//
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported unsafeBuf type, as before the migration.
+
+interface UnsafeBuf[T: any] {
+	base: *T
+	n: int
 }
 
-func newUnsafeBuf[T any](base *T) unsafeBuf[T] {
-	return unsafeBuf[T]{base, 0}
+func newUnsafeBuf[T: any](base: *T): UnsafeBuf[T] {
+	return UnsafeBuf[T]{base, 0}
 }
 
 // addIf appends a value to the buffer if the predicate is true.
@@ -77,8 +80,9 @@ func newUnsafeBuf[T any](base *T) unsafeBuf[T] {
 // addIf speculatively writes to the next index of the buffer, so the caller
 // must be certain that such a write will still be in-bounds with respect
 // to the buffer's true capacity.
-func (b *unsafeBuf[T]) addIf(val T, pred bool) {
-	*(*T)(unsafe.Add(unsafe.Pointer(b.base), b.n*int(unsafe.Sizeof(val)))) = val
+
+func (b: *UnsafeBuf[T]) addIf(val: T, pred: boolean) {
+	(*(*T)(unsafe.Add(unsafe.Pointer(b.base), b.n*int(unsafe.Sizeof(val))))) = val
 	b.n += bool2int(pred)
 }
 
@@ -87,17 +91,18 @@ func (b *unsafeBuf[T]) addIf(val T, pred bool) {
 // catch any misuse as fast as possible. Separating the bounds check from
 // the append is more efficient, but one check to cover several appends is
 // still efficient and much more memory safe.
-func (b unsafeBuf[T]) check(cap int) {
+
+func (b: UnsafeBuf[T]) check(cap: int) {
 	// We fail even if b.n == cap because addIf speculatively writes one past b.n.
-	if b.n >= cap {
+	if (b.n >= cap) {
 		panic("unsafeBuf overflow")
 	}
 }
 
-func bool2int(x bool) int {
+func bool2int(x: boolean): int {
 	// This particular pattern gets optimized by the compiler.
-	var b int
-	if x {
+	var b: int
+	if (x) {
 		b = 1
 	}
 	return b
