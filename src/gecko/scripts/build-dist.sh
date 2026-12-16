@@ -87,6 +87,7 @@ while IFS= read -r pkg; do
 		internal/gover) src_pkg="internal/gkver" ;;
 		internal/goexperiment) src_pkg="internal/gkexperiment" ;;
 	esac
+	mkdir -p "$goroot/src/$pkg"
 	rm -f "$goroot/src/$pkg"/*.go
 	for src_file in "$root/src/$src_pkg"/*.gk; do
 		case "$src_file" in *_test.gk) continue ;; esac
