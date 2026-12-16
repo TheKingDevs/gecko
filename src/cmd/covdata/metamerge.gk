@@ -8,26 +8,24 @@ package main
 // meta-data information.  It helps implement the "merge", "subtract",
 // and "intersect" subcommands.
 
-import (
-	"fmt"
-	"hash/fnv"
-	"internal/coverage"
-	"internal/coverage/calloc"
-	"internal/coverage/cmerge"
-	"internal/coverage/decodecounter"
-	"internal/coverage/decodemeta"
-	"internal/coverage/encodecounter"
-	"internal/coverage/encodemeta"
-	"internal/coverage/slicewriter"
-	"io"
-	"os"
-	"path/filepath"
-	"sort"
-	"time"
-	"unsafe"
-)
+import fmt from "fmt"
+import fnv from "hash/fnv"
+import coverage from "internal/coverage"
+import calloc from "internal/coverage/calloc"
+import cmerge from "internal/coverage/cmerge"
+import decodecounter from "internal/coverage/decodecounter"
+import decodemeta from "internal/coverage/decodemeta"
+import encodecounter from "internal/coverage/encodecounter"
+import encodemeta from "internal/coverage/encodemeta"
+import slicewriter from "internal/coverage/slicewriter"
+import io from "io"
+import os from "os"
+import filepath from "path/filepath"
+import sort from "sort"
+import time from "time"
+import unsafe from "unsafe"
 
-// metaMerge provides state and methods to help manage the process
+// MetaMerge provides state and methods to help manage the process
 // of selecting or merging meta data files. There are three cases
 // of interest here: the "-pcombine" flag provided by merge, the
 // "-pkg" option provided by all merge/subtract/intersect, and
@@ -46,63 +44,127 @@ import (
 // In the third case (vanilla merge with no combining or package
 // selection) we can carry over meta-data files without touching them
 // at all (only counter data files will be merged).
-type metaMerge struct {
-	calloc.BatchCounterAlloc
-	cmerge.Merger
+// Migration note: shape names are PascalCase; they lower to the
+// unexported metaMerge, pkstate, podstate, pkfunc and
+// pcombinestate types, as before the migration. MetaMerge embedded
+// calloc.BatchCounterAlloc and cmerge.Merger; embedding has no
+// native spelling in a shape, so the embedded values are explicit
+// BatchCounterAlloc and Merger fields in the same positions and
+// their promoted methods are forwarded below. Pkstate embedded
+// *Pcombinestate; it is an explicit Pcombinestate field in the
+// same position and promoted field accesses are spelled through
+// it, so there is no duplicated field to keep in sync.
+
+interface MetaMerge {
+	BatchCounterAlloc: calloc.BatchCounterAlloc
+	Merger: cmerge.Merger
 	// maps package import path to package state
-	pkm map[string]*pkstate
+	pkm: map[string]*Pkstate
 	// list of packages
-	pkgs []*pkstate
+	pkgs: []*Pkstate
 	// current package state
-	p *pkstate
+	p: *Pkstate
 	// current pod state
-	pod *podstate
-	// counter data file osargs/gkos/gkarch state
-	astate *argstate
+	pod: *Podstate
+	// counter data file osargs/goos/goarch state
+	astate: *Argstate
 }
 
-// pkstate
-type pkstate struct {
+// Pkstate
+
+interface Pkstate {
 	// index of package within meta-data file.
-	pkgIdx uint32
+	pkgIdx: uint32
 	// this maps function index within the package to counter data payload
-	ctab map[uint32]decodecounter.FuncPayload
+	ctab: map[uint32]decodecounter.FuncPayload
 	// pointer to meta-data blob for package
-	mdblob []byte
+	mdblob: []byte
 	// filled in only for -pcombine merges
-	*pcombinestate
+	Pcombinestate: *Pcombinestate
 }
 
-type podstate struct {
-	pmm      map[pkfunc]decodecounter.FuncPayload
-	mdf      string
-	mfr      *decodemeta.CoverageMetaFileReader
-	fileHash [16]byte
+interface Podstate {
+	pmm: map[Pkfunc]decodecounter.FuncPayload
+	mdf: string
+	mfr: *decodemeta.CoverageMetaFileReader
+	fileHash: [16]byte
 }
 
-type pkfunc struct {
-	pk, fcn uint32
+interface Pkfunc {
+	pk: uint32
+	fcn: uint32
 }
 
-// pcombinestate
-type pcombinestate struct {
+// Pcombinestate
+
+interface Pcombinestate {
 	// Meta-data builder for the package.
-	cmdb *encodemeta.CoverageMetaDataBuilder
+	cmdb: *encodemeta.CoverageMetaDataBuilder
 	// Maps function meta-data hash to new function index in the
 	// new version of the package we're building.
-	ftab map[[16]byte]uint32
+	ftab: map[[16]byte]uint32
 }
 
-func newMetaMerge() *metaMerge {
-	return &metaMerge{
-		pkm:    make(map[string]*pkstate),
-		astate: &argstate{},
+// Forwarded calloc.BatchCounterAlloc and cmerge.Merger methods
+// (formerly promoted by embedding).
+
+func (mm: *MetaMerge) AllocateCounters(n: int): []uint32 {
+	return mm.BatchCounterAlloc.AllocateCounters(n)
+}
+
+export AllocateCounters
+
+func (mm: *MetaMerge) SetModeMergePolicy(policy: cmerge.ModeMergePolicy) {
+	mm.Merger.SetModeMergePolicy(policy)
+}
+
+export SetModeMergePolicy
+
+func (mm: *MetaMerge) MergeCounters(dst: []uint32, src: []uint32): (err: error, overflow: boolean) {
+	return mm.Merger.MergeCounters(dst, src)
+}
+
+export MergeCounters
+
+func (mm: *MetaMerge) SaturatingAdd(dst: uint32, src: uint32): uint32 {
+	return mm.Merger.SaturatingAdd(dst, src)
+}
+
+export SaturatingAdd
+
+func (mm: *MetaMerge) SetModeAndGranularity(mdf: string, cmode: coverage.CounterMode, cgran: coverage.CounterGranularity): error {
+	return mm.Merger.SetModeAndGranularity(mdf, cmode, cgran)
+}
+
+export SetModeAndGranularity
+
+func (mm: *MetaMerge) ResetModeAndGranularity() {
+	mm.Merger.ResetModeAndGranularity()
+}
+
+export ResetModeAndGranularity
+
+func (mm: *MetaMerge) Mode(): coverage.CounterMode {
+	return mm.Merger.Mode()
+}
+
+export Mode
+
+func (mm: *MetaMerge) Granularity(): coverage.CounterGranularity {
+	return mm.Merger.Granularity()
+}
+
+export Granularity
+
+func newMetaMerge(): *MetaMerge {
+	return &MetaMerge{
+		pkm:    make(map[string]*Pkstate),
+		astate: &Argstate{},
 	}
 }
 
-func (mm *metaMerge) visitMetaDataFile(mdf string, mfr *decodemeta.CoverageMetaFileReader) {
+func (mm: *MetaMerge) visitMetaDataFile(mdf: string, mfr: *decodemeta.CoverageMetaFileReader) {
 	dbgtrace(2, "visitMetaDataFile(mdf=%s)", mdf)
-
 	// Record meta-data file name.
 	mm.pod.mdf = mdf
 	// Keep a pointer to the file-level reader.
@@ -110,49 +172,49 @@ func (mm *metaMerge) visitMetaDataFile(mdf string, mfr *decodemeta.CoverageMetaF
 	// Record file hash.
 	mm.pod.fileHash = mfr.FileHash()
 	// Counter mode and granularity -- detect and record clashes here.
-	newgran := mfr.CounterGranularity()
-	newmode := mfr.CounterMode()
-	if err := mm.SetModeAndGranularity(mdf, newmode, newgran); err != nil {
+	var newgran = mfr.CounterGranularity()
+	var newmode = mfr.CounterMode()
+	var err = mm.SetModeAndGranularity(mdf, newmode, newgran)
+	if (err != null) {
 		fatal("%v", err)
 	}
 }
 
-func (mm *metaMerge) beginCounterDataFile(cdr *decodecounter.CounterDataReader) {
-	state := argvalues{
+func (mm: *MetaMerge) beginCounterDataFile(cdr: *decodecounter.CounterDataReader) {
+	var state = Argvalues{
 		osargs: cdr.OsArgs(),
-		gkos:   cdr.GKOS(),
-		gkarch: cdr.GKARCH(),
+		goos: cdr.Goos(),
+		goarch: cdr.Goarch(),
 	}
 	mm.astate.Merge(state)
 }
 
-func copyMetaDataFile(inpath, outpath string) {
-	inf, err := os.Open(inpath)
-	if err != nil {
+func copyMetaDataFile(inpath: string, outpath: string) {
+	var inf, err = os.Open(inpath)
+	if (err != null) {
 		fatal("opening input meta-data file %s: %v", inpath, err)
 	}
 	defer inf.Close()
-
-	fi, err := inf.Stat()
-	if err != nil {
+	var fi: os.FileInfo
+	fi, err = inf.Stat()
+	if (err != null) {
 		fatal("accessing input meta-data file %s: %v", inpath, err)
 	}
-
-	outf, err := os.OpenFile(outpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fi.Mode())
-	if err != nil {
+	var outf: *os.File
+	outf, err = os.OpenFile(outpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fi.Mode())
+	if (err != null) {
 		fatal("opening output meta-data file %s: %v", outpath, err)
 	}
-
 	_, err = io.Copy(outf, inf)
 	outf.Close()
-	if err != nil {
+	if (err != null) {
 		fatal("writing output meta-data file %s: %v", outpath, err)
 	}
 }
 
-func (mm *metaMerge) beginPod() {
-	mm.pod = &podstate{
-		pmm: make(map[pkfunc]decodecounter.FuncPayload),
+func (mm: *MetaMerge) beginPod() {
+	mm.pod = &Podstate{
+		pmm: make(map[Pkfunc]decodecounter.FuncPayload),
 	}
 }
 
@@ -171,34 +233,31 @@ func (mm *metaMerge) beginPod() {
 //
 // Case 3: if "-pcombine" is in effect, we don't write anything at
 // this point (all writes will happen at the end of the run).
-func (mm *metaMerge) endPod(pcombine bool) {
-	if pcombine {
+
+func (mm: *MetaMerge) endPod(pcombine: boolean) {
+	if (pcombine) {
 		// Just clear out the pod data, we'll do all the
 		// heavy lifting at the end.
-		mm.pod = nil
+		mm.pod = null
 		return
 	}
-
-	finalHash := mm.pod.fileHash
-	if matchpkg != nil {
+	var finalHash = mm.pod.fileHash
+	if (matchpkg != null) {
 		// Emit modified meta-data file for this pod.
 		finalHash = mm.emitMeta(*outdirflag, pcombine)
 	} else {
 		// Copy meta-data file for this pod to the output directory.
-		inpath := mm.pod.mdf
-		mdfbase := filepath.Base(mm.pod.mdf)
-		outpath := filepath.Join(*outdirflag, mdfbase)
+		var inpath = mm.pod.mdf
+		var mdfbase = filepath.Base(mm.pod.mdf)
+		var outpath = filepath.Join(*outdirflag, mdfbase)
 		copyMetaDataFile(inpath, outpath)
 	}
-
 	// Emit accumulated counter data for this pod.
 	mm.emitCounters(*outdirflag, finalHash)
-
 	// Reset package state.
-	mm.pkm = make(map[string]*pkstate)
-	mm.pkgs = nil
-	mm.pod = nil
-
+	mm.pkm = make(map[string]*Pkstate)
+	mm.pkgs = null
+	mm.pod = null
 	// Reset counter mode and granularity
 	mm.ResetModeAndGranularity()
 }
@@ -206,134 +265,145 @@ func (mm *metaMerge) endPod(pcombine bool) {
 // emitMeta encodes and writes out a new coverage meta-data file as
 // part of a merge operation, specifically a merge with the
 // "-pcombine" flag.
-func (mm *metaMerge) emitMeta(outdir string, pcombine bool) [16]byte {
-	fh := fnv.New128a()
-	fhSum := fnv.New128a()
-	blobs := [][]byte{}
-	tlen := uint64(unsafe.Sizeof(coverage.MetaFileHeader{}))
-	for _, p := range mm.pkgs {
-		var blob []byte
-		if pcombine {
-			mdw := &slicewriter.WriteSeeker{}
-			p.cmdb.Emit(mdw)
+
+func (mm: *MetaMerge) emitMeta(outdir: string, pcombine: boolean): [16]byte {
+	var fh = fnv.New128a()
+	var fhSum = fnv.New128a()
+	var blobs = [][]byte{}
+	var tlen = uint64(unsafe.Sizeof(coverage.MetaFileHeader{}))
+	var p: *Pkstate
+	for (_, p = range mm.pkgs) {
+		var blob: []byte
+		if (pcombine) {
+			var mdw = &slicewriter.WriteSeeker{}
+			p.Pcombinestate.cmdb.Emit(mdw)
 			blob = mdw.BytesWritten()
 		} else {
 			blob = p.mdblob
 		}
 		fhSum.Reset()
 		fhSum.Write(blob)
-		ph := fhSum.Sum(nil)
+		var ph = fhSum.Sum(null)
 		blobs = append(blobs, blob)
-		if _, err := fh.Write(ph[:]); err != nil {
-			panic(fmt.Sprintf("internal error: md5 sum failed: %v", err))
+		var err: error
+		_, err = fh.Write(ph[:])
+		if (err != null) {
+			panic(fmt.Sprintf("internal error: hash failed: %v", err))
 		}
 		tlen += uint64(len(blob))
 	}
-	var finalHash [16]byte
-	fhh := fh.Sum(nil)
+	var finalHash: [16]byte
+	var fhh = fh.Sum(null)
 	copy(finalHash[:], fhh)
-
 	// Open meta-file for writing.
-	fn := fmt.Sprintf("%s.%x", coverage.MetaFilePref, finalHash)
-	fpath := filepath.Join(outdir, fn)
-	mf, err := os.OpenFile(fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0666)
-	if err != nil {
+	var fn = fmt.Sprintf("%s.%x", coverage.MetaFilePref, finalHash)
+	var fpath = filepath.Join(outdir, fn)
+	var mf, err = os.OpenFile(fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0666)
+	if (err != null) {
 		fatal("unable to open output meta-data file %s: %v", fpath, err)
 	}
-
 	defer func() {
-		if err := mf.Close(); err != nil {
+		var err = mf.Close()
+		if (err != null ) {
 			fatal("error closing output meta-data file %s: %v", fpath, err)
 		}
 	}()
-
 	// Encode and write.
-	mfw := encodemeta.NewCoverageMetaFileWriter(fpath, mf)
+	var mfw = encodemeta.NewCoverageMetaFileWriter(fpath, mf)
 	err = mfw.Write(finalHash, blobs, mm.Mode(), mm.Granularity())
-	if err != nil {
+	if (err != null) {
 		fatal("error writing %s: %v\n", fpath, err)
 	}
 	return finalHash
 }
 
-func (mm *metaMerge) emitCounters(outdir string, metaHash [16]byte) {
+func (mm: *MetaMerge) emitCounters(outdir: string, metaHash: [16]byte) {
 	// Open output file. The file naming scheme is intended to mimic
 	// that used when running a coverage-instrumented binary, for
 	// consistency (however the process ID is not meaningful here, so
 	// use a value of zero).
-	var dummyPID int
-	fn := fmt.Sprintf(coverage.CounterFileTempl, coverage.CounterFilePref, metaHash, dummyPID, time.Now().UnixNano())
-	fpath := filepath.Join(outdir, fn)
-	cf, err := os.OpenFile(fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0666)
-	if err != nil {
+	var dummyPID: int
+	var fn = fmt.Sprintf(coverage.CounterFileTempl, coverage.CounterFilePref, metaHash, dummyPID, time.Now().UnixNano())
+	var fpath = filepath.Join(outdir, fn)
+	var cf, err = os.OpenFile(fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0666)
+	if (err != null) {
 		fatal("opening counter data file %s: %v", fpath, err)
 	}
 	defer func() {
-		if err := cf.Close(); err != nil {
+		var err = cf.Close()
+		if (err != null ) {
 			fatal("error closing output meta-data file %s: %v", fpath, err)
 		}
 	}()
-
-	args := mm.astate.ArgsSummary()
-	cfw := encodecounter.NewCoverageDataWriter(cf, coverage.CtrULeb128)
-	if err := cfw.Write(metaHash, args, mm); err != nil {
+	var args = mm.astate.ArgsSummary()
+	var cfw = encodecounter.NewCoverageDataWriter(cf, coverage.CtrULeb128)
+	err = cfw.Write(metaHash, args, mm)
+	if (err != null) {
 		fatal("counter file write failed: %v", err)
 	}
-	mm.astate = &argstate{}
+	mm.astate = &Argstate{}
 }
 
 // VisitFuncs is used while writing the counter data files; it
 // implements the 'VisitFuncs' method required by the interface
 // internal/coverage/encodecounter/CounterVisitor.
-func (mm *metaMerge) VisitFuncs(f encodecounter.CounterVisitorFn) error {
-	if *verbflag >= 4 {
+
+func (mm: *MetaMerge) VisitFuncs(f: encodecounter.CounterVisitorFn): error {
+	if (*verbflag >= 4) {
 		fmt.Printf("counterVisitor invoked\n")
 	}
 	// For each package, for each function, construct counter
 	// array and then call "f" on it.
-	for pidx, p := range mm.pkgs {
-		fids := make([]int, 0, len(p.ctab))
-		for fid := range p.ctab {
+	var pidx: int
+	var p: *Pkstate
+	for (pidx, p = range mm.pkgs) {
+		var fids = make([]int, 0, len(p.ctab))
+		var fid: uint32
+		for (fid = range p.ctab) {
 			fids = append(fids, int(fid))
 		}
 		sort.Ints(fids)
-		if *verbflag >= 4 {
+		if (*verbflag >= 4) {
 			fmt.Printf("fids for pk=%d: %+v\n", pidx, fids)
 		}
-		for _, fid := range fids {
-			fp := p.ctab[uint32(fid)]
-			if *verbflag >= 4 {
-				fmt.Printf("counter write for pk=%d fid=%d len(ctrs)=%d\n", pidx, fid, len(fp.Counters))
+		var fidInt: int
+		for (_, fidInt = range fids) {
+			var fp = p.ctab[uint32(fidInt)]
+			if (*verbflag >= 4) {
+				fmt.Printf("counter write for pk=%d fid=%d len(ctrs)=%d\n", pidx, fidInt, len(fp.Counters))
 			}
-			if err := f(uint32(pidx), uint32(fid), fp.Counters); err != nil {
+			var err = f(uint32(pidx), uint32(fidInt), fp.Counters)
+			if (err != null) {
 				return err
 			}
 		}
 	}
-	return nil
+	return null
 }
 
-func (mm *metaMerge) visitPackage(pd *decodemeta.CoverageMetaDataDecoder, pkgIdx uint32, pcombine bool) {
-	p, ok := mm.pkm[pd.PackagePath()]
-	if !ok {
-		p = &pkstate{
+export VisitFuncs
+
+func (mm: *MetaMerge) visitPackage(pd: *decodemeta.CoverageMetaDataDecoder, pkgIdx: uint32, pcombine: boolean) {
+	var p, ok = mm.pkm[pd.PackagePath()]
+	if (!ok) {
+		p = &Pkstate{
 			pkgIdx: uint32(len(mm.pkgs)),
 		}
 		mm.pkgs = append(mm.pkgs, p)
 		mm.pkm[pd.PackagePath()] = p
-		if pcombine {
-			p.pcombinestate = new(pcombinestate)
-			cmdb, err := encodemeta.NewCoverageMetaDataBuilder(pd.PackagePath(), pd.PackageName(), pd.ModulePath())
-			if err != nil {
+		if (pcombine) {
+			p.Pcombinestate = new(Pcombinestate)
+			var cmdb, err = encodemeta.NewCoverageMetaDataBuilder(pd.PackagePath(), pd.PackageName(), pd.ModulePath())
+			if (err != null) {
 				fatal("fatal error creating meta-data builder: %v", err)
 			}
 			dbgtrace(2, "install new pkm entry for package %s pk=%d", pd.PackagePath(), pkgIdx)
-			p.cmdb = cmdb
-			p.ftab = make(map[[16]byte]uint32)
+			p.Pcombinestate.cmdb = cmdb
+			p.Pcombinestate.ftab = make(map[[16]byte]uint32)
 		} else {
-			var err error
-			p.mdblob, err = mm.pod.mfr.GetPackagePayload(pkgIdx, nil)
-			if err != nil {
+			var err: error
+			p.mdblob, err = mm.pod.mfr.GetPackagePayload(pkgIdx, null)
+			if (err != null) {
 				fatal("error extracting package %d payload from %s: %v",
 					pkgIdx, mm.pod.mdf, err)
 			}
@@ -343,87 +413,84 @@ func (mm *metaMerge) visitPackage(pd *decodemeta.CoverageMetaDataDecoder, pkgIdx
 	mm.p = p
 }
 
-func (mm *metaMerge) visitFuncCounterData(data decodecounter.FuncPayload) {
-	key := pkfunc{pk: data.PkgIdx, fcn: data.FuncIdx}
-	val := mm.pod.pmm[key]
+func (mm: *MetaMerge) visitFuncCounterData(data: decodecounter.FuncPayload) {
+	var key = Pkfunc{pk: data.PkgIdx, fcn: data.FuncIdx}
+	var val = mm.pod.pmm[key]
 	// FIXME: in theory either A) len(val.Counters) is zero, or B)
 	// the two lengths are equal. Assert if not? Of course, we could
 	// see odd stuff if there is source file skew.
-	if *verbflag > 4 {
+	if (*verbflag > 4) {
 		fmt.Printf("visit pk=%d fid=%d len(counters)=%d\n", data.PkgIdx, data.FuncIdx, len(data.Counters))
 	}
-	if len(val.Counters) < len(data.Counters) {
-		t := val.Counters
+	if (len(val.Counters) < len(data.Counters)) {
+		var t = val.Counters
 		val.Counters = mm.AllocateCounters(len(data.Counters))
 		copy(val.Counters, t)
 	}
-	err, overflow := mm.MergeCounters(val.Counters, data.Counters)
-	if err != nil {
+	var err, overflow = mm.MergeCounters(val.Counters, data.Counters)
+	if (err != null) {
 		fatal("%v", err)
 	}
-	if overflow {
+	if (overflow) {
 		warn("uint32 overflow during counter merge")
 	}
 	mm.pod.pmm[key] = val
 }
 
-func (mm *metaMerge) visitFunc(pkgIdx uint32, fnIdx uint32, fd *coverage.FuncDesc, verb string, pcombine bool) {
-	if *verbflag >= 3 {
+func (mm: *MetaMerge) visitFunc(pkgIdx: uint32, fnIdx: uint32, fd: *coverage.FuncDesc, verb: string, pcombine: boolean) {
+	if (*verbflag >= 3) {
 		fmt.Printf("visit pk=%d fid=%d func %s\n", pkgIdx, fnIdx, fd.Funcname)
 	}
-
-	var counters []uint32
-	key := pkfunc{pk: pkgIdx, fcn: fnIdx}
-	v, haveCounters := mm.pod.pmm[key]
-	if haveCounters {
+	var counters: []uint32
+	var key = Pkfunc{pk: pkgIdx, fcn: fnIdx}
+	var v, haveCounters = mm.pod.pmm[key]
+	if (haveCounters) {
 		counters = v.Counters
 	}
-
-	if pcombine {
+	if (pcombine) {
 		// If the merge is running in "combine programs" mode, then hash
 		// the function and look it up in the package ftab to see if we've
 		// encountered it before. If we haven't, then register it with the
 		// meta-data builder.
-		fnhash := encodemeta.HashFuncDesc(fd)
-		gfidx, ok := mm.p.ftab[fnhash]
-		if !ok {
+		var fnhash = encodemeta.HashFuncDesc(fd)
+		var gfidx, ok = mm.p.Pcombinestate.ftab[fnhash]
+		if (!ok) {
 			// We haven't seen this function before, need to add it to
 			// the meta data.
-			gfidx = uint32(mm.p.cmdb.AddFunc(*fd))
-			mm.p.ftab[fnhash] = gfidx
-			if *verbflag >= 3 {
+			gfidx = uint32(mm.p.Pcombinestate.cmdb.AddFunc(*fd))
+			mm.p.Pcombinestate.ftab[fnhash] = gfidx
+			if (*verbflag >= 3) {
 				fmt.Printf("new meta entry for fn %s fid=%d\n", fd.Funcname, gfidx)
 			}
 		}
 		fnIdx = gfidx
 	}
-	if !haveCounters {
+	if (!haveCounters) {
 		return
 	}
-
 	// Install counters in package ctab.
-	gfp, ok := mm.p.ctab[fnIdx]
-	if ok {
-		if verb == "subtract" || verb == "intersect" {
+	var gfp, ok = mm.p.ctab[fnIdx]
+	if (ok) {
+		if (verb == "subtract" || verb == "intersect") {
 			panic("should never see this for intersect/subtract")
 		}
-		if *verbflag >= 3 {
+		if (*verbflag >= 3) {
 			fmt.Printf("counter merge for %s fidx=%d\n", fd.Funcname, fnIdx)
 		}
 		// Merge.
-		err, overflow := mm.MergeCounters(gfp.Counters, counters)
-		if err != nil {
+		var err, overflow = mm.MergeCounters(gfp.Counters, counters)
+		if (err != null) {
 			fatal("%v", err)
 		}
-		if overflow {
+		if (overflow) {
 			warn("uint32 overflow during counter merge")
 		}
 		mm.p.ctab[fnIdx] = gfp
 	} else {
-		if *verbflag >= 3 {
+		if (*verbflag >= 3) {
 			fmt.Printf("null merge for %s fidx %d\n", fd.Funcname, fnIdx)
 		}
-		gfp := v
+		var gfp = v
 		gfp.PkgIdx = mm.p.pkgIdx
 		gfp.FuncIdx = fnIdx
 		mm.p.ctab[fnIdx] = gfp

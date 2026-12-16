@@ -4,59 +4,51 @@
 
 package main
 
-import (
-	"bytes"
-	"context"
-	"flag"
-	"fmt"
-	"gecko/ast"
-	"gecko/parser"
-	"gecko/printer"
-	"gecko/scanner"
-	"gecko/token"
-	"internal/diff"
-	"io"
-	"io/fs"
-	"math/rand"
-	"os"
-	"path/filepath"
-	"runtime"
-	"runtime/pprof"
-	"strconv"
-	"strings"
+import bytes from "bytes"
+import counter from "cmd/internal/telemetry/counter"
+import context from "context"
+import flag from "flag"
+import fmt from "fmt"
+import ast from "go/ast"
+import parser from "go/parser"
+import printer from "go/printer"
+import scanner from "go/scanner"
+import token from "go/token"
+import semaphore from "golang.org/x/sync/semaphore"
+import diff from "internal/diff"
+import io from "io"
+import fs from "io/fs"
+import rand from "math/rand"
+import os from "os"
+import filepath from "path/filepath"
+import runtime from "runtime"
+import pprof from "runtime/pprof"
+import strconv from "strconv"
+import strings from "strings"
 
-	"cmd/internal/telemetry/counter"
+// main operation modes
+var list = flag.Bool("l", false, "list files whose formatting differs from gkfmt's")
+var write = flag.Bool("w", false, "write result to (source) file instead of stdout")
+var rewriteRule = flag.String("r", "", "rewrite rule (e.g., 'a[b:len(a)] -> a[b:]')")
+var simplifyAST = flag.Bool("s", false, "simplify code")
+var doDiff = flag.Bool("d", false, "display diffs instead of rewriting files")
+var allErrors = flag.Bool("e", false, "report all errors (not just the first 10 on different lines)")
 
-	"golang.org/x/sync/semaphore"
-)
+// debugging
+var cpuprofile = flag.String("cpuprofile", "", "write cpu profile to this file")
 
-var (
-	// main operation modes
-	list        = flag.Bool("l", false, "list files whose formatting differs from gkfmt's")
-	write       = flag.Bool("w", false, "write result to (source) file instead of stdout")
-	rewriteRule = flag.String("r", "", "rewrite rule (e.g., 'a[b:len(a)] -> a[b:]')")
-	simplifyAST = flag.Bool("s", false, "simplify code")
-	doDiff      = flag.Bool("d", false, "display diffs instead of rewriting files")
-	allErrors   = flag.Bool("e", false, "report all errors (not just the first 10 on different lines)")
+// errors
+var errFormattingDiffers = fmt.Errorf("formatting differs from gkfmt's")
 
-	// debugging
-	cpuprofile = flag.String("cpuprofile", "", "write cpu profile to this file")
+// Keep these in sync with go/format/format.go.
+const tabWidth = 8
+const printerMode = printer.UseSpaces | printer.TabIndent | printerNormalizeNumbers
 
-	// errors
-	errFormattingDiffers = fmt.Errorf("formatting differs from gkfmt's")
-)
-
-// Keep these in sync with gecko/format/format.gk.
-const (
-	tabWidth    = 8
-	printerMode = printer.UseSpaces | printer.TabIndent | printerNormalizeNumbers
-
-	// printerNormalizeNumbers means to canonicalize number literal prefixes
-	// and exponents while printing. See https://github.com/TheKingDevs/gecko/doc/go1.13#gkfmt.
-	//
-	// This value is defined in gecko/printer specifically for gecko/format and cmd/gkfmt.
-	printerNormalizeNumbers = 1 << 30
-)
+// printerNormalizeNumbers means to canonicalize number literal prefixes
+// and exponents while printing. See https://github.com/TheKingDevs/gecko/doc/go1.13#gkfmt.
+//
+// This value is defined in go/printer specifically for go/format and cmd/gkfmt.
+const printerNormalizeNumbers = 1 << 30
 
 // fdSem guards the number of concurrently-open file descriptors.
 //
@@ -66,12 +58,10 @@ const (
 //
 // File descriptors opened from outside of this package are not tracked,
 // so this limit may be approximate.
-var fdSem = make(chan bool, 200)
+var fdSem = make(chan boolean, 200)
 
-var (
-	rewrite    func(*token.FileSet, *ast.File) *ast.File
-	parserMode parser.Mode
-)
+var rewrite: func(fset: *token.FileSet, file: *ast.File): *ast.File
+var parserMode: parser.Mode
 
 func usage() {
 	fmt.Fprintf(os.Stderr, "usage: gkfmt [flags] [path ...]\n")
@@ -80,38 +70,42 @@ func usage() {
 
 func initParserMode() {
 	parserMode = parser.ParseComments | parser.SkipObjectResolution
-	if *allErrors {
+	if ((*allErrors)) {
 		parserMode |= parser.AllErrors
 	}
-	// It's only -r that makes use of gecko/ast's object resolution,
+	// It's only -r that makes use of go/ast's object resolution,
 	// so avoid the unnecessary work if the flag isn't used.
-	if *rewriteRule == "" {
+	if ((*rewriteRule) == "") {
 		parserMode |= parser.SkipObjectResolution
 	}
 }
 
-func isGoFilename(name string) bool {
+func isGoFilename(name: string): boolean {
 	return !strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".gk")
 }
 
 // A sequencer performs concurrent tasks that may write output, but emits that
 // output in a deterministic order.
-type sequencer struct {
-	maxWeight int64
-	sem       *semaphore.Weighted   // weighted by input bytes (an approximate proxy for memory overhead)
-	prev      <-chan *reporterState // 1-buffered
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported sequencer type, as before the migration.
+
+interface Sequencer {
+	maxWeight: int64
+	sem: *semaphore.Weighted // weighted by input bytes (an approximate proxy for memory overhead)
+	prev: <-chan *ReporterState // 1-buffered
 }
 
 // newSequencer returns a sequencer that allows concurrent tasks up to maxWeight
 // and writes tasks' output to out and err.
-func newSequencer(maxWeight int64, out, err io.Writer) *sequencer {
-	sem := semaphore.NewWeighted(maxWeight)
-	prev := make(chan *reporterState, 1)
-	prev <- &reporterState{out: out, err: err}
-	return &sequencer{
+
+func newSequencer(maxWeight: int64, out: io.Writer, err: io.Writer): *Sequencer {
+	var sem = semaphore.NewWeighted(maxWeight)
+	var prev = make(chan *ReporterState, 1)
+	prev <- &ReporterState{out: out, err: err}
+	return &Sequencer{
 		maxWeight: maxWeight,
-		sem:       sem,
-		prev:      prev,
+		sem: sem,
+		prev: prev,
 	}
 }
 
@@ -135,24 +129,27 @@ const exclusive = -1
 //
 // If f returns a non-nil error, that error will be reported after f's output
 // (if any) and will cause a nonzero final exit code.
-func (s *sequencer) Add(weight int64, f func(*reporter) error) {
-	if weight < 0 || weight > s.maxWeight {
+
+func (s: *Sequencer) Add(weight: int64, f: func(r: *Reporter): error) {
+	if (weight < 0 || weight > s.maxWeight) {
 		weight = s.maxWeight
 	}
-	if err := s.sem.Acquire(context.TODO(), weight); err != nil {
+	var err = s.sem.Acquire(context.TODO(), weight)
+	if (err != null) {
 		// Change the task from "execute f" to "report err".
 		weight = 0
-		f = func(*reporter) error { return err }
+		f = func(_: *Reporter): error {
+			return err
+		}
 	}
-
-	r := &reporter{prev: s.prev}
-	next := make(chan *reporterState, 1)
+	var r = &Reporter{prev: s.prev}
+	var next = make(chan *ReporterState, 1)
 	s.prev = next
-
 	// Start f in parallel: it can run until it invokes a method on r, at which
 	// point it will block until the previous task releases the output state.
 	go func() {
-		if err := f(r); err != nil {
+		var err = f(r)
+		if (err != null) {
 			r.Report(err)
 		}
 		next <- r.getState() // Release the next task.
@@ -162,39 +159,51 @@ func (s *sequencer) Add(weight int64, f func(*reporter) error) {
 
 // AddReport prints an error to s after the output of any previously-added
 // tasks, causing the final exit code to be nonzero.
-func (s *sequencer) AddReport(err error) {
-	s.Add(0, func(*reporter) error { return err })
+
+func (s: *Sequencer) AddReport(err: error) {
+	s.Add(0, func(_: *Reporter): error {
+		return err
+	})
 }
 
 // GetExitCode waits for all previously-added tasks to complete, then returns an
 // exit code for the sequence suitable for passing to os.Exit.
-func (s *sequencer) GetExitCode() int {
-	c := make(chan int, 1)
-	s.Add(0, func(r *reporter) error {
+
+func (s: *Sequencer) GetExitCode(): int {
+	var c = make(chan int, 1)
+	s.Add(0, func(r: *Reporter): error {
 		c <- r.ExitCode()
-		return nil
+		return null
 	})
 	return <-c
 }
 
 // A reporter reports output, warnings, and errors.
-type reporter struct {
-	prev  <-chan *reporterState
-	state *reporterState
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported reporter type, as before the migration.
+
+interface Reporter {
+	prev: <-chan *ReporterState
+	state: *ReporterState
 }
 
 // reporterState carries the state of a reporter instance.
 //
 // Only one reporter at a time may have access to a reporterState.
-type reporterState struct {
-	out, err io.Writer
-	exitCode int
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported reporterState type, as before the migration.
+
+interface ReporterState {
+	out: io.Writer
+	err: io.Writer
+	exitCode: int
 }
 
 // getState blocks until any prior reporters are finished with the reporter
 // state, then returns the state for manipulation.
-func (r *reporter) getState() *reporterState {
-	if r.state == nil {
+
+func (r: *Reporter) getState(): *ReporterState {
+	if (r.state == null) {
 		r.state = <-r.prev
 	}
 	return r.state
@@ -202,7 +211,8 @@ func (r *reporter) getState() *reporterState {
 
 // Warnf emits a warning message to the reporter's error stream,
 // without changing its exit code.
-func (r *reporter) Warnf(format string, args ...any) {
+
+func (r: *Reporter) Warnf(format: string, args: ...any) {
 	fmt.Fprintf(r.getState().err, format, args...)
 }
 
@@ -210,18 +220,20 @@ func (r *reporter) Warnf(format string, args ...any) {
 //
 // Any error is returned to the caller, and does not otherwise affect the
 // reporter's exit code.
-func (r *reporter) Write(p []byte) (int, error) {
+
+func (r: *Reporter) Write(p: []byte): (n: int, err: error) {
 	return r.getState().out.Write(p)
 }
 
 // Report emits a non-nil error to the reporter's error stream,
 // changing its exit code to a nonzero value.
-func (r *reporter) Report(err error) {
-	if err == nil {
+
+func (r: *Reporter) Report(err: error) {
+	if (err == null) {
 		panic("Report with nil error")
 	}
-	st := r.getState()
-	if err == errFormattingDiffers {
+	var st = r.getState()
+	if (err == errFormattingDiffers) {
 		st.exitCode = 1
 	} else {
 		scanner.PrintError(st.err, err)
@@ -229,73 +241,70 @@ func (r *reporter) Report(err error) {
 	}
 }
 
-func (r *reporter) ExitCode() int {
+func (r: *Reporter) ExitCode(): int {
 	return r.getState().exitCode
 }
 
 // If info == nil, we are formatting stdin instead of a file.
 // If in == nil, the source is the contents of the file with the given filename.
-func processFile(filename string, info fs.FileInfo, in io.Reader, r *reporter) error {
-	src, err := readFile(filename, info, in)
-	if err != nil {
+
+func processFile(filename: string, info: fs.FileInfo, in: io.Reader, r: *Reporter): error {
+	var src, err = readFile(filename, info, in)
+	if (err != null) {
 		return err
 	}
-
-	fileSet := token.NewFileSet()
+	var fileSet = token.NewFileSet()
 	// If we are formatting stdin, we accept a program fragment in lieu of a
 	// complete source file.
-	fragmentOk := info == nil
-	file, sourceAdj, indentAdj, err := parse(fileSet, filename, src, fragmentOk)
-	if err != nil {
+	var fragmentOk = info == null
+	var file: *ast.File
+	var sourceAdj: func(src: []byte, indent: int): []byte
+	var indentAdj: int
+	file, sourceAdj, indentAdj, err = parse(fileSet, filename, src, fragmentOk)
+	if (err != null) {
 		return err
 	}
-
-	if rewrite != nil {
-		if sourceAdj == nil {
+	if (rewrite != null) {
+		if (sourceAdj == null) {
 			file = rewrite(fileSet, file)
 		} else {
 			r.Warnf("warning: rewrite ignored for incomplete programs\n")
 		}
 	}
-
 	ast.SortImports(fileSet, file)
-
-	if *simplifyAST {
+	if ((*simplifyAST)) {
 		simplify(file)
 	}
-
-	res, err := format(fileSet, file, sourceAdj, indentAdj, src, printer.Config{Mode: printerMode, Tabwidth: tabWidth})
-	if err != nil {
+	var res: []byte
+	res, err = format(fileSet, file, sourceAdj, indentAdj, src, printer.Config{Mode: printerMode, Tabwidth: tabWidth})
+	if (err != null) {
 		return err
 	}
-
-	if !bytes.Equal(src, res) {
+	if (!bytes.Equal(src, res)) {
 		// formatting has changed
-		if *list {
+		if ((*list)) {
 			fmt.Fprintln(r, filename)
 		}
-		if *write {
-			if info == nil {
+		if ((*write)) {
+			if (info == null) {
 				panic("-w should not have been allowed with stdin")
 			}
-
-			perm := info.Mode().Perm()
-			if err := writeFile(filename, src, res, perm); err != nil {
+			var perm = info.Mode().Perm()
+			var err = writeFile(filename, src, res, perm)
+			if (err != null) {
 				return err
 			}
 		}
-		if *doDiff {
-			newName := filepath.ToSlash(filename)
-			oldName := newName + ".orig"
+		if ((*doDiff)) {
+			var newName = filepath.ToSlash(filename)
+			var oldName = newName + ".orig"
 			r.Write(diff.Diff(oldName, src, newName, res))
 			return errFormattingDiffers
 		}
 	}
-
-	if !*list && !*write && !*doDiff {
+	if (!(*list) && !(*write) && !(*doDiff)) {
 		_, err = r.Write(res)
 	}
-
 	return err
 }
 
@@ -303,13 +312,15 @@ func processFile(filename string, info fs.FileInfo, in io.Reader, r *reporter) e
 // If in is non-nil, readFile reads directly from it.
 // Otherwise, readFile opens and reads the file itself,
 // with the number of concurrently-open files limited by fdSem.
-func readFile(filename string, info fs.FileInfo, in io.Reader) ([]byte, error) {
-	if in == nil {
+
+func readFile(filename: string, info: fs.FileInfo, in: io.Reader): (data: []byte, errOut: error) {
+	if (in == null) {
 		fdSem <- true
-		var err error
-		f, err := os.Open(filename)
-		if err != nil {
-			return nil, err
+		var err: error
+		var f: *os.File
+		f, err = os.Open(filename)
+		if (err != null) {
+			return null, err
 		}
 		in = f
 		defer func() {
@@ -317,7 +328,6 @@ func readFile(filename string, info fs.FileInfo, in io.Reader) ([]byte, error) {
 			<-fdSem
 		}()
 	}
-
 	// Compute the file's size and read its contents with minimal allocations.
 	//
 	// If we have the FileInfo from filepath.WalkDir, use it to make
@@ -325,42 +335,44 @@ func readFile(filename string, info fs.FileInfo, in io.Reader) ([]byte, error) {
 	//
 	// If the size is unknown (or bogus, or overflows an int), fall back to
 	// a size-independent ReadAll.
-	size := -1
-	if info != nil && info.Mode().IsRegular() && int64(int(info.Size())) == info.Size() {
+	var size = -1
+	if (info != null && info.Mode().IsRegular() && int64(int(info.Size())) == info.Size()) {
 		size = int(info.Size())
 	}
-	if size+1 <= 0 {
+	if (size + 1 <= 0) {
 		// The file is not known to be regular, so we don't have a reliable size for it.
-		var err error
-		src, err := io.ReadAll(in)
-		if err != nil {
-			return nil, err
+		var err: error
+		var src: []byte
+		src, err = io.ReadAll(in)
+		if (err != null) {
+			return null, err
 		}
-		return src, nil
+		return src, null
 	}
-
 	// We try to read size+1 bytes so that we can detect modifications: if we
 	// read more than size bytes, then the file was modified concurrently.
 	// (If that happens, we could, say, append to src to finish the read, or
 	// proceed with a truncated buffer — but the fact that it changed at all
 	// indicates a possible race with someone editing the file, so we prefer to
 	// stop to avoid corrupting it.)
-	src := make([]byte, size+1)
-	n, err := io.ReadFull(in, src)
-	switch err {
-	case nil, io.EOF, io.ErrUnexpectedEOF:
+	var src = make([]byte, size + 1)
+	var n, err = io.ReadFull(in, src)
+	switch (err) {
+	case null, io.EOF, io.ErrUnexpectedEOF: {
 		// io.ReadFull returns io.EOF (for an empty file) or io.ErrUnexpectedEOF
 		// (for a non-empty file) if the file was changed unexpectedly. Continue
 		// with comparing file sizes in those cases.
-	default:
-		return nil, err
 	}
-	if n < size {
-		return nil, fmt.Errorf("error: size of %s changed during reading (from %d to %d bytes)", filename, size, n)
-	} else if n > size {
-		return nil, fmt.Errorf("error: size of %s changed during reading (from %d to >=%d bytes)", filename, size, len(src))
+	default: {
+		return null, err
 	}
-	return src[:n], nil
+	}
+	if (n < size) {
+		return null, fmt.Errorf("error: size of %s changed during reading (from %d to %d bytes)", filename, size, n)
+	} else if (n > size) {
+		return null, fmt.Errorf("error: size of %s changed during reading (from %d to >=%d bytes)", filename, size, len(src))
+	}
+	return src[:n], null
 }
 
 func main() {
@@ -368,10 +380,10 @@ func main() {
 	//
 	// The actual overhead for the parse tree and output will depend on the
 	// specifics of the file, but this at least keeps the footprint of the process
-	// roughly proportional to GKMAXPROCS.
-	maxWeight := (2 << 20) * int64(runtime.GKMAXPROCS(0))
-	s := newSequencer(maxWeight, os.Stdout, os.Stderr)
-
+	// roughly proportional to GOMAXPROCS.
+	// Migration note: runtime.GOMAXPROCS keeps the goroot spelling.
+	var maxWeight = (2 << 20) * int64(runtime.GOMAXPROCS(0))
+	var s = newSequencer(maxWeight, os.Stdout, os.Stderr)
 	// call gofmtMain in a separate function
 	// so that it can use defer and have them
 	// run before the exit.
@@ -379,17 +391,16 @@ func main() {
 	os.Exit(s.GetExitCode())
 }
 
-func gofmtMain(s *sequencer) {
+func gofmtMain(s: *Sequencer) {
 	counter.Open()
 	flag.Usage = usage
 	flag.Parse()
 	counter.Inc("gkfmt/invocations")
-	counter.CountFlags("gkfmt/flag:", *flag.CommandLine)
-
-	if *cpuprofile != "" {
+	counter.CountFlags("gkfmt/flag:", (*flag.CommandLine))
+	if ((*cpuprofile) != "") {
 		fdSem <- true
-		f, err := os.Create(*cpuprofile)
-		if err != nil {
+		var f, err = os.Create((*cpuprofile))
+		if (err != null) {
 			s.AddReport(fmt.Errorf("creating cpu profile: %s", err))
 			return
 		}
@@ -400,63 +411,66 @@ func gofmtMain(s *sequencer) {
 		pprof.StartCPUProfile(f)
 		defer pprof.StopCPUProfile()
 	}
-
 	initParserMode()
 	initRewrite()
-
-	args := flag.Args()
-	if len(args) == 0 {
-		if *write {
+	var args = flag.Args()
+	if (len(args) == 0) {
+		if ((*write)) {
 			s.AddReport(fmt.Errorf("error: cannot use -w with standard input"))
 			return
 		}
-		s.Add(0, func(r *reporter) error {
-			return processFile("<standard input>", nil, os.Stdin, r)
+		s.Add(0, func(r: *Reporter): error {
+			return processFile("<standard input>", null, os.Stdin, r)
 		})
 		return
 	}
-
-	for _, arg := range args {
+	var arg: string
+	for (_, arg = range args) {
 		// Walk each given argument as a directory tree.
 		// If the argument is not a directory, it's always formatted as a Gecko file.
 		// If the argument is a directory, we walk it, ignoring non-Gecko files.
-		if err := filepath.WalkDir(arg, func(path string, d fs.DirEntry, err error) error {
-			switch {
-			case err != nil:
+		var err = filepath.WalkDir(arg, func(path: string, d: fs.DirEntry, err: error): error {
+			switch () {
+			case err != null: {
 				return err
-			case d.IsDir():
-				return nil // simply recurse into directories
-			case path == arg:
+			}
+			case d.IsDir(): {
+				return null // simply recurse into directories
+			}
+			case path == arg: {
 				// non-directories given as explicit arguments are always formatted
-			case !isGoFilename(d.Name()):
-				return nil // skip walked non-Gecko files
 			}
-			info, err := d.Info()
-			if err != nil {
-				return err
+			case !isGoFilename(d.Name()): {
+				return null // skip walked non-Gecko files
 			}
-			s.Add(fileWeight(path, info), func(r *reporter) error {
-				return processFile(path, info, nil, r)
+			}
+			var info, infoErr = d.Info()
+			if (infoErr != null) {
+				return infoErr
+			}
+			s.Add(fileWeight(path, info), func(r: *Reporter): error {
+				return processFile(path, info, null, r)
 			})
-			return nil
-		}); err != nil {
+			return null
+		})
+		if (err != null) {
 			s.AddReport(err)
 		}
 	}
 }
 
-func fileWeight(path string, info fs.FileInfo) int64 {
-	if info == nil {
+func fileWeight(path: string, info: fs.FileInfo): int64 {
+	if (info == null) {
 		return exclusive
 	}
-	if info.Mode().Type() == fs.ModeSymlink {
-		var err error
+	if (info.Mode().Type() == fs.ModeSymlink) {
+		var err: error
 		info, err = os.Stat(path)
-		if err != nil {
+		if (err != null) {
 			return exclusive
 		}
 	}
-	if !info.Mode().IsRegular() {
+	if (!info.Mode().IsRegular()) {
 		// For non-regular files, FileInfo.Size is system-dependent and thus not a
 		// reliable indicator of weight.
 		return exclusive
@@ -465,113 +479,106 @@ func fileWeight(path string, info fs.FileInfo) int64 {
 }
 
 // writeFile updates a file with the new formatted data.
-func writeFile(filename string, orig, formatted []byte, perm fs.FileMode) error {
+
+func writeFile(filename: string, orig: []byte, formatted: []byte, perm: fs.FileMode): error {
 	// Make a temporary backup file before rewriting the original file.
-	bakname, err := backupFile(filename, orig, perm)
-	if err != nil {
+	var bakname, err = backupFile(filename, orig, perm)
+	if (err != null) {
 		return err
 	}
-
 	fdSem <- true
-	defer func() { <-fdSem }()
-
-	fout, err := os.OpenFile(filename, os.O_WRONLY, perm)
-	if err != nil {
+	defer func() {
+		<-fdSem
+	}()
+	var fout: *os.File
+	fout, err = os.OpenFile(filename, os.O_WRONLY, perm)
+	if (err != null) {
 		// We couldn't even open the file, so it should
 		// not have changed.
 		os.Remove(bakname)
 		return err
 	}
 	defer fout.Close() // for error paths
-
-	restoreFail := func(err error) {
+	var restoreFail = func(err: error) {
 		fmt.Fprintf(os.Stderr, "gkfmt: %s: error restoring file to original: %v; backup in %s\n", filename, err, bakname)
 	}
-
-	n, err := fout.Write(formatted)
-	if err == nil {
+	var n: int
+	n, err = fout.Write(formatted)
+	if (err == null) {
 		err = fout.Truncate(int64(n))
 	}
-
-	if err != nil {
+	if (err != null) {
 		// Rewriting the file failed.
-
-		if n == 0 {
+		if (n == 0) {
 			// Original file unchanged.
 			os.Remove(bakname)
 			return err
 		}
-
 		// Try to restore the original contents.
-
-		no, erro := fout.WriteAt(orig, 0)
-		if erro != nil {
+		var no, erro = fout.WriteAt(orig, 0)
+		if (erro != null) {
 			// That failed too.
 			restoreFail(erro)
 			return err
 		}
-
-		if no < n {
+		if (no < n) {
 			// Original file is shorter. Truncate.
-			if erro = fout.Truncate(int64(no)); erro != nil {
+			erro = fout.Truncate(int64(no))
+			if (erro != null) {
 				restoreFail(erro)
 				return err
 			}
 		}
-
-		if erro := fout.Close(); erro != nil {
-			restoreFail(erro)
+		var closeErr = fout.Close()
+		if (closeErr != null) {
+			restoreFail(closeErr)
 			return err
 		}
-
 		// Original contents restored.
 		os.Remove(bakname)
 		return err
 	}
-
-	if err := fout.Close(); err != nil {
-		restoreFail(err)
-		return err
+	var closeErr = fout.Close()
+	if (closeErr != null) {
+		restoreFail(closeErr)
+		return closeErr
 	}
-
 	// File updated.
 	os.Remove(bakname)
-	return nil
+	return null
 }
 
 // backupFile writes data to a new file named filename<number> with permissions perm,
 // with <number> randomly chosen such that the file name is unique. backupFile returns
 // the chosen file name.
-func backupFile(filename string, data []byte, perm fs.FileMode) (string, error) {
-	fdSem <- true
-	defer func() { <-fdSem }()
 
-	nextRandom := func() string {
+func backupFile(filename: string, data: []byte, perm: fs.FileMode): (name: string, errOut: error) {
+	fdSem <- true
+	defer func() {
+		<-fdSem
+	}()
+	var nextRandom = func(): string {
 		return strconv.Itoa(rand.Int())
 	}
-
-	dir, base := filepath.Split(filename)
-	var (
-		bakname string
-		f       *os.File
-	)
-	for {
-		bakname = filepath.Join(dir, base+"."+nextRandom())
-		var err error
-		f, err = os.OpenFile(bakname, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
-		if err == nil {
+	var dir, base = filepath.Split(filename)
+	var bakname: string
+	var f: *os.File
+	for () {
+		bakname = filepath.Join(dir, base + "." + nextRandom())
+		var err: error
+		f, err = os.OpenFile(bakname, os.O_RDWR | os.O_CREATE | os.O_EXCL, perm)
+		if (err == null) {
 			break
 		}
-		if !os.IsExist(err) {
+		if (!os.IsExist(err)) {
 			return "", err
 		}
 	}
-
 	// write data to backup file
-	_, err := f.Write(data)
-	if err1 := f.Close(); err == nil {
+	var _, err = f.Write(data)
+	var err1 = f.Close()
+	if (err == null) {
 		err = err1
 	}
-
 	return bakname, err
 }
