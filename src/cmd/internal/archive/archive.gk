@@ -6,21 +6,19 @@
 // toolchain.
 package archive
 
-import (
-	"bufio"
-	"bytes"
-	"cmd/internal/bio"
-	"cmd/internal/gkobj"
-	"errors"
-	"fmt"
-	"io"
-	"log"
-	"os"
-	"strconv"
-	"strings"
-	"time"
-	"unicode/utf8"
-)
+import bufio from "bufio"
+import bytes from "bytes"
+import bio from "cmd/internal/bio"
+import gkobj from "cmd/internal/gkobj"
+import errors from "errors"
+import fmt from "fmt"
+import io from "io"
+import log from "log"
+import os from "os"
+import strconv from "strconv"
+import strings from "strings"
+import time from "time"
+import utf8 from "unicode/utf8"
 
 /*
 The archive format is:
@@ -41,90 +39,177 @@ the name, and if shorter, space padded on the right.
 // A Data is a reference to data stored in an object file.
 // It records the offset and size of the data, so that a client can
 // read the data only if necessary.
-type Data struct {
-	Offset int64
-	Size   int64
+
+interface Data {
+	Offset: int64
+	Size: int64
 }
 
-type Archive struct {
-	f       *os.File
-	Entries []Entry
+export Data
+
+export Offset
+
+export Size
+
+interface Archive {
+	f: *os.File
+	Entries: []Entry
 }
 
-func (a *Archive) File() *os.File { return a.f }
+export Archive
 
-type Entry struct {
-	Name  string
-	Type  EntryType
-	Mtime int64
-	Uid   int
-	Gid   int
-	Mode  os.FileMode
-	Data
-	Obj *GoObj // nil if this entry is not a Gecko object file
+export Entries
+
+func (a: *Archive) File(): *os.File {
+	return a.f
 }
 
-type EntryType int
+export File
+
+// Migration note: Entry embedded Data; embedding has no native
+// spelling in a shape, so Data is an explicit field in the same
+// position. The promoted Offset and Size fields are duplicated
+// after it and kept in sync with Data by the constructors in this
+// file; writing one without the other would desync them.
+
+interface Entry {
+	Name: string
+	Type: EntryType
+	Mtime: int64
+	Uid: int
+	Gid: int
+	Mode: os.FileMode
+	Data: Data
+	Offset: int64 // promoted from Data, kept in sync with Data.Offset
+	Size: int64 // promoted from Data, kept in sync with Data.Size
+	Obj: *GoObj // nil if this entry is not a Gecko object file
+}
+
+export Entry
+
+export Name
+
+export Type
+
+export Mtime
+
+export Uid
+
+export Gid
+
+export Mode
+
+export Data
+
+export Offset
+
+export Size
+
+export Obj
+
+type EntryType (int)
+
+export EntryType
 
 const (
-	EntryPkgDef EntryType = iota
+	EntryPkgDef: EntryType = iota
 	EntryGoObj
 	EntryNativeObj
 	EntrySentinelNonObj
 )
 
-func (e *Entry) String() string {
-	return fmt.Sprintf("%s %6d/%-6d %12d %s %s",
+export EntryPkgDef
+
+export EntryGoObj
+
+export EntryNativeObj
+
+export EntrySentinelNonObj
+
+func (e: *Entry) String(): string {
+	return fmt.Sprintf(
+		"%s %6d/%-6d %12d %s %s",
 		(e.Mode & 0777).String(),
 		e.Uid,
 		e.Gid,
 		e.Size,
 		time.Unix(e.Mtime, 0).Format(timeFormat),
-		e.Name)
+		e.Name,
+	)
 }
 
-type GoObj struct {
-	TextHeader []byte
-	Arch       string
-	Data
+export String
+
+// Migration note: GoObj embedded Data; see the note on Entry.
+// Offset and Size are duplicated promoted fields kept in sync
+// with Data by parseObject.
+
+interface GoObj {
+	TextHeader: []byte
+	Arch: string
+	Data: Data
+	Offset: int64 // promoted from Data, kept in sync with Data.Offset
+	Size: int64 // promoted from Data, kept in sync with Data.Size
 }
+
+export GoObj
+
+export TextHeader
+
+export Arch
+
+export Data
+
+export Offset
+
+export Size
 
 const (
 	entryHeader = "%s%-12d%-6d%-6d%-8o%-10d`\n"
 	// In entryHeader the first entry, the name, is always printed as 16 bytes right-padded.
-	entryLen   = 16 + 12 + 6 + 6 + 8 + 10 + 1 + 1
+	entryLen = 16 + 12 + 6 + 6 + 8 + 10 + 1 + 1
 	timeFormat = "Jan _2 15:04 2006"
 )
 
 var (
 	archiveHeader = []byte("!<arch>\n")
-	archiveMagic  = []byte("`\n")
-	gkobjHeader   = []byte("go objec") // truncated to size of archiveHeader
+	archiveMagic = []byte("`\n")
+	gkobjHeader = []byte("go objec") // truncated to size of archiveHeader
 
-	errCorruptArchive   = errors.New("corrupt archive")
+	errCorruptArchive = errors.New("corrupt archive")
 	errTruncatedArchive = errors.New("truncated archive")
-	errCorruptObject    = errors.New("corrupt object file")
-	errNotObject        = errors.New("unrecognized object file format")
+	errCorruptObject = errors.New("corrupt object file")
+	errNotObject = errors.New("unrecognized object file format")
 )
 
-type ErrGoObjOtherVersion struct{ magic []byte }
+interface ErrGoObjOtherVersion {
+	magic: []byte
+}
 
-func (e ErrGoObjOtherVersion) Error() string {
+export ErrGoObjOtherVersion
+
+func (e: ErrGoObjOtherVersion) Error(): string {
 	return fmt.Sprintf("go object of a different version: %q", e.magic)
 }
 
+export Error
+
 // An objReader is an object file reader.
-type objReader struct {
-	a      *Archive
-	b      *bio.Reader
-	err    error
-	offset int64
-	limit  int64
-	tmp    [256]byte
+
+// Migration note: the objReader shape is spelled ObjReader;
+// lowering desexports it to objReader.
+
+interface ObjReader {
+	a: *Archive
+	b: *bio.Reader
+	err: error
+	offset: int64
+	limit: int64
+	tmp: [256]byte
 }
 
-func (r *objReader) init(f *os.File) {
-	r.a = &Archive{f, nil}
+func (r: *ObjReader) init(f: *os.File) {
+	r.a = &Archive{f, null}
 	r.offset, _ = f.Seek(0, io.SeekCurrent)
 	r.limit, _ = f.Seek(0, io.SeekEnd)
 	f.Seek(r.offset, io.SeekStart)
@@ -135,9 +220,10 @@ func (r *objReader) init(f *os.File) {
 // It returns only the first error, so that an error
 // caused by an earlier error does not discard information
 // about the earlier error.
-func (r *objReader) error(err error) error {
-	if r.err == nil {
-		if err == io.EOF {
+
+func (r: *ObjReader) error(err: error): error {
+	if (r.err == null) {
+		if (err == io.EOF) {
 			err = io.ErrUnexpectedEOF
 		}
 		r.err = err
@@ -147,17 +233,19 @@ func (r *objReader) error(err error) error {
 }
 
 // peek returns the next n bytes without advancing the reader.
-func (r *objReader) peek(n int) ([]byte, error) {
-	if r.err != nil {
-		return nil, r.err
+
+func (r: *ObjReader) peek(n: int): (data: []byte, err: error) {
+	if (r.err != null) {
+		return null, r.err
 	}
-	if r.offset >= r.limit {
+	if (r.offset >= r.limit) {
 		r.error(io.ErrUnexpectedEOF)
-		return nil, r.err
+		return null, r.err
 	}
-	b, err := r.b.Peek(n)
-	if err != nil {
-		if err != bufio.ErrBufferFull {
+	var b: []byte
+	b, err = r.b.Peek(n)
+	if (err != null) {
+		if (err != bufio.ErrBufferFull) {
 			r.error(err)
 		}
 	}
@@ -169,17 +257,18 @@ func (r *objReader) peek(n int) ([]byte, error) {
 // A sequence of 0 bytes will eventually terminate any
 // parsing state in the object file. In particular, it ends the
 // reading of a varint.
-func (r *objReader) readByte() byte {
-	if r.err != nil {
+
+func (r: *ObjReader) readByte(): byte {
+	if (r.err != null) {
 		return 0
 	}
-	if r.offset >= r.limit {
+	if (r.offset >= r.limit) {
 		r.error(io.ErrUnexpectedEOF)
 		return 0
 	}
-	b, err := r.b.ReadByte()
-	if err != nil {
-		if err == io.EOF {
+	var b, err = r.b.ReadByte()
+	if (err != null) {
+		if (err == io.EOF) {
 			err = io.ErrUnexpectedEOF
 		}
 		r.error(err)
@@ -194,106 +283,123 @@ func (r *objReader) readByte() byte {
 // If an error occurs, read returns the error but also
 // records it, so it is safe for callers to ignore the result
 // as long as delaying the report is not a problem.
-func (r *objReader) readFull(b []byte) error {
-	if r.err != nil {
+
+func (r: *ObjReader) readFull(b: []byte): error {
+	if (r.err != null) {
 		return r.err
 	}
-	if r.offset+int64(len(b)) > r.limit {
+	if (r.offset + int64(len(b)) > r.limit) {
 		return r.error(io.ErrUnexpectedEOF)
 	}
-	n, err := io.ReadFull(r.b, b)
+	var n, err = io.ReadFull(r.b, b)
 	r.offset += int64(n)
-	if err != nil {
+	if (err != null) {
 		return r.error(err)
 	}
-	return nil
+	return null
 }
 
 // skip skips n bytes in the input.
-func (r *objReader) skip(n int64) {
-	if n < 0 {
+
+func (r: *ObjReader) skip(n: int64) {
+	if (n < 0) {
 		r.error(fmt.Errorf("debug/gkobj: internal error: misuse of skip"))
 	}
-	if n < int64(len(r.tmp)) {
+	if (n < int64(len(r.tmp))) {
 		// Since the data is so small, a just reading from the buffered
 		// reader is better than flushing the buffer and seeking.
 		r.readFull(r.tmp[:n])
-	} else if n <= int64(r.b.Buffered()) {
+	} else if (n <= int64(r.b.Buffered())) {
 		// Even though the data is not small, it has already been read.
 		// Advance the buffer instead of seeking.
-		for n > int64(len(r.tmp)) {
+		for (n > int64(len(r.tmp))) {
 			r.readFull(r.tmp[:])
 			n -= int64(len(r.tmp))
 		}
 		r.readFull(r.tmp[:n])
 	} else {
 		// Seek, giving up buffered data.
-		r.b.MustSeek(r.offset+n, io.SeekStart)
+		r.b.MustSeek(r.offset + n, io.SeekStart)
 		r.offset += n
 	}
 }
 
 // New writes to f to make a new archive.
-func New(f *os.File) (*Archive, error) {
-	_, err := f.Write(archiveHeader)
-	if err != nil {
-		return nil, err
+
+func New(f: *os.File): (a: *Archive, err: error) {
+	_, err = f.Write(archiveHeader)
+	if (err != null) {
+		return null, err
 	}
-	return &Archive{f: f}, nil
+	return &Archive{f: f}, null
 }
+
+export New
 
 // Parse parses an object file or archive from f.
-func Parse(f *os.File, verbose bool) (*Archive, error) {
-	var r objReader
+
+func Parse(f: *os.File, verbose: boolean): (a: *Archive, err: error) {
+	var r: ObjReader
 	r.init(f)
-	t, err := r.peek(8)
-	if err != nil {
-		if err == io.EOF {
+	var t: []byte
+	t, err = r.peek(8)
+	if (err != null) {
+		if (err == io.EOF) {
 			err = io.ErrUnexpectedEOF
 		}
-		return nil, err
+		return null, err
 	}
-
-	switch {
-	default:
-		return nil, errNotObject
-
-	case bytes.Equal(t, archiveHeader):
-		if err := r.parseArchive(verbose); err != nil {
-			return nil, err
-		}
-	case bytes.Equal(t, gkobjHeader):
-		off := r.offset
-		o := &GoObj{}
-		if err := r.parseObject(o, r.limit-off); err != nil {
-			return nil, err
-		}
-		r.a.Entries = []Entry{{
-			Name: f.Name(),
-			Type: EntryGoObj,
-			Data: Data{off, r.limit - off},
-			Obj:  o,
-		}}
+	switch () {
+	default: {
+		return null, errNotObject
 	}
-
-	return r.a, nil
+	case bytes.Equal(t, archiveHeader): {
+		var err = r.parseArchive(verbose)
+		if (err != null) {
+			return null, err
+		}
+	}
+	case bytes.Equal(t, gkobjHeader): {
+		var off = r.offset
+		var o = &GoObj{}
+		var err = r.parseObject(o, r.limit - off)
+		if (err != null) {
+			return null, err
+		}
+		r.a.Entries = []Entry{
+			{
+				Name: f.Name(),
+				Type: EntryGoObj,
+				Data: Data{off, r.limit - off},
+				Offset: off,
+				Size: r.limit - off,
+				Obj: o,
+			},
+		}
+	}
+	}
+	return r.a, null
 }
+
+export Parse
 
 // trimSpace removes trailing spaces from b and returns the corresponding string.
 // This effectively parses the form used in archive headers.
-func trimSpace(b []byte) string {
+
+func trimSpace(b: []byte): string {
 	return string(bytes.TrimRight(b, " "))
 }
 
 // parseArchive parses a Unix archive of Gecko object files.
-func (r *objReader) parseArchive(verbose bool) error {
-	r.readFull(r.tmp[:8]) // consume header (already checked)
-	for r.offset < r.limit {
-		if err := r.readFull(r.tmp[:60]); err != nil {
-			return err
-		}
-		data := r.tmp[:60]
 
+func (r: *ObjReader) parseArchive(verbose: boolean): error {
+	r.readFull(r.tmp[:8]) // consume header (already checked)
+	for (r.offset < r.limit) {
+		var readErr = r.readFull(r.tmp[:60])
+		if (readErr != null) {
+			return readErr
+		}
+		var data = r.tmp[:60]
 		// Each file is preceded by this text header (slice indices in first column):
 		//	 0:16	name
 		//	16:28 date
@@ -310,84 +416,98 @@ func (r *objReader) parseArchive(verbose bool) error {
 		// byte sits between the file data and the next header.
 		// The file data that follows is padded to an even number of bytes:
 		// if size is odd, an extra padding byte is inserted betw the next header.
-		if len(data) < 60 {
+		if (len(data) < 60) {
 			return errTruncatedArchive
 		}
-		if !bytes.Equal(data[58:60], archiveMagic) {
+		if (!bytes.Equal(data[58:60], archiveMagic)) {
 			return errCorruptArchive
 		}
-		name := trimSpace(data[0:16])
-		var err error
-		get := func(start, end, base, bitsize int) int64 {
-			if err != nil {
+		var name = trimSpace(data[0:16])
+		var err: error
+		var get = func(start: int, end: int, base: int, bitsize: int): int64 {
+			if (err != null) {
 				return 0
 			}
-			var v int64
+			var v: int64
 			v, err = strconv.ParseInt(trimSpace(data[start:end]), base, bitsize)
 			return v
 		}
-		size := get(48, 58, 10, 64)
+		var size = get(48, 58, 10, 64)
 		var (
-			mtime    int64
-			uid, gid int
-			mode     os.FileMode
+			mtime: int64
+			uid, gid: int
+			mode: os.FileMode
 		)
-		if verbose {
+		if (verbose) {
 			mtime = get(16, 28, 10, 64)
 			uid = int(get(28, 34, 10, 32))
 			gid = int(get(34, 40, 10, 32))
 			mode = os.FileMode(get(40, 48, 8, 32))
 		}
-		if err != nil {
+		if (err != null) {
 			return errCorruptArchive
 		}
 		data = data[60:]
-		fsize := size + size&1
-		if fsize < 0 || fsize < size {
+		var fsize = size + size & 1
+		if (fsize < 0 || fsize < size) {
 			return errCorruptArchive
 		}
-		switch name {
-		case "__.PKGDEF":
+		// Migration note: the sentinel case fell through to default
+		// (with a break when size == 0); fallthrough and switch break
+		// have no native spelling, so a handled flag gates the
+		// default body below instead.
+		var handled = false
+		switch (name) {
+		case "__.PKGDEF": {
 			r.a.Entries = append(r.a.Entries, Entry{
-				Name:  name,
-				Type:  EntryPkgDef,
+				Name: name,
+				Type: EntryPkgDef,
 				Mtime: mtime,
-				Uid:   uid,
-				Gid:   gid,
-				Mode:  mode,
-				Data:  Data{r.offset, size},
+				Uid: uid,
+				Gid: gid,
+				Mode: mode,
+				Data: Data{r.offset, size},
+				Offset: r.offset,
+				Size: size,
 			})
 			r.skip(size)
-		case "preferlinkext", "dynimportfail":
-			if size == 0 {
+			handled = true
+		}
+		case "preferlinkext", "dynimportfail": {
+			if (size == 0) {
 				// These are not actual objects, but rather sentinel
 				// entries put into the archive by the Gecko command to
 				// be read by the linker. See #62036.
 				r.a.Entries = append(r.a.Entries, Entry{
-					Name:  name,
-					Type:  EntrySentinelNonObj,
+					Name: name,
+					Type: EntrySentinelNonObj,
 					Mtime: mtime,
-					Uid:   uid,
-					Gid:   gid,
-					Mode:  mode,
-					Data:  Data{r.offset, size},
+					Uid: uid,
+					Gid: gid,
+					Mode: mode,
+					Data: Data{r.offset, size},
+					Offset: r.offset,
+					Size: size,
 				})
-				break
+				handled = true
 			}
-			fallthrough
-		default:
-			var typ EntryType
-			var o *GoObj
-			offset := r.offset
-			p, err := r.peek(8)
-			if err != nil {
+		}
+		default: {
+		}
+		}
+		if (!handled) {
+			var typ: EntryType
+			var o: *GoObj
+			var offset = r.offset
+			var p, err = r.peek(8)
+			if (err != null) {
 				return err
 			}
-			if bytes.Equal(p, gkobjHeader) {
+			if (bytes.Equal(p, gkobjHeader)) {
 				typ = EntryGoObj
 				o = &GoObj{}
-				err := r.parseObject(o, size)
-				if err != nil {
+				var err = r.parseObject(o, size)
+				if (err != null) {
 					return err
 				}
 			} else {
@@ -395,21 +515,23 @@ func (r *objReader) parseArchive(verbose bool) error {
 				r.skip(size)
 			}
 			r.a.Entries = append(r.a.Entries, Entry{
-				Name:  name,
-				Type:  typ,
+				Name: name,
+				Type: typ,
 				Mtime: mtime,
-				Uid:   uid,
-				Gid:   gid,
-				Mode:  mode,
-				Data:  Data{offset, size},
-				Obj:   o,
+				Uid: uid,
+				Gid: gid,
+				Mode: mode,
+				Data: Data{offset, size},
+				Offset: offset,
+				Size: size,
+				Obj: o,
 			})
 		}
-		if size&1 != 0 {
+		if (size & 1 != 0) {
 			r.skip(1)
 		}
 	}
-	return nil
+	return null
 }
 
 // parseObject parses a single Gecko object file.
@@ -417,95 +539,109 @@ func (r *objReader) parseArchive(verbose bool) error {
 // and then the part we want to parse begins.
 // The format of that part is defined in a comment at the top
 // of cmd/internal/gkobj/objfile.gk.
-func (r *objReader) parseObject(o *GoObj, size int64) error {
-	h := make([]byte, 0, 256)
-	var c1, c2, c3 byte
-	for {
+
+func (r: *ObjReader) parseObject(o: *GoObj, size: int64): error {
+	var h = make([]byte, 0, 256)
+	var c1, c2, c3: byte
+	for () {
 		c1, c2, c3 = c2, c3, r.readByte()
 		h = append(h, c3)
 		// The new export format can contain 0 bytes.
 		// Don't consider them errors, only look for r.err != nil.
-		if r.err != nil {
+		if (r.err != null) {
 			return errCorruptObject
 		}
-		if c1 == '\n' && c2 == '!' && c3 == '\n' {
+		if (c1 == '\n' && c2 == '!' && c3 == '\n') {
 			break
 		}
 	}
 	o.TextHeader = h
-	hs := strings.Fields(string(h))
-	if len(hs) >= 4 {
+	var hs = strings.Fields(string(h))
+	if (len(hs) >= 4) {
 		o.Arch = hs[3]
 	}
 	o.Offset = r.offset
+	o.Data.Offset = r.offset
 	o.Size = size - int64(len(h))
-
-	p, err := r.peek(8)
-	if err != nil {
+	o.Data.Size = o.Size
+	var p, err = r.peek(8)
+	if (err != null) {
 		return err
 	}
-	if !bytes.Equal(p, []byte(gkobj.Magic)) {
-		if bytes.HasPrefix(p, []byte("\x00go1")) && bytes.HasSuffix(p, []byte("ld")) {
+	if (!bytes.Equal(p, []byte(gkobj.Magic))) {
+		if (bytes.HasPrefix(p, []byte("\x00go1")) && bytes.HasSuffix(p, []byte("ld"))) {
 			return r.error(ErrGoObjOtherVersion{p[1:]}) // strip the \x00 byte
 		}
 		return r.error(errCorruptObject)
 	}
 	r.skip(o.Size)
-	return nil
+	return null
 }
 
 // AddEntry adds an entry to the end of a, with the content from r.
-func (a *Archive) AddEntry(typ EntryType, name string, mtime int64, uid, gid int, mode os.FileMode, size int64, r io.Reader) {
-	off, err := a.f.Seek(0, io.SeekEnd)
-	if err != nil {
+
+func (a: *Archive) AddEntry(typ: EntryType, name: string, mtime: int64, uid: int, gid: int, mode: os.FileMode, size: int64, r: io.Reader) {
+	var off, err = a.f.Seek(0, io.SeekEnd)
+	if (err != null) {
 		log.Fatal(err)
 	}
-	n, err := fmt.Fprintf(a.f, entryHeader, exactly16Bytes(name), mtime, uid, gid, mode, size)
-	if err != nil || n != entryLen {
+	var n: int
+	n, err = fmt.Fprintf(a.f, entryHeader, exactly16Bytes(name), mtime, uid, gid, mode, size)
+	if (err != null || n != entryLen) {
 		log.Fatal("writing entry header: ", err)
 	}
-	n1, _ := io.CopyN(a.f, r, size)
-	if n1 != size {
+	var n1, _ = io.CopyN(a.f, r, size)
+	if (n1 != size) {
 		log.Fatal(err)
 	}
-	if (off+size)&1 != 0 {
+	if ((off + size) & 1 != 0) {
 		a.f.Write([]byte{0}) // pad to even byte
 	}
 	a.Entries = append(a.Entries, Entry{
-		Name:  name,
-		Type:  typ,
+		Name: name,
+		Type: typ,
 		Mtime: mtime,
-		Uid:   uid,
-		Gid:   gid,
-		Mode:  mode,
-		Data:  Data{off + entryLen, size},
+		Uid: uid,
+		Gid: gid,
+		Mode: mode,
+		Data: Data{off + entryLen, size},
+		Offset: off + entryLen,
+		Size: size,
 	})
 }
+
+export AddEntry
 
 // exactly16Bytes truncates the string if necessary so it is at most 16 bytes long,
 // then pads the result with spaces to be exactly 16 bytes.
 // Fmt uses runes for its width calculation, but we need bytes in the entry header.
-func exactly16Bytes(s string) string {
-	if len(s) > 16 && strings.HasSuffix(s, ".syso") {
-		s = s[:len(s)-len(".syso")]
-		for len(s) > 16-len(".syso") {
-			_, wid := utf8.DecodeLastRuneInString(s)
-			s = s[:len(s)-wid]
+
+func exactly16Bytes(s: string): string {
+	if (len(s) > 16 && strings.HasSuffix(s, ".syso")) {
+		s = s[:len(s) - len(".syso")]
+		for (len(s) > 16 - len(".syso")) {
+			var _, wid = utf8.DecodeLastRuneInString(s)
+			s = s[:len(s) - wid]
 		}
 		s += ".syso"
 	}
-	for len(s) > 16 {
-		_, wid := utf8.DecodeLastRuneInString(s)
-		s = s[:len(s)-wid]
+	for (len(s) > 16) {
+		var _, wid = utf8.DecodeLastRuneInString(s)
+		s = s[:len(s) - wid]
 	}
 	const sixteenSpaces = "                "
-	s += sixteenSpaces[:16-len(s)]
+	s += sixteenSpaces[:16 - len(s)]
 	return s
 }
 
 // architecture-independent object file output
+
 const HeaderSize = 60
 
-func FormatHeader(arhdr []byte, name string, size int64) {
+export HeaderSize
+
+func FormatHeader(arhdr: []byte, name: string, size: int64) {
 	copy(arhdr[:], fmt.Sprintf("%-16s%-12d%-6d%-6d%-8o%-10d`\n", name, 0, 0, 0, 0644, size))
 }
+
+export FormatHeader

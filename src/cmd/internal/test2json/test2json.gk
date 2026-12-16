@@ -8,92 +8,147 @@
 // See the cmd/test2json documentation for details of the JSON encoding.
 package test2json
 
-import (
-	"bytes"
-	"encoding/json"
-	"fmt"
-	"io"
-	"strconv"
-	"strings"
-	"time"
-	"unicode"
-	"unicode/utf8"
-)
+import bytes from "bytes"
+import json from "encoding/json"
+import fmt from "fmt"
+import io from "io"
+import reflect from "reflect"
+import strconv from "strconv"
+import strings from "strings"
+import time from "time"
+import unicode from "unicode"
+import utf8 from "unicode/utf8"
 
 // Mode controls details of the conversion.
-type Mode int
+type Mode (int)
+
+export Mode
 
 const (
-	Timestamp Mode = 1 << iota // include Time in events
+	Timestamp: Mode = 1 << iota // include Time in events
 )
 
+export Timestamp
+
 // event is the JSON struct we emit.
-type event struct {
-	Time        *time.Time `json:",omitempty"`
-	Action      string
-	Package     string     `json:",omitempty"`
-	Test        string     `json:",omitempty"`
-	Elapsed     *float64   `json:",omitempty"`
-	Output      *textBytes `json:",omitempty"`
-	OutputType  string     `json:",omitempty"`
-	FailedBuild string     `json:",omitempty"`
-	Key         string     `json:",omitempty"`
-	Value       string     `json:",omitempty"`
-	Path        string     `json:",omitempty"`
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported event type, as before the migration. The json
+// omitempty struct tags have no native Gecko spelling, so they
+// are carried by the reflect.StructOf twin type below, through
+// which marshaling goes; the JSON encoding is unchanged.
+
+interface Event {
+	Time: *time.Time
+	Action: string
+	Package: string
+	Test: string
+	Elapsed: *float64
+	Output: *TextBytes
+	OutputType: string
+	FailedBuild: string
+	Key: string
+	Value: string
+	Path: string
+}
+
+// Migration note: eventTaggedType is the tagged twin of Event
+// described above. Its fields have the same names, order and types
+// as the shape, plus the original json struct tags, which
+// encoding/json reads through reflect.
+
+var eventTaggedType = reflect.StructOf([]reflect.StructField{
+	{Name: "Time", Type: reflect.TypeOf((*time.Time)(null)), Tag: `json:",omitempty"`},
+	{Name: "Action", Type: reflect.TypeOf("")},
+	{Name: "Package", Type: reflect.TypeOf(""), Tag: `json:",omitempty"`},
+	{Name: "Test", Type: reflect.TypeOf(""), Tag: `json:",omitempty"`},
+	{Name: "Elapsed", Type: reflect.TypeOf((*float64)(null)), Tag: `json:",omitempty"`},
+	{Name: "Output", Type: reflect.TypeOf((*TextBytes)(null)), Tag: `json:",omitempty"`},
+	{Name: "OutputType", Type: reflect.TypeOf(""), Tag: `json:",omitempty"`},
+	{Name: "FailedBuild", Type: reflect.TypeOf(""), Tag: `json:",omitempty"`},
+	{Name: "Key", Type: reflect.TypeOf(""), Tag: `json:",omitempty"`},
+	{Name: "Value", Type: reflect.TypeOf(""), Tag: `json:",omitempty"`},
+	{Name: "Path", Type: reflect.TypeOf(""), Tag: `json:",omitempty"`},
+})
+
+func eventValue(e: *Event): reflect.Value {
+	var v = reflect.New(eventTaggedType).Elem()
+	v.Field(0).Set(reflect.ValueOf(e.Time))
+	v.Field(1).Set(reflect.ValueOf(e.Action))
+	v.Field(2).Set(reflect.ValueOf(e.Package))
+	v.Field(3).Set(reflect.ValueOf(e.Test))
+	v.Field(4).Set(reflect.ValueOf(e.Elapsed))
+	v.Field(5).Set(reflect.ValueOf(e.Output))
+	v.Field(6).Set(reflect.ValueOf(e.OutputType))
+	v.Field(7).Set(reflect.ValueOf(e.FailedBuild))
+	v.Field(8).Set(reflect.ValueOf(e.Key))
+	v.Field(9).Set(reflect.ValueOf(e.Value))
+	v.Field(10).Set(reflect.ValueOf(e.Path))
+	return v
 }
 
 // textBytes is a hack to get JSON to emit a []byte as a string
 // without actually copying it to a string.
 // It implements encoding.TextMarshaler, which returns its text form as a []byte,
 // and then json encodes that text form as a string (which was our goal).
-type textBytes []byte
+// Migration note: the defined type name is PascalCase; it lowers
+// to the unexported textBytes type, as before the migration.
 
-func (b textBytes) MarshalText() ([]byte, error) { return b, nil }
+type TextBytes ([]byte)
+
+export MarshalText
+
+func (b: TextBytes) MarshalText(): (data: []byte, err: error) {
+	return b, null
+}
 
 // A Converter holds the state of a test-to-JSON conversion.
 // It implements io.WriteCloser; the caller writes test output in,
 // and the converter writes JSON output to w.
-type Converter struct {
-	w           io.Writer  // JSON output stream
-	pkg         string     // package to name in events
-	mode        Mode       // mode bits
-	start       time.Time  // time converter started
-	testName    string     // name of current test, for output attribution
-	report      []*event   // pending test result reports (nested for subtests)
-	result      string     // overall test result if seen
-	input       lineBuffer // input buffer
-	output      lineBuffer // output buffer
-	markFraming bool       // require ^V marker to introduce test framing line
-	markErrEnd  bool       // within an error, require ^N marker to end
-	markEscape  bool       // the next character should be considered to be escaped
-	isFraming   bool       // indicates the output being written is framing
+
+interface Converter {
+	w: io.Writer // JSON output stream
+	pkg: string // package to name in events
+	mode: Mode // mode bits
+	start: time.Time // time converter started
+	testName: string // name of current test, for output attribution
+	report: []*Event // pending test result reports (nested for subtests)
+	result: string // overall test result if seen
+	input: LineBuffer // input buffer
+	output: LineBuffer // output buffer
+	markFraming: boolean // require ^V marker to introduce test framing line
+	markErrEnd: boolean // within an error, require ^N marker to end
+	markEscape: boolean // the next character should be considered to be escaped
+	isFraming: boolean // indicates the output being written is framing
 
 	// failedBuild is set to the package ID of the cause of a build failure,
 	// if that's what caused this test to fail.
-	failedBuild string
+	failedBuild: string
 }
 
-// inBuffer and outBuffer are the input and output buffer sizes.
-// They're variables so that they can be reduced during testing.
-//
-// The input buffer needs to be able to hold any single test
-// directive line we want to recognize, like:
-//
-//	<many spaces> --- PASS: very/nested/s/u/b/t/e/s/t
-//
-// If anyone reports a test directive line > 4k not working, it will
-// be defensible to suggest they restructure their test or test names.
-//
-// The output buffer must be >= utf8.UTFMax, so that it can
-// accumulate any single UTF8 sequence. Lines that fit entirely
-// within the output buffer are emitted in single output events.
-// Otherwise they are split into multiple events.
-// The output buffer size therefore limits the size of the encoding
-// of a single JSON output event. 1k seems like a reasonable balance
-// between wanting to avoid splitting an output line and not wanting to
-// generate enormous output events.
+export Converter
+
 var (
-	inBuffer  = 4096
+	// inBuffer and outBuffer are the input and output buffer sizes.
+	// They're variables so that they can be reduced during testing.
+	//
+	// The input buffer needs to be able to hold any single test
+	// directive line we want to recognize, like:
+	//
+	//	<many spaces> --- PASS: very/nested/s/u/b/t/e/s/t
+	//
+	// If anyone reports a test directive line > 4k not working, it will
+	// be defensible to suggest they restructure their test or test names.
+	//
+	// The output buffer must be >= utf8.UTFMax, so that it can
+	// accumulate any single UTF8 sequence. Lines that fit entirely
+	// within the output buffer are emitted in single output events.
+	// Otherwise they are split into multiple events.
+	// The output buffer size therefore limits the size of the encoding
+	// of a single JSON output event. 1k seems like a reasonable balance
+	// between wanting to avoid splitting an output line and not wanting to
+	// generate enormous output events.
+
+	inBuffer = 4096
 	outBuffer = 1024
 )
 
@@ -122,38 +177,47 @@ var (
 //
 // The pkg string, if present, specifies the import path to
 // report in the JSON stream.
-func NewConverter(w io.Writer, pkg string, mode Mode) *Converter {
-	c := new(Converter)
-	*c = Converter{
-		w:     w,
-		pkg:   pkg,
-		mode:  mode,
+
+export NewConverter
+
+func NewConverter(w: io.Writer, pkg: string, mode: Mode): *Converter {
+	var c = new(Converter)
+	(*c) = Converter{
+		w: w,
+		pkg: pkg,
+		mode: mode,
 		start: time.Now(),
-		input: lineBuffer{
-			b:    make([]byte, 0, inBuffer),
+		input: LineBuffer{
+			b: make([]byte, 0, inBuffer),
 			line: c.handleInputLine,
 			part: c.output.write,
 		},
-		output: lineBuffer{
-			b:    make([]byte, 0, outBuffer),
+		output: LineBuffer{
+			b: make([]byte, 0, outBuffer),
 			line: c.writeOutputEvent,
 			part: c.writeOutputEvent,
 		},
 	}
-	c.writeEvent(&event{Action: "start"})
+	c.writeEvent(&Event{Action: "start"})
 	return c
 }
 
 // Write writes the test input to the converter.
-func (c *Converter) Write(b []byte) (int, error) {
+
+export Write
+
+func (c: *Converter) Write(b: []byte): (n: int, err: error) {
 	c.input.write(b)
-	return len(b), nil
+	return len(b), null
 }
 
 // Exited marks the test process as having exited with the given error.
-func (c *Converter) Exited(err error) {
-	if err == nil {
-		if c.result != "skip" {
+
+export Exited
+
+func (c: *Converter) Exited(err: error) {
+	if (err == null) {
+		if (c.result != "skip") {
 			c.result = "pass"
 		}
 	} else {
@@ -164,15 +228,18 @@ func (c *Converter) Exited(err error) {
 // SetFailedBuild sets the package ID that is the root cause of a build failure
 // for this test. This will be reported in the final "fail" event's FailedBuild
 // field.
-func (c *Converter) SetFailedBuild(pkgID string) {
+
+export SetFailedBuild
+
+func (c: *Converter) SetFailedBuild(pkgID: string) {
 	c.failedBuild = pkgID
 }
 
 const (
-	markFraming  byte = 'V' &^ '@' // ^V: framing
-	markErrBegin byte = 'O' &^ '@' // ^O: start of error
-	markErrEnd   byte = 'N' &^ '@' // ^N: end of error
-	markEscape   byte = '[' &^ '@' // ^[: escape
+	markFraming: byte = 'V' &^ '@' // ^V: framing
+	markErrBegin: byte = 'O' &^ '@' // ^O: start of error
+	markErrEnd: byte = 'N' &^ '@' // ^N: end of error
+	markEscape: byte = '[' &^ '@' // ^[: escape
 )
 
 var (
@@ -187,7 +254,7 @@ var (
 	bigFailErrorPrefix = []byte("FAIL\t")
 
 	// an === NAME line with no test name, if trailing spaces are deleted
-	emptyName     = []byte("=== NAME")
+	emptyName = []byte("=== NAME")
 	emptyNameLine = []byte("=== NAME  \n")
 
 	updates = [][]byte{
@@ -218,88 +285,85 @@ var (
 // handleInputLine handles a single whole test output line.
 // It must write the line to c.output but may choose to do so
 // before or after emitting other events.
-func (c *Converter) handleInputLine(line []byte) {
-	if len(line) == 0 {
+
+func (c: *Converter) handleInputLine(line: []byte) {
+	if (len(line) == 0) {
 		return
 	}
-	sawMarker := false
-	if c.markFraming && line[0] != markFraming {
+	var sawMarker = false
+	if (c.markFraming && line[0] != markFraming) {
 		c.output.write(line)
 		return
 	}
-	if line[0] == markFraming {
+	if (line[0] == markFraming) {
 		c.output.flush()
 		sawMarker = true
 		line = line[1:]
 	}
-
 	// Trim is line without \n or \r\n.
-	trim := line
-	if len(trim) > 0 && trim[len(trim)-1] == '\n' {
-		trim = trim[:len(trim)-1]
-		if len(trim) > 0 && trim[len(trim)-1] == '\r' {
-			trim = trim[:len(trim)-1]
+	var trim = line
+	if (len(trim) > 0 && trim[len(trim) - 1] == '\n') {
+		trim = trim[:len(trim) - 1]
+		if (len(trim) > 0 && trim[len(trim) - 1] == '\r') {
+			trim = trim[:len(trim) - 1]
 		}
 	}
-
 	// === CONT followed by an empty test name can lose its trailing spaces.
-	if bytes.Equal(trim, emptyName) {
+	if (bytes.Equal(trim, emptyName)) {
 		line = emptyNameLine
-		trim = line[:len(line)-1]
+		trim = line[:len(line) - 1]
 	}
-
 	// Final PASS or FAIL.
-	if bytes.Equal(trim, bigPass) || bytes.Equal(trim, bigFail) || bytes.HasPrefix(trim, bigFailErrorPrefix) {
+	if (bytes.Equal(trim, bigPass) || bytes.Equal(trim, bigFail) || bytes.HasPrefix(trim, bigFailErrorPrefix)) {
 		c.flushReport(0)
 		c.testName = ""
 		c.markFraming = sawMarker
 		c.writeFraming(line)
-		if bytes.Equal(trim, bigPass) {
+		if (bytes.Equal(trim, bigPass)) {
 			c.result = "pass"
 		} else {
 			c.result = "fail"
 		}
 		return
 	}
-
 	// Special case for entirely skipped test binary: "?   \tpkgname\t[no test files]\n" is only line.
 	// Report it as plain output but remember to say skip in the final summary.
-	if bytes.HasPrefix(line, skipLinePrefix) && bytes.HasSuffix(trim, skipLineSuffix) && len(c.report) == 0 {
+	if (bytes.HasPrefix(line, skipLinePrefix) && bytes.HasSuffix(trim, skipLineSuffix) && len(c.report) == 0) {
 		c.result = "skip"
 	}
-
 	// "=== RUN   "
 	// "=== PAUSE "
 	// "=== CONT  "
-	origLine := line
-	ok := false
-	indent := 0
-	for _, magic := range updates {
-		if bytes.HasPrefix(line, magic) {
+	var origLine = line
+	var ok = false
+	var indent = 0
+	var magic: []byte
+	for (_, magic = range updates) {
+		if (bytes.HasPrefix(line, magic)) {
 			ok = true
 			break
 		}
 	}
-	if !ok {
+	if (!ok) {
 		// "--- PASS: "
 		// "--- FAIL: "
 		// "--- SKIP: "
 		// "--- BENCH: "
 		// but possibly indented.
-		for bytes.HasPrefix(line, fourSpace) {
+		for (bytes.HasPrefix(line, fourSpace)) {
 			line = line[4:]
 			indent++
 		}
-		for _, magic := range reports {
-			if bytes.HasPrefix(line, magic) {
+		var magic: []byte
+		for (_, magic = range reports) {
+			if (bytes.HasPrefix(line, magic)) {
 				ok = true
 				break
 			}
 		}
 	}
-
 	// Not a special test output line.
-	if !ok {
+	if (!ok) {
 		// Lookup the name of the test which produced the output using the
 		// indentation of the output as an index into the stack of the current
 		// subtests.
@@ -307,34 +371,34 @@ func (c *Converter) handleInputLine(line []byte) {
 		// then the output must have included extra indentation. We can't
 		// determine which subtest produced this output, so we default to the
 		// old behaviour of assuming the most recently run subtest produced it.
-		if indent > 0 && indent <= len(c.report) {
-			c.testName = c.report[indent-1].Test
+		if (indent > 0 && indent <= len(c.report)) {
+			c.testName = c.report[indent - 1].Test
 		}
 		c.output.write(origLine)
 		return
 	}
-
 	// Parse out action and test name from "=== ACTION: Name".
-	action, name, _ := strings.Cut(string(line[len("=== "):]), " ")
+	var action, name, _ = strings.Cut(string(line[len("=== "):]), " ")
 	action = strings.TrimSuffix(action, ":")
 	action = strings.ToLower(action)
 	name = strings.TrimSpace(name)
-
-	e := &event{Action: action}
-	if line[0] == '-' { // PASS or FAIL report
+	var e = &Event{Action: action}
+	if (line[0] == '-') {
+		// PASS or FAIL report
 		// Parse out elapsed time.
-		if i := strings.Index(name, " ("); i >= 0 {
-			if strings.HasSuffix(name, "s)") {
-				t, err := strconv.ParseFloat(name[i+2:len(name)-2], 64)
-				if err == nil {
-					if c.mode&Timestamp != 0 {
+		var i = strings.Index(name, " (")
+		if (i >= 0) {
+			if (strings.HasSuffix(name, "s)")) {
+				var t, err = strconv.ParseFloat(name[i + 2:len(name) - 2], 64)
+				if (err == null) {
+					if (c.mode & Timestamp != 0) {
 						e.Elapsed = &t
 					}
 				}
 			}
 			name = name[:i]
 		}
-		if len(c.report) < indent {
+		if (len(c.report) < indent) {
 			// Nested deeper than expected.
 			// Treat this line as plain output.
 			c.output.write(origLine)
@@ -349,54 +413,56 @@ func (c *Converter) handleInputLine(line []byte) {
 		c.writeFraming(origLine)
 		return
 	}
-	switch action {
-	case "artifacts":
+	switch (action) {
+	case "artifacts": {
 		name, e.Path, _ = strings.Cut(name, " ")
-	case "attr":
-		var rest string
+	}
+	case "attr": {
+		var rest: string
 		name, rest, _ = strings.Cut(name, " ")
 		e.Key, e.Value, _ = strings.Cut(rest, " ")
+	}
 	}
 	// === update.
 	// Finish any pending PASS/FAIL reports.
 	c.markFraming = sawMarker
 	c.flushReport(0)
 	c.testName = name
-
-	if action == "name" {
+	if (action == "name") {
 		// This line is only generated to get c.testName right.
 		// Don't emit an event.
 		return
 	}
-
-	if action == "pause" {
+	if (action == "pause") {
 		// For a pause, we want to write the pause notification before
 		// delivering the pause event, just so it doesn't look like the test
 		// is generating output immediately after being paused.
 		c.writeFraming(origLine)
 	}
 	c.writeEvent(e)
-	if action != "pause" {
+	if (action != "pause") {
 		c.writeFraming(origLine)
 	}
-
 	return
 }
 
-func (c *Converter) writeFraming(line []byte) {
+func (c: *Converter) writeFraming(line: []byte) {
 	// This is a less than ideal way to 'pass' state around, but it's the best
 	// we can do without substantially modifying the line buffer.
 	c.isFraming = true
-	defer func() { c.isFraming = false }()
+	defer func() {
+		c.isFraming = false
+	}()
 	c.output.write(line)
 }
 
 // flushReport flushes all pending PASS/FAIL reports at levels >= depth.
-func (c *Converter) flushReport(depth int) {
+
+func (c: *Converter) flushReport(depth: int) {
 	c.testName = ""
-	for len(c.report) > depth {
-		e := c.report[len(c.report)-1]
-		c.report = c.report[:len(c.report)-1]
+	for (len(c.report) > depth) {
+		var e = c.report[len(c.report) - 1]
+		c.report = c.report[:len(c.report) - 1]
 		c.writeEvent(e)
 	}
 }
@@ -404,32 +470,35 @@ func (c *Converter) flushReport(depth int) {
 // Close marks the end of the gecko test output.
 // It flushes any pending input and then output (only partial lines at this point)
 // and then emits the final overall package-level pass/fail event.
-func (c *Converter) Close() error {
+
+export Close
+
+func (c: *Converter) Close(): error {
 	c.input.flush()
 	c.output.flush()
-	if c.result != "" {
-		e := &event{Action: c.result}
-		if c.mode&Timestamp != 0 {
-			dt := time.Since(c.start).Round(1 * time.Millisecond).Seconds()
+	if (c.result != "") {
+		var e = &Event{Action: c.result}
+		if (c.mode & Timestamp != 0) {
+			var dt = time.Since(c.start).Round(1 * time.Millisecond).Seconds()
 			e.Elapsed = &dt
 		}
-		if c.result == "fail" {
+		if (c.result == "fail") {
 			e.FailedBuild = c.failedBuild
 		}
 		c.writeEvent(e)
 	}
-	return nil
+	return null
 }
 
 // writeOutputEvent writes a single output event with the given bytes.
-func (c *Converter) writeOutputEvent(out []byte) {
-	var typ string
-	if c.isFraming {
+
+func (c: *Converter) writeOutputEvent(out: []byte) {
+	var typ: string
+	if (c.isFraming) {
 		typ = "frame"
-	} else if c.markErrEnd {
+	} else if (c.markErrEnd) {
 		typ = "error-continue"
 	}
-
 	// Check for markers.
 	//
 	// An escape mark and the character it escapes may be passed in separate
@@ -443,68 +512,63 @@ func (c *Converter) writeOutputEvent(out []byte) {
 	// does not print a newline. Thus we track the error status with
 	// [Converter.markErrEnd] and issue separate events if there is content
 	// before [markErrBegin] or after [markErrEnd].
-	for i := 0; i < len(out); i++ {
-		if c.markEscape {
+	var i: int
+	for (i = 0; i < len(out); i++) {
+		if (c.markEscape) {
 			c.markEscape = false
 			continue
 		}
-
-		switch out[i] {
-		case markEscape:
+		switch (out[i]) {
+		case markEscape: {
 			// Elide the mark
-			out = append(out[:i], out[i+1:]...)
+			out = append(out[:i], out[i + 1:]...)
 			i--
-
 			// Skip the next character
 			c.markEscape = true
-
-		case markErrBegin:
+		}
+		case markErrBegin: {
 			// If there is content before the mark, emit it as a separate event
-			if i > 0 {
-				out2 := out[:i]
-				c.writeEvent(&event{
-					Action:     "output",
-					Output:     (*textBytes)(&out2),
-					OutputType: typ,
-				})
+			if (i > 0) {
+				var out2 = out[:i]
+				c.writeEvent(&Event{
+						Action: "output",
+						Output: (*TextBytes)(&out2),
+						OutputType: typ,
+					})
 			}
-
 			// Process the error
 			c.markErrEnd = true
 			typ = "error"
-			out = out[i+1:]
+			out = out[i + 1:]
 			i = 0
-
-		case markErrEnd:
+		}
+		case markErrEnd: {
 			// Elide the mark
-			out = append(out[:i], out[i+1:]...)
-
+			out = append(out[:i], out[i + 1:]...)
 			// If the next character is \n, include it
-			if i < len(out) && out[i] == '\n' {
+			if (i < len(out) && out[i] == '\n') {
 				i++
 			}
-
 			// Emit the error
-			out2 := out[:i]
-			c.writeEvent(&event{
-				Action:     "output",
-				Output:     (*textBytes)(&out2),
-				OutputType: typ,
-			})
-
+			var out2 = out[:i]
+			c.writeEvent(&Event{
+					Action: "output",
+					Output: (*TextBytes)(&out2),
+					OutputType: typ,
+				})
 			// Process the rest
 			c.markErrEnd = false
 			typ = ""
 			out = out[i:]
 			i = 0
 		}
+		}
 	}
-
 	// Send the remaining output
-	if len(out) > 0 {
-		c.writeEvent(&event{
-			Action:     "output",
-			Output:     (*textBytes)(&out),
+	if (len(out) > 0) {
+		c.writeEvent(&Event{
+			Action: "output",
+			Output: (*TextBytes)(&out),
 			OutputType: typ,
 		})
 	}
@@ -512,17 +576,18 @@ func (c *Converter) writeOutputEvent(out []byte) {
 
 // writeEvent writes a single event.
 // It adds the package, time (if requested), and test name (if needed).
-func (c *Converter) writeEvent(e *event) {
+
+func (c: *Converter) writeEvent(e: *Event) {
 	e.Package = c.pkg
-	if c.mode&Timestamp != 0 {
-		t := time.Now()
+	if (c.mode & Timestamp != 0) {
+		var t = time.Now()
 		e.Time = &t
 	}
-	if e.Test == "" {
+	if (e.Test == "") {
 		e.Test = c.testName
 	}
-	js, err := json.Marshal(e)
-	if err != nil {
+	var js, err = json.Marshal(eventValue(e).Interface())
+	if (err != null) {
 		// Should not happen - event is valid for json.Marshal.
 		fmt.Fprintf(c.w, "testjson internal error: %v\n", err)
 		return
@@ -541,31 +606,35 @@ func (c *Converter) writeEvent(e *event) {
 // that fits entirely in cap(b). It will handle input lines longer than cap(b) by
 // calling part(x) for sections of the line. The line will be split at UTF8 boundaries,
 // and the final call to part for a long line includes the final newline.
-type lineBuffer struct {
-	b       []byte       // buffer
-	mid     bool         // whether we're in the middle of a long line
-	line    func([]byte) // line callback
-	part    func([]byte) // partial line callback
-	escaped bool
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported lineBuffer type, as before the migration.
+
+interface LineBuffer {
+	b: []byte // buffer
+	mid: boolean // whether we're in the middle of a long line
+	line: func(b: []byte) // line callback
+	part: func(b: []byte) // partial line callback
+	escaped: boolean
 }
 
 // write writes b to the buffer.
-func (l *lineBuffer) write(b []byte) {
-	for len(b) > 0 {
-		// Copy what we can into l.b.
-		m := copy(l.b[len(l.b):cap(l.b)], b)
-		l.b = l.b[:len(l.b)+m]
-		b = b[m:]
 
+func (l: *LineBuffer) write(b: []byte) {
+	for (len(b) > 0) {
+		// Copy what we can into l.b.
+		var m = copy(l.b[len(l.b):cap(l.b)], b)
+		l.b = l.b[:len(l.b) + m]
+		b = b[m:]
 		// Process lines in l.b.
-		i := 0
-		for i < len(l.b) {
-			j, w := l.indexEOL(l.b[i:])
-			if j < 0 {
-				if !l.mid {
-					if j := bytes.IndexByte(l.b[i:], '\t'); j >= 0 {
-						if isBenchmarkName(bytes.TrimRight(l.b[i:i+j], " ")) {
-							l.part(l.b[i : i+j+1])
+		var i = 0
+		for (i < len(l.b)) {
+			var j, w = l.indexEOL(l.b[i:])
+			if (j < 0) {
+				if (!l.mid) {
+					var j = bytes.IndexByte(l.b[i:], '\t')
+					if (j >= 0) {
+						if (isBenchmarkName(bytes.TrimRight(l.b[i:i + j], " "))) {
+							l.part(l.b[i:i + j + 1])
 							l.mid = true
 							i += j + 1
 						}
@@ -573,8 +642,8 @@ func (l *lineBuffer) write(b []byte) {
 				}
 				break
 			}
-			e := i + j + w
-			if l.mid {
+			var e = i + j + w
+			if (l.mid) {
 				// Found the end of a partial line.
 				l.part(l.b[i:e])
 				l.mid = false
@@ -584,20 +653,18 @@ func (l *lineBuffer) write(b []byte) {
 			}
 			i = e
 		}
-
 		// Whatever's left in l.b is a line fragment.
-		if i == 0 && len(l.b) == cap(l.b) {
+		if (i == 0 && len(l.b) == cap(l.b)) {
 			// The whole buffer is a fragment.
 			// Emit it as the beginning (or continuation) of a partial line.
-			t := trimUTF8(l.b)
+			var t = trimUTF8(l.b)
 			l.part(l.b[:t])
 			l.b = l.b[:copy(l.b, l.b[t:])]
 			l.mid = true
 		}
-
 		// There's room for more input.
 		// Slide it down in hope of completing the line.
-		if i > 0 {
+		if (i > 0) {
 			l.b = l.b[:copy(l.b, l.b[i:])]
 		}
 	}
@@ -608,26 +675,27 @@ func (l *lineBuffer) write(b []byte) {
 // A line ending is either a \n or the empty string just before a ^V not beginning a line.
 // The output width for \n is 1 (meaning it should be printed)
 // but the output width for ^V is 0 (meaning it should be left to begin the next line).
-func (l *lineBuffer) indexEOL(b []byte) (pos, wid int) {
-	for i, c := range b {
+
+func (l: *LineBuffer) indexEOL(b: []byte): (pos: int, wid: int) {
+	var i: int
+	var c: byte
+	for (i, c = range b) {
 		// Escape has no effect on \n
-		if c == '\n' {
+		if (c == '\n') {
 			return i, 1
 		}
-
 		// Ignore this character if the previous one was ^[
-		if l.escaped {
+		if (l.escaped) {
 			l.escaped = false
 			continue
 		}
-
 		// If this character is `^[`, set the escaped flag and continue
-		if c == markEscape {
+		if (c == markEscape) {
 			l.escaped = true
 			continue
 		}
-
-		if c == markFraming && i > 0 { // test -v=json emits ^V at start of framing lines
+		if (c == markFraming && i > 0) {
+			// test -v=json emits ^V at start of framing lines
 			return i, 0
 		}
 	}
@@ -635,8 +703,9 @@ func (l *lineBuffer) indexEOL(b []byte) (pos, wid int) {
 }
 
 // flush flushes the line buffer.
-func (l *lineBuffer) flush() {
-	if len(l.b) > 0 {
+
+func (l: *LineBuffer) flush() {
+	if (len(l.b) > 0) {
 		// Must be a line without a \n, so a partial line.
 		l.part(l.b)
 		l.b = l.b[:0]
@@ -647,14 +716,16 @@ var benchmark = []byte("Benchmark")
 
 // isBenchmarkName reports whether b is a valid benchmark name
 // that might appear as the first field in a benchmark result line.
-func isBenchmarkName(b []byte) bool {
-	if !bytes.HasPrefix(b, benchmark) {
+
+func isBenchmarkName(b: []byte): boolean {
+	if (!bytes.HasPrefix(b, benchmark)) {
 		return false
 	}
-	if len(b) == len(benchmark) { // just "Benchmark"
+	if (len(b) == len(benchmark)) {
+		// just "Benchmark"
 		return true
 	}
-	r, _ := utf8.DecodeRune(b[len(benchmark):])
+	var r, _ = utf8.DecodeRune(b[len(benchmark):])
 	return !unicode.IsLower(r)
 }
 
@@ -663,23 +734,29 @@ func isBenchmarkName(b []byte) bool {
 //
 // If a large text buffer must be split before position i at the latest,
 // splitting at position trimUTF(b[:i]) avoids splitting a UTF-8 sequence.
-func trimUTF8(b []byte) int {
+
+func trimUTF8(b: []byte): int {
 	// Scan backward to find non-continuation byte.
-	for i := 1; i < utf8.UTFMax && i <= len(b); i++ {
-		if c := b[len(b)-i]; c&0xc0 != 0x80 {
-			switch {
-			case c&0xe0 == 0xc0:
-				if i < 2 {
+	var i: int
+	for (i = 1; i < utf8.UTFMax && i <= len(b); i++) {
+		var c = b[len(b) - i]
+		if (c & 0xc0 != 0x80) {
+			switch () {
+			case c & 0xe0 == 0xc0: {
+				if (i < 2) {
 					return len(b) - i
 				}
-			case c&0xf0 == 0xe0:
-				if i < 3 {
+			}
+			case c & 0xf0 == 0xe0: {
+				if (i < 3) {
 					return len(b) - i
 				}
-			case c&0xf8 == 0xf0:
-				if i < 4 {
+			}
+			case c & 0xf8 == 0xf0: {
+				if (i < 4) {
 					return len(b) - i
 				}
+			}
 			}
 			break
 		}

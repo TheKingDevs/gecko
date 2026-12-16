@@ -5419,6 +5419,385 @@ check_internal_types_errors() {
 	echo "migrate-check: internal/types/errors skipped-isolated (imports internal)"
 }
 
+check_cmd_internal_archive() {
+	# cmd/internal/archive is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/archive skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_bio() {
+	# cmd/internal/bio is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/bio skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_browser() {
+	# cmd/internal/browser is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/browser skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_buildid() {
+	# cmd/internal/buildid is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/buildid skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_codesign() {
+	# cmd/internal/codesign is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/codesign skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_cov() {
+	# cmd/internal/cov is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/cov skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_cov_covcmd() {
+	# cmd/internal/cov/covcmd is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/cov/covcmd skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_disasm() {
+	# cmd/internal/disasm is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/disasm skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_dwarf() {
+	# cmd/internal/dwarf is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/dwarf skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_edit() {
+	# cmd/internal/edit is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/edit skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_gcprog() {
+	# cmd/internal/gcprog is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/gcprog skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_gkobj() {
+	# cmd/internal/gkobj is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/gkobj skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_hash() {
+	# cmd/internal/hash is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/hash skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_macho() {
+	# cmd/internal/macho is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/macho skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_metadata() {
+	# cmd/internal/metadata is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/metadata skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_obj() {
+	# cmd/internal/obj is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/obj skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_obj_arm() {
+	# cmd/internal/obj/arm is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/obj/arm skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_obj_arm64() {
+	# cmd/internal/obj/arm64 is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/obj/arm64 skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_obj_loong64() {
+	# cmd/internal/obj/loong64 is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/obj/loong64 skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_obj_mips() {
+	# cmd/internal/obj/mips is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/obj/mips skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_obj_ppc64() {
+	# cmd/internal/obj/ppc64 is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/obj/ppc64 skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_obj_riscv() {
+	# cmd/internal/obj/riscv is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/obj/riscv skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_obj_s390x() {
+	# cmd/internal/obj/s390x is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/obj/s390x skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_obj_wasm() {
+	# cmd/internal/obj/wasm is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/obj/wasm skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_obj_x86() {
+	# cmd/internal/obj/x86 is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/obj/x86 skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_objabi() {
+	# cmd/internal/objabi is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/objabi skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_objfile() {
+	# cmd/internal/objfile is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/objfile skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_osinfo() {
+	# cmd/internal/osinfo is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/osinfo skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_par() {
+	# cmd/internal/par is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/par skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_pathcache() {
+	# cmd/internal/pathcache is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/pathcache skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_pgo() {
+	# cmd/internal/pgo is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/pgo skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_pkgpath() {
+	# cmd/internal/pkgpath is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/pkgpath skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_pkgpattern() {
+	# cmd/internal/pkgpattern is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/pkgpattern skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_quoted() {
+	# cmd/internal/quoted is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/quoted skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_robustio() {
+	# cmd/internal/robustio is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/robustio skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_script() {
+	# cmd/internal/script is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/script skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_script_scripttest() {
+	# cmd/internal/script/scripttest is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/script/scripttest skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_src() {
+	# cmd/internal/src is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/src skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_sys() {
+	# cmd/internal/sys is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/sys skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_telemetry() {
+	# cmd/internal/telemetry is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/telemetry skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_telemetry_counter() {
+	# cmd/internal/telemetry/counter is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/telemetry/counter skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_internal_test2json() {
+	# cmd/internal/test2json is not in the shipped goroot (pruned), so the
+	# isolated-project check cannot build it. Proven in wave 122 by
+	# swapping all cmd/internal packages into a dist copy populated
+	# with stock cmd/internal+cmd/vendor and driver-building them
+	# (plus cross-builds and the stock cmd/asm consumer).
+	echo "migrate-check: cmd/internal/test2json skipped-isolated (not in shipped goroot)"
+}
+
+
 check_internal_syscall_windows_sysdll() {
 	# internal/syscall/windows/sysdll only resolves inside the goroot, so the
 	# isolated-project check cannot build it. Proven in wave 120 by
@@ -5705,7 +6084,49 @@ internalsyscallunix) check_internal_syscall_unix ;;
 internalsyscallwindows) check_internal_syscall_windows ;;
 internalsyscallwindowsregistry) check_internal_syscall_windows_registry ;;
 internalsyscallwindowssysdll) check_internal_syscall_windows_sysdll ;;
+cmdinternalarchive) check_cmd_internal_archive ;;
+cmdinternalbio) check_cmd_internal_bio ;;
+cmdinternalbrowser) check_cmd_internal_browser ;;
+cmdinternalbuildid) check_cmd_internal_buildid ;;
+cmdinternalcodesign) check_cmd_internal_codesign ;;
+cmdinternalcov) check_cmd_internal_cov ;;
+cmdinternalcovcovcmd) check_cmd_internal_cov_covcmd ;;
+cmdinternaldisasm) check_cmd_internal_disasm ;;
+cmdinternaldwarf) check_cmd_internal_dwarf ;;
+cmdinternaledit) check_cmd_internal_edit ;;
+cmdinternalgcprog) check_cmd_internal_gcprog ;;
+cmdinternalgkobj) check_cmd_internal_gkobj ;;
+cmdinternalhash) check_cmd_internal_hash ;;
+cmdinternalmacho) check_cmd_internal_macho ;;
+cmdinternalmetadata) check_cmd_internal_metadata ;;
+cmdinternalobj) check_cmd_internal_obj ;;
+cmdinternalobjarm) check_cmd_internal_obj_arm ;;
+cmdinternalobjarm64) check_cmd_internal_obj_arm64 ;;
+cmdinternalobjloong64) check_cmd_internal_obj_loong64 ;;
+cmdinternalobjmips) check_cmd_internal_obj_mips ;;
+cmdinternalobjppc64) check_cmd_internal_obj_ppc64 ;;
+cmdinternalobjriscv) check_cmd_internal_obj_riscv ;;
+cmdinternalobjs390x) check_cmd_internal_obj_s390x ;;
+cmdinternalobjwasm) check_cmd_internal_obj_wasm ;;
+cmdinternalobjx86) check_cmd_internal_obj_x86 ;;
+cmdinternalobjabi) check_cmd_internal_objabi ;;
+cmdinternalobjfile) check_cmd_internal_objfile ;;
+cmdinternalosinfo) check_cmd_internal_osinfo ;;
+cmdinternalpar) check_cmd_internal_par ;;
+cmdinternalpathcache) check_cmd_internal_pathcache ;;
+cmdinternalpgo) check_cmd_internal_pgo ;;
+cmdinternalpkgpath) check_cmd_internal_pkgpath ;;
+cmdinternalpkgpattern) check_cmd_internal_pkgpattern ;;
+cmdinternalquoted) check_cmd_internal_quoted ;;
+cmdinternalrobustio) check_cmd_internal_robustio ;;
+cmdinternalscript) check_cmd_internal_script ;;
+cmdinternalscriptscripttest) check_cmd_internal_script_scripttest ;;
+cmdinternalsrc) check_cmd_internal_src ;;
+cmdinternalsys) check_cmd_internal_sys ;;
+cmdinternaltelemetry) check_cmd_internal_telemetry ;;
+cmdinternaltelemetrycounter) check_cmd_internal_telemetry_counter ;;
+cmdinternaltest2json) check_cmd_internal_test2json ;;
 internaltypeserrors) check_internal_types_errors ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid; check_buildinfo; check_gksym; check_elf; check_dwarf; check_macho; check_pe; check_plan9obj; check_printer; check_format; check_comment; check_doc; check_gobuild; check_runtimedebug; check_plugin; check_coverage; check_analysis; check_jsontext; check_jsonv2; check_math; check_big; check_fmt; check_reflect; check_tzdata; check_syscall; check_syscalljs; check_runtime; check_internal_bisect; check_internal_byteorder; check_internal_cfg; check_internal_diff; check_internal_fmtsort; check_internal_gate; check_internal_lazyregexp; check_internal_lazytemplate; check_internal_nettrace; check_internal_oserror; check_internal_saferio; check_internal_singleflight; check_internal_syslist; check_internal_txtar; check_internal_unsafeheader; check_internal_buildcfg ; check_internal_chacha8rand ; check_internal_dag ; check_internal_exportdata ; check_internal_platform ; check_internal_testlog ; check_internal_analysissuitefix ; check_internal_analysissuitevet ; check_internal_analysisunitchecker ; check_internal_reflectlite ; check_internal_internalsync ; check_internal_xcoff ; check_internal_filepathlite ; check_internal_profile ; check_internal_zstd ; check_internal_pkgbits ; check_internal_strconv ; check_internal_routebsd ; check_internal_fuzz ; check_internal_bytealg ; check_internal_abi ; check_internal_cpu ; check_internal_poll ; check_internal_coverage ; check_internal_coveragecalloc ; check_internal_coveragecfile ; check_internal_coveragecformat ; check_internal_coveragecmerge ; check_internal_coveragedecodecounter ; check_internal_coveragedecodemeta ; check_internal_coverageencodecounter ; check_internal_coverageencodemeta ; check_internal_coveragepods ; check_internal_coveragertcov ; check_internal_coverageslicereader ; check_internal_coverageslicewriter ; check_internal_coveragestringtab ; check_internal_coverageuleb128; check_internal_goarch ; check_internal_goos ; check_internal_godebug ; check_internal_godebugs ; check_internal_goroot ; check_internal_gover ; check_internal_goversion2 ; check_internal_profilerecord ; check_internal_goexperiment ; check_internal_trace ; check_internal_traceraw ; check_internal_tracetracev2 ; check_internal_traceversion ; check_internal_tracetesttrace ; check_internal_tracetraceviewer ; check_internal_tracetraceviewerformat ; check_internal_tracetestgen ; check_internal_tracetracev1 ; check_internal_asan ; check_internal_msan ; check_internal_race ; check_internal_synctest ; check_internal_cgrouptest ; check_internal_nettest ; check_internal_obscuretestdata ; check_internal_testenv ; check_internal_testhash ; check_internal_testpty ; check_internal_simdvariants ; check_internal_runtimeatomic ; check_internal_runtimecgobench ; check_internal_runtimecgroup ; check_internal_runtimeexithook ; check_internal_runtimegc ; check_internal_runtimegcscan ; check_internal_runtimegcgen ; check_internal_runtimemaps ; check_internal_runtimemath ; check_internal_runtimepproflabel ; check_internal_runtimestartlinetest ; check_internal_runtimesys ; check_internal_runtimesyscalllinux ; check_internal_runtimesyscallwindows ; check_internal_syscall_execenv ; check_internal_syscall_unix ; check_internal_syscall_windows ; check_internal_syscall_windows_registry ; check_internal_syscall_windows_sysdll ; check_internal_types_errors ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|iter|unique|weak|structs|ioutil|cmplx|uuid|buildinfo|gksym|elf|dwarf|macho|pe|plan9obj|printer|format|comment|doc|gobuild|runtimedebug|plugin|coverage|analysis|jsontext|jsonv2|math|big|fmt|reflect|tzdata|syscall|syscalljs|runtime|internalbisect|internalbyteorder|internalcfg|internaldiff|internalfmtsort|internalgate|internallazyregexp|internallazytemplate|internalnettrace|internaloserror|internalsaferio|internalsingleflight|internalsyslist|internaltxtar|internalunsafeheader|internalbuildcfg|internalchacha8rand|internaldag|internalexportdata|internalplatform|internaltestlog|internalanalysissuitefix|internalanalysissuitevet|internalanalysisunitchecker|internalreflectlite|internalinternalsync|internalxcoff|internalfilepathlite|internalprofile|internalzstd|internalpkgbits|internalstrconv|internalroutebsd|internalfuzz|internalbytealg|internalabi|internalcpu|internalpoll|internalcoverage|internalcoveragecalloc|internalcoveragecfile|internalcoveragecformat|internalcoveragecmerge|internalcoveragedecodecounter|internalcoveragedecodemeta|internalcoverageencodecounter|internalcoverageencodemeta|internalcoveragepods|internalcoveragertcov|internalcoverageslicereader|internalcoverageslicewriter|internalcoveragestringtab|internalcoverageuleb128|internalgoarch|internalgoos|internalgodebug|internalgodebugs|internalgoroot|internalgover|internalgoversion2|internalprofilerecord|internalgoexperiment|internaltrace|internaltraceraw|internaltracetracev2|internaltraceversion|internaltracetesttrace|internaltracetraceviewer|internaltracetraceviewerformat|internaltracetestgen|internaltracetracev1|internalasan|internalmsan|internalrace|internalsynctest|internalcgrouptest|internalnettest|internalobscuretestdata|internaltestenv|internaltesthash|internaltestpty|internalsimdvariants|internalruntimeatomic|internalruntimecgobench|internalruntimecgroup|internalruntimeexithook|internalruntimegc|internalruntimegcscan|internalruntimegcgen|internalruntimemaps|internalruntimemath|internalruntimepproflabel|internalruntimestartlinetest|internalruntimesys|internalruntimesyscalllinux|internalruntimesyscallwindows|internalsyscallexecenv|internalsyscallunix|internalsyscallwindows|internalsyscallwindowsregistry|internalsyscallwindowssysdll|internaltypeserrors|all]" >&2; exit 2 ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid; check_buildinfo; check_gksym; check_elf; check_dwarf; check_macho; check_pe; check_plan9obj; check_printer; check_format; check_comment; check_doc; check_gobuild; check_runtimedebug; check_plugin; check_coverage; check_analysis; check_jsontext; check_jsonv2; check_math; check_big; check_fmt; check_reflect; check_tzdata; check_syscall; check_syscalljs; check_runtime; check_internal_bisect; check_internal_byteorder; check_internal_cfg; check_internal_diff; check_internal_fmtsort; check_internal_gate; check_internal_lazyregexp; check_internal_lazytemplate; check_internal_nettrace; check_internal_oserror; check_internal_saferio; check_internal_singleflight; check_internal_syslist; check_internal_txtar; check_internal_unsafeheader; check_internal_buildcfg ; check_internal_chacha8rand ; check_internal_dag ; check_internal_exportdata ; check_internal_platform ; check_internal_testlog ; check_internal_analysissuitefix ; check_internal_analysissuitevet ; check_internal_analysisunitchecker ; check_internal_reflectlite ; check_internal_internalsync ; check_internal_xcoff ; check_internal_filepathlite ; check_internal_profile ; check_internal_zstd ; check_internal_pkgbits ; check_internal_strconv ; check_internal_routebsd ; check_internal_fuzz ; check_internal_bytealg ; check_internal_abi ; check_internal_cpu ; check_internal_poll ; check_internal_coverage ; check_internal_coveragecalloc ; check_internal_coveragecfile ; check_internal_coveragecformat ; check_internal_coveragecmerge ; check_internal_coveragedecodecounter ; check_internal_coveragedecodemeta ; check_internal_coverageencodecounter ; check_internal_coverageencodemeta ; check_internal_coveragepods ; check_internal_coveragertcov ; check_internal_coverageslicereader ; check_internal_coverageslicewriter ; check_internal_coveragestringtab ; check_internal_coverageuleb128; check_internal_goarch ; check_internal_goos ; check_internal_godebug ; check_internal_godebugs ; check_internal_goroot ; check_internal_gover ; check_internal_goversion2 ; check_internal_profilerecord ; check_internal_goexperiment ; check_internal_trace ; check_internal_traceraw ; check_internal_tracetracev2 ; check_internal_traceversion ; check_internal_tracetesttrace ; check_internal_tracetraceviewer ; check_internal_tracetraceviewerformat ; check_internal_tracetestgen ; check_internal_tracetracev1 ; check_internal_asan ; check_internal_msan ; check_internal_race ; check_internal_synctest ; check_internal_cgrouptest ; check_internal_nettest ; check_internal_obscuretestdata ; check_internal_testenv ; check_internal_testhash ; check_internal_testpty ; check_internal_simdvariants ; check_internal_runtimeatomic ; check_internal_runtimecgobench ; check_internal_runtimecgroup ; check_internal_runtimeexithook ; check_internal_runtimegc ; check_internal_runtimegcscan ; check_internal_runtimegcgen ; check_internal_runtimemaps ; check_internal_runtimemath ; check_internal_runtimepproflabel ; check_internal_runtimestartlinetest ; check_internal_runtimesys ; check_internal_runtimesyscalllinux ; check_internal_runtimesyscallwindows ; check_internal_syscall_execenv ; check_internal_syscall_unix ; check_internal_syscall_windows ; check_internal_syscall_windows_registry ; check_internal_syscall_windows_sysdll ; check_internal_types_errors ; check_cmd_internal_archive ; check_cmd_internal_bio ; check_cmd_internal_browser ; check_cmd_internal_buildid ; check_cmd_internal_codesign ; check_cmd_internal_cov ; check_cmd_internal_cov_covcmd ; check_cmd_internal_disasm ; check_cmd_internal_dwarf ; check_cmd_internal_edit ; check_cmd_internal_gcprog ; check_cmd_internal_gkobj ; check_cmd_internal_hash ; check_cmd_internal_macho ; check_cmd_internal_metadata ; check_cmd_internal_obj ; check_cmd_internal_obj_arm ; check_cmd_internal_obj_arm64 ; check_cmd_internal_obj_loong64 ; check_cmd_internal_obj_mips ; check_cmd_internal_obj_ppc64 ; check_cmd_internal_obj_riscv ; check_cmd_internal_obj_s390x ; check_cmd_internal_obj_wasm ; check_cmd_internal_obj_x86 ; check_cmd_internal_objabi ; check_cmd_internal_objfile ; check_cmd_internal_osinfo ; check_cmd_internal_par ; check_cmd_internal_pathcache ; check_cmd_internal_pgo ; check_cmd_internal_pkgpath ; check_cmd_internal_pkgpattern ; check_cmd_internal_quoted ; check_cmd_internal_robustio ; check_cmd_internal_script ; check_cmd_internal_script_scripttest ; check_cmd_internal_src ; check_cmd_internal_sys ; check_cmd_internal_telemetry ; check_cmd_internal_telemetry_counter ; check_cmd_internal_test2json ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|iter|unique|weak|structs|ioutil|cmplx|uuid|buildinfo|gksym|elf|dwarf|macho|pe|plan9obj|printer|format|comment|doc|gobuild|runtimedebug|plugin|coverage|analysis|jsontext|jsonv2|math|big|fmt|reflect|tzdata|syscall|syscalljs|runtime|internalbisect|internalbyteorder|internalcfg|internaldiff|internalfmtsort|internalgate|internallazyregexp|internallazytemplate|internalnettrace|internaloserror|internalsaferio|internalsingleflight|internalsyslist|internaltxtar|internalunsafeheader|internalbuildcfg|internalchacha8rand|internaldag|internalexportdata|internalplatform|internaltestlog|internalanalysissuitefix|internalanalysissuitevet|internalanalysisunitchecker|internalreflectlite|internalinternalsync|internalxcoff|internalfilepathlite|internalprofile|internalzstd|internalpkgbits|internalstrconv|internalroutebsd|internalfuzz|internalbytealg|internalabi|internalcpu|internalpoll|internalcoverage|internalcoveragecalloc|internalcoveragecfile|internalcoveragecformat|internalcoveragecmerge|internalcoveragedecodecounter|internalcoveragedecodemeta|internalcoverageencodecounter|internalcoverageencodemeta|internalcoveragepods|internalcoveragertcov|internalcoverageslicereader|internalcoverageslicewriter|internalcoveragestringtab|internalcoverageuleb128|internalgoarch|internalgoos|internalgodebug|internalgodebugs|internalgoroot|internalgover|internalgoversion2|internalprofilerecord|internalgoexperiment|internaltrace|internaltraceraw|internaltracetracev2|internaltraceversion|internaltracetesttrace|internaltracetraceviewer|internaltracetraceviewerformat|internaltracetestgen|internaltracetracev1|internalasan|internalmsan|internalrace|internalsynctest|internalcgrouptest|internalnettest|internalobscuretestdata|internaltestenv|internaltesthash|internaltestpty|internalsimdvariants|internalruntimeatomic|internalruntimecgobench|internalruntimecgroup|internalruntimeexithook|internalruntimegc|internalruntimegcscan|internalruntimegcgen|internalruntimemaps|internalruntimemath|internalruntimepproflabel|internalruntimestartlinetest|internalruntimesys|internalruntimesyscalllinux|internalruntimesyscallwindows|internalsyscallexecenv|internalsyscallunix|internalsyscallwindows|internalsyscallwindowsregistry|internalsyscallwindowssysdll|internaltypeserrors|cmdinternalarchive|cmdinternalbio|cmdinternalbrowser|cmdinternalbuildid|cmdinternalcodesign|cmdinternalcov|cmdinternalcovcovcmd|cmdinternaldisasm|cmdinternaldwarf|cmdinternaledit|cmdinternalgcprog|cmdinternalgkobj|cmdinternalhash|cmdinternalmacho|cmdinternalmetadata|cmdinternalobj|cmdinternalobjarm|cmdinternalobjarm64|cmdinternalobjloong64|cmdinternalobjmips|cmdinternalobjppc64|cmdinternalobjriscv|cmdinternalobjs390x|cmdinternalobjwasm|cmdinternalobjx86|cmdinternalobjabi|cmdinternalobjfile|cmdinternalosinfo|cmdinternalpar|cmdinternalpathcache|cmdinternalpgo|cmdinternalpkgpath|cmdinternalpkgpattern|cmdinternalquoted|cmdinternalrobustio|cmdinternalscript|cmdinternalscriptscripttest|cmdinternalsrc|cmdinternalsys|cmdinternaltelemetry|cmdinternaltelemetrycounter|cmdinternaltest2json|all]" >&2; exit 2 ;;
 esac

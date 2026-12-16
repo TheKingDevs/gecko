@@ -10,15 +10,12 @@
 // ad-hoc signing algorithm as the Darwin linker.
 package codesign
 
-import (
-	"bytes"
-	"crypto/sha256"
-	"debug/macho"
-	"encoding/binary"
-	"io"
-
-	"cmd/internal/hash"
-)
+import bytes from "bytes"
+import sha256 from "crypto/sha256"
+import macho from "debug/macho"
+import binary from "encoding/binary"
+import io from "io"
+import hash from "cmd/internal/hash"
 
 // Code signature layout.
 //
@@ -39,48 +36,86 @@ import (
 
 const (
 	pageSizeBits = 12
-	pageSize     = 1 << pageSizeBits
+	pageSize = 1 << pageSizeBits
 )
 
 const LC_CODE_SIGNATURE = 0x1d
+
+export LC_CODE_SIGNATURE
 
 // Constants and struct layouts are from
 // https://opensource.apple.com/source/xnu/xnu-4903.270.47/osfmk/kern/cs_blobs.h
 
 const (
-	CSMAGIC_REQUIREMENT        = 0xfade0c00 // single Requirement blob
-	CSMAGIC_REQUIREMENTS       = 0xfade0c01 // Requirements vector (internal requirements)
-	CSMAGIC_CODEDIRECTORY      = 0xfade0c02 // CodeDirectory blob
+	CSMAGIC_REQUIREMENT = 0xfade0c00 // single Requirement blob
+	CSMAGIC_REQUIREMENTS = 0xfade0c01 // Requirements vector (internal requirements)
+	CSMAGIC_CODEDIRECTORY = 0xfade0c02 // CodeDirectory blob
 	CSMAGIC_EMBEDDED_SIGNATURE = 0xfade0cc0 // embedded form of signature data
 	CSMAGIC_DETACHED_SIGNATURE = 0xfade0cc1 // multi-arch collection of embedded signatures
 
 	CSSLOT_CODEDIRECTORY = 0 // slot index for CodeDirectory
 )
 
-const (
-	CS_HASHTYPE_SHA1             = 1
-	CS_HASHTYPE_SHA256           = 2
-	CS_HASHTYPE_SHA256_TRUNCATED = 3
-	CS_HASHTYPE_SHA384           = 4
-)
+export CSMAGIC_REQUIREMENT
+
+export CSMAGIC_REQUIREMENTS
+
+export CSMAGIC_CODEDIRECTORY
+
+export CSMAGIC_EMBEDDED_SIGNATURE
+
+export CSMAGIC_DETACHED_SIGNATURE
+
+export CSSLOT_CODEDIRECTORY
 
 const (
-	CS_EXECSEG_MAIN_BINARY     = 0x1   // executable segment denotes main binary
-	CS_EXECSEG_ALLOW_UNSIGNED  = 0x10  // allow unsigned pages (for debugging)
-	CS_EXECSEG_DEBUGGER        = 0x20  // main binary is debugger
-	CS_EXECSEG_JIT             = 0x40  // JIT enabled
-	CS_EXECSEG_SKIP_LV         = 0x80  // skip library validation
+	CS_HASHTYPE_SHA1 = 1
+	CS_HASHTYPE_SHA256 = 2
+	CS_HASHTYPE_SHA256_TRUNCATED = 3
+	CS_HASHTYPE_SHA384 = 4
+)
+
+export CS_HASHTYPE_SHA1
+
+export CS_HASHTYPE_SHA256
+
+export CS_HASHTYPE_SHA256_TRUNCATED
+
+export CS_HASHTYPE_SHA384
+
+const (
+	CS_EXECSEG_MAIN_BINARY = 0x1 // executable segment denotes main binary
+	CS_EXECSEG_ALLOW_UNSIGNED = 0x10 // allow unsigned pages (for debugging)
+	CS_EXECSEG_DEBUGGER = 0x20 // main binary is debugger
+	CS_EXECSEG_JIT = 0x40 // JIT enabled
+	CS_EXECSEG_SKIP_LV = 0x80 // skip library validation
 	CS_EXECSEG_CAN_LOAD_CDHASH = 0x100 // can bless cdhash for execution
 	CS_EXECSEG_CAN_EXEC_CDHASH = 0x200 // can execute blessed cdhash
 )
 
-type Blob struct {
-	typ    uint32 // type of entry
-	offset uint32 // offset of entry
+export CS_EXECSEG_MAIN_BINARY
+
+export CS_EXECSEG_ALLOW_UNSIGNED
+
+export CS_EXECSEG_DEBUGGER
+
+export CS_EXECSEG_JIT
+
+export CS_EXECSEG_SKIP_LV
+
+export CS_EXECSEG_CAN_LOAD_CDHASH
+
+export CS_EXECSEG_CAN_EXEC_CDHASH
+
+interface Blob {
+	typ: uint32 // type of entry
+	offset: uint32 // offset of entry
 	// data follows
 }
 
-func (b *Blob) put(out []byte) []byte {
+export Blob
+
+func (b: *Blob) put(out: []byte): []byte {
 	out = put32be(out, b.typ)
 	out = put32be(out, b.offset)
 	return out
@@ -88,14 +123,16 @@ func (b *Blob) put(out []byte) []byte {
 
 const blobSize = 2 * 4
 
-type SuperBlob struct {
-	magic  uint32 // magic number
-	length uint32 // total length of SuperBlob
-	count  uint32 // number of index entries following
+interface SuperBlob {
+	magic: uint32 // magic number
+	length: uint32 // total length of SuperBlob
+	count: uint32 // number of index entries following
 	// blobs []Blob
 }
 
-func (s *SuperBlob) put(out []byte) []byte {
+export SuperBlob
+
+func (s: *SuperBlob) put(out: []byte): []byte {
 	out = put32be(out, s.magic)
 	out = put32be(out, s.length)
 	out = put32be(out, s.count)
@@ -104,32 +141,34 @@ func (s *SuperBlob) put(out []byte) []byte {
 
 const superBlobSize = 3 * 4
 
-type CodeDirectory struct {
-	magic         uint32 // magic number (CSMAGIC_CODEDIRECTORY)
-	length        uint32 // total length of CodeDirectory blob
-	version       uint32 // compatibility version
-	flags         uint32 // setup and mode flags
-	hashOffset    uint32 // offset of hash slot element at index zero
-	identOffset   uint32 // offset of identifier string
-	nSpecialSlots uint32 // number of special hash slots
-	nCodeSlots    uint32 // number of ordinary (code) hash slots
-	codeLimit     uint32 // limit to main image signature range
-	hashSize      uint8  // size of each hash in bytes
-	hashType      uint8  // type of hash (cdHashType* constants)
-	_pad1         uint8  // unused (must be zero)
-	pageSize      uint8  // log2(page size in bytes); 0 => infinite
-	_pad2         uint32 // unused (must be zero)
-	scatterOffset uint32
-	teamOffset    uint32
-	_pad3         uint32
-	codeLimit64   uint64
-	execSegBase   uint64
-	execSegLimit  uint64
-	execSegFlags  uint64
+interface CodeDirectory {
+	magic: uint32 // magic number (CSMAGIC_CODEDIRECTORY)
+	length: uint32 // total length of CodeDirectory blob
+	version: uint32 // compatibility version
+	flags: uint32 // setup and mode flags
+	hashOffset: uint32 // offset of hash slot element at index zero
+	identOffset: uint32 // offset of identifier string
+	nSpecialSlots: uint32 // number of special hash slots
+	nCodeSlots: uint32 // number of ordinary (code) hash slots
+	codeLimit: uint32 // limit to main image signature range
+	hashSize: uint8 // size of each hash in bytes
+	hashType: uint8 // type of hash (cdHashType* constants)
+	_pad1: uint8 // unused (must be zero)
+	pageSize: uint8 // log2(page size in bytes); 0 => infinite
+	_pad2: uint32 // unused (must be zero)
+	scatterOffset: uint32
+	teamOffset: uint32
+	_pad3: uint32
+	codeLimit64: uint64
+	execSegBase: uint64
+	execSegLimit: uint64
+	execSegFlags: uint64
 	// data follows
 }
 
-func (c *CodeDirectory) put(out []byte) []byte {
+export CodeDirectory
+
+func (c: *CodeDirectory) put(out: []byte): []byte {
 	out = put32be(out, c.magic)
 	out = put32be(out, c.length)
 	out = put32be(out, c.version)
@@ -154,22 +193,34 @@ func (c *CodeDirectory) put(out []byte) []byte {
 	return out
 }
 
-const codeDirectorySize = 13*4 + 4 + 4*8
+const codeDirectorySize = 13 * 4 + 4 + 4 * 8
 
 // CodeSigCmd is Mach-O LC_CODE_SIGNATURE load command.
-type CodeSigCmd struct {
-	Cmd      uint32 // LC_CODE_SIGNATURE
-	Cmdsize  uint32 // sizeof this command (16)
-	Dataoff  uint32 // file offset of data in __LINKEDIT segment
-	Datasize uint32 // file size of data in __LINKEDIT segment
+
+interface CodeSigCmd {
+	Cmd: uint32 // LC_CODE_SIGNATURE
+	Cmdsize: uint32 // sizeof this command (16)
+	Dataoff: uint32 // file offset of data in __LINKEDIT segment
+	Datasize: uint32 // file size of data in __LINKEDIT segment
 }
 
-func FindCodeSigCmd(f *macho.File) (CodeSigCmd, bool) {
-	get32 := f.ByteOrder.Uint32
-	for _, l := range f.Loads {
-		data := l.Raw()
-		cmd := get32(data)
-		if cmd == LC_CODE_SIGNATURE {
+export CodeSigCmd
+
+export Cmd
+
+export Cmdsize
+
+export Dataoff
+
+export Datasize
+
+func FindCodeSigCmd(f: *macho.File): (codeSigCmd: CodeSigCmd, ok: boolean) {
+	var get32 = f.ByteOrder.Uint32
+	var l: macho.Load
+	for (_, l = range f.Loads) {
+		var data = l.Raw()
+		var cmd = get32(data)
+		if (cmd == LC_CODE_SIGNATURE) {
 			return CodeSigCmd{
 				cmd,
 				get32(data[4:]),
@@ -181,21 +232,41 @@ func FindCodeSigCmd(f *macho.File) (CodeSigCmd, bool) {
 	return CodeSigCmd{}, false
 }
 
-func put32be(b []byte, x uint32) []byte { binary.BigEndian.PutUint32(b, x); return b[4:] }
-func put64be(b []byte, x uint64) []byte { binary.BigEndian.PutUint64(b, x); return b[8:] }
-func put8(b []byte, x uint8) []byte     { b[0] = x; return b[1:] }
-func puts(b, s []byte) []byte           { n := copy(b, s); return b[n:] }
+export FindCodeSigCmd
+
+func put32be(b: []byte, x: uint32): []byte {
+	binary.BigEndian.PutUint32(b, x)
+	return b[4:]
+}
+
+func put64be(b: []byte, x: uint64): []byte {
+	binary.BigEndian.PutUint64(b, x)
+	return b[8:]
+}
+
+func put8(b: []byte, x: uint8): []byte {
+	b[0] = x
+	return b[1:]
+}
+
+func puts(b: []byte, s: []byte): []byte {
+	var n = copy(b, s)
+	return b[n:]
+}
 
 // Size computes the size of the code signature.
 // id is the identifier used for signing (a field in CodeDirectory blob, which
 // has no significance in ad-hoc signing).
-func Size(codeSize int64, id string) int64 {
-	nhashes := (codeSize + pageSize - 1) / pageSize
-	idOff := int64(codeDirectorySize)
-	hashOff := idOff + int64(len(id)+1)
-	cdirSz := hashOff + nhashes*hash.Size32
-	return int64(superBlobSize+blobSize) + cdirSz
+
+func Size(codeSize: int64, id: string): int64 {
+	var nhashes = (codeSize + pageSize - 1) / pageSize
+	var idOff = int64(codeDirectorySize)
+	var hashOff = idOff + int64(len(id) + 1)
+	var cdirSz = hashOff + nhashes * hash.Size32
+	return int64(superBlobSize + blobSize) + cdirSz
 }
+
+export Size
 
 // Sign generates an ad-hoc code signature and writes it to out.
 // out must have length at least Size(codeSize, id).
@@ -204,79 +275,78 @@ func Size(codeSize int64, id string) int64 {
 // isMain is true if this is a main executable.
 // id is the identifier used for signing (a field in CodeDirectory blob, which
 // has no significance in ad-hoc signing).
-func Sign(out []byte, data io.Reader, id string, codeSize, textOff, textSize int64, isMain bool) {
-	nhashes := (codeSize + pageSize - 1) / pageSize
-	idOff := int64(codeDirectorySize)
-	hashOff := idOff + int64(len(id)+1)
-	sz := Size(codeSize, id)
 
+func Sign(out: []byte, data: io.Reader, id: string, codeSize: int64, textOff: int64, textSize: int64, isMain: boolean) {
+	var nhashes = (codeSize + pageSize - 1) / pageSize
+	var idOff = int64(codeDirectorySize)
+	var hashOff = idOff + int64(len(id) + 1)
+	var sz = Size(codeSize, id)
 	// emit blob headers
-	sb := SuperBlob{
-		magic:  CSMAGIC_EMBEDDED_SIGNATURE,
+	var sb = SuperBlob{
+		magic: CSMAGIC_EMBEDDED_SIGNATURE,
 		length: uint32(sz),
-		count:  1,
+		count: 1,
 	}
-	blob := Blob{
-		typ:    CSSLOT_CODEDIRECTORY,
+	var blob = Blob{
+		typ: CSSLOT_CODEDIRECTORY,
 		offset: superBlobSize + blobSize,
 	}
-	cdir := CodeDirectory{
-		magic:        CSMAGIC_CODEDIRECTORY,
-		length:       uint32(sz) - (superBlobSize + blobSize),
-		version:      0x20400,
-		flags:        0x20002, // adhoc | linkerSigned
-		hashOffset:   uint32(hashOff),
-		identOffset:  uint32(idOff),
-		nCodeSlots:   uint32(nhashes),
-		codeLimit:    uint32(codeSize),
-		hashSize:     hash.Size32,
-		hashType:     CS_HASHTYPE_SHA256,
-		pageSize:     uint8(pageSizeBits),
-		execSegBase:  uint64(textOff),
+	var cdir = CodeDirectory{
+		magic: CSMAGIC_CODEDIRECTORY,
+		length: uint32(sz) - (superBlobSize + blobSize),
+		version: 0x20400,
+		flags: 0x20002,
+		// adhoc | linkerSigned
+		hashOffset: uint32(hashOff),
+		identOffset: uint32(idOff),
+		nCodeSlots: uint32(nhashes),
+		codeLimit: uint32(codeSize),
+		hashSize: hash.Size32,
+		hashType: CS_HASHTYPE_SHA256,
+		pageSize: uint8(pageSizeBits),
+		execSegBase: uint64(textOff),
 		execSegLimit: uint64(textSize),
 	}
-	if isMain {
+	if (isMain) {
 		cdir.execSegFlags = CS_EXECSEG_MAIN_BINARY
 	}
-
-	outp := out
+	var outp = out
 	outp = sb.put(outp)
 	outp = blob.put(outp)
 	outp = cdir.put(outp)
-
 	// emit the identifier
-	outp = puts(outp, []byte(id+"\000"))
-
+	outp = puts(outp, []byte(id + "\000"))
 	// emit hashes
-	datab, isBytes := data.(*bytes.Buffer)
-	var buf [pageSize]byte
-	p := 0
-	for p < int(codeSize) {
-		var chunk []byte
-		if isBytes {
+	var datab, isBytes = data.(*bytes.Buffer)
+	var buf: [pageSize]byte
+	var p = 0
+	for (p < int(codeSize)) {
+		var chunk: []byte
+		if (isBytes) {
 			// If it is already a byte slice, we can read without copying
 			chunk = datab.Next(pageSize)
-			if len(chunk) == 0 {
+			if (len(chunk) == 0) {
 				break
 			}
 		} else {
-			n, err := io.ReadFull(data, buf[:])
-			if err == io.EOF {
+			var n, err = io.ReadFull(data, buf[:])
+			if (err == io.EOF) {
 				break
 			}
-			if err != nil && err != io.ErrUnexpectedEOF {
+			if (err != null && err != io.ErrUnexpectedEOF) {
 				panic(err)
 			}
 			chunk = buf[:n]
 		}
-
-		n := len(chunk)
-		if p+n > int(codeSize) {
+		var n = len(chunk)
+		if (p + n > int(codeSize)) {
 			n = int(codeSize) - p
 			chunk = chunk[:n]
 		}
 		p += n
-		b := sha256.Sum256(chunk)
+		var b = sha256.Sum256(chunk)
 		outp = puts(outp, b[:])
 	}
 }
+
+export Sign

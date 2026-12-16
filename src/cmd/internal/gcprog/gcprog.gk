@@ -22,10 +22,13 @@
 // using the same encoding as encoding/binary's Uvarint.
 package gcprog
 
-import (
-	"fmt"
-	"io"
-)
+import fmt from "fmt"
+import io from "io"
+import os from "os"
+
+// Migration note: the debug println calls before the panics below
+// are spelled fmt.Fprintln(os.Stderr, ...); print/println helpers
+// are not used in this package.
 
 const progMaxLiteral = 127 // maximum n for literal n bit code
 
@@ -34,76 +37,93 @@ const progMaxLiteral = 127 // maximum n for literal n bit code
 // The typical use of a Writer is to call Init, maybe call Debug,
 // make a sequence of Ptr, Advance, Repeat, and Append calls
 // to describe the data type, and then finally call End.
-type Writer struct {
-	writeByte func(byte)
-	index     int64
-	b         [progMaxLiteral]byte
-	nb        int
-	debug     io.Writer
-	debugBuf  []byte
+
+interface Writer {
+	writeByte: func(x: byte)
+	index: int64
+	b: [progMaxLiteral]byte
+	nb: int
+	debug: io.Writer
+	debugBuf: []byte
 }
+
+export Writer
 
 // Init initializes w to write a new GC program
 // by calling writeByte for each byte in the program.
-func (w *Writer) Init(writeByte func(byte)) {
+
+func (w: *Writer) Init(writeByte: func(x: byte)) {
 	w.writeByte = writeByte
 }
+
+export Init
 
 // Debug causes the writer to print a debugging trace to out
 // during future calls to methods like Ptr, Advance, and End.
 // It also enables debugging checks during the encoding.
-func (w *Writer) Debug(out io.Writer) {
+
+func (w: *Writer) Debug(out: io.Writer) {
 	w.debug = out
 }
 
+export Debug
+
 // byte writes the byte x to the output.
-func (w *Writer) byte(x byte) {
-	if w.debug != nil {
+
+func (w: *Writer) byte(x: byte) {
+	if (w.debug != null) {
 		w.debugBuf = append(w.debugBuf, x)
 	}
 	w.writeByte(x)
 }
 
 // End marks the end of the program, writing any remaining bytes.
-func (w *Writer) End() {
+
+func (w: *Writer) End() {
 	w.flushlit()
 	w.byte(0)
-	if w.debug != nil {
-		index := progbits(w.debugBuf)
-		if index != w.index {
-			println("gcprog: End wrote program for", index, "bits, but current index is", w.index)
+	if (w.debug != null) {
+		var index = progbits(w.debugBuf)
+		if (index != w.index) {
+			fmt.Fprintln(os.Stderr, "gcprog: End wrote program for", index, "bits, but current index is", w.index)
 			panic("gcprog: out of sync")
 		}
 	}
 }
 
+export End
+
 // Ptr emits a 1 into the bit stream at the given bit index.
 // that is, it records that the index'th word in the object memory is a pointer.
 // Any bits between the current index and the new index
 // are set to zero, meaning the corresponding words are scalars.
-func (w *Writer) Ptr(index int64) {
-	if index < w.index {
-		println("gcprog: Ptr at index", index, "but current index is", w.index)
+
+func (w: *Writer) Ptr(index: int64) {
+	if (index < w.index) {
+		fmt.Fprintln(os.Stderr, "gcprog: Ptr at index", index, "but current index is", w.index)
 		panic("gcprog: invalid Ptr index")
 	}
 	w.ZeroUntil(index)
-	if w.debug != nil {
+	if (w.debug != null) {
 		fmt.Fprintf(w.debug, "gcprog: ptr at %d\n", index)
 	}
 	w.lit(1)
 }
 
+export Ptr
+
 // Repeat emits an instruction to repeat the description
 // of the last n words c times (including the initial description, c+1 times in total).
-func (w *Writer) Repeat(n, c int64) {
-	if n == 0 || c == 0 {
+
+func (w: *Writer) Repeat(n: int64, c: int64) {
+	if (n == 0 || c == 0) {
 		return
 	}
 	w.flushlit()
-	if w.debug != nil {
+	if (w.debug != null) {
 		fmt.Fprintf(w.debug, "gcprog: repeat %d × %d\n", n, c)
 	}
-	if n < 128 {
+	if (n < 128) {
 		w.byte(0x80 | byte(n))
 	} else {
 		w.byte(0x80)
@@ -113,77 +133,84 @@ func (w *Writer) Repeat(n, c int64) {
 	w.index += n * c
 }
 
+export Repeat
+
 // ZeroUntil adds zeros to the bit stream until reaching the given index;
 // that is, it records that the words from the most recent pointer until
 // the index'th word are scalars.
 // ZeroUntil is usually called in preparation for a call to Repeat, Append, or End.
-func (w *Writer) ZeroUntil(index int64) {
-	if index < w.index {
-		println("gcprog: Advance", index, "but index is", w.index)
+
+func (w: *Writer) ZeroUntil(index: int64) {
+	if (index < w.index) {
+		fmt.Fprintln(os.Stderr, "gcprog: Advance", index, "but index is", w.index)
 		panic("gcprog: invalid Advance index")
 	}
-	skip := (index - w.index)
-	if skip == 0 {
+	var skip = (index - w.index)
+	if (skip == 0) {
 		return
 	}
-	if skip < 4*8 {
-		if w.debug != nil {
+	if (skip < 4 * 8) {
+		if (w.debug != null) {
 			fmt.Fprintf(w.debug, "gcprog: advance to %d by literals\n", index)
 		}
-		for i := int64(0); i < skip; i++ {
+		var i = int64(0)
+		for (; i < skip; i++) {
 			w.lit(0)
 		}
 		return
 	}
-
-	if w.debug != nil {
+	if (w.debug != null) {
 		fmt.Fprintf(w.debug, "gcprog: advance to %d by repeat\n", index)
 	}
 	w.lit(0)
 	w.flushlit()
-	w.Repeat(1, skip-1)
+	w.Repeat(1, skip - 1)
 }
 
+export ZeroUntil
+
 // progbits returns the length of the bit stream encoded by the program p.
-func progbits(p []byte) int64 {
-	var n int64
-	for len(p) > 0 {
-		x := p[0]
+
+func progbits(p: []byte): int64 {
+	var n: int64
+	for (len(p) > 0) {
+		var x = p[0]
 		p = p[1:]
-		if x == 0 {
+		if (x == 0) {
 			break
 		}
-		if x&0x80 == 0 {
-			count := x &^ 0x80
+		if (x & 0x80 == 0) {
+			var count = x &^ 0x80
 			n += int64(count)
-			p = p[(count+7)/8:]
+			p = p[(count + 7) / 8:]
 			continue
 		}
-		nbit := int64(x &^ 0x80)
-		if nbit == 0 {
+		var nbit = int64(x &^ 0x80)
+		if (nbit == 0) {
 			nbit, p = readvarint(p)
 		}
-		var count int64
+		var count: int64
 		count, p = readvarint(p)
 		n += nbit * count
 	}
-	if len(p) > 0 {
-		println("gcprog: found end instruction after", n, "ptrs, with", len(p), "bytes remaining")
+	if (len(p) > 0) {
+		fmt.Fprintln(os.Stderr, "gcprog: found end instruction after", n, "ptrs, with", len(p), "bytes remaining")
 		panic("gcprog: extra data at end of program")
 	}
 	return n
 }
 
 // readvarint reads a varint from p, returning the value and the remainder of p.
-func readvarint(p []byte) (int64, []byte) {
-	var v int64
-	var nb uint
-	for {
-		c := p[0]
+
+func readvarint(p: []byte): (n: int64, data: []byte) {
+	var v: int64
+	var nb: uint
+	for () {
+		var c = p[0]
 		p = p[1:]
-		v |= int64(c&^0x80) << nb
+		v |= int64(c &^ 0x80) << nb
 		nb += 7
-		if c&0x80 == 0 {
+		if (c & 0x80 == 0) {
 			break
 		}
 	}
@@ -191,8 +218,9 @@ func readvarint(p []byte) (int64, []byte) {
 }
 
 // lit adds a single literal bit to w.
-func (w *Writer) lit(x byte) {
-	if w.nb == progMaxLiteral {
+
+func (w: *Writer) lit(x: byte) {
+	if (w.nb == progMaxLiteral) {
 		w.flushlit()
 	}
 	w.b[w.nb] = x
@@ -201,11 +229,12 @@ func (w *Writer) lit(x byte) {
 }
 
 // varint emits the varint encoding of x.
-func (w *Writer) varint(x int64) {
-	if x < 0 {
+
+func (w: *Writer) varint(x: int64) {
+	if (x < 0) {
 		panic("gcprog: negative varint")
 	}
-	for x >= 0x80 {
+	for (x >= 0x80) {
 		w.byte(byte(0x80 | x))
 		x >>= 7
 	}
@@ -213,34 +242,36 @@ func (w *Writer) varint(x int64) {
 }
 
 // flushlit flushes any pending literal bits.
-func (w *Writer) flushlit() {
-	if w.nb == 0 {
+
+func (w: *Writer) flushlit() {
+	if (w.nb == 0) {
 		return
 	}
-	if w.debug != nil {
+	if (w.debug != null) {
 		fmt.Fprintf(w.debug, "gcprog: flush %d literals\n", w.nb)
 		fmt.Fprintf(w.debug, "\t%v\n", w.b[:w.nb])
 		fmt.Fprintf(w.debug, "\t%02x", byte(w.nb))
 	}
 	w.byte(byte(w.nb))
-	var bits uint8
-	for i := 0; i < w.nb; i++ {
-		bits |= w.b[i] << uint(i%8)
-		if (i+1)%8 == 0 {
-			if w.debug != nil {
+	var bits: uint8
+	var i = 0
+	for (; i < w.nb; i++) {
+		bits |= w.b[i] << uint(i % 8)
+		if ((i + 1) % 8 == 0) {
+			if (w.debug != null) {
 				fmt.Fprintf(w.debug, " %02x", bits)
 			}
 			w.byte(bits)
 			bits = 0
 		}
 	}
-	if w.nb%8 != 0 {
-		if w.debug != nil {
+	if (w.nb % 8 != 0) {
+		if (w.debug != null) {
 			fmt.Fprintf(w.debug, " %02x", bits)
 		}
 		w.byte(bits)
 	}
-	if w.debug != nil {
+	if (w.debug != null) {
 		fmt.Fprintf(w.debug, "\n")
 	}
 	w.nb = 0

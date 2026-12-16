@@ -6,173 +6,194 @@
 
 package objfile
 
-import (
-	"debug/dwarf"
-	"debug/elf"
-	"encoding/binary"
-	"fmt"
-	"io"
-)
+import dwarf from "debug/dwarf"
+import elf from "debug/elf"
+import binary from "encoding/binary"
+import fmt from "fmt"
+import io from "io"
 
-type elfFile struct {
-	elf *elf.File
+// Migration note: the elfFile shape is spelled ElfFile;
+// lowering desexports it to elfFile.
+
+interface ElfFile {
+	elf: *elf.File
 }
 
-func openElf(r io.ReaderAt) (rawFile, error) {
-	f, err := elf.NewFile(r)
-	if err != nil {
-		return nil, err
+func openElf(r: io.ReaderAt): (raw: rawFile, err: error) {
+	var f: *elf.File
+	f, err = elf.NewFile(r)
+	if (err != null) {
+		return null, err
 	}
-	return &elfFile{f}, nil
+	return &ElfFile{f}, null
 }
 
-func (f *elfFile) symbols() ([]Sym, error) {
-	elfSyms, err := f.elf.Symbols()
-	if err != nil {
-		return nil, err
+func (f: *ElfFile) symbols(): (list: []Sym, err: error) {
+	var elfSyms: []elf.Symbol
+	elfSyms, err = f.elf.Symbols()
+	if (err != null) {
+		return null, err
 	}
-
-	var syms []Sym
-	for _, s := range elfSyms {
-		sym := Sym{Addr: s.Value, Name: s.Name, Size: int64(s.Size), Code: '?'}
-		switch s.Section {
-		case elf.SHN_UNDEF:
+	var syms: []Sym
+	var s: elf.Symbol
+	for (_, s = range elfSyms) {
+		var sym = Sym{Addr: s.Value, Name: s.Name, Size: int64(s.Size), Code: '?'}
+		switch (s.Section) {
+		case elf.SHN_UNDEF: {
 			sym.Code = 'U'
-		case elf.SHN_COMMON:
+		}
+		case elf.SHN_COMMON: {
 			sym.Code = 'B'
-		default:
-			i := int(s.Section)
-			if i < 0 || i >= len(f.elf.Sections) {
-				break
-			}
-			sect := f.elf.Sections[i]
-			switch sect.Flags & (elf.SHF_WRITE | elf.SHF_ALLOC | elf.SHF_EXECINSTR) {
-			case elf.SHF_ALLOC | elf.SHF_EXECINSTR:
-				sym.Code = 'T'
-			case elf.SHF_ALLOC:
-				sym.Code = 'R'
-			case elf.SHF_ALLOC | elf.SHF_WRITE:
-				if sect.Type == elf.SHT_NOBITS {
-					sym.Code = 'B'
-				} else {
-					sym.Code = 'D'
+		}
+		default: {
+			// Migration note: switch break has no native spelling,
+			// so the section lookup is gated by the bounds check.
+			var i = int(s.Section)
+			if (i >= 0 && i < len(f.elf.Sections)) {
+				var sect = f.elf.Sections[i]
+				switch (sect.Flags & (elf.SHF_WRITE | elf.SHF_ALLOC | elf.SHF_EXECINSTR)) {
+				case elf.SHF_ALLOC | elf.SHF_EXECINSTR: {
+					sym.Code = 'T'
+				}
+				case elf.SHF_ALLOC: {
+					sym.Code = 'R'
+				}
+				case elf.SHF_ALLOC | elf.SHF_WRITE: {
+					if (sect.Type == elf.SHT_NOBITS) {
+						sym.Code = 'B'
+					} else {
+						sym.Code = 'D'
+					}
+				}
 				}
 			}
 		}
-		if elf.ST_BIND(s.Info) == elf.STB_LOCAL {
+		}
+		if (elf.ST_BIND(s.Info) == elf.STB_LOCAL) {
 			sym.Code += 'a' - 'A'
 		}
 		syms = append(syms, sym)
 	}
-
-	return syms, nil
+	return syms, null
 }
 
-func (f *elfFile) pcln() (textStart uint64, pclntab []byte, err error) {
-	if sect := f.elf.Section(".text"); sect != nil {
+func (f: *ElfFile) pcln(): (textStart: uint64, pclntab: []byte, err: error) {
+	var sect = f.elf.Section(".text")
+	if (sect != null) {
 		textStart = sect.Addr
 	}
-
-	sect := f.elf.Section(".gopclntab")
-	if sect == nil {
+	sect = f.elf.Section(".gopclntab")
+	if (sect == null) {
 		// try .data.rel.ro.gopclntab, for PIE binaries
 		sect = f.elf.Section(".data.rel.ro.gopclntab")
 	}
-	if sect != nil {
-		if pclntab, err = sect.Data(); err != nil {
-			return 0, nil, err
+	if (sect != null) {
+		pclntab, err = sect.Data()
+		if (err != null) {
+			return 0, null, err
 		}
 	} else {
 		// if both sections failed, try the symbol
 		pclntab = f.symbolData("runtime.pclntab", "runtime.epclntab")
 	}
-
-	return textStart, pclntab, nil
+	return textStart, pclntab, null
 }
 
-func (f *elfFile) text() (textStart uint64, text []byte, err error) {
-	sect := f.elf.Section(".text")
-	if sect == nil {
-		return 0, nil, fmt.Errorf("text section not found")
+func (f: *ElfFile) text(): (textStart: uint64, text: []byte, err: error) {
+	var sect = f.elf.Section(".text")
+	if (sect == null) {
+		return 0, null, fmt.Errorf("text section not found")
 	}
 	textStart = sect.Addr
 	text, err = sect.Data()
 	return
 }
 
-func (f *elfFile) gkarch() string {
-	switch f.elf.Machine {
-	case elf.EM_386:
+func (f: *ElfFile) goarch(): string {
+	switch (f.elf.Machine) {
+	case elf.EM_386: {
 		return "386"
-	case elf.EM_X86_64:
+	}
+	case elf.EM_X86_64: {
 		return "amd64"
-	case elf.EM_ARM:
+	}
+	case elf.EM_ARM: {
 		return "arm"
-	case elf.EM_AARCH64:
+	}
+	case elf.EM_AARCH64: {
 		return "arm64"
-	case elf.EM_LOONGARCH:
+	}
+	case elf.EM_LOONGARCH: {
 		return "loong64"
-	case elf.EM_PPC64:
-		if f.elf.ByteOrder == binary.LittleEndian {
+	}
+	case elf.EM_PPC64: {
+		if (f.elf.ByteOrder == binary.LittleEndian) {
 			return "ppc64le"
 		}
 		return "ppc64"
-	case elf.EM_RISCV:
-		if f.elf.Class == elf.ELFCLASS64 {
+	}
+	case elf.EM_RISCV: {
+		if (f.elf.Class == elf.ELFCLASS64) {
 			return "riscv64"
 		}
-	case elf.EM_S390:
+	}
+	case elf.EM_S390: {
 		return "s390x"
+	}
 	}
 	return ""
 }
 
-func (f *elfFile) loadAddress() (uint64, error) {
-	for _, p := range f.elf.Progs {
-		if p.Type == elf.PT_LOAD && p.Flags&elf.PF_X != 0 {
+func (f: *ElfFile) loadAddress(): (addr: uint64, err: error) {
+	var p: *elf.Prog
+	for (_, p = range f.elf.Progs) {
+		if (p.Type == elf.PT_LOAD && p.Flags & elf.PF_X != 0) {
 			// The memory mapping that contains the segment
 			// starts at an aligned address. Apparently this
 			// is what pprof expects, as it uses this and the
 			// start address of the mapping to compute PC
 			// delta.
-			return p.Vaddr - p.Vaddr%p.Align, nil
+			return p.Vaddr - p.Vaddr % p.Align, null
 		}
 	}
 	return 0, fmt.Errorf("unknown load address")
 }
 
-func (f *elfFile) dwarf() (*dwarf.Data, error) {
+func (f: *ElfFile) dwarf(): (data: *dwarf.Data, err: error) {
 	return f.elf.DWARF()
 }
 
-func (f *elfFile) symbolData(start, end string) []byte {
-	elfSyms, err := f.elf.Symbols()
-	if err != nil {
-		return nil
+func (f: *ElfFile) symbolData(start: string, end: string): []byte {
+	var elfSyms, err = f.elf.Symbols()
+	if (err != null) {
+		return null
 	}
-	var addr, eaddr uint64
-	for _, s := range elfSyms {
-		if s.Name == start {
+	var addr, eaddr: uint64
+	var s: elf.Symbol
+	for (_, s = range elfSyms) {
+		if (s.Name == start) {
 			addr = s.Value
-		} else if s.Name == end {
+		} else if (s.Name == end) {
 			eaddr = s.Value
 		}
-		if addr != 0 && eaddr != 0 {
+		if (addr != 0 && eaddr != 0) {
 			break
 		}
 	}
-	if addr == 0 || eaddr < addr {
-		return nil
+	if (addr == 0 || eaddr < addr) {
+		return null
 	}
-	size := eaddr - addr
-	data := make([]byte, size)
-	for _, prog := range f.elf.Progs {
-		if prog.Vaddr <= addr && addr+size-1 <= prog.Vaddr+prog.Filesz-1 {
-			if _, err := prog.ReadAt(data, int64(addr-prog.Vaddr)); err != nil {
-				return nil
+	var size = eaddr - addr
+	var data = make([]byte, size)
+	var prog: *elf.Prog
+	for (_, prog = range f.elf.Progs) {
+		if (prog.Vaddr <= addr && addr + size - 1 <= prog.Vaddr + prog.Filesz - 1) {
+			var _, err = prog.ReadAt(data, int64(addr - prog.Vaddr))
+			if (err != null) {
+				return null
 			}
 			return data
 		}
 	}
-	return nil
+	return null
 }

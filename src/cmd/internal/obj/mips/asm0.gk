@@ -29,25 +29,26 @@
 
 package mips
 
-import (
-	"cmd/internal/obj"
-	"cmd/internal/objabi"
-	"cmd/internal/sys"
-	"fmt"
-	"log"
-	"slices"
-)
+import fmt from "fmt"
+import log from "log"
+import obj from "cmd/internal/obj"
+import objabi from "cmd/internal/objabi"
+import slices from "slices"
+import sys from "cmd/internal/sys"
 
 // ctxt0 holds state while assembling a single function.
 // Each function gets a fresh ctxt0.
 // This allows for multiple functions to be safely concurrently assembled.
-type ctxt0 struct {
-	ctxt       *obj.Link
-	newprog    obj.ProgAlloc
-	cursym     *obj.LSym
-	autosize   int32
-	instoffset int64
-	pc         int64
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported ctxt0 type, as before the migration.
+
+interface Ctxt0 {
+	ctxt: *obj.Link
+	newprog: obj.ProgAlloc
+	cursym: *obj.LSym
+	autosize: int32
+	instoffset: int64
+	pc: int64
 }
 
 // Instruction layout.
@@ -60,22 +61,26 @@ const (
 	r0iszero = 1
 )
 
-type Optab struct {
-	as     obj.As
-	a1     uint8
-	a2     uint8
-	a3     uint8
-	type_  int8
-	size   int8
-	param  int16
-	family sys.ArchFamily // 0 means both sys.MIPS and sys.MIPS64
-	flag   uint8
+export Optab
+
+interface Optab {
+	as: obj.As
+	a1: uint8
+	a2: uint8
+	a3: uint8
+	type_: int8
+	size: int8
+	param: int16
+	family: sys.ArchFamily // 0 means both sys.MIPS and sys.MIPS64
+	flag: uint8
 }
 
 const (
 	// Optab.flag
 	NOTUSETMP = 1 << iota // p expands to multiple instructions, but does NOT use REGTMP
 )
+
+export NOTUSETMP
 
 var optab = []Optab{
 	{obj.ATEXT, C_LEXT, C_NONE, C_TEXTSIZE, 0, 0, 0, sys.MIPS64, 0},
@@ -403,69 +408,60 @@ var optab = []Optab{
 	{obj.AXXX, C_NONE, C_NONE, C_NONE, 0, 4, 0, 0, 0},
 }
 
-var oprange [ALAST & obj.AMask][]Optab
+var oprange: [ALAST & obj.AMask][]Optab
 
-var xcmp [C_NCLASS][C_NCLASS]bool
+var xcmp: [C_NCLASS][C_NCLASS]boolean
 
-func span0(ctxt *obj.Link, cursym *obj.LSym, newprog obj.ProgAlloc) {
-	if ctxt.Retpoline {
+func span0(ctxt: *obj.Link, cursym: *obj.LSym, newprog: obj.ProgAlloc) {
+	if (ctxt.Retpoline) {
 		ctxt.Diag("-spectre=ret not supported on mips")
 		ctxt.Retpoline = false // don't keep printing
 	}
-
-	p := cursym.Func().Text
-	if p == nil || p.Link == nil { // handle external functions and ELF section symbols
+	var p = cursym.Func().Text
+	if (p == null || p.Link == null) {
+		// handle external functions and ELF section symbols
 		return
 	}
-
-	c := ctxt0{ctxt: ctxt, newprog: newprog, cursym: cursym, autosize: int32(p.To.Offset + ctxt.Arch.FixedFrameSize)}
-
-	if oprange[AOR&obj.AMask] == nil {
+	var c = Ctxt0{ctxt: ctxt, newprog: newprog, cursym: cursym, autosize: int32(p.To.Offset + ctxt.Arch.FixedFrameSize)}
+	if (oprange[AOR&obj.AMask] == null) {
 		c.ctxt.Diag("mips ops not initialized, call mips.buildop first")
 	}
-
-	pc := int64(0)
+	var pc = int64(0)
 	p.Pc = pc
-
-	var m int
-	var o *Optab
-	for p = p.Link; p != nil; p = p.Link {
+	var m: int
+	var o: *Optab
+	for (p = p.Link; p != null; p = p.Link) {
 		p.Pc = pc
 		o = c.oplook(p)
 		m = int(o.size)
-		if m == 0 {
-			if p.As != obj.ANOP && p.As != obj.AFUNCDATA && p.As != obj.APCDATA {
+		if (m == 0) {
+			if (p.As != obj.ANOP && p.As != obj.AFUNCDATA && p.As != obj.APCDATA) {
 				c.ctxt.Diag("zero-width instruction\n%v", p)
 			}
 			continue
 		}
-
 		pc += int64(m)
 	}
-
 	c.cursym.Size = pc
-
 	/*
 	 * if any procedure is large enough to
 	 * generate a large SBRA branch, then
 	 * generate extra passes putting branches
 	 * around jmps to fix. this is rare.
 	 */
-	bflag := 1
-
-	var otxt int64
-	var q *obj.Prog
-	for bflag != 0 {
+	var bflag = 1
+	var otxt: int64
+	var q: *obj.Prog
+	for (bflag != 0) {
 		bflag = 0
 		pc = 0
-		for p = c.cursym.Func().Text.Link; p != nil; p = p.Link {
+		for (p = c.cursym.Func().Text.Link; p != null; p = p.Link) {
 			p.Pc = pc
 			o = c.oplook(p)
-
 			// very large conditional branches
-			if o.type_ == 6 && p.To.Target() != nil {
+			if (o.type_ == 6 && p.To.Target() != null) {
 				otxt = p.To.Target().Pc - pc
-				if otxt < -(1<<17)+10 || otxt >= (1<<17)-10 {
+				if (otxt < -(1<<17)+10 || otxt >= (1<<17)-10) {
 					q = c.newprog()
 					q.Link = p.Link
 					p.Link = q
@@ -481,53 +477,46 @@ func span0(ctxt *obj.Link, cursym *obj.LSym, newprog obj.ProgAlloc) {
 					q.Pos = p.Pos
 					q.To.Type = obj.TYPE_BRANCH
 					q.To.SetTarget(q.Link.Link)
-
 					c.addnop(p.Link)
 					c.addnop(p)
 					bflag = 1
 				}
 			}
-
 			m = int(o.size)
-			if m == 0 {
-				if p.As != obj.ANOP && p.As != obj.AFUNCDATA && p.As != obj.APCDATA {
+			if (m == 0) {
+				if (p.As != obj.ANOP && p.As != obj.AFUNCDATA && p.As != obj.APCDATA) {
 					c.ctxt.Diag("zero-width instruction\n%v", p)
 				}
 				continue
 			}
-
 			pc += int64(m)
 		}
-
 		c.cursym.Size = pc
 	}
-	if c.ctxt.Arch.Family == sys.MIPS64 {
+	if (c.ctxt.Arch.Family == sys.MIPS64) {
 		pc += -pc & (mips64FuncAlign - 1)
 	}
 	c.cursym.Size = pc
-
 	/*
 	 * lay out the code, emitting code and data relocations.
 	 */
-
 	c.cursym.Grow(c.cursym.Size)
-
-	bp := c.cursym.P
-	var i int32
-	var out [4]uint32
-	for p := c.cursym.Func().Text.Link; p != nil; p = p.Link {
-		c.pc = p.Pc
-		o = c.oplook(p)
-		if int(o.size) > 4*len(out) {
-			log.Fatalf("out array in span0 is too small, need at least %d for %v", o.size/4, p)
+	var bp = c.cursym.P
+	var i: int32
+	var out: [4]uint32
+	var p2: *obj.Prog
+	for (p2 = c.cursym.Func().Text.Link; p2 != null; p2 = p2.Link) {
+		c.pc = p2.Pc
+		o = c.oplook(p2)
+		if (int(o.size) > 4*len(out)) {
+			log.Fatalf("out array in span0 is too small, need at least %d for %v", o.size/4, p2)
 		}
-		c.asmout(p, o, out[:])
-		for i = 0; i < int32(o.size/4); i++ {
+		c.asmout(p2, o, out[:])
+		for (i = 0; i < int32(o.size/4); i++) {
 			c.ctxt.Arch.ByteOrder.PutUint32(bp, out[i])
 			bp = bp[4:]
 		}
 	}
-
 	// Mark nonpreemptible instruction sequences.
 	// We use REGTMP as a scratch register during call injection,
 	// so instruction sequences that use REGTMP are unsafe to
@@ -536,7 +525,8 @@ func span0(ctxt *obj.Link, cursym *obj.LSym, newprog obj.ProgAlloc) {
 }
 
 // isUnsafePoint returns whether p is an unsafe point.
-func (c *ctxt0) isUnsafePoint(p *obj.Prog) bool {
+
+func (c: *Ctxt0) isUnsafePoint(p: *obj.Prog): boolean {
 	// If p explicitly uses REGTMP, it's unsafe to preempt, because the
 	// preemption sequence clobbers REGTMP.
 	return p.From.Reg == REGTMP || p.To.Reg == REGTMP || p.Reg == REGTMP
@@ -544,8 +534,9 @@ func (c *ctxt0) isUnsafePoint(p *obj.Prog) bool {
 
 // isRestartable returns whether p is a multi-instruction sequence that,
 // if preempted, can be restarted.
-func (c *ctxt0) isRestartable(p *obj.Prog) bool {
-	if c.isUnsafePoint(p) {
+
+func (c: *Ctxt0) isRestartable(p: *obj.Prog): boolean {
+	if (c.isUnsafePoint(p)) {
 		return false
 	}
 	// If p is a multi-instruction sequence with uses REGTMP inserted by
@@ -555,383 +546,382 @@ func (c *ctxt0) isRestartable(p *obj.Prog) bool {
 	// of assembler-inserted REGTMP fall into this category.
 	// If p doesn't use REGTMP, it can be simply preempted, so we don't
 	// mark it.
-	o := c.oplook(p)
+	var o = c.oplook(p)
 	return o.size > 4 && o.flag&NOTUSETMP == 0
 }
 
-func isint32(v int64) bool {
+func isint32(v: int64): boolean {
 	return int64(int32(v)) == v
 }
 
-func isuint32(v uint64) bool {
+func isuint32(v: uint64): boolean {
 	return uint64(uint32(v)) == v
 }
 
-func (c *ctxt0) aclass(a *obj.Addr) int {
-	switch a.Type {
-	case obj.TYPE_NONE:
+func (c: *Ctxt0) aclass(a: *obj.Addr): int {
+	switch (a.Type) {
+	case obj.TYPE_NONE: {
 		return C_NONE
-
-	case obj.TYPE_REG:
-		if REG_R0 <= a.Reg && a.Reg <= REG_R31 {
+	}
+	case obj.TYPE_REG: {
+		if (REG_R0 <= a.Reg && a.Reg <= REG_R31) {
 			return C_REG
 		}
-		if REG_F0 <= a.Reg && a.Reg <= REG_F31 {
+		if (REG_F0 <= a.Reg && a.Reg <= REG_F31) {
 			return C_FREG
 		}
-		if REG_M0 <= a.Reg && a.Reg <= REG_M31 {
+		if (REG_M0 <= a.Reg && a.Reg <= REG_M31) {
 			return C_MREG
 		}
-		if REG_FCR0 <= a.Reg && a.Reg <= REG_FCR31 {
+		if (REG_FCR0 <= a.Reg && a.Reg <= REG_FCR31) {
 			return C_FCREG
 		}
-		if REG_W0 <= a.Reg && a.Reg <= REG_W31 {
+		if (REG_W0 <= a.Reg && a.Reg <= REG_W31) {
 			return C_WREG
 		}
-		if a.Reg == REG_LO {
+		if (a.Reg == REG_LO) {
 			return C_LO
 		}
-		if a.Reg == REG_HI {
+		if (a.Reg == REG_HI) {
 			return C_HI
 		}
 		return C_GOK
-
-	case obj.TYPE_MEM:
-		switch a.Name {
+	}
+	case obj.TYPE_MEM: {
+		switch (a.Name) {
 		case obj.NAME_EXTERN,
-			obj.NAME_STATIC:
-			if a.Sym == nil {
+			obj.NAME_STATIC: {
+			if (a.Sym == null) {
 				break
 			}
 			c.instoffset = a.Offset
-			if a.Sym != nil { // use relocation
-				if a.Sym.Type == objabi.STLSBSS {
+			if (a.Sym != null) {
+				// use relocation
+				if (a.Sym.Type == objabi.STLSBSS) {
 					return C_TLS
 				}
 				return C_ADDR
 			}
 			return C_LEXT
-
-		case obj.NAME_AUTO:
-			if a.Reg == REGSP {
+		}
+		case obj.NAME_AUTO: {
+			if (a.Reg == REGSP) {
 				// unset base register for better printing, since
 				// a.Offset is still relative to pseudo-SP.
 				a.Reg = obj.REG_NONE
 			}
 			c.instoffset = int64(c.autosize) + a.Offset
-			if c.instoffset >= -BIG && c.instoffset < BIG {
+			if (c.instoffset >= -BIG && c.instoffset < BIG) {
 				return C_SAUTO
 			}
 			return C_LAUTO
-
-		case obj.NAME_PARAM:
-			if a.Reg == REGSP {
+		}
+		case obj.NAME_PARAM: {
+			if (a.Reg == REGSP) {
 				// unset base register for better printing, since
 				// a.Offset is still relative to pseudo-FP.
 				a.Reg = obj.REG_NONE
 			}
 			c.instoffset = int64(c.autosize) + a.Offset + c.ctxt.Arch.FixedFrameSize
-			if c.instoffset >= -BIG && c.instoffset < BIG {
+			if (c.instoffset >= -BIG && c.instoffset < BIG) {
 				return C_SAUTO
 			}
 			return C_LAUTO
-
-		case obj.NAME_NONE:
+		}
+		case obj.NAME_NONE: {
 			c.instoffset = a.Offset
-			if c.instoffset == 0 {
+			if (c.instoffset == 0) {
 				return C_ZOREG
 			}
-			if c.instoffset >= -BIG && c.instoffset < BIG {
+			if (c.instoffset >= -BIG && c.instoffset < BIG) {
 				return C_SOREG
 			}
 			return C_LOREG
 		}
-
+		}
 		return C_GOK
-
-	case obj.TYPE_TEXTSIZE:
+	}
+	case obj.TYPE_TEXTSIZE: {
 		return C_TEXTSIZE
-
+	}
 	case obj.TYPE_CONST,
-		obj.TYPE_ADDR:
-		switch a.Name {
-		case obj.NAME_NONE:
+		obj.TYPE_ADDR: {
+		switch (a.Name) {
+		case obj.NAME_NONE: {
 			c.instoffset = a.Offset
-			if a.Reg != obj.REG_NONE {
-				if -BIG <= c.instoffset && c.instoffset <= BIG {
+			if (a.Reg != obj.REG_NONE) {
+				if (-BIG <= c.instoffset && c.instoffset <= BIG) {
 					return C_SACON
 				}
-				if isint32(c.instoffset) {
+				if (isint32(c.instoffset)) {
 					return C_LACON
 				}
 				return C_DACON
 			}
-
+		}
 		case obj.NAME_EXTERN,
-			obj.NAME_STATIC:
-			s := a.Sym
-			if s == nil {
+			obj.NAME_STATIC: {
+			var s = a.Sym
+			if (s == null) {
 				return C_GOK
 			}
-
 			c.instoffset = a.Offset
-			if s.Type == objabi.STLSBSS {
+			if (s.Type == objabi.STLSBSS) {
 				return C_STCON // address of TLS variable
 			}
 			return C_LECON
-
-		case obj.NAME_AUTO:
-			if a.Reg == REGSP {
+		}
+		case obj.NAME_AUTO: {
+			if (a.Reg == REGSP) {
 				// unset base register for better printing, since
 				// a.Offset is still relative to pseudo-SP.
 				a.Reg = obj.REG_NONE
 			}
 			c.instoffset = int64(c.autosize) + a.Offset
-			if c.instoffset >= -BIG && c.instoffset < BIG {
+			if (c.instoffset >= -BIG && c.instoffset < BIG) {
 				return C_SACON
 			}
 			return C_LACON
-
-		case obj.NAME_PARAM:
-			if a.Reg == REGSP {
+		}
+		case obj.NAME_PARAM: {
+			if (a.Reg == REGSP) {
 				// unset base register for better printing, since
 				// a.Offset is still relative to pseudo-FP.
 				a.Reg = obj.REG_NONE
 			}
 			c.instoffset = int64(c.autosize) + a.Offset + c.ctxt.Arch.FixedFrameSize
-			if c.instoffset >= -BIG && c.instoffset < BIG {
+			if (c.instoffset >= -BIG && c.instoffset < BIG) {
 				return C_SACON
 			}
 			return C_LACON
-
-		default:
+		}
+		default: {
 			return C_GOK
 		}
-
-		if c.instoffset >= 0 {
-			if c.instoffset == 0 {
+		}
+		if (c.instoffset >= 0) {
+			if (c.instoffset == 0) {
 				return C_ZCON
 			}
-			if c.instoffset <= 0x7fff {
+			if (c.instoffset <= 0x7fff) {
 				return C_SCON
 			}
-			if c.instoffset <= 0xffff {
+			if (c.instoffset <= 0xffff) {
 				return C_ANDCON
 			}
-			if c.instoffset&0xffff == 0 && isuint32(uint64(c.instoffset)) { /* && ((instoffset & (1<<31)) == 0) */
+			if (c.instoffset&0xffff == 0 && isuint32(uint64(c.instoffset))) {
+				/* && ((instoffset & (1<<31)) == 0) */
 				return C_UCON
 			}
-			if isint32(c.instoffset) || isuint32(uint64(c.instoffset)) {
+			if (isint32(c.instoffset) || isuint32(uint64(c.instoffset))) {
 				return C_LCON
 			}
 			return C_LCON // C_DCON
 		}
-
-		if c.instoffset >= -0x8000 {
+		if (c.instoffset >= -0x8000) {
 			return C_ADDCON
 		}
-		if c.instoffset&0xffff == 0 && isint32(c.instoffset) {
+		if (c.instoffset&0xffff == 0 && isint32(c.instoffset)) {
 			return C_UCON
 		}
-		if isint32(c.instoffset) {
+		if (isint32(c.instoffset)) {
 			return C_LCON
 		}
-		return C_LCON // C_DCON
-
-	case obj.TYPE_BRANCH:
+		return C_LCON
+	}
+	// C_DCON
+	case obj.TYPE_BRANCH: {
 		return C_SBRA
 	}
-
+	}
 	return C_GOK
 }
 
-func prasm(p *obj.Prog) {
+func prasm(p: *obj.Prog) {
 	fmt.Printf("%v\n", p)
 }
 
-func (c *ctxt0) oplook(p *obj.Prog) *Optab {
-	if oprange[AOR&obj.AMask] == nil {
+func (c: *Ctxt0) oplook(p: *obj.Prog): *Optab {
+	if (oprange[AOR&obj.AMask] == null) {
 		c.ctxt.Diag("mips ops not initialized, call mips.buildop first")
 	}
-
-	a1 := int(p.Optab)
-	if a1 != 0 {
+	var a1 = int(p.Optab)
+	if (a1 != 0) {
 		return &optab[a1-1]
 	}
 	a1 = int(p.From.Class)
-	if a1 == 0 {
+	if (a1 == 0) {
 		a1 = c.aclass(&p.From) + 1
 		p.From.Class = int8(a1)
 	}
-
 	a1--
-	a3 := int(p.To.Class)
-	if a3 == 0 {
+	var a3 = int(p.To.Class)
+	if (a3 == 0) {
 		a3 = c.aclass(&p.To) + 1
 		p.To.Class = int8(a3)
 	}
-
 	a3--
-	a2 := C_NONE
-	if p.Reg != obj.REG_NONE {
+	var a2 = C_NONE
+	if (p.Reg != obj.REG_NONE) {
 		a2 = C_REG
 	}
-
-	ops := oprange[p.As&obj.AMask]
-	c1 := &xcmp[a1]
-	c3 := &xcmp[a3]
-	for i := range ops {
-		op := &ops[i]
-		if int(op.a2) == a2 && c1[op.a1] && c3[op.a3] && (op.family == 0 || c.ctxt.Arch.Family == op.family) {
+	var ops = oprange[p.As&obj.AMask]
+	var c1 = &xcmp[a1]
+	var c3 = &xcmp[a3]
+	var i: int
+	for (i = range ops) {
+		var op = &ops[i]
+		if (int(op.a2) == a2 && c1[op.a1] && c3[op.a3] && (op.family == 0 || c.ctxt.Arch.Family == op.family)) {
 			p.Optab = uint16(cap(optab) - cap(ops) + i + 1)
 			return op
 		}
 	}
-
 	c.ctxt.Diag("illegal combination %v %v %v %v", p.As, DRconv(a1), DRconv(a2), DRconv(a3))
 	prasm(p)
 	// Turn illegal instruction into an UNDEF, avoid crashing in asmout.
 	return &Optab{obj.AUNDEF, C_NONE, C_NONE, C_NONE, 49, 4, 0, 0, 0}
 }
 
-func cmp(a int, b int) bool {
-	if a == b {
+func cmp(a: int, b: int): boolean {
+	if (a == b) {
 		return true
 	}
-	switch a {
-	case C_LCON:
-		if b == C_ZCON || b == C_SCON || b == C_UCON || b == C_ADDCON || b == C_ANDCON {
-			return true
-		}
-
-	case C_ADD0CON:
-		if b == C_ADDCON {
-			return true
-		}
-		fallthrough
-
-	case C_ADDCON:
-		if b == C_ZCON || b == C_SCON {
-			return true
-		}
-
-	case C_AND0CON:
-		if b == C_ANDCON {
-			return true
-		}
-		fallthrough
-
-	case C_ANDCON:
-		if b == C_ZCON || b == C_SCON {
-			return true
-		}
-
-	case C_UCON:
-		if b == C_ZCON {
-			return true
-		}
-
-	case C_SCON:
-		if b == C_ZCON {
-			return true
-		}
-
-	case C_LACON:
-		if b == C_SACON {
-			return true
-		}
-
-	case C_LBRA:
-		if b == C_SBRA {
-			return true
-		}
-
-	case C_LEXT:
-		if b == C_SEXT {
-			return true
-		}
-
-	case C_LAUTO:
-		if b == C_SAUTO {
-			return true
-		}
-
-	case C_REG:
-		if b == C_ZCON {
-			return r0iszero != 0 /*TypeKind(100016)*/
-		}
-
-	case C_LOREG:
-		if b == C_ZOREG || b == C_SOREG {
-			return true
-		}
-
-	case C_SOREG:
-		if b == C_ZOREG {
+	switch (a) {
+	case C_LCON: {
+		if (b == C_ZCON || b == C_SCON || b == C_UCON || b == C_ADDCON || b == C_ANDCON) {
 			return true
 		}
 	}
-
+	case C_ADD0CON: {
+		if (b == C_ADDCON) {
+			return true
+		}
+		if (b == C_ZCON || b == C_SCON) {
+			return true
+		}
+	}
+	case C_ADDCON: {
+		if (b == C_ZCON || b == C_SCON) {
+			return true
+		}
+	}
+	case C_AND0CON: {
+		if (b == C_ANDCON) {
+			return true
+		}
+		if (b == C_ZCON || b == C_SCON) {
+			return true
+		}
+	}
+	case C_ANDCON: {
+		if (b == C_ZCON || b == C_SCON) {
+			return true
+		}
+	}
+	case C_UCON: {
+		if (b == C_ZCON) {
+			return true
+		}
+	}
+	case C_SCON: {
+		if (b == C_ZCON) {
+			return true
+		}
+	}
+	case C_LACON: {
+		if (b == C_SACON) {
+			return true
+		}
+	}
+	case C_LBRA: {
+		if (b == C_SBRA) {
+			return true
+		}
+	}
+	case C_LEXT: {
+		if (b == C_SEXT) {
+			return true
+		}
+	}
+	case C_LAUTO: {
+		if (b == C_SAUTO) {
+			return true
+		}
+	}
+	case C_REG: {
+		if (b == C_ZCON) {
+			return r0iszero != 0 /*TypeKind(100016)*/
+		}
+	}
+	case C_LOREG: {
+		if (b == C_ZOREG || b == C_SOREG) {
+			return true
+		}
+	}
+	case C_SOREG: {
+		if (b == C_ZOREG) {
+			return true
+		}
+	}
+	}
 	return false
 }
 
-func ocmp(p1, p2 Optab) int {
-	if p1.as != p2.as {
+func ocmp(p1: Optab, p2: Optab): int {
+	if (p1.as != p2.as) {
 		return int(p1.as) - int(p2.as)
 	}
-	if p1.a1 != p2.a1 {
+	if (p1.a1 != p2.a1) {
 		return int(p1.a1) - int(p2.a1)
 	}
-	if p1.a2 != p2.a2 {
+	if (p1.a2 != p2.a2) {
 		return int(p1.a2) - int(p2.a2)
 	}
-	if p1.a3 != p2.a3 {
+	if (p1.a3 != p2.a3) {
 		return int(p1.a3) - int(p2.a3)
 	}
 	return 0
 }
 
-func opset(a, b0 obj.As) {
+func opset(a: obj.As, b0: obj.As) {
 	oprange[a&obj.AMask] = oprange[b0]
 }
 
-func buildop(ctxt *obj.Link) {
-	if oprange[AOR&obj.AMask] != nil {
+func buildop(ctxt: *obj.Link) {
+	if (oprange[AOR&obj.AMask] != null) {
 		// Already initialized; stop now.
 		// This happens in the cmd/asm tests,
 		// each of which re-initializes the arch.
 		return
 	}
-
-	var n int
-
-	for i := 0; i < C_NCLASS; i++ {
-		for n = 0; n < C_NCLASS; n++ {
-			if cmp(n, i) {
+	var n: int
+	var i: int
+	for (i = 0; i < C_NCLASS; i++) {
+		for (n = 0; n < C_NCLASS; n++) {
+			if (cmp(n, i)) {
 				xcmp[i][n] = true
 			}
 		}
 	}
-	for n = 0; optab[n].as != obj.AXXX; n++ {
+	for (n = 0; optab[n].as != obj.AXXX; n++) {
 	}
 	slices.SortFunc(optab[:n], ocmp)
-	for i := 0; i < n; i++ {
-		r := optab[i].as
-		r0 := r & obj.AMask
-		start := i
-		for optab[i].as == r {
+	for (i = 0; i < n; i++) {
+		var r = optab[i].as
+		var r0 = r & obj.AMask
+		var start = i
+		for (optab[i].as == r) {
 			i++
 		}
 		oprange[r0] = optab[start:i]
 		i--
-
-		switch r {
-		default:
+		switch (r) {
+		default: {
 			ctxt.Diag("unknown op in build: %v", r)
 			ctxt.DiagFlush()
 			log.Fatalf("bad code")
-
-		case AABSF:
+		}
+		case AABSF: {
 			opset(AMOVFD, r0)
 			opset(AMOVDF, r0)
 			opset(AMOVWF, r0)
@@ -945,23 +935,23 @@ func buildop(ctxt *obj.Link) {
 			opset(ATRUNCFW, r0)
 			opset(ASQRTF, r0)
 			opset(ASQRTD, r0)
-
-		case AMOVVF:
+		}
+		case AMOVVF: {
 			opset(AMOVVD, r0)
 			opset(AMOVFV, r0)
 			opset(AMOVDV, r0)
 			opset(ATRUNCDV, r0)
 			opset(ATRUNCFV, r0)
-
-		case AADD:
+		}
+		case AADD: {
 			opset(ASGT, r0)
 			opset(ASGTU, r0)
 			opset(AADDU, r0)
-
-		case AADDV:
+		}
+		case AADDV: {
 			opset(AADDVU, r0)
-
-		case AADDF:
+		}
+		case AADDF: {
 			opset(ADIVF, r0)
 			opset(ADIVD, r0)
 			opset(AMULF, r0)
@@ -969,28 +959,28 @@ func buildop(ctxt *obj.Link) {
 			opset(ASUBF, r0)
 			opset(ASUBD, r0)
 			opset(AADDD, r0)
-
-		case AAND:
+		}
+		case AAND: {
 			opset(AOR, r0)
 			opset(AXOR, r0)
-
-		case ABEQ:
+		}
+		case ABEQ: {
 			opset(ABNE, r0)
-
-		case ABLEZ:
+		}
+		case ABLEZ: {
 			opset(ABGEZ, r0)
 			opset(ABGEZAL, r0)
 			opset(ABLTZ, r0)
 			opset(ABLTZAL, r0)
 			opset(ABGTZ, r0)
-
-		case AMOVB:
+		}
+		case AMOVB: {
 			opset(AMOVH, r0)
-
-		case AMOVBU:
+		}
+		case AMOVBU: {
 			opset(AMOVHU, r0)
-
-		case AMUL:
+		}
+		case AMUL: {
 			opset(AREM, r0)
 			opset(AREMU, r0)
 			opset(ADIVU, r0)
@@ -998,60 +988,60 @@ func buildop(ctxt *obj.Link) {
 			opset(ADIV, r0)
 			opset(AMADD, r0)
 			opset(AMSUB, r0)
-
-		case AMULV:
+		}
+		case AMULV: {
 			opset(ADIVV, r0)
 			opset(ADIVVU, r0)
 			opset(AMULVU, r0)
 			opset(AREMV, r0)
 			opset(AREMVU, r0)
-
-		case ASLL:
+		}
+		case ASLL: {
 			opset(ASRL, r0)
 			opset(ASRA, r0)
 			opset(AROTR, r0)
-
-		case ASLLV:
+		}
+		case ASLLV: {
 			opset(ASRAV, r0)
 			opset(ASRLV, r0)
 			opset(AROTRV, r0)
-
-		case ASUB:
+		}
+		case ASUB: {
 			opset(ASUBU, r0)
 			opset(ANOR, r0)
-
-		case ASUBV:
+		}
+		case ASUBV: {
 			opset(ASUBVU, r0)
-
-		case ASYSCALL:
+		}
+		case ASYSCALL: {
 			opset(ASYNC, r0)
 			opset(ANOOP, r0)
 			opset(ATLBP, r0)
 			opset(ATLBR, r0)
 			opset(ATLBWI, r0)
 			opset(ATLBWR, r0)
-
-		case ACMPEQF:
+		}
+		case ACMPEQF: {
 			opset(ACMPGTF, r0)
 			opset(ACMPGTD, r0)
 			opset(ACMPGEF, r0)
 			opset(ACMPGED, r0)
 			opset(ACMPEQD, r0)
-
-		case ABFPT:
+		}
+		case ABFPT: {
 			opset(ABFPF, r0)
-
-		case AMOVWL:
+		}
+		case AMOVWL: {
 			opset(AMOVWR, r0)
-
-		case AMOVVL:
+		}
+		case AMOVVL: {
 			opset(AMOVVR, r0)
-
-		case AVMOVB:
+		}
+		case AVMOVB: {
 			opset(AVMOVH, r0)
 			opset(AVMOVW, r0)
 			opset(AVMOVD, r0)
-
+		}
 		case AMOVW,
 			AMOVD,
 			AMOVF,
@@ -1074,230 +1064,271 @@ func buildop(ctxt *obj.Link) {
 			obj.AFUNCDATA,
 			obj.APCDATA,
 			obj.ADUFFZERO,
-			obj.ADUFFCOPY:
+			obj.ADUFFCOPY: {
 			break
-
-		case ACMOVN:
+		}
+		case ACMOVN: {
 			opset(ACMOVZ, r0)
-
-		case ACMOVT:
+		}
+		case ACMOVT: {
 			opset(ACMOVF, r0)
-
-		case ACLO:
+		}
+		case ACLO: {
 			opset(ACLZ, r0)
-
-		case ATEQ:
+		}
+		case ATEQ: {
 			opset(ATNE, r0)
-
-		case AWSBH:
+		}
+		case AWSBH: {
 			opset(ASEB, r0)
 			opset(ASEH, r0)
-
-		case ADSBH:
+		}
+		case ADSBH: {
 			opset(ADSHD, r0)
+		}
 		}
 	}
 }
 
-func OP(x uint32, y uint32) uint32 {
+export OP
+
+func OP(x: uint32, y: uint32): uint32 {
 	return x<<3 | y<<0
 }
 
-func SP(x uint32, y uint32) uint32 {
+export SP
+
+func SP(x: uint32, y: uint32): uint32 {
 	return x<<29 | y<<26
 }
 
-func BCOND(x uint32, y uint32) uint32 {
+export BCOND
+
+func BCOND(x: uint32, y: uint32): uint32 {
 	return x<<19 | y<<16
 }
 
-func MMU(x uint32, y uint32) uint32 {
+export MMU
+
+func MMU(x: uint32, y: uint32): uint32 {
 	return SP(2, 0) | 16<<21 | x<<3 | y<<0
 }
 
-func FPF(x uint32, y uint32) uint32 {
+export FPF
+
+func FPF(x: uint32, y: uint32): uint32 {
 	return SP(2, 1) | 16<<21 | x<<3 | y<<0
 }
 
-func FPD(x uint32, y uint32) uint32 {
+export FPD
+
+func FPD(x: uint32, y: uint32): uint32 {
 	return SP(2, 1) | 17<<21 | x<<3 | y<<0
 }
 
-func FPW(x uint32, y uint32) uint32 {
+export FPW
+
+func FPW(x: uint32, y: uint32): uint32 {
 	return SP(2, 1) | 20<<21 | x<<3 | y<<0
 }
 
-func FPV(x uint32, y uint32) uint32 {
+export FPV
+
+func FPV(x: uint32, y: uint32): uint32 {
 	return SP(2, 1) | 21<<21 | x<<3 | y<<0
 }
 
-func OP_RRR(op uint32, r1 int16, r2 int16, r3 int16) uint32 {
+export OP_RRR
+
+func OP_RRR(op: uint32, r1: int16, r2: int16, r3: int16): uint32 {
 	return op | uint32(r1&31)<<16 | uint32(r2&31)<<21 | uint32(r3&31)<<11
 }
 
-func OP_IRR(op uint32, i uint32, r2 int16, r3 int16) uint32 {
+export OP_IRR
+
+func OP_IRR(op: uint32, i: uint32, r2: int16, r3: int16): uint32 {
 	return op | i&0xFFFF | uint32(r2&31)<<21 | uint32(r3&31)<<16
 }
 
-func OP_SRR(op uint32, s uint32, r2 int16, r3 int16) uint32 {
+export OP_SRR
+
+func OP_SRR(op: uint32, s: uint32, r2: int16, r3: int16): uint32 {
 	return op | (s&31)<<6 | uint32(r2&31)<<16 | uint32(r3&31)<<11
 }
 
-func OP_FRRR(op uint32, r1 int16, r2 int16, r3 int16) uint32 {
+export OP_FRRR
+
+func OP_FRRR(op: uint32, r1: int16, r2: int16, r3: int16): uint32 {
 	return op | uint32(r1&31)<<16 | uint32(r2&31)<<11 | uint32(r3&31)<<6
 }
 
-func OP_JMP(op uint32, i uint32) uint32 {
+export OP_JMP
+
+func OP_JMP(op: uint32, i: uint32): uint32 {
 	return op | i&0x3FFFFFF
 }
 
-func OP_VI10(op uint32, df uint32, s10 int32, wd uint32, minor uint32) uint32 {
+export OP_VI10
+
+func OP_VI10(op: uint32, df: uint32, s10: int32, wd: uint32, minor: uint32): uint32 {
 	return 0x1e<<26 | (op&7)<<23 | (df&3)<<21 | uint32(s10&0x3FF)<<11 | (wd&31)<<6 | minor&0x3F
 }
 
-func OP_VMI10(s10 int32, rs uint32, wd uint32, minor uint32, df uint32) uint32 {
+export OP_VMI10
+
+func OP_VMI10(s10: int32, rs: uint32, wd: uint32, minor: uint32, df: uint32): uint32 {
 	return 0x1e<<26 | uint32(s10&0x3FF)<<16 | (rs&31)<<11 | (wd&31)<<6 | (minor&15)<<2 | df&3
 }
 
-func (c *ctxt0) asmout(p *obj.Prog, o *Optab, out []uint32) {
-	o1 := uint32(0)
-	o2 := uint32(0)
-	o3 := uint32(0)
-	o4 := uint32(0)
-
-	add := AADDU
-
-	if c.ctxt.Arch.Family == sys.MIPS64 {
+func (c: *Ctxt0) asmout(p: *obj.Prog, o: *Optab, out: []uint32) {
+	var o1 = uint32(0)
+	var o2 = uint32(0)
+	var o3 = uint32(0)
+	var o4 = uint32(0)
+	var add = AADDU
+	if (c.ctxt.Arch.Family == sys.MIPS64) {
 		add = AADDVU
 	}
-	switch o.type_ {
-	default:
+	switch (o.type_) {
+	default: {
 		c.ctxt.Diag("unknown type %d", o.type_)
 		prasm(p)
-
-	case 0: /* pseudo ops */
+	}
+	case 0: {
+		/* pseudo ops */
 		break
-
-	case 1: /* mov r1,r2 ==> OR r1,r0,r2 */
-		a := AOR
-		if p.As == AMOVW && c.ctxt.Arch.Family == sys.MIPS64 {
+	}
+	case 1: {
+		/* mov r1,r2 ==> OR r1,r0,r2 */
+		var a = AOR
+		if (p.As == AMOVW && c.ctxt.Arch.Family == sys.MIPS64) {
 			// on MIPS64, most of the 32-bit instructions have unpredictable behavior,
 			// but SLL is special that the result is always sign-extended to 64-bit.
 			a = ASLL
 		}
 		o1 = OP_RRR(c.oprrr(a), p.From.Reg, REGZERO, p.To.Reg)
-
-	case 2: /* add/sub r1,[r2],r3 */
-		r := p.Reg
-		if p.As == ANEGW || p.As == ANEGV {
+	}
+	case 2: {
+		/* add/sub r1,[r2],r3 */
+		var r = p.Reg
+		if (p.As == ANEGW || p.As == ANEGV) {
 			r = REGZERO
 		}
-		if r == obj.REG_NONE {
+		if (r == obj.REG_NONE) {
 			r = p.To.Reg
 		}
 		o1 = OP_RRR(c.oprrr(p.As), p.From.Reg, r, p.To.Reg)
-
-	case 3: /* mov $soreg, r ==> or/add $i,o,r */
-		a := add
-		if o.a1 == C_ANDCON {
+	}
+	case 3: {
+		/* mov $soreg, r ==> or/add $i,o,r */
+		var a = add
+		if (o.a1 == C_ANDCON) {
 			a = AOR
 		}
-		r := p.From.Reg
-		if r == obj.REG_NONE {
+		var r = p.From.Reg
+		if (r == obj.REG_NONE) {
 			r = o.param
 		}
-		v := c.regoff(&p.From)
+		var v = c.regoff(&p.From)
 		o1 = OP_IRR(c.opirr(a), uint32(v), r, p.To.Reg)
-
-	case 4: /* add $scon,[r1],r2 */
-		r := p.Reg
-		if r == obj.REG_NONE {
+	}
+	case 4: {
+		/* add $scon,[r1],r2 */
+		var r = p.Reg
+		if (r == obj.REG_NONE) {
 			r = p.To.Reg
 		}
-		v := c.regoff(&p.From)
+		var v = c.regoff(&p.From)
 		o1 = OP_IRR(c.opirr(p.As), uint32(v), r, p.To.Reg)
-
-	case 5: /* syscall */
+	}
+	case 5: {
+		/* syscall */
 		o1 = c.oprrr(p.As)
-
-	case 6: /* beq r1,[r2],sbra */
-		v := int32(0)
-		if p.To.Target() == nil {
+	}
+	case 6: {
+		/* beq r1,[r2],sbra */
+		var v = int32(0)
+		if (p.To.Target() == null) {
 			v = int32(-4) >> 2
 		} else {
 			v = int32(p.To.Target().Pc-p.Pc-4) >> 2
 		}
-		if (v<<16)>>16 != v {
+		if ((v<<16)>>16 != v) {
 			c.ctxt.Diag("short branch too far\n%v", p)
 		}
 		o1 = OP_IRR(c.opirr(p.As), uint32(v), p.From.Reg, p.Reg)
 		// for ABFPT and ABFPF only: always fill delay slot with 0
 		// see comments in func preprocess for details.
 		o2 = 0
-
-	case 7: /* mov r, soreg ==> sw o(r) */
-		r := p.To.Reg
-		if r == obj.REG_NONE {
+	}
+	case 7: {
+		/* mov r, soreg ==> sw o(r) */
+		var r = p.To.Reg
+		if (r == obj.REG_NONE) {
 			r = o.param
 		}
-		v := c.regoff(&p.To)
+		var v = c.regoff(&p.To)
 		o1 = OP_IRR(c.opirr(p.As), uint32(v), r, p.From.Reg)
-
-	case 8: /* mov soreg, r ==> lw o(r) */
-		r := p.From.Reg
-		if r == obj.REG_NONE {
+	}
+	case 8: {
+		/* mov soreg, r ==> lw o(r) */
+		var r = p.From.Reg
+		if (r == obj.REG_NONE) {
 			r = o.param
 		}
-		v := c.regoff(&p.From)
+		var v = c.regoff(&p.From)
 		o1 = OP_IRR(c.opirr(-p.As), uint32(v), r, p.To.Reg)
-
-	case 9: /* sll r1,[r2],r3 */
-		r := p.Reg
-		if r == obj.REG_NONE {
+	}
+	case 9: {
+		/* sll r1,[r2],r3 */
+		var r = p.Reg
+		if (r == obj.REG_NONE) {
 			r = p.To.Reg
 		}
 		o1 = OP_RRR(c.oprrr(p.As), r, p.From.Reg, p.To.Reg)
-
-	case 10: /* add $con,[r1],r2 ==> mov $con, t; add t,[r1],r2 */
-		v := c.regoff(&p.From)
-		a := AOR
-		if v < 0 {
+	}
+	case 10: {
+		/* add $con,[r1],r2 ==> mov $con, t; add t,[r1],r2 */
+		var v = c.regoff(&p.From)
+		var a = AOR
+		if (v < 0) {
 			a = AADDU
 		}
 		o1 = OP_IRR(c.opirr(a), uint32(v), obj.REG_NONE, REGTMP)
-		r := p.Reg
-		if r == obj.REG_NONE {
+		var r = p.Reg
+		if (r == obj.REG_NONE) {
 			r = p.To.Reg
 		}
 		o2 = OP_RRR(c.oprrr(p.As), REGTMP, r, p.To.Reg)
-
-	case 11: /* jmp lbra */
-		v := int32(0)
-		if c.aclass(&p.To) == C_SBRA && p.To.Sym == nil && p.As == AJMP {
+	}
+	case 11: {
+		/* jmp lbra */
+		var v = int32(0)
+		if (c.aclass(&p.To) == C_SBRA && p.To.Sym == null && p.As == AJMP) {
 			// use PC-relative branch for short branches
 			// BEQ	R0, R0, sbra
-			if p.To.Target() == nil {
+			if (p.To.Target() == null) {
 				v = int32(-4) >> 2
 			} else {
 				v = int32(p.To.Target().Pc-p.Pc-4) >> 2
 			}
-			if (v<<16)>>16 == v {
+			if ((v<<16)>>16 == v) {
 				o1 = OP_IRR(c.opirr(ABEQ), uint32(v), REGZERO, REGZERO)
 				break
 			}
 		}
-		if p.To.Target() == nil {
+		if (p.To.Target() == null) {
 			v = int32(p.Pc) >> 2
 		} else {
 			v = int32(p.To.Target().Pc) >> 2
 		}
 		o1 = OP_JMP(c.opirr(p.As), uint32(v))
-		if p.To.Sym == nil {
+		if (p.To.Sym == null) {
 			p.To.Sym = c.cursym.Func().Text.From.Sym
 			p.To.Offset = p.To.Target().Pc
 		}
-		typ := objabi.R_JMPMIPS
-		if p.As == AJAL {
+		var typ = objabi.R_JMPMIPS
+		if (p.As == AJAL) {
 			typ = objabi.R_CALLMIPS
 		}
 		c.cursym.AddRel(c.ctxt, obj.Reloc{
@@ -1307,261 +1338,298 @@ func (c *ctxt0) asmout(p *obj.Prog, o *Optab, out []uint32) {
 			Sym:  p.To.Sym,
 			Add:  p.To.Offset,
 		})
-
-	case 12: /* movbs r,r */
+	}
+	case 12: {
+		/* movbs r,r */
 		// NOTE: this case does not use REGTMP. If it ever does,
 		// remove the NOTUSETMP flag in optab.
-		v := 16
-		if p.As == AMOVB {
+		var v = 16
+		if (p.As == AMOVB) {
 			v = 24
 		}
 		o1 = OP_SRR(c.opirr(ASLL), uint32(v), p.From.Reg, p.To.Reg)
 		o2 = OP_SRR(c.opirr(ASRA), uint32(v), p.To.Reg, p.To.Reg)
-
-	case 13: /* movbu r,r */
-		if p.As == AMOVBU {
+	}
+	case 13: {
+		/* movbu r,r */
+		if (p.As == AMOVBU) {
 			o1 = OP_IRR(c.opirr(AAND), uint32(0xff), p.From.Reg, p.To.Reg)
 		} else {
 			o1 = OP_IRR(c.opirr(AAND), uint32(0xffff), p.From.Reg, p.To.Reg)
 		}
-
-	case 14: /* movwu r,r */
+	}
+	case 14: {
+		/* movwu r,r */
 		// NOTE: this case does not use REGTMP. If it ever does,
 		// remove the NOTUSETMP flag in optab.
 		o1 = OP_SRR(c.opirr(-ASLLV), 0, p.From.Reg, p.To.Reg)
 		o2 = OP_SRR(c.opirr(-ASRLV), 0, p.To.Reg, p.To.Reg)
-
-	case 15: /* teq $c r,r */
-		r := p.Reg
-		if r == obj.REG_NONE {
+	}
+	case 15: {
+		/* teq $c r,r */
+		var r = p.Reg
+		if (r == obj.REG_NONE) {
 			r = REGZERO
 		}
-		v := c.regoff(&p.From)
+		var v = c.regoff(&p.From)
 		/* only use 10 bits of trap code */
 		o1 = OP_IRR(c.opirr(p.As), (uint32(v)&0x3FF)<<6, r, p.To.Reg)
-
-	case 16: /* sll $c,[r1],r2 */
-		r := p.Reg
-		if r == obj.REG_NONE {
+	}
+	case 16: {
+		/* sll $c,[r1],r2 */
+		var r = p.Reg
+		if (r == obj.REG_NONE) {
 			r = p.To.Reg
 		}
-		v := c.regoff(&p.From)
-
+		var v = c.regoff(&p.From)
 		/* OP_SRR will use only the low 5 bits of the shift value */
-		if v >= 32 && vshift(p.As) {
+		if (v >= 32 && vshift(p.As)) {
 			o1 = OP_SRR(c.opirr(-p.As), uint32(v-32), r, p.To.Reg)
 		} else {
 			o1 = OP_SRR(c.opirr(p.As), uint32(v), r, p.To.Reg)
 		}
-
-	case 17:
+	}
+	case 17: {
 		o1 = OP_RRR(c.oprrr(p.As), REGZERO, p.From.Reg, p.To.Reg)
-
-	case 18: /* jmp [r1],0(r2) */
-		r := p.Reg
-		if r == obj.REG_NONE {
+	}
+	case 18: {
+		/* jmp [r1],0(r2) */
+		var r = p.Reg
+		if (r == obj.REG_NONE) {
 			r = o.param
 		}
 		o1 = OP_RRR(c.oprrr(p.As), obj.REG_NONE, p.To.Reg, r)
-		if p.As == obj.ACALL {
+		if (p.As == obj.ACALL) {
 			c.cursym.AddRel(c.ctxt, obj.Reloc{
 				Type: objabi.R_CALLIND,
 				Off:  int32(c.pc),
 			})
 		}
-
-	case 19: /* mov $lcon,r ==> lu+or */
+	}
+	case 19: {
+		/* mov $lcon,r ==> lu+or */
 		// NOTE: this case does not use REGTMP. If it ever does,
 		// remove the NOTUSETMP flag in optab.
-		v := c.regoff(&p.From)
+		var v = c.regoff(&p.From)
 		o1 = OP_IRR(c.opirr(ALUI), uint32(v>>16), REGZERO, p.To.Reg)
 		o2 = OP_IRR(c.opirr(AOR), uint32(v), p.To.Reg, p.To.Reg)
-
-	case 20: /* mov lo/hi,r */
-		a := OP(2, 0) /* mfhi */
-		if p.From.Reg == REG_LO {
+	}
+	case 20: {
+		/* mov lo/hi,r */
+		var a = OP(2, 0) /* mfhi */
+		if (p.From.Reg == REG_LO) {
 			a = OP(2, 2) /* mflo */
 		}
 		o1 = OP_RRR(a, REGZERO, REGZERO, p.To.Reg)
-
-	case 21: /* mov r,lo/hi */
-		a := OP(2, 1) /* mthi */
-		if p.To.Reg == REG_LO {
+	}
+	case 21: {
+		/* mov r,lo/hi */
+		var a = OP(2, 1) /* mthi */
+		if (p.To.Reg == REG_LO) {
 			a = OP(2, 3) /* mtlo */
 		}
 		o1 = OP_RRR(a, REGZERO, p.From.Reg, REGZERO)
-
-	case 22: /* mul r1,r2 [r3]*/
-		if p.To.Reg != obj.REG_NONE {
-			r := p.Reg
-			if r == obj.REG_NONE {
+	}
+	case 22: {
+		/* mul r1,r2 [r3]*/
+		if (p.To.Reg != obj.REG_NONE) {
+			var r = p.Reg
+			if (r == obj.REG_NONE) {
 				r = p.To.Reg
 			}
-			a := SP(3, 4) | 2 /* mul */
+			var a = SP(3, 4) | 2 /* mul */
 			o1 = OP_RRR(a, p.From.Reg, r, p.To.Reg)
 		} else {
 			o1 = OP_RRR(c.oprrr(p.As), p.From.Reg, p.Reg, REGZERO)
 		}
-
-	case 23: /* add $lcon,r1,r2 ==> lu+or+add */
-		v := c.regoff(&p.From)
+	}
+	case 23: {
+		/* add $lcon,r1,r2 ==> lu+or+add */
+		var v = c.regoff(&p.From)
 		o1 = OP_IRR(c.opirr(ALUI), uint32(v>>16), REGZERO, REGTMP)
 		o2 = OP_IRR(c.opirr(AOR), uint32(v), REGTMP, REGTMP)
-		r := p.Reg
-		if r == obj.REG_NONE {
+		var r = p.Reg
+		if (r == obj.REG_NONE) {
 			r = p.To.Reg
 		}
 		o3 = OP_RRR(c.oprrr(p.As), REGTMP, r, p.To.Reg)
-
-	case 24: /* mov $ucon,r ==> lu r */
-		v := c.regoff(&p.From)
+	}
+	case 24: {
+		/* mov $ucon,r ==> lu r */
+		var v = c.regoff(&p.From)
 		o1 = OP_IRR(c.opirr(ALUI), uint32(v>>16), REGZERO, p.To.Reg)
-
-	case 25: /* add/and $ucon,[r1],r2 ==> lu $con,t; add t,[r1],r2 */
-		v := c.regoff(&p.From)
+	}
+	case 25: {
+		/* add/and $ucon,[r1],r2 ==> lu $con,t; add t,[r1],r2 */
+		var v = c.regoff(&p.From)
 		o1 = OP_IRR(c.opirr(ALUI), uint32(v>>16), REGZERO, REGTMP)
-		r := p.Reg
-		if r == obj.REG_NONE {
+		var r = p.Reg
+		if (r == obj.REG_NONE) {
 			r = p.To.Reg
 		}
 		o2 = OP_RRR(c.oprrr(p.As), REGTMP, r, p.To.Reg)
-
-	case 26: /* mov $lsext/auto/oreg,r ==> lu+or+add */
-		v := c.regoff(&p.From)
+	}
+	case 26: {
+		/* mov $lsext/auto/oreg,r ==> lu+or+add */
+		var v = c.regoff(&p.From)
 		o1 = OP_IRR(c.opirr(ALUI), uint32(v>>16), REGZERO, REGTMP)
 		o2 = OP_IRR(c.opirr(AOR), uint32(v), REGTMP, REGTMP)
-		r := p.From.Reg
-		if r == obj.REG_NONE {
+		var r = p.From.Reg
+		if (r == obj.REG_NONE) {
 			r = o.param
 		}
 		o3 = OP_RRR(c.oprrr(add), REGTMP, r, p.To.Reg)
-
-	case 27: /* mov [sl]ext/auto/oreg,fr ==> lwc1 o(r) */
-		a := -AMOVF
-		if p.As == AMOVD {
+	}
+	case 27: {
+		/* mov [sl]ext/auto/oreg,fr ==> lwc1 o(r) */
+		var a = -AMOVF
+		if (p.As == AMOVD) {
 			a = -AMOVD
 		}
-		r := p.From.Reg
-		if r == obj.REG_NONE {
+		var r = p.From.Reg
+		if (r == obj.REG_NONE) {
 			r = o.param
 		}
-		v := c.regoff(&p.From)
-		switch o.size {
-		case 12:
+		var v = c.regoff(&p.From)
+		switch (o.size) {
+		case 12: {
 			o1 = OP_IRR(c.opirr(ALUI), uint32((v+1<<15)>>16), REGZERO, REGTMP)
 			o2 = OP_RRR(c.oprrr(add), r, REGTMP, REGTMP)
 			o3 = OP_IRR(c.opirr(a), uint32(v), REGTMP, p.To.Reg)
-
-		case 4:
+		}
+		case 4: {
 			o1 = OP_IRR(c.opirr(a), uint32(v), r, p.To.Reg)
 		}
-
-	case 28: /* mov fr,[sl]ext/auto/oreg ==> swc1 o(r) */
-		a := AMOVF
-		if p.As == AMOVD {
+		}
+	}
+	case 28: {
+		/* mov fr,[sl]ext/auto/oreg ==> swc1 o(r) */
+		var a = AMOVF
+		if (p.As == AMOVD) {
 			a = AMOVD
 		}
-		r := p.To.Reg
-		if r == obj.REG_NONE {
+		var r = p.To.Reg
+		if (r == obj.REG_NONE) {
 			r = o.param
 		}
-		v := c.regoff(&p.To)
-		switch o.size {
-		case 12:
+		var v = c.regoff(&p.To)
+		switch (o.size) {
+		case 12: {
 			o1 = OP_IRR(c.opirr(ALUI), uint32((v+1<<15)>>16), REGZERO, REGTMP)
 			o2 = OP_RRR(c.oprrr(add), r, REGTMP, REGTMP)
 			o3 = OP_IRR(c.opirr(a), uint32(v), REGTMP, p.From.Reg)
-
-		case 4:
+		}
+		case 4: {
 			o1 = OP_IRR(c.opirr(a), uint32(v), r, p.From.Reg)
 		}
-
-	case 30: /* movw r,fr */
-		a := SP(2, 1) | (4 << 21) /* mtc1 */
+		}
+	}
+	case 30: {
+		/* movw r,fr */
+		var a = SP(2, 1) | (4 << 21) /* mtc1 */
 		o1 = OP_RRR(a, p.From.Reg, obj.REG_NONE, p.To.Reg)
-
-	case 31: /* movw fr,r */
-		a := SP(2, 1) | (0 << 21) /* mtc1 */
+	}
+	case 31: {
+		/* movw fr,r */
+		var a = SP(2, 1) | (0 << 21) /* mtc1 */
 		o1 = OP_RRR(a, p.To.Reg, obj.REG_NONE, p.From.Reg)
-
-	case 32: /* fadd fr1,[fr2],fr3 */
-		r := p.Reg
-		if r == obj.REG_NONE {
+	}
+	case 32: {
+		/* fadd fr1,[fr2],fr3 */
+		var r = p.Reg
+		if (r == obj.REG_NONE) {
 			r = p.To.Reg
 		}
 		o1 = OP_FRRR(c.oprrr(p.As), p.From.Reg, r, p.To.Reg)
-
-	case 33: /* fabs fr1, fr3 */
+	}
+	case 33: {
+		/* fabs fr1, fr3 */
 		o1 = OP_FRRR(c.oprrr(p.As), obj.REG_NONE, p.From.Reg, p.To.Reg)
-
-	case 34: /* mov $con,fr ==> or/add $i,t; mov t,fr */
-		a := AADDU
-		if o.a1 == C_ANDCON {
+	}
+	case 34: {
+		/* mov $con,fr ==> or/add $i,t; mov t,fr */
+		var a = AADDU
+		if (o.a1 == C_ANDCON) {
 			a = AOR
 		}
-		v := c.regoff(&p.From)
+		var v = c.regoff(&p.From)
 		o1 = OP_IRR(c.opirr(a), uint32(v), obj.REG_NONE, REGTMP)
-		o2 = OP_RRR(SP(2, 1)|(4<<21), REGTMP, obj.REG_NONE, p.To.Reg) /* mtc1 */
-
-	case 35: /* mov r,lext/auto/oreg ==> sw o(REGTMP) */
-		r := p.To.Reg
-		if r == obj.REG_NONE {
+		o2 = OP_RRR(SP(2, 1)|(4<<21), REGTMP, obj.REG_NONE, p.To.Reg)
+	}
+	/* mtc1 */
+	case 35: {
+		/* mov r,lext/auto/oreg ==> sw o(REGTMP) */
+		var r = p.To.Reg
+		if (r == obj.REG_NONE) {
 			r = o.param
 		}
-		if p.From.Reg == REGTMP {
+		if (p.From.Reg == REGTMP) {
 			c.ctxt.Diag("cannot store REGTMP to large offset (REGTMP needed for address materialization): %v", p)
 		}
-		v := c.regoff(&p.To)
+		var v = c.regoff(&p.To)
 		o1 = OP_IRR(c.opirr(ALUI), uint32((v+1<<15)>>16), REGZERO, REGTMP)
 		o2 = OP_RRR(c.oprrr(add), r, REGTMP, REGTMP)
 		o3 = OP_IRR(c.opirr(p.As), uint32(v), REGTMP, p.From.Reg)
-
-	case 36: /* mov lext/auto/oreg,r ==> lw o(REGTMP) */
-		r := p.From.Reg
-		if r == obj.REG_NONE {
+	}
+	case 36: {
+		/* mov lext/auto/oreg,r ==> lw o(REGTMP) */
+		var r = p.From.Reg
+		if (r == obj.REG_NONE) {
 			r = o.param
 		}
-		v := c.regoff(&p.From)
+		var v = c.regoff(&p.From)
 		o1 = OP_IRR(c.opirr(ALUI), uint32((v+1<<15)>>16), REGZERO, REGTMP)
 		o2 = OP_RRR(c.oprrr(add), r, REGTMP, REGTMP)
 		o3 = OP_IRR(c.opirr(-p.As), uint32(v), REGTMP, p.To.Reg)
-
-	case 37: /* movw r,mr */
-		a := SP(2, 0) | (4 << 21) /* mtc0 */
-		if p.As == AMOVV {
+	}
+	case 37: {
+		/* movw r,mr */
+		var a = SP(2, 0) | (4 << 21) /* mtc0 */
+		if (p.As == AMOVV) {
 			a = SP(2, 0) | (5 << 21) /* dmtc0 */
 		}
 		o1 = OP_RRR(a, p.From.Reg, obj.REG_NONE, p.To.Reg)
-
-	case 38: /* movw mr,r */
-		a := SP(2, 0) | (0 << 21) /* mfc0 */
-		if p.As == AMOVV {
+	}
+	case 38: {
+		/* movw mr,r */
+		var a = SP(2, 0) | (0 << 21) /* mfc0 */
+		if (p.As == AMOVV) {
 			a = SP(2, 0) | (1 << 21) /* dmfc0 */
 		}
 		o1 = OP_RRR(a, p.To.Reg, obj.REG_NONE, p.From.Reg)
-
-	case 40: /* word */
+	}
+	case 40: {
+		/* word */
 		o1 = uint32(c.regoff(&p.From))
-
-	case 41: /* movw f,fcr */
-		o1 = OP_RRR(SP(2, 1)|(6<<21), p.From.Reg, obj.REG_NONE, p.To.Reg) /* mtcc1 */
-
-	case 42: /* movw fcr,r */
-		o1 = OP_RRR(SP(2, 1)|(2<<21), p.To.Reg, obj.REG_NONE, p.From.Reg) /* mfcc1 */
-
-	case 47: /* movv r,fr */
-		a := SP(2, 1) | (5 << 21) /* dmtc1 */
+	}
+	case 41: {
+		/* movw f,fcr */
+		o1 = OP_RRR(SP(2, 1)|(6<<21), p.From.Reg, obj.REG_NONE, p.To.Reg)
+	}
+	/* mtcc1 */
+	case 42: {
+		/* movw fcr,r */
+		o1 = OP_RRR(SP(2, 1)|(2<<21), p.To.Reg, obj.REG_NONE, p.From.Reg)
+	}
+	/* mfcc1 */
+	case 47: {
+		/* movv r,fr */
+		var a = SP(2, 1) | (5 << 21) /* dmtc1 */
 		o1 = OP_RRR(a, p.From.Reg, obj.REG_NONE, p.To.Reg)
-
-	case 48: /* movv fr,r */
-		a := SP(2, 1) | (1 << 21) /* dmtc1 */
+	}
+	case 48: {
+		/* movv fr,r */
+		var a = SP(2, 1) | (1 << 21) /* dmtc1 */
 		o1 = OP_RRR(a, p.To.Reg, obj.REG_NONE, p.From.Reg)
-
-	case 49: /* undef */
-		o1 = 52 /* trap -- teq r0, r0 */
-
+	}
+	case 49: {
+		/* undef */
+		o1 = 52
+	}
+	/* trap -- teq r0, r0 */
 	/* relocation operations */
-	case 50: /* mov r,addr ==> lu + add REGSB, REGTMP + sw o(REGTMP) */
+	case 50: {
+		/* mov r,addr ==> lu + add REGSB, REGTMP + sw o(REGTMP) */
 		o1 = OP_IRR(c.opirr(ALUI), 0, REGZERO, REGTMP)
 		c.cursym.AddRel(c.ctxt, obj.Reloc{
 			Type: objabi.R_ADDRMIPSU,
@@ -1570,10 +1638,9 @@ func (c *ctxt0) asmout(p *obj.Prog, o *Optab, out []uint32) {
 			Sym:  p.To.Sym,
 			Add:  p.To.Offset,
 		})
-
 		o2 = OP_IRR(c.opirr(p.As), 0, REGTMP, p.From.Reg)
-		off := int32(c.pc + 4)
-		if o.size == 12 {
+		var off = int32(c.pc + 4)
+		if (o.size == 12) {
 			o3 = o2
 			o2 = OP_RRR(c.oprrr(AADDVU), REGSB, REGTMP, REGTMP)
 			off += 4
@@ -1585,8 +1652,9 @@ func (c *ctxt0) asmout(p *obj.Prog, o *Optab, out []uint32) {
 			Sym:  p.To.Sym,
 			Add:  p.To.Offset,
 		})
-
-	case 51: /* mov addr,r ==> lu + add REGSB, REGTMP + lw o(REGTMP) */
+	}
+	case 51: {
+		/* mov addr,r ==> lu + add REGSB, REGTMP + lw o(REGTMP) */
 		o1 = OP_IRR(c.opirr(ALUI), 0, REGZERO, REGTMP)
 		c.cursym.AddRel(c.ctxt, obj.Reloc{
 			Type: objabi.R_ADDRMIPSU,
@@ -1595,10 +1663,9 @@ func (c *ctxt0) asmout(p *obj.Prog, o *Optab, out []uint32) {
 			Sym:  p.From.Sym,
 			Add:  p.From.Offset,
 		})
-
 		o2 = OP_IRR(c.opirr(-p.As), 0, REGTMP, p.To.Reg)
-		off := int32(c.pc + 4)
-		if o.size == 12 {
+		var off = int32(c.pc + 4)
+		if (o.size == 12) {
 			o3 = o2
 			o2 = OP_RRR(c.oprrr(AADDVU), REGSB, REGTMP, REGTMP)
 			off += 4
@@ -1610,8 +1677,9 @@ func (c *ctxt0) asmout(p *obj.Prog, o *Optab, out []uint32) {
 			Sym:  p.From.Sym,
 			Add:  p.From.Offset,
 		})
-
-	case 52: /* mov $lext, r ==> lu + add REGSB, r + add */
+	}
+	case 52: {
+		/* mov $lext, r ==> lu + add REGSB, r + add */
 		// NOTE: this case does not use REGTMP. If it ever does,
 		// remove the NOTUSETMP flag in optab.
 		o1 = OP_IRR(c.opirr(ALUI), 0, REGZERO, p.To.Reg)
@@ -1622,10 +1690,9 @@ func (c *ctxt0) asmout(p *obj.Prog, o *Optab, out []uint32) {
 			Sym:  p.From.Sym,
 			Add:  p.From.Offset,
 		})
-
 		o2 = OP_IRR(c.opirr(add), 0, p.To.Reg, p.To.Reg)
-		off := int32(c.pc + 4)
-		if o.size == 12 {
+		var off = int32(c.pc + 4)
+		if (o.size == 12) {
 			o3 = o2
 			o2 = OP_RRR(c.oprrr(AADDVU), REGSB, p.To.Reg, p.To.Reg)
 			off += 4
@@ -1637,8 +1704,9 @@ func (c *ctxt0) asmout(p *obj.Prog, o *Optab, out []uint32) {
 			Sym:  p.From.Sym,
 			Add:  p.From.Offset,
 		})
-
-	case 53: /* mov r, tlsvar ==> rdhwr + sw o(r3) */
+	}
+	case 53: {
+		/* mov r, tlsvar ==> rdhwr + sw o(r3) */
 		// clobbers R3 !
 		// load thread pointer with RDHWR, R3 is used for fast kernel emulation on Linux
 		// NOTE: this case does not use REGTMP. If it ever does,
@@ -1652,8 +1720,9 @@ func (c *ctxt0) asmout(p *obj.Prog, o *Optab, out []uint32) {
 			Sym:  p.To.Sym,
 			Add:  p.To.Offset,
 		})
-
-	case 54: /* mov tlsvar, r ==> rdhwr + lw o(r3) */
+	}
+	case 54: {
+		/* mov tlsvar, r ==> rdhwr + lw o(r3) */
 		// clobbers R3 !
 		// NOTE: this case does not use REGTMP. If it ever does,
 		// remove the NOTUSETMP flag in optab.
@@ -1666,8 +1735,9 @@ func (c *ctxt0) asmout(p *obj.Prog, o *Optab, out []uint32) {
 			Sym:  p.From.Sym,
 			Add:  p.From.Offset,
 		})
-
-	case 55: /* mov $tlsvar, r ==> rdhwr + add */
+	}
+	case 55: {
+		/* mov $tlsvar, r ==> rdhwr + add */
 		// clobbers R3 !
 		// NOTE: this case does not use REGTMP. If it ever does,
 		// remove the NOTUSETMP flag in optab.
@@ -1680,235 +1750,320 @@ func (c *ctxt0) asmout(p *obj.Prog, o *Optab, out []uint32) {
 			Sym:  p.From.Sym,
 			Add:  p.From.Offset,
 		})
-
-	case 56: /* vmov{b,h,w,d} $scon, wr */
-
-		v := c.regoff(&p.From)
+	}
+	case 56: {
+		/* vmov{b,h,w,d} $scon, wr */
+		var v = c.regoff(&p.From)
 		o1 = OP_VI10(110, c.twobitdf(p.As), v, uint32(p.To.Reg), 7)
-
-	case 57: /* vld $soreg, wr */
-		v := c.lsoffset(p.As, c.regoff(&p.From))
+	}
+	case 57: {
+		/* vld $soreg, wr */
+		var v = c.lsoffset(p.As, c.regoff(&p.From))
 		o1 = OP_VMI10(v, uint32(p.From.Reg), uint32(p.To.Reg), 8, c.twobitdf(p.As))
-
-	case 58: /* vst wr, $soreg */
-		v := c.lsoffset(p.As, c.regoff(&p.To))
+	}
+	case 58: {
+		/* vst wr, $soreg */
+		var v = c.lsoffset(p.As, c.regoff(&p.To))
 		o1 = OP_VMI10(v, uint32(p.To.Reg), uint32(p.From.Reg), 9, c.twobitdf(p.As))
-
-	case 59:
+	}
+	case 59: {
 		o1 = OP_RRR(c.oprrr(p.As), p.From.Reg, REGZERO, p.To.Reg)
 	}
-
+	}
 	out[0] = o1
 	out[1] = o2
 	out[2] = o3
 	out[3] = o4
 }
 
-func (c *ctxt0) vregoff(a *obj.Addr) int64 {
+func (c: *Ctxt0) vregoff(a: *obj.Addr): int64 {
 	c.instoffset = 0
 	c.aclass(a)
 	return c.instoffset
 }
 
-func (c *ctxt0) regoff(a *obj.Addr) int32 {
+func (c: *Ctxt0) regoff(a: *obj.Addr): int32 {
 	return int32(c.vregoff(a))
 }
 
-func (c *ctxt0) oprrr(a obj.As) uint32 {
-	switch a {
-	case AADD:
+func (c: *Ctxt0) oprrr(a: obj.As): uint32 {
+	switch (a) {
+	case AADD: {
 		return OP(4, 0)
-	case AADDU:
+	}
+	case AADDU: {
 		return OP(4, 1)
-	case ASGT:
+	}
+	case ASGT: {
 		return OP(5, 2)
-	case ASGTU:
+	}
+	case ASGTU: {
 		return OP(5, 3)
-	case AAND:
+	}
+	case AAND: {
 		return OP(4, 4)
-	case AOR:
+	}
+	case AOR: {
 		return OP(4, 5)
-	case AXOR:
+	}
+	case AXOR: {
 		return OP(4, 6)
-	case ASUB:
+	}
+	case ASUB: {
 		return OP(4, 2)
-	case ASUBU, ANEGW:
+	}
+	case ASUBU, ANEGW: {
 		return OP(4, 3)
-	case ANOR:
+	}
+	case ANOR: {
 		return OP(4, 7)
-	case ASLL:
+	}
+	case ASLL: {
 		return OP(0, 4)
-	case ASRL:
+	}
+	case ASRL: {
 		return OP(0, 6)
-	case ASRA:
+	}
+	case ASRA: {
 		return OP(0, 7)
-	case AROTR:
+	}
+	case AROTR: {
 		return OP(8, 6)
-	case ASLLV:
+	}
+	case ASLLV: {
 		return OP(2, 4)
-	case ASRLV:
+	}
+	case ASRLV: {
 		return OP(2, 6)
-	case ASRAV:
+	}
+	case ASRAV: {
 		return OP(2, 7)
-	case AROTRV:
+	}
+	case AROTRV: {
 		return OP(10, 6)
-	case AADDV:
+	}
+	case AADDV: {
 		return OP(5, 4)
-	case AADDVU:
+	}
+	case AADDVU: {
 		return OP(5, 5)
-	case ASUBV:
+	}
+	case ASUBV: {
 		return OP(5, 6)
-	case ASUBVU, ANEGV:
+	}
+	case ASUBVU, ANEGV: {
 		return OP(5, 7)
+	}
 	case AREM,
-		ADIV:
+		ADIV: {
 		return OP(3, 2)
+	}
 	case AREMU,
-		ADIVU:
+		ADIVU: {
 		return OP(3, 3)
-	case AMUL:
+	}
+	case AMUL: {
 		return OP(3, 0)
-	case AMULU:
+	}
+	case AMULU: {
 		return OP(3, 1)
+	}
 	case AREMV,
-		ADIVV:
+		ADIVV: {
 		return OP(3, 6)
+	}
 	case AREMVU,
-		ADIVVU:
+		ADIVVU: {
 		return OP(3, 7)
-	case AMULV:
+	}
+	case AMULV: {
 		return OP(3, 4)
-	case AMULVU:
+	}
+	case AMULVU: {
 		return OP(3, 5)
-
-	case AJMP:
+	}
+	case AJMP: {
 		return OP(1, 0)
-	case AJAL:
+	}
+	case AJAL: {
 		return OP(1, 1)
-
-	case ABREAK:
+	}
+	case ABREAK: {
 		return OP(1, 5)
-	case ASYSCALL:
+	}
+	case ASYSCALL: {
 		return OP(1, 4)
-	case ATLBP:
+	}
+	case ATLBP: {
 		return MMU(1, 0)
-	case ATLBR:
+	}
+	case ATLBR: {
 		return MMU(0, 1)
-	case ATLBWI:
+	}
+	case ATLBWI: {
 		return MMU(0, 2)
-	case ATLBWR:
+	}
+	case ATLBWR: {
 		return MMU(0, 6)
-	case ARFE:
+	}
+	case ARFE: {
 		return MMU(2, 0)
-
-	case ADIVF:
+	}
+	case ADIVF: {
 		return FPF(0, 3)
-	case ADIVD:
+	}
+	case ADIVD: {
 		return FPD(0, 3)
-	case AMULF:
+	}
+	case AMULF: {
 		return FPF(0, 2)
-	case AMULD:
+	}
+	case AMULD: {
 		return FPD(0, 2)
-	case ASUBF:
+	}
+	case ASUBF: {
 		return FPF(0, 1)
-	case ASUBD:
+	}
+	case ASUBD: {
 		return FPD(0, 1)
-	case AADDF:
+	}
+	case AADDF: {
 		return FPF(0, 0)
-	case AADDD:
+	}
+	case AADDD: {
 		return FPD(0, 0)
-	case ATRUNCFV:
+	}
+	case ATRUNCFV: {
 		return FPF(1, 1)
-	case ATRUNCDV:
+	}
+	case ATRUNCDV: {
 		return FPD(1, 1)
-	case ATRUNCFW:
+	}
+	case ATRUNCFW: {
 		return FPF(1, 5)
-	case ATRUNCDW:
+	}
+	case ATRUNCDW: {
 		return FPD(1, 5)
-	case AMOVFV:
+	}
+	case AMOVFV: {
 		return FPF(4, 5)
-	case AMOVDV:
+	}
+	case AMOVDV: {
 		return FPD(4, 5)
-	case AMOVVF:
+	}
+	case AMOVVF: {
 		return FPV(4, 0)
-	case AMOVVD:
+	}
+	case AMOVVD: {
 		return FPV(4, 1)
-	case AMOVFW:
+	}
+	case AMOVFW: {
 		return FPF(4, 4)
-	case AMOVDW:
+	}
+	case AMOVDW: {
 		return FPD(4, 4)
-	case AMOVWF:
+	}
+	case AMOVWF: {
 		return FPW(4, 0)
-	case AMOVDF:
+	}
+	case AMOVDF: {
 		return FPD(4, 0)
-	case AMOVWD:
+	}
+	case AMOVWD: {
 		return FPW(4, 1)
-	case AMOVFD:
+	}
+	case AMOVFD: {
 		return FPF(4, 1)
-	case AABSF:
+	}
+	case AABSF: {
 		return FPF(0, 5)
-	case AABSD:
+	}
+	case AABSD: {
 		return FPD(0, 5)
-	case AMOVF:
+	}
+	case AMOVF: {
 		return FPF(0, 6)
-	case AMOVD:
+	}
+	case AMOVD: {
 		return FPD(0, 6)
-	case ANEGF:
+	}
+	case ANEGF: {
 		return FPF(0, 7)
-	case ANEGD:
+	}
+	case ANEGD: {
 		return FPD(0, 7)
-	case ACMPEQF:
+	}
+	case ACMPEQF: {
 		return FPF(6, 2)
-	case ACMPEQD:
+	}
+	case ACMPEQD: {
 		return FPD(6, 2)
-	case ACMPGTF:
+	}
+	case ACMPGTF: {
 		return FPF(7, 4)
-	case ACMPGTD:
+	}
+	case ACMPGTD: {
 		return FPD(7, 4)
-	case ACMPGEF:
+	}
+	case ACMPGEF: {
 		return FPF(7, 6)
-	case ACMPGED:
+	}
+	case ACMPGED: {
 		return FPD(7, 6)
-
-	case ASQRTF:
+	}
+	case ASQRTF: {
 		return FPF(0, 4)
-	case ASQRTD:
+	}
+	case ASQRTD: {
 		return FPD(0, 4)
-
-	case ASYNC:
+	}
+	case ASYNC: {
 		return OP(1, 7)
-	case ANOOP:
+	}
+	case ANOOP: {
 		return 0
-
-	case ACMOVN:
+	}
+	case ACMOVN: {
 		return OP(1, 3)
-	case ACMOVZ:
+	}
+	case ACMOVZ: {
 		return OP(1, 2)
-	case ACMOVT:
+	}
+	case ACMOVT: {
 		return OP(0, 1) | (1 << 16)
-	case ACMOVF:
+	}
+	case ACMOVF: {
 		return OP(0, 1) | (0 << 16)
-	case ACLO:
+	}
+	case ACLO: {
 		return SP(3, 4) | OP(4, 1)
-	case ACLZ:
+	}
+	case ACLZ: {
 		return SP(3, 4) | OP(4, 0)
-	case AMADD:
+	}
+	case AMADD: {
 		return SP(3, 4) | OP(0, 0)
-	case AMSUB:
+	}
+	case AMSUB: {
 		return SP(3, 4) | OP(0, 4)
-	case AWSBH:
+	}
+	case AWSBH: {
 		return SP(3, 7) | OP(20, 0)
-	case ADSBH:
+	}
+	case ADSBH: {
 		return SP(3, 7) | OP(20, 4)
-	case ADSHD:
+	}
+	case ADSHD: {
 		return SP(3, 7) | OP(44, 4)
-	case ASEB:
+	}
+	case ASEB: {
 		return SP(3, 7) | OP(132, 0)
-	case ASEH:
+	}
+	case ASEH: {
 		return SP(3, 7) | OP(196, 0)
 	}
-
-	if a < 0 {
+	}
+	if (a < 0) {
 		c.ctxt.Diag("bad rrr opcode -%v", -a)
 	} else {
 		c.ctxt.Diag("bad rrr opcode %v", a)
@@ -1916,170 +2071,247 @@ func (c *ctxt0) oprrr(a obj.As) uint32 {
 	return 0
 }
 
-func (c *ctxt0) opirr(a obj.As) uint32 {
-	switch a {
-	case AADD:
+func (c: *Ctxt0) opirr(a: obj.As): uint32 {
+	switch (a) {
+	case AADD: {
 		return SP(1, 0)
-	case AADDU:
+	}
+	case AADDU: {
 		return SP(1, 1)
-	case ASGT:
+	}
+	case ASGT: {
 		return SP(1, 2)
-	case ASGTU:
+	}
+	case ASGTU: {
 		return SP(1, 3)
-	case AAND:
+	}
+	case AAND: {
 		return SP(1, 4)
-	case AOR:
+	}
+	case AOR: {
 		return SP(1, 5)
-	case AXOR:
+	}
+	case AXOR: {
 		return SP(1, 6)
-	case ALUI:
+	}
+	case ALUI: {
 		return SP(1, 7)
-	case ASLL:
+	}
+	case ASLL: {
 		return OP(0, 0)
-	case ASRL:
+	}
+	case ASRL: {
 		return OP(0, 2)
-	case ASRA:
+	}
+	case ASRA: {
 		return OP(0, 3)
-	case AROTR:
+	}
+	case AROTR: {
 		return OP(0, 2) | 1<<21
-	case AADDV:
+	}
+	case AADDV: {
 		return SP(3, 0)
-	case AADDVU:
+	}
+	case AADDVU: {
 		return SP(3, 1)
-
-	case AJMP:
+	}
+	case AJMP: {
 		return SP(0, 2)
+	}
 	case AJAL,
 		obj.ADUFFZERO,
-		obj.ADUFFCOPY:
+		obj.ADUFFCOPY: {
 		return SP(0, 3)
-	case ABEQ:
+	}
+	case ABEQ: {
 		return SP(0, 4)
-	case -ABEQ:
-		return SP(2, 4) /* likely */
-	case ABNE:
+	}
+	case -ABEQ: {
+		return SP(2, 4)
+	}
+	/* likely */
+	case ABNE: {
 		return SP(0, 5)
-	case -ABNE:
-		return SP(2, 5) /* likely */
-	case ABGEZ:
+	}
+	case -ABNE: {
+		return SP(2, 5)
+	}
+	/* likely */
+	case ABGEZ: {
 		return SP(0, 1) | BCOND(0, 1)
-	case -ABGEZ:
-		return SP(0, 1) | BCOND(0, 3) /* likely */
-	case ABGEZAL:
+	}
+	case -ABGEZ: {
+		return SP(0, 1) | BCOND(0, 3)
+	}
+	/* likely */
+	case ABGEZAL: {
 		return SP(0, 1) | BCOND(2, 1)
-	case -ABGEZAL:
-		return SP(0, 1) | BCOND(2, 3) /* likely */
-	case ABGTZ:
+	}
+	case -ABGEZAL: {
+		return SP(0, 1) | BCOND(2, 3)
+	}
+	/* likely */
+	case ABGTZ: {
 		return SP(0, 7)
-	case -ABGTZ:
-		return SP(2, 7) /* likely */
-	case ABLEZ:
+	}
+	case -ABGTZ: {
+		return SP(2, 7)
+	}
+	/* likely */
+	case ABLEZ: {
 		return SP(0, 6)
-	case -ABLEZ:
-		return SP(2, 6) /* likely */
-	case ABLTZ:
+	}
+	case -ABLEZ: {
+		return SP(2, 6)
+	}
+	/* likely */
+	case ABLTZ: {
 		return SP(0, 1) | BCOND(0, 0)
-	case -ABLTZ:
-		return SP(0, 1) | BCOND(0, 2) /* likely */
-	case ABLTZAL:
+	}
+	case -ABLTZ: {
+		return SP(0, 1) | BCOND(0, 2)
+	}
+	/* likely */
+	case ABLTZAL: {
 		return SP(0, 1) | BCOND(2, 0)
-	case -ABLTZAL:
-		return SP(0, 1) | BCOND(2, 2) /* likely */
-	case ABFPT:
+	}
+	case -ABLTZAL: {
+		return SP(0, 1) | BCOND(2, 2)
+	}
+	/* likely */
+	case ABFPT: {
 		return SP(2, 1) | (257 << 16)
-	case -ABFPT:
-		return SP(2, 1) | (259 << 16) /* likely */
-	case ABFPF:
+	}
+	case -ABFPT: {
+		return SP(2, 1) | (259 << 16)
+	}
+	/* likely */
+	case ABFPF: {
 		return SP(2, 1) | (256 << 16)
-	case -ABFPF:
-		return SP(2, 1) | (258 << 16) /* likely */
-
+	}
+	case -ABFPF: {
+		return SP(2, 1) | (258 << 16)
+	}
+	/* likely */
 	case AMOVB,
-		AMOVBU:
+		AMOVBU: {
 		return SP(5, 0)
+	}
 	case AMOVH,
-		AMOVHU:
+		AMOVHU: {
 		return SP(5, 1)
+	}
 	case AMOVW,
-		AMOVWU:
+		AMOVWU: {
 		return SP(5, 3)
-	case AMOVV:
+	}
+	case AMOVV: {
 		return SP(7, 7)
-	case AMOVF:
+	}
+	case AMOVF: {
 		return SP(7, 1)
-	case AMOVD:
+	}
+	case AMOVD: {
 		return SP(7, 5)
-	case AMOVWL:
+	}
+	case AMOVWL: {
 		return SP(5, 2)
-	case AMOVWR:
+	}
+	case AMOVWR: {
 		return SP(5, 6)
-	case AMOVVL:
+	}
+	case AMOVVL: {
 		return SP(5, 4)
-	case AMOVVR:
+	}
+	case AMOVVR: {
 		return SP(5, 5)
-
-	case ABREAK:
+	}
+	case ABREAK: {
 		return SP(5, 7)
-
-	case -AMOVWL:
+	}
+	case -AMOVWL: {
 		return SP(4, 2)
-	case -AMOVWR:
+	}
+	case -AMOVWR: {
 		return SP(4, 6)
-	case -AMOVVL:
+	}
+	case -AMOVVL: {
 		return SP(3, 2)
-	case -AMOVVR:
+	}
+	case -AMOVVR: {
 		return SP(3, 3)
-	case -AMOVB:
+	}
+	case -AMOVB: {
 		return SP(4, 0)
-	case -AMOVBU:
+	}
+	case -AMOVBU: {
 		return SP(4, 4)
-	case -AMOVH:
+	}
+	case -AMOVH: {
 		return SP(4, 1)
-	case -AMOVHU:
+	}
+	case -AMOVHU: {
 		return SP(4, 5)
-	case -AMOVW:
+	}
+	case -AMOVW: {
 		return SP(4, 3)
-	case -AMOVWU:
+	}
+	case -AMOVWU: {
 		return SP(4, 7)
-	case -AMOVV:
+	}
+	case -AMOVV: {
 		return SP(6, 7)
-	case -AMOVF:
+	}
+	case -AMOVF: {
 		return SP(6, 1)
-	case -AMOVD:
+	}
+	case -AMOVD: {
 		return SP(6, 5)
-
-	case ASLLV:
+	}
+	case ASLLV: {
 		return OP(7, 0)
-	case ASRLV:
+	}
+	case ASRLV: {
 		return OP(7, 2)
-	case ASRAV:
+	}
+	case ASRAV: {
 		return OP(7, 3)
-	case AROTRV:
+	}
+	case AROTRV: {
 		return OP(7, 2) | 1<<21
-	case -ASLLV:
+	}
+	case -ASLLV: {
 		return OP(7, 4)
-	case -ASRLV:
+	}
+	case -ASRLV: {
 		return OP(7, 6)
-	case -ASRAV:
+	}
+	case -ASRAV: {
 		return OP(7, 7)
-	case -AROTRV:
+	}
+	case -AROTRV: {
 		return OP(7, 6) | 1<<21
-
-	case ATEQ:
+	}
+	case ATEQ: {
 		return OP(6, 4)
-	case ATNE:
+	}
+	case ATNE: {
 		return OP(6, 6)
-	case -ALL:
+	}
+	case -ALL: {
 		return SP(6, 0)
-	case -ALLV:
+	}
+	case -ALLV: {
 		return SP(6, 4)
-	case ASC:
+	}
+	case ASC: {
 		return SP(7, 0)
-	case ASCV:
+	}
+	case ASCV: {
 		return SP(7, 4)
 	}
-
-	if a < 0 {
+	}
+	if (a < 0) {
 		c.ctxt.Diag("bad irr opcode -%v", -a)
 	} else {
 		c.ctxt.Diag("bad irr opcode %v", a)
@@ -2087,53 +2319,64 @@ func (c *ctxt0) opirr(a obj.As) uint32 {
 	return 0
 }
 
-func vshift(a obj.As) bool {
-	switch a {
+func vshift(a: obj.As): boolean {
+	switch (a) {
 	case ASLLV,
 		ASRLV,
 		ASRAV,
-		AROTRV:
+		AROTRV: {
 		return true
+	}
 	}
 	return false
 }
 
 // MSA Two-bit Data Format Field Encoding
-func (c *ctxt0) twobitdf(a obj.As) uint32 {
-	switch a {
-	case AVMOVB:
+
+func (c: *Ctxt0) twobitdf(a: obj.As): uint32 {
+	switch (a) {
+	case AVMOVB: {
 		return 0
-	case AVMOVH:
+	}
+	case AVMOVH: {
 		return 1
-	case AVMOVW:
+	}
+	case AVMOVW: {
 		return 2
-	case AVMOVD:
+	}
+	case AVMOVD: {
 		return 3
-	default:
+	}
+	default: {
 		c.ctxt.Diag("unsupported data format %v", a)
+	}
 	}
 	return 0
 }
 
 // MSA Load/Store offset have to be multiple of size of data format
-func (c *ctxt0) lsoffset(a obj.As, o int32) int32 {
-	var mod int32
-	switch a {
-	case AVMOVB:
+
+func (c: *Ctxt0) lsoffset(a: obj.As, o: int32): int32 {
+	var mod: int32
+	switch (a) {
+	case AVMOVB: {
 		mod = 1
-	case AVMOVH:
+	}
+	case AVMOVH: {
 		mod = 2
-	case AVMOVW:
+	}
+	case AVMOVW: {
 		mod = 4
-	case AVMOVD:
+	}
+	case AVMOVD: {
 		mod = 8
-	default:
+	}
+	default: {
 		c.ctxt.Diag("unsupported instruction:%v", a)
 	}
-
-	if o%mod != 0 {
+	}
+	if (o%mod != 0) {
 		c.ctxt.Diag("invalid offset for %v: %d is not a multiple of %d", a, o, mod)
 	}
-
 	return o / mod
 }

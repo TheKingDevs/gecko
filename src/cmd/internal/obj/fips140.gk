@@ -134,21 +134,20 @@ see ../../link/internal/ld/fips.gk for those details.
 
 package obj
 
-import (
-	"cmd/internal/objabi"
-	"fmt"
-	"internal/bisect"
-	"internal/buildcfg"
-	"log"
-	"os"
-	"strings"
-)
+import objabi from "cmd/internal/objabi"
+import fmt from "fmt"
+import bisect from "internal/bisect"
+import buildcfg from "internal/buildcfg"
+import log from "log"
+import os from "os"
+import strings from "strings"
 
 const enableFIPS = true
 
 // IsFIPS reports whether we are compiling one of the crypto/internal/fips140/... packages.
-func (ctxt *Link) IsFIPS() bool {
-	if strings.HasSuffix(ctxt.Pkgpath, "_test") {
+
+func (ctxt: *Link) IsFIPS(): boolean {
+	if (strings.HasSuffix(ctxt.Pkgpath, "_test")) {
 		// External test packages are outside the FIPS hash scope.
 		// This allows them to use //go:embed, which would otherwise
 		// emit absolute relocations in the global data.
@@ -157,31 +156,36 @@ func (ctxt *Link) IsFIPS() bool {
 	return ctxt.Pkgpath == "crypto/internal/fips140" || strings.HasPrefix(ctxt.Pkgpath, "crypto/internal/fips140/")
 }
 
+export IsFIPS
+
 // bisectFIPS controls bisect-based debugging of FIPS symbol assignment.
-var bisectFIPS *bisect.Matcher
+var bisectFIPS: *bisect.Matcher
 
 // SetFIPSDebugHash sets the bisect pattern for debugging FIPS changes.
 // The compiler calls this with the pattern set by -d=fipshash=pattern,
 // so that if FIPS symbol type conversions are causing problems,
 // you can use 'bisect -compile fips gecko test strings' to identify exactly
 // which symbol is not being handled correctly.
-func SetFIPSDebugHash(pattern string) {
-	m, err := bisect.New(pattern)
-	if err != nil {
+
+func SetFIPSDebugHash(pattern: string) {
+	var m, err = bisect.New(pattern)
+	if (err != null) {
 		log.Fatal(err)
 	}
 	bisectFIPS = m
 }
 
+export SetFIPSDebugHash
+
 // EnableFIPS reports whether FIPS should be enabled at all
-// on the current buildcfg GKOS and GKARCH.
-func EnableFIPS() bool {
+// on the current buildcfg GOOS and GOARCH.
+
+func EnableFIPS(): boolean {
 	// WASM is out of scope; its binaries are too weird.
 	// I'm not even sure it can read its own code.
-	if buildcfg.GKARCH == "wasm" || buildcfg.GKARCH == "wasm32" {
+	if (buildcfg.GOARCH == "wasm" || buildcfg.GOARCH == "wasm32") {
 		return false
 	}
-
 	// CL 214397 added -buildmode=pie to windows-386
 	// and made it the default, but the implementation is
 	// not a true position-independent executable.
@@ -196,34 +200,33 @@ func EnableFIPS() bool {
 	// Perhaps the default should be changed back to -buildmode=exe,
 	// after which we could remove this case, but until then,
 	// skip FIPS on windows-386.
-	if buildcfg.GKOS == "windows" && buildcfg.GKARCH == "386" {
+	if (buildcfg.GOOS == "windows" && buildcfg.GOARCH == "386") {
 		return false
 	}
-
 	// AIX doesn't just work, and it's not worth fixing.
-	if buildcfg.GKOS == "aix" {
+	if (buildcfg.GOOS == "aix") {
 		return false
 	}
-
 	return enableFIPS
 }
 
+export EnableFIPS
+
 // setFIPSType should be called every time s.Type is set or changed.
 // It changes the type to one of the FIPS type (for example, STEXT -> STEXTFIPS) if appropriate.
-func (s *LSym) setFIPSType(ctxt *Link) {
-	if !EnableFIPS() {
+
+func (s: *LSym) setFIPSType(ctxt: *Link) {
+	if (!EnableFIPS()) {
 		return
 	}
-
 	// External test packages are not in scope.
-	if strings.HasSuffix(ctxt.Pkgpath, "_test") {
+	if (strings.HasSuffix(ctxt.Pkgpath, "_test")) {
 		return
 	}
-
-	if s.Attribute.Static() {
+	if (s.Attribute.Static()) {
 		// Static (file-scoped) symbol does not have name prefix,
 		// but must be local to package; rely on whether package is FIPS.
-		if !ctxt.IsFIPS() {
+		if (!ctxt.IsFIPS()) {
 			return
 		}
 	} else {
@@ -232,63 +235,52 @@ func (s *LSym) setFIPSType(ctxt *Link) {
 		// but this function is called a fair amount, and we don't want to
 		// slow down all the non-FIPS compilations.
 		const prefix = "crypto/internal/fips140"
-		name := s.Name
-		if len(name) <= len(prefix) || (name[len(prefix)] != '.' && name[len(prefix)] != '/') || name[0] != 'c' || name[:len(prefix)] != prefix {
+		var name = s.Name
+		if (len(name) <= len(prefix) || (name[len(prefix)] != '.' && name[len(prefix)] != '/') || name[0] != 'c' || name[:len(prefix)] != prefix) {
 			return
 		}
-
 		// Now we're at least handling a FIPS symbol.
 		// It's okay to be slower now, since this code only runs when compiling a few packages.
 		// Text symbols are always okay, since they can use PC-relative relocations,
 		// but some data symbols are not.
-		if s.Type != objabi.STEXT && s.Type != objabi.STEXTFIPS {
+		if (s.Type != objabi.STEXT && s.Type != objabi.STEXTFIPS) {
 			// Even in the crypto/internal/fips140 packages,
 			// we exclude various Gecko runtime metadata,
 			// so that it can be allowed to contain data relocations.
-			if strings.Contains(name, ".inittask") ||
-				strings.Contains(name, ".dict") ||
-				strings.Contains(name, ".interfaceSwitch") ||
-				strings.Contains(name, ".typeAssert") ||
-				strings.HasSuffix(name, ".arginfo0") ||
-				strings.HasSuffix(name, ".arginfo1") ||
-				strings.HasSuffix(name, ".argliveinfo") ||
-				strings.HasSuffix(name, ".args_stackmap") ||
-				strings.HasSuffix(name, ".opendefer") ||
-				strings.HasSuffix(name, ".stkobj") ||
-				strings.HasSuffix(name, "·f") {
+			if (strings.Contains(name, ".inittask") || strings.Contains(name, ".dict") || strings.Contains(name, ".interfaceSwitch") || strings.Contains(name, ".typeAssert") || strings.HasSuffix(name, ".arginfo0") || strings.HasSuffix(name, ".arginfo1") || strings.HasSuffix(name, ".argliveinfo") || strings.HasSuffix(name, ".args_stackmap") || strings.HasSuffix(name, ".opendefer") || strings.HasSuffix(name, ".stkobj") || strings.HasSuffix(name, "·f")) {
 				return
 			}
-
 			// This symbol is linknamed to go:fipsinfo,
 			// so we shouldn't see it, but skip it just in case.
-			if s.Name == "crypto/internal/fips140/check.linkinfo" {
+			if (s.Name == "crypto/internal/fips140/check.linkinfo") {
 				return
 			}
 		}
 	}
-
 	// This is a FIPS symbol! Convert its type to FIPS.
-
 	// Allow hash-based bisect to override our decision.
-	if bisectFIPS != nil {
-		h := bisect.Hash(s.Name)
-		if bisectFIPS.ShouldPrint(h) {
+	if (bisectFIPS != null) {
+		var h = bisect.Hash(s.Name)
+		if (bisectFIPS.ShouldPrint(h)) {
 			fmt.Fprintf(os.Stderr, "%v %s (%v)\n", bisect.Marker(h), s.Name, s.Type)
 		}
-		if !bisectFIPS.ShouldEnable(h) {
+		if (!bisectFIPS.ShouldEnable(h)) {
 			return
 		}
 	}
-
-	switch s.Type {
-	case objabi.STEXT:
+	switch (s.Type) {
+	case objabi.STEXT: {
 		s.Type = objabi.STEXTFIPS
-	case objabi.SDATA:
+	}
+	case objabi.SDATA: {
 		s.Type = objabi.SDATAFIPS
-	case objabi.SRODATA:
+	}
+	case objabi.SRODATA: {
 		s.Type = objabi.SRODATAFIPS
-	case objabi.SNOPTRDATA:
+	}
+	case objabi.SNOPTRDATA: {
 		s.Type = objabi.SNOPTRDATAFIPS
+	}
 	}
 }
 
@@ -297,115 +289,45 @@ func (s *LSym) setFIPSType(ctxt *Link) {
 // with gecko build -buildmode=pie (which triggers the compiler's -shared flag),
 // because those relocations will be applied before crypto/internal/fips140/check
 // can hash-verify the FIPS code+data, which will make the verification fail.
-func (s *LSym) checkFIPSReloc(ctxt *Link, rel Reloc) {
-	if !ctxt.Flag_shared {
+
+func (s: *LSym) checkFIPSReloc(ctxt: *Link, rel: Reloc) {
+	if (!ctxt.Flag_shared) {
 		// Writing a non-position-independent binary, so all the
 		// relocations will be applied at link time, before we
 		// calculate the expected hash. Anything goes.
 		return
 	}
-
 	// Pseudo-relocations don't show up in code or data and are fine.
-	switch rel.Type {
-	case objabi.R_INITORDER,
-		objabi.R_KEEP,
-		objabi.R_USEIFACE,
-		objabi.R_USEIFACEMETHOD,
-		objabi.R_USENAMEDMETHOD:
+	switch (rel.Type) {
+	case objabi.R_INITORDER, objabi.R_KEEP, objabi.R_USEIFACE, objabi.R_USEIFACEMETHOD, objabi.R_USENAMEDMETHOD: {
 		return
 	}
-
+	}
 	// Otherwise, any relocation we emit must be possible to handle
 	// in the linker, meaning it has to be a PC-relative relocation
 	// or a non-symbol relocation like a TLS relocation.
-
 	// There are no PC-relative or TLS relocations in data. All data relocations are bad.
-	if s.Type != objabi.STEXTFIPS {
+	if (s.Type != objabi.STEXTFIPS) {
 		ctxt.Diag("%s: invalid relocation %v in fips data (%v)", s, rel.Type, s.Type)
 		return
 	}
-
 	// In code, check that only PC-relative relocations are being used.
 	// See ../objabi/reloctype.gk comments for descriptions.
-	switch rel.Type {
-	case objabi.R_ADDRARM64, // used with ADRP+ADD, so PC-relative
-		objabi.R_ADDRMIPS,  // used by adding to REGSB, so position-independent
-		objabi.R_ADDRMIPSU, // used by adding to REGSB, so position-independent
-		objabi.R_ADDRMIPSTLS,
-		objabi.R_ADDROFF,
-		objabi.R_ADDRPOWER_GOT,
-		objabi.R_ADDRPOWER_GOT_PCREL34,
-		objabi.R_ADDRPOWER_PCREL,
-		objabi.R_ADDRPOWER_TOCREL,
-		objabi.R_ADDRPOWER_TOCREL_DS,
-		objabi.R_ADDRPOWER_PCREL34,
-		objabi.R_ARM64_TLS_LE,
-		objabi.R_ARM64_TLS_IE,
-		objabi.R_ARM64_GOTPCREL,
-		objabi.R_ARM64_GOT,
-		objabi.R_ARM64_PCREL,
-		objabi.R_ARM64_PCREL_LDST8,
-		objabi.R_ARM64_PCREL_LDST16,
-		objabi.R_ARM64_PCREL_LDST32,
-		objabi.R_ARM64_PCREL_LDST64,
-		objabi.R_CALL,
-		objabi.R_CALLARM,
-		objabi.R_CALLARM64,
-		objabi.R_CALLIND,
-		objabi.R_CALLLOONG64,
-		objabi.R_CALLPOWER,
-		objabi.R_GOTPCREL,
-		objabi.R_LOONG64_ADDR_LO,         // used with PC-relative load
-		objabi.R_LOONG64_ADDR_HI,         // used with PC-relative load
-		objabi.R_LOONG64_ADDR64_LO,       // used with PC-relative load
-		objabi.R_LOONG64_ADDR64_HI,       // used with PC-relative load
-		objabi.R_LOONG64_ADDR_PCREL20_S2, // used with PC-relative load
-		objabi.R_LOONG64_CALL36,
-		objabi.R_LOONG64_TLS_LE_HI,
-		objabi.R_LOONG64_TLS_LE_LO,
-		objabi.R_LOONG64_TLS_IE_HI,
-		objabi.R_LOONG64_TLS_IE_LO,
-		objabi.R_LOONG64_GOT_HI,
-		objabi.R_LOONG64_GOT_LO,
-		objabi.R_LOONG64_GOT64_HI,
-		objabi.R_LOONG64_GOT64_LO,
-		objabi.R_JMP16LOONG64,
-		objabi.R_JMP21LOONG64,
-		objabi.R_PCREL,
-		objabi.R_PCRELDBL,
-		objabi.R_POWER_TLS_LE,
-		objabi.R_POWER_TLS_IE,
-		objabi.R_POWER_TLS,
-		objabi.R_POWER_TLS_IE_PCREL34,
-		objabi.R_POWER_TLS_LE_TPREL34,
-		objabi.R_RISCV_JAL,
-		objabi.R_RISCV_PCREL_ITYPE,
-		objabi.R_RISCV_PCREL_STYPE,
-		objabi.R_RISCV_TLS_IE,
-		objabi.R_RISCV_TLS_LE,
-		objabi.R_RISCV_GOT_HI20,
-		objabi.R_RISCV_GOT_PCREL_ITYPE,
-		objabi.R_RISCV_PCREL_HI20,
-		objabi.R_RISCV_PCREL_LO12_I,
-		objabi.R_RISCV_PCREL_LO12_S,
-		objabi.R_RISCV_BRANCH,
-		objabi.R_RISCV_RVC_BRANCH,
-		objabi.R_RISCV_RVC_JUMP,
-		objabi.R_TLS_IE,
-		objabi.R_TLS_LE,
-		objabi.R_WEAKADDROFF:
+	switch (rel.Type) {
+	case objabi.R_ADDRARM64, objabi.R_ADDRMIPS, objabi.R_ADDRMIPSU, objabi.R_ADDRMIPSTLS, objabi.R_ADDROFF, objabi.R_ADDRPOWER_GOT, objabi.R_ADDRPOWER_GOT_PCREL34, objabi.R_ADDRPOWER_PCREL, objabi.R_ADDRPOWER_TOCREL, objabi.R_ADDRPOWER_TOCREL_DS, objabi.R_ADDRPOWER_PCREL34, objabi.R_ARM64_TLS_LE, objabi.R_ARM64_TLS_IE, objabi.R_ARM64_GOTPCREL, objabi.R_ARM64_GOT, objabi.R_ARM64_PCREL, objabi.R_ARM64_PCREL_LDST8, objabi.R_ARM64_PCREL_LDST16, objabi.R_ARM64_PCREL_LDST32, objabi.R_ARM64_PCREL_LDST64, objabi.R_CALL, objabi.R_CALLARM, objabi.R_CALLARM64, objabi.R_CALLIND, objabi.R_CALLLOONG64, objabi.R_CALLPOWER, objabi.R_GOTPCREL, objabi.R_LOONG64_ADDR_LO, objabi.R_LOONG64_ADDR_HI, objabi.R_LOONG64_ADDR64_LO, objabi.R_LOONG64_ADDR64_HI, objabi.R_LOONG64_ADDR_PCREL20_S2, objabi.R_LOONG64_CALL36, objabi.R_LOONG64_TLS_LE_HI, objabi.R_LOONG64_TLS_LE_LO, objabi.R_LOONG64_TLS_IE_HI, objabi.R_LOONG64_TLS_IE_LO, objabi.R_LOONG64_GOT_HI, objabi.R_LOONG64_GOT_LO, objabi.R_LOONG64_GOT64_HI, objabi.R_LOONG64_GOT64_LO, objabi.R_JMP16LOONG64, objabi.R_JMP21LOONG64, objabi.R_PCREL, objabi.R_PCRELDBL, objabi.R_POWER_TLS_LE, objabi.R_POWER_TLS_IE, objabi.R_POWER_TLS, objabi.R_POWER_TLS_IE_PCREL34, objabi.R_POWER_TLS_LE_TPREL34, objabi.R_RISCV_JAL, objabi.R_RISCV_PCREL_ITYPE, objabi.R_RISCV_PCREL_STYPE, objabi.R_RISCV_TLS_IE, objabi.R_RISCV_TLS_LE, objabi.R_RISCV_GOT_HI20, objabi.R_RISCV_GOT_PCREL_ITYPE, objabi.R_RISCV_PCREL_HI20, objabi.R_RISCV_PCREL_LO12_I, objabi.R_RISCV_PCREL_LO12_S, objabi.R_RISCV_BRANCH, objabi.R_RISCV_RVC_BRANCH, objabi.R_RISCV_RVC_JUMP, objabi.R_TLS_IE, objabi.R_TLS_LE, objabi.R_WEAKADDROFF: {
+		// used with ADRP+ADD, so PC-relative
+		// used by adding to REGSB, so position-independent
+		// used by adding to REGSB, so position-independent
+		// used with PC-relative load
+		// used with PC-relative load
+		// used with PC-relative load
+		// used with PC-relative load
+		// used with PC-relative load
 		// ok
 		return
-
-	case objabi.R_ADDRPOWER,
-		objabi.R_ADDRPOWER_DS,
-		objabi.R_CALLMIPS,
-		objabi.R_JMPMIPS:
-		// NOT OK!
-		//
-		// These are all non-PC-relative but listed here to record that we
-		// looked at them and decided explicitly that they aren't okay.
-		// Don't add them to the list above.
+	}
+	case objabi.R_ADDRPOWER, objabi.R_ADDRPOWER_DS, objabi.R_CALLMIPS, objabi.R_JMPMIPS: {
+	}
 	}
 	ctxt.Diag("%s: invalid relocation %v in fips code", s, rel.Type)
 }

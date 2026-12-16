@@ -6,282 +6,326 @@
 
 package objfile
 
-import (
-	"cmd/internal/archive"
-	"cmd/internal/gkobj"
-	"cmd/internal/objabi"
-	"cmd/internal/sys"
-	"debug/dwarf"
-	"debug/gksym"
-	"errors"
-	"fmt"
-	"io"
-	"os"
-)
+import archive from "cmd/internal/archive"
+import gkobj from "cmd/internal/gkobj"
+import objabi from "cmd/internal/objabi"
+import sys from "cmd/internal/sys"
+import dwarf from "debug/dwarf"
+import gosym from "debug/gosym"
+import errors from "errors"
+import fmt from "fmt"
+import io from "io"
+import os from "os"
 
-type gkobjFile struct {
-	gkobj *archive.GoObj
-	r     *gkobj.Reader
-	f     *os.File
-	arch  *sys.Arch
+// Migration note: the gkobjFile shape is spelled GkobjFile;
+// lowering desexports it to gkobjFile.
+
+interface GkobjFile {
+	gkobj: *archive.GoObj
+	r: *gkobj.Reader
+	f: *os.File
+	arch: *sys.Arch
 }
 
-func openGoFile(f *os.File) (*File, error) {
-	a, err := archive.Parse(f, false)
-	if err != nil {
-		return nil, err
+func openGoFile(f: *os.File): (file: *File, err: error) {
+	var a: *archive.Archive
+	a, err = archive.Parse(f, false)
+	if (err != null) {
+		return null, err
 	}
-	entries := make([]*Entry, 0, len(a.Entries))
-L:
-	for _, e := range a.Entries {
-		switch e.Type {
-		case archive.EntryPkgDef, archive.EntrySentinelNonObj:
+	var entries = make([]*Entry, 0, len(a.Entries))
+	// Migration note: the labeled continue has no native spelling,
+	// so an opened flag gates the continue below.
+	var e: archive.Entry
+	for (_, e = range a.Entries) {
+		switch (e.Type) {
+		case archive.EntryPkgDef, archive.EntrySentinelNonObj: {
 			continue
-		case archive.EntryGoObj:
-			o := e.Obj
-			b := make([]byte, o.Size)
-			_, err := f.ReadAt(b, o.Offset)
-			if err != nil {
-				return nil, err
+		}
+		case archive.EntryGoObj: {
+			var o = e.Obj
+			var b = make([]byte, o.Size)
+			var _, err = f.ReadAt(b, o.Offset)
+			if (err != null) {
+				return null, err
 			}
-			r := gkobj.NewReaderFromBytes(b, false)
-			var arch *sys.Arch
-			for _, a := range sys.Archs {
-				if a.Name == e.Obj.Arch {
+			var r = gkobj.NewReaderFromBytes(b, false)
+			var arch: *sys.Arch
+			var a: *sys.Arch
+			for (_, a = range sys.Archs) {
+				if (a.Name == e.Obj.Arch) {
 					arch = a
 					break
 				}
 			}
 			entries = append(entries, &Entry{
 				name: e.Name,
-				raw:  &gkobjFile{e.Obj, r, f, arch},
+				raw: &GkobjFile{e.Obj, r, f, arch},
 			})
 			continue
-		case archive.EntryNativeObj:
-			nr := io.NewSectionReader(f, e.Offset, e.Size)
-			for _, try := range openers {
-				if raw, err := try(nr); err == nil {
+		}
+		case archive.EntryNativeObj: {
+			var nr = io.NewSectionReader(f, e.Offset, e.Size)
+			var opened = false
+			var opener: func(r: io.ReaderAt): (raw: rawFile, err: error)
+			for (_, opener = range openers) {
+				var raw, err = opener(nr)
+				if (err == null) {
 					entries = append(entries, &Entry{
 						name: e.Name,
-						raw:  raw,
+						raw: raw,
 					})
-					continue L
+					opened = true
+					break
 				}
 			}
+			if (opened) {
+				continue
+			}
 		}
-		return nil, fmt.Errorf("open %s: unrecognized archive member %s", f.Name(), e.Name)
+		}
+		return null, fmt.Errorf("open %s: unrecognized archive member %s", f.Name(), e.Name)
 	}
-	return &File{f, entries}, nil
+	return &File{f, entries}, null
 }
 
-func gkobjName(name string, ver int) string {
-	if ver == 0 {
+func gkobjName(name: string, ver: int): string {
+	if (ver == 0) {
 		return name
 	}
 	return fmt.Sprintf("%s<%d>", name, ver)
 }
 
-type gkobjReloc struct {
-	Off  int32
-	Size uint8
-	Type objabi.RelocType
-	Add  int64
-	Sym  string
+// Migration note: the gkobjReloc shape is spelled GkobjReloc;
+// lowering desexports it to gkobjReloc.
+
+interface GkobjReloc {
+	Off: int32
+	Size: uint8
+	Type: objabi.RelocType
+	Add: int64
+	Sym: string
 }
 
-func (r gkobjReloc) String(insnOffset uint64) string {
-	delta := int64(r.Off) - int64(insnOffset)
-	s := fmt.Sprintf("[%d:%d]%s", delta, delta+int64(r.Size), r.Type)
-	if r.Sym != "" {
-		if r.Add != 0 {
+export Off
+
+export Size
+
+export Type
+
+export Add
+
+export Sym
+
+func (r: GkobjReloc) String(insnOffset: uint64): string {
+	var delta = int64(r.Off) - int64(insnOffset)
+	var s = fmt.Sprintf("[%d:%d]%s", delta, delta + int64(r.Size), r.Type)
+	if (r.Sym != "") {
+		if (r.Add != 0) {
 			return fmt.Sprintf("%s:%s+%d", s, r.Sym, r.Add)
 		}
 		return fmt.Sprintf("%s:%s", s, r.Sym)
 	}
-	if r.Add != 0 {
+	if (r.Add != 0) {
 		return fmt.Sprintf("%s:%d", s, r.Add)
 	}
 	return s
 }
 
-func (f *gkobjFile) symbols() ([]Sym, error) {
-	r := f.r
-	var syms []Sym
+export String
 
+func (f: *GkobjFile) symbols(): (list: []Sym, err: error) {
+	var r = f.r
+	var syms: []Sym
 	// Name of referenced indexed symbols.
-	nrefName := r.NRefName()
-	refNames := make(map[gkobj.SymRef]string, nrefName)
-	for i := 0; i < nrefName; i++ {
-		rn := r.RefName(i)
+	var nrefName = r.NRefName()
+	var refNames = make(map[gkobj.SymRef]string, nrefName)
+	var i = 0
+	for (; i < nrefName; i++) {
+		var rn = r.RefName(i)
 		refNames[rn.Sym()] = rn.Name(r)
 	}
-
-	abiToVer := func(abi uint16) int {
-		var ver int
-		if abi == gkobj.SymABIstatic {
+	var abiToVer = func(abi: uint16): int {
+		var ver: int
+		if (abi == gkobj.SymABIstatic) {
 			// Static symbol
 			ver = 1
 		}
 		return ver
 	}
-
-	resolveSymRef := func(s gkobj.SymRef) string {
-		var i uint32
-		switch p := s.PkgIdx; p {
-		case gkobj.PkgIdxInvalid:
-			if s.SymIdx != 0 {
+	var resolveSymRef = func(s: gkobj.SymRef): string {
+		var i: uint32
+		var p = s.PkgIdx
+		switch (p) {
+		case gkobj.PkgIdxInvalid: {
+			if (s.SymIdx != 0) {
 				panic("bad sym ref")
 			}
 			return ""
-		case gkobj.PkgIdxHashed64:
+		}
+		case gkobj.PkgIdxHashed64: {
 			i = s.SymIdx + uint32(r.NSym())
-		case gkobj.PkgIdxHashed:
-			i = s.SymIdx + uint32(r.NSym()+r.NHashed64def())
-		case gkobj.PkgIdxNone:
-			i = s.SymIdx + uint32(r.NSym()+r.NHashed64def()+r.NHasheddef())
-		case gkobj.PkgIdxBuiltin:
-			name, abi := gkobj.BuiltinName(int(s.SymIdx))
+		}
+		case gkobj.PkgIdxHashed: {
+			i = s.SymIdx + uint32(r.NSym() + r.NHashed64def())
+		}
+		case gkobj.PkgIdxNone: {
+			i = s.SymIdx + uint32(r.NSym() + r.NHashed64def() + r.NHasheddef())
+		}
+		case gkobj.PkgIdxBuiltin: {
+			var name, abi = gkobj.BuiltinName(int(s.SymIdx))
 			return gkobjName(name, abi)
-		case gkobj.PkgIdxSelf:
+		}
+		case gkobj.PkgIdxSelf: {
 			i = s.SymIdx
-		default:
+		}
+		default: {
 			return refNames[s]
 		}
-		sym := r.Sym(i)
+		}
+		var sym = r.Sym(i)
 		return gkobjName(sym.Name(r), abiToVer(sym.ABI()))
 	}
-
 	// Defined symbols
-	ndef := uint32(r.NSym() + r.NHashed64def() + r.NHasheddef() + r.NNonpkgdef())
-	for i := uint32(0); i < ndef; i++ {
-		osym := r.Sym(i)
-		if osym.Name(r) == "" {
+	var ndef = uint32(r.NSym() + r.NHashed64def() + r.NHasheddef() + r.NNonpkgdef())
+	var i2 = uint32(0)
+	for (; i2 < ndef; i2++) {
+		var osym = r.Sym(i2)
+		if (osym.Name(r) == "") {
 			continue // not a real symbol
 		}
-		name := osym.Name(r)
-		ver := osym.ABI()
+		var name = osym.Name(r)
+		var ver = osym.ABI()
 		name = gkobjName(name, abiToVer(ver))
-		typ := objabi.SymKind(osym.Type())
-		var code rune = '?'
-		switch typ {
-		case objabi.STEXT, objabi.STEXTFIPS:
+		var typ = objabi.SymKind(osym.Type())
+		var code: rune = '?'
+		switch (typ) {
+		case objabi.STEXT, objabi.STEXTFIPS: {
 			code = 'T'
-		case objabi.SRODATA, objabi.SRODATAFIPS:
+		}
+		case objabi.SRODATA, objabi.SRODATAFIPS: {
 			code = 'R'
-		case objabi.SNOPTRDATA, objabi.SNOPTRDATAFIPS,
-			objabi.SDATA, objabi.SDATAFIPS:
+		}
+		case objabi.SNOPTRDATA, objabi.SNOPTRDATAFIPS, objabi.SDATA, objabi.SDATAFIPS: {
 			code = 'D'
-		case objabi.SBSS, objabi.SNOPTRBSS, objabi.STLSBSS:
+		}
+		case objabi.SBSS, objabi.SNOPTRBSS, objabi.STLSBSS: {
 			code = 'B'
 		}
-		if ver >= gkobj.SymABIstatic {
+		}
+		if (ver >= gkobj.SymABIstatic) {
 			code += 'a' - 'A'
 		}
-
-		sym := Sym{
+		var sym = Sym{
 			Name: name,
-			Addr: uint64(r.DataOff(i)),
+			Addr: uint64(r.DataOff(i2)),
 			Size: int64(osym.Siz()),
 			Code: code,
 		}
-
-		relocs := r.Relocs(i)
+		var relocs = r.Relocs(i2)
 		sym.Relocs = make([]Reloc, len(relocs))
-		for j := range relocs {
-			rel := &relocs[j]
+		var j: int
+		for (j = range relocs) {
+			var rel = &relocs[j]
 			sym.Relocs[j] = Reloc{
-				Addr: uint64(r.DataOff(i)) + uint64(rel.Off()),
+				Addr: uint64(r.DataOff(i2)) + uint64(rel.Off()),
 				Size: uint64(rel.Siz()),
-				Stringer: gkobjReloc{
-					Off:  rel.Off(),
+				Stringer: GkobjReloc{
+					Off: rel.Off(),
 					Size: rel.Siz(),
 					Type: objabi.RelocType(rel.Type()),
-					Add:  rel.Add(),
-					Sym:  resolveSymRef(rel.Sym()),
+					Add: rel.Add(),
+					Sym: resolveSymRef(rel.Sym()),
 				},
 			}
 		}
-
 		syms = append(syms, sym)
 	}
-
 	// Referenced symbols
-	n := ndef + uint32(r.NNonpkgref())
-	for i := ndef; i < n; i++ {
-		osym := r.Sym(i)
-		sym := Sym{Name: osym.Name(r), Code: 'U'}
+	var n = ndef + uint32(r.NNonpkgref())
+	i2 = ndef
+	for (; i2 < n; i2++) {
+		var osym = r.Sym(i2)
+		var sym = Sym{Name: osym.Name(r), Code: 'U'}
 		syms = append(syms, sym)
 	}
-	for i := 0; i < nrefName; i++ {
-		rn := r.RefName(i)
-		sym := Sym{Name: rn.Name(r), Code: 'U'}
+	var i3 = 0
+	for (; i3 < nrefName; i3++) {
+		var rn = r.RefName(i3)
+		var sym = Sym{Name: rn.Name(r), Code: 'U'}
 		syms = append(syms, sym)
 	}
-
-	return syms, nil
+	return syms, null
 }
 
-func (f *gkobjFile) pcln() (textStart uint64, pclntab []byte, err error) {
+func (f: *GkobjFile) pcln(): (textStart: uint64, pclntab: []byte, err: error) {
 	// Should never be called. We implement Liner below, callers
 	// should use that instead.
-	return 0, nil, fmt.Errorf("pcln not available in go object file")
+	return 0, null, fmt.Errorf("pcln not available in go object file")
 }
 
 // PCToLine returns the file name, line, and function data for the given pc.
 // Returns "",0,nil if unknown.
 // This function implements the Liner interface in preference to pcln() above.
-func (f *gkobjFile) PCToLine(pc uint64) (string, int, *gksym.Func) {
-	r := f.r
-	if f.arch == nil {
-		return "", 0, nil
+
+func (f: *GkobjFile) PCToLine(pc: uint64): (file: string, line: int, fn: *gosym.Func) {
+	var r = f.r
+	if (f.arch == null) {
+		return "", 0, null
 	}
-	getSymData := func(s gkobj.SymRef) []byte {
-		if s.PkgIdx != gkobj.PkgIdxHashed {
+	var getSymData = func(s: gkobj.SymRef): []byte {
+		if (s.PkgIdx != gkobj.PkgIdxHashed) {
 			// We don't need the data for non-hashed symbols, yet.
 			panic("not supported")
 		}
-		i := s.SymIdx + uint32(r.NSym()+r.NHashed64def())
+		var i = s.SymIdx + uint32(r.NSym() + r.NHashed64def())
 		return r.BytesAt(r.DataOff(i), r.DataSize(i))
 	}
-
-	ndef := uint32(r.NSym() + r.NHashed64def() + r.NHasheddef() + r.NNonpkgdef())
-	for i := uint32(0); i < ndef; i++ {
-		osym := r.Sym(i)
-		addr := uint64(r.DataOff(i))
-		if pc < addr || pc >= addr+uint64(osym.Siz()) {
+	var ndef = uint32(r.NSym() + r.NHashed64def() + r.NHasheddef() + r.NNonpkgdef())
+	var i = uint32(0)
+	for (; i < ndef; i++) {
+		var osym = r.Sym(i)
+		var addr = uint64(r.DataOff(i))
+		if (pc < addr || pc >= addr + uint64(osym.Siz())) {
 			continue
 		}
-		var pcfileSym, pclineSym gkobj.SymRef
-		for _, a := range r.Auxs(i) {
-			switch a.Type() {
-			case gkobj.AuxPcfile:
+		var pcfileSym, pclineSym: gkobj.SymRef
+		var a: gkobj.Aux
+		for (_, a = range r.Auxs(i)) {
+			switch (a.Type()) {
+			case gkobj.AuxPcfile: {
 				pcfileSym = a.Sym()
-			case gkobj.AuxPcline:
+			}
+			case gkobj.AuxPcline: {
 				pclineSym = a.Sym()
 			}
+			}
 		}
-		if pcfileSym.IsZero() || pclineSym.IsZero() {
+		if (pcfileSym.IsZero() || pclineSym.IsZero()) {
 			continue
 		}
-		pcline := getSymData(pclineSym)
-		line := int(pcValue(pcline, pc-addr, f.arch))
-		pcfile := getSymData(pcfileSym)
-		fileID := pcValue(pcfile, pc-addr, f.arch)
-		fileName := r.File(int(fileID))
+		var pcline = getSymData(pclineSym)
+		var line = int(pcValue(pcline, pc - addr, f.arch))
+		var pcfile = getSymData(pcfileSym)
+		var fileID = pcValue(pcfile, pc - addr, f.arch)
+		var fileName = r.File(int(fileID))
 		// Note: we provide only the name in the Func structure.
 		// We could provide more if needed.
-		return fileName, line, &gksym.Func{Sym: &gksym.Sym{Name: osym.Name(r)}}
+		return fileName, line, &gosym.Func{Sym: &gosym.Sym{Name: osym.Name(r)}}
 	}
-	return "", 0, nil
+	return "", 0, null
 }
+
+export PCToLine
 
 // pcValue looks up the given PC in a pc value table. target is the
 // offset of the pc from the entry point.
-func pcValue(tab []byte, target uint64, arch *sys.Arch) int32 {
-	val := int32(-1)
-	var pc uint64
-	for step(&tab, &pc, &val, pc == 0, arch) {
-		if target < pc {
+
+func pcValue(tab: []byte, target: uint64, arch: *sys.Arch): int32 {
+	var val = int32(-1)
+	var pc: uint64
+	for (step(&tab, &pc, &val, pc == 0, arch)) {
+		if (target < pc) {
 			return val
 		}
 	}
@@ -289,54 +333,57 @@ func pcValue(tab []byte, target uint64, arch *sys.Arch) int32 {
 }
 
 // step advances to the next pc, value pair in the encoded table.
-func step(p *[]byte, pc *uint64, val *int32, first bool, arch *sys.Arch) bool {
-	uvdelta := readvarint(p)
-	if uvdelta == 0 && !first {
+
+func step(p: *[]byte, pc: *uint64, val: *int32, first: boolean, arch: *sys.Arch): boolean {
+	var uvdelta = readvarint(p)
+	if (uvdelta == 0 && !first) {
 		return false
 	}
-	if uvdelta&1 != 0 {
+	if (uvdelta & 1 != 0) {
 		uvdelta = ^(uvdelta >> 1)
 	} else {
 		uvdelta >>= 1
 	}
-	vdelta := int32(uvdelta)
-	pcdelta := readvarint(p) * uint32(arch.MinLC)
-	*pc += uint64(pcdelta)
-	*val += vdelta
+	var vdelta = int32(uvdelta)
+	var pcdelta = readvarint(p) * uint32(arch.MinLC)
+	(*pc) += uint64(pcdelta)
+	(*val) += vdelta
 	return true
 }
 
 // readvarint reads, removes, and returns a varint from *p.
-func readvarint(p *[]byte) uint32 {
-	var v, shift uint32
-	s := *p
-	for shift = 0; ; shift += 7 {
-		b := s[0]
+
+func readvarint(p: *[]byte): uint32 {
+	var v, shift: uint32
+	var s = *p
+	for (shift = 0; ; shift += 7) {
+		var b = s[0]
 		s = s[1:]
 		v |= (uint32(b) & 0x7F) << shift
-		if b&0x80 == 0 {
+		if (b & 0x80 == 0) {
 			break
 		}
 	}
-	*p = s
+	(*p) = s
 	return v
 }
 
 // We treat the whole object file as the text section.
-func (f *gkobjFile) text() (textStart uint64, text []byte, err error) {
+
+func (f: *GkobjFile) text(): (textStart: uint64, text: []byte, err: error) {
 	text = make([]byte, f.gkobj.Size)
 	_, err = f.f.ReadAt(text, f.gkobj.Offset)
 	return
 }
 
-func (f *gkobjFile) gkarch() string {
+func (f: *GkobjFile) goarch(): string {
 	return f.gkobj.Arch
 }
 
-func (f *gkobjFile) loadAddress() (uint64, error) {
+func (f: *GkobjFile) loadAddress(): (addr: uint64, err: error) {
 	return 0, fmt.Errorf("unknown load address")
 }
 
-func (f *gkobjFile) dwarf() (*dwarf.Data, error) {
-	return nil, errors.New("no DWARF data in go object file")
+func (f: *GkobjFile) dwarf(): (data: *dwarf.Data, err: error) {
+	return null, errors.New("no DWARF data in go object file")
 }
