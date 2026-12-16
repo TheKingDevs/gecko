@@ -28,7 +28,7 @@ Gecko é uma linguagem de programação open source e multiplataforma, criada pa
 
 Gecko é derivado do projeto Go upstream. Todos os créditos upstream permanecem com The Go Authors e Google LLC. A configuração do projeto fica em [`gecko.json`](gecko.json), que é sempre obrigatório. O arquivo [`gecko-lock.json`](gecko-lock.json) é opcional e é criado pelo `gpm` somente após a instalação de pacotes. Os locais de registro, cache e lockfile são internos ao Gecko e não podem ser configurados por um projeto. Variáveis de linha de comando e de build usam o prefixo `GK` (`GKOS`, `GKARCH`, `GKROOT`, `GKPATH`, `GKPROXY` etc.).
 
-Até que o Gecko tenha sua própria biblioteca padrão e registro, os programas usam a biblioteca padrão do Go por meio da toolchain de bootstrap e os pacotes são resolvidos a partir do proxy público de módulos Go. Isso é um detalhe de implementação: `gecko.json` e os comandos `gpm` permanecem os mesmos quando o registro próprio do Gecko estiver disponível.
+A biblioteca padrão já é Gecko: 278 pacotes (a std pública praticamente toda e todo o `internal/*`) são escritos em sintaxe Gecko nativa e embarcados na distribuição — ver [`doc/gecko-toolchain.md`](doc/gecko-toolchain.md). Até o Gecko ter registro próprio, os pacotes são resolvidos a partir do proxy público de módulos Go, e dependências Go mantêm suas fontes `.go`, compiladas ao lado das `.gk`. Isso é um detalhe de implementação: `gecko.json` e os comandos `gpm` permanecem os mesmos quando o registro próprio do Gecko estiver disponível.
 
 A menos que indicado de outra forma, os arquivos de código-fonte do Gecko são distribuídos sob a licença estilo BSD encontrada no arquivo LICENSE. Consulte PATENTS para a concessão de patentes upstream.
 
@@ -43,10 +43,29 @@ Distribuições binárias oficiais são publicadas em https://github.com/TheKing
 ```sh
 git clone https://github.com/TheKingDevs/gecko.git
 cd gecko
-make build
+make dist
 ```
 
-O build produz `bin/gecko` e `bin/gpm`, ambos na versão **1.0.0**. Execute `make install` para copiá-los para `$HOME/.local/bin`. É necessário ter uma toolchain Go instalada para o bootstrap; o Gecko normaliza as fontes `.gk` para a sintaxe do Go e delega a geração de código nativo a essa toolchain, preservando a velocidade característica do Go e a compilação cruzada.
+`make dist` produz a distribuição autocontida em `dist/gecko` (`bin/gecko`, `bin/gpm` e `libexec/gecko/goroot` com driver, compilador, linker e biblioteca padrão), ambos na versão **1.0.0**. O usuário final **não precisa de Go instalado**: o build compila `.gk` direto para executável nativo com o compilador Gecko distribuído junto, sem Go intermediário e sem fallback. Go só é usado no bootstrap/packaging interno (árvore de referência pinada em `src/gecko/compiler/BOOTSTRAP_GO_VERSION`) e como fonte de módulos. `make build` produz apenas `bin/gecko` e `bin/gpm` para desenvolvimento e exige Go no PATH.
+
+```text
+fontes .gk + gecko.json/gecko-lock.json
+        |
+        v
+bin/gecko  --(staging: .gk sem alteração, go.mod/go.sum do lockfile)-->
+        |
+        v
+driver embarcado (libexec/gecko/goroot/bin/driver)
+        |
+        +--> stdlib Gecko nativa (278 pacotes embarcados)
+        +--> dependências Go (.go) ao lado das .gk
+        |
+        v
+compilador Gecko patchado + linker
+        |
+        v
+executável nativo
+```
 
 ### Início rápido
 
@@ -172,7 +191,7 @@ GKOS=linux GKARCH=arm64 gecko build -o app-linux-arm64 ./cmd/app
 gecko build -os windows -arch amd64 -o app.exe ./cmd/app
 ```
 
-As variáveis de ambiente do Gecko usam o prefixo `GK` (`GKOS`, `GKARCH`, `GKPATH`, `GKPROXY`, `GKSUMDB`, `GKTOOLCHAIN` etc.). Elas são traduzidas internamente para o ambiente da toolchain subjacente; arquivos de código-fonte e APIs públicas usam apenas os nomes `GK*`. `GKROOT` identifica o checkout do código-fonte do Gecko e não é repassado à toolchain subjacente. Execute `gecko env` para inspecionar o mapeamento.
+As variáveis de ambiente do Gecko usam o prefixo `GK` (`GKOS`, `GKARCH`, `GKPATH`, `GKPROXY`, `GKSUMDB`, `GKTOOLCHAIN` etc.). São 38 variáveis mapeadas para o ambiente do driver embarcado, além de `GKROOT`/`GKVERSION`/`GECKO_HOME`; arquivos de código-fonte e APIs públicas usam apenas os nomes `GK*`. `GKROOT` localiza a toolchain embarcada (raiz com `bin/driver` ou layout de distribuição) e tem precedência sobre `GECKO_HOME`. Execute `gecko env` para inspecionar o mapeamento; `make env-check` testa todas elas contra a distribuição.
 
 ### Contribuindo
 

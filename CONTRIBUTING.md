@@ -35,14 +35,20 @@ only `name`, `version`, `description`, `main` and `scripts`; `dependencies` and
 `devDependencies` are added by `gpm` after the first install (the latter only
 with `-D`/`--save-dev`). Scripts run through `gpm run`, `gpm start`, `gpm dev`
 and `gpm build`, never through `gecko`. Registry endpoints, cache and lockfile
-locations are internal to Gecko. Until Gecko has its own libraries and registry,
-packages are resolved from the public Go module proxy and checksum database, and
+locations are internal to Gecko. The standard library already ships as native
+Gecko (278 packages, see `doc/gecko-toolchain.md`); until Gecko has its own
+registry, packages are resolved from the public Go module proxy and checksum
+database, and
 `gpm search` uses the pkg.go.dev search API. `gpm add` and `gpm install` both
 accept `module`, `module@version` and `module@latest`. Dependencies are locked in
 `gecko-lock.json` after the first one of those commands.
 
 Run `make test` before submitting a change and `make build-cross` when the
-change affects portability.
+change affects portability. Toolchain/stdlib changes should also pass
+`make dist`, `make check-direct`, `make security-check`, `make env-check`,
+`src/gecko/examples/check.sh` and `src/gecko/scripts/migrate-check.sh all`
+(see the gates table in `doc/gecko-toolchain.md`). End users never need Go
+installed; Go is used only by the internal bootstrap/packaging step.
 
 Unless otherwise noted, the Gecko source files are distributed under the
 BSD-style license found in the LICENSE file. Portions derived from the

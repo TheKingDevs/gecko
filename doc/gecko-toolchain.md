@@ -11,8 +11,12 @@ bin/gecko  --(staging: .gk unchanged, go.mod/go.sum from lockfile)-->
         v
 bundled driver (libexec/gecko/goroot/bin/driver)
         |
+        +--> native Gecko stdlib (278 shipped packages,
+        |    src/gecko/compiler/migrated-std.txt)
+        +--> Go dependencies (.go sources) next to .gk sources
+        |
         v
-patched compiler (pkg/tool/<host>/compile) + linker
+patched Gecko compiler (pkg/tool/<host>/compile) + linker
         |
         v
 native executable
@@ -24,6 +28,7 @@ native executable
 - End users do not need Go installed. The distribution built by `make dist`
   is self-contained: `bin/gecko`, `bin/gpm`, and `libexec/gecko/goroot`
   (stdlib, runtime, patched `compile`, `link`, `asm`, `cgo`, `cover`).
+  There is no `go`/`gofmt` binary in the distribution.
 - Go module compatibility is intentional: dependencies resolved by `gpm`
   from the Go module proxy keep their `.go` sources and are compiled by the
   bundled driver next to `.gk` sources. This is the package source until
@@ -32,6 +37,54 @@ native executable
   `CGO_ENABLED=0` by default, so builds never download a toolchain, never
   read a user's Go configuration, and do not require a C compiler unless a
   module opts into cgo.
+- Environment variables use the `GK` prefix: 38 `GK*` variables are mapped
+  into the driver environment, plus `GKROOT`/`GKVERSION`/`GECKO_HOME`
+  handled by toolchain discovery (`GKROOT` locates the bundled toolchain
+  and takes precedence over `GECKO_HOME`). Variables that would silently
+  disable module checksum verification are intentionally not mapped.
+  `gecko env` prints the mapping; `make env-check` exercises all of them
+  against the distribution.
+
+## Bootstrap and packaging (`make dist`)
+
+Go is used only here, on the release builder's machine, against a pinned
+reference tree (Go 1.28 tip in freeze; the exact pin lives in
+`src/gecko/compiler/BOOTSTRAP_GO_VERSION`). There is no patch script:
+the compiler frontend is a real source tree in
+`src/gecko/compiler/overlay/`, mirroring GOROOT paths, copied over the
+pinned tree at packaging time; the overlay refuses any other version.
+
+```text
+pinned reference tree (BOOTSTRAP_GO_VERSION)
+        +
+src/gecko/compiler/overlay/  (compiler frontend, GOROOT-mirroring)
+        |
+        v
+apply overlay -> build compile/driver/link with the stock tree
+        |
+        v
+materialize migrated stdlib: .gk packages from
+src/gecko/compiler/migrated-std.txt replace stock .go in the goroot
+        |
+        v
+dist/gecko  (bin/gecko, bin/gpm, libexec/gecko/goroot)
+self-contained, relocatable, no Go required for users
+```
+
+Rebasing to a new reference version is: diff the overlay files, bump the
+pin, then run the gates below (see `src/gecko/compiler/OVERLAY.md`).
+
+## Standard library migration state
+
+The stdlib shipped in the distribution is Gecko: **278 packages** listed
+in `src/gecko/compiler/migrated-std.txt` are written in native Gecko
+syntax — practically the whole public standard library plus all of
+`internal/*`. Migration continues package by package into `cmd/*`
+(compiler, linker and tools), each wave validated by building a public
+consumer against a copy of the distribution with no Go on PATH, plus the
+gates below. The rest of `src/` is the Go-derived toolchain tree; its
+files are `.gk` and the Gecko compiler accepts them as the compatible
+subset of the language until they are migrated — not by mass rename.
 
 ## Repository layout
 
@@ -42,21 +95,36 @@ All custom Gecko project code lives under `src/`:
 | `src/cmd/gecko/gkmain` | `gecko` CLI entry point |
 | `src/cmd/gecko/internal/gkcli` | build/run/fmt/env use cases |
 | `src/cmd/gecko/internal/gkfrontend` | lexer/parser/diagnostics/formatter |
+| `src/cmd/gecko/internal/{gksyntax,gktranslate}` | syntax model and lowering support |
 | `src/cmd/gecko/internal/gktoolchain` | bundled-toolchain discovery and driver execution |
 | `src/cmd/gecko/internal/{project,sourcefs}` | manifest/lockfile and build staging |
 | `src/cmd/gpm` | package manager |
 | `src/cmd/gkbuild` | internal bootstrap seed (release builders only) |
-| `src/gecko/scripts` | build, distribution and security-check scripts |
 | `src/gecko/compiler/overlay` | compiler frontend source, mirroring GOROOT paths |
+| `src/gecko/compiler/migrated-std.txt` | stdlib packages shipped as native Gecko |
+| `src/gecko/scripts` | build, distribution and check scripts |
+| `src/gecko/examples` | examples, exercised by `examples/check.sh` |
 
-The rest of `src/` is the Go-derived toolchain/stdlib tree. Its files are
-`.gk` and the Gecko compiler accepts them as the compatible subset of the
-language; they are migrated to native Gecko syntax incrementally, package
-by package, with tests — not by mass rename.
+Note: the rest of `src/cmd/gecko/` is the renamed `cmd/go` driver tree,
+not the Gecko CLI; `src/gecko/` holds the renamed `go/*` packages plus
+`compiler/`, `scripts/` and `examples/`.
+
+## Gates
+
+| Gate | What it proves |
+| --- | --- |
+| `make dist` | self-contained distribution builds |
+| `make smoke` | end-to-end user flow (init, add, build, run) |
+| `make check-direct` | direct compiler parity, no bridge fallback |
+| `make security-check` | security regressions |
+| `make env-check` | every `GK*` variable against the distribution |
+| `src/gecko/examples/check.sh` | every example builds and prints the expected output |
+| `src/gecko/scripts/migrate-check.sh all` | every migrated package case |
 
 ## Bootstrap boundary
 
 Building Gecko from a source checkout (`make build`, `make dist`) may use
-the release builder's pinned Go toolchain to materialize the compiler overlay and
-assemble the distribution. That is an internal packaging step. Nothing in
-the produced distribution requires Go, Python or bash at user build time.
+the release builder's pinned Go toolchain to materialize the compiler
+overlay and assemble the distribution. That is an internal packaging step.
+Nothing in the produced distribution requires Go, Python or bash at user
+build time.

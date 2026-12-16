@@ -25,10 +25,14 @@ internal to Gecko and cannot be configured by a project. Command-line and build
 variables use the `GK` prefix (`GKOS`, `GKARCH`, `GKROOT`, `GKPATH`, `GKPROXY`,
 and so on).
 
-Until Gecko ships its own standard library and registry, programs use the Go
-standard library through the bootstrap toolchain and packages are resolved from
-the public Go module proxy. This is an implementation detail: `gecko.json` and
-the `gpm` commands stay the same when Gecko's own registry arrives.
+The standard library is already Gecko: 278 packages (practically the whole
+public std and all of `internal/*`) are written in native Gecko syntax and
+shipped in the distribution — see
+[`doc/gecko-toolchain.md`](doc/gecko-toolchain.md). Until Gecko has its own
+registry, packages are resolved from the public Go module proxy, and Go
+dependencies keep their `.go` sources, compiled next to `.gk` sources. This is
+an implementation detail: `gecko.json` and the `gpm` commands stay the same
+when Gecko's own registry arrives.
 
 Unless otherwise noted, the Gecko source files are distributed under the
 BSD-style license found in the LICENSE file. See PATENTS for the upstream
@@ -46,14 +50,37 @@ https://github.com/TheKingDevs/gecko/releases.
 ```sh
 git clone https://github.com/TheKingDevs/gecko.git
 cd gecko
-make build
+make dist
 ```
 
-The build produces `bin/gecko` and `bin/gpm`, both at version **1.0.0**. Run
-`make install` to copy them to `$HOME/.local/bin`. An installed Go toolchain is
-required for bootstrap; Gecko normalizes `.gk` sources to Go syntax and
-delegates native code generation to that toolchain, preserving Go-class speed
-and cross-compilation.
+`make dist` produces the self-contained distribution in `dist/gecko`
+(`bin/gecko`, `bin/gpm`, and `libexec/gecko/goroot` with driver, compiler,
+linker and standard library), both at version **1.0.0**. End users do **not**
+need Go installed: builds compile `.gk` directly to a native executable with
+the bundled Gecko compiler, with no intermediate Go and no fallback. Go is
+used only in the internal bootstrap/packaging step (reference tree pinned in
+`src/gecko/compiler/BOOTSTRAP_GO_VERSION`) and as a module source.
+`make build` produces only `bin/gecko` and `bin/gpm` for development and
+requires Go on PATH.
+
+```text
+.gk sources + gecko.json/gecko-lock.json
+        |
+        v
+bin/gecko  --(staging: .gk unchanged, go.mod/go.sum from lockfile)-->
+        |
+        v
+bundled driver (libexec/gecko/goroot/bin/driver)
+        |
+        +--> native Gecko stdlib (278 shipped packages)
+        +--> Go dependencies (.go) next to .gk sources
+        |
+        v
+patched Gecko compiler + linker
+        |
+        v
+native executable
+```
 
 ### Quick Start
 
@@ -231,10 +258,12 @@ gecko build -os windows -arch amd64 -o app.exe ./cmd/app
 ```
 
 Gecko environment variables use the `GK` prefix (`GKOS`, `GKARCH`, `GKPATH`,
-`GKPROXY`, `GKSUMDB`, `GKTOOLCHAIN`, and so on). They are translated to the
-backing compiler environment internally; source files and public APIs use only
-the `GK*` names. `GKROOT` identifies the Gecko source checkout and is not
-forwarded to the backing compiler. Run `gecko env` to inspect the mapping.
+`GKPROXY`, `GKSUMDB`, `GKTOOLCHAIN`, and so on). 38 variables are mapped into the bundled driver's environment, plus
+`GKROOT`/`GKVERSION`/`GECKO_HOME`; source files and public APIs use only the
+`GK*` names. `GKROOT` locates the bundled toolchain (a root holding
+`bin/driver`, or a distribution layout) and takes precedence over
+`GECKO_HOME`. Run `gecko env` to inspect the mapping; `make env-check` tests
+all of them against the distribution.
 
 ### Contributing
 

@@ -5,9 +5,9 @@ statement. The old Go-style spelling is rejected with a compile error that
 points at the offending file, line and column.
 
 Parsing, diagnostics and formatting are owned by Gecko's own frontend: a
-Gecko lexer, parser and AST, with no Go parser involved. The backing Go
-toolchain is only the current code-generation bridge; it is not the source of
-Gecko's syntax.
+Gecko lexer, parser and AST. Builds compile `.gk` sources directly with the
+bundled, patched Gecko compiler — there is no intermediate Go source and no
+bridge fallback (see `doc/gecko-toolchain.md`).
 
 ```gecko
 var x: number = 12
@@ -319,8 +319,8 @@ The same rule applies to every typing point:
   `interface Box[T: any]`);
 - function types (`func(): int`).
 
-`struct` is not Gecko syntax. Use `interface` for named field shapes; the Go
-bridge emits a backing struct internally, but that is not visible in Gecko
+`struct` is not Gecko syntax. Use `interface` for named field shapes; the compiler
+lowers it to a backing struct internally, but that is not visible in Gecko
 source.
 
 Inferred declarations stay valid when there is no type to write:
@@ -339,7 +339,7 @@ error that suggests `null` instead. `print` and `println` render null values as
 `null`.
 
 A `?` suffix makes an explicit type optional. It maps to a nullable pointer in
-the Go bridge, so `User?` can hold either a `User` value or `null`. For value
+the compiler lowering, so `User?` can hold either a `User` value or `null`. For value
 types, initialize an optional with the address of a variable (`var n: int = 5`
 followed by `var x: int? = &n`); reading `x!` or `*x` yields the value. In
 `"type": "common"` the annotation is unnecessary: `new User(...)` together with
@@ -528,7 +528,7 @@ println(os.Stderr, `gecko: unknown command ${quote(command)}`)
 ```
 
 The ternary form is available inside a template expression and selects one
-branch based on the condition. It is lowered to the backing Go bridge; it is
+branch based on the condition. It is lowered by the compiler; it is
 not a general ternary operator in Gecko source outside templates.
 
 ## Functions and callbacks
@@ -605,7 +605,7 @@ func main() {
 }
 ```
 
-The backing bridge lowers this to a function literal with `defer`/`recover`.
+The compiler lowers this to a function literal with `defer`/`recover`.
 Because that literal is an opaque expression region for the frontend,
 `try`/`catch`/`finally`/`throw` are not supported inside function literals.
 
@@ -645,8 +645,8 @@ export teste
 export { x, y }
 ```
 
-A private name keeps its Gecko spelling in the backing Go bridge. An exported
-name is capitalized in that bridge so other Go packages can import it; Gecko
+A private name keeps its Gecko spelling in the compiler lowering. An exported
+name is capitalized there so other packages can import it; Gecko
 source still uses the original name. Names that would collide with Go keywords
 are given a safe backing name automatically.
 
@@ -673,7 +673,7 @@ func describe(user: User): string {
 }
 ```
 
-The backing bridge emits a struct with the mapped field types. Export the whole
+The compiler lowers it to a struct with the mapped field types. Export the whole
 interface to expose its fields: `export User`. Do not export `name` or `age`
 separately; the frontend rejects a direct interface-field export with
 `cannot export interface field "name" directly: use 'export User'`.
@@ -786,7 +786,7 @@ compatibility, but lowercase Gecko names are the default style in all source
 and documentation.
 
 Composite and generic types keep their structure; only the element names are
-mapped. The mapping belongs to the backend bridge and does not change Gecko
+mapped. The mapping belongs to the compiler lowering and does not change Gecko
 source syntax.
 
 ## Project manifest
@@ -861,10 +861,7 @@ gecko fmt main.gk
 gecko fmt -w .
 ```
 
-The parser produces a Gecko AST and Gecko diagnostics. The AST also drives the
-backend bridge: control statements are lowered from parsed nodes, while opaque
-expression regions such as function literals and case expressions are lowered
-in place. Syntax checks therefore apply inside function literals too. The
-temporary Go emitted by the bridge is an implementation detail, not the source
-language; the bridge will be replaced by the in-memory compiler path without
-changing the syntax described here.
+The parser produces a Gecko AST and Gecko diagnostics for the frontend
+(formatting, validation). Builds do not go through a transpilation step: the
+bundled compiler parses `.gk` sources directly and lowers Gecko constructs
+internally, with no intermediate Go source and no bridge fallback.
