@@ -865,6 +865,28 @@ func geckoInferCommonTypes(f *File) {
 	}
 }
 
+// geckoWrapEvalArgs wraps each argument in an identity call so the
+// arguments evaluate strictly left to right. Function calls are evaluated
+// in lexical order, but a plain operand (a dereference, an index, a field
+// read) may be evaluated before an earlier argument's call: without the
+// wrapper, println(set(100), *i, set(7)) could read *i after set(7) ran.
+// The wrapper is the identity on any, so writer detection and null
+// normalization still happen in the print helpers, after evaluation.
+// A lone spread (println(xs...)) or lone call (println(pair()), which may
+// return several values) is left alone: there is no later argument whose
+// side effects could be observed early, and wrapping would break the
+// multi-value form.
+func geckoWrapEvalArgs(call *CallExpr) {
+	if call.HasDots || len(call.ArgList) < 2 {
+		return
+	}
+	for i, arg := range call.ArgList {
+		pos := arg.Pos()
+		wrapper := NewName(pos, "_geckoEvalArg")
+		call.ArgList[i] = &CallExpr{Fun: wrapper, ArgList: []Expr{arg}, expr: expr{node: node{pos: pos}}}
+	}
+}
+
 // geckoLowerPrints lowers print/println/quote/input calls. It reports
 // whether any call was lowered (runtime helpers are needed) and whether
 // the lowered code references _geckoFmt directly (quote only; print and
@@ -882,6 +904,7 @@ func geckoLowerPrints(f *File) (lowered, needsFmt bool) {
 		if id.Value == "input" {
 			// input(prompt?) reads one line from stdin; see _geckoInput.
 			call.Fun = NewName(id.Pos(), "_geckoInput")
+			geckoWrapEvalArgs(call)
 			continue
 		}
 		if id.Value == "print" || id.Value == "println" {
@@ -897,6 +920,7 @@ func geckoLowerPrints(f *File) (lowered, needsFmt bool) {
 				helper = "_geckoPrintln"
 			}
 			call.Fun = NewName(id.Pos(), helper)
+			geckoWrapEvalArgs(call)
 			continue
 		}
 		needsFmt = true
@@ -1302,6 +1326,15 @@ func _geckoInput(prompt ...any) string {
 
 func _geckoSprint(v any) string {
 	return _geckoHelperFmt.Sprint(v)
+}
+
+// _geckoEvalArg is the identity. print/println/input arguments are
+// wrapped in it at lowering time so each argument is a call and the
+// arguments evaluate strictly left to right; see geckoWrapEvalArgs.
+//
+//go:noinline
+func _geckoEvalArg(v any) any {
+	return v
 }
 
 //go:noinline
