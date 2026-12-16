@@ -7,11 +7,9 @@
 // and must have minimal dependencies.
 package chacha8rand
 
-import (
-	"internal/byteorder"
-	"internal/cpu"
-	"unsafe"
-)
+import byteorder from "internal/byteorder"
+import cpu from "internal/cpu"
+import unsafe from "unsafe"
 
 // Offsets into internal/cpu records for use in assembly.
 const (
@@ -27,20 +25,27 @@ const (
 )
 
 // block is the chacha8rand block function.
-func block(seed *[4]uint64, blocks *[32]uint64, counter uint32)
+
+func block(seed: *[4]uint64, blocks: *[32]uint64, counter: uint32);
 
 // A State holds the state for a single random generator.
 // It must be used from one goroutine at a time.
 // If used by multiple goroutines at a time, the goroutines
 // may see the same random values, but the code will not
 // crash or cause out-of-bounds memory accesses.
-type State struct {
-	buf  [32]uint64
-	seed [4]uint64
-	i    uint32
-	n    uint32
-	c    uint32
+// Migration note: the shape fields keep their declaration order, so
+// the lowered type keeps the buf/seed/i/n/c layout the runtime and
+// the block assembly rely on.
+
+interface State {
+	buf: [32]uint64
+	seed: [4]uint64
+	i: uint32
+	n: uint32
+	c: uint32
 }
+
+export State
 
 // Next returns the next random value, along with a boolean
 // indicating whether one was available.
@@ -51,17 +56,21 @@ type State struct {
 // with per-m data without holding the per-m lock.
 //
 //go:nosplit
-func (s *State) Next() (uint64, bool) {
-	i := s.i
-	if i >= s.n {
+
+func (s: *State) Next(): (value: uint64, ok: boolean) {
+	var i = s.i
+	if (i >= s.n) {
 		return 0, false
 	}
 	s.i = i + 1
 	return s.buf[i&31], true // i&31 eliminates bounds check
 }
 
+export Next
+
 // Init seeds the State with the given seed value.
-func (s *State) Init(seed [32]byte) {
+
+func (s: *State) Init(seed: [32]byte) {
 	s.Init64([4]uint64{
 		byteorder.LEUint64(seed[0*8:]),
 		byteorder.LEUint64(seed[1*8:]),
@@ -70,8 +79,11 @@ func (s *State) Init(seed [32]byte) {
 	})
 }
 
+export Init
+
 // Init64 seeds the state with the given seed value.
-func (s *State) Init64(seed [4]uint64) {
+
+func (s: *State) Init64(seed: [4]uint64) {
 	s.seed = seed
 	block(&s.seed, &s.buf, 0)
 	s.c = 0
@@ -79,12 +91,15 @@ func (s *State) Init64(seed [4]uint64) {
 	s.n = chunk
 }
 
+export Init64
+
 // Refill refills the state with more random values.
 // After a call to Refill, an immediate call to Next will succeed
 // (unless multiple goroutines are incorrectly sharing a state).
-func (s *State) Refill() {
+
+func (s: *State) Refill() {
 	s.c += ctrInc
-	if s.c == ctrMax {
+	if (s.c == ctrMax) {
 		// Reseed with generated uint64s for forward secrecy.
 		// Normally this is done immediately after computing a block,
 		// but we do it immediately before computing the next block,
@@ -101,21 +116,25 @@ func (s *State) Refill() {
 	block(&s.seed, &s.buf, s.c)
 	s.i = 0
 	s.n = uint32(len(s.buf))
-	if s.c == ctrMax-ctrInc {
+	if (s.c == ctrMax-ctrInc) {
 		s.n = uint32(len(s.buf)) - reseed
 	}
 }
+
+export Refill
 
 // Reseed reseeds the state with new random values.
 // After a call to Reseed, any previously returned random values
 // have been erased from the memory of the state and cannot be
 // recovered.
-func (s *State) Reseed() {
-	var seed [4]uint64
-	for i := range seed {
-		for {
-			x, ok := s.Next()
-			if ok {
+
+func (s: *State) Reseed() {
+	var seed: [4]uint64
+	var i: int
+	for (i = range seed) {
+		for () {
+			var x, ok = s.Next()
+			if (ok) {
 				seed[i] = x
 				break
 			}
@@ -125,46 +144,63 @@ func (s *State) Reseed() {
 	s.Init64(seed)
 }
 
+export Reseed
+
 // Marshal marshals the state into a byte slice.
 // Marshal and Unmarshal are functions, not methods,
 // so that they will not be linked into the runtime
 // when it uses the State struct, since the runtime
 // does not need these.
-func Marshal(s *State) []byte {
-	data := make([]byte, 6*8)
+
+func Marshal(s: *State): []byte {
+	var data = make([]byte, 6*8)
 	copy(data, "chacha8:")
-	used := (s.c/ctrInc)*chunk + s.i
+	var used = (s.c/ctrInc)*chunk + s.i
 	byteorder.BEPutUint64(data[1*8:], uint64(used))
-	for i, seed := range s.seed {
+	var i: int
+	var seed: uint64
+	for (i, seed = range s.seed) {
 		byteorder.LEPutUint64(data[(2+i)*8:], seed)
 	}
 	return data
 }
 
-type errUnmarshalChaCha8 struct{}
+export Marshal
 
-func (*errUnmarshalChaCha8) Error() string {
+// Migration note: the shape name is PascalCase; it lowers to the
+// unexported errUnmarshalChaCha8 type, as before the migration.
+
+interface ErrUnmarshalChaCha8 {
+}
+
+func (_: *ErrUnmarshalChaCha8) Error(): string {
 	return "invalid ChaCha8 encoding"
 }
 
+export Error
+
 // Unmarshal unmarshals the state from a byte slice.
-func Unmarshal(s *State, data []byte) error {
-	if len(data) != 6*8 || string(data[:8]) != "chacha8:" {
-		return new(errUnmarshalChaCha8)
+
+func Unmarshal(s: *State, data: []byte): error {
+	if (len(data) != 6*8 || string(data[:8]) != "chacha8:") {
+		return new(ErrUnmarshalChaCha8)
 	}
-	used := byteorder.BEUint64(data[1*8:])
-	if used > (ctrMax/ctrInc)*chunk-reseed {
-		return new(errUnmarshalChaCha8)
+	var used = byteorder.BEUint64(data[1*8:])
+	if (used > (ctrMax/ctrInc)*chunk-reseed) {
+		return new(ErrUnmarshalChaCha8)
 	}
-	for i := range s.seed {
+	var i: int
+	for (i = range s.seed) {
 		s.seed[i] = byteorder.LEUint64(data[(2+i)*8:])
 	}
 	s.c = ctrInc * (uint32(used) / chunk)
 	block(&s.seed, &s.buf, s.c)
 	s.i = uint32(used) % chunk
 	s.n = chunk
-	if s.c == ctrMax-ctrInc {
+	if (s.c == ctrMax-ctrInc) {
 		s.n = chunk - reseed
 	}
-	return nil
+	return null
 }
+
+export Unmarshal

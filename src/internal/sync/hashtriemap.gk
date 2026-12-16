@@ -4,12 +4,10 @@
 
 package sync
 
-import (
-	"internal/abi"
-	"internal/gkarch"
-	"sync/atomic"
-	"unsafe"
-)
+import abi from "internal/abi"
+import gkarch from "internal/goarch"
+import atomic from "sync/atomic"
+import unsafe from "unsafe"
 
 // HashTrieMap is an implementation of a concurrent hash-trie. The implementation
 // is designed around frequent loads, but offers decent performance for stores
@@ -18,63 +16,66 @@ import (
 //
 // The zero HashTrieMap is empty and ready to use.
 // It must not be copied after first use.
-type HashTrieMap[K comparable, V any] struct {
-	inited   atomic.Uint32
-	initMu   Mutex
-	root     atomic.Pointer[indirect[K, V]]
-	keyHash  hashFunc
-	valEqual equalFunc
-	seed     uintptr
+
+interface HashTrieMap[K: comparable, V: any] {
+	inited: atomic.Uint32
+	initMu: Mutex
+	root: atomic.Pointer[Indirect[K, V]]
+	keyHash: hashFunc
+	valEqual: equalFunc
+	seed: uintptr
 }
 
-func (ht *HashTrieMap[K, V]) init() {
-	if ht.inited.Load() == 0 {
+export HashTrieMap
+
+func (ht: *HashTrieMap[K, V]) init() {
+	if (ht.inited.Load() == 0) {
 		ht.initSlow()
 	}
 }
 
 //go:noinline
-func (ht *HashTrieMap[K, V]) initSlow() {
+
+func (ht: *HashTrieMap[K, V]) initSlow() {
 	ht.initMu.Lock()
 	defer ht.initMu.Unlock()
-
-	if ht.inited.Load() != 0 {
+	if (ht.inited.Load() != 0) {
 		// Someone got to it while we were waiting.
 		return
 	}
-
 	// Set up root node, derive the hash function for the key, and the
 	// equal function for the value, if any.
-	var m map[K]V
-	mapType := abi.TypeOf(m).MapType()
-	ht.root.Store(newIndirectNode[K, V](nil))
+	var m: map[K]V
+	var mapType = abi.TypeOf(m).MapType()
+	ht.root.Store(newIndirectNode[K, V](null))
 	ht.keyHash = mapType.Hasher
 	ht.valEqual = mapType.Elem.Equal
 	ht.seed = uintptr(runtime_rand())
-
 	ht.inited.Store(1)
 }
 
-type hashFunc func(unsafe.Pointer, uintptr) uintptr
-type equalFunc func(unsafe.Pointer, unsafe.Pointer) bool
+type hashFunc (func(p: unsafe.Pointer, seed: uintptr): uintptr)
+
+type equalFunc (func(a: unsafe.Pointer, b: unsafe.Pointer): boolean)
 
 // Load returns the value stored in the map for a key, or nil if no
 // value is present.
 // The ok result indicates whether value was found in the map.
-func (ht *HashTrieMap[K, V]) Load(key K) (value V, ok bool) {
+
+export Load
+
+func (ht: *HashTrieMap[K, V]) Load(key: K): (value: V, ok: boolean) {
 	ht.init()
-	hash := ht.keyHash(abi.NoEscape(unsafe.Pointer(&key)), ht.seed)
-
-	i := ht.root.Load()
-	hashShift := 8 * gkarch.PtrSize
-	for hashShift != 0 {
+	var hash = ht.keyHash(abi.NoEscape(unsafe.Pointer(&key)), ht.seed)
+	var i = ht.root.Load()
+	var hashShift = 8 * gkarch.PtrSize
+	for (hashShift != 0) {
 		hashShift -= nChildrenLog2
-
-		n := i.children[(hash>>hashShift)&nChildrenMask].Load()
-		if n == nil {
+		var n = i.children[(hash>>hashShift)&nChildrenMask].Load()
+		if (n == null) {
 			return *new(V), false
 		}
-		if n.isEntry {
+		if (n.isEntry) {
 			return n.entry().lookup(key)
 		}
 		i = n.indirect()
@@ -85,33 +86,36 @@ func (ht *HashTrieMap[K, V]) Load(key K) (value V, ok bool) {
 // LoadOrStore returns the existing value for the key if present.
 // Otherwise, it stores and returns the given value.
 // The loaded result is true if the value was loaded, false if stored.
-func (ht *HashTrieMap[K, V]) LoadOrStore(key K, value V) (result V, loaded bool) {
+
+export LoadOrStore
+
+func (ht: *HashTrieMap[K, V]) LoadOrStore(key: K, value: V): (result: V, loaded: boolean) {
 	ht.init()
-	hash := ht.keyHash(abi.NoEscape(unsafe.Pointer(&key)), ht.seed)
-	var i *indirect[K, V]
-	var hashShift uint
-	var slot *atomic.Pointer[node[K, V]]
-	var n *node[K, V]
-	for {
+	var hash = ht.keyHash(abi.NoEscape(unsafe.Pointer(&key)), ht.seed)
+	var i: *Indirect[K, V]
+	var hashShift: uint
+	var slot: *atomic.Pointer[Node[K, V]]
+	var n: *Node[K, V]
+	for () {
 		// Find the key or a candidate location for insertion.
 		i = ht.root.Load()
 		hashShift = 8 * gkarch.PtrSize
-		haveInsertPoint := false
-		for hashShift != 0 {
+		var haveInsertPoint = false
+		for (hashShift != 0) {
 			hashShift -= nChildrenLog2
-
 			slot = &i.children[(hash>>hashShift)&nChildrenMask]
 			n = slot.Load()
-			if n == nil {
+			if (n == null) {
 				// We found a nil slot which is a candidate for insertion.
 				haveInsertPoint = true
 				break
 			}
-			if n.isEntry {
+			if (n.isEntry) {
 				// We found an existing entry, which is as far as we can go.
 				// If it stays this way, we'll have to replace it with an
 				// indirect node.
-				if v, ok := n.entry().lookup(key); ok {
+				var v, ok = n.entry().lookup(key)
+				if (ok) {
 					return v, true
 				}
 				haveInsertPoint = true
@@ -119,14 +123,13 @@ func (ht *HashTrieMap[K, V]) LoadOrStore(key K, value V) (result V, loaded bool)
 			}
 			i = n.indirect()
 		}
-		if !haveInsertPoint {
+		if (!haveInsertPoint) {
 			panic("internal/sync.HashTrieMap: ran out of hash bits while iterating")
 		}
-
 		// Grab the lock and double-check what we saw.
 		i.mu.Lock()
 		n = slot.Load()
-		if (n == nil || n.isEntry) && !i.dead.Load() {
+		if ((n == null || n.isEntry) && !i.dead.Load()) {
 			// What we saw is still true, so we can continue with the insert.
 			break
 		}
@@ -139,17 +142,17 @@ func (ht *HashTrieMap[K, V]) LoadOrStore(key K, value V) (result V, loaded bool)
 	// there's so much local iteration state used below that this turns out
 	// to be cleaner.
 	defer i.mu.Unlock()
-
-	var oldEntry *entry[K, V]
-	if n != nil {
+	var oldEntry: *Entry[K, V]
+	if (n != null) {
 		oldEntry = n.entry()
-		if v, ok := oldEntry.lookup(key); ok {
+		var v, ok = oldEntry.lookup(key)
+		if (ok) {
 			// Easy case: by loading again, it turns out exactly what we wanted is here!
 			return v, true
 		}
 	}
-	newEntry := newEntryNode(key, value)
-	if oldEntry == nil {
+	var newEntry = newEntryNode(key, value)
+	if (oldEntry == null) {
 		// Easy case: create a new entry and store it.
 		slot.Store(&newEntry.node)
 	} else {
@@ -164,31 +167,32 @@ func (ht *HashTrieMap[K, V]) LoadOrStore(key K, value V) (result V, loaded bool)
 
 // expand takes oldEntry and newEntry whose hashes conflict from bit 64 down to hashShift and
 // produces a subtree of indirect nodes to hold the two new entries.
-func (ht *HashTrieMap[K, V]) expand(oldEntry, newEntry *entry[K, V], newHash uintptr, hashShift uint, parent *indirect[K, V]) *node[K, V] {
+
+func (ht: *HashTrieMap[K, V]) expand(oldEntry: *Entry[K, V], newEntry: *Entry[K, V], newHash: uintptr, hashShift: uint, parent: *Indirect[K, V]): *Node[K, V] {
 	// Check for a hash collision.
-	oldHash := ht.keyHash(unsafe.Pointer(&oldEntry.key), ht.seed)
-	if oldHash == newHash {
+	var oldHash = ht.keyHash(unsafe.Pointer(&oldEntry.key), ht.seed)
+	if (oldHash == newHash) {
 		// Store the old entry in the new entry's overflow list, then store
 		// the new entry.
 		newEntry.overflow.Store(oldEntry)
 		return &newEntry.node
 	}
 	// We have to add an indirect node. Worse still, we may need to add more than one.
-	newIndirect := newIndirectNode(parent)
-	top := newIndirect
-	for {
-		if hashShift == 0 {
+	var newIndirect = newIndirectNode(parent)
+	var top = newIndirect
+	for () {
+		if (hashShift == 0) {
 			panic("internal/sync.HashTrieMap: ran out of hash bits while inserting (incorrect use of unsafe or cgo, or data race?)")
 		}
 		hashShift -= nChildrenLog2 // hashShift is for the level parent is at. We need to go deeper.
-		oi := (oldHash >> hashShift) & nChildrenMask
-		ni := (newHash >> hashShift) & nChildrenMask
-		if oi != ni {
+		var oi = (oldHash >> hashShift) & nChildrenMask
+		var ni = (newHash >> hashShift) & nChildrenMask
+		if (oi != ni) {
 			newIndirect.children[oi].Store(&oldEntry.node)
 			newIndirect.children[ni].Store(&newEntry.node)
 			break
 		}
-		nextIndirect := newIndirectNode(newIndirect)
+		var nextIndirect = newIndirectNode(newIndirect)
 		newIndirect.children[oi].Store(&nextIndirect.node)
 		newIndirect = nextIndirect
 	}
@@ -196,30 +200,35 @@ func (ht *HashTrieMap[K, V]) expand(oldEntry, newEntry *entry[K, V], newHash uin
 }
 
 // Store sets the value for a key.
-func (ht *HashTrieMap[K, V]) Store(key K, new V) {
+
+export Store
+
+func (ht: *HashTrieMap[K, V]) Store(key: K, new: V) {
 	_, _ = ht.Swap(key, new)
 }
 
 // Swap swaps the value for a key and returns the previous value if any.
 // The loaded result reports whether the key was present.
-func (ht *HashTrieMap[K, V]) Swap(key K, new V) (previous V, loaded bool) {
+
+export Swap
+
+func (ht: *HashTrieMap[K, V]) Swap(key: K, new: V): (previous: V, loaded: boolean) {
 	ht.init()
-	hash := ht.keyHash(abi.NoEscape(unsafe.Pointer(&key)), ht.seed)
-	var i *indirect[K, V]
-	var hashShift uint
-	var slot *atomic.Pointer[node[K, V]]
-	var n *node[K, V]
-	for {
+	var hash = ht.keyHash(abi.NoEscape(unsafe.Pointer(&key)), ht.seed)
+	var i: *Indirect[K, V]
+	var hashShift: uint
+	var slot: *atomic.Pointer[Node[K, V]]
+	var n: *Node[K, V]
+	for () {
 		// Find the key or a candidate location for insertion.
 		i = ht.root.Load()
 		hashShift = 8 * gkarch.PtrSize
-		haveInsertPoint := false
-		for hashShift != 0 {
+		var haveInsertPoint = false
+		for (hashShift != 0) {
 			hashShift -= nChildrenLog2
-
 			slot = &i.children[(hash>>hashShift)&nChildrenMask]
 			n = slot.Load()
-			if n == nil || n.isEntry {
+			if (n == null || n.isEntry) {
 				// We found a nil slot which is a candidate for insertion,
 				// or an existing entry that we'll replace.
 				haveInsertPoint = true
@@ -227,14 +236,13 @@ func (ht *HashTrieMap[K, V]) Swap(key K, new V) (previous V, loaded bool) {
 			}
 			i = n.indirect()
 		}
-		if !haveInsertPoint {
+		if (!haveInsertPoint) {
 			panic("internal/sync.HashTrieMap: ran out of hash bits while iterating")
 		}
-
 		// Grab the lock and double-check what we saw.
 		i.mu.Lock()
 		n = slot.Load()
-		if (n == nil || n.isEntry) && !i.dead.Load() {
+		if ((n == null || n.isEntry) && !i.dead.Load()) {
 			// What we saw is still true, so we can continue with the insert.
 			break
 		}
@@ -247,21 +255,20 @@ func (ht *HashTrieMap[K, V]) Swap(key K, new V) (previous V, loaded bool) {
 	// there's so much local iteration state used below that this turns out
 	// to be cleaner.
 	defer i.mu.Unlock()
-
-	var zero V
-	var oldEntry *entry[K, V]
-	if n != nil {
+	var zero: V
+	var oldEntry: *Entry[K, V]
+	if (n != null) {
 		// Swap if the keys compare.
 		oldEntry = n.entry()
-		newEntry, old, swapped := oldEntry.swap(key, new)
-		if swapped {
+		var newEntry, old, swapped = oldEntry.swap(key, new)
+		if (swapped) {
 			slot.Store(&newEntry.node)
 			return old, true
 		}
 	}
 	// The keys didn't compare, so we're doing an insertion.
-	newEntry := newEntryNode(key, new)
-	if oldEntry == nil {
+	var newEntry = newEntryNode(key, new)
+	if (oldEntry == null) {
 		// Easy case: create a new entry and store it.
 		slot.Store(&newEntry.node)
 	} else {
@@ -277,25 +284,27 @@ func (ht *HashTrieMap[K, V]) Swap(key K, new V) (previous V, loaded bool) {
 // CompareAndSwap swaps the old and new values for key
 // if the value stored in the map is equal to old.
 // The value type must be of a comparable type, otherwise CompareAndSwap will panic.
-func (ht *HashTrieMap[K, V]) CompareAndSwap(key K, old, new V) (swapped bool) {
+
+export CompareAndSwap
+
+func (ht: *HashTrieMap[K, V]) CompareAndSwap(key: K, old: V, new: V): (swapped: boolean) {
 	ht.init()
-	if ht.valEqual == nil {
+	if (ht.valEqual == null) {
 		panic("called CompareAndSwap when value is not of comparable type")
 	}
-	hash := ht.keyHash(abi.NoEscape(unsafe.Pointer(&key)), ht.seed)
-
+	var hash = ht.keyHash(abi.NoEscape(unsafe.Pointer(&key)), ht.seed)
 	// Find a node with the key and compare with it. n != nil if we found the node.
-	i, _, slot, n := ht.find(key, hash, ht.valEqual, old)
-	if i != nil {
+	var i, _, slot, n = ht.find(key, hash, ht.valEqual, old)
+	if (i != null) {
 		defer i.mu.Unlock()
 	}
-	if n == nil {
+	if (n == null) {
 		return false
 	}
-
 	// Try to swap the entry.
-	e, swapped := n.entry().compareAndSwap(key, old, new, ht.valEqual)
-	if !swapped {
+	var e: *Entry[K, V]
+	e, swapped = n.entry().compareAndSwap(key, old, new, ht.valEqual)
+	if (!swapped) {
 		// Nothing was actually swapped, which means the node is no longer there.
 		return false
 	}
@@ -306,27 +315,30 @@ func (ht *HashTrieMap[K, V]) CompareAndSwap(key K, old, new V) (swapped bool) {
 
 // LoadAndDelete deletes the value for a key, returning the previous value if any.
 // The loaded result reports whether the key was present.
-func (ht *HashTrieMap[K, V]) LoadAndDelete(key K) (value V, loaded bool) {
-	ht.init()
-	hash := ht.keyHash(abi.NoEscape(unsafe.Pointer(&key)), ht.seed)
 
+export LoadAndDelete
+
+func (ht: *HashTrieMap[K, V]) LoadAndDelete(key: K): (value: V, loaded: boolean) {
+	ht.init()
+	var hash = ht.keyHash(abi.NoEscape(unsafe.Pointer(&key)), ht.seed)
 	// Find a node with the key and compare with it. n != nil if we found the node.
-	i, hashShift, slot, n := ht.find(key, hash, nil, *new(V))
-	if n == nil {
-		if i != nil {
+	var i, hashShift, slot, n = ht.find(key, hash, null, *new(V))
+	if (n == null) {
+		if (i != null) {
 			i.mu.Unlock()
 		}
 		return *new(V), false
 	}
-
 	// Try to delete the entry.
-	v, e, loaded := n.entry().loadAndDelete(key)
-	if !loaded {
+	var v: V
+	var e: *Entry[K, V]
+	v, e, loaded = n.entry().loadAndDelete(key)
+	if (!loaded) {
 		// Nothing was actually deleted, which means the node is no longer there.
 		i.mu.Unlock()
 		return *new(V), false
 	}
-	if e != nil {
+	if (e != null) {
 		// We didn't actually delete the whole entry, just one entry in the chain.
 		// Nothing else to do, since the parent is definitely not empty.
 		slot.Store(&e.node)
@@ -334,20 +346,18 @@ func (ht *HashTrieMap[K, V]) LoadAndDelete(key K) (value V, loaded bool) {
 		return v, true
 	}
 	// Delete the entry.
-	slot.Store(nil)
-
+	slot.Store(null)
 	// Check if the node is now empty (and isn't the root), and delete it if able.
-	for i.parent != nil && i.empty() {
-		if hashShift == 8*gkarch.PtrSize {
+	for (i.parent != null && i.empty()) {
+		if (hashShift == 8*gkarch.PtrSize) {
 			panic("internal/sync.HashTrieMap: ran out of hash bits while iterating")
 		}
 		hashShift += nChildrenLog2
-
 		// Delete the current node in the parent.
-		parent := i.parent
+		var parent = i.parent
 		parent.mu.Lock()
 		i.dead.Store(true)
-		parent.children[(hash>>hashShift)&nChildrenMask].Store(nil)
+		parent.children[(hash>>hashShift)&nChildrenMask].Store(null)
 		i.mu.Unlock()
 		i = parent
 	}
@@ -356,7 +366,10 @@ func (ht *HashTrieMap[K, V]) LoadAndDelete(key K) (value V, loaded bool) {
 }
 
 // Delete deletes the value for a key.
-func (ht *HashTrieMap[K, V]) Delete(key K) {
+
+export Delete
+
+func (ht: *HashTrieMap[K, V]) Delete(key: K) {
 	_, _ = ht.LoadAndDelete(key)
 }
 
@@ -365,30 +378,32 @@ func (ht *HashTrieMap[K, V]) Delete(key K) {
 //
 // If there is no current value for key in the map, CompareAndDelete returns false
 // (even if the old value is the nil interface value).
-func (ht *HashTrieMap[K, V]) CompareAndDelete(key K, old V) (deleted bool) {
+
+export CompareAndDelete
+
+func (ht: *HashTrieMap[K, V]) CompareAndDelete(key: K, old: V): (deleted: boolean) {
 	ht.init()
-	if ht.valEqual == nil {
+	if (ht.valEqual == null) {
 		panic("called CompareAndDelete when value is not of comparable type")
 	}
-	hash := ht.keyHash(abi.NoEscape(unsafe.Pointer(&key)), ht.seed)
-
+	var hash = ht.keyHash(abi.NoEscape(unsafe.Pointer(&key)), ht.seed)
 	// Find a node with the key. n != nil if we found the node.
-	i, hashShift, slot, n := ht.find(key, hash, nil, *new(V))
-	if n == nil {
-		if i != nil {
+	var i, hashShift, slot, n = ht.find(key, hash, null, *new(V))
+	if (n == null) {
+		if (i != null) {
 			i.mu.Unlock()
 		}
 		return false
 	}
-
 	// Try to delete the entry.
-	e, deleted := n.entry().compareAndDelete(key, old, ht.valEqual)
-	if !deleted {
+	var e: *Entry[K, V]
+	e, deleted = n.entry().compareAndDelete(key, old, ht.valEqual)
+	if (!deleted) {
 		// Nothing was actually deleted, which means the node is no longer there.
 		i.mu.Unlock()
 		return false
 	}
-	if e != nil {
+	if (e != null) {
 		// We didn't actually delete the whole entry, just one entry in the chain.
 		// Nothing else to do, since the parent is definitely not empty.
 		slot.Store(&e.node)
@@ -396,20 +411,18 @@ func (ht *HashTrieMap[K, V]) CompareAndDelete(key K, old V) (deleted bool) {
 		return true
 	}
 	// Delete the entry.
-	slot.Store(nil)
-
+	slot.Store(null)
 	// Check if the node is now empty (and isn't the root), and delete it if able.
-	for i.parent != nil && i.empty() {
-		if hashShift == 8*gkarch.PtrSize {
+	for (i.parent != null && i.empty()) {
+		if (hashShift == 8*gkarch.PtrSize) {
 			panic("internal/sync.HashTrieMap: ran out of hash bits while iterating")
 		}
 		hashShift += nChildrenLog2
-
 		// Delete the current node in the parent.
-		parent := i.parent
+		var parent = i.parent
 		parent.mu.Lock()
 		i.dead.Store(true)
-		parent.children[(hash>>hashShift)&nChildrenMask].Store(nil)
+		parent.children[(hash>>hashShift)&nChildrenMask].Store(null)
 		i.mu.Unlock()
 		i = parent
 	}
@@ -423,28 +436,29 @@ func (ht *HashTrieMap[K, V]) CompareAndDelete(key K, old V) (deleted bool) {
 // Returns a non-nil node, which will always be an entry, if found.
 //
 // If i != nil then i.mu is locked, and it is the caller's responsibility to unlock it.
-func (ht *HashTrieMap[K, V]) find(key K, hash uintptr, valEqual equalFunc, value V) (i *indirect[K, V], hashShift uint, slot *atomic.Pointer[node[K, V]], n *node[K, V]) {
-	for {
+
+func (ht: *HashTrieMap[K, V]) find(key: K, hash: uintptr, valEqual: equalFunc, value: V): (i: *Indirect[K, V], hashShift: uint, slot: *atomic.Pointer[Node[K, V]], n: *Node[K, V]) {
+	for () {
 		// Find the key or return if it's not there.
 		i = ht.root.Load()
 		hashShift = 8 * gkarch.PtrSize
-		found := false
-		for hashShift != 0 {
+		var found = false
+		for (hashShift != 0) {
 			hashShift -= nChildrenLog2
-
 			slot = &i.children[(hash>>hashShift)&nChildrenMask]
 			n = slot.Load()
-			if n == nil {
+			if (n == null) {
 				// Nothing to compare with. Give up.
-				i = nil
+				i = null
 				return
 			}
-			if n.isEntry {
+			if (n.isEntry) {
 				// We found an entry. Check if it matches.
-				if _, ok := n.entry().lookupWithValue(key, value, valEqual); !ok {
+				var _, ok = n.entry().lookupWithValue(key, value, valEqual)
+				if (!ok) {
 					// No match, comparison failed.
-					i = nil
-					n = nil
+					i = null
+					n = null
 					return
 				}
 				// We've got a match. Prepare to perform an operation on the key.
@@ -453,14 +467,13 @@ func (ht *HashTrieMap[K, V]) find(key K, hash uintptr, valEqual equalFunc, value
 			}
 			i = n.indirect()
 		}
-		if !found {
+		if (!found) {
 			panic("internal/sync.HashTrieMap: ran out of hash bits while iterating")
 		}
-
 		// Grab the lock and double-check what we saw.
 		i.mu.Lock()
 		n = slot.Load()
-		if !i.dead.Load() && (n == nil || n.isEntry) {
+		if (!i.dead.Load() && (n == null || n.isEntry)) {
 			// Either we've got a valid node or the node is now nil under the lock.
 			// In either case, we're done here.
 			return
@@ -478,9 +491,12 @@ func (ht *HashTrieMap[K, V]) find(key K, hash uintptr, valEqual equalFunc, value
 // may reflect any mapping for that key from any point during iteration. The iterator
 // does not block other methods on the receiver; even yield itself may call any
 // method on the HashTrieMap.
-func (ht *HashTrieMap[K, V]) All() func(yield func(K, V) bool) {
+
+export All
+
+func (ht: *HashTrieMap[K, V]) All(): func(yield: func(key: K, value: V): boolean) {
 	ht.init()
-	return func(yield func(key K, value V) bool) {
+	return func(yield: func(key: K, value: V): boolean) {
 		ht.iter(ht.root.Load(), yield)
 	}
 }
@@ -490,26 +506,30 @@ func (ht *HashTrieMap[K, V]) All() func(yield func(K, V) bool) {
 //
 // This exists for compatibility with sync.Map; All should be preferred.
 // It provides the same guarantees as sync.Map, and All.
-func (ht *HashTrieMap[K, V]) Range(yield func(K, V) bool) {
+
+export Range
+
+func (ht: *HashTrieMap[K, V]) Range(yield: func(key: K, value: V): boolean) {
 	ht.init()
 	ht.iter(ht.root.Load(), yield)
 }
 
-func (ht *HashTrieMap[K, V]) iter(i *indirect[K, V], yield func(key K, value V) bool) bool {
-	for j := range i.children {
-		n := i.children[j].Load()
-		if n == nil {
+func (ht: *HashTrieMap[K, V]) iter(i: *Indirect[K, V], yield: func(key: K, value: V): boolean): boolean {
+	var j: int
+	for (j = range i.children) {
+		var n = i.children[j].Load()
+		if (n == null) {
 			continue
 		}
-		if !n.isEntry {
-			if !ht.iter(n.indirect(), yield) {
+		if (!n.isEntry) {
+			if (!ht.iter(n.indirect(), yield)) {
 				return false
 			}
 			continue
 		}
-		e := n.entry()
-		for e != nil {
-			if !yield(e.key, e.value) {
+		var e = n.entry()
+		for (e != null) {
+			if (!yield(e.key, e.value)) {
 				return false
 			}
 			e = e.overflow.Load()
@@ -519,12 +539,14 @@ func (ht *HashTrieMap[K, V]) iter(i *indirect[K, V], yield func(key K, value V) 
 }
 
 // Clear deletes all the entries, resulting in an empty HashTrieMap.
-func (ht *HashTrieMap[K, V]) Clear() {
-	ht.init()
 
+export Clear
+
+func (ht: *HashTrieMap[K, V]) Clear() {
+	ht.init()
 	// It's sufficient to just drop the root on the floor, but the root
 	// must always be non-nil.
-	ht.root.Store(newIndirectNode[K, V](nil))
+	ht.root.Store(newIndirectNode[K, V](null))
 }
 
 const (
@@ -537,48 +559,58 @@ const (
 	nChildrenMask = nChildren - 1
 )
 
-// indirect is an internal node in the hash-trie.
-type indirect[K comparable, V any] struct {
-	node[K, V]
-	dead     atomic.Bool
-	mu       Mutex // Protects mutation to children and any children that are entry nodes.
-	parent   *indirect[K, V]
-	children [nChildren]atomic.Pointer[node[K, V]]
+// Indirect is an internal node in the hash-trie.
+// Migration note: embedding has no native Gecko spelling, so the
+// embedded Node is an explicit node field in first position, keeping
+// the layout the unsafe casts in entry and indirect rely on. The
+// shape names in this file are PascalCase without export, lowering
+// to the original unexported indirect, entry and node types; no
+// promoted field or method is used through Indirect or Entry, so
+// there is nothing to forward.
+
+interface Indirect[K: comparable, V: any] {
+	node: Node[K, V]
+	dead: atomic.Bool
+	mu: Mutex // Protects mutation to children and any children that are entry nodes.
+	parent: *Indirect[K, V]
+	children: [nChildren]atomic.Pointer[Node[K, V]]
 }
 
-func newIndirectNode[K comparable, V any](parent *indirect[K, V]) *indirect[K, V] {
-	return &indirect[K, V]{node: node[K, V]{isEntry: false}, parent: parent}
+func newIndirectNode[K: comparable, V: any](parent: *Indirect[K, V]): *Indirect[K, V] {
+	return &Indirect[K, V]{node: Node[K, V]{isEntry: false}, parent: parent}
 }
 
-func (i *indirect[K, V]) empty() bool {
-	nc := 0
-	for j := range i.children {
-		if i.children[j].Load() != nil {
+func (i: *Indirect[K, V]) empty(): boolean {
+	var nc = 0
+	var j: int
+	for (j = range i.children) {
+		if (i.children[j].Load() != null) {
 			nc++
 		}
 	}
 	return nc == 0
 }
 
-// entry is a leaf node in the hash-trie.
-type entry[K comparable, V any] struct {
-	node[K, V]
-	overflow atomic.Pointer[entry[K, V]] // Overflow for hash collisions.
-	key      K
-	value    V
+// Entry is a leaf node in the hash-trie.
+
+interface Entry[K: comparable, V: any] {
+	node: Node[K, V]
+	overflow: atomic.Pointer[Entry[K, V]] // Overflow for hash collisions.
+	key: K
+	value: V
 }
 
-func newEntryNode[K comparable, V any](key K, value V) *entry[K, V] {
-	return &entry[K, V]{
-		node:  node[K, V]{isEntry: true},
+func newEntryNode[K: comparable, V: any](key: K, value: V): *Entry[K, V] {
+	return &Entry[K, V]{
+		node:  Node[K, V]{isEntry: true},
 		key:   key,
 		value: value,
 	}
 }
 
-func (e *entry[K, V]) lookup(key K) (V, bool) {
-	for e != nil {
-		if e.key == key {
+func (e: *Entry[K, V]) lookup(key: K): (out: V, ok: boolean) {
+	for (e != null) {
+		if (e.key == key) {
 			return e.value, true
 		}
 		e = e.overflow.Load()
@@ -586,9 +618,9 @@ func (e *entry[K, V]) lookup(key K) (V, bool) {
 	return *new(V), false
 }
 
-func (e *entry[K, V]) lookupWithValue(key K, value V, valEqual equalFunc) (V, bool) {
-	for e != nil {
-		if e.key == key && (valEqual == nil || valEqual(unsafe.Pointer(&e.value), abi.NoEscape(unsafe.Pointer(&value)))) {
+func (e: *Entry[K, V]) lookupWithValue(key: K, value: V, valEqual: equalFunc): (out: V, ok: boolean) {
+	for (e != null) {
+		if (e.key == key && (valEqual == null || valEqual(unsafe.Pointer(&e.value), abi.NoEscape(unsafe.Pointer(&value))))) {
 			return e.value, true
 		}
 		e = e.overflow.Load()
@@ -600,20 +632,22 @@ func (e *entry[K, V]) lookupWithValue(key K, value V, valEqual equalFunc) (V, bo
 // the old value, and whether or not anything was swapped.
 //
 // swap must be called under the mutex of the indirect node which e is a child of.
-func (head *entry[K, V]) swap(key K, new V) (*entry[K, V], V, bool) {
-	if head.key == key {
+
+func (head: *Entry[K, V]) swap(key: K, new: V): (out: *Entry[K, V], old: V, swapped: boolean) {
+	if (head.key == key) {
 		// Return the new head of the list.
-		e := newEntryNode(key, new)
-		if chain := head.overflow.Load(); chain != nil {
+		var e = newEntryNode(key, new)
+		var chain = head.overflow.Load()
+		if (chain != null) {
 			e.overflow.Store(chain)
 		}
 		return e, head.value, true
 	}
-	i := &head.overflow
-	e := i.Load()
-	for e != nil {
-		if e.key == key {
-			eNew := newEntryNode(key, new)
+	var i = &head.overflow
+	var e = i.Load()
+	for (e != null) {
+		if (e.key == key) {
+			var eNew = newEntryNode(key, new)
 			eNew.overflow.Store(e.overflow.Load())
 			i.Store(eNew)
 			return head, e.value, true
@@ -621,7 +655,7 @@ func (head *entry[K, V]) swap(key K, new V) (*entry[K, V], V, bool) {
 		i = &e.overflow
 		e = e.overflow.Load()
 	}
-	var zero V
+	var zero: V
 	return head, zero, false
 }
 
@@ -629,20 +663,22 @@ func (head *entry[K, V]) swap(key K, new V) (*entry[K, V], V, bool) {
 // equal. Returns the new entry chain and whether or not anything was swapped.
 //
 // compareAndSwap must be called under the mutex of the indirect node which e is a child of.
-func (head *entry[K, V]) compareAndSwap(key K, old, new V, valEqual equalFunc) (*entry[K, V], bool) {
-	if head.key == key && valEqual(unsafe.Pointer(&head.value), abi.NoEscape(unsafe.Pointer(&old))) {
+
+func (head: *Entry[K, V]) compareAndSwap(key: K, old: V, new: V, valEqual: equalFunc): (out: *Entry[K, V], swapped: boolean) {
+	if (head.key == key && valEqual(unsafe.Pointer(&head.value), abi.NoEscape(unsafe.Pointer(&old)))) {
 		// Return the new head of the list.
-		e := newEntryNode(key, new)
-		if chain := head.overflow.Load(); chain != nil {
+		var e = newEntryNode(key, new)
+		var chain = head.overflow.Load()
+		if (chain != null) {
 			e.overflow.Store(chain)
 		}
 		return e, true
 	}
-	i := &head.overflow
-	e := i.Load()
-	for e != nil {
-		if e.key == key && valEqual(unsafe.Pointer(&e.value), abi.NoEscape(unsafe.Pointer(&old))) {
-			eNew := newEntryNode(key, new)
+	var i = &head.overflow
+	var e = i.Load()
+	for (e != null) {
+		if (e.key == key && valEqual(unsafe.Pointer(&e.value), abi.NoEscape(unsafe.Pointer(&old)))) {
+			var eNew = newEntryNode(key, new)
 			eNew.overflow.Store(e.overflow.Load())
 			i.Store(eNew)
 			return head, true
@@ -657,15 +693,16 @@ func (head *entry[K, V]) compareAndSwap(key K, old, new V, valEqual equalFunc) (
 // entry chain and whether or not anything was loaded (and deleted).
 //
 // loadAndDelete must be called under the mutex of the indirect node which e is a child of.
-func (head *entry[K, V]) loadAndDelete(key K) (V, *entry[K, V], bool) {
-	if head.key == key {
+
+func (head: *Entry[K, V]) loadAndDelete(key: K): (value: V, out: *Entry[K, V], loaded: boolean) {
+	if (head.key == key) {
 		// Drop the head of the list.
 		return head.value, head.overflow.Load(), true
 	}
-	i := &head.overflow
-	e := i.Load()
-	for e != nil {
-		if e.key == key {
+	var i = &head.overflow
+	var e = i.Load()
+	for (e != null) {
+		if (e.key == key) {
 			i.Store(e.overflow.Load())
 			return e.value, head, true
 		}
@@ -679,15 +716,16 @@ func (head *entry[K, V]) loadAndDelete(key K) (V, *entry[K, V], bool) {
 // equal. Returns the new entry chain and whether or not anything was deleted.
 //
 // compareAndDelete must be called under the mutex of the indirect node which e is a child of.
-func (head *entry[K, V]) compareAndDelete(key K, value V, valEqual equalFunc) (*entry[K, V], bool) {
-	if head.key == key && valEqual(unsafe.Pointer(&head.value), abi.NoEscape(unsafe.Pointer(&value))) {
+
+func (head: *Entry[K, V]) compareAndDelete(key: K, value: V, valEqual: equalFunc): (out: *Entry[K, V], deleted: boolean) {
+	if (head.key == key && valEqual(unsafe.Pointer(&head.value), abi.NoEscape(unsafe.Pointer(&value)))) {
 		// Drop the head of the list.
 		return head.overflow.Load(), true
 	}
-	i := &head.overflow
-	e := i.Load()
-	for e != nil {
-		if e.key == key && valEqual(unsafe.Pointer(&e.value), abi.NoEscape(unsafe.Pointer(&value))) {
+	var i = &head.overflow
+	var e = i.Load()
+	for (e != null) {
+		if (e.key == key && valEqual(unsafe.Pointer(&e.value), abi.NoEscape(unsafe.Pointer(&value)))) {
 			i.Store(e.overflow.Load())
 			return head, true
 		}
@@ -697,28 +735,36 @@ func (head *entry[K, V]) compareAndDelete(key K, value V, valEqual equalFunc) (*
 	return head, false
 }
 
-// node is the header for a node. It's polymorphic and
+// Node is the header for a node. It's polymorphic and
 // is actually either an entry or an indirect.
-type node[K comparable, V any] struct {
-	isEntry bool
+
+interface Node[K: comparable, V: any] {
+	isEntry: boolean
 }
 
-func (n *node[K, V]) entry() *entry[K, V] {
-	if !n.isEntry {
+func (n: *Node[K, V]) entry(): *Entry[K, V] {
+	if (!n.isEntry) {
 		panic("called entry on non-entry node")
 	}
-	return (*entry[K, V])(unsafe.Pointer(n))
+	return (*Entry[K, V])(unsafe.Pointer(n))
 }
 
-func (n *node[K, V]) indirect() *indirect[K, V] {
-	if n.isEntry {
+func (n: *Node[K, V]) indirect(): *Indirect[K, V] {
+	if (n.isEntry) {
 		panic("called indirect on entry node")
 	}
-	return (*indirect[K, V])(unsafe.Pointer(n))
+	return (*Indirect[K, V])(unsafe.Pointer(n))
 }
 
 // Pull in runtime.rand so that we don't need to take a dependency
 // on math/rand/v2.
 //
 //go:linkname runtime_rand runtime.rand
-func runtime_rand() uint64
+
+func runtime_rand(): uint64;
+
+// Migration note: a body-less declaration cannot close the file in native
+// Gecko spelling, so this empty helper follows it.
+
+func _() {
+}

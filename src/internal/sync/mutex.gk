@@ -8,19 +8,20 @@
 // Tests are defined in package [sync].
 package sync
 
-import (
-	"internal/race"
-	"sync/atomic"
-	"unsafe"
-)
+import race from "internal/race"
+import atomic from "sync/atomic"
+import unsafe from "unsafe"
 
 // A Mutex is a mutual exclusion lock.
 //
 // See package [sync.Mutex] documentation.
-type Mutex struct {
-	state int32
-	sema  uint32
+
+interface Mutex {
+	state: int32
+	sema: uint32
 }
+
+export Mutex
 
 const (
 	mutexLocked = 1 << iota // mutex is locked
@@ -58,10 +59,13 @@ const (
 // Lock locks m.
 //
 // See package [sync.Mutex] documentation.
-func (m *Mutex) Lock() {
+
+export Lock
+
+func (m: *Mutex) Lock() {
 	// Fast path: grab unlocked mutex.
-	if atomic.CompareAndSwapInt32(&m.state, 0, mutexLocked) {
-		if race.Enabled {
+	if (atomic.CompareAndSwapInt32(&m.state, 0, mutexLocked)) {
+		if (race.Enabled) {
 			race.Acquire(unsafe.Pointer(m))
 		}
 		return
@@ -73,40 +77,41 @@ func (m *Mutex) Lock() {
 // TryLock tries to lock m and reports whether it succeeded.
 //
 // See package [sync.Mutex] documentation.
-func (m *Mutex) TryLock() bool {
-	old := m.state
-	if old&(mutexLocked|mutexStarving) != 0 {
+
+export TryLock
+
+func (m: *Mutex) TryLock(): boolean {
+	var old = m.state
+	if (old&(mutexLocked|mutexStarving) != 0) {
 		return false
 	}
-
 	// There may be a goroutine waiting for the mutex, but we are
 	// running now and can try to grab the mutex before that
 	// goroutine wakes up.
-	if !atomic.CompareAndSwapInt32(&m.state, old, old|mutexLocked) {
+	if (!atomic.CompareAndSwapInt32(&m.state, old, old|mutexLocked)) {
 		return false
 	}
-
-	if race.Enabled {
+	if (race.Enabled) {
 		race.Acquire(unsafe.Pointer(m))
 	}
 	return true
 }
 
-func (m *Mutex) lockSlow() {
-	var waitStartTime int64
-	starving := false
-	awoke := false
-	iter := 0
-	old := m.state
-	for {
+func (m: *Mutex) lockSlow() {
+	var waitStartTime: int64
+	var starving = false
+	var awoke = false
+	var iter = 0
+	var old = m.state
+	for () {
 		// Don't spin in starvation mode, ownership is handed off to waiters
 		// so we won't be able to acquire the mutex anyway.
-		if old&(mutexLocked|mutexStarving) == mutexLocked && runtime_canSpin(iter) {
+		if (old&(mutexLocked|mutexStarving) == mutexLocked && runtime_canSpin(iter)) {
 			// Active spinning makes sense.
 			// Try to set mutexWoken flag to inform Unlock
 			// to not wake other blocked goroutines.
-			if !awoke && old&mutexWoken == 0 && old>>mutexWaiterShift != 0 &&
-				atomic.CompareAndSwapInt32(&m.state, old, old|mutexWoken) {
+			if (!awoke && old&mutexWoken == 0 && old>>mutexWaiterShift != 0 &&
+				atomic.CompareAndSwapInt32(&m.state, old, old|mutexWoken)) {
 				awoke = true
 			}
 			runtime_doSpin()
@@ -114,51 +119,51 @@ func (m *Mutex) lockSlow() {
 			old = m.state
 			continue
 		}
-		new := old
+		var new = old
 		// Don't try to acquire starving mutex, new arriving goroutines must queue.
-		if old&mutexStarving == 0 {
+		if (old&mutexStarving == 0) {
 			new |= mutexLocked
 		}
-		if old&(mutexLocked|mutexStarving) != 0 {
+		if (old&(mutexLocked|mutexStarving) != 0) {
 			new += 1 << mutexWaiterShift
 		}
 		// The current goroutine switches mutex to starvation mode.
 		// But if the mutex is currently unlocked, don't do the switch.
 		// Unlock expects that starving mutex has waiters, which will not
 		// be true in this case.
-		if starving && old&mutexLocked != 0 {
+		if (starving && old&mutexLocked != 0) {
 			new |= mutexStarving
 		}
-		if awoke {
+		if (awoke) {
 			// The goroutine has been woken from sleep,
 			// so we need to reset the flag in either case.
-			if new&mutexWoken == 0 {
-				throw("sync: inconsistent mutex state")
+			if (new&mutexWoken == 0) {
+				runtime_throw("sync: inconsistent mutex state")
 			}
 			new &^= mutexWoken
 		}
-		if atomic.CompareAndSwapInt32(&m.state, old, new) {
-			if old&(mutexLocked|mutexStarving) == 0 {
+		if (atomic.CompareAndSwapInt32(&m.state, old, new)) {
+			if (old&(mutexLocked|mutexStarving) == 0) {
 				break // locked the mutex with CAS
 			}
 			// If we were already waiting before, queue at the front of the queue.
-			queueLifo := waitStartTime != 0
-			if waitStartTime == 0 {
+			var queueLifo = waitStartTime != 0
+			if (waitStartTime == 0) {
 				waitStartTime = runtime_nanotime()
 			}
 			runtime_SemacquireMutex(&m.sema, queueLifo, 2)
 			starving = starving || runtime_nanotime()-waitStartTime > starvationThresholdNs
 			old = m.state
-			if old&mutexStarving != 0 {
+			if (old&mutexStarving != 0) {
 				// If this goroutine was woken and mutex is in starvation mode,
 				// ownership was handed off to us but mutex is in somewhat
 				// inconsistent state: mutexLocked is not set and we are still
 				// accounted as waiter. Fix that.
-				if old&(mutexLocked|mutexWoken) != 0 || old>>mutexWaiterShift == 0 {
-					throw("sync: inconsistent mutex state")
+				if (old&(mutexLocked|mutexWoken) != 0 || old>>mutexWaiterShift == 0) {
+					runtime_throw("sync: inconsistent mutex state")
 				}
-				delta := int32(mutexLocked - 1<<mutexWaiterShift)
-				if !starving || old>>mutexWaiterShift == 1 {
+				var delta = int32(mutexLocked - 1<<mutexWaiterShift)
+				if (!starving || old>>mutexWaiterShift == 1) {
 					// Exit starvation mode.
 					// Critical to do it here and consider wait time.
 					// Starvation mode is so inefficient, that two goroutines
@@ -175,8 +180,7 @@ func (m *Mutex) lockSlow() {
 			old = m.state
 		}
 	}
-
-	if race.Enabled {
+	if (race.Enabled) {
 		race.Acquire(unsafe.Pointer(m))
 	}
 }
@@ -184,40 +188,42 @@ func (m *Mutex) lockSlow() {
 // Unlock unlocks m.
 //
 // See package [sync.Mutex] documentation.
-func (m *Mutex) Unlock() {
-	if race.Enabled {
+
+export Unlock
+
+func (m: *Mutex) Unlock() {
+	if (race.Enabled) {
 		_ = m.state
 		race.Release(unsafe.Pointer(m))
 	}
-
 	// Fast path: drop lock bit.
-	new := atomic.AddInt32(&m.state, -mutexLocked)
-	if new != 0 {
+	var new = atomic.AddInt32(&m.state, -mutexLocked)
+	if (new != 0) {
 		// Outlined slow path to allow inlining the fast path.
 		// To hide unlockSlow during tracing we skip one extra frame when tracing GoUnblock.
 		m.unlockSlow(new)
 	}
 }
 
-func (m *Mutex) unlockSlow(new int32) {
-	if (new+mutexLocked)&mutexLocked == 0 {
-		fatal("sync: unlock of unlocked mutex")
+func (m: *Mutex) unlockSlow(new: int32) {
+	if ((new+mutexLocked)&mutexLocked == 0) {
+		runtime_fatal("sync: unlock of unlocked mutex")
 	}
-	if new&mutexStarving == 0 {
-		old := new
-		for {
+	if (new&mutexStarving == 0) {
+		var old = new
+		for () {
 			// If there are no waiters or a goroutine has already
 			// been woken or grabbed the lock, no need to wake anyone.
 			// In starvation mode ownership is directly handed off from unlocking
 			// goroutine to the next waiter. We are not part of this chain,
 			// since we did not observe mutexStarving when we unlocked the mutex above.
 			// So get off the way.
-			if old>>mutexWaiterShift == 0 || old&(mutexLocked|mutexWoken|mutexStarving) != 0 {
+			if (old>>mutexWaiterShift == 0 || old&(mutexLocked|mutexWoken|mutexStarving) != 0) {
 				return
 			}
 			// Grab the right to wake someone.
 			new = (old - 1<<mutexWaiterShift) | mutexWoken
-			if atomic.CompareAndSwapInt32(&m.state, old, new) {
+			if (atomic.CompareAndSwapInt32(&m.state, old, new)) {
 				runtime_Semrelease(&m.sema, false, 2)
 				return
 			}
