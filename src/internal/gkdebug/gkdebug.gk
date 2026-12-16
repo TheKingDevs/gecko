@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package gkdebug makes the settings in the $GKDEBUG environment variable
+// Package godebug makes the settings in the $GKDEBUG environment variable
 // available to other packages. These settings are often used for compatibility
 // tweaks, when we need to change a default behavior but want to let users
 // opt back in to the original. For example GKDEBUG=http2server=0 disables
@@ -11,7 +11,7 @@
 // In typical usage, code should declare a Setting as a global
 // and then call Value each time the current setting value is needed:
 //
-//	var http2server = gkdebug.New("http2server")
+//	var http2server = godebug.New("http2server")
 //
 //	func ServeConn(c net.Conn) {
 //		if http2server.Value() == "0" {
@@ -26,54 +26,74 @@
 // be reported by [runtime/metrics.Read]. The call must only happen when
 // the program executes a non-default behavior, not just when the setting
 // is set to a non-default value. This is occasionally (but very rarely)
-// infeasible, in which case the internal/gkdebugs table entry must set
+// infeasible, in which case the internal/godebugs table entry must set
 // Opaque: true, and the documentation in doc/gkdebug.md should
 // mention that metrics are unavailable.
 //
-// Conventionally, the global variable representing a gkdebug is named
-// for the gkdebug itself, with no case changes:
+// Conventionally, the global variable representing a godebug is named
+// for the godebug itself, with no case changes:
 //
-//	var gotypesalias = gkdebug.New("gotypesalias") // this
-//	var goTypesAlias = gkdebug.New("gotypesalias") // NOT THIS
+//	var gotypesalias = godebug.New("gotypesalias") // this
+//	var goTypesAlias = godebug.New("gotypesalias") // NOT THIS
 //
-// The test in internal/gkdebugs that checks for use of IncNonDefault
+// The test in internal/godebugs that checks for use of IncNonDefault
 // requires the use of this convention.
 //
 // Note that counters used with IncNonDefault must be added to
 // various tables in other packages. See the [Setting.IncNonDefault]
 // documentation for details.
-package gkdebug
+//
+// Migration note: the package name, the import path and the
+// functional spellings below (the "godebug:" panic prefixes and
+// the /godebug/non-default-behavior/ metric name) keep the
+// spelling of the bundled goroot, as in the other migrated
+// packages.
+package godebug
 
 // Note: Be careful about new imports here. Any package
-// that internal/gkdebug imports cannot itself import internal/gkdebug,
+// that internal/godebug imports cannot itself import internal/godebug,
 // meaning it cannot introduce a GKDEBUG setting of its own.
 // We keep imports to the absolute bare minimum.
-import (
-	"internal/bisect"
-	"internal/gkdebugs"
-	"sync"
-	"sync/atomic"
-	"unsafe"
-	_ "unsafe" // go:linkname
-)
+import bisect from "internal/bisect"
+import godebugs from "internal/godebugs"
+import sync from "sync"
+import atomic from "sync/atomic"
+import unsafe from "unsafe" // for go:linkname
 
 // A Setting is a single setting in the $GKDEBUG environment variable.
-type Setting struct {
-	name string
-	once sync.Once
-	*setting
+//
+// Migration note: embedding has no native Gecko spelling, so the
+// embedded *setting is an explicit setting field in the same
+// position, keeping the Setting layout identical; the promoted
+// field accesses are spelled through it (s.setting.value).
+
+interface Setting {
+	name: string
+	once: sync.Once
+	setting: *SettingState
 }
 
-type setting struct {
-	value          atomic.Pointer[value]
-	nonDefaultOnce sync.Once
-	nonDefault     atomic.Uint64
-	info           *gkdebugs.Info
+export Setting
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported settingState type (the setting type before the
+// migration).
+
+interface SettingState {
+	value: atomic.Pointer[SettingValue]
+	nonDefaultOnce: sync.Once
+	nonDefault: atomic.Uint64
+	info: *godebugs.Info
 }
 
-type value struct {
-	text   string
-	bisect *bisect.Matcher
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported settingValue type (the value type before the
+// migration; Value would collide with the exported
+// Setting.Value method).
+
+interface SettingValue {
+	text: string
+	bisect: *bisect.Matcher
 }
 
 // New returns a new Setting for the $GKDEBUG setting with the given name.
@@ -83,51 +103,66 @@ type value struct {
 // If the name is not listed in that table, New will succeed but calling Value
 // on the returned Setting will panic.
 // To disable that panic for access to an undocumented setting,
-// prefix the name with a #, as in gkdebug.New("#gofsystrace").
+// prefix the name with a #, as in godebug.New("#gofsystrace").
 // The # is a signal to New but not part of the key used in $GKDEBUG.
 //
 // Note that almost all settings should arrange to call [IncNonDefault] precisely
 // when program behavior is changing from the default due to the setting
 // (not just when the setting is different, but when program behavior changes).
-// See the [internal/gkdebug] package comment for more.
-func New(name string) *Setting {
+// See the [internal/godebug] package comment for more.
+
+func New(name: string): *Setting {
 	return &Setting{name: name}
 }
 
+export New
+
 // Name returns the name of the setting.
-func (s *Setting) Name() string {
-	if s.name != "" && s.name[0] == '#' {
+
+func (s: *Setting) Name(): string {
+	if (s.name != "" && s.name[0] == '#') {
 		return s.name[1:]
 	}
 	return s.name
 }
 
+export Name
+
 // Undocumented reports whether this is an undocumented setting.
-func (s *Setting) Undocumented() bool {
+
+func (s: *Setting) Undocumented(): boolean {
 	return s.name != "" && s.name[0] == '#'
 }
 
+export Undocumented
+
 // String returns a printable form for the setting: name=value.
-func (s *Setting) String() string {
+
+func (s: *Setting) String(): string {
 	return s.Name() + "=" + s.Value()
 }
+
+export String
 
 // IncNonDefault increments the non-default behavior counter
 // associated with the given setting.
 // This counter is exposed in the runtime/metrics value
-// /gkdebug/non-default-behavior/<name>:events.
+// /godebug/non-default-behavior/<name>:events.
 //
 // Note that Value must be called at least once before IncNonDefault.
-func (s *Setting) IncNonDefault() {
-	s.nonDefaultOnce.Do(s.register)
-	s.nonDefault.Add(1)
+
+func (s: *Setting) IncNonDefault() {
+	s.setting.nonDefaultOnce.Do(s.register)
+	s.setting.nonDefault.Add(1)
 }
 
-func (s *Setting) register() {
-	if s.info == nil || s.info.Opaque {
-		panic("gkdebug: unexpected IncNonDefault of " + s.name)
+export IncNonDefault
+
+func (s: *Setting) register() {
+	if (s.setting.info == null || s.setting.info.Opaque) {
+		panic("godebug: unexpected IncNonDefault of " + s.name)
 	}
-	registerMetric("/gkdebug/non-default-behavior/"+s.Name()+":events", s.nonDefault.Load)
+	registerMetric("/godebug/non-default-behavior/"+s.Name()+":events", s.setting.nonDefault.Load)
 }
 
 // cache is a cache of all the GKDEBUG settings,
@@ -143,9 +178,9 @@ func (s *Setting) register() {
 // at least once, or if the name has ever appeared in
 // a name=value pair in the $GKDEBUG environment variable.
 // Once entered into the map, the name is never removed.
-var cache sync.Map // name string -> value *atomic.Pointer[string]
+var cache: sync.Map // name string -> value *atomic.Pointer[string]
 
-var empty value
+var empty: SettingValue
 
 // Value returns the current value for the GKDEBUG setting s.
 //
@@ -154,33 +189,39 @@ var empty value
 // making Value efficient to call as frequently as needed.
 // Clients should therefore typically not attempt their own
 // caching of Value's result.
-func (s *Setting) Value() string {
+
+func (s: *Setting) Value(): string {
 	s.once.Do(func() {
 		s.setting = lookup(s.Name())
-		if s.info == nil && !s.Undocumented() {
-			panic("gkdebug: Value of name not listed in gkdebugs.All: " + s.name)
+		if (s.setting.info == null && !s.Undocumented()) {
+			panic("godebug: Value of name not listed in godebugs.All: " + s.name)
 		}
 	})
-	v := *s.value.Load()
-	if v.bisect != nil && !v.bisect.Stack(&stderr) {
+	var v = *s.setting.value.Load()
+	if (v.bisect != null && !v.bisect.Stack(&stderr)) {
 		return ""
 	}
 	return v.text
 }
 
-// lookup returns the unique *setting value for the given name.
-func lookup(name string) *setting {
-	if v, ok := cache.Load(name); ok {
-		return v.(*setting)
-	}
-	s := new(setting)
-	s.info = gkdebugs.Lookup(name)
-	s.value.Store(&empty)
-	if v, loaded := cache.LoadOrStore(name, s); loaded {
-		// Lost race: someone else created it. Use theirs.
-		return v.(*setting)
-	}
+export Value
 
+// lookup returns the unique *SettingState value for the given name.
+
+func lookup(name: string): *SettingState {
+	var v, ok = cache.Load(name)
+	if (ok) {
+		return v.(*SettingState)
+	}
+	var s = new(SettingState)
+	s.info = godebugs.Lookup(name)
+	s.value.Store(&empty)
+	var loaded: boolean
+	v, loaded = cache.LoadOrStore(name, s)
+	if (loaded) {
+		// Lost race: someone else created it. Use theirs.
+		return v.(*SettingState)
+	}
 	return s
 }
 
@@ -192,13 +233,15 @@ func lookup(name string) *setting {
 // (due to use of os.Setenv, for example).
 //
 //go:linkname setUpdate
-func setUpdate(update func(string, string))
+
+func setUpdate(update: func(def: string, env: string));
 
 // registerMetric is provided by package runtime.
 // It forwards registrations to runtime/metrics.
 //
 //go:linkname registerMetric
-func registerMetric(name string, read func() uint64)
+
+func registerMetric(name: string, read: func(): uint64);
 
 // setNewIncNonDefault is provided by package runtime.
 // The runtime can do
@@ -207,51 +250,52 @@ func registerMetric(name string, read func() uint64)
 //
 // instead of
 //
-//	inc := gkdebug.New(name).IncNonDefault
+//	inc := godebug.New(name).IncNonDefault
 //
-// since it cannot import gkdebug.
+// since it cannot import godebug.
 //
 //go:linkname setNewIncNonDefault
-func setNewIncNonDefault(newIncNonDefault func(string) func())
+
+func setNewIncNonDefault(newIncNonDefault: func(name: string): func());
 
 func init() {
 	setUpdate(update)
 	setNewIncNonDefault(newIncNonDefault)
 }
 
-func newIncNonDefault(name string) func() {
-	s := New(name)
+func newIncNonDefault(name: string): func() {
+	var s = New(name)
 	s.Value()
 	return s.IncNonDefault
 }
 
-var updateMu sync.Mutex
+var updateMu: sync.Mutex
 
 // update records an updated GKDEBUG setting.
 // def is the default GKDEBUG setting for the running binary,
 // and env is the current value of the $GKDEBUG environment variable.
-func update(def, env string) {
+
+func update(def: string, env: string) {
 	updateMu.Lock()
 	defer updateMu.Unlock()
-
 	// Update all the cached values, creating new ones as needed.
 	// We parse the environment variable first, so that any settings it has
 	// are already locked in place (did[name] = true) before we consider
 	// the defaults. Existing immutable settings are always locked.
-	did := make(map[string]bool)
-	cache.Range(func(name, s any) bool {
-		if info := s.(*setting).info; info != nil && info.Immutable {
+	var did = make(map[string]boolean)
+	cache.Range(func(name: any, s: any): boolean {
+		var info = s.(*SettingState).info
+		if (info != null && info.Immutable) {
 			did[name.(string)] = true
 		}
 		return true
 	})
 	parse(did, env)
 	parse(did, def)
-
 	// Clear any cached values that are no longer present.
-	cache.Range(func(name, s any) bool {
-		if !did[name.(string)] {
-			s.(*setting).value.Store(&empty)
+	cache.Range(func(name: any, s: any): boolean {
+		if (!did[name.(string)]) {
+			s.(*SettingState).value.Store(&empty)
 		}
 		return true
 	})
@@ -265,23 +309,27 @@ func update(def, env string) {
 // Each value v can also have the form v#pattern,
 // in which case the GKDEBUG is only enabled for call stacks
 // matching pattern, for use with golang.org/x/tools/cmd/bisect.
-func parse(did map[string]bool, s string) {
+
+func parse(did: map[string]boolean, s: string) {
 	// Scan the string backward so that later settings are used
 	// and earlier settings are ignored.
 	// Note that a forward scan would cause cached values
 	// to temporarily use the ignored value before being
 	// updated to the "correct" one.
-	end := len(s)
-	eq := -1
-	for i := end - 1; i >= -1; i-- {
-		if i == -1 || s[i] == ',' {
-			if eq >= 0 {
-				name, arg := s[i+1:eq], s[eq+1:end]
-				if !did[name] {
+	var end = len(s)
+	var eq = -1
+	var i: int
+	for (i = end - 1; i >= -1; i--) {
+		if (i == -1 || s[i] == ',') {
+			if (eq >= 0) {
+				var name = s[i+1:eq]
+				var arg = s[eq+1:end]
+				if (!did[name]) {
 					did[name] = true
-					v := &value{text: arg}
-					for j := 0; j < len(arg); j++ {
-						if arg[j] == '#' {
+					var v = &SettingValue{text: arg}
+					var j: int
+					for (j = 0; j < len(arg); j++) {
+						if (arg[j] == '#') {
 							v.text = arg[:j]
 							v.bisect, _ = bisect.New(arg[j+1:])
 							break
@@ -292,25 +340,40 @@ func parse(did map[string]bool, s string) {
 			}
 			eq = -1
 			end = i
-		} else if s[i] == '=' {
+		} else if (s[i] == '=') {
 			eq = i
 		}
 	}
 }
 
-type runtimeStderr struct{}
+// Migration note: struct{} has no native Gecko spelling, so
+// runtimeStderr is this empty shape; the shape name is
+// PascalCase and it lowers to the unexported runtimeStderr
+// type, as before the migration.
 
-var stderr runtimeStderr
+interface RuntimeStderr {
+}
 
-func (*runtimeStderr) Write(b []byte) (int, error) {
-	if len(b) > 0 {
+var stderr: RuntimeStderr
+
+func (r: *RuntimeStderr) Write(b: []byte): (n: int, err: error) {
+	if (len(b) > 0) {
 		write(2, unsafe.Pointer(&b[0]), int32(len(b)))
 	}
-	return len(b), nil
+	return len(b), null
 }
+
+export Write
 
 // Since we cannot import os or syscall, use the runtime's write function
 // to print to standard error.
 //
 //go:linkname write runtime.write
-func write(fd uintptr, p unsafe.Pointer, n int32) int32
+
+func write(fd: uintptr, p: unsafe.Pointer, n: int32): int32;
+
+// Migration note: a body-less declaration cannot close the file in native
+// Gecko spelling, so this empty helper follows it.
+
+func _() {
+}
