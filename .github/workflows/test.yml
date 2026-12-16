@@ -13,6 +13,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # bin/gecko drives the bundled distribution toolchain and never
+      # falls back to a Go on PATH; point it at the dist built below.
+      GECKO_HOME: ${{ github.workspace }}/dist/gecko
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -27,9 +31,15 @@ jobs:
           go-version: '1.27.5'
           cache: false
 
-      - name: Build Go 1.28 reference tree
+      - name: Build Go 1.28 reference tree (pinned)
         run: |
-          git clone --depth 1 https://github.com/golang/go.git "$RUNNER_TEMP/go-tip"
+          # Pin to the commit in src/gecko/compiler/BOOTSTRAP_GO_VERSION
+          # (go1.28-devel_8b66a5f5); apply-overlay.sh refuses any other
+          # tree, so cloning the moving tip would break CI on its own.
+          git init -q "$RUNNER_TEMP/go-tip"
+          git -C "$RUNNER_TEMP/go-tip" remote add origin https://github.com/golang/go.git
+          git -C "$RUNNER_TEMP/go-tip" fetch -q --depth 1 origin 8b66a5f5102d116d51deb9fcf0619e908ec192ac
+          git -C "$RUNNER_TEMP/go-tip" checkout -q FETCH_HEAD
           cd "$RUNNER_TEMP/go-tip/src" && GOROOT_BOOTSTRAP="$(go env GOROOT)" ./make.bash
           echo "$RUNNER_TEMP/go-tip/bin" >> "$GITHUB_PATH"
 
@@ -40,6 +50,11 @@ jobs:
 
       - name: Build Gecko tools
         run: make build
+
+      # The checks below compile .gk programs through bin/gecko, which
+      # needs the distribution toolchain, so build it before them.
+      - name: Build self-contained distribution
+        run: make dist
 
       - name: Security regression checks
         run: make security-check
@@ -52,7 +67,6 @@ jobs:
 
       - name: Self-contained distribution (no Go on PATH)
         run: |
-          make dist
           tmpdir="$(mktemp -d)"
           mkdir -p "$tmpdir/home"
           cat > "$tmpdir/gecko.json" <<'JSON'
