@@ -85,6 +85,7 @@ while IFS= read -r pkg; do
 		internal/godebugs) src_pkg="internal/gkdebugs" ;;
 		internal/goroot) src_pkg="internal/gkroot" ;;
 		internal/gover) src_pkg="internal/gkver" ;;
+		internal/goexperiment) src_pkg="internal/gkexperiment" ;;
 	esac
 	rm -f "$goroot/src/$pkg"/*.go
 	for src_file in "$root/src/$src_pkg"/*.gk; do
