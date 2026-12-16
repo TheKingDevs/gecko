@@ -1,13 +1,24 @@
 # Gecko
 
-**Syntax you already know. Native binary. No Go installed.**
+Gecko is a compiled, general-purpose programming language with classes,
+ES-style imports and type inference. A `.gk` program compiles to a native
+executable: no interpreter, no runtime to install, and no Go on the
+machine of whoever builds or runs it.
 
-Gecko is a compiled language with a TypeScript/Python feel — classes, ES
-imports, type inference — that compiles `.gk` straight to a native
-executable with the compiler shipped alongside. The standard library is
-already Gecko: **278 packages** written in native Gecko syntax and shipped
-in the distribution. And until there is a registry of its own, any Go
-module works as a dependency, compiled next to your code.
+- **Compiler and standard library in the distribution.** `gecko build`
+  uses the compiler that ships with Gecko. The stdlib has 278 packages
+  written in Gecko — `net/http`, `crypto/tls`, `encoding/json` and the
+  rest of the public std and `internal/*`
+  ([list](src/gecko/compiler/migrated-std.txt)).
+- **Dependencies from the Go ecosystem.** `gpm add` installs Go modules
+  through the public proxy, with checksum verification, and compiles the
+  `.go` code next to your `.gk`. `gpm verify` re-hashes the cache and
+  checks OSV.
+- **Two typing modes.** `common` infers types; `typed` requires explicit
+  annotation (`: Type`). Both produce the same output.
+- **Cross-compile by environment variable.** `GKOS`/`GKARCH` produce
+  binaries for Windows, macOS, Linux, BSD, plan9, js/wasm and other
+  targets, from any machine with the distribution installed.
 
 [Versão em português](README.md) ·
 [Examples](src/gecko/examples) ·
@@ -65,24 +76,6 @@ GKOS=windows GKARCH=amd64 gecko build -o hello.exe   # cross-compile
 reference tree). Whoever receives the distribution — `bin/gecko`,
 `bin/gpm` and `libexec/gecko/goroot` — needs no Go, Python or bash to build.
 
-## Why Gecko
-
-- **`.gk` → executable, directly.** No intermediate Go, no fallback, no
-  external toolchain. The patched compiler ships in the distribution.
-- **Stdlib in native Gecko.** 278 shipped packages — practically the whole
-  public std and all of `internal/*` — written in the language itself
-  ([list](src/gecko/compiler/migrated-std.txt)).
-- **Two modes, one compiler.** `common` infers everything; `typed`
-  requires explicit `: Type`. Same output, you pick the rigor.
-- **Go modules work today.** `gpm add github.com/...` resolves through the
-  public module proxy, actually verifies checksums, and compiles `.go`
-  dependencies next to your `.gk` sources.
-- **Cross-compile out of the box.** `GKOS`/`GKARCH` (or `-os`/`-arch`) for
-  Windows, macOS, Linux, BSD, plan9, js/wasm and more — 38 mapped and
-  tested `GK*` variables (`gecko env`, `make env-check`).
-- **Verified packages.** `gpm verify` re-hashes the cache and checks OSV
-  vulnerabilities; `gpm audit` applies the fixes.
-
 ## Performance
 
 No invented numbers: both charts below come from real measurement, with
@@ -92,13 +85,14 @@ the methodology next to them.
 60 runs, median, identical SHA256 output across all three modes):
 
 ```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb, #16a34a, #dc2626"}}}}%%
 xychart-beta
     title "Median per CI fixture (ms, lower is better)"
-    x-axis ["http-loopback", "map-heavy"]
+    x-axis ["http Go", "http common", "http typed", "map Go", "map common", "map typed"]
     y-axis "ms" 0 --> 4.5
-    bar "Go" [3.81, 2.70]
-    bar "Gecko common" [3.32, 2.35]
-    bar "Gecko typed" [3.34, 2.37]
+    bar "Go" [3.81, 0, 0, 2.70, 0, 0]
+    bar "Gecko common" [0, 3.32, 0, 0, 2.35, 0]
+    bar "Gecko typed" [0, 0, 3.34, 0, 0, 2.37]
 ```
 
 | Fixture | Go | Gecko common | Gecko typed | Peak RSS (common) |
