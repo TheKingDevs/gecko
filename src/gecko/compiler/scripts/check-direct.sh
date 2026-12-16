@@ -4,6 +4,11 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 fail=0
+# Every fixture runs under a timeout: a parser loop must fail the gate,
+# not hang it (regression: expression keys in shorthand literals).
+run_direct() {
+	timeout 120 bash "$root/src/gecko/compiler/scripts/direct.sh" "$@"
+}
 cleanup_temps=()
 cleanup() {
 	if ((${#cleanup_temps[@]})); then
@@ -15,7 +20,7 @@ trap cleanup EXIT
 for src in "$root"/src/gecko/compiler/testdata/direct/*.gk; do
 	out="${src%.gk}.out"
 	printf '=== %s\n' "${src##*/}"
-	if ! bash "$root/src/gecko/compiler/scripts/direct.sh" "$src" "$out"; then
+	if ! run_direct "$src" "$out"; then
 		fail=1
 	fi
 done
@@ -26,7 +31,7 @@ for config in "$root"/src/gecko/compiler/testdata/direct/*/gecko.json; do
 	name="$(basename "$project")"
 	out="$project/$name.out"
 	printf '=== %s/\n' "$name"
-	if ! bash "$root/src/gecko/compiler/scripts/direct.sh" "$project" "$out"; then
+	if ! run_direct "$project" "$out"; then
 		fail=1
 	fi
 done
@@ -52,7 +57,7 @@ for spec in "${examples[@]}"; do
 		project="$tmp/project"
 	fi
 	printf '=== examples/%s/\n' "$name"
-	if ! bash "$root/src/gecko/compiler/scripts/direct.sh" "$project" \
+	if ! run_direct "$project" \
 		"$root/src/gecko/examples/expected/$expected"; then
 		fail=1
 	fi
@@ -75,7 +80,7 @@ with open(path, "w", encoding="utf-8") as out:
     json.dump(config, out, indent=2)
 PY
 printf '=== alias control (no alias)\n'
-if ! bash "$root/src/gecko/compiler/scripts/direct.sh" "$tmp/project" \
+if ! run_direct "$tmp/project" \
 	"$root/src/gecko/examples/expected/alias_collision_plain.txt"; then
 	fail=1
 fi
@@ -98,20 +103,20 @@ with open(path, "w", encoding="utf-8") as out:
     json.dump(config, out, indent=2)
 PY
 printf '=== named import types\n'
-if ! bash "$root/src/gecko/compiler/scripts/direct.sh" "$tmp/project" \
+if ! run_direct "$tmp/project" \
 	"$root/src/gecko/examples/expected/source_imports_dep.txt"; then
 	fail=1
 fi
 
 printf '=== -module override\n'
-if ! bash "$root/src/gecko/compiler/scripts/direct.sh" -build-only \
+if ! run_direct -build-only \
 	-module custom.example/app -o "$tmp/custom-module.bin" \
 	"$root/src/gecko/compiler/testdata/direct/custom-module" || [[ ! -s "$tmp/custom-module.bin" ]]; then
 	fail=1
 fi
 
 printf '=== -os/-arch override\n'
-if ! bash "$root/src/gecko/compiler/scripts/direct.sh" -build-only \
+if ! run_direct -build-only \
 	-os linux -arch arm64 -o "$tmp/cross.bin" \
 	"$root/src/gecko/examples/source-imports" || [[ ! -s "$tmp/cross.bin" ]]; then
 	fail=1

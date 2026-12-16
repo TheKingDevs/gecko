@@ -2415,8 +2415,12 @@ func (p *parser) geckoArrayLiteral(pos Pos, first Expr) Expr {
 }
 
 // geckoBraceLiteral parses {key: value, ...} in a value position. Literal
-// keys produce a map; identifier keys produce an anonymous struct unless the
-// declaration supplies a named type.
+// and expression keys (parenthesized, selector, index, call, binary, unary)
+// produce a map; identifier keys produce an anonymous struct unless the
+// declaration supplies a named type. Every iteration consumes at least one
+// token, including on error paths, so malformed input cannot loop forever:
+// advance() alone is not enough for that, because it stops at follow tokens
+// and statement keywords without consuming them.
 func (p *parser) geckoBraceLiteral(pos Pos) Expr {
 	expected := p.geckoExpected
 	base, pointer := geckoDerefExpected(expected)
@@ -2439,14 +2443,47 @@ func (p *parser) geckoBraceLiteral(pos Pos) Expr {
 		switch p.tok {
 		case _Literal:
 			key = p.oliteral()
+			if p.tok != _Colon {
+				// Expression key starting with a literal: {"a" + suffix: v}.
+				saved := p.geckoExpected
+				p.geckoExpected = nil
+				key = p.binaryExpr(key, 0)
+				p.geckoExpected = saved
+				isMap = true
+			}
 		case _Name:
 			wasName = true
 			ident = p.name()
 			keyName = ident.Value
 			key = ident
+			if p.tok != _Colon {
+				// Expression key starting with a name: {obj.Field: v},
+				// {keys[i]: v}, {name(): v}, {prefix + suffix: v}. A bare
+				// name followed by ':' stays an identifier key above.
+				saved := p.geckoExpected
+				p.geckoExpected = nil
+				key = p.binaryExpr(p.pexpr(ident, true), 0)
+				p.geckoExpected = saved
+				wasName = false
+				ident = nil
+				keyName = ""
+				isMap = true
+			}
+		case _Lparen, _Lbrack, _Lbrace, _Operator, _Star, _Arrow:
+			// Expression key: {(key): v}, {-1: v}, {[2]int{...}: v}.
+			saved := p.geckoExpected
+			p.geckoExpected = nil
+			key = p.expr()
+			p.geckoExpected = saved
+			isMap = true
 		default:
 			p.syntaxError("expected key in shortcut literal")
-			p.advance(_Colon, _Comma, _Rbrace)
+			// Consume the offending token before recovering: advance()
+			// stops at ':'/','/'}' and at statement keywords without
+			// consuming them, so recovering with advance() alone would
+			// revisit the same token forever.
+			p.next()
+			p.advance(_Comma, _Rbrace)
 			continue
 		}
 		if first && !expectedMap && !wasName {
