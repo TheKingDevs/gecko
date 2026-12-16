@@ -5922,12 +5922,16 @@ check_cmd_cover() {
 }
 
 check_cmd_vet() {
-	# cmd/vet is not in the shipped goroot (pruned). Proven in wave 125
-	# by populating a dist copy with stock cmd from go-tip, overlaying
-	# migrated cmd/internal + cmd/vet .gk and driver-building vet:
-	# the build stops in vendored x/tools, with an error set identical
-	# to stock cmd/vet in the same copy (vendored x/tools residue
-	# (token.GOTO / ast.GoStmt.Go removed from migrated go/token+go/ast).
+	# cmd/vet is not in the shipped goroot (pruned). The vendored
+	# x/tools residue (token.GOTO / ast.GoStmt.Go / sync.WaitGroup.Go
+	# removed by the std migration) is fixed with compatibility
+	# aliases in go/token and sync plus the GoStmt.Go field spelling:
+	# populating a dist copy with stock cmd from go-tip, overlaying
+	# migrated cmd/internal + cmd/vet + internal/analysis .gk and
+	# driver-building cmd/vet and internal/analysis/... exits 0.
+	# Running vet still parses std .gk sources with the Go-syntax
+	# go/parser and reports syntax errors there; teaching go/parser
+	# the Gecko syntax is the remaining step for diagnostics.
 	echo "migrate-check: cmd/vet skipped-isolated (not in shipped goroot)"
 }
 
