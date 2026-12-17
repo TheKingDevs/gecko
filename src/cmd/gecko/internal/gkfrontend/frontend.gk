@@ -2770,6 +2770,9 @@ func ParseWithMode(src: []byte, file: string, typed: bool): (_gkret0: *File, _gk
 	if (err = gkValidatePrintErrorIdiom(src, file, tokens); err != null) {
 		return null, err
 	}
+	if (err = gkValidateNullDeref(src, file, tokens); err != null) {
+		return null, err
+	}
 	if (err = gkValidateLiteralSyntax(src, file, tokens); err != null) {
 		return null, err
 	}
@@ -2859,6 +2862,236 @@ func gkValidatePrintErrorIdiom(src: []byte, file: string, tokens: []GkToken): er
 		}
 	}
 	return null
+}
+
+/**
+ * gkValidateNullDeref rejects a member access or index on a local that is
+ * provably null at that point: declared in the same block with an explicit
+ * type and a literal null initializer (or an optional type and no
+ * initializer, whose zero value is null), never reassigned since, and
+ * reached in straight-line code at the declaration depth. That access
+ * could only crash with a nil dereference, so a native diagnostic naming
+ * the safe-navigation spelling replaces the runtime SIGSEGV.
+ *
+ * The check is deliberately narrow. Optional values are nullable pointers
+ * today, and direct access on a guarded or non-null optional is valid
+ * Gecko that must keep compiling: anything the token stream cannot prove
+ * (a call result, a parameter, a field, an access inside a nested block
+ * or closure, a reassignment, an address taken) is left to the compiler
+ * and the runtime, exactly as before. A file using goto opts out whole,
+ * because a label can re-enter a block this linear scan treats as dead.
+ */
+func gkValidateNullDeref(src: []byte, file: string, tokens: []GkToken): error {
+	// nullDepth[name] is the brace depth of the null declaration plus
+	// one; zero (or absent) means the name is not provably null.
+	var nullDepth: map[string]int = map[string]int{}
+	var depth: int = 0
+	var deadDepth: int = -1
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		var tok: GkToken = tokens[i]
+		if (tok.kind == gkTokenNewline || tok.kind == gkTokenComment) {
+			continue
+		}
+		if (gkIsPunctToken(tok, "{")) {
+			depth++
+			continue
+		}
+		if (gkIsPunctToken(tok, "}")) {
+			depth--
+			if (deadDepth > depth) {
+				deadDepth = -1
+			}
+			continue
+		}
+		if (tok.kind != gkTokenIdent) {
+			continue
+		}
+		if (tok.text == "goto") {
+			return null
+		}
+		if (tok.text == "return" || tok.text == "throw" ||
+			tok.text == "break" || tok.text == "continue") {
+			if (deadDepth < 0) {
+				deadDepth = depth
+			}
+			continue
+		}
+		if (tok.text == "var") {
+			gkTrackNullDecl(tokens, i, depth, nullDepth)
+			continue
+		}
+		var prevIndex: int = gkPrevSignificantIndex(tokens, i)
+		if (prevIndex >= 0 && (gkIsPunctToken(tokens[prevIndex], ".") ||
+			gkIsPunctToken(tokens[prevIndex], "&"))) {
+			// A selector field, or an address taken that a callee may
+			// write through: neither proves anything about the local.
+			nullDepth[tok.text] = 0
+			continue
+		}
+		var nextIndex: int = gkNextTokenIndex(tokens, i+1)
+		if (nextIndex < 0) {
+			continue
+		}
+		var next: GkToken = tokens[nextIndex]
+		if (gkIsPunctToken(next, "=") && !gkIsAdjacentPunct(tokens, nextIndex, "=")) {
+			nullDepth[tok.text] = 0
+			continue
+		}
+		if ((gkIsPunctToken(next, "+") || gkIsPunctToken(next, "-")) &&
+			(gkIsAdjacentPunct(tokens, nextIndex, "=") ||
+				gkIsAdjacentPunct(tokens, nextIndex, next.text))) {
+			nullDepth[tok.text] = 0
+			continue
+		}
+		if (gkIsPunctToken(next, ",") && gkIsMultiAssignTarget(tokens, i)) {
+			nullDepth[tok.text] = 0
+			continue
+		}
+		if (nullDepth[tok.text] != depth+1) {
+			continue
+		}
+		if (deadDepth >= 0 && depth >= deadDepth) {
+			continue
+		}
+		if (gkIsPunctToken(next, "[")) {
+			return gkSyntaxErrorAt(src, file, tok.offset, next.end,
+				"\""+tok.text+"\" is always null here: assign a value before indexing it")
+		}
+		if (!gkIsPunctToken(next, ".")) {
+			continue
+		}
+		var fieldIndex: int = gkNextTokenIndex(tokens, nextIndex+1)
+		if (fieldIndex < 0 || tokens[fieldIndex].kind != gkTokenIdent) {
+			continue
+		}
+		var field: GkToken = tokens[fieldIndex]
+		return gkSyntaxErrorAt(src, file, tok.offset, field.end,
+			"\""+tok.text+"\" is always null here: use '"+tok.text+"?."+field.text+
+				"' or assign a value first")
+	}
+	return null
+}
+
+// gkIsAdjacentPunct reports whether the token after tokens[i] is the
+// punctuation text written with no gap, as in ==, += or ++, which the
+// lexer emits as separate single-character tokens.
+func gkIsAdjacentPunct(tokens: []GkToken, i: int, text: string): bool {
+	if (i+1 >= len(tokens)) {
+		return false
+	}
+	var next: GkToken = tokens[i+1]
+	return gkIsPunctToken(next, text) && tokens[i].end == next.offset
+}
+
+/**
+ * gkIsMultiAssignTarget reports whether the identifier at i is one of the
+ * targets of a multiple assignment on the same line, as in
+ * `user, err = find(1)`. Only identifiers and commas may precede the
+ * assignment operator, so a call argument list never matches.
+ */
+func gkIsMultiAssignTarget(tokens: []GkToken, i: int): bool {
+	var j: int
+	for (j = i; j < len(tokens); j++) {
+		var tok: GkToken = tokens[j]
+		if (tok.kind == gkTokenNewline || tok.kind == gkTokenComment) {
+			if (tok.kind == gkTokenNewline) {
+				return false
+			}
+			continue
+		}
+		if (tok.kind == gkTokenIdent || gkIsPunctToken(tok, ",")) {
+			continue
+		}
+		return gkIsPunctToken(tok, "=") && !gkIsAdjacentPunct(tokens, j, "=")
+	}
+	return false
+}
+
+/**
+ * gkTrackNullDecl records whether the var declaration at i leaves its
+ * name provably null. Only a single name with an explicit type counts: a
+ * literal null initializer, or an optional type with no initializer.
+ * Every other declaration clears the name, because it shadows or
+ * replaces whatever an outer block proved. Declarations in an if, for or
+ * switch initializer are not recorded: their scope ends with the
+ * statement, which this linear scan cannot see.
+ */
+func gkTrackNullDecl(tokens: []GkToken, i: int, depth: int, nullDepth: map[string]int) {
+	var nameIndex: int = gkNextTokenIndex(tokens, i+1)
+	if (nameIndex < 0 || tokens[nameIndex].kind != gkTokenIdent) {
+		return
+	}
+	var name: string = tokens[nameIndex].text
+	nullDepth[name] = 0
+	var prevIndex: int = gkPrevSignificantIndex(tokens, i)
+	if (prevIndex >= 0 && gkIsPunctToken(tokens[prevIndex], "(")) {
+		var beforeIndex: int = gkPrevSignificantIndex(tokens, prevIndex)
+		if (beforeIndex >= 0 && tokens[beforeIndex].kind == gkTokenIdent &&
+			(tokens[beforeIndex].text == "if" || tokens[beforeIndex].text == "for" ||
+				tokens[beforeIndex].text == "switch" || tokens[beforeIndex].text == "while")) {
+			return
+		}
+	}
+	var colonIndex: int = gkNextTokenIndex(tokens, nameIndex+1)
+	if (colonIndex < 0 || !gkIsPunctToken(tokens[colonIndex], ":")) {
+		return
+	}
+	// Scan the type expression. It ends at a top-level assignment, a
+	// newline or a semicolon; delimiters inside it nest.
+	var nesting: int = 0
+	var lastType: int = -1
+	var j: int
+	for (j = colonIndex + 1; j < len(tokens); j++) {
+		var tok: GkToken = tokens[j]
+		if (tok.kind == gkTokenComment) {
+			continue
+		}
+		if (nesting == 0 && (tok.kind == gkTokenNewline ||
+			gkIsPunctToken(tok, ";") || gkIsPunctToken(tok, "="))) {
+			break
+		}
+		if (tok.kind == gkTokenNewline) {
+			continue
+		}
+		if (gkIsPunctToken(tok, "(") || gkIsPunctToken(tok, "[") ||
+			gkIsPunctToken(tok, "{")) {
+			nesting++
+		}
+		if (gkIsPunctToken(tok, ")") || gkIsPunctToken(tok, "]") ||
+			gkIsPunctToken(tok, "}")) {
+			if (nesting == 0) {
+				break
+			}
+			nesting--
+		}
+		lastType = j
+	}
+	if (j >= len(tokens)) {
+		return
+	}
+	var end: GkToken = tokens[j]
+	if (!gkIsPunctToken(end, "=") || gkIsAdjacentPunct(tokens, j, "=")) {
+		if (lastType >= 0 && gkIsPunctToken(tokens[lastType], "?")) {
+			nullDepth[name] = depth + 1
+		}
+		return
+	}
+	var valueIndex: int = gkNextTokenIndex(tokens, j+1)
+	if (valueIndex < 0 || !gkIsIdentToken(tokens[valueIndex], "null")) {
+		return
+	}
+	// The initializer must be exactly null: the next raw token, comments
+	// aside, ends the declaration.
+	var after: int = valueIndex + 1
+	for (after < len(tokens) && tokens[after].kind == gkTokenComment) {
+		after++
+	}
+	if (after >= len(tokens) || tokens[after].kind == gkTokenNewline ||
+		gkIsPunctToken(tokens[after], ";") || gkIsPunctToken(tokens[after], "}") ||
+		gkIsPunctToken(tokens[after], ",")) {
+		nullDepth[name] = depth + 1
+	}
 }
 
 /**
@@ -5534,6 +5767,14 @@ func (p: *GkPrinter) stmt(stmt: gkStmt, indent: string) {
 	}
 }
 
+/**
+ * The exported surface is exactly what the CLI packages call: parse and
+ * print a file, build the name map, resolve imports, and title a field
+ * name. The AST, lexer, parser and printer types stay private to this
+ * package; Error is exported so the diagnostic type satisfies the error
+ * interface across packages, and Lookup, Set and ExportedNames are the
+ * NameMap methods callers use.
+ */
 export BuildNameMap
 
 export Error
@@ -5541,56 +5782,6 @@ export Error
 export ErrorPrefix
 
 export File
-
-export GkAnnotationScanner
-
-export GkAssign
-
-export GkBlock
-
-export GkCase
-
-export GkClass
-
-export GkDecl
-
-export GkESImport
-
-export GkError
-
-export GkExport
-
-export GkField
-
-export GkFor
-
-export GkGkDocTag
-
-export GkIf
-
-export GkInterface
-
-export GkLexer
-
-export GkMethod
-
-export GkParam
-
-export GkParser
-
-export GkPrinter
-
-export GkSimple
-
-export GkSwitch
-
-export GkThrow
-
-export GkToken
-
-export GkTry
-
-export GkWhile
 
 export ImportResolver
 

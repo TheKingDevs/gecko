@@ -425,6 +425,36 @@ check_backend_failure() {
 	fi
 }
 
+# Direct access on a guarded or reassigned optional is valid Gecko and
+# must keep compiling; only a provably null local is rejected.
+check_null_deref_guard() {
+	local project="$tmpdir/null-deref-guard"
+	new_project "$project" typed
+	cat > "$project/main.gk" <<'GK'
+package main
+
+class User {
+	constructor(public name: string) {}
+}
+
+func main() {
+	var account: User? = null
+	account = new User("bia")
+	println(account.name)
+	if (account != null) {
+		println(account.name)
+	}
+	var other: User? = new User("ana")
+	println(other.name)
+}
+GK
+	local actual
+	actual="$(cd "$project" && "$gecko" run 2>&1)" ||
+		die "guarded optional access failed to run: $actual"
+	[[ "$actual" == $'bia\nbia\nana' ]] ||
+		die "guarded optional access produced unexpected output: $actual"
+}
+
 check_type_error_diagnostic() {
 	local project="$tmpdir/invalid-type-error"
 	local output
@@ -844,6 +874,8 @@ check_invalid switch-duplicate 'main.gk:6:6 switch variable "label" is already d
 check_invalid typed-switch-var 'main.gk:5:12 typed mode requires explicit types: use '\''label: Type'\''' 'invalid_typed_switch_var.gk'
 check_backend_failure switch-shared-scope 'undefined: label' 'switch_shared_scope.gk'
 check_invalid nil "main.gk:4:10 'nil' is not Gecko syntax: use 'null'" 'invalid_nil.gk'
+check_invalid null-deref "main.gk:9:10 \"user\" is always null here: use 'user?.name' or assign a value first" 'invalid_null_deref.gk'
+check_null_deref_guard
 check_invalid short-decl "main.gk:4:4 ':=' is not Gecko syntax: use 'var name = value'" 'invalid_short_decl.gk'
 check_invalid super 'main.gk:6:3 super requires a class with extends' 'invalid_super.gk'
 check_invalid interface-field "main.gk:4:7 expected ':' after field \"name\"" 'invalid_interface_field.gk'
