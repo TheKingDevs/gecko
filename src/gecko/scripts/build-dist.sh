@@ -83,6 +83,7 @@ while IFS= read -r pkg; do
 		internal/goroot) src_pkg="internal/gkroot" ;;
 		internal/gover) src_pkg="internal/gkver" ;;
 		internal/goexperiment) src_pkg="internal/gkexperiment" ;;
+		crypto/internal/fips140deps/godebug) src_pkg="crypto/internal/fips140deps/gkdebug" ;;
 	esac
 	mkdir -p "$goroot/src/$pkg"
 	rm -f "$goroot/src/$pkg"/*.go
