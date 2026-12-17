@@ -1,9 +1,9 @@
-// Command geckols is a minimal Language Server for Gecko sources.
+// Command gecko-lsp is a minimal Language Server for Gecko sources.
 //
-// It exists to give Replit's CodeMirror editor real Gecko highlighting: the
-// editor asks for semantic tokens and this server classifies Gecko keywords,
-// types, declarations, strings, numbers and comments. It does not type-check
-// code; use `gecko fmt` and `gecko build` for that.
+// It gives any editor or client that speaks LSP real Gecko highlighting:
+// the client asks for semantic tokens and this server classifies Gecko
+// keywords, types, declarations, strings, numbers and comments. It does
+// not type-check code; use `gecko fmt` and `gecko build` for that.
 package main
 
 import (
@@ -125,17 +125,17 @@ func main() {
 			return
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "geckols:", err)
+			fmt.Fprintln(os.Stderr, "gecko-lsp:", err)
 			return
 		}
 		body := make([]byte, length)
 		if _, err := io.ReadFull(reader, body); err != nil {
-			fmt.Fprintln(os.Stderr, "geckols:", err)
+			fmt.Fprintln(os.Stderr, "gecko-lsp:", err)
 			return
 		}
 		var req rpcRequest
 		if err := json.Unmarshal(body, &req); err != nil {
-			fmt.Fprintln(os.Stderr, "geckols: invalid JSON:", err)
+			fmt.Fprintln(os.Stderr, "gecko-lsp: invalid JSON:", err)
 			continue
 		}
 		if len(req.ID) == 0 {
@@ -235,7 +235,7 @@ func (s *server) handleRequest(method string, params json.RawMessage) (interface
 				},
 			},
 			"serverInfo": map[string]interface{}{
-				"name":    "geckols",
+				"name":    "gecko-lsp",
 				"version": "1.0.0",
 			},
 		}, nil

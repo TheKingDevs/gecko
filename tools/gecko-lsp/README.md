@@ -1,26 +1,41 @@
-# geckols
+# gecko-lsp
 
-A tiny Language Server for Gecko that exists for one thing: **syntax
-highlighting in editors that support LSP semantic tokens**, notably the Replit
-Project Editor.
+A tiny [Language Server](https://microsoft.github.io/language-server-protocol/)
+for Gecko that exists for one thing: **syntax highlighting in any editor or
+client that supports LSP semantic tokens**.
 
-It does not parse or type-check Gecko code. `gecko fmt` and `gecko build` remain
-the source of truth for correctness.
+It does not parse or type-check Gecko code. `gecko fmt` and `gecko build`
+remain the source of truth for correctness.
 
-## Replit setup
+## Build
+
+```sh
+go build -o bin/gecko-lsp tools/gecko-lsp/main.go
+```
+
+The server speaks JSON-RPC 2.0 over stdio, so any LSP client can launch
+`bin/gecko-lsp` as the language server command for `.gk` files. Keep
+**semantic tokens** enabled in your editor so it applies the server's tokens.
+
+## Editor setup
+
+Point your editor's LSP configuration at the built binary for the `gecko`
+language / `*.gk` files. Examples:
+
+### Replit
 
 Create a `.replit` file at the repository root with this configuration
 (it is not tracked in the repository):
 
 ```toml
-onBoot = "test -x bin/geckols || (mkdir -p bin && go build -o bin/geckols tools/geckols/main.go)"
+onBoot = "test -x bin/gecko-lsp || (mkdir -p bin && go build -o bin/gecko-lsp tools/gecko-lsp/main.go)"
 
 [languages.gecko]
 pattern = "**/*.gk"
 syntax = "go"
 
   [languages.gecko.languageServer]
-  start = ["bin/geckols"]
+  start = ["bin/gecko-lsp"]
 ```
 
 - `pattern` associates every `.gk` file with the profile.
@@ -29,15 +44,9 @@ syntax = "go"
 - `start` launches this server; it replies to `initialize` advertising a
   semantic token provider and returns Gecko-specific tokens for each document.
 
-On a new Replit environment the shell command in `onBoot` builds `bin/geckols`
-once. To rebuild after editing this tool:
-
-```sh
-go build -o bin/geckols tools/geckols/main.go
-```
-
-In **User Settings → Code Editing**, keep **Semantic tokens** enabled so the
-editor applies the server's tokens.
+On a new Replit environment the shell command in `onBoot` builds
+`bin/gecko-lsp` once. In **User Settings → Code Editing**, keep
+**Semantic tokens** enabled.
 
 ## What gets highlighted
 
