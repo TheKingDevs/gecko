@@ -774,6 +774,8 @@ type geckoCommonCtx struct {
 	byName  map[string]*geckoCommonFunc
 	funcs   map[string]string
 	globals map[string]string
+	classes *geckoClassTypes
+	methods map[string]string
 }
 
 func geckoTypeString(x Expr) string {
@@ -867,7 +869,7 @@ func geckoTypeString(x Expr) string {
 }
 
 func geckoKnownType(typ string) bool {
-	return typ != "" && typ != "any" && typ != "null" && typ != geckoUntypedParam && !strings.Contains(typ, geckoUntypedParam)
+	return typ != "" && typ != "any" && typ != "null" && typ != geckoUntypedParam && !strings.Contains(typ, geckoUntypedParam) && !strings.Contains(typ, geckoInferredElem)
 }
 
 func geckoFuncResult(typ string) string {
@@ -956,6 +958,11 @@ func geckoExprType(x Expr, env map[string]string, ctx *geckoCommonCtx) string {
 	case *SelectorExpr:
 		return ""
 	case *CallExpr:
+		if sel, ok := x.Fun.(*SelectorExpr); ok && ctx != nil {
+			if typ, ok := ctx.methods[sel.Sel.Value]; ok && geckoKnownType(typ) {
+				return typ
+			}
+		}
 		if id, ok := x.Fun.(*Name); ok {
 			switch id.Value {
 			case "error":
@@ -980,6 +987,14 @@ func geckoExprType(x Expr, env map[string]string, ctx *geckoCommonCtx) string {
 				}
 			case "recover":
 				return "any"
+			}
+			if ctx != nil && ctx.classes != nil {
+				if typ, ok := ctx.classes.ctors[id.Value]; ok {
+					return "*" + typ
+				}
+				if strings.HasPrefix(id.Value, "_geckoNew") {
+					return "*" + geckoLowerFirst(strings.TrimPrefix(id.Value, "_geckoNew"))
+				}
 			}
 			if typ, ok := env[id.Value]; ok {
 				if result := geckoFuncResult(typ); result != "" {
@@ -1146,21 +1161,44 @@ func (v *geckoInferVisitor) Visit(n Node) Visitor {
 				name := callee.order[len(callee.order)-1]
 				if typ := geckoExprType(arg, v.env, v.ctx); geckoKnownType(typ) {
 					callee.variadic = true
-					if current := callee.params[name]; !geckoKnownType(current) {
+					current := callee.params[name]
+					if elem := geckoElemType(current); geckoKnownType(elem) {
+						if joined := v.ctx.classes.join(elem, typ); joined != "" {
+							callee.params[name] = "[]" + joined
+						}
+					} else if !geckoKnownType(current) {
 						callee.params[name] = "[]" + typ
 					}
 				}
 				continue
 			}
 			name := callee.order[i]
-			if current, exists := callee.params[name]; exists && geckoKnownType(current) && !callee.variadic {
+			// An annotated parameter keeps its written type; only an
+			// untyped common-mode parameter is inferred from calls.
+			if i < len(callee.decl.Type.ParamList) &&
+				geckoTypeString(callee.decl.Type.ParamList[i].Type) != geckoUntypedParam {
 				continue
 			}
 			if typ := geckoExprType(arg, v.env, v.ctx); geckoKnownType(typ) {
+				current := callee.params[name]
 				if callee.variadic && i == len(callee.order)-1 {
-					callee.params[name] = "[]" + typ
-				} else if !geckoKnownType(callee.params[name]) {
+					if elem := geckoElemType(current); geckoKnownType(elem) {
+						if joined := v.ctx.classes.join(elem, typ); joined != "" {
+							callee.params[name] = "[]" + joined
+						}
+					} else if !geckoKnownType(current) {
+						callee.params[name] = "[]" + typ
+					}
+				} else if !geckoKnownType(current) {
 					callee.params[name] = typ
+				} else if joined := v.ctx.classes.join(current, typ); joined != "" {
+					/**
+					 * Common-mode calls with two subclasses pin the
+					 * parameter to their common base, so dispatch
+					 * inside the function is virtual instead of the
+					 * first call's concrete type winning by accident.
+					 */
+					callee.params[name] = joined
 				}
 			}
 		}
@@ -1253,11 +1291,13 @@ func geckoRebuildFuncTypes(ctx *geckoCommonCtx) {
 	}
 }
 
-func geckoInferCommonTypes(f *File) {
+func (p *parser) geckoInferCommonTypes(f *File) {
 	ctx := &geckoCommonCtx{
 		byName:  make(map[string]*geckoCommonFunc),
 		funcs:   make(map[string]string),
 		globals: make(map[string]string),
+		classes: p.geckoClassTypes(),
+		methods: p.geckoMethodResults,
 	}
 	hasUntyped := false
 	for _, decl := range f.DeclList {
@@ -1365,6 +1405,10 @@ func geckoInferCommonTypes(f *File) {
 							}
 							if resolved[i] == "null" && (strings.HasPrefix(part, "*") || strings.HasPrefix(part, "[]") || strings.HasPrefix(part, "map[") || strings.HasPrefix(part, "func(")) {
 								resolved[i] = part
+								continue
+							}
+							if joined := ctx.classes.join(resolved[i], part); joined != "" {
+								resolved[i] = joined
 								continue
 							}
 							resolved[i] = "any"
@@ -2349,7 +2393,7 @@ func (p *parser) geckoArrowLit(pos Pos, parts []Expr, fields []*Field, results [
 		frame := p.geckoPushTryFrame(ft, false)
 		body = p.funcBody()
 		p.geckoPopTryFrame()
-		inferred := geckoInferResult(body, paramTypes, nil, nil)
+		inferred := geckoInferResult(body, paramTypes, nil, nil, p.geckoClassTypes())
 		p.geckoFinishTryFrame(frame, body, inferred)
 		if results == nil && ft.ResultList == nil && inferred != "" {
 			ft.ResultList = []*Field{geckoFieldNode(pos, "", inferred)}
@@ -2360,7 +2404,7 @@ func (p *parser) geckoArrowLit(pos Pos, parts []Expr, fields []*Field, results [
 		if results != nil {
 			ft.ResultList = results
 		} else {
-			ft.ResultList = []*Field{geckoFieldNode(pos, "", geckoExprResultType(x, paramTypes, nil, nil))}
+			ft.ResultList = []*Field{geckoFieldNode(pos, "", geckoExprResultType(x, paramTypes, nil, nil, p.geckoClassTypes()))}
 		}
 	}
 
@@ -2420,12 +2464,13 @@ type geckoTryFrame struct {
 	placeholder bool // result fields were created for a try return
 	nakedOnly   bool // placeholder came from a valueless return alone
 	paramTypes  map[string]string
+	classes     *geckoClassTypes
 	id          int
 }
 
 func (p *parser) geckoPushTryFrame(ft *FuncType, ctor bool) *geckoTryFrame {
 	p.geckoTryCounter++
-	frame := &geckoTryFrame{ft: ft, ctor: ctor, id: p.geckoTryCounter}
+	frame := &geckoTryFrame{ft: ft, ctor: ctor, id: p.geckoTryCounter, classes: p.geckoClassTypes()}
 	if ft != nil {
 		frame.known = ft.ResultList != nil
 		frame.named = frame.known
@@ -2485,7 +2530,7 @@ func (f *geckoTryFrame) geckoEnsureResults(p *parser, exprs []Expr, pos Pos) []s
 		for i := 0; i < count; i++ {
 			typ := "any"
 			if i < len(exprs) {
-				typ = geckoExprResultType(exprs[i], f.paramTypes, nil, nil)
+				typ = geckoExprResultType(exprs[i], f.paramTypes, nil, nil, f.classes)
 			}
 			name := "_geckoRet" + strconv.Itoa(f.id) + "_" + strconv.Itoa(i)
 			f.ft.ResultList = append(f.ft.ResultList, geckoFieldNode(pos, name, typ))
@@ -3837,11 +3882,97 @@ func (p *parser) geckoTemplateExpr(src string, pos Pos) Expr {
 	return x
 }
 
+/**
+ * geckoClassInfo is one class declaration in the file being parsed, in
+ * lowered names: Animal is the struct type animal, its constructor is
+ * NewAnimal and Dog extends Animal records parent animal. The decl
+ * pointers let the inheritance pass (gecko_inherit.go) add the vtable to
+ * a hierarchy root, rebind it in constructors and read method signatures
+ * after the whole file is known, when children are visible too.
+ */
 type geckoClassInfo struct {
+	sourceName string
 	typeName   string
 	ctorName   string
 	parent     string
 	ctorParams int
+	pos        Pos
+	structDecl *TypeDecl
+	ctorDecl   *FuncDecl
+	methods    []*FuncDecl
+	children   []*geckoClassInfo
+	root       *geckoClassInfo
+	hierarchy  bool
+}
+
+/**
+ * geckoClassTypes is the class graph of one file in the form type
+ * inference needs before the inheritance pass runs: constructor name to
+ * class type, and class type to parent type ("" for a root, and a parent
+ * declared in another file still appears by name).
+ */
+type geckoClassTypes struct {
+	ctors   map[string]string
+	parents map[string]string
+}
+
+func (p *parser) geckoClassTypes() *geckoClassTypes {
+	classes := &geckoClassTypes{
+		ctors:   make(map[string]string),
+		parents: make(map[string]string),
+	}
+	for _, info := range p.geckoClassInfo {
+		if info == nil {
+			continue
+		}
+		classes.ctors[info.ctorName] = info.typeName
+		classes.parents[info.typeName] = info.parent
+	}
+	return classes
+}
+
+// classPtr reads a "*Dog" or "*dog" spelling as the lowered class type
+// name, or "" when the type is not a pointer to a class of this file.
+func (c *geckoClassTypes) classPtr(typ string) string {
+	if c == nil || !strings.HasPrefix(typ, "*") {
+		return ""
+	}
+	name := geckoLowerFirst(strings.TrimSpace(strings.TrimPrefix(typ, "*")))
+	if _, ok := c.parents[name]; ok {
+		return name
+	}
+	return ""
+}
+
+/**
+ * join returns the common base pointer type of two class pointer types:
+ * join(*dog, *cat) is *animal when both extend Animal. It is "" when
+ * either side is not a class pointer of this file or they share no
+ * ancestor, leaving the caller to fall back to any.
+ */
+func (c *geckoClassTypes) join(a, b string) string {
+	left, right := c.classPtr(a), c.classPtr(b)
+	if left == "" || right == "" {
+		return ""
+	}
+	ancestors := make(map[string]bool)
+	for name := left; name != ""; name = c.parents[name] {
+		if ancestors[name] {
+			break
+		}
+		ancestors[name] = true
+	}
+	seen := make(map[string]bool)
+	for name := right; name != ""; name = c.parents[name] {
+		if seen[name] {
+			break
+		}
+		seen[name] = true
+		if ancestors[name] {
+			return "*" + name
+		}
+	}
+	return ""
 }
 
 type geckoNameRewriter struct {
@@ -4189,10 +4320,11 @@ type geckoReturnCollector struct {
 	params  map[string]string
 	fields  map[string]string
 	results map[string]string
+	classes *geckoClassTypes
 	types   []string
 }
 
-func geckoExprResultType(x Expr, params, fields, results map[string]string) string {
+func geckoExprResultType(x Expr, params, fields, results map[string]string, classes *geckoClassTypes) string {
 	switch x := x.(type) {
 	case *BasicLit:
 		switch x.Kind {
@@ -4222,6 +4354,14 @@ func geckoExprResultType(x Expr, params, fields, results map[string]string) stri
 	case *CallExpr:
 		switch fun := x.Fun.(type) {
 		case *Name:
+			if classes != nil {
+				if t, ok := classes.ctors[fun.Value]; ok {
+					return "*" + t
+				}
+				if strings.HasPrefix(fun.Value, "_geckoNew") {
+					return "*" + geckoLowerFirst(strings.TrimPrefix(fun.Value, "_geckoNew"))
+				}
+			}
 			if t, ok := results[fun.Value]; ok {
 				return t
 			}
@@ -4232,17 +4372,17 @@ func geckoExprResultType(x Expr, params, fields, results map[string]string) stri
 		}
 	case *Operation:
 		if x.Op == And && x.Y == nil {
-			return "*" + geckoExprResultType(x.X, params, fields, results)
+			return "*" + geckoExprResultType(x.X, params, fields, results, classes)
 		}
 		if x.Y != nil {
 			switch x.Op {
 			case Eql, Neq, Lss, Leq, Gtr, Geq, OrOr, AndAnd:
 				return "bool"
 			}
-			if typ := geckoExprResultType(x.X, params, fields, results); typ != "any" {
+			if typ := geckoExprResultType(x.X, params, fields, results, classes); typ != "any" {
 				return typ
 			}
-			return geckoExprResultType(x.Y, params, fields, results)
+			return geckoExprResultType(x.Y, params, fields, results, classes)
 		}
 	}
 	return "any"
@@ -4253,26 +4393,32 @@ func (v *geckoReturnCollector) Visit(n Node) Visitor {
 		return nil
 	}
 	if ret, ok := n.(*ReturnStmt); ok && ret.Results != nil {
-		v.types = append(v.types, geckoExprResultType(ret.Results, v.params, v.fields, v.results))
+		v.types = append(v.types, geckoExprResultType(ret.Results, v.params, v.fields, v.results, v.classes))
 	}
 	return v
 }
 
-func geckoInferResult(body *BlockStmt, params, fields, results map[string]string) string {
+func geckoInferResult(body *BlockStmt, params, fields, results map[string]string, classes *geckoClassTypes) string {
 	if body == nil {
 		return ""
 	}
-	v := &geckoReturnCollector{params: params, fields: fields, results: results}
+	v := &geckoReturnCollector{params: params, fields: fields, results: results, classes: classes}
 	Walk(body, v)
 	if len(v.types) == 0 {
 		return ""
 	}
+	result := v.types[0]
 	for _, typ := range v.types[1:] {
-		if typ != v.types[0] {
-			return "any"
+		if typ == result {
+			continue
 		}
+		if joined := classes.join(result, typ); joined != "" {
+			result = joined
+			continue
+		}
+		return "any"
 	}
-	return v.types[0]
+	return result
 }
 
 func geckoFieldNames(list []*Field) map[string]string {
@@ -4332,7 +4478,14 @@ func (p *parser) geckoClassParams() ([]*Field, []string, map[string]string) {
 	return params, promoted, types
 }
 
-// geckoNewExpr lowers `new Class(...)` to the generated constructor helper.
+/**
+ * geckoNewExpr lowers `new Class(...)` to the generated constructor. A
+ * class declared later in the file, or in another file of the package,
+ * is not known yet at this point, so an unknown name becomes the
+ * _geckoNewClass placeholder the inheritance pass resolves to the
+ * constructor once every declaration is visible. `new(T)` with
+ * parentheses is the builtin and keeps its meaning.
+ */
 func (p *parser) geckoNewExpr(pos Pos) Expr {
 	if p.tok != _Name {
 		// `new(T)` is Go's builtin, used for zero values of type parameters.
@@ -4342,7 +4495,7 @@ func (p *parser) geckoNewExpr(pos Pos) Expr {
 	if _, ok := p.geckoClasses[name.Value]; ok {
 		return NewName(pos, geckoCtorName(geckoLowerFirst(name.Value)))
 	}
-	return NewName(pos, "new")
+	return NewName(pos, "_geckoNew"+name.Value)
 }
 
 // geckoClassDecl parses one Gecko class and emits the struct, constructor and
@@ -4378,11 +4531,17 @@ func (p *parser) geckoClassDecl() []Decl {
 	if p.geckoNameMap == nil {
 		p.geckoNameMap = make(map[string]string)
 	}
-	info := &geckoClassInfo{typeName: typeName, ctorName: ctorName, parent: parent}
+	info := &geckoClassInfo{sourceName: name.Value, typeName: typeName, ctorName: ctorName, parent: parent, pos: pos}
 	p.geckoClasses[name.Value] = typeName
 	p.geckoClassInfo[name.Value] = info
 	p.geckoClassInfo[typeName] = info
 	p.geckoNameMap[name.Value] = typeName
+	if parent != "" {
+		// The parent may be declared later in this file or in another
+		// file of the package; its source spelling still lowers to the
+		// struct type name wherever it is written as a type.
+		p.geckoNameMap[geckoTitle(parent)] = parent
+	}
 
 	p.want(_Lbrace)
 	fields := []*Field{}
@@ -4460,7 +4619,7 @@ func (p *parser) geckoClassDecl() []Decl {
 			body = p.funcBody()
 			p.geckoPopTryFrame()
 		}
-		result := geckoInferResult(body, paramTypes, fieldTypes, p.geckoMethodResults)
+		result := geckoInferResult(body, paramTypes, fieldTypes, p.geckoMethodResults, p.geckoClassTypes())
 		if frame != nil {
 			p.geckoFinishTryFrame(frame, body, result)
 			if result == "" && len(ft.ResultList) == 1 {
@@ -4560,6 +4719,9 @@ func (p *parser) geckoClassDecl() []Decl {
 	ctorBodyList = append(ctorBodyList, geckoReturnNode(pos, NewName(pos, "_geckoThis")))
 	ctorDecl := geckoFuncDeclNode(pos, ctorName, ctorType, geckoBlockNode(pos, ctorBodyList), nil)
 
+	info.structDecl = typeDecl
+	info.ctorDecl = ctorDecl
+	info.methods = methods
 	decls := []Decl{typeDecl, ctorDecl}
 	for _, method := range methods {
 		decls = append(decls, method)
@@ -4613,7 +4775,40 @@ func geckoIsNamedType(typ Expr) bool {
 	return false
 }
 
-func geckoInferTypeExpr(x Expr, pos Pos) Expr {
+/**
+ * geckoInferredElem marks the element or value type of a shorthand
+ * literal whose entries are class constructions: [new Dog(), new Cat()]
+ * has no written element type, and only the inheritance pass, which
+ * knows the whole class graph, can join the entries to their common
+ * base. It never survives that pass.
+ */
+const geckoInferredElem = "__geckoInferredElem"
+
+// geckoCtorLike reports whether x constructs a class of this file, in
+// either the resolved NewDog form or the _geckoNewDog placeholder form.
+func (p *parser) geckoCtorLike(x Expr) bool {
+	call, ok := x.(*CallExpr)
+	if !ok {
+		return false
+	}
+	name, ok := call.Fun.(*Name)
+	if !ok {
+		return false
+	}
+	if strings.HasPrefix(name.Value, "_geckoNew") {
+		return true
+	}
+	if p != nil {
+		for _, info := range p.geckoClassInfo {
+			if info != nil && info.ctorName == name.Value {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (p *parser) geckoInferTypeExpr(x Expr, pos Pos) Expr {
 	switch x := x.(type) {
 	case *BasicLit:
 		switch x.Kind {
@@ -4634,11 +4829,23 @@ func geckoInferTypeExpr(x Expr, pos Pos) Expr {
 		}
 	case *Operation:
 		if x.Op == And && x.Y == nil {
-			return geckoUnaryNode(pos, Mul, geckoInferTypeExpr(x.X, pos))
+			return geckoUnaryNode(pos, Mul, p.geckoInferTypeExpr(x.X, pos))
 		}
 	case *CompositeLit:
 		if x.Type != nil {
 			return x.Type
+		}
+	case *CallExpr:
+		if p.geckoCtorLike(x) {
+			name := x.Fun.(*Name).Value
+			if strings.HasPrefix(name, "_geckoNew") {
+				return geckoUnaryNode(pos, Mul, NewName(pos, geckoLowerFirst(strings.TrimPrefix(name, "_geckoNew"))))
+			}
+			for _, info := range p.geckoClassInfo {
+				if info != nil && info.ctorName == name {
+					return geckoUnaryNode(pos, Mul, NewName(pos, info.typeName))
+				}
+			}
 		}
 	}
 	return NewName(pos, "any")
@@ -4675,7 +4882,7 @@ func geckoStructTypeNode(pos Pos, fields []*Field) *StructType {
 func geckoSingleArrayLiteral(pos, rbrack Pos, first Expr, expected Expr) Expr {
 	typ, pointer := geckoDerefExpected(expected)
 	if typ == nil {
-		elem := geckoInferTypeExpr(first, pos)
+		elem := (*parser)(nil).geckoInferTypeExpr(first, pos)
 		slice := new(SliceType)
 		slice.pos = pos
 		slice.expr.node.pos = pos
@@ -4736,8 +4943,16 @@ func (p *parser) geckoArrayLiteral(pos Pos, first Expr) Expr {
 	typ, pointer := geckoDerefExpected(expected)
 	if typ == nil {
 		var elem Expr
-		if len(elems) > 0 {
-			elem = geckoInferTypeExpr(elems[0], pos)
+		ctorElem := false
+		for _, e := range elems {
+			if p.geckoCtorLike(e) {
+				ctorElem = true
+			}
+		}
+		if ctorElem {
+			elem = NewName(pos, geckoInferredElem)
+		} else if len(elems) > 0 {
+			elem = p.geckoInferTypeExpr(elems[0], pos)
 		} else {
 			elem = NewName(pos, "any")
 		}
@@ -4861,15 +5076,15 @@ func (p *parser) geckoBraceLiteral(pos Pos) Expr {
 			if keyExpected != nil {
 				keyType = keyExpected
 			} else if keyType == nil {
-				keyType = geckoInferTypeExpr(key, keyPos)
+				keyType = p.geckoInferTypeExpr(key, keyPos)
 			}
 			if valueExpected != nil {
 				valueType = valueExpected
 			} else if valueType == nil {
-				valueType = geckoInferTypeExpr(value, value.Pos())
+				valueType = p.geckoInferTypeExpr(value, value.Pos())
 			}
 		} else if base == nil && keyName != "" {
-			fields = append(fields, geckoFieldExpr(keyPos, keyName, geckoInferTypeExpr(value, value.Pos())))
+			fields = append(fields, geckoFieldExpr(keyPos, keyName, p.geckoInferTypeExpr(value, value.Pos())))
 		}
 		elems = append(elems, geckoKeyValueNode(keyPos, key, value))
 		first = false
@@ -4889,6 +5104,13 @@ func (p *parser) geckoBraceLiteral(pos Pos) Expr {
 			}
 			if valueType == nil {
 				valueType = NewName(pos, "any")
+			}
+			if valueExpected == nil {
+				for _, e := range elems {
+					if kv, ok := e.(*KeyValueExpr); ok && p.geckoCtorLike(kv.Value) {
+						valueType = NewName(pos, geckoInferredElem)
+					}
+				}
 			}
 			mapType := new(MapType)
 			mapType.pos = pos

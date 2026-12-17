@@ -545,11 +545,12 @@ func (p *parser) fileOrNil() *File {
 	f.EOF = p.pos()
 
 	if strings.HasSuffix(p.file.Filename(), ".gk") {
-		geckoInferCommonTypes(f)
+		p.geckoInferCommonTypes(f)
 		if p.geckoNameMap != nil {
 			geckoRewriteNames(f, p.geckoNameMap)
 		}
 		geckoRewriteExportedFields(f, p.geckoNameMap, p.geckoExportedFields)
+		p.geckoLowerInheritance(f)
 		geckoFoldCompoundAssign(f)
 		if lowered, needsFmt := geckoLowerPrints(p, f); lowered {
 			p.geckoUseRuntime = true
@@ -963,7 +964,7 @@ func (p *parser) funcDeclOrNil() *FuncDecl {
 		p.geckoPopTryFrame()
 		inferred := ""
 		if frame.placeholder {
-			inferred = geckoInferResult(f.Body, frame.paramTypes, nil, nil)
+			inferred = geckoInferResult(f.Body, frame.paramTypes, nil, nil, p.geckoClassTypes())
 		}
 		p.geckoFinishTryFrame(frame, f.Body, inferred)
 	}
@@ -1424,7 +1425,7 @@ func (p *parser) operand(keep_parens bool) Expr {
 			p.geckoPopTryFrame()
 			inferred := ""
 			if frame.placeholder {
-				inferred = geckoInferResult(f.Body, frame.paramTypes, nil, nil)
+				inferred = geckoInferResult(f.Body, frame.paramTypes, nil, nil, p.geckoClassTypes())
 			}
 			p.geckoFinishTryFrame(frame, f.Body, inferred)
 
