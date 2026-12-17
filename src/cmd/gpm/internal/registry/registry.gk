@@ -36,9 +36,24 @@ func RegistryBase(): string {
 	return internalRegistry
 }
 
+/**
+ * guardedRedirects keeps fixed-host API clients on https without embedded
+ * credentials, even if the service (or a network attacker who somehow
+ * passes TLS) answers with a redirect elsewhere.
+ */
+func guardedRedirects(req: *http.Request, via: []*http.Request): error {
+	if (len(via) >= 5) {
+		return error("registry request redirected too many times")
+	}
+	if (req.URL.Scheme != "https" || req.URL.User != null) {
+		return error(`refusing registry redirect to ${quote(domain.RedactSource(req.URL.String()))}`)
+	}
+	return null
+}
+
 // HTTP client dedicated to the module registry (5s timeout).
 func registryClient(): *http.Client {
-	return &http.Client{Timeout: 5 * time.Second}
+	return &http.Client{Timeout: 5 * time.Second, CheckRedirect: guardedRedirects}
 }
 
 /**
@@ -114,29 +129,66 @@ func FetchRegistry(module: string, version: string): (info: domain.RegistryInfo,
 }
 
 /**
- * fetchModuleSums reads the checksums for a module version from the public Go
- * checksum database. The module proxy's metadata does not include checksums,
- * but the compiler needs them to produce a reproducible go.sum.
+ * SumDBMode resolves GKSUMDB the way the toolchain driver does for builds:
+ * unset or sum.golang.org uses the public checksum database, off disables
+ * it (checksums are then recorded from the download itself), and anything
+ * else is an error. A custom checksum database must never be silently
+ * ignored while sums are quietly taken from sum.golang.org instead.
+ *
+ * Known limit: the lookup response carries the record lines plus a signed
+ * tree head, but no Merkle inclusion proof for the record, so gpm cannot
+ * verify the signature binds these lines without a full transparency-log
+ * tile client. Until that exists, sums are authenticated by TLS to
+ * sum.golang.org and then pinned in the lockfile and go.sum, where the
+ * driver re-verifies downloads against them.
  */
-func FetchModuleSums(module: string, version: string): (sum: string, modSum: string) {
+func SumDBMode(): (mode: string, err: error) {
+	var value: string = strings.TrimSpace(os.Getenv("GKSUMDB"))
+	switch (value) {
+	case "", "sum.golang.org", "sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8": {
+		return "sum.golang.org", null
+	}
+	case "off": {
+		return "off", null
+	}
+	default: {
+		return "", error(`unsupported GKSUMDB ${quote(value)}: use "sum.golang.org" or "off"; custom checksum databases are not supported and will not be silently ignored`)
+	}
+	}
+}
+
+/**
+ * FetchModuleSums reads the checksums for a module version from the public
+ * Go checksum database, honoring GKSUMDB (see SumDBMode). The module
+ * proxy's metadata does not include checksums, but the compiler needs
+ * them to produce a reproducible go.sum.
+ */
+func FetchModuleSums(module: string, version: string): (sum: string, modSum: string, err: error) {
 	if (version == "" || version == "latest" || version == "v0.0.0") {
-		return "", ""
+		return "", "", null
+	}
+	var mode: string
+	mode, err = SumDBMode()
+	if (err != null) {
+		return "", "", err
+	}
+	if (mode == "off") {
+		return "", "", null
 	}
 	var endpoint: string = goSumDB + "/lookup/" + EscapeModule(module) + "@" + url.PathEscape(version)
 	var response: *http.Response
-	var err: error
 	response, err = registryClient().Get(endpoint)
 	if (err != null) {
-		return "", ""
+		return "", "", error(`checksum database unavailable for ${module}@${version}`, err)
 	}
 	defer response.Body.Close()
 	if (response.StatusCode != http.StatusOK) {
-		return "", ""
+		return "", "", error(`checksum database returned ${response.Status} for ${module}@${version}`)
 	}
 	var body: []byte
 	body, err = io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if (err != null) {
-		return "", ""
+		return "", "", err
 	}
 	var line: string
 	for (_, line = range strings.Split(string(body), "\n")) {
@@ -153,7 +205,7 @@ func FetchModuleSums(module: string, version: string): (sum: string, modSum: str
 		}
 		}
 	}
-	return sum, modSum
+	return sum, modSum, null
 }
 
 /**
@@ -255,7 +307,7 @@ interface PackageMeta {
 
 // vulnerabilityClient - vulnerability client.
 func vulnerabilityClient(): *http.Client {
-	return &http.Client{Timeout: 4 * time.Second}
+	return &http.Client{Timeout: 4 * time.Second, CheckRedirect: guardedRedirects}
 }
 
 /**
@@ -886,7 +938,7 @@ func FetchIndexSearch(query: string, limit: int): (results: []domain.SearchResul
 
 // searchClient - search client.
 func searchClient(): *http.Client {
-	return &http.Client{Timeout: 15 * time.Second}
+	return &http.Client{Timeout: 15 * time.Second, CheckRedirect: guardedRedirects}
 }
 
 // PackageDescription - package description.
@@ -1269,6 +1321,8 @@ export ResolveModuleName
 export ResultName
 
 export SearchAuthorRepo
+
+export SumDBMode
 
 export Truncate
 

@@ -7,6 +7,7 @@ package domain
 
 import json from "encoding/json"
 import errors from "errors"
+import url from "net/url"
 import os from "os"
 import filepath from "path/filepath"
 import sort from "sort"
@@ -570,8 +571,14 @@ func ParseSpec(spec: string): (name: string, version: string, source: string) {
 		version = rest[at+1:]
 		rest = rest[:at]
 	} else {
+		/**
+		 * Only a trailing @version (no slash after it) is a version. An
+		 * "@" earlier in a URL is userinfo or a path separator and must
+		 * stay in the source so credential validation can reject it
+		 * instead of silently mangling the URL.
+		 */
 		at = strings.LastIndex(explicitSource, "@")
-		if (at > 0) {
+		if (at > 0 && !strings.Contains(explicitSource[at+1:], "/")) {
 			version = explicitSource[at+1:]
 			explicitSource = explicitSource[:at]
 		}
@@ -770,6 +777,91 @@ func WriteJSON(path: string, value: any): error {
 	return null
 }
 
+/**
+ * RedactSource strips credentials from a package source for display and
+ * error messages: URL userinfo and token-like query parameters never reach
+ * the terminal, logs or a report. The scp-like git form (git@host:path)
+ * carries no secret and is returned unchanged.
+ */
+func RedactSource(source: string): string {
+	var prefix = ""
+	var rest = source
+	if (strings.HasPrefix(rest, "git+")) {
+		prefix = "git+"
+		rest = strings.TrimPrefix(rest, "git+")
+	}
+	if (!strings.Contains(rest, "://")) {
+		return source
+	}
+	var parsed, err = url.Parse(rest)
+	if (err != null) {
+		return prefix + "[redacted source]"
+	}
+	if (parsed.User != null) {
+		var passwordValue: string
+		var hasPassword: boolean
+		passwordValue, hasPassword = parsed.User.Password()
+		_ = passwordValue
+		if (!(parsed.Scheme == "ssh" && !hasPassword)) {
+			parsed.User = url.User("redacted")
+		}
+	}
+	var query = parsed.Query()
+	var key: string
+	for (key = range query) {
+		if (sensitiveQueryKey(key)) {
+			query.Set(key, "redacted")
+		}
+	}
+	parsed.RawQuery = query.Encode()
+	return prefix + parsed.String()
+}
+
+// sensitiveQueryKey reports whether a URL query key commonly carries a secret.
+func sensitiveQueryKey(key: string): boolean {
+	switch (strings.ToLower(key)) {
+	case "token", "access_token", "api_key", "apikey", "key", "password", "passwd", "secret", "signature", "sig", "auth", "credential", "x-amz-signature", "x-amz-credential", "x-amz-security-token": {
+		return true
+	}
+	}
+	return false
+}
+
+/**
+ * ValidateSource rejects package sources that embed credentials. A source is
+ * persisted verbatim in gecko.json and gecko-lock.json and passed to git as
+ * an argument, so a token in the URL would be committed to the repository
+ * and visible in the process list. Authentication belongs in the git
+ * credential helper or an SSH key, never in the source itself.
+ */
+func ValidateSource(source: string): error {
+	var rest = strings.TrimPrefix(source, "git+")
+	if (!strings.Contains(rest, "://")) {
+		return null
+	}
+	var parsed, err = url.Parse(rest)
+	if (err != null) {
+		return error(`invalid package source ${quote(RedactSource(source))}`)
+	}
+	if (parsed.User != null) {
+		var passwordValue: string
+		var hasPassword: boolean
+		passwordValue, hasPassword = parsed.User.Password()
+		_ = passwordValue
+		// ssh://git@host is the standard SSH user, not a credential.
+		if (!(parsed.Scheme == "ssh" && !hasPassword)) {
+			return error(`refusing package source with embedded credentials: ${quote(RedactSource(source))}; remove the userinfo and use a git credential helper or SSH instead`)
+		}
+	}
+	var key: string
+	for (key = range parsed.Query()) {
+		if (sensitiveQueryKey(key)) {
+			return error(`refusing package source with a credential in the query string: ${quote(RedactSource(source))}; signed or token URLs must not be recorded in the manifest or lockfile`)
+		}
+	}
+	return null
+}
+
 export AllLockedNames
 
 export Config
@@ -814,6 +906,8 @@ export NormalizeVersion
 
 export ParseSpec
 
+export RedactSource
+
 export RegistryInfo
 
 export ResolveKnownName
@@ -837,6 +931,8 @@ export SortedMergedNames
 export SourceConfig
 
 export SourceFromSpec
+
+export ValidateSource
 
 export Vulnerability
 

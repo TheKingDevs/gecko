@@ -6,7 +6,6 @@
 package usecase
 
 import errors from "errors"
-import net from "net"
 import url from "net/url"
 import os from "os"
 import exec from "os/exec"
@@ -27,6 +26,83 @@ interface InstallSpec {
 	name: string
 	requested: string
 	source: string
+}
+
+/**
+ * InstallContext records where a package source came from. A source the
+ * operator typed on the command line is their explicit choice (a sibling
+ * directory, a private git host); a source read from a cloned project's
+ * manifest or lockfile is untrusted input and is confined to the project
+ * directory and to public hosts.
+ */
+interface InstallContext {
+	baseDir: string
+	localRoot: string
+	allowPrivate: boolean
+}
+
+// explicitContext is for specs typed by the operator.
+func explicitContext(): InstallContext {
+	var cwd, err = os.Getwd()
+	if (err != null) {
+		cwd = "."
+	}
+	return InstallContext{baseDir: cwd, localRoot: "", allowPrivate: true}
+}
+
+// projectContext is for sources read from gecko.json/gecko-lock.json.
+func projectContext(configPath: string): InstallContext {
+	var dir: string = filepath.Dir(configPath)
+	return InstallContext{baseDir: dir, localRoot: dir, allowPrivate: false}
+}
+
+/**
+ * acquireProjectLock serializes mutating gpm commands on one project so
+ * concurrent processes cannot corrupt the manifest, lockfile or cache.
+ */
+func acquireProjectLock(configPath: string): (handle: *store.LockHandle, err: error) {
+	return store.AcquireLock(filepath.Join(filepath.Dir(configPath), ".gecko", "gpm.lock"))
+}
+
+/**
+ * lockProject acquires the project lock and re-reads the manifest under it,
+ * so a concurrent gpm that finished first is never overwritten from a
+ * stale in-memory copy.
+ */
+func lockProject(configPath: string): (cfg: *domain.Config, release: *store.LockHandle, err: error) {
+	release, err = acquireProjectLock(configPath)
+	if (err != null) {
+		return null, null, err
+	}
+	var foundPath: string
+	foundPath, cfg, err = domain.FindConfig(filepath.Dir(configPath))
+	if (err != null) {
+		release.Release()
+		return null, null, err
+	}
+	_ = foundPath
+	return cfg, release, null
+}
+
+/**
+ * auditContext confines audit fixes like other manifest-driven installs;
+ * the global store is the operator's own, so it keeps explicit rules.
+ */
+func auditContext(configPath: string, global: boolean): InstallContext {
+	if (global) {
+		return explicitContext()
+	}
+	return projectContext(configPath)
+}
+
+// acquireGlobalLock serializes mutating gpm commands on the global store.
+func acquireGlobalLock(): (handle: *store.LockHandle, err: error) {
+	var home: string
+	home, err = store.GlobalHome()
+	if (err != null) {
+		return null, err
+	}
+	return store.AcquireLock(filepath.Join(home, "gpm.lock"))
 }
 
 // Prints `gpm v<version> (<os>/<arch>)`; works without gecko.json.
@@ -186,7 +262,7 @@ func ExtractGlobal(args: []string): (global: boolean, rest: []string) {
  * addDependencies resolves specs, installs their sources and records them in
  * the manifest and lockfile. It is shared by gpm add and gpm install.
  */
-func addDependencies(cfg: *domain.Config, lock: *domain.Lock, cache: string, dev: boolean, specs: []string, report: *report.InstallReport): (added: []string, err: error) {
+func addDependencies(cfg: *domain.Config, lock: *domain.Lock, cache: string, dev: boolean, specs: []string, report: *report.InstallReport, ctx: InstallContext): (added: []string, err: error) {
 	var configDeps = domain.ConfigDependencies(cfg, dev)
 	var lockDeps = domain.LockDependencies(lock, dev)
 	added = make([]string, 0, len(specs))
@@ -220,7 +296,7 @@ func addDependencies(cfg: *domain.Config, lock: *domain.Lock, cache: string, dev
 		}
 		report.Resolve(cache, name, dep)
 		var errInstall: error
-		if (errInstall = installDependency(cache, name, &dep); errInstall != null) {
+		if (errInstall = installDependency(cache, name, &dep, ctx); errInstall != null) {
 			return null, error(`install ${name}`, errInstall)
 		}
 		moveDependency(cfg, lock, name, dev)
@@ -291,6 +367,12 @@ func runAdd(args: []string): error {
 	if (errFindConfig != null) {
 		return errFindConfig
 	}
+	var releaseLock: *store.LockHandle
+	cfg, releaseLock, errFindConfig = lockProject(configPath)
+	if (errFindConfig != null) {
+		return errFindConfig
+	}
+	defer releaseLock.Release()
 	var lock, errLoadLock = domain.LoadLock(configPath, cfg)
 	if (errLoadLock != null) {
 		return errLoadLock
@@ -313,7 +395,7 @@ func runAdd(args: []string): error {
 	var report = report.NewInstallReport(len(specs), false)
 	defer report.Stop()
 	var errAdd: error
-	if (_, errAdd = addDependencies(cfg, &lock, store.CacheRoot(configPath), dev, specs, report); errAdd != null) {
+	if (_, errAdd = addDependencies(cfg, &lock, store.CacheRoot(configPath), dev, specs, report, explicitContext()); errAdd != null) {
 		return errAdd
 	}
 	report.Finish()
@@ -345,6 +427,12 @@ func runRemove(args: []string): error {
 	if (errFindConfig != null) {
 		return errFindConfig
 	}
+	var releaseLock: *store.LockHandle
+	cfg, releaseLock, errFindConfig = lockProject(configPath)
+	if (errFindConfig != null) {
+		return errFindConfig
+	}
+	defer releaseLock.Release()
 	var lockPath = domain.LockPathFor(configPath)
 	var _, lockErr = os.Stat(lockPath)
 	if (lockErr != null && !errors.Is(lockErr, os.ErrNotExist)) {
@@ -409,6 +497,12 @@ func runInstall(args: []string): error {
 	if (errFindConfig != null) {
 		return errFindConfig
 	}
+	var releaseLock: *store.LockHandle
+	cfg, releaseLock, errFindConfig = lockProject(configPath)
+	if (errFindConfig != null) {
+		return errFindConfig
+	}
+	defer releaseLock.Release()
 	var lock, errLoadLock = domain.LoadLock(configPath, cfg)
 	if (errLoadLock != null) {
 		return errLoadLock
@@ -469,7 +563,7 @@ func runInstall(args: []string): error {
 		}
 		report.Resolve(cache, nameMissing, depMissing)
 		var errInstallMissing: error
-		if (errInstallMissing = installDependency(cache, nameMissing, &depMissing); errInstallMissing != null) {
+		if (errInstallMissing = installDependency(cache, nameMissing, &depMissing, projectContext(configPath)); errInstallMissing != null) {
 			return error(`install ${nameMissing}`, errInstallMissing)
 		}
 		domain.SetLockedDependency(&lock, nameMissing, depMissing, desired.Dev)
@@ -507,7 +601,7 @@ func runInstall(args: []string): error {
 			updates = append(updates, item.raw)
 		}
 		if (len(updates) > 0) {
-			var added, errAdd = addDependencies(cfg, &lock, cache, dev, updates, report)
+			var added, errAdd = addDependencies(cfg, &lock, cache, dev, updates, report, explicitContext())
 			if (errAdd != null) {
 				return errAdd
 			}
@@ -530,7 +624,7 @@ func runInstall(args: []string): error {
 		}
 		report.Resolve(cache, nameInstall, depLocked)
 		var errInstallLocked: error
-		if (errInstallLocked = installDependency(cache, nameInstall, &depLocked); errInstallLocked != null) {
+		if (errInstallLocked = installDependency(cache, nameInstall, &depLocked, projectContext(configPath)); errInstallLocked != null) {
 			return error(`install ${nameInstall}`, errInstallLocked)
 		}
 		domain.SetLockedDependency(&lock, nameInstall, depLocked, depDev)
@@ -574,6 +668,12 @@ func runUpdate(args: []string): error {
 	if (err != null) {
 		return err
 	}
+	var releaseLock: *store.LockHandle
+	cfg, releaseLock, err = lockProject(configPath)
+	if (err != null) {
+		return err
+	}
+	defer releaseLock.Release()
 	var lock, errLoadLock = domain.LoadLock(configPath, cfg)
 	if (errLoadLock != null) {
 		return errLoadLock
@@ -597,7 +697,7 @@ func runUpdate(args: []string): error {
 			return error(`resolve ${name}`, errResolve)
 		}
 		var errInstall: error
-		if (errInstall = installDependency(cache, name, &dep); errInstall != null) {
+		if (errInstall = installDependency(cache, name, &dep, projectContext(configPath)); errInstall != null) {
 			return error(`install ${name}`, errInstall)
 		}
 		domain.SetLockedDependency(&lock, name, dep, dev)
@@ -646,7 +746,7 @@ func runList(args: []string): error {
 			if (source == "") {
 				source = "registry"
 			}
-			println(name + "@" + dep.Version + "\t" + source + "\t" + dep.Path + kind)
+			println(name + "@" + dep.Version + "\t" + domain.RedactSource(source) + "\t" + dep.Path + kind)
 			continue
 		}
 		var spec = specs[name].Spec
@@ -798,7 +898,7 @@ func runShow(args: []string): error {
 		}
 		println(`name: ${name}`)
 		if (declared) {
-			println(`spec: ${spec}`)
+			println(`spec: ${domain.RedactSource(spec)}`)
 			if (specDev) {
 				println("dev: true")
 			}
@@ -869,7 +969,7 @@ func runInfo(args: []string): error {
 		return error(`info ${name}`, errFetchRegistry)
 	}
 	if (info.Sum == "" || info.GoModSum == "") {
-		var sum, modSum = registry.FetchModuleSums(name, info.Version)
+		var sum, modSum, _ = registry.FetchModuleSums(name, info.Version)
 		if (info.Sum == "") {
 			info.Sum = sum
 		}
@@ -896,7 +996,7 @@ func runInfo(args: []string): error {
 		println(`goModSum: ${info.GoModSum}`)
 	}
 	if (info.Source != "") {
-		println(`source: ${info.Source}`)
+		println(`source: ${domain.RedactSource(info.Source)}`)
 	}
 	return null
 }
@@ -924,7 +1024,7 @@ func printDependency(name: string, dep: domain.Dependency, dev: boolean) {
 		println(`path: ${dep.Path}`)
 	}
 	if (dep.Source != "") {
-		println(`source: ${dep.Source}`)
+		println(`source: ${domain.RedactSource(dep.Source)}`)
 	}
 	if (dep.Sum != "") {
 		println(`sum: ${dep.Sum}`)
@@ -1147,6 +1247,12 @@ func runAudit(args: []string): error {
 	if (err != null) {
 		return err
 	}
+	var releaseLock: *store.LockHandle
+	cfg, releaseLock, err = lockProject(configPath)
+	if (err != null) {
+		return err
+	}
+	defer releaseLock.Release()
 	var lock, errLoadLock = domain.LoadLock(configPath, cfg)
 	if (errLoadLock != null) {
 		return errLoadLock
@@ -1302,7 +1408,7 @@ func auditAndFixVulnerabilities(configPath: string, cfg: *domain.Config, lock: *
 			unresolved = append(unresolved, name+" ("+resolveErr.Error()+")")
 			continue
 		}
-		var installErr = installDependency(cache, name, &newDep)
+		var installErr = installDependency(cache, name, &newDep, auditContext(configPath, global))
 		if (installErr != null) {
 			progress.Fail(name, installErr.Error())
 			unresolved = append(unresolved, name+" ("+installErr.Error()+")")
@@ -1350,6 +1456,12 @@ func runClean(args: []string): error {
 	if (err != null) {
 		return err
 	}
+	var releaseLock: *store.LockHandle
+	_, releaseLock, err = lockProject(configPath)
+	if (err != null) {
+		return err
+	}
+	defer releaseLock.Release()
 	var cache = store.CacheRoot(configPath)
 	var errRemoveCache: error
 	if (errRemoveCache = os.RemoveAll(cache); errRemoveCache != null) {
@@ -1394,6 +1506,13 @@ func resolveGlobalSpec(lock: *domain.Lock, spec: string): (name: string, dep: do
 
 // addGlobalDependencies - add global dependencies.
 func addGlobalDependencies(specs: []string): error {
+	var releaseLock: *store.LockHandle
+	var lockErr: error
+	releaseLock, lockErr = acquireGlobalLock()
+	if (lockErr != null) {
+		return lockErr
+	}
+	defer releaseLock.Release()
 	var lock, err = store.LoadGlobalLock()
 	if (err != null) {
 		return err
@@ -1412,7 +1531,7 @@ func addGlobalDependencies(specs: []string): error {
 		}
 		report.Resolve(cache, name, dep)
 		var errInstall: error
-		if (errInstall = installDependency(cache, name, &dep); errInstall != null) {
+		if (errInstall = installDependency(cache, name, &dep, explicitContext()); errInstall != null) {
 			return error(`install ${name}`, errInstall)
 		}
 		delete(lock.DevDependencies, name)
@@ -1425,6 +1544,13 @@ func addGlobalDependencies(specs: []string): error {
 
 // installGlobalDependencies - install global dependencies.
 func installGlobalDependencies(specs: []string): error {
+	var releaseLock: *store.LockHandle
+	var lockErr: error
+	releaseLock, lockErr = acquireGlobalLock()
+	if (lockErr != null) {
+		return lockErr
+	}
+	defer releaseLock.Release()
 	var lock, err = store.LoadGlobalLock()
 	if (err != null) {
 		return err
@@ -1462,7 +1588,7 @@ func installGlobalDependencies(specs: []string): error {
 	var installLocked = func(name: string, dep: domain.Dependency): error {
 		report.Resolve(cache, name, dep)
 		var err: error
-		if (err = installDependency(cache, name, &dep); err != null) {
+		if (err = installDependency(cache, name, &dep, explicitContext()); err != null) {
 			return error(`install ${name}`, err)
 		}
 		delete(lock.DevDependencies, name)
@@ -1543,6 +1669,13 @@ func removeGlobalPath(cache: string, path: string): error {
 
 // removeGlobalDependencies - remove global dependencies.
 func removeGlobalDependencies(names: []string): error {
+	var releaseLock: *store.LockHandle
+	var lockErr: error
+	releaseLock, lockErr = acquireGlobalLock()
+	if (lockErr != null) {
+		return lockErr
+	}
+	defer releaseLock.Release()
 	var lock, err = store.LoadGlobalLock()
 	if (err != null) {
 		return err
@@ -1601,7 +1734,7 @@ func listGlobalDependencies(): error {
 		if (source == "") {
 			source = "registry"
 		}
-		println(name + "@" + dep.Version + "\t" + source + "\t" + dep.Path)
+		println(name + "@" + dep.Version + "\t" + domain.RedactSource(source) + "\t" + dep.Path)
 	}
 	return null
 }
@@ -1689,6 +1822,13 @@ func verifyGlobalDependencies(names: []string): error {
 
 // auditGlobalDependencies - audit global dependencies.
 func auditGlobalDependencies(names: []string): error {
+	var releaseLock: *store.LockHandle
+	var lockErr: error
+	releaseLock, lockErr = acquireGlobalLock()
+	if (lockErr != null) {
+		return lockErr
+	}
+	defer releaseLock.Release()
 	var lock, err = store.LoadGlobalLock()
 	if (err != null) {
 		return err
@@ -1729,6 +1869,13 @@ func auditGlobalDependencies(names: []string): error {
 
 // cleanGlobalCache - clean global cache.
 func cleanGlobalCache(): error {
+	var releaseLock: *store.LockHandle
+	var lockErr: error
+	releaseLock, lockErr = acquireGlobalLock()
+	if (lockErr != null) {
+		return lockErr
+	}
+	defer releaseLock.Release()
 	var cache, err = store.GlobalCacheRoot()
 	if (err != null) {
 		return err
@@ -1741,8 +1888,21 @@ func cleanGlobalCache(): error {
 	return null
 }
 
-// resolvePackage - resolve package.
+/**
+ * resolvePackage resolves a registry module (recording checksum-database
+ * sums unless GKSUMDB=off) or passes an explicit source through after
+ * rejecting embedded credentials and plain-http archive sources, which
+ * must never be recorded in the manifest or lockfile.
+ */
 func resolvePackage(name: string, version: string, source: string): (dep: domain.Dependency, err: error) {
+	if (source != "") {
+		if (err = domain.ValidateSource(source); err != null) {
+			return domain.Dependency{}, err
+		}
+		if (strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "git+http://")) {
+			return domain.Dependency{}, error(`refusing plain-http package source ${quote(domain.RedactSource(source))}: use https so the download cannot be altered in transit`)
+		}
+	}
 	dep = domain.Dependency{Version: version, Source: source}
 	if (source != "" && domain.SourceFromSpec(source) != "") {
 		if (version == "" || version == "latest") {
@@ -1750,8 +1910,19 @@ func resolvePackage(name: string, version: string, source: string): (dep: domain
 		}
 		return dep, null
 	}
+	if (source != "") {
+		// A local path source (./lib, ../lib, /abs/lib) needs no registry.
+		if (version == "" || version == "latest") {
+			dep.Version = "v0.0.0"
+		}
+		return dep, null
+	}
 	if (version == "") {
 		version = "latest"
+	}
+	// Fail on an unsupported GKSUMDB before any network request.
+	if (_, err = registry.SumDBMode(); err != null) {
+		return domain.Dependency{}, err
 	}
 	var info: domain.RegistryInfo
 	info, err = registry.FetchRegistry(name, version)
@@ -1763,7 +1934,12 @@ func resolvePackage(name: string, version: string, source: string): (dep: domain
 	}
 	applyRegistryInfo(&dep, info)
 	if (dep.Sum == "" || dep.GoModSum == "") {
-		var sum, modSum = registry.FetchModuleSums(name, dep.Version)
+		var sum: string
+		var modSum: string
+		sum, modSum, err = registry.FetchModuleSums(name, dep.Version)
+		if (err != null) {
+			return domain.Dependency{}, err
+		}
 		if (dep.Sum == "") {
 			dep.Sum = sum
 		}
@@ -1772,11 +1948,20 @@ func resolvePackage(name: string, version: string, source: string): (dep: domain
 		}
 	}
 	if (dep.Sum == "" || dep.GoModSum == "") {
-		/**
-		 * A lockfile without checksums can never be verified; fail the
-		 * resolution instead of recording an unverifiable package.
-		 */
-		return domain.Dependency{}, error(`could not obtain checksums for ${name}@${dep.Version} from the checksum database`)
+		var mode: string
+		mode, err = registry.SumDBMode()
+		if (err != null) {
+			return domain.Dependency{}, err
+		}
+		if (mode != "off") {
+			/**
+			 * A lockfile without checksums can never be verified; fail
+			 * the resolution instead of recording an unverifiable
+			 * package. With GKSUMDB=off the operator explicitly opted
+			 * out and the sums are recorded from the download itself.
+			 */
+			return domain.Dependency{}, error(`could not obtain checksums for ${name}@${dep.Version} from the checksum database`)
+		}
 	}
 	return dep, null
 }
@@ -1800,10 +1985,20 @@ func applyRegistryInfo(dep: *domain.Dependency, info: domain.RegistryInfo) {
  * installDependency installs every kind of dependency. Registry packages keep
  * their registry checksums in the lockfile and get a local source copy in the
  * cache, so the cache is visible and gecko build keeps using the same sums.
+ * ctx records whether the source was typed by the operator or read from a
+ * cloned project's manifest/lockfile (see InstallContext).
  */
-func installDependency(cache: string, name: string, dep: *domain.Dependency): error {
-	if (dep.Source != "" || dep.Path != "") {
-		return installPackage(cache, name, dep)
+func installDependency(cache: string, name: string, dep: *domain.Dependency, ctx: InstallContext): error {
+	if (dep.Source != "") {
+		return installPackage(cache, name, dep, ctx)
+	}
+	if (dep.Path != "") {
+		/**
+		 * A lockfile path without a source is not an install instruction:
+		 * the cache copy is re-fetched from the registry and checked
+		 * against the recorded checksum instead of trusting the path.
+		 */
+		return installRegistryPackage(cache, name, dep)
 	}
 	return installRegistryPackage(cache, name, dep)
 }
@@ -1818,20 +2013,32 @@ func installRegistryPackage(cache: string, name: string, dep: *domain.Dependency
 	if (version == "" || version == "latest" || version == "local" || version == "v0.0.0") {
 		return null
 	}
+	var sumDBOff: boolean = false
 	if (dep.Sum == "") {
-		return error(`package ${quote(name)} has no checksum recorded; refusing to install unverified`)
+		var mode: string
+		var modeErr: error
+		mode, modeErr = registry.SumDBMode()
+		if (modeErr != null) {
+			return modeErr
+		}
+		if (mode != "off") {
+			return error(`package ${quote(name)} has no checksum recorded; refusing to install unverified`)
+		}
+		sumDBOff = true
 	}
 	var destination = store.CachePath(cache, name, version)
 	var info: os.FileInfo
 	var err: error
-	if (info, err = os.Stat(destination); err == null && info.IsDir()) {
-		/**
-		 * Cache hit only counts when the content still matches the
-		 * lockfile checksum; a tampered cache is re-downloaded.
-		 */
-		var cachedSum, hashErr = store.ModuleHashDir(destination, name, version)
-		if (hashErr == null && cachedSum == dep.Sum) {
-			return null
+	if (!sumDBOff) {
+		if (info, err = os.Stat(destination); err == null && info.IsDir()) {
+			/**
+			 * Cache hit only counts when the content still matches the
+			 * lockfile checksum; a tampered cache is re-downloaded.
+			 */
+			var cachedSum, hashErr = store.ModuleHashDir(destination, name, version)
+			if (hashErr == null && cachedSum == dep.Sum) {
+				return null
+			}
 		}
 	}
 	var errMkdir: error
@@ -1852,7 +2059,19 @@ func installRegistryPackage(cache: string, name: string, dep: *domain.Dependency
 	if (hashErr != null) {
 		return hashErr
 	}
-	if (downloadedSum != dep.Sum) {
+	if (sumDBOff) {
+		/**
+		 * GKSUMDB=off: record the sums of what was actually downloaded
+		 * so later installs and builds verify against them.
+		 */
+		dep.Sum = downloadedSum
+		var goModSum: string
+		var goModErr: error
+		goModSum, goModErr = store.GoModSumFor(stage, name, version)
+		if (goModErr == null) {
+			dep.GoModSum = goModSum
+		}
+	} else if (downloadedSum != dep.Sum) {
 		return error(`checksum mismatch for ${name}@${version}: got ${downloadedSum}, want ${dep.Sum}`)
 	}
 	var errChmod: error
@@ -1867,34 +2086,94 @@ func installRegistryPackage(cache: string, name: string, dep: *domain.Dependency
 }
 
 /**
- * isPrivateHostURL reports whether a package source URL points at a
- * loopback, private or link-local literal host (SSRF guard for sources
- * coming from a cloned project's manifest/lockfile).
+ * localSourcePath resolves a local directory source against ctx.baseDir
+ * (the project directory for manifest sources, the caller's directory for
+ * typed specs) and, for untrusted manifest/lockfile sources, confines it
+ * to the project tree after resolving symlinks. A cloned repository must
+ * not make `gpm install` copy ~/.ssh or a sibling tree into the cache.
  */
-func isPrivateHostURL(raw: string): boolean {
-	var parsed, err = url.Parse(raw)
+func localSourcePath(source: string, ctx: InstallContext): (path: string, isLocal: boolean, err: error) {
+	var candidate: string = source
+	if (!filepath.IsAbs(candidate)) {
+		candidate = filepath.Join(ctx.baseDir, candidate)
+	}
+	candidate = filepath.Clean(candidate)
+	var info: os.FileInfo
+	info, err = os.Stat(candidate)
+	var pathLike: boolean = filepath.IsAbs(source) || strings.HasPrefix(source, "./") || strings.HasPrefix(source, "../") || source == "." || source == ".."
+	if (err != null || !info.IsDir()) {
+		if (pathLike) {
+			return "", true, error(`local package source ${quote(source)} is not a directory`)
+		}
+		return "", false, null
+	}
+	var resolved: string
+	resolved, err = filepath.EvalSymlinks(candidate)
 	if (err != null) {
-		return true
+		return "", true, error(`local package source ${quote(source)}`, err)
 	}
-	var host: string = parsed.Hostname()
-	if (host == "localhost" || strings.HasSuffix(host, ".local")) {
-		return true
+	if (ctx.localRoot != "") {
+		var root: string
+		root, err = filepath.EvalSymlinks(ctx.localRoot)
+		if (err != null) {
+			root = filepath.Clean(ctx.localRoot)
+		}
+		var rel: string
+		rel, err = filepath.Rel(root, resolved)
+		if (err != null || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
+			return "", true, error(`refusing local package source ${quote(source)}: it resolves outside the project; a cloned manifest may only use packages inside the project (add it explicitly with 'gpm add' if this is your own tree)`)
+		}
+		if (rel == ".") {
+			return "", true, error(`refusing local package source ${quote(source)}: it is the project itself`)
+		}
 	}
-	var ip: net.IP = net.ParseIP(host)
-	if (ip == null) {
-		return false
-	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	return resolved, true, null
 }
 
-// installPackage - install package.
-func installPackage(cache: string, name: string, dep: *domain.Dependency): error {
+/**
+ * gitHost extracts the host from a git URL (https, ssh or scp-like) so it
+ * can be checked before git is invoked.
+ */
+func gitHost(gitURL: string): string {
+	if (strings.Contains(gitURL, "://")) {
+		var parsed, err = url.Parse(gitURL)
+		if (err != null) {
+			return ""
+		}
+		return parsed.Hostname()
+	}
+	var rest: string = gitURL
+	var at: int = strings.LastIndex(rest, "@")
+	if (at >= 0) {
+		rest = rest[at+1:]
+	}
+	var colon: int = strings.Index(rest, ":")
+	if (colon >= 0) {
+		rest = rest[:colon]
+	}
+	return rest
+}
+
+/**
+ * installPackage installs a source package (local directory, git clone or
+ * https archive) into the cache, staged and checksum-pinned for remote
+ * sources. Untrusted sources (ctx from a cloned manifest/lockfile) are
+ * confined to the project and to public hosts; credential-bearing and
+ * plain-http sources are refused for everyone.
+ */
+func installPackage(cache: string, name: string, dep: *domain.Dependency, ctx: InstallContext): error {
 	var source = dep.Source
 	if (source == "") {
 		return null
 	}
-	var destination = store.CachePath(cache, name, dep.Version)
 	var err: error
+	if (err = domain.ValidateSource(source); err != null) {
+		return err
+	}
+	if (strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "git+http://")) {
+		return error(`refusing plain-http package source ${quote(domain.RedactSource(source))}: use https so the download cannot be altered in transit`)
+	}
+	var destination = store.CachePath(cache, name, dep.Version)
 	if (err = os.MkdirAll(filepath.Dir(destination), 0o755); err != null) {
 		return err
 	}
@@ -1907,14 +2186,22 @@ func installPackage(cache: string, name: string, dep: *domain.Dependency): error
 		return errMkdirTemp
 	}
 	defer os.RemoveAll(stage)
-	var info: os.FileInfo
-	var errStatSource: error
-	if (info, errStatSource = os.Stat(source); errStatSource == null && info.IsDir()) {
-		var errCopy: error
-		if (errCopy = store.CopyDir(source, stage); errCopy != null) {
-			return errCopy
+	var isLocalDir: boolean = false
+	if (!strings.HasPrefix(source, "git+") && !strings.Contains(source, "://")) {
+		var localPath: string
+		var isLocal: boolean
+		localPath, isLocal, err = localSourcePath(source, ctx)
+		if (err != null) {
+			return err
 		}
-	} else if (strings.HasPrefix(source, "git+")) {
+		if (isLocal) {
+			isLocalDir = true
+			if (err = store.CopyDir(localPath, stage); err != null) {
+				return err
+			}
+		}
+	}
+	if (!isLocalDir && strings.HasPrefix(source, "git+")) {
 		var gitURL = strings.TrimPrefix(source, "git+")
 		/**
 		 * A URL starting with "-" would be parsed as a git option
@@ -1923,39 +2210,55 @@ func installPackage(cache: string, name: string, dep: *domain.Dependency): error
 		 */
 		var gitOK: boolean = strings.HasPrefix(gitURL, "https://") || strings.HasPrefix(gitURL, "ssh://") || strings.HasPrefix(gitURL, "git@")
 		if (!gitOK || strings.HasPrefix(gitURL, "-")) {
-			return error(`unsupported git source ${quote(source)}: use git+https://, git+ssh:// or git+git@`)
+			return error(`unsupported git source ${quote(domain.RedactSource(source))}: use git+https://, git+ssh:// or git+git@`)
 		}
-		if (dep.Version != "" && strings.HasPrefix(dep.Version, "-")) {
+		if (!ctx.allowPrivate) {
+			var host: string = gitHost(gitURL)
+			if (host == "") {
+				return error(`unsupported git source ${quote(domain.RedactSource(source))}: cannot determine host`)
+			}
+			if (_, err = store.ResolvePublicHost(host); err != null) {
+				return err
+			}
+		}
+		if (dep.Version != "" && (strings.HasPrefix(dep.Version, "-") || strings.ContainsAny(dep.Version, " \t\r\n"))) {
 			return error(`invalid version ${quote(dep.Version)}`)
 		}
-		var args: []string = ["clone", "--depth", "1"]
+		var args: []string = ["-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "clone", "--depth", "1"]
 		if (dep.Version != "" && dep.Version != "latest" && dep.Version != "local" && dep.Version != "v0.0.0") {
 			args = append(args, "--branch", dep.Version)
 		}
 		args = append(args, "--", gitURL, stage)
 		var cmd = exec.Command("git", args...)
+		/**
+		 * Never prompt for credentials (a cloned manifest must not turn
+		 * install into a credential prompt) and never put a secret in
+		 * argv: credential-bearing sources were rejected above, so
+		 * authentication comes from the credential helper or SSH key.
+		 */
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		var errGitClone: error
 		if (errGitClone = cmd.Run(); errGitClone != null) {
-			return errGitClone
+			return error(`git clone ${domain.RedactSource(source)} failed`, errGitClone)
 		}
-	} else if (strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://")) {
-		if (isPrivateHostURL(source)) {
-			return error(`refusing package source on a private or loopback host: ${quote(source)}`)
-		}
+	} else if (!isLocalDir && strings.HasPrefix(source, "https://")) {
 		var errDownloadArchive: error
-		if (errDownloadArchive = store.DownloadArchive(source, stage); errDownloadArchive != null) {
+		if (errDownloadArchive = store.DownloadArchive(source, stage, ctx.allowPrivate); errDownloadArchive != null) {
 			return errDownloadArchive
 		}
-	} else {
-		return error(`unsupported package source ${quote(source)}`)
+	} else if (!isLocalDir) {
+		return error(`unsupported package source ${quote(domain.RedactSource(source))}`)
+	}
+	if (err = store.PruneSensitive(stage); err != null) {
+		return err
 	}
 	var modFile = filepath.Join(stage, "go.mod")
 	var errStatModFile: error
 	if (_, errStatModFile = os.Stat(modFile); errors.Is(errStatModFile, os.ErrNotExist)) {
 		var moduleName = name
-		if (strings.HasPrefix(moduleName, "git+") || strings.Contains(moduleName, "://")) {
+		if (strings.HasPrefix(moduleName, "git+") || strings.Contains(moduleName, "://") || strings.ContainsAny(moduleName, " \t\r\n\"'")) {
 			moduleName = "gecko.local/" + domain.Sanitize(moduleName)
 		}
 		var content = "module " + moduleName + "\n\ngo 1.26\n"
@@ -1974,10 +2277,6 @@ func installPackage(cache: string, name: string, dep: *domain.Dependency): error
 	 * Local directories are exempt; they are the developer's own tree and
 	 * legitimately change between installs.
 	 */
-	var isLocalDir: boolean = false
-	if (info, errStatSource = os.Stat(source); errStatSource == null && info.IsDir()) {
-		isLocalDir = true
-	}
 	if (!isLocalDir && dep.Sum != "" && dep.Sum != sum) {
 		return error(`checksum mismatch for ${name}: got ${sum}, want ${dep.Sum} (upstream changed?)`)
 	}

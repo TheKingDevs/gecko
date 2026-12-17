@@ -10,6 +10,9 @@
 package sourcefs
 
 import sha256 from "crypto/sha256"
+import base64 from "encoding/base64"
+import io from "io"
+import net from "net"
 import hex from "encoding/hex"
 import fs from "io/fs"
 import os from "os"
@@ -149,6 +152,8 @@ func PrepareDependencyDirect(src: string, dst: string, modulePath: string, goVer
 	if (err = os.MkdirAll(dst, 0o755); err != null) {
 		return err
 	}
+	var files: int = 0
+	var total: int64 = 0
 	err = (filepath.WalkDir(src, func(path: string, entry: fs.DirEntry, walkErr: error): error {
 		if (walkErr != null) {
 			return walkErr
@@ -169,7 +174,10 @@ func PrepareDependencyDirect(src: string, dst: string, modulePath: string, goVer
 		if (!entry.Type().IsRegular()) {
 			return null
 		}
-		if (strings.HasPrefix(entry.Name(), ".")) {
+		if (strings.Count(rel, string(os.PathSeparator)) > 64) {
+			return error(`dependency is nested too deeply at ${quote(rel)}`)
+		}
+		if (strings.HasPrefix(entry.Name(), ".") || sensitiveName(entry.Name())) {
 			return null
 		}
 		if (strings.HasSuffix(entry.Name(), "_test.gk") || strings.HasSuffix(entry.Name(), "_test.go")) {
@@ -180,8 +188,10 @@ func PrepareDependencyDirect(src: string, dst: string, modulePath: string, goVer
 		if (err != null) {
 			return err
 		}
-		if (info.Size() > 67108864) {
-			return error(`dependency file ${quote(path)} is too large`)
+		files++
+		total = total + info.Size()
+		if (files > 100000 || info.Size() > 67108864 || total > 1073741824) {
+			return error(`dependency file ${quote(path)} is too large or the dependency exceeds size limits`)
 		}
 		var data: []byte
 		data, err = os.ReadFile(path)
@@ -286,6 +296,10 @@ func WriteModuleFiles(dir: string, modulePath: string, goVersion: string, lock: 
 		var checkVersion: string = project.NormalizeDependencyVersion(checkDep.Version)
 		if (!validVersionToken(checkVersion) || !validSumToken(checkDep.Sum) || !validSumToken(checkDep.GoModSum)) {
 			return error(`invalid version or checksum for dependency ${quote(checkName)} in lockfile`)
+		}
+		var isLocalDep: boolean
+		if (_, isLocalDep = dependencyDirs[checkName]; !isLocalDep && privateRegistryHost(checkName)) {
+			return error(`refusing registry dependency ${quote(checkName)} on a private or loopback host in lockfile`)
 		}
 	}
 	var mod: strings.Builder
@@ -426,6 +440,14 @@ func CollectSources(root: string, inputs: []string, ext: string): (_gkret0: []st
 				if (err != null) {
 					return err
 				}
+				var relDepth: string
+				relDepth, err = filepath.Rel(input, path)
+				if (err == null && strings.Count(relDepth, string(os.PathSeparator)) > 64) {
+					return error(`source tree is nested too deeply at ${quote(path)}`)
+				}
+				if (len(files) > 100000) {
+					return error("too many source files in project")
+				}
 				if (entry.IsDir()) {
 					var name: string = entry.Name()
 					if (path != input && (strings.HasPrefix(name, ".") || name == "bin" || name == "node_modules")) {
@@ -455,6 +477,369 @@ func CollectSources(root: string, inputs: []string, ext: string): (_gkret0: []st
 	sort.Strings(files)
 	return files, null
 }
+
+/**
+ * sensitiveName reports whether a file name commonly holds credentials;
+ * such files are never copied into a build workspace. Keep in sync with
+ * the package manager's copy rules.
+ */
+func sensitiveName(name: string): boolean {
+	var lower: string = strings.ToLower(name)
+	switch (lower) {
+	case ".env", ".npmrc", ".netrc", ".git-credentials", "credentials", "credentials.json", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa": {
+		return true
+	}
+	}
+	if (strings.HasPrefix(lower, ".env.") || strings.HasPrefix(lower, "id_rsa.") || strings.HasPrefix(lower, "id_ed25519.")) {
+		return true
+	}
+	var suffix: string
+	for (_, suffix = range []string{".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"}) {
+		if (strings.HasSuffix(lower, suffix)) {
+			return true
+		}
+	}
+	return false
+}
+
+/**
+ * HashPackageDir hashes an installed package tree exactly as the package
+ * manager did when it recorded dep.Sum (name + NUL + size + NUL + content
+ * per file, walk order), so `gecko build` can verify the cache copy it is
+ * about to compile instead of trusting the lockfile blindly. Keep the
+ * framing in sync with the package manager.
+ */
+func HashPackageDir(root: string): (digest: string, err: error) {
+	var hash = sha256.New()
+	var files: int = 0
+	var total: int64 = 0
+	err = (filepath.WalkDir(root, func(path: string, entry: fs.DirEntry, walkErr: error): error {
+		if (walkErr != null) {
+			return walkErr
+		}
+		if (entry.IsDir()) {
+			return null
+		}
+		if (!entry.Type().IsRegular()) {
+			return error(`non-regular file in package: ${path}`)
+		}
+		var rel: string
+		rel, walkErr = filepath.Rel(root, path)
+		if (walkErr != null) {
+			return walkErr
+		}
+		if (strings.Count(rel, string(os.PathSeparator)) > 64) {
+			return error(`package is nested too deeply at ${quote(rel)}`)
+		}
+		var info: os.FileInfo
+		info, walkErr = entry.Info()
+		if (walkErr != null) {
+			return walkErr
+		}
+		files++
+		total = total + info.Size()
+		if (files > 100000 || info.Size() > 268435456 || total > 1073741824) {
+			return error("package is too large to verify (file count, file size or total size limit exceeded)")
+		}
+		var file: *os.File
+		file, walkErr = os.Open(path)
+		if (walkErr != null) {
+			return walkErr
+		}
+		hash.Write([]byte(filepath.ToSlash(rel)))
+		hash.Write([]byte{0})
+		hash.Write([]byte(`${info.Size()}`))
+		hash.Write([]byte{0})
+		var written: int64
+		written, walkErr = io.Copy(hash, io.LimitReader(file, 268435456))
+		file.Close()
+		if (walkErr != null) {
+			return walkErr
+		}
+		if (written != info.Size()) {
+			return error(`package file ${quote(rel)} changed while hashing`)
+		}
+		hash.Write([]byte{0})
+		return null
+	}))
+	if (err != null) {
+		return "", err
+	}
+	return "h1:" + base64.StdEncoding.EncodeToString(hash.Sum(null)), null
+}
+
+/**
+ * ResolveDependencyPath confines a lockfile dep.Path to the project's
+ * managed package cache (.gecko/packages) after resolving symlinks on
+ * both sides. A cloned lockfile must not make `gecko build` compile an
+ * arbitrary directory from the victim's disk (for example ~/.ssh or a
+ * sibling checkout) as if it were an installed package, and a symlinked
+ * cache directory is refused for the same reason. Relative paths are
+ * resolved against the project directory.
+ */
+func ResolveDependencyPath(projectDir: string, depPath: string): (resolved: string, err: error) {
+	var candidate: string = depPath
+	if (!filepath.IsAbs(candidate)) {
+		candidate = filepath.Join(projectDir, candidate)
+	}
+	resolved, err = filepath.EvalSymlinks(filepath.Clean(candidate))
+	if (err != null) {
+		return "", error(`installed dependency path ${quote(depPath)} is missing; run 'gpm install'`)
+	}
+	var info: os.FileInfo
+	info, err = os.Stat(resolved)
+	if (err != null || !info.IsDir()) {
+		return "", error(`installed dependency path ${quote(depPath)} is not a directory; run 'gpm install'`)
+	}
+	var projectResolved: string
+	projectResolved, err = filepath.EvalSymlinks(projectDir)
+	if (err != null) {
+		projectResolved = filepath.Clean(projectDir)
+	}
+	var cache: string = filepath.Join(projectResolved, ".gecko", "packages")
+	var cacheResolved: string
+	cacheResolved, err = filepath.EvalSymlinks(cache)
+	if (err != null) {
+		return "", error("package cache .gecko/packages is missing; run 'gpm install'")
+	}
+	if (cacheResolved != cache) {
+		return "", error("refusing symlinked package cache .gecko/packages; remove the symlink and run 'gpm install'")
+	}
+	var rel: string
+	rel, err = filepath.Rel(cacheResolved, resolved)
+	if (err != null || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
+		return "", error(`refusing dependency path ${quote(depPath)}: installed packages must live in .gecko/packages; run 'gpm install' to reinstall it there`)
+	}
+	return resolved, null
+}
+
+/**
+ * EmbedPatterns extracts the patterns from //go:embed directives in a
+ * source file. Adjacency to the variable declaration is the compiler's
+ * concern; the build only needs to know which assets to stage.
+ */
+func EmbedPatterns(data: []byte): []string {
+	var patterns: []string = []
+	var line: string
+	for (_, line = range strings.Split(string(data), "\n")) {
+		var trimmed: string = strings.TrimSpace(line)
+		if (!strings.HasPrefix(trimmed, "//go:embed")) {
+			continue
+		}
+		var rest: string = strings.TrimSpace(strings.TrimPrefix(trimmed, "//go:embed"))
+		if (rest == "") {
+			continue
+		}
+		var field: string
+		for (_, field = range strings.Fields(rest)) {
+			field = strings.Trim(field, "\"`")
+			if (field != "") {
+				patterns = append(patterns, field)
+			}
+		}
+	}
+	return patterns
+}
+
+/**
+ * CopyEmbedAssets stages the files matched by one //go:embed pattern next
+ * to the copied sources, so `gecko run` and `gecko build` embed the same
+ * assets the compiler would find in the project tree. Patterns are
+ * confined to the project (no absolute paths, no "..", no symlinks out),
+ * directories copy recursively, and hidden or credential files are
+ * skipped unless the pattern uses the all: prefix.
+ */
+func CopyEmbedAssets(work: string, sourceBase: string, sourcePath: string, pattern: string): error {
+	var includeHidden: boolean = false
+	var pat: string = pattern
+	if (strings.HasPrefix(pat, "all:")) {
+		includeHidden = true
+		pat = strings.TrimPrefix(pat, "all:")
+	}
+	if (pat == "" || filepath.IsAbs(pat) || strings.HasPrefix(pat, "/") || strings.Contains(pat, "\\")) {
+		return error(`invalid //go:embed pattern ${quote(pattern)} in ${sourcePath}: use a relative path inside the project`)
+	}
+	var segment: string
+	for (_, segment = range strings.Split(pat, "/")) {
+		if (segment == "..") {
+			return error(`invalid //go:embed pattern ${quote(pattern)} in ${sourcePath}: patterns must stay inside the project`)
+		}
+	}
+	var base: string = filepath.Dir(sourcePath)
+	var matches: []string
+	var err: error
+	if (strings.ContainsAny(pat, "*?[ ")) {
+		matches, err = filepath.Glob(filepath.Join(base, filepath.FromSlash(pat)))
+		if (err != null) {
+			return error(`invalid //go:embed pattern ${quote(pattern)} in ${sourcePath}`, err)
+		}
+	} else {
+		var single: string = filepath.Join(base, filepath.FromSlash(pat))
+		var info: os.FileInfo
+		info, err = os.Stat(single)
+		if (err != null) {
+			return error(`//go:embed pattern ${quote(pattern)} in ${sourcePath} matched no files`)
+		}
+		_ = info
+		matches = []string{single}
+	}
+	if (len(matches) == 0) {
+		return error(`//go:embed pattern ${quote(pattern)} in ${sourcePath} matched no files`)
+	}
+	sort.Strings(matches)
+	var baseResolved: string
+	baseResolved, err = filepath.EvalSymlinks(sourceBase)
+	if (err != null) {
+		baseResolved = filepath.Clean(sourceBase)
+	}
+	var files: int = 0
+	var total: int64 = 0
+	var match: string
+	for (_, match = range matches) {
+		var resolved: string
+		resolved, err = filepath.EvalSymlinks(match)
+		if (err != null) {
+			return error(`//go:embed pattern ${quote(pattern)} in ${sourcePath}`, err)
+		}
+		var rel: string
+		rel, err = filepath.Rel(baseResolved, resolved)
+		if (err != null || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
+			return error(`refusing //go:embed pattern ${quote(pattern)} in ${sourcePath}: it resolves outside the project`)
+		}
+		var info: os.FileInfo
+		info, err = os.Stat(resolved)
+		if (err != null) {
+			return err
+		}
+		if (!info.IsDir()) {
+			files++
+			total = total + info.Size()
+			if (files > 100000 || info.Size() > 268435456 || total > 1073741824) {
+				return error(`//go:embed assets for ${quote(pattern)} are too large`)
+			}
+			if (err = copyEmbedFile(resolved, filepath.Join(work, rel)); err != null) {
+				return err
+			}
+			continue
+		}
+		err = (filepath.WalkDir(resolved, func(path: string, entry: fs.DirEntry, walkErr: error): error {
+			if (walkErr != null) {
+				return walkErr
+			}
+			var entryRel: string
+			entryRel, walkErr = filepath.Rel(baseResolved, path)
+			if (walkErr != null) {
+				return walkErr
+			}
+			if (entryRel == ".") {
+				return null
+			}
+			if (strings.Count(entryRel, string(os.PathSeparator)) > 64) {
+				return error(`//go:embed assets are nested too deeply at ${quote(entryRel)}`)
+			}
+			if (!includeHidden && (strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_"))) {
+				if (entry.IsDir()) {
+					return filepath.SkipDir
+				}
+				return null
+			}
+			if (sensitiveName(entry.Name())) {
+				if (entry.IsDir()) {
+					return filepath.SkipDir
+				}
+				return null
+			}
+			if (entry.IsDir()) {
+				return os.MkdirAll(filepath.Join(work, entryRel), 0o755)
+			}
+			if (!entry.Type().IsRegular()) {
+				return error(`refusing non-regular //go:embed asset ${quote(path)}`)
+			}
+			var entryInfo: os.FileInfo
+			entryInfo, walkErr = entry.Info()
+			if (walkErr != null) {
+				return walkErr
+			}
+			files++
+			total = total + entryInfo.Size()
+			if (files > 100000 || entryInfo.Size() > 268435456 || total > 1073741824) {
+				return error(`//go:embed assets for ${quote(pattern)} are too large`)
+			}
+			return copyEmbedFile(path, filepath.Join(work, entryRel))
+		}))
+		if (err != null) {
+			return err
+		}
+	}
+	return null
+}
+
+// copyEmbedFile streams one embed asset into the build workspace.
+func copyEmbedFile(src: string, dst: string): error {
+	var err: error
+	if (err = os.MkdirAll(filepath.Dir(dst), 0o755); err != null) {
+		return err
+	}
+	var inFile: *os.File
+	inFile, err = os.Open(src)
+	if (err != null) {
+		return err
+	}
+	var outFile: *os.File
+	outFile, err = os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if (err != null) {
+		inFile.Close()
+		return err
+	}
+	var written: int64
+	written, err = io.Copy(outFile, io.LimitReader(inFile, 268435456))
+	var closeErr: error = outFile.Close()
+	inFile.Close()
+	if (err == null && written >= 268435456) {
+		var info: os.FileInfo
+		info, err = os.Stat(src)
+		if (err == null && info.Size() > written) {
+			err = error(`//go:embed asset ${quote(src)} is too large`)
+		}
+	}
+	if (err != null) {
+		return err
+	}
+	return closeErr
+}
+
+/**
+ * privateRegistryHost reports whether a dependency name's host segment is
+ * a private, loopback or local name. Such a module would make the driver
+ * fetch from an internal address (the proxy fallback is direct), so a
+ * cloned lockfile must not declare one as a registry package.
+ */
+func privateRegistryHost(name: string): boolean {
+	var host: string = strings.Split(name, "/")[0]
+	if (strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".local") || strings.HasSuffix(strings.ToLower(host), ".localhost") || strings.HasSuffix(strings.ToLower(host), ".internal")) {
+		return true
+	}
+	var ip: net.IP = net.ParseIP(host)
+	if (ip == null) {
+		return false
+	}
+	if (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()) {
+		return true
+	}
+	var v4: net.IP = ip.To4()
+	if (v4 != null && ((v4[0] == 192 && v4[1] == 0 && v4[2] == 2) || (v4[0] == 198 && v4[1] == 51 && v4[2] == 100) || (v4[0] == 203 && v4[1] == 0 && v4[2] == 113) || (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127) || v4[0] == 0)) {
+		return true
+	}
+	return false
+}
+
+export CopyEmbedAssets
+
+export EmbedPatterns
+
+export HashPackageDir
+
+export ResolveDependencyPath
 
 export CollectSources
 

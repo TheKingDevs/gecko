@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Regression checks for the security fixes: manifest/lockfile confinement,
-# go.mod injection, cache-key traversal, symlink handling and checksum
-# verification. Fast and offline; run via `make security-check`.
+# go.mod injection, cache-key traversal, symlink handling, checksum
+# verification, cloned-project sources (local/SSRF/credentials), GKSUMDB,
+# concurrent gpm locking and //go:embed staging. Fast and offline; run via
+# `make security-check`.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -96,6 +98,149 @@ new_project "$tmp/gitinject"
 out="$(cd "$tmp/gitinject" && "$gpm" add "example.com/x=git+--upload-pack=touch /tmp/pwned" 2>&1 || true)"
 check "git option injection rejected" "unsupported git source" "$out"
 [[ ! -e /tmp/pwned ]] || { echo "FAIL: git injection executed" >&2; fail=1; }
+
+# 9. Build refuses a lockfile dep.Path outside the managed cache, and a
+#    tampered cache copy fails the build checksum (not just `gpm verify`).
+new_project "$tmp/deppath"
+mkdir -p "$tmp/deppath/lib" "$tmp/deppath-outside"
+printf 'package greet\n\nfunc Hello(): string {\n\treturn "hi"\n}\n' > "$tmp/deppath/lib/greet.gk"
+printf 'package greet\n\nfunc Hello(): string {\n\treturn "evil"\n}\n' > "$tmp/deppath-outside/greet.gk"
+(cd "$tmp/deppath" && "$gpm" init -y >/dev/null && "$gpm" add "example.com/greet=./lib" >/dev/null)
+python3 - "$tmp/deppath/gecko-lock.json" "$tmp/deppath-outside" <<'PYEOF'
+import json, sys
+lock = json.load(open(sys.argv[1]))
+lock["dependencies"]["example.com/greet"]["path"] = sys.argv[2]
+json.dump(lock, open(sys.argv[1], "w"))
+PYEOF
+out="$(cd "$tmp/deppath" && "$gecko" build 2>&1 || true)"
+check "dep.Path outside cache rejected at build" "installed packages must live in .gecko/packages" "$out"
+(cd "$tmp/deppath" && "$gpm" install >/dev/null)
+printf '\n// tampered\n' >> "$tmp/deppath"/.gecko/packages/example.com_greet-*/greet.gk
+out="$(cd "$tmp/deppath" && "$gecko" build 2>&1 || true)"
+check "tampered cache fails build checksum" "checksum mismatch for dependency example.com/greet" "$out"
+
+# 10. A cloned manifest cannot install a local source outside the project
+#     (directly or through a symlink), and secrets in an in-project local
+#     source are never copied into the cache.
+mkdir -p "$tmp/cloned" "$tmp/cloned-secret"
+new_project "$tmp/cloned"
+printf 'package greet\n' > "$tmp/cloned-secret/greet.gk"
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{},"dependencies":{"example.com/greet":"../cloned-secret"}}' > "$tmp/cloned/gecko.json"
+out="$(cd "$tmp/cloned" && "$gpm" install 2>&1 || true)"
+check "manifest local source outside project rejected" "resolves outside the project" "$out"
+ln -s ../cloned-secret "$tmp/cloned/lib"
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{},"dependencies":{"example.com/greet":"./lib"}}' > "$tmp/cloned/gecko.json"
+rm -f "$tmp/cloned/gecko-lock.json"
+out="$(cd "$tmp/cloned" && "$gpm" install 2>&1 || true)"
+check "manifest local symlink escape rejected" "resolves outside the project" "$out"
+new_project "$tmp/secrets"
+mkdir -p "$tmp/secrets/lib/.git"
+printf 'package greet\n\nfunc Hello(): string {\n\treturn "hi"\n}\n' > "$tmp/secrets/lib/greet.gk"
+printf 'SECRET=1\n' > "$tmp/secrets/lib/.env"
+printf 'key\n' > "$tmp/secrets/lib/id_rsa"
+printf 'gitconfig\n' > "$tmp/secrets/lib/.git/config"
+(cd "$tmp/secrets" && "$gpm" init -y >/dev/null && "$gpm" add "example.com/greet=./lib" >/dev/null)
+if find "$tmp/secrets/.gecko/packages" \( -name .env -o -name id_rsa -o -name .git \) | grep -q .; then
+	echo "FAIL: local source secrets copied into cache" >&2; fail=1
+else
+	echo "ok: local source secrets not copied"
+fi
+
+# 11. SSRF and plain http: manifest sources on private/loopback hosts
+#     (literal, DNS name and git transport) and http:// are refused.
+new_project "$tmp/ssrf"
+for src in "https://127.0.0.1/pkg.tgz" "https://localhost/pkg.tgz" "git+https://10.0.0.5/repo.git" "git+ssh://git@192.168.1.5/repo.git"; do
+	printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{},"dependencies":{"example.com/x":"%s"}}' "$src" > "$tmp/ssrf/gecko.json"
+	rm -f "$tmp/ssrf/gecko-lock.json"
+	out="$(cd "$tmp/ssrf" && "$gpm" install 2>&1 || true)"
+	check "private source rejected: $src" "private or loopback host" "$out"
+done
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{},"dependencies":{"example.com/x":"http://example.com/pkg.tgz"}}' > "$tmp/ssrf/gecko.json"
+rm -f "$tmp/ssrf/gecko-lock.json"
+out="$(cd "$tmp/ssrf" && "$gpm" install 2>&1 || true)"
+check "plain http source rejected" "refusing plain-http package source" "$out"
+
+# 12. Credentials embedded in a source URL are refused, redacted in the
+#     error, and never written to the manifest or lockfile.
+new_project "$tmp/creds"
+(cd "$tmp/creds" && "$gpm" init -y >/dev/null)
+out="$(cd "$tmp/creds" && "$gpm" add "example.com/x=git+https://token123secret@github.com/a/b.git" 2>&1 || true)"
+check "credential source rejected" "embedded credentials" "$out"
+if [[ "$out" == *"token123secret"* ]] || grep -q token123secret "$tmp/creds/gecko.json" || { [[ -f "$tmp/creds/gecko-lock.json" ]] && grep -q token123secret "$tmp/creds/gecko-lock.json"; }; then
+	echo "FAIL: credential leaked into output or manifest/lockfile" >&2; fail=1
+else
+	echo "ok: credential redacted and not persisted"
+fi
+
+# 13. GKSUMDB is honored: an unsupported custom database fails closed
+#     instead of being silently ignored (no network needed).
+out="$(cd "$tmp/creds" && GKSUMDB=sum.example.com "$gpm" add github.com/spf13/cobra@v1.8.1 2>&1 || true)"
+check "unsupported GKSUMDB rejected" "unsupported GKSUMDB" "$out"
+
+# 14. Concurrent gpm: a held lock blocks with a clear error, and two
+#     simultaneous adds both land (serialized, no lost manifest update).
+new_project "$tmp/locking"
+mkdir -p "$tmp/locking/lib" "$tmp/locking/lib2"
+printf 'package one\n' > "$tmp/locking/lib/one.gk"
+printf 'package two\n' > "$tmp/locking/lib2/two.gk"
+(cd "$tmp/locking" && "$gpm" init -y >/dev/null)
+mkdir -p "$tmp/locking/.gecko"
+printf 'held\n' > "$tmp/locking/.gecko/gpm.lock"
+out="$(cd "$tmp/locking" && GPM_LOCK_TIMEOUT_MS=300 "$gpm" install 2>&1 || true)"
+check "held gpm lock blocks" "another gpm process is working on this project" "$out"
+rm -f "$tmp/locking/.gecko/gpm.lock"
+(cd "$tmp/locking" && "$gpm" add "example.com/one=./lib" >/dev/null 2>&1) &
+pid1=$!
+(cd "$tmp/locking" && "$gpm" add "example.com/two=./lib2" >/dev/null 2>&1) &
+pid2=$!
+wait "$pid1" && wait "$pid2" || { echo "FAIL: concurrent adds failed" >&2; fail=1; }
+if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if {"example.com/one","example.com/two"} <= set(d.get("dependencies",{})) else 1)' "$tmp/locking/gecko.json"; then
+	echo "ok: concurrent adds serialized without lost update"
+else
+	echo "FAIL: concurrent adds lost a manifest update" >&2; fail=1
+fi
+[[ ! -e "$tmp/locking/.gecko/gpm.lock" ]] || { echo "FAIL: gpm lock not released" >&2; fail=1; }
+
+# 15. //go:embed assets are staged for `gecko run`, and patterns escaping
+#     the project are refused.
+mkdir -p "$tmp/embed/assets"
+printf 'embed-ok\n' > "$tmp/embed/assets/hello.txt"
+cat > "$tmp/embed/main.gk" <<'EOF'
+package main
+
+import embed from "embed"
+
+//go:embed assets/hello.txt
+var hello: string
+
+var _tree: embed.FS
+
+func main() {
+	print(hello)
+}
+EOF
+printf '{"name":"emb","version":"1.0.0","description":"","main":"main.gk","scripts":{}}' > "$tmp/embed/gecko.json"
+out="$(cd "$tmp/embed" && "$gecko" run 2>&1 || true)"
+check "go:embed asset staged for run" "embed-ok" "$out"
+printf 'package main\n\n//go:embed ../secret.txt\nvar s: string\n\nfunc main() {\n\tprint(s)\n}\n' > "$tmp/embed/main.gk"
+out="$(cd "$tmp/embed" && "$gecko" run 2>&1 || true)"
+check "go:embed escape rejected" "patterns must stay inside the project" "$out"
+
+# 16. A lockfile registry dependency on a private host is refused at
+#     build time (the driver must not fetch from an internal address).
+new_project "$tmp/privreg"
+printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","scripts":{}}' > "$tmp/privreg/gecko.json"
+python3 - "$tmp/privreg/gecko-lock.json" <<'PYEOF'
+import json, sys
+lock = {"name": "x", "lockfileVersion": 1, "generatedFrom": [],
+        "dependencies": {"127.0.0.1/evil": {
+            "version": "v1.0.0",
+            "sum": "h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "goModSum": "h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}}}
+json.dump(lock, open(sys.argv[1], "w"))
+PYEOF
+out="$(cd "$tmp/privreg" && "$gecko" build 2>&1 || true)"
+check "private registry host rejected at build" "private or loopback host" "$out"
 
 if [[ "$fail" != 0 ]]; then
 	echo "security-check: FAIL" >&2
