@@ -79,6 +79,29 @@
 - `src/simd/AGENTS.md` governs generated SIMD files: check
   `head -1 | grep 'Code generated'` before reading generated files.
 
+## Branches and commits
+
+Semantic branches keep the repo organized: a minimal set of permanent
+branches, one per kind of work, and **no branch ever uses a suffix**
+(never `branch/something`).
+
+- `fix` — corrections only; `feat` — new features only; `styles` — style
+  and detail changes only; `docs` — documentation and comments only;
+  `refactor` — refactoring code/features.
+- `test` — prototyping features before implementation only, kept apart
+  from real work; when committing for real, the work moves to its final
+  branch (`feat`, `fix`, ...).
+- `build` or `release` — one of these names (still to be decided) will be
+  the branch that produces the final `gecko`, `gpm`, `fmt` and `lsp`
+  executables for distribution. Do not pick the name unilaterally.
+- Other semantic branches only when and if necessary, also without suffix.
+- `master` is the final branch: everything from the other branches merges
+  into it.
+- Commits are semantic in the same type as their branch:
+  `fix: details`, `fix(ref): details`, `feat: details`, and so on.
+
+Full rule: `.agents/workrules/regras-gerais.md` section 6.
+
 ## Comments and GkDoc
 
 - Short comment that fits on one line: `//` (inline when that reads
