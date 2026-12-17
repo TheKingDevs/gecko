@@ -4,8 +4,8 @@
 
 /**
  * Package sourcefs owns filesystem-facing build preparation: source discovery,
- * generated go.mod/go.sum files, main-package detection and translation of
- * installed Gecko dependencies into the build workspace.
+ * generated go.mod/go.sum files, main-package detection and preparation of
+ * installed dependencies in the build workspace.
  */
 package sourcefs
 
@@ -21,7 +21,6 @@ import sort from "sort"
 import strings from "strings"
 import frontend from "gecko/cmd/gecko/internal/gkfrontend"
 import project from "gecko/cmd/gecko/internal/project"
-import translate from "gecko/cmd/gecko/internal/gktranslate"
 
 // The main-package patterns are compiled once and only ever read.
 var (
@@ -135,89 +134,8 @@ var file: *frontend.File
 }
 
 /**
- * PrepareDependency copies an installed gpm package into the build workspace,
- * translating .gk sources into .go so the backing Go toolchain can compile them.
- */
-func PrepareDependency(src: string, dst: string, modulePath: string, goVersion: string, ext: string, typed: bool): error {
-	var info, err = os.Stat(src)
-	if (err != null) {
-		return err
-	}
-	if (!info.IsDir()) {
-		return errors.New(`dependency source ${quote(src)} is not a directory`)
-	}
-	if (err = os.MkdirAll(dst, 0o755); err != null) {
-		return err
-	}
-	var names: map[string]*frontend.NameMap
-	names, err = NamesForTree(src, ext, typed)
-	if (err != null) {
-		return err
-	}
-	err = (filepath.WalkDir(src, func(path: string, entry: fs.DirEntry, walkErr: error): error {
-		if (walkErr != null) {
-			return walkErr
-		}
-		var rel, err = filepath.Rel(src, path)
-		if (err != null) {
-			return err
-		}
-		if (rel == ".") {
-			return null
-		}
-		if (entry.IsDir()) {
-			if (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "bin" || entry.Name() == "node_modules") {
-				return filepath.SkipDir
-			}
-			return os.MkdirAll(filepath.Join(dst, rel), 0o755)
-		}
-		if (!entry.Type().IsRegular()) {
-			return null
-		}
-		if (strings.HasPrefix(entry.Name(), ".")) {
-			/**
-			 * Hidden files (.env, credentials) are not package sources
-			 * and must not be copied into the build workspace.
-			 */
-			return null
-		}
-		var info: os.FileInfo
-		info, err = entry.Info()
-		if (err != null) {
-			return err
-		}
-		if (info.Size() > 67108864) {
-			return errors.New(`dependency file ${quote(path)} is too large`)
-		}
-var data: []byte
-		data, err = os.ReadFile(path)
-		if (err != null) {
-			return err
-		}
-		var target: string = filepath.Join(dst, rel)
-		if (ext != "" && strings.HasSuffix(entry.Name(), ext)) {
-			target = strings.TrimSuffix(target, ext) + ".go"
-var translated: []byte
-			translated, err = translate.SourceWith(data, path, names[filepath.Dir(path)], typed)
-			if (err != null) {
-				return err
-			}
-			data = translated
-		}
-		if (err = os.MkdirAll(filepath.Dir(target), 0o755); err != null) {
-			return err
-		}
-		return os.WriteFile(target, data, 0o644)
-	}))
-	if (err != null) {
-		return err
-	}
-	return WriteDependencyModule(dst, modulePath, goVersion)
-}
-
-/**
  * PrepareDependencyDirect copies an installed package into the build
- * workspace without translating it: .gk sources stay .gk for the Gecko
+ * workspace unchanged: .gk sources stay .gk for the Gecko
  * compiler and .go sources stay .go, which is what keeps Go modules
  * compatible. Test files are not part of a build and are skipped so a
  * dependency's tests cannot break (or be scanned into) a user build.
@@ -547,8 +465,6 @@ export FindMainDirs
 export NamesForTree
 
 export ExportedFieldNames
-
-export PrepareDependency
 
 export PrepareDependencyDirect
 

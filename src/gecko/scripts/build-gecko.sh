@@ -28,7 +28,7 @@ esac
 
 mkdir -p "$work_dir/cmd/gecko/internal" "$output_dir"
 cp -R "$project_root/src/cmd/gecko/gkmain" "$work_dir/cmd/gecko/gkmain"
-for pkg in gkcli gkfrontend gksyntax gktranslate gktoolchain project sourcefs; do
+for pkg in gkcli gkfrontend gksyntax gktoolchain project sourcefs; do
 	cp -R "$project_root/src/cmd/gecko/internal/$pkg" "$work_dir/cmd/gecko/internal/$pkg"
 done
 cp -R "$project_root/src/cmd/gpm" "$work_dir/cmd/gpm"
