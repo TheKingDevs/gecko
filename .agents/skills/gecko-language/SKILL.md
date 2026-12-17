@@ -44,7 +44,7 @@ This section overrides the instinct to mirror a Go source file. An agent that
    and rewrite that line:** `:=`, `struct`, `type X struct`, `var x int`,
    `func f(a int) int`, `if x {`, `for i := 0;`, `switch x {`,
    `case 1: doThing()`, `fallthrough`, `public case 1:`, `private case 1:`,
-   `fmt.Sprintf`/`fmt.Errorf`/`fmt.Fprintf` (print/println cover every role),
+   `fmt.Sprintf`/`fmt.Errorf`/`fmt.Fprintf` (print/println format text, `error(...)` builds errors), `throw print(...)` / `print(error, ...)`,
    `panic`/`recover` in new code,
    unbraced `=> expr`, bare `catch`, empty `${}`. Every case needs `{ ... }`.
 7. **Imports must be ES-module-style:** `import x from "y"`,
@@ -79,7 +79,7 @@ Go *build files*, and Go *tooling*.
 | `GKOS`, `GKARCH`, `GKTOOLCHAIN`, `GKFLAGS`, ... | `GOOS`, `GOARCH`, `GOTOOLCHAIN`, `GOFLAGS`, ... |
 | ES-style imports (`import fmt from "fmt"`, `import { Sprintf } from "fmt"`), switch-shared `var` declarations before the first `case` | grouped, plain, or aliased Go-style imports (parenthesized blocks or quoted module paths after `import`), Go's `:=`, Go type syntax, Go-style unbraced `case`/`default` bodies, `public`/`private` case modifiers |
 | `new Person(...)`, `interface Point { X: number }` (PascalCase names) | lowercase interface/class declaration names, `type Point struct { X int }` (`struct` is not Gecko syntax) |
-| `print`, `println`, `quote`, `input`, template strings, `print(os.Stderr, ...)` for stderr, `print` in a string/error context | `fmt.Sprintf` / `fmt.Errorf` / `fmt.Fprintf` for formatting (print/println do every role) |
+| `print`, `println`, `quote`, `input`, template strings, `print(os.Stderr, ...)` for stderr, `print` in a string context, `error(...)` for errors | `fmt.Sprintf` / `fmt.Errorf` / `fmt.Fprintf` for formatting; `throw print(...)` / `print(error, ...)` (print does not build an error) |
 | `try`/`catch`/`finally`/`throw`, arrow functions | unbraced `=> expr`, `catch` without `try` |
 
 ### Go-looking constructs that ARE valid Gecko
@@ -208,7 +208,7 @@ Rewrite line by line. Do not paste Go and then "clean it up".
 | `const ( A = iota; B; C )` | unchanged, or use one annotated name per line | one-line grouped declarations with `:` fail in the build |
 | Grouped, plain, or aliased Go-style imports (including quoted module paths) | `import fmt from "fmt"`, `import alias from "path"` | grouped and Go-style imports are rejected; use ES-style `from` imports |
 | `fmt.Sprintf("hi %s", name)` | `` `hi ${name}` `` | interpolation is native |
-| `fmt.Errorf("load %s: %w", name, err)` | `` return print(`load ${name}`, err) `` | error context; cause chain kept |
+| `fmt.Errorf("load %s: %w", name, err)` | `` return error(`load ${name}`, err) `` | error constructor; cause chain kept |
 | `s := fmt.Sprintln(x)` | `var s = println(x)` | string context formats, writes nothing |
 | `panic(x)` / `defer recover()` | `throw x` / `try { ... } catch (e) { ... }` | legacy forms still work |
 | `go func(n int) { ... }(i)` | `go func(n: int) { ... }(i)` | only annotations change |
@@ -720,13 +720,15 @@ class fields and methods; `??` and `!` yield an untyped value in common mode.
 
 `print`, `println`, `quote` and `input` are native and need no import. `input()`
 and `input("prompt")` read a full line and return a string. `print`/`println`
-are the only formatting builtins: as a statement they write to stdout or to
-a writer first argument; in a string context (string result/assignment,
-untyped `var`, concatenation) they format without writing; in an error
-context (error result/assignment, `throw`) they build an error, and an
-error argument is the cause, kept for `errors.Is`/`As`. `println` adds the
-newline in every role. Where the destination type is not spelled in the
-source, name it: `print(string, ...)` / `print(error, ..., cause)`.
+format text and never build an error: as a statement they write to stdout or
+to a writer first argument; in a string context (string result/assignment,
+untyped `var`, concatenation) they format without writing. `println` adds the
+newline in both roles. Where the string destination type is not spelled in
+the source, name it: `print(string, ...)`. An error is a value with its own
+constructor: `error(message, causes...)` builds one in any position, a cause
+argument (or an error interpolated into the message template) is kept for
+`errors.Is`/`As`, and `throw` with a string/template raises an error built
+from the message. `throw print(...)` and `print(error, ...)` are rejected.
 `quote(x)` renders Go-style quoted text. Never import `fmt` for formatting
 in Gecko code:
 

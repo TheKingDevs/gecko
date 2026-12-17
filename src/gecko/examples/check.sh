@@ -862,6 +862,8 @@ check_invalid result-type "main.gk:3:15 function results require ':': use '): Ty
 check_invalid struct "main.gk:3:12 'struct' is not Gecko syntax: use 'interface Name { Field: Type }'" 'invalid_struct.gk'
 check_invalid template-expr 'main.gk:4:13 empty template expression' 'invalid_template_expr.gk'
 check_invalid bare-catch 'main.gk:4:2 catch is only valid after try' 'invalid_catch.gk'
+check_invalid throw-print 'main.gk:4:8 throw print(...) is not supported: print does not build an error; use throw `message: ${err}` or throw error(...) instead' 'invalid_throw_print.gk'
+check_invalid print-error 'main.gk:4:9 print(error, ...) is not supported: print does not build an error; use error(...) instead' 'invalid_print_error.gk'
 check_invalid try-no-catch 'main.gk:4:2 try requires catch or finally' 'invalid_try.gk'
 check_invalid arrow-block 'main.gk:4:19 arrow requires a braced block: use => { ... }' 'invalid_arrow.gk'
 check_invalid import-empty 'main.gk:3:8 import name list cannot be empty' 'invalid_import.gk'

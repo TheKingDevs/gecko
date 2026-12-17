@@ -271,7 +271,7 @@ func gkEmptyGutter(width: int): string {
 
 // gkPaddedLine - gk padded line.
 func gkPaddedLine(n: int, width: int): string {
-	return print(`${n:0*d, width}`)
+	return `${n:0*d, width}`
 }
 
 // gkLineCount - gk line count.
@@ -2137,7 +2137,7 @@ func gkJoinImportPath(prefix: string, suffix: string): string {
 // Resolve - resolve.
 func (r: *ImportResolver) Resolve(path: string): (_gkret0: string, _gkret1: error) {
 	if (path == "" || path == ".." || strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../") || strings.HasPrefix(path, "/") || strings.Contains(path, "\\") || strings.Contains(path, "/../") || strings.HasSuffix(path, "/..")) {
-		return "", print(`import ${quote(path)} is not allowed; use a module-relative path or an alias`)
+		return "", error(`import ${quote(path)} is not allowed; use a module-relative path or an alias`)
 	}
 	var name: string = path
 	var suffix: string = ""
@@ -2168,7 +2168,7 @@ func (r: *ImportResolver) Resolve(path: string): (_gkret0: string, _gkret1: erro
 			}
 			return gkJoinImportPath(r.modulePath, pkg), null
 		}
-		return "", print(`import alias ${quote(name)} has no matching source directory`)
+		return "", error(`import alias ${quote(name)} has no matching source directory`)
 	}
 	if (r.modulePath != "" && (path == r.modulePath || strings.HasPrefix(path, r.modulePath+"/"))) {
 		return path, null
@@ -2286,7 +2286,7 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 		if (owner, ok = interfaceFields[name__gk3]; ok && !declared[name__gk3]) {
 			var tok: GkToken = exportTokens[name__gk3]
 			var file__gk2: *File = exportFiles[name__gk3]
-			var msg: string = print(`cannot export interface field ${quote(name__gk3)} directly: use 'export ${owner}'`)
+			var msg: string = `cannot export interface field ${quote(name__gk3)} directly: use 'export ${owner}'`
 			return null, (&GkError{
 				sourceFile: file__gk2.sourceFile, line: tok.line, col: tok.col, msg: msg,
 				src: file__gk2.src, start: tok.offset, end: tok.end,
@@ -2314,7 +2314,7 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 var prev: string
 var ok: bool
 		if (prev, ok = owners[goName]; ok && prev != owner) {
-			return print(`${quote(prev)} and ${quote(name__gk5)} both map to Go name ${quote(goName)}`)
+			return error(`${quote(prev)} and ${quote(name__gk5)} both map to Go name ${quote(goName)}`)
 		}
 		owners[goName] = owner
 		names.toGo[name__gk5] = goName
@@ -2344,7 +2344,7 @@ var ok: bool
 	for (_, spec = range importSpecs) {
 		if (spec.def != "") {
 			if (importNames[spec.def]) {
-				return null, print(`duplicate import name ${quote(spec.def)}`)
+				return null, error(`duplicate import name ${quote(spec.def)}`)
 			}
 			importNames[spec.def] = true
 			var err__gk4: error
@@ -2355,7 +2355,7 @@ var ok: bool
 		var name__gk8: string
 		for (_, name__gk8 = range spec.names) {
 			if (importNames[name__gk8]) {
-				return null, print(`duplicate import name ${quote(name__gk8)}`)
+				return null, error(`duplicate import name ${quote(name__gk8)}`)
 			}
 			importNames[name__gk8] = true
 			var goName__gk3: string = spec.alias + "." + gkTitle(name__gk8)
@@ -2500,12 +2500,16 @@ func ParseWithMode(src: []byte, file: string, typed: bool): (_gkret0: *File, _gk
 		return null, err
 	}
 	/**
-	 * Literal syntax the compiler only sees as a bad expression (empty
-	 * template interpolation, shorthand entries without ':') is rejected
-	 * here, in the frontend, so invalid sources get a native diagnostic
-	 * instead of an internal compiler error. Valid sources are untouched:
-	 * compilation still runs on the original .gk text.
+	 * Syntax the compiler only sees as a bad expression (empty template
+	 * interpolation, shorthand entries without ':', the removed print
+	 * error idioms) is rejected here, in the frontend, so invalid sources
+	 * get a native diagnostic instead of an internal compiler error.
+	 * Valid sources are untouched: compilation still runs on the
+	 * original .gk text.
 	 */
+	if (err = gkValidatePrintErrorIdiom(src, file, tokens); err != null) {
+		return null, err
+	}
 	if (err = gkValidateLiteralSyntax(src, file, tokens); err != null) {
 		return null, err
 	}
@@ -2546,6 +2550,55 @@ func gkPrevSignificantIndex(tokens: []GkToken, from: int): int {
 		return i
 	}
 	return -1
+}
+
+/**
+ * gkValidatePrintErrorIdiom rejects the removed print error idioms,
+ * throw print(...) and print(error, ...), wherever they appear in the
+ * token stream, so they get a native diagnostic teaching the error
+ * constructor instead of a compiler error. print formats text; an
+ * error is built with error(...) or thrown as a template string. The
+ * compiler rejects the same forms (and print in a known error
+ * context) for sources that bypass the frontend. A selector call such
+ * as obj.print(...) is not the native builtin and is left alone.
+ */
+func gkValidatePrintErrorIdiom(src: []byte, file: string, tokens: []GkToken): error {
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		var tok: GkToken = tokens[i]
+		if (tok.kind != gkTokenIdent || (tok.text != "print" && tok.text != "println")) {
+			continue
+		}
+		var prevIndex: int = gkPrevSignificantIndex(tokens, i)
+		if (prevIndex >= 0 && gkIsPunctToken(tokens[prevIndex], ".")) {
+			continue
+		}
+		var openIndex: int = gkNextTokenIndex(tokens, i+1)
+		if (openIndex < 0 || !gkIsPunctToken(tokens[openIndex], "(")) {
+			continue
+		}
+		var beforeIndex: int = prevIndex
+		for (beforeIndex >= 0 && gkIsPunctToken(tokens[beforeIndex], "(")) {
+			beforeIndex = gkPrevSignificantIndex(tokens, beforeIndex)
+		}
+		if (beforeIndex >= 0 && tokens[beforeIndex].kind == gkTokenIdent &&
+			tokens[beforeIndex].text == "throw") {
+			return gkSyntaxErrorAt(src, file, tok.offset, tok.end,
+				"throw "+tok.text+"(...) is not supported: "+tok.text+
+					" does not build an error; use throw `message: ${err}` or throw error(...) instead")
+		}
+		var firstIndex: int = gkNextTokenIndex(tokens, openIndex+1)
+		if (firstIndex >= 0 && tokens[firstIndex].kind == gkTokenIdent &&
+			tokens[firstIndex].text == "error") {
+			var afterIndex: int = gkNextTokenIndex(tokens, firstIndex+1)
+			if (afterIndex >= 0 && gkIsPunctToken(tokens[afterIndex], ",")) {
+				return gkSyntaxErrorAt(src, file, tok.offset, tok.end,
+					tok.text+"(error, ...) is not supported: "+tok.text+
+						" does not build an error; use error(...) instead")
+			}
+		}
+	}
+	return null
 }
 
 /**

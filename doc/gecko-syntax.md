@@ -105,35 +105,49 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
   (for example `println(buf.String())`).
 - `quote(x)` renders a string with Go-style quoting and escaping, for
   diagnostics.
-- `print` and `println` are the only formatting builtins a Gecko program
-  needs: where the value goes decides the role, so there is no separate
-  sprint/errorf family to import. As a statement they write (above). In a
-  string context they format without writing, and in an error context
-  they build an error whose message is the formatted text. `println`
-  adds the trailing newline in every role.
+- `print` and `println` format text; they never build an error. As a
+  statement they write (above). In a string context they format without
+  writing. `println` adds the trailing newline in both roles.
 
   ```gecko
   var label: string = print("item ", n)     // formats, writes nothing
   var msg = println("line")                 // "line\n"
-  return print(`load ${quote(name)}`, err)  // error, err kept as cause
-  throw print("risky failed", err)          // catch receives the error
   ```
 
   The string role applies to a `string` result or assignment, an untyped
   `var`, concatenation, and arguments whose parameter is declared
-  `string` in the same file. The error role applies to an `error`
-  result or assignment (including a slice element such as `errs[i]`)
-  and to `throw`. An argument that is itself an error is the cause: it
-  is appended to the message when the text does not already contain it
-  and kept in the chain, so `errors.Is`/`errors.As` keep working like
-  the `%w` verb. A nil cause is dropped. Where the destination type is
-  not spelled in the source, name it explicitly as the first argument:
-  `print(string, ...)` formats to a string and
-  `print(error, ..., cause)` builds an error. In the string and error
-  roles every argument is a value (or a cause); a writer first argument
-  is only a destination in statement position. As a statement, or in a
-  two-value assignment such as `var n, err = println(w, x)`, the call
-  keeps returning `(int, error)`.
+  `string` in the same file. Where the destination type is not spelled
+  in the source, name it explicitly as the first argument:
+  `print(string, ...)` formats to a string. In the string role every
+  argument is a value; a writer first argument is only a destination in
+  statement position. As a statement, or in a two-value assignment such
+  as `var n, err = println(w, x)`, the call keeps returning
+  `(int, error)`.
+- An error is a value, not a printing destination, so it has its own
+  constructor: `error(message, causes...)` builds an error whose message
+  is the formatted text. It is a value in every position — return,
+  assignment, argument, slice or composite element — with no destination
+  inference. A cause argument is appended to the message when the text
+  does not already contain it and kept in the chain, so
+  `errors.Is`/`errors.As` keep working like the `%w` verb. A nil cause
+  is dropped. An error interpolated into the message template is also
+  kept as a cause, evaluated once: interpolate the error itself, not
+  `err.Error()`, which contributes text only.
+
+  ```gecko
+  return error(`load ${quote(name)}`, err)  // err kept as cause
+  return error(`load failed: ${err}`)       // same cause, in the text
+  var err: error = error("load failed")
+  ```
+
+  `error(err)` with a single error argument is that error unchanged and
+  `error(null)` is null, preserving the conversion spelling. A
+  declaration named `error` in the same file shadows the constructor,
+  like defining `print` would.
+  `errors.New` remains for sentinel values. `throw print(...)`,
+  `print(error, ...)` and `print` in a known error context are rejected
+  with a diagnostic teaching these forms: print does not build an
+  error.
 - `print` and `println` accept template strings. Backtick strings with
   `${...}` interpolate values. A plain backtick string remains a raw
   string.
@@ -563,8 +577,9 @@ println(`name = ${quote("Gecko")}`)        // name = "Gecko"
 A colon after the expression starts a format spec. The spec uses the usual
 format grammar without the leading `%`, so every flag, width, precision and
 verb is available, including `#v` and `T` for the value and its type. The
-one verb with no template spelling is the error-wrap verb: pass the cause
-as a separate argument to `print` in an error context instead. Multiple
+one verb with no template spelling is the error-wrap verb: interpolate
+the cause into an `error(...)` message template or pass it as a separate
+cause argument instead. Multiple
 specs in the same template are fused into one formatting pass. Literal `%` in the surrounding text is printed as-is.
 
 ```gecko
@@ -656,6 +671,11 @@ explicit, while `void` functions may state their lack of a result explicitly.
 `catch` variable needs no type annotation. `try` requires `catch`, `finally`,
 or both; `catch` and `finally` are only valid after a `try` block.
 
+Throwing a string or template raises an error built from the message, so
+`catch` receives an error value. An error interpolated into the template
+is kept as the cause, with its chain intact. Throwing an error value
+raises it unchanged, and throwing any other value raises it as-is.
+
 ```gecko
 import errors from "errors"
 
@@ -663,7 +683,7 @@ var errZero = errors.New("zero")
 
 func risky(n: int) {
 	if (n == 0) {
-		throw print("risky failed", errZero)
+		throw `risky failed: ${errZero}`
 	}
 	println(`valor: ${n}`)
 }
@@ -679,10 +699,9 @@ func main() {
 }
 ```
 
-Throwing a formatted `print` raises an error value, so `catch` receives
-it with its cause chain intact. Returning an error instead of throwing
-is the same call in an `error` result position; use `throw` only where
-the flow is meant to unwind.
+Returning an error instead of throwing is the `error(...)` constructor
+above; use `throw` only where the flow is meant to unwind. A written
+`panic(...)` keeps its legacy meaning and does not convert strings.
 
 The compiler lowers this to a function literal with `defer`/`recover`.
 Because that literal is an opaque expression region for the frontend,

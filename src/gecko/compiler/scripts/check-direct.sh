@@ -25,6 +25,34 @@ for src in "$root"/src/gecko/compiler/testdata/direct/*.gk; do
 	fi
 done
 
+# The removed print error idioms must be rejected by the compiler itself
+# (these fixtures bypass the frontend) with a diagnostic teaching the
+# error constructor, not a type error or a silent build.
+check_invalid_direct() {
+	local src="$1"
+	local pattern="$2"
+	printf '=== invalid/%s\n' "${src##*/}"
+	local output
+	if output="$(run_direct -build-only "$src" 2>&1)"; then
+		printf 'invalid fixture %s compiled successfully\n' "${src##*/}" >&2
+		fail=1
+		return
+	fi
+	if ! grep -Fq "$pattern" <<<"$output"; then
+		printf 'invalid fixture %s was not rejected with %s:\n%s\n' \
+			"${src##*/}" "'$pattern'" "$output" >&2
+		fail=1
+	fi
+}
+
+invalid_dir="$root/src/gecko/compiler/testdata/direct/invalid"
+check_invalid_direct "$invalid_dir/throw-print.gk" \
+	'throw print(...) is not supported: print does not build an error; use throw `message: ${err}` or throw error(...) instead'
+check_invalid_direct "$invalid_dir/print-error.gk" \
+	'print(error, ...) is not supported: print does not build an error; use error(...) instead'
+check_invalid_direct "$invalid_dir/print-error-context.gk" \
+	'print(...) does not build an error; use error(...) instead'
+
 for config in "$root"/src/gecko/compiler/testdata/direct/*/gecko.json; do
 	[[ -f "$config" ]] || continue
 	project="$(dirname "$config")"

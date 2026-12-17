@@ -18,39 +18,68 @@ import (
 )
 
 /**
- * print and println are Gecko's only formatting builtins; the role a call
- * plays is decided by where its value goes, so users never need the fmt
- * package's Print/Sprint/Fprint/Errorf family:
+ * print and println format text; they never build an error. The role a
+ * call plays is decided by where its value goes, so users never need the
+ * fmt package's Print/Sprint/Fprint family:
  *
  *   - statement position: write to stdout, or to a writer first argument
  *     (the Print/Fprint role), returning (int, error);
  *   - string context (typed assignment, string result, concatenation,
- *     untyped var): format without writing (the Sprint role);
- *   - error context (error result or assignment, throw): build an error
- *     whose message is the formatted text (the Errorf role). An argument
- *     that is itself an error is the cause: it is appended to the message
- *     when not already present and kept in the chain for errors.Is/As,
- *     like %w.
+ *     untyped var): format without writing (the Sprint role).
  *
- * Where the context cannot be read from the syntax (an argument whose
- * parameter type is unknown, a composite literal element, ...), the
- * destination can be named explicitly as the first argument:
- * print(string, ...) formats to a string and print(error, ..., cause)
- * builds an error. println adds the trailing newline in every role,
- * exactly like Sprintln/Fprintln.
+ * Where the string context cannot be read from the syntax (an argument
+ * whose parameter type is unknown, a composite literal element, ...),
+ * the destination can be named explicitly as the first argument:
+ * print(string, ...) formats to a string. println adds the trailing
+ * newline in both roles, exactly like Sprintln/Fprintln.
+ *
+ * An error is a value, not a printing destination, so it has its own
+ * constructor: error(message, causes...) builds an error whose message
+ * is the formatted text. A cause argument is appended to the message
+ * when not already present and kept in the chain for errors.Is/As, like
+ * %w; a nil cause is dropped. The constructor is a value in every
+ * position (return, assignment, argument, composite element), so it
+ * needs no destination inference from the syntax. A single argument
+ * that is not visibly a string keeps the conversion meaning, so
+ * error(err), error(null) and error(SomeError(...)) in migrated
+ * standard library sources are untouched and pull in no helpers.
+ *
+ * throw raises a value: throw err raises err itself, throw `message`
+ * (or any string) raises an error built from the message, and any other
+ * value is raised as-is for catch to receive. An error interpolated
+ * into the thrown template, as in throw `load failed: ${err}`, is kept
+ * as the cause, exactly like an explicit cause argument to error(...):
+ * the interpolation is evaluated once and the error value itself, not
+ * just its text, joins the chain. Interpolating err.Error() instead
+ * contributes text only. The same cause rule applies to the message
+ * template of error(`load failed: ${err}`).
+ *
+ * The removed print error idioms (throw print(...), print(error, ...)
+ * and print in a known error context) are rejected with a diagnostic
+ * teaching the forms above; they are still lowered to the error
+ * constructor so the rejection is the only error reported.
+ *
+ * The migrated runtime sources under src/runtime spell panic as throw
+ * (throw ("asan")); that implementation tree cannot import the runtime
+ * helpers, so there throw keeps lowering to plain panic. See
+ * geckoLowerPrints.
  */
 type geckoPrintRole int
 
 const (
 	geckoPrintOutput geckoPrintRole = iota
 	geckoPrintString
-	geckoPrintError
+	// geckoPrintErrorContext is a rejected print in an error context,
+	// lowered to the error constructor only to avoid cascading type
+	// errors after the diagnostic.
+	geckoPrintErrorContext
 )
 
 type geckoPrintCall struct {
 	call    *CallExpr
 	parents []Node
 	role    geckoPrintRole
+	reject  string
 }
 
 type geckoDeclType struct {
@@ -62,6 +91,8 @@ type geckoDeclType struct {
 
 type geckoPrintVisitor struct {
 	calls      []geckoPrintCall
+	errorCalls []geckoPrintCall
+	throwCalls []geckoPrintCall
 	stack      []Node
 	decls      []geckoDeclType
 	funcParams map[string][]string
@@ -113,14 +144,31 @@ func (v *geckoPrintVisitor) Visit(n Node) Visitor {
 	switch node := n.(type) {
 	case *CallExpr:
 		if id, ok := node.Fun.(*Name); ok {
+			parents := make([]Node, len(v.stack))
+			copy(parents, v.stack)
 			switch id.Value {
 			case "print", "println", "quote", "input":
-				parents := make([]Node, len(v.stack))
-				copy(parents, v.stack)
 				v.calls = append(v.calls, geckoPrintCall{call: node, parents: parents})
+			case "error":
+				v.errorCalls = append(v.errorCalls, geckoPrintCall{call: node, parents: parents})
+			case "_geckoThrow":
+				// Placeholder produced by geckoThrowStmt for a throw
+				// statement; lowered to panic below.
+				v.throwCalls = append(v.throwCalls, geckoPrintCall{call: node, parents: parents})
 			}
 		}
+	case *ImportDecl:
+		if node.LocalPkgName != nil {
+			v.declare(node.LocalPkgName.Value, "package", node.LocalPkgName.Pos(), nil)
+		}
+	case *TypeDecl:
+		if node.Name != nil {
+			v.declare(node.Name.Value, "type", node.Name.Pos(), v.scope())
+		}
 	case *FuncDecl:
+		if node.Name != nil && node.Recv == nil {
+			v.declare(node.Name.Value, "func", node.Name.Pos(), nil)
+		}
 		if node.Type != nil {
 			v.declareFields(node.Type.ParamList, node)
 			v.declareFields(node.Type.ResultList, node)
@@ -219,6 +267,41 @@ func (v *geckoPrintVisitor) lookupType(name string, parents []Node, pos Pos) str
 func (v *geckoPrintVisitor) declared(name string, parents []Node, pos Pos) bool {
 	for _, decl := range v.decls {
 		if decl.name == name && decl.pos.Line() <= pos.Line() {
+			return true
+		}
+	}
+	return false
+}
+
+/**
+ * shadowed reports whether name is declared in this file in a scope
+ * visible at the call: a package-level declaration shadows the native
+ * error constructor wherever it appears in the file, a local one only
+ * inside its function and after its declaration. A declaration in
+ * another file of the package cannot be seen from here, so defining a
+ * package-level error elsewhere still collides with the constructor,
+ * exactly like defining print.
+ */
+func (v *geckoPrintVisitor) shadowed(name string, parents []Node, pos Pos) bool {
+	scopes := make(map[Node]bool)
+	for _, parent := range parents {
+		switch parent.(type) {
+		case *FuncDecl, *FuncLit:
+			scopes[parent] = true
+		}
+	}
+	for _, decl := range v.decls {
+		if decl.name != name {
+			continue
+		}
+		if decl.scope == nil {
+			return true
+		}
+		if !scopes[decl.scope] {
+			continue
+		}
+		if decl.pos.Line() < pos.Line() ||
+			(decl.pos.Line() == pos.Line() && decl.pos.Col() < pos.Col()) {
 			return true
 		}
 	}
@@ -589,6 +672,8 @@ func geckoExprType(x Expr, env map[string]string, ctx *geckoCommonCtx) string {
 	case *CallExpr:
 		if id, ok := x.Fun.(*Name); ok {
 			switch id.Value {
+			case "error":
+				return "error"
 			case "len", "cap":
 				return "int"
 			case "new":
@@ -1091,7 +1176,7 @@ func geckoRoleForType(typ string) (geckoPrintRole, bool) {
 	case "string":
 		return geckoPrintString, true
 	case "error":
-		return geckoPrintError, true
+		return geckoPrintErrorContext, true
 	}
 	return geckoPrintOutput, false
 }
@@ -1167,7 +1252,7 @@ func (v *geckoPrintVisitor) geckoLhsType(lhs Expr, parents []Node, pos Pos) stri
 	case *SelectorExpr:
 		return v.fieldTypes[x.Sel.Value]
 	case *IndexExpr:
-		// errs[i] = print(...) with errs declared []error.
+		// errs[i] = print(...) with errs declared []error: rejected.
 		typ := v.geckoLhsType(x.X, parents, pos)
 		if strings.HasPrefix(typ, "[]") {
 			return typ[2:]
@@ -1187,18 +1272,37 @@ func (v *geckoPrintVisitor) geckoLhsType(lhs Expr, parents []Node, pos Pos) stri
 /**
  * geckoPrintRoleOf decides which role a print/println call plays from
  * its syntactic context. The parser has no type information, so only
- * contexts whose destination type is spelled in the source (or forced
- * by the construct, like throw) pick the string/error role; anything
- * else keeps the historical output role returning (int, error), which
- * is also what a statement or a two-value assignment expects. Ambiguous
- * value positions name the destination explicitly instead:
- * print(string, ...) and print(error, ..., cause).
+ * contexts whose destination type is spelled in the source pick the
+ * string role; anything else keeps the historical output role returning
+ * (int, error), which is also what a statement or a two-value
+ * assignment expects. Ambiguous string positions name the destination
+ * explicitly instead: print(string, ...).
+ *
+ * A context that spells an error destination is the removed idiom: it
+ * records a diagnostic teaching error(...) / throw with a template in
+ * pc.reject and lowers to the error constructor, so the diagnostic is
+ * the only error the program reports.
  */
-func (v *geckoPrintVisitor) geckoPrintRoleOf(pc geckoPrintCall) geckoPrintRole {
+func (v *geckoPrintVisitor) geckoPrintRoleOf(pc *geckoPrintCall) geckoPrintRole {
 	call := pc.call
 	pos := call.Pos()
-	// Explicit destination: print(string, ...) / print(error, ...).
-	// A user declaration named string/error shadows the destination.
+	name := "print"
+	if id, ok := call.Fun.(*Name); ok {
+		name = id.Value
+	}
+	rejectErrorContext := func() {
+		pc.reject = name + "(...) does not build an error; use error(...) instead"
+	}
+	roleFor := func(typ string) (geckoPrintRole, bool) {
+		role, ok := geckoRoleForType(typ)
+		if ok && role == geckoPrintErrorContext {
+			rejectErrorContext()
+		}
+		return role, ok
+	}
+	// Explicit destination: print(string, ...) formats to a string.
+	// print(error, ...) is the removed idiom. A user declaration named
+	// string/error shadows the destination spelling.
 	if len(call.ArgList) > 0 {
 		if id, ok := call.ArgList[0].(*Name); ok && (id.Value == "string" || id.Value == "error") &&
 			!v.declared(id.Value, pc.parents, pos) {
@@ -1206,7 +1310,9 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc geckoPrintCall) geckoPrintRole {
 			if id.Value == "string" {
 				return geckoPrintString
 			}
-			return geckoPrintError
+			pc.reject = name + "(error, ...) is not supported: " + name +
+				" does not build an error; use error(...) instead"
+			return geckoPrintErrorContext
 		}
 	}
 	// Nearest structural parent, skipping parentheses.
@@ -1229,14 +1335,14 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc geckoPrintCall) geckoPrintRole {
 		results := geckoResultTypes(pc.parents)
 		if list, ok := p.Results.(*ListExpr); ok {
 			if i := geckoListIndex(list, call); i >= 0 && i < len(results) {
-				if role, ok := geckoRoleForType(results[i]); ok {
+				if role, ok := roleFor(results[i]); ok {
 					return role
 				}
 			}
 			return geckoPrintOutput
 		}
 		if len(results) == 1 {
-			if role, ok := geckoRoleForType(results[0]); ok {
+			if role, ok := roleFor(results[0]); ok {
 				return role
 			}
 		}
@@ -1254,7 +1360,7 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc geckoPrintCall) geckoPrintRole {
 		if list, ok := p.Rhs.(*ListExpr); ok {
 			i := geckoListIndex(list, call)
 			if lhs, ok := p.Lhs.(*ListExpr); ok && i >= 0 && i < len(lhs.ElemList) {
-				if role, ok := geckoRoleForType(v.geckoLhsType(lhs.ElemList[i], pc.parents, pos)); ok {
+				if role, ok := roleFor(v.geckoLhsType(lhs.ElemList[i], pc.parents, pos)); ok {
 					return role
 				}
 			}
@@ -1264,7 +1370,7 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc geckoPrintCall) geckoPrintRole {
 			// n, err = println(w, x): the (int, error) pair.
 			return geckoPrintOutput
 		}
-		if role, ok := geckoRoleForType(v.geckoLhsType(p.Lhs, pc.parents, pos)); ok {
+		if role, ok := roleFor(v.geckoLhsType(p.Lhs, pc.parents, pos)); ok {
 			return role
 		}
 		return geckoPrintOutput
@@ -1272,7 +1378,7 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc geckoPrintCall) geckoPrintRole {
 		if len(p.NameList) > 1 {
 			return geckoPrintOutput
 		}
-		if role, ok := geckoRoleForType(geckoTypeString(p.Type)); ok {
+		if role, ok := roleFor(geckoTypeString(p.Type)); ok {
 			return role
 		}
 		if p.Type == nil {
@@ -1291,18 +1397,22 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc geckoPrintCall) geckoPrintRole {
 		}
 		return geckoPrintOutput
 	case *CallExpr:
-		// Argument position. throw lowers to panic(...): the thrown
-		// value is an error, so catch receives it with its cause.
+		// Argument position.
 		if id, ok := p.Fun.(*Name); ok {
 			switch id.Value {
+			case "_geckoThrow":
+				// throw print(...) is the removed idiom.
+				pc.reject = "throw " + name + "(...) is not supported: " + name +
+					" does not build an error; use throw `message: ${err}` or throw error(...) instead"
+				return geckoPrintErrorContext
 			case "panic":
-				return geckoPrintError
-			case "print", "println", "quote", "input":
+				pc.reject = "panic(" + name + "(...)) is not supported: " + name +
+					" does not build an error; use panic(error(...)) or throw a template string instead"
+				return geckoPrintErrorContext
+			case "print", "println", "quote", "input", "string", "error":
+				// Nested formatting, a string conversion, or the
+				// message of the error constructor: format to text.
 				return geckoPrintString
-			case "string":
-				return geckoPrintString
-			case "error":
-				return geckoPrintError
 			}
 			// A function declared in this file: its parameter type
 			// at this position decides.
@@ -1317,7 +1427,7 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc geckoPrintCall) geckoPrintRole {
 							j = len(params) - 1
 						}
 						if j >= 0 {
-							if role, ok := geckoRoleForType(params[j]); ok {
+							if role, ok := roleFor(params[j]); ok {
 								return role
 							}
 						}
@@ -1326,16 +1436,28 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc geckoPrintCall) geckoPrintRole {
 			}
 		}
 		if sel, ok := p.Fun.(*SelectorExpr); ok {
-			// errors.Is(err, target) / errors.As(err, &target): the
-			// first argument is an error by construction.
-			if (sel.Sel.Value == "Is" || sel.Sel.Value == "As") &&
-				len(p.ArgList) > 0 && p.ArgList[0] == Expr(call) {
-				return geckoPrintError
+			// A template interpolation or quote(...) formats the
+			// value to text.
+			if base, ok := sel.X.(*Name); ok && base.Value == "_geckoFmt" &&
+				(sel.Sel.Value == "Sprint" || sel.Sel.Value == "Sprintf") {
+				return geckoPrintString
+			}
+			// errors.Is(err, target) / errors.As(err, &target) /
+			// errors.Join(errs...): the argument is an error by
+			// construction.
+			if ((sel.Sel.Value == "Is" || sel.Sel.Value == "As") &&
+				len(p.ArgList) > 0 && p.ArgList[0] == Expr(call)) ||
+				(sel.Sel.Value == "Join" && func() bool {
+					base, ok := sel.X.(*Name)
+					return ok && base.Value == "errors"
+				}()) {
+				rejectErrorContext()
+				return geckoPrintErrorContext
 			}
 			if params, ok := v.funcParams[sel.Sel.Value]; ok && params != nil {
 				for i, arg := range p.ArgList {
 					if arg == Expr(call) && i < len(params) {
-						if role, ok := geckoRoleForType(params[i]); ok {
+						if role, ok := roleFor(params[i]); ok {
 							return role
 						}
 					}
@@ -1343,9 +1465,23 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc geckoPrintCall) geckoPrintRole {
 			}
 		}
 		return geckoPrintOutput
+	case *CompositeLit:
+		// []error{print(...)} / map[string]error{...: print(...)}:
+		// the element type is spelled in the literal.
+		if role, ok := roleFor(geckoElemType(geckoTypeString(p.Type))); ok {
+			return role
+		}
+		return geckoPrintOutput
 	case *KeyValueExpr:
+		if len(parents) >= 2 {
+			if grand, ok := parents[len(parents)-2].(*CompositeLit); ok {
+				if role, ok := roleFor(geckoElemType(geckoTypeString(grand.Type))); ok {
+					return role
+				}
+			}
+		}
 		if key, ok := p.Key.(*Name); ok {
-			if role, ok := geckoRoleForType(v.fieldTypes[key.Value]); ok {
+			if role, ok := roleFor(v.fieldTypes[key.Value]); ok {
 				return role
 			}
 		}
@@ -1359,20 +1495,20 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc geckoPrintCall) geckoPrintRole {
 			case *ReturnStmt:
 				results := geckoResultTypes(pc.parents)
 				if i := geckoListIndex(p, call); i >= 0 && i < len(results) {
-					if role, ok := geckoRoleForType(results[i]); ok {
+					if role, ok := roleFor(results[i]); ok {
 						return role
 					}
 				}
 			case *AssignStmt:
 				if lhs, ok := grand.Lhs.(*ListExpr); ok {
 					if i := geckoListIndex(p, call); i >= 0 && i < len(lhs.ElemList) {
-						if role, ok := geckoRoleForType(v.geckoLhsType(lhs.ElemList[i], pc.parents, pos)); ok {
+						if role, ok := roleFor(v.geckoLhsType(lhs.ElemList[i], pc.parents, pos)); ok {
 							return role
 						}
 					}
 				}
 			case *VarDecl:
-				if role, ok := geckoRoleForType(geckoTypeString(grand.Type)); ok {
+				if role, ok := roleFor(geckoTypeString(grand.Type)); ok {
 					return role
 				}
 				if grand.Type == nil {
@@ -1386,28 +1522,258 @@ func (v *geckoPrintVisitor) geckoPrintRoleOf(pc geckoPrintCall) geckoPrintRole {
 }
 
 /**
- * geckoLowerPrints lowers print/println/quote/input calls. It reports
- * whether any call was lowered (runtime helpers are needed) and whether
- * the lowered code references _geckoFmt directly (quote only; print and
- * println go through the helpers, which import fmt themselves).
+ * geckoTemplateRewrite binds every interpolation of a message template
+ * to a temporary, in source order, so the value is evaluated once and
+ * can join the error chain when it is itself an error. Only the
+ * template shape the parser produces is rewritten: string literals,
+ * concatenation, parentheses and the _geckoFmt Sprint/Sprintf leaves
+ * an interpolation (or quote) lowers to. Anything else is an opaque
+ * operand evaluated in place, and an error hidden inside it (for
+ * example throw load(`failed: ${err}`)) contributes its text only;
+ * pass it as an explicit cause to error(...) to keep the chain.
  */
-func geckoLowerPrints(f *File) (lowered, needsFmt bool) {
+type geckoTemplateRewrite struct {
+	temps      []Stmt
+	candidates []Expr
+	next       int
+}
+
+func (r *geckoTemplateRewrite) bind(pos Pos, value Expr) Expr {
+	name := "_geckoInterp" + strconv.Itoa(r.next)
+	r.next++
+	r.temps = append(r.temps, geckoDefineNode(pos, name, value))
+	r.candidates = append(r.candidates, NewName(pos, name))
+	return NewName(pos, name)
+}
+
+func (r *geckoTemplateRewrite) rewrite(expr Expr) Expr {
+	switch x := expr.(type) {
+	case *ParenExpr:
+		x.X = r.rewrite(x.X)
+		return x
+	case *Operation:
+		if x.Op == Add && x.Y != nil {
+			x.X = r.rewrite(x.X)
+			x.Y = r.rewrite(x.Y)
+		}
+		return x
+	case *CallExpr:
+		sel, ok := x.Fun.(*SelectorExpr)
+		if !ok || len(x.ArgList) == 0 {
+			return x
+		}
+		base, ok := sel.X.(*Name)
+		if !ok || base.Value != "_geckoFmt" ||
+			(sel.Sel.Value != "Sprint" && sel.Sel.Value != "Sprintf") {
+			return x
+		}
+		// The interpolated value is the last argument; any earlier
+		// Sprintf arguments are the format and dynamic width or
+		// precision. A nested template rewrites inside first, so its
+		// own interpolations keep their causes.
+		last := len(x.ArgList) - 1
+		x.ArgList[last] = r.bind(x.Pos(), r.rewrite(x.ArgList[last]))
+		return x
+	}
+	return expr
+}
+
+// geckoAnySlice builds a []any literal, or nil for no elements.
+func geckoAnySlice(pos Pos, elems []Expr) Expr {
+	if len(elems) == 0 {
+		return NewName(pos, "nil")
+	}
+	typ := new(SliceType)
+	typ.pos = pos
+	typ.Elem = NewName(pos, "any")
+	lit := new(CompositeLit)
+	lit.pos = pos
+	lit.Type = typ
+	lit.ElemList = elems
+	lit.Rbrace = pos
+	return lit
+}
+
+// geckoErrorClosure wraps statements returning an error in an
+// immediately invoked func() error.
+func geckoErrorClosure(pos Pos, body []Stmt) Expr {
+	ft := new(FuncType)
+	ft.pos = pos
+	ft.ResultList = []*Field{{Type: NewName(pos, "error"), node: node{pos: pos}}}
+	lit := &FuncLit{Type: ft, Body: &BlockStmt{List: body, Rbrace: pos, stmt: stmt{node: node{pos: pos}}}, expr: expr{node: node{pos: pos}}}
+	lit.pos = pos
+	call := &CallExpr{Fun: lit, expr: expr{node: node{pos: pos}}}
+	call.pos = pos
+	return call
+}
+
+/**
+ * geckoErrorTemplateCall builds the error for a message template whose
+ * interpolations were bound by geckoTemplateRewrite, plus any explicit
+ * cause arguments, bound to temporaries in source order after the
+ * interpolations.
+ */
+func geckoErrorTemplateCall(pos Pos, rw *geckoTemplateRewrite, message Expr, rest []Expr) Expr {
+	body := append([]Stmt{}, rw.temps...)
+	var restNames []Expr
+	for _, arg := range rest {
+		name := "_geckoInterp" + strconv.Itoa(rw.next)
+		rw.next++
+		body = append(body, geckoDefineNode(pos, name, arg))
+		restNames = append(restNames, NewName(pos, name))
+	}
+	result := geckoCallNode(pos, NewName(pos, "_geckoErrorTemplate"), []Expr{
+		message,
+		geckoAnySlice(pos, rw.candidates),
+		geckoAnySlice(pos, restNames),
+	})
+	body = append(body, geckoReturn(pos, result))
+	return geckoErrorClosure(pos, body)
+}
+
+/**
+ * geckoLowerErrorCall lowers the error(message, causes...) constructor.
+ * It reports whether the call was lowered: a declaration named error
+ * visible in this file shadows the constructor and keeps its meaning.
+ */
+func (v *geckoPrintVisitor) geckoLowerErrorCall(p *parser, pc geckoPrintCall) bool {
+	call := pc.call
+	pos := call.Pos()
+	if v.shadowed("error", pc.parents, pos) {
+		return false
+	}
+	if len(call.ArgList) == 0 {
+		p.errorAt(pos, "error(...) requires a message; use error(`message`) or error(`message`, cause)")
+		call.Fun = NewName(pos, "_geckoError")
+		call.ArgList = []Expr{geckoStringLit("", pos)}
+		return true
+	}
+	message := call.ArgList[0]
+	if len(call.ArgList) == 1 && !v.geckoStringish(message, pc.parents, pos) {
+		// error(err) / error(null) / error(SomeError(...)): the
+		// conversion spelling, left exactly as written.
+		return false
+	}
+	if v.geckoStringish(message, pc.parents, pos) {
+		rw := new(geckoTemplateRewrite)
+		rewritten := rw.rewrite(message)
+		if len(rw.candidates) > 0 {
+			closure := geckoErrorTemplateCall(pos, rw, rewritten, call.ArgList[1:])
+			*call = *closure.(*CallExpr)
+			return true
+		}
+	}
+	call.Fun = NewName(pos, "_geckoError")
+	geckoWrapEvalArgs(call)
+	return true
+}
+
+/**
+ * geckoLowerThrowCall lowers a throw statement, parsed as a placeholder
+ * _geckoThrow(value) call, to panic with the thrown value converted:
+ * a string or template becomes an error (keeping an interpolated error
+ * as cause), an error value is raised unchanged, and any other value
+ * is raised as-is. The string/error decision for a value whose type is
+ * not spelled in the source is made by _geckoThrowValue at run time,
+ * so throw msg and throw load() behave like throw `message` when they
+ * produce a string, and like throw err when they produce an error.
+ */
+func (v *geckoPrintVisitor) geckoLowerThrowCall(pc geckoPrintCall) {
+	call := pc.call
+	pos := call.Pos()
+	call.Fun = NewName(pos, "panic")
+	if len(call.ArgList) != 1 {
+		return
+	}
+	arg := call.ArgList[0]
+	if inner, ok := arg.(*CallExpr); ok {
+		if id, ok := inner.Fun.(*Name); ok {
+			switch id.Value {
+			case "print", "println":
+				// Rejected in geckoPrintRoleOf; lower to the error
+				// constructor so no cascading type error follows.
+				inner.Fun = NewName(inner.Pos(), "_geckoError")
+				geckoWrapEvalArgs(inner)
+				return
+			case "error":
+				// throw error(...) raises the constructed error;
+				// the constructor lowering handles the call itself.
+				if !v.shadowed("error", pc.parents, pos) {
+					return
+				}
+			}
+		}
+	}
+	if v.geckoStringish(arg, pc.parents, pos) {
+		rw := new(geckoTemplateRewrite)
+		rewritten := rw.rewrite(arg)
+		if len(rw.candidates) > 0 {
+			call.ArgList[0] = geckoErrorTemplateCall(pos, rw, rewritten, nil)
+			return
+		}
+		call.ArgList[0] = geckoCallNode(pos, NewName(pos, "_geckoError"), []Expr{arg})
+		return
+	}
+	call.ArgList[0] = geckoCallNode(pos, NewName(pos, "_geckoThrowValue"), []Expr{arg})
+}
+
+/**
+ * geckoLowerPrints lowers print/println/quote/input calls, the
+ * error(...) constructor and throw statements. It reports whether any
+ * call was lowered (runtime helpers are needed) and whether the lowered
+ * code references _geckoFmt directly (quote and templates only; print
+ * and println go through the helpers, which import fmt themselves).
+ */
+func geckoLowerPrints(p *parser, f *File) (lowered, needsFmt bool) {
 	v := new(geckoPrintVisitor)
 	Walk(f, v)
-	if len(v.calls) == 0 {
+	if len(v.calls) == 0 && len(v.errorCalls) == 0 && len(v.throwCalls) == 0 {
 		return false, false
 	}
 
 	for i := range v.calls {
 		if id, ok := v.calls[i].call.Fun.(*Name); ok && (id.Value == "print" || id.Value == "println") {
-			v.calls[i].role = v.geckoPrintRoleOf(v.calls[i])
+			v.calls[i].role = v.geckoPrintRoleOf(&v.calls[i])
+			if v.calls[i].reject != "" {
+				p.errorAt(v.calls[i].call.Pos(), v.calls[i].reject)
+			}
+		}
+	}
+	// The migrated runtime implementation spells panic as throw and
+	// cannot import the helpers the error conversion needs, so its
+	// throw stays plain panic. The path check keeps a user package
+	// that merely happens to be named runtime on the language rule
+	// unless it also lives in a src/runtime directory.
+	runtimeImpl := f.PkgName != nil && f.PkgName.Value == "runtime" &&
+		strings.Contains(p.file.Filename(), "/src/runtime/")
+	for _, pc := range v.throwCalls {
+		if runtimeImpl {
+			pc.call.Fun = NewName(pc.call.Pos(), "panic")
+			continue
+		}
+		v.geckoLowerThrowCall(pc)
+		lowered = true
+	}
+	for _, pc := range v.errorCalls {
+		if v.geckoLowerErrorCall(p, pc) {
+			lowered = true
 		}
 	}
 
 	name := NewName(f.PkgName.Pos(), "_geckoFmt")
 	for _, pc := range v.calls {
 		call := pc.call
-		id := call.Fun.(*Name)
+		id, ok := call.Fun.(*Name)
+		if !ok {
+			continue
+		}
+		switch id.Value {
+		case "print", "println", "quote", "input":
+			lowered = true
+		default:
+			// Already consumed by throw lowering.
+			continue
+		}
 		if id.Value == "input" {
 			// input(prompt?) reads one line from stdin; see _geckoInput.
 			call.Fun = NewName(id.Pos(), "_geckoInput")
@@ -1431,11 +1797,10 @@ func geckoLowerPrints(f *File) (lowered, needsFmt bool) {
 				if id.Value == "println" {
 					helper = "_geckoSprintln"
 				}
-			case geckoPrintError:
-				helper = "_geckoPrintError"
-				if id.Value == "println" {
-					helper = "_geckoPrintlnError"
-				}
+			case geckoPrintErrorContext:
+				// Rejected above; the error constructor keeps the
+				// rest of the program type-checking.
+				helper = "_geckoError"
 			default:
 				if id.Value == "println" {
 					helper = "_geckoPrintln"
@@ -1461,7 +1826,7 @@ func geckoLowerPrints(f *File) (lowered, needsFmt bool) {
 			call.ArgList[i] = &CallExpr{Fun: wrapper, ArgList: []Expr{arg}, expr: expr{node: node{pos: pos}}}
 		}
 	}
-	return true, needsFmt
+	return lowered, needsFmt
 }
 
 /**
@@ -1628,7 +1993,13 @@ func geckoDeferNode(pos Pos, call Expr) *CallStmt {
 	return s
 }
 
-// geckoThrowStmt lowers Gecko's prefix `throw expr` to a panic(expr) call.
+/**
+ * geckoThrowStmt parses Gecko's prefix `throw expr` as a placeholder
+ * _geckoThrow(expr) call. geckoLowerThrowCall turns it into panic with
+ * the value converted (a string becomes an error); keeping throw
+ * distinct from a written panic(...) is what lets panic keep its
+ * legacy meaning while throw gains the error conversion.
+ */
 func (p *parser) geckoThrowStmt() Stmt {
 	pos := p.pos()
 	p.next() // throw
@@ -1636,7 +2007,7 @@ func (p *parser) geckoThrowStmt() Stmt {
 	s := new(ExprStmt)
 	s.pos = pos
 	s.simpleStmt.stmt.node.pos = pos
-	s.X = geckoCallNode(pos, NewName(pos, "panic"), []Expr{arg})
+	s.X = geckoCallNode(pos, NewName(pos, "_geckoThrow"), []Expr{arg})
 	return s
 }
 
@@ -1810,8 +2181,8 @@ func geckoEnsureRuntimeHelpers(p *parser, f *File) {
 		"_geckoInput", "_geckoSprint", "_geckoEvalArg", "_geckoPrintArg",
 		"_geckoWriteTarget", "_geckoSplitWriter", "_geckoNormalizePrintArgs",
 		"_geckoPrint", "_geckoPrintln", "_geckoSprintln",
-		"_geckoWrappedError", "_geckoMakeError", "_geckoPrintError",
-		"_geckoPrintlnError",
+		"_geckoWrappedError", "_geckoWrapError", "_geckoMakeError",
+		"_geckoError", "_geckoErrorTemplate", "_geckoThrowValue",
 	} {
 		rewrites[helper] = helper + suffix
 	}
@@ -1893,8 +2264,9 @@ func _geckoSprintln(args ...any) string {
 	return _geckoHelperFmt.Sprintln(args...)
 }
 
-// _geckoWrappedError is the error built by print/println in an error
-// context. causes keeps the chain errors.Is/As walk, like %w.
+// _geckoWrappedError is the error built by the error constructor and
+// by throwing a string. causes keeps the chain errors.Is/As walk,
+// like %w.
 type _geckoWrappedError struct {
 	msg    string
 	causes []error
@@ -1904,12 +2276,26 @@ func (e *_geckoWrappedError) Error() string { return e.msg }
 
 func (e *_geckoWrappedError) Unwrap() []error { return e.causes }
 
-// _geckoMakeError builds the error for print/println in an error
-// context. An argument that is itself an error is a cause, not a
-// value: it is appended to the message when the formatted text does
-// not already contain it, and kept in the chain. A nil error argument
-// is dropped, so passing a possibly-nil cause is safe either way.
-func _geckoMakeError(newline bool, args []any) error {
+// _geckoWrapError finishes an error message with its causes: a cause
+// is appended to the message when the text does not already contain
+// it, and kept in the chain either way.
+func _geckoWrapError(msg string, causes []error) error {
+	for _, cause := range causes {
+		text := cause.Error()
+		if msg == "" {
+			msg = text
+		} else if !_geckoStrings.Contains(msg, text) {
+			msg += ": " + text
+		}
+	}
+	return &_geckoWrappedError{msg: msg, causes: causes}
+}
+
+// _geckoMakeError builds an error from formatted values and causes.
+// An argument that is itself an error is a cause, not a value. A nil
+// error argument is dropped, so passing a possibly-nil cause is safe
+// either way.
+func _geckoMakeError(args []any) error {
 	var values []any
 	var causes []error
 	for _, arg := range args {
@@ -1922,29 +2308,67 @@ func _geckoMakeError(newline bool, args []any) error {
 		values = append(values, arg)
 	}
 	_geckoNormalizePrintArgs(values)
-	msg := _geckoHelperFmt.Sprint(values...)
-	for _, cause := range causes {
-		text := cause.Error()
-		if msg == "" {
-			msg = text
-		} else if !_geckoStrings.Contains(msg, text) {
-			msg += ": " + text
+	return _geckoWrapError(_geckoHelperFmt.Sprint(values...), causes)
+}
+
+// _geckoError is the error(message, causes...) constructor. A single
+// error argument is that error unchanged and a single nil is nil, so
+// the conversion spelling error(err) / error(null) keeps its meaning.
+//
+//go:noinline
+func _geckoError(args ...any) error {
+	if len(args) == 1 {
+		if args[0] == nil {
+			return nil
+		}
+		if err, ok := args[0].(error); ok {
+			return err
 		}
 	}
-	if newline && !_geckoStrings.HasSuffix(msg, "\n") {
-		msg += "\n"
+	return _geckoMakeError(args)
+}
+
+// _geckoErrorTemplate builds the error for a message template.
+// interpolated holds every interpolation value: one that is itself an
+// error joins the chain as a cause, the rest only contributed text.
+// rest holds the explicit arguments after the message, treated like
+// _geckoMakeError arguments.
+//
+//go:noinline
+func _geckoErrorTemplate(msg string, interpolated []any, rest []any) error {
+	var causes []error
+	for _, value := range interpolated {
+		if cause, ok := value.(error); ok && cause != nil && !_geckoIsNil(cause) {
+			causes = append(causes, cause)
+		}
 	}
-	return &_geckoWrappedError{msg: msg, causes: causes}
+	values := []any{msg}
+	for _, arg := range rest {
+		if cause, ok := arg.(error); ok {
+			if cause != nil && !_geckoIsNil(cause) {
+				causes = append(causes, cause)
+			}
+			continue
+		}
+		values = append(values, arg)
+	}
+	_geckoNormalizePrintArgs(values)
+	return _geckoWrapError(_geckoHelperFmt.Sprint(values...), causes)
 }
 
+// _geckoThrowValue converts a thrown value whose type is not spelled
+// in the source: a string becomes an error, an error is raised
+// unchanged, and any other value is raised as-is for catch.
+//
 //go:noinline
-func _geckoPrintError(args ...any) error {
-	return _geckoMakeError(false, args)
-}
-
-//go:noinline
-func _geckoPrintlnError(args ...any) error {
-	return _geckoMakeError(true, args)
+func _geckoThrowValue(value any) any {
+	switch thrown := value.(type) {
+	case string:
+		return _geckoError(thrown)
+	case error:
+		return thrown
+	}
+	return value
 }
 
 // _geckoEvalArg is the identity. print/println/input arguments are

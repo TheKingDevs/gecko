@@ -546,7 +546,7 @@ func (p *parser) fileOrNil() *File {
 		}
 		geckoRewriteExportedFields(f, p.geckoNameMap, p.geckoExportedFields)
 		geckoFoldCompoundAssign(f)
-		if lowered, needsFmt := geckoLowerPrints(f); lowered {
+		if lowered, needsFmt := geckoLowerPrints(p, f); lowered {
 			p.geckoUseRuntime = true
 			if needsFmt || p.geckoUseFmt {
 				geckoEnsureFmt(f)
@@ -3127,7 +3127,7 @@ func (p *parser) stmtOrNil() Stmt {
 		defer p.trace("stmt " + p.tok.String())()
 	}
 
-	// Gecko throw is a prefix expression mapped to panic(...).
+	// Gecko throw is a prefix statement; see geckoThrowStmt.
 	if p.gecko && p.tok == _Name && p.lit == "throw" {
 		p.clearPragma()
 		return p.geckoThrowStmt()

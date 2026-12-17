@@ -601,10 +601,12 @@ println(strings.ToUpper(a), strings.Contains(a, "eck"))
 Backtick strings containing `${...}` are template strings. They interpolate
 variables, expressions, string expressions, ternaries, and nested templates in
 `print`, `println`, assignments, and return values. `print`/`println` in a
-string context format without writing; in an error context (error result
-or assignment, `throw`) they build an error and keep an error argument as
-the cause for `errors.Is`/`As`. Name the destination where the type is not
-spelled in the source: `print(string, ...)` / `print(error, ..., cause)`. A backtick string without `${...}` remains raw.
+string context format without writing and never build an error; name the
+string destination where the type is not spelled in the source:
+`print(string, ...)`. Errors are values: `error(message, causes...)` builds
+one, keeping a cause argument (or an error interpolated into the message
+template) for `errors.Is`/`As`, and `throw` with a template raises an error
+built from the message. A backtick string without `${...}` remains raw.
 
 ```gecko
 var name = "Gecko"
@@ -727,8 +729,10 @@ func validate(age: int): error {
 }
 ```
 
-`error` is available, and `print` in an error context (or `throw print(...)`)
-builds one with its cause chain; `errors.New` remains for sentinel values. To implement Go's
+`error(message, causes...)` builds an error with its cause chain, and
+`throw` with a string/template raises one; `errors.New` remains for
+sentinel values. `throw print(...)` and `print(error, ...)` are rejected:
+print does not build an error. To implement Go's
 `error` interface, the `Error` method must be exported: Gecko lowers private
 method names, so without `export Error` the build fails with
 `*ValidationError does not implement error (missing method Error)`.

@@ -262,8 +262,9 @@ want the behavior modeled instead of inventing a translation.
 
 Use backtick strings with `${...}` and `print`/`println` in context instead
 of the `fmt` formatting family: statement writes, string context formats
-without writing, error context builds an error with its cause
-(`` return print(`load ${name}`, err) ``, `throw print(...)`). Expressions, a ternary inside the expression, and nested
+without writing, and the `error(...)` constructor builds an error with its
+cause (`` return error(`load ${name}`, err) ``, `` throw `load failed: ${err}` ``).
+Print never builds an error. Expressions, a ternary inside the expression, and nested
 templates are supported; plain backtick strings stay raw.
 
 ```gecko
