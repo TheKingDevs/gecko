@@ -801,9 +801,20 @@ For new control flow prefer `throw` with `try`/`catch`/`finally` (section 10).
 ### 20. Strings, runes and comments
 
 Double-quoted strings, backtick raw strings, backtick template strings and
-rune literals are preserved by the frontend. Comments (`// ...`, `/* ... */`)
-are never rewritten, so a comment containing `if x {` does not trigger a
-diagnostic. Only real source tokens are checked.
+rune literals are preserved by the frontend. Comments are never rewritten, so
+a comment containing `if x {` does not trigger a diagnostic. Only real source
+tokens are checked.
+
+Comment form: a short comment that fits on one line uses `//` (inline when
+that reads better); a long comment or documentation uses a `/** ... */`
+block with the `*` aligned and the closing ` */` on its own line. GkDoc is
+that block before a declaration, only where documentation is actually needed
+(public/exported API, didactic examples) — summary line, then
+`@param { type } name - description` per parameter and
+`@returns { type } - description` when it returns a value. Do not add GkDoc
+to every declaration. Changing comment form never changes its language or
+content; directives (`//go:...`, build tags), license headers and
+generated-file markers keep their own forms.
 
 ## Workflow
 

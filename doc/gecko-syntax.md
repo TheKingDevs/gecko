@@ -428,19 +428,39 @@ terminal. `NO_COLOR` disables them, `FORCE_COLOR` enables them, and
 `GECKO_COLOR=always` or `GECKO_COLOR=never` overrides both, taking precedence
 like `GPM_COLOR`. Redirected output is plain unless color is forced.
 
-## GkDoc
+## Comments and GkDoc
 
-GkDoc is Gecko's TSDoc-style documentation comment. It starts with `/**`, ends
-with `*/`, and may be placed before a function, method, constructor or other
-top-level declaration:
+A short comment that fits on one line uses `//`, inline when that reads
+better:
 
 ```gecko
-/** Auth is a function for authtentication users
- * @param { String } name - username for login*/
-func Auth(name) {
-	println(`welcome ${name}`)
+func main() {
+	println("simple comment, one line") // trailing note
 }
 ```
+
+A long comment, or documentation, uses a `/** ... */` block with the `*`
+aligned and the closing ` */` on its own line. GkDoc is Gecko's TSDoc-style
+documentation comment: that same block, placed before a function, method,
+constructor or other top-level declaration, used only where documentation is
+actually needed (a public or exported declaration, or a didactic example) —
+not on every declaration:
+
+```gecko
+/**
+ * isLogged valida a sessão do usuário.
+ * @param { int } id - ID do usuário
+ * @param { string } name - nome do usuário
+ * @returns { boolean } - true se existir, false senão.
+ */
+func isLogged(id: int, name: string): boolean {
+	return id > 0 && name != ""
+}
+```
+
+The minimum GkDoc form is a summary line, one
+`@param { type } name - description` per parameter and, when the declaration
+returns a value, `@returns { type } - description`.
 
 `@param { Type } name - description` is checked against the declaration's
 parameters. Unknown parameter names, missing or invalid types, duplicate tags
@@ -452,8 +472,9 @@ the file or be qualified.
 In common mode, a GkDoc type can supply an explicit backing type for a parameter,
 but no hint is required: top-level parameters are inferred from their bodies and
 call sites. In typed mode a GkDoc type must agree with the explicit annotation.
-Other tags and prose are preserved verbatim: `gecko fmt` keeps GkDoc blocks,
-including the one-line closing `*/` form shown above.
+Other tags and prose are preserved verbatim: `gecko fmt` keeps both comment
+forms as written and does not reformat their contents. Directives
+(`//go:...`, build tags) and license headers keep their own forms.
 
 ## Shorthand literals
 

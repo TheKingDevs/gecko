@@ -78,3 +78,20 @@
   comments.
 - `src/simd/AGENTS.md` governs generated SIMD files: check
   `head -1 | grep 'Code generated'` before reading generated files.
+
+## Comments and GkDoc
+
+- Short comment that fits on one line: `//` (inline when that reads
+  better). Long comment or documentation: a `/** ... */` block with the
+  `*` aligned and the closing ` */` on its own line.
+- GkDoc is that block before a declaration, only where documentation is
+  actually needed (public/exported API, didactic examples): summary line,
+  `@param { type } name - description` per parameter and
+  `@returns { type } - description` when it returns a value. Do not add
+  GkDoc to every declaration or restate the obvious.
+- Changing comment form never changes language or content. Directives
+  (`//go:...`, build tags), license headers and generated-file markers
+  keep their own forms. The Go-derived std/toolchain tree keeps its
+  inherited comments; this rule governs the project's own code
+  (`gkmain`, `internal/gk*`, `project`, `sourcefs`, `gpm`, examples,
+  `tools/gecko-lsp`).
