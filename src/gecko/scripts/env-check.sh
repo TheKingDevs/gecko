@@ -45,7 +45,7 @@ mkdir -p "$tmp/home"
 # --- mapping visibility: every mapped GK* shows in `gecko env` ---
 mapped="GKOS GKARCH GKPATH GKBIN GKPROXY GKSUMDB GKCACHE GKMODCACHE GKFLAGS
 GKWORK GKENV GKTOOLCHAIN GK111MODULE GKAUTH GKVCS GKEXPERIMENT GKDEBUG
-GKTMPDIR GKCOVERDIR GKCACHEPROG GKTELEMETRY GKTELEMETRYDIR GKGCCFLAGS
+GKTMPDIR GKCACHEPROG GKGCCFLAGS
 GKHOSTOS GKHOSTARCH GKAMD64 GK386 GKARM GKARM64 GKPPC64 GKRISCV64 GKMIPS
 GKMIPS64 GKWASM GKMAXPROCS GKTRACEBACK GKMEMLIMIT GKGC"
 env_args=()
@@ -83,9 +83,8 @@ run_build "GKCACHE" ok "GKCACHE=$tmp/gkcache"
 [[ -d "$tmp/gkcache" ]] && ok "GKCACHE dir populated" || bad "GKCACHE dir populated"
 run_build "GKMODCACHE+GKPATH" ok "GKMODCACHE=$tmp/gkmodcache" "GKPATH=$tmp/gkpath"
 run_build "GKBIN" ok "GKBIN=$tmp/gkbin"
-mkdir -p "$tmp/gktmp" "$tmp/gkcover" "$tmp/gktelemetry"
+mkdir -p "$tmp/gktmp"
 run_build "GKTMPDIR" ok "GKTMPDIR=$tmp/gktmp"
-run_build "GKCOVERDIR" ok "GKCOVERDIR=$tmp/gkcover"
 
 # --- module behavior ---
 run_build "GKPROXY=off local build" ok GKPROXY=off
@@ -107,7 +106,6 @@ run_build "GKWORK forced off" ok "GKWORK=$tmp/nope.work"
 
 # --- runtime knobs are accepted ---
 run_build "GKMAXPROCS/GKGC/GKMEMLIMIT/GKTRACEBACK" ok GKMAXPROCS=2 GKGC=50 GKMEMLIMIT=512MiB GKTRACEBACK=single
-run_build "GKTELEMETRY=off" ok GKTELEMETRY=off "GKTELEMETRYDIR=$tmp/gktelemetry"
 run_build "GKGCCFLAGS" ok GKGCCFLAGS=-O2
 
 printf 'env-check: %s\n' "$([[ $fail == 0 ]] && echo ok || echo FAILED)"

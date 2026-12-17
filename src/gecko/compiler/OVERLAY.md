@@ -2,7 +2,9 @@
 
 Real source files mirroring GOROOT paths. This tree is the single source of
 truth for the Gecko compiler frontend: scanner, parser, AST lowering
-(`gecko_lower.go`), package loader and the shared import-alias package
+(`gecko_lower.go`), package loader, the bundled driver entry point
+(`src/cmd/go/main.go`, build command only, no telemetry or toolchain
+switching) and the shared import-alias package
 (`src/internal/geckoalias`, used by cmd/compile, go/parser and cmd/go).
 
 Packaging (`scripts/apply-overlay.sh`) copies this tree over a stock Go

@@ -1929,6 +1929,14 @@ func gkDeclaredNames(decl: *GkDecl, topOnly: bool): []string {
 		}
 		var ctor: *GkMethod
 		if (ctor = gkConstructor(decl.class); ctor != null) {
+			// A promoted constructor parameter is a field, so it can
+			// be named by an export statement like a declared field.
+			var param: GkParam
+			for (_, param = range ctor.params) {
+				if (param.property) {
+					add(param.name)
+				}
+			}
 			var assignments: []GkAssign = []GkAssign{}
 			gkScanAssignments(ctor.body.stmts, &assignments)
 			var assign: GkAssign
@@ -4899,9 +4907,9 @@ func (c: *GkNullCheck) accessError(from: GkToken, to: GkToken, info: *GkNullInfo
 	var msg: string = ""
 	if (info.state == gkNullAlways) {
 		if (what == "index") {
-			msg = `"${base}" is always null here: assign a value before indexing it`
+			msg = `"${base}" is always null here: use '${base}?.[...]' or assign a value first`
 		} else if (what == "call") {
-			msg = `"${base}" is always null here: assign a value before calling it`
+			msg = `"${base}" is always null here: use '${base}?.(...)' or assign a value first`
 		} else if (what == "deref") {
 			msg = `"${base}" is always null here: assign a value before dereferencing it`
 		} else {
@@ -4911,12 +4919,12 @@ func (c: *GkNullCheck) accessError(from: GkToken, to: GkToken, info: *GkNullInfo
 	}
 	if (what == "index") {
 		if (info.kind == "local") {
-			msg = `"${base}" may be null here: check 'if (${base} != null)' first or assert '${base}![...]'`
+			msg = `"${base}" may be null here: use '${base}?.[...]', check 'if (${base} != null)' first, or assert '${base}![...]'`
 		} else {
-			msg = `"${base}" may be null here: assign it to a variable and check that first, or assert '${base}![...]'`
+			msg = `"${base}" may be null here: use '${base}?.[...]', assign it to a variable and check that first, or assert '${base}![...]'`
 		}
 	} else if (what == "call") {
-		msg = `"${base}" may be null here: check it before calling it or assert '${base}!(...)'`
+		msg = `"${base}" may be null here: use '${base}?.(...)', check it before calling it, or assert '${base}!(...)'`
 	} else if (what == "deref") {
 		msg = `"${base}" may be null here: check it before dereferencing it or assert '${base}!' first`
 	} else if (info.kind == "field" || info.kind == "global") {
@@ -6702,7 +6710,8 @@ func (c: *GkNullCheck) binaryOpAt(i: int, level: int): int {
  * scanChain scans a primary expression and its selector, index,
  * call and assertion steps. A plain selector, index or call on a
  * maybe-null or always-null base is the unsafe access; a safe
- * selector guards its own step and yields a maybe-null result when
+ * selector, index or call guards its own step and yields a
+ * maybe-null result when
  * the base may be null or the field is optional, so the next plain
  * step in the chain is checked again. An assertion '!' yields a
  * non-null result.
@@ -6733,6 +6742,78 @@ func (c: *GkNullCheck) scanChain(from: int, to: int, scope: *GkNullScope): (info
 			nextInfo.text = info.text + "?." + field
 			info = nextInfo
 			i = i + 3
+			continue
+		}
+		if (c.pair(i, "?", ".") && c.isP(i+2, "[")) {
+			// A safe index or slice guards its own step like a
+			// safe selector: 'scores?.[0]' is null when scores
+			// is null, and the index only runs otherwise. The
+			// result may still be null, so the next plain step
+			// in the chain is checked again.
+			var closeOpt: int = c.match(i + 2)
+			if (closeOpt < 0) {
+				break
+			}
+			var boundsOpt: []GkNullRange = c.splitTop(i+3, closeOpt, ":")
+			var boundOpt: GkNullRange
+			for (_, boundOpt = range boundsOpt) {
+				var oLo, oHi = c.trim(boundOpt.from, boundOpt.to)
+				if (oLo < oHi) {
+					var _, boundOptErr = c.scanExpr(oLo, oHi, scope)
+					if (boundOptErr != null) {
+						return info, boundOptErr
+					}
+				}
+			}
+			var stateOpt: gkNullState = gkNullUnknown
+			if (info.state == gkNullMaybe || info.state == gkNullAlways ||
+				info.elemOptional) {
+				stateOpt = gkNullMaybe
+			}
+			info = &GkNullInfo{
+				state: stateOpt, kind: "expr", text: info.text + "?.[...]",
+			}
+			i = closeOpt + 1
+			continue
+		}
+		if (c.pair(i, "?", ".") && c.isP(i+2, "(")) {
+			// A safe call guards its own step like a safe
+			// selector: 'cb?.()' is null when cb is null, and
+			// the arguments only run otherwise.
+			var closeCall: int = c.match(i + 2)
+			if (closeCall < 0) {
+				break
+			}
+			var capturedCall: []*GkNullVar = info.captured
+			c.pushPending(true)
+			var argsCall: []GkNullRange = c.splitTop(i+3, closeCall, ",")
+			var argCall: GkNullRange
+			for (_, argCall = range argsCall) {
+				var cLo, cHi = c.trim(argCall.from, argCall.to)
+				if (cLo >= cHi) {
+					continue
+				}
+				var _, argCallErr = c.scanExpr(cLo, cHi, scope)
+				if (argCallErr != null) {
+					c.popPending(scope, false)
+					return info, argCallErr
+				}
+			}
+			c.popPending(scope, true)
+			if (len(capturedCall) > 0) {
+				c.applyInvalidations(scope, capturedCall)
+			}
+			var stateCall: gkNullState = gkNullUnknown
+			if (info.state == gkNullMaybe || info.state == gkNullAlways) {
+				stateCall = gkNullMaybe
+			} else if (len(info.callResults) > 0) {
+				stateCall = info.callResults[0]
+			}
+			info = &GkNullInfo{
+				state: stateCall, kind: "expr", text: info.text + "?.(...)",
+				results: info.callResults,
+			}
+			i = closeCall + 1
 			continue
 		}
 		if (c.isP(i, ".") && c.tok(c.next(i+1)).kind == gkTokenIdent) {
