@@ -80,3 +80,44 @@
 - Documentar decisões importantes no local apropriado quando necessário para uso
   futuro, sem duplicar documentação existente.
 - Manter soluções simples, previsíveis e fáceis de evoluir.
+
+## 6. Branches semânticas e commits
+
+Usar branches semânticas para manter a organização sempre. A quantidade de
+branches é a mínima necessária: branches semânticas permanentes, uma por tipo
+de trabalho, e **nenhuma branch usa sufixo** — nunca `branch/alguma-coisa`,
+que cria diversas branches e quebra a organização.
+
+```text
+gecko
+├─ fix       apenas correções
+├─ feat      apenas novos recursos
+├─ styles    apenas modificações de estilo e detalhes
+├─ docs      apenas documentação e comentários
+├─ refactor  refatoração de códigos/recursos
+├─ test      apenas testar protótipos de recursos antes de implementar
+├─ build     (ou release — nome ainda a definir) gerar os executáveis
+│            finais de gecko, gpm, fmt e lsp para distribuição
+└─ outras    apenas quando e se necessário, também sem sufixo
+
+master       branch final, onde tudo das outras branches é mesclado
+```
+
+- `fix`: apenas correções. Commits também semânticos, no mesmo tipo da
+  branch: `fix: detalhes` ou `fix(ref): detalhes`.
+- `feat`: apenas novos recursos, seguindo a mesma lógica de commits
+  (`feat: detalhes`, `feat(ref): detalhes`).
+- `styles`: apenas modificações de estilo e detalhes.
+- `docs`: apenas documentação e comentários.
+- `refactor`: refatoração de códigos/recursos.
+- `test`: usada só para testar protótipos de recursos antes de serem
+  implementados, para não misturar com o trabalho real. Ao commitar de
+  verdade, o trabalho vai para a sua branch final (`feat`, `fix` etc.).
+- `build` ou `release`: um desses nomes será usado para a branch onde serão
+  gerados os executáveis finais do gecko, gpm, fmt e lsp para serem
+  distribuídos ao usuário final. O nome ainda será definido; até lá, não
+  escolher por conta própria.
+- Outras branches semânticas apenas quando e se necessário, sempre sem
+  sufixo.
+- `master` é a branch final: tudo das outras branches é mesclado nela.
+- Commits seguem o mesmo tipo semântico da branch em que estão.
