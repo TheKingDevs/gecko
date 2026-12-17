@@ -58,14 +58,14 @@ func main() {
 
 ```sh
 git clone https://github.com/TheKingDevs/gecko.git
-cd gecko && make dist          # distribuição autocontida em dist/gecko
+cd gecko && make dist          # self-contained distribution in dist/gecko
 export PATH="$PWD/dist/gecko/bin:$PATH"
 
 mkdir hello && cd hello
-gpm init -y                    # cria gecko.json
-# escreva o main.gk acima
-gecko run                      # compila e executa
-gecko build -o hello           # binário nativo, sem Go na máquina
+gpm init -y                    # creates gecko.json
+# write the main.gk above
+gecko run                      # compile and run
+gecko build -o hello           # native binary, no Go on the machine
 GKOS=windows GKARCH=amd64 gecko build -o hello.exe   # cross-compile
 ```
 

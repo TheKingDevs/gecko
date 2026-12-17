@@ -448,10 +448,10 @@ not on every declaration:
 
 ```gecko
 /**
- * isLogged valida a sessão do usuário.
- * @param { int } id - ID do usuário
- * @param { string } name - nome do usuário
- * @returns { boolean } - true se existir, false senão.
+ * isLogged validates the user's session.
+ * @param { int } id - user ID
+ * @param { string } name - user name
+ * @returns { boolean } - true if it exists, false otherwise.
  */
 func isLogged(id: int, name: string): boolean {
 	return id > 0 && name != ""
@@ -473,8 +473,11 @@ In common mode, a GkDoc type can supply an explicit backing type for a parameter
 but no hint is required: top-level parameters are inferred from their bodies and
 call sites. In typed mode a GkDoc type must agree with the explicit annotation.
 Other tags and prose are preserved verbatim: `gecko fmt` keeps both comment
-forms as written and does not reformat their contents. Directives
-(`//go:...`, build tags) and license headers keep their own forms.
+forms as written and does not reformat their contents. Comments are always
+in English, across the whole repo, including the inherited
+std/toolchain/vendor trees; the only exceptions are directives (`//go:...`,
+`//line`, build tags), license headers, generated files (`DO NOT EDIT`) and
+testdata/fixtures, which keep their own forms.
 
 ## Shorthand literals
 

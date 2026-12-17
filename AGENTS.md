@@ -89,9 +89,8 @@
   `@param { type } name - description` per parameter and
   `@returns { type } - description` when it returns a value. Do not add
   GkDoc to every declaration or restate the obvious.
-- Changing comment form never changes language or content. Directives
-  (`//go:...`, build tags), license headers and generated-file markers
-  keep their own forms. The Go-derived std/toolchain tree keeps its
-  inherited comments; this rule governs the project's own code
-  (`gkmain`, `internal/gk*`, `project`, `sourcefs`, `gpm`, examples,
-  `tools/gecko-lsp`).
+- Comments are always in English, and this rule covers the whole repo,
+  including the inherited std/toolchain/vendor trees. The only exceptions
+  are directives (`//go:...`, `//line`, build tags), license headers,
+  generated files (`DO NOT EDIT`) and testdata/fixtures, which keep their
+  own forms. Changing comment form never changes code or behavior.

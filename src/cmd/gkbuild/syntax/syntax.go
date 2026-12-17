@@ -2,9 +2,11 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package syntax owns the lowest-level Gecko source translation: the
-// mandatory-parenthesis control grammar, the braced-case rule, and the
-// position-bearing error value shared by the frontend and the CLI.
+/**
+ * Package syntax owns the lowest-level Gecko source translation: the
+ * mandatory-parenthesis control grammar, the braced-case rule, and the
+ * position-bearing error value shared by the frontend and the CLI.
+ */
 package syntax
 
 import (
@@ -13,9 +15,11 @@ import (
 	"strings"
 )
 
-// SyntaxError is the position-bearing error contract shared by the frontend
-// and the CLI. Its fields are exported so the frontend can rebase positions
-// onto the original .gk source after lowering.
+/**
+ * SyntaxError is the position-bearing error contract shared by the frontend
+ * and the CLI. Its fields are exported so the frontend can rebase positions
+ * onto the original .gk source after lowering.
+ */
 type SyntaxError struct {
 	File string
 	Line int

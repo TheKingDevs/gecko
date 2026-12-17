@@ -5,9 +5,11 @@
 
 package frontend
 
-// This file is the first Gecko-native frontend. It tokenizes and parses .gk
-// sources with Gecko's mandatory-parenthesis grammar and builds a Gecko AST.
-// The backing Go toolchain is not involved in parsing or printing.
+/**
+ * This file is the first Gecko-native frontend. It tokenizes and parses .gk
+ * sources with Gecko's mandatory-parenthesis grammar and builds a Gecko AST.
+ * The backing Go toolchain is not involved in parsing or printing.
+ */
 
 import (
 	"fmt"
@@ -161,9 +163,11 @@ func gkLocation(file string, line, col int) string {
 		gkPaint(gkColorBrightYellow, strconv.Itoa(col))
 }
 
-// snippet renders a numbered source frame with a caret under the offending
-// token range. Error puts the message in its headline and the path, line and
-// column in this pointer, so neither detail needs to be repeated below.
+/**
+ * snippet renders a numbered source frame with a caret under the offending
+ * token range. Error puts the message in its headline and the path, line and
+ * column in this pointer, so neither detail needs to be repeated below.
+ */
 func (e *gkError) snippet() string {
 	if len(e.src) == 0 || e.line <= 0 {
 		return ""
@@ -477,9 +481,11 @@ func gkUseColor() bool {
 	return strings.ToLower(os.Getenv("TERM")) != "dumb"
 }
 
-// GkDoc is Gecko's TSDoc-style documentation comment. A leading /** ... */
-// block is kept as a normal comment token, but the frontend also understands
-// its tags so documentation can be checked against the declaration it describes.
+/**
+ * GkDoc is Gecko's TSDoc-style documentation comment. A leading doc-comment
+ * block is kept as a normal comment token, but the frontend also understands
+ * its tags so documentation can be checked against the declaration it describes.
+ */
 type gkGkDocTag struct {
 	tag                    string
 	typeText               string
@@ -918,9 +924,11 @@ func gkIsVoidResult(tokens []gkToken) bool {
 	return count == 1
 }
 
-// gkLowerResultTokens converts a Gecko result annotation to its Go form.
-// It accepts unnamed results (string, (int, error)) and named results
-// (value: string, (n: int, err: error)); void means no result.
+/**
+ * gkLowerResultTokens converts a Gecko result annotation to its Go form.
+ * It accepts unnamed results (string, (int, error)) and named results
+ * (value: string, (n: int, err: error)); void means no result.
+ */
 func gkLowerResultTokens(tokens []gkToken) string {
 	start, end := 0, len(tokens)
 	if start < end && gkIsPunctToken(tokens[start], "(") && gkIsPunctToken(tokens[end-1], ")") {
@@ -1059,10 +1067,12 @@ func gkTypeNeedsSpace(prev, cur gkToken) bool {
 	return true
 }
 
-// gkMapInferredType rewrites declared type names inside an inferred type to
-// their backing Go spelling. Inference works with Gecko source names, while
-// the emitter needs names such as *user or *Point exactly as the declaration
-// was lowered. Unknown names, builtins and composite punctuation stay intact.
+/**
+ * gkMapInferredType rewrites declared type names inside an inferred type to
+ * their backing Go spelling. Inference works with Gecko source names, while
+ * the emitter needs names such as *user or *Point exactly as the declaration
+ * was lowered. Unknown names, builtins and composite punctuation stay intact.
+ */
 func gkMapInferredType(typ string, names *NameMap) string {
 	if names == nil || typ == "" || typ == "interface{}" {
 		return typ
@@ -1086,10 +1096,12 @@ func gkMapInferredType(typ string, names *NameMap) string {
 	return out.String()
 }
 
-// The annotation scanner validates Gecko's TypeScript-style ':' annotations
-// and lowers them for the Go bridge. Opaque token regions (declaration
-// headers, local statements and inline function literals) are scanned with the
-// same rules, so the formatter and the compiler agree on what is valid Gecko.
+/**
+ * The annotation scanner validates Gecko's TypeScript-style ':' annotations
+ * and lowers them for the Go bridge. Opaque token regions (declaration
+ * headers, local statements and inline function literals) are scanned with the
+ * same rules, so the formatter and the compiler agree on what is valid Gecko.
+ */
 type gkAnnotationMode int
 
 const (
@@ -1176,9 +1188,11 @@ func gkMatchDelimiter(tokens []gkToken, open int) int {
 	return -1
 }
 
-// gkFindTypeEnd returns the index after the last token of a type expression.
-// stops lists punctuation that ends the expression at depth zero; an opening
-// brace can also end it, which is how a function result stops before its body.
+/**
+ * gkFindTypeEnd returns the index after the last token of a type expression.
+ * stops lists punctuation that ends the expression at depth zero; an opening
+ * brace can also end it, which is how a function result stops before its body.
+ */
 func gkFindTypeEnd(tokens []gkToken, from int, stops string, stopOpenBrace bool) int {
 	depth := 0
 	for i := from; i < len(tokens); i++ {
@@ -1309,9 +1323,11 @@ func (s *gkAnnotationScanner) editType(start, end int) {
 	s.edit(start, end, gkMapTypeTokens(s.tokens[start:end]))
 }
 
-// scanArrow lowers `(params): Result => { ... }` to a Go function literal.
-// The parentheses around the arrow expression are kept so an IIFE such as
-// `((v: int) => { ... })(3)` stays valid after lowering.
+/**
+ * scanArrow lowers `(params): Result => { ... }` to a Go function literal.
+ * The parentheses around the arrow expression are kept so an IIFE such as
+ * `((v: int) => { ... })(3)` stays valid after lowering.
+ */
 func (s *gkAnnotationScanner) scanArrow(i, to int) int {
 	arrow := s.tokens[i]
 	closeParen := -1
@@ -1416,9 +1432,11 @@ func (s *gkAnnotationScanner) scan(from, to int) {
 	}
 }
 
-// checkVarType reports an obvious literal/annotation mismatch with a source
-// span so the diagnostic can point at the offending value. It runs only on the
-// validation pass; the lowering pass must not rewrite the message.
+/**
+ * checkVarType reports an obvious literal/annotation mismatch with a source
+ * span so the diagnostic can point at the offending value. It runs only on the
+ * validation pass; the lowering pass must not rewrite the message.
+ */
 func (s *gkAnnotationScanner) checkVarType(name gkToken, typeTokens []gkToken, from, to int) {
 	if s.err != nil || s.editing || len(typeTokens) == 0 {
 		return
@@ -1705,19 +1723,23 @@ func (s *gkAnnotationScanner) scanPart(from, to int, mode gkAnnotationMode) {
 	}
 }
 
-// Shorthand literals are lowered only on the Go-emission path. gecko fmt
-// prints the original bytes, so JS-like array, map and object literals stay
-// verbatim in Gecko source while the backing compiler sees ordinary Go
-// composite literals with inferred or annotation-provided types.
+/**
+ * Shorthand literals are lowered only on the Go-emission path. gecko fmt
+ * prints the original bytes, so JS-like array, map and object literals stay
+ * verbatim in Gecko source while the backing compiler sees ordinary Go
+ * composite literals with inferred or annotation-provided types.
+ */
 type gkLiteralValue struct {
 	text string
 	typ  string
 }
 
-// gkIsPascalCase reports whether name is a valid declaration name for an
-// interface or class. PascalCase starts with an uppercase letter and contains
-// only letters and digits afterwards; separators and leading lowercase letters
-// are rejected.
+/**
+ * gkIsPascalCase reports whether name is a valid declaration name for an
+ * interface or class. PascalCase starts with an uppercase letter and contains
+ * only letters and digits afterwards; separators and leading lowercase letters
+ * are rejected.
+ */
 func gkIsPascalCase(name string) bool {
 	if name == "" {
 		return false
@@ -1894,9 +1916,11 @@ func gkIsControlKeyword(name string) bool {
 	return false
 }
 
-// gkIsTypeBraceBefore recognizes inline type bodies such as the type set in
-// interface{ ~int | ~string }. Those braces are type syntax, not shorthand
-// object literals.
+/**
+ * gkIsTypeBraceBefore recognizes inline type bodies such as the type set in
+ * interface{ ~int | ~string }. Those braces are type syntax, not shorthand
+ * object literals.
+ */
 func gkIsTypeBraceBefore(tokens []gkToken, at int) bool {
 	index := gkPrevLiteralIndex(tokens, at)
 	if index < 0 || tokens[index].kind != gkTokenIdent {
@@ -1910,9 +1934,11 @@ func gkIsTypeBraceBefore(tokens []gkToken, at int) bool {
 	return false
 }
 
-// gkIsBlockBraceBefore rejects statement and declaration braces, which are
-// not shorthand object literals even when the surrounding text reaches the
-// literal scanner as opaque tokens.
+/**
+ * gkIsBlockBraceBefore rejects statement and declaration braces, which are
+ * not shorthand object literals even when the surrounding text reaches the
+ * literal scanner as opaque tokens.
+ */
 func gkIsBlockBraceBefore(tokens []gkToken, at int) bool {
 	index := gkPrevLiteralIndex(tokens, at)
 	if index < 0 {
@@ -1936,11 +1962,13 @@ func gkIsBlockBraceBefore(tokens []gkToken, at int) bool {
 		return before >= 0 && gkIsControlKeyword(tokens[before].text)
 	}
 	}
-	// In Go emission syntax.Translate removes the mandatory control
-	// parentheses before annotation lowering, so the brace follows the last
-	// token of the condition instead of ')'. Recognize a control keyword at
-	// the start of the same source line to keep such blocks out of the
-	// shorthand-literal scanner.
+	/**
+	 * In Go emission syntax.Translate removes the mandatory control
+	 * parentheses before annotation lowering, so the brace follows the last
+	 * token of the condition instead of ')'. Recognize a control keyword at
+	 * the start of the same source line to keep such blocks out of the
+	 * shorthand-literal scanner.
+	 */
 	lineStart := 0
 	for i := index; i >= 0; i-- {
 		if tokens[i].kind == gkTokenNewline {
@@ -1957,9 +1985,11 @@ func gkIsBlockBraceBefore(tokens []gkToken, at int) bool {
 	return false
 }
 
-// gkIsVerboseLiteralBrace recognizes the opening brace of an existing Go-style
-// composite literal such as Point{...}, []T{...}, [N]T{...} or box[T]{...}.
-// The whole literal, including nested element braces, must survive lowering.
+/**
+ * gkIsVerboseLiteralBrace recognizes the opening brace of an existing Go-style
+ * composite literal such as Point{...}, []T{...}, [N]T{...} or box[T]{...}.
+ * The whole literal, including nested element braces, must survive lowering.
+ */
 func gkIsVerboseLiteralBrace(tokens []gkToken, at int) bool {
 	index := gkPrevLiteralIndex(tokens, at)
 	if index < 0 {
@@ -1981,10 +2011,12 @@ func gkIsVerboseLiteralBrace(tokens []gkToken, at int) bool {
 		!gkIsGoKeyword(tokens[before].text) && !gkIsControlKeyword(tokens[before].text)
 }
 
-// gkIsVerboseArrayType recognizes the []T and [N]T prefixes used by Go-style
-// composite literals, make([]T, ...), conversions and type arguments. The
-// scanner visits the `[` before the element type, so these must stay intact
-// even when no `{` follows in the scanned expression.
+/**
+ * gkIsVerboseArrayType recognizes the []T and [N]T prefixes used by Go-style
+ * composite literals, make([]T, ...), conversions and type arguments. The
+ * scanner visits the `[` before the element type, so these must stay intact
+ * even when no `{` follows in the scanned expression.
+ */
 func gkIsVerboseArrayType(tokens []gkToken, open, close int) bool {
 	for i := open + 1; i < close; i++ {
 		tok := tokens[i]
@@ -2050,10 +2082,12 @@ func gkMapTypeParts(typ string) (string, string, bool) {
 	return "", "", false
 }
 
-// gkVerboseLiteralValue keeps an existing Go-style composite literal intact
-// while still supplying its type to an enclosing shorthand literal. Nested
-// shorthand entries need this because the enclosing anonymous struct type is
-// inferred from their values.
+/**
+ * gkVerboseLiteralValue keeps an existing Go-style composite literal intact
+ * while still supplying its type to an enclosing shorthand literal. Nested
+ * shorthand entries need this because the enclosing anonymous struct type is
+ * inferred from their values.
+ */
 func gkVerboseLiteralValue(tokens []gkToken, from, to int) (gkLiteralValue, bool) {
 	open := -1
 	depth := 0
@@ -2287,9 +2321,11 @@ func gkExpectedType(tokens []gkToken, from, to int) string {
 	return ""
 }
 
-// lowerLiteralValue lowers one value. topLevel is true for values discovered
-// by scanLiterals; nested values already have a known value context and must
-// not be rejected by the statement-level type and block checks.
+/**
+ * lowerLiteralValue lowers one value. topLevel is true for values discovered
+ * by scanLiterals; nested values already have a known value context and must
+ * not be rejected by the statement-level type and block checks.
+ */
 func (s *gkAnnotationScanner) lowerLiteralValue(tokens []gkToken, from, to int, expected string, topLevel, opaque bool) (gkLiteralValue, bool) {
 	from, to = gkTrimLiteralRange(tokens, from, to)
 	if from >= to {
@@ -2777,9 +2813,11 @@ func gkESImportNames(tokens []gkToken, left []int, file string, src []byte) ([]s
 	return names, nil
 }
 
-// gkParseESImports recognizes Gecko's ES-module-style imports inside a raw
-// token region. Go-style imports are rejected so every Gecko import uses a
-// local binding and an explicit from "module" clause.
+/**
+ * gkParseESImports recognizes Gecko's ES-module-style imports inside a raw
+ * token region. Go-style imports are rejected so every Gecko import uses a
+ * local binding and an explicit from "module" clause.
+ */
 func gkParseESImports(tokens []gkToken, file string, src []byte) ([]gkESImport, error) {
 	specs := []gkESImport{}
 	for i := 0; i < len(tokens); i++ {
@@ -3097,9 +3135,11 @@ func Parse(src []byte, file string) (*File, error) {
 	return ParseWithMode(src, file, false)
 }
 
-// ParseWithMode parses sources for a manifest type mode. Common mode keeps
-// inference; typed mode requires explicit types on every declaration and
-// arrow parameter. Formatting always uses Parse so it stays mode-agnostic.
+/**
+ * ParseWithMode parses sources for a manifest type mode. Common mode keeps
+ * inference; typed mode requires explicit types on every declaration and
+ * arrow parameter. Formatting always uses Parse so it stays mode-agnostic.
+ */
 func ParseWithMode(src []byte, file string, typed bool) (*File, error) {
 	lexer := gkNewLexer(src)
 	var tokens []gkToken
@@ -3147,9 +3187,11 @@ func (p *gkParser) checkAnnotations(tokens []gkToken) error {
 	return gkCheckAnnotations(p.file, p.src, tokens, p.typed)
 }
 
-// checkGkDocParams validates @param tags against a declaration's parameters.
-// In common mode a documented type also becomes the parameter's type during
-// lowering; in typed mode it must agree with the explicit annotation.
+/**
+ * checkGkDocParams validates @param tags against a declaration's parameters.
+ * In common mode a documented type also becomes the parameter's type during
+ * lowering; in typed mode it must agree with the explicit annotation.
+ */
 func (p *gkParser) checkGkDocParams(doc []gkToken, owner string, params []gkParam) (map[string]string, error) {
 	hints := map[string]string{}
 	if len(doc) == 0 {
@@ -3235,10 +3277,12 @@ func (p *gkParser) skipNewlines() {
 	}
 }
 
-// gkNextTokenIndex returns the next significant token, skipping newlines and
-// comments. Raw token slices (conditions, simple statements, headers) are not
-// parsed statement by statement, so control keywords hidden inside them need
-// the same mandatory-parentheses check as the rest of the source.
+/**
+ * gkNextTokenIndex returns the next significant token, skipping newlines and
+ * comments. Raw token slices (conditions, simple statements, headers) are not
+ * parsed statement by statement, so control keywords hidden inside them need
+ * the same mandatory-parentheses check as the rest of the source.
+ */
 func gkNextTokenIndex(tokens []gkToken, from int) int {
 	for i := from; i < len(tokens); i++ {
 		if tokens[i].kind == gkTokenNewline || tokens[i].kind == gkTokenComment {
@@ -3271,9 +3315,11 @@ func gkIsDefine(tokens []gkToken, i int) bool {
 		colon.end == eq.offset
 }
 
-// gkFindCaseColonTokens finds the ':' that ends a case expression, skipping
-// balanced parentheses and brackets. It mirrors the textual translator so
-// nested expressions such as case f(x): are accepted.
+/**
+ * gkFindCaseColonTokens finds the ':' that ends a case expression, skipping
+ * balanced parentheses and brackets. It mirrors the textual translator so
+ * nested expressions such as case f(x): are accepted.
+ */
 func gkFindCaseColonTokens(tokens []gkToken, from int) int {
 	paren, bracket := 0, 0
 	for i := from; i < len(tokens); i++ {
@@ -3350,11 +3396,13 @@ func (p *gkParser) checkRaw(tokens []gkToken) error {
 	return nil
 }
 
-// gkIsDeclStart reports whether keyword starts a new top-level declaration
-// rather than an identifier inside an expression or type literal. Unlike
-// gkPrevSignificant, it keeps newline tokens: "import \"fmt\"\nfunc main" has
-// a declaration on the next line even though the previous significant token
-// is a string literal.
+/**
+ * gkIsDeclStart reports whether keyword starts a new top-level declaration
+ * rather than an identifier inside an expression or type literal. Unlike
+ * gkPrevSignificant, it keeps newline tokens: "import \"fmt\"\nfunc main" has
+ * a declaration on the next line even though the previous significant token
+ * is a string literal.
+ */
 func gkIsDeclStart(tokens []gkToken, pos int, keyword string) bool {
 	i := pos - 1
 	for i >= 0 && tokens[i].kind == gkTokenComment {
@@ -3377,9 +3425,11 @@ func gkIsSemi(tok gkToken) bool {
 	return tok.kind == gkTokenPunct && tok.text == ";"
 }
 
-// gkConsumeSemi consumes a trailing semicolon, which Gecko treats as an
-// optional statement terminator. The token is kept in the AST so gecko fmt can
-// preserve the spelling.
+/**
+ * gkConsumeSemi consumes a trailing semicolon, which Gecko treats as an
+ * optional statement terminator. The token is kept in the AST so gecko fmt can
+ * preserve the spelling.
+ */
 func (p *gkParser) gkConsumeSemi() []gkToken {
 	if gkIsSemi(p.cur()) {
 		return []gkToken{p.advance()}
@@ -3741,9 +3791,11 @@ func gkParseParams(tokens []gkToken) []gkParam {
 	return params
 }
 
-// gkFirstUntypedParam reports the first parameter that has no ': Type'
-// annotation. Class headers and top-level functions need this check while
-// parsing their bodies instead of relying on gkAnnotationScanner alone.
+/**
+ * gkFirstUntypedParam reports the first parameter that has no ': Type'
+ * annotation. Class headers and top-level functions need this check while
+ * parsing their bodies instead of relying on gkAnnotationScanner alone.
+ */
 func gkFirstUntypedParam(tokens []gkToken) (string, gkToken, bool) {
 	start := 0
 	depth := 0
@@ -3983,9 +4035,11 @@ func (p *gkParser) gkSkipBraceGroup() {
 	}
 }
 
-// gkFuncHeaderParts splits a function header into its name, parameter tokens
-// and optional result annotation. Headers it cannot describe stay on the
-// generic raw emission path.
+/**
+ * gkFuncHeaderParts splits a function header into its name, parameter tokens
+ * and optional result annotation. Headers it cannot describe stay on the
+ * generic raw emission path.
+ */
 func gkFuncHeaderParts(tokens []gkToken) (name string, params []gkToken, result []gkToken, ok bool) {
 	i := gkSkipTriviaIndex(tokens, 0)
 	if i >= len(tokens) || !gkIsIdentToken(tokens[i], "func") {
@@ -4395,9 +4449,11 @@ func gkIsClauseToken(tok gkToken) bool {
 	return tok.kind == gkTokenIdent && (tok.text == "case" || tok.text == "default")
 }
 
-// sharedVarName validates one switch-level declaration and returns its name.
-// Shared declarations are deliberately simple: one named var per statement.
-// Their types and initializers still go through the ordinary var lowering.
+/**
+ * sharedVarName validates one switch-level declaration and returns its name.
+ * Shared declarations are deliberately simple: one named var per statement.
+ * Their types and initializers still go through the ordinary var lowering.
+ */
 func (p *gkParser) sharedVarName(stmt *gkSimple, failTok gkToken) (gkToken, error) {
 	first := gkNextTokenIndex(stmt.tokens, 0)
 	if first < 0 || !gkIsIdentToken(stmt.tokens[first], "var") {
@@ -4589,9 +4645,11 @@ func Print(src []byte, file *File) []byte {
 	return out
 }
 
-// EmitGo lowers the Gecko AST to Go source. The native AST, not a textual
-// rewriter of the whole file, decides where control syntax changes; opaque
-// token regions (expressions, function literals) are lowered in place.
+/**
+ * EmitGo lowers the Gecko AST to Go source. The native AST, not a textual
+ * rewriter of the whole file, decides where control syntax changes; opaque
+ * token regions (expressions, function literals) are lowered in place.
+ */
 func EmitGo(src []byte, file *File, names *NameMap) ([]byte, error) {
 	return gkPrintMode(src, file, true, names)
 }
@@ -4702,9 +4760,11 @@ func (p *gkPrinter) writeDoc(tokens []gkToken) {
 	p.out.WriteByte('\n')
 }
 
-// lowerRaw lowers a token region without writing it. Function declarations
-// use the returned bytes so an inferred result can be inserted after the
-// parameter list before the header reaches the output.
+/**
+ * lowerRaw lowers a token region without writing it. Function declarations
+ * use the returned bytes so an inferred result can be inserted after the
+ * parameter list before the header reaches the output.
+ */
 func (p *gkPrinter) lowerRaw(tokens []gkToken) []byte {
 	if len(tokens) == 0 {
 		return nil
@@ -4782,9 +4842,11 @@ func (p *gkPrinter) lowerRaw(tokens []gkToken) []byte {
 	return data
 }
 
-// gkAppendFuncResult inserts an inferred result after the last tokenized ')'
-// in a function header. Tokenizing keeps parentheses inside comments from
-// being mistaken for the parameter list.
+/**
+ * gkAppendFuncResult inserts an inferred result after the last tokenized ')'
+ * in a function header. Tokenizing keeps parentheses inside comments from
+ * being mistaken for the parameter list.
+ */
 func gkAppendFuncResult(header []byte, result string) []byte {
 	tokens := gkTokenize(header)
 	close := -1
@@ -5151,9 +5213,11 @@ func gkLowerTemplateLiteral(src []byte, i int, file string) (string, int, error)
 	return "", j, gkTemplateSyntaxErr(src, file, i, "unterminated template string")
 }
 
-// gkLowerTemplates rewrites interpolated backtick template strings into
-// _geckoFmt.Sprint(parts...) in Go-lowered regions. Plain backtick strings are
-// left unchanged so existing raw-string semantics are preserved.
+/**
+ * gkLowerTemplates rewrites interpolated backtick template strings into
+ * _geckoFmt.Sprint(parts...) in Go-lowered regions. Plain backtick strings are
+ * left unchanged so existing raw-string semantics are preserved.
+ */
 func gkLowerTemplates(src []byte, file string) ([]byte, error) {
 	var out strings.Builder
 	for i := 0; i < len(src); {
@@ -5200,9 +5264,11 @@ func gkCtorName(typeName string) string {
 	return "New" + gkTitle(typeName)
 }
 
-// gkRewriteNull maps the Gecko null literal to Go's nil in lowered output.
-// Selector members (obj.null) and declared identifiers are left alone; the
-// corpus renames any bare `var null` declarations before this keyword exists.
+/**
+ * gkRewriteNull maps the Gecko null literal to Go's nil in lowered output.
+ * Selector members (obj.null) and declared identifiers are left alone; the
+ * corpus renames any bare `var null` declarations before this keyword exists.
+ */
 func gkRewriteNull(src []byte) []byte {
 	tokens := gkTokenize(src)
 	var out strings.Builder
@@ -5225,9 +5291,11 @@ func gkRewriteNull(src []byte) []byte {
 // postfix null-safety operator. This keeps prefix '!' and '!=' untouched.
 func gkNullValueEndToken(tok gkToken) bool {
 	if tok.kind == gkTokenIdent {
-		// Keywords such as `return` use the identifier token kind, but they
-		// cannot end a value expression. Excluding them keeps `return !fn()`
-		// as boolean negation instead of force-unwrapping the call result.
+		/**
+		 * Keywords such as `return` use the identifier token kind, but they
+		 * cannot end a value expression. Excluding them keeps `return !fn()`
+		 * as boolean negation instead of force-unwrapping the call result.
+		 */
 		switch tok.text {
 		case "return", "throw", "yield", "case", "var", "const",
 			"if", "else", "for", "while", "switch", "select",
@@ -5246,9 +5314,11 @@ func gkNullValueEndToken(tok gkToken) bool {
 	return tok.text == ")" || tok.text == "]" || tok.text == "}"
 }
 
-// gkNullExprStart finds the first token of the expression ending just before
-// 'at'. Boundaries are commas, assignments, operators, opening delimiters,
-// newlines and statement keywords at depth zero.
+/**
+ * gkNullExprStart finds the first token of the expression ending just before
+ * 'at'. Boundaries are commas, assignments, operators, opening delimiters,
+ * newlines and statement keywords at depth zero.
+ */
 func gkNullExprStart(tokens []gkToken, at int) int {
 	depth := 0
 	for i := at - 1; i >= 0; i-- {
@@ -5301,9 +5371,11 @@ func gkNullExprStart(tokens []gkToken, at int) int {
 	return 0
 }
 
-// gkNullExprEnd finds the end of the right operand of '??'. It stops at the
-// usual statement delimiters and at another optional-chain operator so nested
-// expressions are lowered by a later iteration of the main scan.
+/**
+ * gkNullExprEnd finds the end of the right operand of '??'. It stops at the
+ * usual statement delimiters and at another optional-chain operator so nested
+ * expressions are lowered by a later iteration of the main scan.
+ */
 func gkNullExprEnd(tokens []gkToken, from int) int {
 	depth := 0
 	for i := from; i < len(tokens); i++ {
@@ -5344,9 +5416,11 @@ func gkNullExprEnd(tokens []gkToken, from int) int {
 	return len(tokens)
 }
 
-// gkNullMemberEnd returns the index after a safe-navigation member: an
-// identifier, an optional call with balanced arguments, and any following
-// ordinary selector chain.
+/**
+ * gkNullMemberEnd returns the index after a safe-navigation member: an
+ * identifier, an optional call with balanced arguments, and any following
+ * ordinary selector chain.
+ */
 func gkNullMemberEnd(tokens []gkToken, from int) int {
 	i := from
 	if i >= len(tokens) || tokens[i].kind != gkTokenIdent {
@@ -5384,9 +5458,11 @@ func gkNullMemberEnd(tokens []gkToken, from int) int {
 	return i
 }
 
-// gkLowerNullSafety lowers Gecko's '?.', '??' and postfix '!' into Go closures
-// that short-circuit on nil. The generated code keeps the receiver statically
-// typed so ordinary field and method access still compiles.
+/**
+ * gkLowerNullSafety lowers Gecko's '?.', '??' and postfix '!' into Go closures
+ * that short-circuit on nil. The generated code keeps the receiver statically
+ * typed so ordinary field and method access still compiles.
+ */
 func gkLowerNullSafety(src []byte) []byte {
 	tokens := gkTokenize(src)
 	edits := []gkEdit{}
@@ -5465,9 +5541,11 @@ func gkLowerNullSafety(src []byte) []byte {
 	return []byte(out.String())
 }
 
-// gkApplyNames rewrites identifiers in lowered token regions without touching
-// strings, comments or import paths. Class names become constructor helpers
-// when they are called like Person(...) or new Person(...).
+/**
+ * gkApplyNames rewrites identifiers in lowered token regions without touching
+ * strings, comments or import paths. Class names become constructor helpers
+ * when they are called like Person(...) or new Person(...).
+ */
 func gkApplyNames(src []byte, names *NameMap) []byte {
 	if names == nil || len(names.toGo) == 0 {
 		return src
@@ -5489,10 +5567,12 @@ func gkApplyNames(src []byte, names *NameMap) []byte {
 			skipPackage = true
 			continue
 		}
-		// A named import maps to a selector such as _geckoImport.Println.
-		// When it appears after a dot (f.Println), it is a member of f, not
-		// the imported binding, so leave it alone. Field accesses (u.name)
-		// map to plain renamed identifiers and still need rewriting.
+		/**
+		 * A named import maps to a selector such as _geckoImport.Println.
+		 * When it appears after a dot (f.Println), it is a member of f, not
+		 * the imported binding, so leave it alone. Field accesses (u.name)
+		 * map to plain renamed identifiers and still need rewriting.
+		 */
 		if prev, ok := gkPrevSignificantToken(tokens, i); ok &&
 			prev.kind == gkTokenPunct && prev.text == "." &&
 			strings.Contains(names.goName(tok.text), ".") {
@@ -5665,9 +5745,11 @@ func gkConstructor(class *gkClass) *gkMethod {
 	return nil
 }
 
-// gkIsClassModifier accepts the TypeScript-style modifiers that may prefix
-// class members and constructor parameters. Gecko's visibility is controlled
-// by export, so the modifiers are syntax sugar only.
+/**
+ * gkIsClassModifier accepts the TypeScript-style modifiers that may prefix
+ * class members and constructor parameters. Gecko's visibility is controlled
+ * by export, so the modifiers are syntax sugar only.
+ */
 func gkIsClassModifier(text string) bool {
 	switch text {
 	case "public", "private", "protected", "readonly": {
@@ -5677,10 +5759,12 @@ func gkIsClassModifier(text string) bool {
 	return false
 }
 
-// gkClassFields returns the declared fields plus the fields introduced by
-// TypeScript-style parameter properties and by this.field assignments in the
-// constructor. A modifier-marked parameter is promoted unless it is already
-// assigned to a differently named field.
+/**
+ * gkClassFields returns the declared fields plus the fields introduced by
+ * TypeScript-style parameter properties and by this.field assignments in the
+ * constructor. A modifier-marked parameter is promoted unless it is already
+ * assigned to a differently named field.
+ */
 func gkClassFields(class *gkClass) ([]gkField, map[string]string) {
 	fields := append([]gkField{}, class.fields...)
 	assignments := []gkAssign{}
@@ -5743,9 +5827,11 @@ func gkClassFields(class *gkClass) ([]gkField, map[string]string) {
 	return fields, paramTypes
 }
 
-// gkScanReturnExprs collects value-return expressions from a function or
-// method body. Function literals stay opaque token regions, so their returns
-// are not mistaken for returns of the enclosing declaration.
+/**
+ * gkScanReturnExprs collects value-return expressions from a function or
+ * method body. Function literals stay opaque token regions, so their returns
+ * are not mistaken for returns of the enclosing declaration.
+ */
 func gkScanReturnExprs(stmts []gkStmt, out *[][]gkToken) {
 	for _, stmt := range stmts {
 		switch node := stmt.(type) {
@@ -5833,9 +5919,11 @@ func gkInferNameType(tokens []gkToken, from, to int, paramTypes, fieldTypes map[
 	return fieldTypes[name]
 }
 
-// gkInferNewType recognizes `new Class(...)` and returns the pointer type the
-// constructor helper produces. Class name casing is mapped later, when the
-// inferred type reaches the emitter.
+/**
+ * gkInferNewType recognizes `new Class(...)` and returns the pointer type the
+ * constructor helper produces. Class name casing is mapped later, when the
+ * inferred type reaches the emitter.
+ */
 func gkInferNewType(tokens []gkToken, from, to int) string {
 	from, to = gkTrimLiteralRange(tokens, from, to)
 	if from >= to || !gkIsIdentToken(tokens[from], "new") {
@@ -5856,9 +5944,11 @@ func gkInferNewType(tokens []gkToken, from, to int) string {
 	return "*" + tokens[name].text
 }
 
-// gkMethodCallName recognizes a call to another method on the same instance.
-// An unknown result is reported as unresolved so inference can defer that
-// method until its callee has been processed.
+/**
+ * gkMethodCallName recognizes a call to another method on the same instance.
+ * An unknown result is reported as unresolved so inference can defer that
+ * method until its callee has been processed.
+ */
 func gkMethodCallName(tokens []gkToken, from, to int) (string, bool) {
 	start, end := gkTrimLiteralRange(tokens, from, to)
 	if end < start+5 || !gkIsIdentToken(tokens[start], "this") ||
@@ -5880,9 +5970,11 @@ func gkMethodCallName(tokens []gkToken, from, to int) (string, bool) {
 	return tokens[start+2].text, true
 }
 
-// gkFuncCallName recognizes a call to a top-level function. The caller resolves
-// the name against known results so inference can retry after the callee is
-// known.
+/**
+ * gkFuncCallName recognizes a call to a top-level function. The caller resolves
+ * the name against known results so inference can retry after the callee is
+ * known.
+ */
 func gkFuncCallName(tokens []gkToken, from, to int) (string, bool) {
 	start, end := gkTrimLiteralRange(tokens, from, to)
 	if end < start+3 || tokens[start].kind != gkTokenIdent ||
@@ -5903,10 +5995,12 @@ func gkFuncCallName(tokens []gkToken, from, to int) (string, bool) {
 	return tokens[start].text, true
 }
 
-// gkInferOperatorType recognizes boolean and arithmetic expressions whose
-// result type is unambiguous even though the whole expression is not a single
-// literal. Comparison and logical operators always produce bool. Arithmetic
-// follows the operands so `a + b` can infer int, float64 or string.
+/**
+ * gkInferOperatorType recognizes boolean and arithmetic expressions whose
+ * result type is unambiguous even though the whole expression is not a single
+ * literal. Comparison and logical operators always produce bool. Arithmetic
+ * follows the operands so `a + b` can infer int, float64 or string.
+ */
 func gkInferOperatorType(tokens []gkToken, from, to int, paramTypes, fieldTypes map[string]string) string {
 	from, to = gkTrimLiteralRange(tokens, from, to)
 	depth := 0
@@ -6010,11 +6104,13 @@ func gkInferOperatorType(tokens []gkToken, from, to int, paramTypes, fieldTypes 
 	return "interface{}"
 }
 
-// gkInferReturnType lowers an implicitly typed return expression to a backing
-// Go type. Literals keep their natural type; anything else falls back to the
-// empty interface, which keeps common-mode omission valid without inventing a
-// type the source never declared. Calls to methods whose result is not known
-// yet return "" so emitClass can retry after the callee has been inferred.
+/**
+ * gkInferReturnType lowers an implicitly typed return expression to a backing
+ * Go type. Literals keep their natural type; anything else falls back to the
+ * empty interface, which keeps common-mode omission valid without inventing a
+ * type the source never declared. Calls to methods whose result is not known
+ * yet return "" so emitClass can retry after the callee has been inferred.
+ */
 func gkInferReturnType(expr []gkToken, paramTypes, fieldTypes, methodTypes map[string]string) string {
 	from, to := gkInferTrim(expr, 0, len(expr))
 	if from >= to {
@@ -6106,9 +6202,11 @@ func gkIsNullExpr(expr []gkToken) bool {
 	return to == from+1 && gkIsIdentToken(expr[from], "null")
 }
 
-// gkIsNilAssignableType reports whether a null return can flow into the
-// inferred result. Go permits nil for reference types, but not for values such
-// as int or string, where the result must stay interface{}.
+/**
+ * gkIsNilAssignableType reports whether a null return can flow into the
+ * inferred result. Go permits nil for reference types, but not for values such
+ * as int or string, where the result must stay interface{}.
+ */
 func gkIsNilAssignableType(typ string) bool {
 	typ = strings.TrimSpace(typ)
 	if typ == "" || typ == "interface{}" || strings.HasPrefix(typ, "*") ||
@@ -6181,9 +6279,11 @@ func gkFuncResultType(sig string) string {
 	return ""
 }
 
-// gkFuncValueType builds a lowered function type from a declaration's header
-// and its resolved parameter/result types. It lets a function passed as a
-// value type an otherwise untyped callback parameter in common mode.
+/**
+ * gkFuncValueType builds a lowered function type from a declaration's header
+ * and its resolved parameter/result types. It lets a function passed as a
+ * value type an otherwise untyped callback parameter in common mode.
+ */
 func gkFuncValueType(header []gkToken, paramTypes map[string]string, result string) string {
 	_, params, _, ok := gkFuncHeaderParts(header)
 	if !ok {
@@ -6229,9 +6329,11 @@ func gkFuncParamTypesWithHints(header []gkToken, hints map[string]string, inferr
 	return types
 }
 
-// gkParamIsVariadic reports whether a parameter's type tokens begin with an
-// ellipsis. The lexer emits one punctuation token per dot, so "..." is three
-// consecutive "." tokens rather than a single token.
+/**
+ * gkParamIsVariadic reports whether a parameter's type tokens begin with an
+ * ellipsis. The lexer emits one punctuation token per dot, so "..." is three
+ * consecutive "." tokens rather than a single token.
+ */
 func gkParamIsVariadic(params []gkToken, name string) bool {
 	for _, param := range gkParseParams(params) {
 		if param.name != name {
@@ -6248,9 +6350,11 @@ func gkParamIsVariadic(params []gkToken, name string) bool {
 	return false
 }
 
-// gkCommonFunc records one top-level function whose common-mode types may be
-// omitted. Inferred parameters stay separate from explicit annotations and
-// GkDoc hints so the source spelling is never overwritten by inference.
+/**
+ * gkCommonFunc records one top-level function whose common-mode types may be
+ * omitted. Inferred parameters stay separate from explicit annotations and
+ * GkDoc hints so the source spelling is never overwritten by inference.
+ */
 type gkCommonFunc struct {
 	index    int
 	name     string
@@ -6294,9 +6398,11 @@ func (ctx *gkCommonCtx) paramTypes(info *gkCommonFunc) map[string]string {
 	return gkFuncParamTypesWithHints(info.header, info.hints, info.inferred)
 }
 
-// bodyTypes combines parameters with inferred local variables. Call-site and
-// body inference need both: `show(&age)` is only informative once `age` is
-// known, and a local shadowing a parameter must win inside the body.
+/**
+ * bodyTypes combines parameters with inferred local variables. Call-site and
+ * body inference need both: `show(&age)` is only informative once `age` is
+ * known, and a local shadowing a parameter must win inside the body.
+ */
 func (ctx *gkCommonCtx) bodyTypes(info *gkCommonFunc) map[string]string {
 	types := ctx.paramTypes(info)
 	for name, typ := range ctx.locals[info] {
@@ -6314,9 +6420,11 @@ func (ctx *gkCommonCtx) rebuildFuncTypes() {
 	}
 }
 
-// gkInferShorthandLiteralType recognizes JS-like array literals used as call
-// arguments, so a parameter can be inferred from map([1, 2, 3]) without an
-// annotation. Verbose literals are handled by gkInferReturnType instead.
+/**
+ * gkInferShorthandLiteralType recognizes JS-like array literals used as call
+ * arguments, so a parameter can be inferred from map([1, 2, 3]) without an
+ * annotation. Verbose literals are handled by gkInferReturnType instead.
+ */
 func gkInferShorthandLiteralType(tokens []gkToken, from, to int) string {
 	from, to = gkTrimLiteralRange(tokens, from, to)
 	if from >= to || !gkIsPunctToken(tokens[from], "[") {
@@ -6388,9 +6496,11 @@ func gkAppendTokenRegion(out *[][]gkToken, tokens []gkToken) {
 	}
 }
 
-// gkScanStmtTokens collects every opaque expression region in a body. Each
-// region keeps the enclosing function so call-site inference can resolve bare
-// parameter names used as arguments.
+/**
+ * gkScanStmtTokens collects every opaque expression region in a body. Each
+ * region keeps the enclosing function so call-site inference can resolve bare
+ * parameter names used as arguments.
+ */
 func gkScanStmtTokens(stmts []gkStmt, out *[][]gkToken) {
 	for _, stmt := range stmts {
 		switch node := stmt.(type) {
@@ -6462,9 +6572,11 @@ func gkScanTokenCalls(tokens []gkToken, visit func(string, [][2]int)) {
 	}
 }
 
-// gkOperatorAt returns the backing operator at i and its token width. The
-// lexer emits compound and two-character operators as separate punctuation
-// tokens, so "+=" is "+" followed by "=" rather than one token.
+/**
+ * gkOperatorAt returns the backing operator at i and its token width. The
+ * lexer emits compound and two-character operators as separate punctuation
+ * tokens, so "+=" is "+" followed by "=" rather than one token.
+ */
 func gkOperatorAt(tokens []gkToken, i int) (string, int) {
 	if i >= len(tokens) || tokens[i].kind != gkTokenPunct {
 		return "", 0
@@ -6493,9 +6605,11 @@ func gkOperatorAt(tokens []gkToken, i int) (string, int) {
 	return "", 0
 }
 
-// gkInferTrim removes trivia and optional statement semicolons around an
-// expression. Parser token regions keep terminators, but inference should see
-// only the expression itself.
+/**
+ * gkInferTrim removes trivia and optional statement semicolons around an
+ * expression. Parser token regions keep terminators, but inference should see
+ * only the expression itself.
+ */
 func gkInferTrim(tokens []gkToken, from, to int) (int, int) {
 	for  {
 		from, to = gkTrimLiteralRange(tokens, from, to)
@@ -6511,9 +6625,11 @@ func gkInferTrim(tokens []gkToken, from, to int) (int, int) {
 	}
 }
 
-// gkTopLevelComma finds a depth-zero comma in [from, to). It lets operand
-// inference stop at an entry separator such as `return n / 2, n % 2`, where
-// the next operator belongs to a different return value.
+/**
+ * gkTopLevelComma finds a depth-zero comma in [from, to). It lets operand
+ * inference stop at an entry separator such as `return n / 2, n % 2`, where
+ * the next operator belongs to a different return value.
+ */
 func gkTopLevelComma(tokens []gkToken, from, to int, last bool) int {
 	depth := 0
 	found := -1
@@ -6555,9 +6671,11 @@ func gkIsSingleName(tokens []gkToken, from, to int, name string) bool {
 	return to == from+1 && tokens[from].kind == gkTokenIdent && tokens[from].text == name
 }
 
-// gkInferParamFromOperators infers a parameter from the other operand of a
-// binary expression. Comparisons still yield the operand type: `n > 0` makes
-// n an int even though the expression itself is a bool.
+/**
+ * gkInferParamFromOperators infers a parameter from the other operand of a
+ * binary expression. Comparisons still yield the operand type: `n > 0` makes
+ * n an int even though the expression itself is a bool.
+ */
 func gkInferParamFromOperators(tokens []gkToken, name string, ctx *gkCommonCtx, paramTypes map[string]string) string {
 	ops := [][2]int{}
 	depth := 0
@@ -6638,10 +6756,12 @@ func gkInferParamCallType(tokens []gkToken, name string, ctx *gkCommonCtx, param
 	return found
 }
 
-// inferLocals gives inferred local declarations a backing type so address-of
-// and dereference expressions can be used as call arguments. Like the other
-// inference passes, it runs to a fixed point because a local initializer may
-// call a function whose result is inferred later.
+/**
+ * inferLocals gives inferred local declarations a backing type so address-of
+ * and dereference expressions can be used as call arguments. Like the other
+ * inference passes, it runs to a fixed point because a local initializer may
+ * call a function whose result is inferred later.
+ */
 func (ctx *gkCommonCtx) inferLocals() bool {
 	progress := false
 	for _, info := range ctx.infos {
@@ -6819,10 +6939,12 @@ func (ctx *gkCommonCtx) inferResults() bool {
 	return progress
 }
 
-// gkInferCommonFuncs resolves omitted parameter and result types together.
-// Bodies infer operand and callback types first; call sites then type the
-// remaining parameters from actual arguments, including functions passed as
-// values and variadic argument lists.
+/**
+ * gkInferCommonFuncs resolves omitted parameter and result types together.
+ * Bodies infer operand and callback types first; call sites then type the
+ * remaining parameters from actual arguments, including functions passed as
+ * values and variadic argument lists.
+ */
 func gkInferCommonFuncs(file *File, names *NameMap) (map[int]string, map[int]map[string]string) {
 	ctx := &gkCommonCtx{
 		infos:     []*gkCommonFunc{},
@@ -7237,9 +7359,11 @@ func (p *gkPrinter) stmt(stmt gkStmt, indent string) {
 		}
 	}
 	case *gkSwitch: {
-		// Shared declarations are switch-scoped. In Go output a wrapper block
-		// initializes them once on entry and hides them from later statements;
-		// in source syntax they stay inside the switch before the first case.
+		/**
+		 * Shared declarations are switch-scoped. In Go output a wrapper block
+		 * initializes them once on entry and hides them from later statements;
+		 * in source syntax they stay inside the switch before the first case.
+		 */
 		wrapped := p.goMode && len(node.shared) > 0
 		switchIndent := indent
 		if wrapped {

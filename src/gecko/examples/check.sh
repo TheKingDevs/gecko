@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Executa todos os exemplos Gecko e valida saída, formatação e diagnósticos.
+# Runs every Gecko example and validates output, formatting and diagnostics.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -684,7 +684,7 @@ check_common_style() {
 	local mode src
 	for mode in common typed; do
 		src="$mode/auth.gk"
-		grep -Fq ' * Auth is a function for authtentication users' "$src" ||
+		grep -Fq ' * Auth authenticates a user.' "$src" ||
 			die "$src must include a GkDoc block"
 		src="$mode/inheritance.gk"
 		grep -Fq ' * Animal creates an animal' "$src" ||
@@ -805,9 +805,9 @@ PY
 	[[ $status -eq 0 ]] || die "gecko is slower than go in the parity benchmark"
 }
 
-# Os exemplos pareados existem em typed/ (tipos explícitos) e common/
-# (inferência); os exemplos com sintaxe de tipo obrigatória ficam na raiz como
-# common_*.gk. A saída esperada fica compartilhada em expected/.
+# Paired examples live in typed/ (explicit types) and common/ (inference);
+# examples with mandatory type syntax stay at the root as common_*.gk.
+# Expected output is shared in expected/.
 for src in typed/*.gk common/*.gk; do
 	check_example "$src"
 done

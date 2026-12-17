@@ -812,9 +812,11 @@ that block before a declaration, only where documentation is actually needed
 (public/exported API, didactic examples) — summary line, then
 `@param { type } name - description` per parameter and
 `@returns { type } - description` when it returns a value. Do not add GkDoc
-to every declaration. Changing comment form never changes its language or
-content; directives (`//go:...`, build tags), license headers and
-generated-file markers keep their own forms.
+to every declaration. Comments are always in English, across the whole
+repo, including the inherited std/toolchain/vendor trees; the only
+exceptions are directives (`//go:...`, `//line`, build tags), license
+headers, generated files (`DO NOT EDIT`) and testdata/fixtures, which keep
+their own forms. Changing comment form never changes code or behavior.
 
 ## Workflow
 
