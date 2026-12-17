@@ -1,0 +1,125 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package parser
+
+import (
+	"gecko/ast"
+	"gecko/token"
+	"testing"
+)
+
+const geckoTestSrc = "package main\n" +
+	"\n" +
+	"import s from \"strings\"\n" +
+	"import { ToUpper } from \"strings\"\n" +
+	"\n" +
+	"interface Point {\n" +
+	"\tX: int,\n" +
+	"\tY: int\n" +
+	"}\n" +
+	"\n" +
+	"export Point\n" +
+	"\n" +
+	"class Person {\n" +
+	"\tconstructor(public name: string, public age: number) {}\n" +
+	"\n" +
+	"\tgreet(): string {\n" +
+	"\t\treturn `oi ${this.name} ${this.age:04.1f}`\n" +
+	"\t}\n" +
+	"}\n" +
+	"\n" +
+	"func find(id: int): Person? {\n" +
+	"\tif (id == 1) {\n" +
+	"\t\treturn new Person(\"bia\", 20)\n" +
+	"\t}\n" +
+	"\treturn null\n" +
+	"}\n" +
+	"\n" +
+	"func main(): void {\n" +
+	"\tvar p: Point = {X: 1, Y: 2}\n" +
+	"\tvar scores: map[string]int = {\"ana\": 20}\n" +
+	"\tvar fruits: []string = [\"apple\", \"banana\"]\n" +
+	"\tvar double: func(n: int): int = (n: int): int => { return n * 2 }\n" +
+	"\tvar user: Person? = find(1)\n" +
+	"\tprintln(s.ToUpper(ToUpper(user?.name ?? \"sem\")), p.X, scores[\"ana\"], fruits, double(2), user!)\n" +
+	"\tswitch (p.X) {\n" +
+	"\tvar label: string = \"one\"\n" +
+	"\tcase 1: {\n" +
+	"\t\tprintln(label)\n" +
+	"\t}\n" +
+	"\tdefault: {\n" +
+	"\t\tprintln(\"other\")\n" +
+	"\t}\n" +
+	"\t}\n" +
+	"\ttry {\n" +
+	"\t\tthrow \"boom\"\n" +
+	"\t} catch (e) {\n" +
+	"\t\tprintln(e)\n" +
+	"\t} finally {\n" +
+	"\t\tprintln(\"done\")\n" +
+	"\t}\n" +
+	"}\n"
+
+func TestParseGeckoFile(t *testing.T) {
+	f, err := ParseFile(token.NewFileSet(), "main.gk", geckoTestSrc, SkipObjectResolution|ParseComments)
+	if err != nil {
+		t.Fatalf("ParseFile(main.gk): %v", err)
+	}
+	types := make(map[string]bool)
+	funcs := make(map[string]bool)
+	for _, decl := range f.Decls {
+		switch decl := decl.(type) {
+		case *ast.GenDecl:
+			for _, spec := range decl.Specs {
+				if typeSpec, ok := spec.(*ast.TypeSpec); ok {
+					types[typeSpec.Name.Name] = true
+					if _, ok := typeSpec.Type.(*ast.StructType); !ok {
+						t.Errorf("type %s: got %T, want *ast.StructType", typeSpec.Name.Name, typeSpec.Type)
+					}
+				}
+			}
+		case *ast.FuncDecl:
+			funcs[decl.Name.Name] = true
+		}
+	}
+	for _, name := range []string{"Point", "Person"} {
+		if !types[name] {
+			t.Errorf("missing type declaration %s", name)
+		}
+	}
+	for _, name := range []string{"NewPerson", "greet", "find", "main"} {
+		if !funcs[name] {
+			t.Errorf("missing function declaration %s", name)
+		}
+	}
+	paths := make(map[string]bool)
+	for _, spec := range f.Imports {
+		paths[spec.Path.Value] = true
+	}
+	// The template string pulls in a generated fmt import.
+	for _, path := range []string{"\"strings\"", "\"fmt\""} {
+		if !paths[path] {
+			t.Errorf("missing import %s", path)
+		}
+	}
+}
+
+func TestParseGeckoMode(t *testing.T) {
+	// Without the .gk suffix or the Gecko mode bit, Gecko syntax
+	// is rejected and Go parsing is unchanged.
+	if _, err := ParseFile(token.NewFileSet(), "main.go", geckoTestSrc, SkipObjectResolution); err == nil {
+		t.Errorf("ParseFile(main.go) succeeded unexpectedly")
+	}
+	if _, err := ParseFile(token.NewFileSet(), "main.go", geckoTestSrc, SkipObjectResolution|Gecko); err != nil {
+		t.Errorf("ParseFile(main.go, Gecko): %v", err)
+	}
+	expr, err := ParseExprFrom(token.NewFileSet(), "", "(n: int): int => { return n * 2 }", Gecko)
+	if err != nil {
+		t.Fatalf("ParseExprFrom(arrow, Gecko): %v", err)
+	}
+	if _, ok := expr.(*ast.FuncLit); !ok {
+		t.Errorf("ParseExprFrom(arrow): got %T, want *ast.FuncLit", expr)
+	}
+}

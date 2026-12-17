@@ -132,9 +132,12 @@ export Mode
 const (
 	ScanComments: Mode = 1 << iota // return comments as COMMENT tokens
 	dontInsertSemis // do not automatically insert semicolons - for testing only
+	ScanGecko // tokenize Gecko syntax (=>, ?, ??, ?., template strings, null/boolean/number/while)
 )
 
 export ScanComments
+
+export ScanGecko
 
 // Init prepares the scanner s to tokenize the text src by setting the
 // scanner at the beginning of src. The scanner uses the file set file
@@ -736,6 +739,11 @@ func (s: *Scanner) scanRawString(): string {
 	// '`' opening already consumed
 	var offs = s.offset - 1
 	var hasCR = false
+	if (s.scanMode&ScanGecko != 0) {
+		s.scanTemplateString(offs)
+		var lit = s.src[offs:s.offset]
+		return string(lit)
+	}
 	for () {
 		var ch = s.ch
 		if (ch < 0) {
@@ -755,6 +763,92 @@ func (s: *Scanner) scanRawString(): string {
 		lit = stripCR(lit, false)
 	}
 	return string(lit)
+}
+
+// scanTemplateString scans a Gecko backtick literal; the opening
+// backtick is already consumed. Inside a ${...} interpolation,
+// braces nest and quoted strings (including nested templates) may
+// contain braces or backticks without ending the literal. The whole
+// literal is returned as one STRING token; the parser splits the
+// interpolations.
+
+interface TemplateFrame {
+	kind: rune // '`' template text, '{' interpolation, '"' or '\'' quoted
+	depth: int // brace depth for interpolations
+}
+
+func (s: *Scanner) scanTemplateString(offs: int) {
+	var stack: []TemplateFrame = []TemplateFrame{{kind: '`'}}
+	for (len(stack) > 0) {
+		if (s.ch < 0) {
+			s.error(offs, "raw string literal not terminated")
+			break
+		}
+		var top = &stack[len(stack)-1]
+		switch (top.kind) {
+		case '`': {
+			switch (s.ch) {
+			case '`': {
+				stack = stack[:len(stack)-1]
+				s.next()
+			}
+			case '$': {
+				s.next()
+				if (s.ch == '{') {
+					stack = append(stack, TemplateFrame{kind: '{', depth: 1})
+					s.next()
+				}
+			}
+			default: {
+				s.next()
+			}
+			}
+		}
+		case '{': {
+			switch (s.ch) {
+			case '"', '\'', '`': {
+				stack = append(stack, TemplateFrame{kind: s.ch})
+				s.next()
+			}
+			case '{': {
+				top.depth++
+				s.next()
+			}
+			case '}': {
+				top.depth--
+				s.next()
+				if (top.depth == 0) {
+					stack = stack[:len(stack)-1]
+				}
+			}
+			default: {
+				s.next()
+			}
+			}
+		}
+		default: {
+			// quoted string or rune inside an interpolation
+			switch () {
+			case s.ch == '\\': {
+				s.next()
+				if (s.ch >= 0) {
+					s.next()
+				}
+			}
+			case s.ch == top.kind: {
+				stack = stack[:len(stack)-1]
+				s.next()
+			}
+			case s.ch == '\n': {
+				stack = stack[:len(stack)-1]
+			}
+			default: {
+				s.next()
+			}
+			}
+		}
+		}
+	}
 }
 
 func (s: *Scanner) skipWhitespace() {
@@ -880,6 +974,24 @@ func (s: *Scanner) Scan(): (pos: token.Pos, tok: token.Token, lit: string) {
 		switch () {
 		case isLetter(ch): {
 			lit = s.scanIdentifier()
+			if (s.scanMode&ScanGecko != 0) {
+				// Gecko spellings that lower to Go tokens, mirroring
+				// the bundled compiler scanner.
+				switch (lit) {
+				case "while": {
+					lit = "for"
+				}
+				case "null": {
+					lit = "nil"
+				}
+				case "number": {
+					lit = "float64"
+				}
+				case "boolean": {
+					lit = "bool"
+				}
+				}
+			}
 			if (len(lit) > 1) {
 				// keywords are longer than one letter - avoid lookup otherwise
 				tok = token.Lookup(lit)
@@ -1026,7 +1138,28 @@ func (s: *Scanner) Scan(): (pos: token.Pos, tok: token.Token, lit: string) {
 				tok = s.switch4(token.GTR, token.GEQ, '>', token.SHR, token.SHR_ASSIGN)
 			}
 			case '=': {
-				tok = s.switch2(token.ASSIGN, token.EQL)
+				if (s.scanMode&ScanGecko != 0 && s.ch == '>') {
+					s.next()
+					tok = token.FATARROW
+				} else {
+					tok = s.switch2(token.ASSIGN, token.EQL)
+				}
+			}
+			case '?': {
+				if (s.scanMode&ScanGecko == 0) {
+					s.errorf(s.file.Offset(pos), "illegal character %#U", ch)
+					insertSemi = s.insertSemi
+					tok = token.ILLEGAL
+					lit = string(ch)
+				} else if (s.ch == '?') {
+					s.next()
+					tok = token.COALESCE
+				} else if (s.ch == '.') {
+					s.next()
+					tok = token.OPTCHAIN
+				} else {
+					tok = token.QUESTION
+				}
 			}
 			case '!': {
 				tok = s.switch2(token.NOT, token.NEQ)

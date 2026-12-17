@@ -28,6 +28,7 @@ import fmt from "fmt"
 import ast from "go/ast"
 import constraint from "go/build/constraint"
 import scanner from "go/scanner"
+import strconv from "strconv"
 import token from "go/token"
 import strings from "strings"
 
@@ -70,15 +71,38 @@ interface Parser {
 
 	imports: []*ast.ImportSpec // list of imports
 
+	// Gecko mode state (see gecko.gk). gecko is set by the Gecko
+	// mode bit or a ".gk" filename; when false, parsing is Go-only.
+	fset: *token.FileSet
+	src: []byte
+	gecko: boolean
+	namedImports: map[string]string // named import -> generated package alias
+	classes: map[string]boolean
+	pendingDecls: []ast.Decl // extra decls from class/interface lowering
+	expected: ast.Expr // expected type for shorthand literals
+	needFmt: boolean // template string used _geckoFmt
+	inResults: boolean // parsing a parenthesized result list
+	classParent: string
+	inCtor: boolean
+
 	// nestLev is used to track and limit the recursion depth
 	// during parsing.
 	nestLev: int
 }
 
-func (p: *Parser) init(file: *token.File, src: []byte, mode: Mode) {
+func (p: *Parser) init(file: *token.File, src: []byte, mode: Mode, fset: *token.FileSet) {
 	p.file = file
+	p.fset = fset
+	p.src = src
+	p.gecko = mode&Gecko != 0 || strings.HasSuffix(file.Name(), ".gk")
+	p.namedImports = make(map[string]string)
+	p.classes = make(map[string]boolean)
 	var eh = func(pos: token.Position, msg: string) { p.errors.Add(pos, msg) }
-	p.scanner.Init(p.file, src, eh, scanner.ScanComments)
+	var scanMode = scanner.ScanComments
+	if (p.gecko) {
+		scanMode |= scanner.ScanGecko
+	}
+	p.scanner.Init(p.file, src, eh, scanMode)
 	p.top = true
 	p.mode = mode
 	p.trace = mode&Trace != 0 // for convenience (p.trace is used frequently)
@@ -485,6 +509,10 @@ func (p: *Parser) parseIdent(): *ast.Ident {
 	if (p.tok == token.IDENT) {
 		name = p.lit
 		p.next()
+	} else if (p.gecko && (p.tok == token.MAP || p.tok == token.TYPE)) {
+		// Gecko lets "map" and "type" be ordinary identifiers.
+		name = p.tok.String()
+		p.next()
 	} else {
 		p.expect(token.IDENT) // use expect() error handling
 	}
@@ -542,6 +570,12 @@ func (p: *Parser) parseType(): ast.Expr {
 		p.advance(exprEnd)
 		return &ast.BadExpr{From: pos, To: p.pos}
 	}
+	if (p.gecko && p.tok == token.QUESTION) {
+		// Optional type T? is a nullable pointer *T.
+		var star = p.pos
+		p.next()
+		typ = &ast.StarExpr{Star: star, X: typ}
+	}
 	return typ
 }
 
@@ -570,6 +604,12 @@ func (p: *Parser) parseTypeName(ident: *ast.Ident): ast.Expr {
 		p.next()
 		var sel = p.parseIdent()
 		return &ast.SelectorExpr{X: ident, Sel: sel}
+	}
+	if (p.gecko) {
+		var named = p.geckoNamedExpr(ident)
+		if (named != null) {
+			return named
+		}
 	}
 	return ident
 }
@@ -657,9 +697,15 @@ func (p: *Parser) parseFieldDecl(): *ast.Field {
 	var names: []*ast.Ident
 	var typ: ast.Expr
 	switch (p.tok) {
-	case token.IDENT: {
+	case token.IDENT, token.MAP, token.TYPE: {
 		var name = p.parseIdent()
-		if (p.tok == token.PERIOD || p.tok == token.STRING || p.tok == token.SEMICOLON || p.tok == token.RBRACE) {
+		if (p.gecko && p.tok == token.COLON) {
+			// Gecko field: name: Type (also name1, name2: Type is
+			// handled below through the comma loop).
+			p.next()
+			names = []*ast.Ident{name}
+			typ = p.parseType()
+		} else if (p.tok == token.PERIOD || p.tok == token.STRING || p.tok == token.SEMICOLON || p.tok == token.RBRACE) {
 			// embedded type
 			typ = name
 			if (p.tok == token.PERIOD) {
@@ -672,9 +718,11 @@ func (p: *Parser) parseFieldDecl(): *ast.Field {
 				p.next()
 				names = append(names, p.parseIdent())
 			}
-			// Careful dance: We don't know if we have an embedded instantiated
-			// type T[P1, P2, ...] or a field T of array type []E or [P]E.
-			if (len(names) == 1 && p.tok == token.LBRACK) {
+			if (p.gecko && p.tok == token.COLON) {
+				p.next()
+				typ = p.parseType()
+			} else if (len(names) == 1 && p.tok == token.LBRACK) {
+				// Embedded instantiated type or array field.
 				name, typ = p.parseArrayFieldOrTypeInstance(name)
 				if (name == null) {
 					names = null
@@ -744,7 +792,7 @@ func (p: *Parser) parseStructType(): *ast.StructType {
 	var pos = p.expect(token.STRUCT)
 	var lbrace = p.expect(token.LBRACE)
 	var list: []*ast.Field
-	for (p.tok == token.IDENT || p.tok == token.MUL || p.tok == token.LPAREN) {
+	for (p.tok == token.IDENT || p.tok == token.MUL || p.tok == token.LPAREN || (p.gecko && (p.tok == token.MAP || p.tok == token.TYPE))) {
 		// a field declaration cannot start with a '(' but we accept
 		// it here for more robust parsing and better error messages
 		// (parseFieldDecl will check and complain if necessary)
@@ -801,13 +849,34 @@ func (p: *Parser) parseParamDecl(name: *ast.Ident, typeSetsOK: boolean): (f: Fie
 		return Field{null, p.embeddedElem(null)}
 	}
 	switch (p.tok) {
-	case token.IDENT: {
+	case token.IDENT, token.TYPE: {
 		// name
 		if (name != null) {
 			f.name = name
 			p.tok = ptok
 		} else {
 			f.name = p.parseIdent()
+		}
+		if (p.gecko && p.tok == token.COLON) {
+			// Gecko parameter: name: Type, name: ...Type, or a
+			// type parameter constraint name: Constraint.
+			p.next()
+			if (p.tok == token.ELLIPSIS) {
+				f.typ = p.parseDotsType()
+				return
+			}
+			if (typeSetsOK && p.tok == token.TILDE) {
+				f.typ = p.embeddedElem(null)
+				return
+			}
+			f.typ = p.parseType()
+			if (typeSetsOK && p.tok == token.OR) {
+				f.typ = p.embeddedElem(f.typ)
+				return
+			}
+		} else if (p.gecko && !typeSetsOK && !p.inResults && (p.tok == token.COMMA || p.tok == token.RPAREN) && geckoUntypedParam(f.name.Name)) {
+			// Common-mode parameter without annotation: any.
+			f.typ = &ast.Ident{NamePos: f.name.NamePos, Name: "any"}
 		}
 		switch (p.tok) {
 		case token.IDENT, token.MUL, token.ARROW, token.FUNC, token.CHAN, token.MAP, token.STRUCT, token.INTERFACE, token.LPAREN: {
@@ -1077,11 +1146,38 @@ func (p: *Parser) parseParameters(result: boolean): *ast.FieldList {
 	if (p.trace) {
 		defer un(trace(p, "Parameters"))
 	}
+	if (result && p.gecko && p.tok == token.COLON) {
+		// Gecko result: ): Type, ): void, or ): (name: Type, ...).
+		p.next()
+		if (p.tok == token.IDENT && p.lit == "void") {
+			p.next()
+			return null
+		}
+		if (p.tok == token.LPAREN) {
+			var lparen = p.expect(token.LPAREN)
+			var list: []*ast.Field
+			if (p.tok != token.RPAREN) {
+				var old = p.inResults
+				p.inResults = true
+				list = p.parseParameterList(null, null, token.RPAREN, false)
+				p.inResults = old
+			}
+			var rparen = p.expect(token.RPAREN)
+			return &ast.FieldList{Opening: lparen, List: list, Closing: rparen}
+		}
+		var typ = p.parseType()
+		var list = make([]*ast.Field, 1)
+		list[0] = &ast.Field{Type: typ}
+		return &ast.FieldList{List: list}
+	}
 	if (!result || p.tok == token.LPAREN) {
 		var lparen = p.expect(token.LPAREN)
 		var list: []*ast.Field
 		if (p.tok != token.RPAREN) {
+			var old = p.inResults
+			p.inResults = result
 			list = p.parseParameterList(null, null, token.RPAREN, !result)
+			p.inResults = old
 		}
 		var rparen = p.expect(token.RPAREN)
 		return &ast.FieldList{Opening: lparen, List: list, Closing: rparen}
@@ -1251,7 +1347,14 @@ func (p: *Parser) parseInterfaceType(): *ast.InterfaceType {
 		switch () {
 		case p.tok == token.IDENT: {
 			var f = p.parseMethodSpec()
-			if (f.Names == null) {
+			if (p.gecko && f.Names == null && p.tok == token.COLON) {
+				// Anonymous Gecko shape field inside interface{...}:
+				// interface { name: Type } is a struct shape.
+				var fieldName, _ = f.Type.(*ast.Ident)
+				p.next()
+				f.Names = []*ast.Ident{fieldName}
+				f.Type = p.parseType()
+			} else if (f.Names == null) {
 				f.Type = p.embeddedElem(f.Type)
 			}
 			f.Comment = p.expectSemi()
@@ -1454,17 +1557,64 @@ func (p: *Parser) parseOperand(): ast.Expr {
 	}
 	switch (p.tok) {
 	case token.IDENT: {
-		return p.parseIdent()
+		var ident = p.parseIdent()
+		if (p.gecko) {
+			if (ident.Name == "new" && p.tok == token.IDENT) {
+				// new Class(args) is the NewClass constructor call;
+				// the call itself is parsed by parsePrimaryExpr.
+				var className = p.parseIdent()
+				return &ast.Ident{NamePos: ident.NamePos, Name: "New" + className.Name}
+			}
+			if (p.tok == token.FATARROW) {
+				return p.geckoArrowRest(ident.NamePos, []*ast.Field{{Names: []*ast.Ident{ident}, Type: &ast.Ident{NamePos: ident.NamePos, Name: "any"}}}, null)
+			}
+			if (p.tok != token.COLON) {
+				var named = p.geckoNamedExpr(ident)
+				if (named != null) {
+					return named
+				}
+			}
+		}
+		return ident
 	}
 	case token.INT, token.FLOAT, token.IMAG, token.CHAR, token.STRING: {
 		var x = &ast.BasicLit{ValuePos: p.pos, ValueEnd: p.end(), Kind: p.tok, Value: p.lit}
 		p.next()
+		if (p.gecko && x.Kind == token.STRING && len(x.Value) > 1 && x.Value[0] == '`' && strings.Contains(x.Value, "${")) {
+			return p.geckoTemplateLit(x)
+		}
 		return x
 	}
 	case token.LBRACE: {
+		if (p.gecko) {
+			return p.geckoBraceLiteral()
+		}
 		return p.parseLiteralValue(null)
 	}
+	case token.LBRACK: {
+		if (p.gecko) {
+			return p.geckoArrayLiteralOrType()
+		}
+	}
+	case token.MAP, token.TYPE: {
+		if (p.gecko) {
+			var pos = p.pos
+			var name = p.tok.String()
+			p.next()
+			if (name == "map" && p.tok == token.LBRACK) {
+				p.expect(token.LBRACK)
+				var key = p.parseType()
+				p.expect(token.RBRACK)
+				var value = p.parseType()
+				return &ast.MapType{Map: pos, Key: key, Value: value}
+			}
+			return &ast.Ident{NamePos: pos, Name: name}
+		}
+	}
 	case token.LPAREN: {
+		if (p.gecko) {
+			return p.geckoParenOrArrow()
+		}
 		var lparen = p.pos
 		p.next()
 		p.exprLev++
@@ -1656,7 +1806,12 @@ func (p: *Parser) parseLiteralValue(typ: ast.Expr): ast.Expr {
 	var elts: []ast.Expr
 	p.exprLev++
 	if (p.tok != token.RBRACE) {
+		var oldExpected = p.expected
+		if (p.gecko && typ != null) {
+			p.expected = geckoElemExpected(typ)
+		}
 		elts = p.parseElementList()
+		p.expected = oldExpected
 	}
 	p.exprLev--
 	var rbrace = p.expectClosing(token.RBRACE, "composite literal")
@@ -1678,10 +1833,25 @@ func (p: *Parser) parsePrimaryExpr(x: ast.Expr): ast.Expr {
 	for (n = 1; ; n++) {
 		incNestLev(p)
 		switch (p.tok) {
+		case token.OPTCHAIN: {
+			// x?.name lowers to x.name in the AST; the null check
+			// itself has no go/ast node and is erased (documented).
+			p.next()
+			x = p.parseSelector(x)
+		}
+		case token.NOT: {
+			if (!p.gecko) {
+				return x
+			}
+			// Postfix unwrap x! is *x.
+			var star = p.pos
+			p.next()
+			x = &ast.StarExpr{Star: star, X: x}
+		}
 		case token.PERIOD: {
 			p.next()
 			switch (p.tok) {
-			case token.IDENT: {
+			case token.IDENT, token.MAP, token.TYPE: {
 				x = p.parseSelector(x)
 			}
 			case token.LPAREN: {
@@ -1844,6 +2014,22 @@ func (p: *Parser) parseBinaryExpr(x: ast.Expr, prec1: int): ast.Expr {
 	defer func() { p.nestLev -= n }()
 	for (n = 1; ; n++) {
 		incNestLev(p)
+		if (p.gecko && prec1 <= token.LowestPrec+1 && p.tok == token.COALESCE) {
+			var pos = p.pos
+			p.next()
+			var y = p.parseBinaryExpr(null, token.LowestPrec+1)
+			x = geckoCoalesceExpr(pos, x, y)
+			continue
+		}
+		if (p.gecko && prec1 <= token.LowestPrec+1 && p.tok == token.QUESTION) {
+			var pos = p.pos
+			p.next()
+			var then = p.parseBinaryExpr(null, token.LowestPrec+1)
+			p.expect(token.COLON)
+			var els = p.parseBinaryExpr(null, token.LowestPrec+1)
+			x = geckoTernaryExpr(pos, x, then, els)
+			continue
+		}
 		var op, oprec = p.tokPrec()
 		if (oprec < prec1) {
 			return x
@@ -2110,7 +2296,18 @@ func (p: *Parser) parseIfStmt(): *ast.IfStmt {
 		defer un(trace(p, "IfStmt"))
 	}
 	var pos = p.expect(token.IF)
-	var init, cond = p.parseIfHeader()
+	var init: ast.Stmt
+	var cond: ast.Expr
+	if (p.gecko && p.tok == token.LPAREN) {
+		var condStmt: ast.Stmt
+		init, condStmt = p.geckoParenHeader()
+		cond = p.makeExpr(condStmt, "boolean expression")
+		if (cond == null) {
+			cond = &ast.BadExpr{From: p.pos, To: p.pos}
+		}
+	} else {
+		init, cond = p.parseIfHeader()
+	}
 	var body = p.parseBlockStmt()
 	var else_: ast.Stmt
 	if (p.tok == token.ELSE) {
@@ -2147,7 +2344,13 @@ func (p: *Parser) parseCaseClause(): *ast.CaseClause {
 		p.expect(token.DEFAULT)
 	}
 	var colon = p.expect(token.COLON)
-	var body = p.parseStmtList()
+	var body: []ast.Stmt
+	if (p.gecko && p.tok == token.LBRACE) {
+		body = p.parseBlockStmt().List
+		p.expectSemi()
+	} else {
+		body = p.parseStmtList()
+	}
 	return &ast.CaseClause{Case: pos, List: list, Colon: colon, Body: body}
 }
 
@@ -2192,7 +2395,9 @@ func (p: *Parser) parseSwitchStmt(): ast.Stmt {
 	var pos = p.expect(token.SWITCH)
 	var s1: ast.Stmt
 	var s2: ast.Stmt
-	if (p.tok != token.LBRACE) {
+	if (p.gecko && p.tok == token.LPAREN) {
+		s1, s2 = p.geckoParenHeader()
+	} else if (p.tok != token.LBRACE) {
 		var prevLev = p.exprLev
 		p.exprLev = -1
 		if (p.tok != token.SEMICOLON) {
@@ -2222,6 +2427,25 @@ func (p: *Parser) parseSwitchStmt(): ast.Stmt {
 	}
 	var typeSwitch = p.isTypeSwitchGuard(s2)
 	var lbrace = p.expect(token.LBRACE)
+	if (p.gecko) {
+		// Statements before the first case run in the switch scope;
+		// a single one becomes the Init statement so declarations
+		// stay visible in the cases.
+		var pre: []ast.Stmt
+		for (p.tok != token.CASE && p.tok != token.DEFAULT && p.tok != token.RBRACE && p.tok != token.EOF) {
+			pre = append(pre, p.parseStmt())
+		}
+		if (len(pre) == 1 && s1 == null) {
+			s1 = pre[0]
+		} else if (len(pre) > 0) {
+			var initStmts: []ast.Stmt
+			if (s1 != null) {
+				initStmts = append(initStmts, s1)
+			}
+			initStmts = append(initStmts, pre...)
+			s1 = &ast.BlockStmt{Lbrace: lbrace, List: initStmts, Rbrace: lbrace}
+		}
+	}
 	var list: []ast.Stmt
 	for (p.tok == token.CASE || p.tok == token.DEFAULT) {
 		list = append(list, p.parseCaseClause())
@@ -2281,16 +2505,32 @@ func (p: *Parser) parseCommClause(): *ast.CommClause {
 		p.expect(token.DEFAULT)
 	}
 	var colon = p.expect(token.COLON)
-	var body = p.parseStmtList()
+	var body: []ast.Stmt
+	if (p.gecko && p.tok == token.LBRACE) {
+		body = p.parseBlockStmt().List
+		p.expectSemi()
+	} else {
+		body = p.parseStmtList()
+	}
 	return &ast.CommClause{Case: pos, Comm: comm, Colon: colon, Body: body}
 }
 
-func (p: *Parser) parseSelectStmt(): *ast.SelectStmt {
+func (p: *Parser) parseSelectStmt(): ast.Stmt {
 	if (p.trace) {
 		defer un(trace(p, "SelectStmt"))
 	}
 	var pos = p.expect(token.SELECT)
+	if (p.gecko && p.tok == token.LPAREN) {
+		p.next()
+		p.expect(token.RPAREN)
+	}
 	var lbrace = p.expect(token.LBRACE)
+	var pre: []ast.Stmt
+	if (p.gecko) {
+		for (p.tok != token.CASE && p.tok != token.DEFAULT && p.tok != token.RBRACE && p.tok != token.EOF) {
+			pre = append(pre, p.parseStmt())
+		}
+	}
 	var list: []ast.Stmt
 	for (p.tok == token.CASE || p.tok == token.DEFAULT) {
 		list = append(list, p.parseCommClause())
@@ -2298,7 +2538,11 @@ func (p: *Parser) parseSelectStmt(): *ast.SelectStmt {
 	var rbrace = p.expect(token.RBRACE)
 	p.expectSemi()
 	var body = &ast.BlockStmt{Lbrace: lbrace, List: list, Rbrace: rbrace}
-	return &ast.SelectStmt{Select: pos, Body: body}
+	var stmt: ast.Stmt = &ast.SelectStmt{Select: pos, Body: body}
+	if (len(pre) > 0) {
+		stmt = &ast.BlockStmt{Lbrace: pos, List: append(pre, stmt), Rbrace: rbrace}
+	}
+	return stmt
 }
 
 func (p: *Parser) parseForStmt(): ast.Stmt {
@@ -2306,6 +2550,9 @@ func (p: *Parser) parseForStmt(): ast.Stmt {
 		defer un(trace(p, "ForStmt"))
 	}
 	var pos = p.expect(token.FOR)
+	if (p.gecko && p.tok == token.LPAREN) {
+		return p.geckoForParen(pos)
+	}
 	var s1: ast.Stmt
 	var s2: ast.Stmt
 	var s3: ast.Stmt
@@ -2389,6 +2636,29 @@ func (p: *Parser) parseStmt(): (s: ast.Stmt) {
 	defer decNestLev(incNestLev(p))
 	if (p.trace) {
 		defer un(trace(p, "Statement"))
+	}
+	if (p.gecko && p.tok == token.INTERFACE) {
+		s = &ast.DeclStmt{Decl: p.parseDecl(stmtStart)}
+		return
+	}
+	if (p.gecko && p.tok == token.IDENT) {
+		switch (p.lit) {
+		case "try": {
+			return p.geckoTryStmt()
+		}
+		case "throw": {
+			return p.geckoThrowStmt()
+		}
+		case "export": {
+			var decl = p.parseDecl(stmtStart)
+			if (decl == null) {
+				s = &ast.EmptyStmt{Semicolon: p.pos, Implicit: true}
+			} else {
+				s = &ast.DeclStmt{Decl: decl}
+			}
+			return
+		}
+		}
 	}
 	switch (p.tok) {
 	case token.CONST, token.TYPE, token.VAR: {
@@ -2513,6 +2783,19 @@ func (p: *Parser) parseValueSpec(doc: *ast.CommentGroup, keyword: token.Token, i
 	var idents = p.parseIdentList()
 	var typ: ast.Expr
 	var values: []ast.Expr
+	if (p.gecko && p.tok == token.COLON) {
+		p.next()
+		typ = p.parseType()
+		if (p.tok == token.ASSIGN) {
+			p.next()
+			var oldExpected = p.expected
+			p.expected = typ
+			values = p.parseList(true)
+			p.expected = oldExpected
+		}
+		var comment = p.expectSemi()
+		return &ast.ValueSpec{Doc: doc, Names: idents, Type: typ, Values: values, Comment: comment}
+	}
 	switch (keyword) {
 	case token.CONST: {
 		// always permit optional type and initialization for more tolerant parsing
@@ -2525,12 +2808,15 @@ func (p: *Parser) parseValueSpec(doc: *ast.CommentGroup, keyword: token.Token, i
 		}
 	}
 	case token.VAR: {
-		if (p.tok != token.ASSIGN) {
+		if (p.tok != token.ASSIGN && (!p.gecko || (p.tok != token.SEMICOLON && p.tok != token.RBRACE && p.tok != token.RPAREN))) {
 			typ = p.parseType()
 		}
 		if (p.tok == token.ASSIGN) {
 			p.next()
+			var oldExpected = p.expected
+			p.expected = typ
 			values = p.parseList(true)
+			p.expected = oldExpected
 		}
 	}
 	default: {
@@ -2560,7 +2846,7 @@ func (p: *Parser) parseGenericType(spec: *ast.TypeSpec, openPos: token.Pos, name
 		spec.Assign = p.pos
 		p.next()
 	}
-	spec.Type = p.parseType()
+	spec.Type = p.geckoUnparenType(p.parseType())
 }
 
 func (p: *Parser) parseTypeSpec(doc: *ast.CommentGroup, _: token.Token, _: int): ast.Spec {
@@ -2591,6 +2877,11 @@ func (p: *Parser) parseTypeSpec(doc: *ast.CommentGroup, _: token.Token, _: int):
 			// is not a concern because name <- x is a statement and
 			// not an expression.
 			var x: ast.Expr = p.parseIdent()
+			if (p.gecko && p.tok == token.COLON) {
+				p.parseGenericType(spec, lbrack, x.(*ast.Ident), null)
+				spec.Comment = p.expectSemi()
+				return spec
+			}
 			if (p.tok != token.LBRACK) {
 				// To parse the expression starting with name, expand
 				// the call sequence we would get by passing in name
@@ -2629,7 +2920,7 @@ func (p: *Parser) parseTypeSpec(doc: *ast.CommentGroup, _: token.Token, _: int):
 			spec.Assign = p.pos
 			p.next()
 		}
-		spec.Type = p.parseType()
+		spec.Type = p.geckoUnparenType(p.parseType())
 	}
 	spec.Comment = p.expectSemi()
 	return spec
@@ -2817,6 +3108,22 @@ func (p: *Parser) parseDecl(sync: map[token.Token]boolean): ast.Decl {
 	if (p.trace) {
 		defer un(trace(p, "Declaration"))
 	}
+	if (p.gecko && p.tok == token.IMPORT) {
+		return p.geckoImportDecl()
+	}
+	if (p.gecko && p.tok == token.INTERFACE) {
+		return p.geckoInterfaceDecl()
+	}
+	if (p.gecko && p.tok == token.IDENT) {
+		switch (p.lit) {
+		case "export": {
+			return p.geckoExportDecl(sync)
+		}
+		case "class": {
+			return p.geckoClassDecl()
+		}
+		}
+	}
 	var f: ParseSpecFunction
 	switch (p.tok) {
 	case token.IMPORT: {
@@ -2872,7 +3179,11 @@ func (p: *Parser) parseFile(): *ast.File {
 	if (p.mode&PackageClauseOnly == 0) {
 		// import decls
 		for (p.tok == token.IMPORT) {
-			decls = append(decls, p.parseGenDecl(token.IMPORT, p.parseImportSpec))
+			if (p.gecko) {
+				decls = append(decls, p.geckoImportDecl())
+			} else {
+				decls = append(decls, p.parseGenDecl(token.IMPORT, p.parseImportSpec))
+			}
 		}
 		if (p.mode&ImportsOnly == 0) {
 			// rest of package body
@@ -2883,9 +3194,19 @@ func (p: *Parser) parseFile(): *ast.File {
 					p.error(p.pos, "imports must appear before other declarations")
 				}
 				prev = p.tok
-				decls = append(decls, p.parseDecl(declStart))
+				var decl = p.parseDecl(declStart)
+				if (decl != null) {
+					decls = append(decls, decl)
+				}
+				if (len(p.pendingDecls) > 0) {
+					decls = append(decls, p.pendingDecls...)
+					p.pendingDecls = null
+				}
 			}
 		}
+	}
+	if (p.gecko && p.needFmt) {
+		decls = p.geckoInjectFmtImport(decls, pos)
 	}
 	var f = &ast.File{
 		Doc:     doc,
@@ -2931,4 +3252,1637 @@ func packIndexExpr(x: ast.Expr, lbrack: token.Pos, exprs: []ast.Expr, rbrack: to
 		}
 	}
 	}
+}
+
+// Copyright 2009 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Gecko syntax support for go/parser.
+//
+// Gecko mode is enabled by the Gecko mode bit or a ".gk" filename.
+// The AST always uses ordinary go/ast nodes so existing tools can
+// consume it:
+//
+//   - ES imports become import specs. A named import binds a
+//     generated package alias (_geckoImport<line>_<col>) and uses of
+//     the imported name are rewritten to selector expressions.
+//   - interface shapes and classes become struct types. A class also
+//     produces a New<Name> constructor and methods with a "this"
+//     receiver; new Name(...) is a call to that constructor and
+//     super(args) assigns the embedded parent field.
+//   - export declarations are consumed without producing a node;
+//     names keep their source spelling.
+//   - template strings become string concatenation with
+//     _geckoFmt.Sprint/Sprintf calls and a generated fmt import.
+//   - shorthand literals become composite literals, using the
+//     expected type from a typed declaration when one is known and
+//     an inferred map/slice/anonymous struct type otherwise.
+//   - arrow functions become function literals, try/catch/finally
+//     becomes a function literal call with deferred recover/finally
+//     (return/break/continue inside try do not propagate, matching
+//     the compiler lowering), throw becomes panic, x?.name becomes
+//     x.name (the null check has no go/ast node), x! becomes *x,
+//     T? becomes *T, and ?? / ternary become function literal calls
+//     so the fallback/branch stays lazy.
+//   - print/println/input/quote stay plain calls to those names.
+
+func geckoIdent(pos: token.Pos, name: string): *ast.Ident {
+	return &ast.Ident{NamePos: pos, Name: name}
+}
+
+func geckoTitle(name: string): string {
+	if (len(name) == 0) {
+		return name
+	}
+	var c = name[0]
+	if (c >= 'a' && c <= 'z') {
+		return string(c-'a'+'A') + name[1:]
+	}
+	return name
+}
+
+func geckoUntypedParam(name: string): boolean {
+	if (len(name) == 0) {
+		return false
+	}
+	var c = name[0]
+	if (!(c >= 'a' && c <= 'z') && c != '_') {
+		return false
+	}
+	switch (name) {
+	case "any", "bool", "byte", "comparable", "complex64", "complex128", "error", "float32", "float64", "int", "int8", "int16", "int32", "int64", "rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "true", "false", "nil", "this", "new", "super", "void": {
+		return false
+	}
+	}
+	return true
+}
+
+func (p: *Parser) geckoNamedExpr(ident: *ast.Ident): ast.Expr {
+	var backing, ok = p.namedImports[ident.Name]
+	if (!ok) {
+		return null
+	}
+	var parts = strings.Split(backing, "\x00")
+	return &ast.SelectorExpr{
+		X:   geckoIdent(ident.NamePos, parts[0]),
+		Sel: geckoIdent(ident.NamePos, parts[1]),
+	}
+}
+
+func (p: *Parser) geckoUnparenType(typ: ast.Expr): ast.Expr {
+	if (!p.gecko) {
+		return typ
+	}
+	for () {
+		var paren, ok = typ.(*ast.ParenExpr)
+		if (!ok) {
+			return typ
+		}
+		typ = paren.X
+	}
+}
+
+func geckoDerefExpected(typ: ast.Expr): (base: ast.Expr, pointer: boolean) {
+	var star, ok = typ.(*ast.StarExpr)
+	if (ok) {
+		return star.X, true
+	}
+	return typ, false
+}
+
+func geckoElemExpected(typ: ast.Expr): ast.Expr {
+	var base, _ = geckoDerefExpected(typ)
+	var array, isArray = base.(*ast.ArrayType)
+	if (isArray) {
+		return array.Elt
+	}
+	var mapType, isMap = base.(*ast.MapType)
+	if (isMap) {
+		return mapType.Value
+	}
+	return null
+}
+
+func geckoInferTypeExpr(x: ast.Expr, pos: token.Pos): ast.Expr {
+	var lit, isLit = x.(*ast.BasicLit)
+	if (isLit) {
+		switch (lit.Kind) {
+		case token.INT: {
+			return geckoIdent(pos, "int")
+		}
+		case token.FLOAT: {
+			return geckoIdent(pos, "float64")
+		}
+		case token.STRING: {
+			return geckoIdent(pos, "string")
+		}
+		case token.CHAR: {
+			return geckoIdent(pos, "rune")
+		}
+		case token.IMAG: {
+			return geckoIdent(pos, "complex128")
+		}
+		}
+	}
+	var ident, isIdent = x.(*ast.Ident)
+	if (isIdent && (ident.Name == "true" || ident.Name == "false")) {
+		return geckoIdent(pos, "bool")
+	}
+	var composite, isComposite = x.(*ast.CompositeLit)
+	if (isComposite && composite.Type != null) {
+		return composite.Type
+	}
+	var unary, isUnary = x.(*ast.UnaryExpr)
+	if (isUnary && unary.Op == token.AND) {
+		return &ast.StarExpr{Star: pos, X: geckoInferTypeExpr(unary.X, pos)}
+	}
+	var funcLit, isFuncLit = x.(*ast.FuncLit)
+	if (isFuncLit) {
+		return funcLit.Type
+	}
+	return geckoIdent(pos, "any")
+}
+
+func geckoIsTypeStart(tok: token.Token): boolean {
+	switch (tok) {
+	case token.IDENT, token.MUL, token.LBRACK, token.MAP, token.STRUCT, token.INTERFACE, token.CHAN, token.FUNC, token.ARROW, token.LPAREN: {
+		return true
+	}
+	}
+	return false
+}
+
+// ----------------------------------------------------------------------------
+// Imports and exports
+
+func (p: *Parser) geckoImportSpec(name: *ast.Ident, doc: *ast.CommentGroup): *ast.ImportSpec {
+	var pos = p.pos
+	var end = p.pos
+	var path = ""
+	if (p.tok == token.STRING) {
+		path = p.lit
+		end = p.end()
+		p.next()
+	} else {
+		p.errorExpected(pos, "import path")
+		p.advance(exprEnd)
+	}
+	var spec = &ast.ImportSpec{
+		Doc:  doc,
+		Name: name,
+		Path: &ast.BasicLit{ValuePos: pos, ValueEnd: end, Kind: token.STRING, Value: path},
+	}
+	p.imports = append(p.imports, spec)
+	return spec
+}
+
+func (p: *Parser) geckoImportDecl(): ast.Decl {
+	var doc = p.leadComment
+	var pos = p.expect(token.IMPORT)
+	if (p.tok == token.LPAREN) {
+		var lparen = p.pos
+		p.next()
+		var specs: []ast.Spec
+		var i: int
+		for (i = 0; p.tok != token.RPAREN && p.tok != token.EOF; i++) {
+			specs = append(specs, p.parseImportSpec(p.leadComment, token.IMPORT, i))
+		}
+		var rparen = p.expect(token.RPAREN)
+		p.expectSemi()
+		return &ast.GenDecl{Doc: doc, TokPos: pos, Tok: token.IMPORT, Lparen: lparen, Specs: specs, Rparen: rparen}
+	}
+	var defaultName: *ast.Ident
+	var namedLocal: []string
+	var namedImported: []string
+	if (p.tok == token.STRING) {
+		var spec = p.geckoImportSpec(null, doc)
+		spec.Comment = p.expectSemi()
+		return &ast.GenDecl{Doc: doc, TokPos: pos, Tok: token.IMPORT, Specs: []ast.Spec{spec}}
+	}
+	if (p.tok == token.PERIOD) {
+		defaultName = geckoIdent(p.pos, ".")
+		p.next()
+	} else if (p.tok != token.LBRACE) {
+		defaultName = p.parseIdent()
+	}
+	if (p.tok == token.STRING) {
+		// Go-style aliased import, accepted for tolerance.
+		var spec = p.geckoImportSpec(defaultName, doc)
+		spec.Comment = p.expectSemi()
+		return &ast.GenDecl{Doc: doc, TokPos: pos, Tok: token.IMPORT, Specs: []ast.Spec{spec}}
+	}
+	if (p.tok == token.COMMA) {
+		p.next()
+	}
+	if (p.tok == token.LBRACE) {
+		p.next()
+		for (p.tok != token.RBRACE && p.tok != token.EOF) {
+			if (p.tok == token.COMMA || p.tok == token.SEMICOLON) {
+				p.next()
+				continue
+			}
+			var imported = p.parseIdent()
+			var local = imported.Name
+			if (p.tok == token.IDENT && p.lit == "as") {
+				p.next()
+				local = p.parseIdent().Name
+			}
+			namedLocal = append(namedLocal, local)
+			namedImported = append(namedImported, imported.Name)
+		}
+		p.expect(token.RBRACE)
+	}
+	if (p.tok == token.IDENT && p.lit == "from") {
+		p.next()
+	} else {
+		p.errorExpected(p.pos, "'from'")
+	}
+	var specs: []ast.Spec
+	if (defaultName != null) {
+		specs = append(specs, p.geckoImportSpec(defaultName, doc))
+		// The path was consumed by the first spec; named imports
+		// from the same module share it through a second spec
+		// built below from the recorded path.
+		if (len(namedLocal) > 0) {
+			var first = specs[0].(*ast.ImportSpec)
+			var aliasPos = p.file.Position(pos)
+			var alias = "_geckoImport" + strconv.Itoa(aliasPos.Line) + "_" + strconv.Itoa(aliasPos.Column)
+			var namedSpec = &ast.ImportSpec{
+				Name: geckoIdent(pos, alias),
+				Path: first.Path,
+			}
+			p.imports = append(p.imports, namedSpec)
+			specs = append(specs, namedSpec)
+			var i: int
+			for (i = range namedLocal) {
+				p.namedImports[namedLocal[i]] = alias + "\x00" + geckoTitle(namedImported[i])
+			}
+		}
+	} else if (len(namedLocal) > 0) {
+		var aliasPos = p.file.Position(pos)
+		var alias = "_geckoImport" + strconv.Itoa(aliasPos.Line) + "_" + strconv.Itoa(aliasPos.Column)
+		specs = append(specs, p.geckoImportSpec(geckoIdent(pos, alias), doc))
+		var i: int
+		for (i = range namedLocal) {
+			p.namedImports[namedLocal[i]] = alias + "\x00" + geckoTitle(namedImported[i])
+		}
+	} else {
+		specs = append(specs, p.geckoImportSpec(null, doc))
+	}
+	var comment = p.expectSemi()
+	if (len(specs) > 0) {
+		specs[len(specs)-1].(*ast.ImportSpec).Comment = comment
+	}
+	return &ast.GenDecl{Doc: doc, TokPos: pos, Tok: token.IMPORT, Specs: specs}
+}
+
+func (p: *Parser) geckoExportDecl(sync: map[token.Token]boolean): ast.Decl {
+	p.parseIdent() // export
+	switch (p.tok) {
+	case token.FUNC, token.TYPE, token.VAR, token.CONST: {
+		return p.parseDecl(sync)
+	}
+	case token.INTERFACE: {
+		return p.parseDecl(sync)
+	}
+	case token.IDENT: {
+		if (p.lit == "class") {
+			return p.parseDecl(sync)
+		}
+		p.parseIdent()
+		if (p.tok == token.PERIOD) {
+			p.next()
+			p.parseIdent()
+		}
+	}
+	case token.LBRACE: {
+		p.next()
+		for (p.tok != token.RBRACE && p.tok != token.EOF) {
+			if (p.tok == token.COMMA || p.tok == token.SEMICOLON) {
+				p.next()
+				continue
+			}
+			p.parseIdent()
+			if (p.tok == token.PERIOD) {
+				p.next()
+				p.parseIdent()
+			}
+		}
+		p.expect(token.RBRACE)
+	}
+	default: {
+		p.errorExpected(p.pos, "exported name")
+		p.advance(sync)
+		return null
+	}
+	}
+	p.expectSemi()
+	return null
+}
+
+func (p: *Parser) geckoInjectFmtImport(decls: []ast.Decl, pos: token.Pos): []ast.Decl {
+	var spec: *ast.ImportSpec
+	for (_, spec = range p.imports) {
+		if (spec.Name != null && spec.Name.Name == "_geckoFmt") {
+			return decls
+		}
+	}
+	var fmtSpec = &ast.ImportSpec{
+		Name: geckoIdent(pos, "_geckoFmt"),
+		Path: &ast.BasicLit{ValuePos: pos, ValueEnd: pos, Kind: token.STRING, Value: "\"fmt\""},
+	}
+	p.imports = append(p.imports, fmtSpec)
+	var decl = &ast.GenDecl{TokPos: pos, Tok: token.IMPORT, Specs: []ast.Spec{fmtSpec}}
+	return append([]ast.Decl{decl}, decls...)
+}
+
+// ----------------------------------------------------------------------------
+// Interface shapes and classes
+
+func (p: *Parser) geckoInterfaceDecl(): ast.Decl {
+	var doc = p.leadComment
+	var pos = p.pos
+	p.expect(token.INTERFACE)
+	var name = p.parseIdent()
+	var tparams: *ast.FieldList
+	if (p.tok == token.LBRACK) {
+		tparams = p.parseTypeParameters()
+	}
+	var lbrace = p.expect(token.LBRACE)
+	var fields: []*ast.Field
+	var hasMethods = false
+	for (p.tok != token.RBRACE && p.tok != token.EOF) {
+		if (p.tok == token.COMMA || p.tok == token.SEMICOLON) {
+			p.next()
+			continue
+		}
+		var fieldDoc = p.leadComment
+		if (p.tok == token.MUL) {
+			var star = p.pos
+			p.next()
+			fields = append(fields, &ast.Field{Doc: fieldDoc, Type: &ast.StarExpr{Star: star, X: p.parseQualifiedIdent(null)}})
+			continue
+		}
+		var member = p.parseIdent()
+		if (p.tok == token.COLON) {
+			p.next()
+			var field = &ast.Field{Doc: fieldDoc, Names: []*ast.Ident{member}, Type: p.parseType()}
+			if (p.tok == token.STRING) {
+				field.Tag = &ast.BasicLit{ValuePos: p.pos, ValueEnd: p.end(), Kind: token.STRING, Value: p.lit}
+				p.next()
+			}
+			fields = append(fields, field)
+		} else if (p.tok == token.LPAREN) {
+			hasMethods = true
+			var params = p.parseParameters(false)
+			var results = p.parseParameters(true)
+			fields = append(fields, &ast.Field{
+				Doc:   fieldDoc,
+				Names: []*ast.Ident{member},
+				Type:  &ast.FuncType{Params: params, Results: results},
+			})
+		} else if (p.tok == token.PERIOD) {
+			fields = append(fields, &ast.Field{Doc: fieldDoc, Type: p.parseQualifiedIdent(member)})
+		} else if (p.tok == token.LBRACK) {
+			fields = append(fields, &ast.Field{Doc: fieldDoc, Type: p.parseTypeInstance(member)})
+		} else {
+			fields = append(fields, &ast.Field{Doc: fieldDoc, Type: member})
+		}
+	}
+	var rbrace = p.expect(token.RBRACE)
+	p.expectSemi()
+	var fieldList = &ast.FieldList{Opening: lbrace, List: fields, Closing: rbrace}
+	var typ: ast.Expr
+	if (hasMethods) {
+		typ = &ast.InterfaceType{Interface: pos, Methods: fieldList}
+	} else {
+		typ = &ast.StructType{Struct: pos, Fields: fieldList}
+	}
+	var spec = &ast.TypeSpec{Doc: doc, Name: name, TypeParams: tparams, Type: typ}
+	return &ast.GenDecl{Doc: doc, TokPos: pos, Tok: token.TYPE, Specs: []ast.Spec{spec}}
+}
+
+interface GeckoCtorParam {
+	name: *ast.Ident
+	typ: ast.Expr
+	promoted: boolean
+}
+
+func (p: *Parser) geckoCtorParams(): []GeckoCtorParam {
+	p.expect(token.LPAREN)
+	var params: []GeckoCtorParam
+	for (p.tok != token.RPAREN && p.tok != token.EOF) {
+		if (p.tok == token.COMMA || p.tok == token.SEMICOLON) {
+			p.next()
+			continue
+		}
+		var promoted = false
+		for (p.tok == token.IDENT && (p.lit == "public" || p.lit == "private" || p.lit == "protected" || p.lit == "readonly")) {
+			promoted = true
+			p.next()
+		}
+		var name = p.parseIdent()
+		var typ: ast.Expr = geckoIdent(name.NamePos, "any")
+		if (p.tok == token.COLON) {
+			p.next()
+			if (p.tok == token.ELLIPSIS) {
+				typ = p.parseDotsType()
+			} else {
+				typ = p.parseType()
+			}
+		} else if (p.tok == token.ELLIPSIS) {
+			typ = p.parseDotsType()
+		}
+		params = append(params, GeckoCtorParam{name: name, typ: typ, promoted: promoted})
+	}
+	p.expect(token.RPAREN)
+	return params
+}
+
+func geckoReturnCount(stmt: ast.Stmt): int {
+	if (stmt == null) {
+		return 0
+	}
+	var ret, isRet = stmt.(*ast.ReturnStmt)
+	if (isRet) {
+		return len(ret.Results)
+	}
+	var best = 0
+	var block, isBlock = stmt.(*ast.BlockStmt)
+	if (isBlock) {
+		var inner: ast.Stmt
+		for (_, inner = range block.List) {
+			var n = geckoReturnCount(inner)
+			if (n > best) {
+				best = n
+			}
+		}
+		return best
+	}
+	var ifStmt, isIf = stmt.(*ast.IfStmt)
+	if (isIf) {
+		var n = geckoReturnCount(ifStmt.Body)
+		if (n > best) {
+			best = n
+		}
+		n = geckoReturnCount(ifStmt.Else)
+		if (n > best) {
+			best = n
+		}
+		return best
+	}
+	var forStmt, isFor = stmt.(*ast.ForStmt)
+	if (isFor) {
+		return geckoReturnCount(forStmt.Body)
+	}
+	var rangeStmt, isRange = stmt.(*ast.RangeStmt)
+	if (isRange) {
+		return geckoReturnCount(rangeStmt.Body)
+	}
+	var switchStmt, isSwitch = stmt.(*ast.SwitchStmt)
+	if (isSwitch) {
+		return geckoReturnCount(switchStmt.Body)
+	}
+	var caseClause, isCase = stmt.(*ast.CaseClause)
+	if (isCase) {
+		var inner: ast.Stmt
+		for (_, inner = range caseClause.Body) {
+			var n = geckoReturnCount(inner)
+			if (n > best) {
+				best = n
+			}
+		}
+		return best
+	}
+	return 0
+}
+
+func (p: *Parser) geckoClassDecl(): ast.Decl {
+	var doc = p.leadComment
+	var pos = p.pos
+	p.parseIdent() // class
+	var name = p.parseIdent()
+	p.classes[name.Name] = true
+	var parentName = ""
+	var parentType: ast.Expr
+	if (p.tok == token.IDENT && p.lit == "extends") {
+		p.next()
+		parentType = p.parseTypeName(null)
+		var parentIdent, isIdent = parentType.(*ast.Ident)
+		var parentSel, isSel = parentType.(*ast.SelectorExpr)
+		if (isIdent) {
+			parentName = parentIdent.Name
+		} else if (isSel) {
+			parentName = parentSel.Sel.Name
+		}
+		if (p.tok == token.LBRACK) {
+			parentType = p.parseTypeInstance(parentType)
+		}
+	}
+	var lbrace = p.expect(token.LBRACE)
+	var fields: []*ast.Field
+	var fieldSeen = make(map[string]boolean)
+	var addField = func(fieldName: *ast.Ident, typ: ast.Expr) {
+		if (fieldSeen[fieldName.Name]) {
+			return
+		}
+		fieldSeen[fieldName.Name] = true
+		fields = append(fields, &ast.Field{Names: []*ast.Ident{fieldName}, Type: typ})
+	}
+	var methods: []ast.Decl
+	var ctorParams: []GeckoCtorParam
+	var ctorBody: *ast.BlockStmt
+	var ctorPos = pos
+	for (p.tok != token.RBRACE && p.tok != token.EOF) {
+		if (p.tok == token.COMMA || p.tok == token.SEMICOLON) {
+			p.next()
+			continue
+		}
+		var memberDoc = p.leadComment
+		for (p.tok == token.IDENT && (p.lit == "public" || p.lit == "private" || p.lit == "protected" || p.lit == "readonly" || p.lit == "static")) {
+			p.next()
+		}
+		if (p.tok == token.IDENT && p.lit == "constructor") {
+			ctorPos = p.pos
+			p.next()
+			ctorParams = p.geckoCtorParams()
+			var param: GeckoCtorParam
+			for (_, param = range ctorParams) {
+				if (param.promoted) {
+					addField(param.name, param.typ)
+				}
+			}
+			if (p.tok == token.LBRACE) {
+				ctorBody = p.parseBody()
+			}
+			p.expectSemi()
+			continue
+		}
+		var member = p.parseIdent()
+		if (p.tok == token.COLON) {
+			p.next()
+			addField(member, p.parseType())
+			if (p.tok == token.STRING) {
+				p.next() // field tag, not recorded on the shape
+			}
+			continue
+		}
+		if (p.tok == token.LBRACK || p.tok == token.LPAREN) {
+			var tparams: *ast.FieldList
+			if (p.tok == token.LBRACK) {
+				tparams = p.parseTypeParameters()
+			}
+			var params = p.parseParameters(false)
+			var results = p.parseParameters(true)
+			var body: *ast.BlockStmt
+			if (p.tok == token.LBRACE) {
+				body = p.parseBody()
+			}
+			p.expectSemi()
+			if (results == null && body != null) {
+				var count = geckoReturnCount(body)
+				if (count > 0) {
+					var list: []*ast.Field
+					var i: int
+					for (i = 0; i < count; i++) {
+						list = append(list, &ast.Field{Type: geckoIdent(member.NamePos, "any")})
+					}
+					results = &ast.FieldList{List: list}
+				}
+			}
+			var recv = &ast.FieldList{List: []*ast.Field{{
+				Names: []*ast.Ident{geckoIdent(member.NamePos, "this")},
+				Type:  &ast.StarExpr{Star: member.NamePos, X: geckoIdent(name.NamePos, name.Name)},
+			}}}
+			methods = append(methods, &ast.FuncDecl{
+				Doc:  memberDoc,
+				Recv: recv,
+				Name: member,
+				Type: &ast.FuncType{Func: member.NamePos, TypeParams: tparams, Params: params, Results: results},
+				Body: body,
+			})
+			continue
+		}
+		// Bare field without annotation.
+		addField(member, geckoIdent(member.NamePos, "any"))
+	}
+	var rbrace = p.expect(token.RBRACE)
+	p.expectSemi()
+	// Fields introduced by this.x = ... in the constructor.
+	if (ctorBody != null) {
+		geckoCollectThisFields(ctorBody, addField)
+	}
+	var structFields: []*ast.Field
+	if (parentType != null) {
+		structFields = append(structFields, &ast.Field{Type: parentType})
+	}
+	structFields = append(structFields, fields...)
+	var spec = &ast.TypeSpec{
+		Doc:  doc,
+		Name: name,
+		Type: &ast.StructType{
+			Struct: pos,
+			Fields: &ast.FieldList{Opening: lbrace, List: structFields, Closing: rbrace},
+		},
+	}
+	var decl = &ast.GenDecl{Doc: doc, TokPos: pos, Tok: token.TYPE, Specs: []ast.Spec{spec}}
+	// Constructor: New<Name>(params) *<Name>.
+	var paramFields: []*ast.Field
+	var param: GeckoCtorParam
+	for (_, param = range ctorParams) {
+		paramFields = append(paramFields, &ast.Field{Names: []*ast.Ident{param.name}, Type: param.typ})
+	}
+	var bodyStmts: []ast.Stmt
+	bodyStmts = append(bodyStmts, &ast.AssignStmt{
+		Lhs:    []ast.Expr{geckoIdent(ctorPos, "this")},
+		TokPos: ctorPos,
+		Tok:    token.DEFINE,
+		Rhs: []ast.Expr{&ast.UnaryExpr{
+			OpPos: ctorPos,
+			Op:    token.AND,
+			X:     &ast.CompositeLit{Type: geckoIdent(name.NamePos, name.Name), Lbrace: ctorPos, Rbrace: ctorPos},
+		}},
+	})
+	for (_, param = range ctorParams) {
+		if (param.promoted) {
+			bodyStmts = append(bodyStmts, &ast.AssignStmt{
+				Lhs:    []ast.Expr{&ast.SelectorExpr{X: geckoIdent(param.name.NamePos, "this"), Sel: param.name}},
+				TokPos: param.name.NamePos,
+				Tok:    token.ASSIGN,
+				Rhs:    []ast.Expr{geckoIdent(param.name.NamePos, param.name.Name)},
+			})
+		}
+	}
+	if (ctorBody != null) {
+		var stmt: ast.Stmt
+		for (_, stmt = range ctorBody.List) {
+			bodyStmts = append(bodyStmts, geckoRewriteSuper(stmt, parentName))
+		}
+	}
+	bodyStmts = append(bodyStmts, &ast.ReturnStmt{
+		Return:  ctorPos,
+		Results: []ast.Expr{geckoIdent(ctorPos, "this")},
+	})
+	var ctor = &ast.FuncDecl{
+		Name: geckoIdent(name.NamePos, "New"+name.Name),
+		Type: &ast.FuncType{
+			Func:    ctorPos,
+			Params:  &ast.FieldList{List: paramFields},
+			Results: &ast.FieldList{List: []*ast.Field{{Type: &ast.StarExpr{Star: ctorPos, X: geckoIdent(name.NamePos, name.Name)}}}},
+		},
+		Body: &ast.BlockStmt{Lbrace: ctorPos, List: bodyStmts, Rbrace: ctorPos},
+	}
+	p.pendingDecls = append(p.pendingDecls, ctor)
+	p.pendingDecls = append(p.pendingDecls, methods...)
+	return decl
+}
+
+func geckoCollectThisFields(stmt: ast.Stmt, addField: func(fieldName: *ast.Ident, typ: ast.Expr)) {
+	if (stmt == null) {
+		return
+	}
+	var assign, isAssign = stmt.(*ast.AssignStmt)
+	if (isAssign && len(assign.Lhs) == 1 && len(assign.Rhs) == 1) {
+		var sel, isSel = assign.Lhs[0].(*ast.SelectorExpr)
+		if (isSel) {
+			var recv, isIdent = sel.X.(*ast.Ident)
+			if (isIdent && recv.Name == "this") {
+				addField(sel.Sel, geckoInferTypeExpr(assign.Rhs[0], sel.Sel.NamePos))
+			}
+		}
+	}
+	var block, isBlock = stmt.(*ast.BlockStmt)
+	if (isBlock) {
+		var inner: ast.Stmt
+		for (_, inner = range block.List) {
+			geckoCollectThisFields(inner, addField)
+		}
+	}
+	var ifStmt, isIf = stmt.(*ast.IfStmt)
+	if (isIf) {
+		geckoCollectThisFields(ifStmt.Body, addField)
+		geckoCollectThisFields(ifStmt.Else, addField)
+	}
+	var forStmt, isFor = stmt.(*ast.ForStmt)
+	if (isFor) {
+		geckoCollectThisFields(forStmt.Body, addField)
+	}
+	var rangeStmt, isRange = stmt.(*ast.RangeStmt)
+	if (isRange) {
+		geckoCollectThisFields(rangeStmt.Body, addField)
+	}
+}
+
+func geckoRewriteSuper(stmt: ast.Stmt, parentName: string): ast.Stmt {
+	if (parentName == "") {
+		return stmt
+	}
+	var exprStmt, isExpr = stmt.(*ast.ExprStmt)
+	if (!isExpr) {
+		return stmt
+	}
+	var call, isCall = exprStmt.X.(*ast.CallExpr)
+	if (!isCall) {
+		return stmt
+	}
+	var fun, isIdent = call.Fun.(*ast.Ident)
+	if (!isIdent || fun.Name != "super") {
+		return stmt
+	}
+	return &ast.AssignStmt{
+		Lhs: []ast.Expr{&ast.SelectorExpr{
+			X:   geckoIdent(fun.NamePos, "this"),
+			Sel: geckoIdent(fun.NamePos, parentName),
+		}},
+		TokPos: fun.NamePos,
+		Tok:    token.ASSIGN,
+		Rhs: []ast.Expr{&ast.StarExpr{
+			Star: fun.NamePos,
+			X: &ast.CallExpr{
+				Fun:    geckoIdent(fun.NamePos, "New"+parentName),
+				Lparen: call.Lparen,
+				Args:   call.Args,
+				Rparen: call.Rparen,
+			},
+		}},
+	}
+}
+
+// ----------------------------------------------------------------------------
+// Headers, try/throw
+
+func (p: *Parser) geckoHeaderStmt(): ast.Stmt {
+	if (p.tok == token.VAR) {
+		return &ast.DeclStmt{Decl: p.parseGenDecl(token.VAR, p.parseValueSpec)}
+	}
+	var stmt, _ = p.parseSimpleStmt(basic)
+	return stmt
+}
+
+func (p: *Parser) geckoParenHeader(): (init: ast.Stmt, cond: ast.Stmt) {
+	p.expect(token.LPAREN)
+	if (p.tok == token.RPAREN) {
+		p.next()
+		return null, null
+	}
+	var prevLev = p.exprLev
+	p.exprLev = -1
+	cond = p.geckoHeaderStmt()
+	if (p.tok == token.SEMICOLON) {
+		p.next()
+		init = cond
+		cond = null
+		if (p.tok != token.RPAREN) {
+			cond = p.geckoHeaderStmt()
+		}
+	}
+	p.exprLev = prevLev
+	p.expect(token.RPAREN)
+	return init, cond
+}
+
+func (p: *Parser) geckoForParen(pos: token.Pos): ast.Stmt {
+	p.expect(token.LPAREN)
+	if (p.tok == token.RPAREN) {
+		p.next()
+		var body = p.parseBlockStmt()
+		p.expectSemi()
+		return &ast.ForStmt{For: pos, Body: body}
+	}
+	var prevLev = p.exprLev
+	p.exprLev = -1
+	var s1: ast.Stmt
+	var s2: ast.Stmt
+	var isRange = false
+	if (p.tok == token.SEMICOLON) {
+		// for (; cond; post)
+		p.next()
+		if (p.tok != token.SEMICOLON && p.tok != token.RPAREN) {
+			s2 = p.geckoHeaderStmt()
+		}
+		if (p.tok == token.SEMICOLON) {
+			p.next()
+		}
+		var s3: ast.Stmt
+		if (p.tok != token.RPAREN) {
+			s3 = p.geckoHeaderStmt()
+		}
+		p.exprLev = prevLev
+		p.expect(token.RPAREN)
+		var body = p.parseBlockStmt()
+		p.expectSemi()
+		return &ast.ForStmt{For: pos, Cond: p.makeExpr(s2, "boolean expression"), Post: s3, Body: body}
+	}
+	var rangeKey: ast.Expr
+	var rangeValue: ast.Expr
+	var rangeTok = token.ASSIGN
+	var rangeTokPos = pos
+	var rangePos = pos
+	var rangeX: ast.Expr
+	if (p.tok == token.RANGE) {
+		rangePos = p.pos
+		p.next()
+		rangeX = p.parseRhs()
+		isRange = true
+	} else if (p.tok == token.VAR) {
+		s2 = p.geckoHeaderStmt()
+	} else {
+		var lhs = p.parseList(false)
+		if (p.tok == token.IDENT && p.lit == "in") {
+			p.next()
+			rangeX = p.parseRhs()
+			isRange = true
+			rangeTok = token.DEFINE
+			if (len(lhs) > 0) {
+				rangeKey = lhs[0]
+			}
+			if (len(lhs) > 1) {
+				rangeValue = lhs[1]
+			}
+		} else if (p.tok == token.ASSIGN || p.tok == token.DEFINE) {
+			rangeTok = p.tok
+			rangeTokPos = p.pos
+			p.next()
+			if (p.tok == token.RANGE) {
+				rangePos = p.pos
+				p.next()
+				rangeX = p.parseRhs()
+				isRange = true
+				if (len(lhs) > 0) {
+					rangeKey = lhs[0]
+				}
+				if (len(lhs) > 1) {
+					rangeValue = lhs[1]
+				}
+			} else {
+				var rhs = p.parseList(true)
+				s2 = &ast.AssignStmt{Lhs: lhs, TokPos: rangeTokPos, Tok: rangeTok, Rhs: rhs}
+			}
+		} else if (p.tok == token.INC || p.tok == token.DEC) {
+			s2 = &ast.IncDecStmt{X: lhs[0], TokPos: p.pos, Tok: p.tok}
+			p.next()
+		} else if (p.tok == token.ARROW) {
+			var arrow = p.pos
+			p.next()
+			s2 = &ast.SendStmt{Chan: lhs[0], Arrow: arrow, Value: p.parseRhs()}
+		} else {
+			if (len(lhs) > 1) {
+				p.errorExpected(lhs[0].Pos(), "1 expression")
+			}
+			s2 = &ast.ExprStmt{X: lhs[0]}
+		}
+	}
+	if (isRange) {
+		p.exprLev = prevLev
+		p.expect(token.RPAREN)
+		var body = p.parseBlockStmt()
+		p.expectSemi()
+		return &ast.RangeStmt{
+			For: pos, Key: rangeKey, Value: rangeValue,
+			TokPos: rangeTokPos, Tok: rangeTok, Range: rangePos, X: rangeX, Body: body,
+		}
+	}
+	var s3: ast.Stmt
+	if (p.tok == token.SEMICOLON) {
+		p.next()
+		s1 = s2
+		s2 = null
+		if (p.tok != token.SEMICOLON && p.tok != token.RPAREN) {
+			s2 = p.geckoHeaderStmt()
+		}
+		if (p.tok == token.SEMICOLON) {
+			p.next()
+		}
+		if (p.tok != token.RPAREN) {
+			s3 = p.geckoHeaderStmt()
+		}
+	}
+	p.exprLev = prevLev
+	p.expect(token.RPAREN)
+	var body = p.parseBlockStmt()
+	p.expectSemi()
+	return &ast.ForStmt{For: pos, Init: s1, Cond: p.makeExpr(s2, "boolean or range expression"), Post: s3, Body: body}
+}
+
+func (p: *Parser) geckoThrowStmt(): ast.Stmt {
+	var pos = p.pos
+	p.parseIdent() // throw
+	var value = p.parseRhs()
+	p.expectSemi()
+	return &ast.ExprStmt{X: &ast.CallExpr{
+		Fun:    geckoIdent(pos, "panic"),
+		Lparen: pos,
+		Args:   []ast.Expr{value},
+		Rparen: value.End(),
+	}}
+}
+
+func geckoDeferCall(pos: token.Pos, body: []ast.Stmt): ast.Stmt {
+	return &ast.DeferStmt{
+		Defer: pos,
+		Call: &ast.CallExpr{
+			Fun: &ast.FuncLit{
+				Type: &ast.FuncType{Func: pos, Params: &ast.FieldList{}},
+				Body: &ast.BlockStmt{Lbrace: pos, List: body, Rbrace: pos},
+			},
+			Lparen: pos,
+			Rparen: pos,
+		},
+	}
+}
+
+func (p: *Parser) geckoTryStmt(): ast.Stmt {
+	var pos = p.pos
+	p.parseIdent() // try
+	var tryBody = p.parseBlockStmt()
+	var catchVar: *ast.Ident
+	var catchBody: *ast.BlockStmt
+	var finallyBody: *ast.BlockStmt
+	if (p.tok == token.IDENT && p.lit == "catch") {
+		p.next()
+		if (p.tok == token.LPAREN) {
+			p.next()
+			catchVar = p.parseIdent()
+			p.expect(token.RPAREN)
+		} else {
+			catchVar = p.parseIdent()
+		}
+		catchBody = p.parseBlockStmt()
+	}
+	if (p.tok == token.IDENT && p.lit == "finally") {
+		p.next()
+		finallyBody = p.parseBlockStmt()
+	}
+	p.expectSemi()
+	var stmts: []ast.Stmt
+	if (finallyBody != null) {
+		stmts = append(stmts, geckoDeferCall(pos, finallyBody.List))
+	}
+	if (catchBody != null) {
+		var catchStmts: []ast.Stmt
+		catchStmts = append(catchStmts, &ast.AssignStmt{
+			Lhs:    []ast.Expr{catchVar},
+			TokPos: pos,
+			Tok:    token.DEFINE,
+			Rhs:    []ast.Expr{geckoIdent(pos, "_geckoErr")},
+		})
+		catchStmts = append(catchStmts, catchBody.List...)
+		var recoverCall = &ast.CallExpr{Fun: geckoIdent(pos, "recover"), Lparen: pos, Rparen: pos}
+		var ifStmt = &ast.IfStmt{
+			If: pos,
+			Init: &ast.AssignStmt{
+				Lhs:    []ast.Expr{geckoIdent(pos, "_geckoErr")},
+				TokPos: pos,
+				Tok:    token.DEFINE,
+				Rhs:    []ast.Expr{recoverCall},
+			},
+			Cond: &ast.BinaryExpr{
+				X:     geckoIdent(pos, "_geckoErr"),
+				OpPos: pos,
+				Op:    token.NEQ,
+				Y:     geckoIdent(pos, "nil"),
+			},
+			Body: &ast.BlockStmt{Lbrace: pos, List: catchStmts, Rbrace: pos},
+		}
+		stmts = append(stmts, geckoDeferCall(pos, []ast.Stmt{ifStmt}))
+	}
+	stmts = append(stmts, tryBody.List...)
+	return &ast.ExprStmt{X: &ast.CallExpr{
+		Fun: &ast.FuncLit{
+			Type: &ast.FuncType{Func: pos, Params: &ast.FieldList{}},
+			Body: &ast.BlockStmt{Lbrace: pos, List: stmts, Rbrace: pos},
+		},
+		Lparen: pos,
+		Rparen: pos,
+	}}
+}
+
+// ----------------------------------------------------------------------------
+// Expressions: arrow, shorthand, coalesce/ternary
+
+func (p: *Parser) geckoArrowRest(pos: token.Pos, params: []*ast.Field, results: *ast.FieldList): ast.Expr {
+	if (results == null && p.tok == token.COLON) {
+		results = p.parseParameters(true)
+	}
+	p.expect(token.FATARROW)
+	var body: *ast.BlockStmt
+	if (p.tok == token.LBRACE) {
+		p.exprLev++
+		body = p.parseBody()
+		p.exprLev--
+	} else {
+		var value = p.parseRhs()
+		body = &ast.BlockStmt{
+			Lbrace: pos,
+			List:   []ast.Stmt{&ast.ReturnStmt{Return: pos, Results: []ast.Expr{value}}},
+			Rbrace: value.End(),
+		}
+	}
+	return &ast.FuncLit{
+		Type: &ast.FuncType{
+			Func:    pos,
+			Params:  &ast.FieldList{Opening: pos, List: params},
+			Results: results,
+		},
+		Body: body,
+	}
+}
+
+func (p: *Parser) geckoParenOrArrow(): ast.Expr {
+	var lparen = p.pos
+	p.next()
+	if (p.tok == token.RPAREN) {
+		p.next()
+		if (p.tok == token.FATARROW || p.tok == token.COLON) {
+			return p.geckoArrowRest(lparen, null, null)
+		}
+		p.errorExpected(lparen, "expression")
+		return &ast.BadExpr{From: lparen, To: p.pos}
+	}
+	p.exprLev++
+	var items: []ast.Expr
+	var itemTypes: []ast.Expr
+	var typedParams = false
+	for () {
+		var item = p.parseRhs()
+		var typ: ast.Expr
+		var _, isIdent = item.(*ast.Ident)
+		if (isIdent && p.tok == token.COLON) {
+			p.next()
+			typedParams = true
+			if (p.tok == token.ELLIPSIS) {
+				typ = p.parseDotsType()
+			} else {
+				typ = p.parseType()
+			}
+		}
+		items = append(items, item)
+		itemTypes = append(itemTypes, typ)
+		if (p.tok != token.COMMA) {
+			break
+		}
+		p.next()
+		if (p.tok == token.RPAREN) {
+			break
+		}
+	}
+	p.exprLev--
+	var rparen = p.expect(token.RPAREN)
+	var allIdents = true
+	var item: ast.Expr
+	for (_, item = range items) {
+		var _, isIdent = item.(*ast.Ident)
+		if (!isIdent) {
+			allIdents = false
+		}
+	}
+	if (allIdents && (p.tok == token.FATARROW || (p.tok == token.COLON && (typedParams || len(items) > 1)))) {
+		var params: []*ast.Field
+		var i: int
+		for (i = range items) {
+			var ident = items[i].(*ast.Ident)
+			var typ = itemTypes[i]
+			if (typ == null) {
+				typ = geckoIdent(ident.NamePos, "any")
+			}
+			params = append(params, &ast.Field{Names: []*ast.Ident{ident}, Type: typ})
+		}
+		return p.geckoArrowRest(lparen, params, null)
+	}
+	if (len(items) > 1) {
+		p.errorExpected(items[0].Pos(), "1 expression")
+	}
+	return &ast.ParenExpr{Lparen: lparen, X: items[0], Rparen: rparen}
+}
+
+func geckoFuncCallExpr(pos: token.Pos, results: *ast.FieldList, body: []ast.Stmt): ast.Expr {
+	return &ast.CallExpr{
+		Fun: &ast.FuncLit{
+			Type: &ast.FuncType{Func: pos, Params: &ast.FieldList{}, Results: results},
+			Body: &ast.BlockStmt{Lbrace: pos, List: body, Rbrace: pos},
+		},
+		Lparen: pos,
+		Rparen: pos,
+	}
+}
+
+func geckoAnyResults(pos: token.Pos): *ast.FieldList {
+	return &ast.FieldList{List: []*ast.Field{{Type: geckoIdent(pos, "any")}}}
+}
+
+func geckoCoalesceExpr(pos: token.Pos, x: ast.Expr, y: ast.Expr): ast.Expr {
+	var ifStmt = &ast.IfStmt{
+		If: pos,
+		Cond: &ast.BinaryExpr{
+			X:     x,
+			OpPos: pos,
+			Op:    token.NEQ,
+			Y:     geckoIdent(pos, "nil"),
+		},
+		Body: &ast.BlockStmt{
+			Lbrace: pos,
+			List:   []ast.Stmt{&ast.ReturnStmt{Return: pos, Results: []ast.Expr{x}}},
+			Rbrace: pos,
+		},
+	}
+	return geckoFuncCallExpr(pos, geckoAnyResults(pos), []ast.Stmt{
+		ifStmt,
+		&ast.ReturnStmt{Return: pos, Results: []ast.Expr{y}},
+	})
+}
+
+func geckoTernaryExpr(pos: token.Pos, cond: ast.Expr, then: ast.Expr, els: ast.Expr): ast.Expr {
+	var ifStmt = &ast.IfStmt{
+		If:   pos,
+		Cond: cond,
+		Body: &ast.BlockStmt{
+			Lbrace: pos,
+			List:   []ast.Stmt{&ast.ReturnStmt{Return: pos, Results: []ast.Expr{then}}},
+			Rbrace: pos,
+		},
+	}
+	return geckoFuncCallExpr(pos, geckoAnyResults(pos), []ast.Stmt{
+		ifStmt,
+		&ast.ReturnStmt{Return: pos, Results: []ast.Expr{els}},
+	})
+}
+
+func (p: *Parser) geckoBraceLiteral(): ast.Expr {
+	var pos = p.pos
+	p.expect(token.LBRACE)
+	var expected = p.expected
+	var base, pointer = geckoDerefExpected(expected)
+	var _, expectedIsMap = base.(*ast.MapType)
+	var elems: []ast.Expr
+	var fields: []*ast.Field
+	var allIdentKeys = true
+	var positional = false
+	var firstKey: ast.Expr
+	var firstValue: ast.Expr
+	p.exprLev++
+	for (p.tok != token.RBRACE && p.tok != token.EOF) {
+		if (p.tok == token.COMMA || p.tok == token.SEMICOLON) {
+			p.next()
+			continue
+		}
+		var key: ast.Expr
+		var keyIdent: *ast.Ident
+		if (p.tok == token.IDENT) {
+			var ident = p.parseIdent()
+			if (p.tok == token.COLON) {
+				keyIdent = ident
+				key = ident
+			} else {
+				var start: ast.Expr = ident
+				var named = p.geckoNamedExpr(ident)
+				if (named != null) {
+					start = named
+				}
+				key = p.parseBinaryExpr(p.parsePrimaryExpr(start), token.LowestPrec+1)
+				allIdentKeys = false
+			}
+		} else {
+			var oldExpected = p.expected
+			p.expected = null
+			key = p.parseExpr()
+			p.expected = oldExpected
+			allIdentKeys = false
+		}
+		if (p.tok != token.COLON) {
+			// Positional element of an elided composite literal,
+			// e.g. []Point{{1, 2}} or [][]*T{{x}}.
+			allIdentKeys = false
+			positional = true
+			if (firstKey == null) {
+				firstKey = key
+				firstValue = key
+			}
+			elems = append(elems, key)
+			if (p.tok != token.RBRACE && p.tok != token.COMMA && p.tok != token.SEMICOLON) {
+				p.errorExpected(p.pos, "','")
+				p.advance(exprEnd)
+			}
+			continue
+		}
+		var colon = p.expect(token.COLON)
+		var oldExpected = p.expected
+		if (expectedIsMap) {
+			p.expected = geckoElemExpected(base)
+		} else {
+			p.expected = null
+		}
+		var value = p.parseExpr()
+		p.expected = oldExpected
+		if (firstKey == null) {
+			firstKey = key
+			firstValue = value
+		}
+		if (keyIdent != null) {
+			fields = append(fields, &ast.Field{
+				Names: []*ast.Ident{keyIdent},
+				Type:  geckoInferTypeExpr(value, keyIdent.NamePos),
+			})
+			if (expectedIsMap) {
+				key = &ast.BasicLit{
+					ValuePos: keyIdent.NamePos,
+					ValueEnd: keyIdent.NamePos + token.Pos(len(keyIdent.Name)),
+					Kind:     token.STRING,
+					Value:    strconv.Quote(keyIdent.Name),
+				}
+			}
+		}
+		elems = append(elems, &ast.KeyValueExpr{Key: key, Colon: colon, Value: value})
+		if (p.tok != token.RBRACE && p.tok != token.COMMA && p.tok != token.SEMICOLON) {
+			p.errorExpected(p.pos, "','")
+			p.advance(exprEnd)
+		}
+	}
+	p.exprLev--
+	var rbrace = p.expectClosing(token.RBRACE, "shorthand literal")
+	var typ: ast.Expr
+	if (base != null) {
+		typ = base
+	} else if (positional) {
+		typ = &ast.ArrayType{Lbrack: pos, Elt: geckoInferTypeExpr(firstValue, pos)}
+	} else if (len(elems) == 0 || allIdentKeys) {
+		typ = &ast.StructType{
+			Struct: pos,
+			Fields: &ast.FieldList{Opening: pos, List: fields, Closing: rbrace},
+		}
+	} else {
+		// Inferred map: identifier keys become string keys.
+		var elem: ast.Expr
+		for (_, elem = range elems) {
+			var kv, isKV = elem.(*ast.KeyValueExpr)
+			if (!isKV) {
+				continue
+			}
+			var ident, isIdent = kv.Key.(*ast.Ident)
+			if (isIdent) {
+				kv.Key = &ast.BasicLit{
+					ValuePos: ident.NamePos,
+					ValueEnd: ident.NamePos + token.Pos(len(ident.Name)),
+					Kind:     token.STRING,
+					Value:    strconv.Quote(ident.Name),
+				}
+			}
+		}
+		var keyType = geckoInferTypeExpr(firstKey, pos)
+		var _, firstIsIdent = firstKey.(*ast.Ident)
+		if (firstIsIdent) {
+			keyType = geckoIdent(pos, "string")
+		}
+		typ = &ast.MapType{
+			Map:   pos,
+			Key:   keyType,
+			Value: geckoInferTypeExpr(firstValue, pos),
+		}
+	}
+	var lit: ast.Expr = &ast.CompositeLit{Type: typ, Lbrace: pos, Elts: elems, Rbrace: rbrace}
+	if (pointer) {
+		lit = &ast.UnaryExpr{OpPos: pos, Op: token.AND, X: lit}
+	}
+	return lit
+}
+
+func (p: *Parser) geckoArrayLiteralOrType(): ast.Expr {
+	var pos = p.pos
+	p.expect(token.LBRACK)
+	var expected = p.expected
+	var base, pointer = geckoDerefExpected(expected)
+	var _, expectedIsArray = base.(*ast.ArrayType)
+	if (p.tok == token.RBRACK) {
+		p.next()
+		if (geckoIsTypeStart(p.tok)) {
+			var elt = p.parseType()
+			return &ast.ArrayType{Lbrack: pos, Elt: elt}
+		}
+		var typ: ast.Expr
+		if (expectedIsArray) {
+			typ = base
+		} else {
+			typ = &ast.ArrayType{Lbrack: pos, Elt: geckoIdent(pos, "any")}
+		}
+		var lit: ast.Expr = &ast.CompositeLit{Type: typ, Lbrace: pos, Rbrace: pos}
+		if (pointer && expectedIsArray) {
+			lit = &ast.UnaryExpr{OpPos: pos, Op: token.AND, X: lit}
+		}
+		return lit
+	}
+	if (p.tok == token.ELLIPSIS) {
+		var ellipsis = &ast.Ellipsis{Ellipsis: p.pos}
+		p.next()
+		p.expect(token.RBRACK)
+		return &ast.ArrayType{Lbrack: pos, Len: ellipsis, Elt: p.parseType()}
+	}
+	var elemExpected: ast.Expr
+	if (expectedIsArray) {
+		elemExpected = geckoElemExpected(base)
+	}
+	var oldExpected = p.expected
+	p.expected = elemExpected
+	p.exprLev++
+	var first = p.parseExpr()
+	if (p.tok == token.COMMA) {
+		var elems = []ast.Expr{first}
+		for (p.tok == token.COMMA) {
+			p.next()
+			if (p.tok == token.RBRACK) {
+				break
+			}
+			elems = append(elems, p.parseExpr())
+		}
+		p.exprLev--
+		p.expected = oldExpected
+		var rbrace = p.expect(token.RBRACK)
+		var typ: ast.Expr
+		if (expectedIsArray) {
+			typ = base
+		} else {
+			typ = &ast.ArrayType{Lbrack: pos, Elt: geckoInferTypeExpr(first, pos)}
+		}
+		var lit: ast.Expr = &ast.CompositeLit{Type: typ, Lbrace: pos, Elts: elems, Rbrace: rbrace}
+		if (pointer && expectedIsArray) {
+			lit = &ast.UnaryExpr{OpPos: pos, Op: token.AND, X: lit}
+		}
+		return lit
+	}
+	p.exprLev--
+	p.expected = oldExpected
+	var rbrack = p.expect(token.RBRACK)
+	if (geckoIsTypeStart(p.tok)) {
+		// [N]T / [size]T array type in operand position.
+		return &ast.ArrayType{Lbrack: pos, Len: first, Elt: p.parseType()}
+	}
+	var typ: ast.Expr
+	if (expectedIsArray) {
+		typ = base
+	} else {
+		typ = &ast.ArrayType{Lbrack: pos, Elt: geckoInferTypeExpr(first, pos)}
+	}
+	var lit: ast.Expr = &ast.CompositeLit{Type: typ, Lbrace: pos, Elts: []ast.Expr{first}, Rbrace: rbrack}
+	if (pointer && expectedIsArray) {
+		lit = &ast.UnaryExpr{OpPos: pos, Op: token.AND, X: lit}
+	}
+	return lit
+}
+
+// ----------------------------------------------------------------------------
+// Template strings
+
+interface GeckoTemplateFrame {
+	kind: rune
+	depth: int
+}
+
+func geckoTemplateClose(s: string, start: int): (close: int, found: boolean) {
+	var stack = []GeckoTemplateFrame{{kind: '{', depth: 1}}
+	var i: int
+	for (i = start; i < len(s); i++) {
+		if (len(stack) == 0) {
+			return i - 1, true
+		}
+		var top = &stack[len(stack)-1]
+		var c = rune(s[i])
+		if (top.kind == '{') {
+			switch (c) {
+			case '"', '\'', '`': {
+				stack = append(stack, GeckoTemplateFrame{kind: c})
+			}
+			case '{': {
+				top.depth++
+			}
+			case '}': {
+				top.depth--
+				if (top.depth == 0) {
+					stack = stack[:len(stack)-1]
+					if (len(stack) == 0) {
+						return i, true
+					}
+				}
+			}
+			}
+		} else if (top.kind == '`') {
+			if (c == '`') {
+				stack = stack[:len(stack)-1]
+			} else if (c == '$' && i+1 < len(s) && s[i+1] == '{') {
+				stack = append(stack, GeckoTemplateFrame{kind: '{', depth: 1})
+				i++
+			}
+		} else {
+			if (c == '\\') {
+				i++
+			} else if (c == top.kind || c == '\n') {
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+	return 0, false
+}
+
+func geckoSplitTemplateSpec(inner: string): (exprSrc: string, spec: string, specOffset: int) {
+	var depth = 0
+	var quote: rune
+	var sawQuestion = false
+	var i: int
+	for (i = 0; i < len(inner); i++) {
+		var c = rune(inner[i])
+		if (quote != 0) {
+			if (c == '\\' && quote != '`') {
+				i++
+			} else if (c == quote) {
+				quote = 0
+			}
+			continue
+		}
+		switch (c) {
+		case '"', '\'', '`': {
+			quote = c
+		}
+		case '(', '[', '{': {
+			depth++
+		}
+		case ')', ']', '}': {
+			depth--
+		}
+		case '?': {
+			if (depth == 0) {
+				sawQuestion = true
+			}
+		}
+		case ':': {
+			if (depth == 0 && !sawQuestion) {
+				var rest = inner[i+1:]
+				if (geckoValidTemplateSpec(rest)) {
+					return inner[:i], rest, i + 1
+				}
+			}
+		}
+		}
+	}
+	return inner, "", 0
+}
+
+func geckoValidTemplateSpec(rest: string): boolean {
+	var spec = rest
+	var comma = strings.Index(rest, ",")
+	if (comma >= 0) {
+		spec = rest[:comma]
+	}
+	spec = strings.TrimSpace(spec)
+	if (len(spec) == 0) {
+		return false
+	}
+	var i: int
+	for (i = 0; i < len(spec)-1; i++) {
+		var c = spec[i]
+		var ok = (c >= '0' && c <= '9') || c == '.' || c == '*' || c == '#' || c == '+' || c == '-' || c == ' ' || c == '[' || c == ']'
+		if (!ok) {
+			return false
+		}
+	}
+	var verb = spec[len(spec)-1]
+	return (verb >= 'a' && verb <= 'z') || (verb >= 'A' && verb <= 'Z') || verb == '%'
+}
+
+func geckoSplitTopCommas(s: string): []string {
+	var parts: []string
+	var depth = 0
+	var quote: rune
+	var start = 0
+	var i: int
+	for (i = 0; i < len(s); i++) {
+		var c = rune(s[i])
+		if (quote != 0) {
+			if (c == '\\' && quote != '`') {
+				i++
+			} else if (c == quote) {
+				quote = 0
+			}
+			continue
+		}
+		switch (c) {
+		case '"', '\'', '`': {
+			quote = c
+		}
+		case '(', '[', '{': {
+			depth++
+		}
+		case ')', ']', '}': {
+			depth--
+		}
+		case ',': {
+			if (depth == 0) {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
+}
+
+func (p: *Parser) geckoTemplateExpr(src: string, offset: int, pos: token.Pos): ast.Expr {
+	if (p.fset == null || offset < 0 || offset > len(p.src)) {
+		return geckoIdent(pos, "_geckoTemplate")
+	}
+	var padding = make([]byte, offset)
+	var i: int
+	for (i = 0; i < offset; i++) {
+		if (p.src[i] == '\n') {
+			padding[i] = '\n'
+		} else {
+			padding[i] = ' '
+		}
+	}
+	var expr, err = ParseExprFrom(p.fset, p.file.Name(), string(padding)+src, p.mode|Gecko|SkipObjectResolution)
+	if (err != null) {
+		p.error(pos, err.Error())
+	}
+	if (expr == null) {
+		return geckoIdent(pos, "_geckoTemplate")
+	}
+	return expr
+}
+
+func (p: *Parser) geckoTemplateLit(lit: *ast.BasicLit): ast.Expr {
+	p.needFmt = true
+	var pos = lit.ValuePos
+	var body = lit.Value[1 : len(lit.Value)-1]
+	var baseOffset = p.file.Offset(pos) + 1
+	var parts: []ast.Expr
+	var segment = 0
+	var i = 0
+	for (i < len(body)) {
+		var open = strings.Index(body[i:], "${")
+		if (open < 0) {
+			break
+		}
+		open += i
+		if (open > segment) {
+			parts = append(parts, &ast.BasicLit{
+				ValuePos: pos,
+				ValueEnd: pos,
+				Kind:     token.STRING,
+				Value:    strconv.Quote(body[segment:open]),
+			})
+		}
+		var close, found = geckoTemplateClose(body, open+2)
+		if (!found) {
+			p.error(pos, "unterminated template interpolation")
+			return lit
+		}
+		var inner = body[open+2 : close]
+		var exprSrc, spec, specOffset = geckoSplitTemplateSpec(inner)
+		var exprOffset = baseOffset + open + 2
+		var x = p.geckoTemplateExpr(exprSrc, exprOffset, pos)
+		var method = "Sprint"
+		var args = []ast.Expr{x}
+		if (spec != "") {
+			method = "Sprintf"
+			var fields = geckoSplitTopCommas(spec)
+			var format = &ast.BasicLit{
+				ValuePos: pos,
+				ValueEnd: pos,
+				Kind:     token.STRING,
+				Value:    strconv.Quote("%" + strings.TrimSpace(fields[0])),
+			}
+			args = []ast.Expr{format}
+			var j: int
+			for (j = 1; j < len(fields); j++) {
+				args = append(args, p.geckoTemplateExpr(fields[j], exprOffset+specOffset, pos))
+			}
+			args = append(args, x)
+		}
+		parts = append(parts, &ast.CallExpr{
+			Fun: &ast.SelectorExpr{
+				X:   geckoIdent(pos, "_geckoFmt"),
+				Sel: geckoIdent(pos, method),
+			},
+			Lparen: pos,
+			Args:   args,
+			Rparen: pos,
+		})
+		i = close + 1
+		segment = i
+	}
+	if (len(parts) == 0) {
+		return lit
+	}
+	if (segment < len(body)) {
+		parts = append(parts, &ast.BasicLit{
+			ValuePos: pos,
+			ValueEnd: pos,
+			Kind:     token.STRING,
+			Value:    strconv.Quote(body[segment:]),
+		})
+	}
+	var result = parts[0]
+	var part: ast.Expr
+	for (_, part = range parts[1:]) {
+		result = &ast.BinaryExpr{X: result, OpPos: pos, Op: token.ADD, Y: part}
+	}
+	return result
 }

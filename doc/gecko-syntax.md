@@ -872,3 +872,29 @@ The parser produces a Gecko AST and Gecko diagnostics for the frontend
 (formatting, validation). Builds do not go through a transpilation step: the
 bundled compiler parses `.gk` sources directly and lowers Gecko constructs
 internally, with no intermediate Go source and no bridge fallback.
+
+## Parsing Gecko with go/parser
+
+The bundled `go/parser` package understands Gecko syntax. It activates
+automatically when the filename passed to `ParseFile`/`ParseExprFrom`
+ends in `.gk`, or explicitly with the `parser.Gecko` mode bit for other
+names. Without either, only Go syntax is accepted and the AST is
+unchanged from a Go-only parse, so tools that parse Go sources are not
+affected. Tools that already pass the real filename — cgo and cover
+included — parse `.gk` inputs with no code change.
+
+The result uses ordinary `go/ast` nodes: ES imports become import specs
+(named imports bind a generated package alias and uses become selector
+expressions), interface shapes and classes become struct types (a class
+also yields a `New<Name>` constructor and methods with a `this`
+receiver), template strings become string concatenation with `fmt`
+calls, shorthand literals become composite literals, arrow functions
+become function literals, `throw` becomes `panic`, and `export`
+declarations are consumed without a node. Names keep their source
+spelling. A few constructs have no exact `go/ast` equivalent and are
+approximated: `x?.name` becomes `x.name`, `x!` becomes `*x`, `T?`
+becomes `*T`, `??` and ternary become function-literal calls so the
+fallback stays lazy, and `try`/`catch`/`finally` becomes a
+function-literal call with deferred `recover`/`finally`, so
+`return`/`break`/`continue` inside `try` do not propagate in the AST.
+`print`/`println`/`input`/`quote` stay plain calls to those names.
