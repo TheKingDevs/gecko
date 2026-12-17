@@ -1,26 +1,29 @@
 // Copyright 2023 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package inlheur
 
-import (
-	"cmd/compile/internal/ir"
-	"fmt"
-	"gecko/constant"
-	"gecko/token"
-	"os"
-)
+import ir from "cmd/compile/internal/ir"
+import fmt from "fmt"
+import constant from "go/constant"
+import token from "go/token"
+import os from "os"
 
 // resultsAnalyzer stores state information for the process of
 // computing flags/properties for the return values of a specific Gecko
 // function, as part of inline heuristics synthesis.
-type resultsAnalyzer struct {
-	fname           string
-	props           []ResultPropBits
-	values          []resultVal
-	inlineMaxBudget int
-	*nameFinder
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported resultsAnalyzer type, as before the migration.
+// Migration note: embedding is an explicit field in the same
+// position; promoted methods are forwarded explicitly below
+// the shape where needed, and promoted field uses name the
+// embedded field.
+interface ResultsAnalyzer {
+	fname: string
+	props: []ResultPropBits
+	values: []ResultVal
+	inlineMaxBudget: int
+	nameFinder: *NameFinder
 }
 
 // resultVal captures information about a specific result returned from
@@ -28,12 +31,14 @@ type resultsAnalyzer struct {
 // the func always returns the same constant, or always returns
 // the same function, etc. This container stores info on a the specific
 // scenarios we're looking for.
-type resultVal struct {
-	cval    constant.Value
-	fn      *ir.Name
-	fnClo   bool
-	top     bool
-	derived bool // see deriveReturnFlagsFromCallee below
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported resultVal type, as before the migration.
+interface ResultVal {
+	cval: constant.Value
+	fn: *ir.Name
+	fnClo: boolean
+	top: boolean
+	derived: boolean // see deriveReturnFlagsFromCallee below
 }
 
 // addResultsAnalyzer creates a new resultsAnalyzer helper object for
@@ -41,9 +46,9 @@ type resultVal struct {
 // new list. If the function in question doesn't have any returns (or
 // any interesting returns) then the analyzer list is left as is, and
 // the result flags in "fp" are updated accordingly.
-func addResultsAnalyzer(fn *ir.Func, analyzers []propAnalyzer, fp *FuncProps, inlineMaxBudget int, nf *nameFinder) []propAnalyzer {
-	ra, props := makeResultsAnalyzer(fn, inlineMaxBudget, nf)
-	if ra != nil {
+func addResultsAnalyzer(fn: *ir.Func, analyzers: []propAnalyzer, fp: *FuncProps, inlineMaxBudget: int, nf: *NameFinder): []propAnalyzer {
+	var ra, props = makeResultsAnalyzer(fn, inlineMaxBudget, nf)
+	if (ra != null) {
 		analyzers = append(analyzers, ra)
 	} else {
 		fp.ResultFlags = props
@@ -55,93 +60,105 @@ func addResultsAnalyzer(fn *ir.Func, analyzers []propAnalyzer, fp *FuncProps, in
 // in function fn. If the function doesn't have any interesting
 // results, a nil helper is returned along with a set of default
 // result flags for the func.
-func makeResultsAnalyzer(fn *ir.Func, inlineMaxBudget int, nf *nameFinder) (*resultsAnalyzer, []ResultPropBits) {
-	results := fn.Type().Results()
-	if len(results) == 0 {
-		return nil, nil
+func makeResultsAnalyzer(fn: *ir.Func, inlineMaxBudget: int, nf: *NameFinder): (out: *ResultsAnalyzer, out2: []ResultPropBits) {
+	var results = fn.Type().Results()
+	if (len(results) == 0) {
+		return null, null
 	}
-	props := make([]ResultPropBits, len(results))
-	if fn.Inl == nil {
-		return nil, props
+	var props = make([]ResultPropBits, len(results))
+	if (fn.Inl == null) {
+		return null, props
 	}
-	vals := make([]resultVal, len(results))
-	interestingToAnalyze := false
-	for i := range results {
-		rt := results[i].Type
-		if !rt.IsScalar() && !rt.HasNil() {
-			// existing properties not applicable here (for things
-			// like structs, arrays, slices, etc).
-			continue
+	var vals = make([]ResultVal, len(results))
+	var interestingToAnalyze = false
+	{
+		var i: int
+		for (i = range results) {
+			var rt = results[i].Type
+			if (!rt.IsScalar() && !rt.HasNil()) {
+				// existing properties not applicable here (for things
+				// like structs, arrays, slices, etc).
+				continue
+			}
+			// set the "top" flag (as in "top element of data flow lattice")
+			// meaning "we have no info yet, but we might later on".
+			vals[i].top = true
+			interestingToAnalyze = true
 		}
-		// set the "top" flag (as in "top element of data flow lattice")
-		// meaning "we have no info yet, but we might later on".
-		vals[i].top = true
-		interestingToAnalyze = true
 	}
-	if !interestingToAnalyze {
-		return nil, props
+	if (!interestingToAnalyze) {
+		return null, props
 	}
-	ra := &resultsAnalyzer{
+	var ra = &ResultsAnalyzer{
 		props:           props,
 		values:          vals,
 		inlineMaxBudget: inlineMaxBudget,
 		nameFinder:      nf,
 	}
-	return ra, nil
+	return ra, null
 }
 
 // setResults transfers the calculated result properties for this
 // function to 'funcProps'.
-func (ra *resultsAnalyzer) setResults(funcProps *FuncProps) {
+func (ra: *ResultsAnalyzer) setResults(funcProps: *FuncProps) {
 	// Promote ResultAlwaysSameFunc to ResultAlwaysSameInlinableFunc
-	for i := range ra.values {
-		if ra.props[i] == ResultAlwaysSameFunc && !ra.values[i].derived {
-			f := ra.values[i].fn.Func
-			// HACK: in order to allow for call site score
-			// adjustments, we used a relaxed inline budget in
-			// determining inlinability. For the check below, however,
-			// we want to know is whether the func in question is
-			// likely to be inlined, as opposed to whether it might
-			// possibly be inlined if all the right score adjustments
-			// happened, so do a simple check based on the cost.
-			if f.Inl != nil && f.Inl.Cost <= int32(ra.inlineMaxBudget) {
-				ra.props[i] = ResultAlwaysSameInlinableFunc
+	{
+		var i: int
+		for (i = range ra.values) {
+			if (ra.props[i] == ResultAlwaysSameFunc && !ra.values[i].derived) {
+				var f = ra.values[i].fn.Func
+				// HACK: in order to allow for call site score
+				// adjustments, we used a relaxed inline budget in
+				// determining inlinability. For the check below, however,
+				// we want to know is whether the func in question is
+				// likely to be inlined, as opposed to whether it might
+				// possibly be inlined if all the right score adjustments
+				// happened, so do a simple check based on the cost.
+				if (f.Inl != null && f.Inl.Cost <= int32(ra.inlineMaxBudget)) {
+					ra.props[i] = ResultAlwaysSameInlinableFunc
+				}
 			}
 		}
 	}
 	funcProps.ResultFlags = ra.props
 }
 
-func (ra *resultsAnalyzer) pessimize() {
-	for i := range ra.props {
-		ra.props[i] = ResultNoInfo
+func (ra: *ResultsAnalyzer) pessimize() {
+	{
+		var i: int
+		for (i = range ra.props) {
+			ra.props[i] = ResultNoInfo
+		}
 	}
 }
 
-func (ra *resultsAnalyzer) nodeVisitPre(n ir.Node) {
+func (ra: *ResultsAnalyzer) nodeVisitPre(n: ir.Node) {
 }
 
-func (ra *resultsAnalyzer) nodeVisitPost(n ir.Node) {
-	if len(ra.values) == 0 {
+func (ra: *ResultsAnalyzer) nodeVisitPost(n: ir.Node) {
+	if (len(ra.values) == 0) {
 		return
 	}
-	if n.Op() != ir.ORETURN {
+	if (n.Op() != ir.ORETURN) {
 		return
 	}
-	if debugTrace&debugTraceResults != 0 {
+	if (debugTrace&debugTraceResults != 0) {
 		fmt.Fprintf(os.Stderr, "=+= returns nodevis %v %s\n",
 			ir.Line(n), n.Op().String())
 	}
-
 	// No support currently for named results, so if we see an empty
 	// "return" stmt, be conservative.
-	rs := n.(*ir.ReturnStmt)
-	if len(rs.Results) != len(ra.values) {
+	var rs = n.(*ir.ReturnStmt)
+	if (len(rs.Results) != len(ra.values)) {
 		ra.pessimize()
 		return
 	}
-	for i, r := range rs.Results {
-		ra.analyzeResult(i, r)
+	{
+		var i: int
+		var r: ir.Node
+		for (i, r = range rs.Results) {
+			ra.analyzeResult(i, r)
+		}
 	}
 }
 
@@ -151,75 +168,83 @@ func (ra *resultsAnalyzer) nodeVisitPost(n ir.Node) {
 // applies a dataflow "meet" operation to combine this result with any
 // previous result (for the given return slot) that we've already
 // processed.
-func (ra *resultsAnalyzer) analyzeResult(ii int, n ir.Node) {
-	isAllocMem := ra.isAllocatedMem(n)
-	isConcConvItf := ra.isConcreteConvIface(n)
-	constVal := ra.constValue(n)
-	isConst := (constVal != nil)
-	isNil := ra.isNil(n)
-	rfunc := ra.funcName(n)
-	isFunc := (rfunc != nil)
-	isClo := (rfunc != nil && rfunc.Func.OClosure != nil)
-	curp := ra.props[ii]
-	dprops, isDerivedFromCall := ra.deriveReturnFlagsFromCallee(n)
-	newp := ResultNoInfo
-	var newcval constant.Value
-	var newfunc *ir.Name
-
-	if debugTrace&debugTraceResults != 0 {
+func (ra: *ResultsAnalyzer) analyzeResult(ii: int, n: ir.Node) {
+	var isAllocMem = ra.isAllocatedMem(n)
+	var isConcConvItf = ra.isConcreteConvIface(n)
+	var constVal = ra.constValue(n)
+	var isConst = (constVal != null)
+	var isNil = ra.isNil(n)
+	var rfunc = ra.funcName(n)
+	var isFunc = (rfunc != null)
+	var isClo = (rfunc != null && rfunc.Func.OClosure != null)
+	var curp = ra.props[ii]
+	var dprops, isDerivedFromCall = ra.deriveReturnFlagsFromCallee(n)
+	var newp = ResultNoInfo
+	var newcval: constant.Value
+	var newfunc: *ir.Name
+	if (debugTrace&debugTraceResults != 0) {
 		fmt.Fprintf(os.Stderr, "=-= %v: analyzeResult n=%s ismem=%v isconcconv=%v isconst=%v isnil=%v isfunc=%v isclo=%v\n", ir.Line(n), n.Op().String(), isAllocMem, isConcConvItf, isConst, isNil, isFunc, isClo)
 	}
-
-	if ra.values[ii].top {
+	if (ra.values[ii].top) {
 		ra.values[ii].top = false
 		// this is the first return we've seen; record
 		// whatever properties it has.
-		switch {
-		case isAllocMem:
+		switch () {
+		case isAllocMem: {
 			newp = ResultIsAllocatedMem
-		case isConcConvItf:
+		}
+		case isConcConvItf: {
 			newp = ResultIsConcreteTypeConvertedToInterface
-		case isFunc:
+		}
+		case isFunc: {
 			newp = ResultAlwaysSameFunc
 			newfunc = rfunc
-		case isConst:
+		}
+		case isConst: {
 			newp = ResultAlwaysSameConstant
 			newcval = constVal
-		case isNil:
+		}
+		case isNil: {
 			newp = ResultAlwaysSameConstant
-			newcval = nil
-		case isDerivedFromCall:
+			newcval = null
+		}
+		case isDerivedFromCall: {
 			newp = dprops
 			ra.values[ii].derived = true
 		}
+		}
 	} else {
-		if !ra.values[ii].derived {
+		if (!ra.values[ii].derived) {
 			// this is not the first return we've seen; apply
 			// what amounts of a "meet" operator to combine
 			// the properties we see here with what we saw on
 			// the previous returns.
-			switch curp {
-			case ResultIsAllocatedMem:
-				if isAllocMem {
+			switch (curp) {
+			case ResultIsAllocatedMem: {
+				if (isAllocMem) {
 					newp = ResultIsAllocatedMem
 				}
-			case ResultIsConcreteTypeConvertedToInterface:
-				if isConcConvItf {
+			}
+			case ResultIsConcreteTypeConvertedToInterface: {
+				if (isConcConvItf) {
 					newp = ResultIsConcreteTypeConvertedToInterface
 				}
-			case ResultAlwaysSameConstant:
-				if isNil && ra.values[ii].cval == nil {
+			}
+			case ResultAlwaysSameConstant: {
+				if (isNil && ra.values[ii].cval == null) {
 					newp = ResultAlwaysSameConstant
-					newcval = nil
-				} else if isConst && constant.Compare(constVal, token.EQL, ra.values[ii].cval) {
+					newcval = null
+				} else if (isConst && constant.Compare(constVal, token.EQL, ra.values[ii].cval)) {
 					newp = ResultAlwaysSameConstant
 					newcval = constVal
 				}
-			case ResultAlwaysSameFunc:
-				if isFunc && isSameFuncName(rfunc, ra.values[ii].fn) {
+			}
+			case ResultAlwaysSameFunc: {
+				if (isFunc && isSameFuncName(rfunc, ra.values[ii].fn)) {
 					newp = ResultAlwaysSameFunc
 					newfunc = rfunc
 				}
+			}
 			}
 		}
 	}
@@ -227,8 +252,7 @@ func (ra *resultsAnalyzer) analyzeResult(ii int, n ir.Node) {
 	ra.values[ii].fnClo = isClo
 	ra.values[ii].cval = newcval
 	ra.props[ii] = newp
-
-	if debugTrace&debugTraceResults != 0 {
+	if (debugTrace&debugTraceResults != 0) {
 		fmt.Fprintf(os.Stderr, "=-= %v: analyzeResult newp=%s\n",
 			ir.Line(n), newp)
 	}
@@ -250,28 +274,70 @@ func (ra *resultsAnalyzer) analyzeResult(ii int, n ir.Node) {
 // set foo's return property to that of bar. In the case of "two", however,
 // even though each return path returns a constant, we don't know
 // whether the constants are identical, hence we need to be conservative.
-func (ra *resultsAnalyzer) deriveReturnFlagsFromCallee(n ir.Node) (ResultPropBits, bool) {
-	if n.Op() != ir.OCALLFUNC {
+func (ra: *ResultsAnalyzer) deriveReturnFlagsFromCallee(n: ir.Node): (out: ResultPropBits, ok: boolean) {
+	if (n.Op() != ir.OCALLFUNC) {
 		return 0, false
 	}
-	ce := n.(*ir.CallExpr)
-	if ce.Fun.Op() != ir.ONAME {
+	var ce = n.(*ir.CallExpr)
+	if (ce.Fun.Op() != ir.ONAME) {
 		return 0, false
 	}
-	called := ir.StaticValue(ce.Fun)
-	if called.Op() != ir.ONAME {
+	var called = ir.StaticValue(ce.Fun)
+	if (called.Op() != ir.ONAME) {
 		return 0, false
 	}
-	cname := ra.funcName(called)
-	if cname == nil {
+	var cname = ra.funcName(called)
+	if (cname == null) {
 		return 0, false
 	}
-	calleeProps := propsForFunc(cname.Func)
-	if calleeProps == nil {
+	var calleeProps = propsForFunc(cname.Func)
+	if (calleeProps == null) {
 		return 0, false
 	}
-	if len(calleeProps.ResultFlags) != 1 {
+	if (len(calleeProps.ResultFlags) != 1) {
 		return 0, false
 	}
 	return calleeProps.ResultFlags[0], true
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *ResultsAnalyzer) constValue(n: ir.Node): constant.Value {
+	return x.nameFinder.constValue(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *ResultsAnalyzer) funcName(n: ir.Node): *ir.Name {
+	return x.nameFinder.funcName(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *ResultsAnalyzer) isAllocatedMem(n: ir.Node): boolean {
+	return x.nameFinder.isAllocatedMem(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *ResultsAnalyzer) isConcreteConvIface(n: ir.Node): boolean {
+	return x.nameFinder.isConcreteConvIface(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *ResultsAnalyzer) isNil(n: ir.Node): boolean {
+	return x.nameFinder.isNil(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *ResultsAnalyzer) reassigned(n: *ir.Name): boolean {
+	return x.nameFinder.reassigned(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *ResultsAnalyzer) staticValue(n: ir.Node): ir.Node {
+	return x.nameFinder.staticValue(n)
 }

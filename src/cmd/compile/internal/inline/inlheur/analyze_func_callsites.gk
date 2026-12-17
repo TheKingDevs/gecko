@@ -1,43 +1,53 @@
 // Copyright 2023 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package inlheur
 
-import (
-	"cmd/compile/internal/ir"
-	"cmd/compile/internal/pgoir"
-	"cmd/compile/internal/typecheck"
-	"fmt"
-	"os"
-	"strings"
-)
+import ir from "cmd/compile/internal/ir"
+import pgoir from "cmd/compile/internal/pgoir"
+import typecheck from "cmd/compile/internal/typecheck"
+import fmt from "fmt"
+import os from "os"
+import strings from "strings"
+import constant from "go/constant"
 
-type callSiteAnalyzer struct {
-	fn *ir.Func
-	*nameFinder
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported callSiteAnalyzer type, as before the migration.
+// Migration note: embedding is an explicit field in the same
+// position; promoted methods are forwarded explicitly below
+// the shape where needed, and promoted field uses name the
+// embedded field.
+interface CallSiteAnalyzer {
+	fn: *ir.Func
+	nameFinder: *NameFinder
 }
 
-type callSiteTableBuilder struct {
-	fn *ir.Func
-	*nameFinder
-	cstab    CallSiteTab
-	ptab     map[ir.Node]pstate
-	nstack   []ir.Node
-	loopNest int
-	isInit   bool
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported callSiteTableBuilder type, as before the migration.
+// Migration note: embedding is an explicit field in the same
+// position; promoted methods are forwarded explicitly below
+// the shape where needed, and promoted field uses name the
+// embedded field.
+interface CallSiteTableBuilder {
+	fn: *ir.Func
+	nameFinder: *NameFinder
+	cstab: CallSiteTab
+	ptab: map[ir.Node]pstate
+	nstack: []ir.Node
+	loopNest: int
+	isInit: boolean
 }
 
-func makeCallSiteAnalyzer(fn *ir.Func) *callSiteAnalyzer {
-	return &callSiteAnalyzer{
+func makeCallSiteAnalyzer(fn: *ir.Func): *CallSiteAnalyzer {
+	return &CallSiteAnalyzer{
 		fn:         fn,
 		nameFinder: newNameFinder(fn),
 	}
 }
 
-func makeCallSiteTableBuilder(fn *ir.Func, cstab CallSiteTab, ptab map[ir.Node]pstate, loopNestingLevel int, nf *nameFinder) *callSiteTableBuilder {
-	isInit := fn.IsPackageInit() || strings.HasPrefix(fn.Sym().Name, "init.")
-	return &callSiteTableBuilder{
+func makeCallSiteTableBuilder(fn: *ir.Func, cstab: CallSiteTab, ptab: map[ir.Node]pstate, loopNestingLevel: int, nf: *NameFinder): *CallSiteTableBuilder {
+	var isInit = fn.IsPackageInit() || strings.HasPrefix(fn.Sym().Name, "init.")
+	return &CallSiteTableBuilder{
 		fn:         fn,
 		cstab:      cstab,
 		ptab:       ptab,
@@ -53,47 +63,45 @@ func makeCallSiteTableBuilder(fn *ir.Func, cstab CallSiteTab, ptab map[ir.Node]p
 // specific subtree within the AST for a function. The main intended
 // use cases are for 'region' to be either A) an entire function body,
 // or B) an inlined call expression.
-func computeCallSiteTable(fn *ir.Func, region ir.Nodes, cstab CallSiteTab, ptab map[ir.Node]pstate, loopNestingLevel int, nf *nameFinder) CallSiteTab {
-	cstb := makeCallSiteTableBuilder(fn, cstab, ptab, loopNestingLevel, nf)
-	var doNode func(ir.Node) bool
-	doNode = func(n ir.Node) bool {
+func computeCallSiteTable(fn: *ir.Func, region: ir.Nodes, cstab: CallSiteTab, ptab: map[ir.Node]pstate, loopNestingLevel: int, nf: *NameFinder): CallSiteTab {
+	var cstb = makeCallSiteTableBuilder(fn, cstab, ptab, loopNestingLevel, nf)
+	var doNode: func(_: ir.Node): boolean
+	doNode = func(n: ir.Node): boolean {
 		cstb.nodeVisitPre(n)
 		ir.DoChildren(n, doNode)
 		cstb.nodeVisitPost(n)
 		return false
 	}
-	for _, n := range region {
-		doNode(n)
+	{
+		var n: ir.Node
+		for (_, n = range region) {
+			doNode(n)
+		}
 	}
 	return cstb.cstab
 }
 
-func (cstb *callSiteTableBuilder) flagsForNode(call *ir.CallExpr) CSPropBits {
-	var r CSPropBits
-
-	if debugTrace&debugTraceCalls != 0 {
+func (cstb: *CallSiteTableBuilder) flagsForNode(call: *ir.CallExpr): CSPropBits {
+	var r: CSPropBits
+	if (debugTrace&debugTraceCalls != 0) {
 		fmt.Fprintf(os.Stderr, "=-= analyzing call at %s\n",
 			fmtFullPos(call.Pos()))
 	}
-
 	// Set a bit if this call is within a loop.
-	if cstb.loopNest > 0 {
+	if (cstb.loopNest > 0) {
 		r |= CallSiteInLoop
 	}
-
 	// Set a bit if the call is within an init function (either
 	// compiler-generated or user-written).
-	if cstb.isInit {
+	if (cstb.isInit) {
 		r |= CallSiteInInitFunc
 	}
-
 	// Decide whether to apply the panic path heuristic. Hack: don't
 	// apply this heuristic in the function "main.main" (mostly just
 	// to avoid annoying users).
-	if !isMainMain(cstb.fn) {
+	if (!isMainMain(cstb.fn)) {
 		r = cstb.determinePanicPathBits(call, r)
 	}
-
 	return r
 }
 
@@ -102,37 +110,40 @@ func (cstb *callSiteTableBuilder) flagsForNode(call *ir.CallExpr) CSPropBits {
 // panic/exit. Do this by walking back up the node stack to see if we
 // can find either A) an enclosing panic, or B) a statement node that
 // we've determined leads to a panic/exit.
-func (cstb *callSiteTableBuilder) determinePanicPathBits(call ir.Node, r CSPropBits) CSPropBits {
+func (cstb: *CallSiteTableBuilder) determinePanicPathBits(call: ir.Node, r: CSPropBits): CSPropBits {
 	cstb.nstack = append(cstb.nstack, call)
 	defer func() {
 		cstb.nstack = cstb.nstack[:len(cstb.nstack)-1]
 	}()
-
-	for ri := range cstb.nstack[:len(cstb.nstack)-1] {
-		i := len(cstb.nstack) - ri - 1
-		n := cstb.nstack[i]
-		_, isCallExpr := n.(*ir.CallExpr)
-		_, isStmt := n.(ir.Stmt)
-		if isCallExpr {
-			isStmt = false
-		}
-
-		if debugTrace&debugTraceCalls != 0 {
-			ps, inps := cstb.ptab[n]
-			fmt.Fprintf(os.Stderr, "=-= callpar %d op=%s ps=%s inptab=%v stmt=%v\n", i, n.Op().String(), ps.String(), inps, isStmt)
-		}
-
-		if n.Op() == ir.OPANIC {
-			r |= CallSiteOnPanicPath
-			break
-		}
-		if v, ok := cstb.ptab[n]; ok {
-			if v == psCallsPanic {
+	{
+		var ri: int
+		for (ri = range cstb.nstack[:len(cstb.nstack)-1]) {
+			var i = len(cstb.nstack) - ri - 1
+			var n = cstb.nstack[i]
+			var _, isCallExpr = n.(*ir.CallExpr)
+			var _, isStmt = n.(ir.Stmt)
+			if (isCallExpr) {
+				isStmt = false
+			}
+			if (debugTrace&debugTraceCalls != 0) {
+				var ps, inps = cstb.ptab[n]
+				fmt.Fprintf(os.Stderr, "=-= callpar %d op=%s ps=%s inptab=%v stmt=%v\n", i, n.Op().String(), ps.String(), inps, isStmt)
+			}
+			if (n.Op() == ir.OPANIC) {
 				r |= CallSiteOnPanicPath
 				break
 			}
-			if isStmt {
-				break
+			{
+				var v, ok = cstb.ptab[n]
+				if (ok) {
+					if (v == psCallsPanic) {
+						r |= CallSiteOnPanicPath
+						break
+					}
+					if (isStmt) {
+						break
+					}
+				}
 			}
 		}
 	}
@@ -140,17 +151,23 @@ func (cstb *callSiteTableBuilder) determinePanicPathBits(call ir.Node, r CSPropB
 }
 
 // propsForArg returns property bits for a given call argument expression arg.
-func (cstb *callSiteTableBuilder) propsForArg(arg ir.Node) ActualExprPropBits {
-	if cval := cstb.constValue(arg); cval != nil {
-		return ActualExprConstant
+func (cstb: *CallSiteTableBuilder) propsForArg(arg: ir.Node): ActualExprPropBits {
+	{
+		var cval = cstb.constValue(arg)
+		if (cval != null) {
+			return ActualExprConstant
+		}
 	}
-	if cstb.isConcreteConvIface(arg) {
+	if (cstb.isConcreteConvIface(arg)) {
 		return ActualExprIsConcreteConvIface
 	}
-	fname := cstb.funcName(arg)
-	if fname != nil {
-		if fn := fname.Func; fn != nil && typecheck.HaveInlineBody(fn) {
-			return ActualExprIsInlinableFunc
+	var fname = cstb.funcName(arg)
+	if (fname != null) {
+		{
+			var fn = fname.Func
+			if (fn != null && typecheck.HaveInlineBody(fn)) {
+				return ActualExprIsInlinableFunc
+			}
 		}
 		return ActualExprIsFunc
 	}
@@ -162,28 +179,31 @@ func (cstb *callSiteTableBuilder) propsForArg(arg ir.Node) ActualExprPropBits {
 // expression; these will be stored in the CallSite object for a given
 // call and then consulted when scoring. If no arg has any interesting
 // properties we try to save some space and return a nil slice.
-func (cstb *callSiteTableBuilder) argPropsForCall(ce *ir.CallExpr) []ActualExprPropBits {
-	rv := make([]ActualExprPropBits, len(ce.Args))
-	somethingInteresting := false
-	for idx := range ce.Args {
-		argProp := cstb.propsForArg(ce.Args[idx])
-		somethingInteresting = somethingInteresting || (argProp != 0)
-		rv[idx] = argProp
+func (cstb: *CallSiteTableBuilder) argPropsForCall(ce: *ir.CallExpr): []ActualExprPropBits {
+	var rv = make([]ActualExprPropBits, len(ce.Args))
+	var somethingInteresting = false
+	{
+		var idx: int
+		for (idx = range ce.Args) {
+			var argProp = cstb.propsForArg(ce.Args[idx])
+			somethingInteresting = somethingInteresting || (argProp != 0)
+			rv[idx] = argProp
+		}
 	}
-	if !somethingInteresting {
-		return nil
+	if (!somethingInteresting) {
+		return null
 	}
 	return rv
 }
 
-func (cstb *callSiteTableBuilder) addCallSite(callee *ir.Func, call *ir.CallExpr) {
-	flags := cstb.flagsForNode(call)
-	argProps := cstb.argPropsForCall(call)
-	if debugTrace&debugTraceCalls != 0 {
+func (cstb: *CallSiteTableBuilder) addCallSite(callee: *ir.Func, call: *ir.CallExpr) {
+	var flags = cstb.flagsForNode(call)
+	var argProps = cstb.argPropsForCall(call)
+	if (debugTrace&debugTraceCalls != 0) {
 		fmt.Fprintf(os.Stderr, "=-= props %+v for call %v\n", argProps, call)
 	}
 	// FIXME: maybe bulk-allocate these?
-	cs := &CallSite{
+	var cs = &CallSite{
 		Call:     call,
 		Callee:   callee,
 		Assign:   cstb.containingAssignment(call),
@@ -191,61 +211,72 @@ func (cstb *callSiteTableBuilder) addCallSite(callee *ir.Func, call *ir.CallExpr
 		Flags:    flags,
 		ID:       uint(len(cstb.cstab)),
 	}
-	if _, ok := cstb.cstab[call]; ok {
-		fmt.Fprintf(os.Stderr, "*** cstab duplicate entry at: %s\n",
+	{
+		var _, ok = cstb.cstab[call]
+		if (ok) {
+			fmt.Fprintf(os.Stderr, "*** cstab duplicate entry at: %s\n",
 			fmtFullPos(call.Pos()))
-		fmt.Fprintf(os.Stderr, "*** call: %+v\n", call)
-		panic("bad")
+			fmt.Fprintf(os.Stderr, "*** call: %+v\n", call)
+			panic("bad")
+		}
 	}
 	// Set initial score for callsite to the cost computed
 	// by CanInline; this score will be refined later based
 	// on heuristics.
 	cs.Score = int(callee.Inl.Cost)
-
-	if cstb.cstab == nil {
+	if (cstb.cstab == null) {
 		cstb.cstab = make(CallSiteTab)
 	}
 	cstb.cstab[call] = cs
-	if debugTrace&debugTraceCalls != 0 {
+	if (debugTrace&debugTraceCalls != 0) {
 		fmt.Fprintf(os.Stderr, "=-= added callsite: caller=%v callee=%v n=%s\n",
 			cstb.fn, callee, fmtFullPos(call.Pos()))
 	}
 }
 
-func (cstb *callSiteTableBuilder) nodeVisitPre(n ir.Node) {
-	switch n.Op() {
-	case ir.ORANGE, ir.OFOR:
-		if !hasTopLevelLoopBodyReturnOrBreak(loopBody(n)) {
+func (cstb: *CallSiteTableBuilder) nodeVisitPre(n: ir.Node) {
+	switch (n.Op()) {
+	case ir.ORANGE, ir.OFOR: {
+		if (!hasTopLevelLoopBodyReturnOrBreak(loopBody(n))) {
 			cstb.loopNest++
 		}
-	case ir.OCALLFUNC:
-		ce := n.(*ir.CallExpr)
-		callee := pgoir.DirectCallee(ce.Fun)
-		if callee != nil && callee.Inl != nil {
+	}
+	case ir.OCALLFUNC: {
+		var ce = n.(*ir.CallExpr)
+		var callee = pgoir.DirectCallee(ce.Fun)
+		if (callee != null && callee.Inl != null) {
 			cstb.addCallSite(callee, ce)
 		}
+	}
 	}
 	cstb.nstack = append(cstb.nstack, n)
 }
 
-func (cstb *callSiteTableBuilder) nodeVisitPost(n ir.Node) {
+func (cstb: *CallSiteTableBuilder) nodeVisitPost(n: ir.Node) {
 	cstb.nstack = cstb.nstack[:len(cstb.nstack)-1]
-	switch n.Op() {
-	case ir.ORANGE, ir.OFOR:
-		if !hasTopLevelLoopBodyReturnOrBreak(loopBody(n)) {
+	switch (n.Op()) {
+	case ir.ORANGE, ir.OFOR: {
+		if (!hasTopLevelLoopBodyReturnOrBreak(loopBody(n))) {
 			cstb.loopNest--
 		}
 	}
+	}
 }
 
-func loopBody(n ir.Node) ir.Nodes {
-	if forst, ok := n.(*ir.ForStmt); ok {
-		return forst.Body
+func loopBody(n: ir.Node): ir.Nodes {
+	{
+		var forst, ok = n.(*ir.ForStmt)
+		if (ok) {
+			return forst.Body
+		}
 	}
-	if rst, ok := n.(*ir.RangeStmt); ok {
-		return rst.Body
+	{
+		var rst, ok = n.(*ir.RangeStmt)
+		if (ok) {
+			return rst.Body
+		}
 	}
-	return nil
+	return null
 }
 
 // hasTopLevelLoopBodyReturnOrBreak examines the body of a "for" or
@@ -264,10 +295,13 @@ func loopBody(n ir.Node) ir.Nodes {
 // Note that we don't look for GKTO statements here, so it's possible
 // we'll get the wrong result for a loop with complicated control
 // jumps via gotos.
-func hasTopLevelLoopBodyReturnOrBreak(loopBody ir.Nodes) bool {
-	for _, n := range loopBody {
-		if n.Op() == ir.ORETURN || n.Op() == ir.OBREAK {
-			return true
+func hasTopLevelLoopBodyReturnOrBreak(loopBody: ir.Nodes): boolean {
+	{
+		var n: ir.Node
+		for (_, n = range loopBody) {
+			if (n.Op() == ir.ORETURN || n.Op() == ir.OBREAK) {
+				return true
+			}
 		}
 	}
 	return false
@@ -294,54 +328,53 @@ func hasTopLevelLoopBodyReturnOrBreak(loopBody ir.Nodes) bool {
 // call to a pair of auto-temps, then the second one assigning the
 // auto-temps to the user-visible vars. This helper will return the
 // second (outer) of these two.
-func (cstb *callSiteTableBuilder) containingAssignment(n ir.Node) ir.Node {
-	parent := cstb.nstack[len(cstb.nstack)-1]
-
+func (cstb: *CallSiteTableBuilder) containingAssignment(n: ir.Node): ir.Node {
+	var parent = cstb.nstack[len(cstb.nstack)-1]
 	// assignsOnlyAutoTemps returns TRUE of the specified OAS2FUNC
 	// node assigns only auto-temps.
-	assignsOnlyAutoTemps := func(x ir.Node) bool {
-		alst := x.(*ir.AssignListStmt)
-		oa2init := alst.Init()
-		if len(oa2init) == 0 {
+	var assignsOnlyAutoTemps = func(x: ir.Node): boolean {
+		var alst = x.(*ir.AssignListStmt)
+		var oa2init = alst.Init()
+		if (len(oa2init) == 0) {
 			return false
 		}
-		for _, v := range oa2init {
-			d := v.(*ir.Decl)
-			if !ir.IsAutoTmp(d.X) {
+		{
+		var v: ir.Node
+		for (_, v = range oa2init) {
+			var d = v.(*ir.Decl)
+			if (!ir.IsAutoTmp(d.X)) {
 				return false
 			}
 		}
+		}
 		return true
 	}
-
 	// Simple case: x := foo()
-	if parent.Op() == ir.OAS {
+	if (parent.Op() == ir.OAS) {
 		return parent
 	}
-
 	// Multi-return case: x, y := bar()
-	if parent.Op() == ir.OAS2FUNC {
+	if (parent.Op() == ir.OAS2FUNC) {
 		// Hack city: if the result vars are auto-temps, try looking
 		// for an outer assignment in the tree. The code shape we're
 		// looking for here is:
 		//
 		// OAS1({x,y},OCONVNOP(OAS2FUNC({auto1,auto2},OCALLFUNC(bar))))
 		//
-		if assignsOnlyAutoTemps(parent) {
-			par2 := cstb.nstack[len(cstb.nstack)-2]
-			if par2.Op() == ir.OAS2 {
+		if (assignsOnlyAutoTemps(parent)) {
+			var par2 = cstb.nstack[len(cstb.nstack)-2]
+			if (par2.Op() == ir.OAS2) {
 				return par2
 			}
-			if par2.Op() == ir.OCONVNOP {
-				par3 := cstb.nstack[len(cstb.nstack)-3]
-				if par3.Op() == ir.OAS2 {
+			if (par2.Op() == ir.OCONVNOP) {
+				var par3 = cstb.nstack[len(cstb.nstack)-3]
+				if (par3.Op() == ir.OAS2) {
 					return par3
 				}
 			}
 		}
 	}
-
-	return nil
+	return null
 }
 
 // UpdateCallsiteTable handles updating of callerfn's call site table
@@ -350,55 +383,54 @@ func (cstb *callSiteTableBuilder) containingAssignment(n ir.Node) ir.Node {
 // callerfn. The chief thing of interest here is to make sure that any
 // call nodes within 'ic' are added to the call site table for
 // 'callerfn' and scored appropriately.
-func UpdateCallsiteTable(callerfn *ir.Func, n *ir.CallExpr, ic *ir.InlinedCallExpr) {
+export UpdateCallsiteTable
+
+func UpdateCallsiteTable(callerfn: *ir.Func, n: *ir.CallExpr, ic: *ir.InlinedCallExpr) {
 	enableDebugTraceIfEnv()
 	defer disableDebugTrace()
-
-	funcInlHeur, ok := fpmap[callerfn]
-	if !ok {
+	var funcInlHeur, ok = fpmap[callerfn]
+	if (!ok) {
 		// This can happen for compiler-generated wrappers.
-		if debugTrace&debugTraceCalls != 0 {
+		if (debugTrace&debugTraceCalls != 0) {
 			fmt.Fprintf(os.Stderr, "=-= early exit, no entry for caller fn %v\n", callerfn)
 		}
 		return
 	}
-
-	if debugTrace&debugTraceCalls != 0 {
+	if (debugTrace&debugTraceCalls != 0) {
 		fmt.Fprintf(os.Stderr, "=-= UpdateCallsiteTable(caller=%v, cs=%s)\n",
 			callerfn, fmtFullPos(n.Pos()))
 	}
-
 	// Mark the call in question as inlined.
-	oldcs, ok := funcInlHeur.cstab[n]
-	if !ok {
+	var oldcs, ok1 = funcInlHeur.cstab[n]
+	ok = ok1
+	if (!ok) {
 		// This can happen for compiler-generated wrappers.
 		return
 	}
 	oldcs.aux |= csAuxInlined
-
-	if debugTrace&debugTraceCalls != 0 {
+	if (debugTrace&debugTraceCalls != 0) {
 		fmt.Fprintf(os.Stderr, "=-= marked as inlined: callee=%v %s\n",
 			oldcs.Callee, EncodeCallSiteKey(oldcs))
 	}
-
 	// Walk the inlined call region to collect new callsites.
-	var icp pstate
-	if oldcs.Flags&CallSiteOnPanicPath != 0 {
+	var icp: pstate
+	if (oldcs.Flags&CallSiteOnPanicPath != 0) {
 		icp = psCallsPanic
 	}
-	var loopNestLevel int
-	if oldcs.Flags&CallSiteInLoop != 0 {
+	var loopNestLevel: int
+	if (oldcs.Flags&CallSiteInLoop != 0) {
 		loopNestLevel = 1
 	}
-	ptab := map[ir.Node]pstate{ic: icp}
-	nf := newNameFinder(nil)
-	icstab := computeCallSiteTable(callerfn, ic.Body, nil, ptab, loopNestLevel, nf)
-
+	var ptab = map[ir.Node]pstate{ic: icp}
+	var nf = newNameFinder(null)
+	var icstab = computeCallSiteTable(callerfn, ic.Body, null, ptab, loopNestLevel, nf)
 	// Record parent callsite. This is primarily for debug output.
-	for _, cs := range icstab {
-		cs.parent = oldcs
+	{
+		var cs: *CallSite
+		for (_, cs = range icstab) {
+			cs.parent = oldcs
+		}
 	}
-
 	// Score the calls in the inlined body. Note the setting of
 	// "doCallResults" to false here: at the moment there isn't any
 	// easy way to localize or region-ize the work done by
@@ -407,7 +439,91 @@ func UpdateCallsiteTable(callerfn *ir.Func, n *ir.CallExpr, ic *ir.InlinedCallEx
 	// results. Similarly we're passing nil to makeCallSiteAnalyzer,
 	// so as to run name finding without the use of static value &
 	// friends.
-	csa := makeCallSiteAnalyzer(nil)
+	var csa = makeCallSiteAnalyzer(null)
 	const doCallResults = false
 	csa.scoreCallsRegion(callerfn, ic.Body, icstab, doCallResults, ic)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteAnalyzer) constValue(n: ir.Node): constant.Value {
+	return x.nameFinder.constValue(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteAnalyzer) funcName(n: ir.Node): *ir.Name {
+	return x.nameFinder.funcName(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteAnalyzer) isAllocatedMem(n: ir.Node): boolean {
+	return x.nameFinder.isAllocatedMem(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteAnalyzer) isConcreteConvIface(n: ir.Node): boolean {
+	return x.nameFinder.isConcreteConvIface(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteAnalyzer) isNil(n: ir.Node): boolean {
+	return x.nameFinder.isNil(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteAnalyzer) reassigned(n: *ir.Name): boolean {
+	return x.nameFinder.reassigned(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteAnalyzer) staticValue(n: ir.Node): ir.Node {
+	return x.nameFinder.staticValue(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteTableBuilder) constValue(n: ir.Node): constant.Value {
+	return x.nameFinder.constValue(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteTableBuilder) funcName(n: ir.Node): *ir.Name {
+	return x.nameFinder.funcName(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteTableBuilder) isAllocatedMem(n: ir.Node): boolean {
+	return x.nameFinder.isAllocatedMem(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteTableBuilder) isConcreteConvIface(n: ir.Node): boolean {
+	return x.nameFinder.isConcreteConvIface(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteTableBuilder) isNil(n: ir.Node): boolean {
+	return x.nameFinder.isNil(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteTableBuilder) reassigned(n: *ir.Name): boolean {
+	return x.nameFinder.reassigned(n)
+}
+
+// Migration note: forwarding for the embedded nameFinder field;
+// embedding promotion has no native Gecko spelling.
+func (x: *CallSiteTableBuilder) staticValue(n: ir.Node): ir.Node {
+	return x.nameFinder.staticValue(n)
 }

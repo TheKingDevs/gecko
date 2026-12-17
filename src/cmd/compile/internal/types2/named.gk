@@ -1,15 +1,12 @@
 // Copyright 2011 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package types2
 
-import (
-	"cmd/compile/internal/syntax"
-	"strings"
-	"sync"
-	"sync/atomic"
-)
+import syntax from "cmd/compile/internal/syntax"
+import strings from "strings"
+import sync from "sync"
+import atomic from "sync/atomic"
 
 // Type-checking Named types is subtle, because they may be recursively
 // defined, and because their full details may be spread across multiple
@@ -102,39 +99,48 @@ import (
 // Use [Named.Obj] to obtain the object S.
 //
 // Before type aliases (Gecko 1.9), the spec called defined types "named types".
-type Named struct {
-	check *Checker  // non-nil during type-checking; nil otherwise
-	obj   *TypeName // corresponding declared object for declared types; see above for instantiated types
+interface Named {
+	check: *Checker // non-nil during type-checking; nil otherwise
+	obj: *TypeName // corresponding declared object for declared types; see above for instantiated types
 
-	allowNilRHS bool // may be true from creation via [NewNamed] until [Named.SetUnderlying]
+	allowNilRHS: boolean // may be true from creation via [NewNamed] until [Named.SetUnderlying]
 
-	inst *instance // information for instantiated types; nil otherwise
+	inst: *InstanceImpl // information for instantiated types; nil otherwise
 
-	mu         sync.Mutex     // guards all fields below
-	state_     uint32         // the current state of this type; must only be accessed atomically or when mu is held
-	fromRHS    Type           // the declaration RHS this type is derived from
-	tparams    *TypeParamList // type parameters, or nil
-	underlying Type           // underlying type, or nil
-	varSize    bool           // whether the type has variable size
+	mu: sync.Mutex // guards all fields below
+	state_: uint32 // the current state of this type; must only be accessed atomically or when mu is held
+	fromRHS: Type // the declaration RHS this type is derived from
+	tparams: *TypeParamList // type parameters, or nil
+	underlying: Type // underlying type, or nil
+	varSize: boolean // whether the type has variable size
 
 	// methods declared for this type (not the method set of this type)
 	// Signatures are type-checked lazily.
 	// For non-instantiated types, this is a fully populated list of methods. For
 	// instantiated types, methods are individually expanded when they are first
 	// accessed.
-	methods []*Func
+	methods: []*Func
 
 	// loader may be provided to lazily load type parameters, underlying type, methods, and delayed functions
-	loader func(*Named) ([]*TypeParam, Type, []*Func, []func())
+	loader: func(named: *Named): (list: []*TypeParam, typ: Type, list2: []*Func, list3: []func())
 }
+
+export Named
 
 // instance holds information that is only necessary for instantiated named
 // types.
-type instance struct {
-	orig            *Named    // original, uninstantiated type
-	targs           *TypeList // type arguments
-	expandedMethods int       // number of expanded methods; expandedMethods <= len(orig.methods)
-	ctxt            *Context  // local Context; set to nil after full expansion
+// Migration note: shape name is PascalCase; it lowers to the
+// shape is named InstanceImpl, because a Gecko shape name is
+// PascalCase and Instance is the exported type in api.gk; it
+// lowers to the unexported instanceImpl type.
+interface InstanceImpl {
+	orig: *Named // original, uninstantiated type
+	targs: *TypeList // type arguments
+
+	// Named.mu guards fields below.
+	ctxt: *Context // local Context; set to nil after full expansion
+	expandedMethods: int32 // number of expanded methods; expandedMethods <= len(orig.methods)
+	expanding: int32 // number of in-flight expandMethod calls (int32 keeps instance at 32 bytes on 64-bit)
 }
 
 // stateMask represents each state in the lifecycle of a named type.
@@ -169,33 +175,35 @@ type instance struct {
 //	...   | (other combinations of leaf states)
 //
 // To read the state of a named type, use [Named.stateHas]; to write, use [Named.setState].
-type stateMask uint32
+type stateMask (uint32)
 
 const (
+
 	// initially, type parameters, RHS, underlying, and methods might be unavailable
-	lazyLoaded stateMask = 1 << iota // methods are available, but constraints might be unexpanded (for generic types)
-	unpacked                         // methods might be unexpanded (for instances)
-	hasMethods                       // methods are all expanded (for instances)
-	hasUnder                         // underlying type is available
-	hasVarSize                       // varSize is available
+	lazyLoaded: stateMask = 1 << iota // methods are available, but constraints might be unexpanded (for generic types)
+	unpacked // methods might be unexpanded (for instances)
+	hasMethods // methods are all expanded (for instances)
+	hasUnder // underlying type is available
+	hasVarSize // varSize is available
 )
 
 // NewNamed returns a new named type for the given type name, underlying type, and associated methods.
 // If the given type name obj doesn't have a type yet, its type is set to the returned named type.
 // The underlying type must not be a *Named.
-func NewNamed(obj *TypeName, underlying Type, methods []*Func) *Named {
-	if asNamed(underlying) != nil {
+func NewNamed(obj: *TypeName, underlying: Type, methods: []*Func): *Named {
+	if (asNamed(underlying) != null) {
 		panic("underlying type must not be *Named")
 	}
-	n := (*Checker)(nil).newNamed(obj, underlying, methods)
-	if underlying == nil {
+	var n = (*Checker)(null).newNamed(obj, underlying, methods)
+	if (underlying == null) {
 		n.allowNilRHS = true
 	} else {
 		n.SetUnderlying(underlying)
 	}
 	return n
-
 }
+
+export NewNamed
 
 // unpack populates the type parameters, methods, and RHS of n.
 //
@@ -216,34 +224,29 @@ func NewNamed(obj *TypeName, underlying Type, methods []*Func) *Named {
 //
 // All others:
 // Effectively, nothing happens.
-func (n *Named) unpack() *Named {
-	if n.stateHas(lazyLoaded | unpacked) { // avoid locking below
+func (n: *Named) unpack(): *Named {
+	if (n.stateHas(lazyLoaded | unpacked)) {
+		// avoid locking below
 		return n
 	}
-
 	// TODO(rfindley): if n.check is non-nil we can avoid locking here, since
 	// type-checking is not concurrent. Evaluate if this is worth doing.
 	n.mu.Lock()
 	defer n.mu.Unlock()
-
 	// only atomic for consistency; we are holding the mutex
-	if n.stateHas(lazyLoaded | unpacked) {
+	if (n.stateHas(lazyLoaded | unpacked)) {
 		return n
 	}
-
-	if n.inst != nil {
-		assert(n.fromRHS == nil) // instantiated types are not declared types
-		assert(n.loader == nil)  // cannot import an instantiation
-
-		orig := n.inst.orig
+	if (n.inst != null) {
+		assert(n.fromRHS == null) // instantiated types are not declared types
+		assert(n.loader == null) // cannot import an instantiation
+		var orig = n.inst.orig
 		orig.unpack()
-
 		n.fromRHS = n.expandRHS()
 		n.tparams = orig.tparams
-
-		if len(orig.methods) == 0 {
+		if (len(orig.methods) == 0) {
 			n.setState(lazyLoaded | unpacked | hasMethods) // nothing further to do
-			n.inst.ctxt = nil
+			n.inst.ctxt = null
 		} else {
 			n.setState(lazyLoaded | unpacked)
 		}
@@ -251,7 +254,6 @@ func (n *Named) unpack() *Named {
 		assert(!n.stateHas(hasUnder))
 		return n
 	}
-
 	// TODO(mdempsky): Since we're passing n to the loader anyway
 	// (necessary because types2 expects the receiver type for methods
 	// on defined interface types to be the Named rather than the
@@ -259,28 +261,25 @@ func (n *Named) unpack() *Named {
 	// SetTypeParams, SetUnderlying, and AddMethod instead?  Those
 	// methods would need to support reentrant calls though. It would
 	// also make the API more future-proof towards further extensions.
-	if n.loader != nil {
-		assert(n.fromRHS == nil) // not loaded yet
-		assert(n.inst == nil)    // cannot import an instantiation
-
-		tparams, underlying, methods, delayed := n.loader(n)
-		n.loader = nil
-
+	if (n.loader != null) {
+		assert(n.fromRHS == null) // not loaded yet
+		assert(n.inst == null) // cannot import an instantiation
+		var tparams, underlying, methods, delayed = n.loader(n)
+		n.loader = null
 		n.tparams = bindTParams(tparams)
 		n.underlying = underlying
 		n.fromRHS = underlying // for cycle detection
 		n.methods = methods
-
 		// Careful: A delayed function could need the underlying type of
 		// the type we are loading, so we must advance to hasUnder to
 		// avoid a deadlock (see github.com/TheKingDevs/gecko/issue/80258).
 		n.setState(lazyLoaded | unpacked | hasMethods | hasUnder)
-		for _, f := range delayed {
+		var f: func()
+		for (_, f = range delayed) {
 			f()
 		}
 		return n
 	}
-
 	// underlying comes after unpacking, do not set it
 	n.setState(lazyLoaded | unpacked | hasMethods)
 	assert(!n.stateHas(hasUnder))
@@ -288,45 +287,45 @@ func (n *Named) unpack() *Named {
 }
 
 // stateHas atomically determines whether the current state includes any active bit in sm.
-func (n *Named) stateHas(m stateMask) bool {
-	return stateMask(atomic.LoadUint32(&n.state_))&m != 0
+func (n: *Named) stateHas(m: stateMask): boolean {
+	return stateMask(atomic.LoadUint32(&n.state_)) & m != 0
 }
 
 // setState atomically sets the current state to include each active bit in sm.
 // Must only be called while holding n.mu.
-func (n *Named) setState(m stateMask) {
+func (n: *Named) setState(m: stateMask) {
 	atomic.OrUint32(&n.state_, uint32(m))
 	// verify state transitions
-	if debug {
-		m := stateMask(atomic.LoadUint32(&n.state_))
-		u := m&unpacked != 0
+	if (debug) {
+		var m = stateMask(atomic.LoadUint32(&n.state_))
+		var u = m & unpacked != 0
 		// unpacked => lazyLoaded
-		if u {
-			assert(m&lazyLoaded != 0)
+		if (u) {
+			assert(m & lazyLoaded != 0)
 		}
 		// hasMethods => unpacked
-		if m&hasMethods != 0 {
+		if (m & hasMethods != 0) {
 			assert(u)
 		}
 		// hasUnder => unpacked
-		if m&hasUnder != 0 {
+		if (m & hasUnder != 0) {
 			assert(u)
 		}
 		// hasVarSize => unpacked
-		if m&hasVarSize != 0 {
+		if (m & hasVarSize != 0) {
 			assert(u)
 		}
 	}
 }
 
 // newNamed is like NewNamed but with a *Checker receiver.
-func (check *Checker) newNamed(obj *TypeName, fromRHS Type, methods []*Func) *Named {
-	typ := &Named{check: check, obj: obj, fromRHS: fromRHS, methods: methods}
-	if obj.typ == nil {
-		obj.typ = typ
+func (check: *Checker) newNamed(obj: *TypeName, fromRHS: Type, methods: []*Func): *Named {
+	var typ = &Named{check: check, obj: obj, fromRHS: fromRHS, methods: methods}
+	if (obj.object.typ == null) {
+		obj.object.typ = typ
 	}
 	// Ensure that typ is always sanity-checked.
-	if check != nil {
+	if (check != null) {
 		check.needsCleanup(typ)
 	}
 	return typ
@@ -338,91 +337,103 @@ func (check *Checker) newNamed(obj *TypeName, fromRHS Type, methods []*Func) *Na
 //
 // If set, expanding is the named type instance currently being expanded, that
 // led to the creation of this instance.
-func (check *Checker) newNamedInstance(pos syntax.Pos, orig *Named, targs []Type, expanding *Named) *Named {
+func (check: *Checker) newNamedInstance(pos: syntax.Pos, orig: *Named, targs: []Type, expanding: *Named): *Named {
 	assert(len(targs) > 0)
-
-	obj := NewTypeName(pos, orig.obj.pkg, orig.obj.name, nil)
-	inst := &instance{orig: orig, targs: NewTypeList(targs)}
-
+	var obj = NewTypeName(pos, orig.obj.object.pkg, orig.obj.object.name, null)
+	var inst = &InstanceImpl{orig: orig, targs: NewTypeList(targs)}
 	// Only pass the expanding context to the new instance if their packages
 	// match. Since type reference cycles are only possible within a single
 	// package, this is sufficient for the purposes of short-circuiting cycles.
 	// Avoiding passing the context in other cases prevents unnecessary coupling
 	// of types across packages.
-	if expanding != nil && expanding.Obj().pkg == obj.pkg {
+	if (expanding != null && expanding.Obj().object.pkg == obj.object.pkg) {
 		inst.ctxt = expanding.inst.ctxt
 	}
-	typ := &Named{check: check, obj: obj, inst: inst}
-	obj.typ = typ
+	var typ = &Named{check: check, obj: obj, inst: inst}
+	obj.object.typ = typ
 	// Ensure that typ is always sanity-checked.
-	if check != nil {
+	if (check != null) {
 		check.needsCleanup(typ)
 	}
 	return typ
 }
 
-func (n *Named) cleanup() {
+func (n: *Named) cleanup() {
 	// Before CL 825744, incomplete or cyclic named type declarations could leave
 	// n.fromRHS as nil. Typ[Invalid] is better.
 	//
 	// Invariant: avoid returning Typ[Invalid] unless an error was
 	// reported. If n.fromRHS is nil without any recorded error during package
 	// checking, this is an internal compiler bug, so report an error.
-	if n.fromRHS == nil && n.inst == nil {
-		if n.check != nil && n.check.firstErr == nil {
+	if (n.fromRHS == null && n.inst == null) {
+		if (n.check != null && n.check.firstErr == null) {
 			n.check.internalErrorf(n.obj, "%v has nil fromRHS", n)
 		}
 		n.fromRHS = Typ[Invalid]
 	}
 	// Instances can have a nil underlying at the end of type checking — they
 	// will lazily expand it as needed. All other types must have one.
-	if n.inst == nil {
+	if (n.inst == null) {
 		n.Underlying()
 	}
-	n.check = nil
+	n.check = null
 }
 
 // Obj returns the type name for the declaration defining the named type t. For
 // instantiated types, this is same as the type name of the origin type.
-func (t *Named) Obj() *TypeName {
-	if t.inst == nil {
+func (t: *Named) Obj(): *TypeName {
+	if (t.inst == null) {
 		return t.obj
 	}
 	return t.inst.orig.obj
 }
 
+export Obj
+
 // Origin returns the generic type from which the named type t is
 // instantiated. If t is not an instantiated type, the result is t.
-func (t *Named) Origin() *Named {
-	if t.inst == nil {
+func (t: *Named) Origin(): *Named {
+	if (t.inst == null) {
 		return t
 	}
 	return t.inst.orig
 }
 
+export Origin
+
 // TypeParams returns the type parameters of the named type t, or nil.
 // The result is non-nil for an (originally) generic type even if it is instantiated.
-func (t *Named) TypeParams() *TypeParamList { return t.Origin().unpack().tparams }
+func (t: *Named) TypeParams(): *TypeParamList {
+	return t.Origin().unpack().tparams
+}
+
+export TypeParams
 
 // SetTypeParams sets the type parameters of the named type t.
 // t must not have type arguments.
-func (t *Named) SetTypeParams(tparams []*TypeParam) {
-	assert(t.inst == nil)
+func (t: *Named) SetTypeParams(tparams: []*TypeParam) {
+	assert(t.inst == null)
 	t.unpack().tparams = bindTParams(tparams)
 }
 
+export SetTypeParams
+
 // TypeArgs returns the type arguments used to instantiate the named type t.
-func (t *Named) TypeArgs() *TypeList {
-	if t.inst == nil {
-		return nil
+func (t: *Named) TypeArgs(): *TypeList {
+	if (t.inst == null) {
+		return null
 	}
 	return t.inst.targs
 }
 
+export TypeArgs
+
 // NumMethods returns the number of explicit methods defined for t.
-func (t *Named) NumMethods() int {
+func (t: *Named) NumMethods(): int {
 	return len(t.Origin().unpack().methods)
 }
+
+export NumMethods
 
 // Method returns the i'th method of named type t for 0 <= i < t.NumMethods().
 //
@@ -439,59 +450,73 @@ func (t *Named) NumMethods() int {
 // calls, the mapping from method index to corresponding method remains the same.
 // But the specific ordering is not specified and must not be relied on as it may
 // change in the future.
-func (t *Named) Method(i int) *Func {
+func (t: *Named) Method(i: int): *Func {
 	t.unpack()
-
-	if t.stateHas(hasMethods) {
+	if (t.stateHas(hasMethods)) {
 		return t.methods[i]
 	}
+	assert(t.inst != null) // only instances should have unexpanded methods
+	var orig = t.inst.orig
+	var m = func(): *Func {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if (t.methods == null) {
+			t.methods = make([]*Func, len(orig.methods))
+		}
+		var m = t.methods[i]
+		if (m != null) {
+			return m
+		}
 
-	assert(t.inst != nil) // only instances should have unexpanded methods
-	orig := t.inst.orig
-
+		// We still have methods to expand, so should still have a context.
+		assert(t.inst.ctxt != null)
+		t.inst.expanding++
+		return null
+	}()
+	if (m != null) {
+		return m
+	}
+	// Expand without holding t.mu; expandMethod might call methods which acquire t.mu.
+	// Avoid deadlocking in that case.
+	var expanded = t.expandMethod(i)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
-	if len(t.methods) != len(orig.methods) {
-		assert(len(t.methods) == 0)
-		t.methods = make([]*Func, len(orig.methods))
-	}
-
-	if t.methods[i] == nil {
-		assert(t.inst.ctxt != nil) // we should still have a context remaining from the resolution phase
-		t.methods[i] = t.expandMethod(i)
+	// We might have raced; only the winner writes so we preserve canonical *Func
+	// identity, don't double-count expandedMethods, and don't race with lock-free
+	// reads once hasMethods is set.
+	if (t.methods[i] == null) {
+		t.methods[i] = expanded
 		t.inst.expandedMethods++
-
-		// Check if we've created all methods at this point. If we have, mark the
-		// type as having all of its methods.
-		if t.inst.expandedMethods == len(orig.methods) {
+		if (int(t.inst.expandedMethods) == len(orig.methods)) {
 			t.setState(hasMethods)
-			t.inst.ctxt = nil // no need for a context anymore
 		}
 	}
-
+	t.inst.expanding--
+	// Let the last one out nil t.inst.ctxt (since it won't be needed anymore).
+	if (t.inst.expanding == 0 && t.stateHas(hasMethods)) {
+		t.inst.ctxt = null
+	}
 	return t.methods[i]
 }
+
+export Method
 
 // expandMethod substitutes type arguments in the i'th method for an
 // instantiated receiver. A returned Func's Signature never has
 // receiver type parameters.
-func (t *Named) expandMethod(i int) *Func {
+func (t: *Named) expandMethod(i: int): *Func {
 	// t.orig.methods is not lazy. orig is the declared function on t, which
 	// must have receiver type parameters (since t is generic).
-	orig := t.inst.orig.Method(i)
-	assert(orig != nil)
-
-	check := t.check
+	var orig = t.inst.orig.Method(i)
+	assert(orig != null)
+	var check = t.check
 	// Ensure that the original method is type-checked.
-	if check != nil {
+	if (check != null) {
 		check.objDecl(orig)
 	}
-
-	oldSig := orig.typ.(*Signature)
-	rtpars := oldSig.rparams.list()
-	rtargs := t.inst.targs.list()
-
+	var oldSig = orig.object.typ.(*Signature)
+	var rtpars = oldSig.rparams.list()
+	var rtargs = t.inst.targs.list()
 	// Consider:
 	//
 	// 	type T[P any] struct{}
@@ -501,90 +526,91 @@ func (t *Named) expandMethod(i int) *Func {
 	// the declared Func for the origin method T.m; notably, the Func for t.m lacks
 	// receiver type parameters, since it is instantiated (as opposed to declared)
 	// and thus no longer generic. One must not return the origin method here.
-
 	// We can only substitute if we have a correspondence between type arguments
 	// and type parameters. This check is necessary in the presence of invalid
 	// code.
-	newSig := oldSig
-	if len(rtpars) == len(rtargs) {
-		smap := makeSubstMap(rtpars, rtargs)
-		var ctxt *Context
-		if check != nil {
+	var newSig = oldSig
+	if (len(rtpars) == len(rtargs)) {
+		var smap = makeSubstMap(rtpars, rtargs)
+		var ctxt: *Context
+		if (check != null) {
 			ctxt = check.context()
 		}
-		newSig = check.subst(orig.pos, oldSig, smap, t, ctxt).(*Signature)
+		newSig = check.subst(orig.object.pos, oldSig, smap, t, ctxt).(*Signature)
 	}
-
-	if newSig == oldSig {
+	if (newSig == oldSig) {
 		// No substitution occurred, but we still need to create a new signature to
 		// hold the instantiated receiver.
-		copy := *oldSig
+		var copy = *oldSig
 		newSig = &copy
 	}
-
-	var rtyp Type
-	if orig.hasPtrRecv() {
+	var rtyp: Type
+	if (orig.hasPtrRecv()) {
 		rtyp = NewPointer(t)
 	} else {
 		rtyp = t
 	}
-
 	newSig.recv = cloneVar(oldSig.recv, rtyp)
-	newSig.rparams = nil
-
+	newSig.rparams = null
 	return cloneFunc(orig, newSig)
 }
 
 // SetUnderlying sets the underlying type and marks t as complete.
 // t must not have type arguments.
-func (t *Named) SetUnderlying(u Type) {
-	assert(t.inst == nil)
-	if u == nil {
+func (t: *Named) SetUnderlying(u: Type) {
+	assert(t.inst == null)
+	if (u == null) {
 		panic("underlying type must not be nil")
 	}
-	if asNamed(u) != nil {
+	if (asNamed(u) != null) {
 		panic("underlying type must not be *Named")
 	}
 	// be careful to uphold the state invariants
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
 	t.fromRHS = u
 	t.allowNilRHS = false
 	t.setState(lazyLoaded | unpacked | hasMethods) // TODO(markfreeman): Why hasMethods?
-
 	t.underlying = u
 	t.setState(hasUnder)
 }
 
+export SetUnderlying
+
 // AddMethod adds method m unless it is already in the method list.
 // The method must be in the same package as t, and t must not have
 // type arguments.
-func (t *Named) AddMethod(m *Func) {
-	assert(samePkg(t.obj.pkg, m.pkg))
-	assert(t.inst == nil)
+func (t: *Named) AddMethod(m: *Func) {
+	assert(samePkg(t.obj.object.pkg, m.object.pkg))
+	assert(t.inst == null)
 	t.unpack()
-	if t.methodIndex(m.name, false) < 0 {
+	if (t.methodIndex(m.object.name, false) < 0) {
 		t.methods = append(t.methods, m)
 	}
 }
 
+export AddMethod
+
 // methodIndex returns the index of the method with the given name.
 // If foldCase is set, capitalization in the name is ignored.
 // The result is negative if no such method exists.
-func (t *Named) methodIndex(name string, foldCase bool) int {
-	if name == "_" {
+func (t: *Named) methodIndex(name: string, foldCase: boolean): int {
+	if (name == "_") {
 		return -1
 	}
-	if foldCase {
-		for i, m := range t.methods {
-			if strings.EqualFold(m.name, name) {
+	if (foldCase) {
+		var i: int
+		var m: *Func
+		for (i, m = range t.methods) {
+			if (strings.EqualFold(m.object.name, name)) {
 				return i
 			}
 		}
 	} else {
-		for i, m := range t.methods {
-			if m.name == name {
+		var i: int
+		var m: *Func
+		for (i, m = range t.methods) {
+			if (m.object.name == name) {
 				return i
 			}
 		}
@@ -595,8 +621,8 @@ func (t *Named) methodIndex(name string, foldCase bool) int {
 // rhs returns [Named.fromRHS].
 //
 // In debug mode, it also asserts that n is in an appropriate state.
-func (n *Named) rhs() Type {
-	if debug {
+func (n: *Named) rhs(): Type {
+	if (debug) {
 		assert(n.stateHas(lazyLoaded | unpacked))
 	}
 	return n.fromRHS
@@ -607,25 +633,29 @@ func (n *Named) rhs() Type {
 // Alias types.
 //
 // [underlying type]: https://github.com/TheKingDevs/gecko/ref/spec#Underlying_types.
-func (n *Named) Underlying() Type {
+func (n: *Named) Underlying(): Type {
 	n.unpack()
-
 	// The gccimporter depends on writing a nil underlying via NewNamed and
 	// immediately reading it back. Rather than putting that in Named.under
 	// and complicating things there, we just check for that special case here.
-	if n.rhs() == nil {
+	if (n.rhs() == null) {
 		assert(n.allowNilRHS)
-		return nil
+		return null
 	}
-
-	if !n.stateHas(hasUnder) { // minor performance optimization
+	if (!n.stateHas(hasUnder)) {
+		// minor performance optimization
 		n.resolveUnderlying()
 	}
-
 	return n.underlying
 }
 
-func (t *Named) String() string { return TypeString(t, nil) }
+export Underlying
+
+func (t: *Named) String(): string {
+	return TypeString(t, null)
+}
+
+export String
 
 // ----------------------------------------------------------------------------
 // Implementation
@@ -644,21 +674,25 @@ func (t *Named) String() string { return TypeString(t, nil) }
 // resolveUnderlying assumes that there are no direct cycles; if there were
 // any, they were broken (by setting the respective types to invalid) during
 // the directCycles check phase.
-func (n *Named) resolveUnderlying() {
+func (n: *Named) resolveUnderlying() {
 	assert(n.stateHas(lazyLoaded | unpacked))
-
-	var seen map[*Named]bool // for debugging only
-	if debug {
-		seen = make(map[*Named]bool)
+	var seen: map[*Named]boolean // for debugging only
+	if (debug) {
+		seen = make(map[*Named]boolean)
 	}
-
-	var path []*Named
-	var u Type
-	for rhs := Type(n); u == nil; {
-		switch t := rhs.(type) {
-		case *Alias:
+	var path: []*Named
+	var u: Type
+	var rhs: Type
+	for (rhs = Type(n); u == null;) {
+		// Migration note: the original type switch is spelled out
+		// as type assertions in the same order.
+		var aliasT, isAlias = rhs.(*Alias)
+		var namedT, isNamed = rhs.(*Named)
+		var tsDone = false
+		if (isAlias) {
+			var t = aliasT
 			rhs = unalias(t)
-			if rhs == nil {
+			if (rhs == null) {
 				// Before CL 825744, unalias(t) returning nil for an incomplete alias
 				// caused an infinite loop here because u was left as nil.
 				//
@@ -667,41 +701,40 @@ func (n *Named) resolveUnderlying() {
 				// type of a Named type whose RHS is an incomplete alias must panic.
 				panic("Underlying() called on Named type with incomplete Alias")
 			}
-
-		case *Named:
-			if debug {
+		} else if (isNamed) {
+			var t = namedT
+			if (debug) {
 				assert(!seen[t])
 				seen[t] = true
 			}
-
 			// don't recalculate the underlying
-			if t.stateHas(hasUnder) {
+			if (t.stateHas(hasUnder)) {
 				u = t.underlying
-				break
+				tsDone = true
 			}
-
-			if debug {
-				seen[t] = true
+			if (!tsDone) {
+				if (debug) {
+					seen[t] = true
+				}
+				path = append(path, t)
+				t.unpack()
+				rhs = t.rhs()
+				assert(rhs != null)
 			}
-			path = append(path, t)
-
-			t.unpack()
-			rhs = t.rhs()
-			assert(rhs != nil)
-
-		default:
+		} else {
 			u = rhs // any type literal or predeclared type works
 		}
 	}
-
-	for _, t := range path {
+	var t: *Named
+	for (_, t = range path) {
 		func() {
 			t.mu.Lock()
 			defer t.mu.Unlock()
+
 			// Careful, t.underlying has lock-free readers. Since we might be racing
 			// another call to resolveUnderlying, we have to avoid overwriting
 			// t.underlying. Otherwise, the race detector will be tripped.
-			if !t.stateHas(hasUnder) {
+			if (!t.stateHas(hasUnder)) {
 				t.underlying = u
 				t.setState(hasUnder)
 			}
@@ -709,23 +742,24 @@ func (n *Named) resolveUnderlying() {
 	}
 }
 
-func (n *Named) lookupMethod(pkg *Package, name string, foldCase bool) (int, *Func) {
+func (n: *Named) lookupMethod(pkg: *Package, name: string, foldCase: boolean): (n2: int, f: *Func) {
 	n.unpack()
-	if samePkg(n.obj.pkg, pkg) || isExported(name) || foldCase {
+	if (samePkg(n.obj.object.pkg, pkg) || isExported(name) || foldCase) {
 		// If n is an instance, we may not have yet instantiated all of its methods.
 		// Look up the method index in orig, and only instantiate method at the
 		// matching index (if any).
-		if i := n.Origin().methodIndex(name, foldCase); i >= 0 {
+		var i = n.Origin().methodIndex(name, foldCase)
+		if (i >= 0) {
 			// For instances, m.Method(i) will be different from the orig method.
 			return i, n.Method(i)
 		}
 	}
-	return -1, nil
+	return -1, null
 }
 
 // context returns the type-checker context.
-func (check *Checker) context() *Context {
-	if check.ctxt == nil {
+func (check: *Checker) context(): *Context {
+	if (check.ctxt == null) {
 		check.ctxt = NewContext()
 	}
 	return check.ctxt
@@ -762,74 +796,62 @@ func (check *Checker) context() *Context {
 //	type T[U] U
 //
 // Whereas the underlying of V is int, not U.
-func (n *Named) expandRHS() (rhs Type) {
-	check := n.check
-	if check != nil && check.conf.Trace {
-		check.trace(n.obj.pos, "-- Named.expandRHS %s", n)
+func (n: *Named) expandRHS(): (rhs: Type) {
+	var check = n.check
+	if (check != null && check.conf.Trace) {
+		check.trace(n.obj.object.pos, "-- Named.expandRHS %s", n)
 		check.indent++
 		defer func() {
 			check.indent--
-			check.trace(n.obj.pos, "=> %s (rhs = %s)", n, rhs)
+			check.trace(n.obj.object.pos, "=> %s (rhs = %s)", n, rhs)
 		}()
 	}
-
 	assert(!n.stateHas(unpacked))
 	assert(n.inst.orig.stateHas(lazyLoaded | unpacked))
-
-	if n.inst.ctxt == nil {
+	if (n.inst.ctxt == null) {
 		n.inst.ctxt = NewContext()
 	}
-
-	ctxt := n.inst.ctxt
-	orig := n.inst.orig
-
-	targs := n.inst.targs
-	tpars := orig.tparams
-
-	if targs.Len() != tpars.Len() {
+	var ctxt = n.inst.ctxt
+	var orig = n.inst.orig
+	var targs = n.inst.targs
+	var tpars = orig.tparams
+	if (targs.Len() != tpars.Len()) {
 		return Typ[Invalid]
 	}
-
-	h := ctxt.instanceHash(orig, targs.list())
-	u := ctxt.update(h, orig, targs.list(), n) // block fixed point infinite instantiation
+	var h = ctxt.instanceHash(orig, targs.list())
+	var u = ctxt.update(h, orig, targs.list(), n) // block fixed point infinite instantiation
 	assert(n == u)
-
-	m := makeSubstMap(tpars.list(), targs.list())
-	if check != nil {
+	var m = makeSubstMap(tpars.list(), targs.list())
+	if (check != null) {
 		ctxt = check.context()
 	}
-
-	rhs = check.subst(n.obj.pos, orig.rhs(), m, n, ctxt)
-
+	rhs = check.subst(n.obj.object.pos, orig.rhs(), m, n, ctxt)
 	// TODO(markfreeman): Can we handle this in substitution?
 	// If the RHS is an interface, we must set the receiver of interface methods
 	// to the named type.
-	if iface, _ := rhs.(*Interface); iface != nil {
-		if methods, copied := replaceRecvType(iface.methods, orig, n); copied {
+	var iface, _ = rhs.(*Interface)
+	if (iface != null) {
+		var methods, copied = replaceRecvType(iface.methods, orig, n)
+		if (copied) {
 			// If the RHS doesn't use type parameters, it may not have been
 			// substituted; we need to craft a new interface first.
-			if iface == orig.rhs() {
+			if (iface == orig.rhs()) {
 				assert(iface.complete) // otherwise we are copying incomplete data
-
-				crafted := check.newInterface()
+				var crafted = check.newInterface()
 				crafted.complete = true
 				crafted.implicit = false
 				crafted.embeddeds = iface.embeddeds
-
 				iface = crafted
 			}
 			iface.methods = methods
-			iface.tset = nil // recompute type set with new methods
-
+			iface.tset = null // recompute type set with new methods
 			// github.com/TheKingDevs/gecko/issue/61561: We have to complete the interface even without a checker.
-			if check == nil {
+			if (check == null) {
 				iface.typeSet()
 			}
-
 			return iface
 		}
 	}
-
 	return rhs
 }
 
@@ -837,8 +859,9 @@ func (n *Named) expandRHS() (rhs Type) {
 // instances, to avoid infinite recursion.
 //
 // TODO(rfindley): eliminate this function or give it a better name.
-func safeUnderlying(typ Type) Type {
-	if t := asNamed(typ); t != nil {
+func safeUnderlying(typ: Type): Type {
+	var t = asNamed(typ)
+	if (t != null) {
 		return t.underlying
 	}
 	return typ.Underlying()

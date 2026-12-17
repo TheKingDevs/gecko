@@ -1,4 +1,4 @@
-// Copyright 2016 The Gecko Authors. All rights reserved.
+// Copyright 2016 The Go Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -62,22 +62,22 @@
 
 // TODO: optimize this for ARMv5 and ARMv6
 (Ctz32NonZero ...) => (Ctz32 ...)
-(Ctz16NonZero ...) => (Ctz32 ...)
-(Ctz8NonZero ...) => (Ctz32 ...)
+// Extend argument to ensure subsequent calculations have 32 correct bits.
+(Ctz(16|8)NonZero x) => (Ctz32 (ZeroExt(16|8)to32 x))
 
 // count trailing zero for ARMv5 and ARMv6
 // 32 - CLZ(x&-x - 1)
-(Ctz32 <t> x) && buildcfg.GKARM.Version<=6 =>
+(Ctz32 <t> x) && buildcfg.GOARM.Version<=6 =>
 	(RSBconst [32] (CLZ <t> (SUBconst <t> (AND <t> x (RSBconst <t> [0] x)) [1])))
-(Ctz16 <t> x) && buildcfg.GKARM.Version<=6 =>
-	(RSBconst [32] (CLZ <t> (SUBconst <typ.UInt32> (AND <typ.UInt32> (ORconst <typ.UInt32> [0x10000] x) (RSBconst <typ.UInt32> [0] (ORconst <typ.UInt32> [0x10000] x))) [1])))
-(Ctz8 <t> x) && buildcfg.GKARM.Version<=6 =>
-	(RSBconst [32] (CLZ <t> (SUBconst <typ.UInt32> (AND <typ.UInt32> (ORconst <typ.UInt32> [0x100] x) (RSBconst <typ.UInt32> [0] (ORconst <typ.UInt32> [0x100] x))) [1])))
+(Ctz16 <t> x) && buildcfg.GOARM.Version<=6 =>
+	(RSBconst [32] (CLZ <t> (SUBconst <typ.UInt32> (AND <typ.UInt32> y:(ORconst <typ.UInt32> [0x10000] x) (RSBconst <typ.UInt32> [0] y)) [1])))
+(Ctz8 <t> x) && buildcfg.GOARM.Version<=6 =>
+	(RSBconst [32] (CLZ <t> (SUBconst <typ.UInt32> (AND <typ.UInt32> y:(ORconst <typ.UInt32> [0x100] x) (RSBconst <typ.UInt32> [0] y)) [1])))
 
 // count trailing zero for ARMv7
-(Ctz32 <t> x) && buildcfg.GKARM.Version==7 => (CLZ <t> (RBIT <t> x))
-(Ctz16 <t> x) && buildcfg.GKARM.Version==7 => (CLZ <t> (RBIT <typ.UInt32> (ORconst <typ.UInt32> [0x10000] x)))
-(Ctz8 <t> x) && buildcfg.GKARM.Version==7 => (CLZ <t> (RBIT <typ.UInt32> (ORconst <typ.UInt32> [0x100] x)))
+(Ctz32 <t> x) && buildcfg.GOARM.Version==7 => (CLZ <t> (RBIT <t> x))
+(Ctz16 <t> x) && buildcfg.GOARM.Version==7 => (CLZ <t> (RBIT <typ.UInt32> (ORconst <typ.UInt32> [0x10000] x)))
+(Ctz8 <t> x) && buildcfg.GOARM.Version==7 => (CLZ <t> (RBIT <typ.UInt32> (ORconst <typ.UInt32> [0x100] x)))
 
 // bit length
 (BitLen32 <t> x) => (RSBconst [32] (CLZ <t> x))
@@ -92,13 +92,13 @@
 // t5 = x right rotate 8 bits  -- (d,   a,   b,   c  )
 // result = t4 ^ t5            -- (d,   c,   b,   a  )
 // using shifted ops this can be done in 4 instructions.
-(Bswap32 <t> x) && buildcfg.GKARM.Version==5 =>
+(Bswap32 <t> x) && buildcfg.GOARM.Version==5 =>
 	(XOR <t>
 		(SRLconst <t> (BICconst <t> (XOR <t> x (SRRconst <t> [16] x)) [0xff0000]) [8])
 		(SRRconst <t> x [8]))
 
 // byte swap for ARMv6 and above
-(Bswap32 x) && buildcfg.GKARM.Version>=6 => (REV x)
+(Bswap32 x) && buildcfg.GOARM.Version>=6 => (REV x)
 
 // boolean ops -- booleans are represented with 0=false, 1=true
 (AndB ...) => (AND ...)
@@ -109,7 +109,7 @@
 
 // shifts
 // hardware instruction uses only the low byte of the shift
-// we compare to 256 to ensure Gecko semantics for large shifts
+// we compare to 256 to ensure Go semantics for large shifts
 (Lsh32x32 x y) => (CMOVWHSconst (SLL <x.Type> x y) (CMPconst [256] y) [0])
 (Lsh32x16 x y) => (CMOVWHSconst (SLL <x.Type> x (ZeroExt16to32 y)) (CMPconst [256] (ZeroExt16to32 y)) [0])
 (Lsh32x8  x y) => (SLL x (ZeroExt8to32 y))
@@ -473,15 +473,20 @@
 (MOVBUload [off] {sym} ptr (MOVBstore [off2] {sym2} ptr2 x _)) && sym == sym2 && off == off2 && ssa.IsSamePtr(ptr, ptr2) => (MOVBUreg x)
 (MOVHload [off] {sym} ptr (MOVHstore [off2] {sym2} ptr2 x _)) && sym == sym2 && off == off2 && ssa.IsSamePtr(ptr, ptr2) => (MOVHreg x)
 (MOVHUload [off] {sym} ptr (MOVHstore [off2] {sym2} ptr2 x _)) && sym == sym2 && off == off2 && ssa.IsSamePtr(ptr, ptr2) => (MOVHUreg x)
-(MOVWload [off] {sym} ptr (MOVWstore [off2] {sym2} ptr2 x _)) && sym == sym2 && off == off2 && ssa.IsSamePtr(ptr, ptr2) => x
+(MOVWload [off] {sym} ptr (MOVWstore [off2] {sym2} ptr2 x _)) && sym == sym2 && off == off2 && ssa.IsSamePtr(ptr, ptr2) && v.Type.HasPointers() == x.Type.HasPointers() => x
+(MOVWload [off] {sym} ptr (MOVWstore [off2] {sym2} ptr2 x mem)) && sym == sym2 && off == off2 && ssa.IsSamePtr(ptr, ptr2) && v.Type.HasPointers() != x.Type.HasPointers() => @v.Args[1].Block (Convert <v.Type> x mem)
 
 (MOVFload [off] {sym} ptr (MOVFstore [off2] {sym2} ptr2 x _)) && sym == sym2 && off == off2 && ssa.IsSamePtr(ptr, ptr2) => x
 (MOVDload [off] {sym} ptr (MOVDstore [off2] {sym2} ptr2 x _)) && sym == sym2 && off == off2 && ssa.IsSamePtr(ptr, ptr2) => x
 
-(MOVWloadidx ptr idx (MOVWstoreidx ptr2 idx x _)) && ssa.IsSamePtr(ptr, ptr2) => x
-(MOVWloadshiftLL ptr idx [c] (MOVWstoreshiftLL ptr2 idx [d] x _)) && c==d && ssa.IsSamePtr(ptr, ptr2) => x
-(MOVWloadshiftRL ptr idx [c] (MOVWstoreshiftRL ptr2 idx [d] x _)) && c==d && ssa.IsSamePtr(ptr, ptr2) => x
-(MOVWloadshiftRA ptr idx [c] (MOVWstoreshiftRA ptr2 idx [d] x _)) && c==d && ssa.IsSamePtr(ptr, ptr2) => x
+(MOVWloadidx ptr idx (MOVWstoreidx ptr2 idx x _)) && ssa.IsSamePtr(ptr, ptr2) && v.Type.HasPointers() == x.Type.HasPointers() => x
+(MOVWloadidx ptr idx (MOVWstoreidx ptr2 idx x mem)) && ssa.IsSamePtr(ptr, ptr2) && v.Type.HasPointers() != x.Type.HasPointers() => @v.Args[2].Block (Convert <v.Type> x mem)
+(MOVWloadshiftLL ptr idx [c] (MOVWstoreshiftLL ptr2 idx [d] x _)) && c==d && ssa.IsSamePtr(ptr, ptr2) && v.Type.HasPointers() == x.Type.HasPointers() => x
+(MOVWloadshiftLL ptr idx [c] (MOVWstoreshiftLL ptr2 idx [d] x mem)) && c==d && ssa.IsSamePtr(ptr, ptr2) && v.Type.HasPointers() != x.Type.HasPointers() => @v.Args[2].Block (Convert <v.Type> x mem)
+(MOVWloadshiftRL ptr idx [c] (MOVWstoreshiftRL ptr2 idx [d] x _)) && c==d && ssa.IsSamePtr(ptr, ptr2) && v.Type.HasPointers() == x.Type.HasPointers() => x
+(MOVWloadshiftRL ptr idx [c] (MOVWstoreshiftRL ptr2 idx [d] x mem)) && c==d && ssa.IsSamePtr(ptr, ptr2) && v.Type.HasPointers() != x.Type.HasPointers() => @v.Args[2].Block (Convert <v.Type> x mem)
+(MOVWloadshiftRA ptr idx [c] (MOVWstoreshiftRA ptr2 idx [d] x _)) && c==d && ssa.IsSamePtr(ptr, ptr2) && v.Type.HasPointers() == x.Type.HasPointers() => x
+(MOVWloadshiftRA ptr idx [c] (MOVWstoreshiftRA ptr2 idx [d] x mem)) && c==d && ssa.IsSamePtr(ptr, ptr2) && v.Type.HasPointers() != x.Type.HasPointers() => @v.Args[2].Block (Convert <v.Type> x mem)
 (MOVBUloadidx ptr idx (MOVBstoreidx ptr2 idx x _)) && ssa.IsSamePtr(ptr, ptr2) => (MOVBUreg x)
 (MOVBloadidx ptr idx (MOVBstoreidx ptr2 idx x _)) && ssa.IsSamePtr(ptr, ptr2) => (MOVBreg x)
 (MOVHUloadidx ptr idx (MOVHstoreidx ptr2 idx x _)) && ssa.IsSamePtr(ptr, ptr2) => (MOVHUreg x)
@@ -522,14 +527,13 @@
 (CMP x y) && ssa.CanonLessThan(x,y) => (InvertFlags (CMP y x))
 
 // don't extend after proper load
-// MOVWreg instruction is not emitted if src and dst registers are same, but it ensures the type.
-(MOVBreg x:(MOVBload _ _)) => (MOVWreg x)
-(MOVBUreg x:(MOVBUload _ _)) => (MOVWreg x)
-(MOVHreg x:(MOVBload _ _)) => (MOVWreg x)
-(MOVHreg x:(MOVBUload _ _)) => (MOVWreg x)
-(MOVHreg x:(MOVHload _ _)) => (MOVWreg x)
-(MOVHUreg x:(MOVBUload _ _)) => (MOVWreg x)
-(MOVHUreg x:(MOVHUload _ _)) => (MOVWreg x)
+(MOVBreg  x:(MOVBload  _ _)) && ssa.WidenType(x, v.Type) => x
+(MOVBUreg x:(MOVBUload _ _)) && ssa.WidenType(x, v.Type) => x
+(MOVHreg  x:(MOVBload  _ _)) && ssa.WidenType(x, v.Type) => x
+(MOVHreg  x:(MOVBUload _ _)) && ssa.WidenType(x, v.Type) => x
+(MOVHreg  x:(MOVHload  _ _)) && ssa.WidenType(x, v.Type) => x
+(MOVHUreg x:(MOVBUload _ _)) && ssa.WidenType(x, v.Type) => x
+(MOVHUreg x:(MOVHUload _ _)) && ssa.WidenType(x, v.Type) => x
 
 // fold extensions and ANDs together
 (MOVBUreg (ANDconst [c] x)) => (ANDconst [c&0xff] x)
@@ -538,13 +542,13 @@
 (MOVHreg (ANDconst [c] x)) && c & 0x8000 == 0 => (ANDconst [c&0x7fff] x)
 
 // fold double extensions
-(MOVBreg x:(MOVBreg _)) => (MOVWreg x)
-(MOVBUreg x:(MOVBUreg _)) => (MOVWreg x)
-(MOVHreg x:(MOVBreg _)) => (MOVWreg x)
-(MOVHreg x:(MOVBUreg _)) => (MOVWreg x)
-(MOVHreg x:(MOVHreg _)) => (MOVWreg x)
-(MOVHUreg x:(MOVBUreg _)) => (MOVWreg x)
-(MOVHUreg x:(MOVHUreg _)) => (MOVWreg x)
+(MOVBreg  x:(MOVBreg  _)) && ssa.WidenType(x, v.Type) => x
+(MOVBUreg x:(MOVBUreg _)) && ssa.WidenType(x, v.Type) => x
+(MOVHreg  x:(MOVBreg  _)) && ssa.WidenType(x, v.Type) => x
+(MOVHreg  x:(MOVBUreg _)) && ssa.WidenType(x, v.Type) => x
+(MOVHreg  x:(MOVHreg  _)) && ssa.WidenType(x, v.Type) => x
+(MOVHUreg x:(MOVBUreg _)) && ssa.WidenType(x, v.Type) => x
+(MOVHUreg x:(MOVHUreg _)) && ssa.WidenType(x, v.Type) => x
 
 // don't extend before store
 (MOVBstore [off] {sym} ptr (MOVBreg x) mem) => (MOVBstore [off] {sym} ptr x mem)
@@ -553,14 +557,6 @@
 (MOVBstore [off] {sym} ptr (MOVHUreg x) mem) => (MOVBstore [off] {sym} ptr x mem)
 (MOVHstore [off] {sym} ptr (MOVHreg x) mem) => (MOVHstore [off] {sym} ptr x mem)
 (MOVHstore [off] {sym} ptr (MOVHUreg x) mem) => (MOVHstore [off] {sym} ptr x mem)
-
-// if a register move has only 1 use, just use the same register without emitting instruction
-// MOVWnop doesn't emit instruction, only for ensuring the type.
-(MOVWreg x) && x.Uses == 1 => (MOVWnop x)
-
-// TODO: we should be able to get rid of MOVWnop all together.
-// But for now, this is enough to get rid of lots of them.
-(MOVWnop (MOVWconst [c])) => (MOVWconst [c])
 
 // mul by constant
 (MUL x (MOVWconst [c])) && int32(c) == -1 => (RSBconst [0] x)
@@ -744,10 +740,10 @@
 (SUBconst [c] x) && !isARMImmRot(uint32(c)) && isARMImmRot(uint32(-c)) => (ADDconst [-c] x)
 (ANDconst [c] x) && !isARMImmRot(uint32(c)) && isARMImmRot(^uint32(c)) => (BICconst [int32(^uint32(c))] x)
 (BICconst [c] x) && !isARMImmRot(uint32(c)) && isARMImmRot(^uint32(c)) => (ANDconst [int32(^uint32(c))] x)
-(ADDconst [c] x) && buildcfg.GKARM.Version==7 && !isARMImmRot(uint32(c)) && uint32(c)>0xffff && uint32(-c)<=0xffff => (SUBconst [-c] x)
-(SUBconst [c] x) && buildcfg.GKARM.Version==7 && !isARMImmRot(uint32(c)) && uint32(c)>0xffff && uint32(-c)<=0xffff => (ADDconst [-c] x)
-(ANDconst [c] x) && buildcfg.GKARM.Version==7 && !isARMImmRot(uint32(c)) && uint32(c)>0xffff && ^uint32(c)<=0xffff => (BICconst [int32(^uint32(c))] x)
-(BICconst [c] x) && buildcfg.GKARM.Version==7 && !isARMImmRot(uint32(c)) && uint32(c)>0xffff && ^uint32(c)<=0xffff => (ANDconst [int32(^uint32(c))] x)
+(ADDconst [c] x) && buildcfg.GOARM.Version==7 && !isARMImmRot(uint32(c)) && uint32(c)>0xffff && uint32(-c)<=0xffff => (SUBconst [-c] x)
+(SUBconst [c] x) && buildcfg.GOARM.Version==7 && !isARMImmRot(uint32(c)) && uint32(c)>0xffff && uint32(-c)<=0xffff => (ADDconst [-c] x)
+(ANDconst [c] x) && buildcfg.GOARM.Version==7 && !isARMImmRot(uint32(c)) && uint32(c)>0xffff && ^uint32(c)<=0xffff => (BICconst [int32(^uint32(c))] x)
+(BICconst [c] x) && buildcfg.GOARM.Version==7 && !isARMImmRot(uint32(c)) && uint32(c)>0xffff && ^uint32(c)<=0xffff => (ANDconst [int32(^uint32(c))] x)
 (ADDconst [c] (MOVWconst [d])) => (MOVWconst [c+d])
 (ADDconst [c] (ADDconst [d] x)) => (ADDconst [c+d] x)
 (ADDconst [c] (SUBconst [d] x)) => (ADDconst [c-d] x)
@@ -787,7 +783,6 @@
 (MOVBUreg (MOVWconst [c])) => (MOVWconst [int32(uint8(c))])
 (MOVHreg (MOVWconst [c])) => (MOVWconst [int32(int16(c))])
 (MOVHUreg (MOVWconst [c])) => (MOVWconst [int32(uint16(c))])
-(MOVWreg (MOVWconst [c])) => (MOVWconst [c])
 // BFX: Width = c >> 8, LSB = c & 0xff, result = d << (32 - Width - LSB) >> (32 - Width)
 (BFX [c] (MOVWconst [d])) => (MOVWconst [d<<(32-uint32(c&0xff)-uint32(c>>8))>>(32-uint32(c>>8))])
 (BFXU [c] (MOVWconst [d])) => (MOVWconst [int32(uint32(d)<<(32-uint32(c&0xff)-uint32(c>>8))>>(32-uint32(c>>8)))])
@@ -1142,7 +1137,7 @@
 // UBFX instruction is supported by ARMv6T2, ARMv7 and above versions, REV16 is supported by
 // ARMv6 and above versions. So for ARMv6, we need to match SLLconst, SRLconst and ORshiftLL.
 ((ADDshiftLL|ORshiftLL|XORshiftLL) <typ.UInt16> [8] (BFXU <typ.UInt16> [int32(ssa.ArmBFAuxInt(8, 8))] x) x) => (REV16 x)
-((ADDshiftLL|ORshiftLL|XORshiftLL) <typ.UInt16> [8] (SRLconst <typ.UInt16> [24] (SLLconst [16] x)) x) && buildcfg.GKARM.Version>=6 => (REV16 x)
+((ADDshiftLL|ORshiftLL|XORshiftLL) <typ.UInt16> [8] (SRLconst <typ.UInt16> [24] (SLLconst [16] x)) x) && buildcfg.GOARM.Version>=6 => (REV16 x)
 
 // use indexed loads and stores
 (MOVWload [0] {sym} (ADD ptr idx) mem) && sym == nil => (MOVWloadidx ptr idx mem)
@@ -1212,25 +1207,25 @@
 (BIC x x) => (MOVWconst [0])
 
 (ADD (MUL x y) a) => (MULA x y a)
-(SUB a (MUL x y)) && buildcfg.GKARM.Version == 7 => (MULS x y a)
-(RSB (MUL x y) a) && buildcfg.GKARM.Version == 7 => (MULS x y a)
+(SUB a (MUL x y)) && buildcfg.GOARM.Version == 7 => (MULS x y a)
+(RSB (MUL x y) a) && buildcfg.GOARM.Version == 7 => (MULS x y a)
 
-(NEGF (MULF x y)) && buildcfg.GKARM.Version >= 6 => (NMULF x y)
-(NEGD (MULD x y)) && buildcfg.GKARM.Version >= 6 => (NMULD x y)
-(MULF (NEGF x) y) && buildcfg.GKARM.Version >= 6 => (NMULF x y)
-(MULD (NEGD x) y) && buildcfg.GKARM.Version >= 6 => (NMULD x y)
+(NEGF (MULF x y)) && buildcfg.GOARM.Version >= 6 => (NMULF x y)
+(NEGD (MULD x y)) && buildcfg.GOARM.Version >= 6 => (NMULD x y)
+(MULF (NEGF x) y) && buildcfg.GOARM.Version >= 6 => (NMULF x y)
+(MULD (NEGD x) y) && buildcfg.GOARM.Version >= 6 => (NMULD x y)
 (NMULF (NEGF x) y) => (MULF x y)
 (NMULD (NEGD x) y) => (MULD x y)
 
 // the result will overwrite the addend, since they are in the same register
-(ADDF a (MULF x y)) && a.Uses == 1 && buildcfg.GKARM.Version >= 6 => (MULAF a x y)
-(ADDF a (NMULF x y)) && a.Uses == 1 && buildcfg.GKARM.Version >= 6 => (MULSF a x y)
-(ADDD a (MULD x y)) && a.Uses == 1 && buildcfg.GKARM.Version >= 6 => (MULAD a x y)
-(ADDD a (NMULD x y)) && a.Uses == 1 && buildcfg.GKARM.Version >= 6 => (MULSD a x y)
-(SUBF a (MULF x y)) && a.Uses == 1 && buildcfg.GKARM.Version >= 6 => (MULSF a x y)
-(SUBF a (NMULF x y)) && a.Uses == 1 && buildcfg.GKARM.Version >= 6 => (MULAF a x y)
-(SUBD a (MULD x y)) && a.Uses == 1 && buildcfg.GKARM.Version >= 6 => (MULSD a x y)
-(SUBD a (NMULD x y)) && a.Uses == 1 && buildcfg.GKARM.Version >= 6 => (MULAD a x y)
+(ADDF a (MULF x y)) && a.Uses == 1 && buildcfg.GOARM.Version >= 6 => (MULAF a x y)
+(ADDF a (NMULF x y)) && a.Uses == 1 && buildcfg.GOARM.Version >= 6 => (MULSF a x y)
+(ADDD a (MULD x y)) && a.Uses == 1 && buildcfg.GOARM.Version >= 6 => (MULAD a x y)
+(ADDD a (NMULD x y)) && a.Uses == 1 && buildcfg.GOARM.Version >= 6 => (MULSD a x y)
+(SUBF a (MULF x y)) && a.Uses == 1 && buildcfg.GOARM.Version >= 6 => (MULSF a x y)
+(SUBF a (NMULF x y)) && a.Uses == 1 && buildcfg.GOARM.Version >= 6 => (MULAF a x y)
+(SUBD a (MULD x y)) && a.Uses == 1 && buildcfg.GOARM.Version >= 6 => (MULSD a x y)
+(SUBD a (NMULD x y)) && a.Uses == 1 && buildcfg.GOARM.Version >= 6 => (MULAD a x y)
 
 (AND x (MVN y)) => (BIC x y)
 
@@ -1262,8 +1257,8 @@
 (CMPD x (MOVDconst [0])) => (CMPD0 x)
 
 // bit extraction
-(SRAconst (SLLconst x [c]) [d]) && buildcfg.GKARM.Version==7 && uint64(d)>=uint64(c) && uint64(d)<=31 => (BFX [(d-c)|(32-d)<<8] x)
-(SRLconst (SLLconst x [c]) [d]) && buildcfg.GKARM.Version==7 && uint64(d)>=uint64(c) && uint64(d)<=31 => (BFXU [(d-c)|(32-d)<<8] x)
+(SRAconst (SLLconst x [c]) [d]) && buildcfg.GOARM.Version==7 && uint64(d)>=uint64(c) && uint64(d)<=31 => (BFX [(d-c)|(32-d)<<8] x)
+(SRLconst (SLLconst x [c]) [d]) && buildcfg.GOARM.Version==7 && uint64(d)>=uint64(c) && uint64(d)<=31 => (BFXU [(d-c)|(32-d)<<8] x)
 
 // comparison simplification
 ((EQ|NE) (CMP x (RSBconst [0] y))) => ((EQ|NE) (CMN x y)) // sense of carry bit not preserved; see also #50854

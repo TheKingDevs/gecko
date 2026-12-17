@@ -1,101 +1,92 @@
 // Copyright 2011 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package ssagen
 
-import (
-	"fmt"
-	"internal/buildcfg"
-	"os"
-	"slices"
-	"sort"
-	"strings"
-	"sync"
+import fmt from "fmt"
+import buildcfg from "internal/buildcfg"
+import os from "os"
+import slices from "slices"
+import sort from "sort"
+import strings from "strings"
+import sync from "sync"
+import base from "cmd/compile/internal/base"
+import inline from "cmd/compile/internal/inline"
+import ir from "cmd/compile/internal/ir"
+import liveness from "cmd/compile/internal/liveness"
+import objw from "cmd/compile/internal/objw"
+import pgoir from "cmd/compile/internal/pgoir"
+import ssa from "cmd/compile/internal/ssa"
+import ssadebug from "cmd/compile/internal/ssa/ssadebug"
+import ssaop from "cmd/compile/internal/ssa/ssaop"
+import types from "cmd/compile/internal/types"
+import obj from "cmd/internal/obj"
+import objabi from "cmd/internal/objabi"
+import src from "cmd/internal/src"
 
-	"cmd/compile/internal/base"
-	"cmd/compile/internal/inline"
-	"cmd/compile/internal/ir"
-	"cmd/compile/internal/liveness"
-	"cmd/compile/internal/objw"
-	"cmd/compile/internal/pgoir"
-	"cmd/compile/internal/ssa"
-	"cmd/compile/internal/ssa/ssadebug"
-	"cmd/compile/internal/ssa/ssaop"
-	"cmd/compile/internal/types"
-	"cmd/internal/obj"
-	"cmd/internal/objabi"
-	"cmd/internal/src"
-)
+// Migration note: struct{} has no Gecko spelling; Empty is a
+// zero-size shape used for set-valued maps in this package;
+// lowering desexports it to empty.
+interface Empty {}
 
 // cmpstackvarlt reports whether the stack variable a sorts before b.
-func cmpstackvarlt(a, b *ir.Name, mls *liveness.MergeLocalsState) bool {
+func cmpstackvarlt(a: *ir.Name, b: *ir.Name, mls: *liveness.MergeLocalsState): boolean {
 	// Sort non-autos before autos.
-	if needAlloc(a) != needAlloc(b) {
+	if (needAlloc(a) != needAlloc(b)) {
 		return needAlloc(b)
 	}
-
 	// If both are non-auto (e.g., parameters, results), then sort by
 	// frame offset (defined by ABI).
-	if !needAlloc(a) {
+	if (!needAlloc(a)) {
 		return a.FrameOffset() < b.FrameOffset()
 	}
-
 	// From here on, a and b are both autos (i.e., local variables).
-
 	// Sort followers after leaders, if mls != nil
-	if mls != nil {
-		aFollow := mls.Subsumed(a)
-		bFollow := mls.Subsumed(b)
-		if aFollow != bFollow {
+	if (mls != null) {
+		var aFollow = mls.Subsumed(a)
+		var bFollow = mls.Subsumed(b)
+		if (aFollow != bFollow) {
 			return bFollow
 		}
 	}
-
 	// Sort used before unused (so AllocFrame can truncate unused
 	// variables).
-	if a.Used() != b.Used() {
+	if (a.Used() != b.Used()) {
 		return a.Used()
 	}
-
 	// Sort pointer-typed before non-pointer types.
 	// Keeps the stack's GC bitmap compact.
-	ap := a.Type().HasPointers()
-	bp := b.Type().HasPointers()
-	if ap != bp {
+	var ap = a.Type().HasPointers()
+	var bp = b.Type().HasPointers()
+	if (ap != bp) {
 		return ap
 	}
-
 	// Group variables that need zeroing, so we can efficiently zero
 	// them altogether.
 	ap = a.Needzero()
 	bp = b.Needzero()
-	if ap != bp {
+	if (ap != bp) {
 		return ap
 	}
-
 	// Sort variables in descending alignment order, so we can optimally
 	// pack variables into the frame.
-	if a.Type().Alignment() != b.Type().Alignment() {
+	if (a.Type().Alignment() != b.Type().Alignment()) {
 		return a.Type().Alignment() > b.Type().Alignment()
 	}
-
 	// Sort normal variables before open-coded-defer slots, so that the
 	// latter are grouped together and near the top of the frame (to
 	// minimize varint encoding of their varp offset).
-	if a.OpenDeferSlot() != b.OpenDeferSlot() {
+	if (a.OpenDeferSlot() != b.OpenDeferSlot()) {
 		return a.OpenDeferSlot()
 	}
-
 	// If a and b are both open-coded defer slots, then order them by
 	// index in descending order, so they'll be laid out in the frame in
 	// ascending order.
 	//
 	// Their index was saved in FrameOffset in state.openDeferSave.
-	if a.OpenDeferSlot() {
+	if (a.OpenDeferSlot()) {
 		return a.FrameOffset() > b.FrameOffset()
 	}
-
 	// Tie breaker for stable results.
 	return a.Sym().Name < b.Sym().Name
 }
@@ -103,104 +94,112 @@ func cmpstackvarlt(a, b *ir.Name, mls *liveness.MergeLocalsState) bool {
 // needAlloc reports whether n is within the current frame, for which we need to
 // allocate space. In particular, it excludes arguments and results, which are in
 // the callers frame.
-func needAlloc(n *ir.Name) bool {
-	if n.Op() != ir.ONAME {
+func needAlloc(n: *ir.Name): boolean {
+	if (n.Op() != ir.ONAME) {
 		base.FatalfAt(n.Pos(), "%v has unexpected Op %v", n, n.Op())
 	}
-
-	switch n.Class {
-	case ir.PAUTO:
+	switch (n.Class) {
+	case ir.PAUTO: {
 		return true
-	case ir.PPARAM:
+	}
+	case ir.PPARAM: {
 		return false
-	case ir.PPARAMOUT:
+	}
+	case ir.PPARAMOUT: {
 		return n.IsOutputParamInRegisters()
-
-	default:
+	}
+	default: {
 		base.FatalfAt(n.Pos(), "%v has unexpected Class %v", n, n.Class)
 		return false
 	}
+	}
 }
 
-func (s *ssafn) AllocFrame(f *ssa.Func) {
+func (s: *Ssafn) AllocFrame(f: *ssa.Func) {
 	s.stksize = 0
 	s.stkptrsize = 0
 	s.stkalign = int64(types.RegSize)
-	fn := s.curfn
-
+	var fn = s.curfn
 	// Mark the PAUTO's unused.
-	for _, ln := range fn.Dcl {
-		if ln.OpenDeferSlot() {
+	var ln: *ir.Name
+	for (_, ln = range fn.Dcl) {
+		if (ln.OpenDeferSlot()) {
 			// Open-coded defer slots have indices that were assigned
 			// upfront during SSA construction, but the defer statement can
 			// later get removed during deadcode elimination (#61895). To
 			// keep their relative offsets correct, treat them all as used.
 			continue
 		}
-
-		if needAlloc(ln) {
+		if (needAlloc(ln)) {
 			ln.SetUsed(false)
 		}
 	}
-
-	for _, l := range f.RegAlloc {
-		if ls, ok := l.(ssa.LocalSlot); ok {
+	var l: ssa.Location
+	for (_, l = range f.RegAlloc) {
+		var ls, ok = l.(ssa.LocalSlot)
+		if (ok) {
 			ls.N.SetUsed(true)
 		}
 	}
-
-	for _, b := range f.Blocks {
-		for _, v := range b.Values {
-			if n, ok := v.Aux.(*ir.Name); ok {
-				switch n.Class {
-				case ir.PPARAMOUT:
-					if n.IsOutputParamInRegisters() && v.Op == ssaop.OpVarDef {
+	var b: *ssa.Block
+	for (_, b = range f.Blocks) {
+		var v: *ssa.Value
+		for (_, v = range b.Values) {
+			var n, ok = v.Aux.(*ir.Name)
+			if (ok) {
+				switch (n.Class) {
+				case ir.PPARAMOUT: {
+					if (n.IsOutputParamInRegisters() && v.Op == ssaop.OpVarDef) {
 						// ignore VarDef, look for "real" uses.
 						// TODO: maybe do this for PAUTO as well?
 						continue
 					}
-					fallthrough
-				case ir.PPARAM, ir.PAUTO:
+					// Migration note: fallthrough has no native spelling; the
+					// next case body is duplicated here in a block (keep in sync).
+					{
+						n.SetUsed(true)
+					}
+				}
+				case ir.PPARAM, ir.PAUTO: {
 					n.SetUsed(true)
+				}
 				}
 			}
 		}
 	}
-
-	var mls *liveness.MergeLocalsState
-	var leaders map[*ir.Name]int64
-	if base.Debug.MergeLocals != 0 {
+	var mls: *liveness.MergeLocalsState
+	var leaders: map[*ir.Name]int64
+	if (base.Debug.MergeLocals != 0) {
 		mls = liveness.MergeLocals(fn, f)
-		if base.Debug.MergeLocalsTrace > 0 && mls != nil {
-			savedNP, savedP := mls.EstSavings()
+		if (base.Debug.MergeLocalsTrace > 0 && mls != null) {
+			var savedNP, savedP = mls.EstSavings()
 			fmt.Fprintf(os.Stderr, "%s: %d bytes of stack space saved via stack slot merging (%d nonpointer %d pointer)\n", ir.FuncName(fn), savedNP+savedP, savedNP, savedP)
-			if base.Debug.MergeLocalsTrace > 1 {
+			if (base.Debug.MergeLocalsTrace > 1) {
 				fmt.Fprintf(os.Stderr, "=-= merge locals state for %v:\n%v",
 					fn, mls)
 			}
 		}
 		leaders = make(map[*ir.Name]int64)
 	}
-
 	// Use sort.SliceStable instead of sort.Slice so stack layout (and thus
 	// compiler output) is less sensitive to frontend changes that
 	// introduce or remove unused variables.
-	sort.SliceStable(fn.Dcl, func(i, j int) bool {
+	sort.SliceStable(fn.Dcl, func(i: int, j: int): boolean {
 		return cmpstackvarlt(fn.Dcl[i], fn.Dcl[j], mls)
 	})
-
-	if mls != nil {
+	if (mls != null) {
 		// Rewrite fn.Dcl to reposition followers (subsumed vars) to
 		// be immediately following the leader var in their partition.
-		followers := []*ir.Name{}
-		newdcl := make([]*ir.Name, 0, len(fn.Dcl))
-		for i := 0; i < len(fn.Dcl); i++ {
-			n := fn.Dcl[i]
-			if mls.Subsumed(n) {
+		var followers = []*ir.Name{}
+		var newdcl = make([]*ir.Name, 0, len(fn.Dcl))
+		var i = 0
+		for (i = 0; i < len(fn.Dcl); i++) {
+			var n = fn.Dcl[i]
+			if (mls.Subsumed(n)) {
 				continue
 			}
 			newdcl = append(newdcl, n)
-			if mls.IsLeader(n) {
+			if (mls.IsLeader(n)) {
 				followers = mls.Followers(n, followers)
 				// position followers immediately after leader
 				newdcl = append(newdcl, followers...)
@@ -208,38 +207,40 @@ func (s *ssafn) AllocFrame(f *ssa.Func) {
 		}
 		fn.Dcl = newdcl
 	}
-
-	if base.Debug.MergeLocalsTrace > 1 && mls != nil {
+	if (base.Debug.MergeLocalsTrace > 1 && mls != null) {
 		fmt.Fprintf(os.Stderr, "=-= sorted DCL for %v:\n", fn)
-		for i, v := range fn.Dcl {
-			if !ssa.IsMergeCandidate(v) {
+		var i: int
+		var v: *ir.Name
+		for (i, v = range fn.Dcl) {
+			if (!ssa.IsMergeCandidate(v)) {
 				continue
 			}
 			fmt.Fprintf(os.Stderr, " %d: %q isleader=%v subsumed=%v used=%v sz=%d align=%d t=%s\n", i, v.Sym().Name, mls.IsLeader(v), mls.Subsumed(v), v.Used(), v.Type().Size(), v.Type().Alignment(), v.Type().String())
 		}
 	}
-
 	// Reassign stack offsets of the locals that are used.
-	lastHasPtr := false
-	for i, n := range fn.Dcl {
-		if n.Op() != ir.ONAME || n.Class != ir.PAUTO && !(n.Class == ir.PPARAMOUT && n.IsOutputParamInRegisters()) {
+	var lastHasPtr = false
+	var i: int
+	var n: *ir.Name
+	for (i, n = range fn.Dcl) {
+		if (n.Op() != ir.ONAME || n.Class != ir.PAUTO && !(n.Class == ir.PPARAMOUT && n.IsOutputParamInRegisters())) {
 			// i.e., stack assign if AUTO, or if PARAMOUT in registers (which has no predefined spill locations)
 			continue
 		}
-		if mls != nil && mls.Subsumed(n) {
+		if (mls != null && mls.Subsumed(n)) {
 			continue
 		}
-		if !n.Used() {
+		if (!n.Used()) {
 			fn.DebugInfo.(*ssadebug.FuncDebug).OptDcl = fn.Dcl[i:]
 			fn.Dcl = fn.Dcl[:i]
 			break
 		}
 		types.CalcSize(n.Type())
-		w := n.Type().Size()
-		if w >= types.MaxWidth || w < 0 {
+		var w = n.Type().Size()
+		if (w >= types.MaxWidth || w < 0) {
 			base.Fatalf("bad width")
 		}
-		if w == 0 && lastHasPtr {
+		if (w == 0 && lastHasPtr) {
 			// Pad between a pointer-containing object and a zero-sized object.
 			// This prevents a pointer to the zero-sized object from being interpreted
 			// as a pointer to the pointer-containing object (and causing it
@@ -248,53 +249,55 @@ func (s *ssafn) AllocFrame(f *ssa.Func) {
 		}
 		s.stksize += w
 		s.stksize = types.RoundUp(s.stksize, n.Type().Alignment())
-		if n.Type().Alignment() > int64(types.RegSize) {
+		if (n.Type().Alignment() > int64(types.RegSize)) {
 			s.stkalign = n.Type().Alignment()
 		}
-		if n.Type().HasPointers() {
+		if (n.Type().HasPointers()) {
 			s.stkptrsize = s.stksize
 			lastHasPtr = true
 		} else {
 			lastHasPtr = false
 		}
 		n.SetFrameOffset(-s.stksize)
-		if mls != nil && mls.IsLeader(n) {
+		if (mls != null && mls.IsLeader(n)) {
 			leaders[n] = -s.stksize
 		}
 	}
-
-	if mls != nil {
+	if (mls != null) {
 		// Update offsets of followers (subsumed vars) to be the
 		// same as the leader var in their partition.
-		for i := 0; i < len(fn.Dcl); i++ {
-			n := fn.Dcl[i]
-			if !mls.Subsumed(n) {
+		var i = 0
+		for (i = 0; i < len(fn.Dcl); i++) {
+			var n = fn.Dcl[i]
+			if (!mls.Subsumed(n)) {
 				continue
 			}
-			leader := mls.Leader(n)
-			off, ok := leaders[leader]
-			if !ok {
+			var leader = mls.Leader(n)
+			var off, ok = leaders[leader]
+			if (!ok) {
 				panic("internal error missing leader")
 			}
 			// Set the stack offset this subsumed (followed) var
 			// to be the same as the leader.
 			n.SetFrameOffset(off)
 		}
-
-		if base.Debug.MergeLocalsTrace > 1 {
+		if (base.Debug.MergeLocalsTrace > 1) {
 			fmt.Fprintf(os.Stderr, "=-= stack layout for %v:\n", fn)
-			for i, v := range fn.Dcl {
-				if v.Op() != ir.ONAME || (v.Class != ir.PAUTO && !(v.Class == ir.PPARAMOUT && v.IsOutputParamInRegisters())) {
+			var i: int
+			var v: *ir.Name
+			for (i, v = range fn.Dcl) {
+				if (v.Op() != ir.ONAME || (v.Class != ir.PAUTO && !(v.Class == ir.PPARAMOUT && v.IsOutputParamInRegisters()))) {
 					continue
 				}
 				fmt.Fprintf(os.Stderr, " %d: %q frameoff %d isleader=%v subsumed=%v sz=%d align=%d t=%s\n", i, v.Sym().Name, v.FrameOffset(), mls.IsLeader(v), mls.Subsumed(v), v.Type().Size(), v.Type().Alignment(), v.Type().String())
 			}
 		}
 	}
-
 	s.stksize = types.RoundUp(s.stksize, s.stkalign)
 	s.stkptrsize = types.RoundUp(s.stkptrsize, s.stkalign)
 }
+
+export AllocFrame
 
 const maxStackSize = 1 << 30
 
@@ -302,16 +305,16 @@ const maxStackSize = 1 << 30
 // uses it to generate a plist,
 // and flushes that plist to machine code.
 // worker indicates which of the backend workers is doing the processing.
-func Compile(ssacompiler ssa.Compiler, fn *ir.Func, worker int, profile *pgoir.Profile) {
-	f, htmlWriter := buildssa(ssacompiler, fn, worker, inline.IsPgoHotFunc(fn, profile) || inline.HasPgoHotInline(fn))
+func Compile(ssacompiler: ssa.Compiler, fn: *ir.Func, worker: int, profile: *pgoir.Profile) {
+	var f, htmlWriter = buildssa(ssacompiler, fn, worker, inline.IsPgoHotFunc(fn, profile) || inline.HasPgoHotInline(fn))
 	// Note: check arg size to fix issue 25507.
-	if f.Frontend().(*ssafn).stksize >= maxStackSize || f.OwnAux.ArgWidth() >= maxStackSize {
+	if (f.Frontend().(*Ssafn).stksize >= maxStackSize || f.OwnAux.ArgWidth() >= maxStackSize) {
 		largeStackFramesMu.Lock()
-		largeStackFrames = append(largeStackFrames, largeStack{locals: f.Frontend().(*ssafn).stksize, args: f.OwnAux.ArgWidth(), pos: fn.Pos()})
+		largeStackFrames = append(largeStackFrames, LargeStack{locals: f.Frontend().(*Ssafn).stksize, args: f.OwnAux.ArgWidth(), pos: fn.Pos()})
 		largeStackFramesMu.Unlock()
 		return
 	}
-	pp := objw.NewProgs(fn, worker)
+	var pp = objw.NewProgs(fn, worker)
 	defer pp.Free()
 	genssa(htmlWriter, f, pp)
 	// Check frame size again.
@@ -320,57 +323,60 @@ func Compile(ssacompiler ssa.Compiler, fn *ir.Func, worker int, profile *pgoir.P
 	// We must do this check prior to calling pp.Flush.
 	// If there are any oversized stack frames,
 	// the assembler may emit inscrutable complaints about invalid instructions.
-	if pp.Text.To.Offset >= maxStackSize {
+	if (pp.Text.To.Offset >= maxStackSize) {
 		largeStackFramesMu.Lock()
-		locals := f.Frontend().(*ssafn).stksize
-		largeStackFrames = append(largeStackFrames, largeStack{locals: locals, args: f.OwnAux.ArgWidth(), callee: pp.Text.To.Offset - locals, pos: fn.Pos()})
+		var locals = f.Frontend().(*Ssafn).stksize
+		largeStackFrames = append(largeStackFrames, LargeStack{locals: locals, args: f.OwnAux.ArgWidth(), callee: pp.Text.To.Offset - locals, pos: fn.Pos()})
 		largeStackFramesMu.Unlock()
 		return
 	}
-
 	pp.Flush() // assemble, fill in boilerplate, etc.
-
 	// If we're compiling the package init function, search for any
 	// relocations that target global map init outline functions and
 	// turn them into weak relocs.
-	if fn.IsPackageInit() && base.Debug.WrapGlobalMapCtl != 1 {
+	if (fn.IsPackageInit() && base.Debug.WrapGlobalMapCtl != 1) {
 		weakenGlobalMapInitRelocs(fn)
 	}
-
 	// fieldtrack must be called after pp.Flush. See issue 20014.
 	fieldtrack(pp.Text.From.Sym, fn.FieldTrack)
 }
 
+export Compile
+
 // globalMapInitLsyms records the LSym of each map.init.NNN outlined
 // map initializer function created by the compiler.
-var globalMapInitLsyms map[*obj.LSym]struct{}
+var globalMapInitLsyms: map[*obj.LSym]Empty
 
 // RegisterMapInitLsym records "s" in the set of outlined map initializer
 // functions.
-func RegisterMapInitLsym(s *obj.LSym) {
-	if globalMapInitLsyms == nil {
-		globalMapInitLsyms = make(map[*obj.LSym]struct{})
+func RegisterMapInitLsym(s: *obj.LSym) {
+	if (globalMapInitLsyms == null) {
+		globalMapInitLsyms = make(map[*obj.LSym]Empty)
 	}
-	globalMapInitLsyms[s] = struct{}{}
+	globalMapInitLsyms[s] = Empty{}
 }
+
+export RegisterMapInitLsym
 
 // weakenGlobalMapInitRelocs walks through all of the relocations on a
 // given a package init function "fn" and looks for relocs that target
 // outlined global map initializer functions; if it finds any such
 // relocs, it flags them as R_WEAK.
-func weakenGlobalMapInitRelocs(fn *ir.Func) {
-	if globalMapInitLsyms == nil {
+func weakenGlobalMapInitRelocs(fn: *ir.Func) {
+	if (globalMapInitLsyms == null) {
 		return
 	}
-	for i := range fn.LSym.R {
-		tgt := fn.LSym.R[i].Sym
-		if tgt == nil {
+	var i: int
+	for (i = range fn.LSym.R) {
+		var tgt = fn.LSym.R[i].Sym
+		if (tgt == null) {
 			continue
 		}
-		if _, ok := globalMapInitLsyms[tgt]; !ok {
+		var _, ok = globalMapInitLsyms[tgt]
+		if (!ok) {
 			continue
 		}
-		if base.Debug.WrapGlobalMapDbg > 1 {
+		if (base.Debug.WrapGlobalMapDbg > 1) {
 			fmt.Fprintf(os.Stderr, "=-= weakify fn %v reloc %d %+v\n", fn, i,
 				fn.LSym.R[i])
 		}
@@ -382,71 +388,93 @@ func weakenGlobalMapInitRelocs(fn *ir.Func) {
 // StackOffset returns the stack location of a LocalSlot relative to the
 // stack pointer, suitable for use in a DWARF location entry. This has nothing
 // to do with its offset in the user variable.
-func StackOffset(slot ssa.LocalSlot) int32 {
-	n := slot.N
-	var off int64
-	switch n.Class {
-	case ir.PPARAM, ir.PPARAMOUT:
-		if !n.IsOutputParamInRegisters() {
+func StackOffset(slot: ssa.LocalSlot): int32 {
+	var n = slot.N
+	var off: int64
+	switch (n.Class) {
+	case ir.PPARAM, ir.PPARAMOUT: {
+		if (!n.IsOutputParamInRegisters()) {
 			off = n.FrameOffset() + base.Ctxt.Arch.FixedFrameSize
 			break
 		}
-		fallthrough // PPARAMOUT in registers allocates like an AUTO
-	case ir.PAUTO:
+		// Migration note: fallthrough has no native spelling; the
+		// next case body is duplicated here in a block (keep in sync).
+		// PPARAMOUT in registers allocates like an AUTO
+		{
+			off = n.FrameOffset()
+			if (base.Ctxt.Arch.FixedFrameSize == 0) {
+				off -= int64(base.Ctxt.Arch.RegSize)
+			}
+			if (buildcfg.FramePointerEnabled) {
+				off -= int64(types.PtrSize)
+			}
+		}
+	}
+	case ir.PAUTO: {
 		off = n.FrameOffset()
-		if base.Ctxt.Arch.FixedFrameSize == 0 {
+		if (base.Ctxt.Arch.FixedFrameSize == 0) {
 			off -= int64(base.Ctxt.Arch.RegSize)
 		}
-		if buildcfg.FramePointerEnabled {
+		if (buildcfg.FramePointerEnabled) {
 			off -= int64(types.PtrSize)
 		}
+	}
 	}
 	return int32(off + slot.Off)
 }
 
+export StackOffset
+
 // fieldtrack adds R_USEFIELD relocations to fnsym to record any
 // struct fields that it used.
-func fieldtrack(fnsym *obj.LSym, tracked map[*obj.LSym]struct{}) {
-	if fnsym == nil {
+func fieldtrack(fnsym: *obj.LSym, tracked: map[*obj.LSym]ir.Empty) {
+	if (fnsym == null) {
 		return
 	}
-	if !buildcfg.Experiment.FieldTrack || len(tracked) == 0 {
+	if (!buildcfg.Experiment.FieldTrack || len(tracked) == 0) {
 		return
 	}
-
-	trackSyms := make([]*obj.LSym, 0, len(tracked))
-	for sym := range tracked {
+	var trackSyms = make([]*obj.LSym, 0, len(tracked))
+	var sym: *obj.LSym
+	for (sym = range tracked) {
 		trackSyms = append(trackSyms, sym)
 	}
-	slices.SortFunc(trackSyms, func(a, b *obj.LSym) int { return strings.Compare(a.Name, b.Name) })
-	for _, sym := range trackSyms {
-		fnsym.AddRel(base.Ctxt, obj.Reloc{Type: objabi.R_USEFIELD, Sym: sym})
+	slices.SortFunc(trackSyms, func(a: *obj.LSym, b: *obj.LSym): int { return strings.Compare(a.Name, b.Name) })
+	var sym2: *obj.LSym
+	for (_, sym2 = range trackSyms) {
+		fnsym.AddRel(base.Ctxt, obj.Reloc{Type: objabi.R_USEFIELD, Sym: sym2})
 	}
 }
 
 // largeStack is info about a function whose stack frame is too large (rare).
-type largeStack struct {
-	locals int64
-	args   int64
-	callee int64
-	pos    src.XPos
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported largeStack type, as before the migration.
+interface LargeStack {
+	locals: int64
+	args: int64
+	callee: int64
+	pos: src.XPos
 }
 
 var (
-	largeStackFramesMu sync.Mutex // protects largeStackFrames
-	largeStackFrames   []largeStack
+	largeStackFramesMu: sync.Mutex // protects largeStackFrames
+	largeStackFrames: []LargeStack
 )
 
 func CheckLargeStacks() {
 	// Check whether any of the functions we have compiled have gigantic stack frames.
-	sort.Slice(largeStackFrames, func(i, j int) bool {
+	sort.Slice(largeStackFrames, func(i: int, j: int): boolean {
 		return largeStackFrames[i].pos.Before(largeStackFrames[j].pos)
 	})
-	for _, large := range largeStackFrames {
-		if large.callee != 0 {
+	var large: LargeStack
+	for (_, large = range largeStackFrames) {
+		if (large.callee != 0) {
 			base.ErrorfAt(large.pos, 0, "stack frame too large (>1GB): %d MB locals + %d MB args + %d MB callee", large.locals>>20, large.args>>20, large.callee>>20)
 		} else {
 			base.ErrorfAt(large.pos, 0, "stack frame too large (>1GB): %d MB locals + %d MB args", large.locals>>20, large.args>>20)
 		}
 	}
 }
+
+export CheckLargeStacks

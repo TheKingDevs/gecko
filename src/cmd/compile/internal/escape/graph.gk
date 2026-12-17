@@ -1,16 +1,13 @@
 // Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package escape
 
-import (
-	"cmd/compile/internal/base"
-	"cmd/compile/internal/ir"
-	"cmd/compile/internal/logopt"
-	"cmd/compile/internal/types"
-	"fmt"
-)
+import base from "cmd/compile/internal/base"
+import ir from "cmd/compile/internal/ir"
+import logopt from "cmd/compile/internal/logopt"
+import types from "cmd/compile/internal/types"
+import fmt from "fmt"
 
 // Below we implement the methods for walking the AST and recording
 // data flow edges. Note that because a sub-expression might have
@@ -38,52 +35,54 @@ import (
 //        e.value(k, n.Left)
 //    }
 
-// A location represents an abstract location that stores a Gecko
+// A location represents an abstract location that stores a Go
 // variable.
-type location struct {
-	n         ir.Node  // represented variable or expression, if any
-	curfn     *ir.Func // enclosing function
-	edges     []edge   // incoming edges
-	loopDepth int      // loopDepth at declaration
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported location type, as before the migration.
+interface Location {
+	n: ir.Node  // represented variable or expression, if any
+	curfn: *ir.Func // enclosing function
+	edges: []Edge   // incoming edges
+	loopDepth: int      // loopDepth at declaration
 
 	// resultIndex records the tuple index (starting at 1) for
 	// PPARAMOUT variables within their function's result type.
 	// For non-PPARAMOUT variables it's 0.
-	resultIndex int
+	resultIndex: int
 
 	// derefs and walkgen are used during walk to track the
 	// minimal dereferences from the walk root.
-	derefs  int // >= -1
-	walkgen uint32
+	derefs: int // >= -1
+	walkgen: uint32
 
 	// queuedWalkAll is used by walkAll to track whether this location is
 	// in its work queue.
-	queuedWalkAll bool
+	queuedWalkAll: boolean
 
 	// queuedWalk is used by walk to track whether this location is
 	// in its work queue. The value is the walkgen when this location was
 	// last queued for walk, or 0 if it's not currently queued.
-	queuedWalk uint32
+	queuedWalk: uint32
 
 	// attrs is a bitset of location attributes.
-	attrs locAttr
+	attrs: locAttr
 
 	// paramEsc records the represented parameter's leak set.
-	paramEsc leaks
+	paramEsc: leaks
 
-	captured   bool // has a closure captured this variable?
-	reassigned bool // has this variable been reassigned?
-	addrtaken  bool // has this variable's address been taken?
-	param      bool // is this variable a parameter (ONAME of class ir.PPARAM)?
-	paramOut   bool // is this variable an out parameter (ONAME of class ir.PPARAMOUT)?
+	captured: boolean // has a closure captured this variable?
+	reassigned: boolean // has this variable been reassigned?
+	addrtaken: boolean // has this variable's address been taken?
+	param: boolean // is this variable a parameter (ONAME of class ir.PPARAM)?
+	paramOut: boolean // is this variable an out parameter (ONAME of class ir.PPARAMOUT)?
 }
 
-type locAttr uint8
+type locAttr (uint8)
 
 const (
 	// attrEscapes indicates whether the represented variable's address
 	// escapes; that is, whether the variable must be heap allocated.
-	attrEscapes locAttr = 1 << iota
+	attrEscapes: locAttr = 1 << iota
 
 	// attrPersists indicates whether the represented expression's
 	// address outlives the statement; that is, whether its storage
@@ -102,67 +101,74 @@ const (
 	attrCalls
 )
 
-func (l *location) hasAttr(attr locAttr) bool { return l.attrs&attr != 0 }
-
-// An edge represents an assignment edge between two Gecko variables.
-type edge struct {
-	src    *location
-	derefs int // >= -1
-	notes  *note
+func (l: *Location) hasAttr(attr: locAttr): boolean {
+	return l.attrs&attr != 0
 }
 
-func (l *location) asHole() hole {
-	return hole{dst: l}
+// An edge represents an assignment edge between two Go variables.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported edge type, as before the migration.
+interface Edge {
+	src: *Location
+	derefs: int // >= -1
+	notes: *Note
+}
+
+func (l: *Location) asHole(): Hole {
+	return Hole{dst: l}
 }
 
 // leak records that parameter l leaks to sink.
-func (l *location) leakTo(sink *location, derefs int) {
+func (l: *Location) leakTo(sink: *Location, derefs: int) {
 	// If sink is a result parameter that doesn't escape (#44614)
 	// and we can fit return bits into the escape analysis tag,
 	// then record as a result leak.
-	if !sink.hasAttr(attrEscapes) && sink.isName(ir.PPARAMOUT) && sink.curfn == l.curfn {
-		ri := sink.resultIndex - 1
-		if ri < numEscResults {
+	if (!sink.hasAttr(attrEscapes) && sink.isName(ir.PPARAMOUT) && sink.curfn == l.curfn) {
+		var ri = sink.resultIndex - 1
+		if (ri < numEscResults) {
 			// Leak to result parameter.
 			l.paramEsc.AddResult(ri, derefs)
 			return
 		}
 	}
-
 	// Otherwise, record as heap leak.
 	l.paramEsc.AddHeap(derefs)
 }
 
-func (l *location) isName(c ir.Class) bool {
-	return l.n != nil && l.n.Op() == ir.ONAME && l.n.(*ir.Name).Class == c
+func (l: *Location) isName(c: ir.Class): boolean {
+	return l.n != null && l.n.Op() == ir.ONAME && l.n.(*ir.Name).Class == c
 }
 
-// A hole represents a context for evaluation of a Gecko
+// A hole represents a context for evaluation of a Go
 // expression. E.g., when evaluating p in "x = **p", we'd have a hole
 // with dst==x and derefs==2.
-type hole struct {
-	dst    *location
-	derefs int // >= -1
-	notes  *note
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported hole type, as before the migration.
+interface Hole {
+	dst: *Location
+	derefs: int // >= -1
+	notes: *Note
 
 	// addrtaken indicates whether this context is taking the address of
 	// the expression, independent of whether the address will actually
 	// be stored into a variable.
-	addrtaken bool
+	addrtaken: boolean
 }
 
-type note struct {
-	next  *note
-	where ir.Node
-	why   string
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported note type, as before the migration.
+interface Note {
+	next: *Note
+	where: ir.Node
+	why: string
 }
 
-func (k hole) note(where ir.Node, why string) hole {
-	if where == nil || why == "" {
+func (k: Hole) note(where: ir.Node, why: string): Hole {
+	if (where == null || why == "") {
 		base.Fatalf("note: missing where/why")
 	}
-	if base.Flag.LowerM >= 2 || logopt.Enabled() {
-		k.notes = &note{
+	if (base.Flag.LowerM >= 2 || logopt.Enabled()) {
+		k.notes = &Note{
 			next:  k.notes,
 			where: where,
 			why:   why,
@@ -171,108 +177,123 @@ func (k hole) note(where ir.Node, why string) hole {
 	return k
 }
 
-func (k hole) shift(delta int) hole {
+func (k: Hole) shift(delta: int): Hole {
 	k.derefs += delta
-	if k.derefs < -1 {
+	if (k.derefs < -1) {
 		base.Fatalf("derefs underflow: %v", k.derefs)
 	}
 	k.addrtaken = delta < 0
 	return k
 }
 
-func (k hole) deref(where ir.Node, why string) hole { return k.shift(1).note(where, why) }
-func (k hole) addr(where ir.Node, why string) hole  { return k.shift(-1).note(where, why) }
+func (k: Hole) deref(where: ir.Node, why: string): Hole {
+	return k.shift(1).note(where, why)
+}
 
-func (k hole) dotType(t *types.Type, where ir.Node, why string) hole {
-	if !t.IsInterface() && !types.IsDirectIface(t) {
+func (k: Hole) addr(where: ir.Node, why: string): Hole {
+	return k.shift(-1).note(where, why)
+}
+
+func (k: Hole) dotType(t: *types.Type, where: ir.Node, why: string): Hole {
+	if (!t.IsInterface() && !types.IsDirectIface(t)) {
 		k = k.shift(1)
 	}
 	return k.note(where, why)
 }
 
-func (b *batch) flow(k hole, src *location) {
-	if k.addrtaken {
+func (b: *BatchImpl) flow(k: Hole, src: *Location) {
+	if (k.addrtaken) {
 		src.addrtaken = true
 	}
-
-	dst := k.dst
-	if dst == &b.blankLoc {
+	var dst = k.dst
+	if (dst == &b.blankLoc) {
 		return
 	}
-	if dst == src && k.derefs >= 0 { // dst = dst, dst = *dst, ...
+	if (dst == src && k.derefs >= 0) {
+		// dst = dst, dst = *dst, ...
 		return
 	}
-	if dst.hasAttr(attrEscapes) && k.derefs < 0 { // dst = &src
-		if base.Flag.LowerM >= 2 || logopt.Enabled() {
-			pos := base.FmtPos(src.n.Pos())
-			if base.Flag.LowerM >= 2 {
+	if (dst.hasAttr(attrEscapes) && k.derefs < 0) {
+		// dst = &src
+		if (base.Flag.LowerM >= 2 || logopt.Enabled()) {
+			var pos = base.FmtPos(src.n.Pos())
+			if (base.Flag.LowerM >= 2) {
 				fmt.Printf("%s: %v escapes to heap in %v:\n", pos, src.n, ir.FuncName(src.curfn))
 			}
-			explanation := b.explainFlow(pos, dst, src, k.derefs, k.notes, []*logopt.LoggedOpt{})
-			if logopt.Enabled() {
-				var e_curfn *ir.Func // TODO(mdempsky): Fix.
+			var explanation = b.explainFlow(pos, dst, src, k.derefs, k.notes, []*logopt.LoggedOpt{})
+			if (logopt.Enabled()) {
+				var e_curfn: *ir.Func // TODO(mdempsky): Fix.
 				logopt.LogOpt(src.n.Pos(), "escapes", "escape", ir.FuncName(e_curfn), fmt.Sprintf("%v escapes to heap", src.n), explanation)
 			}
-
 		}
 		src.attrs |= attrEscapes | attrPersists | attrMutates | attrCalls
 		return
 	}
-
 	// TODO(mdempsky): Deduplicate edges?
-	dst.edges = append(dst.edges, edge{src: src, derefs: k.derefs, notes: k.notes})
+	dst.edges = append(dst.edges, Edge{src: src, derefs: k.derefs, notes: k.notes})
 }
 
-func (b *batch) heapHole() hole    { return b.heapLoc.asHole() }
-func (b *batch) mutatorHole() hole { return b.mutatorLoc.asHole() }
-func (b *batch) calleeHole() hole  { return b.calleeLoc.asHole() }
-func (b *batch) discardHole() hole { return b.blankLoc.asHole() }
+func (b: *BatchImpl) heapHole(): Hole {
+	return b.heapLoc.asHole()
+}
 
-func (b *batch) oldLoc(n *ir.Name) *location {
-	if n.Canonical().Opt == nil {
+func (b: *BatchImpl) mutatorHole(): Hole {
+	return b.mutatorLoc.asHole()
+}
+
+func (b: *BatchImpl) calleeHole(): Hole {
+	return b.calleeLoc.asHole()
+}
+
+func (b: *BatchImpl) discardHole(): Hole {
+	return b.blankLoc.asHole()
+}
+
+func (b: *BatchImpl) oldLoc(n: *ir.Name): *Location {
+	if (n.Canonical().Opt == null) {
 		base.FatalfAt(n.Pos(), "%v has no location", n)
 	}
-	return n.Canonical().Opt.(*location)
+	return n.Canonical().Opt.(*Location)
 }
 
-func (e *escape) newLoc(n ir.Node, persists bool) *location {
-	if e.curfn == nil {
+func (e: *Escape) newLoc(n: ir.Node, persists: boolean): *Location {
+	if (e.curfn == null) {
 		base.Fatalf("e.curfn isn't set")
 	}
-	if n != nil && n.Type() != nil && n.Type().NotInHeap() {
+	if (n != null && n.Type() != null && n.Type().NotInHeap()) {
 		base.ErrorfAt(n.Pos(), 0, "%v is incomplete (or unallocatable); stack allocation disallowed", n.Type())
 	}
-
-	if n != nil && n.Op() == ir.ONAME {
-		if canon := n.(*ir.Name).Canonical(); n != canon {
-			base.FatalfAt(n.Pos(), "newLoc on non-canonical %v (canonical is %v)", n, canon)
+	if (n != null && n.Op() == ir.ONAME) {
+		{
+			var canon = n.(*ir.Name).Canonical()
+			if (n != canon) {
+				base.FatalfAt(n.Pos(), "newLoc on non-canonical %v (canonical is %v)", n, canon)
+			}
 		}
 	}
-	loc := &location{
+	var loc = &Location{
 		n:         n,
 		curfn:     e.curfn,
 		loopDepth: e.loopDepth,
 	}
-	if loc.isName(ir.PPARAM) {
+	if (loc.isName(ir.PPARAM)) {
 		loc.param = true
-	} else if loc.isName(ir.PPARAMOUT) {
+	} else if (loc.isName(ir.PPARAMOUT)) {
 		loc.paramOut = true
 	}
-
-	if persists {
+	if (persists) {
 		loc.attrs |= attrPersists
 	}
-	e.allLocs = append(e.allLocs, loc)
-	if n != nil {
-		if n.Op() == ir.ONAME {
-			n := n.(*ir.Name)
-			if n.Class == ir.PPARAM && n.Curfn == nil {
+	e.batch.allLocs = append(e.batch.allLocs, loc)
+	if (n != null) {
+		if (n.Op() == ir.ONAME) {
+			var n = n.(*ir.Name)
+			if (n.Class == ir.PPARAM && n.Curfn == null) {
 				// ok; hidden parameter
-			} else if n.Curfn != e.curfn {
+			} else if (n.Curfn != e.curfn) {
 				base.FatalfAt(n.Pos(), "curfn mismatch: %v != %v for %v", n.Curfn, e.curfn, n)
 			}
-
-			if n.Opt != nil {
+			if (n.Opt != null) {
 				base.FatalfAt(n.Pos(), "%v already has a location", n)
 			}
 			n.Opt = loc
@@ -283,30 +304,31 @@ func (e *escape) newLoc(n ir.Node, persists bool) *location {
 
 // teeHole returns a new hole that flows into each hole of ks,
 // similar to the Unix tee(1) command.
-func (e *escape) teeHole(ks ...hole) hole {
-	if len(ks) == 0 {
+func (e: *Escape) teeHole(ks: ...Hole): Hole {
+	if (len(ks) == 0) {
 		return e.discardHole()
 	}
-	if len(ks) == 1 {
+	if (len(ks) == 1) {
 		return ks[0]
 	}
 	// TODO(mdempsky): Optimize if there's only one non-discard hole?
-
 	// Given holes "l1 = _", "l2 = **_", "l3 = *_", ..., create a
 	// new temporary location ltmp, wire it into place, and return
 	// a hole for "ltmp = _".
-	loc := e.newLoc(nil, false)
-	for _, k := range ks {
-		// N.B., "p = &q" and "p = &tmp; tmp = q" are not
-		// semantically equivalent. To combine holes like "l1
-		// = _" and "l2 = &_", we'd need to wire them as "l1 =
-		// *ltmp" and "l2 = ltmp" and return "ltmp = &_"
-		// instead.
-		if k.derefs < 0 {
-			base.Fatalf("teeHole: negative derefs")
+	var loc = e.newLoc(null, false)
+	{
+		var k: Hole
+		for (_, k = range ks) {
+			// N.B., "p = &q" and "p = &tmp; tmp = q" are not
+			// semantically equivalent. To combine holes like "l1
+			// = _" and "l2 = &_", we'd need to wire them as "l1 =
+			// *ltmp" and "l2 = ltmp" and return "ltmp = &_"
+			// instead.
+			if (k.derefs < 0) {
+				base.Fatalf("teeHole: negative derefs")
+			}
+			e.flow(k, loc)
 		}
-
-		e.flow(k, loc)
 	}
 	return loc.asHole()
 }
@@ -314,41 +336,45 @@ func (e *escape) teeHole(ks ...hole) hole {
 // later returns a new hole that flows into k, but some time later.
 // Its main effect is to prevent immediate reuse of temporary
 // variables introduced during Order.
-func (e *escape) later(k hole) hole {
-	loc := e.newLoc(nil, true)
+func (e: *Escape) later(k: Hole): Hole {
+	var loc = e.newLoc(null, true)
 	e.flow(k, loc)
 	return loc.asHole()
 }
 
 // Fmt is called from node printing to print information about escape analysis results.
-func Fmt(n ir.Node) string {
-	text := ""
-	switch n.Esc() {
-	case ir.EscUnknown:
+export Fmt
+
+func Fmt(n: ir.Node): string {
+	var text = ""
+	switch (n.Esc()) {
+	case ir.EscUnknown: {
 		break
-
-	case ir.EscHeap:
+	}
+	case ir.EscHeap: {
 		text = "esc(h)"
-
-	case ir.EscNone:
+	}
+	case ir.EscNone: {
 		text = "esc(no)"
-
-	case ir.EscNever:
+	}
+	case ir.EscNever: {
 		text = "esc(N)"
-
-	default:
+	}
+	default: {
 		text = fmt.Sprintf("esc(%d)", n.Esc())
 	}
-
-	if n.Op() == ir.ONAME {
-		n := n.(*ir.Name)
-		if loc, ok := n.Opt.(*location); ok && loc.loopDepth != 0 {
-			if text != "" {
-				text += " "
+	}
+	if (n.Op() == ir.ONAME) {
+		var n = n.(*ir.Name)
+		{
+			var loc, ok = n.Opt.(*Location)
+			if (ok && loc.loopDepth != 0) {
+				if (text != "") {
+					text += " "
+				}
+				text += fmt.Sprintf("ld(%d)", loc.loopDepth)
 			}
-			text += fmt.Sprintf("ld(%d)", loc.loopDepth)
 		}
 	}
-
 	return text
 }

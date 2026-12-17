@@ -1,188 +1,237 @@
 // Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package ssacompile
 
-import (
-	"cmd/compile/internal/ssa"
-	"cmd/compile/internal/ssa/block"
-	"cmd/compile/internal/ssa/ssaop"
-)
+import ssa from "cmd/compile/internal/ssa"
+import block from "cmd/compile/internal/ssa/block"
+import ssaop from "cmd/compile/internal/ssa/ssaop"
 
 // flagalloc allocates the flag register among all the flag-generating
 // instructions. Flag values are recomputed if they need to be
 // spilled/restored.
-func flagalloc(f *ssa.Func) {
+func flagalloc(f: *ssa.Func) {
 	// Compute the in-register flag value we want at the end of
 	// each block. This is basically a best-effort live variable
 	// analysis, so it can be much simpler than a full analysis.
-	end := f.Cache.AllocValueSlice(f.NumBlocks())
+	var end = f.Cache.AllocValueSlice(f.NumBlocks())
 	defer f.Cache.FreeValueSlice(end)
-	po := f.Postorder()
-	for n := 0; n < 2; n++ {
-		for _, b := range po {
+	var po = f.Postorder()
+	var n = 0
+	for (n = 0; n < 2; n++) {
+		var b: *ssa.Block
+		for (_, b = range po) {
 			// Walk values backwards to figure out what flag
 			// value we want in the flag register at the start
 			// of the block.
-			var flag *ssa.Value
-			for _, c := range b.ControlValues() {
-				if c.Type.IsFlags() {
-					if flag != nil {
+			var flag: *ssa.Value
+			var c: *ssa.Value
+			for (_, c = range b.ControlValues()) {
+				if (c.Type.IsFlags()) {
+					if (flag != null) {
 						panic("cannot have multiple controls using flags")
 					}
 					flag = c
 				}
 			}
-			if flag == nil {
+			if (flag == null) {
 				flag = end[b.ID]
 			}
-			for j := len(b.Values) - 1; j >= 0; j-- {
-				v := b.Values[j]
-				if v == flag {
-					flag = nil
+			var j = len(b.Values) - 1
+			for (; j >= 0; j--) {
+				var v = b.Values[j]
+				if (v == flag) {
+					flag = null
 				}
-				if v.ClobbersFlags() {
-					flag = nil
+				if (v.ClobbersFlags()) {
+					flag = null
 				}
-				for _, a := range v.Args {
-					if a.Type.IsFlags() {
+				var a: *ssa.Value
+				for (_, a = range v.Args) {
+					if (a.Type.IsFlags()) {
 						flag = a
 					}
 				}
 			}
-			if flag != nil {
-				for _, e := range b.Preds {
-					p := e.B
+			if (flag != null) {
+				var e: ssa.Edge
+				for (_, e = range b.Preds) {
+					var p = e.B
 					end[p.ID] = flag
 				}
 			}
 		}
 	}
-
 	// For blocks which have a flags control value, that's the only value
 	// we can leave in the flags register at the end of the block. (There
 	// is no place to put a flag regeneration instruction.)
-	for _, b := range f.Blocks {
-		if b.Kind == block.BlockDefer {
+	var b: *ssa.Block
+	for (_, b = range f.Blocks) {
+		if (b.Kind == block.BlockDefer) {
 			// Defer blocks internally use/clobber the flags value.
-			end[b.ID] = nil
+			end[b.ID] = null
 			continue
 		}
-		for _, v := range b.ControlValues() {
-			if v.Type.IsFlags() && end[b.ID] != v {
-				end[b.ID] = nil
+		var v: *ssa.Value
+		for (_, v = range b.ControlValues()) {
+			if (v.Type.IsFlags() && end[b.ID] != v) {
+				end[b.ID] = null
 			}
 		}
 	}
-
 	// Compute which flags values will need to be spilled.
-	spill := map[ssa.ID]bool{}
-	for _, b := range f.Blocks {
-		var flag *ssa.Value
-		if len(b.Preds) > 0 {
-			flag = end[b.Preds[0].B.ID]
+	var spill = map[ssa.ID]boolean{}
+	var b2: *ssa.Block
+	for (_, b2 = range f.Blocks) {
+		var flag: *ssa.Value
+		if (len(b2.Preds) > 0) {
+			flag = end[b2.Preds[0].B.ID]
 		}
-		for _, v := range b.Values {
-			for _, a := range v.Args {
-				if !a.Type.IsFlags() {
+		var v: *ssa.Value
+		for (_, v = range b2.Values) {
+			var a: *ssa.Value
+			for (_, a = range v.Args) {
+				if (!a.Type.IsFlags()) {
 					continue
 				}
-				if a == flag {
+				if (a == flag) {
 					continue
 				}
 				// a will need to be restored here.
 				spill[a.ID] = true
 				flag = a
 			}
-			if v.ClobbersFlags() {
-				flag = nil
+			if (v.ClobbersFlags()) {
+				flag = null
 			}
-			if v.Type.IsFlags() {
+			if (v.Type.IsFlags()) {
 				flag = v
 			}
 		}
-		for _, v := range b.ControlValues() {
-			if v != flag && v.Type.IsFlags() {
-				spill[v.ID] = true
+		var v2: *ssa.Value
+		for (_, v2 = range b2.ControlValues()) {
+			if (v2 != flag && v2.Type.IsFlags()) {
+				spill[v2.ID] = true
 			}
 		}
-		if v := end[b.ID]; v != nil && v != flag {
-			spill[v.ID] = true
+		var v3 = end[b2.ID]
+		if (v3 != null && v3 != flag) {
+			spill[v3.ID] = true
 		}
 	}
-
-	// Add flag spill and recomputation where they are needed.
-	var remove []*ssa.Value // values that should be checked for possible removal
-	var oldSched []*ssa.Value
-	for _, b := range f.Blocks {
-		oldSched = append(oldSched[:0], b.Values...)
-		b.Values = b.Values[:0]
-		// The current live flag value (the pre-flagalloc copy).
-		var flag *ssa.Value
-		if len(b.Preds) > 0 {
-			flag = end[b.Preds[0].B.ID]
-			// Note: the following condition depends on the lack of critical edges.
-			for _, e := range b.Preds[1:] {
-				p := e.B
-				if end[p.ID] != flag {
-					f.Fatalf("live flag in %s's predecessors not consistent", b)
-				}
+	// Recomputing a flag value also recomputes any flags or tuple
+	// values it takes as arguments (see copyFlags). Those arguments
+	// are copied just like the flag value itself, so they are subject
+	// to the same restrictions; mark them as well.
+	var markArgs: func(v: *ssa.Value)
+	markArgs = func(v: *ssa.Value) {
+		var a: *ssa.Value
+		for (_, a = range v.Args ) {
+			if ( (a.Type.IsFlags() || a.Type.IsTuple()) && !spill[a.ID]) {
+				spill[a.ID] = true
+				markArgs(a)
 			}
 		}
-		for _, v := range oldSched {
-			if v.Op == ssaop.OpPhi && v.Type.IsFlags() {
-				f.Fatalf("phi of flags not supported: %s", v.LongString())
+	}
+	var b3: *ssa.Block
+	for (_, b3 = range f.Blocks) {
+		var v: *ssa.Value
+		for (_, v = range b3.Values) {
+			if (spill[v.ID]) {
+				markArgs(v)
 			}
-
-			// If v will be spilled, and v uses memory, then we must split it
-			// into a load + a flag generator.
-			if spill[v.ID] && v.MemoryArg() != nil {
+		}
+	}
+	// If a value will be recomputed, and it uses memory, then we must
+	// split it into a load + a flag generator. Do this for all such
+	// values before recomputing anything, so that no copy is made of
+	// an unsplit value, regardless of the order in which we visit blocks.
+	var remove: []*ssa.Value // values that should be checked for possible removal
+	var oldSched: []*ssa.Value
+	var b4: *ssa.Block
+	for (_, b4 = range f.Blocks) {
+		oldSched = append(oldSched[:0], b4.Values...)
+		b4.Values = b4.Values[:0]
+		var v: *ssa.Value
+		for (_, v = range oldSched) {
+			if (spill[v.ID] && v.MemoryArg() != null) {
 				remove = append(remove, v)
-				if !f.Config.SplitLoad(v) {
+				// SplitLoad appends the new load to b.Values,
+				// which places it just before v.
+				if (!f.Config.SplitLoad(v)) {
 					f.Fatalf("can't split flag generator: %s", v.LongString())
 				}
 			}
-
+			b4.Values = append(b4.Values, v)
+		}
+	}
+	// Add flag spill and recomputation where they are needed.
+	var b5: *ssa.Block
+	for (_, b5 = range f.Blocks) {
+		oldSched = append(oldSched[:0], b5.Values...)
+		b5.Values = b5.Values[:0]
+		// The current live flag value (the pre-flagalloc copy).
+		var flag: *ssa.Value
+		if (len(b5.Preds) > 0) {
+			flag = end[b5.Preds[0].B.ID]
+			// Note: the following condition depends on the lack of critical edges.
+			var e: ssa.Edge
+			for (_, e = range b5.Preds[1:]) {
+				var p = e.B
+				if (end[p.ID] != flag) {
+					f.Fatalf("live flag in %s's predecessors not consistent", b5)
+				}
+			}
+		}
+		var v: *ssa.Value
+		for (_, v = range oldSched) {
+			if (v.Op == ssaop.OpPhi && v.Type.IsFlags()) {
+				f.Fatalf("phi of flags not supported: %s", v.LongString())
+			}
 			// Make sure any flag arg of v is in the flags register.
 			// If not, recompute it.
-			for i, a := range v.Args {
-				if !a.Type.IsFlags() {
+			var i: int
+			var a: *ssa.Value
+			for (i, a = range v.Args) {
+				if (!a.Type.IsFlags()) {
 					continue
 				}
-				if a == flag {
+				if (a == flag) {
 					continue
 				}
 				// Recalculate a
-				c := copyFlags(a, b)
+				var c = copyFlags(a, b5)
 				// Update v.
 				v.SetArg(i, c)
 				// Remember the most-recently computed flag value.
 				flag = a
 			}
 			// Issue v.
-			b.Values = append(b.Values, v)
-			if v.ClobbersFlags() {
-				flag = nil
+			b5.Values = append(b5.Values, v)
+			if (v.ClobbersFlags()) {
+				flag = null
 			}
-			if v.Type.IsFlags() {
+			if (v.Type.IsFlags()) {
 				flag = v
 			}
 		}
-		for i, v := range b.ControlValues() {
-			if v != flag && v.Type.IsFlags() {
+		var i: int
+		var v4: *ssa.Value
+		for (i, v4 = range b5.ControlValues()) {
+			if (v4 != flag && v4.Type.IsFlags()) {
 				// Recalculate control value.
-				remove = append(remove, v)
-				c := copyFlags(v, b)
-				b.ReplaceControl(i, c)
-				flag = v
+				remove = append(remove, v4)
+				var c = copyFlags(v4, b5)
+				b5.ReplaceControl(i, c)
+				flag = v4
 			}
 		}
-		if v := end[b.ID]; v != nil && v != flag {
+		var v5 = end[b5.ID]
+		if (v5 != null && v5 != flag) {
 			// Need to reissue flag generator for use by
 			// subsequent blocks.
-			remove = append(remove, v)
-			copyFlags(v, b)
+			remove = append(remove, v5)
+			copyFlags(v5, b5)
 			// Note: this flag generator is not properly linked up
 			// with the flag users. This breaks the SSA representation.
 			// We could fix up the users with another pass, but for now
@@ -192,72 +241,75 @@ func flagalloc(f *ssa.Func) {
 			// generator to the remove list.
 		}
 	}
-
 	// Save live flag state for later.
-	for _, b := range f.Blocks {
-		b.FlagsLiveAtEnd = end[b.ID] != nil
+	var b6: *ssa.Block
+	for (_, b6 = range f.Blocks) {
+		b6.FlagsLiveAtEnd = end[b6.ID] != null
 	}
-
 	// Remove any now-dead values.
 	// The number of values to remove is likely small,
 	// and removing them requires processing all values in a block,
 	// so minimize the number of blocks that we touch.
-
 	// Shrink remove to contain only dead values, and clobber those dead values.
-	for i := 0; i < len(remove); i++ {
-		v := remove[i]
-		if v.Uses == 0 {
+	var i = 0
+	for (i = 0; i < len(remove); i++) {
+		var v = remove[i]
+		if (v.Uses == 0) {
 			v.Reset(ssaop.OpInvalid)
 			continue
 		}
 		// Remove v.
-		last := len(remove) - 1
+		var last = len(remove) - 1
 		remove[i] = remove[last]
-		remove[last] = nil
+		remove[last] = null
 		remove = remove[:last]
 		i-- // reprocess value at i
 	}
-
-	if len(remove) == 0 {
+	if (len(remove) == 0) {
 		return
 	}
-
-	removeBlocks := f.NewSparseSet(f.NumBlocks())
+	var removeBlocks = f.NewSparseSet(f.NumBlocks())
 	defer f.RetSparseSet(removeBlocks)
-	for _, v := range remove {
+	var v: *ssa.Value
+	for (_, v = range remove) {
 		removeBlocks.Add(v.Block.ID)
 	}
-
 	// Process affected blocks, preserving value order.
-	for _, b := range f.Blocks {
-		if !removeBlocks.Contains(b.ID) {
+	var b7: *ssa.Block
+	for (_, b7 = range f.Blocks) {
+		if (!removeBlocks.Contains(b7.ID)) {
 			continue
 		}
-		i := 0
-		for j := 0; j < len(b.Values); j++ {
-			v := b.Values[j]
-			if v.Op == ssaop.OpInvalid {
+		var i = 0
+		var j = 0
+		for (j = 0; j < len(b7.Values); j++) {
+			var v = b7.Values[j]
+			if (v.Op == ssaop.OpInvalid) {
 				continue
 			}
-			b.Values[i] = v
+			b7.Values[i] = v
 			i++
 		}
-		b.TruncateValues(i)
+		b7.TruncateValues(i)
 	}
 }
 
 // copyFlags copies v (flag generator) into b, returns the copy.
 // If v's arg is also flags, copy recursively.
-func copyFlags(v *ssa.Value, b *ssa.Block) *ssa.Value {
-	flagsArgs := make(map[int]*ssa.Value)
-	for i, a := range v.Args {
-		if a.Type.IsFlags() || a.Type.IsTuple() {
+func copyFlags(v: *ssa.Value, b: *ssa.Block): *ssa.Value {
+	var flagsArgs = make(map[int]*ssa.Value)
+	var i: int
+	var a: *ssa.Value
+	for (i, a = range v.Args) {
+		if (a.Type.IsFlags() || a.Type.IsTuple()) {
 			flagsArgs[i] = copyFlags(a, b)
 		}
 	}
-	c := v.CopyInto(b)
-	for i, a := range flagsArgs {
-		c.SetArg(i, a)
+	var c = v.CopyInto(b)
+	var i2: int
+	var a2: *ssa.Value
+	for (i2, a2 = range flagsArgs) {
+		c.SetArg(i2, a2)
 	}
 	return c
 }

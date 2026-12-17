@@ -1,72 +1,91 @@
 // Copyright 2021 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package noder
 
-import (
-	"fmt"
-	"internal/buildcfg"
-	"internal/types/errors"
-	"regexp"
-	"sort"
+import base from "cmd/compile/internal/base"
+import midway from "cmd/compile/internal/midway"
+import rangefunc from "cmd/compile/internal/rangefunc"
+import syntax from "cmd/compile/internal/syntax"
+import typecheck from "cmd/compile/internal/typecheck"
+import types from "cmd/compile/internal/types"
+import types2 from "cmd/compile/internal/types2"
+import src from "cmd/internal/src"
+import fmt from "fmt"
+import buildcfg from "internal/buildcfg"
+import errors from "internal/types/errors"
+import regexp from "regexp"
+import sort from "sort"
 
-	"cmd/compile/internal/base"
-	"cmd/compile/internal/midway"
-	"cmd/compile/internal/rangefunc"
-	"cmd/compile/internal/syntax"
-	"cmd/compile/internal/typecheck"
-	"cmd/compile/internal/types"
-	"cmd/compile/internal/types2"
-	"cmd/internal/src"
-)
+// Migration note: the anonymous struct type has no native Gecko
+// spelling, so it is the named AnonShape1 shape; it lowers to the
+// unexported anonShape1 type.
+export AnonShape1
+
+interface AnonShape1 {
+	pos: src.XPos
+	typ: types2.Type
+}
 
 var versionErrorRx = regexp.MustCompile(`requires go[0-9]+\.[0-9]+ or later`)
 
 // checkFiles configures and runs the types2 checker on the given
 // parsed source files and then returns the result.
 // The map result value indicates which closures are generated from the bodies of range function loops.
-func checkFiles(m posMap, noders []*noder) (*types2.Package, *types2.Info, map[*syntax.FuncLit]bool) {
-	if base.SyntaxErrors() != 0 {
+// The slice result value lists the package-level declarations that the
+// midway rewrite kept only for type checking and export data, and the
+// final map identifies FuncDecls rewritten into SIMD dispatchers
+// (see [midway.RewriteWrapper]).
+func checkFiles(m: PosMap, noders: []*Noder): (out: *types2.Package, out2: *types2.Info, out3: map[*syntax.FuncLit]boolean, out4: []string, out5: map[*syntax.FuncDecl]boolean) {
+	if (base.SyntaxErrors() != 0) {
 		base.ErrorExit()
 	}
-
 	// setup and syntax error reporting
-	files := make([]*syntax.File, len(noders))
+	var files = make([]*syntax.File, len(noders))
 	// fileBaseMap maps all file pos bases back to *syntax.File
-	// for checking Gecko version mismatched.
-	fileBaseMap := make(map[*syntax.PosBase]*syntax.File)
-	for i, p := range noders {
-		files[i] = p.file
-		// The file.Pos() is the position of the package clause.
-		// If there's a //line directive before that, file.Pos().Base()
-		// refers to that directive, not the file itself.
-		// Make sure to consistently map back to file base, here and
-		// when we look for a file in the conf.Error handler below,
-		// otherwise the file may not be found (was github.com/TheKingDevs/gecko/issue/67141).
-		fileBaseMap[p.file.Pos().FileBase()] = p.file
+	// for checking Go version mismatched.
+	var fileBaseMap = make(map[*syntax.PosBase]*syntax.File)
+	{
+		var i: int
+		var p: *Noder
+		for (i, p = range noders) {
+			files[i] = p.file
+			// The file.Pos() is the position of the package clause.
+			// If there's a //line directive before that, file.Pos().Base()
+			// refers to that directive, not the file itself.
+			// Make sure to consistently map back to file base, here and
+			// when we look for a file in the conf.Error handler below,
+			// otherwise the file may not be found (was go.dev/issue/67141).
+			fileBaseMap[p.file.Pos().FileBase()] = p.file
+		}
 	}
-
-	didMidway := false
-
-recheck:
-	// typechecking
-	ctxt := types2.NewContext()
-	importer := gcimports{
+	var didMidway = false
+	var midwayOriginals: []string
+	var midwayDispatchers: map[*syntax.FuncDecl]boolean
+	var initOrderPlan: *midway.InitOrderPlan
+	// Migration note: the recheck label and its goto have no native
+	// spelling; typechecking repeats in a loop instead, with pkg and
+	// info hoisted for the code after the loop.
+	var pkg: *types2.Package
+	var info: *types2.Info
+	for () {
+		// typechecking
+		var ctxt = types2.NewContext()
+		var importer = Gcimports{
 		ctxt:     ctxt,
 		packages: make(map[string]*types2.Package),
 	}
-	conf := types2.Config{
+		var conf = types2.Config{
 		Context:            ctxt,
 		GoVersion:          base.Flag.Lang,
 		IgnoreBranchErrors: true, // parser already checked via syntax.CheckBranches mode
 		Importer:           &importer,
-		Sizes:              types2.SizesFor("gc", buildcfg.GKARCH),
+		Sizes:              types2.SizesFor("gc", buildcfg.GOARCH),
 	}
-	if base.Flag.ErrorURL {
-		conf.ErrorURL = " [github.com/TheKingDevs/gecko/e/%s]"
-	}
-	info := &types2.Info{
+		if (base.Flag.ErrorURL) {
+			conf.ErrorURL = " [go.dev/e/%s]"
+		}
+		info = &types2.Info{
 		StoreTypesInSyntax: true,
 		Defs:               make(map[*syntax.Name]types2.Object),
 		Uses:               make(map[*syntax.Name]types2.Object),
@@ -77,16 +96,16 @@ recheck:
 		FileVersions:       make(map[*syntax.PosBase]string),
 		// expand as needed
 	}
-	conf.Error = func(err error) {
-		terr := err.(types2.Error)
-		msg := terr.Msg
-		if versionErrorRx.MatchString(msg) {
-			fileBase := terr.Pos.FileBase()
-			fileVersion := info.FileVersions[fileBase]
-			file := fileBaseMap[fileBase]
-			if file == nil {
+		conf.Error = func(err: error) {
+		var terr = err.(types2.Error)
+		var msg = terr.Msg
+		if (versionErrorRx.MatchString(msg)) {
+			var fileBase = terr.Pos.FileBase()
+			var fileVersion = info.FileVersions[fileBase]
+			var file = fileBaseMap[fileBase]
+			if (file == null) {
 				// This should never happen, but be careful and don't crash.
-			} else if file.GoVersion == fileVersion {
+			} else if (file.GoVersion == fileVersion) {
 				// If we have a version error caused by //go:build, report it.
 				msg = fmt.Sprintf("%s (file declares //go:build %s)", msg, fileVersion)
 			} else {
@@ -96,114 +115,169 @@ recheck:
 		}
 		base.ErrorfAt(m.makeXPos(terr.Pos), terr.Code, "%s", msg)
 	}
+		var err: error
+		pkg, err = conf.Check(base.Ctxt.Pkgpath, files, info)
+		base.ExitIfErrors()
+		if (err != null) {
+			base.FatalfAt(src.NoXPos, "conf.Check error: %v", err)
+		}
+		// Check for anonymous interface cycles (#56103).
+		// TODO(gri) move this code into the type checkers (types2 and go/types)
+		var f: CycleFinder
+		{
+			{
+				var file: *syntax.File
+				for (_, file = range files) {
+					syntax.Inspect(file, func(n: syntax.Node): boolean {
+			{
+			var n, ok = n.(*syntax.InterfaceType)
+			if (ok) {
+				if (f.hasCycle(types2.Unalias(n.GetTypeInfo().Type).(*types2.Interface))) {
+					base.ErrorfAt(m.makeXPos(n.Pos()), errors.InvalidTypeCycle, "invalid recursive type: anonymous interface refers to itself (see https://go.dev/issue/56103)")
 
-	pkg, err := conf.Check(base.Ctxt.Pkgpath, files, info)
-	base.ExitIfErrors()
-	if err != nil {
-		base.FatalfAt(src.NoXPos, "conf.Check error: %v", err)
-	}
-
-	// Check for anonymous interface cycles (#56103).
-	// TODO(gri) move this code into the type checkers (types2 and gecko/types)
-	var f cycleFinder
-	for _, file := range files {
-		syntax.Inspect(file, func(n syntax.Node) bool {
-			if n, ok := n.(*syntax.InterfaceType); ok {
-				if f.hasCycle(types2.Unalias(n.GetTypeInfo().Type).(*types2.Interface)) {
-					base.ErrorfAt(m.makeXPos(n.Pos()), errors.InvalidTypeCycle, "invalid recursive type: anonymous interface refers to itself (see https://github.com/TheKingDevs/gecko/issue/56103)")
-
-					for typ := range f.cyclic {
+					{
+					var typ: *types2.Interface
+					for (typ = range f.cyclic) {
 						f.cyclic[typ] = false // suppress duplicate errors
+					}
 					}
 				}
 				return false
 			}
+			}
 			return true
 		})
-	}
-	base.ExitIfErrors()
-
-	// Implementation restriction: we don't allow not-in-heap types to
-	// be used as type arguments (#54765).
-	{
-		type nihTarg struct {
-			pos src.XPos
-			typ types2.Type
-		}
-		var nihTargs []nihTarg
-
-		for name, inst := range info.Instances {
-			for i := 0; i < inst.TypeArgs.Len(); i++ {
-				if targ := inst.TypeArgs.At(i); isNotInHeap(targ) {
-					nihTargs = append(nihTargs, nihTarg{m.makeXPos(name.Pos()), targ})
 				}
 			}
 		}
-		sort.Slice(nihTargs, func(i, j int) bool {
-			ti, tj := nihTargs[i], nihTargs[j]
-			return ti.pos.Before(tj.pos)
-		})
-		for _, targ := range nihTargs {
-			base.ErrorfAt(targ.pos, 0, "cannot use incomplete (or unallocatable) type as a type argument: %v", targ.typ)
-		}
-	}
-	base.ExitIfErrors()
-
-	// Implementation restriction: we don't allow not-in-heap types to
-	// be used as map keys/values, or channel.
-	{
-		for _, file := range files {
-			syntax.Inspect(file, func(n syntax.Node) bool {
-				if n, ok := n.(*syntax.TypeDecl); ok {
-					switch n := n.Type.(type) {
-					case *syntax.MapType:
-						typ := n.GetTypeInfo().Type.Underlying().(*types2.Map)
-						if isNotInHeap(typ.Key()) {
-							base.ErrorfAt(m.makeXPos(n.Pos()), 0, "incomplete (or unallocatable) map key not allowed")
-						}
-						if isNotInHeap(typ.Elem()) {
-							base.ErrorfAt(m.makeXPos(n.Pos()), 0, "incomplete (or unallocatable) map value not allowed")
-						}
-					case *syntax.ChanType:
-						typ := n.GetTypeInfo().Type.Underlying().(*types2.Chan)
-						if isNotInHeap(typ.Elem()) {
-							base.ErrorfAt(m.makeXPos(n.Pos()), 0, "chan of incomplete (or unallocatable) type not allowed")
+		base.ExitIfErrors()
+		// Implementation restriction: we don't allow not-in-heap types to
+		// be used as type arguments (#54765).
+		{
+			type nihTarg AnonShape1
+			var nihTargs: []nihTarg
+			{
+				var name: *syntax.Name
+				var inst: types2.Instance
+				for (name, inst = range info.Instances) {
+					{
+						var i = 0
+						for (; i < inst.TypeArgs.Len(); i++) {
+							{
+								var targ = inst.TypeArgs.At(i)
+								if (isNotInHeap(targ)) {
+									nihTargs = append(nihTargs, nihTarg{m.makeXPos(name.Pos()), targ})
+								}
+							}
 						}
 					}
 				}
+			}
+			sort.Slice(nihTargs, func(i: int, j: int): boolean {
+			var ti = nihTargs[i]
+			var tj = nihTargs[j]
+			return ti.pos.Before(tj.pos)
+		})
+			{
+				{
+					var targ: nihTarg
+					for (_, targ = range nihTargs) {
+						base.ErrorfAt(targ.pos, 0, "cannot use incomplete (or unallocatable) type as a type argument: %v", targ.typ)
+					}
+				}
+			}
+		}
+		base.ExitIfErrors()
+		// Implementation restriction: we don't allow not-in-heap types to
+		// be used as map keys/values, or channel.
+		{
+			{
+				{
+					var file: *syntax.File
+					for (_, file = range files) {
+						syntax.Inspect(file, func(n: syntax.Node): boolean {
+				// Migration note: the type switch over n is spelled with
+				// assertions hoisted above a boolean switch, in the same
+				// case order, as type switches have no native spelling.
+				var nMapType, isMapType = n.(*syntax.MapType)
+				var nChanType, isChanType = n.(*syntax.ChanType)
+				switch () {
+				case isMapType: {
+					var n = nMapType
+					// Maps store their keys and values on the heap. They even
+					// store large keys and elements as indirect pointers to
+					// heap copies, which would not be traced by the GC and
+					// would be freed prematurely.
+					var typ = n.GetTypeInfo().Type.Underlying().(*types2.Map)
+					if (isNotInHeap(typ.Key())) {
+						base.ErrorfAt(m.makeXPos(n.Pos()), 0, "incomplete (or unallocatable) map key not allowed")
+					}
+					if (isNotInHeap(typ.Elem())) {
+						base.ErrorfAt(m.makeXPos(n.Pos()), 0, "incomplete (or unallocatable) map value not allowed")
+					}
+				}
+				case isChanType: {
+					var n = nChanType
+					// Channels store their elements on the heap.
+					var typ = n.GetTypeInfo().Type.Underlying().(*types2.Chan)
+					if (isNotInHeap(typ.Elem())) {
+						base.ErrorfAt(m.makeXPos(n.Pos()), 0, "chan of incomplete (or unallocatable) type not allowed")
+					}
+				}
+				}
 				return true
 			})
-		}
-	}
-	base.ExitIfErrors()
-
-	if len(base.Debug.AstDump) > 0 {
-		dumpSyntax(pkg, info, files, "checked")
-	}
-
-	if buildcfg.Experiment.SIMD && !didMidway {
-		didMidway = true
-		// Perform midway transformation on AST directly
-		if midway.RewriteWrapper(pkg, info, files) {
-			// midway made changes; type checking must be repeated.
-			if len(base.Debug.AstDump) > 0 {
-				// TODO how should this interact with -W and textual dumps
-				dumpSyntax(pkg, info, files, "midway before recheck")
+					}
+				}
 			}
-			// necessary to reset type checking
-			for _, p := range types.PkgMap() {
-				p.Direct = false
-			}
-			// necessary to reset type checking
-			typecheck.Target.Imports = nil
-			goto recheck
 		}
+		base.ExitIfErrors()
+		if (len(base.Debug.AstDump) > 0) {
+			dumpSyntax(pkg, info, files, "checked")
+		}
+		// The midway rewrite only affects code that depends on package simd,
+		// which is only possible if this is package simd or simd is reachable
+		// from the imports. The importer adds every package in the transitive
+		// import graph to importer.packages (export data lists each package's
+		// imports), so this is a cheap way to skip midway for most packages.
+		var simdReachable = pkg.Path() == midway.SimdPkg || importer.packages[midway.SimdPkg] != null
+		if (buildcfg.Experiment.SIMDStable && !didMidway && simdReachable) {
+			didMidway = true
+			// Perform midway transformation on AST directly
+			var plan: *midway.InitOrderPlan
+			if (midwayOriginals, midwayDispatchers, plan = midway.RewriteWrapper(pkg, info, files); plan != null) {
+				initOrderPlan = plan
+				// midway made changes; type checking must be repeated.
+				if (len(base.Debug.AstDump) > 0) {
+					// TODO how should this interact with -W and textual dumps
+					dumpSyntax(pkg, info, files, "midway before recheck")
+				}
+				// necessary to reset type checking
+				{
+					{
+						var p: *types.Pkg
+						for (_, p = range types.PkgMap()) {
+							p.Direct = false
+						}
+					}
+				}
+				// necessary to reset type checking
+				typecheck.Target.Imports = null
+				continue
+			}
+		}
+		break
 	}
-
-	if len(base.Debug.AstDump) > 0 {
+	if (initOrderPlan != null) {
+		// Midway's rewrite may have split initializers into several new ones.
+		// Those can wind up in the wrong place in the recomputed init order.
+		// Use the pre-midway init order to put the split initializers where
+		// the original initializers were.
+		initOrderPlan.Apply(info)
+	}
+	if (len(base.Debug.AstDump) > 0) {
 		dumpSyntax(pkg, info, files, "midway after recheck")
 	}
-
 	// Rewrite range over function to explicit function calls
 	// with the loop bodies converted into new implicit closures.
 	// We do this now, before serialization to unified IR, so that if the
@@ -211,111 +285,164 @@ recheck:
 	// If we do the rewrite in the back end, like between typecheck and walk,
 	// then the new implicit closure will not have a unified IR inline body,
 	// and bodyReaderFor will fail.
-	rangeInfo := rangefunc.Rewrite(pkg, info, files)
-
-	if len(base.Debug.AstDump) > 0 {
+	var rangeInfo = rangefunc.Rewrite(pkg, info, files)
+	if (len(base.Debug.AstDump) > 0) {
 		dumpSyntax(pkg, info, files, "rangefunc")
 	}
-
-	return pkg, info, rangeInfo
+	return pkg, info, rangeInfo, midwayOriginals, midwayDispatchers
 }
 
-func dumpSyntax(pkg *types2.Package, info *types2.Info, files []*syntax.File, phase string) {
-	for _, file := range files {
-		for _, decl := range file.DeclList {
-			if fn, ok := decl.(*syntax.FuncDecl); ok {
-				if MatchASTDump(fn) {
-					DumpNodeHTML(pkg, file, info, fn, phase, fn)
+func dumpSyntax(pkg: *types2.Package, info: *types2.Info, files: []*syntax.File, phase: string) {
+	{
+		var file: *syntax.File
+		for (_, file = range files) {
+			{
+				var decl: syntax.Decl
+				for (_, decl = range file.DeclList) {
+					{
+						var fn, ok = decl.(*syntax.FuncDecl)
+						if (ok) {
+							if (MatchASTDump(fn)) {
+								DumpNodeHTML(pkg, file, info, fn, phase, fn)
+							}
+						}
+					}
 				}
 			}
 		}
 	}
 }
 
-// A cycleFinder detects anonymous interface cycles (github.com/TheKingDevs/gecko/issue/56103).
-type cycleFinder struct {
-	cyclic map[*types2.Interface]bool
+// A cycleFinder detects anonymous interface cycles (go.dev/issue/56103).
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported cycleFinder type, as before the migration.
+interface CycleFinder {
+	cyclic: map[*types2.Interface]boolean
 }
 
 // hasCycle reports whether typ is part of an anonymous interface cycle.
-func (f *cycleFinder) hasCycle(typ *types2.Interface) bool {
+func (f: *CycleFinder) hasCycle(typ: *types2.Interface): boolean {
 	// We use Method instead of ExplicitMethod to implicitly expand any
 	// embedded interfaces. Then we just need to walk any anonymous
 	// types, keeping track of *types2.Interface types we visit along
 	// the way.
-	for i := 0; i < typ.NumMethods(); i++ {
-		if f.visit(typ.Method(i).Type()) {
-			return true
+	{
+		var i = 0
+		for (; i < typ.NumMethods(); i++) {
+			if (f.visit(typ.Method(i).Type())) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
 // visit recursively walks typ0 to check any referenced interface types.
-func (f *cycleFinder) visit(typ0 types2.Type) bool {
-	for { // loop for tail recursion
-		switch typ := types2.Unalias(typ0).(type) {
-		default:
+func (f: *CycleFinder) visit(typ0: types2.Type): boolean {
+	for () {
+		// loop for tail recursion
+		// Migration note: the type switch over types2.Unalias(typ0) is spelled with
+		// assertions hoisted above a boolean switch, in the same
+		// case order, as type switches have no native spelling.
+		var _, isBasic2 = types2.Unalias(typ0).(*types2.Basic)
+		var _, isNamed2 = types2.Unalias(typ0).(*types2.Named)
+		var _, isTypeParam2 = types2.Unalias(typ0).(*types2.TypeParam)
+		var typPointer2, isPointer2 = types2.Unalias(typ0).(*types2.Pointer)
+		var typArray2, isArray2 = types2.Unalias(typ0).(*types2.Array)
+		var typChan2, isChan2 = types2.Unalias(typ0).(*types2.Chan)
+		var typMap2, isMap2 = types2.Unalias(typ0).(*types2.Map)
+		var typSlice2, isSlice2 = types2.Unalias(typ0).(*types2.Slice)
+		var typStruct2, isStruct2 = types2.Unalias(typ0).(*types2.Struct)
+		var typInterface2, isInterface2 = types2.Unalias(typ0).(*types2.Interface)
+		var typSignature2, isSignature2 = types2.Unalias(typ0).(*types2.Signature)
+		var typTuple2, isTuple2 = types2.Unalias(typ0).(*types2.Tuple)
+		switch () {
+		default: {
+			var typ = types2.Unalias(typ0)
 			base.Fatalf("unexpected type: %T", typ)
-
-		case *types2.Basic, *types2.Named, *types2.TypeParam:
+		}
+		case isBasic2 || isNamed2 || isTypeParam2: {
 			return false // named types cannot be part of an anonymous cycle
-		case *types2.Pointer:
+		}
+		case isPointer2: {
+			var typ = typPointer2
 			typ0 = typ.Elem()
-		case *types2.Array:
+		}
+		case isArray2: {
+			var typ = typArray2
 			typ0 = typ.Elem()
-		case *types2.Chan:
+		}
+		case isChan2: {
+			var typ = typChan2
 			typ0 = typ.Elem()
-		case *types2.Map:
-			if f.visit(typ.Key()) {
+		}
+		case isMap2: {
+			var typ = typMap2
+			if (f.visit(typ.Key())) {
 				return true
 			}
 			typ0 = typ.Elem()
-		case *types2.Slice:
+		}
+		case isSlice2: {
+			var typ = typSlice2
 			typ0 = typ.Elem()
-
-		case *types2.Struct:
-			for i := 0; i < typ.NumFields(); i++ {
-				if f.visit(typ.Field(i).Type()) {
-					return true
+		}
+		case isStruct2: {
+			var typ = typStruct2
+			{
+				var i = 0
+				for (; i < typ.NumFields(); i++) {
+					if (f.visit(typ.Field(i).Type())) {
+						return true
+					}
 				}
 			}
 			return false
-
-		case *types2.Interface:
+		}
+		case isInterface2: {
+			var typ = typInterface2
 			// The empty interface (e.g., "any") cannot be part of a cycle.
-			if typ.NumExplicitMethods() == 0 && typ.NumEmbeddeds() == 0 {
+			if (typ.NumExplicitMethods() == 0 && typ.NumEmbeddeds() == 0) {
 				return false
 			}
-
 			// As an optimization, we wait to allocate cyclic here, after
 			// we've found at least one other (non-empty) anonymous
 			// interface. This means when a cycle is present, we need to
 			// make an extra recursive call to actually detect it. But for
 			// most packages, it allows skipping the map allocation
 			// entirely.
-			if x, ok := f.cyclic[typ]; ok {
-				return x
+			{
+				var x, ok = f.cyclic[typ]
+				if (ok) {
+					return x
+				}
 			}
-			if f.cyclic == nil {
-				f.cyclic = make(map[*types2.Interface]bool)
+			if (f.cyclic == null) {
+				f.cyclic = make(map[*types2.Interface]boolean)
 			}
 			f.cyclic[typ] = true
-			if f.hasCycle(typ) {
+			if (f.hasCycle(typ)) {
 				return true
 			}
 			f.cyclic[typ] = false
 			return false
-
-		case *types2.Signature:
+		}
+		case isSignature2: {
+			var typ = typSignature2
 			return f.visit(typ.Params()) || f.visit(typ.Results())
-		case *types2.Tuple:
-			for i := 0; i < typ.Len(); i++ {
-				if f.visit(typ.At(i).Type()) {
-					return true
+		}
+		case isTuple2: {
+			var typ = typTuple2
+			{
+				var i = 0
+				for (; i < typ.Len(); i++) {
+					if (f.visit(typ.At(i).Type())) {
+						return true
+					}
 				}
 			}
 			return false
+		}
 		}
 	}
 }

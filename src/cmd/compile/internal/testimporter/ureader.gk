@@ -1,34 +1,51 @@
 // Copyright 2026 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package testimporter
 
-import (
-	"cmp"
-	"slices"
+import base from "cmd/compile/internal/base"
+import syntax from "cmd/compile/internal/syntax"
+import types2 from "cmd/compile/internal/types2"
+import src from "cmd/internal/src"
+import cmp from "cmp"
+import pkgbits from "internal/pkgbits"
+import slices from "slices"
+import constant from "go/constant"
 
-	"cmd/compile/internal/base"
-	"cmd/compile/internal/syntax"
-	"cmd/compile/internal/types2"
-	"cmd/internal/src"
-	"internal/pkgbits"
-)
+// Migration note: the anonymous struct type has no native Gecko
+// spelling, so it is the named AnonShape1 shape; it lowers to the
+// unexported anonShape1 type.
+export AnonShape1
 
-type pkgReader struct {
-	pkgbits.PkgDecoder
-
-	ctxt        *types2.Context
-	imports     map[string]*types2.Package
-	enableAlias bool // whether to use aliases
-
-	posBases []*syntax.PosBase
-	pkgs     []*types2.Package
-	typs     []types2.Type
+interface AnonShape1 {
+	index: int // (or -1 in V4)
+	fn: *types2.Func
 }
 
-func ReadPackage(ctxt *types2.Context, imports map[string]*types2.Package, input pkgbits.PkgDecoder) *types2.Package {
-	pr := pkgReader{
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported pkgReader type, as before the migration.
+// Migration note: embedding is an explicit field in the same
+// position; promoted methods are forwarded explicitly below
+// the shape where needed, and promoted field uses name the
+// embedded field.
+export PkgDecoder
+
+interface PkgReader {
+	PkgDecoder: pkgbits.PkgDecoder
+
+	ctxt: *types2.Context
+	imports: map[string]*types2.Package
+	enableAlias: boolean // whether to use aliases
+
+	posBases: []*syntax.PosBase
+	pkgs: []*types2.Package
+	typs: []types2.Type
+}
+
+export ReadPackage
+
+func ReadPackage(ctxt: *types2.Context, imports: map[string]*types2.Package, input: pkgbits.PkgDecoder): *types2.Package {
+	var pr = PkgReader{
 		PkgDecoder: input,
 
 		ctxt:        ctxt,
@@ -39,455 +56,494 @@ func ReadPackage(ctxt *types2.Context, imports map[string]*types2.Package, input
 		pkgs:     make([]*types2.Package, input.NumElems(pkgbits.SectionPkg)),
 		typs:     make([]types2.Type, input.NumElems(pkgbits.SectionType)),
 	}
-
-	r := pr.newReader(pkgbits.SectionMeta, pkgbits.PublicRootIdx, pkgbits.SyncPublic)
-	pkg := r.pkg()
-
-	if r.Version().Has(pkgbits.HasInit) {
+	var r = pr.newReader(pkgbits.SectionMeta, pkgbits.PublicRootIdx, pkgbits.SyncPublic)
+	var pkg = r.pkg()
+	if (r.Version().Has(pkgbits.HasInit)) {
 		r.Bool()
 	}
-
-	sawSimd := pkg.Path() == "simd"
-	sawBridge := pkg.Path() == "simd/internal/bridge"
-	for i, n := 0, r.Len(); i < n; i++ {
-		// As if r.obj(), but avoiding the Scope.Lookup call,
-		// to avoid eager loading of imports.
-		r.Sync(pkgbits.SyncObject)
-		if r.Version().Has(pkgbits.DerivedFuncInstance) {
-			assert(!r.Bool())
-		}
-		objPkg, _ := r.p.objIdx(r.Reloc(pkgbits.SectionObj))
-		assert(r.Len() == 0)
-		if objPkg != nil {
-			switch objPkg.Path() {
-			case "simd":
-				sawSimd = true
-			case "simd/internal/bridge":
-				sawBridge = true
+	var sawSimd = pkg.Path() == "simd"
+	var sawBridge = pkg.Path() == "simd/internal/bridge"
+	{
+		var i = 0
+		var n = r.Len()
+		for (; i < n; i++) {
+			// As if r.obj(), but avoiding the Scope.Lookup call,
+			// to avoid eager loading of imports.
+			r.Sync(pkgbits.SyncObject)
+			if (r.Version().Has(pkgbits.DerivedFuncInstance)) {
+				assert(!r.Bool())
+			}
+			var objPkg, _ = r.p.objIdx(r.Reloc(pkgbits.SectionObj))
+			assert(r.Len() == 0)
+			if (objPkg != null) {
+				switch (objPkg.Path()) {
+				case "simd": {
+					sawSimd = true
+				}
+				case "simd/internal/bridge": {
+					sawBridge = true
+				}
+				}
 			}
 		}
 	}
-
 	r.Sync(pkgbits.SyncEOF)
-
 	pkg.MarkComplete()
-	if sawSimd {
-		if simdPkg := pr.imports["simd"]; simdPkg != nil {
-			simdPkg.MarkComplete()
+	if (sawSimd) {
+		{
+			var simdPkg = pr.imports["simd"]
+			if (simdPkg != null) {
+				simdPkg.MarkComplete()
+			}
 		}
 	}
-	if sawBridge {
-		if bridgePkg := pr.imports["simd/internal/bridge"]; bridgePkg != nil {
-			bridgePkg.MarkComplete()
+	if (sawBridge) {
+		{
+			var bridgePkg = pr.imports["simd/internal/bridge"]
+			if (bridgePkg != null) {
+				bridgePkg.MarkComplete()
+			}
 		}
 	}
 	return pkg
 }
 
-type reader struct {
-	pkgbits.Decoder
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported reader type, as before the migration.
+// Migration note: embedding is an explicit field in the same
+// position; promoted methods are forwarded explicitly below
+// the shape where needed, and promoted field uses name the
+// embedded field.
+export Decoder
 
-	p *pkgReader
+interface Reader {
+	Decoder: pkgbits.Decoder
 
-	dict    *readerDict
-	delayed []func()
+	p: *PkgReader
+
+	dict: *ReaderDict
+	delayed: []func()
 }
 
-type readerDict struct {
-	rtbounds []typeInfo
-	rtparams []*types2.TypeParam
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported readerDict type, as before the migration.
+interface ReaderDict {
+	rtbounds: []TypeInfo
+	rtparams: []*types2.TypeParam
 
-	tbounds []typeInfo
-	tparams []*types2.TypeParam
+	tbounds: []TypeInfo
+	tparams: []*types2.TypeParam
 
-	derived      []derivedInfo
-	derivedTypes []types2.Type
+	derived: []DerivedInfo
+	derivedTypes: []types2.Type
 }
 
-type readerTypeBound struct {
-	derived  bool
-	boundIdx int
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported readerTypeBound type, as before the migration.
+interface ReaderTypeBound {
+	derived: boolean
+	boundIdx: int
 }
 
-func (pr *pkgReader) newReader(k pkgbits.SectionKind, idx pkgbits.Index, marker pkgbits.SyncMarker) *reader {
-	return &reader{
+func (pr: *PkgReader) newReader(k: pkgbits.SectionKind, idx: pkgbits.Index, marker: pkgbits.SyncMarker): *Reader {
+	return &Reader{
 		Decoder: pr.NewDecoder(k, idx, marker),
 		p:       pr,
 	}
 }
 
-func (pr *pkgReader) tempReader(k pkgbits.SectionKind, idx pkgbits.Index, marker pkgbits.SyncMarker) *reader {
-	return &reader{
+func (pr: *PkgReader) tempReader(k: pkgbits.SectionKind, idx: pkgbits.Index, marker: pkgbits.SyncMarker): *Reader {
+	return &Reader{
 		Decoder: pr.TempDecoder(k, idx, marker),
 		p:       pr,
 	}
 }
 
-func (pr *pkgReader) retireReader(r *reader) {
+func (pr: *PkgReader) retireReader(r: *Reader) {
 	pr.RetireDecoder(&r.Decoder)
 }
 
 // @@@ Positions
-
-func (r *reader) pos() syntax.Pos {
+func (r: *Reader) pos(): syntax.Pos {
 	r.Sync(pkgbits.SyncPos)
-	if !r.Bool() {
+	if (!r.Bool()) {
 		return syntax.Pos{}
 	}
-
 	// TODO(mdempsky): Delta encoding.
-	posBase := r.posBase()
-	line := r.Uint()
-	col := r.Uint()
+	var posBase = r.posBase()
+	var line = r.Uint()
+	var col = r.Uint()
 	return syntax.MakePos(posBase, line, col)
 }
 
-func (r *reader) posBase() *syntax.PosBase {
+func (r: *Reader) posBase(): *syntax.PosBase {
 	return r.p.posBaseIdx(r.Reloc(pkgbits.SectionPosBase))
 }
 
-func (pr *pkgReader) posBaseIdx(idx pkgbits.Index) *syntax.PosBase {
-	if b := pr.posBases[idx]; b != nil {
+func (pr: *PkgReader) posBaseIdx(idx: pkgbits.Index): *syntax.PosBase {
+	{
+		var b = pr.posBases[idx]
+		if (b != null) {
+			return b
+		}
+	}
+	{
+		var b: *syntax.PosBase
+		{
+			var r = pr.tempReader(pkgbits.SectionPosBase, idx, pkgbits.SyncPosBase)
+			var filename = r.String()
+			if (r.Bool()) {
+				b = syntax.NewTrimmedFileBase(filename, true)
+			} else {
+				var pos = r.pos()
+				var line = r.Uint()
+				var col = r.Uint()
+				b = syntax.NewLineBase(pos, filename, true, line, col)
+			}
+			pr.retireReader(r)
+		}
+		pr.posBases[idx] = b
 		return b
 	}
-	var b *syntax.PosBase
-	{
-		r := pr.tempReader(pkgbits.SectionPosBase, idx, pkgbits.SyncPosBase)
-
-		filename := r.String()
-
-		if r.Bool() {
-			b = syntax.NewTrimmedFileBase(filename, true)
-		} else {
-			pos := r.pos()
-			line := r.Uint()
-			col := r.Uint()
-			b = syntax.NewLineBase(pos, filename, true, line, col)
-		}
-		pr.retireReader(r)
-	}
-
-	pr.posBases[idx] = b
-	return b
 }
 
 // @@@ Packages
-
-func (r *reader) pkg() *types2.Package {
+func (r: *Reader) pkg(): *types2.Package {
 	r.Sync(pkgbits.SyncPkg)
 	return r.p.pkgIdx(r.Reloc(pkgbits.SectionPkg))
 }
 
-func (pr *pkgReader) pkgIdx(idx pkgbits.Index) *types2.Package {
+func (pr: *PkgReader) pkgIdx(idx: pkgbits.Index): *types2.Package {
 	// TODO(mdempsky): Consider using some non-nil pointer to indicate
 	// the universe scope, so we don't need to keep re-reading it.
-	if pkg := pr.pkgs[idx]; pkg != nil {
-		return pkg
+	{
+		var pkg = pr.pkgs[idx]
+		if (pkg != null) {
+			return pkg
+		}
 	}
-
-	pkg := pr.newReader(pkgbits.SectionPkg, idx, pkgbits.SyncPkgDef).doPkg()
+	var pkg = pr.newReader(pkgbits.SectionPkg, idx, pkgbits.SyncPkgDef).doPkg()
 	pr.pkgs[idx] = pkg
 	return pkg
 }
 
-func (r *reader) doPkg() *types2.Package {
-	path := r.String()
-	switch path {
-	case "":
+func (r: *Reader) doPkg(): *types2.Package {
+	var path = r.String()
+	switch (path) {
+	case "": {
 		path = r.p.PkgPath()
-	case "builtin":
-		return nil // universe
-	case "unsafe":
+	}
+	case "builtin": {
+		return null // universe
+	}
+	case "unsafe": {
 		return types2.Unsafe
 	}
-
-	if pkg := r.p.imports[path]; pkg != nil {
-		return pkg
 	}
-
-	name := r.String()
-	pkg := types2.NewPackage(path, name)
+	{
+		var pkg = r.p.imports[path]
+		if (pkg != null) {
+			return pkg
+		}
+	}
+	var name = r.String()
+	var pkg = types2.NewPackage(path, name)
 	r.p.imports[path] = pkg
-
 	// TODO(mdempsky): The list of imported packages is important for
-	// gecko/types, but we could probably skip populating it for types2.
-	imports := make([]*types2.Package, r.Len())
-	for i := range imports {
-		imports[i] = r.pkg()
+	// go/types, but we could probably skip populating it for types2.
+	var imports = make([]*types2.Package, r.Len())
+	{
+		var i: int
+		for (i = range imports) {
+			imports[i] = r.pkg()
+		}
 	}
 	pkg.SetImports(imports)
-
 	return pkg
 }
 
 // @@@ Types
-
-func (r *reader) typ() types2.Type {
+func (r: *Reader) typ(): types2.Type {
 	return r.p.typIdx(r.typInfo(), r.dict)
 }
 
-func (r *reader) typInfo() typeInfo {
+func (r: *Reader) typInfo(): TypeInfo {
 	r.Sync(pkgbits.SyncType)
-	if r.Bool() {
-		return typeInfo{idx: pkgbits.Index(r.Len()), derived: true}
+	if (r.Bool()) {
+		return TypeInfo{idx: pkgbits.Index(r.Len()), derived: true}
 	}
-	return typeInfo{idx: r.Reloc(pkgbits.SectionType), derived: false}
+	return TypeInfo{idx: r.Reloc(pkgbits.SectionType), derived: false}
 }
 
-func (pr *pkgReader) typIdx(info typeInfo, dict *readerDict) types2.Type {
-	idx := info.idx
-	var where *types2.Type
-	if info.derived {
+func (pr: *PkgReader) typIdx(info: TypeInfo, dict: *ReaderDict): types2.Type {
+	var idx = info.idx
+	var where: *types2.Type
+	if (info.derived) {
 		where = &dict.derivedTypes[idx]
 		idx = dict.derived[idx].idx
 	} else {
 		where = &pr.typs[idx]
 	}
-
-	if typ := *where; typ != nil {
+	{
+		var typ = *where
+		if (typ != null) {
+			return typ
+		}
+	}
+	{
+		var typ: types2.Type
+		{
+			var r = pr.tempReader(pkgbits.SectionType, idx, pkgbits.SyncTypeIdx)
+			r.dict = dict
+			typ = r.doTyp()
+			assert(typ != null)
+			pr.retireReader(r)
+		}
+		// See comment in pkgReader.typIdx explaining how this happens.
+		{
+			var prev = *where
+			if (prev != null) {
+				return prev
+			}
+		}
+		(*where) = typ
 		return typ
 	}
+}
 
-	var typ types2.Type
+func (r: *Reader) doTyp(): (res: types2.Type) {
 	{
-		r := pr.tempReader(pkgbits.SectionType, idx, pkgbits.SyncTypeIdx)
-		r.dict = dict
-
-		typ = r.doTyp()
-		assert(typ != nil)
-		pr.retireReader(r)
-	}
-
-	// See comment in pkgReader.typIdx explaining how this happens.
-	if prev := *where; prev != nil {
-		return prev
-	}
-
-	*where = typ
-	return typ
-}
-
-func (r *reader) doTyp() (res types2.Type) {
-	switch tag := pkgbits.CodeType(r.Code(pkgbits.SyncType)); tag {
-	default:
-		base.FatalfAt(src.NoXPos, "unhandled type tag: %v", tag)
-		panic("unreachable")
-
-	case pkgbits.TypeBasic:
-		return types2.Typ[r.Len()]
-
-	case pkgbits.TypeNamed:
-		obj, targs := r.obj()
-		name := obj.(*types2.TypeName)
-		if len(targs) != 0 {
-			t, _ := types2.Instantiate(r.p.ctxt, name.Type(), targs, false)
-			return t
+		var tag = pkgbits.CodeType(r.Code(pkgbits.SyncType))
+		switch (tag) {
+		default: {
+			base.FatalfAt(src.NoXPos, "unhandled type tag: %v", tag)
+			panic("unreachable")
 		}
-		return name.Type()
-
-	case pkgbits.TypeTypeParam:
-		n := r.Len()
-		if n < len(r.dict.rtbounds) {
-			return r.dict.rtparams[n]
+		case pkgbits.TypeBasic: {
+			return types2.Typ[r.Len()]
 		}
-		return r.dict.tparams[n-len(r.dict.rtbounds)]
-
-	case pkgbits.TypeArray:
-		len := int64(r.Uint64())
-		return types2.NewArray(r.typ(), len)
-	case pkgbits.TypeChan:
-		dir := types2.ChanDir(r.Len())
-		return types2.NewChan(dir, r.typ())
-	case pkgbits.TypeMap:
-		return types2.NewMap(r.typ(), r.typ())
-	case pkgbits.TypePointer:
-		return types2.NewPointer(r.typ())
-	case pkgbits.TypeSignature:
-		return r.signature(nil, nil, nil)
-	case pkgbits.TypeSlice:
-		return types2.NewSlice(r.typ())
-	case pkgbits.TypeStruct:
-		return r.structType()
-	case pkgbits.TypeInterface:
-		return r.interfaceType()
-	case pkgbits.TypeUnion:
-		return r.unionType()
-	}
-}
-
-func (r *reader) structType() *types2.Struct {
-	fields := make([]*types2.Var, r.Len())
-	var tags []string
-	for i := range fields {
-		pos := r.pos()
-		pkg, name := r.selector()
-		ftyp := r.typ()
-		tag := r.String()
-		embedded := r.Bool()
-
-		fields[i] = types2.NewField(pos, pkg, name, ftyp, embedded)
-		if tag != "" {
-			for len(tags) < i {
-				tags = append(tags, "")
+		case pkgbits.TypeNamed: {
+			var obj, targs = r.obj()
+			var name = obj.(*types2.TypeName)
+			if (len(targs) != 0) {
+				var t, _ = types2.Instantiate(r.p.ctxt, name.Type(), targs, false)
+				return t
 			}
-			tags = append(tags, tag)
+			return name.Type()
+		}
+		case pkgbits.TypeTypeParam: {
+			var n = r.Len()
+			if (n < len(r.dict.rtbounds)) {
+				return r.dict.rtparams[n]
+			}
+			return r.dict.tparams[n-len(r.dict.rtbounds)]
+		}
+		case pkgbits.TypeArray: {
+			var len = int64(r.Uint64())
+			return types2.NewArray(r.typ(), len)
+		}
+		case pkgbits.TypeChan: {
+			var dir = types2.ChanDir(r.Len())
+			return types2.NewChan(dir, r.typ())
+		}
+		case pkgbits.TypeMap: {
+			return types2.NewMap(r.typ(), r.typ())
+		}
+		case pkgbits.TypePointer: {
+			return types2.NewPointer(r.typ())
+		}
+		case pkgbits.TypeSignature: {
+			return r.signature(null, null, null)
+		}
+		case pkgbits.TypeSlice: {
+			return types2.NewSlice(r.typ())
+		}
+		case pkgbits.TypeStruct: {
+			return r.structType()
+		}
+		case pkgbits.TypeInterface: {
+			return r.interfaceType()
+		}
+		case pkgbits.TypeUnion: {
+			return r.unionType()
+		}
+		}
+	}
+}
+
+func (r: *Reader) structType(): *types2.Struct {
+	var fields = make([]*types2.Var, r.Len())
+	var tags: []string
+	{
+		var i: int
+		for (i = range fields) {
+			var pos = r.pos()
+			var pkg, name = r.selector()
+			var ftyp = r.typ()
+			var tag = r.String()
+			var embedded = r.Bool()
+			fields[i] = types2.NewField(pos, pkg, name, ftyp, embedded)
+			if (tag != "") {
+				for (len(tags) < i) {
+					tags = append(tags, "")
+				}
+				tags = append(tags, tag)
+			}
 		}
 	}
 	return types2.NewStruct(fields, tags)
 }
 
-func (r *reader) unionType() *types2.Union {
-	terms := make([]*types2.Term, r.Len())
-	for i := range terms {
-		terms[i] = types2.NewTerm(r.Bool(), r.typ())
+func (r: *Reader) unionType(): *types2.Union {
+	var terms = make([]*types2.Term, r.Len())
+	{
+		var i: int
+		for (i = range terms) {
+			terms[i] = types2.NewTerm(r.Bool(), r.typ())
+		}
 	}
 	return types2.NewUnion(terms)
 }
 
-func (r *reader) interfaceType() *types2.Interface {
-	methods := make([]*types2.Func, r.Len())
-	embeddeds := make([]types2.Type, r.Len())
-	implicit := len(methods) == 0 && len(embeddeds) == 1 && r.Bool()
-
-	for i := range methods {
-		pos := r.pos()
-		pkg, name := r.selector()
-		mtyp := r.signature(nil, nil, nil)
-		methods[i] = types2.NewFunc(pos, pkg, name, mtyp)
+func (r: *Reader) interfaceType(): *types2.Interface {
+	var methods = make([]*types2.Func, r.Len())
+	var embeddeds = make([]types2.Type, r.Len())
+	var implicit = len(methods) == 0 && len(embeddeds) == 1 && r.Bool()
+	{
+		var i: int
+		for (i = range methods) {
+			var pos = r.pos()
+			var pkg, name = r.selector()
+			var mtyp = r.signature(null, null, null)
+			methods[i] = types2.NewFunc(pos, pkg, name, mtyp)
+		}
 	}
-
-	for i := range embeddeds {
-		embeddeds[i] = r.typ()
+	{
+		{
+			var i: int
+			for (i = range embeddeds) {
+				embeddeds[i] = r.typ()
+			}
+		}
 	}
-
-	iface := types2.NewInterfaceType(methods, embeddeds)
-	if implicit {
+	var iface = types2.NewInterfaceType(methods, embeddeds)
+	if (implicit) {
 		iface.MarkImplicit()
 	}
 	return iface
 }
 
-func (r *reader) signature(recv *types2.Var, rtparams, tparams []*types2.TypeParam) *types2.Signature {
+func (r: *Reader) signature(recv: *types2.Var, rtparams: []*types2.TypeParam, tparams: []*types2.TypeParam): *types2.Signature {
 	r.Sync(pkgbits.SyncSignature)
-
-	params := r.params()
-	results := r.params()
-	variadic := r.Bool()
-
+	var params = r.params()
+	var results = r.params()
+	var variadic = r.Bool()
 	return types2.NewSignatureType(recv, rtparams, tparams, params, results, variadic)
 }
 
-func (r *reader) params() *types2.Tuple {
+func (r: *Reader) params(): *types2.Tuple {
 	r.Sync(pkgbits.SyncParams)
-	params := make([]*types2.Var, r.Len())
-	for i := range params {
-		params[i] = r.param()
+	var params = make([]*types2.Var, r.Len())
+	{
+		var i: int
+		for (i = range params) {
+			params[i] = r.param()
+		}
 	}
 	return types2.NewTuple(params...)
 }
 
-func (r *reader) param() *types2.Var {
+func (r: *Reader) param(): *types2.Var {
 	r.Sync(pkgbits.SyncParam)
-
-	pos := r.pos()
-	pkg, name := r.localIdent()
-	typ := r.typ()
-
+	var pos = r.pos()
+	var pkg, name = r.localIdent()
+	var typ = r.typ()
 	return types2.NewParam(pos, pkg, name, typ)
 }
 
 // @@@ Objects
-
-func (r *reader) obj() (types2.Object, []types2.Type) {
+func (r: *Reader) obj(): (out: types2.Object, out2: []types2.Type) {
 	r.Sync(pkgbits.SyncObject)
-
-	if r.Version().Has(pkgbits.DerivedFuncInstance) {
+	if (r.Version().Has(pkgbits.DerivedFuncInstance)) {
 		assert(!r.Bool())
 	}
-
-	pkg, name := r.p.objIdx(r.Reloc(pkgbits.SectionObj))
-	obj := pkg.Scope().Lookup(name)
-
-	targs := make([]types2.Type, r.Len())
-	for i := range targs {
-		targs[i] = r.typ()
+	var pkg, name = r.p.objIdx(r.Reloc(pkgbits.SectionObj))
+	var obj = pkg.Scope().Lookup(name)
+	var targs = make([]types2.Type, r.Len())
+	{
+		var i: int
+		for (i = range targs) {
+			targs[i] = r.typ()
+		}
 	}
-
 	return obj, targs
 }
 
-func (pr *pkgReader) objIdx(idx pkgbits.Index) (*types2.Package, string) {
-	var objPkg *types2.Package
-	var objName string
-	var tag pkgbits.CodeObj
+func (pr: *PkgReader) objIdx(idx: pkgbits.Index): (out: *types2.Package, out2: string) {
+	var objPkg: *types2.Package
+	var objName: string
+	var tag: pkgbits.CodeObj
 	{
-		rname := pr.tempReader(pkgbits.SectionName, idx, pkgbits.SyncObject1)
-
+		var rname = pr.tempReader(pkgbits.SectionName, idx, pkgbits.SyncObject1)
 		objPkg, objName = rname.qualifiedIdent()
 		assert(objName != "")
-
 		tag = pkgbits.CodeObj(rname.Code(pkgbits.SyncCodeObj))
 		pr.retireReader(rname)
 	}
-
-	if tag == pkgbits.ObjStub {
-		base.Assertf(objPkg == nil || objPkg == types2.Unsafe, "unexpected stub package: %v", objPkg)
+	if (tag == pkgbits.ObjStub) {
+		base.Assertf(objPkg == null || objPkg == types2.Unsafe, "unexpected stub package: %v", objPkg)
 		return objPkg, objName
 	}
+	objPkg.Scope().InsertLazy(objName, func(): types2.Object {
+		var dict = pr.objDictIdx(idx)
 
-	objPkg.Scope().InsertLazy(objName, func() types2.Object {
-		dict := pr.objDictIdx(idx)
-
-		r := pr.newReader(pkgbits.SectionObj, idx, pkgbits.SyncObject1)
+		var r = pr.newReader(pkgbits.SectionObj, idx, pkgbits.SyncObject1)
 		r.dict = dict
 
-		switch tag {
-		default:
+		switch (tag) {
+		default: {
 			panic("weird")
-
-		case pkgbits.ObjAlias:
-			pos := r.pos()
-			var tparams []*types2.TypeParam
-			if r.Version().Has(pkgbits.AliasTypeParamNames) {
+		}
+		case pkgbits.ObjAlias: {
+			var pos = r.pos()
+			var tparams: []*types2.TypeParam
+			if (r.Version().Has(pkgbits.AliasTypeParamNames)) {
 				tparams = r.typeParamNames(false, false)
 			}
-			typ := r.typ()
+			var typ = r.typ()
 			return newAliasTypeName(pr.enableAlias, pos, objPkg, objName, typ, tparams)
-
-		case pkgbits.ObjConst:
-			pos := r.pos()
-			typ := r.typ()
-			val := r.Value()
+		}
+		case pkgbits.ObjConst: {
+			var pos = r.pos()
+			var typ = r.typ()
+			var val = r.Value()
 			return types2.NewConst(pos, objPkg, objName, typ, val)
-
-		case pkgbits.ObjFunc:
-			pos := r.pos()
-			if r.Version().Has(pkgbits.GenericMethods) {
+		}
+		case pkgbits.ObjFunc: {
+			var pos = r.pos()
+			if (r.Version().Has(pkgbits.GenericMethods)) {
 				assert(!r.Bool()) // generic methods are read in their defining type
 			}
-			tparams := r.typeParamNames(false, false)
-			sig := r.signature(nil, nil, tparams)
+			var tparams = r.typeParamNames(false, false)
+			var sig = r.signature(null, null, tparams)
 			return types2.NewFunc(pos, objPkg, objName, sig)
+		}
+		case pkgbits.ObjType: {
+			var pos = r.pos()
 
-		case pkgbits.ObjType:
-			pos := r.pos()
-
-			return types2.NewTypeNameLazy(pos, objPkg, objName, func(_ *types2.Named) ([]*types2.TypeParam, types2.Type, []*types2.Func, []func()) {
-				tparams := r.typeParamNames(true, false)
+			return types2.NewTypeNameLazy(pos, objPkg, objName, func(_: *types2.Named): (out: []*types2.TypeParam, out2: types2.Type, out3: []*types2.Func, out4: []func()) {
+				var tparams = r.typeParamNames(true, false)
 
 				// TODO(mdempsky): Rewrite receiver types to underlying is an
-				// Interface? The gecko/types importer does this (I think because
+				// Interface? The go/types importer does this (I think because
 				// unit tests expected that), but cmd/compile doesn't care
 				// about it, so maybe we can avoid worrying about that here.
-				underlying := r.typ().Underlying()
+				var underlying = r.typ().Underlying()
 
-				type indexedMethod struct {
-					index int // (or -1 in V4)
-					fn    *types2.Func
-				}
-				var methods []indexedMethod
+				type indexedMethod (AnonShape1)
+				var methods: []indexedMethod
 
-				if r.Version().Has(pkgbits.GenericMethods) {
+				if (r.Version().Has(pkgbits.GenericMethods)) {
 					// V4 (go1.27.0) emitted all non-generic methods
 					// before all generic ones, discarding source
 					// order: a bug (github.com/TheKingDevs/gecko/issue/81188).
@@ -495,207 +551,463 @@ func (pr *pkgReader) objIdx(idx pkgbits.Index) (*types2.Package, string) {
 					// index along with each method.
 
 					// ordinary methods
-					for range r.Len() {
-						idx, m := r.method(true)
+					for (_ = range r.Len()) {
+						var idx, m = r.method(true)
 						methods = append(methods, indexedMethod{idx, m})
 					}
 
 					// generic methods
-					for range r.Len() {
+					for (_ = range r.Len()) {
 						// Careful: objIdx is used to read in package-scoped declarations, which
 						// methods are not. Instead, decode it here. This makes it easier to
 						// associate it with the type and avoids the main objIdx loop.
-						idx := r.Reloc(pkgbits.SectionObj)
+						var idx = r.Reloc(pkgbits.SectionObj)
 
-						t := pr.tempReader(pkgbits.SectionObj, idx, pkgbits.SyncObject1)
+						var t = pr.tempReader(pkgbits.SectionObj, idx, pkgbits.SyncObject1)
 						t.dict = pr.objDictIdx(idx)
 
-						pos := t.pos()
+						var pos = t.pos()
 						assert(t.Bool()) // generic method
-						pkg, name := t.selector()
-						rtparams := t.typeParamNames(true, true)
-						recv := t.param()
-						methodIdx := -1
-						if r.Version().Has(pkgbits.PreserveMethodOrder) {
+						var pkg, name = t.selector()
+						var rtparams = t.typeParamNames(true, true)
+						var recv = t.param()
+						var methodIdx = -1
+						if (r.Version().Has(pkgbits.PreserveMethodOrder)) {
 							methodIdx = t.Len()
 						}
-						tparams := t.typeParamNames(true, false)
-						sig := t.signature(recv, rtparams, tparams)
+						var tparams = t.typeParamNames(true, false)
+						var sig = t.signature(recv, rtparams, tparams)
 
 						r.delayed = append(r.delayed, t.delayed...) // propagate before retiring
 						pr.retireReader(t)
 						methods = append(methods, indexedMethod{methodIdx, types2.NewFunc(pos, pkg, name, sig)})
 					}
 
-					if r.Version().Has(pkgbits.PreserveMethodOrder) {
-						slices.SortFunc(methods, func(a, b indexedMethod) int {
+					if (r.Version().Has(pkgbits.PreserveMethodOrder)) {
+						slices.SortFunc(methods, func(a: indexedMethod, b: indexedMethod): int {
 							return cmp.Compare(a.index, b.index)
 						})
 					}
 				} else {
-					for range r.Len() {
-						_, m := r.method(true)
+					for (_ = range r.Len()) {
+						var _, m = r.method(true)
 						methods = append(methods, indexedMethod{-1, m})
 					}
 				}
 
-				funcs := make([]*types2.Func, len(methods))
-				for i, m := range methods {
+				var funcs = make([]*types2.Func, len(methods))
+				{
+				{
+				var i: int
+				var m: indexedMethod
+				for (i, m = range methods) {
 					funcs[i] = m.fn
+				}
+				}
 				}
 
 				return tparams, underlying, funcs, r.delayed
 			})
-
-		case pkgbits.ObjVar:
-			pos := r.pos()
-			typ := r.typ()
+		}
+		case pkgbits.ObjVar: {
+			var pos = r.pos()
+			var typ = r.typ()
 			return types2.NewVar(pos, objPkg, objName, typ)
 		}
+		}
 	})
-
 	return objPkg, objName
 }
 
-func (pr *pkgReader) objDictIdx(idx pkgbits.Index) *readerDict {
-	var dict readerDict
+func (pr: *PkgReader) objDictIdx(idx: pkgbits.Index): *ReaderDict {
+	var dict: ReaderDict
 	{
-		r := pr.tempReader(pkgbits.SectionObjDict, idx, pkgbits.SyncObject1)
-
-		if implicits := r.Len(); implicits != 0 {
-			base.Fatalf("unexpected object with %v implicit type parameter(s)", implicits)
-		}
-
-		nreceivers := 0
-		if r.Version().Has(pkgbits.GenericMethods) {
-			nreceivers = r.Len()
-		}
-		nexplicits := r.Len()
-
-		dict.rtbounds = make([]typeInfo, nreceivers)
-		for i := range dict.rtbounds {
-			dict.rtbounds[i] = r.typInfo()
-		}
-
-		dict.tbounds = make([]typeInfo, nexplicits)
-		for i := range dict.tbounds {
-			dict.tbounds[i] = r.typInfo()
-		}
-
-		dict.derived = make([]derivedInfo, r.Len())
-		dict.derivedTypes = make([]types2.Type, len(dict.derived))
-		for i := range dict.derived {
-			dict.derived[i] = derivedInfo{idx: r.Reloc(pkgbits.SectionType)}
-			if r.Version().Has(pkgbits.DerivedInfoNeeded) {
-				assert(!r.Bool())
+		var r = pr.tempReader(pkgbits.SectionObjDict, idx, pkgbits.SyncObject1)
+		{
+			var implicits = r.Len()
+			if (implicits != 0) {
+				base.Fatalf("unexpected object with %v implicit type parameter(s)", implicits)
 			}
 		}
-
+		var nreceivers = 0
+		if (r.Version().Has(pkgbits.GenericMethods)) {
+			nreceivers = r.Len()
+		}
+		var nexplicits = r.Len()
+		dict.rtbounds = make([]TypeInfo, nreceivers)
+		{
+			var i: int
+			for (i = range dict.rtbounds) {
+				dict.rtbounds[i] = r.typInfo()
+			}
+		}
+		dict.tbounds = make([]TypeInfo, nexplicits)
+		{
+			{
+				var i: int
+				for (i = range dict.tbounds) {
+					dict.tbounds[i] = r.typInfo()
+				}
+			}
+		}
+		dict.derived = make([]DerivedInfo, r.Len())
+		dict.derivedTypes = make([]types2.Type, len(dict.derived))
+		{
+			{
+				var i: int
+				for (i = range dict.derived) {
+					dict.derived[i] = DerivedInfo{idx: r.Reloc(pkgbits.SectionType)}
+					if (r.Version().Has(pkgbits.DerivedInfoNeeded)) {
+						assert(!r.Bool())
+					}
+				}
+			}
+		}
 		pr.retireReader(r)
 	}
 	// function references follow, but reader doesn't need those
-
 	return &dict
 }
 
-func (r *reader) typeParamNames(isLazy bool, isGenMeth bool) []*types2.TypeParam {
+func (r: *Reader) typeParamNames(isLazy: boolean, isGenMeth: boolean): []*types2.TypeParam {
 	r.Sync(pkgbits.SyncTypeParamNames)
-
 	// Note: This code assumes there are no implicit type parameters.
 	// This is fine since it only reads exported declarations, which
 	// never have implicits.
-
-	var in []typeInfo
-	var out *[]*types2.TypeParam
-	if isGenMeth {
+	var in: []TypeInfo
+	var out: *[]*types2.TypeParam
+	if (isGenMeth) {
 		in = r.dict.rtbounds
 		out = &r.dict.rtparams
 	} else {
 		in = r.dict.tbounds
 		out = &r.dict.tparams
 	}
-
-	if len(in) == 0 {
-		return nil
+	if (len(in) == 0) {
+		return null
 	}
-
 	// Careful: Type parameter lists may have cycles. To allow for this,
 	// we construct the type parameter list in two passes: first we
 	// create all the TypeNames and TypeParams, then we construct and
 	// set the bound type.
-
 	// We have to save tparams outside of the closure, because typeParamNames
 	// can be called multiple times with the same dictionary instance.
-	tparams := make([]*types2.TypeParam, len(in))
-	*out = tparams
-
-	for i := range in {
-		pos := r.pos()
-		pkg, name := r.localIdent()
-
-		tname := types2.NewTypeName(pos, pkg, name, nil)
-		tparams[i] = types2.NewTypeParam(tname, nil)
+	var tparams = make([]*types2.TypeParam, len(in))
+	(*out) = tparams
+	{
+		var i: int
+		for (i = range in) {
+			var pos = r.pos()
+			var pkg, name = r.localIdent()
+			var tname = types2.NewTypeName(pos, pkg, name, null)
+			tparams[i] = types2.NewTypeParam(tname, null)
+		}
 	}
-
 	// Type parameters that are read by lazy loaders cannot have their
 	// constraints set eagerly; do them after loading (github.com/TheKingDevs/gecko/issue/63285).
-	if isLazy {
+	if (isLazy) {
 		// The reader dictionary will continue mutating before we have time
 		// to call delayed functions; make a local copy of the constraints.
-		types := make([]types2.Type, len(in))
-		for i, info := range in {
-			types[i] = r.p.typIdx(info, r.dict)
+		var types = make([]types2.Type, len(in))
+		{
+			{
+				var i: int
+				var info: TypeInfo
+				for (i, info = range in) {
+					types[i] = r.p.typIdx(info, r.dict)
+				}
+			}
 		}
-
 		r.delayed = append(r.delayed, func() {
-			for i, typ := range types {
+			{
+			{
+			var i: int
+			var typ: types2.Type
+			for (i, typ = range types) {
 				tparams[i].SetConstraint(typ)
+			}
+			}
 			}
 		})
 	} else {
-		for i, info := range in {
-			tparams[i].SetConstraint(r.p.typIdx(info, r.dict))
+		{
+			{
+				var i: int
+				var info: TypeInfo
+				for (i, info = range in) {
+					tparams[i].SetConstraint(r.p.typIdx(info, r.dict))
+				}
+			}
 		}
 	}
-
 	return tparams
 }
 
-func (r *reader) method(isLazy bool) (int, *types2.Func) {
+func (r: *Reader) method(isLazy: boolean): (n: int, out: *types2.Func) {
 	r.Sync(pkgbits.SyncMethod)
-	idx := -1
-	if r.Version().Has(pkgbits.PreserveMethodOrder) {
+	var idx = -1
+	if (r.Version().Has(pkgbits.PreserveMethodOrder)) {
 		idx = r.Len()
 	}
-	pos := r.pos()
-	pkg, name := r.selector()
-
-	rtparams := r.typeParamNames(isLazy, false)
-	sig := r.signature(r.param(), rtparams, nil)
-
+	var pos = r.pos()
+	var pkg, name = r.selector()
+	var rtparams = r.typeParamNames(isLazy, false)
+	var sig = r.signature(r.param(), rtparams, null)
 	_ = r.pos() // TODO(mdempsky): Remove; this is a hacker for linker.gk.
 	return idx, types2.NewFunc(pos, pkg, name, sig)
 }
 
-func (r *reader) qualifiedIdent() (*types2.Package, string) { return r.ident(pkgbits.SyncSym) }
-func (r *reader) localIdent() (*types2.Package, string)     { return r.ident(pkgbits.SyncLocalIdent) }
-func (r *reader) selector() (*types2.Package, string)       { return r.ident(pkgbits.SyncSelector) }
+func (r: *Reader) qualifiedIdent(): (out: *types2.Package, out2: string) {
+	return r.ident(pkgbits.SyncSym)
+}
 
-func (r *reader) ident(marker pkgbits.SyncMarker) (*types2.Package, string) {
+func (r: *Reader) localIdent(): (out: *types2.Package, out2: string) {
+	return r.ident(pkgbits.SyncLocalIdent)
+}
+
+func (r: *Reader) selector(): (out: *types2.Package, out2: string) {
+	return r.ident(pkgbits.SyncSelector)
+}
+
+func (r: *Reader) ident(marker: pkgbits.SyncMarker): (out: *types2.Package, out2: string) {
 	r.Sync(marker)
 	return r.pkg(), r.String()
 }
 
 // newAliasTypeName returns a new TypeName, with a materialized *types2.Alias if supported.
-func newAliasTypeName(aliases bool, pos syntax.Pos, pkg *types2.Package, name string, rhs types2.Type, tparams []*types2.TypeParam) *types2.TypeName {
+func newAliasTypeName(aliases: boolean, pos: syntax.Pos, pkg: *types2.Package, name: string, rhs: types2.Type, tparams: []*types2.TypeParam): *types2.TypeName {
 	// Copied from x/tools/internal/aliases.NewAlias via
-	// GKROOT/src/gecko/internal/gcimporter/ureader.gk.
-	if aliases {
-		tname := types2.NewTypeName(pos, pkg, name, nil)
-		a := types2.NewAlias(tname, rhs) // form TypeName -> Alias cycle
+	// GOROOT/src/go/internal/gcimporter/ureader.gk.
+	if (aliases) {
+		var tname = types2.NewTypeName(pos, pkg, name, null)
+		var a = types2.NewAlias(tname, rhs) // form TypeName -> Alias cycle
 		a.SetTypeParams(tparams)
 		return tname
 	}
 	assert(len(tparams) == 0)
 	return types2.NewTypeName(pos, pkg, name, rhs)
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export AbsIdx
+
+func (x: *PkgReader) AbsIdx(k: pkgbits.SectionKind, idx: pkgbits.RelElemIdx): int {
+	return x.PkgDecoder.AbsIdx(k, idx)
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export DataIdx
+
+func (x: *PkgReader) DataIdx(k: pkgbits.SectionKind, idx: pkgbits.RelElemIdx): string {
+	return x.PkgDecoder.DataIdx(k, idx)
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export Fingerprint
+
+func (x: *PkgReader) Fingerprint(): [8]byte {
+	return x.PkgDecoder.Fingerprint()
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export NewDecoder
+
+func (x: *PkgReader) NewDecoder(k: pkgbits.SectionKind, idx: pkgbits.RelElemIdx, marker: pkgbits.SyncMarker): pkgbits.Decoder {
+	return x.PkgDecoder.NewDecoder(k, idx, marker)
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export NewDecoderRaw
+
+func (x: *PkgReader) NewDecoderRaw(k: pkgbits.SectionKind, idx: pkgbits.RelElemIdx): pkgbits.Decoder {
+	return x.PkgDecoder.NewDecoderRaw(k, idx)
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export NumElems
+
+func (x: *PkgReader) NumElems(k: pkgbits.SectionKind): int {
+	return x.PkgDecoder.NumElems(k)
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export PeekObj
+
+func (x: *PkgReader) PeekObj(idx: pkgbits.RelElemIdx): (out: string, out2: string, out3: pkgbits.CodeObj) {
+	return x.PkgDecoder.PeekObj(idx)
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export PeekPkgPath
+
+func (x: *PkgReader) PeekPkgPath(idx: pkgbits.RelElemIdx): string {
+	return x.PkgDecoder.PeekPkgPath(idx)
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export PkgPath
+
+func (x: *PkgReader) PkgPath(): string {
+	return x.PkgDecoder.PkgPath()
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export RetireDecoder
+
+func (x: *PkgReader) RetireDecoder(d: *pkgbits.Decoder) {
+	x.PkgDecoder.RetireDecoder(d)
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export StringIdx
+
+func (x: *PkgReader) StringIdx(idx: pkgbits.RelElemIdx): string {
+	return x.PkgDecoder.StringIdx(idx)
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export SyncMarkers
+
+func (x: *PkgReader) SyncMarkers(): boolean {
+	return x.PkgDecoder.SyncMarkers()
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export TempDecoder
+
+func (x: *PkgReader) TempDecoder(k: pkgbits.SectionKind, idx: pkgbits.RelElemIdx, marker: pkgbits.SyncMarker): pkgbits.Decoder {
+	return x.PkgDecoder.TempDecoder(k, idx, marker)
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export TempDecoderRaw
+
+func (x: *PkgReader) TempDecoderRaw(k: pkgbits.SectionKind, idx: pkgbits.RelElemIdx): pkgbits.Decoder {
+	return x.PkgDecoder.TempDecoderRaw(k, idx)
+}
+
+// Migration note: forwarding for the embedded PkgDecoder field;
+// embedding promotion has no native Gecko spelling.
+export TotalElems
+
+func (x: *PkgReader) TotalElems(): int {
+	return x.PkgDecoder.TotalElems()
+}
+
+// Migration note: forwarding for the embedded Decoder field;
+// embedding promotion has no native Gecko spelling.
+export Bool
+
+func (x: *Reader) Bool(): boolean {
+	return x.Decoder.Bool()
+}
+
+// Migration note: forwarding for the embedded Decoder field;
+// embedding promotion has no native Gecko spelling.
+export Code
+
+func (x: *Reader) Code(mark: pkgbits.SyncMarker): int {
+	return x.Decoder.Code(mark)
+}
+
+// Migration note: forwarding for the embedded Decoder field;
+// embedding promotion has no native Gecko spelling.
+export Int
+
+func (x: *Reader) Int(): int {
+	return x.Decoder.Int()
+}
+
+// Migration note: forwarding for the embedded Decoder field;
+// embedding promotion has no native Gecko spelling.
+export Int64
+
+func (x: *Reader) Int64(): int64 {
+	return x.Decoder.Int64()
+}
+
+// Migration note: forwarding for the embedded Decoder field;
+// embedding promotion has no native Gecko spelling.
+export Len
+
+func (x: *Reader) Len(): int {
+	return x.Decoder.Len()
+}
+
+// Migration note: forwarding for the embedded Decoder field;
+// embedding promotion has no native Gecko spelling.
+export Reloc
+
+func (x: *Reader) Reloc(k: pkgbits.SectionKind): pkgbits.RelElemIdx {
+	return x.Decoder.Reloc(k)
+}
+
+// Migration note: forwarding for the embedded Decoder field;
+// embedding promotion has no native Gecko spelling.
+export String
+
+func (x: *Reader) String(): string {
+	return x.Decoder.String()
+}
+
+// Migration note: forwarding for the embedded Decoder field;
+// embedding promotion has no native Gecko spelling.
+export Strings
+
+func (x: *Reader) Strings(): []string {
+	return x.Decoder.Strings()
+}
+
+// Migration note: forwarding for the embedded Decoder field;
+// embedding promotion has no native Gecko spelling.
+export Sync
+
+func (x: *Reader) Sync(mWant: pkgbits.SyncMarker) {
+	x.Decoder.Sync(mWant)
+}
+
+// Migration note: forwarding for the embedded Decoder field;
+// embedding promotion has no native Gecko spelling.
+export Uint
+
+func (x: *Reader) Uint(): uint {
+	return x.Decoder.Uint()
+}
+
+// Migration note: forwarding for the embedded Decoder field;
+// embedding promotion has no native Gecko spelling.
+export Uint64
+
+func (x: *Reader) Uint64(): uint64 {
+	return x.Decoder.Uint64()
+}
+
+// Migration note: forwarding for the embedded Decoder field;
+// embedding promotion has no native Gecko spelling.
+export Value
+
+func (x: *Reader) Value(): constant.Value {
+	return x.Decoder.Value()
+}
+
+// Migration note: forwarding for the embedded Decoder field;
+// embedding promotion has no native Gecko spelling.
+export Version
+
+func (x: *Reader) Version(): pkgbits.Version {
+	return x.Decoder.Version()
 }

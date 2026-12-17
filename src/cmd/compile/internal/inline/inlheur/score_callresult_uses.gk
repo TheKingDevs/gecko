@@ -1,14 +1,11 @@
 // Copyright 2023 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package inlheur
 
-import (
-	"cmd/compile/internal/ir"
-	"fmt"
-	"os"
-)
+import ir from "cmd/compile/internal/ir"
+import fmt from "fmt"
+import os from "os"
 
 // This file contains code to re-score callsites based on how the
 // results of the call were used.  Example:
@@ -31,31 +28,39 @@ import (
 // condition, then we will try to adjust the score for "bar" (on the
 // theory that if we inlined, we can constant fold / deadcode).
 
-type resultPropAndCS struct {
-	defcs *CallSite
-	props ResultPropBits
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported resultPropAndCS type, as before the migration.
+interface ResultPropAndCS {
+	defcs: *CallSite
+	props: ResultPropBits
 }
 
-type resultUseAnalyzer struct {
-	resultNameTab map[*ir.Name]resultPropAndCS
-	fn            *ir.Func
-	cstab         CallSiteTab
-	*condLevelTracker
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported resultUseAnalyzer type, as before the migration.
+// Migration note: embedding is an explicit field in the same
+// position; promoted methods are forwarded explicitly below
+// the shape where needed, and promoted field uses name the
+// embedded field.
+interface ResultUseAnalyzer {
+	resultNameTab: map[*ir.Name]ResultPropAndCS
+	fn: *ir.Func
+	cstab: CallSiteTab
+	condLevelTracker: *CondLevelTracker
 }
 
 // rescoreBasedOnCallResultUses examines how call results are used,
 // and tries to update the scores of calls based on how their results
 // are used in the function.
-func (csa *callSiteAnalyzer) rescoreBasedOnCallResultUses(fn *ir.Func, resultNameTab map[*ir.Name]resultPropAndCS, cstab CallSiteTab) {
+func (csa: *CallSiteAnalyzer) rescoreBasedOnCallResultUses(fn: *ir.Func, resultNameTab: map[*ir.Name]ResultPropAndCS, cstab: CallSiteTab) {
 	enableDebugTraceIfEnv()
-	rua := &resultUseAnalyzer{
+	var rua = &ResultUseAnalyzer{
 		resultNameTab:    resultNameTab,
 		fn:               fn,
 		cstab:            cstab,
-		condLevelTracker: new(condLevelTracker),
+		condLevelTracker: new(CondLevelTracker),
 	}
-	var doNode func(ir.Node) bool
-	doNode = func(n ir.Node) bool {
+	var doNode: func(_: ir.Node): boolean
+	doNode = func(n: ir.Node): boolean {
 		rua.nodeVisitPre(n)
 		ir.DoChildren(n, doNode)
 		rua.nodeVisitPost(n)
@@ -65,62 +70,64 @@ func (csa *callSiteAnalyzer) rescoreBasedOnCallResultUses(fn *ir.Func, resultNam
 	disableDebugTrace()
 }
 
-func (csa *callSiteAnalyzer) examineCallResults(cs *CallSite, resultNameTab map[*ir.Name]resultPropAndCS) map[*ir.Name]resultPropAndCS {
-	if debugTrace&debugTraceScoring != 0 {
+func (csa: *CallSiteAnalyzer) examineCallResults(cs: *CallSite, resultNameTab: map[*ir.Name]ResultPropAndCS): map[*ir.Name]ResultPropAndCS {
+	if (debugTrace&debugTraceScoring != 0) {
 		fmt.Fprintf(os.Stderr, "=-= examining call results for %q\n",
 			EncodeCallSiteKey(cs))
 	}
-
 	// Invoke a helper to pick out the specific ir.Name's the results
 	// from this call are assigned into, e.g. "x, y := fooBar()". If
 	// the call is not part of an assignment statement, or if the
 	// variables in question are not newly defined, then we'll receive
 	// an empty list here.
 	//
-	names, autoTemps, props := namesDefined(cs)
-	if len(names) == 0 {
+	var names, autoTemps, props = namesDefined(cs)
+	if (len(names) == 0) {
 		return resultNameTab
 	}
-
-	if debugTrace&debugTraceScoring != 0 {
+	if (debugTrace&debugTraceScoring != 0) {
 		fmt.Fprintf(os.Stderr, "=-= %d names defined\n", len(names))
 	}
-
 	// For each returned value, if the value has interesting
 	// properties (ex: always returns the same constant), and the name
 	// in question is never redefined, then make an entry in the
 	// result table for it.
 	const interesting = (ResultIsConcreteTypeConvertedToInterface |
 		ResultAlwaysSameConstant | ResultAlwaysSameInlinableFunc | ResultAlwaysSameFunc)
-	for idx, n := range names {
-		rprop := props.ResultFlags[idx]
-
-		if debugTrace&debugTraceScoring != 0 {
-			fmt.Fprintf(os.Stderr, "=-= props for ret %d %q: %s\n",
+	{
+		var idx: int
+		var n: *ir.Name
+		for (idx, n = range names) {
+			var rprop = props.ResultFlags[idx]
+			if (debugTrace&debugTraceScoring != 0) {
+				fmt.Fprintf(os.Stderr, "=-= props for ret %d %q: %s\n",
 				idx, n.Sym().Name, rprop.String())
-		}
-
-		if rprop&interesting == 0 {
-			continue
-		}
-		if csa.nameFinder.reassigned(n) {
-			continue
-		}
-		if resultNameTab == nil {
-			resultNameTab = make(map[*ir.Name]resultPropAndCS)
-		} else if _, ok := resultNameTab[n]; ok {
-			panic("should never happen")
-		}
-		entry := resultPropAndCS{
+			}
+			if (rprop&interesting == 0) {
+				continue
+			}
+			if (csa.nameFinder.reassigned(n)) {
+				continue
+			}
+			if (resultNameTab == null) {
+				resultNameTab = make(map[*ir.Name]ResultPropAndCS)
+			} else {
+				var _, ok = resultNameTab[n]
+				if (ok) {
+					panic("should never happen")
+				}
+			}
+			var entry = ResultPropAndCS{
 			defcs: cs,
 			props: rprop,
 		}
-		resultNameTab[n] = entry
-		if autoTemps[idx] != nil {
-			resultNameTab[autoTemps[idx]] = entry
-		}
-		if debugTrace&debugTraceScoring != 0 {
-			fmt.Fprintf(os.Stderr, "=-= add resultNameTab table entry n=%v autotemp=%v props=%s\n", n, autoTemps[idx], rprop.String())
+			resultNameTab[n] = entry
+			if (autoTemps[idx] != null) {
+				resultNameTab[autoTemps[idx]] = entry
+			}
+			if (debugTrace&debugTraceScoring != 0) {
+				fmt.Fprintf(os.Stderr, "=-= add resultNameTab table entry n=%v autotemp=%v props=%s\n", n, autoTemps[idx], rprop.String())
+			}
 		}
 	}
 	return resultNameTab
@@ -144,89 +151,99 @@ func (csa *callSiteAnalyzer) examineCallResults(cs *CallSite, resultNameTab map[
 // to the user-level variables. In such cases we return
 // first the user-level variable (in the first func result)
 // and then the auto-temp name in the second result.
-func namesDefined(cs *CallSite) ([]*ir.Name, []*ir.Name, *FuncProps) {
+func namesDefined(cs: *CallSite): (out: []*ir.Name, out2: []*ir.Name, out3: *FuncProps) {
 	// If this call doesn't feed into an assignment (and of course not
 	// all calls do), then we don't have anything to work with here.
-	if cs.Assign == nil {
-		return nil, nil, nil
+	if (cs.Assign == null) {
+		return null, null, null
 	}
-	funcInlHeur, ok := fpmap[cs.Callee]
-	if !ok {
+	var funcInlHeur, ok = fpmap[cs.Callee]
+	if (!ok) {
 		// TODO: add an assert/panic here.
-		return nil, nil, nil
+		return null, null, null
 	}
-	if len(funcInlHeur.props.ResultFlags) == 0 {
-		return nil, nil, nil
+	if (len(funcInlHeur.props.ResultFlags) == 0) {
+		return null, null, null
 	}
-
 	// Single return case.
-	if len(funcInlHeur.props.ResultFlags) == 1 {
-		asgn, ok := cs.Assign.(*ir.AssignStmt)
-		if !ok {
-			return nil, nil, nil
+	if (len(funcInlHeur.props.ResultFlags) == 1) {
+		var asgn, ok = cs.Assign.(*ir.AssignStmt)
+		if (!ok) {
+			return null, null, null
 		}
 		// locate name being assigned
-		aname, ok := asgn.X.(*ir.Name)
-		if !ok {
-			return nil, nil, nil
+		var aname, ok1 = asgn.X.(*ir.Name)
+		ok = ok1
+		if (!ok) {
+			return null, null, null
 		}
-		return []*ir.Name{aname}, []*ir.Name{nil}, funcInlHeur.props
+		return []*ir.Name{aname}, []*ir.Name{null}, funcInlHeur.props
 	}
-
 	// Multi-return case
-	asgn, ok := cs.Assign.(*ir.AssignListStmt)
-	if !ok || !asgn.Def {
-		return nil, nil, nil
+	var asgn, ok2 = cs.Assign.(*ir.AssignListStmt)
+	ok = ok2
+	if (!ok || !asgn.Def) {
+		return null, null, null
 	}
-	userVars := make([]*ir.Name, len(funcInlHeur.props.ResultFlags))
-	autoTemps := make([]*ir.Name, len(funcInlHeur.props.ResultFlags))
-	for idx, x := range asgn.Lhs {
-		if n, ok := x.(*ir.Name); ok {
-			userVars[idx] = n
-			r := asgn.Rhs[idx]
-			if r.Op() == ir.OCONVNOP {
-				r = r.(*ir.ConvExpr).X
-			}
-			if ir.IsAutoTmp(r) {
-				autoTemps[idx] = r.(*ir.Name)
-			}
-			if debugTrace&debugTraceScoring != 0 {
-				fmt.Fprintf(os.Stderr, "=-= multi-ret namedef uv=%v at=%v\n",
+	var userVars = make([]*ir.Name, len(funcInlHeur.props.ResultFlags))
+	var autoTemps = make([]*ir.Name, len(funcInlHeur.props.ResultFlags))
+	{
+		var idx: int
+		var x: ir.Node
+		for (idx, x = range asgn.Lhs) {
+			{
+				var n, ok = x.(*ir.Name)
+				if (ok) {
+					userVars[idx] = n
+					var r = asgn.Rhs[idx]
+					if (r.Op() == ir.OCONVNOP) {
+						r = r.(*ir.ConvExpr).X
+					}
+					if (ir.IsAutoTmp(r)) {
+						autoTemps[idx] = r.(*ir.Name)
+					}
+					if (debugTrace&debugTraceScoring != 0) {
+						fmt.Fprintf(os.Stderr, "=-= multi-ret namedef uv=%v at=%v\n",
 					x, autoTemps[idx])
+					}
+				} else {
+					return null, null, null
+				}
 			}
-		} else {
-			return nil, nil, nil
 		}
 	}
 	return userVars, autoTemps, funcInlHeur.props
 }
 
-func (rua *resultUseAnalyzer) nodeVisitPost(n ir.Node) {
+func (rua: *ResultUseAnalyzer) nodeVisitPost(n: ir.Node) {
 	rua.condLevelTracker.post(n)
 }
 
-func (rua *resultUseAnalyzer) nodeVisitPre(n ir.Node) {
+func (rua: *ResultUseAnalyzer) nodeVisitPre(n: ir.Node) {
 	rua.condLevelTracker.pre(n)
-	switch n.Op() {
-	case ir.OCALLINTER:
-		if debugTrace&debugTraceScoring != 0 {
+	switch (n.Op()) {
+	case ir.OCALLINTER: {
+		if (debugTrace&debugTraceScoring != 0) {
 			fmt.Fprintf(os.Stderr, "=-= rescore examine iface call %v:\n", n)
 		}
 		rua.callTargetCheckResults(n)
-	case ir.OCALLFUNC:
-		if debugTrace&debugTraceScoring != 0 {
+	}
+	case ir.OCALLFUNC: {
+		if (debugTrace&debugTraceScoring != 0) {
 			fmt.Fprintf(os.Stderr, "=-= rescore examine call %v:\n", n)
 		}
 		rua.callTargetCheckResults(n)
-	case ir.OIF:
-		ifst := n.(*ir.IfStmt)
+	}
+	case ir.OIF: {
+		var ifst = n.(*ir.IfStmt)
 		rua.foldCheckResults(ifst.Cond)
-	case ir.OSWITCH:
-		swst := n.(*ir.SwitchStmt)
-		if swst.Tag != nil {
+	}
+	case ir.OSWITCH: {
+		var swst = n.(*ir.SwitchStmt)
+		if (swst.Tag != null) {
 			rua.foldCheckResults(swst.Tag)
 		}
-
+	}
 	}
 }
 
@@ -247,49 +264,58 @@ func (rua *resultUseAnalyzer) nodeVisitPre(n ir.Node) {
 // direct call feeds right into the method call or indirect call,
 // we're relying on the front end having inserted an auto-temp to
 // capture the value.
-func (rua *resultUseAnalyzer) callTargetCheckResults(call ir.Node) {
-	ce := call.(*ir.CallExpr)
-	rname := rua.getCallResultName(ce)
-	if rname == nil {
+func (rua: *ResultUseAnalyzer) callTargetCheckResults(call: ir.Node) {
+	var ce = call.(*ir.CallExpr)
+	var rname = rua.getCallResultName(ce)
+	if (rname == null) {
 		return
 	}
-	if debugTrace&debugTraceScoring != 0 {
+	if (debugTrace&debugTraceScoring != 0) {
 		fmt.Fprintf(os.Stderr, "=-= staticvalue returns %v:\n",
 			rname)
 	}
-	if rname.Class != ir.PAUTO {
+	if (rname.Class != ir.PAUTO) {
 		return
 	}
-	switch call.Op() {
-	case ir.OCALLINTER:
-		if debugTrace&debugTraceScoring != 0 {
+	switch (call.Op()) {
+	case ir.OCALLINTER: {
+		if (debugTrace&debugTraceScoring != 0) {
 			fmt.Fprintf(os.Stderr, "=-= in %s checking %v for cci prop:\n",
 				rua.fn.Sym().Name, rname)
 		}
-		if cs := rua.returnHasProp(rname, ResultIsConcreteTypeConvertedToInterface); cs != nil {
-
-			adj := returnFeedsConcreteToInterfaceCallAdj
-			cs.Score, cs.ScoreMask = adjustScore(adj, cs.Score, cs.ScoreMask)
+		{
+			var cs = rua.returnHasProp(rname, ResultIsConcreteTypeConvertedToInterface)
+			if (cs != null) {
+				var adj = returnFeedsConcreteToInterfaceCallAdj
+				cs.Score, cs.ScoreMask = adjustScore(adj, cs.Score, cs.ScoreMask)
+			}
 		}
-	case ir.OCALLFUNC:
-		if debugTrace&debugTraceScoring != 0 {
+	}
+	case ir.OCALLFUNC: {
+		if (debugTrace&debugTraceScoring != 0) {
 			fmt.Fprintf(os.Stderr, "=-= in %s checking %v for samefunc props:\n",
 				rua.fn.Sym().Name, rname)
-			v, ok := rua.resultNameTab[rname]
-			if !ok {
+			var v, ok = rua.resultNameTab[rname]
+			if (!ok) {
 				fmt.Fprintf(os.Stderr, "=-= no entry for %v in rt\n", rname)
 			} else {
 				fmt.Fprintf(os.Stderr, "=-= props for %v: %q\n", rname, v.props.String())
 			}
 		}
-		if cs := rua.returnHasProp(rname, ResultAlwaysSameInlinableFunc); cs != nil {
-			adj := returnFeedsInlinableFuncToIndCallAdj
-			cs.Score, cs.ScoreMask = adjustScore(adj, cs.Score, cs.ScoreMask)
-		} else if cs := rua.returnHasProp(rname, ResultAlwaysSameFunc); cs != nil {
-			adj := returnFeedsFuncToIndCallAdj
-			cs.Score, cs.ScoreMask = adjustScore(adj, cs.Score, cs.ScoreMask)
-
+		{
+			var cs = rua.returnHasProp(rname, ResultAlwaysSameInlinableFunc)
+			if (cs != null) {
+				var adj = returnFeedsInlinableFuncToIndCallAdj
+				cs.Score, cs.ScoreMask = adjustScore(adj, cs.Score, cs.ScoreMask)
+			} else {
+				var cs = rua.returnHasProp(rname, ResultAlwaysSameFunc)
+				if (cs != null) {
+					var adj = returnFeedsFuncToIndCallAdj
+					cs.Score, cs.ScoreMask = adjustScore(adj, cs.Score, cs.ScoreMask)
+				}
+			}
 		}
+	}
 	}
 }
 
@@ -311,51 +337,58 @@ func (rua *resultUseAnalyzer) callTargetCheckResults(call ir.Node) {
 //
 // For the call to "baz" above we apply a score adjustment, but not
 // for the calls to "foo" or "bar".
-func (rua *resultUseAnalyzer) foldCheckResults(cond ir.Node) {
-	namesUsed := collectNamesUsed(cond)
-	if len(namesUsed) == 0 {
+func (rua: *ResultUseAnalyzer) foldCheckResults(cond: ir.Node) {
+	var namesUsed = collectNamesUsed(cond)
+	if (len(namesUsed) == 0) {
 		return
 	}
-	var cs *CallSite
-	for _, n := range namesUsed {
-		rpcs, found := rua.resultNameTab[n]
-		if !found {
-			return
-		}
-		if cs != nil && rpcs.defcs != cs {
-			return
-		}
-		cs = rpcs.defcs
-		if rpcs.props&ResultAlwaysSameConstant == 0 {
-			return
+	var cs: *CallSite
+	{
+		var n: *ir.Name
+		for (_, n = range namesUsed) {
+			var rpcs, found = rua.resultNameTab[n]
+			if (!found) {
+				return
+			}
+			if (cs != null && rpcs.defcs != cs) {
+				return
+			}
+			cs = rpcs.defcs
+			if (rpcs.props&ResultAlwaysSameConstant == 0) {
+				return
+			}
 		}
 	}
-	if debugTrace&debugTraceScoring != 0 {
-		nls := func(nl []*ir.Name) string {
-			r := ""
-			for _, n := range nl {
+	if (debugTrace&debugTraceScoring != 0) {
+		var nls = func(nl: []*ir.Name): string {
+			var r = ""
+			{
+			{
+			var n: *ir.Name
+			for (_, n = range nl) {
 				r += " " + n.Sym().Name
+			}
+			}
 			}
 			return r
 		}
 		fmt.Fprintf(os.Stderr, "=-= calling ShouldFoldIfNameConstant on names={%s} cond=%v\n", nls(namesUsed), cond)
 	}
-
-	if !ShouldFoldIfNameConstant(cond, namesUsed) {
+	if (!ShouldFoldIfNameConstant(cond, namesUsed)) {
 		return
 	}
-	adj := returnFeedsConstToIfAdj
+	var adj = returnFeedsConstToIfAdj
 	cs.Score, cs.ScoreMask = adjustScore(adj, cs.Score, cs.ScoreMask)
 }
 
-func collectNamesUsed(expr ir.Node) []*ir.Name {
-	res := []*ir.Name{}
-	ir.Visit(expr, func(n ir.Node) {
-		if n.Op() != ir.ONAME {
+func collectNamesUsed(expr: ir.Node): []*ir.Name {
+	var res = []*ir.Name{}
+	ir.Visit(expr, func(n: ir.Node) {
+		if (n.Op() != ir.ONAME) {
 			return
 		}
-		nn := n.(*ir.Name)
-		if nn.Class != ir.PAUTO {
+		var nn = n.(*ir.Name)
+		if (nn.Class != ir.PAUTO) {
 			return
 		}
 		res = append(res, nn)
@@ -363,51 +396,69 @@ func collectNamesUsed(expr ir.Node) []*ir.Name {
 	return res
 }
 
-func (rua *resultUseAnalyzer) returnHasProp(name *ir.Name, prop ResultPropBits) *CallSite {
-	v, ok := rua.resultNameTab[name]
-	if !ok {
-		return nil
+func (rua: *ResultUseAnalyzer) returnHasProp(name: *ir.Name, prop: ResultPropBits): *CallSite {
+	var v, ok = rua.resultNameTab[name]
+	if (!ok) {
+		return null
 	}
-	if v.props&prop == 0 {
-		return nil
+	if (v.props&prop == 0) {
+		return null
 	}
 	return v.defcs
 }
 
-func (rua *resultUseAnalyzer) getCallResultName(ce *ir.CallExpr) *ir.Name {
-	var callTarg ir.Node
-	if sel, ok := ce.Fun.(*ir.SelectorExpr); ok {
-		// method call
-		callTarg = sel.X
-	} else if ctarg, ok := ce.Fun.(*ir.Name); ok {
-		// regular call
-		callTarg = ctarg
-	} else {
-		return nil
+func (rua: *ResultUseAnalyzer) getCallResultName(ce: *ir.CallExpr): *ir.Name {
+	var callTarg: ir.Node
+	{
+		var sel, ok = ce.Fun.(*ir.SelectorExpr)
+		if (ok) {
+			// method call
+			callTarg = sel.X
+		} else {
+			var ctarg, ok = ce.Fun.(*ir.Name)
+			if (ok) {
+				// regular call
+				callTarg = ctarg
+			} else {
+				return null
+			}
+		}
 	}
-	r := ir.StaticValue(callTarg)
-	if debugTrace&debugTraceScoring != 0 {
+	var r = ir.StaticValue(callTarg)
+	if (debugTrace&debugTraceScoring != 0) {
 		fmt.Fprintf(os.Stderr, "=-= staticname on %v returns %v:\n",
 			callTarg, r)
 	}
-	if r.Op() == ir.OCALLFUNC {
+	if (r.Op() == ir.OCALLFUNC) {
 		// This corresponds to the "x := foo()" case; here
 		// ir.StaticValue has brought us all the way back to
 		// the call expression itself. We need to back off to
 		// the name defined by the call; do this by looking up
 		// the callsite.
-		ce := r.(*ir.CallExpr)
-		cs, ok := rua.cstab[ce]
-		if !ok {
-			return nil
+		var ce = r.(*ir.CallExpr)
+		var cs, ok = rua.cstab[ce]
+		if (!ok) {
+			return null
 		}
-		names, _, _ := namesDefined(cs)
-		if len(names) == 0 {
-			return nil
+		var names, _, _ = namesDefined(cs)
+		if (len(names) == 0) {
+			return null
 		}
 		return names[0]
-	} else if r.Op() == ir.ONAME {
+	} else if (r.Op() == ir.ONAME) {
 		return r.(*ir.Name)
 	}
-	return nil
+	return null
+}
+
+// Migration note: forwarding for the embedded condLevelTracker field;
+// embedding promotion has no native Gecko spelling.
+func (x: *ResultUseAnalyzer) post(n: ir.Node) {
+	x.condLevelTracker.post(n)
+}
+
+// Migration note: forwarding for the embedded condLevelTracker field;
+// embedding promotion has no native Gecko spelling.
+func (x: *ResultUseAnalyzer) pre(n: ir.Node) {
+	x.condLevelTracker.pre(n)
 }

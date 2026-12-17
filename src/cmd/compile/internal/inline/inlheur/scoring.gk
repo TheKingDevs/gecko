@@ -1,25 +1,22 @@
 // Copyright 2023 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package inlheur
 
-import (
-	"cmd/compile/internal/base"
-	"cmd/compile/internal/ir"
-	"cmd/compile/internal/pgoir"
-	"cmd/compile/internal/types"
-	"cmp"
-	"fmt"
-	"os"
-	"slices"
-	"strconv"
-	"strings"
-)
+import base from "cmd/compile/internal/base"
+import ir from "cmd/compile/internal/ir"
+import pgoir from "cmd/compile/internal/pgoir"
+import types from "cmd/compile/internal/types"
+import cmp from "cmp"
+import fmt from "fmt"
+import os from "os"
+import slices from "slices"
+import strconv from "strconv"
+import strings from "strings"
 
 // These constants enumerate the set of possible ways/scenarios
 // in which we'll adjust the score of a given callsite.
-type scoreAdjustTyp uint
+type scoreAdjustTyp (uint)
 
 // These constants capture the various ways in which the inliner's
 // scoring phase can adjust a callsite score based on heuristics. They
@@ -45,7 +42,7 @@ type scoreAdjustTyp uint
 // bypassed.
 const (
 	// Category 1 adjustments (see above)
-	panicPathAdj scoreAdjustTyp = (1 << iota)
+	panicPathAdj: scoreAdjustTyp = (1 << iota)
 	initFuncAdj
 	inLoopAdj
 
@@ -73,7 +70,6 @@ const (
 // NOTE: these numbers are chosen very arbitrarily; ideally
 // we will go through some sort of turning process to decide
 // what value for each one produces the best performance.
-
 var adjValues = map[scoreAdjustTyp]int{
 	panicPathAdj:                          40,
 	initFuncAdj:                           20,
@@ -96,88 +92,114 @@ var adjValues = map[scoreAdjustTyp]int{
 // debugging option, if set. The value of this flag is expected to be
 // a series of "/"-separated clauses of the form adj1:value1. Example:
 // -d=inlscoreadj=inLoopAdj=0/passConstToIfAdj=-99
+export SetupScoreAdjustments
+
 func SetupScoreAdjustments() {
-	if base.Debug.InlScoreAdj == "" {
+	if (base.Debug.InlScoreAdj == "") {
 		return
 	}
-	if err := parseScoreAdj(base.Debug.InlScoreAdj); err != nil {
-		base.Fatalf("malformed -d=inlscoreadj argument %q: %v",
+	{
+		var err = parseScoreAdj(base.Debug.InlScoreAdj)
+		if (err != null) {
+			base.Fatalf("malformed -d=inlscoreadj argument %q: %v",
 			base.Debug.InlScoreAdj, err)
+		}
 	}
 }
 
-func adjStringToVal(s string) (scoreAdjustTyp, bool) {
-	for adj := scoreAdjustTyp(1); adj < sentinelScoreAdj; adj <<= 1 {
-		if adj.String() == s {
-			return adj, true
+func adjStringToVal(s: string): (out: scoreAdjustTyp, ok: boolean) {
+	{
+		var adj = scoreAdjustTyp(1)
+		for (; adj < sentinelScoreAdj; adj <<= 1) {
+			if (adj.String() == s) {
+				return adj, true
+			}
 		}
 	}
 	return 0, false
 }
 
-func parseScoreAdj(val string) error {
-	clauses := strings.Split(val, "/")
-	if len(clauses) == 0 {
+func parseScoreAdj(val: string): error {
+	var clauses = strings.Split(val, "/")
+	if (len(clauses) == 0) {
 		return fmt.Errorf("no clauses")
 	}
-	for _, clause := range clauses {
-		elems := strings.Split(clause, ":")
-		if len(elems) < 2 {
-			return fmt.Errorf("clause %q: expected colon", clause)
-		}
-		if len(elems) != 2 {
-			return fmt.Errorf("clause %q has %d elements, wanted 2", clause,
+	{
+		var clause: string
+		for (_, clause = range clauses) {
+			var elems = strings.Split(clause, ":")
+			if (len(elems) < 2) {
+				return fmt.Errorf("clause %q: expected colon", clause)
+			}
+			if (len(elems) != 2) {
+				return fmt.Errorf("clause %q has %d elements, wanted 2", clause,
 				len(elems))
+			}
+			var adj, ok = adjStringToVal(elems[0])
+			if (!ok) {
+				return fmt.Errorf("clause %q: unknown adjustment", clause)
+			}
+			var val, err = strconv.Atoi(elems[1])
+			if (err != null) {
+				return fmt.Errorf("clause %q: malformed value: %v", clause, err)
+			}
+			adjValues[adj] = val
 		}
-		adj, ok := adjStringToVal(elems[0])
-		if !ok {
-			return fmt.Errorf("clause %q: unknown adjustment", clause)
-		}
-		val, err := strconv.Atoi(elems[1])
-		if err != nil {
-			return fmt.Errorf("clause %q: malformed value: %v", clause, err)
-		}
-		adjValues[adj] = val
 	}
-	return nil
+	return null
 }
 
-func adjValue(x scoreAdjustTyp) int {
-	if val, ok := adjValues[x]; ok {
-		return val
-	} else {
-		panic("internal error unregistered adjustment type")
+func adjValue(x: scoreAdjustTyp): int {
+	{
+		var val, ok = adjValues[x]
+		if (ok) {
+			return val
+		} else {
+			panic("internal error unregistered adjustment type")
+		}
 	}
 }
 
-var mayMustAdj = [...]struct{ may, must scoreAdjustTyp }{
+// Migration note: anonymous shape hoisted to a named shape.
+interface MayMustAdj {
+	may: scoreAdjustTyp
+	must: scoreAdjustTyp
+}
+
+var mayMustAdj = [...]MayMustAdj{
 	{may: passConstToNestedIfAdj, must: passConstToIfAdj},
 	{may: passConcreteToNestedItfCallAdj, must: passConcreteToItfCallAdj},
 	{may: passFuncToNestedIndCallAdj, must: passFuncToNestedIndCallAdj},
 	{may: passInlinableFuncToNestedIndCallAdj, must: passInlinableFuncToIndCallAdj},
 }
 
-func isMay(x scoreAdjustTyp) bool {
+func isMay(x: scoreAdjustTyp): boolean {
 	return mayToMust(x) != 0
 }
 
-func isMust(x scoreAdjustTyp) bool {
+func isMust(x: scoreAdjustTyp): boolean {
 	return mustToMay(x) != 0
 }
 
-func mayToMust(x scoreAdjustTyp) scoreAdjustTyp {
-	for _, v := range mayMustAdj {
-		if x == v.may {
-			return v.must
+func mayToMust(x: scoreAdjustTyp): scoreAdjustTyp {
+	{
+		var v: MayMustAdj
+		for (_, v = range mayMustAdj) {
+			if (x == v.may) {
+				return v.must
+			}
 		}
 	}
 	return 0
 }
 
-func mustToMay(x scoreAdjustTyp) scoreAdjustTyp {
-	for _, v := range mayMustAdj {
-		if x == v.must {
-			return v.may
+func mustToMay(x: scoreAdjustTyp): scoreAdjustTyp {
+	{
+		var v: MayMustAdj
+		for (_, v = range mayMustAdj) {
+			if (x == v.must) {
+				return v.may
+			}
 		}
 	}
 	return 0
@@ -190,145 +212,134 @@ func mustToMay(x scoreAdjustTyp) scoreAdjustTyp {
 // based on previously computed argument and function properties,
 // then stores the score and the adjustment mask in the appropriate
 // fields in 'cs'
-func (cs *CallSite) computeCallSiteScore(csa *callSiteAnalyzer, calleeProps *FuncProps) {
-	callee := cs.Callee
-	csflags := cs.Flags
-	call := cs.Call
-
+func (cs: *CallSite) computeCallSiteScore(csa: *CallSiteAnalyzer, calleeProps: *FuncProps) {
+	var callee = cs.Callee
+	var csflags = cs.Flags
+	var call = cs.Call
 	// Start with the size-based score for the callee.
-	score := int(callee.Inl.Cost)
-	var tmask scoreAdjustTyp
-
-	if debugTrace&debugTraceScoring != 0 {
+	var score = int(callee.Inl.Cost)
+	var tmask: scoreAdjustTyp
+	if (debugTrace&debugTraceScoring != 0) {
 		fmt.Fprintf(os.Stderr, "=-= scoring call to %s at %s , initial=%d\n",
 			callee.Sym().Name, fmtFullPos(call.Pos()), score)
 	}
-
 	// First some score adjustments to discourage inlining in selected cases.
-	if csflags&CallSiteOnPanicPath != 0 {
+	if (csflags&CallSiteOnPanicPath != 0) {
 		score, tmask = adjustScore(panicPathAdj, score, tmask)
 	}
-	if csflags&CallSiteInInitFunc != 0 {
+	if (csflags&CallSiteInInitFunc != 0) {
 		score, tmask = adjustScore(initFuncAdj, score, tmask)
 	}
-
 	// Then adjustments to encourage inlining in selected cases.
-	if csflags&CallSiteInLoop != 0 {
+	if (csflags&CallSiteInLoop != 0) {
 		score, tmask = adjustScore(inLoopAdj, score, tmask)
 	}
-
 	// Stop here if no callee props.
-	if calleeProps == nil {
+	if (calleeProps == null) {
 		cs.Score, cs.ScoreMask = score, tmask
 		return
 	}
-
 	// Walk through the actual expressions being passed at the call.
-	calleeRecvrParms := callee.Type().RecvParams()
-	for idx := range call.Args {
-		// ignore blanks
-		if calleeRecvrParms[idx].Sym == nil ||
-			calleeRecvrParms[idx].Sym.IsBlank() {
-			continue
-		}
-		arg := call.Args[idx]
-		pflag := calleeProps.ParamFlags[idx]
-		if debugTrace&debugTraceScoring != 0 {
-			fmt.Fprintf(os.Stderr, "=-= arg %d of %d: val %v flags=%s\n",
+	var calleeRecvrParms = callee.Type().RecvParams()
+	{
+		var idx: int
+		for (idx = range call.Args) {
+			// ignore blanks
+			if (calleeRecvrParms[idx].Sym == null || calleeRecvrParms[idx].Sym.IsBlank()) {
+				continue
+			}
+			var arg = call.Args[idx]
+			var pflag = calleeProps.ParamFlags[idx]
+			if (debugTrace&debugTraceScoring != 0) {
+				fmt.Fprintf(os.Stderr, "=-= arg %d of %d: val %v flags=%s\n",
 				idx, len(call.Args), arg, pflag.String())
-		}
-
-		if len(cs.ArgProps) == 0 {
-			continue
-		}
-		argProps := cs.ArgProps[idx]
-
-		if debugTrace&debugTraceScoring != 0 {
-			fmt.Fprintf(os.Stderr, "=-= arg %d props %s value %v\n",
+			}
+			if (len(cs.ArgProps) == 0) {
+				continue
+			}
+			var argProps = cs.ArgProps[idx]
+			if (debugTrace&debugTraceScoring != 0) {
+				fmt.Fprintf(os.Stderr, "=-= arg %d props %s value %v\n",
 				idx, argProps.String(), arg)
-		}
-
-		if argProps&ActualExprConstant != 0 {
-			if pflag&ParamMayFeedIfOrSwitch != 0 {
-				score, tmask = adjustScore(passConstToNestedIfAdj, score, tmask)
 			}
-			if pflag&ParamFeedsIfOrSwitch != 0 {
-				score, tmask = adjustScore(passConstToIfAdj, score, tmask)
+			if (argProps&ActualExprConstant != 0) {
+				if (pflag&ParamMayFeedIfOrSwitch != 0) {
+					score, tmask = adjustScore(passConstToNestedIfAdj, score, tmask)
+				}
+				if (pflag&ParamFeedsIfOrSwitch != 0) {
+					score, tmask = adjustScore(passConstToIfAdj, score, tmask)
+				}
 			}
-		}
-
-		if argProps&ActualExprIsConcreteConvIface != 0 {
-			// FIXME: ideally here it would be nice to make a
-			// distinction between the inlinable case and the
-			// non-inlinable case, but this is hard to do. Example:
-			//
-			//    type I interface { Tiny() int; Giant() }
-			//    type Conc struct { x int }
-			//    func (c *Conc) Tiny() int { return 42 }
-			//    func (c *Conc) Giant() { <huge amounts of code> }
-			//
-			//    func passConcToItf(c *Conc) {
-			//        makesItfMethodCall(c)
-			//    }
-			//
-			// In the code above, function properties will only tell
-			// us that 'makesItfMethodCall' invokes a method on its
-			// interface parameter, but we don't know whether it calls
-			// "Tiny" or "Giant". If we knew if called "Tiny", then in
-			// theory in addition to converting the interface call to
-			// a direct call, we could also inline (in which case
-			// we'd want to decrease the score even more).
-			//
-			// One thing we could do (not yet implemented) is iterate
-			// through all of the methods of "*Conc" that allow it to
-			// satisfy I, and if all are inlinable, then exploit that.
-			if pflag&ParamMayFeedInterfaceMethodCall != 0 {
-				score, tmask = adjustScore(passConcreteToNestedItfCallAdj, score, tmask)
+			if (argProps&ActualExprIsConcreteConvIface != 0) {
+				// FIXME: ideally here it would be nice to make a
+				// distinction between the inlinable case and the
+				// non-inlinable case, but this is hard to do. Example:
+				//
+				//    type I interface { Tiny() int; Giant() }
+				//    type Conc struct { x int }
+				//    func (c *Conc) Tiny() int { return 42 }
+				//    func (c *Conc) Giant() { <huge amounts of code> }
+				//
+				//    func passConcToItf(c *Conc) {
+				//        makesItfMethodCall(c)
+				//    }
+				//
+				// In the code above, function properties will only tell
+				// us that 'makesItfMethodCall' invokes a method on its
+				// interface parameter, but we don't know whether it calls
+				// "Tiny" or "Giant". If we knew if called "Tiny", then in
+				// theory in addition to converting the interface call to
+				// a direct call, we could also inline (in which case
+				// we'd want to decrease the score even more).
+				//
+				// One thing we could do (not yet implemented) is iterate
+				// through all of the methods of "*Conc" that allow it to
+				// satisfy I, and if all are inlinable, then exploit that.
+				if (pflag&ParamMayFeedInterfaceMethodCall != 0) {
+					score, tmask = adjustScore(passConcreteToNestedItfCallAdj, score, tmask)
+				}
+				if (pflag&ParamFeedsInterfaceMethodCall != 0) {
+					score, tmask = adjustScore(passConcreteToItfCallAdj, score, tmask)
+				}
 			}
-			if pflag&ParamFeedsInterfaceMethodCall != 0 {
-				score, tmask = adjustScore(passConcreteToItfCallAdj, score, tmask)
-			}
-		}
-
-		if argProps&(ActualExprIsFunc|ActualExprIsInlinableFunc) != 0 {
-			mayadj := passFuncToNestedIndCallAdj
-			mustadj := passFuncToIndCallAdj
-			if argProps&ActualExprIsInlinableFunc != 0 {
-				mayadj = passInlinableFuncToNestedIndCallAdj
-				mustadj = passInlinableFuncToIndCallAdj
-			}
-			if pflag&ParamMayFeedIndirectCall != 0 {
-				score, tmask = adjustScore(mayadj, score, tmask)
-			}
-			if pflag&ParamFeedsIndirectCall != 0 {
-				score, tmask = adjustScore(mustadj, score, tmask)
+			if (argProps&(ActualExprIsFunc|ActualExprIsInlinableFunc) != 0) {
+				var mayadj = passFuncToNestedIndCallAdj
+				var mustadj = passFuncToIndCallAdj
+				if (argProps&ActualExprIsInlinableFunc != 0) {
+					mayadj = passInlinableFuncToNestedIndCallAdj
+					mustadj = passInlinableFuncToIndCallAdj
+				}
+				if (pflag&ParamMayFeedIndirectCall != 0) {
+					score, tmask = adjustScore(mayadj, score, tmask)
+				}
+				if (pflag&ParamFeedsIndirectCall != 0) {
+					score, tmask = adjustScore(mustadj, score, tmask)
+				}
 			}
 		}
 	}
-
 	cs.Score, cs.ScoreMask = score, tmask
 }
 
-func adjustScore(typ scoreAdjustTyp, score int, mask scoreAdjustTyp) (int, scoreAdjustTyp) {
-
-	if isMust(typ) {
-		if mask&typ != 0 {
+func adjustScore(typ: scoreAdjustTyp, score: int, mask: scoreAdjustTyp): (n: int, out: scoreAdjustTyp) {
+	if (isMust(typ)) {
+		if (mask&typ != 0) {
 			return score, mask
 		}
-		may := mustToMay(typ)
-		if mask&may != 0 {
+		var may = mustToMay(typ)
+		if (mask&may != 0) {
 			// promote may to must, so undo may
 			score -= adjValue(may)
 			mask &^= may
 		}
-	} else if isMay(typ) {
-		must := mayToMust(typ)
-		if mask&(must|typ) != 0 {
+	} else if (isMay(typ)) {
+		var must = mayToMust(typ)
+		if (mask&(must|typ) != 0) {
 			return score, mask
 		}
 	}
-	if mask&typ == 0 {
-		if debugTrace&debugTraceScoring != 0 {
+	if (mask&typ == 0) {
+		if (debugTrace&debugTraceScoring != 0) {
 			fmt.Fprintf(os.Stderr, "=-= applying adj %d for %s\n",
 				adjValue(typ), typ.String())
 		}
@@ -338,8 +349,8 @@ func adjustScore(typ scoreAdjustTyp, score int, mask scoreAdjustTyp) (int, score
 	return score, mask
 }
 
-var resultFlagToPositiveAdj map[ResultPropBits]scoreAdjustTyp
-var paramFlagToPositiveAdj map[ParamPropBits]scoreAdjustTyp
+var resultFlagToPositiveAdj: map[ResultPropBits]scoreAdjustTyp
+var paramFlagToPositiveAdj: map[ParamPropBits]scoreAdjustTyp
 
 func setupFlagToAdjMaps() {
 	resultFlagToPositiveAdj = map[ResultPropBits]scoreAdjustTyp{
@@ -374,28 +385,40 @@ func setupFlagToAdjMaps() {
 // given call _could_ be rescored down as much as -35 points-- thus if
 // the size of "bar" is 100 (for example) then there is at least a
 // chance that scoring will enable inlining.
-func LargestNegativeScoreAdjustment(fn *ir.Func, props *FuncProps) int {
-	if resultFlagToPositiveAdj == nil {
+export LargestNegativeScoreAdjustment
+
+func LargestNegativeScoreAdjustment(fn: *ir.Func, props: *FuncProps): int {
+	if (resultFlagToPositiveAdj == null) {
 		setupFlagToAdjMaps()
 	}
-	var tmask scoreAdjustTyp
-	score := adjValues[inLoopAdj] // any call can be in a loop
-	for _, pf := range props.ParamFlags {
-		if adj, ok := paramFlagToPositiveAdj[pf]; ok {
-			score, tmask = adjustScore(adj, score, tmask)
+	var tmask: scoreAdjustTyp
+	var score = adjValues[inLoopAdj] // any call can be in a loop
+	{
+		var pf: ParamPropBits
+		for (_, pf = range props.ParamFlags) {
+			{
+				var adj, ok = paramFlagToPositiveAdj[pf]
+				if (ok) {
+					score, tmask = adjustScore(adj, score, tmask)
+				}
+			}
 		}
 	}
-	for _, rf := range props.ResultFlags {
-		if adj, ok := resultFlagToPositiveAdj[rf]; ok {
-			score, tmask = adjustScore(adj, score, tmask)
+	{
+		var rf: ResultPropBits
+		for (_, rf = range props.ResultFlags) {
+			{
+				var adj, ok = resultFlagToPositiveAdj[rf]
+				if (ok) {
+					score, tmask = adjustScore(adj, score, tmask)
+				}
+			}
 		}
 	}
-
-	if debugTrace&debugTraceScoring != 0 {
+	if (debugTrace&debugTraceScoring != 0) {
 		fmt.Fprintf(os.Stderr, "=-= largestScore(%v) is %d\n",
 			fn, score)
 	}
-
 	return score
 }
 
@@ -409,16 +432,18 @@ func LargestNegativeScoreAdjustment(fn *ir.Func, props *FuncProps) int {
 // in the future (for example, we might want to score the callsites
 // in multiple functions in parallel); if the inliner evolves in this
 // direction we'll need to come up with a different approach here.
-var callSiteTab CallSiteTab
+var callSiteTab: CallSiteTab
 
 // scoreCallsCache caches a call site table and call site list between
 // invocations of ScoreCalls so that we can reuse previously allocated
 // storage.
-var scoreCallsCache scoreCallsCacheType
+var scoreCallsCache: ScoreCallsCacheType
 
-type scoreCallsCacheType struct {
-	tab CallSiteTab
-	csl []*CallSite
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported scoreCallsCacheType type, as before the migration.
+interface ScoreCallsCacheType {
+	tab: CallSiteTab
+	csl: []*CallSite
 }
 
 // ScoreCalls assigns numeric scores to each of the callsites in
@@ -439,43 +464,43 @@ type scoreCallsCacheType struct {
 // We don't want to perform scoring for the 'foo' call in "bar" until
 // after foo has been analyzed, but it's conceivable that CanInline
 // might visit bar before foo for this SCC.
-func ScoreCalls(fn *ir.Func) {
-	if len(fn.Body) == 0 {
+export ScoreCalls
+
+func ScoreCalls(fn: *ir.Func) {
+	if (len(fn.Body) == 0) {
 		return
 	}
 	enableDebugTraceIfEnv()
-
-	nameFinder := newNameFinder(fn)
-
-	if debugTrace&debugTraceScoring != 0 {
+	var nameFinder = newNameFinder(fn)
+	if (debugTrace&debugTraceScoring != 0) {
 		fmt.Fprintf(os.Stderr, "=-= ScoreCalls(%v)\n", ir.FuncName(fn))
 	}
-
 	// If this is an inlinable function, use the precomputed
 	// call site table for it. If the function wasn't an inline
 	// candidate, collect a callsite table for it now.
-	var cstab CallSiteTab
-	if funcInlHeur, ok := fpmap[fn]; ok {
-		cstab = funcInlHeur.cstab
-	} else {
-		if len(scoreCallsCache.tab) != 0 {
-			panic("missing call to ScoreCallsCleanup")
-		}
-		if scoreCallsCache.tab == nil {
-			scoreCallsCache.tab = make(CallSiteTab)
-		}
-		if debugTrace&debugTraceScoring != 0 {
-			fmt.Fprintf(os.Stderr, "=-= building cstab for non-inl func %s\n",
+	var cstab: CallSiteTab
+	{
+		var funcInlHeur, ok = fpmap[fn]
+		if (ok) {
+			cstab = funcInlHeur.cstab
+		} else {
+			if (len(scoreCallsCache.tab) != 0) {
+				panic("missing call to ScoreCallsCleanup")
+			}
+			if (scoreCallsCache.tab == null) {
+				scoreCallsCache.tab = make(CallSiteTab)
+			}
+			if (debugTrace&debugTraceScoring != 0) {
+				fmt.Fprintf(os.Stderr, "=-= building cstab for non-inl func %s\n",
 				ir.FuncName(fn))
-		}
-		cstab = computeCallSiteTable(fn, fn.Body, scoreCallsCache.tab, nil, 0,
+			}
+			cstab = computeCallSiteTable(fn, fn.Body, scoreCallsCache.tab, null, 0,
 			nameFinder)
+		}
 	}
-
-	csa := makeCallSiteAnalyzer(fn)
+	var csa = makeCallSiteAnalyzer(fn)
 	const doCallResults = true
-	csa.scoreCallsRegion(fn, fn.Body, cstab, doCallResults, nil)
-
+	csa.scoreCallsRegion(fn, fn.Body, cstab, doCallResults, null)
 	disableDebugTrace()
 }
 
@@ -483,68 +508,75 @@ func ScoreCalls(fn *ir.Func) {
 // region 'region' within function 'fn'. This can be called on
 // an entire function, or with 'region' set to a chunk of
 // code corresponding to an inlined call.
-func (csa *callSiteAnalyzer) scoreCallsRegion(fn *ir.Func, region ir.Nodes, cstab CallSiteTab, doCallResults bool, ic *ir.InlinedCallExpr) {
-	if debugTrace&debugTraceScoring != 0 {
+func (csa: *CallSiteAnalyzer) scoreCallsRegion(fn: *ir.Func, region: ir.Nodes, cstab: CallSiteTab, doCallResults: boolean, ic: *ir.InlinedCallExpr) {
+	if (debugTrace&debugTraceScoring != 0) {
 		fmt.Fprintf(os.Stderr, "=-= scoreCallsRegion(%v, %s) len(cstab)=%d\n",
 			ir.FuncName(fn), region[0].Op().String(), len(cstab))
 	}
-
 	// Sort callsites to avoid any surprises with non deterministic
 	// map iteration order (this is probably not needed, but here just
 	// in case).
-	csl := scoreCallsCache.csl[:0]
-	for _, cs := range cstab {
-		csl = append(csl, cs)
+	var csl = scoreCallsCache.csl[:0]
+	{
+		var cs: *CallSite
+		for (_, cs = range cstab) {
+			csl = append(csl, cs)
+		}
 	}
 	scoreCallsCache.csl = csl[:0]
-	slices.SortFunc(csl, func(a, b *CallSite) int {
+	slices.SortFunc(csl, func(a: *CallSite, b: *CallSite): int {
 		return cmp.Compare(a.ID, b.ID)
 	})
-
 	// Score each call site.
-	var resultNameTab map[*ir.Name]resultPropAndCS
-	for _, cs := range csl {
-		var cprops *FuncProps
-		fihcprops := false
-		desercprops := false
-		if funcInlHeur, ok := fpmap[cs.Callee]; ok {
-			cprops = funcInlHeur.props
-			fihcprops = true
-		} else if cs.Callee.Inl != nil {
-			cprops = DeserializeFromString(cs.Callee.Inl.Properties)
-			desercprops = true
-		} else {
-			if base.Debug.DumpInlFuncProps != "" {
-				fmt.Fprintf(os.Stderr, "=-= *** unable to score call to %s from %s\n", cs.Callee.Sym().Name, fmtFullPos(cs.Call.Pos()))
-				panic("should never happen")
-			} else {
-				continue
+	var resultNameTab: map[*ir.Name]ResultPropAndCS
+	{
+		{
+			var cs: *CallSite
+			for (_, cs = range csl) {
+				var cprops: *FuncProps
+				var fihcprops = false
+				var desercprops = false
+				{
+					var funcInlHeur, ok = fpmap[cs.Callee]
+					if (ok) {
+						cprops = funcInlHeur.props
+						fihcprops = true
+					} else if (cs.Callee.Inl != null) {
+						cprops = DeserializeFromString(cs.Callee.Inl.Properties)
+						desercprops = true
+					} else {
+						if (base.Debug.DumpInlFuncProps != "") {
+							fmt.Fprintf(os.Stderr, "=-= *** unable to score call to %s from %s\n", cs.Callee.Sym().Name, fmtFullPos(cs.Call.Pos()))
+							panic("should never happen")
+						} else {
+							continue
+						}
+					}
+				}
+				cs.computeCallSiteScore(csa, cprops)
+				if (doCallResults) {
+					if (debugTrace&debugTraceScoring != 0) {
+						fmt.Fprintf(os.Stderr, "=-= examineCallResults at %s: flags=%d score=%d funcInlHeur=%v deser=%v\n", fmtFullPos(cs.Call.Pos()), cs.Flags, cs.Score, fihcprops, desercprops)
+					}
+					resultNameTab = csa.examineCallResults(cs, resultNameTab)
+				}
+				if (debugTrace&debugTraceScoring != 0) {
+					fmt.Fprintf(os.Stderr, "=-= scoring call at %s: flags=%d score=%d funcInlHeur=%v deser=%v\n", fmtFullPos(cs.Call.Pos()), cs.Flags, cs.Score, fihcprops, desercprops)
+				}
 			}
-		}
-		cs.computeCallSiteScore(csa, cprops)
-
-		if doCallResults {
-			if debugTrace&debugTraceScoring != 0 {
-				fmt.Fprintf(os.Stderr, "=-= examineCallResults at %s: flags=%d score=%d funcInlHeur=%v deser=%v\n", fmtFullPos(cs.Call.Pos()), cs.Flags, cs.Score, fihcprops, desercprops)
-			}
-			resultNameTab = csa.examineCallResults(cs, resultNameTab)
-		}
-
-		if debugTrace&debugTraceScoring != 0 {
-			fmt.Fprintf(os.Stderr, "=-= scoring call at %s: flags=%d score=%d funcInlHeur=%v deser=%v\n", fmtFullPos(cs.Call.Pos()), cs.Flags, cs.Score, fihcprops, desercprops)
 		}
 	}
-
-	if resultNameTab != nil {
+	if (resultNameTab != null) {
 		csa.rescoreBasedOnCallResultUses(fn, resultNameTab, cstab)
 	}
-
 	disableDebugTrace()
-
-	if ic != nil && callSiteTab != nil {
+	if (ic != null && callSiteTab != null) {
 		// Integrate the calls from this cstab into the table for the caller.
-		if err := callSiteTab.merge(cstab); err != nil {
-			base.FatalfAt(ic.Pos(), "%v", err)
+		{
+			var err = callSiteTab.merge(cstab)
+			if (err != null) {
+				base.FatalfAt(ic.Pos(), "%v", err)
+			}
 		}
 	} else {
 		callSiteTab = cstab
@@ -553,13 +585,19 @@ func (csa *callSiteAnalyzer) scoreCallsRegion(fn *ir.Func, region ir.Nodes, csta
 
 // ScoreCallsCleanup resets the state of the callsite cache
 // once ScoreCalls is done with a function.
+export ScoreCallsCleanup
+
 func ScoreCallsCleanup() {
-	if base.Debug.DumpInlCallSiteScores != 0 {
-		if allCallSites == nil {
+	if (base.Debug.DumpInlCallSiteScores != 0) {
+		if (allCallSites == null) {
 			allCallSites = make(CallSiteTab)
 		}
-		for call, cs := range callSiteTab {
-			allCallSites[call] = cs
+		{
+			var call: *ir.CallExpr
+			var cs: *CallSite
+			for (call, cs = range callSiteTab) {
+				allCallSites[call] = cs
+			}
 		}
 	}
 	clear(scoreCallsCache.tab)
@@ -567,14 +605,25 @@ func ScoreCallsCleanup() {
 
 // GetCallSiteScore returns the previously calculated score for call
 // within fn.
-func GetCallSiteScore(fn *ir.Func, call *ir.CallExpr) (int, bool) {
-	if funcInlHeur, ok := fpmap[fn]; ok {
-		if cs, ok := funcInlHeur.cstab[call]; ok {
-			return cs.Score, true
+export GetCallSiteScore
+
+func GetCallSiteScore(fn: *ir.Func, call: *ir.CallExpr): (n: int, ok: boolean) {
+	{
+		var funcInlHeur, ok = fpmap[fn]
+		if (ok) {
+			{
+				var cs, ok = funcInlHeur.cstab[call]
+				if (ok) {
+					return cs.Score, true
+				}
+			}
 		}
 	}
-	if cs, ok := callSiteTab[call]; ok {
-		return cs.Score, true
+	{
+		var cs, ok = callSiteTab[call]
+		if (ok) {
+			return cs.Score, true
+		}
 	}
 	return 0, false
 }
@@ -590,8 +639,10 @@ func GetCallSiteScore(fn *ir.Func, call *ir.CallExpr) (int, bool) {
 // budget initially (to allow for a large score adjustment); later on
 // in RevisitInlinability we'll look at each individual function to
 // demote it if needed.
-func BudgetExpansion(maxBudget int32) int32 {
-	if base.Debug.InlBudgetSlack != 0 {
+export BudgetExpansion
+
+func BudgetExpansion(maxBudget: int32): int32 {
+	if (base.Debug.InlBudgetSlack != 0) {
 		return int32(base.Debug.InlBudgetSlack)
 	}
 	// In the default case, return maxBudget, which will effectively
@@ -600,7 +651,7 @@ func BudgetExpansion(maxBudget int32) int32 {
 	return maxBudget
 }
 
-var allCallSites CallSiteTab
+var allCallSites: CallSiteTab
 
 // DumpInlCallSiteScores is invoked by the inliner if the debug flag
 // "-d=dumpinlcallsitescores" is set; it dumps out a human-readable
@@ -629,114 +680,123 @@ var allCallSites CallSiteTab
 // of the function called, "CallerPos" is the position of the
 // callsite, and "ScoreFlags" is a digest of the specific properties
 // we used to make adjustments to callsite score via heuristics.
-func DumpInlCallSiteScores(profile *pgoir.Profile, budgetCallback func(fn *ir.Func, profile *pgoir.Profile) (int32, bool)) {
+export DumpInlCallSiteScores
 
-	var indirectlyDueToPromotion func(cs *CallSite) bool
-	indirectlyDueToPromotion = func(cs *CallSite) bool {
-		bud, _ := budgetCallback(cs.Callee, profile)
-		hairyval := cs.Callee.Inl.Cost
-		score := int32(cs.Score)
-		if hairyval > bud && score <= bud {
+func DumpInlCallSiteScores(profile: *pgoir.Profile, budgetCallback: func(fn: *ir.Func, profile: *pgoir.Profile): (out: int32, ok: boolean)) {
+	var indirectlyDueToPromotion: func(cs: *CallSite): boolean
+	indirectlyDueToPromotion = func(cs: *CallSite): boolean {
+		var bud, _ = budgetCallback(cs.Callee, profile)
+		var hairyval = cs.Callee.Inl.Cost
+		var score = int32(cs.Score)
+		if (hairyval > bud && score <= bud) {
 			return true
 		}
-		if cs.parent != nil {
+		if (cs.parent != null) {
 			return indirectlyDueToPromotion(cs.parent)
 		}
 		return false
 	}
-
-	genstatus := func(cs *CallSite) string {
-		hairyval := cs.Callee.Inl.Cost
-		bud, isPGO := budgetCallback(cs.Callee, profile)
-		score := int32(cs.Score)
-		st := "---"
-		expinl := false
-		switch {
-		case hairyval <= bud && score <= bud:
+	var genstatus = func(cs: *CallSite): string {
+		var hairyval = cs.Callee.Inl.Cost
+		var bud, isPGO = budgetCallback(cs.Callee, profile)
+		var score = int32(cs.Score)
+		var st = "---"
+		var expinl = false
+		switch () {
+		case hairyval <= bud && score <= bud: {
 			// "Normal" inlined case: hairy val sufficiently low that
 			// it would have been inlined anyway without heuristics.
 			expinl = true
-		case hairyval > bud && score > bud:
+		}
+		case hairyval > bud && score > bud: {
 			// "Normal" not inlined case: hairy val sufficiently high
 			// and scoring didn't lower it.
-		case hairyval > bud && score <= bud:
+		}
+		case hairyval > bud && score <= bud: {
 			// Promoted: we would not have inlined it before, but
 			// after score adjustment we decided to inline.
 			st = "PROMOTED"
 			expinl = true
-		case hairyval <= bud && score > bud:
+		}
+		case hairyval <= bud && score > bud: {
 			// Demoted: we would have inlined it before, but after
 			// score adjustment we decided not to inline.
 			st = "DEMOTED"
 		}
-		inlined := cs.aux&csAuxInlined != 0
-		indprom := false
-		if cs.parent != nil {
+		}
+		var inlined = cs.aux&csAuxInlined != 0
+		var indprom = false
+		if (cs.parent != null) {
 			indprom = indirectlyDueToPromotion(cs.parent)
 		}
-		if inlined && indprom {
+		if (inlined && indprom) {
 			st += "|INDPROM"
 		}
-		if inlined && !expinl {
+		if (inlined && !expinl) {
 			st += "|[NI?]"
-		} else if !inlined && expinl {
+		} else if (!inlined && expinl) {
 			st += "|[IN?]"
 		}
-		if isPGO {
+		if (isPGO) {
 			st += "|PGO"
 		}
 		return st
 	}
-
-	if base.Debug.DumpInlCallSiteScores != 0 {
-		var sl []*CallSite
-		for _, cs := range allCallSites {
-			sl = append(sl, cs)
+	if (base.Debug.DumpInlCallSiteScores != 0) {
+		var sl: []*CallSite
+		{
+			var cs: *CallSite
+			for (_, cs = range allCallSites) {
+				sl = append(sl, cs)
+			}
 		}
-		slices.SortFunc(sl, func(a, b *CallSite) int {
-			if a.Score != b.Score {
+		slices.SortFunc(sl, func(a: *CallSite, b: *CallSite): int {
+			if (a.Score != b.Score) {
 				return cmp.Compare(a.Score, b.Score)
 			}
-			fni := ir.PkgFuncName(a.Callee)
-			fnj := ir.PkgFuncName(b.Callee)
-			if fni != fnj {
+			var fni = ir.PkgFuncName(a.Callee)
+			var fnj = ir.PkgFuncName(b.Callee)
+			if (fni != fnj) {
 				return cmp.Compare(fni, fnj)
 			}
-			ecsi := EncodeCallSiteKey(a)
-			ecsj := EncodeCallSiteKey(b)
+			var ecsi = EncodeCallSiteKey(a)
+			var ecsj = EncodeCallSiteKey(b)
 			return cmp.Compare(ecsi, ecsj)
 		})
-
-		mkname := func(fn *ir.Func) string {
-			var n string
-			if fn == nil || fn.Nname == nil {
+		var mkname = func(fn: *ir.Func): string {
+			var n: string
+			if (fn == null || fn.Nname == null) {
 				return "<nil>"
 			}
-			if fn.Sym().Pkg == types.LocalPkg {
+			if (fn.Sym().Pkg == types.LocalPkg) {
 				n = "·" + fn.Sym().Name
 			} else {
 				n = ir.PkgFuncName(fn)
 			}
 			// don't try to print super-long names
-			if len(n) <= 64 {
+			if (len(n) <= 64) {
 				return n
 			}
 			return n[:32] + "..." + n[len(n)-32:len(n)]
 		}
-
-		if len(sl) != 0 {
+		if (len(sl) != 0) {
 			fmt.Fprintf(os.Stdout, "# scores for package %s\n", types.LocalPkg.Path)
 			fmt.Fprintf(os.Stdout, "# Score  Adjustment  Status  Callee  CallerPos Flags ScoreFlags\n")
 		}
-		for _, cs := range sl {
-			hairyval := cs.Callee.Inl.Cost
-			adj := int32(cs.Score) - hairyval
-			nm := mkname(cs.Callee)
-			ecc := EncodeCallSiteKey(cs)
-			fmt.Fprintf(os.Stdout, "%d  %d\t%s\t%s\t%s\t%s\n",
+		{
+			{
+				var cs: *CallSite
+				for (_, cs = range sl) {
+					var hairyval = cs.Callee.Inl.Cost
+					var adj = int32(cs.Score) - hairyval
+					var nm = mkname(cs.Callee)
+					var ecc = EncodeCallSiteKey(cs)
+					fmt.Fprintf(os.Stdout, "%d  %d\t%s\t%s\t%s\t%s\n",
 				cs.Score, adj, genstatus(cs),
 				nm, ecc,
 				cs.ScoreMask.String())
+				}
+			}
 		}
 	}
 }

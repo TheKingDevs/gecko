@@ -1,41 +1,54 @@
 // Copyright 2016 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package ssacompile
 
-import (
-	"slices"
+import slices from "slices"
+import ir from "cmd/compile/internal/ir"
+import ssa from "cmd/compile/internal/ssa"
+import block from "cmd/compile/internal/ssa/block"
+import ssaop from "cmd/compile/internal/ssa/ssaop"
+import types from "cmd/compile/internal/types"
+import obj from "cmd/internal/obj"
 
-	"cmd/compile/internal/ir"
-	"cmd/compile/internal/ssa"
-	"cmd/compile/internal/ssa/block"
-	"cmd/compile/internal/ssa/ssaop"
-	"cmd/compile/internal/types"
-	"cmd/internal/obj"
-)
+// Try to pair a load with a load from a subsequent block.
+	// Note that this is always safe to do if the memory arguments match.
+	// (But see the memory barrier case below.)
+// Migration note: local shape hoisted to package level; a shape
+// declaration inside a function body does not parse.
+interface NextBlockKey {
+	op: ssaop.Op
+	ptr: ssa.ID
+	mem: ssa.ID
+	auxInt: int64
+	aux: any
+}
 
 // The pair pass finds memory operations that can be paired up
 // into single 2-register memory instructions.
-func pair(f *ssa.Func) {
+func pair(f: *ssa.Func) {
 	// Only arm64 for now. This pass is fairly arch-specific.
-	switch f.Config.Arch {
-	case "arm64":
-	default:
+	switch (f.Config.Arch) {
+	case "arm64": {
+	}
+	default: {
 		return
+	}
 	}
 	pairLoads(f)
 	pairStores(f)
 }
 
-type pairInfo struct {
-	width int64 // width of one element in the pair, in bytes
-	pair  ssaop.Op
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported pairInfo type, as before the migration.
+interface PairInfo {
+	width: int64 // width of one element in the pair, in bytes
+	pair: ssaop.Op
 }
 
 // All pairableLoad ops must take 2 arguments, a pointer and a memory.
 // They must also take an offset in Aux/AuxInt.
-var pairableLoads = map[ssaop.Op]pairInfo{
+var pairableLoads = map[ssaop.Op]PairInfo{
 	ssaop.OpARM64MOVDload:  {8, ssaop.OpARM64LDP},
 	ssaop.OpARM64MOVWUload: {4, ssaop.OpARM64LDPW},
 	ssaop.OpARM64MOVWload:  {4, ssaop.OpARM64LDPSW},
@@ -50,7 +63,7 @@ var pairableLoads = map[ssaop.Op]pairInfo{
 // All pairableStore keys must take 3 arguments, a pointer, a value, and a memory.
 // All pairableStore values must take 4 arguments, a pointer, 2 values, and a memory.
 // They must also take an offset in Aux/AuxInt.
-var pairableStores = map[ssaop.Op]pairInfo{
+var pairableStores = map[ssaop.Op]PairInfo{
 	ssaop.OpARM64MOVDstore:  {8, ssaop.OpARM64STP},
 	ssaop.OpARM64MOVWstore:  {4, ssaop.OpARM64STPW},
 	ssaop.OpARM64FMOVDstore: {8, ssaop.OpARM64FSTPD},
@@ -65,8 +78,8 @@ var pairableStores = map[ssaop.Op]pairInfo{
 // This function is best-effort. The compiled function must
 // still work if offsetOk always returns true.
 // TODO: this is currently arm64-specific.
-func offsetOk(aux ssa.Aux, off, width int64) bool {
-	if true {
+func offsetOk(aux: ssa.Aux, off: int64, width: int64): boolean {
+	if (true) {
 		// Seems to generate slightly smaller code if we just
 		// always allow this rewrite.
 		//
@@ -92,8 +105,9 @@ func offsetOk(aux ssa.Aux, off, width int64) bool {
 		// regressions.
 		return true
 	}
-	if aux != nil {
-		if _, ok := aux.(*ir.Name); !ok {
+	if (aux != null) {
+		var _, ok = aux.(*ir.Name)
+		if (!ok) {
 			// Offset is probably too big (globals).
 			return false
 		}
@@ -104,126 +118,112 @@ func offsetOk(aux ssa.Aux, off, width int64) bool {
 		// stack frame size yet), so the assembler
 		// might need to issue fixup instructions.
 		// Assume some small frame size.
-		if off >= 0 {
+		if (off >= 0) {
 			off += 128 // This should be multiple of 4, 8 and 16 for later off%width check
 		}
 		// TODO: figure out how often this helps vs. hurts.
 	}
-	switch width {
-	case 4, 8, 16:
+	switch (width) {
+	case 4, 8, 16: {
 		// Offset is encoded as signed 7 bit imm * width
 		const simm7Min = -64
 		const simm7Max = 63
-
-		if off >= simm7Min*width && off <= simm7Max*width && off%width == 0 {
+		if (off >= simm7Min*width && off <= simm7Max*width && off%width == 0) {
 			return true
 		}
+	}
 	}
 	return false
 }
 
-func pairLoads(f *ssa.Func) {
-	var loads []*ssa.Value
-
+func pairLoads(f: *ssa.Func) {
+	var loads: []*ssa.Value
 	// Registry of aux values for sorting.
-	auxIDs := map[ssa.Aux]int{}
-	auxID := func(aux ssa.Aux) int {
-		id, ok := auxIDs[aux]
-		if !ok {
+	var auxIDs = map[ssa.Aux]int{}
+	var auxID = func(aux: ssa.Aux): int {
+		var id, ok = auxIDs[aux]
+		if ( !ok) {
 			id = len(auxIDs)
 			auxIDs[aux] = id
 		}
 		return id
 	}
-
-	for _, b := range f.Blocks {
+	var b: *ssa.Block
+	for (_, b = range f.Blocks) {
 		// Find loads.
 		loads = loads[:0]
 		clear(auxIDs)
-		for _, v := range b.Values {
-			info := pairableLoads[v.Op]
-			if info.width == 0 {
+		var v: *ssa.Value
+		for (_, v = range b.Values) {
+			var info = pairableLoads[v.Op]
+			if (info.width == 0) {
 				continue // not pairable
 			}
-			if !offsetOk(v.Aux, v.AuxInt, info.width) {
+			if (!offsetOk(v.Aux, v.AuxInt, info.width)) {
 				continue // not advisable
 			}
 			loads = append(loads, v)
 		}
-		if len(loads) < 2 {
+		if (len(loads) < 2) {
 			continue
 		}
-
 		// Sort to put pairable loads together.
-		slices.SortFunc(loads, func(x, y *ssa.Value) int {
+		slices.SortFunc(loads, func(x: *ssa.Value, y: *ssa.Value): int {
 			// First sort by op, ptr, and memory arg.
-			if x.Op != y.Op {
+			if ( x.Op != y.Op) {
 				return int(x.Op - y.Op)
 			}
-			if x.Args[0].ID != y.Args[0].ID {
+			if ( x.Args[0].ID != y.Args[0].ID) {
 				return int(x.Args[0].ID - y.Args[0].ID)
 			}
-			if x.Args[1].ID != y.Args[1].ID {
+			if ( x.Args[1].ID != y.Args[1].ID) {
 				return int(x.Args[1].ID - y.Args[1].ID)
 			}
 			// Then sort by aux. (nil first, then by aux ID)
-			if x.Aux != nil {
-				if y.Aux == nil {
+			if ( x.Aux != null) {
+				if ( y.Aux == null) {
 					return 1
 				}
-				a, b := auxID(x.Aux), auxID(y.Aux)
-				if a != b {
+				var a = auxID(x.Aux)
+				var b = auxID(y.Aux)
+				if ( a != b) {
 					return a - b
 				}
-			} else if y.Aux != nil {
+			} else if ( y.Aux != null) {
 				return -1
 			}
 			// Then sort by offset, low to high.
 			return int(x.AuxInt - y.AuxInt)
 		})
-
 		// Look for pairable loads.
-		for i := 0; i < len(loads)-1; i++ {
-			x := loads[i]
-			y := loads[i+1]
-			if x.Op != y.Op || x.Args[0] != y.Args[0] || x.Args[1] != y.Args[1] {
+		var i = 0
+		for (i = 0; i < len(loads)-1; i++) {
+			var x = loads[i]
+			var y = loads[i+1]
+			if (x.Op != y.Op || x.Args[0] != y.Args[0] || x.Args[1] != y.Args[1]) {
 				continue
 			}
-			if x.Aux != y.Aux {
+			if (x.Aux != y.Aux) {
 				continue
 			}
-			if x.AuxInt+pairableLoads[x.Op].width != y.AuxInt {
+			if (x.AuxInt+pairableLoads[x.Op].width != y.AuxInt) {
 				continue
 			}
-
 			// Commit point.
-
 			// Make the 2-register load.
-			load := b.NewValue2IA(x.Pos, pairableLoads[x.Op].pair, types.NewTuple(x.Type, y.Type), x.AuxInt, x.Aux, x.Args[0], x.Args[1])
-
+			var load = b.NewValue2IA(x.Pos, pairableLoads[x.Op].pair, types.NewTuple(x.Type, y.Type), x.AuxInt, x.Aux, x.Args[0], x.Args[1])
 			// Modify x to be (Select0 load). Similar for y.
 			x.Reset(ssaop.OpSelect0)
 			x.SetArgs1(load)
 			y.Reset(ssaop.OpSelect1)
 			y.SetArgs1(load)
-
 			i++ // Skip y next time around the loop.
 		}
 	}
-
-	// Try to pair a load with a load from a subsequent block.
-	// Note that this is always safe to do if the memory arguments match.
-	// (But see the memory barrier case below.)
-	type nextBlockKey struct {
-		op     ssaop.Op
-		ptr    ssa.ID
-		mem    ssa.ID
-		auxInt int64
-		aux    any
-	}
-	nextBlock := map[nextBlockKey]*ssa.Value{}
-	for _, b := range f.Blocks {
-		if memoryBarrierTest(b) {
+	var nextBlock = map[NextBlockKey]*ssa.Value{}
+	var b2: *ssa.Block
+	for (_, b2 = range f.Blocks) {
+		if (memoryBarrierTest(b2)) {
 			// TODO: Do we really need to skip write barrier test blocks?
 			//     type T struct {
 			//         a *byte
@@ -242,66 +242,67 @@ func pairLoads(f *ssa.Func) {
 		// Find loads in the next block(s) that we can move to this one.
 		// TODO: could maybe look further than just one successor hop.
 		clear(nextBlock)
-		for _, e := range b.Succs {
-			if len(e.B.Preds) > 1 {
+		var e: ssa.Edge
+		for (_, e = range b2.Succs) {
+			if (len(e.B.Preds) > 1) {
 				continue
 			}
-			for _, v := range e.B.Values {
-				info := pairableLoads[v.Op]
-				if info.width == 0 {
+			var v: *ssa.Value
+			for (_, v = range e.B.Values) {
+				var info = pairableLoads[v.Op]
+				if (info.width == 0) {
 					continue
 				}
-				if !offsetOk(v.Aux, v.AuxInt, info.width) {
+				if (!offsetOk(v.Aux, v.AuxInt, info.width)) {
 					continue // not advisable
 				}
-				nextBlock[nextBlockKey{op: v.Op, ptr: v.Args[0].ID, mem: v.Args[1].ID, auxInt: v.AuxInt, aux: v.Aux}] = v
+				nextBlock[NextBlockKey{op: v.Op, ptr: v.Args[0].ID, mem: v.Args[1].ID, auxInt: v.AuxInt, aux: v.Aux}] = v
 			}
 		}
-		if len(nextBlock) == 0 {
+		if (len(nextBlock) == 0) {
 			continue
 		}
 		// don't move too many loads. Each requires a register across a basic block boundary.
 		const maxMoved = 4
-		nMoved := 0
-		for i := len(b.Values) - 1; i >= 0 && nMoved < maxMoved; i-- {
-			x := b.Values[i]
-			info := pairableLoads[x.Op]
-			if info.width == 0 {
+		var nMoved = 0
+		var i = len(b2.Values) - 1
+		for (; i >= 0 && nMoved < maxMoved; i--) {
+			var x = b2.Values[i]
+			var info = pairableLoads[x.Op]
+			if (info.width == 0) {
 				continue
 			}
-			if !offsetOk(x.Aux, x.AuxInt, info.width) {
+			if (!offsetOk(x.Aux, x.AuxInt, info.width)) {
 				continue // not advisable
 			}
-			key := nextBlockKey{op: x.Op, ptr: x.Args[0].ID, mem: x.Args[1].ID, auxInt: x.AuxInt + info.width, aux: x.Aux}
-			if y := nextBlock[key]; y != nil {
+			var key = NextBlockKey{op: x.Op, ptr: x.Args[0].ID, mem: x.Args[1].ID, auxInt: x.AuxInt + info.width, aux: x.Aux}
+			var y = nextBlock[key]
+			if (y != null) {
 				delete(nextBlock, key)
-
 				// Make the 2-register load.
-				load := b.NewValue2IA(x.Pos, info.pair, types.NewTuple(x.Type, y.Type), x.AuxInt, x.Aux, x.Args[0], x.Args[1])
-
+				var load = b2.NewValue2IA(x.Pos, info.pair, types.NewTuple(x.Type, y.Type), x.AuxInt, x.Aux, x.Args[0], x.Args[1])
 				// Modify x to be (Select0 load).
 				x.Reset(ssaop.OpSelect0)
 				x.SetArgs1(load)
 				// Modify y to be (Copy (Select1 load)).
 				// Note: the Select* needs to live in the load's block, not y's block.
 				y.Reset(ssaop.OpCopy)
-				y.SetArgs1(b.NewValue1(y.Pos, ssaop.OpSelect1, y.Type, load))
+				y.SetArgs1(b2.NewValue1(y.Pos, ssaop.OpSelect1, y.Type, load))
 				nMoved++
 				continue
 			}
 			key.auxInt = x.AuxInt - info.width
-			if y := nextBlock[key]; y != nil {
+			var y2 = nextBlock[key]
+			if (y2 != null) {
 				delete(nextBlock, key)
-
 				// Make the 2-register load.
-				load := b.NewValue2IA(x.Pos, info.pair, types.NewTuple(y.Type, x.Type), y.AuxInt, x.Aux, x.Args[0], x.Args[1])
-
+				var load = b2.NewValue2IA(x.Pos, info.pair, types.NewTuple(y2.Type, x.Type), y2.AuxInt, x.Aux, x.Args[0], x.Args[1])
 				// Modify x to be (Select1 load).
 				x.Reset(ssaop.OpSelect1)
 				x.SetArgs1(load)
 				// Modify y to be (Copy (Select0 load)).
-				y.Reset(ssaop.OpCopy)
-				y.SetArgs1(b.NewValue1(y.Pos, ssaop.OpSelect0, y.Type, load))
+				y2.Reset(ssaop.OpCopy)
+				y2.SetArgs1(b2.NewValue1(y2.Pos, ssaop.OpSelect0, y2.Type, load))
 				nMoved++
 				continue
 			}
@@ -309,15 +310,16 @@ func pairLoads(f *ssa.Func) {
 	}
 }
 
-func memoryBarrierTest(b *ssa.Block) bool {
-	if b.Kind != block.BlockARM64NZW {
+func memoryBarrierTest(b: *ssa.Block): boolean {
+	if (b.Kind != block.BlockARM64NZW) {
 		return false
 	}
-	c := b.Controls[0]
-	if c.Op != ssaop.OpARM64MOVWUload {
+	var c = b.Controls[0]
+	if (c.Op != ssaop.OpARM64MOVWUload) {
 		return false
 	}
-	if globl, ok := c.Aux.(*obj.LSym); ok {
+	var globl, ok = c.Aux.(*obj.LSym)
+	if (ok) {
 		return globl.Name == "runtime.writeBarrier"
 	}
 	return false
@@ -327,47 +329,45 @@ func memoryBarrierTest(b *ssa.Block) bool {
 // It collects stores into a buffer where they can be freely reordered.
 // When encountering an instruction that cannot be added to the buffer,
 // it pairs the accumulated stores, flushes the buffer, and continues processing.
-func pairStores(f *ssa.Func) {
-	last := f.Cache.AllocBoolSlice(f.NumValues())
+func pairStores(f: *ssa.Func) {
+	var last = f.Cache.AllocBoolSlice(f.NumValues())
 	defer f.Cache.FreeBoolSlice(last)
-
 	// memChain contains a list of stores with the same ptr/aux pair and
 	// nonoverlapping write ranges [AuxInt:AuxInt+writeSize]. All of the
 	// elements of memChain can be reordered with each other.
-	memChain := []*ssa.Value{}
-
+	var memChain = []*ssa.Value{}
 	// Limit of length of memChain array.
 	// This keeps us in O(n) territory.
-	limit := 100
-
+	var limit = 100
 	// flushMemChain sorts the stores in memChain and merges them when possible.
 	// Then it flushes memChain.
-	flushMemChain := func() {
-		if len(memChain) < 2 {
+	var flushMemChain = func() {
+		if ( len(memChain) < 2) {
 			memChain = memChain[:0]
 			return
 		}
 
 		// Sort in increasing AuxInt to put pairable stores together.
-		slices.SortFunc(memChain, func(x, y *ssa.Value) int {
+		slices.SortFunc(memChain, func(x: *ssa.Value, y: *ssa.Value): int {
 			return int(x.AuxInt - y.AuxInt)
 		})
 
-		lastIdx := len(memChain) - 1
-		for i := 0; i < lastIdx; i++ {
-			v := memChain[i]
-			w := memChain[i+1]
-			info := pairableStores[v.Op]
+		var lastIdx = len(memChain) - 1
+		var i = 0
+		for (i = 0; i < lastIdx; i++ ) {
+			var v = memChain[i]
+			var w = memChain[i+1]
+			var info = pairableStores[v.Op]
 
-			off := v.AuxInt
-			mem := v.MemoryArg()
-			aux := v.Aux
-			pos := v.Pos
-			wmem := w.MemoryArg()
+			var off = v.AuxInt
+			var mem = v.MemoryArg()
+			var aux = v.Aux
+			var pos = v.Pos
+			var wmem = w.MemoryArg()
 
-			if w.Op == v.Op && w.AuxInt == off+info.width {
+			if ( w.Op == v.Op && w.AuxInt == off+info.width) {
 				// Arguments for the merged store: ptr, val1, val2, mem.
-				args := []*ssa.Value{v.Args[0], v.Args[1], w.Args[1], mem}
+				var args = []*ssa.Value{v.Args[0], v.Args[1], w.Args[1], mem}
 
 				v.Reset(info.pair)
 				v.AddArgs(args...)
@@ -386,83 +386,87 @@ func pairStores(f *ssa.Func) {
 
 		memChain = memChain[:0]
 	}
-
 	// prevStore returns the previous store in the
 	// same block, or nil if there are none.
-	prevStore := func(v *ssa.Value) *ssa.Value {
-		if v.Op == ssaop.OpInitMem || v.Op == ssaop.OpPhi {
-			return nil
+	var prevStore = func(v: *ssa.Value): *ssa.Value {
+		if ( v.Op == ssaop.OpInitMem || v.Op == ssaop.OpPhi) {
+			return null
 		}
-		m := v.MemoryArg()
-		if m.Block != v.Block {
-			return nil
+		var m = v.MemoryArg()
+		if ( m.Block != v.Block) {
+			return null
 		}
 		return m
 	}
-
 	// storeWidth returns the width of store,
 	// or 0 if it is not a store this pass understands.
-	storeWidth := func(op ssaop.Op) int64 {
-		if info, ok := pairableStores[op]; ok {
+	var storeWidth = func(op: ssaop.Op): int64 {
+		var info, ok = pairableStores[op]
+		if (ok) {
 			return info.width
 		}
 
 		// We don't pair these stores, but returning zero here
 		// would flush the memory chain.
-		var width int64
-		switch op {
-		case ssaop.OpARM64MOVHstore:
+		var width: int64
+		switch ( op) {
+		case ssaop.OpARM64MOVHstore: {
 			width = 2
-		case ssaop.OpARM64MOVBstore:
+		}
+		case ssaop.OpARM64MOVBstore: {
 			width = 1
-		default:
+		}
+		default: {
 			width = 0
+		}
 		}
 
 		return width
 	}
-
-	for _, b := range f.Blocks {
+	var b: *ssa.Block
+	for (_, b = range f.Blocks) {
 		memChain = memChain[:0]
-
 		// Find last store in block, so we can
 		// walk the stores last to first.
 		// Last to first helps ensure that the rewrites we
 		// perform do not get in the way of subsequent rewrites.
-		for _, v := range b.Values {
-			if v.Type.IsMemory() {
+		var v: *ssa.Value
+		for (_, v = range b.Values) {
+			if (v.Type.IsMemory()) {
 				last[v.ID] = true
 			}
 		}
-		for _, v := range b.Values {
-			if v.Type.IsMemory() {
-				if m := prevStore(v); m != nil {
+		var v2: *ssa.Value
+		for (_, v2 = range b.Values) {
+			if (v2.Type.IsMemory()) {
+				var m = prevStore(v2)
+				if (m != null) {
 					last[m.ID] = false
 				}
 			}
 		}
-		var lastMem *ssa.Value
-		for _, v := range b.Values {
-			if last[v.ID] {
-				lastMem = v
+		var lastMem: *ssa.Value
+		var v3: *ssa.Value
+		for (_, v3 = range b.Values) {
+			if (last[v3.ID]) {
+				lastMem = v3
 				break
 			}
 		}
-
 		// Iterate over memory stores, accumulating them in memChain for potential merging.
 		// Flush the chain when reordering is unsafe or a conflict is detected.
-		for v := lastMem; v != nil; v = prevStore(v) {
-			writeSize := storeWidth(v.Op)
-
-			if writeSize == 0 {
+		var v4 = lastMem
+		for (v4 = lastMem; v4 != null; v4 = prevStore(v4)) {
+			var writeSize = storeWidth(v4.Op)
+			if (writeSize == 0) {
 				// We can't reorder stores with calls or other instructions
 				// with writeSize == 0.
 				flushMemChain()
 				continue
 			}
-			if v.Uses != 1 && len(memChain) > 0 ||
-				len(memChain) > 0 && (v.Args[0] != memChain[0].Args[0] || v.Aux != memChain[0].Aux) ||
-				len(memChain) == limit {
+			if (v4.Uses != 1 && len(memChain) > 0 ||
+				len(memChain) > 0 && (v4.Args[0] != memChain[0].Args[0] || v4.Aux != memChain[0].Aux) ||
+				len(memChain) == limit) {
 				// 1. If v has multiple uses and it is not the latest store in the chain,
 				// we cannot merge it with other store instructions.
 				//
@@ -479,18 +483,17 @@ func pairStores(f *ssa.Func) {
 				// needing to spill them).
 				flushMemChain()
 			}
-
-			for _, w := range memChain {
-				wWriteSize := storeWidth(w.Op)
-				if ssa.Overlap(w.AuxInt, wWriteSize, v.AuxInt, writeSize) {
+			var w: *ssa.Value
+			for (_, w = range memChain) {
+				var wWriteSize = storeWidth(w.Op)
+				if (ssa.Overlap(w.AuxInt, wWriteSize, v4.AuxInt, writeSize)) {
 					// Aliases with w's location.
 					// Flush the chain and start a new one with v.
 					flushMemChain()
 					break
 				}
 			}
-
-			memChain = append(memChain, v)
+			memChain = append(memChain, v4)
 		}
 		flushMemChain()
 	}

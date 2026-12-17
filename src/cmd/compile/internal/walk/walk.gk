@@ -4,35 +4,34 @@
 
 package walk
 
-import (
-	"fmt"
-	"internal/abi"
-
-	"cmd/compile/internal/base"
-	"cmd/compile/internal/ir"
-	"cmd/compile/internal/rttype"
-	"cmd/compile/internal/ssagen"
-	"cmd/compile/internal/typecheck"
-	"cmd/compile/internal/types"
-	"cmd/internal/src"
-)
+import base from "cmd/compile/internal/base"
+import ir from "cmd/compile/internal/ir"
+import rttype from "cmd/compile/internal/rttype"
+import ssagen from "cmd/compile/internal/ssagen"
+import typecheck from "cmd/compile/internal/typecheck"
+import types from "cmd/compile/internal/types"
+import src from "cmd/internal/src"
+import fmt from "fmt"
+import abi from "internal/abi"
 
 // These constants are known to runtime (see runtime.tmpStringBufSize).
 const (
 	tmpstringbufsize = 64
-	tmprunebufsize   = 32
+	tmprunebufsize = 32
 )
 
-type walkState struct {
-	curfunc *ir.Func
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported walkState type, as before the migration.
+interface WalkState {
+	curfunc: *ir.Func
 
 	// staticValues is a cache of static values for use by staticValue.
-	staticValues map[ir.Node]ir.Node
+	staticValues: map[ir.Node]ir.Node
 
 	// shapeConvSources maps an *ir.Name (a PAUTO interface variable) to
 	// the shape type of the OCONVIFACE expression that is its single
 	// static value, if any.
-	shapeConvSources map[*ir.Name]*types.Type
+	shapeConvSources: map[*ir.Name]*types.Type
 }
 
 // autoLabel generates a new Name node for use with
@@ -43,78 +42,81 @@ type walkState struct {
 // user labels.
 // This is a version of typecheck.AutoLabel that takes the function
 // being walked from the walk state.
-func (w *walkState) autoLabel(prefix string) *types.Sym {
-	if prefix[0] != '.' {
+func (w: *WalkState) autoLabel(prefix: string): *types.Sym {
+	if (prefix[0] != '.') {
 		base.Fatalf("autolabel prefix must start with '.', have %q", prefix)
 	}
-	n := w.curfunc.Label
+	var n = w.curfunc.Label
 	w.curfunc.Label++
 	return typecheck.LookupNum(prefix, int(n))
 }
 
-func Walk(fn *ir.Func) {
-	walkstate := &walkState{curfunc: fn}
+func Walk(fn: *ir.Func) {
+	var walkstate = &WalkState{curfunc: fn}
 
 	// Build pre-walk analysis caches with a single AST traversal.
 	walkstate.analyzePreWalk(fn)
 
-	errorsBefore := base.Errors()
+	var errorsBefore = base.Errors()
 	walkstate.order(fn)
-	if base.Errors() > errorsBefore {
+	if (base.Errors() > errorsBefore) {
 		return
 	}
 
-	if base.Flag.W != 0 {
-		s := fmt.Sprintf("\nbefore walk %v", walkstate.curfunc.Sym())
+	if (base.Flag.W != 0) {
+		var s = fmt.Sprintf("\nbefore walk %v", walkstate.curfunc.Sym())
 		ir.DumpList(s, walkstate.curfunc.Body)
 	}
 
 	walkstate.walkStmtList(walkstate.curfunc.Body)
-	if base.Flag.W != 0 {
-		s := fmt.Sprintf("after walk %v", walkstate.curfunc.Sym())
+	if (base.Flag.W != 0) {
+		var s = fmt.Sprintf("after walk %v", walkstate.curfunc.Sym())
 		ir.DumpList(s, walkstate.curfunc.Body)
 	}
 
 	// Eagerly compute sizes of all variables for SSA.
-	for _, n := range fn.Dcl {
+	var n: *ir.Name
+	for (_, n = range fn.Dcl) {
 		types.CalcSize(n.Type())
 	}
 }
 
+export Walk
+
 // walkRecv walks an ORECV node.
-func (w *walkState) walkRecv(n *ir.UnaryExpr) ir.Node {
-	if n.Typecheck() == 0 {
+func (w: *WalkState) walkRecv(n: *ir.UnaryExpr): ir.Node {
+	if (n.Typecheck() == 0) {
 		base.Fatalf("missing typecheck: %+v", n)
 	}
-	init := ir.TakeInit(n)
+	var init = ir.TakeInit(n)
 
 	n.X = w.walkExpr(n.X, &init)
-	call := w.walkExpr(w.mkcall1(chanfn("chanrecv1", 2, n.X.Type()), nil, &init, n.X, typecheck.NodNil()), &init)
+	var call = w.walkExpr(w.mkcall1(chanfn("chanrecv1", 2, n.X.Type()), null, &init, n.X, typecheck.NodNil()), &init)
 	return ir.InitExpr(init, call)
 }
 
-func (w *walkState) convas(n *ir.AssignStmt, init *ir.Nodes) *ir.AssignStmt {
-	if n.Op() != ir.OAS {
+func (w: *WalkState) convas(n: *ir.AssignStmt, init: *ir.Nodes): *ir.AssignStmt {
+	if (n.Op() != ir.OAS) {
 		base.Fatalf("convas: not OAS %v", n.Op())
 	}
 	n.SetTypecheck(1)
 
-	if n.X == nil || n.Y == nil {
+	if (n.X == null || n.Y == null) {
 		return n
 	}
 
-	lt := n.X.Type()
-	rt := n.Y.Type()
-	if lt == nil || rt == nil {
+	var lt = n.X.Type()
+	var rt = n.Y.Type()
+	if (lt == null || rt == null) {
 		return n
 	}
 
-	if ir.IsBlank(n.X) {
-		n.Y = typecheck.DefaultLit(n.Y, nil)
+	if (ir.IsBlank(n.X)) {
+		n.Y = typecheck.DefaultLit(n.Y, null)
 		return n
 	}
 
-	if !types.Identical(lt, rt) {
+	if (!types.Identical(lt, rt)) {
 		n.Y = typecheck.AssignConv(n.Y, lt, "assignment")
 		n.Y = w.walkExpr(n.Y, init)
 	}
@@ -123,75 +125,77 @@ func (w *walkState) convas(n *ir.AssignStmt, init *ir.Nodes) *ir.AssignStmt {
 	return n
 }
 
-func (w *walkState) vmkcall(fn ir.Node, t *types.Type, init *ir.Nodes, va []ir.Node) *ir.CallExpr {
-	if init == nil {
+func (w: *WalkState) vmkcall(fn: ir.Node, t: *types.Type, init: *ir.Nodes, va: []ir.Node): *ir.CallExpr {
+	if (init == null) {
 		base.Fatalf("mkcall with nil init: %v", fn)
 	}
-	if fn.Type() == nil || fn.Type().Kind() != types.TFUNC {
+	if (fn.Type() == null || fn.Type().Kind() != types.TFUNC) {
 		base.Fatalf("mkcall %v %v", fn, fn.Type())
 	}
 
-	n := fn.Type().NumParams()
-	if n != len(va) {
+	var n = fn.Type().NumParams()
+	if (n != len(va)) {
 		base.Fatalf("vmkcall %v needs %v args got %v", fn, n, len(va))
 	}
 
-	call := typecheck.Call(w.curfunc, base.Pos, fn, va, false).(*ir.CallExpr)
+	var call = typecheck.Call(w.curfunc, base.Pos, fn, va, false).(*ir.CallExpr)
 	call.SetType(t)
 	return w.walkExpr(call, init).(*ir.CallExpr)
 }
 
-func (w *walkState) mkcall(name string, t *types.Type, init *ir.Nodes, args ...ir.Node) *ir.CallExpr {
+func (w: *WalkState) mkcall(name: string, t: *types.Type, init: *ir.Nodes, args: ...ir.Node): *ir.CallExpr {
 	return w.vmkcall(typecheck.LookupRuntime(name), t, init, args)
 }
 
-func (w *walkState) mkcallstmt(name string, args ...ir.Node) ir.Node {
+func (w: *WalkState) mkcallstmt(name: string, args: ...ir.Node): ir.Node {
 	return w.mkcallstmt1(typecheck.LookupRuntime(name), args...)
 }
 
-func (w *walkState) mkcall1(fn ir.Node, t *types.Type, init *ir.Nodes, args ...ir.Node) *ir.CallExpr {
+func (w: *WalkState) mkcall1(fn: ir.Node, t: *types.Type, init: *ir.Nodes, args: ...ir.Node): *ir.CallExpr {
 	return w.vmkcall(fn, t, init, args)
 }
 
-func (w *walkState) mkcallstmt1(fn ir.Node, args ...ir.Node) ir.Node {
-	var init ir.Nodes
-	n := w.vmkcall(fn, nil, &init, args)
-	if len(init) == 0 {
+func (w: *WalkState) mkcallstmt1(fn: ir.Node, args: ...ir.Node): ir.Node {
+	var init: ir.Nodes
+	var n = w.vmkcall(fn, null, &init, args)
+	if (len(init) == 0) {
 		return n
 	}
 	init.Append(n)
 	return ir.NewBlockStmt(n.Pos(), init)
 }
 
-func chanfn(name string, n int, t *types.Type) ir.Node {
-	if !t.IsChan() {
+func chanfn(name: string, n: int, t: *types.Type): ir.Node {
+	if (!t.IsChan()) {
 		base.Fatalf("chanfn %v", t)
 	}
-	switch n {
-	case 1:
+	switch (n) {
+	case 1: {
 		return typecheck.LookupRuntime(name, t.Elem())
-	case 2:
+	}
+	case 2: {
 		return typecheck.LookupRuntime(name, t.Elem(), t.Elem())
 	}
+	}
 	base.Fatalf("chanfn %d", n)
-	return nil
+	return null
 }
 
-func mapfn(name string, t *types.Type, isfat bool) ir.Node {
-	if !t.IsMap() {
+func mapfn(name: string, t: *types.Type, isfat: boolean): ir.Node {
+	if (!t.IsMap()) {
 		base.Fatalf("mapfn %v", t)
 	}
-	if mapfast(t) == mapslow || isfat {
+	if (mapfast(t) == mapslow || isfat) {
 		return typecheck.LookupRuntime(name, t.Key(), t.Elem(), t.Key(), t.Elem())
 	}
 	return typecheck.LookupRuntime(name, t.Key(), t.Elem(), t.Elem())
 }
 
-func mapfndel(name string, t *types.Type) ir.Node {
-	if !t.IsMap() {
+func mapfndel(name: string, t: *types.Type): ir.Node {
+	if (!t.IsMap()) {
 		base.Fatalf("mapfn %v", t)
 	}
-	if mapfast(t) == mapslow {
+	if (mapfast(t) == mapslow) {
 		return typecheck.LookupRuntime(name, t.Key(), t.Elem(), t.Key())
 	}
 	return typecheck.LookupRuntime(name, t.Key(), t.Elem())
@@ -205,11 +209,12 @@ const (
 	mapfast64ptr
 	mapfaststr
 	nmapfast
+
 )
 
-type mapnames [nmapfast]string
+type mapnames ([nmapfast]string)
 
-func mkmapnames(base string, ptr string) mapnames {
+func mkmapnames(base: string, ptr: string): mapnames {
 	return mapnames{base, base + "_fast32", base + "_fast32" + ptr, base + "_fast64", base + "_fast64" + ptr, base + "_faststr"}
 }
 
@@ -218,80 +223,91 @@ var mapaccess2 = mkmapnames("mapaccess2", "")
 var mapassign = mkmapnames("mapassign", "ptr")
 var mapdelete = mkmapnames("mapdelete", "")
 
-func mapfast(t *types.Type) int {
-	if t.Elem().Size() > abi.MapMaxElemBytes {
+func mapfast(t: *types.Type): int {
+	if (t.Elem().Size() > abi.MapMaxElemBytes) {
 		return mapslow
 	}
-	switch algType(t.Key()) {
-	case types.AMEM32:
-		if !t.Key().HasPointers() {
+	switch (algType(t.Key())) {
+	case types.AMEM32: {
+		if (!t.Key().HasPointers()) {
 			return mapfast32
 		}
-		if types.PtrSize == 4 {
+		if (types.PtrSize == 4) {
 			return mapfast32ptr
 		}
 		base.Fatalf("small pointer %v", t.Key())
-	case types.AMEM64:
-		if !t.Key().HasPointers() {
+	}
+	case types.AMEM64: {
+		if (!t.Key().HasPointers()) {
 			return mapfast64
 		}
-		if types.PtrSize == 8 {
+		if (types.PtrSize == 8) {
 			return mapfast64ptr
 		}
 		// Two-word object, at least one of which is a pointer.
 		// Use the slow path.
-	case types.ASTRING:
+	}
+	case types.ASTRING: {
 		return mapfaststr
+	}
 	}
 	return mapslow
 }
 
 // algType returns the fixed-width AMEMxx variants instead of the general
 // AMEM kind when possible.
-func algType(t *types.Type) types.AlgKind {
-	a := types.AlgType(t)
-	if a == types.AMEM {
-		if t.Alignment() < int64(base.Ctxt.Arch.Alignment) && t.Alignment() < t.Size() {
+func algType(t: *types.Type): types.AlgKind {
+	var a = types.AlgType(t)
+	if (a == types.AMEM) {
+		if (t.Alignment() < int64(base.Ctxt.Arch.Alignment) && t.Alignment() < t.Size()) {
 			// For example, we can't treat [2]int16 as an int32 if int32s require
 			// 4-byte alignment. See issue 46283.
 			return a
 		}
-		switch t.Size() {
-		case 0:
+		switch (t.Size()) {
+		case 0: {
 			return types.AMEM0
-		case 1:
+		}
+		case 1: {
 			return types.AMEM8
-		case 2:
+		}
+		case 2: {
 			return types.AMEM16
-		case 4:
+		}
+		case 4: {
 			return types.AMEM32
-		case 8:
+		}
+		case 8: {
 			return types.AMEM64
-		case 16:
+		}
+		case 16: {
 			return types.AMEM128
+		}
 		}
 	}
 
 	return a
 }
 
-func (w *walkState) walkAppendArgs(n *ir.CallExpr, init *ir.Nodes) {
+func (w: *WalkState) walkAppendArgs(n: *ir.CallExpr, init: *ir.Nodes) {
 	w.walkExprListSafe(n.Args, init)
 
 	// walkExprListSafe will leave OINDEX (s[n]) alone if both s
 	// and n are name or literal, but those may index the slice we're
 	// modifying here. Fix explicitly.
-	ls := n.Args
-	for i1, n1 := range ls {
+	var ls = n.Args
+	var i1: int
+	var n1: ir.Node
+	for (i1, n1 = range ls) {
 		ls[i1] = w.cheapExpr(n1, init)
 	}
 }
 
 // appendWalkStmt typechecks and walks stmt and then appends it to init.
-func (w *walkState) appendWalkStmt(init *ir.Nodes, stmt ir.Node) {
-	op := stmt.Op()
-	n := typecheck.Stmt(w.curfunc, stmt)
-	if op == ir.OAS || op == ir.OAS2 {
+func (w: *WalkState) appendWalkStmt(init: *ir.Nodes, stmt: ir.Node) {
+	var op = stmt.Op()
+	var n = typecheck.Stmt(w.curfunc, stmt)
+	if (op == ir.OAS || op == ir.OAS2) {
 		// If the assignment has side effects, walkExpr will append them
 		// directly to init for us, while walkStmt will wrap it in an OBLOCK.
 		// We need to append them directly.
@@ -309,14 +325,14 @@ const maxOpenDefers = 8
 
 // backingArrayPtrLen extracts the pointer and length from a slice or string.
 // This constructs two nodes referring to n, so n must be a cheapExpr.
-func (w *walkState) backingArrayPtrLen(n ir.Node) (ptr, length ir.Node) {
-	var init ir.Nodes
-	c := w.cheapExpr(n, &init)
-	if c != n || len(init) != 0 {
+func (w: *WalkState) backingArrayPtrLen(n: ir.Node): (ptr: ir.Node, length: ir.Node) {
+	var init: ir.Nodes
+	var c = w.cheapExpr(n, &init)
+	if (c != n || len(init) != 0) {
 		base.Fatalf("backingArrayPtrLen not cheap: %v", n)
 	}
 	ptr = ir.NewUnaryExpr(base.Pos, ir.OSPTR, n)
-	if n.Type().IsString() {
+	if (n.Type().IsString()) {
 		ptr.SetType(types.Types[types.TUINT8].PtrTo())
 	} else {
 		ptr.SetType(n.Type().Elem().PtrTo())
@@ -331,55 +347,56 @@ func (w *walkState) backingArrayPtrLen(n ir.Node) (ptr, length ir.Node) {
 // mayCall reports whether evaluating expression n may require
 // function calls, which could clobber function call arguments/results
 // currently on the stack.
-func mayCall(n ir.Node) bool {
+func mayCall(n: ir.Node): boolean {
 	// This is intended to avoid putting constants
 	// into temporaries with the race detector (or other
 	// instrumentation) which interferes with simple
 	// "this is a constant" tests in ssagen.
 	// Also, it will generally lead to better code.
-	if n.Op() == ir.OLITERAL {
+	if (n.Op() == ir.OLITERAL) {
 		return false
 	}
 
 	// When instrumenting, any expression might require function calls.
-	if base.Flag.Cfg.Instrumenting {
+	if (base.Flag.Cfg.Instrumenting) {
 		return true
 	}
 
-	isSoftFloat := func(typ *types.Type) bool {
+	var isSoftFloat = func(typ: *types.Type): boolean {
 		return types.IsFloat[typ.Kind()] || types.IsComplex[typ.Kind()]
 	}
 
-	return ir.Any(n, func(n ir.Node) bool {
+	return ir.Any(n, func(n: ir.Node): boolean {
 		// walk should have already moved any Init blocks off of
 		// expressions.
-		if len(n.Init()) != 0 {
+		if (len(n.Init()) != 0) {
 			base.FatalfAt(n.Pos(), "mayCall %+v", n)
 		}
 
-		switch n.Op() {
-		default:
+		switch (n.Op()) {
+		default: {
 			base.FatalfAt(n.Pos(), "mayCall %+v", n)
-
+		}
 		case ir.OCALLFUNC, ir.OCALLINTER,
-			ir.OUNSAFEADD, ir.OUNSAFESLICE:
+			ir.OUNSAFEADD, ir.OUNSAFESLICE: {
 			return true
-
+		}
 		case ir.OINDEX, ir.OSLICE, ir.OSLICEARR, ir.OSLICE3, ir.OSLICE3ARR, ir.OSLICESTR,
 			ir.ODEREF, ir.ODOTPTR, ir.ODOTTYPE, ir.ODYNAMICDOTTYPE, ir.OMOD,
-			ir.OSLICE2ARR, ir.OSLICE2ARRPTR:
+			ir.OSLICE2ARR, ir.OSLICE2ARRPTR: {
 			// These ops might panic, make sure they are done
 			// before we start marshaling args for a call. See issue 16760.
 			return true
-		case ir.ODIV:
-			n := n.(*ir.BinaryExpr)
-			if types.IsFloat[n.X.Type().Kind()] {
+		}
+		case ir.ODIV: {
+			var n = n.(*ir.BinaryExpr)
+			if (types.IsFloat[n.X.Type().Kind()]) {
 				return ssagen.Arch.SoftFloat
 			}
 			return true
-
-		case ir.OANDAND, ir.OOROR:
-			n := n.(*ir.LogicalExpr)
+		}
+		case ir.OANDAND, ir.OOROR: {
+			var n = n.(*ir.LogicalExpr)
 			// The RHS expression may have init statements that
 			// should only execute conditionally, and so cannot be
 			// pulled out to the top-level init list. We could try
@@ -388,28 +405,32 @@ func mayCall(n ir.Node) bool {
 
 		// When using soft-float, these ops might be rewritten to function calls
 		// so we ensure they are evaluated first.
-		case ir.OADD, ir.OSUB, ir.OMUL, ir.ONEG:
+		}
+		case ir.OADD, ir.OSUB, ir.OMUL, ir.ONEG: {
 			return ssagen.Arch.SoftFloat && isSoftFloat(n.Type())
-		case ir.OLT, ir.OEQ, ir.ONE, ir.OLE, ir.OGE, ir.OGT:
-			n := n.(*ir.BinaryExpr)
+		}
+		case ir.OLT, ir.OEQ, ir.ONE, ir.OLE, ir.OGE, ir.OGT: {
+			var n = n.(*ir.BinaryExpr)
 			return ssagen.Arch.SoftFloat && isSoftFloat(n.X.Type())
-		case ir.OCONV:
-			n := n.(*ir.ConvExpr)
+		}
+		case ir.OCONV: {
+			var n = n.(*ir.ConvExpr)
 			return ssagen.Arch.SoftFloat && (isSoftFloat(n.Type()) || isSoftFloat(n.X.Type()))
-
-		case ir.OMIN, ir.OMAX:
+		}
+		case ir.OMIN, ir.OMAX: {
 			// string or float requires runtime call, see (*ssagen.state).minmax method.
 			return n.Type().IsString() || n.Type().IsFloat()
-
+		}
 		case ir.OLITERAL, ir.ONIL, ir.ONAME, ir.OLINKSYMOFFSET, ir.OMETHEXPR,
 			ir.OAND, ir.OANDNOT, ir.OLSH, ir.OOR, ir.ORSH, ir.OXOR, ir.OCOMPLEX, ir.OMAKEFACE,
 			ir.OADDR, ir.OBITNOT, ir.ONOT, ir.OPLUS,
 			ir.OCAP, ir.OIMAG, ir.OLEN, ir.OREAL,
 			ir.OCONVNOP, ir.ODOT,
 			ir.OCFUNC, ir.OIDATA, ir.OITAB, ir.OSPTR,
-			ir.OBYTES2STRTMP, ir.OGETG, ir.OGETCALLERSP, ir.OSLICEHEADER, ir.OSTRINGHEADER:
+			ir.OBYTES2STRTMP, ir.OGETG, ir.OGETCALLERSP, ir.OSLICEHEADER, ir.OSTRINGHEADER: {
 			// ok: operations that don't require function calls.
 			// Expand as needed.
+		}
 		}
 
 		return false
@@ -417,20 +438,20 @@ func mayCall(n ir.Node) bool {
 }
 
 // itabType loads the _type field from a runtime.itab struct.
-func itabType(itab ir.Node) ir.Node {
-	if itabTypeField == nil {
+func itabType(itab: ir.Node): ir.Node {
+	if (itabTypeField == null) {
 		// internal/abi.ITab's Type field
 		itabTypeField = runtimeField("Type", rttype.ITab.OffsetOf("Type"), types.NewPtr(types.Types[types.TUINT8]))
 	}
 	return boundedDotPtr(base.Pos, itab, itabTypeField)
 }
 
-var itabTypeField *types.Field
+var itabTypeField: *types.Field
 
 // boundedDotPtr returns a selector expression representing ptr.field
 // and omits nil-pointer checks for ptr.
-func boundedDotPtr(pos src.XPos, ptr ir.Node, field *types.Field) *ir.SelectorExpr {
-	sel := ir.NewSelectorExpr(pos, ir.ODOTPTR, ptr, field.Sym)
+func boundedDotPtr(pos: src.XPos, ptr: ir.Node, field: *types.Field): *ir.SelectorExpr {
+	var sel = ir.NewSelectorExpr(pos, ir.ODOTPTR, ptr, field.Sym)
 	sel.Selection = field
 	sel.SetType(field.Type)
 	sel.SetTypecheck(1)
@@ -438,8 +459,8 @@ func boundedDotPtr(pos src.XPos, ptr ir.Node, field *types.Field) *ir.SelectorEx
 	return sel
 }
 
-func runtimeField(name string, offset int64, typ *types.Type) *types.Field {
-	f := types.NewField(src.NoXPos, ir.Pkgs.Runtime.Lookup(name), typ)
+func runtimeField(name: string, offset: int64, typ: *types.Type): *types.Field {
+	var f = types.NewField(src.NoXPos, ir.Pkgs.Runtime.Lookup(name), typ)
 	f.Offset = offset
 	return f
 }
@@ -447,19 +468,19 @@ func runtimeField(name string, offset int64, typ *types.Type) *types.Field {
 // ifaceData loads the data field from an interface.
 // The concrete type must be known to have type t.
 // It follows the pointer if !IsDirectIface(t).
-func ifaceData(pos src.XPos, n ir.Node, t *types.Type) ir.Node {
-	if t.IsInterface() {
+func ifaceData(pos: src.XPos, n: ir.Node, t: *types.Type): ir.Node {
+	if (t.IsInterface()) {
 		base.Fatalf("ifaceData interface: %v", t)
 	}
-	ptr := ir.NewUnaryExpr(pos, ir.OIDATA, n)
-	if types.IsDirectIface(t) {
+	var ptr = ir.NewUnaryExpr(pos, ir.OIDATA, n)
+	if (types.IsDirectIface(t)) {
 		ptr.SetType(t)
 		ptr.SetTypecheck(1)
 		return ptr
 	}
 	ptr.SetType(types.NewPtr(t))
 	ptr.SetTypecheck(1)
-	ind := ir.NewStarExpr(pos, ptr)
+	var ind = ir.NewStarExpr(pos, ptr)
 	ind.SetType(t)
 	ind.SetTypecheck(1)
 	ind.SetBounded(true)
@@ -475,8 +496,8 @@ func ifaceData(pos src.XPos, n ir.Node, t *types.Type) ir.Node {
 //
 // The current use case is reducing OCONVIFACE allocations, and hence
 // staticValue is currently only useful when given an *ir.ConvExpr.X as n.
-func (w *walkState) staticValue(n ir.Node) ir.Node {
-	if w.staticValues == nil {
+func (w: *WalkState) staticValue(n: ir.Node): ir.Node {
+	if (w.staticValues == null) {
 		base.Fatalf("staticValues is nil. staticValue called outside of walk.Walk?")
 	}
 	return w.staticValues[n]
@@ -487,34 +508,36 @@ func (w *walkState) staticValue(n ir.Node) ir.Node {
 // ir.StaticValue in the middle of walk because they don't currently
 // handle transformed assignments (e.g., will complain about
 // 'RHS == nil'). So we build these maps before walk begins.
-func (w *walkState) analyzePreWalk(fn *ir.Func) {
-	ro := &ir.ReassignOracle{}
+func (w: *WalkState) analyzePreWalk(fn: *ir.Func) {
+	var ro = &ir.ReassignOracle{}
 	ro.Init(fn)
-	sv := make(map[ir.Node]ir.Node)
-	scs := make(map[*ir.Name]*types.Type)
-	var numNodes int32
-	ir.Visit(fn, func(n ir.Node) {
+	var sv = make(map[ir.Node]ir.Node)
+	var scs = make(map[*ir.Name]*types.Type)
+	var numNodes: int32
+	ir.Visit(fn, func(n: ir.Node) {
 		numNodes++
-		switch n.Op() {
-		case ir.OCONVIFACE:
-			x := n.(*ir.ConvExpr).X
-			v := ro.StaticValue(x)
-			if v != nil && v != x {
+		switch (n.Op()) {
+		case ir.OCONVIFACE: {
+			var x = n.(*ir.ConvExpr).X
+			var v = ro.StaticValue(x)
+			if (v != null && v != x) {
 				sv[x] = v
 			}
-		case ir.ONAME:
-			name := n.(*ir.Name).Canonical()
-			if name.Class != ir.PAUTO || name.Type() == nil || !name.Type().IsInterface() {
+		}
+		case ir.ONAME: {
+			var name = n.(*ir.Name).Canonical()
+			if (name.Class != ir.PAUTO || name.Type() == null || !name.Type().IsInterface()) {
 				return
 			}
-			val := ro.StaticValue(name)
-			if val == nil || val.Op() != ir.OCONVIFACE {
+			var val = ro.StaticValue(name)
+			if (val == null || val.Op() != ir.OCONVIFACE) {
 				return
 			}
-			srcType := val.(*ir.ConvExpr).X.Type()
-			if srcType != nil && !srcType.IsInterface() && srcType.IsShape() {
+			var srcType = val.(*ir.ConvExpr).X.Type()
+			if (srcType != null && !srcType.IsInterface() && srcType.IsShape()) {
 				scs[name] = srcType
 			}
+		}
 		}
 	})
 	w.staticValues = sv

@@ -4,10 +4,8 @@
 
 package ir
 
-import (
-	"cmd/compile/internal/base"
-	"cmd/compile/internal/types"
-)
+import base from "cmd/compile/internal/base"
+import types from "cmd/compile/internal/types"
 
 // A ReassignOracle efficiently answers queries about whether local
 // variables are reassigned. This helper works by looking for function
@@ -17,11 +15,11 @@ import (
 // to operate much like "ir.StaticValue" and "ir.Reassigned", but in a
 // way that does just a single walk of the containing function (as
 // opposed to a new walk on every call).
-type ReassignOracle struct {
-	fn *Func
+interface ReassignOracle {
+	fn: *Func
 	// maps candidate name to its defining assignment (or
 	// for params, defining func).
-	singleDef map[*Name]Node
+	singleDef: map[*Name]Node
 
 	// funcAssigns tracks all known simple assignments (OAS) to
 	// func-typed PAUTO variables. Only func-typed variables are
@@ -30,24 +28,27 @@ type ReassignOracle struct {
 	// invalidated (e.g., addr-taken, non-simple assignment form, or too
 	// many assignments). Assignments inside nested closures are accepted
 	// because the only alternative value is nil, which panics on call.
-	funcAssigns map[*Name][]*AssignStmt
+	funcAssigns: map[*Name][]*AssignStmt
 }
+
+export ReassignOracle
 
 // Init initializes the oracle based on the IR in function fn, laying
 // the groundwork for future calls to the StaticValue and Reassigned
 // methods. If the fn's IR is subsequently modified, Init must be
 // called again.
-func (ro *ReassignOracle) Init(fn *Func) {
+func (ro: *ReassignOracle) Init(fn: *Func) {
 	ro.fn = fn
 
 	// Collect candidate map. Start by adding function parameters
 	// explicitly.
 	ro.singleDef = make(map[*Name]Node)
 	ro.funcAssigns = make(map[*Name][]*AssignStmt)
-	sig := fn.Type()
-	numParams := sig.NumRecvs() + sig.NumParams()
-	for _, param := range fn.Dcl[:numParams] {
-		if IsBlank(param) {
+	var sig = fn.Type()
+	var numParams = sig.NumRecvs() + sig.NumParams()
+	var param: *Name
+	for (_, param = range fn.Dcl[:numParams]) {
+		if (IsBlank(param)) {
 			continue
 		}
 		// For params, use func itself as defining node.
@@ -56,69 +57,74 @@ func (ro *ReassignOracle) Init(fn *Func) {
 
 	// Walk the function body to discover any locals assigned
 	// via ":=" syntax (e.g. "a := <expr>").
-	var findLocals func(n Node) bool
-	findLocals = func(n Node) bool {
-		if nn, ok := n.(*Name); ok {
-			if nn.Class == PAUTO && !nn.Addrtaken() {
-				isFunc := nn.Type().Kind() == types.TFUNC
-				if nn.Defn == nil {
+	var findLocals: func(n: Node): boolean
+	findLocals = func(n: Node): boolean {
+		var nn2: *ClosureExpr
+		var nn, ok = n.(*Name)
+		if (ok) {
+			if (nn.Class == PAUTO && !nn.Addrtaken()) {
+				var isFunc = nn.Type().Kind() == types.TFUNC
+				if (nn.Defn == null) {
 					// Bare declaration (e.g., "var f func()").
-					if isFunc {
-						ro.funcAssigns[nn] = nil
+					if (isFunc) {
+						ro.funcAssigns[nn] = null
 					}
-				} else if _, ok := nn.Defn.(*AssignStmt); ok {
+				} else if (_, ok = nn.Defn.(*AssignStmt); ok) {
 					ro.singleDef[nn] = nn.Defn
-					if isFunc {
-						ro.funcAssigns[nn] = nil
+					if (isFunc) {
+						ro.funcAssigns[nn] = null
 					}
 				} else {
 					ro.singleDef[nn] = nn.Defn
 				}
 			}
-		} else if nn, ok := n.(*ClosureExpr); ok {
-			Any(nn.Func, findLocals)
+		} else if (nn2, ok = n.(*ClosureExpr); ok) {
+			Any(nn2.Func, findLocals)
 		}
 		return false
 	}
 	Any(fn, findLocals)
 
-	outerName := func(x Node) *Name {
-		if x == nil {
-			return nil
+	var outerName = func(x: Node): *Name {
+		if (x == null) {
+			return null
 		}
-		n, ok := OuterValue(x).(*Name)
-		if ok {
+		var n, ok = OuterValue(x).(*Name)
+		if (ok) {
 			return n.Canonical()
 		}
-		return nil
+		return null
 	}
 
 	// pruneIfNeeded examines node nn appearing on the left hand side
 	// of assignment statement asn to see if it contains a reassignment
 	// to any nodes in our candidate maps; if a reassignment is found,
 	// the corresponding name is deleted.
-	pruneIfNeeded := func(nn Node, asn Node) {
-		oname := outerName(nn)
-		if oname == nil {
+	var pruneIfNeeded = func(nn: Node, asn: Node) {
+		var oname = outerName(nn)
+		if (oname == null) {
 			return
 		}
-		if defn, ok := ro.singleDef[oname]; ok {
+		var defn, ok = ro.singleDef[oname]
+		if (ok) {
 			// any assignment to a param invalidates the entry.
-			paramAssigned := oname.Class == PPARAM
+			var paramAssigned = oname.Class == PPARAM
 			// assignment to local ok iff assignment is its orig def.
-			localAssigned := (oname.Class == PAUTO && asn != defn)
-			if paramAssigned || localAssigned {
+			var localAssigned = (oname.Class == PAUTO && asn != defn)
+			if (paramAssigned || localAssigned) {
 				// We found an assignment to name N that doesn't
 				// correspond to its original definition; remove
 				// from candidates.
 				delete(ro.singleDef, oname)
 			}
 		}
-		if _, ok := ro.funcAssigns[oname]; ok {
-			as, isOAS := asn.(*AssignStmt)
-			if isOAS && isNilAssign(as) {
+		var _, ok1 = ro.funcAssigns[oname]
+		ok = ok1
+		if (ok) {
+			var as, isOAS = asn.(*AssignStmt)
+			if (isOAS && isNilAssign(as)) {
 				// Zero-value assignment (nil, bare decl), skip.
-			} else if !isOAS {
+			} else if (!isOAS) {
 				// Not a simple assignment: invalidate.
 				delete(ro.funcAssigns, oname)
 			} else {
@@ -130,56 +136,64 @@ func (ro *ReassignOracle) Init(fn *Func) {
 	// Prune away anything that looks assigned. This code modeled after
 	// similar code in ir.Reassigned; any changes there should be made
 	// here as well.
-	var do func(n Node) bool
-	do = func(n Node) bool {
-		switch n.Op() {
-		case OAS:
-			asn := n.(*AssignStmt)
+	var do: func(n: Node): boolean
+	do = func(n: Node): boolean {
+		switch (n.Op()) {
+		case OAS: {
+			var asn = n.(*AssignStmt)
 			pruneIfNeeded(asn.X, n)
-		case OAS2, OAS2FUNC, OAS2MAPR, OAS2DOTTYPE, OAS2RECV, OSELRECV2:
-			asn := n.(*AssignListStmt)
-			for _, p := range asn.Lhs {
+		}
+		case OAS2, OAS2FUNC, OAS2MAPR, OAS2DOTTYPE, OAS2RECV, OSELRECV2: {
+			var asn = n.(*AssignListStmt)
+			var p: Node
+			for (_, p = range asn.Lhs) {
 				pruneIfNeeded(p, n)
 			}
-		case OASOP:
-			asn := n.(*AssignOpStmt)
+		}
+		case OASOP: {
+			var asn = n.(*AssignOpStmt)
 			pruneIfNeeded(asn.X, n)
-		case ORANGE:
-			rs := n.(*RangeStmt)
+		}
+		case ORANGE: {
+			var rs = n.(*RangeStmt)
 			pruneIfNeeded(rs.Key, n)
 			pruneIfNeeded(rs.Value, n)
-		case OCLOSURE:
-			n := n.(*ClosureExpr)
+		}
+		case OCLOSURE: {
+			var n = n.(*ClosureExpr)
 			Any(n.Func, do)
+		}
 		}
 		return false
 	}
 	Any(fn, do)
 }
 
+export Init
+
 // StaticValue method has the same semantics as the ir package function
 // of the same name; see comments on [StaticValue].
-func (ro *ReassignOracle) StaticValue(n Node) Node {
-	arg := n
-	for {
-		if n.Op() == OCONVNOP {
+func (ro: *ReassignOracle) StaticValue(n: Node): Node {
+	var arg = n
+	for () {
+		if (n.Op() == OCONVNOP) {
 			n = n.(*ConvExpr).X
 			continue
 		}
 
-		if n.Op() == OINLCALL {
+		if (n.Op() == OINLCALL) {
 			n = n.(*InlinedCallExpr).SingleResult()
 			continue
 		}
 
-		if n.Op() == OPAREN {
+		if (n.Op() == OPAREN) {
 			n = n.(*ParenExpr).X
 			continue
 		}
 
-		n1 := ro.staticValue1(n)
-		if n1 == nil {
-			if consistencyCheckEnabled {
+		var n1 = ro.staticValue1(n)
+		if (n1 == null) {
+			if (consistencyCheckEnabled) {
 				checkStaticValueResult(arg, n)
 			}
 			return n
@@ -188,47 +202,58 @@ func (ro *ReassignOracle) StaticValue(n Node) Node {
 	}
 }
 
-func (ro *ReassignOracle) staticValue1(nn Node) Node {
-	if nn.Op() != ONAME {
-		return nil
+export StaticValue
+
+func (ro: *ReassignOracle) staticValue1(nn: Node): Node {
+	if (nn.Op() != ONAME) {
+		return null
 	}
-	n := nn.(*Name).Canonical()
-	if n.Class != PAUTO {
-		return nil
+	var n = nn.(*Name).Canonical()
+	if (n.Class != PAUTO) {
+		return null
 	}
 
-	defn := n.Defn
-	if defn == nil {
-		return nil
+	var defn = n.Defn
+	if (defn == null) {
+		return null
 	}
 
-	var rhs Node
-FindRHS:
-	switch defn.Op() {
-	case OAS:
-		defn := defn.(*AssignStmt)
+	var rhs: Node
+	var foundRHS: boolean
+	switch (defn.Op()) {
+	case OAS: {
+		var defn = defn.(*AssignStmt)
 		rhs = defn.Y
-	case OAS2:
-		defn := defn.(*AssignListStmt)
-		for i, lhs := range defn.Lhs {
-			if lhs == n {
+	}
+	case OAS2: {
+		var defn = defn.(*AssignListStmt)
+		var i: int
+		var lhs: Node
+		for (i, lhs = range defn.Lhs) {
+			if (lhs == n) {
 				rhs = defn.Rhs[i]
-				break FindRHS
+				foundRHS = true
+				break
 			}
 		}
-		base.FatalfAt(defn.Pos(), "%v missing from LHS of %v", n, defn)
-	default:
-		return nil
+		if (!foundRHS) {
+			base.FatalfAt(defn.Pos(), "%v missing from LHS of %v", n, defn)
+		}
 	}
-	if rhs == nil {
-		if n.AutoTemp() {
-			return nil
+	default: {
+		return null
+	}
+	}
+	if (rhs == null) {
+		if (n.AutoTemp()) {
+			return null
 		}
 		base.FatalfAt(defn.Pos(), "RHS is nil: %v", defn)
 	}
 
-	if _, ok := ro.singleDef[n]; !ok {
-		return nil
+	var _, ok = ro.singleDef[n]
+	if (!ok) {
+		return null
 	}
 
 	return rhs
@@ -236,14 +261,16 @@ FindRHS:
 
 // Reassigned method has the same semantics as the ir package function
 // of the same name; see comments on [Reassigned] for more info.
-func (ro *ReassignOracle) Reassigned(n *Name) bool {
-	_, ok := ro.singleDef[n]
-	result := !ok
-	if consistencyCheckEnabled {
+func (ro: *ReassignOracle) Reassigned(n: *Name): boolean {
+	var _, ok = ro.singleDef[n]
+	var result = !ok
+	if (consistencyCheckEnabled) {
 		checkReassignedResult(n, result)
 	}
 	return result
 }
+
+export Reassigned
 
 // FuncAssignments returns all known simple assignments to a func-typed
 // variable. For variables defined with := and a non-zero value, the
@@ -252,17 +279,19 @@ func (ro *ReassignOracle) Reassigned(n *Name) bool {
 // too many assignments), or has no tracked assignments. Assignments
 // inside nested closures are accepted because the only alternative
 // value is nil, which panics on call.
-func (ro *ReassignOracle) FuncAssignments(name *Name) []*AssignStmt {
+func (ro: *ReassignOracle) FuncAssignments(name: *Name): []*AssignStmt {
 	return ro.funcAssigns[name.Canonical()]
 }
 
+export FuncAssignments
+
 // isNilAssign reports whether as has a nil or absent RHS.
-func isNilAssign(as *AssignStmt) bool {
-	if as.Y == nil {
+func isNilAssign(as: *AssignStmt): boolean {
+	if (as.Y == null) {
 		return true
 	}
-	y := as.Y
-	for y.Op() == OCONVNOP {
+	var y = as.Y
+	for (y.Op() == OCONVNOP) {
 		y = y.(*ConvExpr).X
 	}
 	return IsNil(y)

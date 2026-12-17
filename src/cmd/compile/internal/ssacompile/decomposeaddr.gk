@@ -1,7 +1,6 @@
 // Copyright 2026 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package ssacompile
 
 // This file contains the decomposeAddr pass.
@@ -29,27 +28,44 @@ package ssacompile
 //		- are merge candidates: mergelocals need to know the live ranges of these variables.
 // - Aggregates that are too large are skipped to prevent compiler hangs or excessive
 //   memory usage.
+import ir from "cmd/compile/internal/ir"
+import ssa from "cmd/compile/internal/ssa"
+import ssaop from "cmd/compile/internal/ssa/ssaop"
+import types from "cmd/compile/internal/types"
+import fmt from "fmt"
+import slices from "slices"
 
-import (
-	"cmd/compile/internal/ir"
-	"cmd/compile/internal/ssa"
-	"cmd/compile/internal/ssa/ssaop"
-	"cmd/compile/internal/types"
-	"fmt"
-	"slices"
-)
-
-type leafField struct {
-	off int64
-	typ *types.Type
+// Migration note: local shape hoisted to package level; a shape
+// declaration inside a function body does not parse.
+interface PAccess {
+	a: *ssa.Value
+	off: int64
 }
 
-type decomposeCandidate struct {
-	n              *ir.Name
-	leaves         []leafField
-	leavesByOff    map[int64]leafField
-	localAddrs     []*ssa.Value // all the LocalAddrs of this candidate.
-	unDecomposable bool
+// Migration note: local shape hoisted to package level; a shape
+// declaration inside a function body does not parse.
+interface Partition {
+	offset: int64
+	typ: *types.Type
+	newAddr: *ssa.Value
+	newName: *ir.Name
+}
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported leafField type, as before the migration.
+interface LeafField {
+	off: int64
+	typ: *types.Type
+}
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported decomposeCandidate type, as before the migration.
+interface DecomposeCandidate {
+	n: *ir.Name
+	leaves: []LeafField
+	leavesByOff: map[int64]LeafField
+	localAddrs: []*ssa.Value // all the LocalAddrs of this candidate.
+	unDecomposable: boolean
 }
 
 var decomposeAddrDummyValue = &ssa.Value{}
@@ -63,90 +79,105 @@ var decomposeAddrDummyValue = &ssa.Value{}
 // selection to ask "could we build a zero value for this type?" without
 // mutating the function; the dummy value itself must never be used as an
 // SSA value.
-func zeroValueForType(f *ssa.Func, t *types.Type) *ssa.Value {
-	switch {
-	case t.IsBoolean():
-		if f == nil {
+// Migration note: local type hoisted to package level.
+type partitionStatus (int)
+
+func zeroValueForType(f: *ssa.Func, t: *types.Type): *ssa.Value {
+	switch () {
+	case t.IsBoolean(): {
+		if (f == null) {
 			return decomposeAddrDummyValue
 		}
 		return f.ConstBool(t, false)
-	case t.IsInteger():
-		if f == nil {
+	}
+	case t.IsInteger(): {
+		if (f == null) {
 			return decomposeAddrDummyValue
 		}
-		switch t.Size() {
-		case 1:
+		switch (t.Size()) {
+		case 1: {
 			return f.ConstInt8(t, 0)
-		case 2:
+		}
+		case 2: {
 			return f.ConstInt16(t, 0)
-		case 4:
+		}
+		case 4: {
 			return f.ConstInt32(t, 0)
-		default:
+		}
+		default: {
 			return f.ConstInt64(t, 0)
 		}
-	case t.IsFloat():
-		if f == nil {
+		}
+	}
+	case t.IsFloat(): {
+		if (f == null) {
 			return decomposeAddrDummyValue
 		}
-		switch t.Size() {
-		case 4:
+		switch (t.Size()) {
+		case 4: {
 			return f.ConstFloat32(t, 0)
-		default:
+		}
+		default: {
 			return f.ConstFloat64(t, 0)
 		}
-	case t.IsPtrShaped():
-		if f == nil {
+		}
+	}
+	case t.IsPtrShaped(): {
+		if (f == null) {
 			return decomposeAddrDummyValue
 		}
 		return f.ConstNil(t)
-	case t.IsString():
-		if f == nil {
+	}
+	case t.IsString(): {
+		if (f == null) {
 			return decomposeAddrDummyValue
 		}
 		return f.ConstEmptyString(t)
-	case t.IsSlice():
-		if f == nil {
+	}
+	case t.IsSlice(): {
+		if (f == null) {
 			return decomposeAddrDummyValue
 		}
 		return f.ConstSlice(t)
-	case t.IsInterface():
-		if f == nil {
+	}
+	case t.IsInterface(): {
+		if (f == null) {
 			return decomposeAddrDummyValue
 		}
 		return f.ConstInterface(t)
-	case t.IsSIMD():
-		if f == nil {
+	}
+	case t.IsSIMD(): {
+		if (f == null) {
 			return decomposeAddrDummyValue
 		}
 		return f.ConstSIMD(t)
-	default:
+	}
+	default: {
 		// Unsupported types.
 		// TODO: sometimes composite types like [1]uint64
 		// can also get passed down here, maybe make this function aware of them as well?
-		return nil
+		return null
+	}
 	}
 }
 
 // decomposeAddr decomposes aggregate variables
 // (structs and arrays) accessed via OffPtr
 // into separate scalar variables, allowing mem2reg to promote them.
-func decomposeAddr(f *ssa.Func) {
+func decomposeAddr(f: *ssa.Func) {
 	// Get demographics up front: for a function with no candidate
 	// LocalAddr (the common case) this allocates nothing and the pass
 	// exits before setting up any of its machinery below.
-	demographics, localAddrs, uses := variableDemographics(f)
-	if uses == nil {
+	var demographics, localAddrs, uses = variableDemographics(f)
+	if (uses == null) {
 		return
 	}
-	defer func() { uses.free(f) }()
-
-	st := f.NewStats("decomposeAddr")
-
+	defer func() { uses.UseInfo.free(f) }()
+	var st = f.NewStats("decomposeAddr")
 	// maxPartitions limits the number of fields an aggregate can be decomposed into.
 	// This prevents OOM and hangs on extremely large arrays or deeply nested structs.
 	// Tunable for experiments via -d=ssa/decompose_addr/@maxpartitions=<n>.
-	maxPartitions := f.Pass.Val("maxpartitions", 64)
-
+	var maxPartitions = f.Pass.Val("maxpartitions", 64)
 	// maxActivePartitions limits the number of *active* fields an aggregate
 	// can be decomposed into. While maxPartitions bounds how many leaf fields
 	// an aggregate may have at all (limiting the work this pass does per
@@ -168,157 +199,171 @@ func decomposeAddr(f *ssa.Func) {
 	// If we set this number too high, the register allocation might behave suboptimally
 	// and the performance might even regress.
 	// Tunable for experiments via -d=ssa/decompose_addr/@maxactivepartitions=<n>.
-	maxActivePartitions := f.Pass.Val("maxactivepartitions", 4)
-
-	type partitionStatus int
+	var maxActivePartitions = f.Pass.Val("maxactivepartitions", 4)
 	const (
-		partSuccess partitionStatus = iota
+		partSuccess: partitionStatus = iota
 		partTooMany                 // too many partitions, above maxPartitions limit
 		partLarge                   // leaf field too large to be stored in one register
 	)
-
 	// getLeafFields recursively finds all scalar fields of a type with their given offsets.
-	var getLeafFields func(t *types.Type, base int64) (leaves []leafField, status partitionStatus)
-	getLeafFields = func(t *types.Type, base int64) (leaves []leafField, status partitionStatus) {
+	var getLeafFields: func(t: *types.Type, base: int64): (leaves: []LeafField, status: partitionStatus)
+	getLeafFields = func(t: *types.Type, base: int64): (leaves: []LeafField, status: partitionStatus) {
 		// checkField updates leaves by looking into a composite type field (or element) of
 		// type t2 at offset. It returns the status code.
-		checkField := func(t2 *types.Type, offset int64) partitionStatus {
-			ls, s := getLeafFields(t2, offset)
-			if s != partSuccess {
+		var checkField = func(t2: *types.Type, offset: int64): partitionStatus {
+			var ls, s = getLeafFields(t2, offset)
+			if ( s != partSuccess) {
 				return s
 			}
-			if int64(len(leaves)+len(ls)) > maxPartitions {
+			if ( int64(len(leaves)+len(ls)) > maxPartitions) {
 				return partTooMany
 			}
 			leaves = append(leaves, ls...)
 			return partSuccess
 		}
-		if t.IsStruct() && !t.IsSIMD() {
-			for i := range t.NumFields() {
-				fld := t.Field(i)
-				if s := checkField(fld.Type, base+fld.Offset); s != partSuccess {
-					return nil, s
+		if ( t.IsStruct() && !t.IsSIMD()) {
+			var i: int
+			for (i = range t.NumFields() ) {
+				var fld = t.Field(i)
+				var s = checkField(fld.Type, base+fld.Offset)
+				if (s != partSuccess) {
+					return null, s
 				}
 			}
-		} else if t.IsArray() {
+		} else if ( t.IsArray()) {
 			// Limit decomposition of large arrays.
-			if t.NumElem() > maxPartitions {
-				return nil, partTooMany
+			if ( t.NumElem() > maxPartitions) {
+				return null, partTooMany
 			}
-			for i := range t.NumElem() {
-				if s := checkField(t.Elem(), base+int64(i)*t.Elem().Size()); s != partSuccess {
-					return nil, s
+			var i: int64
+			for (i = range t.NumElem() ) {
+				var s = checkField(t.Elem(), base+int64(i)*t.Elem().Size())
+				if (s != partSuccess) {
+					return null, s
 				}
 			}
-		} else if t.IsString() {
+		} else if ( t.IsString()) {
 			// Strings split into a pointer and a length word, mirroring
 			// (*Func).SplitString. By the time this pass runs, decompose
 			// builtin has already rewritten string-typed accesses into
 			// word-level ones, so accesses line up with these leaves.
-			ptrType := f.Config.Types.BytePtr
-			lenType := types.Types[types.TINT]
-			if s := checkField(ptrType, base); s != partSuccess {
-				return nil, s
+			var ptrType = f.Config.Types.BytePtr
+			var lenType = types.Types[types.TINT]
+			var s = checkField(ptrType, base)
+			if (s != partSuccess) {
+				return null, s
 			}
-			if s := checkField(lenType, base+ptrType.Size()); s != partSuccess {
-				return nil, s
+			var s2 = checkField(lenType, base+ptrType.Size())
+			if (s2 != partSuccess) {
+				return null, s2
 			}
-		} else if t.IsSlice() {
+		} else if ( t.IsSlice()) {
 			// Mirrors (*Func).SplitSlice.
-			ptrType := types.NewPtr(t.Elem())
-			lenType := types.Types[types.TINT]
-			if s := checkField(ptrType, base); s != partSuccess {
-				return nil, s
+			var ptrType = types.NewPtr(t.Elem())
+			var lenType = types.Types[types.TINT]
+			var s = checkField(ptrType, base)
+			if (s != partSuccess) {
+				return null, s
 			}
-			if s := checkField(lenType, base+ptrType.Size()); s != partSuccess {
-				return nil, s
+			var s3 = checkField(lenType, base+ptrType.Size())
+			if (s3 != partSuccess) {
+				return null, s3
 			}
-			if s := checkField(lenType, base+ptrType.Size()+lenType.Size()); s != partSuccess {
-				return nil, s
+			var s4 = checkField(lenType, base+ptrType.Size()+lenType.Size())
+			if (s4 != partSuccess) {
+				return null, s4
 			}
-		} else if t.IsInterface() {
+		} else if ( t.IsInterface()) {
 			// Mirrors (*Func).SplitInterface: the itab/type word is a
 			// uintptr (see the comment in typebits.Set), the data word is
 			// a scannable pointer.
-			itabType := types.Types[types.TUINTPTR]
-			dataType := f.Config.Types.BytePtr
-			if s := checkField(itabType, base); s != partSuccess {
-				return nil, s
+			var itabType = types.Types[types.TUINTPTR]
+			var dataType = f.Config.Types.BytePtr
+			var s = checkField(itabType, base)
+			if (s != partSuccess) {
+				return null, s
 			}
-			if s := checkField(dataType, base+itabType.Size()); s != partSuccess {
-				return nil, s
+			var s5 = checkField(dataType, base+itabType.Size())
+			if (s5 != partSuccess) {
+				return null, s5
 			}
-		} else if t.IsComplex() {
+		} else if ( t.IsComplex()) {
 			// Mirrors (*Func).SplitComplex.
-			elemType := types.Types[types.TFLOAT32]
-			if t.Size() == 16 {
+			var elemType = types.Types[types.TFLOAT32]
+			if ( t.Size() == 16) {
 				elemType = types.Types[types.TFLOAT64]
 			}
-			if s := checkField(elemType, base); s != partSuccess {
-				return nil, s
+			var s = checkField(elemType, base)
+			if (s != partSuccess) {
+				return null, s
 			}
-			if s := checkField(elemType, base+elemType.Size()); s != partSuccess {
-				return nil, s
+			var s6 = checkField(elemType, base+elemType.Size())
+			if (s6 != partSuccess) {
+				return null, s6
 			}
 		} else {
 			// Leaf field
-			if !t.IsSIMD() && t.Size() > f.Config.RegSize {
+			if ( !t.IsSIMD() && t.Size() > f.Config.RegSize) {
 				// This leaf field is too large to be stored in one register.
 				// This can still trigger for e.g. 8-byte scalars on 32-bit
 				// platforms; wide builtin composites (strings, slices,
 				// interfaces, complexes) are split into words above.
-				return nil, partLarge
+				return null, partLarge
 			}
-			if t.Size() == 0 {
+			if ( t.Size() == 0) {
 				// The only zero-sized types are (arrays of) empty structs
 				// and zero-length arrays, which are both handled by the
 				// composite cases above, so a zero-sized leaf is impossible.
 				f.Fatalf("zero-sized leaf field of type %v in decomposeAddr", t)
 			}
-			return []leafField{{base, t}}, partSuccess
+			return []LeafField{{base, t}}, partSuccess
 		}
 		return leaves, partSuccess
 	}
-
 	// 1. Collect initial candidates.
-	candidates := make(map[*ir.Name]*decomposeCandidate)
+	var candidates = make(map[*ir.Name]*DecomposeCandidate)
 	// Different ir.Name can have the same name string.
 	// We need to give them different split names to distinguish them.
-	stringToNames := make(map[string][]*ir.Name)
-	localAddrsByName := make(map[*ir.Name][]*ssa.Value)
-	seenNames := make(map[*ir.Name]bool)
-	for _, v := range localAddrs {
-		n := v.Aux.(*ir.Name)
-		if !seenNames[n] {
+	var stringToNames = make(map[string][]*ir.Name)
+	var localAddrsByName = make(map[*ir.Name][]*ssa.Value)
+	var seenNames = make(map[*ir.Name]boolean)
+	var v: *ssa.Value
+	for (_, v = range localAddrs) {
+		var n = v.Aux.(*ir.Name)
+		if (!seenNames[n]) {
 			stringToNames[n.Sym().Name] = append(stringToNames[n.Sym().Name], n)
 			seenNames[n] = true
 		}
 		localAddrsByName[n] = append(localAddrsByName[n], v)
 	}
-
-	namesOrdered := []*ir.Name{}
-	for n, las := range localAddrsByName {
+	var namesOrdered = []*ir.Name{}
+	var n: *ir.Name
+	var las: []*ssa.Value
+	for (n, las = range localAddrsByName) {
 		namesOrdered = append(namesOrdered, n)
-		slices.SortFunc(las, func(a, b *ssa.Value) int { return int(a.ID - b.ID) })
+		slices.SortFunc(las, func(a: *ssa.Value, b: *ssa.Value): int { return int(a.ID - b.ID) })
 	}
-	slices.SortFunc(namesOrdered, func(a, b *ir.Name) int {
+	slices.SortFunc(namesOrdered, func(a: *ir.Name, b: *ir.Name): int {
 		return int(localAddrsByName[a][0].ID - localAddrsByName[b][0].ID)
 	})
-NameLoop:
-	for _, n := range namesOrdered {
-		if dg, ok := demographics[n]; !ok || !dg.lszmco {
+	// Migration note: continue NameLoop has no native spelling; a
+	// dupLeaf flag breaks out and skips to the next name instead.
+	var n2: *ir.Name
+	for (_, n2 = range namesOrdered) {
+		var dg, ok = demographics[n2]
+		if (!ok || !dg.lszmco) {
 			st.Record("non qualifying variable", 1)
 			continue
 		}
 		// Skip special variables
-		if n.Class != ir.PAUTO {
+		if (n2.Class != ir.PAUTO) {
 			st.Record("params", 1)
 			continue
 		}
-		t := n.Type()
-		splittable := (t.IsStruct() && !t.IsSIMD()) || t.IsArray() ||
-			t.IsString() || t.IsSlice() || t.IsInterface() || t.IsComplex()
-		if !splittable {
+		var t = n2.Type()
+		var splittable = (t.IsStruct() && !t.IsSIMD()) || t.IsArray() ||
+		t.IsString() || t.IsSlice() || t.IsInterface() || t.IsComplex()
+		if (!splittable) {
 			// Bare multi-word builtin composites (strings, slices,
 			// interfaces, complexes) split into word leaves just like
 			// aggregate fields of those types do; everything else that
@@ -326,170 +371,182 @@ NameLoop:
 			st.Record("non composite", 1)
 			continue
 		}
-		if n.NonMergeable() || n.OpenDeferSlot() {
+		if (n2.NonMergeable() || n2.OpenDeferSlot()) {
 			// Non mergeable variables and open defer slot are special,
 			// the compiler and the runtime expects them to be in the memory.
 			// Keep them in memory.
 			st.Record("non mergeable or open defer slot", 1)
 			continue
 		}
-		leaves, status := getLeafFields(n.Type(), 0)
-		if status != partSuccess {
-			switch status {
-			case partTooMany:
+		var leaves, status = getLeafFields(n2.Type(), 0)
+		if (status != partSuccess) {
+			switch (status) {
+			case partTooMany: {
 				st.Record("too many partitions", 1)
-			case partLarge:
+			}
+			case partLarge: {
 				st.Record("large leaf field", 1)
-			default:
+			}
+			default: {
 				f.Fatalf("unknown leaf status in decomposeAddr")
+			}
 			}
 			continue
 		}
-		if len(leaves) == 0 {
+		if (len(leaves) == 0) {
 			st.Record("no partition", 1)
 			continue
 		}
-		leavesByOff := make(map[int64]leafField, len(leaves))
-		for _, lf := range leaves {
-			if _, ok := leavesByOff[lf.off]; ok {
+		var leavesByOff = make(map[int64]LeafField, len(leaves))
+		var dupLeaf = false
+		var lf: LeafField
+		for (_, lf = range leaves) {
+			var _, ok = leavesByOff[lf.off]
+			if (ok) {
 				// Gecko does not have union types, is this possible?
 				// Should we fatal out here instead?
 				st.Record("duplicate leaf field offset", 1)
-				continue NameLoop
+				dupLeaf = true
+				break
 			}
 			leavesByOff[lf.off] = lf
 		}
-
-		ok := true
-		for _, lf := range leaves {
-			if zeroValueForType(nil, lf.typ) == nil {
-				ok = false
+		if (dupLeaf) {
+			continue
+		}
+		var okLeaves = true
+		var lf2: LeafField
+		for (_, lf2 = range leaves) {
+			if (zeroValueForType(null, lf2.typ) == null) {
+				okLeaves = false
 				break
 			}
 		}
-		if !ok {
+		if (!okLeaves) {
 			continue
 		}
-
-		candidates[n] = &decomposeCandidate{n: n, leaves: leaves, localAddrs: localAddrsByName[n], leavesByOff: leavesByOff}
+		candidates[n2] = &DecomposeCandidate{n: n2, leaves: leaves, localAddrs: localAddrsByName[n2], leavesByOff: leavesByOff}
 	}
-
-	if len(candidates) == 0 {
+	if (len(candidates) == 0) {
 		return
 	}
-
 	// Find entry memory and SP.
-	var entryMem, entrySP *ssa.Value
-	for _, v := range f.Entry.Values {
-		if v.Op == ssaop.OpSP {
-			entrySP = v
+	var entryMem: *ssa.Value
+	var entrySP: *ssa.Value
+	var v2: *ssa.Value
+	for (_, v2 = range f.Entry.Values) {
+		if (v2.Op == ssaop.OpSP) {
+			entrySP = v2
 		}
-		if v.Op == ssaop.OpInitMem {
-			entryMem = v
+		if (v2.Op == ssaop.OpInitMem) {
+			entryMem = v2
 		}
-		if entryMem != nil && entrySP != nil {
+		if (entryMem != null && entrySP != null) {
 			break
 		}
 	}
-	if entryMem == nil || entrySP == nil {
+	if (entryMem == null || entrySP == null) {
 		// A function only reaches this point with a candidate variable, whose loads,
 		// stores and LocalAddrs all take a memory operand, and every memory chain
 		// roots at InitMem through the entry block.
 		f.Fatalf("entry mem or sp is not found but there are local variables")
 	}
-
 	// isDerivedFrom checks if v is an address that's some offset from n.
-	isDerivedFrom := func(v *ssa.Value, n *ir.Name) bool {
-		for {
-			if v.Op == ssaop.OpLocalAddr && v.Aux == n {
+	var isDerivedFrom = func(v: *ssa.Value, n: *ir.Name): boolean {
+		for ( ) {
+			if ( v.Op == ssaop.OpLocalAddr && v.Aux == n) {
 				return true
 			}
-			if v.Op != ssaop.OpOffPtr && v.Op != ssaop.OpCopy {
+			if ( v.Op != ssaop.OpOffPtr && v.Op != ssaop.OpCopy) {
 				return false
 			}
 			v = v.Args[0]
 		}
 	}
-
 	// localAddrBase returns the LocalAddr that v is derived from through
 	// OffPtrs and Copies, or nil if v is not derived from one.
-	localAddrBase := func(v *ssa.Value) *ssa.Value {
-		for {
-			switch v.Op {
-			case ssaop.OpLocalAddr:
+	var localAddrBase = func(v: *ssa.Value): *ssa.Value {
+		for ( ) {
+			switch ( v.Op) {
+			case ssaop.OpLocalAddr: {
 				return v
-			case ssaop.OpOffPtr, ssaop.OpCopy:
+			}
+			case ssaop.OpOffPtr, ssaop.OpCopy: {
 				v = v.Args[0]
-			default:
-				return nil
+			}
+			default: {
+				return null
+			}
 			}
 		}
 	}
-
 	// findOffset returns the offset of v from its LocalAddr base.
-	findOffset := func(ptr *ssa.Value) int64 {
-		var offset int64
-		for {
-			switch ptr.Op {
-			case ssaop.OpLocalAddr:
+	var findOffset = func(ptr: *ssa.Value): int64 {
+		var offset: int64
+		for ( ) {
+			switch ( ptr.Op) {
+			case ssaop.OpLocalAddr: {
 				return offset
-			case ssaop.OpOffPtr:
+			}
+			case ssaop.OpOffPtr: {
 				offset += ptr.AuxInt
 				ptr = ptr.Args[0]
-			case ssaop.OpCopy:
+			}
+			case ssaop.OpCopy: {
 				ptr = ptr.Args[0]
-			default:
+			}
+			default: {
 				// Should not happen.
 				f.Fatalf("not derived from local address: %v", ptr)
 				return -1
 			}
+			}
 		}
 	}
-
-	matchToLeaf := func(c *decomposeCandidate, v *ssa.Value, offset int64) (leafField, bool) {
-		var sz int64
-		if v.Op == ssaop.OpLoad {
+	var matchToLeaf = func(c: *DecomposeCandidate, v: *ssa.Value, offset: int64): (result: LeafField, result2: boolean) {
+		var sz: int64
+		if ( v.Op == ssaop.OpLoad) {
 			sz = v.Type.Size()
-		} else if v.Op == ssaop.OpStore {
+		} else if ( v.Op == ssaop.OpStore) {
 			sz = ssa.AuxToType(v.Aux).Size()
 		} else {
-			return leafField{}, false
+			return LeafField{}, false
 		}
-		if lf, ok := c.leavesByOff[offset]; ok {
+		var lf, ok = c.leavesByOff[offset]
+		if (ok) {
 			// Access must exactly match a leaf field's offset and size.
-			if lf.typ.Size() == sz {
+			if ( lf.typ.Size() == sz) {
 				// found a match
 				return lf, true
 			}
 		}
-		return leafField{}, false
+		return LeafField{}, false
 	}
-
 	// movedLeaves returns the leaves of c fully covered by the byte range
 	// [off, off+size), with offsets relative to off, in increasing offset
 	// order. ok is false if the range partially covers some leaf of c.
-	movedLeaves := func(c *decomposeCandidate, off, size int64) (leaves []leafField, ok bool) {
-		end := off + size
-		for _, lf := range c.leaves {
-			lend := lf.off + lf.typ.Size()
-			if lf.off >= end || lend <= off {
+	var movedLeaves = func(c: *DecomposeCandidate, off: int64, size: int64): (leaves: []LeafField, ok: boolean) {
+		var end = off + size
+		var lf: LeafField
+		for (_, lf = range c.leaves ) {
+			var lend = lf.off + lf.typ.Size()
+			if ( lf.off >= end || lend <= off) {
 				continue // not touched
 			}
-			if lf.off < off || lend > end {
-				return nil, false // partially covered
+			if ( lf.off < off || lend > end) {
+				return null, false // partially covered
 			}
-			leaves = append(leaves, leafField{lf.off - off, lf.typ})
+			leaves = append(leaves, LeafField{lf.off - off, lf.typ})
 		}
 		return leaves, true
 	}
-
 	// 2. Check partition access alignment, and
 	// 3. Breakdown OpZero and OpMove if check pass.
 	// We convert aggregate-level zeros and moves into field-level stores and loads/stores.
 	// This exposes the underlying scalar access patterns to the promotion logic.
 	// We need to keep track of them to not process them twice, i.e. a Move could be traversed
 	// twice from source and destination.
-	brokenDown := make(map[*ssa.Value]bool)
+	var brokenDown = make(map[*ssa.Value]boolean)
 	// Note: the values created while breaking down a Zero/Move are not added
 	// to the uses map, so when a later candidate reaches the same (already
 	// brokenDown) Zero/Move it does not see the replacement scalar accesses
@@ -498,13 +555,16 @@ NameLoop:
 	// after this loop lets the final promotion pick them up.
 	// usedLeaf records the leaves that scalar Loads read, it's use to abort decomposition when it's
 	// larger than maxActivePartitions.
-	changed := false
-	var mutations []func()
-NamesLoop:
-	for _, n := range namesOrdered {
-		usedLeaf := make(map[int64]struct{})
-		c, ok := candidates[n]
-		if !ok || c.unDecomposable {
+	var changed = false
+	var mutations: []func()
+	// Migration note: continue NamesLoop has no native spelling; a
+	// skipName flag breaks out level by level instead.
+	var n3: *ir.Name
+	for (_, n3 = range namesOrdered) {
+		var usedLeaf = make(map[int64]Empty)
+		var skipName = false
+		var c, ok = candidates[n3]
+		if (!ok || c.unDecomposable) {
 			// Already ruled out (possibly by an earlier candidate that
 			// shares a Move with n): nothing to break down for it, and
 			// it must not rule out further partners on its own account.
@@ -516,105 +576,119 @@ NamesLoop:
 		// that if n gives up later in this iteration its partners are
 		// left alone; one of them may then break the Move down by its
 		// own leaves instead.
-		var partnerDisq []*decomposeCandidate
+		var partnerDisq: []*DecomposeCandidate
 		// This is to keep track of the values that are ready to be processed in a
 		// batched way, it will be commited to brokenDown entirely or not at all.
-		localBrokenDown := make(map[*ssa.Value]bool)
-		derived := []*ssa.Value{} // all the addresses that are derived from the current name.
-		var collectDerived func(v *ssa.Value)
-		collectDerived = func(v *ssa.Value) {
+		var localBrokenDown = make(map[*ssa.Value]boolean)
+		var derived = []*ssa.Value{} // all the addresses that are derived from the current name.
+		var collectDerived: func(v: *ssa.Value)
+		collectDerived = func(v: *ssa.Value) {
 			derived = append(derived, v)
-			for _, use := range uses.of(v) {
+			var use: *ssa.Value
+			for (_, use = range uses.of(v) ) {
 				// OffPtr and Copy can both be used to derive a new address
 				// from a name. The uses table predates this loop, so a
 				// Zero or Move that an earlier candidate already broke down
 				// still shows up here, reset to a Copy of memory; only a
 				// pointer-shaped Copy is an address.
-				if use.Op == ssaop.OpOffPtr || (use.Op == ssaop.OpCopy && use.Type.IsPtrShaped()) {
+				if ( use.Op == ssaop.OpOffPtr || (use.Op == ssaop.OpCopy && use.Type.IsPtrShaped())) {
 					collectDerived(use)
 				}
 			}
 		}
-		for _, vAddr := range c.localAddrs {
+		var vAddr: *ssa.Value
+		for (_, vAddr = range c.localAddrs) {
 			collectDerived(vAddr)
 		}
-		slices.SortFunc(derived, func(a, b *ssa.Value) int { return int(a.ID - b.ID) })
-
-		for _, d := range derived {
-			for _, use := range uses.of(d) {
-				if brokenDown[use] || localBrokenDown[use] {
+		slices.SortFunc(derived, func(a: *ssa.Value, b: *ssa.Value): int { return int(a.ID - b.ID) })
+		var d: *ssa.Value
+		for (_, d = range derived) {
+			var use: *ssa.Value
+			for (_, use = range uses.of(d)) {
+				if (brokenDown[use] || localBrokenDown[use]) {
 					continue
 				}
-				switch use.Op {
-				case ssaop.OpOffPtr, ssaop.OpCopy:
-					// Handled by derived.
-				case ssaop.OpLoad, ssaop.OpStore:
-					leaf, ok := matchToLeaf(c, use, findOffset(use.Args[0]))
-					if !ok {
+				switch (use.Op) {
+				case ssaop.OpOffPtr, ssaop.OpCopy: {
+				}
+				// Handled by derived.
+				case ssaop.OpLoad, ssaop.OpStore: {
+					var leaf, ok = matchToLeaf(c, use, findOffset(use.Args[0]))
+					if (!ok) {
 						// we can't find a leaf node that matches
-						if f.Pass.Debug > 1 {
-							f.Warnl(n.Pos(), "decomposeAddr: %v has a load or store not on leaf level", n)
+						if (f.Pass.Debug > 1) {
+							f.Warnl(n3.Pos(), "decomposeAddr: %v has a load or store not on leaf level", n3)
 						}
 						st.Record("load or store not on leaf level", 1)
 						c.unDecomposable = true
-						continue NamesLoop
+						skipName = true
+						break
 					}
-					if use.Op == ssaop.OpLoad {
+					if (use.Op == ssaop.OpLoad) {
 						// Only a scalar Load marks a leaf active.
-						if _, ok := usedLeaf[leaf.off]; !ok {
-							usedLeaf[leaf.off] = struct{}{}
-							if int64(len(usedLeaf)) > maxActivePartitions {
+						var _, ok = usedLeaf[leaf.off]
+						if (!ok) {
+							usedLeaf[leaf.off] = Empty{}
+							if (int64(len(usedLeaf)) > maxActivePartitions) {
 								st.Record("too many active partitions", 1)
 								c.unDecomposable = true
-								continue NamesLoop
+								skipName = true
+								break
 							}
 						}
 					}
-				case ssaop.OpZero:
-					off := findOffset(use.Args[0])
-					size := use.AuxInt
-					end := off + size
-
-					if off < 0 || end > n.Type().Size() {
+				}
+				case ssaop.OpZero: {
+					var off = findOffset(use.Args[0])
+					var size = use.AuxInt
+					var end = off + size
+					if (off < 0 || end > n3.Type().Size()) {
 						st.Record("zero range out of bounds", 1)
 						c.unDecomposable = true
-						continue NamesLoop
+						skipName = true
+						break
 					}
-
 					// Check if all fields within the zero are fully covered.
 					// Partial zeros (where a leaf field is only partly zeroed)
 					// are not currently supported.
-					for _, lf := range c.leaves {
-						lend := lf.off + lf.typ.Size()
-						if lf.off < end && lend > off { // touches
-							if lf.off < off || lend > end {
+					var lf: LeafField
+					for (_, lf = range c.leaves) {
+						var lend = lf.off + lf.typ.Size()
+						if (lf.off < end && lend > off) {
+							// touches
+							if (lf.off < off || lend > end) {
 								st.Record("partially zeroed", 1)
 								c.unDecomposable = true
-								continue NamesLoop
+								skipName = true
+								break
 							}
 						}
 					}
-
-					memIn := use.MemoryArg()
-					curM := memIn
-					for _, lf := range c.leaves {
-						if lf.off >= off && lf.off+lf.typ.Size() <= end {
+					if (skipName) {
+						break
+					}
+					var memIn = use.MemoryArg()
+					var curM = memIn
+					var lf3: LeafField
+					for (_, lf3 = range c.leaves) {
+						if (lf3.off >= off && lf3.off+lf3.typ.Size() <= end) {
 							mutations = append(mutations, func() {
-								newPtr := use.Block.NewValue1I(use.Pos, ssaop.OpOffPtr, lf.typ.PtrTo(), lf.off-off, use.Args[0])
-								curM = use.Block.NewValue3A(use.Pos, ssaop.OpStore, types.TypeMem, lf.typ, newPtr, zeroValueForType(f, lf.typ), curM)
+								var newPtr = use.Block.NewValue1I(use.Pos, ssaop.OpOffPtr, lf3.typ.PtrTo(), lf3.off-off, use.Args[0])
+								curM = use.Block.NewValue3A(use.Pos, ssaop.OpStore, types.TypeMem, lf3.typ, newPtr, zeroValueForType(f, lf3.typ), curM)
 							})
 						}
 					}
 					mutations = append(mutations, func() {
 						use.Reset(ssaop.OpCopy)
-						use.Aux = nil
+						use.Aux = null
 						use.SetArgs1(curM)
 					})
 					localBrokenDown[use] = true
-				case ssaop.OpMove:
-					isDst := isDerivedFrom(use.Args[0], n)
-					isSrc := isDerivedFrom(use.Args[1], n)
-					if !isDst && !isSrc {
+				}
+				case ssaop.OpMove: {
+					var isDst = isDerivedFrom(use.Args[0], n3)
+					var isSrc = isDerivedFrom(use.Args[1], n3)
+					if (!isDst && !isSrc) {
 						f.Fatalf("non of move's operands is derived from local address: %v", use)
 					}
 					// If the Move's other operand is derived from a candidate (either another
@@ -623,15 +697,17 @@ NamesLoop:
 					// That is fine when the covered leaf shapes agree (the common same-type copy),
 					// but via an unsafe.Pointer cast the two sides can be shaped differently,
 					// and the emitted accesses would straddle the partner's or n's own leaves.
-					nSide := use.Args[0]
-					oSide := use.Args[1]
-					if !isDst {
+					var nSide = use.Args[0]
+					var oSide = use.Args[1]
+					if (!isDst) {
 						nSide = use.Args[1]
 						oSide = use.Args[0]
 					}
-					if base := localAddrBase(oSide); base != nil {
-						on := base.Aux.(*ir.Name)
-						if oc, ok := candidates[on]; ok && !oc.unDecomposable {
+					var base = localAddrBase(oSide)
+					if (base != null) {
+						var on = base.Aux.(*ir.Name)
+						var oc, ok = candidates[on]
+						if (ok && !oc.unDecomposable) {
 							// The breakdown is only correct for both sides if the
 							// Move covers exactly the same set of leaves (same
 							// relative offsets and sizes) on both of them, and
@@ -639,62 +715,74 @@ NamesLoop:
 							// one side has padding where the other has a leaf, a
 							// breakdown by one side's leaves skips some leaves of
 							// the other side.
-							nLeaves, nOk := movedLeaves(c, findOffset(nSide), use.AuxInt)
-							oLeaves, oOk := movedLeaves(oc, findOffset(oSide), use.AuxInt)
-							compatible := nOk && oOk && len(nLeaves) == len(oLeaves)
-							for i := 0; compatible && i < len(nLeaves); i++ {
-								if nLeaves[i].off != oLeaves[i].off || nLeaves[i].typ.Size() != oLeaves[i].typ.Size() {
+							var nLeaves, nOk = movedLeaves(c, findOffset(nSide), use.AuxInt)
+							var oLeaves, oOk = movedLeaves(oc, findOffset(oSide), use.AuxInt)
+							var compatible = nOk && oOk && len(nLeaves) == len(oLeaves)
+							var i = 0
+							for (i = 0; compatible && i < len(nLeaves); i++) {
+								if (nLeaves[i].off != oLeaves[i].off || nLeaves[i].typ.Size() != oLeaves[i].typ.Size()) {
 									compatible = false
 								}
 							}
-							if !compatible {
-								if oc == c {
+							if (!compatible) {
+								if (oc == c) {
 									st.Record("self move with straddled leaves", 1)
 									c.unDecomposable = true
-									continue NamesLoop
+									skipName = true
+									break
 								}
 								partnerDisq = append(partnerDisq, oc)
 							}
 						}
 					}
-
-					moved := []int64{}
-					if isDst {
+					var moved = []int64{}
+					if (isDst) {
 						moved = append(moved, findOffset(use.Args[0]))
 					}
-					if isSrc {
+					if (isSrc) {
 						moved = append(moved, findOffset(use.Args[1]))
 					}
-					if len(moved) == 2 {
+					if (len(moved) == 2) {
 						// Overlapping moves are still possible at this point,
 						// if below the threshold specified in IsInlinableMemmove.
 						// Bailout them here too.
-						if moved[1] < moved[0]+use.AuxInt && moved[0] < moved[1]+use.AuxInt {
+						if (moved[1] < moved[0]+use.AuxInt && moved[0] < moved[1]+use.AuxInt) {
 							st.Record("overlapping move", 1)
 							c.unDecomposable = true
-							continue NamesLoop
+							skipName = true
+							break
 						}
 					}
-					size := use.AuxInt
-
+					var size = use.AuxInt
 					// Check bounds and partial moves for all operands derived from n.
-					for _, m := range moved {
-						end := m + size
-						if m < 0 || end > n.Type().Size() {
+					var m: int64
+					for (_, m = range moved) {
+						var end = m + size
+						if (m < 0 || end > n3.Type().Size()) {
 							st.Record("move range out of bounds", 1)
 							c.unDecomposable = true
-							continue NamesLoop
+							skipName = true
+							break
 						}
-						for _, lf := range c.leaves {
-							lend := lf.off + lf.typ.Size()
-							if lf.off < end && lend > m { // touches
-								if lf.off < m || lend > end {
+						var lf: LeafField
+						for (_, lf = range c.leaves) {
+							var lend = lf.off + lf.typ.Size()
+							if (lf.off < end && lend > m) {
+								// touches
+								if (lf.off < m || lend > end) {
 									st.Record("partially moved", 1)
 									c.unDecomposable = true
-									continue NamesLoop
+									skipName = true
+									break
 								}
 							}
 						}
+						if (skipName) {
+							break
+						}
+					}
+					if (skipName) {
+						break
 					}
 					// The breakdown below emits a Load of every leaf the
 					// Move covers, but each of those Loads is consumed at
@@ -706,207 +794,216 @@ NamesLoop:
 					// whole-aggregate copy of a variable with more leaves
 					// than maxActivePartitions, which is most of the
 					// candidates in practice.
-
-					memIn := use.MemoryArg()
-					curM := memIn
-					for _, lf := range c.leaves {
+					var memIn = use.MemoryArg()
+					var curM = memIn
+					var lf: LeafField
+					for (_, lf = range c.leaves) {
 						// Take the leader offset from the moved slice.
-						offInMove := lf.off - moved[0]
-						if offInMove >= 0 && offInMove+lf.typ.Size() <= size {
+						var offInMove = lf.off - moved[0]
+						if (offInMove >= 0 && offInMove+lf.typ.Size() <= size) {
 							mutations = append(mutations, func() {
 								// Emit scalar load/store for each field.
-								newSrcPtr := use.Block.NewValue1I(use.Pos, ssaop.OpOffPtr, lf.typ.PtrTo(), offInMove, use.Args[1])
-								newDstPtr := use.Block.NewValue1I(use.Pos, ssaop.OpOffPtr, lf.typ.PtrTo(), offInMove, use.Args[0])
-								val := use.Block.NewValue2(use.Pos, ssaop.OpLoad, lf.typ, newSrcPtr, memIn)
+								var newSrcPtr = use.Block.NewValue1I(use.Pos, ssaop.OpOffPtr, lf.typ.PtrTo(), offInMove, use.Args[1])
+								var newDstPtr = use.Block.NewValue1I(use.Pos, ssaop.OpOffPtr, lf.typ.PtrTo(), offInMove, use.Args[0])
+								var val = use.Block.NewValue2(use.Pos, ssaop.OpLoad, lf.typ, newSrcPtr, memIn)
 								curM = use.Block.NewValue3A(use.Pos, ssaop.OpStore, types.TypeMem, lf.typ, newDstPtr, val, curM)
 							})
 						}
 					}
 					mutations = append(mutations, func() {
 						use.Reset(ssaop.OpCopy)
-						use.Aux = nil
+						use.Aux = null
 						use.SetArgs1(curM)
 					})
 					localBrokenDown[use] = true
 				}
+				}
+				if (skipName) {
+					break
+				}
+			}
+			if (skipName) {
+				break
 			}
 		}
-		for _, m := range mutations {
+		if (skipName) {
+			continue
+		}
+		var m: func()
+		for (_, m = range mutations) {
 			m()
 		}
-		for _, oc := range partnerDisq {
-			if oc.unDecomposable {
+		var oc: *DecomposeCandidate
+		for (_, oc = range partnerDisq) {
+			if (oc.unDecomposable) {
 				continue
 			}
-			if f.Pass.Debug > 1 {
-				f.Warnl(oc.n.Pos(), "decomposeAddr: %v has leaves straddled by a move of %v; disqualified", oc.n, n)
+			if (f.Pass.Debug > 1) {
+				f.Warnl(oc.n.Pos(), "decomposeAddr: %v has leaves straddled by a move of %v; disqualified", oc.n, n3)
 			}
 			st.Record("move partner with straddled leaves", 1)
 			oc.unDecomposable = true
 		}
-		for u := range localBrokenDown {
+		var u: *ssa.Value
+		for (u = range localBrokenDown) {
 			brokenDown[u] = true
 		}
-		if len(mutations) > 0 {
+		if (len(mutations) > 0) {
 			changed = true
 		}
 	}
-
-	if changed {
+	if (changed) {
 		// The Zero/Move breakdown above introduced new values (OffPtrs off
 		// the candidates' LocalAddrs, and scalar Loads/Stores through them)
 		// that are not in the demographics/uses computed at the top of this
 		// pass. Recompute them so that the final promotion below sees, and
 		// rewrites, those new accesses too.
-		uses.free(f)
+		uses.UseInfo.free(f)
 		demographics, localAddrs, uses = variableDemographics(f)
-		if uses == nil {
+		if (uses == null) {
 			// Cannot happen (the candidates' LocalAddrs still exist), but
 			// keep the invariant that a nil table means nothing to do.
 			return
 		}
 	}
-
 	// 4. Final Promotion.
 	// For each valid candidate, create new individual variables for each field
 	// and update all usages.
-	for _, n := range namesOrdered {
-		c, ok := candidates[n]
-		if !ok || c.unDecomposable {
+	var n4: *ir.Name
+	for (_, n4 = range namesOrdered) {
+		var c, ok = candidates[n4]
+		if (!ok || c.unDecomposable) {
 			continue
 		}
-		if dg, ok := demographics[n]; !ok || !dg.lszmco {
+		var dg, ok2 = demographics[n4]
+		if (!ok2 || !dg.lszmco) {
 			// The transformation should not have caused the variable
 			// unknown uses.
-			f.Fatalf("zero and move breakdown disqualify %v from decomposeAddr", n)
+			f.Fatalf("zero and move breakdown disqualify %v from decomposeAddr", n4)
 		}
-
-		type pAccess struct {
-			a   *ssa.Value
-			off int64
-		}
-		var accesses []pAccess
-		var collectSimpleUses func(v *ssa.Value, offset int64)
-		collectSimpleUses = func(v *ssa.Value, offset int64) {
-			for _, use := range uses.of(v) {
-				switch use.Op {
-				case ssaop.OpOffPtr:
+		var accesses: []PAccess
+		var collectSimpleUses: func(v: *ssa.Value, offset: int64)
+		collectSimpleUses = func(v: *ssa.Value, offset: int64) {
+			var use: *ssa.Value
+			for (_, use = range uses.of(v) ) {
+				switch ( use.Op) {
+				case ssaop.OpOffPtr: {
 					collectSimpleUses(use, offset+use.AuxInt)
-				case ssaop.OpLoad, ssaop.OpStore:
-					accesses = append(accesses, pAccess{use, offset})
-				case ssaop.OpCopy:
+				}
+				case ssaop.OpLoad, ssaop.OpStore: {
+					accesses = append(accesses, PAccess{use, offset})
+				}
+				case ssaop.OpCopy: {
 					collectSimpleUses(use, offset)
-				default:
+				}
+				default: {
 					f.Fatalf("unhandled uses: %s", use.Op.String())
+				}
 				}
 			}
 		}
-		for _, vAddr := range c.localAddrs {
+		var vAddr: *ssa.Value
+		for (_, vAddr = range c.localAddrs) {
 			collectSimpleUses(vAddr, 0)
 		}
-		if len(accesses) == 0 {
+		if (len(accesses) == 0) {
 			st.Record("no accesses", 1)
 			continue
 		}
-
-		type partition struct {
-			offset  int64
-			typ     *types.Type
-			newAddr *ssa.Value
-			newName *ir.Name
-		}
-		partitions := make(map[int64]*partition)
-		partitionsValid := true
-		for _, a := range accesses {
-			if lf, ok := matchToLeaf(c, a.a, a.off); ok {
-				partitions[a.off] = &partition{offset: a.off, typ: lf.typ}
+		var partitions = make(map[int64]*Partition)
+		var partitionsValid = true
+		var a: PAccess
+		for (_, a = range accesses) {
+			var lf, ok = matchToLeaf(c, a.a, a.off)
+			if (ok) {
+				partitions[a.off] = &Partition{offset: a.off, typ: lf.typ}
 				continue
 			}
 			// If we didn't find a matching leaf field, we cannot promote this variable.
 			partitionsValid = false
 			break
 		}
-		if !partitionsValid || len(partitions) == 0 {
+		if (!partitionsValid || len(partitions) == 0) {
 			f.Fatalf("not all accesses are on leaf level")
 		}
-
-		if f.Pass.Debug > 0 {
-			f.Warnl(n.Pos(), "promoted %v", n)
+		if (f.Pass.Debug > 0) {
+			f.Warnl(n4.Pos(), "promoted %v", n4)
 		}
 		st.Record("promoted variable", 1)
-
 		// Deterministically create new variables for each used partition.
-		var partOffsets []int64
-		for off := range partitions {
+		var partOffsets: []int64
+		var off: int64
+		for (off = range partitions) {
 			partOffsets = append(partOffsets, off)
 		}
 		slices.Sort(partOffsets)
-
 		// Different variables can have the same names, we need to distinguish them
 		// if that's the case.
-		nameIdx := -1
-		ns := stringToNames[n.Sym().Name]
-		if len(ns) > 1 {
-			for i, nn := range ns {
-				if nn == n {
+		var nameIdx = -1
+		var ns = stringToNames[n4.Sym().Name]
+		if (len(ns) > 1) {
+			var i: int
+			var nn: *ir.Name
+			for (i, nn = range ns) {
+				if (nn == n4) {
 					nameIdx = i
 					break
 				}
 			}
 		}
-
-		for _, off := range partOffsets {
-			p := partitions[off]
+		var off2: int64
+		for (_, off2 = range partOffsets) {
+			var p = partitions[off2]
 			// TODO: Ideally the names should be the name you would use in Gecko for that part,
 			// to the extent that we can do that. Like myVariable.window.menu[3].text, or something.
 			// Just using offsets to distinguish is fine for now.
-			var newSymName string
-			if nameIdx >= 0 {
-				newSymName = fmt.Sprintf("%s#%d.part.%d", n.Sym().Name, nameIdx, p.offset)
+			var newSymName: string
+			if (nameIdx >= 0) {
+				newSymName = fmt.Sprintf("%s#%d.part.%d", n4.Sym().Name, nameIdx, p.offset)
 			} else {
-				newSymName = fmt.Sprintf("%s.part.%d", n.Sym().Name, p.offset)
+				newSymName = fmt.Sprintf("%s.part.%d", n4.Sym().Name, p.offset)
 			}
-			newSym := &types.Sym{Name: newSymName, Pkg: n.Sym().Pkg}
+			var newSym = &types.Sym{Name: newSymName, Pkg: n4.Sym().Pkg}
 			// TODO: should we use the existing stack slot for the old variable instead?
 			// That might be more work.
-			newName := n.Curfn.NewLocal(n.Pos(), newSym, p.typ)
+			var newName = n4.Curfn.NewLocal(n4.Pos(), newSym, p.typ)
 			newName.SetUsed(true)
 			// Parts of a compiler-generated temporary are temporaries too.
-			newName.SetAutoTemp(n.AutoTemp())
+			newName.SetAutoTemp(n4.AutoTemp())
 			p.newName = newName
 			// New LocalAddr at the entry block for the new scalar variable.
-			p.newAddr = f.Entry.NewValue2A(n.Pos(), ssaop.OpLocalAddr, types.NewPtr(p.typ), newName, entrySP, entryMem)
+			p.newAddr = f.Entry.NewValue2A(n4.Pos(), ssaop.OpLocalAddr, types.NewPtr(p.typ), newName, entrySP, entryMem)
 		}
-
 		// Rewrite loads and stores to use the new scalar addresses.
-		for _, a := range accesses {
-			p := partitions[a.off]
-			a.a.SetArg(0, p.newAddr)
+		var a2: PAccess
+		for (_, a2 = range accesses) {
+			var p = partitions[a2.off]
+			a2.a.SetArg(0, p.newAddr)
 		}
-
 		// Rewrite VarDef annotations to def the new names.
 		// Note: We only emit VarDef if the new variable contains pointers
 		// or is large enough to be a merge candidate, satisfying SSA checker.
-		dg, ok := demographics[n]
-		if !ok {
-			f.Fatalf("decomposeAddr candidate variable unseen: %v", dg)
+		var dg2, okDg = demographics[n4]
+		if (!okDg) {
+			f.Fatalf("decomposeAddr candidate variable unseen: %v", dg2)
 		}
-		for _, v := range dg.varDefs {
-			curM := v.MemoryArg()
-			for _, off := range partOffsets {
-				p := partitions[off]
-				if p.newName.Type().HasPointers() || ssa.IsMergeCandidate(p.newName) {
+		var v: *ssa.Value
+		for (_, v = range dg2.varDefs) {
+			var curM = v.MemoryArg()
+			var off: int64
+			for (_, off = range partOffsets) {
+				var p = partitions[off]
+				if (p.newName.Type().HasPointers() || ssa.IsMergeCandidate(p.newName)) {
 					curM = v.Block.NewValue1A(v.Pos, ssaop.OpVarDef, types.TypeMem, p.newName, curM)
 				}
 			}
 			v.Reset(ssaop.OpCopy)
-			v.Aux = nil
+			v.Aux = null
 			v.SetArgs1(curM)
 		}
 		changed = true
 	}
-
-	if changed {
+	if (changed) {
 		deadcode(f)
 	}
 }

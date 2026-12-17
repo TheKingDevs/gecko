@@ -1,49 +1,122 @@
 // Copyright 2026 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package midway
 
-import (
-	"fmt"
-	"strings"
-
-	"cmd/compile/internal/base"
-	"cmd/compile/internal/syntax"
-	"cmd/compile/internal/types2"
-)
+import fmt from "fmt"
+import strings from "strings"
+import base from "cmd/compile/internal/base"
+import syntax from "cmd/compile/internal/syntax"
+import types2 from "cmd/compile/internal/types2"
 
 // DeepCopier clones syntax nodes and maintains types2.Info mappings.
-type DeepCopier struct {
-	VecLen          int
-	info            *types2.Info
-	pkg             *types2.Package
-	analyzer        *Analyzer
-	dependentSuffix string
-	variantSuffix   string
+interface DeepCopier {
+	VecLen: int
+	info: *types2.Info
+	pkg: *types2.Package
+	// Migration note: the field was named analyzer, which collides
+	// with the exported Analyzer type; it is spelled analyzer_ here.
+	analyzer_: *Analyzer
+	dependentSuffix: string
 
-	vars map[*types2.Var]*types2.Var
+	vars: map[*types2.Var]*types2.Var
+
+	// stmts and branches remap BranchStmt.Target from original AST statements
+	// to their clones within the current function or closure body.
+	// syntax.CheckBranches populates Target during parsing and is not re-run
+	// after midway, while rangefunc relies on pointer equality against cloned
+	// ForStmts. Scoping these fields per function body (see copyFuncBody)
+	// avoids cross-contamination when syntax/parser shares a Field.Type AST
+	// node across multi-name struct fields or parameter lists, avoids label
+	// collisions across functions or nested FuncLits, and resolves all
+	// branches in a single linear pass.
+	stmts: map[syntax.Stmt]syntax.Stmt
+	branches: []BranchFixup
 }
 
-func NewDeepCopier(pkg *types2.Package, info *types2.Info, vecLen int, analyzer *Analyzer, depSuffix, varSuffix string) *DeepCopier {
+export DeepCopier
+
+// branchFixup records a cloned BranchStmt and its original Target statement
+// to be remapped once the enclosing function body finishes cloning.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported branchFixup type, as before the migration.
+interface BranchFixup {
+	branch: *syntax.BranchStmt
+	old: syntax.Stmt
+}
+
+// recordStmt maps original statement old to its clone newS when old can be a
+// BranchStmt target. Only ForStmt, SwitchStmt, SelectStmt, and LabeledStmt can
+// be targets (fallthrough has Target == nil).
+func (c: *DeepCopier) recordStmt(old: syntax.Stmt, newS: syntax.Stmt) {
+	// Migration note: type switches have no native spelling;
+	// the cases are spelled as type assertions, in the same order.
+	{
+		var _, isForStmt = old.(*syntax.ForStmt)
+		var _, isSwitchStmt = old.(*syntax.SwitchStmt)
+		var _, isSelectStmt = old.(*syntax.SelectStmt)
+		var _, isLabeledStmt = old.(*syntax.LabeledStmt)
+		switch () {
+		case isForStmt || isSwitchStmt || isSelectStmt || isLabeledStmt: {
+		}
+		default: {
+			return
+		}
+		}
+	}
+	if (c.stmts == null) {
+		c.stmts = make(map[syntax.Stmt]syntax.Stmt)
+	}
+	c.stmts[old] = newS
+}
+
+// copyFuncBody clones a FuncDecl or FuncLit body with fresh branch-target
+// tracking and resolves every cloned BranchStmt.Target in a single pass.
+func (c: *DeepCopier) copyFuncBody(b: *syntax.BlockStmt): *syntax.BlockStmt {
+	if (b == null) {
+		return null
+	}
+	var savedStmts = c.stmts
+	var savedBranches = c.branches
+	c.stmts = null
+	c.branches = null
+	defer func() {
+		c.stmts, c.branches = savedStmts, savedBranches
+	}()
+	var newB = c.CopyBlockStmt(b)
+	var bf: BranchFixup
+	for (_, bf = range c.branches) {
+		var t = c.stmts[bf.old]
+		if (t == null) {
+			base.Fatalf("midway: unresolved branch target %v at %s", bf.branch.Tok, bf.branch.Pos())
+		}
+		bf.branch.Target = t
+	}
+	return newB
+}
+
+func NewDeepCopier(pkg: *types2.Package, info: *types2.Info, vecLen: int, analyzer: *Analyzer, depSuffix: string): *DeepCopier {
 	return &DeepCopier{
 		VecLen:          vecLen,
 		info:            info,
 		pkg:             pkg,
-		analyzer:        analyzer,
+		analyzer_:        analyzer,
 		dependentSuffix: depSuffix,
-		variantSuffix:   varSuffix,
 		vars:            make(map[*types2.Var]*types2.Var),
 	}
 }
 
-func (c *DeepCopier) registerDef(newName *syntax.Name, oldName *syntax.Name) {
-	if oldName == nil || newName == nil {
+export NewDeepCopier
+
+func (c: *DeepCopier) registerDef(newName: *syntax.Name, oldName: *syntax.Name) {
+	if (oldName == null || newName == null) {
 		return
 	}
-	if oldObj := c.info.Defs[oldName]; oldObj != nil {
-		if val, isVar := oldObj.(*types2.Var); isVar {
-			newObj := types2.NewVar(newName.Pos(), c.pkg, newName.Value, val.Type())
+	var oldObj = c.info.Defs[oldName]
+	if (oldObj != null) {
+		var val, isVar = oldObj.(*types2.Var)
+		if (isVar) {
+			var newObj = types2.NewVar(newName.Pos(), c.pkg, newName.Value, val.Type())
 			c.vars[val] = newObj
 			c.info.Defs[newName] = newObj
 		} else {
@@ -52,12 +125,14 @@ func (c *DeepCopier) registerDef(newName *syntax.Name, oldName *syntax.Name) {
 	}
 }
 
-func (c *DeepCopier) mapUse(newName *syntax.Name, oldName *syntax.Name) {
-	if oldName == nil || newName == nil {
+func (c: *DeepCopier) mapUse(newName: *syntax.Name, oldName: *syntax.Name) {
+	if (oldName == null || newName == null) {
 		return
 	}
-	if oldObj := c.info.Uses[oldName]; oldObj != nil {
-		if val, isVar := oldObj.(*types2.Var); isVar && c.vars[val] != nil {
+	var oldObj = c.info.Uses[oldName]
+	if (oldObj != null) {
+		var val, isVar = oldObj.(*types2.Var)
+		if (isVar && c.vars[val] != null) {
 			c.info.Uses[newName] = c.vars[val]
 		} else {
 			c.info.Uses[newName] = oldObj
@@ -66,186 +141,210 @@ func (c *DeepCopier) mapUse(newName *syntax.Name, oldName *syntax.Name) {
 }
 
 // OnName rewrites "dependent" and SIMD names to their architecture-specific version.
-func (c *DeepCopier) OnName(id *syntax.Name) *syntax.Name {
-	obj := c.info.Uses[id]
-	if obj == nil {
+func (c: *DeepCopier) OnName(id: *syntax.Name): *syntax.Name {
+	var obj = c.info.Uses[id]
+	if (obj == null) {
 		obj = c.info.Defs[id]
 	}
-	if obj == nil {
-		return nil
+	if (obj == null) {
+		return null
 	}
 	// Don't rename methods of dependent types
-	if c.analyzer.isDependentMethod[obj] {
-		return nil
+	if (c.analyzer_.isDependentMethod[obj]) {
+		return null
 	}
-
-	if c.analyzer.isDependentObj[obj] || isBaseSimdTypeObj(obj) {
-		newId := syntax.NewName(id.Pos(), id.Value+c.dependentSuffix)
+	if (c.analyzer_.isDependentObj[obj] || isBaseSimdTypeObj(obj)) {
+		var newId = syntax.NewName(id.Pos(), id.Value+c.dependentSuffix)
 		// Object link will be handled manually in deepcopier Use/Def mapper
-		if base.Debug.Simd > 0 {
+		if (base.Debug.Simd > 0) {
 			base.Warn("%s: rewriting name %s to %s", id.Pos().String(), id.Value, newId.Value)
 		}
 		return newId
 	}
-	return nil
+	return null
 }
 
-// OnNameExpr rewrites references to simd.<simd type> into
-// <bridge package>.<size-dependent-type>.
-func (c *DeepCopier) OnNameExpr(id *syntax.Name) syntax.Expr {
-	obj := c.info.Uses[id]
-	if obj == nil {
+export OnName
+
+func (c: *DeepCopier) bridgePkgIdent(): string {
+	if (c.analyzer_.inSimd) {
+		return archPkg
+	}
+	return archPkgAlias
+}
+
+// bridgeSimdSelector rewrites a base simd type or Load/Broadcast function name
+// (e.g., "Int8s", "LoadInt8s", "LoadInt8sPart", "BroadcastInt8s") into a
+// selector referencing the corresponding bridge symbol.
+func (c: *DeepCopier) bridgeSimdSelector(pos: syntax.Pos, selPos: syntax.Pos, origName: string): syntax.Expr {
+	var prefix = ""
+	var nameSuffix = ""
+	var name = origName
+	var end = len(name)
+	if (strings.HasPrefix(name, "Load")) {
+		prefix = "Load"
+		if (strings.HasSuffix(name, "Part")) {
+			end = strings.Index(name, "Part")
+			nameSuffix = "Part"
+		}
+		name = name[len("Load"):end]
+	} else if (strings.HasPrefix(name, "Broadcast")) {
+		prefix = "Broadcast"
+		name = name[len("Broadcast"):end]
+	}
+	var width = nameToElemBitWidth(name)
+	if (width == 0) {
+		return null
+	}
+	var archsimdId = syntax.NewName(pos, c.bridgePkgIdent())
+	if (c.VecLen == 0) {
+		// emulated instead, name is unchanged
+		var newSel = &syntax.SelectorExpr{
+			X:   archsimdId,
+			Sel: syntax.NewName(selPos, origName),
+		}
+		newSel.SetPos(pos)
+		return newSel
+	}
+	var count = c.VecLen / width
+	var baseName = name[:len(name)-1]
+	var newName = prefix + fmt.Sprintf("%sx%d", baseName, count) + nameSuffix
+	var newSel = &syntax.SelectorExpr{
+		X:   archsimdId,
+		Sel: syntax.NewName(selPos, newName),
+	}
+	newSel.SetPos(pos)
+	return newSel
+}
+
+// OnNameExpr rewrites bare references to simd types or Load/Broadcast functions
+// (either within package simd or via dot-import `import . "simd"`) into
+// <bridge package>.<size-dependent-symbol>.
+func (c: *DeepCopier) OnNameExpr(id: *syntax.Name): syntax.Expr {
+	var obj = c.info.Uses[id]
+	if (obj == null) {
 		obj = c.info.Defs[id]
 	}
-	if obj == nil {
-		return nil
+	if (obj == null || obj.Pkg() == null || obj.Pkg().Path() != SimdPkg) {
+		return null
 	}
-
-	if isBaseSimdTypeObj(obj) {
-		// if it is a name, that means that this is in the simd package,
-		// and the name must be replaced with a selector referencing
-		// the architecture-dependent packages.
-		name := id.Value
-		width := nameToElemBitWidth(name)
-		if width > 0 {
-			archsimdId := syntax.NewName(id.Pos(), archPkg)
-			if c.VecLen == 0 {
-				// special case for emulation
-				newSel := &syntax.SelectorExpr{
-					X:   archsimdId,
-					Sel: syntax.NewName(id.Pos(), id.Value),
-				}
-				newSel.SetPos(id.Pos())
-				return newSel
+	// Only rewrite base simd types and package-level Load/Broadcast functions
+	// (not methods or struct fields) so bare dot-imported names map to bridge.
+	// Migration note: type switches have no native spelling;
+	// the cases are spelled as type assertions, in the same order.
+	{
+		var oTypeName, isTypeName = obj.(*types2.TypeName)
+		var oFunc, isFunc = obj.(*types2.Func)
+		switch () {
+		case isTypeName: {
+			var o = oTypeName
+			if (!isBaseSimdTypeObj(o)) {
+				return null
 			}
-
-			count := c.VecLen / width
-			base := name[:len(name)-1]
-			newName := fmt.Sprintf("%sx%d%s", base, count, c.variantSuffix)
-			newSelId := syntax.NewName(id.Pos(), newName)
-			newSel := &syntax.SelectorExpr{
-				X:   archsimdId,
-				Sel: newSelId,
+		}
+		case isFunc: {
+			var o = oFunc
+			var sig, ok = o.Type().(*types2.Signature)
+			if (!ok || sig.Recv() != null) {
+				return null
 			}
-			newSel.SetPos(id.Pos())
-			return newSel
+		}
+		default: {
+			return null
+		}
 		}
 	}
-
-	if c.analyzer.isDependentObj[obj] {
-		newId := syntax.NewName(id.Pos(), id.Value+c.dependentSuffix)
-		// Object link will be handled manually in deepcopier Use/Def mapper
-		if base.Debug.Simd > 0 {
-			base.Warn("%s: rewriting name %s to %s", id.Pos().String(), id.Value, newId.Value)
-		}
-		return newId
-	}
-	return nil
+	return c.bridgeSimdSelector(id.Pos(), id.Pos(), id.Value)
 }
+
+export OnNameExpr
 
 // OnSelector is looking for simd.Something, to be rewritten into
 // appropriately.  Note that this will not work properly within the simd
 // package because there is no "simd." selection there.
-func (c *DeepCopier) OnSelector(se *syntax.SelectorExpr) syntax.Expr {
-	if x, ok := se.X.(*syntax.Name); ok {
-		obj := c.info.Uses[x]
-		if pkgName, isPkg := obj.(*types2.PkgName); isPkg && pkgName.Imported().Path() == SimdPkg {
-			// This first little bit detects name = Load-Type-Width-s-{,Part}
-			// and converts the name to Type-Width-s (for nameToWidth), sets isLoad,
-			// and initializes the suffix appropriately.
-			prefix := ""
-			nameSuffix := ""
-			name := se.Sel.Value
-			end := len(name)
-			if strings.HasPrefix(name, "Load") {
-				prefix = "Load"
-				if strings.HasSuffix(name, "Part") {
-					end = strings.Index(name, "Part")
-					nameSuffix = "Part"
-				}
-				name = name[len("Load"):end]
-			}
-			if strings.HasPrefix(name, "Broadcast") {
-				prefix = "Broadcast"
-				name = name[len("Broadcast"):end]
-			}
-
-			width := nameToElemBitWidth(name)
-			if width > 0 {
-				archsimdId := syntax.NewName(se.Pos(), archPkg)
-				if c.VecLen == 0 {
-					// emulated instead, name is unchanged
-					newSel := &syntax.SelectorExpr{
-						X:   archsimdId,
-						Sel: syntax.NewName(se.Sel.Pos(), se.Sel.Value),
-					}
-					newSel.SetPos(se.Pos())
-					return newSel
-				}
-
-				count := c.VecLen / width
-				base := name[:len(name)-1]
-				newName := fmt.Sprintf("%sx%d%s", base, count, c.variantSuffix)
-				newName = prefix + newName + nameSuffix
-
-				newSelId := syntax.NewName(se.Sel.Pos(), newName)
-
-				newSel := &syntax.SelectorExpr{
-					X:   archsimdId,
-					Sel: newSelId,
-				}
-				newSel.SetPos(se.Pos())
-				return newSel
-			}
+func (c: *DeepCopier) OnSelector(se: *syntax.SelectorExpr): syntax.Expr {
+	var x, ok = se.X.(*syntax.Name)
+	if (ok) {
+		var obj = c.info.Uses[x]
+		var pkgName, isPkg = obj.(*types2.PkgName)
+		if (isPkg && pkgName.Imported().Path() == SimdPkg) {
+			return c.bridgeSimdSelector(se.Pos(), se.Sel.Pos(), se.Sel.Value)
 		}
 	}
-	return nil
+	return null
 }
 
-func (c *DeepCopier) CopyDecl(d syntax.Decl) syntax.Decl {
-	if d == nil {
-		return nil
+export OnSelector
+
+func (c: *DeepCopier) CopyDecl(d: syntax.Decl): syntax.Decl {
+	if (d == null) {
+		return null
 	}
-	switch d := d.(type) {
-	case *syntax.FuncDecl:
-		return c.CopyFuncDecl(d)
-	case *syntax.VarDecl:
-		return c.CopyVarDecl(d)
-	case *syntax.TypeDecl:
-		return c.CopyTypeDecl(d)
-	case *syntax.ConstDecl:
-		return c.CopyConstDecl(d)
-	case *syntax.ImportDecl:
-		newD := &syntax.ImportDecl{
-			Group:        d.Group,
-			Pragma:       d.Pragma,
-			LocalPkgName: c.CopyName(d.LocalPkgName, false),
-			Path:         c.CopyExpr(d.Path).(*syntax.BasicLit),
+	// Migration note: type switches have no native spelling;
+	// the cases are spelled as type assertions, in the same order.
+	{
+		var dFuncDecl, isFuncDecl = d.(*syntax.FuncDecl)
+		var dVarDecl, isVarDecl = d.(*syntax.VarDecl)
+		var dTypeDecl, isTypeDecl = d.(*syntax.TypeDecl)
+		var dConstDecl, isConstDecl = d.(*syntax.ConstDecl)
+		var dImportDecl, isImportDecl = d.(*syntax.ImportDecl)
+		switch () {
+		case isFuncDecl: {
+			var d = dFuncDecl
+			return c.CopyFuncDecl(d)
 		}
-		newD.SetPos(d.Pos())
-		return newD
-	default:
-		return d
+		case isVarDecl: {
+			var d = dVarDecl
+			return c.CopyVarDecl(d)
+		}
+		case isTypeDecl: {
+			var d = dTypeDecl
+			return c.CopyTypeDecl(d)
+		}
+		case isConstDecl: {
+			var d = dConstDecl
+			return c.CopyConstDecl(d)
+		}
+		case isImportDecl: {
+			var d = dImportDecl
+			var newD = &syntax.ImportDecl{
+				Group:        d.Group,
+				Pragma:       d.Pragma,
+				LocalPkgName: c.CopyName(d.LocalPkgName, false),
+				Path:         c.CopyExpr(d.Path).(*syntax.BasicLit),
+			}
+			newD.SetPos(d.Pos())
+			return newD
+		}
+		default: {
+			return d
+		}
+		}
 	}
 }
 
-func (c *DeepCopier) CopyVarDecl(d *syntax.VarDecl) *syntax.VarDecl {
-	newD := &syntax.VarDecl{
+export CopyDecl
+
+func (c: *DeepCopier) CopyVarDecl(d: *syntax.VarDecl): *syntax.VarDecl {
+	var newD = &syntax.VarDecl{
 		Group:  d.Group,
 		Pragma: d.Pragma,
 		Type:   c.CopyExpr(d.Type),
 		Values: c.CopyExpr(d.Values),
 	}
 	newD.SetPos(d.Pos())
-	for _, n := range d.NameList {
-		newN := c.CopyName(n, true)
+	var n: *syntax.Name
+	for (_, n = range d.NameList) {
+		var newN = c.CopyName(n, true)
 		newD.NameList = append(newD.NameList, newN)
 	}
 	return newD
 }
 
-func (c *DeepCopier) CopyTypeDecl(d *syntax.TypeDecl) *syntax.TypeDecl {
-	newD := &syntax.TypeDecl{
+export CopyVarDecl
+
+func (c: *DeepCopier) CopyTypeDecl(d: *syntax.TypeDecl): *syntax.TypeDecl {
+	var newD = &syntax.TypeDecl{
 		Group:      d.Group,
 		Pragma:     d.Pragma,
 		Name:       c.CopyName(d.Name, true),
@@ -257,22 +356,27 @@ func (c *DeepCopier) CopyTypeDecl(d *syntax.TypeDecl) *syntax.TypeDecl {
 	return newD
 }
 
-func (c *DeepCopier) CopyConstDecl(d *syntax.ConstDecl) *syntax.ConstDecl {
-	newD := &syntax.ConstDecl{
+export CopyTypeDecl
+
+func (c: *DeepCopier) CopyConstDecl(d: *syntax.ConstDecl): *syntax.ConstDecl {
+	var newD = &syntax.ConstDecl{
 		Group:  d.Group,
 		Pragma: d.Pragma,
 		Type:   c.CopyExpr(d.Type),
 		Values: c.CopyExpr(d.Values),
 	}
 	newD.SetPos(d.Pos())
-	for _, n := range d.NameList {
+	var n: *syntax.Name
+	for (_, n = range d.NameList) {
 		newD.NameList = append(newD.NameList, c.CopyName(n, true))
 	}
 	return newD
 }
 
-func (c *DeepCopier) CopyFuncDecl(d *syntax.FuncDecl) *syntax.FuncDecl {
-	newD := &syntax.FuncDecl{
+export CopyConstDecl
+
+func (c: *DeepCopier) CopyFuncDecl(d: *syntax.FuncDecl): *syntax.FuncDecl {
+	var newD = &syntax.FuncDecl{
 		Pragma:     d.Pragma,
 		Recv:       c.CopyField(d.Recv),
 		Name:       c.CopyName(d.Name, true),
@@ -280,32 +384,34 @@ func (c *DeepCopier) CopyFuncDecl(d *syntax.FuncDecl) *syntax.FuncDecl {
 		Type:       c.CopyExpr(d.Type).(*syntax.FuncType),
 	}
 	newD.SetPos(d.Pos())
-
 	// Create and register new types2.Func
-	if oldFuncObj, ok := c.info.Defs[d.Name].(*types2.Func); ok {
-		newFuncObj := types2.NewFunc(newD.Name.Pos(), c.pkg, newD.Name.Value, oldFuncObj.Type().(*types2.Signature))
+	var oldFuncObj, ok = c.info.Defs[d.Name].(*types2.Func)
+	if (ok) {
+		var newFuncObj = types2.NewFunc(newD.Name.Pos(), c.pkg, newD.Name.Value, oldFuncObj.Type().(*types2.Signature))
 		c.info.Defs[newD.Name] = newFuncObj
 	}
-
-	newD.Body = c.CopyBlockStmt(d.Body)
+	newD.Body = c.copyFuncBody(d.Body)
 	return newD
 }
 
-func (c *DeepCopier) CopyName(id *syntax.Name, isDef bool) *syntax.Name {
-	if id == nil {
-		return nil
+export CopyFuncDecl
+
+func (c: *DeepCopier) CopyName(id: *syntax.Name, isDef: boolean): *syntax.Name {
+	if (id == null) {
+		return null
 	}
-	if match := c.OnName(id); match != nil {
+	var match = c.OnName(id)
+	if (match != null) {
 		match.SetPos(id.Pos())
-		if isDef {
+		if (isDef) {
 			c.registerDef(match, id)
 		} else {
 			c.mapUse(match, id)
 		}
 		return match
 	}
-	newId := syntax.NewName(id.Pos(), id.Value)
-	if isDef {
+	var newId = syntax.NewName(id.Pos(), id.Value)
+	if (isDef) {
 		c.registerDef(newId, id)
 	} else {
 		c.mapUse(newId, id)
@@ -313,265 +419,431 @@ func (c *DeepCopier) CopyName(id *syntax.Name, isDef bool) *syntax.Name {
 	return newId
 }
 
-func (c *DeepCopier) CopyNameExpr(id *syntax.Name) syntax.Expr {
-	if !c.analyzer.inSimd {
-		return c.CopyName(id, false)
-	}
-	if id == nil {
-		return nil
-	}
+export CopyName
 
-	if match := c.OnNameExpr(id); match != nil {
+func (c: *DeepCopier) CopyNameExpr(id: *syntax.Name): syntax.Expr {
+	if (id == null) {
+		return null
+	}
+	var match = c.OnNameExpr(id)
+	if (match != null) {
 		match.SetPos(id.Pos())
-		if n, ok := match.(*syntax.Name); ok {
+		var n, ok = match.(*syntax.Name)
+		if (ok) {
 			c.mapUse(n, id)
 		}
 		return match
 	}
-
-	newId := syntax.NewName(id.Pos(), id.Value)
-	c.mapUse(newId, id)
-	return newId
+	return c.CopyName(id, false)
 }
 
-func (c *DeepCopier) CopyExpr(e syntax.Expr) syntax.Expr {
-	if e == nil {
-		return nil
+export CopyNameExpr
+
+func (c: *DeepCopier) CopyExpr(e: syntax.Expr): syntax.Expr {
+	if (e == null) {
+		return null
 	}
-	var newE syntax.Expr
-	switch e := e.(type) {
-	case *syntax.Name:
-		return c.CopyNameExpr(e)
-	case *syntax.BasicLit:
-		newLit := &syntax.BasicLit{Value: e.Value, Kind: e.Kind, Bad: e.Bad}
-		newE = newLit
-	case *syntax.CompositeLit:
-		newLit := &syntax.CompositeLit{
-			Type:   c.CopyExpr(e.Type),
-			NKeys:  e.NKeys,
-			Rbrace: e.Rbrace,
+	var newE: syntax.Expr
+	// Migration note: type switches have no native spelling;
+	// the cases are spelled as type assertions, in the same order.
+	{
+		var eName, isName = e.(*syntax.Name)
+		var eBasicLit, isBasicLit = e.(*syntax.BasicLit)
+		var eCompositeLit, isCompositeLit = e.(*syntax.CompositeLit)
+		var eKeyValueExpr, isKeyValueExpr = e.(*syntax.KeyValueExpr)
+		var eFuncLit, isFuncLit = e.(*syntax.FuncLit)
+		var eParenExpr, isParenExpr = e.(*syntax.ParenExpr)
+		var eSelectorExpr, isSelectorExpr = e.(*syntax.SelectorExpr)
+		var eIndexExpr, isIndexExpr = e.(*syntax.IndexExpr)
+		var eSliceExpr, isSliceExpr = e.(*syntax.SliceExpr)
+		var eAssertExpr, isAssertExpr = e.(*syntax.AssertExpr)
+		var eTypeSwitchGuard, isTypeSwitchGuard = e.(*syntax.TypeSwitchGuard)
+		var eOperation, isOperation = e.(*syntax.Operation)
+		var eCallExpr, isCallExpr = e.(*syntax.CallExpr)
+		var eListExpr, isListExpr = e.(*syntax.ListExpr)
+		var eArrayType, isArrayType = e.(*syntax.ArrayType)
+		var eSliceType, isSliceType = e.(*syntax.SliceType)
+		var eDotsType, isDotsType = e.(*syntax.DotsType)
+		var eStructType, isStructType = e.(*syntax.StructType)
+		var eInterfaceType, isInterfaceType = e.(*syntax.InterfaceType)
+		var eFuncType, isFuncType = e.(*syntax.FuncType)
+		var eMapType, isMapType = e.(*syntax.MapType)
+		var eChanType, isChanType = e.(*syntax.ChanType)
+		var _, isBadExpr = e.(*syntax.BadExpr)
+		switch () {
+		case isName: {
+			var e = eName
+			return c.CopyNameExpr(e)
 		}
-		for _, el := range e.ElemList {
-			newLit.ElemList = append(newLit.ElemList, c.CopyExpr(el))
+		case isBasicLit: {
+			var e = eBasicLit
+			var newLit = &syntax.BasicLit{Value: e.Value, Kind: e.Kind, Bad: e.Bad}
+			newE = newLit
 		}
-		newE = newLit
-	case *syntax.KeyValueExpr:
-		newE = &syntax.KeyValueExpr{Key: c.CopyExpr(e.Key), Value: c.CopyExpr(e.Value)}
-	case *syntax.FuncLit:
-		newE = &syntax.FuncLit{Type: c.CopyExpr(e.Type).(*syntax.FuncType), Body: c.CopyBlockStmt(e.Body)}
-	case *syntax.ParenExpr:
-		newE = &syntax.ParenExpr{X: c.CopyExpr(e.X)}
-	case *syntax.SelectorExpr:
-		if sub := c.OnSelector(e); sub != nil {
-			sub.SetPos(e.Pos())
-			if sel := c.info.Selections[e]; sel != nil {
-				c.info.Selections[sub.(*syntax.SelectorExpr)] = sel
+		case isCompositeLit: {
+			var e = eCompositeLit
+			var newLit = &syntax.CompositeLit{
+				Type:   c.CopyExpr(e.Type),
+				NKeys:  e.NKeys,
+				Rbrace: e.Rbrace,
 			}
-			return sub
+			var el: syntax.Expr
+			for (_, el = range e.ElemList) {
+				newLit.ElemList = append(newLit.ElemList, c.CopyExpr(el))
+			}
+			newE = newLit
 		}
-		newSel := &syntax.SelectorExpr{X: c.CopyExpr(e.X), Sel: c.CopyName(e.Sel, false)}
-		if sel := c.info.Selections[e]; sel != nil {
-			c.info.Selections[newSel] = sel
+		case isKeyValueExpr: {
+			var e = eKeyValueExpr
+			newE = &syntax.KeyValueExpr{Key: c.CopyExpr(e.Key), Value: c.CopyExpr(e.Value)}
 		}
-		newE = newSel
-	case *syntax.IndexExpr:
-		newE = &syntax.IndexExpr{X: c.CopyExpr(e.X), Index: c.CopyExpr(e.Index)}
-	case *syntax.SliceExpr:
-		newE = &syntax.SliceExpr{
-			X:     c.CopyExpr(e.X),
-			Index: [3]syntax.Expr{c.CopyExpr(e.Index[0]), c.CopyExpr(e.Index[1]), c.CopyExpr(e.Index[2])},
-			Full:  e.Full,
+		case isFuncLit: {
+			var e = eFuncLit
+			newE = &syntax.FuncLit{Type: c.CopyExpr(e.Type).(*syntax.FuncType), Body: c.copyFuncBody(e.Body)}
 		}
-	case *syntax.AssertExpr:
-		newE = &syntax.AssertExpr{X: c.CopyExpr(e.X), Type: c.CopyExpr(e.Type)}
-	case *syntax.TypeSwitchGuard:
-		newE = &syntax.TypeSwitchGuard{Lhs: c.CopyName(e.Lhs, true), X: c.CopyExpr(e.X)}
-	case *syntax.Operation:
-		newE = &syntax.Operation{Op: e.Op, X: c.CopyExpr(e.X), Y: c.CopyExpr(e.Y)}
-	case *syntax.CallExpr:
-		newCall := &syntax.CallExpr{
-			Fun:     c.CopyExpr(e.Fun),
-			HasDots: e.HasDots,
+		case isParenExpr: {
+			var e = eParenExpr
+			newE = &syntax.ParenExpr{X: c.CopyExpr(e.X)}
 		}
-		for _, a := range e.ArgList {
-			newCall.ArgList = append(newCall.ArgList, c.CopyExpr(a))
+		case isSelectorExpr: {
+			var e = eSelectorExpr
+			var sub = c.OnSelector(e)
+			if (sub != null) {
+				sub.SetPos(e.Pos())
+				var sel = c.info.Selections[e]
+				if (sel != null) {
+					c.info.Selections[sub.(*syntax.SelectorExpr)] = sel
+				}
+				return sub
+			}
+			var newSel = &syntax.SelectorExpr{X: c.CopyExpr(e.X), Sel: c.CopyName(e.Sel, false)}
+			var sel = c.info.Selections[e]
+			if (sel != null) {
+				c.info.Selections[newSel] = sel
+			}
+			newE = newSel
 		}
-		newE = newCall
-	case *syntax.ListExpr:
-		newList := &syntax.ListExpr{}
-		for _, el := range e.ElemList {
-			newList.ElemList = append(newList.ElemList, c.CopyExpr(el))
+		case isIndexExpr: {
+			var e = eIndexExpr
+			newE = &syntax.IndexExpr{X: c.CopyExpr(e.X), Index: c.CopyExpr(e.Index)}
 		}
-		newE = newList
-	case *syntax.ArrayType:
-		newE = &syntax.ArrayType{Len: c.CopyExpr(e.Len), Elem: c.CopyExpr(e.Elem)}
-	case *syntax.SliceType:
-		newE = &syntax.SliceType{Elem: c.CopyExpr(e.Elem)}
-	case *syntax.DotsType:
-		newE = &syntax.DotsType{Elem: c.CopyExpr(e.Elem)}
-	case *syntax.StructType:
-		newE = &syntax.StructType{
-			FieldList: c.CopyFieldList(e.FieldList),
-			TagList:   e.TagList, // Shallow copy for tags is fine usually
+		case isSliceExpr: {
+			var e = eSliceExpr
+			newE = &syntax.SliceExpr{
+				X:     c.CopyExpr(e.X),
+				Index: [3]syntax.Expr{c.CopyExpr(e.Index[0]), c.CopyExpr(e.Index[1]), c.CopyExpr(e.Index[2])},
+				Full:  e.Full,
+			}
 		}
-	case *syntax.InterfaceType:
-		newE = &syntax.InterfaceType{MethodList: c.CopyFieldList(e.MethodList)}
-	case *syntax.FuncType:
-		newE = &syntax.FuncType{
-			ParamList:  c.CopyFieldList(e.ParamList),
-			ResultList: c.CopyFieldList(e.ResultList),
+		case isAssertExpr: {
+			var e = eAssertExpr
+			newE = &syntax.AssertExpr{X: c.CopyExpr(e.X), Type: c.CopyExpr(e.Type)}
 		}
-	case *syntax.MapType:
-		newE = &syntax.MapType{Key: c.CopyExpr(e.Key), Value: c.CopyExpr(e.Value)}
-	case *syntax.ChanType:
-		newE = &syntax.ChanType{Dir: e.Dir, Elem: c.CopyExpr(e.Elem)}
-	case *syntax.BadExpr:
-		newE = &syntax.BadExpr{}
-	default:
-		newE = e
+		case isTypeSwitchGuard: {
+			var e = eTypeSwitchGuard
+			newE = &syntax.TypeSwitchGuard{Lhs: c.CopyName(e.Lhs, true), X: c.CopyExpr(e.X)}
+		}
+		case isOperation: {
+			var e = eOperation
+			newE = &syntax.Operation{Op: e.Op, X: c.CopyExpr(e.X), Y: c.CopyExpr(e.Y)}
+		}
+		case isCallExpr: {
+			var e = eCallExpr
+			var newCall = &syntax.CallExpr{
+				Fun:     c.CopyExpr(e.Fun),
+				HasDots: e.HasDots,
+			}
+			var a: syntax.Expr
+			for (_, a = range e.ArgList) {
+				newCall.ArgList = append(newCall.ArgList, c.CopyExpr(a))
+			}
+			newE = newCall
+		}
+		case isListExpr: {
+			var e = eListExpr
+			var newList = &syntax.ListExpr{}
+			var el: syntax.Expr
+			for (_, el = range e.ElemList) {
+				newList.ElemList = append(newList.ElemList, c.CopyExpr(el))
+			}
+			newE = newList
+		}
+		case isArrayType: {
+			var e = eArrayType
+			newE = &syntax.ArrayType{Len: c.CopyExpr(e.Len), Elem: c.CopyExpr(e.Elem)}
+		}
+		case isSliceType: {
+			var e = eSliceType
+			newE = &syntax.SliceType{Elem: c.CopyExpr(e.Elem)}
+		}
+		case isDotsType: {
+			var e = eDotsType
+			newE = &syntax.DotsType{Elem: c.CopyExpr(e.Elem)}
+		}
+		case isStructType: {
+			var e = eStructType
+			newE = &syntax.StructType{
+				FieldList: c.CopyFieldList(e.FieldList),
+				TagList:   e.TagList, // Shallow copy for tags is fine usually
+			}
+		}
+		case isInterfaceType: {
+			var e = eInterfaceType
+			newE = &syntax.InterfaceType{MethodList: c.CopyFieldList(e.MethodList)}
+		}
+		case isFuncType: {
+			var e = eFuncType
+			newE = &syntax.FuncType{
+				ParamList:  c.CopyFieldList(e.ParamList),
+				ResultList: c.CopyFieldList(e.ResultList),
+			}
+		}
+		case isMapType: {
+			var e = eMapType
+			newE = &syntax.MapType{Key: c.CopyExpr(e.Key), Value: c.CopyExpr(e.Value)}
+		}
+		case isChanType: {
+			var e = eChanType
+			newE = &syntax.ChanType{Dir: e.Dir, Elem: c.CopyExpr(e.Elem)}
+		}
+		case isBadExpr: {
+			newE = &syntax.BadExpr{}
+		}
+		default: {
+			newE = e
+		}
+		}
 	}
 	newE.SetPos(e.Pos())
 	return newE
 }
 
-func (c *DeepCopier) CopyStmt(s syntax.Stmt) syntax.Stmt {
-	if s == nil {
-		return nil
+export CopyExpr
+
+func (c: *DeepCopier) CopyStmt(s: syntax.Stmt): syntax.Stmt {
+	if (s == null) {
+		return null
 	}
-	var newS syntax.Stmt
-	switch s := s.(type) {
-	case *syntax.DeclStmt:
-		newDeclList := make([]syntax.Decl, len(s.DeclList))
-		for i, v := range s.DeclList {
-			newDeclList[i] = c.CopyDecl(v)
+	var newS: syntax.Stmt
+	// Migration note: type switches have no native spelling;
+	// the cases are spelled as type assertions, in the same order.
+	{
+		var sDeclStmt, isDeclStmt = s.(*syntax.DeclStmt)
+		var sExprStmt, isExprStmt = s.(*syntax.ExprStmt)
+		var sSendStmt, isSendStmt = s.(*syntax.SendStmt)
+		var sAssignStmt, isAssignStmt = s.(*syntax.AssignStmt)
+		var sReturnStmt, isReturnStmt = s.(*syntax.ReturnStmt)
+		var sBranchStmt, isBranchStmt = s.(*syntax.BranchStmt)
+		var sCallStmt, isCallStmt = s.(*syntax.CallStmt)
+		var sIfStmt, isIfStmt = s.(*syntax.IfStmt)
+		var sForStmt, isForStmt = s.(*syntax.ForStmt)
+		var sSwitchStmt, isSwitchStmt = s.(*syntax.SwitchStmt)
+		var sSelectStmt, isSelectStmt = s.(*syntax.SelectStmt)
+		var _, isEmptyStmt = s.(*syntax.EmptyStmt)
+		var sLabeledStmt, isLabeledStmt = s.(*syntax.LabeledStmt)
+		var sBlockStmt, isBlockStmt = s.(*syntax.BlockStmt)
+		switch () {
+		case isDeclStmt: {
+			var s = sDeclStmt
+			var newDeclList = make([]syntax.Decl, len(s.DeclList))
+			var i: int
+			var v: syntax.Decl
+			for (i, v = range s.DeclList) {
+				newDeclList[i] = c.CopyDecl(v)
+			}
+			newS = &syntax.DeclStmt{DeclList: newDeclList}
 		}
-		newS = &syntax.DeclStmt{DeclList: newDeclList}
-	case *syntax.ExprStmt:
-		newS = &syntax.ExprStmt{X: c.CopyExpr(s.X)}
-	case *syntax.SendStmt:
-		newS = &syntax.SendStmt{Chan: c.CopyExpr(s.Chan), Value: c.CopyExpr(s.Value)}
-	case *syntax.AssignStmt:
-		newS = &syntax.AssignStmt{Op: s.Op, Lhs: c.CopyExpr(s.Lhs), Rhs: c.CopyExpr(s.Rhs)}
-	case *syntax.ReturnStmt:
-		newS = &syntax.ReturnStmt{Results: c.CopyExpr(s.Results)}
-	case *syntax.BranchStmt:
-		// TODO this is broken
-		newS = &syntax.BranchStmt{Tok: s.Tok, Label: c.CopyName(s.Label, false), Target: nil} // Targets need fix-up
-	case *syntax.CallStmt:
-		newS = &syntax.CallStmt{Tok: s.Tok, Call: c.CopyExpr(s.Call), DeferAt: c.CopyExpr(s.DeferAt)}
-	case *syntax.IfStmt:
-		newS = &syntax.IfStmt{
-			Init: c.CopySimpleStmt(s.Init),
-			Cond: c.CopyExpr(s.Cond),
-			Then: c.CopyBlockStmt(s.Then),
-			Else: c.CopyStmt(s.Else),
+		case isExprStmt: {
+			var s = sExprStmt
+			newS = &syntax.ExprStmt{X: c.CopyExpr(s.X)}
 		}
-	case *syntax.ForStmt:
-		newS = &syntax.ForStmt{
-			Init: c.CopySimpleStmt(s.Init),
-			Cond: c.CopyExpr(s.Cond),
-			Post: c.CopySimpleStmt(s.Post),
-			Body: c.CopyBlockStmt(s.Body),
+		case isSendStmt: {
+			var s = sSendStmt
+			newS = &syntax.SendStmt{Chan: c.CopyExpr(s.Chan), Value: c.CopyExpr(s.Value)}
 		}
-	case *syntax.SwitchStmt:
-		newS = &syntax.SwitchStmt{
-			Init:   c.CopySimpleStmt(s.Init),
-			Tag:    c.CopyExpr(s.Tag),
-			Body:   c.CopyCaseClauses(s.Body),
-			Rbrace: s.Rbrace,
+		case isAssignStmt: {
+			var s = sAssignStmt
+			newS = &syntax.AssignStmt{Op: s.Op, Lhs: c.CopyExpr(s.Lhs), Rhs: c.CopyExpr(s.Rhs)}
 		}
-	case *syntax.SelectStmt:
-		newS = &syntax.SelectStmt{
-			Body:   c.CopyCommClauses(s.Body),
-			Rbrace: s.Rbrace,
+		case isReturnStmt: {
+			var s = sReturnStmt
+			newS = &syntax.ReturnStmt{Results: c.CopyExpr(s.Results)}
 		}
-	case *syntax.EmptyStmt:
-		newS = &syntax.EmptyStmt{}
-	case *syntax.LabeledStmt:
-		newS = &syntax.LabeledStmt{Label: c.CopyName(s.Label, true), Stmt: c.CopyStmt(s.Stmt)} // Labels are defs
-	case *syntax.BlockStmt:
-		return c.CopyBlockStmt(s)
-	default:
-		newS = s
+		case isBranchStmt: {
+			var s = sBranchStmt
+			var bs = &syntax.BranchStmt{Tok: s.Tok, Label: c.CopyName(s.Label, false)}
+			if (s.Target != null) {
+				c.branches = append(c.branches, BranchFixup{branch: bs, old: s.Target})
+			}
+			newS = bs
+		}
+		case isCallStmt: {
+			var s = sCallStmt
+			newS = &syntax.CallStmt{Tok: s.Tok, Call: c.CopyExpr(s.Call), DeferAt: c.CopyExpr(s.DeferAt)}
+		}
+		case isIfStmt: {
+			var s = sIfStmt
+			newS = &syntax.IfStmt{
+				Init: c.CopySimpleStmt(s.Init),
+				Cond: c.CopyExpr(s.Cond),
+				Then: c.CopyBlockStmt(s.Then),
+				Else: c.CopyStmt(s.Else),
+			}
+		}
+		case isForStmt: {
+			var s = sForStmt
+			newS = &syntax.ForStmt{
+				Init: c.CopySimpleStmt(s.Init),
+				Cond: c.CopyExpr(s.Cond),
+				Post: c.CopySimpleStmt(s.Post),
+				Body: c.CopyBlockStmt(s.Body),
+			}
+		}
+		case isSwitchStmt: {
+			var s = sSwitchStmt
+			newS = &syntax.SwitchStmt{
+				Init:   c.CopySimpleStmt(s.Init),
+				Tag:    c.CopyExpr(s.Tag),
+				Body:   c.CopyCaseClauses(s.Body),
+				Rbrace: s.Rbrace,
+			}
+		}
+		case isSelectStmt: {
+			var s = sSelectStmt
+			newS = &syntax.SelectStmt{
+				Body:   c.CopyCommClauses(s.Body),
+				Rbrace: s.Rbrace,
+			}
+		}
+		case isEmptyStmt: {
+			newS = &syntax.EmptyStmt{}
+		}
+		case isLabeledStmt: {
+			var s = sLabeledStmt
+			newS = &syntax.LabeledStmt{Label: c.CopyName(s.Label, true), Stmt: c.CopyStmt(s.Stmt)} // Labels are defs
+		}
+		case isBlockStmt: {
+			var s = sBlockStmt
+			return c.CopyBlockStmt(s)
+		}
+		default: {
+			newS = s
+		}
+		}
 	}
 	newS.SetPos(s.Pos())
+	c.recordStmt(s, newS)
 	return newS
 }
 
-func (c *DeepCopier) CopySimpleStmt(s syntax.SimpleStmt) syntax.SimpleStmt {
-	if s == nil {
-		return nil
-	}
-	switch s := s.(type) {
-	case *syntax.RangeClause:
-		newS := &syntax.RangeClause{
-			Def: s.Def,
-			X:   c.CopyExpr(s.X),
-		}
-		// In a range clause, Lhs may contain definitions if Def is true.
-		if list, ok := s.Lhs.(*syntax.ListExpr); ok && s.Def {
-			newList := &syntax.ListExpr{}
-			for _, el := range list.ElemList {
-				if id, ok := el.(*syntax.Name); ok {
-					newList.ElemList = append(newList.ElemList, c.CopyName(id, true))
-				} else {
-					newList.ElemList = append(newList.ElemList, c.CopyExpr(el))
-				}
-			}
-			newList.SetPos(list.Pos())
-			newS.Lhs = newList
-		} else if id, ok := s.Lhs.(*syntax.Name); ok && s.Def {
-			newS.Lhs = c.CopyName(id, true)
-		} else {
-			newS.Lhs = c.CopyExpr(s.Lhs)
-		}
-		newS.SetPos(s.Pos())
-		return newS
-	case *syntax.AssignStmt:
-		// Check for :=
-		isDef := false
-		if list, ok := s.Lhs.(*syntax.ListExpr); ok {
-			for _, el := range list.ElemList {
-				if id, ok := el.(*syntax.Name); ok && c.info.Defs[id] != nil {
-					isDef = true
-					break
-				}
-			}
-		} else if id, ok := s.Lhs.(*syntax.Name); ok && c.info.Defs[id] != nil {
-			isDef = true
-		}
+export CopyStmt
 
-		newS := &syntax.AssignStmt{Op: s.Op, Rhs: c.CopyExpr(s.Rhs)}
-		if isDef {
-			if list, ok := s.Lhs.(*syntax.ListExpr); ok {
-				newList := &syntax.ListExpr{}
-				for _, el := range list.ElemList {
-					if id, ok := el.(*syntax.Name); ok && c.info.Defs[id] != nil {
+func (c: *DeepCopier) CopySimpleStmt(s: syntax.SimpleStmt): syntax.SimpleStmt {
+	if (s == null) {
+		return null
+	}
+	// Migration note: type switches have no native spelling;
+	// the cases are spelled as type assertions, in the same order.
+	{
+		var sRangeClause, isRangeClause = s.(*syntax.RangeClause)
+		var sAssignStmt, isAssignStmt = s.(*syntax.AssignStmt)
+		switch () {
+		case isRangeClause: {
+			var s = sRangeClause
+			var newS = &syntax.RangeClause{
+				Def: s.Def,
+				X:   c.CopyExpr(s.X),
+			}
+			// In a range clause, Lhs may contain definitions if Def is true.
+			var list, ok = s.Lhs.(*syntax.ListExpr)
+			if (ok && s.Def) {
+				var newList = &syntax.ListExpr{}
+				var el: syntax.Expr
+				for (_, el = range list.ElemList) {
+					var id, ok = el.(*syntax.Name)
+					if (ok) {
 						newList.ElemList = append(newList.ElemList, c.CopyName(id, true))
 					} else {
 						newList.ElemList = append(newList.ElemList, c.CopyExpr(el))
 					}
 				}
+				newList.SetPos(list.Pos())
 				newS.Lhs = newList
-			} else if id, ok := s.Lhs.(*syntax.Name); ok {
-				newS.Lhs = c.CopyName(id, true)
+			} else {
+				var id, ok = s.Lhs.(*syntax.Name)
+				if (ok && s.Def) {
+					newS.Lhs = c.CopyName(id, true)
+				} else {
+					newS.Lhs = c.CopyExpr(s.Lhs)
+				}
 			}
-		} else {
-			newS.Lhs = c.CopyExpr(s.Lhs)
+			newS.SetPos(s.Pos())
+			return newS
 		}
-		newS.Lhs.SetPos(s.Lhs.Pos())
-		newS.SetPos(s.Pos())
-		return newS
-	default:
-		return c.CopyStmt(s).(syntax.SimpleStmt)
+		case isAssignStmt: {
+			var s = sAssignStmt
+			// Check for :=
+			var isDef = false
+			var list, ok = s.Lhs.(*syntax.ListExpr)
+			if (ok) {
+				var el: syntax.Expr
+				for (_, el = range list.ElemList) {
+					var id, ok = el.(*syntax.Name)
+					if (ok && c.info.Defs[id] != null) {
+						isDef = true
+						break
+					}
+				}
+			} else {
+				var id, ok = s.Lhs.(*syntax.Name)
+				if (ok && c.info.Defs[id] != null) {
+					isDef = true
+				}
+			}
+			var newS = &syntax.AssignStmt{Op: s.Op, Rhs: c.CopyExpr(s.Rhs)}
+			if (isDef) {
+				var list, ok = s.Lhs.(*syntax.ListExpr)
+				if (ok) {
+					var newList = &syntax.ListExpr{}
+					var el: syntax.Expr
+					for (_, el = range list.ElemList) {
+						var id, ok = el.(*syntax.Name)
+						if (ok && c.info.Defs[id] != null) {
+							newList.ElemList = append(newList.ElemList, c.CopyName(id, true))
+						} else {
+							newList.ElemList = append(newList.ElemList, c.CopyExpr(el))
+						}
+					}
+					newS.Lhs = newList
+				} else {
+					var id, ok = s.Lhs.(*syntax.Name)
+					if (ok) {
+						newS.Lhs = c.CopyName(id, true)
+					}
+				}
+			} else {
+				newS.Lhs = c.CopyExpr(s.Lhs)
+			}
+			newS.Lhs.SetPos(s.Lhs.Pos())
+			newS.SetPos(s.Pos())
+			return newS
+		}
+		default: {
+			return c.CopyStmt(s).(syntax.SimpleStmt)
+		}
+		}
 	}
 }
 
-func (c *DeepCopier) CopyCaseClauses(list []*syntax.CaseClause) []*syntax.CaseClause {
-	var newList []*syntax.CaseClause
-	for _, cc := range list {
-		newC := &syntax.CaseClause{Cases: c.CopyExpr(cc.Cases), Colon: cc.Colon}
-		for _, b := range cc.Body {
+export CopySimpleStmt
+
+func (c: *DeepCopier) CopyCaseClauses(list: []*syntax.CaseClause): []*syntax.CaseClause {
+	var newList: []*syntax.CaseClause
+	var cc: *syntax.CaseClause
+	for (_, cc = range list) {
+		var newC = &syntax.CaseClause{Cases: c.CopyExpr(cc.Cases), Colon: cc.Colon}
+		var b: syntax.Stmt
+		for (_, b = range cc.Body) {
 			newC.Body = append(newC.Body, c.CopyStmt(b))
 		}
 		newC.SetPos(cc.Pos())
@@ -580,11 +852,15 @@ func (c *DeepCopier) CopyCaseClauses(list []*syntax.CaseClause) []*syntax.CaseCl
 	return newList
 }
 
-func (c *DeepCopier) CopyCommClauses(list []*syntax.CommClause) []*syntax.CommClause {
-	var newList []*syntax.CommClause
-	for _, cc := range list {
-		newC := &syntax.CommClause{Comm: c.CopySimpleStmt(cc.Comm), Colon: cc.Colon}
-		for _, b := range cc.Body {
+export CopyCaseClauses
+
+func (c: *DeepCopier) CopyCommClauses(list: []*syntax.CommClause): []*syntax.CommClause {
+	var newList: []*syntax.CommClause
+	var cc: *syntax.CommClause
+	for (_, cc = range list) {
+		var newC = &syntax.CommClause{Comm: c.CopySimpleStmt(cc.Comm), Colon: cc.Colon}
+		var b: syntax.Stmt
+		for (_, b = range cc.Body) {
 			newC.Body = append(newC.Body, c.CopyStmt(b))
 		}
 		newC.SetPos(cc.Pos())
@@ -593,37 +869,52 @@ func (c *DeepCopier) CopyCommClauses(list []*syntax.CommClause) []*syntax.CommCl
 	return newList
 }
 
-func (c *DeepCopier) CopyBlockStmt(b *syntax.BlockStmt) *syntax.BlockStmt {
-	if b == nil {
-		return nil
+export CopyCommClauses
+
+func (c: *DeepCopier) CopyBlockStmt(b: *syntax.BlockStmt): *syntax.BlockStmt {
+	if (b == null) {
+		return null
 	}
-	newB := &syntax.BlockStmt{Rbrace: b.Rbrace}
-	for _, s := range b.List {
+	var newB = &syntax.BlockStmt{Rbrace: b.Rbrace}
+	var s: syntax.Stmt
+	for (_, s = range b.List) {
 		newB.List = append(newB.List, c.CopyStmt(s))
 	}
 	newB.SetPos(b.Pos())
 	return newB
 }
 
-func (c *DeepCopier) CopyFieldList(f []*syntax.Field) []*syntax.Field {
-	if f == nil {
-		return nil
+export CopyBlockStmt
+
+func (c: *DeepCopier) CopyFieldList(f: []*syntax.Field): []*syntax.Field {
+	if (f == null) {
+		return null
 	}
-	var newF []*syntax.Field
-	for _, field := range f {
+	var newF: []*syntax.Field
+	var field: *syntax.Field
+	for (_, field = range f) {
 		newF = append(newF, c.CopyField(field))
 	}
 	return newF
 }
 
-func (c *DeepCopier) CopyField(f *syntax.Field) *syntax.Field {
-	if f == nil {
-		return nil
+export CopyFieldList
+
+// cloneExpr returns a deep copy of e without applying any SIMD renaming.
+func cloneExpr(e: syntax.Expr): syntax.Expr {
+	return (&DeepCopier{info: new(types2.Info), analyzer_: new(Analyzer)}).CopyExpr(e)
+}
+
+func (c: *DeepCopier) CopyField(f: *syntax.Field): *syntax.Field {
+	if (f == null) {
+		return null
 	}
-	newF := &syntax.Field{
+	var newF = &syntax.Field{
 		Name: c.CopyName(f.Name, true),
 		Type: c.CopyExpr(f.Type),
 	}
 	newF.SetPos(f.Pos())
 	return newF
 }
+
+export CopyField

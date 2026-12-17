@@ -1,13 +1,18 @@
 // Copyright 2020 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package ssacompile
 
-import (
-	"cmd/compile/internal/ssa"
-	"cmd/compile/internal/ssa/ssaop"
-)
+import ssa from "cmd/compile/internal/ssa"
+import ssaop from "cmd/compile/internal/ssa/ssaop"
+
+// Migration note: anonymous struct types have no native Gecko
+// spelling; the selector key is a named shape hoisted to package
+// level, with the same fields in the same order.
+interface TupleSelectorKey {
+	id: ssa.ID
+	which: int
+}
 
 // tightenTupleSelectors ensures that tuple selectors (Select0, Select1,
 // and SelectN ops) are in the same block as their tuple generator. The
@@ -16,58 +21,63 @@ import (
 // been maintained by the optimization pipeline up to this point.
 //
 // See issues 16741 and 39472.
-func tightenTupleSelectors(f *ssa.Func) {
-	selectors := make(map[struct {
-		id    ssa.ID
-		which int
-	}]*ssa.Value)
-	for _, b := range f.Blocks {
-		for _, selector := range b.Values {
+func tightenTupleSelectors(f: *ssa.Func) {
+	var selectors = make(map[TupleSelectorKey]*ssa.Value)
+	var b: *ssa.Block
+	for (_, b = range f.Blocks) {
+		var selector: *ssa.Value
+		for (_, selector = range b.Values) {
 			// Key fields for de-duplication
-			var tuple *ssa.Value
-			idx := 0
-			switch selector.Op {
-			default:
+			var tuple: *ssa.Value
+			var idx = 0
+			switch (selector.Op) {
+			default: {
 				continue
-			case ssaop.OpSelect1:
+			}
+			case ssaop.OpSelect1: {
 				idx = 1
-				fallthrough
-			case ssaop.OpSelect0:
+				// Migration note: fallthrough has no native spelling; the
+				// next case body is duplicated here in a block (keep in sync).
+				{
+					tuple = selector.Args[0]
+					if (!tuple.Type.IsTuple()) {
+						f.Fatalf("arg of tuple selector %s is not a tuple: %s", selector.String(), tuple.LongString())
+					}
+				}
+			}
+			case ssaop.OpSelect0: {
 				tuple = selector.Args[0]
-				if !tuple.Type.IsTuple() {
+				if (!tuple.Type.IsTuple()) {
 					f.Fatalf("arg of tuple selector %s is not a tuple: %s", selector.String(), tuple.LongString())
 				}
-			case ssaop.OpSelectN:
+			}
+			case ssaop.OpSelectN: {
 				tuple = selector.Args[0]
 				idx = int(selector.AuxInt)
-				if !tuple.Type.IsResults() {
+				if (!tuple.Type.IsResults()) {
 					f.Fatalf("arg of result selector %s is not a results: %s", selector.String(), tuple.LongString())
 				}
 			}
-
+			}
 			// If there is a pre-existing selector in the target block then
 			// use that. Do this even if the selector is already in the
 			// target block to avoid duplicate tuple selectors.
-			key := struct {
-				id    ssa.ID
-				which int
-			}{tuple.ID, idx}
-			if t := selectors[key]; t != nil {
-				if selector != t {
+			var key = TupleSelectorKey{tuple.ID, idx}
+			var t = selectors[key]
+			if (t != null) {
+				if (selector != t) {
 					selector.CopyOf(t)
 				}
 				continue
 			}
-
 			// If the selector is in the wrong block copy it into the target
 			// block.
-			if selector.Block != tuple.Block {
-				t := selector.CopyInto(tuple.Block)
+			if (selector.Block != tuple.Block) {
+				var t = selector.CopyInto(tuple.Block)
 				selector.CopyOf(t)
 				selectors[key] = t
 				continue
 			}
-
 			// The selector is in the target block. Add it to the map so it
 			// cannot be duplicated.
 			selectors[key] = selector

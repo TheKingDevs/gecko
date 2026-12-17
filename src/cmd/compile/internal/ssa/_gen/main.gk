@@ -6,29 +6,26 @@
 // the architecture-specific opcodes, blocks, and rewrites.
 package main
 
-import (
-	"bytes"
-	"flag"
-	"fmt"
-	"gecko/format"
-	"log"
-	"math/bits"
-	"os"
-	"path"
-	"path/filepath"
-	"regexp"
-	"runtime"
-	"runtime/pprof"
-	"runtime/trace"
-	"slices"
-	"sort"
-	"strings"
-	"sync"
-)
+import bytes from "bytes"
+import flag from "flag"
+import fmt from "fmt"
+import format from "go/format"
+import log from "log"
+import bits from "math/bits"
+import os from "os"
+import path from "path"
+import filepath from "path/filepath"
+import regexp from "regexp"
+import runtime from "runtime"
+import pprof from "runtime/pprof"
+import trace from "runtime/trace"
+import slices from "slices"
+import sort from "sort"
+import strings from "strings"
+import sync from "sync"
 
 // TODO: capitalize these types, so that we can more easily tell variable names
 // apart from type names, and avoid awkward func parameters like "arch arch".
-
 const splitOpPkg = "ssaop"
 const splitOpFile = "ssaop/opGen.gk"
 const splitOpPrefix = "ssaop."
@@ -41,19 +38,19 @@ const splitCorePrefix = "ssa."
 const splitRewritesDir = "../ssacompile/"
 const splitRewritesPkg = "ssacompile"
 
-func rewritesPkg(arch, suff string) string {
-	if arch == "386" {
+func rewritesPkg(arch: string, suff: string): string {
+	if (arch == "386") {
 		arch = "i386"
 	}
 	return strings.ToLower(arch + suff)
 }
 
-func rewritesDir(arch, suff string) string {
+func rewritesDir(arch: string, suff: string): string {
 	return "rewrite/" + rewritesPkg(arch, suff) + "/"
 }
 
-func rewriteFuncName(kind, arch, suff, rule string) string {
-	if rule == "" {
+func rewriteFuncName(kind: string, arch: string, suff: string, rule: string): string {
+	if (rule == "") {
 		// Top level Value or Block rule. Exported.
 		return "Rewrite" + kind
 	}
@@ -63,154 +60,183 @@ func rewriteFuncName(kind, arch, suff, rule string) string {
 const registersFile = splitRewritesDir + "opGen.gk"
 const registersPkg = splitRewritesPkg
 
-func identity(s string) string {
+func identity(s: string): string {
 	return s
 }
-func simpleTitle(s string) string { return strings.ToUpper(s[:1]) + s[1:] } // Unlike title, only title the first letter of the string.
 
-type arch struct {
-	name               string
-	pkg                string // obj package to import for this arch.
-	genfile            string // source file containing opcode code generation.
-	genSIMDfile        string // source file containing opcode code generation for SIMD.
-	ops                []opData
-	blocks             []blockData
-	regnames           []string
-	ParamIntRegNames   string
-	ParamFloatRegNames string
-	gpregmask          regMask
-	fpregmask          regMask
-	fp32regmask        regMask
-	fp64regmask        regMask
-	simdregmask        regMask
-	simdmaskreg        regMask
-	specialregmask     regMask // see Config.SpecialRegMask
-	framepointerreg    int8
-	linkreg            int8
-	generic            bool
-	imports            []string
+func simpleTitle(s: string): string {
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
-type comparableOpData struct {
-	name              string
-	asm               string
-	typ               string // default result type
-	aux               string
-	rematerializeable bool
-	argLength         int32  // number of arguments, if -1, then this operation has a variable number of arguments
-	commutative       bool   // this operation is commutative on its first 2 arguments (e.g. addition)
-	resultInArg0      bool   // (first, if a tuple) output of v and v.Args[0] must be allocated to the same register
-	resultNotInArgs   bool   // outputs must not be allocated to the same registers as inputs
-	clobberFlags      bool   // this op clobbers flags register
-	needIntTemp       bool   // need a temporary free integer register
-	call              bool   // is a function call
-	tailCall          bool   // is a tail call
-	nilCheck          bool   // this op is a nil check on arg0
-	faultOnNilArg0    bool   // this op will fault if arg0 is nil (and aux encodes a small offset)
-	faultOnNilArg1    bool   // this op will fault if arg1 is nil (and aux encodes a small offset)
-	hasSideEffects    bool   // for "reasons", not to be eliminated.  E.g., atomic store, #19182.
-	zeroWidth         bool   // op never translates into any machine code. example: copy, which may sometimes translate to machine code, is not zero-width.
-	unsafePoint       bool   // this op is an unsafe point, i.e. not safe for async preemption
-	fixedReg          bool   // this op will be assigned a fixed register
-	earlyOk           bool   // executing this op in an earlier block is ok
-	addrSinkArg0      bool   // the address in arg0 does not propagate to the result
-	addrSinkArg1      bool   // the address in arg1 does not propagate to the result
-	symEffect         string // effect this op has on symbol in aux
-	scale             uint8  // amd64/386 indexed load scale
-	zeroUpperBits     uint8  // the op writes a 64-bit GPR whose upper N bits are always zero (0, 32, 48 or 56); for a tuple op, this holds for every integer result
-	zeroUpperVec      bool   // the op writes a vector register whose bits above the result's width are always zero
+// Unlike title, only title the first letter of the string.
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported arch type, as before the migration.
+export ParamIntRegNames
+
+export ParamFloatRegNames
+
+interface Arch {
+	name: string
+	pkg: string // obj package to import for this arch.
+	genfile: string // source file containing opcode code generation.
+	genSIMDfile: string // source file containing opcode code generation for SIMD.
+	ops: []OpData
+	blocks: []BlockData
+	regnames: []string
+	ParamIntRegNames: string
+	ParamFloatRegNames: string
+	gpregmask: RegMask
+	fpregmask: RegMask
+	fp32regmask: RegMask
+	fp64regmask: RegMask
+	simdregmask: RegMask
+	simdmaskreg: RegMask
+	specialregmask: RegMask // see Config.SpecialRegMask
+	framepointerreg: int8
+	linkreg: int8
+	generic: boolean
+	imports: []string
 }
 
-type opData struct {
-	reg regInfo
-	comparableOpData
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported comparableOpData type, as before the migration.
+interface ComparableOpData {
+	name: string
+	asm: string
+	typ: string // default result type
+	aux: string
+	rematerializeable: boolean
+	argLength: int32  // number of arguments, if -1, then this operation has a variable number of arguments
+	commutative: boolean   // this operation is commutative on its first 2 arguments (e.g. addition)
+	resultInArg0: boolean   // (first, if a tuple) output of v and v.Args[0] must be allocated to the same register
+	resultNotInArgs: boolean   // outputs must not be allocated to the same registers as inputs
+	clobberFlags: boolean   // this op clobbers flags register
+	needIntTemp: boolean   // need a temporary free integer register
+	call: boolean   // is a function call
+	tailCall: boolean   // is a tail call
+	nilCheck: boolean   // this op is a nil check on arg0
+	faultOnNilArg0: boolean   // this op will fault if arg0 is nil (and aux encodes a small offset)
+	faultOnNilArg1: boolean   // this op will fault if arg1 is nil (and aux encodes a small offset)
+	hasSideEffects: boolean   // for "reasons", not to be eliminated.  E.g., atomic store, #19182.
+	zeroWidth: boolean   // op never translates into any machine code. example: copy, which may sometimes translate to machine code, is not zero-width.
+	unsafePoint: boolean   // this op is an unsafe point, i.e. not safe for async preemption
+	fixedReg: boolean   // this op will be assigned a fixed register
+	earlyOk: boolean   // executing this op in an earlier block is ok
+	addrSinkArg0: boolean   // the address in arg0 does not propagate to the result
+	addrSinkArg1: boolean   // the address in arg1 does not propagate to the result
+	symEffect: string // effect this op has on symbol in aux
+	scale: uint8  // amd64/386 indexed load scale
+	zeroUpperBits: uint8  // the op writes a 64-bit GPR whose upper N bits are always zero (0, 32, 48 or 56); for a tuple op, this holds for every integer result
+	zeroUpperVec: boolean   // the op writes a vector register whose bits above the result's width are always zero
 }
 
-type blockData struct {
-	name     string // the suffix for this block ("EQ", "LT", etc.)
-	controls int    // the number of control values this type of block requires
-	aux      string // the type of the Aux/AuxInt value, if any
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported opData type, as before the migration.
+// Migration note: embedding is an explicit field in the same
+// position; promoted methods are forwarded explicitly below
+// the shape where needed, and promoted field uses name the
+// embedded field.
+interface OpData {
+	reg: RegInfo
+	comparableOpData: ComparableOpData
 }
 
-type regInfo struct {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported blockData type, as before the migration.
+interface BlockData {
+	name: string // the suffix for this block ("EQ", "LT", etc.)
+	controls: int    // the number of control values this type of block requires
+	aux: string // the type of the Aux/AuxInt value, if any
+}
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported regInfo type, as before the migration.
+interface RegInfo {
 	// inputs[i] encodes the set of registers allowed for the i'th input.
 	// Inputs that don't use registers (flags, memory, etc.) should be 0.
-	inputs []regMask
+	inputs: []RegMask
 	// clobbers encodes the set of registers that are overwritten by
 	// the instruction (other than the output registers).
-	clobbers regMask
+	clobbers: RegMask
 	// Instruction clobbers the register containing input 0.
-	clobbersArg0 bool
+	clobbersArg0: boolean
 	// Instruction clobbers the register containing input 1.
-	clobbersArg1 bool
+	clobbersArg1: boolean
 	// outputs[i] encodes the set of registers allowed for the i'th output.
-	outputs []regMask
+	outputs: []RegMask
 }
 
 // clone returns a copy of r that shares no slices with r.
-func (r regInfo) clone() regInfo {
+func (r: RegInfo) clone(): RegInfo {
 	r.inputs = slices.Clone(r.inputs)
 	r.outputs = slices.Clone(r.outputs)
 	return r
 }
 
-type regMask struct {
-	v1, v2 uint64
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported regMask type, as before the migration.
+interface RegMask {
+	v1: uint64
+	v2: uint64
 }
 
-func regMaskAt(i uint) regMask {
-	if i < 64 {
-		return regMask{v1: 1 << i}
+func regMaskAt(i: uint): RegMask {
+	if (i < 64) {
+		return RegMask{v1: 1 << i}
 	}
-	return regMask{v2: 1 << (i - 64)}
+	return RegMask{v2: 1 << (i - 64)}
 }
 
-func (r regMask) empty() bool {
+func (r: RegMask) empty(): boolean {
 	return r.v1 == 0 && r.v2 == 0
 }
 
 // intersects reports whether r and s have any registers in common.
-func (r regMask) intersects(s regMask) bool {
+func (r: RegMask) intersects(s: RegMask): boolean {
 	return r.v1&s.v1 != 0 || r.v2&s.v2 != 0
 }
 
-func (r regMask) hasReg(i uint) bool {
-	if i < 64 {
+func (r: RegMask) hasReg(i: uint): boolean {
+	if (i < 64) {
 		return (r.v1>>i)&1 != 0
 	}
 	return (r.v2>>(i-64))&1 != 0
 }
 
-func (r regMask) addReg(i uint) regMask {
-	if i < 64 {
-		return regMask{r.v1 | 1<<i, r.v2}
+func (r: RegMask) addReg(i: uint): RegMask {
+	if (i < 64) {
+		return RegMask{r.v1 | 1<<i, r.v2}
 	}
-	return regMask{r.v1, r.v2 | 1<<(i-64)}
+	return RegMask{r.v1, r.v2 | 1<<(i-64)}
 }
 
-func (r regMask) union(s regMask) regMask {
-	return regMask{r.v1 | s.v1, r.v2 | s.v2}
+func (r: RegMask) union(s: RegMask): RegMask {
+	return RegMask{r.v1 | s.v1, r.v2 | s.v2}
 }
 
-func (r regMask) minus(s regMask) regMask {
-	return regMask{r.v1 &^ s.v1, r.v2 &^ s.v2}
+func (r: RegMask) minus(s: RegMask): RegMask {
+	return RegMask{r.v1 &^ s.v1, r.v2 &^ s.v2}
 }
 
-func (a arch) regMaskComment(r regMask) string {
-	var buf strings.Builder
-	for i := uint(0); i < uint(len(a.regnames)); i++ {
-		if r.hasReg(i) {
-			if buf.Len() == 0 {
-				buf.WriteString(" //")
+func (a: Arch) regMaskComment(r: RegMask): string {
+	var buf: strings.Builder
+	{
+		var i = uint(0)
+		for (; i < uint(len(a.regnames)); i++) {
+			if (r.hasReg(i)) {
+				if (buf.Len() == 0) {
+					buf.WriteString(" //")
+				}
+				buf.WriteString(" ")
+				buf.WriteString(a.regnames[i])
 			}
-			buf.WriteString(" ")
-			buf.WriteString(a.regnames[i])
 		}
 	}
 	return buf.String()
 }
 
-var archs []arch
+var archs: []Arch
 
 var cpuprofile = flag.String("cpuprofile", "", "write cpu profile to `file`")
 var memprofile = flag.String("memprofile", "", "write memory profile to `file`")
@@ -219,48 +245,52 @@ var outDir = flag.String("outdir", "..", "directory in which to write generated 
 
 func main() {
 	flag.Parse()
-	if *cpuprofile != "" {
-		f, err := os.Create(*cpuprofile)
-		if err != nil {
+	if (*cpuprofile != "") {
+		var f, err = os.Create(*cpuprofile)
+		if (err != null) {
 			log.Fatal("could not create CPU profile: ", err)
 		}
 		defer f.Close()
-		if err := pprof.StartCPUProfile(f); err != nil {
-			log.Fatal("could not start CPU profile: ", err)
+		{
+			var err = pprof.StartCPUProfile(f)
+			if (err != null) {
+				log.Fatal("could not start CPU profile: ", err)
+			}
 		}
 		defer pprof.StopCPUProfile()
 	}
-	if *tracefile != "" {
-		f, err := os.Create(*tracefile)
-		if err != nil {
+	if (*tracefile != "") {
+		var f, err = os.Create(*tracefile)
+		if (err != null) {
 			log.Fatalf("failed to create trace output file: %v", err)
 		}
 		defer func() {
-			if err := f.Close(); err != nil {
+			{
+			var err = f.Close()
+			if (err != null) {
 				log.Fatalf("failed to close trace file: %v", err)
 			}
+			}
 		}()
-
-		if err := trace.Start(f); err != nil {
-			log.Fatalf("failed to start trace: %v", err)
+		{
+			var err = trace.Start(f)
+			if (err != null) {
+				log.Fatalf("failed to start trace: %v", err)
+			}
 		}
 		defer trace.Stop()
 	}
-
-	if *outDir != ".." {
-		err := os.MkdirAll(*outDir, 0755)
-		if err != nil {
+	if (*outDir != "..") {
+		var err = os.MkdirAll(*outDir, 0755)
+		if (err != null) {
 			log.Fatalf("failed to create output directory: %v", err)
 		}
 	}
-
 	// call this late so that all genericOps contributors have run their init functions.
 	genericInit()
-
-	slices.SortFunc(archs, func(a, b arch) int {
+	slices.SortFunc(archs, func(a: Arch, b: Arch): int {
 		return strings.Compare(a.name, b.name)
 	})
-
 	// The generate tasks are run concurrently, since they are CPU-intensive
 	// that can easily make use of many cores on a machine.
 	//
@@ -269,519 +299,689 @@ func main() {
 	// ~200MiB, which seems doable by practically any machine nowadays. If
 	// that stops being the case, we can cap this func to a fixed number of
 	// architectures being generated at once.
-
-	tasks := []func(){
+	var tasks = []func(){
 		genOp,
 		genAllocators,
 	}
-	for _, a := range archs {
-		a := a // the funcs are ran concurrently at a later time
-		tasks = append(tasks, func() {
+	{
+		var a: Arch
+		for (_, a = range archs) {
+			var a = a // the funcs are ran concurrently at a later time
+			tasks = append(tasks, func() {
 			genRules(a)
 			genSplitLoadRules(a)
 			genLateLowerRules(a)
 		})
+		}
 	}
-	var wg sync.WaitGroup
-	for _, task := range tasks {
-		wg.Add(1)
-		go func() {
+	var wg: sync.WaitGroup
+	{
+		var task: func()
+		for (_, task = range tasks) {
+			wg.Add(1)
+			go func() {
 			task()
 			wg.Done()
 		}()
+		}
 	}
 	wg.Wait()
-
-	if *memprofile != "" {
-		f, err := os.Create(*memprofile)
-		if err != nil {
+	if (*memprofile != "") {
+		var f, err = os.Create(*memprofile)
+		if (err != null) {
 			log.Fatal("could not create memory profile: ", err)
 		}
 		defer f.Close()
 		runtime.GC() // get up-to-date statistics
-		if err := pprof.WriteHeapProfile(f); err != nil {
-			log.Fatal("could not write memory profile: ", err)
+		{
+			var err = pprof.WriteHeapProfile(f)
+			if (err != null) {
+				log.Fatal("could not write memory profile: ", err)
+			}
 		}
 	}
 }
 
-func outFile(file string) string {
+func outFile(file: string): string {
 	return *outDir + "/" + file
 }
 
-func mkdirOutFile(file string) {
-	if err := os.MkdirAll(filepath.Dir(outFile(file)), 0777); err != nil {
-		log.Fatalf("can't create output directory for %s: %v", file, err)
+func mkdirOutFile(file: string) {
+	{
+		var err = os.MkdirAll(filepath.Dir(outFile(file)), 0777)
+		if (err != null) {
+			log.Fatalf("can't create output directory for %s: %v", file, err)
+		}
 	}
 }
 
 func genOp() {
-	w := new(bytes.Buffer)
+	var w = new(bytes.Buffer)
 	fmt.Fprintf(w, "// Code generated from _gen/*Ops.gk using 'gecko generate'; DO NOT EDIT.\n")
 	fmt.Fprintln(w)
+	fmt.Fprintln(w, "// Migration note: generated file; native Gecko spelling was")
+	fmt.Fprintln(w, "// applied, and the content is synced with the current inputs.")
 	fmt.Fprintln(w, "package block")
-
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "export BlockInvalid")
+	{
+		var i = 0
+		for (; i < len(archs); i++) {
+			var a = archs[i]
+			{
+				var j = 0
+				for (; j < len(a.blocks); j++) {
+					fmt.Fprintf(w, "export Block%s%s\n", a.Name(), a.blocks[j].name)
+				}
+			}
+		}
+	}
 	// generate Block* declarations
 	fmt.Fprintln(w, "const (")
-	fmt.Fprintln(w, "BlockInvalid BlockKind = iota")
-	for _, a := range archs {
-		fmt.Fprintln(w)
-		for _, d := range a.blocks {
-			fmt.Fprintf(w, "Block%s%s\n", a.Name(), d.name)
+	fmt.Fprintln(w, "BlockInvalid: BlockKind = iota")
+	{
+		{
+			var a: Arch
+			for (_, a = range archs) {
+				fmt.Fprintln(w)
+				{
+					var d: BlockData
+					for (_, d = range a.blocks) {
+						fmt.Fprintf(w, "Block%s%s\n", a.Name(), d.name)
+					}
+				}
+			}
 		}
 	}
 	fmt.Fprintln(w, ")")
-
 	// generate block kind string method
 	fmt.Fprintln(w, "var blockString = [...]string{")
 	fmt.Fprintln(w, "BlockInvalid:\"BlockInvalid\",")
-	for _, a := range archs {
-		fmt.Fprintln(w)
-		for _, b := range a.blocks {
-			fmt.Fprintf(w, "Block%s%s:\"%s\",\n", a.Name(), b.name, b.name)
+	{
+		{
+			var a: Arch
+			for (_, a = range archs) {
+				fmt.Fprintln(w)
+				{
+					var b: BlockData
+					for (_, b = range a.blocks) {
+						fmt.Fprintf(w, "Block%s%s:\"%s\",\n", a.Name(), b.name, b.name)
+					}
+				}
+			}
 		}
 	}
 	fmt.Fprintln(w, "}")
-	fmt.Fprintln(w, "func (k BlockKind) String() string {return blockString[k]}")
-
+	fmt.Fprintln(w, "export String")
+	fmt.Fprintln(w, "func (k: BlockKind) String(): string { return blockString[k] }")
 	// generate block kind auxint method
-	fmt.Fprintln(w, "func (k BlockKind) AuxIntType() string {")
-	fmt.Fprintln(w, "switch k {")
-	for _, a := range archs {
-		for _, b := range a.blocks {
-			if b.auxIntType() == "invalid" {
-				continue
+	fmt.Fprintln(w, "export AuxIntType")
+	fmt.Fprintln(w, "func (k: BlockKind) AuxIntType(): string {")
+	fmt.Fprintln(w, "switch (k) {")
+	{
+		{
+			var a: Arch
+			for (_, a = range archs) {
+				{
+					{
+						var b: BlockData
+						for (_, b = range a.blocks) {
+							if (b.auxIntType() == "invalid") {
+								continue
+							}
+							fmt.Fprintf(w, "case Block%s%s: { return \"%s\" }\n", a.Name(), b.name, b.auxIntType())
+						}
+					}
+				}
 			}
-			fmt.Fprintf(w, "case Block%s%s: return \"%s\"\n", a.Name(), b.name, b.auxIntType())
 		}
 	}
 	fmt.Fprintln(w, "}")
 	fmt.Fprintln(w, "return \"\"")
 	fmt.Fprintln(w, "}")
-
 	// generate Op* declarations
-
 	// gkfmt result
-	blockb := w.Bytes()
-	var blockerr error
+	var blockb = w.Bytes()
+	var blockerr: error
 	blockb, blockerr = format.Source(blockb)
-	if blockerr != nil {
+	if (blockerr != null) {
 		fmt.Printf("%s\n", w.Bytes())
 		panic(blockerr)
 	}
-
-	if err := os.MkdirAll(outFile("block"), 0777); err != nil {
-		log.Fatal("can't create block directory")
+	{
+		var err = os.MkdirAll(outFile("block"), 0777)
+		if (err != null) {
+			log.Fatal("can't create block directory")
+		}
 	}
-	if err := os.WriteFile(outFile("block/opGen.gk"), blockb, 0666); err != nil {
-		log.Fatalf("can't write output: %v\n", err)
+	{
+		var err = os.WriteFile(outFile("block/opGen.gk"), blockb, 0666)
+		if (err != null) {
+			log.Fatalf("can't write output: %v\n", err)
+		}
 	}
-
-	var opBuf bytes.Buffer
+	var opBuf: bytes.Buffer
 	w = &opBuf
 	fmt.Fprintf(w, "// Code generated from _gen/*Ops.gk using 'gecko generate'; DO NOT EDIT.\n")
 	fmt.Fprintln(w)
+	fmt.Fprintln(w, "// Migration note: generated file; native Gecko spelling was")
+	fmt.Fprintln(w, "// applied, and the content is synced with the current inputs.")
 	fmt.Fprintf(w, "package %s\n", splitOpPkg)
-
-	fmt.Fprintln(w, "import (")
-	fmt.Fprintln(w, `"cmd/internal/obj"`)
-	for _, a := range archs {
-		if a.pkg != "" {
-			fmt.Fprintf(w, "%q\n", a.pkg)
-		}
-	}
-	fmt.Fprintln(w, ")")
-	fmt.Fprintln(w, "const (")
-	fmt.Fprintln(w, "OpInvalid Op = iota") // make sure OpInvalid is 0.
-	for _, a := range archs {
-		fmt.Fprintln(w)
-		for _, v := range a.ops {
-			if v.name == "Invalid" {
-				continue
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, `import obj from "cmd/internal/obj"`)
+	{
+		{
+			var a: Arch
+			for (_, a = range archs) {
+				if (a.pkg != "") {
+					fmt.Fprintf(w, "import %s from %q\n", path.Base(a.pkg), a.pkg)
+				}
 			}
-			fmt.Fprintf(w, "Op%s%s\n", a.Name(), v.name)
+		}
+	}
+	fmt.Fprintln(w, "export OpInvalid")
+	{
+		var i = 0
+		for (; i < len(archs); i++) {
+			var a = archs[i]
+			{
+				var j = 0
+				for (; j < len(a.ops); j++) {
+					var v = a.ops[j]
+					if (v.name == "Invalid") {
+						continue
+					}
+					fmt.Fprintf(w, "export Op%s%s\n", a.Name(), v.name)
+				}
+			}
+		}
+	}
+	fmt.Fprintln(w, "const (")
+	fmt.Fprintln(w, "OpInvalid: Op = iota") // make sure OpInvalid is 0.
+	{
+		{
+			var a: Arch
+			for (_, a = range archs) {
+				fmt.Fprintln(w)
+				{
+					{
+						var v: OpData
+						for (_, v = range a.ops) {
+							if (v.comparableOpData.name == "Invalid") {
+								continue
+							}
+							fmt.Fprintf(w, "Op%s%s\n", a.Name(), v.comparableOpData.name)
+						}
+					}
+				}
+			}
 		}
 	}
 	fmt.Fprintln(w, ")")
-
 	const auxPrefix = "AuxType"
-
 	// generate OpInfo table
 	fmt.Fprintf(w, "var %s = [...]%s{\n", simpleTitle("opcodeTable"), simpleTitle("opInfo"))
 	fmt.Fprintf(w, " { %s: \"OpInvalid\" },\n", simpleTitle("name"))
-	for _, a := range archs {
-		fmt.Fprintln(w)
-
-		pkg := path.Base(a.pkg)
-		for _, v := range a.ops {
-			if v.name == "Invalid" {
-				continue
-			}
-			fmt.Fprintln(w, "{")
-			fmt.Fprintf(w, "%s:\"%s\",\n", simpleTitle("name"), v.name)
-
-			// flags
-			if v.aux != "" {
-				fmt.Fprintf(w, "%s: %s%s,\n", simpleTitle("auxType"), auxPrefix, simpleTitle(v.aux))
-			}
-			fmt.Fprintf(w, "%s: %d,\n", simpleTitle("argLen"), v.argLength)
-
-			if v.rematerializeable {
-				if !v.reg.clobbers.empty() || v.reg.clobbersArg0 || v.reg.clobbersArg1 {
-					log.Fatalf("%s is rematerializeable and clobbers registers", v.name)
+	{
+		{
+			var a: Arch
+			for (_, a = range archs) {
+				fmt.Fprintln(w)
+				var pkg = path.Base(a.pkg)
+				{
+					{
+						var v: OpData
+						for (_, v = range a.ops) {
+							if (v.comparableOpData.name == "Invalid") {
+								continue
+							}
+							fmt.Fprintln(w, "{")
+							fmt.Fprintf(w, "%s:\"%s\",\n", simpleTitle("name"), v.comparableOpData.name)
+							// flags
+							if (v.comparableOpData.aux != "") {
+								fmt.Fprintf(w, "%s: %s%s,\n", simpleTitle("auxType"), auxPrefix, simpleTitle(v.comparableOpData.aux))
+							}
+							fmt.Fprintf(w, "%s: %d,\n", simpleTitle("argLen"), v.comparableOpData.argLength)
+							if (v.comparableOpData.rematerializeable) {
+								if (!v.reg.clobbers.empty() || v.reg.clobbersArg0 || v.reg.clobbersArg1) {
+									log.Fatalf("%s is rematerializeable and clobbers registers", v.comparableOpData.name)
+								}
+								if (v.comparableOpData.clobberFlags) {
+									log.Fatalf("%s is rematerializeable and clobbers flags", v.comparableOpData.name)
+								}
+								fmt.Fprintln(w, simpleTitle("rematerializeable: true,"))
+							}
+							if (v.comparableOpData.commutative) {
+								fmt.Fprintln(w, simpleTitle("commutative: true,"))
+							}
+							if (v.comparableOpData.resultInArg0) {
+								fmt.Fprintln(w, simpleTitle("resultInArg0: true,"))
+								// OpConvert's register mask is selected dynamically,
+								// so don't try to check it in the static table.
+								if (v.comparableOpData.name != "Convert" && v.reg.inputs[0] != v.reg.outputs[0]) {
+									log.Fatalf("%s: input[0] and output[0] must use the same registers for %s", a.name, v.comparableOpData.name)
+								}
+								if (v.comparableOpData.name != "Convert" && v.comparableOpData.commutative && v.reg.inputs[1] != v.reg.outputs[0]) {
+									log.Fatalf("%s: input[1] and output[0] must use the same registers for %s", a.name, v.comparableOpData.name)
+								}
+							}
+							if (v.comparableOpData.resultNotInArgs) {
+								fmt.Fprintln(w, simpleTitle("resultNotInArgs: true,"))
+							}
+							if (v.comparableOpData.clobberFlags) {
+								fmt.Fprintln(w, simpleTitle("clobberFlags: true,"))
+							}
+							if (v.comparableOpData.needIntTemp) {
+								fmt.Fprintln(w, simpleTitle("needIntTemp: true,"))
+							}
+							if (v.comparableOpData.call) {
+								fmt.Fprintln(w, simpleTitle("call: true,"))
+							}
+							if (v.comparableOpData.tailCall) {
+								fmt.Fprintln(w, "tailCall: true,")
+							}
+							if (v.comparableOpData.nilCheck) {
+								fmt.Fprintln(w, simpleTitle("nilCheck: true,"))
+							}
+							if (v.comparableOpData.faultOnNilArg0) {
+								fmt.Fprintln(w, simpleTitle("faultOnNilArg0: true,"))
+								if (v.comparableOpData.aux != "Sym" && v.comparableOpData.aux != "SymOff" && v.comparableOpData.aux != "SymValAndOff" && v.comparableOpData.aux != "Int64" && v.comparableOpData.aux != "Int32" && v.comparableOpData.aux != "SizeAndAlign" && v.comparableOpData.aux != "") {
+									log.Fatalf("faultOnNilArg0 with aux %s not allowed", v.comparableOpData.aux)
+								}
+							}
+							if (v.comparableOpData.faultOnNilArg1) {
+								fmt.Fprintln(w, simpleTitle("faultOnNilArg1: true,"))
+								if (v.comparableOpData.aux != "Sym" && v.comparableOpData.aux != "SymOff" && v.comparableOpData.aux != "SymValAndOff" && v.comparableOpData.aux != "Int64" && v.comparableOpData.aux != "Int32" && v.comparableOpData.aux != "SizeAndAlign" && v.comparableOpData.aux != "") {
+									log.Fatalf("faultOnNilArg1 with aux %s not allowed", v.comparableOpData.aux)
+								}
+							}
+							if (v.comparableOpData.hasSideEffects) {
+								fmt.Fprintln(w, simpleTitle("hasSideEffects: true,"))
+							}
+							if (v.comparableOpData.zeroWidth) {
+								fmt.Fprintln(w, simpleTitle("zeroWidth: true,"))
+							}
+							if (v.comparableOpData.fixedReg) {
+								fmt.Fprintln(w, simpleTitle("fixedReg: true,"))
+							}
+							if (v.comparableOpData.earlyOk) {
+								fmt.Fprintln(w, simpleTitle("earlyOk: true,"))
+							}
+							if (v.comparableOpData.zeroUpperVec) {
+								fmt.Fprintln(w, simpleTitle("zeroUpperVec: true,"))
+							}
+							if (v.comparableOpData.addrSinkArg0) {
+								fmt.Fprintln(w, simpleTitle("addrSinkArg0: true,"))
+							}
+							if (v.comparableOpData.addrSinkArg1) {
+								fmt.Fprintln(w, simpleTitle("addrSinkArg1: true,"))
+							}
+							if (v.comparableOpData.unsafePoint) {
+								fmt.Fprintln(w, "unsafePoint: true,")
+							}
+							var needEffect = strings.HasPrefix(v.comparableOpData.aux, "Sym")
+							if (v.comparableOpData.symEffect != "") {
+								if (!needEffect) {
+									log.Fatalf("symEffect with aux %s not allowed", v.comparableOpData.aux)
+								}
+								fmt.Fprintf(w, "symEffect: Sym%s,\n", strings.ReplaceAll(v.comparableOpData.symEffect, ",", "|Sym"))
+							} else if (needEffect) {
+								log.Fatalf("symEffect needed for aux %s", v.comparableOpData.aux)
+							}
+							if (a.name == "generic") {
+								fmt.Fprintln(w, simpleTitle("generic:true,"))
+								fmt.Fprintln(w, "},") // close op
+								// generic ops have no reg info or asm
+								continue
+							}
+							if (v.comparableOpData.asm != "") {
+								fmt.Fprintf(w, "asm: %s.A%s,\n", pkg, v.comparableOpData.asm)
+							}
+							if (v.comparableOpData.scale != 0) {
+								fmt.Fprintf(w, "scale: %d,\n", v.comparableOpData.scale)
+							}
+							if (v.comparableOpData.zeroUpperBits != 0) {
+								switch (v.comparableOpData.zeroUpperBits) {
+								case 32, 48, 56: {
+								}
+								default: {
+									log.Fatalf("%s: zeroUpperBits must be 0, 32, 48 or 56, have %d", v.comparableOpData.name, v.comparableOpData.zeroUpperBits)
+								}
+								}
+								fmt.Fprintf(w, "%s: %d,\n", simpleTitle("zeroUpperBits"), v.comparableOpData.zeroUpperBits)
+							}
+							fmt.Fprintf(w, "%s:%s{\n", simpleTitle("reg"), simpleTitle("regInfo"))
+							// Compute input allocation order. We allocate from the
+							// most to the least constrained input. This order guarantees
+							// that we will always be able to find a register.
+							var s: []IntPair
+							{
+								{
+									var i: int
+									var r: RegMask
+									for (i, r = range v.reg.inputs) {
+										if (!r.empty()) {
+											s = append(s, IntPair{countRegs(r), i})
+										}
+									}
+								}
+							}
+							if (len(s) > 0) {
+								sort.Sort(byKey(s))
+								fmt.Fprintf(w, "%s: []%s{\n", simpleTitle("inputs"), simpleTitle("inputInfo"))
+								{
+									var p: IntPair
+									for (_, p = range s) {
+										var r = v.reg.inputs[p.val]
+										fmt.Fprintf(w, "{%d,%s{%s: %d, %s: %d}},%s\n", p.val, simpleTitle("regMask"), simpleTitle("v1"), r.v1, simpleTitle("v2"), r.v2, a.regMaskComment(r))
+									}
+								}
+								fmt.Fprintln(w, "},")
+							}
+							if (!v.reg.clobbers.empty()) {
+								fmt.Fprintf(w, "%s: %s{%s: %d, %s: %d},%s\n", simpleTitle("clobbers"), simpleTitle("regMask"), simpleTitle("v1"), v.reg.clobbers.v1, simpleTitle("v2"), v.reg.clobbers.v2, a.regMaskComment(v.reg.clobbers))
+							}
+							if (v.reg.clobbersArg0) {
+								fmt.Fprintf(w, "%s: true,\n", simpleTitle("clobbersArg0"))
+							}
+							if (v.reg.clobbersArg1) {
+								fmt.Fprintf(w, "%s: true,\n", simpleTitle("clobbersArg1"))
+							}
+							// reg outputs
+							s = s[:0]
+							{
+								{
+									var i: int
+									var r: RegMask
+									for (i, r = range v.reg.outputs) {
+										s = append(s, IntPair{countRegs(r), i})
+									}
+								}
+							}
+							if (len(s) > 0) {
+								sort.Sort(byKey(s))
+								fmt.Fprintf(w, "%s: []%s{\n", simpleTitle("outputs"), simpleTitle("outputInfo"))
+								{
+									{
+										var p: IntPair
+										for (_, p = range s) {
+											var r = v.reg.outputs[p.val]
+											fmt.Fprintf(w, "{%d,%s{%s: %d, %s: %d}},%s\n", p.val, simpleTitle("regMask"), simpleTitle("v1"), r.v1, simpleTitle("v2"), r.v2, a.regMaskComment(r))
+										}
+									}
+								}
+								fmt.Fprintln(w, "},")
+							}
+							fmt.Fprintln(w, "},") // close reg info
+							fmt.Fprintln(w, "},") // close op
+						}
+					}
 				}
-				if v.clobberFlags {
-					log.Fatalf("%s is rematerializeable and clobbers flags", v.name)
-				}
-				fmt.Fprintln(w, simpleTitle("rematerializeable: true,"))
 			}
-			if v.commutative {
-				fmt.Fprintln(w, simpleTitle("commutative: true,"))
-			}
-			if v.resultInArg0 {
-				fmt.Fprintln(w, simpleTitle("resultInArg0: true,"))
-				// OpConvert's register mask is selected dynamically,
-				// so don't try to check it in the static table.
-				if v.name != "Convert" && v.reg.inputs[0] != v.reg.outputs[0] {
-					log.Fatalf("%s: input[0] and output[0] must use the same registers for %s", a.name, v.name)
-				}
-				if v.name != "Convert" && v.commutative && v.reg.inputs[1] != v.reg.outputs[0] {
-					log.Fatalf("%s: input[1] and output[0] must use the same registers for %s", a.name, v.name)
-				}
-			}
-			if v.resultNotInArgs {
-				fmt.Fprintln(w, simpleTitle("resultNotInArgs: true,"))
-			}
-			if v.clobberFlags {
-				fmt.Fprintln(w, simpleTitle("clobberFlags: true,"))
-			}
-			if v.needIntTemp {
-				fmt.Fprintln(w, simpleTitle("needIntTemp: true,"))
-			}
-			if v.call {
-				fmt.Fprintln(w, simpleTitle("call: true,"))
-			}
-			if v.tailCall {
-				fmt.Fprintln(w, "tailCall: true,")
-			}
-			if v.nilCheck {
-				fmt.Fprintln(w, simpleTitle("nilCheck: true,"))
-			}
-			if v.faultOnNilArg0 {
-				fmt.Fprintln(w, simpleTitle("faultOnNilArg0: true,"))
-				if v.aux != "Sym" && v.aux != "SymOff" && v.aux != "SymValAndOff" && v.aux != "Int64" && v.aux != "Int32" && v.aux != "SizeAndAlign" && v.aux != "" {
-					log.Fatalf("faultOnNilArg0 with aux %s not allowed", v.aux)
-				}
-			}
-			if v.faultOnNilArg1 {
-				fmt.Fprintln(w, simpleTitle("faultOnNilArg1: true,"))
-				if v.aux != "Sym" && v.aux != "SymOff" && v.aux != "SymValAndOff" && v.aux != "Int64" && v.aux != "Int32" && v.aux != "SizeAndAlign" && v.aux != "" {
-					log.Fatalf("faultOnNilArg1 with aux %s not allowed", v.aux)
-				}
-			}
-			if v.hasSideEffects {
-				fmt.Fprintln(w, simpleTitle("hasSideEffects: true,"))
-			}
-			if v.zeroWidth {
-				fmt.Fprintln(w, simpleTitle("zeroWidth: true,"))
-			}
-			if v.fixedReg {
-				fmt.Fprintln(w, simpleTitle("fixedReg: true,"))
-			}
-			if v.earlyOk {
-				fmt.Fprintln(w, simpleTitle("earlyOk: true,"))
-			}
-			if v.zeroUpperVec {
-				fmt.Fprintln(w, simpleTitle("zeroUpperVec: true,"))
-			}
-			if v.addrSinkArg0 {
-				fmt.Fprintln(w, simpleTitle("addrSinkArg0: true,"))
-			}
-			if v.addrSinkArg1 {
-				fmt.Fprintln(w, simpleTitle("addrSinkArg1: true,"))
-			}
-			if v.unsafePoint {
-				fmt.Fprintln(w, "unsafePoint: true,")
-			}
-			needEffect := strings.HasPrefix(v.aux, "Sym")
-			if v.symEffect != "" {
-				if !needEffect {
-					log.Fatalf("symEffect with aux %s not allowed", v.aux)
-				}
-				fmt.Fprintf(w, "symEffect: Sym%s,\n", strings.ReplaceAll(v.symEffect, ",", "|Sym"))
-			} else if needEffect {
-				log.Fatalf("symEffect needed for aux %s", v.aux)
-			}
-			if a.name == "generic" {
-				fmt.Fprintln(w, simpleTitle("generic:true,"))
-				fmt.Fprintln(w, "},") // close op
-				// generic ops have no reg info or asm
-				continue
-			}
-			if v.asm != "" {
-				fmt.Fprintf(w, "asm: %s.A%s,\n", pkg, v.asm)
-			}
-			if v.scale != 0 {
-				fmt.Fprintf(w, "scale: %d,\n", v.scale)
-			}
-			if v.zeroUpperBits != 0 {
-				switch v.zeroUpperBits {
-				case 32, 48, 56:
-				default:
-					log.Fatalf("%s: zeroUpperBits must be 0, 32, 48 or 56, have %d", v.name, v.zeroUpperBits)
-				}
-				fmt.Fprintf(w, "%s: %d,\n", simpleTitle("zeroUpperBits"), v.zeroUpperBits)
-			}
-			fmt.Fprintf(w, "%s:%s{\n", simpleTitle("reg"), simpleTitle("regInfo"))
-
-			// Compute input allocation order. We allocate from the
-			// most to the least constrained input. This order guarantees
-			// that we will always be able to find a register.
-			var s []intPair
-			for i, r := range v.reg.inputs {
-				if !r.empty() {
-					s = append(s, intPair{countRegs(r), i})
-				}
-			}
-			if len(s) > 0 {
-				sort.Sort(byKey(s))
-				fmt.Fprintf(w, "%s: []%s{\n", simpleTitle("inputs"), simpleTitle("inputInfo"))
-				for _, p := range s {
-					r := v.reg.inputs[p.val]
-					fmt.Fprintf(w, "{%d,%s{%s: %d, %s: %d}},%s\n", p.val, simpleTitle("regMask"), simpleTitle("v1"), r.v1, simpleTitle("v2"), r.v2, a.regMaskComment(r))
-				}
-				fmt.Fprintln(w, "},")
-			}
-
-			if !v.reg.clobbers.empty() {
-				fmt.Fprintf(w, "%s: %s{%s: %d, %s: %d},%s\n", simpleTitle("clobbers"), simpleTitle("regMask"), simpleTitle("v1"), v.reg.clobbers.v1, simpleTitle("v2"), v.reg.clobbers.v2, a.regMaskComment(v.reg.clobbers))
-			}
-			if v.reg.clobbersArg0 {
-				fmt.Fprintf(w, "%s: true,\n", simpleTitle("clobbersArg0"))
-			}
-			if v.reg.clobbersArg1 {
-				fmt.Fprintf(w, "%s: true,\n", simpleTitle("clobbersArg1"))
-			}
-
-			// reg outputs
-			s = s[:0]
-			for i, r := range v.reg.outputs {
-				s = append(s, intPair{countRegs(r), i})
-			}
-			if len(s) > 0 {
-				sort.Sort(byKey(s))
-				fmt.Fprintf(w, "%s: []%s{\n", simpleTitle("outputs"), simpleTitle("outputInfo"))
-				for _, p := range s {
-					r := v.reg.outputs[p.val]
-					fmt.Fprintf(w, "{%d,%s{%s: %d, %s: %d}},%s\n", p.val, simpleTitle("regMask"), simpleTitle("v1"), r.v1, simpleTitle("v2"), r.v2, a.regMaskComment(r))
-				}
-				fmt.Fprintln(w, "},")
-			}
-			fmt.Fprintln(w, "},") // close reg info
-			fmt.Fprintln(w, "},") // close op
 		}
 	}
 	fmt.Fprintln(w, "}")
-
-	fmt.Fprintf(w, "func (o Op) Asm() obj.As {return %s[o].%s}\n", simpleTitle("opcodeTable"), "asm")
-	fmt.Fprintf(w, "func (o Op) Scale() int16 {return int16(%s[o].%s)}\n", simpleTitle("opcodeTable"), "scale")
-
+	fmt.Fprintln(w, "export Asm")
+	fmt.Fprintf(w, "func (o: Op) Asm(): obj.As { return %s[o].%s }\n", simpleTitle("opcodeTable"), "asm")
+	fmt.Fprintln(w, "export Scale")
+	fmt.Fprintf(w, "func (o: Op) Scale(): int16 { return int16(%s[o].%s) }\n", simpleTitle("opcodeTable"), "scale")
 	// generate op string method
-	fmt.Fprintf(w, "func (o Op) String() string {return %s[o].%s }\n", simpleTitle("opcodeTable"), simpleTitle("name"))
-
-	fmt.Fprintf(w, "func (o Op) SymEffect() SymEffect { return %s[o].symEffect }\n", simpleTitle("opcodeTable"))
-	fmt.Fprintf(w, "func (o Op) IsCall() bool { return %s[o].%s }\n", simpleTitle("opcodeTable"), simpleTitle("call"))
-	fmt.Fprintf(w, "func (o Op) IsTailCall() bool { return %s[o].tailCall }\n", simpleTitle("opcodeTable"))
-	fmt.Fprintf(w, "func (o Op) HasSideEffects() bool { return %s[o].%s }\n", simpleTitle("opcodeTable"), simpleTitle("hasSideEffects"))
-	fmt.Fprintf(w, "func (o Op) UnsafePoint() bool { return %s[o].unsafePoint }\n", simpleTitle("opcodeTable"))
-	fmt.Fprintf(w, "func (o Op) ResultInArg0() bool { return %s[o].%s }\n", simpleTitle("opcodeTable"), simpleTitle("resultInArg0"))
-
-	var registersBuf bytes.Buffer
-	if registersFile != splitOpFile {
+	fmt.Fprintln(w, "export String")
+	fmt.Fprintf(w, "func (o: Op) String(): string { return %s[o].%s }\n", simpleTitle("opcodeTable"), simpleTitle("name"))
+	fmt.Fprintln(w, "export SymEffect")
+	fmt.Fprintf(w, "func (o: Op) SymEffect(): SymEffect { return %s[o].symEffect }\n", simpleTitle("opcodeTable"))
+	fmt.Fprintln(w, "export IsCall")
+	fmt.Fprintf(w, "func (o: Op) IsCall(): boolean { return %s[o].%s }\n", simpleTitle("opcodeTable"), simpleTitle("call"))
+	fmt.Fprintln(w, "export IsTailCall")
+	fmt.Fprintf(w, "func (o: Op) IsTailCall(): boolean { return %s[o].tailCall }\n", simpleTitle("opcodeTable"))
+	fmt.Fprintln(w, "export HasSideEffects")
+	fmt.Fprintf(w, "func (o: Op) HasSideEffects(): boolean { return %s[o].%s }\n", simpleTitle("opcodeTable"), simpleTitle("hasSideEffects"))
+	fmt.Fprintln(w, "export UnsafePoint")
+	fmt.Fprintf(w, "func (o: Op) UnsafePoint(): boolean { return %s[o].unsafePoint }\n", simpleTitle("opcodeTable"))
+	fmt.Fprintln(w, "export ResultInArg0")
+	fmt.Fprintf(w, "func (o: Op) ResultInArg0(): boolean { return %s[o].%s }\n", simpleTitle("opcodeTable"), simpleTitle("resultInArg0"))
+	var registersBuf: bytes.Buffer
+	if (registersFile != splitOpFile) {
 		w = &registersBuf
-
 		fmt.Fprintf(w, "// Code generated from _gen/*Ops.gk using 'gecko generate'; DO NOT EDIT.\n")
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "package "+registersPkg)
-
-		fmt.Fprintln(w, "import (")
-		fmt.Fprintln(w, `"cmd/compile/internal/ssa/ssabase"`)
-		fmt.Fprintln(w, `"cmd/compile/internal/ssa/ssaop"`)
-		for _, a := range archs {
-			if a.pkg != "" {
-				fmt.Fprintf(w, "%q\n", a.pkg)
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, `import ssabase from "cmd/compile/internal/ssa/ssabase"`)
+		fmt.Fprintln(w, `import ssaop from "cmd/compile/internal/ssa/ssaop"`)
+		{
+			{
+				var a: Arch
+				for (_, a = range archs) {
+					if (a.pkg != "") {
+						fmt.Fprintf(w, "import %s from %q\n", path.Base(a.pkg), a.pkg)
+					}
+				}
 			}
 		}
-		fmt.Fprintln(w, ")")
 	}
-
 	// generate registers
-	for _, a := range archs {
-		if a.generic {
-			continue
-		}
-		fmt.Fprintf(w, "var registers%s = [...]ssabase.Register {\n", a.name)
-		num := map[string]int8{}
-		for i, r := range a.regnames {
-			num[r] = int8(i)
-			pkg := a.pkg[len("cmd/internal/obj/"):]
-			var objname string // name in cmd/internal/obj/$ARCH
-			switch r {
-			case "SB":
-				// SB isn't a real register.  cmd/internal/obj expects 0 in this case.
-				objname = "0"
-			case "SP":
-				objname = pkg + ".REGSP"
-			case "g":
-				objname = pkg + ".REGG"
-			case "ZERO":
-				objname = pkg + ".REGZERO"
-			default:
-				objname = pkg + ".REG_" + r
-			}
-			fmt.Fprintf(w, "  {Num: %d, ObjNum: %s, Name: \"%s\"},\n", i, objname, r)
-		}
-		parameterRegisterList := func(paramNamesString string) []int8 {
+	{
+		{
+			var a: Arch
+			for (_, a = range archs) {
+				if (a.generic) {
+					continue
+				}
+				fmt.Fprintf(w, "var registers%s = [...]ssabase.Register {\n", a.name)
+				var num = map[string]int8{}
+				{
+					{
+						var i: int
+						var r: string
+						for (i, r = range a.regnames) {
+							num[r] = int8(i)
+							var pkg = a.pkg[len("cmd/internal/obj/"):]
+							var objname: string // name in cmd/internal/obj/$ARCH
+							switch (r) {
+							case "SB": {
+								// SB isn't a real register.  cmd/internal/obj expects 0 in this case.
+								objname = "0"
+							}
+							case "SP": {
+								objname = pkg + ".REGSP"
+							}
+							case "g": {
+								objname = pkg + ".REGG"
+							}
+							case "ZERO": {
+								objname = pkg + ".REGZERO"
+							}
+							default: {
+								objname = pkg + ".REG_" + r
+							}
+							}
+							fmt.Fprintf(w, "  {Num: %d, ObjNum: %s, Name: \"%s\"},\n", i, objname, r)
+						}
+					}
+				}
+				var parameterRegisterList = func(paramNamesString: string): []int8 {
 			paramNamesString = strings.TrimSpace(paramNamesString)
-			if paramNamesString == "" {
-				return nil
+			if (paramNamesString == "") {
+				return null
 			}
-			paramNames := strings.Split(paramNamesString, " ")
-			var paramRegs []int8
-			for _, regName := range paramNames {
-				if regName == "" {
+			var paramNames = strings.Split(paramNamesString, " ")
+			var paramRegs: []int8
+			{
+			var regName: string
+			for (_, regName = range paramNames) {
+				if (regName == "") {
 					// forgive extra spaces
 					continue
 				}
-				if regNum, ok := num[regName]; ok {
+				{
+				var regNum, ok = num[regName]
+				if (ok) {
 					paramRegs = append(paramRegs, regNum)
 					delete(num, regName)
 				} else {
 					log.Fatalf("parameter register %s for architecture %s not a register name (or repeated in parameter list)", regName, a.name)
 				}
+				}
+			}
 			}
 			return paramRegs
 		}
-
-		paramIntRegs := parameterRegisterList(a.ParamIntRegNames)
-		paramFloatRegs := parameterRegisterList(a.ParamFloatRegNames)
-
-		fmt.Fprintln(w, "}")
-		fmt.Fprintf(w, "var paramIntReg%s = %#v\n", a.name, paramIntRegs)
-		fmt.Fprintf(w, "var paramFloatReg%s = %#v\n", a.name, paramFloatRegs)
-		fmt.Fprintf(w, "var gpRegMask%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.gpregmask.v1, simpleTitle("v2"), a.gpregmask.v2)
-		fmt.Fprintf(w, "var fpRegMask%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.fpregmask.v1, simpleTitle("v2"), a.fpregmask.v2)
-		if !a.fp32regmask.empty() {
-			fmt.Fprintf(w, "var fp32RegMask%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.fp32regmask.v1, simpleTitle("v2"), a.fp32regmask.v2)
+				var paramIntRegs = parameterRegisterList(a.ParamIntRegNames)
+				var paramFloatRegs = parameterRegisterList(a.ParamFloatRegNames)
+				fmt.Fprintln(w, "}")
+				fmt.Fprintf(w, "var paramIntReg%s = %#v\n", a.name, paramIntRegs)
+				fmt.Fprintf(w, "var paramFloatReg%s = %#v\n", a.name, paramFloatRegs)
+				fmt.Fprintf(w, "var gpRegMask%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.gpregmask.v1, simpleTitle("v2"), a.gpregmask.v2)
+				fmt.Fprintf(w, "var fpRegMask%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.fpregmask.v1, simpleTitle("v2"), a.fpregmask.v2)
+				if (!a.fp32regmask.empty()) {
+					fmt.Fprintf(w, "var fp32RegMask%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.fp32regmask.v1, simpleTitle("v2"), a.fp32regmask.v2)
+				}
+				if (!a.fp64regmask.empty()) {
+					fmt.Fprintf(w, "var fp64RegMask%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.fp64regmask.v1, simpleTitle("v2"), a.fp64regmask.v2)
+				}
+				if (!a.simdregmask.empty()) {
+					fmt.Fprintf(w, "var simdRegMask%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.simdregmask.v1, simpleTitle("v2"), a.simdregmask.v2)
+				}
+				if (!a.simdmaskreg.empty()) {
+					fmt.Fprintf(w, "var simdMaskReg%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.simdmaskreg.v1, simpleTitle("v2"), a.simdmaskreg.v2)
+				}
+				fmt.Fprintf(w, "var specialRegMask%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.specialregmask.v1, simpleTitle("v2"), a.specialregmask.v2)
+				fmt.Fprintf(w, "var framepointerReg%s = int8(%d)\n", a.name, a.framepointerreg)
+				fmt.Fprintf(w, "var linkReg%s = int8(%d)\n", a.name, a.linkreg)
+			}
 		}
-		if !a.fp64regmask.empty() {
-			fmt.Fprintf(w, "var fp64RegMask%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.fp64regmask.v1, simpleTitle("v2"), a.fp64regmask.v2)
-		}
-		if !a.simdregmask.empty() {
-			fmt.Fprintf(w, "var simdRegMask%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.simdregmask.v1, simpleTitle("v2"), a.simdregmask.v2)
-		}
-		if !a.simdmaskreg.empty() {
-			fmt.Fprintf(w, "var simdMaskReg%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.simdmaskreg.v1, simpleTitle("v2"), a.simdmaskreg.v2)
-		}
-		fmt.Fprintf(w, "var specialRegMask%s = %s{%s: %d, %s: %d}\n", a.name, splitOpPrefix+simpleTitle("regMask"), simpleTitle("v1"), a.specialregmask.v1, simpleTitle("v2"), a.specialregmask.v2)
-		fmt.Fprintf(w, "var framepointerReg%s = int8(%d)\n", a.name, a.framepointerreg)
-		fmt.Fprintf(w, "var linkReg%s = int8(%d)\n", a.name, a.linkreg)
 	}
-
 	// gkfmt result
-	b := opBuf.Bytes()
-	var err error
-	b, err = format.Source(b)
-	if err != nil {
-		fmt.Printf("%s\n", w.Bytes())
-		panic(err)
-	}
-
-	mkdirOutFile(splitOpFile)
-	if err := os.WriteFile(outFile(splitOpFile), b, 0666); err != nil {
-		log.Fatalf("can't write output: %v\n", err)
-	}
-
-	if registersFile != splitOpFile {
-		b := registersBuf.Bytes()
-		var err error
+	var b = opBuf.Bytes()
+	{
+		var err: error
 		b, err = format.Source(b)
-		if err != nil {
+		if (err != null) {
 			fmt.Printf("%s\n", w.Bytes())
 			panic(err)
 		}
-
-		mkdirOutFile(registersFile)
-		if err := os.WriteFile(outFile(registersFile), b, 0666); err != nil {
-			log.Fatalf("can't write output: %v\n", err)
-		}
-	}
-
-	// Check that the arch genfile handles all the arch-specific opcodes.
-	// This is very much a hack, but it is better than nothing.
-	//
-	// Do a single regexp pass to record all ops being handled in a map, and
-	// then compare that with the ops list. This is much faster than one
-	// regexp pass per opcode.
-	for _, a := range archs {
-		if a.genfile == "" {
-			continue
-		}
-
-		pattern := fmt.Sprintf(`\W`+splitOpPkg+`\.Op%s([a-zA-Z0-9_]+)\W`, a.name)
-		rxOp, err := regexp.Compile(pattern)
-		if err != nil {
-			log.Fatalf("bad opcode regexp %s: %v", pattern, err)
-		}
-
-		src, err := os.ReadFile(a.genfile)
-		if err != nil {
-			log.Fatalf("can't read %s: %v", a.genfile, err)
-		}
-		// Append the file(s) of simd operations, too. genSIMDfile may list
-		// several space-separated paths (e.g. NEON plus SVE for ARM64).
-		if a.genSIMDfile != "" {
-			for _, f := range strings.Fields(a.genSIMDfile) {
-				simdSrc, err := os.ReadFile(f)
-				if err != nil {
-					log.Fatalf("can't read %s: %v", f, err)
-				}
-				src = append(src, simdSrc...)
+		mkdirOutFile(splitOpFile)
+		{
+			var err = os.WriteFile(outFile(splitOpFile), b, 0666)
+			if (err != null) {
+				log.Fatalf("can't write output: %v\n", err)
 			}
 		}
-
-		seen := make(map[string]bool, len(a.ops))
-		for _, m := range rxOp.FindAllSubmatch(src, -1) {
-			seen[string(m[1])] = true
+		if (registersFile != splitOpFile) {
+			var b = registersBuf.Bytes()
+			var err: error
+			b, err = format.Source(b)
+			if (err != null) {
+				fmt.Printf("%s\n", w.Bytes())
+				panic(err)
+			}
+			mkdirOutFile(registersFile)
+			{
+				var err = os.WriteFile(outFile(registersFile), b, 0666)
+				if (err != null) {
+					log.Fatalf("can't write output: %v\n", err)
+				}
+			}
 		}
-		for _, op := range a.ops {
-			if !seen[op.name] {
-				log.Fatalf("Op%s%s has no code generation in %s", a.name, op.name, a.genfile)
+		// Check that the arch genfile handles all the arch-specific opcodes.
+		// This is very much a hack, but it is better than nothing.
+		//
+		// Do a single regexp pass to record all ops being handled in a map, and
+		// then compare that with the ops list. This is much faster than one
+		// regexp pass per opcode.
+		{
+			{
+				var a: Arch
+				for (_, a = range archs) {
+					if (a.genfile == "") {
+						continue
+					}
+					var pattern = fmt.Sprintf(`\W`+splitOpPkg+`\.Op%s([a-zA-Z0-9_]+)\W`, a.name)
+					var rxOp, err = regexp.Compile(pattern)
+					if (err != null) {
+						log.Fatalf("bad opcode regexp %s: %v", pattern, err)
+					}
+					var src, err1 = os.ReadFile(a.genfile)
+					err = err1
+					if (err != null) {
+						log.Fatalf("can't read %s: %v", a.genfile, err)
+					}
+					// Append the file(s) of simd operations, too. genSIMDfile may list
+					// several space-separated paths (e.g. NEON plus SVE for ARM64).
+					if (a.genSIMDfile != "") {
+						{
+							var f: string
+							for (_, f = range strings.Fields(a.genSIMDfile)) {
+								var simdSrc, err = os.ReadFile(f)
+								if (err != null) {
+									log.Fatalf("can't read %s: %v", f, err)
+								}
+								src = append(src, simdSrc...)
+							}
+						}
+					}
+					var seen = make(map[string]boolean, len(a.ops))
+					{
+						var m: [][]byte
+						for (_, m = range rxOp.FindAllSubmatch(src, -1)) {
+							seen[string(m[1])] = true
+						}
+					}
+					{
+						var op: OpData
+						for (_, op = range a.ops) {
+							if (!seen[op.comparableOpData.name]) {
+								log.Fatalf("Op%s%s has no code generation in %s", a.name, op.comparableOpData.name, a.genfile)
+							}
+						}
+					}
+				}
 			}
 		}
 	}
 }
 
 // Name returns the name of the architecture for use in Op* and Block* enumerations.
-func (a arch) Name() string {
-	s := a.name
-	if s == "generic" {
+export Name
+
+func (a: Arch) Name(): string {
+	var s = a.name
+	if (s == "generic") {
 		s = ""
 	}
 	return s
 }
 
 // countRegs returns the number of set bits in the register mask.
-func countRegs(r regMask) int {
+func countRegs(r: RegMask): int {
 	return bits.OnesCount64(r.v1) + bits.OnesCount64(r.v2)
 }
 
 // for sorting a pair of integers by key
-type intPair struct {
-	key, val int
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported intPair type, as before the migration.
+interface IntPair {
+	key: int
+	val: int
 }
-type byKey []intPair
 
-func (a byKey) Len() int           { return len(a) }
-func (a byKey) Swap(i, j int)      { a[i], a[j] = a[j], a[i] }
-func (a byKey) Less(i, j int) bool { return a[i].key < a[j].key }
+type byKey ([]IntPair)
+
+export Len
+
+func (a: byKey) Len(): int {
+	return len(a)
+}
+
+export Swap
+
+func (a: byKey) Swap(i: int, j: int) {
+	a[i], a[j] = a[j], a[i]
+}
+
+export Less
+
+func (a: byKey) Less(i: int, j: int): boolean {
+	return a[i].key < a[j].key
+}

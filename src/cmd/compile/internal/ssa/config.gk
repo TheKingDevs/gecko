@@ -1,154 +1,302 @@
 // Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package ssa
 
-import (
-	"cmd/compile/internal/abi"
-	"cmd/compile/internal/base"
-	"cmd/compile/internal/ir"
-	"cmd/compile/internal/ssa/ssabase"
-	"cmd/compile/internal/ssa/ssaop"
-	"cmd/compile/internal/types"
-	"cmd/internal/obj"
-	"cmd/internal/src"
-)
+import abi from "cmd/compile/internal/abi"
+import base from "cmd/compile/internal/base"
+import ir from "cmd/compile/internal/ir"
+import ssabase from "cmd/compile/internal/ssa/ssabase"
+import ssaop from "cmd/compile/internal/ssa/ssaop"
+import types from "cmd/compile/internal/types"
+import obj from "cmd/internal/obj"
+import src from "cmd/internal/src"
 
-type (
-	BlockRewriter func(*Block) bool
-	ValueRewriter func(*Value) bool
-)
+type BlockRewriter (func(a: *Block): boolean)
+
+type ValueRewriter (func(a: *Value): boolean)
+
+export BlockRewriter
+
+export ValueRewriter
 
 // A Config holds readonly compilation information.
 // It is created once, early during compilation,
 // and shared across all compilations.
-type Config struct {
-	Arch           string // "amd64", etc.
-	PtrSize        int64  // 4 or 8; copy of cmd/internal/sys.Arch.PtrSize
-	RegSize        int64  // 4 or 8; copy of cmd/internal/sys.Arch.RegSize
-	Types          Types
-	LowerBlock     BlockRewriter      // block lowering function, first round
-	LowerValue     ValueRewriter      // value lowering function, first round
-	LateLowerBlock BlockRewriter      // block lowering function that needs to be run after the first round; only used on some architectures
-	LateLowerValue ValueRewriter      // value lowering function that needs to be run after the first round; only used on some architectures
-	SplitLoad      ValueRewriter      // function for splitting merged load ops; only used on some architectures
-	Registers      []ssabase.Register // machine registers
-	GpRegMask      ssaop.RegMask      // general purpose integer register mask
-	FpRegMask      ssaop.RegMask      // floating point register mask
-	Fp32RegMask    ssaop.RegMask      // floating point register mask
-	Fp64RegMask    ssaop.RegMask      // floating point register mask
-	SimdRegMask    ssaop.RegMask      // simd register mask; may be same as fpRegMask
-	SimdMaskReg    ssaop.RegMask      // simd mask (predicate) register mask; empty if the arch has none
+interface Config {
+	Arch: string // "amd64", etc.
+	PtrSize: int64  // 4 or 8; copy of cmd/internal/sys.Arch.PtrSize
+	RegSize: int64  // 4 or 8; copy of cmd/internal/sys.Arch.RegSize
+	Types: Types
+	LowerBlock: BlockRewriter      // block lowering function, first round
+	LowerValue: ValueRewriter      // value lowering function, first round
+	LateLowerBlock: BlockRewriter      // block lowering function that needs to be run after the first round; only used on some architectures
+	LateLowerValue: ValueRewriter      // value lowering function that needs to be run after the first round; only used on some architectures
+	SplitLoad: ValueRewriter      // function for splitting merged load ops; only used on some architectures
+	Registers: []ssabase.Register // machine registers
+	GpRegMask: ssaop.RegMask      // general purpose integer register mask
+	FpRegMask: ssaop.RegMask      // floating point register mask
+	Fp32RegMask: ssaop.RegMask      // floating point register mask
+	Fp64RegMask: ssaop.RegMask      // floating point register mask
+	SimdRegMask: ssaop.RegMask      // simd register mask; may be same as fpRegMask
+	SimdMaskReg: ssaop.RegMask      // simd mask (predicate) register mask; empty if the arch has none
 	// SpecialRegMask is the set of registers that are allocatable only where
 	// an operation's register mask names them explicitly. The register allocator
 	// must not place a value in one of these merely because of its type.
-	SpecialRegMask ssaop.RegMask
-	IntParamRegs   []int8         // register numbers of integer param (in/out) registers
-	FloatParamRegs []int8         // register numbers of floating param (in/out) registers
-	ABI1           *abi.ABIConfig // "ABIInternal" under development // TODO change comment when this becomes current
-	ABI0           *abi.ABIConfig
-	FPReg          int8      // register number of frame pointer, -1 if not used
-	LinkReg        int8      // register number of link register if it is a general purpose register, -1 if not used
-	HasGReg        bool      // has hardware g register
-	Ctxt           *obj.Link // Generic arch information
-	Optimize       bool      // Do optimization
-	SoftFloat      bool      //
-	Race           bool      // race detector enabled
-	BigEndian      bool      //
-	UnalignedOK    bool      // Unaligned loads/stores are ok
-	HaveBswap64    bool      // architecture implements Bswap64
-	HaveBswap32    bool      // architecture implements Bswap32
-	HaveBswap16    bool      // architecture implements Bswap16
-	HaveCondSelect bool      // architecture implements CondSelect
+	SpecialRegMask: ssaop.RegMask
+	IntParamRegs: []int8         // register numbers of integer param (in/out) registers
+	FloatParamRegs: []int8         // register numbers of floating param (in/out) registers
+	ABI1: *abi.ABIConfig // "ABIInternal" under development // TODO change comment when this becomes current
+	ABI0: *abi.ABIConfig
+	FPReg: int8      // register number of frame pointer, -1 if not used
+	LinkReg: int8      // register number of link register if it is a general purpose register, -1 if not used
+	HasGReg: boolean      // has hardware g register
+	Ctxt: *obj.Link // Generic arch information
+	Optimize: boolean      // Do optimization
+	SoftFloat: boolean      //
+	Race: boolean      // race detector enabled
+	BigEndian: boolean      //
+	UnalignedOK: boolean      // Unaligned loads/stores are ok
+	HaveBswap64: boolean      // architecture implements Bswap64
+	HaveBswap32: boolean      // architecture implements Bswap32
+	HaveBswap16: boolean      // architecture implements Bswap16
+	HaveCondSelect: boolean      // architecture implements CondSelect
 
 	// MulRecipes[x] = function to build v * x from v.
-	MulRecipes map[int64]mulRecipe
+	MulRecipes: map[int64]MulRecipe
+
+	// SIMDObjReg, if non-nil, converts a base arch register number to the
+	// obj register operand needed for SIMD type t. Many SIMD architectures
+	// alias registers of different widths (such as Xn/Yn/Zn on amd64, Fn/Zn
+	// on arm64 SVE, or Fn/VSn on ppc64 VSX), so SSA tracks each register by
+	// a single base ObjNum and relies on SIMDObjReg to select the right obj
+	// register for t.
+	SIMDObjReg: func(reg: int16, t: *types.Type): int16
 }
+
+export Config
+
+export Arch
+
+export PtrSize
+
+export RegSize
+
+export Types
+
+export LowerBlock
+
+export LowerValue
+
+export LateLowerBlock
+
+export LateLowerValue
+
+export SplitLoad
+
+export Registers
+
+export GpRegMask
+
+export FpRegMask
+
+export Fp32RegMask
+
+export Fp64RegMask
+
+export SimdRegMask
+
+export SimdMaskReg
+
+export SpecialRegMask
+
+export IntParamRegs
+
+export FloatParamRegs
+
+export ABI1
+
+export ABI0
+
+export FPReg
+
+export LinkReg
+
+export HasGReg
+
+export Ctxt
+
+export Optimize
+
+export SoftFloat
+
+export Race
+
+export BigEndian
+
+export UnalignedOK
+
+export HaveBswap64
+
+export HaveBswap32
+
+export HaveBswap16
+
+export HaveCondSelect
+
+export MulRecipes
+
+export SIMDObjReg
 
 type Frontend interface {
 	Logger
 
 	// StringData returns a symbol pointing to the given string's contents.
-	StringData(string) *obj.LSym
+	StringData(a: string): *obj.LSym
 
 	// Given the name for a compound type, returns the name we should use
 	// for the parts of that compound type.
-	SplitSlot(parent *LocalSlot, suffix string, offset int64, t *types.Type) LocalSlot
+	SplitSlot(parent: *LocalSlot, suffix: string, offset: int64, t: *types.Type): LocalSlot
 
 	// Syslook returns a symbol of the runtime function/variable with the
 	// given name.
-	Syslook(string) *obj.LSym
+	Syslook(a: string): *obj.LSym
 
 	// UseWriteBarrier reports whether write barrier is enabled
-	UseWriteBarrier() bool
+	UseWriteBarrier(): boolean
 
 	// Func returns the ir.Func of the function being compiled.
-	Func() *ir.Func
+	Func(): *ir.Func
 }
+
+export Frontend
 
 type Logger interface {
 	// Logf logs a message from the compiler.
-	Logf(string, ...any)
+	Logf(a: string, a2: ...any)
 
 	// Log reports whether logging is not a no-op
 	// some logging calls account for more than a few heap allocations.
-	Log() bool
+	Log(): boolean
 
 	// Fatalf reports a compiler error and exits.
-	Fatalf(pos src.XPos, msg string, args ...any)
+	Fatalf(pos: src.XPos, msg: string, args: ...any)
 
 	// Warnl writes compiler messages in the form expected by "errorcheck" tests
-	Warnl(pos src.XPos, fmt_ string, args ...any)
+	Warnl(pos: src.XPos, fmt_: string, args: ...any)
 
-	// Forwards the Debug flags from gc
-	Debug_checknil() bool
+	// Debug_checknil reports whether nil-check debugging is enabled.
+	Debug_checknil(): boolean
 }
 
-type Types struct {
-	Bool       *types.Type
-	Int8       *types.Type
-	Int16      *types.Type
-	Int32      *types.Type
-	Int64      *types.Type
-	UInt8      *types.Type
-	UInt16     *types.Type
-	UInt32     *types.Type
-	UInt64     *types.Type
-	Int        *types.Type
-	Float32    *types.Type
-	Float64    *types.Type
-	UInt       *types.Type
-	Uintptr    *types.Type
-	String     *types.Type
-	BytePtr    *types.Type // TODO: use unsafe.Pointer instead?
-	Int32Ptr   *types.Type
-	UInt32Ptr  *types.Type
-	IntPtr     *types.Type
-	UintptrPtr *types.Type
-	Float32Ptr *types.Type
-	Float64Ptr *types.Type
-	BytePtrPtr *types.Type
-	Vec128     *types.Type
-	Vec256     *types.Type
-	Vec512     *types.Type
-	Mask       *types.Type
+export Logger
+
+interface Types {
+	Bool: *types.Type
+	Int8: *types.Type
+	Int16: *types.Type
+	Int32: *types.Type
+	Int64: *types.Type
+	UInt8: *types.Type
+	UInt16: *types.Type
+	UInt32: *types.Type
+	UInt64: *types.Type
+	Int: *types.Type
+	Float32: *types.Type
+	Float64: *types.Type
+	UInt: *types.Type
+	Uintptr: *types.Type
+	String: *types.Type
+	BytePtr: *types.Type // TODO: use unsafe.Pointer instead?
+	Int32Ptr: *types.Type
+	UInt32Ptr: *types.Type
+	IntPtr: *types.Type
+	UintptrPtr: *types.Type
+	Float32Ptr: *types.Type
+	Float64Ptr: *types.Type
+	BytePtrPtr: *types.Type
+	Vec128: *types.Type
+	Vec256: *types.Type
+	Vec512: *types.Type
+	Mask: *types.Type
 }
 
-type mulRecipe struct {
-	cost  int
-	Build func(*Value, *Value) *Value // build(m, v) returns v * x built at m.
+export Types
+
+export Bool
+
+export Int8
+
+export Int16
+
+export Int32
+
+export Int64
+
+export UInt8
+
+export UInt16
+
+export UInt32
+
+export UInt64
+
+export Int
+
+export Float32
+
+export Float64
+
+export UInt
+
+export Uintptr
+
+export String
+
+export BytePtr
+
+export Int32Ptr
+
+export UInt32Ptr
+
+export IntPtr
+
+export UintptrPtr
+
+export Float32Ptr
+
+export Float64Ptr
+
+export BytePtrPtr
+
+export Vec128
+
+export Vec256
+
+export Vec512
+
+export Mask
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported mulRecipe type, as before the migration.
+interface MulRecipe {
+	cost: int
+	Build: func(a: *Value, a2: *Value): *Value // build(m, v) returns v * x built at m.
 }
+
+export Build
 
 // NewTypes creates and populates a Types.
-func NewTypes() *Types {
-	t := new(Types)
+func NewTypes(): *Types {
+	var t = new(Types)
 	t.SetTypPtrs()
 	return t
 }
 
+export NewTypes
+
 // SetTypPtrs populates t.
-func (t *Types) SetTypPtrs() {
+func (t: *Types) SetTypPtrs() {
 	t.Bool = types.Types[types.TBOOL]
 	t.Int8 = types.Types[types.TINT8]
 	t.Int16 = types.Types[types.TINT16]
@@ -178,40 +326,62 @@ func (t *Types) SetTypPtrs() {
 	t.Mask = types.TypeMask
 }
 
-func (c *Config) HaveByteSwap(size int64) bool {
-	switch size {
-	case 8:
+export SetTypPtrs
+
+// simdObjReg converts a base arch register number to the obj register operand
+// for type t. If t is nil or not a SIMD type, or if c.SIMDObjReg is nil, reg
+// is returned unchanged.
+func (c: *Config) simdObjReg(reg: int16, t: *types.Type): int16 {
+	if (t != null && t.IsSIMD() && c.SIMDObjReg != null) {
+		return c.SIMDObjReg(reg, t)
+	}
+	return reg
+}
+
+func (c: *Config) HaveByteSwap(size: int64): boolean {
+	switch (size) {
+	case 8: {
 		return c.HaveBswap64
-	case 4:
+	}
+	case 4: {
 		return c.HaveBswap32
-	case 2:
+	}
+	case 2: {
 		return c.HaveBswap16
-	default:
+	}
+	default: {
 		base.Fatalf("bad size %d\n", size)
 		return false
 	}
+	}
 }
 
-func (c *Config) BuildRecipes(arch string) {
-	// Information for strength-reducing multiplies.
-	type linearCombo struct {
-		// we can compute a*x+b*y in one instruction
-		a, b int64
-		// cost, in arbitrary units (tenths of cycles, usually)
-		cost int
-		// builds SSA value for a*x+b*y. Use the position
-		// information from m.
-		build func(m, x, y *Value) *Value
-	}
+export HaveByteSwap
 
+// Migration note: local shape hoisted to package level; a shape
+// declaration inside a function body does not parse. The shape name
+// is PascalCase; it lowers to the unexported linearCombo type.
+interface LinearCombo {
+	// we can compute a*x+b*y in one instruction
+	a: int64
+	b: int64
+	// cost, in arbitrary units (tenths of cycles, usually)
+	cost: int
+	// builds SSA value for a*x+b*y. Use the position
+	// information from m.
+	build: func(m: *Value, x: *Value, y: *Value): *Value
+}
+
+func (c: *Config) BuildRecipes(arch: string) {
+	// Information for strength-reducing multiplies.
 	// List all the linear combination instructions we have.
-	var linearCombos []linearCombo
-	r := func(a, b int64, cost int, build func(m, x, y *Value) *Value) {
-		linearCombos = append(linearCombos, linearCombo{a: a, b: b, cost: cost, build: build})
+	var linearCombos: []LinearCombo
+	var r = func(a: int64, b: int64, cost: int, build: func(m: *Value, x: *Value, y: *Value): *Value) {
+		linearCombos = append(linearCombos, LinearCombo{a: a, b: b, cost: cost, build: build})
 	}
-	var mulCost int
-	switch arch {
-	case "amd64":
+	var mulCost: int
+	switch (arch) {
+	case "amd64": {
 		// Assumes that the following costs from https://gmplib.org/~tege/x86-timing.pdf:
 		//    1 - addq, shlq, leaq, negq, subq
 		//    3 - imulq
@@ -221,69 +391,70 @@ func (c *Config) BuildRecipes(arch string) {
 		mulCost = 30
 		// add
 		r(1, 1, 10,
-			func(m, x, y *Value) *Value {
-				v := m.Block.NewValue2(m.Pos, ssaop.OpAMD64ADDQ, m.Type, x, y)
-				if m.Type.Size() == 4 {
+			func(m: *Value, x: *Value, y: *Value): *Value {
+				var v = m.Block.NewValue2(m.Pos, ssaop.OpAMD64ADDQ, m.Type, x, y)
+				if (m.Type.Size() == 4) {
 					v.Op = ssaop.OpAMD64ADDL
 				}
 				return v
 			})
 		// neg
 		r(-1, 0, 11,
-			func(m, x, y *Value) *Value {
-				v := m.Block.NewValue1(m.Pos, ssaop.OpAMD64NEGQ, m.Type, x)
-				if m.Type.Size() == 4 {
+			func(m: *Value, x: *Value, y: *Value): *Value {
+				var v = m.Block.NewValue1(m.Pos, ssaop.OpAMD64NEGQ, m.Type, x)
+				if (m.Type.Size() == 4) {
 					v.Op = ssaop.OpAMD64NEGL
 				}
 				return v
 			})
 		// sub
 		r(1, -1, 11,
-			func(m, x, y *Value) *Value {
-				v := m.Block.NewValue2(m.Pos, ssaop.OpAMD64SUBQ, m.Type, x, y)
-				if m.Type.Size() == 4 {
+			func(m: *Value, x: *Value, y: *Value): *Value {
+				var v = m.Block.NewValue2(m.Pos, ssaop.OpAMD64SUBQ, m.Type, x, y)
+				if (m.Type.Size() == 4) {
 					v.Op = ssaop.OpAMD64SUBL
 				}
 				return v
 			})
 		// lea
 		r(1, 2, 10,
-			func(m, x, y *Value) *Value {
-				v := m.Block.NewValue2(m.Pos, ssaop.OpAMD64LEAQ2, m.Type, x, y)
-				if m.Type.Size() == 4 {
+			func(m: *Value, x: *Value, y: *Value): *Value {
+				var v = m.Block.NewValue2(m.Pos, ssaop.OpAMD64LEAQ2, m.Type, x, y)
+				if (m.Type.Size() == 4) {
 					v.Op = ssaop.OpAMD64LEAL2
 				}
 				return v
 			})
 		r(1, 4, 10,
-			func(m, x, y *Value) *Value {
-				v := m.Block.NewValue2(m.Pos, ssaop.OpAMD64LEAQ4, m.Type, x, y)
-				if m.Type.Size() == 4 {
+			func(m: *Value, x: *Value, y: *Value): *Value {
+				var v = m.Block.NewValue2(m.Pos, ssaop.OpAMD64LEAQ4, m.Type, x, y)
+				if (m.Type.Size() == 4) {
 					v.Op = ssaop.OpAMD64LEAL4
 				}
 				return v
 			})
 		r(1, 8, 10,
-			func(m, x, y *Value) *Value {
-				v := m.Block.NewValue2(m.Pos, ssaop.OpAMD64LEAQ8, m.Type, x, y)
-				if m.Type.Size() == 4 {
+			func(m: *Value, x: *Value, y: *Value): *Value {
+				var v = m.Block.NewValue2(m.Pos, ssaop.OpAMD64LEAQ8, m.Type, x, y)
+				if (m.Type.Size() == 4) {
 					v.Op = ssaop.OpAMD64LEAL8
 				}
 				return v
 			})
 		// regular shifts
-		for i := 2; i < 64; i++ {
+		var i: int
+		for (i = 2; i < 64; i++) {
 			r(1<<i, 0, 11,
-				func(m, x, y *Value) *Value {
-					v := m.Block.NewValue1I(m.Pos, ssaop.OpAMD64SHLQconst, m.Type, int64(i), x)
-					if m.Type.Size() == 4 {
+				func(m: *Value, x: *Value, y: *Value): *Value {
+					var v = m.Block.NewValue1I(m.Pos, ssaop.OpAMD64SHLQconst, m.Type, int64(i), x)
+					if (m.Type.Size() == 4) {
 						v.Op = ssaop.OpAMD64SHLLconst
 					}
 					return v
 				})
 		}
-
-	case "arm64":
+	}
+	case "arm64": {
 		// Rationale (for M2 ultra):
 		// - multiply is 3 cycles.
 		// - add/neg/sub/shift are 1 cycle.
@@ -301,124 +472,128 @@ func (c *Config) BuildRecipes(arch string) {
 		mulCost = 35
 		// add
 		r(1, 1, 10,
-			func(m, x, y *Value) *Value {
+			func(m: *Value, x: *Value, y: *Value): *Value {
 				return m.Block.NewValue2(m.Pos, ssaop.OpARM64ADD, m.Type, x, y)
 			})
 		// neg
 		r(-1, 0, 10,
-			func(m, x, y *Value) *Value {
+			func(m: *Value, x: *Value, y: *Value): *Value {
 				return m.Block.NewValue1(m.Pos, ssaop.OpARM64NEG, m.Type, x)
 			})
 		// sub
 		r(1, -1, 10,
-			func(m, x, y *Value) *Value {
+			func(m: *Value, x: *Value, y: *Value): *Value {
 				return m.Block.NewValue2(m.Pos, ssaop.OpARM64SUB, m.Type, x, y)
 			})
 		// ADDshiftLL
-		for i := 1; i < 64; i++ {
-			c := 20
-			if i > 4 {
+		var i: int
+		for (i = 1; i < 64; i++) {
+			var c = 20
+			if (i > 4) {
 				c++
 			}
 			r(1, 1<<i, c,
-				func(m, x, y *Value) *Value {
+				func(m: *Value, x: *Value, y: *Value): *Value {
 					return m.Block.NewValue2I(m.Pos, ssaop.OpARM64ADDshiftLL, m.Type, int64(i), x, y)
 				})
 		}
 		// NEGshiftLL
-		for i := 1; i < 64; i++ {
-			c := 20
-			if i > 4 {
+		var i2: int
+		for (i2 = 1; i2 < 64; i2++) {
+			var c = 20
+			if (i2 > 4) {
 				c++
 			}
-			r(-1<<i, 0, c,
-				func(m, x, y *Value) *Value {
-					return m.Block.NewValue1I(m.Pos, ssaop.OpARM64NEGshiftLL, m.Type, int64(i), x)
+			r(-1<<i2, 0, c,
+				func(m: *Value, x: *Value, y: *Value): *Value {
+					return m.Block.NewValue1I(m.Pos, ssaop.OpARM64NEGshiftLL, m.Type, int64(i2), x)
 				})
 		}
 		// SUBshiftLL
-		for i := 1; i < 64; i++ {
-			c := 20
-			if i > 4 {
+		var i3: int
+		for (i3 = 1; i3 < 64; i3++) {
+			var c = 20
+			if (i3 > 4) {
 				c++
 			}
-			r(1, -1<<i, c,
-				func(m, x, y *Value) *Value {
-					return m.Block.NewValue2I(m.Pos, ssaop.OpARM64SUBshiftLL, m.Type, int64(i), x, y)
+			r(1, -1<<i3, c,
+				func(m: *Value, x: *Value, y: *Value): *Value {
+					return m.Block.NewValue2I(m.Pos, ssaop.OpARM64SUBshiftLL, m.Type, int64(i3), x, y)
 				})
 		}
 		// regular shifts
-		for i := 1; i < 64; i++ {
-			c := 10
-			if i == 1 {
+		var i4: int
+		for (i4 = 1; i4 < 64; i4++) {
+			var c = 10
+			if (i4 == 1) {
 				// Prefer x<<1 over x+x.
 				// Note that we eventually reverse this decision in ARM64latelower.rules,
 				// but this makes shift combining rules in ARM64.rules simpler.
 				c--
 			}
-			r(1<<i, 0, c,
-				func(m, x, y *Value) *Value {
-					return m.Block.NewValue1I(m.Pos, ssaop.OpARM64SLLconst, m.Type, int64(i), x)
+			r(1<<i4, 0, c,
+				func(m: *Value, x: *Value, y: *Value): *Value {
+					return m.Block.NewValue1I(m.Pos, ssaop.OpARM64SLLconst, m.Type, int64(i4), x)
 				})
 		}
-	case "loong64":
+	}
+	case "loong64": {
 		// - multiply is 4 cycles.
 		// - add/sub/shift/alsl are 1 cycle.
 		// On loong64, using a multiply also needs to load the constant into a register.
 		// TODO: figure out a happy medium.
 		mulCost = 45
-
 		// add
 		r(1, 1, 10,
-			func(m, x, y *Value) *Value {
+			func(m: *Value, x: *Value, y: *Value): *Value {
 				return m.Block.NewValue2(m.Pos, ssaop.OpLOONG64ADDV, m.Type, x, y)
 			})
 		// neg
 		r(-1, 0, 10,
-			func(m, x, y *Value) *Value {
+			func(m: *Value, x: *Value, y: *Value): *Value {
 				return m.Block.NewValue1(m.Pos, ssaop.OpLOONG64NEGV, m.Type, x)
 			})
 		// sub
 		r(1, -1, 10,
-			func(m, x, y *Value) *Value {
+			func(m: *Value, x: *Value, y: *Value): *Value {
 				return m.Block.NewValue2(m.Pos, ssaop.OpLOONG64SUBV, m.Type, x, y)
 			})
-
 		// ADDshiftLLV
-		for i := 1; i < 5; i++ {
-			c := 10
+		var i: int
+		for (i = 1; i < 5; i++) {
+			var c = 10
 			r(1, 1<<i, c,
-				func(m, x, y *Value) *Value {
+				func(m: *Value, x: *Value, y: *Value): *Value {
 					return m.Block.NewValue2I(m.Pos, ssaop.OpLOONG64ADDshiftLLV, m.Type, int64(i), x, y)
 				})
 		}
-
 		// regular shifts
-		for i := 1; i < 64; i++ {
-			c := 10
-			if i == 1 {
+		var i2: int
+		for (i2 = 1; i2 < 64; i2++) {
+			var c = 10
+			if (i2 == 1) {
 				// Prefer x<<1 over x+x.
 				// Note that we eventually reverse this decision in LOONG64latelower.rules,
 				// but this makes shift combining rules in LOONG64.rules simpler.
 				c--
 			}
-			r(1<<i, 0, c,
-				func(m, x, y *Value) *Value {
-					return m.Block.NewValue1I(m.Pos, ssaop.OpLOONG64SLLVconst, m.Type, int64(i), x)
+			r(1<<i2, 0, c,
+				func(m: *Value, x: *Value, y: *Value): *Value {
+					return m.Block.NewValue1I(m.Pos, ssaop.OpLOONG64SLLVconst, m.Type, int64(i2), x)
 				})
 		}
 	}
-
-	c.MulRecipes = map[int64]mulRecipe{}
-
+	}
+	c.MulRecipes = map[int64]MulRecipe{}
 	// Single-instruction recipes.
 	// The only option for the input value(s) is v.
-	for _, combo := range linearCombos {
-		x := combo.a + combo.b
-		cost := combo.cost
-		old := c.MulRecipes[x]
-		if (old.Build == nil || cost < old.cost) && cost < mulCost {
-			c.MulRecipes[x] = mulRecipe{cost: cost, Build: func(m, v *Value) *Value {
+	var combo: LinearCombo
+	for (_, combo = range linearCombos) {
+		var x = combo.a + combo.b
+		var cost = combo.cost
+		var old = c.MulRecipes[x]
+		if ((old.Build == null || cost < old.cost) && cost < mulCost) {
+			c.MulRecipes[x] = MulRecipe{cost: cost, Build: func(m: *Value, v: *Value): *Value {
 				return combo.build(m, v, v)
 			}}
 		}
@@ -429,85 +604,91 @@ func (c *Config) BuildRecipes(arch string) {
 	// C: Second input is v and the first is from a single-instruction recipe.
 	// A is slightly preferred because it often needs 1 less register, so it
 	// goes first.
-
 	// A
-	for _, inner := range linearCombos {
-		for _, outer := range linearCombos {
-			x := (inner.a + inner.b) * (outer.a + outer.b)
-			cost := inner.cost + outer.cost
-			old := c.MulRecipes[x]
-			if (old.Build == nil || cost < old.cost) && cost < mulCost {
-				c.MulRecipes[x] = mulRecipe{cost: cost, Build: func(m, v *Value) *Value {
+	var inner: LinearCombo
+	for (_, inner = range linearCombos) {
+		var outer: LinearCombo
+		for (_, outer = range linearCombos) {
+			var x = (inner.a + inner.b) * (outer.a + outer.b)
+			var cost = inner.cost + outer.cost
+			var old = c.MulRecipes[x]
+			if ((old.Build == null || cost < old.cost) && cost < mulCost) {
+				c.MulRecipes[x] = MulRecipe{cost: cost, Build: func(m: *Value, v: *Value): *Value {
 					v = inner.build(m, v, v)
 					return outer.build(m, v, v)
 				}}
 			}
 		}
 	}
-
 	// B
-	for _, inner := range linearCombos {
-		for _, outer := range linearCombos {
-			x := outer.a + outer.b*(inner.a+inner.b)
-			cost := inner.cost + outer.cost
-			old := c.MulRecipes[x]
-			if (old.Build == nil || cost < old.cost) && cost < mulCost {
-				c.MulRecipes[x] = mulRecipe{cost: cost, Build: func(m, v *Value) *Value {
-					return outer.build(m, v, inner.build(m, v, v))
+	var inner2: LinearCombo
+	for (_, inner2 = range linearCombos) {
+		var outer: LinearCombo
+		for (_, outer = range linearCombos) {
+			var x = outer.a + outer.b*(inner2.a+inner2.b)
+			var cost = inner2.cost + outer.cost
+			var old = c.MulRecipes[x]
+			if ((old.Build == null || cost < old.cost) && cost < mulCost) {
+				c.MulRecipes[x] = MulRecipe{cost: cost, Build: func(m: *Value, v: *Value): *Value {
+					return outer.build(m, v, inner2.build(m, v, v))
 				}}
 			}
 		}
 	}
-
 	// C
-	for _, inner := range linearCombos {
-		for _, outer := range linearCombos {
-			x := outer.a*(inner.a+inner.b) + outer.b
-			cost := inner.cost + outer.cost
-			old := c.MulRecipes[x]
-			if (old.Build == nil || cost < old.cost) && cost < mulCost {
-				c.MulRecipes[x] = mulRecipe{cost: cost, Build: func(m, v *Value) *Value {
-					return outer.build(m, inner.build(m, v, v), v)
+	var inner3: LinearCombo
+	for (_, inner3 = range linearCombos) {
+		var outer: LinearCombo
+		for (_, outer = range linearCombos) {
+			var x = outer.a*(inner3.a+inner3.b) + outer.b
+			var cost = inner3.cost + outer.cost
+			var old = c.MulRecipes[x]
+			if ((old.Build == null || cost < old.cost) && cost < mulCost) {
+				c.MulRecipes[x] = MulRecipe{cost: cost, Build: func(m: *Value, v: *Value): *Value {
+					return outer.build(m, inner3.build(m, v, v), v)
 				}}
 			}
 		}
 	}
-
 	// Currently we only process 3 linear combination instructions for loong64.
-	if arch == "loong64" {
+	if (arch == "loong64") {
 		// Three-instruction recipes.
 		// D: The first and the second are all single-instruction recipes, and they are also the third's inputs.
 		// E: The first single-instruction is the second's input, and the second is the third's input.
-
 		// D
-		for _, first := range linearCombos {
-			for _, second := range linearCombos {
-				for _, third := range linearCombos {
-					x := third.a*(first.a+first.b) + third.b*(second.a+second.b)
-					cost := first.cost + second.cost + third.cost
-					old := c.MulRecipes[x]
-					if (old.Build == nil || cost < old.cost) && cost < mulCost {
-						c.MulRecipes[x] = mulRecipe{cost: cost, Build: func(m, v *Value) *Value {
-							v1 := first.build(m, v, v)
-							v2 := second.build(m, v, v)
+		var first: LinearCombo
+		for (_, first = range linearCombos) {
+			var second: LinearCombo
+			for (_, second = range linearCombos) {
+				var third: LinearCombo
+				for (_, third = range linearCombos) {
+					var x = third.a*(first.a+first.b) + third.b*(second.a+second.b)
+					var cost = first.cost + second.cost + third.cost
+					var old = c.MulRecipes[x]
+					if ((old.Build == null || cost < old.cost) && cost < mulCost) {
+						c.MulRecipes[x] = MulRecipe{cost: cost, Build: func(m: *Value, v: *Value): *Value {
+							var v1 = first.build(m, v, v)
+							var v2 = second.build(m, v, v)
 							return third.build(m, v1, v2)
 						}}
 					}
 				}
 			}
 		}
-
 		// E
-		for _, first := range linearCombos {
-			for _, second := range linearCombos {
-				for _, third := range linearCombos {
-					x := third.a*(second.a*(first.a+first.b)+second.b) + third.b
-					cost := first.cost + second.cost + third.cost
-					old := c.MulRecipes[x]
-					if (old.Build == nil || cost < old.cost) && cost < mulCost {
-						c.MulRecipes[x] = mulRecipe{cost: cost, Build: func(m, v *Value) *Value {
-							v1 := first.build(m, v, v)
-							v2 := second.build(m, v1, v)
+		var first2: LinearCombo
+		for (_, first2 = range linearCombos) {
+			var second: LinearCombo
+			for (_, second = range linearCombos) {
+				var third: LinearCombo
+				for (_, third = range linearCombos) {
+					var x = third.a*(second.a*(first2.a+first2.b)+second.b) + third.b
+					var cost = first2.cost + second.cost + third.cost
+					var old = c.MulRecipes[x]
+					if ((old.Build == null || cost < old.cost) && cost < mulCost) {
+						c.MulRecipes[x] = MulRecipe{cost: cost, Build: func(m: *Value, v: *Value): *Value {
+							var v1 = first2.build(m, v, v)
+							var v2 = second.build(m, v1, v)
 							return third.build(m, v2, v)
 						}}
 					}
@@ -515,12 +696,10 @@ func (c *Config) BuildRecipes(arch string) {
 			}
 		}
 	}
-
 	// These cases should be handled specially by rewrite rules.
 	// (Otherwise v * 1 == (neg (neg v)))
 	delete(c.MulRecipes, 0)
 	delete(c.MulRecipes, 1)
-
 	// Currently:
 	// len(c.mulRecipes) == 5984 on arm64
 	//                       680 on amd64
@@ -528,3 +707,5 @@ func (c *Config) BuildRecipes(arch string) {
 	// This function takes ~2.5ms on arm64.
 	//println(len(c.mulRecipes))
 }
+
+export BuildRecipes

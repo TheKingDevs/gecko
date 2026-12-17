@@ -6,165 +6,230 @@
 // function to use the corresponding result parameter's storage.
 package rewriteresults
 
-import (
-	"cmd/compile/internal/base"
-	"cmd/compile/internal/ir"
-	"cmd/compile/internal/types"
-	"fmt"
-	"os"
-)
+import base from "cmd/compile/internal/base"
+import ir from "cmd/compile/internal/ir"
+import types from "cmd/compile/internal/types"
+import fmt from "fmt"
+import os from "os"
 
 // Funcs applies the rewriteresults pass to fns.
-func Funcs(fns []*ir.Func) {
-	if base.Flag.N != 0 || base.Debug.RewriteResults == 0 {
+export Funcs
+
+func Funcs(fns: []*ir.Func) {
+	if (base.Flag.N != 0 || base.Debug.RewriteResults == 0) {
 		return
 	}
-
-	for _, fn := range fns {
-		rewrite(fn)
+	{
+		var fn: *ir.Func
+		for (_, fn = range fns) {
+			rewrite(fn)
+		}
 	}
 }
 
-func rewrite(fn *ir.Func) {
-	if fn == nil || len(fn.Body) == 0 {
+func rewrite(fn: *ir.Func) {
+	if (fn == null || len(fn.Body) == 0) {
 		return
 	}
-
-	var returns []*ir.ReturnStmt
-	hasDefer := false
-	ir.VisitList(fn.Body, func(n ir.Node) {
-		switch n := n.(type) {
-		case *ir.ReturnStmt:
+	var returns: []*ir.ReturnStmt
+	var hasDefer = false
+	ir.VisitList(fn.Body, func(n: ir.Node) {
+		// Migration note: the type switch over n is spelled with
+		// assertions hoisted above a boolean switch, in the same
+		// case order, as type switches have no native spelling.
+		var nReturnStmt, isReturnStmt = n.(*ir.ReturnStmt)
+		var nGoDeferStmt, isGoDeferStmt = n.(*ir.GoDeferStmt)
+		switch () {
+		case isReturnStmt: {
+			var n = nReturnStmt
 			returns = append(returns, n)
-		case *ir.GoDeferStmt:
-			if n.Op() == ir.ODEFER {
+		}
+		case isGoDeferStmt: {
+			var n = nGoDeferStmt
+			if (n.Op() == ir.ODEFER) {
 				hasDefer = true
 			}
 		}
+		}
 	})
-	if hasDefer || len(returns) == 0 {
+	if (hasDefer || len(returns) == 0) {
 		return
 	}
-
-	results := fn.Type().Results()
-	for _, ret := range returns {
-		if len(ret.Results) == 0 || len(ret.Results) != len(results) {
-			return
+	var results = fn.Type().Results()
+	{
+		var ret: *ir.ReturnStmt
+		for (_, ret = range returns) {
+			if (len(ret.Results) == 0 || len(ret.Results) != len(results)) {
+				return
+			}
 		}
 	}
-
 	// candidates maps each local variable to the result slot whose storage
 	// it can use.
-	candidates := make(map[*ir.Name]*ir.Name)
-	conflicts := make(map[*ir.Name]bool)
-	for i, result := range results {
-		// If the result is already named, source already has access to
-		// its storage; leave those functions alone for now.
-		if !isAnonymousResult(result) {
-			continue
-		}
-		out := result.Nname.(*ir.Name)
-
-		var local *ir.Name
-		for _, ret := range returns {
-			n, ok := ret.Results[i].(*ir.Name)
-			if !ok {
+	var candidates = make(map[*ir.Name]*ir.Name)
+	var conflicts = make(map[*ir.Name]boolean)
+	{
+		var i: int
+		var result: *types.Field
+		for (i, result = range results) {
+			// If the result is already named, source already has access to
+			// its storage; leave those functions alone for now.
+			if (!isAnonymousResult(result)) {
 				continue
 			}
-			if !isCandidateLocal(n, result) {
+			var out = result.Nname.(*ir.Name)
+			var local: *ir.Name
+			{
+				{
+					var ret: *ir.ReturnStmt
+					for (_, ret = range returns) {
+						var n, ok = ret.Results[i].(*ir.Name)
+						if (!ok) {
+							continue
+						}
+						if (!isCandidateLocal(n, result)) {
+							continue
+						}
+						if (local == null) {
+							local = n
+						} else if (local != n) {
+							local = null
+							break
+						}
+					}
+				}
+			}
+			if (local == null) {
 				continue
 			}
-			if local == nil {
-				local = n
-			} else if local != n {
-				local = nil
-				break
+			{
+				var prev, ok = candidates[local]
+				if (ok && prev != out) {
+					conflicts[local] = true
+					continue
+				}
+			}
+			candidates[local] = out
+		}
+	}
+	if (len(candidates) == 0) {
+		return
+	}
+	{
+		{
+			var local: *ir.Name
+			for (local = range conflicts) {
+				delete(candidates, local)
 			}
 		}
-		if local == nil {
-			continue
-		}
-		if prev, ok := candidates[local]; ok && prev != out {
-			conflicts[local] = true
-			continue
-		}
-		candidates[local] = out
 	}
-	if len(candidates) == 0 {
+	if (len(candidates) == 0) {
 		return
 	}
-	for local := range conflicts {
-		delete(candidates, local)
-	}
-	if len(candidates) == 0 {
-		return
-	}
-
-	captured := make(map[*ir.Name]bool)
-	ir.VisitList(fn.Body, func(n ir.Node) {
-		if n, ok := n.(*ir.ClosureExpr); ok {
-			for _, cv := range n.Func.ClosureVars {
+	var captured = make(map[*ir.Name]boolean)
+	ir.VisitList(fn.Body, func(n: ir.Node) {
+		{
+		{
+		var n, ok = n.(*ir.ClosureExpr)
+		if (ok) {
+			{
+			var cv: *ir.Name
+			for (_, cv = range n.Func.ClosureVars) {
 				captured[cv.Canonical()] = true
 			}
+			}
+		}
+		}
 		}
 	})
-	for local := range candidates {
-		if captured[local] {
-			delete(candidates, local)
+	{
+		{
+			var local: *ir.Name
+			for (local = range candidates) {
+				if (captured[local]) {
+					delete(candidates, local)
+				}
+			}
 		}
 	}
-	if len(candidates) == 0 {
+	if (len(candidates) == 0) {
 		return
 	}
-	for local, out := range candidates {
-		if local.Addrtaken() {
-			out.SetAddrtaken(true)
+	{
+		{
+			var local: *ir.Name
+			var out: *ir.Name
+			for (local, out = range candidates) {
+				if (local.Addrtaken()) {
+					out.SetAddrtaken(true)
+				}
+				out.SetUsed(true)
+				out.SetEsc(local.Esc())
+			}
 		}
-		out.SetUsed(true)
-		out.SetEsc(local.Esc())
 	}
-
-	if base.Debug.RewriteResults > 1 {
-		for local, out := range candidates {
-			fmt.Fprintf(os.Stderr, "rewriteresults: %v: %v => %v\n", ir.FuncName(fn), local, out)
+	if (base.Debug.RewriteResults > 1) {
+		{
+			{
+				var local: *ir.Name
+				var out: *ir.Name
+				for (local, out = range candidates) {
+					fmt.Fprintf(os.Stderr, "rewriteresults: %v: %v => %v\n", ir.FuncName(fn), local, out)
+				}
+			}
 		}
 	}
-
-	var edit func(ir.Node) ir.Node
-	edit = func(n ir.Node) ir.Node {
-		switch n := n.(type) {
-		case nil:
-			return nil
-		case *ir.Name:
-			if out, ok := candidates[n]; ok {
+	var edit: func(_: ir.Node): ir.Node
+	edit = func(n: ir.Node): ir.Node {
+		// Migration note: the type switch over n is spelled with
+		// assertions hoisted above a boolean switch, in the same
+		// case order, as type switches have no native spelling.
+		var isNil2 = n == null
+		var nName2, isName2 = n.(*ir.Name)
+		switch () {
+		case isNil2: {
+			return null
+		}
+		case isName2: {
+			var n = nName2
+			{
+			var out, ok = candidates[n]
+			if (ok) {
 				return out
 			}
+			}
 			return n
+		}
 		}
 
 		ir.EditChildren(n, edit)
 		return n
 	}
-
-	for i, n := range fn.Body {
-		fn.Body[i] = edit(n)
+	{
+		{
+			var i: int
+			var n: ir.Node
+			for (i, n = range fn.Body) {
+				fn.Body[i] = edit(n)
+			}
+		}
 	}
 }
 
-func isCandidateLocal(n *ir.Name, result *types.Field) bool {
-	return n.Class == ir.PAUTO &&
+func isCandidateLocal(n: *ir.Name, result: *types.Field): boolean {
+	return (n.Class == ir.PAUTO &&
 		!n.AutoTemp() &&
 		n.Esc() != ir.EscHeap &&
 		isBareDecl(n) &&
-		types.Identical(n.Type(), result.Type)
+		types.Identical(n.Type(), result.Type))
 }
 
-func isBareDecl(n *ir.Name) bool {
+func isBareDecl(n: *ir.Name): boolean {
 	// Locals declared without an explicit initializer have no defining
 	// assignment; their nil-RHS assignment only supplies the zero value.
-	return n.Defn == nil
+	return n.Defn == null
 }
 
-func isAnonymousResult(result *types.Field) bool {
-	return result.Sym == nil || result.Sym.IsBlank()
+func isAnonymousResult(result: *types.Field): boolean {
+	return result.Sym == null || result.Sym.IsBlank()
 }

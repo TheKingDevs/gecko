@@ -3,64 +3,68 @@
 // license that can be found in the LICENSE file.
 
 // This file implements scanner, a lexical tokenizer for
-// Gecko source. After initialization, consecutive calls of
+// Go source. After initialization, consecutive calls of
 // next advance the scanner one token at a time.
 //
-// This file, source.gk, tokens.gk, and token_string.gk are self-contained
-// (`gecko tool compile scanner.gk source.gk tokens.gk token_string.gk` compiles)
+// This file, source.go, tokens.go, and token_string.go are self-contained
+// (`go tool compile scanner.go source.go tokens.go token_string.go` compiles)
 // and thus could be made into their own package.
-
 package syntax
 
-import (
-	"fmt"
-	"io"
-	"unicode"
-	"unicode/utf8"
-)
+import fmt from "fmt"
+import io from "io"
+import unicode from "unicode"
+import utf8 from "unicode/utf8"
 
 // The mode flags below control which comments are reported
 // by calling the error handler. If no flag is set, comments
 // are ignored.
 const (
-	comments   uint = 1 << iota // call handler for all comments
+	comments: uint = 1 << iota // call handler for all comments
 	directives                  // call handler for directives only
 )
 
-type scanner struct {
-	source
-	mode   uint
-	nlsemi bool // if set '\n' and EOF translate to ';'
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported scanner type, as before the migration.
+// Migration note: embedding is an explicit field in the same
+// position; promoted methods are forwarded explicitly below
+// the shape where needed, and promoted field uses name the
+// embedded field.
+interface Scanner {
+	source: Source
+	mode: uint
+	nlsemi: boolean // if set '\n' and EOF translate to ';'
 
 	// current token, valid after calling next()
-	line, col uint
-	blank     bool // line is blank up to col
-	tok       token
-	lit       string   // valid if tok is _Name, _Literal, _Semi ("semicolon", "newline", or "EOF"), or a keyword; may be malformed if bad is true
-	bad       bool     // valid if tok is _Literal, true if a syntax error occurred, lit may be malformed
-	kind      LitKind  // valid if tok is _Literal
-	op        Operator // valid if tok is _Operator, _Star, _AssignOp, or _IncOp
-	prec      int      // valid if tok is _Operator, _Star, _AssignOp, or _IncOp
+	line: uint
+	col: uint
+	blank: boolean // line is blank up to col
+	tok: token
+	lit: string   // valid if tok is _Name, _Literal, _Semi ("semicolon", "newline", or "EOF"), or a keyword; may be malformed if bad is true
+	bad: boolean     // valid if tok is _Literal, true if a syntax error occurred, lit may be malformed
+	kind: LitKind  // valid if tok is _Literal
+	op: Operator // valid if tok is _Operator, _Star, _AssignOp, or _IncOp
+	prec: int      // valid if tok is _Operator, _Star, _AssignOp, or _IncOp
 }
 
-func (s *scanner) init(src io.Reader, errh func(line, col uint, msg string), mode uint) {
+func (s: *Scanner) init(src: io.Reader, errh: func(line: uint, col: uint, msg: string), mode: uint) {
 	s.source.init(src, errh)
 	s.mode = mode
 	s.nlsemi = false
 }
 
 // errorf reports an error at the most recently read character position.
-func (s *scanner) errorf(format string, args ...any) {
+func (s: *Scanner) errorf(format: string, args: ...any) {
 	s.error(fmt.Sprintf(format, args...))
 }
 
 // errorAtf reports an error at a byte column offset relative to the current token start.
-func (s *scanner) errorAtf(offset int, format string, args ...any) {
-	s.errh(s.line, s.col+uint(offset), fmt.Sprintf(format, args...))
+func (s: *Scanner) errorAtf(offset: int, format: string, args: ...any) {
+	s.source.errh(s.line, s.col+uint(offset), fmt.Sprintf(format, args...))
 }
 
 // setLit sets the scanner state for a recognized _Literal token.
-func (s *scanner) setLit(kind LitKind, ok bool) {
+func (s: *Scanner) setLit(kind: LitKind, ok: boolean) {
 	s.nlsemi = true
 	s.tok = _Literal
 	s.lit = s.segment()
@@ -85,263 +89,281 @@ func (s *scanner) setLit(kind LitKind, ok bool) {
 // If the scanner mode includes the directives (but not the comments)
 // flag, only comments containing a //line, /*line, or //go: directive
 // are reported, in the same way as regular comments.
-func (s *scanner) next() {
-	nlsemi := s.nlsemi
+func (s: *Scanner) next() {
+	var nlsemi = s.nlsemi
 	s.nlsemi = false
-
-redo:
-	// skip white space
-	s.stop()
-	startLine, startCol := s.pos()
-	for s.ch == ' ' || s.ch == '\t' || s.ch == '\n' && !nlsemi || s.ch == '\r' {
-		s.nextch()
-	}
-
-	// token start
-	s.line, s.col = s.pos()
-	s.blank = s.line > startLine || startCol == colbase
-	s.start()
-	if isLetter(s.ch) {
-		s.nextch() // no need to test the same character twice
-		s.ident()
-		return
-	}
-	if isDecimal(s.ch) {
-		s.number(false)
-		return
-	}
-
-	ch := s.ch
-	s.nextch() // no-op if at EOF (s.ch == -1)
-	switch ch {
-	case -1:
-		if nlsemi {
-			s.lit = "EOF"
-			s.tok = _Semi
-			break
-		}
-		s.tok = _EOF
-
-	case '\n':
-		s.lit = "newline"
-		s.tok = _Semi
-
-	case '"':
-		s.stdString()
-
-	case '`':
-		s.rawString()
-
-	case '\'':
-		s.rune()
-
-	case '(':
-		s.tok = _Lparen
-
-	case '[':
-		s.tok = _Lbrack
-
-	case '{':
-		s.tok = _Lbrace
-
-	case ',':
-		s.tok = _Comma
-
-	case ';':
-		s.lit = "semicolon"
-		s.tok = _Semi
-
-	case ')':
-		s.nlsemi = true
-		s.tok = _Rparen
-
-	case ']':
-		s.nlsemi = true
-		s.tok = _Rbrack
-
-	case '}':
-		s.nlsemi = true
-		s.tok = _Rbrace
-
-	case ':':
-		if s.ch == '=' {
+	// Migration note: the redo/assignop labels and their gotos have
+	// no native spelling; a loop repeats the scan and a flag selects
+	// the assignop tail instead.
+	var assignop = false
+	for () {
+		// skip white space
+		s.stop()
+		var startLine, startCol = s.pos()
+		for (s.source.ch == ' ' || s.source.ch == '\t' || s.source.ch == '\n' && !nlsemi || s.source.ch == '\r') {
 			s.nextch()
-			s.tok = _Define
-			break
 		}
-		s.tok = _Colon
-
-	case '.':
-		if isDecimal(s.ch) {
-			s.number(true)
-			break
-		}
-		if s.ch == '.' {
-			s.nextch()
-			if s.ch == '.' {
-				s.nextch()
-				s.tok = _DotDotDot
-				break
-			}
-			s.rewind() // now s.ch holds 1st '.'
-			s.nextch() // consume 1st '.' again
-		}
-		s.tok = _Dot
-
-	case '+':
-		s.op, s.prec = Add, precAdd
-		if s.ch != '+' {
-			goto assignop
-		}
-		s.nextch()
-		s.nlsemi = true
-		s.tok = _IncOp
-
-	case '-':
-		s.op, s.prec = Sub, precAdd
-		if s.ch != '-' {
-			goto assignop
-		}
-		s.nextch()
-		s.nlsemi = true
-		s.tok = _IncOp
-
-	case '*':
-		s.op, s.prec = Mul, precMul
-		// don't goto assignop - want _Star token
-		if s.ch == '=' {
-			s.nextch()
-			s.tok = _AssignOp
-			break
-		}
-		s.tok = _Star
-
-	case '/':
-		if s.ch == '/' {
-			s.nextch()
-			s.lineComment()
-			goto redo
-		}
-		if s.ch == '*' {
-			s.nextch()
-			s.fullComment()
-			if line, _ := s.pos(); line > s.line && nlsemi {
-				// A multi-line comment acts like a newline;
-				// it translates to a ';' if nlsemi is set.
-				s.lit = "newline"
-				s.tok = _Semi
-				break
-			}
-			goto redo
-		}
-		s.op, s.prec = Div, precMul
-		goto assignop
-
-	case '%':
-		s.op, s.prec = Rem, precMul
-		goto assignop
-
-	case '&':
-		if s.ch == '&' {
-			s.nextch()
-			s.op, s.prec = AndAnd, precAndAnd
-			s.tok = _Operator
-			break
-		}
-		s.op, s.prec = And, precMul
-		if s.ch == '^' {
-			s.nextch()
-			s.op = AndNot
-		}
-		goto assignop
-
-	case '|':
-		if s.ch == '|' {
-			s.nextch()
-			s.op, s.prec = OrOr, precOrOr
-			s.tok = _Operator
-			break
-		}
-		s.op, s.prec = Or, precAdd
-		goto assignop
-
-	case '^':
-		s.op, s.prec = Xor, precAdd
-		goto assignop
-
-	case '<':
-		if s.ch == '<' {
-			s.nextch()
-			s.op, s.prec = Shl, precMul
-			goto assignop
-		}
-		if s.ch == '-' {
-			s.nextch()
-			s.tok = _Arrow
-			break
-		}
-		s.op, s.prec = Lss, precCmp
-		if s.ch == '=' {
-			s.nextch()
-			s.op = Leq
-		}
-		s.tok = _Operator
-
-	case '>':
-		if s.ch == '>' {
-			s.nextch()
-			s.op, s.prec = Shr, precMul
-			goto assignop
-		}
-		s.op, s.prec = Gtr, precCmp
-		if s.ch == '=' {
-			s.nextch()
-			s.op = Geq
-		}
-		s.tok = _Operator
-
-	case '=':
-		if s.ch == '=' {
-			s.nextch()
-			s.op, s.prec = Eql, precCmp
-			s.tok = _Operator
-			break
-		}
-		s.tok = _Assign
-
-	case '!':
-		s.op, s.prec = Not, 0
-		if s.ch == '=' {
-			s.nextch()
-			s.op, s.prec = Neq, precCmp
-		}
-		s.tok = _Operator
-
-	case '~':
-		s.op, s.prec = Tilde, 0
-		s.tok = _Operator
-
-	default:
-		if ch >= utf8.RuneSelf {
-			switch {
-			case unicode.IsLetter(ch):
-				// ok
-			case unicode.IsDigit(ch):
-				s.errorAtf(0, "identifier cannot begin with digit %#U", ch)
-			default:
-				s.errorAtf(0, "invalid character %#U in identifier", ch)
-			}
+		// token start
+		s.line, s.col = s.pos()
+		s.blank = s.line > startLine || startCol == colbase
+		s.start()
+		if (isLetter(s.source.ch)) {
+			s.nextch() // no need to test the same character twice
 			s.ident()
 			return
 		}
-		s.errorAtf(0, "invalid character %#U", ch)
-		goto redo
+		if (isDecimal(s.source.ch)) {
+			s.number(false)
+			return
+		}
+		var ch = s.source.ch
+		s.nextch() // no-op if at EOF (s.ch == -1)
+		switch (ch) {
+		case -1: {
+			if (nlsemi) {
+				s.lit = "EOF"
+				s.tok = _Semi
+				break
+			}
+			s.tok = _EOF
+		}
+		case '\n': {
+			s.lit = "newline"
+			s.tok = _Semi
+		}
+		case '"': {
+			s.stdString()
+		}
+		case '`': {
+			s.rawString()
+		}
+		case '\'': {
+			s.rune()
+		}
+		case '(': {
+			s.tok = _Lparen
+		}
+		case '[': {
+			s.tok = _Lbrack
+		}
+		case '{': {
+			s.tok = _Lbrace
+		}
+		case ',': {
+			s.tok = _Comma
+		}
+		case ';': {
+			s.lit = "semicolon"
+			s.tok = _Semi
+		}
+		case ')': {
+			s.nlsemi = true
+			s.tok = _Rparen
+		}
+		case ']': {
+			s.nlsemi = true
+			s.tok = _Rbrack
+		}
+		case '}': {
+			s.nlsemi = true
+			s.tok = _Rbrace
+		}
+		case ':': {
+			if (s.source.ch == '=') {
+				s.nextch()
+				s.tok = _Define
+				break
+			}
+			s.tok = _Colon
+		}
+		case '.': {
+			if (isDecimal(s.source.ch)) {
+				s.number(true)
+				break
+			}
+			if (s.source.ch == '.') {
+				s.nextch()
+				if (s.source.ch == '.') {
+					s.nextch()
+					s.tok = _DotDotDot
+					break
+				}
+				s.rewind() // now s.ch holds 1st '.'
+				s.nextch() // consume 1st '.' again
+			}
+			s.tok = _Dot
+		}
+		case '+': {
+			s.op, s.prec = Add, precAdd
+			if (s.source.ch != '+') {
+				assignop = true
+				break
+			}
+			s.nextch()
+			s.nlsemi = true
+			s.tok = _IncOp
+		}
+		case '-': {
+			s.op, s.prec = Sub, precAdd
+			if (s.source.ch != '-') {
+				assignop = true
+				break
+			}
+			s.nextch()
+			s.nlsemi = true
+			s.tok = _IncOp
+		}
+		case '*': {
+			s.op, s.prec = Mul, precMul
+			// don't goto assignop - want _Star token
+			if (s.source.ch == '=') {
+				s.nextch()
+				s.tok = _AssignOp
+				break
+			}
+			s.tok = _Star
+		}
+		case '/': {
+			if (s.source.ch == '/') {
+				s.nextch()
+				s.lineComment()
+				continue
+			}
+			if (s.source.ch == '*') {
+				s.nextch()
+				s.fullComment()
+				{
+					var line, _ = s.pos()
+					if (line > s.line && nlsemi) {
+						// A multi-line comment acts like a newline;
+						// it translates to a ';' if nlsemi is set.
+						s.lit = "newline"
+						s.tok = _Semi
+						break
+					}
+				}
+				continue
+			}
+			s.op, s.prec = Div, precMul
+			assignop = true
+			break
+		}
+		case '%': {
+			s.op, s.prec = Rem, precMul
+			assignop = true
+			break
+		}
+		case '&': {
+			if (s.source.ch == '&') {
+				s.nextch()
+				s.op, s.prec = AndAnd, precAndAnd
+				s.tok = _Operator
+				break
+			}
+			s.op, s.prec = And, precMul
+			if (s.source.ch == '^') {
+				s.nextch()
+				s.op = AndNot
+			}
+			assignop = true
+			break
+		}
+		case '|': {
+			if (s.source.ch == '|') {
+				s.nextch()
+				s.op, s.prec = OrOr, precOrOr
+				s.tok = _Operator
+				break
+			}
+			s.op, s.prec = Or, precAdd
+			assignop = true
+			break
+		}
+		case '^': {
+			s.op, s.prec = Xor, precAdd
+			assignop = true
+			break
+		}
+		case '<': {
+			if (s.source.ch == '<') {
+				s.nextch()
+				s.op, s.prec = Shl, precMul
+				assignop = true
+				break
+			}
+			if (s.source.ch == '-') {
+				s.nextch()
+				s.tok = _Arrow
+				break
+			}
+			s.op, s.prec = Lss, precCmp
+			if (s.source.ch == '=') {
+				s.nextch()
+				s.op = Leq
+			}
+			s.tok = _Operator
+		}
+		case '>': {
+			if (s.source.ch == '>') {
+				s.nextch()
+				s.op, s.prec = Shr, precMul
+				assignop = true
+				break
+			}
+			s.op, s.prec = Gtr, precCmp
+			if (s.source.ch == '=') {
+				s.nextch()
+				s.op = Geq
+			}
+			s.tok = _Operator
+		}
+		case '=': {
+			if (s.source.ch == '=') {
+				s.nextch()
+				s.op, s.prec = Eql, precCmp
+				s.tok = _Operator
+				break
+			}
+			s.tok = _Assign
+		}
+		case '!': {
+			s.op, s.prec = Not, 0
+			if (s.source.ch == '=') {
+				s.nextch()
+				s.op, s.prec = Neq, precCmp
+			}
+			s.tok = _Operator
+		}
+		case '~': {
+			s.op, s.prec = Tilde, 0
+			s.tok = _Operator
+		}
+		default: {
+			if (ch >= utf8.RuneSelf) {
+				switch () {
+				case unicode.IsLetter(ch): {
+					// ok
+				}
+				case unicode.IsDigit(ch): {
+					s.errorAtf(0, "identifier cannot begin with digit %#U", ch)
+				}
+				default: {
+					s.errorAtf(0, "invalid character %#U in identifier", ch)
+				}
+				}
+				s.ident()
+				return
+			}
+			s.errorAtf(0, "invalid character %#U", ch)
+			continue
+		}
+		}
+		break
 	}
-
-	return
-
-assignop:
-	if s.ch == '=' {
+	if (!assignop) {
+		return
+	}
+	if (s.source.ch == '=') {
 		s.nextch()
 		s.tok = _AssignOp
 		return
@@ -349,75 +371,95 @@ assignop:
 	s.tok = _Operator
 }
 
-func (s *scanner) ident() {
+func (s: *Scanner) ident() {
 	// accelerate common case (7bit ASCII)
-	for isLetter(s.ch) || isDecimal(s.ch) {
+	for (isLetter(s.source.ch) || isDecimal(s.source.ch)) {
 		s.nextch()
 	}
-
 	// general case
-	if s.ch >= utf8.RuneSelf {
-		for s.atIdentChar() {
+	if (s.source.ch >= utf8.RuneSelf) {
+		for (s.atIdentChar()) {
 			s.nextch()
 		}
 	}
-
 	s.nlsemi = true
 	s.tok = _Name
 	s.lit = s.segment()
-
 	// possibly a keyword
-	if len(s.lit) >= 2 {
-		if tok := keywordMap[hash(s.lit)]; tok != 0 && tokStrFast(tok) == s.lit {
-			s.nlsemi = contains(1<<_Break|1<<_Continue|1<<_Fallthrough|1<<_Return, tok)
-			s.tok = tok
+	if (len(s.lit) >= 2) {
+		{
+			var tok = keywordMap[hash(s.lit)]
+			if (tok != 0 && tokStrFast(tok) == s.lit) {
+				s.nlsemi = contains(1<<_Break|1<<_Continue|1<<_Fallthrough|1<<_Return, tok)
+				s.tok = tok
+			}
 		}
 	}
 }
 
 // tokStrFast is a faster version of token.String, which assumes that tok
 // is one of the valid tokens - and can thus skip bounds checks.
-func tokStrFast(tok token) string {
+func tokStrFast(tok: token): string {
 	return _token_name[_token_index[tok-1]:_token_index[tok]]
 }
 
-func (s *scanner) atIdentChar() bool {
-	switch {
-	case unicode.IsLetter(s.ch) || s.ch == '_':
+func (s: *Scanner) atIdentChar(): boolean {
+	switch () {
+	case unicode.IsLetter(s.source.ch) || s.source.ch == '_': {
 		// ok
-	case unicode.IsDigit(s.ch):
+	}
+	case unicode.IsDigit(s.source.ch): {
 		// ok
-	case s.ch >= utf8.RuneSelf:
-		s.errorf("invalid character %#U in identifier", s.ch)
-	default:
+	}
+	case s.source.ch >= utf8.RuneSelf: {
+		s.errorf("invalid character %#U in identifier", s.source.ch)
+	}
+	default: {
 		return false
+	}
 	}
 	return true
 }
 
 // hash is a perfect hash function for keywords.
 // It assumes that s has at least length 2.
-func hash(s string) uint {
+func hash(s: string): uint {
 	return (uint(s[0])<<4 ^ uint(s[1]) + uint(len(s))) & uint(len(keywordMap)-1)
 }
 
-var keywordMap [1 << 6]token // size must be power of two
+var keywordMap: [1 << 6]token
 
+// size must be power of two
 func init() {
 	// populate keywordMap
-	for tok := _Break; tok <= _Var; tok++ {
-		h := hash(tok.String())
-		if keywordMap[h] != 0 {
-			panic("imperfect hash")
+	{
+		var tok = _Break
+		for (; tok <= _Var; tok++) {
+			var h = hash(tok.String())
+			if (keywordMap[h] != 0) {
+				panic("imperfect hash")
+			}
+			keywordMap[h] = tok
 		}
-		keywordMap[h] = tok
 	}
 }
 
-func lower(ch rune) rune     { return ('a' - 'A') | ch } // returns lower-case ch iff ch is ASCII letter
-func isLetter(ch rune) bool  { return 'a' <= lower(ch) && lower(ch) <= 'z' || ch == '_' }
-func isDecimal(ch rune) bool { return '0' <= ch && ch <= '9' }
-func isHex(ch rune) bool     { return '0' <= ch && ch <= '9' || 'a' <= lower(ch) && lower(ch) <= 'f' }
+func lower(ch: rune): rune {
+	return ('a' - 'A') | ch
+}
+
+// returns lower-case ch iff ch is ASCII letter
+func isLetter(ch: rune): boolean {
+	return 'a' <= lower(ch) && lower(ch) <= 'z' || ch == '_'
+}
+
+func isDecimal(ch: rune): boolean {
+	return '0' <= ch && ch <= '9'
+}
+
+func isHex(ch: rune): boolean {
+	return '0' <= ch && ch <= '9' || 'a' <= lower(ch) && lower(ch) <= 'f'
+}
 
 // digits accepts the sequence { digit | '_' }.
 // If base <= 10, digits accepts any decimal digit but records
@@ -425,24 +467,24 @@ func isHex(ch rune) bool     { return '0' <= ch && ch <= '9' || 'a' <= lower(ch)
 // in *invalid, if *invalid < 0.
 // digits returns a bitset describing whether the sequence contained
 // digits (bit 0 is set), or separators '_' (bit 1 is set).
-func (s *scanner) digits(base int, invalid *int) (digsep int) {
-	if base <= 10 {
-		max := rune('0' + base)
-		for isDecimal(s.ch) || s.ch == '_' {
-			ds := 1
-			if s.ch == '_' {
+func (s: *Scanner) digits(base: int, invalid: *int): (digsep: int) {
+	if (base <= 10) {
+		var max = rune('0' + base)
+		for (isDecimal(s.source.ch) || s.source.ch == '_') {
+			var ds = 1
+			if (s.source.ch == '_') {
 				ds = 2
-			} else if s.ch >= max && *invalid < 0 {
-				_, col := s.pos()
-				*invalid = int(col - s.col) // record invalid rune index
+			} else if (s.source.ch >= max && *invalid < 0) {
+				var _, col = s.pos()
+				(*invalid) = int(col - s.col) // record invalid rune index
 			}
 			digsep |= ds
 			s.nextch()
 		}
 	} else {
-		for isHex(s.ch) || s.ch == '_' {
-			ds := 1
-			if s.ch == '_' {
+		for (isHex(s.source.ch) || s.source.ch == '_') {
+			var ds = 1
+			if (s.source.ch == '_') {
 				ds = 2
 			}
 			digsep |= ds
@@ -452,36 +494,39 @@ func (s *scanner) digits(base int, invalid *int) (digsep int) {
 	return
 }
 
-func (s *scanner) number(seenPoint bool) {
-	ok := true
-	kind := IntLit
-	base := 10        // number base
-	prefix := rune(0) // one of 0 (decimal), '0' (0-octal), 'x', 'o', or 'b'
-	digsep := 0       // bit 0: digit present, bit 1: '_' present
-	invalid := -1     // index of invalid digit in literal, or < 0
-
+func (s: *Scanner) number(seenPoint: boolean) {
+	var ok = true
+	var kind = IntLit
+	var base = 10        // number base
+	var prefix = rune(0) // one of 0 (decimal), '0' (0-octal), 'x', 'o', or 'b'
+	var digsep = 0       // bit 0: digit present, bit 1: '_' present
+	var invalid = -1     // index of invalid digit in literal, or < 0
 	// integer part
-	if !seenPoint {
-		if s.ch == '0' {
+	if (!seenPoint) {
+		if (s.source.ch == '0') {
 			s.nextch()
-			switch lower(s.ch) {
-			case 'x':
+			switch (lower(s.source.ch)) {
+			case 'x': {
 				s.nextch()
 				base, prefix = 16, 'x'
-			case 'o':
+			}
+			case 'o': {
 				s.nextch()
 				base, prefix = 8, 'o'
-			case 'b':
+			}
+			case 'b': {
 				s.nextch()
 				base, prefix = 2, 'b'
-			default:
+			}
+			default: {
 				base, prefix = 8, '0'
 				digsep = 1 // leading 0
 			}
+			}
 		}
 		digsep |= s.digits(base, &invalid)
-		if s.ch == '.' {
-			if prefix == 'o' || prefix == 'b' {
+		if (s.source.ch == '.') {
+			if (prefix == 'o' || prefix == 'b') {
 				s.errorf("invalid radix point in %s literal", baseName(base))
 				ok = false
 			}
@@ -489,134 +534,137 @@ func (s *scanner) number(seenPoint bool) {
 			seenPoint = true
 		}
 	}
-
 	// fractional part
-	if seenPoint {
+	if (seenPoint) {
 		kind = FloatLit
 		digsep |= s.digits(base, &invalid)
 	}
-
-	if digsep&1 == 0 && ok {
+	if (digsep&1 == 0 && ok) {
 		s.errorf("%s literal has no digits", baseName(base))
 		ok = false
 	}
-
 	// exponent
-	if e := lower(s.ch); e == 'e' || e == 'p' {
-		if ok {
-			switch {
-			case e == 'e' && prefix != 0 && prefix != '0':
-				s.errorf("%q exponent requires decimal mantissa", s.ch)
-				ok = false
-			case e == 'p' && prefix != 'x':
-				s.errorf("%q exponent requires hexadecimal mantissa", s.ch)
+	{
+		var e = lower(s.source.ch)
+		if (e == 'e' || e == 'p') {
+			if (ok) {
+				switch () {
+				case e == 'e' && prefix != 0 && prefix != '0': {
+					s.errorf("%q exponent requires decimal mantissa", s.source.ch)
+					ok = false
+				}
+				case e == 'p' && prefix != 'x': {
+					s.errorf("%q exponent requires hexadecimal mantissa", s.source.ch)
+					ok = false
+				}
+				}
+			}
+			s.nextch()
+			kind = FloatLit
+			if (s.source.ch == '+' || s.source.ch == '-') {
+				s.nextch()
+			}
+			digsep = s.digits(10, null) | digsep&2 // don't lose sep bit
+			if (digsep&1 == 0 && ok) {
+				s.errorf("exponent has no digits")
 				ok = false
 			}
-		}
-		s.nextch()
-		kind = FloatLit
-		if s.ch == '+' || s.ch == '-' {
-			s.nextch()
-		}
-		digsep = s.digits(10, nil) | digsep&2 // don't lose sep bit
-		if digsep&1 == 0 && ok {
-			s.errorf("exponent has no digits")
+		} else if (prefix == 'x' && kind == FloatLit && ok) {
+			s.errorf("hexadecimal mantissa requires a 'p' exponent")
 			ok = false
 		}
-	} else if prefix == 'x' && kind == FloatLit && ok {
-		s.errorf("hexadecimal mantissa requires a 'p' exponent")
-		ok = false
 	}
-
 	// suffix 'i'
-	if s.ch == 'i' {
+	if (s.source.ch == 'i') {
 		kind = ImagLit
 		s.nextch()
 	}
-
 	s.setLit(kind, ok) // do this now so we can use s.lit below
-
-	if kind == IntLit && invalid >= 0 && ok {
+	if (kind == IntLit && invalid >= 0 && ok) {
 		s.errorAtf(invalid, "invalid digit %q in %s literal", s.lit[invalid], baseName(base))
 		ok = false
 	}
-
-	if digsep&2 != 0 && ok {
-		if i := invalidSep(s.lit); i >= 0 {
-			s.errorAtf(i, "'_' must separate successive digits")
-			ok = false
+	if (digsep&2 != 0 && ok) {
+		{
+			var i = invalidSep(s.lit)
+			if (i >= 0) {
+				s.errorAtf(i, "'_' must separate successive digits")
+				ok = false
+			}
 		}
 	}
-
 	s.bad = !ok // correct s.bad
 }
 
-func baseName(base int) string {
-	switch base {
-	case 2:
+func baseName(base: int): string {
+	switch (base) {
+	case 2: {
 		return "binary"
-	case 8:
+	}
+	case 8: {
 		return "octal"
-	case 10:
+	}
+	case 10: {
 		return "decimal"
-	case 16:
+	}
+	case 16: {
 		return "hexadecimal"
+	}
 	}
 	panic("invalid base")
 }
 
 // invalidSep returns the index of the first invalid separator in x, or -1.
-func invalidSep(x string) int {
-	x1 := ' ' // prefix char, we only care if it's 'x'
-	d := '.'  // digit, one of '_', '0' (a digit), or '.' (anything else)
-	i := 0
-
+func invalidSep(x: string): int {
+	var x1 = ' ' // prefix char, we only care if it's 'x'
+	var d = '.'  // digit, one of '_', '0' (a digit), or '.' (anything else)
+	var i = 0
 	// a prefix counts as a digit
-	if len(x) >= 2 && x[0] == '0' {
+	if (len(x) >= 2 && x[0] == '0') {
 		x1 = lower(rune(x[1]))
-		if x1 == 'x' || x1 == 'o' || x1 == 'b' {
+		if (x1 == 'x' || x1 == 'o' || x1 == 'b') {
 			d = '0'
 			i = 2
 		}
 	}
-
 	// mantissa and exponent
-	for ; i < len(x); i++ {
-		p := d // previous digit
+	for (; i < len(x); i++) {
+		var p = d // previous digit
 		d = rune(x[i])
-		switch {
-		case d == '_':
-			if p != '0' {
+		switch () {
+		case d == '_': {
+			if (p != '0') {
 				return i
 			}
-		case isDecimal(d) || x1 == 'x' && isHex(d):
+		}
+		case isDecimal(d) || x1 == 'x' && isHex(d): {
 			d = '0'
-		default:
-			if p == '_' {
+		}
+		default: {
+			if (p == '_') {
 				return i - 1
 			}
 			d = '.'
 		}
+		}
 	}
-	if d == '_' {
+	if (d == '_') {
 		return len(x) - 1
 	}
-
 	return -1
 }
 
-func (s *scanner) rune() {
+func (s: *Scanner) rune() {
 	// opening ' has already been consumed
-	ok := true
-
-	n := 0
-	for ; ; n++ {
-		if s.ch == '\'' {
-			if ok {
-				if n == 0 {
+	var ok = true
+	var n = 0
+	for (; ; n++) {
+		if (s.source.ch == '\'') {
+			if (ok) {
+				if (n == 0) {
 					s.errorf("empty rune literal or unescaped '")
 					ok = false
-				} else if n != 1 {
+				} else if (n != 1) {
 					s.errorAtf(0, "more than one character in rune literal")
 					ok = false
 				}
@@ -624,22 +672,22 @@ func (s *scanner) rune() {
 			s.nextch()
 			break
 		}
-		if s.ch == '\\' {
+		if (s.source.ch == '\\') {
 			s.nextch()
-			if !s.escape('\'') {
+			if (!s.escape('\'')) {
 				ok = false
 			}
 			continue
 		}
-		if s.ch == '\n' {
-			if ok {
+		if (s.source.ch == '\n') {
+			if (ok) {
 				s.errorf("newline in rune literal")
 				ok = false
 			}
 			break
 		}
-		if s.ch < 0 {
-			if ok {
+		if (s.source.ch < 0) {
+			if (ok) {
 				s.errorAtf(0, "rune literal not terminated")
 				ok = false
 			}
@@ -647,52 +695,48 @@ func (s *scanner) rune() {
 		}
 		s.nextch()
 	}
-
 	s.setLit(RuneLit, ok)
 }
 
-func (s *scanner) stdString() {
+func (s: *Scanner) stdString() {
 	// opening " has already been consumed
-	ok := true
-
-	for {
-		if s.ch == '"' {
+	var ok = true
+	for () {
+		if (s.source.ch == '"') {
 			s.nextch()
 			break
 		}
-		if s.ch == '\\' {
+		if (s.source.ch == '\\') {
 			s.nextch()
-			if !s.escape('"') {
+			if (!s.escape('"')) {
 				ok = false
 			}
 			continue
 		}
-		if s.ch == '\n' {
+		if (s.source.ch == '\n') {
 			s.errorf("newline in string")
 			ok = false
 			break
 		}
-		if s.ch < 0 {
+		if (s.source.ch < 0) {
 			s.errorAtf(0, "string not terminated")
 			ok = false
 			break
 		}
 		s.nextch()
 	}
-
 	s.setLit(StringLit, ok)
 }
 
-func (s *scanner) rawString() {
+func (s: *Scanner) rawString() {
 	// opening ` has already been consumed
-	ok := true
-
-	for {
-		if s.ch == '`' {
+	var ok = true
+	for () {
+		if (s.source.ch == '`') {
 			s.nextch()
 			break
 		}
-		if s.ch < 0 {
+		if (s.source.ch < 0) {
 			s.errorAtf(0, "string not terminated")
 			ok = false
 			break
@@ -702,61 +746,59 @@ func (s *scanner) rawString() {
 	// We leave CRs in the string since they are part of the
 	// literal (even though they are not part of the literal
 	// value).
-
 	s.setLit(StringLit, ok)
 }
 
-func (s *scanner) comment(text string) {
+func (s: *Scanner) comment(text: string) {
 	s.errorAtf(0, "%s", text)
 }
 
-func (s *scanner) skipLine() {
+func (s: *Scanner) skipLine() {
 	// don't consume '\n' - needed for nlsemi logic
-	for s.ch >= 0 && s.ch != '\n' {
+	for (s.source.ch >= 0 && s.source.ch != '\n') {
 		s.nextch()
 	}
 }
 
-func (s *scanner) lineComment() {
+func (s: *Scanner) lineComment() {
 	// opening has already been consumed
-
-	if s.mode&comments != 0 {
+	if (s.mode&comments != 0) {
 		s.skipLine()
 		s.comment(s.segment())
 		return
 	}
-
 	// are we saving directives? or is this definitely not a directive?
-	if s.mode&directives == 0 || (s.ch != 'g' && s.ch != 'l') {
+	if (s.mode&directives == 0 || (s.source.ch != 'g' && s.source.ch != 'l')) {
 		s.stop()
 		s.skipLine()
 		return
 	}
-
 	// recognize go: or line directives
-	prefix := "go:"
-	if s.ch == 'l' {
+	var prefix = "go:"
+	if (s.source.ch == 'l') {
 		prefix = "line "
 	}
-	for _, m := range prefix {
-		if s.ch != m {
-			s.stop()
-			s.skipLine()
-			return
+	{
+		var m: rune
+		for (_, m = range prefix) {
+			if (s.source.ch != m) {
+				s.stop()
+				s.skipLine()
+				return
+			}
+			s.nextch()
 		}
-		s.nextch()
 	}
-
 	// directive text
 	s.skipLine()
 	s.comment(s.segment())
 }
 
-func (s *scanner) skipComment() bool {
-	for s.ch >= 0 {
-		for s.ch == '*' {
+func (s: *Scanner) skipComment(): boolean {
+	for (s.source.ch >= 0) {
+		for (s.source.ch == '*') {
 			s.nextch()
-			if s.ch == '/' {
+			if (s.source.ch == '/') {
 				s.nextch()
 				return true
 			}
@@ -767,95 +809,147 @@ func (s *scanner) skipComment() bool {
 	return false
 }
 
-func (s *scanner) fullComment() {
+func (s: *Scanner) fullComment() {
 	/* opening has already been consumed */
-
-	if s.mode&comments != 0 {
-		if s.skipComment() {
+	if (s.mode&comments != 0) {
+		if (s.skipComment()) {
 			s.comment(s.segment())
 		}
 		return
 	}
-
-	if s.mode&directives == 0 || s.ch != 'l' {
+	if (s.mode&directives == 0 || s.source.ch != 'l') {
 		s.stop()
 		s.skipComment()
 		return
 	}
-
 	// recognize line directive
 	const prefix = "line "
-	for _, m := range prefix {
-		if s.ch != m {
-			s.stop()
-			s.skipComment()
-			return
+	{
+		var m: rune
+		for (_, m = range prefix) {
+			if (s.source.ch != m) {
+				s.stop()
+				s.skipComment()
+				return
+			}
+			s.nextch()
 		}
-		s.nextch()
 	}
-
 	// directive text
-	if s.skipComment() {
+	if (s.skipComment()) {
 		s.comment(s.segment())
 	}
 }
 
-func (s *scanner) escape(quote rune) bool {
-	var n int
-	var base, max uint32
-
-	switch s.ch {
-	case quote, 'a', 'b', 'f', 'n', 'r', 't', 'v', '\\':
+func (s: *Scanner) escape(quote: rune): boolean {
+	var n: int
+	var base: uint32
+	var max: uint32
+	switch (s.source.ch) {
+	case quote, 'a', 'b', 'f', 'n', 'r', 't', 'v', '\\': {
 		s.nextch()
 		return true
-	case '0', '1', '2', '3', '4', '5', '6', '7':
+	}
+	case '0', '1', '2', '3', '4', '5', '6', '7': {
 		n, base, max = 3, 8, 255
-	case 'x':
+	}
+	case 'x': {
 		s.nextch()
 		n, base, max = 2, 16, 255
-	case 'u':
+	}
+	case 'u': {
 		s.nextch()
 		n, base, max = 4, 16, unicode.MaxRune
-	case 'U':
+	}
+	case 'U': {
 		s.nextch()
 		n, base, max = 8, 16, unicode.MaxRune
-	default:
-		if s.ch < 0 {
+	}
+	default: {
+		if (s.source.ch < 0) {
 			return true // complain in caller about EOF
 		}
 		s.errorf("unknown escape")
 		return false
 	}
-
-	var x uint32
-	for i := n; i > 0; i-- {
-		if s.ch < 0 {
-			return true // complain in caller about EOF
-		}
-		d := base
-		if isDecimal(s.ch) {
-			d = uint32(s.ch) - '0'
-		} else if 'a' <= lower(s.ch) && lower(s.ch) <= 'f' {
-			d = uint32(lower(s.ch)) - 'a' + 10
-		}
-		if d >= base {
-			s.errorf("invalid character %q in %s escape", s.ch, baseName(int(base)))
-			return false
-		}
-		// d < base
-		x = x*base + d
-		s.nextch()
 	}
-
-	if x > max && base == 8 {
+	var x: uint32
+	{
+		var i = n
+		for (; i > 0; i--) {
+			if (s.source.ch < 0) {
+				return true // complain in caller about EOF
+			}
+			var d = base
+			if (isDecimal(s.source.ch)) {
+				d = uint32(s.source.ch) - '0'
+			} else if ('a' <= lower(s.source.ch) && lower(s.source.ch) <= 'f') {
+				d = uint32(lower(s.source.ch)) - 'a' + 10
+			}
+			if (d >= base) {
+				s.errorf("invalid character %q in %s escape", s.source.ch, baseName(int(base)))
+				return false
+			}
+			// d < base
+			x = x*base + d
+			s.nextch()
+		}
+	}
+	if (x > max && base == 8) {
 		s.errorf("octal escape value %d > 255", x)
 		return false
 	}
-
-	if x > max || 0xD800 <= x && x < 0xE000 /* surrogate range */ {
+	if (x > max || 0xD800 <= x && x < 0xE000 /* surrogate range */) {
 		s.errorf("escape is invalid Unicode code point %#U", x)
 		return false
 	}
-
 	return true
+}
+
+// Migration note: forwarding for the embedded source field;
+// embedding promotion has no native Gecko spelling.
+func (x: *Scanner) error(msg: string) {
+	x.source.error(msg)
+}
+
+// Migration note: forwarding for the embedded source field;
+// embedding promotion has no native Gecko spelling.
+func (x: *Scanner) fill() {
+	x.source.fill()
+}
+
+// Migration note: forwarding for the embedded source field;
+// embedding promotion has no native Gecko spelling.
+func (x: *Scanner) nextch() {
+	x.source.nextch()
+}
+
+// Migration note: forwarding for the embedded source field;
+// embedding promotion has no native Gecko spelling.
+func (x: *Scanner) pos(): (line: uint, col: uint) {
+	return x.source.pos()
+}
+
+// Migration note: forwarding for the embedded source field;
+// embedding promotion has no native Gecko spelling.
+func (x: *Scanner) rewind() {
+	x.source.rewind()
+}
+
+// Migration note: forwarding for the embedded source field;
+// embedding promotion has no native Gecko spelling.
+func (x: *Scanner) segment(): string {
+	return x.source.segment()
+}
+
+// Migration note: forwarding for the embedded source field;
+// embedding promotion has no native Gecko spelling.
+func (x: *Scanner) start() {
+	x.source.start()
+}
+
+// Migration note: forwarding for the embedded source field;
+// embedding promotion has no native Gecko spelling.
+func (x: *Scanner) stop() {
+	x.source.stop()
 }

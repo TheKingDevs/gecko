@@ -1,160 +1,159 @@
 // Copyright 2015 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package ssacompile
 
-import (
-	"cmd/compile/internal/ssa"
-	"cmd/compile/internal/ssa/block"
-	"cmd/internal/src"
-)
+import ssa from "cmd/compile/internal/ssa"
+import block from "cmd/compile/internal/ssa/block"
+import src from "cmd/internal/src"
 
 // deadcode removes dead code from f.
-func deadcode(f *ssa.Func) {
+func deadcode(f: *ssa.Func) {
 	// deadcode after regalloc is forbidden for now. Regalloc
 	// doesn't quite generate legal SSA which will lead to some
 	// required moves being eliminated. See the comment at the
 	// top of regalloc.gk for details.
 	// TODO: regalloc now generates strict SSA, figure out
 	// what subset of the deadcode pass we can run.
-	if f.RegAlloc != nil {
+	if (f.RegAlloc != null) {
 		f.Fatalf("deadcode after regalloc")
 	}
-
 	// Find reachable blocks.
-	reachable := ssa.ReachableBlocks(f)
-
+	var reachable = ssa.ReachableBlocks(f)
 	// Get rid of edges from dead to live code.
-	for _, b := range f.Blocks {
-		if reachable[b.ID] {
+	var b: *ssa.Block
+	for (_, b = range f.Blocks) {
+		if (reachable[b.ID]) {
 			continue
 		}
-		for i := 0; i < len(b.Succs); {
-			e := b.Succs[i]
-			if reachable[e.B.ID] {
+		var i = 0
+		for (i = 0; i < len(b.Succs);) {
+			var e = b.Succs[i]
+			if (reachable[e.B.ID]) {
 				b.RemoveEdge(i)
 			} else {
 				i++
 			}
 		}
 	}
-
 	// Get rid of dead edges from live code.
-	for _, b := range f.Blocks {
-		if !reachable[b.ID] {
+	var b2: *ssa.Block
+	for (_, b2 = range f.Blocks) {
+		if (!reachable[b2.ID]) {
 			continue
 		}
-		if b.Kind != block.BlockFirst {
+		if (b2.Kind != block.BlockFirst) {
 			continue
 		}
-		b.RemoveEdge(1)
-		b.Kind = block.BlockPlain
-		b.Likely = ssa.BranchUnknown
+		b2.RemoveEdge(1)
+		b2.Kind = block.BlockPlain
+		b2.Likely = ssa.BranchUnknown
 	}
-
 	// Splice out any copies introduced during dead block removal.
 	copyelim(f)
-
 	// Find live values.
-	live, order := ssa.LiveValues(f, reachable)
+	var live, order = ssa.LiveValues(f, reachable)
 	defer func() { f.Cache.FreeBoolSlice(live) }()
 	defer func() { f.Cache.FreeValueSlice(order) }()
-
 	// Remove dead & duplicate entries from namedValues map.
-	s := f.NewSparseSet(f.NumValues())
+	var s = f.NewSparseSet(f.NumValues())
 	defer f.RetSparseSet(s)
-	i := 0
-	for _, name := range f.Names {
-		j := 0
+	var i = 0
+	var name: ssa.LocalSlot
+	for (_, name = range f.Names) {
+		var j = 0
 		s.Clear()
-		values := f.NamedValues[name]
-		for _, v := range values {
-			if live[v.ID] && !s.Contains(v.ID) {
+		var values = f.NamedValues[name]
+		var v: *ssa.Value
+		for (_, v = range values) {
+			if (live[v.ID] && !s.Contains(v.ID)) {
 				values[j] = v
 				j++
 				s.Add(v.ID)
 			}
 		}
-		if j == 0 {
+		if (j == 0) {
 			delete(f.NamedValues, name)
 		} else {
 			f.Names[i] = name
 			i++
-			for k := len(values) - 1; k >= j; k-- {
-				values[k] = nil
+			var k = len(values) - 1
+			for (; k >= j; k--) {
+				values[k] = null
 			}
 			f.NamedValues[name] = values[:j]
 		}
 	}
 	clear(f.Names[i:])
 	f.Names = f.Names[:i]
-
-	pendingLines := f.CachedLineStarts // Holds statement boundaries that need to be moved to a new value/block
+	var pendingLines = f.CachedLineStarts // Holds statement boundaries that need to be moved to a new value/block
 	pendingLines.Clear()
-
 	// Unlink values and conserve statement boundaries
-	for i, b := range f.Blocks {
-		if !reachable[b.ID] {
+	var i2: int
+	var b3: *ssa.Block
+	for (i2, b3 = range f.Blocks) {
+		if (!reachable[b3.ID]) {
 			// TODO what if control is statement boundary? Too late here.
-			b.ResetControls()
+			b3.ResetControls()
 		}
-		for _, v := range b.Values {
-			if !live[v.ID] {
+		var v: *ssa.Value
+		for (_, v = range b3.Values) {
+			if (!live[v.ID]) {
 				v.ResetArgs()
-				if v.Pos.IsStmt() == src.PosIsStmt && reachable[b.ID] {
-					pendingLines.Set(v.Pos, int32(i)) // TODO could be more than one pos for a line
+				if (v.Pos.IsStmt() == src.PosIsStmt && reachable[b3.ID]) {
+					pendingLines.Set(v.Pos, int32(i2)) // TODO could be more than one pos for a line
 				}
 			}
 		}
 	}
-
 	// Find new homes for lost lines -- require earliest in data flow with same line that is also in same block
-	for i := len(order) - 1; i >= 0; i-- {
-		w := order[i]
-		if j, ok := pendingLines.Get(w.Pos); ok && f.Blocks[j] == w.Block {
+	var i3 = len(order) - 1
+	for (; i3 >= 0; i3--) {
+		var w = order[i3]
+		var j, ok = pendingLines.Get(w.Pos)
+		if (ok && f.Blocks[j] == w.Block) {
 			w.Pos = w.Pos.WithIsStmt()
 			pendingLines.Remove(w.Pos)
 		}
 	}
-
 	// Any boundary that failed to match a live value can move to a block end
-	pendingLines.ForeachEntry(func(j int32, l uint, bi int32) {
-		b := f.Blocks[bi]
-		if b.Pos.Line() == l && b.Pos.FileIndex() == j {
+	pendingLines.ForeachEntry(func(j: int32, l: uint, bi: int32) {
+		var b = f.Blocks[bi]
+		if ( b.Pos.Line() == l && b.Pos.FileIndex() == j) {
 			b.Pos = b.Pos.WithIsStmt()
 		}
 	})
-
 	// Remove dead values from blocks' value list. Return dead
 	// values to the allocator.
-	for _, b := range f.Blocks {
-		i := 0
-		for _, v := range b.Values {
-			if live[v.ID] {
-				b.Values[i] = v
+	var b4: *ssa.Block
+	for (_, b4 = range f.Blocks) {
+		var i = 0
+		var v: *ssa.Value
+		for (_, v = range b4.Values) {
+			if (live[v.ID]) {
+				b4.Values[i] = v
 				i++
 			} else {
 				f.FreeValue(v)
 			}
 		}
-		b.TruncateValues(i)
+		b4.TruncateValues(i)
 	}
-
 	// Remove unreachable blocks. Return dead blocks to allocator.
-	i = 0
-	for _, b := range f.Blocks {
-		if reachable[b.ID] {
-			f.Blocks[i] = b
-			i++
+	i3 = 0
+	var b5: *ssa.Block
+	for (_, b5 = range f.Blocks) {
+		if (reachable[b5.ID]) {
+			f.Blocks[i3] = b5
+			i3++
 		} else {
-			if len(b.Values) > 0 {
-				b.Fatalf("live values in unreachable block %v: %v", b, b.Values)
+			if (len(b5.Values) > 0) {
+				b5.Fatalf("live values in unreachable block %v: %v", b5, b5.Values)
 			}
-			f.FreeBlock(b)
+			f.FreeBlock(b5)
 		}
 	}
 	// zero remainder to help GC
-	clear(f.Blocks[i:])
-	f.Blocks = f.Blocks[:i]
+	clear(f.Blocks[i3:])
+	f.Blocks = f.Blocks[:i3]
 }

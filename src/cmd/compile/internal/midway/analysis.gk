@@ -1,80 +1,81 @@
 // Copyright 2026 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package midway
 
-import (
-	"cmd/compile/internal/base"
-	"cmd/compile/internal/syntax"
-	"cmd/compile/internal/types2"
-)
+import base from "cmd/compile/internal/base"
+import syntax from "cmd/compile/internal/syntax"
+import types2 from "cmd/compile/internal/types2"
+import iter from "iter"
+import math from "math"
 
-// Analyzer holds the state for SIMD dependency analysis
-type Analyzer struct {
-	pkg                *types2.Package
-	info               *types2.Info
-	isDependentObj     map[types2.Object]bool // does an Object depend on a simd type in some way?
-	isDependentMethod  map[types2.Object]bool // is this dependent Object also a method? (methods are not renamed, their types are)
-	hasDependentMethod map[types2.Type]bool   // is this a type that has a dependent method?
-	visited            map[types2.Type]bool   // if in map, type has been visited, and value is whether type is dependent
-	inSimd             bool                   // true if the current package is the simd package (which is a special case)
+// Analyzer holds the state for SIMD dependency analysis.
+interface Analyzer {
+	pkg: *types2.Package
+	info: *types2.Info
+	isDependentObj: map[types2.Object]boolean // does an Object depend on a simd type in some way?
+	isDependentMethod: map[types2.Object]boolean // is this dependent Object also a method? (methods are not renamed, their types are)
+	visited: map[types2.Type]boolean   // finalized memoization of isDependentType
+	inSimd: boolean                   // true if the current package is the simd package (which is a special case)
 }
 
-func NewAnalyzer(pkg *types2.Package, info *types2.Info) *Analyzer {
+export Analyzer
+
+func NewAnalyzer(pkg: *types2.Package, info: *types2.Info): *Analyzer {
 	return &Analyzer{
-		pkg:                pkg,
-		info:               info,
-		isDependentObj:     make(map[types2.Object]bool),
-		isDependentMethod:  make(map[types2.Object]bool),
-		hasDependentMethod: make(map[types2.Type]bool),
-		visited:            make(map[types2.Type]bool),
-		inSimd:             pkg.Path() == SimdPkg,
+		pkg:               pkg,
+		info:              info,
+		isDependentObj:    make(map[types2.Object]boolean),
+		isDependentMethod: make(map[types2.Object]boolean),
+		visited:           make(map[types2.Type]boolean),
+		inSimd:            pkg.Path() == SimdPkg,
 	}
 }
 
-// Analyze builds the set of SIMD-dependent objects
-func (a *Analyzer) Analyze(files []*syntax.File) bool {
+export NewAnalyzer
+
+// Analyze builds the set of SIMD-dependent objects.
+func (a: *Analyzer) Analyze(files: []*syntax.File): boolean {
 	// Phase 1: Seed dependence from types and signatures
-	hdmsize := len(a.hasDependentMethod)
-
-	for {
-		for _, obj := range a.info.Defs {
-			if obj != nil {
-				a.markIfDependent(obj)
-			}
+	var obj: types2.Object
+	for (_, obj = range a.info.Defs) {
+		if (obj != null) {
+			a.markIfDependent(obj)
 		}
-		for _, obj := range a.info.Uses {
-			if obj != nil {
-				a.markIfDependent(obj)
-			}
-		}
-		if hdmsize == len(a.hasDependentMethod) {
-			break
-		}
-		if base.Debug.Simd > 0 {
-			base.Warn("hasDependentMethod increased from %d to %d", hdmsize, len(a.hasDependentMethod))
-		}
-		hdmsize = len(a.hasDependentMethod)
-		clear(a.visited)
 	}
-
-	// Phase 2: Transitive closure via function bodies
-	changed := true
-	for changed {
+	for (_, obj = range a.info.Uses) {
+		if (obj != null) {
+			a.markIfDependent(obj)
+		}
+	}
+	// Phase 2: Transitive closure via function bodies.
+	//
+	// SIMD-typed package vars were already marked in Phase 1. Package vars
+	// with non-SIMD types but SIMD-dependent initializers ("boundary" vars,
+	// e.g. `var x = simd.Int32s{} == simd.Int32s{}`) stay a single unrenamed
+	// variable, so reading them does not make callers or other initializers
+	// SIMD-dependent; Phase 3 ensures Analyze still reports true for them and
+	// rewriteTopLevelVarDecl splits/rewrites their initializers directly.
+	var changed = true
+	for (changed) {
 		changed = false
-		for _, file := range files {
-			for _, decl := range file.DeclList {
-				if fn, ok := decl.(*syntax.FuncDecl); ok {
-					if fn.Name == nil {
+		var file: *syntax.File
+		for (_, file = range files) {
+			var decl: syntax.Decl
+			for (_, decl = range file.DeclList) {
+				var fn, ok = decl.(*syntax.FuncDecl)
+				if (ok) {
+					if (fn.Name == null || fn.Name.Value == "_") {
 						continue
 					}
-					obj := a.info.Defs[fn.Name]
-					if obj == nil || a.isDependentObj[obj] {
+					obj = a.info.Defs[fn.Name]
+					if (obj == null || a.isDependentObj[obj]) {
 						continue
 					}
-
-					if a.hasBodyDependency(fn) {
+					if (a.hasBodyDependency(fn)) {
+						if (base.Debug.Simd > 0) {
+							base.Warn("%s: %v is simd-dependent (from body)", obj.Pos().String(), obj)
+						}
 						a.isDependentObj[obj] = true
 						changed = true
 					}
@@ -82,41 +83,75 @@ func (a *Analyzer) Analyze(files []*syntax.File) bool {
 			}
 		}
 	}
-
-	return len(a.isDependentObj) > 0
+	// Phase 3: Identify package-level variable declarations with SIMD-dependent initializers.
+	if (len(a.isDependentObj) > 0 && base.Debug.Simd == 0) {
+		return true
+	}
+	var hasDependentInit = false
+	var file3: *syntax.File
+	for (_, file3 = range files) {
+		var decl3: syntax.Decl
+		for (_, decl3 = range file3.DeclList) {
+			var d, ok = decl3.(*syntax.VarDecl)
+			if (ok && a.varDeclHasDependentInit(d)) {
+				if (base.Debug.Simd > 0) {
+					base.Warn("%s: var decl has simd-dependent initializer", d.Pos().String())
+					hasDependentInit = true
+				} else {
+					return true
+				}
+			}
+		}
+	}
+	return len(a.isDependentObj) > 0 || hasDependentInit
 }
 
-func (a *Analyzer) hasBodyDependency(fn *syntax.FuncDecl) bool {
-	if fn.Body == nil {
+export Analyze
+
+func (a: *Analyzer) varDeclHasDependentInit(d: *syntax.VarDecl): boolean {
+	return d.Values != null && (a.hasNodeDependency(d.Type) || a.hasNodeDependency(d.Values))
+}
+
+func (a: *Analyzer) hasBodyDependency(fn: *syntax.FuncDecl): boolean {
+	if (fn.Body == null) {
 		return false
 	}
 	// Walk the body and check identifiers
+	return a.hasNodeDependency(fn.Body)
+}
+
+func (a: *Analyzer) hasNodeDependency(node: syntax.Node): boolean {
+	if (node == null) {
+		return false
+	}
+	// Walk the node and check identifiers
 	// This will also note any variable references that are dependent.
-	found := false
-	syntax.Inspect(fn.Body, func(n syntax.Node) bool {
-		if id, ok := n.(*syntax.Name); ok {
-			obj := a.info.Uses[id]
-			if obj == nil {
+	var found = false
+	syntax.Inspect(node, func(n: syntax.Node): boolean {
+		var id, ok = n.(*syntax.Name)
+		if (ok) {
+			var obj = a.info.Uses[id]
+			if ( obj == null) {
 				obj = a.info.Defs[id]
 			}
-			if obj != nil {
-				if _, isFunc := obj.(*types2.Func); !isFunc {
-					if a.isDependentObj[obj] {
-						found = true
-						return false
-					}
-				} else {
-					sig := obj.Type().(*types2.Signature)
-					if a.HasDependentSignature(sig) {
+			if ( obj != null) {
+				// A function that is dependent only through its body gets a
+				// dispatcher, so calling it doesn't make the caller dependent.
+				// A function with a dependent signature is caught by the
+				// isDependentType check below.
+				var _, isFunc = obj.(*types2.Func)
+				if (!isFunc) {
+					if ( a.isDependentObj[obj]) {
 						found = true
 						return false
 					}
 				}
-				if a.isDependentType(obj.Type()) {
+				if ( a.isDependentType(obj.Type())) {
 					// Whatever this is, it makes the outer object dependent.
 					// If this is a package variable with dependent type, mark the
 					// variable as dependent, so that references to it become dependent.
-					if obj, ok := obj.(*types2.Var); ok && obj.Kind() == types2.PackageVar {
+					obj, ok = obj.(*types2.Var)
+					if (ok && isPkgScope(obj)) {
 						// everything else is nested within a dependent function/struct/scope
 						// and does not need its own renaming
 						a.isDependentObj[obj] = true
@@ -124,7 +159,7 @@ func (a *Analyzer) hasBodyDependency(fn *syntax.FuncDecl) bool {
 					found = true
 					return false
 				}
-				if isBaseSimdTypeObj(obj) {
+				if ( isBaseSimdTypeObj(obj)) {
 					found = true
 					return false
 				}
@@ -135,51 +170,76 @@ func (a *Analyzer) hasBodyDependency(fn *syntax.FuncDecl) bool {
 	return found
 }
 
-func (a *Analyzer) markIfDependent(obj types2.Object) bool {
-	if a.isDependentObj[obj] {
+// isPkgScope reports whether obj is a non-blank package-level declaration.
+// Blank declarations have a nil parent; predeclared objects have a nil Pkg.
+func isPkgScope(obj: types2.Object): boolean {
+	return obj.Pkg() != null && obj.Parent() == obj.Pkg().Scope()
+}
+
+func (a: *Analyzer) markIfDependent(obj: types2.Object): boolean {
+	if (a.isDependentObj[obj]) {
 		return true
 	}
-
-	isDep := false
-	isDepMeth := false
-	switch obj := obj.(type) {
-	case *types2.Var:
-		if obj.Kind() == types2.PackageVar {
-			isDep = a.isDependentType(obj.Type())
-		}
-	case *types2.TypeName:
-		isDep = a.isDependentType(obj.Type())
-	case *types2.Func:
-		sig := obj.Type().(*types2.Signature)
-		if a.HasDependentSignature(sig) {
-			// NOT dependent if it is a method of one of the base SIMD types.
-			// TODO: what about aliases of base SIMD types?
-			if rcv := sig.Recv(); rcv == nil {
-				isDep = true
-			} else if named, ok := rcv.Type().(*types2.Named); !ok || !isBaseSimdType(named) {
-				isDep = true
-				t := rcv.Type()
-				if !a.isDependentType(t) {
-					a.markHasMethod(t)
-				}
-				isDepMeth = true
+	var isDep = false
+	var isDepMeth = false
+	// Migration note: type switches have no native spelling;
+	// the cases are spelled as type assertions, in the same order.
+	{
+		var objVar, isVar = obj.(*types2.Var)
+		var objTypeName, isTypeName = obj.(*types2.TypeName)
+		var objFunc, isFunc = obj.(*types2.Func)
+		switch () {
+		case isVar: {
+			var obj = objVar
+			if (isPkgScope(obj)) {
+				isDep = a.isDependentType(obj.Type())
 			}
 		}
+		case isTypeName: {
+			var obj = objTypeName
+			// Only non-blank package-level type declarations are specialized and
+			// suffixed. Type parameters live in their declaration's type-param
+			// scope, local types live in a block scope, and blank "_" declarations
+			// (both type parameters and "type _ = ...") have a nil parent.
+			if (isPkgScope(obj)) {
+				isDep = a.isDependentType(obj.Type())
+			}
+		}
+		case isFunc: {
+			var obj = objFunc
+			// Blank functions and methods are never callable and are skipped by
+			// noder, so they must not be specialized or suffixed (which would
+			// cause multiple "_" declarations to collide as "_@simd*").
+			if (obj.Name() == "_") {
+				break
+			}
+			var sig = obj.Signature()
+			if (a.HasDependentSignature(sig)) {
+				// NOT dependent if it is a method of one of the base SIMD types.
+				// TODO: what about aliases of base SIMD types?
+				var rcv = sig.Recv()
+				if (rcv == null) {
+					isDep = true
+				} else if (!isBaseSimdType(rcv.Type())) {
+					isDep = true
+					isDepMeth = true
+				}
+			}
+		}
+		}
 	}
-
 	// Also check if obj name is "simd.Type" (base case)
-	if isBaseSimdTypeObj(obj) {
+	if (isBaseSimdTypeObj(obj)) {
 		isDep = true
 	}
-
-	if isDep {
-		if base.Debug.Simd > 0 {
+	if (isDep) {
+		if (base.Debug.Simd > 0) {
 			base.Warn("%s: %v is simd-dependent", obj.Pos().String(), obj)
 		}
 		a.isDependentObj[obj] = true
 	}
-	if isDepMeth {
-		if base.Debug.Simd > 0 {
+	if (isDepMeth) {
+		if (base.Debug.Simd > 0) {
 			base.Warn("%s: %v is simd-dependent method", obj.Pos().String(), obj)
 		}
 		a.isDependentMethod[obj] = true
@@ -187,110 +247,352 @@ func (a *Analyzer) markIfDependent(obj types2.Object) bool {
 	return isDep
 }
 
-func (a *Analyzer) isDependentType(t types2.Type) bool {
-	return a.checkTypeRecursive(t)
+// sccs yields the strongly connected components reachable from root in
+// reverse topological order (dependencies before dependents), using Tarjan's
+// algorithm. The yielded slice aliases internal stack storage and is valid
+// only until the next iteration.
+func sccs[T: comparable](root: T, edges: func(a: T): iter.Seq[T]): iter.Seq[[]T] {
+	return func(yield: func(a: []T): boolean) {
+		var idx = make(map[T]int)
+		var stack: []T
+		var nextIdx = 1
+		const done = math.MaxInt
+
+		var dfs: func(v: T): (low: int, cont: boolean)
+		dfs = func(v: T): (result: int, result2: boolean) {
+			var i = nextIdx
+			nextIdx++
+			idx[v] = i
+			var low = i
+			var top = len(stack)
+			stack = append(stack, v)
+
+			var w: T
+			for (w = range edges(v) ) {
+				var wi = idx[w]
+				if (wi == 0) {
+					var wLow, ok = dfs(w)
+					if ( !ok) {
+						return 0, false
+					}
+					low = min(low, wLow)
+				} else if ( wi < done) {
+					low = min(low, wi)
+				}
+			}
+
+			if ( low == i) {
+				var scc = stack[top:]
+				var x: T
+				for (_, x = range scc ) {
+					idx[x] = done
+				}
+				var cont = yield(scc)
+				stack = stack[:top]
+				if ( !cont) {
+					return 0, false
+				}
+			}
+			return low, true
+		}
+
+		dfs(root)
+	}
 }
 
-func (a *Analyzer) checkTypeRecursive(t types2.Type) bool {
-	if t == nil {
+// visitType yields the types directly referenced by t.
+// For instantiated *types2.Named and *types2.Alias types, it yields only the
+// generic origin and type arguments, avoiding lazy expansion of *types2.Named
+// instances and redundant traversal of substituted alias RHSes.
+func visitType(t: types2.Type): iter.Seq[types2.Type] {
+	return func(yield: func(a: types2.Type): boolean) {
+		// Migration note: type switches have no native spelling;
+		// the cases are spelled as type assertions, in the same order.
+		{
+			var _, isBasic = t.(*types2.Basic)
+			var tNamed, isNamed = t.(*types2.Named)
+			var tAlias, isAlias = t.(*types2.Alias)
+			var tTypeParam, isTypeParam = t.(*types2.TypeParam)
+			var tPointer, isPointer = t.(*types2.Pointer)
+			var tSlice, isSlice = t.(*types2.Slice)
+			var tArray, isArray = t.(*types2.Array)
+			var tMap, isMap = t.(*types2.Map)
+			var tChan, isChan = t.(*types2.Chan)
+			var tStruct, isStruct = t.(*types2.Struct)
+			var tSignature, isSignature = t.(*types2.Signature)
+			var tTuple, isTuple = t.(*types2.Tuple)
+			var tInterface, isInterface = t.(*types2.Interface)
+			var tUnion, isUnion = t.(*types2.Union)
+			switch () {
+			case isBasic: {
+			}
+			case isNamed: {
+				var t = tNamed
+				var origNamed = t.Origin()
+				var iNamed: int
+				if (origNamed != t) {
+					if ( !yield(origNamed)) {
+						return
+					}
+					for (iNamed = range t.TypeArgs().Len() ) {
+						if ( !yield(t.TypeArgs().At(iNamed))) {
+							return
+						}
+					}
+					return
+				}
+				if ( !yield(t.Underlying())) {
+					return
+				}
+				for (iNamed = range t.TypeParams().Len() ) {
+					if ( !yield(t.TypeParams().At(iNamed))) {
+						return
+					}
+				}
+				// Inspect methods so types whose SIMD dependence appears only in
+				// their method set (not their fields) are still detected.
+				for (iNamed = range t.NumMethods() ) {
+					if ( !yield(t.Method(iNamed).Signature())) {
+						return
+					}
+				}
+			}
+			case isAlias: {
+				var t = tAlias
+				var origAlias = t.Origin()
+				var iAlias: int
+				if (origAlias != t) {
+					if ( !yield(origAlias)) {
+						return
+					}
+					for (iAlias = range t.TypeArgs().Len() ) {
+						if ( !yield(t.TypeArgs().At(iAlias))) {
+							return
+						}
+					}
+					return
+				}
+				if ( !yield(t.Rhs())) {
+					return
+				}
+				for (iAlias = range t.TypeParams().Len() ) {
+					if ( !yield(t.TypeParams().At(iAlias))) {
+						return
+					}
+				}
+			}
+			case isTypeParam: {
+				var t = tTypeParam
+				yield(t.Constraint())
+			}
+			case isPointer: {
+				var t = tPointer
+				yield(t.Elem())
+			}
+			case isSlice: {
+				var t = tSlice
+				yield(t.Elem())
+			}
+			case isArray: {
+				var t = tArray
+				yield(t.Elem())
+			}
+			case isMap: {
+				var t = tMap
+				if ( !yield(t.Key())) {
+					return
+				}
+				yield(t.Elem())
+			}
+			case isChan: {
+				var t = tChan
+				yield(t.Elem())
+			}
+			case isStruct: {
+				var t = tStruct
+				var iStruct: int
+				for (iStruct = range t.NumFields() ) {
+					if ( !yield(t.Field(iStruct).Type())) {
+						return
+					}
+				}
+			}
+			case isSignature: {
+				var t = tSignature
+				var iSig: int
+				for (iSig = range t.TypeParams().Len() ) {
+					if ( !yield(t.TypeParams().At(iSig))) {
+						return
+					}
+				}
+				for (iSig = range t.RecvTypeParams().Len() ) {
+					if ( !yield(t.RecvTypeParams().At(iSig))) {
+						return
+					}
+				}
+				for (iSig = range t.Params().Len() ) {
+					if ( !yield(t.Params().At(iSig).Type())) {
+						return
+					}
+				}
+				for (iSig = range t.Results().Len() ) {
+					if ( !yield(t.Results().At(iSig).Type())) {
+						return
+					}
+				}
+				var recv = t.Recv()
+				if (recv != null) {
+					yield(recv.Type())
+				}
+			}
+			case isTuple: {
+				var t = tTuple
+				var iTuple: int
+				for (iTuple = range t.Len() ) {
+					if ( !yield(t.At(iTuple).Type())) {
+						return
+					}
+				}
+			}
+			case isInterface: {
+				var t = tInterface
+				var iIface: int
+				for (iIface = range t.NumExplicitMethods() ) {
+					if ( !yield(t.ExplicitMethod(iIface).Signature())) {
+						return
+					}
+				}
+				for (iIface = range t.NumEmbeddeds() ) {
+					if ( !yield(t.EmbeddedType(iIface))) {
+						return
+					}
+				}
+			}
+			case isUnion: {
+				var t = tUnion
+				var iUnion: int
+				for (iUnion = range t.Len() ) {
+					if ( !yield(t.Term(iUnion).Type())) {
+						return
+					}
+				}
+			}
+			default: {
+				base.Fatalf("unexpected type %T", t)
+			}
+			}
+		}
+	}
+}
+
+// isDependentType reports whether root transitively depends on a portable SIMD
+// type through its definition, generic parameters/arguments, constraints, or
+// methods. Results are finalized per strongly connected component and memoized
+// in a.visited so cyclic types are resolved accurately.
+func (a: *Analyzer) isDependentType(root: types2.Type): boolean {
+	if (root == null) {
 		return false
 	}
-	if a.hasDependentMethod[t] {
-		a.visited[t] = true
-	}
-	if b, ok := a.visited[t]; ok {
-		return b // Break cycles
-	}
-	a.visited[t] = false
-
-	memo := func(b bool) bool {
-		a.visited[t] = b
+	var b, ok = a.visited[root]
+	if (ok) {
 		return b
 	}
-
-	// Unwrap aliases
-	if named, ok := t.(*types2.Named); ok {
-		if isBaseSimdType(named) {
-			return memo(true)
-		}
-		if a.checkTypeRecursive(named.Underlying()) {
-			return memo(true)
-		}
-	}
-
-	switch t := t.(type) {
-	case *types2.Basic:
-		return false
-	case *types2.Pointer:
-		return memo(a.checkTypeRecursive(t.Elem()))
-	case *types2.Slice:
-		return memo(a.checkTypeRecursive(t.Elem()))
-	case *types2.Array:
-		return memo(a.checkTypeRecursive(t.Elem()))
-	case *types2.Map:
-		return memo(a.checkTypeRecursive(t.Key()) ||
-			a.checkTypeRecursive(t.Elem()))
-	case *types2.Chan:
-		return memo(a.checkTypeRecursive(t.Elem()))
-	case *types2.Struct:
-		for i := 0; i < t.NumFields(); i++ {
-			if a.checkTypeRecursive(t.Field(i).Type()) {
-				return memo(true)
-			}
-		}
-	case *types2.Signature:
-		return memo(a.HasDependentSignature(t))
-	case *types2.Tuple:
-		for i := 0; i < t.Len(); i++ {
-			if a.checkTypeRecursive(t.At(i).Type()) {
-				return memo(true)
-			}
-		}
-	case *types2.Alias:
-		return memo(a.checkTypeRecursive(types2.Unalias(t)))
-	}
-	return false
-}
-
-// This attempts to mark types that are not otherwise dependent
-// as being dependent, if they have a method with a dependent
-// signature.
-func (a *Analyzer) markHasMethod(t types2.Type) {
-	if t == nil {
-		return
-	}
-	if a.hasDependentMethod[t] {
-		return
-	}
-
-	a.hasDependentMethod[t] = true
-
-	switch t := t.(type) {
-	case *types2.Pointer:
-		a.markHasMethod(t.Elem())
-	case *types2.Alias:
-		a.markHasMethod(t.Rhs())
-	}
-	return
-}
-
-func isBaseSimdType(t *types2.Named) bool {
-	return isBaseSimdTypeObj(t.Obj())
-}
-
-func isBaseSimdTypeObj(obj types2.Object) bool {
-	if obj == nil || obj.Pkg() == nil {
+	_, ok = root.(*types2.Basic)
+	if (ok) {
+		a.visited[root] = false
 		return false
 	}
-	if obj.Pkg().Path() != SimdPkg {
+	if (isBaseSimdType(root)) {
+		a.visited[root] = true
+		return true
+	}
+	// Prune edges to types whose dependence is already final in a.visited:
+	// either memoized by an earlier call, or in an SCC already yielded (and
+	// finalized below) during this walk. sccs has already marked the latter
+	// done and would ignore them anyway, so pruning only avoids re-walking
+	// resolved type graphs. The dependence check below still consults
+	// a.visited for every edge, including pruned ones.
+	var unvisitedEdges = func(t: types2.Type): iter.Seq[types2.Type] {
+		return func(yield: func(a: types2.Type): boolean) {
+			if ( isBaseSimdType(t)) {
+				return
+			}
+			var u: types2.Type
+			for (u = range visitType(t) ) {
+				_, ok = a.visited[u]
+				if (ok) {
+					continue
+				}
+				if ( !yield(u)) {
+					return
+				}
+			}
+		}
+	}
+	var scc: []types2.Type
+	for (scc = range sccs(root, unvisitedEdges)) {
+		// The whole SCC is either dependent or not. Check if any type in the
+		// SCC is a SIMD type itself, or directly references a SIMD-dependent
+		// type.
+		var dep = false
+		// Migration note: break check has no native spelling; dep
+		// itself breaks out of both loops instead.
+		var t: types2.Type
+		for (_, t = range scc) {
+			if (isBaseSimdType(t)) {
+				dep = true
+				break
+			}
+			var uVisit: types2.Type
+			for (uVisit = range visitType(t)) {
+				if (a.visited[uVisit]) {
+					dep = true
+					break
+				}
+			}
+			if (dep) {
+				break
+			}
+		}
+		// Finalize the whole SCC.
+		for (_, t = range scc) {
+			a.visited[t] = dep
+		}
+	}
+	return a.visited[root]
+}
+
+// isBaseSimdType reports whether t is a base portable SIMD type (including the
+// internal simd._simd marker type embedded in all portable SIMD types, which
+// allows detecting defined types such as "type MySimd simd.Int8s").
+func isBaseSimdType(t: types2.Type): boolean {
+	var named, ok = t.(*types2.Named)
+	if (!ok) {
+		return false
+	}
+	var obj = named.Obj()
+	if (obj == null || obj.Pkg() == null || obj.Pkg().Path() != SimdPkg) {
+		return false
+	}
+	return obj.Name() == "_simd" || isSimdTypeName(obj.Name())
+}
+
+func isBaseSimdTypeObj(obj: types2.Object): boolean {
+	if (obj == null || obj.Pkg() == null) {
+		return false
+	}
+	if (obj.Pkg().Path() != SimdPkg) {
 		return false
 	}
 	return isSimdTypeName(obj.Name())
 }
 
-func (a *Analyzer) HasDependentSignature(sig *types2.Signature) bool {
-	// TODO what about type parameters?  Need to invent a test that provokes that case.
-	return a.isDependentType(sig.Params()) ||
-		a.isDependentType(sig.Results()) ||
-		(sig.Recv() != nil && a.isDependentType(sig.Recv().Type()))
+// HasDependentSignature reports whether sig depends on a portable SIMD type.
+func (a: *Analyzer) HasDependentSignature(sig: *types2.Signature): boolean {
+	if (sig == null) {
+		return false
+	}
+	return a.isDependentType(sig)
 }
+
+export HasDependentSignature
