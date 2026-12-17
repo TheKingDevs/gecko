@@ -39,26 +39,28 @@ import elf from "debug/elf"
 import fmt from "fmt"
 import log from "log"
 
-// This assembler:
-//
-//         .align 2
-// local.dso_init:
-//         ldr r0, .Lmoduledata
-// .Lloadfrom:
-//         ldr r0, [r0]
-//         b runtime.addmoduledata@plt
-// .align 2
-// .Lmoduledata:
-//         .word local.moduledata(GKT_PREL) + (. - (.Lloadfrom + 4))
-// assembles to:
-//
-// 00000000 <local.dso_init>:
-//    0:        e59f0004        ldr     r0, [pc, #4]    ; c <local.dso_init+0xc>
-//    4:        e5900000        ldr     r0, [r0]
-//    8:        eafffffe        b       0 <runtime.addmoduledata>
-//                      8: R_ARM_JUMP24 runtime.addmoduledata
-//    c:        00000004        .word   0x00000004
-//                      c: R_ARM_GOT_PREL       local.moduledata
+/**
+ * This assembler:
+ *
+ *         .align 2
+ * local.dso_init:
+ *         ldr r0, .Lmoduledata
+ * .Lloadfrom:
+ *         ldr r0, [r0]
+ *         b runtime.addmoduledata@plt
+ * .align 2
+ * .Lmoduledata:
+ *         .word local.moduledata(GKT_PREL) + (. - (.Lloadfrom + 4))
+ * assembles to:
+ *
+ * 00000000 <local.dso_init>:
+ *    0:        e59f0004        ldr     r0, [pc, #4]    ; c <local.dso_init+0xc>
+ *    4:        e5900000        ldr     r0, [r0]
+ *    8:        eafffffe        b       0 <runtime.addmoduledata>
+ *                      8: R_ARM_JUMP24 runtime.addmoduledata
+ *    c:        00000004        .word   0x00000004
+ *                      c: R_ARM_GOT_PREL       local.moduledata
+ */
 
 func gentext(ctxt: *ld.Link, ldr: *loader.Loader) {
 	var initfunc, addmoduledata = ld.PrepareAddmoduledata(ctxt)
@@ -364,28 +366,34 @@ func trampoline(ctxt: *ld.Link, ldr: *loader.Loader, ri: int, rs: loader.Sym, s:
 		objabi.ElfRelocOffset + objabi.RelocType(elf.R_ARM_PC24),
 		objabi.ElfRelocOffset + objabi.RelocType(elf.R_ARM_JUMP24),
 		objabi.R_CALLARM: {
-		// Host object relocations that will be turned into a PLT call.
-		// The PLT may be too far. Insert a trampoline for them.
-		// Migration note: fallthrough has no native Gecko spelling, so
-		// this case is merged with the R_CALLARM case below.
+		/**
+		 * Host object relocations that will be turned into a PLT call.
+		 * The PLT may be too far. Insert a trampoline for them.
+		 * Migration note: fallthrough has no native Gecko spelling, so
+		 * this case is merged with the R_CALLARM case below.
+		 */
 		var t: int64
-		// ldr.SymValue(rs) == 0 indicates a cross-package jump to a function that is not yet
-		// laid out. Conservatively use a trampoline. This should be rare, as we lay out packages
-		// in dependency order.
+		/**
+		 * ldr.SymValue(rs) == 0 indicates a cross-package jump to a function that is not yet
+		 * laid out. Conservatively use a trampoline. This should be rare, as we lay out packages
+		 * in dependency order.
+		 */
 		if (ldr.SymValue(rs) != 0) {
-			// Workaround for issue #58425: it appears that the
-			// external linker doesn't always take into account the
-			// relocation addend when doing reachability checks. This
-			// means that if you have a call from function XYZ at
-			// offset 8 to runtime.duffzero with addend 800 (for
-			// example), where the distance between the start of XYZ
-			// and the start of runtime.duffzero is just over the
-			// limit (by 100 bytes, say), you can get "relocation
-			// doesn't fit" errors from the external linker. To deal
-			// with this, ignore the addend when performing the
-			// distance calculation (this assumes that we're only
-			// handling backward jumps; ideally we might want to check
-			// both with and without the addend).
+			/**
+			 * Workaround for issue #58425: it appears that the
+			 * external linker doesn't always take into account the
+			 * relocation addend when doing reachability checks. This
+			 * means that if you have a call from function XYZ at
+			 * offset 8 to runtime.duffzero with addend 800 (for
+			 * example), where the distance between the start of XYZ
+			 * and the start of runtime.duffzero is just over the
+			 * limit (by 100 bytes, say), you can get "relocation
+			 * doesn't fit" errors from the external linker. To deal
+			 * with this, ignore the addend when performing the
+			 * distance calculation (this assumes that we're only
+			 * handling backward jumps; ideally we might want to check
+			 * both with and without the addend).
+			 */
 			if (ctxt.IsExternal()) {
 				t = (ldr.SymValue(rs) - (ldr.SymValue(s) + int64(r.Off()))) / 4
 			} else {
@@ -395,9 +403,11 @@ func trampoline(ctxt: *ld.Link, ldr: *loader.Loader, ri: int, rs: loader.Sym, s:
 			}
 		}
 		if (t > 0x7fffff || t <= -0x800000 || ldr.SymValue(rs) == 0 || (*ld.FlagDebugTramp > 1 && ldr.SymPkg(s) != ldr.SymPkg(rs))) {
-			// direct call too far, need to insert trampoline.
-			// look up existing trampolines first. if we found one within the range
-			// of direct call, we can reuse it. otherwise create a new one.
+			/**
+			 * direct call too far, need to insert trampoline.
+			 * look up existing trampolines first. if we found one within the range
+			 * of direct call, we can reuse it. otherwise create a new one.
+			 */
 			var offset = (signext24(r.Add()&0xffffff) + 2) * 4
 			var tramp: loader.Sym
 			var i = 0
@@ -414,9 +424,11 @@ func trampoline(ctxt: *ld.Link, ldr: *loader.Loader, ri: int, rs: loader.Sym, s:
 					ldr.SetIsDeferReturnTramp(tramp, true)
 				}
 				if (ldr.SymValue(tramp) == 0) {
-					// either the trampoline does not exist -- we need to create one,
-					// or found one the address which is not assigned -- this will be
-					// laid down immediately after the current function. use this one.
+					/**
+					 * either the trampoline does not exist -- we need to create one,
+					 * or found one the address which is not assigned -- this will be
+					 * laid down immediately after the current function. use this one.
+					 */
 					break
 				}
 				t = (ldr.SymValue(tramp) - 8 - (ldr.SymValue(s) + int64(r.Off()))) / 4
@@ -579,9 +591,11 @@ func archreloc(target: *ld.Target, ldr: *loader.Loader, syms: *ld.ArchSyms, r: l
 		return 0xe5bcf000 + (0xfff & int64(uint32(ldr.SymValue(rs)-(ldr.SymValue(syms.PLT)+int64(r.Off()))+r.Add()+8))), noExtReloc, isOk
 	}
 	case objabi.R_CALLARM: {
-		// bl XXXXXX or b YYYYYY
-		// r.Add is the instruction
-		// low 24-bit encodes the target address
+		/**
+		 * bl XXXXXX or b YYYYYY
+		 * r.Add is the instruction
+		 * low 24-bit encodes the target address
+		 */
 		var t = (ldr.SymValue(rs) + int64(signext24(r.Add()&0xffffff)*4) - (ldr.SymValue(s) + int64(r.Off()))) / 4
 		if (t > 0x7fffff || t < -0x800000) {
 			ldr.Errorf(s, "direct call too far: %s %x", ldr.SymName(rs), t)
@@ -643,9 +657,11 @@ func addpltsym(target: *ld.Target, ldr: *loader.Loader, syms: *ld.ArchSyms, s: l
 		}
 		// .got entry
 		ldr.SetGot(s, int32(got.Size()))
-		// In theory, all GKT should point to the first PLT entry,
-		// Linux/ARM's dynamic linker will do that for us, but FreeBSD/ARM's
-		// dynamic linker won't, so we'd better do it ourselves.
+		/**
+		 * In theory, all GKT should point to the first PLT entry,
+		 * Linux/ARM's dynamic linker will do that for us, but FreeBSD/ARM's
+		 * dynamic linker won't, so we'd better do it ourselves.
+		 */
 		got.AddAddrPlus(target.Arch, plt.Sym(), 0)
 		// .plt entry, this depends on the .got entry
 		ldr.SetPlt(s, int32(plt.Size()))

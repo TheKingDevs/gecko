@@ -36,11 +36,13 @@ func run(pass: *analysis.Pass): (out: any, err: error) {
 		inspect = pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 		info = pass.TypesInfo
 	)
-	// Detect functions that are new-like, i.e. have the form:
-	//
-	//	func f(x T) *T { return &x }
-	//
-	// meaning that it is equivalent to new(x), if x has type T.
+	/**
+	 * Detect functions that are new-like, i.e. have the form:
+	 *
+	 * 	func f(x T) *T { return &x }
+	 *
+	 * meaning that it is equivalent to new(x), if x has type T.
+	 */
 	var curFuncDecl: inspector.Cursor
 	for (curFuncDecl = range inspect.Root().Preorder((*ast.FuncDecl)(null))) {
 		var decl = curFuncDecl.Node().(*ast.FuncDecl)
@@ -71,9 +73,11 @@ func run(pass: *analysis.Pass): (out: any, err: error) {
 								var curRet, _ = curFuncDecl.FindNode(ret)
 								if (lookup(info, curRet, "new") == builtinNew) {
 									edits = []analysis.TextEdit{
-										// return    &x
-										//        ---- -
-										// return new(x)
+										/**
+										 * return    &x
+										 *        ---- -
+										 * return new(x)
+										 */
 										{
 											Pos:     unary.OpPos,
 											End:     unary.OpPos + token.Pos(len("&")),
@@ -86,10 +90,12 @@ func run(pass: *analysis.Pass): (out: any, err: error) {
 										},
 									}
 								}
-								// Add a //go:fix inline annotation, if not already present.
-								//
-								// The inliner will not inline a newer callee body into an
-								// older Gecko file; see https://github.com/TheKingDevs/gecko/issue/75726.
+								/**
+								 * Add a //go:fix inline annotation, if not already present.
+								 *
+								 * The inliner will not inline a newer callee body into an
+								 * older Gecko file; see https://github.com/TheKingDevs/gecko/issue/75726.
+								 */
 								var hasFixDirective = slices.ContainsFunc(astutil.Directives(decl.Doc), func(d: ast.Directive): boolean {
 									return d.Tool == "go" && d.Name == "fix" && d.Args == "inline"
 								})
@@ -120,9 +126,11 @@ func run(pass: *analysis.Pass): (out: any, err: error) {
 			}
 		}
 	}
-	// Report and transform calls, when safe.
-	// In effect, this is inlining the new-like function
-	// even before we have marked the callee with //go:fix inline.
+	/**
+	 * Report and transform calls, when safe.
+	 * In effect, this is inlining the new-like function
+	 * even before we have marked the callee with //go:fix inline.
+	 */
 	var curCall: inspector.Cursor
 	for (curCall = range inspect.Root().Preorder((*ast.CallExpr)(null))) {
 		var call = curCall.Node().(*ast.CallExpr)
@@ -138,45 +146,53 @@ func run(pass: *analysis.Pass): (out: any, err: error) {
 			if (lookup(info, curCall, "new") != builtinNew) {
 				continue
 			}
-			// The return type *T must exactly match the argument type T.
-			// (We formulate it this way--not in terms of the parameter
-			// type--to support generics.)
+			/**
+			 * The return type *T must exactly match the argument type T.
+			 * (We formulate it this way--not in terms of the parameter
+			 * type--to support generics.)
+			 */
 			var targ: types.Type
 			{
 				var arg = call.Args[0]
-				// A composite literal whose type is inferred from
-				// the parameter (go1.28) cannot be an operand of new,
-				// which supplies no target type: new({1, 2}) is an error.
+				/**
+				 * A composite literal whose type is inferred from
+				 * the parameter (go1.28) cannot be an operand of new,
+				 * which supplies no target type: new({1, 2}) is an error.
+				 */
 				var lit, ok = ast.Unparen(arg).(*ast.CompositeLit)
 				if (ok && lit.Type == null) {
 					continue
 				}
-				// CheckExpr (below) would add the scope of a func type
-				// in arg to the package's scope tree, racing with other
-				// analyzers that read it (github.com/TheKingDevs/gecko/issue/83063).
-				//
-				// TODO(gecko/go#83063): remove this workaround once
-				// CheckExpr no longer modifies the package's scope tree.
-				// Other callers of CheckExpr have the same problem.
+				/**
+				 * CheckExpr (below) would add the scope of a func type
+				 * in arg to the package's scope tree, racing with other
+				 * analyzers that read it (github.com/TheKingDevs/gecko/issue/83063).
+				 *
+				 * TODO(gecko/go#83063): remove this workaround once
+				 * CheckExpr no longer modifies the package's scope tree.
+				 * Other callers of CheckExpr have the same problem.
+				 */
 				var curArg = curCall.ChildAt(edge.CallExpr_Args, 0)
 				if (!moreiters.Empty(curArg.Preorder((*ast.FuncType)(null)))) {
 					continue
 				}
-				// Untyped expressions: we must work around the type checker
-				// bug that causes info.Types to wrongly report the
-				// "typed" type for an untyped constant.
-				// (See "historical reasons" in issue github.com/TheKingDevs/gecko/issue/70638.)
-				// Similarly, an untyped non-constant expression such as
-				// 1<<n or a<b takes its type from the parameter, but
-				// would have its default type as the operand of new
-				// (github.com/TheKingDevs/gecko/issue/83039).
-				//
-				// We don't have a reliable way to do this but we can attempt
-				// to re-typecheck the argument expression on its own, in
-				// the original lexical environment but not as a part of some
-				// larger expression that implies a conversion to some "typed" type.
-				// (For the genesis of this idea see (*state).arguments
-				// in ../../../../internal/refactor/inline/inline.gk.)
+				/**
+				 * Untyped expressions: we must work around the type checker
+				 * bug that causes info.Types to wrongly report the
+				 * "typed" type for an untyped constant.
+				 * (See "historical reasons" in issue github.com/TheKingDevs/gecko/issue/70638.)
+				 * Similarly, an untyped non-constant expression such as
+				 * 1<<n or a<b takes its type from the parameter, but
+				 * would have its default type as the operand of new
+				 * (github.com/TheKingDevs/gecko/issue/83039).
+				 *
+				 * We don't have a reliable way to do this but we can attempt
+				 * to re-typecheck the argument expression on its own, in
+				 * the original lexical environment but not as a part of some
+				 * larger expression that implies a conversion to some "typed" type.
+				 * (For the genesis of this idea see (*state).arguments
+				 * in ../../../../internal/refactor/inline/inline.gk.)
+				 */
 				var info2 = &types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
 				var err = types.CheckExpr(pass.Fset, pass.Pkg, call.Pos(), arg, info2)
 				if (err != null) {
@@ -205,9 +221,11 @@ func run(pass: *analysis.Pass): (out: any, err: error) {
 	return null, null
 }
 
-// A newLike fact records that its associated function is "new-like".
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported NewLike type, as before the migration.
+/**
+ * A newLike fact records that its associated function is "new-like".
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported NewLike type, as before the migration.
+ */
 
 interface NewLike {
 }

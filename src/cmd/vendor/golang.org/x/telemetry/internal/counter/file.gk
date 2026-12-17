@@ -20,16 +20,20 @@ import atomic from "sync/atomic"
 import time from "time"
 import unsafe from "unsafe"
 
-// A file is a counter file.
-// Migration note: shape name would collide, so it carries a
-// suffix and lowers to the unexported fileImpl type instead of file;
-// internal uses were renamed accordingly.
+/**
+ * A file is a counter file.
+ * Migration note: shape name would collide, so it carries a
+ * suffix and lowers to the unexported fileImpl type instead of file;
+ * internal uses were renamed accordingly.
+ */
 
 interface FileImpl {
-	// Linked list of all known counters.
-	// (Linked list insertion is easy to make lock-free,
-	// and we don't want the initial counters incremented
-	// by a program to cause significant contention.)
+	/**
+	 * Linked list of all known counters.
+	 * (Linked list insertion is easy to make lock-free,
+	 * and we don't want the initial counters incremented
+	 * by a program to cause significant contention.)
+	 */
 	counters: atomic.Pointer[Counter] // head of list
 	end: Counter                 // list ends at &end instead of nil
 
@@ -38,21 +42,23 @@ interface FileImpl {
 	timeBegin: time.Time
 	timeEnd: time.Time
 	err: error
-	// current holds the current file mapping, which may change when the file is
-	// rotated or extended.
-	//
-	// current may be read without holding mu, but may be nil.
-	//
-	// The cleanup logic for file mappings is complicated, because invalidating
-	// counter pointers is reentrant: [file.invalidateCounters] may call
-	// [file.lookup], which acquires mu. Therefore, writing current must be done
-	// as follows:
-	//  1. record the previous value of current
-	//  2. Store a new value in current
-	//  3. unlock mu
-	//  4. call invalidateCounters
-	//  5. close the previous mapped value from (1)
-	// TODO(rfindley): simplify
+	/**
+	 * current holds the current file mapping, which may change when the file is
+	 * rotated or extended.
+	 *
+	 * current may be read without holding mu, but may be nil.
+	 *
+	 * The cleanup logic for file mappings is complicated, because invalidating
+	 * counter pointers is reentrant: [file.invalidateCounters] may call
+	 * [file.lookup], which acquires mu. Therefore, writing current must be done
+	 * as follows:
+	 *  1. record the previous value of current
+	 *  2. Store a new value in current
+	 *  3. unlock mu
+	 *  4. call invalidateCounters
+	 *  5. close the previous mapped value from (1)
+	 * TODO(rfindley): simplify
+	 */
 	current: atomic.Pointer[MappedFile]
 }
 
@@ -62,10 +68,12 @@ var defaultFile: FileImpl
 
 func (f: *FileImpl) register(c: *Counter) {
 	debugPrintf("register %s %p\n", c.Name(), c)
-	// If counter is not registered with file, register it.
-	// Doing this lazily avoids init-time work
-	// as well as any execution cost at all for counters
-	// that are not used in a given program.
+	/**
+	 * If counter is not registered with file, register it.
+	 * Doing this lazily avoids init-time work
+	 * as well as any execution cost at all for counters
+	 * that are not used in a given program.
+	 */
 	var wroteNext = false
 	for (wroteNext || c.next.Load() == null) {
 		var head = f.counters.Load()
@@ -91,11 +99,13 @@ func (f: *FileImpl) register(c: *Counter) {
 	}
 }
 
-// invalidateCounters marks as invalid all the pointers
-// held by f's counters and then refreshes them.
-//
-// invalidateCounters cannot be called while holding f.mu,
-// because a counter refresh may call f.lookup.
+/**
+ * invalidateCounters marks as invalid all the pointers
+ * held by f's counters and then refreshes them.
+ *
+ * invalidateCounters cannot be called while holding f.mu,
+ * because a counter refresh may call f.lookup.
+ */
 
 func (f: *FileImpl) invalidateCounters() {
 	// Mark every counter as needing to refresh its count pointer.
@@ -118,10 +128,12 @@ func (f: *FileImpl) invalidateCounters() {
 	}
 }
 
-// lookup looks up the counter with the given name in the file,
-// allocating it if needed, and returns a pointer to the atomic.Uint64
-// containing the counter data.
-// If the file has not been opened yet, lookup returns nil.
+/**
+ * lookup looks up the counter with the given name in the file,
+ * allocating it if needed, and returns a pointer to the atomic.Uint64
+ * containing the counter data.
+ * If the file has not been opened yet, lookup returns nil.
+ */
 
 func (f: *FileImpl) lookup(name: string): CounterPtr {
 	var current = f.current.Load()
@@ -147,15 +159,19 @@ var (
 	errCorrupt = errors.New("counter: corrupt counter file")
 )
 
-// weekEnd returns the day of the week on which uploads occur (and therefore
-// counters expire).
-//
-// Reads the weekends file, creating one if none exists.
+/**
+ * weekEnd returns the day of the week on which uploads occur (and therefore
+ * counters expire).
+ *
+ * Reads the weekends file, creating one if none exists.
+ */
 
 func weekEnd(): (out: time.Weekday, err2: error) {
-	// If there is no 'weekends' file create it and initialize it
-	// to a random day of the week. There is a short interval for
-	// a race.
+	/**
+	 * If there is no 'weekends' file create it and initialize it
+	 * to a random day of the week. There is a short interval for
+	 * a race.
+	 */
 	var weekends = filepath.Join(telemetry.Default.LocalDir(), "weekends")
 	var day = fmt.Sprintf("%d\n", rand.Intn(7))
 	{
@@ -193,20 +209,24 @@ func weekEnd(): (out: time.Weekday, err2: error) {
 	return weekend, null
 }
 
-// rotate checks to see whether the file f needs to be rotated,
-// meaning to start a new counter file with a different date in the name.
-// rotate is also used to open the file initially, meaning f.current can be nil.
-// In general rotate should be called just once for each file.
-// rotate will arrange a timer to call itself again when necessary.
+/**
+ * rotate checks to see whether the file f needs to be rotated,
+ * meaning to start a new counter file with a different date in the name.
+ * rotate is also used to open the file initially, meaning f.current can be nil.
+ * In general rotate should be called just once for each file.
+ * rotate will arrange a timer to call itself again when necessary.
+ */
 
 func (f: *FileImpl) rotate() {
 	var expiry = f.rotate1()
 	if (!expiry.IsZero()) {
 		var delay = time.Until(expiry)
-		// Some tests set CounterTime to a time in the past, causing delay to be
-		// negative. Avoid infinite loops by delaying at least a short interval.
-		//
-		// TODO(rfindley): instead, just also mock AfterFunc.
+		/**
+		 * Some tests set CounterTime to a time in the past, causing delay to be
+		 * negative. Avoid infinite loops by delaying at least a short interval.
+		 *
+		 * TODO(rfindley): instead, just also mock AfterFunc.
+		 */
 		const minDelay = 1 * time.Minute
 		if (delay < minDelay) {
 			delay = minDelay
@@ -282,9 +302,11 @@ func (f: *FileImpl) rotate1(): time.Time {
 	{
 		var mode, _ = telemetry.Default.Mode()
 		if (mode == "off") {
-			// TODO(rfindley): do we ever want to make ErrDisabled recoverable?
-			// Specifically, if f.err is ErrDisabled, should we check again during when
-			// rotating?
+			/**
+			 * TODO(rfindley): do we ever want to make ErrDisabled recoverable?
+			 * Specifically, if f.err is ErrDisabled, should we check again during when
+			 * rotating?
+			 */
 			fail(ErrDisabled)
 			return time.Time{}
 		}
@@ -339,10 +361,12 @@ func (f: *FileImpl) rotate1(): time.Time {
 	var m, err1 = openMapped(name, meta)
 	err = err1
 	if (err != null) {
-		// Mapping failed:
-		// If there used to be a mapped file, after cleanup
-		// incrementing counters will only change their internal state.
-		// (before cleanup the existing mapped file would be updated)
+		/**
+		 * Mapping failed:
+		 * If there used to be a mapped file, after cleanup
+		 * incrementing counters will only change their internal state.
+		 * (before cleanup the existing mapped file would be updated)
+		 */
 		fail(fmt.Errorf("openMapped: %v", err))
 		return time.Time{}
 	}
@@ -390,21 +414,25 @@ func (f: *FileImpl) newCounter1(name: string): (v: *atomic.Uint64, cleanup: func
 
 var (
 	openOnce: sync.Once
-	// rotating reports whether the call to Open had rotate = true.
-	//
-	// In golang/go#68497, we observed that file rotation can break runtime
-	// deadlock detection. To minimize the fix for 1.23, we are splitting the
-	// Open API into one version that rotates the counter file, and another that
-	// does not. The rotating variable guards against use of both APIs from the
-	// same process.
+	/**
+	 * rotating reports whether the call to Open had rotate = true.
+	 *
+	 * In golang/go#68497, we observed that file rotation can break runtime
+	 * deadlock detection. To minimize the fix for 1.23, we are splitting the
+	 * Open API into one version that rotates the counter file, and another that
+	 * does not. The rotating variable guards against use of both APIs from the
+	 * same process.
+	 */
 	rotating: boolean
 )
 
-// Open associates counting with the defaultFile.
-// The returned function is for testing only, and should
-// be called after all Inc()s are finished, but before
-// any reports are generated.
-// (Otherwise expired count files will not be deleted on Windows.)
+/**
+ * Open associates counting with the defaultFile.
+ * The returned function is for testing only, and should
+ * be called after all Inc()s are finished, but before
+ * any reports are generated.
+ * (Otherwise expired count files will not be deleted on Windows.)
+ */
 
 export Open
 
@@ -461,27 +489,29 @@ const (
 	minFileLen = 16 * 1024
 )
 
-// A mappedFile is a counter file mmapped into memory.
-//
-// The file layout for a mappedFile m is as follows:
-//
-//	offset, byte size:                 description
-//	------------------                 -----------
-//	0, hdrLen:                         header, containing metadata; see [mappedHeader]
-//	hdrLen+limitOff, 4:                uint32 allocation limit (byte offset of the end of counter records)
-//	hdrLen+hashOff, 4*numHash:         hash table, stores uint32 heads of a linked list of records, keyed by name hash
-//	hdrLen+hashOff+4*numHash to limit: counter records: see record syntax below
-//
-// The record layout is as follows:
-//
-//	offset, byte size: description
-//	------------------ -----------
-//	0, 8:              uint64 counter value
-//	8, 12:             uint32 name length
-//	12, 16:            uint32 offset of next record in linked list
-//	16, name length:   counter name
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported mappedFile type, as before the migration.
+/**
+ * A mappedFile is a counter file mmapped into memory.
+ *
+ * The file layout for a mappedFile m is as follows:
+ *
+ * 	offset, byte size:                 description
+ * 	------------------                 -----------
+ * 	0, hdrLen:                         header, containing metadata; see [mappedHeader]
+ * 	hdrLen+limitOff, 4:                uint32 allocation limit (byte offset of the end of counter records)
+ * 	hdrLen+hashOff, 4*numHash:         hash table, stores uint32 heads of a linked list of records, keyed by name hash
+ * 	hdrLen+hashOff+4*numHash to limit: counter records: see record syntax below
+ *
+ * The record layout is as follows:
+ *
+ * 	offset, byte size: description
+ * 	------------------ -----------
+ * 	0, 8:              uint64 counter value
+ * 	8, 12:             uint32 name length
+ * 	12, 16:            uint32 offset of next record in linked list
+ * 	16, name length:   counter name
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported mappedFile type, as before the migration.
+ */
 
 interface MappedFile {
 	meta: string
@@ -492,15 +522,17 @@ interface MappedFile {
 	mapping: *mmap.Data
 }
 
-// openMapped opens and memory maps a file.
-//
-// name is the path to the file.
-//
-// meta is the file metadata, which must match the metadata of the file on disk
-// exactly.
-//
-// existing should be nil the first time this is called for a file,
-// and when remapping, should be the previous mappedFile.
+/**
+ * openMapped opens and memory maps a file.
+ *
+ * name is the path to the file.
+ *
+ * meta is the file metadata, which must match the metadata of the file on disk
+ * exactly.
+ *
+ * existing should be nil the first time this is called for a file,
+ * and when remapping, should be the previous mappedFile.
+ */
 
 func openMapped(name: string, meta: string): (_: *MappedFile, err: error) {
 	var hdr, err3 = mappedHeader(meta)
@@ -588,11 +620,13 @@ func (m: *MappedFile) place(limit: uint32, name: string): (start: uint32, end: u
 	}
 	var n = round(uint32(16+len(name)), recordUnit)
 	start = round(limit, recordUnit) // should already be rounded but just in case
-	// Note: Checking for crossing a page boundary would be
-	// start/pageSize != (start+n-1)/pageSize,
-	// but we are checking for reaching the page end, so no -1.
-	// The page end is reserved for use by extend.
-	// See the comment in m.extend.
+	/**
+	 * Note: Checking for crossing a page boundary would be
+	 * start/pageSize != (start+n-1)/pageSize,
+	 * but we are checking for reaching the page end, so no -1.
+	 * The page end is reserved for use by extend.
+	 * See the comment in m.extend.
+	 */
 	if (start/pageSize != (start+n)/pageSize) {
 		// bump start to next page
 		start = round(limit, pageSize)
@@ -616,10 +650,12 @@ func (m: *MappedFile) close() {
 	})
 }
 
-// hash returns the hash code for name.
-// The implementation is FNV-1a.
-// This hash function is a fixed detail of the file format.
-// It cannot be changed without also changing the file format version.
+/**
+ * hash returns the hash code for name.
+ * The implementation is FNV-1a.
+ * This hash function is a fixed detail of the file format.
+ * It cannot be changed without also changing the file format version.
+ */
 
 func hash(name: string): uint32 {
 	const (
@@ -651,9 +687,11 @@ func (m: *MappedFile) cas32(off: uint32, old: uint32, new: uint32): boolean {
 	return (*atomic.Uint32)(unsafe.Pointer(&m.mapping.Data[off])).CompareAndSwap(old, new)
 }
 
-// entryAt reads a counter record at the given byte offset.
-//
-// See the documentation for [mappedFile] for a description of the counter record layout.
+/**
+ * entryAt reads a counter record at the given byte offset.
+ *
+ * See the documentation for [mappedFile] for a description of the counter record layout.
+ */
 
 func (m: *MappedFile) entryAt(off: uint32): (name: []byte, next: uint32, v: *atomic.Uint64, ok: boolean) {
 	if (off < m.hdrLen+hashOff || int64(off)+16 > int64(len(m.mapping.Data))) {
@@ -669,12 +707,14 @@ func (m: *MappedFile) entryAt(off: uint32): (name: []byte, next: uint32, v: *ato
 	return name, next, v, true
 }
 
-// writeEntryAt writes a new counter record at the given offset.
-//
-// See the documentation for [mappedFile] for a description of the counter record layout.
-//
-// writeEntryAt only returns false in the presence of some form of corruption:
-// an offset outside the bounds of the record region in the mapped file.
+/**
+ * writeEntryAt writes a new counter record at the given offset.
+ *
+ * See the documentation for [mappedFile] for a description of the counter record layout.
+ *
+ * writeEntryAt only returns false in the presence of some form of corruption:
+ * an offset outside the bounds of the record region in the mapped file.
+ */
 
 func (m: *MappedFile) writeEntryAt(off: uint32, name: string): (next: *atomic.Uint32, v: *atomic.Uint64, ok: boolean) {
 	// TODO(rfindley): shouldn't this first condition be off < m.hdrLen+hashOff+4*numHash?
@@ -688,11 +728,13 @@ func (m: *MappedFile) writeEntryAt(off: uint32, name: string): (next: *atomic.Ui
 	return next, v, true
 }
 
-// lookup searches the mapped file for a counter record with the given name, returning:
-//   - v: the mapped counter value
-//   - headOff: the offset of the head pointer (see [mappedFile])
-//   - head: the value of the head pointer
-//   - ok: whether lookup succeeded
+/**
+ * lookup searches the mapped file for a counter record with the given name, returning:
+ *   - v: the mapped counter value
+ *   - headOff: the offset of the head pointer (see [mappedFile])
+ *   - head: the value of the head pointer
+ *   - ok: whether lookup succeeded
+ */
 
 func (m: *MappedFile) lookup(name: string): (v: *atomic.Uint64, headOff: uint32, head: uint32, ok: boolean) {
 	var h = hash(name)
@@ -712,9 +754,11 @@ func (m: *MappedFile) lookup(name: string): (v: *atomic.Uint64, headOff: uint32,
 	return null, headOff, head, true
 }
 
-// newCounter allocates and writes a new counter record with the given name.
-//
-// If name is already recorded in the file, newCounter returns the existing counter.
+/**
+ * newCounter allocates and writes a new counter record with the given name.
+ *
+ * If name is already recorded in the file, newCounter returns the existing counter.
+ */
 
 func (m: *MappedFile) newCounter(name: string): (v: *atomic.Uint64, m1: *MappedFile, err: error) {
 	if (len(name) > maxNameLen) {
@@ -747,10 +791,12 @@ func (m: *MappedFile) newCounter(name: string): (v: *atomic.Uint64, m1: *MappedF
 					var limit = int64(limit)
 					var datalen = int64(len(m.mapping.Data))
 					if (limit <= datalen) {
-						// Mapping doesn't need to grow, so lookup found actual corruption,
-						// in the form of an entry pointer that exceeds the recorded allocation
-						// limit. This should never happen, unless the actual file contents are
-						// corrupt.
+						/**
+						 * Mapping doesn't need to grow, so lookup found actual corruption,
+						 * in the form of an entry pointer that exceeds the recorded allocation
+						 * limit. This should never happen, unless the actual file contents are
+						 * corrupt.
+						 */
 						debugFatalf("corrupt: limit %d is within mapping length %d", limit, datalen)
 						return null, null, errCorrupt
 					}
@@ -765,9 +811,11 @@ func (m: *MappedFile) newCounter(name: string): (v: *atomic.Uint64, m1: *MappedF
 					var limit = int64(limit)
 					var datalen = int64(len(newM.mapping.Data))
 					if (limit > datalen) {
-						// We've re-mapped, yet limit still exceeds the data length. This
-						// indicates that the underlying file was somehow truncated, or the
-						// recorded limit is corrupt.
+						/**
+						 * We've re-mapped, yet limit still exceeds the data length. This
+						 * indicates that the underlying file was somehow truncated, or the
+						 * recorded limit is corrupt.
+						 */
 						debugFatalf("corrupt: limit %d exceeds file size %d", limit, datalen)
 						return null, null, errCorrupt
 					}
@@ -785,9 +833,11 @@ func (m: *MappedFile) newCounter(name: string): (v: *atomic.Uint64, m1: *MappedF
 	if (v != null) {
 		return v, null, null
 	}
-	// Reserve space for new record.
-	// We are competing against other programs using the same file,
-	// so we use a compare-and-swap on the allocation limit in the header.
+	/**
+	 * Reserve space for new record.
+	 * We are competing against other programs using the same file,
+	 * so we use a compare-and-swap on the allocation limit in the header.
+	 */
 	var start: uint32
 	var end: uint32
 	for () {
@@ -853,12 +903,14 @@ func (m: *MappedFile) extend(end: uint32): (out: *MappedFile, err2: error) {
 		return null, err
 	}
 	if (info.Size() < int64(end)) {
-		// Note: multiple processes could be calling extend at the same time,
-		// but this write only writes the last 4 bytes of the page.
-		// The last 4 bytes of the page are reserved for this purpose and hold no data.
-		// (In m.place, if a new record would extend to the very end of the page,
-		// it is placed in the next page instead.)
-		// So it is fine if multiple processes extend at the same time.
+		/**
+		 * Note: multiple processes could be calling extend at the same time,
+		 * but this write only writes the last 4 bytes of the page.
+		 * The last 4 bytes of the page are reserved for this purpose and hold no data.
+		 * (In m.place, if a new record would extend to the very end of the page,
+		 * it is placed in the next page instead.)
+		 * So it is fine if multiple processes extend at the same time.
+		 */
 		{
 			var _, err = m.f.WriteAt(m.zero[:], int64(end)-int64(len(m.zero)))
 			if (err != null) {

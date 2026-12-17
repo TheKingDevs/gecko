@@ -44,160 +44,164 @@ import strings from "strings"
 import sync from "sync"
 import atomic from "sync/atomic"
 
-// An Addr is an argument to an instruction.
-// The general forms and their encodings are:
-//
-//	sym±offset(symkind)(reg)(index*scale)
-//		Memory reference at address &sym(symkind) + offset + reg + index*scale.
-//		Any of sym(symkind), ±offset, (reg), (index*scale), and *scale can be omitted.
-//		If (reg) and *scale are both omitted, the resulting expression (index) is parsed as (reg).
-//		To force a parsing as index*scale, write (index*1).
-//		Encoding:
-//			type = TYPE_MEM
-//			name = symkind (NAME_AUTO, ...) or 0 (NAME_NONE)
-//			sym = sym
-//			offset = ±offset
-//			reg = reg (REG_*)
-//			index = index (REG_*)
-//			scale = scale (1, 2, 4, 8)
-//
-//	$<mem>
-//		Effective address of memory reference <mem>, defined above.
-//		Encoding: same as memory reference, but type = TYPE_ADDR.
-//
-//	$<±integer value>
-//		This is a special case of $<mem>, in which only ±offset is present.
-//		It has a separate type for easy recognition.
-//		Encoding:
-//			type = TYPE_CONST
-//			offset = ±integer value
-//
-//	*<mem>
-//		Indirect reference through memory reference <mem>, defined above.
-//		Only used on x86 for CALL/JMP *sym(SB), which calls/jumps to a function
-//		pointer stored in the data word sym(SB), not a function named sym(SB).
-//		Encoding: same as above, but type = TYPE_INDIR.
-//
-//	$*$<mem>
-//		No longer used.
-//		On machines with actual SB registers, $*$<mem> forced the
-//		instruction encoding to use a full 32-bit constant, never a
-//		reference relative to SB.
-//
-//	$<floating point literal>
-//		Floating point constant value.
-//		Encoding:
-//			type = TYPE_FCONST
-//			val = floating point value
-//
-//	$<string literal, up to 8 chars>
-//		String literal value (raw bytes used for DATA instruction).
-//		Encoding:
-//			type = TYPE_SCONST
-//			val = string
-//
-//	<symbolic constant name>
-//		Special symbolic constants for ARM64 (such as conditional flags, tlbi_op and so on)
-//		and RISCV64 (such as names for vector configuration instruction arguments and CSRs).
-//		Encoding:
-//			type = TYPE_SPECIAL
-//			offset = The constant value corresponding to this symbol
-//
-//	<register name>
-//		Any register: integer, floating point, control, segment, and so on.
-//		If looking for specific register kind, must check type and reg value range.
-//		Encoding:
-//			type = TYPE_REG
-//			reg = reg (REG_*)
-//
-//	x(PC)
-//		Encoding:
-//			type = TYPE_BRANCH
-//			val = Prog* reference OR ELSE offset = target pc (branch takes priority)
-//
-//	$±x-±y
-//		Final argument to TEXT, specifying local frame size x and argument size y.
-//		In this form, x and y are integer literals only, not arbitrary expressions.
-//		This avoids parsing ambiguities due to the use of - as a separator.
-//		The ± are optional.
-//		If the final argument to TEXT omits the -±y, the encoding should still
-//		use TYPE_TEXTSIZE (not TYPE_CONST), with u.argsize = ArgsSizeUnknown.
-//		Encoding:
-//			type = TYPE_TEXTSIZE
-//			offset = x
-//			val = int32(y)
-//
-//	reg<<shift, reg>>shift, reg->shift, reg@>shift
-//		Shifted register value, for ARM and ARM64.
-//		In this form, reg must be a register and shift can be a register or an integer constant.
-//		Encoding:
-//			type = TYPE_SHIFT
-//		On ARM:
-//			offset = (reg&15) | shifttype<<5 | count
-//			shifttype = 0, 1, 2, 3 for <<, >>, ->, @>
-//			count = (reg&15)<<8 | 1<<4 for a register shift count, (n&31)<<7 for an integer constant.
-//		On ARM64:
-//			offset = (reg&31)<<16 | shifttype<<22 | (count&63)<<10
-//			shifttype = 0, 1, 2 for <<, >>, ->
-//
-//	(reg, reg)
-//		A destination register pair. When used as the last argument of an instruction,
-//		this form makes clear that both registers are destinations.
-//		Encoding:
-//			type = TYPE_REGREG
-//			reg = first register
-//			offset = second register
-//
-//	[reg, reg, reg-reg]
-//		Register list for ARM, ARM64, 386/AMD64.
-//		Encoding:
-//			type = TYPE_REGLIST
-//		On ARM:
-//			offset = bit mask of registers in list; R0 is low bit.
-//		On ARM64:
-//			offset = register count (Q:size) | arrangement (opcode) | first register
-//		On 386/AMD64:
-//			reg = range low register
-//			offset = 2 packed registers + kind tag (see x86.EncodeRegisterRange)
-//
-//	reg, reg
-//		Register pair for ARM.
-//		TYPE_REGREG2
-//
-//	(reg+reg)
-//		Register pair for PPC64.
-//		Encoding:
-//			type = TYPE_MEM
-//			reg = first register
-//			index = second register
-//			scale = 1
-//
-//	reg.[US]XT[BHWX]
-//		Register extension for ARM64
-//		Encoding:
-//			type = TYPE_REG
-//			reg = REG_[US]XT[BHWX] + register + shift amount
-//			offset = ((reg&31) << 16) | (exttype << 13) | (amount<<10)
-//
-//	reg.<T>
-//		Register arrangement for ARM64 and Loong64 SIMD register
-//		e.g.:
-//			On ARM64: V1.S4, V2.S2, V7.D2, V2.H4, V6.B16
-//			On Loong64: X1.B32, X1.H16, X1.W8, X2.V4, X1.Q1, V1.B16, V1.H8, V1.W4, V1.V2
-//		Encoding:
-//			type = TYPE_REG
-//			reg = REG_ARNG + register + arrangement
-//
-//	reg.<T>[index]
-//		Register element for ARM64 and Loong64
-//		Encoding:
-//			type = TYPE_REG
-//			reg = REG_ELEM + register + arrangement
-//			index = element index
+/**
+ * An Addr is an argument to an instruction.
+ * The general forms and their encodings are:
+ *
+ * 	sym±offset(symkind)(reg)(index*scale)
+ * 		Memory reference at address &sym(symkind) + offset + reg + index*scale.
+ * 		Any of sym(symkind), ±offset, (reg), (index*scale), and *scale can be omitted.
+ * 		If (reg) and *scale are both omitted, the resulting expression (index) is parsed as (reg).
+ * 		To force a parsing as index*scale, write (index*1).
+ * 		Encoding:
+ * 			type = TYPE_MEM
+ * 			name = symkind (NAME_AUTO, ...) or 0 (NAME_NONE)
+ * 			sym = sym
+ * 			offset = ±offset
+ * 			reg = reg (REG_*)
+ * 			index = index (REG_*)
+ * 			scale = scale (1, 2, 4, 8)
+ *
+ * 	$<mem>
+ * 		Effective address of memory reference <mem>, defined above.
+ * 		Encoding: same as memory reference, but type = TYPE_ADDR.
+ *
+ * 	$<±integer value>
+ * 		This is a special case of $<mem>, in which only ±offset is present.
+ * 		It has a separate type for easy recognition.
+ * 		Encoding:
+ * 			type = TYPE_CONST
+ * 			offset = ±integer value
+ *
+ * 	*<mem>
+ * 		Indirect reference through memory reference <mem>, defined above.
+ * 		Only used on x86 for CALL/JMP *sym(SB), which calls/jumps to a function
+ * 		pointer stored in the data word sym(SB), not a function named sym(SB).
+ * 		Encoding: same as above, but type = TYPE_INDIR.
+ *
+ * 	$*$<mem>
+ * 		No longer used.
+ * 		On machines with actual SB registers, $*$<mem> forced the
+ * 		instruction encoding to use a full 32-bit constant, never a
+ * 		reference relative to SB.
+ *
+ * 	$<floating point literal>
+ * 		Floating point constant value.
+ * 		Encoding:
+ * 			type = TYPE_FCONST
+ * 			val = floating point value
+ *
+ * 	$<string literal, up to 8 chars>
+ * 		String literal value (raw bytes used for DATA instruction).
+ * 		Encoding:
+ * 			type = TYPE_SCONST
+ * 			val = string
+ *
+ * 	<symbolic constant name>
+ * 		Special symbolic constants for ARM64 (such as conditional flags, tlbi_op and so on)
+ * 		and RISCV64 (such as names for vector configuration instruction arguments and CSRs).
+ * 		Encoding:
+ * 			type = TYPE_SPECIAL
+ * 			offset = The constant value corresponding to this symbol
+ *
+ * 	<register name>
+ * 		Any register: integer, floating point, control, segment, and so on.
+ * 		If looking for specific register kind, must check type and reg value range.
+ * 		Encoding:
+ * 			type = TYPE_REG
+ * 			reg = reg (REG_*)
+ *
+ * 	x(PC)
+ * 		Encoding:
+ * 			type = TYPE_BRANCH
+ * 			val = Prog* reference OR ELSE offset = target pc (branch takes priority)
+ *
+ * 	$±x-±y
+ * 		Final argument to TEXT, specifying local frame size x and argument size y.
+ * 		In this form, x and y are integer literals only, not arbitrary expressions.
+ * 		This avoids parsing ambiguities due to the use of - as a separator.
+ * 		The ± are optional.
+ * 		If the final argument to TEXT omits the -±y, the encoding should still
+ * 		use TYPE_TEXTSIZE (not TYPE_CONST), with u.argsize = ArgsSizeUnknown.
+ * 		Encoding:
+ * 			type = TYPE_TEXTSIZE
+ * 			offset = x
+ * 			val = int32(y)
+ *
+ * 	reg<<shift, reg>>shift, reg->shift, reg@>shift
+ * 		Shifted register value, for ARM and ARM64.
+ * 		In this form, reg must be a register and shift can be a register or an integer constant.
+ * 		Encoding:
+ * 			type = TYPE_SHIFT
+ * 		On ARM:
+ * 			offset = (reg&15) | shifttype<<5 | count
+ * 			shifttype = 0, 1, 2, 3 for <<, >>, ->, @>
+ * 			count = (reg&15)<<8 | 1<<4 for a register shift count, (n&31)<<7 for an integer constant.
+ * 		On ARM64:
+ * 			offset = (reg&31)<<16 | shifttype<<22 | (count&63)<<10
+ * 			shifttype = 0, 1, 2 for <<, >>, ->
+ *
+ * 	(reg, reg)
+ * 		A destination register pair. When used as the last argument of an instruction,
+ * 		this form makes clear that both registers are destinations.
+ * 		Encoding:
+ * 			type = TYPE_REGREG
+ * 			reg = first register
+ * 			offset = second register
+ *
+ * 	[reg, reg, reg-reg]
+ * 		Register list for ARM, ARM64, 386/AMD64.
+ * 		Encoding:
+ * 			type = TYPE_REGLIST
+ * 		On ARM:
+ * 			offset = bit mask of registers in list; R0 is low bit.
+ * 		On ARM64:
+ * 			offset = register count (Q:size) | arrangement (opcode) | first register
+ * 		On 386/AMD64:
+ * 			reg = range low register
+ * 			offset = 2 packed registers + kind tag (see x86.EncodeRegisterRange)
+ *
+ * 	reg, reg
+ * 		Register pair for ARM.
+ * 		TYPE_REGREG2
+ *
+ * 	(reg+reg)
+ * 		Register pair for PPC64.
+ * 		Encoding:
+ * 			type = TYPE_MEM
+ * 			reg = first register
+ * 			index = second register
+ * 			scale = 1
+ *
+ * 	reg.[US]XT[BHWX]
+ * 		Register extension for ARM64
+ * 		Encoding:
+ * 			type = TYPE_REG
+ * 			reg = REG_[US]XT[BHWX] + register + shift amount
+ * 			offset = ((reg&31) << 16) | (exttype << 13) | (amount<<10)
+ *
+ * 	reg.<T>
+ * 		Register arrangement for ARM64 and Loong64 SIMD register
+ * 		e.g.:
+ * 			On ARM64: V1.S4, V2.S2, V7.D2, V2.H4, V6.B16
+ * 			On Loong64: X1.B32, X1.H16, X1.W8, X2.V4, X1.Q1, V1.B16, V1.H8, V1.W4, V1.V2
+ * 		Encoding:
+ * 			type = TYPE_REG
+ * 			reg = REG_ARNG + register + arrangement
+ *
+ * 	reg.<T>[index]
+ * 		Register element for ARM64 and Loong64
+ * 		Encoding:
+ * 			type = TYPE_REG
+ * 			reg = REG_ELEM + register + arrangement
+ * 			index = element index
+ */
 
-// Migration note: struct{} has no Gecko spelling; Empty is a
-// zero-size shape used for set-valued maps and generated
-// constant checks in this package.
+/**
+ * Migration note: struct{} has no Gecko spelling; Empty is a
+ * zero-size shape used for set-valued maps and generated
+ * constant checks in this package.
+ */
 
 interface Empty {
 }
@@ -212,11 +216,13 @@ interface Addr {
 	Offset: int64
 	Sym: *LSym
 
-	// argument value:
-	//	for TYPE_SCONST, a string
-	//	for TYPE_FCONST, a float64
-	//	for TYPE_BRANCH, a *Prog (optional)
-	//	for TYPE_TEXTSIZE, an int32 (optional)
+	/**
+	 * argument value:
+	 * 	for TYPE_SCONST, a string
+	 * 	for TYPE_FCONST, a float64
+	 * 	for TYPE_BRANCH, a *Prog (optional)
+	 * 	for TYPE_TEXTSIZE, an int32 (optional)
+	 */
 	Val: any
 }
 
@@ -351,37 +357,39 @@ func (a: *Addr) SetConst(v: int64) {
 
 export SetConst
 
-// Prog describes a single machine instruction.
-//
-// The general instruction form is:
-//
-//	(1) As.Scond From [, ...RestArgs], To
-//	(2) As.Scond From, Reg [, ...RestArgs], To, RegTo2
-//
-// where As is an opcode and the others are arguments:
-// From, Reg are sources, and To, RegTo2 are destinations.
-// RestArgs can hold additional sources and destinations.
-// Usually, not all arguments are present.
-// For example, MOVL R1, R2 encodes using only As=MOVL, From=R1, To=R2.
-// The Scond field holds additional condition bits for systems (like arm)
-// that have generalized conditional execution.
-// (2) form is present for compatibility with older code,
-// to avoid too much changes in a single swing.
-// (1) scheme is enough to express any kind of operand combination.
-//
-// Jump instructions use the To.Val field to point to the target *Prog,
-// which must be in the same linked list as the jump instruction.
-//
-// The Progs for a given function are arranged in a list linked through the Link field.
-//
-// Each Prog is charged to a specific source line in the debug information,
-// specified by Pos.Line().
-// Every Prog has a Ctxt field that defines its context.
-// For performance reasons, Progs are usually bulk allocated, cached, and reused;
-// those bulk allocators should always be used, rather than new(Prog).
-//
-// The other fields not yet mentioned are for use by the back ends and should
-// be left zeroed by creators of Prog lists.
+/**
+ * Prog describes a single machine instruction.
+ *
+ * The general instruction form is:
+ *
+ * 	(1) As.Scond From [, ...RestArgs], To
+ * 	(2) As.Scond From, Reg [, ...RestArgs], To, RegTo2
+ *
+ * where As is an opcode and the others are arguments:
+ * From, Reg are sources, and To, RegTo2 are destinations.
+ * RestArgs can hold additional sources and destinations.
+ * Usually, not all arguments are present.
+ * For example, MOVL R1, R2 encodes using only As=MOVL, From=R1, To=R2.
+ * The Scond field holds additional condition bits for systems (like arm)
+ * that have generalized conditional execution.
+ * (2) form is present for compatibility with older code,
+ * to avoid too much changes in a single swing.
+ * (1) scheme is enough to express any kind of operand combination.
+ *
+ * Jump instructions use the To.Val field to point to the target *Prog,
+ * which must be in the same linked list as the jump instruction.
+ *
+ * The Progs for a given function are arranged in a list linked through the Link field.
+ *
+ * Each Prog is charged to a specific source line in the debug information,
+ * specified by Pos.Line().
+ * Every Prog has a Ctxt field that defines its context.
+ * For performance reasons, Progs are usually bulk allocated, cached, and reused;
+ * those bulk allocators should always be used, rather than new(Prog).
+ *
+ * The other fields not yet mentioned are for use by the back ends and should
+ * be left zeroed by creators of Prog lists.
+ */
 
 interface Prog {
 	Ctxt: *Link // linker context
@@ -451,14 +459,16 @@ export Tt
 
 export Isize
 
-// AddrPos indicates whether the operand is the source or the destination.
-// Migration note: embedding has no native Gecko spelling, so the
-// embedded Addr is an explicit Addr field in the same first
-// position and its fields are duplicated as promoted fields,
-// synchronized by the AddRest* constructors and by the forwarded
-// Target/SetTarget/SetConst methods below. Mutating one set
-// after construction does not update the other; read through
-// Addr (as GetFrom3/GetTo2 do) for the authoritative operand.
+/**
+ * AddrPos indicates whether the operand is the source or the destination.
+ * Migration note: embedding has no native Gecko spelling, so the
+ * embedded Addr is an explicit Addr field in the same first
+ * position and its fields are duplicated as promoted fields,
+ * synchronized by the AddRest* constructors and by the forwarded
+ * Target/SetTarget/SetConst methods below. Mutating one set
+ * after construction does not update the other; read through
+ * Addr (as GetFrom3/GetTo2 do) for the authoritative operand.
+ */
 
 interface AddrPos {
 	Addr: Addr
@@ -499,9 +509,11 @@ export Sym
 
 export Val
 
-// Migration note: forwarding of the promoted Addr methods (see
-// the AddrPos shape); each keeps the duplicated promoted fields
-// in sync with the explicit Addr field.
+/**
+ * Migration note: forwarding of the promoted Addr methods (see
+ * the AddrPos shape); each keeps the duplicated promoted fields
+ * in sync with the explicit Addr field.
+ */
 
 func (ap: *AddrPos) syncFromAddr() {
 	ap.Reg = ap.Addr.Reg
@@ -561,11 +573,13 @@ func (p: *Prog) From3Type(): AddrType {
 
 export From3Type
 
-// GetFrom3 returns second source operand (the first is Prog.From).
-// The same kinds of operands are saved in order so GetFrom3 actually
-// return the first source operand in p.RestArgs.
-// In combination with Prog.From and Prog.To it makes common 3 operand
-// case easier to use.
+/**
+ * GetFrom3 returns second source operand (the first is Prog.From).
+ * The same kinds of operands are saved in order so GetFrom3 actually
+ * return the first source operand in p.RestArgs.
+ * In combination with Prog.From and Prog.To it makes common 3 operand
+ * case easier to use.
+ */
 
 func (p: *Prog) GetFrom3(): *Addr {
 	var i: int
@@ -616,9 +630,11 @@ func (p: *Prog) AddRestDest(a: Addr) {
 
 export AddRestDest
 
-// GetTo2 returns the second destination operand.
-// The same kinds of operands are saved in order so GetTo2 actually
-// return the first destination operand in Prog.RestArgs[]
+/**
+ * GetTo2 returns the second destination operand.
+ * The same kinds of operands are saved in order so GetTo2 actually
+ * return the first destination operand in Prog.RestArgs[]
+ */
 
 func (p: *Prog) GetTo2(): *Addr {
 	var i: int
@@ -645,11 +661,13 @@ func (p: *Prog) AddRestSourceArgs(args: []Addr) {
 
 export AddRestSourceArgs
 
-// An As denotes an assembler opcode.
-// There are some portable opcodes, declared here in package obj,
-// that are common to all architectures.
-// However, the majority of opcodes are arch-specific
-// and are declared in their respective architecture's subpackage.
+/**
+ * An As denotes an assembler opcode.
+ * There are some portable opcodes, declared here in package obj,
+ * that are common to all architectures.
+ * However, the majority of opcodes are arch-specific
+ * and are declared in their respective architecture's subpackage.
+ */
 type As (int16)
 
 export As
@@ -706,13 +724,15 @@ export AUNDEF
 
 export A_ARCHSPECIFIC
 
-// Each architecture is allotted a distinct subspace of opcode values
-// for declaring its arch-specific opcodes.
-// Within this subspace, the first arch-specific opcode should be
-// at offset A_ARCHSPECIFIC.
-//
-// Subspaces are aligned to a power of two so opcodes can be masked
-// with AMask and used as compact array indices.
+/**
+ * Each architecture is allotted a distinct subspace of opcode values
+ * for declaring its arch-specific opcodes.
+ * Within this subspace, the first arch-specific opcode should be
+ * at offset A_ARCHSPECIFIC.
+ *
+ * Subspaces are aligned to a power of two so opcodes can be masked
+ * with AMask and used as compact array indices.
+ */
 const (
 	ABase386 = (1 + iota) << 11
 	ABaseARM
@@ -800,10 +820,12 @@ export PkgIdx
 
 export SymIdx
 
-// Migration note: embedding has no native Gecko spelling, so
-// the embedded Attribute is an explicit Attribute field in the
-// same position; the promoted Attribute methods are forwarded
-// below (String is not forwarded: LSym defines its own).
+/**
+ * Migration note: embedding has no native Gecko spelling, so
+ * the embedded Attribute is an explicit Attribute field in the
+ * same position; the promoted Attribute methods are forwarded
+ * below (String is not forwarded: LSym defines its own).
+ */
 
 func (s: *LSym) load(): Attribute {
 	return s.Attribute.load()
@@ -1038,10 +1060,12 @@ export WasmImport
 
 export WasmExport
 
-// JumpTable represents a table used for implementing multi-way
-// computed branching, used typically for implementing switches.
-// Sym is the table itself, and Targets is a list of target
-// instructions to go to for the computed branch index.
+/**
+ * JumpTable represents a table used for implementing multi-way
+ * computed branching, used typically for implementing switches.
+ * Sym is the table itself, and Targets is a list of target
+ * instructions to go to for the computed branch index.
+ */
 
 interface JumpTable {
 	Sym: *LSym
@@ -1222,16 +1246,18 @@ func (s: *LSym) ItabInfo(): *ItabInfo {
 
 export ItabInfo
 
-// WasmImport represents a WebAssembly (WASM) imported function with
-// parameters and results translated into WASM types based on the Gecko function
-// declaration.
-// Migration note: embedding has no native Gecko spelling, so
-// the embedded WasmFuncType is an explicit WasmFuncType field in
-// the same position and its Params/Results fields are duplicated
-// as promoted fields. Write/CreateAuxSym synchronize the
-// duplicated fields into WasmFuncType before use (a non-null
-// promoted field wins); Read synchronizes back. Mutating one
-// set after construction does not update the other.
+/**
+ * WasmImport represents a WebAssembly (WASM) imported function with
+ * parameters and results translated into WASM types based on the Gecko function
+ * declaration.
+ * Migration note: embedding has no native Gecko spelling, so
+ * the embedded WasmFuncType is an explicit WasmFuncType field in
+ * the same position and its Params/Results fields are duplicated
+ * as promoted fields. Write/CreateAuxSym synchronize the
+ * duplicated fields into WasmFuncType before use (a non-null
+ * promoted field wins); Read synchronizes back. Mutating one
+ * set after construction does not update the other.
+ */
 
 interface WasmImport {
 	// Module holds the WASM module name specified by the //go:wasmimport
@@ -1330,9 +1356,11 @@ func (wi: *WasmImport) Read(b: []byte) {
 
 export Read
 
-// WasmFuncType represents a WebAssembly (WASM) function type with
-// parameters and results translated into WASM types based on the Gecko function
-// declaration.
+/**
+ * WasmFuncType represents a WebAssembly (WASM) function type with
+ * parameters and results translated into WASM types based on the Gecko function
+ * declaration.
+ */
 
 interface WasmFuncType {
 	// Params holds the function parameter fields.
@@ -1408,16 +1436,18 @@ func (ft: *WasmFuncType) Read(b: []byte) {
 
 export Read
 
-// WasmExport represents a WebAssembly (WASM) exported function with
-// parameters and results translated into WASM types based on the Gecko function
-// declaration.
-// Migration note: embedding has no native Gecko spelling, so
-// the embedded WasmFuncType is an explicit WasmFuncType field in
-// the same first position and its Params/Results fields are
-// duplicated as promoted fields, synchronized by CreateAuxSym
-// and the forwarded Write/Read methods below (a non-null
-// promoted field wins on write). Mutating one set after
-// construction does not update the other.
+/**
+ * WasmExport represents a WebAssembly (WASM) exported function with
+ * parameters and results translated into WASM types based on the Gecko function
+ * declaration.
+ * Migration note: embedding has no native Gecko spelling, so
+ * the embedded WasmFuncType is an explicit WasmFuncType field in
+ * the same first position and its Params/Results fields are
+ * duplicated as promoted fields, synchronized by CreateAuxSym
+ * and the forwarded Write/Read methods below (a non-null
+ * promoted field wins on write). Mutating one set after
+ * construction does not update the other.
+ */
 
 interface WasmExport {
 	WasmFuncType: WasmFuncType
@@ -1488,9 +1518,11 @@ export CreateAuxSym
 
 interface WasmField {
 	Type: WasmFieldType
-	// Offset holds the frame-pointer-relative locations for Gecko's stack-based
-	// ABI. This is used by the src/cmd/internal/wasm package to map WASM
-	// import parameters to the Gecko stack in a wrapper function.
+	/**
+	 * Offset holds the frame-pointer-relative locations for Gecko's stack-based
+	 * ABI. This is used by the src/cmd/internal/wasm package to map WASM
+	 * import parameters to the Gecko stack in a wrapper function.
+	 */
 	Offset: int64
 }
 
@@ -1532,10 +1564,12 @@ export WasmV128
 export WasmBool
 
 interface InlMark {
-	// When unwinding from an instruction in an inlined body, mark
-	// where we should unwind to.
-	// id records the global inlining id of the inlined body.
-	// p records the location of an instruction in the parent (inliner) frame.
+	/**
+	 * When unwinding from an instruction in an inlined body, mark
+	 * where we should unwind to.
+	 * id records the global inlining id of the inlined body.
+	 * p records the location of an instruction in the parent (inliner) frame.
+	 */
 	p: *Prog
 	id: int32
 }
@@ -1558,10 +1592,12 @@ func (m: InlMark) Index(): int32 {
 
 export Index
 
-// Mark p as the instruction to set as the pc when
-// "unwinding" the inlining global frame id. Usually it should be
-// instruction with a file:line at the callsite, and occur
-// just before the body of the inlined function.
+/**
+ * Mark p as the instruction to set as the pc when
+ * "unwinding" the inlining global frame id. Usually it should be
+ * instruction with a file:line at the callsite, and occur
+ * just before the body of the inlined function.
+ */
 
 func (fi: *FuncInfo) AddInlMark(p: *Prog, id: int32) {
 	fi.InlMarks = append(fi.InlMarks, InlMark{p: p, id: id})
@@ -1597,17 +1633,21 @@ type ABI (uint8)
 export ABI
 
 const (
-	// ABI0 is the stable stack-based ABI. It's important that the
-	// value of this is "0": we can't distinguish between
-	// references to data and ABI0 text symbols in assembly code,
-	// and hence this doesn't distinguish between symbols without
-	// an ABI and text symbols with ABI0.
+	/**
+	 * ABI0 is the stable stack-based ABI. It's important that the
+	 * value of this is "0": we can't distinguish between
+	 * references to data and ABI0 text symbols in assembly code,
+	 * and hence this doesn't distinguish between symbols without
+	 * an ABI and text symbols with ABI0.
+	 */
 	ABI0: ABI = iota
 
-	// ABIInternal is the internal ABI that may change between Gecko
-	// versions. All Gecko functions use the internal ABI and the
-	// compiler generates wrappers for calls to and from other
-	// ABIs.
+	/**
+	 * ABIInternal is the internal ABI that may change between Gecko
+	 * versions. All Gecko functions use the internal ABI and the
+	 * compiler generates wrappers for calls to and from other
+	 * ABIs.
+	 */
 	ABIInternal
 
 	ABICount
@@ -1619,9 +1659,11 @@ export ABIInternal
 
 export ABICount
 
-// ParseABI converts from a string representation in 'abistr' to the
-// corresponding ABI value. Second return value is TRUE if the
-// abi string is recognized, FALSE otherwise.
+/**
+ * ParseABI converts from a string representation in 'abistr' to the
+ * corresponding ABI value. Second return value is TRUE if the
+ * abi string is recognized, FALSE otherwise.
+ */
 
 func ParseABI(abistr: string): (result: ABI, ok: boolean) {
 	switch (abistr) {
@@ -1713,20 +1755,24 @@ const (
 	// MakeTypelink means that the type should have an entry in the typelink table.
 	AttrMakeTypelink
 
-	// ReflectMethod means the function may call reflect.Type.Method or
-	// reflect.Type.MethodByName. Matching is imprecise (as reflect.Type
-	// can be used through a custom interface), so ReflectMethod may be
-	// set in some cases when the reflect package is not called.
-	//
-	// Used by the linker to determine what methods can be pruned.
+	/**
+	 * ReflectMethod means the function may call reflect.Type.Method or
+	 * reflect.Type.MethodByName. Matching is imprecise (as reflect.Type
+	 * can be used through a custom interface), so ReflectMethod may be
+	 * set in some cases when the reflect package is not called.
+	 *
+	 * Used by the linker to determine what methods can be pruned.
+	 */
 	AttrReflectMethod
 
-	// Local means make the symbol local even when compiling Gecko code to reference Gecko
-	// symbols in other shared libraries, as in this mode symbols are global by
-	// default. "local" here means in the sense of the dynamic linker, i.e. not
-	// visible outside of the module (shared library or executable) that contains its
-	// definition. (When not compiling to support Gecko shared libraries, all symbols are
-	// local in this sense unless there is a cgo_export_* directive).
+	/**
+	 * Local means make the symbol local even when compiling Gecko code to reference Gecko
+	 * symbols in other shared libraries, as in this mode symbols are global by
+	 * default. "local" here means in the sense of the dynamic linker, i.e. not
+	 * visible outside of the module (shared library or executable) that contains its
+	 * definition. (When not compiling to support Gecko shared libraries, all symbols are
+	 * local in this sense unless there is a cgo_export_* directive).
+	 */
 	AttrLocal
 
 	// For function symbols; indicates that the specified function was the
@@ -1737,10 +1783,12 @@ const (
 	// new object file format).
 	AttrIndexed
 
-	// Only applied on type descriptor symbols, UsedInIface indicates this type is
-	// converted to an interface.
-	//
-	// Used by the linker to determine what methods can be pruned.
+	/**
+	 * Only applied on type descriptor symbols, UsedInIface indicates this type is
+	 * converted to an interface.
+	 *
+	 * Used by the linker to determine what methods can be pruned.
+	 */
 	AttrUsedInIface
 
 	// ContentAddressable indicates this is a content-addressable symbol.
@@ -1762,23 +1810,27 @@ const (
 	// LinknameStd indicates this is a go:linknamestd'd symbol.
 	AttrLinknameStd
 
-	// WeakDef indicates that this definition of a dupok symbol is to be
-	// used only if no other object defines the symbol without it. The
-	// compiler marks the type descriptor of a noalg type this way: it
-	// describes the same type as the descriptor emitted by a package that
-	// does need the type's hash and equality algorithms, but it leaves
-	// those out, so the other one has to win. See reflectdata.writeType.
+	/**
+	 * WeakDef indicates that this definition of a dupok symbol is to be
+	 * used only if no other object defines the symbol without it. The
+	 * compiler marks the type descriptor of a noalg type this way: it
+	 * describes the same type as the descriptor emitted by a package that
+	 * does need the type's hash and equality algorithms, but it leaves
+	 * those out, so the other one has to win. See reflectdata.writeType.
+	 */
 	AttrWeakDef
 
 	// Unnumbered indicates the symbol was not numbered when writing
 	// export data. It's used to check that it wouldn't be numbered later.
 	AttrUnnumbered
 
-	// attrABIBase is the value at which the ABI is encoded in
-	// Attribute. This must be last; all bits after this are
-	// assumed to be an ABI value.
-	//
-	// MUST BE LAST since all bits above this comprise the ABI.
+	/**
+	 * attrABIBase is the value at which the ABI is encoded in
+	 * Attribute. This must be last; all bits after this are
+	 * assumed to be an ABI value.
+	 *
+	 * MUST BE LAST since all bits above this comprise the ABI.
+	 */
 	attrABIBase
 )
 
@@ -2000,9 +2052,11 @@ func (a: *Attribute) SetABI(abi: ABI) {
 
 export SetABI
 
-// Migration note: anonymous struct types have no native Gecko
-// spelling, so the element type is a named shape; it lowers to
-// the unexported textAttrString type.
+/**
+ * Migration note: anonymous struct types have no native Gecko
+ * spelling, so the element type is a named shape; it lowers to
+ * the unexported textAttrString type.
+ */
 
 interface TextAttrString {
 	bit: Attribute
@@ -2086,12 +2140,14 @@ func (s: *LSym) String(): string {
 
 export String
 
-// IsGoType reports whether s is a Gecko type descriptor symbol, based on its name.
-//
-// Other kinds of symbol share the "type:" prefix, in particular the closures
-// for the generated equality and hash functions, type:.eqfunc.* and
-// type:.hashfunc.*. Those are not type descriptors; what tells them apart is
-// the "." that follows the prefix.
+/**
+ * IsGoType reports whether s is a Gecko type descriptor symbol, based on its name.
+ *
+ * Other kinds of symbol share the "type:" prefix, in particular the closures
+ * for the generated equality and hash functions, type:.eqfunc.* and
+ * type:.hashfunc.*. Those are not type descriptors; what tells them apart is
+ * the "." that follows the prefix.
+ */
 
 func (s: *LSym) IsGoType(): boolean {
 	const prefix = "type:"
@@ -2179,11 +2235,13 @@ export Name
 
 export Gotype
 
-// RegSpill provides spill/fill information for a register-resident argument
-// to a function.  These need spilling/filling in the safepoint/stackgrowth case.
-// At the time of fill/spill, the offset must be adjusted by the architecture-dependent
-// adjustment to hardware SP that occurs in a call instruction.  E.g., for AMD64,
-// at Offset+8 because the return address was pushed.
+/**
+ * RegSpill provides spill/fill information for a register-resident argument
+ * to a function.  These need spilling/filling in the safepoint/stackgrowth case.
+ * At the time of fill/spill, the offset must be adjusted by the architecture-dependent
+ * adjustment to hardware SP that occurs in a call instruction.  E.g., for AMD64,
+ * at Offset+8 because the return address was pushed.
+ */
 
 interface RegSpill {
 	Addr: Addr
@@ -2258,10 +2316,12 @@ interface Link {
 	Text: []*LSym
 	Data: []*LSym
 
-	// Constant symbols (e.g. $i64.*) are data symbols created late
-	// in the concurrent phase. To ensure a deterministic order, we
-	// add them to a separate list, sort at the end, and append it
-	// to Data.
+	/**
+	 * Constant symbols (e.g. $i64.*) are data symbols created late
+	 * in the concurrent phase. To ensure a deterministic order, we
+	 * add them to a separate list, sort at the end, and append it
+	 * to Data.
+	 */
 	constSyms: []*LSym
 
 	// Windows SEH symbols are also data symbols that can be created
@@ -2435,15 +2495,17 @@ func (fi: *FuncInfo) UnspillRegisterArgs(last: *Prog, pa: ProgAlloc): *Prog {
 
 export UnspillRegisterArgs
 
-// LinkArch is the definition of a single architecture.
-// Migration note: embedding has no native Gecko spelling, so
-// the embedded *sys.Arch is an explicit Arch field in the same
-// first position and its fields are duplicated as promoted
-// fields, synchronized by Linknew (see sym.gk) from Arch before
-// the Link is used; InFamily is forwarded below. Constructing a
-// LinkArch and reading the promoted fields without going
-// through Linknew, or replacing Arch afterwards, does not
-// update the duplicated fields.
+/**
+ * LinkArch is the definition of a single architecture.
+ * Migration note: embedding has no native Gecko spelling, so
+ * the embedded *sys.Arch is an explicit Arch field in the same
+ * first position and its fields are duplicated as promoted
+ * fields, synchronized by Linknew (see sym.gk) from Arch before
+ * the Link is used; InFamily is forwarded below. Constructing a
+ * LinkArch and reading the promoted fields without going
+ * through Linknew, or replacing Arch afterwards, does not
+ * update the duplicated fields.
+ */
 
 interface LinkArch {
 	Arch: *sys.Arch
@@ -2511,9 +2573,11 @@ export HasLR
 
 export FixedFrameSize
 
-// Migration note: forwarding of the promoted sys.Arch method
-// (see the LinkArch shape); syncArch copies the Arch fields
-// into the duplicated promoted fields.
+/**
+ * Migration note: forwarding of the promoted sys.Arch method
+ * (see the LinkArch shape); syncArch copies the Arch fields
+ * into the duplicated promoted fields.
+ */
 
 func (a: *LinkArch) syncArch() {
 	if (a.Arch == null) {

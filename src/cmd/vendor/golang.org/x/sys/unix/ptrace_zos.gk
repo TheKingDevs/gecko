@@ -8,62 +8,66 @@ package unix
 
 import unsafe from "unsafe"
 
-// z/OS ptrace implementation notes:
-//
-// This file provides ptrace wrappers for z/OS that match the Linux API as closely
-// as possible. However, there are fundamental differences in how z/OS implements
-// process tracing compared to Linux:
-//
-// 1. SYSTEM CALL INTERFACE:
-//    - z/OS uses BPX4PTR (5 parameters) vs Linux ptrace syscall (4 parameters)
-//    - The 5th parameter (buffer) is used for block operations
-//
-// 2. MEMORY OPERATIONS:
-//    - z/OS: PT_READ_BLOCK/PT_WRITE_BLOCK for efficient block transfers
-//    - Linux: PTRACE_PEEKTEXT/POKETEXT for word-by-word access
-//
-// 3. REGISTER OPERATIONS:
-//    - z/OS: PT_READ_GPR/PT_WRITE_GPR with register number for 64-bit values
-//    - Linux: PTRACE_GETREGSET/SETREGSET with iovec structure
-//
-// 4. SINGLE-STEPPING:
-//    - z/OS: No native single-step; requires temporary breakpoints or PER
-//    - Linux: PTRACE_SINGLESTEP natively supported
-//      a) Read instruction at current PSW
-//      b) Calculate next instruction address (handle branches)
-//      c) Set temporary breakpoint (SVC 144 = 0x0A90) at next address
-//      d) Continue execution until breakpoint hit
-//      e) Restore original instruction and adjust PSW
-//
-// 5. SYSCALL TRACING:
-//    - z/OS: No PTRACE_SYSCALL equivalent; requires breakpoint-based approach
-//    - Linux: PTRACE_SYSCALL stops at syscall entry/exit
-//      a) Identify BPX syscall vector location
-//      b) Set breakpoints at syscall entry points
-//      c) Detect BASR instructions calling into syscall vector
-//      d) Parse arguments from registers before/after syscall
-//
-// 6. LIMITATIONS:
-//    - PtraceSetOptions: No equivalent (returns ENOSYS)
-//    - PtraceGetEventMsg: No equivalent (returns ENOSYS)
-//    - PtraceSingleStep: Requires complex implementation (returns ENOSYS)
-//    - PtraceInterrupt: No equivalent (returns ENOSYS)
-//    - PtracePokeUser: No PT_WRITE_U (returns ENOSYS)
-//
-// For reference implementations of single-stepping and syscall tracing on z/OS,
+/**
+ * z/OS ptrace implementation notes:
+ *
+ * This file provides ptrace wrappers for z/OS that match the Linux API as closely
+ * as possible. However, there are fundamental differences in how z/OS implements
+ * process tracing compared to Linux:
+ *
+ * 1. SYSTEM CALL INTERFACE:
+ *    - z/OS uses BPX4PTR (5 parameters) vs Linux ptrace syscall (4 parameters)
+ *    - The 5th parameter (buffer) is used for block operations
+ *
+ * 2. MEMORY OPERATIONS:
+ *    - z/OS: PT_READ_BLOCK/PT_WRITE_BLOCK for efficient block transfers
+ *    - Linux: PTRACE_PEEKTEXT/POKETEXT for word-by-word access
+ *
+ * 3. REGISTER OPERATIONS:
+ *    - z/OS: PT_READ_GPR/PT_WRITE_GPR with register number for 64-bit values
+ *    - Linux: PTRACE_GETREGSET/SETREGSET with iovec structure
+ *
+ * 4. SINGLE-STEPPING:
+ *    - z/OS: No native single-step; requires temporary breakpoints or PER
+ *    - Linux: PTRACE_SINGLESTEP natively supported
+ *      a) Read instruction at current PSW
+ *      b) Calculate next instruction address (handle branches)
+ *      c) Set temporary breakpoint (SVC 144 = 0x0A90) at next address
+ *      d) Continue execution until breakpoint hit
+ *      e) Restore original instruction and adjust PSW
+ *
+ * 5. SYSCALL TRACING:
+ *    - z/OS: No PTRACE_SYSCALL equivalent; requires breakpoint-based approach
+ *    - Linux: PTRACE_SYSCALL stops at syscall entry/exit
+ *      a) Identify BPX syscall vector location
+ *      b) Set breakpoints at syscall entry points
+ *      c) Detect BASR instructions calling into syscall vector
+ *      d) Parse arguments from registers before/after syscall
+ *
+ * 6. LIMITATIONS:
+ *    - PtraceSetOptions: No equivalent (returns ENOSYS)
+ *    - PtraceGetEventMsg: No equivalent (returns ENOSYS)
+ *    - PtraceSingleStep: Requires complex implementation (returns ENOSYS)
+ *    - PtraceInterrupt: No equivalent (returns ENOSYS)
+ *    - PtracePokeUser: No PT_WRITE_U (returns ENOSYS)
+ *
+ * For reference implementations of single-stepping and syscall tracing on z/OS,
+ */
 
-// ptrace is the basic wrapper for BPX4PTR on z/OS.
-// Note: z/OS ptrace (BPX4PTR) takes 5 parameters vs 4 on Linux/Darwin.
-// The 5th parameter (buffer) is used for operations like PT_READ_BLOCK/PT_WRITE_BLOCK.
-//
-// data is an integer-valued argument (signal number, register index, byte count,
-// or a target-process address). It is not a Gecko-managed pointer. We must not pass
-// it to Bpx4ptr as unsafe.Pointer(data) because the garbage collector would treat
-// that integer as a pointer and may crash trying to follow it.
-//
-// Instead we inline the parms array that Bpx4ptr would construct, placing &data
-// at parms[3]. BPX4PTR dereferences parms[3] to obtain the data value, so it
-// receives data unchanged while the GC only ever sees a valid stack pointer.
+/**
+ * ptrace is the basic wrapper for BPX4PTR on z/OS.
+ * Note: z/OS ptrace (BPX4PTR) takes 5 parameters vs 4 on Linux/Darwin.
+ * The 5th parameter (buffer) is used for operations like PT_READ_BLOCK/PT_WRITE_BLOCK.
+ *
+ * data is an integer-valued argument (signal number, register index, byte count,
+ * or a target-process address). It is not a Gecko-managed pointer. We must not pass
+ * it to Bpx4ptr as unsafe.Pointer(data) because the garbage collector would treat
+ * that integer as a pointer and may crash trying to follow it.
+ *
+ * Instead we inline the parms array that Bpx4ptr would construct, placing &data
+ * at parms[3]. BPX4PTR dereferences parms[3] to obtain the data value, so it
+ * receives data unchanged while the GC only ever sees a valid stack pointer.
+ */
 
 func ptrace(request: int, pid: int, addr: uintptr, data: uintptr): (err: error) {
 	var req32 = int32(request)
@@ -90,10 +94,12 @@ func ptrace(request: int, pid: int, addr: uintptr, data: uintptr): (err: error) 
 	return
 }
 
-// ptracePtr is a variant that accepts unsafe.Pointer for the data parameter.
-// addr is a target-process address (a raw integer), not a Gecko-managed pointer.
-// We must not pass it to Bpx4ptr as unsafe.Pointer(addr); instead we inline the
-// parms array and place &addr at parms[2], exactly as ptrace() does for data.
+/**
+ * ptracePtr is a variant that accepts unsafe.Pointer for the data parameter.
+ * addr is a target-process address (a raw integer), not a Gecko-managed pointer.
+ * We must not pass it to Bpx4ptr as unsafe.Pointer(addr); instead we inline the
+ * parms array and place &addr at parms[2], exactly as ptrace() does for data.
+ */
 
 func ptracePtr(request: int, pid: int, addr: uintptr, data: unsafe.Pointer): (err: error) {
 	var req32 = int32(request)
@@ -180,9 +186,11 @@ func PtraceKill(pid: int): (err: error) {
 	return ptrace(PT_KILL, pid, 0, 0)
 }
 
-// ptracePeek implements the peek operations using PT_READ_BLOCK.
-// On z/OS, PT_READ_BLOCK can read arbitrary-length data efficiently.
-// Unlike Linux which reads word-by-word, z/OS can read blocks directly.
+/**
+ * ptracePeek implements the peek operations using PT_READ_BLOCK.
+ * On z/OS, PT_READ_BLOCK can read arbitrary-length data efficiently.
+ * Unlike Linux which reads word-by-word, z/OS can read blocks directly.
+ */
 
 func ptracePeek(req: int, pid: int, addr: uintptr, out: []byte): (count: int, err: error) {
 	if (len(out) == 0) {
@@ -214,9 +222,11 @@ func PtracePeekData(pid: int, addr: uintptr, out: []byte): (count: int, err: err
 	return ptracePeek(PT_READ_BLOCK, pid, addr, out)
 }
 
-// PtracePeekUser reads from the traced process's user area.
-// On z/OS, PT_READ_U reads a 32-bit word from the user area at the specified offset.
-// To match Linux behavior, we implement word-by-word reading for arbitrary lengths.
+/**
+ * PtracePeekUser reads from the traced process's user area.
+ * On z/OS, PT_READ_U reads a 32-bit word from the user area at the specified offset.
+ * To match Linux behavior, we implement word-by-word reading for arbitrary lengths.
+ */
 
 export PtracePeekUser
 
@@ -284,10 +294,12 @@ func PtracePokeData(pid: int, addr: uintptr, data: []byte): (count: int, err: er
 	return ptracePoke(PT_WRITE_BLOCK, PT_READ_BLOCK, pid, addr, data)
 }
 
-// PtracePokeUser writes to the traced process's user area.
-// Note: z/OS does not have a direct PT_WRITE_U equivalent.
-// This function returns ENOSYS to indicate it's not supported.
-// DIFFERENCE FROM LINUX: Linux supports PTRACE_POKEUSR, z/OS does not.
+/**
+ * PtracePokeUser writes to the traced process's user area.
+ * Note: z/OS does not have a direct PT_WRITE_U equivalent.
+ * This function returns ENOSYS to indicate it's not supported.
+ * DIFFERENCE FROM LINUX: Linux supports PTRACE_POKEUSR, z/OS does not.
+ */
 
 export PtracePokeUser
 
@@ -296,11 +308,13 @@ func PtracePokeUser(pid: int, addr: uintptr, data: []byte): (count: int, err: er
 	return 0, ENOSYS
 }
 
-// PtraceGetRegs retrieves the general purpose registers from the traced process.
-// On z/OS, PT_READ_GPR can read individual registers as 64-bit values when called
-// with a register number, or read all registers when called with a buffer.
-// This function reads each register individually to ensure full 64-bit values.
-// DIFFERENCE FROM LINUX: Linux uses PTRACE_GETREGSET with iovec, z/OS uses PT_READ_GPR.
+/**
+ * PtraceGetRegs retrieves the general purpose registers from the traced process.
+ * On z/OS, PT_READ_GPR can read individual registers as 64-bit values when called
+ * with a register number, or read all registers when called with a buffer.
+ * This function reads each register individually to ensure full 64-bit values.
+ * DIFFERENCE FROM LINUX: Linux uses PTRACE_GETREGSET with iovec, z/OS uses PT_READ_GPR.
+ */
 
 export PtraceGetRegs
 
@@ -310,13 +324,15 @@ func PtraceGetRegs(pid: int, regsout: *PtraceRegs): (err: error) {
 	_ = rv
 	_ = rc
 	_ = rn
-	// Use PT_BLOCKREQ to read GPRs and PSW in one call
-	// dbx uses 3 requests: PT_READ_GPR, PT_READ_U, PT_READ_GPRH
-	// PT_READ_U is required for ptrace to populate PSW in GPR block
-	//
-	// IMPORTANT: z/OS ptrace always returns 64-bit ESA/390 format PSW in the Psw field.
-	// The 128-bit Pswg field is never populated, even with PSWG_Req bit set.
-	// We convert ESA/390 to z/Architecture format in software (matching DBX behavior).
+	/**
+	 * Use PT_BLOCKREQ to read GPRs and PSW in one call
+	 * dbx uses 3 requests: PT_READ_GPR, PT_READ_U, PT_READ_GPRH
+	 * PT_READ_U is required for ptrace to populate PSW in GPR block
+	 *
+	 * IMPORTANT: z/OS ptrace always returns 64-bit ESA/390 format PSW in the Psw field.
+	 * The 128-bit Pswg field is never populated, even with PSWG_Req bit set.
+	 * We convert ESA/390 to z/Architecture format in software (matching DBX behavior).
+	 */
 	const (
 		numRequests = 3
 		reqSize = int(unsafe.Sizeof(PtraceBlkReqReq{}))
@@ -350,9 +366,11 @@ func PtraceGetRegs(pid: int, regsout: *PtraceRegs): (err: error) {
 	// Setup high GPR block (upper 32 bits)
 	var gprHighOffset = uareaOffset + uareaSize
 	var gprHighBlock = (*PtraceBlkGpr)(unsafe.Pointer(&buf[gprHighOffset]))
-	// Configure requests (order matters: GPR, U, GPRH)
-	// reqdata contains OFFSET from buffer start, not absolute address
-	// dbx: brr[0].reqdata=(unsigned long)brg; where brg is the offset
+	/**
+	 * Configure requests (order matters: GPR, U, GPRH)
+	 * reqdata contains OFFSET from buffer start, not absolute address
+	 * dbx: brr[0].reqdata=(unsigned long)brg; where brg is the offset
+	 */
 	reqs[0].Reqtype = PT_READ_GPR
 	reqs[0].Reqdata = uint32(gprOffset)
 	reqs[1].Reqtype = PT_READ_U
@@ -371,19 +389,21 @@ func PtraceGetRegs(pid: int, regsout: *PtraceRegs): (err: error) {
 		var high = uint64(gprHighBlock.Gpr[i]) << 32
 		regsout.Gprs[i] = high | low
 	}
-	// Extract PSW from GPR block structure
-	// z/OS ptrace ALWAYS returns 8-byte ESA/390 format PSW at offset 144.
-	// The 16-byte PSWG field at offset 152 is NEVER populated (always zero).
-	// We must convert ESA/390 format to z/Architecture format in software (like DBX does).
-	//
-	// ESA/390 PSW format (8 bytes):
-	//   Word 1 (bytes 0-3): Mask with bit 12 = 1 (ECMODE31BIT)
-	//   Word 2 (bytes 4-7): Address with bit 0 = AMODE bit (1=31-bit, 0=64-bit)
-	//
-	// z/Architecture PSW format (16 bytes):
-	//   Mask (bytes 0-7): Extended mask with bit 12 = 0, bits 31-32 = EA+BA (AMODE)
-	//   Addr (bytes 8-15): Full 64-bit instruction address
-	// Read ESA/390 PSW as two 32-bit words
+	/**
+	 * Extract PSW from GPR block structure
+	 * z/OS ptrace ALWAYS returns 8-byte ESA/390 format PSW at offset 144.
+	 * The 16-byte PSWG field at offset 152 is NEVER populated (always zero).
+	 * We must convert ESA/390 format to z/Architecture format in software (like DBX does).
+	 *
+	 * ESA/390 PSW format (8 bytes):
+	 *   Word 1 (bytes 0-3): Mask with bit 12 = 1 (ECMODE31BIT)
+	 *   Word 2 (bytes 4-7): Address with bit 0 = AMODE bit (1=31-bit, 0=64-bit)
+	 *
+	 * z/Architecture PSW format (16 bytes):
+	 *   Mask (bytes 0-7): Extended mask with bit 12 = 0, bits 31-32 = EA+BA (AMODE)
+	 *   Addr (bytes 8-15): Full 64-bit instruction address
+	 * Read ESA/390 PSW as two 32-bit words
+	 */
 	var pswWord1 = uint32(gprBlock.Psw[0]) << 24 | uint32(gprBlock.Psw[1]) << 16 | uint32(gprBlock.Psw[2]) << 8 | uint32(gprBlock.Psw[3])
 	var pswWord2 = uint32(gprBlock.Psw[4]) << 24 | uint32(gprBlock.Psw[5]) << 16 | uint32(gprBlock.Psw[6]) << 8 | uint32(gprBlock.Psw[7])
 	// Convert ESA/390 to z/Architecture format (matching DBX psw_ESA390_to_zArchitecture)
@@ -399,16 +419,20 @@ func PtraceGetRegs(pid: int, regsout: *PtraceRegs): (err: error) {
 	mask = (mask << 32) | amode31
 	regsout.Psw.Mask = mask
 	regsout.Psw.Addr = addr
-	// Note: Access registers (Acrs), floating point registers (Fp_regs),
-	// PER info (Per_info), and other fields would require additional
-	// PT_READ_* calls. For now, we focus on GPRs and PSW which are
-	// the most commonly used registers for debugging.
+	/**
+	 * Note: Access registers (Acrs), floating point registers (Fp_regs),
+	 * PER info (Per_info), and other fields would require additional
+	 * PT_READ_* calls. For now, we focus on GPRs and PSW which are
+	 * the most commonly used registers for debugging.
+	 */
 	return null
 }
 
-// ptraceWritePSW writes only the PSW address register.
-// This is a lower-level function used internally for single-stepping.
-// Based on ztrace's write_psw function.
+/**
+ * ptraceWritePSW writes only the PSW address register.
+ * This is a lower-level function used internally for single-stepping.
+ * Based on ztrace's write_psw function.
+ */
 
 func ptraceWritePSW(pid: int, pswAddr: uint32): error {
 	const PTRACE_REG_PSWA = 41
@@ -419,10 +443,12 @@ func ptraceWritePSW(pid: int, pswAddr: uint32): error {
 	return null
 }
 
-// PtraceSetRegs sets the general purpose registers in the traced process.
-// Uses PT_BLOCKREQ to write GPRs and PSW in a single call, matching dbx implementation.
-// DIFFERENCE FROM LINUX: Linux uses PTRACE_SETREGSET with iovec, z/OS uses PT_BLOCKREQ.
-// NOTE: The process must be in a stopped state for register writes to succeed.
+/**
+ * PtraceSetRegs sets the general purpose registers in the traced process.
+ * Uses PT_BLOCKREQ to write GPRs and PSW in a single call, matching dbx implementation.
+ * DIFFERENCE FROM LINUX: Linux uses PTRACE_SETREGSET with iovec, z/OS uses PT_BLOCKREQ.
+ * NOTE: The process must be in a stopped state for register writes to succeed.
+ */
 
 export PtraceSetRegs
 
@@ -496,9 +522,11 @@ func PtraceSetRegs(pid: int, regs: *PtraceRegs): (err: error) {
 	return null
 }
 
-// PtraceSetOptions sets ptrace options.
-// DIFFERENCE FROM LINUX: z/OS doesn't have PTRACE_SETOPTIONS equivalent.
-// Returns ENOSYS to indicate this is not supported on z/OS.
+/**
+ * PtraceSetOptions sets ptrace options.
+ * DIFFERENCE FROM LINUX: z/OS doesn't have PTRACE_SETOPTIONS equivalent.
+ * Returns ENOSYS to indicate this is not supported on z/OS.
+ */
 
 export PtraceSetOptions
 
@@ -506,9 +534,11 @@ func PtraceSetOptions(pid: int, options: int): (err: error) {
 	return ENOSYS
 }
 
-// PtraceGetEventMsg retrieves a message about the ptrace event.
-// DIFFERENCE FROM LINUX: z/OS doesn't have PTRACE_GETEVENTMSG equivalent.
-// Returns ENOSYS to indicate this is not supported on z/OS.
+/**
+ * PtraceGetEventMsg retrieves a message about the ptrace event.
+ * DIFFERENCE FROM LINUX: z/OS doesn't have PTRACE_GETEVENTMSG equivalent.
+ * Returns ENOSYS to indicate this is not supported on z/OS.
+ */
 
 export PtraceGetEventMsg
 
@@ -516,14 +546,16 @@ func PtraceGetEventMsg(pid: int): (msg: uint, err: error) {
 	return 0, ENOSYS
 }
 
-// PtraceSyscall continues execution and stops at the next syscall entry/exit.
-// DIFFERENCE FROM LINUX: z/OS doesn't have PTRACE_SYSCALL equivalent.
-// This function falls back to PT_CONTINUE and will NOT stop at syscalls.
-//
-// To trace syscalls on z/OS, applications must:
-// 1. Set breakpoints at BPX syscall entry points (requires knowledge of syscall vector)
-// 2. Detect BASR instructions that call into the BPX syscall vector
-// 3. Use PT_LDINFO to identify loaded modules and their entry points
+/**
+ * PtraceSyscall continues execution and stops at the next syscall entry/exit.
+ * DIFFERENCE FROM LINUX: z/OS doesn't have PTRACE_SYSCALL equivalent.
+ * This function falls back to PT_CONTINUE and will NOT stop at syscalls.
+ *
+ * To trace syscalls on z/OS, applications must:
+ * 1. Set breakpoints at BPX syscall entry points (requires knowledge of syscall vector)
+ * 2. Detect BASR instructions that call into the BPX syscall vector
+ * 3. Use PT_LDINFO to identify loaded modules and their entry points
+ */
 
 export PtraceSyscall
 
@@ -536,9 +568,11 @@ func PtraceSyscall(pid: int, signal: int): (err: error) {
 // Note: PtraceSingleStep is implemented in ptrace_zos_singlestep.gk
 // with full two-breakpoint emulation for branch instructions.
 
-// PtraceInterrupt interrupts the traced process.
-// DIFFERENCE FROM LINUX: z/OS doesn't have PTRACE_INTERRUPT equivalent.
-// Returns ENOSYS to indicate this is not supported on z/OS.
+/**
+ * PtraceInterrupt interrupts the traced process.
+ * DIFFERENCE FROM LINUX: z/OS doesn't have PTRACE_INTERRUPT equivalent.
+ * Returns ENOSYS to indicate this is not supported on z/OS.
+ */
 
 export PtraceInterrupt
 
@@ -546,9 +580,11 @@ func PtraceInterrupt(pid: int): (err: error) {
 	return ENOSYS
 }
 
-// PtraceSeize attaches to a process without stopping it.
-// DIFFERENCE FROM LINUX: z/OS doesn't have PTRACE_SEIZE equivalent.
-// Uses PT_ATTACH as a fallback, which will stop the process.
+/**
+ * PtraceSeize attaches to a process without stopping it.
+ * DIFFERENCE FROM LINUX: z/OS doesn't have PTRACE_SEIZE equivalent.
+ * Uses PT_ATTACH as a fallback, which will stop the process.
+ */
 
 export PtraceSeize
 

@@ -6,22 +6,24 @@ package quic
 import binary from "encoding/binary"
 import quicwire from "golang.org/x/net/internal/quic/quicwire"
 
-// A packetWriter constructs QUIC datagrams.
-//
-// A datagram consists of one or more packets.
-// A packet consists of a header followed by one or more frames.
-//
-// Packets are written in three steps:
-// - startProtectedLongHeaderPacket or start1RTT packet prepare the packet;
-// - append*Frame appends frames to the payload; and
-// - finishProtectedLongHeaderPacket or finish1RTT finalize the packet.
-//
-// The start functions are efficient, so we can start speculatively
-// writing a packet before we know whether we have any frames to
-// put in it. The finish functions will abandon the packet if the
-// payload contains no data.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported packetWriter type, as before the migration.
+/**
+ * A packetWriter constructs QUIC datagrams.
+ *
+ * A datagram consists of one or more packets.
+ * A packet consists of a header followed by one or more frames.
+ *
+ * Packets are written in three steps:
+ * - startProtectedLongHeaderPacket or start1RTT packet prepare the packet;
+ * - append*Frame appends frames to the payload; and
+ * - finishProtectedLongHeaderPacket or finish1RTT finalize the packet.
+ *
+ * The start functions are efficient, so we can start speculatively
+ * writing a packet before we know whether we have any frames to
+ * put in it. The finish functions will abandon the packet if the
+ * payload contains no data.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported packetWriter type, as before the migration.
+ */
 
 interface PacketWriter {
 	dgramLim: int // max datagram size
@@ -96,11 +98,13 @@ func (w: *PacketWriter) startProtectedLongHeaderPacket(pnumMaxAcked: packetNumbe
 	}
 	w.payOff = payOff
 	w.pktLim = w.dgramLim - aeadOverhead
-	// We hardcode the payload length field to be 2 bytes, which limits the payload
-	// (including the packet number) to 16383 bytes (the largest 2-byte QUIC varint).
-	//
-	// Most networks don't support datagrams over 1472 bytes, and even Ethernet
-	// jumbo frames are generally only about 9000 bytes.
+	/**
+	 * We hardcode the payload length field to be 2 bytes, which limits the payload
+	 * (including the packet number) to 16383 bytes (the largest 2-byte QUIC varint).
+	 *
+	 * Most networks don't support datagrams over 1472 bytes, and even Ethernet
+	 * jumbo frames are generally only about 9000 bytes.
+	 */
 	var lim = pnumOff + 16383 - aeadOverhead
 	if (lim < w.pktLim) {
 		w.pktLim = lim
@@ -108,9 +112,11 @@ func (w: *PacketWriter) startProtectedLongHeaderPacket(pnumMaxAcked: packetNumbe
 	w.b = w.b[:payOff]
 }
 
-// finishProtectedLongHeaderPacket finishes writing an Initial, 0-RTT, or Handshake packet,
-// canceling the packet if it contains no payload.
-// It returns a sentPacket describing the packet, or nil if no packet was written.
+/**
+ * finishProtectedLongHeaderPacket finishes writing an Initial, 0-RTT, or Handshake packet,
+ * canceling the packet if it contains no payload.
+ * It returns a sentPacket describing the packet, or nil if no packet was written.
+ */
 
 func (w: *PacketWriter) finishProtectedLongHeaderPacket(pnumMaxAcked: packetNumber, k: FixedKeys, p: LongPacket): *SentPacket {
 	if (len(w.b) == w.payOff) {
@@ -175,9 +181,11 @@ func (w: *PacketWriter) start1RTTPacket(pnum: packetNumber, pnumMaxAcked: packet
 	w.b = w.b[:w.payOff]
 }
 
-// finish1RTTPacket finishes writing a 1-RTT packet,
-// canceling the packet if it contains no payload.
-// It returns a sentPacket describing the packet, or nil if no packet was written.
+/**
+ * finish1RTTPacket finishes writing a 1-RTT packet,
+ * canceling the packet if it contains no payload.
+ * It returns a sentPacket describing the packet, or nil if no packet was written.
+ */
 
 func (w: *PacketWriter) finish1RTTPacket(pnum: packetNumber, pnumMaxAcked: packetNumber, dstConnID: []byte, k: *UpdatingKeyPair): *SentPacket {
 	if (len(w.b) == w.payOff) {
@@ -197,17 +205,21 @@ func (w: *PacketWriter) finish1RTTPacket(pnum: packetNumber, pnumMaxAcked: packe
 	return w.finish(packetType1RTT, pnum)
 }
 
-// padPacketLength pads out the payload of the current packet to the minimum size,
-// and returns the combined length of the packet number and payload (used for the Length
-// field of long header packets).
+/**
+ * padPacketLength pads out the payload of the current packet to the minimum size,
+ * and returns the combined length of the packet number and payload (used for the Length
+ * field of long header packets).
+ */
 
 func (w: *PacketWriter) padPacketLength(pnumLen: int): int {
 	var plen = len(w.b) - w.payOff + pnumLen + aeadOverhead
-	// "To ensure that sufficient data is available for sampling, packets are
-	// padded so that the combined lengths of the encoded packet number and
-	// protected payload is at least 4 bytes longer than the sample required
-	// for header protection."
-	// https://www.rfc-editor.org/rfc/rfc9001.html#section-5.4.2
+	/**
+	 * "To ensure that sufficient data is available for sampling, packets are
+	 * padded so that the combined lengths of the encoded packet number and
+	 * protected payload is at least 4 bytes longer than the sample required
+	 * for header protection."
+	 * https://www.rfc-editor.org/rfc/rfc9001.html#section-5.4.2
+	 */
 	for (plen < 4 + headerProtectionSampleSize) {
 		w.b = append(w.b, 0)
 		plen++
@@ -259,21 +271,23 @@ func (w: *PacketWriter) appendPingFrame(): (added: boolean) {
 	return true
 }
 
-// appendAckFrame appends an ACK frame to the payload.
-// It includes at least the most recent range in the rangeset
-// (the range with the largest packet numbers),
-// followed by as many additional ranges as fit within the packet.
-//
-// We always place ACK frames at the start of packets,
-// we limit the number of ack ranges retained, and
-// we set a minimum packet payload size.
-// As a result, appendAckFrame will rarely if ever drop ranges
-// in practice.
-//
-// In the event that ranges are dropped, the impact is limited
-// to the peer potentially failing to receive an acknowledgement
-// for an older packet during a period of high packet loss or
-// reordering. This may result in unnecessary retransmissions.
+/**
+ * appendAckFrame appends an ACK frame to the payload.
+ * It includes at least the most recent range in the rangeset
+ * (the range with the largest packet numbers),
+ * followed by as many additional ranges as fit within the packet.
+ *
+ * We always place ACK frames at the start of packets,
+ * we limit the number of ack ranges retained, and
+ * we set a minimum packet payload size.
+ * As a result, appendAckFrame will rarely if ever drop ranges
+ * in practice.
+ *
+ * In the event that ranges are dropped, the impact is limited
+ * to the peer potentially failing to receive an acknowledgement
+ * for an older packet during a period of high packet loss or
+ * reordering. This may result in unnecessary retransmissions.
+ */
 
 func (w: *PacketWriter) appendAckFrame(seen: rangeset[packetNumber], delay: unscaledAckDelay, ecn: EcnCounts): (added: boolean) {
 	if (len(seen) == 0) {
@@ -286,10 +300,12 @@ func (w: *PacketWriter) appendAckFrame(seen: rangeset[packetNumber], delay: unsc
 	var ecnLen: int
 	var ackType = byte(frameTypeAck)
 	if ((ecn != EcnCounts{})) {
-		// "Even if an endpoint does not set an ECT field in packets it sends,
-		// the endpoint MUST provide feedback about ECN markings it receives, if
-		// these are accessible."
-		// https://www.rfc-editor.org/rfc/rfc9000.html#section-13.4.1-2
+		/**
+		 * "Even if an endpoint does not set an ECT field in packets it sends,
+		 * the endpoint MUST provide feedback about ECN markings it receives, if
+		 * these are accessible."
+		 * https://www.rfc-editor.org/rfc/rfc9000.html#section-13.4.1-2
+		 */
 		ecnLen = quicwire.SizeVarint(uint64(ecn.ce)) + quicwire.SizeVarint(uint64(ecn.t0)) + quicwire.SizeVarint(uint64(ecn.t1))
 		ackType = frameTypeAckECN
 	}
@@ -361,9 +377,11 @@ func (w: *PacketWriter) appendStopSendingFrame(id: streamID, code: uint64): (add
 	return true
 }
 
-// appendCryptoFrame appends a CRYPTO frame.
-// It returns a []byte into which the data should be written and whether a frame was added.
-// The returned []byte may be smaller than size if the packet cannot hold all the data.
+/**
+ * appendCryptoFrame appends a CRYPTO frame.
+ * It returns a []byte into which the data should be written and whether a frame was added.
+ * The returned []byte may be smaller than size if the packet cannot hold all the data.
+ */
 
 func (w: *PacketWriter) appendCryptoFrame(off: int64, size: int): (result: []byte, added: boolean) {
 	var max = w.avail()
@@ -386,9 +404,11 @@ func (w: *PacketWriter) appendCryptoFrame(off: int64, size: int): (result: []byt
 	return w.b[start:][:size], true
 }
 
-// appendStreamFrame appends a STREAM frame.
-// It returns a []byte into which the data should be written and whether a frame was added.
-// The returned []byte may be smaller than size if the packet cannot hold all the data.
+/**
+ * appendStreamFrame appends a STREAM frame.
+ * It returns a []byte into which the data should be written and whether a frame was added.
+ * The returned []byte may be smaller than size if the packet cannot hold all the data.
+ */
 
 func (w: *PacketWriter) appendStreamFrame(id: streamID, off: int64, size: int, fin: boolean): (result: []byte, added: boolean) {
 	var typ = uint8(frameTypeStreamBase | streamLenBit)

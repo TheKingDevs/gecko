@@ -35,14 +35,16 @@ var BLoopAnalyzer = &analysis.Analyzer{
 	URL: "https://github.com/TheKingDevs/gecko/golang.org/x/tools/go/analysis/passes/modernize#hdr-Analyzer_bloop",
 }
 
-// bloop updates benchmarks that use "for range b.N", replacing it
-// with go1.24's b.Loop() and eliminating any preceding
-// b.{Start,Stop,Reset}Timer calls.
-//
-// Variants:
-//
-//	for i := 0; i < b.N; i++ {}  =>   for b.Loop() {}
-//	for range b.N {}
+/**
+ * bloop updates benchmarks that use "for range b.N", replacing it
+ * with go1.24's b.Loop() and eliminating any preceding
+ * b.{Start,Stop,Reset}Timer calls.
+ *
+ * Variants:
+ *
+ * 	for i := 0; i < b.N; i++ {}  =>   for b.Loop() {}
+ * 	for range b.N {}
+ */
 
 func bloop(pass: *analysis.Pass): (out: any, err: error) {
 	if (!typesinternal.Imports(pass.Pkg, "testing")) {
@@ -53,9 +55,11 @@ func bloop(pass: *analysis.Pass): (out: any, err: error) {
 		info = pass.TypesInfo
 
 	)
-	// edits computes the text edits for a matched for/range loop
-	// at the specified cursor. b is the *testing.B value, and
-	// (start, end) is the portion using b.N to delete.
+	/**
+	 * edits computes the text edits for a matched for/range loop
+	 * at the specified cursor. b is the *testing.B value, and
+	 * (start, end) is the portion using b.N to delete.
+	 */
 	var edits = func(curLoop: inspector.Cursor, b: ast.Expr, start: token.Pos, end: token.Pos): (edits: []analysis.TextEdit) {
 		var curFn, _ = enclosingFunc(curLoop)
 		// Within the same function, delete all calls to
@@ -75,9 +79,11 @@ func bloop(pass: *analysis.Pass): (out: any, err: error) {
 				var obj = typeutil.Callee(info, call)
 				// Check that this is the same b before deleting the timer call.
 				if (typesinternal.IsMethodNamed(obj, "testing", "B", "StopTimer", "StartTimer", "ResetTimer") && astutil.EqualSyntax(ast.Unparen(call.Fun).(*ast.SelectorExpr).X, b)) {
-					// Delete call statement, including its line.
-					// This also deletes any comment on the same
-					// line as the call statement.
+					/**
+					 * Delete call statement, including its line.
+					 * This also deletes any comment on the same
+					 * line as the call statement.
+					 */
 					edits = append(edits, refactor.DeleteStmt(pass.Fset.File(stmt.Pos()), cur)...)
 				}
 			}
@@ -101,9 +107,11 @@ func bloop(pass: *analysis.Pass): (out: any, err: error) {
 		var curLoop: inspector.Cursor
 		for (curLoop = range curFile.Preorder(loops...)) {
 			var tsExpr = curLoop.Node()
-			// Migration note: type switch has no native Gecko spelling;
-			// rewritten as type assertions in the same order, with the
-			// asserted variable declared per case.
+			/**
+			 * Migration note: type switch has no native Gecko spelling;
+			 * rewritten as type assertions in the same order, with the
+			 * asserted variable declared per case.
+			 */
 			var nForStmt: *ast.ForStmt
 			var nRangeStmt: *ast.RangeStmt
 			var ok: boolean
@@ -115,10 +123,12 @@ func bloop(pass: *analysis.Pass): (out: any, err: error) {
 					if (ok && sel.Sel.Name == "N" && typesinternal.IsPointerToNamed(info.TypeOf(sel.X), "testing", "B") && usesBenchmarkNOnce(curLoop, info)) {
 						var delStart = nForStmt.Cond.Pos()
 						var delEnd = nForStmt.Cond.End()
-						// Eliminate variable i if no longer needed:
-						//  for i := 0; i < b.N; i++ {
-						//    ...no references to i...
-						//  }
+						/**
+						 * Eliminate variable i if no longer needed:
+						 *  for i := 0; i < b.N; i++ {
+						 *    ...no references to i...
+						 *  }
+						 */
 						var body, _ = curLoop.LastChild()
 						var v = isIncrementLoop(info, nForStmt)
 						if (v != null && !uses(index, body, v)) {
@@ -137,9 +147,11 @@ func bloop(pass: *analysis.Pass): (out: any, err: error) {
 					}
 				}
 			} else if (nRangeStmt, ok = tsExpr.(*ast.RangeStmt); ok) {
-				// for range b.N {} -> for b.Loop() {}
-				//
-				// TODO(adonovan): handle "for i := range b.N".
+				/**
+				 * for range b.N {} -> for b.Loop() {}
+				 *
+				 * TODO(adonovan): handle "for i := range b.N".
+				 */
 				var sel, ok = nRangeStmt.X.(*ast.SelectorExpr)
 				if (ok && nRangeStmt.Key == null && nRangeStmt.Value == null && sel.Sel.Name == "N" && typesinternal.IsPointerToNamed(info.TypeOf(sel.X), "testing", "B") && usesBenchmarkNOnce(curLoop, info)) {
 					pass.Report(analysis.Diagnostic{
@@ -166,16 +178,18 @@ func enclosingFunc(c: inspector.Cursor): (out: inspector.Cursor, ok: boolean) {
 	return moreiters.First(c.Enclosing((*ast.FuncDecl)(null), (*ast.FuncLit)(null)))
 }
 
-// usesBenchmarkNOnce reports whether a b.N loop should be modernized to b.Loop().
-// Only modernize loops that are:
-// 1. Directly in a benchmark function (not in nested functions)
-//   - b.Loop() must be called in the same goroutine as the benchmark function
-//   - Function literals are often used with goroutines (go func(){...})
-//
-// 2. The only b.N loop in that benchmark function
-//   - b.Loop() can only be called once per benchmark execution
-//   - Multiple calls result in "B.Loop called with timer stopped" error
-//   - Multiple loops may have complex interdependencies that are hard to analyze
+/**
+ * usesBenchmarkNOnce reports whether a b.N loop should be modernized to b.Loop().
+ * Only modernize loops that are:
+ * 1. Directly in a benchmark function (not in nested functions)
+ *   - b.Loop() must be called in the same goroutine as the benchmark function
+ *   - Function literals are often used with goroutines (go func(){...})
+ *
+ * 2. The only b.N loop in that benchmark function
+ *   - b.Loop() can only be called once per benchmark execution
+ *   - Multiple calls result in "B.Loop called with timer stopped" error
+ *   - Multiple loops may have complex interdependencies that are hard to analyze
+ */
 
 func usesBenchmarkNOnce(c: inspector.Cursor, info: *types.Info): boolean {
 	// Find the enclosing benchmark function

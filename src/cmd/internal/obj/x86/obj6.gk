@@ -70,57 +70,61 @@ func CanUse1InsnTLS(ctxt: *obj.Link): boolean {
 export CanUse1InsnTLS
 
 func progedit(ctxt: *obj.Link, p: *obj.Prog, newprog: obj.ProgAlloc) {
-	// Thread-local storage references use the TLS pseudo-register.
-	// As a register, TLS refers to the thread-local storage base, and it
-	// can only be loaded into another register:
-	//
-	//         MOVQ TLS, AX
-	//
-	// An offset from the thread-local storage base is written off(reg)(TLS*1).
-	// Semantically it is off(reg), but the (TLS*1) annotation marks this as
-	// indexing from the loaded TLS base. This emits a relocation so that
-	// if the linker needs to adjust the offset, it can. For example:
-	//
-	//         MOVQ TLS, AX
-	//         MOVQ 0(AX)(TLS*1), CX // load g into CX
-	//
-	// On systems that support direct access to the TLS memory, this
-	// pair of instructions can be reduced to a direct TLS memory reference:
-	//
-	//         MOVQ 0(TLS), CX // load g into CX
-	//
-	// The 2-instruction and 1-instruction forms correspond to the two code
-	// sequences for loading a TLS variable in the local exec model given in "ELF
-	// Handling For Thread-Local Storage".
-	//
-	// We apply this rewrite on systems that support the 1-instruction form.
-	// The decision is made using only the operating system and the -shared flag,
-	// not the link mode. If some link modes on a particular operating system
-	// require the 2-instruction form, then all builds for that operating system
-	// will use the 2-instruction form, so that the link mode decision can be
-	// delayed to link time.
-	//
-	// In this way, all supported systems use identical instructions to
-	// access TLS, and they are rewritten appropriately first here in
-	// liblink and then finally using relocations in the linker.
-	//
-	// When -shared is passed, we leave the code in the 2-instruction form but
-	// assemble (and relocate) them in different ways to generate the initial
-	// exec code sequence. It's a bit of a fluke that this is possible without
-	// rewriting the instructions more comprehensively, and it only does because
-	// we only support a single TLS variable (g).
+	/**
+	 * Thread-local storage references use the TLS pseudo-register.
+	 * As a register, TLS refers to the thread-local storage base, and it
+	 * can only be loaded into another register:
+	 *
+	 *         MOVQ TLS, AX
+	 *
+	 * An offset from the thread-local storage base is written off(reg)(TLS*1).
+	 * Semantically it is off(reg), but the (TLS*1) annotation marks this as
+	 * indexing from the loaded TLS base. This emits a relocation so that
+	 * if the linker needs to adjust the offset, it can. For example:
+	 *
+	 *         MOVQ TLS, AX
+	 *         MOVQ 0(AX)(TLS*1), CX // load g into CX
+	 *
+	 * On systems that support direct access to the TLS memory, this
+	 * pair of instructions can be reduced to a direct TLS memory reference:
+	 *
+	 *         MOVQ 0(TLS), CX // load g into CX
+	 *
+	 * The 2-instruction and 1-instruction forms correspond to the two code
+	 * sequences for loading a TLS variable in the local exec model given in "ELF
+	 * Handling For Thread-Local Storage".
+	 *
+	 * We apply this rewrite on systems that support the 1-instruction form.
+	 * The decision is made using only the operating system and the -shared flag,
+	 * not the link mode. If some link modes on a particular operating system
+	 * require the 2-instruction form, then all builds for that operating system
+	 * will use the 2-instruction form, so that the link mode decision can be
+	 * delayed to link time.
+	 *
+	 * In this way, all supported systems use identical instructions to
+	 * access TLS, and they are rewritten appropriately first here in
+	 * liblink and then finally using relocations in the linker.
+	 *
+	 * When -shared is passed, we leave the code in the 2-instruction form but
+	 * assemble (and relocate) them in different ways to generate the initial
+	 * exec code sequence. It's a bit of a fluke that this is possible without
+	 * rewriting the instructions more comprehensively, and it only does because
+	 * we only support a single TLS variable (g).
+	 */
 	if (CanUse1InsnTLS(ctxt)) {
-		// Reduce 2-instruction sequence to 1-instruction sequence.
-		// Sequences like
-		//	MOVQ TLS, BX
-		//	... off(BX)(TLS*1) ...
-		// become
-		//	NOP
-		//	... off(TLS) ...
-		//
-		// TODO(rsc): Remove the Hsolaris special case. It exists only to
-		// guarantee we are producing byte-identical binaries as before this code.
-		// But it should be unnecessary.
+		/**
+		 * Reduce 2-instruction sequence to 1-instruction sequence.
+		 * Sequences like
+		 * 	MOVQ TLS, BX
+		 * 	... off(BX)(TLS*1) ...
+		 * become
+		 * 	NOP
+		 * 	... off(TLS) ...
+		 *
+		 * TODO(rsc): Remove the Hsolaris special case. It exists only to
+		 * guarantee we are producing byte-identical binaries as before this code.
+		 * But it should be unnecessary.
+		 */
 		if ((p.As == AMOVQ || p.As == AMOVL) && p.From.Type == obj.TYPE_REG && p.From.Reg == REG_TLS && p.To.Type == obj.TYPE_REG && REG_AX <= p.To.Reg && p.To.Reg <= REG_R15 && ctxt.Headtype != objabi.Hsolaris) {
 			obj.Nopout(p)
 		}
@@ -135,12 +139,14 @@ func progedit(ctxt: *obj.Link, p: *obj.Prog, newprog: obj.ProgAlloc) {
 			p.To.Index = REG_NONE
 		}
 	} else {
-		// load_g, below, always inserts the 1-instruction sequence. Rewrite it
-		// as the 2-instruction sequence if necessary.
-		//	MOVQ 0(TLS), BX
-		// becomes
-		//	MOVQ TLS, BX
-		//	MOVQ 0(BX)(TLS*1), BX
+		/**
+		 * load_g, below, always inserts the 1-instruction sequence. Rewrite it
+		 * as the 2-instruction sequence if necessary.
+		 * 	MOVQ 0(TLS), BX
+		 * becomes
+		 * 	MOVQ TLS, BX
+		 * 	MOVQ 0(BX)(TLS*1), BX
+		 */
 		if ((p.As == AMOVQ || p.As == AMOVL) && p.From.Type == obj.TYPE_MEM && p.From.Reg == REG_TLS && p.To.Type == obj.TYPE_REG && REG_AX <= p.To.Reg && p.To.Reg <= REG_R15) {
 			var q = obj.Appendp(p, newprog)
 			q.As = p.As
@@ -156,10 +162,12 @@ func progedit(ctxt: *obj.Link, p: *obj.Prog, newprog: obj.ProgAlloc) {
 			p.From.Offset = 0
 		}
 	}
-	// Android uses a tls offset determined at runtime. Rewrite
-	//	MOVQ TLS, BX
-	// to
-	//	MOVQ runtime.tls_g(SB), BX
+	/**
+	 * Android uses a tls offset determined at runtime. Rewrite
+	 * 	MOVQ TLS, BX
+	 * to
+	 * 	MOVQ runtime.tls_g(SB), BX
+	 */
 	if (isAndroid &&
 		(p.As == AMOVQ || p.As == AMOVL) && p.From.Type == obj.TYPE_REG && p.From.Reg == REG_TLS && p.To.Type == obj.TYPE_REG && REG_AX <= p.To.Reg && p.To.Reg <= REG_R15) {
 		p.From.Type = obj.TYPE_MEM
@@ -168,9 +176,11 @@ func progedit(ctxt: *obj.Link, p: *obj.Prog, newprog: obj.ProgAlloc) {
 		p.From.Sym = ctxt.Lookup("runtime.tls_g")
 		p.From.Index = REG_NONE
 	}
-	// Windows uses loader-provided static TLS. Rewrite
-	//	MOVQ TLS, BX
-	// to a lookup through the TEB ThreadLocalStoragePointer array.
+	/**
+	 * Windows uses loader-provided static TLS. Rewrite
+	 * 	MOVQ TLS, BX
+	 * to a lookup through the TEB ThreadLocalStoragePointer array.
+	 */
 	if (ctxt.Headtype == objabi.Hwindows &&
 		(p.As == AMOVQ || p.As == AMOVL) && p.From.Type == obj.TYPE_REG && p.From.Reg == REG_TLS && p.To.Type == obj.TYPE_REG && REG_AX <= p.To.Reg && p.To.Reg <= REG_R15) {
 		var mov = p.As
@@ -211,16 +221,18 @@ func progedit(ctxt: *obj.Link, p: *obj.Prog, newprog: obj.ProgAlloc) {
 		q.To = obj.Addr{Type: obj.TYPE_REG, Reg: dst}
 		q.Mark |= unsafeTLS
 	}
-	// A global symbol is addressed absolutely or relative to the PC,
-	// so it cannot also have a base register. sym(SB)(AX) parses as
-	// a base of AX. The address of a global symbol is a constant, so
-	// $sym(SB) cannot have an index register either. Reject these
-	// here, before the encoder or the -dynlink and -shared rewrites
-	// below silently discard the register.
-	// Skip progs with RegTo2 set: on x86 only rewriteToUseGot and
-	// rewriteToPcrel set it, on progs they insert. Their operands are
-	// copied from a prog already checked here, and rewriteToPcrel
-	// deliberately puts the PC thunk register in the base.
+	/**
+	 * A global symbol is addressed absolutely or relative to the PC,
+	 * so it cannot also have a base register. sym(SB)(AX) parses as
+	 * a base of AX. The address of a global symbol is a constant, so
+	 * $sym(SB) cannot have an index register either. Reject these
+	 * here, before the encoder or the -dynlink and -shared rewrites
+	 * below silently discard the register.
+	 * Skip progs with RegTo2 set: on x86 only rewriteToUseGot and
+	 * rewriteToPcrel set it, on progs they insert. Their operands are
+	 * copied from a prog already checked here, and rewriteToPcrel
+	 * deliberately puts the PC thunk register in the base.
+	 */
 	if (p.RegTo2 == 0) {
 		checkSymOperand(ctxt, p, &p.From)
 		checkSymOperand(ctxt, p, &p.To)
@@ -371,9 +383,11 @@ func progedit(ctxt: *obj.Link, p: *obj.Prog, newprog: obj.ProgAlloc) {
 	}
 }
 
-// checkSymOperand reports an error if a, an operand of p, refers to a
-// global symbol and also has a base register, or is the address of a
-// global symbol and has an index register.
+/**
+ * checkSymOperand reports an error if a, an operand of p, refers to a
+ * global symbol and also has a base register, or is the address of a
+ * global symbol and has an index register.
+ */
 
 func checkSymOperand(ctxt: *obj.Link, p: *obj.Prog, a: *obj.Addr) {
 	if (a.Type != obj.TYPE_MEM && a.Type != obj.TYPE_ADDR) {
@@ -413,21 +427,25 @@ func rewriteToUseGot(ctxt: *obj.Link, p: *obj.Prog, newprog: obj.ProgAlloc) {
 		mov = AMOVL
 		reg = REG_CX
 		if (p.As == ALEAL && p.To.Reg != p.From.Reg && p.To.Reg != p.From.Index) {
-			// Special case: clobber the destination register with
-			// the PC so we don't have to clobber CX.
-			// The SSA backend depends on CX not being clobbered across LEAL.
-			// See cmd/compile/internal/ssa/gen/386.rules (search for Flag_shared).
+			/**
+			 * Special case: clobber the destination register with
+			 * the PC so we don't have to clobber CX.
+			 * The SSA backend depends on CX not being clobbered across LEAL.
+			 * See cmd/compile/internal/ssa/gen/386.rules (search for Flag_shared).
+			 */
 			reg = p.To.Reg
 		}
 	}
 	if (p.As == obj.ADUFFCOPY || p.As == obj.ADUFFZERO) {
-		//     ADUFFxxx $offset
-		// becomes
-		//     $MOV runtime.duffxxx@GKT, $reg
-		//     $LEA $offset($reg), $reg
-		//     CALL $reg
-		// (we use LEAx rather than ADDx because ADDx clobbers
-		// flags and duffzero on 386 does not otherwise do so).
+		/**
+		 *     ADUFFxxx $offset
+		 * becomes
+		 *     $MOV runtime.duffxxx@GKT, $reg
+		 *     $LEA $offset($reg), $reg
+		 *     CALL $reg
+		 * (we use LEAx rather than ADDx because ADDx clobbers
+		 * flags and duffzero on 386 does not otherwise do so).
+		 */
 		var sym: *obj.LSym
 		if (p.As == obj.ADUFFZERO) {
 			sym = ctxt.LookupABI("runtime.duffzero", obj.ABIInternal)
@@ -455,18 +473,22 @@ func rewriteToUseGot(ctxt: *obj.Link, p: *obj.Prog, newprog: obj.ProgAlloc) {
 		p2.To.Type = obj.TYPE_REG
 		p2.To.Reg = reg
 	}
-	// We only care about global data: NAME_EXTERN means a global
-	// symbol in the Gecko sense, and p.Sym.Local is true for a few
-	// internally defined symbols.
+	/**
+	 * We only care about global data: NAME_EXTERN means a global
+	 * symbol in the Gecko sense, and p.Sym.Local is true for a few
+	 * internally defined symbols.
+	 */
 	if (p.As == lea && p.From.Type == obj.TYPE_MEM && p.From.Name == obj.NAME_EXTERN && !p.From.Sym.Local()) {
 		// $LEA sym, Rx becomes $MOV $sym, Rx which will be rewritten below
 		p.As = mov
 		p.From.Type = obj.TYPE_ADDR
 	}
 	if (p.From.Type == obj.TYPE_ADDR && p.From.Name == obj.NAME_EXTERN && !p.From.Sym.Local()) {
-		// $MOV $sym, Rx becomes $MOV sym@GKT, Rx
-		// $MOV $sym+<off>, Rx becomes $MOV sym@GKT, Rx; $LEA <off>(Rx), Rx
-		// On 386 only, more complicated things like PUSHL $sym become $MOV sym@GKT, CX; PUSHL CX
+		/**
+		 * $MOV $sym, Rx becomes $MOV sym@GKT, Rx
+		 * $MOV $sym+<off>, Rx becomes $MOV sym@GKT, Rx; $LEA <off>(Rx), Rx
+		 * On 386 only, more complicated things like PUSHL $sym become $MOV sym@GKT, CX; PUSHL CX
+		 */
 		var cmplxdest = false
 		var pAs = p.As
 		var dest: obj.Addr
@@ -511,9 +533,11 @@ func rewriteToUseGot(ctxt: *obj.Link, p: *obj.Prog, newprog: obj.ProgAlloc) {
 		}
 	}
 	var source: *obj.Addr
-	// MOVx sym, Ry becomes $MOV sym@GKT, R15; MOVx (R15), Ry
-	// MOVx Ry, sym becomes $MOV sym@GKT, R15; MOVx Ry, (R15)
-	// An addition may be inserted between the two MOVs if there is an offset.
+	/**
+	 * MOVx sym, Ry becomes $MOV sym@GKT, R15; MOVx (R15), Ry
+	 * MOVx Ry, sym becomes $MOV sym@GKT, R15; MOVx Ry, (R15)
+	 * An addition may be inserted between the two MOVs if there is an offset.
+	 */
 	if (p.From.Name == obj.NAME_EXTERN && !p.From.Sym.Local()) {
 		if (p.To.Name == obj.NAME_EXTERN && !p.To.Sym.Local()) {
 			ctxt.Diag("cannot handle NAME_EXTERN on both sides in %v with -dynlink", p)
@@ -533,16 +557,18 @@ func rewriteToUseGot(ctxt: *obj.Link, p: *obj.Prog, newprog: obj.ProgAlloc) {
 		return
 	}
 	if (p.As == obj.ACALL) {
-		// When dynlinking on 386, almost any call might end up being a call
-		// to a PLT, so make sure the GKT pointer is loaded into BX.
-		// RegTo2 is set on the replacement call insn to stop it being
-		// processed when it is in turn passed to progedit.
-		//
-		// We disable open-coded defers in buildssa() on 386 ONLY with shared
-		// libraries because of this extra code added before deferreturn calls.
-		//
-		// computeDeferReturn in cmd/link/internal/ld/pcln.gk depends
-		// on the size of these instructions.
+		/**
+		 * When dynlinking on 386, almost any call might end up being a call
+		 * to a PLT, so make sure the GKT pointer is loaded into BX.
+		 * RegTo2 is set on the replacement call insn to stop it being
+		 * processed when it is in turn passed to progedit.
+		 *
+		 * We disable open-coded defers in buildssa() on 386 ONLY with shared
+		 * libraries because of this extra code added before deferreturn calls.
+		 *
+		 * computeDeferReturn in cmd/link/internal/ld/pcln.gk depends
+		 * on the size of these instructions.
+		 */
 		if (ctxt.Arch.Family == sys.AMD64 || (p.To.Sym != null && p.To.Sym.Local()) || p.RegTo2 != 0) {
 			return
 		}
@@ -562,9 +588,11 @@ func rewriteToUseGot(ctxt: *obj.Link, p: *obj.Prog, newprog: obj.ProgAlloc) {
 		}
 		p2.Reg = p.Reg
 		p2.To = p.To
-		// p.To.Type was set to TYPE_BRANCH above, but that makes checkaddr
-		// in ../pass.gk complain, so set it back to TYPE_MEM here, until p2
-		// itself gets passed to progedit.
+		/**
+		 * p.To.Type was set to TYPE_BRANCH above, but that makes checkaddr
+		 * in ../pass.gk complain, so set it back to TYPE_MEM here, until p2
+		 * itself gets passed to progedit.
+		 */
 		p2.To.Type = obj.TYPE_MEM
 		p2.RegTo2 = 1
 		obj.Nopout(p)
@@ -616,9 +644,11 @@ func rewriteToPcrel(ctxt: *obj.Link, p: *obj.Prog, newprog: obj.ProgAlloc) {
 	if (p.As == obj.ATEXT || p.As == obj.AFUNCDATA || p.As == obj.ACALL || p.As == obj.ARET || p.As == obj.AJMP) {
 		return
 	}
-	// Any Prog (aside from the above special cases) with an Addr with Name ==
-	// NAME_EXTERN, NAME_STATIC or NAME_GOTREF has a CALL __x86.get_pc_thunk.XX
-	// inserted before it.
+	/**
+	 * Any Prog (aside from the above special cases) with an Addr with Name ==
+	 * NAME_EXTERN, NAME_STATIC or NAME_GOTREF has a CALL __x86.get_pc_thunk.XX
+	 * inserted before it.
+	 */
 	var isName = func(a: *obj.Addr): boolean {
 		if (a.Sym == null || (a.Type != obj.TYPE_MEM && a.Type != obj.TYPE_ADDR) || a.Reg != 0) {
 			return false
@@ -629,9 +659,11 @@ func rewriteToPcrel(ctxt: *obj.Link, p: *obj.Prog, newprog: obj.ProgAlloc) {
 		return a.Name == obj.NAME_EXTERN || a.Name == obj.NAME_STATIC || a.Name == obj.NAME_GOTREF
 	}
 	if (isName(&p.From) && p.From.Type == obj.TYPE_ADDR) {
-		// Handle things like "MOVL $sym, (SP)" or "PUSHL $sym" by rewriting
-		// to "MOVL $sym, CX; MOVL CX, (SP)" or "MOVL $sym, CX; PUSHL CX"
-		// respectively.
+		/**
+		 * Handle things like "MOVL $sym, (SP)" or "PUSHL $sym" by rewriting
+		 * to "MOVL $sym, CX; MOVL CX, (SP)" or "MOVL $sym, CX; PUSHL CX"
+		 * respectively.
+		 */
 		if (p.To.Type != obj.TYPE_REG) {
 			var q = obj.Appendp(p, newprog)
 			q.As = p.As
@@ -727,12 +759,14 @@ func preprocess(ctxt: *obj.Link, cursym: *obj.LSym, newprog: obj.ProgAlloc) {
 	if (ctxt.Arch.Family == sys.AMD64 &&
 		!p.From.Sym.NoFrame() && // (1) below
 		!(autoffset == 0 && !hasCall)) {
-		// (2) below
-		// Make room to save a base pointer.
-		// There are 2 cases we must avoid:
-		// 1) If noframe is set (which we do for functions which tail call).
-		// For performance, we also want to avoid:
-		// 2) Frameless leaf functions
+		/**
+		 * (2) below
+		 * Make room to save a base pointer.
+		 * There are 2 cases we must avoid:
+		 * 1) If noframe is set (which we do for functions which tail call).
+		 * For performance, we also want to avoid:
+		 * 2) Frameless leaf functions
+		 */
 		bpsize = ctxt.Arch.PtrSize
 		autoffset += int32(bpsize)
 		p.To.Offset += int64(bpsize)
@@ -750,20 +784,24 @@ func preprocess(ctxt: *obj.Link, cursym: *obj.LSym, newprog: obj.ProgAlloc) {
 	// TODO(rsc): Remove 'ctxt.Arch.Family == sys.AMD64 &&'.
 	if (ctxt.Arch.Family == sys.AMD64 && autoffset < abi.StackSmall && !p.From.Sym.NoSplit()) {
 		var leaf = true
-		// Migration note: the original labeled break out of the
-		// leaf search is the leaf flag in the loop condition, since
-		// Gecko has no labels; clearing leaf ends the search after
-		// the current instruction, with no other effect.
+		/**
+		 * Migration note: the original labeled break out of the
+		 * leaf search is the leaf flag in the loop condition, since
+		 * Gecko has no labels; clearing leaf ends the search after
+		 * the current instruction, with no other effect.
+		 */
 		var q = p
 		for (; q != null && leaf; q = q.Link) {
 			switch (q.As) {
 			case obj.ACALL: {
-				// Treat common runtime calls that take no arguments
-				// the same as duffcopy and duffzero.
-				// Note that of these functions, panicBounds does
-				// use some stack, but its stack together with the
-				// < StackSmall used by this function is still
-				// less than stackNosplit. See issue 31219.
+				/**
+				 * Treat common runtime calls that take no arguments
+				 * the same as duffcopy and duffzero.
+				 * Note that of these functions, panicBounds does
+				 * use some stack, but its stack together with the
+				 * < StackSmall used by this function is still
+				 * less than stackNosplit. See issue 31219.
+				 */
 				if (!isZeroArgRuntimeCall(q.To.Sym)) {
 					leaf = false
 					break
@@ -916,11 +954,13 @@ func preprocess(ctxt: *obj.Link, cursym: *obj.LSym, newprog: obj.ProgAlloc) {
 			p.To = obj.Addr{}
 			var needSpRestore = localoffset != 0
 			var needBpRestore = bpsize > 0
-			// We can't use LEAVE with ABI0 assembly because the go
-			// asm promise it will insert save and restores for BP.
-			// Thus many pieces of code use BP as a scratch register.
-			// Due to ABI0 NOFRAME functions not restoring BP we can't
-			// use LEAVE there either. See https://github.com/TheKingDevs/gecko/issue/80710
+			/**
+			 * We can't use LEAVE with ABI0 assembly because the go
+			 * asm promise it will insert save and restores for BP.
+			 * Thus many pieces of code use BP as a scratch register.
+			 * Due to ABI0 NOFRAME functions not restoring BP we can't
+			 * use LEAVE there either. See https://github.com/TheKingDevs/gecko/issue/80710
+			 */
 			var asmSafe = !ctxt.IsAsm || cursym.ABI() == obj.ABIInternal
 			// On Plan 9, BP holds the system call number, not a frame pointer.
 			// See https://github.com/TheKingDevs/gecko/issue/80910.
@@ -947,10 +987,12 @@ func preprocess(ctxt: *obj.Link, cursym: *obj.LSym, newprog: obj.ProgAlloc) {
 			}
 			p.As = obj.ARET
 			p.To = to
-			// If there are instructions following
-			// this ARET, they come from a branch
-			// with the same stackframe, so undo
-			// the cleanup.
+			/**
+			 * If there are instructions following
+			 * this ARET, they come from a branch
+			 * with the same stackframe, so undo
+			 * the cleanup.
+			 */
 			p.Spadj = +autoffset
 		}
 		if (p.As == obj.ARET && (p.To.Sym != null || p.To.Type == obj.TYPE_REG)) {
@@ -972,9 +1014,11 @@ func isZeroArgRuntimeCall(s: *obj.LSym): boolean {
 	return false
 }
 
-// loadG ensures the G is loaded into a register (either CX or REGG),
-// appending instructions to p if necessary. It returns the new last
-// instruction and the G register.
+/**
+ * loadG ensures the G is loaded into a register (either CX or REGG),
+ * appending instructions to p if necessary. It returns the new last
+ * instruction and the G register.
+ */
 
 func loadG(ctxt: *obj.Link, cursym: *obj.LSym, p: *obj.Prog, newprog: obj.ProgAlloc): (r0: *obj.Prog, r1: int16) {
 	if (ctxt.Arch.Family == sys.AMD64 && cursym.ABI() == obj.ABIInternal) {
@@ -1008,9 +1052,11 @@ func loadG(ctxt: *obj.Link, cursym: *obj.LSym, p: *obj.Prog, newprog: obj.ProgAl
 	return p, regg
 }
 
-// spillsWideVecReg reports whether any instruction after first, up to and
-// including last, stores from Y0-Y15 or Z0-Z15, the registers whose upper
-// bits VZEROUPPER clears.
+/**
+ * spillsWideVecReg reports whether any instruction after first, up to and
+ * including last, stores from Y0-Y15 or Z0-Z15, the registers whose upper
+ * bits VZEROUPPER clears.
+ */
 
 func spillsWideVecReg(first: *obj.Prog, last: *obj.Prog): boolean {
 	if (!buildcfg.Experiment.SIMDStable) {
@@ -1031,10 +1077,12 @@ func spillsWideVecReg(first: *obj.Prog, last: *obj.Prog): boolean {
 	return false
 }
 
-// Append code to p to check for stack split.
-// Appends to (does not overwrite) p.
-// Assumes g is in rg.
-// Returns last new instruction.
+/**
+ * Append code to p to check for stack split.
+ * Appends to (does not overwrite) p.
+ * Assumes g is in rg.
+ * Returns last new instruction.
+ */
 
 func stacksplit(ctxt: *obj.Link, cursym: *obj.LSym, p: *obj.Prog, newprog: obj.ProgAlloc, framesize: int32, textarg: int32): *obj.Prog {
 	var cmp = ACMPQ
@@ -1063,11 +1111,13 @@ func stacksplit(ctxt: *obj.Link, cursym: *obj.LSym, p: *obj.Prog, newprog: obj.P
 			p.From.Type = obj.TYPE_REG
 			p.From.Reg = REGCTXT
 		}
-		// We call maymorestack with an ABI matching the
-		// caller's ABI. Since this is the first thing that
-		// happens in the function, we have to be consistent
-		// with the caller about CPU state (notably,
-		// fixed-meaning registers).
+		/**
+		 * We call maymorestack with an ABI matching the
+		 * caller's ABI. Since this is the first thing that
+		 * happens in the function, we have to be consistent
+		 * with the caller about CPU state (notably,
+		 * fixed-meaning registers).
+		 */
 		p = obj.Appendp(p, newprog)
 		p.As = obj.ACALL
 		p.To.Type = obj.TYPE_BRANCH
@@ -1100,15 +1150,19 @@ func stacksplit(ctxt: *obj.Link, cursym: *obj.LSym, p: *obj.Prog, newprog: obj.P
 		if (cursym.CFunc()) {
 			p.To.Offset = 3 * int64(ctxt.Arch.PtrSize) // G.stackguard1
 		}
-		// Mark the stack bound check and morestack call async nonpreemptible.
-		// If we get preempted here, when resumed the preemption request is
-		// cleared, but we'll still call morestack, which will double the stack
-		// unnecessarily. See issue #35470.
+		/**
+		 * Mark the stack bound check and morestack call async nonpreemptible.
+		 * If we get preempted here, when resumed the preemption request is
+		 * cleared, but we'll still call morestack, which will double the stack
+		 * unnecessarily. See issue #35470.
+		 */
 		p = ctxt.StartUnsafePoint(p, newprog)
 	} else if (framesize <= abi.StackBig) {
-		// large stack: SP-framesize <= stackguard-StackSmall
-		//	LEAQ -xxx(SP), tmp
-		//	CMPQ tmp, stackguard
+		/**
+		 * large stack: SP-framesize <= stackguard-StackSmall
+		 * 	LEAQ -xxx(SP), tmp
+		 * 	CMPQ tmp, stackguard
+		 */
 		p = obj.Appendp(p, newprog)
 		p.As = lea
 		p.From.Type = obj.TYPE_MEM
@@ -1128,18 +1182,20 @@ func stacksplit(ctxt: *obj.Link, cursym: *obj.LSym, p: *obj.Prog, newprog: obj.P
 		}
 		p = ctxt.StartUnsafePoint(p, newprog) // see the comment above
 	} else {
-		// Such a large stack we need to protect against underflow.
-		// The runtime guarantees SP > objabi.StackBig, but
-		// framesize is large enough that SP-framesize may
-		// underflow, causing a direct comparison with the
-		// stack guard to incorrectly succeed. We explicitly
-		// guard against underflow.
-		//
-		//	MOVQ	SP, tmp
-		//	SUBQ	$(framesize - StackSmall), tmp
-		//	// If subtraction wrapped (carry set), morestack.
-		//	JCS	label-of-call-to-morestack
-		//	CMPQ	tmp, stackguard
+		/**
+		 * Such a large stack we need to protect against underflow.
+		 * The runtime guarantees SP > objabi.StackBig, but
+		 * framesize is large enough that SP-framesize may
+		 * underflow, causing a direct comparison with the
+		 * stack guard to incorrectly succeed. We explicitly
+		 * guard against underflow.
+		 *
+		 * 	MOVQ	SP, tmp
+		 * 	SUBQ	$(framesize - StackSmall), tmp
+		 * 	// If subtraction wrapped (carry set), morestack.
+		 * 	JCS	label-of-call-to-morestack
+		 * 	CMPQ	tmp, stackguard
+		 */
 		p = obj.Appendp(p, newprog)
 		p.As = mov
 		p.From.Type = obj.TYPE_REG
@@ -1176,9 +1232,11 @@ func stacksplit(ctxt: *obj.Link, cursym: *obj.LSym, p: *obj.Prog, newprog: obj.P
 	var last: *obj.Prog
 	for (last = cursym.Func().Text; last.Link != null; last = last.Link) {
 	}
-	// Now we are at the end of the function, but logically
-	// we are still in function prologue. We need to fix the
-	// SP data and PCDATA.
+	/**
+	 * Now we are at the end of the function, but logically
+	 * we are still in function prologue. We need to fix the
+	 * SP data and PCDATA.
+	 */
 	var spfix = obj.Appendp(last, newprog)
 	spfix.As = obj.ANOP
 	spfix.Spadj = -framesize
@@ -1186,17 +1244,19 @@ func stacksplit(ctxt: *obj.Link, cursym: *obj.LSym, p: *obj.Prog, newprog: obj.P
 	var pcdata = ctxt.EmitEntryStackMap(cursym, spfix, newprog)
 	var spill = ctxt.StartUnsafePoint(pcdata, newprog)
 	pcdata = cursym.Func().SpillRegisterArgs(spill, newprog)
-	// A function that takes a vector wider than 128 bits in a register
-	// is entered with the upper bits of the vector registers in use, and
-	// morestack may grow the stack or switch to another goroutine, either
-	// of which runs legacy SSE code that is slow while they are in use
-	// (see go.dev/issue/83344). The register arguments were all just
-	// spilled, so clear the upper bits now. Spilling a Y or Z register
-	// needs AVX, so VZEROUPPER is available.
-	//
-	// The caller knows whether the bits are in use, so doing this here,
-	// rather than in the runtime, costs nothing in functions that don't
-	// take wide vector arguments.
+	/**
+	 * A function that takes a vector wider than 128 bits in a register
+	 * is entered with the upper bits of the vector registers in use, and
+	 * morestack may grow the stack or switch to another goroutine, either
+	 * of which runs legacy SSE code that is slow while they are in use
+	 * (see go.dev/issue/83344). The register arguments were all just
+	 * spilled, so clear the upper bits now. Spilling a Y or Z register
+	 * needs AVX, so VZEROUPPER is available.
+	 *
+	 * The caller knows whether the bits are in use, so doing this here,
+	 * rather than in the runtime, costs nothing in functions that don't
+	 * take wide vector arguments.
+	 */
 	if (spillsWideVecReg(spill, pcdata)) {
 		pcdata = obj.Appendp(pcdata, newprog)
 		pcdata.As = AVZEROUPPER
@@ -1216,10 +1276,12 @@ func stacksplit(ctxt: *obj.Link, cursym: *obj.LSym, p: *obj.Prog, newprog: obj.P
 	}
 	}
 	call.To.Sym = ctxt.Lookup(morestack)
-	// When compiling 386 code for dynamic linking, the call needs to be adjusted
-	// to follow PIC rules. This in turn can insert more instructions, so we need
-	// to keep track of the start of the call (where the jump will be to) and the
-	// end (which following instructions are appended to).
+	/**
+	 * When compiling 386 code for dynamic linking, the call needs to be adjusted
+	 * to follow PIC rules. This in turn can insert more instructions, so we need
+	 * to keep track of the start of the call (where the jump will be to) and the
+	 * end (which following instructions are appended to).
+	 */
 	var callend = call
 	progedit(ctxt, callend, newprog)
 	for (; callend.Link != null; callend = callend.Link) {
@@ -1288,10 +1350,12 @@ const (
 	writeFrom3
 )
 
-// progRW returns a mask describing the effects of the instruction p.
-// Note: this isn't exhaustively accurate. It is only currently used for detecting
-// reads/writes to R15, so SSE register behavior isn't fully correct, and
-// other weird cases (e.g. writes to DX by CLD) also aren't captured.
+/**
+ * progRW returns a mask describing the effects of the instruction p.
+ * Note: this isn't exhaustively accurate. It is only currently used for detecting
+ * reads/writes to R15, so SSE register behavior isn't fully correct, and
+ * other weird cases (e.g. writes to DX by CLD) also aren't captured.
+ */
 
 func progRW(p: *obj.Prog): rwMask {
 	var m: rwMask
