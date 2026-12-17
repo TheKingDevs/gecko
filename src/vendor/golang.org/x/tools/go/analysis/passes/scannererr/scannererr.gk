@@ -6,20 +6,18 @@
 // in which the user has forgotten to check Scanner.Err.
 package scannererr
 
-import (
-	"fmt"
-	"gecko/ast"
-	"gecko/token"
-	"gecko/types"
-
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/edge"
-	typeindexanalyzer "golang.org/x/tools/internal/analysis/typeindex"
-	"golang.org/x/tools/internal/moreiters"
-	"golang.org/x/tools/internal/typesinternal"
-	"golang.org/x/tools/internal/typesinternal/typeindex"
-)
+import fmt from "fmt"
+import ast from "go/ast"
+import token from "go/token"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import edge from "golang.org/x/tools/go/ast/edge"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import typeindexanalyzer from "golang.org/x/tools/internal/analysis/typeindex"
+import moreiters from "golang.org/x/tools/internal/moreiters"
+import typesinternal from "golang.org/x/tools/internal/typesinternal"
+import typeindex from "golang.org/x/tools/internal/typesinternal/typeindex"
 
 const doc = `scannererr: report failure to check bufio.Scanner.Err
 
@@ -57,6 +55,8 @@ suppress the diagnostic thus:
 
 `
 
+export Analyzer
+
 var Analyzer = &analysis.Analyzer{
 	Name:     "scannererr",
 	Doc:      doc,
@@ -65,74 +65,86 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-func run(pass *analysis.Pass) (any, error) {
+func run(pass: *analysis.Pass): (out: any, err: error) {
 	var (
 		index = pass.ResultOf[typeindexanalyzer.Analyzer].(*typeindex.Index)
-		info  = pass.TypesInfo
+		info = pass.TypesInfo
 	)
-
-callLoop:
-	for curCall := range index.Calls(index.Object("bufio", "NewScanner")) {
+	// Migration note: labeled continue has no native Gecko
+	// spelling; a flag breaks out of the inner loop instead.
+	var curCall: inspector.Cursor
+	for (curCall = range index.Calls(index.Object("bufio", "NewScanner"))) {
+		var skipCallLoop = false
 		// If NewScanner's reader operand is infallible (such
 		// as strings.Reader, bytes.Reader, or bytes.Buffer),
 		// disregard it. (Scanning can still fail if a token
 		// or line is longer than the internal buffer, but
 		// that's much less common than an I/O error).
-		tArg := info.TypeOf(curCall.Node().(*ast.CallExpr).Args[0])
-		if typesinternal.IsPointerToNamed(tArg, "bytes", "Buffer", "Reader") ||
-			typesinternal.IsPointerToNamed(tArg, "strings", "Reader") {
+		var tArg = info.TypeOf(curCall.Node().(*ast.CallExpr).Args[0])
+		if (typesinternal.IsPointerToNamed(tArg, "bytes", "Buffer", "Reader") || typesinternal.IsPointerToNamed(tArg, "strings", "Reader")) {
 			continue
 		}
-
 		// TODO(adonovan): factor this common pattern.
-		var lhs ast.Expr
-		switch ek, idx := curCall.ParentEdge(); ek {
-		case edge.ValueSpec_Values:
+		var lhs: ast.Expr
+		var ek, idx = curCall.ParentEdge()
+		switch (ek) {
+		case edge.ValueSpec_Values: {
 			// var sc = bufio.NewScanner(...)
-			curName := curCall.Parent().ChildAt(edge.ValueSpec_Names, idx)
+			var curName = curCall.Parent().ChildAt(edge.ValueSpec_Names, idx)
 			lhs = curName.Node().(*ast.Ident)
-		case edge.AssignStmt_Rhs:
+		}
+		case edge.AssignStmt_Rhs: {
 			// sc := bufio.NewScanner(...)   (or '=')
-			curLhs := curCall.Parent().ChildAt(edge.AssignStmt_Lhs, idx)
+			var curLhs = curCall.Parent().ChildAt(edge.AssignStmt_Lhs, idx)
 			lhs = curLhs.Node().(ast.Expr)
 		}
-		id, ok := lhs.(*ast.Ident)
-		if !ok {
+		}
+		var id, ok = lhs.(*ast.Ident)
+		if (!ok) {
 			continue
 		}
-		sc, ok := info.ObjectOf(id).(*types.Var)
-		if !ok {
+		var sc, ok1 = info.ObjectOf(id).(*types.Var)
+		ok = ok1
+		if (!ok) {
 			continue
 		}
 		// Have: sc := bufio.NewScanner(...)
-
 		// Check all uses of the var sc.
-		scanLoop := token.NoPos // position of sc.Scan() call within a loop
-		for curUse := range index.Uses(sc) {
+		var scanLoop = token.NoPos // position of sc.Scan() call within a loop
+		var curUse: inspector.Cursor
+		for (curUse = range index.Uses(sc)) {
 			// If the var sc is used in a context other than sc.Method(...),
 			// assume conservatively that it may escape, and reject this candidate.
-			if curUse.ParentEdgeKind() != edge.SelectorExpr_X ||
-				curUse.Parent().ParentEdgeKind() != edge.CallExpr_Fun {
-				continue callLoop
+			if (curUse.ParentEdgeKind() != edge.SelectorExpr_X || curUse.Parent().ParentEdgeKind() != edge.CallExpr_Fun) {
+				skipCallLoop = true
+				break
 			}
-
-			switch curUse.Parent().Node().(*ast.SelectorExpr).Sel.Name {
-			case "Err":
+			switch (curUse.Parent().Node().(*ast.SelectorExpr).Sel.Name) {
+			case "Err": {
 				// If the sc.Err method is called anywhere, reject this candidate.
-				continue callLoop
-			case "Scan":
+				skipCallLoop = true
+				break
+			}
+			case "Scan": {
 				// The Scan call must be in a loop that intervenes the declaration of sc.
-				if curLoop, ok := moreiters.First(curUse.Enclosing((*ast.RangeStmt)(nil), (*ast.ForStmt)(nil))); ok {
-					if curLoop.Node().Pos() > sc.Pos() {
+				var curLoop, ok = moreiters.First(curUse.Enclosing((*ast.RangeStmt)(null), (*ast.ForStmt)(null)))
+				if (ok) {
+					if (curLoop.Node().Pos() > sc.Pos()) {
 						scanLoop = curUse.Node().Pos()
 					}
 				}
 			}
+			}
+			if (skipCallLoop) {
+				break
+			}
 		}
-		if !scanLoop.IsValid() {
+		if (skipCallLoop) {
 			continue
 		}
-
+		if (!scanLoop.IsValid()) {
+			continue
+		}
 		pass.Report(analysis.Diagnostic{
 			Pos: curCall.Node().Pos(),
 			End: curCall.Node().End(),
@@ -140,6 +152,5 @@ callLoop:
 				sc.Name(), pass.Fset.Position(scanLoop).Line, sc.Name()),
 		})
 	}
-
-	return nil, nil
+	return null, null
 }

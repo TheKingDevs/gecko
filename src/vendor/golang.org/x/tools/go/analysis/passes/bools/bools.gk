@@ -6,19 +6,20 @@
 // involving boolean operators.
 package bools
 
-import (
-	"gecko/ast"
-	"gecko/token"
-	"gecko/types"
+import ast from "go/ast"
+import token from "go/token"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import astutil from "golang.org/x/tools/internal/astutil"
+import typesinternal from "golang.org/x/tools/internal/typesinternal"
 
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/internal/astutil"
-	"golang.org/x/tools/internal/typesinternal"
-)
+export Doc
 
 const Doc = "check for common mistakes involving boolean operators"
+
+export Analyzer
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "bools",
@@ -28,48 +29,55 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-func run(pass *analysis.Pass) (any, error) {
-	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-
-	nodeFilter := []ast.Node{
-		(*ast.BinaryExpr)(nil),
+func run(pass: *analysis.Pass): (out: any, err: error) {
+	var inspect = pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	var nodeFilter = []ast.Node{
+		(*ast.BinaryExpr)(null),
 	}
-	seen := make(map[*ast.BinaryExpr]bool)
-	inspect.Preorder(nodeFilter, func(n ast.Node) {
-		e := n.(*ast.BinaryExpr)
-		if seen[e] {
+	var seen = make(map[*ast.BinaryExpr]boolean)
+	inspect.Preorder(nodeFilter, func(n: ast.Node) {
+		var e = n.(*ast.BinaryExpr)
+		if (seen[e]) {
 			// Already processed as a subexpression of an earlier node.
 			return
 		}
 
-		var op boolOp
-		switch e.Op {
-		case token.LOR:
+		var op: BoolOp
+		switch (e.Op) {
+		case token.LOR: {
 			op = or
-		case token.LAND:
+		}
+		case token.LAND: {
 			op = and
-		default:
+		}
+		default: {
 			return
 		}
+		}
 
-		comm := op.commutativeSets(pass.TypesInfo, e, seen)
-		for _, exprs := range comm {
+		var comm = op.commutativeSets(pass.TypesInfo, e, seen)
+		var exprs: []ast.Expr
+		for (_, exprs = range comm) {
 			op.checkRedundant(pass, exprs)
 			op.checkSuspect(pass, exprs)
 		}
 	})
-	return nil, nil
+	return null, null
 }
 
-type boolOp struct {
-	name  string
-	tok   token.Token // token corresponding to this operator
-	badEq token.Token // token corresponding to the equality test that should not be used with this operator
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported BoolOp type, as before the migration.
+
+interface BoolOp {
+	name: string
+	tok: token.Token // token corresponding to this operator
+	badEq: token.Token // token corresponding to the equality test that should not be used with this operator
 }
 
 var (
-	or  = boolOp{"or", token.LOR, token.NEQ}
-	and = boolOp{"and", token.LAND, token.EQL}
+	or = BoolOp{"or", token.LOR, token.NEQ}
+	and = BoolOp{"and", token.LAND, token.EQL}
+
 )
 
 // commutativeSets returns all side effect free sets of
@@ -77,21 +85,21 @@ var (
 // For example, given 'a || b || f() || c || d' with the or op,
 // commutativeSets returns {{b, a}, {d, c}}.
 // commutativeSets adds any expanded BinaryExprs to seen.
-func (op boolOp) commutativeSets(info *types.Info, e *ast.BinaryExpr, seen map[*ast.BinaryExpr]bool) [][]ast.Expr {
-	exprs := op.split(e, seen)
 
+func (op: BoolOp) commutativeSets(info: *types.Info, e: *ast.BinaryExpr, seen: map[*ast.BinaryExpr]boolean): [][]ast.Expr {
+	var exprs = op.split(e, seen)
 	// Partition the slice of expressions into commutative sets.
-	i := 0
-	var sets [][]ast.Expr
-	for j := 0; j <= len(exprs); j++ {
-		if j == len(exprs) || !typesinternal.NoEffects(info, exprs[j]) {
-			if i < j {
+	var i = 0
+	var sets: [][]ast.Expr
+	var j = 0
+	for (; j <= len(exprs); j++) {
+		if (j == len(exprs) || !typesinternal.NoEffects(info, exprs[j])) {
+			if (i < j) {
 				sets = append(sets, exprs[i:j])
 			}
 			i = j + 1
 		}
 	}
-
 	return sets
 }
 
@@ -101,11 +109,13 @@ func (op boolOp) commutativeSets(info *types.Info, e *ast.BinaryExpr, seen map[*
 //	e || e
 //
 // Exprs must contain only side effect free expressions.
-func (op boolOp) checkRedundant(pass *analysis.Pass, exprs []ast.Expr) {
-	seen := make(map[string]bool)
-	for _, e := range exprs {
-		efmt := astutil.Format(pass.Fset, e)
-		if seen[efmt] {
+
+func (op: BoolOp) checkRedundant(pass: *analysis.Pass, exprs: []ast.Expr) {
+	var seen = make(map[string]boolean)
+	var e: ast.Expr
+	for (_, e = range exprs) {
+		var efmt = astutil.Format(pass.Fset, e)
+		if (seen[efmt]) {
 			pass.ReportRangef(e, "redundant %s: %s %s %s", op.name, efmt, op.tok, efmt)
 		} else {
 			seen[efmt] = true
@@ -122,39 +132,42 @@ func (op boolOp) checkRedundant(pass *analysis.Pass, exprs []ast.Expr) {
 // If c1 and c2 are the same then it's redundant;
 // if c1 and c2 are different then it's always true or always false.
 // Exprs must contain only side effect free expressions.
-func (op boolOp) checkSuspect(pass *analysis.Pass, exprs []ast.Expr) {
-	// seen maps from expressions 'x' to equality expressions 'x != c'.
-	seen := make(map[string]string)
 
-	for _, e := range exprs {
-		bin, ok := e.(*ast.BinaryExpr)
-		if !ok || bin.Op != op.badEq {
+func (op: BoolOp) checkSuspect(pass: *analysis.Pass, exprs: []ast.Expr) {
+	// seen maps from expressions 'x' to equality expressions 'x != c'.
+	var seen = make(map[string]string)
+	var e: ast.Expr
+	for (_, e = range exprs) {
+		var bin, ok = e.(*ast.BinaryExpr)
+		if (!ok || bin.Op != op.badEq) {
 			continue
 		}
-
 		// In order to avoid false positives, restrict to cases
 		// in which one of the operands is constant. We're then
 		// interested in the other operand.
 		// In the rare case in which both operands are constant
-		// (e.g. runtime.GKOS and "windows"), we'll only catch
+		// (e.g. runtime.GOOS and "windows"), we'll only catch
 		// mistakes if the LHS is repeated, which is how most
 		// code is written.
-		var x ast.Expr
-		switch {
-		case pass.TypesInfo.Types[bin.Y].Value != nil:
+		var x: ast.Expr
+		switch () {
+		case pass.TypesInfo.Types[bin.Y].Value != null: {
 			x = bin.X
-		case pass.TypesInfo.Types[bin.X].Value != nil:
+		}
+		case pass.TypesInfo.Types[bin.X].Value != null: {
 			x = bin.Y
-		default:
+		}
+		default: {
 			continue
 		}
-
+		}
 		// e is of the form 'x != c' or 'x == c'.
-		xfmt := astutil.Format(pass.Fset, x)
-		efmt := astutil.Format(pass.Fset, e)
-		if prev, found := seen[xfmt]; found {
+		var xfmt = astutil.Format(pass.Fset, x)
+		var efmt = astutil.Format(pass.Fset, e)
+		var prev, found = seen[xfmt]
+		if (found) {
 			// checkRedundant handles the case in which efmt == prev.
-			if efmt != prev {
+			if (efmt != prev) {
 				pass.ReportRangef(e, "suspect %s: %s %s %s", op.name, efmt, op.tok, prev)
 			}
 		} else {
@@ -167,10 +180,12 @@ func (op boolOp) checkSuspect(pass *analysis.Pass, exprs []ast.Expr) {
 // For example, given 'a || (b || c) || d' with the or op,
 // split returns []{d, c, b, a}.
 // seen[e] is already true; any newly processed exprs are added to seen.
-func (op boolOp) split(e ast.Expr, seen map[*ast.BinaryExpr]bool) (exprs []ast.Expr) {
-	for {
+
+func (op: BoolOp) split(e: ast.Expr, seen: map[*ast.BinaryExpr]boolean): (exprs: []ast.Expr) {
+	for () {
 		e = ast.Unparen(e)
-		if b, ok := e.(*ast.BinaryExpr); ok && b.Op == op.tok {
+		var b, ok = e.(*ast.BinaryExpr)
+		if (ok && b.Op == op.tok) {
 			seen[b] = true
 			exprs = append(exprs, op.split(b.Y, seen)...)
 			e = b.X

@@ -6,17 +6,18 @@
 // that clobbers the frame pointer before saving it.
 package framepointer
 
-import (
-	"gecko/build"
-	"regexp"
-	"strings"
-	"unicode"
+import build from "go/build"
+import analysis from "golang.org/x/tools/go/analysis"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import regexp from "regexp"
+import strings from "strings"
+import unicode from "unicode"
 
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-)
+export Doc
 
 const Doc = "report assembly that clobbers the frame pointer before saving it"
+
+export Analyzer
 
 var Analyzer = &analysis.Analyzer{
 	Name: "framepointer",
@@ -27,52 +28,58 @@ var Analyzer = &analysis.Analyzer{
 
 // Per-architecture checks for instructions.
 // Assume comments, leading and trailing spaces are removed.
-type arch struct {
-	isFPWrite             func(string) bool
-	isFPRead              func(string) bool
-	isUnconditionalBranch func(string) bool
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported Arch type, as before the migration.
+
+interface Arch {
+	isFPWrite: func(_: string): boolean
+	isFPRead: func(_: string): boolean
+	isUnconditionalBranch: func(_: string): boolean
 }
 
 var re = regexp.MustCompile
 
-func hasAnyPrefix(s string, prefixes ...string) bool {
-	for _, p := range prefixes {
-		if strings.HasPrefix(s, p) {
+func hasAnyPrefix(s: string, prefixes: ...string): boolean {
+	var p: string
+	for (_, p = range prefixes) {
+		if (strings.HasPrefix(s, p)) {
 			return true
 		}
 	}
 	return false
 }
 
-var arches = map[string]arch{
+var arches = map[string]Arch{
 	"amd64": {
 		isFPWrite: re(`,\s*BP$`).MatchString, // TODO: can have false positive, e.g. for TESTQ BP,BP. Seems unlikely.
 		isFPRead:  re(`\bBP\b`).MatchString,
-		isUnconditionalBranch: func(s string) bool {
+		isUnconditionalBranch: func(s: string): boolean {
 			return hasAnyPrefix(s, "JMP", "RET")
 		},
 	},
 	"arm64": {
-		isFPWrite: func(s string) bool {
-			if i := strings.LastIndex(s, ","); i > 0 && strings.HasSuffix(s[i:], "R29") {
+		isFPWrite: func(s: string): boolean {
+			var i = strings.LastIndex(s, ",")
+			if (i > 0 && strings.HasSuffix(s[i:], "R29")) {
 				return true
 			}
-			if hasAnyPrefix(s, "LDP", "LDAXP", "LDXP", "CASP") {
+			if (hasAnyPrefix(s, "LDP", "LDAXP", "LDXP", "CASP")) {
 				// Instructions which write to a pair of registers, e.g.
 				//	LDP 8(R0), (R26, R29)
 				//	CASPD (R2, R3), (R2), (R26, R29)
-				lp := strings.LastIndex(s, "(")
-				rp := strings.LastIndex(s, ")")
-				if lp > -1 && lp < rp {
+				var lp = strings.LastIndex(s, "(")
+				var rp = strings.LastIndex(s, ")")
+				if (lp > -1 && lp < rp) {
 					return strings.Contains(s[lp:rp], ",") && strings.Contains(s[lp:rp], "R29")
 				}
 			}
 			return false
 		},
 		isFPRead: re(`\bR29\b`).MatchString,
-		isUnconditionalBranch: func(s string) bool {
+		isUnconditionalBranch: func(s: string): boolean {
 			// Get just the instruction
-			if i := strings.IndexFunc(s, unicode.IsSpace); i > 0 {
+			var i = strings.IndexFunc(s, unicode.IsSpace)
+			if (i > 0) {
 				s = s[:i]
 			}
 			return s == "B" || s == "JMP" || s == "RET"
@@ -80,62 +87,60 @@ var arches = map[string]arch{
 	},
 }
 
-func run(pass *analysis.Pass) (any, error) {
-	arch, ok := arches[build.Default.GKARCH]
-	if !ok {
-		return nil, nil
+func run(pass: *analysis.Pass): (out: any, err: error) {
+	var Arch, ok = arches[build.Default.GOARCH]
+	if (!ok) {
+		return null, null
 	}
-	if build.Default.GKOS != "linux" && build.Default.GKOS != "darwin" {
-		return nil, nil
+	if (build.Default.GOOS != "linux" && build.Default.GOOS != "darwin") {
+		return null, null
 	}
-
 	// Find assembly files to work on.
-	var sfiles []string
-	for _, fname := range pass.OtherFiles {
-		if strings.HasSuffix(fname, ".s") && pass.Pkg.Path() != "runtime" {
+	var sfiles: []string
+	var fname: string
+	for (_, fname = range pass.OtherFiles) {
+		if (strings.HasSuffix(fname, ".s") && pass.Pkg.Path() != "runtime") {
 			sfiles = append(sfiles, fname)
 		}
 	}
-
-	for _, fname := range sfiles {
-		content, tf, err := analyzerutil.ReadFile(pass, fname)
-		if err != nil {
-			return nil, err
+	for (_, fname = range sfiles) {
+		var content, tf, err = analyzerutil.ReadFile(pass, fname)
+		if (err != null) {
+			return null, err
 		}
-
-		lines := strings.SplitAfter(string(content), "\n")
-		active := false
-		for lineno, line := range lines {
+		var lines = strings.SplitAfter(string(content), "\n")
+		var active = false
+		var lineno: int
+		var line: string
+		for (lineno, line = range lines) {
 			lineno++
-
 			// Ignore comments and commented-out code.
-			if i := strings.Index(line, "//"); i >= 0 {
+			var i = strings.Index(line, "//")
+			if (i >= 0) {
 				line = line[:i]
 			}
 			line = strings.TrimSpace(line)
-			if line == "" {
+			if (line == "") {
 				continue
 			}
-
 			// We start checking code at a TEXT line for a frameless function.
-			if strings.HasPrefix(line, "TEXT") && strings.Contains(line, "(SB)") && strings.Contains(line, "$0") {
+			if (strings.HasPrefix(line, "TEXT") && strings.Contains(line, "(SB)") && strings.Contains(line, "$0")) {
 				active = true
 				continue
 			}
-			if !active {
+			if (!active) {
 				continue
 			}
-
-			if arch.isFPWrite(line) {
+			if (Arch.isFPWrite(line)) {
 				pass.Reportf(tf.LineStart(lineno), "frame pointer is clobbered before saving")
 				active = false
 				continue
 			}
-			if arch.isFPRead(line) || arch.isUnconditionalBranch(line) {
+			if (Arch.isFPRead(line) || Arch.isUnconditionalBranch(line)) {
 				active = false
 				continue
 			}
 		}
 	}
-	return nil, nil
+	return null, null
 }

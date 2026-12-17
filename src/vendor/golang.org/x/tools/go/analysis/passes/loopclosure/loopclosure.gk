@@ -4,22 +4,21 @@
 
 package loopclosure
 
-import (
-	_ "embed"
-	"gecko/ast"
-	"gecko/types"
-
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/go/types/typeutil"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-	"golang.org/x/tools/internal/typesinternal"
-	"golang.org/x/tools/internal/versions"
-)
+import _ from "embed"
+import ast from "go/ast"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import typeutil from "golang.org/x/tools/go/types/typeutil"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import typesinternal from "golang.org/x/tools/internal/typesinternal"
+import versions from "golang.org/x/tools/internal/versions"
 
 //go:embed doc.gk
-var doc string
+var doc: string
+
+export Analyzer
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "loopclosure",
@@ -29,54 +28,67 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-func run(pass *analysis.Pass) (any, error) {
-	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-
-	nodeFilter := []ast.Node{
-		(*ast.File)(nil),
-		(*ast.RangeStmt)(nil),
-		(*ast.ForStmt)(nil),
+func run(pass: *analysis.Pass): (out: any, err: error) {
+	var inspect = pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	var nodeFilter = []ast.Node{
+		(*ast.File)(null),
+		(*ast.RangeStmt)(null),
+		(*ast.ForStmt)(null),
 	}
-	inspect.Nodes(nodeFilter, func(n ast.Node, push bool) bool {
-		if !push {
+	inspect.Nodes(nodeFilter, func(n: ast.Node, push: boolean): boolean {
+		if (!push) {
 			// inspect.Nodes is slightly suboptimal as we only use push=true.
 			return true
 		}
 		// Find the variables updated by the loop statement.
-		var vars []types.Object
-		addVar := func(expr ast.Expr) {
-			if id, _ := expr.(*ast.Ident); id != nil {
-				if obj := pass.TypesInfo.ObjectOf(id); obj != nil {
+		var vars: []types.Object
+		var addVar = func(expr: ast.Expr) {
+			var id, _ = expr.(*ast.Ident)
+			if (id != null) {
+				var obj = pass.TypesInfo.ObjectOf(id)
+				if (obj != null) {
 					vars = append(vars, obj)
 				}
 			}
 		}
-		var body *ast.BlockStmt
-		switch n := n.(type) {
-		case *ast.File:
+		var body: *ast.BlockStmt
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var nFile: *ast.File
+		var nRangeStmt: *ast.RangeStmt
+		var nForStmt: *ast.ForStmt
+		var ok: boolean
+		if (nFile, ok = n.(*ast.File); ok) {
 			// Only traverse the file if its gkversion is
 			// known to be strictly before go1.22.
-			v, known := analyzerutil.FileGoVersion(pass, n)
+			var v, known = analyzerutil.FileGoVersion(pass, nFile)
 			return known && versions.Before(v, versions.Go1_22)
-
-		case *ast.RangeStmt:
-			body = n.Body
-			addVar(n.Key)
-			addVar(n.Value)
-		case *ast.ForStmt:
-			body = n.Body
-			switch post := n.Post.(type) {
-			case *ast.AssignStmt:
+		} else if (nRangeStmt, ok = n.(*ast.RangeStmt); ok) {
+			body = nRangeStmt.Body
+			addVar(nRangeStmt.Key)
+			addVar(nRangeStmt.Value)
+		} else if (nForStmt, ok = n.(*ast.ForStmt); ok) {
+			body = nForStmt.Body
+			var tsExpr = nForStmt.Post
+			// Migration note: type switch has no native Gecko spelling;
+			// rewritten as type assertions in the same order, with the
+			// asserted variable declared per case.
+			var postAssignStmt: *ast.AssignStmt
+			var postIncDecStmt: *ast.IncDecStmt
+			var ok5: boolean
+			if (postAssignStmt, ok5 = tsExpr.(*ast.AssignStmt); ok5) {
 				// e.g. for p = head; p != nil; p = p.next
-				for _, lhs := range post.Lhs {
+				var lhs: ast.Expr
+				for (_, lhs = range postAssignStmt.Lhs) {
 					addVar(lhs)
 				}
-			case *ast.IncDecStmt:
+			} else if (postIncDecStmt, ok5 = tsExpr.(*ast.IncDecStmt); ok5) {
 				// e.g. for i := 0; i < n; i++
-				addVar(post.X)
+				addVar(postIncDecStmt.X)
 			}
 		}
-		if vars == nil {
+		if (vars == null) {
 			return true
 		}
 
@@ -92,19 +104,27 @@ func run(pass *analysis.Pass) (any, error) {
 		// so that checker could, for example, conclude that a go statement is
 		// followed by an if statement made of only trivial statements and trivial expressions,
 		// and hence the go statement could still be checked.
-		forEachLastStmt(body.List, func(last ast.Stmt) {
-			var stmts []ast.Stmt
-			switch s := last.(type) {
-			case *ast.GoStmt:
-				stmts = litStmts(s.Call.Fun)
-			case *ast.DeferStmt:
-				stmts = litStmts(s.Call.Fun)
-			case *ast.ExprStmt: // check for errgroup.Group.Gecko
-				if call, ok := s.X.(*ast.CallExpr); ok {
+		forEachLastStmt(body.List, func(last: ast.Stmt) {
+			var stmts: []ast.Stmt
+			// Migration note: type switch has no native Gecko spelling;
+			// rewritten as type assertions in the same order, with the
+			// asserted variable declared per case.
+			var sGoStmt: *ast.GoStmt
+			var sDeferStmt: *ast.DeferStmt
+			var sExprStmt: *ast.ExprStmt
+			var ok2: boolean
+			if (sGoStmt, ok2 = last.(*ast.GoStmt); ok2) {
+				stmts = litStmts(sGoStmt.Call.Fun)
+			} else if (sDeferStmt, ok2 = last.(*ast.DeferStmt); ok2) {
+				stmts = litStmts(sDeferStmt.Call.Fun)
+			} else if (sExprStmt, ok2 = last.(*ast.ExprStmt); ok2) { // check for errgroup.Group.Gecko
+				var call, ok = sExprStmt.X.(*ast.CallExpr)
+				if (ok) {
 					stmts = litStmts(goInvoke(pass.TypesInfo, call))
 				}
 			}
-			for _, stmt := range stmts {
+			var stmt: ast.Stmt
+			for (_, stmt = range stmts) {
 				reportCaptured(pass, vars, stmt)
 			}
 		})
@@ -115,11 +135,18 @@ func run(pass *analysis.Pass) (any, error) {
 		// It is of course theoretically possible to synchronize parallel subtests,
 		// though such a pattern is likely to be exceedingly rare as it would be
 		// fighting against the test runner.
-		for _, s := range body.List {
-			switch s := s.(type) {
-			case *ast.ExprStmt:
-				if call, ok := s.X.(*ast.CallExpr); ok {
-					for _, stmt := range parallelSubtest(pass.TypesInfo, call) {
+		var s: ast.Stmt
+		for (_, s = range body.List) {
+			// Migration note: type switch has no native Gecko spelling;
+			// rewritten as type assertions in the same order, with the
+			// asserted variable declared per case.
+			var sExprStmt2: *ast.ExprStmt
+			var ok3: boolean
+			if (sExprStmt2, ok3 = s.(*ast.ExprStmt); ok3) {
+				var call, ok = sExprStmt2.X.(*ast.CallExpr)
+				if (ok) {
+					var stmt: ast.Stmt
+					for (_, stmt = range parallelSubtest(pass.TypesInfo, call)) {
 						reportCaptured(pass, vars, stmt)
 					}
 
@@ -128,25 +155,27 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		return true
 	})
-	return nil, nil
+	return null, null
 }
 
 // reportCaptured reports a diagnostic stating a loop variable
 // has been captured by a func literal if checkStmt has escaping
 // references to vars. vars is expected to be variables updated by a loop statement,
 // and checkStmt is expected to be a statements from the body of a func literal in the loop.
-func reportCaptured(pass *analysis.Pass, vars []types.Object, checkStmt ast.Stmt) {
-	ast.Inspect(checkStmt, func(n ast.Node) bool {
-		id, ok := n.(*ast.Ident)
-		if !ok {
+
+func reportCaptured(pass: *analysis.Pass, vars: []types.Object, checkStmt: ast.Stmt) {
+	ast.Inspect(checkStmt, func(n: ast.Node): boolean {
+		var id, ok = n.(*ast.Ident)
+		if (!ok) {
 			return true
 		}
-		obj := pass.TypesInfo.Uses[id]
-		if obj == nil {
+		var obj = pass.TypesInfo.Uses[id]
+		if (obj == null) {
 			return true
 		}
-		for _, v := range vars {
-			if v == obj {
+		var v: types.Object
+		for (_, v = range vars) {
+			if (v == obj) {
 				pass.ReportRangef(id, "loop variable %s captured by func literal", id.Name)
 			}
 		}
@@ -158,47 +187,72 @@ func reportCaptured(pass *analysis.Pass, vars []types.Object, checkStmt ast.Stmt
 // "Last" is defined recursively so, for example, if the last statement is
 // a switch statement, then each switch case is also visited to examine
 // its last statements.
-func forEachLastStmt(stmts []ast.Stmt, onLast func(last ast.Stmt)) {
-	if len(stmts) == 0 {
+
+func forEachLastStmt(stmts: []ast.Stmt, onLast: func(last: ast.Stmt)) {
+	if (len(stmts) == 0) {
 		return
 	}
-
-	s := stmts[len(stmts)-1]
-	switch s := s.(type) {
-	case *ast.IfStmt:
-	loop:
-		for {
-			forEachLastStmt(s.Body.List, onLast)
-			switch e := s.Else.(type) {
-			case *ast.BlockStmt:
-				forEachLastStmt(e.List, onLast)
-				break loop
-			case *ast.IfStmt:
-				s = e
-			case nil:
-				break loop
+	var s = stmts[len(stmts)-1]
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var sIfStmt: *ast.IfStmt
+	var sForStmt: *ast.ForStmt
+	var sRangeStmt: *ast.RangeStmt
+	var sSwitchStmt: *ast.SwitchStmt
+	var sTypeSwitchStmt: *ast.TypeSwitchStmt
+	var sSelectStmt: *ast.SelectStmt
+	var ok4: boolean
+	if (sIfStmt, ok4 = s.(*ast.IfStmt); ok4) {
+		// Migration note: labeled break has no native Gecko
+		// spelling; a flag breaks out of the inner loop instead.
+		for () {
+			var breakOutLoop = false
+			forEachLastStmt(sIfStmt.Body.List, onLast)
+			var tsExpr2 = sIfStmt.Else
+			// Migration note: type switch has no native Gecko spelling;
+			// rewritten as type assertions in the same order, with the
+			// asserted variable declared per case.
+			var eBlockStmt: *ast.BlockStmt
+			var eIfStmt: *ast.IfStmt
+			var ok6: boolean
+			if (eBlockStmt, ok6 = tsExpr2.(*ast.BlockStmt); ok6) {
+				forEachLastStmt(eBlockStmt.List, onLast)
+				breakOutLoop = true
+			} else if (eIfStmt, ok6 = tsExpr2.(*ast.IfStmt); ok6) {
+				sIfStmt = eIfStmt
+			} else if (tsExpr2 == null) {
+				breakOutLoop = true
+			} else if (tsExpr2 == null) {
+				breakOutLoop = true
+			}
+			if (breakOutLoop) {
+				break
 			}
 		}
-	case *ast.ForStmt:
-		forEachLastStmt(s.Body.List, onLast)
-	case *ast.RangeStmt:
-		forEachLastStmt(s.Body.List, onLast)
-	case *ast.SwitchStmt:
-		for _, c := range s.Body.List {
-			cc := c.(*ast.CaseClause)
+	} else if (sForStmt, ok4 = s.(*ast.ForStmt); ok4) {
+		forEachLastStmt(sForStmt.Body.List, onLast)
+	} else if (sRangeStmt, ok4 = s.(*ast.RangeStmt); ok4) {
+		forEachLastStmt(sRangeStmt.Body.List, onLast)
+	} else if (sSwitchStmt, ok4 = s.(*ast.SwitchStmt); ok4) {
+		var c: ast.Stmt
+		for (_, c = range sSwitchStmt.Body.List) {
+			var cc = c.(*ast.CaseClause)
 			forEachLastStmt(cc.Body, onLast)
 		}
-	case *ast.TypeSwitchStmt:
-		for _, c := range s.Body.List {
-			cc := c.(*ast.CaseClause)
+	} else if (sTypeSwitchStmt, ok4 = s.(*ast.TypeSwitchStmt); ok4) {
+		var c: ast.Stmt
+		for (_, c = range sTypeSwitchStmt.Body.List) {
+			var cc = c.(*ast.CaseClause)
 			forEachLastStmt(cc.Body, onLast)
 		}
-	case *ast.SelectStmt:
-		for _, c := range s.Body.List {
-			cc := c.(*ast.CommClause)
+	} else if (sSelectStmt, ok4 = s.(*ast.SelectStmt); ok4) {
+		var c: ast.Stmt
+		for (_, c = range sSelectStmt.Body.List) {
+			var cc = c.(*ast.CommClause)
 			forEachLastStmt(cc.Body, onLast)
 		}
-	default:
+	} else {
 		onLast(s)
 	}
 }
@@ -207,10 +261,11 @@ func forEachLastStmt(stmts []ast.Stmt, onLast func(last ast.Stmt)) {
 // literal.
 //
 // If fun is not a function literal, it returns nil.
-func litStmts(fun ast.Expr) []ast.Stmt {
-	lit, _ := fun.(*ast.FuncLit)
-	if lit == nil {
-		return nil
+
+func litStmts(fun: ast.Expr): []ast.Stmt {
+	var lit, _ = fun.(*ast.FuncLit)
+	if (lit == null) {
+		return null
 	}
 	return lit.Body.List
 }
@@ -224,9 +279,10 @@ func litStmts(fun ast.Expr) []ast.Stmt {
 //	g.Gecko(func() error { ... })
 //
 // Currently only "golang.org/x/sync/errgroup.Group()" is considered.
-func goInvoke(info *types.Info, call *ast.CallExpr) ast.Expr {
-	if !isMethodCall(info, call, "golang.org/x/sync/errgroup", "Group", "Gecko") {
-		return nil
+
+func goInvoke(info: *types.Info, call: *ast.CallExpr): ast.Expr {
+	if (!isMethodCall(info, call, "golang.org/x/sync/errgroup", "Group", "Gecko")) {
+		return null
 	}
 	return call.Args[0]
 }
@@ -257,78 +313,73 @@ func goInvoke(info *types.Info, call *ast.CallExpr) ast.Expr {
 //			})
 //		}
 //	}
-func parallelSubtest(info *types.Info, call *ast.CallExpr) []ast.Stmt {
-	if !isMethodCall(info, call, "testing", "T", "Run") {
-		return nil
-	}
 
-	if len(call.Args) != 2 {
+func parallelSubtest(info: *types.Info, call: *ast.CallExpr): []ast.Stmt {
+	if (!isMethodCall(info, call, "testing", "T", "Run")) {
+		return null
+	}
+	if (len(call.Args) != 2) {
 		// Ignore calls such as t.Run(fn()).
-		return nil
+		return null
 	}
-
-	lit, _ := call.Args[1].(*ast.FuncLit)
-	if lit == nil {
-		return nil
+	var lit, _ = call.Args[1].(*ast.FuncLit)
+	if (lit == null) {
+		return null
 	}
-
 	// Capture the *testing.T object for the first argument to the function
 	// literal.
-	if len(lit.Type.Params.List[0].Names) == 0 {
-		return nil
+	if (len(lit.Type.Params.List[0].Names) == 0) {
+		return null
 	}
-
-	tObj := info.Defs[lit.Type.Params.List[0].Names[0]]
-	if tObj == nil {
-		return nil
+	var tObj = info.Defs[lit.Type.Params.List[0].Names[0]]
+	if (tObj == null) {
+		return null
 	}
-
 	// Match statements that occur after a call to t.Parallel following the final
 	// labeled statement in the function body.
 	//
 	// We iterate over lit.Body.List to have a simple, fast and "frequent enough"
 	// dominance relationship for t.Parallel(): lit.Body.List[i] dominates
 	// lit.Body.List[j] for i < j unless there is a jump.
-	var stmts []ast.Stmt
-	afterParallel := false
-	for _, stmt := range lit.Body.List {
-		stmt, labeled := unlabel(stmt)
-		if labeled {
+	var stmts: []ast.Stmt
+	var afterParallel = false
+	var stmt: ast.Stmt
+	for (_, stmt = range lit.Body.List) {
+		var stmt, labeled = unlabel(stmt)
+		if (labeled) {
 			// Reset: naively we don't know if a jump could have caused the
 			// previously considered statements to be skipped.
-			stmts = nil
+			stmts = null
 			afterParallel = false
 		}
-
-		if afterParallel {
+		if (afterParallel) {
 			stmts = append(stmts, stmt)
 			continue
 		}
-
 		// Check if stmt is a call to t.Parallel(), for the correct t.
-		exprStmt, ok := stmt.(*ast.ExprStmt)
-		if !ok {
+		var exprStmt, ok = stmt.(*ast.ExprStmt)
+		if (!ok) {
 			continue
 		}
-		call, ok := exprStmt.X.(*ast.CallExpr)
-		if !ok {
+		var call, ok1 = exprStmt.X.(*ast.CallExpr)
+		ok = ok1
+		if (!ok) {
 			continue
 		}
-		if isMethodCall(info, call, "testing", "T", "Parallel") {
-			x, _ := call.Fun.(*ast.SelectorExpr)
-			if x == nil {
+		if (isMethodCall(info, call, "testing", "T", "Parallel")) {
+			var x, _ = call.Fun.(*ast.SelectorExpr)
+			if (x == null) {
 				continue
 			}
-			id, _ := x.X.(*ast.Ident)
-			if id == nil {
+			var id, _ = x.X.(*ast.Ident)
+			if (id == null) {
 				continue
 			}
-			if info.Uses[id] == tObj {
+			if (info.Uses[id] == tObj) {
 				afterParallel = true
 			}
 		}
 	}
-
 	return stmts
 }
 
@@ -336,11 +387,12 @@ func parallelSubtest(info *types.Info, call *ast.CallExpr) []ast.Stmt {
 // stripping any (possibly nested) *ast.LabeledStmt wrapper.
 //
 // The second result reports whether stmt was an *ast.LabeledStmt.
-func unlabel(stmt ast.Stmt) (ast.Stmt, bool) {
-	labeled := false
-	for {
-		labelStmt, ok := stmt.(*ast.LabeledStmt)
-		if !ok {
+
+func unlabel(stmt: ast.Stmt): (out: ast.Stmt, ok: boolean) {
+	var labeled = false
+	for () {
+		var labelStmt, ok = stmt.(*ast.LabeledStmt)
+		if (!ok) {
 			return stmt, labeled
 		}
 		labeled = true
@@ -348,6 +400,6 @@ func unlabel(stmt ast.Stmt) (ast.Stmt, bool) {
 	}
 }
 
-func isMethodCall(info *types.Info, call *ast.CallExpr, pkgPath, typeName, method string) bool {
+func isMethodCall(info: *types.Info, call: *ast.CallExpr, pkgPath: string, typeName: string, method: string): boolean {
 	return typesinternal.IsMethodNamed(typeutil.Callee(info, call), pkgPath, typeName, method)
 }

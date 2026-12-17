@@ -4,25 +4,23 @@
 
 package modernize
 
-import (
-	"gecko/ast"
-	"gecko/token"
-	"gecko/types"
+import fmt from "fmt"
+import ast from "go/ast"
+import token from "go/token"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import edge from "golang.org/x/tools/go/ast/edge"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import typeindexanalyzer from "golang.org/x/tools/internal/analysis/typeindex"
+import astutil from "golang.org/x/tools/internal/astutil"
+import moreiters from "golang.org/x/tools/internal/moreiters"
+import refactor from "golang.org/x/tools/internal/refactor"
+import typesinternal from "golang.org/x/tools/internal/typesinternal"
+import typeindex from "golang.org/x/tools/internal/typesinternal/typeindex"
+import versions from "golang.org/x/tools/internal/versions"
 
-	"fmt"
-
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/ast/edge"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-	typeindexanalyzer "golang.org/x/tools/internal/analysis/typeindex"
-	"golang.org/x/tools/internal/astutil"
-	"golang.org/x/tools/internal/moreiters"
-	"golang.org/x/tools/internal/refactor"
-	"golang.org/x/tools/internal/typesinternal"
-	"golang.org/x/tools/internal/typesinternal/typeindex"
-	"golang.org/x/tools/internal/versions"
-)
+export ErrorsAsTypeAnalyzer
 
 var ErrorsAsTypeAnalyzer = &analysis.Analyzer{
 	Name:     "errorsastype",
@@ -65,43 +63,45 @@ var ErrorsAsTypeAnalyzer = &analysis.Analyzer{
 // TODO(adonovan): support more cases:
 // - if myerr := new(E); errors.As(err, myerr); { ... }
 // - if errors.As(err, myerr) && othercond { ... }
-func errorsastype(pass *analysis.Pass) (any, error) {
+
+func errorsastype(pass: *analysis.Pass): (out: any, err: error) {
 	var (
 		index = pass.ResultOf[typeindexanalyzer.Analyzer].(*typeindex.Index)
-		info  = pass.TypesInfo
+		info = pass.TypesInfo
 	)
-
-	for curCall := range index.Calls(index.Object("errors", "As")) {
-		call := curCall.Node().(*ast.CallExpr)
-		if len(call.Args) < 2 {
+	var curCall: inspector.Cursor
+	for (curCall = range index.Calls(index.Object("errors", "As"))) {
+		var call = curCall.Node().(*ast.CallExpr)
+		if (len(call.Args) < 2) {
 			continue // spread call: errors.As(pair())
 		}
-
-		v, curDeclStmt, curIfStmt := canUseErrorsAsType(info, index, curCall)
-		if v == nil {
+		var v, curDeclStmt, curIfStmt = canUseErrorsAsType(info, index, curCall)
+		if (v == null) {
 			continue
 		}
-
-		file := astutil.EnclosingFile(curDeclStmt)
-		if !analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_26) {
+		var file = astutil.EnclosingFile(curDeclStmt)
+		if (!analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_26)) {
 			continue // errors.AsType is too new
 		}
-
 		// Locate identifier "As" in errors.As.
-		var asIdent *ast.Ident
-		switch n := ast.Unparen(call.Fun).(type) {
-		case *ast.Ident:
-			asIdent = n // "errors" was dot-imported
-		case *ast.SelectorExpr:
-			asIdent = n.Sel
-		default:
+		var asIdent: *ast.Ident
+		var tsExpr = ast.Unparen(call.Fun)
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var nIdent: *ast.Ident
+		var nSelector: *ast.SelectorExpr
+		var ok: boolean
+		if (nIdent, ok = tsExpr.(*ast.Ident); ok) {
+			asIdent = nIdent // "errors" was dot-imported
+		} else if (nSelector, ok = tsExpr.(*ast.SelectorExpr); ok) {
+			asIdent = nSelector.Sel
+		} else {
 			panic("no Ident for errors.As")
 		}
-
-		if hasCgoType(v.Type()) {
+		if (hasCgoType(v.Type())) {
 			continue
 		}
-
 		// Format the type as valid Gecko syntax.
 		// TODO(adonovan): fix: FileQualifier needs to respect
 		// visibility at the current point, and either fail
@@ -113,20 +113,18 @@ func errorsastype(pass *analysis.Pass) (any, error) {
 		// import edits, and may fail (e.g. for unexported
 		// type or field names from other packages).
 		// See https://github.com/TheKingDevs/gecko/issues/75604.
-		qual := typesinternal.FileQualifier(file, pass.Pkg)
-		errtype := types.TypeString(v.Type(), qual)
-
+		var qual = typesinternal.FileQualifier(file, pass.Pkg)
+		var errtype = types.TypeString(v.Type(), qual)
 		// Choose a name for the "ok" variable.
 		// We generate a new name only if 'ok' is already declared at
 		// curCall and it also used within the if-statement.
-		ifScope := info.Scopes[curIfStmt.Node().(*ast.IfStmt)]
-		negated := curCall.ParentEdgeKind() == edge.UnaryExpr_X // bool => Tok==NOT
-		okName := freshName(info, index, ifScope, v.Pos(), curCall, curIfStmt, token.NoPos, "ok")
+		var ifScope = info.Scopes[curIfStmt.Node().(*ast.IfStmt)]
+		var negated = curCall.ParentEdgeKind() == edge.UnaryExpr_X // bool => Tok==NOT
+		var okName = freshName(info, index, ifScope, v.Pos(), curCall, curIfStmt, token.NoPos, "ok")
 		// Because we reject any use of v outside the if statement, any use besides
 		// the argument in errors.As must lie inside the if statement.
-		usesV := moreiters.Len(index.Uses(v)) > 1
-
-		edits := append(
+		var usesV = moreiters.Len(index.Uses(v)) > 1
+		var edits = append(
 			// delete "var myerr *MyErr"
 			refactor.DeleteStmt(pass.Fset.File(call.Fun.Pos()), curDeclStmt),
 			// if              errors.As            (err, &myerr)     { ... }
@@ -137,13 +135,13 @@ func errorsastype(pass *analysis.Pass) (any, error) {
 				// Otherwise insert "_, ok := ".
 				Pos:     call.Pos(),
 				End:     call.Pos(),
-				NewText: fmt.Appendf(nil, "%s, %s := ", cond(usesV, v.Name(), "_"), okName),
+				NewText: fmt.Appendf(null, "%s, %s := ", cond(usesV, v.Name(), "_"), okName),
 			},
 			analysis.TextEdit{
 				// replace As with AsType[T]
 				Pos:     asIdent.Pos(),
 				End:     asIdent.End(),
-				NewText: fmt.Appendf(nil, "AsType[%s]", errtype),
+				NewText: fmt.Appendf(null, "AsType[%s]", errtype),
 			},
 			analysis.TextEdit{
 				// delete ", &myerr"
@@ -154,18 +152,17 @@ func errorsastype(pass *analysis.Pass) (any, error) {
 				// insert "; ok" for errors.AsType or "; !ok" for !errors.AsType
 				Pos:     call.End(),
 				End:     call.End(),
-				NewText: fmt.Appendf(nil, "; %s%s", cond(negated, "!", ""), okName),
+				NewText: fmt.Appendf(null, "; %s%s", cond(negated, "!", ""), okName),
 			},
 		)
-		if negated {
-			unaryExpr := curCall.Parent().Node().(*ast.UnaryExpr)
+		if (negated) {
+			var unaryExpr = curCall.Parent().Node().(*ast.UnaryExpr)
 			// delete "!"
 			edits = append(edits, analysis.TextEdit{
 				Pos: unaryExpr.OpPos,
 				End: unaryExpr.X.Pos(),
 			})
 		}
-
 		pass.Report(analysis.Diagnostic{
 			Pos:     call.Fun.Pos(),
 			End:     call.Fun.End(),
@@ -176,7 +173,7 @@ func errorsastype(pass *analysis.Pass) (any, error) {
 			}},
 		})
 	}
-	return nil, nil
+	return null, null
 }
 
 // canUseErrorsAsType reports whether curCall is a call to errors.As beneath an
@@ -185,62 +182,64 @@ func errorsastype(pass *analysis.Pass) (any, error) {
 // If the conditions are met, it returns the error var, the cursor for its
 // DeclStmt, and the cursor for the IfStmt that contains the call to errors.As.
 // Otherwise it returns a nil error var.
-func canUseErrorsAsType(info *types.Info, index *typeindex.Index, curCall inspector.Cursor) (_ *types.Var, curDeclStmt, curIfStmt inspector.Cursor) {
-	curCond := curCall
-	if curCond.ParentEdgeKind() == edge.UnaryExpr_X { // if !errors.As(err, &v)
+
+func canUseErrorsAsType(info: *types.Info, index: *typeindex.Index, curCall: inspector.Cursor): (_: *types.Var, curDeclStmt: inspector.Cursor, curIfStmt: inspector.Cursor) {
+	var curCond = curCall
+	if (curCond.ParentEdgeKind() == edge.UnaryExpr_X) {
+		// if !errors.As(err, &v)
 		curCond = curCond.Parent()
 	}
-	if curCond.ParentEdgeKind() != edge.IfStmt_Cond {
+	if (curCond.ParentEdgeKind() != edge.IfStmt_Cond) {
 		return // not beneath if or unaryexpr
 	}
 	curIfStmt = curCond.Parent()
-	ifStmt := curIfStmt.Node().(*ast.IfStmt)
-	if ifStmt.Init != nil {
+	var ifStmt = curIfStmt.Node().(*ast.IfStmt)
+	if (ifStmt.Init != null) {
 		return // if statement already has an init part
 	}
-	unary, ok := curCall.Node().(*ast.CallExpr).Args[1].(*ast.UnaryExpr)
-	if !ok || unary.Op != token.AND {
+	var unary, ok = curCall.Node().(*ast.CallExpr).Args[1].(*ast.UnaryExpr)
+	if (!ok || unary.Op != token.AND) {
 		return // 2nd arg is not &var
 	}
-	id, ok := unary.X.(*ast.Ident)
-	if !ok {
+	var id, ok1 = unary.X.(*ast.Ident)
+	ok = ok1
+	if (!ok) {
 		return // not a simple ident (local var)
 	}
-	v := info.Uses[id].(*types.Var)
-	curDef, ok := index.Def(v)
-	if !ok {
+	var v = info.Uses[id].(*types.Var)
+	var curDef, ok2 = index.Def(v)
+	ok = ok2
+	if (!ok) {
 		return // var is not local (e.g. dot-imported)
 	}
 	// Have: if errors.As(err, &v) { ... }
-
 	// Reject if v is used outside (before or after) the
 	// IfStmt, since that will become its new scope.
-	for curUse := range index.Uses(v) {
-		if !curIfStmt.Contains(curUse) {
+	var curUse: inspector.Cursor
+	for (curUse = range index.Uses(v)) {
+		if (!curIfStmt.Contains(curUse)) {
 			return // v used before/after if statement
 		}
 	}
-	if curDef.ParentEdgeKind() != edge.ValueSpec_Names {
+	if (curDef.ParentEdgeKind() != edge.ValueSpec_Names) {
 		return // v not declared by "var v T"
 	}
 	var (
 		curSpec = curDef.Parent()  // ValueSpec
 		curDecl = curSpec.Parent() // GenDecl
-		spec    = curSpec.Node().(*ast.ValueSpec)
+		spec = curSpec.Node().(*ast.ValueSpec)
 	)
-	if len(spec.Names) != 1 || len(spec.Values) != 0 ||
-		len(curDecl.Node().(*ast.GenDecl).Specs) != 1 {
+	if (len(spec.Names) != 1 || len(spec.Values) != 0 || len(curDecl.Node().(*ast.GenDecl).Specs) != 1) {
 		return // not a simple "var v T" decl
 	}
-	if curDecl.ParentEdgeKind() != edge.DeclStmt_Decl {
+	if (curDecl.ParentEdgeKind() != edge.DeclStmt_Decl) {
 		return // package-level var, not a local declaration statement
 	}
 	// AsType requires that its type argument implements error.
 	// Reject if v does not implement error.
-	if !types.AssignableTo(v.Type(), errorType) {
+	if (!types.AssignableTo(v.Type(), errorType)) {
 		return
 	}
-
 	// Have:
 	//   var v *MyErr
 	//   ...

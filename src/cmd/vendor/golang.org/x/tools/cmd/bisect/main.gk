@@ -73,12 +73,12 @@
 //	-compile=<rewrite>
 //
 // This flag is equivalent to adding an environment variable
-// “GKCOMPILEDEBUG=<rewrite>hash=PATTERN”,
+// “GOCOMPILEDEBUG=<rewrite>hash=PATTERN”,
 // which, as discussed in more detail in the example below,
 // allows bisect to identify the specific source locations where the
 // compiler rewrite causes the target to fail.
 //
-//	-gkdebug=<name>=<value>
+//	-godebug=<name>=<value>
 //
 // This flag is equivalent to adding an environment variable
 // “GKDEBUG=<name>=<value>#PATTERN”,
@@ -87,32 +87,32 @@
 //
 // # Example
 //
-// The Gecko compiler provides support for enabling or disabling certain rewrites
+// The Go compiler provides support for enabling or disabling certain rewrites
 // and optimizations to allow bisect to identify specific source locations where
 // the rewrite causes the program to fail. For example, to bisect a failure caused
 // by the new loop variable semantics:
 //
-//	bisect gecko test -gcflags=all=-d=loopvarhash=PATTERN
+//	bisect go test -gcflags=all=-d=loopvarhash=PATTERN
 //
-// The -gcflags=all= instructs the go command to pass the -d=... to the Gecko compiler
+// The -gcflags=all= instructs the go command to pass the -d=... to the Go compiler
 // when compiling all packages. Bisect varies PATTERN to determine the minimal set of changes
 // needed to reproduce the failure.
 //
-// The go command also checks the GKCOMPILEDEBUG environment variable for flags
+// The go command also checks the GOCOMPILEDEBUG environment variable for flags
 // to pass to the compiler, so the above command is equivalent to:
 //
-//	bisect GKCOMPILEDEBUG=loopvarhash=PATTERN gecko test
+//	bisect GOCOMPILEDEBUG=loopvarhash=PATTERN go test
 //
 // Finally, as mentioned earlier, the -compile flag allows shortening this command further:
 //
-//	bisect -compile=loopvar gecko test
+//	bisect -compile=loopvar go test
 //
 // # Defeating Build Caches
 //
 // Build systems cache build results, to avoid repeating the same compilations
 // over and over. When using a cached build result, the go command (correctly)
 // reprints the cached standard output and standard error associated with that
-// command invocation. (This makes commands like 'gecko build -gcflags=-S' for
+// command invocation. (This makes commands like 'go build -gcflags=-S' for
 // printing an assembly listing work reliably.)
 //
 // Unfortunately, most build systems, including Bazel, are not as careful
@@ -121,35 +121,32 @@
 // output when using cached compiler results will confuse bisect.
 // To defeat such build caches, bisect replaces the literal text “RANDOM”
 // in environment values and command arguments with a random 64-bit value
-// during each invocation. The Gecko compiler conveniently accepts a
+// during each invocation. The Go compiler conveniently accepts a
 // -d=ignore=... debug flag that ignores its argument, so to run the
 // previous example using Bazel, the invocation is:
 //
 //	bazel test --define=gc_goopts=-d=loopvarhash=PATTERN,unused=RANDOM //path/to:test
 //
-// [GKDEBUG setting]: https://tip.github.com/TheKingDevs/gecko/doc/gkdebug
+// [GKDEBUG setting]: https://tip.golang.org/doc/godebug
 package main
 
-import (
-	"context"
-	"flag"
-	"fmt"
-	"io"
-	"log"
-	"math/bits"
-	"math/rand"
-	"os"
-	"os/exec"
-	"sort"
-	"strconv"
-	"strings"
-	"time"
-
-	"golang.org/x/tools/internal/bisect"
-)
+import context from "context"
+import flag from "flag"
+import fmt from "fmt"
+import bisect from "golang.org/x/tools/internal/bisect"
+import io from "io"
+import log from "log"
+import bits from "math/bits"
+import rand from "math/rand"
+import os from "os"
+import exec from "os/exec"
+import sort from "sort"
+import strconv from "strconv"
+import strings from "strings"
+import time from "time"
 
 // Preserve import of bisect, to allow [bisect.Match] in the doc comment.
-var _ bisect.Matcher
+var _: bisect.Matcher
 
 func usage() {
 	fmt.Fprintf(os.Stderr, "usage: bisect [flags] [var=value...] command [arguments...]\n")
@@ -160,8 +157,7 @@ func usage() {
 func main() {
 	log.SetFlags(0)
 	log.SetPrefix("bisect: ")
-
-	var b Bisect
+	var b: Bisect
 	b.Stdout = os.Stdout
 	b.Stderr = os.Stderr
 	flag.IntVar(&b.Max, "max", 0, "stop after finding `m` failing change sets")
@@ -169,90 +165,128 @@ func main() {
 	flag.DurationVar(&b.Timeout, "timeout", 0, "stop target and consider failed after duration `d`")
 	flag.IntVar(&b.Count, "count", 2, "run target `n` times for each trial")
 	flag.BoolVar(&b.Verbose, "v", false, "enable verbose output")
-
-	env := ""
-	envFlag := ""
-	flag.Func("compile", "bisect source locations affected by Gecko compiler `rewrite` (fma, loopvar, ...)", func(value string) error {
-		if envFlag != "" {
+	var env = ""
+	var envFlag = ""
+	flag.Func("compile", "bisect source locations affected by Go compiler `rewrite` (fma, loopvar, ...)", func(value: string): error {
+		if (envFlag != "") {
 			return fmt.Errorf("cannot use -%s and -compile", envFlag)
 		}
 		envFlag = "compile"
-		env = "GKCOMPILEDEBUG=" + value + "hash=PATTERN"
-		return nil
+		env = "GOCOMPILEDEBUG=" + value + "hash=PATTERN"
+		return null
 	})
-	flag.Func("gkdebug", "bisect call stacks affected by GKDEBUG setting `name=value`", func(value string) error {
-		if envFlag != "" {
-			return fmt.Errorf("cannot use -%s and -gkdebug", envFlag)
+	flag.Func("godebug", "bisect call stacks affected by GKDEBUG setting `name=value`", func(value: string): error {
+		if (envFlag != "") {
+			return fmt.Errorf("cannot use -%s and -godebug", envFlag)
 		}
-		envFlag = "gkdebug"
+		envFlag = "godebug"
 		env = "GKDEBUG=" + value + "#PATTERN"
-		return nil
+		return null
 	})
-
 	flag.Usage = usage
 	flag.Parse()
-	args := flag.Args()
-
+	var args = flag.Args()
 	// Split command line into env settings, command name, args.
-	i := 0
-	for i < len(args) && strings.Contains(args[i], "=") {
+	var i = 0
+	for (i < len(args) && strings.Contains(args[i], "=")) {
 		i++
 	}
-	if i == len(args) {
+	if (i == len(args)) {
 		usage()
 	}
 	b.Env, b.Cmd, b.Args = args[:i], args[i], args[i+1:]
-	if env != "" {
+	if (env != "") {
 		b.Env = append([]string{env}, b.Env...)
 	}
-
 	// Check that PATTERN is available for us to vary.
-	found := false
-	for _, e := range b.Env {
-		if _, v, _ := strings.Cut(e, "="); strings.Contains(v, "PATTERN") {
-			found = true
+	var found = false
+	{
+		var e: string
+		for (_, e = range b.Env) {
+			{
+				var _, v, _ = strings.Cut(e, "=")
+				if (strings.Contains(v, "PATTERN")) {
+					found = true
+				}
+			}
 		}
 	}
-	for _, a := range b.Args {
-		if strings.Contains(a, "PATTERN") {
-			found = true
+	{
+		var a: string
+		for (_, a = range b.Args) {
+			if (strings.Contains(a, "PATTERN")) {
+				found = true
+			}
 		}
 	}
-	if !found {
+	if (!found) {
 		log.Fatalf("no PATTERN in target environment or args")
 	}
-
-	if !b.Search() {
+	if (!b.Search()) {
 		os.Exit(1)
 	}
 }
 
 // A Bisect holds the state for a bisect invocation.
-type Bisect struct {
+// Migration note: the Bisect struct is spelled as a shape.
+
+export Bisect
+
+export Env
+
+export Cmd
+
+export Args
+
+export Max
+
+export MaxSet
+
+export Timeout
+
+export Count
+
+export Verbose
+
+export Stdout
+
+export Stderr
+
+export TestRun
+
+export Disable
+
+export SkipHexDigits
+
+export Add
+
+export Skip
+
+interface Bisect {
 	// Env is the additional environment variables for the command.
 	// PATTERN and RANDOM are substituted in the values, but not the names.
-	Env []string
+	Env: []string
 
 	// Cmd is the command (program name) to run.
 	// PATTERN and RANDOM are not substituted.
-	Cmd string
+	Cmd: string
 
 	// Args is the command arguments.
 	// PATTERN and RANDOM are substituted anywhere they appear.
-	Args []string
+	Args: []string
 
 	// Command-line flags controlling bisect behavior.
-	Max     int           // maximum number of sets to report (0 = unlimited)
-	MaxSet  int           // maximum number of elements in a set (0 = unlimited)
-	Timeout time.Duration // kill target and assume failed after this duration (0 = unlimited)
-	Count   int           // run target this many times for each trial and give up if flaky (min 1 assumed; default 2 on command line set in main)
-	Verbose bool          // print long output about each trial (only useful for debugging bisect itself)
+	Max: int           // maximum number of sets to report (0 = unlimited)
+	MaxSet: int           // maximum number of elements in a set (0 = unlimited)
+	Timeout: time.Duration // kill target and assume failed after this duration (0 = unlimited)
+	Count: int           // run target this many times for each trial and give up if flaky (min 1 assumed; default 2 on command line set in main)
+	Verbose: boolean          // print long output about each trial (only useful for debugging bisect itself)
 
 	// State for running bisect, replaced during testing.
 	// Failing change sets are printed to Stdout; all other output goes to Stderr.
-	Stdout  io.Writer                                                             // where to write standard output (usually os.Stdout)
-	Stderr  io.Writer                                                             // where to write standard error (usually os.Stderr)
-	TestRun func(env []string, cmd string, args []string) (out []byte, err error) // if non-nil, used instead of exec.Command
+	Stdout: io.Writer                                                             // where to write standard output (usually os.Stdout)
+	Stderr: io.Writer                                                             // where to write standard error (usually os.Stderr)
+	TestRun: func(env: []string, cmd: string, args: []string): (out: []byte, err: error) // if non-nil, used instead of exec.Command
 
 	// State maintained by Search.
 
@@ -260,7 +294,7 @@ type Bisect struct {
 	// If Disable is true, the search is inverted and seeks a minimal set of changes that
 	// cause a failure when disabled. In this case, the search proceeds as normal except that
 	// each pattern starts with a !.
-	Disable bool
+	Disable: boolean
 
 	// SkipHexDigits is the number of hex digits to use in skip messages.
 	// If the set of available changes is the same in each run, as it should be,
@@ -272,48 +306,71 @@ type Bisect struct {
 	// number of bits needed for a unique suffix, and then we round it up to
 	// a number of hex digits, with one extra digit for good measure, and then
 	// we always use that many hex digits for skips.
-	SkipHexDigits int
+	SkipHexDigits: int
 
 	// Add is a list of suffixes to add to every trial, because they
 	// contain changes that are necessary for a group we are assembling.
-	Add []string
+	Add: []string
 
 	// Skip is a list of suffixes that uniquely identify changes to exclude from every trial,
 	// because they have already been used in failing change sets.
 	// Suffixes later in the list may only be unique after removing
 	// the ones earlier in the list.
 	// Skip applies after Add.
-	Skip []string
+	Skip: []string
 }
 
 // A Result holds the result of a single target trial.
-type Result struct {
-	Success bool   // whether the target succeeded (exited with zero status)
-	Cmd     string // full target command line
-	Out     string // full target output (stdout and stderr combined)
+// Migration note: the Result struct is spelled as a shape.
 
-	Suffix    string   // the suffix used for collecting MatchIDs, MatchText, and MatchFull
-	MatchIDs  []uint64 // match IDs enabled during this trial
-	MatchText []string // match reports for the IDs, with match markers removed
-	MatchFull []string // full match lines for the IDs, with match markers kept
+export Result
+
+export Success
+
+export Cmd
+
+export Out
+
+export Suffix
+
+export MatchIDs
+
+export MatchText
+
+export MatchFull
+
+interface Result {
+	Success: boolean   // whether the target succeeded (exited with zero status)
+	Cmd: string // full target command line
+	Out: string // full target output (stdout and stderr combined)
+
+	Suffix: string   // the suffix used for collecting MatchIDs, MatchText, and MatchFull
+	MatchIDs: []uint64 // match IDs enabled during this trial
+	MatchText: []string // match reports for the IDs, with match markers removed
+	MatchFull: []string // full match lines for the IDs, with match markers kept
 }
 
 // &searchFatal is a special panic value to signal that Search failed.
 // This lets us unwind the search recursion on a fatal error
 // but have Search return normally.
-var searchFatal int
+var searchFatal: int
 
 // Search runs a bisect search according to the configuration in b.
 // It reports whether any failing change sets were found.
-func (b *Bisect) Search() bool {
+
+export Search
+
+func (b: *Bisect) Search(): boolean {
 	defer func() {
 		// Recover from panic(&searchFatal), implicitly returning false from Search.
 		// Re-panic on any other panic.
-		if e := recover(); e != nil && e != &searchFatal {
+		{
+		var e = recover()
+		if (e != null && e != &searchFatal) {
 			panic(e)
 		}
+		}
 	}()
-
 	// Run with no changes and all changes, to figure out which direction we're searching.
 	// The goal is to find the minimal set of changes to toggle
 	// starting with the state where everything works.
@@ -323,88 +380,79 @@ func (b *Bisect) Search() bool {
 	// If "no changes" fails and "all changes" succeeds,
 	// we're looking for a minimal set of changes to disable to provoke the failure
 	// (broken = runN, b.Negate = true).
-
 	b.Logf("checking target with all changes disabled")
-	runN := b.Run("n")
-
+	var runN = b.Run("n")
 	b.Logf("checking target with all changes enabled")
-	runY := b.Run("y")
-
-	var broken *Result
-	switch {
-	case runN.Success && !runY.Success:
+	var runY = b.Run("y")
+	var broken: *Result
+	switch () {
+	case runN.Success && !runY.Success: {
 		b.Logf("target succeeds with no changes, fails with all changes")
 		b.Logf("searching for minimal set of enabled changes causing failure")
 		broken = runY
 		b.Disable = false
-
-	case !runN.Success && runY.Success:
+	}
+	case !runN.Success && runY.Success: {
 		b.Logf("target fails with no changes, succeeds with all changes")
 		b.Logf("searching for minimal set of disabled changes causing failure")
 		broken = runN
 		b.Disable = true
-
-	case runN.Success && runY.Success:
+	}
+	case runN.Success && runY.Success: {
 		b.Fatalf("target succeeds with no changes and all changes")
-
-	case !runN.Success && !runY.Success:
+	}
+	case !runN.Success && !runY.Success: {
 		b.Fatalf("target fails with no changes and all changes")
 	}
-
+	}
 	// Compute minimum number of bits needed to distinguish
 	// all the changes we saw during N and all the changes we saw during Y.
 	b.SkipHexDigits = skipHexDigits(runN.MatchIDs, runY.MatchIDs)
-
 	// Loop finding and printing change sets, until none remain.
-	found := 0
-	for {
+	var found = 0
+	for () {
 		// Find set.
-		bad := b.search(broken)
-		if bad == nil {
-			if found == 0 {
+		var bad = b.search(broken)
+		if (bad == null) {
+			if (found == 0) {
 				b.Fatalf("cannot find any failing change sets of size ≤ %d", b.MaxSet)
 			}
 			break
 		}
-
 		// Confirm that set really does fail, to avoid false accusations.
 		// Also asking for user-visible output; earlier runs did not.
 		b.Logf("confirming failing change set")
 		b.Add = append(b.Add[:0], bad...)
 		broken = b.Run("v")
-		if broken.Success {
+		if (broken.Success) {
 			b.Logf("confirmation run succeeded unexpectedly")
 		}
 		b.Add = b.Add[:0]
-
 		// Print confirmed change set.
 		found++
 		b.Logf("FOUND failing change set")
-		desc := "(enabling changes causes failure)"
-		if b.Disable {
+		var desc = "(enabling changes causes failure)"
+		if (b.Disable) {
 			desc = "(disabling changes causes failure)"
 		}
 		fmt.Fprintf(b.Stdout, "--- change set #%d %s\n%s\n---\n", found, desc, strings.Join(broken.MatchText, "\n"))
-
 		// Stop if we've found enough change sets.
-		if b.Max > 0 && found >= b.Max {
+		if (b.Max > 0 && found >= b.Max) {
 			break
 		}
-
 		// If running bisect target | tee bad.txt, prints to stdout and stderr
 		// both appear on the terminal, but the ones to stdout go through tee
 		// and can take a little bit of extra time. Sleep 1 millisecond to give
 		// tee time to catch up, so that its stdout print does not get interlaced
 		// with the stderr print from the next b.Log message.
 		time.Sleep(1 * time.Millisecond)
-
 		// Disable the now-known-bad changes and see if any failures remain.
 		b.Logf("checking for more failures")
 		b.Skip = append(bad, b.Skip...)
 		broken = b.Run("")
-		if broken.Success {
-			what := "enabled"
-			if b.Disable {
+		if (broken.Success) {
+			var what = "enabled"
+			if (b.Disable) {
 				what = "disabled"
 			}
 			b.Logf("target succeeds with all remaining changes %s", what)
@@ -417,9 +465,12 @@ func (b *Bisect) Search() bool {
 
 // Fatalf prints a message to standard error and then panics,
 // causing Search to return false.
-func (b *Bisect) Fatalf(format string, args ...any) {
-	s := fmt.Sprintf("bisect: fatal error: "+format, args...)
-	if !strings.HasSuffix(s, "\n") {
+
+export Fatalf
+
+func (b: *Bisect) Fatalf(format: string, args: ...any) {
+	var s = fmt.Sprintf("bisect: fatal error: "+format, args...)
+	if (!strings.HasSuffix(s, "\n")) {
 		s += "\n"
 	}
 	b.Stderr.Write([]byte(s))
@@ -427,38 +478,52 @@ func (b *Bisect) Fatalf(format string, args ...any) {
 }
 
 // Logf prints a message to standard error.
-func (b *Bisect) Logf(format string, args ...any) {
-	s := fmt.Sprintf("bisect: "+format, args...)
-	if !strings.HasSuffix(s, "\n") {
+
+export Logf
+
+func (b: *Bisect) Logf(format: string, args: ...any) {
+	var s = fmt.Sprintf("bisect: "+format, args...)
+	if (!strings.HasSuffix(s, "\n")) {
 		s += "\n"
 	}
 	b.Stderr.Write([]byte(s))
 }
 
-func skipHexDigits(idY, idN []uint64) int {
-	var all []uint64
-	seen := make(map[uint64]bool)
-	for _, x := range idY {
-		seen[x] = true
-		all = append(all, x)
-	}
-	for _, x := range idN {
-		if !seen[x] {
+func skipHexDigits(idY: []uint64, idN: []uint64): int {
+	var all: []uint64
+	var seen = make(map[uint64]boolean)
+	{
+		var x: uint64
+		for (_, x = range idY) {
 			seen[x] = true
 			all = append(all, x)
 		}
 	}
-	sort.Slice(all, func(i, j int) bool { return bits.Reverse64(all[i]) < bits.Reverse64(all[j]) })
-	digits := sort.Search(64/4, func(digits int) bool {
-		mask := uint64(1)<<(4*digits) - 1
-		for i := 0; i+1 < len(all); i++ {
-			if all[i]&mask == all[i+1]&mask {
+	{
+		{
+			var x: uint64
+			for (_, x = range idN) {
+				if (!seen[x]) {
+					seen[x] = true
+					all = append(all, x)
+				}
+			}
+		}
+	}
+	sort.Slice(all, func(i: int, j: int): boolean { return bits.Reverse64(all[i]) < bits.Reverse64(all[j]) })
+	var digits = sort.Search(64/4, func(digits: int): boolean {
+		var mask = uint64(1)<<(4*digits) - 1
+		{
+		var i = 0
+		for (; i+1 < len(all); i++) {
+			if (all[i]&mask == all[i+1]&mask) {
 				return false
 			}
 		}
+		}
 		return true
 	})
-	if digits < 64/4 {
+	if (digits < 64/4) {
 		digits++
 	}
 	return digits
@@ -470,87 +535,79 @@ func skipHexDigits(idY, idN []uint64) int {
 // (There's an implicit -b.Skip everywhere here. b.Skip does not change.)
 // We want to extend r.Suffix to preserve the failure, working toward
 // a suffix that identifies a single change.
-func (b *Bisect) search(r *Result) []string {
+
+func (b: *Bisect) search(r: *Result): []string {
 	// The caller should be passing in a failure result that we diagnose.
-	if r.Success {
+	if (r.Success) {
 		b.Fatalf("internal error: unexpected success") // mistake by caller
 	}
-
 	// If the failure reported no changes, the target is misbehaving.
-	if len(r.MatchIDs) == 0 {
+	if (len(r.MatchIDs) == 0) {
 		b.Fatalf("failure with no reported changes:\n\n$ %s\n%s\n", r.Cmd, r.Out)
 	}
-
 	// If there's one matching change, that's the one we're looking for.
-	if len(r.MatchIDs) == 1 {
+	if (len(r.MatchIDs) == 1) {
 		return []string{fmt.Sprintf("x%0*x", b.SkipHexDigits, r.MatchIDs[0]&(1<<(4*b.SkipHexDigits)-1))}
 	}
-
 	// If the suffix we were tracking in the trial is already 64 bits,
 	// either the target is bad or bisect itself is buggy.
-	if len(r.Suffix) >= 64 {
+	if (len(r.Suffix) >= 64) {
 		b.Fatalf("failed to isolate a single change with very long suffix")
 	}
-
 	// We want to split the current matchIDs by left-extending the suffix with 0 and 1.
 	// If all the matches have the same next bit, that won't cause a split, which doesn't
 	// break the algorithm but does waste time. Avoid wasting time by left-extending
 	// the suffix to the longest suffix shared by all the current match IDs
 	// before adding 0 or 1.
-	suffix := commonSuffix(r.MatchIDs)
-	if !strings.HasSuffix(suffix, r.Suffix) {
+	var suffix = commonSuffix(r.MatchIDs)
+	if (!strings.HasSuffix(suffix, r.Suffix)) {
 		b.Fatalf("internal error: invalid common suffix") // bug in commonSuffix
 	}
-
 	// Run 0suffix and 1suffix. If one fails, chase down the failure in that half.
-	r0 := b.Run("0" + suffix)
-	if !r0.Success {
+	var r0 = b.Run("0" + suffix)
+	if (!r0.Success) {
 		return b.search(r0)
 	}
-	r1 := b.Run("1" + suffix)
-	if !r1.Success {
+	var r1 = b.Run("1" + suffix)
+	if (!r1.Success) {
 		return b.search(r1)
 	}
-
 	// suffix failed, but 0suffix and 1suffix succeeded.
 	// Assuming the target isn't flaky, this means we need
 	// at least one change from 0suffix AND at least one from 1suffix.
 	// We are already tracking N = len(b.Add) other changes and are
 	// allowed to build sets of size at least 1+N (or we shouldn't be here at all).
 	// If we aren't allowed to build sets of size 2+N, give up this branch.
-	if b.MaxSet > 0 && 2+len(b.Add) > b.MaxSet {
-		return nil
+	if (b.MaxSet > 0 && 2+len(b.Add) > b.MaxSet) {
+		return null
 	}
-
 	// Adding all matches for 1suffix, recurse to narrow down 0suffix.
-	old := len(b.Add)
+	var old = len(b.Add)
 	b.Add = append(b.Add, "1"+suffix)
 	r0 = b.Run("0" + suffix)
-	if r0.Success {
+	if (r0.Success) {
 		// 0suffix + b.Add + 1suffix = suffix + b.Add is what r describes, and it failed.
 		b.Fatalf("target fails inconsistently")
 	}
-	bad0 := b.search(r0)
-	if bad0 == nil {
+	var bad0 = b.search(r0)
+	if (bad0 == null) {
 		// Search failed due to MaxSet limit.
-		return nil
+		return null
 	}
 	b.Add = b.Add[:old]
-
 	// Adding the specific match we found in 0suffix, recurse to narrow down 1suffix.
 	b.Add = append(b.Add[:old], bad0...)
 	r1 = b.Run("1" + suffix)
-	if r1.Success {
+	if (r1.Success) {
 		// 1suffix + b.Add + bad0 = bad0 + b.Add + 1suffix is what b.search(r0) reported as a failure.
 		b.Fatalf("target fails inconsistently")
 	}
-	bad1 := b.search(r1)
-	if bad1 == nil {
+	var bad1 = b.search(r1)
+	if (bad1 == null) {
 		// Search failed due to MaxSet limit.
-		return nil
+		return null
 	}
 	b.Add = b.Add[:old]
-
 	// bad0 and bad1 together provoke the failure.
 	return append(bad0, bad1...)
 }
@@ -561,150 +618,168 @@ func (b *Bisect) search(r *Result) []string {
 // only list the changes that match suffix.
 // When b.Count > 1, Run runs b.Count trials and requires
 // that they all succeed or they all fail. If not, it calls b.Fatalf.
-func (b *Bisect) Run(suffix string) *Result {
-	out := b.run(suffix)
-	for i := 1; i < b.Count; i++ {
-		r := b.run(suffix)
-		if r.Success != out.Success {
-			b.Fatalf("target fails inconsistently")
+
+export Run
+
+func (b: *Bisect) Run(suffix: string): *Result {
+	var out = b.run(suffix)
+	{
+		var i = 1
+		for (; i < b.Count; i++) {
+			var r = b.run(suffix)
+			if (r.Success != out.Success) {
+				b.Fatalf("target fails inconsistently")
+			}
 		}
 	}
 	return out
 }
 
 // run runs a single trial for Run.
-func (b *Bisect) run(suffix string) *Result {
-	random := fmt.Sprint(rand.Uint64())
 
+func (b: *Bisect) run(suffix: string): *Result {
+	var random = fmt.Sprint(rand.Uint64())
 	// Accept suffix == "v" to mean we need user-visible output.
-	visible := ""
-	if suffix == "v" {
+	var visible = ""
+	if (suffix == "v") {
 		visible = "v"
 		suffix = ""
 	}
-
 	// Construct change ID pattern.
-	var pattern string
-	if suffix == "y" || suffix == "n" {
+	var pattern: string
+	if (suffix == "y" || suffix == "n") {
 		pattern = suffix
 		suffix = ""
 	} else {
-		var elem []string
-		if suffix != "" {
+		var elem: []string
+		if (suffix != "") {
 			elem = append(elem, "+", suffix)
 		}
-		for _, x := range b.Add {
-			elem = append(elem, "+", x)
+		{
+			var x: string
+			for (_, x = range b.Add) {
+				elem = append(elem, "+", x)
+			}
 		}
-		for _, x := range b.Skip {
-			elem = append(elem, "-", x)
+		{
+			{
+				var x: string
+				for (_, x = range b.Skip) {
+					elem = append(elem, "-", x)
+				}
+			}
 		}
 		pattern = strings.Join(elem, "")
-		if pattern == "" {
+		if (pattern == "") {
 			pattern = "y"
 		}
 	}
-	if b.Disable {
+	if (b.Disable) {
 		pattern = "!" + pattern
 	}
 	pattern = visible + pattern
-
 	// Construct substituted env and args.
-	env := make([]string, len(b.Env))
-	for i, x := range b.Env {
-		k, v, _ := strings.Cut(x, "=")
-		env[i] = k + "=" + replace(v, pattern, random)
+	var env = make([]string, len(b.Env))
+	{
+		{
+			var i: int
+			var x: string
+			for (i, x = range b.Env) {
+				var k, v, _ = strings.Cut(x, "=")
+				env[i] = k + "=" + replace(v, pattern, random)
+			}
+		}
 	}
-	args := make([]string, len(b.Args))
-	for i, x := range b.Args {
-		args[i] = replace(x, pattern, random)
+	var args = make([]string, len(b.Args))
+	{
+		{
+			var i: int
+			var x: string
+			for (i, x = range b.Args) {
+				args[i] = replace(x, pattern, random)
+			}
+		}
 	}
-
 	// Construct and log command line.
 	// There is no newline in the log print.
 	// The line will be completed when the command finishes.
-	cmdText := strings.Join(append(append(env, b.Cmd), args...), " ")
+	var cmdText = strings.Join(append(append(env, b.Cmd), args...), " ")
 	fmt.Fprintf(b.Stderr, "bisect: run: %s...", cmdText)
-
 	// Run command with args and env.
-	var out []byte
-	var err error
-	if b.TestRun != nil {
+	var out: []byte
+	var err: error
+	if (b.TestRun != null) {
 		out, err = b.TestRun(env, b.Cmd, args)
 	} else {
-		ctx := context.Background()
-		if b.Timeout != 0 {
-			var cancel context.CancelFunc
+		var ctx = context.Background()
+		if (b.Timeout != 0) {
+			var cancel: context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, b.Timeout)
 			defer cancel()
 		}
-		cmd := exec.CommandContext(ctx, b.Cmd, args...)
+		var cmd = exec.CommandContext(ctx, b.Cmd, args...)
 		cmd.Env = append(os.Environ(), env...)
-		// Set up cmd.Cancel, cmd.WaitDelay on Gecko 1.20 and later
-		// TODO(rsc): Inline go120.gk's cmdInterrupt once we stop supporting Gecko 1.19.
+		// Set up cmd.Cancel, cmd.WaitDelay on Go 1.20 and later
+		// TODO(rsc): Inline go120.go's cmdInterrupt once we stop supporting Go 1.19.
 		cmdInterrupt(cmd)
 		out, err = cmd.CombinedOutput()
 	}
-
 	// Parse output to construct result.
-	r := &Result{
+	var r = &Result{
 		Suffix:  suffix,
-		Success: err == nil,
+		Success: err == null,
 		Cmd:     cmdText,
 		Out:     string(out),
 	}
-
 	// Calculate bits, mask to identify suffix matches.
-	var bits, mask uint64
-	if suffix != "" && suffix != "y" && suffix != "n" && suffix != "v" {
-		var err error
-		bits, err = strconv.ParseUint(suffix, 2, 64)
-		if err != nil {
-			b.Fatalf("internal error: bad suffix")
+	var bits: uint64
+	var mask: uint64
+	if (suffix != "" && suffix != "y" && suffix != "n" && suffix != "v") {
+		{
+			var err: error
+			bits, err = strconv.ParseUint(suffix, 2, 64)
+			if (err != null) {
+				b.Fatalf("internal error: bad suffix")
+			}
+			mask = uint64(1<<len(suffix)) - 1
 		}
-		mask = uint64(1<<len(suffix)) - 1
 	}
-
 	// Process output, collecting match reports for suffix.
-	have := make(map[uint64]bool)
-	all := r.Out
-	for all != "" {
-		var line string
+	var have = make(map[uint64]boolean)
+	var all = r.Out
+	for (all != "") {
+		var line: string
 		line, all, _ = strings.Cut(all, "\n")
-		short, id, ok := bisect.CutMarker(line)
-		if !ok || (id&mask) != bits {
+		var short, id, ok = bisect.CutMarker(line)
+		if (!ok || (id&mask) != bits) {
 			continue
 		}
-
-		if !have[id] {
+		if (!have[id]) {
 			have[id] = true
 			r.MatchIDs = append(r.MatchIDs, id)
 		}
 		r.MatchText = append(r.MatchText, short)
 		r.MatchFull = append(r.MatchFull, line)
 	}
-
 	// Finish log print from above, describing the command's completion.
-	if err == nil {
+	if (err == null) {
 		fmt.Fprintf(b.Stderr, " ok (%d matches)\n", len(r.MatchIDs))
 	} else {
 		fmt.Fprintf(b.Stderr, " FAIL (%d matches)\n", len(r.MatchIDs))
 	}
-
-	if err != nil && len(r.MatchIDs) == 0 {
+	if (err != null && len(r.MatchIDs) == 0) {
 		b.Fatalf("target failed without printing any matches\n%s", r.Out)
 	}
-
 	// In verbose mode, print extra debugging: all the lines with match markers.
-	if b.Verbose {
+	if (b.Verbose) {
 		b.Logf("matches:\n%s", strings.Join(r.MatchFull, "\n\t"))
 	}
-
 	return r
 }
 
 // replace returns x with literal text PATTERN and RANDOM replaced by pattern and random.
-func replace(x, pattern, random string) string {
+
+func replace(x: string, pattern: string, random: string): string {
 	x = strings.ReplaceAll(x, "PATTERN", pattern)
 	x = strings.ReplaceAll(x, "RANDOM", random)
 	return x
@@ -712,22 +787,29 @@ func replace(x, pattern, random string) string {
 
 // commonSuffix returns the longest common binary suffix shared by all uint64s in list.
 // If list is empty, commonSuffix returns an empty string.
-func commonSuffix(list []uint64) string {
-	if len(list) == 0 {
+
+func commonSuffix(list: []uint64): string {
+	if (len(list) == 0) {
 		return ""
 	}
-	b := list[0]
-	n := 64
-	for _, x := range list {
-		for x&((1<<n)-1) != b {
-			n--
-			b &= (1 << n) - 1
+	var b = list[0]
+	var n = 64
+	{
+		var x: uint64
+		for (_, x = range list) {
+			for (x&((1<<n)-1) != b) {
+				n--
+				b &= (1 << n) - 1
+			}
 		}
 	}
-	s := make([]byte, n)
-	for i := n - 1; i >= 0; i-- {
-		s[i] = '0' + byte(b&1)
-		b >>= 1
+	var s = make([]byte, n)
+	{
+		var i = n - 1
+		for (; i >= 0; i--) {
+			s[i] = '0' + byte(b&1)
+			b >>= 1
+		}
 	}
 	return string(s[:])
 }

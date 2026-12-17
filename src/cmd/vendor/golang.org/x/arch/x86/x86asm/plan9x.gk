@@ -4,181 +4,268 @@
 
 package x86asm
 
-import (
-	"fmt"
-	"strings"
-)
+import fmt from "fmt"
+import strings from "strings"
 
-type SymLookup func(uint64) (string, uint64)
+export SymLookup
 
-// GoSyntax returns the Gecko assembler syntax for the instruction.
+type SymLookup (func(_: uint64): (out: string, out2: uint64))
+
+// GoSyntax returns the Go assembler syntax for the instruction.
 // The syntax was originally defined by Plan 9.
 // The pc is the program counter of the instruction, used for expanding
 // PC-relative addresses into absolute ones.
 // The symname function queries the symbol table for the program
 // being disassembled. Given a target address it returns the name and base
 // address of the symbol containing the target, if any; otherwise it returns "", 0.
-func GoSyntax(inst Inst, pc uint64, symname SymLookup) string {
-	if symname == nil {
-		symname = func(uint64) (string, uint64) { return "", 0 }
-	}
-	var args []string
-	for i := len(inst.Args) - 1; i >= 0; i-- {
-		a := inst.Args[i]
-		if a == nil {
-			continue
-		}
-		args = append(args, plan9Arg(&inst, pc, symname, a))
-	}
 
-	var rep string
-	var last Prefix
-	for _, p := range inst.Prefix {
-		if p == 0 || p.IsREX() || p.IsVEX() || p.IsEVEX() {
-			break
-		}
+export GoSyntax
 
-		switch {
-		// Don't show prefixes implied by the instruction text.
-		case p&0xFF00 == PrefixImplicit:
-			continue
-		// Only REP and REPN are recognized repeaters. Plan 9 syntax
-		// treats them as separate opcodes.
-		case p&0xFF == PrefixREP:
-			rep = "REP; "
-		case p&0xFF == PrefixREPN:
-			rep = "REPNE; "
-		default:
-			last = p
+func GoSyntax(inst: Inst, pc: uint64, symname: SymLookup): string {
+	if (symname == null) {
+		symname = func(_: uint64): (out: string, out2: uint64) { return "", 0 }
+	}
+	var args: []string
+	{
+		var i = len(inst.Args) - 1
+		for (; i >= 0; i--) {
+			var a = inst.Args[i]
+			if (a == null) {
+				continue
+			}
+			args = append(args, plan9Arg(&inst, pc, symname, a))
 		}
 	}
-
-	prefix := ""
-	switch last & 0xFF {
-	case 0, 0x66, 0x67:
+	var rep: string
+	var last: Prefix
+	{
+		var p: Prefix
+		for (_, p = range inst.Prefix) {
+			if (p == 0 || p.IsREX() || p.IsVEX() || p.IsEVEX()) {
+				break
+			}
+			switch () {
+			// Don't show prefixes implied by the instruction text.
+			case p&0xFF00 == PrefixImplicit: {
+				continue
+				// Only REP and REPN are recognized repeaters. Plan 9 syntax
+				// treats them as separate opcodes.
+			}
+			case p&0xFF == PrefixREP: {
+				rep = "REP; "
+			}
+			case p&0xFF == PrefixREPN: {
+				rep = "REPNE; "
+			}
+			default: {
+				last = p
+			}
+			}
+		}
+	}
+	var prefix = ""
+	switch (last & 0xFF) {
+	case 0, 0x66, 0x67: {
 		// ignore
-	default:
+	}
+	default: {
 		prefix += last.String() + " "
 	}
-
-	op := inst.Op.String()
-	if inst.Op == VFPCLASSPD || inst.Op == VFPCLASSPS || inst.Op == VCVTTPD2DQ || inst.Op == VCVTTPD2UDQ || inst.Op == VCVTTPD2QQ || inst.Op == VCVTTPD2UQQ || inst.Op == VCVTPD2DQ || inst.Op == VCVTPD2UDQ || inst.Op == VCVTPD2QQ || inst.Op == VCVTPD2UQQ || inst.Op == VCVTPD2PS {
-		vexL := 0
-		isEvex := false
-		for i, p := range inst.Prefix {
-			if p.IsEVEX() && i+3 < len(inst.Prefix) && inst.Prefix[i+3] != 0 {
-				vexL = int((inst.Prefix[i+3]&0xFF)>>5) & 3
-				isEvex = true
-				break
-			} else if p.IsVEX() && i+2 < len(inst.Prefix) {
-				if p&0xFF == 0xC4 {
-					vexL = int((inst.Prefix[i+2]&0xFF)>>2) & 1
-				} else if p&0xFF == 0xC5 {
-					vexL = int((inst.Prefix[i+1]&0xFF)>>2) & 1
-				}
-				break
+	}
+	var op = inst.Op.String()
+	if (inst.Op == MOVD) {
+		// MOVD is the 32-bit move between a general register or memory and
+		// an MMX/XMM register. cmd/asm spells that form MOVL; its MOVD is a
+		// synonym for the 64-bit MOVQ.
+		op = "MOVL"
+	}
+	{
+		var condition = plan9CMOV[inst.Op]
+		if (condition != "") {
+			var s = inst.DataSize
+			if (inst.MemBytes != 0) {
+				s = inst.MemBytes * 8
 			}
-		}
-		if !isEvex || inst.Op == VFPCLASSPD || inst.Op == VFPCLASSPS || inst.Op == VCVTPD2DQ {
-			switch vexL {
-			case 0:
-				op += "X"
-			case 1:
-				if inst.Op != VCMPPD && inst.Op != VCMPPS && inst.Op != VCMPPH && inst.Op != VCMPBF16 {
-					op += "Y"
-				}
-			case 2:
-				if inst.Op != VCMPPD && inst.Op != VCMPPS && inst.Op != VCMPPH && inst.Op != VCMPBF16 {
-					op += "Z"
-				}
+			op = "CMOV"
+			switch (s) {
+			case 16: {
+				op += "W"
 			}
-		}
-	} else if inst.Op == VCVTTSD2SI || inst.Op == VCVTTSS2SI || inst.Op == VCVTSD2SI || inst.Op == VCVTSS2SI || inst.Op == VCVTSI2SD || inst.Op == VCVTSI2SS {
-		is64 := false
-		if (inst.Op == VCVTSI2SD || inst.Op == VCVTSI2SS) && inst.MemBytes == 8 {
-			is64 = true
-		} else {
-			for _, a := range inst.Args {
-				if r, ok := a.(Reg); ok && RAX <= r && r <= R15 {
-					is64 = true
-					break
-				}
-			}
-		}
-		if inst.Op == VCVTSI2SD || inst.Op == VCVTSI2SS {
-			if is64 {
-				op += "Q"
-			} else {
+			case 32: {
 				op += "L"
 			}
-		} else {
-			if is64 {
+			case 64: {
 				op += "Q"
 			}
-		}
-	} else if plan9Suffix[inst.Op] {
-		s := inst.DataSize
-		if inst.MemBytes != 0 {
-			s = inst.MemBytes * 8
-		} else if inst.Args[1] == nil { // look for register-only 64-bit instruction, like PUSHQ AX
-			if r, ok := inst.Args[0].(Reg); ok && RAX <= r && r <= R15 {
-				s = 64
+			}
+			op += condition
+		} else if (inst.Op == VFPCLASSPD || inst.Op == VFPCLASSPS || inst.Op == VCVTTPD2DQ || inst.Op == VCVTTPD2UDQ || inst.Op == VCVTTPD2QQ || inst.Op == VCVTTPD2UQQ || inst.Op == VCVTPD2DQ || inst.Op == VCVTPD2UDQ || inst.Op == VCVTPD2QQ || inst.Op == VCVTPD2UQQ || inst.Op == VCVTPD2PS) {
+			var vexL = 0
+			var isEvex = false
+			{
+				{
+					var i: int
+					var p: Prefix
+					for (i, p = range inst.Prefix) {
+						if (p.IsEVEX() && i+3 < len(inst.Prefix) && inst.Prefix[i+3] != 0) {
+							vexL = int((inst.Prefix[i+3]&0xFF)>>5) & 3
+							isEvex = true
+							break
+						} else if (p.IsVEX() && i+2 < len(inst.Prefix)) {
+							if (p&0xFF == 0xC4) {
+								vexL = int((inst.Prefix[i+2]&0xFF)>>2) & 1
+							} else if (p&0xFF == 0xC5) {
+								vexL = int((inst.Prefix[i+1]&0xFF)>>2) & 1
+							}
+							break
+						}
+					}
+				}
+			}
+			if (!isEvex || inst.Op == VFPCLASSPD || inst.Op == VFPCLASSPS || inst.Op == VCVTPD2DQ) {
+				switch (vexL) {
+				case 0: {
+					op += "X"
+				}
+				case 1: {
+					if (inst.Op != VCMPPD && inst.Op != VCMPPS && inst.Op != VCMPPH && inst.Op != VCMPBF16) {
+						op += "Y"
+					}
+				}
+				case 2: {
+					if (inst.Op != VCMPPD && inst.Op != VCMPPS && inst.Op != VCMPPH && inst.Op != VCMPBF16) {
+						op += "Z"
+					}
+				}
+				}
+			}
+		} else if (inst.Op == VCVTTSD2SI || inst.Op == VCVTTSS2SI || inst.Op == VCVTSD2SI || inst.Op == VCVTSS2SI || inst.Op == VCVTSI2SD || inst.Op == VCVTSI2SS) {
+			var is64 = false
+			if ((inst.Op == VCVTSI2SD || inst.Op == VCVTSI2SS) && inst.MemBytes == 8) {
+				is64 = true
+			} else {
+				{
+					{
+						var a: Arg
+						for (_, a = range inst.Args) {
+							{
+								var r, ok = a.(Reg)
+								if (ok && RAX <= r && r <= R15) {
+									is64 = true
+									break
+								}
+							}
+						}
+					}
+				}
+			}
+			if (inst.Op == VCVTSI2SD || inst.Op == VCVTSI2SS) {
+				if (is64) {
+					op += "Q"
+				} else {
+					op += "L"
+				}
+			} else {
+				if (is64) {
+					op += "Q"
+				}
+			}
+		} else if (plan9Suffix[inst.Op]) {
+			var s = inst.DataSize
+			if (inst.MemBytes != 0) {
+				s = inst.MemBytes * 8
+			} else if (inst.Args[1] == null) {
+				// look for register-only 64-bit instruction, like PUSHQ AX
+				{
+					var r, ok = inst.Args[0].(Reg)
+					if (ok && RAX <= r && r <= R15) {
+						s = 64
+					}
+				}
+			}
+			// The byte forms of these opcodes do not use the operand-size
+			// attribute, so DataSize is 32 even though they operate on 8-bit
+			// registers. cmd/asm spells them with the B suffix (CMPB R8, $0xc).
+			{
+				var i, ok = plan9ByteWidthArg[inst.Op]
+				if (ok) {
+					{
+						var r, ok = inst.Args[i].(Reg)
+						if (ok && AL <= r && r <= R15B) {
+							s = 8
+						}
+					}
+				}
+			}
+			switch (s) {
+			case 8: {
+				op += "B"
+			}
+			case 16: {
+				op += "W"
+			}
+			case 32: {
+				op += "L"
+			}
+			case 64: {
+				op += "Q"
+			}
 			}
 		}
-		switch s {
-		case 8:
-			op += "B"
-		case 16:
-			op += "W"
-		case 32:
-			op += "L"
-		case 64:
-			op += "Q"
-		}
 	}
-
-	if inst.Broadcast {
+	if (inst.Broadcast) {
 		op += ".BCST"
 	}
-	if inst.SAE {
-		if hasRC(inst.Op) {
-			switch inst.Rounding {
-			case 0:
+	if (inst.SAE) {
+		if (hasRC(inst.Op)) {
+			switch (inst.Rounding) {
+			case 0: {
 				op += ".RN_SAE"
-			case 1:
+			}
+			case 1: {
 				op += ".RD_SAE"
-			case 2:
+			}
+			case 2: {
 				op += ".RU_SAE"
-			case 3:
+			}
+			case 3: {
 				op += ".RZ_SAE"
+			}
 			}
 		} else {
 			op += ".SAE"
 		}
 	}
-	if inst.Zeroing {
+	if (inst.Zeroing) {
 		op += ".Z"
 	}
-
-	if inst.Op == CMP {
+	if (inst.Op == CMP) {
 		// Use reads-left-to-right ordering for comparisons.
 		// See issue 60920.
 		args[0], args[1] = args[1], args[0]
 	}
-
-	if args != nil {
+	if (args != null) {
 		op += " " + strings.Join(args, ", ")
 	}
-
 	return rep + prefix + op
 }
 
-func plan9Arg(inst *Inst, pc uint64, symname func(uint64) (string, uint64), arg Arg) string {
-	switch a := arg.(type) {
-	case Reg:
+func plan9Arg(inst: *Inst, pc: uint64, symname: func(_: uint64): (out: string, out2: uint64), arg: Arg): string {
+	// Migration note: the type switch over arg is spelled with
+	// assertions hoisted above a boolean switch, in the same
+	// case order, as type switches have no native spelling.
+	var aReg, isReg = arg.(Reg)
+	var aRel, isRel = arg.(Rel)
+	var aImm, isImm = arg.(Imm)
+	var aMem, isMem = arg.(Mem)
+	switch () {
+	case isReg: {
+		var a = aReg
 		return plan9Reg[a]
-	case Rel:
-		if pc == 0 {
+	}
+	case isRel: {
+		var a = aRel
+		if (pc == 0) {
 			break
 		}
 		// If the absolute address is the start of a symbol, use the name.
@@ -186,14 +273,18 @@ func plan9Arg(inst *Inst, pc uint64, symname func(uint64) (string, uint64), arg 
 		// jumps show up as JMP 0x123 instead of JMP f+10(SB).
 		// It is usually easier to search for 0x123 than to do the mental
 		// arithmetic to find f+10.
-		addr := pc + uint64(inst.Len) + uint64(a)
-		if s, base := symname(addr); s != "" && addr == base {
-			return fmt.Sprintf("%s(SB)", s)
+		var addr = pc + uint64(inst.Len) + uint64(a)
+		{
+			var s, base = symname(addr)
+			if (s != "" && addr == base) {
+				return fmt.Sprintf("%s(SB)", s)
+			}
 		}
 		return fmt.Sprintf("%#x", addr)
-
-	case Imm:
-		if (inst.Op == MOV || inst.Op == PUSH) && inst.DataSize == 32 {
+	}
+	case isImm: {
+		var a = aImm
+		if ((inst.Op == MOV || inst.Op == PUSH) && inst.DataSize == 32) {
 			// Only try to convert an immediate to a symbol in certain
 			// special circumstances. See issue 72942.
 			//
@@ -203,69 +294,98 @@ func plan9Arg(inst *Inst, pc uint64, symname func(uint64) (string, uint64), arg 
 			//
 			// On 32-bit, we sometimes use MOVL. Still try to symbolize
 			// those immediates.
-			if s, base := symname(uint64(a)); s != "" {
-				suffix := ""
-				if uint64(a) != base {
-					suffix = fmt.Sprintf("%+d", uint64(a)-base)
+			{
+				var s, base = symname(uint64(a))
+				if (s != "") {
+					var suffix = ""
+					if (uint64(a) != base) {
+						suffix = fmt.Sprintf("%+d", uint64(a)-base)
+					}
+					return fmt.Sprintf("$%s%s(SB)", s, suffix)
 				}
-				return fmt.Sprintf("$%s%s(SB)", s, suffix)
 			}
 		}
-		if inst.Mode == 32 {
+		if (inst.Mode == 32) {
 			return fmt.Sprintf("$%#x", uint32(a))
 		}
-		if Imm(int32(a)) == a {
+		if (Imm(int32(a)) == a) {
 			return fmt.Sprintf("$%#x", int64(a))
 		}
 		return fmt.Sprintf("$%#x", uint64(a))
-	case Mem:
-		if s, disp := memArgToSymbol(a, pc, inst.Len, symname); s != "" {
-			suffix := ""
-			if disp != 0 {
-				suffix = fmt.Sprintf("%+d", disp)
+	}
+	case isMem: {
+		var a = aMem
+		{
+			var s, disp = memArgToSymbol(a, pc, inst.Len, symname)
+			if (s != "") {
+				var suffix = ""
+				if (disp != 0) {
+					suffix = fmt.Sprintf("%+d", disp)
+				}
+				return fmt.Sprintf("%s%s(SB)", s, suffix)
 			}
-			return fmt.Sprintf("%s%s(SB)", s, suffix)
 		}
-		s := ""
-		if a.Segment != 0 {
+		var s = ""
+		if (a.Segment != 0) {
 			s += fmt.Sprintf("%s:", plan9Reg[a.Segment])
 		}
-		if a.Disp != 0 {
+		if (a.Disp != 0) {
 			s += fmt.Sprintf("%#x", a.Disp)
 		} else {
 			s += "0"
 		}
-		if a.Base != 0 {
+		if (a.Base != 0) {
 			s += fmt.Sprintf("(%s)", plan9Reg[a.Base])
 		}
-		if a.Index != 0 && a.Scale != 0 {
+		if (a.Index != 0 && a.Scale != 0) {
 			s += fmt.Sprintf("(%s*%d)", plan9Reg[a.Index], a.Scale)
 		}
 		return s
 	}
+	}
 	return arg.String()
 }
 
-func memArgToSymbol(a Mem, pc uint64, instrLen int, symname SymLookup) (string, int64) {
-	if a.Segment != 0 || a.Disp == 0 || a.Index != 0 || a.Scale != 0 {
+func memArgToSymbol(a: Mem, pc: uint64, instrLen: int, symname: SymLookup): (out: string, out2: int64) {
+	if (a.Segment != 0 || a.Disp == 0 || a.Index != 0 || a.Scale != 0) {
 		return "", 0
 	}
-
-	var disp uint64
-	switch a.Base {
-	case IP, EIP, RIP:
+	var disp: uint64
+	switch (a.Base) {
+	case IP, EIP, RIP: {
 		disp = uint64(a.Disp + int64(pc) + int64(instrLen))
-	case 0:
+	}
+	case 0: {
 		disp = uint64(a.Disp)
-	default:
+	}
+	default: {
 		return "", 0
 	}
-
-	s, base := symname(disp)
+	}
+	var s, base = symname(disp)
 	return s, int64(disp) - int64(base)
 }
 
-var plan9Suffix = [maxOp + 1]bool{
+var plan9CMOV = map[Op]string{
+	CMOVA:  "HI",
+	CMOVAE: "CC",
+	CMOVB:  "CS",
+	CMOVBE: "LS",
+	CMOVE:  "EQ",
+	CMOVNE: "NE",
+	CMOVG:  "GT",
+	CMOVGE: "GE",
+	CMOVL:  "LT",
+	CMOVLE: "LE",
+	CMOVO:  "OS",
+	CMOVNO: "OC",
+	CMOVS:  "MI",
+	CMOVNS: "PL",
+	CMOVP:  "PS",
+	CMOVNP: "PC",
+}
+
+var plan9Suffix: [maxOp + 1]boolean = {
 	ADC:       true,
 	ADD:       true,
 	AND:       true,
@@ -333,6 +453,43 @@ var plan9Suffix = [maxOp + 1]bool{
 	XADD:      true,
 	XCHG:      true,
 	XOR:       true,
+}
+
+// plan9ByteWidthArg lists the instructions that have a byte form and, for
+// each, the index (in Intel operand order) of the operand whose register
+// width selects the B suffix. Other register operands never do: the CL
+// shift count of SHL/ROL/..., or the shift amount of the BMI2 SHLX/SHRX/
+// SARX, which has no byte form at all. Memory operands are sized through
+// MemBytes.
+var plan9ByteWidthArg = map[Op]int{
+	ADC:     0,
+	ADD:     0,
+	AND:     0,
+	CMP:     0,
+	CMPXCHG: 0,
+	DEC:     0,
+	DIV:     0,
+	IDIV:    0,
+	IMUL:    0, // only the one-operand form has a byte encoding
+	INC:     0,
+	MOV:     0,
+	MUL:     0,
+	NEG:     0,
+	NOT:     0,
+	OR:      0,
+	RCL:     0,
+	RCR:     0,
+	ROL:     0,
+	ROR:     0,
+	SAR:     0,
+	SBB:     0,
+	SHL:     0,
+	SHR:     0,
+	SUB:     0,
+	TEST:    0,
+	XADD:    0,
+	XCHG:    0,
+	XOR:     0,
 }
 
 var plan9Reg = [...]string{

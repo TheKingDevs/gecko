@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package note defines the notes signed by the Gecko module database server.
+// Package note defines the notes signed by the Go module database server.
 //
 // A note is text signed by one or more server keys.
 // The text should be ignored unless the note is signed by
@@ -14,7 +14,7 @@
 // The syntactic restrictions on a name are that it be non-empty,
 // well-formed UTF-8 containing neither Unicode spaces nor plus (U+002B).
 //
-// A Gecko module database server signs texts using public key cryptography.
+// A Go module database server signs texts using public key cryptography.
 // A given server may have multiple public keys, each
 // identified by a 32-bit hash of the public key.
 //
@@ -173,227 +173,308 @@
 //	— EnochRoot rwz+eBzmZa0SO3NbfRGzPCpDckykFXSdeX+MNtCOXm2/5n2tiOHp+vAF1aGrQ5ovTG01oOTGwnWLox33WWd1RvMc+QQ=
 package note
 
-import (
-	"bytes"
-	"crypto/ed25519"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/binary"
-	"errors"
-	"fmt"
-	"io"
-	"strconv"
-	"strings"
-	"unicode"
-	"unicode/utf8"
-)
+import bytes from "bytes"
+import ed25519 from "crypto/ed25519"
+import sha256 from "crypto/sha256"
+import base64 from "encoding/base64"
+import binary from "encoding/binary"
+import errors from "errors"
+import fmt from "fmt"
+import io from "io"
+import strconv from "strconv"
+import strings from "strings"
+import unicode from "unicode"
+import utf8 from "unicode/utf8"
 
 // A Verifier verifies messages signed with a specific key.
+
+export Verifier
+
 type Verifier interface {
 	// Name returns the server name associated with the key.
-	Name() string
+	Name(): string
 
 	// KeyHash returns the key hash.
-	KeyHash() uint32
+	KeyHash(): uint32
 
 	// Verify reports whether sig is a valid signature of msg.
-	Verify(msg, sig []byte) bool
+	Verify(msg: []byte, sig: []byte): boolean
 }
 
 // A Signer signs messages using a specific key.
+
+export Signer
+
 type Signer interface {
 	// Name returns the server name associated with the key.
-	Name() string
+	Name(): string
 
 	// KeyHash returns the key hash.
-	KeyHash() uint32
+	KeyHash(): uint32
 
 	// Sign returns a signature for the given message.
-	Sign(msg []byte) ([]byte, error)
+	Sign(msg: []byte): (out: []byte, err: error)
 }
 
 // keyHash computes the key hash for the given server name and encoded public key.
-func keyHash(name string, key []byte) uint32 {
-	h := sha256.New()
+
+func keyHash(name: string, key: []byte): uint32 {
+	var h = sha256.New()
 	h.Write([]byte(name))
 	h.Write([]byte("\n"))
 	h.Write(key)
-	sum := h.Sum(nil)
+	var sum = h.Sum(null)
 	return binary.BigEndian.Uint32(sum)
 }
 
 var (
-	errVerifierID   = errors.New("malformed verifier id")
-	errVerifierAlg  = errors.New("unknown verifier algorithm")
+	errVerifierID = errors.New("malformed verifier id")
+	errVerifierAlg = errors.New("unknown verifier algorithm")
 	errVerifierHash = errors.New("invalid verifier hash")
 )
 
 const (
 	algEd25519 = 1
+	algMLDSA44 = 6
 )
 
 // isValidName reports whether name is valid.
 // It must be non-empty and not have any Unicode spaces or pluses.
-func isValidName(name string) bool {
+
+func isValidName(name: string): boolean {
 	return name != "" && utf8.ValidString(name) && strings.IndexFunc(name, unicode.IsSpace) < 0 && !strings.Contains(name, "+")
 }
 
 // NewVerifier constructs a new [Verifier] from an encoded verifier key.
-func NewVerifier(vkey string) (Verifier, error) {
-	name, vkey, _ := strings.Cut(vkey, "+")
-	hash16, key64, _ := strings.Cut(vkey, "+")
-	hash, err1 := strconv.ParseUint(hash16, 16, 32)
-	key, err2 := base64.StdEncoding.DecodeString(key64)
-	if len(hash16) != 8 || err1 != nil || err2 != nil || !isValidName(name) || len(key) == 0 {
-		return nil, errVerifierID
-	}
-	if uint32(hash) != keyHash(name, key) {
-		return nil, errVerifierHash
-	}
 
-	v := &verifier{
+export NewVerifier
+
+func NewVerifier(vkey: string): (out: Verifier, err2: error) {
+	{
+		var name, vkey, _ = strings.Cut(vkey, "+")
+		var hash16, key64, _ = strings.Cut(vkey, "+")
+		var hash, err1 = strconv.ParseUint(hash16, 16, 32)
+		var key, err2 = base64.StdEncoding.DecodeString(key64)
+		if (len(hash16) != 8 || err1 != null || err2 != null || !isValidName(name) || len(key) == 0) {
+			return null, errVerifierID
+		}
+		if (uint32(hash) != keyHash(name, key)) {
+			return null, errVerifierHash
+		}
+		var v = &VerifierImpl{
 		name: name,
 		hash: uint32(hash),
 	}
-
-	alg, key := key[0], key[1:]
-	switch alg {
-	default:
-		return nil, errVerifierAlg
-
-	case algEd25519:
-		if len(key) != 32 {
-			return nil, errVerifierID
+		var alg = key[0]
+		key = key[1:]
+		switch (alg) {
+		default: {
+			return null, errVerifierAlg
 		}
-		v.verify = func(msg, sig []byte) bool {
+		case algEd25519: {
+			if (len(key) != 32) {
+				return null, errVerifierID
+			}
+			v.verify = func(msg: []byte, sig: []byte): boolean {
 			return ed25519.Verify(key, msg, sig)
 		}
+		}
+		case algMLDSA44: {
+			var verify, err = mldsa44Verify(name, key)
+			if (err != null) {
+				return null, err
+			}
+			v.verify = verify
+		}
+		}
+		return v, null
 	}
-
-	return v, nil
 }
 
 // verifier is a trivial Verifier implementation.
-type verifier struct {
-	name   string
-	hash   uint32
-	verify func([]byte, []byte) bool
+// Migration note: shape name would collide, so it carries a
+// suffix and lowers to the unexported verifierImpl type instead of verifier;
+// internal uses were renamed accordingly.
+
+interface VerifierImpl {
+	name: string
+	hash: uint32
+	verify: func(_: []byte, _: []byte): boolean
 }
 
-func (v *verifier) Name() string                { return v.name }
-func (v *verifier) KeyHash() uint32             { return v.hash }
-func (v *verifier) Verify(msg, sig []byte) bool { return v.verify(msg, sig) }
+export Name
+
+func (v: *VerifierImpl) Name(): string {
+	return v.name
+}
+
+export KeyHash
+
+func (v: *VerifierImpl) KeyHash(): uint32 {
+	return v.hash
+}
+
+export Verify
+
+func (v: *VerifierImpl) Verify(msg: []byte, sig: []byte): boolean {
+	return v.verify(msg, sig)
+}
 
 // NewSigner constructs a new [Signer] from an encoded signer key.
-func NewSigner(skey string) (Signer, error) {
-	priv1, skey, _ := strings.Cut(skey, "+")
-	priv2, skey, _ := strings.Cut(skey, "+")
-	name, skey, _ := strings.Cut(skey, "+")
-	hash16, key64, _ := strings.Cut(skey, "+")
-	hash, err1 := strconv.ParseUint(hash16, 16, 32)
-	key, err2 := base64.StdEncoding.DecodeString(key64)
-	if priv1 != "PRIVATE" || priv2 != "KEY" || len(hash16) != 8 || err1 != nil || err2 != nil || !isValidName(name) || len(key) == 0 {
-		return nil, errSignerID
-	}
 
-	// Note: hash is the hash of the public key and we have the private key.
-	// Must verify hash after deriving public key.
+export NewSigner
 
-	s := &signer{
+func NewSigner(skey: string): (out: Signer, err: error) {
+	{
+		var priv1, skey, _ = strings.Cut(skey, "+")
+		var priv2, skey1, _ = strings.Cut(skey, "+")
+		skey = skey1
+		var name, skey2, _ = strings.Cut(skey, "+")
+		skey = skey2
+		var hash16, key64, _ = strings.Cut(skey, "+")
+		var hash, err1 = strconv.ParseUint(hash16, 16, 32)
+		var key, err2 = base64.StdEncoding.DecodeString(key64)
+		if (priv1 != "PRIVATE" || priv2 != "KEY" || len(hash16) != 8 || err1 != null || err2 != null || !isValidName(name) || len(key) == 0) {
+			return null, errSignerID
+		}
+		// Note: hash is the hash of the public key and we have the private key.
+		// Must verify hash after deriving public key.
+		var s = &SignerImpl{
 		name: name,
 		hash: uint32(hash),
 	}
-
-	var pubkey []byte
-
-	alg, key := key[0], key[1:]
-	switch alg {
-	default:
-		return nil, errSignerAlg
-
-	case algEd25519:
-		if len(key) != 32 {
-			return nil, errSignerID
+		var pubkey: []byte
+		var alg = key[0]
+		key = key[1:]
+		switch (alg) {
+		default: {
+			return null, errSignerAlg
 		}
-		key = ed25519.NewKeyFromSeed(key)
-		pubkey = append([]byte{algEd25519}, key[32:]...)
-		s.sign = func(msg []byte) ([]byte, error) {
-			return ed25519.Sign(key, msg), nil
+		case algEd25519: {
+			if (len(key) != 32) {
+				return null, errSignerID
+			}
+			key = ed25519.NewKeyFromSeed(key)
+			pubkey = append([]byte{algEd25519}, key[32:]...)
+			s.sign = func(msg: []byte): (out: []byte, err: error) {
+			return ed25519.Sign(key, msg), null
 		}
+		}
+		case algMLDSA44: {
+			var err: error
+			pubkey, s.sign, err = mldsa44Sign(name, key)
+			if (err != null) {
+				return null, err
+			}
+		}
+		}
+		if (uint32(hash) != keyHash(name, pubkey)) {
+			return null, errSignerHash
+		}
+		return s, null
 	}
-
-	if uint32(hash) != keyHash(name, pubkey) {
-		return nil, errSignerHash
-	}
-
-	return s, nil
 }
 
 var (
-	errSignerID   = errors.New("malformed verifier id")
-	errSignerAlg  = errors.New("unknown verifier algorithm")
+	errSignerID = errors.New("malformed verifier id")
+	errSignerAlg = errors.New("unknown verifier algorithm")
 	errSignerHash = errors.New("invalid verifier hash")
 )
 
 // signer is a trivial Signer implementation.
-type signer struct {
-	name string
-	hash uint32
-	sign func([]byte) ([]byte, error)
+// Migration note: shape name would collide, so it carries a
+// suffix and lowers to the unexported signerImpl type instead of signer;
+// internal uses were renamed accordingly.
+
+interface SignerImpl {
+	name: string
+	hash: uint32
+	sign: func(_: []byte): (out: []byte, err: error)
 }
 
-func (s *signer) Name() string                    { return s.name }
-func (s *signer) KeyHash() uint32                 { return s.hash }
-func (s *signer) Sign(msg []byte) ([]byte, error) { return s.sign(msg) }
+export Name
+
+func (s: *SignerImpl) Name(): string {
+	return s.name
+}
+
+export KeyHash
+
+func (s: *SignerImpl) KeyHash(): uint32 {
+	return s.hash
+}
+
+export Sign
+
+func (s: *SignerImpl) Sign(msg: []byte): (out: []byte, err: error) {
+	return s.sign(msg)
+}
 
 // GenerateKey generates a signer and verifier key pair for a named server.
 // The signer key skey is private and must be kept secret.
-func GenerateKey(rand io.Reader, name string) (skey, vkey string, err error) {
-	pub, priv, err := ed25519.GenerateKey(rand)
-	if err != nil {
+
+export GenerateKey
+
+func GenerateKey(rand: io.Reader, name: string): (skey: string, vkey: string, err: error) {
+	var pub, priv, err3 = ed25519.GenerateKey(rand)
+	err = err3
+	if (err != null) {
 		return "", "", err
 	}
-	pubkey := append([]byte{algEd25519}, pub...)
-	privkey := append([]byte{algEd25519}, priv.Seed()...)
-	h := keyHash(name, pubkey)
-
+	var pubkey = append([]byte{algEd25519}, pub...)
+	var privkey = append([]byte{algEd25519}, priv.Seed()...)
+	var h = keyHash(name, pubkey)
 	skey = fmt.Sprintf("PRIVATE+KEY+%s+%08x+%s", name, h, base64.StdEncoding.EncodeToString(privkey))
 	vkey = fmt.Sprintf("%s+%08x+%s", name, h, base64.StdEncoding.EncodeToString(pubkey))
-	return skey, vkey, nil
+	return skey, vkey, null
 }
 
 // NewEd25519VerifierKey returns an encoded verifier key using the given name
 // and Ed25519 public key.
-func NewEd25519VerifierKey(name string, key ed25519.PublicKey) (string, error) {
-	if len(key) != ed25519.PublicKeySize {
+
+export NewEd25519VerifierKey
+
+func NewEd25519VerifierKey(name: string, key: ed25519.PublicKey): (out: string, err: error) {
+	if (len(key) != ed25519.PublicKeySize) {
 		return "", fmt.Errorf("invalid public key size %d, expected %d", len(key), ed25519.PublicKeySize)
 	}
-
-	pubkey := append([]byte{algEd25519}, key...)
-	hash := keyHash(name, pubkey)
-
-	b64Key := base64.StdEncoding.EncodeToString(pubkey)
-	return fmt.Sprintf("%s+%08x+%s", name, hash, b64Key), nil
+	var pubkey = append([]byte{algEd25519}, key...)
+	var hash = keyHash(name, pubkey)
+	var b64Key = base64.StdEncoding.EncodeToString(pubkey)
+	return fmt.Sprintf("%s+%08x+%s", name, hash, b64Key), null
 }
 
 // A Verifiers is a collection of known verifier keys.
+
+export Verifiers
+
 type Verifiers interface {
 	// Verifier returns the Verifier associated with the key
 	// identified by the name and hash.
 	// If the name, hash pair is unknown, Verifier should return
 	// an UnknownVerifierError.
-	Verifier(name string, hash uint32) (Verifier, error)
+	Verifier(name: string, hash: uint32): (out: Verifier, err: error)
 }
 
 // An UnknownVerifierError indicates that the given key is not known.
 // The Open function records signatures without associated verifiers as
 // unverified signatures.
-type UnknownVerifierError struct {
-	Name    string
-	KeyHash uint32
+// Migration note: the UnknownVerifierError struct is spelled as a shape.
+
+export UnknownVerifierError
+
+export Name
+
+export KeyHash
+
+interface UnknownVerifierError {
+	Name: string
+	KeyHash: uint32
 }
 
-func (e *UnknownVerifierError) Error() string {
+export Error
+
+func (e: *UnknownVerifierError) Error(): string {
 	return fmt.Sprintf("unknown key %s+%08x", e.Name, e.KeyHash)
 }
 
@@ -402,88 +483,142 @@ func (e *UnknownVerifierError) Error() string {
 // (If this happens, some malicious actor has taken control of the
 // verifier list, at which point we may as well give up entirely,
 // but we diagnose the problem instead.)
-type ambiguousVerifierError struct {
-	name string
-	hash uint32
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported ambiguousVerifierError type, as before the migration.
+
+interface AmbiguousVerifierError {
+	name: string
+	hash: uint32
 }
 
-func (e *ambiguousVerifierError) Error() string {
+export Error
+
+func (e: *AmbiguousVerifierError) Error(): string {
 	return fmt.Sprintf("ambiguous key %s+%08x", e.name, e.hash)
 }
 
 // VerifierList returns a [Verifiers] implementation that uses the given list of verifiers.
-func VerifierList(list ...Verifier) Verifiers {
-	m := make(verifierMap)
-	for _, v := range list {
-		k := nameHash{v.Name(), v.KeyHash()}
-		m[k] = append(m[k], v)
+
+export VerifierList
+
+func VerifierList(list: ...Verifier): Verifiers {
+	var m = make(verifierMap)
+	{
+		var v: Verifier
+		for (_, v = range list) {
+			var k = NameHash{v.Name(), v.KeyHash()}
+			m[k] = append(m[k], v)
+		}
 	}
 	return m
 }
 
-type nameHash struct {
-	name string
-	hash uint32
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported nameHash type, as before the migration.
+
+interface NameHash {
+	name: string
+	hash: uint32
 }
 
-type verifierMap map[nameHash][]Verifier
+type verifierMap (map[NameHash][]Verifier)
 
-func (m verifierMap) Verifier(name string, hash uint32) (Verifier, error) {
-	v, ok := m[nameHash{name, hash}]
-	if !ok {
-		return nil, &UnknownVerifierError{name, hash}
+export Verifier
+
+func (m: verifierMap) Verifier(name: string, hash: uint32): (out: Verifier, err: error) {
+	var v, ok = m[NameHash{name, hash}]
+	if (!ok) {
+		return null, &UnknownVerifierError{name, hash}
 	}
-	if len(v) > 1 {
-		return nil, &ambiguousVerifierError{name, hash}
+	if (len(v) > 1) {
+		return null, &AmbiguousVerifierError{name, hash}
 	}
-	return v[0], nil
+	return v[0], null
 }
 
 // A Note is a text and signatures.
-type Note struct {
-	Text           string      // text of note
-	Sigs           []Signature // verified signatures
-	UnverifiedSigs []Signature // unverified signatures
+// Migration note: the Note struct is spelled as a shape.
+
+export Note
+
+export Text
+
+export Sigs
+
+export UnverifiedSigs
+
+interface Note {
+	Text: string      // text of note
+	Sigs: []Signature // verified signatures
+	UnverifiedSigs: []Signature // unverified signatures
 }
 
 // A Signature is a single signature found in a note.
-type Signature struct {
+// Migration note: the Signature struct is spelled as a shape.
+
+export Signature
+
+export Name
+
+export Hash
+
+export Base64
+
+interface Signature {
 	// Name and Hash give the name and key hash
 	// for the key that generated the signature.
-	Name string
-	Hash uint32
+	Name: string
+	Hash: uint32
 
 	// Base64 records the base64-encoded signature bytes.
-	Base64 string
+	Base64: string
 }
 
 // An UnverifiedNoteError indicates that the note
 // successfully parsed but had no verifiable signatures.
-type UnverifiedNoteError struct {
-	Note *Note
+// Migration note: the UnverifiedNoteError struct is spelled as a shape.
+
+export UnverifiedNoteError
+
+export Note
+
+interface UnverifiedNoteError {
+	Note: *Note
 }
 
-func (e *UnverifiedNoteError) Error() string {
+export Error
+
+func (e: *UnverifiedNoteError) Error(): string {
 	return "note has no verifiable signatures"
 }
 
 // An InvalidSignatureError indicates that the given key was known
 // and the associated Verifier rejected the signature.
-type InvalidSignatureError struct {
-	Name string
-	Hash uint32
+// Migration note: the InvalidSignatureError struct is spelled as a shape.
+
+export InvalidSignatureError
+
+export Name
+
+export Hash
+
+interface InvalidSignatureError {
+	Name: string
+	Hash: uint32
 }
 
-func (e *InvalidSignatureError) Error() string {
+export Error
+
+func (e: *InvalidSignatureError) Error(): string {
 	return fmt.Sprintf("invalid signature for key %s+%08x", e.Name, e.Hash)
 }
 
 var (
-	errMalformedNote      = errors.New("malformed note")
-	errInvalidSigner      = errors.New("invalid signer")
+	errMalformedNote = errors.New("malformed note")
+	errInvalidSigner = errors.New("invalid signer")
 	errMismatchedVerifier = errors.New("verifier name or hash doesn't match signature")
 
-	sigSplit  = []byte("\n\n")
+	sigSplit = []byte("\n\n")
 	sigPrefix = []byte("— ")
 )
 
@@ -501,102 +636,101 @@ var (
 // If no known verifier has signed an otherwise valid note,
 // Open returns an [UnverifiedNoteError].
 // In this case, the unverified note can be fetched from inside the error.
-func Open(msg []byte, known Verifiers) (*Note, error) {
-	if known == nil {
+
+export Open
+
+func Open(msg: []byte, known: Verifiers): (out: *Note, err2: error) {
+	if (known == null) {
 		// Treat nil Verifiers as empty list, to produce useful error instead of crash.
 		known = VerifierList()
 	}
-
 	// Must have valid UTF-8 with no non-newline ASCII control characters.
-	for i := 0; i < len(msg); {
-		r, size := utf8.DecodeRune(msg[i:])
-		if r < 0x20 && r != '\n' || r == utf8.RuneError && size == 1 {
-			return nil, errMalformedNote
+	{
+		var i = 0
+		for (; i < len(msg);) {
+			var r, size = utf8.DecodeRune(msg[i:])
+			if (r < 0x20 && r != '\n' || r == utf8.RuneError && size == 1) {
+				return null, errMalformedNote
+			}
+			i += size
 		}
-		i += size
 	}
-
 	// Must end with signature block preceded by blank line.
-	split := bytes.LastIndex(msg, sigSplit)
-	if split < 0 {
-		return nil, errMalformedNote
+	var split = bytes.LastIndex(msg, sigSplit)
+	if (split < 0) {
+		return null, errMalformedNote
 	}
-	text, sigs := msg[:split+1], msg[split+2:]
-	if len(sigs) == 0 || sigs[len(sigs)-1] != '\n' {
-		return nil, errMalformedNote
+	var text = msg[:split+1]
+	var sigs = msg[split+2:]
+	if (len(sigs) == 0 || sigs[len(sigs)-1] != '\n') {
+		return null, errMalformedNote
 	}
-
-	n := &Note{
+	var n = &Note{
 		Text: string(text),
 	}
-
 	// Parse and verify signatures.
 	// Ignore duplicate signatures.
-	seen := make(map[nameHash]bool)
-	seenUnverified := make(map[string]bool)
-	numSig := 0
-	for len(sigs) > 0 {
+	var seen = make(map[NameHash]boolean)
+	var seenUnverified = make(map[string]boolean)
+	var numSig = 0
+	for (len(sigs) > 0) {
 		// Pull out next signature line.
 		// We know sigs[len(sigs)-1] == '\n', so IndexByte always finds one.
-		i := bytes.IndexByte(sigs, '\n')
-		line := sigs[:i]
+		var i = bytes.IndexByte(sigs, '\n')
+		var line = sigs[:i]
 		sigs = sigs[i+1:]
-
-		if !bytes.HasPrefix(line, sigPrefix) {
-			return nil, errMalformedNote
+		if (!bytes.HasPrefix(line, sigPrefix)) {
+			return null, errMalformedNote
 		}
 		line = line[len(sigPrefix):]
-		name, b64, _ := strings.Cut(string(line), " ")
-		sig, err := base64.StdEncoding.DecodeString(b64)
-		if err != nil || !isValidName(name) || b64 == "" || len(sig) < 5 {
-			return nil, errMalformedNote
+		var name, b64, _ = strings.Cut(string(line), " ")
+		var sig, err = base64.StdEncoding.DecodeString(b64)
+		if (err != null || !isValidName(name) || b64 == "" || len(sig) < 5) {
+			return null, errMalformedNote
 		}
-		hash := binary.BigEndian.Uint32(sig[0:4])
+		var hash = binary.BigEndian.Uint32(sig[0:4])
 		sig = sig[4:]
-
-		if numSig++; numSig > 100 {
+		if (numSig++; numSig > 100) {
 			// Avoid spending forever parsing a note with many signatures.
-			return nil, errMalformedNote
+			return null, errMalformedNote
 		}
-
-		v, err := known.Verifier(name, hash)
-		if _, ok := err.(*UnknownVerifierError); ok {
-			// Drop repeated identical unverified signatures.
-			if seenUnverified[string(line)] {
+		var v, err4 = known.Verifier(name, hash)
+		err = err4
+		{
+			var _, ok = err.(*UnknownVerifierError)
+			if (ok) {
+				// Drop repeated identical unverified signatures.
+				if (seenUnverified[string(line)]) {
+					continue
+				}
+				seenUnverified[string(line)] = true
+				n.UnverifiedSigs = append(n.UnverifiedSigs, Signature{Name: name, Hash: hash, Base64: b64})
 				continue
 			}
-			seenUnverified[string(line)] = true
-			n.UnverifiedSigs = append(n.UnverifiedSigs, Signature{Name: name, Hash: hash, Base64: b64})
-			continue
 		}
-		if err != nil {
-			return nil, err
+		if (err != null) {
+			return null, err
 		}
-
 		// Check that known.Verifier returned the right verifier.
-		if v.Name() != name || v.KeyHash() != hash {
-			return nil, errMismatchedVerifier
+		if (v.Name() != name || v.KeyHash() != hash) {
+			return null, errMismatchedVerifier
 		}
-
 		// Drop repeated signatures by a single verifier.
-		if seen[nameHash{name, hash}] {
+		if (seen[NameHash{name, hash}]) {
 			continue
 		}
-		seen[nameHash{name, hash}] = true
-
-		ok := v.Verify(text, sig)
-		if !ok {
-			return nil, &InvalidSignatureError{name, hash}
+		seen[NameHash{name, hash}] = true
+		var ok = v.Verify(text, sig)
+		if (!ok) {
+			return null, &InvalidSignatureError{name, hash}
 		}
-
 		n.Sigs = append(n.Sigs, Signature{Name: name, Hash: hash, Base64: b64})
 	}
-
 	// Parsed and verified all the signatures.
-	if len(n.Sigs) == 0 {
-		return nil, &UnverifiedNoteError{n}
+	if (len(n.Sigs) == 0) {
+		return null, &UnverifiedNoteError{n}
 	}
-	return n, nil
+	return n, null
 }
 
 // Sign signs the note with the given signers and returns the encoded message.
@@ -604,64 +738,73 @@ func Open(msg []byte, known Verifiers) (*Note, error) {
 // the existing signatures already present in n.Sigs.
 // If any signer uses the same key as an existing signature,
 // the existing signature is elided from the output.
-func Sign(n *Note, signers ...Signer) ([]byte, error) {
-	var buf bytes.Buffer
-	if !strings.HasSuffix(n.Text, "\n") {
-		return nil, errMalformedNote
+
+export Sign
+
+func Sign(n: *Note, signers: ...Signer): (out: []byte, err2: error) {
+	var buf: bytes.Buffer
+	if (!strings.HasSuffix(n.Text, "\n")) {
+		return null, errMalformedNote
 	}
 	buf.WriteString(n.Text)
-
 	// Prepare signatures.
-	var sigs bytes.Buffer
-	have := make(map[nameHash]bool)
-	for _, s := range signers {
-		name := s.Name()
-		hash := s.KeyHash()
-		have[nameHash{name, hash}] = true
-		if !isValidName(name) {
-			return nil, errInvalidSigner
+	var sigs: bytes.Buffer
+	var have = make(map[NameHash]boolean)
+	{
+		var s: Signer
+		for (_, s = range signers) {
+			var name = s.Name()
+			var hash = s.KeyHash()
+			have[NameHash{name, hash}] = true
+			if (!isValidName(name)) {
+				return null, errInvalidSigner
+			}
+			var sig, err = s.Sign(buf.Bytes()) // buf holds n.Text
+			if (err != null) {
+				return null, err
+			}
+			var hbuf: [4]byte
+			binary.BigEndian.PutUint32(hbuf[:], hash)
+			var b64 = base64.StdEncoding.EncodeToString(append(hbuf[:], sig...))
+			sigs.WriteString("— ")
+			sigs.WriteString(name)
+			sigs.WriteString(" ")
+			sigs.WriteString(b64)
+			sigs.WriteString("\n")
 		}
-
-		sig, err := s.Sign(buf.Bytes()) // buf holds n.Text
-		if err != nil {
-			return nil, err
-		}
-
-		var hbuf [4]byte
-		binary.BigEndian.PutUint32(hbuf[:], hash)
-		b64 := base64.StdEncoding.EncodeToString(append(hbuf[:], sig...))
-		sigs.WriteString("— ")
-		sigs.WriteString(name)
-		sigs.WriteString(" ")
-		sigs.WriteString(b64)
-		sigs.WriteString("\n")
 	}
-
 	buf.WriteString("\n")
-
 	// Emit existing signatures not replaced by new ones.
-	for _, list := range [][]Signature{n.Sigs, n.UnverifiedSigs} {
-		for _, sig := range list {
-			name, hash := sig.Name, sig.Hash
-			if !isValidName(name) {
-				return nil, errMalformedNote
+	{
+		var list: []Signature
+		for (_, list = range [][]Signature{n.Sigs, n.UnverifiedSigs}) {
+			{
+				{
+					var sig: Signature
+					for (_, sig = range list) {
+						var name = sig.Name
+						var hash = sig.Hash
+						if (!isValidName(name)) {
+							return null, errMalformedNote
+						}
+						if (have[NameHash{name, hash}]) {
+							continue
+						}
+						// Double-check hash against base64.
+						var raw, err = base64.StdEncoding.DecodeString(sig.Base64)
+						if (err != null || len(raw) < 4 || binary.BigEndian.Uint32(raw) != hash) {
+							return null, errMalformedNote
+						}
+						buf.WriteString("— ")
+						buf.WriteString(sig.Name)
+						buf.WriteString(" ")
+						buf.WriteString(sig.Base64)
+						buf.WriteString("\n")
+					}
+				}
 			}
-			if have[nameHash{name, hash}] {
-				continue
-			}
-			// Double-check hash against base64.
-			raw, err := base64.StdEncoding.DecodeString(sig.Base64)
-			if err != nil || len(raw) < 4 || binary.BigEndian.Uint32(raw) != hash {
-				return nil, errMalformedNote
-			}
-			buf.WriteString("— ")
-			buf.WriteString(sig.Name)
-			buf.WriteString(" ")
-			buf.WriteString(sig.Base64)
-			buf.WriteString("\n")
 		}
 	}
 	buf.Write(sigs.Bytes())
-
-	return buf.Bytes(), nil
+	return buf.Bytes(), null
 }

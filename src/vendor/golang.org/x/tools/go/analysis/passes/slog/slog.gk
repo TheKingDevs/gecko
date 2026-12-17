@@ -8,24 +8,23 @@
 
 package slog
 
-import (
-	_ "embed"
-	"fmt"
-	"gecko/ast"
-	"gecko/token"
-	"gecko/types"
-
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/go/types/typeutil"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-	"golang.org/x/tools/internal/astutil"
-	"golang.org/x/tools/internal/typesinternal"
-)
+import _ from "embed"
+import fmt from "fmt"
+import ast from "go/ast"
+import token from "go/token"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import typeutil from "golang.org/x/tools/go/types/typeutil"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import astutil from "golang.org/x/tools/internal/astutil"
+import typesinternal from "golang.org/x/tools/internal/typesinternal"
 
 //go:embed doc.gk
-var doc string
+var doc: string
+
+export Analyzer
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "slog",
@@ -38,82 +37,96 @@ var Analyzer = &analysis.Analyzer{
 var stringType = types.Universe.Lookup("string").Type()
 
 // A position describes what is expected to appear in an argument position.
-type position int
+type position (int)
 
 const (
 	// key is an argument position that should hold a string key or an Attr.
-	key position = iota
+	key: position = iota
 	// value is an argument position that should hold a value.
 	value
 	// unknown represents that we do not know if position should hold a key or a value.
 	unknown
+
 )
 
-func run(pass *analysis.Pass) (any, error) {
-	var attrType types.Type // The type of slog.Attr
-	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-	nodeFilter := []ast.Node{
-		(*ast.CallExpr)(nil),
+func run(pass: *analysis.Pass): (out: any, err: error) {
+	var attrType: types.Type // The type of slog.Attr
+	var inspect = pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	var nodeFilter = []ast.Node{
+		(*ast.CallExpr)(null),
 	}
-	inspect.Preorder(nodeFilter, func(node ast.Node) {
-		call := node.(*ast.CallExpr)
-		fn := typeutil.StaticCallee(pass.TypesInfo, call)
-		if fn == nil {
+	inspect.Preorder(nodeFilter, func(node: ast.Node) {
+		var call = node.(*ast.CallExpr)
+		var fn = typeutil.StaticCallee(pass.TypesInfo, call)
+		if (fn == null) {
 			return // not a static call
 		}
-		if call.Ellipsis != token.NoPos {
+		if (call.Ellipsis != token.NoPos) {
 			return // skip calls with "..." args
 		}
-		skipArgs, ok := kvFuncSkipArgs(fn)
-		if !ok {
+		var skipArgs, ok = kvFuncSkipArgs(fn)
+		if (!ok) {
 			// Not a slog function that takes key-value pairs.
 			return
 		}
 		// Here we know that fn.Pkg() is "log/slog".
-		if attrType == nil {
+		if (attrType == null) {
 			attrType = fn.Pkg().Scope().Lookup("Attr").Type()
 		}
 
-		if isMethodExpr(pass.TypesInfo, call) {
+		if (isMethodExpr(pass.TypesInfo, call)) {
 			// Call is to a method value. Skip the first argument.
 			skipArgs++
 		}
-		if len(call.Args) <= skipArgs {
+		if (len(call.Args) <= skipArgs) {
 			// Too few args; perhaps there are no k-v pairs.
 			return
 		}
 
 		// Check this call.
 		// The first position should hold a key or Attr.
-		pos := key
-		var unknownArg ast.Expr // nil or the last unknown argument
-		for _, arg := range call.Args[skipArgs:] {
-			t := pass.TypesInfo.Types[arg].Type
-			switch pos {
-			case key:
+		var pos = key
+		var unknownArg: ast.Expr // nil or the last unknown argument
+		var arg: ast.Expr
+		for (_, arg = range call.Args[skipArgs:]) {
+			var t = pass.TypesInfo.Types[arg].Type
+			switch (pos) {
+			case key: {
 				// Expect a string or Attr.
-				switch {
-				case t == stringType:
+				switch () {
+				case t == stringType: {
 					pos = value
-				case isAttr(t):
+				}
+				case isAttr(t): {
 					pos = key
-				case types.IsInterface(t):
+				}
+				case types.IsInterface(t): {
 					// As we do not do dataflow, we do not know what the dynamic type is.
 					// But we might be able to learn enough to make a decision.
-					if types.AssignableTo(stringType, t) {
+					if (types.AssignableTo(stringType, t)) {
 						// t must be an empty interface. So it can also be an Attr.
 						// We don't know enough to make an assumption.
 						pos = unknown
 						continue
-					} else if attrType != nil && types.AssignableTo(attrType, t) {
+					} else if (attrType != null && types.AssignableTo(attrType, t)) {
 						// Assume it is an Attr.
 						pos = key
 						continue
 					}
 					// Can't be either a string or Attr. Definitely an error.
-					fallthrough
-				default:
-					if unknownArg == nil {
+					// Migration note: fallthrough has no native Gecko
+					// spelling; the default body is duplicated here.
+					if (unknownArg == null) {
+						pass.ReportRangef(arg, "%s arg %q should be a string or a slog.Attr (possible missing key or value)",
+							shortName(fn), astutil.Format(pass.Fset, arg))
+					} else {
+						pass.ReportRangef(arg, "%s arg %q should probably be a string or a slog.Attr (previous arg %q cannot be a key)",
+							shortName(fn), astutil.Format(pass.Fset, arg), astutil.Format(pass.Fset, unknownArg))
+					}
+					return
+				}
+				default: {
+					if (unknownArg == null) {
 						pass.ReportRangef(arg, "%s arg %q should be a string or a slog.Attr (possible missing key or value)",
 							shortName(fn), astutil.Format(pass.Fset, arg))
 					} else {
@@ -123,13 +136,14 @@ func run(pass *analysis.Pass) (any, error) {
 					// Stop here so we report at most one missing key per call.
 					return
 				}
-
-			case value:
+				}
+			}
+			case value: {
 				// Anything can appear in this position.
 				// The next position should be a key.
 				pos = key
-
-			case unknown:
+			}
+			case unknown: {
 				// Once we encounter an unknown position, we can never be
 				// sure if a problem later or at the end of the call is due to a
 				// missing final value, or a non-key in key position.
@@ -137,7 +151,7 @@ func run(pass *analysis.Pass) (any, error) {
 				unknownArg = arg
 
 				// We don't know what is expected about this position, but all hope is not lost.
-				if t != stringType && !isAttr(t) && !types.IsInterface(t) {
+				if (t != stringType && !isAttr(t) && !types.IsInterface(t)) {
 					// This argument is definitely not a key.
 					//
 					// unknownArg cannot have been a key, in which case this is the
@@ -145,19 +159,20 @@ func run(pass *analysis.Pass) (any, error) {
 					pos = key
 				}
 			}
+			}
 		}
-		if pos == value {
-			if unknownArg == nil {
+		if (pos == value) {
+			if (unknownArg == null) {
 				pass.ReportRangef(call, "call to %s missing a final value", shortName(fn))
 			} else {
 				pass.ReportRangef(call, "call to %s has a missing or misplaced value", shortName(fn))
 			}
 		}
 	})
-	return nil, nil
+	return null, null
 }
 
-func isAttr(t types.Type) bool {
+func isAttr(t: types.Type): boolean {
 	return typesinternal.IsTypeNamed(t, "log/slog", "Attr")
 }
 
@@ -166,10 +181,13 @@ func isAttr(t types.Type) bool {
 //
 //	"slog.Info" (instead of "log/slog.Info")
 //	"slog.Logger.With" (instead of "(*log/slog.Logger).With")
-func shortName(fn *types.Func) string {
-	var r string
-	if recv := fn.Signature().Recv(); recv != nil {
-		if _, named := typesinternal.RecvBase(fn); named != nil {
+
+func shortName(fn: *types.Func): string {
+	var r: string
+	var recv = fn.Signature().Recv()
+	if (recv != null) {
+		var _, named = typesinternal.RecvBase(fn)
+		if (named != null) {
 			r = named.Obj().Name()
 		} else {
 			r = recv.Type().String() // anon struct/interface
@@ -183,19 +201,22 @@ func shortName(fn *types.Func) string {
 // kvFuncSkipArgs returns the number of arguments to skip over to reach the
 // corresponding arguments, and true.
 // Otherwise it returns (0, false).
-func kvFuncSkipArgs(fn *types.Func) (int, bool) {
-	if pkg := fn.Pkg(); pkg == nil || pkg.Path() != "log/slog" {
+
+func kvFuncSkipArgs(fn: *types.Func): (n: int, ok: boolean) {
+	var pkg = fn.Pkg()
+	if (pkg == null || pkg.Path() != "log/slog") {
 		return 0, false
 	}
-	var recvName string // by default a slog package function
-	if fn.Signature().Recv() != nil {
-		_, named := typesinternal.RecvBase(fn)
-		if named == nil {
+	var recvName: string // by default a slog package function
+	if (fn.Signature().Recv() != null) {
+		var _, named = typesinternal.RecvBase(fn)
+		if (named == null) {
 			return 0, false // anon struct/interface
 		}
 		recvName = named.Obj().Name()
 	}
-	skip, ok := kvFuncs[recvName][fn.Name()]
+	var skip, ok1 = kvFuncs[recvName][fn.Name()]
+	ok = ok1
 	return skip, ok
 }
 
@@ -234,11 +255,12 @@ var kvFuncs = map[string]map[string]int{
 }
 
 // isMethodExpr reports whether a call is to a MethodExpr.
-func isMethodExpr(info *types.Info, c *ast.CallExpr) bool {
-	s, ok := c.Fun.(*ast.SelectorExpr)
-	if !ok {
+
+func isMethodExpr(info: *types.Info, c: *ast.CallExpr): boolean {
+	var s, ok = c.Fun.(*ast.SelectorExpr)
+	if (!ok) {
 		return false
 	}
-	sel := info.Selections[s]
-	return sel != nil && sel.Kind() == types.MethodExpr
+	var sel = info.Selections[s]
+	return sel != null && sel.Kind() == types.MethodExpr
 }

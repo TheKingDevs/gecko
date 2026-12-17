@@ -4,12 +4,10 @@
 
 package typeparams
 
-import (
-	"fmt"
-	"gecko/types"
-	"os"
-	"strings"
-)
+import fmt from "fmt"
+import types from "go/types"
+import os from "os"
+import strings from "strings"
 
 //go:generate gecko run copytermlist.gk
 
@@ -20,102 +18,119 @@ const debug = false
 // The name termSet is intentionally distinct from 'type set': a type set is
 // all types that implement a type (and includes method restrictions), whereas
 // a term set just represents the structural restrictions on a type.
-type termSet struct {
-	complete bool
-	terms    termlist
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported TermSet type, as before the migration.
+
+interface TermSet {
+	complete: boolean
+	terms: termlist
 }
 
-func indentf(depth int, format string, args ...any) {
+func indentf(depth: int, format: string, args: ...any) {
 	fmt.Fprintf(os.Stderr, strings.Repeat(".", depth)+format+"\n", args...)
 }
 
-func computeTermSetInternal(t types.Type, seen map[types.Type]*termSet, depth int) (res *termSet, err error) {
-	if t == nil {
+func computeTermSetInternal(t: types.Type, seen: map[types.Type]*TermSet, depth: int): (res: *TermSet, err: error) {
+	if (t == null) {
 		panic("nil type")
 	}
-
-	if debug {
+	if (debug) {
 		indentf(depth, "%s", t.String())
 		defer func() {
-			if err != nil {
+			if (err != null) {
 				indentf(depth, "=> %s", err)
 			} else {
 				indentf(depth, "=> %s", res.terms.String())
 			}
 		}()
 	}
-
 	const maxTermCount = 100
-	if tset, ok := seen[t]; ok {
-		if !tset.complete {
-			return nil, fmt.Errorf("cycle detected in the declaration of %s", t)
+	var tset, ok = seen[t]
+	if (ok) {
+		if (!tset.complete) {
+			return null, fmt.Errorf("cycle detected in the declaration of %s", t)
 		}
-		return tset, nil
+		return tset, null
 	}
-
 	// Mark the current type as seen to avoid infinite recursion.
-	tset := new(termSet)
+	tset = new(TermSet)
 	defer func() {
 		tset.complete = true
 	}()
 	seen[t] = tset
-
-	switch u := t.Underlying().(type) {
-	case *types.Interface:
+	var tsExpr = t.Underlying()
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var uInterface: *types.Interface
+	var uUnion: *types.Union
+	var uDefault = tsExpr
+	var ok1: boolean
+	if (uInterface, ok1 = tsExpr.(*types.Interface); ok1) {
 		// The term set of an interface is the intersection of the term sets of its
 		// embedded types.
 		tset.terms = allTermlist
-		for embedded := range u.EmbeddedTypes() {
-			if _, ok := embedded.Underlying().(*types.TypeParam); ok {
-				return nil, fmt.Errorf("invalid embedded type %T", embedded)
+		var embedded: types.Type
+		for (embedded = range uInterface.EmbeddedTypes()) {
+			var _, ok1 = embedded.Underlying().(*types.TypeParam)
+			if (ok1) {
+				return null, fmt.Errorf("invalid embedded type %T", embedded)
 			}
-			tset2, err := computeTermSetInternal(embedded, seen, depth+1)
-			if err != nil {
-				return nil, err
+			var tset2, err = computeTermSetInternal(embedded, seen, depth+1)
+			if (err != null) {
+				return null, err
 			}
 			tset.terms = tset.terms.intersect(tset2.terms)
 		}
-	case *types.Union:
+	} else if (uUnion, ok1 = tsExpr.(*types.Union); ok1) {
 		// The term set of a union is the union of term sets of its terms.
-		tset.terms = nil
-		for t := range u.Terms() {
-			var terms termlist
-			switch t.Type().Underlying().(type) {
-			case *types.Interface:
-				tset2, err := computeTermSetInternal(t.Type(), seen, depth+1)
-				if err != nil {
-					return nil, err
+		tset.terms = null
+		var t: *types.Term
+		for (t = range uUnion.Terms()) {
+			var terms: termlist
+			var tsExpr2 = t.Type().Underlying()
+			// Migration note: type switch has no native Gecko spelling;
+			// rewritten as type assertions in the same order, with the
+			// asserted variable declared per case.
+			var _, isTypeParam = tsExpr2.(*types.TypeParam)
+			var _, isUnion = tsExpr2.(*types.Union)
+			var ok2: boolean
+			if (_, ok2 = tsExpr2.(*types.Interface); ok2) {
+				var tset2, err = computeTermSetInternal(t.Type(), seen, depth+1)
+				if (err != null) {
+					return null, err
 				}
 				terms = tset2.terms
-			case *types.TypeParam, *types.Union:
+			} else if (isTypeParam || isUnion) {
 				// A stand-alone type parameter or union is not permitted as union
 				// term.
-				return nil, fmt.Errorf("invalid union term %T", t)
-			default:
-				if t.Type() == types.Typ[types.Invalid] {
+				return null, fmt.Errorf("invalid union term %T", t)
+			} else {
+				if (t.Type() == types.Typ[types.Invalid]) {
 					continue
 				}
 				terms = termlist{{t.Tilde(), t.Type()}}
 			}
 			tset.terms = tset.terms.union(terms)
-			if len(tset.terms) > maxTermCount {
-				return nil, fmt.Errorf("exceeded max term count %d", maxTermCount)
+			if (len(tset.terms) > maxTermCount) {
+				return null, fmt.Errorf("exceeded max term count %d", maxTermCount)
 			}
 		}
-	case *types.TypeParam:
+	} else if (_, ok1 = tsExpr.(*types.TypeParam); ok1) {
 		panic("unreachable")
-	default:
+	} else {
 		// For all other types, the term set is just a single non-tilde term
 		// holding the type itself.
-		if u != types.Typ[types.Invalid] {
+		if (uDefault != types.Typ[types.Invalid]) {
 			tset.terms = termlist{{false, t}}
 		}
 	}
-	return tset, nil
+	return tset, null
 }
 
 // under is a facade for the gecko/types internal function of the same name. It is
 // used by typeterm.gk.
-func under(t types.Type) types.Type {
+
+func under(t: types.Type): types.Type {
 	return t.Underlying()
 }

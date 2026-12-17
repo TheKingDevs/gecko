@@ -4,20 +4,19 @@
 
 package ifaceassert
 
-import (
-	_ "embed"
-	"gecko/ast"
-	"gecko/types"
-
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-	"golang.org/x/tools/internal/typeparams"
-)
+import _ from "embed"
+import ast from "go/ast"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import typeparams from "golang.org/x/tools/internal/typeparams"
 
 //go:embed doc.gk
-var doc string
+var doc: string
+
+export Analyzer
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "ifaceassert",
@@ -29,66 +28,81 @@ var Analyzer = &analysis.Analyzer{
 
 // assertableTo checks whether interface v can be asserted into t. It returns
 // nil on success, or the first conflicting method on failure.
-func assertableTo(free *typeparams.Free, v, t types.Type) *types.Func {
-	if t == nil || v == nil {
+
+func assertableTo(free: *typeparams.Free, v: types.Type, t: types.Type): *types.Func {
+	if (t == null || v == null) {
 		// not assertable to, but there is no missing method
-		return nil
+		return null
 	}
 	// ensure that v and t are interfaces
-	V, _ := v.Underlying().(*types.Interface)
-	T, _ := t.Underlying().(*types.Interface)
-	if V == nil || T == nil {
-		return nil
+	var V, _ = v.Underlying().(*types.Interface)
+	var T, _ = t.Underlying().(*types.Interface)
+	if (V == null || T == null) {
+		return null
 	}
-
 	// Mitigations for interface comparisons and generics.
 	// TODO(https://github.com/TheKingDevs/gecko/gecko/issues/50658): Support more precise conclusion.
-	if free.Has(V) || free.Has(T) {
-		return nil
+	if (free.Has(V) || free.Has(T)) {
+		return null
 	}
-	if f, wrongType := types.MissingMethod(V, T, false); wrongType {
+	var f, wrongType = types.MissingMethod(V, T, false)
+	if (wrongType) {
 		return f
 	}
-	return nil
+	return null
 }
 
-func run(pass *analysis.Pass) (any, error) {
-	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-	nodeFilter := []ast.Node{
-		(*ast.TypeAssertExpr)(nil),
-		(*ast.TypeSwitchStmt)(nil),
+func run(pass: *analysis.Pass): (out: any, err: error) {
+	var inspect = pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	var nodeFilter = []ast.Node{
+		(*ast.TypeAssertExpr)(null),
+		(*ast.TypeSwitchStmt)(null),
 	}
-	var free typeparams.Free
-	inspect.Preorder(nodeFilter, func(n ast.Node) {
+	var free: typeparams.Free
+	inspect.Preorder(nodeFilter, func(n: ast.Node) {
 		var (
-			assert  *ast.TypeAssertExpr // v.(T) expression
-			targets []ast.Expr          // interfaces T in v.(T)
+			assert: *ast.TypeAssertExpr // v.(T) expression
+			targets: []ast.Expr          // interfaces T in v.(T)
 		)
-		switch n := n.(type) {
-		case *ast.TypeAssertExpr:
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var nTypeAssert: *ast.TypeAssertExpr
+		var nTypeSwitchStmt: *ast.TypeSwitchStmt
+		var ok: boolean
+		if (nTypeAssert, ok = n.(*ast.TypeAssertExpr); ok) {
 			// take care of v.(type) in *ast.TypeSwitchStmt
-			if n.Type == nil {
+			if (nTypeAssert.Type == null) {
 				return
 			}
-			assert = n
-			targets = append(targets, n.Type)
-		case *ast.TypeSwitchStmt:
+			assert = nTypeAssert
+			targets = append(targets, nTypeAssert.Type)
+		} else if (nTypeSwitchStmt, ok = n.(*ast.TypeSwitchStmt); ok) {
 			// retrieve type assertion from type switch's 'assign' field
-			switch t := n.Assign.(type) {
-			case *ast.ExprStmt:
-				assert = t.X.(*ast.TypeAssertExpr)
-			case *ast.AssignStmt:
-				assert = t.Rhs[0].(*ast.TypeAssertExpr)
+			var tsExpr = nTypeSwitchStmt.Assign
+			// Migration note: type switch has no native Gecko spelling;
+			// rewritten as type assertions in the same order, with the
+			// asserted variable declared per case.
+			var tExprStmt: *ast.ExprStmt
+			var tAssignStmt: *ast.AssignStmt
+			var ok2: boolean
+			if (tExprStmt, ok2 = tsExpr.(*ast.ExprStmt); ok2) {
+				assert = tExprStmt.X.(*ast.TypeAssertExpr)
+			} else if (tAssignStmt, ok2 = tsExpr.(*ast.AssignStmt); ok2) {
+				assert = tAssignStmt.Rhs[0].(*ast.TypeAssertExpr)
 			}
 			// gather target types from case clauses
-			for _, c := range n.Body.List {
+			var c: ast.Stmt
+			for (_, c = range nTypeSwitchStmt.Body.List) {
 				targets = append(targets, c.(*ast.CaseClause).List...)
 			}
 		}
-		V := pass.TypesInfo.TypeOf(assert.X)
-		for _, target := range targets {
-			T := pass.TypesInfo.TypeOf(target)
-			if f := assertableTo(&free, V, T); f != nil {
+		var V = pass.TypesInfo.TypeOf(assert.X)
+		var target: ast.Expr
+		for (_, target = range targets) {
+			var T = pass.TypesInfo.TypeOf(target)
+			var f = assertableTo(&free, V, T)
+			if (f != null) {
 				pass.Reportf(
 					target.Pos(),
 					"impossible type assertion: no type can implement both %v and %v (conflicting types for %v method)",
@@ -97,5 +111,5 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 	})
-	return nil, nil
+	return null, null
 }

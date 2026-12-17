@@ -4,20 +4,19 @@
 
 package stdmethods
 
-import (
-	_ "embed"
-	"gecko/ast"
-	"gecko/types"
-	"strings"
-
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-)
+import _ from "embed"
+import ast from "go/ast"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import strings from "strings"
 
 //go:embed doc.gk
-var doc string
+var doc: string
+
+export Analyzer
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "stdmethods",
@@ -43,7 +42,17 @@ var Analyzer = &analysis.Analyzer{
 // method doesn't have a fmt.ScanState as its first argument,
 // we let it go. But if it does have a fmt.ScanState, then the
 // rest has to match.
-var canonicalMethods = map[string]struct{ args, results []string }{
+// Migration note: the map value was an anonymous struct;
+// Gecko shapes are named and package-level.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported CanonicalMethodEntry type, as before the migration.
+
+interface CanonicalMethodEntry {
+	args: []string
+	results: []string
+}
+
+var canonicalMethods = map[string]CanonicalMethodEntry{
 	"As": {[]string{"any"}, []string{"bool"}}, // errors.As
 	// "Flush": {{}, {"error"}}, // http.Flusher and jpeg.writer conflict
 	"Format":        {[]string{"=fmt.State", "rune"}, []string{}},                      // fmt.Formatter
@@ -66,100 +75,101 @@ var canonicalMethods = map[string]struct{ args, results []string }{
 	"WriteTo":       {[]string{"=io.Writer"}, []string{"int64", "error"}}, // io.WriterTo
 }
 
-func run(pass *analysis.Pass) (any, error) {
-	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-
-	nodeFilter := []ast.Node{
-		(*ast.FuncDecl)(nil),
-		(*ast.InterfaceType)(nil),
+func run(pass: *analysis.Pass): (out: any, err: error) {
+	var inspect = pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	var nodeFilter = []ast.Node{
+		(*ast.FuncDecl)(null),
+		(*ast.InterfaceType)(null),
 	}
-	inspect.Preorder(nodeFilter, func(n ast.Node) {
-		switch n := n.(type) {
-		case *ast.FuncDecl:
-			if n.Recv != nil {
-				canonicalMethod(pass, n.Name)
+	inspect.Preorder(nodeFilter, func(n: ast.Node) {
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var nFuncDecl: *ast.FuncDecl
+		var nInterface: *ast.InterfaceType
+		var ok: boolean
+		if (nFuncDecl, ok = n.(*ast.FuncDecl); ok) {
+			if (nFuncDecl.Recv != null) {
+				canonicalMethod(pass, nFuncDecl.Name)
 			}
-		case *ast.InterfaceType:
-			for _, field := range n.Methods.List {
-				for _, id := range field.Names {
+		} else if (nInterface, ok = n.(*ast.InterfaceType); ok) {
+			var field: *ast.Field
+			for (_, field = range nInterface.Methods.List) {
+				var id: *ast.Ident
+				for (_, id = range field.Names) {
 					canonicalMethod(pass, id)
 				}
 			}
 		}
 	})
-	return nil, nil
+	return null, null
 }
 
-func canonicalMethod(pass *analysis.Pass, id *ast.Ident) {
+func canonicalMethod(pass: *analysis.Pass, id: *ast.Ident) {
 	// Expected input/output.
-	expect, ok := canonicalMethods[id.Name]
-	if !ok {
+	var expect, ok = canonicalMethods[id.Name]
+	if (!ok) {
 		return
 	}
-
 	// Actual input/output
-	sign := pass.TypesInfo.Defs[id].Type().(*types.Signature)
-	args := sign.Params()
-	results := sign.Results()
-
+	var sign = pass.TypesInfo.Defs[id].Type().(*types.Signature)
+	var args = sign.Params()
+	var results = sign.Results()
 	// Special case: WriteTo with more than one argument,
 	// not trying at all to implement io.WriterTo,
 	// comes up often enough to skip.
-	if id.Name == "WriteTo" && args.Len() > 1 {
+	if (id.Name == "WriteTo" && args.Len() > 1) {
 		return
 	}
-
 	// Special case: Is, As and Unwrap only apply when type
 	// implements error.
-	if id.Name == "Is" || id.Name == "As" || id.Name == "Unwrap" {
-		if recv := sign.Recv(); recv == nil || !implementsError(recv.Type()) {
+	if (id.Name == "Is" || id.Name == "As" || id.Name == "Unwrap") {
+		var recv = sign.Recv()
+		if (recv == null || !implementsError(recv.Type())) {
 			return
 		}
 	}
-
 	// Special case: Unwrap has two possible signatures.
 	// Check for Unwrap() []error here.
-	if id.Name == "Unwrap" {
-		if args.Len() == 0 && results.Len() == 1 {
-			t := typeString(results.At(0).Type())
-			if t == "error" || t == "[]error" {
+	if (id.Name == "Unwrap") {
+		if (args.Len() == 0 && results.Len() == 1) {
+			var t = typeString(results.At(0).Type())
+			if (t == "error" || t == "[]error") {
 				return
 			}
 		}
 		pass.ReportRangef(id, "method Unwrap() should have signature Unwrap() error or Unwrap() []error")
 		return
 	}
-
 	// Do the =s (if any) all match?
-	if !matchParams(expect.args, args, "=") || !matchParams(expect.results, results, "=") {
+	if (!matchParams(expect.args, args, "=") || !matchParams(expect.results, results, "=")) {
 		return
 	}
-
 	// Everything must match.
-	if !matchParams(expect.args, args, "") || !matchParams(expect.results, results, "") {
-		expectFmt := id.Name + "(" + argjoin(expect.args) + ")"
-		if len(expect.results) == 1 {
+	if (!matchParams(expect.args, args, "") || !matchParams(expect.results, results, "")) {
+		var expectFmt = id.Name + "(" + argjoin(expect.args) + ")"
+		if (len(expect.results) == 1) {
 			expectFmt += " " + argjoin(expect.results)
-		} else if len(expect.results) > 1 {
+		} else if (len(expect.results) > 1) {
 			expectFmt += " (" + argjoin(expect.results) + ")"
 		}
-
-		actual := typeString(sign)
+		var actual = typeString(sign)
 		actual = strings.TrimPrefix(actual, "func")
 		actual = id.Name + actual
-
 		pass.ReportRangef(id, "method %s should have signature %s", actual, expectFmt)
 	}
 }
 
-func typeString(typ types.Type) string {
+func typeString(typ: types.Type): string {
 	return types.TypeString(typ, (*types.Package).Name)
 }
 
-func argjoin(x []string) string {
-	y := make([]string, len(x))
-	for i, s := range x {
-		if s[0] == '=' {
+func argjoin(x: []string): string {
+	var y = make([]string, len(x))
+	var i: int
+	var s: string
+	for (i, s = range x) {
+		if (s[0] == '=') {
 			s = s[1:]
 		}
 		y[i] = s
@@ -168,35 +178,38 @@ func argjoin(x []string) string {
 }
 
 // Does each type in expect with the given prefix match the corresponding type in actual?
-func matchParams(expect []string, actual *types.Tuple, prefix string) bool {
-	for i, x := range expect {
-		if !strings.HasPrefix(x, prefix) {
+
+func matchParams(expect: []string, actual: *types.Tuple, prefix: string): boolean {
+	var i: int
+	var x: string
+	for (i, x = range expect) {
+		if (!strings.HasPrefix(x, prefix)) {
 			continue
 		}
-		if i >= actual.Len() {
+		if (i >= actual.Len()) {
 			return false
 		}
-		if !matchParamType(x, actual.At(i).Type()) {
+		if (!matchParamType(x, actual.At(i).Type())) {
 			return false
 		}
 	}
-	if prefix == "" && actual.Len() > len(expect) {
+	if (prefix == "" && actual.Len() > len(expect)) {
 		return false
 	}
 	return true
 }
 
 // Does this one type match?
-func matchParamType(expect string, actual types.Type) bool {
+
+func matchParamType(expect: string, actual: types.Type): boolean {
 	expect = strings.TrimPrefix(expect, "=")
 	// Overkill but easy.
-	t := typeString(actual)
-	return t == expect ||
-		(t == "any" || t == "interface{}") && (expect == "any" || expect == "interface{}")
+	var t = typeString(actual)
+	return t == expect || (t == "any" || t == "interface{}") && (expect == "any" || expect == "interface{}")
 }
 
 var errorType = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
 
-func implementsError(actual types.Type) bool {
+func implementsError(actual: types.Type): boolean {
 	return types.Implements(actual, errorType)
 }

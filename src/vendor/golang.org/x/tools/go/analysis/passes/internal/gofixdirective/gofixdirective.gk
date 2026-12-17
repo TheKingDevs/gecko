@@ -13,69 +13,84 @@ package gofixdirective
 
 // This package is tested by gecko/analysis/passes/inline.
 
-import (
-	"gecko/ast"
-	"gecko/token"
-	"gecko/types"
-
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/ast/inspector"
-	internalastutil "golang.org/x/tools/internal/astutil"
-)
+import ast from "go/ast"
+import token from "go/token"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import internalastutil from "golang.org/x/tools/internal/astutil"
 
 // A Handler handles language entities with go:fix directives.
+
+export Handler
+
 type Handler interface {
-	HandleFunc(*ast.FuncDecl)
-	HandleAlias(*ast.TypeSpec)
-	HandleConst(name, rhs *ast.Ident)
+	HandleFunc(_: *ast.FuncDecl)
+	HandleAlias(_: *ast.TypeSpec)
+	HandleConst(name: *ast.Ident, rhs: *ast.Ident)
 }
 
 // Find finds functions and constants annotated with an appropriate "//go:fix"
 // comment (the syntax proposed by #32816), and calls handler methods for each one.
 // h may be nil.
-func Find(pass *analysis.Pass, root inspector.Cursor, h Handler) {
-	for cur := range root.Preorder((*ast.FuncDecl)(nil), (*ast.GenDecl)(nil)) {
-		switch decl := cur.Node().(type) {
-		case *ast.FuncDecl:
-			findFunc(decl, h)
 
-		case *ast.GenDecl:
-			if decl.Tok != token.CONST && decl.Tok != token.TYPE {
+export Find
+
+func Find(pass: *analysis.Pass, root: inspector.Cursor, h: Handler) {
+	var cur: inspector.Cursor
+	for (cur = range root.Preorder((*ast.FuncDecl)(null), (*ast.GenDecl)(null))) {
+		var tsExpr = cur.Node()
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var declFuncDecl: *ast.FuncDecl
+		var declGenDecl: *ast.GenDecl
+		var ok: boolean
+		if (declFuncDecl, ok = tsExpr.(*ast.FuncDecl); ok) {
+			findFunc(declFuncDecl, h)
+		} else if (declGenDecl, ok = tsExpr.(*ast.GenDecl); ok) {
+			if (declGenDecl.Tok != token.CONST && declGenDecl.Tok != token.TYPE) {
 				continue
 			}
-			declInline := hasFixInline(decl.Doc)
+			var declInline = hasFixInline(declGenDecl.Doc)
 			// Accept inline directives on the entire decl as well as individual specs.
-			for _, spec := range decl.Specs {
-				switch spec := spec.(type) {
-				case *ast.TypeSpec: // Tok == TYPE
-					findAlias(pass, spec, declInline, h)
-
-				case *ast.ValueSpec: // Tok == CONST
-					findConst(pass, spec, declInline, h)
+			var spec: ast.Spec
+			for (_, spec = range declGenDecl.Specs) {
+				// Migration note: type switch has no native Gecko spelling;
+				// rewritten as type assertions in the same order, with the
+				// asserted variable declared per case.
+				var specTypeSpec: *ast.TypeSpec
+				var specValueSpec: *ast.ValueSpec
+				var ok3: boolean
+				if (specTypeSpec, ok3 = spec.(*ast.TypeSpec); ok3) {
+					// Tok == TYPE
+					findAlias(pass, specTypeSpec, declInline, h)
+				} else if (specValueSpec, ok3 = spec.(*ast.ValueSpec); ok3) {
+					// Tok == CONST
+					findConst(pass, specValueSpec, declInline, h)
 				}
 			}
 		}
 	}
 }
 
-func findFunc(decl *ast.FuncDecl, h Handler) {
-	if !hasFixInline(decl.Doc) {
+func findFunc(decl: *ast.FuncDecl, h: Handler) {
+	if (!hasFixInline(decl.Doc)) {
 		return
 	}
-	if h != nil {
+	if (h != null) {
 		h.HandleFunc(decl)
 	}
 }
 
-func findAlias(pass *analysis.Pass, spec *ast.TypeSpec, declInline bool, h Handler) {
-	if !declInline && !hasFixInline(spec.Doc) {
+func findAlias(pass: *analysis.Pass, spec: *ast.TypeSpec, declInline: boolean, h: Handler) {
+	if (!declInline && !hasFixInline(spec.Doc)) {
 		return
 	}
-	if !spec.Assign.IsValid() {
+	if (!spec.Assign.IsValid()) {
 		pass.Reportf(spec.Pos(), "invalid //go:fix inline directive: not a type alias")
 		return
 	}
-
 	// Disallow inlines of type expressions containing array types.
 	// Given an array type like [N]int where N is a named constant, gecko/types provides
 	// only the value of the constant as an int64. So inlining A in this code:
@@ -84,45 +99,57 @@ func findAlias(pass *analysis.Pass, spec *ast.TypeSpec, declInline bool, h Handl
 	//    type A = [N]int
 	//
 	// would result in [5]int, breaking the connection with N.
-	for n := range ast.Preorder(spec.Type) {
-		if ar, ok := n.(*ast.ArrayType); ok && ar.Len != nil {
+	var n: ast.Node
+	for (n = range ast.Preorder(spec.Type)) {
+		var ar, ok = n.(*ast.ArrayType)
+		if (ok && ar.Len != null) {
 			// Make an exception when the array length is a literal int.
-			if lit, ok := ast.Unparen(ar.Len).(*ast.BasicLit); ok && lit.Kind == token.INT {
+			var lit, ok = ast.Unparen(ar.Len).(*ast.BasicLit)
+			if (ok && lit.Kind == token.INT) {
 				continue
 			}
 			pass.Reportf(spec.Pos(), "invalid //go:fix inline directive: array types not supported")
 			return
 		}
 	}
-	if h != nil {
+	if (h != null) {
 		h.HandleAlias(spec)
 	}
 }
 
-func findConst(pass *analysis.Pass, spec *ast.ValueSpec, declInline bool, h Handler) {
-	specInline := hasFixInline(spec.Doc)
-	if declInline || specInline {
-		for i, nameIdent := range spec.Names {
-			if i >= len(spec.Values) {
+func findConst(pass: *analysis.Pass, spec: *ast.ValueSpec, declInline: boolean, h: Handler) {
+	var specInline = hasFixInline(spec.Doc)
+	if (declInline || specInline) {
+		var i: int
+		var nameIdent: *ast.Ident
+		for (i, nameIdent = range spec.Names) {
+			if (i >= len(spec.Values)) {
 				// Possible following an iota.
 				break
 			}
-			var rhsIdent *ast.Ident
-			switch val := spec.Values[i].(type) {
-			case *ast.Ident:
+			var rhsIdent: *ast.Ident
+			var tsExpr2 = spec.Values[i]
+			// Migration note: type switch has no native Gecko spelling;
+			// rewritten as type assertions in the same order, with the
+			// asserted variable declared per case.
+			var valIdent: *ast.Ident
+			var valSelector: *ast.SelectorExpr
+			var valDefault = tsExpr2
+			var ok2: boolean
+			if (valIdent, ok2 = tsExpr2.(*ast.Ident); ok2) {
 				// Constants defined with the predeclared iota cannot be inlined.
-				if pass.TypesInfo.Uses[val] == builtinIota {
-					pass.Reportf(val.Pos(), "invalid //go:fix inline directive: const value is iota")
+				if (pass.TypesInfo.Uses[valIdent] == builtinIota) {
+					pass.Reportf(valIdent.Pos(), "invalid //go:fix inline directive: const value is iota")
 					return
 				}
-				rhsIdent = val
-			case *ast.SelectorExpr:
-				rhsIdent = val.Sel
-			default:
-				pass.Reportf(val.Pos(), "invalid //go:fix inline directive: const value is not the name of another constant")
+				rhsIdent = valIdent
+			} else if (valSelector, ok2 = tsExpr2.(*ast.SelectorExpr); ok2) {
+				rhsIdent = valSelector.Sel
+			} else {
+				pass.Reportf(valDefault.Pos(), "invalid //go:fix inline directive: const value is not the name of another constant")
 				return
 			}
-			if h != nil {
+			if (h != null) {
 				h.HandleConst(nameIdent, rhsIdent)
 			}
 		}
@@ -131,9 +158,11 @@ func findConst(pass *analysis.Pass, spec *ast.ValueSpec, declInline bool, h Hand
 
 // hasFixInline reports the presence of a "//go:fix inline" directive
 // in the comments.
-func hasFixInline(cg *ast.CommentGroup) bool {
-	for _, d := range internalastutil.Directives(cg) {
-		if d.Tool == "go" && d.Name == "fix" && d.Args == "inline" {
+
+func hasFixInline(cg: *ast.CommentGroup): boolean {
+	var d: ast.Directive
+	for (_, d = range internalastutil.Directives(cg)) {
+		if (d.Tool == "go" && d.Name == "fix" && d.Args == "inline") {
 			return true
 		}
 	}

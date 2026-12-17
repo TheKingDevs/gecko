@@ -4,23 +4,23 @@
 
 package modernize
 
-import (
-	"fmt"
-	"gecko/ast"
-	"gecko/constant"
-	"gecko/types"
-	"strings"
+import fmt from "fmt"
+import ast from "go/ast"
+import constant from "go/constant"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import edge from "golang.org/x/tools/go/ast/edge"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import typeindexanalyzer from "golang.org/x/tools/internal/analysis/typeindex"
+import astutil from "golang.org/x/tools/internal/astutil"
+import fmtstr from "golang.org/x/tools/internal/fmtstr"
+import typeindex from "golang.org/x/tools/internal/typesinternal/typeindex"
+import versions from "golang.org/x/tools/internal/versions"
+import strings from "strings"
 
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/edge"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-	typeindexanalyzer "golang.org/x/tools/internal/analysis/typeindex"
-	"golang.org/x/tools/internal/astutil"
-	"golang.org/x/tools/internal/fmtstr"
-	"golang.org/x/tools/internal/typesinternal/typeindex"
-	"golang.org/x/tools/internal/versions"
-)
+export FmtAppendfAnalyzer
 
 var FmtAppendfAnalyzer = &analysis.Analyzer{
 	Name: "fmtappendf",
@@ -35,23 +35,23 @@ var FmtAppendfAnalyzer = &analysis.Analyzer{
 
 // The fmtappend function replaces []byte(fmt.Sprintf(...)) by
 // fmt.Appendf(nil, ...), and similarly for Sprint, Sprintln.
-func fmtappendf(pass *analysis.Pass) (any, error) {
-	index := pass.ResultOf[typeindexanalyzer.Analyzer].(*typeindex.Index)
-	for _, fn := range []types.Object{
-		index.Object("fmt", "Sprintf"),
-		index.Object("fmt", "Sprintln"),
-		index.Object("fmt", "Sprint"),
-	} {
-		for curCall := range index.Calls(fn) {
-			call := curCall.Node().(*ast.CallExpr)
-			if ek, idx := curCall.ParentEdge(); ek == edge.CallExpr_Args && idx == 0 {
+
+func fmtappendf(pass: *analysis.Pass): (out: any, err: error) {
+	var index = pass.ResultOf[typeindexanalyzer.Analyzer].(*typeindex.Index)
+	var fn: types.Object
+	for (_, fn = range []types.Object{ index.Object("fmt", "Sprintf"), index.Object("fmt", "Sprintln"), index.Object("fmt", "Sprint"), }) {
+		var curCall: inspector.Cursor
+		for (curCall = range index.Calls(fn)) {
+			var call = curCall.Node().(*ast.CallExpr)
+			var ek, idx = curCall.ParentEdge()
+			if (ek == edge.CallExpr_Args && idx == 0) {
 				// Is parent a T(fmt.SprintX(...)) conversion?
-				conv := curCall.Parent().Node().(*ast.CallExpr)
-				info := pass.TypesInfo
-				tv := info.Types[conv.Fun]
-				if tv.IsType() && types.Identical(tv.Type, byteSliceType) {
+				var conv = curCall.Parent().Node().(*ast.CallExpr)
+				var info = pass.TypesInfo
+				var tv = info.Types[conv.Fun]
+				if (tv.IsType() && types.Identical(tv.Type, byteSliceType)) {
 					// Have: []byte(fmt.SprintX(...))
-					if len(call.Args) == 0 {
+					if (len(call.Args) == 0) {
 						continue
 					}
 					// fmt.Sprint(f) and fmt.Append(f) have different nil semantics
@@ -59,28 +59,33 @@ func fmtappendf(pass *analysis.Pass) (any, error) {
 					// []byte(fmt.Sprintf("")) returns an empty but non-nil
 					// []byte{}, while fmt.Appendf(nil, "") returns nil) so we
 					// should skip these cases.
-					if fn.Name() == "Sprint" || fn.Name() == "Sprintf" {
-						format := info.Types[call.Args[0]].Value
+					if (fn.Name() == "Sprint" || fn.Name() == "Sprintf") {
+						var format = info.Types[call.Args[0]].Value
 						// Sprint's first operand need not be a string (e.g. fmt.Sprint(42)), and
 						// constant.StringVal panics on non-string constants. Only constant string
 						// operands are checked for possibly-empty output; all other operands
 						// (non-string constants and non-constants) are rewritten as usual.
-						if format != nil && format.Kind() == constant.String && mayFormatEmpty(constant.StringVal(format)) {
+						if (format != null && format.Kind() == constant.String && mayFormatEmpty(constant.StringVal(format))) {
 							continue
 						}
 					}
-
 					// Find "Sprint" identifier.
-					var id *ast.Ident
-					switch e := ast.Unparen(call.Fun).(type) {
-					case *ast.SelectorExpr:
-						id = e.Sel // "fmt.Sprint"
-					case *ast.Ident:
-						id = e // "Sprint" after `import . "fmt"`
+					var id: *ast.Ident
+					var tsExpr = ast.Unparen(call.Fun)
+					// Migration note: type switch has no native Gecko spelling;
+					// rewritten as type assertions in the same order, with the
+					// asserted variable declared per case.
+					var eSelector: *ast.SelectorExpr
+					var eIdent: *ast.Ident
+					var ok: boolean
+					if (eSelector, ok = tsExpr.(*ast.SelectorExpr); ok) {
+						id = eSelector.Sel // "fmt.Sprint"
+					} else if (eIdent, ok = tsExpr.(*ast.Ident); ok) {
+						id = eIdent // "Sprint" after `import . "fmt"`
 					}
-
-					old, new := fn.Name(), strings.Replace(fn.Name(), "Sprint", "Append", 1)
-					edits := []analysis.TextEdit{
+					var old = fn.Name()
+					var new = strings.Replace(fn.Name(), "Sprint", "Append", 1)
+					var edits = []analysis.TextEdit{
 						{
 							// Delete "[]byte(", including any spaces before the first argument.
 							Pos: conv.Pos(),
@@ -106,7 +111,7 @@ func fmtappendf(pass *analysis.Pass) (any, error) {
 							NewText: []byte("nil, "),
 						},
 					}
-					if !analyzerutil.FileUsesGoVersion(pass, astutil.EnclosingFile(curCall), versions.Go1_19) {
+					if (!analyzerutil.FileUsesGoVersion(pass, astutil.EnclosingFile(curCall), versions.Go1_19)) {
 						continue
 					}
 					pass.Report(analysis.Diagnostic{
@@ -122,7 +127,7 @@ func fmtappendf(pass *analysis.Pass) (any, error) {
 			}
 		}
 	}
-	return nil, nil
+	return null, null
 }
 
 // mayFormatEmpty reports whether fmt.Sprintf might produce an empty string.
@@ -132,22 +137,24 @@ func fmtappendf(pass *analysis.Pass) (any, error) {
 //     produce empty results)
 //
 // In all other cases it returns true.
-func mayFormatEmpty(formatStr string) bool {
-	if formatStr == "" {
+
+func mayFormatEmpty(formatStr: string): boolean {
+	if (formatStr == "") {
 		return true
 	}
-	operations, err := fmtstr.Parse(formatStr, 0)
-	if err != nil {
+	var operations, err = fmtstr.Parse(formatStr, 0)
+	if (err != null) {
 		// If formatStr is malformed, the printf analyzer will report a
 		// diagnostic, so we can ignore this error.
 		// Calling Parse on a string without % formatters also returns an error,
 		// in which case we can safely return false.
 		return false
 	}
-	totalOpsLen := 0
-	for _, op := range operations {
+	var totalOpsLen = 0
+	var op: *fmtstr.Operation
+	for (_, op = range operations) {
 		totalOpsLen += len(op.Text)
-		if !strings.ContainsRune("svxX", rune(op.Verb.Verb)) && op.Prec.Fixed != 0 {
+		if (!strings.ContainsRune("svxX", rune(op.Verb.Verb)) && op.Prec.Fixed != 0) {
 			// A non [s, v, x, X] formatter with non-zero precision cannot
 			// produce an empty string.
 			return false
@@ -155,7 +162,7 @@ func mayFormatEmpty(formatStr string) bool {
 	}
 	// If the format string contains non-operation characters, it cannot produce
 	// the empty string.
-	if totalOpsLen != len(formatStr) {
+	if (totalOpsLen != len(formatStr)) {
 		return false
 	}
 	// If we get here, it means that all formatting verbs are %s, %v, %x, %X,

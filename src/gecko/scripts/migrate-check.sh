@@ -6046,6 +6046,654 @@ check_cmd_link_internal_x86() {
 	echo "migrate-check: cmd/link/internal/x86 skipped-isolated (not in shipped goroot)"
 }
 
+check_cmd_vendor_github_com_google_pprof_driver() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/driver skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_google_pprof_internal_binutils() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/binutils skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_google_pprof_internal_dotwriter() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/dotwriter skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_google_pprof_internal_driver() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/driver skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_google_pprof_internal_elfexec() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/elfexec skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_google_pprof_internal_graph() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/graph skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_google_pprof_internal_measurement() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/measurement skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_google_pprof_internal_plugin() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/plugin skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_google_pprof_internal_report() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/report skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_google_pprof_internal_symbolizer() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/symbolizer skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_google_pprof_internal_symbolz() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/symbolz skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_google_pprof_internal_transport() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/transport skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_google_pprof_profile() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/profile skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_google_pprof_third_party_svgpan() {
+	echo "migrate-check: cmd/vendor/github.com/google/pprof/third_party/svgpan skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_github_com_ianlancetaylor_demangle() {
+	echo "migrate-check: cmd/vendor/github.com/ianlancetaylor/demangle skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_arch_arm_armasm() {
+	echo "migrate-check: cmd/vendor/golang.org/x/arch/arm/armasm skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_arch_arm64_arm64asm() {
+	echo "migrate-check: cmd/vendor/golang.org/x/arch/arm64/arm64asm skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_arch_loong64_loong64asm() {
+	echo "migrate-check: cmd/vendor/golang.org/x/arch/loong64/loong64asm skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_arch_ppc64_ppc64asm() {
+	echo "migrate-check: cmd/vendor/golang.org/x/arch/ppc64/ppc64asm skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_arch_riscv64_riscv64asm() {
+	echo "migrate-check: cmd/vendor/golang.org/x/arch/riscv64/riscv64asm skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_arch_s390x_s390xasm() {
+	echo "migrate-check: cmd/vendor/golang.org/x/arch/s390x/s390xasm skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_arch_x86_x86asm() {
+	echo "migrate-check: cmd/vendor/golang.org/x/arch/x86/x86asm skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_build_relnote() {
+	echo "migrate-check: cmd/vendor/golang.org/x/build/relnote skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_mod_internal_lazyregexp() {
+	echo "migrate-check: cmd/vendor/golang.org/x/mod/internal/lazyregexp skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_mod_modfile() {
+	echo "migrate-check: cmd/vendor/golang.org/x/mod/modfile skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_mod_module() {
+	echo "migrate-check: cmd/vendor/golang.org/x/mod/module skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_mod_semver() {
+	echo "migrate-check: cmd/vendor/golang.org/x/mod/semver skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_mod_sumdb() {
+	echo "migrate-check: cmd/vendor/golang.org/x/mod/sumdb skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_mod_sumdb_dirhash() {
+	echo "migrate-check: cmd/vendor/golang.org/x/mod/sumdb/dirhash skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_mod_sumdb_note() {
+	echo "migrate-check: cmd/vendor/golang.org/x/mod/sumdb/note skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_mod_sumdb_tlog() {
+	echo "migrate-check: cmd/vendor/golang.org/x/mod/sumdb/tlog skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_mod_zip() {
+	echo "migrate-check: cmd/vendor/golang.org/x/mod/zip skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_sync_errgroup() {
+	echo "migrate-check: cmd/vendor/golang.org/x/sync/errgroup skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_sync_semaphore() {
+	echo "migrate-check: cmd/vendor/golang.org/x/sync/semaphore skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_sys_plan9() {
+	echo "migrate-check: cmd/vendor/golang.org/x/sys/plan9 skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_sys_unix() {
+	echo "migrate-check: cmd/vendor/golang.org/x/sys/unix skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_sys_windows() {
+	echo "migrate-check: cmd/vendor/golang.org/x/sys/windows skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_telemetry() {
+	echo "migrate-check: cmd/vendor/golang.org/x/telemetry skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_telemetry_counter() {
+	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/counter skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_telemetry_counter_countertest() {
+	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/counter/countertest skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_telemetry_internal_config() {
+	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/config skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_telemetry_internal_configstore() {
+	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/configstore skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_telemetry_internal_counter() {
+	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/counter skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_telemetry_internal_crashmonitor() {
+	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/crashmonitor skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_telemetry_internal_mmap() {
+	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/mmap skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_telemetry_internal_telemetry() {
+	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/telemetry skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_telemetry_internal_upload() {
+	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/upload skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_term() {
+	echo "migrate-check: cmd/vendor/golang.org/x/term skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_text_cases() {
+	echo "migrate-check: cmd/vendor/golang.org/x/text/cases skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_text_internal() {
+	echo "migrate-check: cmd/vendor/golang.org/x/text/internal skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_text_internal_language() {
+	echo "migrate-check: cmd/vendor/golang.org/x/text/internal/language skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_text_internal_language_compact() {
+	echo "migrate-check: cmd/vendor/golang.org/x/text/internal/language/compact skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_text_internal_tag() {
+	echo "migrate-check: cmd/vendor/golang.org/x/text/internal/tag skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_text_language() {
+	echo "migrate-check: cmd/vendor/golang.org/x/text/language skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_text_transform() {
+	echo "migrate-check: cmd/vendor/golang.org/x/text/transform skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_text_unicode_norm() {
+	echo "migrate-check: cmd/vendor/golang.org/x/text/unicode/norm skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_tools_cmd_bisect() {
+	echo "migrate-check: cmd/vendor/golang.org/x/tools/cmd/bisect skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_tools_cover() {
+	echo "migrate-check: cmd/vendor/golang.org/x/tools/cover skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_tools_go_gcexportdata() {
+	echo "migrate-check: cmd/vendor/golang.org/x/tools/go/gcexportdata skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_tools_internal_bisect() {
+	echo "migrate-check: cmd/vendor/golang.org/x/tools/internal/bisect skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_tools_internal_gcimporter() {
+	echo "migrate-check: cmd/vendor/golang.org/x/tools/internal/gcimporter skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_golang_org_x_tools_internal_pkgbits() {
+	echo "migrate-check: cmd/vendor/golang.org/x/tools/internal/pkgbits skipped-isolated (not in shipped goroot)"
+}
+
+check_cmd_vendor_rsc_io_markdown() {
+	echo "migrate-check: cmd/vendor/rsc.io/markdown skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_crypto_chacha20() {
+	echo "migrate-check: vendor/golang.org/x/crypto/chacha20 skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_crypto_chacha20poly1305() {
+	echo "migrate-check: vendor/golang.org/x/crypto/chacha20poly1305 skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_crypto_cryptobyte() {
+	echo "migrate-check: vendor/golang.org/x/crypto/cryptobyte skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_crypto_cryptobyte_asn1() {
+	echo "migrate-check: vendor/golang.org/x/crypto/cryptobyte/asn1 skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_crypto_hkdf() {
+	echo "migrate-check: vendor/golang.org/x/crypto/hkdf skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_crypto_internal_alias() {
+	echo "migrate-check: vendor/golang.org/x/crypto/internal/alias skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_crypto_internal_poly1305() {
+	echo "migrate-check: vendor/golang.org/x/crypto/internal/poly1305 skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_net_dns_dnsmessage() {
+	echo "migrate-check: vendor/golang.org/x/net/dns/dnsmessage skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_net_http_httpguts() {
+	echo "migrate-check: vendor/golang.org/x/net/http/httpguts skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_net_http_httpproxy() {
+	echo "migrate-check: vendor/golang.org/x/net/http/httpproxy skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_net_http2_hpack() {
+	echo "migrate-check: vendor/golang.org/x/net/http2/hpack skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_net_idna() {
+	echo "migrate-check: vendor/golang.org/x/net/idna skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_net_internal_quic_quicwire() {
+	echo "migrate-check: vendor/golang.org/x/net/internal/quic/quicwire skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_net_lif() {
+	echo "migrate-check: vendor/golang.org/x/net/lif skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_net_nettest() {
+	echo "migrate-check: vendor/golang.org/x/net/nettest skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_net_quic() {
+	echo "migrate-check: vendor/golang.org/x/net/quic skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_sys_cpu() {
+	echo "migrate-check: vendor/golang.org/x/sys/cpu skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_text_secure_bidirule() {
+	echo "migrate-check: vendor/golang.org/x/text/secure/bidirule skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_text_transform() {
+	echo "migrate-check: vendor/golang.org/x/text/transform skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_text_unicode_bidi() {
+	echo "migrate-check: vendor/golang.org/x/text/unicode/bidi skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_text_unicode_norm() {
+	echo "migrate-check: vendor/golang.org/x/text/unicode/norm skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_internal_analysisflags() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/internal/analysisflags skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_appends() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/appends skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_asmdecl() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/asmdecl skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_assign() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/assign skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_atomic() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/atomic skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_bools() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/bools skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_buildtag() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/buildtag skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_cgocall() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/cgocall skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_composite() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/composite skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_copylock() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/copylock skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_ctrlflow() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/ctrlflow skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_defers() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/defers skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_directive() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/directive skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_errorsas() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/errorsas skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_framepointer() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/framepointer skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_hostport() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/hostport skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_httpresponse() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/httpresponse skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_ifaceassert() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/ifaceassert skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_inline() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/inline skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_inspect() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/inspect skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_internal_gofixdirective() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/internal/gofixdirective skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_loopclosure() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/loopclosure skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_lostcancel() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/lostcancel skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_modernize() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/modernize skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_nilfunc() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/nilfunc skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_printf() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/printf skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_scannererr() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/scannererr skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_shift() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/shift skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_sigchanyzer() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/sigchanyzer skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_slog() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/slog skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_sqlrowserr() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/sqlrowserr skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_stdmethods() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/stdmethods skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_stdversion() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/stdversion skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_stringintconv() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/stringintconv skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_structtag() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/structtag skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_testinggoroutine() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/testinggoroutine skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_tests() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/tests skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_timeformat() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/timeformat skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_unmarshal() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/unmarshal skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_unreachable() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/unreachable skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_unsafeptr() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/unsafeptr skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_unusedresult() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/unusedresult skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_passes_waitgroup() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/waitgroup skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_suite_fix() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/suite/fix skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_suite_vet() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/suite/vet skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_analysis_unitchecker() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/unitchecker skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_ast_astutil() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/ast/astutil skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_ast_edge() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/ast/edge skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_ast_inspector() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/ast/inspector skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_cfg() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/cfg skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_gcexportdata() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/gcexportdata skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_types_objectpath() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/types/objectpath skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_go_types_typeutil() {
+	echo "migrate-check: vendor/golang.org/x/tools/go/types/typeutil skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_analysis_analyzerutil() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/analysis/analyzerutil skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_analysis_driverutil() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/analysis/driverutil skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_analysis_intconv() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/analysis/intconv skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_analysis_typeindex() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/analysis/typeindex skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_astutil() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/astutil skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_astutil_free() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/astutil/free skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_cursorutil() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/cursorutil skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_diff() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/diff skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_diff_lcs() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/diff/lcs skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_facts() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/facts skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_fmtstr() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/fmtstr skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_gcimporter() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/gcimporter skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_moreiters() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/moreiters skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_moremaps() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/moremaps skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_packagepath() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/packagepath skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_pkgbits() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/pkgbits skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_refactor() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/refactor skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_refactor_inline() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/refactor/inline skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_stdlib() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/stdlib skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_typeparams() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/typeparams skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_typesinternal() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/typesinternal skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_typesinternal_typeindex() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/typesinternal/typeindex skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_internal_versions() {
+	echo "migrate-check: vendor/golang.org/x/tools/internal/versions skipped-isolated (not in shipped goroot)"
+}
+
+check_vendor_golang_org_x_tools_refactor_satisfy() {
+	echo "migrate-check: vendor/golang.org/x/tools/refactor/satisfy skipped-isolated (not in shipped goroot)"
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -6408,6 +7056,168 @@ cmdlinkinternals390x) check_cmd_link_internal_s390x ;;
 cmdlinkinternalsym) check_cmd_link_internal_sym ;;
 cmdlinkinternalwasm) check_cmd_link_internal_wasm ;;
 cmdlinkinternalx86) check_cmd_link_internal_x86 ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid; check_buildinfo; check_gksym; check_elf; check_dwarf; check_macho; check_pe; check_plan9obj; check_printer; check_format; check_comment; check_doc; check_gobuild; check_runtimedebug; check_plugin; check_coverage; check_analysis; check_jsontext; check_jsonv2; check_math; check_big; check_fmt; check_reflect; check_tzdata; check_syscall; check_syscalljs; check_runtime; check_internal_bisect; check_internal_byteorder; check_internal_cfg; check_internal_diff; check_internal_fmtsort; check_internal_gate; check_internal_lazyregexp; check_internal_lazytemplate; check_internal_nettrace; check_internal_oserror; check_internal_saferio; check_internal_singleflight; check_internal_syslist; check_internal_txtar; check_internal_unsafeheader; check_internal_buildcfg ; check_internal_chacha8rand ; check_internal_dag ; check_internal_exportdata ; check_internal_platform ; check_internal_testlog ; check_internal_analysissuitefix ; check_internal_analysissuitevet ; check_internal_analysisunitchecker ; check_internal_reflectlite ; check_internal_internalsync ; check_internal_xcoff ; check_internal_filepathlite ; check_internal_profile ; check_internal_zstd ; check_internal_pkgbits ; check_internal_strconv ; check_internal_routebsd ; check_internal_fuzz ; check_internal_bytealg ; check_internal_abi ; check_internal_cpu ; check_internal_poll ; check_internal_coverage ; check_internal_coveragecalloc ; check_internal_coveragecfile ; check_internal_coveragecformat ; check_internal_coveragecmerge ; check_internal_coveragedecodecounter ; check_internal_coveragedecodemeta ; check_internal_coverageencodecounter ; check_internal_coverageencodemeta ; check_internal_coveragepods ; check_internal_coveragertcov ; check_internal_coverageslicereader ; check_internal_coverageslicewriter ; check_internal_coveragestringtab ; check_internal_coverageuleb128; check_internal_goarch ; check_internal_goos ; check_internal_godebug ; check_internal_godebugs ; check_internal_goroot ; check_internal_gover ; check_internal_goversion2 ; check_internal_profilerecord ; check_internal_goexperiment ; check_internal_trace ; check_internal_traceraw ; check_internal_tracetracev2 ; check_internal_traceversion ; check_internal_tracetesttrace ; check_internal_tracetraceviewer ; check_internal_tracetraceviewerformat ; check_internal_tracetestgen ; check_internal_tracetracev1 ; check_internal_asan ; check_internal_msan ; check_internal_race ; check_internal_synctest ; check_internal_cgrouptest ; check_internal_nettest ; check_internal_obscuretestdata ; check_internal_testenv ; check_internal_testhash ; check_internal_testpty ; check_internal_simdvariants ; check_internal_runtimeatomic ; check_internal_runtimecgobench ; check_internal_runtimecgroup ; check_internal_runtimeexithook ; check_internal_runtimegc ; check_internal_runtimegcscan ; check_internal_runtimegcgen ; check_internal_runtimemaps ; check_internal_runtimemath ; check_internal_runtimepproflabel ; check_internal_runtimestartlinetest ; check_internal_runtimesys ; check_internal_runtimesyscalllinux ; check_internal_runtimesyscallwindows ; check_internal_syscall_execenv ; check_internal_syscall_unix ; check_internal_syscall_windows ; check_internal_syscall_windows_registry ; check_internal_syscall_windows_sysdll ; check_internal_types_errors ; check_cmd_internal_archive ; check_cmd_internal_bio ; check_cmd_internal_browser ; check_cmd_internal_buildid ; check_cmd_internal_codesign ; check_cmd_internal_cov ; check_cmd_internal_cov_covcmd ; check_cmd_internal_disasm ; check_cmd_internal_dwarf ; check_cmd_internal_edit ; check_cmd_internal_gcprog ; check_cmd_internal_gkobj ; check_cmd_internal_hash ; check_cmd_internal_macho ; check_cmd_internal_metadata ; check_cmd_internal_obj ; check_cmd_internal_obj_arm ; check_cmd_internal_obj_arm64 ; check_cmd_internal_obj_loong64 ; check_cmd_internal_obj_mips ; check_cmd_internal_obj_ppc64 ; check_cmd_internal_obj_riscv ; check_cmd_internal_obj_s390x ; check_cmd_internal_obj_wasm ; check_cmd_internal_obj_x86 ; check_cmd_internal_objabi ; check_cmd_internal_objfile ; check_cmd_internal_osinfo ; check_cmd_internal_par ; check_cmd_internal_pathcache ; check_cmd_internal_pgo ; check_cmd_internal_pkgpath ; check_cmd_internal_pkgpattern ; check_cmd_internal_quoted ; check_cmd_internal_robustio ; check_cmd_internal_script ; check_cmd_internal_script_scripttest ; check_cmd_internal_src ; check_cmd_internal_sys ; check_cmd_internal_telemetry ; check_cmd_internal_telemetry_counter ; check_cmd_internal_test2json ; check_cmd_covdata ; check_cmd_objdump ; check_cmd_pprof ; check_cmd_test2json ; check_cmd_pack ; check_cmd_distpack ; check_cmd_gkfmt ; check_cmd_api ; check_cmd_asm ; check_cmd_asm_internal_arch ; check_cmd_asm_internal_asm ; check_cmd_asm_internal_flags ; check_cmd_asm_internal_lex ; check_cmd_dist ; check_cmd_trace ; check_cmd_cover ; check_cmd_vet ; check_cmd_cgo ; check_cmd_cgo_internal_cgotest ; check_cmd_cgo_internal_testnocgo ; check_cmd_cgo_internal_testtls ; check_cmd_link ; check_cmd_link_internal_amd64 ; check_cmd_link_internal_arm ; check_cmd_link_internal_arm64 ; check_cmd_link_internal_benchmark ; check_cmd_link_internal_dwtest ; check_cmd_link_internal_ld ; check_cmd_link_internal_loadelf ; check_cmd_link_internal_loader ; check_cmd_link_internal_loadmacho ; check_cmd_link_internal_loadpe ; check_cmd_link_internal_loadxcoff ; check_cmd_link_internal_loong64 ; check_cmd_link_internal_mips ; check_cmd_link_internal_mips64 ; check_cmd_link_internal_ppc64 ; check_cmd_link_internal_riscv64 ; check_cmd_link_internal_s390x ; check_cmd_link_internal_sym ; check_cmd_link_internal_wasm ; check_cmd_link_internal_x86 ; ;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|iter|unique|weak|structs|ioutil|cmplx|uuid|buildinfo|gksym|elf|dwarf|macho|pe|plan9obj|printer|format|comment|doc|gobuild|runtimedebug|plugin|coverage|analysis|jsontext|jsonv2|math|big|fmt|reflect|tzdata|syscall|syscalljs|runtime|internalbisect|internalbyteorder|internalcfg|internaldiff|internalfmtsort|internalgate|internallazyregexp|internallazytemplate|internalnettrace|internaloserror|internalsaferio|internalsingleflight|internalsyslist|internaltxtar|internalunsafeheader|internalbuildcfg|internalchacha8rand|internaldag|internalexportdata|internalplatform|internaltestlog|internalanalysissuitefix|internalanalysissuitevet|internalanalysisunitchecker|internalreflectlite|internalinternalsync|internalxcoff|internalfilepathlite|internalprofile|internalzstd|internalpkgbits|internalstrconv|internalroutebsd|internalfuzz|internalbytealg|internalabi|internalcpu|internalpoll|internalcoverage|internalcoveragecalloc|internalcoveragecfile|internalcoveragecformat|internalcoveragecmerge|internalcoveragedecodecounter|internalcoveragedecodemeta|internalcoverageencodecounter|internalcoverageencodemeta|internalcoveragepods|internalcoveragertcov|internalcoverageslicereader|internalcoverageslicewriter|internalcoveragestringtab|internalcoverageuleb128|internalgoarch|internalgoos|internalgodebug|internalgodebugs|internalgoroot|internalgover|internalgoversion2|internalprofilerecord|internalgoexperiment|internaltrace|internaltraceraw|internaltracetracev2|internaltraceversion|internaltracetesttrace|internaltracetraceviewer|internaltracetraceviewerformat|internaltracetestgen|internaltracetracev1|internalasan|internalmsan|internalrace|internalsynctest|internalcgrouptest|internalnettest|internalobscuretestdata|internaltestenv|internaltesthash|internaltestpty|internalsimdvariants|internalruntimeatomic|internalruntimecgobench|internalruntimecgroup|internalruntimeexithook|internalruntimegc|internalruntimegcscan|internalruntimegcgen|internalruntimemaps|internalruntimemath|internalruntimepproflabel|internalruntimestartlinetest|internalruntimesys|internalruntimesyscalllinux|internalruntimesyscallwindows|internalsyscallexecenv|internalsyscallunix|internalsyscallwindows|internalsyscallwindowsregistry|internalsyscallwindowssysdll|internaltypeserrors|cmdinternalarchive|cmdinternalbio|cmdinternalbrowser|cmdinternalbuildid|cmdinternalcodesign|cmdinternalcov|cmdinternalcovcovcmd|cmdinternaldisasm|cmdinternaldwarf|cmdinternaledit|cmdinternalgcprog|cmdinternalgkobj|cmdinternalhash|cmdinternalmacho|cmdinternalmetadata|cmdinternalobj|cmdinternalobjarm|cmdinternalobjarm64|cmdinternalobjloong64|cmdinternalobjmips|cmdinternalobjppc64|cmdinternalobjriscv|cmdinternalobjs390x|cmdinternalobjwasm|cmdinternalobjx86|cmdinternalobjabi|cmdinternalobjfile|cmdinternalosinfo|cmdinternalpar|cmdinternalpathcache|cmdinternalpgo|cmdinternalpkgpath|cmdinternalpkgpattern|cmdinternalquoted|cmdinternalrobustio|cmdinternalscript|cmdinternalscriptscripttest|cmdinternalsrc|cmdinternalsys|cmdinternaltelemetry|cmdinternaltelemetrycounter|cmdinternaltest2json|cmdcovdata|cmdobjdump|cmdpprof|cmdtest2json|cmdpack|cmddistpack|cmdgkfmt|cmdapi|cmdasm|cmdasminternalarch|cmdasminternalasm|cmdasminternalflags|cmdasminternallex|cmddist|cmdtrace|cmdcover|cmdvet|cmdcgo|cmdcgointernalcgotest|cmdcgointernaltestnocgo|cmdcgointernaltesttls|cmdlink|cmdlinkinternalamd64|cmdlinkinternalarm|cmdlinkinternalarm64|cmdlinkinternalbenchmark|cmdlinkinternaldwtest|cmdlinkinternalld|cmdlinkinternalloadelf|cmdlinkinternalloader|cmdlinkinternalloadmacho|cmdlinkinternalloadpe|cmdlinkinternalloadxcoff|cmdlinkinternalloong64|cmdlinkinternalmips|cmdlinkinternalmips64|cmdlinkinternalppc64|cmdlinkinternalriscv64|cmdlinkinternals390x|cmdlinkinternalsym|cmdlinkinternalwasm|cmdlinkinternalx86|all]" >&2; exit 2 ;;
+cmdvendorgithubcomgooglepprofdriver) check_cmd_vendor_github_com_google_pprof_driver ;;
+cmdvendorgithubcomgooglepprofinternalbinutils) check_cmd_vendor_github_com_google_pprof_internal_binutils ;;
+cmdvendorgithubcomgooglepprofinternaldotwriter) check_cmd_vendor_github_com_google_pprof_internal_dotwriter ;;
+cmdvendorgithubcomgooglepprofinternaldriver) check_cmd_vendor_github_com_google_pprof_internal_driver ;;
+cmdvendorgithubcomgooglepprofinternalelfexec) check_cmd_vendor_github_com_google_pprof_internal_elfexec ;;
+cmdvendorgithubcomgooglepprofinternalgraph) check_cmd_vendor_github_com_google_pprof_internal_graph ;;
+cmdvendorgithubcomgooglepprofinternalmeasurement) check_cmd_vendor_github_com_google_pprof_internal_measurement ;;
+cmdvendorgithubcomgooglepprofinternalplugin) check_cmd_vendor_github_com_google_pprof_internal_plugin ;;
+cmdvendorgithubcomgooglepprofinternalreport) check_cmd_vendor_github_com_google_pprof_internal_report ;;
+cmdvendorgithubcomgooglepprofinternalsymbolizer) check_cmd_vendor_github_com_google_pprof_internal_symbolizer ;;
+cmdvendorgithubcomgooglepprofinternalsymbolz) check_cmd_vendor_github_com_google_pprof_internal_symbolz ;;
+cmdvendorgithubcomgooglepprofinternaltransport) check_cmd_vendor_github_com_google_pprof_internal_transport ;;
+cmdvendorgithubcomgooglepprofprofile) check_cmd_vendor_github_com_google_pprof_profile ;;
+cmdvendorgithubcomgooglepprofthirdpartysvgpan) check_cmd_vendor_github_com_google_pprof_third_party_svgpan ;;
+cmdvendorgithubcomianlancetaylordemangle) check_cmd_vendor_github_com_ianlancetaylor_demangle ;;
+cmdvendorgolangorgxarcharmarmasm) check_cmd_vendor_golang_org_x_arch_arm_armasm ;;
+cmdvendorgolangorgxarcharm64arm64asm) check_cmd_vendor_golang_org_x_arch_arm64_arm64asm ;;
+cmdvendorgolangorgxarchloong64loong64asm) check_cmd_vendor_golang_org_x_arch_loong64_loong64asm ;;
+cmdvendorgolangorgxarchppc64ppc64asm) check_cmd_vendor_golang_org_x_arch_ppc64_ppc64asm ;;
+cmdvendorgolangorgxarchriscv64riscv64asm) check_cmd_vendor_golang_org_x_arch_riscv64_riscv64asm ;;
+cmdvendorgolangorgxarchs390xs390xasm) check_cmd_vendor_golang_org_x_arch_s390x_s390xasm ;;
+cmdvendorgolangorgxarchx86x86asm) check_cmd_vendor_golang_org_x_arch_x86_x86asm ;;
+cmdvendorgolangorgxbuildrelnote) check_cmd_vendor_golang_org_x_build_relnote ;;
+cmdvendorgolangorgxmodinternallazyregexp) check_cmd_vendor_golang_org_x_mod_internal_lazyregexp ;;
+cmdvendorgolangorgxmodmodfile) check_cmd_vendor_golang_org_x_mod_modfile ;;
+cmdvendorgolangorgxmodmodule) check_cmd_vendor_golang_org_x_mod_module ;;
+cmdvendorgolangorgxmodsemver) check_cmd_vendor_golang_org_x_mod_semver ;;
+cmdvendorgolangorgxmodsumdb) check_cmd_vendor_golang_org_x_mod_sumdb ;;
+cmdvendorgolangorgxmodsumdbdirhash) check_cmd_vendor_golang_org_x_mod_sumdb_dirhash ;;
+cmdvendorgolangorgxmodsumdbnote) check_cmd_vendor_golang_org_x_mod_sumdb_note ;;
+cmdvendorgolangorgxmodsumdbtlog) check_cmd_vendor_golang_org_x_mod_sumdb_tlog ;;
+cmdvendorgolangorgxmodzip) check_cmd_vendor_golang_org_x_mod_zip ;;
+cmdvendorgolangorgxsyncerrgroup) check_cmd_vendor_golang_org_x_sync_errgroup ;;
+cmdvendorgolangorgxsyncsemaphore) check_cmd_vendor_golang_org_x_sync_semaphore ;;
+cmdvendorgolangorgxsysplan9) check_cmd_vendor_golang_org_x_sys_plan9 ;;
+cmdvendorgolangorgxsysunix) check_cmd_vendor_golang_org_x_sys_unix ;;
+cmdvendorgolangorgxsyswindows) check_cmd_vendor_golang_org_x_sys_windows ;;
+cmdvendorgolangorgxtelemetry) check_cmd_vendor_golang_org_x_telemetry ;;
+cmdvendorgolangorgxtelemetrycounter) check_cmd_vendor_golang_org_x_telemetry_counter ;;
+cmdvendorgolangorgxtelemetrycountercountertest) check_cmd_vendor_golang_org_x_telemetry_counter_countertest ;;
+cmdvendorgolangorgxtelemetryinternalconfig) check_cmd_vendor_golang_org_x_telemetry_internal_config ;;
+cmdvendorgolangorgxtelemetryinternalconfigstore) check_cmd_vendor_golang_org_x_telemetry_internal_configstore ;;
+cmdvendorgolangorgxtelemetryinternalcounter) check_cmd_vendor_golang_org_x_telemetry_internal_counter ;;
+cmdvendorgolangorgxtelemetryinternalcrashmonitor) check_cmd_vendor_golang_org_x_telemetry_internal_crashmonitor ;;
+cmdvendorgolangorgxtelemetryinternalmmap) check_cmd_vendor_golang_org_x_telemetry_internal_mmap ;;
+cmdvendorgolangorgxtelemetryinternaltelemetry) check_cmd_vendor_golang_org_x_telemetry_internal_telemetry ;;
+cmdvendorgolangorgxtelemetryinternalupload) check_cmd_vendor_golang_org_x_telemetry_internal_upload ;;
+cmdvendorgolangorgxterm) check_cmd_vendor_golang_org_x_term ;;
+cmdvendorgolangorgxtextcases) check_cmd_vendor_golang_org_x_text_cases ;;
+cmdvendorgolangorgxtextinternal) check_cmd_vendor_golang_org_x_text_internal ;;
+cmdvendorgolangorgxtextinternallanguage) check_cmd_vendor_golang_org_x_text_internal_language ;;
+cmdvendorgolangorgxtextinternallanguagecompact) check_cmd_vendor_golang_org_x_text_internal_language_compact ;;
+cmdvendorgolangorgxtextinternaltag) check_cmd_vendor_golang_org_x_text_internal_tag ;;
+cmdvendorgolangorgxtextlanguage) check_cmd_vendor_golang_org_x_text_language ;;
+cmdvendorgolangorgxtexttransform) check_cmd_vendor_golang_org_x_text_transform ;;
+cmdvendorgolangorgxtextunicodenorm) check_cmd_vendor_golang_org_x_text_unicode_norm ;;
+cmdvendorgolangorgxtoolscmdbisect) check_cmd_vendor_golang_org_x_tools_cmd_bisect ;;
+cmdvendorgolangorgxtoolscover) check_cmd_vendor_golang_org_x_tools_cover ;;
+cmdvendorgolangorgxtoolsgogcexportdata) check_cmd_vendor_golang_org_x_tools_go_gcexportdata ;;
+cmdvendorgolangorgxtoolsinternalbisect) check_cmd_vendor_golang_org_x_tools_internal_bisect ;;
+cmdvendorgolangorgxtoolsinternalgcimporter) check_cmd_vendor_golang_org_x_tools_internal_gcimporter ;;
+cmdvendorgolangorgxtoolsinternalpkgbits) check_cmd_vendor_golang_org_x_tools_internal_pkgbits ;;
+cmdvendorrsciomarkdown) check_cmd_vendor_rsc_io_markdown ;;
+vendorgolangorgxcryptochacha20) check_vendor_golang_org_x_crypto_chacha20 ;;
+vendorgolangorgxcryptochacha20poly1305) check_vendor_golang_org_x_crypto_chacha20poly1305 ;;
+vendorgolangorgxcryptocryptobyte) check_vendor_golang_org_x_crypto_cryptobyte ;;
+vendorgolangorgxcryptocryptobyteasn1) check_vendor_golang_org_x_crypto_cryptobyte_asn1 ;;
+vendorgolangorgxcryptohkdf) check_vendor_golang_org_x_crypto_hkdf ;;
+vendorgolangorgxcryptointernalalias) check_vendor_golang_org_x_crypto_internal_alias ;;
+vendorgolangorgxcryptointernalpoly1305) check_vendor_golang_org_x_crypto_internal_poly1305 ;;
+vendorgolangorgxnetdnsdnsmessage) check_vendor_golang_org_x_net_dns_dnsmessage ;;
+vendorgolangorgxnethttphttpguts) check_vendor_golang_org_x_net_http_httpguts ;;
+vendorgolangorgxnethttphttpproxy) check_vendor_golang_org_x_net_http_httpproxy ;;
+vendorgolangorgxnethttp2hpack) check_vendor_golang_org_x_net_http2_hpack ;;
+vendorgolangorgxnetidna) check_vendor_golang_org_x_net_idna ;;
+vendorgolangorgxnetinternalquicquicwire) check_vendor_golang_org_x_net_internal_quic_quicwire ;;
+vendorgolangorgxnetlif) check_vendor_golang_org_x_net_lif ;;
+vendorgolangorgxnetnettest) check_vendor_golang_org_x_net_nettest ;;
+vendorgolangorgxnetquic) check_vendor_golang_org_x_net_quic ;;
+vendorgolangorgxsyscpu) check_vendor_golang_org_x_sys_cpu ;;
+vendorgolangorgxtextsecurebidirule) check_vendor_golang_org_x_text_secure_bidirule ;;
+vendorgolangorgxtexttransform) check_vendor_golang_org_x_text_transform ;;
+vendorgolangorgxtextunicodebidi) check_vendor_golang_org_x_text_unicode_bidi ;;
+vendorgolangorgxtextunicodenorm) check_vendor_golang_org_x_text_unicode_norm ;;
+vendorgolangorgxtoolsgoanalysis) check_vendor_golang_org_x_tools_go_analysis ;;
+vendorgolangorgxtoolsgoanalysisinternalanalysisflags) check_vendor_golang_org_x_tools_go_analysis_internal_analysisflags ;;
+vendorgolangorgxtoolsgoanalysispassesappends) check_vendor_golang_org_x_tools_go_analysis_passes_appends ;;
+vendorgolangorgxtoolsgoanalysispassesasmdecl) check_vendor_golang_org_x_tools_go_analysis_passes_asmdecl ;;
+vendorgolangorgxtoolsgoanalysispassesassign) check_vendor_golang_org_x_tools_go_analysis_passes_assign ;;
+vendorgolangorgxtoolsgoanalysispassesatomic) check_vendor_golang_org_x_tools_go_analysis_passes_atomic ;;
+vendorgolangorgxtoolsgoanalysispassesbools) check_vendor_golang_org_x_tools_go_analysis_passes_bools ;;
+vendorgolangorgxtoolsgoanalysispassesbuildtag) check_vendor_golang_org_x_tools_go_analysis_passes_buildtag ;;
+vendorgolangorgxtoolsgoanalysispassescgocall) check_vendor_golang_org_x_tools_go_analysis_passes_cgocall ;;
+vendorgolangorgxtoolsgoanalysispassescomposite) check_vendor_golang_org_x_tools_go_analysis_passes_composite ;;
+vendorgolangorgxtoolsgoanalysispassescopylock) check_vendor_golang_org_x_tools_go_analysis_passes_copylock ;;
+vendorgolangorgxtoolsgoanalysispassesctrlflow) check_vendor_golang_org_x_tools_go_analysis_passes_ctrlflow ;;
+vendorgolangorgxtoolsgoanalysispassesdefers) check_vendor_golang_org_x_tools_go_analysis_passes_defers ;;
+vendorgolangorgxtoolsgoanalysispassesdirective) check_vendor_golang_org_x_tools_go_analysis_passes_directive ;;
+vendorgolangorgxtoolsgoanalysispasseserrorsas) check_vendor_golang_org_x_tools_go_analysis_passes_errorsas ;;
+vendorgolangorgxtoolsgoanalysispassesframepointer) check_vendor_golang_org_x_tools_go_analysis_passes_framepointer ;;
+vendorgolangorgxtoolsgoanalysispasseshostport) check_vendor_golang_org_x_tools_go_analysis_passes_hostport ;;
+vendorgolangorgxtoolsgoanalysispasseshttpresponse) check_vendor_golang_org_x_tools_go_analysis_passes_httpresponse ;;
+vendorgolangorgxtoolsgoanalysispassesifaceassert) check_vendor_golang_org_x_tools_go_analysis_passes_ifaceassert ;;
+vendorgolangorgxtoolsgoanalysispassesinline) check_vendor_golang_org_x_tools_go_analysis_passes_inline ;;
+vendorgolangorgxtoolsgoanalysispassesinspect) check_vendor_golang_org_x_tools_go_analysis_passes_inspect ;;
+vendorgolangorgxtoolsgoanalysispassesinternalgofixdirective) check_vendor_golang_org_x_tools_go_analysis_passes_internal_gofixdirective ;;
+vendorgolangorgxtoolsgoanalysispassesloopclosure) check_vendor_golang_org_x_tools_go_analysis_passes_loopclosure ;;
+vendorgolangorgxtoolsgoanalysispasseslostcancel) check_vendor_golang_org_x_tools_go_analysis_passes_lostcancel ;;
+vendorgolangorgxtoolsgoanalysispassesmodernize) check_vendor_golang_org_x_tools_go_analysis_passes_modernize ;;
+vendorgolangorgxtoolsgoanalysispassesnilfunc) check_vendor_golang_org_x_tools_go_analysis_passes_nilfunc ;;
+vendorgolangorgxtoolsgoanalysispassesprintf) check_vendor_golang_org_x_tools_go_analysis_passes_printf ;;
+vendorgolangorgxtoolsgoanalysispassesscannererr) check_vendor_golang_org_x_tools_go_analysis_passes_scannererr ;;
+vendorgolangorgxtoolsgoanalysispassesshift) check_vendor_golang_org_x_tools_go_analysis_passes_shift ;;
+vendorgolangorgxtoolsgoanalysispassessigchanyzer) check_vendor_golang_org_x_tools_go_analysis_passes_sigchanyzer ;;
+vendorgolangorgxtoolsgoanalysispassesslog) check_vendor_golang_org_x_tools_go_analysis_passes_slog ;;
+vendorgolangorgxtoolsgoanalysispassessqlrowserr) check_vendor_golang_org_x_tools_go_analysis_passes_sqlrowserr ;;
+vendorgolangorgxtoolsgoanalysispassesstdmethods) check_vendor_golang_org_x_tools_go_analysis_passes_stdmethods ;;
+vendorgolangorgxtoolsgoanalysispassesstdversion) check_vendor_golang_org_x_tools_go_analysis_passes_stdversion ;;
+vendorgolangorgxtoolsgoanalysispassesstringintconv) check_vendor_golang_org_x_tools_go_analysis_passes_stringintconv ;;
+vendorgolangorgxtoolsgoanalysispassesstructtag) check_vendor_golang_org_x_tools_go_analysis_passes_structtag ;;
+vendorgolangorgxtoolsgoanalysispassestestinggoroutine) check_vendor_golang_org_x_tools_go_analysis_passes_testinggoroutine ;;
+vendorgolangorgxtoolsgoanalysispassestests) check_vendor_golang_org_x_tools_go_analysis_passes_tests ;;
+vendorgolangorgxtoolsgoanalysispassestimeformat) check_vendor_golang_org_x_tools_go_analysis_passes_timeformat ;;
+vendorgolangorgxtoolsgoanalysispassesunmarshal) check_vendor_golang_org_x_tools_go_analysis_passes_unmarshal ;;
+vendorgolangorgxtoolsgoanalysispassesunreachable) check_vendor_golang_org_x_tools_go_analysis_passes_unreachable ;;
+vendorgolangorgxtoolsgoanalysispassesunsafeptr) check_vendor_golang_org_x_tools_go_analysis_passes_unsafeptr ;;
+vendorgolangorgxtoolsgoanalysispassesunusedresult) check_vendor_golang_org_x_tools_go_analysis_passes_unusedresult ;;
+vendorgolangorgxtoolsgoanalysispasseswaitgroup) check_vendor_golang_org_x_tools_go_analysis_passes_waitgroup ;;
+vendorgolangorgxtoolsgoanalysissuitefix) check_vendor_golang_org_x_tools_go_analysis_suite_fix ;;
+vendorgolangorgxtoolsgoanalysissuitevet) check_vendor_golang_org_x_tools_go_analysis_suite_vet ;;
+vendorgolangorgxtoolsgoanalysisunitchecker) check_vendor_golang_org_x_tools_go_analysis_unitchecker ;;
+vendorgolangorgxtoolsgoastastutil) check_vendor_golang_org_x_tools_go_ast_astutil ;;
+vendorgolangorgxtoolsgoastedge) check_vendor_golang_org_x_tools_go_ast_edge ;;
+vendorgolangorgxtoolsgoastinspector) check_vendor_golang_org_x_tools_go_ast_inspector ;;
+vendorgolangorgxtoolsgocfg) check_vendor_golang_org_x_tools_go_cfg ;;
+vendorgolangorgxtoolsgogcexportdata) check_vendor_golang_org_x_tools_go_gcexportdata ;;
+vendorgolangorgxtoolsgotypesobjectpath) check_vendor_golang_org_x_tools_go_types_objectpath ;;
+vendorgolangorgxtoolsgotypestypeutil) check_vendor_golang_org_x_tools_go_types_typeutil ;;
+vendorgolangorgxtoolsinternalanalysisanalyzerutil) check_vendor_golang_org_x_tools_internal_analysis_analyzerutil ;;
+vendorgolangorgxtoolsinternalanalysisdriverutil) check_vendor_golang_org_x_tools_internal_analysis_driverutil ;;
+vendorgolangorgxtoolsinternalanalysisintconv) check_vendor_golang_org_x_tools_internal_analysis_intconv ;;
+vendorgolangorgxtoolsinternalanalysistypeindex) check_vendor_golang_org_x_tools_internal_analysis_typeindex ;;
+vendorgolangorgxtoolsinternalastutil) check_vendor_golang_org_x_tools_internal_astutil ;;
+vendorgolangorgxtoolsinternalastutilfree) check_vendor_golang_org_x_tools_internal_astutil_free ;;
+vendorgolangorgxtoolsinternalcursorutil) check_vendor_golang_org_x_tools_internal_cursorutil ;;
+vendorgolangorgxtoolsinternaldiff) check_vendor_golang_org_x_tools_internal_diff ;;
+vendorgolangorgxtoolsinternaldifflcs) check_vendor_golang_org_x_tools_internal_diff_lcs ;;
+vendorgolangorgxtoolsinternalfacts) check_vendor_golang_org_x_tools_internal_facts ;;
+vendorgolangorgxtoolsinternalfmtstr) check_vendor_golang_org_x_tools_internal_fmtstr ;;
+vendorgolangorgxtoolsinternalgcimporter) check_vendor_golang_org_x_tools_internal_gcimporter ;;
+vendorgolangorgxtoolsinternalmoreiters) check_vendor_golang_org_x_tools_internal_moreiters ;;
+vendorgolangorgxtoolsinternalmoremaps) check_vendor_golang_org_x_tools_internal_moremaps ;;
+vendorgolangorgxtoolsinternalpackagepath) check_vendor_golang_org_x_tools_internal_packagepath ;;
+vendorgolangorgxtoolsinternalpkgbits) check_vendor_golang_org_x_tools_internal_pkgbits ;;
+vendorgolangorgxtoolsinternalrefactor) check_vendor_golang_org_x_tools_internal_refactor ;;
+vendorgolangorgxtoolsinternalrefactorinline) check_vendor_golang_org_x_tools_internal_refactor_inline ;;
+vendorgolangorgxtoolsinternalstdlib) check_vendor_golang_org_x_tools_internal_stdlib ;;
+vendorgolangorgxtoolsinternaltypeparams) check_vendor_golang_org_x_tools_internal_typeparams ;;
+vendorgolangorgxtoolsinternaltypesinternal) check_vendor_golang_org_x_tools_internal_typesinternal ;;
+vendorgolangorgxtoolsinternaltypesinternaltypeindex) check_vendor_golang_org_x_tools_internal_typesinternal_typeindex ;;
+vendorgolangorgxtoolsinternalversions) check_vendor_golang_org_x_tools_internal_versions ;;
+vendorgolangorgxtoolsrefactorsatisfy) check_vendor_golang_org_x_tools_refactor_satisfy ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid; check_buildinfo; check_gksym; check_elf; check_dwarf; check_macho; check_pe; check_plan9obj; check_printer; check_format; check_comment; check_doc; check_gobuild; check_runtimedebug; check_plugin; check_coverage; check_analysis; check_jsontext; check_jsonv2; check_math; check_big; check_fmt; check_reflect; check_tzdata; check_syscall; check_syscalljs; check_runtime; check_internal_bisect; check_internal_byteorder; check_internal_cfg; check_internal_diff; check_internal_fmtsort; check_internal_gate; check_internal_lazyregexp; check_internal_lazytemplate; check_internal_nettrace; check_internal_oserror; check_internal_saferio; check_internal_singleflight; check_internal_syslist; check_internal_txtar; check_internal_unsafeheader; check_internal_buildcfg ; check_internal_chacha8rand ; check_internal_dag ; check_internal_exportdata ; check_internal_platform ; check_internal_testlog ; check_internal_analysissuitefix ; check_internal_analysissuitevet ; check_internal_analysisunitchecker ; check_internal_reflectlite ; check_internal_internalsync ; check_internal_xcoff ; check_internal_filepathlite ; check_internal_profile ; check_internal_zstd ; check_internal_pkgbits ; check_internal_strconv ; check_internal_routebsd ; check_internal_fuzz ; check_internal_bytealg ; check_internal_abi ; check_internal_cpu ; check_internal_poll ; check_internal_coverage ; check_internal_coveragecalloc ; check_internal_coveragecfile ; check_internal_coveragecformat ; check_internal_coveragecmerge ; check_internal_coveragedecodecounter ; check_internal_coveragedecodemeta ; check_internal_coverageencodecounter ; check_internal_coverageencodemeta ; check_internal_coveragepods ; check_internal_coveragertcov ; check_internal_coverageslicereader ; check_internal_coverageslicewriter ; check_internal_coveragestringtab ; check_internal_coverageuleb128; check_internal_goarch ; check_internal_goos ; check_internal_godebug ; check_internal_godebugs ; check_internal_goroot ; check_internal_gover ; check_internal_goversion2 ; check_internal_profilerecord ; check_internal_goexperiment ; check_internal_trace ; check_internal_traceraw ; check_internal_tracetracev2 ; check_internal_traceversion ; check_internal_tracetesttrace ; check_internal_tracetraceviewer ; check_internal_tracetraceviewerformat ; check_internal_tracetestgen ; check_internal_tracetracev1 ; check_internal_asan ; check_internal_msan ; check_internal_race ; check_internal_synctest ; check_internal_cgrouptest ; check_internal_nettest ; check_internal_obscuretestdata ; check_internal_testenv ; check_internal_testhash ; check_internal_testpty ; check_internal_simdvariants ; check_internal_runtimeatomic ; check_internal_runtimecgobench ; check_internal_runtimecgroup ; check_internal_runtimeexithook ; check_internal_runtimegc ; check_internal_runtimegcscan ; check_internal_runtimegcgen ; check_internal_runtimemaps ; check_internal_runtimemath ; check_internal_runtimepproflabel ; check_internal_runtimestartlinetest ; check_internal_runtimesys ; check_internal_runtimesyscalllinux ; check_internal_runtimesyscallwindows ; check_internal_syscall_execenv ; check_internal_syscall_unix ; check_internal_syscall_windows ; check_internal_syscall_windows_registry ; check_internal_syscall_windows_sysdll ; check_internal_types_errors ; check_cmd_internal_archive ; check_cmd_internal_bio ; check_cmd_internal_browser ; check_cmd_internal_buildid ; check_cmd_internal_codesign ; check_cmd_internal_cov ; check_cmd_internal_cov_covcmd ; check_cmd_internal_disasm ; check_cmd_internal_dwarf ; check_cmd_internal_edit ; check_cmd_internal_gcprog ; check_cmd_internal_gkobj ; check_cmd_internal_hash ; check_cmd_internal_macho ; check_cmd_internal_metadata ; check_cmd_internal_obj ; check_cmd_internal_obj_arm ; check_cmd_internal_obj_arm64 ; check_cmd_internal_obj_loong64 ; check_cmd_internal_obj_mips ; check_cmd_internal_obj_ppc64 ; check_cmd_internal_obj_riscv ; check_cmd_internal_obj_s390x ; check_cmd_internal_obj_wasm ; check_cmd_internal_obj_x86 ; check_cmd_internal_objabi ; check_cmd_internal_objfile ; check_cmd_internal_osinfo ; check_cmd_internal_par ; check_cmd_internal_pathcache ; check_cmd_internal_pgo ; check_cmd_internal_pkgpath ; check_cmd_internal_pkgpattern ; check_cmd_internal_quoted ; check_cmd_internal_robustio ; check_cmd_internal_script ; check_cmd_internal_script_scripttest ; check_cmd_internal_src ; check_cmd_internal_sys ; check_cmd_internal_telemetry ; check_cmd_internal_telemetry_counter ; check_cmd_internal_test2json ; check_cmd_covdata ; check_cmd_objdump ; check_cmd_pprof ; check_cmd_test2json ; check_cmd_pack ; check_cmd_distpack ; check_cmd_gkfmt ; check_cmd_api ; check_cmd_asm ; check_cmd_asm_internal_arch ; check_cmd_asm_internal_asm ; check_cmd_asm_internal_flags ; check_cmd_asm_internal_lex ; check_cmd_dist ; check_cmd_trace ; check_cmd_cover ; check_cmd_vet ; check_cmd_cgo ; check_cmd_cgo_internal_cgotest ; check_cmd_cgo_internal_testnocgo ; check_cmd_cgo_internal_testtls ; check_cmd_link ; check_cmd_link_internal_amd64 ; check_cmd_link_internal_arm ; check_cmd_link_internal_arm64 ; check_cmd_link_internal_benchmark ; check_cmd_link_internal_dwtest ; check_cmd_link_internal_ld ; check_cmd_link_internal_loadelf ; check_cmd_link_internal_loader ; check_cmd_link_internal_loadmacho ; check_cmd_link_internal_loadpe ; check_cmd_link_internal_loadxcoff ; check_cmd_link_internal_loong64 ; check_cmd_link_internal_mips ; check_cmd_link_internal_mips64 ; check_cmd_link_internal_ppc64 ; check_cmd_link_internal_riscv64 ; check_cmd_link_internal_s390x ; check_cmd_link_internal_sym ; check_cmd_link_internal_wasm ; check_cmd_link_internal_x86; check_cmd_vendor_github_com_google_pprof_driver; check_cmd_vendor_github_com_google_pprof_internal_binutils; check_cmd_vendor_github_com_google_pprof_internal_dotwriter; check_cmd_vendor_github_com_google_pprof_internal_driver; check_cmd_vendor_github_com_google_pprof_internal_elfexec; check_cmd_vendor_github_com_google_pprof_internal_graph; check_cmd_vendor_github_com_google_pprof_internal_measurement; check_cmd_vendor_github_com_google_pprof_internal_plugin; check_cmd_vendor_github_com_google_pprof_internal_report; check_cmd_vendor_github_com_google_pprof_internal_symbolizer; check_cmd_vendor_github_com_google_pprof_internal_symbolz; check_cmd_vendor_github_com_google_pprof_internal_transport; check_cmd_vendor_github_com_google_pprof_profile; check_cmd_vendor_github_com_google_pprof_third_party_svgpan; check_cmd_vendor_github_com_ianlancetaylor_demangle; check_cmd_vendor_golang_org_x_arch_arm_armasm; check_cmd_vendor_golang_org_x_arch_arm64_arm64asm; check_cmd_vendor_golang_org_x_arch_loong64_loong64asm; check_cmd_vendor_golang_org_x_arch_ppc64_ppc64asm; check_cmd_vendor_golang_org_x_arch_riscv64_riscv64asm; check_cmd_vendor_golang_org_x_arch_s390x_s390xasm; check_cmd_vendor_golang_org_x_arch_x86_x86asm; check_cmd_vendor_golang_org_x_build_relnote; check_cmd_vendor_golang_org_x_mod_internal_lazyregexp; check_cmd_vendor_golang_org_x_mod_modfile; check_cmd_vendor_golang_org_x_mod_module; check_cmd_vendor_golang_org_x_mod_semver; check_cmd_vendor_golang_org_x_mod_sumdb; check_cmd_vendor_golang_org_x_mod_sumdb_dirhash; check_cmd_vendor_golang_org_x_mod_sumdb_note; check_cmd_vendor_golang_org_x_mod_sumdb_tlog; check_cmd_vendor_golang_org_x_mod_zip; check_cmd_vendor_golang_org_x_sync_errgroup; check_cmd_vendor_golang_org_x_sync_semaphore; check_cmd_vendor_golang_org_x_sys_plan9; check_cmd_vendor_golang_org_x_sys_unix; check_cmd_vendor_golang_org_x_sys_windows; check_cmd_vendor_golang_org_x_telemetry; check_cmd_vendor_golang_org_x_telemetry_counter; check_cmd_vendor_golang_org_x_telemetry_counter_countertest; check_cmd_vendor_golang_org_x_telemetry_internal_config; check_cmd_vendor_golang_org_x_telemetry_internal_configstore; check_cmd_vendor_golang_org_x_telemetry_internal_counter; check_cmd_vendor_golang_org_x_telemetry_internal_crashmonitor; check_cmd_vendor_golang_org_x_telemetry_internal_mmap; check_cmd_vendor_golang_org_x_telemetry_internal_telemetry; check_cmd_vendor_golang_org_x_telemetry_internal_upload; check_cmd_vendor_golang_org_x_term; check_cmd_vendor_golang_org_x_text_cases; check_cmd_vendor_golang_org_x_text_internal; check_cmd_vendor_golang_org_x_text_internal_language; check_cmd_vendor_golang_org_x_text_internal_language_compact; check_cmd_vendor_golang_org_x_text_internal_tag; check_cmd_vendor_golang_org_x_text_language; check_cmd_vendor_golang_org_x_text_transform; check_cmd_vendor_golang_org_x_text_unicode_norm; check_cmd_vendor_golang_org_x_tools_cmd_bisect; check_cmd_vendor_golang_org_x_tools_cover; check_cmd_vendor_golang_org_x_tools_go_gcexportdata; check_cmd_vendor_golang_org_x_tools_internal_bisect; check_cmd_vendor_golang_org_x_tools_internal_gcimporter; check_cmd_vendor_golang_org_x_tools_internal_pkgbits; check_cmd_vendor_rsc_io_markdown; check_vendor_golang_org_x_crypto_chacha20; check_vendor_golang_org_x_crypto_chacha20poly1305; check_vendor_golang_org_x_crypto_cryptobyte; check_vendor_golang_org_x_crypto_cryptobyte_asn1; check_vendor_golang_org_x_crypto_hkdf; check_vendor_golang_org_x_crypto_internal_alias; check_vendor_golang_org_x_crypto_internal_poly1305; check_vendor_golang_org_x_net_dns_dnsmessage; check_vendor_golang_org_x_net_http_httpguts; check_vendor_golang_org_x_net_http_httpproxy; check_vendor_golang_org_x_net_http2_hpack; check_vendor_golang_org_x_net_idna; check_vendor_golang_org_x_net_internal_quic_quicwire; check_vendor_golang_org_x_net_lif; check_vendor_golang_org_x_net_nettest; check_vendor_golang_org_x_net_quic; check_vendor_golang_org_x_sys_cpu; check_vendor_golang_org_x_text_secure_bidirule; check_vendor_golang_org_x_text_transform; check_vendor_golang_org_x_text_unicode_bidi; check_vendor_golang_org_x_text_unicode_norm; check_vendor_golang_org_x_tools_go_analysis; check_vendor_golang_org_x_tools_go_analysis_internal_analysisflags; check_vendor_golang_org_x_tools_go_analysis_passes_appends; check_vendor_golang_org_x_tools_go_analysis_passes_asmdecl; check_vendor_golang_org_x_tools_go_analysis_passes_assign; check_vendor_golang_org_x_tools_go_analysis_passes_atomic; check_vendor_golang_org_x_tools_go_analysis_passes_bools; check_vendor_golang_org_x_tools_go_analysis_passes_buildtag; check_vendor_golang_org_x_tools_go_analysis_passes_cgocall; check_vendor_golang_org_x_tools_go_analysis_passes_composite; check_vendor_golang_org_x_tools_go_analysis_passes_copylock; check_vendor_golang_org_x_tools_go_analysis_passes_ctrlflow; check_vendor_golang_org_x_tools_go_analysis_passes_defers; check_vendor_golang_org_x_tools_go_analysis_passes_directive; check_vendor_golang_org_x_tools_go_analysis_passes_errorsas; check_vendor_golang_org_x_tools_go_analysis_passes_framepointer; check_vendor_golang_org_x_tools_go_analysis_passes_hostport; check_vendor_golang_org_x_tools_go_analysis_passes_httpresponse; check_vendor_golang_org_x_tools_go_analysis_passes_ifaceassert; check_vendor_golang_org_x_tools_go_analysis_passes_inline; check_vendor_golang_org_x_tools_go_analysis_passes_inspect; check_vendor_golang_org_x_tools_go_analysis_passes_internal_gofixdirective; check_vendor_golang_org_x_tools_go_analysis_passes_loopclosure; check_vendor_golang_org_x_tools_go_analysis_passes_lostcancel; check_vendor_golang_org_x_tools_go_analysis_passes_modernize; check_vendor_golang_org_x_tools_go_analysis_passes_nilfunc; check_vendor_golang_org_x_tools_go_analysis_passes_printf; check_vendor_golang_org_x_tools_go_analysis_passes_scannererr; check_vendor_golang_org_x_tools_go_analysis_passes_shift; check_vendor_golang_org_x_tools_go_analysis_passes_sigchanyzer; check_vendor_golang_org_x_tools_go_analysis_passes_slog; check_vendor_golang_org_x_tools_go_analysis_passes_sqlrowserr; check_vendor_golang_org_x_tools_go_analysis_passes_stdmethods; check_vendor_golang_org_x_tools_go_analysis_passes_stdversion; check_vendor_golang_org_x_tools_go_analysis_passes_stringintconv; check_vendor_golang_org_x_tools_go_analysis_passes_structtag; check_vendor_golang_org_x_tools_go_analysis_passes_testinggoroutine; check_vendor_golang_org_x_tools_go_analysis_passes_tests; check_vendor_golang_org_x_tools_go_analysis_passes_timeformat; check_vendor_golang_org_x_tools_go_analysis_passes_unmarshal; check_vendor_golang_org_x_tools_go_analysis_passes_unreachable; check_vendor_golang_org_x_tools_go_analysis_passes_unsafeptr; check_vendor_golang_org_x_tools_go_analysis_passes_unusedresult; check_vendor_golang_org_x_tools_go_analysis_passes_waitgroup; check_vendor_golang_org_x_tools_go_analysis_suite_fix; check_vendor_golang_org_x_tools_go_analysis_suite_vet; check_vendor_golang_org_x_tools_go_analysis_unitchecker; check_vendor_golang_org_x_tools_go_ast_astutil; check_vendor_golang_org_x_tools_go_ast_edge; check_vendor_golang_org_x_tools_go_ast_inspector; check_vendor_golang_org_x_tools_go_cfg; check_vendor_golang_org_x_tools_go_gcexportdata; check_vendor_golang_org_x_tools_go_types_objectpath; check_vendor_golang_org_x_tools_go_types_typeutil; check_vendor_golang_org_x_tools_internal_analysis_analyzerutil; check_vendor_golang_org_x_tools_internal_analysis_driverutil; check_vendor_golang_org_x_tools_internal_analysis_intconv; check_vendor_golang_org_x_tools_internal_analysis_typeindex; check_vendor_golang_org_x_tools_internal_astutil; check_vendor_golang_org_x_tools_internal_astutil_free; check_vendor_golang_org_x_tools_internal_cursorutil; check_vendor_golang_org_x_tools_internal_diff; check_vendor_golang_org_x_tools_internal_diff_lcs; check_vendor_golang_org_x_tools_internal_facts; check_vendor_golang_org_x_tools_internal_fmtstr; check_vendor_golang_org_x_tools_internal_gcimporter; check_vendor_golang_org_x_tools_internal_moreiters; check_vendor_golang_org_x_tools_internal_moremaps; check_vendor_golang_org_x_tools_internal_packagepath; check_vendor_golang_org_x_tools_internal_pkgbits; check_vendor_golang_org_x_tools_internal_refactor; check_vendor_golang_org_x_tools_internal_refactor_inline; check_vendor_golang_org_x_tools_internal_stdlib; check_vendor_golang_org_x_tools_internal_typeparams; check_vendor_golang_org_x_tools_internal_typesinternal; check_vendor_golang_org_x_tools_internal_typesinternal_typeindex; check_vendor_golang_org_x_tools_internal_versions; check_vendor_golang_org_x_tools_refactor_satisfy ;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|iter|unique|weak|structs|ioutil|cmplx|uuid|buildinfo|gksym|elf|dwarf|macho|pe|plan9obj|printer|format|comment|doc|gobuild|runtimedebug|plugin|coverage|analysis|jsontext|jsonv2|math|big|fmt|reflect|tzdata|syscall|syscalljs|runtime|internalbisect|internalbyteorder|internalcfg|internaldiff|internalfmtsort|internalgate|internallazyregexp|internallazytemplate|internalnettrace|internaloserror|internalsaferio|internalsingleflight|internalsyslist|internaltxtar|internalunsafeheader|internalbuildcfg|internalchacha8rand|internaldag|internalexportdata|internalplatform|internaltestlog|internalanalysissuitefix|internalanalysissuitevet|internalanalysisunitchecker|internalreflectlite|internalinternalsync|internalxcoff|internalfilepathlite|internalprofile|internalzstd|internalpkgbits|internalstrconv|internalroutebsd|internalfuzz|internalbytealg|internalabi|internalcpu|internalpoll|internalcoverage|internalcoveragecalloc|internalcoveragecfile|internalcoveragecformat|internalcoveragecmerge|internalcoveragedecodecounter|internalcoveragedecodemeta|internalcoverageencodecounter|internalcoverageencodemeta|internalcoveragepods|internalcoveragertcov|internalcoverageslicereader|internalcoverageslicewriter|internalcoveragestringtab|internalcoverageuleb128|internalgoarch|internalgoos|internalgodebug|internalgodebugs|internalgoroot|internalgover|internalgoversion2|internalprofilerecord|internalgoexperiment|internaltrace|internaltraceraw|internaltracetracev2|internaltraceversion|internaltracetesttrace|internaltracetraceviewer|internaltracetraceviewerformat|internaltracetestgen|internaltracetracev1|internalasan|internalmsan|internalrace|internalsynctest|internalcgrouptest|internalnettest|internalobscuretestdata|internaltestenv|internaltesthash|internaltestpty|internalsimdvariants|internalruntimeatomic|internalruntimecgobench|internalruntimecgroup|internalruntimeexithook|internalruntimegc|internalruntimegcscan|internalruntimegcgen|internalruntimemaps|internalruntimemath|internalruntimepproflabel|internalruntimestartlinetest|internalruntimesys|internalruntimesyscalllinux|internalruntimesyscallwindows|internalsyscallexecenv|internalsyscallunix|internalsyscallwindows|internalsyscallwindowsregistry|internalsyscallwindowssysdll|internaltypeserrors|cmdinternalarchive|cmdinternalbio|cmdinternalbrowser|cmdinternalbuildid|cmdinternalcodesign|cmdinternalcov|cmdinternalcovcovcmd|cmdinternaldisasm|cmdinternaldwarf|cmdinternaledit|cmdinternalgcprog|cmdinternalgkobj|cmdinternalhash|cmdinternalmacho|cmdinternalmetadata|cmdinternalobj|cmdinternalobjarm|cmdinternalobjarm64|cmdinternalobjloong64|cmdinternalobjmips|cmdinternalobjppc64|cmdinternalobjriscv|cmdinternalobjs390x|cmdinternalobjwasm|cmdinternalobjx86|cmdinternalobjabi|cmdinternalobjfile|cmdinternalosinfo|cmdinternalpar|cmdinternalpathcache|cmdinternalpgo|cmdinternalpkgpath|cmdinternalpkgpattern|cmdinternalquoted|cmdinternalrobustio|cmdinternalscript|cmdinternalscriptscripttest|cmdinternalsrc|cmdinternalsys|cmdinternaltelemetry|cmdinternaltelemetrycounter|cmdinternaltest2json|cmdcovdata|cmdobjdump|cmdpprof|cmdtest2json|cmdpack|cmddistpack|cmdgkfmt|cmdapi|cmdasm|cmdasminternalarch|cmdasminternalasm|cmdasminternalflags|cmdasminternallex|cmddist|cmdtrace|cmdcover|cmdvet|cmdcgo|cmdcgointernalcgotest|cmdcgointernaltestnocgo|cmdcgointernaltesttls|cmdlink|cmdlinkinternalamd64|cmdlinkinternalarm|cmdlinkinternalarm64|cmdlinkinternalbenchmark|cmdlinkinternaldwtest|cmdlinkinternalld|cmdlinkinternalloadelf|cmdlinkinternalloader|cmdlinkinternalloadmacho|cmdlinkinternalloadpe|cmdlinkinternalloadxcoff|cmdlinkinternalloong64|cmdlinkinternalmips|cmdlinkinternalmips64|cmdlinkinternalppc64|cmdlinkinternalriscv64|cmdlinkinternals390x|cmdlinkinternalsym|cmdlinkinternalwasm|cmdlinkinternalx86|cmdvendorgithubcomgooglepprofdriver|cmdvendorgithubcomgooglepprofinternalbinutils|cmdvendorgithubcomgooglepprofinternaldotwriter|cmdvendorgithubcomgooglepprofinternaldriver|cmdvendorgithubcomgooglepprofinternalelfexec|cmdvendorgithubcomgooglepprofinternalgraph|cmdvendorgithubcomgooglepprofinternalmeasurement|cmdvendorgithubcomgooglepprofinternalplugin|cmdvendorgithubcomgooglepprofinternalreport|cmdvendorgithubcomgooglepprofinternalsymbolizer|cmdvendorgithubcomgooglepprofinternalsymbolz|cmdvendorgithubcomgooglepprofinternaltransport|cmdvendorgithubcomgooglepprofprofile|cmdvendorgithubcomgooglepprofthirdpartysvgpan|cmdvendorgithubcomianlancetaylordemangle|cmdvendorgolangorgxarcharmarmasm|cmdvendorgolangorgxarcharm64arm64asm|cmdvendorgolangorgxarchloong64loong64asm|cmdvendorgolangorgxarchppc64ppc64asm|cmdvendorgolangorgxarchriscv64riscv64asm|cmdvendorgolangorgxarchs390xs390xasm|cmdvendorgolangorgxarchx86x86asm|cmdvendorgolangorgxbuildrelnote|cmdvendorgolangorgxmodinternallazyregexp|cmdvendorgolangorgxmodmodfile|cmdvendorgolangorgxmodmodule|cmdvendorgolangorgxmodsemver|cmdvendorgolangorgxmodsumdb|cmdvendorgolangorgxmodsumdbdirhash|cmdvendorgolangorgxmodsumdbnote|cmdvendorgolangorgxmodsumdbtlog|cmdvendorgolangorgxmodzip|cmdvendorgolangorgxsyncerrgroup|cmdvendorgolangorgxsyncsemaphore|cmdvendorgolangorgxsysplan9|cmdvendorgolangorgxsysunix|cmdvendorgolangorgxsyswindows|cmdvendorgolangorgxtelemetry|cmdvendorgolangorgxtelemetrycounter|cmdvendorgolangorgxtelemetrycountercountertest|cmdvendorgolangorgxtelemetryinternalconfig|cmdvendorgolangorgxtelemetryinternalconfigstore|cmdvendorgolangorgxtelemetryinternalcounter|cmdvendorgolangorgxtelemetryinternalcrashmonitor|cmdvendorgolangorgxtelemetryinternalmmap|cmdvendorgolangorgxtelemetryinternaltelemetry|cmdvendorgolangorgxtelemetryinternalupload|cmdvendorgolangorgxterm|cmdvendorgolangorgxtextcases|cmdvendorgolangorgxtextinternal|cmdvendorgolangorgxtextinternallanguage|cmdvendorgolangorgxtextinternallanguagecompact|cmdvendorgolangorgxtextinternaltag|cmdvendorgolangorgxtextlanguage|cmdvendorgolangorgxtexttransform|cmdvendorgolangorgxtextunicodenorm|cmdvendorgolangorgxtoolscmdbisect|cmdvendorgolangorgxtoolscover|cmdvendorgolangorgxtoolsgogcexportdata|cmdvendorgolangorgxtoolsinternalbisect|cmdvendorgolangorgxtoolsinternalgcimporter|cmdvendorgolangorgxtoolsinternalpkgbits|cmdvendorrsciomarkdown|vendorgolangorgxcryptochacha20|vendorgolangorgxcryptochacha20poly1305|vendorgolangorgxcryptocryptobyte|vendorgolangorgxcryptocryptobyteasn1|vendorgolangorgxcryptohkdf|vendorgolangorgxcryptointernalalias|vendorgolangorgxcryptointernalpoly1305|vendorgolangorgxnetdnsdnsmessage|vendorgolangorgxnethttphttpguts|vendorgolangorgxnethttphttpproxy|vendorgolangorgxnethttp2hpack|vendorgolangorgxnetidna|vendorgolangorgxnetinternalquicquicwire|vendorgolangorgxnetlif|vendorgolangorgxnetnettest|vendorgolangorgxnetquic|vendorgolangorgxsyscpu|vendorgolangorgxtextsecurebidirule|vendorgolangorgxtexttransform|vendorgolangorgxtextunicodebidi|vendorgolangorgxtextunicodenorm|vendorgolangorgxtoolsgoanalysis|vendorgolangorgxtoolsgoanalysisinternalanalysisflags|vendorgolangorgxtoolsgoanalysispassesappends|vendorgolangorgxtoolsgoanalysispassesasmdecl|vendorgolangorgxtoolsgoanalysispassesassign|vendorgolangorgxtoolsgoanalysispassesatomic|vendorgolangorgxtoolsgoanalysispassesbools|vendorgolangorgxtoolsgoanalysispassesbuildtag|vendorgolangorgxtoolsgoanalysispassescgocall|vendorgolangorgxtoolsgoanalysispassescomposite|vendorgolangorgxtoolsgoanalysispassescopylock|vendorgolangorgxtoolsgoanalysispassesctrlflow|vendorgolangorgxtoolsgoanalysispassesdefers|vendorgolangorgxtoolsgoanalysispassesdirective|vendorgolangorgxtoolsgoanalysispasseserrorsas|vendorgolangorgxtoolsgoanalysispassesframepointer|vendorgolangorgxtoolsgoanalysispasseshostport|vendorgolangorgxtoolsgoanalysispasseshttpresponse|vendorgolangorgxtoolsgoanalysispassesifaceassert|vendorgolangorgxtoolsgoanalysispassesinline|vendorgolangorgxtoolsgoanalysispassesinspect|vendorgolangorgxtoolsgoanalysispassesinternalgofixdirective|vendorgolangorgxtoolsgoanalysispassesloopclosure|vendorgolangorgxtoolsgoanalysispasseslostcancel|vendorgolangorgxtoolsgoanalysispassesmodernize|vendorgolangorgxtoolsgoanalysispassesnilfunc|vendorgolangorgxtoolsgoanalysispassesprintf|vendorgolangorgxtoolsgoanalysispassesscannererr|vendorgolangorgxtoolsgoanalysispassesshift|vendorgolangorgxtoolsgoanalysispassessigchanyzer|vendorgolangorgxtoolsgoanalysispassesslog|vendorgolangorgxtoolsgoanalysispassessqlrowserr|vendorgolangorgxtoolsgoanalysispassesstdmethods|vendorgolangorgxtoolsgoanalysispassesstdversion|vendorgolangorgxtoolsgoanalysispassesstringintconv|vendorgolangorgxtoolsgoanalysispassesstructtag|vendorgolangorgxtoolsgoanalysispassestestinggoroutine|vendorgolangorgxtoolsgoanalysispassestests|vendorgolangorgxtoolsgoanalysispassestimeformat|vendorgolangorgxtoolsgoanalysispassesunmarshal|vendorgolangorgxtoolsgoanalysispassesunreachable|vendorgolangorgxtoolsgoanalysispassesunsafeptr|vendorgolangorgxtoolsgoanalysispassesunusedresult|vendorgolangorgxtoolsgoanalysispasseswaitgroup|vendorgolangorgxtoolsgoanalysissuitefix|vendorgolangorgxtoolsgoanalysissuitevet|vendorgolangorgxtoolsgoanalysisunitchecker|vendorgolangorgxtoolsgoastastutil|vendorgolangorgxtoolsgoastedge|vendorgolangorgxtoolsgoastinspector|vendorgolangorgxtoolsgocfg|vendorgolangorgxtoolsgogcexportdata|vendorgolangorgxtoolsgotypesobjectpath|vendorgolangorgxtoolsgotypestypeutil|vendorgolangorgxtoolsinternalanalysisanalyzerutil|vendorgolangorgxtoolsinternalanalysisdriverutil|vendorgolangorgxtoolsinternalanalysisintconv|vendorgolangorgxtoolsinternalanalysistypeindex|vendorgolangorgxtoolsinternalastutil|vendorgolangorgxtoolsinternalastutilfree|vendorgolangorgxtoolsinternalcursorutil|vendorgolangorgxtoolsinternaldiff|vendorgolangorgxtoolsinternaldifflcs|vendorgolangorgxtoolsinternalfacts|vendorgolangorgxtoolsinternalfmtstr|vendorgolangorgxtoolsinternalgcimporter|vendorgolangorgxtoolsinternalmoreiters|vendorgolangorgxtoolsinternalmoremaps|vendorgolangorgxtoolsinternalpackagepath|vendorgolangorgxtoolsinternalpkgbits|vendorgolangorgxtoolsinternalrefactor|vendorgolangorgxtoolsinternalrefactorinline|vendorgolangorgxtoolsinternalstdlib|vendorgolangorgxtoolsinternaltypeparams|vendorgolangorgxtoolsinternaltypesinternal|vendorgolangorgxtoolsinternaltypesinternaltypeindex|vendorgolangorgxtoolsinternalversions|vendorgolangorgxtoolsrefactorsatisfy|all]" >&2; exit 2 ;;
 esac

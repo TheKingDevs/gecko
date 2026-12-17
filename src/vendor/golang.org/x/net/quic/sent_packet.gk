@@ -1,31 +1,30 @@
 // Copyright 2023 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package quic
 
-import (
-	"sync"
-	"time"
-
-	"golang.org/x/net/internal/quic/quicwire"
-)
+import sync from "sync"
+import time from "time"
+import quicwire from "golang.org/x/net/internal/quic/quicwire"
 
 // A sentPacket tracks state related to an in-flight packet we sent,
 // to be committed when the peer acks it or resent if the packet is lost.
-type sentPacket struct {
-	num   packetNumber
-	size  int       // size in bytes
-	time  time.Time // time sent
-	ptype packetType
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported sentPacket type, as before the migration.
 
-	state        sentPacketState
-	ackEliciting bool // https://www.rfc-editor.org/rfc/rfc9002.html#section-2-3.4.1
-	inFlight     bool // https://www.rfc-editor.org/rfc/rfc9002.html#section-2-3.6.1
+interface SentPacket {
+	num:   packetNumber
+	size:  int // size in bytes
+	time:  time.Time // time sent
+	ptype: packetType
+
+	state:        sentPacketState
+	ackEliciting: boolean // https://www.rfc-editor.org/rfc/rfc9002.html#section-2-3.4.1
+	inFlight:     boolean // https://www.rfc-editor.org/rfc/rfc9002.html#section-2-3.6.1
 
 	// offPath is set when the packet was sent on something other than the current path.
 	// It must not contribute to congestion control or RTT estimation.
-	offPath bool
+	offPath: boolean
 
 	// Frames sent in the packet.
 	//
@@ -35,89 +34,91 @@ type sentPacket struct {
 	// but does not include the sent data.
 	//
 	// This buffer is written by packetWriter.append* and read by Conn.handleAckOrLoss.
-	b []byte
-	n int // read offset into b
+	b: []byte
+	n: int // read offset into b
 }
 
-type sentPacketState uint8
+type sentPacketState (uint8)
 
 const (
-	sentPacketSent   = sentPacketState(iota) // sent but neither acked nor lost
-	sentPacketAcked                          // acked
-	sentPacketLost                           // declared lost
-	sentPacketUnsent                         // never sent
+	sentPacketSent = sentPacketState(iota) // sent but neither acked nor lost
+	sentPacketAcked // acked
+	sentPacketLost // declared lost
+	sentPacketUnsent // never sent
 )
 
 var sentPool = sync.Pool{
-	New: func() any {
-		return &sentPacket{}
+	New: func(): any {
+		return &SentPacket{}
 	},
 }
 
-func newSentPacket() *sentPacket {
-	sent := sentPool.Get().(*sentPacket)
+func newSentPacket(): *SentPacket {
+	var sent = sentPool.Get().(*SentPacket)
 	sent.reset()
 	return sent
 }
 
 // recycle returns a sentPacket to the pool.
-func (sent *sentPacket) recycle() {
+
+func (sent: *SentPacket) recycle() {
 	sentPool.Put(sent)
 }
 
-func (sent *sentPacket) reset() {
-	*sent = sentPacket{
+func (sent: *SentPacket) reset() {
+	(*sent) = SentPacket{
 		b: sent.b[:0],
 	}
 }
 
 // markAckEliciting marks the packet as containing an ack-eliciting frame.
-func (sent *sentPacket) markAckEliciting() {
+
+func (sent: *SentPacket) markAckEliciting() {
 	sent.ackEliciting = true
 	sent.inFlight = true
 }
 
 // The append* methods record information about frames in the packet.
 
-func (sent *sentPacket) appendNonAckElicitingFrame(frameType byte) {
+func (sent: *SentPacket) appendNonAckElicitingFrame(frameType: byte) {
 	sent.b = append(sent.b, frameType)
 }
 
-func (sent *sentPacket) appendAckElicitingFrame(frameType byte) {
+func (sent: *SentPacket) appendAckElicitingFrame(frameType: byte) {
 	sent.ackEliciting = true
 	sent.inFlight = true
 	sent.b = append(sent.b, frameType)
 }
 
-func (sent *sentPacket) appendInt(v uint64) {
+func (sent: *SentPacket) appendInt(v: uint64) {
 	sent.b = quicwire.AppendVarint(sent.b, v)
 }
 
-func (sent *sentPacket) appendOffAndSize(start int64, size int) {
+func (sent: *SentPacket) appendOffAndSize(start: int64, size: int) {
 	sent.b = quicwire.AppendVarint(sent.b, uint64(start))
 	sent.b = quicwire.AppendVarint(sent.b, uint64(size))
 }
 
 // The next* methods read back information about frames in the packet.
 
-func (sent *sentPacket) next() (frameType byte) {
-	f := sent.b[sent.n]
+func (sent: *SentPacket) next(): (frameType: byte) {
+	var f = sent.b[sent.n]
 	sent.n++
 	return f
 }
 
-func (sent *sentPacket) nextInt() uint64 {
-	v, n := quicwire.ConsumeVarint(sent.b[sent.n:])
+func (sent: *SentPacket) nextInt(): uint64 {
+	var v, n = quicwire.ConsumeVarint(sent.b[sent.n:])
 	sent.n += n
 	return v
 }
 
-func (sent *sentPacket) nextRange() (start, end int64) {
+func (sent: *SentPacket) nextRange(): (start: int64, end: int64) {
 	start = int64(sent.nextInt())
 	end = start + int64(sent.nextInt())
 	return start, end
 }
 
-func (sent *sentPacket) done() bool {
+func (sent: *SentPacket) done(): boolean {
 	return sent.n == len(sent.b)
 }

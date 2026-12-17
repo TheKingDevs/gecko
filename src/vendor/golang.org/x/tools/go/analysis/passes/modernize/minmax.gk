@@ -4,26 +4,25 @@
 
 package modernize
 
-import (
-	"fmt"
-	"gecko/ast"
-	"gecko/token"
-	"gecko/types"
-	"strings"
+import fmt from "fmt"
+import ast from "go/ast"
+import token from "go/token"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import edge from "golang.org/x/tools/go/ast/edge"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import typeindexanalyzer from "golang.org/x/tools/internal/analysis/typeindex"
+import astutil from "golang.org/x/tools/internal/astutil"
+import moreiters from "golang.org/x/tools/internal/moreiters"
+import typeparams from "golang.org/x/tools/internal/typeparams"
+import typesinternal from "golang.org/x/tools/internal/typesinternal"
+import typeindex from "golang.org/x/tools/internal/typesinternal/typeindex"
+import versions from "golang.org/x/tools/internal/versions"
+import strings from "strings"
 
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/edge"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-	typeindexanalyzer "golang.org/x/tools/internal/analysis/typeindex"
-	"golang.org/x/tools/internal/astutil"
-	"golang.org/x/tools/internal/moreiters"
-	"golang.org/x/tools/internal/typeparams"
-	"golang.org/x/tools/internal/typesinternal"
-	"golang.org/x/tools/internal/typesinternal/typeindex"
-	"golang.org/x/tools/internal/versions"
-)
+export MinMaxAnalyzer
 
 var MinMaxAnalyzer = &analysis.Analyzer{
 	Name: "minmax",
@@ -56,62 +55,62 @@ var MinMaxAnalyzer = &analysis.Analyzer{
 // - all four ordered comparisons
 // - "x := a" or "x = a" or "var x = a" in pattern 2
 // - "x < b" or "a < b" in pattern 2
-func minmax(pass *analysis.Pass) (any, error) {
+
+func minmax(pass: *analysis.Pass): (out: any, err: error) {
 	var (
 		inspect = pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-		index   = pass.ResultOf[typeindexanalyzer.Analyzer].(*typeindex.Index)
-		info    = pass.TypesInfo
+		index = pass.ResultOf[typeindexanalyzer.Analyzer].(*typeindex.Index)
+		info = pass.TypesInfo
 	)
 	// Check for user-defined min/max functions that can be removed
 	checkUserDefinedMinMax(pass)
-
 	// check is called for all statements of this form:
 	//   if a < b { lhs = rhs }
-	check := func(file *ast.File, curIfStmt inspector.Cursor, compare *ast.BinaryExpr) {
+	var check = func(file: *ast.File, curIfStmt: inspector.Cursor, compare: *ast.BinaryExpr) {
 		var (
-			ifStmt  = curIfStmt.Node().(*ast.IfStmt)
+			ifStmt = curIfStmt.Node().(*ast.IfStmt)
 			tassign = ifStmt.Body.List[0].(*ast.AssignStmt)
-			a       = compare.X
-			b       = compare.Y
-			lhs     = tassign.Lhs[0]
-			rhs     = tassign.Rhs[0]
-			sign    = isInequality(compare.Op)
-
-			// callArg formats a call argument, preserving comments from [start-end).
-			callArg = func(arg ast.Expr, start, end token.Pos) string {
-				comments := allComments(file, start, end)
-				return cond(arg == b, ", ", "") + // second argument needs a comma
-					cond(comments != "", "\n", "") + // comments need their own line
-					comments +
-					astutil.Format(pass.Fset, arg)
-			}
+			a = compare.X
+			b = compare.Y
+			lhs = tassign.Lhs[0]
+			rhs = tassign.Rhs[0]
+			sign = isInequality(compare.Op)
 		)
+		// callArg formats a call argument, preserving comments from [start-end).
+		var callArg = func(arg: ast.Expr, start: token.Pos, end: token.Pos): string {
+			var comments = allComments(file, start, end)
+			return cond(arg == b, ", ", "") + // second argument needs a comma
+				cond(comments != "", "\n", "") + // comments need their own line
+				comments +
+				astutil.Format(pass.Fset, arg)
+		}
 
-		if fblock, ok := ifStmt.Else.(*ast.BlockStmt); ok && isAssignBlock(fblock) {
-			fassign := fblock.List[0].(*ast.AssignStmt)
+		var fblock, ok = ifStmt.Else.(*ast.BlockStmt)
+		if (ok && isAssignBlock(fblock)) {
+			var fassign = fblock.List[0].(*ast.AssignStmt)
 
 			// Have: if a < b { lhs = rhs } else { lhs2 = rhs2 }
-			lhs2 := fassign.Lhs[0]
-			rhs2 := fassign.Rhs[0]
+			var lhs2 = fassign.Lhs[0]
+			var rhs2 = fassign.Rhs[0]
 
 			// For pattern 1, check that:
 			// - lhs = lhs2
 			// - {rhs,rhs2} = {a,b}
-			if astutil.EqualSyntax(lhs, lhs2) {
-				if astutil.EqualSyntax(rhs, a) && astutil.EqualSyntax(rhs2, b) {
+			if (astutil.EqualSyntax(lhs, lhs2)) {
+				if (astutil.EqualSyntax(rhs, a) && astutil.EqualSyntax(rhs2, b)) {
 					sign = +sign
-				} else if astutil.EqualSyntax(rhs2, a) && astutil.EqualSyntax(rhs, b) {
+				} else if (astutil.EqualSyntax(rhs2, a) && astutil.EqualSyntax(rhs, b)) {
 					sign = -sign
 				} else {
 					return
 				}
 
-				sym := cond(sign < 0, "min", "max")
+				var sym = cond(sign < 0, "min", "max")
 
-				if !is[*types.Builtin](lookup(pass.TypesInfo, curIfStmt, sym)) {
+				if (!is[*types.Builtin](lookup(pass.TypesInfo, curIfStmt, sym))) {
 					return // min/max function is shadowed
 				}
-				if !analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_21) {
+				if (!analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_21)) {
 					return // min/max is too new
 				}
 
@@ -130,7 +129,7 @@ func minmax(pass *analysis.Pass) (any, error) {
 							// Replace IfStmt with lhs = min(a, b).
 							Pos: ifStmt.Pos(),
 							End: ifStmt.End(),
-							NewText: fmt.Appendf(nil, "%s = %s(%s%s)",
+							NewText: fmt.Appendf(null, "%s = %s(%s%s)",
 								astutil.Format(pass.Fset, lhs),
 								sym,
 								callArg(a, ifStmt.Pos(), ifStmt.Else.Pos()),
@@ -141,8 +140,10 @@ func minmax(pass *analysis.Pass) (any, error) {
 				})
 			}
 
-		} else if prev, ok := curIfStmt.PrevSibling(); ok && isSimpleAssign(prev.Node()) && ifStmt.Else == nil {
-			fassign := prev.Node().(*ast.AssignStmt)
+		} else {
+			var prev, ok = curIfStmt.PrevSibling()
+			if (ok && isSimpleAssign(prev.Node()) && ifStmt.Else == null) {
+			var fassign = prev.Node().(*ast.AssignStmt)
 
 			// Have: lhs0 = rhs0; if a < b { lhs = rhs }
 			//
@@ -154,48 +155,47 @@ func minmax(pass *analysis.Pass) (any, error) {
 			//     lhs = x; if lhs < y { lhs = y }   =>   lhs = min(x, y), not min(lhs, y)
 			//
 			// TODO(adonovan): accept "var lhs0 = rhs0" form too.
-			lhs0 := fassign.Lhs[0]
-			rhs0 := fassign.Rhs[0]
+			var lhs0 = fassign.Lhs[0]
+			var rhs0 = fassign.Rhs[0]
 
 			// If the assignment occurs within a select
 			// comms clause (like "case lhs0 := <-rhs0:"),
 			// there's no way of rewriting it into a min/max call.
-			if prev.ParentEdgeKind() == edge.CommClause_Comm {
+			if (prev.ParentEdgeKind() == edge.CommClause_Comm) {
 				return
 			}
 
-			if astutil.EqualSyntax(lhs, lhs0) {
-				if astutil.EqualSyntax(rhs, a) && (astutil.EqualSyntax(rhs0, b) || astutil.EqualSyntax(lhs0, b)) {
+			if (astutil.EqualSyntax(lhs, lhs0)) {
+				if (astutil.EqualSyntax(rhs, a) && (astutil.EqualSyntax(rhs0, b) || astutil.EqualSyntax(lhs0, b))) {
 					sign = +sign
-				} else if (astutil.EqualSyntax(rhs0, a) || astutil.EqualSyntax(lhs0, a)) && astutil.EqualSyntax(rhs, b) {
+				} else if ((astutil.EqualSyntax(rhs0, a) || astutil.EqualSyntax(lhs0, a)) && astutil.EqualSyntax(rhs, b)) {
 					sign = -sign
 				} else {
 					return
 				}
-				sym := cond(sign < 0, "min", "max")
+				var sym = cond(sign < 0, "min", "max")
 
-				if !is[*types.Builtin](lookup(pass.TypesInfo, curIfStmt, sym)) {
+				if (!is[*types.Builtin](lookup(pass.TypesInfo, curIfStmt, sym))) {
 					return // min/max function is shadowed
 				}
 
 				// Permit lhs0 to stand for rhs0 in the matching,
 				// but don't actually reduce to lhs0 = min(lhs0, rhs)
 				// since the "=" could be a ":=". Use min(rhs0, rhs).
-				if astutil.EqualSyntax(lhs0, a) {
+				if (astutil.EqualSyntax(lhs0, a)) {
 					a = rhs0
-				} else if astutil.EqualSyntax(lhs0, b) {
+				} else if (astutil.EqualSyntax(lhs0, b)) {
 					b = rhs0
 				}
 
-				if !analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_21) {
+				if (!analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_21)) {
 					return // min/max is too new
 				}
 
 				// If lhs0 is newly defined (x := a), ensure x is still used
 				// outside ifStmt so replacing "x := a; if x < b { x = b }"
 				// with "x := max(a, b)" does not leave x unused.
-				if fassign.Tok == token.DEFINE &&
-					moreiters.Every(index.Uses(info.Defs[lhs0.(*ast.Ident)]), curIfStmt.Contains) {
+				if (fassign.Tok == token.DEFINE && moreiters.Every(index.Uses(info.Defs[lhs0.(*ast.Ident)]), curIfStmt.Contains)) {
 					return
 				}
 
@@ -211,7 +211,7 @@ func minmax(pass *analysis.Pass) (any, error) {
 							Pos: fassign.Pos(),
 							End: ifStmt.End(),
 							// Replace "x := a; if ... {}" with "x = min(...)", preserving comments.
-							NewText: fmt.Appendf(nil, "%s %s %s(%s%s)",
+							NewText: fmt.Appendf(null, "%s %s %s(%s%s)",
 								astutil.Format(pass.Fset, lhs),
 								fassign.Tok.String(),
 								sym,
@@ -223,40 +223,40 @@ func minmax(pass *analysis.Pass) (any, error) {
 				})
 			}
 		}
+		}
 	}
-
 	// Find all "if a < b { lhs = rhs }" statements.
-	for curIfStmt := range inspect.Root().Preorder((*ast.IfStmt)(nil)) {
-		ifStmt := curIfStmt.Node().(*ast.IfStmt)
+	var curIfStmt: inspector.Cursor
+	for (curIfStmt = range inspect.Root().Preorder((*ast.IfStmt)(null))) {
+		var ifStmt = curIfStmt.Node().(*ast.IfStmt)
 		// Don't bother handling "if a < b { lhs = rhs }" when it appears
 		// as the "else" branch of another if-statement.
 		//    if cond { ... } else if a < b { lhs = rhs }
 		// (This case would require introducing another block
 		//    if cond { ... } else { if a < b { lhs = rhs } }
 		// and checking that there is no following "else".)
-		if curIfStmt.ParentEdgeKind() == edge.IfStmt_Else {
+		if (curIfStmt.ParentEdgeKind() == edge.IfStmt_Else) {
 			continue
 		}
-
-		if compare, ok := ifStmt.Cond.(*ast.BinaryExpr); ok &&
-			ifStmt.Init == nil &&
-			isInequality(compare.Op) != 0 &&
-			typesinternal.NoEffects(info, compare) &&
-			isAssignBlock(ifStmt.Body) {
+		var compare, ok = ifStmt.Cond.(*ast.BinaryExpr)
+		if (ok && ifStmt.Init == null && isInequality(compare.Op) != 0 && typesinternal.NoEffects(info, compare) && isAssignBlock(ifStmt.Body)) {
 			// a blank var has no type.
-			if tLHS := info.TypeOf(ifStmt.Body.List[0].(*ast.AssignStmt).Lhs[0]); tLHS != nil && !maybeNaN(tLHS) {
+			var tLHS = info.TypeOf(ifStmt.Body.List[0].(*ast.AssignStmt).Lhs[0])
+			if (tLHS != null && !maybeNaN(tLHS)) {
 				// Have: if a < b { lhs = rhs }
 				check(astutil.EnclosingFile(curIfStmt), curIfStmt, compare)
 			}
 		}
 	}
-	return nil, nil
+	return null, null
 }
 
 // allComments collects all the comments from start to end.
-func allComments(file *ast.File, start, end token.Pos) string {
-	var buf strings.Builder
-	for co := range astutil.Comments(file, start, end) {
+
+func allComments(file: *ast.File, start: token.Pos, end: token.Pos): string {
+	var buf: strings.Builder
+	var co: *ast.Comment
+	for (co = range astutil.Comments(file, start, end)) {
 		_, _ = fmt.Fprintf(&buf, "%s\n", co.Text)
 	}
 	return buf.String()
@@ -264,19 +264,23 @@ func allComments(file *ast.File, start, end token.Pos) string {
 
 // isInequality reports non-zero if tok is one of < <= => >:
 // +1 for > and -1 for <.
-func isInequality(tok token.Token) int {
-	switch tok {
-	case token.LEQ, token.LSS:
+
+func isInequality(tok: token.Token): int {
+	switch (tok) {
+	case token.LEQ, token.LSS: {
 		return -1
-	case token.GEQ, token.GTR:
+	}
+	case token.GEQ, token.GTR: {
 		return +1
+	}
 	}
 	return 0
 }
 
 // isAssignBlock reports whether b is a block of the form { lhs = rhs }.
-func isAssignBlock(b *ast.BlockStmt) bool {
-	if len(b.List) != 1 {
+
+func isAssignBlock(b: *ast.BlockStmt): boolean {
+	if (len(b.List) != 1) {
 		return false
 	}
 	// Inv: the sole statement cannot be { lhs := rhs }.
@@ -284,65 +288,77 @@ func isAssignBlock(b *ast.BlockStmt) bool {
 }
 
 // isSimpleAssign reports whether n has the form "lhs = rhs" or "lhs := rhs".
-func isSimpleAssign(n ast.Node) bool {
-	assign, ok := n.(*ast.AssignStmt)
-	return ok &&
-		(assign.Tok == token.ASSIGN || assign.Tok == token.DEFINE) &&
-		len(assign.Lhs) == 1 &&
-		len(assign.Rhs) == 1
+
+func isSimpleAssign(n: ast.Node): boolean {
+	var assign, ok = n.(*ast.AssignStmt)
+	return ok && (assign.Tok == token.ASSIGN || assign.Tok == token.DEFINE) && len(assign.Lhs) == 1 && len(assign.Rhs) == 1
 }
 
 // maybeNaN reports whether t is (or may be) a floating-point type.
 // For a type parameter, it reports whether any type in its type set
 // is a floating-point type.
-func maybeNaN(t types.Type) bool {
-	ts := typeparams.TypeSetOf(t)
-	if ts.Unrestricted() {
+
+func maybeNaN(t: types.Type): boolean {
+	var ts = typeparams.TypeSetOf(t)
+	if (ts.Unrestricted()) {
 		return true // fail safe
 	}
-	return moreiters.Any(ts.UnderlyingTypes(), func(u types.Type) bool {
-		basic, ok := u.(*types.Basic)
+	return moreiters.Any(ts.UnderlyingTypes(), func(u: types.Type): boolean {
+		var basic, ok = u.(*types.Basic)
 		return ok && basic.Info()&types.IsFloat != 0
 	})
 }
 
 // checkUserDefinedMinMax looks for user-defined min/max functions that are
 // equivalent to the built-in functions and suggests removing them.
-func checkUserDefinedMinMax(pass *analysis.Pass) {
-	index := pass.ResultOf[typeindexanalyzer.Analyzer].(*typeindex.Index)
 
+func checkUserDefinedMinMax(pass: *analysis.Pass) {
+	var index = pass.ResultOf[typeindexanalyzer.Analyzer].(*typeindex.Index)
 	// Look up min and max functions by name in package scope
-nextFunc:
-	for _, funcName := range []string{"min", "max"} {
-		if fn, ok := pass.Pkg.Scope().Lookup(funcName).(*types.Func); ok {
+	// Migration note: labeled continue has no native Gecko
+	// spelling; a flag breaks out of the inner loop instead.
+	var funcName: string
+	for (_, funcName = range []string{"min", "max"}) {
+		var skipNextFunc = false
+		var fn, ok = pass.Pkg.Scope().Lookup(funcName).(*types.Func)
+		if (ok) {
 			// Built-ins cannot be used as function values or explicitly
 			// instantiated. Require every reference to be a direct call,
 			// allowing parentheses around the callee.
-			for use := range index.Uses(fn) {
-				callee := use.UnparenEnclosing()
-				if callee.ParentEdgeKind() != edge.CallExpr_Fun {
-					continue nextFunc
+			var use: inspector.Cursor
+			for (use = range index.Uses(fn)) {
+				var callee = use.UnparenEnclosing()
+				if (callee.ParentEdgeKind() != edge.CallExpr_Fun) {
+					skipNextFunc = true
+					break
 				}
 				// Built-in min/max calls cannot discard their results.
-				switch callee.Parent().UnparenEnclosing().ParentEdgeKind() {
-				case edge.ExprStmt_X, edge.DeferStmt_Call, edge.GoStmt_Call:
-					continue nextFunc
+				switch (callee.Parent().UnparenEnclosing().ParentEdgeKind()) {
+				case edge.ExprStmt_X, edge.DeferStmt_Call, edge.GoStmt_Call: {
+					skipNextFunc = true
+					break
+				}
+				}
+				if (skipNextFunc) {
+					break
 				}
 			}
-
+			if (skipNextFunc) {
+				continue
+			}
 			// Use typeindex to get the FuncDecl directly
-			if def, ok := index.Def(fn); ok {
-				decl := def.Parent().Node().(*ast.FuncDecl)
+			var def, ok = index.Def(fn)
+			if (ok) {
+				var decl = def.Parent().Node().(*ast.FuncDecl)
 				// Check if this function matches the built-in min/max signature
 				// and behavior, and verify that we have go1.21.
-				if canUseBuiltinMinMax(fn, decl.Body) &&
-					analyzerutil.FileUsesGoVersion(pass, astutil.EnclosingFile(def), versions.Go1_21) {
+				if (canUseBuiltinMinMax(fn, decl.Body) && analyzerutil.FileUsesGoVersion(pass, astutil.EnclosingFile(def), versions.Go1_21)) {
 					// Expand to include leading doc comment
-					pos := decl.Pos()
-					if docs := astutil.DocComment(decl); docs != nil {
+					var pos = decl.Pos()
+					var docs = astutil.DocComment(decl)
+					if (docs != null) {
 						pos = docs.Pos()
 					}
-
 					pass.Report(analysis.Diagnostic{
 						Pos:     decl.Pos(),
 						End:     decl.End(),
@@ -363,57 +379,58 @@ nextFunc:
 
 // canUseBuiltinMinMax reports whether it is safe to replace a call
 // to this min or max function by its built-in namesake.
-func canUseBuiltinMinMax(fn *types.Func, body *ast.BlockStmt) bool {
-	sig := fn.Type().(*types.Signature)
 
+func canUseBuiltinMinMax(fn: *types.Func, body: *ast.BlockStmt): boolean {
+	var sig = fn.Type().(*types.Signature)
 	// Only consider the most common case: exactly 2 parameters
-	if sig.Params().Len() != 2 {
+	if (sig.Params().Len() != 2) {
 		return false
 	}
-
 	// Check if any parameter might be floating-point
-	for param := range sig.Params().Variables() {
-		if maybeNaN(param.Type()) {
+	var param: *types.Var
+	for (param = range sig.Params().Variables()) {
+		if (maybeNaN(param.Type())) {
 			return false // Don't suggest removal for float types due to NaN handling
 		}
 	}
-
 	// Must have exactly one return value
-	if sig.Results().Len() != 1 {
+	if (sig.Results().Len() != 1) {
 		return false
 	}
-
 	// Check that the function body implements the expected min/max logic
-	if body == nil {
+	if (body == null) {
 		return false
 	}
-
 	return hasMinMaxLogic(body, fn.Name(), sig.Params().At(0).Name(), sig.Params().At(1).Name())
 }
 
 // hasMinMaxLogic checks if the function body implements simple min/max logic.
-func hasMinMaxLogic(body *ast.BlockStmt, funcName, param0, param1 string) bool {
+
+func hasMinMaxLogic(body: *ast.BlockStmt, funcName: string, param0: string, param1: string): boolean {
 	// Pattern 1: Single if/else statement
-	if len(body.List) == 1 {
-		if ifStmt, ok := body.List[0].(*ast.IfStmt); ok {
+	if (len(body.List) == 1) {
+		var ifStmt, ok = body.List[0].(*ast.IfStmt)
+		if (ok) {
 			// Get the "false" result from the else block
-			if elseBlock, ok := ifStmt.Else.(*ast.BlockStmt); ok && len(elseBlock.List) == 1 {
-				if elseRet, ok := elseBlock.List[0].(*ast.ReturnStmt); ok && len(elseRet.Results) == 1 {
+			var elseBlock, ok = ifStmt.Else.(*ast.BlockStmt)
+			if (ok && len(elseBlock.List) == 1) {
+				var elseRet, ok = elseBlock.List[0].(*ast.ReturnStmt)
+				if (ok && len(elseRet.Results) == 1) {
 					return checkMinMaxPattern(ifStmt, elseRet.Results[0], funcName, param0, param1)
 				}
 			}
 		}
 	}
-
 	// Pattern 2: if statement followed by return
-	if len(body.List) == 2 {
-		if ifStmt, ok := body.List[0].(*ast.IfStmt); ok && ifStmt.Else == nil {
-			if retStmt, ok := body.List[1].(*ast.ReturnStmt); ok && len(retStmt.Results) == 1 {
+	if (len(body.List) == 2) {
+		var ifStmt, ok = body.List[0].(*ast.IfStmt)
+		if (ok && ifStmt.Else == null) {
+			var retStmt, ok = body.List[1].(*ast.ReturnStmt)
+			if (ok && len(retStmt.Results) == 1) {
 				return checkMinMaxPattern(ifStmt, retStmt.Results[0], funcName, param0, param1)
 			}
 		}
 	}
-
 	return false
 }
 
@@ -422,57 +439,53 @@ func hasMinMaxLogic(body *ast.BlockStmt, funcName, param0, param1 string) bool {
 // falseResult: the expression returned when the condition is false
 // funcName: "min" or "max"
 // param0, param1: the two parameter names for the function.
-func checkMinMaxPattern(ifStmt *ast.IfStmt, falseResult ast.Expr, funcName, param0, param1 string) bool {
+
+func checkMinMaxPattern(ifStmt: *ast.IfStmt, falseResult: ast.Expr, funcName: string, param0: string, param1: string): boolean {
 	// Must have condition with comparison
-	cmp, ok := ifStmt.Cond.(*ast.BinaryExpr)
-	if !ok {
+	var cmp, ok = ifStmt.Cond.(*ast.BinaryExpr)
+	if (!ok) {
 		return false
 	}
-
 	// Check if then branch returns one of the compared values
-	if len(ifStmt.Body.List) != 1 {
+	if (len(ifStmt.Body.List) != 1) {
 		return false
 	}
-
-	thenRet, ok := ifStmt.Body.List[0].(*ast.ReturnStmt)
-	if !ok || len(thenRet.Results) != 1 {
+	var thenRet, ok1 = ifStmt.Body.List[0].(*ast.ReturnStmt)
+	ok = ok1
+	if (!ok || len(thenRet.Results) != 1) {
 		return false
 	}
-
 	// Use the same logic as the existing minmax analyzer
-	sign := isInequality(cmp.Op)
-	if sign == 0 {
+	var sign = isInequality(cmp.Op)
+	if (sign == 0) {
 		return false // Not a comparison operator
 	}
-
-	t := thenRet.Results[0]     // "true" result
-	f := falseResult            // "false" result
-	x, ok := cmp.X.(*ast.Ident) // left operand
-	if !ok {
+	var t = thenRet.Results[0]     // "true" result
+	var f = falseResult            // "false" result
+	var x, ok2 = cmp.X.(*ast.Ident) // left operand
+	ok = ok2
+	if (!ok) {
 		return false // Not a basic min/max comparison
 	}
-	y, ok := cmp.Y.(*ast.Ident) // right operand
-	if !ok {
+	var y, ok3 = cmp.Y.(*ast.Ident) // right operand
+	ok = ok3
+	if (!ok) {
 		return false // Not a basic min/max comparison
 	}
-
 	// Check that the min max algorithm uses the function's params
 	// Which param corresponds to which part of the operation doesn't matter,
 	// so we have to try both.
-	if !(param0 == x.Name && param1 == y.Name ||
-		param0 == y.Name && param1 == x.Name) {
+	if (!(param0 == x.Name && param1 == y.Name || param0 == y.Name && param1 == x.Name)) {
 		return false
 	}
-
 	// Check operand order and adjust sign accordingly
-	if astutil.EqualSyntax(t, x) && astutil.EqualSyntax(f, y) {
+	if (astutil.EqualSyntax(t, x) && astutil.EqualSyntax(f, y)) {
 		sign = +sign
-	} else if astutil.EqualSyntax(t, y) && astutil.EqualSyntax(f, x) {
+	} else if (astutil.EqualSyntax(t, y) && astutil.EqualSyntax(f, x)) {
 		sign = -sign
 	} else {
 		return false
 	}
-
 	// Check if the sign matches the function name
 	return cond(sign < 0, "min", "max") == funcName
 }

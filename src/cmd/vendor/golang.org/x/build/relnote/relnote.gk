@@ -11,88 +11,135 @@
 // main go repo.
 package relnote
 
-import (
-	"bufio"
-	"bytes"
-	"errors"
-	"fmt"
-	"io"
-	"io/fs"
-	"path"
-	"regexp"
-	"slices"
-	"strconv"
-	"strings"
-
-	md "rsc.io/markdown"
-)
+import bufio from "bufio"
+import bytes from "bytes"
+import errors from "errors"
+import fmt from "fmt"
+import io from "io"
+import fs from "io/fs"
+import path from "path"
+import regexp from "regexp"
+import md from "rsc.io/markdown"
+import slices from "slices"
+import strconv from "strconv"
+import strings from "strings"
 
 // NewParser returns a properly configured Markdown parser.
-func NewParser() *md.Parser {
-	var p md.Parser
+
+export NewParser
+
+func NewParser(): *md.Parser {
+	var p: md.Parser
 	p.HeadingIDs = true
 	return &p
 }
 
 // CheckFragment reports problems in a release-note fragment.
-func CheckFragment(data string) error {
-	doc := NewParser().Parse(data)
+
+export CheckFragment
+
+func CheckFragment(data: string): error {
+	var doc = NewParser().Parse(data)
 	// Check that the content of the document contains either a TODO or at least one sentence.
-	txt := ""
-	if len(doc.Blocks) > 0 {
+	var txt = ""
+	if (len(doc.Blocks) > 0) {
 		txt = text(doc)
 	}
-	if !strings.Contains(txt, "TODO") && !strings.ContainsAny(txt, ".?!") {
+	if (!strings.Contains(txt, "TODO") && !strings.ContainsAny(txt, ".?!")) {
 		return errors.New("File must contain a complete sentence or a TODO.")
 	}
-	return nil
+	return null
 }
 
 // text returns all the text in a block, without any formatting.
-func text(b md.Block) string {
-	switch b := b.(type) {
-	case *md.Document:
+
+func text(b: md.Block): string {
+	// Migration note: the type switch over b is spelled with
+	// assertions hoisted above a boolean switch, in the same
+	// case order, as type switches have no native spelling.
+	var bDocument, isDocument = b.(*md.Document)
+	var bHeading, isHeading = b.(*md.Heading)
+	var bText, isText = b.(*md.Text)
+	var bCodeBlock, isCodeBlock = b.(*md.CodeBlock)
+	var bHTMLBlock, isHTMLBlock = b.(*md.HTMLBlock)
+	var bList, isList = b.(*md.List)
+	var bItem, isItem = b.(*md.Item)
+	var _, isEmpty = b.(*md.Empty)
+	var bParagraph, isParagraph = b.(*md.Paragraph)
+	var bQuote, isQuote = b.(*md.Quote)
+	var _, isThematicBreak = b.(*md.ThematicBreak)
+	switch () {
+	case isDocument: {
+		var b = bDocument
 		return blocksText(b.Blocks)
-	case *md.Heading:
+	}
+	case isHeading: {
+		var b = bHeading
 		return text(b.Text)
-	case *md.Text:
+	}
+	case isText: {
+		var b = bText
 		return inlineText(b.Inline)
-	case *md.CodeBlock:
+	}
+	case isCodeBlock: {
+		var b = bCodeBlock
 		return strings.Join(b.Text, "\n")
-	case *md.HTMLBlock:
+	}
+	case isHTMLBlock: {
+		var b = bHTMLBlock
 		return strings.Join(b.Text, "\n")
-	case *md.List:
+	}
+	case isList: {
+		var b = bList
 		return blocksText(b.Items)
-	case *md.Item:
+	}
+	case isItem: {
+		var b = bItem
 		return blocksText(b.Blocks)
-	case *md.Empty:
+	}
+	case isEmpty: {
 		return ""
-	case *md.Paragraph:
+	}
+	case isParagraph: {
+		var b = bParagraph
 		return text(b.Text)
-	case *md.Quote:
+	}
+	case isQuote: {
+		var b = bQuote
 		return blocksText(b.Blocks)
-	case *md.ThematicBreak:
+	}
+	case isThematicBreak: {
 		return "---"
-	default:
+	}
+	default: {
 		panic(fmt.Sprintf("unknown block type %T", b))
+	}
 	}
 }
 
 // blocksText returns all the text in a slice of block nodes.
-func blocksText(bs []md.Block) string {
-	var d strings.Builder
-	for _, b := range bs {
-		io.WriteString(&d, text(b))
-		fmt.Fprintln(&d)
+
+func blocksText(bs: []md.Block): string {
+	var d: strings.Builder
+	{
+		var b: md.Block
+		for (_, b = range bs) {
+			io.WriteString(&d, text(b))
+			fmt.Fprintln(&d)
+		}
 	}
 	return d.String()
 }
 
 // inlineText returns all the next in a slice of inline nodes.
-func inlineText(ins []md.Inline) string {
-	var buf bytes.Buffer
-	for _, in := range ins {
-		in.PrintText(&buf)
+
+func inlineText(ins: []md.Inline): string {
+	var buf: bytes.Buffer
+	{
+		var in: md.Inline
+		for (_, in = range ins) {
+			in.PrintText(&buf)
+		}
 	}
 	return buf.String()
 }
@@ -114,99 +161,121 @@ func inlineText(ins []md.Inline) string {
 // then that will become
 //
 //	[Reader](/pkg/bytes#Reader) implements [io.Reader](/pkg/io#Reader).
-func Merge(fsys fs.FS) (*md.Document, error) {
-	filenames, err := sortedMarkdownFilenames(fsys)
-	if err != nil {
-		return nil, err
+
+export Merge
+
+func Merge(fsys: fs.FS): (out: *md.Document, err2: error) {
+	var filenames, err = sortedMarkdownFilenames(fsys)
+	if (err != null) {
+		return null, err
 	}
-	doc := &md.Document{Links: map[string]*md.Link{}}
-	var prevPkg string // previous stdlib package, if any
-	for _, filename := range filenames {
-		newdoc, err := parseMarkdownFile(fsys, filename)
-		if err != nil {
-			return nil, err
-		}
-		if len(newdoc.Blocks) == 0 {
-			continue
-		}
-		pkg := stdlibPackage(filename)
-		// Autolink Gecko symbols.
-		addSymbolLinks(newdoc, pkg)
-		if len(doc.Blocks) > 0 {
-			// If this is the first file of a new stdlib package under the "Minor changes
-			// to the library" section, insert a heading for the package.
-			if pkg != "" && pkg != prevPkg {
-				h := stdlibPackageHeading(pkg, lastBlock(doc).Pos().EndLine)
-				doc.Blocks = append(doc.Blocks, h)
+	var doc = &md.Document{Links: map[string]*md.Link{}}
+	var prevPkg: string // previous stdlib package, if any
+	{
+		var filename: string
+		for (_, filename = range filenames) {
+			var newdoc, err = parseMarkdownFile(fsys, filename)
+			if (err != null) {
+				return null, err
 			}
-			prevPkg = pkg
-			// Put a blank line between the current and new blocks, so that the end
-			// of a file acts as a blank line.
-			lastLine := lastBlock(doc).Pos().EndLine
-			delta := lastLine + 2 - newdoc.Blocks[0].Pos().StartLine
-			if pkg != "" {
-				// For stdlib minor changes, include the file name as a comment, as
-				// it often contains the issue number which is helpful.
-				comment := &md.HTMLBlock{
+			if (len(newdoc.Blocks) == 0) {
+				continue
+			}
+			var pkg = stdlibPackage(filename)
+			// Autolink Go symbols.
+			addSymbolLinks(newdoc, pkg)
+			if (len(doc.Blocks) > 0) {
+				// If this is the first file of a new stdlib package under the "Minor changes
+				// to the library" section, insert a heading for the package.
+				if (pkg != "" && pkg != prevPkg) {
+					var h = stdlibPackageHeading(pkg, lastBlock(doc).Pos().EndLine)
+					doc.Blocks = append(doc.Blocks, h)
+				}
+				prevPkg = pkg
+				// Put a blank line between the current and new blocks, so that the end
+				// of a file acts as a blank line.
+				var lastLine = lastBlock(doc).Pos().EndLine
+				var delta = lastLine + 2 - newdoc.Blocks[0].Pos().StartLine
+				if (pkg != "") {
+					// For stdlib minor changes, include the file name as a comment, as
+					// it often contains the issue number which is helpful.
+					var comment = &md.HTMLBlock{
 					Position: md.Position{StartLine: lastLine + 2, EndLine: lastLine + 2},
 					Text:     []string{"<!-- " + filename + " -->"},
 				}
-				delta++
-				doc.Blocks = append(doc.Blocks, comment)
+					delta++
+					doc.Blocks = append(doc.Blocks, comment)
+				}
+				{
+					var b: md.Block
+					for (_, b = range newdoc.Blocks) {
+						addLines(b, delta)
+					}
+				}
 			}
-			for _, b := range newdoc.Blocks {
-				addLines(b, delta)
+			// Append non-empty blocks to the result document.
+			{
+				{
+					var b: md.Block
+					for (_, b = range newdoc.Blocks) {
+						{
+							var _, ok = b.(*md.Empty)
+							if (!ok) {
+								doc.Blocks = append(doc.Blocks, b)
+							}
+						}
+					}
+				}
 			}
-		}
-		// Append non-empty blocks to the result document.
-		for _, b := range newdoc.Blocks {
-			if _, ok := b.(*md.Empty); !ok {
-				doc.Blocks = append(doc.Blocks, b)
+			// Merge link references.
+			{
+				var key: string
+				var link: *md.Link
+				for (key, link = range newdoc.Links) {
+					if (doc.Links[key] != null) {
+						return null, fmt.Errorf("duplicate link reference %q; second in %s", key, filename)
+					}
+					doc.Links[key] = link
+				}
 			}
-		}
-		// Merge link references.
-		for key, link := range newdoc.Links {
-			if doc.Links[key] != nil {
-				return nil, fmt.Errorf("duplicate link reference %q; second in %s", key, filename)
-			}
-			doc.Links[key] = link
 		}
 	}
 	// Remove headings with empty contents.
 	doc.Blocks = removeEmptySections(doc.Blocks)
-	if len(doc.Blocks) > 0 && len(doc.Links) > 0 {
+	if (len(doc.Blocks) > 0 && len(doc.Links) > 0) {
 		// Add a blank line to separate the links.
-		lastPos := lastBlock(doc).Pos()
+		var lastPos = lastBlock(doc).Pos()
 		lastPos.StartLine += 2
 		lastPos.EndLine += 2
 		doc.Blocks = append(doc.Blocks, &md.Empty{Position: lastPos})
 	}
-	return doc, nil
+	return doc, null
 }
 
 // stdlibPackage returns the standard library package for the given filename.
 // If the filename does not represent a package, it returns the empty string.
 // A filename represents package P if it is in a directory matching the glob
 // "*stdlib/*minor/P".
-func stdlibPackage(filename string) string {
-	dir, rest, _ := strings.Cut(filename, "/")
-	if !strings.HasSuffix(dir, "stdlib") {
+
+func stdlibPackage(filename: string): string {
+	var dir, rest, _ = strings.Cut(filename, "/")
+	if (!strings.HasSuffix(dir, "stdlib")) {
 		return ""
 	}
 	dir, rest, _ = strings.Cut(rest, "/")
-	if !strings.HasSuffix(dir, "minor") {
+	if (!strings.HasSuffix(dir, "minor")) {
 		return ""
 	}
-	pkg := path.Dir(rest)
-	if pkg == "." {
+	var pkg = path.Dir(rest)
+	if (pkg == ".") {
 		return ""
 	}
 	return pkg
 }
 
-func stdlibPackageHeading(pkg string, lastLine int) *md.Heading {
-	line := lastLine + 2
-	pos := md.Position{StartLine: line, EndLine: line}
+func stdlibPackageHeading(pkg: string, lastLine: int): *md.Heading {
+	var line = lastLine + 2
+	var pos = md.Position{StartLine: line, EndLine: line}
 	return &md.Heading{
 		Position: pos,
 		Level:    4,
@@ -225,121 +294,178 @@ func stdlibPackageHeading(pkg string, lastLine int) *md.Heading {
 // removeEmptySections removes headings with no content. A heading has no content
 // if there are no blocks between it and the next heading at the same level, or the
 // end of the document.
-func removeEmptySections(bs []md.Block) []md.Block {
-	res := bs[:0]
-	delta := 0 // number of lines by which to adjust positions
 
+func removeEmptySections(bs: []md.Block): []md.Block {
+	var res = bs[:0]
+	var delta = 0 // number of lines by which to adjust positions
 	// Remove preceding headings at same or higher level; they are empty.
-	rem := func(level int) {
-		for len(res) > 0 {
-			last := res[len(res)-1]
-			if lh, ok := last.(*md.Heading); ok && lh.Level >= level {
+	var rem = func(level: int) {
+		for (len(res) > 0) {
+			var last = res[len(res)-1]
+			{
+			var lh, ok = last.(*md.Heading)
+			if (ok && lh.Level >= level) {
 				res = res[:len(res)-1]
 				// Adjust subsequent block positions by the size of this block
 				// plus 1 for the blank line between headings.
-				delta += lh.EndLine - lh.StartLine + 2
+				delta += lh.Position.EndLine - lh.Position.StartLine + 2
 			} else {
 				break
 			}
+			}
 		}
 	}
-
-	for _, b := range bs {
-		if h, ok := b.(*md.Heading); ok {
-			rem(h.Level)
+	{
+		var b: md.Block
+		for (_, b = range bs) {
+			{
+				var h, ok = b.(*md.Heading)
+				if (ok) {
+					rem(h.Level)
+				}
+			}
+			addLines(b, -delta)
+			res = append(res, b)
 		}
-		addLines(b, -delta)
-		res = append(res, b)
 	}
 	// Remove empty headings at the end of the document.
 	rem(1)
 	return res
 }
 
-func sortedMarkdownFilenames(fsys fs.FS) ([]string, error) {
-	var filenames []string
-	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+func sortedMarkdownFilenames(fsys: fs.FS): (out: []string, err2: error) {
+	var filenames: []string
+	var err = fs.WalkDir(fsys, ".", func(path: string, d: fs.DirEntry, err: error): error {
+		if (err != null) {
 			return err
 		}
-		if !d.IsDir() && strings.HasSuffix(path, ".md") {
+		if (!d.IsDir() && strings.HasSuffix(path, ".md")) {
 			filenames = append(filenames, path)
 		}
-		return nil
+		return null
 	})
-	if err != nil {
-		return nil, err
+	if (err != null) {
+		return null, err
 	}
 	// '.' comes before '/', which comes before alphanumeric characters.
 	// So just sorting the list will put a filename like "net.md" before
 	// the directory "net". That is what we want.
 	slices.Sort(filenames)
-	return filenames, nil
+	return filenames, null
 }
 
 // lastBlock returns the last block in the document.
 // It panics if the document has no blocks.
-func lastBlock(doc *md.Document) md.Block {
+
+func lastBlock(doc: *md.Document): md.Block {
 	return doc.Blocks[len(doc.Blocks)-1]
 }
 
 // addLines adds n lines to the position of b.
 // n can be negative.
-func addLines(b md.Block, n int) {
-	pos := position(b)
+
+func addLines(b: md.Block, n: int) {
+	var pos = position(b)
 	pos.StartLine += n
 	pos.EndLine += n
 }
 
-func position(b md.Block) *md.Position {
-	switch b := b.(type) {
-	case *md.Heading:
+func position(b: md.Block): *md.Position {
+	// Migration note: the type switch over b is spelled with
+	// assertions hoisted above a boolean switch, in the same
+	// case order, as type switches have no native spelling.
+	var bHeading2, isHeading2 = b.(*md.Heading)
+	var bText2, isText2 = b.(*md.Text)
+	var bCodeBlock2, isCodeBlock2 = b.(*md.CodeBlock)
+	var bHTMLBlock2, isHTMLBlock2 = b.(*md.HTMLBlock)
+	var bList2, isList2 = b.(*md.List)
+	var bItem2, isItem2 = b.(*md.Item)
+	var bEmpty2, isEmpty2 = b.(*md.Empty)
+	var bParagraph2, isParagraph2 = b.(*md.Paragraph)
+	var bQuote2, isQuote2 = b.(*md.Quote)
+	var bThematicBreak2, isThematicBreak2 = b.(*md.ThematicBreak)
+	switch () {
+	case isHeading2: {
+		var b = bHeading2
 		return &b.Position
-	case *md.Text:
+	}
+	case isText2: {
+		var b = bText2
 		return &b.Position
-	case *md.CodeBlock:
+	}
+	case isCodeBlock2: {
+		var b = bCodeBlock2
 		return &b.Position
-	case *md.HTMLBlock:
+	}
+	case isHTMLBlock2: {
+		var b = bHTMLBlock2
 		return &b.Position
-	case *md.List:
+	}
+	case isList2: {
+		var b = bList2
 		return &b.Position
-	case *md.Item:
+	}
+	case isItem2: {
+		var b = bItem2
 		return &b.Position
-	case *md.Empty:
+	}
+	case isEmpty2: {
+		var b = bEmpty2
 		return &b.Position
-	case *md.Paragraph:
+	}
+	case isParagraph2: {
+		var b = bParagraph2
 		return &b.Position
-	case *md.Quote:
+	}
+	case isQuote2: {
+		var b = bQuote2
 		return &b.Position
-	case *md.ThematicBreak:
+	}
+	case isThematicBreak2: {
+		var b = bThematicBreak2
 		return &b.Position
-	default:
+	}
+	default: {
 		panic(fmt.Sprintf("unknown block type %T", b))
+	}
 	}
 }
 
-func parseMarkdownFile(fsys fs.FS, path string) (*md.Document, error) {
-	f, err := fsys.Open(path)
-	if err != nil {
-		return nil, err
+func parseMarkdownFile(fsys: fs.FS, path: string): (out: *md.Document, err2: error) {
+	var f, err = fsys.Open(path)
+	if (err != null) {
+		return null, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return nil, err
+	var data, err1 = io.ReadAll(f)
+	err = err1
+	if (err != null) {
+		return null, err
 	}
-	in := string(data)
-	doc := NewParser().Parse(in)
-	return doc, nil
+	var in = string(data)
+	var doc = NewParser().Parse(in)
+	return doc, null
 }
 
 // An APIFeature is a symbol mentioned in an API file,
 // like the ones in the main go repo in the api directory.
-type APIFeature struct {
-	Package string // package that the feature is in
-	Build   string // build that the symbol is relevant for (e.g. GKOS, GKARCH)
-	Feature string // everything about the feature other than the package
-	Issue   int    // the issue that introduced the feature, or 0 if none
+// Migration note: the APIFeature struct is spelled as a shape.
+
+export APIFeature
+
+export Package
+
+export Build
+
+export Feature
+
+export Issue
+
+interface APIFeature {
+	Package: string // package that the feature is in
+	Build: string // build that the symbol is relevant for (e.g. GOOS, GOARCH)
+	Feature: string // everything about the feature other than the package
+	Issue: int    // the issue that introduced the feature, or 0 if none
 }
 
 // This regexp has four capturing groups: package, build, feature and issue.
@@ -351,60 +477,72 @@ var apiFileLineRegexp = regexp.MustCompile(`^pkg ([^ \t]+)[ \t]*(\([^)]+\))?, ([
 //	pkg PKG (BUILD) FEATURE #ISSUE
 //
 // where the BUILD and ISSUE may be absent.
-func parseAPIFile(fsys fs.FS, filename string) ([]APIFeature, error) {
-	f, err := fsys.Open(filename)
-	if err != nil {
-		return nil, err
+
+func parseAPIFile(fsys: fs.FS, filename: string): (out: []APIFeature, err2: error) {
+	var f, err = fsys.Open(filename)
+	if (err != null) {
+		return null, err
 	}
 	defer f.Close()
-	var features []APIFeature
-	scan := bufio.NewScanner(f)
-	for scan.Scan() {
-		line := strings.TrimSpace(scan.Text())
-		if line == "" || line[0] == '#' {
+	var features: []APIFeature
+	var scan = bufio.NewScanner(f)
+	for (scan.Scan()) {
+		var line = strings.TrimSpace(scan.Text())
+		if (line == "" || line[0] == '#') {
 			continue
 		}
-		matches := apiFileLineRegexp.FindStringSubmatch(line)
-		if len(matches) == 0 {
-			return nil, fmt.Errorf("%s: malformed line %q", filename, line)
+		var matches = apiFileLineRegexp.FindStringSubmatch(line)
+		if (len(matches) == 0) {
+			return null, fmt.Errorf("%s: malformed line %q", filename, line)
 		}
-		if len(matches) != 5 {
-			return nil, fmt.Errorf("wrong number of matches for line %q", line)
+		if (len(matches) != 5) {
+			return null, fmt.Errorf("wrong number of matches for line %q", line)
 		}
-		f := APIFeature{
+		var f = APIFeature{
 			Package: matches[1],
 			Build:   matches[2],
 			Feature: strings.TrimSpace(matches[3]),
 		}
-		if issue := matches[4]; issue != "" {
-			var err error
-			f.Issue, err = strconv.Atoi(issue[1:]) // skip leading '#'
-			if err != nil {
-				return nil, err
+		{
+			var issue = matches[4]
+			if (issue != "") {
+				{
+					var err: error
+					f.Issue, err = strconv.Atoi(issue[1:]) // skip leading '#'
+					if (err != null) {
+						return null, err
+					}
+				}
 			}
 		}
 		features = append(features, f)
 	}
-	if scan.Err() != nil {
-		return nil, scan.Err()
+	if (scan.Err() != null) {
+		return null, scan.Err()
 	}
-	return features, nil
+	return features, null
 }
 
 // GroupAPIFeaturesByFile returns a map of the given features keyed by
 // the doc filename that they are associated with.
 // A feature with package P and issue N should be documented in the file
 // "P/N.md".
-func GroupAPIFeaturesByFile(fs []APIFeature) (map[string][]APIFeature, error) {
-	m := map[string][]APIFeature{}
-	for _, f := range fs {
-		if f.Issue == 0 {
-			return nil, fmt.Errorf("%+v: zero issue", f)
+
+export GroupAPIFeaturesByFile
+
+func GroupAPIFeaturesByFile(fs: []APIFeature): (out: map[string][]APIFeature, err: error) {
+	var m = map[string][]APIFeature{}
+	{
+		var f: APIFeature
+		for (_, f = range fs) {
+			if (f.Issue == 0) {
+				return null, fmt.Errorf("%+v: zero issue", f)
+			}
+			var filename = fmt.Sprintf("%s/%d.md", f.Package, f.Issue)
+			m[filename] = append(m[filename], f)
 		}
-		filename := fmt.Sprintf("%s/%d.md", f.Package, f.Issue)
-		m[filename] = append(m[filename], f)
 	}
-	return m, nil
+	return m, null
 }
 
 // CheckAPIFile reads the api file at filename in apiFS, and checks the corresponding
@@ -412,31 +550,47 @@ func GroupAPIFeaturesByFile(fs []APIFeature) (map[string][]APIFeature, error) {
 // some minimal content (see [CheckFragment]).
 // The docRoot argument is the path from the repo or project root to the root of docFS.
 // It is used only for error messages.
-func CheckAPIFile(apiFS fs.FS, filename string, docFS fs.FS, docRoot string) error {
-	features, err := parseAPIFile(apiFS, filename)
-	if err != nil {
+
+export CheckAPIFile
+
+func CheckAPIFile(apiFS: fs.FS, filename: string, docFS: fs.FS, docRoot: string): error {
+	var features, err = parseAPIFile(apiFS, filename)
+	if (err != null) {
 		return err
 	}
-	byFile, err := GroupAPIFeaturesByFile(features)
-	if err != nil {
+	var byFile, err2 = GroupAPIFeaturesByFile(features)
+	err = err2
+	if (err != null) {
 		return err
 	}
-	var filenames []string
-	for fn := range byFile {
-		filenames = append(filenames, fn)
+	var filenames: []string
+	{
+		var fn: string
+		for (fn = range byFile) {
+			filenames = append(filenames, fn)
+		}
 	}
 	slices.Sort(filenames)
-	mcDir, err := minorChangesDir(docFS)
-	if err != nil {
+	var mcDir, err3 = minorChangesDir(docFS)
+	err = err3
+	if (err != null) {
 		return err
 	}
-	var errs []error
-	for _, fn := range filenames {
-		// Use path.Join for consistency with io/fs pathnames.
-		fn = path.Join(mcDir, fn)
-		// TODO(jba): check that the file mentions each feature?
-		if err := checkFragmentFile(docFS, fn); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %v\nSee doc/README.md for more information.", path.Join(docRoot, fn), err))
+	var errs: []error
+	{
+		{
+			var fn: string
+			for (_, fn = range filenames) {
+				// Use path.Join for consistency with io/fs pathnames.
+				fn = path.Join(mcDir, fn)
+				// TODO(jba): check that the file mentions each feature?
+				{
+					var err = checkFragmentFile(docFS, fn)
+					if (err != null) {
+						errs = append(errs, fmt.Errorf("%s: %v\nSee doc/README.md for more information.", path.Join(docRoot, fn), err))
+					}
+				}
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -444,35 +598,37 @@ func CheckAPIFile(apiFS fs.FS, filename string, docFS fs.FS, docRoot string) err
 
 // minorChangesDir returns the unique directory in docFS that corresponds to the
 // "Minor changes to the standard library" section of the release notes.
-func minorChangesDir(docFS fs.FS) (string, error) {
-	dirs, err := fs.Glob(docFS, "*stdlib/*minor")
-	if err != nil {
+
+func minorChangesDir(docFS: fs.FS): (out: string, err2: error) {
+	var dirs, err = fs.Glob(docFS, "*stdlib/*minor")
+	if (err != null) {
 		return "", err
 	}
-	var bad string
-	if len(dirs) == 0 {
+	var bad: string
+	if (len(dirs) == 0) {
 		bad = "No"
-	} else if len(dirs) > 1 {
+	} else if (len(dirs) > 1) {
 		bad = "More than one"
 	}
-	if bad != "" {
-		return "", fmt.Errorf("%s directory matches *stdlib/*minor.\nThis shouldn't happen; please file a bug at https://github.com/TheKingDevs/gecko/issues/new.",
+	if (bad != "") {
+		return "", fmt.Errorf("%s directory matches *stdlib/*minor.\nThis shouldn't happen; please file a bug at https://go.dev/issues/new.",
 			bad)
 	}
-	return dirs[0], nil
+	return dirs[0], null
 }
 
-func checkFragmentFile(fsys fs.FS, filename string) error {
-	f, err := fsys.Open(filename)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+func checkFragmentFile(fsys: fs.FS, filename: string): error {
+	var f, err = fsys.Open(filename)
+	if (err != null) {
+		if (errors.Is(err, fs.ErrNotExist)) {
 			err = errors.New("File does not exist. Every API change must have a corresponding release note file.")
 		}
 		return err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(f)
-	if err != nil {
+	var data, err4 = io.ReadAll(f)
+	err = err4
+	if (err != null) {
 		return err
 	}
 	return CheckFragment(string(data))

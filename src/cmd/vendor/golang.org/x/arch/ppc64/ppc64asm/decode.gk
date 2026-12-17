@@ -4,13 +4,11 @@
 
 package ppc64asm
 
-import (
-	"encoding/binary"
-	"fmt"
-	"log"
-	"sort"
-	"sync"
-)
+import binary from "encoding/binary"
+import fmt from "fmt"
+import log from "log"
+import sort from "sort"
+import sync from "sync"
 
 const debugDecode = false
 
@@ -30,71 +28,153 @@ const prefixOpcode = 1
 // Regular instructions are:
 //
 //	inst << 32
-type instFormat struct {
-	Op       Op
-	Mask     uint64
-	Value    uint64
-	DontCare uint64
-	Args     [6]*argField
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported instFormat type, as before the migration.
+
+export Op
+
+export Mask
+
+export Value
+
+export DontCare
+
+export Args
+
+interface InstFormat {
+	Op: Op
+	Mask: uint64
+	Value: uint64
+	DontCare: uint64
+	Args: [6]*ArgField
 }
 
 // argField indicate how to decode an argument to an instruction.
 // First parse the value from the BitFields, shift it left by Shift
 // bits to get the actual numerical value.
-type argField struct {
-	Type  ArgType
-	Shift uint8
-	BitFields
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported argField type, as before the migration.
+// Migration note: embedding is an explicit field in the same
+// position; promoted methods are forwarded explicitly below
+// the shape where needed, and promoted field uses name the
+// embedded field.
+
+export Type
+
+export Shift
+
+export BitFields
+
+interface ArgField {
+	Type: ArgType
+	Shift: uint8
+	BitFields: BitFields
 }
 
 // Parse parses the Arg out from the given binary instruction i.
-func (a argField) Parse(i [2]uint32) Arg {
-	switch a.Type {
-	default:
-		return nil
-	case TypeUnknown:
-		return nil
-	case TypeReg:
+
+export Parse
+
+func (a: ArgField) Parse(i: [2]uint32): Arg {
+	switch (a.Type) {
+	default: {
+		return null
+	}
+	case TypeUnknown: {
+		return null
+	}
+	case TypeReg: {
 		return R0 + Reg(a.BitFields.Parse(i))
-	case TypeCondRegBit:
+	}
+	case TypeCondRegBit: {
 		return Cond0LT + CondReg(a.BitFields.Parse(i))
-	case TypeCondRegField:
+	}
+	case TypeCondRegField: {
 		return CR0 + CondReg(a.BitFields.Parse(i))
-	case TypeFPReg:
+	}
+	case TypeFPReg: {
 		return F0 + Reg(a.BitFields.Parse(i))
-	case TypeVecReg:
+	}
+	case TypeVecReg: {
 		return V0 + Reg(a.BitFields.Parse(i))
-	case TypeVecSReg:
+	}
+	case TypeVecSReg: {
 		return VS0 + Reg(a.BitFields.Parse(i))
-	case TypeVecSpReg:
+	}
+	case TypeVecSpReg: {
 		return VS0 + Reg(a.BitFields.Parse(i))*2
-	case TypeMMAReg:
+	}
+	case TypeMMAReg: {
 		return A0 + Reg(a.BitFields.Parse(i))
-	case TypeSpReg:
+	}
+	case TypeSpReg: {
 		return SpReg(a.BitFields.Parse(i))
-	case TypeImmSigned:
+	}
+	case TypeImmSigned: {
 		return Imm(a.BitFields.ParseSigned(i) << a.Shift)
-	case TypeImmUnsigned:
+	}
+	case TypeImmUnsigned: {
 		return Imm(a.BitFields.Parse(i) << a.Shift)
-	case TypePCRel:
+	}
+	case TypePCRel: {
 		return PCRel(a.BitFields.ParseSigned(i) << a.Shift)
-	case TypeLabel:
+	}
+	case TypeLabel: {
 		return Label(a.BitFields.ParseSigned(i) << a.Shift)
-	case TypeOffset:
+	}
+	case TypeOffset: {
 		return Offset(a.BitFields.ParseSigned(i) << a.Shift)
-	case TypeNegOffset:
+	}
+	case TypeNegOffset: {
 		// An oddball encoding of offset for hashchk and similar.
 		// e.g hashchk offset is 0b1111111000000000 | DX << 8 | D << 3
-		off := a.BitFields.ParseSigned(i) << a.Shift
-		neg := int64(-1) << (int(a.Shift) + a.BitFields.NumBits())
+		var off = a.BitFields.ParseSigned(i) << a.Shift
+		var neg = int64(-1) << (int(a.Shift) + a.BitFields.NumBits())
 		return Offset(neg | off)
+	}
 	}
 }
 
-type ArgType int8
+export ArgType
+
+type ArgType (int8)
+
+export TypeUnknown
+
+export TypePCRel
+
+export TypeLabel
+
+export TypeReg
+
+export TypeCondRegBit
+
+export TypeCondRegField
+
+export TypeFPReg
+
+export TypeVecReg
+
+export TypeVecSReg
+
+export TypeVecSpReg
+
+export TypeMMAReg
+
+export TypeSpReg
+
+export TypeImmSigned
+
+export TypeImmUnsigned
+
+export TypeOffset
+
+export TypeNegOffset
+
+export TypeLast
 
 const (
-	TypeUnknown      ArgType = iota
+	TypeUnknown: ArgType = iota
 	TypePCRel                // PC-relative address
 	TypeLabel                // absolute address
 	TypeReg                  // integer register
@@ -113,9 +193,13 @@ const (
 	TypeLast                 // must be the last one
 )
 
-type InstMaskMap struct {
-	mask uint64
-	insn map[uint64]*instFormat
+// Migration note: the InstMaskMap struct is spelled as a shape.
+
+export InstMaskMap
+
+interface InstMaskMap {
+	mask: uint64
+	insn: map[uint64]*InstFormat
 }
 
 // Note, plxv/pstxv have a 5 bit opcode in the second instruction word. Only match the most significant 5 of 6 bits of the second primary opcode.
@@ -125,77 +209,108 @@ const lookupOpcodeMask = uint64(0xFC000000F8000000)
 //  1. Primary opcode map to a list of secondary opcode maps.
 //  2. A list of opcodes with distinct masks, sorted by largest to smallest mask.
 //  3. A map to a specific opcodes with a given mask.
-var getLookupMap = sync.OnceValue(func() map[uint64][]InstMaskMap {
-	lMap := make(map[uint64][]InstMaskMap)
-	for idx, _ := range instFormats {
-		i := &instFormats[idx]
-		pop := i.Value & lookupOpcodeMask
-		var me *InstMaskMap
-		masks := lMap[pop]
-		for im, m := range masks {
-			if m.mask == i.Mask {
+var getLookupMap = sync.OnceValue(func(): map[uint64][]InstMaskMap {
+	var lMap = make(map[uint64][]InstMaskMap)
+	{
+	var idx: int
+	for (idx, _ = range instFormats) {
+		var i = &instFormats[idx]
+		var pop = i.Value & lookupOpcodeMask
+		var me: *InstMaskMap
+		var masks = lMap[pop]
+		{
+		var im: int
+		var m: InstMaskMap
+		for (im, m = range masks) {
+			if (m.mask == i.Mask) {
 				me = &masks[im]
 				break
 			}
 		}
-		if me == nil {
-			me = &InstMaskMap{i.Mask, map[uint64]*instFormat{}}
+		}
+		if (me == null) {
+			me = &InstMaskMap{i.Mask, map[uint64]*InstFormat{}}
 			masks = append(masks, *me)
 		}
 		me.insn[i.Value] = i
 		lMap[pop] = masks
 	}
+	}
 	// Reverse sort masks to ensure extended mnemonics match before more generic forms of an opcode (e.x nop over ori 0,0,0)
-	for _, v := range lMap {
-		sort.Slice(v, func(i, j int) bool {
+	{
+	var v: []InstMaskMap
+	for (_, v = range lMap) {
+		sort.Slice(v, func(i: int, j: int): boolean {
 			return v[i].mask > v[j].mask
 		})
+	}
 	}
 	return lMap
 })
 
-func (t ArgType) String() string {
-	switch t {
-	default:
+export String
+
+func (t: ArgType) String(): string {
+	switch (t) {
+	default: {
 		return fmt.Sprintf("ArgType(%d)", int(t))
-	case TypeUnknown:
+	}
+	case TypeUnknown: {
 		return "Unknown"
-	case TypeReg:
+	}
+	case TypeReg: {
 		return "Reg"
-	case TypeCondRegBit:
+	}
+	case TypeCondRegBit: {
 		return "CondRegBit"
-	case TypeCondRegField:
+	}
+	case TypeCondRegField: {
 		return "CondRegField"
-	case TypeFPReg:
+	}
+	case TypeFPReg: {
 		return "FPReg"
-	case TypeVecReg:
+	}
+	case TypeVecReg: {
 		return "VecReg"
-	case TypeVecSReg:
+	}
+	case TypeVecSReg: {
 		return "VecSReg"
-	case TypeVecSpReg:
+	}
+	case TypeVecSpReg: {
 		return "VecSpReg"
-	case TypeMMAReg:
+	}
+	case TypeMMAReg: {
 		return "MMAReg"
-	case TypeSpReg:
+	}
+	case TypeSpReg: {
 		return "SpReg"
-	case TypeImmSigned:
+	}
+	case TypeImmSigned: {
 		return "ImmSigned"
-	case TypeImmUnsigned:
+	}
+	case TypeImmUnsigned: {
 		return "ImmUnsigned"
-	case TypePCRel:
+	}
+	case TypePCRel: {
 		return "PCRel"
-	case TypeLabel:
+	}
+	case TypeLabel: {
 		return "Label"
-	case TypeOffset:
+	}
+	case TypeOffset: {
 		return "Offset"
-	case TypeNegOffset:
+	}
+	case TypeNegOffset: {
 		return "NegOffset"
+	}
 	}
 }
 
-func (t ArgType) GoString() string {
-	s := t.String()
-	if t > 0 && t < TypeLast {
+export GoString
+
+func (t: ArgType) GoString(): string {
+	var s = t.String()
+	if (t > 0 && t < TypeLast) {
 		return "Type" + s
 	}
 	return s
@@ -203,30 +318,33 @@ func (t ArgType) GoString() string {
 
 var (
 	// Errors
-	errShort   = fmt.Errorf("truncated instruction")
+	errShort = fmt.Errorf("truncated instruction")
 	errUnknown = fmt.Errorf("unknown instruction")
 )
 
-var decoderCover []bool
+var decoderCover: []boolean
 
 // Decode decodes the leading bytes in src as a single instruction using
 // byte order ord.
-func Decode(src []byte, ord binary.ByteOrder) (inst Inst, err error) {
-	if len(src) < 4 {
+
+export Decode
+
+func Decode(src: []byte, ord: binary.ByteOrder): (inst: Inst, err: error) {
+	if (len(src) < 4) {
 		return inst, errShort
 	}
-	if decoderCover == nil {
-		decoderCover = make([]bool, len(instFormats))
+	if (decoderCover == null) {
+		decoderCover = make([]boolean, len(instFormats))
 	}
 	inst.Len = 4
-	ui_extn := [2]uint32{ord.Uint32(src[:inst.Len]), 0}
-	ui := uint64(ui_extn[0]) << 32
+	var ui_extn = [2]uint32{ord.Uint32(src[:inst.Len]), 0}
+	var ui = uint64(ui_extn[0]) << 32
 	inst.Enc = ui_extn[0]
-	opcode := inst.Enc >> 26
-	if opcode == prefixOpcode {
+	var opcode = inst.Enc >> 26
+	if (opcode == prefixOpcode) {
 		// This is a prefixed instruction
 		inst.Len = 8
-		if len(src) < 8 {
+		if (len(src) < 8) {
 			return inst, errShort
 		}
 		// Merge the suffixed word.
@@ -234,34 +352,89 @@ func Decode(src []byte, ord binary.ByteOrder) (inst Inst, err error) {
 		ui |= uint64(ui_extn[1])
 		inst.SuffixEnc = ui_extn[1]
 	}
-
-	fmts := getLookupMap()[ui&lookupOpcodeMask]
-	for i, masks := range fmts {
-		if _, fnd := masks.insn[masks.mask&ui]; !fnd {
-			continue
-		}
-		iform := masks.insn[masks.mask&ui]
-		if ui&iform.DontCare != 0 {
-			if debugDecode {
-				log.Printf("Decode(%#x): unused bit is 1 for Op %s", ui, iform.Op)
+	var fmts = getLookupMap()[ui&lookupOpcodeMask]
+	{
+		var i: int
+		var masks: InstMaskMap
+		for (i, masks = range fmts) {
+			{
+				var _, fnd = masks.insn[masks.mask&ui]
+				if (!fnd) {
+					continue
+				}
 			}
-			// to match GNU objdump (libopcodes), we ignore don't care bits
-		}
-		for i, argfield := range iform.Args {
-			if argfield == nil {
-				break
+			var iform = masks.insn[masks.mask&ui]
+			if (ui&iform.DontCare != 0) {
+				if (debugDecode) {
+					log.Printf("Decode(%#x): unused bit is 1 for Op %s", ui, iform.Op)
+				}
+				// to match GNU objdump (libopcodes), we ignore don't care bits
 			}
-			inst.Args[i] = argfield.Parse(ui_extn)
+			{
+				{
+					var i: int
+					var argfield: *ArgField
+					for (i, argfield = range iform.Args) {
+						if (argfield == null) {
+							break
+						}
+						inst.Args[i] = argfield.Parse(ui_extn)
+					}
+				}
+			}
+			inst.Op = iform.Op
+			if (debugDecode) {
+				log.Printf("%#x: search entry %d", ui, i)
+				continue
+			}
+			break
 		}
-		inst.Op = iform.Op
-		if debugDecode {
-			log.Printf("%#x: search entry %d", ui, i)
-			continue
-		}
-		break
 	}
-	if inst.Op == 0 && inst.Enc != 0 {
+	if (inst.Op == 0 && inst.Enc != 0) {
 		return inst, errUnknown
 	}
-	return inst, nil
+	return inst, null
+}
+
+// Migration note: forwarding for the embedded BitFields field;
+// embedding promotion has no native Gecko spelling.
+
+export Append
+
+func (x: *ArgField) Append(b: BitField) {
+	x.BitFields.Append(b)
+}
+
+// Migration note: forwarding for the embedded BitFields field;
+// embedding promotion has no native Gecko spelling.
+
+export NumBits
+
+func (x: ArgField) NumBits(): int {
+	return x.BitFields.NumBits()
+}
+
+// Migration note: forwarding for the embedded BitFields field;
+// embedding promotion has no native Gecko spelling.
+
+export ParseSigned
+
+func (x: ArgField) ParseSigned(i: [2]uint32): int64 {
+	return x.BitFields.ParseSigned(i)
+}
+
+// Migration note: forwarding for the embedded BitFields field;
+// embedding promotion has no native Gecko spelling.
+
+export String
+
+func (x: ArgField) String(): string {
+	return x.BitFields.String()
+}
+
+// Migration note: forwarding for the embedded BitFields field;
+// embedding promotion has no native Gecko spelling.
+
+func (x: ArgField) parse(i: [2]uint32): (u: uint64, Bits: uint8) {
+	return x.BitFields.parse(i)
 }

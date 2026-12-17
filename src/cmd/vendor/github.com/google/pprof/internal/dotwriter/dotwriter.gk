@@ -1,0 +1,293 @@
+// Copyright 2026 Google Inc. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package dotwriter emits Graphviz DOT digraphs with automatic escaping of
+// attribute values and identifiers so callers cannot inject raw DOT syntax.
+package dotwriter
+
+import fmt from "fmt"
+import io from "io"
+import strconv from "strconv"
+import strings from "strings"
+
+// Text holds a string whose contents are already escaped for inclusion inside
+// a double-quoted DOT string literal (and may contain intentional DOT escape
+// sequences such as \n or \l). Because raw is unexported, callers outside this
+// package cannot convert an unescaped string to Text directly.
+// Migration note: the Text struct is spelled as a shape.
+
+export Text
+
+interface Text {
+	raw: string
+}
+
+// String returns the DOT-escaped representation (including any \n or \l
+// sequences) without surrounding quotes.
+
+export String
+
+func (t: Text) String(): string {
+	return t.raw
+}
+
+// Escaped escapes s for DOT and wraps it as a single-segment Text.
+
+export Escaped
+
+func Escaped(s: string): Text {
+	return Text{escape(s)}
+}
+
+// LinesCenter escapes each line and joins them with Graphviz centered line
+// breaks (\n).
+
+export LinesCenter
+
+func LinesCenter(lines: []string): Text {
+	return Text{strings.Join(escapeAll(lines), `\n`)}
+}
+
+// LinesLeft escapes each line and terminates every line with a Graphviz
+// left-justified line break (\l).
+
+export LinesLeft
+
+func LinesLeft(lines: []string): Text {
+	if (len(lines) == 0) {
+		return Text{}
+	}
+	return Text{strings.Join(escapeAll(lines), `\l`) + `\l`}
+}
+
+// Join concatenates multiple already-escaped Text values without inserting
+// line breaks.
+
+export Join
+
+func Join(parts: ...Text): Text {
+	var b: strings.Builder
+	{
+		var p: Text
+		for (_, p = range parts) {
+			b.WriteString(p.raw)
+		}
+	}
+	return Text{b.String()}
+}
+
+// JoinLinesCenter joins non-empty Text values with centered line breaks (\n).
+
+export JoinLinesCenter
+
+func JoinLinesCenter(lines: ...Text): Text {
+	var b: strings.Builder
+	{
+		var i: int
+		var l: Text
+		for (i, l = range lines) {
+			if (i > 0) {
+				b.WriteString(`\n`)
+			}
+			b.WriteString(l.raw)
+		}
+	}
+	return Text{b.String()}
+}
+
+// ID is a DOT identifier (emitted bare if it matches [A-Za-z_][A-Za-z0-9_]*,
+// otherwise double-quoted and escaped).
+
+export ID
+
+type ID (string)
+
+// Attr is a single key=value attribute on a DOT node, edge, or graph statement.
+// Supported val types are string (auto-escaped and quoted), Text (quoted
+// without re-escaping), ID (bare if safe, otherwise quoted and escaped), and
+// int.
+// Migration note: the Attr struct is spelled as a shape.
+
+export Attr
+
+export Key
+
+export Val
+
+interface Attr {
+	Key: string
+	Val: any
+}
+
+// Writer writes a single DOT digraph to an underlying io.Writer without
+// exposing raw write methods to callers.
+// Migration note: the Writer struct is spelled as a shape.
+
+export Writer
+
+interface Writer {
+	out: io.Writer
+}
+
+// Begin starts a DOT digraph with the given name and returns a Writer for
+// emitting statements inside it. Call End to close the digraph.
+
+export Begin
+
+func Begin(out: io.Writer, name: string): *Writer {
+	var w = &Writer{out: out}
+	fmt.Fprintf(w.out, "digraph %s {\n", quoteString(name))
+	return w
+}
+
+// End writes the closing brace of the digraph.
+
+export End
+
+func (w: *Writer) End() {
+	fmt.Fprintln(w.out, "}")
+}
+
+// Legend emits the `subgraph cluster_L` legend box used by pprof callgraphs.
+
+export Legend
+
+func (w: *Writer) Legend(title: string, attrs: ...Attr) {
+	fmt.Fprintf(w.out, "subgraph cluster_L { %s %s }\n", quoteString(title), formatAttrs(attrs))
+}
+
+// Node emits a node (or default attribute, e.g. `node [...]`) statement.
+
+export Node
+
+func (w: *Writer) Node(id: ID, attrs: ...Attr) {
+	fmt.Fprintf(w.out, "%s %s\n", formatID(id), formatAttrs(attrs))
+}
+
+// Edge emits a directed edge statement (`from -> to [...]`).
+
+export Edge
+
+func (w: *Writer) Edge(from: ID, to: ID, attrs: ...Attr) {
+	fmt.Fprintf(w.out, "%s -> %s %s\n", formatID(from), formatID(to), formatAttrs(attrs))
+}
+
+func formatID(id: ID): string {
+	var s = string(id)
+	if (isBareID(s)) {
+		return s
+	}
+	return quoteString(s)
+}
+
+func formatAttrs(attrs: []Attr): string {
+	var b: strings.Builder
+	b.WriteByte('[')
+	{
+		var i: int
+		var a: Attr
+		for (i, a = range attrs) {
+			if (i > 0) {
+				b.WriteByte(' ')
+			}
+			if (!isBareID(a.Key)) {
+				panic(fmt.Sprintf("invalid DOT attribute key %q", a.Key))
+			}
+			b.WriteString(a.Key)
+			b.WriteByte('=')
+			// Migration note: the type switch over a.Val is spelled with
+			// assertions hoisted above a boolean switch, in the same
+			// case order, as type switches have no native spelling.
+			var vstring, isstring = a.Val.(string)
+			var vText, isText = a.Val.(Text)
+			var vID, isID = a.Val.(ID)
+			var vint, isint = a.Val.(int)
+			switch () {
+			case isstring: {
+				var v = vstring
+				b.WriteString(quoteString(v))
+			}
+			case isText: {
+				var v = vText
+				b.WriteByte('"')
+				b.WriteString(v.raw)
+				b.WriteByte('"')
+			}
+			case isID: {
+				var v = vID
+				b.WriteString(formatID(v))
+			}
+			case isint: {
+				var v = vint
+				b.WriteString(strconv.Itoa(v))
+			}
+			default: {
+				var v = a.Val
+				panic(fmt.Sprintf("unsupported DOT attr type %T", v))
+			}
+			}
+		}
+	}
+	b.WriteByte(']')
+	return b.String()
+}
+
+func isBareID(s: string): boolean {
+	if (s == "" || (s[0] >= '0' && s[0] <= '9')) {
+		return false
+	}
+	{
+		var i = 0
+		for (; i < len(s); i++) {
+			{
+				var c = s[i]
+				switch () {
+				case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_': {
+				}
+				default: {
+					return false
+				}
+				}
+			}
+		}
+	}
+	return true
+}
+
+// Migration note: quote is renamed quoteString; a package-level
+// func named quote collides with the compiler's quote syntax.
+
+func quoteString(s: string): string {
+	return `"` + escape(s) + `"`
+}
+
+func escapeAll(in: []string): []string {
+	var out = make([]string, len(in))
+	{
+		var i: int
+		var s: string
+		for (i, s = range in) {
+			out[i] = escape(s)
+		}
+	}
+	return out
+}
+
+// escape escapes double quotes and backslashes, and replaces Graphviz's
+// "center" character (\n) with a left-justified character (\l).
+// See https://graphviz.org/docs/attr-types/escString/ for more info.
+
+func escape(str: string): string {
+	return strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(str, `\`, `\\`), `"`, `\"`), "\n", `\l`)
+}

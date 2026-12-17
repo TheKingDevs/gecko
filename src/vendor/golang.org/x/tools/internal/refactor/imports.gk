@@ -6,15 +6,12 @@ package refactor
 
 // This file defines operations for computing edits to imports.
 
-import (
-	"gecko/ast"
-	"gecko/token"
-	"gecko/types"
-	pathpkg "path"
-	"strconv"
-
-	"golang.org/x/tools/internal/packagepath"
-)
+import ast from "go/ast"
+import token from "go/token"
+import types from "go/types"
+import packagepath from "golang.org/x/tools/internal/packagepath"
+import pathpkg from "path"
+import strconv from "strconv"
 
 // AddImport returns the prefix (either "pkg." or "") that should be
 // used to qualify references to the desired symbol (member) imported
@@ -37,73 +34,83 @@ import (
 // package declares member.
 //
 // AddImport does not mutate its arguments.
-func AddImport(info *types.Info, file *ast.File, preferredName, pkgpath, member string, poses ...token.Pos) (prefix string, edits []Edit) {
-	fileScope := info.Scopes[file]
-	if fileScope == nil {
+
+export AddImport
+
+func AddImport(info: *types.Info, file: *ast.File, preferredName: string, pkgpath: string, member: string, poses: ...token.Pos): (prefix: string, edits: []Edit) {
+	var fileScope = info.Scopes[file]
+	if (fileScope == null) {
 		panic("no file scope")
 	}
-
-	scopes := make([]*types.Scope, len(poses))
-	for i, pos := range poses {
+	var scopes = make([]*types.Scope, len(poses))
+	var i: int
+	var pos: token.Pos
+	for (i, pos = range poses) {
 		// fileScope is a half-open interval [FileStart, FileEnd), so
 		// fileScope.Contains(FileEnd) is false. If pos is at EOF
 		// (e.g. a parser-synthesized Rbrace or insertion at FileEnd),
 		// look up the innermost scope at FileEnd-1 (gecko/go#82678).
-		if pos == fileScope.End() && pos > fileScope.Pos() {
+		if (pos == fileScope.End() && pos > fileScope.Pos()) {
 			pos--
 		}
 		scopes[i] = fileScope.Innermost(pos)
-		if scopes[i] == nil {
+		if (scopes[i] == null) {
 			panic("no enclosing lexical block")
 		}
 	}
-
 	// Is there an existing import of this package?
 	// If so, are we in its scope at all poses? (not shadowed)
-specs:
-	for _, spec := range file.Imports {
-		pkgname := info.PkgNameOf(spec)
-		if pkgname != nil && pkgname.Imported().Path() == pkgpath {
-			if preferredName == "_" {
+	// Migration note: labeled continue has no native Gecko
+	// spelling; a flag breaks out of the inner loop instead.
+	var spec: *ast.ImportSpec
+	for (_, spec = range file.Imports) {
+		var skipSpecs = false
+		var pkgname = info.PkgNameOf(spec)
+		if (pkgname != null && pkgname.Imported().Path() == pkgpath) {
+			if (preferredName == "_") {
 				// Request for blank import; any existing import will do.
-				return "", nil
+				return "", null
 			}
-			name := pkgname.Name()
-			prefix, ident := name+".", name
-			if name == "." {
+			var name = pkgname.Name()
+			var prefix = name+"."
+			var ident = name
+			if (name == ".") {
 				prefix, ident = "", member
 			}
 			// The scope of ident must be the file scope at all poses.
-			for i, pos := range poses {
-				if s, _ := scopes[i].LookupParent(ident, pos); s != fileScope {
-					continue specs
+			var i: int
+			var pos: token.Pos
+			for (i, pos = range poses) {
+				var s, _ = scopes[i].LookupParent(ident, pos)
+				if (s != fileScope) {
+					skipSpecs = true
+					break
 				}
 			}
-			return prefix, nil
+			if (skipSpecs) {
+				continue
+			}
+			return prefix, null
 		}
 	}
-
 	// We must add a new import.
-
 	// Ensure we have a fresh name unshadowed at all poses and file scope.
-	newName := preferredName
-	if preferredName != "_" {
+	var newName = preferredName
+	if (preferredName != "_") {
 		// No position scope check needed, only check file scope.
-		if len(poses) == 0 {
+		if (len(poses) == 0) {
 			scopes = []*types.Scope{fileScope}
 			poses = []token.Pos{token.NoPos}
 		}
 		newName = freshName(scopes, poses, preferredName)
 		prefix = newName + "."
 	}
-
 	// Use a renaming import whenever the preferred name is not
 	// available, or the chosen name does not match the last
 	// segment of its path.
-	if newName == preferredName && newName == pathpkg.Base(pkgpath) {
+	if (newName == preferredName && newName == pathpkg.Base(pkgpath)) {
 		newName = ""
 	}
-
 	return prefix, AddImportEdits(file, newName, pkgpath)
 }
 
@@ -118,46 +125,54 @@ specs:
 // x/tools/cmd/gkimports ([imports.Process]) will combine them.
 //
 // AddImportEdits does not mutate the AST.
-func AddImportEdits(file *ast.File, name, pkgpath string) []Edit {
-	newText := strconv.Quote(pkgpath)
-	if name != "" {
+
+export AddImportEdits
+
+func AddImportEdits(file: *ast.File, name: string, pkgpath: string): []Edit {
+	var newText = strconv.Quote(pkgpath)
+	if (name != "") {
 		newText = name + " " + newText
 	}
-
 	// Create a new import declaration either before the first existing
 	// declaration (if it exists), including its comments; or at the end of the
 	// file (if there are no decls); or inside the declaration, if it is an
 	// import group.
 	var (
-		before token.Pos
-		decl0  ast.Decl
+		before: token.Pos
+		decl0: ast.Decl
 	)
-	if len(file.Decls) > 0 {
+	if (len(file.Decls) > 0) {
 		decl0 = file.Decls[0]
 		before = decl0.Pos()
-		switch decl0 := decl0.(type) {
-		case *ast.GenDecl:
-			if decl0.Doc != nil {
-				before = decl0.Doc.Pos()
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var decl0GenDecl: *ast.GenDecl
+		var decl0FuncDecl: *ast.FuncDecl
+		var ok: boolean
+		if (decl0GenDecl, ok = decl0.(*ast.GenDecl); ok) {
+			if (decl0GenDecl.Doc != null) {
+				before = decl0GenDecl.Doc.Pos()
 			}
-		case *ast.FuncDecl:
-			if decl0.Doc != nil {
-				before = decl0.Doc.Pos()
+		} else if (decl0FuncDecl, ok = decl0.(*ast.FuncDecl); ok) {
+			if (decl0FuncDecl.Doc != null) {
+				before = decl0FuncDecl.Doc.Pos()
 			}
 		}
 	} else {
 		before = file.FileEnd
 	}
-	var pos token.Pos
-	if gd, ok := decl0.(*ast.GenDecl); ok && gd.Tok == token.IMPORT && gd.Rparen.IsValid() {
+	var pos: token.Pos
+	var gd, ok = decl0.(*ast.GenDecl)
+	if (ok && gd.Tok == token.IMPORT && gd.Rparen.IsValid()) {
 		// Have existing grouped import ( ... ) decl.
-		if packagepath.MaybeStdPackage(pkgpath) && len(gd.Specs) > 0 {
+		if (packagepath.MaybeStdPackage(pkgpath) && len(gd.Specs) > 0) {
 			// Add spec for a std package before
 			// first existing spec, followed by
 			// a blank line if the next one is non-std.
-			first := gd.Specs[0].(*ast.ImportSpec)
+			var first = gd.Specs[0].(*ast.ImportSpec)
 			pos = first.Pos()
-			if !packagepath.MaybeStdPackage(first.Path.Value) {
+			if (!packagepath.MaybeStdPackage(first.Path.Value)) {
 				newText += "\n"
 			}
 			newText += "\n\t"

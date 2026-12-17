@@ -4,26 +4,25 @@
 
 package modernize
 
-import (
-	"fmt"
-	"gecko/ast"
-	"gecko/token"
-	"gecko/types"
-	"strings"
+import fmt from "fmt"
+import ast from "go/ast"
+import token from "go/token"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import edge from "golang.org/x/tools/go/ast/edge"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import typeutil from "golang.org/x/tools/go/types/typeutil"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import typeindexanalyzer from "golang.org/x/tools/internal/analysis/typeindex"
+import astutil from "golang.org/x/tools/internal/astutil"
+import refactor from "golang.org/x/tools/internal/refactor"
+import typesinternal from "golang.org/x/tools/internal/typesinternal"
+import typeindex from "golang.org/x/tools/internal/typesinternal/typeindex"
+import versions from "golang.org/x/tools/internal/versions"
+import strings from "strings"
 
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/edge"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/go/types/typeutil"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-	typeindexanalyzer "golang.org/x/tools/internal/analysis/typeindex"
-	"golang.org/x/tools/internal/astutil"
-	"golang.org/x/tools/internal/refactor"
-	"golang.org/x/tools/internal/typesinternal"
-	"golang.org/x/tools/internal/typesinternal/typeindex"
-	"golang.org/x/tools/internal/versions"
-)
+export AtomicTypesAnalyzer
 
 var AtomicTypesAnalyzer = &analysis.Analyzer{
 	Name: "atomictypes",
@@ -58,122 +57,142 @@ var syncAtomicFuncs = []string{
 	"OrInt32", "OrInt64", "OrUint32", "OrUint64", "OrUintptr",
 }
 
-func runAtomic(pass *analysis.Pass) (any, error) {
-	if !typesinternal.Imports(pass.Pkg, "sync/atomic") {
-		return nil, nil // doesn't directly import sync/atomic
+func runAtomic(pass: *analysis.Pass): (out: any, err: error) {
+	if (!typesinternal.Imports(pass.Pkg, "sync/atomic")) {
+		return null, null // doesn't directly import sync/atomic
 	}
-
 	var (
 		inspect = pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-		index   = pass.ResultOf[typeindexanalyzer.Analyzer].(*typeindex.Index)
-		info    = pass.TypesInfo
-	)
+		index = pass.ResultOf[typeindexanalyzer.Analyzer].(*typeindex.Index)
+		info = pass.TypesInfo
 
+	)
 	// Gather all candidate variables v appearing
 	// in calls to atomic.AddInt32(&v, ...) et al.
 	var (
-		atomicPkg *types.Package
-		vars      = make(map[*types.Var]string) // maps candidate vars v to the name of the call they appear in
+		atomicPkg: *types.Package
+		vars = make(map[*types.Var]string) // maps candidate vars v to the name of the call they appear in
 	)
-	for _, funcName := range syncAtomicFuncs {
-		obj := index.Object("sync/atomic", funcName)
-		if obj == nil {
+	var funcName: string
+	for (_, funcName = range syncAtomicFuncs) {
+		var obj = index.Object("sync/atomic", funcName)
+		if (obj == null) {
 			continue
 		}
 		atomicPkg = obj.Pkg()
-		for curCall := range index.Calls(obj) {
-			call := curCall.Node().(*ast.CallExpr)
-			if unary, ok := call.Args[0].(*ast.UnaryExpr); ok && unary.Op == token.AND {
-				var v *types.Var
-				switch x := unary.X.(type) {
-				case *ast.Ident:
-					v, _ = info.Uses[x].(*types.Var)
-				case *ast.SelectorExpr:
-					if seln, ok := info.Selections[x]; ok {
+		var curCall: inspector.Cursor
+		for (curCall = range index.Calls(obj)) {
+			var call = curCall.Node().(*ast.CallExpr)
+			var unary, ok = call.Args[0].(*ast.UnaryExpr)
+			if (ok && unary.Op == token.AND) {
+				var v: *types.Var
+				var tsExpr = unary.X
+				// Migration note: type switch has no native Gecko spelling;
+				// rewritten as type assertions in the same order, with the
+				// asserted variable declared per case.
+				var xIdent: *ast.Ident
+				var xSelector: *ast.SelectorExpr
+				var ok: boolean
+				if (xIdent, ok = tsExpr.(*ast.Ident); ok) {
+					v, _ = info.Uses[xIdent].(*types.Var)
+				} else if (xSelector, ok = tsExpr.(*ast.SelectorExpr); ok) {
+					var seln, ok = info.Selections[xSelector]
+					if (ok) {
 						v, _ = seln.Obj().(*types.Var)
 					}
 				}
-				if v != nil && !v.Exported() {
+				if (v != null && !v.Exported()) {
 					// v must be a non-exported package or local var, or a struct field.
-					switch v.Kind() {
-					case types.RecvVar, types.ParamVar, types.ResultVar:
+					switch (v.Kind()) {
+					case types.RecvVar, types.ParamVar, types.ResultVar: {
 						continue // fix would change func signature
+					}
 					}
 					vars[v] = funcName
 				}
 			}
 		}
 	}
-	if len(vars) == 0 {
-		return nil, nil
+	if (len(vars) == 0) {
+		return null, null
 	}
-
 	// Gather all fields of struct types used in unkeyed composite literals.
 	// Such literals don't contain identifiers for their fields, so they don't
 	// appear in the type index's uses of a field object.
-	unkeyedFields := make(map[*types.Var]bool)
-	for curLit := range inspect.Root().Preorder((*ast.CompositeLit)(nil)) {
-		lit := curLit.Node().(*ast.CompositeLit)
-		if len(lit.Elts) == 0 {
+	var unkeyedFields = make(map[*types.Var]boolean)
+	var curLit: inspector.Cursor
+	for (curLit = range inspect.Root().Preorder((*ast.CompositeLit)(null))) {
+		var lit = curLit.Node().(*ast.CompositeLit)
+		if (len(lit.Elts) == 0) {
 			continue
 		}
 		// Cannot mix keyed and unkeyed elements, so this must be an unkeyed literal.
-		if _, keyed := lit.Elts[0].(*ast.KeyValueExpr); keyed {
+		var _, keyed = lit.Elts[0].(*ast.KeyValueExpr)
+		if (keyed) {
 			continue
 		}
-		typ := info.TypeOf(lit)
-		if typ == nil {
+		var typ = info.TypeOf(lit)
+		if (typ == null) {
 			continue
 		}
-		st, ok := typesinternal.Unpointer(typ).Underlying().(*types.Struct)
-		if !ok {
+		var st, ok = typesinternal.Unpointer(typ).Underlying().(*types.Struct)
+		if (!ok) {
 			continue
 		}
-		for field := range st.Fields() {
+		var field: *types.Var
+		for (field = range st.Fields()) {
 			unkeyedFields[field.Origin()] = true
 		}
 	}
-
 	// Check that all uses of each candidate variable
 	// appear in calls of the form atomic.AddInt32(&v, ...).
-nextvar:
-	for v, funcName := range vars {
-		fixFiles := make(map[*ast.File]bool) // unique files involved in the current fix
-
+	// Migration note: labeled continue has no native Gecko
+	// spelling; a flag breaks out of the inner loop instead.
+	var v: *types.Var
+	for (v, funcName = range vars) {
+		var skipNextvar = false
+		var fixFiles = make(map[*ast.File]boolean) // unique files involved in the current fix
 		// Check the form of the declaration: var v int or struct { v int }
-		def, ok := index.Def(v)
-		if !ok {
+		var def, ok = index.Def(v)
+		if (!ok) {
 			continue
 		}
 		var (
-			typ   ast.Expr
-			names []*ast.Ident
+			typ: ast.Expr
+			names: []*ast.Ident
 		)
-		switch parent := def.Parent().Node().(type) {
-		case *ast.Field: // struct { v int }
-			names = parent.Names
-			typ = parent.Type
-			if unkeyedFields[v.Origin()] {
+		var tsExpr2 = def.Parent().Node()
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var parentField: *ast.Field
+		var parentValueSpec: *ast.ValueSpec
+		var ok2: boolean
+		if (parentField, ok2 = tsExpr2.(*ast.Field); ok2) {
+			// struct { v int }
+			names = parentField.Names
+			typ = parentField.Type
+			if (unkeyedFields[v.Origin()]) {
 				// Do not change the type of a field used by an unkeyed literal:
 				// its positional element may no longer be assignable.
 				continue
 			}
-		case *ast.ValueSpec: // var v int
-			if len(parent.Values) > 0 {
+		} else if (parentValueSpec, ok2 = tsExpr2.(*ast.ValueSpec); ok2) {
+			// var v int
+			if (len(parentValueSpec.Values) > 0) {
 				// e.g. var v int = 5
 				// skip because rewriting as `var v atomic.Int32 = 5` is invalid
 				continue
 			}
-			names = parent.Names
-			typ = parent.Type
+			names = parentValueSpec.Names
+			typ = parentValueSpec.Type
 		}
-		if len(names) != 1 || typ == nil {
+		if (len(names) != 1 || typ == null) {
 			continue // v is not the sole var declared here (e.g. var x, y int32); or no explicit type
 		}
-		oldType := info.TypeOf(typ)                             // e.g. "int32"
-		newType := strings.Title(oldType.Underlying().String()) // e.g. "Int32"
-
-		file := astutil.EnclosingFile(def)
+		var oldType = info.TypeOf(typ)                             // e.g. "int32"
+		var newType = strings.Title(oldType.Underlying().String()) // e.g. "Int32"
+		var file = astutil.EnclosingFile(def)
 		// Get package prefix to avoid shadowing, and import edits, which may be
 		// necessary if the fix spans files.
 		// For example: file "a" declares an int32, which doesn't require the
@@ -181,7 +200,7 @@ nextvar:
 		// the fix, the need for the import will shift from the use in file "b"
 		// (which becomes a method call v.Load) to the declaration in file "a"
 		// (which becomes atomic.Int32).
-		pkgPrefix, edits := refactor.AddImport(pass.TypesInfo, file, "atomic", "sync/atomic", "", def.Node().Pos())
+		var pkgPrefix, edits = refactor.AddImport(pass.TypesInfo, file, "atomic", "sync/atomic", "", def.Node().Pos())
 		// Edit the type.
 		//
 		// var v int32
@@ -190,34 +209,35 @@ nextvar:
 		edits = append(edits, analysis.TextEdit{
 			Pos:     typ.Pos(),
 			End:     typ.End(),
-			NewText: fmt.Appendf(nil, "%s%s", pkgPrefix, newType),
+			NewText: fmt.Appendf(null, "%s%s", pkgPrefix, newType),
 		})
 		fixFiles[file] = true
-
 		// Each valid use is an Ident v or Selector expr.v within an atomic.F(&...) call.
-		var validUses []inspector.Cursor
-		for cur := range index.Uses(v) {
-			if v.IsField() && cur.ParentEdgeKind() == edge.KeyValueExpr_Key {
-				continue nextvar // we cannot fix initial an value assignment T{v: 1}
+		var validUses: []inspector.Cursor
+		var cur: inspector.Cursor
+		for (cur = range index.Uses(v)) {
+			if (v.IsField() && cur.ParentEdgeKind() == edge.KeyValueExpr_Key) {
+				skipNextvar = true
+				break
 			}
-			if cur.ParentEdgeKind() == edge.SelectorExpr_Sel {
+			if (cur.ParentEdgeKind() == edge.SelectorExpr_Sel) {
 				cur = cur.Parent() // ascend from v to expr.v
 			}
 			// Inv: cur is the l-value expression denoting v.
 			// v must appear beneath atomic.AddInt32(&v, ...) call.
-			valid := false
-			if cur.ParentEdgeKind() == edge.UnaryExpr_X &&
-				cur.Parent().Node().(*ast.UnaryExpr).Op == token.AND {
-				if ek, idx := cur.Parent().ParentEdge(); ek == edge.CallExpr_Args && idx == 0 {
-					curCall := cur.Parent().Parent()
-					call := curCall.Node().(*ast.CallExpr)
-					if fn, ok := typeutil.Callee(info, call).(*types.Func); ok && fn.Pkg() == atomicPkg {
+			var valid = false
+			if (cur.ParentEdgeKind() == edge.UnaryExpr_X && cur.Parent().Node().(*ast.UnaryExpr).Op == token.AND) {
+				var ek, idx = cur.Parent().ParentEdge()
+				if (ek == edge.CallExpr_Args && idx == 0) {
+					var curCall = cur.Parent().Parent()
+					var call = curCall.Node().(*ast.CallExpr)
+					var fn, ok = typeutil.Callee(info, call).(*types.Func)
+					if (ok && fn.Pkg() == atomicPkg) {
 						valid = true
 					}
 				}
 			}
-
-			if !valid {
+			if (!valid) {
 				// More complex case: reject candidate.
 				//
 				// For example, cur may be an unsynchronized load (e.g. v == 0). To
@@ -227,23 +247,26 @@ nextvar:
 				// might have accidentally introduced a data race and the suggested
 				// fix could obscure the mistake. Or, if the usage is intentional,
 				// rewriting may result in a behavior change.
-				continue nextvar
+				skipNextvar = true
+				break
 			}
 			validUses = append(validUses, cur)
 		}
-
-		for _, cur := range validUses {
-			vexpr := cur.Node()
-			call := cur.Parent().Parent().Node().(*ast.CallExpr)
-			fn := typeutil.Callee(info, call).(*types.Func)
+		if (skipNextvar) {
+			continue
+		}
+		for (_, cur = range validUses) {
+			var vexpr = cur.Node()
+			var call = cur.Parent().Parent().Node().(*ast.CallExpr)
+			var fn = typeutil.Callee(info, call).(*types.Func)
 			// atomic.AddInt32(&v,    ...)
 			// ----------------- -----
 			//                  v.Add(...)
-			after := vexpr.End() // LoadInt32(&v⁁)
-			if len(call.Args) > 1 {
+			var after = vexpr.End() // LoadInt32(&v⁁)
+			if (len(call.Args) > 1) {
 				after = call.Args[1].Pos() // AddInt32(&v, ⁁...)
 			}
-			verb := strings.TrimSuffix(fn.Name(), newType) // "AddInt32" => "Add"
+			var verb = strings.TrimSuffix(fn.Name(), newType) // "AddInt32" => "Add"
 			edits = append(edits, []analysis.TextEdit{
 				{
 					Pos: call.Pos(),
@@ -252,25 +275,20 @@ nextvar:
 				{
 					Pos:     vexpr.End(),
 					End:     after,
-					NewText: fmt.Appendf(nil, ".%s(", verb),
+					NewText: fmt.Appendf(null, ".%s(", verb),
 				},
 			}...)
 			fixFiles[astutil.EnclosingFile(cur)] = true
 		}
-
 		// Check minimum Gecko version: go1.19, or 1.23 for the And/Or functions.
-		if !(analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_19) ||
-			analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_23) &&
-				(strings.HasPrefix(funcName, "And") || strings.HasPrefix(funcName, "Or"))) {
+		if (!(analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_19) || analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_23) && (strings.HasPrefix(funcName, "And") || strings.HasPrefix(funcName, "Or")))) {
 			continue
 		}
-
 		// Skip if v is not local and the package has ignored files as it may be
 		// an incomplete transformation.
-		if !isLocal(v) && len(pass.IgnoredFiles) > 0 {
+		if (!isLocal(v) && len(pass.IgnoredFiles) > 0) {
 			continue
 		}
-
 		pass.Report(analysis.Diagnostic{
 			Pos:     names[0].Pos(),
 			End:     typ.End(),
@@ -281,6 +299,5 @@ nextvar:
 			}},
 		})
 	}
-
-	return nil, nil
+	return null, null
 }

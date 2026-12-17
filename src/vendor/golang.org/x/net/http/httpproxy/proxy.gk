@@ -10,31 +10,39 @@
 // any time.
 package httpproxy
 
-import (
-	"errors"
-	"fmt"
-	"net"
-	"net/netip"
-	"net/url"
-	"os"
-	"strings"
-	"unicode/utf8"
-
-	"golang.org/x/net/idna"
-)
+import errors from "errors"
+import fmt from "fmt"
+import net from "net"
+import netip from "net/netip"
+import url from "net/url"
+import os from "os"
+import strings from "strings"
+import utf8 from "unicode/utf8"
+import idna from "golang.org/x/net/idna"
 
 // Config holds configuration for HTTP proxy settings. See
 // FromEnvironment for details.
-type Config struct {
+
+export Config
+
+export HTTPProxy
+
+export HTTPSProxy
+
+export NoProxy
+
+export CGI
+
+interface Config {
 	// HTTPProxy represents the value of the HTTP_PROXY or
 	// http_proxy environment variable. It will be used as the proxy
 	// URL for HTTP requests unless overridden by NoProxy.
-	HTTPProxy string
+	HTTPProxy: string
 
 	// HTTPSProxy represents the HTTPS_PROXY or https_proxy
 	// environment variable. It will be used as the proxy URL for
 	// HTTPS requests unless overridden by NoProxy.
-	HTTPSProxy string
+	HTTPSProxy: string
 
 	// NoProxy represents the NO_PROXY or no_proxy environment
 	// variable. It specifies a string that contains comma-separated values
@@ -49,7 +57,7 @@ type Config struct {
 	// A single asterisk (*) indicates that no proxying should be done.
 	// A best effort is made to parse the string and errors are
 	// ignored.
-	NoProxy string
+	NoProxy: string
 
 	// CGI holds whether the current process is running
 	// as a CGI handler (FromEnvironment infers this from the
@@ -57,27 +65,37 @@ type Config struct {
 	// When this is set, ProxyForURL will return an error
 	// when HTTPProxy applies, because a client could be
 	// setting HTTP_PROXY maliciously. See https://github.com/TheKingDevs/gecko/s/cgihttpproxy.
-	CGI bool
+	CGI: boolean
 }
 
 // config holds the parsed configuration for HTTP proxy settings.
-type config struct {
+// Migration note: the shape name would collide with another
+// declaration, so it carries a suffix and lowers to the
+// unexported configShape type instead of config, as before the migration
+// in behavior; it is not part of the public API.
+// Migration note: embedding has no native Gecko spelling, so the
+// embedded Config is an explicit field in the same position;
+// promoted accesses are rewritten or forwarded below.
+
+export Config
+
+interface ConfigShape {
 	// Config represents the original configuration as defined above.
-	Config
+	Config: Config
 
 	// httpsProxy is the parsed URL of the HTTPSProxy if defined.
-	httpsProxy *url.URL
+	httpsProxy: *url.URL
 
 	// httpProxy is the parsed URL of the HTTPProxy if defined.
-	httpProxy *url.URL
+	httpProxy: *url.URL
 
 	// ipMatchers represent all values in the NoProxy that are IP address
 	// prefixes or an IP address in CIDR notation.
-	ipMatchers []matcher
+	ipMatchers: []matcher
 
 	// domainMatchers represent all values in the NoProxy that are a domain
 	// name or hostname & domain name
-	domainMatchers []matcher
+	domainMatchers: []matcher
 }
 
 // FromEnvironment returns a Config instance populated from the environment
@@ -88,18 +106,23 @@ type config struct {
 // The environment values may be either a complete URL or a
 // "host[:port]", in which case the "http" scheme is assumed. An error
 // is returned if the value is a different form.
-func FromEnvironment() *Config {
+
+export FromEnvironment
+
+func FromEnvironment(): *Config {
 	return &Config{
-		HTTPProxy:  getEnvAny("http_proxy", "HTTP_PROXY"),
+		HTTPProxy: getEnvAny("http_proxy", "HTTP_PROXY"),
 		HTTPSProxy: getEnvAny("https_proxy", "HTTPS_PROXY"),
-		NoProxy:    getEnvAny("no_proxy", "NO_PROXY"),
-		CGI:        os.Getenv("REQUEST_METHOD") != "",
+		NoProxy: getEnvAny("no_proxy", "NO_PROXY"),
+		CGI: os.Getenv("REQUEST_METHOD") != "",
 	}
 }
 
-func getEnvAny(names ...string) string {
-	for _, n := range names {
-		if val := os.Getenv(n); val != "" {
+func getEnvAny(names: ...string): string {
+	var n: string
+	for (_, n = range names) {
+		var val = os.Getenv(n)
+		if (val != "") {
 			return val
 		}
 	}
@@ -116,178 +139,184 @@ func getEnvAny(names ...string) string {
 //
 // As a special case, if reqURL.Host is "localhost" or a loopback address
 // (with or without a port number), then a nil URL and nil error will be returned.
-func (cfg *Config) ProxyFunc() func(reqURL *url.URL) (*url.URL, error) {
+
+export ProxyFunc
+
+func (cfg: *Config) ProxyFunc(): func(reqURL: *url.URL): (result: *url.URL, result2: error) {
 	// Preprocess the Config settings for more efficient evaluation.
-	cfg1 := &config{
+	var cfg1 = &ConfigShape{
 		Config: *cfg,
 	}
 	cfg1.init()
 	return cfg1.proxyForURL
 }
 
-func (cfg *config) proxyForURL(reqURL *url.URL) (*url.URL, error) {
-	var proxy *url.URL
-	if reqURL.Scheme == "https" {
+func (cfg: *ConfigShape) proxyForURL(reqURL: *url.URL): (result: *url.URL, result2: error) {
+	var proxy: *url.URL
+	if (reqURL.Scheme == "https") {
 		proxy = cfg.httpsProxy
-	} else if reqURL.Scheme == "http" {
+	} else if (reqURL.Scheme == "http") {
 		proxy = cfg.httpProxy
-		if proxy != nil && cfg.CGI {
-			return nil, errors.New("refusing to use HTTP_PROXY value in CGI environment; see github.com/TheKingDevs/gecko/s/cgihttpproxy")
+		if (proxy != null && cfg.Config.CGI) {
+			return null, errors.New("refusing to use HTTP_PROXY value in CGI environment; see github.com/TheKingDevs/gecko/s/cgihttpproxy")
 		}
 	}
-	if proxy == nil {
-		return nil, nil
+	if (proxy == null) {
+		return null, null
 	}
-	if !cfg.useProxy(canonicalAddr(reqURL)) {
-		return nil, nil
+	if (!cfg.useProxy(canonicalAddr(reqURL))) {
+		return null, null
 	}
-
-	return proxy, nil
+	return proxy, null
 }
 
-func parseProxy(proxy string) (*url.URL, error) {
-	if proxy == "" {
-		return nil, nil
+func parseProxy(proxy: string): (result: *url.URL, result2: error) {
+	if (proxy == "") {
+		return null, null
 	}
-
-	proxyURL, err := url.Parse(proxy)
-	if err != nil || proxyURL.Scheme == "" || proxyURL.Host == "" {
+	var proxyURL, err = url.Parse(proxy)
+	if (err != null || proxyURL.Scheme == "" || proxyURL.Host == "") {
 		// proxy was bogus. Try prepending "http://" to it and
 		// see if that parses correctly. If not, we fall
 		// through and complain about the original one.
-		if proxyURL, err := url.Parse("http://" + proxy); err == nil {
-			return proxyURL, nil
+		var proxyURL2, err2 = url.Parse("http://" + proxy)
+		if (err2 == null) {
+			return proxyURL2, null
 		}
 	}
-	if err != nil {
-		return nil, fmt.Errorf("invalid proxy address %q: %v", proxy, err)
+	if (err != null) {
+		return null, fmt.Errorf("invalid proxy address %q: %v", proxy, err)
 	}
-	return proxyURL, nil
+	return proxyURL, null
 }
 
 // useProxy reports whether requests to addr should use a proxy,
 // according to the NO_PROXY or no_proxy environment variable.
 // addr is always a canonicalAddr with a host and port.
-func (cfg *config) useProxy(addr string) bool {
-	if len(addr) == 0 {
+
+func (cfg: *ConfigShape) useProxy(addr: string): boolean {
+	if (len(addr) == 0) {
 		return true
 	}
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
+	var host, port, err = net.SplitHostPort(addr)
+	if (err != null) {
 		return false
 	}
-	if host == "localhost" {
+	if (host == "localhost") {
 		return false
 	}
-	nip, err := netip.ParseAddr(host)
-	var ip net.IP
-	if err == nil {
+	var nip, err1 = netip.ParseAddr(host)
+	err = err1
+	var ip: net.IP
+	if (err == null) {
 		ip = net.IP(nip.AsSlice())
-		if ip.IsLoopback() {
+		if (ip.IsLoopback()) {
 			return false
 		}
 	}
-
 	addr = strings.ToLower(strings.TrimSpace(host))
-
-	if ip != nil {
-		for _, m := range cfg.ipMatchers {
-			if m.match(addr, port, ip) {
+	if (ip != null) {
+		var m: matcher
+		for (_, m = range cfg.ipMatchers) {
+			if (m.match(addr, port, ip)) {
 				return false
 			}
 		}
 	}
-	for _, m := range cfg.domainMatchers {
-		if m.match(addr, port, ip) {
+	var m2: matcher
+	for (_, m2 = range cfg.domainMatchers) {
+		if (m2.match(addr, port, ip)) {
 			return false
 		}
 	}
 	return true
 }
 
-func (c *config) init() {
-	if parsed, err := parseProxy(c.HTTPProxy); err == nil {
+func (c: *ConfigShape) init() {
+	var parsed, err = parseProxy(c.Config.HTTPProxy)
+	if (err == null) {
 		c.httpProxy = parsed
 	}
-	if parsed, err := parseProxy(c.HTTPSProxy); err == nil {
-		c.httpsProxy = parsed
+	var parsed2, err2 = parseProxy(c.Config.HTTPSProxy)
+	if (err2 == null) {
+		c.httpsProxy = parsed2
 	}
-
-	for _, p := range strings.Split(c.NoProxy, ",") {
+	var p: string
+	for (_, p = range strings.Split(c.Config.NoProxy, ",")) {
 		p = strings.ToLower(strings.TrimSpace(p))
-		if len(p) == 0 {
+		if (len(p) == 0) {
 			continue
 		}
-
-		if p == "*" {
-			c.ipMatchers = []matcher{allMatch{}}
-			c.domainMatchers = []matcher{allMatch{}}
+		if (p == "*") {
+			c.ipMatchers = []matcher{AllMatch{}}
+			c.domainMatchers = []matcher{AllMatch{}}
 			return
 		}
-
 		// IPv4/CIDR, IPv6/CIDR
-		if _, pnet, err := net.ParseCIDR(p); err == nil {
-			c.ipMatchers = append(c.ipMatchers, cidrMatch{cidr: pnet})
+		var _, pnet, err3 = net.ParseCIDR(p)
+		if (err3 == null) {
+			c.ipMatchers = append(c.ipMatchers, CidrMatch{cidr: pnet})
 			continue
 		}
-
 		// IPv4:port, [IPv6]:port
-		phost, pport, err := net.SplitHostPort(p)
-		if err == nil {
-			if len(phost) == 0 {
+		var phost, pport, err4 = net.SplitHostPort(p)
+		if (err4 == null) {
+			if (len(phost) == 0) {
 				// There is no host part, likely the entry is malformed; ignore.
 				continue
 			}
-			if phost[0] == '[' && phost[len(phost)-1] == ']' {
-				phost = phost[1 : len(phost)-1]
+			if (phost[0] == '[' && phost[len(phost) - 1] == ']') {
+				phost = phost[1:len(phost) - 1]
 			}
 		} else {
 			phost = p
 		}
 		// IPv4, IPv6
-		if pip := net.ParseIP(phost); pip != nil {
-			c.ipMatchers = append(c.ipMatchers, ipMatch{ip: pip, port: pport})
+		var pip = net.ParseIP(phost)
+		if (pip != null) {
+			c.ipMatchers = append(c.ipMatchers, IpMatch{ip: pip, port: pport})
 			continue
 		}
-
-		if len(phost) == 0 {
+		if (len(phost) == 0) {
 			// There is no host part, likely the entry is malformed; ignore.
 			continue
 		}
-
 		// domain.com or domain.com:80
 		// foo.com matches bar.foo.com
 		// .domain.com or .domain.com:port
 		// *.domain.com or *.domain.com:port
-		if strings.HasPrefix(phost, "*.") {
+		if (strings.HasPrefix(phost, "*.")) {
 			phost = phost[1:]
 		}
-		matchHost := false
-		if phost[0] != '.' {
+		var matchHost = false
+		if (phost[0] != '.') {
 			matchHost = true
 			phost = "." + phost
 		}
-		if v, err := idnaASCII(phost); err == nil {
+		var v, err5 = idnaASCII(phost)
+		if (err5 == null) {
 			phost = v
 		}
-		c.domainMatchers = append(c.domainMatchers, domainMatch{host: phost, port: pport, matchHost: matchHost})
+		c.domainMatchers = append(c.domainMatchers, DomainMatch{host: phost, port: pport, matchHost: matchHost})
 	}
 }
 
 var portMap = map[string]string{
-	"http":   "80",
-	"https":  "443",
+	"http": "80",
+	"https": "443",
 	"socks5": "1080",
 }
 
 // canonicalAddr returns url.Host but always with a ":port" suffix
-func canonicalAddr(url *url.URL) string {
-	addr := url.Hostname()
-	if v, err := idnaASCII(addr); err == nil {
+
+func canonicalAddr(url: *url.URL): string {
+	var addr = url.Hostname()
+	var v, err = idnaASCII(addr)
+	if (err == null) {
 		addr = v
 	}
-	port := url.Port()
-	if port == "" {
+	var port = url.Port()
+	if (port == "") {
 		port = portMap[url.Scheme]
 	}
 	return net.JoinHostPort(addr, port)
@@ -295,9 +324,12 @@ func canonicalAddr(url *url.URL) string {
 
 // Given a string of the form "host", "host:port", or "[ipv6::address]:port",
 // return true if the string includes a port.
-func hasPort(s string) bool { return strings.LastIndex(s, ":") > strings.LastIndex(s, "]") }
 
-func idnaASCII(v string) (string, error) {
+func hasPort(s: string): boolean {
+	return strings.LastIndex(s, ":") > strings.LastIndex(s, "]")
+}
+
+func idnaASCII(v: string): (result: string, result2: error) {
 	// TODO: Consider removing this check after verifying performance is okay.
 	// Right now punycode verification, length checks, context checks, and the
 	// permissible character tests are all omitted. It also prevents the ToASCII
@@ -307,15 +339,16 @@ func idnaASCII(v string) (string, error) {
 	// version does not.
 	// Note that for correct ASCII IDNs ToASCII will only do considerably more
 	// work, but it will not cause an allocation.
-	if isASCII(v) {
-		return v, nil
+	if (isASCII(v)) {
+		return v, null
 	}
 	return idna.Lookup.ToASCII(v)
 }
 
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
+func isASCII(s: string): boolean {
+	var i = 0
+	for (; i < len(s); i++) {
+		if (s[i] >= utf8.RuneSelf) {
 			return false
 		}
 	}
@@ -326,48 +359,61 @@ func isASCII(s string) bool {
 type matcher interface {
 	// match returns true if the host and optional port or ip and optional port
 	// are allowed
-	match(host, port string, ip net.IP) bool
+	match(host: string, port: string, ip: net.IP): boolean
 }
 
 // allMatch matches on all possible inputs
-type allMatch struct{}
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported allMatch type, as before the migration.
 
-func (a allMatch) match(host, port string, ip net.IP) bool {
+interface AllMatch {
+}
+
+func (a: AllMatch) match(host: string, port: string, ip: net.IP): boolean {
 	return true
 }
 
-type cidrMatch struct {
-	cidr *net.IPNet
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported cidrMatch type, as before the migration.
+
+interface CidrMatch {
+	cidr: *net.IPNet
 }
 
-func (m cidrMatch) match(host, port string, ip net.IP) bool {
+func (m: CidrMatch) match(host: string, port: string, ip: net.IP): boolean {
 	return m.cidr.Contains(ip)
 }
 
-type ipMatch struct {
-	ip   net.IP
-	port string
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported ipMatch type, as before the migration.
+
+interface IpMatch {
+	ip:   net.IP
+	port: string
 }
 
-func (m ipMatch) match(host, port string, ip net.IP) bool {
-	if m.ip.Equal(ip) {
+func (m: IpMatch) match(host: string, port: string, ip: net.IP): boolean {
+	if (m.ip.Equal(ip)) {
 		return m.port == "" || m.port == port
 	}
 	return false
 }
 
-type domainMatch struct {
-	host string
-	port string
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported domainMatch type, as before the migration.
 
-	matchHost bool
+interface DomainMatch {
+	host: string
+	port: string
+
+	matchHost: boolean
 }
 
-func (m domainMatch) match(host, port string, ip net.IP) bool {
-	if ip != nil {
+func (m: DomainMatch) match(host: string, port: string, ip: net.IP): boolean {
+	if (ip != null) {
 		return false
 	}
-	if strings.HasSuffix(host, m.host) || (m.matchHost && host == m.host[1:]) {
+	if (strings.HasSuffix(host, m.host) || (m.matchHost && host == m.host[1:])) {
 		return m.port == "" || m.port == port
 	}
 	return false

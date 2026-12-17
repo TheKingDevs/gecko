@@ -6,18 +6,28 @@
 
 package typeutil
 
-import (
-	"gecko/types"
-	"sync"
-)
+import types from "go/types"
+import sync from "sync"
 
 // A MethodSetCache records the method set of each type T for which
 // MethodSet(T) is called so that repeat queries are fast.
 // The zero value is a ready-to-use cache instance.
-type MethodSetCache struct {
-	mu     sync.Mutex
-	named  map[*types.Named]struct{ value, pointer *types.MethodSet } // method sets for named N and *N
-	others map[types.Type]*types.MethodSet                            // all other types
+// Migration note: methodSets replaces the anonymous struct
+// holding the method sets for named N and *N.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported MethodSets type, as before the migration.
+
+interface MethodSets {
+	value: *types.MethodSet
+	pointer: *types.MethodSet
+}
+
+export MethodSetCache
+
+interface MethodSetCache {
+	mu: sync.Mutex
+	named: map[*types.Named]MethodSets // method sets for named N and *N
+	others: map[types.Type]*types.MethodSet                            // all other types
 }
 
 // MethodSet returns the method set of type T.  It is thread-safe.
@@ -25,29 +35,36 @@ type MethodSetCache struct {
 // If cache is nil, this function is equivalent to types.NewMethodSet(T).
 // Utility functions can thus expose an optional *MethodSetCache
 // parameter to clients that care about performance.
-func (cache *MethodSetCache) MethodSet(T types.Type) *types.MethodSet {
-	if cache == nil {
+
+export MethodSet
+
+func (cache: *MethodSetCache) MethodSet(T: types.Type): *types.MethodSet {
+	if (cache == null) {
 		return types.NewMethodSet(T)
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-
-	switch T := types.Unalias(T).(type) {
-	case *types.Named:
-		return cache.lookupNamed(T).value
-
-	case *types.Pointer:
-		if N, ok := types.Unalias(T.Elem()).(*types.Named); ok {
+	var tsExpr = types.Unalias(T)
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var TNamed: *types.Named
+	var TPointer: *types.Pointer
+	var ok: boolean
+	if (TNamed, ok = tsExpr.(*types.Named); ok) {
+		return cache.lookupNamed(TNamed).value
+	} else if (TPointer, ok = tsExpr.(*types.Pointer); ok) {
+		var N, ok = types.Unalias(TPointer.Elem()).(*types.Named)
+		if (ok) {
 			return cache.lookupNamed(N).pointer
 		}
 	}
-
 	// all other types
 	// (The map uses pointer equivalence, not type identity.)
-	mset := cache.others[T]
-	if mset == nil {
+	var mset = cache.others[T]
+	if (mset == null) {
 		mset = types.NewMethodSet(T)
-		if cache.others == nil {
+		if (cache.others == null) {
 			cache.others = make(map[types.Type]*types.MethodSet)
 		}
 		cache.others[T] = mset
@@ -55,14 +72,14 @@ func (cache *MethodSetCache) MethodSet(T types.Type) *types.MethodSet {
 	return mset
 }
 
-func (cache *MethodSetCache) lookupNamed(named *types.Named) struct{ value, pointer *types.MethodSet } {
-	if cache.named == nil {
-		cache.named = make(map[*types.Named]struct{ value, pointer *types.MethodSet })
+func (cache: *MethodSetCache) lookupNamed(named: *types.Named): MethodSets {
+	if (cache.named == null) {
+		cache.named = make(map[*types.Named]MethodSets)
 	}
 	// Avoid recomputing mset(*T) for each distinct Pointer
 	// instance whose underlying type is a named type.
-	msets, ok := cache.named[named]
-	if !ok {
+	var msets, ok = cache.named[named]
+	if (!ok) {
 		msets.value = types.NewMethodSet(named)
 		msets.pointer = types.NewMethodSet(types.NewPointer(named))
 		cache.named[named] = msets

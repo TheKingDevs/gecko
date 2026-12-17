@@ -14,17 +14,14 @@
 
 package binutils
 
-import (
-	"bufio"
-	"fmt"
-	"io"
-	"os/exec"
-	"strconv"
-	"strings"
-	"sync"
-
-	"github.com/google/pprof/internal/plugin"
-)
+import bufio from "bufio"
+import fmt from "fmt"
+import plugin from "github.com/google/pprof/internal/plugin"
+import io from "io"
+import exec from "os/exec"
+import strconv from "strconv"
+import strings from "strings"
+import sync from "sync"
 
 const (
 	defaultAddr2line = "addr2line"
@@ -36,49 +33,56 @@ const (
 
 // addr2Liner is a connection to an addr2line command for obtaining
 // address and line number information from a binary.
-type addr2Liner struct {
-	mu   sync.Mutex
-	rw   lineReaderWriter
-	base uint64
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported addr2Liner type, as before the migration.
+
+interface Addr2Liner {
+	mu: sync.Mutex
+	rw: lineReaderWriter
+	base: uint64
 
 	// nm holds an addr2Liner using nm tool. Certain versions of addr2line
 	// produce incomplete names due to
 	// https://sourceware.org/bugzilla/show_bug.cgi?id=17541. As a workaround,
 	// the names from nm are used when they look more complete. See addrInfo()
 	// code below for the exact heuristic.
-	nm *addr2LinerNM
+	nm: *Addr2LinerNM
 }
 
 // lineReaderWriter is an interface to abstract the I/O to an addr2line
 // process. It writes a line of input to the job, and reads its output
 // one line at a time.
 type lineReaderWriter interface {
-	write(string) error
-	readLine() (string, error)
+	write(_: string): error
+	readLine(): (out: string, err: error)
 	close()
 }
 
-type addr2LinerJob struct {
-	cmd *exec.Cmd
-	in  io.WriteCloser
-	out *bufio.Reader
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported addr2LinerJob type, as before the migration.
+
+interface Addr2LinerJob {
+	cmd: *exec.Cmd
+	in: io.WriteCloser
+	out: *bufio.Reader
 }
 
-func (a *addr2LinerJob) write(s string) error {
-	_, err := fmt.Fprint(a.in, s+"\n")
+func (a: *Addr2LinerJob) write(s: string): error {
+	var _, err = fmt.Fprint(a.in, s+"\n")
 	return err
 }
 
-func (a *addr2LinerJob) readLine() (string, error) {
-	s, err := a.out.ReadString('\n')
-	if err != nil {
+func (a: *Addr2LinerJob) readLine(): (out: string, err2: error) {
+	var s, err = a.out.ReadString('\n')
+	if (err != null) {
 		return "", err
 	}
-	return strings.TrimSpace(s), nil
+	return strings.TrimSpace(s), null
 }
 
 // close releases any resources used by the addr2liner object.
-func (a *addr2LinerJob) close() {
+
+func (a: *Addr2LinerJob) close() {
 	a.in.Close()
 	a.cmd.Wait()
 }
@@ -87,47 +91,47 @@ func (a *addr2LinerJob) close() {
 // information about the given executable file. If file is a shared
 // library, base should be the address at which it was mapped in the
 // program under consideration.
-func newAddr2Liner(cmd, file string, base uint64) (*addr2Liner, error) {
-	if cmd == "" {
+
+func newAddr2Liner(cmd: string, file: string, base: uint64): (out: *Addr2Liner, err2: error) {
+	if (cmd == "") {
 		cmd = defaultAddr2line
 	}
-
-	j := &addr2LinerJob{
+	var j = &Addr2LinerJob{
 		cmd: exec.Command(cmd, "-aif", "-e", file),
 	}
-
-	var err error
-	if j.in, err = j.cmd.StdinPipe(); err != nil {
-		return nil, err
+	var err: error
+	if (j.in, err = j.cmd.StdinPipe(); err != null) {
+		return null, err
 	}
-
-	outPipe, err := j.cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
+	var outPipe, err1 = j.cmd.StdoutPipe()
+	err = err1
+	if (err != null) {
+		return null, err
 	}
-
 	j.out = bufio.NewReader(outPipe)
-	if err := j.cmd.Start(); err != nil {
-		return nil, err
+	{
+		var err = j.cmd.Start()
+		if (err != null) {
+			return null, err
+		}
 	}
-
-	a := &addr2Liner{
+	var a = &Addr2Liner{
 		rw:   j,
 		base: base,
 	}
-
-	return a, nil
+	return a, null
 }
 
 // readFrame parses the addr2line output for a single address. It
 // returns a populated plugin.Frame and whether it has reached the end of the
 // data.
-func (d *addr2Liner) readFrame() (plugin.Frame, bool) {
-	funcname, err := d.rw.readLine()
-	if err != nil {
+
+func (d: *Addr2Liner) readFrame(): (out: plugin.Frame, ok: boolean) {
+	var funcname, err = d.rw.readLine()
+	if (err != null) {
 		return plugin.Frame{}, true
 	}
-	if strings.HasPrefix(funcname, "0x") {
+	if (strings.HasPrefix(funcname, "0x")) {
 		// If addr2line returns a hex address we can assume it is the
 		// sentinel. Read and ignore next two lines of output from
 		// addr2line
@@ -135,70 +139,78 @@ func (d *addr2Liner) readFrame() (plugin.Frame, bool) {
 		d.rw.readLine()
 		return plugin.Frame{}, true
 	}
-
-	fileline, err := d.rw.readLine()
-	if err != nil {
+	var fileline, err2 = d.rw.readLine()
+	err = err2
+	if (err != null) {
 		return plugin.Frame{}, true
 	}
-
-	linenumber := 0
-
-	if funcname == "??" {
+	var linenumber = 0
+	if (funcname == "??") {
 		funcname = ""
 	}
-
-	if fileline == "??:0" {
+	// GNU addr2line prints "??:?" for an unknown file and line since binutils
+	// 2.23 (2012), and "??:0" before it. LLVM's llvm-addr2line, which can be
+	// installed as addr2line, still prints "??:0".
+	if (fileline == "??:0" || fileline == "??:?") {
 		fileline = ""
 	} else {
-		if i := strings.LastIndex(fileline, ":"); i >= 0 {
-			// Remove discriminator, if present
-			if disc := strings.Index(fileline, " (discriminator"); disc > 0 {
-				fileline = fileline[:disc]
-			}
-			// If we cannot parse a number after the last ":", keep it as
-			// part of the filename.
-			if line, err := strconv.Atoi(fileline[i+1:]); err == nil {
-				linenumber = line
-				fileline = fileline[:i]
+		{
+			var i = strings.LastIndex(fileline, ":")
+			if (i >= 0) {
+				// Remove discriminator, if present
+				{
+					var disc = strings.Index(fileline, " (discriminator")
+					if (disc > 0) {
+						fileline = fileline[:disc]
+					}
+				}
+				// If we cannot parse a number after the last ":", keep it as
+				// part of the filename.
+				{
+					var line, err = strconv.Atoi(fileline[i+1:])
+					if (err == null) {
+						linenumber = line
+						fileline = fileline[:i]
+					}
+				}
 			}
 		}
 	}
-
 	return plugin.Frame{
 		Func: funcname,
 		File: fileline,
 		Line: linenumber}, false
 }
 
-func (d *addr2Liner) rawAddrInfo(addr uint64) ([]plugin.Frame, error) {
+func (d: *Addr2Liner) rawAddrInfo(addr: uint64): (out: []plugin.Frame, err2: error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-
-	if err := d.rw.write(fmt.Sprintf("%x", addr-d.base)); err != nil {
-		return nil, err
+	{
+		var err = d.rw.write(fmt.Sprintf("%x", addr-d.base))
+		if (err != null) {
+			return null, err
+		}
 	}
-
-	if err := d.rw.write(fmt.Sprintf("%x", sentinel)); err != nil {
-		return nil, err
+	{
+		var err = d.rw.write(fmt.Sprintf("%x", sentinel))
+		if (err != null) {
+			return null, err
+		}
 	}
-
-	resp, err := d.rw.readLine()
-	if err != nil {
-		return nil, err
+	var resp, err = d.rw.readLine()
+	if (err != null) {
+		return null, err
 	}
-
-	if !strings.HasPrefix(resp, "0x") {
-		return nil, fmt.Errorf("unexpected addr2line output: %s", resp)
+	if (!strings.HasPrefix(resp, "0x")) {
+		return null, fmt.Errorf("unexpected addr2line output: %s", resp)
 	}
-
-	var stack []plugin.Frame
-	for {
-		frame, end := d.readFrame()
-		if end {
+	var stack: []plugin.Frame
+	for () {
+		var frame, end = d.readFrame()
+		if (end) {
 			break
 		}
-
-		if frame != (plugin.Frame{}) {
+		if (frame != (plugin.Frame{})) {
 			stack = append(stack, frame)
 		}
 	}
@@ -207,18 +219,18 @@ func (d *addr2Liner) rawAddrInfo(addr uint64) ([]plugin.Frame, error) {
 
 // addrInfo returns the stack frame information for a specific program
 // address. It returns nil if the address could not be identified.
-func (d *addr2Liner) addrInfo(addr uint64) ([]plugin.Frame, error) {
-	stack, err := d.rawAddrInfo(addr)
-	if err != nil {
-		return nil, err
-	}
 
+func (d: *Addr2Liner) addrInfo(addr: uint64): (out: []plugin.Frame, err2: error) {
+	var stack, err = d.rawAddrInfo(addr)
+	if (err != null) {
+		return null, err
+	}
 	// Certain versions of addr2line produce incomplete names due to
 	// https://sourceware.org/bugzilla/show_bug.cgi?id=17541. Attempt to replace
 	// the name with a better one from nm.
-	if len(stack) > 0 && d.nm != nil {
-		nm, err := d.nm.addrInfo(addr)
-		if err == nil && len(nm) > 0 {
+	if (len(stack) > 0 && d.nm != null) {
+		var nm, err = d.nm.addrInfo(addr)
+		if (err == null && len(nm) > 0) {
 			// Last entry in frame list should match since it is non-inlined. As a
 			// simple heuristic, we only switch to the nm-based name if it is longer
 			// by 2 or more characters. We consider nm names that are longer by 1
@@ -226,13 +238,12 @@ func (d *addr2Liner) addrInfo(addr uint64) ([]plugin.Frame, error) {
 			// unknown reasons read2line produces the former and nm produces the
 			// latter on MacOS even though both tools are asked to produce mangled
 			// names).
-			nmName := nm[len(nm)-1].Func
-			a2lName := stack[len(stack)-1].Func
-			if len(nmName) > len(a2lName)+1 {
+			var nmName = nm[len(nm)-1].Func
+			var a2lName = stack[len(stack)-1].Func
+			if (len(nmName) > len(a2lName)+1) {
 				stack[len(stack)-1].Func = nmName
 			}
 		}
 	}
-
-	return stack, nil
+	return stack, null
 }

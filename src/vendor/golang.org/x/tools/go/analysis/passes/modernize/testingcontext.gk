@@ -4,28 +4,27 @@
 
 package modernize
 
-import (
-	"fmt"
-	"gecko/ast"
-	"gecko/token"
-	"gecko/types"
-	"strings"
-	"unicode"
-	"unicode/utf8"
+import fmt from "fmt"
+import ast from "go/ast"
+import token from "go/token"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import edge from "golang.org/x/tools/go/ast/edge"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import typeutil from "golang.org/x/tools/go/types/typeutil"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import typeindexanalyzer from "golang.org/x/tools/internal/analysis/typeindex"
+import astutil from "golang.org/x/tools/internal/astutil"
+import refactor from "golang.org/x/tools/internal/refactor"
+import typesinternal from "golang.org/x/tools/internal/typesinternal"
+import typeindex from "golang.org/x/tools/internal/typesinternal/typeindex"
+import versions from "golang.org/x/tools/internal/versions"
+import strings from "strings"
+import unicode from "unicode"
+import utf8 from "unicode/utf8"
 
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/edge"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/go/types/typeutil"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-	typeindexanalyzer "golang.org/x/tools/internal/analysis/typeindex"
-	"golang.org/x/tools/internal/astutil"
-	"golang.org/x/tools/internal/refactor"
-	"golang.org/x/tools/internal/typesinternal"
-	"golang.org/x/tools/internal/typesinternal/typeindex"
-	"golang.org/x/tools/internal/versions"
-)
+export TestingContextAnalyzer
 
 var TestingContextAnalyzer = &analysis.Analyzer{
 	Name: "testingcontext",
@@ -57,110 +56,130 @@ var TestingContextAnalyzer = &analysis.Analyzer{
 //     after the assignment
 //   - the call is within a test or subtest function
 //   - the relevant testing.{T,B,F} is named and not shadowed at the call
-func testingContext(pass *analysis.Pass) (any, error) {
+
+func testingContext(pass: *analysis.Pass): (out: any, err: error) {
 	var (
 		index = pass.ResultOf[typeindexanalyzer.Analyzer].(*typeindex.Index)
-		info  = pass.TypesInfo
+		info = pass.TypesInfo
 
 		contextWithCancel = index.Object("context", "WithCancel")
 	)
-
-calls:
-	for cur := range index.Calls(contextWithCancel) {
-		call := cur.Node().(*ast.CallExpr)
+	// Migration note: labeled continue has no native Gecko
+	// spelling; a flag breaks out of the inner loop instead.
+	var cur: inspector.Cursor
+	for (cur = range index.Calls(contextWithCancel)) {
+		var skipCalls = false
+		var call = cur.Node().(*ast.CallExpr)
 		// Have: context.WithCancel(...)
-
-		arg, ok := call.Args[0].(*ast.CallExpr)
-		if !ok {
+		var arg, ok = call.Args[0].(*ast.CallExpr)
+		if (!ok) {
 			continue
 		}
-		if !typesinternal.IsFunctionNamed(typeutil.Callee(info, arg), "context", "Background", "TODO") {
+		if (!typesinternal.IsFunctionNamed(typeutil.Callee(info, arg), "context", "Background", "TODO")) {
 			continue
 		}
 		// Have: context.WithCancel(context.{Background,TODO}())
-
-		parent := cur.Parent()
-		assign, ok := parent.Node().(*ast.AssignStmt)
-		if !ok || assign.Tok != token.DEFINE {
+		var parent = cur.Parent()
+		var assign, ok1 = parent.Node().(*ast.AssignStmt)
+		ok = ok1
+		if (!ok || assign.Tok != token.DEFINE) {
 			continue
 		}
 		// Have: a, b := context.WithCancel(context.{Background,TODO}())
-
 		// Check that both a and b are declared, not redeclarations.
-		var lhs []types.Object
-		for _, expr := range assign.Lhs {
-			id, ok := expr.(*ast.Ident)
-			if !ok {
-				continue calls
+		var lhs: []types.Object
+		var expr: ast.Expr
+		for (_, expr = range assign.Lhs) {
+			var id, ok = expr.(*ast.Ident)
+			if (!ok) {
+				skipCalls = true
+				break
 			}
-			obj, ok := info.Defs[id]
-			if !ok {
-				continue calls
+			var obj, ok2 = info.Defs[id]
+			ok = ok2
+			if (!ok) {
+				skipCalls = true
+				break
 			}
 			lhs = append(lhs, obj)
 		}
-
-		curDefer, ok := parent.NextSibling()
-		if !ok {
+		if (skipCalls) {
 			continue
 		}
-		defr, ok := curDefer.Node().(*ast.DeferStmt)
-		if !ok {
+		var curDefer, ok3 = parent.NextSibling()
+		ok = ok3
+		if (!ok) {
 			continue
 		}
-		deferId, ok := defr.Call.Fun.(*ast.Ident)
-		if !ok || !soleUseIs(index, lhs[1], deferId) {
+		var defr, ok4 = curDefer.Node().(*ast.DeferStmt)
+		ok = ok4
+		if (!ok) {
+			continue
+		}
+		var deferId, ok5 = defr.Call.Fun.(*ast.Ident)
+		ok = ok5
+		if (!ok || !soleUseIs(index, lhs[1], deferId)) {
 			continue // b is used elsewhere
 		}
 		// Have:
 		// a, b := context.WithCancel(context.{Background,TODO}())
 		// defer b()
-
 		// Check that we are in a test func.
 		var (
-			testObj types.Object     // relevant testing.{T,B,F}, or nil
-			curFunc inspector.Cursor // Cursor for the test func
+			testObj: types.Object     // relevant testing.{T,B,F}, or nil
+			curFunc: inspector.Cursor // Cursor for the test func
 		)
-		if fn, ok := enclosingFunc(cur); ok {
+		var fn, ok6 = enclosingFunc(cur)
+		ok = ok6
+		if (ok) {
 			curFunc = fn
-			switch n := curFunc.Node().(type) {
-			case *ast.FuncLit:
-				if ek, idx := curFunc.ParentEdge(); ek == edge.CallExpr_Args && idx == 1 {
+			var tsExpr = curFunc.Node()
+			// Migration note: type switch has no native Gecko spelling;
+			// rewritten as type assertions in the same order, with the
+			// asserted variable declared per case.
+			var nFuncLit: *ast.FuncLit
+			var nFuncDecl: *ast.FuncDecl
+			var ok: boolean
+			if (nFuncLit, ok = tsExpr.(*ast.FuncLit); ok) {
+				var ek, idx = curFunc.ParentEdge()
+				if (ek == edge.CallExpr_Args && idx == 1) {
 					// Have: call(..., func(...) { ...context.WithCancel(...)... })
-					obj := typeutil.Callee(info, curFunc.Parent().Node().(*ast.CallExpr))
-					if (typesinternal.IsMethodNamed(obj, "testing", "T", "Run") ||
-						typesinternal.IsMethodNamed(obj, "testing", "B", "Run")) &&
-						len(n.Type.Params.List[0].Names) == 1 {
-
+					var obj = typeutil.Callee(info, curFunc.Parent().Node().(*ast.CallExpr))
+					if ((typesinternal.IsMethodNamed(obj, "testing", "T", "Run") || typesinternal.IsMethodNamed(obj, "testing", "B", "Run")) && len(nFuncLit.Type.Params.List[0].Names) == 1) {
 						// Have tb.Run(..., func(..., tb *testing.[TB]) { ...context.WithCancel(...)... }
-						testObj = info.Defs[n.Type.Params.List[0].Names[0]]
+						testObj = info.Defs[nFuncLit.Type.Params.List[0].Names[0]]
 					}
 				}
-
-			case *ast.FuncDecl:
-				testObj = isTestFn(info, n)
+			} else if (nFuncDecl, ok = tsExpr.(*ast.FuncDecl); ok) {
+				testObj = isTestFn(info, nFuncDecl)
 			}
 		}
-
 		// Check for deferred calls within the test func before the call to
 		// "defer cancel()"". If one exists, we should not suggest a fix since it
 		// would change the order that the deferred function calls are executed in.
-		for curOtherDefer := range curFunc.Preorder((*ast.DeferStmt)(nil)) {
-			if curOtherDefer.Index() >= curDefer.Index() {
+		var curOtherDefer: inspector.Cursor
+		for (curOtherDefer = range curFunc.Preorder((*ast.DeferStmt)(null))) {
+			if (curOtherDefer.Index() >= curDefer.Index()) {
 				// All subsequent defers will also be after "defer cancel()" so we don't need to inspect them
 				break
 			}
 			// Check that the defer statement is within the test function body. Defer
 			// statements inside func literals are allowed because they are not within
 			// scope of the testing func.
-			if fn, ok := enclosingFunc(curOtherDefer); ok && fn == curFunc {
-				continue calls
+			var fn, ok = enclosingFunc(curOtherDefer)
+			if (ok && fn == curFunc) {
+				skipCalls = true
+				break
 			}
 		}
-		if testObj != nil && analyzerutil.FileUsesGoVersion(pass, astutil.EnclosingFile(cur), versions.Go1_24) {
+		if (skipCalls) {
+			continue
+		}
+		if (testObj != null && analyzerutil.FileUsesGoVersion(pass, astutil.EnclosingFile(cur), versions.Go1_24)) {
 			// Have a test function. Check that we can resolve the relevant
 			// testing.{T,B,F} at the current position.
-			if _, obj := lhs[0].Parent().LookupParent(testObj.Name(), lhs[0].Pos()); obj == testObj {
+			var _, obj = lhs[0].Parent().LookupParent(testObj.Name(), lhs[0].Pos())
+			if (obj == testObj) {
 				pass.Report(analysis.Diagnostic{
 					Pos:     call.Fun.Pos(),
 					End:     call.Fun.End(),
@@ -174,7 +193,7 @@ calls:
 							[]analysis.TextEdit{{
 								Pos:     assign.Pos(),
 								End:     assign.End(),
-								NewText: fmt.Appendf(nil, "%s := %s.Context()", lhs[0].Name(), testObj.Name()),
+								NewText: fmt.Appendf(null, "%s := %s.Context()", lhs[0].Name(), testObj.Name()),
 							}},
 							refactor.DeleteStmt(pass.Fset.File(defr.Pos()), curDefer)...,
 						),
@@ -183,16 +202,18 @@ calls:
 			}
 		}
 	}
-	return nil, nil
+	return null, null
 }
 
 // soleUseIs reports whether id is the sole Ident that uses obj.
 // (It returns false if there were no uses of obj.)
-func soleUseIs(index *typeindex.Index, obj types.Object, id *ast.Ident) bool {
-	empty := true
-	for use := range index.Uses(obj) {
+
+func soleUseIs(index: *typeindex.Index, obj: types.Object, id: *ast.Ident): boolean {
+	var empty = true
+	var use: inspector.Cursor
+	for (use = range index.Uses(obj)) {
 		empty = false
-		if use.Node() != id {
+		if (use.Node() != id) {
 			return false
 		}
 	}
@@ -209,42 +230,38 @@ func soleUseIs(index *typeindex.Index, obj types.Object, id *ast.Ident) bool {
 //
 // Adapted from gecko/analysis/passes/tests.
 // TODO(rfindley): consider refactoring to share logic.
-func isTestFn(info *types.Info, fn *ast.FuncDecl) types.Object {
+
+func isTestFn(info: *types.Info, fn: *ast.FuncDecl): types.Object {
 	// Want functions with 0 results and 1 parameter.
-	if fn.Type.Results != nil && len(fn.Type.Results.List) > 0 ||
-		fn.Type.Params == nil ||
-		len(fn.Type.Params.List) != 1 ||
-		len(fn.Type.Params.List[0].Names) != 1 {
-
-		return nil
+	if (fn.Type.Results != null && len(fn.Type.Results.List) > 0 || fn.Type.Params == null || len(fn.Type.Params.List) != 1 || len(fn.Type.Params.List[0].Names) != 1) {
+		return null
 	}
-
-	prefix := testKind(fn.Name.Name)
-	if prefix == "" {
-		return nil
+	var prefix = testKind(fn.Name.Name)
+	if (prefix == "") {
+		return null
 	}
-
-	if tparams := fn.Type.TypeParams; tparams != nil && len(tparams.List) > 0 {
-		return nil // test functions must not be generic
+	var tparams = fn.Type.TypeParams
+	if (tparams != null && len(tparams.List) > 0) {
+		return null // test functions must not be generic
 	}
-
-	obj := info.Defs[fn.Type.Params.List[0].Names[0]]
-	if obj == nil {
-		return nil // e.g. _ *testing.T
+	var obj = info.Defs[fn.Type.Params.List[0].Names[0]]
+	if (obj == null) {
+		return null // e.g. _ *testing.T
 	}
-
-	var name string
-	switch prefix {
-	case "Test":
+	var name: string
+	switch (prefix) {
+	case "Test": {
 		name = "T"
-	case "Benchmark":
+	}
+	case "Benchmark": {
 		name = "B"
-	case "Fuzz":
+	}
+	case "Fuzz": {
 		name = "F"
 	}
-
-	if !typesinternal.IsPointerToNamed(obj.Type(), "testing", name) {
-		return nil
+	}
+	if (!typesinternal.IsPointerToNamed(obj.Type(), "testing", name)) {
+		return null
 	}
 	return obj
 }
@@ -253,26 +270,30 @@ func isTestFn(info *types.Info, fn *ast.FuncDecl) types.Object {
 // test, benchmark, or fuzz function name. Otherwise, isTestName returns "".
 //
 // Adapted from gecko/analysis/passes/tests.isTestName.
-func testKind(name string) string {
-	var prefix string
-	switch {
-	case strings.HasPrefix(name, "Test"):
+
+func testKind(name: string): string {
+	var prefix: string
+	switch () {
+	case strings.HasPrefix(name, "Test"): {
 		prefix = "Test"
-	case strings.HasPrefix(name, "Benchmark"):
+	}
+	case strings.HasPrefix(name, "Benchmark"): {
 		prefix = "Benchmark"
-	case strings.HasPrefix(name, "Fuzz"):
+	}
+	case strings.HasPrefix(name, "Fuzz"): {
 		prefix = "Fuzz"
 	}
-	if prefix == "" {
+	}
+	if (prefix == "") {
 		return ""
 	}
-	suffix := name[len(prefix):]
-	if len(suffix) == 0 {
+	var suffix = name[len(prefix):]
+	if (len(suffix) == 0) {
 		// "Test" is ok.
 		return prefix
 	}
-	r, _ := utf8.DecodeRuneInString(suffix)
-	if unicode.IsLower(r) {
+	var r, _ = utf8.DecodeRuneInString(suffix)
+	if (unicode.IsLower(r)) {
 		return ""
 	}
 	return prefix

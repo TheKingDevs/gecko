@@ -4,25 +4,24 @@
 
 package modernize
 
-import (
-	"fmt"
-	"gecko/ast"
-	"gecko/token"
-	"gecko/types"
+import fmt from "fmt"
+import ast from "go/ast"
+import token from "go/token"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import typeutil from "golang.org/x/tools/go/types/typeutil"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import typeindexanalyzer from "golang.org/x/tools/internal/analysis/typeindex"
+import astutil from "golang.org/x/tools/internal/astutil"
+import refactor from "golang.org/x/tools/internal/refactor"
+import typeparams from "golang.org/x/tools/internal/typeparams"
+import typesinternal from "golang.org/x/tools/internal/typesinternal"
+import typeindex from "golang.org/x/tools/internal/typesinternal/typeindex"
+import versions from "golang.org/x/tools/internal/versions"
 
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/go/types/typeutil"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-	typeindexanalyzer "golang.org/x/tools/internal/analysis/typeindex"
-	"golang.org/x/tools/internal/astutil"
-	"golang.org/x/tools/internal/refactor"
-	"golang.org/x/tools/internal/typeparams"
-	"golang.org/x/tools/internal/typesinternal"
-	"golang.org/x/tools/internal/typesinternal/typeindex"
-	"golang.org/x/tools/internal/versions"
-)
+export SlicesContainsAnalyzer
 
 var SlicesContainsAnalyzer = &analysis.Analyzer{
 	Name: "slicescontains",
@@ -61,33 +60,32 @@ var SlicesContainsAnalyzer = &analysis.Analyzer{
 //
 // It rejects candidates whose needle/predicate expression from the if-statement
 // has side effects to avoid changes in program behavior.
-func slicescontains(pass *analysis.Pass) (any, error) {
+
+func slicescontains(pass: *analysis.Pass): (out: any, err: error) {
 	// Skip the analyzer in packages where its
 	// fixes would create an import cycle.
-	if within(pass, "slices", "runtime") {
-		return nil, nil
+	if (within(pass, "slices", "runtime")) {
+		return null, null
 	}
-
 	var (
 		index = pass.ResultOf[typeindexanalyzer.Analyzer].(*typeindex.Index)
-		info  = pass.TypesInfo
-	)
+		info = pass.TypesInfo
 
+	)
 	// check is called for each RangeStmt of this form:
 	//   for i, elem := range s { if cond { ... } }
-	check := func(file *ast.File, curRange inspector.Cursor) {
-		rng := curRange.Node().(*ast.RangeStmt)
-		ifStmt := rng.Body.List[0].(*ast.IfStmt)
+	var check = func(file: *ast.File, curRange: inspector.Cursor) {
+		var rng = curRange.Node().(*ast.RangeStmt)
+		var ifStmt = rng.Body.List[0].(*ast.IfStmt)
 
 		// isSliceElem reports whether e denotes the
 		// current slice element (elem or s[i]).
-		isSliceElem := func(e ast.Expr) bool {
-			if rng.Value != nil && astutil.EqualSyntax(e, rng.Value) {
+		var isSliceElem = func(e: ast.Expr): boolean {
+			if (rng.Value != null && astutil.EqualSyntax(e, rng.Value)) {
 				return true // "elem"
 			}
-			if x, ok := e.(*ast.IndexExpr); ok &&
-				astutil.EqualSyntax(x.X, rng.X) &&
-				astutil.EqualSyntax(x.Index, rng.Key) {
+			var x, ok = e.(*ast.IndexExpr)
+			if (ok && astutil.EqualSyntax(x.X, rng.X) && astutil.EqualSyntax(x.Index, rng.Key)) {
 				return true // "s[i]"
 			}
 			return false
@@ -98,30 +96,36 @@ func slicescontains(pass *analysis.Pass) (any, error) {
 		// - if elem or s[i] == needle  { ... } => Contains
 		// - if predicate(s[i] or elem) { ... } => ContainsFunc
 		var (
-			funcName string   // "Contains" or "ContainsFunc"
-			arg2     ast.Expr // second argument to func (needle or predicate)
+			funcName: string   // "Contains" or "ContainsFunc"
+			arg2: ast.Expr // second argument to func (needle or predicate)
 		)
-		switch cond := ifStmt.Cond.(type) {
-		case *ast.BinaryExpr:
-			if cond.Op == token.EQL {
-				var elem ast.Expr
-				if isSliceElem(cond.X) {
+		var tsExpr = ifStmt.Cond
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var condBinary: *ast.BinaryExpr
+		var condCall: *ast.CallExpr
+		var ok: boolean
+		if (condBinary, ok = tsExpr.(*ast.BinaryExpr); ok) {
+			if (condBinary.Op == token.EQL) {
+				var elem: ast.Expr
+				if (isSliceElem(condBinary.X)) {
 					funcName = "Contains"
-					elem = cond.X
-					arg2 = cond.Y // "if elem == needle"
-				} else if isSliceElem(cond.Y) {
+					elem = condBinary.X
+					arg2 = condBinary.Y // "if elem == needle"
+				} else if (isSliceElem(condBinary.Y)) {
 					funcName = "Contains"
-					elem = cond.Y
-					arg2 = cond.X // "if needle == elem"
+					elem = condBinary.Y
+					arg2 = condBinary.X // "if needle == elem"
 				}
 
 				// Reject if elem and needle have different types.
-				if elem != nil {
-					tElem := info.TypeOf(elem)
-					tNeedle := info.TypeOf(arg2)
-					if !types.Identical(tElem, tNeedle) {
+				if (elem != null) {
+					var tElem = info.TypeOf(elem)
+					var tNeedle = info.TypeOf(arg2)
+					if (!types.Identical(tElem, tNeedle)) {
 						// Avoid ill-typed slices.Contains([]error, any).
-						if !types.AssignableTo(tNeedle, tElem) {
+						if (!types.AssignableTo(tNeedle, tElem)) {
 							return
 						}
 						// TODO(adonovan): relax this check to allow
@@ -132,60 +136,57 @@ func slicescontains(pass *analysis.Pass) (any, error) {
 					}
 				}
 			}
-
-		case *ast.CallExpr:
-			if len(cond.Args) == 1 &&
-				isSliceElem(cond.Args[0]) &&
-				typeutil.Callee(info, cond) != nil { // not a conversion
+		} else if (condCall, ok = tsExpr.(*ast.CallExpr); ok) {
+			// not a conversion
+			if (len(condCall.Args) == 1 && isSliceElem(condCall.Args[0]) && typeutil.Callee(info, condCall) != null) {
 
 				// Attempt to get signature
-				sig, isSignature := info.TypeOf(cond.Fun).(*types.Signature)
-				if isSignature {
+				var sig, isSignature = info.TypeOf(condCall.Fun).(*types.Signature)
+				if (isSignature) {
 					// skip variadic functions
-					if sig.Variadic() {
+					if (sig.Variadic()) {
 						return
 					}
 
 					// Slice element type must match function parameter type.
 					var (
-						tElem  = typeparams.CoreType(info.TypeOf(rng.X)).(*types.Slice).Elem()
+						tElem = typeparams.CoreType(info.TypeOf(rng.X)).(*types.Slice).Elem()
 						tParam = sig.Params().At(0).Type()
 					)
-					if !types.Identical(tElem, tParam) {
+					if (!types.Identical(tElem, tParam)) {
 						return
 					}
 				}
 
 				funcName = "ContainsFunc"
-				arg2 = cond.Fun // "if predicate(elem)"
+				arg2 = condCall.Fun // "if predicate(elem)"
 			}
 		}
-		if funcName == "" {
+		if (funcName == "") {
 			return // not a candidate for Contains{,Func}
 		}
 
 		// body is the "true" body.
-		body := ifStmt.Body
-		if len(body.List) == 0 {
+		var body = ifStmt.Body
+		if (len(body.List) == 0) {
 			// (We could perhaps delete the loop entirely.)
 			return
 		}
 
 		// Reject if needle/predicate expression has side effects.
-		if !typesinternal.NoEffects(info, arg2) {
+		if (!typesinternal.NoEffects(info, arg2)) {
 			return
 		}
 
 		// Reject if the body, needle or predicate references either range variable.
-		usesRangeVar := func(n ast.Node) bool {
-			cur, ok := curRange.FindNode(n)
-			if !ok {
+		var usesRangeVar = func(n: ast.Node): boolean {
+			var cur, ok = curRange.FindNode(n)
+			if (!ok) {
 				panic(fmt.Sprintf("FindNode(%T) failed", n))
 			}
-			return uses(index, cur, info.Defs[rng.Key.(*ast.Ident)]) ||
-				rng.Value != nil && uses(index, cur, info.Defs[rng.Value.(*ast.Ident)])
+			return uses(index, cur, info.Defs[rng.Key.(*ast.Ident)]) || rng.Value != null && uses(index, cur, info.Defs[rng.Value.(*ast.Ident)])
 		}
-		if usesRangeVar(body) {
+		if (usesRangeVar(body)) {
 			// Body uses range var "i" or "elem".
 			//
 			// (The check for "i" could be relaxed when we
@@ -195,19 +196,19 @@ func slicescontains(pass *analysis.Pass) (any, error) {
 			// body by "needle".)
 			return
 		}
-		if usesRangeVar(arg2) {
+		if (usesRangeVar(arg2)) {
 			return
 		}
 
 		// Prepare slices.Contains{,Func} call.
-		prefix, importEdits := refactor.AddImport(info, file, "slices", "slices", funcName, rng.Pos())
-		contains := fmt.Sprintf("%s%s(%s, %s)",
+		var prefix, importEdits = refactor.AddImport(info, file, "slices", "slices", funcName, rng.Pos())
+		var contains = fmt.Sprintf("%s%s(%s, %s)",
 			prefix,
 			funcName,
 			astutil.Format(pass.Fset, rng.X),
 			astutil.Format(pass.Fset, arg2))
 
-		report := func(edits []analysis.TextEdit) {
+		var report = func(edits: []analysis.TextEdit) {
 			pass.Report(analysis.Diagnostic{
 				Pos:     rng.Pos(),
 				End:     rng.End(),
@@ -225,36 +226,44 @@ func slicescontains(pass *analysis.Pass) (any, error) {
 		//    curRange.Get(edge.RangeStmt_Body, -1).
 		//             Get(edge.BodyStmt_List, 0).
 		//             Get(edge.IfStmt_Body)
-		curBody, _ := curRange.FindNode(body)
-		curLastStmt, _ := curBody.LastChild()
+		var curBody, _ = curRange.FindNode(body)
+		var curLastStmt, _ = curBody.LastChild()
 
 		// Reject if any statement in the body except the
 		// last has a free continuation (continue or break)
 		// that might affected by melting down the loop.
 		//
 		// TODO(adonovan): relax check by analyzing branch target.
-		numBodyStmts := 0
-		for curBodyStmt := range curBody.Children() {
+		var numBodyStmts = 0
+		var curBodyStmt: inspector.Cursor
+		for (curBodyStmt = range curBody.Children()) {
 			numBodyStmts += 1
-			if curBodyStmt != curLastStmt {
-				for range curBodyStmt.Preorder((*ast.BranchStmt)(nil), (*ast.ReturnStmt)(nil)) {
+			if (curBodyStmt != curLastStmt) {
+				for (range curBodyStmt.Preorder((*ast.BranchStmt)(null), (*ast.ReturnStmt)(null))) {
 					return
 				}
 			}
 		}
 
-		switch lastStmt := curLastStmt.Node().(type) {
-		case *ast.ReturnStmt:
+		var tsExpr2 = curLastStmt.Node()
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var lastStmtReturnStmt: *ast.ReturnStmt
+		var lastStmtBranchStmt: *ast.BranchStmt
+		var ok2: boolean
+		if (lastStmtReturnStmt, ok2 = tsExpr2.(*ast.ReturnStmt); ok2) {
 			// Have: for ... range seq { if ... { stmts; return x } }
 
 			// Special case:
 			// body={ return true } next="return false"   (or negation)
 			// => return [!]slices.Contains(...)
-			if curNext, ok := curRange.NextSibling(); ok {
-				nextStmt := curNext.Node().(ast.Stmt)
-				tval := isReturnTrueOrFalse(info, lastStmt)
-				fval := isReturnTrueOrFalse(info, nextStmt)
-				if len(body.List) == 1 && tval*fval < 0 {
+			var curNext, ok = curRange.NextSibling()
+			if (ok) {
+				var nextStmt = curNext.Node().(ast.Stmt)
+				var tval = isReturnTrueOrFalse(info, lastStmtReturnStmt)
+				var fval = isReturnTrueOrFalse(info, nextStmt)
+				if (len(body.List) == 1 && tval*fval < 0) {
 					//    for ... { if ... { return true/false } }
 					// => return [!]slices.Contains(...)
 					report([]analysis.TextEdit{
@@ -267,7 +276,7 @@ func slicescontains(pass *analysis.Pass) (any, error) {
 						{
 							Pos: nextStmt.Pos(),
 							End: nextStmt.End(),
-							NewText: fmt.Appendf(nil, "return %s%s",
+							NewText: fmt.Appendf(null, "return %s%s",
 								cond(tval > 0, "", "!"),
 								contains),
 						},
@@ -283,7 +292,7 @@ func slicescontains(pass *analysis.Pass) (any, error) {
 				{
 					Pos:     rng.Pos(),
 					End:     ifStmt.Body.Pos(),
-					NewText: fmt.Appendf(nil, "if %s ", contains),
+					NewText: fmt.Appendf(null, "if %s ", contains),
 				},
 				// Delete '}' of range statement and preceding space.
 				{
@@ -292,11 +301,10 @@ func slicescontains(pass *analysis.Pass) (any, error) {
 				},
 			})
 			return
-
-		case *ast.BranchStmt:
-			if lastStmt.Tok == token.BREAK && lastStmt.Label == nil { // unlabeled break
+		} else if (lastStmtBranchStmt, ok2 = tsExpr2.(*ast.BranchStmt); ok2) {
+			if (lastStmtBranchStmt.Tok == token.BREAK && lastStmtBranchStmt.Label == null) { // unlabeled break
 				// Have: for ... { if ... { stmts; break } }
-				if numBodyStmts == 1 {
+				if (numBodyStmts == 1) {
 					// If the only stmt in the body is an unlabeled "break" that
 					// will get deleted in the fix, don't suggest a fix, as it
 					// produces confusing code:
@@ -306,8 +314,9 @@ func slicescontains(pass *analysis.Pass) (any, error) {
 					// See https://github.com/TheKingDevs/gecko/issue/77677.
 					return
 				}
-				var prevStmt ast.Stmt // previous statement to range (if any)
-				if curPrev, ok := curRange.PrevSibling(); ok {
+				var prevStmt: ast.Stmt // previous statement to range (if any)
+				var curPrev, ok = curRange.PrevSibling()
+				if (ok) {
 					// If the RangeStmt's previous sibling is a Stmt,
 					// the RangeStmt must be among the Body list of
 					// a BlockStmt, CauseClause, or CommClause.
@@ -322,20 +331,15 @@ func slicescontains(pass *analysis.Pass) (any, error) {
 				// Special case:
 				// prev="lhs = false" body={ lhs = true; break }
 				// => lhs = slices.Contains(...) (or its negation)
-				if assign, ok := body.List[0].(*ast.AssignStmt); ok &&
-					len(body.List) == 2 &&
-					assign.Tok == token.ASSIGN &&
-					len(assign.Lhs) == 1 &&
-					len(assign.Rhs) == 1 {
+				var assign, ok1 = body.List[0].(*ast.AssignStmt)
+				ok = ok1
+				if (ok && len(body.List) == 2 && assign.Tok == token.ASSIGN && len(assign.Lhs) == 1 && len(assign.Rhs) == 1) {
 
 					// Have: body={ lhs = rhs; break }
-					assignBool := isTrueOrFalse(info, assign.Rhs[0])
-					if prevAssign, ok := prevStmt.(*ast.AssignStmt); ok &&
-						len(prevAssign.Lhs) == 1 &&
-						len(prevAssign.Rhs) == 1 &&
-						assignBool != 0 && // non-bool assignments don't apply in this case
-						astutil.EqualSyntax(prevAssign.Lhs[0], assign.Lhs[0]) &&
-						assignBool == -isTrueOrFalse(info, prevAssign.Rhs[0]) {
+					var assignBool = isTrueOrFalse(info, assign.Rhs[0])
+					// non-bool assignments don't apply in this case
+					var prevAssign, ok = prevStmt.(*ast.AssignStmt)
+					if (ok && len(prevAssign.Lhs) == 1 && len(prevAssign.Rhs) == 1 && assignBool != 0 && astutil.EqualSyntax(prevAssign.Lhs[0], assign.Lhs[0]) && assignBool == -isTrueOrFalse(info, prevAssign.Rhs[0])) {
 
 						// Have:
 						//    lhs = false
@@ -346,7 +350,7 @@ func slicescontains(pass *analysis.Pass) (any, error) {
 						// TODO(adonovan):
 						// - support "var lhs bool = false" and variants.
 						// - allow the break to be omitted.
-						neg := cond(assignBool < 0, "!", "")
+						var neg = cond(assignBool < 0, "!", "")
 						report([]analysis.TextEdit{
 							// Replace "rhs" of previous assignment by [!]slices.Contains(...)
 							{
@@ -372,18 +376,18 @@ func slicescontains(pass *analysis.Pass) (any, error) {
 					{
 						Pos:     rng.Pos(),
 						End:     ifStmt.Body.Pos(),
-						NewText: fmt.Appendf(nil, "if %s ", contains),
+						NewText: fmt.Appendf(null, "if %s ", contains),
 					},
 					// Delete break statement and preceding space.
 					{
-						Pos: func() token.Pos {
-							if len(body.List) > 1 {
-								beforeBreak, _ := curLastStmt.PrevSibling()
+						Pos: func(): token.Pos {
+							if (len(body.List) > 1) {
+								var beforeBreak, _ = curLastStmt.PrevSibling()
 								return beforeBreak.Node().End()
 							}
-							return lastStmt.Pos()
+							return lastStmtBranchStmt.Pos()
 						}(),
-						End: lastStmt.End(),
+						End: lastStmtBranchStmt.End(),
 					},
 					// Delete '}' of range statement and preceding space.
 					{
@@ -395,52 +399,51 @@ func slicescontains(pass *analysis.Pass) (any, error) {
 			}
 		}
 	}
-
-	for curFile := range filesUsingGoVersion(pass, versions.Go1_21) {
-		file := curFile.Node().(*ast.File)
-
-		for curRange := range curFile.Preorder((*ast.RangeStmt)(nil)) {
-			rng := curRange.Node().(*ast.RangeStmt)
-
-			if is[*ast.Ident](rng.Key) &&
-				rng.Tok == token.DEFINE &&
-				len(rng.Body.List) == 1 &&
-				is[*types.Slice](typeparams.CoreType(info.TypeOf(rng.X))) {
-
+	var curFile: inspector.Cursor
+	for (curFile = range filesUsingGoVersion(pass, versions.Go1_21)) {
+		var file = curFile.Node().(*ast.File)
+		var curRange: inspector.Cursor
+		for (curRange = range curFile.Preorder((*ast.RangeStmt)(null))) {
+			var rng = curRange.Node().(*ast.RangeStmt)
+			if (is[*ast.Ident](rng.Key) && rng.Tok == token.DEFINE && len(rng.Body.List) == 1 && is[*types.Slice](typeparams.CoreType(info.TypeOf(rng.X)))) {
 				// Have:
 				// - for _, elem := range s { S }
 				// - for i       := range s { S }
-
-				if ifStmt, ok := rng.Body.List[0].(*ast.IfStmt); ok &&
-					ifStmt.Init == nil && ifStmt.Else == nil {
-
+				var ifStmt, ok = rng.Body.List[0].(*ast.IfStmt)
+				if (ok && ifStmt.Init == null && ifStmt.Else == null) {
 					// Have: for i, elem := range s { if cond { ... } }
 					check(file, curRange)
 				}
 			}
 		}
 	}
-	return nil, nil
+	return null, null
 }
 
 // -- helpers --
 
 // isReturnTrueOrFalse returns nonzero if stmt returns true (+1) or false (-1).
-func isReturnTrueOrFalse(info *types.Info, stmt ast.Stmt) int {
-	if ret, ok := stmt.(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+
+func isReturnTrueOrFalse(info: *types.Info, stmt: ast.Stmt): int {
+	var ret, ok = stmt.(*ast.ReturnStmt)
+	if (ok && len(ret.Results) == 1) {
 		return isTrueOrFalse(info, ret.Results[0])
 	}
 	return 0
 }
 
 // isTrueOrFalse returns nonzero if expr is literally true (+1) or false (-1).
-func isTrueOrFalse(info *types.Info, expr ast.Expr) int {
-	if id, ok := expr.(*ast.Ident); ok {
-		switch info.Uses[id] {
-		case builtinTrue:
+
+func isTrueOrFalse(info: *types.Info, expr: ast.Expr): int {
+	var id, ok = expr.(*ast.Ident)
+	if (ok) {
+		switch (info.Uses[id]) {
+		case builtinTrue: {
 			return +1
-		case builtinFalse:
+		}
+		case builtinFalse: {
 			return -1
+		}
 		}
 	}
 	return 0

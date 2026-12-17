@@ -6,18 +6,17 @@
 // composite literals.
 package composite
 
-import (
-	"fmt"
-	"gecko/ast"
-	"gecko/types"
-	"slices"
-	"strings"
+import fmt from "fmt"
+import ast from "go/ast"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import typeparams from "golang.org/x/tools/internal/typeparams"
+import slices from "slices"
+import strings from "strings"
 
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/internal/typeparams"
-)
+export Doc
 
 const Doc = `check for unkeyed composite literals
 
@@ -35,6 +34,8 @@ should be replaced by:
 	err = &net.DNSConfigError{Err: err}
 `
 
+export Analyzer
+
 var Analyzer = &analysis.Analyzer{
 	Name:             "composites",
 	Doc:              Doc,
@@ -50,70 +51,66 @@ func init() {
 	Analyzer.Flags.BoolVar(&whitelist, "whitelist", whitelist, "use composite white list; for testing only")
 }
 
-func run(pass *analysis.Pass) (any, error) {
-	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-
-	for curLit := range inspect.Root().Preorder((*ast.CompositeLit)(nil)) {
-		complit := curLit.Node().(*ast.CompositeLit)
-
+func run(pass: *analysis.Pass): (out: any, err: error) {
+	var inspect = pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	var curLit: inspector.Cursor
+	for (curLit = range inspect.Root().Preorder((*ast.CompositeLit)(null))) {
+		var complit = curLit.Node().(*ast.CompositeLit)
 		// Skip empty or partly/fully keyed literals.
-		if len(complit.Elts) == 0 ||
-			slices.ContainsFunc(complit.Elts, func(e ast.Expr) bool { return is[*ast.KeyValueExpr](e) }) {
+		if (len(complit.Elts) == 0 || slices.ContainsFunc(complit.Elts, func(e: ast.Expr): boolean { return is[*ast.KeyValueExpr](e) })) {
 			continue
 		}
-
 		// Find struct type.
 		// (For a type parameter, choose an arbitrary term.)
-		typ := pass.TypesInfo.Types[complit].Type
-		if typ == nil {
+		var typ = pass.TypesInfo.Types[complit].Type
+		if (typ == null) {
 			continue // no type info
 		}
-		ts := typeparams.TypeSetOf(typ)
-		if ts.Len() == 0 {
+		var ts = typeparams.TypeSetOf(typ)
+		if (ts.Len() == 0) {
 			continue // unrestricted, empty, or invalid type set
 		}
-		t := ts.Term(0).Type()
-		strct, ok := typeparams.Deref(t).Underlying().(*types.Struct)
-		if !ok {
+		var t = ts.Term(0).Type()
+		var strct, ok = typeparams.Deref(t).Underlying().(*types.Struct)
+		if (!ok) {
 			continue // not a struct literal
 		}
-		if isSamePackageType(pass, t) {
+		if (isSamePackageType(pass, t)) {
 			continue // allow unkeyed literals for structs in same package
 		}
-
 		// Allow whitelisted types.
-		typeName := typ.String()
-		if whitelist && unkeyedLiteral[typeName] {
+		var typeName = typ.String()
+		if (whitelist && unkeyedLiteral[typeName]) {
 			continue
 		}
-
 		// If there is one value per field,
 		// offer to fill in the field names.
-		var fixes []analysis.SuggestedFix
-		if len(complit.Elts) == strct.NumFields() {
-			var edits []analysis.TextEdit
-			for i, elt := range complit.Elts {
-				field := strct.Field(i)
+		var fixes: []analysis.SuggestedFix
+		if (len(complit.Elts) == strct.NumFields()) {
+			var edits: []analysis.TextEdit
+			var i: int
+			var elt: ast.Expr
+			for (i, elt = range complit.Elts) {
+				var field = strct.Field(i)
 				// We cannot fill in the name of an
 				// exported field from another package.
-				if !field.Exported() {
-					edits = nil
+				if (!field.Exported()) {
+					edits = null
 					break
 				}
 				edits = append(edits, analysis.TextEdit{
 					Pos:     elt.Pos(),
 					End:     elt.Pos(),
-					NewText: fmt.Appendf(nil, "%s: ", field.Name()),
+					NewText: fmt.Appendf(null, "%s: ", field.Name()),
 				})
 			}
-			if edits != nil {
+			if (edits != null) {
 				fixes = []analysis.SuggestedFix{{
 					Message:   "Add field names to struct literal",
 					TextEdits: edits,
 				}}
 			}
 		}
-
 		pass.Report(analysis.Diagnostic{
 			Pos:            complit.Pos(),
 			End:            complit.End(),
@@ -121,26 +118,33 @@ func run(pass *analysis.Pass) (any, error) {
 			SuggestedFixes: fixes,
 		})
 	}
-	return nil, nil
+	return null, null
 }
 
 // isSamePackageType reports whether typ belongs to the same package as pass.
-func isSamePackageType(pass *analysis.Pass, typ types.Type) bool {
-	switch x := types.Unalias(typ).(type) {
-	case *types.Struct:
+
+func isSamePackageType(pass: *analysis.Pass, typ: types.Type): boolean {
+	var tsExpr = types.Unalias(typ)
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var xPointer: *types.Pointer
+	var xTypeName: interface{ Obj(): *types.TypeName }
+	var ok: boolean
+	if (_, ok = tsExpr.(*types.Struct); ok) {
 		// struct literals are local types
 		return true
-	case *types.Pointer:
-		return isSamePackageType(pass, x.Elem())
-	case interface{ Obj() *types.TypeName }: // *Named or *TypeParam (aliases were removed already)
+	} else if (xPointer, ok = tsExpr.(*types.Pointer); ok) {
+		return isSamePackageType(pass, xPointer.Elem())
+	} else if (xTypeName, ok = tsExpr.(interface{ Obj() *types.TypeName }); ok) {
+		// *Named or *TypeParam (aliases were removed already)
 		// names in package foo are local to foo_test too
-		return x.Obj().Pkg() != nil &&
-			strings.TrimSuffix(x.Obj().Pkg().Path(), "_test") == strings.TrimSuffix(pass.Pkg.Path(), "_test")
+		return xTypeName.Obj().Pkg() != null && strings.TrimSuffix(xTypeName.Obj().Pkg().Path(), "_test") == strings.TrimSuffix(pass.Pkg.Path(), "_test")
 	}
 	return false
 }
 
-func is[T any](x any) bool {
-	_, ok := x.(T)
+func is[T: any](x: any): boolean {
+	var _, ok = x.(T)
 	return ok
 }

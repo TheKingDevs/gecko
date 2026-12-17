@@ -8,23 +8,24 @@ package shift
 
 // TODO(adonovan): integrate with ctrflow (CFG-based) dead code analysis. May
 // have impedance mismatch due to its (non-)treatment of constant
-// expressions (such as runtime.GKARCH=="386").
+// expressions (such as runtime.GOARCH=="386").
 
-import (
-	"gecko/ast"
-	"gecko/constant"
-	"gecko/token"
+import ast from "go/ast"
+import constant from "go/constant"
+import token from "go/token"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import astutil from "golang.org/x/tools/internal/astutil"
+import typeparams from "golang.org/x/tools/internal/typeparams"
+import math from "math"
 
-	"math"
-
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/internal/astutil"
-	"golang.org/x/tools/internal/typeparams"
-)
+export Doc
 
 const Doc = "check for shifts that equal or exceed the width of the integer"
+
+export Analyzer
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "shift",
@@ -34,85 +35,96 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-func run(pass *analysis.Pass) (any, error) {
-	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+// Migration note: Empty replaces struct{}; Gecko has no
+// anonymous empty struct spelling.
 
+interface Empty {
+}
+
+func run(pass: *analysis.Pass): (out: any, err: error) {
+	var inspect = pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	// Do a complete pass to compute dead nodes.
-	dead := make(map[ast.Node]bool)
-	nodeFilter := []ast.Node{
-		(*ast.IfStmt)(nil),
-		(*ast.SwitchStmt)(nil),
+	var dead = make(map[ast.Node]boolean)
+	var nodeFilter = []ast.Node{
+		(*ast.IfStmt)(null),
+		(*ast.SwitchStmt)(null),
 	}
-	inspect.Preorder(nodeFilter, func(n ast.Node) {
+	inspect.Preorder(nodeFilter, func(n: ast.Node) {
 		// TODO(adonovan): move updateDead into this file.
 		updateDead(pass.TypesInfo, dead, n)
 	})
-
 	nodeFilter = []ast.Node{
-		(*ast.AssignStmt)(nil),
-		(*ast.BinaryExpr)(nil),
+		(*ast.AssignStmt)(null),
+		(*ast.BinaryExpr)(null),
 	}
-	inspect.Preorder(nodeFilter, func(node ast.Node) {
-		if dead[node] {
+	inspect.Preorder(nodeFilter, func(node: ast.Node) {
+		if (dead[node]) {
 			// Skip shift checks on unreachable nodes.
 			return
 		}
 
-		switch node := node.(type) {
-		case *ast.BinaryExpr:
-			if node.Op == token.SHL || node.Op == token.SHR {
-				checkLongShift(pass, node, node.X, node.Y)
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var nodeBinary: *ast.BinaryExpr
+		var nodeAssignStmt: *ast.AssignStmt
+		var ok: boolean
+		if (nodeBinary, ok = node.(*ast.BinaryExpr); ok) {
+			if (nodeBinary.Op == token.SHL || nodeBinary.Op == token.SHR) {
+				checkLongShift(pass, nodeBinary, nodeBinary.X, nodeBinary.Y)
 			}
-		case *ast.AssignStmt:
-			if len(node.Lhs) != 1 || len(node.Rhs) != 1 {
+		} else if (nodeAssignStmt, ok = node.(*ast.AssignStmt); ok) {
+			if (len(nodeAssignStmt.Lhs) != 1 || len(nodeAssignStmt.Rhs) != 1) {
 				return
 			}
-			if node.Tok == token.SHL_ASSIGN || node.Tok == token.SHR_ASSIGN {
-				checkLongShift(pass, node, node.Lhs[0], node.Rhs[0])
+			if (nodeAssignStmt.Tok == token.SHL_ASSIGN || nodeAssignStmt.Tok == token.SHR_ASSIGN) {
+				checkLongShift(pass, nodeAssignStmt, nodeAssignStmt.Lhs[0], nodeAssignStmt.Rhs[0])
 			}
 		}
 	})
-	return nil, nil
+	return null, null
 }
 
 // checkLongShift checks if shift or shift-assign operations shift by more than
 // the length of the underlying variable.
-func checkLongShift(pass *analysis.Pass, node ast.Node, x, y ast.Expr) {
-	if pass.TypesInfo.Types[x].Value != nil {
+
+func checkLongShift(pass: *analysis.Pass, node: ast.Node, x: ast.Expr, y: ast.Expr) {
+	if (pass.TypesInfo.Types[x].Value != null) {
 		// Ignore shifts of constants.
 		// These are frequently used for bit-twiddling tricks
 		// like ^uint(0) >> 63 for 32/64 bit detection and compatibility.
 		return
 	}
-
-	v := pass.TypesInfo.Types[y].Value
-	if v == nil {
+	var v = pass.TypesInfo.Types[y].Value
+	if (v == null) {
 		return
 	}
-	u := constant.ToInt(v) // either an Int or Unknown
-	amt, ok := constant.Int64Val(u)
-	if !ok {
+	var u = constant.ToInt(v) // either an Int or Unknown
+	var amt, ok = constant.Int64Val(u)
+	if (!ok) {
 		return
 	}
-	t := pass.TypesInfo.Types[x].Type
-	if t == nil {
+	var t = pass.TypesInfo.Types[x].Type
+	if (t == null) {
 		return
 	}
-	sizes := make(map[int64]struct{})
-	for term := range typeparams.TypeSetOf(t).Terms() {
-		size := 8 * pass.TypesSizes.Sizeof(term.Type())
-		sizes[size] = struct{}{}
+	var sizes = make(map[int64]Empty)
+	var term: *types.Term
+	for (term = range typeparams.TypeSetOf(t).Terms()) {
+		var size = 8 * pass.TypesSizes.Sizeof(term.Type())
+		sizes[size] = Empty{}
 	}
-	minSize := int64(math.MaxInt64)
-	for size := range sizes {
-		if size < minSize {
+	var minSize = int64(math.MaxInt64)
+	var size: int64
+	for (size = range sizes) {
+		if (size < minSize) {
 			minSize = size
 		}
 	}
-	if amt >= minSize {
-		ident := astutil.Format(pass.Fset, x)
-		qualifier := ""
-		if len(sizes) > 1 {
+	if (amt >= minSize) {
+		var ident = astutil.Format(pass.Fset, x)
+		var qualifier = ""
+		if (len(sizes) > 1) {
 			qualifier = "may be "
 		}
 		pass.ReportRangef(node, "%s (%s%d bits) too small for shift of %d", ident, qualifier, minSize, amt)

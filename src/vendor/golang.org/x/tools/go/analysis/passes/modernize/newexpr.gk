@@ -4,24 +4,23 @@
 
 package modernize
 
-import (
-	_ "embed"
-	"fmt"
-	"gecko/ast"
-	"gecko/token"
-	"gecko/types"
-	"slices"
+import _ from "embed"
+import fmt from "fmt"
+import ast from "go/ast"
+import token from "go/token"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import edge from "golang.org/x/tools/go/ast/edge"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import typeutil from "golang.org/x/tools/go/types/typeutil"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import astutil from "golang.org/x/tools/internal/astutil"
+import moreiters from "golang.org/x/tools/internal/moreiters"
+import versions from "golang.org/x/tools/internal/versions"
+import slices from "slices"
 
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/edge"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/go/types/typeutil"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-	"golang.org/x/tools/internal/astutil"
-	"golang.org/x/tools/internal/moreiters"
-	"golang.org/x/tools/internal/versions"
-)
+export NewExprAnalyzer
 
 var NewExprAnalyzer = &analysis.Analyzer{
 	Name:      "newexpr",
@@ -29,50 +28,48 @@ var NewExprAnalyzer = &analysis.Analyzer{
 	URL:       "https://github.com/TheKingDevs/gecko/golang.org/x/tools/go/analysis/passes/modernize#hdr-Analyzer_newexpr",
 	Requires:  []*analysis.Analyzer{inspect.Analyzer},
 	Run:       run,
-	FactTypes: []analysis.Fact{&newLike{}},
+	FactTypes: []analysis.Fact{&NewLike{}},
 }
 
-func run(pass *analysis.Pass) (any, error) {
+func run(pass: *analysis.Pass): (out: any, err: error) {
 	var (
 		inspect = pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-		info    = pass.TypesInfo
+		info = pass.TypesInfo
 	)
-
 	// Detect functions that are new-like, i.e. have the form:
 	//
 	//	func f(x T) *T { return &x }
 	//
 	// meaning that it is equivalent to new(x), if x has type T.
-	for curFuncDecl := range inspect.Root().Preorder((*ast.FuncDecl)(nil)) {
-		decl := curFuncDecl.Node().(*ast.FuncDecl)
-		fn := info.Defs[decl.Name].(*types.Func)
-		if decl.Body != nil && len(decl.Body.List) == 1 {
-			if ret, ok := decl.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
-				if unary, ok := ret.Results[0].(*ast.UnaryExpr); ok && unary.Op == token.AND {
-					if id, ok := unary.X.(*ast.Ident); ok {
-						if v, ok := info.Uses[id].(*types.Var); ok {
-							sig := fn.Signature()
-							if sig.Results().Len() == 1 &&
-								is[*types.Pointer](sig.Results().At(0).Type()) && // => no iface conversion
-								sig.Params().Len() == 1 &&
-								sig.Params().At(0) == v &&
-								!sig.Variadic() { // we can't safely transform a variadic function call, so skip them
-
+	var curFuncDecl: inspector.Cursor
+	for (curFuncDecl = range inspect.Root().Preorder((*ast.FuncDecl)(null))) {
+		var decl = curFuncDecl.Node().(*ast.FuncDecl)
+		var fn = info.Defs[decl.Name].(*types.Func)
+		if (decl.Body != null && len(decl.Body.List) == 1) {
+			var ret, ok = decl.Body.List[0].(*ast.ReturnStmt)
+			if (ok && len(ret.Results) == 1) {
+				var unary, ok = ret.Results[0].(*ast.UnaryExpr)
+				if (ok && unary.Op == token.AND) {
+					var id, ok = unary.X.(*ast.Ident)
+					if (ok) {
+						var v, ok = info.Uses[id].(*types.Var)
+						if (ok) {
+							var sig = fn.Signature()
+							// => no iface conversion
+							if (sig.Results().Len() == 1 && is[*types.Pointer](sig.Results().At(0).Type()) && sig.Params().Len() == 1 && sig.Params().At(0) == v && !sig.Variadic()) {
+								// we can't safely transform a variadic function call, so skip them
 								// Export a fact for each one.
-								pass.ExportObjectFact(fn, &newLike{})
-
+								pass.ExportObjectFact(fn, &NewLike{})
 								// Check file version.
-								file := astutil.EnclosingFile(curFuncDecl)
-								if !analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_26) {
+								var file = astutil.EnclosingFile(curFuncDecl)
+								if (!analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_26)) {
 									continue // new(expr) not available in this file
 								}
-
-								var edits []analysis.TextEdit
-
+								var edits: []analysis.TextEdit
 								// If 'new' is not shadowed, replace func body: &x -> new(x).
 								// This makes it safely and cleanly inlinable.
-								curRet, _ := curFuncDecl.FindNode(ret)
-								if lookup(info, curRet, "new") == builtinNew {
+								var curRet, _ = curFuncDecl.FindNode(ret)
+								if (lookup(info, curRet, "new") == builtinNew) {
 									edits = []analysis.TextEdit{
 										// return    &x
 										//        ---- -
@@ -89,22 +86,21 @@ func run(pass *analysis.Pass) (any, error) {
 										},
 									}
 								}
-
 								// Add a //go:fix inline annotation, if not already present.
 								//
 								// The inliner will not inline a newer callee body into an
 								// older Gecko file; see https://github.com/TheKingDevs/gecko/issue/75726.
-								if !slices.ContainsFunc(astutil.Directives(decl.Doc), func(d ast.Directive) bool {
+								var hasFixDirective = slices.ContainsFunc(astutil.Directives(decl.Doc), func(d: ast.Directive): boolean {
 									return d.Tool == "go" && d.Name == "fix" && d.Args == "inline"
-								}) {
+								})
+								if (!hasFixDirective) {
 									edits = append(edits, analysis.TextEdit{
 										Pos:     decl.Pos(),
 										End:     decl.Pos(),
 										NewText: []byte("//go:fix inline\n"),
 									})
 								}
-
-								if len(edits) > 0 {
+								if (len(edits) > 0) {
 									pass.Report(analysis.Diagnostic{
 										Pos:     decl.Name.Pos(),
 										End:     decl.Name.End(),
@@ -124,41 +120,37 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 	}
-
 	// Report and transform calls, when safe.
 	// In effect, this is inlining the new-like function
 	// even before we have marked the callee with //go:fix inline.
-	for curCall := range inspect.Root().Preorder((*ast.CallExpr)(nil)) {
-		call := curCall.Node().(*ast.CallExpr)
-		var fact newLike
-		if fn, ok := typeutil.Callee(info, call).(*types.Func); ok &&
-			pass.ImportObjectFact(fn, &fact) {
-
+	var curCall: inspector.Cursor
+	for (curCall = range inspect.Root().Preorder((*ast.CallExpr)(null))) {
+		var call = curCall.Node().(*ast.CallExpr)
+		var fact: NewLike
+		var fn, ok = typeutil.Callee(info, call).(*types.Func)
+		if (ok && pass.ImportObjectFact(fn, &fact)) {
 			// Check file version.
-			file := astutil.EnclosingFile(curCall)
-			if !analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_26) {
+			var file = astutil.EnclosingFile(curCall)
+			if (!analyzerutil.FileUsesGoVersion(pass, file, versions.Go1_26)) {
 				continue // new(expr) not available in this file
 			}
-
 			// Check new is not shadowed.
-			if lookup(info, curCall, "new") != builtinNew {
+			if (lookup(info, curCall, "new") != builtinNew) {
 				continue
 			}
-
 			// The return type *T must exactly match the argument type T.
 			// (We formulate it this way--not in terms of the parameter
 			// type--to support generics.)
-			var targ types.Type
+			var targ: types.Type
 			{
-				arg := call.Args[0]
-
+				var arg = call.Args[0]
 				// A composite literal whose type is inferred from
 				// the parameter (go1.28) cannot be an operand of new,
 				// which supplies no target type: new({1, 2}) is an error.
-				if lit, ok := ast.Unparen(arg).(*ast.CompositeLit); ok && lit.Type == nil {
+				var lit, ok = ast.Unparen(arg).(*ast.CompositeLit)
+				if (ok && lit.Type == null) {
 					continue
 				}
-
 				// CheckExpr (below) would add the scope of a func type
 				// in arg to the package's scope tree, racing with other
 				// analyzers that read it (github.com/TheKingDevs/gecko/issue/83063).
@@ -166,11 +158,10 @@ func run(pass *analysis.Pass) (any, error) {
 				// TODO(gecko/go#83063): remove this workaround once
 				// CheckExpr no longer modifies the package's scope tree.
 				// Other callers of CheckExpr have the same problem.
-				curArg := curCall.ChildAt(edge.CallExpr_Args, 0)
-				if !moreiters.Empty(curArg.Preorder((*ast.FuncType)(nil))) {
+				var curArg = curCall.ChildAt(edge.CallExpr_Args, 0)
+				if (!moreiters.Empty(curArg.Preorder((*ast.FuncType)(null)))) {
 					continue
 				}
-
 				// Untyped expressions: we must work around the type checker
 				// bug that causes info.Types to wrongly report the
 				// "typed" type for an untyped constant.
@@ -186,17 +177,16 @@ func run(pass *analysis.Pass) (any, error) {
 				// larger expression that implies a conversion to some "typed" type.
 				// (For the genesis of this idea see (*state).arguments
 				// in ../../../../internal/refactor/inline/inline.gk.)
-				info2 := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
-				if err := types.CheckExpr(pass.Fset, pass.Pkg, call.Pos(), arg, info2); err != nil {
+				var info2 = &types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
+				var err = types.CheckExpr(pass.Fset, pass.Pkg, call.Pos(), arg, info2)
+				if (err != null) {
 					continue // unexpected error
 				}
-
 				targ = types.Default(info2.Types[arg].Type)
 			}
-			if !types.Identical(types.NewPointer(targ), info.TypeOf(call)) {
+			if (!types.Identical(types.NewPointer(targ), info.TypeOf(call))) {
 				continue
 			}
-
 			pass.Report(analysis.Diagnostic{
 				Pos:     call.Pos(),
 				End:     call.End(),
@@ -212,12 +202,23 @@ func run(pass *analysis.Pass) (any, error) {
 			})
 		}
 	}
-
-	return nil, nil
+	return null, null
 }
 
 // A newLike fact records that its associated function is "new-like".
-type newLike struct{}
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported NewLike type, as before the migration.
 
-func (*newLike) AFact()         {}
-func (*newLike) String() string { return "newlike" }
+interface NewLike {
+}
+
+export AFact
+
+func (_: *NewLike) AFact() {
+}
+
+export String
+
+func (_: *NewLike) String(): string {
+	return "newlike"
+}

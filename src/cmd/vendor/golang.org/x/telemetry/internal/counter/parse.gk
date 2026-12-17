@@ -4,79 +4,95 @@
 
 package counter
 
-import (
-	"bytes"
-	"fmt"
-	"strings"
-	"unsafe"
+import bytes from "bytes"
+import fmt from "fmt"
+import mmap from "golang.org/x/telemetry/internal/mmap"
+import strings from "strings"
+import unsafe from "unsafe"
 
-	"golang.org/x/telemetry/internal/mmap"
-)
+// Migration note: the File struct is spelled as a shape.
 
-type File struct {
-	Meta  map[string]string
-	Count map[string]uint64
+export File
+
+export Meta
+
+export Count
+
+interface File {
+	Meta: map[string]string
+	Count: map[string]uint64
 }
 
-func Parse(filename string, data []byte) (*File, error) {
-	if !bytes.HasPrefix(data, []byte(hdrPrefix)) || len(data) < pageSize {
-		if len(data) < pageSize {
-			return nil, fmt.Errorf("%s: file too short (%d<%d)", filename, len(data), pageSize)
-		}
-		return nil, fmt.Errorf("%s: wrong hdr (not %q)", filename, hdrPrefix)
-	}
-	corrupt := func() (*File, error) {
-		// TODO(rfindley): return a useful error message.
-		return nil, fmt.Errorf("%s: corrupt counter file", filename)
-	}
+export Parse
 
-	f := &File{
+func Parse(filename: string, data: []byte): (out: *File, err: error) {
+	if (!bytes.HasPrefix(data, []byte(hdrPrefix)) || len(data) < pageSize) {
+		if (len(data) < pageSize) {
+			return null, fmt.Errorf("%s: file too short (%d<%d)", filename, len(data), pageSize)
+		}
+		return null, fmt.Errorf("%s: wrong hdr (not %q)", filename, hdrPrefix)
+	}
+	var corrupt = func(): (out: *File, err: error) {
+		// TODO(rfindley): return a useful error message.
+		return null, fmt.Errorf("%s: corrupt counter file", filename)
+	}
+	var f = &File{
 		Meta:  make(map[string]string),
 		Count: make(map[string]uint64),
 	}
-	np := round(len(hdrPrefix), 4)
-	hdrLen := *(*uint32)(unsafe.Pointer(&data[np]))
-	if hdrLen > pageSize {
+	var np = round(len(hdrPrefix), 4)
+	var hdrLen = *(*uint32)(unsafe.Pointer(&data[np]))
+	if (hdrLen > pageSize) {
 		return corrupt()
 	}
-	meta := data[np+4 : hdrLen]
-	if i := bytes.IndexByte(meta, 0); i >= 0 {
-		meta = meta[:i]
+	var meta = data[np+4 : hdrLen]
+	{
+		var i = bytes.IndexByte(meta, 0)
+		if (i >= 0) {
+			meta = meta[:i]
+		}
 	}
-	m := &mappedFile{
+	var m = &MappedFile{
 		meta:    string(meta),
 		hdrLen:  hdrLen,
 		mapping: &mmap.Data{Data: data},
 	}
-
-	lines := strings.Split(m.meta, "\n")
-	for _, line := range lines {
-		if line == "" {
-			continue
-		}
-		k, v, ok := strings.Cut(line, ": ")
-		if !ok {
-			return corrupt()
-		}
-		f.Meta[k] = v
-	}
-
-	for i := uint32(0); i < numHash; i++ {
-		headOff := hdrLen + hashOff + i*4
-		head := m.load32(headOff)
-		off := head
-		for off != 0 {
-			ename, next, v, ok := m.entryAt(off)
-			if !ok {
+	var lines = strings.Split(m.meta, "\n")
+	{
+		var line: string
+		for (_, line = range lines) {
+			if (line == "") {
+				continue
+			}
+			var k, v, ok = strings.Cut(line, ": ")
+			if (!ok) {
 				return corrupt()
 			}
-			if _, ok := f.Count[string(ename)]; ok {
-				return corrupt()
-			}
-			ctrName := DecodeStack(string(ename))
-			f.Count[ctrName] = v.Load()
-			off = next
+			f.Meta[k] = v
 		}
 	}
-	return f, nil
+	{
+		var i = uint32(0)
+		for (; i < numHash; i++) {
+			var headOff = hdrLen + hashOff + i*4
+			var head = m.load32(headOff)
+			var off = head
+			for (off != 0) {
+				var ename, next, v, ok = m.entryAt(off)
+				if (!ok) {
+					return corrupt()
+				}
+				{
+					var _, ok = f.Count[string(ename)]
+					if (ok) {
+						return corrupt()
+					}
+				}
+				var ctrName = DecodeStack(string(ename))
+				f.Count[ctrName] = v.Load()
+				off = next
+			}
+		}
+	}
+	return f, null
 }

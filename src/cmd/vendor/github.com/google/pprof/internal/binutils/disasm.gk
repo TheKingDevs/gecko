@@ -14,67 +14,62 @@
 
 package binutils
 
-import (
-	"bytes"
-	"io"
-	"regexp"
-	"strconv"
-	"strings"
-
-	"github.com/google/pprof/internal/plugin"
-	"github.com/ianlancetaylor/demangle"
-)
+import bytes from "bytes"
+import plugin from "github.com/google/pprof/internal/plugin"
+import demangle from "github.com/ianlancetaylor/demangle"
+import io from "io"
+import regexp from "regexp"
+import strconv from "strconv"
+import strings from "strings"
 
 var (
-	nmOutputRE                = regexp.MustCompile(`^\s*([[:xdigit:]]+)\s+(.)\s+(.*)`)
-	objdumpAsmOutputRE        = regexp.MustCompile(`^\s*([[:xdigit:]]+):\s+(.*)`)
-	objdumpOutputFileLine     = regexp.MustCompile(`^;?\s?(.*):([0-9]+)`)
-	objdumpOutputFunction     = regexp.MustCompile(`^;?\s?(\S.*)\(\):`)
+	nmOutputRE = regexp.MustCompile(`^\s*([[:xdigit:]]+)\s+(.)\s+(.*)`)
+	objdumpAsmOutputRE = regexp.MustCompile(`^\s*([[:xdigit:]]+):\s+(.*)`)
+	objdumpOutputFileLine = regexp.MustCompile(`^;?\s?(.*):([0-9]+)`)
+	objdumpOutputFunction = regexp.MustCompile(`^;?\s?(\S.*)\(\):`)
 	objdumpOutputFunctionLLVM = regexp.MustCompile(`^([[:xdigit:]]+)?\s?(.*):`)
 )
 
-func findSymbols(syms []byte, file string, r *regexp.Regexp, address uint64) ([]*plugin.Sym, error) {
+func findSymbols(syms: []byte, file: string, r: *regexp.Regexp, address: uint64): (out: []*plugin.Sym, err2: error) {
 	// Collect all symbols from the nm output, grouping names mapped to
 	// the same address into a single symbol.
-
 	// The symbols to return.
-	var symbols []*plugin.Sym
-
+	var symbols: []*plugin.Sym
 	// The current group of symbol names, and the address they are all at.
-	names, start := []string{}, uint64(0)
-
-	buf := bytes.NewBuffer(syms)
-
-	for {
-		symAddr, name, err := nextSymbol(buf)
-		if err == io.EOF {
+	var names = []string{}
+	var start = uint64(0)
+	var buf = bytes.NewBuffer(syms)
+	for () {
+		var symAddr, name, err = nextSymbol(buf)
+		if (err == io.EOF) {
 			// Done. If there was an unfinished group, append it.
-			if len(names) != 0 {
-				if match := matchSymbol(names, start, symAddr-1, r, address); match != nil {
-					symbols = append(symbols, &plugin.Sym{Name: match, File: file, Start: start, End: symAddr - 1})
+			if (len(names) != 0) {
+				{
+					var match = matchSymbol(names, start, symAddr-1, r, address)
+					if (match != null) {
+						symbols = append(symbols, &plugin.Sym{Name: match, File: file, Start: start, End: symAddr - 1})
+					}
 				}
 			}
-
 			// And return the symbols.
-			return symbols, nil
+			return symbols, null
 		}
-
-		if err != nil {
+		if (err != null) {
 			// There was some kind of serious error reading nm's output.
-			return nil, err
+			return null, err
 		}
-
 		// If this symbol is at the same address as the current group, add it to the group.
-		if symAddr == start {
+		if (symAddr == start) {
 			names = append(names, name)
 			continue
 		}
-
 		// Otherwise append the current group to the list of symbols.
-		if match := matchSymbol(names, start, symAddr-1, r, address); match != nil {
-			symbols = append(symbols, &plugin.Sym{Name: match, File: file, Start: start, End: symAddr - 1})
+		{
+			var match = matchSymbol(names, start, symAddr-1, r, address)
+			if (match != null) {
+				symbols = append(symbols, &plugin.Sym{Name: match, File: file, Start: start, End: symAddr - 1})
+			}
 		}
-
 		// And start a new group.
 		names, start = []string{name}, symAddr
 	}
@@ -83,50 +78,66 @@ func findSymbols(syms []byte, file string, r *regexp.Regexp, address uint64) ([]
 // matchSymbol checks if a symbol is to be selected by checking its
 // name to the regexp and optionally its address. It returns the name(s)
 // to be used for the matched symbol, or nil if no match
-func matchSymbol(names []string, start, end uint64, r *regexp.Regexp, address uint64) []string {
-	if address != 0 && address >= start && address <= end {
+
+func matchSymbol(names: []string, start: uint64, end: uint64, r: *regexp.Regexp, address: uint64): []string {
+	if (address != 0 && address >= start && address <= end) {
 		return names
 	}
-	for _, name := range names {
-		if r == nil || r.MatchString(name) {
-			return []string{name}
-		}
-
-		// Match all possible demangled versions of the name.
-		for _, o := range [][]demangle.Option{
+	{
+		var name: string
+		for (_, name = range names) {
+			if (r == null || r.MatchString(name)) {
+				return []string{name}
+			}
+			// Match all possible demangled versions of the name.
+			var optionSets = [][]demangle.Option{
 			{demangle.NoClones},
 			{demangle.NoParams, demangle.NoEnclosingParams},
 			{demangle.NoParams, demangle.NoEnclosingParams, demangle.NoTemplateParams},
-		} {
-			if demangled, err := demangle.ToString(name, o...); err == nil && r.MatchString(demangled) {
-				return []string{demangled}
+		}
+			{
+				var o: []demangle.Option
+				for (_, o = range optionSets) {
+					{
+						var demangled, err = demangle.ToString(name, o...)
+						if (err == null && r.MatchString(demangled)) {
+							return []string{demangled}
+						}
+					}
+				}
 			}
 		}
 	}
-	return nil
+	return null
 }
 
 // disassemble parses the output of the objdump command and returns
 // the assembly instructions in a slice.
-func disassemble(asm []byte) ([]plugin.Inst, error) {
-	buf := bytes.NewBuffer(asm)
-	function, file, line := "", "", 0
-	var assembly []plugin.Inst
-	for {
-		input, err := buf.ReadString('\n')
-		if err != nil {
-			if err != io.EOF {
-				return nil, err
+
+func disassemble(asm: []byte): (out: []plugin.Inst, err2: error) {
+	var buf = bytes.NewBuffer(asm)
+	var function = ""
+	var file = ""
+	var line = 0
+	var assembly: []plugin.Inst
+	for () {
+		var input, err = buf.ReadString('\n')
+		if (err != null) {
+			if (err != io.EOF) {
+				return null, err
 			}
-			if input == "" {
+			if (input == "") {
 				break
 			}
 		}
 		input = strings.TrimSpace(input)
-
-		if fields := objdumpAsmOutputRE.FindStringSubmatch(input); len(fields) == 3 {
-			if address, err := strconv.ParseUint(fields[1], 16, 64); err == nil {
-				assembly = append(assembly,
+		{
+			var fields = objdumpAsmOutputRE.FindStringSubmatch(input)
+			if (len(fields) == 3) {
+				{
+					var address, err = strconv.ParseUint(fields[1], 16, 64)
+					if (err == null) {
+						assembly = append(assembly,
 					plugin.Inst{
 						Addr:     address,
 						Text:     fields[2],
@@ -134,46 +145,65 @@ func disassemble(asm []byte) ([]plugin.Inst, error) {
 						File:     file,
 						Line:     line,
 					})
+						continue
+					}
+				}
+			}
+		}
+		{
+			var fields = objdumpOutputFileLine.FindStringSubmatch(input)
+			if (len(fields) == 3) {
+				{
+					var l, err = strconv.ParseUint(fields[2], 10, 32)
+					if (err == null) {
+						file, line = fields[1], int(l)
+					}
+				}
 				continue
 			}
 		}
-		if fields := objdumpOutputFileLine.FindStringSubmatch(input); len(fields) == 3 {
-			if l, err := strconv.ParseUint(fields[2], 10, 32); err == nil {
-				file, line = fields[1], int(l)
-			}
-			continue
-		}
-		if fields := objdumpOutputFunction.FindStringSubmatch(input); len(fields) == 2 {
-			function = fields[1]
-			continue
-		} else {
-			if fields := objdumpOutputFunctionLLVM.FindStringSubmatch(input); len(fields) == 3 {
-				function = fields[2]
+		{
+			var fields = objdumpOutputFunction.FindStringSubmatch(input)
+			if (len(fields) == 2) {
+				function = fields[1]
 				continue
+			} else {
+				{
+					var fields = objdumpOutputFunctionLLVM.FindStringSubmatch(input)
+					if (len(fields) == 3) {
+						function = fields[2]
+						continue
+					}
+				}
 			}
 		}
 		// Reset on unrecognized lines.
 		function, file, line = "", "", 0
 	}
-
-	return assembly, nil
+	return assembly, null
 }
 
 // nextSymbol parses the nm output to find the next symbol listed.
 // Skips over any output it cannot recognize.
-func nextSymbol(buf *bytes.Buffer) (uint64, string, error) {
-	for {
-		line, err := buf.ReadString('\n')
-		if err != nil {
-			if err != io.EOF || line == "" {
+
+func nextSymbol(buf: *bytes.Buffer): (out: uint64, out2: string, err2: error) {
+	for () {
+		var line, err = buf.ReadString('\n')
+		if (err != null) {
+			if (err != io.EOF || line == "") {
 				return 0, "", err
 			}
 		}
 		line = strings.TrimSpace(line)
-
-		if fields := nmOutputRE.FindStringSubmatch(line); len(fields) == 4 {
-			if address, err := strconv.ParseUint(fields[1], 16, 64); err == nil {
-				return address, fields[3], nil
+		{
+			var fields = nmOutputRE.FindStringSubmatch(line)
+			if (len(fields) == 4) {
+				{
+					var address, err = strconv.ParseUint(fields[1], 16, 64)
+					if (err == null) {
+						return address, fields[3], null
+					}
+				}
 			}
 		}
 	}

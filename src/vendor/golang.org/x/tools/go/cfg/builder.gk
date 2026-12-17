@@ -6,181 +6,200 @@ package cfg
 
 // This file implements the CFG construction pass.
 
-import (
-	"fmt"
-	"gecko/ast"
-	"gecko/token"
-)
+import fmt from "fmt"
+import ast from "go/ast"
+import token from "go/token"
 
-type builder struct {
-	blocks    []*Block
-	mayReturn func(*ast.CallExpr) bool
-	current   *Block
-	lblocks   map[string]*lblock // labeled blocks
-	targets   *targets           // linked stack of branch targets
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported Builder type, as before the migration.
+
+interface Builder {
+	blocks: []*Block
+	mayReturn: func(_: *ast.CallExpr): boolean
+	current: *Block
+	lblocks: map[string]*Lblock // labeled blocks
+	Targets: *Targets           // linked stack of branch targets
 }
 
-func (b *builder) stmt(_s ast.Stmt) {
+func (b: *Builder) stmt(_s: ast.Stmt) {
 	// The label of the current statement.  If non-nil, its _goto
 	// target is always set; its _break and _continue are set only
 	// within the body of switch/typeswitch/select/for/range.
 	// It is effectively an additional default-nil parameter of stmt().
-	var label *lblock
-start:
-	switch s := _s.(type) {
-	case *ast.BadStmt,
-		*ast.SendStmt,
-		*ast.IncDecStmt,
-		*ast.GoStmt,
-		*ast.EmptyStmt,
-		*ast.AssignStmt:
-		// No effect on control flow.
-		b.add(s)
-
-	case *ast.DeferStmt:
-		b.add(s)
-		// Assume conservatively that this behaves like:
-		//    defer func() { recover() }
-		// so any subsequent panic may act like a return.
-		b.current.returns = true
-
-	case *ast.ExprStmt:
-		b.add(s)
-		if call, ok := s.X.(*ast.CallExpr); ok && !b.mayReturn(call) {
-			// Calls to panic, os.Exit, etc, never return.
-			b.current = b.newBlock(KindUnreachable, s)
-		}
-
-	case *ast.DeclStmt:
-		// Treat each var ValueSpec as a separate statement.
-		d := s.Decl.(*ast.GenDecl)
-		if d.Tok == token.VAR {
-			for _, spec := range d.Specs {
-				if spec, ok := spec.(*ast.ValueSpec); ok {
-					b.add(spec)
+	var label: *Lblock
+	// Migration note: goto has no native Gecko spelling; the
+	// re-dispatch on a labeled statement is a loop instead.
+	for () {
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var _, isBadStmt = _s.(*ast.BadStmt)
+		var _, isSendStmt = _s.(*ast.SendStmt)
+		var _, isIncDecStmt = _s.(*ast.IncDecStmt)
+		var _, isGoStmt = _s.(*ast.GoStmt)
+		var _, isEmptyStmt = _s.(*ast.EmptyStmt)
+		var _, isAssignStmt = _s.(*ast.AssignStmt)
+		var sAny = _s
+		var sDeferStmt: *ast.DeferStmt
+		var sExprStmt: *ast.ExprStmt
+		var sDeclStmt: *ast.DeclStmt
+		var sLabeledStmt: *ast.LabeledStmt
+		var sReturnStmt: *ast.ReturnStmt
+		var sBranchStmt: *ast.BranchStmt
+		var sBlockStmt: *ast.BlockStmt
+		var sIfStmt: *ast.IfStmt
+		var sSwitchStmt: *ast.SwitchStmt
+		var sTypeSwitchStmt: *ast.TypeSwitchStmt
+		var sSelectStmt: *ast.SelectStmt
+		var sForStmt: *ast.ForStmt
+		var sRangeStmt: *ast.RangeStmt
+		var sDefault = _s
+		var ok: boolean
+		if (isBadStmt || isSendStmt || isIncDecStmt || isGoStmt || isEmptyStmt || isAssignStmt) {
+			// No effect on control flow.
+			b.add(sAny)
+		} else if (sDeferStmt, ok = _s.(*ast.DeferStmt); ok) {
+			b.add(sDeferStmt)
+			// Assume conservatively that this behaves like:
+			//    defer func() { recover() }
+			// so any subsequent panic may act like a return.
+			b.current.returns = true
+		} else if (sExprStmt, ok = _s.(*ast.ExprStmt); ok) {
+			b.add(sExprStmt)
+			var call, ok = sExprStmt.X.(*ast.CallExpr)
+			if (ok && !b.mayReturn(call)) {
+				// Calls to panic, os.Exit, etc, never return.
+				b.current = b.newBlock(KindUnreachable, sExprStmt)
+			}
+		} else if (sDeclStmt, ok = _s.(*ast.DeclStmt); ok) {
+			// Treat each var ValueSpec as a separate statement.
+			var d = sDeclStmt.Decl.(*ast.GenDecl)
+			if (d.Tok == token.VAR) {
+				var spec: ast.Spec
+				for (_, spec = range d.Specs) {
+					var spec, ok = spec.(*ast.ValueSpec)
+					if (ok) {
+						b.add(spec)
+					}
 				}
 			}
-		}
-
-	case *ast.LabeledStmt:
-		label = b.labeledBlock(s.Label, s)
-		b.jump(label._goto)
-		b.current = label._goto
-		_s = s.Stmt
-		goto start // effectively: tailcall stmt(g, s.Stmt, label)
-
-	case *ast.ReturnStmt:
-		b.current.returns = true
-		b.add(s)
-		b.current = b.newBlock(KindUnreachable, s)
-
-	case *ast.BranchStmt:
-		b.branchStmt(s)
-
-	case *ast.BlockStmt:
-		b.stmtList(s.List)
-
-	case *ast.IfStmt:
-		if s.Init != nil {
-			b.stmt(s.Init)
-		}
-		then := b.newBlock(KindIfThen, s)
-		done := b.newBlock(KindIfDone, s)
-		_else := done
-		if s.Else != nil {
-			_else = b.newBlock(KindIfElse, s)
-		}
-		b.add(s.Cond)
-		b.ifelse(then, _else)
-		b.current = then
-		b.stmt(s.Body)
-		b.jump(done)
-
-		if s.Else != nil {
-			b.current = _else
-			b.stmt(s.Else)
+		} else if (sLabeledStmt, ok = _s.(*ast.LabeledStmt); ok) {
+			label = b.labeledBlock(sLabeledStmt.Label, sLabeledStmt)
+			b.jump(label._goto)
+			b.current = label._goto
+			_s = sLabeledStmt.Stmt
+			continue // effectively: tailcall stmt(g, s.Stmt, label)
+		} else if (sReturnStmt, ok = _s.(*ast.ReturnStmt); ok) {
+			b.current.returns = true
+			b.add(sReturnStmt)
+			b.current = b.newBlock(KindUnreachable, sReturnStmt)
+		} else if (sBranchStmt, ok = _s.(*ast.BranchStmt); ok) {
+			b.branchStmt(sBranchStmt)
+		} else if (sBlockStmt, ok = _s.(*ast.BlockStmt); ok) {
+			b.stmtList(sBlockStmt.List)
+		} else if (sIfStmt, ok = _s.(*ast.IfStmt); ok) {
+			if (sIfStmt.Init != null) {
+				b.stmt(sIfStmt.Init)
+			}
+			var then = b.newBlock(KindIfThen, sIfStmt)
+			var done = b.newBlock(KindIfDone, sIfStmt)
+			var _else = done
+			if (sIfStmt.Else != null) {
+				_else = b.newBlock(KindIfElse, sIfStmt)
+			}
+			b.add(sIfStmt.Cond)
+			b.ifelse(then, _else)
+			b.current = then
+			b.stmt(sIfStmt.Body)
 			b.jump(done)
+			if (sIfStmt.Else != null) {
+				b.current = _else
+				b.stmt(sIfStmt.Else)
+				b.jump(done)
+			}
+			b.current = done
+		} else if (sSwitchStmt, ok = _s.(*ast.SwitchStmt); ok) {
+			b.switchStmt(sSwitchStmt, label)
+		} else if (sTypeSwitchStmt, ok = _s.(*ast.TypeSwitchStmt); ok) {
+			b.typeSwitchStmt(sTypeSwitchStmt, label)
+		} else if (sSelectStmt, ok = _s.(*ast.SelectStmt); ok) {
+			b.selectStmt(sSelectStmt, label)
+		} else if (sForStmt, ok = _s.(*ast.ForStmt); ok) {
+			b.forStmt(sForStmt, label)
+		} else if (sRangeStmt, ok = _s.(*ast.RangeStmt); ok) {
+			b.rangeStmt(sRangeStmt, label)
+		} else {
+			panic(fmt.Sprintf("unexpected statement kind: %T", sDefault))
 		}
-
-		b.current = done
-
-	case *ast.SwitchStmt:
-		b.switchStmt(s, label)
-
-	case *ast.TypeSwitchStmt:
-		b.typeSwitchStmt(s, label)
-
-	case *ast.SelectStmt:
-		b.selectStmt(s, label)
-
-	case *ast.ForStmt:
-		b.forStmt(s, label)
-
-	case *ast.RangeStmt:
-		b.rangeStmt(s, label)
-
-	default:
-		panic(fmt.Sprintf("unexpected statement kind: %T", s))
+		break
 	}
 }
 
-func (b *builder) stmtList(list []ast.Stmt) {
-	for _, s := range list {
+func (b: *Builder) stmtList(list: []ast.Stmt) {
+	var s: ast.Stmt
+	for (_, s = range list) {
 		b.stmt(s)
 	}
 }
 
-func (b *builder) branchStmt(s *ast.BranchStmt) {
-	var block *Block
-	switch s.Tok {
-	case token.BREAK:
-		if s.Label != nil {
-			if lb := b.labeledBlock(s.Label, nil); lb != nil {
+func (b: *Builder) branchStmt(s: *ast.BranchStmt) {
+	var block: *Block
+	switch (s.Tok) {
+	case token.BREAK: {
+		if (s.Label != null) {
+			var lb = b.labeledBlock(s.Label, null)
+			if (lb != null) {
 				block = lb._break
 			}
 		} else {
-			for t := b.targets; t != nil && block == nil; t = t.tail {
+			var t = b.Targets
+			for (; t != null && block == null; t = t.tail) {
 				block = t._break
 			}
 		}
-
-	case token.CONTINUE:
-		if s.Label != nil {
-			if lb := b.labeledBlock(s.Label, nil); lb != nil {
+	}
+	case token.CONTINUE: {
+		if (s.Label != null) {
+			var lb = b.labeledBlock(s.Label, null)
+			if (lb != null) {
 				block = lb._continue
 			}
 		} else {
-			for t := b.targets; t != nil && block == nil; t = t.tail {
+			var t = b.Targets
+			for (; t != null && block == null; t = t.tail) {
 				block = t._continue
 			}
 		}
-
-	case token.FALLTHROUGH:
-		for t := b.targets; t != nil && block == nil; t = t.tail {
+	}
+	case token.FALLTHROUGH: {
+		var t = b.Targets
+		for (; t != null && block == null; t = t.tail) {
 			block = t._fallthrough
 		}
-
-	case token.GKTO:
-		if s.Label != nil {
-			block = b.labeledBlock(s.Label, nil)._goto
+	}
+	case token.GOTO: {
+		if (s.Label != null) {
+			block = b.labeledBlock(s.Label, null)._goto
 		}
 	}
-	if block == nil { // ill-typed (e.g. undefined label)
+	}
+	if (block == null) {
+		// ill-typed (e.g. undefined label)
 		block = b.newBlock(KindUnreachable, s)
 	}
 	b.jump(block)
 	b.current = b.newBlock(KindUnreachable, s)
 }
 
-func (b *builder) switchStmt(s *ast.SwitchStmt, label *lblock) {
-	if s.Init != nil {
+func (b: *Builder) switchStmt(s: *ast.SwitchStmt, label: *Lblock) {
+	if (s.Init != null) {
 		b.stmt(s.Init)
 	}
-	if s.Tag != nil {
+	if (s.Tag != null) {
 		b.add(s.Tag)
 	}
-	done := b.newBlock(KindSwitchDone, s)
-	if label != nil {
+	var done = b.newBlock(KindSwitchDone, s)
+	if (label != null) {
 		label._break = done
 	}
 	// We pull the default case (if present) down to the end.
@@ -188,86 +207,88 @@ func (b *builder) switchStmt(s *ast.SwitchStmt, label *lblock) {
 	// body block in source order, so we preallocate a
 	// body block (fallthru) for the next case.
 	// Unfortunately this makes for a confusing block order.
-	var defaultBody *[]ast.Stmt
-	var defaultFallthrough *Block
-	var fallthru, defaultBlock *Block
-	ncases := len(s.Body.List)
-	for i, clause := range s.Body.List {
-		body := fallthru
-		if body == nil {
+	var defaultBody: *[]ast.Stmt
+	var defaultFallthrough: *Block
+	var fallthru: *Block
+	var defaultBlock: *Block
+	var ncases = len(s.Body.List)
+	var i: int
+	var clause: ast.Stmt
+	for (i, clause = range s.Body.List) {
+		var body = fallthru
+		if (body == null) {
 			body = b.newBlock(KindSwitchCaseBody, clause) // first case only
 		}
-
 		// Preallocate body block for the next case.
 		fallthru = done
-		if i+1 < ncases {
+		if (i+1 < ncases) {
 			fallthru = b.newBlock(KindSwitchCaseBody, s.Body.List[i+1])
 		}
-
-		cc := clause.(*ast.CaseClause)
-		if cc.List == nil {
+		var cc = clause.(*ast.CaseClause)
+		if (cc.List == null) {
 			// Default case.
 			defaultBody = &cc.Body
 			defaultFallthrough = fallthru
 			defaultBlock = body
 			continue
 		}
-
-		var nextCond *Block
-		for _, cond := range cc.List {
+		var nextCond: *Block
+		var cond: ast.Expr
+		for (_, cond = range cc.List) {
 			nextCond = b.newBlock(KindSwitchNextCase, cc)
 			b.add(cond) // one half of the tag==cond condition
 			b.ifelse(body, nextCond)
 			b.current = nextCond
 		}
 		b.current = body
-		b.targets = &targets{
-			tail:         b.targets,
+		b.Targets = &Targets{
+			tail:         b.Targets,
 			_break:       done,
 			_fallthrough: fallthru,
 		}
 		b.stmtList(cc.Body)
-		b.targets = b.targets.tail
+		b.Targets = b.Targets.tail
 		b.jump(done)
 		b.current = nextCond
 	}
-	if defaultBlock != nil {
+	if (defaultBlock != null) {
 		b.jump(defaultBlock)
 		b.current = defaultBlock
-		b.targets = &targets{
-			tail:         b.targets,
+		b.Targets = &Targets{
+			tail:         b.Targets,
 			_break:       done,
 			_fallthrough: defaultFallthrough,
 		}
 		b.stmtList(*defaultBody)
-		b.targets = b.targets.tail
+		b.Targets = b.Targets.tail
 	}
 	b.jump(done)
 	b.current = done
 }
 
-func (b *builder) typeSwitchStmt(s *ast.TypeSwitchStmt, label *lblock) {
-	if s.Init != nil {
+func (b: *Builder) typeSwitchStmt(s: *ast.TypeSwitchStmt, label: *Lblock) {
+	if (s.Init != null) {
 		b.stmt(s.Init)
 	}
-	if s.Assign != nil {
+	if (s.Assign != null) {
 		b.add(s.Assign)
 	}
-
-	done := b.newBlock(KindSwitchDone, s)
-	if label != nil {
+	var done = b.newBlock(KindSwitchDone, s)
+	if (label != null) {
 		label._break = done
 	}
-	var default_ *ast.CaseClause
-	for _, clause := range s.Body.List {
-		cc := clause.(*ast.CaseClause)
-		if cc.List == nil {
+	var default_: *ast.CaseClause
+	var clause: ast.Stmt
+	for (_, clause = range s.Body.List) {
+		var cc = clause.(*ast.CaseClause)
+		if (cc.List == null) {
 			default_ = cc
 			continue
 		}
-		body := b.newBlock(KindSwitchCaseBody, cc)
-		var next *Block
-		for _, casetype := range cc.List {
+		var body = b.newBlock(KindSwitchCaseBody, cc)
+		var next: *Block
+		var casetype: ast.Expr
+		for (_, casetype = range cc.List) {
 			next = b.newBlock(KindSwitchNextCase, cc)
 			// casetype is a type, so don't call b.add(casetype).
 			// This block logically contains a type assertion,
@@ -280,7 +301,7 @@ func (b *builder) typeSwitchStmt(s *ast.TypeSwitchStmt, label *lblock) {
 		b.typeCaseBody(cc, done)
 		b.current = next
 	}
-	if default_ != nil {
+	if (default_ != null) {
 		b.typeCaseBody(default_, done)
 	} else {
 		b.jump(done)
@@ -288,69 +309,77 @@ func (b *builder) typeSwitchStmt(s *ast.TypeSwitchStmt, label *lblock) {
 	b.current = done
 }
 
-func (b *builder) typeCaseBody(cc *ast.CaseClause, done *Block) {
-	b.targets = &targets{
-		tail:   b.targets,
+func (b: *Builder) typeCaseBody(cc: *ast.CaseClause, done: *Block) {
+	b.Targets = &Targets{
+		tail:   b.Targets,
 		_break: done,
 	}
 	b.stmtList(cc.Body)
-	b.targets = b.targets.tail
+	b.Targets = b.Targets.tail
 	b.jump(done)
 }
 
-func (b *builder) selectStmt(s *ast.SelectStmt, label *lblock) {
+func (b: *Builder) selectStmt(s: *ast.SelectStmt, label: *Lblock) {
 	// First evaluate channel expressions.
 	// TODO(adonovan): fix: evaluate only channel exprs here.
-	for _, clause := range s.Body.List {
-		if comm := clause.(*ast.CommClause).Comm; comm != nil {
+	var clause: ast.Stmt
+	for (_, clause = range s.Body.List) {
+		var comm = clause.(*ast.CommClause).Comm
+		if (comm != null) {
 			b.stmt(comm)
 		}
 	}
-
-	done := b.newBlock(KindSelectDone, s)
-	if label != nil {
+	var done = b.newBlock(KindSelectDone, s)
+	if (label != null) {
 		label._break = done
 	}
-
-	var defaultBody *[]ast.Stmt
-	for _, cc := range s.Body.List {
-		clause := cc.(*ast.CommClause)
-		if clause.Comm == nil {
+	var defaultBody: *[]ast.Stmt
+	var cc: ast.Stmt
+	for (_, cc = range s.Body.List) {
+		var clause = cc.(*ast.CommClause)
+		if (clause.Comm == null) {
 			defaultBody = &clause.Body
 			continue
 		}
-		body := b.newBlock(KindSelectCaseBody, clause)
-		next := b.newBlock(KindSelectAfterCase, clause)
+		var body = b.newBlock(KindSelectCaseBody, clause)
+		var next = b.newBlock(KindSelectAfterCase, clause)
 		b.ifelse(body, next)
 		b.current = body
-		b.targets = &targets{
-			tail:   b.targets,
+		b.Targets = &Targets{
+			tail:   b.Targets,
 			_break: done,
 		}
-		switch comm := clause.Comm.(type) {
-		case *ast.ExprStmt: // <-ch
+		var tsExpr = clause.Comm
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var commAssignStmt: *ast.AssignStmt
+		var ok2: boolean
+		if (_, ok2 = tsExpr.(*ast.ExprStmt); ok2) {
+			// <-ch
 			// nop
-		case *ast.AssignStmt: // x := <-states[state].Chan
-			b.add(comm.Lhs[0])
+		} else if (commAssignStmt, ok2 = tsExpr.(*ast.AssignStmt); ok2) {
+			// x := <-states[state].Chan
+			b.add(commAssignStmt.Lhs[0])
 		}
 		b.stmtList(clause.Body)
-		b.targets = b.targets.tail
+		b.Targets = b.Targets.tail
 		b.jump(done)
 		b.current = next
 	}
-	if defaultBody != nil {
-		b.targets = &targets{
-			tail:   b.targets,
+	if (defaultBody != null) {
+		b.Targets = &Targets{
+			tail:   b.Targets,
 			_break: done,
 		}
 		b.stmtList(*defaultBody)
-		b.targets = b.targets.tail
+		b.Targets = b.Targets.tail
 		b.jump(done)
 	}
 	b.current = done
 }
 
-func (b *builder) forStmt(s *ast.ForStmt, label *lblock) {
+func (b: *Builder) forStmt(s: *ast.ForStmt, label: *Lblock) {
 	//	...init...
 	//      jump loop
 	// loop:
@@ -362,40 +391,39 @@ func (b *builder) forStmt(s *ast.ForStmt, label *lblock) {
 	//      ...post...
 	//      jump loop
 	// done:                                 (target of break)
-	if s.Init != nil {
+	if (s.Init != null) {
 		b.stmt(s.Init)
 	}
-	body := b.newBlock(KindForBody, s)
-	done := b.newBlock(KindForDone, s) // target of 'break'
-	loop := body                       // target of back-edge
-	if s.Cond != nil {
+	var body = b.newBlock(KindForBody, s)
+	var done = b.newBlock(KindForDone, s) // target of 'break'
+	var loop = body                       // target of back-edge
+	if (s.Cond != null) {
 		loop = b.newBlock(KindForLoop, s)
 	}
-	cont := loop // target of 'continue'
-	if s.Post != nil {
+	var cont = loop // target of 'continue'
+	if (s.Post != null) {
 		cont = b.newBlock(KindForPost, s)
 	}
-	if label != nil {
+	if (label != null) {
 		label._break = done
 		label._continue = cont
 	}
 	b.jump(loop)
 	b.current = loop
-	if loop != body {
+	if (loop != body) {
 		b.add(s.Cond)
 		b.ifelse(body, done)
 		b.current = body
 	}
-	b.targets = &targets{
-		tail:      b.targets,
+	b.Targets = &Targets{
+		tail:      b.Targets,
 		_break:    done,
 		_continue: cont,
 	}
 	b.stmt(s.Body)
-	b.targets = b.targets.tail
+	b.Targets = b.Targets.tail
 	b.jump(cont)
-
-	if s.Post != nil {
+	if (s.Post != null) {
 		b.current = cont
 		b.stmt(s.Post)
 		b.jump(loop) // back-edge
@@ -403,16 +431,14 @@ func (b *builder) forStmt(s *ast.ForStmt, label *lblock) {
 	b.current = done
 }
 
-func (b *builder) rangeStmt(s *ast.RangeStmt, label *lblock) {
+func (b: *Builder) rangeStmt(s: *ast.RangeStmt, label: *Lblock) {
 	b.add(s.X)
-
-	if s.Key != nil {
+	if (s.Key != null) {
 		b.add(s.Key)
 	}
-	if s.Value != nil {
+	if (s.Value != null) {
 		b.add(s.Value)
 	}
-
 	//      ...
 	// loop:                                   (target of continue)
 	// 	if ... goto body else done
@@ -420,27 +446,24 @@ func (b *builder) rangeStmt(s *ast.RangeStmt, label *lblock) {
 	//      ...
 	// 	jump loop
 	// done:                                   (target of break)
-
-	loop := b.newBlock(KindRangeLoop, s)
+	var loop = b.newBlock(KindRangeLoop, s)
 	b.jump(loop)
 	b.current = loop
-
-	body := b.newBlock(KindRangeBody, s)
-	done := b.newBlock(KindRangeDone, s)
+	var body = b.newBlock(KindRangeBody, s)
+	var done = b.newBlock(KindRangeDone, s)
 	b.ifelse(body, done)
 	b.current = body
-
-	if label != nil {
+	if (label != null) {
 		label._break = done
 		label._continue = loop
 	}
-	b.targets = &targets{
-		tail:      b.targets,
+	b.Targets = &Targets{
+		tail:      b.Targets,
 		_break:    done,
 		_continue: loop,
 	}
 	b.stmt(s.Body)
-	b.targets = b.targets.tail
+	b.Targets = b.Targets.tail
 	b.jump(loop) // back-edge
 	b.current = done
 }
@@ -450,36 +473,43 @@ func (b *builder) rangeStmt(s *ast.RangeStmt, label *lblock) {
 // Destinations associated with unlabeled for/switch/select stmts.
 // We push/pop one of these as we enter/leave each construct and for
 // each BranchStmt we scan for the innermost target of the right type.
-type targets struct {
-	tail         *targets // rest of stack
-	_break       *Block
-	_continue    *Block
-	_fallthrough *Block
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported Targets type, as before the migration.
+
+interface Targets {
+	tail: *Targets // rest of stack
+	_break: *Block
+	_continue: *Block
+	_fallthrough: *Block
 }
 
 // Destinations associated with a labeled block.
 // We populate these as labels are encountered in forward gotos or
 // labeled statements.
-type lblock struct {
-	_goto     *Block
-	_break    *Block
-	_continue *Block
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported Lblock type, as before the migration.
+
+interface Lblock {
+	_goto: *Block
+	_break: *Block
+	_continue: *Block
 }
 
 // labeledBlock returns the branch target associated with the
 // specified label, creating it if needed.
-func (b *builder) labeledBlock(label *ast.Ident, stmt *ast.LabeledStmt) *lblock {
-	lb := b.lblocks[label.Name]
-	if lb == nil {
-		lb = &lblock{_goto: b.newBlock(KindLabel, nil)}
-		if b.lblocks == nil {
-			b.lblocks = make(map[string]*lblock)
+
+func (b: *Builder) labeledBlock(label: *ast.Ident, stmt: *ast.LabeledStmt): *Lblock {
+	var lb = b.lblocks[label.Name]
+	if (lb == null) {
+		lb = &Lblock{_goto: b.newBlock(KindLabel, null)}
+		if (b.lblocks == null) {
+			b.lblocks = make(map[string]*Lblock)
 		}
 		b.lblocks[label.Name] = lb
 	}
 	// Fill in the label later (in case of forward goto).
 	// Stmt may be set already if labels are duplicated (ill-typed).
-	if stmt != nil && lb._goto.Stmt == nil {
+	if (stmt != null && lb._goto.Stmt == null) {
 		lb._goto.Stmt = stmt
 	}
 	return lb
@@ -489,8 +519,9 @@ func (b *builder) labeledBlock(label *ast.Ident, stmt *ast.LabeledStmt) *lblock 
 // slice and returns it.
 // It does not automatically become the current block.
 // comment is an optional string for more readable debugging output.
-func (b *builder) newBlock(kind BlockKind, stmt ast.Stmt) *Block {
-	block := &Block{
+
+func (b: *Builder) newBlock(kind: BlockKind, stmt: ast.Stmt): *Block {
+	var block = &Block{
 		Index: int32(len(b.blocks)),
 		Kind:  kind,
 		Stmt:  stmt,
@@ -500,20 +531,22 @@ func (b *builder) newBlock(kind BlockKind, stmt ast.Stmt) *Block {
 	return block
 }
 
-func (b *builder) add(n ast.Node) {
+func (b: *Builder) add(n: ast.Node) {
 	b.current.Nodes = append(b.current.Nodes, n)
 }
 
 // jump adds an edge from the current block to the target block,
 // and sets b.current to nil.
-func (b *builder) jump(target *Block) {
+
+func (b: *Builder) jump(target: *Block) {
 	b.current.Succs = append(b.current.Succs, target)
-	b.current = nil
+	b.current = null
 }
 
 // ifelse emits edges from the current block to the t and f blocks,
 // and sets b.current to nil.
-func (b *builder) ifelse(t, f *Block) {
+
+func (b: *Builder) ifelse(t: *Block, f: *Block) {
 	b.current.Succs = append(b.current.Succs, t, f)
-	b.current = nil
+	b.current = null
 }

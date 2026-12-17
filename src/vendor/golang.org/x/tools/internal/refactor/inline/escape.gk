@@ -4,33 +4,39 @@
 
 package inline
 
-import (
-	"gecko/ast"
-	"gecko/token"
-	"gecko/types"
-)
+import ast from "go/ast"
+import token from "go/token"
+import types from "go/types"
 
 // escape implements a simple "address-taken" escape analysis. It
 // calls f for each local variable that appears on the left side of an
 // assignment (escapes=false) or has its address taken (escapes=true).
 // The initialization of a variable by its declaration does not count
 // as an assignment.
-func escape(info *types.Info, root ast.Node, f func(v *types.Var, escapes bool)) {
 
+func escape(info: *types.Info, root: ast.Node, f: func(v: *types.Var, escapes: boolean)) {
 	// lvalue is called for each address-taken expression or LHS of assignment.
 	// Supported forms are: x, (x), x[i], x.f, *x, T{}.
-	var lvalue func(e ast.Expr, escapes bool)
-	lvalue = func(e ast.Expr, escapes bool) {
-		switch e := e.(type) {
-		case *ast.Ident:
-			if v, ok := info.Uses[e].(*types.Var); ok {
-				if !isPkgLevel(v) {
+	var lvalue: func( e: ast.Expr, escapes: boolean)
+	lvalue = func(e: ast.Expr, escapes: boolean) {
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var eIdent: *ast.Ident
+		var eParen: *ast.ParenExpr
+		var eIndex: *ast.IndexExpr
+		var eSelector: *ast.SelectorExpr
+		var ok: boolean
+		if (eIdent, ok = e.(*ast.Ident); ok) {
+			var v, ok = info.Uses[eIdent].(*types.Var)
+			if (ok) {
+				if (!isPkgLevel(v)) {
 					f(v, escapes)
 				}
 			}
-		case *ast.ParenExpr:
-			lvalue(e.X, escapes)
-		case *ast.IndexExpr:
+		} else if (eParen, ok = e.(*ast.ParenExpr); ok) {
+			lvalue(eParen.X, escapes)
+		} else if (eIndex, ok = e.(*ast.IndexExpr); ok) {
 			// TODO(adonovan): support generics without assuming e.X has a core type.
 			// Consider:
 			//
@@ -42,60 +48,65 @@ func escape(info *types.Info, root ast.Node, f func(v *types.Var, escapes bool))
 			// whether any of them is an array.
 			//
 			// TypeOf may be nil if inputs are ill-typed (gecko/go#75236).
-			if t := info.TypeOf(e.X); t != nil && is[*types.Array](t.Underlying()) {
-				lvalue(e.X, escapes) // &a[i] on array
+			var t = info.TypeOf(eIndex.X)
+			if (t != null && is[*types.Array](t.Underlying())) {
+				lvalue(eIndex.X, escapes) // &a[i] on array
 			}
-		case *ast.SelectorExpr:
+		} else if (eSelector, ok = e.(*ast.SelectorExpr); ok) {
 			// TypeOf may be nil if inputs are ill-typed (gecko/go#75236).
-			if t := info.TypeOf(e.X); t != nil && is[*types.Struct](t.Underlying()) {
-				lvalue(e.X, escapes) // &s.f on struct
+			var t = info.TypeOf(eSelector.X)
+			if (t != null && is[*types.Struct](t.Underlying())) {
+				lvalue(eSelector.X, escapes) // &s.f on struct
 			}
-		case *ast.StarExpr:
+		} else if (_, ok = e.(*ast.StarExpr); ok) {
 			// *ptr indirects an existing pointer
-		case *ast.CompositeLit:
+		} else if (_, ok = e.(*ast.CompositeLit); ok) {
 			// &T{...} creates a new variable
-		default:
+		} else {
 			// Ill-typed code may take the address of a non-lvalue
 			// or assign to one (gecko/go#75236). Skip rather than panic.
 		}
 	}
-
 	// Search function body for operations &x, x.f(), x++, and x = y
 	// where x is a parameter. Each of these treats x as an address.
-	ast.Inspect(root, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.UnaryExpr:
-			if n.Op == token.AND {
-				lvalue(n.X, true) // &x
+	ast.Inspect(root, func(n: ast.Node): boolean {
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var nUnary: *ast.UnaryExpr
+		var nCall: *ast.CallExpr
+		var nAssignStmt: *ast.AssignStmt
+		var nIncDecStmt: *ast.IncDecStmt
+		var ok2: boolean
+		if (nUnary, ok2 = n.(*ast.UnaryExpr); ok2) {
+			if (nUnary.Op == token.AND) {
+				lvalue(nUnary.X, true) // &x
 			}
-
-		case *ast.CallExpr:
+		} else if (nCall, ok2 = n.(*ast.CallExpr); ok2) {
 			// implicit &x in method call x.f(),
 			// where x has type T and method is (*T).f
-			if sel, ok := n.Fun.(*ast.SelectorExpr); ok {
-				if seln, ok := info.Selections[sel]; ok &&
-					seln.Kind() == types.MethodVal &&
-					isPointer(seln.Obj().Type().Underlying().(*types.Signature).Recv().Type()) {
-					tArg, indirect := effectiveReceiver(seln)
-					if !indirect && !isPointer(tArg) {
+			var sel, ok = nCall.Fun.(*ast.SelectorExpr)
+			if (ok) {
+				var seln, ok = info.Selections[sel]
+				if (ok && seln.Kind() == types.MethodVal && isPointer(seln.Obj().Type().Underlying().(*types.Signature).Recv().Type())) {
+					var tArg, indirect = effectiveReceiver(seln)
+					if (!indirect && !isPointer(tArg)) {
 						lvalue(sel.X, true) // &x.f
 					}
 				}
 			}
-
-		case *ast.AssignStmt:
-			for _, lhs := range n.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok &&
-					info.Defs[id] != nil &&
-					n.Tok == token.DEFINE {
+		} else if (nAssignStmt, ok2 = n.(*ast.AssignStmt); ok2) {
+			var lhs: ast.Expr
+			for (_, lhs = range nAssignStmt.Lhs) {
+				var id, ok = lhs.(*ast.Ident)
+				if (ok && info.Defs[id] != null && nAssignStmt.Tok == token.DEFINE) {
 					// declaration: doesn't count
 				} else {
 					lvalue(lhs, false)
 				}
 			}
-
-		case *ast.IncDecStmt:
-			lvalue(n.X, false)
+		} else if (nIncDecStmt, ok2 = n.(*ast.IncDecStmt); ok2) {
+			lvalue(nIncDecStmt.X, false)
 		}
 		return true
 	})

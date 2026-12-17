@@ -6,27 +6,26 @@
 // misuse of unbuffered signal as argument to signal.Notify.
 package sigchanyzer
 
-import (
-	"bytes"
-	"slices"
-
-	_ "embed"
-	"gecko/ast"
-	"gecko/format"
-	"gecko/token"
-	"gecko/types"
-
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-	"golang.org/x/tools/internal/typesinternal"
-)
+import bytes from "bytes"
+import _ from "embed"
+import ast from "go/ast"
+import format from "go/format"
+import token from "go/token"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import typesinternal from "golang.org/x/tools/internal/typesinternal"
+import slices from "slices"
 
 //go:embed doc.gk
-var doc string
+var doc: string
 
 // Analyzer describes sigchanyzer analysis function detector.
+
+export Analyzer
+
 var Analyzer = &analysis.Analyzer{
 	Name:     "sigchanyzer",
 	Doc:      analyzerutil.MustExtractDoc(doc, "sigchanyzer"),
@@ -35,51 +34,57 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-func run(pass *analysis.Pass) (any, error) {
-	if !typesinternal.Imports(pass.Pkg, "os/signal") {
-		return nil, nil // doesn't directly import signal
+func run(pass: *analysis.Pass): (out: any, err: error) {
+	if (!typesinternal.Imports(pass.Pkg, "os/signal")) {
+		return null, null // doesn't directly import signal
 	}
-
-	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-
-	nodeFilter := []ast.Node{
-		(*ast.CallExpr)(nil),
+	var inspect = pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	var nodeFilter = []ast.Node{
+		(*ast.CallExpr)(null),
 	}
-	inspect.Preorder(nodeFilter, func(n ast.Node) {
-		call := n.(*ast.CallExpr)
-		if !isSignalNotify(pass.TypesInfo, call) {
+	inspect.Preorder(nodeFilter, func(n: ast.Node) {
+		var call = n.(*ast.CallExpr)
+		if (!isSignalNotify(pass.TypesInfo, call)) {
 			return
 		}
-		var chanDecl *ast.CallExpr
-		switch arg := call.Args[0].(type) {
-		case *ast.Ident:
-			if decl, ok := findDecl(arg).(*ast.CallExpr); ok {
+		var chanDecl: *ast.CallExpr
+		var tsExpr = call.Args[0]
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var argIdent: *ast.Ident
+		var argCall: *ast.CallExpr
+		var ok: boolean
+		if (argIdent, ok = tsExpr.(*ast.Ident); ok) {
+			var decl, ok = findDecl(argIdent).(*ast.CallExpr)
+			if (ok) {
 				chanDecl = decl
 			}
-		case *ast.CallExpr:
+		} else if (argCall, ok = tsExpr.(*ast.CallExpr); ok) {
 			// Only signal.Notify(make(chan os.Signal), os.Interrupt) is safe,
 			// conservatively treat others as not safe, see gecko/go#45043
-			if isBuiltinMake(pass.TypesInfo, arg) {
+			if (isBuiltinMake(pass.TypesInfo, argCall)) {
 				return
 			}
-			chanDecl = arg
+			chanDecl = argCall
 		}
-		if chanDecl == nil || len(chanDecl.Args) != 1 {
+		if (chanDecl == null || len(chanDecl.Args) != 1) {
 			return
 		}
 
 		// Make a copy of the channel's declaration to avoid
 		// mutating the AST. See https://github.com/TheKingDevs/gecko/issue/46129.
-		chanDeclCopy := &ast.CallExpr{}
-		*chanDeclCopy = *chanDecl
+		var chanDeclCopy = &ast.CallExpr{}
+		(*chanDeclCopy) = *chanDecl
 		chanDeclCopy.Args = slices.Clone(chanDecl.Args)
 		chanDeclCopy.Args = append(chanDeclCopy.Args, &ast.BasicLit{
 			Kind:  token.INT,
 			Value: "1",
 		})
 
-		var buf bytes.Buffer
-		if err := format.Node(&buf, token.NewFileSet(), chanDeclCopy); err != nil {
+		var buf: bytes.Buffer
+		var err = format.Node(&buf, token.NewFileSet(), chanDeclCopy)
+		if (err != null) {
 			return
 		}
 		pass.Report(analysis.Diagnostic{
@@ -96,67 +101,89 @@ func run(pass *analysis.Pass) (any, error) {
 			}},
 		})
 	})
-	return nil, nil
+	return null, null
 }
 
-func isSignalNotify(info *types.Info, call *ast.CallExpr) bool {
-	check := func(id *ast.Ident) bool {
-		obj := info.ObjectOf(id)
+func isSignalNotify(info: *types.Info, call: *ast.CallExpr): boolean {
+	var check = func(id: *ast.Ident): boolean {
+		var obj = info.ObjectOf(id)
 		return obj.Name() == "Notify" && obj.Pkg().Path() == "os/signal"
 	}
-	switch fun := call.Fun.(type) {
-	case *ast.SelectorExpr:
-		return check(fun.Sel)
-	case *ast.Ident:
-		if fun, ok := findDecl(fun).(*ast.SelectorExpr); ok {
-			return check(fun.Sel)
+	var tsExpr2 = call.Fun
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var funSelector: *ast.SelectorExpr
+	var funIdent: *ast.Ident
+	var ok2: boolean
+	if (funSelector, ok2 = tsExpr2.(*ast.SelectorExpr); ok2) {
+		return check(funSelector.Sel)
+	} else if (funIdent, ok2 = tsExpr2.(*ast.Ident); ok2) {
+		var funIdent, ok = findDecl(funIdent).(*ast.SelectorExpr)
+		if (ok) {
+			return check(funIdent.Sel)
 		}
 		return false
-	default:
+	} else {
 		return false
 	}
 }
 
-func findDecl(arg *ast.Ident) ast.Node {
-	if arg.Obj == nil {
-		return nil
+func findDecl(arg: *ast.Ident): ast.Node {
+	if (arg.Obj == null) {
+		return null
 	}
-	switch as := arg.Obj.Decl.(type) {
-	case *ast.AssignStmt:
-		if len(as.Lhs) != len(as.Rhs) {
-			return nil
+	var tsExpr3 = arg.Obj.Decl
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var asAssignStmt: *ast.AssignStmt
+	var asValueSpec: *ast.ValueSpec
+	var ok3: boolean
+	if (asAssignStmt, ok3 = tsExpr3.(*ast.AssignStmt); ok3) {
+		if (len(asAssignStmt.Lhs) != len(asAssignStmt.Rhs)) {
+			return null
 		}
-		for i, lhs := range as.Lhs {
-			lid, ok := lhs.(*ast.Ident)
-			if !ok {
+		var i: int
+		var lhs: ast.Expr
+		for (i, lhs = range asAssignStmt.Lhs) {
+			var lid, ok = lhs.(*ast.Ident)
+			if (!ok) {
 				continue
 			}
-			if lid.Obj == arg.Obj {
-				return as.Rhs[i]
+			if (lid.Obj == arg.Obj) {
+				return asAssignStmt.Rhs[i]
 			}
 		}
-	case *ast.ValueSpec:
-		if len(as.Names) != len(as.Values) {
-			return nil
+	} else if (asValueSpec, ok3 = tsExpr3.(*ast.ValueSpec); ok3) {
+		if (len(asValueSpec.Names) != len(asValueSpec.Values)) {
+			return null
 		}
-		for i, name := range as.Names {
-			if name.Obj == arg.Obj {
-				return as.Values[i]
+		var i: int
+		var name: *ast.Ident
+		for (i, name = range asValueSpec.Names) {
+			if (name.Obj == arg.Obj) {
+				return asValueSpec.Values[i]
 			}
 		}
 	}
-	return nil
+	return null
 }
 
-func isBuiltinMake(info *types.Info, call *ast.CallExpr) bool {
-	typVal := info.Types[call.Fun]
-	if !typVal.IsBuiltin() {
+func isBuiltinMake(info: *types.Info, call: *ast.CallExpr): boolean {
+	var typVal = info.Types[call.Fun]
+	if (!typVal.IsBuiltin()) {
 		return false
 	}
-	switch fun := call.Fun.(type) {
-	case *ast.Ident:
-		return info.ObjectOf(fun).Name() == "make"
-	default:
+	var tsExpr4 = call.Fun
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var funIdent2: *ast.Ident
+	var ok4: boolean
+	if (funIdent2, ok4 = tsExpr4.(*ast.Ident); ok4) {
+		return info.ObjectOf(funIdent2).Name() == "make"
+	} else {
 		return false
 	}
 }

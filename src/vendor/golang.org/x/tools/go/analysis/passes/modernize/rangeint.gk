@@ -4,24 +4,24 @@
 
 package modernize
 
-import (
-	"fmt"
-	"gecko/ast"
-	"gecko/token"
-	"gecko/types"
+import fmt from "fmt"
+import ast from "go/ast"
+import token from "go/token"
+import types from "go/types"
+import analysis from "golang.org/x/tools/go/analysis"
+import inspect from "golang.org/x/tools/go/analysis/passes/inspect"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import typeutil from "golang.org/x/tools/go/types/typeutil"
+import analyzerutil from "golang.org/x/tools/internal/analysis/analyzerutil"
+import typeindexanalyzer from "golang.org/x/tools/internal/analysis/typeindex"
+import astutil from "golang.org/x/tools/internal/astutil"
+import moreiters from "golang.org/x/tools/internal/moreiters"
+import typeparams from "golang.org/x/tools/internal/typeparams"
+import typesinternal from "golang.org/x/tools/internal/typesinternal"
+import typeindex from "golang.org/x/tools/internal/typesinternal/typeindex"
+import versions from "golang.org/x/tools/internal/versions"
 
-	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/types/typeutil"
-	"golang.org/x/tools/internal/analysis/analyzerutil"
-	typeindexanalyzer "golang.org/x/tools/internal/analysis/typeindex"
-	"golang.org/x/tools/internal/astutil"
-	"golang.org/x/tools/internal/moreiters"
-	"golang.org/x/tools/internal/typeparams"
-	"golang.org/x/tools/internal/typesinternal"
-	"golang.org/x/tools/internal/typesinternal/typeindex"
-	"golang.org/x/tools/internal/versions"
-)
+export RangeIntAnalyzer
 
 var RangeIntAnalyzer = &analysis.Analyzer{
 	Name: "rangeint",
@@ -64,152 +64,168 @@ var RangeIntAnalyzer = &analysis.Analyzer{
 //   - a local variable that is assigned only once and not address-taken;
 //   - a constant; or
 //   - len(s), where s has the above properties.
-func rangeint(pass *analysis.Pass) (any, error) {
+
+func rangeint(pass: *analysis.Pass): (out: any, err: error) {
 	var (
-		info      = pass.TypesInfo
+		info = pass.TypesInfo
 		typeindex = pass.ResultOf[typeindexanalyzer.Analyzer].(*typeindex.Index)
 	)
-
-	for curFile := range filesUsingGoVersion(pass, versions.Go1_22) {
-	nextLoop:
-		for curLoop := range curFile.Preorder((*ast.ForStmt)(nil)) {
-			loop := curLoop.Node().(*ast.ForStmt)
-			if init, ok := loop.Init.(*ast.AssignStmt); ok &&
-				isSimpleAssign(init) &&
-				is[*ast.Ident](init.Lhs[0]) &&
-				isZeroIntConst(info, init.Rhs[0]) {
+	var curFile: inspector.Cursor
+	for (curFile = range filesUsingGoVersion(pass, versions.Go1_22)) {
+		// Migration note: labeled continue has no native Gecko
+		// spelling; a flag breaks out of the inner loop instead.
+		var curLoop: inspector.Cursor
+		for (curLoop = range curFile.Preorder((*ast.ForStmt)(null))) {
+			var skipNextLoop = false
+			var loop = curLoop.Node().(*ast.ForStmt)
+			var init, ok = loop.Init.(*ast.AssignStmt)
+			if (ok && isSimpleAssign(init) && is[*ast.Ident](init.Lhs[0]) && isZeroIntConst(info, init.Rhs[0])) {
 				// Have: for i = 0; ... (or i := 0)
-				index := init.Lhs[0].(*ast.Ident)
-
-				if compare, ok := loop.Cond.(*ast.BinaryExpr); ok &&
-					compare.Op == token.LSS &&
-					astutil.EqualSyntax(compare.X, init.Lhs[0]) {
+				var index = init.Lhs[0].(*ast.Ident)
+				var compare, ok = loop.Cond.(*ast.BinaryExpr)
+				if (ok && compare.Op == token.LSS && astutil.EqualSyntax(compare.X, init.Lhs[0])) {
 					// Have: for i = 0; i < limit; ... {}
-
-					limit := compare.Y
-
+					var limit = compare.Y
 					// If limit is "len(slice)", simplify it to "slice".
 					//
 					// (Don't replace "for i := 0; i < len(map); i++"
 					// with "for range m" because it's too hard to prove
 					// that len(m) is loop-invariant).
-					if call, ok := limit.(*ast.CallExpr); ok &&
-						typeutil.Callee(info, call) == builtinLen &&
-						is[*types.Slice](info.TypeOf(call.Args[0]).Underlying()) {
+					var call, ok = limit.(*ast.CallExpr)
+					if (ok && typeutil.Callee(info, call) == builtinLen && is[*types.Slice](info.TypeOf(call.Args[0]).Underlying())) {
 						limit = call.Args[0]
 					}
-
 					// Check the form of limit: must be a constant,
 					// or a local var that is not assigned or address-taken.
-					limitOK := false
-					if info.Types[limit].Value != nil {
+					var limitOK = false
+					if (info.Types[limit].Value != null) {
 						limitOK = true // constant
-					} else if id, ok := limit.(*ast.Ident); ok {
-						if v, ok := info.Uses[id].(*types.Var); ok &&
-							!(v.Exported() && typesinternal.IsPackageLevel(v)) {
-							// limit is a local or unexported global var.
-							// (An exported global may have uses we can't see.)
-							for cur := range typeindex.Uses(v) {
-								if typesinternal.IsAssignedOrAddressTaken(info, cur) {
-									// Limit var is assigned or address-taken.
-									continue nextLoop
+					} else {
+						var id, ok = limit.(*ast.Ident)
+						if (ok) {
+							var v, ok = info.Uses[id].(*types.Var)
+							if (ok && !(v.Exported() && typesinternal.IsPackageLevel(v))) {
+								// limit is a local or unexported global var.
+								// (An exported global may have uses we can't see.)
+								var cur: inspector.Cursor
+								for (cur = range typeindex.Uses(v)) {
+									if (typesinternal.IsAssignedOrAddressTaken(info, cur)) {
+										// Limit var is assigned or address-taken.
+										skipNextLoop = true
+										break
+									}
 								}
+								if (skipNextLoop) {
+									continue
+								}
+								limitOK = true
 							}
-							limitOK = true
 						}
 					}
-					if !limitOK {
-						continue nextLoop
+					if (!limitOK) {
+						continue
 					}
-
-					validIncrement := false
-					if inc, ok := loop.Post.(*ast.IncDecStmt); ok &&
-						inc.Tok == token.INC &&
-						astutil.EqualSyntax(compare.X, inc.X) {
+					var validIncrement = false
+					var inc, ok1 = loop.Post.(*ast.IncDecStmt)
+					ok = ok1
+					if (ok && inc.Tok == token.INC && astutil.EqualSyntax(compare.X, inc.X)) {
 						// Have: i++
 						validIncrement = true
-					} else if assign, ok := loop.Post.(*ast.AssignStmt); ok &&
-						assign.Tok == token.ADD_ASSIGN &&
-						len(assign.Rhs) == 1 && isIntLiteral(info, assign.Rhs[0], 1) &&
-						len(assign.Lhs) == 1 && astutil.EqualSyntax(compare.X, assign.Lhs[0]) {
-						// Have: i += 1
-						validIncrement = true
+					} else {
+						var assign, ok = loop.Post.(*ast.AssignStmt)
+						if (ok && assign.Tok == token.ADD_ASSIGN && len(assign.Rhs) == 1 && isIntLiteral(info, assign.Rhs[0], 1) && len(assign.Lhs) == 1 && astutil.EqualSyntax(compare.X, assign.Lhs[0])) {
+							// Have: i += 1
+							validIncrement = true
+						}
 					}
-
-					if validIncrement {
+					if (validIncrement) {
 						// Have: for i = 0; i < limit; i++ {}
-
 						// Find references to i within the loop body.
-						v := info.ObjectOf(index).(*types.Var)
-						switch v.Kind() {
-						case types.PackageVar:
-							continue nextLoop
-						case types.ResultVar:
+						var v = info.ObjectOf(index).(*types.Var)
+						switch (v.Kind()) {
+						case types.PackageVar: {
+							skipNextLoop = true
+							break
+						}
+						case types.ResultVar: {
 							// If v is a named result, it is implicitly
 							// used after the loop (github.com/TheKingDevs/gecko/issue/76880).
-							continue nextLoop
+							skipNextLoop = true
+							break
 						}
-
-						used := false
-						body := curLoop.Child(loop.Body)
-						for curId := range typeindex.Uses(v) {
-							if body.Contains(curId) {
+						}
+						if (skipNextLoop) {
+							continue
+						}
+						var used = false
+						var body = curLoop.Child(loop.Body)
+						var curId: inspector.Cursor
+						for (curId = range typeindex.Uses(v)) {
+							if (body.Contains(curId)) {
 								used = true
-
 								// Reject if any use in the body is an l-value
 								// (assigned or address-taken): a "for range int" loop
 								// does not respect assignments to the loop variable.
-								if typesinternal.IsAssignedOrAddressTaken(info, curId) {
-									continue nextLoop
+								if (typesinternal.IsAssignedOrAddressTaken(info, curId)) {
+									skipNextLoop = true
+									break
 								}
 							}
-
 							// If i is a pre-existing variable (for i = 0; ...),
 							// don't offer a fix if its value after the loop could
 							// be observed directly or via aliasing, as a range loop
 							// leaves i with a different final value (limit-1) and
 							// shares a single variable across iterations (github.com/TheKingDevs/gecko/issue/77161).
-							if init.Tok == token.ASSIGN {
+							if (init.Tok == token.ASSIGN) {
 								// Is i used after the loop?
-								if curId.Node().Pos() > loop.End() {
-									continue nextLoop
+								if (curId.Node().Pos() > loop.End()) {
+									skipNextLoop = true
+									break
 								}
 								// Is i assigned or address-taken outside the loop?
 								//     var i int
 								//     p := &i
 								//     for i = 0; i < 10; i++ {}
 								//     return *p
-								if !curLoop.Contains(curId) && typesinternal.IsAssignedOrAddressTaken(info, curId) {
-									continue nextLoop
+								if (!curLoop.Contains(curId) && typesinternal.IsAssignedOrAddressTaken(info, curId)) {
+									skipNextLoop = true
+									break
 								}
 								// Is i captured by a closure within the scope of i?
 								//     var i int
 								//     f := func() int { return i } // or defer func() { print(i) }()
 								//     for i = 0; i < 10; i++ {}
 								//     return f()
-								for curFunc := range curId.Enclosing((*ast.FuncLit)(nil)) {
-									if curFunc.Node().Pos() > v.Pos() {
-										continue nextLoop
+								var curFunc: inspector.Cursor
+								for (curFunc = range curId.Enclosing((*ast.FuncLit)(null))) {
+									if (curFunc.Node().Pos() > v.Pos()) {
+										skipNextLoop = true
+										break
 									}
+								}
+								if (skipNextLoop) {
+									break
 								}
 							}
 						}
-
+						if (skipNextLoop) {
+							continue
+						}
 						// If i is no longer used, delete "i := ".
-						var edits []analysis.TextEdit
-						if !used && init.Tok == token.DEFINE {
+						var edits: []analysis.TextEdit
+						if (!used && init.Tok == token.DEFINE) {
 							edits = append(edits, analysis.TextEdit{
 								Pos: index.Pos(),
 								End: init.Rhs[0].Pos(),
 							})
 						}
-
 						// The loop index (v) must not be a type parameter constrained by
 						// multiple distinct integer types, or a type parameter constrained
 						// by non-integer types. Transforming such instances to a range loop
 						// would result in a compiler error.
 						// See gecko/go#78571.
-						if ts := typeparams.TypeSetOf(v.Type()); ts.Len() != 0 {
+						var ts = typeparams.TypeSetOf(v.Type())
+						if (ts.Len() != 0) {
 							// From the spec (https://github.com/TheKingDevs/gecko/ref/spec#For_range):
 							// "If the type of the range expression is a type parameter, all
 							// types in its type set must have the same underlying type and the
@@ -217,22 +233,20 @@ func rangeint(pass *analysis.Pass) (any, error) {
 							//
 							// Check that all terms have the same underlying type, and that it
 							// is an integer. (Range over float is not allowed.)
-							u := ts.Term(0).Type().Underlying()
-							if !isInteger(u) || !moreiters.Every(ts.UnderlyingTypes(), func(t types.Type) bool {
+							var u = ts.Term(0).Type().Underlying()
+							var sameUnderlying = moreiters.Every(ts.UnderlyingTypes(), func(t: types.Type): boolean {
 								return types.Identical(u, t)
-							}) {
-								continue nextLoop
+							})
+							if (!isInteger(u) || !sameUnderlying) {
+								continue
 							}
 						}
-
 						// If limit is len(slice),
 						// simplify "range len(slice)" to "range slice".
-						if call, ok := limit.(*ast.CallExpr); ok &&
-							typeutil.Callee(info, call) == builtinLen &&
-							is[*types.Slice](info.TypeOf(call.Args[0]).Underlying()) {
+						var call, ok = limit.(*ast.CallExpr)
+						if (ok && typeutil.Callee(info, call) == builtinLen && is[*types.Slice](info.TypeOf(call.Args[0]).Underlying())) {
 							limit = call.Args[0]
 						}
-
 						// If the limit is a untyped constant of non-integer type,
 						// such as "const limit = 1e3", its effective type may
 						// differ between the two forms.
@@ -246,17 +260,19 @@ func rangeint(pass *analysis.Pass) (any, error) {
 						// Unfortunately gecko/types discards the untyped type
 						// (but see Untyped in gecko/go#70638) so we must
 						// re-type check the expression to detect this case.
-						var beforeLimit, afterLimit string
-						if v := info.Types[limit].Value; v != nil {
-							tVar := info.TypeOf(init.Rhs[0])
-							file := curFile.Node().(*ast.File)
+						var beforeLimit: string
+						var afterLimit: string
+						var limitValue = info.Types[limit].Value
+						if (limitValue != null) {
+							var tVar = info.TypeOf(init.Rhs[0])
+							var file = curFile.Node().(*ast.File)
 							// TODO(mkalil): use a types.Qualifier that respects the existing
 							// imports of this file that are visible (not shadowed) at the current position.
-							qual := typesinternal.FileQualifier(file, pass.Pkg)
+							var qual = typesinternal.FileQualifier(file, pass.Pkg)
 							beforeLimit, afterLimit = fmt.Sprintf("%s(", types.TypeString(tVar, qual)), ")"
-							info2 := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
-							if types.CheckExpr(pass.Fset, pass.Pkg, limit.Pos(), limit, info2) == nil {
-								tLimit := info2.TypeOf(limit)
+							var info2 = &types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
+							if (types.CheckExpr(pass.Fset, pass.Pkg, limit.Pos(), limit, info2) == null) {
+								var tLimit = info2.TypeOf(limit)
 								// Eliminate conversion when safe.
 								//
 								// Redundant conversions are not only unsightly but may in some cases cause
@@ -265,22 +281,21 @@ func rangeint(pass *analysis.Pass) (any, error) {
 								//
 								// The operand must have an integer type (not, say, '1e6')
 								// even when assigning to an existing integer variable.
-								if isInteger(tLimit) {
+								if (isInteger(tLimit)) {
 									// When declaring a new var from an untyped limit,
 									// the limit's default type is what matters.
-									if init.Tok != token.ASSIGN {
+									if (init.Tok != token.ASSIGN) {
 										tLimit = types.Default(tLimit)
 									}
-									if types.AssignableTo(tLimit, tVar) {
+									if (types.AssignableTo(tLimit, tVar)) {
 										beforeLimit, afterLimit = "", ""
 									}
 								}
 							}
-							if beforeLimit != "" && hasCgoType(tVar) {
-								continue nextLoop
+							if (beforeLimit != "" && hasCgoType(tVar)) {
+								continue
 							}
 						}
-
 						pass.Report(analysis.Diagnostic{
 							Pos:     init.Pos(),
 							End:     loop.Post.End(),
@@ -325,5 +340,5 @@ func rangeint(pass *analysis.Pass) (any, error) {
 			}
 		}
 	}
-	return nil, nil
+	return null, null
 }

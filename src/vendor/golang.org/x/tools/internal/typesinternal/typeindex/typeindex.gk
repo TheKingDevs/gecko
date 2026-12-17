@@ -8,75 +8,79 @@
 // the declaration of a particular [types.Object] symbol.
 package typeindex
 
-import (
-	"encoding/binary"
-	"gecko/ast"
-	"gecko/types"
-	"iter"
-
-	"golang.org/x/tools/go/ast/edge"
-	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/go/types/typeutil"
-	"golang.org/x/tools/internal/typesinternal"
-)
+import binary from "encoding/binary"
+import ast from "go/ast"
+import types from "go/types"
+import edge from "golang.org/x/tools/go/ast/edge"
+import inspector from "golang.org/x/tools/go/ast/inspector"
+import typeutil from "golang.org/x/tools/go/types/typeutil"
+import typesinternal from "golang.org/x/tools/internal/typesinternal"
+import iter from "iter"
 
 // New constructs an Index for the package of type-annotated syntax
 //
 // TODO(adonovan): accept a FileSet too?
 // We regret not requiring one in inspector.New.
-func New(inspect *inspector.Inspector, pkg *types.Package, info *types.Info) *Index {
-	ix := &Index{
+
+export New
+
+func New(inspect: *inspector.Inspector, pkg: *types.Package, info: *types.Info): *Index {
+	var ix = &Index{
 		inspect:  inspect,
 		info:     info,
 		packages: make(map[string]*types.Package),
 		def:      make(map[types.Object]inspector.Cursor),
-		uses:     make(map[types.Object]*uses),
+		UsesImpl:     make(map[types.Object]*UsesImpl),
 	}
-
-	addPackage := func(pkg2 *types.Package) {
-		if pkg2 != nil && pkg2 != pkg {
+	var addPackage = func(pkg2: *types.Package) {
+		if (pkg2 != null && pkg2 != pkg) {
 			ix.packages[pkg2.Path()] = pkg2
 		}
 	}
-
-	for cur := range inspect.Root().Preorder((*ast.ImportSpec)(nil), (*ast.Ident)(nil)) {
-		switch n := cur.Node().(type) {
-		case *ast.ImportSpec:
+	var cur: inspector.Cursor
+	for (cur = range inspect.Root().Preorder((*ast.ImportSpec)(null), (*ast.Ident)(null))) {
+		var tsExpr = cur.Node()
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var nImportSpec: *ast.ImportSpec
+		var nIdent: *ast.Ident
+		var ok: boolean
+		if (nImportSpec, ok = tsExpr.(*ast.ImportSpec); ok) {
 			// Index direct imports, including blank ones.
-			if pkgname := info.PkgNameOf(n); pkgname != nil {
+			var pkgname = info.PkgNameOf(nImportSpec)
+			if (pkgname != null) {
 				addPackage(pkgname.Imported())
 			}
-
-		case *ast.Ident:
+		} else if (nIdent, ok = tsExpr.(*ast.Ident); ok) {
 			// Index all defining and using identifiers.
-			if obj := info.Defs[n]; obj != nil {
+			var obj = info.Defs[nIdent]
+			if (obj != null) {
 				ix.def[obj] = cur
 			}
-
-			if obj := info.Uses[n]; obj != nil {
+			obj = info.Uses[nIdent]
+			if (obj != null) {
 				// Index indirect dependencies (via fields and methods).
-				if !typesinternal.IsPackageLevel(obj) {
+				if (!typesinternal.IsPackageLevel(obj)) {
 					addPackage(obj.Pkg())
 				}
-
-				for {
-					us, ok := ix.uses[obj]
-					if !ok {
-						us = &uses{}
+				for () {
+					var us, ok = ix.UsesImpl[obj]
+					if (!ok) {
+						us = &UsesImpl{}
 						us.code = us.initial[:0]
-						ix.uses[obj] = us
+						ix.UsesImpl[obj] = us
 					}
-					delta := cur.Index() - us.last
-					if delta < 0 {
+					var delta = cur.Index() - us.last
+					if (delta < 0) {
 						panic("non-monotonic")
 					}
 					us.code = binary.AppendUvarint(us.code, uint64(delta))
 					us.last = cur.Index()
-
 					// If n is a selection of a field or method of an instantiated
 					// type, also record a use of the generic field or method.
 					obj, ok = objectOrigin(obj)
-					if !ok {
+					if (!ok) {
 						break
 					}
 				}
@@ -94,32 +98,41 @@ func New(inspect *inspector.Inspector, pkg *types.Package, info *types.Info) *In
 // Although Named and Alias types also use Origin to express
 // an instance/generic distinction, that's in the domain
 // of Types; their TypeName objects always refer to the generic.)
-func objectOrigin(obj types.Object) (types.Object, bool) {
-	var origin types.Object
-	switch obj := obj.(type) {
-	case *types.Func:
-		if obj.Signature().Recv() != nil {
-			origin = obj.Origin() // G[int].method -> G[T].method
+
+func objectOrigin(obj: types.Object): (out: types.Object, ok: boolean) {
+	var origin: types.Object
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var objFunc: *types.Func
+	var objVar: *types.Var
+	var ok2: boolean
+	if (objFunc, ok2 = obj.(*types.Func); ok2) {
+		if (objFunc.Signature().Recv() != null) {
+			origin = objFunc.Origin() // G[int].method -> G[T].method
 		}
-	case *types.Var:
-		if obj.IsField() {
-			origin = obj.Origin() // G[int].field  -> G[T].field
+	} else if (objVar, ok2 = obj.(*types.Var); ok2) {
+		if (objVar.IsField()) {
+			origin = objVar.Origin() // G[int].field  -> G[T].field
 		}
 	}
-	if origin != nil && origin != obj {
+	if (origin != null && origin != obj) {
 		return origin, true
 	}
-	return nil, false
+	return null, false
 }
 
 // An Index holds an index mapping [types.Object] symbols to their syntax.
 // In effect, it is the inverse of [types.Info].
-type Index struct {
-	inspect  *inspector.Inspector
-	info     *types.Info
-	packages map[string]*types.Package         // packages of all symbols referenced from this package
-	def      map[types.Object]inspector.Cursor // Cursor of *ast.Ident that defines the Object
-	uses     map[types.Object]*uses            // Cursors of *ast.Idents that use the Object
+
+export Index
+
+interface Index {
+	inspect: *inspector.Inspector
+	info: *types.Info
+	packages: map[string]*types.Package         // packages of all symbols referenced from this package
+	def: map[types.Object]inspector.Cursor // Cursor of *ast.Ident that defines the Object
+	UsesImpl: map[types.Object]*UsesImpl            // Cursors of *ast.Idents that use the Object
 }
 
 // A uses holds the list of Cursors of Idents that use a given symbol.
@@ -133,10 +146,15 @@ type Index struct {
 // Many variables have only one or two uses, so their encoded uses may
 // fit in the 4 bytes of initial, saving further CPU and space
 // essentially for free since the struct's size class is 4 words.
-type uses struct {
-	code    []byte  // varint-encoded deltas of successive Cursor.Index values
-	last    int32   // most recent Cursor.Index value; used during encoding
-	initial [4]byte // use slack in size class as initial space for code
+// Migration note: shape name would collide with an existing
+// declaration, so it carries a suffix and lowers to the
+// unexported usesImpl type instead of UsesImpl;
+// it is not part of the public API.
+
+interface UsesImpl {
+	code: []byte  // varint-encoded deltas of successive Cursor.Index values
+	last: int32   // most recent Cursor.Index value; used during encoding
+	initial: [4]byte // use slack in size class as initial space for code
 }
 
 // Uses returns the sequence of Cursors of [*ast.Ident]s in this package
@@ -145,14 +163,19 @@ type uses struct {
 // Uses, unlike the Uses field of [types.Info], records additional
 // entries mapping fields and methods of generic types to references
 // through their corresponding instantiated objects.
-func (ix *Index) Uses(obj types.Object) iter.Seq[inspector.Cursor] {
-	return func(yield func(inspector.Cursor) bool) {
-		if uses := ix.uses[obj]; uses != nil {
-			var last int32
-			for code := uses.code; len(code) > 0; {
-				delta, n := binary.Uvarint(code)
+
+export Uses
+
+func (ix: *Index) Uses(obj: types.Object): iter.Seq[inspector.Cursor] {
+	return func(yield: func(_: inspector.Cursor): boolean) {
+		var UsesImpl = ix.UsesImpl[obj]
+		if (UsesImpl != null) {
+			var last: int32
+			var code = UsesImpl.code
+			for (; len(code) > 0; ) {
+				var delta, n = binary.Uvarint(code)
 				last += int32(delta)
-				if !yield(ix.inspect.At(last)) {
+				if (!yield(ix.inspect.At(last))) {
 					return
 				}
 				code = code[n:]
@@ -167,9 +190,13 @@ func (ix *Index) Uses(obj types.Object) iter.Seq[inspector.Cursor] {
 // (This treatment of nil allows Used to be called directly on the
 // result of [Index.Object] so that analyzers can conveniently skip
 // packages that don't use a symbol of interest.)
-func (ix *Index) Used(objs ...types.Object) bool {
-	for _, obj := range objs {
-		if obj != nil && ix.uses[obj] != nil {
+
+export Used
+
+func (ix: *Index) Used(objs: ...types.Object): boolean {
+	var obj: types.Object
+	for (_, obj = range objs) {
+		if (obj != null && ix.UsesImpl[obj] != null) {
 			return true
 		}
 	}
@@ -178,45 +205,65 @@ func (ix *Index) Used(objs ...types.Object) bool {
 
 // Def returns the Cursor of the [*ast.Ident] in this package
 // that declares the specified object, if any.
-func (ix *Index) Def(obj types.Object) (inspector.Cursor, bool) {
-	cur, ok := ix.def[obj]
+
+export Def
+
+func (ix: *Index) Def(obj: types.Object): (out: inspector.Cursor, ok: boolean) {
+	var cur, ok1 = ix.def[obj]
+	ok = ok1
 	return cur, ok
 }
 
 // Package returns the package of the specified path,
 // or nil if it is not referenced from this package.
-func (ix *Index) Package(path string) *types.Package {
+
+export Package
+
+func (ix: *Index) Package(path: string): *types.Package {
 	return ix.packages[path]
 }
 
 // Object returns the package-level symbol name within the package of
 // the specified path, or nil if the package or symbol does not exist
 // or is not visible from this package.
-func (ix *Index) Object(path, name string) types.Object {
-	if pkg := ix.Package(path); pkg != nil {
+
+export Object
+
+func (ix: *Index) Object(path: string, name: string): types.Object {
+	var pkg = ix.Package(path)
+	if (pkg != null) {
 		return pkg.Scope().Lookup(name)
 	}
-	return nil
+	return null
 }
 
 // Selection returns the named method or field belonging to the
 // package-level type returned by Object(path, typename).
-func (ix *Index) Selection(path, typename, name string) types.Object {
-	if obj := ix.Object(path, typename); obj != nil {
-		if tname, ok := obj.(*types.TypeName); ok {
-			obj, _, _ := types.LookupFieldOrMethod(tname.Type(), true, obj.Pkg(), name)
+
+export Selection
+
+func (ix: *Index) Selection(path: string, typename: string, name: string): types.Object {
+	var obj = ix.Object(path, typename)
+	if (obj != null) {
+		var tname, ok = obj.(*types.TypeName)
+		if (ok) {
+			var obj, _, _ = types.LookupFieldOrMethod(tname.Type(), true, obj.Pkg(), name)
 			return obj
 		}
 	}
-	return nil
+	return null
 }
 
 // Calls returns the sequence of cursors for *ast.CallExpr nodes that
 // call the specified callee, as defined by [typeutil.Callee].
 // If callee is nil, the sequence is empty.
-func (ix *Index) Calls(callee types.Object) iter.Seq[inspector.Cursor] {
-	return func(yield func(inspector.Cursor) bool) {
-		for cur := range ix.Uses(callee) {
+
+export Calls
+
+func (ix: *Index) Calls(callee: types.Object): iter.Seq[inspector.Cursor] {
+	return func(yield: func(_: inspector.Cursor): boolean) {
+		var cur: inspector.Cursor
+		for (cur = range ix.Uses(callee)) {
 			// The call may be of the form f() or x.f(),
 			// optionally with parens; ascend from f to call.
 			// See logic in [typesinternal.UsedIdent], to which this is dual.
@@ -231,21 +278,22 @@ func (ix *Index) Calls(callee types.Object) iter.Seq[inspector.Cursor] {
 			cur = cur.UnparenEnclosing()
 
 			// ascend selector (or qualified identifier): f -> x.f
-			if cur.ParentEdgeKind() == edge.SelectorExpr_Sel {
+			if (cur.ParentEdgeKind() == edge.SelectorExpr_Sel) {
 				cur = cur.Parent().UnparenEnclosing()
 			}
 
 			// ascend typeparams: f -> f[T]; f -> f[T1, T2]
-			if ek := cur.ParentEdgeKind(); ek == edge.IndexExpr_X || ek == edge.IndexListExpr_X {
+			var ek = cur.ParentEdgeKind()
+			if (ek == edge.IndexExpr_X || ek == edge.IndexListExpr_X) {
 				cur = cur.Parent().UnparenEnclosing()
 			}
 
 			// ascend from f or x.f to call
-			if cur.ParentEdgeKind() == edge.CallExpr_Fun {
-				curCall := cur.Parent()
-				call := curCall.Node().(*ast.CallExpr)
-				if typeutil.Callee(ix.info, call) == callee {
-					if !yield(curCall) {
+			if (cur.ParentEdgeKind() == edge.CallExpr_Fun) {
+				var curCall = cur.Parent()
+				var call = curCall.Node().(*ast.CallExpr)
+				if (typeutil.Callee(ix.info, call) == callee) {
+					if (!yield(curCall)) {
 						return
 					}
 				}

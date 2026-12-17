@@ -50,64 +50,77 @@ package gcimporter
 // Unlike objectpath, this encoding is part of the export data
 // format, and is versioned with it.
 
-import (
-	"gecko/types"
-	"iter"
-	"slices"
-)
+import types from "go/types"
+import iter from "iter"
+import slices from "slices"
 
 // A typePath denotes a type relative to its package, expressed as a
 // sequence of type-destructuring operations applied to the type of a
 // package-level object.
-type typePath struct {
-	root  string // name of an exported package-level object
-	steps []int  // component indices, starting from the root object's type
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported TypePath type, as before the migration.
+
+interface TypePath {
+	root: string // name of an exported package-level object
+	steps: []int  // component indices, starting from the root object's type
 }
 
 // newTypeIndex returns the canonical paths of the literal struct and
 // interface types reachable from the API of pkg.
 //
 // (Used during export.)
-func newTypeIndex(pkg *types.Package) map[types.Type]typePath {
+
+func newTypeIndex(pkg: *types.Package): map[types.Type]TypePath {
 	var (
-		paths = make(map[types.Type]typePath) // literal -> first path found
-		seen  = make(map[*types.Named]bool)
-		root  string // name of current root object
-		visit func(t types.Type, stack []int)
+		paths = make(map[types.Type]TypePath) // literal -> first path found
+		seen = make(map[*types.Named]boolean)
+		root: string // name of current root object
+		visit: func(t: types.Type, stack: []int)
 	)
-	visit = func(t types.Type, stack []int) {
-		switch t := types.Unalias(t).(type) {
-		case *types.Named:
+	visit = func(t: types.Type, stack: []int) {
+		var tsExpr = types.Unalias(t)
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var tNamed: *types.Named
+		var _, isStruct = tsExpr.(*types.Struct)
+		var _, isInterface = tsExpr.(*types.Interface)
+		var tAny = tsExpr
+		var ok: boolean
+		if (tNamed, ok = tsExpr.(*types.Named); ok) {
 			// Descend only into this package's own non-instantiated named types.
 			// TODO(gecko/go#61674): descending into instances too
 			// would find instantiated literals reachable from them; see
 			// the TODO in [exportWriter.externalLiteral].
-			if t.Obj().Pkg() != pkg || t.TypeArgs().Len() > 0 || seen[t] {
+			if (tNamed.Obj().Pkg() != pkg || tNamed.TypeArgs().Len() > 0 || seen[tNamed]) {
 				return
 			}
-			seen[t] = true
-
-		case *types.Struct, *types.Interface:
-			if _, ok := paths[t]; ok {
+			seen[tNamed] = true
+		} else if (isStruct || isInterface) {
+			var _, ok = paths[tAny]
+			if (ok) {
 				return // already visited
 			}
-			paths[t] = typePath{root, slices.Clone(stack)}
+			paths[tAny] = TypePath{root, slices.Clone(stack)}
 		}
 
 		// Traverse all child types.
-		for i := 0; ; i++ {
-			tch, ok := child(t, i)
-			if !ok {
+		var i = 0
+		for (; ; i++) {
+			var tch, ok = child(t, i)
+			if (!ok) {
 				break
 			}
 			visit(tch, append(stack, i))
 		}
 	}
-	stack := make([]int, 0, 16)
-	scope := pkg.Scope()
-	for _, name := range scope.Names() { // (deterministic)
-		obj := scope.Lookup(name)
-		if obj.Exported() {
+	var stack = make([]int, 0, 16)
+	var scope = pkg.Scope()
+	var name: string
+	for (_, name = range scope.Names()) {
+		// (deterministic)
+		var obj = scope.Lookup(name)
+		if (obj.Exported()) {
 			root = obj.Name()
 			visit(obj.Type(), stack)
 		}
@@ -117,24 +130,36 @@ func newTypeIndex(pkg *types.Package) map[types.Type]typePath {
 
 // literalMembers returns the fields of a struct literal, or the
 // explicit methods of an interface literal.
-func literalMembers(t types.Type) iter.Seq[types.Object] {
-	return func(yield func(types.Object) bool) {
-		switch t := t.(type) {
-		case *types.Struct:
-			t.Fields()(func(f *types.Var) bool { return yield(f) })
-		case *types.Interface:
-			t.ExplicitMethods()(func(m *types.Func) bool { return yield(m) })
+
+func literalMembers(t: types.Type): iter.Seq[types.Object] {
+	return func(yield: func(_: types.Object): boolean) {
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var tStruct: *types.Struct
+		var tInterface: *types.Interface
+		var ok2: boolean
+		if (tStruct, ok2 = t.(*types.Struct); ok2) {
+			tStruct.Fields()(func(f: *types.Var): boolean { return yield(f) })
+		} else if (tInterface, ok2 = t.(*types.Interface); ok2) {
+			tInterface.ExplicitMethods()(func(m: *types.Func): boolean { return yield(m) })
 		}
 	}
 }
 
 // origin returns the origin of member obj (a field or method).
-func origin(obj types.Object) types.Object {
-	switch obj := obj.(type) {
-	case *types.Var:
-		return obj.Origin()
-	case *types.Func:
-		return obj.Origin()
+
+func origin(obj: types.Object): types.Object {
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var objVar: *types.Var
+	var objFunc: *types.Func
+	var ok3: boolean
+	if (objVar, ok3 = obj.(*types.Var); ok3) {
+		return objVar.Origin()
+	} else if (objFunc, ok3 = obj.(*types.Func); ok3) {
+		return objFunc.Origin()
 	}
 	return obj
 }
@@ -142,15 +167,17 @@ func origin(obj types.Object) types.Object {
 // resolveTypePath returns the type denoted by path within pkg.
 //
 // (Used during import.)
-func resolveTypePath(pkg *types.Package, path typePath) types.Type {
-	obj := pkg.Scope().Lookup(path.root)
-	if obj == nil {
+
+func resolveTypePath(pkg: *types.Package, path: TypePath): types.Type {
+	var obj = pkg.Scope().Lookup(path.root)
+	if (obj == null) {
 		errorf("type path: package %s has no member %q", pkg.Path(), path.root)
 	}
-	t := obj.Type()
-	for _, i := range path.steps {
-		tch, ok := child(t, i)
-		if !ok {
+	var t = obj.Type()
+	var i: int
+	for (_, i = range path.steps) {
+		var tch, ok = child(t, i)
+		if (!ok) {
 			errorf("type path %s.%s%v: no component %d of %s", pkg.Path(), path.root, path.steps, i, t)
 		}
 		t = tch
@@ -171,39 +198,57 @@ func resolveTypePath(pkg *types.Package, path typePath) types.Type {
 //   - named: the underlying type, then the method types.
 //
 // Aliases are transparent.
-func child(t types.Type, i int) (types.Type, bool) {
-	switch t := types.Unalias(t).(type) {
-	case *types.Pointer, *types.Slice, *types.Array, *types.Chan:
-		if i == 0 {
-			return t.(interface{ Elem() types.Type }).Elem(), true
+
+func child(t: types.Type, i: int): (out: types.Type, ok: boolean) {
+	var tsExpr2 = types.Unalias(t)
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var _, isPointer = tsExpr2.(*types.Pointer)
+	var _, isSlice = tsExpr2.(*types.Slice)
+	var _, isArray = tsExpr2.(*types.Array)
+	var _, isChan = tsExpr2.(*types.Chan)
+	var tAny2 = tsExpr2
+	var tMap: *types.Map
+	var tSignature: *types.Signature
+	var tStruct2: *types.Struct
+	var tInterface2: *types.Interface
+	var tNamed2: *types.Named
+	var ok4: boolean
+	if (isPointer || isSlice || isArray || isChan) {
+		if (i == 0) {
+			return tAny2.(interface{ Elem() types.Type }).Elem(), true
 		}
-	case *types.Map:
-		switch i {
-		case 0:
-			return t.Key(), true
-		case 1:
-			return t.Elem(), true
+	} else if (tMap, ok4 = tsExpr2.(*types.Map); ok4) {
+		switch (i) {
+		case 0: {
+			return tMap.Key(), true
 		}
-	case *types.Signature:
-		if n := t.Params().Len(); i < n {
-			return t.Params().At(i).Type(), true
-		} else if i-n < t.Results().Len() {
-			return t.Results().At(i - n).Type(), true
+		case 1: {
+			return tMap.Elem(), true
 		}
-	case *types.Struct:
-		if i < t.NumFields() {
-			return t.Field(i).Type(), true
 		}
-	case *types.Interface:
-		if i < t.NumExplicitMethods() {
-			return t.ExplicitMethod(i).Type(), true
+	} else if (tSignature, ok4 = tsExpr2.(*types.Signature); ok4) {
+		var n = tSignature.Params().Len()
+		if (i < n) {
+			return tSignature.Params().At(i).Type(), true
+		} else if (i-n < tSignature.Results().Len()) {
+			return tSignature.Results().At(i - n).Type(), true
 		}
-	case *types.Named:
-		if i == 0 {
-			return t.Underlying(), true
-		} else if i-1 < t.NumMethods() {
-			return t.Method(i - 1).Type(), true
+	} else if (tStruct2, ok4 = tsExpr2.(*types.Struct); ok4) {
+		if (i < tStruct2.NumFields()) {
+			return tStruct2.Field(i).Type(), true
+		}
+	} else if (tInterface2, ok4 = tsExpr2.(*types.Interface); ok4) {
+		if (i < tInterface2.NumExplicitMethods()) {
+			return tInterface2.ExplicitMethod(i).Type(), true
+		}
+	} else if (tNamed2, ok4 = tsExpr2.(*types.Named); ok4) {
+		if (i == 0) {
+			return tNamed2.Underlying(), true
+		} else if (i-1 < tNamed2.NumMethods()) {
+			return tNamed2.Method(i - 1).Type(), true
 		}
 	}
-	return nil, false
+	return null, false
 }

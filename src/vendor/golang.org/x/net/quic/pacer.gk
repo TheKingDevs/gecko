@@ -1,12 +1,9 @@
 // Copyright 2023 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package quic
 
-import (
-	"time"
-)
+import time from "time"
 
 // A pacerState controls the rate at which packets are sent using a leaky-bucket rate limiter.
 //
@@ -32,15 +29,18 @@ import (
 // to be ignorant of the maximum packet size.
 //
 // https://www.rfc-editor.org/rfc/rfc9002.html#section-7.7
-type pacerState struct {
-	bucket           int // measured in bytes
-	maxBucket        int
-	timerGranularity time.Duration
-	lastUpdate       time.Time
-	nextSend         time.Time
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported pacerState type, as before the migration.
+
+interface PacerState {
+	bucket:           int // measured in bytes
+	maxBucket:        int
+	timerGranularity: time.Duration
+	lastUpdate:       time.Time
+	nextSend:         time.Time
 }
 
-func (p *pacerState) init(now time.Time, maxBurst int, timerGranularity time.Duration) {
+func (p: *PacerState) init(now: time.Time, maxBurst: int, timerGranularity: time.Duration) {
 	// Bucket is limited to maximum burst size, which is the initial congestion window.
 	// https://www.rfc-editor.org/rfc/rfc9002#section-7.7-2
 	p.maxBucket = maxBurst
@@ -56,8 +56,9 @@ func (p *pacerState) init(now time.Time, maxBurst int, timerGranularity time.Dur
 //	bytes = interval * rate
 //
 // https://www.rfc-editor.org/rfc/rfc9002#section-7.7-6
-func pacerBytesForInterval(interval time.Duration, congestionWindow int, rtt time.Duration) int {
-	bytes := (int64(interval) * int64(congestionWindow)) / int64(rtt)
+
+func pacerBytesForInterval(interval: time.Duration, congestionWindow: int, rtt: time.Duration): int {
+	var bytes = (int64(interval) * int64(congestionWindow)) / int64(rtt)
 	bytes = (bytes * 5) / 4 // bytes *= 1.25
 	return int(bytes)
 }
@@ -68,38 +69,41 @@ func pacerBytesForInterval(interval time.Duration, congestionWindow int, rtt tim
 //	interval      = time_per_byte * bytes
 //
 // https://www.rfc-editor.org/rfc/rfc9002#section-7.7-8
-func pacerIntervalForBytes(bytes int, congestionWindow int, rtt time.Duration) time.Duration {
-	interval := (int64(rtt) * int64(bytes)) / int64(congestionWindow)
+
+func pacerIntervalForBytes(bytes: int, congestionWindow: int, rtt: time.Duration): time.Duration {
+	var interval = (int64(rtt) * int64(bytes)) / int64(congestionWindow)
 	interval = (interval * 4) / 5 // interval /= 1.25
 	return time.Duration(interval)
 }
 
 // advance is called when time passes.
-func (p *pacerState) advance(now time.Time, congestionWindow int, rtt time.Duration) {
-	elapsed := now.Sub(p.lastUpdate)
-	if elapsed < 0 {
+
+func (p: *PacerState) advance(now: time.Time, congestionWindow: int, rtt: time.Duration) {
+	var elapsed = now.Sub(p.lastUpdate)
+	if (elapsed < 0) {
 		// Time has gone backward?
 		elapsed = 0
 		p.nextSend = now // allow a packet through to get back on track
-		if p.bucket < 0 {
+		if (p.bucket < 0) {
 			p.bucket = 0
 		}
 	}
 	p.lastUpdate = now
-	if rtt == 0 {
+	if (rtt == 0) {
 		// Avoid divide by zero in the implausible case that we measure no RTT.
 		p.bucket = p.maxBucket
 		return
 	}
 	// Refill the bucket.
-	delta := pacerBytesForInterval(elapsed, congestionWindow, rtt)
-	p.bucket = min(p.bucket+delta, p.maxBucket)
+	var delta = pacerBytesForInterval(elapsed, congestionWindow, rtt)
+	p.bucket = min(p.bucket + delta, p.maxBucket)
 }
 
 // packetSent is called to record transmission of a packet.
-func (p *pacerState) packetSent(now time.Time, size, congestionWindow int, rtt time.Duration) {
+
+func (p: *PacerState) packetSent(now: time.Time, size: int, congestionWindow: int, rtt: time.Duration) {
 	p.bucket -= size
-	if p.bucket < -congestionWindow {
+	if (p.bucket < -congestionWindow) {
 		// Never allow the bucket to fall more than one congestion window in arrears.
 		// We can only fall this far behind if the sender is sending unpaced packets,
 		// the congestion window has been exceeded, or the RTT is less than the
@@ -109,20 +113,21 @@ func (p *pacerState) packetSent(now time.Time, size, congestionWindow int, rtt t
 		// to RTT/1.25.
 		p.bucket = -congestionWindow
 	}
-	if p.bucket >= 0 {
+	if (p.bucket >= 0) {
 		p.nextSend = now
 		return
 	}
 	// Next send occurs when the bucket has refilled to 0.
-	delay := pacerIntervalForBytes(-p.bucket, congestionWindow, rtt)
+	var delay = pacerIntervalForBytes(-p.bucket, congestionWindow, rtt)
 	p.nextSend = now.Add(delay)
 }
 
 // canSend reports whether a packet can be sent now.
 // If it returns false, next is the time when the next packet can be sent.
-func (p *pacerState) canSend(now time.Time) (canSend bool, next time.Time) {
+
+func (p: *PacerState) canSend(now: time.Time): (canSend: boolean, next: time.Time) {
 	// If the next send time is within the timer granularity, send immediately.
-	if p.nextSend.After(now.Add(p.timerGranularity)) {
+	if (p.nextSend.After(now.Add(p.timerGranularity))) {
 		return false, p.nextSend
 	}
 	return true, time.Time{}
