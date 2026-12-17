@@ -78,6 +78,96 @@ check_invalid_direct "$invalid_dir/embedding-slice.gk" \
 	'expected interface field name or embedded type'
 check_invalid_direct "$invalid_dir/embedding-syntax.gk" \
 	"expected : after interface field name, or a bare type name to embed it"
+# A method only the subclass defines is not callable through the base
+# reference, and an override must keep the base signature (a covariant
+# class-pointer result aside); both are diagnosed in source names.
+check_invalid_direct "$invalid_dir/inheritance-child-method.gk" \
+	'method bark is defined on Dog, not on Animal'
+check_invalid_direct "$invalid_dir/inheritance-override-signature.gk" \
+	'Dog.speak overrides Animal.speak with an incompatible signature'
+
+
+# Null safety lives in the frontend, which the direct fixtures above
+# bypass, so its fixtures go through a real gecko build and run: the
+# valid flow fixture must compile and print its expected output, and
+# each invalid fixture must be rejected with the diagnostic teaching
+# the correction.
+check_frontend_project() {
+	local src="$1"
+	local project
+	project="$(mktemp -d "${TMPDIR:-/tmp}/gecko-null-frontend.XXXXXX")"
+	cleanup_temps+=("$project")
+	cp "$src" "$project/main.gk"
+	printf '{"name":"null-fixture","version":"1.0.0","main":"main.gk","type":"common","scripts":{}}' \
+		> "$project/gecko.json"
+	printf '%s' "$project"
+}
+
+check_valid_frontend() {
+	local src="$1"
+	local expected="$2"
+	printf '=== frontend/%s\n' "${src##*/}"
+	if [[ ! -x "$root/bin/gecko" ]]; then
+		printf 'bin/gecko missing: run make build first\n' >&2
+		fail=1
+		return
+	fi
+	local project
+	project="$(check_frontend_project "$src")"
+	local output
+	if ! output="$(cd "$project" && "$root/bin/gecko" run 2>&1)"; then
+		printf 'valid fixture %s failed through the frontend: %s\n' \
+			"${src##*/}" "$output" >&2
+		fail=1
+		return
+	fi
+	if ! diff -u "$expected" <(printf '%s\n' "$output"); then
+		printf 'valid fixture %s produced unexpected output\n' "${src##*/}" >&2
+		fail=1
+	fi
+}
+
+check_invalid_frontend() {
+	local src="$1"
+	local pattern="$2"
+	printf '=== invalid/%s (frontend)\n' "${src##*/}"
+	if [[ ! -x "$root/bin/gecko" ]]; then
+		printf 'bin/gecko missing: run make build first\n' >&2
+		fail=1
+		return
+	fi
+	local project
+	project="$(check_frontend_project "$src")"
+	local output
+	if output="$(cd "$project" && "$root/bin/gecko" build 2>&1)"; then
+		printf 'invalid fixture %s compiled successfully\n' "${src##*/}" >&2
+		fail=1
+		return
+	fi
+	if ! grep -Fq "$pattern" <<<"$output"; then
+		printf 'invalid fixture %s was not rejected with %s:\n%s\n' \
+			"${src##*/}" "'$pattern'" "$output" >&2
+		fail=1
+	fi
+}
+
+direct_dir="$root/src/gecko/compiler/testdata/direct"
+check_valid_frontend "$direct_dir/null-safety.gk" "$direct_dir/null-safety.out"
+check_valid_frontend "$direct_dir/null-flow.gk" "$direct_dir/null-flow.out"
+check_invalid_frontend "$invalid_dir/null-optional-access.gk" \
+	'"user" may be null here: use '"'"'user?.name'"'"', check '"'"'if (user != null)'"'"' first, or assert '"'"'user!.name'"'"''
+check_invalid_frontend "$invalid_dir/null-param.gk" \
+	'"user" may be null here: use '"'"'user?.name'"'"', check '"'"'if (user != null)'"'"' first, or assert '"'"'user!.name'"'"''
+check_invalid_frontend "$invalid_dir/null-field-access.gk" \
+	'"team.leader" may be null here: fields and globals do not narrow like locals'
+check_invalid_frontend "$invalid_dir/null-closure-capture.gk" \
+	'a check outside the closure does not carry into it, so check inside the closure'
+check_invalid_frontend "$invalid_dir/null-reassigned.gk" \
+	'"user" may be null here: use '"'"'user?.name'"'"''
+check_invalid_frontend "$invalid_dir/null-index.gk" \
+	'"scores" may be null here: check '"'"'if (scores != null)'"'"' first or assert '"'"'scores![...]'"'"''
+check_invalid_frontend "$invalid_dir/null-call-result.gk" \
+	'"find(...)" may be null here: use '"'"'find(...)?.name'"'"' or assign it to a variable and check that first'
 
 for config in "$root"/src/gecko/compiler/testdata/direct/*/gecko.json; do
 	[[ -f "$config" ]] || continue
