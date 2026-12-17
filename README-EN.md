@@ -6,7 +6,7 @@ executable: no interpreter, no runtime to install, and no Go on the
 machine of whoever builds or runs it.
 
 - **Compiler and standard library in the distribution.** `gecko build`
-  uses the compiler that ships with Gecko. The stdlib has 278 packages
+  uses the compiler that ships with Gecko. The stdlib has 332 packages
   written in Gecko — `net/http`, `crypto/tls`, `encoding/json` and the
   rest of the public std and `internal/*`
   ([list](src/gecko/compiler/migrated-std.txt)).
@@ -148,7 +148,7 @@ bootstrap and the `gpm` flows. Details in
 ## Project status
 
 Working today: build/run/fmt/env, complete gpm, cross-compile, native
-stdlib (278 packages), Go modules, CI with a performance gate.
+stdlib (332 packages), Go modules, CI with a performance gate.
 
 In progress, no sugar-coating: migrating `cmd/*` to native Gecko
 (compile, link, cgo…), stdlib `*_test.gk` tests not migrated yet,

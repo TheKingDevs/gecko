@@ -6,7 +6,7 @@ compila para um executável nativo: sem interpretador, sem runtime para
 instalar e sem Go na máquina de quem compila ou de quem executa.
 
 - **Compilador e biblioteca padrão na distribuição.** `gecko build` usa o
-  compilador que acompanha o Gecko. A stdlib tem 278 pacotes escritos em
+  compilador que acompanha o Gecko. A stdlib tem 332 pacotes escritos em
   Gecko — `net/http`, `crypto/tls`, `encoding/json` e o restante da std
   pública e de `internal/*` ([lista](src/gecko/compiler/migrated-std.txt)).
 - **Dependências do ecossistema Go.** `gpm add` instala módulos Go pelo
@@ -147,7 +147,7 @@ execução, bootstrap e os fluxos do `gpm`. Detalhe em
 ## Estado do projeto
 
 Funciona hoje: build/run/fmt/env, gpm completo, cross-compile, stdlib
-nativa (278 pacotes), módulos Go, CI com gate de performance.
+nativa (332 pacotes), módulos Go, CI com gate de performance.
 
 Em andamento, sem maquiagem: a migração de `cmd/*` para Gecko nativo
 (compile, link, cgo…), os testes `*_test.gk` da stdlib ainda não migrados,

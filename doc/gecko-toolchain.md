@@ -89,7 +89,7 @@ CLI, gpm or user code.
 
 ## Standard library migration state
 
-The stdlib shipped in the distribution is Gecko: **278 packages** listed
+The stdlib shipped in the distribution is Gecko: **332 packages** listed
 in `src/gecko/compiler/migrated-std.txt` are written in native Gecko
 syntax — practically the whole public standard library plus all of
 `internal/*`. Migration continues package by package into `cmd/*`
