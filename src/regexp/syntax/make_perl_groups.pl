@@ -1,5 +1,6 @@
 #!/usr/bin/perl
-# Copyright 2008 The Gecko Authors. All rights reserved.
+# Copyright 2026 The Gecko Authors. All rights reserved.
+# Copyright 2008 The Go Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
@@ -114,7 +115,8 @@ if (@ARGV > 0 && $ARGV[0] =~ /\.gk$/) {
 select $gkfmt;
 
 print <<EOF;
-// Copyright 2013 The Gecko Authors. All rights reserved.
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Copyright 2013 The Go Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
