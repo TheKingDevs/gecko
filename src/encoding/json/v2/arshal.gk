@@ -29,136 +29,146 @@ var (
 )
 
 var (
-	// Once a JSON object has begun processing without duplicate name verification,
-	// it does not track the history of names that have been seen so far.
-	// Reject changing the setting for the current JSON object namespace,
-	// otherwise we would be operating with inconsistent state.
-	// Note that you can change the setting before processing the start
-	// of a different JSON object.
-	//
-	// TODO: We could loosen this restriction in certain conditions.
-	// If we are already checking for duplicate names,
-	// we can momentarily disable it for the next JSON object member name.
-	// However, if we are already NOT checking for duplicate names,
-	// we cannot momentarily enable it for the next JSON object member name
-	// since we already lack prior history of JSON object names.
+	/**
+	 * Once a JSON object has begun processing without duplicate name verification,
+	 * it does not track the history of names that have been seen so far.
+	 * Reject changing the setting for the current JSON object namespace,
+	 * otherwise we would be operating with inconsistent state.
+	 * Note that you can change the setting before processing the start
+	 * of a different JSON object.
+	 *
+	 * TODO: We could loosen this restriction in certain conditions.
+	 * If we are already checking for duplicate names,
+	 * we can momentarily disable it for the next JSON object member name.
+	 * However, if we are already NOT checking for duplicate names,
+	 * we cannot momentarily enable it for the next JSON object member name
+	 * since we already lack prior history of JSON object names.
+	 */
 	errChangingDuplicateNames = errors.New("cannot change duplicate name checks after a JSON object has already begun processing")
 
-	// The presence of invalid UTF-8 has an interesting intersection
-	// with checking for duplicate names. Due to the semantic of mangling
-	// invalid UTF-8 as the Unicode replacement character,
-	// two string keys in a Gecko map (both with invalid UTF-8)
-	// may encode as the same JSON string. Thus, we forbid changing of
-	// invalid UTF-8 checks in the current JSON object namespace.
+	/**
+	 * The presence of invalid UTF-8 has an interesting intersection
+	 * with checking for duplicate names. Due to the semantic of mangling
+	 * invalid UTF-8 as the Unicode replacement character,
+	 * two string keys in a Gecko map (both with invalid UTF-8)
+	 * may encode as the same JSON string. Thus, we forbid changing of
+	 * invalid UTF-8 checks in the current JSON object namespace.
+	 */
 	errChangingInvalidUTF8 = errors.New("cannot change UTF-8 checks after a JSON object has already begun processing")
 
-	// TODO(https://github.com/TheKingDevs/gecko/issue/79559): Changing whitespace currently
-	// leads to strange effects and will need more careful adjustment.
-	// For now, we just report an error.
+	/**
+	 * TODO(https://github.com/TheKingDevs/gecko/issue/79559): Changing whitespace currently
+	 * leads to strange effects and will need more careful adjustment.
+	 * For now, we just report an error.
+	 */
 	errChangingWhitespace = errors.New("cannot change whitespace formatting within a MarshalEncode call")
 )
 
-// jsontextExport exposes internal functionality of the "jsontext" package.
-// Migration note: export is a Gecko keyword, so this variable is
-// jsontextExport; every file in the package uses the same name.
+/**
+ * jsontextExport exposes internal functionality of the "jsontext" package.
+ * Migration note: export is a Gecko keyword, so this variable is
+ * jsontextExport; every file in the package uses the same name.
+ */
 var jsontextExport = jsontext.Internal.Export(&internal.AllowInternalUse)
 
-// Marshal serializes a Gecko value as a []byte according to the provided
-// marshal and encode options (while ignoring unmarshal or decode options).
-// It does not terminate the output with a newline.
-//
-// Type-specific marshal functions and methods take precedence
-// over the default representation of a value.
-// Functions or methods that operate on *T are only called when encoding
-// a value of type T (by taking its address) or a non-nil value of *T.
-// Marshal ensures that a value is always addressable
-// (by copying the value if necessary) so that
-// these functions and methods can be consistently called. For performance,
-// it is recommended that Marshal be passed a non-nil pointer to the value.
-//
-// The input value is encoded as JSON according to the following rules:
-//
-//   - If any type-specific functions in a [WithMarshalers] option match
-//     the value type, then those functions are called to encode the value.
-//     If all applicable functions return [errors.ErrUnsupported],
-//     then the value is encoded according to subsequent rules.
-//
-//   - If the value type implements [MarshalerTo],
-//     then the MarshalJSONTo method is called to encode the value.
-//     If the method returns [errors.ErrUnsupported],
-//     then the input is encoded according to subsequent rules.
-//
-//   - If the value type implements [Marshaler],
-//     then the MarshalJSON method is called to encode the value.
-//
-//   - If the value type implements [encoding.TextAppender],
-//     then the AppendText method is called to encode the value and
-//     subsequently encode its result as a JSON string.
-//
-//   - If the value type implements [encoding.TextMarshaler],
-//     then the MarshalText method is called to encode the value and
-//     subsequently encode its result as a JSON string.
-//
-//   - Otherwise, the value is encoded according to the value's type
-//     as described in detail below.
-//
-// Most Gecko types have a default JSON representation as follows:
-//
-//   - A Gecko boolean is encoded as a JSON boolean (e.g., true or false).
-//
-//   - A Gecko string is encoded as a JSON string.
-//
-//   - A Gecko []byte or [N]byte is encoded as a JSON string containing
-//     a binary value using Base 64 Encoding per RFC 4648, section 4.
-//
-//   - A Gecko integer is encoded as a JSON number without fractions or exponents.
-//     If [StringifyNumbers] is specified or encoding a JSON object name,
-//     then the JSON number is encoded within a JSON string.
-//
-//   - A Gecko float is encoded as a JSON number.
-//     If [StringifyNumbers] is specified or encoding a JSON object name,
-//     then the JSON number is encoded within a JSON string.
-//     Encoding a NaN or ±Inf results in a [SemanticError].
-//
-//   - A Gecko map is encoded as a JSON object, where each Gecko map key and value
-//     is recursively encoded as a name and value pair in the JSON object.
-//     The Gecko map key must encode as a JSON string, otherwise this results
-//     in a [SemanticError]. The Gecko map is traversed in a non-deterministic order.
-//     For deterministic encoding, consider using the [Deterministic] option.
-//     By default, a nil map is encoded as an empty JSON object,
-//     unless the [FormatNilMapAsNull] option is specified.
-//
-//   - A Gecko struct is encoded as a JSON object.
-//     See the “JSON Representation of Gecko structs” section
-//     in the package-level documentation for more details.
-//
-//   - A Gecko slice is encoded as a JSON array, where each Gecko slice element
-//     is recursively JSON-encoded as the elements of the JSON array.
-//     By default, a nil slice is encoded as an empty JSON array,
-//     unless the [FormatNilSliceAsNull] option is specified.
-//
-//   - A Gecko array is encoded as a JSON array, where each Gecko array element
-//     is recursively JSON-encoded as the elements of the JSON array.
-//     The JSON array length is always identical to the Gecko array length.
-//
-//   - A Gecko pointer is encoded as a JSON null if nil, otherwise it is
-//     the recursively JSON-encoded representation of the underlying value.
-//
-//   - A Gecko interface is encoded as a JSON null if nil, otherwise it is
-//     the recursively JSON-encoded representation of the underlying value.
-//
-//   - A Gecko [time.Time] is encoded as a JSON string containing the timestamp
-//     formatted in RFC 3339 with nanosecond precision.
-//
-//   - A Gecko [time.Duration] currently has no default representation and
-//     results in a [SemanticError], unless the [encoding/json.FormatDurationAsNano]
-//     option is specified, in which case it is encoded as a JSON number
-//     without fractions or exponents, representing the duration in nanoseconds.
-//
-//   - All other Gecko types (e.g., complex numbers, channels, and functions)
-//     have no default representation and result in a [SemanticError].
-//
-// JSON cannot represent cyclic data structures and Marshal does not handle them.
+/**
+ * Marshal serializes a Gecko value as a []byte according to the provided
+ * marshal and encode options (while ignoring unmarshal or decode options).
+ * It does not terminate the output with a newline.
+ *
+ * Type-specific marshal functions and methods take precedence
+ * over the default representation of a value.
+ * Functions or methods that operate on *T are only called when encoding
+ * a value of type T (by taking its address) or a non-nil value of *T.
+ * Marshal ensures that a value is always addressable
+ * (by copying the value if necessary) so that
+ * these functions and methods can be consistently called. For performance,
+ * it is recommended that Marshal be passed a non-nil pointer to the value.
+ *
+ * The input value is encoded as JSON according to the following rules:
+ *
+ *   - If any type-specific functions in a [WithMarshalers] option match
+ *     the value type, then those functions are called to encode the value.
+ *     If all applicable functions return [errors.ErrUnsupported],
+ *     then the value is encoded according to subsequent rules.
+ *
+ *   - If the value type implements [MarshalerTo],
+ *     then the MarshalJSONTo method is called to encode the value.
+ *     If the method returns [errors.ErrUnsupported],
+ *     then the input is encoded according to subsequent rules.
+ *
+ *   - If the value type implements [Marshaler],
+ *     then the MarshalJSON method is called to encode the value.
+ *
+ *   - If the value type implements [encoding.TextAppender],
+ *     then the AppendText method is called to encode the value and
+ *     subsequently encode its result as a JSON string.
+ *
+ *   - If the value type implements [encoding.TextMarshaler],
+ *     then the MarshalText method is called to encode the value and
+ *     subsequently encode its result as a JSON string.
+ *
+ *   - Otherwise, the value is encoded according to the value's type
+ *     as described in detail below.
+ *
+ * Most Gecko types have a default JSON representation as follows:
+ *
+ *   - A Gecko boolean is encoded as a JSON boolean (e.g., true or false).
+ *
+ *   - A Gecko string is encoded as a JSON string.
+ *
+ *   - A Gecko []byte or [N]byte is encoded as a JSON string containing
+ *     a binary value using Base 64 Encoding per RFC 4648, section 4.
+ *
+ *   - A Gecko integer is encoded as a JSON number without fractions or exponents.
+ *     If [StringifyNumbers] is specified or encoding a JSON object name,
+ *     then the JSON number is encoded within a JSON string.
+ *
+ *   - A Gecko float is encoded as a JSON number.
+ *     If [StringifyNumbers] is specified or encoding a JSON object name,
+ *     then the JSON number is encoded within a JSON string.
+ *     Encoding a NaN or ±Inf results in a [SemanticError].
+ *
+ *   - A Gecko map is encoded as a JSON object, where each Gecko map key and value
+ *     is recursively encoded as a name and value pair in the JSON object.
+ *     The Gecko map key must encode as a JSON string, otherwise this results
+ *     in a [SemanticError]. The Gecko map is traversed in a non-deterministic order.
+ *     For deterministic encoding, consider using the [Deterministic] option.
+ *     By default, a nil map is encoded as an empty JSON object,
+ *     unless the [FormatNilMapAsNull] option is specified.
+ *
+ *   - A Gecko struct is encoded as a JSON object.
+ *     See the “JSON Representation of Gecko structs” section
+ *     in the package-level documentation for more details.
+ *
+ *   - A Gecko slice is encoded as a JSON array, where each Gecko slice element
+ *     is recursively JSON-encoded as the elements of the JSON array.
+ *     By default, a nil slice is encoded as an empty JSON array,
+ *     unless the [FormatNilSliceAsNull] option is specified.
+ *
+ *   - A Gecko array is encoded as a JSON array, where each Gecko array element
+ *     is recursively JSON-encoded as the elements of the JSON array.
+ *     The JSON array length is always identical to the Gecko array length.
+ *
+ *   - A Gecko pointer is encoded as a JSON null if nil, otherwise it is
+ *     the recursively JSON-encoded representation of the underlying value.
+ *
+ *   - A Gecko interface is encoded as a JSON null if nil, otherwise it is
+ *     the recursively JSON-encoded representation of the underlying value.
+ *
+ *   - A Gecko [time.Time] is encoded as a JSON string containing the timestamp
+ *     formatted in RFC 3339 with nanosecond precision.
+ *
+ *   - A Gecko [time.Duration] currently has no default representation and
+ *     results in a [SemanticError], unless the [encoding/json.FormatDurationAsNano]
+ *     option is specified, in which case it is encoded as a JSON number
+ *     without fractions or exponents, representing the duration in nanoseconds.
+ *
+ *   - All other Gecko types (e.g., complex numbers, channels, and functions)
+ *     have no default representation and result in a [SemanticError].
+ *
+ * JSON cannot represent cyclic data structures and Marshal does not handle them.
+ */
 
 export Marshal
 
@@ -174,10 +184,12 @@ func Marshal(in: any, opts: ...Options): (out: []byte, err: error) {
 	return bytes.Clone(xe.Buf), err
 }
 
-// MarshalWrite serializes a Gecko value into an [io.Writer] according to the provided
-// marshal and encode options (while ignoring unmarshal or decode options).
-// It does not terminate the output with a newline.
-// See [Marshal] for details about the conversion of a Gecko value into JSON.
+/**
+ * MarshalWrite serializes a Gecko value into an [io.Writer] according to the provided
+ * marshal and encode options (while ignoring unmarshal or decode options).
+ * It does not terminate the output with a newline.
+ * See [Marshal] for details about the conversion of a Gecko value into JSON.
+ */
 
 export MarshalWrite
 
@@ -196,12 +208,14 @@ func MarshalWrite(out: io.Writer, in: any, opts: ...Options): (err: error) {
 	return err
 }
 
-// MarshalEncode serializes a Gecko value into an [jsontext.Encoder] according to
-// the provided marshal or encode options (while ignoring unmarshal or decode options).
-// The options provided take precedence over options already applied on
-// the [jsontext.Encoder] and only apply for the duration of the marshal call.
-//
-// See [Marshal] for details about the conversion of a Gecko value into JSON.
+/**
+ * MarshalEncode serializes a Gecko value into an [jsontext.Encoder] according to
+ * the provided marshal or encode options (while ignoring unmarshal or decode options).
+ * The options provided take precedence over options already applied on
+ * the [jsontext.Encoder] and only apply for the duration of the marshal call.
+ *
+ * See [Marshal] for details about the conversion of a Gecko value into JSON.
+ */
 
 export MarshalEncode
 
@@ -264,135 +278,137 @@ func marshalEncode(out: *jsontext.Encoder, in: any, mo: *jsonopts.Struct): (err:
 	return null
 }
 
-// Unmarshal decodes a []byte input into a Gecko value according to the provided
-// unmarshal and decode options (while ignoring marshal or encode options).
-// The input must be a single JSON value with optional whitespace interspersed.
-// The output must be a non-nil pointer.
-//
-// Type-specific unmarshal functions and methods take precedence
-// over the default representation of a value.
-// Functions or methods that operate on *T are only called when decoding
-// a value of type T (by taking its address) or a non-nil value of *T.
-// Unmarshal ensures that a value is always addressable
-// (by copying the value if necessary) so that
-// these functions and methods can be consistently called.
-// If a value must be shallow copied to call a pointer-receiver
-// [Unmarshaler], [UnmarshalerFrom], or [encoding.TextUnmarshaler] method,
-// then any mutations performed by the method are shallow copied back
-// into the destination value.
-//
-// The input is decoded into the output according to the following rules:
-//
-//   - If any type-specific functions in a [WithUnmarshalers] option match
-//     the value type, then those functions are called to decode the JSON
-//     value. If all applicable functions return [errors.ErrUnsupported],
-//     then the input is decoded according to subsequent rules.
-//
-//   - If the value type implements [UnmarshalerFrom],
-//     then the UnmarshalJSONFrom method is called to decode the JSON value.
-//     If the method returns [errors.ErrUnsupported],
-//     then the input is decoded according to subsequent rules.
-//
-//   - If the value type implements [Unmarshaler],
-//     then the UnmarshalJSON method is called to decode the JSON value.
-//
-//   - If the value type implements [encoding.TextUnmarshaler],
-//     then the input is decoded as a JSON string and
-//     the UnmarshalText method is called with the decoded string value.
-//     This fails with a [SemanticError] if the input is not a JSON string.
-//
-//   - Otherwise, the JSON value is decoded according to the value's type
-//     as described in detail below.
-//
-// Most Gecko types have a default JSON representation.
-// A JSON null may be decoded into every supported Gecko value where
-// it is equivalent to storing the zero value of the Gecko value.
-// If the input JSON kind is not handled by the current Gecko value type,
-// then this fails with a [SemanticError]. Unless otherwise specified,
-// the decoded value replaces any pre-existing value.
-//
-// The representation of each type is as follows:
-//
-//   - A Gecko boolean is decoded from a JSON boolean (e.g., true or false).
-//
-//   - A Gecko string is decoded from a JSON string.
-//
-//   - A Gecko []byte or [N]byte is decoded from a JSON string containing
-//     a binary value using Base 64 Encoding per RFC 4648, section 4.
-//     When decoding into a non-nil []byte, the slice length is reset to zero
-//     and the decoded input is appended to it.
-//     When decoding into a [N]byte, the input must decode to exactly N bytes,
-//     otherwise it fails with a [SemanticError].
-//
-//   - A Gecko integer is decoded from a JSON number.
-//     It must be decoded from a JSON string containing a JSON number
-//     if [StringifyNumbers] is specified or decoding a JSON object name.
-//     It fails with a [SemanticError] if the JSON number
-//     has a fractional or exponent component.
-//     It also fails if it overflows the representation of the Gecko integer type.
-//
-//   - A Gecko float is decoded from a JSON number.
-//     It must be decoded from a JSON string containing a JSON number
-//     if [StringifyNumbers] is specified or decoding a JSON object name.
-//     It fails if it overflows the representation of the Gecko float type.
-//     Since JSON lacks a native representation for a NaN or ±Inf,
-//     such values cannot be the result of decoding.
-//
-//   - A Gecko map is decoded from a JSON object,
-//     where each JSON object name and value pair is recursively decoded
-//     as the Gecko map key and value. Maps are not cleared.
-//     If the Gecko map is nil, then a new map is allocated to decode into.
-//     If the decoded key matches an existing Gecko map entry, the entry value
-//     is reused by decoding the JSON object value into it.
-//
-//   - A Gecko struct is decoded from a JSON object.
-//     See the “JSON Representation of Gecko structs” section
-//     in the package-level documentation for more details.
-//
-//   - A Gecko slice is decoded from a JSON array, where each JSON element
-//     is recursively decoded and appended to the Gecko slice.
-//     Before appending into a Gecko slice, a new slice is allocated if it is nil,
-//     otherwise the slice length is reset to zero.
-//
-//   - A Gecko array is decoded from a JSON array, where each JSON array element
-//     is recursively decoded as each corresponding Gecko array element.
-//     Each Gecko array element is zeroed before decoding into it.
-//     It fails with a [SemanticError] if the JSON array does not contain
-//     the exact same number of elements as the Gecko array.
-//
-//   - A Gecko pointer is decoded based on the JSON kind and underlying Gecko type.
-//     If the input is a JSON null, then this stores a nil pointer.
-//     Otherwise, it allocates a new underlying value if the pointer is nil,
-//     and recursively JSON decodes into the underlying value.
-//
-//   - A Gecko interface is decoded based on the JSON kind and underlying Gecko type.
-//     If the input is a JSON null, then this stores a nil interface value.
-//     Otherwise, a nil interface value of an empty interface type is initialized
-//     with a zero Gecko bool, string, float64, map[string]any, or []any if the
-//     input is a JSON boolean, string, number, object, or array, respectively.
-//     If the interface value is still nil, then this fails with a [SemanticError]
-//     since decoding could not determine an appropriate Gecko type to decode into.
-//     For example, unmarshaling into a nil io.Reader fails since
-//     there is no concrete type to populate the interface value with.
-//     Otherwise an underlying value exists and it recursively decodes
-//     the JSON input into it.
-//
-//   - A Gecko [time.Time] is decoded from a JSON string containing the time
-//     formatted in RFC 3339 with nanosecond precision.
-//
-//   - A Gecko [time.Duration] currently has no default representation and
-//     results in a [SemanticError], unless the [encoding/json.FormatDurationAsNano]
-//     option is specified, in which case it is decoded as a JSON number
-//     without fractions or exponents, representing the duration in nanoseconds.
-//
-//   - All other Gecko types (e.g., complex numbers, channels, and functions)
-//     have no default representation and result in a [SemanticError].
-//
-// In general, unmarshaling follows merge semantics (similar to RFC 7396)
-// where the decoded Gecko value replaces the destination value
-// for any JSON kind other than an object.
-// For JSON objects, the input object is merged into the destination value
-// where matching object members recursively apply merge semantics.
+/**
+ * Unmarshal decodes a []byte input into a Gecko value according to the provided
+ * unmarshal and decode options (while ignoring marshal or encode options).
+ * The input must be a single JSON value with optional whitespace interspersed.
+ * The output must be a non-nil pointer.
+ *
+ * Type-specific unmarshal functions and methods take precedence
+ * over the default representation of a value.
+ * Functions or methods that operate on *T are only called when decoding
+ * a value of type T (by taking its address) or a non-nil value of *T.
+ * Unmarshal ensures that a value is always addressable
+ * (by copying the value if necessary) so that
+ * these functions and methods can be consistently called.
+ * If a value must be shallow copied to call a pointer-receiver
+ * [Unmarshaler], [UnmarshalerFrom], or [encoding.TextUnmarshaler] method,
+ * then any mutations performed by the method are shallow copied back
+ * into the destination value.
+ *
+ * The input is decoded into the output according to the following rules:
+ *
+ *   - If any type-specific functions in a [WithUnmarshalers] option match
+ *     the value type, then those functions are called to decode the JSON
+ *     value. If all applicable functions return [errors.ErrUnsupported],
+ *     then the input is decoded according to subsequent rules.
+ *
+ *   - If the value type implements [UnmarshalerFrom],
+ *     then the UnmarshalJSONFrom method is called to decode the JSON value.
+ *     If the method returns [errors.ErrUnsupported],
+ *     then the input is decoded according to subsequent rules.
+ *
+ *   - If the value type implements [Unmarshaler],
+ *     then the UnmarshalJSON method is called to decode the JSON value.
+ *
+ *   - If the value type implements [encoding.TextUnmarshaler],
+ *     then the input is decoded as a JSON string and
+ *     the UnmarshalText method is called with the decoded string value.
+ *     This fails with a [SemanticError] if the input is not a JSON string.
+ *
+ *   - Otherwise, the JSON value is decoded according to the value's type
+ *     as described in detail below.
+ *
+ * Most Gecko types have a default JSON representation.
+ * A JSON null may be decoded into every supported Gecko value where
+ * it is equivalent to storing the zero value of the Gecko value.
+ * If the input JSON kind is not handled by the current Gecko value type,
+ * then this fails with a [SemanticError]. Unless otherwise specified,
+ * the decoded value replaces any pre-existing value.
+ *
+ * The representation of each type is as follows:
+ *
+ *   - A Gecko boolean is decoded from a JSON boolean (e.g., true or false).
+ *
+ *   - A Gecko string is decoded from a JSON string.
+ *
+ *   - A Gecko []byte or [N]byte is decoded from a JSON string containing
+ *     a binary value using Base 64 Encoding per RFC 4648, section 4.
+ *     When decoding into a non-nil []byte, the slice length is reset to zero
+ *     and the decoded input is appended to it.
+ *     When decoding into a [N]byte, the input must decode to exactly N bytes,
+ *     otherwise it fails with a [SemanticError].
+ *
+ *   - A Gecko integer is decoded from a JSON number.
+ *     It must be decoded from a JSON string containing a JSON number
+ *     if [StringifyNumbers] is specified or decoding a JSON object name.
+ *     It fails with a [SemanticError] if the JSON number
+ *     has a fractional or exponent component.
+ *     It also fails if it overflows the representation of the Gecko integer type.
+ *
+ *   - A Gecko float is decoded from a JSON number.
+ *     It must be decoded from a JSON string containing a JSON number
+ *     if [StringifyNumbers] is specified or decoding a JSON object name.
+ *     It fails if it overflows the representation of the Gecko float type.
+ *     Since JSON lacks a native representation for a NaN or ±Inf,
+ *     such values cannot be the result of decoding.
+ *
+ *   - A Gecko map is decoded from a JSON object,
+ *     where each JSON object name and value pair is recursively decoded
+ *     as the Gecko map key and value. Maps are not cleared.
+ *     If the Gecko map is nil, then a new map is allocated to decode into.
+ *     If the decoded key matches an existing Gecko map entry, the entry value
+ *     is reused by decoding the JSON object value into it.
+ *
+ *   - A Gecko struct is decoded from a JSON object.
+ *     See the “JSON Representation of Gecko structs” section
+ *     in the package-level documentation for more details.
+ *
+ *   - A Gecko slice is decoded from a JSON array, where each JSON element
+ *     is recursively decoded and appended to the Gecko slice.
+ *     Before appending into a Gecko slice, a new slice is allocated if it is nil,
+ *     otherwise the slice length is reset to zero.
+ *
+ *   - A Gecko array is decoded from a JSON array, where each JSON array element
+ *     is recursively decoded as each corresponding Gecko array element.
+ *     Each Gecko array element is zeroed before decoding into it.
+ *     It fails with a [SemanticError] if the JSON array does not contain
+ *     the exact same number of elements as the Gecko array.
+ *
+ *   - A Gecko pointer is decoded based on the JSON kind and underlying Gecko type.
+ *     If the input is a JSON null, then this stores a nil pointer.
+ *     Otherwise, it allocates a new underlying value if the pointer is nil,
+ *     and recursively JSON decodes into the underlying value.
+ *
+ *   - A Gecko interface is decoded based on the JSON kind and underlying Gecko type.
+ *     If the input is a JSON null, then this stores a nil interface value.
+ *     Otherwise, a nil interface value of an empty interface type is initialized
+ *     with a zero Gecko bool, string, float64, map[string]any, or []any if the
+ *     input is a JSON boolean, string, number, object, or array, respectively.
+ *     If the interface value is still nil, then this fails with a [SemanticError]
+ *     since decoding could not determine an appropriate Gecko type to decode into.
+ *     For example, unmarshaling into a nil io.Reader fails since
+ *     there is no concrete type to populate the interface value with.
+ *     Otherwise an underlying value exists and it recursively decodes
+ *     the JSON input into it.
+ *
+ *   - A Gecko [time.Time] is decoded from a JSON string containing the time
+ *     formatted in RFC 3339 with nanosecond precision.
+ *
+ *   - A Gecko [time.Duration] currently has no default representation and
+ *     results in a [SemanticError], unless the [encoding/json.FormatDurationAsNano]
+ *     option is specified, in which case it is decoded as a JSON number
+ *     without fractions or exponents, representing the duration in nanoseconds.
+ *
+ *   - All other Gecko types (e.g., complex numbers, channels, and functions)
+ *     have no default representation and result in a [SemanticError].
+ *
+ * In general, unmarshaling follows merge semantics (similar to RFC 7396)
+ * where the decoded Gecko value replaces the destination value
+ * for any JSON kind other than an object.
+ * For JSON objects, the input object is merged into the destination value
+ * where matching object members recursively apply merge semantics.
+ */
 
 export Unmarshal
 
@@ -407,12 +423,14 @@ func Unmarshal(in: []byte, out: any, opts: ...Options): (err: error) {
 	return err
 }
 
-// UnmarshalRead deserializes a Gecko value from an [io.Reader] according to the
-// provided unmarshal and decode options (while ignoring marshal or encode options).
-// The input must be a single JSON value with optional whitespace interspersed.
-// It consumes the entirety of [io.Reader] until [io.EOF] is encountered,
-// without reporting an error for EOF. The output must be a non-nil pointer.
-// See [Unmarshal] for details about the conversion of JSON into a Gecko value.
+/**
+ * UnmarshalRead deserializes a Gecko value from an [io.Reader] according to the
+ * provided unmarshal and decode options (while ignoring marshal or encode options).
+ * The input must be a single JSON value with optional whitespace interspersed.
+ * It consumes the entirety of [io.Reader] until [io.EOF] is encountered,
+ * without reporting an error for EOF. The output must be a non-nil pointer.
+ * See [Unmarshal] for details about the conversion of JSON into a Gecko value.
+ */
 
 export UnmarshalRead
 
@@ -430,16 +448,18 @@ func UnmarshalRead(in: io.Reader, out: any, opts: ...Options): (err: error) {
 	return err
 }
 
-// UnmarshalDecode deserializes a Gecko value from a [jsontext.Decoder] according to
-// the provided unmarshal or decode options (while ignoring marshal or encode options).
-// The options provided take precedence over options already applied on
-// the [jsontext.Decoder] and only apply for the duration of the unmarshal call.
-//
-// The input may be a stream of zero or more JSON values.
-// UnmarshalDecode unmarshals only the next JSON value in the stream.
-// If there are no more top-level JSON values, it reports [io.EOF].
-// The output must be a non-nil pointer.
-// See [Unmarshal] for details about the conversion of JSON into a Gecko value.
+/**
+ * UnmarshalDecode deserializes a Gecko value from a [jsontext.Decoder] according to
+ * the provided unmarshal or decode options (while ignoring marshal or encode options).
+ * The options provided take precedence over options already applied on
+ * the [jsontext.Decoder] and only apply for the duration of the unmarshal call.
+ *
+ * The input may be a stream of zero or more JSON values.
+ * UnmarshalDecode unmarshals only the next JSON value in the stream.
+ * If there are no more top-level JSON values, it reports [io.EOF].
+ * The output must be a non-nil pointer.
+ * See [Unmarshal] for details about the conversion of JSON into a Gecko value.
+ */
 
 export UnmarshalDecode
 
@@ -515,24 +535,28 @@ func unmarshalDecode(in: *jsontext.Decoder, out: any, uo: *jsonopts.Struct, last
 	return null
 }
 
-// maybeAddressableValue is a [reflect.Value] that is not guaranteed to be addressable
-// such that calling the Addr and Set methods may panic.
-//
-// This is used for all code paths dealing with marshaling.
-// Migration note: embedding has no native Gecko spelling, so
-// MaybeAddressableValue (lowering to maybeAddressableValue) holds the
-// previously embedded reflect.Value as the explicit Value field, which
-// keeps vm.Value accesses working unchanged, and forwards the promoted
-// reflect.Value methods used in this package below. Promoted methods
-// that are not forwarded remain reachable through the Value field.
+/**
+ * maybeAddressableValue is a [reflect.Value] that is not guaranteed to be addressable
+ * such that calling the Addr and Set methods may panic.
+ *
+ * This is used for all code paths dealing with marshaling.
+ * Migration note: embedding has no native Gecko spelling, so
+ * MaybeAddressableValue (lowering to maybeAddressableValue) holds the
+ * previously embedded reflect.Value as the explicit Value field, which
+ * keeps vm.Value accesses working unchanged, and forwards the promoted
+ * reflect.Value methods used in this package below. Promoted methods
+ * that are not forwarded remain reachable through the Value field.
+ */
 
 interface MaybeAddressableValue {
 	Value: reflect.Value
 
-	// legacyNotAddressable reports whether the original value was unaddressable.
-	// Note that the current value maybe addressable because it was forcibly
-	// made addressable through the use of [newAddressableValue].
-	// This is only used for [jsonflags.CallMethodsWithLegacySemantics].
+	/**
+	 * legacyNotAddressable reports whether the original value was unaddressable.
+	 * Note that the current value maybe addressable because it was forcibly
+	 * made addressable through the use of [newAddressableValue].
+	 * This is only used for [jsonflags.CallMethodsWithLegacySemantics].
+	 */
 	legacyNotAddressable: boolean
 }
 
@@ -708,10 +732,12 @@ func (vm: MaybeAddressableValue) indirect(mayAlloc: boolean): MaybeAddressableVa
 	return vm
 }
 
-// typeAssertInterface is like [reflect.TypeAssert], but calls Addr if needAddr.
-// If the value is not addressable, then [MaybeAddressableValue.ensureAddr]
-// is called where the returned T does not back the original value.
-// T must be an interface kind.
+/**
+ * typeAssertInterface is like [reflect.TypeAssert], but calls Addr if needAddr.
+ * If the value is not addressable, then [MaybeAddressableValue.ensureAddr]
+ * is called where the returned T does not back the original value.
+ * T must be an interface kind.
+ */
 
 func (vm: MaybeAddressableValue) typeAssertInterface[T: any](needAddr: boolean): T {
 	if (!needAddr && !vm.CanAddr()) {
@@ -722,11 +748,13 @@ func (vm: MaybeAddressableValue) typeAssertInterface[T: any](needAddr: boolean):
 	return v
 }
 
-// ensureAddr returns vm if it is addressable, or an addressable shallow copy.
-// This is often called by marshal functionality for addressable methods.
-//
-// Mutations to the value made by the method implementation are not observable
-// in the original value if a shallow copy is made.
+/**
+ * ensureAddr returns vm if it is addressable, or an addressable shallow copy.
+ * This is often called by marshal functionality for addressable methods.
+ *
+ * Mutations to the value made by the method implementation are not observable
+ * in the original value if a shallow copy is made.
+ */
 
 func (vm: MaybeAddressableValue) ensureAddr(): alwaysAddressableValue {
 	if (!vm.Value.CanAddr()) {
@@ -737,17 +765,19 @@ func (vm: MaybeAddressableValue) ensureAddr(): alwaysAddressableValue {
 	return alwaysAddressableValue(vm)
 }
 
-// The [MaybeAddressableValue] methods below deliberately overload
-// the methods on [reflect.Value] such that use of the methods
-// results in a static compilation failure.
-// This is to prevent accidental use of reflect methods that can panic
-// if the underlying value is not addressable.
-//
-// If you need to call such methods, either convert to [alwaysAddressableValue],
-// explaining why the value is guaranteed to be addressable, or
-// use [MaybeAddressableValue.ensureAddr] to obtain an addressable copy.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported unsafeWhenNotAddressable type, as before the migration.
+/**
+ * The [MaybeAddressableValue] methods below deliberately overload
+ * the methods on [reflect.Value] such that use of the methods
+ * results in a static compilation failure.
+ * This is to prevent accidental use of reflect methods that can panic
+ * if the underlying value is not addressable.
+ *
+ * If you need to call such methods, either convert to [alwaysAddressableValue],
+ * explaining why the value is guaranteed to be addressable, or
+ * use [MaybeAddressableValue.ensureAddr] to obtain an addressable copy.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported unsafeWhenNotAddressable type, as before the migration.
+ */
 
 interface UnsafeWhenNotAddressable {
 }
@@ -842,26 +872,28 @@ export Grow
 func (vm: MaybeAddressableValue) Grow(_: UnsafeWhenNotAddressable) {
 }
 
-// alwaysAddressableValue is a [reflect.Value] that is guaranteed to be addressable
-// such that calling the Addr and Set methods do not panic.
-//
-// This is used for all code paths dealing with unmarshaling.
-//
-// There is no compile magic that enforces this property,
-// but rather the need to construct this type makes it easier to examine each
-// construction site to ensure that this property is upheld.
-//
-// It uses the same underlying type as [MaybeAddressableValue].
-// It is always safe to convert alwaysAddressableValue to MaybeAddressableValue.
-// Converting MaybeAddressableValue to alwaysAddressableValue requires careful vetting.
-// Migration note: the defined type keeps its unexported
-// alwaysAddressableValue name over the MaybeAddressableValue shape.
-// It does not inherit the MaybeAddressableValue methods, so the
-// promoted reflect.Value methods used in this package, including the
-// Addr and Set family that MaybeAddressableValue overloads, are
-// forwarded below. SetPointer is not forwarded, since it would need
-// an unsafe import for a method this package does not call; it
-// remains reachable through the Value field.
+/**
+ * alwaysAddressableValue is a [reflect.Value] that is guaranteed to be addressable
+ * such that calling the Addr and Set methods do not panic.
+ *
+ * This is used for all code paths dealing with unmarshaling.
+ *
+ * There is no compile magic that enforces this property,
+ * but rather the need to construct this type makes it easier to examine each
+ * construction site to ensure that this property is upheld.
+ *
+ * It uses the same underlying type as [MaybeAddressableValue].
+ * It is always safe to convert alwaysAddressableValue to MaybeAddressableValue.
+ * Converting MaybeAddressableValue to alwaysAddressableValue requires careful vetting.
+ * Migration note: the defined type keeps its unexported
+ * alwaysAddressableValue name over the MaybeAddressableValue shape.
+ * It does not inherit the MaybeAddressableValue methods, so the
+ * promoted reflect.Value methods used in this package, including the
+ * Addr and Set family that MaybeAddressableValue overloads, are
+ * forwarded below. SetPointer is not forwarded, since it would need
+ * an unsafe import for a method this package does not call; it
+ * remains reachable through the Value field.
+ */
 type alwaysAddressableValue (MaybeAddressableValue)
 
 // The forwarding methods below spell out the promoted reflect.Value
@@ -1124,19 +1156,23 @@ func (va: alwaysAddressableValue) indirect(mayAlloc: boolean): alwaysAddressable
 // TODO: Remove *jsonopts.Struct argument from [marshalFunc] and [unmarshalFunc].
 // This can be directly accessed on the encoder or decoder.
 
-// All marshal and unmarshal behavior is implemented using these signatures.
-// The *jsonopts.Struct argument is guaranteed to be identical to or at least
-// a strict super-set of the options in Encoder.Struct or Decoder.Struct.
-// It is identical for Marshal, Unmarshal, MarshalWrite, and UnmarshalRead.
-// It is a super-set for MarshalEncode and UnmarshalDecode.
+/**
+ * All marshal and unmarshal behavior is implemented using these signatures.
+ * The *jsonopts.Struct argument is guaranteed to be identical to or at least
+ * a strict super-set of the options in Encoder.Struct or Decoder.Struct.
+ * It is identical for Marshal, Unmarshal, MarshalWrite, and UnmarshalRead.
+ * It is a super-set for MarshalEncode and UnmarshalDecode.
+ */
 type marshalFunc = func(out: *jsontext.Encoder, vm: MaybeAddressableValue, mo: *jsonopts.Struct): error
 type unmarshalFunc = func(in: *jsontext.Decoder, va: alwaysAddressableValue, uo: *jsonopts.Struct): error
 
-// Migration note: the shape names would collide with the exported
-// Marshaler and Unmarshaler interfaces, so they carry the Impl suffix
-// and lower to the unexported marshalerImpl and unmarshalerImpl
-// types instead of marshaler and unmarshaler, as before the
-// migration in behavior; they are not part of the public API.
+/**
+ * Migration note: the shape names would collide with the exported
+ * Marshaler and Unmarshaler interfaces, so they carry the Impl suffix
+ * and lower to the unexported marshalerImpl and unmarshalerImpl
+ * types instead of marshaler and unmarshaler, as before the
+ * migration in behavior; they are not part of the public API.
+ */
 
 interface MarshalerImpl {
 	fnc: marshalFunc

@@ -65,11 +65,13 @@ func (br: *ByteReader) Read(p: []byte): (n: int, err: error) {
 	return 1, io.EOF
 }
 
-// transferWriter inspects the fields of a user-supplied Request or Response,
-// sanitizes them without changing the user object and provides methods for
-// writing the respective header, body and trailer in wire format.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported transferWriter type, as before the migration.
+/**
+ * transferWriter inspects the fields of a user-supplied Request or Response,
+ * sanitizes them without changing the user object and provides methods for
+ * writing the respective header, body and trailer in wire format.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported transferWriter type, as before the migration.
+ */
 
 interface TransferWriter {
 	Method: string
@@ -136,13 +138,15 @@ func newTransferWriter(r: any): (t: *TransferWriter, err: error) {
 		if (t.ContentLength < 0 && len(t.TransferEncoding) == 0 && t.shouldSendChunkedRequestBody()) {
 			t.TransferEncoding = []string{"chunked"}
 		}
-		// If there's a body, conservatively flush the headers
-		// to any bufio.Writer we're writing to, just in case
-		// the server needs the headers early, before we copy
-		// the body and possibly block. We make an exception
-		// for the common standard library in-memory types,
-		// though, to avoid unnecessary TCP packets on the
-		// wire. (Issue 22088.)
+		/**
+		 * If there's a body, conservatively flush the headers
+		 * to any bufio.Writer we're writing to, just in case
+		 * the server needs the headers early, before we copy
+		 * the body and possibly block. We make an exception
+		 * for the common standard library in-memory types,
+		 * though, to avoid unnecessary TCP packets on the
+		 * wire. (Issue 22088.)
+		 */
 		if (t.ContentLength != 0 && !isKnownInMemoryReader(t.Body)) {
 			t.FlushHeaders = true
 		}
@@ -184,9 +188,11 @@ func newTransferWriter(r: any): (t: *TransferWriter, err: error) {
 	if (!chunked(t.TransferEncoding)) {
 		t.Trailer = null
 	}
-	// Validate Trailer names and values. The names are later written
-	// unmodified on the "Trailer:" line of the header, so invalid bytes
-	// (in particular CR and LF) would permit header injection. (Issue 78775.)
+	/**
+	 * Validate Trailer names and values. The names are later written
+	 * unmodified on the "Trailer:" line of the header, so invalid bytes
+	 * (in particular CR and LF) would permit header injection. (Issue 78775.)
+	 */
 	var trailerErr = validateTrailers(t.Trailer)
 	if (trailerErr != "") {
 		return null, fmt.Errorf("net/http: invalid trailer %s", trailerErr)
@@ -194,24 +200,26 @@ func newTransferWriter(r: any): (t: *TransferWriter, err: error) {
 	return t, null
 }
 
-// shouldSendChunkedRequestBody reports whether we should try to send a
-// chunked request body to the server. In particular, the case we really
-// want to prevent is sending a GET or other typically-bodyless request to a
-// server with a chunked body when the body has zero bytes, since GETs with
-// bodies (while acceptable according to specs), even zero-byte chunked
-// bodies, are approximately never seen in the wild and confuse most
-// servers. See Issue 18257, as one example.
-//
-// The only reason we'd send such a request is if the user set the Body to a
-// non-nil value (say, io.NopCloser(bytes.NewReader(nil))) and didn't
-// set ContentLength, or NewRequest set it to -1 (unknown), so then we assume
-// there's bytes to send.
-//
-// This code tries to read a byte from the Request.Body in such cases to see
-// whether the body actually has content (super rare) or is actually just
-// a non-nil content-less ReadCloser (the more common case). In that more
-// common case, we act as if their Body were nil instead, and don't send
-// a body.
+/**
+ * shouldSendChunkedRequestBody reports whether we should try to send a
+ * chunked request body to the server. In particular, the case we really
+ * want to prevent is sending a GET or other typically-bodyless request to a
+ * server with a chunked body when the body has zero bytes, since GETs with
+ * bodies (while acceptable according to specs), even zero-byte chunked
+ * bodies, are approximately never seen in the wild and confuse most
+ * servers. See Issue 18257, as one example.
+ *
+ * The only reason we'd send such a request is if the user set the Body to a
+ * non-nil value (say, io.NopCloser(bytes.NewReader(nil))) and didn't
+ * set ContentLength, or NewRequest set it to -1 (unknown), so then we assume
+ * there's bytes to send.
+ *
+ * This code tries to read a byte from the Request.Body in such cases to see
+ * whether the body actually has content (super rare) or is actually just
+ * a non-nil content-less ReadCloser (the more common case). In that more
+ * common case, we act as if their Body were nil instead, and don't send
+ * a body.
+ */
 
 func (t: *TransferWriter) shouldSendChunkedRequestBody(): boolean {
 	// Note that t.ContentLength is the corrected content length
@@ -224,34 +232,40 @@ func (t: *TransferWriter) shouldSendChunkedRequestBody(): boolean {
 		return false
 	}
 	if (requestMethodUsuallyLacksBody(t.Method)) {
-		// Only probe the Request.Body for GET/HEAD/DELETE/etc
-		// requests, because it's only those types of requests
-		// that confuse servers.
+		/**
+		 * Only probe the Request.Body for GET/HEAD/DELETE/etc
+		 * requests, because it's only those types of requests
+		 * that confuse servers.
+		 */
 		t.probeRequestBody() // adjusts t.Body, t.ContentLength
 		return t.Body != null
 	}
-	// For all other request types (PUT, POST, PATCH, or anything
-	// made-up we've never heard of), assume it's normal and the server
-	// can deal with a chunked request body. Maybe we'll adjust this
-	// later.
+	/**
+	 * For all other request types (PUT, POST, PATCH, or anything
+	 * made-up we've never heard of), assume it's normal and the server
+	 * can deal with a chunked request body. Maybe we'll adjust this
+	 * later.
+	 */
 	return true
 }
 
-// probeRequestBody reads a byte from t.Body to see whether it's empty
-// (returns io.EOF right away).
-//
-// But because we've had problems with this blocking users in the past
-// (issue 17480) when the body is a pipe (perhaps waiting on the response
-// headers before the pipe is fed data), we need to be careful and bound how
-// long we wait for it. This delay will only affect users if all the following
-// are true:
-//   - the request body blocks
-//   - the content length is not set (or set to -1)
-//   - the method doesn't usually have a body (GET, HEAD, DELETE, ...)
-//   - there is no transfer-encoding=chunked already set.
-//
-// In other words, this delay will not normally affect anybody, and there
-// are workarounds if it does.
+/**
+ * probeRequestBody reads a byte from t.Body to see whether it's empty
+ * (returns io.EOF right away).
+ *
+ * But because we've had problems with this blocking users in the past
+ * (issue 17480) when the body is a pipe (perhaps waiting on the response
+ * headers before the pipe is fed data), we need to be careful and bound how
+ * long we wait for it. This delay will only affect users if all the following
+ * are true:
+ *   - the request body blocks
+ *   - the content length is not set (or set to -1)
+ *   - the method doesn't usually have a body (GET, HEAD, DELETE, ...)
+ *   - there is no transfer-encoding=chunked already set.
+ *
+ * In other words, this delay will not normally affect anybody, and there
+ * are workarounds if it does.
+ */
 
 func (t: *TransferWriter) probeRequestBody() {
 	t.ByteReadCh = make(chan ReadResult, 1)
@@ -285,14 +299,18 @@ func (t: *TransferWriter) probeRequestBody() {
 		}
 	}
 	case <-timer.C: {
-		// Too slow. Don't wait. Read it later, and keep
-		// assuming that this is ContentLength == -1
-		// (unknown), which means we'll send a
-		// "Transfer-Encoding: chunked" header.
+		/**
+		 * Too slow. Don't wait. Read it later, and keep
+		 * assuming that this is ContentLength == -1
+		 * (unknown), which means we'll send a
+		 * "Transfer-Encoding: chunked" header.
+		 */
 		t.Body = io.MultiReader(FinishAsyncByteRead{t}, t.Body)
-		// Request that Request.Write flush the headers to the
-		// network before writing the body, since our body may not
-		// become readable until it's seen the response headers.
+		/**
+		 * Request that Request.Write flush the headers to the
+		 * network before writing the body, since our body may not
+		 * become readable until it's seen the response headers.
+		 */
 		t.FlushHeaders = true
 	}
 	}
@@ -336,9 +354,11 @@ func (t: *TransferWriter) writeHeader(w: io.Writer, trace: *httptrace.ClientTrac
 			trace.WroteHeaderField("Connection", []string{"close"})
 		}
 	}
-	// Write Content-Length and/or Transfer-Encoding whose values are a
-	// function of the sanitized field triple (Body, ContentLength,
-	// TransferEncoding)
+	/**
+	 * Write Content-Length and/or Transfer-Encoding whose values are a
+	 * function of the sanitized field triple (Body, ContentLength,
+	 * TransferEncoding)
+	 */
 	if (t.shouldSendContentLength()) {
 		_, err = io.WriteString(w, "Content-Length: ")
 		if (err != null) {
@@ -403,10 +423,12 @@ func (t: *TransferWriter) writeBody(w: io.Writer): (err: error) {
 			err = closeErr
 		}
 	}()
-	// Write body. We "unwrap" the body first if it was wrapped in a
-	// nopCloser or readTrackingBody. This is to ensure that we can take advantage of
-	// OS-level optimizations in the event that the body is an
-	// *os.File.
+	/**
+	 * Write body. We "unwrap" the body first if it was wrapped in a
+	 * nopCloser or readTrackingBody. This is to ensure that we can take advantage of
+	 * OS-level optimizations in the event that the body is an
+	 * *os.File.
+	 */
 	if (!t.ResponseToHEAD && t.Body != null) {
 		var body = t.unwrapBody()
 		if (chunked(t.TransferEncoding)) {
@@ -463,10 +485,12 @@ func (t: *TransferWriter) writeBody(w: io.Writer): (err: error) {
 	return err
 }
 
-// doBodyCopy wraps a copy operation, with any resulting error also
-// being saved in bodyReadError.
-//
-// This function is only intended for use in writeBody.
+/**
+ * doBodyCopy wraps a copy operation, with any resulting error also
+ * being saved in bodyReadError.
+ *
+ * This function is only intended for use in writeBody.
+ */
 
 func (t: *TransferWriter) doBodyCopy(dst: io.Writer, src: io.Reader): (n: int64, err: error) {
 	var buf = getCopyBuf()
@@ -478,11 +502,13 @@ func (t: *TransferWriter) doBodyCopy(dst: io.Writer, src: io.Reader): (n: int64,
 	return n, err
 }
 
-// unwrapBody unwraps the body's inner reader if it's a
-// nopCloser. This is to ensure that body writes sourced from local
-// files (*os.File types) are properly optimized.
-//
-// This function is only intended for use in writeBody.
+/**
+ * unwrapBody unwraps the body's inner reader if it's a
+ * nopCloser. This is to ensure that body writes sourced from local
+ * files (*os.File types) are properly optimized.
+ *
+ * This function is only intended for use in writeBody.
+ */
 
 func (t: *TransferWriter) unwrapBody(): io.Reader {
 	var r, ok = unwrapNopCloser(t.Body)
@@ -641,9 +667,11 @@ func readTransfer(msg: any, r: *bufio.Reader, maxTrailerHeaders: int64): (err: e
 		return errors.New("http: unexpected body length (bug)")
 	}
 	}
-	// Unify output
-	// Migration note: the original type switch is spelled out as
-	// type assertions in the same order.
+	/**
+	 * Unify output
+	 * Migration note: the original type switch is spelled out as
+	 * type assertions in the same order.
+	 */
 	reqMsg, isRequestMsg = msg.(*Request)
 	respMsg, isResponseMsg = msg.(*Response)
 	if (isRequestMsg) {
@@ -680,9 +708,11 @@ func isIdentity(te: []string): boolean {
 	return len(te) == 1 && te[0] == "identity"
 }
 
-// unsupportedTEError reports unsupported transfer-encodings.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported unsupportedTEError type, as before the migration.
+/**
+ * unsupportedTEError reports unsupported transfer-encodings.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported unsupportedTEError type, as before the migration.
+ */
 
 interface UnsupportedTEError {
 	err: string
@@ -709,9 +739,11 @@ func isUnsupportedTEError(err: error): boolean {
 	return ok
 }
 
-// Determine the expected body length, using RFC 9112 Section 6.3.
-//
-// Sets t.RealBodyLength, t.ContentLength, t.Chunked, and (sometimes) t.Close.
+/**
+ * Determine the expected body length, using RFC 9112 Section 6.3.
+ *
+ * Sets t.RealBodyLength, t.ContentLength, t.Chunked, and (sometimes) t.Close.
+ */
 
 func (t: *TransferReader) determineBodyLength(isResponse: boolean): error {
 	var isRequest = !isResponse
@@ -719,25 +751,31 @@ func (t: *TransferReader) determineBodyLength(isResponse: boolean): error {
 	var transferEncoding, hasTransferEncoding = t.Header["Transfer-Encoding"]
 	delete(t.Header, "Content-Length")
 	delete(t.Header, "Transfer-Encoding")
-	// Early checks of Transfer-Encoding and Content-Length:
-	// If these headers are present, we require them to be correct,
-	// even if we aren't going to use them.
-	// (This is stricter than RFC 9110 requires.)
+	/**
+	 * Early checks of Transfer-Encoding and Content-Length:
+	 * If these headers are present, we require them to be correct,
+	 * even if we aren't going to use them.
+	 * (This is stricter than RFC 9110 requires.)
+	 */
 	if (hasTransferEncoding && !t.protoAtLeast(1, 1)) {
-		// "A server or client that receives an HTTP/1.0 message containing a
-		// Transfer-Encoding header field MUST treat the message as if the framing
-		// is faulty, even if a Content-Length is present, and close
-		// the connection after processing the message."
-		// https://datatracker.ietf.org/doc/html/rfc9112#section-6.1-16
+		/**
+		 * "A server or client that receives an HTTP/1.0 message containing a
+		 * Transfer-Encoding header field MUST treat the message as if the framing
+		 * is faulty, even if a Content-Length is present, and close
+		 * the connection after processing the message."
+		 * https://datatracker.ietf.org/doc/html/rfc9112#section-6.1-16
+		 */
 		t.Close = true
 		transferEncoding = null
 		hasTransferEncoding = false
 	}
 	if (hasTransferEncoding) {
-		// Like nginx, we only support a single Transfer-Encoding header field, and
-		// only if set to "chunked". This is one of the most security sensitive
-		// surfaces in HTTP/1.1 due to the risk of request smuggling, so we keep it
-		// strict and simple.
+		/**
+		 * Like nginx, we only support a single Transfer-Encoding header field, and
+		 * only if set to "chunked". This is one of the most security sensitive
+		 * surfaces in HTTP/1.1 due to the risk of request smuggling, so we keep it
+		 * strict and simple.
+		 */
 		if (len(transferEncoding) != 1) {
 			return errTooManyTransferEncodings
 		}
@@ -755,12 +793,14 @@ func (t: *TransferReader) determineBodyLength(isResponse: boolean): error {
 		contentLength = contentLength[:1]   // Handle duplicate Content-Length headers.
 		contentLength[0] = contentLengthStr // Reuse existing slice to avoid extra alloc.
 	}
-	// 1. "Any response to a HEAD request and any response with a
-	//    1xx (Informational), 204 (No Content), or 304 (Not Modified)
-	//    status code is always terminated by the first empty line
-	//    after the header fields, regardless of the header fields
-	//    present in the message, and thus cannot contain a message
-	//    body or trailer section."
+	/**
+	 * 1. "Any response to a HEAD request and any response with a
+	 *    1xx (Informational), 204 (No Content), or 304 (Not Modified)
+	 *    status code is always terminated by the first empty line
+	 *    after the header fields, regardless of the header fields
+	 *    present in the message, and thus cannot contain a message
+	 *    body or trailer section."
+	 */
 	if (isResponse && t.RequestMethod == "HEAD") {
 		t.RealBodyLength = 0
 		if (hasTransferEncoding) {
@@ -779,9 +819,11 @@ func (t: *TransferReader) determineBodyLength(isResponse: boolean): error {
 			t.StatusCode == 204 ||
 			t.StatusCode == 304)
 	if (bodyless) {
-		// We preserve the Transfer-Encoding and Content-Length headers on
-		// these responses, but we don't set the ContentLength field of
-		// the Request/Response.
+		/**
+		 * We preserve the Transfer-Encoding and Content-Length headers on
+		 * these responses, but we don't set the ContentLength field of
+		 * the Request/Response.
+		 */
 		t.RealBodyLength = 0
 		t.ContentLength = 0
 		if (hasTransferEncoding) {
@@ -791,48 +833,58 @@ func (t: *TransferReader) determineBodyLength(isResponse: boolean): error {
 		}
 		return null
 	}
-	// 2. "Any 2xx (Successful) response to a CONNECT request
-	//    implies that the connection will become a tunnel immediately
-	//    after the empty line that concludes the header fields. A
-	//    client MUST ignore any Content-Length or Transfer-Encoding
-	//    header fields received in such a message."
+	/**
+	 * 2. "Any 2xx (Successful) response to a CONNECT request
+	 *    implies that the connection will become a tunnel immediately
+	 *    after the empty line that concludes the header fields. A
+	 *    client MUST ignore any Content-Length or Transfer-Encoding
+	 *    header fields received in such a message."
+	 */
 	if (isResponse && t.StatusCode >= 200 && t.StatusCode < 300 && t.RequestMethod == "CONNECT") {
 		t.RealBodyLength = -1
 		t.ContentLength = -1
 		t.Close = true
 		if (hasContentLength && parsedContentLength == 0) {
-			// This is not particularly principled, but avoids breaking some
-			// users depending on past behavior. If a 2xx CONNECT response contains
-			// a "Content-Length: 0" header, we leave the header in place and
-			// set the content length to 0 (so Response.Body is NoBody).
-			// We still set t.Close to close the connection.
+			/**
+			 * This is not particularly principled, but avoids breaking some
+			 * users depending on past behavior. If a 2xx CONNECT response contains
+			 * a "Content-Length: 0" header, we leave the header in place and
+			 * set the content length to 0 (so Response.Body is NoBody).
+			 * We still set t.Close to close the connection.
+			 */
 			t.RealBodyLength = 0
 			t.ContentLength = 0
 			t.Header["Content-Length"] = contentLength
 		}
 		return null
 	}
-	// 3. "If a message is received with both a Transfer-Encoding
-	//    and a Content-Length header field, the Transfer-Encoding
-	//    overrides the Content-Length."
+	/**
+	 * 3. "If a message is received with both a Transfer-Encoding
+	 *    and a Content-Length header field, the Transfer-Encoding
+	 *    overrides the Content-Length."
+	 */
 	if (hasContentLength && hasTransferEncoding) {
-		// "A server MAY reject a request that contains
-		// both Content-Length and Transfer-Encoding or process
-		// such a request in accordance with the Transfer-Encoding
-		// alone. Regardless, the server MUST close the
-		// connection after responding to such a request to
-		// avoid the potential attacks."
-		// https://www.rfc-editor.org/rfc/rfc9112.html#section-6.1-15
+		/**
+		 * "A server MAY reject a request that contains
+		 * both Content-Length and Transfer-Encoding or process
+		 * such a request in accordance with the Transfer-Encoding
+		 * alone. Regardless, the server MUST close the
+		 * connection after responding to such a request to
+		 * avoid the potential attacks."
+		 * https://www.rfc-editor.org/rfc/rfc9112.html#section-6.1-15
+		 */
 		contentLength = null
 		hasContentLength = false
 		parsedContentLength = -1
 		t.Close = true
 	}
-	// 4. "If a Transfer-Encoding header field is present and
-	//     the chunked transfer coding (Section 7.1) is the final
-	//     encoding, the message body length is determined by reading
-	//     and decoding the chunked data until the transfer coding
-	//     indicates the data is complete."
+	/**
+	 * 4. "If a Transfer-Encoding header field is present and
+	 *     the chunked transfer coding (Section 7.1) is the final
+	 *     encoding, the message body length is determined by reading
+	 *     and decoding the chunked data until the transfer coding
+	 *     indicates the data is complete."
+	 */
 	if (hasTransferEncoding) {
 		// We verified above that the header contains a single value, "chunked".
 		t.Chunked = true
@@ -840,46 +892,54 @@ func (t: *TransferReader) determineBodyLength(isResponse: boolean): error {
 		t.ContentLength = -1
 		return null
 	}
-	// 5. "If a message is received without Transfer-Encoding
-	//     and with an invalid Content-Length header field, then the
-	//     message framing is invalid and the recipient MUST treat it
-	//     as an unrecoverable error, unless the field value can be
-	//     successfully parsed as a comma-separated list (Section 5.6.1
-	//     of [HTTP]), all values in the list are valid, and all values
-	//     in the list are the same (in which case, the message is
-	//     processed with that single value used as the Content-Length
-	//     field value)."
-	//
-	// 6. "If a valid Content-Length header field is present
-	//    without Transfer-Encoding, its decimal value defines the
-	//    expected message body length in octets."
+	/**
+	 * 5. "If a message is received without Transfer-Encoding
+	 *     and with an invalid Content-Length header field, then the
+	 *     message framing is invalid and the recipient MUST treat it
+	 *     as an unrecoverable error, unless the field value can be
+	 *     successfully parsed as a comma-separated list (Section 5.6.1
+	 *     of [HTTP]), all values in the list are valid, and all values
+	 *     in the list are the same (in which case, the message is
+	 *     processed with that single value used as the Content-Length
+	 *     field value)."
+	 *
+	 * 6. "If a valid Content-Length header field is present
+	 *    without Transfer-Encoding, its decimal value defines the
+	 *    expected message body length in octets."
+	 */
 	if (parsedContentLength >= 0) {
 		t.Header["Content-Length"] = contentLength
 		t.RealBodyLength = parsedContentLength
 		t.ContentLength = parsedContentLength
 		return null
 	}
-	// 7. "If this is a request message and none of the above
-	//    are true, then the message body length is zero (no message
-	//    body is present)."
+	/**
+	 * 7. "If this is a request message and none of the above
+	 *    are true, then the message body length is zero (no message
+	 *    body is present)."
+	 */
 	if (isRequest) {
 		t.RealBodyLength = 0
 		t.ContentLength = 0
 		return null
 	}
-	// 8. "Otherwise, this is a response message without a
-	//    declared message body length, so the message body length
-	//    is determined by the number of octets received prior to the
-	//    server closing the connection."
+	/**
+	 * 8. "Otherwise, this is a response message without a
+	 *    declared message body length, so the message body length
+	 *    is determined by the number of octets received prior to the
+	 *    server closing the connection."
+	 */
 	t.RealBodyLength = -1
 	t.ContentLength = -1
 	t.Close = true
 	return null
 }
 
-// Determine whether to hang up after sending a request and body, or
-// receiving a response and body
-// 'header' is the request headers.
+/**
+ * Determine whether to hang up after sending a request and body, or
+ * receiving a response and body
+ * 'header' is the request headers.
+ */
 
 func shouldClose(major: int, minor: int, header: Header, removeCloseHeader: boolean): boolean {
 	if (major < 1) {
@@ -904,13 +964,15 @@ func fixTrailer(header: Header, chunked: boolean, maxHeaders: int64): (out: Head
 		return null, null
 	}
 	if (!chunked) {
-		// Trailer and no chunking:
-		// this is an invalid use case for trailer header.
-		// Nevertheless, no error will be returned and we
-		// let users decide if this is a valid HTTP message.
-		// The Trailer header will be kept in Response.Header
-		// but not populate Response.Trailer.
-		// See issue #27197.
+		/**
+		 * Trailer and no chunking:
+		 * this is an invalid use case for trailer header.
+		 * Nevertheless, no error will be returned and we
+		 * let users decide if this is a valid HTTP message.
+		 * The Trailer header will be kept in Response.Header
+		 * but not populate Response.Trailer.
+		 * See issue #27197.
+		 */
 		return null, null
 	}
 	header.Del("Trailer")
@@ -945,11 +1007,13 @@ func fixTrailer(header: Header, chunked: boolean, maxHeaders: int64): (out: Head
 	return trailer, null
 }
 
-// body turns a Reader into a ReadCloser.
-// Close ensures that the body has been fully read
-// and then reads the trailer if necessary.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported body type, as before the migration.
+/**
+ * body turns a Reader into a ReadCloser.
+ * Close ensures that the body has been fully read
+ * and then reads the trailer if necessary.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported body type, as before the migration.
+ */
 
 interface Body {
 	src: io.Reader
@@ -966,10 +1030,12 @@ interface Body {
 	onHitEOF: func() // if non-nil, func to call when EOF is Read
 }
 
-// ErrBodyReadAfterClose is returned when reading a [Request] or [Response]
-// Body after the body has been closed. This typically happens when the body is
-// read after an HTTP [Handler] calls WriteHeader or Write on its
-// [ResponseWriter].
+/**
+ * ErrBodyReadAfterClose is returned when reading a [Request] or [Response]
+ * Body after the body has been closed. This typically happens when the body is
+ * read after an HTTP [Handler] calls WriteHeader or Write on its
+ * [ResponseWriter].
+ */
 var ErrBodyReadAfterClose = errors.New("http: invalid Read on closed Body")
 
 export ErrBodyReadAfterClose
@@ -1002,10 +1068,12 @@ func (b: *Body) readLocked(p: []byte): (n: int, err: error) {
 			var e = b.readTrailer()
 			if (e != null) {
 				err = e
-				// Something went wrong in the trailer, we must not allow any
-				// further reads of any kind to succeed from body, nor any
-				// subsequent requests on the server connection. See
-				// github.com/TheKingDevs/gecko/issue/12027
+				/**
+				 * Something went wrong in the trailer, we must not allow any
+				 * further reads of any kind to succeed from body, nor any
+				 * subsequent requests on the server connection. See
+				 * github.com/TheKingDevs/gecko/issue/12027
+				 */
 				b.sawEOF = false
 				b.closed = true
 			}
@@ -1019,11 +1087,13 @@ func (b: *Body) readLocked(p: []byte): (n: int, err: error) {
 			}
 		}
 	}
-	// If we can return an EOF here along with the read data, do
-	// so. This is optional per the io.Reader contract, but doing
-	// so helps the HTTP transport code recycle its connection
-	// earlier (since it will see this EOF itself), even if the
-	// client doesn't do future reads or Close.
+	/**
+	 * If we can return an EOF here along with the read data, do
+	 * so. This is optional per the io.Reader contract, but doing
+	 * so helps the HTTP transport code recycle its connection
+	 * earlier (since it will see this EOF itself), even if the
+	 * client doesn't do future reads or Close.
+	 */
 	if (err == null && n > 0) {
 		var lr, ok = b.src.(*io.LimitedReader)
 		if (ok && lr.N == 0) {
@@ -1110,14 +1180,16 @@ func (b: *Body) readTrailer(): error {
 	if (err != null) {
 		return err
 	}
-	// Make sure there's a header terminator coming up, to prevent
-	// a DoS with an unbounded size Trailer. It's not easy to
-	// slip in a LimitReader here, as textproto.NewReader requires
-	// a concrete *bufio.Reader. Also, we can't get all the way
-	// back up to our conn's LimitedReader that *might* be backing
-	// this bufio.Reader. Instead, a hack: we iteratively Peek up
-	// to the bufio.Reader's max size, looking for a double CRLF.
-	// This limits the trailer to the underlying buffer size, typically 4kB.
+	/**
+	 * Make sure there's a header terminator coming up, to prevent
+	 * a DoS with an unbounded size Trailer. It's not easy to
+	 * slip in a LimitReader here, as textproto.NewReader requires
+	 * a concrete *bufio.Reader. Also, we can't get all the way
+	 * back up to our conn's LimitedReader that *might* be backing
+	 * this bufio.Reader. Instead, a hack: we iteratively Peek up
+	 * to the bufio.Reader's max size, looking for a double CRLF.
+	 * This limits the trailer to the underlying buffer size, typically 4kB.
+	 */
 	err = seeUpcomingDoubleCRLF(b.r)
 	if (err != null) {
 		return err
@@ -1130,10 +1202,12 @@ func (b: *Body) readTrailer(): error {
 		}
 		return err
 	}
-	// When we are automatically draining a response body, let the trailer
-	// still be parsed above (so connection can be reused). However, do not
-	// actually populate b.hdr.Trailer. Doing so is racy as we do not own b.hdr
-	// anymore when automatic draining occurs.
+	/**
+	 * When we are automatically draining a response body, let the trailer
+	 * still be parsed above (so connection can be reused). However, do not
+	 * actually populate b.hdr.Trailer. Doing so is racy as we do not own b.hdr
+	 * anymore when automatic draining occurs.
+	 */
 	if (b.dropTrailer) {
 		return null
 	}
@@ -1163,9 +1237,11 @@ func (b: *Body) discardTrailer() {
 	b.dropTrailer = true
 }
 
-// unreadDataSizeLocked returns the number of bytes of unread input.
-// It returns -1 if unknown.
-// b.mu must be held.
+/**
+ * unreadDataSizeLocked returns the number of bytes of unread input.
+ * It returns -1 if unknown.
+ * b.mu must be held.
+ */
 
 func (b: *Body) unreadDataSizeLocked(): int64 {
 	var lr, ok = b.src.(*io.LimitedReader)
@@ -1255,10 +1331,12 @@ func (b: *Body) registerOnHitEOF(fn: func()) {
 	b.onHitEOF = fn
 }
 
-// bodyLocked is an io.Reader reading from a *body when its mutex is
-// already held.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported bodyLocked type, as before the migration.
+/**
+ * bodyLocked is an io.Reader reading from a *body when its mutex is
+ * already held.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported bodyLocked type, as before the migration.
+ */
 
 interface BodyLocked {
 	b: *Body
@@ -1275,24 +1353,28 @@ func (bl: BodyLocked) Read(p: []byte): (n: int, err: error) {
 
 var httplaxcontentlength = gkdebug.New("httplaxcontentlength")
 
-// parseContentLength checks that the header is valid and then trims whitespace.
-// It returns the parsed header value or an error.
-//
-// When GKDEBUG=httplaxcontentlength=1, it returns -1 for an empty Content-Length value.
+/**
+ * parseContentLength checks that the header is valid and then trims whitespace.
+ * It returns the parsed header value or an error.
+ *
+ * When GKDEBUG=httplaxcontentlength=1, it returns -1 for an empty Content-Length value.
+ */
 
 func parseContentLength(contentLength: []string): (value: string, length: int64, err: error) {
 	if (len(contentLength) == 0) {
 		return "", -1, null
 	}
-	// RFC 9112 6.3 item 5: Accept multiple Content-Length header values
-	// if they are all identical.
-	//
-	// To be fully RFC-compliant, we should accept identical,
-	// comma-separated Content-Length values here.
-	//
-	// Not doing so doesn't seem to have been a problem in the ~decade
-	// since the deduplication being added (see #16490) and this comment
-	// being written, so we would need a very good reason to change this now.
+	/**
+	 * RFC 9112 6.3 item 5: Accept multiple Content-Length header values
+	 * if they are all identical.
+	 *
+	 * To be fully RFC-compliant, we should accept identical,
+	 * comma-separated Content-Length values here.
+	 *
+	 * Not doing so doesn't seem to have been a problem in the ~decade
+	 * since the deduplication being added (see #16490) and this comment
+	 * being written, so we would need a very good reason to change this now.
+	 */
 	var cl = textproto.TrimString(contentLength[0])
 	var ct: string
 	for (_, ct = range contentLength[1:]) {
@@ -1317,10 +1399,12 @@ func parseContentLength(contentLength: []string): (value: string, length: int64,
 	return cl, int64(n), null
 }
 
-// finishAsyncByteRead finishes reading the 1-byte sniff
-// from the ContentLength==0, Body!=nil case.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported finishAsyncByteRead type, as before the migration.
+/**
+ * finishAsyncByteRead finishes reading the 1-byte sniff
+ * from the ContentLength==0, Body!=nil case.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported finishAsyncByteRead type, as before the migration.
+ */
 
 interface FinishAsyncByteRead {
 	tw: *TransferWriter
@@ -1343,11 +1427,13 @@ func (fr: FinishAsyncByteRead) Read(p: []byte): (n: int, err: error) {
 	return n, err
 }
 
-// Migration note: the anonymous struct embedding io.Reader and
-// io.WriterTo has no native Gecko spelling, so this named shape
-// (lowering to the unexported nopCloserWriterToProbe type) stands
-// in for it; it is only used to obtain the io.NopCloser WriterTo
-// wrapper type below and its methods are never called.
+/**
+ * Migration note: the anonymous struct embedding io.Reader and
+ * io.WriterTo has no native Gecko spelling, so this named shape
+ * (lowering to the unexported nopCloserWriterToProbe type) stands
+ * in for it; it is only used to obtain the io.NopCloser WriterTo
+ * wrapper type below and its methods are never called.
+ */
 
 interface NopCloserWriterToProbe {
 	reader: io.Reader
@@ -1382,9 +1468,11 @@ func unwrapNopCloser(r: io.Reader): (underlyingReader: io.Reader, isNopCloser: b
 	}
 }
 
-// isKnownInMemoryReader reports whether r is a type known to not
-// block on Read. Its caller uses this as an optional optimization to
-// send fewer TCP packets.
+/**
+ * isKnownInMemoryReader reports whether r is a type known to not
+ * block on Read. Its caller uses this as an optional optimization to
+ * send fewer TCP packets.
+ */
 
 func isKnownInMemoryReader(r: io.Reader): boolean {
 	// Migration note: the original type switch is spelled out as
@@ -1406,10 +1494,12 @@ func isKnownInMemoryReader(r: io.Reader): boolean {
 	return false
 }
 
-// bufioFlushWriter is an io.Writer wrapper that flushes all writes
-// on its wrapped writer if it's a *bufio.Writer.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported bufioFlushWriter type, as before the migration.
+/**
+ * bufioFlushWriter is an io.Writer wrapper that flushes all writes
+ * on its wrapped writer if it's a *bufio.Writer.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported bufioFlushWriter type, as before the migration.
+ */
 
 interface BufioFlushWriter {
 	w: io.Writer

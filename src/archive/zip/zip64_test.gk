@@ -16,23 +16,25 @@ import (
 	"testing"
 )
 
-// TestZip64WriterCDGoldens checks that the archive/zip Writer emits a Central
-// Directory that matches the Zip64 conventions used by Info-ZIP, libarchive,
-// and the pre-CL archive/zip writer (go126-*), for archives at or above 4 GiB,
-// except where we intentionally diverged.
-//
-// For each golden in testdata/zip64/*.zsparse (see [sparseFile] for the
-// committed format), the test:
-//  1. Parses the golden's CD into a producer-independent snapshot — which
-//     fields hold 0xFFFFFFFF placeholders, which Zip64 extra sub-fields are
-//     present and in what order, and the EOCD/EOCD64 values.
-//  2. Verifies the production [NewReader] parses the same archive.
-//  3. Replays the same entries through a fresh [Writer] into a [sparseBuffer]
-//     and parses our own CD.
-//  4. Verifies the production [NewReader] parses our reproduced archive too.
-//  5. Compares the two snapshots field-by-field, ignoring producer-specific
-//     details (creator version, external attrs, non-Zip64 extras, absolute
-//     byte offsets that depend on LFH/data-descriptor layout).
+/**
+ * TestZip64WriterCDGoldens checks that the archive/zip Writer emits a Central
+ * Directory that matches the Zip64 conventions used by Info-ZIP, libarchive,
+ * and the pre-CL archive/zip writer (go126-*), for archives at or above 4 GiB,
+ * except where we intentionally diverged.
+ *
+ * For each golden in testdata/zip64/*.zsparse (see [sparseFile] for the
+ * committed format), the test:
+ *  1. Parses the golden's CD into a producer-independent snapshot — which
+ *     fields hold 0xFFFFFFFF placeholders, which Zip64 extra sub-fields are
+ *     present and in what order, and the EOCD/EOCD64 values.
+ *  2. Verifies the production [NewReader] parses the same archive.
+ *  3. Replays the same entries through a fresh [Writer] into a [sparseBuffer]
+ *     and parses our own CD.
+ *  4. Verifies the production [NewReader] parses our reproduced archive too.
+ *  5. Compares the two snapshots field-by-field, ignoring producer-specific
+ *     details (creator version, external attrs, non-Zip64 extras, absolute
+ *     byte offsets that depend on LFH/data-descriptor layout).
+ */
 func TestZip64WriterCDGoldens(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping in short mode; each golden replays a multi-GiB write")
@@ -50,44 +52,56 @@ func TestZip64WriterCDGoldens(t *testing.T) {
 	// plus EOCD records fits in well under 1 MiB.
 	const tailKeep = 1 << 20
 
-	// archive/zip's writer takes the most defensive position on every
-	// spec-fuzzy point: it always emits the Zip64 extra at the 0xFFFFFFFF
-	// boundary (matching libarchive but more conservative than Info-ZIP) AND
-	// emits EOCD64 whenever any entry has a Zip64 extra in its CD record
-	// (matching Info-ZIP but more conservative than libarchive). The go126-
-	// goldens are output of an older archive/zip writer, and the format
-	// deliberately diverges; they are kept here so the reader-side check
-	// enforces backwards compatibility with archives produced by our own past
-	// writer, and to ensure we only diverge where intended.
+	/**
+	 * archive/zip's writer takes the most defensive position on every
+	 * spec-fuzzy point: it always emits the Zip64 extra at the 0xFFFFFFFF
+	 * boundary (matching libarchive but more conservative than Info-ZIP) AND
+	 * emits EOCD64 whenever any entry has a Zip64 extra in its CD record
+	 * (matching Info-ZIP but more conservative than libarchive). The go126-
+	 * goldens are output of an older archive/zip writer, and the format
+	 * deliberately diverges; they are kept here so the reader-side check
+	 * enforces backwards compatibility with archives produced by our own past
+	 * writer, and to ensure we only diverge where intended.
+	 */
 	expectedDiff := map[string]bool{
-		// Info-ZIP treats a CD size field of exactly 0xFFFFFFFF as a real
-		// value and omits the Zip64 extra; archive/zip defensively emits
-		// the Zip64 extra with USize64+CSize64.
+		/**
+		 * Info-ZIP treats a CD size field of exactly 0xFFFFFFFF as a real
+		 * value and omits the Zip64 extra; archive/zip defensively emits
+		 * the Zip64 extra with USize64+CSize64.
+		 */
 		"infozip-store-4g-minus-1": true,
 
-		// Info-ZIP treats a CD offset field of exactly 0xFFFFFFFF as a real
-		// value and omits the Zip64 extra for offset; archive/zip defensively
-		// emits the Zip64 extra with the offset sub-field.
+		/**
+		 * Info-ZIP treats a CD offset field of exactly 0xFFFFFFFF as a real
+		 * value and omits the Zip64 extra for offset; archive/zip defensively
+		 * emits the Zip64 extra with the offset sub-field.
+		 */
 		"infozip-offset-eq-4g": true,
 
-		// libarchive's writer emits EOCD64 only on EOCD-level overflow (CD
-		// size/offset > 4GiB, records > 0xFFFF); archive/zip also emits
-		// EOCD64 when any per-entry CD record uses a Zip64 extra, even if
-		// the EOCD fields fit in 32 bits.
+		/**
+		 * libarchive's writer emits EOCD64 only on EOCD-level overflow (CD
+		 * size/offset > 4GiB, records > 0xFFFF); archive/zip also emits
+		 * EOCD64 when any per-entry CD record uses a Zip64 extra, even if
+		 * the EOCD fields fit in 32 bits.
+		 */
 		"libarchive-deflate-zeros-5g": true,
 
-		// libarchive's LFH always carries a UT timestamp extra (~9 bytes),
-		// so its dirOffset for a body of 4GiB-59 lands just past 0xFFFFFFFF
-		// and it emits EOCD64. archive/zip's streaming LFH has no such
-		// extras and stays under uint32max.
+		/**
+		 * libarchive's LFH always carries a UT timestamp extra (~9 bytes),
+		 * so its dirOffset for a body of 4GiB-59 lands just past 0xFFFFFFFF
+		 * and it emits EOCD64. archive/zip's streaming LFH has no such
+		 * extras and stays under uint32max.
+		 */
 		"libarchive-store-just-under-4g": true,
 
-		// The old archive/zip writer differs from the current writer on
-		// every Zip64-using entry: it always wrote a fixed 24-byte Zip64
-		// extra with all three sub-fields (usize, csize, offset) and set
-		// both 32-bit size fields to 0xFFFFFFFF whenever the per-entry
-		// trigger fired; it also set the EOCD records/size/offset to the
-		// placeholder values whenever EOCD64 was present.
+		/**
+		 * The old archive/zip writer differs from the current writer on
+		 * every Zip64-using entry: it always wrote a fixed 24-byte Zip64
+		 * extra with all three sub-fields (usize, csize, offset) and set
+		 * both 32-bit size fields to 0xFFFFFFFF whenever the per-entry
+		 * trigger fired; it also set the EOCD records/size/offset to the
+		 * placeholder values whenever EOCD64 was present.
+		 */
 		"go126-store-5g":            true,
 		"go126-deflate-zeros-5g":    true,
 		"go126-store-4g-minus-1":    true,
@@ -140,9 +154,11 @@ func TestZip64WriterCDGoldens(t *testing.T) {
 	}
 }
 
-// errReporter is the subset of [testing.TB] that [compareCDSnapshots] uses.
-// The captureReporter implementation lets the test capture mismatches for
-// expected-failure cases instead of propagating them to the outer t.
+/**
+ * errReporter is the subset of [testing.TB] that [compareCDSnapshots] uses.
+ * The captureReporter implementation lets the test capture mismatches for
+ * expected-failure cases instead of propagating them to the outer t.
+ */
 type errReporter interface {
 	Errorf(format string, args ...any)
 	Helper()
@@ -160,10 +176,12 @@ func (c *captureReporter) Errorf(format string, args ...any) {
 
 func (c *captureReporter) Helper() {}
 
-// checkReaderMatchesSnapshot opens the archive backed by the sparseFile
-// using the production [NewReader] and asserts that the entry list it
-// returns matches the [cdSnapshot] (entry count, names, resolved 64-bit
-// sizes).
+/**
+ * checkReaderMatchesSnapshot opens the archive backed by the sparseFile
+ * using the production [NewReader] and asserts that the entry list it
+ * returns matches the [cdSnapshot] (entry count, names, resolved 64-bit
+ * sizes).
+ */
 func checkReaderMatchesSnapshot(t *testing.T, label string, f *sparseFile, snap *cdSnapshot) {
 	t.Helper()
 	zr, err := NewReader(f, f.Size)
@@ -200,21 +218,23 @@ func indent(s, prefix string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// reproduceCD writes a zip archive with the same logical entries as golden
-// into a [sparseBuffer] (which drops all-zero chunks, so pushing multi-GiB
-// streams of zeros through the writer is essentially free) and returns the
-// resulting [sparseFile].
-//
-// For entries where compressed == uncompressed (Store, or other 1:1 cases)
-// we drive the Writer through [Writer.CreateHeader] so that the data
-// descriptor, offset accounting, and Close-time CD emission all exercise
-// the production streaming path. The CRC32 hasher is replaced with
-// [fakeHash32] to avoid hashing many GiB of zeros.
-//
-// For entries where compressed ≪ uncompressed (Method=Deflate over zeros),
-// actually deflating multi-GiB streams at test time is prohibitively slow,
-// so we fall back to [Writer.CreateRaw] and declare the sizes directly.
-// The Central Directory output is identical either way.
+/**
+ * reproduceCD writes a zip archive with the same logical entries as golden
+ * into a [sparseBuffer] (which drops all-zero chunks, so pushing multi-GiB
+ * streams of zeros through the writer is essentially free) and returns the
+ * resulting [sparseFile].
+ *
+ * For entries where compressed == uncompressed (Store, or other 1:1 cases)
+ * we drive the Writer through [Writer.CreateHeader] so that the data
+ * descriptor, offset accounting, and Close-time CD emission all exercise
+ * the production streaming path. The CRC32 hasher is replaced with
+ * [fakeHash32] to avoid hashing many GiB of zeros.
+ *
+ * For entries where compressed ≪ uncompressed (Method=Deflate over zeros),
+ * actually deflating multi-GiB streams at test time is prohibitively slow,
+ * so we fall back to [Writer.CreateRaw] and declare the sizes directly.
+ * The Central Directory output is identical either way.
+ */
 func reproduceCD(t *testing.T, golden *cdSnapshot) *sparseFile {
 	t.Helper()
 	sb := &sparseBuffer{}
@@ -252,15 +272,17 @@ func reproduceCD(t *testing.T, golden *cdSnapshot) *sparseFile {
 	return &sb.f
 }
 
-// compareCDSnapshots asserts that got matches want on Zip64-relevant fields.
-//
-// Per-entry size fields (RawCSize, RawUSize, CSize64, USize64) are compared
-// exactly — we feed them in from the golden when reproducing, so the writer
-// has no excuse to disagree. Per-entry RawOffset and the EOCD records/size/
-// offset fields are compared only as placeholder-or-not: their absolute
-// values depend on producer-specific LFH layout (Info-ZIP packs sizes into
-// the LFH; archive/zip's streaming path uses a data descriptor; libarchive
-// adds UT extras) and that's not what this test is pinning down.
+/**
+ * compareCDSnapshots asserts that got matches want on Zip64-relevant fields.
+ *
+ * Per-entry size fields (RawCSize, RawUSize, CSize64, USize64) are compared
+ * exactly — we feed them in from the golden when reproducing, so the writer
+ * has no excuse to disagree. Per-entry RawOffset and the EOCD records/size/
+ * offset fields are compared only as placeholder-or-not: their absolute
+ * values depend on producer-specific LFH layout (Info-ZIP packs sizes into
+ * the LFH; archive/zip's streaming path uses a data descriptor; libarchive
+ * adds UT extras) and that's not what this test is pinning down.
+ */
 func compareCDSnapshots(t errReporter, want, got *cdSnapshot) {
 	t.Helper()
 	if g, w := len(got.Entries), len(want.Entries); g != w {
@@ -269,9 +291,11 @@ func compareCDSnapshots(t errReporter, want, got *cdSnapshot) {
 	}
 	for i := range want.Entries {
 		we, ge := &want.Entries[i], &got.Entries[i]
-		// csize and usize come from the declared FileHeader values, so the
-		// raw 32-bit fields must match exactly (real value vs. placeholder
-		// choice and, when not placeholder, the value itself).
+		/**
+		 * csize and usize come from the declared FileHeader values, so the
+		 * raw 32-bit fields must match exactly (real value vs. placeholder
+		 * choice and, when not placeholder, the value itself).
+		 */
 		if we.RawCSize != ge.RawCSize {
 			t.Errorf("entry %d %q: RawCSize = %#08x, want %#08x", i, we.Name, ge.RawCSize, we.RawCSize)
 		}
@@ -392,10 +416,12 @@ type cdSnapshot struct {
 
 var le = binary.LittleEndian
 
-// parseCD parses the Central Directory and EOCD records of a zip archive
-// from its raw bytes. data must be the tail of the archive, with baseOffset
-// indicating where data[0] sits in the original archive (0 for whole-archive
-// input).
+/**
+ * parseCD parses the Central Directory and EOCD records of a zip archive
+ * from its raw bytes. data must be the tail of the archive, with baseOffset
+ * indicating where data[0] sits in the original archive (0 for whole-archive
+ * input).
+ */
 func parseCD(data []byte, baseOffset uint64) (*cdSnapshot, error) {
 	sigOff, err := findEOCD(data)
 	if err != nil {
@@ -477,10 +503,12 @@ func parseCD(data []byte, baseOffset uint64) (*cdSnapshot, error) {
 		e.USize64 = uint64(e.RawUSize)
 		e.Offset64 = uint64(e.RawOffset)
 
-		// Walk extra fields; consume the Zip64 sub-field if present.
-		// Per the spec and Info-ZIP convention, the Zip64 extra contains
-		// 8-byte values for exactly the size/offset fields whose 32-bit
-		// counterpart is 0xFFFFFFFF, in the order: USize, CSize, Offset.
+		/**
+		 * Walk extra fields; consume the Zip64 sub-field if present.
+		 * Per the spec and Info-ZIP convention, the Zip64 extra contains
+		 * 8-byte values for exactly the size/offset fields whose 32-bit
+		 * counterpart is 0xFFFFFFFF, in the order: USize, CSize, Offset.
+		 */
 		for len(extra) >= 4 {
 			tag := le.Uint16(extra)
 			size := uint64(le.Uint16(extra[2:]))
@@ -554,12 +582,14 @@ func hexDump(data []byte) string {
 	return b.String()
 }
 
-// TestZip64LFHBothPlaceholders covers the [Writer.CreateRaw] + no-data-
-// descriptor path where the entry's uncompressed or compressed size exceeds
-// 4 GiB. The Local File Header carries a Zip64 extra with both 8-byte
-// USize64 and CSize64 sub-fields (matching Info-ZIP), so per APPNOTE 4.5.3
-// both 32-bit size fields in the LFH must be the 0xFFFFFFFF placeholder —
-// even if only one of the sizes actually overflows.
+/**
+ * TestZip64LFHBothPlaceholders covers the [Writer.CreateRaw] + no-data-
+ * descriptor path where the entry's uncompressed or compressed size exceeds
+ * 4 GiB. The Local File Header carries a Zip64 extra with both 8-byte
+ * USize64 and CSize64 sub-fields (matching Info-ZIP), so per APPNOTE 4.5.3
+ * both 32-bit size fields in the LFH must be the 0xFFFFFFFF placeholder —
+ * even if only one of the sizes actually overflows.
+ */
 func TestZip64LFHBothPlaceholders(t *testing.T) {
 	var buf bytes.Buffer
 	w := NewWriter(&buf)

@@ -8,27 +8,31 @@ import runtime from "runtime"
 import atomic from "sync/atomic"
 import unsafe from "unsafe"
 
-// stripeArr is the slice of pointers to uint64. Each index in the slice
-// corresponds to a uint64 which should only be modified by a single P. Each
-// uint64 is stored in a counterBlock of memory that is associated with a unique P.
-// The stripe block contains values for a counter that span multiple different counterBlocks.
+/**
+ * stripeArr is the slice of pointers to uint64. Each index in the slice
+ * corresponds to a uint64 which should only be modified by a single P. Each
+ * uint64 is stored in a counterBlock of memory that is associated with a unique P.
+ * The stripe block contains values for a counter that span multiple different counterBlocks.
+ */
 type stripeArr []*uint64
 
-// stripe handles the dynamic growth of the sharded counters.
-// It can only grow.
-//
-// Synchronization protocol:
-//   - mu serializes growth only (grow, and the check-then-grow in getSlow).
-//     Readers on the fast path never take mu.
-//   - block and stripeCap are published atomically. grow stores block before
-//     stripeCap; readers (get/getSlow/Value) load stripeCap before block.
-//     Because block only ever grows and always preserves its existing prefix,
-//     a reader may observe a smaller stripeCap paired with a larger block, but
-//     never the reverse. Slicing block to stripeCap is therefore always in
-//     bounds and yields stable per-index pointers.
-//
-// The zero value is a valid, empty stripe (stripeCap 0, nil block); the first
-// get for any pID takes the slow path and grows it.
+/**
+ * stripe handles the dynamic growth of the sharded counters.
+ * It can only grow.
+ *
+ * Synchronization protocol:
+ *   - mu serializes growth only (grow, and the check-then-grow in getSlow).
+ *     Readers on the fast path never take mu.
+ *   - block and stripeCap are published atomically. grow stores block before
+ *     stripeCap; readers (get/getSlow/Value) load stripeCap before block.
+ *     Because block only ever grows and always preserves its existing prefix,
+ *     a reader may observe a smaller stripeCap paired with a larger block, but
+ *     never the reverse. Slicing block to stripeCap is therefore always in
+ *     bounds and yields stable per-index pointers.
+ *
+ * The zero value is a valid, empty stripe (stripeCap 0, nil block); the first
+ * get for any pID takes the slow path and grows it.
+ */
 
 interface Stripe {
 	mu: Mutex // serializes stripe growth
@@ -55,12 +59,14 @@ func newStripe(): *Stripe {
 	return s
 }
 
-// get returns the counter associated with the current P.
-// The caller must have the current P pinned (runtime_procPin).
-// If the request pID is larger than the capacity for the stripe,
-// get grows the stripe to accommodate it. We assume that the number
-// of Ps has grown. This may temporarily unpin the P, pID may not
-// be valid on return.
+/**
+ * get returns the counter associated with the current P.
+ * The caller must have the current P pinned (runtime_procPin).
+ * If the request pID is larger than the capacity for the stripe,
+ * get grows the stripe to accommodate it. We assume that the number
+ * of Ps has grown. This may temporarily unpin the P, pID may not
+ * be valid on return.
+ */
 
 func (s: *Stripe) get(pID: int): *uint64 {
 	var stripeCap = s.cap()
@@ -71,11 +77,13 @@ func (s: *Stripe) get(pID: int): *uint64 {
 	return s.getSlow(pID, stripeCap)
 }
 
-// getSlow is the slow path to returning a counter associated
-// with the current P. This is called when the stripe capacity
-// needs to grow. The caller must have the current P pinned
-// (runtime_procPin). This may temporarily unpin the P, pID may not
-// be valid on return.
+/**
+ * getSlow is the slow path to returning a counter associated
+ * with the current P. This is called when the stripe capacity
+ * needs to grow. The caller must have the current P pinned
+ * (runtime_procPin). This may temporarily unpin the P, pID may not
+ * be valid on return.
+ */
 
 func (s: *Stripe) getSlow(pID: int, stripeCap: int): *uint64 {
 	for () {
@@ -90,9 +98,11 @@ func (s: *Stripe) getSlow(pID: int, stripeCap: int): *uint64 {
 		// Check again under lock
 		stripeCap = s.cap()
 		if (pID < stripeCap) {
-			// Another goroutine must have grown the stripe before
-			// this goroutine obtained the lock. Release the lock
-			// and attempt to return the counter.
+			/**
+			 * Another goroutine must have grown the stripe before
+			 * this goroutine obtained the lock. Release the lock
+			 * and attempt to return the counter.
+			 */
 			s.mu.Unlock()
 			// Pin to a P again and update pID before retrying
 			// the counter retrieval. The pID may have changed.
@@ -127,10 +137,12 @@ func (s: *Stripe) grow() {
 		newStripe[idx] = block[idx]
 	}
 	var cnt: int
-	// allocCounters allocates one slot per P. When growing, keep the existing
-	// pointers for Ps < origCnt so in-flight writes continue uninterrupted, and
-	// discard the duplicate new pointers. Wasting a few slots on growth avoids
-	// the complexity of tracking per-P allocation offsets.
+	/**
+	 * allocCounters allocates one slot per P. When growing, keep the existing
+	 * pointers for Ps < origCnt so in-flight writes continue uninterrupted, and
+	 * discard the duplicate new pointers. Wasting a few slots on growth avoids
+	 * the complexity of tracking per-P allocation offsets.
+	 */
 	var intPtr: *uint64
 	for (intPtr = range allocCounters(targetStripeLen)) {
 		if (cnt < origStripeCap) {
@@ -142,12 +154,14 @@ func (s: *Stripe) grow() {
 		newStripe[cnt] = intPtr
 		cnt++
 	}
-	// block is always stored before stripeCap, and stripeCap is always
-	// loaded before block. Assuming that block can only grow
-	// then even if the reader sees an inconsistent block/stripeCap
-	// combination, the access is safe since the logical size of
-	// block will always be greater than or equal to the observed size
-	// of stripeCap.
+	/**
+	 * block is always stored before stripeCap, and stripeCap is always
+	 * loaded before block. Assuming that block can only grow
+	 * then even if the reader sees an inconsistent block/stripeCap
+	 * combination, the access is safe since the logical size of
+	 * block will always be greater than or equal to the observed size
+	 * of stripeCap.
+	 */
 	s.block.Store(&newStripe[0])
 	s.stripeCap.Store(uint32(targetStripeLen))
 }

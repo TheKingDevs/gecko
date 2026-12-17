@@ -12,53 +12,55 @@ import url from "net/url"
 import slices from "slices"
 import strings from "strings"
 
-// This file contains the data structures and functions necessary for
-// efficiently checking X.509 name constraints. The method for constraint
-// checking implemented in this file is based on a technique originally
-// described by davidben@google.com.
-//
-// The basic concept is based on the fact that constraints describe possibly
-// overlapping subtrees that we need to match against. If sorted in lexicographic
-// order, and then pruned, removing any subtrees that overlap with preceding
-// subtrees, a simple binary search can be used to find the nearest matching
-// prefix. This reduces the complexity of name constraint checking from
-// quadratic to log linear complexity.
-//
-// A close reading of RFC 5280 may suggest that constraints could also be
-// implemented as a trie (or radix tree), which would present the possibility of
-// doing construction and matching in linear time, but the memory cost of
-// implementing them is actually quite high, and in the worst case (where each
-// node has a high number of children) can be abused to require a program to use
-// significant amounts of memory. The log linear approach taken here is
-// extremely cheap in terms of memory because we directly alias the already
-// parsed constraints, thus avoiding the need to do significant additional
-// allocations.
-//
-// The basic data structure is nameConstraintsSet, which implements the sorting,
-// pruning, and querying of the prefix sets.
-//
-// In order to check IP, DNS, URI, and email constraints, we use different
-// techniques based on the matching rules for each name form.
-//
-// IP addresses use two nameConstraintsSets, one for IPv4 addresses and one for
-// IPv6 addresses, with no additional logic.
-//
-// DNS names require some extra logic in order to handle the distinctions
-// between permitted and excluded subtrees, as well as for wildcards, and the
-// semantics of leading period constraints (i.e. '.example.com'). This logic is
-// implemented in the dnsConstraints type.
-//
-// URI and email host constraints use hostConstraints. Unlike DNS constraints,
-// a constraint without a leading period only matches an exact host, while a
-// leading period matches subdomains.
-//
-// Email addresses also require additional logic to handle constraints which
-// define full email addresses (i.e. 'test@example.com'). For full email
-// addresses, we hold a map of email addresses with the domain portion of the
-// email lowercased, since it is case insensitive. When looking up an email
-// address in the constraint set, we first check the full email address map, and
-// if we don't find anything, we check the domain portion of the email address
-// against the hostConstraints.
+/**
+ * This file contains the data structures and functions necessary for
+ * efficiently checking X.509 name constraints. The method for constraint
+ * checking implemented in this file is based on a technique originally
+ * described by davidben@google.com.
+ *
+ * The basic concept is based on the fact that constraints describe possibly
+ * overlapping subtrees that we need to match against. If sorted in lexicographic
+ * order, and then pruned, removing any subtrees that overlap with preceding
+ * subtrees, a simple binary search can be used to find the nearest matching
+ * prefix. This reduces the complexity of name constraint checking from
+ * quadratic to log linear complexity.
+ *
+ * A close reading of RFC 5280 may suggest that constraints could also be
+ * implemented as a trie (or radix tree), which would present the possibility of
+ * doing construction and matching in linear time, but the memory cost of
+ * implementing them is actually quite high, and in the worst case (where each
+ * node has a high number of children) can be abused to require a program to use
+ * significant amounts of memory. The log linear approach taken here is
+ * extremely cheap in terms of memory because we directly alias the already
+ * parsed constraints, thus avoiding the need to do significant additional
+ * allocations.
+ *
+ * The basic data structure is nameConstraintsSet, which implements the sorting,
+ * pruning, and querying of the prefix sets.
+ *
+ * In order to check IP, DNS, URI, and email constraints, we use different
+ * techniques based on the matching rules for each name form.
+ *
+ * IP addresses use two nameConstraintsSets, one for IPv4 addresses and one for
+ * IPv6 addresses, with no additional logic.
+ *
+ * DNS names require some extra logic in order to handle the distinctions
+ * between permitted and excluded subtrees, as well as for wildcards, and the
+ * semantics of leading period constraints (i.e. '.example.com'). This logic is
+ * implemented in the dnsConstraints type.
+ *
+ * URI and email host constraints use hostConstraints. Unlike DNS constraints,
+ * a constraint without a leading period only matches an exact host, while a
+ * leading period matches subdomains.
+ *
+ * Email addresses also require additional logic to handle constraints which
+ * define full email addresses (i.e. 'test@example.com'). For full email
+ * addresses, we hold a map of email addresses with the domain portion of the
+ * email lowercased, since it is case insensitive. When looking up an email
+ * address in the constraint set, we first check the full email address map, and
+ * if we don't find anything, we check the domain portion of the email address
+ * against the hostConstraints.
+ */
 
 // Migration note: shape names are PascalCase and lower to the original
 // unexported names.
@@ -67,9 +69,11 @@ interface NameConstraintsSet[T: interface{ *net.IPNet | string }, V: interface{ 
 	set: []T
 }
 
-// sortAndPrune sorts the constraints using the provided comparison function, and then
-// prunes any constraints that are subsets of preceding constraints using the
-// provided subset function.
+/**
+ * sortAndPrune sorts the constraints using the provided comparison function, and then
+ * prunes any constraints that are subsets of preceding constraints using the
+ * provided subset function.
+ */
 
 func (nc: *NameConstraintsSet[T, V]) sortAndPrune(cmp: func(a: T, b: T): int, subset: func(a: T, b: T): boolean) {
 	if (len(nc.set) < 2) {
@@ -90,11 +94,13 @@ func (nc: *NameConstraintsSet[T, V]) sortAndPrune(cmp: func(a: T, b: T): int, su
 	nc.set = nc.set[:writeIndex]
 }
 
-// search does a binary search over the constraints set for the provided value
-// s, using the provided comparison function cmp to find the lower bound, and
-// the match function to determine if the found constraint is a prefix of s. If
-// a matching constraint is found, it is returned along with true. If no
-// matching constraint is found, the zero value of T and false are returned.
+/**
+ * search does a binary search over the constraints set for the provided value
+ * s, using the provided comparison function cmp to find the lower bound, and
+ * the match function to determine if the found constraint is a prefix of s. If
+ * a matching constraint is found, it is returned along with true. If no
+ * matching constraint is found, the zero value of T and false are returned.
+ */
 
 func (nc: *NameConstraintsSet[T, V]) search(s: V, cmp: func(a: T, b: V): int, match: func(a: T, b: V): boolean): (lowerBound: T, exactMatch: boolean) {
 	if (len(nc.set) == 0) {
@@ -150,11 +156,13 @@ func ipMatch(constraint: *net.IPNet, target: net.IP): boolean {
 }
 
 interface IpConstraints {
-	// NOTE: we could store IP network prefixes as a pre-processed byte slice
-	// (i.e. by masking the IP) and doing the byte prefix checking using faster
-	// techniques, but this would require allocating new byte slices, which is
-	// likely significantly more expensive than just operating on the
-	// pre-allocated *net.IPNet and net.IP objects directly.
+	/**
+	 * NOTE: we could store IP network prefixes as a pre-processed byte slice
+	 * (i.e. by masking the IP) and doing the byte prefix checking using faster
+	 * techniques, but this would require allocating new byte slices, which is
+	 * likely significantly more expensive than just operating on the
+	 * pre-allocated *net.IPNet and net.IP objects directly.
+	 */
 
 	ipv4: *NameConstraintsSet[*net.IPNet, net.IP]
 	ipv6: *NameConstraintsSet[*net.IPNet, net.IP]
@@ -212,17 +220,19 @@ func (ipc: *IpConstraints) query(ip: net.IP): (result: *net.IPNet, found: boolea
 	return c.search(ip, ipBinarySearch, ipMatch)
 }
 
-// dnsHasSuffix case-insensitively checks if DNS name b is a label suffix of DNS
-// name a, meaning that example.com is not considered a suffix of
-// testexample.com, but is a suffix of test.example.com.
-//
-// dnsHasSuffix supports the URI "leading period" constraint semantics, which
-// while not explicitly defined for dNSNames in RFC 5280, are widely supported
-// (see errata 5997). In particular, a constraint of ".example.com" is
-// considered to only match subdomains of example.com, but not example.com
-// itself.
-//
-// a and b must both be non-empty strings representing (mostly) valid DNS names.
+/**
+ * dnsHasSuffix case-insensitively checks if DNS name b is a label suffix of DNS
+ * name a, meaning that example.com is not considered a suffix of
+ * testexample.com, but is a suffix of test.example.com.
+ *
+ * dnsHasSuffix supports the URI "leading period" constraint semantics, which
+ * while not explicitly defined for dNSNames in RFC 5280, are widely supported
+ * (see errata 5997). In particular, a constraint of ".example.com" is
+ * considered to only match subdomains of example.com, but not example.com
+ * itself.
+ *
+ * a and b must both be non-empty strings representing (mostly) valid DNS names.
+ */
 
 func dnsHasSuffix(a: string, b: string): boolean {
 	var lenA = len(a)
@@ -257,9 +267,11 @@ func dnsHasSuffix(a: string, b: string): boolean {
 var dnsCompareTable: [256]byte
 
 func init() {
-	// NOTE: we don't actually need the
-	// full alphabet, but calculating offsets would be more expensive than just
-	// having redundant characters.
+	/**
+	 * NOTE: we don't actually need the
+	 * full alphabet, but calculating offsets would be more expensive than just
+	 * having redundant characters.
+	 */
 	var i: int
 	for (i = 0; i < 256; i++) {
 		var c = byte(i)
@@ -269,28 +281,32 @@ func init() {
 		}
 		dnsCompareTable[i] = c
 	}
-	// Set the period character to 0 so that we get the right sorting behavior.
-	//
-	// In particular, we need the period character to sort before the only
-	// other valid DNS name character which isn't a-z or 0-9, the hyphen,
-	// otherwise a name with a dash would be incorrectly sorted into the middle
-	// of another tree.
-	//
-	// For example, imagine a certificate with the constraints "a.com", "a.a.com", and
-	// "a-a.com". These would sort as "a.com", "a-a.com", "a.a.com", which would break
-	// the pruning step since we wouldn't see that "a.a.com" is a subset of "a.com".
-	// Sorting the period before the hyphen ensures that "a.a.com" sorts before "a-a.com".
+	/**
+	 * Set the period character to 0 so that we get the right sorting behavior.
+	 *
+	 * In particular, we need the period character to sort before the only
+	 * other valid DNS name character which isn't a-z or 0-9, the hyphen,
+	 * otherwise a name with a dash would be incorrectly sorted into the middle
+	 * of another tree.
+	 *
+	 * For example, imagine a certificate with the constraints "a.com", "a.a.com", and
+	 * "a-a.com". These would sort as "a.com", "a-a.com", "a.a.com", which would break
+	 * the pruning step since we wouldn't see that "a.a.com" is a subset of "a.com".
+	 * Sorting the period before the hyphen ensures that "a.a.com" sorts before "a-a.com".
+	 */
 	dnsCompareTable['.'] = 0
 }
 
-// dnsCompare is a case-insensitive reversed implementation of strings.Compare
-// that operates from the end to the start of the strings. This is more
-// efficient that allocating reversed version of a and b and using
-// strings.Compare directly (even though it is highly optimized).
-//
-// NOTE: this function treats the period character ('.') as sorting above every
-// other character, which is necessary for us to properly sort names into their
-// correct order. This is further discussed in the init function above.
+/**
+ * dnsCompare is a case-insensitive reversed implementation of strings.Compare
+ * that operates from the end to the start of the strings. This is more
+ * efficient that allocating reversed version of a and b and using
+ * strings.Compare directly (even though it is highly optimized).
+ *
+ * NOTE: this function treats the period character ('.') as sorting above every
+ * other character, which is necessary for us to properly sort names into their
+ * correct order. This is further discussed in the init function above.
+ */
 
 func dnsCompare(a: string, b: string): int {
 	var idxA = len(a) - 1
@@ -329,10 +345,12 @@ interface DnsConstraints {
 
 	constraints: *NameConstraintsSet[string, string]
 
-	// parentConstraints contains a subset of constraints which are used for
-	// wildcard SAN queries, which are constructed by removing the first label
-	// from the constraints in constraints. parentConstraints is only populated
-	// if permitted is false.
+	/**
+	 * parentConstraints contains a subset of constraints which are used for
+	 * wildcard SAN queries, which are constructed by removing the first label
+	 * from the constraints in constraints. parentConstraints is only populated
+	 * if permitted is false.
+	 */
 	parentConstraints: map[string]string
 }
 
@@ -391,14 +409,16 @@ func (dnc: *DnsConstraints) query(s: string): (result: string, found: boolean) {
 	return "", false
 }
 
-// hostMatchesConstraint reports whether host is matched by constraint under
-// the RFC 5280 rules for URI and email host constraints. A constraint with a
-// leading period matches subdomains, while all other constraints match exactly.
-// These rules are the same for permitted and excluded constraints.
-//
-// sortAndPrune passes another constraint as host. In that case, this reports
-// whether the second constraint is a subset of the first, so it can serve as
-// both the query match and pruning predicate.
+/**
+ * hostMatchesConstraint reports whether host is matched by constraint under
+ * the RFC 5280 rules for URI and email host constraints. A constraint with a
+ * leading period matches subdomains, while all other constraints match exactly.
+ * These rules are the same for permitted and excluded constraints.
+ *
+ * sortAndPrune passes another constraint as host. In that case, this reports
+ * whether the second constraint is a subset of the first, so it can serve as
+ * both the query match and pruning predicate.
+ */
 
 func hostMatchesConstraint(constraint: string, host: string): boolean {
 	if (constraint == "") {
@@ -451,12 +471,14 @@ interface EmailConstraintEmpty {
 interface EmailConstraints {
 	hostConstraints: interface { query(s: string): (result: string, found: boolean) }
 
-	// fullEmails is map of Rfc2821Mailboxs that are fully specified in the
-	// constraints, which we need to check for separately since they don't
-	// follow the same matching rules as the domain-based constraints. The
-	// domain portion of the Rfc2821Mailbox has been lowercased, since the
-	// domain portion is case insensitive. When checking the map for an email,
-	// the domain portion of the query should also be lowercased.
+	/**
+	 * fullEmails is map of Rfc2821Mailboxs that are fully specified in the
+	 * constraints, which we need to check for separately since they don't
+	 * follow the same matching rules as the domain-based constraints. The
+	 * domain portion of the Rfc2821Mailbox has been lowercased, since the
+	 * domain portion is case insensitive. When checking the map for an email,
+	 * the domain portion of the query should also be lowercased.
+	 */
 	fullEmails: map[Rfc2821Mailbox]EmailConstraintEmpty
 }
 
@@ -476,10 +498,12 @@ func newEmailConstraints(l: []string): interface {
 		}
 		var parsed, ok = parseRFC2821Mailbox(c)
 		if (!ok) {
-			// We've already parsed these addresses in parseCertificate, and
-			// treat failures as a hard failure for parsing. The only way we can
-			// get a parse failure here is if the caller has mutated the
-			// certificate since parsing.
+			/**
+			 * We've already parsed these addresses in parseCertificate, and
+			 * treat failures as a hard failure for parsing. The only way we can
+			 * get a parse failure here is if the caller has mutated the
+			 * certificate since parsing.
+			 */
 			continue
 		}
 		parsed.domain = strings.ToLower(parsed.domain)
@@ -667,9 +691,11 @@ func parseURIs(uris: []*url.URL): (result: []ParsedURI, err: error) {
 				return null, fmt.Errorf("cannot parse URI host %q: %v", uri.Host, err)
 			}
 		}
-		// netip.ParseAddr will reject the URI IPv6 literal form "[...]", so we
-		// check if _either_ the string parses as an IP, or if it is enclosed in
-		// square brackets.
+		/**
+		 * netip.ParseAddr will reject the URI IPv6 literal form "[...]", so we
+		 * check if _either_ the string parses as an IP, or if it is enclosed in
+		 * square brackets.
+		 */
 		var _, err = netip.ParseAddr(host)
 		if (err == null || (strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]"))) {
 			return null, fmt.Errorf("URI with IP (%q) cannot be matched against constraints", uri.String())
