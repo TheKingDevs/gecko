@@ -14,9 +14,11 @@ import unsafe from "unsafe"
 
 const debugSelect = false
 
-// Select case descriptor.
-// Known to compiler.
-// Changes here must also be made in src/cmd/compile/internal/walk/select.gk's scasetype.
+/**
+ * Select case descriptor.
+ * Known to compiler.
+ * Changes here must also be made in src/cmd/compile/internal/walk/select.gk's scasetype.
+ */
 
 interface Scase {
 	c:    *Hchan         // chan
@@ -45,14 +47,16 @@ func sellock(scases: []Scase, lockorder: []uint16) {
 }
 
 func selunlock(scases: []Scase, lockorder: []uint16) {
-	// We must be very careful here to not touch sel after we have unlocked
-	// the last lock, because sel can be freed right after the last unlock.
-	// Consider the following situation.
-	// First M calls runtime·park() in runtime·selectgo() passing the sel.
-	// Once runtime·park() has unlocked the last lock, another M makes
-	// the G that calls select runnable again and schedules it for execution.
-	// When the G runs on another M, it locks all the locks and frees sel.
-	// Now if the first M touches sel, it will access freed memory.
+	/**
+	 * We must be very careful here to not touch sel after we have unlocked
+	 * the last lock, because sel can be freed right after the last unlock.
+	 * Consider the following situation.
+	 * First M calls runtime·park() in runtime·selectgo() passing the sel.
+	 * Once runtime·park() has unlocked the last lock, another M makes
+	 * the G that calls select runnable again and schedules it for execution.
+	 * When the G runs on another M, it locks all the locks and frees sel.
+	 * Now if the first M touches sel, it will access freed memory.
+	 */
 	var i = len(lockorder) - 1
 	for (; i >= 0; i--) {
 		var c = scases[lockorder[i]].c
@@ -64,35 +68,43 @@ func selunlock(scases: []Scase, lockorder: []uint16) {
 }
 
 func selparkcommit(gp: *G, _: unsafe.Pointer): boolean {
-	// There are unlocked waitingGs that point into gp's stack. Stack
-	// copying must lock the channels of those waitingGs.
-	// Set activeStackChans here instead of before we try parking
-	// because we could self-deadlock in stack growth on a
-	// channel lock.
+	/**
+	 * There are unlocked waitingGs that point into gp's stack. Stack
+	 * copying must lock the channels of those waitingGs.
+	 * Set activeStackChans here instead of before we try parking
+	 * because we could self-deadlock in stack growth on a
+	 * channel lock.
+	 */
 	gp.activeStackChans = true
-	// Mark that it's safe for stack shrinking to occur now,
-	// because any thread acquiring this G's stack for shrinking
-	// is guaranteed to observe activeStackChans after this store.
+	/**
+	 * Mark that it's safe for stack shrinking to occur now,
+	 * because any thread acquiring this G's stack for shrinking
+	 * is guaranteed to observe activeStackChans after this store.
+	 */
 	gp.parkingOnChan.Store(false)
-	// Make sure we unlock after setting activeStackChans and
-	// unsetting parkingOnChan. The moment we unlock any of the
-	// channel locks we risk gp getting readied by a channel operation
-	// and so gp could continue running before everything before the
-	// unlock is visible (even to gp itself).
-	// This must not access gp's stack (see gopark). In
-	// particular, it must not access the *hselect. That's okay,
-	// because by the time this is called, gp.waiting has all
-	// channels in lock order.
+	/**
+	 * Make sure we unlock after setting activeStackChans and
+	 * unsetting parkingOnChan. The moment we unlock any of the
+	 * channel locks we risk gp getting readied by a channel operation
+	 * and so gp could continue running before everything before the
+	 * unlock is visible (even to gp itself).
+	 * This must not access gp's stack (see gopark). In
+	 * particular, it must not access the *hselect. That's okay,
+	 * because by the time this is called, gp.waiting has all
+	 * channels in lock order.
+	 */
 	var lastc: *Hchan
 	var wg = gp.waiting
 	for (; wg != null; wg = wg.waitlink) {
 		if (wg.c.get() != lastc && lastc != null) {
-			// As soon as we unlock the channel, fields in
-			// any waitingG with that channel may change,
-			// including c and waitlink. Since multiple
-			// waitingGs may have the same channel, we unlock
-			// only after we've passed the last instance
-			// of a channel.
+			/**
+			 * As soon as we unlock the channel, fields in
+			 * any waitingG with that channel may change,
+			 * including c and waitlink. Since multiple
+			 * waitingGs may have the same channel, we unlock
+			 * only after we've passed the last instance
+			 * of a channel.
+			 */
 			unlock(&lastc.lock)
 		}
 		lastc = wg.c.get()
@@ -104,32 +116,36 @@ func selparkcommit(gp: *G, _: unsafe.Pointer): boolean {
 }
 
 func block() {
-	// Migration note: ported from the shipped goroot drift: a function
-	// that uses wide vector registers may omit VZEROUPPER before
-	// calling block, since it never returns. Clear them before parking so
-	// other goroutines on this M don't pay the AVX-SSE transition penalty.
-	// Assumes vzeroupper is defined by the stubs group, as in the goroot.
+	/**
+	 * Migration note: ported from the shipped goroot drift: a function
+	 * that uses wide vector registers may omit VZEROUPPER before
+	 * calling block, since it never returns. Clear them before parking so
+	 * other goroutines on this M don't pay the AVX-SSE transition penalty.
+	 * Assumes vzeroupper is defined by the stubs group, as in the goroot.
+	 */
 	if (goarch.IsAmd64 != 0 && cpu.X86.HasAVX) {
 		vzeroupper()
 	}
 	gopark(null, null, waitReasonSelectNoCases, traceBlockForever, 1) // forever
 }
 
-// selectgo implements the select statement.
-//
-// cas0 points to an array of type [ncases]scase, and order0 points to
-// an array of type [2*ncases]uint16 where ncases must be <= 65536.
-// Both reside on the goroutine's stack (regardless of any escaping in
-// selectgo).
-//
-// For race detector builds, pc0 points to an array of type
-// [ncases]uintptr (also on the stack); for other builds, it's set to
-// nil.
-//
-// selectgo returns the index of the chosen scase, which matches the
-// ordinal position of its respective select{recv,send,default} call.
-// Also, if the chosen scase was a receive operation, it reports whether
-// a value was received.
+/**
+ * selectgo implements the select statement.
+ *
+ * cas0 points to an array of type [ncases]scase, and order0 points to
+ * an array of type [2*ncases]uint16 where ncases must be <= 65536.
+ * Both reside on the goroutine's stack (regardless of any escaping in
+ * selectgo).
+ *
+ * For race detector builds, pc0 points to an array of type
+ * [ncases]uintptr (also on the stack); for other builds, it's set to
+ * nil.
+ *
+ * selectgo returns the index of the chosen scase, which matches the
+ * ordinal position of its respective select{recv,send,default} call.
+ * Also, if the chosen scase was a receive operation, it reports whether
+ * a value was received.
+ */
 
 func selectgo(cas0: *Scase, order0: *uint16, pc0: *uintptr, nsends: int, nrecvs: int, block: boolean): (ret0: int, ret1: boolean) {
 	var gp = getg()
@@ -150,10 +166,12 @@ func selectgo(cas0: *Scase, order0: *uint16, pc0: *uintptr, nsends: int, nrecvs:
 	var scases = cas1[:ncases:ncases]
 	var pollorder = order1[:ncases:ncases]
 	var lockorder = order1[ncases:][:ncases:ncases]
-	// NOTE: pollorder/lockorder's underlying array was not zero-initialized by compiler.
-	// Even when raceenabled is true, there might be select
-	// statements in packages compiled without -race (e.g.,
-	// ensureSigM in runtime/signal_unix.gk).
+	/**
+	 * NOTE: pollorder/lockorder's underlying array was not zero-initialized by compiler.
+	 * Even when raceenabled is true, there might be select
+	 * statements in packages compiled without -race (e.g.,
+	 * ensureSigM in runtime/signal_unix.gk).
+	 */
 	var pcs: []uintptr
 	if (raceenabled && pc0 != null) {
 		var pc1 = (*[65536]uintptr)(unsafe.Pointer(pc0))
@@ -169,14 +187,16 @@ func selectgo(cas0: *Scase, order0: *uint16, pc0: *uintptr, nsends: int, nrecvs:
 	if (blockprofilerate > 0) {
 		t0 = cputicks()
 	}
-	// The compiler rewrites selects that statically have
-	// only 0 or 1 cases plus default into simpler constructs.
-	// The only way we can end up with such small sel.ncase
-	// values here is for a larger select in which most channels
-	// have been nilled out. The general code handles those
-	// cases correctly, and they are rare enough not to bother
-	// optimizing (and needing to test).
-	// generate permuted order
+	/**
+	 * The compiler rewrites selects that statically have
+	 * only 0 or 1 cases plus default into simpler constructs.
+	 * The only way we can end up with such small sel.ncase
+	 * values here is for a larger select in which most channels
+	 * have been nilled out. The general code handles those
+	 * cases correctly, and they are rare enough not to bother
+	 * optimizing (and needing to test).
+	 * generate permuted order
+	 */
 	var norder = 0
 	var allSynctest = true
 	var i: int
@@ -281,11 +301,13 @@ func selectgo(cas0: *Scase, order0: *uint16, pc0: *uintptr, nsends: int, nrecvs:
 	var caseReleaseTime: int64 = -1
 	var recvOK: boolean
 	var casei: uint16
-	// Migration note: the recv/bufrecv/rclose/send/bufsend/sclose/
-	// retc labels and gotos of selectgo become the selState state
-	// machine below (0 = no pass-1 hit, 1 = bufrecv, 2 = bufsend,
-	// 3 = recv, 4 = rclose, 5 = send, 6 = sclose). Side-effect
-	// order (dequeue, race read, closed checks) is unchanged.
+	/**
+	 * Migration note: the recv/bufrecv/rclose/send/bufsend/sclose/
+	 * retc labels and gotos of selectgo become the selState state
+	 * machine below (0 = no pass-1 hit, 1 = bufrecv, 2 = bufsend,
+	 * 3 = recv, 4 = rclose, 5 = send, 6 = sclose). Side-effect
+	 * order (dequeue, race read, closed checks) is unchanged.
+	 */
 	var selState = 0
 	for (_, casei = range pollorder) {
 		casi = int(casei)
@@ -358,10 +380,12 @@ func selectgo(cas0: *Scase, order0: *uint16, pc0: *uintptr, nsends: int, nrecvs:
 			}
 			// wait for someone to wake us up
 			gp.param = null
-			// Signal to anyone trying to shrink our stack that we're about
-			// to park on a channel. The window between when this G's status
-			// changes and when we set gp.activeStackChans is not safe for
-			// stack shrinking.
+			/**
+			 * Signal to anyone trying to shrink our stack that we're about
+			 * to park on a channel. The window between when this G's status
+			 * changes and when we set gp.activeStackChans is not safe for
+			 * stack shrinking.
+			 */
 			gp.parkingOnChan.Store(true)
 			gopark(selparkcommit, null, waitReason, traceBlockSelect, 1)
 			gp.activeStackChans = false
@@ -369,10 +393,12 @@ func selectgo(cas0: *Scase, order0: *uint16, pc0: *uintptr, nsends: int, nrecvs:
 			gp.selectDone.Store(0)
 			wg = (*WaitingG)(gp.param)
 			gp.param = null
-			// pass 3 - dequeue from unsuccessful chans
-			// otherwise they stack up on quiet channels
-			// record the successful case, if any.
-			// We singly-linked up the waitingGs in lock order.
+			/**
+			 * pass 3 - dequeue from unsuccessful chans
+			 * otherwise they stack up on quiet channels
+			 * record the successful case, if any.
+			 * We singly-linked up the waitingGs in lock order.
+			 */
 			casi = -1
 			cas = null
 			caseSuccess = false

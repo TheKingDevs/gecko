@@ -1,10 +1,12 @@
 package geckoalias
 
-// This file applies the manifest import map and source-root short imports
-// without generating Go source text for the user program. The map is read once
-// from GECKO_IMPORT_ALIASES by the processes that need to agree: cmd/compile's
-// parser, go/parser and cmd/go's import scanner. Non-Gecko files and unmapped
-// paths are left untouched.
+/**
+ * This file applies the manifest import map and source-root short imports
+ * without generating Go source text for the user program. The map is read once
+ * from GECKO_IMPORT_ALIASES by the processes that need to agree: cmd/compile's
+ * parser, go/parser and cmd/go's import scanner. Non-Gecko files and unmapped
+ * paths are left untouched.
+ */
 
 import (
 	"encoding/json"
@@ -39,10 +41,12 @@ func Resolve(filename, lit string) string {
 	if !strings.HasSuffix(filename, ".gk") {
 		return lit
 	}
-	// Manifest aliases belong to the user project. Standard library
-	// sources (migrated .gk packages inside the toolchain root) must
-	// resolve imports as written, or a project alias named e.g.
-	// "strings" would rewrite bufio's own strings import into a cycle.
+	/**
+	 * Manifest aliases belong to the user project. Standard library
+	 * sources (migrated .gk packages inside the toolchain root) must
+	 * resolve imports as written, or a project alias named e.g.
+	 * "strings" would rewrite bufio's own strings import into a cycle.
+	 */
 	if goroot := os.Getenv("GOROOT"); goroot != "" &&
 		strings.HasPrefix(filename, filepath.Join(goroot, "src")+string(filepath.Separator)) {
 		return lit

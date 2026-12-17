@@ -20,10 +20,12 @@ const (
 func debugCallV2();
 func debugCallPanicked(val: any);
 
-// debugCallCheck checks whether it is safe to inject a debugger
-// function call with return PC pc. If not, it returns a string
-// explaining why.
-//
+/**
+ * debugCallCheck checks whether it is safe to inject a debugger
+ * function call with return PC pc. If not, it returns a string
+ * explaining why.
+ *
+ */
 //go:nosplit
 func debugCallCheck(pc: uintptr): string {
 	// No user calls from the system stack.
@@ -32,10 +34,12 @@ func debugCallCheck(pc: uintptr): string {
 	}
 	var sp = sys.GetCallerSP()
 	if (!(getg().stack.lo < sp && sp <= getg().stack.hi)) {
-		// Fast syscalls (nanotime) and racecall switch to the
-		// g0 stack without switching g. We can't safely make
-		// a call in this state. (We can't even safely
-		// systemstack.)
+		/**
+		 * Fast syscalls (nanotime) and racecall switch to the
+		 * g0 stack without switching g. We can't safely make
+		 * a call in this state. (We can't even safely
+		 * systemstack.)
+		 */
 		return debugCallSystemStack
 	}
 	// Switch to the system stack to avoid overflowing the user
@@ -69,11 +73,13 @@ func debugCallCheck(pc: uintptr): string {
 		}
 		}
 
-		// Disallow calls from the runtime. We could
-		// potentially make this condition tighter (e.g., not
-		// when locks are held), but there are enough tightly
-		// coded sequences (e.g., defer handling) that it's
-		// better to play it safe.
+		/**
+		 * Disallow calls from the runtime. We could
+		 * potentially make this condition tighter (e.g., not
+		 * when locks are held), but there are enough tightly
+		 * coded sequences (e.g., defer handling) that it's
+		 * better to play it safe.
+		 */
 		var pfx = "runtime."
 		if (len(name) > len(pfx) && name[:len(pfx)] == pfx) {
 			ret = debugCallRuntime
@@ -93,33 +99,39 @@ func debugCallCheck(pc: uintptr): string {
 	return ret
 }
 
-// debugCallWrap starts a new goroutine to run a debug call and blocks
-// the calling goroutine. On the goroutine, it prepares to recover
-// panics from the debug call, and then calls the call dispatching
-// function at PC dispatch.
-//
-// This must be deeply nosplit because there are untyped values on the
-// stack from debugCallV2.
-//
+/**
+ * debugCallWrap starts a new goroutine to run a debug call and blocks
+ * the calling goroutine. On the goroutine, it prepares to recover
+ * panics from the debug call, and then calls the call dispatching
+ * function at PC dispatch.
+ *
+ * This must be deeply nosplit because there are untyped values on the
+ * stack from debugCallV2.
+ *
+ */
 //go:nosplit
 
 func debugCallWrap(dispatch: uintptr) {
 	var lockedExt: uint32
 	var callerpc = sys.GetCallerPC()
 	var gp = getg()
-	// Lock ourselves to the OS thread.
-	//
-	// Debuggers rely on us running on the same thread until we get to
-	// dispatch the function they asked as to.
-	//
-	// We're going to transfer this to the new G we just created.
+	/**
+	 * Lock ourselves to the OS thread.
+	 *
+	 * Debuggers rely on us running on the same thread until we get to
+	 * dispatch the function they asked as to.
+	 *
+	 * We're going to transfer this to the new G we just created.
+	 */
 	lockOSThread()
 	// Create a new goroutine to execute the call on. Run this on
 	// the system stack to avoid growing our stack.
 	systemstack(func() {
-		// TODO(mknyszek): It would be nice to wrap these arguments in an allocated
-		// closure and start the goroutine with that closure, but the compiler disallows
-		// implicit closure allocation in the runtime.
+		/**
+		 * TODO(mknyszek): It would be nice to wrap these arguments in an allocated
+		 * closure and start the goroutine with that closure, but the compiler disallows
+		 * implicit closure allocation in the runtime.
+		 */
 		var fn = debugCallWrap1
 		var newg = newproc1(*(**Funcval)(unsafe.Pointer(&fn)), gp, callerpc, false, waitReasonZero)
 		var args = &DebugCallWrapArgs{
@@ -134,10 +146,12 @@ func debugCallWrap(dispatch: uintptr) {
 		if (mp != gp.lockedm.ptr()) {
 			throwRuntime("inconsistent lockedm")
 		}
-		// Save the external lock count and clear it so
-		// that it can't be unlocked from the debug call.
-		// Note: we already locked internally to the thread,
-		// so if we were locked before we're still locked now.
+		/**
+		 * Save the external lock count and clear it so
+		 * that it can't be unlocked from the debug call.
+		 * Note: we already locked internally to the thread,
+		 * so if we were locked before we're still locked now.
+		 */
 		lockedExt = mp.lockedExt
 		mp.lockedExt = 0
 
@@ -145,10 +159,12 @@ func debugCallWrap(dispatch: uintptr) {
 		newg.lockedm.set(mp)
 		gp.lockedm = 0
 
-		// Mark the calling goroutine as being at an async
-		// safe-point, since it has a few conservative frames
-		// at the bottom of the stack. This also prevents
-		// stack shrinks.
+		/**
+		 * Mark the calling goroutine as being at an async
+		 * safe-point, since it has a few conservative frames
+		 * at the bottom of the stack. This also prevents
+		 * stack shrinks.
+		 */
 		gp.asyncSafePoint = true
 
 		// Stash newg away so we can execute it below (mcall's
@@ -164,9 +180,11 @@ func debugCallWrap(dispatch: uintptr) {
 		// Park the calling goroutine.
 		var trace = traceAcquire()
 		if (trace.ok()) {
-			// Trace the event before the transition. It may take a
-			// stack trace, but we won't own the stack after the
-			// transition anymore.
+			/**
+			 * Trace the event before the transition. It may take a
+			 * stack trace, but we won't own the stack after the
+			 * transition anymore.
+			 */
 			trace.GoPark(traceBlockDebugCall, 1)
 		}
 		casGToWaiting(gp, _Grunning, waitReasonDebugCall)
@@ -175,10 +193,12 @@ func debugCallWrap(dispatch: uintptr) {
 		}
 		dropg()
 
-		// Directly execute the new goroutine. The debug
-		// protocol will continue on the new goroutine, so
-		// it's important we not just let the scheduler do
-		// this or it may resume a different goroutine.
+		/**
+		 * Directly execute the new goroutine. The debug
+		 * protocol will continue on the new goroutine, so
+		 * it's important we not just let the scheduler do
+		 * this or it may resume a different goroutine.
+		 */
 		execute(newg, true)
 	})
 	// We'll resume here when the call returns.
@@ -221,14 +241,18 @@ func debugCallWrap1() {
 			gp.m.lockedg = 0
 		}
 
-		// Switch back to the calling goroutine. At some point
-		// the scheduler will schedule us again and we'll
-		// finish exiting.
+		/**
+		 * Switch back to the calling goroutine. At some point
+		 * the scheduler will schedule us again and we'll
+		 * finish exiting.
+		 */
 		var trace = traceAcquire()
 		if (trace.ok()) {
-			// Trace the event before the transition. It may take a
-			// stack trace, but we won't own the stack after the
-			// transition anymore.
+			/**
+			 * Trace the event before the transition. It may take a
+			 * stack trace, but we won't own the stack after the
+			 * transition anymore.
+			 */
 			trace.GoSched()
 		}
 		casgstatus(gp, _Grunning, _Grunnable)

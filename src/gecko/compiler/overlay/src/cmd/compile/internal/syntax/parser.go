@@ -62,11 +62,13 @@ func (p *parser) init(file *PosBase, r io.Reader, errh ErrorHandler, pragh Pragm
 	p.pragh = pragh
 	p.scanner.init(
 		r,
-		// Error and directive handler for scanner.
-		// Because the (line, col) positions passed to the
-		// handler is always at or after the current reading
-		// position, it is safe to use the most recent position
-		// base to compute the corresponding Pos value.
+		/**
+		 * Error and directive handler for scanner.
+		 * Because the (line, col) positions passed to the
+		 * handler is always at or after the current reading
+		 * position, it is safe to use the most recent position
+		 * base to compute the corresponding Pos value.
+		 */
 		func(line, col uint, msg string) {
 			if msg[0] != '/' {
 				p.errorAt(p.posAt(line, col), msg)
@@ -83,10 +85,12 @@ func (p *parser) init(file *PosBase, r io.Reader, errh ErrorHandler, pragh Pragm
 					// line comment (newline is part of the comment)
 					pos = MakePos(p.file, line+1, colbase)
 				} else {
-					// regular comment
-					// (if the comment spans multiple lines it's not
-					// a valid line directive and will be discarded
-					// by updateBase)
+					/**
+					 * regular comment
+					 * (if the comment spans multiple lines it's not
+					 * a valid line directive and will be discarded
+					 * by updateBase)
+					 */
 					pos = MakePos(p.file, line, col+uint(len(msg)))
 				}
 				p.updateBase(pos, line, col+2+5, text[5:]) // +2 to skip over // or /*
@@ -126,10 +130,12 @@ func (p *parser) takePragma() Pragma {
 	return prag
 }
 
-// clearPragma is called at the end of a statement or
-// other Go form that does NOT accept a pragma.
-// It sends the pragma back to the pragma handler
-// to be reported as unused.
+/**
+ * clearPragma is called at the end of a statement or
+ * other Go form that does NOT accept a pragma.
+ * It sends the pragma back to the pragma handler
+ * to be reported as unused.
+ */
 func (p *parser) clearPragma() {
 	if p.pragma != nil {
 		p.pragh(p.pos(), p.scanner.blank, "", p.pragma)
@@ -137,9 +143,11 @@ func (p *parser) clearPragma() {
 	}
 }
 
-// updateBase sets the current position base to a new line base at pos.
-// The base's filename, line, and column values are extracted from text
-// which is positioned at (tline, tcol) (only needed for error messages).
+/**
+ * updateBase sets the current position base to a new line base at pos.
+ * The base's filename, line, and column values are extracted from text
+ * which is positioned at (tline, tcol) (only needed for error messages).
+ */
 func (p *parser) updateBase(pos Pos, tline, tcol uint, text string) {
 	i, n, ok := trailingDigits(text)
 	if i == 0 {
@@ -316,10 +324,12 @@ func (p *parser) syntaxErrorAt(pos Pos, msg string) {
 	p.errorAt(pos, "syntax error: unexpected "+tok+msg)
 }
 
-// tokstring returns the English word for selected punctuation tokens
-// for more readable error messages. Use tokstring (not tok.String())
-// for user-facing (error) messages; use tok.String() for debugging
-// output.
+/**
+ * tokstring returns the English word for selected punctuation tokens
+ * for more readable error messages. Use tokstring (not tok.String())
+ * for user-facing (error) messages; use tok.String() for debugging
+ * output.
+ */
 func tokstring(tok token) string {
 	switch tok {
 	case _Comma:
@@ -339,9 +349,11 @@ func (p *parser) pos() Pos               { return p.posAt(p.line, p.col) }
 func (p *parser) error(msg string)       { p.errorAt(p.pos(), msg) }
 func (p *parser) syntaxError(msg string) { p.syntaxErrorAt(p.pos(), msg) }
 
-// The stopset contains keywords that start a statement.
-// They are good synchronization points in case of syntax
-// errors and (usually) shouldn't be skipped over.
+/**
+ * The stopset contains keywords that start a statement.
+ * They are good synchronization points in case of syntax
+ * errors and (usually) shouldn't be skipped over.
+ */
 const stopset uint64 = 1<<_Break |
 	1<<_Const |
 	1<<_Continue |
@@ -357,10 +369,12 @@ const stopset uint64 = 1<<_Break |
 	1<<_Type |
 	1<<_Var
 
-// advance consumes tokens until it finds a token of the stopset or followlist.
-// The stopset is only considered if we are inside a function (p.fnest > 0).
-// The followlist is the list of valid tokens that can follow a production;
-// if it is empty, exactly one (non-EOF) token is consumed to ensure progress.
+/**
+ * advance consumes tokens until it finds a token of the stopset or followlist.
+ * The stopset is only considered if we are inside a function (p.fnest > 0).
+ * The followlist is the list of valid tokens that can follow a production;
+ * if it is empty, exactly one (non-EOF) token is consumed to ensure progress.
+ */
 func (p *parser) advance(followlist ...token) {
 	if trace {
 		p.print(fmt.Sprintf("advance %s", followlist))
@@ -411,15 +425,17 @@ func (p *parser) print(msg string) {
 	fmt.Printf("%5d: %s%s\n", p.line, p.indent, msg)
 }
 
-// ----------------------------------------------------------------------------
-// Package files
-//
-// Parse methods are annotated with matching Go productions as appropriate.
-// The annotations are intended as guidelines only since a single Go grammar
-// rule may be covered by multiple parse methods and vice versa.
-//
-// Excluding methods returning slices, parse methods named xOrNil may return
-// nil; all others are expected to return a valid non-nil node.
+/**
+ * ----------------------------------------------------------------------------
+ * Package files
+ *
+ * Parse methods are annotated with matching Go productions as appropriate.
+ * The annotations are intended as guidelines only since a single Go grammar
+ * rule may be covered by multiple parse methods and vice versa.
+ *
+ * Excluding methods returning slices, parse methods named xOrNil may return
+ * nil; all others are expected to return a valid non-nil node.
+ */
 
 // SourceFile = PackageClause ";" { ImportDecl ";" } { TopLevelDecl ";" } .
 func (p *parser) fileOrNil() *File {
@@ -554,15 +570,17 @@ func isEmptyFuncDecl(dcl Decl) bool {
 // ----------------------------------------------------------------------------
 // Declarations
 
-// list parses a possibly empty, sep-separated list of elements, optionally
-// followed by sep, and closed by close (or EOF). sep must be one of _Comma
-// or _Semi, and close must be one of _Rparen, _Rbrace, or _Rbrack.
-//
-// For each list element, f is called. Specifically, unless we're at close
-// (or EOF), f is called at least once. After f returns true, no more list
-// elements are accepted. list returns the position of the closing token.
-//
-// list = [ f { sep f } [sep] ] close .
+/**
+ * list parses a possibly empty, sep-separated list of elements, optionally
+ * followed by sep, and closed by close (or EOF). sep must be one of _Comma
+ * or _Semi, and close must be one of _Rparen, _Rbrace, or _Rbrack.
+ *
+ * For each list element, f is called. Specifically, unless we're at close
+ * (or EOF), f is called at least once. After f returns true, no more list
+ * elements are accepted. list returns the position of the closing token.
+ *
+ * list = [ f { sep f } [sep] ] close .
+ */
 func (p *parser) list(context string, sep, close token, f func() bool) Pos {
 	if debug && (sep != _Comma && sep != _Semi || close != _Rparen && close != _Rbrace && close != _Rbrack) {
 		panic("invalid sep or close argument for list")
@@ -692,41 +710,49 @@ func (p *parser) typeDecl(group *Group) Decl {
 		p.next()
 		switch p.tok {
 		case _Name:
-			// We may have an array type or a type parameter list.
-			// In either case we expect an expression x (which may
-			// just be a name, or a more complex expression) which
-			// we can analyze further.
-			//
-			// A type parameter list may have a type bound starting
-			// with a "[" as in: P []E. In that case, simply parsing
-			// an expression would lead to an error: P[] is invalid.
-			// But since index or slice expressions are never constant
-			// and thus invalid array length expressions, if the name
-			// is followed by "[" it must be the start of an array or
-			// slice constraint. Only if we don't see a "[" do we
-			// need to parse a full expression. Notably, name <- x
-			// is not a concern because name <- x is a statement and
-			// not an expression.
+			/**
+			 * We may have an array type or a type parameter list.
+			 * In either case we expect an expression x (which may
+			 * just be a name, or a more complex expression) which
+			 * we can analyze further.
+			 *
+			 * A type parameter list may have a type bound starting
+			 * with a "[" as in: P []E. In that case, simply parsing
+			 * an expression would lead to an error: P[] is invalid.
+			 * But since index or slice expressions are never constant
+			 * and thus invalid array length expressions, if the name
+			 * is followed by "[" it must be the start of an array or
+			 * slice constraint. Only if we don't see a "[" do we
+			 * need to parse a full expression. Notably, name <- x
+			 * is not a concern because name <- x is a statement and
+			 * not an expression.
+			 */
 			var x Expr = p.name()
 			if p.tok != _Lbrack {
-				// To parse the expression starting with name, expand
-				// the call sequence we would get by passing in name
-				// to parser.expr, and pass in name to parser.pexpr.
+				/**
+				 * To parse the expression starting with name, expand
+				 * the call sequence we would get by passing in name
+				 * to parser.expr, and pass in name to parser.pexpr.
+				 */
 				p.xnest++
 				x = p.binaryExpr(p.pexpr(x, false), 0)
 				p.xnest--
 			}
-			// Analyze expression x. If we can split x into a type parameter
-			// name, possibly followed by a type parameter type, we consider
-			// this the start of a type parameter list, with some caveats:
-			// a single name followed by "]" tilts the decision towards an
-			// array declaration; a type parameter type that could also be
-			// an ordinary expression but which is followed by a comma tilts
-			// the decision towards a type parameter list.
+			/**
+			 * Analyze expression x. If we can split x into a type parameter
+			 * name, possibly followed by a type parameter type, we consider
+			 * this the start of a type parameter list, with some caveats:
+			 * a single name followed by "]" tilts the decision towards an
+			 * array declaration; a type parameter type that could also be
+			 * an ordinary expression but which is followed by a comma tilts
+			 * the decision towards a type parameter list.
+			 */
 			if pname, ptype := extractName(x, p.tok == _Comma); pname != nil && (ptype != nil || p.tok != _Rbrack) {
-				// d.Name "[" pname ...
-				// d.Name "[" pname ptype ...
-				// d.Name "[" pname ptype "," ...
+				/**
+				 * d.Name "[" pname ...
+				 * d.Name "[" pname ptype ...
+				 * d.Name "[" pname ptype "," ...
+				 */
 				d.TParamList = p.paramList(pname, ptype, _Rbrack, true, false) // ptype may be nil
 				d.Alias = p.gotAssign()
 				d.Type = p.typeOrNil()
@@ -757,24 +783,26 @@ func (p *parser) typeDecl(group *Group) Decl {
 	return d
 }
 
-// extractName splits the expression x into (name, expr) if syntactically
-// x can be written as name expr. The split only happens if expr is a type
-// element (per the isTypeElem predicate) or if force is set.
-// If x is just a name, the result is (name, nil). If the split succeeds,
-// the result is (name, expr). Otherwise the result is (nil, x).
-// Examples:
-//
-//	x           force    name    expr
-//	------------------------------------
-//	P*[]int     T/F      P       *[]int
-//	P*E         T        P       *E
-//	P*E         F        nil     P*E
-//	P([]int)    T/F      P       []int
-//	P(E)        T        P       E
-//	P(E)        F        nil     P(E)
-//	P*E|F|~G    T/F      P       *E|F|~G
-//	P*E|F|G     T        P       *E|F|G
-//	P*E|F|G     F        nil     P*E|F|G
+/**
+ * extractName splits the expression x into (name, expr) if syntactically
+ * x can be written as name expr. The split only happens if expr is a type
+ * element (per the isTypeElem predicate) or if force is set.
+ * If x is just a name, the result is (name, nil). If the split succeeds,
+ * the result is (name, expr). Otherwise the result is (nil, x).
+ * Examples:
+ *
+ * 	x           force    name    expr
+ * 	------------------------------------
+ * 	P*[]int     T/F      P       *[]int
+ * 	P*E         T        P       *E
+ * 	P*E         F        nil     P*E
+ * 	P([]int)    T/F      P       []int
+ * 	P(E)        T        P       E
+ * 	P(E)        F        nil     P(E)
+ * 	P*E|F|~G    T/F      P       *E|F|~G
+ * 	P*E|F|G     T        P       *E|F|G
+ * 	P*E|F|G     F        nil     P*E|F|G
+ */
 func extractName(x Expr, force bool) (*Name, Expr) {
 	switch x := x.(type) {
 	case *Name:
@@ -802,9 +830,11 @@ func extractName(x Expr, force bool) (*Name, Expr) {
 	case *CallExpr:
 		if name, _ := x.Fun.(*Name); name != nil {
 			if len(x.ArgList) == 1 && !x.HasDots && (force || isTypeElem(x.ArgList[0])) {
-				// The parser doesn't keep unnecessary parentheses.
-				// Set the flag below to keep them, for testing
-				// (see go.dev/issues/69206).
+				/**
+				 * The parser doesn't keep unnecessary parentheses.
+				 * Set the flag below to keep them, for testing
+				 * (see go.dev/issues/69206).
+				 */
 				const keep_parens = false
 				if keep_parens {
 					// x = name (x.ArgList[0])
@@ -876,11 +906,13 @@ func (p *parser) varDecl(group *Group) Decl {
 	return d
 }
 
-// FunctionDecl = "func" FunctionName [ TypeParams ] ( Function | Signature ) .
-// FunctionName = identifier .
-// Function     = Signature FunctionBody .
-// MethodDecl   = "func" Receiver MethodName ( Function | Signature ) .
-// Receiver     = Parameters .
+/**
+ * FunctionDecl = "func" FunctionName [ TypeParams ] ( Function | Signature ) .
+ * FunctionName = identifier .
+ * Function     = Signature FunctionBody .
+ * MethodDecl   = "func" Receiver MethodName ( Function | Signature ) .
+ * Receiver     = Parameters .
+ */
 func (p *parser) funcDeclOrNil() *FuncDecl {
 	if trace {
 		defer p.trace("funcDecl")()
@@ -933,9 +965,11 @@ func (p *parser) funcBody() *BlockStmt {
 	body := p.blockStmt("")
 	p.fnest--
 
-	// Don't check branches if there were syntax errors in the function
-	// as it may lead to spurious errors (e.g., see test/switch2.go) or
-	// possibly crashes due to incomplete syntax trees.
+	/**
+	 * Don't check branches if there were syntax errors in the function
+	 * as it may lead to spurious errors (e.g., see test/switch2.go) or
+	 * possibly crashes due to incomplete syntax trees.
+	 */
 	if p.mode&CheckBranches != 0 && errcnt == p.errcnt {
 		checkBranches(body, p.errh)
 	}
@@ -963,10 +997,12 @@ func (p *parser) binaryExpr(x Expr, prec int) Expr {
 	}
 	for (p.tok == _Operator || p.tok == _Star) && p.prec > prec {
 		if p.gecko && (p.op == GeckoCoalesce || p.op == GeckoQuestion) {
-			// Gecko ?: and ?? bind less tightly than every Go operator.
-			// Accept them only where a low-precedence expression is allowed,
-			// and parse their operands with the same low precedence so that
-			// ordinary Go operators remain part of the operand.
+			/**
+			 * Gecko ?: and ?? bind less tightly than every Go operator.
+			 * Accept them only where a low-precedence expression is allowed,
+			 * and parse their operands with the same low precedence so that
+			 * ordinary Go operators remain part of the operand.
+			 */
 			if prec > precGecko {
 				break
 			}
@@ -1032,22 +1068,26 @@ func (p *parser) unaryExpr() Expr {
 		pos := p.pos()
 		p.next()
 
-		// If the next token is _Chan we still don't know if it is
-		// a channel (<-chan int) or a receive op (<-chan int(ch)).
-		// We only know once we have found the end of the unaryExpr.
+		/**
+		 * If the next token is _Chan we still don't know if it is
+		 * a channel (<-chan int) or a receive op (<-chan int(ch)).
+		 * We only know once we have found the end of the unaryExpr.
+		 */
 
 		x := p.unaryExpr()
 
-		// There are two cases:
-		//
-		//   <-chan...  => <-x is a channel type
-		//   <-x        => <-x is a receive operation
-		//
-		// In the first case, <- must be re-associated with
-		// the channel type parsed already:
-		//
-		//   <-(chan E)   =>  (<-chan E)
-		//   <-(chan<-E)  =>  (<-chan (<-E))
+		/**
+		 * There are two cases:
+		 *
+		 *   <-chan...  => <-x is a channel type
+		 *   <-x        => <-x is a receive operation
+		 *
+		 * In the first case, <- must be re-associated with
+		 * the channel type parsed already:
+		 *
+		 *   <-(chan E)   =>  (<-chan E)
+		 *   <-(chan<-E)  =>  (<-chan (<-E))
+		 */
 
 		if _, ok := x.(*ChanType); ok {
 			// x is a channel type => re-associate <-
@@ -1085,9 +1125,11 @@ func (p *parser) unaryExpr() Expr {
 		return o
 	}
 
-	// TODO(mdempsky): We need parens here so we can report an
-	// error for "(x) := true". It should be possible to detect
-	// and reject that more efficiently though.
+	/**
+	 * TODO(mdempsky): We need parens here so we can report an
+	 * error for "(x) := true". It should be possible to detect
+	 * and reject that more efficiently though.
+	 */
 	return p.pexpr(nil, true)
 }
 
@@ -1113,10 +1155,12 @@ func (p *parser) callStmt() *CallStmt {
 	return s
 }
 
-// Operand     = Literal | OperandName [ TypeArgs ] | "(" Expression ")" .
-// Literal     = BasicLit | CompositeLit | FunctionLit .
-// BasicLit    = int_lit | float_lit | imaginary_lit | rune_lit | string_lit .
-// OperandName = identifier | QualifiedIdent .
+/**
+ * Operand     = Literal | OperandName [ TypeArgs ] | "(" Expression ")" .
+ * Literal     = BasicLit | CompositeLit | FunctionLit .
+ * BasicLit    = int_lit | float_lit | imaginary_lit | rune_lit | string_lit .
+ * OperandName = identifier | QualifiedIdent .
+ */
 func (p *parser) operand(keep_parens bool) Expr {
 	if trace {
 		defer p.trace("operand " + p.tok.String())()
@@ -1183,10 +1227,12 @@ func (p *parser) operand(keep_parens bool) Expr {
 			for {
 				part := p.expr()
 				parts = append(parts, part)
-				// A name followed by ':' starts a typed arrow parameter
-				// list: (n: int, s: string): int => { ... }. A plain
-				// parenthesized expression never has this shape (ternary
-				// and slice colons are consumed inside expr()).
+				/**
+				 * A name followed by ':' starts a typed arrow parameter
+				 * list: (n: int, s: string): int => { ... }. A plain
+				 * parenthesized expression never has this shape (ternary
+				 * and slice colons are consumed inside expr()).
+				 */
 				if name, ok := part.(*Name); ok && p.tok == _Colon && fields == nil && len(parts) == 1 {
 					fields = []*Field{}
 					for {
@@ -1246,10 +1292,12 @@ func (p *parser) operand(keep_parens bool) Expr {
 						continue
 					}
 					if p.tok == _Name {
-						// Named result "(label: string, ok: bool)": the
-						// name is only a name when ':' follows; a bare
-						// name is an unnamed result type. Parse the name
-						// first, then decide.
+						/**
+						 * Named result "(label: string, ok: bool)": the
+						 * name is only a name when ':' follows; a bare
+						 * name is an unnamed result type. Parse the name
+						 * first, then decide.
+						 */
 						name := p.name()
 						if p.got(_Colon) {
 							results = append(results, geckoFieldExpr(name.Pos(), name.Value, p.type_()))
@@ -1283,21 +1331,25 @@ func (p *parser) operand(keep_parens bool) Expr {
 			x = p.badExpr()
 		}
 
-		// Optimization: Record presence of ()'s only where needed
-		// for error reporting. Don't bother in other cases; it is
-		// just a waste of memory and time.
-		//
-		// Parentheses are not permitted around T in a composite
-		// literal T{}. If the next token is a {, assume x is a
-		// composite literal type T (it may not be, { could be
-		// the opening brace of a block, but we don't know yet).
+		/**
+		 * Optimization: Record presence of ()'s only where needed
+		 * for error reporting. Don't bother in other cases; it is
+		 * just a waste of memory and time.
+		 *
+		 * Parentheses are not permitted around T in a composite
+		 * literal T{}. If the next token is a {, assume x is a
+		 * composite literal type T (it may not be, { could be
+		 * the opening brace of a block, but we don't know yet).
+		 */
 		if p.tok == _Lbrace {
 			keep_parens = true
 		}
 
-		// Parentheses are also not permitted around the expression
-		// in a go/defer statement. In that case, operand is called
-		// with keep_parens set.
+		/**
+		 * Parentheses are also not permitted around the expression
+		 * in a go/defer statement. In that case, operand is called
+		 * with keep_parens set.
+		 */
 		if keep_parens {
 			px := new(ParenExpr)
 			px.pos = pos
@@ -1343,9 +1395,11 @@ func (p *parser) operand(keep_parens bool) Expr {
 				p.next()
 				switch p.tok {
 				case _Name, _Lbrack, _Map, _Struct, _Interface, _Chan, _Operator:
-					// "[N]T{...}" is an array composite literal type. The
-					// closing bracket is already consumed, so arrayType
-					// (which expects it) cannot be reused here.
+					/**
+					 * "[N]T{...}" is an array composite literal type. The
+					 * closing bracket is already consumed, so arrayType
+					 * (which expects it) cannot be reused here.
+					 */
 					t := new(ArrayType)
 					t.pos = pos
 					t.Len = length
@@ -1407,30 +1461,34 @@ func (p *parser) operand(keep_parens bool) Expr {
 		return x
 	}
 
-	// Syntactically, composite literals are operands. Because a complit
-	// type may be a qualified identifier which is handled by pexpr
-	// (together with selector expressions), complits are parsed there
-	// as well (operand is only called from pexpr).
+	/**
+	 * Syntactically, composite literals are operands. Because a complit
+	 * type may be a qualified identifier which is handled by pexpr
+	 * (together with selector expressions), complits are parsed there
+	 * as well (operand is only called from pexpr).
+	 */
 }
 
-// pexpr parses a PrimaryExpr.
-//
-//	PrimaryExpr =
-//		Operand |
-//		Conversion |
-//		PrimaryExpr Selector |
-//		PrimaryExpr Index |
-//		PrimaryExpr Slice |
-//		PrimaryExpr TypeAssertion |
-//		PrimaryExpr Arguments .
-//
-//	Selector       = "." identifier .
-//	Index          = "[" Expression "]" .
-//	Slice          = "[" ( [ Expression ] ":" [ Expression ] ) |
-//	                     ( [ Expression ] ":" Expression ":" Expression )
-//	                 "]" .
-//	TypeAssertion  = "." "(" Type ")" .
-//	Arguments      = "(" [ ( ExpressionList | Type [ "," ExpressionList ] ) [ "..." ] [ "," ] ] ")" .
+/**
+ * pexpr parses a PrimaryExpr.
+ *
+ * 	PrimaryExpr =
+ * 		Operand |
+ * 		Conversion |
+ * 		PrimaryExpr Selector |
+ * 		PrimaryExpr Index |
+ * 		PrimaryExpr Slice |
+ * 		PrimaryExpr TypeAssertion |
+ * 		PrimaryExpr Arguments .
+ *
+ * 	Selector       = "." identifier .
+ * 	Index          = "[" Expression "]" .
+ * 	Slice          = "[" ( [ Expression ] ":" [ Expression ] ) |
+ * 	                     ( [ Expression ] ":" Expression ":" Expression )
+ * 	                 "]" .
+ * 	TypeAssertion  = "." "(" Type ")" .
+ * 	Arguments      = "(" [ ( ExpressionList | Type [ "," ExpressionList ] ) [ "..." ] [ "," ] ] ")" .
+ */
 func (p *parser) pexpr(x Expr, keep_parens bool) Expr {
 	if trace {
 		defer p.trace("pexpr")()
@@ -1702,13 +1760,15 @@ func newIndirect(pos Pos, typ Expr) Expr {
 	return o
 }
 
-// typeOrNil is like type_ but it returns nil if there was no type
-// instead of reporting an error.
-//
-//	Type     = TypeName | TypeLit | "(" Type ")" .
-//	TypeName = identifier | QualifiedIdent .
-//	TypeLit  = ArrayType | StructType | PointerType | FunctionType | InterfaceType |
-//		      SliceType | MapType | Channel_Type .
+/**
+ * typeOrNil is like type_ but it returns nil if there was no type
+ * instead of reporting an error.
+ *
+ * 	Type     = TypeName | TypeLit | "(" Type ")" .
+ * 	TypeName = identifier | QualifiedIdent .
+ * 	TypeLit  = ArrayType | StructType | PointerType | FunctionType | InterfaceType |
+ * 		      SliceType | MapType | Channel_Type .
+ */
 func (p *parser) typeOrNil() Expr {
 	typ := p.typeOrNilBase()
 	if typ != nil && p.gecko && p.tok == _Operator && p.op == GeckoQuestion {
@@ -1792,9 +1852,11 @@ func (p *parser) typeOrNilBase() Expr {
 		p.next()
 		t := p.type_()
 		p.want(_Rparen)
-		// The parser doesn't keep unnecessary parentheses.
-		// Set the flag below to keep them, for testing
-		// (see e.g. tests for go.dev/issue/68639).
+		/**
+		 * The parser doesn't keep unnecessary parentheses.
+		 * Set the flag below to keep them, for testing
+		 * (see e.g. tests for go.dev/issue/68639).
+		 */
 		const keep_parens = false
 		if keep_parens {
 			px := new(ParenExpr)
@@ -1871,9 +1933,11 @@ func (p *parser) arrayType(pos Pos, len Expr) Expr {
 		p.xnest--
 	}
 	if p.tok == _Comma {
-		// Trailing commas are accepted in type parameter
-		// lists but not in array type declarations.
-		// Accept for better error handling but complain.
+		/**
+		 * Trailing commas are accepted in type parameter
+		 * lists but not in array type declarations.
+		 * Accept for better error handling but complain.
+		 */
 		p.syntaxError("unexpected comma; expected ]")
 		p.next()
 	}
@@ -2003,9 +2067,11 @@ func (p *parser) addField(styp *StructType, pos Pos, name *Name, typ Expr, tag *
 	}
 }
 
-// FieldDecl      = (IdentifierList Type | AnonymousField) [ Tag ] .
-// AnonymousField = [ "*" ] TypeName .
-// Tag            = string_lit .
+/**
+ * FieldDecl      = (IdentifierList Type | AnonymousField) [ Tag ] .
+ * AnonymousField = [ "*" ] TypeName .
+ * Tag            = string_lit .
+ */
 func (p *parser) fieldDecl(styp *StructType) {
 	if trace {
 		defer p.trace("fieldDecl")()
@@ -2140,9 +2206,11 @@ func (p *parser) oliteral() *BasicLit {
 	return nil
 }
 
-// MethodSpec        = MethodName Signature | InterfaceTypeName .
-// MethodName        = identifier .
-// InterfaceTypeName = TypeName .
+/**
+ * MethodSpec        = MethodName Signature | InterfaceTypeName .
+ * MethodName        = identifier .
+ * InterfaceTypeName = TypeName .
+ */
 func (p *parser) methodDecl() *Field {
 	if trace {
 		defer p.trace("methodDecl")()
@@ -2161,9 +2229,11 @@ func (p *parser) methodDecl() *Field {
 		_, f.Type = p.funcType(context)
 
 	case _Lbrack:
-		// Careful dance: We don't know if we have a generic method m[T C](x T)
-		// or an embedded instantiated type T[P1, P2] (we accept generic methods
-		// for generality and robustness of parsing but complain with an error).
+		/**
+		 * Careful dance: We don't know if we have a generic method m[T C](x T)
+		 * or an embedded instantiated type T[P1, P2] (we accept generic methods
+		 * for generality and robustness of parsing but complain with an error).
+		 */
 		pos := p.pos()
 		p.next()
 
@@ -2189,9 +2259,11 @@ func (p *parser) methodDecl() *Field {
 		// types. Parse a parameter list and decide afterwards.
 		list := p.paramList(nil, nil, _Rbrack, false, false)
 		if len(list) == 0 {
-			// The type parameter list is not [] but we got nothing
-			// due to other errors (reported by paramList). Treat
-			// as if [] were absent.
+			/**
+			 * The type parameter list is not [] but we got nothing
+			 * due to other errors (reported by paramList). Treat
+			 * as if [] were absent.
+			 */
 			if p.tok == _Lparen {
 				f.Name = name
 				_, f.Type = p.funcType(context)
@@ -2391,9 +2463,11 @@ func (p *parser) paramDeclOrNil(name *Name, follow token) *Field {
 		f = p.embeddedElem(f)
 	}
 	if p.gecko && !p.geckoFuncResult && f.Name != nil && f.Type == nil {
-		// Gecko common mode allows untyped parameters. Result lists contain
-		// unnamed types ("func f(): (int, int)"), so they must keep the stock
-		// Go interpretation instead of receiving the inference sentinel.
+		/**
+		 * Gecko common mode allows untyped parameters. Result lists contain
+		 * unnamed types ("func f(): (int, int)"), so they must keep the stock
+		 * Go interpretation instead of receiving the inference sentinel.
+		 */
 		f.Type = NewName(pos, geckoUntypedParam)
 	}
 	if f.Name != nil || f.Type != nil {
@@ -2405,12 +2479,14 @@ func (p *parser) paramDeclOrNil(name *Name, follow token) *Field {
 	return nil
 }
 
-// Parameters    = "(" [ ParameterList [ "," ] ] ")" .
-// ParameterList = ParameterDecl { "," ParameterDecl } .
-// "(" or "[" has already been consumed.
-// If name != nil, it is the first name after "(" or "[".
-// If typ != nil, name must be != nil, and (name, typ) is the first field in the list.
-// In the result list, either all fields have a name, or no field has a name.
+/**
+ * Parameters    = "(" [ ParameterList [ "," ] ] ")" .
+ * ParameterList = ParameterDecl { "," ParameterDecl } .
+ * "(" or "[" has already been consumed.
+ * If name != nil, it is the first name after "(" or "[".
+ * If typ != nil, name must be != nil, and (name, typ) is the first field in the list.
+ * In the result list, either all fields have a name, or no field has a name.
+ */
 func (p *parser) paramList(name *Name, typ Expr, close token, requireNames, dddok bool) (list []*Field) {
 	if trace {
 		defer p.trace("paramList")()
@@ -2495,13 +2571,15 @@ func (p *parser) paramList(name *Name, typ Expr, close token, requireNames, dddo
 			}
 		}
 		if errPos.IsKnown() {
-			// Not all parameters are named because named != len(list).
-			// If named == typed, there must be parameters that have no types.
-			// They must be at the end of the parameter list, otherwise types
-			// would have been filled in by the right-to-left sweep above and
-			// there would be no error.
-			// If requireNames is set, the parameter list is a type parameter
-			// list.
+			/**
+			 * Not all parameters are named because named != len(list).
+			 * If named == typed, there must be parameters that have no types.
+			 * They must be at the end of the parameter list, otherwise types
+			 * would have been filled in by the right-to-left sweep above and
+			 * there would be no error.
+			 * If requireNames is set, the parameter list is a type parameter
+			 * list.
+			 */
 			var msg string
 			if named == typed {
 				errPos = end // position error at closing token ) or ]
@@ -2682,9 +2760,11 @@ func (p *parser) labeledStmtOrNil(label *Name) Stmt {
 	p.want(_Colon)
 
 	if p.tok == _Rbrace {
-		// We expect a statement (incl. an empty statement), which must be
-		// terminated by a semicolon. Because semicolons may be omitted before
-		// an _Rbrace, seeing an _Rbrace implies an empty statement.
+		/**
+		 * We expect a statement (incl. an empty statement), which must be
+		 * terminated by a semicolon. Because semicolons may be omitted before
+		 * an _Rbrace, seeing an _Rbrace implies an empty statement.
+		 */
 		e := new(EmptyStmt)
 		e.pos = p.pos()
 		s.Stmt = e
@@ -2855,10 +2935,12 @@ done:
 	case *ExprStmt:
 		cond = s.X
 	default:
-		// A common syntax error is to write '=' instead of '==',
-		// which turns an expression into an assignment. Provide
-		// a more explicit error message in that case to prevent
-		// further confusion.
+		/**
+		 * A common syntax error is to write '=' instead of '==',
+		 * which turns an expression into an assignment. Provide
+		 * a more explicit error message in that case to prevent
+		 * further confusion.
+		 */
 		var str string
 		if as, ok := s.(*AssignStmt); ok && as.Op == 0 {
 			// Emphasize complex Lhs and Rhs of assignment with parentheses to highlight '='.
@@ -2996,15 +3078,17 @@ func (p *parser) commClause() *CommClause {
 		p.next()
 		c.Comm = p.simpleStmt(nil, 0)
 
-		// The syntax restricts the possible simple statements here to:
-		//
-		//     lhs <- x (send statement)
-		//     <-x
-		//     lhs = <-x
-		//     lhs := <-x
-		//
-		// All these (and more) are recognized by simpleStmt and invalid
-		// syntax trees are flagged later, during type checking.
+		/**
+		 * The syntax restricts the possible simple statements here to:
+		 *
+		 *     lhs <- x (send statement)
+		 *     <-x
+		 *     lhs = <-x
+		 *     lhs := <-x
+		 *
+		 * All these (and more) are recognized by simpleStmt and invalid
+		 * syntax trees are flagged later, during type checking.
+		 */
 
 	case _Default:
 		p.next()
@@ -3021,13 +3105,15 @@ func (p *parser) commClause() *CommClause {
 	return c
 }
 
-// stmtOrNil parses a statement if one is present, or else returns nil.
-//
-//	Statement =
-//		Declaration | LabeledStmt | SimpleStmt |
-//		GoStmt | ReturnStmt | BreakStmt | ContinueStmt | GotoStmt |
-//		FallthroughStmt | Block | IfStmt | SwitchStmt | SelectStmt | ForStmt |
-//		DeferStmt .
+/**
+ * stmtOrNil parses a statement if one is present, or else returns nil.
+ *
+ * 	Statement =
+ * 		Declaration | LabeledStmt | SimpleStmt |
+ * 		GoStmt | ReturnStmt | BreakStmt | ContinueStmt | GotoStmt |
+ * 		FallthroughStmt | Block | IfStmt | SwitchStmt | SelectStmt | ForStmt |
+ * 		DeferStmt .
+ */
 func (p *parser) stmtOrNil() Stmt {
 	if trace {
 		defer p.trace("stmt " + p.tok.String())()
@@ -3168,11 +3254,13 @@ func (p *parser) stmtList() (list []Stmt) {
 	return
 }
 
-// argList parses a possibly empty, comma-separated list of arguments,
-// optionally followed by a comma (if not empty), and closed by ")".
-// The last argument may be followed by "...".
-//
-// argList = [ arg { "," arg } [ "..." ] [ "," ] ] ")" .
+/**
+ * argList parses a possibly empty, comma-separated list of arguments,
+ * optionally followed by a comma (if not empty), and closed by ")".
+ * The last argument may be followed by "...".
+ *
+ * argList = [ arg { "," arg } [ "..." ] [ "," ] ] ")" .
+ */
 func (p *parser) argList() (list []Expr, hasDots bool) {
 	if trace {
 		defer p.trace("argList")()
@@ -3308,14 +3396,16 @@ func (p *parser) exprList() Expr {
 	return x
 }
 
-// typeList parses a non-empty, comma-separated list of types,
-// optionally followed by a comma. If strict is set to false,
-// the first element may also be a (non-type) expression.
-// If there is more than one argument, the result is a *ListExpr.
-// The comma result indicates whether there was a (separating or
-// trailing) comma.
-//
-// typeList = arg { "," arg } [ "," ] .
+/**
+ * typeList parses a non-empty, comma-separated list of types,
+ * optionally followed by a comma. If strict is set to false,
+ * the first element may also be a (non-type) expression.
+ * If there is more than one argument, the result is a *ListExpr.
+ * The comma result indicates whether there was a (separating or
+ * trailing) comma.
+ *
+ * typeList = arg { "," arg } [ "," ] .
+ */
 func (p *parser) typeList(strict bool) (x Expr, comma bool) {
 	if trace {
 		defer p.trace("typeList")()

@@ -66,10 +66,12 @@ func hasGeckoSources(dir string) bool {
 	return false
 }
 
-// PackageModuleInfo returns information about the module that provides
-// a given package. If modules are not enabled or if the package is in the
-// standard library or if the package was not successfully loaded with
-// LoadPackages or ImportFromFiles, nil is returned.
+/**
+ * PackageModuleInfo returns information about the module that provides
+ * a given package. If modules are not enabled or if the package is in the
+ * standard library or if the package was not successfully loaded with
+ * LoadPackages or ImportFromFiles, nil is returned.
+ */
 func PackageModuleInfo(ld *Loader, ctx context.Context, pkgpath string) *modinfo.ModulePublic {
 	if isStandardImportPath(pkgpath) || !ld.Enabled() {
 		return nil
@@ -83,10 +85,12 @@ func PackageModuleInfo(ld *Loader, ctx context.Context, pkgpath string) *modinfo
 	return moduleInfo(ld, ctx, rs, m, 0, nil)
 }
 
-// PackageModRoot returns the module root directory for the module that provides
-// a given package. If modules are not enabled or if the package is in the
-// standard library or if the package was not successfully loaded with
-// LoadPackages or ImportFromFiles, the empty string is returned.
+/**
+ * PackageModRoot returns the module root directory for the module that provides
+ * a given package. If modules are not enabled or if the package is in the
+ * standard library or if the package was not successfully loaded with
+ * LoadPackages or ImportFromFiles, the empty string is returned.
+ */
 func PackageModRoot(ld *Loader, ctx context.Context, pkgpath string) string {
 	if isStandardImportPath(pkgpath) || !ld.Enabled() || cfg.BuildMod == "vendor" {
 		return ""
@@ -160,17 +164,19 @@ func addUpdate(ld *Loader, ctx context.Context, m *modinfo.ModulePublic) {
 	if _, ok := errors.AsType[*NoMatchingVersionError](err); ok ||
 		errors.Is(err, fs.ErrNotExist) ||
 		errors.Is(err, ErrDisallowed) {
-		// Ignore "no matching version" and "not found" errors.
-		// This means the proxy has no matching version or no versions at all.
-		//
-		// Ignore "disallowed" errors. This means the current version is
-		// excluded or retracted and there are no higher allowed versions.
-		//
-		// We should report other errors though. An attacker that controls the
-		// network shouldn't be able to hide versions by interfering with
-		// the HTTPS connection. An attacker that controls the proxy may still
-		// hide versions, since the "list" and "latest" endpoints are not
-		// authenticated.
+		/**
+		 * Ignore "no matching version" and "not found" errors.
+		 * This means the proxy has no matching version or no versions at all.
+		 *
+		 * Ignore "disallowed" errors. This means the current version is
+		 * excluded or retracted and there are no higher allowed versions.
+		 *
+		 * We should report other errors though. An attacker that controls the
+		 * network shouldn't be able to hide versions by interfering with
+		 * the HTTPS connection. An attacker that controls the proxy may still
+		 * hide versions, since the "list" and "latest" endpoints are not
+		 * authenticated.
+		 */
 		return
 	} else if err != nil {
 		if m.Error == nil {
@@ -188,10 +194,12 @@ func addUpdate(ld *Loader, ctx context.Context, m *modinfo.ModulePublic) {
 	}
 }
 
-// mergeOrigin returns the union of data from two origins,
-// returning either a new origin or one of its unmodified arguments.
-// If the two origins conflict including if either is nil,
-// mergeOrigin returns nil.
+/**
+ * mergeOrigin returns the union of data from two origins,
+ * returning either a new origin or one of its unmodified arguments.
+ * If the two origins conflict including if either is nil,
+ * mergeOrigin returns nil.
+ */
 func mergeOrigin(m1, m2 *codehost.Origin) *codehost.Origin {
 	if m1 == nil || m2 == nil {
 		return nil
@@ -243,13 +251,17 @@ func mergeOrigin(m1, m2 *codehost.Origin) *codehost.Origin {
 	}
 }
 
-// addVersions fills in m.Versions with the list of known versions.
-// Excluded versions will be omitted. If listRetracted is false, retracted
-// versions will also be omitted.
+/**
+ * addVersions fills in m.Versions with the list of known versions.
+ * Excluded versions will be omitted. If listRetracted is false, retracted
+ * versions will also be omitted.
+ */
 func addVersions(ld *Loader, ctx context.Context, m *modinfo.ModulePublic, listRetracted bool) {
-	// TODO(bcmills): Would it make sense to check for reuse here too?
-	// Perhaps that doesn't buy us much, though: we would always have to fetch
-	// all of the version tags to list the available versions anyway.
+	/**
+	 * TODO(bcmills): Would it make sense to check for reuse here too?
+	 * Perhaps that doesn't buy us much, though: we would always have to fetch
+	 * all of the version tags to list the available versions anyway.
+	 */
 
 	allowed := ld.CheckAllowed
 	if listRetracted {
@@ -274,14 +286,16 @@ func addRetraction(ld *Loader, ctx context.Context, m *modinfo.ModulePublic) {
 	if err == nil {
 		return
 	} else if _, ok := errors.AsType[*NoMatchingVersionError](err); ok || errors.Is(err, fs.ErrNotExist) {
-		// Ignore "no matching version" and "not found" errors.
-		// This means the proxy has no matching version or no versions at all.
-		//
-		// We should report other errors though. An attacker that controls the
-		// network shouldn't be able to hide versions by interfering with
-		// the HTTPS connection. An attacker that controls the proxy may still
-		// hide versions, since the "list" and "latest" endpoints are not
-		// authenticated.
+		/**
+		 * Ignore "no matching version" and "not found" errors.
+		 * This means the proxy has no matching version or no versions at all.
+		 *
+		 * We should report other errors though. An attacker that controls the
+		 * network shouldn't be able to hide versions by interfering with
+		 * the HTTPS connection. An attacker that controls the proxy may still
+		 * hide versions, since the "list" and "latest" endpoints are not
+		 * authenticated.
+		 */
 		return
 	} else if retractErr, ok := errors.AsType[*ModuleRetractedError](err); ok {
 		if len(retractErr.Rationale) == 0 {
@@ -299,14 +313,16 @@ func addRetraction(ld *Loader, ctx context.Context, m *modinfo.ModulePublic) {
 func addDeprecation(ld *Loader, ctx context.Context, m *modinfo.ModulePublic) {
 	deprecation, err := CheckDeprecation(ld, ctx, module.Version{Path: m.Path, Version: m.Version})
 	if _, ok := errors.AsType[*NoMatchingVersionError](err); ok || errors.Is(err, fs.ErrNotExist) {
-		// Ignore "no matching version" and "not found" errors.
-		// This means the proxy has no matching version or no versions at all.
-		//
-		// We should report other errors though. An attacker that controls the
-		// network shouldn't be able to hide versions by interfering with
-		// the HTTPS connection. An attacker that controls the proxy may still
-		// hide versions, since the "list" and "latest" endpoints are not
-		// authenticated.
+		/**
+		 * Ignore "no matching version" and "not found" errors.
+		 * This means the proxy has no matching version or no versions at all.
+		 *
+		 * We should report other errors though. An attacker that controls the
+		 * network shouldn't be able to hide versions by interfering with
+		 * the HTTPS connection. An attacker that controls the proxy may still
+		 * hide versions, since the "list" and "latest" endpoints are not
+		 * authenticated.
+		 */
 		return
 	}
 	if err != nil {
@@ -318,9 +334,11 @@ func addDeprecation(ld *Loader, ctx context.Context, m *modinfo.ModulePublic) {
 	m.Deprecated = deprecation
 }
 
-// moduleInfo returns information about module m, loaded from the requirements
-// in rs (which may be nil to indicate that m was not loaded from a requirement
-// graph).
+/**
+ * moduleInfo returns information about module m, loaded from the requirements
+ * in rs (which may be nil to indicate that m was not loaded from a requirement
+ * graph).
+ */
 func moduleInfo(ld *Loader, ctx context.Context, rs *Requirements, m module.Version, mode ListMode, reuse map[module.Version]*modinfo.ModulePublic) *modinfo.ModulePublic {
 	if m.Version == "" && ld.MainModules.Contains(m.Path) {
 		info := &modinfo.ModulePublic{
@@ -426,21 +444,25 @@ func moduleInfo(ld *Loader, ctx context.Context, rs *Requirements, m module.Vers
 	r := Replacement(ld, m)
 	if r.Path == "" {
 		if cfg.BuildMod == "vendor" {
-			// It's tempting to fill in the "Dir" field to point within the vendor
-			// directory, but that would be misleading: the vendor directory contains
-			// a flattened package tree, not complete modules, and it can even
-			// interleave packages from different modules if one module path is a
-			// prefix of the other.
+			/**
+			 * It's tempting to fill in the "Dir" field to point within the vendor
+			 * directory, but that would be misleading: the vendor directory contains
+			 * a flattened package tree, not complete modules, and it can even
+			 * interleave packages from different modules if one module path is a
+			 * prefix of the other.
+			 */
 		} else {
 			completeFromModCache(info)
 		}
 		return info
 	}
 
-	// Don't hit the network to fill in extra data for replaced modules.
-	// The original resolved Version and Time don't matter enough to be
-	// worth the cost, and we're going to overwrite the GoMod and Dir from the
-	// replacement anyway. See https://golang.org/issue/27859.
+	/**
+	 * Don't hit the network to fill in extra data for replaced modules.
+	 * The original resolved Version and Time don't matter enough to be
+	 * worth the cost, and we're going to overwrite the GoMod and Dir from the
+	 * replacement anyway. See https://golang.org/issue/27859.
+	 */
 	info.Replace = &modinfo.ModulePublic{
 		Path:    r.Path,
 		Version: r.Version,
@@ -466,9 +488,11 @@ func moduleInfo(ld *Loader, ctx context.Context, rs *Requirements, m module.Vers
 	return info
 }
 
-// findModule searches for the module that contains the package at path.
-// If the package was loaded, its containing module and true are returned.
-// Otherwise, module.Version{} and false are returned.
+/**
+ * findModule searches for the module that contains the package at path.
+ * If the package was loaded, its containing module and true are returned.
+ * Otherwise, module.Version{} and false are returned.
+ */
 func findModule(pld *packageLoader, path string) (module.Version, bool) {
 	if pkg, ok := pld.pkgCache.Get(path); ok {
 		return pkg.mod, pkg.mod != module.Version{}
@@ -477,11 +501,13 @@ func findModule(pld *packageLoader, path string) (module.Version, bool) {
 }
 
 func ModInfoProg(info string, isgccgo bool) []byte {
-	// Inject an init function to set runtime.modinfo.
-	// This is only used for gccgo - with gc we hand the info directly to the linker.
-	// The init function has the drawback that packages may want to
-	// look at the module info in their init functions (see issue 29628),
-	// which won't work. See also issue 30344.
+	/**
+	 * Inject an init function to set runtime.modinfo.
+	 * This is only used for gccgo - with gc we hand the info directly to the linker.
+	 * The init function has the drawback that packages may want to
+	 * look at the module info in their init functions (see issue 29628),
+	 * which won't work. See also issue 30344.
+	 */
 	if isgccgo {
 		return fmt.Appendf(nil, `package main
 import _ "unsafe"

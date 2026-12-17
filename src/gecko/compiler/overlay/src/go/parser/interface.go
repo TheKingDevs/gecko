@@ -19,9 +19,11 @@ import (
 	"strings"
 )
 
-// If src != nil, readSource converts src to a []byte if possible;
-// otherwise it returns an error. If src == nil, readSource returns
-// the result of reading the file specified by filename.
+/**
+ * If src != nil, readSource converts src to a []byte if possible;
+ * otherwise it returns an error. If src == nil, readSource returns
+ * the result of reading the file specified by filename.
+ */
 func readSource(filename string, src any) ([]byte, error) {
 	if src != nil {
 		switch s := src.(type) {
@@ -42,9 +44,11 @@ func readSource(filename string, src any) ([]byte, error) {
 	return os.ReadFile(filename)
 }
 
-// A Mode value is a set of flags (or 0).
-// They control the amount of source code parsed and other optional
-// parser functionality.
+/**
+ * A Mode value is a set of flags (or 0).
+ * They control the amount of source code parsed and other optional
+ * parser functionality.
+ */
 type Mode uint
 
 const (
@@ -58,30 +62,32 @@ const (
 	AllErrors            = SpuriousErrors             // report all errors (not just the first 10 on different lines)
 )
 
-// ParseFile parses the source code of a single Go source file and returns
-// the corresponding [ast.File] node. The source code may be provided via
-// the filename of the source file, or via the src parameter.
-//
-// If src != nil, ParseFile parses the source from src and the filename is
-// only used when recording position information. The type of the argument
-// for the src parameter must be string, []byte, or [io.Reader].
-// If src == nil, ParseFile parses the file specified by filename.
-//
-// The mode parameter controls the amount of source text parsed and
-// other optional parser functionality. If the [SkipObjectResolution]
-// mode bit is set (recommended), the object resolution phase of
-// parsing will be skipped, causing File.Scope, File.Unresolved, and
-// all Ident.Obj fields to be nil. Those fields are deprecated; see
-// [ast.Object] for details.
-//
-// Position information is recorded in the file set fset, which must not be
-// nil.
-//
-// If the source couldn't be read, the returned AST is nil and the error
-// indicates the specific failure. If the source was read but syntax
-// errors were found, the result is a partial AST (with [ast.Bad]* nodes
-// representing the fragments of erroneous source code). Multiple errors
-// are returned via a scanner.ErrorList which is sorted by source position.
+/**
+ * ParseFile parses the source code of a single Go source file and returns
+ * the corresponding [ast.File] node. The source code may be provided via
+ * the filename of the source file, or via the src parameter.
+ *
+ * If src != nil, ParseFile parses the source from src and the filename is
+ * only used when recording position information. The type of the argument
+ * for the src parameter must be string, []byte, or [io.Reader].
+ * If src == nil, ParseFile parses the file specified by filename.
+ *
+ * The mode parameter controls the amount of source text parsed and
+ * other optional parser functionality. If the [SkipObjectResolution]
+ * mode bit is set (recommended), the object resolution phase of
+ * parsing will be skipped, causing File.Scope, File.Unresolved, and
+ * all Ident.Obj fields to be nil. Those fields are deprecated; see
+ * [ast.Object] for details.
+ *
+ * Position information is recorded in the file set fset, which must not be
+ * nil.
+ *
+ * If the source couldn't be read, the returned AST is nil and the error
+ * indicates the specific failure. If the source was read but syntax
+ * errors were found, the result is a partial AST (with [ast.Bad]* nodes
+ * representing the fragments of erroneous source code). Multiple errors
+ * are returned via a scanner.ErrorList which is sorted by source position.
+ */
 func ParseFile(fset *token.FileSet, filename string, src any, mode Mode) (f *ast.File, err error) {
 	if fset == nil {
 		panic("parser.ParseFile: no token.FileSet provided (fset == nil)")
@@ -109,9 +115,11 @@ func ParseFile(fset *token.FileSet, filename string, src any, mode Mode) (f *ast
 
 		// set result values
 		if f == nil {
-			// source is not a valid Go source file - satisfy
-			// ParseFile API and return a valid (but) empty
-			// *ast.File
+			/**
+			 * source is not a valid Go source file - satisfy
+			 * ParseFile API and return a valid (but) empty
+			 * *ast.File
+			 */
 			f = &ast.File{
 				Name:  new(ast.Ident),
 				Scope: ast.NewScope(nil),
@@ -131,10 +139,12 @@ func ParseFile(fset *token.FileSet, filename string, src any, mode Mode) (f *ast
 	p.init(file, text, mode)
 	f = p.parseFile()
 
-	// Standard library packages declare their imports explicitly and sit
-	// below every helper package: injecting runtime imports there would
-	// create import cycles. Migrated std .gk files must not use native
-	// print/input/null-safety helpers.
+	/**
+	 * Standard library packages declare their imports explicitly and sit
+	 * below every helper package: injecting runtime imports there would
+	 * create import cycles. Migrated std .gk files must not use native
+	 * print/input/null-safety helpers.
+	 */
 	inStd := false
 	if goroot := runtime.GOROOT(); goroot != "" {
 		if rel, err := filepath.Rel(filepath.Join(goroot, "src"), filename); err == nil && !strings.HasPrefix(rel, "..") {
@@ -142,10 +152,12 @@ func ParseFile(fset *token.FileSet, filename string, src any, mode Mode) (f *ast
 		}
 	}
 	if !inStd && (strings.HasSuffix(filename, ".gk.go") || strings.HasSuffix(filename, ".gk")) && f != nil {
-		// The patched compiler injects fmt for native print/println/template
-		// lowering and bufio/os/reflect/strings for the runtime helpers
-		// (input, null safety). Tell cmd/go about them so importcfg
-		// contains the packages. This applies only to Gecko files.
+		/**
+		 * The patched compiler injects fmt for native print/println/template
+		 * lowering and bufio/os/reflect/strings for the runtime helpers
+		 * (input, null safety). Tell cmd/go about them so importcfg
+		 * contains the packages. This applies only to Gecko files.
+		 */
 		for _, path := range []string{`"bufio"`, `"fmt"`, `"os"`, `"reflect"`, `"strings"`} {
 			spec := &ast.ImportSpec{Path: &ast.BasicLit{Kind: token.STRING, Value: path}}
 			f.Imports = append(f.Imports, spec)
@@ -156,23 +168,25 @@ func ParseFile(fset *token.FileSet, filename string, src any, mode Mode) (f *ast
 	return
 }
 
-// ParseDir calls [ParseFile] for all files with names ending in ".go" in the
-// directory specified by path and returns a map of package name -> package
-// AST with all the packages found.
-//
-// If filter != nil, only the files with [fs.FileInfo] entries passing through
-// the filter (and ending in ".go") are considered. The mode bits are passed
-// to [ParseFile] unchanged. Position information is recorded in fset, which
-// must not be nil.
-//
-// If the directory couldn't be read, a nil map and the respective error are
-// returned. If a parse error occurred, a non-nil but incomplete map and the
-// first error encountered are returned.
-//
-// Deprecated: ParseDir does not consider build tags when associating
-// files with packages. For precise information about the relationship
-// between packages and files, use golang.org/x/tools/go/packages,
-// which can also optionally parse and type-check the files too.
+/**
+ * ParseDir calls [ParseFile] for all files with names ending in ".go" in the
+ * directory specified by path and returns a map of package name -> package
+ * AST with all the packages found.
+ *
+ * If filter != nil, only the files with [fs.FileInfo] entries passing through
+ * the filter (and ending in ".go") are considered. The mode bits are passed
+ * to [ParseFile] unchanged. Position information is recorded in fset, which
+ * must not be nil.
+ *
+ * If the directory couldn't be read, a nil map and the respective error are
+ * returned. If a parse error occurred, a non-nil but incomplete map and the
+ * first error encountered are returned.
+ *
+ * Deprecated: ParseDir does not consider build tags when associating
+ * files with packages. For precise information about the relationship
+ * between packages and files, use golang.org/x/tools/go/packages,
+ * which can also optionally parse and type-check the files too.
+ */
 func ParseDir(fset *token.FileSet, path string, filter func(fs.FileInfo) bool, mode Mode) (pkgs map[string]*ast.Package, first error) {
 	list, err := os.ReadDir(path)
 	if err != nil {
@@ -213,16 +227,18 @@ func ParseDir(fset *token.FileSet, path string, filter func(fs.FileInfo) bool, m
 	return
 }
 
-// ParseExprFrom is a convenience function for parsing an expression.
-// The arguments have the same meaning as for [ParseFile], but the source must
-// be a valid Go (type or value) expression. Specifically, fset must not
-// be nil.
-//
-// If the source couldn't be read, the returned AST is nil and the error
-// indicates the specific failure. If the source was read but syntax
-// errors were found, the result is a partial AST (with [ast.Bad]* nodes
-// representing the fragments of erroneous source code). Multiple errors
-// are returned via a scanner.ErrorList which is sorted by source position.
+/**
+ * ParseExprFrom is a convenience function for parsing an expression.
+ * The arguments have the same meaning as for [ParseFile], but the source must
+ * be a valid Go (type or value) expression. Specifically, fset must not
+ * be nil.
+ *
+ * If the source couldn't be read, the returned AST is nil and the error
+ * indicates the specific failure. If the source was read but syntax
+ * errors were found, the result is a partial AST (with [ast.Bad]* nodes
+ * representing the fragments of erroneous source code). Multiple errors
+ * are returned via a scanner.ErrorList which is sorted by source position.
+ */
 func ParseExprFrom(fset *token.FileSet, filename string, src any, mode Mode) (expr ast.Expr, err error) {
 	if fset == nil {
 		panic("parser.ParseExprFrom: no token.FileSet provided (fset == nil)")
@@ -270,13 +286,15 @@ func ParseExprFrom(fset *token.FileSet, filename string, src any, mode Mode) (ex
 	return
 }
 
-// ParseExpr is a convenience function for obtaining the AST of an expression x.
-// The position information recorded in the AST is undefined. The filename used
-// in error messages is the empty string.
-//
-// If syntax errors were found, the result is a partial AST (with [ast.Bad]* nodes
-// representing the fragments of erroneous source code). Multiple errors are
-// returned via a scanner.ErrorList which is sorted by source position.
+/**
+ * ParseExpr is a convenience function for obtaining the AST of an expression x.
+ * The position information recorded in the AST is undefined. The filename used
+ * in error messages is the empty string.
+ *
+ * If syntax errors were found, the result is a partial AST (with [ast.Bad]* nodes
+ * representing the fragments of erroneous source code). Multiple errors are
+ * returned via a scanner.ErrorList which is sorted by source position.
+ */
 func ParseExpr(x string) (ast.Expr, error) {
 	return ParseExprFrom(token.NewFileSet(), "", []byte(x), 0)
 }

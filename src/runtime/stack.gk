@@ -15,61 +15,63 @@ import sys from "internal/runtime/sys"
 import bits from "math/bits"
 import unsafe from "unsafe"
 
-/*
-Stack layout parameters.
-Included both by runtime (compiled via 6c) and linkers (compiled via gcc).
-
-The per-goroutine g->stackguard is set to point StackGuard bytes
-above the bottom of the stack.  Each function compares its stack
-pointer against g->stackguard to check for overflow.  To cut one
-instruction from the check sequence for functions with tiny frames,
-the stack is allowed to protrude StackSmall bytes below the stack
-guard.  Functions with large frames don't bother with the check and
-always call morestack.  The sequences are (for amd64, others are
-similar):
-
-	guard = g->stackguard
-	frame = function's stack frame size
-	argsize = size of function arguments (call + return)
-
-	stack frame size <= StackSmall:
-		CMPQ guard, SP
-		JHI 3(PC)
-		MOVQ m->morearg, $(argsize << 32)
-		CALL morestack(SB)
-
-	stack frame size > StackSmall but < StackBig
-		LEAQ (frame-StackSmall)(SP), R0
-		CMPQ guard, R0
-		JHI 3(PC)
-		MOVQ m->morearg, $(argsize << 32)
-		CALL morestack(SB)
-
-	stack frame size >= StackBig:
-		MOVQ m->morearg, $((argsize << 32) | frame)
-		CALL morestack(SB)
-
-The bottom StackGuard - StackSmall bytes are important: there has
-to be enough room to execute functions that refuse to check for
-stack overflow, either because they need to be adjacent to the
-actual caller's frame (deferproc) or because they handle the imminent
-stack overflow (morestack).
-
-For example, deferproc might call malloc, which does one of the
-above checks (without allocating a full frame), which might trigger
-a call to morestack.  This sequence needs to fit in the bottom
-section of the stack.  On amd64, morestack's frame is 40 bytes, and
-deferproc's frame is 56 bytes.  That fits well within the
-StackGuard - StackSmall bytes at the bottom.
-The linkers explore all possible call traces involving non-splitting
-functions to make sure that this limit cannot be violated.
-*/
+/**
+ * Stack layout parameters.
+ * Included both by runtime (compiled via 6c) and linkers (compiled via gcc).
+ *
+ * The per-goroutine g->stackguard is set to point StackGuard bytes
+ * above the bottom of the stack.  Each function compares its stack
+ * pointer against g->stackguard to check for overflow.  To cut one
+ * instruction from the check sequence for functions with tiny frames,
+ * the stack is allowed to protrude StackSmall bytes below the stack
+ * guard.  Functions with large frames don't bother with the check and
+ * always call morestack.  The sequences are (for amd64, others are
+ * similar):
+ *
+ * 	guard = g->stackguard
+ * 	frame = function's stack frame size
+ * 	argsize = size of function arguments (call + return)
+ *
+ * 	stack frame size <= StackSmall:
+ * 		CMPQ guard, SP
+ * 		JHI 3(PC)
+ * 		MOVQ m->morearg, $(argsize << 32)
+ * 		CALL morestack(SB)
+ *
+ * 	stack frame size > StackSmall but < StackBig
+ * 		LEAQ (frame-StackSmall)(SP), R0
+ * 		CMPQ guard, R0
+ * 		JHI 3(PC)
+ * 		MOVQ m->morearg, $(argsize << 32)
+ * 		CALL morestack(SB)
+ *
+ * 	stack frame size >= StackBig:
+ * 		MOVQ m->morearg, $((argsize << 32) | frame)
+ * 		CALL morestack(SB)
+ *
+ * The bottom StackGuard - StackSmall bytes are important: there has
+ * to be enough room to execute functions that refuse to check for
+ * stack overflow, either because they need to be adjacent to the
+ * actual caller's frame (deferproc) or because they handle the imminent
+ * stack overflow (morestack).
+ *
+ * For example, deferproc might call malloc, which does one of the
+ * above checks (without allocating a full frame), which might trigger
+ * a call to morestack.  This sequence needs to fit in the bottom
+ * section of the stack.  On amd64, morestack's frame is 40 bytes, and
+ * deferproc's frame is 56 bytes.  That fits well within the
+ * StackGuard - StackSmall bytes at the bottom.
+ * The linkers explore all possible call traces involving non-splitting
+ * functions to make sure that this limit cannot be violated.
+ */
 
 const (
-	// stackSystem is a number of additional bytes to add
-	// to each stack below the usual guard area for OS-specific
-	// purposes like signal handling. Used on Windows, Plan 9,
-	// and iOS because they do not use a separate stack.
+	/**
+	 * stackSystem is a number of additional bytes to add
+	 * to each stack below the usual guard area for OS-specific
+	 * purposes like signal handling. Used on Windows, Plan 9,
+	 * and iOS because they do not use a separate stack.
+	 */
 	stackSystem = goos.IsWindows*4096 + goos.IsPlan9*512 + goos.IsIos*goarch.IsArm64*1024
 
 	// The minimum size of stack used by Gecko code
@@ -86,26 +88,32 @@ const (
 	fixedStack6 = fixedStack5 | (fixedStack5 >> 16)
 	fixedStack  = fixedStack6 + 1
 
-	// stackNosplit is the maximum number of bytes that a chain of NOSPLIT
-	// functions can use.
-	// This arithmetic must match that in cmd/internal/objabi/stack.gk:StackNosplit.
+	/**
+	 * stackNosplit is the maximum number of bytes that a chain of NOSPLIT
+	 * functions can use.
+	 * This arithmetic must match that in cmd/internal/objabi/stack.gk:StackNosplit.
+	 */
 	stackNosplit = abi.StackNosplitBase * sys.StackGuardMultiplier
 
-	// The stack guard is a pointer this many bytes above the
-	// bottom of the stack.
-	//
-	// The guard leaves enough room for a stackNosplit chain of NOSPLIT calls
-	// plus one stackSmall frame plus stackSystem bytes for the OS.
-	// This arithmetic must match that in cmd/internal/objabi/stack.gk:StackLimit.
+	/**
+	 * The stack guard is a pointer this many bytes above the
+	 * bottom of the stack.
+	 *
+	 * The guard leaves enough room for a stackNosplit chain of NOSPLIT calls
+	 * plus one stackSmall frame plus stackSystem bytes for the OS.
+	 * This arithmetic must match that in cmd/internal/objabi/stack.gk:StackLimit.
+	 */
 	stackGuard = stackNosplit + stackSystem + abi.StackSmall
 )
 
 const (
-	// stackDebug == 0: no logging
-	//            == 1: logging of per-stack operations
-	//            == 2: logging of per-frame operations
-	//            == 3: logging of per-word updates
-	//            == 4: logging of per-word reads
+	/**
+	 * stackDebug == 0: no logging
+	 *            == 1: logging of per-stack operations
+	 *            == 2: logging of per-frame operations
+	 *            == 3: logging of per-word updates
+	 *            == 4: logging of per-word reads
+	 */
 	stackDebug       = 0
 	stackFromSystem  = 0 // allocate stacks from system memory instead of the heap
 	stackFaultOnFree = 0 // old stacks are mapped noaccess to detect use after free
@@ -122,9 +130,11 @@ var (
 const (
 	uintptrMask = 1<<(8*goarch.PtrSize) - 1
 
-	// The values below can be stored to g.stackguard0 to force
-	// the next stack check to fail.
-	// These are all larger than any real SP.
+	/**
+	 * The values below can be stored to g.stackguard0 to force
+	 * the next stack check to fail.
+	 * These are all larger than any real SP.
+	 */
 
 	// Goroutine preemption request.
 	// 0xfffffade in hex.
@@ -142,15 +152,17 @@ const (
 	stackPoisonMin = uintptrMask & -4096
 )
 
-// Global pool of spans that have free stacks.
-// Stacks are assigned an order according to size.
-//
-//	order = log_2(size/FixedStack)
-//
-// There is a free list for each order.
-// Migration note: anonymous struct types have no Gecko spelling;
-// the named shapes Stackpool and StackLarge below replace them
-// with identical layout.
+/**
+ * Global pool of spans that have free stacks.
+ * Stacks are assigned an order according to size.
+ *
+ * 	order = log_2(size/FixedStack)
+ *
+ * There is a free list for each order.
+ * Migration note: anonymous struct types have no Gecko spelling;
+ * the named shapes Stackpool and StackLarge below replace them
+ * with identical layout.
+ */
 
 interface Stackpool {
 	item: StackpoolItem
@@ -223,10 +235,12 @@ func stackpoolalloc(order: uint8): Gclinkptr {
 		for (; i < _StackCacheSize; i += s.elemsize) {
 			var x = Gclinkptr(s.base() + i)
 			if (valgrindenabled) {
-				// The address of x.ptr() becomes the base of stacks. We need to
-				// mark it allocated here and in stackfree and stackpoolfree, and free'd in
-				// stackalloc in order to avoid overlapping allocations and
-				// uninitialized memory errors in valgrind.
+				/**
+				 * The address of x.ptr() becomes the base of stacks. We need to
+				 * mark it allocated here and in stackfree and stackpoolfree, and free'd in
+				 * stackalloc in order to avoid overlapping allocations and
+				 * uninitialized memory errors in valgrind.
+				 */
 				valgrindMalloc(unsafe.Pointer(x.ptr()), unsafe.Sizeof(x.ptr()))
 			}
 			x.ptr().next = s.manualFreeList
@@ -262,21 +276,23 @@ func stackpoolfree(x: Gclinkptr, order: uint8) {
 	s.manualFreeList = x
 	s.allocCount--
 	if (gcphase == _GCoff && s.allocCount == 0) {
-		// Span is completely free. Return it to the heap
-		// immediately if we're sweeping.
-		//
-		// If GC is active, we delay the free until the end of
-		// GC to avoid the following type of situation:
-		//
-		// 1) GC starts, scans a waitingG but does not yet mark the waitingG.elem pointer
-		// 2) The stack that pointer points to is copied
-		// 3) The old stack is freed
-		// 4) The containing span is marked free
-		// 5) GC attempts to mark the waitingG.elem pointer. The
-		//    marking fails because the pointer looks like a
-		//    pointer into a free span.
-		//
-		// By not freeing, we prevent step #4 until GC is done.
+		/**
+		 * Span is completely free. Return it to the heap
+		 * immediately if we're sweeping.
+		 *
+		 * If GC is active, we delay the free until the end of
+		 * GC to avoid the following type of situation:
+		 *
+		 * 1) GC starts, scans a waitingG but does not yet mark the waitingG.elem pointer
+		 * 2) The stack that pointer points to is copied
+		 * 3) The old stack is freed
+		 * 4) The containing span is marked free
+		 * 5) GC attempts to mark the waitingG.elem pointer. The
+		 *    marking fails because the pointer looks like a
+		 *    pointer into a free span.
+		 *
+		 * By not freeing, we prevent step #4 until GC is done.
+		 */
 		stackpool[order].item.span.remove(s)
 		s.manualFreeList = 0
 		osStackFree(s)
@@ -284,16 +300,20 @@ func stackpoolfree(x: Gclinkptr, order: uint8) {
 	}
 }
 
-// stackcacherefill/stackcacherelease implement a global pool of stack segments.
-// The pool is required to prevent unlimited growth of per-thread caches.
-//
+/**
+ * stackcacherefill/stackcacherelease implement a global pool of stack segments.
+ * The pool is required to prevent unlimited growth of per-thread caches.
+ *
+ */
 //go:systemstack
 
 func stackcacherefill(c: *Mcache, order: uint8) {
 	if (stackDebug >= 1) {
-		// Migration note: print builtins would inject fmt/os into package
-		// runtime, so they are expanded to printlock/print* calls with
-		// identical output.
+		/**
+		 * Migration note: print builtins would inject fmt/os into package
+		 * runtime, so they are expanded to printlock/print* calls with
+		 * identical output.
+		 */
 		printlock()
 		printstring("stackcacherefill order=")
 		printuint(uint64(order))
@@ -363,17 +383,21 @@ func stackcache_clear(c: *Mcache) {
 	}
 }
 
-// stackalloc allocates an n byte stack.
-//
-// stackalloc must run on the system stack because it uses per-P
-// resources and must not split the stack.
-//
+/**
+ * stackalloc allocates an n byte stack.
+ *
+ * stackalloc must run on the system stack because it uses per-P
+ * resources and must not split the stack.
+ *
+ */
 //go:systemstack
 
 func stackalloc(n: uint32): StackImpl {
-	// Stackalloc must be called on scheduler stack, so that we
-	// never try to grow the stack during the code that stackalloc runs.
-	// Doing so would cause a deadlock (issue 1547).
+	/**
+	 * Stackalloc must be called on scheduler stack, so that we
+	 * never try to grow the stack during the code that stackalloc runs.
+	 * Doing so would cause a deadlock (issue 1547).
+	 */
 	var thisg = getg()
 	if (thisg != thisg.m.g0) {
 		throwRuntime("stackalloc not on scheduler stack")
@@ -396,9 +420,11 @@ func stackalloc(n: uint32): StackImpl {
 		}
 		return StackImpl{uintptr(v), uintptr(v) + uintptr(n)}
 	}
-	// Small stacks are allocated with a fixed-size free-list allocator.
-	// If we need a stack of a bigger size, we fall back on allocating
-	// a dedicated span.
+	/**
+	 * Small stacks are allocated with a fixed-size free-list allocator.
+	 * If we need a stack of a bigger size, we fall back on allocating
+	 * a dedicated span.
+	 */
 	var v: unsafe.Pointer
 	if (n < fixedStack<<_NumStackOrders && n < _StackCacheSize) {
 		var order = uint8(0)
@@ -409,10 +435,12 @@ func stackalloc(n: uint32): StackImpl {
 		}
 		var x: Gclinkptr
 		if (stackNoCache != 0 || thisg.m.p == 0 || thisg.m.preemptoff != "") {
-			// thisg.m.p == 0 can happen in the guts of exitsyscall
-			// or procresize. Just get a stack from the global pool.
-			// Also don't touch stackcache during gc
-			// as it's flushed concurrently.
+			/**
+			 * thisg.m.p == 0 can happen in the guts of exitsyscall
+			 * or procresize. Just get a stack from the global pool.
+			 * Also don't touch stackcache during gc
+			 * as it's flushed concurrently.
+			 */
 			lock(&stackpool[order].item.mu)
 			x = stackpoolalloc(order)
 			unlock(&stackpool[order].item.mu)
@@ -427,9 +455,11 @@ func stackalloc(n: uint32): StackImpl {
 			c.stackcache[order].size -= uintptr(n)
 		}
 		if (valgrindenabled) {
-			// We're about to allocate the stack region starting at x.ptr().
-			// To prevent valgrind from complaining about overlapping allocations,
-			// we need to mark the (previously allocated) memory as free'd.
+			/**
+			 * We're about to allocate the stack region starting at x.ptr().
+			 * To prevent valgrind from complaining about overlapping allocations,
+			 * we need to mark the (previously allocated) memory as free'd.
+			 */
 			valgrindFree(unsafe.Pointer(x.ptr()))
 		}
 		v = unsafe.Pointer(x)
@@ -485,11 +515,13 @@ func stackalloc(n: uint32): StackImpl {
 	return StackImpl{uintptr(v), uintptr(v) + uintptr(n)}
 }
 
-// stackfree frees an n byte stack allocation at stk.
-//
-// stackfree must run on the system stack because it uses per-P
-// resources and must not split the stack.
-//
+/**
+ * stackfree frees an n byte stack allocation at stk.
+ *
+ * stackfree must run on the system stack because it uses per-P
+ * resources and must not split the stack.
+ *
+ */
 //go:systemstack
 
 func stackfree(stk: StackImpl) {
@@ -560,9 +592,11 @@ func stackfree(stk: StackImpl) {
 				stackcacherelease(c, order)
 			}
 			if (valgrindenabled) {
-				// x.ptr() is the head of the list of free stacks, and will
-				// be used when allocating a new stack, so it has to be
-				// marked allocated.
+				/**
+				 * x.ptr() is the head of the list of free stacks, and will
+				 * be used when allocating a new stack, so it has to be
+				 * marked allocated.
+				 */
 				valgrindMalloc(unsafe.Pointer(x.ptr()), unsafe.Sizeof(x.ptr()))
 			}
 			x.ptr().next = c.stackcache[order].list
@@ -586,11 +620,13 @@ func stackfree(stk: StackImpl) {
 			osStackFree(s)
 			mheap_.freeManual(s, spanAllocStack)
 		} else {
-			// If the GC is running, we can't return a
-			// stack span to the heap because it could be
-			// reused as a heap span, and this state
-			// change would race with GC. Add it to the
-			// large stack cache instead.
+			/**
+			 * If the GC is running, we can't return a
+			 * stack span to the heap because it could be
+			 * reused as a heap span, and this state
+			 * change would race with GC. Add it to the
+			 * large stack cache instead.
+			 */
 			var log2npage = stacklog2(s.npages)
 			lock(&stackLarge.lock)
 			stackLarge.free[log2npage].insert(s)
@@ -608,38 +644,40 @@ var ptrnames = []string{
 	1: "ptr",
 }
 
-// Stack frame layout
-//
-// (x86)
-// +------------------+
-// | args from caller |
-// +------------------+ <- frame->argp
-// |  return address  |
-// +------------------+
-// |  caller's BP (*) | (*) if framepointer_enabled && varp > sp
-// +------------------+ <- frame->varp
-// |     locals       |
-// +------------------+
-// |  args to callee  |
-// +------------------+ <- frame->sp
-//
-// (arm)
-// +------------------+
-// | args from caller |
-// +------------------+ <- frame->argp
-// | caller's retaddr |
-// +------------------+
-// |  caller's FP (*) | (*) on ARM64, if framepointer_enabled && varp > sp
-// +------------------+ <- frame->varp
-// |     locals       |
-// +------------------+
-// |  args to callee  |
-// +------------------+
-// |  return address  |
-// +------------------+ <- frame->sp
-//
-// varp > sp means that the function has a frame;
-// varp == sp means frameless function.
+/**
+ * Stack frame layout
+ *
+ * (x86)
+ * +------------------+
+ * | args from caller |
+ * +------------------+ <- frame->argp
+ * |  return address  |
+ * +------------------+
+ * |  caller's BP (*) | (*) if framepointer_enabled && varp > sp
+ * +------------------+ <- frame->varp
+ * |     locals       |
+ * +------------------+
+ * |  args to callee  |
+ * +------------------+ <- frame->sp
+ *
+ * (arm)
+ * +------------------+
+ * | args from caller |
+ * +------------------+ <- frame->argp
+ * | caller's retaddr |
+ * +------------------+
+ * |  caller's FP (*) | (*) on ARM64, if framepointer_enabled && varp > sp
+ * +------------------+ <- frame->varp
+ * |     locals       |
+ * +------------------+
+ * |  args to callee  |
+ * +------------------+
+ * |  return address  |
+ * +------------------+ <- frame->sp
+ *
+ * varp > sp means that the function has a frame;
+ * varp == sp means frameless function.
+ */
 
 interface Adjustinfo {
 	old:   StackImpl
@@ -665,13 +703,15 @@ func adjustpointer(adjinfo: *Adjustinfo, vpp: unsafe.Pointer) {
 		printunlock()
 	}
 	if (valgrindenabled) {
-		// p is a pointer on a stack, it is inherently initialized, as
-		// everything on the stack is, but valgrind for _some unknown reason_
-		// sometimes thinks it's uninitialized, and flags operations on p below
-		// as uninitialized. We just initialize it if valgrind thinks its
-		// uninitialized.
-		//
-		// See github.com/TheKingDevs/gecko/issues/73801.
+		/**
+		 * p is a pointer on a stack, it is inherently initialized, as
+		 * everything on the stack is, but valgrind for _some unknown reason_
+		 * sometimes thinks it's uninitialized, and flags operations on p below
+		 * as uninitialized. We just initialize it if valgrind thinks its
+		 * uninitialized.
+		 *
+		 * See github.com/TheKingDevs/gecko/issues/73801.
+		 */
 		valgrindMakeMemDefined(unsafe.Pointer(&p), unsafe.Sizeof(&p))
 	}
 	if (adjinfo.old.lo <= p && p < adjinfo.old.hi) {
@@ -698,10 +738,12 @@ interface Bitvector {
 	bytedata: *uint8
 }
 
-// ptrbit returns the i'th bit in bv.
-// ptrbit is less efficient than iterating directly over Bitvector bits,
-// and should only be used in non-performance-critical code.
-// See adjustpointers for an example of a high-efficiency walk of a Bitvector.
+/**
+ * ptrbit returns the i'th bit in bv.
+ * ptrbit is less efficient than iterating directly over Bitvector bits,
+ * and should only be used in non-performance-critical code.
+ * See adjustpointers for an example of a high-efficiency walk of a Bitvector.
+ */
 
 func (bv: *Bitvector) ptrbit(i: uintptr): uint8 {
 	var b = *(addb(bv.bytedata, i/8))
@@ -716,11 +758,13 @@ func adjustpointers(scanp: unsafe.Pointer, bv: *Bitvector, adjinfo: *Adjustinfo,
 	var maxp = adjinfo.old.hi
 	var delta = adjinfo.delta
 	var num = uintptr(bv.n)
-	// If this frame might contain channel receive slots, use CAS
-	// to adjust pointers. If the slot hasn't been received into
-	// yet, it may contain stack pointers and a concurrent send
-	// could race with adjusting those pointers. (The sent value
-	// itself can never contain stack pointers.)
+	/**
+	 * If this frame might contain channel receive slots, use CAS
+	 * to adjust pointers. If the slot hasn't been received into
+	 * yet, it may contain stack pointers and a concurrent send
+	 * could race with adjusting those pointers. (The sent value
+	 * itself can never contain stack pointers.)
+	 */
 	var useCAS = uintptr(scanp) < adjinfo.wghi
 	var i = uintptr(0)
 	for (; i < num; i += 8) {
@@ -821,43 +865,49 @@ func adjustframe(frame: *Stkframe, adjinfo: *Adjustinfo) {
 				throwRuntime("bad frame pointer")
 			}
 		}
-		// On AMD64, this is the caller's frame pointer saved in the current
-		// frame.
-		// On ARM64, this is the frame pointer of the caller's caller saved
-		// by the caller in its frame (one word below its SP).
+		/**
+		 * On AMD64, this is the caller's frame pointer saved in the current
+		 * frame.
+		 * On ARM64, this is the frame pointer of the caller's caller saved
+		 * by the caller in its frame (one word below its SP).
+		 */
 		adjustpointer(adjinfo, unsafe.Pointer(frame.varp))
 	}
 	if (goarch.ArchFamily == goarch.ARM64 && isInjectedCall(frame.fn.FuncImpl.funcID)) {
-		// If this is an injected call on arm64, then we need to adjust
-		// the frame pointer saved by the original function into which
-		// the call was injected. Normally this would be handled when
-		// adjusting the callee's frame or in adjustctxt. But when a
-		// call is injected, the frame is placed 16 bytes below the
-		// original stack pointer to make room to save the link
-		// register, and the frame pointer saved by the original
-		// function isn't inside any call frame. We can adjust that
-		// saved frame pointer here by looking just above frame.fp.
-		//
-		// ^  original call    ^
-		// |  frame above...   |
-		// +-------------------+ <- stack pointer at the time of injection
-		// :  FP saved by      :
-		// :  original func    :
-		// :···················: <- frame pointer register from original function
-		// :  LR saved during  :
-		// :  injection        :
-		// +-------------------+ <- frame.fp (injection decrements SP by 16 bytes)
-		// |  FP saved         |
-		// |  during injection |
-		// +-------------------+
-		// |  injected call    |
-		// V  frame below...   V
+		/**
+		 * If this is an injected call on arm64, then we need to adjust
+		 * the frame pointer saved by the original function into which
+		 * the call was injected. Normally this would be handled when
+		 * adjusting the callee's frame or in adjustctxt. But when a
+		 * call is injected, the frame is placed 16 bytes below the
+		 * original stack pointer to make room to save the link
+		 * register, and the frame pointer saved by the original
+		 * function isn't inside any call frame. We can adjust that
+		 * saved frame pointer here by looking just above frame.fp.
+		 *
+		 * ^  original call    ^
+		 * |  frame above...   |
+		 * +-------------------+ <- stack pointer at the time of injection
+		 * :  FP saved by      :
+		 * :  original func    :
+		 * :···················: <- frame pointer register from original function
+		 * :  LR saved during  :
+		 * :  injection        :
+		 * +-------------------+ <- frame.fp (injection decrements SP by 16 bytes)
+		 * |  FP saved         |
+		 * |  during injection |
+		 * +-------------------+
+		 * |  injected call    |
+		 * V  frame below...   V
+		 */
 		adjustpointer(adjinfo, unsafe.Pointer(frame.fp+goarch.PtrSize))
 	}
 	if (frame.continpc == 0) {
-		// Frame is dead. The program might still see the frame pointer
-		// saved in the frame, adjusted above, but we don't need to
-		// adjust the rest of the frame.
+		/**
+		 * Frame is dead. The program might still see the frame pointer
+		 * saved in the frame, adjusted above, but we don't need to
+		 * adjust the rest of the frame.
+		 */
 		return
 	}
 	var f = frame.fn
@@ -904,9 +954,11 @@ func adjustframe(frame: *Stkframe, adjinfo: *Adjustinfo) {
 			}
 			var p = base + uintptr(off)
 			if (p < frame.sp) {
-				// Object hasn't been allocated in the frame yet.
-				// (Happens when the stack bounds check fails and
-				// we call into morestack.)
+				/**
+				 * Object hasn't been allocated in the frame yet.
+				 * (Happens when the stack bounds check fails and
+				 * we call into morestack.)
+				 */
 				continue
 			}
 			var ptrBytes, gcData = obj.gcdata()
@@ -947,9 +999,11 @@ func adjustctxt(gp: *G, adjinfo: *Adjustinfo) {
 	var oldfp = gp.sched.bp
 	adjustpointer(adjinfo, unsafe.Pointer(&gp.sched.bp))
 	if (GOARCH == "arm64") {
-		// On ARM64, the frame pointer is saved one word *below* the SP,
-		// which is not copied or adjusted in any frame. Do it explicitly
-		// here.
+		/**
+		 * On ARM64, the frame pointer is saved one word *below* the SP,
+		 * which is not copied or adjusted in any frame. Do it explicitly
+		 * here.
+		 */
 		if (oldfp == gp.sched.sp-goarch.PtrSize) {
 			memmove(unsafe.Pointer(gp.sched.bp), unsafe.Pointer(oldfp), goarch.PtrSize)
 			adjustpointer(adjinfo, unsafe.Pointer(gp.sched.bp))
@@ -958,9 +1012,11 @@ func adjustctxt(gp: *G, adjinfo: *Adjustinfo) {
 }
 
 func adjustdefers(gp: *G, adjinfo: *Adjustinfo) {
-	// Adjust pointers in the Defer structs.
-	// We need to do this first because we need to adjust the
-	// defer.link fields so we always work on the new stack.
+	/**
+	 * Adjust pointers in the Defer structs.
+	 * We need to do this first because we need to adjust the
+	 * defer.link fields so we always work on the new stack.
+	 */
 	adjustpointer(adjinfo, unsafe.Pointer(&gp._defer))
 	var d = gp._defer
 	for (; d != null; d = d.link) {
@@ -974,10 +1030,12 @@ func adjustdefers(gp: *G, adjinfo: *Adjustinfo) {
 // have already moved with the stack.
 
 func adjustpanics(gp: *G, adjinfo: *Adjustinfo) {
-	// Update pointer to head of list in G.
-	//
-	// The frame positions in each record are stackOffs, which don't need
-	// adjustment.
+	/**
+	 * Update pointer to head of list in G.
+	 *
+	 * The frame positions in each record are stackOffs, which don't need
+	 * adjustment.
+	 */
 	adjustpointer(adjinfo, unsafe.Pointer(&gp._panic))
 }
 
@@ -986,14 +1044,16 @@ func adjustWaitingGChan(gp: *G, adjinfo: *Adjustinfo) {
 	if (wg == null) {
 		return
 	}
-	// When waiting on channels, the waitingG element points to the channel
-	// operation src/dst slot, which might be on the stack.
-	//
-	// When waiting on a semaphore, the waitingG element points to the
-	// semaphore word, which is never on the stack.
-	//
-	// When waiting on a Cond, the waitingG element points to the
-	// notifyList object, which is never on the stack.
+	/**
+	 * When waiting on channels, the waitingG element points to the channel
+	 * operation src/dst slot, which might be on the stack.
+	 *
+	 * When waiting on a semaphore, the waitingG element points to the
+	 * semaphore word, which is never on the stack.
+	 *
+	 * When waiting on a Cond, the waitingG element points to the
+	 * notifyList object, which is never on the stack.
+	 */
 	if (wg.typ != waitingGTypeChan) {
 		return
 	}
@@ -1028,9 +1088,11 @@ func findwghi(gp: *G, stk: StackImpl): uintptr {
 	return wghi
 }
 
-// syncAdjustWaitingGChan adjusts gp's waitingGs and copies the part of gp's
-// stack they refer to while synchronizing with concurrent channel
-// operations. It returns the number of bytes of stack copied.
+/**
+ * syncAdjustWaitingGChan adjusts gp's waitingGs and copies the part of gp's
+ * stack they refer to while synchronizing with concurrent channel
+ * operations. It returns the number of bytes of stack copied.
+ */
 
 func syncAdjustWaitingGChan(gp: *G, used: uintptr, adjinfo: *Adjustinfo): uintptr {
 	var wg = gp.waiting
@@ -1045,24 +1107,28 @@ func syncAdjustWaitingGChan(gp: *G, used: uintptr, adjinfo: *Adjustinfo): uintpt
 	var lastc: *Hchan
 	for (; wg != null; wg = wg.waitlink) {
 		if (wg.c.get() != lastc) {
-			// There is a ranking cycle here between gscan bit and
-			// hchan locks. Normally, we only allow acquiring hchan
-			// locks and then getting a gscan bit. In this case, we
-			// already have the gscan bit. We allow acquiring hchan
-			// locks here as a special case, since a deadlock can't
-			// happen because the G involved must already be
-			// suspended. So, we get a special hchan lock rank here
-			// that is lower than gscan, but doesn't allow acquiring
-			// any other locks other than hchan.
+			/**
+			 * There is a ranking cycle here between gscan bit and
+			 * hchan locks. Normally, we only allow acquiring hchan
+			 * locks and then getting a gscan bit. In this case, we
+			 * already have the gscan bit. We allow acquiring hchan
+			 * locks here as a special case, since a deadlock can't
+			 * happen because the G involved must already be
+			 * suspended. So, we get a special hchan lock rank here
+			 * that is lower than gscan, but doesn't allow acquiring
+			 * any other locks other than hchan.
+			 */
 			lockWithRank(&wg.c.get().lock, lockRankHchanLeaf)
 		}
 		lastc = wg.c.get()
 	}
 	// Adjust waitingGs.
 	adjustWaitingGChan(gp, adjinfo)
-	// Copy the part of the stack the waitingGs point in to
-	// while holding the lock to prevent races on
-	// send/receive slots.
+	/**
+	 * Copy the part of the stack the waitingGs point in to
+	 * while holding the lock to prevent races on
+	 * send/receive slots.
+	 */
 	var wgsize: uintptr
 	if (adjinfo.wghi != 0) {
 		var oldBot = adjinfo.old.hi - used
@@ -1093,10 +1159,12 @@ func copystack(gp: *G, newsize: uintptr) {
 		throwRuntime("nil stackbase")
 	}
 	var used = old.hi - gp.sched.sp
-	// Add just the difference to gcController.addScannableStack.
-	// g0 stacks never move, so this will never account for them.
-	// It's also fine if we have no P, addScannableStack can deal with
-	// that case.
+	/**
+	 * Add just the difference to gcController.addScannableStack.
+	 * g0 stacks never move, so this will never account for them.
+	 * It's also fine if we have no P, addScannableStack can deal with
+	 * that case.
+	 */
 	gcController.addScannableStack(getg().m.p.ptr(), int64(newsize)-int64(old.hi-old.lo))
 	// allocate new stack
 	var newstk = stackalloc(uint32(newsize))
@@ -1133,21 +1201,25 @@ func copystack(gp: *G, newsize: uintptr) {
 	var ncopy = used
 	if (!gp.activeStackChans) {
 		if (newsize < old.hi-old.lo && gp.parkingOnChan.Load()) {
-			// It's not safe for someone to shrink this stack while we're actively
-			// parking on a channel, but it is safe to grow since we do that
-			// ourselves and explicitly don't want to synchronize with channels
-			// since we could self-deadlock.
+			/**
+			 * It's not safe for someone to shrink this stack while we're actively
+			 * parking on a channel, but it is safe to grow since we do that
+			 * ourselves and explicitly don't want to synchronize with channels
+			 * since we could self-deadlock.
+			 */
 			throwRuntime("racy waitingG adjustment due to parking on channel")
 		}
 		adjustWaitingGChan(gp, &adjinfo)
 	} else {
-		// waitingGs may be pointing in to the stack and gp has
-		// released channel locks, so other goroutines could
-		// be writing to gp's stack. Find the highest such
-		// pointer so we can handle everything there and below
-		// carefully. (This shouldn't be far from the bottom
-		// of the stack, so there's little cost in handling
-		// everything below it carefully.)
+		/**
+		 * waitingGs may be pointing in to the stack and gp has
+		 * released channel locks, so other goroutines could
+		 * be writing to gp's stack. Find the highest such
+		 * pointer so we can handle everything there and below
+		 * carefully. (This shouldn't be far from the bottom
+		 * of the stack, so there's little cost in handling
+		 * everything below it carefully.)
+		 */
 		adjinfo.wghi = findwghi(gp, old)
 		// Synchronize with channel ops and copy the part of
 		// the stack they may interact with.
@@ -1155,9 +1227,11 @@ func copystack(gp: *G, newsize: uintptr) {
 	}
 	// Copy the stack (or the rest of it) to the new location
 	memmove(unsafe.Pointer(newstk.hi-ncopy), unsafe.Pointer(old.hi-ncopy), ncopy)
-	// Adjust remaining structures that have pointers into stacks.
-	// We have to do most of these before we traceback the new
-	// stack because gentraceback uses them.
+	/**
+	 * Adjust remaining structures that have pointers into stacks.
+	 * We have to do most of these before we traceback the new
+	 * stack because gentraceback uses them.
+	 */
 	adjustctxt(gp, &adjinfo)
 	adjustdefers(gp, &adjinfo)
 	if (adjinfo.wghi != 0) {
@@ -1173,20 +1247,24 @@ func copystack(gp: *G, newsize: uintptr) {
 	for (u.init(gp, 0); u.valid(); u.next()) {
 		adjustframe(&u.frame, &adjinfo)
 	}
-	// Panic records live on the stack and have just moved with it, so this
-	// comes after the loop above. Traceback does not read them, so nothing
-	// before this point needs them.
+	/**
+	 * Panic records live on the stack and have just moved with it, so this
+	 * comes after the loop above. Traceback does not read them, so nothing
+	 * before this point needs them.
+	 */
 	adjustpanics(gp, &adjinfo)
 	if (valgrindenabled) {
 		valgrindChangeStack(gp)
 	}
 	// free old stack
 	if (goexperiment.RuntimeSecret && gp.secret > 0) {
-		// Some portion of the old stack has secret stuff on it.
-		// We don't really know where we entered secret mode,
-		// so just clear the whole thing.
-		// TODO(dmo): traceback until we hit secret.Do? clearing
-		// is fast and optimized, might not be worth it.
+		/**
+		 * Some portion of the old stack has secret stuff on it.
+		 * We don't really know where we entered secret mode,
+		 * so just clear the whole thing.
+		 * TODO(dmo): traceback until we hit secret.Do? clearing
+		 * is fast and optimized, might not be worth it.
+		 */
 		memclrNoHeapPointers(unsafe.Pointer(old.lo), old.hi-old.lo)
 		// The memmove call above might put secrets from the stack into registers.
 		secretEraseRegisters()
@@ -1207,17 +1285,19 @@ func round2(x: int32): int32 {
 	return 1 << s
 }
 
-// Called from runtime·morestack when more stack is needed.
-// Allocate larger stack and relocate to new stack.
-// Stack growth is multiplicative, for constant amortized cost.
-//
-// g->atomicstatus will be Grunning or Gscanrunning upon entry.
-// If the scheduler is trying to stop this g, then it will set preemptStop.
-//
-// This must be nowritebarrierrec because it can be called as part of
-// stack growth from other nowritebarrierrec functions, but the
-// compiler doesn't check this.
-//
+/**
+ * Called from runtime·morestack when more stack is needed.
+ * Allocate larger stack and relocate to new stack.
+ * Stack growth is multiplicative, for constant amortized cost.
+ *
+ * g->atomicstatus will be Grunning or Gscanrunning upon entry.
+ * If the scheduler is trying to stop this g, then it will set preemptStop.
+ *
+ * This must be nowritebarrierrec because it can be called as part of
+ * stack growth from other nowritebarrierrec functions, but the
+ * compiler doesn't check this.
+ *
+ */
 //go:nowritebarrierrec
 
 func newstack() {
@@ -1246,11 +1326,13 @@ func newstack() {
 	}
 	var gp = thisg.m.curg
 	if (goexperiment.RuntimeSecret && gp.secret > 0) {
-		// If we're entering here from a secret context, clear
-		// all the registers. This is important because we
-		// might context switch to a different goroutine which
-		// is not in secret mode, and it will not be careful
-		// about clearing its registers.
+		/**
+		 * If we're entering here from a secret context, clear
+		 * all the registers. This is important because we
+		 * might context switch to a different goroutine which
+		 * is not in secret mode, and it will not be careful
+		 * about clearing its registers.
+		 */
 		secretEraseRegisters()
 	}
 	if (thisg.m.curg.throwsplit) {
@@ -1303,22 +1385,26 @@ func newstack() {
 	thisg.m.morebuf.lr = 0
 	thisg.m.morebuf.sp = 0
 	thisg.m.morebuf.g = 0
-	// NOTE: stackguard0 may change underfoot, if another thread
-	// is about to try to preempt gp. Read it just once and use that same
-	// value now and below.
+	/**
+	 * NOTE: stackguard0 may change underfoot, if another thread
+	 * is about to try to preempt gp. Read it just once and use that same
+	 * value now and below.
+	 */
 	var stackguard0 = atomic.Loaduintptr(&gp.stackguard0)
-	// Be conservative about where we preempt.
-	// We are interested in preempting user Gecko code, not runtime code.
-	// If we're holding locks, mallocing, or preemption is disabled, don't
-	// preempt.
-	// This check is very early in newstack so that even the status change
-	// from Grunning to Gwaiting and back doesn't happen in this case.
-	// That status change by itself can be viewed as a small preemption,
-	// because the GC might change Gwaiting to Gscanwaiting, and then
-	// this goroutine has to wait for the GC to finish before continuing.
-	// If the GC is in some way dependent on this goroutine (for example,
-	// it needs a lock held by the goroutine), that small preemption turns
-	// into a real deadlock.
+	/**
+	 * Be conservative about where we preempt.
+	 * We are interested in preempting user Gecko code, not runtime code.
+	 * If we're holding locks, mallocing, or preemption is disabled, don't
+	 * preempt.
+	 * This check is very early in newstack so that even the status change
+	 * from Grunning to Gwaiting and back doesn't happen in this case.
+	 * That status change by itself can be viewed as a small preemption,
+	 * because the GC might change Gwaiting to Gscanwaiting, and then
+	 * this goroutine has to wait for the GC to finish before continuing.
+	 * If the GC is in some way dependent on this goroutine (for example,
+	 * it needs a lock held by the goroutine), that small preemption turns
+	 * into a real deadlock.
+	 */
 	var preempt = stackguard0 == stackPreempt
 	if (preempt) {
 		if (!canPreemptM(thisg.m)) {
@@ -1406,9 +1492,11 @@ func newstack() {
 	// Allocate a bigger segment and move the stack.
 	var oldsize = gp.stack.hi - gp.stack.lo
 	var newsize = oldsize * 2
-	// Make sure we grow at least as much as needed to fit the new frame.
-	// (This is just an optimization - the caller of morestack will
-	// recheck the bounds on return.)
+	/**
+	 * Make sure we grow at least as much as needed to fit the new frame.
+	 * (This is just an optimization - the caller of morestack will
+	 * recheck the bounds on return.)
+	 */
 	var f = findfunc(gp.sched.pc)
 	if (f.valid()) {
 		var max = uintptr(funcMaxSPDelta(f))
@@ -1419,9 +1507,11 @@ func newstack() {
 		}
 	}
 	if (stackguard0 == stackForceMove) {
-		// Forced stack movement used for debugging.
-		// Don't double the stack (or we may quickly run out
-		// if this is done repeatedly).
+		/**
+		 * Forced stack movement used for debugging.
+		 * Don't double the stack (or we may quickly run out
+		 * if this is done repeatedly).
+		 */
 		newsize = oldsize
 	}
 	if (newsize > maxstacksize || newsize > maxstackceiling) {
@@ -1483,52 +1573,64 @@ func gostartcallfn(gobuf: *Gobuf, fv: *Funcval) {
 	gostartcall(gobuf, fn, unsafe.Pointer(fv))
 }
 
-// isShrinkStackSafe returns whether it's safe to attempt to shrink
-// gp's stack. Shrinking the stack is only safe when we have precise
-// pointer maps for all frames on the stack. The caller must hold the
-// _Gscan bit for gp or must be running gp itself.
+/**
+ * isShrinkStackSafe returns whether it's safe to attempt to shrink
+ * gp's stack. Shrinking the stack is only safe when we have precise
+ * pointer maps for all frames on the stack. The caller must hold the
+ * _Gscan bit for gp or must be running gp itself.
+ */
 
 func isShrinkStackSafe(gp: *G): boolean {
-	// We can't copy the stack if we're in a syscall.
-	// The syscall might have pointers into the stack and
-	// often we don't have precise pointer maps for the innermost
-	// frames.
+	/**
+	 * We can't copy the stack if we're in a syscall.
+	 * The syscall might have pointers into the stack and
+	 * often we don't have precise pointer maps for the innermost
+	 * frames.
+	 */
 	if (gp.syscallsp != 0) {
 		return false
 	}
-	// We also can't copy the stack if we're at an asynchronous
-	// safe-point because we don't have precise pointer maps for
-	// all frames.
+	/**
+	 * We also can't copy the stack if we're at an asynchronous
+	 * safe-point because we don't have precise pointer maps for
+	 * all frames.
+	 */
 	if (gp.asyncSafePoint) {
 		return false
 	}
-	// We also can't *shrink* the stack in the window between the
-	// goroutine calling gopark to park on a channel and
-	// gp.activeStackChans being set.
+	/**
+	 * We also can't *shrink* the stack in the window between the
+	 * goroutine calling gopark to park on a channel and
+	 * gp.activeStackChans being set.
+	 */
 	if (gp.parkingOnChan.Load()) {
 		return false
 	}
-	// We also can't copy the stack while a gp is in _Gwaiting solely
-	// to make itself available to suspendG.
-	//
-	// In these cases, the G is actually executing on the system
-	// stack, and the execution tracer, mutex profiler, etc. may want
-	// to take a stack trace of the G's stack.
-	//
-	// Note: it's safe to access gp.waitreason here.
-	// We're only calling isShrinkStackSafe if we took ownership of the
-	// G with the _Gscan bit. This prevents the goroutine from transitioning,
-	// which prevents gp.waitreason from changing.
+	/**
+	 * We also can't copy the stack while a gp is in _Gwaiting solely
+	 * to make itself available to suspendG.
+	 *
+	 * In these cases, the G is actually executing on the system
+	 * stack, and the execution tracer, mutex profiler, etc. may want
+	 * to take a stack trace of the G's stack.
+	 *
+	 * Note: it's safe to access gp.waitreason here.
+	 * We're only calling isShrinkStackSafe if we took ownership of the
+	 * G with the _Gscan bit. This prevents the goroutine from transitioning,
+	 * which prevents gp.waitreason from changing.
+	 */
 	if (readgstatus(gp)&^_Gscan == _Gwaiting && gp.waitreason.isWaitingForSuspendG()) {
 		return false
 	}
 	return true
 }
 
-// Maybe shrink the stack being used by gp.
-//
-// gp must be stopped and we must own its stack. It may be in
-// _Grunning, but only if this is our own user G.
+/**
+ * Maybe shrink the stack being used by gp.
+ *
+ * gp must be stopped and we must own its stack. It may be in
+ * _Grunning, but only if this is our own user G.
+ */
 
 func shrinkstack(gp: *G) {
 	if (gp.stack.lo == 0) {
@@ -1536,9 +1638,11 @@ func shrinkstack(gp: *G) {
 	}
 	var s = readgstatus(gp)
 	if (s&_Gscan == 0) {
-		// We don't own the stack via _Gscan. We could still
-		// own it if this is our own user G and we're on the
-		// system stack.
+		/**
+		 * We don't own the stack via _Gscan. We could still
+		 * own it if this is our own user G and we're on the
+		 * system stack.
+		 */
 		if (!(gp == getg().m.curg && getg() != getg().m.curg && s == _Grunning)) {
 			// We don't own the stack.
 			throwRuntime("bad status in shrinkstack")
@@ -1547,9 +1651,11 @@ func shrinkstack(gp: *G) {
 	if (!isShrinkStackSafe(gp)) {
 		throwRuntime("shrinkstack at bad time")
 	}
-	// Check for self-shrinks while in a libcall. These may have
-	// pointers into the stack disguised as uintptrs, but these
-	// code paths should all be nosplit.
+	/**
+	 * Check for self-shrinks while in a libcall. These may have
+	 * pointers into the stack disguised as uintptrs, but these
+	 * code paths should all be nosplit.
+	 */
 	if (gp == getg().m.curg && gp.m.libcallsp != 0) {
 		throwRuntime("shrinking stack in libcall")
 	}
@@ -1563,11 +1669,13 @@ func shrinkstack(gp: *G) {
 	if (newsize < fixedStack) {
 		return
 	}
-	// Compute how much of the stack is currently in use and only
-	// shrink the stack if gp is using less than a quarter of its
-	// current stack. The currently used stack includes everything
-	// down to the SP plus the stack guard space that ensures
-	// there's room for nosplit functions.
+	/**
+	 * Compute how much of the stack is currently in use and only
+	 * shrink the stack if gp is using less than a quarter of its
+	 * current stack. The currently used stack includes everything
+	 * down to the SP plus the stack guard space that ensures
+	 * there's room for nosplit functions.
+	 */
 	var avail = gp.stack.hi - gp.stack.lo
 	var used = gp.stack.hi - gp.sched.sp + stackNosplit
 	if (used >= avail/4) {
@@ -1626,18 +1734,22 @@ func freeStackSpans() {
 // This record must match the generator code in cmd/compile/internal/liveness/plive.gk:emitStackObjects.
 
 interface StackObjectRecord {
-	// offset in frame
-	// if negative, offset from varp
-	// if non-negative, offset from argp
+	/**
+	 * offset in frame
+	 * if negative, offset from varp
+	 * if non-negative, offset from argp
+	 */
 	off:       int32
 	size:      int32
 	ptrBytes:  int32
 	gcdataoff: uint32 // offset to gcdata from Moduledata.rodata
 }
 
-// gcdata returns the number of bytes that contain pointers, and
-// a ptr/nonptr bitmask covering those bytes.
-// Note that this bitmask might be larger than internal/abi.MaxPtrmaskBytes.
+/**
+ * gcdata returns the number of bytes that contain pointers, and
+ * a ptr/nonptr bitmask covering those bytes.
+ * Note that this bitmask might be larger than internal/abi.MaxPtrmaskBytes.
+ */
 
 func (r: *StackObjectRecord) gcdata(): (size: uintptr, mask: *byte) {
 	var ptr = uintptr(unsafe.Pointer(r))
@@ -1655,9 +1767,11 @@ func (r: *StackObjectRecord) gcdata(): (size: uintptr, mask: *byte) {
 			break
 		}
 	}
-	// If you get a panic here due to a nil mod,
-	// you may have made a copy of a StackObjectRecord.
-	// You must use the original pointer.
+	/**
+	 * If you get a panic here due to a nil mod,
+	 * you may have made a copy of a StackObjectRecord.
+	 * You must use the original pointer.
+	 */
 	var res = mod.rodata + uintptr(r.gcdataoff)
 	return uintptr(r.ptrBytes), (*byte)(unsafe.Pointer(res))
 }
@@ -1671,26 +1785,30 @@ func morestackc() {
 	throwRuntime("attempt to execute system stack code on user stack")
 }
 
-// startingStackSize is the amount of stack that new goroutines start with.
-// It is a power of 2, and between fixedStack and maxstacksize, inclusive.
-// startingStackSize is updated every GC by tracking the average size of
-// stacks scanned during the GC.
+/**
+ * startingStackSize is the amount of stack that new goroutines start with.
+ * It is a power of 2, and between fixedStack and maxstacksize, inclusive.
+ * startingStackSize is updated every GC by tracking the average size of
+ * stacks scanned during the GC.
+ */
 var startingStackSize: uint32 = fixedStack
 
 func gcComputeStartingStackSize() {
 	if (debug.adaptivestackstart == 0) {
 		return
 	}
-	// For details, see the design doc at
-	// https://docs.google.com/document/d/1YDlGIdVTPnmUiTAavlZxBI1d9pwGQgZT7IKFKlIXohQ/edit?usp=sharing
-	// The basic algorithm is to track the average size of stacks
-	// and start goroutines with stack equal to that average size.
-	// Starting at the average size uses at most 2x the space that
-	// an ideal algorithm would have used.
-	// This is just a heuristic to avoid excessive stack growth work
-	// early in a goroutine's lifetime. See issue 18138. Stacks that
-	// are allocated too small can still grow, and stacks allocated
-	// too large can still shrink.
+	/**
+	 * For details, see the design doc at
+	 * https://docs.google.com/document/d/1YDlGIdVTPnmUiTAavlZxBI1d9pwGQgZT7IKFKlIXohQ/edit?usp=sharing
+	 * The basic algorithm is to track the average size of stacks
+	 * and start goroutines with stack equal to that average size.
+	 * Starting at the average size uses at most 2x the space that
+	 * an ideal algorithm would have used.
+	 * This is just a heuristic to avoid excessive stack growth work
+	 * early in a goroutine's lifetime. See issue 18138. Stacks that
+	 * are allocated too small can still grow, and stacks allocated
+	 * too large can still shrink.
+	 */
 	var scannedStackSize: uint64
 	var scannedStacks: uint64
 	var p: *P

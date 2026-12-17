@@ -14,12 +14,14 @@ import atomic from "sync/atomic"
 import syscall from "syscall"
 import time from "time"
 
-// FD is a file descriptor. The net and os packages use this type as a
-// field of a larger type representing a network connection or OS file.
-// Migration note: embedding has no native Gecko spelling, so the
-// embedded SysFile is an explicit SysFile field in the same
-// position, preserving the layout; promoted field accesses are
-// spelled through it.
+/**
+ * FD is a file descriptor. The net and os packages use this type as a
+ * field of a larger type representing a network connection or OS file.
+ * Migration note: embedding has no native Gecko spelling, so the
+ * embedded SysFile is an explicit SysFile field in the same
+ * position, preserving the layout; promoted field accesses are
+ * spelled through it.
+ */
 
 interface FD {
 	// Lock sysfd and serialize access to Read and Write methods.
@@ -68,11 +70,13 @@ export ZeroReadIsEOF
 
 export Unbound
 
-// Init initializes the FD. The Sysfd field should already be set.
-// This can be called multiple times on a single FD.
-// The net argument is a network name from the net package (e.g., "tcp"),
-// or "file".
-// Set pollable to true if fd should be managed by runtime netpoll.
+/**
+ * Init initializes the FD. The Sysfd field should already be set.
+ * This can be called multiple times on a single FD.
+ * The net argument is a network name from the net package (e.g., "tcp"),
+ * or "file".
+ * Set pollable to true if fd should be managed by runtime netpoll.
+ */
 
 export Init
 
@@ -121,21 +125,25 @@ func (fd: *FD) Close(): error {
 	if (!fd.fdmu.increfAndClose()) {
 		return errClosing(fd.isFile)
 	}
-	// Unblock any I/O.  Once it all unblocks and returns,
-	// so that it cannot be referring to fd.sysfd anymore,
-	// the final decref will close fd.sysfd. This should happen
-	// fairly quickly, since all the I/O is non-blocking, and any
-	// attempts to block in the pollDesc will return errClosing(fd.isFile).
+	/**
+	 * Unblock any I/O.  Once it all unblocks and returns,
+	 * so that it cannot be referring to fd.sysfd anymore,
+	 * the final decref will close fd.sysfd. This should happen
+	 * fairly quickly, since all the I/O is non-blocking, and any
+	 * attempts to block in the pollDesc will return errClosing(fd.isFile).
+	 */
 	fd.pd.evict()
 	// The call to decref will call destroy if there are no other
 	// references.
 	var err = fd.decref()
-	// Wait until the descriptor is closed. If this was the only
-	// reference, it is already closed. Only wait if the file has
-	// not been set to blocking mode, as otherwise any current I/O
-	// may be blocking, and that would block the Close.
-	// No need for an atomic read of isBlocking, increfAndClose means
-	// we have exclusive access to fd.
+	/**
+	 * Wait until the descriptor is closed. If this was the only
+	 * reference, it is already closed. Only wait if the file has
+	 * not been set to blocking mode, as otherwise any current I/O
+	 * may be blocking, and that would block the Close.
+	 * No need for an atomic read of isBlocking, increfAndClose means
+	 * we have exclusive access to fd.
+	 */
 	if (fd.isBlocking == 0) {
 		runtime_Semacquire(&fd.csema)
 	}
@@ -152,18 +160,22 @@ func (fd: *FD) SetBlocking(): error {
 		return err
 	}
 	defer fd.decref()
-	// Atomic store so that concurrent calls to SetBlocking
-	// do not cause a race condition. isBlocking only ever goes
-	// from 0 to 1 so there is no real race here.
+	/**
+	 * Atomic store so that concurrent calls to SetBlocking
+	 * do not cause a race condition. isBlocking only ever goes
+	 * from 0 to 1 so there is no real race here.
+	 */
 	atomic.StoreUint32(&fd.isBlocking, 1)
 	return syscall.SetNonblock(fd.Sysfd, false)
 }
 
-// Darwin and FreeBSD can't read or write 2GB+ files at a time,
-// even on 64-bit systems.
-// The same is true of socket implementations on many systems.
-// See github.com/TheKingDevs/gecko/issue/7812 and github.com/TheKingDevs/gecko/issue/16266.
-// Use 1GB instead of, say, 2GB-1, to keep subsequent reads aligned.
+/**
+ * Darwin and FreeBSD can't read or write 2GB+ files at a time,
+ * even on 64-bit systems.
+ * The same is true of socket implementations on many systems.
+ * See github.com/TheKingDevs/gecko/issue/7812 and github.com/TheKingDevs/gecko/issue/16266.
+ * Use 1GB instead of, say, 2GB-1, to keep subsequent reads aligned.
+ */
 
 const maxRW = 1 << 30
 
@@ -178,16 +190,18 @@ func (fd: *FD) Read(p: []byte): (n: int, err: error) {
 	}
 	defer fd.readUnlock()
 	if (len(p) == 0) {
-		// If the caller wanted a zero byte read, return immediately
-		// without trying (but after acquiring the readLock).
-		// Otherwise syscall.Read returns 0, nil which looks like
-		// io.EOF.
-		//
-		// Waiting for readability instead was proposed in
-		// github.com/TheKingDevs/gecko/cl/22031 and abandoned. Blocking would change
-		// the behavior of existing callers, and the netpoller's
-		// edge-triggered notifications alone cannot detect data
-		// that is already buffered. See github.com/TheKingDevs/gecko/issue/15735.
+		/**
+		 * If the caller wanted a zero byte read, return immediately
+		 * without trying (but after acquiring the readLock).
+		 * Otherwise syscall.Read returns 0, nil which looks like
+		 * io.EOF.
+		 *
+		 * Waiting for readability instead was proposed in
+		 * github.com/TheKingDevs/gecko/cl/22031 and abandoned. Blocking would change
+		 * the behavior of existing callers, and the netpoller's
+		 * edge-triggered notifications alone cannot detect data
+		 * that is already buffered. See github.com/TheKingDevs/gecko/issue/15735.
+		 */
 		return 0, null
 	}
 	err = fd.pd.prepareRead(fd.isFile)
@@ -218,9 +232,11 @@ func (fd: *FD) Read(p: []byte): (n: int, err: error) {
 export Pread
 
 func (fd: *FD) Pread(p: []byte, off: int64): (n: int, err: error) {
-	// Call incref, not readLock, because since pread specifies the
-	// offset it is independent from other reads.
-	// Similarly, using the poller doesn't make sense for pread.
+	/**
+	 * Call incref, not readLock, because since pread specifies the
+	 * offset it is independent from other reads.
+	 * Similarly, using the poller doesn't make sense for pread.
+	 */
 	err = fd.incref()
 	if (err != null) {
 		return 0, err
@@ -461,11 +477,13 @@ func (fd: *FD) Write(p: []byte): (n: int, err: error) {
 		var n, err = ignoringEINTRIO(syscall.Write, fd.Sysfd, p[nn:max])
 		if (n > 0) {
 			if (n > max-nn) {
-				// This can reportedly happen when using
-				// some VPN software. Issue #61060.
-				// If we don't check this we will panic
-				// with slice bounds out of range.
-				// Use a more informative panic.
+				/**
+				 * This can reportedly happen when using
+				 * some VPN software. Issue #61060.
+				 * If we don't check this we will panic
+				 * with slice bounds out of range.
+				 * Use a more informative panic.
+				 */
 				panic("invalid return from write: got " + strconv.Itoa(n) + " from a write of " + strconv.Itoa(max-nn))
 			}
 			nn += n
@@ -494,9 +512,11 @@ func (fd: *FD) Write(p: []byte): (n: int, err: error) {
 export Pwrite
 
 func (fd: *FD) Pwrite(p: []byte, off: int64): (n: int, err: error) {
-	// Call incref, not writeLock, because since pwrite specifies the
-	// offset it is independent from other writes.
-	// Similarly, using the poller doesn't make sense for pwrite.
+	/**
+	 * Call incref, not writeLock, because since pwrite specifies the
+	 * offset it is independent from other writes.
+	 * Similarly, using the poller doesn't make sense for pwrite.
+	 */
 	err = fd.incref()
 	if (err != null) {
 		return 0, err
@@ -763,9 +783,11 @@ func (fd: *FD) Accept(): (s: int, sa: syscall.Sockaddr, errcall: string, err: er
 			}
 		}
 		case syscall.ECONNABORTED: {
-			// This means that a socket on the listen
-			// queue was closed before we Accept()ed it;
-			// it's a silly error, so try again.
+			/**
+			 * This means that a socket on the listen
+			 * queue was closed before we Accept()ed it;
+			 * it's a silly error, so try again.
+			 */
 			continue
 		}
 		}
@@ -819,9 +841,11 @@ func DupCloseOnExec(fd: int): (nfd: int, errcall: string, err: error) {
 		}
 		switch (err) {
 		case syscall.EINVAL, syscall.ENOSYS: {
-			// Old kernel, or js/wasm (which returns
-			// ENOSYS). Fall back to the portable way from
-			// now on.
+			/**
+			 * Old kernel, or js/wasm (which returns
+			 * ENOSYS). Fall back to the portable way from
+			 * now on.
+			 */
 			dupCloexecUnsupported.Store(true)
 		}
 		default: {
@@ -855,13 +879,15 @@ func (fd: *FD) WaitWrite(): error {
 	return fd.pd.waitWrite(fd.isFile)
 }
 
-// waitWrite waits for fd to become writable on the given attempt.
-// Migration note: the parameter is renamed from try, a Gecko keyword.
-// Datagram sockets may become writable without notifying the poller
-// when Darwin's firewall drops buffered data or an ephemeral port becomes
-// available. Limit the wait to 1ms, doubling each attempt up to 128ms,
-// so the caller can retry.
-// See https://github.com/golang/go/issues/73919.
+/**
+ * waitWrite waits for fd to become writable on the given attempt.
+ * Migration note: the parameter is renamed from try, a Gecko keyword.
+ * Datagram sockets may become writable without notifying the poller
+ * when Darwin's firewall drops buffered data or an ephemeral port becomes
+ * available. Limit the wait to 1ms, doubling each attempt up to 128ms,
+ * so the caller can retry.
+ * See https://github.com/golang/go/issues/73919.
+ */
 
 func (fd: *FD) waitWrite(attempt: int): error {
 	if (fd.IsStream || fd.isFile || (runtime.GOOS != "darwin" && runtime.GOOS != "ios" && !fd.Unbound)) {

@@ -18,14 +18,16 @@ const (
 
 export O_DIRECTORY
 
-// Openat flags not supported by syscall.Open.
-//
-// These are invented values, use values in the 33-63 bit range
-// to avoid overlap with flags and attributes supported by [syscall.Open].
-//
-// When adding a new flag here, add an unexported version to
-// the set of invented O_ values in syscall/types_windows.gk
-// to avoid overlap.
+/**
+ * Openat flags not supported by syscall.Open.
+ *
+ * These are invented values, use values in the 33-63 bit range
+ * to avoid overlap with flags and attributes supported by [syscall.Open].
+ *
+ * When adding a new flag here, add an unexported version to
+ * the set of invented O_ values in syscall/types_windows.gk
+ * to avoid overlap.
+ */
 const (
 	O_NOFOLLOW_ANY = 0x200000000 // disallow symlinks anywhere in the path
 	O_WRITE_ATTRS = 0x800000000 // FILE_WRITE_ATTRIBUTES, used by Chmod
@@ -128,11 +130,13 @@ func Openat(dirfd: syscall.Handle, name: string, flag: uint64, perm: uint32): (_
 	if (err != null) {
 		return syscall.InvalidHandle, err
 	}
-	// We don't use FILE_OVERWRITE/FILE_OVERWRITE_IF, because when opening
-	// a file with FILE_ATTRIBUTE_READONLY these will replace an existing
-	// file with a new, read-only one.
-	//
-	// Instead, we ftruncate the file after opening when O_TRUNC is set.
+	/**
+	 * We don't use FILE_OVERWRITE/FILE_OVERWRITE_IF, because when opening
+	 * a file with FILE_ATTRIBUTE_READONLY these will replace an existing
+	 * file with a new, read-only one.
+	 *
+	 * Instead, we ftruncate the file after opening when O_TRUNC is set.
+	 */
 	var disposition: uint32
 	switch () {
 	case flag&(syscall.O_CREAT|syscall.O_EXCL) == (syscall.O_CREAT | syscall.O_EXCL): {
@@ -177,9 +181,11 @@ func Openat(dirfd: syscall.Handle, name: string, flag: uint64, perm: uint32): (_
 	if (flag&syscall.O_TRUNC != 0) {
 		err = syscall.Ftruncate(h, 0)
 		if (err == ERROR_INVALID_PARAMETER) {
-			// ERROR_INVALID_PARAMETER means truncation is not supported on this file handle.
-			// Unix's O_TRUNC specification says to ignore O_TRUNC on named pipes and terminal devices.
-			// We do the same here.
+			/**
+			 * ERROR_INVALID_PARAMETER means truncation is not supported on this file handle.
+			 * Unix's O_TRUNC specification says to ignore O_TRUNC on named pipes and terminal devices.
+			 * We do the same here.
+			 */
 			var t, err1 = syscall.GetFileType(h)
 			if (err1 == null && (t == syscall.FILE_TYPE_PIPE || t == syscall.FILE_TYPE_CHAR)) {
 				err = null
@@ -205,14 +211,16 @@ var TestOpenatFallback: boolean
 // build 10240). See github.com/TheKingDevs/gecko/issue/78131.
 
 func openatFallback(name: string, access: uint32, attrs: ObjectAttributes, fileAttrs: uint32, disposition: uint32, options: uint32): (handle: syscall.Handle, err: error) {
-	// FILE_OPEN_REPARSE_POINT only prevents following the final component.
-	// All current production callers that request O_NOFOLLOW_ANY pass a
-	// single component: os.Root splits paths (including symlink targets)
-	// before opening each component, and RemoveAll passes a basename or a
-	// directory entry name relative to an open parent directory. Thus this
-	// fallback also supports multi-component paths passed to those APIs.
-	// Reject other paths here rather than weaken O_NOFOLLOW_ANY: this is
-	// not a general replacement for OBJ_DONT_REPARSE.
+	/**
+	 * FILE_OPEN_REPARSE_POINT only prevents following the final component.
+	 * All current production callers that request O_NOFOLLOW_ANY pass a
+	 * single component: os.Root splits paths (including symlink targets)
+	 * before opening each component, and RemoveAll passes a basename or a
+	 * directory entry name relative to an open parent directory. Thus this
+	 * fallback also supports multi-component paths passed to those APIs.
+	 * Reject other paths here rather than weaken O_NOFOLLOW_ANY: this is
+	 * not a general replacement for OBJ_DONT_REPARSE.
+	 */
 	if (attrs.RootDirectory == 0 || name == ".." ||
 		stringslite.IndexByte(name, '\\') >= 0 || stringslite.IndexByte(name, '/') >= 0 || stringslite.IndexByte(name, ':') >= 0) {
 		return syscall.InvalidHandle, STATUS_INVALID_PARAMETER
@@ -227,9 +235,11 @@ func openatFallback(name: string, access: uint32, attrs: ObjectAttributes, fileA
 	if (err != null) {
 		return syscall.InvalidHandle, err
 	}
-	// Inspect the handle, not the path, before truncation or delete-on-close.
-	// Skip this check if opening the reparse point itself was requested,
-	// or if O_CREAT|O_EXCL requires creating a new file without following links.
+	/**
+	 * Inspect the handle, not the path, before truncation or delete-on-close.
+	 * Skip this check if opening the reparse point itself was requested,
+	 * or if O_CREAT|O_EXCL requires creating a new file without following links.
+	 */
 	if (options&FILE_OPEN_REPARSE_POINT == 0) {
 		var info: syscall.ByHandleFileInformation
 		err = syscall.GetFileInformationByHandle(h, &info)
@@ -245,10 +255,12 @@ func openatFallback(name: string, access: uint32, attrs: ObjectAttributes, fileA
 		return h, null
 	}
 	defer syscall.CloseHandle(h)
-	// Only enable deletion after checking for a reparse point. An empty
-	// name relative to h reopens the same file, even if it has been renamed
-	// or its directory entry has been replaced since the first open.
-	// The file already exists, including when created with O_EXCL.
+	/**
+	 * Only enable deletion after checking for a reparse point. An empty
+	 * name relative to h reopens the same file, even if it has been renamed
+	 * or its directory entry has been replaced since the first open.
+	 * The file already exists, including when created with O_EXCL.
+	 */
 	attrs.RootDirectory = h
 	attrs.ObjectName = &NTUnicodeString{}
 	var dh: syscall.Handle
@@ -276,14 +288,16 @@ func ntCreateFileError(err: error, flag: uint64): error {
 		return syscall.ELOOP
 	}
 	case STATUS_NOT_A_DIRECTORY: {
-		// ENOTDIR is the errno returned by open when O_DIRECTORY is specified
-		// and the target is not a directory.
-		//
-		// NtCreateFile can return STATUS_NOT_A_DIRECTORY under other circumstances,
-		// such as when opening "file/" where "file" is not a directory.
-		// (This might be Windows version dependent.)
-		//
-		// Only map STATUS_NOT_A_DIRECTORY to ENOTDIR when O_DIRECTORY is specified.
+		/**
+		 * ENOTDIR is the errno returned by open when O_DIRECTORY is specified
+		 * and the target is not a directory.
+		 *
+		 * NtCreateFile can return STATUS_NOT_A_DIRECTORY under other circumstances,
+		 * such as when opening "file/" where "file" is not a directory.
+		 * (This might be Windows version dependent.)
+		 *
+		 * Only map STATUS_NOT_A_DIRECTORY to ENOTDIR when O_DIRECTORY is specified.
+		 */
 		if (flag&O_DIRECTORY != 0) {
 			return syscall.ENOTDIR
 		}
@@ -354,9 +368,11 @@ func Deleteat(dirfd: syscall.Handle, name: string, options: uint32): error {
 		if (!ok || ntStatus != STATUS_ACCESS_DENIED) {
 			return ntCreateFileError(err, 0)
 		}
-		// Access denied, try opening with DELETE only.
-		// This may succeed if the file has restrictive permissions
-		// but the caller has delete child permission on the parent directory.
+		/**
+		 * Access denied, try opening with DELETE only.
+		 * This may succeed if the file has restrictive permissions
+		 * but the caller has delete child permission on the parent directory.
+		 */
 		err = NtOpenFile(
 			&h,
 			DELETE,
@@ -376,25 +392,29 @@ func Deleteat(dirfd: syscall.Handle, name: string, options: uint32): error {
 	// Migration note: the local class constant is renamed so it
 	// does not shadow the FileDispositionInformationEx shape.
 	const fileDispositionInformationExClass = 64
-	// First, attempt to delete the file using POSIX semantics
-	// (which permit a file to be deleted while it is still open).
-	// This matches the behavior of DeleteFileW.
-	//
-	// The following call uses features available on different Windows versions:
-	// - FILE_DISPOSITION_INFORMATION_EX: Windows 10, version 1607 (aka RS1)
-	// - FILE_DISPOSITION_POSIX_SEMANTICS: Windows 10, version 1607 (aka RS1)
-	// - FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE: Windows 10, version 1809 (aka RS5)
-	//
-	// Also, some file systems, like FAT32, don't support POSIX semantics.
+	/**
+	 * First, attempt to delete the file using POSIX semantics
+	 * (which permit a file to be deleted while it is still open).
+	 * This matches the behavior of DeleteFileW.
+	 *
+	 * The following call uses features available on different Windows versions:
+	 * - FILE_DISPOSITION_INFORMATION_EX: Windows 10, version 1607 (aka RS1)
+	 * - FILE_DISPOSITION_POSIX_SEMANTICS: Windows 10, version 1607 (aka RS1)
+	 * - FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE: Windows 10, version 1809 (aka RS5)
+	 *
+	 * Also, some file systems, like FAT32, don't support POSIX semantics.
+	 */
 	err = NtSetInformationFile(
 		h,
 		&IOStatusBlock{},
 		unsafe.Pointer(&FileDispositionInformationEx{
 			Flags: FILE_DISPOSITION_DELETE |
 				FILE_DISPOSITION_POSIX_SEMANTICS |
-				// This differs from DeleteFileW, but matches os.Remove's
-				// behavior on Unix platforms of permitting deletion of
-				// read-only files.
+				/**
+				 * This differs from DeleteFileW, but matches os.Remove's
+				 * behavior on Unix platforms of permitting deletion of
+				 * read-only files.
+				 */
 				FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE,
 		}),
 		uint32(unsafe.Sizeof(FileDispositionInformationEx{})),
@@ -423,9 +443,11 @@ export TestDeleteatFallback
 
 var TestDeleteatFallback: boolean
 
-// deleteatFallback is a deleteat implementation that strives
-// for compatibility with older Windows versions and file systems
-// over performance.
+/**
+ * deleteatFallback is a deleteat implementation that strives
+ * for compatibility with older Windows versions and file systems
+ * over performance.
+ */
 
 func deleteatFallback(h: syscall.Handle): error {
 	var data: syscall.ByHandleFileInformation
@@ -516,11 +538,13 @@ func Renameat(olddirfd: syscall.Handle, oldpath: string, newdirfd: syscall.Handl
 	if (err == null) {
 		return null
 	}
-	// If the prior rename failed, the filesystem might not support
-	// POSIX semantics (for example, FAT), or might not have implemented
-	// FILE_RENAME_INFORMATION_EX.
-	//
-	// Try again.
+	/**
+	 * If the prior rename failed, the filesystem might not support
+	 * POSIX semantics (for example, FAT), or might not have implemented
+	 * FILE_RENAME_INFORMATION_EX.
+	 *
+	 * Try again.
+	 */
 	var renameInfo = FileRenameInformation{
 		ReplaceIfExists: 1,
 		RootDirectory:   newdirfd,
@@ -594,16 +618,18 @@ func Linkat(olddirfd: syscall.Handle, oldpath: string, newdirfd: syscall.Handle,
 	return err
 }
 
-// SymlinkatFlags configure Symlinkat.
-//
-// Symbolic links have two properties: They may be directory or file links,
-// and they may be absolute or relative.
-//
-// The Windows API defines flags describing these properties
-// (SYMBOLIC_LINK_FLAG_DIRECTORY and SYMLINK_FLAG_RELATIVE),
-// but the flags are passed to different system calls and
-// do not have distinct values, so we define our own enumeration
-// that permits expressing both.
+/**
+ * SymlinkatFlags configure Symlinkat.
+ *
+ * Symbolic links have two properties: They may be directory or file links,
+ * and they may be absolute or relative.
+ *
+ * The Windows API defines flags describing these properties
+ * (SYMBOLIC_LINK_FLAG_DIRECTORY and SYMLINK_FLAG_RELATIVE),
+ * but the flags are passed to different system calls and
+ * do not have distinct values, so we define our own enumeration
+ * that permits expressing both.
+ */
 type SymlinkatFlags (uint)
 
 export SymlinkatFlags
@@ -620,20 +646,24 @@ export SYMLINKAT_RELATIVE
 export Symlinkat
 
 func Symlinkat(oldname: string, newdirfd: syscall.Handle, newname: string, flags: SymlinkatFlags): error {
-	// Temporarily acquire symlink-creating privileges if possible.
-	// This is the behavior of CreateSymbolicLinkW.
-	//
-	// (When passed the SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE flag,
-	// CreateSymbolicLinkW ignores errors in acquiring privileges, as we do here.)
+	/**
+	 * Temporarily acquire symlink-creating privileges if possible.
+	 * This is the behavior of CreateSymbolicLinkW.
+	 *
+	 * (When passed the SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE flag,
+	 * CreateSymbolicLinkW ignores errors in acquiring privileges, as we do here.)
+	 */
 	return withPrivilege("SeCreateSymbolicLinkPrivilege", func(): error {
 		return symlinkat(oldname, newdirfd, newname, flags)
 	})
 }
 
-// Migration note: shape name is PascalCase and hoisted to package
-// level (a local shape does not parse); it lowers to the
-// unexported reparseDataBufferT type, as before the migration, and
-// the layout is unchanged.
+/**
+ * Migration note: shape name is PascalCase and hoisted to package
+ * level (a local shape does not parse); it lowers to the
+ * unexported reparseDataBufferT type, as before the migration, and
+ * the layout is unchanged.
+ */
 
 interface ReparseDataBufferT {
 	_: structs.HostLayout
@@ -730,9 +760,11 @@ func symlinkat(oldname: string, newdirfd: syscall.Handle, newname: string, flags
 		&bytesReturned,
 		null)
 	if (err != null) {
-		// Creating the symlink has failed, so try to remove the file.
-		// Migration note: the local class constant is renamed so it
-		// does not shadow the FileDispositionInformation shape.
+		/**
+		 * Creating the symlink has failed, so try to remove the file.
+		 * Migration note: the local class constant is renamed so it
+		 * does not shadow the FileDispositionInformation shape.
+		 */
 		const fileDispositionInformationClass = 13
 		NtSetInformationFile(
 			h,
@@ -748,9 +780,11 @@ func symlinkat(oldname: string, newdirfd: syscall.Handle, newname: string, flags
 	return null
 }
 
-// withPrivilege temporariliy acquires the named privilege and runs f.
-// If the privilege cannot be acquired it runs f anyway,
-// which should fail with an appropriate error.
+/**
+ * withPrivilege temporariliy acquires the named privilege and runs f.
+ * If the privilege cannot be acquired it runs f anyway,
+ * which should fail with an appropriate error.
+ */
 
 func withPrivilege(privilege: string, f: func(): error): error {
 	runtime.LockOSThread()

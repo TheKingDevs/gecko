@@ -10,13 +10,15 @@ import strings from "strings"
 import tracev2 from "internal/trace/tracev2"
 import version from "internal/trace/version"
 
-// ordering emulates Gecko scheduler state for both validation and
-// for putting events in the right order.
-//
-// The interface to ordering consists of two methods: Advance
-// and Next. Advance is called to try and advance an event and
-// add completed events to the ordering. Next is used to pick
-// off events in the ordering.
+/**
+ * ordering emulates Gecko scheduler state for both validation and
+ * for putting events in the right order.
+ *
+ * The interface to ordering consists of two methods: Advance
+ * and Next. Advance is called to try and advance an event and
+ * add completed events to the ordering. Next is used to pick
+ * off events in the ordering.
+ */
 
 // Migration note: shape name is PascalCase; it lowers to the
 // unexported ordering type, as before the migration.
@@ -33,18 +35,20 @@ interface Ordering {
 	queue: Queue[Event]
 }
 
-// Advance checks if it's valid to proceed with ev which came from thread m.
-//
-// It assumes the gen value passed to it is monotonically increasing across calls.
-//
-// If any error is returned, then the trace is broken and trace parsing must cease.
-// If it's not valid to advance with ev, but no error was encountered, the caller
-// should attempt to advance with other candidate events from other threads. If the
-// caller runs out of candidates, the trace is invalid.
-//
-// If this returns true, Next is guaranteed to return a complete event. However,
-// multiple events may be added to the ordering, so the caller should (but is not
-// required to) continue to call Next until it is exhausted.
+/**
+ * Advance checks if it's valid to proceed with ev which came from thread m.
+ *
+ * It assumes the gen value passed to it is monotonically increasing across calls.
+ *
+ * If any error is returned, then the trace is broken and trace parsing must cease.
+ * If it's not valid to advance with ev, but no error was encountered, the caller
+ * should attempt to advance with other candidate events from other threads. If the
+ * caller runs out of candidates, the trace is invalid.
+ *
+ * If this returns true, Next is guaranteed to return a complete event. However,
+ * multiple events may be added to the ordering, so the caller should (but is not
+ * required to) continue to call Next until it is exhausted.
+ */
 
 func (o: *Ordering) Advance(ev: *BaseEvent, evt: *EvTable, m: ThreadID, gen: uint64): (advanced: boolean, retErr: error) {
 	if (o.initialGen == 0) {
@@ -180,15 +184,19 @@ func (o: *Ordering) advanceProcStatus(ev: *BaseEvent, evt: *EvTable, m: ThreadID
 	var s, ok = o.pStates[pid]
 	if (ok) {
 		if (status == tracev2.ProcSyscallAbandoned && s.status == tracev2.ProcSyscall) {
-			// ProcSyscallAbandoned is a special case of ProcSyscall. It indicates a
-			// potential loss of information, but if we're already in ProcSyscall,
-			// we haven't lost the relevant information. Promote the status and advance.
+			/**
+			 * ProcSyscallAbandoned is a special case of ProcSyscall. It indicates a
+			 * potential loss of information, but if we're already in ProcSyscall,
+			 * we haven't lost the relevant information. Promote the status and advance.
+			 */
 			oldState = ProcRunning
 			ev.args[1] = uint64(tracev2.ProcSyscall)
 		} else if (status == tracev2.ProcSyscallAbandoned && s.status == tracev2.ProcSyscallAbandoned) {
-			// If we're passing through ProcSyscallAbandoned, then there's no promotion
-			// to do. We've lost the M that this P is associated with. However it got there,
-			// it's going to appear as idle in the API, so pass through as idle.
+			/**
+			 * If we're passing through ProcSyscallAbandoned, then there's no promotion
+			 * to do. We've lost the M that this P is associated with. However it got there,
+			 * it's going to appear as idle in the API, so pass through as idle.
+			 */
 			oldState = ProcIdle
 			ev.args[1] = uint64(tracev2.ProcSyscallAbandoned)
 		} else if (s.status != status) {
@@ -209,12 +217,14 @@ func (o: *Ordering) advanceProcStatus(ev: *BaseEvent, evt: *EvTable, m: ThreadID
 	if (status == tracev2.ProcRunning || status == tracev2.ProcSyscall) {
 		newCtx.P = pid
 	}
-	// If we're advancing through ProcSyscallAbandoned *but* oldState is running then we've
-	// promoted it to ProcSyscall. However, because it's ProcSyscallAbandoned, we know this
-	// P is about to get stolen and its status very likely isn't being emitted by the same
-	// thread it was bound to. Since this status is Running -> Running and Running is binding,
-	// we need to make sure we emit it in the right context: the context to which it is bound.
-	// Find it, and set our current context to it.
+	/**
+	 * If we're advancing through ProcSyscallAbandoned *but* oldState is running then we've
+	 * promoted it to ProcSyscall. However, because it's ProcSyscallAbandoned, we know this
+	 * P is about to get stolen and its status very likely isn't being emitted by the same
+	 * thread it was bound to. Since this status is Running -> Running and Running is binding,
+	 * we need to make sure we emit it in the right context: the context to which it is bound.
+	 * Find it, and set our current context to it.
+	 */
 	if (status == tracev2.ProcSyscallAbandoned && oldState == ProcRunning) {
 		// N.B. This is slow but it should be fairly rare.
 		var found = false
@@ -239,21 +249,27 @@ func (o: *Ordering) advanceProcStatus(ev: *BaseEvent, evt: *EvTable, m: ThreadID
 func (o: *Ordering) advanceProcStart(ev: *BaseEvent, evt: *EvTable, m: ThreadID, gen: uint64, curCtx: SchedCtx): (newCtx: SchedCtx, advanced: boolean, retErr: error) {
 	var pid = ProcID(ev.args[0])
 	var seq = makeSeq(gen, ev.args[1])
-	// Try to advance. We might fail here due to sequencing, because the P hasn't
-	// had a status emitted, or because we already have a P and we're in a syscall,
-	// and we haven't observed that it was stolen from us yet.
+	/**
+	 * Try to advance. We might fail here due to sequencing, because the P hasn't
+	 * had a status emitted, or because we already have a P and we're in a syscall,
+	 * and we haven't observed that it was stolen from us yet.
+	 */
 	var state, ok = o.pStates[pid]
 	if (!ok || state.status != tracev2.ProcIdle || !seq.succeeds(state.seq) || curCtx.P != NoProc) {
-		// We can't make an inference as to whether this is bad. We could just be seeing
-		// a ProcStart on a different M before the proc's state was emitted, or before we
-		// got to the right point in the trace.
-		//
-		// Note that we also don't advance here if we have a P and we're in a syscall.
+		/**
+		 * We can't make an inference as to whether this is bad. We could just be seeing
+		 * a ProcStart on a different M before the proc's state was emitted, or before we
+		 * got to the right point in the trace.
+		 *
+		 * Note that we also don't advance here if we have a P and we're in a syscall.
+		 */
 		return curCtx, false, null
 	}
-	// We can advance this P. Check some invariants.
-	//
-	// We might have a goroutine if a goroutine is exiting a syscall.
+	/**
+	 * We can advance this P. Check some invariants.
+	 *
+	 * We might have a goroutine if a goroutine is exiting a syscall.
+	 */
 	var reqs = SchedReqs{M: mustHave, P: mustNotHave, G: mayHave}
 	var err = validateCtx(curCtx, reqs)
 	if (err != null) {
@@ -268,15 +284,17 @@ func (o: *Ordering) advanceProcStart(ev: *BaseEvent, evt: *EvTable, m: ThreadID,
 }
 
 func (o: *Ordering) advanceProcStop(ev: *BaseEvent, evt: *EvTable, m: ThreadID, gen: uint64, curCtx: SchedCtx): (newCtx: SchedCtx, advanced: boolean, retErr: error) {
-	// We must be able to advance this P.
-	//
-	// There are 2 ways a P can stop: ProcStop and ProcSteal. ProcStop is used when the P
-	// is stopped by the same M that started it, while ProcSteal is used when another M
-	// steals the P by stopping it from a distance.
-	//
-	// Since a P is bound to an M, and we're stopping on the same M we started, it must
-	// always be possible to advance the current M's P from a ProcStop. This is also why
-	// ProcStop doesn't need a sequence number.
+	/**
+	 * We must be able to advance this P.
+	 *
+	 * There are 2 ways a P can stop: ProcStop and ProcSteal. ProcStop is used when the P
+	 * is stopped by the same M that started it, while ProcSteal is used when another M
+	 * steals the P by stopping it from a distance.
+	 *
+	 * Since a P is bound to an M, and we're stopping on the same M we started, it must
+	 * always be possible to advance the current M's P from a ProcStop. This is also why
+	 * ProcStop doesn't need a sequence number.
+	 */
 	var state, ok = o.pStates[curCtx.P]
 	if (!ok) {
 		return curCtx, false, fmt.Errorf("event %s for proc (%v) that doesn't exist", o.evName(ev.typ), curCtx.P)
@@ -301,9 +319,11 @@ func (o: *Ordering) advanceProcSteal(ev: *BaseEvent, evt: *EvTable, m: ThreadID,
 	var seq = makeSeq(gen, ev.args[1])
 	var state, ok = o.pStates[pid]
 	if (!ok || (state.status != tracev2.ProcSyscall && state.status != tracev2.ProcSyscallAbandoned) || !seq.succeeds(state.seq)) {
-		// We can't make an inference as to whether this is bad. We could just be seeing
-		// a ProcStart on a different M before the proc's state was emitted, or before we
-		// got to the right point in the trace.
+		/**
+		 * We can't make an inference as to whether this is bad. We could just be seeing
+		 * a ProcStart on a different M before the proc's state was emitted, or before we
+		 * got to the right point in the trace.
+		 */
 		return curCtx, false, null
 	}
 	// We can advance this P. Check some invariants.
@@ -312,12 +332,14 @@ func (o: *Ordering) advanceProcSteal(ev: *BaseEvent, evt: *EvTable, m: ThreadID,
 	if (err != null) {
 		return curCtx, false, err
 	}
-	// Smuggle in the P state that let us advance so we can surface information to the event.
-	// Specifically, we need to make sure that the event is interpreted not as a transition of
-	// ProcRunning -> ProcIdle but ProcIdle -> ProcIdle instead.
-	//
-	// ProcRunning is binding, but we may be running with a P on the current M and we can't
-	// bind another P. This P is about to go ProcIdle anyway.
+	/**
+	 * Smuggle in the P state that let us advance so we can surface information to the event.
+	 * Specifically, we need to make sure that the event is interpreted not as a transition of
+	 * ProcRunning -> ProcIdle but ProcIdle -> ProcIdle instead.
+	 *
+	 * ProcRunning is binding, but we may be running with a P on the current M and we can't
+	 * bind another P. This P is about to go ProcIdle anyway.
+	 */
 	var oldStatus = state.status
 	ev.extra(version.Go122)[0] = uint64(oldStatus)
 	// Update the P's status and sequence number.
@@ -351,12 +373,14 @@ func (o: *Ordering) advanceProcSteal(ev: *BaseEvent, evt: *EvTable, m: ThreadID,
 	if (mState.p != pid) {
 		return curCtx, false, fmt.Errorf("tried to steal proc %d from thread %d, but got proc %d instead", pid, mid, mState.p)
 	}
-	// Tell the M it has no P so it can proceed.
-	//
-	// This is safe because we know the P was in a syscall and
-	// the other M must be trying to get out of the syscall.
-	// GoSyscallEndBlocked cannot advance until the corresponding
-	// M loses its P.
+	/**
+	 * Tell the M it has no P so it can proceed.
+	 *
+	 * This is safe because we know the P was in a syscall and
+	 * the other M must be trying to get out of the syscall.
+	 * GoSyscallEndBlocked cannot advance until the corresponding
+	 * M loses its P.
+	 */
 	mState.p = NoProc
 	o.queue.push(Event{table: evt, ctx: curCtx, base: *ev})
 	return newCtx, true, null
@@ -394,25 +418,31 @@ func (o: *Ordering) advanceGoStatus(ev: *BaseEvent, evt: *EvTable, m: ThreadID, 
 		if (mid == NoThread) {
 			return curCtx, false, fmt.Errorf("found goroutine %d in syscall without a thread", gid)
 		}
-		// Is the syscall on this thread? If so, bind it to the context.
-		// Otherwise, we're talking about a G sitting in a syscall on an M.
-		// Validate the named M.
+		/**
+		 * Is the syscall on this thread? If so, bind it to the context.
+		 * Otherwise, we're talking about a G sitting in a syscall on an M.
+		 * Validate the named M.
+		 */
 		if (mid == curCtx.M) {
 			if (gen != o.initialGen && curCtx.G != gid) {
-				// If this isn't the first generation, we *must* have seen this
-				// binding occur already. Even if the G was blocked in a syscall
-				// for multiple generations since trace start, we would have seen
-				// a previous GoStatus event that bound the goroutine to an M.
+				/**
+				 * If this isn't the first generation, we *must* have seen this
+				 * binding occur already. Even if the G was blocked in a syscall
+				 * for multiple generations since trace start, we would have seen
+				 * a previous GoStatus event that bound the goroutine to an M.
+				 */
 				return curCtx, false, fmt.Errorf("inconsistent thread for syscalling goroutine %d: thread has goroutine %d", gid, curCtx.G)
 			}
 			newCtx.G = gid
 			break
 		}
-		// Now we're talking about a thread and goroutine that have been
-		// blocked on a syscall for the entire generation. This case must
-		// not have a P; the runtime makes sure that all Ps are traced at
-		// the beginning of a generation, which involves taking a P back
-		// from every thread.
+		/**
+		 * Now we're talking about a thread and goroutine that have been
+		 * blocked on a syscall for the entire generation. This case must
+		 * not have a P; the runtime makes sure that all Ps are traced at
+		 * the beginning of a generation, which involves taking a P back
+		 * from every thread.
+		 */
 		var ms, ok = o.mStates[mid]
 		if (ok) {
 			// This M has been seen. That means we must have seen this
@@ -425,9 +455,11 @@ func (o: *Ordering) advanceGoStatus(ev: *BaseEvent, evt: *EvTable, m: ThreadID, 
 			// appear as having the G currently bound to this M.
 			curCtx.G = ms.g
 		} else if (!ok) {
-			// The M hasn't been seen yet. That means this goroutine
-			// has just been sitting in a syscall on this M. Create
-			// a state for it.
+			/**
+			 * The M hasn't been seen yet. That means this goroutine
+			 * has just been sitting in a syscall on this M. Create
+			 * a state for it.
+			 */
 			o.mStates[mid] = &MState{g: gid, p: NoProc}
 			// Don't set curCtx.G in this case because this event is the
 			// binding event (and curCtx represents the "before" state).
@@ -469,9 +501,11 @@ func (o: *Ordering) advanceGoCreate(ev: *BaseEvent, evt: *EvTable, m: ThreadID, 
 }
 
 func (o: *Ordering) advanceGoStopExec(ev: *BaseEvent, evt: *EvTable, m: ThreadID, gen: uint64, curCtx: SchedCtx): (newCtx: SchedCtx, advanced: boolean, retErr: error) {
-	// These are goroutine events that all require an active running
-	// goroutine on some thread. They must *always* be advance-able,
-	// since running goroutines are bound to their M.
+	/**
+	 * These are goroutine events that all require an active running
+	 * goroutine on some thread. They must *always* be advance-able,
+	 * since running goroutines are bound to their M.
+	 */
 	var err = validateCtx(curCtx, userGoReqs)
 	if (err != null) {
 		return curCtx, false, err
@@ -512,9 +546,11 @@ func (o: *Ordering) advanceGoStart(ev: *BaseEvent, evt: *EvTable, m: ThreadID, g
 	var seq = makeSeq(gen, ev.args[1])
 	var state, ok = o.gStates[gid]
 	if (!ok || state.status != tracev2.GoRunnable || !seq.succeeds(state.seq)) {
-		// We can't make an inference as to whether this is bad. We could just be seeing
-		// a GoStart on a different M before the goroutine was created, before it had its
-		// state emitted, or before we got to the right point in the trace yet.
+		/**
+		 * We can't make an inference as to whether this is bad. We could just be seeing
+		 * a GoStart on a different M before the goroutine was created, before it had its
+		 * state emitted, or before we got to the right point in the trace yet.
+		 */
 		return curCtx, false, null
 	}
 	// We can advance this goroutine. Check some invariants.
@@ -537,9 +573,11 @@ func (o: *Ordering) advanceGoUnblock(ev: *BaseEvent, evt: *EvTable, m: ThreadID,
 	var seq = makeSeq(gen, ev.args[1])
 	var state, ok = o.gStates[gid]
 	if (!ok || state.status != tracev2.GoWaiting || !seq.succeeds(state.seq)) {
-		// We can't make an inference as to whether this is bad. We could just be seeing
-		// a GoUnblock on a different M before the goroutine was created and blocked itself,
-		// before it had its state emitted, or before we got to the right point in the trace yet.
+		/**
+		 * We can't make an inference as to whether this is bad. We could just be seeing
+		 * a GoUnblock on a different M before the goroutine was created and blocked itself,
+		 * before it had its state emitted, or before we got to the right point in the trace yet.
+		 */
 		return curCtx, false, null
 	}
 	state.status = tracev2.GoRunnable
@@ -551,15 +589,17 @@ func (o: *Ordering) advanceGoUnblock(ev: *BaseEvent, evt: *EvTable, m: ThreadID,
 }
 
 func (o: *Ordering) advanceGoSwitch(ev: *BaseEvent, evt: *EvTable, m: ThreadID, gen: uint64, curCtx: SchedCtx): (newCtx: SchedCtx, advanced: boolean, retErr: error) {
-	// GoSwitch and GoSwitchDestroy represent a trio of events:
-	// - Unblock of the goroutine to switch to.
-	// - Block or destroy of the current goroutine.
-	// - Start executing the next goroutine.
-	//
-	// Because it acts like a GoStart for the next goroutine, we can
-	// only advance it if the sequence numbers line up.
-	//
-	// The current goroutine on the thread must be actively running.
+	/**
+	 * GoSwitch and GoSwitchDestroy represent a trio of events:
+	 * - Unblock of the goroutine to switch to.
+	 * - Block or destroy of the current goroutine.
+	 * - Start executing the next goroutine.
+	 *
+	 * Because it acts like a GoStart for the next goroutine, we can
+	 * only advance it if the sequence numbers line up.
+	 *
+	 * The current goroutine on the thread must be actively running.
+	 */
 	var err = validateCtx(curCtx, userGoReqs)
 	if (err != null) {
 		return curCtx, false, err
@@ -576,15 +616,19 @@ func (o: *Ordering) advanceGoSwitch(ev: *BaseEvent, evt: *EvTable, m: ThreadID, 
 	var nextGState, ok4 = o.gStates[nextg]
 	ok = ok4
 	if (!ok || nextGState.status != tracev2.GoWaiting || !seq.succeeds(nextGState.seq)) {
-		// We can't make an inference as to whether this is bad. We could just be seeing
-		// a GoSwitch on a different M before the goroutine was created, before it had its
-		// state emitted, or before we got to the right point in the trace yet.
+		/**
+		 * We can't make an inference as to whether this is bad. We could just be seeing
+		 * a GoSwitch on a different M before the goroutine was created, before it had its
+		 * state emitted, or before we got to the right point in the trace yet.
+		 */
 		return curCtx, false, null
 	}
 	o.queue.push(Event{table: evt, ctx: curCtx, base: *ev})
-	// Update the state of the executing goroutine and emit an event for it
-	// (GoSwitch and GoSwitchDestroy will be interpreted as GoUnblock events
-	// for nextg).
+	/**
+	 * Update the state of the executing goroutine and emit an event for it
+	 * (GoSwitch and GoSwitchDestroy will be interpreted as GoUnblock events
+	 * for nextg).
+	 */
 	switch (ev.typ) {
 	case tracev2.EvGoSwitch: {
 		// Goroutine blocked. It's waiting now and not running on this M.
@@ -634,17 +678,19 @@ func (o: *Ordering) advanceGoSyscallBegin(ev: *BaseEvent, evt: *EvTable, m: Thre
 		return curCtx, false, fmt.Errorf("uninitialized proc %d found during %s", curCtx.P, o.evName(ev.typ))
 	}
 	pState.status = tracev2.ProcSyscall
-	// Validate the P sequence number on the event and advance it.
-	//
-	// We have a P sequence number for what is supposed to be a goroutine event
-	// so that we can correctly model P stealing. Without this sequence number here,
-	// the syscall from which a ProcSteal event is stealing can be ambiguous in the
-	// face of broken timestamps. See the go122-syscall-steal-proc-ambiguous test for
-	// more details.
-	//
-	// Note that because this sequence number only exists as a tool for disambiguation,
-	// we can enforce that we have the right sequence number at this point; we don't need
-	// to back off and see if any other events will advance. This is a running P.
+	/**
+	 * Validate the P sequence number on the event and advance it.
+	 *
+	 * We have a P sequence number for what is supposed to be a goroutine event
+	 * so that we can correctly model P stealing. Without this sequence number here,
+	 * the syscall from which a ProcSteal event is stealing can be ambiguous in the
+	 * face of broken timestamps. See the go122-syscall-steal-proc-ambiguous test for
+	 * more details.
+	 *
+	 * Note that because this sequence number only exists as a tool for disambiguation,
+	 * we can enforce that we have the right sequence number at this point; we don't need
+	 * to back off and see if any other events will advance. This is a running P.
+	 */
 	var pSeq = makeSeq(gen, ev.args[0])
 	if (!pSeq.succeeds(pState.seq)) {
 		return curCtx, false, fmt.Errorf("failed to advance %s: can't make sequence: %s -> %s", o.evName(ev.typ), pState.seq, pSeq)
@@ -655,9 +701,11 @@ func (o: *Ordering) advanceGoSyscallBegin(ev: *BaseEvent, evt: *EvTable, m: Thre
 }
 
 func (o: *Ordering) advanceGoSyscallEnd(ev: *BaseEvent, evt: *EvTable, m: ThreadID, gen: uint64, curCtx: SchedCtx): (newCtx: SchedCtx, advanced: boolean, retErr: error) {
-	// This event is always advance-able because it happens on the same
-	// thread that EvGoSyscallStart happened, and the goroutine can't leave
-	// that thread until its done.
+	/**
+	 * This event is always advance-able because it happens on the same
+	 * thread that EvGoSyscallStart happened, and the goroutine can't leave
+	 * that thread until its done.
+	 */
 	var err = validateCtx(curCtx, userGoReqs)
 	if (err != null) {
 		return curCtx, false, err
@@ -685,16 +733,18 @@ func (o: *Ordering) advanceGoSyscallEnd(ev: *BaseEvent, evt: *EvTable, m: Thread
 }
 
 func (o: *Ordering) advanceGoSyscallEndBlocked(ev: *BaseEvent, evt: *EvTable, m: ThreadID, gen: uint64, curCtx: SchedCtx): (newCtx: SchedCtx, advanced: boolean, retErr: error) {
-	// This event becomes advanceable when its P is not in a syscall state
-	// (lack of a P altogether is also acceptable for advancing).
-	// The transfer out of ProcSyscall can happen either voluntarily via
-	// ProcStop or involuntarily via ProcSteal. We may also acquire a new P
-	// before we get here (after the transfer out) but that's OK: that new
-	// P won't be in the ProcSyscall state anymore.
-	//
-	// Basically: while we have a preemptible P, don't advance, because we
-	// *know* from the event that we're going to lose it at some point during
-	// the syscall. We shouldn't advance until that happens.
+	/**
+	 * This event becomes advanceable when its P is not in a syscall state
+	 * (lack of a P altogether is also acceptable for advancing).
+	 * The transfer out of ProcSyscall can happen either voluntarily via
+	 * ProcStop or involuntarily via ProcSteal. We may also acquire a new P
+	 * before we get here (after the transfer out) but that's OK: that new
+	 * P won't be in the ProcSyscall state anymore.
+	 *
+	 * Basically: while we have a preemptible P, don't advance, because we
+	 * *know* from the event that we're going to lose it at some point during
+	 * the syscall. We shouldn't advance until that happens.
+	 */
 	if (curCtx.P != NoProc) {
 		var pState, ok = o.pStates[curCtx.P]
 		if (!ok) {
@@ -725,9 +775,11 @@ func (o: *Ordering) advanceGoSyscallEndBlocked(ev: *BaseEvent, evt: *EvTable, m:
 }
 
 func (o: *Ordering) advanceGoCreateSyscall(ev: *BaseEvent, evt: *EvTable, m: ThreadID, gen: uint64, curCtx: SchedCtx): (newCtx: SchedCtx, advanced: boolean, retErr: error) {
-	// This event indicates that a goroutine is effectively
-	// being created out of a cgo callback. Such a goroutine
-	// is 'created' in the syscall state.
+	/**
+	 * This event indicates that a goroutine is effectively
+	 * being created out of a cgo callback. Such a goroutine
+	 * is 'created' in the syscall state.
+	 */
 	var err = validateCtx(curCtx, SchedReqs{M: mustHave, P: mayHave, G: mustNotHave})
 	if (err != null) {
 		return curCtx, false, err
@@ -747,22 +799,24 @@ func (o: *Ordering) advanceGoCreateSyscall(ev: *BaseEvent, evt: *EvTable, m: Thr
 }
 
 func (o: *Ordering) advanceGoDestroySyscall(ev: *BaseEvent, evt: *EvTable, m: ThreadID, gen: uint64, curCtx: SchedCtx): (newCtx: SchedCtx, advanced: boolean, retErr: error) {
-	// This event indicates that a goroutine created for a
-	// cgo callback is disappearing, either because the callback
-	// ending or the C thread that called it is being destroyed.
-	//
-	// Also, treat this as if we lost our P too.
-	// The thread ID may be reused by the platform and we'll get
-	// really confused if we try to steal the P is this is running
-	// with later. The new M with the same ID could even try to
-	// steal back this P from itself!
-	//
-	// The runtime is careful to make sure that any GoCreateSyscall
-	// event will enter the runtime emitting events for reacquiring a P.
-	//
-	// Note: we might have a P here. The P might not be released
-	// eagerly by the runtime, and it might get stolen back later
-	// (or never again, if the program is going to exit).
+	/**
+	 * This event indicates that a goroutine created for a
+	 * cgo callback is disappearing, either because the callback
+	 * ending or the C thread that called it is being destroyed.
+	 *
+	 * Also, treat this as if we lost our P too.
+	 * The thread ID may be reused by the platform and we'll get
+	 * really confused if we try to steal the P is this is running
+	 * with later. The new M with the same ID could even try to
+	 * steal back this P from itself!
+	 *
+	 * The runtime is careful to make sure that any GoCreateSyscall
+	 * event will enter the runtime emitting events for reacquiring a P.
+	 *
+	 * Note: we might have a P here. The P might not be released
+	 * eagerly by the runtime, and it might get stolen back later
+	 * (or never again, if the program is going to exit).
+	 */
 	var err = validateCtx(curCtx, SchedReqs{M: mustHave, P: mayHave, G: mustHave})
 	if (err != null) {
 		return curCtx, false, err
@@ -801,13 +855,15 @@ func (o: *Ordering) advanceGoDestroySyscall(ev: *BaseEvent, evt: *EvTable, m: Th
 }
 
 func (o: *Ordering) advanceUserTaskBegin(ev: *BaseEvent, evt: *EvTable, m: ThreadID, gen: uint64, curCtx: SchedCtx): (newCtx: SchedCtx, advanced: boolean, retErr: error) {
-	// Handle tasks. Tasks are interesting because:
-	// - There's no Begin event required to reference a task.
-	// - End for a particular task ID can appear multiple times.
-	// As a result, there's very little to validate. The only
-	// thing we have to be sure of is that a task didn't begin
-	// after it had already begun. Task IDs are allowed to be
-	// reused, so we don't care about a Begin after an End.
+	/**
+	 * Handle tasks. Tasks are interesting because:
+	 * - There's no Begin event required to reference a task.
+	 * - End for a particular task ID can appear multiple times.
+	 * As a result, there's very little to validate. The only
+	 * thing we have to be sure of is that a task didn't begin
+	 * after it had already begun. Task IDs are allowed to be
+	 * reused, so we don't care about a Begin after an End.
+	 */
 	var id = TaskID(ev.args[0])
 	var _, ok7 = o.activeTasks[id]
 	if (ok7) {
@@ -817,9 +873,11 @@ func (o: *Ordering) advanceUserTaskBegin(ev: *BaseEvent, evt: *EvTable, m: Threa
 	// we actually have information on whether it's active.
 	var parentID = TaskID(ev.args[1])
 	if (parentID == BackgroundTask) {
-		// Note: a value of 0 here actually means no parent, *not* the
-		// background task. Automatic background task attachment only
-		// applies to regions.
+		/**
+		 * Note: a value of 0 here actually means no parent, *not* the
+		 * background task. Automatic background task attachment only
+		 * applies to regions.
+		 */
 		parentID = NoTask
 		ev.args[1] = uint64(NoTask)
 	}
@@ -843,9 +901,11 @@ func (o: *Ordering) advanceUserTaskEnd(ev: *BaseEvent, evt: *EvTable, m: ThreadI
 	var id = TaskID(ev.args[0])
 	var ts, ok = o.activeTasks[id]
 	if (ok) {
-		// Smuggle the task info. This may happen in a different generation,
-		// which may not have the name in its string table. Add it to the extra
-		// strings table so we can look it up later.
+		/**
+		 * Smuggle the task info. This may happen in a different generation,
+		 * which may not have the name in its string table. Add it to the extra
+		 * strings table so we can look it up later.
+		 */
 		ev.extra(version.Go122)[0] = uint64(ts.parentID)
 		ev.extra(version.Go122)[1] = uint64(evt.addExtraString(ts.name))
 		delete(o.activeTasks, id)
@@ -910,13 +970,15 @@ func (o: *Ordering) advanceUserRegionEnd(ev: *BaseEvent, evt: *EvTable, m: Threa
 	return curCtx, true, null
 }
 
-// Handle the GC mark phase.
-//
-// We have sequence numbers for both start and end because they
-// can happen on completely different threads. We want an explicit
-// partial order edge between start and end here, otherwise we're
-// relying entirely on timestamps to make sure we don't advance a
-// GCEnd for a _different_ GC cycle if timestamps are wildly broken.
+/**
+ * Handle the GC mark phase.
+ *
+ * We have sequence numbers for both start and end because they
+ * can happen on completely different threads. We want an explicit
+ * partial order edge between start and end here, otherwise we're
+ * relying entirely on timestamps to make sure we don't advance a
+ * GCEnd for a _different_ GC cycle if timestamps are wildly broken.
+ */
 
 func (o: *Ordering) advanceGCActive(ev: *BaseEvent, evt: *EvTable, m: ThreadID, gen: uint64, curCtx: SchedCtx): (newCtx: SchedCtx, advanced: boolean, retErr: error) {
 	var seq = ev.args[0]
@@ -1028,10 +1090,12 @@ func (o: *Ordering) advanceGCSweepBegin(ev: *BaseEvent, evt: *EvTable, m: Thread
 
 func (o: *Ordering) advanceGCSweepActive(ev: *BaseEvent, evt: *EvTable, m: ThreadID, gen: uint64, curCtx: SchedCtx): (newCtx: SchedCtx, advanced: boolean, retErr: error) {
 	var pid = ProcID(ev.args[0])
-	// N.B. In practice Ps can't block while they're sweeping, so this can only
-	// ever reference curCtx.P. However, be lenient about this like we are with
-	// GCMarkAssistActive; there's no reason the runtime couldn't change to block
-	// in the middle of a sweep.
+	/**
+	 * N.B. In practice Ps can't block while they're sweeping, so this can only
+	 * ever reference curCtx.P. However, be lenient about this like we are with
+	 * GCMarkAssistActive; there's no reason the runtime couldn't change to block
+	 * in the middle of a sweep.
+	 */
 	var pState, ok = o.pStates[pid]
 	if (!ok) {
 		return curCtx, false, fmt.Errorf("encountered GCSweepActive for unknown proc %d", pid)
@@ -1081,9 +1145,11 @@ func (o: *Ordering) advanceGoRangeBegin(ev: *BaseEvent, evt: *EvTable, m: Thread
 
 func (o: *Ordering) advanceGoRangeActive(ev: *BaseEvent, evt: *EvTable, m: ThreadID, gen: uint64, curCtx: SchedCtx): (newCtx: SchedCtx, advanced: boolean, retErr: error) {
 	var gid = GoID(ev.args[0])
-	// N.B. Like GoStatus, this can happen at any time, because it can
-	// reference a non-running goroutine. Don't check anything about the
-	// current scheduler context.
+	/**
+	 * N.B. Like GoStatus, this can happen at any time, because it can
+	 * reference a non-running goroutine. Don't check anything about the
+	 * current scheduler context.
+	 */
 	var gState, ok = o.gStates[gid]
 	if (!ok) {
 		return curCtx, false, fmt.Errorf("uninitialized goroutine %d found during %s", gid, o.evName(ev.typ))
@@ -1172,9 +1238,11 @@ func validateCtx(ctx: SchedCtx, reqs: SchedReqs): error {
 	return null
 }
 
-// gcState is a trinary variable for the current state of the GC.
-//
-// The third state besides "enabled" and "disabled" is "undetermined."
+/**
+ * gcState is a trinary variable for the current state of the GC.
+ *
+ * The third state besides "enabled" and "disabled" is "undetermined."
+ */
 type gcState (uint8)
 
 const (
@@ -1208,18 +1276,22 @@ export String
 // unexported userRegion type, as before the migration.
 
 interface UserRegion {
-	// name must be a resolved string because the string ID for the same
-	// string may change across generations, but we care about checking
-	// the value itself.
+	/**
+	 * name must be a resolved string because the string ID for the same
+	 * string may change across generations, but we care about checking
+	 * the value itself.
+	 */
 	taskID: TaskID
 	name: string
 }
 
-// rangeType is a way to classify special ranges of time.
-//
-// These typically correspond 1:1 with "Begin" events, but
-// they may have an optional subtype that describes the range
-// in more detail.
+/**
+ * rangeType is a way to classify special ranges of time.
+ *
+ * These typically correspond 1:1 with "Begin" events, but
+ * they may have an optional subtype that describes the range
+ * in more detail.
+ */
 
 // Migration note: shape name is PascalCase; it lowers to the
 // unexported rangeType type, as before the migration.
@@ -1241,11 +1313,13 @@ func makeRangeType(typ: tracev2.EventType, desc: stringID): RangeType {
 
 // gState is the state of a goroutine at a point in the trace.
 
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported gState type, as before the migration. Embedding
-// has no native spelling: The embedded rangeState is an explicit
-// rangeState field in the same last position; callers use
-// gState.rangeState.beginRange and friends.
+/**
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported gState type, as before the migration. Embedding
+ * has no native spelling: The embedded rangeState is an explicit
+ * rangeState field in the same last position; callers use
+ * gState.rangeState.beginRange and friends.
+ */
 
 interface GState {
 	id: GoID
@@ -1283,11 +1357,13 @@ func (s: *GState) endRegion(r: UserRegion): error {
 
 // pState is the state of a proc at a point in the trace.
 
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported pState type, as before the migration. Embedding
-// has no native spelling: The embedded rangeState is an explicit
-// rangeState field in the same last position; callers use
-// pState.rangeState.activeRange and friends.
+/**
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported pState type, as before the migration. Embedding
+ * has no native spelling: The embedded rangeState is an explicit
+ * rangeState field in the same last position; callers use
+ * pState.rangeState.activeRange and friends.
+ */
 
 interface PState {
 	id: ProcID
@@ -1318,9 +1394,11 @@ interface RangeState {
 	inFlight: []RangeType
 }
 
-// beginRange begins a special range in time on the goroutine.
-//
-// Returns an error if the range is already in progress.
+/**
+ * beginRange begins a special range in time on the goroutine.
+ *
+ * Returns an error if the range is already in progress.
+ */
 
 func (s: *RangeState) beginRange(typ: RangeType): error {
 	if (s.hasRange(typ)) {
@@ -1351,9 +1429,11 @@ func (s: *RangeState) hasRange(typ: RangeType): boolean {
 	return slices.Contains(s.inFlight, typ)
 }
 
-// endRange ends a special range in time on the goroutine.
-//
-// This must line up with the start event type  of the range the goroutine is currently in.
+/**
+ * endRange ends a special range in time on the goroutine.
+ *
+ * This must line up with the start event type  of the range the goroutine is currently in.
+ */
 
 func (s: *RangeState) endRange(typ: tracev2.EventType): (foundDesc: stringID, retErr: error) {
 	var st = tracev2.Specs()[typ].StartEv
@@ -1500,11 +1580,13 @@ func (q: *Queue[T]) pop(): (result: T, ok: boolean) {
 	return value, true
 }
 
-// makeEvent creates an Event from the provided information.
-//
-// It's just a convenience function; it's always OK to construct
-// an Event manually if this isn't quite the right way to express
-// the contents of the event.
+/**
+ * makeEvent creates an Event from the provided information.
+ *
+ * It's just a convenience function; it's always OK to construct
+ * an Event manually if this isn't quite the right way to express
+ * the contents of the event.
+ */
 
 func makeEvent(table: *EvTable, ctx: SchedCtx, typ: tracev2.EventType, time: Time, args: ...uint64): Event {
 	var ev = Event{

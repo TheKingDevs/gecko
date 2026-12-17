@@ -2,13 +2,15 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// This file implements scanner, a lexical tokenizer for
-// Go source. After initialization, consecutive calls of
-// next advance the scanner one token at a time.
-//
-// This file, source.go, tokens.go, and token_string.go are self-contained
-// (`go tool compile scanner.go source.go tokens.go token_string.go` compiles)
-// and thus could be made into their own package.
+/**
+ * This file implements scanner, a lexical tokenizer for
+ * Go source. After initialization, consecutive calls of
+ * next advance the scanner one token at a time.
+ *
+ * This file, source.go, tokens.go, and token_string.go are self-contained
+ * (`go tool compile scanner.go source.go tokens.go token_string.go` compiles)
+ * and thus could be made into their own package.
+ */
 
 package syntax
 
@@ -19,9 +21,11 @@ import (
 	"unicode/utf8"
 )
 
-// The mode flags below control which comments are reported
-// by calling the error handler. If no flag is set, comments
-// are ignored.
+/**
+ * The mode flags below control which comments are reported
+ * by calling the error handler. If no flag is set, comments
+ * are ignored.
+ */
 const (
 	comments   uint = 1 << iota // call handler for all comments
 	directives                  // call handler for directives only
@@ -477,12 +481,14 @@ func isLetter(ch rune) bool  { return 'a' <= lower(ch) && lower(ch) <= 'z' || ch
 func isDecimal(ch rune) bool { return '0' <= ch && ch <= '9' }
 func isHex(ch rune) bool     { return '0' <= ch && ch <= '9' || 'a' <= lower(ch) && lower(ch) <= 'f' }
 
-// digits accepts the sequence { digit | '_' }.
-// If base <= 10, digits accepts any decimal digit but records
-// the index (relative to the literal start) of a digit >= base
-// in *invalid, if *invalid < 0.
-// digits returns a bitset describing whether the sequence contained
-// digits (bit 0 is set), or separators '_' (bit 1 is set).
+/**
+ * digits accepts the sequence { digit | '_' }.
+ * If base <= 10, digits accepts any decimal digit but records
+ * the index (relative to the literal start) of a digit >= base
+ * in *invalid, if *invalid < 0.
+ * digits returns a bitset describing whether the sequence contained
+ * digits (bit 0 is set), or separators '_' (bit 1 is set).
+ */
 func (s *scanner) digits(base int, invalid *int) (digsep int) {
 	if base <= 10 {
 		max := rune('0' + base)
@@ -760,16 +766,20 @@ func (s *scanner) rawString() {
 		}
 		s.nextch()
 	}
-	// We leave CRs in the string since they are part of the
-	// literal (even though they are not part of the literal
-	// value).
+	/**
+	 * We leave CRs in the string since they are part of the
+	 * literal (even though they are not part of the literal
+	 * value).
+	 */
 
 	s.setLit(StringLit, ok)
 }
 
-// geckoTemplateString scans a backtick literal in Gecko mode. Inside a
-// ${...} interpolation, braces nest and quoted strings (including nested
-// templates) may contain braces or backticks without ending the literal.
+/**
+ * geckoTemplateString scans a backtick literal in Gecko mode. Inside a
+ * ${...} interpolation, braces nest and quoted strings (including nested
+ * templates) may contain braces or backticks without ending the literal.
+ */
 func (s *scanner) geckoTemplateString() {
 	ok := true
 	s.nextch() // opening backtick
@@ -899,7 +909,7 @@ func (s *scanner) skipComment() bool {
 }
 
 func (s *scanner) fullComment() {
-	/* opening has already been consumed */
+	// opening has already been consumed
 
 	if s.mode&comments != 0 {
 		if s.skipComment() {

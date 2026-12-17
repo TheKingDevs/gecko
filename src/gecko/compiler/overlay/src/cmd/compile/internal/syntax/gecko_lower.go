@@ -2,10 +2,12 @@
 // Use of the source code is governed by a BSD-style license
 // that can be found in the LICENSE file.
 
-// This file is injected into cmd/compile/internal/syntax by the direct
-// Gecko-to-binary fork. It lowers Gecko's native print/println calls to
-// calls into the backing fmt package, directly on the compiler AST. No Go
-// source text is generated for the user program.
+/**
+ * This file is injected into cmd/compile/internal/syntax by the direct
+ * Gecko-to-binary fork. It lowers Gecko's native print/println calls to
+ * calls into the backing fmt package, directly on the compiler AST. No Go
+ * source text is generated for the user program.
+ */
 
 package syntax
 
@@ -575,9 +577,11 @@ func (v *geckoInferVisitor) Visit(n Node) Visitor {
 		}
 		for i, arg := range n.ArgList {
 			if i >= len(callee.order) {
-				// More arguments than parameters: the last untyped
-				// parameter is variadic (join("g", "e", ...) for
-				// func join(parts) { for (_, part = range parts) }).
+				/**
+				 * More arguments than parameters: the last untyped
+				 * parameter is variadic (join("g", "e", ...) for
+				 * func join(parts) { for (_, part = range parts) }).
+				 */
 				name := callee.order[len(callee.order)-1]
 				if typ := geckoExprType(arg, v.env, v.ctx); geckoKnownType(typ) {
 					callee.variadic = true
@@ -731,9 +735,11 @@ func geckoInferCommonTypes(f *File) {
 			info.params[name] = typ
 		}
 		if fn.Type.ResultList == nil {
-			// A missing result list is inferred from return statements in
-			// common mode, even when every parameter is explicitly typed
-			// (func find(id: int) { return new User(...); return null }).
+			/**
+			 * A missing result list is inferred from return statements in
+			 * common mode, even when every parameter is explicitly typed
+			 * (func find(id: int) { return new User(...); return null }).
+			 */
 			hasUntyped = true
 		}
 		if fn.Type.ResultList != nil && len(fn.Type.ResultList) > 0 {
@@ -865,17 +871,19 @@ func geckoInferCommonTypes(f *File) {
 	}
 }
 
-// geckoWrapEvalArgs wraps each argument in an identity call so the
-// arguments evaluate strictly left to right. Function calls are evaluated
-// in lexical order, but a plain operand (a dereference, an index, a field
-// read) may be evaluated before an earlier argument's call: without the
-// wrapper, println(set(100), *i, set(7)) could read *i after set(7) ran.
-// The wrapper is the identity on any, so writer detection and null
-// normalization still happen in the print helpers, after evaluation.
-// A lone spread (println(xs...)) or lone call (println(pair()), which may
-// return several values) is left alone: there is no later argument whose
-// side effects could be observed early, and wrapping would break the
-// multi-value form.
+/**
+ * geckoWrapEvalArgs wraps each argument in an identity call so the
+ * arguments evaluate strictly left to right. Function calls are evaluated
+ * in lexical order, but a plain operand (a dereference, an index, a field
+ * read) may be evaluated before an earlier argument's call: without the
+ * wrapper, println(set(100), *i, set(7)) could read *i after set(7) ran.
+ * The wrapper is the identity on any, so writer detection and null
+ * normalization still happen in the print helpers, after evaluation.
+ * A lone spread (println(xs...)) or lone call (println(pair()), which may
+ * return several values) is left alone: there is no later argument whose
+ * side effects could be observed early, and wrapping would break the
+ * multi-value form.
+ */
 func geckoWrapEvalArgs(call *CallExpr) {
 	if call.HasDots || len(call.ArgList) < 2 {
 		return
@@ -887,10 +895,12 @@ func geckoWrapEvalArgs(call *CallExpr) {
 	}
 }
 
-// geckoLowerPrints lowers print/println/quote/input calls. It reports
-// whether any call was lowered (runtime helpers are needed) and whether
-// the lowered code references _geckoFmt directly (quote only; print and
-// println go through the helpers, which import fmt themselves).
+/**
+ * geckoLowerPrints lowers print/println/quote/input calls. It reports
+ * whether any call was lowered (runtime helpers are needed) and whether
+ * the lowered code references _geckoFmt directly (quote only; print and
+ * println go through the helpers, which import fmt themselves).
+ */
 func geckoLowerPrints(f *File) (lowered, needsFmt bool) {
 	v := new(geckoPrintVisitor)
 	Walk(f, v)
@@ -908,13 +918,15 @@ func geckoLowerPrints(f *File) (lowered, needsFmt bool) {
 			continue
 		}
 		if id.Value == "print" || id.Value == "println" {
-			// The parser has no type information, so whether the first
-			// argument is a writer is decided at run time by the helper,
-			// exactly like the bridge: a first argument implementing
-			// Write([]byte) (int, error) is the output target (os.Stdout,
-			// os.Stderr, a bytes.Buffer, an http.ResponseWriter, ...),
-			// even when it is the only argument. Anything else prints to
-			// stdout. See _geckoSplitWriter.
+			/**
+			 * The parser has no type information, so whether the first
+			 * argument is a writer is decided at run time by the helper,
+			 * exactly like the bridge: a first argument implementing
+			 * Write([]byte) (int, error) is the output target (os.Stdout,
+			 * os.Stderr, a bytes.Buffer, an http.ResponseWriter, ...),
+			 * even when it is the only argument. Anything else prints to
+			 * stdout. See _geckoSplitWriter.
+			 */
 			helper := "_geckoPrint"
 			if id.Value == "println" {
 				helper = "_geckoPrintln"
@@ -943,9 +955,11 @@ func geckoLowerPrints(f *File) (lowered, needsFmt bool) {
 }
 
 
-// geckoSwitchStmt parses a Gecko switch. Statements before the first case
-// clause run once before matching and are scoped to the whole switch, so
-// they lower to a block wrapping the switch statement.
+/**
+ * geckoSwitchStmt parses a Gecko switch. Statements before the first case
+ * clause run once before matching and are scoped to the whole switch, so
+ * they lower to a block wrapping the switch statement.
+ */
 func (p *parser) geckoSwitchStmt() Stmt {
 	s := new(SwitchStmt)
 	s.pos = p.pos()
@@ -975,9 +989,11 @@ func (p *parser) geckoSwitchStmt() Stmt {
 	return block
 }
 
-// geckoSplitTopCommas splits s on commas that are not nested in brackets
-// or quotes. Template format specs use it for dynamic width/precision:
-// ${price:*.*f, width, 3}.
+/**
+ * geckoSplitTopCommas splits s on commas that are not nested in brackets
+ * or quotes. Template format specs use it for dynamic width/precision:
+ * ${price:*.*f, width, 3}.
+ */
 func geckoSplitTopCommas(s string) []string {
 	parts := []string{}
 	depth := 0
@@ -1115,9 +1131,11 @@ func (p *parser) geckoThrowStmt() Stmt {
 	return s
 }
 
-// geckoTryStmt lowers try/catch/finally to the same deferred-recover closure
-// produced by the frontend's Go emitter. The catch defer is registered after
-// the finally defer so recover runs before cleanup on LIFO defer order.
+/**
+ * geckoTryStmt lowers try/catch/finally to the same deferred-recover closure
+ * produced by the frontend's Go emitter. The catch defer is registered after
+ * the finally defer so recover runs before cleanup on LIFO defer order.
+ */
 func (p *parser) geckoTryStmt() Stmt {
 	pos := p.pos()
 	p.next() // try
@@ -1260,18 +1278,22 @@ func geckoTernary(pos Pos, cond, thenExpr, elseExpr Expr) Expr {
 	}
 }
 
-// geckoEnsureRuntimeHelpers injects the reflection helpers used by lowered
-// null-safety expressions. They come from a small auxiliary parser so the
-// compiler never needs a generated Go file on disk.
+/**
+ * geckoEnsureRuntimeHelpers injects the reflection helpers used by lowered
+ * null-safety expressions. They come from a small auxiliary parser so the
+ * compiler never needs a generated Go file on disk.
+ */
 func geckoEnsureRuntimeHelpers(p *parser, f *File) {
 	for _, decl := range f.DeclList {
 		if fd, ok := decl.(*FuncDecl); ok && fd.Name != nil && fd.Name.Value == "_geckoIsNil" {
 			return
 		}
 	}
-	// The helpers are parsed as part of the user file so their positions have
-	// a real file base. //go:noinline keeps them out of unified export data,
-	// which otherwise loses the synthetic position base during inlining.
+	/**
+	 * The helpers are parsed as part of the user file so their positions have
+	 * a real file base. //go:noinline keeps them out of unified export data,
+	 * which otherwise loses the synthetic position base during inlining.
+	 */
 	const helpers = `package geckohelpers
 
 import _geckoBufio "bufio"
@@ -1398,10 +1420,12 @@ func _geckoPrintln(args ...any) (int, error) {
 	if hf == nil {
 		return
 	}
-	// The helpers are parsed as part of the user file, so their imports
-	// went through the project's alias map: a project aliasing "strings"
-	// to a local package would silently rebind _geckoStrings. Pin the
-	// helper imports back to the standard library paths they name.
+	/**
+	 * The helpers are parsed as part of the user file, so their imports
+	 * went through the project's alias map: a project aliasing "strings"
+	 * to a local package would silently rebind _geckoStrings. Pin the
+	 * helper imports back to the standard library paths they name.
+	 */
 	for _, decl := range hf.DeclList {
 		imp, ok := decl.(*ImportDecl)
 		if !ok || imp.LocalPkgName == nil || imp.Path == nil {
@@ -1530,9 +1554,11 @@ func geckoTemplateClose(s string, start int) (int, bool) {
 	return 0, false
 }
 
-// geckoSplitSpec separates a format spec after a top-level colon. A ternary
-// colon is not a format spec; nested colons (slices, maps, templates) are
-// skipped by tracking bracket depth.
+/**
+ * geckoSplitSpec separates a format spec after a top-level colon. A ternary
+ * colon is not a format spec; nested colons (slices, maps, templates) are
+ * skipped by tracking bracket depth.
+ */
 func geckoSplitSpec(s string) (string, string) {
 	depth := 0
 	var quote byte
@@ -1574,9 +1600,11 @@ func geckoSplitSpec(s string) (string, string) {
 func (p *parser) geckoTemplateExpr(src string, pos Pos) Expr {
 	var q parser
 	q.init(p.file, strings.NewReader(src), func(err error) {}, nil, 0)
-	// The interpolation is part of the enclosing file and scope: class
-	// constructors, named imports and the method receiver must resolve
-	// the same way they do outside the template.
+	/**
+	 * The interpolation is part of the enclosing file and scope: class
+	 * constructors, named imports and the method receiver must resolve
+	 * the same way they do outside the template.
+	 */
 	q.geckoClasses = p.geckoClasses
 	q.geckoClassInfo = p.geckoClassInfo
 	q.geckoNamedImports = p.geckoNamedImports
@@ -1636,10 +1664,12 @@ func geckoParseExportedFields(raw string) map[string]bool {
 	return fields
 }
 
-// geckoRewriteExportedFields mirrors the bridge's NameMap: fields exported by
-// another package keep their source spelling in Gecko but need Go's exported
-// spelling in the compiler AST. Identifiers with an explicit local mapping are
-// left alone.
+/**
+ * geckoRewriteExportedFields mirrors the bridge's NameMap: fields exported by
+ * another package keep their source spelling in Gecko but need Go's exported
+ * spelling in the compiler AST. Identifiers with an explicit local mapping are
+ * left alone.
+ */
 func geckoRewriteExportedFields(n Node, names map[string]string, exported map[string]bool) {
 	if n == nil || len(exported) == 0 {
 		return
@@ -2488,13 +2518,15 @@ func (p *parser) geckoArrayLiteral(pos Pos, first Expr) Expr {
 	return lit
 }
 
-// geckoBraceLiteral parses {key: value, ...} in a value position. Literal
-// and expression keys (parenthesized, selector, index, call, binary, unary)
-// produce a map; identifier keys produce an anonymous struct unless the
-// declaration supplies a named type. Every iteration consumes at least one
-// token, including on error paths, so malformed input cannot loop forever:
-// advance() alone is not enough for that, because it stops at follow tokens
-// and statement keywords without consuming them.
+/**
+ * geckoBraceLiteral parses {key: value, ...} in a value position. Literal
+ * and expression keys (parenthesized, selector, index, call, binary, unary)
+ * produce a map; identifier keys produce an anonymous struct unless the
+ * declaration supplies a named type. Every iteration consumes at least one
+ * token, including on error paths, so malformed input cannot loop forever:
+ * advance() alone is not enough for that, because it stops at follow tokens
+ * and statement keywords without consuming them.
+ */
 func (p *parser) geckoBraceLiteral(pos Pos) Expr {
 	expected := p.geckoExpected
 	base, pointer := geckoDerefExpected(expected)
@@ -2531,9 +2563,11 @@ func (p *parser) geckoBraceLiteral(pos Pos) Expr {
 			keyName = ident.Value
 			key = ident
 			if p.tok != _Colon {
-				// Expression key starting with a name: {obj.Field: v},
-				// {keys[i]: v}, {name(): v}, {prefix + suffix: v}. A bare
-				// name followed by ':' stays an identifier key above.
+				/**
+				 * Expression key starting with a name: {obj.Field: v},
+				 * {keys[i]: v}, {name(): v}, {prefix + suffix: v}. A bare
+				 * name followed by ':' stays an identifier key above.
+				 */
 				saved := p.geckoExpected
 				p.geckoExpected = nil
 				key = p.binaryExpr(p.pexpr(ident, true), 0)
@@ -2552,10 +2586,12 @@ func (p *parser) geckoBraceLiteral(pos Pos) Expr {
 			isMap = true
 		default:
 			p.syntaxError("expected key in shortcut literal")
-			// Consume the offending token before recovering: advance()
-			// stops at ':'/','/'}' and at statement keywords without
-			// consuming them, so recovering with advance() alone would
-			// revisit the same token forever.
+			/**
+			 * Consume the offending token before recovering: advance()
+			 * stops at ':'/','/'}' and at statement keywords without
+			 * consuming them, so recovering with advance() alone would
+			 * revisit the same token forever.
+			 */
 			p.next()
 			p.advance(_Comma, _Rbrace)
 			continue
@@ -2631,9 +2667,11 @@ func (p *parser) geckoBraceLiteral(pos Pos) Expr {
 	return lit
 }
 
-/* geckoSameFoldExpr compares two call-free expressions structurally. Source
+/**
+ * geckoSameFoldExpr compares two call-free expressions structurally. Source
  * positions are ignored: a map index and the same index on the right-hand
- * side of an assignment are equivalent for the compound fold. */
+ * side of an assignment are equivalent for the compound fold.
+ */
 func geckoSameFoldExpr(x, y Expr) bool {
 	switch x := x.(type) {
 	case *Name:
@@ -2655,8 +2693,10 @@ func geckoSameFoldExpr(x, y Expr) bool {
 	return false
 }
 
-/* geckoCallFreeFoldExpr accepts only shapes whose evaluation has no observable
- * side effects, so folding cannot change how many times a call runs. */
+/**
+ * geckoCallFreeFoldExpr accepts only shapes whose evaluation has no observable
+ * side effects, so folding cannot change how many times a call runs.
+ */
 func geckoCallFreeFoldExpr(x Expr) bool {
 	switch x := x.(type) {
 	case *Name, *BasicLit:
@@ -2671,9 +2711,11 @@ func geckoCallFreeFoldExpr(x Expr) bool {
 	return false
 }
 
-/* geckoFoldCompoundAssign rewrites `x = x + y` into `x += y` on the syntax
+/**
+ * geckoFoldCompoundAssign rewrites `x = x + y` into `x += y` on the syntax
  * tree. For map indexes the compiler then evaluates the key and performs the
- * lookup once instead of twice, matching the bridge's generated Go. */
+ * lookup once instead of twice, matching the bridge's generated Go.
+ */
 func geckoFoldCompoundAssign(f *File) {
 	Inspect(f, func(n Node) bool {
 		as, ok := n.(*AssignStmt)

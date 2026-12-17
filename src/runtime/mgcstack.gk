@@ -2,95 +2,99 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Garbage collector: stack objects and stack tracing
-// See the design doc at https://docs.google.com/document/d/1un-Jn47yByHL7I0aVIP_uVCMxjdM5mpelJhiKlIqxkE/edit?usp=sharing
-// Also see issue 22350.
+/**
+ * Garbage collector: stack objects and stack tracing
+ * See the design doc at https://docs.google.com/document/d/1un-Jn47yByHL7I0aVIP_uVCMxjdM5mpelJhiKlIqxkE/edit?usp=sharing
+ * Also see issue 22350.
+ */
 
-// Stack tracing solves the problem of determining which parts of the
-// stack are live and should be scanned. It runs as part of scanning
-// a single goroutine stack.
-//
-// Normally determining which parts of the stack are live is easy to
-// do statically, as user code has explicit references (reads and
-// writes) to stack variables. The compiler can do a simple dataflow
-// analysis to determine liveness of stack variables at every point in
-// the code. See cmd/compile/internal/gc/plive.gk for that analysis.
-//
-// However, when we take the address of a stack variable, determining
-// whether that variable is still live is less clear. We can still
-// look for static accesses, but accesses through a pointer to the
-// variable are difficult in general to track statically. That pointer
-// can be passed among functions on the stack, conditionally retained,
-// etc.
-//
-// Instead, we will track pointers to stack variables dynamically.
-// All pointers to stack-allocated variables will themselves be on the
-// stack somewhere (or in associated locations, like defer records), so
-// we can find them all efficiently.
-//
-// Stack tracing is organized as a mini garbage collection tracing
-// pass. The objects in this garbage collection are all the variables
-// on the stack whose address is taken, and which themselves contain a
-// pointer. We call these variables "stack objects".
-//
-// We begin by determining all the stack objects on the stack and all
-// the statically live pointers that may point into the stack. We then
-// process each pointer to see if it points to a stack object. If it
-// does, we scan that stack object. It may contain pointers into the
-// heap, in which case those pointers are passed to the main garbage
-// collection. It may also contain pointers into the stack, in which
-// case we add them to our set of stack pointers.
-//
-// Once we're done processing all the pointers (including the ones we
-// added during processing), we've found all the stack objects that
-// are live. Any dead stack objects are not scanned and their contents
-// will not keep heap objects live. Unlike the main garbage
-// collection, we can't sweep the dead stack objects; they live on in
-// a moribund state until the stack frame that contains them is
-// popped.
-//
-// A stack can look like this:
-//
-// +----------+
-// | foo()    |
-// | +------+ |
-// | |  A   | | <---\
-// | +------+ |     |
-// |          |     |
-// | +------+ |     |
-// | |  B   | |     |
-// | +------+ |     |
-// |          |     |
-// +----------+     |
-// | bar()    |     |
-// | +------+ |     |
-// | |  C   | | <-\ |
-// | +----|-+ |   | |
-// |      |   |   | |
-// | +----v-+ |   | |
-// | |  D  ---------/
-// | +------+ |   |
-// |          |   |
-// +----------+   |
-// | baz()    |   |
-// | +------+ |   |
-// | |  E  -------/
-// | +------+ |
-// |      ^   |
-// | F: --/   |
-// |          |
-// +----------+
-//
-// foo() calls bar() calls baz(). Each has a frame on the stack.
-// foo() has stack objects A and B.
-// bar() has stack objects C and D, with C pointing to D and D pointing to A.
-// baz() has a stack object E pointing to C, and a local variable F pointing to E.
-//
-// Starting from the pointer in local variable F, we will eventually
-// scan all of E, C, D, and A (in that order). B is never scanned
-// because there is no live pointer to it. If B is also statically
-// dead (meaning that foo() never accesses B again after it calls
-// bar()), then B's pointers into the heap are not considered live.
+/**
+ * Stack tracing solves the problem of determining which parts of the
+ * stack are live and should be scanned. It runs as part of scanning
+ * a single goroutine stack.
+ *
+ * Normally determining which parts of the stack are live is easy to
+ * do statically, as user code has explicit references (reads and
+ * writes) to stack variables. The compiler can do a simple dataflow
+ * analysis to determine liveness of stack variables at every point in
+ * the code. See cmd/compile/internal/gc/plive.gk for that analysis.
+ *
+ * However, when we take the address of a stack variable, determining
+ * whether that variable is still live is less clear. We can still
+ * look for static accesses, but accesses through a pointer to the
+ * variable are difficult in general to track statically. That pointer
+ * can be passed among functions on the stack, conditionally retained,
+ * etc.
+ *
+ * Instead, we will track pointers to stack variables dynamically.
+ * All pointers to stack-allocated variables will themselves be on the
+ * stack somewhere (or in associated locations, like defer records), so
+ * we can find them all efficiently.
+ *
+ * Stack tracing is organized as a mini garbage collection tracing
+ * pass. The objects in this garbage collection are all the variables
+ * on the stack whose address is taken, and which themselves contain a
+ * pointer. We call these variables "stack objects".
+ *
+ * We begin by determining all the stack objects on the stack and all
+ * the statically live pointers that may point into the stack. We then
+ * process each pointer to see if it points to a stack object. If it
+ * does, we scan that stack object. It may contain pointers into the
+ * heap, in which case those pointers are passed to the main garbage
+ * collection. It may also contain pointers into the stack, in which
+ * case we add them to our set of stack pointers.
+ *
+ * Once we're done processing all the pointers (including the ones we
+ * added during processing), we've found all the stack objects that
+ * are live. Any dead stack objects are not scanned and their contents
+ * will not keep heap objects live. Unlike the main garbage
+ * collection, we can't sweep the dead stack objects; they live on in
+ * a moribund state until the stack frame that contains them is
+ * popped.
+ *
+ * A stack can look like this:
+ *
+ * +----------+
+ * | foo()    |
+ * | +------+ |
+ * | |  A   | | <---\
+ * | +------+ |     |
+ * |          |     |
+ * | +------+ |     |
+ * | |  B   | |     |
+ * | +------+ |     |
+ * |          |     |
+ * +----------+     |
+ * | bar()    |     |
+ * | +------+ |     |
+ * | |  C   | | <-\ |
+ * | +----|-+ |   | |
+ * |      |   |   | |
+ * | +----v-+ |   | |
+ * | |  D  ---------/
+ * | +------+ |   |
+ * |          |   |
+ * +----------+   |
+ * | baz()    |   |
+ * | +------+ |   |
+ * | |  E  -------/
+ * | +------+ |
+ * |      ^   |
+ * | F: --/   |
+ * |          |
+ * +----------+
+ *
+ * foo() calls bar() calls baz(). Each has a frame on the stack.
+ * foo() has stack objects A and B.
+ * bar() has stack objects C and D, with C pointing to D and D pointing to A.
+ * baz() has a stack object E pointing to C, and a local variable F pointing to E.
+ *
+ * Starting from the pointer in local variable F, we will eventually
+ * scan all of E, C, D, and A (in that order). B is never scanned
+ * because there is no live pointer to it. If B is also statically
+ * dead (meaning that foo() never accesses B again after it calls
+ * bar()), then B's pointers into the heap are not considered live.
+ */
 
 package runtime
 
@@ -115,9 +119,11 @@ interface StackWorkBufHdr {
 	_: sys.NotInHeap
 	Workbufhdr: Workbufhdr
 	next: *StackWorkBuf // linked list of workbufs
-	// Note: we could theoretically repurpose lfnode.next as this next pointer.
-	// It would save 1 word, but that probably isn't worth busting open
-	// the lfnode API.
+	/**
+	 * Note: we could theoretically repurpose lfnode.next as this next pointer.
+	 * It would save 1 word, but that probably isn't worth busting open
+	 * the lfnode API.
+	 */
 }
 
 // Buffer for stack objects found on a goroutine stack.
@@ -177,17 +183,21 @@ interface StackScanState {
 	// This applies only to the innermost frame at an async safe-point.
 	conservative: boolean
 
-	// buf contains the set of possible pointers to stack objects.
-	// Organized as a LIFO linked list of buffers.
-	// All buffers except possibly the head buffer are full.
+	/**
+	 * buf contains the set of possible pointers to stack objects.
+	 * Organized as a LIFO linked list of buffers.
+	 * All buffers except possibly the head buffer are full.
+	 */
 	buf: *StackWorkBuf
 	freeBuf: *StackWorkBuf // keep around one free buffer for allocation hysteresis
 
-	// cbuf contains conservative pointers to stack objects. If
-	// all pointers to a stack object are obtained via
-	// conservative scanning, then the stack object may be dead
-	// and may contain dead pointers, so it must be scanned
-	// defensively.
+	/**
+	 * cbuf contains conservative pointers to stack objects. If
+	 * all pointers to a stack object are obtained via
+	 * conservative scanning, then the stack object may be dead
+	 * and may contain dead pointers, so it must be scanned
+	 * defensively.
+	 */
 	cbuf: *StackWorkBuf
 
 	// list of stack objects
@@ -234,11 +244,13 @@ func (s: *StackScanState) putPtr(p: uintptr, conservative: boolean) {
 	buf.StackWorkBufHdr.Workbufhdr.nobj++
 }
 
-// Remove and return a potential pointer to a stack object.
-// Returns 0 if there are no more pointers available.
-//
-// This prefers non-conservative pointers so we scan stack objects
-// precisely if there are any non-conservative pointers to them.
+/**
+ * Remove and return a potential pointer to a stack object.
+ * Returns 0 if there are no more pointers available.
+ *
+ * This prefers non-conservative pointers so we scan stack objects
+ * precisely if there are any non-conservative pointers to them.
+ */
 
 func (s: *StackScanState) getPtr(): (p: uintptr, conservative: boolean) {
 	var head: **StackWorkBuf
@@ -304,19 +316,23 @@ func (s: *StackScanState) addObject(addr: uintptr, r: *StackObjectRecord) {
 	s.nobjs++
 }
 
-// buildIndex initializes s.root to a binary search tree.
-// It should be called after all addObject calls but before
-// any call of findObject.
+/**
+ * buildIndex initializes s.root to a binary search tree.
+ * It should be called after all addObject calls but before
+ * any call of findObject.
+ */
 
 func (s: *StackScanState) buildIndex() {
 	s.root, _, _ = binarySearchTree(s.head, 0, s.nobjs)
 }
 
-// Build a binary search tree with the n objects in the list
-// x.obj[idx], x.obj[idx+1], ..., x.next.obj[0], ...
-// Returns the root of that tree, and the buf+idx of the nth object after x.obj[idx].
-// (The first object that was not included in the binary search tree.)
-// If n == 0, returns nil, x.
+/**
+ * Build a binary search tree with the n objects in the list
+ * x.obj[idx], x.obj[idx+1], ..., x.next.obj[0], ...
+ * Returns the root of that tree, and the buf+idx of the nth object after x.obj[idx].
+ * (The first object that was not included in the binary search tree.)
+ * If n == 0, returns nil, x.
+ */
 
 func binarySearchTree(x: *StackObjectBuf, idx: int, n: int): (root: *StackObject, restBuf: *StackObjectBuf, restIdx: int) {
 	if (n == 0) {

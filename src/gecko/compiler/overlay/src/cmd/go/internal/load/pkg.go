@@ -61,9 +61,11 @@ type Package struct {
 }
 
 type PackagePublic struct {
-	// Note: These fields are part of the go command's public API.
-	// See list.go. It is okay to add fields, but not to change or
-	// remove existing ones. Keep in sync with ../list/list.go
+	/**
+	 * Note: These fields are part of the go command's public API.
+	 * See list.go. It is okay to add fields, but not to change or
+	 * remove existing ones. Keep in sync with ../list/list.go
+	 */
 	Dir           string                `json:",omitempty"` // directory containing package sources
 	ImportPath    string                `json:",omitempty"` // import path of package in dir
 	ImportComment string                `json:",omitempty"` // path in import comment on package statement
@@ -86,15 +88,19 @@ type PackagePublic struct {
 
 	DefaultGODEBUG string `json:",omitempty"` // default GODEBUG setting (only for Name=="main")
 
-	// Stale and StaleReason remain here *only* for the list command.
-	// They are only initialized in preparation for list execution.
-	// The regular build determines staleness on the fly during action execution.
+	/**
+	 * Stale and StaleReason remain here *only* for the list command.
+	 * They are only initialized in preparation for list execution.
+	 * The regular build determines staleness on the fly during action execution.
+	 */
 	Stale       bool   `json:",omitempty"` // would 'go install' do anything for this package?
 	StaleReason string `json:",omitempty"` // why is Stale true?
 
-	// Source files
-	// If you add to this list you MUST add to p.AllFiles (below) too.
-	// Otherwise file name security lists will not apply to any new additions.
+	/**
+	 * Source files
+	 * If you add to this list you MUST add to p.AllFiles (below) too.
+	 * Otherwise file name security lists will not apply to any new additions.
+	 */
 	GoFiles           []string `json:",omitempty"` // .go source files (excluding CgoFiles, TestGoFiles, XTestGoFiles)
 	CgoFiles          []string `json:",omitempty"` // .go source files that import "C"
 	CompiledGoFiles   []string `json:",omitempty"` // .go output from running cgo on CgoFiles
@@ -133,9 +139,11 @@ type PackagePublic struct {
 	Error      *PackageError   `json:",omitempty"` // error loading this package (not dependencies)
 	DepsErrors []*PackageError `json:",omitempty"` // errors loading dependencies, collected by go list before output
 
-	// Test information
-	// If you add to this list you MUST add to p.AllFiles (below) too.
-	// Otherwise file name security lists will not apply to any new additions.
+	/**
+	 * Test information
+	 * If you add to this list you MUST add to p.AllFiles (below) too.
+	 * Otherwise file name security lists will not apply to any new additions.
+	 */
 	TestGoFiles        []string `json:",omitempty"` // _test.go files in package
 	TestImports        []string `json:",omitempty"` // imports from TestGoFiles
 	TestEmbedPatterns  []string `json:",omitempty"` // //go:embed patterns
@@ -146,11 +154,13 @@ type PackagePublic struct {
 	XTestEmbedFiles    []string `json:",omitempty"` // files matched by XTestEmbedPatterns
 }
 
-// AllFiles returns the names of all the files considered for the package.
-// This is used for sanity and security checks, so we include all files,
-// even IgnoredGoFiles, because some subcommands consider them.
-// The go/build package filtered others out (like foo_wrongGOARCH.s)
-// and that's OK.
+/**
+ * AllFiles returns the names of all the files considered for the package.
+ * This is used for sanity and security checks, so we include all files,
+ * even IgnoredGoFiles, because some subcommands consider them.
+ * The go/build package filtered others out (like foo_wrongGOARCH.s)
+ * and that's OK.
+ */
 func (p *Package) AllFiles() []string {
 	files := str.StringList(
 		p.GoFiles,
@@ -172,10 +182,12 @@ func (p *Package) AllFiles() []string {
 		p.XTestGoFiles,
 	)
 
-	// EmbedFiles may overlap with the other files.
-	// Dedup, but delay building the map as long as possible.
-	// Only files in the current directory (no slash in name)
-	// need to be checked against the files variable above.
+	/**
+	 * EmbedFiles may overlap with the other files.
+	 * Dedup, but delay building the map as long as possible.
+	 * Only files in the current directory (no slash in name)
+	 * need to be checked against the files variable above.
+	 */
 	var have map[string]bool
 	for _, file := range p.EmbedFiles {
 		if !strings.Contains(file, "/") {
@@ -205,12 +217,14 @@ func (p *Package) Desc() string {
 	return p.ImportPath
 }
 
-// IsTestOnly reports whether p is a test-only package.
-//
-// A “test-only” package is one that:
-//   - is a test-only variant of an ordinary package, or
-//   - is a synthesized "main" package for a test binary, or
-//   - contains only _test.go files.
+/**
+ * IsTestOnly reports whether p is a test-only package.
+ *
+ * A “test-only” package is one that:
+ *   - is a test-only variant of an ordinary package, or
+ *   - is a synthesized "main" package for a test binary, or
+ *   - contains only _test.go files.
+ */
 func (p *Package) IsTestOnly() bool {
 	return p.ForTest != "" ||
 		p.Internal.TestmainGo != nil ||
@@ -250,9 +264,11 @@ type PackageInternal struct {
 
 // A NoGoError indicates that no Go files for the package were applicable to the
 // build for that package.
-//
-// That may be because there were no files whatsoever, or because all files were
-// excluded, or because all non-excluded files were test sources.
+/**
+ *
+ * That may be because there were no files whatsoever, or because all files were
+ * excluded, or because all non-excluded files were test sources.
+ */
 type NoGoError struct {
 	Package *Package
 }
@@ -263,29 +279,35 @@ func (e *NoGoError) Error() string {
 		return "build constraints exclude all Go files in " + e.Package.Dir
 	}
 	if len(e.Package.TestGoFiles)+len(e.Package.XTestGoFiles) > 0 {
-		// Test Go files exist, but we're not interested in them.
-		// The double-negative is unfortunate but we want e.Package.Dir
-		// to appear at the end of error message.
+		/**
+		 * Test Go files exist, but we're not interested in them.
+		 * The double-negative is unfortunate but we want e.Package.Dir
+		 * to appear at the end of error message.
+		 */
 		return "no non-test Go files in " + e.Package.Dir
 	}
 	return "no Go files in " + e.Package.Dir
 }
 
-// setLoadPackageDataError presents an error found when loading package data
-// as a *PackageError. It has special cases for some common errors to improve
-// messages shown to users and reduce redundancy.
-//
-// setLoadPackageDataError returns true if it's safe to load information about
-// imported packages, for example, if there was a parse error loading imports
-// in one file, but other files are okay.
+/**
+ * setLoadPackageDataError presents an error found when loading package data
+ * as a *PackageError. It has special cases for some common errors to improve
+ * messages shown to users and reduce redundancy.
+ *
+ * setLoadPackageDataError returns true if it's safe to load information about
+ * imported packages, for example, if there was a parse error loading imports
+ * in one file, but other files are okay.
+ */
 func (p *Package) setLoadPackageDataError(err error, path string, stk *ImportStack, importPos []token.Position) {
 	matchErr, isMatchErr := err.(*search.MatchError)
 	if isMatchErr && matchErr.Match.Pattern() == path {
 		if matchErr.Match.IsLiteral() {
-			// The error has a pattern has a pattern similar to the import path.
-			// It may be slightly different (./foo matching example.com/foo),
-			// but close enough to seem redundant.
-			// Unwrap the error so we don't show the pattern.
+			/**
+			 * The error has a pattern has a pattern similar to the import path.
+			 * It may be slightly different (./foo matching example.com/foo),
+			 * but close enough to seem redundant.
+			 * Unwrap the error so we don't show the pattern.
+			 */
 			err = matchErr.Err
 		}
 	}
@@ -300,9 +322,11 @@ func (p *Package) setLoadPackageDataError(err error, path string, stk *ImportSta
 		err = &NoGoError{Package: p}
 	}
 
-	// Take only the first error from a scanner.ErrorList. PackageError only
-	// has room for one position, so we report the first error with a position
-	// instead of all of the errors without a position.
+	/**
+	 * Take only the first error from a scanner.ErrorList. PackageError only
+	 * has room for one position, so we report the first error with a position
+	 * instead of all of the errors without a position.
+	 */
 	var pos string
 	var isScanErr bool
 	if scanErr, ok := err.(scanner.ErrorList); ok && len(scanErr) > 0 {
@@ -314,21 +338,23 @@ func (p *Package) setLoadPackageDataError(err error, path string, stk *ImportSta
 		err = errors.New(scanErr[0].Msg)
 	}
 
-	// Report the error on the importing package if the problem is with the import declaration
-	// for example, if the package doesn't exist or if the import path is malformed.
-	// On the other hand, don't include a position if the problem is with the imported package,
-	// for example there are no Go files (NoGoError), or there's a problem in the imported
-	// package's source files themselves (scanner errors).
-	//
-	// TODO(matloob): Perhaps make each of those the errors in the first group
-	// (including modload.ImportMissingError, ImportMissingSumError, and the
-	// corresponding "cannot find package %q in any of" GOPATH-mode error
-	// produced in build.(*Context).Import; modload.AmbiguousImportError,
-	// and modload.PackageNotInModuleError; and the malformed module path errors
-	// produced in golang.org/x/mod/module.CheckMod) implement an interface
-	// to make it easier to check for them? That would save us from having to
-	// move the modload errors into this package to avoid a package import cycle,
-	// and from having to export an error type for the errors produced in build.
+	/**
+	 * Report the error on the importing package if the problem is with the import declaration
+	 * for example, if the package doesn't exist or if the import path is malformed.
+	 * On the other hand, don't include a position if the problem is with the imported package,
+	 * for example there are no Go files (NoGoError), or there's a problem in the imported
+	 * package's source files themselves (scanner errors).
+	 *
+	 * TODO(matloob): Perhaps make each of those the errors in the first group
+	 * (including modload.ImportMissingError, ImportMissingSumError, and the
+	 * corresponding "cannot find package %q in any of" GOPATH-mode error
+	 * produced in build.(*Context).Import; modload.AmbiguousImportError,
+	 * and modload.PackageNotInModuleError; and the malformed module path errors
+	 * produced in golang.org/x/mod/module.CheckMod) implement an interface
+	 * to make it easier to check for them? That would save us from having to
+	 * move the modload errors into this package to avoid a package import cycle,
+	 * and from having to export an error type for the errors produced in build.
+	 */
 	if !isMatchErr && (nogoErr != nil || isScanErr) {
 		stk.Push(ImportInfo{Pkg: path, Pos: extractFirstImport(importPos)})
 		defer stk.Pop()
@@ -347,16 +373,18 @@ func (p *Package) setLoadPackageDataError(err error, path string, stk *ImportSta
 	}
 }
 
-// Resolve returns the resolved version of imports,
-// which should be p.TestImports or p.XTestImports, NOT p.Imports.
-// The imports in p.TestImports and p.XTestImports are not recursively
-// loaded during the initial load of p, so they list the imports found in
-// the source file, but most processing should be over the vendor-resolved
-// import paths. We do this resolution lazily both to avoid file system work
-// and because the eventual real load of the test imports (during 'go test')
-// can produce better error messages if it starts with the original paths.
-// The initial load of p loads all the non-test imports and rewrites
-// the vendored paths, so nothing should ever call p.vendored(p.Imports).
+/**
+ * Resolve returns the resolved version of imports,
+ * which should be p.TestImports or p.XTestImports, NOT p.Imports.
+ * The imports in p.TestImports and p.XTestImports are not recursively
+ * loaded during the initial load of p, so they list the imports found in
+ * the source file, but most processing should be over the vendor-resolved
+ * import paths. We do this resolution lazily both to avoid file system work
+ * and because the eventual real load of the test imports (during 'go test')
+ * can produce better error messages if it starts with the original paths.
+ * The initial load of p loads all the non-test imports and rewrites
+ * the vendored paths, so nothing should ever call p.vendored(p.Imports).
+ */
 func (p *Package) Resolve(s *modload.Loader, imports []string) []string {
 	if len(imports) > 0 && len(p.Imports) > 0 && &imports[0] == &p.Imports[0] {
 		panic("internal error: p.Resolve(p.Imports) called")
@@ -419,9 +447,11 @@ func (p *Package) copyBuild(opts PackageOpts, pp *build.Package) {
 	p.SwigCXXFiles = pp.SwigCXXFiles
 	p.SysoFiles = pp.SysoFiles
 	if cfg.BuildMSan {
-		// There's no way for .syso files to be built both with and without
-		// support for memory sanitizer. Assume they are built without,
-		// and drop them.
+		/**
+		 * There's no way for .syso files to be built both with and without
+		 * support for memory sanitizer. Assume they are built without,
+		 * and drop them.
+		 */
 		p.SysoFiles = nil
 	}
 	p.CgoCFLAGS = pp.CgoCFLAGS
@@ -460,21 +490,25 @@ type PackageError struct {
 }
 
 func (p *PackageError) Error() string {
-	// TODO(#43696): decide when to print the stack or the position based on
-	// the error type and whether the package is in the main module.
-	// Document the rationale.
+	/**
+	 * TODO(#43696): decide when to print the stack or the position based on
+	 * the error type and whether the package is in the main module.
+	 * Document the rationale.
+	 */
 	if p.Pos != "" && (len(p.ImportStack) == 0 || !p.alwaysPrintStack) {
 		// Omit import stack. The full path to the file where the error
 		// is the most important thing.
 		return p.Pos + ": " + p.Err.Error()
 	}
 
-	// If the error is an ImportPathError, and the last path on the stack appears
-	// in the error message, omit that path from the stack to avoid repetition.
-	// If an ImportPathError wraps another ImportPathError that matches the
-	// last path on the stack, we don't omit the path. An error like
-	// "package A imports B: error loading C caused by B" would not be clearer
-	// if "imports B" were omitted.
+	/**
+	 * If the error is an ImportPathError, and the last path on the stack appears
+	 * in the error message, omit that path from the stack to avoid repetition.
+	 * If an ImportPathError wraps another ImportPathError that matches the
+	 * last path on the stack, we don't omit the path. An error like
+	 * "package A imports B: error loading C caused by B" would not be clearer
+	 * if "imports B" were omitted.
+	 */
 	if len(p.ImportStack) == 0 {
 		return p.Err.Error()
 	}
@@ -511,14 +545,16 @@ func (p *PackageError) setPos(posList []token.Position) {
 	p.Pos = pos.String()
 }
 
-// ImportPathError is a type of error that prevents a package from being loaded
-// for a given import path. When such a package is loaded, a *Package is
-// returned with Err wrapping an ImportPathError: the error is attached to
-// the imported package, not the importing package.
-//
-// The string returned by ImportPath must appear in the string returned by
-// Error. Errors that wrap ImportPathError (such as PackageError) may omit
-// the import path.
+/**
+ * ImportPathError is a type of error that prevents a package from being loaded
+ * for a given import path. When such a package is loaded, a *Package is
+ * returned with Err wrapping an ImportPathError: the error is attached to
+ * the imported package, not the importing package.
+ *
+ * The string returned by ImportPath must appear in the string returned by
+ * Error. Errors that wrap ImportPathError (such as PackageError) may omit
+ * the import path.
+ */
 type ImportPathError interface {
 	error
 	ImportPath() string
@@ -564,9 +600,11 @@ type ImportInfo struct {
 	Pos *token.Position
 }
 
-// An ImportStack is a stack of import paths, possibly with the suffix " (test)" appended.
-// The import path of a test package is the import path of the corresponding
-// non-test package with the suffix "_test" added.
+/**
+ * An ImportStack is a stack of import paths, possibly with the suffix " (test)" appended.
+ * The import path of a test package is the import path of the corresponding
+ * non-test package with the suffix "_test" added.
+ */
 type ImportStack []ImportInfo
 
 func NewImportInfo(pkg string, pos *token.Position) ImportInfo {
@@ -612,9 +650,11 @@ func (s *ImportStack) Top() (ImportInfo, bool) {
 	return (*s)[len(*s)-1], true
 }
 
-// shorterThan reports whether sp is shorter than t.
-// We use this to record the shortest import sequence
-// that leads to a particular package.
+/**
+ * shorterThan reports whether sp is shorter than t.
+ * We use this to record the shortest import sequence
+ * that leads to a particular package.
+ */
 func (sp *ImportStack) shorterThan(t []string) bool {
 	s := *sp
 	if len(s) != len(t) {
@@ -630,13 +670,15 @@ func (sp *ImportStack) shorterThan(t []string) bool {
 	return false // they are equal
 }
 
-// dirToImportPath returns the pseudo-import path we use for a package
-// outside the Go path. It begins with _/ and then contains the full path
-// to the directory. If the package lives in c:\home\gopher\my\pkg then
-// the pseudo-import path is _/c_/home/gopher/my/pkg.
-// Using a pseudo-import path like this makes the ./ imports no longer
-// a special case, so that all the code to deal with ordinary imports works
-// automatically.
+/**
+ * dirToImportPath returns the pseudo-import path we use for a package
+ * outside the Go path. It begins with _/ and then contains the full path
+ * to the directory. If the package lives in c:\home\gopher\my\pkg then
+ * the pseudo-import path is _/c_/home/gopher/my/pkg.
+ * Using a pseudo-import path like this makes the ./ imports no longer
+ * a special case, so that all the code to deal with ordinary imports works
+ * automatically.
+ */
 func dirToImportPath(dir string) string {
 	return pathpkg.Join("_", strings.Map(makeImportValid, filepath.ToSlash(dir)))
 }
@@ -652,15 +694,17 @@ func makeImportValid(r rune) rune {
 
 // Mode flags for loadImport and download (in get.go).
 const (
-	// ResolveImport means that loadImport should do import path expansion.
-	// That is, ResolveImport means that the import path came from
-	// a source file and has not been expanded yet to account for
-	// vendoring or possible module adjustment.
-	// Every import path should be loaded initially with ResolveImport,
-	// and then the expanded version (for example with the /vendor/ in it)
-	// gets recorded as the canonical import path. At that point, future loads
-	// of that package must not pass ResolveImport, because
-	// disallowVendor will reject direct use of paths containing /vendor/.
+	/**
+	 * ResolveImport means that loadImport should do import path expansion.
+	 * That is, ResolveImport means that the import path came from
+	 * a source file and has not been expanded yet to account for
+	 * vendoring or possible module adjustment.
+	 * Every import path should be loaded initially with ResolveImport,
+	 * and then the expanded version (for example with the /vendor/ in it)
+	 * gets recorded as the canonical import path. At that point, future loads
+	 * of that package must not pass ResolveImport, because
+	 * disallowVendor will reject direct use of paths containing /vendor/.
+	 */
 	ResolveImport = 1 << iota
 
 	// ResolveModule is for download (part of "go get") and indicates
@@ -690,15 +734,17 @@ func LoadPackage(ld *modload.Loader, ctx context.Context, opts PackageOpts, path
 	return p
 }
 
-// loadImport scans the directory named by path, which must be an import path,
-// but possibly a local import path (an absolute file system path or one beginning
-// with ./ or ../). A local relative path is interpreted relative to srcDir.
-// It returns a *Package describing the package found in that directory.
-// loadImport does not set tool flags and should only be used by
-// this package, as part of a bigger load operation.
-// The returned PackageError, if any, describes why parent is not allowed
-// to import the named package, with the error referring to importPos.
-// The PackageError can only be non-nil when parent is not nil.
+/**
+ * loadImport scans the directory named by path, which must be an import path,
+ * but possibly a local import path (an absolute file system path or one beginning
+ * with ./ or ../). A local relative path is interpreted relative to srcDir.
+ * It returns a *Package describing the package found in that directory.
+ * loadImport does not set tool flags and should only be used by
+ * this package, as part of a bigger load operation.
+ * The returned PackageError, if any, describes why parent is not allowed
+ * to import the named package, with the error referring to importPos.
+ * The PackageError can only be non-nil when parent is not nil.
+ */
 func loadImport(ld *modload.Loader, ctx context.Context, opts PackageOpts, pre *preload, path, srcDir string, parent *Package, stk *ImportStack, importPos []token.Position, mode int) (*Package, *PackageError) {
 	ctx, span := trace.StartSpan(ctx, "modload.loadImport "+path)
 	defer span.Done()
@@ -726,13 +772,15 @@ func loadImport(ld *modload.Loader, ctx context.Context, opts PackageOpts, pre *
 			},
 		}
 		if importErr, ok := err.(ImportPathError); !ok || importErr.ImportPath() != path {
-			// Only add path to the error's import stack if it's not already present
-			// in the error.
-			//
-			// TODO(bcmills): setLoadPackageDataError itself has a similar Push / Pop
-			// sequence that empirically doesn't trigger for these errors, guarded by
-			// a somewhat complex condition. Figure out how to generalize that
-			// condition and eliminate the explicit calls here.
+			/**
+			 * Only add path to the error's import stack if it's not already present
+			 * in the error.
+			 *
+			 * TODO(bcmills): setLoadPackageDataError itself has a similar Push / Pop
+			 * sequence that empirically doesn't trigger for these errors, guarded by
+			 * a somewhat complex condition. Figure out how to generalize that
+			 * condition and eliminate the explicit calls here.
+			 */
 			stk.Push(ImportInfo{Pkg: path, Pos: extractFirstImport(importPos)})
 			defer stk.Pop()
 		}
@@ -767,9 +815,11 @@ func loadImport(ld *modload.Loader, ctx context.Context, opts PackageOpts, pre *
 		setCmdline(p)
 		setToolFlags(ld, p)
 
-		// Load package.
-		// loadPackageData may return bp != nil even if an error occurs,
-		// in order to return partial information.
+		/**
+		 * Load package.
+		 * loadPackageData may return bp != nil even if an error occurs,
+		 * in order to return partial information.
+		 */
 		p.load(ld, ctx, opts, path, stk, importPos, bp, err)
 
 		if !cfg.ModulesEnabled && path != cleanImport(path) {
@@ -828,15 +878,17 @@ func extractFirstImport(importPos []token.Position) *token.Position {
 	return &importPos[0]
 }
 
-// loadPackageData loads information needed to construct a *Package. The result
-// is cached, and later calls to loadPackageData for the same package will return
-// the same data.
-//
-// loadPackageData returns a non-nil package even if err is non-nil unless
-// the package path is malformed (for example, the path contains "mod/" or "@").
-//
-// loadPackageData returns a boolean, loaded, which is true if this is the
-// first time the package was loaded. Callers may preload imports in this case.
+/**
+ * loadPackageData loads information needed to construct a *Package. The result
+ * is cached, and later calls to loadPackageData for the same package will return
+ * the same data.
+ *
+ * loadPackageData returns a non-nil package even if err is non-nil unless
+ * the package path is malformed (for example, the path contains "mod/" or "@").
+ *
+ * loadPackageData returns a boolean, loaded, which is true if this is the
+ * first time the package was loaded. Callers may preload imports in this case.
+ */
 func loadPackageData(ld *modload.Loader, ctx context.Context, path, parentPath, parentDir, parentRoot string, parentIsStd bool, mode int) (bp *build.Package, loaded bool, err error) {
 	ctx, span := trace.StartSpan(ctx, "load.loadPackageData "+path)
 	defer span.Done()
@@ -846,11 +898,13 @@ func loadPackageData(ld *modload.Loader, ctx context.Context, path, parentPath, 
 	}
 
 	if strings.HasPrefix(path, "mod/") {
-		// Paths beginning with "mod/" might accidentally
-		// look in the module cache directory tree in $GOPATH/pkg/mod/.
-		// This prefix is owned by the Go core for possible use in the
-		// standard library (since it does not begin with a domain name),
-		// so it's OK to disallow entirely.
+		/**
+		 * Paths beginning with "mod/" might accidentally
+		 * look in the module cache directory tree in $GOPATH/pkg/mod/.
+		 * This prefix is owned by the Go core for possible use in the
+		 * standard library (since it does not begin with a domain name),
+		 * so it's OK to disallow entirely.
+		 */
 		return nil, false, fmt.Errorf("disallowed import path %q", path)
 	}
 
@@ -858,16 +912,18 @@ func loadPackageData(ld *modload.Loader, ctx context.Context, path, parentPath, 
 		return nil, false, errors.New("can only use path@version syntax with 'go get' and 'go install' in module-aware mode")
 	}
 
-	// Determine canonical package path and directory.
-	// For a local import the identifier is the pseudo-import path
-	// we create from the full directory to the package.
-	// Otherwise it is the usual import path.
-	// For vendored imports, it is the expanded form.
-	//
-	// Note that when modules are enabled, local import paths are normally
-	// canonicalized by modload.LoadPackages before now. However, if there's an
-	// error resolving a local path, it will be returned untransformed
-	// so that 'go list -e' reports something useful.
+	/**
+	 * Determine canonical package path and directory.
+	 * For a local import the identifier is the pseudo-import path
+	 * we create from the full directory to the package.
+	 * Otherwise it is the usual import path.
+	 * For vendored imports, it is the expanded form.
+	 *
+	 * Note that when modules are enabled, local import paths are normally
+	 * canonicalized by modload.LoadPackages before now. However, if there's an
+	 * error resolving a local path, it will be returned untransformed
+	 * so that 'go list -e' reports something useful.
+	 */
 	importKey := importSpec{
 		path:        path,
 		parentPath:  parentPath,
@@ -887,10 +943,12 @@ func loadPackageData(ld *modload.Loader, ctx context.Context, path, parentPath, 
 			r.dir = filepath.Join(parentDir, path)
 			r.path = dirToImportPath(r.dir)
 		} else if mode&ResolveImport != 0 {
-			// We do our own path resolution, because we want to
-			// find out the key to use in packageCache without the
-			// overhead of repeated calls to buildContext.Import.
-			// The code is also needed in a few other places anyway.
+			/**
+			 * We do our own path resolution, because we want to
+			 * find out the key to use in packageCache without the
+			 * overhead of repeated calls to buildContext.Import.
+			 * The code is also needed in a few other places anyway.
+			 */
 			r.path = resolveImportPath(ld, path, parentPath, parentDir, parentRoot, parentIsStd)
 		} else if mode&ResolveModule != 0 {
 			r.path = moduleImportPath(path, parentPath, parentDir, parentRoot)
@@ -900,9 +958,11 @@ func loadPackageData(ld *modload.Loader, ctx context.Context, path, parentPath, 
 		}
 		return r
 	})
-	// Invariant: r.path is set to the resolved import path. If the path cannot
-	// be resolved, r.path is set to path, the source import path.
-	// r.path is never empty.
+	/**
+	 * Invariant: r.path is set to the resolved import path. If the path cannot
+	 * be resolved, r.path is set to path, the source import path.
+	 * r.path is never empty.
+	 */
 
 	// Load the package from its directory. If we already found the package's
 	// directory when resolving its import path, use that.
@@ -929,12 +989,14 @@ func loadPackageData(ld *modload.Loader, ctx context.Context, path, parentPath, 
 				}
 			}
 			if modroot == "" && cfg.BuildMod == "vendor" && ld.Enabled() {
-				// (If an enclosing module was chosen instead, modindex.GetPackage
-				// would return ErrNotIndexed because indexing stops at go.mod
-				// boundaries, silently falling back to slow unindexed ImportDir.)
-				// Find the most specific (longest) module root containing r.dir.
-				// In a workspace, one module might be a subdirectory of another
-				// (for example, /path/to/repo and /path/to/repo/submodule).
+				/**
+				 * (If an enclosing module was chosen instead, modindex.GetPackage
+				 * would return ErrNotIndexed because indexing stops at go.mod
+				 * boundaries, silently falling back to slow unindexed ImportDir.)
+				 * Find the most specific (longest) module root containing r.dir.
+				 * In a workspace, one module might be a subdirectory of another
+				 * (for example, /path/to/repo and /path/to/repo/submodule).
+				 */
 				for _, m := range ld.MainModules.Versions() {
 					root := ld.MainModules.ModRoot(m)
 					if root != "" && str.HasFilePathPrefix(r.dir, root) && len(root) > len(modroot) {
@@ -944,9 +1006,11 @@ func loadPackageData(ld *modload.Loader, ctx context.Context, path, parentPath, 
 			}
 			useModindex := modroot != ""
 			if useModindex {
-				// The module index only knows about .go files. A directory with
-				// real Gecko sources must go through build.ImportDir, which the
-				// patched go/build handles natively.
+				/**
+				 * The module index only knows about .go files. A directory with
+				 * real Gecko sources must go through build.ImportDir, which the
+				 * patched go/build handles natively.
+				 */
 				if entries, readErr := os.ReadDir(r.dir); readErr == nil {
 					for _, entry := range entries {
 						if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".gk") {
@@ -975,21 +1039,25 @@ func loadPackageData(ld *modload.Loader, ctx context.Context, path, parentPath, 
 			}
 			if r.err != nil {
 				if data.err != nil {
-					// ImportDir gave us one error, and the module loader gave us another.
-					// We arbitrarily choose to keep the error from ImportDir because
-					// that's what our tests already expect, and it seems to provide a bit
-					// more detail in most cases.
+					/**
+					 * ImportDir gave us one error, and the module loader gave us another.
+					 * We arbitrarily choose to keep the error from ImportDir because
+					 * that's what our tests already expect, and it seems to provide a bit
+					 * more detail in most cases.
+					 */
 				} else if errors.Is(r.err, imports.ErrNoGo) {
-					// ImportDir said there were files in the package, but the module
-					// loader said there weren't. Which one is right?
-					// Without this special-case hack, the TestScript/test_vet case fails
-					// on the vetfail/p1 package (added in CL 83955).
-					// Apparently, imports.ShouldBuild biases toward rejecting files
-					// with invalid build constraints, whereas ImportDir biases toward
-					// accepting them.
-					//
-					// TODO(#41410: Figure out how this actually ought to work and fix
-					// this mess).
+					/**
+					 * ImportDir said there were files in the package, but the module
+					 * loader said there weren't. Which one is right?
+					 * Without this special-case hack, the TestScript/test_vet case fails
+					 * on the vetfail/p1 package (added in CL 83955).
+					 * Apparently, imports.ShouldBuild biases toward rejecting files
+					 * with invalid build constraints, whereas ImportDir biases toward
+					 * accepting them.
+					 *
+					 * TODO(#41410: Figure out how this actually ought to work and fix
+					 * this mess).
+					 */
 				} else {
 					data.err = r.err
 				}
@@ -1040,9 +1108,11 @@ type importSpec struct {
 	mode                              int
 }
 
-// resolvedImport holds a canonical identifier for a package. It may also contain
-// a path to the package's directory and an error if one occurred. resolvedImport
-// is the value type in resolvedImportCache.
+/**
+ * resolvedImport holds a canonical identifier for a package. It may also contain
+ * a path to the package's directory and an error if one occurred. resolvedImport
+ * is the value type in resolvedImportCache.
+ */
 type resolvedImport struct {
 	path, dir string
 	err       error
@@ -1054,29 +1124,33 @@ var resolvedImportCache par.Cache[importSpec, resolvedImport]
 // packageDataCache maps canonical package names (string) to package metadata.
 var packageDataCache par.ErrCache[string, *build.Package]
 
-// preloadWorkerCount is the number of concurrent goroutines that can load
-// packages. Experimentally, there are diminishing returns with more than
-// 4 workers. This was measured on the following machines.
-//
-// * MacBookPro with a 4-core Intel Core i7 CPU
-// * Linux workstation with 6-core Intel Xeon CPU
-// * Linux workstation with 24-core Intel Xeon CPU
-//
-// It is very likely (though not confirmed) that this workload is limited
-// by memory bandwidth. We don't have a good way to determine the number of
-// workers that would saturate the bus though, so runtime.GOMAXPROCS
-// seems like a reasonable default.
+/**
+ * preloadWorkerCount is the number of concurrent goroutines that can load
+ * packages. Experimentally, there are diminishing returns with more than
+ * 4 workers. This was measured on the following machines.
+ *
+ * * MacBookPro with a 4-core Intel Core i7 CPU
+ * * Linux workstation with 6-core Intel Xeon CPU
+ * * Linux workstation with 24-core Intel Xeon CPU
+ *
+ * It is very likely (though not confirmed) that this workload is limited
+ * by memory bandwidth. We don't have a good way to determine the number of
+ * workers that would saturate the bus though, so runtime.GOMAXPROCS
+ * seems like a reasonable default.
+ */
 var preloadWorkerCount = runtime.GOMAXPROCS(0)
 
-// preload holds state for managing concurrent preloading of package data.
-//
-// A preload should be created with newPreload before loading a large
-// package graph. flush must be called when package loading is complete
-// to ensure preload goroutines are no longer active. This is necessary
-// because of global mutable state that cannot safely be read and written
-// concurrently. In particular, packageDataCache may be cleared by "go get"
-// in GOPATH mode, and modload.loaded (accessed via modload.Lookup) may be
-// modified by modload.LoadPackages.
+/**
+ * preload holds state for managing concurrent preloading of package data.
+ *
+ * A preload should be created with newPreload before loading a large
+ * package graph. flush must be called when package loading is complete
+ * to ensure preload goroutines are no longer active. This is necessary
+ * because of global mutable state that cannot safely be read and written
+ * concurrently. In particular, packageDataCache may be cleared by "go get"
+ * in GOPATH mode, and modload.loaded (accessed via modload.Lookup) may be
+ * modified by modload.LoadPackages.
+ */
 type preload struct {
 	cancel chan struct{}
 	queue  *par.Queue
@@ -1092,9 +1166,11 @@ func newPreload() *preload {
 	return pre
 }
 
-// preloadMatches loads data for package paths matched by patterns.
-// When preloadMatches returns, some packages may not be loaded yet, but
-// loadPackageData and loadImport are always safe to call.
+/**
+ * preloadMatches loads data for package paths matched by patterns.
+ * When preloadMatches returns, some packages may not be loaded yet, but
+ * loadPackageData and loadImport are always safe to call.
+ */
 func (pre *preload) preloadMatches(ld *modload.Loader, ctx context.Context, opts PackageOpts, matches []*search.Match) {
 	for _, m := range matches {
 		for _, pkg := range m.Pkgs {
@@ -1114,9 +1190,11 @@ func (pre *preload) preloadMatches(ld *modload.Loader, ctx context.Context, opts
 	}
 }
 
-// preloadImports queues a list of imports for preloading.
-// When preloadImports returns, some packages may not be loaded yet,
-// but loadPackageData and loadImport are always safe to call.
+/**
+ * preloadImports queues a list of imports for preloading.
+ * When preloadImports returns, some packages may not be loaded yet,
+ * but loadPackageData and loadImport are always safe to call.
+ */
 func (pre *preload) preloadImports(ld *modload.Loader, ctx context.Context, opts PackageOpts, imports []string, parent *build.Package) {
 	parentIsStd := parent.Goroot && parent.ImportPath != "" && search.IsStandardImportPath(parent.ImportPath)
 	for _, path := range imports {
@@ -1137,9 +1215,11 @@ func (pre *preload) preloadImports(ld *modload.Loader, ctx context.Context, opts
 	}
 }
 
-// flush stops pending preload operations. flush blocks until preload calls to
-// loadPackageData have completed. The preloader will not make any new calls
-// to loadPackageData.
+/**
+ * flush stops pending preload operations. flush blocks until preload calls to
+ * loadPackageData have completed. The preloader will not make any new calls
+ * to loadPackageData.
+ */
 func (pre *preload) flush() {
 	// flush is usually deferred.
 	// Don't hang program waiting for workers on panic.
@@ -1169,11 +1249,13 @@ func isDir(path string) bool {
 	})
 }
 
-// ResolveImportPath returns the true meaning of path when it appears in parent.
-// There are two different resolutions applied.
-// First, there is Go 1.5 vendoring (golang.org/s/go15vendor).
-// If vendor expansion doesn't trigger, then the path is also subject to
-// Go 1.11 module legacy conversion (golang.org/issue/25069).
+/**
+ * ResolveImportPath returns the true meaning of path when it appears in parent.
+ * There are two different resolutions applied.
+ * First, there is Go 1.5 vendoring (golang.org/s/go15vendor).
+ * If vendor expansion doesn't trigger, then the path is also subject to
+ * Go 1.11 module legacy conversion (golang.org/issue/25069).
+ */
 func ResolveImportPath(s *modload.Loader, parent *Package, path string) (found string) {
 	var parentPath, parentDir, parentRoot string
 	parentIsStd := false
@@ -1232,10 +1314,12 @@ func dirAndRoot(path string, dir, root string) (string, string) {
 	return dir, root
 }
 
-// vendoredImportPath returns the vendor-expansion of path when it appears in parent.
-// If parent is x/y/z, then path might expand to x/y/z/vendor/path, x/y/vendor/path,
-// x/vendor/path, vendor/path, or else stay path if none of those exist.
-// vendoredImportPath returns the expanded path or, if no expansion is found, the original.
+/**
+ * vendoredImportPath returns the vendor-expansion of path when it appears in parent.
+ * If parent is x/y/z, then path might expand to x/y/z/vendor/path, x/y/vendor/path,
+ * x/vendor/path, vendor/path, or else stay path if none of those exist.
+ * vendoredImportPath returns the expanded path or, if no expansion is found, the original.
+ */
 func vendoredImportPath(path, parentPath, parentDir, parentRoot string) (found string) {
 	if parentRoot == "" {
 		return path
@@ -1248,10 +1332,12 @@ func vendoredImportPath(path, parentPath, parentDir, parentRoot string) (found s
 		if i < len(dir) && dir[i] != filepath.Separator {
 			continue
 		}
-		// Note: checking for the vendor directory before checking
-		// for the vendor/path directory helps us hit the
-		// isDir cache more often. It also helps us prepare a more useful
-		// list of places we looked, to report when an import is not found.
+		/**
+		 * Note: checking for the vendor directory before checking
+		 * for the vendor/path directory helps us hit the
+		 * isDir cache more often. It also helps us prepare a more useful
+		 * list of places we looked, to report when an import is not found.
+		 */
 		if !isDir(filepath.Join(dir[:i], "vendor")) {
 			continue
 		}
@@ -1263,20 +1349,24 @@ func vendoredImportPath(path, parentPath, parentDir, parentRoot string) (found s
 				// set to relative directory to root (also chopped root directory)
 				importPath = dir[len(root)+1:]
 			}
-			// We started with parent's dir c:\gopath\src\foo\bar\baz\quux\xyzzy.
-			// We know the import path for parent's dir.
-			// We chopped off some number of path elements and
-			// added vendor\path to produce c:\gopath\src\foo\bar\baz\vendor\path.
-			// Now we want to know the import path for that directory.
-			// Construct it by chopping the same number of path elements
-			// (actually the same number of bytes) from parent's import path
-			// and then append /vendor/path.
+			/**
+			 * We started with parent's dir c:\gopath\src\foo\bar\baz\quux\xyzzy.
+			 * We know the import path for parent's dir.
+			 * We chopped off some number of path elements and
+			 * added vendor\path to produce c:\gopath\src\foo\bar\baz\vendor\path.
+			 * Now we want to know the import path for that directory.
+			 * Construct it by chopping the same number of path elements
+			 * (actually the same number of bytes) from parent's import path
+			 * and then append /vendor/path.
+			 */
 			chopped := len(dir) - i
 			if chopped == len(importPath)+1 {
-				// We walked up from c:\gopath\src\foo\bar
-				// and found c:\gopath\src\vendor\path.
-				// We chopped \foo\bar (length 8) but the import path is "foo/bar" (length 7).
-				// Use "vendor/path" without any prefix.
+				/**
+				 * We walked up from c:\gopath\src\foo\bar
+				 * and found c:\gopath\src\vendor\path.
+				 * We chopped \foo\bar (length 8) but the import path is "foo/bar" (length 7).
+				 * Use "vendor/path" without any prefix.
+				 */
 				return vpath
 			}
 			return importPath[:len(importPath)-chopped] + "/" + vpath
@@ -1360,23 +1450,27 @@ func isVersionElement(s string) bool {
 	return true
 }
 
-// moduleImportPath translates import paths found in go modules
-// back down to paths that can be resolved in ordinary builds.
-//
-// Define “new” code as code with a go.mod file in the same directory
-// or a parent directory. If an import in new code says x/y/v2/z but
-// x/y/v2/z does not exist and x/y/go.mod says “module x/y/v2”,
-// then go build will read the import as x/y/z instead.
-// See golang.org/issue/25069.
+/**
+ * moduleImportPath translates import paths found in go modules
+ * back down to paths that can be resolved in ordinary builds.
+ *
+ * Define “new” code as code with a go.mod file in the same directory
+ * or a parent directory. If an import in new code says x/y/v2/z but
+ * x/y/v2/z does not exist and x/y/go.mod says “module x/y/v2”,
+ * then go build will read the import as x/y/z instead.
+ * See golang.org/issue/25069.
+ */
 func moduleImportPath(path, parentPath, parentDir, parentRoot string) (found string) {
 	if parentRoot == "" {
 		return path
 	}
 
-	// If there are no vN elements in path, leave it alone.
-	// (The code below would do the same, but only after
-	// some other file system accesses that we can avoid
-	// here by returning early.)
+	/**
+	 * If there are no vN elements in path, leave it alone.
+	 * (The code below would do the same, but only after
+	 * some other file system accesses that we can avoid
+	 * here by returning early.)
+	 */
 	if i, _ := findVersionElement(path); i < 0 {
 		return path
 	}
@@ -1397,20 +1491,24 @@ func moduleImportPath(path, parentPath, parentDir, parentRoot string) (found str
 	return path
 
 HaveGoMod:
-	// This import is in a tree with a go.mod.
-	// Allow it to refer to code in GOPATH/src/x/y/z as x/y/v2/z
-	// if GOPATH/src/x/y/go.mod says module "x/y/v2",
+	/**
+	 * This import is in a tree with a go.mod.
+	 * Allow it to refer to code in GOPATH/src/x/y/z as x/y/v2/z
+	 * if GOPATH/src/x/y/go.mod says module "x/y/v2",
+	 */
 
 	// If x/y/v2/z exists, use it unmodified.
 	if bp, _ := cfg.BuildContext.Import(path, "", build.IgnoreVendor); bp.Dir != "" {
 		return path
 	}
 
-	// Otherwise look for a go.mod supplying a version element.
-	// Some version-like elements may appear in paths but not
-	// be module versions; we skip over those to look for module
-	// versions. For example the module m/v2 might have a
-	// package m/v2/api/v1/foo.
+	/**
+	 * Otherwise look for a go.mod supplying a version element.
+	 * Some version-like elements may appear in paths but not
+	 * be module versions; we skip over those to look for module
+	 * versions. For example the module m/v2 might have a
+	 * package m/v2/api/v1/foo.
+	 */
 	limit := len(path)
 	for limit > 0 {
 		i, j := findVersionElement(path[:limit])
@@ -1419,16 +1517,20 @@ HaveGoMod:
 		}
 		if bp, _ := cfg.BuildContext.Import(path[:i], "", build.IgnoreVendor); bp.Dir != "" {
 			if mpath := goModPath(bp.Dir); mpath != "" {
-				// Found a valid go.mod file, so we're stopping the search.
-				// If the path is m/v2/p and we found m/go.mod that says
-				// "module m/v2", then we return "m/p".
+				/**
+				 * Found a valid go.mod file, so we're stopping the search.
+				 * If the path is m/v2/p and we found m/go.mod that says
+				 * "module m/v2", then we return "m/p".
+				 */
 				if mpath == path[:j] {
 					return path[:i] + path[j:]
 				}
-				// Otherwise just return the original path.
-				// We didn't find anything worth rewriting,
-				// and the go.mod indicates that we should
-				// not consider parent directories.
+				/**
+				 * Otherwise just return the original path.
+				 * We didn't find anything worth rewriting,
+				 * and the go.mod indicates that we should
+				 * not consider parent directories.
+				 */
 				return path
 			}
 		}
@@ -1437,10 +1539,12 @@ HaveGoMod:
 	return path
 }
 
-// hasGoFiles reports whether dir contains any files with names ending in .go.
-// For a vendor check we must exclude directories that contain no .go files.
-// Otherwise it is not possible to vendor just a/b/c and still import the
-// non-vendored a/b. See golang.org/issue/13832.
+/**
+ * hasGoFiles reports whether dir contains any files with names ending in .go.
+ * For a vendor check we must exclude directories that contain no .go files.
+ * Otherwise it is not possible to vendor just a/b/c and still import the
+ * non-vendored a/b. See golang.org/issue/13832.
+ */
 func hasGoFiles(dir string) bool {
 	files, _ := os.ReadDir(dir)
 	for _, f := range files {
@@ -1451,13 +1555,17 @@ func hasGoFiles(dir string) bool {
 	return false
 }
 
-// reusePackage reuses package p to satisfy the import at the top
-// of the import stack stk. If this use causes an import loop,
-// reusePackage updates p's error information to record the loop.
+/**
+ * reusePackage reuses package p to satisfy the import at the top
+ * of the import stack stk. If this use causes an import loop,
+ * reusePackage updates p's error information to record the loop.
+ */
 func reusePackage(p *Package, stk *ImportStack) *Package {
-	// We use p.Internal.Imports==nil to detect a package that
-	// is in the midst of its own loadPackage call
-	// (all the recursion below happens before p.Internal.Imports gets set).
+	/**
+	 * We use p.Internal.Imports==nil to detect a package that
+	 * is in the midst of its own loadPackage call
+	 * (all the recursion below happens before p.Internal.Imports gets set).
+	 */
 	if p.Internal.Imports == nil {
 		if p.Error == nil {
 			p.Error = &PackageError{
@@ -1466,9 +1574,11 @@ func reusePackage(p *Package, stk *ImportStack) *Package {
 				IsImportCycle: true,
 			}
 		} else if !p.Error.IsImportCycle {
-			// If the error is already set, but it does not indicate that
-			// we are in an import cycle, set IsImportCycle so that we don't
-			// end up stuck in a loop down the road.
+			/**
+			 * If the error is already set, but it does not indicate that
+			 * we are in an import cycle, set IsImportCycle so that we don't
+			 * end up stuck in a loop down the road.
+			 */
 			p.Error.IsImportCycle = true
 		}
 		p.Incomplete = true
@@ -1482,25 +1592,31 @@ func reusePackage(p *Package, stk *ImportStack) *Package {
 	return p
 }
 
-// disallowInternal checks that srcDir (containing package importerPath, if non-empty)
-// is allowed to import p.
-// If the import is allowed, disallowInternal returns the original package p.
-// If not, it returns a new package containing just an appropriate error.
+/**
+ * disallowInternal checks that srcDir (containing package importerPath, if non-empty)
+ * is allowed to import p.
+ * If the import is allowed, disallowInternal returns the original package p.
+ * If not, it returns a new package containing just an appropriate error.
+ */
 func disallowInternal(ld *modload.Loader, ctx context.Context, srcDir string, importer *Package, importerPath string, p *Package, stk *ImportStack) *PackageError {
-	// golang.org/s/go14internal:
-	// An import of a path containing the element “internal”
-	// is disallowed if the importing code is outside the tree
-	// rooted at the parent of the “internal” directory.
+	/**
+	 * golang.org/s/go14internal:
+	 * An import of a path containing the element “internal”
+	 * is disallowed if the importing code is outside the tree
+	 * rooted at the parent of the “internal” directory.
+	 */
 
 	// There was an error loading the package; stop here.
 	if p.Error != nil {
 		return nil
 	}
 
-	// The generated 'testmain' package is allowed to access testing/internal/...,
-	// as if it were generated into the testing directory tree
-	// (it's actually in a temporary directory outside any Go tree).
-	// This cleans up a former kludge in passing functionality to the testing package.
+	/**
+	 * The generated 'testmain' package is allowed to access testing/internal/...,
+	 * as if it were generated into the testing directory tree
+	 * (it's actually in a temporary directory outside any Go tree).
+	 * This cleans up a former kludge in passing functionality to the testing package.
+	 */
 	if str.HasPathPrefix(p.ImportPath, "testing/internal") && importerPath == "testmain" {
 		return nil
 	}
@@ -1510,16 +1626,20 @@ func disallowInternal(ld *modload.Loader, ctx context.Context, srcDir string, im
 		return nil
 	}
 
-	// The sort package depends on internal/reflectlite, but during bootstrap
-	// the path rewriting causes the normal internal checks to fail.
-	// Instead, just ignore the internal rules during bootstrap.
+	/**
+	 * The sort package depends on internal/reflectlite, but during bootstrap
+	 * the path rewriting causes the normal internal checks to fail.
+	 * Instead, just ignore the internal rules during bootstrap.
+	 */
 	if p.Standard && strings.HasPrefix(importerPath, "bootstrap/") {
 		return nil
 	}
 
-	// importerPath is empty: we started
-	// with a name given on the command line, not an
-	// import. Anything listed on the command line is fine.
+	/**
+	 * importerPath is empty: we started
+	 * with a name given on the command line, not an
+	 * import. Anything listed on the command line is fine.
+	 */
 	if importerPath == "" {
 		return nil
 	}
@@ -1536,13 +1656,15 @@ func disallowInternal(ld *modload.Loader, ctx context.Context, srcDir string, im
 		i-- // rewind over slash in ".../internal"
 	}
 
-	// FIPS-140 snapshots are special, because they comes from a non-GOROOT
-	// directory, so the usual directory rules don't work apply, or rather they
-	// apply differently depending on whether we are using a snapshot or the
-	// in-tree copy of the code. We apply a consistent rule here:
-	// crypto/internal/fips140 can only see crypto/internal, never top-of-tree internal.
-	// Similarly, crypto/... can see crypto/internal/fips140 even though the usual rules
-	// would not allow it in snapshot mode.
+	/**
+	 * FIPS-140 snapshots are special, because they comes from a non-GOROOT
+	 * directory, so the usual directory rules don't work apply, or rather they
+	 * apply differently depending on whether we are using a snapshot or the
+	 * in-tree copy of the code. We apply a consistent rule here:
+	 * crypto/internal/fips140 can only see crypto/internal, never top-of-tree internal.
+	 * Similarly, crypto/... can see crypto/internal/fips140 even though the usual rules
+	 * would not allow it in snapshot mode.
+	 */
 	if str.HasPathPrefix(importerPath, "crypto") && str.HasPathPrefix(p.ImportPath, "crypto/internal/fips140") {
 		return nil // crypto can use crypto/internal/fips140
 	}
@@ -1570,11 +1692,13 @@ func disallowInternal(ld *modload.Loader, ctx context.Context, srcDir string, im
 		// p is in a module, so make it available based on the importer's import path instead
 		// of the file path (https://golang.org/issue/23970).
 		if importer.Internal.CmdlineFiles {
-			// The importer is a list of command-line files.
-			// Pretend that the import path is the import path of the
-			// directory containing them.
-			// If the directory is outside the main modules, this will resolve to ".",
-			// which is not a prefix of any valid module.
+			/**
+			 * The importer is a list of command-line files.
+			 * Pretend that the import path is the import path of the
+			 * directory containing them.
+			 * If the directory is outside the main modules, this will resolve to ".",
+			 * which is not a prefix of any valid module.
+			 */
 			importerPath, _ = ld.MainModules.DirImportPath(ld, ctx, importer.Dir)
 		}
 		parentOfInternal := p.ImportPath[:i]
@@ -1593,14 +1717,18 @@ Error:
 	return perr
 }
 
-// findInternal looks for the final "internal" path element in the given import path.
-// If there isn't one, findInternal returns ok=false.
-// Otherwise, findInternal returns ok=true and the index of the "internal".
+/**
+ * findInternal looks for the final "internal" path element in the given import path.
+ * If there isn't one, findInternal returns ok=false.
+ * Otherwise, findInternal returns ok=true and the index of the "internal".
+ */
 func findInternal(path string) (index int, ok bool) {
-	// Three cases, depending on internal at start/end of string or not.
-	// The order matters: we must return the index of the final element,
-	// because the final one produces the most restrictive requirement
-	// on the importer.
+	/**
+	 * Three cases, depending on internal at start/end of string or not.
+	 * The order matters: we must return the index of the final element,
+	 * because the final one produces the most restrictive requirement
+	 * on the importer.
+	 */
 	switch {
 	case strings.HasSuffix(path, "/internal"):
 		return len(path) - len("internal"), true
@@ -1612,13 +1740,17 @@ func findInternal(path string) (index int, ok bool) {
 	return 0, false
 }
 
-// disallowVendor checks that srcDir is allowed to import p as path.
-// If the import is allowed, disallowVendor returns the original package p.
-// If not, it returns a PackageError.
+/**
+ * disallowVendor checks that srcDir is allowed to import p as path.
+ * If the import is allowed, disallowVendor returns the original package p.
+ * If not, it returns a PackageError.
+ */
 func disallowVendor(srcDir string, path string, importerPath string, p *Package, stk *ImportStack) *PackageError {
-	// If the importerPath is empty, we started
-	// with a name given on the command line, not an
-	// import. Anything listed on the command line is fine.
+	/**
+	 * If the importerPath is empty, we started
+	 * with a name given on the command line, not an
+	 * import. Anything listed on the command line is fine.
+	 */
 	if importerPath == "" {
 		return nil
 	}
@@ -1639,16 +1771,20 @@ func disallowVendor(srcDir string, path string, importerPath string, p *Package,
 	return nil
 }
 
-// disallowVendorVisibility checks that srcDir is allowed to import p.
-// The rules are the same as for /internal/ except that a path ending in /vendor
-// is not subject to the rules, only subdirectories of vendor.
-// This allows people to have packages and commands named vendor,
-// for maximal compatibility with existing source trees.
+/**
+ * disallowVendorVisibility checks that srcDir is allowed to import p.
+ * The rules are the same as for /internal/ except that a path ending in /vendor
+ * is not subject to the rules, only subdirectories of vendor.
+ * This allows people to have packages and commands named vendor,
+ * for maximal compatibility with existing source trees.
+ */
 func disallowVendorVisibility(srcDir string, p *Package, importerPath string, stk *ImportStack) *PackageError {
-	// The stack does not include p.ImportPath.
-	// If there's nothing on the stack, we started
-	// with a name given on the command line, not an
-	// import. Anything listed on the command line is fine.
+	/**
+	 * The stack does not include p.ImportPath.
+	 * If there's nothing on the stack, we started
+	 * with a name given on the command line, not an
+	 * import. Anything listed on the command line is fine.
+	 */
 	if importerPath == "" {
 		return nil
 	}
@@ -1689,18 +1825,22 @@ func disallowVendorVisibility(srcDir string, p *Package, importerPath string, st
 	return perr
 }
 
-// FindVendor looks for the last non-terminating "vendor" path element in the given import path.
-// If there isn't one, FindVendor returns ok=false.
-// Otherwise, FindVendor returns ok=true and the index of the "vendor".
-//
-// Note that terminating "vendor" elements don't count: "x/vendor" is its own package,
-// not the vendored copy of an import "" (the empty import path).
-// This will allow people to have packages or commands named vendor.
-// This may help reduce breakage, or it may just be confusing. We'll see.
+/**
+ * FindVendor looks for the last non-terminating "vendor" path element in the given import path.
+ * If there isn't one, FindVendor returns ok=false.
+ * Otherwise, FindVendor returns ok=true and the index of the "vendor".
+ *
+ * Note that terminating "vendor" elements don't count: "x/vendor" is its own package,
+ * not the vendored copy of an import "" (the empty import path).
+ * This will allow people to have packages or commands named vendor.
+ * This may help reduce breakage, or it may just be confusing. We'll see.
+ */
 func FindVendor(path string) (index int, ok bool) {
-	// Two cases, depending on internal at start of string or not.
-	// The order matters: we must return the index of the final element,
-	// because the final one is where the effective import path starts.
+	/**
+	 * Two cases, depending on internal at start of string or not.
+	 * The order matters: we must return the index of the final element,
+	 * because the final one is where the effective import path starts.
+	 */
 	switch {
 	case strings.Contains(path, "/vendor/"):
 		return strings.LastIndex(path, "/vendor/") + 1, true
@@ -1742,14 +1882,16 @@ var cgoSyscallExclude = map[string]bool{
 
 var foldPath = make(map[string]string)
 
-// exeFromImportPath returns an executable name
-// for a package using the import path.
-//
-// The executable name is the last element of the import path.
-// In module-aware mode, an additional rule is used on import paths
-// consisting of two or more path elements. If the last element is
-// a vN path element specifying the major version, then the
-// second last element of the import path is used instead.
+/**
+ * exeFromImportPath returns an executable name
+ * for a package using the import path.
+ *
+ * The executable name is the last element of the import path.
+ * In module-aware mode, an additional rule is used on import paths
+ * consisting of two or more path elements. If the last element is
+ * a vN path element specifying the major version, then the
+ * second last element of the import path is used instead.
+ */
 func (p *Package) exeFromImportPath() string {
 	_, elem := pathpkg.Split(p.ImportPath)
 	if cfg.ModulesEnabled {
@@ -1762,10 +1904,12 @@ func (p *Package) exeFromImportPath() string {
 	return elem
 }
 
-// exeFromFiles returns an executable name for a package
-// using the first element in GoFiles or CgoFiles collections without the prefix.
-//
-// Returns empty string in case of empty collection.
+/**
+ * exeFromFiles returns an executable name for a package
+ * using the first element in GoFiles or CgoFiles collections without the prefix.
+ *
+ * Returns empty string in case of empty collection.
+ */
 func (p *Package) exeFromFiles() string {
 	var src string
 	if len(p.GoFiles) > 0 {
@@ -1790,22 +1934,28 @@ func (p *Package) DefaultExecName() string {
 	return p.exeFromImportPath()
 }
 
-// load populates p using information from bp, err, which should
-// be the result of calling build.Context.Import.
-// stk contains the import stack, not including path itself.
+/**
+ * load populates p using information from bp, err, which should
+ * be the result of calling build.Context.Import.
+ * stk contains the import stack, not including path itself.
+ */
 func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts, path string, stk *ImportStack, importPos []token.Position, bp *build.Package, err error) {
 	p.copyBuild(opts, bp)
 
-	// The localPrefix is the path we interpret ./ imports relative to,
-	// if we support them at all (not in module mode!).
-	// Synthesized main packages sometimes override this.
+	/**
+	 * The localPrefix is the path we interpret ./ imports relative to,
+	 * if we support them at all (not in module mode!).
+	 * Synthesized main packages sometimes override this.
+	 */
 	if p.Internal.Local && !cfg.ModulesEnabled {
 		p.Internal.LocalPrefix = dirToImportPath(p.Dir)
 	}
 
-	// setError sets p.Error if it hasn't already been set. We may proceed
-	// after encountering some errors so that 'go list -e' has more complete
-	// output. If there's more than one error, we should report the first.
+	/**
+	 * setError sets p.Error if it hasn't already been set. We may proceed
+	 * after encountering some errors so that 'go list -e' has more complete
+	 * output. If there's more than one error, we should report the first.
+	 */
 	setError := func(err error) {
 		if p.Error == nil {
 			p.Error = &PackageError{
@@ -1814,12 +1964,14 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 			}
 			p.Incomplete = true
 
-			// Add the importer's position information if the import position exists, and
-			// the current package being examined is the importer.
-			// If we have not yet accepted package p onto the import stack,
-			// then the cause of the error is not within p itself: the error
-			// must be either in an explicit command-line argument,
-			// or on the importer side (indicated by a non-empty importPos).
+			/**
+			 * Add the importer's position information if the import position exists, and
+			 * the current package being examined is the importer.
+			 * If we have not yet accepted package p onto the import stack,
+			 * then the cause of the error is not within p itself: the error
+			 * must be either in an explicit command-line argument,
+			 * or on the importer side (indicated by a non-empty importPos).
+			 */
 			top, ok := stk.Top()
 			if ok && path != top.Pkg && len(importPos) > 0 {
 				p.Error.setPos(importPos)
@@ -1878,15 +2030,19 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 	} else {
 		p.Target = p.Internal.Build.PkgObj
 		if cfg.BuildBuildmode == "shared" && p.Internal.Build.PkgTargetRoot != "" {
-			// TODO(matloob): This shouldn't be necessary, but the cmd/cgo/internal/testshared
-			// test fails without Target set for this condition. Figure out why and
-			// fix it.
+			/**
+			 * TODO(matloob): This shouldn't be necessary, but the cmd/cgo/internal/testshared
+			 * test fails without Target set for this condition. Figure out why and
+			 * fix it.
+			 */
 			p.Target = filepath.Join(p.Internal.Build.PkgTargetRoot, p.ImportPath+".a")
 		}
 		if cfg.BuildLinkshared && p.Internal.Build.PkgTargetRoot != "" {
-			// TODO(bcmills): The reliance on PkgTargetRoot implies that -linkshared does
-			// not work for any package that lacks a PkgTargetRoot — such as a non-main
-			// package in module mode. We should probably fix that.
+			/**
+			 * TODO(bcmills): The reliance on PkgTargetRoot implies that -linkshared does
+			 * not work for any package that lacks a PkgTargetRoot — such as a non-main
+			 * package in module mode. We should probably fix that.
+			 */
 			targetPrefix := filepath.Join(p.Internal.Build.PkgTargetRoot, p.ImportPath)
 			p.Target = targetPrefix + ".a"
 			shlibnamefile := targetPrefix + ".shlibname"
@@ -1959,9 +2115,11 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 		}
 	}
 
-	// Check for case-insensitive collisions of import paths.
-	// If modifying, consider changing checkPathCollisions() in
-	// src/cmd/go/internal/modcmd/vendor.go
+	/**
+	 * Check for case-insensitive collisions of import paths.
+	 * If modifying, consider changing checkPathCollisions() in
+	 * src/cmd/go/internal/modcmd/vendor.go
+	 */
 	fold := str.ToFold(p.ImportPath)
 	if other := foldPath[fold]; other == "" {
 		foldPath[fold] = p.ImportPath
@@ -1975,9 +2133,11 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 		return
 	}
 
-	// Errors after this point are caused by this package, not the importing
-	// package. Pushing the path here prevents us from reporting the error
-	// with the position of the import declaration.
+	/**
+	 * Errors after this point are caused by this package, not the importing
+	 * package. Pushing the path here prevents us from reporting the error
+	 * with the position of the import declaration.
+	 */
 	stk.Push(ImportInfo{Pkg: path, Pos: extractFirstImport(importPos)})
 	defer stk.Pop()
 
@@ -2004,10 +2164,12 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 		}
 	}
 
-	// Check for case-insensitive collision of input files.
-	// To avoid problems on case-insensitive files, we reject any package
-	// where two different input files have equal names under a case-insensitive
-	// comparison.
+	/**
+	 * Check for case-insensitive collision of input files.
+	 * To avoid problems on case-insensitive files, we reject any package
+	 * where two different input files have equal names under a case-insensitive
+	 * comparison.
+	 */
 	inputs := p.AllFiles()
 	f1, f2 := str.FoldDup(inputs)
 	if f1 != "" {
@@ -2015,13 +2177,15 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 		return
 	}
 
-	// If first letter of input file is ASCII, it must be alphanumeric.
-	// This avoids files turning into flags when invoking commands,
-	// and other problems we haven't thought of yet.
-	// Also, _cgo_ files must be generated by us, not supplied.
-	// They are allowed to have //go:cgo_ldflag directives.
-	// The directory scan ignores files beginning with _,
-	// so we shouldn't see any _cgo_ files anyway, but just be safe.
+	/**
+	 * If first letter of input file is ASCII, it must be alphanumeric.
+	 * This avoids files turning into flags when invoking commands,
+	 * and other problems we haven't thought of yet.
+	 * Also, _cgo_ files must be generated by us, not supplied.
+	 * They are allowed to have //go:cgo_ldflag directives.
+	 * The directory scan ignores files beginning with _,
+	 * so we shouldn't see any _cgo_ files anyway, but just be safe.
+	 */
 	for _, file := range inputs {
 		if !SafeArg(file) || strings.HasPrefix(file, "_cgo_") {
 			setError(fmt.Errorf("invalid input file name %q", file))
@@ -2062,27 +2226,33 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 	}
 	p.Internal.Imports = imports
 	if p.Error == nil && p.Name == "main" && !p.Internal.ForceLibrary && !p.Incomplete && !opts.SuppressBuildInfo {
-		// TODO(bcmills): loading VCS metadata can be fairly slow.
-		// Consider starting this as a background goroutine and retrieving the result
-		// asynchronously when we're actually ready to build the package, or when we
-		// actually need to evaluate whether the package's metadata is stale.
+		/**
+		 * TODO(bcmills): loading VCS metadata can be fairly slow.
+		 * Consider starting this as a background goroutine and retrieving the result
+		 * asynchronously when we're actually ready to build the package, or when we
+		 * actually need to evaluate whether the package's metadata is stale.
+		 */
 		p.setBuildInfo(ctx, ld.Fetcher(), opts.AutoVCS)
 	}
 
-	// If cgo is not enabled, ignore cgo supporting sources
-	// just as we ignore go files containing import "C".
-	// Keep them for packages using cgo bindings, which may not
-	// contain them; see below.
+	/**
+	 * If cgo is not enabled, ignore cgo supporting sources
+	 * just as we ignore go files containing import "C".
+	 * Keep them for packages using cgo bindings, which may not
+	 * contain them; see below.
+	 */
 	if cfg.BuildContext.CgoEnabled != build.CgoEnabled && !p.UsesCgoBinding() {
 		p.CFiles = nil
 		p.CXXFiles = nil
 		p.MFiles = nil
 		p.SwigFiles = nil
 		p.SwigCXXFiles = nil
-		// Note that SFiles are okay (they go to the Go assembler)
-		// and HFiles are okay (they might be used by the SFiles).
-		// Also Sysofiles are okay (they might not contain object
-		// code; see issue #16050).
+		/**
+		 * Note that SFiles are okay (they go to the Go assembler)
+		 * and HFiles are okay (they might be used by the SFiles).
+		 * Also Sysofiles are okay (they might not contain object
+		 * code; see issue #16050).
+		 */
 	}
 
 	if cfg.RestrictedBuild() && !p.Standard && len(p.SysoFiles) > 0 {
@@ -2111,9 +2281,11 @@ func (p *Package) load(ld *modload.Loader, ctx context.Context, opts PackageOpts
 		return
 	}
 
-	// A package using cgo binding pragmas is built without a C compiler,
-	// so it may not also contain sources that need one: C, C++,
-	// Objective-C, Fortran, C-preprocessed assembly, or SWIG files.
+	/**
+	 * A package using cgo binding pragmas is built without a C compiler,
+	 * so it may not also contain sources that need one: C, C++,
+	 * Objective-C, Fortran, C-preprocessed assembly, or SWIG files.
+	 */
 	if p.UsesCgoBinding() {
 		var files []string
 		for _, list := range [][]string{p.CFiles, p.CXXFiles, p.MFiles, p.FFiles, p.SwigFiles, p.SwigCXXFiles} {
@@ -2145,11 +2317,13 @@ func (e *EmbedError) Unwrap() error {
 	return e.Err
 }
 
-// ResolveEmbed resolves //go:embed patterns and returns only the file list.
-// For use by go mod vendor to find embedded files it should copy into the
-// vendor directory.
-// TODO(#42504): Once go mod vendor uses load.PackagesAndErrors, just
-// call (*Package).ResolveEmbed
+/**
+ * ResolveEmbed resolves //go:embed patterns and returns only the file list.
+ * For use by go mod vendor to find embedded files it should copy into the
+ * vendor directory.
+ * TODO(#42504): Once go mod vendor uses load.PackagesAndErrors, just
+ * call (*Package).ResolveEmbed
+ */
 func ResolveEmbed(dir string, patterns []string) ([]string, error) {
 	files, _, err := resolveEmbed(dir, patterns)
 	return files, err
@@ -2157,10 +2331,12 @@ func ResolveEmbed(dir string, patterns []string) ([]string, error) {
 
 var embedfollowsymlinks = godebug.New("embedfollowsymlinks")
 
-// resolveEmbed resolves //go:embed patterns to precise file lists.
-// It sets files to the list of unique files matched (for go list),
-// and it sets pmap to the more precise mapping from
-// patterns to files.
+/**
+ * resolveEmbed resolves //go:embed patterns to precise file lists.
+ * It sets files to the list of unique files matched (for go list),
+ * and it sets pmap to the more precise mapping from
+ * patterns to files.
+ */
 func resolveEmbed(pkgdir string, patterns []string) (files []string, pmap map[string][]string, err error) {
 	var pattern string
 	defer func() {
@@ -2192,10 +2368,12 @@ func resolveEmbed(pkgdir string, patterns []string) (files []string, pmap map[st
 			return nil, nil, err
 		}
 
-		// Filter list of matches down to the ones that will still exist when
-		// the directory is packaged up as a module. (If p.Dir is in the module cache,
-		// only those files exist already, but if p.Dir is in the current module,
-		// then there may be other things lying around, like symbolic links or .git directories.)
+		/**
+		 * Filter list of matches down to the ones that will still exist when
+		 * the directory is packaged up as a module. (If p.Dir is in the module cache,
+		 * only those files exist already, but if p.Dir is in the current module,
+		 * then there may be other things lying around, like symbolic links or .git directories.)
+		 */
 		var list []string
 		for _, file := range match {
 			// relative path to p.Dir which begins without prefix slash
@@ -2241,10 +2419,12 @@ func resolveEmbed(pkgdir string, patterns []string) (files []string, pmap map[st
 					list = append(list, rel)
 				}
 
-			// If the embedfollowsymlinks GODEBUG is set to 1, allow the leaf file to be a
-			// symlink (#59924). We don't allow directories to be symlinks and have already
-			// checked that none of the parent directories of the file are symlinks in the
-			// loop above. The file pointed to by the symlink must be a regular file.
+			/**
+			 * If the embedfollowsymlinks GODEBUG is set to 1, allow the leaf file to be a
+			 * symlink (#59924). We don't allow directories to be symlinks and have already
+			 * checked that none of the parent directories of the file are symlinks in the
+			 * loop above. The file pointed to by the symlink must be a regular file.
+			 */
 			case embedfollowsymlinks.Value() == "1" && info.Mode()&fs.ModeType == fs.ModeSymlink:
 				info, err := fsys.Stat(file)
 				if err != nil {
@@ -2329,9 +2509,11 @@ func validEmbedPattern(pattern string) bool {
 	return pattern != "." && fs.ValidPath(pattern)
 }
 
-// isBadEmbedName reports whether name is the base name of a file that
-// can't or won't be included in modules and therefore shouldn't be treated
-// as existing for embedding.
+/**
+ * isBadEmbedName reports whether name is the base name of a file that
+ * can't or won't be included in modules and therefore shouldn't be treated
+ * as existing for embedding.
+ */
 func isBadEmbedName(name string) bool {
 	if err := module.CheckFilePath(name); err != nil {
 		return true
@@ -2340,9 +2522,11 @@ func isBadEmbedName(name string) bool {
 	// Empty string should be impossible but make it bad.
 	case "":
 		return true
-	// Version control directories won't be present in module.
-	// TODO(matloob): Keep .bzr for now since we previously disallowed it
-	// even though bzr is no longer supported.
+	/**
+	 * Version control directories won't be present in module.
+	 * TODO(matloob): Keep .bzr for now since we previously disallowed it
+	 * even though bzr is no longer supported.
+	 */
 	case ".bzr", ".hg", ".git", ".svn":
 		return true
 	}
@@ -2358,15 +2542,17 @@ func appendBuildSetting(info *debug.BuildInfo, key, value string) {
 	info.Settings = append(info.Settings, debug.BuildSetting{Key: key, Value: value})
 }
 
-// setBuildInfo gathers build information and sets it into
-// p.Internal.BuildInfo, which will later be formatted as a string and embedded
-// in the binary. setBuildInfo should only be called on a main package with no
-// errors.
-//
-// This information can be retrieved using debug.ReadBuildInfo.
-//
-// Note that the GoVersion field is not set here to avoid encoding it twice.
-// It is stored separately in the binary, mostly for historical reasons.
+/**
+ * setBuildInfo gathers build information and sets it into
+ * p.Internal.BuildInfo, which will later be formatted as a string and embedded
+ * in the binary. setBuildInfo should only be called on a main package with no
+ * errors.
+ *
+ * This information can be retrieved using debug.ReadBuildInfo.
+ *
+ * Note that the GoVersion field is not set here to avoid encoding it twice.
+ * It is stored separately in the binary, mostly for historical reasons.
+ */
 func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS bool) {
 	setPkgErrorf := func(format string, args ...any) {
 		if p.Error == nil {
@@ -2440,9 +2626,11 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 		appendBuildSetting(info, key, value)
 	}
 
-	// Add command-line flags relevant to the build.
-	// This is informational, not an exhaustive list.
-	// Please keep the list sorted.
+	/**
+	 * Add command-line flags relevant to the build.
+	 * This is informational, not an exhaustive list.
+	 * Please keep the list sorted.
+	 */
 	if cfg.BuildASan {
 		appendSetting("-asan", "true")
 	}
@@ -2463,10 +2651,12 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 	appendSetting("-buildmode", buildmode)
 	appendSetting("-compiler", cfg.BuildContext.Compiler)
 	if cfg.BuildMod == "vendor" {
-		// https://go.dev/issue/46400
-		// https://go.dev/issue/57782
-		// We can't guarantee that dependencies have been unmodified in vendor mode.
-		// -mod=readonly and -mod=mod are both trusted to the same degree.
+		/**
+		 * https://go.dev/issue/46400
+		 * https://go.dev/issue/57782
+		 * We can't guarantee that dependencies have been unmodified in vendor mode.
+		 * -mod=readonly and -mod=mod are both trusted to the same degree.
+		 */
 		appendSetting("-mod", "vendor")
 	}
 	if gccgoflags := BuildGccgoflags.String(); gccgoflags != "" && cfg.BuildContext.Compiler == "gccgo" {
@@ -2476,14 +2666,16 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 		appendSetting("-gcflags", gcflags)
 	}
 	if ldflags := BuildLdflags.String(); ldflags != "" {
-		// https://go.dev/issue/52372: only include ldflags if -trimpath is not set,
-		// since it can include system paths through various linker flags (notably
-		// -extar, -extld, and -extldflags).
-		//
-		// TODO: since we control cmd/link, in theory we can parse ldflags to
-		// determine whether they may refer to system paths. If we do that, we can
-		// redact only those paths from the recorded -ldflags setting and still
-		// record the system-independent parts of the flags.
+		/**
+		 * https://go.dev/issue/52372: only include ldflags if -trimpath is not set,
+		 * since it can include system paths through various linker flags (notably
+		 * -extar, -extld, and -extldflags).
+		 *
+		 * TODO: since we control cmd/link, in theory we can parse ldflags to
+		 * determine whether they may refer to system paths. If we do that, we can
+		 * redact only those paths from the recorded -ldflags setting and still
+		 * record the system-independent parts of the flags.
+		 */
 		if !cfg.BuildTrimpath {
 			appendSetting("-ldflags", ldflags)
 		}
@@ -2515,13 +2707,15 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 		cgo = "bindings"
 	}
 	appendSetting("CGO_ENABLED", cgo)
-	// https://go.dev/issue/52372: only include CGO flags if -trimpath is not set.
-	// (If -trimpath is set, it is possible that these flags include system paths.)
-	// If cgo is involved, reproducibility is already pretty well ruined anyway,
-	// given that we aren't stamping header or library versions.
-	//
-	// TODO(bcmills): perhaps we could at least parse the flags and stamp the
-	// subset of flags that are known not to be paths?
+	/**
+	 * https://go.dev/issue/52372: only include CGO flags if -trimpath is not set.
+	 * (If -trimpath is set, it is possible that these flags include system paths.)
+	 * If cgo is involved, reproducibility is already pretty well ruined anyway,
+	 * given that we aren't stamping header or library versions.
+	 *
+	 * TODO(bcmills): perhaps we could at least parse the flags and stamp the
+	 * subset of flags that are known not to be paths?
+	 */
 	if !cfg.BuildTrimpath {
 		switch cfg.BuildContext.CgoEnabled {
 		case build.CgoEnabled:
@@ -2544,14 +2738,16 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 		appendSetting(key, val)
 	}
 
-	// Add VCS status if all conditions are true:
-	//
-	// - -buildvcs is enabled.
-	// - p is a non-test contained within a main module (there may be multiple
-	//   main modules in a workspace, but local replacements don't count).
-	// - Both the current directory and p's module's root directory are contained
-	//   in the same local repository.
-	// - We know the VCS commands needed to get the status.
+	/**
+	 * Add VCS status if all conditions are true:
+	 *
+	 * - -buildvcs is enabled.
+	 * - p is a non-test contained within a main module (there may be multiple
+	 *   main modules in a workspace, but local replacements don't count).
+	 * - Both the current directory and p's module's root directory are contained
+	 *   in the same local repository.
+	 * - We know the VCS commands needed to get the status.
+	 */
 	setVCSError := func(err error) {
 		setPkgErrorf("error obtaining VCS status: %v\n\tUse -buildvcs=false to disable VCS stamping.", err)
 	}
@@ -2573,9 +2769,11 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 
 	if wantVCS && p.Module != nil && p.Module.Version == "" && !p.Standard {
 		if p.Module.Path == "bootstrap" && cfg.GOROOT == os.Getenv("GOROOT_BOOTSTRAP") {
-			// During bootstrapping, the bootstrap toolchain is built in module
-			// "bootstrap" (instead of "std"), with GOROOT set to GOROOT_BOOTSTRAP
-			// (so the bootstrap toolchain packages don't even appear to be in GOROOT).
+			/**
+			 * During bootstrapping, the bootstrap toolchain is built in module
+			 * "bootstrap" (instead of "std"), with GOROOT set to GOROOT_BOOTSTRAP
+			 * (so the bootstrap toolchain packages don't even appear to be in GOROOT).
+			 */
 			goto omitVCS
 		}
 		repoDir, vcsCmd, err = vcs.FromDir(base.Cwd(), "")
@@ -2585,10 +2783,12 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 		}
 		if !str.HasFilePathPrefix(p.Module.Dir, repoDir) &&
 			!str.HasFilePathPrefix(repoDir, p.Module.Dir) {
-			// The module containing the main package does not overlap with the
-			// repository containing the working directory. Don't include VCS info.
-			// If the repo contains the module or vice versa, but they are not
-			// the same directory, it's likely an error (see below).
+			/**
+			 * The module containing the main package does not overlap with the
+			 * repository containing the working directory. Don't include VCS info.
+			 * If the repo contains the module or vice versa, but they are not
+			 * the same directory, it's likely an error (see below).
+			 */
 			goto omitVCS
 		}
 		if cfg.BuildBuildvcs == "auto" && vcsCmd != nil && vcsCmd.Cmd != "" {
@@ -2600,11 +2800,13 @@ func (p *Package) setBuildInfo(ctx context.Context, f *modfetch.Fetcher, autoVCS
 		}
 	}
 	if repoDir != "" && vcsCmd.Status != nil {
-		// Check that the current directory, package, and module are in the same
-		// repository. vcs.FromDir disallows nested VCS and multiple VCS in the
-		// same repository, unless the GODEBUG allowmultiplevcs is set. The
-		// current directory may be outside p.Module.Dir when a workspace is
-		// used.
+		/**
+		 * Check that the current directory, package, and module are in the same
+		 * repository. vcs.FromDir disallows nested VCS and multiple VCS in the
+		 * same repository, unless the GODEBUG allowmultiplevcs is set. The
+		 * current directory may be outside p.Module.Dir when a workspace is
+		 * used.
+		 */
 		pkgRepoDir, _, err := vcs.FromDir(p.Dir, "")
 		if err != nil {
 			setVCSError(err)
@@ -2680,15 +2882,17 @@ omitVCS:
 	p.Internal.BuildInfo = info
 }
 
-// SafeArg reports whether arg is a "safe" command-line argument,
-// meaning that when it appears in a command-line, it probably
-// doesn't have some special meaning other than its own name.
-// Obviously args beginning with - are not safe (they look like flags).
-// Less obviously, args beginning with @ are not safe (they look like
-// GNU binutils flagfile specifiers, sometimes called "response files").
-// To be conservative, we reject almost any arg beginning with non-alphanumeric ASCII.
-// We accept leading . _ and / as likely in file system paths.
-// There is a copy of this function in cmd/compile/internal/noder/noder.go.
+/**
+ * SafeArg reports whether arg is a "safe" command-line argument,
+ * meaning that when it appears in a command-line, it probably
+ * doesn't have some special meaning other than its own name.
+ * Obviously args beginning with - are not safe (they look like flags).
+ * Less obviously, args beginning with @ are not safe (they look like
+ * GNU binutils flagfile specifiers, sometimes called "response files").
+ * To be conservative, we reject almost any arg beginning with non-alphanumeric ASCII.
+ * We accept leading . _ and / as likely in file system paths.
+ * There is a copy of this function in cmd/compile/internal/noder/noder.go.
+ */
 func SafeArg(name string) bool {
 	if name == "" {
 		return false
@@ -2736,9 +2940,11 @@ func LinkerDeps(s *modload.Loader, p *Package) ([]string, error) {
 	return deps, nil
 }
 
-// externalLinkingReason reports the reason external linking is required
-// even for programs that do not use cgo, or the empty string if external
-// linking is not required.
+/**
+ * externalLinkingReason reports the reason external linking is required
+ * even for programs that do not use cgo, or the empty string if external
+ * linking is not required.
+ */
 func externalLinkingReason(s *modload.Loader, p *Package) (what string) {
 	// Some targets must use external linking even inside GOROOT.
 	if platform.MustLinkExternal(cfg.Goos, cfg.Goarch, false) {
@@ -2769,9 +2975,11 @@ func externalLinkingReason(s *modload.Loader, p *Package) (what string) {
 	} else if cfg.BuildBuildmode == "default" && platform.DefaultPIE(cfg.BuildContext.GOOS, cfg.BuildContext.GOARCH, cfg.BuildRace) {
 		isPIE = true
 	}
-	// If we are building a PIE, and we are on a system
-	// that does not support PIE with internal linking mode,
-	// then we must use external linking.
+	/**
+	 * If we are building a PIE, and we are on a system
+	 * that does not support PIE with internal linking mode,
+	 * then we must use external linking.
+	 */
 	if isPIE && !platform.InternalLinkPIESupported(cfg.BuildContext.GOOS, cfg.BuildContext.GOARCH) {
 		if cfg.BuildBuildmode == "pie" {
 			return "-buildmode=pie"
@@ -2798,9 +3006,11 @@ func externalLinkingReason(s *modload.Loader, p *Package) (what string) {
 	return ""
 }
 
-// mkAbs rewrites list, which must be paths relative to p.Dir,
-// into a sorted list of absolute paths. It edits list in place but for
-// convenience also returns list back to its caller.
+/**
+ * mkAbs rewrites list, which must be paths relative to p.Dir,
+ * into a sorted list of absolute paths. It edits list in place but for
+ * convenience also returns list back to its caller.
+ */
 func (p *Package) mkAbs(list []string) []string {
 	for i, f := range list {
 		list[i] = filepath.Join(p.Dir, f)
@@ -2821,9 +3031,11 @@ func (p *Package) InternalXGoFiles() []string {
 	return p.mkAbs(p.XTestGoFiles)
 }
 
-// InternalAllGoFiles returns the list of all Go files possibly relevant for the package,
-// using absolute paths. "Possibly relevant" means that files are not excluded
-// due to build tags, but files with names beginning with . or _ are still excluded.
+/**
+ * InternalAllGoFiles returns the list of all Go files possibly relevant for the package,
+ * using absolute paths. "Possibly relevant" means that files are not excluded
+ * due to build tags, but files with names beginning with . or _ are still excluded.
+ */
 func (p *Package) InternalAllGoFiles() []string {
 	return p.mkAbs(str.StringList(p.IgnoredGoFiles, p.GoFiles, p.CgoFiles, p.TestGoFiles, p.XTestGoFiles))
 }
@@ -2866,9 +3078,11 @@ func PackageList(roots []*Package) []*Package {
 	return all
 }
 
-// TestPackageList returns the list of packages in the dag rooted at roots
-// as visited in a depth-first post-order traversal, including the test
-// imports of the roots. This ignores errors in test packages.
+/**
+ * TestPackageList returns the list of packages in the dag rooted at roots
+ * as visited in a depth-first post-order traversal, including the test
+ * imports of the roots. This ignores errors in test packages.
+ */
 func TestPackageList(ld *modload.Loader, ctx context.Context, opts PackageOpts, roots []*Package) []*Package {
 	seen := map[*Package]bool{}
 	all := []*Package{}
@@ -2918,32 +3132,40 @@ func LoadPackageWithFlags(ld *modload.Loader, path, srcDir string, stk *ImportSt
 // PackageOpts control the behavior of PackagesAndErrors and other package
 // loading functions.
 type PackageOpts struct {
-	// IgnoreImports controls whether we ignore explicit and implicit imports
-	// when loading packages.  Implicit imports are added when supporting Cgo
-	// or SWIG and when linking main packages.
+	/**
+	 * IgnoreImports controls whether we ignore explicit and implicit imports
+	 * when loading packages.  Implicit imports are added when supporting Cgo
+	 * or SWIG and when linking main packages.
+	 */
 	IgnoreImports bool
 
-	// ModResolveTests indicates whether calls to the module loader should also
-	// resolve test dependencies of the requested packages.
-	//
-	// If ModResolveTests is true, then the module loader needs to resolve test
-	// dependencies at the same time as packages; otherwise, the test dependencies
-	// of those packages could be missing, and resolving those missing dependencies
-	// could change the selected versions of modules that provide other packages.
+	/**
+	 * ModResolveTests indicates whether calls to the module loader should also
+	 * resolve test dependencies of the requested packages.
+	 *
+	 * If ModResolveTests is true, then the module loader needs to resolve test
+	 * dependencies at the same time as packages; otherwise, the test dependencies
+	 * of those packages could be missing, and resolving those missing dependencies
+	 * could change the selected versions of modules that provide other packages.
+	 */
 	ModResolveTests bool
 
-	// ModVetFileEdges indicates whether the module loader should also
-	// follow the edges of the enable declarations of go.vet files, so
-	// that it loads the packages of the analyzers that go test links
-	// into its analysis tool (GOEXPERIMENT=vetfiles; see
-	// AnalysisToolPackage).
+	/**
+	 * ModVetFileEdges indicates whether the module loader should also
+	 * follow the edges of the enable declarations of go.vet files, so
+	 * that it loads the packages of the analyzers that go test links
+	 * into its analysis tool (GOEXPERIMENT=vetfiles; see
+	 * AnalysisToolPackage).
+	 */
 	ModVetFileEdges bool
 
-	// MainOnly is true if the caller only wants to load main packages.
-	// For a literal argument matching a non-main package, a stub may be returned
-	// with an error. For a non-literal argument (with "..."), non-main packages
-	// are not be matched, and their dependencies may not be loaded. A warning
-	// may be printed for non-literal arguments that match no main packages.
+	/**
+	 * MainOnly is true if the caller only wants to load main packages.
+	 * For a literal argument matching a non-main package, a stub may be returned
+	 * with an error. For a non-literal argument (with "..."), non-main packages
+	 * are not be matched, and their dependencies may not be loaded. A warning
+	 * may be printed for non-literal arguments that match no main packages.
+	 */
 	MainOnly bool
 
 	// AutoVCS controls whether we also load version-control metadata for main packages
@@ -2959,22 +3181,26 @@ type PackageOpts struct {
 	SuppressEmbedFiles bool
 }
 
-// PackagesAndErrors returns the packages named by the command line arguments
-// 'patterns'. If a named package cannot be loaded, PackagesAndErrors returns
-// a *Package with the Error field describing the failure. If errors are found
-// loading imported packages, the DepsErrors field is set. The Incomplete field
-// may be set as well.
-//
-// To obtain a flat list of packages, use PackageList.
-// To report errors loading packages, use ReportPackageErrors.
+/**
+ * PackagesAndErrors returns the packages named by the command line arguments
+ * 'patterns'. If a named package cannot be loaded, PackagesAndErrors returns
+ * a *Package with the Error field describing the failure. If errors are found
+ * loading imported packages, the DepsErrors field is set. The Incomplete field
+ * may be set as well.
+ *
+ * To obtain a flat list of packages, use PackageList.
+ * To report errors loading packages, use ReportPackageErrors.
+ */
 func PackagesAndErrors(ld *modload.Loader, ctx context.Context, opts PackageOpts, patterns []string) []*Package {
 	ctx, span := trace.StartSpan(ctx, "load.PackagesAndErrors")
 	defer span.Done()
 
 	for _, p := range patterns {
-		// Listing is only supported with all patterns referring to either:
-		// - Files that are part of the same directory.
-		// - Explicit package paths or patterns.
+		/**
+		 * Listing is only supported with all patterns referring to either:
+		 * - Files that are part of the same directory.
+		 * - Explicit package paths or patterns.
+		 */
 		if strings.HasSuffix(p, ".go") || strings.HasSuffix(p, ".gk") {
 			// We need to test whether the path is an actual Go file and not a
 			// package path or pattern ending in '.go' (see golang.org/issue/34653).
@@ -3016,9 +3242,11 @@ func PackagesAndErrors(ld *modload.Loader, ctx context.Context, opts PackageOpts
 			}
 			mode := cmdlinePkg
 			if m.IsLiteral() {
-				// Note: do not set = m.IsLiteral unconditionally
-				// because maybe we'll see p matching both
-				// a literal and also a non-literal pattern.
+				/**
+				 * Note: do not set = m.IsLiteral unconditionally
+				 * because maybe we'll see p matching both
+				 * a literal and also a non-literal pattern.
+				 */
 				mode |= cmdlinePkgLiteral
 			}
 			p, perr := loadImport(ld, ctx, opts, pre, pkg, base.Cwd(), nil, &stk, nil, mode)
@@ -3034,9 +3262,11 @@ func PackagesAndErrors(ld *modload.Loader, ctx context.Context, opts PackageOpts
 		}
 
 		if len(m.Errs) > 0 {
-			// In addition to any packages that were actually resolved from the
-			// pattern, there was some error in resolving the pattern itself.
-			// Report it as a synthetic package.
+			/**
+			 * In addition to any packages that were actually resolved from the
+			 * pattern, there was some error in resolving the pattern itself.
+			 * Report it as a synthetic package.
+			 */
 			p := new(Package)
 			p.ImportPath = m.Pattern()
 			// Pass an empty ImportStack and nil importPos: the error arose from a pattern, not an import.
@@ -3057,10 +3287,12 @@ func PackagesAndErrors(ld *modload.Loader, ctx context.Context, opts PackageOpts
 		pkgs = mainPackagesOnly(pkgs, matches)
 	}
 
-	// Now that CmdlinePkg is set correctly,
-	// compute the effective flags for all loaded packages
-	// (not just the ones matching the patterns but also
-	// their dependencies).
+	/**
+	 * Now that CmdlinePkg is set correctly,
+	 * compute the effective flags for all loaded packages
+	 * (not just the ones matching the patterns but also
+	 * their dependencies).
+	 */
 	setToolFlags(ld, pkgs...)
 
 	setPGOProfilePath(pkgs)
@@ -3093,13 +3325,15 @@ func setPGOProfilePath(pkgs []*Package) {
 		return
 
 	case "auto":
-		// Locate PGO profiles from the main packages, and
-		// attach the profile to the main package and its
-		// dependencies.
-		// If we're building multiple main packages, they may
-		// have different profiles. We may need to split (unshare)
-		// the dependency graph so they can attach different
-		// profiles.
+		/**
+		 * Locate PGO profiles from the main packages, and
+		 * attach the profile to the main package and its
+		 * dependencies.
+		 * If we're building multiple main packages, they may
+		 * have different profiles. We may need to split (unshare)
+		 * the dependency graph so they can attach different
+		 * profiles.
+		 */
 		for _, p := range pkgs {
 			if p.Name != "main" {
 				continue
@@ -3110,9 +3344,11 @@ func setPGOProfilePath(pkgs []*Package) {
 				continue // no profile
 			}
 
-			// Packages already visited. The value should replace
-			// the key, as it may be a forked copy of the original
-			// Package.
+			/**
+			 * Packages already visited. The value should replace
+			 * the key, as it may be a forked copy of the original
+			 * Package.
+			 */
 			visited := make(map[*Package]*Package)
 			var split func(p *Package) *Package
 			split = func(p *Package) *Package {
@@ -3121,18 +3357,22 @@ func setPGOProfilePath(pkgs []*Package) {
 				}
 
 				if len(pkgs) > 1 && p != pmain {
-					// Make a copy, then attach profile.
-					// No need to copy if there is only one root package (we can
-					// attach profile directly in-place).
-					// Also no need to copy the main package.
+					/**
+					 * Make a copy, then attach profile.
+					 * No need to copy if there is only one root package (we can
+					 * attach profile directly in-place).
+					 * Also no need to copy the main package.
+					 */
 					if p.Internal.PGOProfile != "" {
 						panic("setPGOProfilePath: already have profile")
 					}
 					p1 := new(Package)
 					*p1 = *p
-					// Unalias the Imports and Internal.Imports slices,
-					// which we're going to modify. We don't copy other slices as
-					// we don't change them.
+					/**
+					 * Unalias the Imports and Internal.Imports slices,
+					 * which we're going to modify. We don't copy other slices as
+					 * we don't change them.
+					 */
 					p1.Imports = slices.Clone(p.Imports)
 					p1.Internal.Imports = slices.Clone(p.Internal.Imports)
 					p1.Internal.ForMain = pmain.ImportPath
@@ -3199,17 +3439,21 @@ func PackageErrors(pkgs []*Package, report func(*Package)) {
 		return
 	}
 
-	// Check for duplicate loads of the same package.
-	// That should be impossible, but if it does happen then
-	// we end up trying to build the same package twice,
-	// usually in parallel overwriting the same files,
-	// which doesn't work very well.
+	/**
+	 * Check for duplicate loads of the same package.
+	 * That should be impossible, but if it does happen then
+	 * we end up trying to build the same package twice,
+	 * usually in parallel overwriting the same files,
+	 * which doesn't work very well.
+	 */
 	seen := map[string]bool{}
 	reported := map[string]bool{}
 	for _, pkg := range PackageList(pkgs) {
-		// -pgo=auto with multiple main packages can cause a package being
-		// built multiple times (with different profiles).
-		// We check that package import path + profile path is unique.
+		/**
+		 * -pgo=auto with multiple main packages can cause a package being
+		 * built multiple times (with different profiles).
+		 * We check that package import path + profile path is unique.
+		 */
 		key := pkg.ImportPath
 		if pkg.Internal.PGOProfile != "" {
 			key += " pgo:" + pkg.Internal.PGOProfile
@@ -3225,17 +3469,19 @@ func PackageErrors(pkgs []*Package, report func(*Package)) {
 	}
 }
 
-// mainPackagesOnly filters out non-main packages matched only by arguments
-// containing "..." and returns the remaining main packages.
-//
-// Packages with missing, invalid, or ambiguous names may be treated as
-// possibly-main packages.
-//
-// mainPackagesOnly sets a non-main package's Error field and returns it if it
-// is named by a literal argument.
-//
-// mainPackagesOnly prints warnings for non-literal arguments that only match
-// non-main packages.
+/**
+ * mainPackagesOnly filters out non-main packages matched only by arguments
+ * containing "..." and returns the remaining main packages.
+ *
+ * Packages with missing, invalid, or ambiguous names may be treated as
+ * possibly-main packages.
+ *
+ * mainPackagesOnly sets a non-main package's Error field and returns it if it
+ * is named by a literal argument.
+ *
+ * mainPackagesOnly prints warnings for non-literal arguments that only match
+ * non-main packages.
+ */
 func mainPackagesOnly(pkgs []*Package, matches []*search.Match) []*Package {
 	treatAsMain := map[string]bool{}
 	for _, m := range matches {
@@ -3255,9 +3501,11 @@ func mainPackagesOnly(pkgs []*Package, matches []*search.Match) []*Package {
 		}
 
 		if len(pkg.InvalidGoFiles) > 0 { // TODO(#45999): && pkg.Name == "", but currently go/build sets pkg.Name arbitrarily if it is ambiguous.
-			// The package has (or may have) conflicting names, and we can't easily
-			// tell whether one of them is "main". So assume that it could be, and
-			// report an error for the package.
+			/**
+			 * The package has (or may have) conflicting names, and we can't easily
+			 * tell whether one of them is "main". So assume that it could be, and
+			 * report an error for the package.
+			 */
 			treatAsMain[pkg.ImportPath] = true
 		}
 		if treatAsMain[pkg.ImportPath] {
@@ -3311,9 +3559,11 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 
 var errFileNotFound = errors.New("file not found")
 
-// GoFilesPackage creates a package for building a collection of Go files
-// (typically named on the command line). The target is named p.a for
-// package p or named after the first Go file for package main.
+/**
+ * GoFilesPackage creates a package for building a collection of Go files
+ * (typically named on the command line). The target is named p.a for
+ * package p or named after the first Go file for package main.
+ */
 func GoFilesPackage(ld *modload.Loader, ctx context.Context, opts PackageOpts, gofiles []string) *Package {
 	modload.Init(ld)
 
@@ -3335,10 +3585,12 @@ func GoFilesPackage(ld *modload.Loader, ctx context.Context, opts PackageOpts, g
 	ctxt := cfg.BuildContext
 	ctxt.UseAllFiles = true
 
-	// Synthesize fake "directory" that only shows the named files,
-	// to make it look like this is a standard package or
-	// command directory. So that local imports resolve
-	// consistently, the files must all be in the same directory.
+	/**
+	 * Synthesize fake "directory" that only shows the named files,
+	 * to make it look like this is a standard package or
+	 * command directory. So that local imports resolve
+	 * consistently, the files must all be in the same directory.
+	 */
 	var dirent []fs.FileInfo
 	var dir string
 	for _, file := range gofiles {
@@ -3408,21 +3660,23 @@ func GoFilesPackage(ld *modload.Loader, ctx context.Context, opts PackageOpts, g
 	return pkg
 }
 
-// PackagesAndErrorsOutsideModule is like PackagesAndErrors but runs in
-// module-aware mode and ignores the go.mod file in the current directory or any
-// parent directory, if there is one. This is used in the implementation of 'go
-// install pkg@version' and other commands that support similar forms.
-//
-// modload.ForceUseModules must be true, and modload.RootMode must be NoRoot
-// before calling this function.
-//
-// PackagesAndErrorsOutsideModule imposes several constraints to avoid
-// ambiguity. All arguments must have the same version suffix (not just a suffix
-// that resolves to the same version). They must refer to packages in the same
-// module, which must not be std or cmd. That module is not considered the main
-// module, but its go.mod file (if it has one) must not contain directives that
-// would cause it to be interpreted differently if it were the main module
-// (replace, exclude).
+/**
+ * PackagesAndErrorsOutsideModule is like PackagesAndErrors but runs in
+ * module-aware mode and ignores the go.mod file in the current directory or any
+ * parent directory, if there is one. This is used in the implementation of 'go
+ * install pkg@version' and other commands that support similar forms.
+ *
+ * modload.ForceUseModules must be true, and modload.RootMode must be NoRoot
+ * before calling this function.
+ *
+ * PackagesAndErrorsOutsideModule imposes several constraints to avoid
+ * ambiguity. All arguments must have the same version suffix (not just a suffix
+ * that resolves to the same version). They must refer to packages in the same
+ * module, which must not be std or cmd. That module is not considered the main
+ * module, but its go.mod file (if it has one) must not contain directives that
+ * would cause it to be interpreted differently if it were the main module
+ * (replace, exclude).
+ */
 func PackagesAndErrorsOutsideModule(ld *modload.Loader, ctx context.Context, opts PackageOpts, args []string) ([]*Package, error) {
 	if !ld.ForceUseModules {
 		panic("modload.ForceUseModules must be true")
@@ -3466,14 +3720,16 @@ func PackagesAndErrorsOutsideModule(ld *modload.Loader, ctx context.Context, opt
 	}
 	patterns = search.CleanPatterns(patterns)
 
-	// Query the module providing the first argument, load its go.mod file, and
-	// check that it doesn't contain directives that would cause it to be
-	// interpreted differently if it were the main module.
-	//
-	// If multiple modules match the first argument, accept the longest match
-	// (first result). It's possible this module won't provide packages named by
-	// later arguments, and other modules would. Let's not try to be too
-	// magical though.
+	/**
+	 * Query the module providing the first argument, load its go.mod file, and
+	 * check that it doesn't contain directives that would cause it to be
+	 * interpreted differently if it were the main module.
+	 *
+	 * If multiple modules match the first argument, accept the longest match
+	 * (first result). It's possible this module won't provide packages named by
+	 * later arguments, and other modules would. Let's not try to be too
+	 * magical though.
+	 */
 	allowed := ld.CheckAllowed
 	if modload.IsRevisionQuery(firstPath, version) {
 		// Don't check for retractions if a specific revision is requested.
@@ -3511,9 +3767,11 @@ func PackagesAndErrorsOutsideModule(ld *modload.Loader, ctx context.Context, opt
 		return nil, fmt.Errorf(directiveFmt, args[0], rootMod, "exclude")
 	}
 
-	// Since we are in NoRoot mode, the build list initially contains only
-	// the dummy command-line-arguments module. Add a requirement on the
-	// module that provides the packages named on the command line.
+	/**
+	 * Since we are in NoRoot mode, the build list initially contains only
+	 * the dummy command-line-arguments module. Add a requirement on the
+	 * module that provides the packages named on the command line.
+	 */
 	if _, err := modload.EditBuildList(ld, ctx, nil, []module.Version{rootMod}); err != nil {
 		return nil, fmt.Errorf("%s: %w", args[0], err)
 	}
@@ -3565,11 +3823,13 @@ func EnsureImport(s *modload.Loader, p *Package, pkg string) {
 	p.Internal.Imports = append(p.Internal.Imports, p1)
 }
 
-// PrepareForCoverageBuild is a helper invoked for "go install
-// -cover", "go run -cover", and "go build -cover" (but not used by
-// "go test -cover"). It walks through the packages being built (and
-// dependencies) and marks them for coverage instrumentation when
-// appropriate, and possibly adding additional deps where needed.
+/**
+ * PrepareForCoverageBuild is a helper invoked for "go install
+ * -cover", "go run -cover", and "go build -cover" (but not used by
+ * "go test -cover"). It walks through the packages being built (and
+ * dependencies) and marks them for coverage instrumentation when
+ * appropriate, and possibly adding additional deps where needed.
+ */
 func PrepareForCoverageBuild(s *modload.Loader, pkgs []*Package) {
 	var match []func(*modload.Loader, *Package) bool
 
@@ -3586,15 +3846,19 @@ func PrepareForCoverageBuild(s *modload.Loader, pkgs []*Package) {
 			match[i] = MatchPackage(cfg.BuildCoverPkg[i], base.Cwd())
 		}
 	} else {
-		// Without -coverpkg, instrument only packages in the main module
-		// (if any), as well as packages/files specifically named on the
-		// command line.
+		/**
+		 * Without -coverpkg, instrument only packages in the main module
+		 * (if any), as well as packages/files specifically named on the
+		 * command line.
+		 */
 		match = []func(*modload.Loader, *Package) bool{matchMainModAndCommandLine}
 	}
 
-	// Visit the packages being built or installed, along with all of
-	// their dependencies, and mark them to be instrumented, taking
-	// into account the matchers we've set up in the sequence above.
+	/**
+	 * Visit the packages being built or installed, along with all of
+	 * their dependencies, and mark them to be instrumented, taking
+	 * into account the matchers we've set up in the sequence above.
+	 */
 	SelectCoverPackages(s, PackageList(pkgs), match, "build")
 }
 
@@ -3621,22 +3885,26 @@ func SelectCoverPackages(s *modload.Loader, roots []*Package, match []func(*modl
 				haveMatch = true
 			}
 		}
-		// If using the race detector, silently ignore attempts to run
-		// coverage on the runtime packages. It will cause the race
-		// detector to be invoked before it has been initialized. Note
-		// the use of "regonly" instead of just ignoring the package
-		// completely-- we do this due to the requirements of the
-		// package ID numbering scheme. See the comment in
-		// $GOROOT/src/internal/coverage/pkid.go dealing with
-		// hard-coding of runtime package IDs.
+		/**
+		 * If using the race detector, silently ignore attempts to run
+		 * coverage on the runtime packages. It will cause the race
+		 * detector to be invoked before it has been initialized. Note
+		 * the use of "regonly" instead of just ignoring the package
+		 * completely-- we do this due to the requirements of the
+		 * package ID numbering scheme. See the comment in
+		 * $GOROOT/src/internal/coverage/pkid.go dealing with
+		 * hard-coding of runtime package IDs.
+		 */
 		cmode := cfg.BuildCoverMode
 		if cfg.BuildRace && p.Standard && objabi.LookupPkgSpecial(p.ImportPath).Runtime {
 			cmode = "regonly"
 		}
 
-		// If -coverpkg is in effect and for some reason we don't want
-		// coverage data for the main package, make sure that we at
-		// least process it for registration hooks.
+		/**
+		 * If -coverpkg is in effect and for some reason we don't want
+		 * coverage data for the main package, make sure that we at
+		 * least process it for registration hooks.
+		 */
 		if includeMain && p.Name == "main" && !haveMatch {
 			haveMatch = true
 			cmode = "regonly"
@@ -3652,21 +3920,25 @@ func SelectCoverPackages(s *modload.Loader, roots []*Package, match []func(*modl
 			continue
 		}
 
-		// A package which only has test files can't be imported as a
-		// dependency, and at the moment we don't try to instrument it
-		// for coverage. There isn't any technical reason why
-		// *_test.go files couldn't be instrumented, but it probably
-		// doesn't make much sense to lump together coverage metrics
-		// (ex: percent stmts covered) of *_test.go files with
-		// non-test Go code.
+		/**
+		 * A package which only has test files can't be imported as a
+		 * dependency, and at the moment we don't try to instrument it
+		 * for coverage. There isn't any technical reason why
+		 * *_test.go files couldn't be instrumented, but it probably
+		 * doesn't make much sense to lump together coverage metrics
+		 * (ex: percent stmts covered) of *_test.go files with
+		 * non-test Go code.
+		 */
 		if len(p.GoFiles)+len(p.CgoFiles) == 0 {
 			continue
 		}
 
-		// Silently ignore attempts to run coverage on sync/atomic
-		// and/or internal/runtime/atomic when using atomic coverage
-		// mode. Atomic coverage mode uses sync/atomic, so we can't
-		// also do coverage on it.
+		/**
+		 * Silently ignore attempts to run coverage on sync/atomic
+		 * and/or internal/runtime/atomic when using atomic coverage
+		 * mode. Atomic coverage mode uses sync/atomic, so we can't
+		 * also do coverage on it.
+		 */
 		if cfg.BuildCoverMode == "atomic" && p.Standard &&
 			(p.ImportPath == "sync/atomic" || p.ImportPath == "internal/runtime/atomic") {
 			continue

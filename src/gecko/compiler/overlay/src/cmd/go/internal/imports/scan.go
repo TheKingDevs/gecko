@@ -70,13 +70,15 @@ func scanFiles(files []string, tags map[string]bool, explicitFiles bool) ([]stri
 			continue
 		}
 
-		// import "C" is implicit requirement of cgo tag (or of cgobindings
-		// when a matching file in the package declares cgo binding pragmas).
-		// When listing files on the command line (explicitFiles=true)
-		// we do not apply build tag filtering but we still do apply
-		// cgo filtering, so no explicitFiles check here.
-		// Why? Because we always have, and it's not worth breaking
-		// that behavior now.
+		/**
+		 * import "C" is implicit requirement of cgo tag (or of cgobindings
+		 * when a matching file in the package declares cgo binding pragmas).
+		 * When listing files on the command line (explicitFiles=true)
+		 * we do not apply build tag filtering but we still do apply
+		 * cgo filtering, so no explicitFiles check here.
+		 * Why? Because we always have, and it's not worth breaking
+		 * that behavior now.
+		 */
 		hasC := false
 		for _, path := range list {
 			if path == `"C"` {

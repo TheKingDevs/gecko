@@ -63,11 +63,13 @@ func (gcToolchain) gc(b *Builder, a *Action, export string, importcfg, embedcfg 
 	sh := b.Shell(a)
 	objdir := a.Objdir
 
-	// earlyExport indicates we will create a named pipe and pass the -exportpipe flag to
-	// the compiler for it to signal when it is done writing the export data. The compiler
-	// writes the same output files independent of this.
-	// TODO(matloob,thepudds): Give a more precise description of exactly what earlyExport controls.
-	// TODO(matloob): Support early export with -toolexec, -x, and possibly other flags.
+	/**
+	 * earlyExport indicates we will create a named pipe and pass the -exportpipe flag to
+	 * the compiler for it to signal when it is done writing the export data. The compiler
+	 * writes the same output files independent of this.
+	 * TODO(matloob,thepudds): Give a more precise description of exactly what earlyExport controls.
+	 * TODO(matloob): Support early export with -toolexec, -x, and possibly other flags.
+	 */
 	hasObjectAction := slices.ContainsFunc(a.triggers, func(t *Action) bool { return t.Mode == "build" && t.Package == a.Package })
 	earlyExport := export != "" && hasObjectAction && earlyExportSupported && !(cfg.BuildN || cfg.BuildX || len(cfg.BuildToolexec) > 0)
 	if export == "" {
@@ -93,10 +95,12 @@ func (gcToolchain) gc(b *Builder, a *Action, export string, importcfg, embedcfg 
 		defaultGcFlags = append(defaultGcFlags, "-std")
 	}
 
-	// If we're giving the compiler the entire package (no C etc files), tell it that,
-	// so that it can give good error messages about forward declarations.
-	// Exceptions: a few standard packages have forward declarations for
-	// pieces supplied behind-the-scenes by package runtime.
+	/**
+	 * If we're giving the compiler the entire package (no C etc files), tell it that,
+	 * so that it can give good error messages about forward declarations.
+	 * Exceptions: a few standard packages have forward declarations for
+	 * pieces supplied behind-the-scenes by package runtime.
+	 */
 	extFiles := len(p.CgoFiles) + len(p.CFiles) + len(p.CXXFiles) + len(p.MFiles) + len(p.FFiles) + len(p.SFiles) + len(p.SysoFiles) + len(p.SwigFiles) + len(p.SwigCXXFiles)
 	if p.Standard {
 		switch p.ImportPath {
@@ -152,9 +156,11 @@ func (gcToolchain) gc(b *Builder, a *Action, export string, importcfg, embedcfg 
 		var perr error
 		ep, perr = newExportPipe(objdir)
 		if perr != nil {
-			// Fall back to waiting for the full compile if creating
-			// the named pipe fails (for example, on a filesystem
-			// that does not support FIFOs).
+			/**
+			 * Fall back to waiting for the full compile if creating
+			 * the named pipe fails (for example, on a filesystem
+			 * that does not support FIFOs).
+			 */
 			earlyExport = false
 		}
 	}
@@ -187,18 +193,20 @@ func (gcToolchain) gc(b *Builder, a *Action, export string, importcfg, embedcfg 
 	for _, f := range gofiles {
 		f := mkAbs(p.Dir, f)
 
-		// Handle overlays. Convert path names using fsys.Actual
-		// so these paths can be handed directly to tools.
-		// Deleted files won't show up in when scanning directories earlier,
-		// so Actual will never return "" (meaning a deleted file) here.
-		// TODO(#39958): Handle cases where the package directory
-		// doesn't exist on disk (this can happen when all the package's
-		// files are in an overlay): the code expects the package directory
-		// to exist and runs some tools in that directory.
-		// TODO(#39958): Process the overlays when the
-		// gofiles, cgofiles, cfiles, sfiles, and cxxfiles variables are
-		// created in (*Builder).build. Doing that requires rewriting the
-		// code that uses those values to expect absolute paths.
+		/**
+		 * Handle overlays. Convert path names using fsys.Actual
+		 * so these paths can be handed directly to tools.
+		 * Deleted files won't show up in when scanning directories earlier,
+		 * so Actual will never return "" (meaning a deleted file) here.
+		 * TODO(#39958): Handle cases where the package directory
+		 * doesn't exist on disk (this can happen when all the package's
+		 * files are in an overlay): the code expects the package directory
+		 * to exist and runs some tools in that directory.
+		 * TODO(#39958): Process the overlays when the
+		 * gofiles, cgofiles, cfiles, sfiles, and cxxfiles variables are
+		 * created in (*Builder).build. Doing that requires rewriting the
+		 * code that uses those values to expect absolute paths.
+		 */
 		args = append(args, fsys.Actual(f))
 	}
 	if !earlyExport {
@@ -228,30 +236,32 @@ func (gcToolchain) gc(b *Builder, a *Action, export string, importcfg, embedcfg 
 // compilerConcurrency returns the compiler concurrency level for a package compilation.
 // The returned function must be called after the compile finishes.
 func compilerConcurrency() (int, func()) {
-	// Decide how many concurrent backend compilations to allow.
-	//
-	// If we allow too many, in theory we might end up with p concurrent processes,
-	// each with c concurrent backend compiles, all fighting over the same resources.
-	// However, in practice, that seems not to happen too much.
-	// Most build graphs are surprisingly serial, so p==1 for much of the build.
-	// Furthermore, concurrent backend compilation is only enabled for a part
-	// of the overall compiler execution, so c==1 for much of the build.
-	// So don't worry too much about that interaction for now.
-	//
-	// But to keep things reasonable, we maintain a cap on the total number of
-	// concurrent backend compiles. (If we gave each compile action the full GOMAXPROCS, we could
-	// potentially have GOMAXPROCS^2 running compile goroutines) In the past, we'd limit
-	// the number of concurrent backend compiles per process to 4, which would result in a worst-case number
-	// of backend compiles of 4*cfg.BuildP. Because some compile processes benefit from having
-	// a larger number of compiles, especially when the compile action is the only
-	// action running, we'll allow the max value to be larger, but ensure that the
-	// total number of backend compiles never exceeds that previous worst-case number.
-	// This is implemented using a pool of tokens that are given out. We'll set aside enough
-	// tokens to make sure we don't run out, and then give half of the remaining tokens (up to
-	// GOMAXPROCS) to each compile action that requests it.
-	//
-	// As a user, to limit parallelism, set GOMAXPROCS below numCPU; this may be useful
-	// on a low-memory builder, or if a deterministic build order is required.
+	/**
+	 * Decide how many concurrent backend compilations to allow.
+	 *
+	 * If we allow too many, in theory we might end up with p concurrent processes,
+	 * each with c concurrent backend compiles, all fighting over the same resources.
+	 * However, in practice, that seems not to happen too much.
+	 * Most build graphs are surprisingly serial, so p==1 for much of the build.
+	 * Furthermore, concurrent backend compilation is only enabled for a part
+	 * of the overall compiler execution, so c==1 for much of the build.
+	 * So don't worry too much about that interaction for now.
+	 *
+	 * But to keep things reasonable, we maintain a cap on the total number of
+	 * concurrent backend compiles. (If we gave each compile action the full GOMAXPROCS, we could
+	 * potentially have GOMAXPROCS^2 running compile goroutines) In the past, we'd limit
+	 * the number of concurrent backend compiles per process to 4, which would result in a worst-case number
+	 * of backend compiles of 4*cfg.BuildP. Because some compile processes benefit from having
+	 * a larger number of compiles, especially when the compile action is the only
+	 * action running, we'll allow the max value to be larger, but ensure that the
+	 * total number of backend compiles never exceeds that previous worst-case number.
+	 * This is implemented using a pool of tokens that are given out. We'll set aside enough
+	 * tokens to make sure we don't run out, and then give half of the remaining tokens (up to
+	 * GOMAXPROCS) to each compile action that requests it.
+	 *
+	 * As a user, to limit parallelism, set GOMAXPROCS below numCPU; this may be useful
+	 * on a low-memory builder, or if a deterministic build order is required.
+	 */
 	if cfg.BuildP == 1 {
 		// No process parallelism, do not cap compiler parallelism.
 		return maxCompilerConcurrency, func() {}
@@ -291,10 +301,12 @@ var (
 // initCompilerConcurrencyPool sets the number of tokens in the pool. It needs
 // to be run after init, so that it can use the value of cfg.BuildP.
 func initCompilerConcurrencyPool() {
-	// Size the pool to allow 2*maxCompilerConcurrency extra tokens to
-	// be distributed amongst the compile actions in addition to the minimum
-	// of min(4,GOMAXPROCS) tokens for each of the potentially cfg.BuildP
-	// concurrently running compile actions.
+	/**
+	 * Size the pool to allow 2*maxCompilerConcurrency extra tokens to
+	 * be distributed amongst the compile actions in addition to the minimum
+	 * of min(4,GOMAXPROCS) tokens for each of the potentially cfg.BuildP
+	 * concurrently running compile actions.
+	 */
 	minTokens = min(4, maxCompilerConcurrency)
 	tokens = 2*maxCompilerConcurrency + minTokens*cfg.BuildP
 	totalTokens = tokens
@@ -303,9 +315,11 @@ func initCompilerConcurrencyPool() {
 // trimpath returns the -trimpath argument to use
 // when compiling the action.
 func (a *Action) trimpath() string {
-	// Keep in sync with Builder.ccompile
-	// The trimmed paths are a little different, but we need to trim in the
-	// same situations.
+	/**
+	 * Keep in sync with Builder.ccompile
+	 * The trimmed paths are a little different, but we need to trim in the
+	 * same situations.
+	 */
 
 	// Strip the object directories of this action and any cover or cgo actions
 	// that generate source files compiled or assembled here.
@@ -342,19 +356,23 @@ func (a *Action) trimpath() string {
 		rewrite += a.Package.Dir + "=>" + rewriteDir + ";"
 	}
 
-	// Add rewrites for overlays. The 'from' and 'to' paths in overlays don't need to have
-	// same basename, so go from the overlay contents file path (passed to the compiler)
-	// to the path the disk path would be rewritten to.
+	/**
+	 * Add rewrites for overlays. The 'from' and 'to' paths in overlays don't need to have
+	 * same basename, so go from the overlay contents file path (passed to the compiler)
+	 * to the path the disk path would be rewritten to.
+	 */
 
 	cgoFiles := make(map[string]bool)
 	for _, f := range a.Package.CgoFiles {
 		cgoFiles[f] = true
 	}
 
-	// TODO(matloob): Higher up in the stack, when the logic for deciding when to make copies
-	// of c/c++/m/f/hfiles is consolidated, use the same logic that Build uses to determine
-	// whether to create the copies in objdir to decide whether to rewrite objdir to the
-	// package directory here.
+	/**
+	 * TODO(matloob): Higher up in the stack, when the logic for deciding when to make copies
+	 * of c/c++/m/f/hfiles is consolidated, use the same logic that Build uses to determine
+	 * whether to create the copies in objdir to decide whether to rewrite objdir to the
+	 * package directory here.
+	 */
 	var overlayNonGoRewrites string // rewrites for non-go files
 	hasCgoOverlay := false
 	if fsys.OverlayFile != "" {
@@ -478,12 +496,14 @@ func asmArgs(a *Action, p *load.Package) []any {
 	}
 
 	if cfg.Goarch == "wasm" {
-		// Define GOWASM_stackswitch from cfg.GOWASM, parsed with
-		// buildcfg.ParseGowasm so it agrees with buildcfg.GOWASM.StackSwitch
-		// in the rest of the toolchain (the legacy satconv and signext
-		// features are always enabled and get no macro). Any parse error is
-		// reported by buildcfg.Check / BuildInit; gating on err == nil here
-		// keeps this in sync with buildcfg.GogoarchTags.
+		/**
+		 * Define GOWASM_stackswitch from cfg.GOWASM, parsed with
+		 * buildcfg.ParseGowasm so it agrees with buildcfg.GOWASM.StackSwitch
+		 * in the rest of the toolchain (the legacy satconv and signext
+		 * features are always enabled and get no macro). Any parse error is
+		 * reported by buildcfg.Check / BuildInit; gating on err == nil here
+		 * keeps this in sync with buildcfg.GogoarchTags.
+		 */
 		f, err := buildcfg.ParseGowasm(cfg.GOWASM)
 		if err == nil && f.StackSwitch {
 			args = append(args, "-D", "GOWASM_stackswitch")
@@ -522,9 +542,11 @@ func (gcToolchain) symabis(b *Builder, a *Action, sfiles []string) (string, erro
 			args = append(args, fsys.Actual(mkAbs(p.Dir, sfile)))
 		}
 
-		// Supply an empty go_asm.h as if the compiler had been run.
-		// -gensymabis parsing is lax enough that we don't need the
-		// actual definitions that would appear in go_asm.h.
+		/**
+		 * Supply an empty go_asm.h as if the compiler had been run.
+		 * -gensymabis parsing is lax enough that we don't need the
+		 * actual definitions that would appear in go_asm.h.
+		 */
 		if err := sh.writeFile(a.Objdir+"go_asm.h", nil); err != nil {
 			return err
 		}
@@ -659,13 +681,15 @@ func setextld(ldflags []string, compiler []string) ([]string, error) {
 	return append(ldflags, "-extld="+joined), nil
 }
 
-// pluginPath computes the package path for a plugin main package.
-//
-// This is typically the import path of the main package p, unless the
-// plugin is being built directly from source files. In that case we
-// combine the package build ID with the contents of the main package
-// source files. This allows us to identify two different plugins
-// built from two source files with the same name.
+/**
+ * pluginPath computes the package path for a plugin main package.
+ *
+ * This is typically the import path of the main package p, unless the
+ * plugin is being built directly from source files. In that case we
+ * combine the package build ID with the contents of the main package
+ * source files. This allows us to identify two different plugins
+ * built from two source files with the same name.
+ */
 func pluginPath(a *Action) string {
 	p := a.Package
 	if p.ImportPath != "command-line-arguments" {
@@ -674,15 +698,17 @@ func pluginPath(a *Action) string {
 	h := sha1.New()
 	buildID := a.buildID
 	if a.Mode == "link" {
-		// For linking, use the main package's build ID instead of
-		// the binary's build ID, so it is the same hash used in
-		// compiling and linking.
-		// When compiling, we use actionID/actionID/actionID, instead of
-		// actionID/contentID(export)/contentID(object), as a temporary build ID to compute
-		// the hash. Do the same here. (See buildid.go:useCache)
-		// The build ID matters because it affects the overall hash
-		// in the plugin's pseudo-import path returned below.
-		// We need to use the same import path when compiling and linking.
+		/**
+		 * For linking, use the main package's build ID instead of
+		 * the binary's build ID, so it is the same hash used in
+		 * compiling and linking.
+		 * When compiling, we use actionID/actionID/actionID, instead of
+		 * actionID/contentID(export)/contentID(object), as a temporary build ID to compute
+		 * the hash. Do the same here. (See buildid.go:useCache)
+		 * The build ID matters because it affects the overall hash
+		 * in the plugin's pseudo-import path returned below.
+		 * We need to use the same import path when compiling and linking.
+		 */
 		id := strings.Split(buildID, buildIDSeparator)
 		buildID = id[1] + buildIDSeparator + id[1] + buildIDSeparator + id[1]
 	}
@@ -721,10 +747,12 @@ func (gcToolchain) ld(b *Builder, root *Action, targetPath, importcfg, mainpkg s
 	// Store BuildID inside toolchain binaries as a unique identifier of the
 	// tool being run, for use by content-based staleness determination.
 	if root.Package.Goroot && strings.HasPrefix(root.Package.ImportPath, "cmd/") {
-		// External linking will include our build id in the external
-		// linker's build id, which will cause our build id to not
-		// match the next time the tool is built.
-		// Rely on the external build id instead.
+		/**
+		 * External linking will include our build id in the external
+		 * linker's build id, which will cause our build id to not
+		 * match the next time the tool is built.
+		 * Rely on the external build id instead.
+		 */
 		if !platform.MustLinkExternal(cfg.Goos, cfg.Goarch, false) {
 			ldflags = append(ldflags, "-X=cmd/internal/objabi.buildID="+root.buildID)
 		}
@@ -735,10 +763,12 @@ func (gcToolchain) ld(b *Builder, root *Action, targetPath, importcfg, mainpkg s
 		ldflags = append(ldflags, "-X=runtime.godebugDefault="+root.Package.DefaultGODEBUG)
 	}
 
-	// If the user has not specified the -extld option, then specify the
-	// appropriate linker. In case of C++ code, use the compiler named
-	// by the CXX environment variable or defaultCXX if CXX is not set.
-	// Else, use the CC environment variable and defaultCC as fallback.
+	/**
+	 * If the user has not specified the -extld option, then specify the
+	 * appropriate linker. In case of C++ code, use the compiler named
+	 * by the CXX environment variable or defaultCXX if CXX is not set.
+	 * Else, use the CC environment variable and defaultCC as fallback.
+	 */
 	var compiler []string
 	if cxx {
 		compiler = envList("CXX", cfg.DefaultCXX(cfg.Goos, cfg.Goarch))
@@ -759,17 +789,19 @@ func (gcToolchain) ld(b *Builder, root *Action, targetPath, importcfg, mainpkg s
 		return err
 	}
 
-	// On OS X when using external linking to build a shared library,
-	// the argument passed here to -o ends up recorded in the final
-	// shared library in the LC_ID_DYLIB load command.
-	// To avoid putting the temporary output directory name there
-	// (and making the resulting shared library useless),
-	// run the link in the output directory so that -o can name
-	// just the final path element.
-	// On Windows, DLL file name is recorded in PE file
-	// export section, so do like on OS X.
-	// On Linux, for a shared object, at least with the Gold linker,
-	// the output file path is recorded in the .gnu.version_d section.
+	/**
+	 * On OS X when using external linking to build a shared library,
+	 * the argument passed here to -o ends up recorded in the final
+	 * shared library in the LC_ID_DYLIB load command.
+	 * To avoid putting the temporary output directory name there
+	 * (and making the resulting shared library useless),
+	 * run the link in the output directory so that -o can name
+	 * just the final path element.
+	 * On Windows, DLL file name is recorded in PE file
+	 * export section, so do like on OS X.
+	 * On Linux, for a shared object, at least with the Gold linker,
+	 * the output file path is recorded in the .gnu.version_d section.
+	 */
 	dir := "."
 	if cfg.BuildBuildmode == "c-shared" || cfg.BuildBuildmode == "plugin" {
 		dir, targetPath = filepath.Split(targetPath)
@@ -798,12 +830,14 @@ func linkGOROOT() string {
 	return cfg.GOROOT
 }
 
-// checkBindingExternalLinker reports an error if a program built with
-// CGO_ENABLED=bindings must be linked externally on the target platform
-// but no C toolchain for the target is available. Without this check,
-// cross-compiling for such a target would silently invoke the host's C
-// compiler as the external linker (for example, when building for
-// android/amd64 on linux/amd64 with CC unset).
+/**
+ * checkBindingExternalLinker reports an error if a program built with
+ * CGO_ENABLED=bindings must be linked externally on the target platform
+ * but no C toolchain for the target is available. Without this check,
+ * cross-compiling for such a target would silently invoke the host's C
+ * compiler as the external linker (for example, when building for
+ * android/amd64 on linux/amd64 with CC unset).
+ */
 func checkBindingExternalLinker(root *Action, ldBuildmode string, cxx bool, compiler, ldflags []string) error {
 	if cfg.BuildContext.CgoEnabled != build.CgoBindings || cfg.BuildN {
 		return nil
@@ -827,12 +861,14 @@ func checkBindingExternalLinker(root *Action, ldBuildmode string, cxx bool, comp
 	if cxx {
 		envName, defaultCC = "CXX", cfg.DefaultCXX
 	}
-	// cmd/go sets CC and CXX in its own environment (see cfg.CmdEnv),
-	// so check whether the user changed them rather than whether they
-	// are set. Also treat the built-in generic defaults ("gcc", "clang",
-	// "g++", "clang++") as unset for a cross-compile, since DefaultCC
-	// returns "clang" on darwin/ios/freebsd/openbsd and "gcc" elsewhere
-	// even when no target-specific cross-compiler was configured.
+	/**
+	 * cmd/go sets CC and CXX in its own environment (see cfg.CmdEnv),
+	 * so check whether the user changed them rather than whether they
+	 * are set. Also treat the built-in generic defaults ("gcc", "clang",
+	 * "g++", "clang++") as unset for a cross-compile, since DefaultCC
+	 * returns "clang" on darwin/ios/freebsd/openbsd and "gcc" elsewhere
+	 * even when no target-specific cross-compiler was configured.
+	 */
 	ccChanged := slices.ContainsFunc(cfg.CmdEnv, func(e cfg.EnvVar) bool { return e.Name == envName && e.Changed })
 	def := defaultCC(cfg.Goos, cfg.Goarch)
 	crossWithoutCC := (cfg.Goos != runtime.GOOS || cfg.Goarch != runtime.GOARCH) && !ccChanged &&
@@ -848,9 +884,11 @@ func checkBindingExternalLinker(root *Action, ldBuildmode string, cxx bool, comp
 	return fmt.Errorf("cgo bindings on %s/%s require an external linker (C toolchain); set %s or use CGO_ENABLED=0 (or pass -ldflags=-extld=<linker>)", cfg.Goos, cfg.Goarch, envName)
 }
 
-// bindingNeedsExternalLink reports whether cmd/link must use the external
-// linker for a program using cgo bindings built with the given link
-// buildmode. It mirrors mustLinkExternal in cmd/link/internal/ld.
+/**
+ * bindingNeedsExternalLink reports whether cmd/link must use the external
+ * linker for a program using cgo bindings built with the given link
+ * buildmode. It mirrors mustLinkExternal in cmd/link/internal/ld.
+ */
 func bindingNeedsExternalLink(ldBuildmode string) bool {
 	// Programs using cgo bindings have no C host objects.
 	if platform.MustLinkExternalWithoutHostObj(cfg.Goos, cfg.Goarch) {
@@ -878,10 +916,12 @@ func (gcToolchain) ldShared(b *Builder, root *Action, toplevelactions []*Action,
 			cxx = true
 		}
 	}
-	// If the user has not specified the -extld option, then specify the
-	// appropriate linker. In case of C++ code, use the compiler named
-	// by the CXX environment variable or defaultCXX if CXX is not set.
-	// Else, use the CC environment variable and defaultCC as fallback.
+	/**
+	 * If the user has not specified the -extld option, then specify the
+	 * appropriate linker. In case of C++ code, use the compiler named
+	 * by the CXX environment variable or defaultCXX if CXX is not set.
+	 * Else, use the CC environment variable and defaultCC as fallback.
+	 */
 	var compiler []string
 	if cxx {
 		compiler = envList("CXX", cfg.DefaultCXX(cfg.Goos, cfg.Goarch))
@@ -899,17 +939,19 @@ func (gcToolchain) ldShared(b *Builder, root *Action, toplevelactions []*Action,
 		ldflags = append(ldflags, d.Package.ImportPath+"="+d.Target)
 	}
 
-	// On OS X when using external linking to build a shared library,
-	// the argument passed here to -o ends up recorded in the final
-	// shared library in the LC_ID_DYLIB load command.
-	// To avoid putting the temporary output directory name there
-	// (and making the resulting shared library useless),
-	// run the link in the output directory so that -o can name
-	// just the final path element.
-	// On Windows, DLL file name is recorded in PE file
-	// export section, so do like on OS X.
-	// On Linux, for a shared object, at least with the Gold linker,
-	// the output file path is recorded in the .gnu.version_d section.
+	/**
+	 * On OS X when using external linking to build a shared library,
+	 * the argument passed here to -o ends up recorded in the final
+	 * shared library in the LC_ID_DYLIB load command.
+	 * To avoid putting the temporary output directory name there
+	 * (and making the resulting shared library useless),
+	 * run the link in the output directory so that -o can name
+	 * just the final path element.
+	 * On Windows, DLL file name is recorded in PE file
+	 * export section, so do like on OS X.
+	 * On Linux, for a shared object, at least with the Gold linker,
+	 * the output file path is recorded in the .gnu.version_d section.
+	 */
 	dir, targetPath := filepath.Split(targetPath)
 
 	return b.Shell(root).run(dir, targetPath, linkEnv(), cfg.BuildToolexec, base.Tool("link"), "-o", targetPath, "-importcfg", importcfg, ldflags)

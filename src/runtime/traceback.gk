@@ -14,26 +14,32 @@ import sys from "internal/runtime/sys"
 import stringslite from "internal/stringslite"
 import unsafe from "unsafe"
 
-// The code in this file implements stack trace walking for all architectures.
-// The most important fact about a given architecture is whether it uses a link register.
-// On systems with link registers, the prologue for a non-leaf function stores the
-// incoming value of LR at the bottom of the newly allocated stack frame.
-// On systems without link registers (x86), the architecture pushes a return PC during
-// the call instruction, so the return PC ends up above the stack frame.
-// In this file, the return PC is always called LR, no matter how it was found.
+/**
+ * The code in this file implements stack trace walking for all architectures.
+ * The most important fact about a given architecture is whether it uses a link register.
+ * On systems with link registers, the prologue for a non-leaf function stores the
+ * incoming value of LR at the bottom of the newly allocated stack frame.
+ * On systems without link registers (x86), the architecture pushes a return PC during
+ * the call instruction, so the return PC ends up above the stack frame.
+ * In this file, the return PC is always called LR, no matter how it was found.
+ */
 
 const usesLR = sys.MinFrameSize > 0
 
-// retPCSize is the size of the return-PC slot between stack frames on
-// architectures without a link register. It is pointer-sized on x86 and
-// 8 bytes on wasm and wasm32.
-// The linker describes the same slot using the target's register size.
+/**
+ * retPCSize is the size of the return-PC slot between stack frames on
+ * architectures without a link register. It is pointer-sized on x86 and
+ * 8 bytes on wasm and wasm32.
+ * The linker describes the same slot using the target's register size.
+ */
 const retPCSize = goarch.PtrSize + (8-goarch.PtrSize)*goarch.IsWasm32
 
 const (
-	// tracebackInnerFrames is the number of innermost frames to print in a
-	// stack trace. The total maximum frames is tracebackInnerFrames +
-	// tracebackOuterFrames.
+	/**
+	 * tracebackInnerFrames is the number of innermost frames to print in a
+	 * stack trace. The total maximum frames is tracebackInnerFrames +
+	 * tracebackOuterFrames.
+	 */
 	tracebackInnerFrames = 50
 
 	// tracebackOuterFrames is the number of outermost frames to print in a
@@ -45,77 +51,89 @@ const (
 type UnwindFlags (uint8)
 
 const (
-	// unwindPrintErrors indicates that if unwinding encounters an error, it
-	// should print a message and stop without throwing. This is used for things
-	// like stack printing, where it's better to get incomplete information than
-	// to crash. This is also used in situations where everything may not be
-	// stopped nicely and the stack walk may not be able to complete, such as
-	// during profiling signals or during a crash.
-	//
-	// If neither unwindPrintErrors or unwindSilentErrors are set, unwinding
-	// performs extra consistency checks and throws on any error.
-	//
-	// Note that there are a small number of fatal situations that will throw
-	// regardless of unwindPrintErrors or unwindSilentErrors.
+	/**
+	 * unwindPrintErrors indicates that if unwinding encounters an error, it
+	 * should print a message and stop without throwing. This is used for things
+	 * like stack printing, where it's better to get incomplete information than
+	 * to crash. This is also used in situations where everything may not be
+	 * stopped nicely and the stack walk may not be able to complete, such as
+	 * during profiling signals or during a crash.
+	 *
+	 * If neither unwindPrintErrors or unwindSilentErrors are set, unwinding
+	 * performs extra consistency checks and throws on any error.
+	 *
+	 * Note that there are a small number of fatal situations that will throw
+	 * regardless of unwindPrintErrors or unwindSilentErrors.
+	 */
 	unwindPrintErrors: UnwindFlags = 1 << iota
 
 	// unwindSilentErrors silently ignores errors during unwinding.
 	unwindSilentErrors
 
-	// unwindTrap indicates that the initial PC and SP are from a trap, not a
-	// return PC from a call.
-	//
-	// The unwindTrap flag is updated during unwinding. If set, frame.pc is the
-	// address of a faulting instruction instead of the return address of a
-	// call. It also means the liveness at pc may not be known.
-	//
-	// TODO: Distinguish frame.continpc, which is really the stack map PC, from
-	// the actual continuation PC, which is computed differently depending on
-	// this flag and a few other things.
+	/**
+	 * unwindTrap indicates that the initial PC and SP are from a trap, not a
+	 * return PC from a call.
+	 *
+	 * The unwindTrap flag is updated during unwinding. If set, frame.pc is the
+	 * address of a faulting instruction instead of the return address of a
+	 * call. It also means the liveness at pc may not be known.
+	 *
+	 * TODO: Distinguish frame.continpc, which is really the stack map PC, from
+	 * the actual continuation PC, which is computed differently depending on
+	 * this flag and a few other things.
+	 */
 	unwindTrap
 
-	// unwindJumpStack indicates that, if the traceback is on a system stack, it
-	// should resume tracing at the user stack when the system stack is
-	// exhausted.
+	/**
+	 * unwindJumpStack indicates that, if the traceback is on a system stack, it
+	 * should resume tracing at the user stack when the system stack is
+	 * exhausted.
+	 */
 	unwindJumpStack
 )
 
-// errFatal reports whether an unwinding error should throw rather than be
-// tolerated: always with neither unwindPrintErrors nor unwindSilentErrors
-// set (e.g. GC unwinds), or under GKDEBUG=tracebackcrash=1.
+/**
+ * errFatal reports whether an unwinding error should throw rather than be
+ * tolerated: always with neither unwindPrintErrors nor unwindSilentErrors
+ * set (e.g. GC unwinds), or under GKDEBUG=tracebackcrash=1.
+ */
 
 func (u: *Unwinder) errFatal(): boolean {
 	return u.flags&(unwindPrintErrors|unwindSilentErrors) == 0 || debug.tracebackcrash != 0
 }
 
-// An Unwinder iterates the physical stack frames of a Gecko sack.
-//
-// Typical use of an Unwinder looks like:
-//
-//	var u Unwinder
-//	for u.init(gp, 0); u.valid(); u.next() {
-//		// ... use frame info in u ...
-//	}
-//
-// Implementation note: This is carefully structured to be pointer-free because
-// tracebacks happen in places that disallow write barriers (e.g., signals).
-// Even if this is stack-allocated, its pointer-receiver methods don't know that
-// their receiver is on the stack, so they still emit write barriers. Here we
-// address that by carefully avoiding any pointers in this type. Another
-// approach would be to split this into a mutable part that's passed by pointer
-// but contains no pointers itself and an immutable part that's passed and
-// returned by value and can contain pointers. We could potentially hide that
-// we're doing that in trivial methods that are inlined into the caller that has
-// the stack allocation, but that's fragile.
+/**
+ * An Unwinder iterates the physical stack frames of a Gecko sack.
+ *
+ * Typical use of an Unwinder looks like:
+ *
+ * 	var u Unwinder
+ * 	for u.init(gp, 0); u.valid(); u.next() {
+ * 		// ... use frame info in u ...
+ * 	}
+ *
+ * Implementation note: This is carefully structured to be pointer-free because
+ * tracebacks happen in places that disallow write barriers (e.g., signals).
+ * Even if this is stack-allocated, its pointer-receiver methods don't know that
+ * their receiver is on the stack, so they still emit write barriers. Here we
+ * address that by carefully avoiding any pointers in this type. Another
+ * approach would be to split this into a mutable part that's passed by pointer
+ * but contains no pointers itself and an immutable part that's passed and
+ * returned by value and can contain pointers. We could potentially hide that
+ * we're doing that in trivial methods that are inlined into the caller that has
+ * the stack allocation, but that's fragile.
+ */
 
 interface Unwinder {
 	// frame is the current physical stack frame, or all 0s if
 	// there is no frame.
 	frame: Stkframe
 
-	// g is the G who's stack is being unwound. If the
-	// unwindJumpStack flag is set and the Unwinder jumps stacks,
-	// this will be different from the initial G.
+	/**
+	 * g is the G who's stack is being unwound. If the
+	 * unwindJumpStack flag is set and the Unwinder jumps stacks,
+	 * this will be different from the initial G.
+	 */
 	g: Guintptr
 
 	// cgoCtxt is the index into g.cgoCtxt of the next frame on the cgo stack.
@@ -131,18 +149,22 @@ interface Unwinder {
 	flags: UnwindFlags
 }
 
-// init initializes u to start unwinding gp's stack and positions the
-// iterator on gp's innermost frame. gp must not be the current G.
-//
-// A single Unwinder can be reused for multiple unwinds.
+/**
+ * init initializes u to start unwinding gp's stack and positions the
+ * iterator on gp's innermost frame. gp must not be the current G.
+ *
+ * A single Unwinder can be reused for multiple unwinds.
+ */
 
 func (u: *Unwinder) init(gp: *G, flags: UnwindFlags) {
-	// Implementation note: This starts the iterator on the first frame and we
-	// provide a "valid" method. Alternatively, this could start in a "before
-	// the first frame" state and "next" could return whether it was able to
-	// move to the next frame, but that's both more awkward to use in a "for"
-	// loop and is harder to implement because we have to do things differently
-	// for the first frame.
+	/**
+	 * Implementation note: This starts the iterator on the first frame and we
+	 * provide a "valid" method. Alternatively, this could start in a "before
+	 * the first frame" state and "next" could return whether it was able to
+	 * move to the next frame, but that's both more awkward to use in a "for"
+	 * loop and is harder to implement because we have to do things differently
+	 * for the first frame.
+	 */
 	u.initAt(^uintptr(0), ^uintptr(0), ^uintptr(0), gp, flags)
 }
 
@@ -150,19 +172,21 @@ func (u: *Unwinder) initAt(pc0: uintptr, sp0: uintptr, lr0: uintptr, gp: *G, fla
 	// Don't call this "g"; it's too easy get "g" and "gp" confused.
 	var ourg = getg()
 	if (ourg == gp && ourg == ourg.m.curg) {
-		// The starting sp has been passed in as a uintptr, and the caller may
-		// have other uintptr-typed stack references as well.
-		// If during one of the calls that got us here or during one of the
-		// callbacks below the stack must be grown, all these uintptr references
-		// to the stack will not be updated, and traceback will continue
-		// to inspect the old stack memory, which may no longer be valid.
-		// Even if all the variables were updated correctly, it is not clear that
-		// we want to expose a traceback that begins on one stack and ends
-		// on another stack. That could confuse callers quite a bit.
-		// Instead, we require that initAt and any other function that
-		// accepts an sp for the current goroutine (typically obtained by
-		// calling GetCallerSP) must not run on that goroutine's stack but
-		// instead on the g0 stack.
+		/**
+		 * The starting sp has been passed in as a uintptr, and the caller may
+		 * have other uintptr-typed stack references as well.
+		 * If during one of the calls that got us here or during one of the
+		 * callbacks below the stack must be grown, all these uintptr references
+		 * to the stack will not be updated, and traceback will continue
+		 * to inspect the old stack memory, which may no longer be valid.
+		 * Even if all the variables were updated correctly, it is not clear that
+		 * we want to expose a traceback that begins on one stack and ends
+		 * on another stack. That could confuse callers quite a bit.
+		 * Instead, we require that initAt and any other function that
+		 * accepts an sp for the current goroutine (typically obtained by
+		 * calling GetCallerSP) must not run on that goroutine's stack but
+		 * instead on the g0 stack.
+		 */
 		throwRuntime("cannot trace user goroutine on its own stack")
 	}
 	if (pc0 == ^uintptr(0) && sp0 == ^uintptr(0)) {
@@ -198,25 +222,31 @@ func (u: *Unwinder) initAt(pc0: uintptr, sp0: uintptr, lr0: uintptr, gp: *G, fla
 			frame.sp += retPCSize
 		}
 	}
-	// internal/runtime/atomic functions call into kernel helpers on
-	// arm < 7. See internal/runtime/atomic/sys_linux_arm.s.
-	//
-	// Start in the caller's frame.
+	/**
+	 * internal/runtime/atomic functions call into kernel helpers on
+	 * arm < 7. See internal/runtime/atomic/sys_linux_arm.s.
+	 *
+	 * Start in the caller's frame.
+	 */
 	if (GOARCH == "arm" && goarm < 7 && GOOS == "linux" && frame.pc&0xffff0000 == 0xffff0000) {
-		// Note that the calls are simple BL without pushing the return
-		// address, so we use LR directly.
-		//
-		// The kernel helpers are frameless leaf functions, so SP and
-		// LR are not touched.
+		/**
+		 * Note that the calls are simple BL without pushing the return
+		 * address, so we use LR directly.
+		 *
+		 * The kernel helpers are frameless leaf functions, so SP and
+		 * LR are not touched.
+		 */
 		frame.pc = frame.lr
 		frame.lr = 0
 	}
 	var f = findfunc(frame.pc)
 	if (!f.valid()) {
 		if (flags&unwindSilentErrors == 0) {
-			// Migration note: print builtins would inject fmt/os into package
-			// runtime, so they are expanded to printlock/print* calls with
-			// identical output.
+			/**
+			 * Migration note: print builtins would inject fmt/os into package
+			 * runtime, so they are expanded to printlock/print* calls with
+			 * identical output.
+			 */
 			printlock()
 			printstring("runtime: g ")
 			printuint(gp.goid)
@@ -251,27 +281,29 @@ func (u: *Unwinder) valid(): boolean {
 	return u.frame.pc != 0
 }
 
-// resolveInternal fills in u.frame based on u.frame.fn, pc, and sp.
-//
-// innermost indicates that this is the first resolve on this stack. If
-// innermost is set, isSyscall indicates that the PC/SP was retrieved from
-// gp.syscall*; this is otherwise ignored.
-//
-// On entry, u.frame contains:
-//   - fn is the running function.
-//   - pc is the PC in the running function.
-//   - sp is the stack pointer at that program counter.
-//   - For the innermost frame on LR machines, lr is the program counter that called fn.
-//
-// On return, u.frame contains:
-//   - fp is the stack pointer of the caller.
-//   - lr is the program counter that called fn.
-//   - varp, argp, and continpc are populated for the current frame.
-//
-// If fn is a stack-jumping function, resolveInternal can change the entire
-// frame state to follow that stack jump.
-//
-// This is internal to Unwinder.
+/**
+ * resolveInternal fills in u.frame based on u.frame.fn, pc, and sp.
+ *
+ * innermost indicates that this is the first resolve on this stack. If
+ * innermost is set, isSyscall indicates that the PC/SP was retrieved from
+ * gp.syscall*; this is otherwise ignored.
+ *
+ * On entry, u.frame contains:
+ *   - fn is the running function.
+ *   - pc is the PC in the running function.
+ *   - sp is the stack pointer at that program counter.
+ *   - For the innermost frame on LR machines, lr is the program counter that called fn.
+ *
+ * On return, u.frame contains:
+ *   - fp is the stack pointer of the caller.
+ *   - lr is the program counter that called fn.
+ *   - varp, argp, and continpc are populated for the current frame.
+ *
+ * If fn is a stack-jumping function, resolveInternal can change the entire
+ * frame state to follow that stack jump.
+ *
+ * This is internal to Unwinder.
+ */
 
 func (u: *Unwinder) resolveInternal(innermost: boolean, isSyscall: boolean) {
 	var frame = &u.frame
@@ -286,34 +318,42 @@ func (u: *Unwinder) resolveInternal(innermost: boolean, isSyscall: boolean) {
 	// Compute function info flags.
 	var flag = f.FuncImpl.flag
 	if (f.FuncImpl.funcID == abi.FuncID_cgocallback) {
-		// cgocallback does write SP to switch from the g0 to the curg stack,
-		// but it carefully arranges that during the transition BOTH stacks
-		// have cgocallback frame valid for unwinding through.
-		// So we don't need to exclude it with the other SP-writing functions.
+		/**
+		 * cgocallback does write SP to switch from the g0 to the curg stack,
+		 * but it carefully arranges that during the transition BOTH stacks
+		 * have cgocallback frame valid for unwinding through.
+		 * So we don't need to exclude it with the other SP-writing functions.
+		 */
 		flag &^= abi.FuncFlagSPWrite
 	}
 	if (isSyscall) {
-		// Some Syscall functions write to SP, but they do so only after
-		// saving the entry PC/SP using entersyscall.
-		// Since we are using the entry PC/SP, the later SP write doesn't matter.
+		/**
+		 * Some Syscall functions write to SP, but they do so only after
+		 * saving the entry PC/SP using entersyscall.
+		 * Since we are using the entry PC/SP, the later SP write doesn't matter.
+		 */
 		flag &^= abi.FuncFlagSPWrite
 	}
 	// Found an actual function.
 	// Derive frame pointer.
 	if (frame.fp == 0) {
-		// Jump over system stack transitions. If we're on g0 and there's a user
-		// goroutine, try to jump. Otherwise this is a regular call.
-		// We also defensively check that this won't switch M's on us,
-		// which could happen at critical points in the scheduler.
-		// This ensures gp.m doesn't change from a stack jump.
+		/**
+		 * Jump over system stack transitions. If we're on g0 and there's a user
+		 * goroutine, try to jump. Otherwise this is a regular call.
+		 * We also defensively check that this won't switch M's on us,
+		 * which could happen at critical points in the scheduler.
+		 * This ensures gp.m doesn't change from a stack jump.
+		 */
 		if (u.flags&unwindJumpStack != 0 && gp == gp.m.g0 && gp.m.curg != null && gp.m.curg.m == gp.m) {
 			switch (f.FuncImpl.funcID) {
 			case abi.FuncID_morestack: {
-				// morestack does not return normally -- newstack()
-				// gogo's to curg.sched. Match that.
-				// This keeps morestack() from showing up in the backtrace,
-				// but that makes some sense since it'll never be returned
-				// to.
+				/**
+				 * morestack does not return normally -- newstack()
+				 * gogo's to curg.sched. Match that.
+				 * This keeps morestack() from showing up in the backtrace,
+				 * but that makes some sense since it'll never be returned
+				 * to.
+				 */
 				gp = gp.m.curg
 				u.g.set(gp)
 				frame.pc = gp.sched.pc
@@ -332,13 +372,15 @@ func (u: *Unwinder) resolveInternal(innermost: boolean, isSyscall: boolean) {
 				// systemstack returns normally, so just follow the
 				// stack transition.
 				if (usesLR && funcspdelta(f, frame.pc) == 0) {
-					// We're at the function prologue and the stack
-					// switch hasn't happened, or epilogue where we're
-					// about to return. Just unwind normally.
-					// Do this only on LR machines because on x86
-					// systemstack doesn't have an SP delta (the CALL
-					// instruction opens the frame), therefore no way
-					// to check.
+					/**
+					 * We're at the function prologue and the stack
+					 * switch hasn't happened, or epilogue where we're
+					 * about to return. Just unwind normally.
+					 * Do this only on LR machines because on x86
+					 * systemstack doesn't have an SP delta (the CALL
+					 * instruction opens the frame), therefore no way
+					 * to check.
+					 */
 					flag &^= abi.FuncFlagSPWrite
 					break
 				}
@@ -361,31 +403,33 @@ func (u: *Unwinder) resolveInternal(innermost: boolean, isSyscall: boolean) {
 		// This function marks the top of the stack. Stop the traceback.
 		frame.lr = 0
 	} else if (flag&abi.FuncFlagSPWrite != 0 && (!innermost || u.flags&(unwindPrintErrors|unwindSilentErrors) != 0)) {
-		// The function we are in does a write to SP that we don't know
-		// how to encode in the spdelta table. Examples include context
-		// switch routines like runtime.gogo but also any code that switches
-		// to the g0 stack to run host C code.
-		// We can't reliably unwind the SP (we might not even be on
-		// the stack we think we are), so stop the traceback here.
-		//
-		// The one exception (encoded in the complex condition above) is that
-		// we assume if we're doing a precise traceback, and this is the
-		// innermost frame, that the SPWRITE function voluntarily preempted itself on entry
-		// during the stack growth check. In that case, the function has
-		// not yet had a chance to do any writes to SP and is safe to unwind.
-		// isAsyncSafePoint does not allow assembly functions to be async preempted,
-		// and preemptPark double-checks that SPWRITE functions are not async preempted.
-		// So for GC stack traversal, we can safely ignore SPWRITE for the innermost frame,
-		// but farther up the stack we'd better not find any.
-		// This is somewhat imprecise because we're just guessing that we're in the stack
-		// growth check. It would be better if SPWRITE were encoded in the spdelta
-		// table so we would know for sure that we were still in safe code.
-		//
-		// uSE uPE inn | action
-		//  T   _   _  | frame.lr = 0
-		//  F   T   _  | frame.lr = 0
-		//  F   F   F  | print; panic
-		//  F   F   T  | ignore SPWrite
+		/**
+		 * The function we are in does a write to SP that we don't know
+		 * how to encode in the spdelta table. Examples include context
+		 * switch routines like runtime.gogo but also any code that switches
+		 * to the g0 stack to run host C code.
+		 * We can't reliably unwind the SP (we might not even be on
+		 * the stack we think we are), so stop the traceback here.
+		 *
+		 * The one exception (encoded in the complex condition above) is that
+		 * we assume if we're doing a precise traceback, and this is the
+		 * innermost frame, that the SPWRITE function voluntarily preempted itself on entry
+		 * during the stack growth check. In that case, the function has
+		 * not yet had a chance to do any writes to SP and is safe to unwind.
+		 * isAsyncSafePoint does not allow assembly functions to be async preempted,
+		 * and preemptPark double-checks that SPWRITE functions are not async preempted.
+		 * So for GC stack traversal, we can safely ignore SPWRITE for the innermost frame,
+		 * but farther up the stack we'd better not find any.
+		 * This is somewhat imprecise because we're just guessing that we're in the stack
+		 * growth check. It would be better if SPWRITE were encoded in the spdelta
+		 * table so we would know for sure that we were still in safe code.
+		 *
+		 * uSE uPE inn | action
+		 *  T   _   _  | frame.lr = 0
+		 *  F   T   _  | frame.lr = 0
+		 *  F   F   F  | print; panic
+		 *  F   F   T  | ignore SPWrite
+		 */
 		if (u.flags&(unwindPrintErrors|unwindSilentErrors) == 0 && !innermost) {
 			printlock()
 			printstring("traceback: unexpected SPWRITE function")
@@ -415,49 +459,55 @@ func (u: *Unwinder) resolveInternal(innermost: boolean, isSyscall: boolean) {
 		// On x86, call instruction pushes return PC before entering new function.
 		frame.varp -= retPCSize
 	}
-	// For architectures with frame pointers, if there's
-	// a frame, then there's a saved frame pointer here.
-	//
-	// NOTE: This code is not as general as it looks.
-	// On x86, the ABI is to save the frame pointer word at the
-	// top of the stack frame, so we have to back down over it.
-	// On arm64, the frame pointer should be at the bottom of
-	// the stack (with R29 (aka FP) = RSP), in which case we would
-	// not want to do the subtraction here. But we started out without
-	// any frame pointer, and when we wanted to add it, we didn't
-	// want to break all the assembly doing direct writes to 8(RSP)
-	// to set the first parameter to a called function.
-	// So we decided to write the FP link *below* the stack pointer
-	// (with R29 = RSP - 8 in Gecko functions).
-	// This is technically ABI-compatible but not standard.
-	// And it happens to end up mimicking the x86 layout.
-	// Other architectures may make different decisions.
+	/**
+	 * For architectures with frame pointers, if there's
+	 * a frame, then there's a saved frame pointer here.
+	 *
+	 * NOTE: This code is not as general as it looks.
+	 * On x86, the ABI is to save the frame pointer word at the
+	 * top of the stack frame, so we have to back down over it.
+	 * On arm64, the frame pointer should be at the bottom of
+	 * the stack (with R29 (aka FP) = RSP), in which case we would
+	 * not want to do the subtraction here. But we started out without
+	 * any frame pointer, and when we wanted to add it, we didn't
+	 * want to break all the assembly doing direct writes to 8(RSP)
+	 * to set the first parameter to a called function.
+	 * So we decided to write the FP link *below* the stack pointer
+	 * (with R29 = RSP - 8 in Gecko functions).
+	 * This is technically ABI-compatible but not standard.
+	 * And it happens to end up mimicking the x86 layout.
+	 * Other architectures may make different decisions.
+	 */
 	if (frame.varp > frame.sp && framepointer_enabled) {
 		frame.varp -= goarch.PtrSize
 	}
 	frame.argp = frame.fp + sys.MinFrameSize
-	// Determine frame's 'continuation PC', where it can continue.
-	// Normally this is the return address on the stack, but if sigpanic
-	// is immediately below this function on the stack, then the frame
-	// stopped executing due to a trap, and frame.pc is probably not
-	// a safe point for looking up liveness information. In this panicking case,
-	// the function either doesn't return at all (if it has no defers or if the
-	// defers do not recover) or it returns from one of the calls to
-	// deferproc a second time (if the corresponding deferred func recovers).
-	// In the latter case, use a deferreturn call site as the continuation pc.
+	/**
+	 * Determine frame's 'continuation PC', where it can continue.
+	 * Normally this is the return address on the stack, but if sigpanic
+	 * is immediately below this function on the stack, then the frame
+	 * stopped executing due to a trap, and frame.pc is probably not
+	 * a safe point for looking up liveness information. In this panicking case,
+	 * the function either doesn't return at all (if it has no defers or if the
+	 * defers do not recover) or it returns from one of the calls to
+	 * deferproc a second time (if the corresponding deferred func recovers).
+	 * In the latter case, use a deferreturn call site as the continuation pc.
+	 */
 	frame.continpc = frame.pc
 	if (u.calleeFuncID == abi.FuncID_sigpanic) {
 		if (frame.fn.FuncImpl.deferreturn != 0) {
 			frame.continpc = frame.fn.entry() + uintptr(frame.fn.FuncImpl.deferreturn) + 1
-			// Note: this may perhaps keep return variables alive longer than
-			// strictly necessary, as we are using "function has a defer statement"
-			// as a proxy for "function actually deferred something". It seems
-			// to be a minor drawback. (We used to actually look through the
-			// gp._defer for a defer corresponding to this function, but that
-			// is hard to do with defer records on the stack during a stack copy.)
-			// Note: the +1 is to offset the -1 that
-			// (*Stkframe).getStackMap does to back up a return
-			// address make sure the pc is in the CALL instruction.
+			/**
+			 * Note: this may perhaps keep return variables alive longer than
+			 * strictly necessary, as we are using "function has a defer statement"
+			 * as a proxy for "function actually deferred something". It seems
+			 * to be a minor drawback. (We used to actually look through the
+			 * gp._defer for a defer corresponding to this function, but that
+			 * is hard to do with defer records on the stack during a stack copy.)
+			 * Note: the +1 is to offset the -1 that
+			 * (*Stkframe).getStackMap does to back up a return
+			 * address make sure the pc is in the CALL instruction.
+			 */
 		} else {
 			frame.continpc = 0
 		}
@@ -483,10 +533,12 @@ func (u: *Unwinder) next() {
 		var fail = u.errFatal()
 		var doPrint = u.flags&unwindSilentErrors == 0
 		if (doPrint && gp.m != null && gp.m.incgo && f.FuncImpl.funcID == abi.FuncID_sigpanic) {
-			// We can inject sigpanic
-			// calls directly into C code,
-			// in which case we'll see a C
-			// return PC. Don't complain.
+			/**
+			 * We can inject sigpanic
+			 * calls directly into C code,
+			 * in which case we'll see a C
+			 * return PC. Don't complain.
+			 */
 			doPrint = false
 		}
 		if (fail || doPrint) {
@@ -509,14 +561,16 @@ func (u: *Unwinder) next() {
 		return
 	}
 	if (frame.pc == frame.lr && frame.sp == frame.fp) {
-		// If the next frame is identical to the current frame, we cannot make
-		// progress, like the invalid-caller-PC case above. A stuck frame does not
-		// always mean the stack is corrupt: a signal can land in machine code the
-		// runtime has no unwind information for, such as a JIT or an assembly blob
-		// entered by a jump from a frameless Gecko symbol, whose prologue leaves
-		// pc == lr and sp == fp. Such generated machine code is an ABI violation,
-		// but does not imply the stack is corrupt. Do not unwind, because no
-		// amount of unwinding can recover that failure class.
+		/**
+		 * If the next frame is identical to the current frame, we cannot make
+		 * progress, like the invalid-caller-PC case above. A stuck frame does not
+		 * always mean the stack is corrupt: a signal can land in machine code the
+		 * runtime has no unwind information for, such as a JIT or an assembly blob
+		 * entered by a jump from a frameless Gecko symbol, whose prologue leaves
+		 * pc == lr and sp == fp. Such generated machine code is an ABI violation,
+		 * but does not imply the stack is corrupt. Do not unwind, because no
+		 * amount of unwinding can recover that failure class.
+		 */
 		var fail = u.errFatal()
 		if (fail || u.flags&unwindSilentErrors == 0) {
 			printlock()
@@ -565,52 +619,56 @@ func (u: *Unwinder) next() {
 	u.resolveInternal(false, false)
 }
 
-// finishInternal is an Unwinder-internal helper called after the stack has been
-// exhausted. It sets the Unwinder to an invalid state and checks that it
-// successfully unwound the entire stack.
+/**
+ * finishInternal is an Unwinder-internal helper called after the stack has been
+ * exhausted. It sets the Unwinder to an invalid state and checks that it
+ * successfully unwound the entire stack.
+ */
 
 func (u: *Unwinder) finishInternal() {
 	u.frame.pc = 0
-	// Note that panic != nil is okay here: there can be leftover panics,
-	// because the defers on the panic stack do not nest in frame order as
-	// they do on the defer stack. If you have:
-	//
-	//	frame 1 defers d1
-	//	frame 2 defers d2
-	//	frame 3 defers d3
-	//	frame 4 panics
-	//	frame 4's panic starts running defers
-	//	frame 5, running d3, defers d4
-	//	frame 5 panics
-	//	frame 5's panic starts running defers
-	//	frame 6, running d4, garbage collects
-	//	frame 6, running d2, garbage collects
-	//
-	// During the execution of d4, the panic stack is d4 -> d3, which
-	// is nested properly, and we'll treat frame 3 as resumable, because we
-	// can find d3. (And in fact frame 3 is resumable. If d4 recovers
-	// and frame 5 continues running, d3, d3 can recover and we'll
-	// resume execution in (returning from) frame 3.)
-	//
-	// During the execution of d2, however, the panic stack is d2 -> d3,
-	// which is inverted. The scan will match d2 to frame 2 but having
-	// d2 on the stack until then means it will not match d3 to frame 3.
-	// This is okay: if we're running d2, then all the defers after d2 have
-	// completed and their corresponding frames are dead. Not finding d3
-	// for frame 3 means we'll set frame 3's continpc == 0, which is correct
-	// (frame 3 is dead). At the end of the walk the panic stack can thus
-	// contain defers (d3 in this case) for dead frames. The inversion here
-	// always indicates a dead frame, and the effect of the inversion on the
-	// scan is to hide those dead frames, so the scan is still okay:
-	// what's left on the panic stack are exactly (and only) the dead frames.
-	//
-	// We require callback != nil here because only when callback != nil
-	// do we know that gentraceback is being called in a "must be correct"
-	// context as opposed to a "best effort" context. The tracebacks with
-	// callbacks only happen when everything is stopped nicely.
-	// At other times, such as when gathering a stack for a profiling signal
-	// or when printing a traceback during a crash, everything may not be
-	// stopped nicely, and the stack walk may not be able to complete.
+	/**
+	 * Note that panic != nil is okay here: there can be leftover panics,
+	 * because the defers on the panic stack do not nest in frame order as
+	 * they do on the defer stack. If you have:
+	 *
+	 * 	frame 1 defers d1
+	 * 	frame 2 defers d2
+	 * 	frame 3 defers d3
+	 * 	frame 4 panics
+	 * 	frame 4's panic starts running defers
+	 * 	frame 5, running d3, defers d4
+	 * 	frame 5 panics
+	 * 	frame 5's panic starts running defers
+	 * 	frame 6, running d4, garbage collects
+	 * 	frame 6, running d2, garbage collects
+	 *
+	 * During the execution of d4, the panic stack is d4 -> d3, which
+	 * is nested properly, and we'll treat frame 3 as resumable, because we
+	 * can find d3. (And in fact frame 3 is resumable. If d4 recovers
+	 * and frame 5 continues running, d3, d3 can recover and we'll
+	 * resume execution in (returning from) frame 3.)
+	 *
+	 * During the execution of d2, however, the panic stack is d2 -> d3,
+	 * which is inverted. The scan will match d2 to frame 2 but having
+	 * d2 on the stack until then means it will not match d3 to frame 3.
+	 * This is okay: if we're running d2, then all the defers after d2 have
+	 * completed and their corresponding frames are dead. Not finding d3
+	 * for frame 3 means we'll set frame 3's continpc == 0, which is correct
+	 * (frame 3 is dead). At the end of the walk the panic stack can thus
+	 * contain defers (d3 in this case) for dead frames. The inversion here
+	 * always indicates a dead frame, and the effect of the inversion on the
+	 * scan is to hide those dead frames, so the scan is still okay:
+	 * what's left on the panic stack are exactly (and only) the dead frames.
+	 *
+	 * We require callback != nil here because only when callback != nil
+	 * do we know that gentraceback is being called in a "must be correct"
+	 * context as opposed to a "best effort" context. The tracebacks with
+	 * callbacks only happen when everything is stopped nicely.
+	 * At other times, such as when gathering a stack for a profiling signal
+	 * or when printing a traceback during a crash, everything may not be
+	 * stopped nicely, and the stack walk may not be able to complete.
+	 */
 	var gp = u.g.ptr()
 	if (u.flags&(unwindPrintErrors|unwindSilentErrors) == 0 && u.frame.sp != gp.stktopsp) {
 		printlock()
@@ -633,16 +691,18 @@ func (u: *Unwinder) finishInternal() {
 	}
 }
 
-// symPC returns the PC that should be used for symbolizing the current frame.
-// Specifically, this is the PC of the last instruction executed in this frame.
-//
-// If this frame did a normal call, then frame.pc is a return PC, so this will
-// return frame.pc-1, which points into the CALL instruction. If the frame was
-// interrupted by a signal (e.g., profiler, segv, etc) then frame.pc is for the
-// trapped instruction, so this returns frame.pc. See issue #34123. Finally,
-// frame.pc can be at function entry when the frame is initialized without
-// actually running code, like in runtime.mstart, in which case this returns
-// frame.pc because that's the best we can do.
+/**
+ * symPC returns the PC that should be used for symbolizing the current frame.
+ * Specifically, this is the PC of the last instruction executed in this frame.
+ *
+ * If this frame did a normal call, then frame.pc is a return PC, so this will
+ * return frame.pc-1, which points into the CALL instruction. If the frame was
+ * interrupted by a signal (e.g., profiler, segv, etc) then frame.pc is for the
+ * trapped instruction, so this returns frame.pc. See issue #34123. Finally,
+ * frame.pc can be at function entry when the frame is initialized without
+ * actually running code, like in runtime.mstart, in which case this returns
+ * frame.pc because that's the best we can do.
+ */
 
 func (u: *Unwinder) symPC(): uintptr {
 	if (u.flags&unwindTrap == 0 && u.frame.pc > u.frame.fn.entry()) {
@@ -653,10 +713,12 @@ func (u: *Unwinder) symPC(): uintptr {
 	return u.frame.pc
 }
 
-// cgoCallers populates pcBuf with the cgo callers of the current frame using
-// the registered cgo Unwinder. It returns the number of PCs written to pcBuf.
-// If the current frame is not a cgo frame or if there's no registered cgo
-// Unwinder, it returns 0.
+/**
+ * cgoCallers populates pcBuf with the cgo callers of the current frame using
+ * the registered cgo Unwinder. It returns the number of PCs written to pcBuf.
+ * If the current frame is not a cgo frame or if there's no registered cgo
+ * Unwinder, it returns 0.
+ */
 
 func (u: *Unwinder) cgoCallers(pcBuf: []uintptr): int {
 	if (!cgoTracebackAvailable() || u.frame.fn.FuncImpl.funcID != abi.FuncID_cgocallback || u.cgoCtxt < 0) {
@@ -677,15 +739,17 @@ func (u: *Unwinder) cgoCallers(pcBuf: []uintptr): int {
 	return len(pcBuf)
 }
 
-// tracebackPCs populates pcBuf with the return addresses for each frame from u
-// and returns the number of PCs written to pcBuf. The returned PCs correspond
-// to "logical frames" rather than "physical frames"; that is if A is inlined
-// into B, this will still return a PCs for both A and B. This also includes PCs
-// generated by the cgo Unwinder, if one is registered.
-//
-// If skip != 0, this skips this many logical frames.
-//
-// Callers should set the unwindSilentErrors flag on u.
+/**
+ * tracebackPCs populates pcBuf with the return addresses for each frame from u
+ * and returns the number of PCs written to pcBuf. The returned PCs correspond
+ * to "logical frames" rather than "physical frames"; that is if A is inlined
+ * into B, this will still return a PCs for both A and B. This also includes PCs
+ * generated by the cgo Unwinder, if one is registered.
+ *
+ * If skip != 0, this skips this many logical frames.
+ *
+ * Callers should set the unwindSilentErrors flag on u.
+ */
 
 func tracebackPCs(u: *Unwinder, skip: int, pcBuf: []uintptr): int {
 	var cgoBuf: [32]uintptr
@@ -702,12 +766,14 @@ func tracebackPCs(u: *Unwinder, skip: int, pcBuf: []uintptr): int {
 			} else if (skip > 0) {
 				skip--
 			} else {
-				// Callers expect the pc buffer to contain return addresses
-				// and do the -1 themselves, so we add 1 to the call pc to
-				// create a "return pc". Since there is no actual call, here
-				// "return pc" just means a pc you subtract 1 from to get
-				// the pc of the "call". The actual no-op we insert may or
-				// may not be 1 byte.
+				/**
+				 * Callers expect the pc buffer to contain return addresses
+				 * and do the -1 themselves, so we add 1 to the call pc to
+				 * create a "return pc". Since there is no actual call, here
+				 * "return pc" just means a pc you subtract 1 from to get
+				 * the pc of the "call". The actual no-op we insert may or
+				 * may not be 1 byte.
+				 */
 				pcBuf[n] = uf.pc + 1
 				n++
 			}
@@ -826,9 +892,11 @@ func printArgs(f: FuncInfo, argp: unsafe.Pointer, pc: uintptr) {
 	}
 }
 
-// funcNamePiecesForPrint returns the function name for printing to the user.
-// It returns five pieces so it doesn't need an allocation for string
-// concatenation.
+/**
+ * funcNamePiecesForPrint returns the function name for printing to the user.
+ * It returns five pieces so it doesn't need an allocation for string
+ * concatenation.
+ */
 
 func funcNamePiecesForPrint(name: string): (a: string, b: string, c: string, d: string, e: string) {
 	// Replace the shape name in generic function with "...".
@@ -844,21 +912,25 @@ func funcNamePiecesForPrint(name: string): (a: string, b: string, c: string, d: 
 		return name, "", "", "", ""
 	}
 	var interior = name[i+1 : j] // '[' interior ']'
-	// This is an early-out to skip the more-detailed parsing that
-	// follows -- if there's no '[' in the interior, that implies
-	// (assuming balanced brackets) no ']' in the interior, and thus
-	// this will be the answer. If brackets are not balanced
-	// (malformed input, which was already a risk), this will
-	// eat/hide the unbalanced "]".
+	/**
+	 * This is an early-out to skip the more-detailed parsing that
+	 * follows -- if there's no '[' in the interior, that implies
+	 * (assuming balanced brackets) no ']' in the interior, and thus
+	 * this will be the answer. If brackets are not balanced
+	 * (malformed input, which was already a risk), this will
+	 * eat/hide the unbalanced "]".
+	 */
 	if (bytealg.IndexByteString(interior, '[') < 0) {
 		return name[:i], "[...]", name[j+1:], "", ""
 	}
-	// Generic method of generic type.
-	// know interior contains at least "...[..."
-	// expect interior contains "...]___[...".
-	// don't know whether "..." contains balanced brackets or not.
-	// or the compiler might have a bug in its naming-things department.
-	// hope to return name[:i], "[...]", ___, "[...]", name[j+1:]
+	/**
+	 * Generic method of generic type.
+	 * know interior contains at least "...[..."
+	 * expect interior contains "...]___[...".
+	 * don't know whether "..." contains balanced brackets or not.
+	 * or the compiler might have a bug in its naming-things department.
+	 * hope to return name[:i], "[...]", ___, "[...]", name[j+1:]
+	 */
 	var depth = 1 // beginning after first "[", looking for balancing "]"
 	var rbr = -1
 	var lbr = -1
@@ -976,14 +1048,16 @@ func traceback(pc: uintptr, sp: uintptr, lr: uintptr, gp: *G) {
 	traceback1(pc, sp, lr, gp, 0)
 }
 
-// tracebacktrap is like traceback but expects that the PC and SP were obtained
-// from a trap, not from gp->sched or gp->syscallpc/gp->syscallsp or GetCallerPC/GetCallerSP.
-// Because they are from a trap instead of from a saved pair,
-// the initial PC must not be rewound to the previous instruction.
-// (All the saved pairs record a PC that is a return address, so we
-// rewind it into the CALL instruction.)
-// If gp.m.libcall{g,pc,sp} information is available, it uses that information in preference to
-// the pc/sp/lr passed in.
+/**
+ * tracebacktrap is like traceback but expects that the PC and SP were obtained
+ * from a trap, not from gp->sched or gp->syscallpc/gp->syscallsp or GetCallerPC/GetCallerSP.
+ * Because they are from a trap instead of from a saved pair,
+ * the initial PC must not be rewound to the previous instruction.
+ * (All the saved pairs record a PC that is a return address, so we
+ * rewind it into the CALL instruction.)
+ * If gp.m.libcall{g,pc,sp} information is available, it uses that information in preference to
+ * the pc/sp/lr passed in.
+ */
 
 func tracebacktrap(pc: uintptr, sp: uintptr, lr: uintptr, gp: *G) {
 	if (gp.m.libcallsp != 0) {
@@ -997,12 +1071,14 @@ func tracebacktrap(pc: uintptr, sp: uintptr, lr: uintptr, gp: *G) {
 func traceback1(pc: uintptr, sp: uintptr, lr: uintptr, gp: *G, flags: UnwindFlags) {
 	// If the goroutine is in cgo, and we have a cgo traceback, print that.
 	if (iscgo && gp.m != null && gp.m.ncgo > 0 && gp.syscallsp != 0 && gp.m.cgoCallers != null && gp.m.cgoCallers[0] != 0) {
-		// Lock cgoCallers so that a signal handler won't
-		// change it, copy the array, reset it, unlock it.
-		// We are locked to the thread and are not running
-		// concurrently with a signal handler.
-		// We just have to stop a signal handler from interrupting
-		// in the middle of our copy.
+		/**
+		 * Lock cgoCallers so that a signal handler won't
+		 * change it, copy the array, reset it, unlock it.
+		 * We are locked to the thread and are not running
+		 * concurrently with a signal handler.
+		 * We just have to stop a signal handler from interrupting
+		 * in the middle of our copy.
+		 */
 		gp.m.cgoCallersUse.Store(1)
 		var cgoCallers = *gp.m.cgoCallers
 		gp.m.cgoCallers[0] = 0
@@ -1022,50 +1098,52 @@ func traceback1(pc: uintptr, sp: uintptr, lr: uintptr, gp: *G, flags: UnwindFlag
 		sp = gp.m.vdsoSP
 		flags &^= unwindTrap
 	}
-	// Print traceback.
-	//
-	// We print the first tracebackInnerFrames frames, and the last
-	// tracebackOuterFrames frames. There are many possible approaches to this.
-	// There are various complications to this:
-	//
-	// - We'd prefer to walk the stack once because in really bad situations
-	//   traceback may crash (and we want as much output as possible) or the stack
-	//   may be changing.
-	//
-	// - Each physical frame can represent several logical frames, so we might
-	//   have to pause in the middle of a physical frame and pick up in the middle
-	//   of a physical frame.
-	//
-	// - The cgo symbolizer can expand a cgo PC to more than one logical frame,
-	//   and involves juggling state on the C side that we don't manage. Since its
-	//   expansion state is managed on the C side, we can't capture the expansion
-	//   state part way through, and because the output strings are managed on the
-	//   C side, we can't capture the output. Thus, our only choice is to replay a
-	//   whole expansion, potentially discarding some of it.
-	//
-	// Rejected approaches:
-	//
-	// - Do two passes where the first pass just counts and the second pass does
-	//   all the printing. This is undesirable if the stack is corrupted or changing
-	//   because we won't see a partial stack if we panic.
-	//
-	// - Keep a ring buffer of the last N logical frames and use this to print
-	//   the bottom frames once we reach the end of the stack. This works, but
-	//   requires keeping a surprising amount of state on the stack, and we have
-	//   to run the cgo symbolizer twice—once to count frames, and a second to
-	//   print them—since we can't retain the strings it returns.
-	//
-	// Instead, we print the outer frames, and if we reach that limit, we clone
-	// the Unwinder, count the remaining frames, and then skip forward and
-	// finish printing from the clone. This makes two passes over the outer part
-	// of the stack, but the single pass over the inner part ensures that's
-	// printed immediately and not revisited. It keeps minimal state on the
-	// stack. And through a combination of skip counts and limits, we can do all
-	// of the steps we need with a single traceback printer implementation.
-	//
-	// We could be more lax about exactly how many frames we print, for example
-	// always stopping and resuming on physical frame boundaries, or at least
-	// cgo expansion boundaries. It's not clear that's much simpler.
+	/**
+	 * Print traceback.
+	 *
+	 * We print the first tracebackInnerFrames frames, and the last
+	 * tracebackOuterFrames frames. There are many possible approaches to this.
+	 * There are various complications to this:
+	 *
+	 * - We'd prefer to walk the stack once because in really bad situations
+	 *   traceback may crash (and we want as much output as possible) or the stack
+	 *   may be changing.
+	 *
+	 * - Each physical frame can represent several logical frames, so we might
+	 *   have to pause in the middle of a physical frame and pick up in the middle
+	 *   of a physical frame.
+	 *
+	 * - The cgo symbolizer can expand a cgo PC to more than one logical frame,
+	 *   and involves juggling state on the C side that we don't manage. Since its
+	 *   expansion state is managed on the C side, we can't capture the expansion
+	 *   state part way through, and because the output strings are managed on the
+	 *   C side, we can't capture the output. Thus, our only choice is to replay a
+	 *   whole expansion, potentially discarding some of it.
+	 *
+	 * Rejected approaches:
+	 *
+	 * - Do two passes where the first pass just counts and the second pass does
+	 *   all the printing. This is undesirable if the stack is corrupted or changing
+	 *   because we won't see a partial stack if we panic.
+	 *
+	 * - Keep a ring buffer of the last N logical frames and use this to print
+	 *   the bottom frames once we reach the end of the stack. This works, but
+	 *   requires keeping a surprising amount of state on the stack, and we have
+	 *   to run the cgo symbolizer twice—once to count frames, and a second to
+	 *   print them—since we can't retain the strings it returns.
+	 *
+	 * Instead, we print the outer frames, and if we reach that limit, we clone
+	 * the Unwinder, count the remaining frames, and then skip forward and
+	 * finish printing from the clone. This makes two passes over the outer part
+	 * of the stack, but the single pass over the inner part ensures that's
+	 * printed immediately and not revisited. It keeps minimal state on the
+	 * stack. And through a combination of skip counts and limits, we can do all
+	 * of the steps we need with a single traceback printer implementation.
+	 *
+	 * We could be more lax about exactly how many frames we print, for example
+	 * always stopping and resuming on physical frame boundaries, or at least
+	 * cgo expansion boundaries. It's not clear that's much simpler.
+	 */
 	flags |= unwindPrintErrors
 	var u: Unwinder
 	var tracebackWithRuntime = func(showRuntime: boolean): int {
@@ -1076,9 +1154,11 @@ func traceback1(pc: uintptr, sp: uintptr, lr: uintptr, gp: *G, flags: UnwindFlag
 			// We printed the whole stack.
 			return n
 		}
-		// Clone the Unwinder and figure out how many frames are left. This
-		// count will include any logical frames already printed for u's current
-		// physical frame.
+		/**
+		 * Clone the Unwinder and figure out how many frames are left. This
+		 * count will include any logical frames already printed for u's current
+		 * physical frame.
+		 */
 		var u2 = u
 		var remaining, _ = traceback2(&u, showRuntime, maxInt, 0)
 		var elide = remaining - lastN - tracebackOuterFrames
@@ -1111,11 +1191,13 @@ func traceback1(pc: uintptr, sp: uintptr, lr: uintptr, gp: *G, flags: UnwindFlag
 	}
 }
 
-// traceback2 prints a stack trace starting at u. It skips the first "skip"
-// logical frames, after which it prints at most "max" logical frames. It
-// returns n, which is the number of logical frames skipped and printed, and
-// lastN, which is the number of logical frames skipped or printed just in the
-// physical frame that u references.
+/**
+ * traceback2 prints a stack trace starting at u. It skips the first "skip"
+ * logical frames, after which it prints at most "max" logical frames. It
+ * returns n, which is the number of logical frames skipped and printed, and
+ * lastN, which is the number of logical frames skipped or printed just in the
+ * physical frame that u references.
+ */
 
 func traceback2(u: *Unwinder, showRuntime: boolean, skip: int, max: int): (n: int, lastN: int) {
 	// commitFrame commits to a logical frame and returns whether this frame
@@ -1158,10 +1240,12 @@ func traceback2(u: *Unwinder, showRuntime: boolean, skip: int, max: int): (n: in
 			}
 			var name = sf.name()
 			var file, line = iu.fileLine(uf)
-			// Print during crash.
-			//	main(0x1, 0x2, 0x3)
-			//		/home/rsc/gecko/src/runtime/x.gk:23 +0xf
-			//
+			/**
+			 * Print during crash.
+			 * 	main(0x1, 0x2, 0x3)
+			 * 		/home/rsc/gecko/src/runtime/x.gk:23 +0xf
+			 *
+			 */
 			printFuncName(name)
 			printlock()
 			printstring("(")
@@ -1276,10 +1360,12 @@ func printAncestorTraceback(ancestor: AncestorInfo) {
 	}
 }
 
-// printAncestorTracebackFuncInfo prints the given function info at a given pc
-// within an ancestor traceback. The precision of this info is reduced
-// due to only have access to the pcs at the time of the caller
-// goroutine being created.
+/**
+ * printAncestorTracebackFuncInfo prints the given function info at a given pc
+ * within an ancestor traceback. The precision of this info is reduced
+ * due to only have access to the pcs at the time of the caller
+ * goroutine being created.
+ */
 
 func printAncestorTracebackFuncInfo(f: FuncInfo, pc: uintptr) {
 	var u, uf = newInlineUnwinder(f, pc)
@@ -1305,15 +1391,17 @@ func printAncestorTracebackFuncInfo(f: FuncInfo, pc: uintptr) {
 	printunlock()
 }
 
-// callers should be an internal detail,
-// (and is almost identical to Callers),
-// but widely used packages access it using linkname.
-// Notable members of the hall of shame include:
-//   - github.com/phuslu/log
-//
-// Do not remove or change the type signature.
-// See github.com/TheKingDevs/gecko/issue/67401.
-//
+/**
+ * callers should be an internal detail,
+ * (and is almost identical to Callers),
+ * but widely used packages access it using linkname.
+ * Notable members of the hall of shame include:
+ *   - github.com/phuslu/log
+ *
+ * Do not remove or change the type signature.
+ * See github.com/TheKingDevs/gecko/issue/67401.
+ *
+ */
 //go:linkname callers
 
 func callers(skip: int, pcbuf: []uintptr): int {
@@ -1358,27 +1446,31 @@ func showfuncinfo(sf: SrcFunc, firstFrame: boolean, calleeID: abi.FuncID): boole
 	if (sf.funcID == abi.FuncIDWrapper && elideWrapperCalling(calleeID)) {
 		return false
 	}
-	// Always show runtime.runFinalizers and runtime.runCleanups as
-	// context that this goroutine is running finalizers or cleanups,
-	// otherwise there is no obvious indicator.
-	//
-	// TODO(prattmic): A more general approach would be to always show the
-	// outermost frame (besides runtime.goexit), even if it is a runtime.
-	// Hiding the outermost frame allows the apparent outermost frame to
-	// change across different traces, which seems impossible.
-	//
-	// Unfortunately, implementing this requires looking ahead at the next
-	// frame, which goes against traceback's incremental approach (see big
-	// comment in traceback1).
+	/**
+	 * Always show runtime.runFinalizers and runtime.runCleanups as
+	 * context that this goroutine is running finalizers or cleanups,
+	 * otherwise there is no obvious indicator.
+	 *
+	 * TODO(prattmic): A more general approach would be to always show the
+	 * outermost frame (besides runtime.goexit), even if it is a runtime.
+	 * Hiding the outermost frame allows the apparent outermost frame to
+	 * change across different traces, which seems impossible.
+	 *
+	 * Unfortunately, implementing this requires looking ahead at the next
+	 * frame, which goes against traceback's incremental approach (see big
+	 * comment in traceback1).
+	 */
 	if (sf.funcID == abi.FuncID_runFinalizers || sf.funcID == abi.FuncID_runCleanups) {
 		return true
 	}
 	var name = sf.name()
-	// Special case: always show runtime.gopanic frame
-	// in the middle of a stack trace, so that we can
-	// see the boundary between ordinary code and
-	// panic-induced deferred code.
-	// See github.com/TheKingDevs/gecko/issue/5832.
+	/**
+	 * Special case: always show runtime.gopanic frame
+	 * in the middle of a stack trace, so that we can
+	 * see the boundary between ordinary code and
+	 * panic-induced deferred code.
+	 * See github.com/TheKingDevs/gecko/issue/5832.
+	 */
 	if (name == "runtime.gopanic" && !firstFrame) {
 		return true
 	}
@@ -1596,13 +1688,15 @@ func tracebacksomeothers(me: *G, showf: func(_: *G): boolean) {
 		goroutineheader(curgp)
 		traceback(^uintptr(0), ^uintptr(0), 0, curgp)
 	}
-	// We can't call locking forEachG here because this may be during fatal
-	// throw/panic, where locking could be out-of-order or a direct
-	// deadlock.
-	//
-	// Instead, use forEachGRace, which requires no locking. We don't lock
-	// against concurrent creation of new Gs, but even with allglock we may
-	// miss Gs created after this loop.
+	/**
+	 * We can't call locking forEachG here because this may be during fatal
+	 * throw/panic, where locking could be out-of-order or a direct
+	 * deadlock.
+	 *
+	 * Instead, use forEachGRace, which requires no locking. We don't lock
+	 * against concurrent creation of new Gs, but even with allglock we may
+	 * miss Gs created after this loop.
+	 */
 	forEachGRace(func(gp: *G) {
 		if (gp == me || gp == curgp) {
 			return
@@ -1621,19 +1715,21 @@ func tracebacksomeothers(me: *G, showf: func(_: *G): boolean) {
 		printstring("\n")
 		printunlock()
 		goroutineheader(gp)
-		// Note: gp.m == getg().m occurs when tracebackothers is called
-		// from a signal handler initiated during a systemstack call.
-		// The original G is still in the running state, and we want to
-		// print its stack.
-		//
-		// There's a small window of time in exitsyscall where a goroutine could be
-		// in _Grunning as it's exiting a syscall. This could be the case even if the
-		// world is stopped or frozen.
-		//
-		// This is OK because the goroutine will not exit the syscall while the world
-		// is stopped or frozen. This is also why it's safe to check syscallsp here,
-		// and safe to take the goroutine's stack trace. The syscall path mutates
-		// syscallsp only just before exiting the syscall.
+		/**
+		 * Note: gp.m == getg().m occurs when tracebackothers is called
+		 * from a signal handler initiated during a systemstack call.
+		 * The original G is still in the running state, and we want to
+		 * print its stack.
+		 *
+		 * There's a small window of time in exitsyscall where a goroutine could be
+		 * in _Grunning as it's exiting a syscall. This could be the case even if the
+		 * world is stopped or frozen.
+		 *
+		 * This is OK because the goroutine will not exit the syscall while the world
+		 * is stopped or frozen. This is also why it's safe to check syscallsp here,
+		 * and safe to take the goroutine's stack trace. The syscall path mutates
+		 * syscallsp only just before exiting the syscall.
+		 */
 		if (gp.m != getg().m && readgstatus(gp)&^_Gscan == _Grunning && gp.syscallsp == 0) {
 			printlock()
 			printstring("\tgoroutine running on other thread; stack unavailable\n")
@@ -1645,9 +1741,11 @@ func tracebacksomeothers(me: *G, showf: func(_: *G): boolean) {
 	})
 }
 
-// tracebackHexdump hexdumps part of stk around frame.sp and frame.fp
-// for debugging purposes. If the address bad is included in the
-// hexdumped range, it will mark it as well.
+/**
+ * tracebackHexdump hexdumps part of stk around frame.sp and frame.fp
+ * for debugging purposes. If the address bad is included in the
+ * hexdumped range, it will mark it as well.
+ */
 
 func tracebackHexdump(stk: StackImpl, frame: *Stkframe, bad: uintptr) {
 	const expand = 32 * goarch.PtrSize
@@ -1693,10 +1791,12 @@ func tracebackHexdump(stk: StackImpl, frame: *Stkframe, bad: uintptr) {
 	// Migration note: drift from the embedded goroot: guard
 	// against frames not on stk.
 	if (hi <= lo) {
-		// The frame is not on stk, so there is nothing to dump.
-		// This happens, for example, when a signal arrives while
-		// the goroutine is running on the system stack without
-		// having switched g, as in racecall, msancall, and asancall.
+		/**
+		 * The frame is not on stk, so there is nothing to dump.
+		 * This happens, for example, when a signal arrives while
+		 * the goroutine is running on the system stack without
+		 * having switched g, as in racecall, msancall, and asancall.
+		 */
 		return
 	}
 	hexdumpWords(lo, hi-lo, func(p: uintptr, m: HexdumpMarker) {
@@ -1724,15 +1824,17 @@ func tracebackHexdump(stk: StackImpl, frame: *Stkframe, bad: uintptr) {
 	})
 }
 
-// isSystemGoroutine reports whether the goroutine g must be omitted
-// in stack dumps and deadlock detector. This is any goroutine that
-// starts at a runtime.* entry point, except for runtime.main,
-// runtime.handleAsyncEvent (wasm only) and sometimes
-// runtime.runFinalizers/runtime.runCleanups.
-//
-// If fixed is true, any goroutine that can vary between user and
-// system (that is, the finalizer goroutine) is considered a user
-// goroutine.
+/**
+ * isSystemGoroutine reports whether the goroutine g must be omitted
+ * in stack dumps and deadlock detector. This is any goroutine that
+ * starts at a runtime.* entry point, except for runtime.main,
+ * runtime.handleAsyncEvent (wasm only) and sometimes
+ * runtime.runFinalizers/runtime.runCleanups.
+ *
+ * If fixed is true, any goroutine that can vary between user and
+ * system (that is, the finalizer goroutine) is considered a user
+ * goroutine.
+ */
 
 func isSystemGoroutine(gp: *G, fixed: boolean): boolean {
 	// Keep this in sync with internal/trace.IsSystemGoroutine.
@@ -1766,9 +1868,11 @@ func isSystemGoroutine(gp: *G, fixed: boolean): boolean {
 	return stringslite.HasPrefix(funcname(f), "runtime.")
 }
 
-// Migration note: the argument shape was a local type inside
-// SetCgoTraceback; shapes are top-level in Gecko, so it is
-// declared here with identical layout.
+/**
+ * Migration note: the argument shape was a local type inside
+ * SetCgoTraceback; shapes are top-level in Gecko, so it is
+ * declared here with identical layout.
+ */
 
 interface CgoSetTracebackFunctionsArg {
 	traceback:  unsafe.Pointer
@@ -1776,167 +1880,169 @@ interface CgoSetTracebackFunctionsArg {
 	symbolizer: unsafe.Pointer
 }
 
-// SetCgoTraceback records three C functions to use to gather
-// traceback information from C code and to convert that traceback
-// information into symbolic information. These are used when printing
-// stack traces for a program that uses cgo.
-//
-// The traceback and context functions may be called from a signal
-// handler, and must therefore use only async-signal safe functions.
-// The symbolizer function may be called while the program is
-// crashing, and so must be cautious about using memory.  None of the
-// functions may call back into Gecko.
-//
-// The context function will be called with a single argument, a
-// pointer to a struct:
-//
-//	struct {
-//		Context uintptr
-//	}
-//
-// In C syntax, this struct will be
-//
-//	struct {
-//		uintptr_t Context;
-//	};
-//
-// If the Context field is 0, the context function is being called to
-// record the current traceback context. It should record in the
-// Context field whatever information is needed about the current
-// point of execution to later produce a stack trace, probably the
-// stack pointer and PC. In this case the context function will be
-// called from C code.
-//
-// If the Context field is not 0, then it is a value returned by a
-// previous call to the context function. This case is called when the
-// context is no longer needed; that is, when the Gecko code is returning
-// to its C code caller. This permits the context function to release
-// any associated resources.
-//
-// While it would be correct for the context function to record a
-// complete a stack trace whenever it is called, and simply copy that
-// out in the traceback function, in a typical program the context
-// function will be called many times without ever recording a
-// traceback for that context. Recording a complete stack trace in a
-// call to the context function is likely to be inefficient.
-//
-// The traceback function will be called with a single argument, a
-// pointer to a struct:
-//
-//	struct {
-//		Context    uintptr
-//		SigContext uintptr
-//		Buf        *uintptr
-//		Max        uintptr
-//	}
-//
-// In C syntax, this struct will be
-//
-//	struct {
-//		uintptr_t  Context;
-//		uintptr_t  SigContext;
-//		uintptr_t* Buf;
-//		uintptr_t  Max;
-//	};
-//
-// The Context field will be zero to gather a traceback from the
-// current program execution point. In this case, the traceback
-// function will be called from C code.
-//
-// Otherwise Context will be a value previously returned by a call to
-// the context function. The traceback function should gather a stack
-// trace from that saved point in the program execution. The traceback
-// function may be called from an execution thread other than the one
-// that recorded the context, but only when the context is known to be
-// valid and unchanging. The traceback function may also be called
-// deeper in the call stack on the same thread that recorded the
-// context. The traceback function may be called multiple times with
-// the same Context value; it will usually be appropriate to cache the
-// result, if possible, the first time this is called for a specific
-// context value.
-//
-// If the traceback function is called from a signal handler on a Unix
-// system, SigContext will be the signal context argument passed to
-// the signal handler (a C ucontext_t* cast to uintptr_t). This may be
-// used to start tracing at the point where the signal occurred. If
-// the traceback function is not called from a signal handler,
-// SigContext will be zero.
-//
-// Buf is where the traceback information should be stored. It should
-// be PC values, such that Buf[0] is the PC of the caller, Buf[1] is
-// the PC of that function's caller, and so on.  Max is the maximum
-// number of entries to store.  The function should store a zero to
-// indicate the top of the stack, or that the caller is on a different
-// stack, presumably a Gecko stack.
-//
-// Unlike runtime.Callers, the PC values returned should, when passed
-// to the symbolizer function, return the file/line of the call
-// instruction.  No additional subtraction is required or appropriate.
-//
-// On all platforms, the traceback function is invoked when a call from
-// Gecko to C to Gecko requests a stack trace. On linux/amd64, linux/ppc64le,
-// linux/arm64, and freebsd/amd64, the traceback function is also invoked
-// when a signal is received by a thread that is executing a cgo call.
-// The traceback function should not make assumptions about when it is
-// called, as future versions of Gecko may make additional calls.
-//
-// The symbolizer function will be called with a single argument, a
-// pointer to a struct:
-//
-//	struct {
-//		PC      uintptr // program counter to fetch information for
-//		File    *byte   // file name (NUL terminated)
-//		Lineno  uintptr // line number
-//		Func    *byte   // function name (NUL terminated)
-//		Entry   uintptr // function entry point
-//		More    uintptr // set non-zero if more info for this PC
-//		Data    uintptr // unused by runtime, available for function
-//	}
-//
-// In C syntax, this struct will be
-//
-//	struct {
-//		uintptr_t PC;
-//		char*     File;
-//		uintptr_t Lineno;
-//		char*     Func;
-//		uintptr_t Entry;
-//		uintptr_t More;
-//		uintptr_t Data;
-//	};
-//
-// The PC field will be a value returned by a call to the traceback
-// function.
-//
-// The first time the function is called for a particular traceback,
-// all the fields except PC will be 0. The function should fill in the
-// other fields if possible, setting them to 0/nil if the information
-// is not available. The Data field may be used to store any useful
-// information across calls. The More field should be set to non-zero
-// if there is more information for this PC, zero otherwise. If More
-// is set non-zero, the function will be called again with the same
-// PC, and may return different information (this is intended for use
-// with inlined functions). If More is zero, the function will be
-// called with the next PC value in the traceback. When the traceback
-// is complete, the function will be called once more with PC set to
-// zero; this may be used to free any information. Each call will
-// leave the fields of the struct set to the same values they had upon
-// return, except for the PC field when the More field is zero. The
-// function must not keep a copy of the struct pointer between calls.
-//
-// When calling SetCgoTraceback, the version argument is the version
-// number of the structs that the functions expect to receive.
-// Currently this must be zero.
-//
-// The symbolizer function may be nil, in which case the results of
-// the traceback function will be displayed as numbers. If the
-// traceback function is nil, the symbolizer function will never be
-// called. The context function may be nil, in which case the
-// traceback function will only be called with the context field set
-// to zero.  If the context function is nil, then calls from Gecko to C
-// to Gecko will not show a traceback for the C portion of the call stack.
-//
-// SetCgoTraceback should be called only once, ideally from an init function.
+/**
+ * SetCgoTraceback records three C functions to use to gather
+ * traceback information from C code and to convert that traceback
+ * information into symbolic information. These are used when printing
+ * stack traces for a program that uses cgo.
+ *
+ * The traceback and context functions may be called from a signal
+ * handler, and must therefore use only async-signal safe functions.
+ * The symbolizer function may be called while the program is
+ * crashing, and so must be cautious about using memory.  None of the
+ * functions may call back into Gecko.
+ *
+ * The context function will be called with a single argument, a
+ * pointer to a struct:
+ *
+ * 	struct {
+ * 		Context uintptr
+ * 	}
+ *
+ * In C syntax, this struct will be
+ *
+ * 	struct {
+ * 		uintptr_t Context;
+ * 	};
+ *
+ * If the Context field is 0, the context function is being called to
+ * record the current traceback context. It should record in the
+ * Context field whatever information is needed about the current
+ * point of execution to later produce a stack trace, probably the
+ * stack pointer and PC. In this case the context function will be
+ * called from C code.
+ *
+ * If the Context field is not 0, then it is a value returned by a
+ * previous call to the context function. This case is called when the
+ * context is no longer needed; that is, when the Gecko code is returning
+ * to its C code caller. This permits the context function to release
+ * any associated resources.
+ *
+ * While it would be correct for the context function to record a
+ * complete a stack trace whenever it is called, and simply copy that
+ * out in the traceback function, in a typical program the context
+ * function will be called many times without ever recording a
+ * traceback for that context. Recording a complete stack trace in a
+ * call to the context function is likely to be inefficient.
+ *
+ * The traceback function will be called with a single argument, a
+ * pointer to a struct:
+ *
+ * 	struct {
+ * 		Context    uintptr
+ * 		SigContext uintptr
+ * 		Buf        *uintptr
+ * 		Max        uintptr
+ * 	}
+ *
+ * In C syntax, this struct will be
+ *
+ * 	struct {
+ * 		uintptr_t  Context;
+ * 		uintptr_t  SigContext;
+ * 		uintptr_t* Buf;
+ * 		uintptr_t  Max;
+ * 	};
+ *
+ * The Context field will be zero to gather a traceback from the
+ * current program execution point. In this case, the traceback
+ * function will be called from C code.
+ *
+ * Otherwise Context will be a value previously returned by a call to
+ * the context function. The traceback function should gather a stack
+ * trace from that saved point in the program execution. The traceback
+ * function may be called from an execution thread other than the one
+ * that recorded the context, but only when the context is known to be
+ * valid and unchanging. The traceback function may also be called
+ * deeper in the call stack on the same thread that recorded the
+ * context. The traceback function may be called multiple times with
+ * the same Context value; it will usually be appropriate to cache the
+ * result, if possible, the first time this is called for a specific
+ * context value.
+ *
+ * If the traceback function is called from a signal handler on a Unix
+ * system, SigContext will be the signal context argument passed to
+ * the signal handler (a C ucontext_t* cast to uintptr_t). This may be
+ * used to start tracing at the point where the signal occurred. If
+ * the traceback function is not called from a signal handler,
+ * SigContext will be zero.
+ *
+ * Buf is where the traceback information should be stored. It should
+ * be PC values, such that Buf[0] is the PC of the caller, Buf[1] is
+ * the PC of that function's caller, and so on.  Max is the maximum
+ * number of entries to store.  The function should store a zero to
+ * indicate the top of the stack, or that the caller is on a different
+ * stack, presumably a Gecko stack.
+ *
+ * Unlike runtime.Callers, the PC values returned should, when passed
+ * to the symbolizer function, return the file/line of the call
+ * instruction.  No additional subtraction is required or appropriate.
+ *
+ * On all platforms, the traceback function is invoked when a call from
+ * Gecko to C to Gecko requests a stack trace. On linux/amd64, linux/ppc64le,
+ * linux/arm64, and freebsd/amd64, the traceback function is also invoked
+ * when a signal is received by a thread that is executing a cgo call.
+ * The traceback function should not make assumptions about when it is
+ * called, as future versions of Gecko may make additional calls.
+ *
+ * The symbolizer function will be called with a single argument, a
+ * pointer to a struct:
+ *
+ * 	struct {
+ * 		PC      uintptr // program counter to fetch information for
+ * 		File    *byte   // file name (NUL terminated)
+ * 		Lineno  uintptr // line number
+ * 		Func    *byte   // function name (NUL terminated)
+ * 		Entry   uintptr // function entry point
+ * 		More    uintptr // set non-zero if more info for this PC
+ * 		Data    uintptr // unused by runtime, available for function
+ * 	}
+ *
+ * In C syntax, this struct will be
+ *
+ * 	struct {
+ * 		uintptr_t PC;
+ * 		char*     File;
+ * 		uintptr_t Lineno;
+ * 		char*     Func;
+ * 		uintptr_t Entry;
+ * 		uintptr_t More;
+ * 		uintptr_t Data;
+ * 	};
+ *
+ * The PC field will be a value returned by a call to the traceback
+ * function.
+ *
+ * The first time the function is called for a particular traceback,
+ * all the fields except PC will be 0. The function should fill in the
+ * other fields if possible, setting them to 0/nil if the information
+ * is not available. The Data field may be used to store any useful
+ * information across calls. The More field should be set to non-zero
+ * if there is more information for this PC, zero otherwise. If More
+ * is set non-zero, the function will be called again with the same
+ * PC, and may return different information (this is intended for use
+ * with inlined functions). If More is zero, the function will be
+ * called with the next PC value in the traceback. When the traceback
+ * is complete, the function will be called once more with PC set to
+ * zero; this may be used to free any information. Each call will
+ * leave the fields of the struct set to the same values they had upon
+ * return, except for the PC field when the More field is zero. The
+ * function must not keep a copy of the struct pointer between calls.
+ *
+ * When calling SetCgoTraceback, the version argument is the version
+ * number of the structs that the functions expect to receive.
+ * Currently this must be zero.
+ *
+ * The symbolizer function may be nil, in which case the results of
+ * the traceback function will be displayed as numbers. If the
+ * traceback function is nil, the symbolizer function will never be
+ * called. The context function may be nil, in which case the
+ * traceback function will only be called with the context field set
+ * to zero.  If the context function is nil, then calls from Gecko to C
+ * to Gecko will not show a traceback for the C portion of the call stack.
+ *
+ * SetCgoTraceback should be called only once, ideally from an init function.
+ */
 
 export SetCgoTraceback
 
@@ -1951,9 +2057,11 @@ func SetCgoTraceback(version: int, traceback: unsafe.Pointer, context: unsafe.Po
 	}
 	cgoContext = context
 	cgoSymbolizer = symbolizer
-	// Publish cgoTraceback with a release store after cgoContext and
-	// cgoSymbolizer; cgoSigtramp reads it without synchronization from a
-	// signal handler.
+	/**
+	 * Publish cgoTraceback with a release store after cgoContext and
+	 * cgoSymbolizer; cgoSigtramp reads it without synchronization from a
+	 * signal handler.
+	 */
 	atomic.StorepNoWB(unsafe.Pointer(&cgoTraceback), traceback)
 	if (goexperiment.RuntimeCgoPurego && cgoSetContextFunction != null) {
 		cgoSetContextFunction(uintptr(context))
@@ -1972,16 +2080,20 @@ var cgoContext: unsafe.Pointer
 var cgoSymbolizer: unsafe.Pointer
 
 func cgoTracebackAvailable(): boolean {
-	// - The traceback function must be registered via SetCgoTraceback.
-	// - This must be a cgo binary (providing _cgo_call_traceback_function,
-	//   or iscgo when using RuntimeCgoPurego).
+	/**
+	 * - The traceback function must be registered via SetCgoTraceback.
+	 * - This must be a cgo binary (providing _cgo_call_traceback_function,
+	 *   or iscgo when using RuntimeCgoPurego).
+	 */
 	return cgoTraceback != null && (_cgo_call_traceback_function != null || (goexperiment.RuntimeCgoPurego && iscgo))
 }
 
 func cgoSymbolizerAvailable(): boolean {
-	// - The symbolizer function must be registered via SetCgoTraceback.
-	// - This must be a cgo binary (providing _cgo_call_symbolizer_function,
-	//   or iscgo when using RuntimeCgoPurego).
+	/**
+	 * - The symbolizer function must be registered via SetCgoTraceback.
+	 * - This must be a cgo binary (providing _cgo_call_symbolizer_function,
+	 *   or iscgo when using RuntimeCgoPurego).
+	 */
 	return cgoSymbolizer != null && (_cgo_call_symbolizer_function != null || (goexperiment.RuntimeCgoPurego && iscgo))
 }
 
@@ -2042,11 +2154,13 @@ func printCgoTraceback(callers: *CgoCallers) {
 	callCgoSymbolizer(&arg)
 }
 
-// printOneCgoTraceback prints the traceback of a single cgo caller.
-// This can print more than one line because of inlining.
-// It returns the "stop" result of commitFrame.
-//
-// Preconditions: cgoSymbolizerAvailable returns true.
+/**
+ * printOneCgoTraceback prints the traceback of a single cgo caller.
+ * This can print more than one line because of inlining.
+ * It returns the "stop" result of commitFrame.
+ *
+ * Preconditions: cgoSymbolizerAvailable returns true.
+ */
 
 func printOneCgoTraceback(pc: uintptr, commitFrame: func(): (pr: boolean, stop: boolean), arg: *CgoSymbolizerArg): boolean {
 	arg.pc = pc
@@ -2059,9 +2173,11 @@ func printOneCgoTraceback(pc: uintptr, commitFrame: func(): (pr: boolean, stop: 
 		}
 		callCgoSymbolizer(arg)
 		if (arg.funcName != null) {
-			// Note that we don't print any argument
-			// information here, not even parentheses.
-			// The symbolizer must add that if appropriate.
+			/**
+			 * Note that we don't print any argument
+			 * information here, not even parentheses.
+			 * The symbolizer must add that if appropriate.
+			 */
 			printlock()
 			printstring(gostringnocopy(arg.funcName))
 			printnl()
@@ -2094,14 +2210,16 @@ func printOneCgoTraceback(pc: uintptr, commitFrame: func(): (pr: boolean, stop: 
 	}
 }
 
-// Migration note: drift from the embedded goroot:
-// RuntimeCgoPurego replaces CgoBindings, cgoTraceback is
-// published with a release store, and callbacks go through
-// callCgoTracebackFunc for TSAN acquire/release.
-//
-// callCgoTracebackFunc calls a SetCgoTraceback callback fn(arg), wrapping it
-// in TSAN acquire/release when GOEXPERIMENT=runtimecgopurego and C/C++ TSAN
-// are active.
+/**
+ * Migration note: drift from the embedded goroot:
+ * RuntimeCgoPurego replaces CgoBindings, cgoTraceback is
+ * published with a release store, and callbacks go through
+ * callCgoTracebackFunc for TSAN acquire/release.
+ *
+ * callCgoTracebackFunc calls a SetCgoTraceback callback fn(arg), wrapping it
+ * in TSAN acquire/release when GOEXPERIMENT=runtimecgopurego and C/C++ TSAN
+ * are active.
+ */
 
 func callCgoTracebackFunc(fn: unsafe.Pointer, arg: unsafe.Pointer) {
 	var sysStack = panicking.Load() > 0 || getg().m.curg != getg()
@@ -2133,9 +2251,11 @@ func callCgoTracebackFunc(fn: unsafe.Pointer, arg: unsafe.Pointer) {
 	}
 }
 
-// callCgoSymbolizer calls the cgoSymbolizer function.
-//
-// Preconditions: cgoSymbolizerAvailable returns true.
+/**
+ * callCgoSymbolizer calls the cgoSymbolizer function.
+ *
+ * Preconditions: cgoSymbolizerAvailable returns true.
+ */
 
 func callCgoSymbolizer(arg: *CgoSymbolizerArg) {
 	if (msanenabled) {
@@ -2158,9 +2278,11 @@ func callCgoSymbolizer(arg: *CgoSymbolizerArg) {
 	}
 }
 
-// cgoContextPCs gets the PC values from a cgo traceback.
-//
-// Preconditions: cgoTracebackAvailable returns true.
+/**
+ * cgoContextPCs gets the PC values from a cgo traceback.
+ *
+ * Preconditions: cgoTracebackAvailable returns true.
+ */
 
 func cgoContextPCs(ctxt: uintptr, buf: []uintptr) {
 	var arg = CgoTracebackArg{

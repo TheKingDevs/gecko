@@ -2,26 +2,28 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package parser implements a parser for Go source files.
-//
-// The [ParseFile] function reads file input from a string, []byte, or
-// io.Reader, and produces an [ast.File] representing the complete
-// abstract syntax tree of the file.
-//
-// The [ParseExprFrom] function reads a single source-level expression and
-// produces an [ast.Expr], the syntax tree of the expression.
-//
-// The parser accepts a larger language than is syntactically permitted by
-// the Go spec, for simplicity, and for improved robustness in the presence
-// of syntax errors. For instance, in method declarations, the receiver is
-// treated like an ordinary parameter list and thus may contain multiple
-// entries where the spec permits exactly one. Consequently, the corresponding
-// field in the AST (ast.FuncDecl.Recv) field is not restricted to one entry.
-//
-// Applications that need to parse one or more complete packages of Go
-// source code may find it more convenient not to interact directly
-// with the parser but instead to use the Load function in package
-// [golang.org/x/tools/go/packages].
+/**
+ * Package parser implements a parser for Go source files.
+ *
+ * The [ParseFile] function reads file input from a string, []byte, or
+ * io.Reader, and produces an [ast.File] representing the complete
+ * abstract syntax tree of the file.
+ *
+ * The [ParseExprFrom] function reads a single source-level expression and
+ * produces an [ast.Expr], the syntax tree of the expression.
+ *
+ * The parser accepts a larger language than is syntactically permitted by
+ * the Go spec, for simplicity, and for improved robustness in the presence
+ * of syntax errors. For instance, in method declarations, the receiver is
+ * treated like an ordinary parameter list and thus may contain multiple
+ * entries where the spec permits exactly one. Consequently, the corresponding
+ * field in the AST (ast.FuncDecl.Recv) field is not restricted to one entry.
+ *
+ * Applications that need to parse one or more complete packages of Go
+ * source code may find it more convenient not to interact directly
+ * with the parser but instead to use the Load function in package
+ * [golang.org/x/tools/go/packages].
+ */
 package parser
 
 import (
@@ -57,10 +59,12 @@ type parser struct {
 	tok token.Token // one token look-ahead
 	lit string      // token literal
 
-	// Error recovery
-	// (used to limit the number of calls to parser.advance
-	// w/o making scanning progress - avoids potential endless
-	// loops across multiple parser functions during error recovery)
+	/**
+	 * Error recovery
+	 * (used to limit the number of calls to parser.advance
+	 * w/o making scanning progress - avoids potential endless
+	 * loops across multiple parser functions during error recovery)
+	 */
 	syncPos token.Pos // last synchronization position
 	syncCnt int       // number of parser.advance calls without progress
 
@@ -141,10 +145,12 @@ func decNestLev(p *parser) {
 
 // Advance to the next token.
 func (p *parser) next0() {
-	// Because of one-token look-ahead, print the previous token
-	// when tracing as it provides a more readable output. The
-	// very first token (!p.pos.IsValid()) is not initialized
-	// (it is token.ILLEGAL), so don't print it.
+	/**
+	 * Because of one-token look-ahead, print the previous token
+	 * when tracing as it provides a more readable output. The
+	 * very first token (!p.pos.IsValid()) is not initialized
+	 * (it is token.ILLEGAL), so don't print it.
+	 */
 	if p.trace && p.pos.IsValid() {
 		s := p.tok.String()
 		switch {
@@ -201,10 +207,12 @@ func (p *parser) consumeComment() (comment *ast.Comment, endline int) {
 	return
 }
 
-// Consume a group of adjacent comments, add it to the parser's
-// comments list, and return it together with the line at which
-// the last comment in the group ends. A non-comment token or n
-// empty lines terminate a comment group.
+/**
+ * Consume a group of adjacent comments, add it to the parser's
+ * comments list, and return it together with the line at which
+ * the last comment in the group ends. A non-comment token or n
+ * empty lines terminate a comment group.
+ */
 func (p *parser) consumeCommentGroup(n int) (comments *ast.CommentGroup, endline int) {
 	var list []*ast.Comment
 	endline = p.lineFor(p.pos)
@@ -221,20 +229,22 @@ func (p *parser) consumeCommentGroup(n int) (comments *ast.CommentGroup, endline
 	return
 }
 
-// Advance to the next non-comment token. In the process, collect
-// any comment groups encountered, and remember the last lead and
-// line comments.
-//
-// A lead comment is a comment group that starts and ends in a
-// line without any other tokens and that is followed by a non-comment
-// token on the line immediately after the comment group.
-//
-// A line comment is a comment group that follows a non-comment
-// token on the same line, and that has no tokens after it on the line
-// where it ends.
-//
-// Lead and line comments may be considered documentation that is
-// stored in the AST.
+/**
+ * Advance to the next non-comment token. In the process, collect
+ * any comment groups encountered, and remember the last lead and
+ * line comments.
+ *
+ * A lead comment is a comment group that starts and ends in a
+ * line without any other tokens and that is followed by a non-comment
+ * token on the line immediately after the comment group.
+ *
+ * A line comment is a comment group that follows a non-comment
+ * token on the same line, and that has no tokens after it on the line
+ * where it ends.
+ *
+ * Lead and line comments may be considered documentation that is
+ * stored in the AST.
+ */
 func (p *parser) next() {
 	p.leadComment = nil
 	p.lineComment = nil
@@ -284,9 +294,11 @@ func (p *parser) error(pos token.Pos, msg string) {
 
 	epos := p.file.Position(pos)
 
-	// If AllErrors is not set, discard errors reported on the same line
-	// as the last recorded error and stop parsing if there are more than
-	// 10 errors.
+	/**
+	 * If AllErrors is not set, discard errors reported on the same line
+	 * as the last recorded error and stop parsing if there are more than
+	 * 10 errors.
+	 */
 	if p.mode&AllErrors == 0 {
 		n := len(p.errors)
 		if n > 0 && p.errors[n-1].Pos.Line == epos.Line {
@@ -402,13 +414,15 @@ func assert(cond bool, msg string) {
 func (p *parser) advance(to map[token.Token]bool) {
 	for ; p.tok != token.EOF; p.next() {
 		if to[p.tok] {
-			// Return only if parser made some progress since last
-			// sync or if it has not reached 10 advance calls without
-			// progress. Otherwise consume at least one token to
-			// avoid an endless parser loop (it is possible that
-			// both parseOperand and parseStmt call advance and
-			// correctly do not advance, thus the need for the
-			// invocation limit p.syncCnt).
+			/**
+			 * Return only if parser made some progress since last
+			 * sync or if it has not reached 10 advance calls without
+			 * progress. Otherwise consume at least one token to
+			 * avoid an endless parser loop (it is possible that
+			 * both parseOperand and parseStmt call advance and
+			 * correctly do not advance, thus the need for the
+			 * invocation limit p.syncCnt).
+			 */
 			if p.pos == p.syncPos && p.syncCnt < 10 {
 				p.syncCnt++
 				return
@@ -418,11 +432,13 @@ func (p *parser) advance(to map[token.Token]bool) {
 				p.syncCnt = 0
 				return
 			}
-			// Reaching here indicates a parser bug, likely an
-			// incorrect token list in this function, but it only
-			// leads to skipping of possibly correct code if a
-			// previous error is present, and thus is preferred
-			// over a non-terminating parse.
+			/**
+			 * Reaching here indicates a parser bug, likely an
+			 * incorrect token list in this function, but it only
+			 * leads to skipping of possibly correct code if a
+			 * previous error is present, and thus is preferred
+			 * over a non-terminating parse.
+			 */
 		}
 	}
 }
@@ -587,9 +603,11 @@ func (p *parser) parseArrayType(lbrack token.Pos, len ast.Expr) *ast.ArrayType {
 		p.exprLev--
 	}
 	if p.tok == token.COMMA {
-		// Trailing commas are accepted in type parameter
-		// lists but not in array type declarations.
-		// Accept for better error handling but complain.
+		/**
+		 * Trailing commas are accepted in type parameter
+		 * lists but not in array type declarations.
+		 * Accept for better error handling but complain.
+		 */
 		p.error(p.pos, "unexpected comma; expecting ]")
 		p.next()
 	}
@@ -745,9 +763,11 @@ func (p *parser) parseStructType() *ast.StructType {
 	lbrace := p.expect(token.LBRACE)
 	var list []*ast.Field
 	for p.tok == token.IDENT || p.tok == token.MUL || p.tok == token.LPAREN {
-		// a field declaration cannot start with a '(' but we accept
-		// it here for more robust parsing and better error messages
-		// (parseFieldDecl will check and complain if necessary)
+		/**
+		 * a field declaration cannot start with a '(' but we accept
+		 * it here for more robust parsing and better error messages
+		 * (parseFieldDecl will check and complain if necessary)
+		 */
 		list = append(list, p.parseFieldDecl())
 	}
 	rbrace := p.expect(token.RBRACE)
@@ -887,11 +907,13 @@ func (p *parser) parseParameterList(name0 *ast.Ident, typ0 ast.Expr, closing tok
 		pos0 = typ0.Pos()
 	}
 
-	// Note: The code below matches the corresponding code in the syntax
-	//       parser closely. Changes must be reflected in either parser.
-	//       For the code to match, we use the local []field list that
-	//       corresponds to []syntax.Field. At the end, the list must be
-	//       converted into an []*ast.Field.
+	/**
+	 * Note: The code below matches the corresponding code in the syntax
+	 *       parser closely. Changes must be reflected in either parser.
+	 *       For the code to match, we use the local []field list that
+	 *       corresponds to []syntax.Field. At the end, the list must be
+	 *       converted into an []*ast.Field.
+	 */
 
 	var list []field
 	var named int // number of parameters that have an explicit name and type
@@ -977,12 +999,14 @@ func (p *parser) parseParameterList(name0 *ast.Ident, typ0 ast.Expr, closing tok
 			}
 		}
 		if errPos.IsValid() {
-			// Not all parameters are named because named != len(list).
-			// If named == typed, there must be parameters that have no types.
-			// They must be at the end of the parameter list, otherwise types
-			// would have been filled in by the right-to-left sweep above and
-			// there would be no error.
-			// If tparams is set, the parameter list is a type parameter list.
+			/**
+			 * Not all parameters are named because named != len(list).
+			 * If named == typed, there must be parameters that have no types.
+			 * They must be at the end of the parameter list, otherwise types
+			 * would have been filled in by the right-to-left sweep above and
+			 * there would be no error.
+			 * If tparams is set, the parameter list is a type parameter list.
+			 */
 			var msg string
 			if named == typed {
 				errPos = p.pos // position error at closing token ) or ]
@@ -1019,9 +1043,11 @@ func (p *parser) parseParameterList(name0 *ast.Ident, typ0 ast.Expr, closing tok
 					p.error(t.Ellipsis, "invalid use of ...")
 				}
 			}
-			// use T instead of invalid ...T
-			// TODO(gri) would like to use `f.typ = t.Elt` but that causes problems
-			//           with the resolver in cases of reuse of the same identifier
+			/**
+			 * use T instead of invalid ...T
+			 * TODO(gri) would like to use `f.typ = t.Elt` but that causes problems
+			 *           with the resolver in cases of reuse of the same identifier
+			 */
 			f.typ = &ast.BadExpr{From: t.Pos(), To: t.End()}
 		}
 	}
@@ -1144,10 +1170,12 @@ func (p *parser) parseMethodSpec() *ast.Field {
 			x := p.parseExpr()
 			p.exprLev--
 			if name0, _ := x.(*ast.Ident); name0 != nil && p.tok != token.COMMA && p.tok != token.RBRACK {
-				// generic method m[T any]
-				//
-				// Interface methods do not have type parameters. We parse them for a
-				// better error message and improved error recovery.
+				/**
+				 * generic method m[T any]
+				 *
+				 * Interface methods do not have type parameters. We parse them for a
+				 * better error message and improved error recovery.
+				 */
 				_ = p.parseParameterList(name0, nil, token.RBRACK, false)
 				_ = p.expect(token.RBRACK)
 				p.error(lbrack, "interface method must have no type parameters")
@@ -1200,10 +1228,12 @@ func (p *parser) parseMethodSpec() *ast.Field {
 		}
 	}
 
-	// Comment is added at the callsite: the field below may joined with
-	// additional type specs using '|'.
-	// TODO(rfindley) this should be refactored.
-	// TODO(rfindley) add more tests for comment handling.
+	/**
+	 * Comment is added at the callsite: the field below may joined with
+	 * additional type specs using '|'.
+	 * TODO(rfindley) this should be refactored.
+	 * TODO(rfindley) add more tests for comment handling.
+	 */
 	return &ast.Field{Doc: doc, Names: idents, Type: typ}
 }
 
@@ -1708,9 +1738,11 @@ func (p *parser) parsePrimaryExpr(x ast.Expr) ast.Expr {
 	if x == nil {
 		x = p.parseOperand()
 	}
-	// We track the nesting here rather than at the entry for the function,
-	// since it can iteratively produce a nested output, and we want to
-	// limit how deep a structure we generate.
+	/**
+	 * We track the nesting here rather than at the entry for the function,
+	 * since it can iteratively produce a nested output, and we want to
+	 * limit how deep a structure we generate.
+	 */
 	var n int
 	defer func() { p.nestLev -= n }()
 	for n = 1; ; n++ {
@@ -1726,11 +1758,13 @@ func (p *parser) parsePrimaryExpr(x ast.Expr) ast.Expr {
 			default:
 				pos := p.pos
 				p.errorExpected(pos, "selector or type assertion")
-				// TODO(rFindley) The check for token.RBRACE below is a targeted fix
-				//                to error recovery sufficient to make the x/tools tests to
-				//                pass with the new parsing logic introduced for type
-				//                parameters. Remove this once error recovery has been
-				//                more generally reconsidered.
+				/**
+				 * TODO(rFindley) The check for token.RBRACE below is a targeted fix
+				 *                to error recovery sufficient to make the x/tools tests to
+				 *                pass with the new parsing logic introduced for type
+				 *                parameters. Remove this once error recovery has been
+				 *                more generally reconsidered.
+				 */
 				if p.tok != token.RBRACE {
 					p.next() // make progress
 				}
@@ -1792,19 +1826,21 @@ func (p *parser) parseUnaryExpr() ast.Expr {
 		arrow := p.pos
 		p.next()
 
-		// If the next token is token.CHAN we still don't know if it
-		// is a channel type or a receive operation - we only know
-		// once we have found the end of the unary expression. There
-		// are two cases:
-		//
-		//   <- type  => (<-type) must be channel type
-		//   <- expr  => <-(expr) is a receive from an expression
-		//
-		// In the first case, the arrow must be re-associated with
-		// the channel type parsed already:
-		//
-		//   <- (chan type)    =>  (<-chan type)
-		//   <- (chan<- type)  =>  (<-chan (<-type))
+		/**
+		 * If the next token is token.CHAN we still don't know if it
+		 * is a channel type or a receive operation - we only know
+		 * once we have found the end of the unary expression. There
+		 * are two cases:
+		 *
+		 *   <- type  => (<-type) must be channel type
+		 *   <- expr  => <-(expr) is a receive from an expression
+		 *
+		 * In the first case, the arrow must be re-associated with
+		 * the channel type parsed already:
+		 *
+		 *   <- (chan type)    =>  (<-chan type)
+		 *   <- (chan<- type)  =>  (<-chan (<-type))
+		 */
 
 		x := p.parseUnaryExpr()
 
@@ -1852,10 +1888,12 @@ func (p *parser) tokPrec() (token.Token, int) {
 	return tok, tok.Precedence()
 }
 
-// parseBinaryExpr parses a (possibly) binary expression.
-// If x is non-nil, it is used as the left operand.
-//
-// TODO(rfindley): parseBinaryExpr has become overloaded. Consider refactoring.
+/**
+ * parseBinaryExpr parses a (possibly) binary expression.
+ * If x is non-nil, it is used as the left operand.
+ *
+ * TODO(rfindley): parseBinaryExpr has become overloaded. Consider refactoring.
+ */
 func (p *parser) parseBinaryExpr(x ast.Expr, prec1 int) ast.Expr {
 	if p.trace {
 		defer un(trace(p, "BinaryExpr"))
@@ -1864,9 +1902,11 @@ func (p *parser) parseBinaryExpr(x ast.Expr, prec1 int) ast.Expr {
 	if x == nil {
 		x = p.parseUnaryExpr()
 	}
-	// We track the nesting here rather than at the entry for the function,
-	// since it can iteratively produce a nested output, and we want to
-	// limit how deep a structure we generate.
+	/**
+	 * We track the nesting here rather than at the entry for the function,
+	 * since it can iteratively produce a nested output, and we want to
+	 * limit how deep a structure we generate.
+	 */
 	var n int
 	defer func() { p.nestLev -= n }()
 	for n = 1; ; n++ {
@@ -1908,10 +1948,12 @@ const (
 	rangeOk
 )
 
-// parseSimpleStmt returns true as 2nd result if it parsed the assignment
-// of a range clause (with mode == rangeOk). The returned statement is an
-// assignment with a right-hand side that is a single unary expression of
-// the form "range x". No guarantees are given for the left-hand side.
+/**
+ * parseSimpleStmt returns true as 2nd result if it parsed the assignment
+ * of a range clause (with mode == rangeOk). The returned statement is an
+ * assignment with a right-hand side that is a single unary expression of
+ * the form "range x". No guarantees are given for the left-hand side.
+ */
 func (p *parser) parseSimpleStmt(mode int) (ast.Stmt, bool) {
 	if p.trace {
 		defer un(trace(p, "SimpleStmt"))
@@ -1952,18 +1994,22 @@ func (p *parser) parseSimpleStmt(mode int) (ast.Stmt, bool) {
 		colon := p.pos
 		p.next()
 		if label, isIdent := x[0].(*ast.Ident); mode == labelOk && isIdent {
-			// Go spec: The scope of a label is the body of the function
-			// in which it is declared and excludes the body of any nested
-			// function.
+			/**
+			 * Go spec: The scope of a label is the body of the function
+			 * in which it is declared and excludes the body of any nested
+			 * function.
+			 */
 			stmt := &ast.LabeledStmt{Label: label, Colon: colon, Stmt: p.parseStmt()}
 			return stmt, false
 		}
-		// The label declaration typically starts at x[0].Pos(), but the label
-		// declaration may be erroneous due to a token after that position (and
-		// before the ':'). If SpuriousErrors is not set, the (only) error
-		// reported for the line is the illegal label error instead of the token
-		// before the ':' that caused the problem. Thus, use the (latest) colon
-		// position for error reporting.
+		/**
+		 * The label declaration typically starts at x[0].Pos(), but the label
+		 * declaration may be erroneous due to a token after that position (and
+		 * before the ':'). If SpuriousErrors is not set, the (only) error
+		 * reported for the line is the illegal label error instead of the token
+		 * before the ':' that caused the problem. Thus, use the (latest) colon
+		 * position for error reporting.
+		 */
 		p.error(colon, "illegal label declaration")
 		return &ast.BadStmt{From: x[0].Pos(), To: colon + 1}, false
 
@@ -2077,9 +2123,11 @@ func (p *parser) makeExpr(s ast.Stmt, want string) ast.Expr {
 	return &ast.BadExpr{From: s.Pos(), To: s.End()}
 }
 
-// parseIfHeader is an adjusted version of parser.header
-// in cmd/compile/internal/syntax/parser.go, which has
-// been tuned for better error handling.
+/**
+ * parseIfHeader is an adjusted version of parser.header
+ * in cmd/compile/internal/syntax/parser.go, which has
+ * been tuned for better error handling.
+ */
 func (p *parser) parseIfHeader() (init ast.Stmt, cond ast.Expr) {
 	if p.tok == token.LBRACE {
 		p.error(p.pos, "missing condition in if statement")
@@ -2237,18 +2285,20 @@ func (p *parser) parseSwitchStmt() ast.Stmt {
 			s1 = s2
 			s2 = nil
 			if p.tok != token.LBRACE {
-				// A TypeSwitchGuard may declare a variable in addition
-				// to the variable declared in the initial SimpleStmt.
-				// Introduce extra scope to avoid redeclaration errors:
-				//
-				//	switch t := 0; t := x.(T) { ... }
-				//
-				// (this code is not valid Go because the first t
-				// cannot be accessed and thus is never used, the extra
-				// scope is needed for the correct error message).
-				//
-				// If we don't have a type switch, s2 must be an expression.
-				// Having the extra nested but empty scope won't affect it.
+				/**
+				 * A TypeSwitchGuard may declare a variable in addition
+				 * to the variable declared in the initial SimpleStmt.
+				 * Introduce extra scope to avoid redeclaration errors:
+				 *
+				 * 	switch t := 0; t := x.(T) { ... }
+				 *
+				 * (this code is not valid Go because the first t
+				 * cannot be accessed and thus is never used, the extra
+				 * scope is needed for the correct error message).
+				 *
+				 * If we don't have a type switch, s2 must be an expression.
+				 * Having the extra nested but empty scope won't affect it.
+				 */
 				s2, _ = p.parseSimpleStmt(basic)
 			}
 		}
@@ -2440,9 +2490,11 @@ func (p *parser) parseStmt() (s ast.Stmt) {
 		token.LBRACK, token.STRUCT, token.MAP, token.CHAN, token.INTERFACE, // composite types
 		token.ADD, token.SUB, token.MUL, token.AND, token.XOR, token.ARROW, token.NOT: // unary operators
 		s, _ = p.parseSimpleStmt(labelOk)
-		// because of the required look-ahead, labeled statements are
-		// parsed by parseSimpleStmt - don't expect a semicolon after
-		// them
+		/**
+		 * because of the required look-ahead, labeled statements are
+		 * parsed by parseSimpleStmt - don't expect a semicolon after
+		 * them
+		 */
 		if _, isLabeledStmt := s.(*ast.LabeledStmt); !isLabeledStmt {
 			p.expectSemi()
 		}
@@ -2466,9 +2518,11 @@ func (p *parser) parseStmt() (s ast.Stmt) {
 	case token.FOR:
 		s = p.parseForStmt()
 	case token.SEMICOLON:
-		// Is it ever possible to have an implicit semicolon
-		// producing an empty statement in a valid program?
-		// (handle correctly anyway)
+		/**
+		 * Is it ever possible to have an implicit semicolon
+		 * producing an empty statement in a valid program?
+		 * (handle correctly anyway)
+		 */
 		s = &ast.EmptyStmt{Semicolon: p.pos, Implicit: p.lit == "\n"}
 		p.next()
 	case token.RBRACE:
@@ -2609,42 +2663,50 @@ func (p *parser) parseTypeSpec(doc *ast.CommentGroup, _ token.Token, _ int) ast.
 		lbrack := p.pos
 		p.next()
 		if p.tok == token.IDENT {
-			// We may have an array type or a type parameter list.
-			// In either case we expect an expression x (which may
-			// just be a name, or a more complex expression) which
-			// we can analyze further.
-			//
-			// A type parameter list may have a type bound starting
-			// with a "[" as in: P []E. In that case, simply parsing
-			// an expression would lead to an error: P[] is invalid.
-			// But since index or slice expressions are never constant
-			// and thus invalid array length expressions, if the name
-			// is followed by "[" it must be the start of an array or
-			// slice constraint. Only if we don't see a "[" do we
-			// need to parse a full expression. Notably, name <- x
-			// is not a concern because name <- x is a statement and
-			// not an expression.
+			/**
+			 * We may have an array type or a type parameter list.
+			 * In either case we expect an expression x (which may
+			 * just be a name, or a more complex expression) which
+			 * we can analyze further.
+			 *
+			 * A type parameter list may have a type bound starting
+			 * with a "[" as in: P []E. In that case, simply parsing
+			 * an expression would lead to an error: P[] is invalid.
+			 * But since index or slice expressions are never constant
+			 * and thus invalid array length expressions, if the name
+			 * is followed by "[" it must be the start of an array or
+			 * slice constraint. Only if we don't see a "[" do we
+			 * need to parse a full expression. Notably, name <- x
+			 * is not a concern because name <- x is a statement and
+			 * not an expression.
+			 */
 			var x ast.Expr = p.parseIdent()
 			if p.tok != token.LBRACK {
-				// To parse the expression starting with name, expand
-				// the call sequence we would get by passing in name
-				// to parser.expr, and pass in name to parsePrimaryExpr.
+				/**
+				 * To parse the expression starting with name, expand
+				 * the call sequence we would get by passing in name
+				 * to parser.expr, and pass in name to parsePrimaryExpr.
+				 */
 				p.exprLev++
 				lhs := p.parsePrimaryExpr(x)
 				x = p.parseBinaryExpr(lhs, token.LowestPrec+1)
 				p.exprLev--
 			}
-			// Analyze expression x. If we can split x into a type parameter
-			// name, possibly followed by a type parameter type, we consider
-			// this the start of a type parameter list, with some caveats:
-			// a single name followed by "]" tilts the decision towards an
-			// array declaration; a type parameter type that could also be
-			// an ordinary expression but which is followed by a comma tilts
-			// the decision towards a type parameter list.
+			/**
+			 * Analyze expression x. If we can split x into a type parameter
+			 * name, possibly followed by a type parameter type, we consider
+			 * this the start of a type parameter list, with some caveats:
+			 * a single name followed by "]" tilts the decision towards an
+			 * array declaration; a type parameter type that could also be
+			 * an ordinary expression but which is followed by a comma tilts
+			 * the decision towards a type parameter list.
+			 */
 			if pname, ptype := extractName(x, p.tok == token.COMMA); pname != nil && (ptype != nil || p.tok != token.RBRACK) {
-				// spec.Name "[" pname ...
-				// spec.Name "[" pname ptype ...
-				// spec.Name "[" pname ptype "," ...
+				/**
+				 * spec.Name "[" pname ...
+				 * spec.Name "[" pname ptype ...
+				 * spec.Name "[" pname ptype "," ...
+				 */
 				p.parseGenericType(spec, lbrack, pname, ptype) // ptype may be nil
 			} else {
 				// spec.Name "[" pname "]" ...
@@ -2670,24 +2732,26 @@ func (p *parser) parseTypeSpec(doc *ast.CommentGroup, _ token.Token, _ int) ast.
 	return spec
 }
 
-// extractName splits the expression x into (name, expr) if syntactically
-// x can be written as name expr. The split only happens if expr is a type
-// element (per the isTypeElem predicate) or if force is set.
-// If x is just a name, the result is (name, nil). If the split succeeds,
-// the result is (name, expr). Otherwise the result is (nil, x).
-// Examples:
-//
-//	x           force    name    expr
-//	------------------------------------
-//	P*[]int     T/F      P       *[]int
-//	P*E         T        P       *E
-//	P*E         F        nil     P*E
-//	P([]int)    T/F      P       ([]int)
-//	P(E)        T        P       (E)
-//	P(E)        F        nil     P(E)
-//	P*E|F|~G    T/F      P       *E|F|~G
-//	P*E|F|G     T        P       *E|F|G
-//	P*E|F|G     F        nil     P*E|F|G
+/**
+ * extractName splits the expression x into (name, expr) if syntactically
+ * x can be written as name expr. The split only happens if expr is a type
+ * element (per the isTypeElem predicate) or if force is set.
+ * If x is just a name, the result is (name, nil). If the split succeeds,
+ * the result is (name, expr). Otherwise the result is (nil, x).
+ * Examples:
+ *
+ * 	x           force    name    expr
+ * 	------------------------------------
+ * 	P*[]int     T/F      P       *[]int
+ * 	P*E         T        P       *E
+ * 	P*E         F        nil     P*E
+ * 	P([]int)    T/F      P       ([]int)
+ * 	P(E)        T        P       (E)
+ * 	P(E)        F        nil     P(E)
+ * 	P*E|F|~G    T/F      P       *E|F|~G
+ * 	P*E|F|G     T        P       *E|F|G
+ * 	P*E|F|G     F        nil     P*E|F|G
+ */
 func extractName(x ast.Expr, force bool) (*ast.Ident, ast.Expr) {
 	switch x := x.(type) {
 	case *ast.Ident:
@@ -2710,9 +2774,11 @@ func extractName(x ast.Expr, force bool) (*ast.Ident, ast.Expr) {
 	case *ast.CallExpr:
 		if name, _ := x.Fun.(*ast.Ident); name != nil {
 			if len(x.Args) == 1 && x.Ellipsis == token.NoPos && (force || isTypeElem(x.Args[0])) {
-				// x = name (x.Args[0])
-				// (Note that the cmd/compile/internal/syntax parser does not care
-				// about syntax tree fidelity and does not preserve parentheses here.)
+				/**
+				 * x = name (x.Args[0])
+				 * (Note that the cmd/compile/internal/syntax parser does not care
+				 * about syntax tree fidelity and does not preserve parentheses here.)
+				 */
 				return name, &ast.ParenExpr{
 					Lparen: x.Lparen,
 					X:      x.Args[0],

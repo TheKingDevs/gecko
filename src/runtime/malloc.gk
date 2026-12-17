@@ -2,101 +2,107 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Memory allocator.
-//
-// This was originally based on tcmalloc, but has diverged quite a bit.
-// http://goog-perftools.sourceforge.net/doc/tcmalloc.html
+/**
+ * Memory allocator.
+ *
+ * This was originally based on tcmalloc, but has diverged quite a bit.
+ * http://goog-perftools.sourceforge.net/doc/tcmalloc.html
+ */
 
-// The main allocator works in runs of pages.
-// Small allocation sizes (up to and including 32 kB) are
-// rounded to one of about 70 size classes, each of which
-// has its own free set of objects of exactly that size.
-// Any free page of memory can be split into a set of objects
-// of one size class, which are then managed using a free bitmap.
-//
-// The allocator's data structures are:
-//
-//	fixalloc: a free-list allocator for fixed-size off-heap objects,
-//		used to manage storage used by the allocator.
-//	mheap: the malloc heap, managed at page (8192-byte) granularity.
-//	mspan: a run of in-use pages managed by the mheap.
-//	mcentral: collects all spans of a given size class.
-//	mcache: a per-P cache of mspans with free space.
-//	mstats: allocation statistics.
-//
-// Allocating a small object proceeds up a hierarchy of caches:
-//
-//	1. Round the size up to one of the small size classes
-//	   and look in the corresponding mspan in this P's mcache.
-//	   Scan the mspan's free bitmap to find a free slot.
-//	   If there is a free slot, allocate it.
-//	   This can all be done without acquiring a lock.
-//
-//	2. If the mspan has no free slots, obtain a new mspan
-//	   from the mcentral's list of mspans of the required size
-//	   class that have free space.
-//	   Obtaining a whole span amortizes the cost of locking
-//	   the mcentral.
-//
-//	3. If the mcentral's mspan list is empty, obtain a run
-//	   of pages from the mheap to use for the mspan.
-//
-//	4. If the mheap is empty or has no page runs large enough,
-//	   allocate a new group of pages (at least 1MB) from the
-//	   operating system. Allocating a large run of pages
-//	   amortizes the cost of talking to the operating system.
-//
-// Sweeping an mspan and freeing objects on it proceeds up a similar
-// hierarchy:
-//
-//	1. If the mspan is being swept in response to allocation, it
-//	   is returned to the mcache to satisfy the allocation.
-//
-//	2. Otherwise, if the mspan still has allocated objects in it,
-//	   it is placed on the mcentral free list for the mspan's size
-//	   class.
-//
-//	3. Otherwise, if all objects in the mspan are free, the mspan's
-//	   pages are returned to the mheap and the mspan is now dead.
-//
-// Allocating and freeing a large object uses the mheap
-// directly, bypassing the mcache and mcentral.
-//
-// If mspan.needzero is false, then free object slots in the mspan are
-// already zeroed. Otherwise if needzero is true, objects are zeroed as
-// they are allocated. There are various benefits to delaying zeroing
-// this way:
-//
-//	1. Stack frame allocation can avoid zeroing altogether.
-//
-//	2. It exhibits better temporal locality, since the program is
-//	   probably about to write to the memory.
-//
-//	3. We don't zero pages that never get reused.
+/**
+ * The main allocator works in runs of pages.
+ * Small allocation sizes (up to and including 32 kB) are
+ * rounded to one of about 70 size classes, each of which
+ * has its own free set of objects of exactly that size.
+ * Any free page of memory can be split into a set of objects
+ * of one size class, which are then managed using a free bitmap.
+ *
+ * The allocator's data structures are:
+ *
+ * 	fixalloc: a free-list allocator for fixed-size off-heap objects,
+ * 		used to manage storage used by the allocator.
+ * 	mheap: the malloc heap, managed at page (8192-byte) granularity.
+ * 	mspan: a run of in-use pages managed by the mheap.
+ * 	mcentral: collects all spans of a given size class.
+ * 	mcache: a per-P cache of mspans with free space.
+ * 	mstats: allocation statistics.
+ *
+ * Allocating a small object proceeds up a hierarchy of caches:
+ *
+ * 	1. Round the size up to one of the small size classes
+ * 	   and look in the corresponding mspan in this P's mcache.
+ * 	   Scan the mspan's free bitmap to find a free slot.
+ * 	   If there is a free slot, allocate it.
+ * 	   This can all be done without acquiring a lock.
+ *
+ * 	2. If the mspan has no free slots, obtain a new mspan
+ * 	   from the mcentral's list of mspans of the required size
+ * 	   class that have free space.
+ * 	   Obtaining a whole span amortizes the cost of locking
+ * 	   the mcentral.
+ *
+ * 	3. If the mcentral's mspan list is empty, obtain a run
+ * 	   of pages from the mheap to use for the mspan.
+ *
+ * 	4. If the mheap is empty or has no page runs large enough,
+ * 	   allocate a new group of pages (at least 1MB) from the
+ * 	   operating system. Allocating a large run of pages
+ * 	   amortizes the cost of talking to the operating system.
+ *
+ * Sweeping an mspan and freeing objects on it proceeds up a similar
+ * hierarchy:
+ *
+ * 	1. If the mspan is being swept in response to allocation, it
+ * 	   is returned to the mcache to satisfy the allocation.
+ *
+ * 	2. Otherwise, if the mspan still has allocated objects in it,
+ * 	   it is placed on the mcentral free list for the mspan's size
+ * 	   class.
+ *
+ * 	3. Otherwise, if all objects in the mspan are free, the mspan's
+ * 	   pages are returned to the mheap and the mspan is now dead.
+ *
+ * Allocating and freeing a large object uses the mheap
+ * directly, bypassing the mcache and mcentral.
+ *
+ * If mspan.needzero is false, then free object slots in the mspan are
+ * already zeroed. Otherwise if needzero is true, objects are zeroed as
+ * they are allocated. There are various benefits to delaying zeroing
+ * this way:
+ *
+ * 	1. Stack frame allocation can avoid zeroing altogether.
+ *
+ * 	2. It exhibits better temporal locality, since the program is
+ * 	   probably about to write to the memory.
+ *
+ * 	3. We don't zero pages that never get reused.
+ */
 
-// Virtual memory layout
-//
-// The heap consists of a set of arenas, which are 64MB on 64-bit and
-// 4MB on 32-bit (heapArenaBytes). Each arena's start address is also
-// aligned to the arena size.
-//
-// Each arena has an associated heapArena object that stores the
-// metadata for that arena: the heap bitmap for all words in the arena
-// and the span map for all pages in the arena. heapArena objects are
-// themselves allocated off-heap.
-//
-// Since arenas are aligned, the address space can be viewed as a
-// series of arena frames. The arena map (mheap_.arenas) maps from
-// arena frame number to *heapArena, or nil for parts of the address
-// space not backed by the Gecko heap. The arena map is structured as a
-// two-level array consisting of a "L1" arena map and many "L2" arena
-// maps; however, since arenas are large, on many architectures, the
-// arena map consists of a single, large L2 map.
-//
-// The arena map covers the entire possible address space, allowing
-// the Gecko heap to use any part of the address space. The allocator
-// attempts to keep arenas contiguous so that large spans (and hence
-// large objects) can cross arenas.
+/**
+ * Virtual memory layout
+ *
+ * The heap consists of a set of arenas, which are 64MB on 64-bit and
+ * 4MB on 32-bit (heapArenaBytes). Each arena's start address is also
+ * aligned to the arena size.
+ *
+ * Each arena has an associated heapArena object that stores the
+ * metadata for that arena: the heap bitmap for all words in the arena
+ * and the span map for all pages in the arena. heapArena objects are
+ * themselves allocated off-heap.
+ *
+ * Since arenas are aligned, the address space can be viewed as a
+ * series of arena frames. The arena map (mheap_.arenas) maps from
+ * arena frame number to *heapArena, or nil for parts of the address
+ * space not backed by the Gecko heap. The arena map is structured as a
+ * two-level array consisting of a "L1" arena map and many "L2" arena
+ * maps; however, since arenas are large, on many architectures, the
+ * arena map consists of a single, large L2 map.
+ *
+ * The arena map covers the entire possible address space, allowing
+ * the Gecko heap to use any part of the address space. The allocator
+ * attempts to keep arenas contiguous so that large spans (and hence
+ * large objects) can cross arenas.
+ */
 
 package runtime
 
@@ -133,23 +139,27 @@ const (
 	// Per-P, per order stack segment cache size.
 	_StackCacheSize = 32 * 1024
 
-	// Number of orders that get caching. Order 0 is FixedStack
-	// and each successive order is twice as large.
-	// We want to cache 2KB, 4KB, 8KB, and 16KB stacks. Larger stacks
-	// will be allocated directly.
-	// Since FixedStack is different on different systems, we
-	// must vary NumStackOrders to keep the same maximum cached size.
-	//   OS               | FixedStack | NumStackOrders
-	//   -----------------+------------+---------------
-	//   linux/darwin/bsd | 2KB        | 4
-	//   windows/32       | 4KB        | 3
-	//   windows/64       | 8KB        | 2
-	//   plan9            | 4KB        | 3
+	/**
+	 * Number of orders that get caching. Order 0 is FixedStack
+	 * and each successive order is twice as large.
+	 * We want to cache 2KB, 4KB, 8KB, and 16KB stacks. Larger stacks
+	 * will be allocated directly.
+	 * Since FixedStack is different on different systems, we
+	 * must vary NumStackOrders to keep the same maximum cached size.
+	 *   OS               | FixedStack | NumStackOrders
+	 *   -----------------+------------+---------------
+	 *   linux/darwin/bsd | 2KB        | 4
+	 *   windows/32       | 4KB        | 3
+	 *   windows/64       | 8KB        | 2
+	 *   plan9            | 4KB        | 3
+	 */
 	_NumStackOrders = 4 - goarch.PtrSize/4*goos.IsWindows - 1*goos.IsPlan9
 
-	// heapAddrBits is the number of bits in a heap address, and
-	// maxAlloc the maximum size of an allocation.
-	// See internal/runtime/sys.
+	/**
+	 * heapAddrBits is the number of bits in a heap address, and
+	 * maxAlloc the maximum size of an allocation.
+	 * See internal/runtime/sys.
+	 */
 	heapAddrBits = sys.HeapAddrBits
 	maxAlloc     = sys.MaxAlloc
 
@@ -171,29 +181,33 @@ const (
 	//         wasm32         32       512KB           1  8192 (32KB)
 	//  openbsd/arm64         39         4MB           1  128K  (1MB)
 
-	// heapArenaBytes is the size of a heap arena. The heap
-	// consists of mappings of size heapArenaBytes, aligned to
-	// heapArenaBytes. The initial heap mapping is one arena.
-	//
-	// This is currently 64MB on 64-bit non-Windows, 4MB on
-	// 32-bit and on Windows, and 512KB on Wasm. We use smaller
-	// arenas on Windows because all committed memory is charged
-	// to the process, even if it's not touched. Hence, for
-	// processes with small heaps, the mapped arena space needs
-	// to be commensurate. This is particularly important with
-	// the race detector, since it significantly amplifies the
-	// cost of committed memory. We use smaller arenas on Wasm
-	// because some Wasm programs have very small heap, and
-	// everything in the Wasm linear memory is charged.
+	/**
+	 * heapArenaBytes is the size of a heap arena. The heap
+	 * consists of mappings of size heapArenaBytes, aligned to
+	 * heapArenaBytes. The initial heap mapping is one arena.
+	 *
+	 * This is currently 64MB on 64-bit non-Windows, 4MB on
+	 * 32-bit and on Windows, and 512KB on Wasm. We use smaller
+	 * arenas on Windows because all committed memory is charged
+	 * to the process, even if it's not touched. Hence, for
+	 * processes with small heaps, the mapped arena space needs
+	 * to be commensurate. This is particularly important with
+	 * the race detector, since it significantly amplifies the
+	 * cost of committed memory. We use smaller arenas on Wasm
+	 * because some Wasm programs have very small heap, and
+	 * everything in the Wasm linear memory is charged.
+	 */
 	heapArenaBytes = 1 << logHeapArenaBytes
 
 	heapArenaWords = heapArenaBytes / goarch.PtrSize
 
-	// logHeapArenaBytes is log_2 of heapArenaBytes. For clarity,
-	// prefer using heapArenaBytes where possible (we need the
-	// constant to compute some other constants).
-	// Migration note: drift ported from the shipped goroot:
-	// wasm32 gets the 512KB arena (logHeapArenaBytes 19) like wasm.
+	/**
+	 * logHeapArenaBytes is log_2 of heapArenaBytes. For clarity,
+	 * prefer using heapArenaBytes where possible (we need the
+	 * constant to compute some other constants).
+	 * Migration note: drift ported from the shipped goroot:
+	 * wasm32 gets the 512KB arena (logHeapArenaBytes 19) like wasm.
+	 */
 	logHeapArenaBytes = (6+20)*(_64bit*(1-goos.IsWindows)*(1-goarch.IsWasm)*(1-goos.IsIos*goarch.IsArm64)*(1-goos.IsOpenbsd*goarch.IsArm64)) +
 		(2+20)*(_64bit*goos.IsWindows+goarch.IsArm64*goos.IsOpenbsd) +
 		(2+20)*((1-_64bit)*(1-goarch.IsWasm32)) +
@@ -205,152 +219,178 @@ const (
 
 	pagesPerArena = heapArenaBytes / pageSize
 
-	// arenaL1Bits is the number of bits of the arena number
-	// covered by the first level arena map.
-	//
-	// This number should be small, since the first level arena
-	// map requires PtrSize*(1<<arenaL1Bits) of space in the
-	// binary's BSS. It can be zero, in which case the first level
-	// index is effectively unused. There is a performance benefit
-	// to this, since the generated code can be more efficient,
-	// but comes at the cost of having a large L2 mapping.
-	//
-	// We use the L1 map on 64-bit Windows because the arena size
-	// is small, but the address space is still 48 bits, and
-	// there's a high cost to having a large L2.
+	/**
+	 * arenaL1Bits is the number of bits of the arena number
+	 * covered by the first level arena map.
+	 *
+	 * This number should be small, since the first level arena
+	 * map requires PtrSize*(1<<arenaL1Bits) of space in the
+	 * binary's BSS. It can be zero, in which case the first level
+	 * index is effectively unused. There is a performance benefit
+	 * to this, since the generated code can be more efficient,
+	 * but comes at the cost of having a large L2 mapping.
+	 *
+	 * We use the L1 map on 64-bit Windows because the arena size
+	 * is small, but the address space is still 48 bits, and
+	 * there's a high cost to having a large L2.
+	 */
 	arenaL1Bits = 6 * (_64bit * goos.IsWindows)
 
-	// arenaL2Bits is the number of bits of the arena number
-	// covered by the second level arena index.
-	//
-	// The size of each arena map allocation is proportional to
-	// 1<<arenaL2Bits, so it's important that this not be too
-	// large. 48 bits leads to 32MB arena index allocations, which
-	// is about the practical threshold.
+	/**
+	 * arenaL2Bits is the number of bits of the arena number
+	 * covered by the second level arena index.
+	 *
+	 * The size of each arena map allocation is proportional to
+	 * 1<<arenaL2Bits, so it's important that this not be too
+	 * large. 48 bits leads to 32MB arena index allocations, which
+	 * is about the practical threshold.
+	 */
 	arenaL2Bits = heapAddrBits - logHeapArenaBytes - arenaL1Bits
 
 	// arenaL1Shift is the number of bits to shift an arena frame
 	// number by to compute an index into the first level arena map.
 	arenaL1Shift = arenaL2Bits
 
-	// arenaBits is the total bits in a combined arena map index.
-	// This is split between the index into the L1 arena map and
-	// the L2 arena map.
+	/**
+	 * arenaBits is the total bits in a combined arena map index.
+	 * This is split between the index into the L1 arena map and
+	 * the L2 arena map.
+	 */
 	arenaBits = arenaL1Bits + arenaL2Bits
 )
 
-// Migration note: named array type so conversions can spell it;
-// the direct compiler rejects shift expressions in conversion
-// array lengths.
+/**
+ * Migration note: named array type so conversions can spell it;
+ * the direct compiler rejects shift expressions in conversion
+ * array lengths.
+ */
 type HeapArenaL2 ([1 << arenaL2Bits]*HeapArena)
 
 const (
 
-	// arenaBaseOffset is the pointer value that corresponds to
-	// index 0 in the heap arena map.
-	//
-	// On amd64, the address space is 48 bits, sign extended to 64
-	// bits. This offset lets us handle "negative" addresses (or
-	// high addresses if viewed as unsigned).
-	//
-	// On aix/ppc64, this offset allows to keep the heapAddrBits to
-	// 48. Otherwise, it would be 60 in order to handle mmap addresses
-	// (in range 0x0a00000000000000 - 0x0afffffffffffff). But in this
-	// case, the memory reserved in (s *pageAlloc).init for chunks
-	// is causing important slowdowns.
-	//
-	// On other platforms, the user address space is contiguous
-	// and starts at 0, so no offset is necessary.
+	/**
+	 * arenaBaseOffset is the pointer value that corresponds to
+	 * index 0 in the heap arena map.
+	 *
+	 * On amd64, the address space is 48 bits, sign extended to 64
+	 * bits. This offset lets us handle "negative" addresses (or
+	 * high addresses if viewed as unsigned).
+	 *
+	 * On aix/ppc64, this offset allows to keep the heapAddrBits to
+	 * 48. Otherwise, it would be 60 in order to handle mmap addresses
+	 * (in range 0x0a00000000000000 - 0x0afffffffffffff). But in this
+	 * case, the memory reserved in (s *pageAlloc).init for chunks
+	 * is causing important slowdowns.
+	 *
+	 * On other platforms, the user address space is contiguous
+	 * and starts at 0, so no offset is necessary.
+	 */
 	arenaBaseOffset = 0xffff800000000000*goarch.IsAmd64 + 0x0a00000000000000*goos.IsAix
 	// A typed version of this constant that will make it into DWARF (for viewcore).
 	arenaBaseOffsetUintptr = uintptr(arenaBaseOffset)
 
-	// Max number of threads to run garbage collection.
-	// 2, 3, and 4 are all plausible maximums depending
-	// on the hardware details of the machine. The garbage
-	// collector scales well to 32 cpus.
+	/**
+	 * Max number of threads to run garbage collection.
+	 * 2, 3, and 4 are all plausible maximums depending
+	 * on the hardware details of the machine. The garbage
+	 * collector scales well to 32 cpus.
+	 */
 	_MaxGcproc = 32
 
-	// minLegalPointer is the smallest possible legal pointer.
-	// This is the smallest possible architectural page size,
-	// since we assume that the first page is never mapped.
-	//
-	// This should agree with minZeroPage in the compiler.
+	/**
+	 * minLegalPointer is the smallest possible legal pointer.
+	 * This is the smallest possible architectural page size,
+	 * since we assume that the first page is never mapped.
+	 *
+	 * This should agree with minZeroPage in the compiler.
+	 */
 	minLegalPointer: uintptr = 4096
 
-	// minHeapForMetadataHugePages sets a threshold on when certain kinds of
-	// heap metadata, currently the arenas map L2 entries and page alloc bitmap
-	// mappings, are allowed to be backed by huge pages. If the heap goal ever
-	// exceeds this threshold, then huge pages are enabled.
-	//
-	// These numbers are chosen with the assumption that huge pages are on the
-	// order of a few MiB in size.
-	//
-	// The kind of metadata this applies to has a very low overhead when compared
-	// to address space used, but their constant overheads for small heaps would
-	// be very high if they were to be backed by huge pages (e.g. a few MiB makes
-	// a huge difference for an 8 MiB heap, but barely any difference for a 1 GiB
-	// heap). The benefit of huge pages is also not worth it for small heaps,
-	// because only a very, very small part of the metadata is used for small heaps.
-	//
-	// N.B. If the heap goal exceeds the threshold then shrinks to a very small size
-	// again, then huge pages will still be enabled for this mapping. The reason is that
-	// there's no point unless we're also returning the physical memory for these
-	// metadata mappings back to the OS. That would be quite complex to do in general
-	// as the heap is likely fragmented after a reduction in heap size.
+	/**
+	 * minHeapForMetadataHugePages sets a threshold on when certain kinds of
+	 * heap metadata, currently the arenas map L2 entries and page alloc bitmap
+	 * mappings, are allowed to be backed by huge pages. If the heap goal ever
+	 * exceeds this threshold, then huge pages are enabled.
+	 *
+	 * These numbers are chosen with the assumption that huge pages are on the
+	 * order of a few MiB in size.
+	 *
+	 * The kind of metadata this applies to has a very low overhead when compared
+	 * to address space used, but their constant overheads for small heaps would
+	 * be very high if they were to be backed by huge pages (e.g. a few MiB makes
+	 * a huge difference for an 8 MiB heap, but barely any difference for a 1 GiB
+	 * heap). The benefit of huge pages is also not worth it for small heaps,
+	 * because only a very, very small part of the metadata is used for small heaps.
+	 *
+	 * N.B. If the heap goal exceeds the threshold then shrinks to a very small size
+	 * again, then huge pages will still be enabled for this mapping. The reason is that
+	 * there's no point unless we're also returning the physical memory for these
+	 * metadata mappings back to the OS. That would be quite complex to do in general
+	 * as the heap is likely fragmented after a reduction in heap size.
+	 */
 	minHeapForMetadataHugePages = 1 << 30
 
 	// randomizeHeapBase indicates if the heap base address should be randomized.
 	// See comment in mallocinit for how the randomization is performed.
 	randomizeHeapBase = goexperiment.RandomizedHeapBase64 && goarch.PtrSize == 8 && !isSbrkPlatform && !raceenabled && !msanenabled && !asanenabled
 
-	// randHeapAddrBits is the number of address bits usable by the randomized
-	// heap base. heapAddrBits is 48 on most platforms, but we only use 47 of
-	// those bits in order to provide a good amount of room for the heap to
-	// grow contiguously. On amd64, there are 48 bits, but the top bit is sign
-	// extended, so we throw away another bit, just to be safe.
+	/**
+	 * randHeapAddrBits is the number of address bits usable by the randomized
+	 * heap base. heapAddrBits is 48 on most platforms, but we only use 47 of
+	 * those bits in order to provide a good amount of room for the heap to
+	 * grow contiguously. On amd64, there are 48 bits, but the top bit is sign
+	 * extended, so we throw away another bit, just to be safe.
+	 */
 	randHeapAddrBits = heapAddrBits - 1 - goarch.IsAmd64
 
-	// randHeapBasePrefixMask clears the top byte of the randomized heap base
-	// address -- the byte hint generation replaces with randHeapBasePrefix+i.
-	// The prefix occupies bits [randHeapAddrBits-8, randHeapAddrBits), so the
-	// mask must be defined from randHeapAddrBits, not heapAddrBits: a wider
-	// mask would let stray randHeapBase bits overlap the prefix byte in the
-	// OR that hint generation performs, and wherever such a stray bit is 1,
-	// the corresponding bit of every generated prefix is forced to 1,
-	// collapsing distinct prefixes into duplicate hint addresses.
+	/**
+	 * randHeapBasePrefixMask clears the top byte of the randomized heap base
+	 * address -- the byte hint generation replaces with randHeapBasePrefix+i.
+	 * The prefix occupies bits [randHeapAddrBits-8, randHeapAddrBits), so the
+	 * mask must be defined from randHeapAddrBits, not heapAddrBits: a wider
+	 * mask would let stray randHeapBase bits overlap the prefix byte in the
+	 * OR that hint generation performs, and wherever such a stray bit is 1,
+	 * the corresponding bit of every generated prefix is forced to 1,
+	 * collapsing distinct prefixes into duplicate hint addresses.
+	 */
 	randHeapBasePrefixMask = ^uintptr(0xff << (randHeapAddrBits - 8))
 )
 
-// physPageSize is the size in bytes of the OS's physical pages.
-// Mapping and unmapping operations must be done at multiples of
-// physPageSize.
-//
-// This must be set by the OS init code (typically in osinit) before
-// mallocinit.
+/**
+ * physPageSize is the size in bytes of the OS's physical pages.
+ * Mapping and unmapping operations must be done at multiples of
+ * physPageSize.
+ *
+ * This must be set by the OS init code (typically in osinit) before
+ * mallocinit.
+ */
 var physPageSize: uintptr
 
-// physHugePageSize is the size in bytes of the OS's default physical huge
-// page size whose allocation is opaque to the application. It is assumed
-// and verified to be a power of two.
-//
-// If set, this must be set by the OS init code (typically in osinit) before
-// mallocinit. However, setting it at all is optional, and leaving the default
-// value is always safe (though potentially less efficient).
-//
-// Since physHugePageSize is always assumed to be a power of two,
-// physHugePageShift is defined as physHugePageSize == 1 << physHugePageShift.
-// The purpose of physHugePageShift is to avoid doing divisions in
-// performance critical functions.
+/**
+ * physHugePageSize is the size in bytes of the OS's default physical huge
+ * page size whose allocation is opaque to the application. It is assumed
+ * and verified to be a power of two.
+ *
+ * If set, this must be set by the OS init code (typically in osinit) before
+ * mallocinit. However, setting it at all is optional, and leaving the default
+ * value is always safe (though potentially less efficient).
+ *
+ * Since physHugePageSize is always assumed to be a power of two,
+ * physHugePageShift is defined as physHugePageSize == 1 << physHugePageShift.
+ * The purpose of physHugePageShift is to avoid doing divisions in
+ * performance critical functions.
+ */
 var (
 	physHugePageSize: uintptr
 	physHugePageShift: uint
 )
 
 var (
-	// heapRandSeed is a random value that is populated in mallocinit if
-	// randomizeHeapBase is set. It is used in mallocinit, and mheap.grow, to
-	// randomize the base heap address.
+	/**
+	 * heapRandSeed is a random value that is populated in mallocinit if
+	 * randomizeHeapBase is set. It is used in mallocinit, and mheap.grow, to
+	 * randomize the base heap address.
+	 */
 	heapRandSeed: uintptr
 	heapRandSeedBitsRemaining: int
 )
@@ -365,10 +405,12 @@ func nextHeapRandBits(bits: int): uintptr {
 	return r
 }
 
-// Migration note: the print/println builtin has no spelling in
-// this package (it would inject helpers), so debug output below
-// and elsewhere in this file uses printlock/printstring and the
-// other runtime print functions directly.
+/**
+ * Migration note: the print/println builtin has no spelling in
+ * this package (it would inject helpers), so debug output below
+ * and elsewhere in this file uses printlock/printstring and the
+ * other runtime print functions directly.
+ */
 
 func mallocinit() {
 	if (gc.SizeClassToSize[tinySizeClass] != maxTinySize) {
@@ -421,10 +463,12 @@ func mallocinit() {
 		throwRuntime("bad system huge page size")
 	}
 	if (physHugePageSize > maxPhysHugePageSize) {
-		// physHugePageSize is greater than the maximum supported huge page size.
-		// Don't throw here, like in the other cases, since a system configured
-		// in this way isn't wrong, we just don't have the code to support them.
-		// Instead, silently set the huge page size to zero.
+		/**
+		 * physHugePageSize is greater than the maximum supported huge page size.
+		 * Don't throw here, like in the other cases, since a system configured
+		 * in this way isn't wrong, we just don't have the code to support them.
+		 * Instead, silently set the huge page size to zero.
+		 */
 		physHugePageSize = 0
 	}
 	if (physHugePageSize != 0) {
@@ -454,12 +498,14 @@ func mallocinit() {
 		printunlock()
 		throwRuntime("bad pagesPerReclaimerChunk")
 	}
-	// Check that the minimum size (exclusive) for a malloc header is also
-	// a size class boundary. This is important to making sure checks align
-	// across different parts of the runtime.
-	//
-	// While we're here, also check to make sure all these size classes'
-	// span sizes are one page. Some code relies on this.
+	/**
+	 * Check that the minimum size (exclusive) for a malloc header is also
+	 * a size class boundary. This is important to making sure checks align
+	 * across different parts of the runtime.
+	 *
+	 * While we're here, also check to make sure all these size classes'
+	 * span sizes are one page. Some code relies on this.
+	 */
 	var minSizeForMallocHeaderIsSizeClass = false
 	var sizeClassesUpToMinSizeForMallocHeaderAreOnePage = true
 	var i = 0
@@ -502,64 +548,66 @@ func mallocinit() {
 		// Don't generate hints on sbrk platforms. We can
 		// only grow the break sequentially.
 	} else if (goarch.PtrSize == 8) {
-		// On a 64-bit machine, we pick the following hints
-		// because:
-		//
-		// 1. Starting from the middle of the address space
-		// makes it easier to grow out a contiguous range
-		// without running in to some other mapping.
-		//
-		// 2. This makes Gecko heap addresses more easily
-		// recognizable when debugging.
-		//
-		// 3. Stack scanning in gccgo is still conservative,
-		// so it's important that addresses be distinguishable
-		// from other data.
-		//
-		// Starting at 0x00c0 means that the valid memory addresses
-		// will begin 0x00c0, 0x00c1, ...
-		// In little-endian, that's c0 00, c1 00, ... None of those are valid
-		// UTF-8 sequences, and they are otherwise as far away from
-		// ff (likely a common byte) as possible. If that fails, we try other 0xXXc0
-		// addresses. An earlier attempt to use 0x11f8 caused out of memory errors
-		// on OS X during thread allocations.  0x00c0 causes conflicts with
-		// AddressSanitizer which reserves all memory up to 0x0100.
-		// These choices reduce the odds of a conservative garbage collector
-		// not collecting memory because some non-pointer block of memory
-		// had a bit pattern that matched a memory address.
-		//
-		// However, on arm64, we ignore all this advice above and slam the
-		// allocation at 0x40 << 32 because when using 4k pages with 3-level
-		// translation buffers, the user address space is limited to 39 bits
-		// On ios/arm64, the address space is even smaller.
-		//
-		// On AIX, mmaps starts at 0x0A00000000000000 for 64-bit.
-		// processes.
-		//
-		// Space mapped for user arenas comes immediately after the range
-		// originally reserved for the regular heap when race mode is not
-		// enabled because user arena chunks can never be used for regular heap
-		// allocations and we want to avoid fragmenting the address space.
-		//
-		// In race mode we have no choice but to just use the same hints because
-		// the race detector requires that the heap be mapped contiguously.
-		//
-		// If randomizeHeapBase is set, we attempt to randomize the base address
-		// as much as possible. We do this by generating a random uint64 via
-		// bootstrapRand and using it's bits to randomize portions of the base
-		// address as follows:
-		//   * We first generate a random heapArenaBytes aligned address that we use for
-		//     generating the hints.
-		//   * On the first call to mheap.grow, we then generate a random PallocChunkBytes
-		//     aligned offset into the mmap'd heap region, which we use as the base for
-		//     the heap region.
-		//   * We then select a page offset in that PallocChunkBytes region to start the
-		//     heap at, and mark all the pages up to that offset as allocated.
-		//
-		// Our final randomized "heap base address" becomes the first byte of
-		// the first available page returned by the page allocator. This results
-		// in an address with at least heapAddrBits-gc.PageShift-2-(1*gkarch.IsAmd64)
-		// bits of entropy.
+		/**
+		 * On a 64-bit machine, we pick the following hints
+		 * because:
+		 *
+		 * 1. Starting from the middle of the address space
+		 * makes it easier to grow out a contiguous range
+		 * without running in to some other mapping.
+		 *
+		 * 2. This makes Gecko heap addresses more easily
+		 * recognizable when debugging.
+		 *
+		 * 3. Stack scanning in gccgo is still conservative,
+		 * so it's important that addresses be distinguishable
+		 * from other data.
+		 *
+		 * Starting at 0x00c0 means that the valid memory addresses
+		 * will begin 0x00c0, 0x00c1, ...
+		 * In little-endian, that's c0 00, c1 00, ... None of those are valid
+		 * UTF-8 sequences, and they are otherwise as far away from
+		 * ff (likely a common byte) as possible. If that fails, we try other 0xXXc0
+		 * addresses. An earlier attempt to use 0x11f8 caused out of memory errors
+		 * on OS X during thread allocations.  0x00c0 causes conflicts with
+		 * AddressSanitizer which reserves all memory up to 0x0100.
+		 * These choices reduce the odds of a conservative garbage collector
+		 * not collecting memory because some non-pointer block of memory
+		 * had a bit pattern that matched a memory address.
+		 *
+		 * However, on arm64, we ignore all this advice above and slam the
+		 * allocation at 0x40 << 32 because when using 4k pages with 3-level
+		 * translation buffers, the user address space is limited to 39 bits
+		 * On ios/arm64, the address space is even smaller.
+		 *
+		 * On AIX, mmaps starts at 0x0A00000000000000 for 64-bit.
+		 * processes.
+		 *
+		 * Space mapped for user arenas comes immediately after the range
+		 * originally reserved for the regular heap when race mode is not
+		 * enabled because user arena chunks can never be used for regular heap
+		 * allocations and we want to avoid fragmenting the address space.
+		 *
+		 * In race mode we have no choice but to just use the same hints because
+		 * the race detector requires that the heap be mapped contiguously.
+		 *
+		 * If randomizeHeapBase is set, we attempt to randomize the base address
+		 * as much as possible. We do this by generating a random uint64 via
+		 * bootstrapRand and using it's bits to randomize portions of the base
+		 * address as follows:
+		 *   * We first generate a random heapArenaBytes aligned address that we use for
+		 *     generating the hints.
+		 *   * On the first call to mheap.grow, we then generate a random PallocChunkBytes
+		 *     aligned offset into the mmap'd heap region, which we use as the base for
+		 *     the heap region.
+		 *   * We then select a page offset in that PallocChunkBytes region to start the
+		 *     heap at, and mark all the pages up to that offset as allocated.
+		 *
+		 * Our final randomized "heap base address" becomes the first byte of
+		 * the first available page returned by the page allocator. This results
+		 * in an address with at least heapAddrBits-gc.PageShift-2-(1*gkarch.IsAmd64)
+		 * bits of entropy.
+		 */
 		var randHeapBase: uintptr
 		var randHeapBasePrefix: byte
 		if (randomizeHeapBase) {
@@ -576,11 +624,13 @@ func mallocinit() {
 		}
 		var vmaSize: int
 		if (GOARCH == "riscv64") {
-			// Identify which memory layout is in use based on the system
-			// stack address, knowing that the bottom half of virtual memory
-			// is user space. This should result in 39, 48 or 57. It may be
-			// possible to use RISCV_HWPROBE_KEY_HIGHEST_VIRT_ADDRESS at some
-			// point in the future - for now use the system stack address.
+			/**
+			 * Identify which memory layout is in use based on the system
+			 * stack address, knowing that the bottom half of virtual memory
+			 * is user space. This should result in 39, 48 or 57. It may be
+			 * possible to use RISCV_HWPROBE_KEY_HIGHEST_VIRT_ADDRESS at some
+			 * point in the future - for now use the system stack address.
+			 */
 			vmaSize = sys.Len64(uint64(getg().m.g0.stack.hi)) + 1
 			if (raceenabled && vmaSize != 39 && vmaSize != 48) {
 				printlock()
@@ -603,9 +653,11 @@ func mallocinit() {
 				}
 			}
 			case raceenabled: {
-				// The TSAN runtime requires the heap
-				// to be in the range [0x00c000000000,
-				// 0x00e000000000).
+				/**
+				 * The TSAN runtime requires the heap
+				 * to be in the range [0x00c000000000,
+				 * 0x00e000000000).
+				 */
 				p = uintptr(i)<<32 | uintptrMask&(0x00c0<<32)
 				if (p >= uintptrMask&0x00e000000000) {
 					continue
@@ -640,9 +692,11 @@ func mallocinit() {
 				p = uintptr(i)<<40 | uintptrMask&(0x00c0<<32)
 			}
 			}
-			// Switch to generating hints for user arenas if we've gone
-			// through about half the hints. In race mode, take only about
-			// a quarter; we don't have very much space to work with.
+			/**
+			 * Switch to generating hints for user arenas if we've gone
+			 * through about half the hints. In race mode, take only about
+			 * a quarter; we don't have very much space to work with.
+			 */
 			var hintList = &mheap_.arenaHints
 			if ((!raceenabled && i > 0x3f) || (raceenabled && i > 0x5f)) {
 				hintList = &mheap_.userArena.arenaHints
@@ -652,42 +706,48 @@ func mallocinit() {
 			hint.next, (*hintList) = *hintList, hint
 		}
 	} else {
-		// On a 32-bit machine, we're much more concerned
-		// about keeping the usable heap contiguous.
-		// Hence:
-		//
-		// 1. We reserve space for all heapArenas up front so
-		// they don't get interleaved with the heap. They're
-		// ~258MB, so this isn't too bad. (We could reserve a
-		// smaller amount of space up front if this is a
-		// problem.)
-		//
-		// 2. We hint the heap to start right above the end of
-		// the binary so we have the best chance of keeping it
-		// contiguous.
-		//
-		// 3. We try to stake out a reasonably large initial
-		// heap reservation.
+		/**
+		 * On a 32-bit machine, we're much more concerned
+		 * about keeping the usable heap contiguous.
+		 * Hence:
+		 *
+		 * 1. We reserve space for all heapArenas up front so
+		 * they don't get interleaved with the heap. They're
+		 * ~258MB, so this isn't too bad. (We could reserve a
+		 * smaller amount of space up front if this is a
+		 * problem.)
+		 *
+		 * 2. We hint the heap to start right above the end of
+		 * the binary so we have the best chance of keeping it
+		 * contiguous.
+		 *
+		 * 3. We try to stake out a reasonably large initial
+		 * heap reservation.
+		 */
 		const arenaMetaSize = (1 << arenaBits) * unsafe.Sizeof(HeapArena{})
 		var meta = uintptr(sysReserve(null, arenaMetaSize, "heap reservation"))
 		if (meta != 0) {
 			mheap_.heapArenaAlloc.init(meta, arenaMetaSize, true)
 		}
-		// We want to start the arena low, but if we're linked
-		// against C code, it's possible global constructors
-		// have called malloc and adjusted the process' brk.
-		// Query the brk so we can avoid trying to map the
-		// region over it (which will cause the kernel to put
-		// the region somewhere else, likely at a high
-		// address).
+		/**
+		 * We want to start the arena low, but if we're linked
+		 * against C code, it's possible global constructors
+		 * have called malloc and adjusted the process' brk.
+		 * Query the brk so we can avoid trying to map the
+		 * region over it (which will cause the kernel to put
+		 * the region somewhere else, likely at a high
+		 * address).
+		 */
 		var procBrk = sbrk0()
-		// If we ask for the end of the data segment but the
-		// operating system requires a little more space
-		// before we can start allocating, it will give out a
-		// slightly higher pointer. Except QEMU, which is
-		// buggy, as usual: it won't adjust the pointer
-		// upward. So adjust it upward a little bit ourselves:
-		// 1/4 MB to get away from the running binary image.
+		/**
+		 * If we ask for the end of the data segment but the
+		 * operating system requires a little more space
+		 * before we can start allocating, it will give out a
+		 * slightly higher pointer. Except QEMU, which is
+		 * buggy, as usual: it won't adjust the pointer
+		 * upward. So adjust it upward a little bit ourselves:
+		 * 1/4 MB to get away from the running binary image.
+		 */
 		var p = firstmoduledata.end
 		if (p < procBrk) {
 			p = procBrk
@@ -715,10 +775,12 @@ func mallocinit() {
 		var hint = (*ArenaHint)(mheap_.arenaHintAlloc.alloc())
 		hint.addr = p
 		hint.next, mheap_.arenaHints = mheap_.arenaHints, hint
-		// Place the hint for user arenas just after the large reservation.
-		//
-		// While this potentially competes with the hint above, in practice we probably
-		// aren't going to be getting this far anyway on 32-bit platforms.
+		/**
+		 * Place the hint for user arenas just after the large reservation.
+		 *
+		 * While this potentially competes with the hint above, in practice we probably
+		 * aren't going to be getting this far anyway on 32-bit platforms.
+		 */
 		var userArenaHint = (*ArenaHint)(mheap_.arenaHintAlloc.alloc())
 		userArenaHint.addr = p
 		userArenaHint.next, mheap_.userArena.arenaHints = mheap_.userArena.arenaHints, userArenaHint
@@ -728,21 +790,23 @@ func mallocinit() {
 	gcController.memoryLimit.Store(math.MaxInt64)
 }
 
-// sysAlloc allocates heap arena space for at least n bytes. The
-// returned pointer is always heapArenaBytes-aligned and backed by
-// h.arenas metadata. The returned size is always a multiple of
-// heapArenaBytes. sysAlloc returns nil on failure.
-// There is no corresponding free function.
-//
-// hintList is a list of hint addresses for where to allocate new
-// heap arenas. It must be non-nil.
-//
-// sysAlloc returns a memory region in the Reserved state. This region must
-// be transitioned to Prepared and then Ready before use.
-//
-// arenaList is the list the arena should be added to.
-//
-// h must be locked.
+/**
+ * sysAlloc allocates heap arena space for at least n bytes. The
+ * returned pointer is always heapArenaBytes-aligned and backed by
+ * h.arenas metadata. The returned size is always a multiple of
+ * heapArenaBytes. sysAlloc returns nil on failure.
+ * There is no corresponding free function.
+ *
+ * hintList is a list of hint addresses for where to allocate new
+ * heap arenas. It must be non-nil.
+ *
+ * sysAlloc returns a memory region in the Reserved state. This region must
+ * be transitioned to Prepared and then Ready before use.
+ *
+ * arenaList is the list the arena should be added to.
+ *
+ * h must be locked.
+ */
 
 func (h: *Mheap) sysAlloc(n: uintptr, hintList: **ArenaHint, arenaList: *[]ArenaIdx): (v: unsafe.Pointer, size: uintptr) {
 	assertLockHeld(&h.lock)
@@ -751,11 +815,13 @@ func (h: *Mheap) sysAlloc(n: uintptr, hintList: **ArenaHint, arenaList: *[]Arena
 	var mappedAlready: boolean
 	n = alignUp(n, heapArenaBytes)
 	if (hintList == &h.arenaHints) {
-		// First, try the arena pre-reservation.
-		// Newly-used mappings are considered released.
-		//
-		// Only do this if we're using the regular heap arena hints.
-		// This behavior is only for the heap.
+		/**
+		 * First, try the arena pre-reservation.
+		 * Newly-used mappings are considered released.
+		 *
+		 * Only do this if we're using the regular heap arena hints.
+		 * This behavior is only for the heap.
+		 */
 		v = h.arena.alloc(n, heapArenaBytes, &gcController.heapReleased, "heap")
 		if (v != null) {
 			size = n
@@ -788,12 +854,14 @@ func (h: *Mheap) sysAlloc(n: uintptr, hintList: **ArenaHint, arenaList: *[]Arena
 				size = n
 				break
 			}
-			// Failed. Discard this hint and try the next.
-			//
-			// TODO: This would be cleaner if sysReserve could be
-			// told to only return the requested address. In
-			// particular, this is already how Windows behaves, so
-			// it would simplify things there.
+			/**
+			 * Failed. Discard this hint and try the next.
+			 *
+			 * TODO: This would be cleaner if sysReserve could be
+			 * told to only return the requested address. In
+			 * particular, this is already how Windows behaves, so
+			 * it would simplify things there.
+			 */
 			if (v != null) {
 				sysUnreserve(v, n)
 			}
@@ -802,15 +870,19 @@ func (h: *Mheap) sysAlloc(n: uintptr, hintList: **ArenaHint, arenaList: *[]Arena
 		}
 		if (size == 0) {
 			if (raceenabled) {
-				// The race detector assumes the heap lives in
-				// [0x00c000000000, 0x00e000000000), but we
-				// just ran out of hints in this region. Give
-				// a nice failure.
+				/**
+				 * The race detector assumes the heap lives in
+				 * [0x00c000000000, 0x00e000000000), but we
+				 * just ran out of hints in this region. Give
+				 * a nice failure.
+				 */
 				throwRuntime("too many address space collisions for -race mode")
 			}
-			// All of the hints failed, so we'll take any
-			// (sufficiently aligned) address the kernel will give
-			// us.
+			/**
+			 * All of the hints failed, so we'll take any
+			 * (sufficiently aligned) address the kernel will give
+			 * us.
+			 */
 			v, size = sysReserveAligned(null, n, heapArenaBytes, "heap")
 			if (v == null) {
 				return null, 0
@@ -862,14 +934,16 @@ func (h: *Mheap) sysAlloc(n: uintptr, hintList: **ArenaHint, arenaList: *[]Arena
 	for (ri = arenaIndex(uintptr(v)); ri <= arenaIndex(uintptr(v)+size-1); ri++) {
 		var l2 = h.arenas[ri.l1()]
 		if (l2 == null) {
-			// Allocate an L2 arena map.
-			//
-			// Use sysAllocOS instead of sysAlloc or persistentalloc because there's no
-			// statistic we can comfortably account for this space in. With this structure,
-			// we rely on demand paging to avoid large overheads, but tracking which memory
-			// is paged in is too expensive. Trying to account for the whole region means
-			// that it will appear like an enormous memory overhead in statistics, even though
-			// it is not.
+			/**
+			 * Allocate an L2 arena map.
+			 *
+			 * Use sysAllocOS instead of sysAlloc or persistentalloc because there's no
+			 * statistic we can comfortably account for this space in. With this structure,
+			 * we rely on demand paging to avoid large overheads, but tracking which memory
+			 * is paged in is too expensive. Trying to account for the whole region means
+			 * that it will appear like an enormous memory overhead in statistics, even though
+			 * it is not.
+			 */
 			l2 = (*HeapArenaL2)(sysAllocOS(unsafe.Sizeof(*l2), "heap index"))
 			if (l2 == null) {
 				throwRuntime("out of memory allocating heap arena map")
@@ -905,17 +979,21 @@ func (h: *Mheap) sysAlloc(n: uintptr, hintList: **ArenaHint, arenaList: *[]Arena
 			var oldSlice = (*arenaList)
 			(*(*NotInHeapSlice)(unsafe.Pointer(&(*arenaList)))) = NotInHeapSlice{newArray, len((*arenaList)), int(size / goarch.PtrSize)}
 			copy((*arenaList), oldSlice)
-			// Do not free the old backing array because
-			// there may be concurrent readers. Since we
-			// double the array each time, this can lead
-			// to at most 2x waste.
+			/**
+			 * Do not free the old backing array because
+			 * there may be concurrent readers. Since we
+			 * double the array each time, this can lead
+			 * to at most 2x waste.
+			 */
 		}
 		(*arenaList) = (*arenaList)[:len((*arenaList))+1]
 		(*arenaList)[len((*arenaList))-1] = ri
-		// Store atomically just in case an object from the
-		// new heap arena becomes visible before the heap lock
-		// is released (which shouldn't happen, but there's
-		// little downside to this).
+		/**
+		 * Store atomically just in case an object from the
+		 * new heap arena becomes visible before the heap lock
+		 * is released (which shouldn't happen, but there's
+		 * little downside to this).
+		 */
 		atomic.StorepNoWB(unsafe.Pointer(&l2[ri.l2()]), unsafe.Pointer(r))
 	}
 	// Tell the race detector about the new heap memory.
@@ -925,27 +1003,31 @@ func (h: *Mheap) sysAlloc(n: uintptr, hintList: **ArenaHint, arenaList: *[]Arena
 	return
 }
 
-// enableMetadataHugePages enables huge pages for various sources of heap metadata.
-//
-// A note on latency: for sufficiently small heaps (<10s of GiB) this function will take constant
-// time, but may take time proportional to the size of the mapped heap beyond that.
-//
-// This function is idempotent.
-//
-// The heap lock must not be held over this operation, since it will briefly acquire
-// the heap lock.
-//
-// Must be called on the system stack because it acquires the heap lock.
-//
+/**
+ * enableMetadataHugePages enables huge pages for various sources of heap metadata.
+ *
+ * A note on latency: for sufficiently small heaps (<10s of GiB) this function will take constant
+ * time, but may take time proportional to the size of the mapped heap beyond that.
+ *
+ * This function is idempotent.
+ *
+ * The heap lock must not be held over this operation, since it will briefly acquire
+ * the heap lock.
+ *
+ * Must be called on the system stack because it acquires the heap lock.
+ *
+ */
 //go:systemstack
 
 func (h: *Mheap) enableMetadataHugePages() {
 	// Enable huge pages for page structure.
 	h.pages.enableChunkHugePages()
-	// Grab the lock and set arenasHugePages if it's not.
-	//
-	// Once arenasHugePages is set, all new L2 entries will be eligible for
-	// huge pages. We'll set all the old entries after we release the lock.
+	/**
+	 * Grab the lock and set arenasHugePages if it's not.
+	 *
+	 * Once arenasHugePages is set, all new L2 entries will be eligible for
+	 * huge pages. We'll set all the old entries after we release the lock.
+	 */
 	lock(&h.lock)
 	if (h.arenasHugePages) {
 		unlock(&h.lock)
@@ -989,15 +1071,17 @@ func nextFreeFast(s: *Mspan): Gclinkptr {
 	return 0
 }
 
-// nextFree returns the next free object from the cached span if one is available.
-// Otherwise it refills the cache with a span with an available object and
-// returns that object along with a flag indicating that this was a heavy
-// weight allocation. If it is a heavy weight allocation the caller must
-// determine whether a new GC cycle needs to be started or if the GC is active
-// whether this goroutine needs to assist the GC.
-//
-// Must run in a non-preemptible context since otherwise the owner of
-// c could change.
+/**
+ * nextFree returns the next free object from the cached span if one is available.
+ * Otherwise it refills the cache with a span with an available object and
+ * returns that object along with a flag indicating that this was a heavy
+ * weight allocation. If it is a heavy weight allocation the caller must
+ * determine whether a new GC cycle needs to be started or if the GC is active
+ * whether this goroutine needs to assist the GC.
+ *
+ * Must run in a non-preemptible context since otherwise the owner of
+ * c could change.
+ */
 
 func (c: *Mcache) nextFree(spc: SpanClass): (v: Gclinkptr, s: *Mspan, checkGCTrigger: boolean) {
 	s = c.alloc[spc]
@@ -1044,46 +1128,54 @@ func (c: *Mcache) nextFree(spc: SpanClass): (v: Gclinkptr, s: *Mspan, checkGCTri
 	return
 }
 
-// doubleCheckMalloc enables a bunch of extra checks to malloc to double-check
-// that various invariants are upheld.
-//
-// We might consider turning these on by default; many of them previously were.
-// They account for a few % of mallocgc's cost though, which does matter somewhat
-// at scale. (When testing changes to malloc, consider enabling this, and also
-// some function-local 'doubleCheck' consts such as in mbitmap.gk currently.)
+/**
+ * doubleCheckMalloc enables a bunch of extra checks to malloc to double-check
+ * that various invariants are upheld.
+ *
+ * We might consider turning these on by default; many of them previously were.
+ * They account for a few % of mallocgc's cost though, which does matter somewhat
+ * at scale. (When testing changes to malloc, consider enabling this, and also
+ * some function-local 'doubleCheck' consts such as in mbitmap.gk currently.)
+ */
 const doubleCheckMalloc = false
 
-// sizeSpecializedMallocEnabled is the set of conditions where we enable the size-specialized
-// mallocgc implementation: none of the sanitizers should be enabled. The tables used to select
-// the size-specialized malloc function do not compile properly on plan9, so
-// size-specialized malloc is also disabled on plan9.
+/**
+ * sizeSpecializedMallocEnabled is the set of conditions where we enable the size-specialized
+ * mallocgc implementation: none of the sanitizers should be enabled. The tables used to select
+ * the size-specialized malloc function do not compile properly on plan9, so
+ * size-specialized malloc is also disabled on plan9.
+ */
 const sizeSpecializedMallocEnabled = GOOS != "plan9" && !asanenabled && !raceenabled && !msanenabled && !valgrindenabled
 
-// runtimeFreegcEnabled is the set of conditions where we enable the runtime.freegc
-// implementation and the corresponding allocation-related changes: the experiment must be
-// enabled, and none of the memory sanitizers should be enabled. We allow the race detector,
-// in contrast to sizeSpecializedMallocEnabled.
-// TODO(thepudds): it would be nice to check Valgrind integration, though there are some hints
-// there might not be any canned tests in tree for Gecko's integration with Valgrind.
+/**
+ * runtimeFreegcEnabled is the set of conditions where we enable the runtime.freegc
+ * implementation and the corresponding allocation-related changes: the experiment must be
+ * enabled, and none of the memory sanitizers should be enabled. We allow the race detector,
+ * in contrast to sizeSpecializedMallocEnabled.
+ * TODO(thepudds): it would be nice to check Valgrind integration, though there are some hints
+ * there might not be any canned tests in tree for Gecko's integration with Valgrind.
+ */
 const runtimeFreegcEnabled = goexperiment.RuntimeFreegc && !asanenabled && !msanenabled && !valgrindenabled
 
-// Allocate an object of size bytes.
-// Small objects are allocated from the per-P cache's free lists.
-// Large objects (> 32 kB) are allocated straight from the heap.
-//
-// mallocgc should be an internal detail,
-// but widely used packages access it using linkname.
-// Notable members of the hall of shame include:
-//   - github.com/bytedance/gopkg
-//   - github.com/bytedance/sonic
-//   - github.com/cloudwego/frugal
-//   - github.com/cockroachdb/cockroach
-//   - github.com/cockroachdb/pebble
-//   - github.com/ugorji/gecko/codec
-//
-// Do not remove or change the type signature.
-// See github.com/TheKingDevs/gecko/issue/67401.
-//
+/**
+ * Allocate an object of size bytes.
+ * Small objects are allocated from the per-P cache's free lists.
+ * Large objects (> 32 kB) are allocated straight from the heap.
+ *
+ * mallocgc should be an internal detail,
+ * but widely used packages access it using linkname.
+ * Notable members of the hall of shame include:
+ *   - github.com/bytedance/gopkg
+ *   - github.com/bytedance/sonic
+ *   - github.com/cloudwego/frugal
+ *   - github.com/cockroachdb/cockroach
+ *   - github.com/cockroachdb/pebble
+ *   - github.com/ugorji/gecko/codec
+ *
+ * Do not remove or change the type signature.
+ * See github.com/TheKingDevs/gecko/issue/67401.
+ *
+ */
 //go:linkname mallocgc
 
 func mallocgc(size: uintptr, typ: *_type, needzero: boolean): unsafe.Pointer {
@@ -1109,9 +1201,11 @@ func mallocgc(size: uintptr, typ: *_type, needzero: boolean): unsafe.Pointer {
 			return mallocScanTable[size](size, typ, needzero)
 		}
 	}
-	// It's possible for any malloc to trigger sweeping, which may in
-	// turn queue finalizers. Record this dynamic lock edge.
-	// N.B. Compiled away if lockrank experiment is not enabled.
+	/**
+	 * It's possible for any malloc to trigger sweeping, which may in
+	 * turn queue finalizers. Record this dynamic lock edge.
+	 * N.B. Compiled away if lockrank experiment is not enabled.
+	 */
 	lockRankMayQueueFinalizer()
 	// Pre-malloc debug hooks.
 	if (debug.malloc) {
@@ -1155,9 +1249,11 @@ func mallocgc(size: uintptr, typ: *_type, needzero: boolean): unsafe.Pointer {
 	} else {
 		if (size <= maxSmallSize-gc.MallocHeaderSize) {
 			if (typ == null || !typ.Pointers()) {
-				// tiny allocations might be kept alive by other co-located values.
-				// Make sure secret allocations get zeroed by avoiding the tiny allocator
-				// See github.com/TheKingDevs/gecko/issue/76356
+				/**
+				 * tiny allocations might be kept alive by other co-located values.
+				 * Make sure secret allocations get zeroed by avoiding the tiny allocator
+				 * See github.com/TheKingDevs/gecko/issue/76356
+				 */
 				var gp = getg()
 				if (size < maxTinySize && gp.secret == 0) {
 					x, elemsize = mallocgcTiny(size, typ)
@@ -1229,47 +1325,51 @@ func mallocgcTiny(size: uintptr, typ: *_type): (x: unsafe.Pointer, elemsize: uin
 		}
 	}
 	mp.mallocing = 1
-	// Tiny allocator.
-	//
-	// Tiny allocator combines several tiny allocation requests
-	// into a single memory block. The resulting memory block
-	// is freed when all subobjects are unreachable. The subobjects
-	// must be noscan (don't have pointers), this ensures that
-	// the amount of potentially wasted memory is bounded.
-	//
-	// Size of the memory block used for combining (maxTinySize) is tunable.
-	// Current setting is 16 bytes, which relates to 2x worst case memory
-	// wastage (when all but one subobjects are unreachable).
-	// 8 bytes would result in no wastage at all, but provides less
-	// opportunities for combining.
-	// 32 bytes provides more opportunities for combining,
-	// but can lead to 4x worst case wastage.
-	// The best case winning is 8x regardless of block size.
-	//
-	// Objects obtained from tiny allocator must not be freed explicitly.
-	// So when an object will be freed explicitly, we ensure that
-	// its size >= maxTinySize.
-	//
-	// SetFinalizer has a special case for objects potentially coming
-	// from tiny allocator, it such case it allows to set finalizers
-	// for an inner byte of a memory block.
-	//
-	// The main targets of tiny allocator are small strings and
-	// standalone escaping variables. On a json benchmark
-	// the allocator reduces number of allocations by ~12% and
-	// reduces heap size by ~20%.
+	/**
+	 * Tiny allocator.
+	 *
+	 * Tiny allocator combines several tiny allocation requests
+	 * into a single memory block. The resulting memory block
+	 * is freed when all subobjects are unreachable. The subobjects
+	 * must be noscan (don't have pointers), this ensures that
+	 * the amount of potentially wasted memory is bounded.
+	 *
+	 * Size of the memory block used for combining (maxTinySize) is tunable.
+	 * Current setting is 16 bytes, which relates to 2x worst case memory
+	 * wastage (when all but one subobjects are unreachable).
+	 * 8 bytes would result in no wastage at all, but provides less
+	 * opportunities for combining.
+	 * 32 bytes provides more opportunities for combining,
+	 * but can lead to 4x worst case wastage.
+	 * The best case winning is 8x regardless of block size.
+	 *
+	 * Objects obtained from tiny allocator must not be freed explicitly.
+	 * So when an object will be freed explicitly, we ensure that
+	 * its size >= maxTinySize.
+	 *
+	 * SetFinalizer has a special case for objects potentially coming
+	 * from tiny allocator, it such case it allows to set finalizers
+	 * for an inner byte of a memory block.
+	 *
+	 * The main targets of tiny allocator are small strings and
+	 * standalone escaping variables. On a json benchmark
+	 * the allocator reduces number of allocations by ~12% and
+	 * reduces heap size by ~20%.
+	 */
 	var c = getMCache(mp)
 	var off = c.tinyoffset
 	// Align tiny pointer for required (conservative) alignment.
 	if (size&7 == 0) {
 		off = alignUp(off, 8)
 	} else if (goarch.PtrSize == 4 && size == 12) {
-		// Conservatively align 12-byte objects to 8 bytes on 32-bit
-		// systems so that objects whose first field is a 64-bit
-		// value is aligned to 8 bytes and does not cause a fault on
-		// atomic access. See issue 37262.
-		// TODO(mknyszek): Remove this workaround if/when issue 36606
-		// is resolved.
+		/**
+		 * Conservatively align 12-byte objects to 8 bytes on 32-bit
+		 * systems so that objects whose first field is a 64-bit
+		 * value is aligned to 8 bytes and does not cause a fault on
+		 * atomic access. See issue 37262.
+		 * TODO(mknyszek): Remove this workaround if/when issue 36606
+		 * is resolved.
+		 */
 		off = alignUp(off, 8)
 	} else if (size&3 == 0) {
 		off = alignUp(off, 4)
@@ -1302,39 +1402,47 @@ func mallocgcTiny(size: uintptr, typ: *_type): (x: unsafe.Pointer, elemsize: uin
 		c.tiny = uintptr(x)
 		c.tinyoffset = size
 	}
-	// Ensure that the stores above that initialize x to
-	// type-safe memory and set the heap bits occur before
-	// the caller can make x observable to the garbage
-	// collector. Otherwise, on weakly ordered machines,
-	// the garbage collector could follow a pointer to x,
-	// but see uninitialized memory or stale heap bits.
+	/**
+	 * Ensure that the stores above that initialize x to
+	 * type-safe memory and set the heap bits occur before
+	 * the caller can make x observable to the garbage
+	 * collector. Otherwise, on weakly ordered machines,
+	 * the garbage collector could follow a pointer to x,
+	 * but see uninitialized memory or stale heap bits.
+	 */
 	publicationBarrier()
 	if (writeBarrier.enabled) {
-		// Allocate black during GC.
-		// All slots hold nil so no scanning is needed.
-		// This may be racing with GC so do it atomically if there can be
-		// a race marking the bit.
+		/**
+		 * Allocate black during GC.
+		 * All slots hold nil so no scanning is needed.
+		 * This may be racing with GC so do it atomically if there can be
+		 * a race marking the bit.
+		 */
 		gcmarknewobject(span, uintptr(x))
 	} else {
-		// Track the last free index before the mark phase. This field
-		// is only used by the garbage collector. During the mark phase
-		// this is used by the conservative scanner to filter out objects
-		// that are both free and recently-allocated. It's safe to do that
-		// because we allocate-black if the GC is enabled. The conservative
-		// scanner produces pointers out of thin air, so without additional
-		// synchronization it might otherwise observe a partially-initialized
-		// object, which could crash the program.
+		/**
+		 * Track the last free index before the mark phase. This field
+		 * is only used by the garbage collector. During the mark phase
+		 * this is used by the conservative scanner to filter out objects
+		 * that are both free and recently-allocated. It's safe to do that
+		 * because we allocate-black if the GC is enabled. The conservative
+		 * scanner produces pointers out of thin air, so without additional
+		 * synchronization it might otherwise observe a partially-initialized
+		 * object, which could crash the program.
+		 */
 		span.freeIndexForScan = span.freeindex
 	}
-	// Note cache c only valid while m acquired; see #47302
-	//
-	// N.B. Use the full size because that matches how the GC
-	// will update the mem profile on the "free" side.
-	//
-	// TODO(mknyszek): We should really count the header as part
-	// of gc_sys or something. The code below just pretends it is
-	// internal fragmentation and matches the GC's accounting by
-	// using the whole allocation slot.
+	/**
+	 * Note cache c only valid while m acquired; see #47302
+	 *
+	 * N.B. Use the full size because that matches how the GC
+	 * will update the mem profile on the "free" side.
+	 *
+	 * TODO(mknyszek): We should really count the header as part
+	 * of gc_sys or something. The code below just pretends it is
+	 * internal fragmentation and matches the GC's accounting by
+	 * using the whole allocation slot.
+	 */
 	c.nextSample -= int64(span.elemsize)
 	if (c.nextSample < 0 || MemProfileRate != c.memProfRate) {
 		profilealloc(mp, x, span.elemsize)
@@ -1348,18 +1456,20 @@ func mallocgcTiny(size: uintptr, typ: *_type): (x: unsafe.Pointer, elemsize: uin
 		}
 	}
 	if (raceenabled) {
-		// Pad tinysize allocations so they are aligned with the end
-		// of the tinyalloc region. This ensures that any arithmetic
-		// that goes off the top end of the object will be detectable
-		// by checkptr (issue 38872).
-		// Note that we disable tinyalloc when raceenabled for this to work.
-		// TODO: This padding is only performed when the race detector
-		// is enabled. It would be nice to enable it if any package
-		// was compiled with checkptr, but there's no easy way to
-		// detect that (especially at compile time).
-		// TODO: enable this padding for all allocations, not just
-		// tinyalloc ones. It's tricky because of pointer maps.
-		// Maybe just all noscan objects?
+		/**
+		 * Pad tinysize allocations so they are aligned with the end
+		 * of the tinyalloc region. This ensures that any arithmetic
+		 * that goes off the top end of the object will be detectable
+		 * by checkptr (issue 38872).
+		 * Note that we disable tinyalloc when raceenabled for this to work.
+		 * TODO: This padding is only performed when the race detector
+		 * is enabled. It would be nice to enable it if any package
+		 * was compiled with checkptr, but there's no easy way to
+		 * detect that (especially at compile time).
+		 * TODO: enable this padding for all allocations, not just
+		 * tinyalloc ones. It's tricky because of pointer maps.
+		 * Maybe just all noscan objects?
+		 */
 		x = add(x, span.elemsize-size)
 	}
 	return x, span.elemsize
@@ -1407,39 +1517,47 @@ func mallocgcSmallNoscan(size: uintptr, typ: *_type, needzero: boolean): (x: uns
 	if (needzero && span.needzero != 0) {
 		memclrNoHeapPointers(x, size)
 	}
-	// Ensure that the stores above that initialize x to
-	// type-safe memory and set the heap bits occur before
-	// the caller can make x observable to the garbage
-	// collector. Otherwise, on weakly ordered machines,
-	// the garbage collector could follow a pointer to x,
-	// but see uninitialized memory or stale heap bits.
+	/**
+	 * Ensure that the stores above that initialize x to
+	 * type-safe memory and set the heap bits occur before
+	 * the caller can make x observable to the garbage
+	 * collector. Otherwise, on weakly ordered machines,
+	 * the garbage collector could follow a pointer to x,
+	 * but see uninitialized memory or stale heap bits.
+	 */
 	publicationBarrier()
 	if (writeBarrier.enabled) {
-		// Allocate black during GC.
-		// All slots hold nil so no scanning is needed.
-		// This may be racing with GC so do it atomically if there can be
-		// a race marking the bit.
+		/**
+		 * Allocate black during GC.
+		 * All slots hold nil so no scanning is needed.
+		 * This may be racing with GC so do it atomically if there can be
+		 * a race marking the bit.
+		 */
 		gcmarknewobject(span, uintptr(x))
 	} else {
-		// Track the last free index before the mark phase. This field
-		// is only used by the garbage collector. During the mark phase
-		// this is used by the conservative scanner to filter out objects
-		// that are both free and recently-allocated. It's safe to do that
-		// because we allocate-black if the GC is enabled. The conservative
-		// scanner produces pointers out of thin air, so without additional
-		// synchronization it might otherwise observe a partially-initialized
-		// object, which could crash the program.
+		/**
+		 * Track the last free index before the mark phase. This field
+		 * is only used by the garbage collector. During the mark phase
+		 * this is used by the conservative scanner to filter out objects
+		 * that are both free and recently-allocated. It's safe to do that
+		 * because we allocate-black if the GC is enabled. The conservative
+		 * scanner produces pointers out of thin air, so without additional
+		 * synchronization it might otherwise observe a partially-initialized
+		 * object, which could crash the program.
+		 */
 		span.freeIndexForScan = span.freeindex
 	}
-	// Note cache c only valid while m acquired; see #47302
-	//
-	// N.B. Use the full size because that matches how the GC
-	// will update the mem profile on the "free" side.
-	//
-	// TODO(mknyszek): We should really count the header as part
-	// of gc_sys or something. The code below just pretends it is
-	// internal fragmentation and matches the GC's accounting by
-	// using the whole allocation slot.
+	/**
+	 * Note cache c only valid while m acquired; see #47302
+	 *
+	 * N.B. Use the full size because that matches how the GC
+	 * will update the mem profile on the "free" side.
+	 *
+	 * TODO(mknyszek): We should really count the header as part
+	 * of gc_sys or something. The code below just pretends it is
+	 * internal fragmentation and matches the GC's accounting by
+	 * using the whole allocation slot.
+	 */
 	c.nextSample -= int64(size)
 	if (c.nextSample < 0 || MemProfileRate != c.memProfRate) {
 		profilealloc(mp, x, size)
@@ -1459,19 +1577,23 @@ func mallocgcSmallNoscan(size: uintptr, typ: *_type, needzero: boolean): (x: uns
 // It must only be called if hasReusableNoscan returned true.
 
 func mallocgcSmallNoscanReuse(c: *Mcache, span: *Mspan, spc: SpanClass, size: uintptr, needzero: boolean): unsafe.Pointer {
-	// TODO(thepudds): could nextFreeFast, nextFree and nextReusable return unsafe.Pointer?
-	// Maybe doesn't matter. gclinkptr might be for historical reasons.
-	// Migration note: v is new but span is the parameter, so v is
-	// predeclared and the pair is assigned (no := in Gecko).
+	/**
+	 * TODO(thepudds): could nextFreeFast, nextFree and nextReusable return unsafe.Pointer?
+	 * Maybe doesn't matter. gclinkptr might be for historical reasons.
+	 * Migration note: v is new but span is the parameter, so v is
+	 * predeclared and the pair is assigned (no := in Gecko).
+	 */
 	var v: Gclinkptr
 	v, span = c.nextReusableNoScan(span, spc)
 	var x = unsafe.Pointer(v)
-	// Compensate for the GC assist credit deducted in mallocgc (before calling us and
-	// after we return) because this is not a newly allocated object. We use the full slot
-	// size (elemsize) here because that's what mallocgc deducts overall. Note we only
-	// adjust this when gcBlackenEnabled is true, which follows mallocgc behavior.
-	// TODO(thepudds): a follow-up CL adds a more specific test of our assist credit
-	// handling, including for validating internal fragmentation handling.
+	/**
+	 * Compensate for the GC assist credit deducted in mallocgc (before calling us and
+	 * after we return) because this is not a newly allocated object. We use the full slot
+	 * size (elemsize) here because that's what mallocgc deducts overall. Note we only
+	 * adjust this when gcBlackenEnabled is true, which follows mallocgc behavior.
+	 * TODO(thepudds): a follow-up CL adds a more specific test of our assist credit
+	 * handling, including for validating internal fragmentation handling.
+	 */
 	if (gcBlackenEnabled != 0) {
 		addAssistCredit(size)
 	}
@@ -1482,23 +1604,27 @@ func mallocgcSmallNoscanReuse(c: *Mcache, span: *Mspan, spc: SpanClass, size: ui
 	}
 	// See publicationBarrier comment in mallocgcSmallNoscan.
 	publicationBarrier()
-	// Finish and return. Note that we do not update span.freeIndexForScan, profiling info,
-	// nor do we check gcTrigger.
-	// TODO(thepudds): the current approach is viable for a GKEXPERIMENT, but
-	// means we do not profile reused heap objects. Ultimately, we will need a better
-	// approach for profiling, or at least ensure we are not introducing bias in the
-	// profiled allocations.
-	// TODO(thepudds): related, we probably want to adjust how allocs and frees are counted
-	// in the existing stats. Currently, reused objects are not counted as allocs nor
-	// frees, but instead roughly appear as if the original heap object lived on. We
-	// probably will also want some additional runtime/metrics, and generally think about
-	// user-facing observability & diagnostics, though all this likely can wait for an
-	// official proposal.
+	/**
+	 * Finish and return. Note that we do not update span.freeIndexForScan, profiling info,
+	 * nor do we check gcTrigger.
+	 * TODO(thepudds): the current approach is viable for a GKEXPERIMENT, but
+	 * means we do not profile reused heap objects. Ultimately, we will need a better
+	 * approach for profiling, or at least ensure we are not introducing bias in the
+	 * profiled allocations.
+	 * TODO(thepudds): related, we probably want to adjust how allocs and frees are counted
+	 * in the existing stats. Currently, reused objects are not counted as allocs nor
+	 * frees, but instead roughly appear as if the original heap object lived on. We
+	 * probably will also want some additional runtime/metrics, and generally think about
+	 * user-facing observability & diagnostics, though all this likely can wait for an
+	 * official proposal.
+	 */
 	if (writeBarrier.enabled) {
-		// Allocate black during GC.
-		// All slots hold nil so no scanning is needed.
-		// This may be racing with GC so do it atomically if there can be
-		// a race marking the bit.
+		/**
+		 * Allocate black during GC.
+		 * All slots hold nil so no scanning is needed.
+		 * This may be racing with GC so do it atomically if there can be
+		 * a race marking the bit.
+		 */
 		gcmarknewobject(span, uintptr(x))
 	}
 	return x
@@ -1543,39 +1669,47 @@ func mallocgcSmallScanNoHeader(size: uintptr, typ: *_type): (x: unsafe.Pointer, 
 		c.scanAlloc += heapSetTypeNoHeader(uintptr(x), size, typ, span)
 	}
 	size = uintptr(gc.SizeClassToSize[sizeclass])
-	// Ensure that the stores above that initialize x to
-	// type-safe memory and set the heap bits occur before
-	// the caller can make x observable to the garbage
-	// collector. Otherwise, on weakly ordered machines,
-	// the garbage collector could follow a pointer to x,
-	// but see uninitialized memory or stale heap bits.
+	/**
+	 * Ensure that the stores above that initialize x to
+	 * type-safe memory and set the heap bits occur before
+	 * the caller can make x observable to the garbage
+	 * collector. Otherwise, on weakly ordered machines,
+	 * the garbage collector could follow a pointer to x,
+	 * but see uninitialized memory or stale heap bits.
+	 */
 	publicationBarrier()
 	if (writeBarrier.enabled) {
-		// Allocate black during GC.
-		// All slots hold nil so no scanning is needed.
-		// This may be racing with GC so do it atomically if there can be
-		// a race marking the bit.
+		/**
+		 * Allocate black during GC.
+		 * All slots hold nil so no scanning is needed.
+		 * This may be racing with GC so do it atomically if there can be
+		 * a race marking the bit.
+		 */
 		gcmarknewobject(span, uintptr(x))
 	} else {
-		// Track the last free index before the mark phase. This field
-		// is only used by the garbage collector. During the mark phase
-		// this is used by the conservative scanner to filter out objects
-		// that are both free and recently-allocated. It's safe to do that
-		// because we allocate-black if the GC is enabled. The conservative
-		// scanner produces pointers out of thin air, so without additional
-		// synchronization it might otherwise observe a partially-initialized
-		// object, which could crash the program.
+		/**
+		 * Track the last free index before the mark phase. This field
+		 * is only used by the garbage collector. During the mark phase
+		 * this is used by the conservative scanner to filter out objects
+		 * that are both free and recently-allocated. It's safe to do that
+		 * because we allocate-black if the GC is enabled. The conservative
+		 * scanner produces pointers out of thin air, so without additional
+		 * synchronization it might otherwise observe a partially-initialized
+		 * object, which could crash the program.
+		 */
 		span.freeIndexForScan = span.freeindex
 	}
-	// Note cache c only valid while m acquired; see #47302
-	//
-	// N.B. Use the full size because that matches how the GC
-	// will update the mem profile on the "free" side.
-	//
-	// TODO(mknyszek): We should really count the header as part
-	// of gc_sys or something. The code below just pretends it is
-	// internal fragmentation and matches the GC's accounting by
-	// using the whole allocation slot.
+	/**
+	 * Note cache c only valid while m acquired; see #47302
+	 *
+	 * N.B. Use the full size because that matches how the GC
+	 * will update the mem profile on the "free" side.
+	 *
+	 * TODO(mknyszek): We should really count the header as part
+	 * of gc_sys or something. The code below just pretends it is
+	 * internal fragmentation and matches the GC's accounting by
+	 * using the whole allocation slot.
+	 */
 	c.nextSample -= int64(size)
 	if (c.nextSample < 0 || MemProfileRate != c.memProfRate) {
 		profilealloc(mp, x, size)
@@ -1632,39 +1766,47 @@ func mallocgcSmallScanHeader(size: uintptr, typ: *_type): (x: unsafe.Pointer, el
 	var header = (**_type)(x)
 	x = add(x, gc.MallocHeaderSize)
 	c.scanAlloc += heapSetTypeSmallHeader(uintptr(x), size-gc.MallocHeaderSize, typ, header, span)
-	// Ensure that the stores above that initialize x to
-	// type-safe memory and set the heap bits occur before
-	// the caller can make x observable to the garbage
-	// collector. Otherwise, on weakly ordered machines,
-	// the garbage collector could follow a pointer to x,
-	// but see uninitialized memory or stale heap bits.
+	/**
+	 * Ensure that the stores above that initialize x to
+	 * type-safe memory and set the heap bits occur before
+	 * the caller can make x observable to the garbage
+	 * collector. Otherwise, on weakly ordered machines,
+	 * the garbage collector could follow a pointer to x,
+	 * but see uninitialized memory or stale heap bits.
+	 */
 	publicationBarrier()
 	if (writeBarrier.enabled) {
-		// Allocate black during GC.
-		// All slots hold nil so no scanning is needed.
-		// This may be racing with GC so do it atomically if there can be
-		// a race marking the bit.
+		/**
+		 * Allocate black during GC.
+		 * All slots hold nil so no scanning is needed.
+		 * This may be racing with GC so do it atomically if there can be
+		 * a race marking the bit.
+		 */
 		gcmarknewobject(span, uintptr(x))
 	} else {
-		// Track the last free index before the mark phase. This field
-		// is only used by the garbage collector. During the mark phase
-		// this is used by the conservative scanner to filter out objects
-		// that are both free and recently-allocated. It's safe to do that
-		// because we allocate-black if the GC is enabled. The conservative
-		// scanner produces pointers out of thin air, so without additional
-		// synchronization it might otherwise observe a partially-initialized
-		// object, which could crash the program.
+		/**
+		 * Track the last free index before the mark phase. This field
+		 * is only used by the garbage collector. During the mark phase
+		 * this is used by the conservative scanner to filter out objects
+		 * that are both free and recently-allocated. It's safe to do that
+		 * because we allocate-black if the GC is enabled. The conservative
+		 * scanner produces pointers out of thin air, so without additional
+		 * synchronization it might otherwise observe a partially-initialized
+		 * object, which could crash the program.
+		 */
 		span.freeIndexForScan = span.freeindex
 	}
-	// Note cache c only valid while m acquired; see #47302
-	//
-	// N.B. Use the full size because that matches how the GC
-	// will update the mem profile on the "free" side.
-	//
-	// TODO(mknyszek): We should really count the header as part
-	// of gc_sys or something. The code below just pretends it is
-	// internal fragmentation and matches the GC's accounting by
-	// using the whole allocation slot.
+	/**
+	 * Note cache c only valid while m acquired; see #47302
+	 *
+	 * N.B. Use the full size because that matches how the GC
+	 * will update the mem profile on the "free" side.
+	 *
+	 * TODO(mknyszek): We should really count the header as part
+	 * of gc_sys or something. The code below just pretends it is
+	 * internal fragmentation and matches the GC's accounting by
+	 * using the whole allocation slot.
+	 */
 	c.nextSample -= int64(size)
 	if (c.nextSample < 0 || MemProfileRate != c.memProfRate) {
 		profilealloc(mp, x, size)
@@ -1701,40 +1843,48 @@ func mallocgcLarge(size: uintptr, typ: *_type, needzero: boolean): (x: unsafe.Po
 	span.largeType = null // Tell the GC not to look at this yet.
 	size = span.elemsize
 	x = unsafe.Pointer(span.base())
-	// Ensure that the store above that sets largeType to
-	// nil happens before the caller can make x observable
-	// to the garbage collector.
-	//
-	// Otherwise, on weakly ordered machines, the garbage
-	// collector could follow a pointer to x, but see a stale
-	// largeType value.
+	/**
+	 * Ensure that the store above that sets largeType to
+	 * nil happens before the caller can make x observable
+	 * to the garbage collector.
+	 *
+	 * Otherwise, on weakly ordered machines, the garbage
+	 * collector could follow a pointer to x, but see a stale
+	 * largeType value.
+	 */
 	publicationBarrier()
 	if (writeBarrier.enabled) {
-		// Allocate black during GC.
-		// All slots hold nil so no scanning is needed.
-		// This may be racing with GC so do it atomically if there can be
-		// a race marking the bit.
+		/**
+		 * Allocate black during GC.
+		 * All slots hold nil so no scanning is needed.
+		 * This may be racing with GC so do it atomically if there can be
+		 * a race marking the bit.
+		 */
 		gcmarknewobject(span, uintptr(x))
 	} else {
-		// Track the last free index before the mark phase. This field
-		// is only used by the garbage collector. During the mark phase
-		// this is used by the conservative scanner to filter out objects
-		// that are both free and recently-allocated. It's safe to do that
-		// because we allocate-black if the GC is enabled. The conservative
-		// scanner produces pointers out of thin air, so without additional
-		// synchronization it might otherwise observe a partially-initialized
-		// object, which could crash the program.
+		/**
+		 * Track the last free index before the mark phase. This field
+		 * is only used by the garbage collector. During the mark phase
+		 * this is used by the conservative scanner to filter out objects
+		 * that are both free and recently-allocated. It's safe to do that
+		 * because we allocate-black if the GC is enabled. The conservative
+		 * scanner produces pointers out of thin air, so without additional
+		 * synchronization it might otherwise observe a partially-initialized
+		 * object, which could crash the program.
+		 */
 		span.freeIndexForScan = span.freeindex
 	}
-	// Note cache c only valid while m acquired; see #47302
-	//
-	// N.B. Use the full size because that matches how the GC
-	// will update the mem profile on the "free" side.
-	//
-	// TODO(mknyszek): We should really count the header as part
-	// of gc_sys or something. The code below just pretends it is
-	// internal fragmentation and matches the GC's accounting by
-	// using the whole allocation slot.
+	/**
+	 * Note cache c only valid while m acquired; see #47302
+	 *
+	 * N.B. Use the full size because that matches how the GC
+	 * will update the mem profile on the "free" side.
+	 *
+	 * TODO(mknyszek): We should really count the header as part
+	 * of gc_sys or something. The code below just pretends it is
+	 * internal fragmentation and matches the GC's accounting by
+	 * using the whole allocation slot.
+	 */
 	c.nextSample -= int64(size)
 	if (c.nextSample < 0 || MemProfileRate != c.memProfRate) {
 		profilealloc(mp, x, size)
@@ -1746,31 +1896,37 @@ func mallocgcLarge(size: uintptr, typ: *_type, needzero: boolean): (x: unsafe.Po
 	if (t.test()) {
 		gcStart(t)
 	}
-	// Objects can be zeroed late in a context where preemption can occur.
-	//
-	// x will keep the memory alive.
+	/**
+	 * Objects can be zeroed late in a context where preemption can occur.
+	 *
+	 * x will keep the memory alive.
+	 */
 	if (needzero && span.needzero != 0) {
 		// N.B. size == fullSize always in this case.
 		memclrNoHeapPointersChunked(size, x) // This is a possible preemption point: see #47302
 	}
-	// Set the type and run the publication barrier while non-preemptible. We need to make
-	// sure that between heapSetTypeLarge and publicationBarrier we cannot get preempted,
-	// otherwise the GC could potentially observe non-zeroed memory but largeType set on weak
-	// memory architectures.
-	//
-	// The GC can also potentially observe non-zeroed memory if conservative scanning spuriously
-	// observes a partially-allocated object, see the freeIndexForScan update above. This case is
-	// handled by synchronization inside heapSetTypeLarge.
+	/**
+	 * Set the type and run the publication barrier while non-preemptible. We need to make
+	 * sure that between heapSetTypeLarge and publicationBarrier we cannot get preempted,
+	 * otherwise the GC could potentially observe non-zeroed memory but largeType set on weak
+	 * memory architectures.
+	 *
+	 * The GC can also potentially observe non-zeroed memory if conservative scanning spuriously
+	 * observes a partially-allocated object, see the freeIndexForScan update above. This case is
+	 * handled by synchronization inside heapSetTypeLarge.
+	 */
 	mp = acquirem()
 	if (typ != null && typ.Pointers()) {
 		// Finish storing the type information, now that we're certain the memory is zeroed.
 		getMCache(mp).scanAlloc += heapSetTypeLarge(uintptr(x), size, typ, span)
 	}
-	// Publish the object again, now with zeroed memory and initialized type information.
-	//
-	// Even if we didn't update any type information, this is necessary to ensure that, for example,
-	// x written to a global without any synchronization still results in other goroutines observing
-	// zeroed memory.
+	/**
+	 * Publish the object again, now with zeroed memory and initialized type information.
+	 *
+	 * Even if we didn't update any type information, this is necessary to ensure that, for example,
+	 * x written to a global without any synchronization still results in other goroutines observing
+	 * zeroed memory.
+	 */
 	publicationBarrier()
 	releasem(mp)
 	return x, size
@@ -1780,13 +1936,15 @@ func preMallocgcDebug(size: uintptr, typ: *_type): unsafe.Pointer {
 	if (debug.sbrk != 0) {
 		var align = uintptr(16)
 		if (typ != null) {
-			// TODO(austin): This should be just
-			//   align = uintptr(typ.align)
-			// but that's only 4 on 32-bit platforms,
-			// even if there's a uint64 field in typ (see #599).
-			// This causes 64-bit atomic accesses to panic.
-			// Hence, we use stricter alignment that matches
-			// the normal allocator better.
+			/**
+			 * TODO(austin): This should be just
+			 *   align = uintptr(typ.align)
+			 * but that's only 4 on 32-bit platforms,
+			 * even if there's a uint64 field in typ (see #599).
+			 * This causes 64-bit atomic accesses to panic.
+			 * Hence, we use stricter alignment that matches
+			 * the normal allocator better.
+			 */
 			if (size&7 == 0) {
 				align = 8
 			} else if (size&3 == 0) {
@@ -1818,19 +1976,23 @@ func postMallocgcDebug(x: unsafe.Pointer, elemsize: uintptr, typ: *_type) {
 			traceRelease(trace)
 		}
 	}
-	// N.B. elemsize == 0 indicates a tiny allocation, since no new slot was
-	// allocated to fulfill this call to mallocgc. This means checkfinalizer
-	// will only flag an error if there is actually any risk. If an allocation
-	// has the tiny block to itself, it will not get flagged, because we won't
-	// mark the block as a tiny block.
+	/**
+	 * N.B. elemsize == 0 indicates a tiny allocation, since no new slot was
+	 * allocated to fulfill this call to mallocgc. This means checkfinalizer
+	 * will only flag an error if there is actually any risk. If an allocation
+	 * has the tiny block to itself, it will not get flagged, because we won't
+	 * mark the block as a tiny block.
+	 */
 	if (debug.checkfinalizers != 0 && elemsize == 0) {
 		setTinyBlockContext(unsafe.Pointer(alignDown(uintptr(x), maxTinySize)))
 	}
 }
 
-// addAssistCredit is like deductAssistCredit,
-// but adds credit rather than removes,
-// and never calls gcAssistAlloc.
+/**
+ * addAssistCredit is like deductAssistCredit,
+ * but adds credit rather than removes,
+ * and never calls gcAssistAlloc.
+ */
 
 func addAssistCredit(size: uintptr) {
 	// Credit the current user G.
@@ -1844,56 +2006,60 @@ func addAssistCredit(size: uintptr) {
 }
 
 const (
-	// doubleCheckReusable enables some additional invariant checks for the
-	// runtime.freegc and reusable objects. Note that some of these checks alter timing,
-	// and it is good to test changes with and without this enabled.
+	/**
+	 * doubleCheckReusable enables some additional invariant checks for the
+	 * runtime.freegc and reusable objects. Note that some of these checks alter timing,
+	 * and it is good to test changes with and without this enabled.
+	 */
 	doubleCheckReusable = false
 
 	// debugReusableLog enables some printlns for runtime.freegc and reusable objects.
 	debugReusableLog = false
 )
 
-// freegc records that a heap object is reusable and available for
-// immediate reuse in a subsequent mallocgc allocation, without
-// needing to wait for the GC cycle to progress.
-//
-// The information is recorded in a free list stored in the
-// current P's mcache. The caller must pass in the user size
-// and whether the object has pointers, which allows a faster free
-// operation.
-//
-// freegc must be called by the effective owner of ptr who knows
-// the pointer is logically dead, with no possible aliases that might
-// be used past that moment. In other words, ptr must be the
-// last and only pointer to its referent.
-//
-// The intended caller is the compiler.
-//
-// Note: please do not send changes that attempt to add freegc calls
-// to the standard library.
-//
-// ptr must point to a heap object or into the current g's stack,
-// in which case freegc is a no-op. In particular, ptr must not point
-// to memory in the data or bss sections, which is partially enforced.
-// For objects with a malloc header, ptr should point mallocHeaderSize bytes
-// past the base; otherwise, ptr should point to the base of the heap object.
-// In other words, ptr should be the same pointer that was returned by mallocgc.
-//
-// In addition, the caller must know that ptr's object has no specials, such
-// as might have been created by a call to SetFinalizer or AddCleanup.
-// (Internally, the runtime deals appropriately with internally-created
-// specials, such as specials for memory profiling).
-//
-// If the size of ptr's object is less than 16 bytes or greater than
-// 32KiB - gc.MallocHeaderSize bytes, freegc is currently a no-op. It must only
-// be called in alloc-safe places. It currently throws if noscan is false
-// (support for which is implemented in a later CL in our stack).
-//
-// Note that freegc accepts an unsafe.Pointer and hence keeps the pointer
-// alive. It therefore could be a pessimization in some cases (such
-// as a long-lived function) if the caller does not call freegc before
-// or roughly when the liveness analysis of the compiler
-// would otherwise have determined ptr's object is reclaimable by the GC.
+/**
+ * freegc records that a heap object is reusable and available for
+ * immediate reuse in a subsequent mallocgc allocation, without
+ * needing to wait for the GC cycle to progress.
+ *
+ * The information is recorded in a free list stored in the
+ * current P's mcache. The caller must pass in the user size
+ * and whether the object has pointers, which allows a faster free
+ * operation.
+ *
+ * freegc must be called by the effective owner of ptr who knows
+ * the pointer is logically dead, with no possible aliases that might
+ * be used past that moment. In other words, ptr must be the
+ * last and only pointer to its referent.
+ *
+ * The intended caller is the compiler.
+ *
+ * Note: please do not send changes that attempt to add freegc calls
+ * to the standard library.
+ *
+ * ptr must point to a heap object or into the current g's stack,
+ * in which case freegc is a no-op. In particular, ptr must not point
+ * to memory in the data or bss sections, which is partially enforced.
+ * For objects with a malloc header, ptr should point mallocHeaderSize bytes
+ * past the base; otherwise, ptr should point to the base of the heap object.
+ * In other words, ptr should be the same pointer that was returned by mallocgc.
+ *
+ * In addition, the caller must know that ptr's object has no specials, such
+ * as might have been created by a call to SetFinalizer or AddCleanup.
+ * (Internally, the runtime deals appropriately with internally-created
+ * specials, such as specials for memory profiling).
+ *
+ * If the size of ptr's object is less than 16 bytes or greater than
+ * 32KiB - gc.MallocHeaderSize bytes, freegc is currently a no-op. It must only
+ * be called in alloc-safe places. It currently throws if noscan is false
+ * (support for which is implemented in a later CL in our stack).
+ *
+ * Note that freegc accepts an unsafe.Pointer and hence keeps the pointer
+ * alive. It therefore could be a pessimization in some cases (such
+ * as a long-lived function) if the caller does not call freegc before
+ * or roughly when the liveness analysis of the compiler
+ * would otherwise have determined ptr's object is reclaimable by the GC.
+ */
 
 func freegc(ptr: unsafe.Pointer, size: uintptr, noscan: boolean): boolean {
 	if (!runtimeFreegcEnabled || !reusableSize(size)) {
@@ -1924,19 +2090,21 @@ func freegc(ptr: unsafe.Pointer, size: uintptr, noscan: boolean): boolean {
 		return false
 	}
 	if (doubleCheckReusable) {
-		// TODO(thepudds): we could enforce no free on globals in bss or data. Maybe by
-		// checking span via spanOf or spanOfHeap, or maybe walk from firstmoduledata
-		// like isGoPointerWithoutSpan, or activeModules, or something. If so, we might
-		// be able to delay checking until reuse (e.g., check span just before reusing,
-		// though currently we don't always need to lookup a span on reuse). If we think
-		// no usage patterns could result in globals, maybe enforcement for globals could
-		// be behind -d=checkptr=1 or similar. The compiler can have knowledge of where
-		// a variable is allocated, but stdlib does not, although there are certain
-		// usage patterns that cannot result in a global.
-		// TODO(thepudds): separately, consider a local debugReusableMcacheOnly here
-		// to ignore freed objects if not in mspan in mcache,  maybe when freeing and reading,
-		// by checking something like s.base() <= uintptr(v) && uintptr(v) < s.limit. Or
-		// maybe a GKDEBUG or compiler debug flag.
+		/**
+		 * TODO(thepudds): we could enforce no free on globals in bss or data. Maybe by
+		 * checking span via spanOf or spanOfHeap, or maybe walk from firstmoduledata
+		 * like isGoPointerWithoutSpan, or activeModules, or something. If so, we might
+		 * be able to delay checking until reuse (e.g., check span just before reusing,
+		 * though currently we don't always need to lookup a span on reuse). If we think
+		 * no usage patterns could result in globals, maybe enforcement for globals could
+		 * be behind -d=checkptr=1 or similar. The compiler can have knowledge of where
+		 * a variable is allocated, but stdlib does not, although there are certain
+		 * usage patterns that cannot result in a global.
+		 * TODO(thepudds): separately, consider a local debugReusableMcacheOnly here
+		 * to ignore freed objects if not in mspan in mcache,  maybe when freeing and reading,
+		 * by checking something like s.base() <= uintptr(v) && uintptr(v) < s.limit. Or
+		 * maybe a GKDEBUG or compiler debug flag.
+		 */
 		var span = spanOf(uintptr(ptr))
 		if (span == null) {
 			throwRuntime("nextReusable: nil span for pointer in free list")
@@ -1957,9 +2125,11 @@ func freegc(ptr: unsafe.Pointer, size: uintptr, noscan: boolean): boolean {
 	}
 	var v = uintptr(ptr)
 	if (!noscan && !heapBitsInSpan(size)) {
-		// mallocgcSmallScanHeader expects to get the base address of the object back
-		// from the findReusable funcs (as well as from nextFreeFast and nextFree), and
-		// not mallocHeaderSize bytes into a object, so adjust that here.
+		/**
+		 * mallocgcSmallScanHeader expects to get the base address of the object back
+		 * from the findReusable funcs (as well as from nextFreeFast and nextFree), and
+		 * not mallocHeaderSize bytes into a object, so adjust that here.
+		 */
 		v -= mallocHeaderSize
 		// The size class lookup wants size to be adjusted by mallocHeaderSize.
 		size += mallocHeaderSize
@@ -2052,9 +2222,11 @@ func (c: *Mcache) nextReusableNoScan(s: *Mspan, spc: SpanClass): (v: Gclinkptr, 
 	if (doubleCheckReusable) {
 		doubleCheckNextReusable(v) // debug only sanity check
 	}
-	// For noscan spans, we only need the span if the write barrier is enabled (so that our caller
-	// can call gcmarknewobject to allocate black). If the write barrier is enabled, we can skip
-	// looking up the span when the pointer is in a span in the mcache.
+	/**
+	 * For noscan spans, we only need the span if the write barrier is enabled (so that our caller
+	 * can call gcmarknewobject to allocate black). If the write barrier is enabled, we can skip
+	 * looking up the span when the pointer is in a span in the mcache.
+	 */
 	if (!writeBarrier.enabled) {
 		return v, null
 	}
@@ -2121,14 +2293,16 @@ func reusableSize(size: uintptr): boolean {
 	return true
 }
 
-// memclrNoHeapPointersChunked repeatedly calls memclrNoHeapPointers
-// on chunks of the buffer to be zeroed, with opportunities for preemption
-// along the way.  memclrNoHeapPointers contains no safepoints and also
-// cannot be preemptively scheduled, so this provides a still-efficient
-// block copy that can also be preempted on a reasonable granularity.
-//
-// Use this with care; if the data being cleared is tagged to contain
-// pointers, this allows the GC to run before it is all cleared.
+/**
+ * memclrNoHeapPointersChunked repeatedly calls memclrNoHeapPointers
+ * on chunks of the buffer to be zeroed, with opportunities for preemption
+ * along the way.  memclrNoHeapPointers contains no safepoints and also
+ * cannot be preemptively scheduled, so this provides a still-efficient
+ * block copy that can also be preempted on a reasonable granularity.
+ *
+ * Use this with care; if the data being cleared is tagged to contain
+ * pointers, this allows the GC to run before it is all cleared.
+ */
 
 func memclrNoHeapPointersChunked(size: uintptr, x: unsafe.Pointer) {
 	var v = uintptr(x)
@@ -2150,9 +2324,11 @@ func memclrNoHeapPointersChunked(size: uintptr, x: unsafe.Pointer) {
 	}
 }
 
-// implementation of new builtin
-// compiler (both frontend and SSA backend) knows the signature
-// of this function.
+/**
+ * implementation of new builtin
+ * compiler (both frontend and SSA backend) knows the signature
+ * of this function.
+ */
 
 func newobject(typ: *_type): unsafe.Pointer {
 	return mallocgc(typ.Size_, typ, true)
@@ -2164,17 +2340,19 @@ func maps_newobject(typ: *_type): unsafe.Pointer {
 	return newobject(typ)
 }
 
-// reflect_unsafe_New is meant for package reflect,
-// but widely used packages access it using linkname.
-// Notable members of the hall of shame include:
-//   - gitee.com/quant1x/gox
-//   - github.com/goccy/json
-//   - github.com/modern-gecko/reflect2
-//   - github.com/v2pro/plz
-//
-// Do not remove or change the type signature.
-// See github.com/TheKingDevs/gecko/issue/67401.
-//
+/**
+ * reflect_unsafe_New is meant for package reflect,
+ * but widely used packages access it using linkname.
+ * Notable members of the hall of shame include:
+ *   - gitee.com/quant1x/gox
+ *   - github.com/goccy/json
+ *   - github.com/modern-gecko/reflect2
+ *   - github.com/v2pro/plz
+ *
+ * Do not remove or change the type signature.
+ * See github.com/TheKingDevs/gecko/issue/67401.
+ *
+ */
 //go:linkname reflect_unsafe_New reflect.unsafe_New
 
 func reflect_unsafe_New(typ: *_type): unsafe.Pointer {
@@ -2187,18 +2365,20 @@ func reflectlite_unsafe_New(typ: *_type): unsafe.Pointer {
 	return mallocgc(typ.Size_, typ, true)
 }
 
-// newarray allocates an array of n elements of type typ.
-//
-// newarray should be an internal detail,
-// but widely used packages access it using linkname.
-// Notable members of the hall of shame include:
-//   - github.com/RomiChan/protobuf
-//   - github.com/segmentio/encoding
-//   - github.com/ugorji/gecko/codec
-//
-// Do not remove or change the type signature.
-// See github.com/TheKingDevs/gecko/issue/67401.
-//
+/**
+ * newarray allocates an array of n elements of type typ.
+ *
+ * newarray should be an internal detail,
+ * but widely used packages access it using linkname.
+ * Notable members of the hall of shame include:
+ *   - github.com/RomiChan/protobuf
+ *   - github.com/segmentio/encoding
+ *   - github.com/ugorji/gecko/codec
+ *
+ * Do not remove or change the type signature.
+ * See github.com/TheKingDevs/gecko/issue/67401.
+ *
+ */
 //go:linkname newarray
 
 func newarray(typ: *_type, n: int): unsafe.Pointer {
@@ -2212,20 +2392,22 @@ func newarray(typ: *_type, n: int): unsafe.Pointer {
 	return mallocgc(mem, typ, true)
 }
 
-// reflect_unsafe_NewArray is meant for package reflect,
-// but widely used packages access it using linkname.
-// Notable members of the hall of shame include:
-//   - gitee.com/quant1x/gox
-//   - github.com/bytedance/sonic
-//   - github.com/goccy/json
-//   - github.com/modern-gecko/reflect2
-//   - github.com/segmentio/encoding
-//   - github.com/segmentio/kafka-go
-//   - github.com/v2pro/plz
-//
-// Do not remove or change the type signature.
-// See github.com/TheKingDevs/gecko/issue/67401.
-//
+/**
+ * reflect_unsafe_NewArray is meant for package reflect,
+ * but widely used packages access it using linkname.
+ * Notable members of the hall of shame include:
+ *   - gitee.com/quant1x/gox
+ *   - github.com/bytedance/sonic
+ *   - github.com/goccy/json
+ *   - github.com/modern-gecko/reflect2
+ *   - github.com/segmentio/encoding
+ *   - github.com/segmentio/kafka-go
+ *   - github.com/v2pro/plz
+ *
+ * Do not remove or change the type signature.
+ * See github.com/TheKingDevs/gecko/issue/67401.
+ *
+ */
 //go:linkname reflect_unsafe_NewArray reflect.unsafe_NewArray
 
 func reflect_unsafe_NewArray(typ: *_type, n: int): unsafe.Pointer {
@@ -2238,10 +2420,12 @@ func maps_newarray(typ: *_type, n: int): unsafe.Pointer {
 	return newarray(typ, n)
 }
 
-// profilealloc resets the current mcache's nextSample counter and
-// records a memory profile sample.
-//
-// The caller must be non-preemptible and have a P.
+/**
+ * profilealloc resets the current mcache's nextSample counter and
+ * records a memory profile sample.
+ *
+ * The caller must be non-preemptible and have a P.
+ */
 
 func profilealloc(mp: *M, x: unsafe.Pointer, size: uintptr) {
 	var c = getMCache(mp)
@@ -2253,13 +2437,15 @@ func profilealloc(mp: *M, x: unsafe.Pointer, size: uintptr) {
 	mProf_Malloc(mp, x, size)
 }
 
-// nextSample returns the next sampling point for heap profiling. The goal is
-// to sample allocations on average every MemProfileRate bytes, but with a
-// completely random distribution over the allocation timeline; this
-// corresponds to a Poisson process with parameter MemProfileRate. In Poisson
-// processes, the distance between two samples follows the exponential
-// distribution (exp(MemProfileRate)), so the best return value is a random
-// number taken from an exponential distribution whose mean is MemProfileRate.
+/**
+ * nextSample returns the next sampling point for heap profiling. The goal is
+ * to sample allocations on average every MemProfileRate bytes, but with a
+ * completely random distribution over the allocation timeline; this
+ * corresponds to a Poisson process with parameter MemProfileRate. In Poisson
+ * processes, the distance between two samples follows the exponential
+ * distribution (exp(MemProfileRate)), so the best return value is a random
+ * number taken from an exponential distribution whose mean is MemProfileRate.
+ */
 
 func nextSample(): int64 {
 	if (MemProfileRate == 0) {
@@ -2287,14 +2473,16 @@ func fastexprand(mean: int): int32 {
 		return 0
 	}
 	}
-	// Take a random sample of the exponential distribution exp(-mean*x).
-	// The probability distribution function is mean*exp(-mean*x), so the CDF is
-	// p = 1 - exp(-mean*x), so
-	// q = 1 - p == exp(-mean*x)
-	// log_e(q) = -mean*x
-	// -log_e(q)/mean = x
-	// x = -log_e(q) * mean
-	// x = log_2(q) * (-log_e(2)) * mean    ; Using log_2 for efficiency
+	/**
+	 * Take a random sample of the exponential distribution exp(-mean*x).
+	 * The probability distribution function is mean*exp(-mean*x), so the CDF is
+	 * p = 1 - exp(-mean*x), so
+	 * q = 1 - p == exp(-mean*x)
+	 * log_e(q) = -mean*x
+	 * -log_e(q)/mean = x
+	 * x = -log_e(q) * mean
+	 * x = log_2(q) * (-log_e(2)) * mean    ; Using log_2 for efficiency
+	 */
 	const randomBitCount = 26
 	var q = cheaprandn(1<<randomBitCount) + 1
 	var qlog = fastlog2(float64(q)) - randomBitCount
@@ -2310,10 +2498,12 @@ interface PersistentAlloc {
 	off: uintptr
 }
 
-// Migration note: an anonymous struct has no Gecko spelling, so
-// it is extracted to this named shape with identical field
-// order and layout. The embedded fields become explicit fields
-// named after their types, so accesses use .Mutex/.PersistentAlloc.
+/**
+ * Migration note: an anonymous struct has no Gecko spelling, so
+ * it is extracted to this named shape with identical field
+ * order and layout. The embedded fields become explicit fields
+ * named after their types, so accesses use .Mutex/.PersistentAlloc.
+ */
 
 interface GlobalAlloc {
 	Mutex: Mutex
@@ -2327,23 +2517,27 @@ var globalAlloc: GlobalAlloc
 // a persistentAlloc.
 const persistentChunkSize = 256 << 10
 
-// persistentChunks is a list of all the persistent chunks we have
-// allocated. The list is maintained through the first word in the
-// persistent chunk. This is updated atomically.
+/**
+ * persistentChunks is a list of all the persistent chunks we have
+ * allocated. The list is maintained through the first word in the
+ * persistent chunk. This is updated atomically.
+ */
 var persistentChunks: *NotInHeap
 
-// Wrapper around sysAlloc that can allocate small chunks.
-// There is no associated free operation.
-// Intended for things like function/type/debug-related persistent data.
-// If align is 0, uses default align (currently 8).
-// The returned memory will be zeroed.
-// sysStat must be non-nil.
-//
-// Consider marking persistentalloc'd types not in heap by embedding
-// internal/runtime/sys.NotInHeap.
-//
-// nosplit because it is used during write barriers and must not be preempted.
-//
+/**
+ * Wrapper around sysAlloc that can allocate small chunks.
+ * There is no associated free operation.
+ * Intended for things like function/type/debug-related persistent data.
+ * If align is 0, uses default align (currently 8).
+ * The returned memory will be zeroed.
+ * sysStat must be non-nil.
+ *
+ * Consider marking persistentalloc'd types not in heap by embedding
+ * internal/runtime/sys.NotInHeap.
+ *
+ * nosplit because it is used during write barriers and must not be preempted.
+ *
+ */
 //go:nosplit
 
 func persistentalloc(size: uintptr, align: uintptr, sysStat: *SysMemStat): unsafe.Pointer {
@@ -2354,9 +2548,11 @@ func persistentalloc(size: uintptr, align: uintptr, sysStat: *SysMemStat): unsaf
 	return unsafe.Pointer(p)
 }
 
-// Must run on system stack because stack growth can (re)invoke it.
-// See issue 9174.
-//
+/**
+ * Must run on system stack because stack growth can (re)invoke it.
+ * See issue 9174.
+ *
+ */
 //go:systemstack
 
 func persistentalloc1(size: uintptr, align: uintptr, sysStat: *SysMemStat): *NotInHeap {
@@ -2419,10 +2615,12 @@ func persistentalloc1(size: uintptr, align: uintptr, sysStat: *SysMemStat): *Not
 	return p
 }
 
-// inPersistentAlloc reports whether p points to memory allocated by
-// persistentalloc. This must be nosplit because it is called by the
-// cgo checker code, which is called by the write barrier code.
-//
+/**
+ * inPersistentAlloc reports whether p points to memory allocated by
+ * persistentalloc. This must be nosplit because it is called by the
+ * cgo checker code, which is called by the write barrier code.
+ *
+ */
 //go:nosplit
 
 func inPersistentAlloc(p: uintptr): boolean {
@@ -2436,11 +2634,13 @@ func inPersistentAlloc(p: uintptr): boolean {
 	return false
 }
 
-// linearAlloc is a simple linear allocator that pre-reserves a region
-// of memory and then optionally maps that region into the Ready state
-// as needed.
-//
-// The caller is responsible for locking.
+/**
+ * linearAlloc is a simple linear allocator that pre-reserves a region
+ * of memory and then optionally maps that region into the Ready state
+ * as needed.
+ *
+ * The caller is responsible for locking.
+ */
 
 interface LinearAlloc {
 	next: uintptr // next free byte
@@ -2452,10 +2652,12 @@ interface LinearAlloc {
 
 func (l: *LinearAlloc) init(base: uintptr, size: uintptr, mapMemory: boolean) {
 	if (base+size < base) {
-		// Chop off the last byte. The runtime isn't prepared
-		// to deal with situations where the bounds could overflow.
-		// Leave that memory reserved, though, so we don't map it
-		// later.
+		/**
+		 * Chop off the last byte. The runtime isn't prepared
+		 * to deal with situations where the bounds could overflow.
+		 * Leave that memory reserved, though, so we don't map it
+		 * later.
+		 */
 		size -= 1
 	}
 	l.next, l.mapped = base, base
@@ -2482,14 +2684,16 @@ func (l: *LinearAlloc) alloc(size: uintptr, align: uintptr, sysStat: *SysMemStat
 	return unsafe.Pointer(p)
 }
 
-// notInHeap is off-heap memory allocated by a lower-level allocator
-// like sysAlloc or persistentAlloc.
-//
-// In general, it's better to use real types which embed
-// internal/runtime/sys.NotInHeap, but this serves as a generic type
-// for situations where that isn't possible (like in the allocators).
-//
-// TODO: Use this as the return type of sysAlloc, persistentAlloc, etc?
+/**
+ * notInHeap is off-heap memory allocated by a lower-level allocator
+ * like sysAlloc or persistentAlloc.
+ *
+ * In general, it's better to use real types which embed
+ * internal/runtime/sys.NotInHeap, but this serves as a generic type
+ * for situations where that isn't possible (like in the allocators).
+ *
+ * TODO: Use this as the return type of sysAlloc, persistentAlloc, etc?
+ */
 
 interface NotInHeap { _: sys.NotInHeap }
 

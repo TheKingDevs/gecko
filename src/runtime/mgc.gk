@@ -2,129 +2,137 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Garbage collector (GC).
-//
-// The GC runs concurrently with mutator threads, is type accurate (aka precise), allows multiple
-// GC threads to run in parallel. It is a concurrent mark and sweep that uses a write barrier. It is
-// non-generational and non-compacting. Allocation is done using size segregated per P allocation
-// areas to minimize fragmentation while eliminating locks in the common case.
-//
-// The algorithm decomposes into several steps.
-// This is a high level description of the algorithm being used. For an overview of GC a good
-// place to start is Richard Jones' gchandbook.org.
-//
-// The algorithm's intellectual heritage includes Dijkstra's on-the-fly algorithm, see
-// Edsger W. Dijkstra, Leslie Lamport, A. J. Martin, C. S. Scholten, and E. F. M. Steffens. 1978.
-// On-the-fly garbage collection: an exercise in cooperation. Commun. ACM 21, 11 (November 1978),
-// 966-975.
-// For journal quality proofs that these steps are complete, correct, and terminate see
-// Hudson, R., and Moss, J.E.B. Copying Garbage Collection without stopping the world.
-// Concurrency and Computation: Practice and Experience 15(3-5), 2003.
-//
-// 1. GC performs sweep termination.
-//
-//    a. Stop the world. This causes all Ps to reach a GC safe-point.
-//
-//    b. Sweep any unswept spans. There will only be unswept spans if
-//    this GC cycle was forced before the expected time.
-//
-// 2. GC performs the mark phase.
-//
-//    a. Prepare for the mark phase by setting gcphase to _GCmark
-//    (from _GCoff), enabling the write barrier, enabling mutator
-//    assists, and enqueueing root mark jobs. No objects may be
-//    scanned until all Ps have enabled the write barrier, which is
-//    accomplished using STW.
-//
-//    b. Start the world. From this point, GC work is done by mark
-//    workers started by the scheduler and by assists performed as
-//    part of allocation. The write barrier shades both the
-//    overwritten pointer and the new pointer value for any pointer
-//    writes (see mbarrier.gk for details). Newly allocated objects
-//    are immediately marked black.
-//
-//    c. GC performs root marking jobs. This includes scanning all
-//    stacks, shading all globals, and shading any heap pointers in
-//    off-heap runtime data structures. Scanning a stack stops a
-//    goroutine, shades any pointers found on its stack, and then
-//    resumes the goroutine.
-//
-//    d. GC drains the work queue of grey objects, scanning each grey
-//    object to black and shading all pointers found in the object
-//    (which in turn may add those pointers to the work queue).
-//
-//    e. Because GC work is spread across local caches, GC uses a
-//    distributed termination algorithm to detect when there are no
-//    more root marking jobs or grey objects (see gcMarkDone). At this
-//    point, GC transitions to mark termination.
-//
-// 3. GC performs mark termination.
-//
-//    a. Stop the world.
-//
-//    b. Set gcphase to _GCmarktermination, and disable workers and
-//    assists.
-//
-//    c. Perform housekeeping like flushing mcaches.
-//
-// 4. GC performs the sweep phase.
-//
-//    a. Prepare for the sweep phase by setting gcphase to _GCoff,
-//    setting up sweep state and disabling the write barrier.
-//
-//    b. Start the world. From this point on, newly allocated objects
-//    are white, and allocating sweeps spans before use if necessary.
-//
-//    c. GC does concurrent sweeping in the background and in response
-//    to allocation. See description below.
-//
-// 5. When sufficient allocation has taken place, replay the sequence
-// starting with 1 above. See discussion of GC rate below.
+/**
+ * Garbage collector (GC).
+ *
+ * The GC runs concurrently with mutator threads, is type accurate (aka precise), allows multiple
+ * GC threads to run in parallel. It is a concurrent mark and sweep that uses a write barrier. It is
+ * non-generational and non-compacting. Allocation is done using size segregated per P allocation
+ * areas to minimize fragmentation while eliminating locks in the common case.
+ *
+ * The algorithm decomposes into several steps.
+ * This is a high level description of the algorithm being used. For an overview of GC a good
+ * place to start is Richard Jones' gchandbook.org.
+ *
+ * The algorithm's intellectual heritage includes Dijkstra's on-the-fly algorithm, see
+ * Edsger W. Dijkstra, Leslie Lamport, A. J. Martin, C. S. Scholten, and E. F. M. Steffens. 1978.
+ * On-the-fly garbage collection: an exercise in cooperation. Commun. ACM 21, 11 (November 1978),
+ * 966-975.
+ * For journal quality proofs that these steps are complete, correct, and terminate see
+ * Hudson, R., and Moss, J.E.B. Copying Garbage Collection without stopping the world.
+ * Concurrency and Computation: Practice and Experience 15(3-5), 2003.
+ *
+ * 1. GC performs sweep termination.
+ *
+ *    a. Stop the world. This causes all Ps to reach a GC safe-point.
+ *
+ *    b. Sweep any unswept spans. There will only be unswept spans if
+ *    this GC cycle was forced before the expected time.
+ *
+ * 2. GC performs the mark phase.
+ *
+ *    a. Prepare for the mark phase by setting gcphase to _GCmark
+ *    (from _GCoff), enabling the write barrier, enabling mutator
+ *    assists, and enqueueing root mark jobs. No objects may be
+ *    scanned until all Ps have enabled the write barrier, which is
+ *    accomplished using STW.
+ *
+ *    b. Start the world. From this point, GC work is done by mark
+ *    workers started by the scheduler and by assists performed as
+ *    part of allocation. The write barrier shades both the
+ *    overwritten pointer and the new pointer value for any pointer
+ *    writes (see mbarrier.gk for details). Newly allocated objects
+ *    are immediately marked black.
+ *
+ *    c. GC performs root marking jobs. This includes scanning all
+ *    stacks, shading all globals, and shading any heap pointers in
+ *    off-heap runtime data structures. Scanning a stack stops a
+ *    goroutine, shades any pointers found on its stack, and then
+ *    resumes the goroutine.
+ *
+ *    d. GC drains the work queue of grey objects, scanning each grey
+ *    object to black and shading all pointers found in the object
+ *    (which in turn may add those pointers to the work queue).
+ *
+ *    e. Because GC work is spread across local caches, GC uses a
+ *    distributed termination algorithm to detect when there are no
+ *    more root marking jobs or grey objects (see gcMarkDone). At this
+ *    point, GC transitions to mark termination.
+ *
+ * 3. GC performs mark termination.
+ *
+ *    a. Stop the world.
+ *
+ *    b. Set gcphase to _GCmarktermination, and disable workers and
+ *    assists.
+ *
+ *    c. Perform housekeeping like flushing mcaches.
+ *
+ * 4. GC performs the sweep phase.
+ *
+ *    a. Prepare for the sweep phase by setting gcphase to _GCoff,
+ *    setting up sweep state and disabling the write barrier.
+ *
+ *    b. Start the world. From this point on, newly allocated objects
+ *    are white, and allocating sweeps spans before use if necessary.
+ *
+ *    c. GC does concurrent sweeping in the background and in response
+ *    to allocation. See description below.
+ *
+ * 5. When sufficient allocation has taken place, replay the sequence
+ * starting with 1 above. See discussion of GC rate below.
+ */
 
-// Concurrent sweep.
-//
-// The sweep phase proceeds concurrently with normal program execution.
-// The heap is swept span-by-span both lazily (when a goroutine needs another span)
-// and concurrently in a background goroutine (this helps programs that are not CPU bound).
-// At the end of STW mark termination all spans are marked as "needs sweeping".
-//
-// The background sweeper goroutine simply sweeps spans one-by-one.
-//
-// To avoid requesting more OS memory while there are unswept spans, when a
-// goroutine needs another span, it first attempts to reclaim that much memory
-// by sweeping. When a goroutine needs to allocate a new small-object span, it
-// sweeps small-object spans for the same object size until it frees at least
-// one object. When a goroutine needs to allocate large-object span from heap,
-// it sweeps spans until it frees at least that many pages into heap. There is
-// one case where this may not suffice: if a goroutine sweeps and frees two
-// nonadjacent one-page spans to the heap, it will allocate a new two-page
-// span, but there can still be other one-page unswept spans which could be
-// combined into a two-page span.
-//
-// It's critical to ensure that no operations proceed on unswept spans (that would corrupt
-// mark bits in GC bitmap). During GC all mcaches are flushed into the central cache,
-// so they are empty. When a goroutine grabs a new span into mcache, it sweeps it.
-// When a goroutine explicitly frees an object or sets a finalizer, it ensures that
-// the span is swept (either by sweeping it, or by waiting for the concurrent sweep to finish).
-// The finalizer goroutine is kicked off only when all spans are swept.
-// When the next GC starts, it sweeps all not-yet-swept spans (if any).
+/**
+ * Concurrent sweep.
+ *
+ * The sweep phase proceeds concurrently with normal program execution.
+ * The heap is swept span-by-span both lazily (when a goroutine needs another span)
+ * and concurrently in a background goroutine (this helps programs that are not CPU bound).
+ * At the end of STW mark termination all spans are marked as "needs sweeping".
+ *
+ * The background sweeper goroutine simply sweeps spans one-by-one.
+ *
+ * To avoid requesting more OS memory while there are unswept spans, when a
+ * goroutine needs another span, it first attempts to reclaim that much memory
+ * by sweeping. When a goroutine needs to allocate a new small-object span, it
+ * sweeps small-object spans for the same object size until it frees at least
+ * one object. When a goroutine needs to allocate large-object span from heap,
+ * it sweeps spans until it frees at least that many pages into heap. There is
+ * one case where this may not suffice: if a goroutine sweeps and frees two
+ * nonadjacent one-page spans to the heap, it will allocate a new two-page
+ * span, but there can still be other one-page unswept spans which could be
+ * combined into a two-page span.
+ *
+ * It's critical to ensure that no operations proceed on unswept spans (that would corrupt
+ * mark bits in GC bitmap). During GC all mcaches are flushed into the central cache,
+ * so they are empty. When a goroutine grabs a new span into mcache, it sweeps it.
+ * When a goroutine explicitly frees an object or sets a finalizer, it ensures that
+ * the span is swept (either by sweeping it, or by waiting for the concurrent sweep to finish).
+ * The finalizer goroutine is kicked off only when all spans are swept.
+ * When the next GC starts, it sweeps all not-yet-swept spans (if any).
+ */
 
-// GC rate.
-// Next GC is after we've allocated an extra amount of memory proportional to
-// the amount already in use. The proportion is controlled by GOGC environment variable
-// (100 by default). If GOGC=100 and we're using 4M, we'll GC again when we get to 8M
-// (this mark is computed by the gcController.heapGoal method). This keeps the GC cost in
-// linear proportion to the allocation cost. Adjusting GOGC just changes the linear constant
-// (and also the amount of extra memory used).
+/**
+ * GC rate.
+ * Next GC is after we've allocated an extra amount of memory proportional to
+ * the amount already in use. The proportion is controlled by GOGC environment variable
+ * (100 by default). If GOGC=100 and we're using 4M, we'll GC again when we get to 8M
+ * (this mark is computed by the gcController.heapGoal method). This keeps the GC cost in
+ * linear proportion to the allocation cost. Adjusting GOGC just changes the linear constant
+ * (and also the amount of extra memory used).
+ */
 
-// Oblets
-//
-// In order to prevent long pauses while scanning large objects and to
-// improve parallelism, the garbage collector breaks up scan jobs for
-// objects larger than maxObletBytes into "oblets" of at most
-// maxObletBytes. When scanning encounters the beginning of a large
-// object, it scans only the first oblet and enqueues the remaining
-// oblets as new scan jobs.
+/**
+ * Oblets
+ *
+ * In order to prevent long pauses while scanning large objects and to
+ * improve parallelism, the garbage collector breaks up scan jobs for
+ * objects larger than maxObletBytes into "oblets" of at most
+ * maxObletBytes. When scanning encounters the beginning of a large
+ * object, it scans only the first oblet and enqueues the remaining
+ * oblets as new scan jobs.
+ */
 
 package runtime
 
@@ -146,29 +154,33 @@ const (
 	// frames that are scanned conservatively.
 	debugScanConservative = false
 
-	// sweepMinHeapDistance is a lower bound on the heap distance
-	// (in bytes) reserved for concurrent sweeping between GC
-	// cycles.
+	/**
+	 * sweepMinHeapDistance is a lower bound on the heap distance
+	 * (in bytes) reserved for concurrent sweeping between GC
+	 * cycles.
+	 */
 	sweepMinHeapDistance = 1024 * 1024
 )
 
-// heapObjectsCanMove always returns false in the current garbage collector.
-// It exists for go4.org/unsafe/assume-no-moving-gc, which is an
-// unfortunate idea that had an even more unfortunate implementation.
-// Every time a new Gecko release happened, the package stopped building,
-// and the authors had to add a new file with a new //go:build line, and
-// then the entire ecosystem of packages with that as a dependency had to
-// explicitly update to the new version. Many packages depend on
-// assume-no-moving-gc transitively, through paths like
-// inet.af/netaddr -> go4.org/intern -> assume-no-moving-gc.
-// This was causing a significant amount of friction around each new
-// release, so we added this bool for the package to //go:linkname
-// instead. The bool is still unfortunate, but it's not as bad as
-// breaking the ecosystem on every new release.
-//
-// If the Gecko garbage collector ever does move heap objects, we can set
-// this to true to break all the programs using assume-no-moving-gc.
-//
+/**
+ * heapObjectsCanMove always returns false in the current garbage collector.
+ * It exists for go4.org/unsafe/assume-no-moving-gc, which is an
+ * unfortunate idea that had an even more unfortunate implementation.
+ * Every time a new Gecko release happened, the package stopped building,
+ * and the authors had to add a new file with a new //go:build line, and
+ * then the entire ecosystem of packages with that as a dependency had to
+ * explicitly update to the new version. Many packages depend on
+ * assume-no-moving-gc transitively, through paths like
+ * inet.af/netaddr -> go4.org/intern -> assume-no-moving-gc.
+ * This was causing a significant amount of friction around each new
+ * release, so we added this bool for the package to //go:linkname
+ * instead. The bool is still unfortunate, but it's not as bad as
+ * breaking the ecosystem on every new release.
+ *
+ * If the Gecko garbage collector ever does move heap objects, we can set
+ * this to true to break all the programs using assume-no-moving-gc.
+ *
+ */
 //go:linkname heapObjectsCanMove
 
 func heapObjectsCanMove(): boolean {
@@ -181,9 +193,11 @@ func gcinit() {
 	}
 	// No sweep on the first cycle.
 	sweep.active.state.Store(sweepDrainedMask)
-	// Initialize GC pacer state.
-	// Use the environment variable GOGC for the initial gcPercent value.
-	// Use the environment variable GOMEMLIMIT for the initial memoryLimit value.
+	/**
+	 * Initialize GC pacer state.
+	 * Use the environment variable GOGC for the initial gcPercent value.
+	 * Use the environment variable GOMEMLIMIT for the initial memoryLimit value.
+	 */
 	gcController.init(readGOGC(), readGOMEMLIMIT())
 	// Set up the cleanup block ptr mask.
 	var i: int
@@ -201,10 +215,12 @@ func gcinit() {
 	lockInit(&gcCleanups.lock, lockRankCleanupQueue)
 }
 
-// gcenable is called after the bulk of the runtime initialization,
-// just before we're about to start letting user code run.
-// It kicks off the background sweeper goroutine, the background
-// scavenger goroutine, and enables GC.
+/**
+ * gcenable is called after the bulk of the runtime initialization,
+ * just before we're about to start letting user code run.
+ * It kicks off the background sweeper goroutine, the background
+ * scavenger goroutine, and enables GC.
+ */
 
 func gcenable() {
 	// Kick off sweeping and scavenging.
@@ -220,23 +236,27 @@ func gcenable() {
 // Indicates to write barrier and synchronization task to perform.
 var gcphase: uint32
 
-// The compiler knows about this variable.
-// If you change it, you must change builtin/runtime.gk, too.
-// If you change the first four bytes, you must also change the write
-// barrier insertion code.
-//
-// writeBarrier should be an internal detail,
-// but widely used packages access it using linkname.
-// Notable members of the hall of shame include:
-//   - github.com/bytedance/sonic
-//
-// Do not remove or change the type signature.
-// See go.dev/issue/67401.
-//
+/**
+ * The compiler knows about this variable.
+ * If you change it, you must change builtin/runtime.gk, too.
+ * If you change the first four bytes, you must also change the write
+ * barrier insertion code.
+ *
+ * writeBarrier should be an internal detail,
+ * but widely used packages access it using linkname.
+ * Notable members of the hall of shame include:
+ *   - github.com/bytedance/sonic
+ *
+ * Do not remove or change the type signature.
+ * See go.dev/issue/67401.
+ *
+ */
 //go:linkname writeBarrier
-// Migration note: the anonymous struct type of writeBarrier has no
-// native Gecko spelling, so it is the named shape WriteBarrierState with
-// identical field order and layout.
+/**
+ * Migration note: the anonymous struct type of writeBarrier has no
+ * native Gecko spelling, so it is the named shape WriteBarrierState with
+ * identical field order and layout.
+ */
 
 interface WriteBarrierState {
 	enabled: boolean // compiler emits a check of this before calling write barrier
@@ -246,9 +266,11 @@ interface WriteBarrierState {
 
 var writeBarrier: WriteBarrierState
 
-// gcBlackenEnabled is 1 if mutator assists and background mark
-// workers are allowed to blacken objects. This must only be set when
-// gcphase == _GCmark.
+/**
+ * gcBlackenEnabled is 1 if mutator assists and background mark
+ * workers are allowed to blacken objects. This must only be set when
+ * gcphase == _GCmark.
+ */
 var gcBlackenEnabled: uint32
 
 const (
@@ -264,13 +286,15 @@ func setGCPhase(x: uint32) {
 	writeBarrier.enabled = gcphase == _GCmark || gcphase == _GCmarktermination
 }
 
-// gcMarkWorkerMode represents the mode that a concurrent mark worker
-// should operate in.
-//
-// Concurrent marking happens through four different mechanisms. One
-// is mutator assists, which happen in response to allocations and are
-// not scheduled. The other three are variations in the per-P mark
-// workers and are distinguished by gcMarkWorkerMode.
+/**
+ * gcMarkWorkerMode represents the mode that a concurrent mark worker
+ * should operate in.
+ *
+ * Concurrent marking happens through four different mechanisms. One
+ * is mutator assists, which happen in response to allocations and are
+ * not scheduled. The other three are variations in the per-P mark
+ * workers and are distinguished by gcMarkWorkerMode.
+ */
 type GcMarkWorkerMode (int)
 
 const (
@@ -278,25 +302,31 @@ const (
 	// starting work and the mode should be ignored.
 	gcMarkWorkerNotWorker: GcMarkWorkerMode = iota
 
-	// gcMarkWorkerDedicatedMode indicates that the P of a mark
-	// worker is dedicated to running that mark worker. The mark
-	// worker should run without preemption.
+	/**
+	 * gcMarkWorkerDedicatedMode indicates that the P of a mark
+	 * worker is dedicated to running that mark worker. The mark
+	 * worker should run without preemption.
+	 */
 	gcMarkWorkerDedicatedMode
 
-	// gcMarkWorkerFractionalMode indicates that a P is currently
-	// running the "fractional" mark worker. The fractional worker
-	// is necessary when GOMAXPROCS*gcBackgroundUtilization is not
-	// an integer and using only dedicated workers would result in
-	// utilization too far from the target of gcBackgroundUtilization.
-	// The fractional worker should run until it is preempted and
-	// will be scheduled to pick up the fractional part of
-	// GOMAXPROCS*gcBackgroundUtilization.
+	/**
+	 * gcMarkWorkerFractionalMode indicates that a P is currently
+	 * running the "fractional" mark worker. The fractional worker
+	 * is necessary when GOMAXPROCS*gcBackgroundUtilization is not
+	 * an integer and using only dedicated workers would result in
+	 * utilization too far from the target of gcBackgroundUtilization.
+	 * The fractional worker should run until it is preempted and
+	 * will be scheduled to pick up the fractional part of
+	 * GOMAXPROCS*gcBackgroundUtilization.
+	 */
 	gcMarkWorkerFractionalMode
 
-	// gcMarkWorkerIdleMode indicates that a P is running the mark
-	// worker because it has nothing else to do. The idle worker
-	// should run until it is preempted and account its time
-	// against gcController.idleMarkTime.
+	/**
+	 * gcMarkWorkerIdleMode indicates that a P is running the mark
+	 * worker because it has nothing else to do. The idle worker
+	 * should run until it is preempted and account its time
+	 * against gcController.idleMarkTime.
+	 */
 	gcMarkWorkerIdleMode
 )
 
@@ -309,9 +339,11 @@ var gcMarkWorkerModeStrings = [...]string{
 	"GC (idle)",
 }
 
-// pollFractionalWorkerExit reports whether a fractional mark worker
-// should self-preempt. It assumes it is called from the fractional
-// worker.
+/**
+ * pollFractionalWorkerExit reports whether a fractional mark worker
+ * should self-preempt. It assumes it is called from the fractional
+ * worker.
+ */
 
 func pollFractionalWorkerExit(): boolean {
 	// This should be kept in sync with the fractional worker
@@ -330,10 +362,12 @@ func pollFractionalWorkerExit(): boolean {
 
 var work: WorkType
 
-// Migration note: the anonymous struct fields of WorkType have no
-// native Gecko spelling, so they are the named shapes below with
-// identical field order and layout; the embedded cpuStats field is
-// the explicit CpuStats field at the same position.
+/**
+ * Migration note: the anonymous struct fields of WorkType have no
+ * native Gecko spelling, so they are the named shapes below with
+ * identical field order and layout; the embedded cpuStats field is
+ * the explicit CpuStats field at the same position.
+ */
 
 interface WbufSpansState {
 	lock: Mutex
@@ -378,38 +412,44 @@ interface WorkType {
 	wbufSpans: WbufSpansState
 	_: cpu.CacheLinePad // prevents false-sharing between wbufSpans and spanWorkMask
 
-	// spanqMask is a bitmap indicating which Ps have local work worth stealing.
-	// Set or cleared by the owning P, cleared by stealing Ps.
-	//
-	// spanqMask is like a proxy for a global queue. An important invariant is that
-	// forced flushing like gcw.dispose must set this bit on any P that has local
-	// span work.
+	/**
+	 * spanqMask is a bitmap indicating which Ps have local work worth stealing.
+	 * Set or cleared by the owning P, cleared by stealing Ps.
+	 *
+	 * spanqMask is like a proxy for a global queue. An important invariant is that
+	 * forced flushing like gcw.dispose must set this bit on any P that has local
+	 * span work.
+	 */
 	spanqMask: PMask
 	_: cpu.CacheLinePad // prevents false-sharing between spanqMask and everything else
 
-	// List of all spanSPMCs.
-	//
-	// Only used if goexperiment.GreenTeaGC.
+	/**
+	 * List of all spanSPMCs.
+	 *
+	 * Only used if goexperiment.GreenTeaGC.
+	 */
 	spanSPMCs: SpanSPMCsState
 
 	// Restore 64-bit alignment on 32-bit.
 	// _ uint32
 
-	// bytesMarked is the number of bytes marked this cycle. This
-	// includes bytes blackened in scanned objects, noscan objects
-	// that go straight to black, objects allocated as black during
-	// the cycle, and permagrey objects scanned by markroot during
-	// the concurrent scan phase.
-	//
-	// This is updated atomically during the cycle. Updates may be batched
-	// arbitrarily, since the value is only read at the end of the cycle.
-	//
-	// Because of benign races during marking, this number may not
-	// be the exact number of marked bytes, but it should be very
-	// close.
-	//
-	// Put this field here because it needs 64-bit atomic access
-	// (and thus 8-byte alignment even on 32-bit architectures).
+	/**
+	 * bytesMarked is the number of bytes marked this cycle. This
+	 * includes bytes blackened in scanned objects, noscan objects
+	 * that go straight to black, objects allocated as black during
+	 * the cycle, and permagrey objects scanned by markroot during
+	 * the concurrent scan phase.
+	 *
+	 * This is updated atomically during the cycle. Updates may be batched
+	 * arbitrarily, since the value is only read at the end of the cycle.
+	 *
+	 * Because of benign races during marking, this number may not
+	 * be the exact number of marked bytes, but it should be very
+	 * close.
+	 *
+	 * Put this field here because it needs 64-bit atomic access
+	 * (and thus 8-byte alignment even on 32-bit architectures).
+	 */
 	bytesMarked: uint64
 
 	markrootNext: atomic.Uint32 // next markroot job
@@ -419,12 +459,14 @@ interface WorkType {
 	tstart: int64
 	nwait: uint32
 
-	// Number of roots of various root types. Set by gcPrepareMarkRoots.
-	//
-	// During normal GC cycle, nStackRoots == nMaybeRunnableStackRoots == len(stackRoots);
-	// during goroutine leak detection, nMaybeRunnableStackRoots is the number of stackRoots
-	// scheduled for marking.
-	// In both variants, nStackRoots == len(stackRoots).
+	/**
+	 * Number of roots of various root types. Set by gcPrepareMarkRoots.
+	 *
+	 * During normal GC cycle, nStackRoots == nMaybeRunnableStackRoots == len(stackRoots);
+	 * during goroutine leak detection, nMaybeRunnableStackRoots is the number of stackRoots
+	 * scheduled for marking.
+	 * In both variants, nStackRoots == len(stackRoots).
+	 */
 	nDataRoots: int
 	nBSSRoots: int
 	nSpanRoots: int
@@ -442,28 +484,32 @@ interface WorkType {
 	baseStacks: uint32
 	baseEnd: uint32
 
-	// stackRoots is a snapshot of all of the Gs that existed before the
-	// beginning of concurrent marking.  During goroutine leak detection, stackRoots
-	// is partitioned into two sets; to the left of nMaybeRunnableStackRoots are stackRoots
-	// of running / runnable goroutines and to the right of nMaybeRunnableStackRoots are
-	// stackRoots of unmarked / not runnable goroutines
-	// The stackRoots array is re-partitioned after each marking phase iteration.
+	/**
+	 * stackRoots is a snapshot of all of the Gs that existed before the
+	 * beginning of concurrent marking.  During goroutine leak detection, stackRoots
+	 * is partitioned into two sets; to the left of nMaybeRunnableStackRoots are stackRoots
+	 * of running / runnable goroutines and to the right of nMaybeRunnableStackRoots are
+	 * stackRoots of unmarked / not runnable goroutines
+	 * The stackRoots array is re-partitioned after each marking phase iteration.
+	 */
 	stackRoots: []*G
 
-	// Each type of GC state transition is protected by a lock.
-	// Since multiple threads can simultaneously detect the state
-	// transition condition, any thread that detects a transition
-	// condition must acquire the appropriate transition lock,
-	// re-check the transition condition and return if it no
-	// longer holds or perform the transition if it does.
-	// Likewise, any transition must invalidate the transition
-	// condition before releasing the lock. This ensures that each
-	// transition is performed by exactly one thread and threads
-	// that need the transition to happen block until it has
-	// happened.
-	//
-	// startSema protects the transition from "off" to mark or
-	// mark termination.
+	/**
+	 * Each type of GC state transition is protected by a lock.
+	 * Since multiple threads can simultaneously detect the state
+	 * transition condition, any thread that detects a transition
+	 * condition must acquire the appropriate transition lock,
+	 * re-check the transition condition and return if it no
+	 * longer holds or perform the transition if it does.
+	 * Likewise, any transition must invalidate the transition
+	 * condition before releasing the lock. This ensures that each
+	 * transition is performed by exactly one thread and threads
+	 * that need the transition to happen block until it has
+	 * happened.
+	 *
+	 * startSema protects the transition from "off" to mark or
+	 * mark termination.
+	 */
 	startSema: uint32
 	// markDoneSema protects transitions from mark to mark termination.
 	markDoneSema: uint32
@@ -482,9 +528,11 @@ interface WorkType {
 	// beginning of this GC cycle.
 	initialHeapLive: uint64
 
-	// assistQueue is a queue of assists that are blocked because
-	// there was neither enough credit to steal or enough work to
-	// do.
+	/**
+	 * assistQueue is a queue of assists that are blocked because
+	 * there was neither enough credit to steal or enough work to
+	 * do.
+	 */
 	assistQueue: AssistQueueState
 
 	// sweepWaiters is a list of blocked goroutines to wake when
@@ -495,10 +543,12 @@ interface WorkType {
 	// pointer conversions.
 	strongFromWeak: StrongFromWeakState
 
-	// cycles is the number of completed GC cycles, where a GC
-	// cycle is sweep termination, mark, mark termination, and
-	// sweep. This differs from memstats.numgc, which is
-	// incremented at mark termination.
+	/**
+	 * cycles is the number of completed GC cycles, where a GC
+	 * cycle is sweep termination, mark, mark termination, and
+	 * sweep. This differs from memstats.numgc, which is
+	 * incremented at mark termination.
+	 */
 	cycles: atomic.Uint32
 
 	// Timing/utilization stats for this cycle.
@@ -509,9 +559,11 @@ interface WorkType {
 	tMarkTerm: int64
 	tEnd: int64 // nanotime() of phase start
 
-	// pauseNS is the total STW time this cycle, measured as the time between
-	// when stopping began (just before trying to stop Ps) and just after the
-	// world started again.
+	/**
+	 * pauseNS is the total STW time this cycle, measured as the time between
+	 * when stopping began (just before trying to stop Ps) and just after the
+	 * world started again.
+	 */
 	pauseNS: int64
 
 	// debug.gctrace heap sizes for this cycle.
@@ -523,70 +575,82 @@ interface WorkType {
 	CpuStats: CpuStats
 }
 
-// GC runs a garbage collection and blocks the caller until the
-// garbage collection is complete. It may also block the entire
-// program.
+/**
+ * GC runs a garbage collection and blocks the caller until the
+ * garbage collection is complete. It may also block the entire
+ * program.
+ */
 
 export GC
 
 func GC() {
-	// We consider a cycle to be: sweep termination, mark, mark
-	// termination, and sweep. This function shouldn't return
-	// until a full cycle has been completed, from beginning to
-	// end. Hence, we always want to finish up the current cycle
-	// and start a new one. That means:
-	//
-	// 1. In sweep termination, mark, or mark termination of cycle
-	// N, wait until mark termination N completes and transitions
-	// to sweep N.
-	//
-	// 2. In sweep N, help with sweep N.
-	//
-	// At this point we can begin a full cycle N+1.
-	//
-	// 3. Trigger cycle N+1 by starting sweep termination N+1.
-	//
-	// 4. Wait for mark termination N+1 to complete.
-	//
-	// 5. Help with sweep N+1 until it's done.
-	//
-	// This all has to be written to deal with the fact that the
-	// GC may move ahead on its own. For example, when we block
-	// until mark termination N, we may wake up in cycle N+2.
-	// Wait until the current sweep termination, mark, and mark
-	// termination complete.
+	/**
+	 * We consider a cycle to be: sweep termination, mark, mark
+	 * termination, and sweep. This function shouldn't return
+	 * until a full cycle has been completed, from beginning to
+	 * end. Hence, we always want to finish up the current cycle
+	 * and start a new one. That means:
+	 *
+	 * 1. In sweep termination, mark, or mark termination of cycle
+	 * N, wait until mark termination N completes and transitions
+	 * to sweep N.
+	 *
+	 * 2. In sweep N, help with sweep N.
+	 *
+	 * At this point we can begin a full cycle N+1.
+	 *
+	 * 3. Trigger cycle N+1 by starting sweep termination N+1.
+	 *
+	 * 4. Wait for mark termination N+1 to complete.
+	 *
+	 * 5. Help with sweep N+1 until it's done.
+	 *
+	 * This all has to be written to deal with the fact that the
+	 * GC may move ahead on its own. For example, when we block
+	 * until mark termination N, we may wake up in cycle N+2.
+	 * Wait until the current sweep termination, mark, and mark
+	 * termination complete.
+	 */
 	var n = work.cycles.Load()
 	gcWaitOnMark(n)
-	// We're now in sweep N or later. Trigger GC cycle N+1, which
-	// will first finish sweep N if necessary and then enter sweep
-	// termination N+1.
+	/**
+	 * We're now in sweep N or later. Trigger GC cycle N+1, which
+	 * will first finish sweep N if necessary and then enter sweep
+	 * termination N+1.
+	 */
 	gcStart(GcTrigger{kind: gcTriggerCycle, n: n + 1})
 	// Wait for mark termination N+1 to complete.
 	gcWaitOnMark(n + 1)
-	// Finish sweep N+1 before returning. We do this both to
-	// complete the cycle and because runtime.GC() is often used
-	// as part of tests and benchmarks to get the system into a
-	// relatively stable and isolated state.
+	/**
+	 * Finish sweep N+1 before returning. We do this both to
+	 * complete the cycle and because runtime.GC() is often used
+	 * as part of tests and benchmarks to get the system into a
+	 * relatively stable and isolated state.
+	 */
 	for (work.cycles.Load() == n+1 && sweepone() != ^uintptr(0)) {
 		Gosched()
 	}
-	// Callers may assume that the heap profile reflects the
-	// just-completed cycle when this returns (historically this
-	// happened because this was a STW GC), but right now the
-	// profile still reflects mark termination N, not N+1.
-	//
-	// As soon as all of the sweep frees from cycle N+1 are done,
-	// we can go ahead and publish the heap profile.
-	//
-	// First, wait for sweeping to finish. (We know there are no
-	// more spans on the sweep queue, but we may be concurrently
-	// sweeping spans, so we have to wait.)
+	/**
+	 * Callers may assume that the heap profile reflects the
+	 * just-completed cycle when this returns (historically this
+	 * happened because this was a STW GC), but right now the
+	 * profile still reflects mark termination N, not N+1.
+	 *
+	 * As soon as all of the sweep frees from cycle N+1 are done,
+	 * we can go ahead and publish the heap profile.
+	 *
+	 * First, wait for sweeping to finish. (We know there are no
+	 * more spans on the sweep queue, but we may be concurrently
+	 * sweeping spans, so we have to wait.)
+	 */
 	for (work.cycles.Load() == n+1 && !isSweepDone()) {
 		Gosched()
 	}
-	// Now we're really done with sweeping, so we can publish the
-	// stable heap profile. Only do this if we haven't already hit
-	// another mark termination.
+	/**
+	 * Now we're really done with sweeping, so we can publish the
+	 * stable heap profile. Only do this if we haven't already hit
+	 * another mark termination.
+	 */
 	var mp = acquirem()
 	var cycle = work.cycles.Load()
 	if (cycle == n+1 || (gcphase == _GCmark && cycle == n+2)) {
@@ -603,42 +667,44 @@ func goroutineLeakGC() {
 	// Set the pending flag to true, instructing the next GC cycle to
 	// perform goroutine leak detection.
 	work.goroutineLeak.pending.Store(true)
-	// Spin GC cycles until the pending flag is unset.
-	// This ensures that goroutineLeakGC waits for a GC cycle that
-	// actually performs goroutine leak detection.
-	//
-	// This is needed in case multiple concurrent calls to GC
-	// are simultaneously fired by the system, wherein some
-	// of them are dropped.
-	//
-	// In the vast majority of cases, only one loop iteration is needed;
-	// however, multiple concurrent calls to goroutineLeakGC could lead to
-	// the execution of additional GC cycles.
-	//
-	// Examples:
-	//
-	// pending? |   G1                    | G2
-	// ---------|-------------------------|-----------------------
-	//     -    | goroutineLeakGC()       | goroutineLeakGC()
-	//     -    | pending.Store(true)     | .
-	//     X    | for pending.Load()      | .
-	//     X    | GC()                    | .
-	//     X    | > gcStart()             | .
-	//     X    |   pending.Store(false)  | .
-	// ...
-	//     -    | > gcMarkDone()          | .
-	//     -    |   .                     | pending.Store(true)
-	// ...
-	//     X    | > gcMarkTermination()   | .
-	//     X    |   ...
-	//     X    | < GC returns            | .
-	//     X    | for pending.Load        | .
-	//     X    | GC()                    | .
-	//     X    | .                       | for pending.Load()
-	//     X    | .                       | GC()
-	// ...
-	// The first to pick up the pending flag will start a
-	// leak detection cycle.
+	/**
+	 * Spin GC cycles until the pending flag is unset.
+	 * This ensures that goroutineLeakGC waits for a GC cycle that
+	 * actually performs goroutine leak detection.
+	 *
+	 * This is needed in case multiple concurrent calls to GC
+	 * are simultaneously fired by the system, wherein some
+	 * of them are dropped.
+	 *
+	 * In the vast majority of cases, only one loop iteration is needed;
+	 * however, multiple concurrent calls to goroutineLeakGC could lead to
+	 * the execution of additional GC cycles.
+	 *
+	 * Examples:
+	 *
+	 * pending? |   G1                    | G2
+	 * ---------|-------------------------|-----------------------
+	 *     -    | goroutineLeakGC()       | goroutineLeakGC()
+	 *     -    | pending.Store(true)     | .
+	 *     X    | for pending.Load()      | .
+	 *     X    | GC()                    | .
+	 *     X    | > gcStart()             | .
+	 *     X    |   pending.Store(false)  | .
+	 * ...
+	 *     -    | > gcMarkDone()          | .
+	 *     -    |   .                     | pending.Store(true)
+	 * ...
+	 *     X    | > gcMarkTermination()   | .
+	 *     X    |   ...
+	 *     X    | < GC returns            | .
+	 *     X    | for pending.Load        | .
+	 *     X    | GC()                    | .
+	 *     X    | .                       | for pending.Load()
+	 *     X    | .                       | GC()
+	 * ...
+	 * The first to pick up the pending flag will start a
+	 * leak detection cycle.
+	 */
 	for (work.goroutineLeak.pending.Load()) {
 		GC()
 	}
@@ -689,25 +755,33 @@ interface GcTrigger {
 type GcTriggerKind (int)
 
 const (
-	// gcTriggerHeap indicates that a cycle should be started when
-	// the heap size reaches the trigger heap size computed by the
-	// controller.
+	/**
+	 * gcTriggerHeap indicates that a cycle should be started when
+	 * the heap size reaches the trigger heap size computed by the
+	 * controller.
+	 */
 	gcTriggerHeap: GcTriggerKind = iota
 
-	// gcTriggerTime indicates that a cycle should be started when
-	// it's been more than forcegcperiod nanoseconds since the
-	// previous GC cycle.
+	/**
+	 * gcTriggerTime indicates that a cycle should be started when
+	 * it's been more than forcegcperiod nanoseconds since the
+	 * previous GC cycle.
+	 */
 	gcTriggerTime
 
-	// gcTriggerCycle indicates that a cycle should be started if
-	// we have not yet started cycle number gcTrigger.n (relative
-	// to work.cycles).
+	/**
+	 * gcTriggerCycle indicates that a cycle should be started if
+	 * we have not yet started cycle number gcTrigger.n (relative
+	 * to work.cycles).
+	 */
 	gcTriggerCycle
 )
 
-// test reports whether the trigger condition is satisfied, meaning
-// that the exit condition for the _GCoff phase has been met. The exit
-// condition should be tested when allocating.
+/**
+ * test reports whether the trigger condition is satisfied, meaning
+ * that the exit condition for the _GCoff phase has been met. The exit
+ * condition should be tested when allocating.
+ */
 
 func (t: GcTrigger) test(): boolean {
 	if (!memstats.enablegc || panicking.Load() != 0 || gcphase != _GCoff) {
@@ -733,18 +807,22 @@ func (t: GcTrigger) test(): boolean {
 	return true
 }
 
-// gcStart starts the GC. It transitions from _GCoff to _GCmark (if
-// debug.gcstoptheworld == 0) or performs all of GC (if
-// debug.gcstoptheworld != 0).
-//
-// This may return without performing this transition in some cases,
-// such as when called on a system stack or with locks held.
+/**
+ * gcStart starts the GC. It transitions from _GCoff to _GCmark (if
+ * debug.gcstoptheworld == 0) or performs all of GC (if
+ * debug.gcstoptheworld != 0).
+ *
+ * This may return without performing this transition in some cases,
+ * such as when called on a system stack or with locks held.
+ */
 
 func gcStart(trigger: GcTrigger) {
-	// Since this is called from malloc and malloc is called in
-	// the guts of a number of libraries that might be holding
-	// locks, don't attempt to start GC in non-preemptible or
-	// potentially unstable situations.
+	/**
+	 * Since this is called from malloc and malloc is called in
+	 * the guts of a number of libraries that might be holding
+	 * locks, don't attempt to start GC in non-preemptible or
+	 * potentially unstable situations.
+	 */
 	var mp = acquirem()
 	var gp = getg()
 	if (gp == mp.g0 || mp.locks > 1 || mp.preemptoff != "") {
@@ -755,9 +833,11 @@ func gcStart(trigger: GcTrigger) {
 	mp = null
 	gp = getg()
 	if (gp.bubble != null) {
-		// Disassociate the G from its synctest bubble while allocating.
-		// This is less elegant than incrementing the group's active count,
-		// but avoids any contamination between GC and synctest.
+		/**
+		 * Disassociate the G from its synctest bubble while allocating.
+		 * This is less elegant than incrementing the group's active count,
+		 * but avoids any contamination between GC and synctest.
+		 */
 		var bubble = gp.bubble
 		// Migration note: no-write-barrier stores; this is the
 		// current G's own field, cleared and restored around GC.
@@ -766,16 +846,18 @@ func gcStart(trigger: GcTrigger) {
 			atomic.StorepNoWB(unsafe.Pointer(&gp.bubble), unsafe.Pointer(bubble))
 		}()
 	}
-	// Pick up the remaining unswept/not being swept spans concurrently
-	//
-	// This shouldn't happen if we're being invoked in background
-	// mode since proportional sweep should have just finished
-	// sweeping everything, but rounding errors, etc, may leave a
-	// few spans unswept. In forced mode, this is necessary since
-	// GC can be forced at any point in the sweeping cycle.
-	//
-	// We check the transition condition continuously here in case
-	// this G gets delayed in to the next GC cycle.
+	/**
+	 * Pick up the remaining unswept/not being swept spans concurrently
+	 *
+	 * This shouldn't happen if we're being invoked in background
+	 * mode since proportional sweep should have just finished
+	 * sweeping everything, but rounding errors, etc, may leave a
+	 * few spans unswept. In forced mode, this is necessary since
+	 * GC can be forced at any point in the sweeping cycle.
+	 *
+	 * We check the transition condition continuously here in case
+	 * this G gets delayed in to the next GC cycle.
+	 */
 	for (trigger.test() && sweepone() != ^uintptr(0)) {
 	}
 	// Perform GC initialization and the sweep termination
@@ -786,10 +868,12 @@ func gcStart(trigger: GcTrigger) {
 		semrelease(&work.startSema)
 		return
 	}
-	// In gcstoptheworld debug mode, upgrade the mode accordingly.
-	// We do this after re-checking the transition condition so
-	// that multiple goroutines that detect the heap trigger don't
-	// start multiple STW GCs.
+	/**
+	 * In gcstoptheworld debug mode, upgrade the mode accordingly.
+	 * We do this after re-checking the transition condition so
+	 * that multiple goroutines that detect the heap trigger don't
+	 * start multiple STW GCs.
+	 */
 	var mode = gcBackgroundMode
 	if (debug.gcstoptheworld == 1) {
 		mode = gcForceMode
@@ -813,9 +897,11 @@ func gcStart(trigger: GcTrigger) {
 		// Check that all Ps have finished deferred mcache flushes.
 		var fg = p.mcache.flushGen.Load()
 		if (fg != mheap_.sweepgen) {
-			// Migration note: print/println builtins are spelled with the
-			// runtime print* helpers below (no fmt/os helper injection);
-			// printlock/printunlock match the builtin lowering.
+			/**
+			 * Migration note: print/println builtins are spelled with the
+			 * runtime print* helpers below (no fmt/os helper injection);
+			 * printlock/printunlock match the builtin lowering.
+			 */
 			printlock()
 			printstring("runtime: p")
 			printsp()
@@ -857,11 +943,13 @@ func gcStart(trigger: GcTrigger) {
 	// Accumulate fine-grained stopping time.
 	work.CpuStats.accumulateGCPauseTime(stw.stoppingCPUTime, 1)
 	if (goexperiment.RuntimeSecret) {
-		// The world is stopped, which means every M is either idle, blocked
-		// in a syscall or this M that we are running on now.
-		// The blocked Ms had any secret spill on their signal stacks erased
-		// when they entered their respective states. Now we have to handle
-		// this one.
+		/**
+		 * The world is stopped, which means every M is either idle, blocked
+		 * in a syscall or this M that we are running on now.
+		 * The blocked Ms had any secret spill on their signal stacks erased
+		 * when they entered their respective states. Now we have to handle
+		 * this one.
+		 */
 		eraseSecretsSignalStk()
 	}
 	// Finish sweep before we start concurrent scan.
@@ -877,9 +965,11 @@ func gcStart(trigger: GcTrigger) {
 	gcController.startCycle(now, int(gomaxprocs), trigger)
 	// Notify the CPU limiter that assists may begin.
 	gcCPULimiter.startGCTransition(true, now)
-	// In STW mode, disable scheduling of user Gs. This may also
-	// disable scheduling of this goroutine, so it may block as
-	// soon as we start the world again.
+	/**
+	 * In STW mode, disable scheduling of user Gs. This may also
+	 * disable scheduling of this goroutine, so it may block as
+	 * soon as we start the world again.
+	 */
 	if (mode != gcBackgroundMode) {
 		schedEnableUser(false)
 	}
@@ -891,43 +981,51 @@ func gcStart(trigger: GcTrigger) {
 		// by the GC. Only set as traceable at the end of the GC cycle.
 		setSyncObjectsUntraceable()
 	}
-	// Enter concurrent mark phase and enable
-	// write barriers.
-	//
-	// Because the world is stopped, all Ps will
-	// observe that write barriers are enabled by
-	// the time we start the world and begin
-	// scanning.
-	//
-	// Write barriers must be enabled before assists are
-	// enabled because they must be enabled before
-	// any non-leaf heap objects are marked. Since
-	// allocations are blocked until assists can
-	// happen, we want to enable assists as early as
-	// possible.
+	/**
+	 * Enter concurrent mark phase and enable
+	 * write barriers.
+	 *
+	 * Because the world is stopped, all Ps will
+	 * observe that write barriers are enabled by
+	 * the time we start the world and begin
+	 * scanning.
+	 *
+	 * Write barriers must be enabled before assists are
+	 * enabled because they must be enabled before
+	 * any non-leaf heap objects are marked. Since
+	 * allocations are blocked until assists can
+	 * happen, we want to enable assists as early as
+	 * possible.
+	 */
 	setGCPhase(_GCmark)
 	gcBgMarkPrepare() // Must happen before assists are enabled.
 	gcPrepareMarkRoots()
-	// Mark all active tinyalloc blocks. Since we're
-	// allocating from these, they need to be black like
-	// other allocations. The alternative is to blacken
-	// the tiny block on every allocation from it, which
-	// would slow down the tiny allocator.
+	/**
+	 * Mark all active tinyalloc blocks. Since we're
+	 * allocating from these, they need to be black like
+	 * other allocations. The alternative is to blacken
+	 * the tiny block on every allocation from it, which
+	 * would slow down the tiny allocator.
+	 */
 	gcMarkTinyAllocs()
-	// At this point all Ps have enabled the write
-	// barrier, thus maintaining the no white to
-	// black invariant. Enable mutator assists to
-	// put back-pressure on fast allocating
-	// mutators.
+	/**
+	 * At this point all Ps have enabled the write
+	 * barrier, thus maintaining the no white to
+	 * black invariant. Enable mutator assists to
+	 * put back-pressure on fast allocating
+	 * mutators.
+	 */
 	atomic.Store(&gcBlackenEnabled, 1)
 	// In STW mode, we could block the instant systemstack
 	// returns, so make sure we're not preemptible.
 	mp = acquirem()
-	// Update the CPU stats pause time.
-	//
-	// Use maxprocs instead of stwprocs here because the total time
-	// computed in the CPU stats is based on maxprocs, and we want them
-	// to be comparable.
+	/**
+	 * Update the CPU stats pause time.
+	 *
+	 * Use maxprocs instead of stwprocs here because the total time
+	 * computed in the CPU stats is based on maxprocs, and we want them
+	 * to be comparable.
+	 */
 	work.CpuStats.accumulateGCPauseTime(nanotime()-stw.finishedStopping, work.maxprocs)
 	// Concurrent mark.
 	systemstack(func() {
@@ -938,10 +1036,12 @@ func gcStart(trigger: GcTrigger) {
 		// Release the CPU limiter.
 		gcCPULimiter.finishGCTransition(now)
 	})
-	// Release the world sema before Gosched() in STW mode
-	// because we will need to reacquire it later but before
-	// this goroutine becomes runnable again, and we could
-	// self-deadlock otherwise.
+	/**
+	 * Release the world sema before Gosched() in STW mode
+	 * because we will need to reacquire it later but before
+	 * this goroutine becomes runnable again, and we could
+	 * self-deadlock otherwise.
+	 */
 	semrelease(&worldsema)
 	releasem(mp)
 	// Make sure we block instead of returning to user code
@@ -952,70 +1052,82 @@ func gcStart(trigger: GcTrigger) {
 	semrelease(&work.startSema)
 }
 
-// gcMarkDoneFlushed counts the number of P's with flushed work.
-//
-// Ideally this would be a captured local in gcMarkDone, but forEachP
-// escapes its callback closure, so it can't capture anything.
-//
-// This is protected by markDoneSema.
+/**
+ * gcMarkDoneFlushed counts the number of P's with flushed work.
+ *
+ * Ideally this would be a captured local in gcMarkDone, but forEachP
+ * escapes its callback closure, so it can't capture anything.
+ *
+ * This is protected by markDoneSema.
+ */
 var gcMarkDoneFlushed: uint32
 
-// gcDebugMarkDone contains fields used to debug/test mark termination.
-// Migration note: the anonymous struct type of gcDebugMarkDone has no
-// native Gecko spelling, so it is the named shape GcDebugMarkDoneState with
-// identical field order and layout.
+/**
+ * gcDebugMarkDone contains fields used to debug/test mark termination.
+ * Migration note: the anonymous struct type of gcDebugMarkDone has no
+ * native Gecko spelling, so it is the named shape GcDebugMarkDoneState with
+ * identical field order and layout.
+ */
 
 interface GcDebugMarkDoneState {
 	// spinAfterRaggedBarrier forces gcMarkDone to spin after it executes
 	// the ragged barrier.
 	spinAfterRaggedBarrier: atomic.Bool
 
-	// restartedDueTo27993 indicates that we restarted mark termination
-	// due to the bug described in issue #27993.
-	//
-	// Protected by worldsema.
+	/**
+	 * restartedDueTo27993 indicates that we restarted mark termination
+	 * due to the bug described in issue #27993.
+	 *
+	 * Protected by worldsema.
+	 */
 	restartedDueTo27993: boolean
 }
 
 var gcDebugMarkDone: GcDebugMarkDoneState
 
-// gcMarkDone transitions the GC from mark to mark termination if all
-// reachable objects have been marked (that is, there are no grey
-// objects and can be no more in the future). Otherwise, it flushes
-// all local work to the global queues where it can be discovered by
-// other workers.
-//
-// All goroutines performing GC work must call gcBeginWork to signal
-// that they're executing GC work. They must call gcEndWork when done.
-// This should be called when all local mark work has been drained and
-// there are no remaining workers. Specifically, when gcEndWork returns
-// true.
-//
-// The calling context must be preemptible.
-//
-// Flushing local work is important because idle Ps may have local
-// work queued. This is the only way to make that work visible and
-// drive GC to completion.
-//
-// It is explicitly okay to have write barriers in this function. If
-// it does transition to mark termination, then all reachable objects
-// have been marked, so the write barrier cannot shade any more
-// objects.
+/**
+ * gcMarkDone transitions the GC from mark to mark termination if all
+ * reachable objects have been marked (that is, there are no grey
+ * objects and can be no more in the future). Otherwise, it flushes
+ * all local work to the global queues where it can be discovered by
+ * other workers.
+ *
+ * All goroutines performing GC work must call gcBeginWork to signal
+ * that they're executing GC work. They must call gcEndWork when done.
+ * This should be called when all local mark work has been drained and
+ * there are no remaining workers. Specifically, when gcEndWork returns
+ * true.
+ *
+ * The calling context must be preemptible.
+ *
+ * Flushing local work is important because idle Ps may have local
+ * work queued. This is the only way to make that work visible and
+ * drive GC to completion.
+ *
+ * It is explicitly okay to have write barriers in this function. If
+ * it does transition to mark termination, then all reachable objects
+ * have been marked, so the write barrier cannot shade any more
+ * objects.
+ */
 
 func gcMarkDone() {
 	// Ensure only one thread is running the ragged barrier at a
 	// time.
 	semacquire(&work.markDoneSema)
-	// Migration note: goto top has no native Gecko spelling;
-	// the remainder of the function is a loop and the jumps
-	// are continue, with break at the original fallthrough exit.
+	/**
+	 * Migration note: goto top has no native Gecko spelling;
+	 * the remainder of the function is a loop and the jumps
+	 * are continue, with break at the original fallthrough exit.
+	 */
 	for () {
-		// Re-check transition condition under transition lock.
-		//
-		// It's critical that this checks the global work queues are
-		// empty before performing the ragged barrier. Otherwise,
-		// there could be global work that a P could take after the P
-		// has passed the ragged barrier.
+		/**
+		 * Re-check transition condition under transition lock.
+		 *
+		 * It's critical that this checks the global work queues are
+		 * empty before performing the ragged barrier. Otherwise,
+		 * there could be global work that a P could take after the P
+		 * has passed the ragged barrier.
+		 */
 		if (!(gcphase == _GCmark && gcIsMarkDone())) {
 			semrelease(&work.markDoneSema)
 			return
@@ -1033,11 +1145,13 @@ func gcMarkDone() {
 		// work to the gcWork.
 		wbBufFlush1(pp)
 
-		// Flush the gcWork, since this may create global work
-		// and set the flushedWork flag.
-		//
-		// TODO(austin): Break up these workbufs to
-		// better distribute work.
+		/**
+		 * Flush the gcWork, since this may create global work
+		 * and set the flushedWork flag.
+		 *
+		 * TODO(austin): Break up these workbufs to
+		 * better distribute work.
+		 */
 		pp.gcw.dispose()
 
 		// Collect the flushedWork flag.
@@ -1047,21 +1161,25 @@ func gcMarkDone() {
 		}
 	})
 		if (gcMarkDoneFlushed != 0) {
-			// More grey objects were discovered since the
-			// previous termination check, so there may be more
-			// work to do. Keep going. It's possible the
-			// transition condition became true again during the
-			// ragged barrier, so re-check it.
+			/**
+			 * More grey objects were discovered since the
+			 * previous termination check, so there may be more
+			 * work to do. Keep going. It's possible the
+			 * transition condition became true again during the
+			 * ragged barrier, so re-check it.
+			 */
 			semrelease(&worldsema)
 			continue
 		}
 		// For debugging/testing.
 		for (gcDebugMarkDone.spinAfterRaggedBarrier.Load()) {
 		}
-		// There was no global work, no local work, and no Ps
-		// communicated work since we took markDoneSema. Therefore
-		// there are no grey objects and no more objects can be
-		// shaded. Transition to mark termination.
+		/**
+		 * There was no global work, no local work, and no Ps
+		 * communicated work since we took markDoneSema. Therefore
+		 * there are no grey objects and no more objects can be
+		 * shaded. Transition to mark termination.
+		 */
 		var now = nanotime()
 		work.tMarkTerm = now
 		getg().m.preemptoff = "gcing"
@@ -1069,20 +1187,24 @@ func gcMarkDone() {
 		systemstack(func() {
 		stw = stopTheWorldWithSema(stwGCMarkTerm)
 	})
-		// The gcphase is _GCmark, it will transition to _GCmarktermination
-		// below. The important thing is that the wb remains active until
-		// all marking is complete. This includes writes made by the GC.
-		// Accumulate fine-grained stopping time.
+		/**
+		 * The gcphase is _GCmark, it will transition to _GCmarktermination
+		 * below. The important thing is that the wb remains active until
+		 * all marking is complete. This includes writes made by the GC.
+		 * Accumulate fine-grained stopping time.
+		 */
 		work.CpuStats.accumulateGCPauseTime(stw.stoppingCPUTime, 1)
-		// There is sometimes work left over when we enter mark termination due
-		// to write barriers performed after the completion barrier above.
-		// Detect this and resume concurrent mark. This is obviously
-		// unfortunate.
-		//
-		// See issue #27993 for details.
-		//
-		// Switch to the system stack to call wbBufFlush1, though in this case
-		// it doesn't matter because we're non-preemptible anyway.
+		/**
+		 * There is sometimes work left over when we enter mark termination due
+		 * to write barriers performed after the completion barrier above.
+		 * Detect this and resume concurrent mark. This is obviously
+		 * unfortunate.
+		 *
+		 * See issue #27993 for details.
+		 *
+		 * Switch to the system stack to call wbBufFlush1, though in this case
+		 * it doesn't matter because we're non-preemptible anyway.
+		 */
 		var restart = false
 		systemstack(func() {
 		var p: *P
@@ -1101,10 +1223,12 @@ func gcMarkDone() {
 				// Restart because of issue #27993.
 				gcDebugMarkDone.restartedDueTo27993 = true
 			} else {
-				// Marking has reached a fixed-point. Attempt to detect goroutine leaks.
-				//
-				// If the returned value is true, then detection already concluded for this cycle.
-				// Otherwise, more runnable goroutines were discovered, requiring additional mark work.
+				/**
+				 * Marking has reached a fixed-point. Attempt to detect goroutine leaks.
+				 *
+				 * If the returned value is true, then detection already concluded for this cycle.
+				 * Otherwise, more runnable goroutines were discovered, requiring additional mark work.
+				 */
 				work.goroutineLeak.done = findGoroutineLeaks()
 			}
 			getg().m.preemptoff = ""
@@ -1132,16 +1256,20 @@ func gcMarkDone() {
 		// when we start the world again.
 		work.strongFromWeak.block = false
 		gcWakeAllStrongFromWeak()
-		// Likewise, release the transition lock. Blocked
-		// workers and assists will run when we start the
-		// world again.
+		/**
+		 * Likewise, release the transition lock. Blocked
+		 * workers and assists will run when we start the
+		 * world again.
+		 */
 		semrelease(&work.markDoneSema)
 		// In STW mode, re-enable user goroutines. These will be
 		// queued to run after we start the world.
 		schedEnableUser(true)
-		// endCycle depends on all gcWork cache stats being flushed.
-		// The termination algorithm above ensured that up to
-		// allocations since the ragged barrier.
+		/**
+		 * endCycle depends on all gcWork cache stats being flushed.
+		 * The termination algorithm above ensured that up to
+		 * allocations since the ragged barrier.
+		 */
 		gcController.endCycle(now, int(gomaxprocs))
 		// Perform mark termination. This will restart the world.
 		gcMarkTermination(stw)
@@ -1149,10 +1277,12 @@ func gcMarkDone() {
 	}
 }
 
-// isMaybeRunnable checks whether a goroutine may still be semantically runnable.
-// For goroutines which are semantically runnable, this will eventually return true
-// as the GC marking phase progresses. It returns false for leaked goroutines, or for
-// goroutines which are not yet computed as possibly runnable by the GC.
+/**
+ * isMaybeRunnable checks whether a goroutine may still be semantically runnable.
+ * For goroutines which are semantically runnable, this will eventually return true
+ * as the GC marking phase progresses. It returns false for leaked goroutines, or for
+ * goroutines which are not yet computed as possibly runnable by the GC.
+ */
 
 func (gp: *G) isMaybeRunnable(): boolean {
 	// Check whether the goroutine is actually in a waiting state first.
@@ -1178,9 +1308,11 @@ func (gp: *G) isMaybeRunnable(): boolean {
 		return false
 	}
 	case waitReasonSyncCondWait, waitReasonSyncWaitGroupWait, waitReasonSyncMutexLock, waitReasonSyncRWMutexLock, waitReasonSyncRWMutexRLock: {
-		// If waiting on mutexes, wait groups, or condition variables,
-		// check if the synchronization primitive attached to the
-		// waitingG is marked.
+		/**
+		 * If waiting on mutexes, wait groups, or condition variables,
+		 * check if the synchronization primitive attached to the
+		 * waitingG is marked.
+		 */
 		if (gp.waiting != null) {
 			return isMarkedOrNotInHeap(gp.waiting.elem.get())
 		}
@@ -1189,16 +1321,20 @@ func (gp: *G) isMaybeRunnable(): boolean {
 	return true
 }
 
-// findMaybeRunnableGoroutines checks to see if more blocked but maybe-runnable goroutines exist.
-// If so, it adds them into root set and increments work.markrootJobs accordingly.
-// Returns true if we need to run another phase of markroots; returns false otherwise.
+/**
+ * findMaybeRunnableGoroutines checks to see if more blocked but maybe-runnable goroutines exist.
+ * If so, it adds them into root set and increments work.markrootJobs accordingly.
+ * Returns true if we need to run another phase of markroots; returns false otherwise.
+ */
 
 func findMaybeRunnableGoroutines(): (moreWork: boolean) {
 	var oldRootJobs = work.markrootJobs.Load()
-	// To begin with we have a set of unchecked stackRoots between
-	// vIndex and ivIndex. During the loop, anything < vIndex should be
-	// valid stackRoots and anything >= ivIndex should be invalid stackRoots.
-	// The loop terminates when the two indices meet.
+	/**
+	 * To begin with we have a set of unchecked stackRoots between
+	 * vIndex and ivIndex. During the loop, anything < vIndex should be
+	 * valid stackRoots and anything >= ivIndex should be invalid stackRoots.
+	 * The loop terminates when the two indices meet.
+	 */
 	var vIndex: int = work.nMaybeRunnableStackRoots
 	var ivIndex: int = work.nStackRoots
 	// Reorder goroutine list
@@ -1225,10 +1361,12 @@ func findMaybeRunnableGoroutines(): (moreWork: boolean) {
 	return newRootJobs > oldRootJobs
 }
 
-// setSyncObjectsUntraceable scans allgs and sets the elem and c fields of all
-// waitingGs to an untrackable pointer. This prevents the GC from marking these
-// objects as live in memory by following these pointers when runnning deadlock
-// detection.
+/**
+ * setSyncObjectsUntraceable scans allgs and sets the elem and c fields of all
+ * waitingGs to an untrackable pointer. This prevents the GC from marking these
+ * objects as live in memory by following these pointers when runnning deadlock
+ * detection.
+ */
 
 func setSyncObjectsUntraceable() {
 	assertWorldStopped()
@@ -1237,13 +1375,15 @@ func setSyncObjectsUntraceable() {
 		// blocked at concurrency operations that could leak.
 		switch () {
 		case gp.waitreason.isSyncWait(): {
-			// Goroutines can only be blocked on a single semaphore
-			// or sync.Cond, which is reachable via the elem field.
-			//
-			// N.B., Do not iterate through waitlink. For
-			// semaphores, waitlink is a list of goroutines blocked
-			// on the same semaphore. forEachGRace is already going
-			// to visit every goroutine.
+			/**
+			 * Goroutines can only be blocked on a single semaphore
+			 * or sync.Cond, which is reachable via the elem field.
+			 *
+			 * N.B., Do not iterate through waitlink. For
+			 * semaphores, waitlink is a list of goroutines blocked
+			 * on the same semaphore. forEachGRace is already going
+			 * to visit every goroutine.
+			 */
 			var wg = gp.waiting
 			if (wg != null) {
 				wg.elem.setUntraceable()
@@ -1285,16 +1425,20 @@ func gcRestoreSyncObjects() {
 	})
 }
 
-// findGoroutineLeaks scans the remaining stackRoots and marks any which are
-// blocked over exclusively unreachable concurrency primitives as leaked (deadlocked).
-// Returns true if the goroutine leak check was performed (or unnecessary).
-// Returns false if the GC cycle has not yet computed all maybe-runnable goroutines.
+/**
+ * findGoroutineLeaks scans the remaining stackRoots and marks any which are
+ * blocked over exclusively unreachable concurrency primitives as leaked (deadlocked).
+ * Returns true if the goroutine leak check was performed (or unnecessary).
+ * Returns false if the GC cycle has not yet computed all maybe-runnable goroutines.
+ */
 
 func findGoroutineLeaks(): boolean {
 	assertWorldStopped()
-	// Report goroutine leaks and mark them unreachable, and resume marking
-	// we still need to mark these unreachable *g structs as they
-	// get reused, but their stack won't get scanned
+	/**
+	 * Report goroutine leaks and mark them unreachable, and resume marking
+	 * we still need to mark these unreachable *g structs as they
+	 * get reused, but their stack won't get scanned
+	 */
 	if (work.nMaybeRunnableStackRoots == work.nStackRoots) {
 		// nMaybeRunnableStackRoots == nStackRoots means that all goroutines are marked.
 		return true
@@ -1310,11 +1454,13 @@ func findGoroutineLeaks(): boolean {
 	for (i = work.nMaybeRunnableStackRoots; i < work.nStackRoots; i++) {
 		var gp = work.stackRoots[i]
 		casgstatus(gp, _Gwaiting, _Gleaked)
-		// Add the primitives causing the goroutine leaks
-		// to the GC work queue, to ensure they are marked.
-		//
-		// NOTE(vsaioc): these primitives should also be reachable
-		// from the goroutine's stack, but let's play it safe.
+		/**
+		 * Add the primitives causing the goroutine leaks
+		 * to the GC work queue, to ensure they are marked.
+		 *
+		 * NOTE(vsaioc): these primitives should also be reachable
+		 * from the goroutine's stack, but let's play it safe.
+		 */
 		switch () {
 		case gp.waitreason.isSyncWait(): {
 			// Don't walk waitlink. See setSyncObjectsUntraceable.
@@ -1331,35 +1477,37 @@ func findGoroutineLeaks(): boolean {
 		}
 		}
 	}
-	// Do not report the main goroutine if it is waiting on select{}.
-	//
-	// NOTE: We still treat the main goroutine as leaked during the analysis,
-	// but revert its status to _Gwaiting after the analysis to not include
-	// it in the goroutine leak profile.
-	// This preserves the effectiveness of goroutine leak detection
-	// if the main goroutine holds references to concurrency primitives causing
-	// other leaks.
-	//
-	// Example:
-	//
-	// ```go
-	// func main() {
-	// 	ch := make(chan int)
-	// 	go func() {
-	// 		...
-	// 		<-ch // Leaks
-	// 	}()
-	//
-	// 	select {}
-	// }
-	// ```
-	//
-	// The main goroutine is blocked by select{}, but holds a reference to "ch".
-	// Not treating the main goroutine as leaked would cause the analysis to
-	// miss the legitimate leak at the child goroutine.
-	//
-	// The main goroutine should always be allgs[0], but double check
-	// in case that invariant changes in the future.
+	/**
+	 * Do not report the main goroutine if it is waiting on select{}.
+	 *
+	 * NOTE: We still treat the main goroutine as leaked during the analysis,
+	 * but revert its status to _Gwaiting after the analysis to not include
+	 * it in the goroutine leak profile.
+	 * This preserves the effectiveness of goroutine leak detection
+	 * if the main goroutine holds references to concurrency primitives causing
+	 * other leaks.
+	 *
+	 * Example:
+	 *
+	 * ```go
+	 * func main() {
+	 * 	ch := make(chan int)
+	 * 	go func() {
+	 * 		...
+	 * 		<-ch // Leaks
+	 * 	}()
+	 *
+	 * 	select {}
+	 * }
+	 * ```
+	 *
+	 * The main goroutine is blocked by select{}, but holds a reference to "ch".
+	 * Not treating the main goroutine as leaked would cause the analysis to
+	 * miss the legitimate leak at the child goroutine.
+	 *
+	 * The main goroutine should always be allgs[0], but double check
+	 * in case that invariant changes in the future.
+	 */
 	var gp0 = allgs[0]
 	if (gp0.goid == 1 && gp0.waitreason == waitReasonSelectNoCases) {
 		casgstatus(gp0, _Gleaked, _Gwaiting)
@@ -1382,30 +1530,38 @@ func gcMarkTermination(stw: WorldStop) {
 	mp.preemptoff = "gcing"
 	mp.traceback = 2
 	var curgp = mp.curg
-	// N.B. The execution tracer is not aware of this status
-	// transition and handles it specially based on the
-	// wait reason.
+	/**
+	 * N.B. The execution tracer is not aware of this status
+	 * transition and handles it specially based on the
+	 * wait reason.
+	 */
 	casGToWaitingForSuspendG(curgp, _Grunning, waitReasonGarbageCollection)
-	// Run gc on the g0 stack. We do this so that the g stack
-	// we're currently running on will no longer change. Cuts
-	// the root set down a bit (g0 stacks are not scanned, and
-	// we don't need to scan gc's internal state).  We also
-	// need to switch to g0 so we can shrink the stack.
+	/**
+	 * Run gc on the g0 stack. We do this so that the g stack
+	 * we're currently running on will no longer change. Cuts
+	 * the root set down a bit (g0 stacks are not scanned, and
+	 * we don't need to scan gc's internal state).  We also
+	 * need to switch to g0 so we can shrink the stack.
+	 */
 	systemstack(func() {
 		gcMark(startTime)
-		// Must return immediately.
-		// The outer function's stack may have moved
-		// during gcMark (it shrinks stacks, including the
-		// outer function's stack), so we must not refer
-		// to any of its variables. Return back to the
-		// non-system stack to pick up the new addresses
-		// before continuing.
+		/**
+		 * Must return immediately.
+		 * The outer function's stack may have moved
+		 * during gcMark (it shrinks stacks, including the
+		 * outer function's stack), so we must not refer
+		 * to any of its variables. Return back to the
+		 * non-system stack to pick up the new addresses
+		 * before continuing.
+		 */
 	})
 	var stwSwept: boolean
-	// Migration note: mProfHeapStats and the mProf_AdvanceCycle /
-	// mProf_Publish / mProf_PostSweep / captureMProfMetrics calls in
-	// gcMarkTermination are ported from the newer embedded goroot
-	// (drift), replacing mProf_NextCycle/mProf_Flush here.
+	/**
+	 * Migration note: mProfHeapStats and the mProf_AdvanceCycle /
+	 * mProf_Publish / mProf_PostSweep / captureMProfMetrics calls in
+	 * gcMarkTermination are ported from the newer embedded goroot
+	 * (drift), replacing mProf_NextCycle/mProf_Flush here.
+	 */
 	var mProfHeapStats: HeapStatsDelta
 	systemstack(func() {
 		work.heap2 = work.bytesMarked
@@ -1419,10 +1575,12 @@ func gcMarkTermination(stw: WorldStop) {
 		// marking is complete so we can turn the write barrier off
 		setGCPhase(_GCoff)
 
-		// Advance the heap profiling cycle so that allocations leading
-		// up to this mark termination and frees from the subsequent
-		// sweeping are published together. We need to update the cycle
-		// here since gcSweep can do the sweeping synchronously.
+		/**
+		 * Advance the heap profiling cycle so that allocations leading
+		 * up to this mark termination and frees from the subsequent
+		 * sweeping are published together. We need to update the cycle
+		 * here since gcSweep can do the sweeping synchronously.
+		 */
 		mProf_AdvanceCycle(&mProfHeapStats)
 		stwSwept = gcSweep(work.mode)
 	})
@@ -1454,23 +1612,27 @@ func gcMarkTermination(stw: WorldStop) {
 	memstats.pause_ns[memstats.numgc%uint32(len(memstats.pause_ns))] = uint64(work.pauseNS)
 	memstats.pause_end[memstats.numgc%uint32(len(memstats.pause_end))] = uint64(unixNow)
 	memstats.pause_total_ns += uint64(work.pauseNS)
-	// Accumulate CPU stats.
-	//
-	// Use maxprocs instead of stwprocs for GC pause time because the total time
-	// computed in the CPU stats is based on maxprocs, and we want them to be
-	// comparable.
-	//
-	// Pass gcMarkPhase=true to accumulate so we can get all the latest GC CPU stats
-	// in there too.
+	/**
+	 * Accumulate CPU stats.
+	 *
+	 * Use maxprocs instead of stwprocs for GC pause time because the total time
+	 * computed in the CPU stats is based on maxprocs, and we want them to be
+	 * comparable.
+	 *
+	 * Pass gcMarkPhase=true to accumulate so we can get all the latest GC CPU stats
+	 * in there too.
+	 */
 	work.CpuStats.accumulateGCPauseTime(now-stw.finishedStopping, work.maxprocs)
 	work.CpuStats.accumulate(now, true)
 	// Compute overall GC CPU utilization.
 	// Omit idle marking time from the overall utilization here since it's "free".
 	memstats.gc_cpu_fraction = float64(work.CpuStats.GCTotalTime-work.CpuStats.GCIdleTime) / float64(work.CpuStats.TotalTime)
-	// Reset assist time and background time stats.
-	//
-	// Do this now, instead of at the start of the next GC cycle, because
-	// these two may keep accumulating even if the GC is not active.
+	/**
+	 * Reset assist time and background time stats.
+	 *
+	 * Do this now, instead of at the start of the next GC cycle, because
+	 * these two may keep accumulating even if the GC is not active.
+	 */
 	scavenge.assistTime.Store(0)
 	scavenge.backgroundTime.Store(0)
 	// Reset idle time stat.
@@ -1483,25 +1645,29 @@ func gcMarkTermination(stw: WorldStop) {
 	memstats.numgc++
 	injectglist(&work.sweepWaiters.list)
 	unlock(&work.sweepWaiters.lock)
-	// Increment the scavenge generation now.
-	//
-	// This moment represents peak heap in use because we're
-	// about to start sweeping.
+	/**
+	 * Increment the scavenge generation now.
+	 *
+	 * This moment represents peak heap in use because we're
+	 * about to start sweeping.
+	 */
 	mheap_.pages.scav.index.nextGen()
 	// Release the CPU limiter.
 	gcCPULimiter.finishGCTransition(now)
-	// There may be stale spans in mcaches that need to be swept.
-	// Those aren't tracked in any sweep lists, so we need to
-	// count them against sweep completion until we ensure all
-	// those spans have been forced out.
-	//
-	// If gcSweep fully swept the heap (for example if the sweep
-	// is not concurrent due to a GODEBUG setting), then we expect
-	// the sweepLocker to be invalid, since sweeping is done.
-	//
-	// N.B. Below we might duplicate some work from gcSweep; this is
-	// fine as all that work is idempotent within a GC cycle, and
-	// we're still holding worldsema so a new cycle can't start.
+	/**
+	 * There may be stale spans in mcaches that need to be swept.
+	 * Those aren't tracked in any sweep lists, so we need to
+	 * count them against sweep completion until we ensure all
+	 * those spans have been forced out.
+	 *
+	 * If gcSweep fully swept the heap (for example if the sweep
+	 * is not concurrent due to a GODEBUG setting), then we expect
+	 * the sweepLocker to be invalid, since sweeping is done.
+	 *
+	 * N.B. Below we might duplicate some work from gcSweep; this is
+	 * fine as all that work is idempotent within a GC cycle, and
+	 * we're still holding worldsema so a new cycle can't start.
+	 */
 	var sl = sweep.active.begin()
 	if (!stwSwept && !sl.valid) {
 		throwRuntime("failed to set sweep barrier")
@@ -1525,20 +1691,24 @@ func gcMarkTermination(stw: WorldStop) {
 		goroutineLeakDone = work.goroutineLeak.done
 		work.goroutineLeak.done = false
 
-		// The memstats updated above must be updated with the world
-		// stopped to ensure consistency of some values, such as
-		// sched.idleTime and sched.totaltime. memstats also include
-		// the pause time (work,pauseNS), forcing computation of the
-		// total pause time before the pause actually ends.
-		//
-		// Here we reuse the same now for start the world so that the
-		// time added to /sched/pauses/total/gc:seconds will be
-		// consistent with the value in memstats.
+		/**
+		 * The memstats updated above must be updated with the world
+		 * stopped to ensure consistency of some values, such as
+		 * sched.idleTime and sched.totaltime. memstats also include
+		 * the pause time (work,pauseNS), forcing computation of the
+		 * total pause time before the pause actually ends.
+		 *
+		 * Here we reuse the same now for start the world so that the
+		 * time added to /sched/pauses/total/gc:seconds will be
+		 * consistent with the value in memstats.
+		 */
 		startTheWorldWithSema(now, stw)
 	})
-	// Publish the heap profile so we can start a new cycle next GC.
-	// This is relatively expensive, so we don't do it with the
-	// world stopped.
+	/**
+	 * Publish the heap profile so we can start a new cycle next GC.
+	 * This is relatively expensive, so we don't do it with the
+	 * world stopped.
+	 */
 	mProf_Publish()
 	if (stwSwept) {
 		// Sweeping has already completed, so publish its frees without
@@ -1550,18 +1720,20 @@ func gcMarkTermination(stw: WorldStop) {
 	prepareFreeWorkbufs()
 	// Free stack spans. This must be done between GC cycles.
 	systemstack(freeStackSpans)
-	// Ensure all mcaches are flushed. Each P will flush its own
-	// mcache before allocating, but idle Ps may not. Since this
-	// is necessary to sweep all spans, we need to ensure all
-	// mcaches are flushed before we start the next GC cycle.
-	//
-	// While we're here, flush the page cache for idle Ps to avoid
-	// having pages get stuck on them. These pages are hidden from
-	// the scavenger, so in small idle heaps a significant amount
-	// of additional memory might be held onto.
-	//
-	// Also, flush the pinner cache, to avoid leaking that memory
-	// indefinitely.
+	/**
+	 * Ensure all mcaches are flushed. Each P will flush its own
+	 * mcache before allocating, but idle Ps may not. Since this
+	 * is necessary to sweep all spans, we need to ensure all
+	 * mcaches are flushed before we start the next GC cycle.
+	 *
+	 * While we're here, flush the page cache for idle Ps to avoid
+	 * having pages get stuck on them. These pages are hidden from
+	 * the scavenger, so in small idle heaps a significant amount
+	 * of additional memory might be held onto.
+	 *
+	 * Also, flush the pinner cache, to avoid leaking that memory
+	 * indefinitely.
+	 */
 	if (debug.gctrace > 1) {
 		clear(memstats.lastScanStats[:])
 	}
@@ -1586,17 +1758,21 @@ func gcMarkTermination(stw: WorldStop) {
 		captureMProfMetrics(&mProfMetrics[i], &mProfHeapStats, mProfMCacheAllocBytes.Load())
 	}
 	if (sl.valid) {
-		// Now that we've swept stale spans in mcaches, they don't
-		// count against unswept spans.
-		//
-		// Note: this sweepLocker may not be valid if sweeping had
-		// already completed during the STW. See the corresponding
-		// begin() call that produced sl.
+		/**
+		 * Now that we've swept stale spans in mcaches, they don't
+		 * count against unswept spans.
+		 *
+		 * Note: this sweepLocker may not be valid if sweeping had
+		 * already completed during the STW. See the corresponding
+		 * begin() call that produced sl.
+		 */
 		sweep.active.end(sl)
 	}
-	// Print gctrace before dropping worldsema. As soon as we drop
-	// worldsema another cycle could start and smash the stats
-	// we're trying to print.
+	/**
+	 * Print gctrace before dropping worldsema. As soon as we drop
+	 * worldsema another cycle could start and smash the stats
+	 * we're trying to print.
+	 */
 	if (debug.gctrace > 0) {
 		var util = int(memstats.gc_cpu_fraction * 100)
 		var sbuf: [24]byte
@@ -1680,9 +1856,11 @@ func gcMarkTermination(stw: WorldStop) {
 		}
 		printunlock()
 	}
-	// Print finalizer/cleanup queue length. Like gctrace, do this before the next GC starts.
-	// The fact that the next GC might start is not that problematic here, but acts as a convenient
-	// lock on printing this information (so it cannot overlap with itself from the next GC cycle).
+	/**
+	 * Print finalizer/cleanup queue length. Like gctrace, do this before the next GC starts.
+	 * The fact that the next GC might start is not that problematic here, but acts as a convenient
+	 * lock on printing this information (so it cannot overlap with itself from the next GC cycle).
+	 */
 	if (debug.checkfinalizers > 0) {
 		var fq, fe = finReadQueueStats()
 		var fn = max(int64(fq)-int64(fe), 0)
@@ -1728,27 +1906,33 @@ func gcMarkTermination(stw: WorldStop) {
 	}
 }
 
-// gcBgMarkStartWorkers prepares background mark worker goroutines. These
-// goroutines will not run until the mark phase, but they must be started while
-// the work is not stopped and from a regular G stack. The caller must hold
-// worldsema.
+/**
+ * gcBgMarkStartWorkers prepares background mark worker goroutines. These
+ * goroutines will not run until the mark phase, but they must be started while
+ * the work is not stopped and from a regular G stack. The caller must hold
+ * worldsema.
+ */
 
 func gcBgMarkStartWorkers() {
-	// Background marking is performed by per-P G's. Ensure that each P has
-	// a background GC G.
-	//
-	// Worker Gs don't exit if gomaxprocs is reduced. If it is raised
-	// again, we can reuse the old workers; no need to create new workers.
+	/**
+	 * Background marking is performed by per-P G's. Ensure that each P has
+	 * a background GC G.
+	 *
+	 * Worker Gs don't exit if gomaxprocs is reduced. If it is raised
+	 * again, we can reuse the old workers; no need to create new workers.
+	 */
 	if (gcBgMarkWorkerCount >= gomaxprocs) {
 		return
 	}
-	// Increment mp.locks when allocating. We are called within gcStart,
-	// and thus must not trigger another gcStart via an allocation. gcStart
-	// bails when allocating with locks held, so simulate that for these
-	// allocations.
-	//
-	// TODO(prattmic): cleanup gcStart to use a more explicit "in gcStart"
-	// check for bailing.
+	/**
+	 * Increment mp.locks when allocating. We are called within gcStart,
+	 * and thus must not trigger another gcStart via an allocation. gcStart
+	 * bails when allocating with locks held, so simulate that for these
+	 * allocations.
+	 *
+	 * TODO(prattmic): cleanup gcStart to use a more explicit "in gcStart"
+	 * check for bailing.
+	 */
 	var mp = acquirem()
 	var ready = make(chan Empty, 1)
 	releasem(mp)
@@ -1756,13 +1940,15 @@ func gcBgMarkStartWorkers() {
 		var mp = acquirem() // See above, we allocate a closure here.
 		go gcBgMarkWorker(ready)
 		releasem(mp)
-		// N.B. we intentionally wait on each goroutine individually
-		// rather than starting all in a batch and then waiting once
-		// afterwards. By running one goroutine at a time, we can take
-		// advantage of runnext to bounce back and forth between
-		// workers and this goroutine. In an overloaded application,
-		// this can reduce GC start latency by prioritizing these
-		// goroutines rather than waiting on the end of the run queue.
+		/**
+		 * N.B. we intentionally wait on each goroutine individually
+		 * rather than starting all in a batch and then waiting once
+		 * afterwards. By running one goroutine at a time, we can take
+		 * advantage of runnext to bounce back and forth between
+		 * workers and this goroutine. In an overloaded application,
+		 * this can reduce GC start latency by prioritizing these
+		 * goroutines rather than waiting on the end of the run queue.
+		 */
 		_ = <-ready
 		// The worker is now guaranteed to be added to the pool before
 		// its P's next findRunnableGCWorker.
@@ -1774,15 +1960,17 @@ func gcBgMarkStartWorkers() {
 // Mutator assists must not yet be enabled.
 
 func gcBgMarkPrepare() {
-	// Background marking will stop when the work queues are empty
-	// and there are no more workers (note that, since this is
-	// concurrent, this may be a transient state, but mark
-	// termination will clean it up). Between background workers
-	// and assists, we don't really know how many workers there
-	// will be, so we pretend to have an arbitrarily large number
-	// of workers, almost all of which are "waiting". While a
-	// worker is working it decrements nwait. If nproc == nwait,
-	// there are no workers.
+	/**
+	 * Background marking will stop when the work queues are empty
+	 * and there are no more workers (note that, since this is
+	 * concurrent, this may be a transient state, but mark
+	 * termination will clean it up). Between background workers
+	 * and assists, we don't really know how many workers there
+	 * will be, so we pretend to have an arbitrarily large number
+	 * of workers, almost all of which are "waiting". While a
+	 * worker is working it decrements nwait. If nproc == nwait,
+	 * there are no workers.
+	 */
 	work.nproc = ^uint32(0)
 	work.nwait = ^uint32(0)
 }
@@ -1797,9 +1985,11 @@ interface GcBgMarkWorkerNode {
 	// The g of this worker.
 	gp: Guintptr
 
-	// Release this m on park. This is used to communicate with the unlock
-	// function, which cannot access the G's stack. It is unused outside of
-	// gcBgMarkWorker().
+	/**
+	 * Release this m on park. This is used to communicate with the unlock
+	 * function, which cannot access the G's stack. It is unused outside of
+	 * gcBgMarkWorker().
+	 */
 	m: Muintptr
 }
 
@@ -1812,37 +2002,43 @@ const gcBgMarkWorkerNodeRedZoneSize = (16 << 2) * asanenabledBit // redZoneSize(
 
 func gcBgMarkWorker(ready: chan Empty) {
 	var gp = getg()
-	// We pass node to a gopark unlock function, so it can't be on
-	// the stack (see gopark). Prevent deadlock from recursively
-	// starting GC by disabling preemption.
+	/**
+	 * We pass node to a gopark unlock function, so it can't be on
+	 * the stack (see gopark). Prevent deadlock from recursively
+	 * starting GC by disabling preemption.
+	 */
 	gp.m.preemptoff = "GC worker init"
-	// TODO: This is technically not allowed in the heap. See comment in tagptr.gk.
-	//
-	// It is kept alive simply by virtue of being used in the infinite loop
-	// below. gcBgMarkWorkerPool keeps pointers to nodes that are not
-	// GC-visible, so this must be kept alive indefinitely (even if
-	// GOMAXPROCS decreases).
+	/**
+	 * TODO: This is technically not allowed in the heap. See comment in tagptr.gk.
+	 *
+	 * It is kept alive simply by virtue of being used in the infinite loop
+	 * below. gcBgMarkWorkerPool keeps pointers to nodes that are not
+	 * GC-visible, so this must be kept alive indefinitely (even if
+	 * GOMAXPROCS decreases).
+	 */
 	var node = &new(GcBgMarkWorkerNodePadded).GcBgMarkWorkerNode
 	gp.m.preemptoff = ""
 	node.gp.set(gp)
 	node.m.set(acquirem())
 	ready <- Empty{}
-	// After this point, the background mark worker is generally scheduled
-	// cooperatively by gcController.findRunnableGCWorker. While performing
-	// work on the P, preemption is disabled because we are working on
-	// P-local work buffers. When the preempt flag is set, this puts itself
-	// into _Gwaiting to be woken up by gcController.findRunnableGCWorker
-	// at the appropriate time.
-	//
-	// When preemption is enabled (e.g., while in gcMarkDone), this worker
-	// may be preempted and schedule as a _Grunnable G from a runq. That is
-	// fine; it will eventually gopark again for further scheduling via
-	// findRunnableGCWorker.
-	//
-	// Since we disable preemption before notifying ready, we guarantee that
-	// this G will be in the worker pool for the next findRunnableGCWorker.
-	// This isn't strictly necessary, but it reduces latency between
-	// _GCmark starting and the workers starting.
+	/**
+	 * After this point, the background mark worker is generally scheduled
+	 * cooperatively by gcController.findRunnableGCWorker. While performing
+	 * work on the P, preemption is disabled because we are working on
+	 * P-local work buffers. When the preempt flag is set, this puts itself
+	 * into _Gwaiting to be woken up by gcController.findRunnableGCWorker
+	 * at the appropriate time.
+	 *
+	 * When preemption is enabled (e.g., while in gcMarkDone), this worker
+	 * may be preempted and schedule as a _Grunnable G from a runq. That is
+	 * fine; it will eventually gopark again for further scheduling via
+	 * findRunnableGCWorker.
+	 *
+	 * Since we disable preemption before notifying ready, we guarantee that
+	 * this G will be in the worker pool for the next findRunnableGCWorker.
+	 * This isn't strictly necessary, but it reduces latency between
+	 * _GCmark starting and the workers starting.
+	 */
 	for () {
 		// Gecko to sleep until woken by
 		// gcController.findRunnableGCWorker.
@@ -1851,21 +2047,23 @@ func gcBgMarkWorker(ready: chan Empty) {
 
 			var mp = node.m.ptr()
 			if (mp != null) {
-				// The worker G is no longer running; release
-				// the M.
-				//
-				// N.B. it is _safe_ to release the M as soon
-				// as we are no longer performing P-local mark
-				// work.
-				//
-				// However, since we cooperatively stop work
-				// when gp.preempt is set, if we releasem in
-				// the loop then the following call to gopark
-				// would immediately preempt the G. This is
-				// also safe, but inefficient: the G must
-				// schedule again only to enter gopark and park
-				// again. Thus, we defer the release until
-				// after parking the G.
+				/**
+				 * The worker G is no longer running; release
+				 * the M.
+				 *
+				 * N.B. it is _safe_ to release the M as soon
+				 * as we are no longer performing P-local mark
+				 * work.
+				 *
+				 * However, since we cooperatively stop work
+				 * when gp.preempt is set, if we releasem in
+				 * the loop then the following call to gopark
+				 * would immediately preempt the G. This is
+				 * also safe, but inefficient: the G must
+				 * schedule again only to enter gopark and park
+				 * again. Thus, we defer the release until
+				 * after parking the G.
+				 */
 				releasem(mp)
 			}
 
@@ -1875,11 +2073,13 @@ func gcBgMarkWorker(ready: chan Empty) {
 			// rescheduled and may be running.
 			return true
 		}, unsafe.Pointer(node), waitReasonGCWorkerIdle, traceBlockSystemGoroutine, 0)
-		// Preemption must not occur here, or another G might see
-		// p.gcMarkWorkerMode.
-		// Disable preemption so we can use the gcw. If the
-		// scheduler wants to preempt us, we'll stop draining,
-		// dispose the gcw, and then preempt.
+		/**
+		 * Preemption must not occur here, or another G might see
+		 * p.gcMarkWorkerMode.
+		 * Disable preemption so we can use the gcw. If the
+		 * scheduler wants to preempt us, we'll stop draining,
+		 * dispose the gcw, and then preempt.
+		 */
 		node.m.set(acquirem())
 		var pp = gp.m.p.ptr() // P can't change with preemption disabled.
 		if (gcBlackenEnabled == 0) {
@@ -1902,15 +2102,17 @@ func gcBgMarkWorker(ready: chan Empty) {
 		}
 		gcBeginWork()
 		systemstack(func() {
-			// Mark our goroutine preemptible so its stack can be scanned or observed
-			// by the execution tracer. This, for example, lets two mark workers scan
-			// each other (otherwise, they would deadlock).
-			//
-			// casGToWaitingForSuspendG marks the goroutine as ineligible for a
-			// stack shrink, effectively pinning the stack in memory for the duration.
-			//
-			// N.B. The execution tracer is not aware of this status transition and
-			// handles it specially based on the wait reason.
+			/**
+			 * Mark our goroutine preemptible so its stack can be scanned or observed
+			 * by the execution tracer. This, for example, lets two mark workers scan
+			 * each other (otherwise, they would deadlock).
+			 *
+			 * casGToWaitingForSuspendG marks the goroutine as ineligible for a
+			 * stack shrink, effectively pinning the stack in memory for the duration.
+			 *
+			 * N.B. The execution tracer is not aware of this status transition and
+			 * handles it specially based on the wait reason.
+			 */
 			casGToWaitingForSuspendG(gp, _Grunning, waitReasonGCWorkerActive)
 			switch (pp.gcMarkWorkerMode) {
 			default: {
@@ -1919,11 +2121,13 @@ func gcBgMarkWorker(ready: chan Empty) {
 			case gcMarkWorkerDedicatedMode: {
 				gcDrainMarkWorkerDedicated(&pp.gcw, true)
 				if (gp.preempt) {
-					// We were preempted. This is
-					// a useful signal to kick
-					// everything out of the run
-					// queue so it can run
-					// somewhere else.
+					/**
+					 * We were preempted. This is
+					 * a useful signal to kick
+					 * everything out of the run
+					 * queue so it can run
+					 * somewhere else.
+					 */
 					var drainQ = runqdrain(pp)
 					if (!drainQ.empty()) {
 						lock(&sched.lock)
@@ -1954,17 +2158,21 @@ func gcBgMarkWorker(ready: chan Empty) {
 		if (pp.gcMarkWorkerMode == gcMarkWorkerFractionalMode) {
 			pp.gcFractionalMarkTime.Add(duration)
 		}
-		// We'll releasem after this point and thus this P may run
-		// something else. We must clear the worker mode to avoid
-		// attributing the mode to a different (non-worker) G in
-		// tracev2.GoStart.
+		/**
+		 * We'll releasem after this point and thus this P may run
+		 * something else. We must clear the worker mode to avoid
+		 * attributing the mode to a different (non-worker) G in
+		 * tracev2.GoStart.
+		 */
 		pp.gcMarkWorkerMode = gcMarkWorkerNotWorker
 		// If this worker reached a background mark completion
 		// point, signal the main GC goroutine.
 		if (gcEndWork()) {
-			// We don't need the P-local buffers here, allow
-			// preemption because we may schedule like a regular
-			// goroutine in gcMarkDone (block on locks, etc).
+			/**
+			 * We don't need the P-local buffers here, allow
+			 * preemption because we may schedule like a regular
+			 * goroutine in gcMarkDone (block on locks, etc).
+			 */
 			releasem(node.m.ptr())
 			node.m.set(null)
 			gcMarkDone()
@@ -2008,9 +2216,11 @@ func gcBeginWork() {
 	}
 }
 
-// gcEndWork signals to the garbage collector that a new worker has just finished
-// its work. It reports whether it was the last worker and there's no more work
-// to do. If it returns true, the caller must call gcMarkDone.
+/**
+ * gcEndWork signals to the garbage collector that a new worker has just finished
+ * its work. It reports whether it was the last worker and there's no more work
+ * to do. If it returns true, the caller must call gcMarkDone.
+ */
 
 func gcEndWork(): (last: boolean) {
 	var incnwait = atomic.Xadd(&work.nwait, +1)
@@ -2030,9 +2240,11 @@ func gcEndWork(): (last: boolean) {
 	return incnwait == work.nproc && !gcMarkWorkAvailable()
 }
 
-// gcMark runs the mark (or, for concurrent GC, mark termination)
-// All gcWork caches must be empty.
-// STW is in effect at this point.
+/**
+ * gcMark runs the mark (or, for concurrent GC, mark termination)
+ * All gcWork caches must be empty.
+ * STW is in effect at this point.
+ */
 
 func gcMark(startTime: int64) {
 	if (gcphase != _GCmarktermination) {
@@ -2067,23 +2279,29 @@ func gcMark(startTime: int64) {
 		// Gs, so only do it if checkmark is also enabled.
 		gcMarkRootCheck()
 	}
-	// Drop allg snapshot. allgs may have grown, in which case
-	// this is the only reference to the old backing store and
-	// there's no need to keep it around.
+	/**
+	 * Drop allg snapshot. allgs may have grown, in which case
+	 * this is the only reference to the old backing store and
+	 * there's no need to keep it around.
+	 */
 	work.stackRoots = null
-	// Clear out buffers and double-check that all gcWork caches
-	// are empty. This should be ensured by gcMarkDone before we
-	// enter mark termination.
-	//
-	// TODO: We could clear out buffers just before mark if this
-	// has a non-negligible impact on STW time.
+	/**
+	 * Clear out buffers and double-check that all gcWork caches
+	 * are empty. This should be ensured by gcMarkDone before we
+	 * enter mark termination.
+	 *
+	 * TODO: We could clear out buffers just before mark if this
+	 * has a non-negligible impact on STW time.
+	 */
 	var p: *P
 	for (_, p = range allp) {
-		// The write barrier may have buffered pointers since
-		// the gcMarkDone barrier. However, since the barrier
-		// ensured all reachable objects were marked, all of
-		// these must be pointers to black objects. Hence we
-		// can just discard the write barrier buffer.
+		/**
+		 * The write barrier may have buffered pointers since
+		 * the gcMarkDone barrier. However, since the barrier
+		 * ensured all reachable objects were marked, all of
+		 * these must be pointers to black objects. Hence we
+		 * can just discard the write barrier buffer.
+		 */
 		if (debug.gccheckmark > 0) {
 			// For debugging, flush the buffer and make
 			// sure it really was all marked.
@@ -2125,18 +2343,22 @@ func gcMark(startTime: int64) {
 			printunlock()
 			throwRuntime("P has cached GC work at end of mark termination")
 		}
-		// There may still be cached empty buffers, which we
-		// need to flush since we're going to free them. Also,
-		// there may be non-zero stats because we allocated
-		// black after the gcMarkDone barrier.
+		/**
+		 * There may still be cached empty buffers, which we
+		 * need to flush since we're going to free them. Also,
+		 * there may be non-zero stats because we allocated
+		 * black after the gcMarkDone barrier.
+		 */
 		gcw.dispose()
 	}
-	// Flush scanAlloc from each mcache since we're about to modify
-	// heapScan directly. If we were to flush this later, then scanAlloc
-	// might have incorrect information.
-	//
-	// Note that it's not important to retain this information; we know
-	// exactly what heapScan is at this point via scanWork.
+	/**
+	 * Flush scanAlloc from each mcache since we're about to modify
+	 * heapScan directly. If we were to flush this later, then scanAlloc
+	 * might have incorrect information.
+	 *
+	 * Note that it's not important to retain this information; we know
+	 * exactly what heapScan is at this point via scanWork.
+	 */
 	for (_, p = range allp) {
 		var c = p.mcache
 		if (c == null) {
@@ -2148,13 +2370,15 @@ func gcMark(startTime: int64) {
 	gcController.resetLive(work.bytesMarked)
 }
 
-// gcSweep must be called on the system stack because it acquires the heap
-// lock. See mheap for details.
-//
-// Returns true if the heap was fully swept by this function.
-//
-// The world must be stopped.
-//
+/**
+ * gcSweep must be called on the system stack because it acquires the heap
+ * lock. See mheap for details.
+ *
+ * Returns true if the heap was fully swept by this function.
+ *
+ * The world must be stopped.
+ *
+ */
 //go:systemstack
 
 func gcSweep(mode: GcMode): boolean {
@@ -2190,9 +2414,11 @@ func gcSweep(mode: GcMode): boolean {
 		for (freeSomeWbufs(false)) {
 		}
 		freeDeadSpanSPMCs()
-		// Migration note: the embedded goroot no longer calls
-		// mProf_NextCycle/mProf_Flush on this synchronous-sweep path
-		// (drift); profile publishing moved to gcMarkTermination.
+		/**
+		 * Migration note: the embedded goroot no longer calls
+		 * mProf_NextCycle/mProf_Flush on this synchronous-sweep path
+		 * (drift); profile publishing moved to gcMarkTermination.
+		 */
 		return true
 	}
 	// Background sweep.
@@ -2205,15 +2431,17 @@ func gcSweep(mode: GcMode): boolean {
 	return false
 }
 
-// gcResetMarkState resets global state prior to marking (concurrent
-// or STW) and resets the stack scan state of all Gs.
-//
-// This is safe to do without the world stopped because any Gs created
-// during or after this will start out in the reset state.
-//
-// gcResetMarkState must be called on the system stack because it acquires
-// the heap lock. See mheap for details.
-//
+/**
+ * gcResetMarkState resets global state prior to marking (concurrent
+ * or STW) and resets the stack scan state of all Gs.
+ *
+ * This is safe to do without the world stopped because any Gs created
+ * during or after this will start out in the reset state.
+ *
+ * gcResetMarkState must be called on the system stack because it acquires
+ * the heap lock. See mheap for details.
+ *
+ */
 //go:systemstack
 
 func gcResetMarkState() {
@@ -2242,15 +2470,17 @@ func gcResetMarkState() {
 var poolcleanup: func()
 var boringCaches: []unsafe.Pointer // for crypto/internal/boring
 
-// sync_runtime_registerPoolCleanup should be an internal detail,
-// but widely used packages access it using linkname.
-// Notable members of the hall of shame include:
-//   - github.com/bytedance/gopkg
-//   - github.com/songzhibin97/gkit
-//
-// Do not remove or change the type signature.
-// See go.dev/issue/67401.
-//
+/**
+ * sync_runtime_registerPoolCleanup should be an internal detail,
+ * but widely used packages access it using linkname.
+ * Notable members of the hall of shame include:
+ *   - github.com/bytedance/gopkg
+ *   - github.com/songzhibin97/gkit
+ *
+ * Do not remove or change the type signature.
+ * See go.dev/issue/67401.
+ *
+ */
 //go:linkname sync_runtime_registerPoolCleanup sync.runtime_registerPoolCleanup
 
 func sync_runtime_registerPoolCleanup(f: func()) {
@@ -2273,10 +2503,12 @@ func clearpools() {
 	for (_, p = range boringCaches) {
 		atomicstorep(p, null)
 	}
-	// Clear central waitingG cache.
-	// Leave per-P caches alone, they have strictly bounded size.
-	// Disconnect cached list before dropping it on the floor,
-	// so that a dangling ref to one entry does not pin all of them.
+	/**
+	 * Clear central waitingG cache.
+	 * Leave per-P caches alone, they have strictly bounded size.
+	 * Disconnect cached list before dropping it on the floor,
+	 * so that a dangling ref to one entry does not pin all of them.
+	 */
 	lock(&sched.waitingGLock)
 	var wg: *WaitingG
 	var wgnext: *WaitingG
@@ -2344,14 +2576,16 @@ func fmtNSAsMS(buf: []byte, ns: uint64): []byte {
 
 // Helpers for testing GC.
 
-// gcTestMoveStackOnNextCall causes the stack to be moved on a call
-// immediately following the call to this. It may not work correctly
-// if any other work appears after this call (such as returning).
-// Typically the following call should be marked go:noinline so it
-// performs a stack check.
-//
-// In rare cases this may not cause the stack to move, specifically if
-// there's a preemption between this call and the next.
+/**
+ * gcTestMoveStackOnNextCall causes the stack to be moved on a call
+ * immediately following the call to this. It may not work correctly
+ * if any other work appears after this call (such as returning).
+ * Typically the following call should be marked go:noinline so it
+ * performs a stack check.
+ *
+ * In rare cases this may not cause the stack to move, specifically if
+ * there's a preemption between this call and the next.
+ */
 
 func gcTestMoveStackOnNextCall() {
 	var gp = getg()
@@ -2362,16 +2596,20 @@ func gcTestMoveStackOnNextCall() {
 // is set if ptrs[i] is reachable.
 
 func gcTestIsReachable(ptrs: ...unsafe.Pointer): (mask: uint64) {
-	// This takes the pointers as unsafe.Pointers in order to keep
-	// them live long enough for us to attach specials. After
-	// that, we drop our references to them.
+	/**
+	 * This takes the pointers as unsafe.Pointers in order to keep
+	 * them live long enough for us to attach specials. After
+	 * that, we drop our references to them.
+	 */
 	if (len(ptrs) > 64) {
 		panic("too many pointers for uint64 mask")
 	}
-	// Block GC while we attach specials and drop our references
-	// to ptrs. Otherwise, if a GC is in progress, it could mark
-	// them reachable via this function before we have a chance to
-	// drop them.
+	/**
+	 * Block GC while we attach specials and drop our references
+	 * to ptrs. Otherwise, if a GC is in progress, it could mark
+	 * them reachable via this function before we have a chance to
+	 * drop them.
+	 */
 	semacquire(&gcsema)
 	// Create reachability specials for ptrs.
 	var specials = make([]*SpecialReachable, len(ptrs))
@@ -2417,13 +2655,15 @@ func gcTestIsReachable(ptrs: ...unsafe.Pointer): (mask: uint64) {
 	return mask
 }
 
-// gcTestPointerClass returns the category of what p points to, one of:
-// "heap", "stack", "data", "bss", "other". This is useful for checking
-// that a test is doing what it's intended to do.
-//
-// This is nosplit simply to avoid extra pointer shuffling that may
-// complicate a test.
-//
+/**
+ * gcTestPointerClass returns the category of what p points to, one of:
+ * "heap", "stack", "data", "bss", "other". This is useful for checking
+ * that a test is doing what it's intended to do.
+ *
+ * This is nosplit simply to avoid extra pointer shuffling that may
+ * complicate a test.
+ *
+ */
 //go:nosplit
 
 func gcTestPointerClass(p: unsafe.Pointer): string {

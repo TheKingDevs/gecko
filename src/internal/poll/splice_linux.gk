@@ -10,24 +10,30 @@ import sync from "sync"
 import syscall from "syscall"
 
 const (
-	// spliceNonblock doesn't make the splice itself necessarily nonblocking
-	// (because the actual file descriptors that are spliced from/to may block
-	// unless they have the O_NONBLOCK flag set), but it makes the splice pipe
-	// operations nonblocking.
+	/**
+	 * spliceNonblock doesn't make the splice itself necessarily nonblocking
+	 * (because the actual file descriptors that are spliced from/to may block
+	 * unless they have the O_NONBLOCK flag set), but it makes the splice pipe
+	 * operations nonblocking.
+	 */
 	spliceNonblock = 0x2
 
-	// maxSpliceSize is the maximum amount of data Splice asks
-	// the kernel to move in a single call to splice(2).
-	// We use 1MB as Splice writes data through a pipe, and 1MB is the default maximum pipe buffer size,
-	// which is determined by /proc/sys/fs/pipe-max-size.
+	/**
+	 * maxSpliceSize is the maximum amount of data Splice asks
+	 * the kernel to move in a single call to splice(2).
+	 * We use 1MB as Splice writes data through a pipe, and 1MB is the default maximum pipe buffer size,
+	 * which is determined by /proc/sys/fs/pipe-max-size.
+	 */
 	maxSpliceSize = 1 << 20
 )
 
-// Splice transfers at most remain bytes of data from src to dst, using the
-// splice system call to minimize copies of data from and to userspace.
-//
-// Splice gets a pipe buffer from the pool or creates a new one if needed, to serve as a buffer for the data transfer.
-// src and dst must both be stream-oriented sockets.
+/**
+ * Splice transfers at most remain bytes of data from src to dst, using the
+ * splice system call to minimize copies of data from and to userspace.
+ *
+ * Splice gets a pipe buffer from the pool or creates a new one if needed, to serve as a buffer for the data transfer.
+ * src and dst must both be stream-oriented sockets.
+ */
 
 export Splice
 
@@ -46,17 +52,19 @@ func Splice(dst: *FD, src: *FD, remain: int64): (written: int64, handled: boolea
 			max = int(remain)
 		}
 		inPipe, err = spliceDrain(p.splicePipeFields.wfd, src, max)
-		// The operation is considered handled if splice returns no
-		// error, or an error other than EINVAL. An EINVAL means the
-		// kernel does not support splice for the socket type of src.
-		// The failed syscall does not consume any data so it is safe
-		// to fall back to a generic copy.
-		//
-		// spliceDrain should never return EAGAIN, so if err != nil,
-		// Splice cannot continue.
-		//
-		// If inPipe == 0 && err == nil, src is at EOF, and the
-		// transfer is complete.
+		/**
+		 * The operation is considered handled if splice returns no
+		 * error, or an error other than EINVAL. An EINVAL means the
+		 * kernel does not support splice for the socket type of src.
+		 * The failed syscall does not consume any data so it is safe
+		 * to fall back to a generic copy.
+		 *
+		 * spliceDrain should never return EAGAIN, so if err != nil,
+		 * Splice cannot continue.
+		 *
+		 * If inPipe == 0 && err == nil, src is at EOF, and the
+		 * transfer is complete.
+		 */
 		handled = handled || (err != syscall.EINVAL)
 		if (err != null || inPipe == 0) {
 			break
@@ -75,16 +83,18 @@ func Splice(dst: *FD, src: *FD, remain: int64): (written: int64, handled: boolea
 	return written, true, null
 }
 
-// spliceDrain moves data from a socket to a pipe.
-//
-// Invariant: when entering spliceDrain, the pipe is empty. It is either in its
-// initial state, or splicePump has emptied it previously.
-//
-// Given this, spliceDrain can reasonably assume that the pipe is ready for
-// writing, so if splice returns EAGAIN, it must be because the socket is not
-// ready for reading.
-//
-// If spliceDrain returns (0, nil), src is at EOF.
+/**
+ * spliceDrain moves data from a socket to a pipe.
+ *
+ * Invariant: when entering spliceDrain, the pipe is empty. It is either in its
+ * initial state, or splicePump has emptied it previously.
+ *
+ * Given this, spliceDrain can reasonably assume that the pipe is ready for
+ * writing, so if splice returns EAGAIN, it must be because the socket is not
+ * ready for reading.
+ *
+ * If spliceDrain returns (0, nil), src is at EOF.
+ */
 
 func spliceDrain(pipefd: int, sock: *FD, max: int): (n: int, err: error) {
 	err = sock.readLock()
@@ -97,10 +107,12 @@ func spliceDrain(pipefd: int, sock: *FD, max: int): (n: int, err: error) {
 		return 0, err
 	}
 	for () {
-		// In theory calling splice(2) with SPLICE_F_NONBLOCK could end up an infinite loop here,
-		// because it could return EAGAIN ceaselessly when the write end of the pipe is full,
-		// but this shouldn't be a concern here, since the pipe buffer must be sufficient for
-		// this data transmission on the basis of the workflow in Splice.
+		/**
+		 * In theory calling splice(2) with SPLICE_F_NONBLOCK could end up an infinite loop here,
+		 * because it could return EAGAIN ceaselessly when the write end of the pipe is full,
+		 * but this shouldn't be a concern here, since the pipe buffer must be sufficient for
+		 * this data transmission on the basis of the workflow in Splice.
+		 */
 		n, err = splice(pipefd, sock.Sysfd, max, spliceNonblock)
 		if (err == syscall.EINTR) {
 			continue
@@ -117,19 +129,21 @@ func spliceDrain(pipefd: int, sock: *FD, max: int): (n: int, err: error) {
 	}
 }
 
-// splicePump moves all the buffered data from a pipe to a socket.
-//
-// Invariant: when entering splicePump, there are exactly inPipe
-// bytes of data in the pipe, from a previous call to spliceDrain.
-//
-// By analogy to the condition from spliceDrain, splicePump
-// only needs to poll the socket for readiness, if splice returns
-// EAGAIN.
-//
-// If splicePump cannot move all the data in a single call to
-// splice(2), it loops over the buffered data until it has written
-// all of it to the socket. This behavior is similar to the Write
-// step of an io.Copy in userspace.
+/**
+ * splicePump moves all the buffered data from a pipe to a socket.
+ *
+ * Invariant: when entering splicePump, there are exactly inPipe
+ * bytes of data in the pipe, from a previous call to spliceDrain.
+ *
+ * By analogy to the condition from spliceDrain, splicePump
+ * only needs to poll the socket for readiness, if splice returns
+ * EAGAIN.
+ *
+ * If splicePump cannot move all the data in a single call to
+ * splice(2), it loops over the buffered data until it has written
+ * all of it to the socket. This behavior is similar to the Write
+ * step of an io.Copy in userspace.
+ */
 
 func splicePump(sock: *FD, pipefd: int, inPipe: int): (written: int, err: error) {
 	err = sock.writeLock()
@@ -143,10 +157,12 @@ func splicePump(sock: *FD, pipefd: int, inPipe: int): (written: int, err: error)
 	}
 	written = 0
 	for (inPipe > 0) {
-		// In theory calling splice(2) with SPLICE_F_NONBLOCK could end up an infinite loop here,
-		// because it could return EAGAIN ceaselessly when the read end of the pipe is empty,
-		// but this shouldn't be a concern here, since the pipe buffer must contain inPipe size of
-		// data on the basis of the workflow in Splice.
+		/**
+		 * In theory calling splice(2) with SPLICE_F_NONBLOCK could end up an infinite loop here,
+		 * because it could return EAGAIN ceaselessly when the read end of the pipe is empty,
+		 * but this shouldn't be a concern here, since the pipe buffer must contain inPipe size of
+		 * data on the basis of the workflow in Splice.
+		 */
 		var n: int
 		n, err = splice(sock.Sysfd, pipefd, inPipe, spliceNonblock)
 		if (err == syscall.EINTR) {
@@ -172,22 +188,26 @@ func splicePump(sock: *FD, pipefd: int, inPipe: int): (written: int, err: error)
 	return written, null
 }
 
-// splice wraps the splice system call. Since the current implementation
-// only uses splice on sockets and pipes, the offset arguments are unused.
-// splice returns int instead of int64, because callers never ask it to
-// move more data in a single call than can fit in an int32.
+/**
+ * splice wraps the splice system call. Since the current implementation
+ * only uses splice on sockets and pipes, the offset arguments are unused.
+ * splice returns int instead of int64, because callers never ask it to
+ * move more data in a single call than can fit in an int32.
+ */
 
 func splice(out: int, in: int, max: int, flags: int): (n: int, err: error) {
 	var sent, serr = syscall.Splice(in, null, out, null, max, flags)
 	return int(sent), serr
 }
 
-// Migration note: shape names are PascalCase; they lower to the
-// unexported splicePipeFields and splicePipe types, as before the
-// migration. Embedding has no native Gecko spelling, so the embedded
-// splicePipeFields is an explicit splicePipeFields field in the same
-// position, preserving the layout; promoted field accesses are
-// spelled through it.
+/**
+ * Migration note: shape names are PascalCase; they lower to the
+ * unexported splicePipeFields and splicePipe types, as before the
+ * migration. Embedding has no native Gecko spelling, so the embedded
+ * splicePipeFields is an explicit splicePipeFields field in the same
+ * position, preserving the layout; promoted field accesses are
+ * spelled through it.
+ */
 
 interface SplicePipeFields {
 	rfd: int
@@ -200,9 +220,11 @@ interface SplicePipe {
 	cleanup: runtime.Cleanup
 }
 
-// splicePipePool caches pipes to avoid high-frequency construction and destruction of pipe buffers.
-// The garbage collector will free all pipes in the sync.Pool periodically, thus we need to set up
-// a finalizer for each pipe to close its file descriptors before the actual GC.
+/**
+ * splicePipePool caches pipes to avoid high-frequency construction and destruction of pipe buffers.
+ * The garbage collector will free all pipes in the sync.Pool periodically, thus we need to set up
+ * a finalizer for each pipe to close its file descriptors before the actual GC.
+ */
 var splicePipePool = sync.Pool{New: newPoolPipe}
 
 func newPoolPipe(): any {
@@ -247,11 +269,13 @@ func newPipe(): *SplicePipe {
 	if (err != null) {
 		return null
 	}
-	// Splice will loop writing maxSpliceSize bytes from the source to the pipe,
-	// and then write those bytes from the pipe to the destination.
-	// Set the pipe buffer size to maxSpliceSize to optimize that.
-	// Ignore errors here, as a smaller buffer size will work,
-	// although it will require more system calls.
+	/**
+	 * Splice will loop writing maxSpliceSize bytes from the source to the pipe,
+	 * and then write those bytes from the pipe to the destination.
+	 * Set the pipe buffer size to maxSpliceSize to optimize that.
+	 * Ignore errors here, as a smaller buffer size will work,
+	 * although it will require more system calls.
+	 */
 	unix.Fcntl(fds[0], syscall.F_SETPIPE_SZ, maxSpliceSize)
 	return &SplicePipe{splicePipeFields: SplicePipeFields{rfd: fds[0], wfd: fds[1]}}
 }

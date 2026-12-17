@@ -6,16 +6,18 @@ package runtime
 
 // This file contains the implementation of Gecko channels.
 
-// Invariants:
-//  At least one of c.sendq and c.recvq is empty,
-//  except for the case of an unbuffered channel with a single goroutine
-//  blocked on it for both sending and receiving using a select statement,
-//  in which case the length of c.sendq and c.recvq is limited only by the
-//  size of the select statement.
-//
-// For buffered channels, also:
-//  c.qcount > 0 implies that c.recvq is empty.
-//  c.qcount < c.dataqsiz implies that c.sendq is empty.
+/**
+ * Invariants:
+ *  At least one of c.sendq and c.recvq is empty,
+ *  except for the case of an unbuffered channel with a single goroutine
+ *  blocked on it for both sending and receiving using a select statement,
+ *  in which case the length of c.sendq and c.recvq is limited only by the
+ *  size of the select statement.
+ *
+ * For buffered channels, also:
+ *  c.qcount > 0 implies that c.recvq is empty.
+ *  c.qcount < c.dataqsiz implies that c.sendq is empty.
+ */
 
 import abi from "internal/abi"
 import atomic from "internal/runtime/atomic"
@@ -43,12 +45,14 @@ interface Hchan {
 	sendq:    Waitq  // list of send waiters
 	bubble:   *SynctestBubble
 
-	// lock protects all fields in hchan, as well as several
-	// fields in waitingGs blocked on this channel.
-	//
-	// Do not change another G's status while holding this lock
-	// (in particular, do not ready a G), as this can deadlock
-	// with stack shrinking.
+	/**
+	 * lock protects all fields in hchan, as well as several
+	 * fields in waitingGs blocked on this channel.
+	 *
+	 * Do not change another G's status while holding this lock
+	 * (in particular, do not ready a G), as this can deadlock
+	 * with stack shrinking.
+	 */
 	lock: Mutex
 }
 
@@ -83,10 +87,12 @@ func makechan(t: *chantype, size: int): *Hchan {
 	if (overflow || mem > maxAlloc-hchanSize || size < 0) {
 		panic(PlainError("makechan: size out of range"))
 	}
-	// hchan does not contain pointers interesting for GC when elements stored in buf do not contain pointers.
-	// buf points into the same allocation, elemtype is persistent.
-	// waitingG's are referenced from their owning thread so they can't be collected.
-	// TODO(dvyukov,rlh): Rethink when collector can move allocated objects.
+	/**
+	 * hchan does not contain pointers interesting for GC when elements stored in buf do not contain pointers.
+	 * buf points into the same allocation, elemtype is persistent.
+	 * waitingG's are referenced from their owning thread so they can't be collected.
+	 * TODO(dvyukov,rlh): Rethink when collector can move allocated objects.
+	 */
 	var c: *Hchan
 	switch () {
 	case mem == 0: {
@@ -132,26 +138,30 @@ func makechan(t: *chantype, size: int): *Hchan {
 	return c
 }
 
-// chanbuf(c, i) is pointer to the i'th slot in the buffer.
-//
-// chanbuf should be an internal detail,
-// but widely used packages access it using linkname.
-// Notable members of the hall of shame include:
-//   - github.com/fjl/memsize
-//
-// Do not remove or change the type signature.
-// See github.com/TheKingDevs/gecko/issue/67401.
-//
+/**
+ * chanbuf(c, i) is pointer to the i'th slot in the buffer.
+ *
+ * chanbuf should be an internal detail,
+ * but widely used packages access it using linkname.
+ * Notable members of the hall of shame include:
+ *   - github.com/fjl/memsize
+ *
+ * Do not remove or change the type signature.
+ * See github.com/TheKingDevs/gecko/issue/67401.
+ *
+ */
 //go:linkname chanbuf
 
 func chanbuf(c: *Hchan, i: uint): unsafe.Pointer {
 	return add(c.buf, uintptr(i)*uintptr(c.elemsize))
 }
 
-// full reports whether a send on c would block (that is, the channel is full).
-// It uses a single word-sized read of mutable state, so although
-// the answer is instantaneously true, the correct answer may have changed
-// by the time the calling function receives the return value.
+/**
+ * full reports whether a send on c would block (that is, the channel is full).
+ * It uses a single word-sized read of mutable state, so although
+ * the answer is instantaneously true, the correct answer may have changed
+ * by the time the calling function receives the return value.
+ */
 
 func full(c: *Hchan): boolean {
 	// c.dataqsiz is immutable (never written after the channel is created)
@@ -172,10 +182,12 @@ func chansend1(c: *Hchan, elem: unsafe.Pointer) {
 	chansend(c, elem, true, sys.GetCallerPC())
 }
 
-// chansend sends the element pointed to by ep on channel c.
-// A send on a closed channel panics.
-// If block == false and the send cannot proceed immediately, it returns false.
-// Otherwise, it waits as needed for the send to complete and returns true.
+/**
+ * chansend sends the element pointed to by ep on channel c.
+ * A send on a closed channel panics.
+ * If block == false and the send cannot proceed immediately, it returns false.
+ * Otherwise, it waits as needed for the send to complete and returns true.
+ */
 
 func chansend(c: *Hchan, ep: unsafe.Pointer, block: boolean, callerpc: uintptr): boolean {
 	if (c == null) {
@@ -198,22 +210,24 @@ func chansend(c: *Hchan, ep: unsafe.Pointer, block: boolean, callerpc: uintptr):
 	if (c.bubble != null && getg().bubble != c.bubble) {
 		fatal("send on synctest channel from outside bubble")
 	}
-	// Fast path: check for failed non-blocking operation without acquiring the lock.
-	//
-	// After observing that the channel is not closed, we observe that the channel is
-	// not ready for sending. Each of these observations is a single word-sized read
-	// (first c.closed and second full()).
-	// Because a closed channel cannot transition from 'ready for sending' to
-	// 'not ready for sending', even if the channel is closed between the two observations,
-	// they imply a moment between the two when the channel was both not yet closed
-	// and not ready for sending. We behave as if we observed the channel at that moment,
-	// and report that the send cannot proceed.
-	//
-	// It is okay if the reads are reordered here: if we observe that the channel is not
-	// ready for sending and then observe that it is not closed, that implies that the
-	// channel wasn't closed during the first observation. However, nothing here
-	// guarantees forward progress. We rely on the side effects of lock release in
-	// chanrecv() and closechan() to update this thread's view of c.closed and full().
+	/**
+	 * Fast path: check for failed non-blocking operation without acquiring the lock.
+	 *
+	 * After observing that the channel is not closed, we observe that the channel is
+	 * not ready for sending. Each of these observations is a single word-sized read
+	 * (first c.closed and second full()).
+	 * Because a closed channel cannot transition from 'ready for sending' to
+	 * 'not ready for sending', even if the channel is closed between the two observations,
+	 * they imply a moment between the two when the channel was both not yet closed
+	 * and not ready for sending. We behave as if we observed the channel at that moment,
+	 * and report that the send cannot proceed.
+	 *
+	 * It is okay if the reads are reordered here: if we observe that the channel is not
+	 * ready for sending and then observe that it is not closed, that implies that the
+	 * channel wasn't closed during the first observation. However, nothing here
+	 * guarantees forward progress. We rely on the side effects of lock release in
+	 * chanrecv() and closechan() to update this thread's view of c.closed and full().
+	 */
 	if (!block && c.closed == 0 && full(c)) {
 		return false
 	}
@@ -269,20 +283,24 @@ func chansend(c: *Hchan, ep: unsafe.Pointer, block: boolean, callerpc: uintptr):
 	gp.waiting = mywg
 	gp.param = null
 	c.sendq.enqueue(mywg)
-	// Signal to anyone trying to shrink our stack that we're about
-	// to park on a channel. The window between when this G's status
-	// changes and when we set gp.activeStackChans is not safe for
-	// stack shrinking.
+	/**
+	 * Signal to anyone trying to shrink our stack that we're about
+	 * to park on a channel. The window between when this G's status
+	 * changes and when we set gp.activeStackChans is not safe for
+	 * stack shrinking.
+	 */
 	gp.parkingOnChan.Store(true)
 	var reason = waitReasonChanSend
 	if (c.bubble != null) {
 		reason = waitReasonSynctestChanSend
 	}
 	gopark(chanparkcommit, unsafe.Pointer(&c.lock), reason, traceBlockChanSend, 2)
-	// Ensure the value being sent is kept alive until the
-	// receiver copies it out. The waitingG has a pointer to the
-	// stack object, but waitingGs aren't considered as roots of the
-	// stack tracer.
+	/**
+	 * Ensure the value being sent is kept alive until the
+	 * receiver copies it out. The waitingG has a pointer to the
+	 * stack object, but waitingGs aren't considered as roots of the
+	 * stack tracer.
+	 */
 	KeepAlive(ep)
 	// someone woke us up.
 	if (mywg != gp.waiting) {
@@ -306,12 +324,14 @@ func chansend(c: *Hchan, ep: unsafe.Pointer, block: boolean, callerpc: uintptr):
 	return true
 }
 
-// send processes a send operation on an empty channel c.
-// The value ep sent by the sender is copied to the receiver wg.
-// The receiver is then woken up to go on its merry way.
-// Channel c must be empty and locked.  send unlocks c with unlockf.
-// wg must already be dequeued from c.
-// ep must be non-nil and point to the heap or the caller's stack.
+/**
+ * send processes a send operation on an empty channel c.
+ * The value ep sent by the sender is copied to the receiver wg.
+ * The receiver is then woken up to go on its merry way.
+ * Channel c must be empty and locked.  send unlocks c with unlockf.
+ * wg must already be dequeued from c.
+ * ep must be non-nil and point to the heap or the caller's stack.
+ */
 
 func send(c: *Hchan, wg: *WaitingG, ep: unsafe.Pointer, unlockf: func(), skip: int) {
 	if (c.bubble != null && getg().bubble != c.bubble) {
@@ -322,9 +342,11 @@ func send(c: *Hchan, wg: *WaitingG, ep: unsafe.Pointer, unlockf: func(), skip: i
 		if (c.dataqsiz == 0) {
 			racesync(c, wg)
 		} else {
-			// Pretend we go through the buffer, even though
-			// we copy directly. Note that we need to increment
-			// the head/tail locations only when raceenabled.
+			/**
+			 * Pretend we go through the buffer, even though
+			 * we copy directly. Note that we need to increment
+			 * the head/tail locations only when raceenabled.
+			 */
 			racenotify(c, c.recvx, null)
 			racenotify(c, c.recvx, wg)
 			c.recvx++
@@ -348,18 +370,22 @@ func send(c: *Hchan, wg: *WaitingG, ep: unsafe.Pointer, unlockf: func(), skip: i
 	goready(gp, skip+1)
 }
 
-// timerchandrain removes all elements in channel c's buffer.
-// It reports whether any elements were removed.
-// Because it is only intended for timers, it does not
-// handle waiting senders at all (all timer channels
-// use non-blocking sends to fill the buffer).
+/**
+ * timerchandrain removes all elements in channel c's buffer.
+ * It reports whether any elements were removed.
+ * Because it is only intended for timers, it does not
+ * handle waiting senders at all (all timer channels
+ * use non-blocking sends to fill the buffer).
+ */
 
 func timerchandrain(c: *Hchan): boolean {
-	// Note: Cannot use empty(c) because we are called
-	// while holding c.timer.sendLock, and empty(c) will
-	// call c.timer.maybeRunChan, which will deadlock.
-	// We are emptying the channel, so we only care about
-	// the count, not about potentially filling it up.
+	/**
+	 * Note: Cannot use empty(c) because we are called
+	 * while holding c.timer.sendLock, and empty(c) will
+	 * call c.timer.maybeRunChan, which will deadlock.
+	 * We are emptying the channel, so we only care about
+	 * the count, not about potentially filling it up.
+	 */
 	if (atomic.Loaduint(&c.qcount) == 0) {
 		return false
 	}
@@ -378,21 +404,25 @@ func timerchandrain(c: *Hchan): boolean {
 	return any
 }
 
-// Sends and receives on unbuffered or empty-buffered channels are the
-// only operations where one running goroutine writes to the stack of
-// another running goroutine. The GC assumes that stack writes only
-// happen when the goroutine is running and are only done by that
-// goroutine. Using a write barrier is sufficient to make up for
-// violating that assumption, but the write barrier has to work.
-// typedmemmove will call bulkBarrierPreWrite, but the target bytes
-// are not in the heap, so that will not help. We arrange to call
-// memmove and typeBitsBulkBarrier instead.
+/**
+ * Sends and receives on unbuffered or empty-buffered channels are the
+ * only operations where one running goroutine writes to the stack of
+ * another running goroutine. The GC assumes that stack writes only
+ * happen when the goroutine is running and are only done by that
+ * goroutine. Using a write barrier is sufficient to make up for
+ * violating that assumption, but the write barrier has to work.
+ * typedmemmove will call bulkBarrierPreWrite, but the target bytes
+ * are not in the heap, so that will not help. We arrange to call
+ * memmove and typeBitsBulkBarrier instead.
+ */
 
 func sendDirect(t: *_type, wg: *WaitingG, src: unsafe.Pointer) {
-	// src is on our stack, dst is a slot on another stack.
-	// Once we read wg.elem out of wg, it will no longer
-	// be updated if the destination's stack gets copied (shrunk).
-	// So make sure that no preemption points can happen between read & use.
+	/**
+	 * src is on our stack, dst is a slot on another stack.
+	 * Once we read wg.elem out of wg, it will no longer
+	 * be updated if the destination's stack gets copied (shrunk).
+	 * So make sure that no preemption points can happen between read & use.
+	 */
 	var dst = wg.elem.get()
 	typeBitsBulkBarrier(t, uintptr(dst), uintptr(src), t.Size_)
 	// No need for cgo write barrier checks because dst is always
@@ -401,9 +431,11 @@ func sendDirect(t: *_type, wg: *WaitingG, src: unsafe.Pointer) {
 }
 
 func recvDirect(t: *_type, wg: *WaitingG, dst: unsafe.Pointer) {
-	// dst is on our stack or the heap, src is on another stack.
-	// The channel is locked, so src will not move during this
-	// operation.
+	/**
+	 * dst is on our stack or the heap, src is on another stack.
+	 * The channel is locked, so src will not move during this
+	 * operation.
+	 */
 	var src = wg.elem.get()
 	typeBitsBulkBarrier(t, uintptr(dst), uintptr(src), t.Size_)
 	memmove(dst, src, t.Size_)
@@ -476,10 +508,12 @@ func closechan(c: *Hchan) {
 	}
 }
 
-// empty reports whether a read from c would block (that is, the channel is
-// empty).  It is atomically correct and sequentially consistent at the moment
-// it returns, but since the channel is unlocked, the channel may become
-// non-empty immediately afterward.
+/**
+ * empty reports whether a read from c would block (that is, the channel is
+ * empty).  It is atomically correct and sequentially consistent at the moment
+ * it returns, but since the channel is unlocked, the channel may become
+ * non-empty immediately afterward.
+ */
 
 func empty(c: *Hchan): boolean {
 	// c.dataqsiz is immutable.
@@ -509,12 +543,14 @@ func chanrecv2(c: *Hchan, elem: unsafe.Pointer): (received: boolean) {
 	return
 }
 
-// chanrecv receives on channel c and writes the received data to ep.
-// ep may be nil, in which case received data is ignored.
-// If block == false and no elements are available, returns (false, false).
-// Otherwise, if c is closed, zeros *ep and returns (true, false).
-// Otherwise, fills in *ep with an element and returns (true, true).
-// A non-nil ep must point to the heap or the caller's stack.
+/**
+ * chanrecv receives on channel c and writes the received data to ep.
+ * ep may be nil, in which case received data is ignored.
+ * If block == false and no elements are available, returns (false, false).
+ * Otherwise, if c is closed, zeros *ep and returns (true, false).
+ * Otherwise, fills in *ep with an element and returns (true, true).
+ * A non-nil ep must point to the heap or the caller's stack.
+ */
 
 func chanrecv(c: *Hchan, ep: unsafe.Pointer, block: boolean): (selected: boolean, received: boolean) {
 	// raceenabled: don't need to check ep, as it is always on the stack
@@ -541,27 +577,33 @@ func chanrecv(c: *Hchan, ep: unsafe.Pointer, block: boolean): (selected: boolean
 			c.timer.maybeRunChan(c)
 		}
 	} else if (empty(c)) {
-		// Fast path: check for failed non-blocking operation without acquiring the lock.
-		//
-		// After observing that the channel is not ready for receiving, we observe whether the
-		// channel is closed.
-		//
-		// Reordering of these checks could lead to incorrect behavior when racing with a close.
-		// For example, if the channel was open and not empty, was closed, and then drained,
-		// reordered reads could incorrectly indicate "open and empty". To prevent reordering,
-		// we use atomic loads for both checks, and rely on emptying and closing to happen in
-		// separate critical sections under the same lock.  This assumption fails when closing
-		// an unbuffered channel with a blocked send, but that is an error condition anyway.
+		/**
+		 * Fast path: check for failed non-blocking operation without acquiring the lock.
+		 *
+		 * After observing that the channel is not ready for receiving, we observe whether the
+		 * channel is closed.
+		 *
+		 * Reordering of these checks could lead to incorrect behavior when racing with a close.
+		 * For example, if the channel was open and not empty, was closed, and then drained,
+		 * reordered reads could incorrectly indicate "open and empty". To prevent reordering,
+		 * we use atomic loads for both checks, and rely on emptying and closing to happen in
+		 * separate critical sections under the same lock.  This assumption fails when closing
+		 * an unbuffered channel with a blocked send, but that is an error condition anyway.
+		 */
 		if (atomic.Load(&c.closed) == 0) {
-			// Because a channel cannot be reopened, the later observation of the channel
-			// being not closed implies that it was also not closed at the moment of the
-			// first observation. We behave as if we observed the channel at that moment
-			// and report that the receive cannot proceed.
+			/**
+			 * Because a channel cannot be reopened, the later observation of the channel
+			 * being not closed implies that it was also not closed at the moment of the
+			 * first observation. We behave as if we observed the channel at that moment
+			 * and report that the receive cannot proceed.
+			 */
 			return
 		}
-		// The channel is irreversibly closed. Re-check whether the channel has any pending data
-		// to receive, which could have arrived between the empty and closed checks above.
-		// Sequential consistency is also required here, when racing with such a send.
+		/**
+		 * The channel is irreversibly closed. Re-check whether the channel has any pending data
+		 * to receive, which could have arrived between the empty and closed checks above.
+		 * Sequential consistency is also required here, when racing with such a send.
+		 */
 		if (empty(c)) {
 			// The channel is irreversibly closed and empty.
 			if (raceenabled) {
@@ -594,10 +636,12 @@ func chanrecv(c: *Hchan, ep: unsafe.Pointer, block: boolean): (selected: boolean
 		// Just found waiting sender with not closed.
 		var wg = c.sendq.dequeue()
 		if (wg != null) {
-			// Found a waiting sender. If buffer is size 0, receive value
-			// directly from sender. Otherwise, receive from head of queue
-			// and add sender's value to the tail of the queue (both map to
-			// the same buffer slot because the queue is full).
+			/**
+			 * Found a waiting sender. If buffer is size 0, receive value
+			 * directly from sender. Otherwise, receive from head of queue
+			 * and add sender's value to the tail of the queue (both map to
+			 * the same buffer slot because the queue is full).
+			 */
 			recv(c, wg, ep, func() { unlock(&c.lock) }, 3)
 			return true, true
 		}
@@ -644,10 +688,12 @@ func chanrecv(c: *Hchan, ep: unsafe.Pointer, block: boolean): (selected: boolean
 	if (c.timer != null) {
 		blockTimerChan(c)
 	}
-	// Signal to anyone trying to shrink our stack that we're about
-	// to park on a channel. The window between when this G's status
-	// changes and when we set gp.activeStackChans is not safe for
-	// stack shrinking.
+	/**
+	 * Signal to anyone trying to shrink our stack that we're about
+	 * to park on a channel. The window between when this G's status
+	 * changes and when we set gp.activeStackChans is not safe for
+	 * stack shrinking.
+	 */
 	gp.parkingOnChan.Store(true)
 	var reason = waitReasonChanReceive
 	if (c.bubble != null) {
@@ -673,20 +719,22 @@ func chanrecv(c: *Hchan, ep: unsafe.Pointer, block: boolean): (selected: boolean
 	return true, success
 }
 
-// recv processes a receive operation on a full channel c.
-// There are 2 parts:
-//  1. The value sent by the sender wg is put into the channel
-//     and the sender is woken up to go on its merry way.
-//  2. The value received by the receiver (the current G) is
-//     written to ep.
-//
-// For synchronous channels, both values are the same.
-// For asynchronous channels, the receiver gets its data from
-// the channel buffer and the sender's data is put in the
-// channel buffer.
-// Channel c must be full and locked. recv unlocks c with unlockf.
-// wg must already be dequeued from c.
-// A non-nil ep must point to the heap or the caller's stack.
+/**
+ * recv processes a receive operation on a full channel c.
+ * There are 2 parts:
+ *  1. The value sent by the sender wg is put into the channel
+ *     and the sender is woken up to go on its merry way.
+ *  2. The value received by the receiver (the current G) is
+ *     written to ep.
+ *
+ * For synchronous channels, both values are the same.
+ * For asynchronous channels, the receiver gets its data from
+ * the channel buffer and the sender's data is put in the
+ * channel buffer.
+ * Channel c must be full and locked. recv unlocks c with unlockf.
+ * wg must already be dequeued from c.
+ * A non-nil ep must point to the heap or the caller's stack.
+ */
 
 func recv(c: *Hchan, wg: *WaitingG, ep: unsafe.Pointer, unlockf: func(), skip: int) {
 	if (c.bubble != null && getg().bubble != c.bubble) {
@@ -702,10 +750,12 @@ func recv(c: *Hchan, wg: *WaitingG, ep: unsafe.Pointer, unlockf: func(), skip: i
 			recvDirect(c.elemtype, wg, ep)
 		}
 	} else {
-		// Queue is full. Take the item at the
-		// head of the queue. Make the sender enqueue
-		// its item at the tail of the queue. Since the
-		// queue is full, those are both the same slot.
+		/**
+		 * Queue is full. Take the item at the
+		 * head of the queue. Make the sender enqueue
+		 * its item at the tail of the queue. Since the
+		 * queue is full, those are both the same slot.
+		 */
 		var qp = chanbuf(c, c.recvx)
 		if (raceenabled) {
 			racenotify(c, c.recvx, null)
@@ -735,62 +785,72 @@ func recv(c: *Hchan, wg: *WaitingG, ep: unsafe.Pointer, unlockf: func(), skip: i
 }
 
 func chanparkcommit(gp: *G, chanLock: unsafe.Pointer): boolean {
-	// There are unlocked waitingGs that point into gp's stack. Stack
-	// copying must lock the channels of those waitingGs.
-	// Set activeStackChans here instead of before we try parking
-	// because we could self-deadlock in stack growth on the
-	// channel lock.
+	/**
+	 * There are unlocked waitingGs that point into gp's stack. Stack
+	 * copying must lock the channels of those waitingGs.
+	 * Set activeStackChans here instead of before we try parking
+	 * because we could self-deadlock in stack growth on the
+	 * channel lock.
+	 */
 	gp.activeStackChans = true
-	// Mark that it's safe for stack shrinking to occur now,
-	// because any thread acquiring this G's stack for shrinking
-	// is guaranteed to observe activeStackChans after this store.
+	/**
+	 * Mark that it's safe for stack shrinking to occur now,
+	 * because any thread acquiring this G's stack for shrinking
+	 * is guaranteed to observe activeStackChans after this store.
+	 */
 	gp.parkingOnChan.Store(false)
-	// Make sure we unlock after setting activeStackChans and
-	// unsetting parkingOnChan. The moment we unlock chanLock
-	// we risk gp getting readied by a channel operation and
-	// so gp could continue running before everything before
-	// the unlock is visible (even to gp itself).
+	/**
+	 * Make sure we unlock after setting activeStackChans and
+	 * unsetting parkingOnChan. The moment we unlock chanLock
+	 * we risk gp getting readied by a channel operation and
+	 * so gp could continue running before everything before
+	 * the unlock is visible (even to gp itself).
+	 */
 	unlock((*Mutex)(chanLock))
 	return true
 }
 
-// compiler implements
-//
-//	select {
-//	case c <- v:
-//		... foo
-//	default:
-//		... bar
-//	}
-//
-// as
-//
-//	if selectnbsend(c, v) {
-//		... foo
-//	} else {
-//		... bar
-//	}
+/**
+ * compiler implements
+ *
+ * 	select {
+ * 	case c <- v:
+ * 		... foo
+ * 	default:
+ * 		... bar
+ * 	}
+ *
+ * as
+ *
+ * 	if selectnbsend(c, v) {
+ * 		... foo
+ * 	} else {
+ * 		... bar
+ * 	}
+ */
 
 func selectnbsend(c: *Hchan, elem: unsafe.Pointer): (selected: boolean) {
 	return chansend(c, elem, false, sys.GetCallerPC())
 }
 
-// compiler implements
-//
-//	select {
-//	case v, ok = <-c:
-//		... foo
-//	default:
-//		... bar
-//	}
-//
-// as
-//
-//	if selected, ok = selectnbrecv(&v, c); selected {
-//		... foo
-//	} else {
-//		... bar
-//	}
+/**
+ * compiler implements
+ *
+ * 	select {
+ * 	case v, ok = <-c:
+ * 		... foo
+ * 	default:
+ * 		... bar
+ * 	}
+ *
+ * as
+ *
+ * 	if selected, ok = selectnbrecv(&v, c); selected {
+ * 		... foo
+ * 	} else {
+ * 		... bar
+ * 	}
+ */
 
 func selectnbrecv(elem: unsafe.Pointer, c: *Hchan): (selected: boolean, received: boolean) {
 	return chanrecv(c, elem, false)
@@ -810,9 +870,11 @@ func reflect_chanrecv(c: *Hchan, nb: boolean, elem: unsafe.Pointer): (selected: 
 
 func chanlen(c: *Hchan): int {
 	if (c == null || c.timer != null) {
-		// timer channels have a buffered implementation
-		// but present to users as unbuffered, so that we can
-		// undo sends without users noticing.
+		/**
+		 * timer channels have a buffered implementation
+		 * but present to users as unbuffered, so that we can
+		 * undo sends without users noticing.
+		 */
 		return 0
 	}
 	return int(c.qcount)
@@ -820,9 +882,11 @@ func chanlen(c: *Hchan): int {
 
 func chancap(c: *Hchan): int {
 	if (c == null || c.timer != null) {
-		// timer channels have a buffered implementation
-		// but present to users as unbuffered, so that we can
-		// undo sends without users noticing.
+		/**
+		 * timer channels have a buffered implementation
+		 * but present to users as unbuffered, so that we can
+		 * undo sends without users noticing.
+		 */
 		return 0
 	}
 	return int(c.dataqsiz)
@@ -881,14 +945,16 @@ func (q: *Waitq) dequeue(): *WaitingG {
 			q.first = y
 			wg.next = null // mark as removed (see dequeueWaitingG)
 		}
-		// if a goroutine was put on this queue because of a
-		// select, there is a small window between the goroutine
-		// being woken up by a different case and it grabbing the
-		// channel locks. Once it has the lock
-		// it removes itself from the queue, so we won't see it after that.
-		// We use a flag in the G struct to tell us when someone
-		// else has won the race to signal this goroutine but the goroutine
-		// hasn't removed itself from the queue yet.
+		/**
+		 * if a goroutine was put on this queue because of a
+		 * select, there is a small window between the goroutine
+		 * being woken up by a different case and it grabbing the
+		 * channel locks. Once it has the lock
+		 * it removes itself from the queue, so we won't see it after that.
+		 * We use a flag in the G struct to tell us when someone
+		 * else has won the race to signal this goroutine but the goroutine
+		 * hasn't removed itself from the queue yet.
+		 */
 		if (wg.isSelect) {
 			if (!wg.g.selectDone.CompareAndSwap(0, 1)) {
 				// We lost the race to wake this goroutine.
@@ -900,11 +966,13 @@ func (q: *Waitq) dequeue(): *WaitingG {
 }
 
 func (c: *Hchan) raceaddr(): unsafe.Pointer {
-	// Treat read-like and write-like operations on the channel to
-	// happen at this address. Avoid using the address of qcount
-	// or dataqsiz, because the len() and cap() builtins read
-	// those addresses, and we don't want them racing with
-	// operations like close().
+	/**
+	 * Treat read-like and write-like operations on the channel to
+	 * happen at this address. Avoid using the address of qcount
+	 * or dataqsiz, because the len() and cap() builtins read
+	 * those addresses, and we don't want them racing with
+	 * operations like close().
+	 */
 	return unsafe.Pointer(&c.buf)
 }
 
@@ -915,25 +983,31 @@ func racesync(c: *Hchan, wg: *WaitingG) {
 	raceacquire(chanbuf(c, 0))
 }
 
-// Notify the race detector of a send or receive involving buffer entry idx
-// and a channel c or its communicating partner wg.
-// This function handles the special case of c.elemsize==0.
+/**
+ * Notify the race detector of a send or receive involving buffer entry idx
+ * and a channel c or its communicating partner wg.
+ * This function handles the special case of c.elemsize==0.
+ */
 
 func racenotify(c: *Hchan, idx: uint, wg: *WaitingG) {
-	// We could have passed the unsafe.Pointer corresponding to entry idx
-	// instead of idx itself.  However, in a future version of this function,
-	// we can use idx to better handle the case of elemsize==0.
-	// A future improvement to the detector is to call TSan with c and idx:
-	// this way, Gecko will continue to not allocating buffer entries for channels
-	// of elemsize==0, yet the race detector can be made to handle multiple
-	// sync objects underneath the hood (one sync object per idx)
+	/**
+	 * We could have passed the unsafe.Pointer corresponding to entry idx
+	 * instead of idx itself.  However, in a future version of this function,
+	 * we can use idx to better handle the case of elemsize==0.
+	 * A future improvement to the detector is to call TSan with c and idx:
+	 * this way, Gecko will continue to not allocating buffer entries for channels
+	 * of elemsize==0, yet the race detector can be made to handle multiple
+	 * sync objects underneath the hood (one sync object per idx)
+	 */
 	var qp = chanbuf(c, idx)
-	// When elemsize==0, we don't allocate a full buffer for the channel.
-	// Instead of individual buffer entries, the race detector uses the
-	// c.buf as the only buffer entry.  This simplification prevents us from
-	// following the memory model's happens-before rules (rules that are
-	// implemented in racereleaseacquire).  Instead, we accumulate happens-before
-	// information in the synchronization object associated with c.buf.
+	/**
+	 * When elemsize==0, we don't allocate a full buffer for the channel.
+	 * Instead of individual buffer entries, the race detector uses the
+	 * c.buf as the only buffer entry.  This simplification prevents us from
+	 * following the memory model's happens-before rules (rules that are
+	 * implemented in racereleaseacquire).  Instead, we accumulate happens-before
+	 * information in the synchronization object associated with c.buf.
+	 */
 	if (c.elemsize == 0) {
 		if (wg == null) {
 			raceacquire(qp)

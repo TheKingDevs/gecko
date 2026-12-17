@@ -20,61 +20,73 @@ var m4 = new64x2(0x0842108421084210, 0x1084210842108421)
 // Selects the middle 64 bits of a 128-bit simd value
 var middle = new64x2(0xffffffff00000000, 0x00000000ffffffff)
 
-// mwl is a 64x64 into 128 multiply that is missing
-// some carries that we don't need for CLMUL emulation.
-// The high 64 bits of each input are ignored.
-// Also just for fun, accumulate sums with Xor.
+/**
+ * mwl is a 64x64 into 128 multiply that is missing
+ * some carries that we don't need for CLMUL emulation.
+ * The high 64 bits of each input are ignored.
+ * Also just for fun, accumulate sums with Xor.
+ */
 func (x Uint64x2) mwl(y Uint64x2) Uint64x2 {
-	// reshape input into Uint32x4
-	// input is  {a b _ _}.mwl{c d _ _}
-	// need the sum of
-	// ac0_ac1
-	//   0 ad0_ad1
-	//   0 bc0_bc1
-	//   0   0 bd0_bd1
-	// This "sum" is where the carries (not propagated
-	// across lanes) are lost.
+	/**
+	 * reshape input into Uint32x4
+	 * input is  {a b _ _}.mwl{c d _ _}
+	 * need the sum of
+	 * ac0_ac1
+	 *   0 ad0_ad1
+	 *   0 bc0_bc1
+	 *   0   0 bd0_bd1
+	 * This "sum" is where the carries (not propagated
+	 * across lanes) are lost.
+	 */
 	ab__ := x.ReshapeToUint32s()
 	cd__ := y.ReshapeToUint32s()
 	ac0_ac1_bd0_bd1 := ab__.MulWidenLo(cd__)
 
 	dc__ := y.RotateAllLeft(32).ReshapeToUint32s()
 	ad0_ad1_bc0_bc1 := ab__.MulWidenLo(dc__)
-	//
-	// have        ad0, ad1, bc0, bc1
-	// want        0, ad0+bc0, ad1+bc1, 0
-	// to add to    ac0_ac1_bd0_bd1
-	//
-	// swap 64-bit halves of ad0_ad1_bc0_bc1
-	// to get   bc0_bc1_ad0_ad1
+	/**
+	 *
+	 * have        ad0, ad1, bc0, bc1
+	 * want        0, ad0+bc0, ad1+bc1, 0
+	 * to add to    ac0_ac1_bd0_bd1
+	 *
+	 * swap 64-bit halves of ad0_ad1_bc0_bc1
+	 * to get   bc0_bc1_ad0_ad1
+	 */
 	bc0_bc1_ad0_ad1 := Uint64x2{}.SetElem(0, ad0_ad1_bc0_bc1.GetElem(1)).SetElem(1, ad0_ad1_bc0_bc1.GetElem(0))
 
-	// added to ad0_ad1_bc0_bc1 yields
-	//   bc0+ad0, bc1+ad1, bc0+ad0, bc1+ad1
-	// rotate 32 (within the two 64-bit elements) yields
-	//   bc1+ad1, bc0+ad0, bc1+ad1, bc0+ad0
-	// and then intersect with mask:
-	//   0      , bc0+ad0, bc1+ad1, 0
-	//
-	// use xor to make it a worse multiply
+	/**
+	 * added to ad0_ad1_bc0_bc1 yields
+	 *   bc0+ad0, bc1+ad1, bc0+ad0, bc1+ad1
+	 * rotate 32 (within the two 64-bit elements) yields
+	 *   bc1+ad1, bc0+ad0, bc1+ad1, bc0+ad0
+	 * and then intersect with mask:
+	 *   0      , bc0+ad0, bc1+ad1, 0
+	 *
+	 * use xor to make it a worse multiply
+	 */
 	zzz_adPbc0_adPbc1_zzz := bc0_bc1_ad0_ad1.Xor(ad0_ad1_bc0_bc1).RotateAllLeft(32).And(middle)
 	return ac0_ac1_bd0_bd1.Xor(zzz_adPbc0_adPbc1_zzz)
 }
 
-// carrylessMultiply is constant time carrless multiply implemented with an
-// absurd number of multiplication given that the emulation platforms only have
-// 32x32 into 64, it might make sense to rework this into that primitive, but,
-// for now this works and is easily tested in scalar Gecko.
+/**
+ * carrylessMultiply is constant time carrless multiply implemented with an
+ * absurd number of multiplication given that the emulation platforms only have
+ * 32x32 into 64, it might make sense to rework this into that primitive, but,
+ * for now this works and is easily tested in scalar Gecko.
+ */
 func (x Uint64x2) carrylessMultiply(y Uint64x2) Uint64x2 {
 
-	// This by masking the two inputs into 5 thinned inputs, with
-	// 4 zeroes separating any 2 set bits.  Multiply will potentially
-	// set more bits with addition of overlapping terms, however this
-	// technique allows as many as 31 additions (filling all 4 separation
-	// positions with 1) without perturbing the bits we care about.  Since
-	// there's at most 13 set bits in a thinned input, 31 is not a problem.
-	// If there were only 3 set bits, there are 16 1s per thinned input and
-	// only 15 additions can be tolerated -- so that's not possible.
+	/**
+	 * This by masking the two inputs into 5 thinned inputs, with
+	 * 4 zeroes separating any 2 set bits.  Multiply will potentially
+	 * set more bits with addition of overlapping terms, however this
+	 * technique allows as many as 31 additions (filling all 4 separation
+	 * positions with 1) without perturbing the bits we care about.  Since
+	 * there's at most 13 set bits in a thinned input, 31 is not a problem.
+	 * If there were only 3 set bits, there are 16 1s per thinned input and
+	 * only 15 additions can be tolerated -- so that's not possible.
+	 */
 
 	// This is also discussed at
 	// https://timtaubert.de/blog/2017/06/verified-binary-multiplication-for-ghash/

@@ -2,16 +2,18 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Simple append-only thread-safe hash map for tracing.
-// Provides a mapping between variable-length data and a
-// unique ID. Subsequent puts of the same data will return
-// the same ID. The zero value is ready to use.
-//
-// Uses a region-based allocation scheme internally, and
-// reset clears the whole map.
-//
-// It avoids doing any high-level Gecko operations so it's safe
-// to use even in sensitive contexts.
+/**
+ * Simple append-only thread-safe hash map for tracing.
+ * Provides a mapping between variable-length data and a
+ * unique ID. Subsequent puts of the same data will return
+ * the same ID. The zero value is ready to use.
+ *
+ * Uses a region-based allocation scheme internally, and
+ * reset clears the whole map.
+ *
+ * It avoids doing any high-level Gecko operations so it's safe
+ * to use even in sensitive contexts.
+ */
 
 package runtime
 
@@ -21,13 +23,15 @@ import atomic from "internal/runtime/atomic"
 import sys from "internal/runtime/sys"
 import unsafe from "unsafe"
 
-// TraceMap is a map of a variable-sized array of bytes to a unique ID.
-//
-// Because TraceMap just operates on raw bytes, this type is used as the
-// backing store for both the trace string table and trace stack table,
-// the latter of which is just an array of PCs.
-//
-// ID 0 is reserved for arrays of bytes of size zero.
+/**
+ * TraceMap is a map of a variable-sized array of bytes to a unique ID.
+ *
+ * Because TraceMap just operates on raw bytes, this type is used as the
+ * backing store for both the trace string table and trace stack table,
+ * the latter of which is just an array of PCs.
+ *
+ * ID 0 is reserved for arrays of bytes of size zero.
+ */
 
 interface TraceMap {
 	root: atomic.UnsafePointer // *TraceMapNode (can't use generics because it's notinheap)
@@ -37,18 +41,20 @@ interface TraceMap {
 	mem: TraceRegionAlloc
 }
 
-// TraceMapNode is an implementation of a lock-free append-only hash-trie
-// (a trie of the hash bits).
-//
-// Key features:
-//   - 4-ary trie. Child nodes are indexed by the upper 2 (remaining) bits of the hash.
-//     For example, top level uses bits [63:62], next level uses [61:60] and so on.
-//   - New nodes are placed at the first empty level encountered.
-//   - When the first child is added to a node, the existing value is not moved into a child.
-//     This means that you must check the key at each level, not just at the leaf.
-//   - No deletion or rebalancing.
-//   - Intentionally devolves into a linked list on hash collisions (the hash bits will all
-//     get shifted out during iteration, and new nodes will just be appended to the 0th child).
+/**
+ * TraceMapNode is an implementation of a lock-free append-only hash-trie
+ * (a trie of the hash bits).
+ *
+ * Key features:
+ *   - 4-ary trie. Child nodes are indexed by the upper 2 (remaining) bits of the hash.
+ *     For example, top level uses bits [63:62], next level uses [61:60] and so on.
+ *   - New nodes are placed at the first empty level encountered.
+ *   - When the first child is added to a node, the existing value is not moved into a child.
+ *     This means that you must check the key at each level, not just at the leaf.
+ *   - No deletion or rebalancing.
+ *   - Intentionally devolves into a linked list on hash collisions (the hash bits will all
+ *     get shifted out during iteration, and new nodes will just be appended to the 0th child).
+ */
 
 interface TraceMapNode {
 	_: sys.NotInHeap
@@ -66,12 +72,14 @@ func (tab: *TraceMap) stealID(): uint64 {
 	return tab.seq.Add(1)
 }
 
-// put inserts the data into the table.
-//
-// It's always safe for callers to noescape data because put copies its bytes.
-//
-// Returns a unique ID for the data and whether this is the first time
-// the data has been added to the map.
+/**
+ * put inserts the data into the table.
+ *
+ * It's always safe for callers to noescape data because put copies its bytes.
+ *
+ * Returns a unique ID for the data and whether this is the first time
+ * the data has been added to the map.
+ */
 
 func (tab: *TraceMap) put(data: unsafe.Pointer, size: uintptr): (id: uint64, added: boolean) {
 	if (size == 0) {
@@ -84,30 +92,34 @@ func (tab: *TraceMap) put(data: unsafe.Pointer, size: uintptr): (id: uint64, add
 	for () {
 		var n = (*TraceMapNode)(m.Load())
 		if (n == null) {
-			// Try to insert a new map node. We may end up discarding
-			// this node if we fail to insert because it turns out the
-			// value is already in the map.
-			//
-			// The discard will only happen if two threads race on inserting
-			// the same value. Both might create nodes, but only one will
-			// succeed on insertion. If two threads race to insert two
-			// different values, then both nodes will *always* get inserted,
-			// because the equality checking below will always fail.
-			//
-			// Performance note: contention on insertion is likely to be
-			// higher for small maps, but since this data structure is
-			// append-only, either the map stays small because there isn't
-			// much activity, or the map gets big and races to insert on
-			// the same node are much less likely.
+			/**
+			 * Try to insert a new map node. We may end up discarding
+			 * this node if we fail to insert because it turns out the
+			 * value is already in the map.
+			 *
+			 * The discard will only happen if two threads race on inserting
+			 * the same value. Both might create nodes, but only one will
+			 * succeed on insertion. If two threads race to insert two
+			 * different values, then both nodes will *always* get inserted,
+			 * because the equality checking below will always fail.
+			 *
+			 * Performance note: contention on insertion is likely to be
+			 * higher for small maps, but since this data structure is
+			 * append-only, either the map stays small because there isn't
+			 * much activity, or the map gets big and races to insert on
+			 * the same node are much less likely.
+			 */
 			if (newNode == null) {
 				newNode = tab.newTraceMapNode(data, size, hash, tab.seq.Add(1))
 			}
 			if (m.CompareAndSwapNoWB(null, unsafe.Pointer(newNode))) {
 				return newNode.id, true
 			}
-			// Reload n. Because pointers are only stored once,
-			// we must have lost the race, and therefore n is not nil
-			// anymore.
+			/**
+			 * Reload n. Because pointers are only stored once,
+			 * we must have lost the race, and therefore n is not nil
+			 * anymore.
+			 */
 			n = (*TraceMapNode)(m.Load())
 		}
 		if (n.hash == hash && uintptr(len(n.data)) == size) {
@@ -136,10 +148,12 @@ func (tab: *TraceMap) newTraceMapNode(data: unsafe.Pointer, size: uintptr, hash:
 	return meta
 }
 
-// reset drops all allocated memory from the table and resets it.
-//
-// The caller must ensure that there are no put operations executing concurrently
-// with this function.
+/**
+ * reset drops all allocated memory from the table and resets it.
+ *
+ * The caller must ensure that there are no put operations executing concurrently
+ * with this function.
+ */
 
 func (tab: *TraceMap) reset() {
 	tab.root.Store(null)

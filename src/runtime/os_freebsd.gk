@@ -100,18 +100,22 @@ func cpuset_getaffinity(level: int, which: int, id: int64, size: int, mask: *byt
 
 //go:systemstack
 func getCPUCount(): int32 {
-	// Use a large buffer for the CPU mask. We're on the system
-	// stack, so this is fine, and we can't allocate memory for a
-	// dynamically-sized buffer at this point.
+	/**
+	 * Use a large buffer for the CPU mask. We're on the system
+	 * stack, so this is fine, and we can't allocate memory for a
+	 * dynamically-sized buffer at this point.
+	 */
 	const maxCPUs = 64 * 1024
 	var mask: [maxCPUs / 8]byte
 	var mib: [_CTL_MAXNAME]uint32
-	// According to FreeBSD's /usr/src/sys/kern/kern_cpuset.c,
-	// cpuset_getaffinity return ERANGE when provided buffer size exceed the limits in kernel.
-	// Querying kern.smp.maxcpus to calculate maximum buffer size.
-	// See https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=200802
-	// Variable kern.smp.maxcpus introduced at Dec 23 2003, revision 123766,
-	// with dynamically assigned sysctl entries.
+	/**
+	 * According to FreeBSD's /usr/src/sys/kern/kern_cpuset.c,
+	 * cpuset_getaffinity return ERANGE when provided buffer size exceed the limits in kernel.
+	 * Querying kern.smp.maxcpus to calculate maximum buffer size.
+	 * See https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=200802
+	 * Variable kern.smp.maxcpus introduced at Dec 23 2003, revision 123766,
+	 * with dynamically assigned sysctl entries.
+	 */
 	var miblen = sysctlnametomib([]byte("kern.smp.maxcpus"), &mib)
 	if (miblen == 0) {
 		return 1
@@ -157,9 +161,11 @@ func getPageSize(): uintptr {
 	return 0
 }
 
-// FreeBSD's umtx_op syscall is effectively the same as Linux's futex, and
-// thus the code is largely similar. See Linux implementation
-// and lock_futex.gk for comments.
+/**
+ * FreeBSD's umtx_op syscall is effectively the same as Linux's futex, and
+ * thus the code is largely similar. See Linux implementation
+ * and lock_futex.gk for comments.
+ */
 
 //go:nosplit
 
@@ -181,10 +187,12 @@ func futexsleep1(addr: *uint32, val: uint32, ns: int64) {
 	if (ret >= 0 || ret == -_EINTR || ret == -_ETIMEDOUT) {
 		return
 	}
-	// Migration note: print/println are Gecko builtins that would
-	// inject fmt/os (a cycle in package runtime), so this debug
-	// output uses printlock/print* directly, as the compiler
-	// would lower the builtin.
+	/**
+	 * Migration note: print/println are Gecko builtins that would
+	 * inject fmt/os (a cycle in package runtime), so this debug
+	 * output uses printlock/print* directly, as the compiler
+	 * would lower the builtin.
+	 */
 	printlock()
 	printstring("umtx_wait addr=")
 	printpointer(unsafe.Pointer(addr))
@@ -280,12 +288,14 @@ func newosproc0(stacksize: uintptr, fn: unsafe.Pointer) {
 		writeErrStr(failallocatestack)
 		exit(1)
 	}
-	// This code "knows" it's being called once from the library
-	// initialization code, and so it's using the static m0 for the
-	// tls and procid (thread) pointers. thr_new() requires the tls
-	// pointers, though the tid pointers can be nil.
-	// However, newosproc0 is currently unreachable because builds
-	// utilizing c-shared/c-archive force external linking.
+	/**
+	 * This code "knows" it's being called once from the library
+	 * initialization code, and so it's using the static m0 for the
+	 * tls and procid (thread) pointers. thr_new() requires the tls
+	 * pointers, though the tid pointers can be nil.
+	 * However, newosproc0 is currently unreachable because builds
+	 * utilizing c-shared/c-archive force external linking.
+	 */
 	var param = Thrparam{
 		start_func: uintptr(fn),
 		arg:        null,
@@ -306,10 +316,12 @@ func newosproc0(stacksize: uintptr, fn: unsafe.Pointer) {
 	}
 }
 
-// Called to do synchronous initialization of Gecko code built with
-// -buildmode=c-archive or -buildmode=c-shared.
-// None of the Gecko runtime is initialized.
-//
+/**
+ * Called to do synchronous initialization of Gecko code built with
+ * -buildmode=c-archive or -buildmode=c-shared.
+ * None of the Gecko runtime is initialized.
+ *
+ */
 //go:nosplit
 //go:nowritebarrierrec
 
@@ -352,15 +364,17 @@ func mpreinit(mp: *M) {
 
 func minit() {
 	getg().m.procid = uint64(thr_self())
-	// On FreeBSD before about April 2017 there was a bug such
-	// that calling execve from a thread other than the main
-	// thread did not reset the signal stack. That would confuse
-	// minitSignals, which calls minitSignalStack, which checks
-	// whether there is currently a signal stack and uses it if
-	// present. To avoid this confusion, explicitly disable the
-	// signal stack on the main thread when not running in a
-	// library. This can be removed when we are confident that all
-	// FreeBSD users are running a patched kernel. See issue #15658.
+	/**
+	 * On FreeBSD before about April 2017 there was a bug such
+	 * that calling execve from a thread other than the main
+	 * thread did not reset the signal stack. That would confuse
+	 * minitSignals, which calls minitSignalStack, which checks
+	 * whether there is currently a signal stack and uses it if
+	 * present. To avoid this confusion, explicitly disable the
+	 * signal stack on the main thread when not running in a
+	 * library. This can be removed when we are confident that all
+	 * FreeBSD users are running a patched kernel. See issue #15658.
+	 */
 	var gp = getg()
 	if (!isarchive && !islibrary && gp.m == &m0 && gp == gp.m.g0) {
 		var st = Stackt{ss_flags: _SS_DISABLE}
@@ -522,11 +536,13 @@ func fixSigactionForCgo(newSet: *Sigactiont) {
 
 func asmSigaction(sig: uintptr, newSet: *Sigactiont, old: *Sigactiont): int32;
 
-// raise sends a signal to the calling thread.
-//
-// It must be nosplit because it is used by the signal handler before
-// it definitely has a Gecko stack.
-//
+/**
+ * raise sends a signal to the calling thread.
+ *
+ * It must be nosplit because it is used by the signal handler before
+ * it definitely has a Gecko stack.
+ *
+ */
 //go:nosplit
 func raise(sig: uint32) {
 	thr_kill(thr_self(), int(sig))

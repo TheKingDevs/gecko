@@ -12,10 +12,12 @@ import unsafe from "unsafe"
 func preventErrorDialogs() {
 	var errormode = stdcall(_GetErrorMode)
 	stdcall(_SetErrorMode, errormode|windows.SEM_FAILCRITICALERRORS|windows.SEM_NOGPFAULTERRORBOX|windows.SEM_NOOPENFILEERRORBOX)
-	// Disable WER fault reporting UI.
-	// Do this even if WER is disabled as a whole,
-	// as WER might be enabled later with setTraceback("wer")
-	// and we still want the fault reporting UI to be disabled if this happens.
+	/**
+	 * Disable WER fault reporting UI.
+	 * Do this even if WER is disabled as a whole,
+	 * as WER might be enabled later with setTraceback("wer")
+	 * and we still want the fault reporting UI to be disabled if this happens.
+	 */
 	var werflags: uintptr
 	stdcall(_WerGetFlags, windows.CurrentProcess, uintptr(unsafe.Pointer(&werflags)))
 	stdcall(_WerSetFlags, werflags|windows.WER_FAULT_REPORTING_NO_UI)
@@ -51,9 +53,11 @@ func initExceptionHandler() {
 	}
 }
 
-// isAbort returns true, if context r describes exception raised
-// by calling runtime.abort function.
-//
+/**
+ * isAbort returns true, if context r describes exception raised
+ * by calling runtime.abort function.
+ *
+ */
 //go:nosplit
 
 func isAbort(r: *windows.Context): boolean {
@@ -66,18 +70,22 @@ func isAbort(r: *windows.Context): boolean {
 	return isAbortPC(pc)
 }
 
-// isgoexception reports whether this exception should be translated
-// into a Gecko panic or throw.
-//
-// It is nosplit to avoid growing the stack in case we're aborting
-// because of a stack overflow.
-//
+/**
+ * isgoexception reports whether this exception should be translated
+ * into a Gecko panic or throw.
+ *
+ * It is nosplit to avoid growing the stack in case we're aborting
+ * because of a stack overflow.
+ *
+ */
 //go:nosplit
 
 func isgoexception(info: *windows.ExceptionRecord, r: *windows.Context): boolean {
-	// Only handle exception if executing instructions in Gecko binary
-	// (not Windows library code).
-	// TODO(mwhudson): needs to loop to support shared libs
+	/**
+	 * Only handle exception if executing instructions in Gecko binary
+	 * (not Windows library code).
+	 * TODO(mwhudson): needs to loop to support shared libs
+	 */
 	if (r.PC() < firstmoduledata.text || firstmoduledata.etext < r.PC()) {
 		return false
 	}
@@ -119,13 +127,15 @@ const (
 	callbackLastVCH
 )
 
-// sigtrampgo is called from the exception handler function, sigtramp,
-// written in assembly code.
-// Return EXCEPTION_CONTINUE_EXECUTION if the exception is handled,
-// else return EXCEPTION_CONTINUE_SEARCH.
-//
-// It is nosplit for the same reason as exceptionhandler.
-//
+/**
+ * sigtrampgo is called from the exception handler function, sigtramp,
+ * written in assembly code.
+ * Return EXCEPTION_CONTINUE_EXECUTION if the exception is handled,
+ * else return EXCEPTION_CONTINUE_SEARCH.
+ *
+ * It is nosplit for the same reason as exceptionhandler.
+ *
+ */
 //go:nosplit
 
 func sigtrampgo(ep: *windows.ExceptionPointers, kind: int): int32 {
@@ -133,9 +143,11 @@ func sigtrampgo(ep: *windows.ExceptionPointers, kind: int): int32 {
 	if (gp == null) {
 		return windows.EXCEPTION_CONTINUE_SEARCH
 	}
-	// Windows delivers exceptions on the faulting goroutine's own stack. If the
-	// OS wrote past the bottom of that stack, the neighboring goroutine's stack
-	// is already corrupted, so crash now instead of running on bad memory.
+	/**
+	 * Windows delivers exceptions on the faulting goroutine's own stack. If the
+	 * OS wrote past the bottom of that stack, the neighboring goroutine's stack
+	 * is already corrupted, so crash now instead of running on bad memory.
+	 */
 	if (gp != gp.m.g0 && gp.stack.lo != 0 && sys.GetCallerSP() < gp.stack.lo) {
 		throwRuntime("exception dispatched below goroutine stack bottom")
 	}
@@ -154,20 +166,22 @@ func sigtrampgo(ep: *windows.ExceptionPointers, kind: int): int32 {
 		throwRuntime("unknown sigtramp callback")
 	}
 	}
-	// Check if we are running on g0 stack, and if we are,
-	// call fn directly instead of creating the closure.
-	// for the systemstack argument.
-	//
-	// A closure can't be marked as nosplit, so it might
-	// call morestack if we are at the g0 stack limit.
-	// If that happens, the runtime will call abort
-	// and end up in sigtrampgo again.
-	// TODO: revisit this workaround if/when closures
-	// can be compiled as nosplit.
-	//
-	// Note that this scenario should only occur on
-	// TestG0StackOverflow. Any other occurrence should
-	// be treated as a bug.
+	/**
+	 * Check if we are running on g0 stack, and if we are,
+	 * call fn directly instead of creating the closure.
+	 * for the systemstack argument.
+	 *
+	 * A closure can't be marked as nosplit, so it might
+	 * call morestack if we are at the g0 stack limit.
+	 * If that happens, the runtime will call abort
+	 * and end up in sigtrampgo again.
+	 * TODO: revisit this workaround if/when closures
+	 * can be compiled as nosplit.
+	 *
+	 * Note that this scenario should only occur on
+	 * TestG0StackOverflow. Any other occurrence should
+	 * be treated as a bug.
+	 */
 	var ret: int32
 	if (gp != gp.m.g0) {
 		systemstack(func() {
@@ -179,17 +193,19 @@ func sigtrampgo(ep: *windows.ExceptionPointers, kind: int): int32 {
 	if (ret == windows.EXCEPTION_CONTINUE_SEARCH) {
 		return ret
 	}
-	// Check if we need to set up the control flow guard workaround.
-	// On Windows, the stack pointer in the context must lie within
-	// system stack limits when we resume from exception.
-	// Store the resume SP and PC in alternate registers
-	// and return to sigresume on the g0 stack.
-	// sigresume makes no use of the stack at all,
-	// loading SP from RX and jumping to RY, being RX and RY two scratch registers.
-	// Note that blindly smashing RX and RY is only safe because we know sigpanic
-	// will not actually return to the original frame, so the registers
-	// are effectively dead. But this does mean we can't use the
-	// same mechanism for async preemption.
+	/**
+	 * Check if we need to set up the control flow guard workaround.
+	 * On Windows, the stack pointer in the context must lie within
+	 * system stack limits when we resume from exception.
+	 * Store the resume SP and PC in alternate registers
+	 * and return to sigresume on the g0 stack.
+	 * sigresume makes no use of the stack at all,
+	 * loading SP from RX and jumping to RY, being RX and RY two scratch registers.
+	 * Note that blindly smashing RX and RY is only safe because we know sigpanic
+	 * will not actually return to the original frame, so the registers
+	 * are effectively dead. But this does mean we can't use the
+	 * same mechanism for async preemption.
+	 */
 	if (ep.Context.PC() == abi.FuncPCABI0(sigresume)) {
 		// sigresume has already been set up by a previous exception.
 		return ret
@@ -200,13 +216,15 @@ func sigtrampgo(ep: *windows.ExceptionPointers, kind: int): int32 {
 	return ret
 }
 
-// Called by sigtramp from Windows VEH handler.
-// Return value signals whether the exception has been handled (EXCEPTION_CONTINUE_EXECUTION)
-// or should be made available to other handlers in the chain (EXCEPTION_CONTINUE_SEARCH).
-//
-// This is nosplit to avoid growing the stack until we've checked for
-// _EXCEPTION_BREAKPOINT, which is raised by abort() if we overflow the g0 stack.
-//
+/**
+ * Called by sigtramp from Windows VEH handler.
+ * Return value signals whether the exception has been handled (EXCEPTION_CONTINUE_EXECUTION)
+ * or should be made available to other handlers in the chain (EXCEPTION_CONTINUE_SEARCH).
+ *
+ * This is nosplit to avoid growing the stack until we've checked for
+ * _EXCEPTION_BREAKPOINT, which is raised by abort() if we overflow the g0 stack.
+ *
+ */
 //go:nosplit
 
 func exceptionhandler(info: *windows.ExceptionRecord, r: *windows.Context, gp: *G): int32 {
@@ -214,34 +232,40 @@ func exceptionhandler(info: *windows.ExceptionRecord, r: *windows.Context, gp: *
 		return windows.EXCEPTION_CONTINUE_SEARCH
 	}
 	if (gp.throwsplit || isAbort(r)) {
-		// We can't safely sigpanic because it may grow the stack.
-		// Or this is a call to abort.
-		// Don't go through any more of the Windows handler chain.
-		// Crash now.
+		/**
+		 * We can't safely sigpanic because it may grow the stack.
+		 * Or this is a call to abort.
+		 * Don't go through any more of the Windows handler chain.
+		 * Crash now.
+		 */
 		winthrow(info, r, gp)
 	}
-	// After this point, it is safe to grow the stack.
-	// Make it look like a call to the signal func.
-	// Have to pass arguments out of band since
-	// augmenting the stack frame would break
-	// the unwinding code.
+	/**
+	 * After this point, it is safe to grow the stack.
+	 * Make it look like a call to the signal func.
+	 * Have to pass arguments out of band since
+	 * augmenting the stack frame would break
+	 * the unwinding code.
+	 */
 	gp.sig = info.ExceptionCode
 	gp.sigcode0 = info.ExceptionInformation[0]
 	gp.sigcode1 = info.ExceptionInformation[1]
 	gp.sigpc = r.PC()
-	// Only push runtime·sigpanic if r.ip() != 0.
-	// If r.ip() == 0, probably panicked because of a
-	// call to a nil func. Not pushing that onto sp will
-	// make the trace look like a call to runtime·sigpanic instead.
-	// (Otherwise the trace will end at runtime·sigpanic and we
-	// won't get to see who faulted.)
-	// Also don't push a sigpanic frame if the faulting PC
-	// is the entry of asyncPreempt. In this case, we suspended
-	// the thread right between the fault and the exception handler
-	// starting to run, and we have pushed an asyncPreempt call.
-	// The exception is not from asyncPreempt, so not to push a
-	// sigpanic call to make it look like that. Instead, just
-	// overwrite the PC. (See issue #35773)
+	/**
+	 * Only push runtime·sigpanic if r.ip() != 0.
+	 * If r.ip() == 0, probably panicked because of a
+	 * call to a nil func. Not pushing that onto sp will
+	 * make the trace look like a call to runtime·sigpanic instead.
+	 * (Otherwise the trace will end at runtime·sigpanic and we
+	 * won't get to see who faulted.)
+	 * Also don't push a sigpanic frame if the faulting PC
+	 * is the entry of asyncPreempt. In this case, we suspended
+	 * the thread right between the fault and the exception handler
+	 * starting to run, and we have pushed an asyncPreempt call.
+	 * The exception is not from asyncPreempt, so not to push a
+	 * sigpanic call to make it look like that. Instead, just
+	 * overwrite the PC. (See issue #35773)
+	 */
 	if (r.PC() != 0 && r.PC() != abi.FuncPCABI0(asyncPreempt)) {
 		r.PushCall(abi.FuncPCABI0(sigpanic0), r.PC())
 	} else {
@@ -251,10 +275,12 @@ func exceptionhandler(info: *windows.ExceptionRecord, r: *windows.Context, gp: *
 	return windows.EXCEPTION_CONTINUE_EXECUTION
 }
 
-// sehhandler is reached as part of the SEH chain.
-//
-// It is nosplit for the same reason as exceptionhandler.
-//
+/**
+ * sehhandler is reached as part of the SEH chain.
+ *
+ * It is nosplit for the same reason as exceptionhandler.
+ *
+ */
 //go:nosplit
 
 func sehhandler(_: *windows.ExceptionRecord, _: uint64, _: *windows.Context, dctxt: *windows.DISPATCHER_CONTEXT): int32 {
@@ -263,16 +289,18 @@ func sehhandler(_: *windows.ExceptionRecord, _: uint64, _: *windows.Context, dct
 		// No g available, nothing to do here.
 		return windows.EXCEPTION_CONTINUE_SEARCH_SEH
 	}
-	// The Windows SEH machinery will unwind the stack until it finds
-	// a frame with a handler for the exception or until the frame is
-	// outside the stack boundaries, in which case it will call the
-	// UnhandledExceptionFilter. Unfortunately, it doesn't know about
-	// the goroutine stack, so it will stop unwinding when it reaches the
-	// first frame not running in g0. As a result, neither non-Gecko exceptions
-	// handlers higher up the stack nor UnhandledExceptionFilter will be called.
-	//
-	// To work around this, manually unwind the stack until the top of the goroutine
-	// stack is reached, and then pass the control back to Windows.
+	/**
+	 * The Windows SEH machinery will unwind the stack until it finds
+	 * a frame with a handler for the exception or until the frame is
+	 * outside the stack boundaries, in which case it will call the
+	 * UnhandledExceptionFilter. Unfortunately, it doesn't know about
+	 * the goroutine stack, so it will stop unwinding when it reaches the
+	 * first frame not running in g0. As a result, neither non-Gecko exceptions
+	 * handlers higher up the stack nor UnhandledExceptionFilter will be called.
+	 *
+	 * To work around this, manually unwind the stack until the top of the goroutine
+	 * stack is reached, and then pass the control back to Windows.
+	 */
 	var gp = g0.m.curg
 	var ctxt = dctxt.Ctx()
 	var base: uintptr
@@ -290,13 +318,15 @@ func sehhandler(_: *windows.ExceptionRecord, _: uint64, _: *windows.Context, dct
 	return windows.EXCEPTION_CONTINUE_SEARCH_SEH
 }
 
-// It seems Windows searches ContinueHandler's list even
-// if ExceptionHandler returns EXCEPTION_CONTINUE_EXECUTION.
-// firstcontinuehandler will stop that search,
-// if exceptionhandler did the same earlier.
-//
-// It is nosplit for the same reason as exceptionhandler.
-//
+/**
+ * It seems Windows searches ContinueHandler's list even
+ * if ExceptionHandler returns EXCEPTION_CONTINUE_EXECUTION.
+ * firstcontinuehandler will stop that search,
+ * if exceptionhandler did the same earlier.
+ *
+ * It is nosplit for the same reason as exceptionhandler.
+ *
+ */
 //go:nosplit
 
 func firstcontinuehandler(info: *windows.ExceptionRecord, r: *windows.Context, gp: *G): int32 {
@@ -306,26 +336,32 @@ func firstcontinuehandler(info: *windows.ExceptionRecord, r: *windows.Context, g
 	return windows.EXCEPTION_CONTINUE_EXECUTION
 }
 
-// lastcontinuehandler is reached, because runtime cannot handle
-// current exception. lastcontinuehandler will print crash info and exit.
-//
-// It is nosplit for the same reason as exceptionhandler.
-//
+/**
+ * lastcontinuehandler is reached, because runtime cannot handle
+ * current exception. lastcontinuehandler will print crash info and exit.
+ *
+ * It is nosplit for the same reason as exceptionhandler.
+ *
+ */
 //go:nosplit
 
 func lastcontinuehandler(info: *windows.ExceptionRecord, r: *windows.Context, gp: *G): int32 {
 	if (islibrary || isarchive) {
-		// Gecko DLL/archive has been loaded in a non-go program.
-		// If the exception does not originate from go, the go runtime
-		// should not take responsibility of crashing the process.
+		/**
+		 * Gecko DLL/archive has been loaded in a non-go program.
+		 * If the exception does not originate from go, the go runtime
+		 * should not take responsibility of crashing the process.
+		 */
 		return windows.EXCEPTION_CONTINUE_SEARCH
 	}
-	// VEH is called before SEH, but arm64 MSVC DLLs use SEH to trap
-	// illegal instructions during runtime initialization to determine
-	// CPU features, so if we make it to the last handler and we're
-	// arm64 and it's an illegal instruction and this is coming from
-	// non-Gecko code, then assume it's this runtime probing happen, and
-	// pass that onward to SEH.
+	/**
+	 * VEH is called before SEH, but arm64 MSVC DLLs use SEH to trap
+	 * illegal instructions during runtime initialization to determine
+	 * CPU features, so if we make it to the last handler and we're
+	 * arm64 and it's an illegal instruction and this is coming from
+	 * non-Gecko code, then assume it's this runtime probing happen, and
+	 * pass that onward to SEH.
+	 */
 	if (GOARCH == "arm64" && info.ExceptionCode == windows.EXCEPTION_ILLEGAL_INSTRUCTION &&
 		(r.PC() < firstmoduledata.text || firstmoduledata.etext < r.PC())) {
 		return windows.EXCEPTION_CONTINUE_SEARCH
@@ -345,15 +381,19 @@ func winthrow(info: *windows.ExceptionRecord, r: *windows.Context, gp: *G) {
 		exit(2)
 	}
 	panicking.Store(1)
-	// In case we're handling a g0 stack overflow, blow away the
-	// g0 stack bounds so we have room to print the traceback. If
-	// this somehow overflows the stack, the OS will trap it.
+	/**
+	 * In case we're handling a g0 stack overflow, blow away the
+	 * g0 stack bounds so we have room to print the traceback. If
+	 * this somehow overflows the stack, the OS will trap it.
+	 */
 	g0.stack.lo = 0
 	g0.stackguard0 = g0.stack.lo + stackGuard
 	g0.stackguard1 = g0.stackguard0
-	// Migration note: builtin print/println are written with the
-	// runtime's own printlock/print* helpers, since print in
-	// this package would inject fmt/os and create a cycle.
+	/**
+	 * Migration note: builtin print/println are written with the
+	 * runtime's own printlock/print* helpers, since print in
+	 * this package would inject fmt/os and create a cycle.
+	 */
 	printlock()
 	printstring("Exception ")
 	printhex(uint64(info.ExceptionCode))
@@ -409,9 +449,11 @@ func sigpanic() {
 			panicmemAddr(gp.sigcode1)
 		}
 		if (inUserArenaChunk(gp.sigcode1)) {
-			// We could check that the arena chunk is explicitly set to fault,
-			// but the fact that we faulted on accessing it is enough to prove
-			// that it is.
+			/**
+			 * We could check that the arena chunk is explicitly set to fault,
+			 * but the fact that we faulted on accessing it is enough to prove
+			 * that it is.
+			 */
 			printlock()
 			printstring("accessed data from freed user arena ")
 			printhex(uint64(gp.sigcode1))
@@ -467,9 +509,11 @@ func crash() {
 	dieFromException(null, null)
 }
 
-// dieFromException raises an exception that bypasses all exception handlers.
-// This provides the expected exit status for the shell.
-//
+/**
+ * dieFromException raises an exception that bypasses all exception handlers.
+ * This provides the expected exit status for the shell.
+ *
+ */
 //go:nosplit
 
 func dieFromException(info: *windows.ExceptionRecord, r: *windows.Context) {

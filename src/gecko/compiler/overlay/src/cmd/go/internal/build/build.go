@@ -48,45 +48,53 @@ type Context struct {
 	GOROOT string // Go root
 	GOPATH string // Go paths
 
-	// Dir is the caller's working directory, or the empty string to use
-	// the current directory of the running process. In module mode, this is used
-	// to locate the main module.
-	//
-	// If Dir is non-empty, directories passed to Import and ImportDir must
-	// be absolute.
+	/**
+	 * Dir is the caller's working directory, or the empty string to use
+	 * the current directory of the running process. In module mode, this is used
+	 * to locate the main module.
+	 *
+	 * If Dir is non-empty, directories passed to Import and ImportDir must
+	 * be absolute.
+	 */
 	Dir string
 
 	CgoEnabled  CgoMode // whether and how cgo files are included
 	UseAllFiles bool    // use files regardless of go:build lines, file names
 	Compiler    string  // compiler to assume when computing target paths
 
-	// The build, tool, and release tags specify build constraints
-	// that should be considered satisfied when processing go:build lines.
-	// Clients creating a new context may customize BuildTags, which
-	// defaults to empty, but it is usually an error to customize ToolTags or ReleaseTags.
-	// ToolTags defaults to build tags appropriate to the current Go toolchain configuration.
-	// ReleaseTags defaults to the list of Go releases the current release is compatible with.
-	// BuildTags is not set for the Default build Context.
-	// In addition to the BuildTags, ToolTags, and ReleaseTags, build constraints
-	// consider the values of GOARCH and GOOS as satisfied tags.
-	// The last element in ReleaseTags is assumed to be the current release.
+	/**
+	 * The build, tool, and release tags specify build constraints
+	 * that should be considered satisfied when processing go:build lines.
+	 * Clients creating a new context may customize BuildTags, which
+	 * defaults to empty, but it is usually an error to customize ToolTags or ReleaseTags.
+	 * ToolTags defaults to build tags appropriate to the current Go toolchain configuration.
+	 * ReleaseTags defaults to the list of Go releases the current release is compatible with.
+	 * BuildTags is not set for the Default build Context.
+	 * In addition to the BuildTags, ToolTags, and ReleaseTags, build constraints
+	 * consider the values of GOARCH and GOOS as satisfied tags.
+	 * The last element in ReleaseTags is assumed to be the current release.
+	 */
 	BuildTags   []string
 	ToolTags    []string
 	ReleaseTags []string
 
-	// The install suffix specifies a suffix to use in the name of the installation
-	// directory. By default it is empty, but custom builds that need to keep
-	// their outputs separate can set InstallSuffix to do so. For example, when
-	// using the race detector, the go command uses InstallSuffix = "race", so
-	// that on a Linux/386 system, packages are written to a directory named
-	// "linux_386_race" instead of the usual "linux_386".
+	/**
+	 * The install suffix specifies a suffix to use in the name of the installation
+	 * directory. By default it is empty, but custom builds that need to keep
+	 * their outputs separate can set InstallSuffix to do so. For example, when
+	 * using the race detector, the go command uses InstallSuffix = "race", so
+	 * that on a Linux/386 system, packages are written to a directory named
+	 * "linux_386_race" instead of the usual "linux_386".
+	 */
 	InstallSuffix string
 
-	// By default, Import uses the operating system's file system calls
-	// to read directories and files. To read from other sources,
-	// callers can set the following functions. They all have default
-	// behaviors that use the local file system, so clients need only set
-	// the functions whose behaviors they wish to change.
+	/**
+	 * By default, Import uses the operating system's file system calls
+	 * to read directories and files. To read from other sources,
+	 * callers can set the following functions. They all have default
+	 * behaviors that use the local file system, so clients need only set
+	 * the functions whose behaviors they wish to change.
+	 */
 
 	// JoinPath joins the sequence of path fragments into a single path.
 	// If JoinPath is nil, Import uses filepath.Join.
@@ -104,18 +112,22 @@ type Context struct {
 	// If IsDir is nil, Import calls os.Stat and uses the result's IsDir method.
 	IsDir func(path string) bool
 
-	// HasSubdir reports whether dir is lexically a subdirectory of
-	// root, perhaps multiple levels below. It does not try to check
-	// whether dir exists.
-	// If so, HasSubdir sets rel to a slash-separated path that
-	// can be joined to root to produce a path equivalent to dir.
-	// If HasSubdir is nil, Import uses an implementation built on
-	// filepath.EvalSymlinks.
+	/**
+	 * HasSubdir reports whether dir is lexically a subdirectory of
+	 * root, perhaps multiple levels below. It does not try to check
+	 * whether dir exists.
+	 * If so, HasSubdir sets rel to a slash-separated path that
+	 * can be joined to root to produce a path equivalent to dir.
+	 * If HasSubdir is nil, Import uses an implementation built on
+	 * filepath.EvalSymlinks.
+	 */
 	HasSubdir func(root, dir string) (rel string, ok bool)
 
-	// ReadDir returns a slice of fs.FileInfo, sorted by Name,
-	// describing the content of the named directory.
-	// If ReadDir is nil, Import uses os.ReadDir.
+	/**
+	 * ReadDir returns a slice of fs.FileInfo, sorted by Name,
+	 * describing the content of the named directory.
+	 * If ReadDir is nil, Import uses os.ReadDir.
+	 */
 	ReadDir func(dir string) ([]fs.FileInfo, error)
 
 	// OpenFile opens a file (not a directory) for reading.
@@ -168,9 +180,11 @@ func (ctxt *Context) hasSubdir(root, dir string) (rel string, ok bool) {
 		return
 	}
 
-	// Try expanding symlinks and comparing
-	// expanded against unexpanded and
-	// expanded against expanded.
+	/**
+	 * Try expanding symlinks and comparing
+	 * expanded against unexpanded and
+	 * expanded against expanded.
+	 */
 	rootSym, _ := filepath.EvalSymlinks(root)
 	dirSym, _ := filepath.EvalSymlinks(dir)
 
@@ -228,9 +242,11 @@ func (ctxt *Context) openFile(path string) (io.ReadCloser, error) {
 	return f, nil
 }
 
-// isFile determines whether path is a file by trying to open it.
-// It reuses openFile instead of adding another function to the
-// list in Context.
+/**
+ * isFile determines whether path is a file by trying to open it.
+ * It reuses openFile instead of adding another function to the
+ * list in Context.
+ */
 func (ctxt *Context) isFile(path string) bool {
 	f, err := ctxt.openFile(path)
 	if err != nil {
@@ -245,25 +261,29 @@ func (ctxt *Context) gopath() []string {
 	var all []string
 	for _, p := range ctxt.splitPathList(ctxt.GOPATH) {
 		if p == "" || p == ctxt.GOROOT {
-			// Empty paths are uninteresting.
-			// If the path is the GOROOT, ignore it.
-			// People sometimes set GOPATH=$GOROOT.
-			// Do not get confused by this common mistake.
+			/**
+			 * Empty paths are uninteresting.
+			 * If the path is the GOROOT, ignore it.
+			 * People sometimes set GOPATH=$GOROOT.
+			 * Do not get confused by this common mistake.
+			 */
 			continue
 		}
 		if strings.HasPrefix(p, "~") {
-			// Path segments starting with ~ on Unix are almost always
-			// users who have incorrectly quoted ~ while setting GOPATH,
-			// preventing it from expanding to $HOME.
-			// The situation is made more confusing by the fact that
-			// bash allows quoted ~ in $PATH (most shells do not).
-			// Do not get confused by this, and do not try to use the path.
-			// It does not exist, and printing errors about it confuses
-			// those users even more, because they think "sure ~ exists!".
-			// The go command diagnoses this situation and prints a
-			// useful error.
-			// On Windows, ~ is used in short names, such as c:\progra~1
-			// for c:\program files.
+			/**
+			 * Path segments starting with ~ on Unix are almost always
+			 * users who have incorrectly quoted ~ while setting GOPATH,
+			 * preventing it from expanding to $HOME.
+			 * The situation is made more confusing by the fact that
+			 * bash allows quoted ~ in $PATH (most shells do not).
+			 * Do not get confused by this, and do not try to use the path.
+			 * It does not exist, and printing errors about it confuses
+			 * those users even more, because they think "sure ~ exists!".
+			 * The go command diagnoses this situation and prints a
+			 * useful error.
+			 * On Windows, ~ is used in short names, such as c:\progra~1
+			 * for c:\program files.
+			 */
 			continue
 		}
 		all = append(all, p)
@@ -271,9 +291,11 @@ func (ctxt *Context) gopath() []string {
 	return all
 }
 
-// SrcDirs returns a list of package source root directories.
-// It draws from the current Go root and Go path but omits directories
-// that do not exist.
+/**
+ * SrcDirs returns a list of package source root directories.
+ * It draws from the current Go root and Go path but omits directories
+ * that do not exist.
+ */
 func (ctxt *Context) SrcDirs() []string {
 	var all []string
 	if ctxt.GOROOT != "" && ctxt.Compiler != "gccgo" {
@@ -291,9 +313,11 @@ func (ctxt *Context) SrcDirs() []string {
 	return all
 }
 
-// Default is the default Context for builds.
-// It uses the GOARCH, GOOS, GOROOT, and GOPATH environment variables
-// if set, or else the compiled code's GOARCH, GOOS, and GOROOT.
+/**
+ * Default is the default Context for builds.
+ * It uses the GOARCH, GOOS, GOROOT, and GOPATH environment variables
+ * if set, or else the compiled code's GOARCH, GOOS, and GOROOT.
+ */
 var Default Context = defaultContext()
 
 // Keep consistent with cmd/go/internal/cfg.defaultGOPATH.
@@ -332,13 +356,15 @@ func defaultContext() Context {
 
 	defaultToolTags = append([]string{}, c.ToolTags...) // our own private copy
 
-	// Each major Go release in the Go 1.x series adds a new
-	// "go1.x" release tag. That is, the go1.x tag is present in
-	// all releases >= Go 1.x. Code that requires Go 1.x or later
-	// should say "go:build go1.x", and code that should only be
-	// built before Go 1.x (perhaps it is the stub to use in that
-	// case) should say "go:build !go1.x".
-	// The last element in ReleaseTags is the current release.
+	/**
+	 * Each major Go release in the Go 1.x series adds a new
+	 * "go1.x" release tag. That is, the go1.x tag is present in
+	 * all releases >= Go 1.x. Code that requires Go 1.x or later
+	 * should say "go:build go1.x", and code that should only be
+	 * built before Go 1.x (perhaps it is the stub to use in that
+	 * case) should say "go:build !go1.x".
+	 * The last element in ReleaseTags is the current release.
+	 */
 	for i := 1; i <= goversion.Version; i++ {
 		c.ReleaseTags = append(c.ReleaseTags, "go1."+strconv.Itoa(i))
 	}
@@ -382,46 +408,54 @@ func envOr(name, def string) string {
 type ImportMode uint
 
 const (
-	// If FindOnly is set, Import stops after locating the directory
-	// that should contain the sources for a package. It does not
-	// read any files in the directory.
+	/**
+	 * If FindOnly is set, Import stops after locating the directory
+	 * that should contain the sources for a package. It does not
+	 * read any files in the directory.
+	 */
 	FindOnly ImportMode = 1 << iota
 
-	// If AllowBinary is set, Import can be satisfied by a compiled
-	// package object without corresponding sources.
-	//
-	// Deprecated:
-	// The supported way to create a compiled-only package is to
-	// write source code containing a //go:binary-only-package comment at
-	// the top of the file. Such a package will be recognized
-	// regardless of this flag setting (because it has source code)
-	// and will have BinaryOnly set to true in the returned Package.
+	/**
+	 * If AllowBinary is set, Import can be satisfied by a compiled
+	 * package object without corresponding sources.
+	 *
+	 * Deprecated:
+	 * The supported way to create a compiled-only package is to
+	 * write source code containing a //go:binary-only-package comment at
+	 * the top of the file. Such a package will be recognized
+	 * regardless of this flag setting (because it has source code)
+	 * and will have BinaryOnly set to true in the returned Package.
+	 */
 	AllowBinary
 
-	// If ImportComment is set, parse import comments on package statements.
-	// Import returns an error if it finds a comment it cannot understand
-	// or finds conflicting comments in multiple source files.
-	// See golang.org/s/go14customimport for more information.
+	/**
+	 * If ImportComment is set, parse import comments on package statements.
+	 * Import returns an error if it finds a comment it cannot understand
+	 * or finds conflicting comments in multiple source files.
+	 * See golang.org/s/go14customimport for more information.
+	 */
 	ImportComment
 
-	// By default, Import searches vendor directories
-	// that apply in the given source directory before searching
-	// the GOROOT and GOPATH roots.
-	// If an Import finds and returns a package using a vendor
-	// directory, the resulting ImportPath is the complete path
-	// to the package, including the path elements leading up
-	// to and including "vendor".
-	// For example, if Import("y", "x/subdir", 0) finds
-	// "x/vendor/y", the returned package's ImportPath is "x/vendor/y",
-	// not plain "y".
-	// See golang.org/s/go15vendor for more information.
-	//
-	// Setting IgnoreVendor ignores vendor directories.
-	//
-	// In contrast to the package's ImportPath,
-	// the returned package's Imports, TestImports, and XTestImports
-	// are always the exact import paths from the source files:
-	// Import makes no attempt to resolve or check those paths.
+	/**
+	 * By default, Import searches vendor directories
+	 * that apply in the given source directory before searching
+	 * the GOROOT and GOPATH roots.
+	 * If an Import finds and returns a package using a vendor
+	 * directory, the resulting ImportPath is the complete path
+	 * to the package, including the path elements leading up
+	 * to and including "vendor".
+	 * For example, if Import("y", "x/subdir", 0) finds
+	 * "x/vendor/y", the returned package's ImportPath is "x/vendor/y",
+	 * not plain "y".
+	 * See golang.org/s/go15vendor for more information.
+	 *
+	 * Setting IgnoreVendor ignores vendor directories.
+	 *
+	 * In contrast to the package's ImportPath,
+	 * the returned package's Imports, TestImports, and XTestImports
+	 * are always the exact import paths from the source files:
+	 * Import makes no attempt to resolve or check those paths.
+	 */
 	IgnoreVendor
 )
 
@@ -485,11 +519,13 @@ type Package struct {
 	XTestImports   []string                    // import paths from XTestGoFiles
 	XTestImportPos map[string][]token.Position // line information for XTestImports
 
-	// //go:embed patterns found in Go source files
-	// For example, if a source file says
-	//	//go:embed a* b.c
-	// then the list will contain those two strings as separate entries.
-	// (See package embed for more details about //go:embed.)
+	/**
+	 * //go:embed patterns found in Go source files
+	 * For example, if a source file says
+	 * 	//go:embed a* b.c
+	 * then the list will contain those two strings as separate entries.
+	 * (See package embed for more details about //go:embed.)
+	 */
 	EmbedPatterns        []string                    // patterns from GoFiles, CgoFiles
 	EmbedPatternPos      map[string][]token.Position // line information for EmbedPatterns
 	TestEmbedPatterns    []string                    // patterns from TestGoFiles
@@ -504,9 +540,11 @@ type Directive struct {
 	Pos  token.Position // position of comment
 }
 
-// IsCommand reports whether the package is considered a
-// command to be installed (not just a library).
-// Packages named "main" are treated as commands.
+/**
+ * IsCommand reports whether the package is considered a
+ * command to be installed (not just a library).
+ * Packages named "main" are treated as commands.
+ */
 func (p *Package) IsCommand() bool {
 	return p.Name == "main"
 }
@@ -517,9 +555,11 @@ func (ctxt *Context) ImportDir(dir string, mode ImportMode) (*Package, error) {
 	return ctxt.Import(".", dir, mode)
 }
 
-// NoGoError is the error used by [Import] to describe a directory
-// containing no buildable Go source files. (It may still contain
-// test files, files hidden by build tags, and so on.)
+/**
+ * NoGoError is the error used by [Import] to describe a directory
+ * containing no buildable Go source files. (It may still contain
+ * test files, files hidden by build tags, and so on.)
+ */
 type NoGoError struct {
 	Dir string
 }
@@ -551,21 +591,23 @@ func nameExt(name string) string {
 
 var installgoroot = godebug.New("installgoroot")
 
-// Import returns details about the Go package named by the import path,
-// interpreting local import paths relative to the srcDir directory.
-// If the path is a local import path naming a package that can be imported
-// using a standard import path, the returned package will set p.ImportPath
-// to that path.
-//
-// In the directory containing the package, .go, .c, .h, and .s files are
-// considered part of the package except for:
-//
-//   - .go files in package documentation
-//   - files starting with _ or . (likely editor temporary files)
-//   - files with build constraints not satisfied by the context
-//
-// If an error occurs, Import returns a non-nil error and a non-nil
-// *[Package] containing partial information.
+/**
+ * Import returns details about the Go package named by the import path,
+ * interpreting local import paths relative to the srcDir directory.
+ * If the path is a local import path naming a package that can be imported
+ * using a standard import path, the returned package will set p.ImportPath
+ * to that path.
+ *
+ * In the directory containing the package, .go, .c, .h, and .s files are
+ * considered part of the package except for:
+ *
+ *   - .go files in package documentation
+ *   - files starting with _ or . (likely editor temporary files)
+ *   - files with build constraints not satisfied by the context
+ *
+ * If an error occurs, Import returns a non-nil error and a non-nil
+ * *[Package] containing partial information.
+ */
 func (ctxt *Context) Import(path string, srcDir string, mode ImportMode) (*Package, error) {
 	p := &Package{
 		ImportPath: path,
@@ -610,9 +652,11 @@ func (ctxt *Context) Import(path string, srcDir string, mode ImportMode) (*Packa
 		if !ctxt.isAbsPath(path) {
 			p.Dir = ctxt.joinPath(srcDir, path)
 		}
-		// p.Dir directory may or may not exist. Gather partial information first, check if it exists later.
-		// Determine canonical import path, if any.
-		// Exclude results where the import path would include /testdata/.
+		/**
+		 * p.Dir directory may or may not exist. Gather partial information first, check if it exists later.
+		 * Determine canonical import path, if any.
+		 * Exclude results where the import path would include /testdata/.
+		 */
 		inTestdata := func(sub string) bool {
 			return strings.Contains(sub, "/testdata/") || strings.HasSuffix(sub, "/testdata") || strings.HasPrefix(sub, "testdata/") || sub == "testdata"
 		}
@@ -630,9 +674,11 @@ func (ctxt *Context) Import(path string, srcDir string, mode ImportMode) (*Packa
 		for i, root := range all {
 			rootsrc := ctxt.joinPath(root, "src")
 			if sub, ok := ctxt.hasSubdir(rootsrc, p.Dir); ok && !inTestdata(sub) {
-				// We found a potential import path for dir,
-				// but check that using it wouldn't find something
-				// else first.
+				/**
+				 * We found a potential import path for dir,
+				 * but check that using it wouldn't find something
+				 * else first.
+				 */
 				if ctxt.GOROOT != "" && ctxt.Compiler != "gccgo" {
 					if dir := ctxt.joinPath(ctxt.GOROOT, "src", sub); ctxt.isDir(dir) {
 						p.ConflictDir = dir
@@ -717,10 +763,12 @@ func (ctxt *Context) Import(path string, srcDir string, mode ImportMode) (*Packa
 
 		// Determine directory from import path.
 		if ctxt.GOROOT != "" {
-			// If the package path starts with "vendor/", only search GOROOT before
-			// GOPATH if the importer is also within GOROOT. That way, if the user has
-			// vendored in a package that is subsequently included in the standard
-			// distribution, they'll continue to pick up their own vendored copy.
+			/**
+			 * If the package path starts with "vendor/", only search GOROOT before
+			 * GOPATH if the importer is also within GOROOT. That way, if the user has
+			 * vendored in a package that is subsequently included in the standard
+			 * distribution, they'll continue to pick up their own vendored copy.
+			 */
 			gorootFirst := srcDir == "" || !strings.HasPrefix(path, "vendor/")
 			if !gorootFirst {
 				_, gorootFirst = ctxt.hasSubdir(ctxt.GOROOT, srcDir)
@@ -740,9 +788,11 @@ func (ctxt *Context) Import(path string, srcDir string, mode ImportMode) (*Packa
 				tried.goroot = dir
 			}
 			if ctxt.Compiler == "gccgo" && goroot.IsStandardPackage(os.ReadDir, ctxt.GOROOT, ctxt.Compiler, path) {
-				// TODO(bcmills): Setting p.Dir here is misleading, because gccgo
-				// doesn't actually load its standard-library packages from this
-				// directory. See if we can leave it unset.
+				/**
+				 * TODO(bcmills): Setting p.Dir here is misleading, because gccgo
+				 * doesn't actually load its standard-library packages from this
+				 * directory. See if we can leave it unset.
+				 */
 				p.Dir = ctxt.joinPath(ctxt.GOROOT, "src", path)
 				p.Goroot = true
 				p.Root = ctxt.GOROOT
@@ -761,9 +811,11 @@ func (ctxt *Context) Import(path string, srcDir string, mode ImportMode) (*Packa
 			tried.gopath = append(tried.gopath, dir)
 		}
 
-		// If we tried GOPATH first due to a "vendor/" prefix, fall back to GOPATH.
-		// That way, the user can still get useful results from 'go list' for
-		// standard-vendored paths passed on the command line.
+		/**
+		 * If we tried GOPATH first due to a "vendor/" prefix, fall back to GOPATH.
+		 * That way, the user can still get useful results from 'go list' for
+		 * standard-vendored paths passed on the command line.
+		 */
 		if ctxt.GOROOT != "" && tried.goroot == "" {
 			dir := ctxt.joinPath(ctxt.GOROOT, "src", path)
 			if ctxt.Compiler != "gccgo" {
@@ -822,11 +874,13 @@ Found:
 		}
 	}
 
-	// If it's a local import path, by the time we get here, we still haven't checked
-	// that p.Dir directory exists. This is the right time to do that check.
-	// We can't do it earlier, because we want to gather partial information for the
-	// non-nil *Package returned when an error occurs.
-	// We need to do this before we return early on FindOnly flag.
+	/**
+	 * If it's a local import path, by the time we get here, we still haven't checked
+	 * that p.Dir directory exists. This is the right time to do that check.
+	 * We can't do it earlier, because we want to gather partial information for the
+	 * non-nil *Package returned when an error occurs.
+	 * We need to do this before we return early on FindOnly flag.
+	 */
 	if IsLocalImport(path) && !ctxt.isDir(p.Dir) {
 		if ctxt.Compiler == "gccgo" && p.Goroot {
 			// gccgo has no sources for GOROOT packages.
@@ -958,9 +1012,11 @@ Found:
 			p.Name = pkg
 			firstFile = name
 		} else if pkg != p.Name {
-			// TODO(#45999): The choice of p.Name is arbitrary based on file iteration
-			// order. Instead of resolving p.Name arbitrarily, we should clear out the
-			// existing name and mark the existing files as also invalid.
+			/**
+			 * TODO(#45999): The choice of p.Name is arbitrary based on file iteration
+			 * order. Instead of resolving p.Name arbitrarily, we should clear out the
+			 * existing name and mark the existing files as also invalid.
+			 */
 			badGoFile(name, &MultiplePackageError{
 				Dir:      p.Dir,
 				Packages: []string{p.Name, pkg},
@@ -1097,9 +1153,11 @@ Found:
 	p.TestImports, p.TestImportPos = cleanDecls(testImportPos)
 	p.XTestImports, p.XTestImportPos = cleanDecls(xTestImportPos)
 
-	// add the .S/.sx files only if we are using cgo
-	// (which means gcc will compile them).
-	// The standard assemblers expect .s files.
+	/**
+	 * add the .S/.sx files only if we are using cgo
+	 * (which means gcc will compile them).
+	 * The standard assemblers expect .s files.
+	 */
 	if len(p.CgoFiles) > 0 {
 		p.SFiles = append(p.SFiles, Sfiles...)
 		slices.Sort(p.SFiles)
@@ -1161,36 +1219,44 @@ func uniq(list []string) []string {
 
 var errNoModules = errors.New("not using modules")
 
-// importGo checks whether it can use the go command to find the directory for path.
-// If using the go command is not appropriate, importGo returns errNoModules.
-// Otherwise, importGo tries using the go command and reports whether that succeeded.
-// Using the go command lets build.Import and build.Context.Import find code
-// in Go modules. In the long term we want tools to use go/packages (currently golang.org/x/tools/go/packages),
-// which will also use the go command.
-// Invoking the go command here is not very efficient in that it computes information
-// about the requested package and all dependencies and then only reports about the requested package.
-// Then we reinvoke it for every dependency. But this is still better than not working at all.
-// See golang.org/issue/26504.
+/**
+ * importGo checks whether it can use the go command to find the directory for path.
+ * If using the go command is not appropriate, importGo returns errNoModules.
+ * Otherwise, importGo tries using the go command and reports whether that succeeded.
+ * Using the go command lets build.Import and build.Context.Import find code
+ * in Go modules. In the long term we want tools to use go/packages (currently golang.org/x/tools/go/packages),
+ * which will also use the go command.
+ * Invoking the go command here is not very efficient in that it computes information
+ * about the requested package and all dependencies and then only reports about the requested package.
+ * Then we reinvoke it for every dependency. But this is still better than not working at all.
+ * See golang.org/issue/26504.
+ */
 func (ctxt *Context) importGo(p *Package, path, srcDir string, mode ImportMode) error {
-	// To invoke the go command,
-	// we must not being doing special things like AllowBinary or IgnoreVendor,
-	// and all the file system callbacks must be nil (we're meant to use the local file system).
+	/**
+	 * To invoke the go command,
+	 * we must not being doing special things like AllowBinary or IgnoreVendor,
+	 * and all the file system callbacks must be nil (we're meant to use the local file system).
+	 */
 	if mode&AllowBinary != 0 || mode&IgnoreVendor != 0 ||
 		ctxt.JoinPath != nil || ctxt.SplitPathList != nil || ctxt.IsAbsPath != nil || ctxt.IsDir != nil || ctxt.HasSubdir != nil || ctxt.ReadDir != nil || ctxt.OpenFile != nil || !slices.Equal(ctxt.ToolTags, defaultToolTags) || !slices.Equal(ctxt.ReleaseTags, defaultReleaseTags) || ctxt.UseAllFiles {
 		return errNoModules
 	}
 
-	// If ctxt.GOROOT is not set, we don't know which go command to invoke,
-	// and even if we did we might return packages in GOROOT that we wouldn't otherwise find
-	// (because we don't know to search in 'go env GOROOT' otherwise).
+	/**
+	 * If ctxt.GOROOT is not set, we don't know which go command to invoke,
+	 * and even if we did we might return packages in GOROOT that we wouldn't otherwise find
+	 * (because we don't know to search in 'go env GOROOT' otherwise).
+	 */
 	if ctxt.GOROOT == "" {
 		return errNoModules
 	}
 
-	// Predict whether module aware mode is enabled by checking the value of
-	// GO111MODULE and looking for a go.mod file in the source directory or
-	// one of its parents. Running 'go env GOMOD' in the source directory would
-	// give a canonical answer, but we'd prefer not to execute another command.
+	/**
+	 * Predict whether module aware mode is enabled by checking the value of
+	 * GO111MODULE and looking for a go.mod file in the source directory or
+	 * one of its parents. Running 'go env GOMOD' in the source directory would
+	 * give a canonical answer, but we'd prefer not to execute another command.
+	 */
 	go111Module := os.Getenv("GO111MODULE")
 	switch go111Module {
 	case "off":
@@ -1215,9 +1281,11 @@ func (ctxt *Context) importGo(p *Package, path, srcDir string, mode ImportMode) 
 			}
 		}
 
-		// If the source directory is in GOROOT, then the in-process code works fine
-		// and we should keep using it. Moreover, the 'go list' approach below doesn't
-		// take standard-library vendoring into account and will fail.
+		/**
+		 * If the source directory is in GOROOT, then the in-process code works fine
+		 * and we should keep using it. Moreover, the 'go list' approach below doesn't
+		 * take standard-library vendoring into account and will fail.
+		 */
 		if _, ok := ctxt.hasSubdir(filepath.Join(ctxt.GOROOT, "src"), absSrcDir); ok {
 			return errNoModules
 		}
@@ -1309,9 +1377,11 @@ func (ctxt *Context) importGo(p *Package, path, srcDir string, mode ImportMode) 
 		return errors.New(errStr)
 	}
 
-	// If 'go list' did locate the package, ignore the error.
-	// It was probably related to loading source files, and we'll
-	// encounter it ourselves shortly if the FindOnly flag isn't set.
+	/**
+	 * If 'go list' did locate the package, ignore the error.
+	 * It was probably related to loading source files, and we'll
+	 * encounter it ourselves shortly if the FindOnly flag isn't set.
+	 */
 	p.Dir = dir
 	p.ImportPath = f[1]
 	p.Root = f[2]
@@ -1319,10 +1389,12 @@ func (ctxt *Context) importGo(p *Package, path, srcDir string, mode ImportMode) 
 	return nil
 }
 
-// hasGoFiles reports whether dir contains any files with names ending in .go.
-// For a vendor check we must exclude directories that contain no .go files.
-// Otherwise it is not possible to vendor just a/b/c and still import the
-// non-vendored a/b. See golang.org/issue/13832.
+/**
+ * hasGoFiles reports whether dir contains any files with names ending in .go.
+ * For a vendor check we must exclude directories that contain no .go files.
+ * Otherwise it is not possible to vendor just a/b/c and still import the
+ * non-vendored a/b. See golang.org/issue/13832.
+ */
 func hasGoFiles(ctxt *Context, dir string) bool {
 	ents, _ := ctxt.readDir(dir)
 	for _, ent := range ents {
@@ -1414,9 +1486,11 @@ func skipSpaceOrComment(data []byte) []byte {
 	return data
 }
 
-// parseWord skips any leading spaces or comments in data
-// and then parses the beginning of data as an identifier or keyword,
-// returning that word and what remains after the word.
+/**
+ * parseWord skips any leading spaces or comments in data
+ * and then parses the beginning of data as an identifier or keyword,
+ * returning that word and what remains after the word.
+ */
 func parseWord(data []byte) (word, rest []byte) {
 	data = skipSpaceOrComment(data)
 
@@ -1439,12 +1513,14 @@ func parseWord(data []byte) (word, rest []byte) {
 	return word, rest
 }
 
-// MatchFile reports whether the file with the given name in the given directory
-// matches the context and would be included in a [Package] created by [ImportDir]
-// of that directory.
-//
-// MatchFile considers the name of the file and may use ctxt.OpenFile to
-// read some or all of the file's content.
+/**
+ * MatchFile reports whether the file with the given name in the given directory
+ * matches the context and would be included in a [Package] created by [ImportDir]
+ * of that directory.
+ *
+ * MatchFile considers the name of the file and may use ctxt.OpenFile to
+ * read some or all of the file's content.
+ */
 func (ctxt *Context) MatchFile(dir, name string) (match bool, err error) {
 	info, err := ctxt.matchFile(dir, name, nil, nil, nil)
 	return info != nil, err
@@ -1476,18 +1552,20 @@ type fileEmbed struct {
 	pos     token.Position
 }
 
-// matchFile determines whether the file with the given name in the given directory
-// should be included in the package being constructed.
-// If the file should be included, matchFile returns a non-nil *fileInfo (and a nil error).
-// Non-nil errors are reserved for unexpected problems.
-//
-// If name denotes a Go program, matchFile reads until the end of the
-// imports and returns that section of the file in the fileInfo's header field,
-// even though it only considers text until the first non-comment
-// for go:build lines.
-//
-// If allTags is non-nil, matchFile records any encountered build tag
-// by setting allTags[tag] = true.
+/**
+ * matchFile determines whether the file with the given name in the given directory
+ * should be included in the package being constructed.
+ * If the file should be included, matchFile returns a non-nil *fileInfo (and a nil error).
+ * Non-nil errors are reserved for unexpected problems.
+ *
+ * If name denotes a Go program, matchFile reads until the end of the
+ * imports and returns that section of the file in the fileInfo's header field,
+ * even though it only considers text until the first non-comment
+ * for go:build lines.
+ *
+ * If allTags is non-nil, matchFile records any encountered build tag
+ * by setting allTags[tag] = true.
+ */
 func (ctxt *Context) matchFile(dir, name string, allTags map[string]bool, binaryOnly *bool, fset *token.FileSet) (*fileInfo, error) {
 	if strings.HasPrefix(name, "_") ||
 		strings.HasPrefix(name, ".") {
@@ -1586,32 +1664,38 @@ func isGoBuildComment(line []byte) bool {
 	return len(rest) == 0 || len(bytes.TrimSpace(rest)) < len(rest)
 }
 
-// Special comment denoting a binary-only package.
-// See https://golang.org/design/2775-binary-only-packages
-// for more about the design of binary-only packages.
+/**
+ * Special comment denoting a binary-only package.
+ * See https://golang.org/design/2775-binary-only-packages
+ * for more about the design of binary-only packages.
+ */
 var binaryOnlyComment = []byte("//go:binary-only-package")
 
-// shouldBuild reports whether it is okay to use this file,
-// The rule is that in the file's leading run of // comments
-// and blank lines, which must be followed by a blank line
-// (to avoid including a Go package clause doc comment),
-// lines beginning with '//go:build' are taken as build directives.
-//
-// The file is accepted only if each such line lists something
-// matching the file. For example:
-//
-//	//go:build windows linux
-//
-// marks the file as applicable only on Windows and Linux.
-//
-// For each build tag it consults, shouldBuild sets allTags[tag] = true.
-//
-// shouldBuild reports whether the file should be built
-// and whether a //go:binary-only-package comment was found.
+/**
+ * shouldBuild reports whether it is okay to use this file,
+ * The rule is that in the file's leading run of // comments
+ * and blank lines, which must be followed by a blank line
+ * (to avoid including a Go package clause doc comment),
+ * lines beginning with '//go:build' are taken as build directives.
+ *
+ * The file is accepted only if each such line lists something
+ * matching the file. For example:
+ *
+ * 	//go:build windows linux
+ *
+ * marks the file as applicable only on Windows and Linux.
+ *
+ * For each build tag it consults, shouldBuild sets allTags[tag] = true.
+ *
+ * shouldBuild reports whether the file should be built
+ * and whether a //go:binary-only-package comment was found.
+ */
 func (ctxt *Context) shouldBuild(content []byte, allTags map[string]bool) (shouldBuild, binaryOnly bool, err error) {
-	// Identify leading run of // comments and blank lines,
-	// which must be followed by a blank line.
-	// Also identify any //go:build comments.
+	/**
+	 * Identify leading run of // comments and blank lines,
+	 * which must be followed by a blank line.
+	 * Also identify any //go:build comments.
+	 */
 	content, goBuild, sawBinaryOnly, err := parseFileHeader(content)
 	if err != nil {
 		return false, false, err
@@ -1672,14 +1756,16 @@ Lines:
 		}
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 && !ended { // Blank line
-			// Remember position of most recent blank line.
-			// When we find the first non-blank, non-// line,
-			// this "end" position marks the latest file position
-			// where a //go:build line can appear.
-			// (It must appear _before_ a blank line before the non-blank, non-// line.
-			// Yes, that's confusing, which is part of why we moved to //go:build lines.)
-			// Note that ended==false here means that inSlashStar==false,
-			// since seeing a /* would have set ended==true.
+			/**
+			 * Remember position of most recent blank line.
+			 * When we find the first non-blank, non-// line,
+			 * this "end" position marks the latest file position
+			 * where a //go:build line can appear.
+			 * (It must appear _before_ a blank line before the non-blank, non-// line.
+			 * Yes, that's confusing, which is part of why we moved to //go:build lines.)
+			 * Note that ended==false here means that inSlashStar==false,
+			 * since seeing a /* would have set ended==true.
+			 */
 			end = len(content) - len(p)
 			continue Lines
 		}
@@ -1723,17 +1809,21 @@ Lines:
 	return content[:end], goBuild, sawBinaryOnly, nil
 }
 
-// saveCgo saves the information from the #cgo lines in the import "C" comment.
-// These lines set CFLAGS, CPPFLAGS, CXXFLAGS and LDFLAGS and pkg-config directives
-// that affect the way cgo's C code is built.
+/**
+ * saveCgo saves the information from the #cgo lines in the import "C" comment.
+ * These lines set CFLAGS, CPPFLAGS, CXXFLAGS and LDFLAGS and pkg-config directives
+ * that affect the way cgo's C code is built.
+ */
 func (ctxt *Context) saveCgo(filename string, di *Package, cg *ast.CommentGroup) error {
 	text := cg.Text()
 	for line := range strings.SplitSeq(text, "\n") {
 		orig := line
 
-		// Line is
-		//	#cgo [GOOS/GOARCH...] LDFLAGS: stuff
-		//
+		/**
+		 * Line is
+		 * 	#cgo [GOOS/GOARCH...] LDFLAGS: stuff
+		 *
+		 */
 		line = strings.TrimSpace(line)
 		if len(line) < 5 || line[:4] != "#cgo" || (line[4] != ' ' && line[4] != '\t') {
 			continue
@@ -1810,9 +1900,11 @@ func (ctxt *Context) saveCgo(filename string, di *Package, cg *ast.CommentGroup)
 // expandSrcDir expands any occurrence of ${SRCDIR}, making sure
 // the result is safe for the shell.
 func expandSrcDir(str string, srcdir string) (string, bool) {
-	// "\" delimited paths cause safeCgoName to fail
-	// so convert native paths with a different delimiter
-	// to "/" before starting (eg: on windows).
+	/**
+	 * "\" delimited paths cause safeCgoName to fail
+	 * so convert native paths with a different delimiter
+	 * to "/" before starting (eg: on windows).
+	 */
 	srcdir = filepath.ToSlash(srcdir)
 
 	chunks := strings.Split(str, "${SRCDIR}")
@@ -1828,17 +1920,21 @@ func expandSrcDir(str string, srcdir string) (string, bool) {
 	return res, ok && res != ""
 }
 
-// makePathsAbsolute looks for compiler options that take paths and
-// makes them absolute. We do this because through the 1.8 release we
-// ran the compiler in the package directory, so any relative -I or -L
-// options would be relative to that directory. In 1.9 we changed to
-// running the compiler in the build directory, to get consistent
+/**
+ * makePathsAbsolute looks for compiler options that take paths and
+ * makes them absolute. We do this because through the 1.8 release we
+ * ran the compiler in the package directory, so any relative -I or -L
+ * options would be relative to that directory. In 1.9 we changed to
+ * running the compiler in the build directory, to get consistent
+ */
 // build results (issue #19964). To keep builds working, we change any
-// relative -I or -L options to be absolute.
-//
-// Using filepath.IsAbs and filepath.Join here means the results will be
-// different on different systems, but that's OK: -I and -L options are
-// inherently system-dependent.
+/**
+ * relative -I or -L options to be absolute.
+ *
+ * Using filepath.IsAbs and filepath.Join here means the results will be
+ * different on different systems, but that's OK: -I and -L options are
+ * inherently system-dependent.
+ */
 func (ctxt *Context) makePathsAbsolute(args []string, srcDir string) {
 	nextPath := false
 	for i, arg := range args {
@@ -1859,13 +1955,15 @@ func (ctxt *Context) makePathsAbsolute(args []string, srcDir string) {
 	}
 }
 
-// NOTE: $ is not safe for the shell, but it is allowed here because of linker options like -Wl,$ORIGIN.
-// We never pass these arguments to a shell (just to programs we construct argv for), so this should be okay.
-// See golang.org/issue/6038.
-// The @ is for OS X. See golang.org/issue/13720.
-// The % is for Jenkins. See golang.org/issue/16959.
-// The ! is because module paths may use them. See golang.org/issue/26716.
-// The ~ and ^ are for sr.ht. See golang.org/issue/32260.
+/**
+ * NOTE: $ is not safe for the shell, but it is allowed here because of linker options like -Wl,$ORIGIN.
+ * We never pass these arguments to a shell (just to programs we construct argv for), so this should be okay.
+ * See golang.org/issue/6038.
+ * The @ is for OS X. See golang.org/issue/13720.
+ * The % is for Jenkins. See golang.org/issue/16959.
+ * The ! is because module paths may use them. See golang.org/issue/26716.
+ * The ~ and ^ are for sr.ht. See golang.org/issue/32260.
+ */
 const safeString = "+-.,/0123456789=ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz:$@%! ~^"
 
 func safeCgoName(s string) bool {
@@ -1880,21 +1978,23 @@ func safeCgoName(s string) bool {
 	return true
 }
 
-// splitQuoted splits the string s around each instance of one or more consecutive
-// white space characters while taking into account quotes and escaping, and
-// returns an array of substrings of s or an empty list if s contains only white space.
-// Single quotes and double quotes are recognized to prevent splitting within the
-// quoted region, and are removed from the resulting substrings. If a quote in s
-// isn't closed err will be set and r will have the unclosed argument as the
-// last element. The backslash is used for escaping.
-//
-// For example, the following string:
-//
-//	a b:"c d" 'e''f'  "g\""
-//
-// Would be parsed as:
-//
-//	[]string{"a", "b:c d", "ef", `g"`}
+/**
+ * splitQuoted splits the string s around each instance of one or more consecutive
+ * white space characters while taking into account quotes and escaping, and
+ * returns an array of substrings of s or an empty list if s contains only white space.
+ * Single quotes and double quotes are recognized to prevent splitting within the
+ * quoted region, and are removed from the resulting substrings. If a quote in s
+ * isn't closed err will be set and r will have the unclosed argument as the
+ * last element. The backslash is used for escaping.
+ *
+ * For example, the following string:
+ *
+ * 	a b:"c d" 'e''f'  "g\""
+ *
+ * Would be parsed as:
+ *
+ * 	[]string{"a", "b:c d", "ef", `g"`}
+ */
 func splitQuoted(s string) (r []string, err error) {
 	var args []string
 	arg := make([]rune, len(s))
@@ -1940,11 +2040,13 @@ func splitQuoted(s string) (r []string, err error) {
 	return args, err
 }
 
-// matchAuto interprets text as either a +build or //go:build expression (whichever works),
-// reporting whether the expression matches the build context.
-//
-// matchAuto is only used for testing of tag evaluation
-// and in #cgo lines, which accept either syntax.
+/**
+ * matchAuto interprets text as either a +build or //go:build expression (whichever works),
+ * reporting whether the expression matches the build context.
+ *
+ * matchAuto is only used for testing of tag evaluation
+ * and in #cgo lines, which accept either syntax.
+ */
 func (ctxt *Context) matchAuto(text string, allTags map[string]bool) bool {
 	if strings.ContainsAny(text, "&|()") {
 		text = "//go:build " + text
@@ -1962,21 +2064,23 @@ func (ctxt *Context) eval(x constraint.Expr, allTags map[string]bool) bool {
 	return x.Eval(func(tag string) bool { return ctxt.matchTag(tag, allTags) })
 }
 
-// matchTag reports whether the name is one of:
-//
-//	cgo (if cgo is enabled)
-//	cgobindings (if cgo bindings are enabled)
-//	$GOOS
-//	$GOARCH
-//	ctxt.Compiler
-//	linux (if GOOS = android)
-//	solaris (if GOOS = illumos)
-//	darwin (if GOOS = ios)
-//	unix (if this is a Unix GOOS)
-//	boringcrypto (if GOEXPERIMENT=boringcrypto is enabled)
-//	tag (if tag is listed in ctxt.BuildTags, ctxt.ToolTags, or ctxt.ReleaseTags)
-//
-// It records all consulted tags in allTags.
+/**
+ * matchTag reports whether the name is one of:
+ *
+ * 	cgo (if cgo is enabled)
+ * 	cgobindings (if cgo bindings are enabled)
+ * 	$GOOS
+ * 	$GOARCH
+ * 	ctxt.Compiler
+ * 	linux (if GOOS = android)
+ * 	solaris (if GOOS = illumos)
+ * 	darwin (if GOOS = ios)
+ * 	unix (if this is a Unix GOOS)
+ * 	boringcrypto (if GOEXPERIMENT=boringcrypto is enabled)
+ * 	tag (if tag is listed in ctxt.BuildTags, ctxt.ToolTags, or ctxt.ReleaseTags)
+ *
+ * It records all consulted tags in allTags.
+ */
 func (ctxt *Context) matchTag(name string, allTags map[string]bool) bool {
 	if allTags != nil {
 		allTags[name] = true
@@ -2014,31 +2118,35 @@ func (ctxt *Context) matchTag(name string, allTags map[string]bool) bool {
 		slices.Contains(ctxt.ReleaseTags, name)
 }
 
-// goodOSArchFile returns false if the name contains a $GOOS or $GOARCH
-// suffix which does not match the current system.
-// The recognized name formats are:
-//
-//	name_$(GOOS).*
-//	name_$(GOARCH).*
-//	name_$(GOOS)_$(GOARCH).*
-//	name_$(GOOS)_test.*
-//	name_$(GOARCH)_test.*
-//	name_$(GOOS)_$(GOARCH)_test.*
-//
-// Exceptions:
-// if GOOS=android, then files with GOOS=linux are also matched.
-// if GOOS=illumos, then files with GOOS=solaris are also matched.
-// if GOOS=ios, then files with GOOS=darwin are also matched.
+/**
+ * goodOSArchFile returns false if the name contains a $GOOS or $GOARCH
+ * suffix which does not match the current system.
+ * The recognized name formats are:
+ *
+ * 	name_$(GOOS).*
+ * 	name_$(GOARCH).*
+ * 	name_$(GOOS)_$(GOARCH).*
+ * 	name_$(GOOS)_test.*
+ * 	name_$(GOARCH)_test.*
+ * 	name_$(GOOS)_$(GOARCH)_test.*
+ *
+ * Exceptions:
+ * if GOOS=android, then files with GOOS=linux are also matched.
+ * if GOOS=illumos, then files with GOOS=solaris are also matched.
+ * if GOOS=ios, then files with GOOS=darwin are also matched.
+ */
 func (ctxt *Context) goodOSArchFile(name string, allTags map[string]bool) bool {
 	name, _, _ = strings.Cut(name, ".")
 
 	// Before Go 1.4, a file called "linux.go" would be equivalent to having a
 	// build tag "linux" in that file. For Go 1.4 and beyond, we require this
-	// auto-tagging to apply only to files with a non-empty prefix, so
-	// "foo_linux.go" is tagged but "linux.go" is not. This allows new operating
-	// systems, such as android, to arrive without breaking existing code with
-	// innocuous source code in "android.go". The easiest fix: cut everything
-	// in the name before the initial _.
+	/**
+	 * auto-tagging to apply only to files with a non-empty prefix, so
+	 * "foo_linux.go" is tagged but "linux.go" is not. This allows new operating
+	 * systems, such as android, to arrive without breaking existing code with
+	 * innocuous source code in "android.go". The easiest fix: cut everything
+	 * in the name before the initial _.
+	 */
 	i := strings.Index(name, "_")
 	if i < 0 {
 		return true
@@ -2073,13 +2181,15 @@ func IsLocalImport(path string) bool {
 		strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../")
 }
 
-// ArchChar returns "?" and an error.
-// In earlier versions of Go, the returned string was used to derive
-// the compiler and linker tool names, the default object file suffix,
-// and the default linker output name. As of Go 1.5, those strings
-// no longer vary by architecture; they are compile, link, .o, and a.out, respectively.
-//
-// Deprecated: No longer varies by architecture.
+/**
+ * ArchChar returns "?" and an error.
+ * In earlier versions of Go, the returned string was used to derive
+ * the compiler and linker tool names, the default object file suffix,
+ * and the default linker output name. As of Go 1.5, those strings
+ * no longer vary by architecture; they are compile, link, .o, and a.out, respectively.
+ *
+ * Deprecated: No longer varies by architecture.
+ */
 func ArchChar(goarch string) (string, error) {
 	return "?", errors.New("architecture letter no longer used")
 }

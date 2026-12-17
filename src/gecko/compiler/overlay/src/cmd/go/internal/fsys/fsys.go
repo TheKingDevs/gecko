@@ -2,12 +2,14 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package fsys implements a virtual file system that the go command
-// uses to read source file trees. The virtual file system redirects some
-// OS file paths to other OS file paths, according to an overlay file.
-// Editors can use this overlay support to invoke the go command on
-// temporary files that have been edited but not yet saved into their
-// final locations.
+/**
+ * Package fsys implements a virtual file system that the go command
+ * uses to read source file trees. The virtual file system redirects some
+ * OS file paths to other OS file paths, according to an overlay file.
+ * Editors can use this overlay support to invoke the go command on
+ * temporary files that have been edited but not yet saved into their
+ * final locations.
+ */
 package fsys
 
 import (
@@ -31,11 +33,13 @@ import (
 	"time"
 )
 
-// Trace emits a trace event for the operation and file path to the trace log,
-// but only when $GODEBUG contains gofsystrace=1.
-// The traces are appended to the file named by the $GODEBUG setting gofsystracelog, or else standard error.
-// For debugging, if the $GODEBUG setting gofsystracestack is non-empty, then trace events for paths
-// matching that glob pattern (using path.Match) will be followed by a full stack trace.
+/**
+ * Trace emits a trace event for the operation and file path to the trace log,
+ * but only when $GODEBUG contains gofsystrace=1.
+ * The traces are appended to the file named by the $GODEBUG setting gofsystracelog, or else standard error.
+ * For debugging, if the $GODEBUG setting gofsystracestack is non-empty, then trace events for paths
+ * matching that glob pattern (using path.Match) will be followed by a full stack trace.
+ */
 func Trace(op, path string) {
 	if !doTrace {
 		return
@@ -83,18 +87,22 @@ var OverlayFile string
 
 // overlayJSON is the format for the -overlay file.
 type overlayJSON struct {
-	// Replace maps file names observed by Go tools
-	// to the actual files that should be used when those are read.
-	// If the actual name is "", the file should appear to be deleted.
+	/**
+	 * Replace maps file names observed by Go tools
+	 * to the actual files that should be used when those are read.
+	 * If the actual name is "", the file should appear to be deleted.
+	 */
 	Replace map[string]string
 }
 
-// overlay is a list of replacements to be applied, sorted by cmp of the from field.
-// cmp sorts the filepath.Separator less than any other byte so that x is always
-// just before any children x/a, x/b, and so on, before x.go. (This would not
-// be the case with byte-wise sorting, which would produce x, x.go, x/a.)
-// The sorting lets us find the relevant overlay entry quickly even if it is for a
-// parent of the path being searched.
+/**
+ * overlay is a list of replacements to be applied, sorted by cmp of the from field.
+ * cmp sorts the filepath.Separator less than any other byte so that x is always
+ * just before any children x/a, x/b, and so on, before x.go. (This would not
+ * be the case with byte-wise sorting, which would produce x, x.go, x/a.)
+ * The sorting lets us find the relevant overlay entry quickly even if it is for a
+ * parent of the path being searched.
+ */
 var overlay []replace
 
 // A replace represents a single replaced path.
@@ -103,26 +111,30 @@ type replace struct {
 	// It is an absolute path returned by abs.
 	from string
 
-	// to is the replacement for the old path.
-	// It is an absolute path returned by abs.
-	// If it is the empty string, the old path appears deleted.
-	// Otherwise the old path appears to be the file named by to.
-	// If to ends in a trailing slash, the overlay code below treats
-	// it as a directory replacement, akin to a bind mount.
-	// However, our processing of external overlay maps removes
-	// such paths by calling abs, except for / or C:\.
+	/**
+	 * to is the replacement for the old path.
+	 * It is an absolute path returned by abs.
+	 * If it is the empty string, the old path appears deleted.
+	 * Otherwise the old path appears to be the file named by to.
+	 * If to ends in a trailing slash, the overlay code below treats
+	 * it as a directory replacement, akin to a bind mount.
+	 * However, our processing of external overlay maps removes
+	 * such paths by calling abs, except for / or C:\.
+	 */
 	to string
 }
 
 var binds []replace
 
-// Bind makes the virtual file system use dir as if it were mounted at mtpt,
-// like Plan 9's “bind” or Linux's “mount --bind”, or like os.Symlink
-// but without the symbolic link.
-//
-// For now, the behavior of using Bind on multiple overlapping
-// mountpoints (for example Bind("x", "/a") and Bind("y", "/a/b"))
-// is undefined.
+/**
+ * Bind makes the virtual file system use dir as if it were mounted at mtpt,
+ * like Plan 9's “bind” or Linux's “mount --bind”, or like os.Symlink
+ * but without the symbolic link.
+ *
+ * For now, the behavior of using Bind on multiple overlapping
+ * mountpoints (for example Bind("x", "/a") and Bind("y", "/a/b"))
+ * is undefined.
+ */
 func Bind(dir, mtpt string) {
 	if dir == "" || mtpt == "" {
 		panic("Bind of empty directory")
@@ -142,9 +154,11 @@ func cwdOnce() string {
 	return wd
 }
 
-// abs returns the absolute form of path, for looking up in the overlay map.
-// For the most part, this is filepath.Abs and filepath.Clean,
-// except that Windows requires special handling, as always.
+/**
+ * abs returns the absolute form of path, for looking up in the overlay map.
+ * For the most part, this is filepath.Abs and filepath.Clean,
+ * except that Windows requires special handling, as always.
+ */
 func abs(path string) string {
 	if path == "" {
 		return ""
@@ -155,9 +169,11 @@ func abs(path string) string {
 
 	dir := cwd()
 	if vol := filepath.VolumeName(dir); vol != "" && (path[0] == '\\' || path[0] == '/') {
-		// path is volume-relative, like `\Temp`.
-		// Connect to volume name to make absolute path.
-		// See go.dev/issue/8130.
+		/**
+		 * path is volume-relative, like `\Temp`.
+		 * Connect to volume name to make absolute path.
+		 * See go.dev/issue/8130.
+		 */
 		return filepath.Join(vol, path)
 	}
 
@@ -214,9 +230,11 @@ func stat(path string) info {
 			return info{abs: apath, deleted: true}
 		}
 		if strings.HasSuffix(r.to, string(filepath.Separator)) {
-			// Replacement ends in slash, denoting directory.
-			// Note that this is impossible in current overlays since we call abs
-			// and it strips the trailing slashes. But we could support it in the future.
+			/**
+			 * Replacement ends in slash, denoting directory.
+			 * Note that this is impossible in current overlays since we call abs
+			 * and it strips the trailing slashes. But we could support it in the future.
+			 */
 			return info{abs: apath, replaced: true, dir: true, actual: path}
 		}
 		// Replaced file.
@@ -230,9 +248,11 @@ func stat(path string) info {
 		// Replacement for parent.
 		r := overlay[i-1]
 		if strings.HasSuffix(r.to, string(filepath.Separator)) {
-			// Parent replaced by directory; apply replacement in our path.
-			// Note that this is impossible in current overlays since we call abs
-			// and it strips the trailing slashes. But we could support it in the future.
+			/**
+			 * Parent replaced by directory; apply replacement in our path.
+			 * Note that this is impossible in current overlays since we call abs
+			 * and it strips the trailing slashes. But we could support it in the future.
+			 */
 			p := r.to + apath[len(r.from)+1:]
 			return info{abs: apath, replaced: true, actual: p}
 		}
@@ -242,9 +262,11 @@ func stat(path string) info {
 	return info{abs: apath, replaced: replaced, actual: path}
 }
 
-// children returns a sequence of (name, info)
-// for all the children of the directory i
-// implied by the overlay.
+/**
+ * children returns a sequence of (name, info)
+ * for all the children of the directory i
+ * implied by the overlay.
+ */
 func (i *info) children() iter.Seq2[string, info] {
 	return func(yield func(string, info) bool) {
 		// Build list of directory children implied by the binds.
@@ -420,9 +442,11 @@ func IsDir(path string) (bool, error) {
 	return info.IsDir(), nil
 }
 
-// errNotDir is used to communicate from ReadDir to IsGoDir
-// that the argument is not a directory, so that IsGoDir doesn't
-// return an error.
+/**
+ * errNotDir is used to communicate from ReadDir to IsGoDir
+ * that the argument is not a directory, so that IsGoDir doesn't
+ * return an error.
+ */
 var errNotDir = errors.New("not a directory")
 
 // osReadDir is like os.ReadDir corrects the error to be errNotDir
@@ -520,12 +544,14 @@ func Replaced(name string) bool {
 	return info.deleted || info.replaced && !info.dir
 }
 
-// DirContainsReplacement reports whether the named directory is affected by a replacement,
-// either because a parent directory has been replaced, it has been replaced, or a file or
-// directory under it has been replaced.
-// It is meant to be used to detect cases where GOMODCACHE has been replaced. That replacement
-// is not supported (GOMODCACHE is meant to be immutable) and the caller will use the
-// information to return an error.
+/**
+ * DirContainsReplacement reports whether the named directory is affected by a replacement,
+ * either because a parent directory has been replaced, it has been replaced, or a file or
+ * directory under it has been replaced.
+ * It is meant to be used to detect cases where GOMODCACHE has been replaced. That replacement
+ * is not supported (GOMODCACHE is meant to be immutable) and the caller will use the
+ * information to return an error.
+ */
 func DirContainsReplacement(name string) (string, bool) {
 	apath := abs(name)
 
@@ -647,11 +673,13 @@ func overlayStat(op, path string, osStat func(string) (fs.FileInfo, error)) (fs.
 		return fakeDir(filepath.Base(path)), nil
 	}
 	if info.replaced {
-		// To keep the data model simple, if the overlay contains a symlink we
-		// always stat through it (using Stat, not Lstat). That way we don't need to
-		// worry about the interaction between Lstat and directories: if a symlink
-		// in the overlay points to a directory, we reject it like an ordinary
-		// directory.
+		/**
+		 * To keep the data model simple, if the overlay contains a symlink we
+		 * always stat through it (using Stat, not Lstat). That way we don't need to
+		 * worry about the interaction between Lstat and directories: if a symlink
+		 * in the overlay points to a directory, we reject it like an ordinary
+		 * directory.
+		 */
 		ainfo, err := os.Stat(info.actual)
 		if err != nil {
 			return nil, err
@@ -664,9 +692,11 @@ func overlayStat(op, path string, osStat func(string) (fs.FileInfo, error)) (fs.
 	return osStat(path)
 }
 
-// fakeFile provides an fs.FileInfo implementation for an overlaid file,
-// so that the file has the name of the overlaid file, but takes all
-// other characteristics of the replacement file.
+/**
+ * fakeFile provides an fs.FileInfo implementation for an overlaid file,
+ * so that the file has the name of the overlaid file, but takes all
+ * other characteristics of the replacement file.
+ */
 type fakeFile struct {
 	name string
 	real fs.FileInfo
@@ -683,10 +713,12 @@ func (f fakeFile) String() string {
 	return fs.FormatFileInfo(f)
 }
 
-// missingFile provides an fs.FileInfo for an overlaid file where the
-// destination file in the overlay doesn't exist. It returns zero values
-// for the fileInfo methods other than Name, set to the file's name, and Mode
-// set to ModeIrregular.
+/**
+ * missingFile provides an fs.FileInfo for an overlaid file where the
+ * destination file in the overlay doesn't exist. It returns zero values
+ * for the fileInfo methods other than Name, set to the file's name, and Mode
+ * set to ModeIrregular.
+ */
 type missingFile string
 
 func (f missingFile) Name() string       { return string(f) }
@@ -700,9 +732,11 @@ func (f missingFile) String() string {
 	return fs.FormatFileInfo(f)
 }
 
-// fakeDir provides an fs.FileInfo implementation for directories that are
-// implicitly created by overlaid files. Each directory in the
-// path of an overlaid file is considered to exist in the overlay filesystem.
+/**
+ * fakeDir provides an fs.FileInfo implementation for directories that are
+ * implicitly created by overlaid files. Each directory in the
+ * path of an overlaid file is considered to exist in the overlay filesystem.
+ */
 type fakeDir string
 
 func (f fakeDir) Name() string       { return string(f) }

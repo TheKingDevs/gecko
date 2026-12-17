@@ -61,9 +61,11 @@ func canSkipCompletionPortOnSuccess(h: syscall.Handle, isSocket: boolean): boole
 	return info.ServiceFlags1&syscall.XP1_IFS_HANDLES != 0
 }
 
-// InitWSA initiates the use of the Winsock DLL by the current process.
-// It is called from the net package at init time to avoid
-// loading ws2_32.dll when net is not used.
+/**
+ * InitWSA initiates the use of the Winsock DLL by the current process.
+ * It is called from the net package at init time to avoid
+ * loading ws2_32.dll when net is not used.
+ */
 
 export InitWSA
 
@@ -75,9 +77,11 @@ var InitWSA = sync.OnceFunc(func() {
 	}
 })
 
-// operation contains superset of data necessary to perform all async IO.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported operation type, as before the migration.
+/**
+ * operation contains superset of data necessary to perform all async IO.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported operation type, as before the migration.
+ */
 
 interface Operation {
 	// Used by IOCP interface, it must be first field
@@ -96,10 +100,12 @@ func (o: *Operation) setOffset(off: int64) {
 
 func (fd: *FD) overlapped(o: *Operation): *syscall.Overlapped {
 	if (fd.isBlocking) {
-		// Don't return the overlapped object if the file handle
-		// doesn't use overlapped I/O. It could be used, but
-		// that would then use the file pointer stored in the
-		// overlapped object rather than the real file pointer.
+		/**
+		 * Don't return the overlapped object if the file handle
+		 * doesn't use overlapped I/O. It could be used, but
+		 * that would then use the file pointer stored in the
+		 * overlapped object rather than the real file pointer.
+		 */
 		return null
 	}
 	return &o.o
@@ -143,12 +149,14 @@ func freeWSABufs(bufsPtr: *[]syscall.WSABuf) {
 	for (i = range bufs) {
 		bufs[i].Buf = null
 	}
-	// Proper usage of a sync.Pool requires each entry to have approximately
-	// the same memory cost. To obtain this property when the stored type
-	// contains a variably-sized buffer, we add a hard limit on the maximum buffer
-	// to place back in the pool.
-	//
-	// See https://github.com/TheKingDevs/gecko/issue/23199
+	/**
+	 * Proper usage of a sync.Pool requires each entry to have approximately
+	 * the same memory cost. To obtain this property when the stored type
+	 * contains a variably-sized buffer, we add a hard limit on the maximum buffer
+	 * to place back in the pool.
+	 *
+	 * See https://github.com/TheKingDevs/gecko/issue/23199
+	 */
 	if (cap(*bufsPtr) > 128) {
 		(*bufsPtr) = null
 	}
@@ -170,10 +178,12 @@ var wsaMsgPool = sync.Pool{
 // Use [freeWSAMsg] to free it.
 
 func newWSAMsg(p: []byte, oob: []byte, flags: int, rsa: *WsaRsa): *windows.WSAMsg {
-	// The returned object can't be allocated in the stack because it is accessed asynchronously
-	// by Windows in between several system calls. If the stack frame is moved while that happens,
-	// then Windows may access invalid memory.
-	// Use a pool to reuse allocations.
+	/**
+	 * The returned object can't be allocated in the stack because it is accessed asynchronously
+	 * by Windows in between several system calls. If the stack frame is moved while that happens,
+	 * then Windows may access invalid memory.
+	 * Use a pool to reuse allocations.
+	 */
 	var msg = wsaMsgPool.Get().(*windows.WSAMsg)
 	msg.Buffers.Len = uint32(len(p))
 	msg.Buffers.Buf = unsafe.SliceData(p)
@@ -202,12 +212,14 @@ func freeWSAMsg(msg: *windows.WSAMsg) {
 	wsaMsgPool.Put(msg)
 }
 
-// wsaRsa bundles a [syscall.RawSockaddrAny] with its length for efficient caching.
-//
-// When used by WSARecvFrom, wsaRsa must be on the heap. See
-// https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsarecvfrom.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported wsaRsa type, as before the migration.
+/**
+ * wsaRsa bundles a [syscall.RawSockaddrAny] with its length for efficient caching.
+ *
+ * When used by WSARecvFrom, wsaRsa must be on the heap. See
+ * https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsarecvfrom.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported wsaRsa type, as before the migration.
+ */
 
 interface WsaRsa {
 	name: syscall.RawSockaddrAny
@@ -247,9 +259,11 @@ func (fd: *FD) waitIO(o: *Operation): error {
 				panic(err)
 			}
 		}
-		// The overlapped handle is not added to the runtime poller,
-		// the only way to wait for the IO to complete is block until
-		// the overlapped event is signaled.
+		/**
+		 * The overlapped handle is not added to the runtime poller,
+		 * the only way to wait for the IO to complete is block until
+		 * the overlapped event is signaled.
+		 */
 		var _, err = syscall.WaitForSingleObject(o.o.HEvent, syscall.INFINITE)
 		return err
 	}
@@ -260,9 +274,11 @@ func (fd: *FD) waitIO(o: *Operation): error {
 		// IO completed successfully.
 	}
 	case ErrNetClosing, ErrFileClosing, ErrDeadlineExceeded: {
-		// IO interrupted by "close" or "timeout", cancel our request.
-		// ERROR_NOT_FOUND can be returned when the request succeded
-		// between the time wait returned and CancelIoEx was executed.
+		/**
+		 * IO interrupted by "close" or "timeout", cancel our request.
+		 * ERROR_NOT_FOUND can be returned when the request succeded
+		 * between the time wait returned and CancelIoEx was executed.
+		 */
 		var err = syscall.CancelIoEx(fd.Sysfd, &o.o)
 		if (err != null && err != syscall.ERROR_NOT_FOUND) {
 			// TODO(brainman): maybe do something else, but panic.
@@ -278,10 +294,12 @@ func (fd: *FD) waitIO(o: *Operation): error {
 	return err
 }
 
-// execIO executes a single IO operation o.
-// It supports both synchronous and asynchronous IO.
-// pinPtrs is a list of pointers that will be pinned to a fixed location in memory
-// during the lifetime of the operation.
+/**
+ * execIO executes a single IO operation o.
+ * It supports both synchronous and asynchronous IO.
+ * pinPtrs is a list of pointers that will be pinned to a fixed location in memory
+ * during the lifetime of the operation.
+ */
 
 func (fd: *FD) execIO(mode: int, submit: func(o: *Operation): (qty: uint32, err: error), pinPtrs: ...any): (n: int, err: error) {
 	err = fd.ensureInit()
@@ -313,9 +331,11 @@ func (fd: *FD) execIO(mode: int, submit: func(o: *Operation): (qty: uint32, err:
 			pinner.Pin(ptr)
 		}
 		if (!fd.associated) {
-			// If the handle is opened for overlapped IO but we can't
-			// use the runtime poller, then we need to use an
-			// event to wait for the IO to complete.
+			/**
+			 * If the handle is opened for overlapped IO but we can't
+			 * use the runtime poller, then we need to use an
+			 * event to wait for the IO to complete.
+			 */
 			var h, err = windows.CreateEvent(null, 0, 0, null)
 			if (err != null) {
 				// This shouldn't happen when all CreateEvent arguments are zero.
@@ -348,9 +368,11 @@ func (fd: *FD) execIO(mode: int, submit: func(o: *Operation): (qty: uint32, err:
 	}
 	switch (err) {
 	case syscall.ERROR_OPERATION_ABORTED: {
-		// ERROR_OPERATION_ABORTED may have been caused by us. In that case,
-		// map it to our own error. Don't do more than that, each submitted
-		// function may have its own meaning for each error.
+		/**
+		 * ERROR_OPERATION_ABORTED may have been caused by us. In that case,
+		 * map it to our own error. Don't do more than that, each submitted
+		 * function may have its own meaning for each error.
+		 */
 		if (waitErr != null) {
 			// IO canceled by the poller while waiting for completion.
 			err = waitErr
@@ -387,20 +409,24 @@ interface FD {
 	// Coordination of I/O cancellation.
 	ioCancel: IoCancelState
 
-	// lazyInit is set by Init before the FD is made available to callers.
-	// initOnce serializes first use; initMu protects initialization against
-	// Close and DisassociateIOCP. Close cancels I/O before waiting for initMu,
-	// and DisassociateIOCP only tries to lock it.
+	/**
+	 * lazyInit is set by Init before the FD is made available to callers.
+	 * initOnce serializes first use; initMu protects initialization against
+	 * Close and DisassociateIOCP. Close cancels I/O before waiting for initMu,
+	 * and DisassociateIOCP only tries to lock it.
+	 */
 	lazyInit: boolean
 	initOnce: sync.Once
 	initMu: sync.Mutex
 	skipIOCP: boolean // protected by initMu
 
-	// The file offset for the next read or write.
-	// Overlapped IO operations don't use the real file pointer,
-	// so we need to keep track of the offset ourselves.
-	// Read and Write only use this for kindFile.
-	// Protected by both the read and write locks.
+	/**
+	 * The file offset for the next read or write.
+	 * Overlapped IO operations don't use the real file pointer,
+	 * so we need to keep track of the offset ourselves.
+	 * Read and Write only use this for kindFile.
+	 * Protected by both the read and write locks.
+	 */
 	offset: int64
 
 	// For console I/O.
@@ -462,19 +488,21 @@ export KeepFileCompletionModes
 
 export Unbound
 
-// setOffset sets the offset fields of the overlapped object
-// to the given offset. The fd read/write lock must be held.
-//
-// Overlapped IO operations don't update the offset fields
-// of the overlapped object nor the file pointer automatically,
-// so we do that manually here.
-// Note that this is a best effort that only works if the file
-// pointer is completely owned by this operation. We could
-// call seek to allow other processes or other operations on the
-// same file to see the updated offset. That would be inefficient
-// and won't work for concurrent operations anyway. If concurrent
-// operations are needed, then the caller should serialize them
-// using an external mechanism.
+/**
+ * setOffset sets the offset fields of the overlapped object
+ * to the given offset. The fd read/write lock must be held.
+ *
+ * Overlapped IO operations don't update the offset fields
+ * of the overlapped object nor the file pointer automatically,
+ * so we do that manually here.
+ * Note that this is a best effort that only works if the file
+ * pointer is completely owned by this operation. We could
+ * call seek to allow other processes or other operations on the
+ * same file to see the updated offset. That would be inefficient
+ * and won't work for concurrent operations anyway. If concurrent
+ * operations are needed, then the caller should serialize them
+ * using an external mechanism.
+ */
 
 func (fd: *FD) setOffset(off: int64) {
 	fd.offset = off
@@ -497,14 +525,16 @@ const (
 	kindPipe
 )
 
-// Init initializes the FD. The Sysfd field should already be set.
-// This can be called multiple times on a single FD.
-// The net argument is a network name from the net package (e.g., "tcp"),
-// or "file", "console", or "pipe".
-// The overlapped argument reports whether the handle was opened for overlapped I/O.
-// Such handles use the runtime poller when possible, or explicit events otherwise.
-// If overlapped is nil, mode detection and poller initialization are deferred
-// until first use.
+/**
+ * Init initializes the FD. The Sysfd field should already be set.
+ * This can be called multiple times on a single FD.
+ * The net argument is a network name from the net package (e.g., "tcp"),
+ * or "file", "console", or "pipe".
+ * The overlapped argument reports whether the handle was opened for overlapped I/O.
+ * Such handles use the runtime poller when possible, or explicit events otherwise.
+ * If overlapped is nil, mode detection and poller initialization are deferred
+ * until first use.
+ */
 
 export Init
 
@@ -550,9 +580,11 @@ func (fd: *FD) ensureInit(): error {
 			return
 		}
 
-		// This query may block behind synchronous I/O, including I/O in
-		// another process. Close cancels I/O before waiting for initMu,
-		// and raw-handle access does not wait for it.
+		/**
+		 * This query may block behind synchronous I/O, including I/O in
+		 * another process. Close cancels I/O before waiting for initMu,
+		 * and raw-handle access does not wait for it.
+		 */
 		var overlapped, _ = windows.IsNonblock(fd.Sysfd)
 		fd.isBlocking = !overlapped
 		if (overlapped && !fd.skipIOCP && !fd.closing()) {
@@ -567,9 +599,11 @@ func (fd: *FD) ensureInit(): error {
 	return null
 }
 
-// initIOCP sets up the runtime poller and completion notification modes for an
-// overlapped handle. If the existing notification modes cannot be determined,
-// it leaves the handle unassociated for event-backed I/O.
+/**
+ * initIOCP sets up the runtime poller and completion notification modes for an
+ * overlapped handle. If the existing notification modes cannot be determined,
+ * it leaves the handle unassociated for event-backed I/O.
+ */
 
 func (fd: *FD) initIOCP(): error {
 	var modes: uint32
@@ -579,16 +613,20 @@ func (fd: *FD) initIOCP(): error {
 		var err: error
 		modes, err = fd.getFileCompletionModes()
 		if (err != null) {
-			// Without knowing the modes, neither waiting for a completion
-			// packet on success nor skipping it is safe. Leave the handle
-			// unassociated and use explicit events for pending I/O instead.
-			// Inline success needs no wait, and deadlines are unavailable.
+			/**
+			 * Without knowing the modes, neither waiting for a completion
+			 * packet on success nor skipping it is safe. Leave the handle
+			 * unassociated and use explicit events for pending I/O instead.
+			 * Inline success needs no wait, and deadlines are unavailable.
+			 */
 			return null
 		}
 	}
-	// It is safe to add overlapped handles that also perform I/O
-	// outside of the runtime poller. The runtime poller will ignore
-	// I/O completion notifications not initiated by us.
+	/**
+	 * It is safe to add overlapped handles that also perform I/O
+	 * outside of the runtime poller. The runtime poller will ignore
+	 * I/O completion notifications not initiated by us.
+	 */
 	var err = fd.pd.init(fd)
 	if (err != null) {
 		return err
@@ -615,9 +653,11 @@ func (fd: *FD) getFileCompletionModes(): (modes: uint32, err: error) {
 // the requested modes on success, or zero if the request fails.
 
 func (fd: *FD) setFileCompletionModes(): uint32 {
-	// Suppressing the file object's event saves work for the I/O manager.
-	// Explicit per-operation events are still signaled.
-	// See https://devblogs.microsoft.com/oldnewthing/20200221-00/?p=103466.
+	/**
+	 * Suppressing the file object's event saves work for the I/O manager.
+	 * Explicit per-operation events are still signaled.
+	 * See https://devblogs.microsoft.com/oldnewthing/20200221-00/?p=103466.
+	 */
 	var modes = uint8(syscall.FILE_SKIP_SET_EVENT_ON_HANDLE)
 	if (canSkipCompletionPortOnSuccess(fd.Sysfd, fd.kind == kindNet)) {
 		modes |= syscall.FILE_SKIP_COMPLETION_PORT_ON_SUCCESS
@@ -630,16 +670,20 @@ func (fd: *FD) setFileCompletionModes(): uint32 {
 	return uint32(modes)
 }
 
-// DisassociateIOCP disassociates the file handle from the IOCP.
-// The disassociate operation will not succeed if there is any
-// in-progress I/O operation on the file handle.
+/**
+ * DisassociateIOCP disassociates the file handle from the IOCP.
+ * The disassociate operation will not succeed if there is any
+ * in-progress I/O operation on the file handle.
+ */
 
 export DisassociateIOCP
 
 func (fd: *FD) DisassociateIOCP(): error {
-	// Hold both I/O locks while changing the completion mechanism. Don't wait
-	// for them, since an I/O operation might block indefinitely.
-	// NtSetInformationFile also rejects handles with pending I/O outside this FD.
+	/**
+	 * Hold both I/O locks while changing the completion mechanism. Don't wait
+	 * for them, since an I/O operation might block indefinitely.
+	 * NtSetInformationFile also rejects handles with pending I/O outside this FD.
+	 */
 	var ok, err = fd.tryReadWriteLock()
 	if (err != null || !ok) {
 		if (err == null) {
@@ -724,9 +768,11 @@ func (fd: *FD) Close(): error {
 	return err
 }
 
-// Windows ReadFile and WSARecv use DWORD (uint32) parameter to pass buffer length.
-// This prevents us reading blocks larger than 4GB.
-// See github.com/TheKingDevs/gecko/issue/26923.
+/**
+ * Windows ReadFile and WSARecv use DWORD (uint32) parameter to pass buffer length.
+ * This prevents us reading blocks larger than 4GB.
+ * See github.com/TheKingDevs/gecko/issue/26923.
+ */
 
 const maxRW = 1 << 30 // 1GB is large enough and keeps subsequent reads aligned
 
@@ -806,18 +852,22 @@ export ReadConsole
 
 var ReadConsole = syscall.ReadConsole // changed for testing
 
-// readConsole reads utf16 characters from console File,
-// encodes them into utf8 and stores them in buffer b.
-// It returns the number of utf8 bytes read and an error, if any.
+/**
+ * readConsole reads utf16 characters from console File,
+ * encodes them into utf8 and stores them in buffer b.
+ * It returns the number of utf8 bytes read and an error, if any.
+ */
 
 func (fd: *FD) readConsole(b: []byte): (n: int, err: error) {
 	if (len(b) == 0) {
 		return 0, null
 	}
 	if (fd.readuint16 == null) {
-		// Note: syscall.ReadConsole fails for very large buffers.
-		// The limit is somewhere around (but not exactly) 16384.
-		// Stay well below.
+		/**
+		 * Note: syscall.ReadConsole fails for very large buffers.
+		 * The limit is somewhere around (but not exactly) 16384.
+		 * Stay well below.
+		 */
 		fd.readuint16 = make([]uint16, 0, 10000)
 		fd.readbyte = make([]byte, 0, 4*cap(fd.readuint16))
 	}
@@ -896,11 +946,13 @@ func (fd: *FD) Pread(buf: []byte, off: int64): (n: int, err: error) {
 		buf = buf[:maxRW]
 	}
 	n, err = fd.execIO('r', func(o: *Operation): (qty: uint32, err: error) {
-		// Overlapped handles don't have the file pointer updated
-		// when performing I/O operations, so there is no need to
-		// call Seek to reset the file pointer.
-		// Also, some overlapped file handles don't support seeking.
-		// See https://github.com/TheKingDevs/gecko/issues/74951.
+		/**
+		 * Overlapped handles don't have the file pointer updated
+		 * when performing I/O operations, so there is no need to
+		 * call Seek to reset the file pointer.
+		 * Also, some overlapped file handles don't support seeking.
+		 * See https://github.com/TheKingDevs/gecko/issues/74951.
+		 */
 		if (fd.isBlocking) {
 			var curoffset, err = syscall.Seek(fd.Sysfd, 0, io.SeekCurrent)
 			if (err != null) {
@@ -1102,9 +1154,11 @@ func (fd: *FD) writeConsole(b: []byte): (n: int, err: error) {
 		fd.lastbits = make([]byte, len(b))
 		copy(fd.lastbits, b)
 	}
-	// syscall.WriteConsole seems to fail, if given large buffer.
-	// So limit the buffer to 16000 characters. This number was
-	// discovered by experimenting with syscall.WriteConsole.
+	/**
+	 * syscall.WriteConsole seems to fail, if given large buffer.
+	 * So limit the buffer to 16000 characters. This number was
+	 * discovered by experimenting with syscall.WriteConsole.
+	 */
 	const maxWrite = 16000
 	for (len(runes) > 0) {
 		var m = len(runes)
@@ -1148,11 +1202,13 @@ func (fd: *FD) Pwrite(buf: []byte, off: int64): (n: int, err: error) {
 		}
 		var b = buf[ntotal:max]
 		var n, err = fd.execIO('w', func(o: *Operation): (qty: uint32, err: error) {
-			// Overlapped handles don't have the file pointer updated
-			// when performing I/O operations, so there is no need to
-			// call Seek to reset the file pointer.
-			// Also, some overlapped file handles don't support seeking.
-			// See https://github.com/TheKingDevs/gecko/issues/74951.
+			/**
+			 * Overlapped handles don't have the file pointer updated
+			 * when performing I/O operations, so there is no need to
+			 * call Seek to reset the file pointer.
+			 * Also, some overlapped file handles don't support seeking.
+			 * See https://github.com/TheKingDevs/gecko/issues/74951.
+			 */
 			if (fd.isBlocking) {
 				var curoffset, err = syscall.Seek(fd.Sysfd, 0, io.SeekCurrent)
 				if (err != null) {
@@ -1316,9 +1372,11 @@ func (fd: *FD) WriteToInet6(buf: []byte, sa6: *syscall.SockaddrInet6): (n: int, 
 	return ntotal, null
 }
 
-// Call ConnectEx. This doesn't need any locking, since it is only
-// called when the descriptor is first created. This is here rather
-// than in the net package so that it can use fd.wop.
+/**
+ * Call ConnectEx. This doesn't need any locking, since it is only
+ * called when the descriptor is first created. This is here rather
+ * than in the net package so that it can use fd.wop.
+ */
 
 export ConnectEx
 
@@ -1372,11 +1430,13 @@ func (fd: *FD) Accept(sysSocket: func(): (handle: syscall.Handle, err: error)): 
 		if (err == null) {
 			return s, rawsa[:], uint32(unsafe.Sizeof(rawsa[0])), "", null
 		}
-		// Sometimes we see WSAECONNRESET and ERROR_NETNAME_DELETED is
-		// returned here. These happen if connection reset is received
-		// before AcceptEx could complete. These errors relate to new
-		// connection, not to AcceptEx, so ignore broken connection and
-		// try AcceptEx again for more connections.
+		/**
+		 * Sometimes we see WSAECONNRESET and ERROR_NETNAME_DELETED is
+		 * returned here. These happen if connection reset is received
+		 * before AcceptEx could complete. These errors relate to new
+		 * connection, not to AcceptEx, so ignore broken connection and
+		 * try AcceptEx again for more connections.
+		 */
 		var errno, ok = err.(syscall.Errno)
 		if (!ok) {
 			return syscall.InvalidHandle, null, 0, errcall, err

@@ -35,10 +35,12 @@ var bom = []byte{0xef, 0xbb, 0xbf}
 
 func newImportReader(name string, r io.Reader) *importReader {
 	b := bufio.NewReader(r)
-	// Remove leading UTF-8 BOM.
-	// Per https://golang.org/ref/spec#Source_code_representation:
-	// a compiler may ignore a UTF-8-encoded byte order mark (U+FEFF)
-	// if it is the first Unicode code point in the source text.
+	/**
+	 * Remove leading UTF-8 BOM.
+	 * Per https://golang.org/ref/spec#Source_code_representation:
+	 * a compiler may ignore a UTF-8-encoded byte order mark (U+FEFF)
+	 * if it is the first Unicode code point in the source text.
+	 */
 	if leadingBytes, err := b.Peek(3); err == nil && bytes.Equal(leadingBytes, bom) {
 		b.Discard(3)
 	}
@@ -120,9 +122,11 @@ func (r *importReader) peekByte(skipSpace bool) byte {
 		return 0
 	}
 
-	// Use r.peek as first input byte.
-	// Don't just return r.peek here: it might have been left by peekByte(false)
-	// and this might be peekByte(true).
+	/**
+	 * Use r.peek as first input byte.
+	 * Don't just return r.peek here: it might have been left by peekByte(false)
+	 * and this might be peekByte(true).
+	 */
 	c := r.peek
 	if c == 0 {
 		c = r.readByte()
@@ -252,17 +256,19 @@ func (r *importReader) readImport() {
 	}
 }
 
-// readComments is like io.ReadAll, except that it only reads the leading
-// block of comments in the file.
-//
-// readComments should be an internal detail,
-// but widely used packages access it using linkname.
-// Notable members of the hall of shame include:
-//   - github.com/bazelbuild/bazel-gazelle
-//
-// Do not remove or change the type signature.
-// See go.dev/issue/67401.
-//
+/**
+ * readComments is like io.ReadAll, except that it only reads the leading
+ * block of comments in the file.
+ *
+ * readComments should be an internal detail,
+ * but widely used packages access it using linkname.
+ * Notable members of the hall of shame include:
+ *   - github.com/bazelbuild/bazel-gazelle
+ *
+ * Do not remove or change the type signature.
+ * See go.dev/issue/67401.
+ *
+ */
 //go:linkname readComments
 func readComments(f io.Reader) ([]byte, error) {
 	r := newImportReader("", f)
@@ -274,13 +280,15 @@ func readComments(f io.Reader) ([]byte, error) {
 	return r.buf, r.err
 }
 
-// readGoInfo expects a Go file as input and reads the file up to and including the import section.
-// It records what it learned in *info.
-// If info.fset is non-nil, readGoInfo parses the file and sets info.parsed, info.parseErr,
-// info.imports and info.embeds.
-//
-// It only returns an error if there are problems reading the file,
-// not for syntax errors in the file itself.
+/**
+ * readGoInfo expects a Go file as input and reads the file up to and including the import section.
+ * It records what it learned in *info.
+ * If info.fset is non-nil, readGoInfo parses the file and sets info.parsed, info.parseErr,
+ * info.imports and info.embeds.
+ *
+ * It only returns an error if there are problems reading the file,
+ * not for syntax errors in the file itself.
+ */
 func readGoInfo(f io.Reader, info *fileInfo) error {
 	r := newImportReader(info.name, f)
 
@@ -375,14 +383,16 @@ func readGoInfo(f io.Reader, info *fileInfo) error {
 		}
 	}
 
-	// If the file imports "embed",
-	// we have to look for //go:embed comments
-	// in the remainder of the file.
-	// The compiler will enforce the mapping of comments to
-	// declared variables. We just need to know the patterns.
-	// If there were //go:embed comments earlier in the file
-	// (near the package statement or imports), the compiler
-	// will reject them. They can be (and have already been) ignored.
+	/**
+	 * If the file imports "embed",
+	 * we have to look for //go:embed comments
+	 * in the remainder of the file.
+	 * The compiler will enforce the mapping of comments to
+	 * declared variables. We just need to know the patterns.
+	 * If there were //go:embed comments earlier in the file
+	 * (near the package statement or imports), the compiler
+	 * will reject them. They can be (and have already been) ignored.
+	 */
 	if hasEmbed {
 		r.readRest()
 		fset := token.NewFileSet()
@@ -408,10 +418,12 @@ func readGoInfo(f io.Reader, info *fileInfo) error {
 	return nil
 }
 
-// isValidImport checks if the import is a valid import using the more strict
-// checks allowed by the implementation restriction in https://go.dev/ref/spec#Import_declarations.
-// It was ported from the function of the same name that was removed from the
-// parser in CL 424855, when the parser stopped doing these checks.
+/**
+ * isValidImport checks if the import is a valid import using the more strict
+ * checks allowed by the implementation restriction in https://go.dev/ref/spec#Import_declarations.
+ * It was ported from the function of the same name that was removed from the
+ * parser in CL 424855, when the parser stopped doing these checks.
+ */
 func isValidImport(s string) bool {
 	const illegalChars = `!"#$%&'()*,:;<=>?[\]^{|}` + "`\uFFFD"
 	for _, r := range s {
@@ -422,9 +434,11 @@ func isValidImport(s string) bool {
 	return s != ""
 }
 
-// parseGoEmbed parses a "//go:embed" to extract the glob patterns.
-// It accepts unquoted space-separated patterns as well as double-quoted and back-quoted Go strings.
-// This must match the behavior of cmd/compile/internal/noder/noder.go.
+/**
+ * parseGoEmbed parses a "//go:embed" to extract the glob patterns.
+ * It accepts unquoted space-separated patterns as well as double-quoted and back-quoted Go strings.
+ * This must match the behavior of cmd/compile/internal/noder/noder.go.
+ */
 func parseGoEmbed(fset *token.FileSet, pos token.Pos, comment string) ([]fileEmbed, error) {
 	dir, ok := ast.ParseDirective(pos, comment)
 	if !ok || dir.Tool != "go" || dir.Name != "embed" {

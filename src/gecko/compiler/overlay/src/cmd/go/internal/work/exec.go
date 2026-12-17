@@ -90,17 +90,19 @@ func (b *Builder) Do(ctx context.Context, root *Action) {
 		}()
 	}
 
-	// Build list of all actions, assigning depth-first post-order priority.
-	// The original implementation here was a true queue
-	// (using a channel) but it had the effect of getting
-	// distracted by low-level leaf actions to the detriment
-	// of completing higher-level actions. The order of
-	// work does not matter much to overall execution time,
-	// but when running "go test std" it is nice to see each test
-	// results as soon as possible. The priorities assigned
-	// ensure that, all else being equal, the execution prefers
-	// to do what it would have done first in a simple depth-first
-	// dependency order traversal.
+	/**
+	 * Build list of all actions, assigning depth-first post-order priority.
+	 * The original implementation here was a true queue
+	 * (using a channel) but it had the effect of getting
+	 * distracted by low-level leaf actions to the detriment
+	 * of completing higher-level actions. The order of
+	 * work does not matter much to overall execution time,
+	 * but when running "go test std" it is nice to see each test
+	 * results as soon as possible. The priorities assigned
+	 * ensure that, all else being equal, the execution prefers
+	 * to do what it would have done first in a simple depth-first
+	 * dependency order traversal.
+	 */
 	all := actionList(root)
 	for i, a := range all {
 		a.priority = i
@@ -194,12 +196,14 @@ func (b *Builder) Do(ctx context.Context, root *Action) {
 		for _, a0 := range a.triggers {
 			if a.Failed != nil {
 				if a0.Mode == "test barrier" {
-					// If this action was triggered by a test, there
-					// will be a test barrier action in between the test
-					// and the true trigger. But there will be other
-					// triggers that are other barriers that are waiting
-					// for this one. Propagate the failure to the true
-					// trigger, but not to the other barriers.
+					/**
+					 * If this action was triggered by a test, there
+					 * will be a test barrier action in between the test
+					 * and the true trigger. But there will be other
+					 * triggers that are other barriers that are waiting
+					 * for this one. Propagate the failure to the true
+					 * trigger, but not to the other barriers.
+					 */
 					for _, bt := range a0.triggers {
 						if bt.Mode != "test barrier" {
 							bt.Failed = a.Failed
@@ -222,10 +226,12 @@ func (b *Builder) Do(ctx context.Context, root *Action) {
 
 	var wg sync.WaitGroup
 
-	// Kick off goroutines according to parallelism.
-	// If we are using the -n flag (just printing commands)
-	// drop the parallelism to 1, both to make the output
-	// deterministic and because there is no real work anyway.
+	/**
+	 * Kick off goroutines according to parallelism.
+	 * If we are using the -n flag (just printing commands)
+	 * drop the parallelism to 1, both to make the output
+	 * deterministic and because there is no real work anyway.
+	 */
 	par := cfg.BuildP
 	if cfg.BuildN {
 		par = 1
@@ -282,11 +288,13 @@ func (b *Builder) buildActionID(a *Action) cache.ActionID {
 	p := a.Package
 	h := cache.NewHash("build " + p.ImportPath)
 
-	// Configuration independent of compiler toolchain.
-	// Note: buildmode has already been accounted for in buildGcflags
-	// and should not be inserted explicitly. Most buildmodes use the
-	// same compiler settings and can reuse each other's results.
-	// If not, the reason is already recorded in buildGcflags.
+	/**
+	 * Configuration independent of compiler toolchain.
+	 * Note: buildmode has already been accounted for in buildGcflags
+	 * and should not be inserted explicitly. Most buildmodes use the
+	 * same compiler settings and can reuse each other's results.
+	 * If not, the reason is already recorded in buildGcflags.
+	 */
 	fmt.Fprintf(h, "compile\n")
 
 	b.addPackageOrigin(h, p)
@@ -331,11 +339,13 @@ func (b *Builder) buildActionID(a *Action) cache.ActionID {
 			fmt.Fprintf(h, "GOEXPERIMENT=%q\n", cfg.CleanGOEXPERIMENT)
 		}
 
-		// TODO(rsc): Convince compiler team not to add more magic environment variables,
-		// or perhaps restrict the environment variables passed to subprocesses.
-		// Because these are clumsy, undocumented special-case hacks
-		// for debugging the compiler, they are not settable using 'go env -w',
-		// and so here we use os.Getenv, not cfg.Getenv.
+		/**
+		 * TODO(rsc): Convince compiler team not to add more magic environment variables,
+		 * or perhaps restrict the environment variables passed to subprocesses.
+		 * Because these are clumsy, undocumented special-case hacks
+		 * for debugging the compiler, they are not settable using 'go env -w',
+		 * and so here we use os.Getenv, not cfg.Getenv.
+		 */
 		magic := []string{
 			"GOCLOBBERDEADHASH",
 			"GOSSAFUNC",
@@ -364,9 +374,11 @@ func (b *Builder) buildActionID(a *Action) cache.ActionID {
 		}
 	}
 
-	// Input files.
-	// TODO(matloob): once the build action depends on the cgo actions, we can
-	// use those actions' outputs instead of the file names and hashes.
+	/**
+	 * Input files.
+	 * TODO(matloob): once the build action depends on the cgo actions, we can
+	 * use those actions' outputs instead of the file names and hashes.
+	 */
 	inputFiles := slices.Concat(
 		p.GoFiles,
 		p.CgoFiles,
@@ -397,9 +409,11 @@ func (b *Builder) buildActionID(a *Action) cache.ActionID {
 	return h.Sum()
 }
 
-// trimpathInvariant reports whether p compiles to the same objects
-// with or without -trimpath. Go paths in GOROOT/src start with "$GOROOT",
-// which the linker expands or trims, and C paths in GOROOT are always trimmed.
+/**
+ * trimpathInvariant reports whether p compiles to the same objects
+ * with or without -trimpath. Go paths in GOROOT/src start with "$GOROOT",
+ * which the linker expands or trims, and C paths in GOROOT are always trimmed.
+ */
 func trimpathInvariant(p *load.Package) bool {
 	return p.Standard && p.Dir == filepath.Join(cfg.GOROOTsrc, p.Internal.OrigImportPath)
 }
@@ -411,30 +425,36 @@ func (b *Builder) addPackageOrigin(h io.Writer, p *load.Package) {
 		// Paths depend on neither -trimpath nor GOROOT.
 	} else if cfg.BuildTrimpath {
 		fmt.Fprintln(h, "trimpath")
-		// When -trimpath is used with a package built from the module cache,
-		// its debug information refers to the module path and version
-		// instead of the directory.
+		/**
+		 * When -trimpath is used with a package built from the module cache,
+		 * its debug information refers to the module path and version
+		 * instead of the directory.
+		 */
 		if p.Module != nil {
 			fmt.Fprintf(h, "module %s@%s\n", p.Module.Path, p.Module.Version)
 		}
 	} else if p.Goroot {
-		// The Go compiler always hides the exact value of $GOROOT
-		// when building things in GOROOT.
-		//
-		// The C compiler does not, but for packages in GOROOT we rewrite the path
-		// as though -trimpath were set. This used to be so that we did not invalidate
-		// the build cache (and especially precompiled archive files) when changing
-		// GOROOT_FINAL, but we no longer ship precompiled archive files as of Go 1.20
-		// (https://go.dev/issue/47257) and no longer support GOROOT_FINAL
-		// (https://go.dev/issue/62047).
-		// It also keeps C objects independent of -trimpath.
-		//
-		// b.WorkDir is always either trimmed or rewritten to
-		// the literal string "/tmp/go-build".
+		/**
+		 * The Go compiler always hides the exact value of $GOROOT
+		 * when building things in GOROOT.
+		 *
+		 * The C compiler does not, but for packages in GOROOT we rewrite the path
+		 * as though -trimpath were set. This used to be so that we did not invalidate
+		 * the build cache (and especially precompiled archive files) when changing
+		 * GOROOT_FINAL, but we no longer ship precompiled archive files as of Go 1.20
+		 * (https://go.dev/issue/47257) and no longer support GOROOT_FINAL
+		 * (https://go.dev/issue/62047).
+		 * It also keeps C objects independent of -trimpath.
+		 *
+		 * b.WorkDir is always either trimmed or rewritten to
+		 * the literal string "/tmp/go-build".
+		 */
 	} else if !strings.HasPrefix(p.Dir, b.WorkDir) {
-		// -trimpath is not set and no other rewrite rules apply,
-		// so the object file may refer to the absolute directory
-		// containing the package.
+		/**
+		 * -trimpath is not set and no other rewrite rules apply,
+		 * so the object file may refer to the absolute directory
+		 * containing the package.
+		 */
 		fmt.Fprintf(h, "dir %s\n", p.Dir)
 	}
 }
@@ -487,9 +507,11 @@ func (b *Builder) addCToolchainIDs(h io.Writer, p *load.Package) {
 	}
 }
 
-// allowedVersion reports whether the version v is an allowed version of go
-// (one that we can compile).
-// v is known to be of the form "1.23".
+/**
+ * allowedVersion reports whether the version v is an allowed version of go
+ * (one that we can compile).
+ * v is known to be of the form "1.23".
+ */
 func allowedVersion(v string) bool {
 	// Special case: no requirement.
 	if v == "" {
@@ -577,15 +599,17 @@ func (b *Builder) runCover(ctx context.Context, a *Action) error {
 
 	var coverCfg string
 	if len(infiles) != 0 {
-		// Coverage instrumentation creates new top level
-		// variables in the target package for things like
-		// meta-data containers, counter vars, etc. To avoid
-		// collisions with user variables, suffix the var name
-		// with 12 hex digits from the SHA-256 hash of the
-		// import path. Choice of 12 digits is historical/arbitrary,
-		// we just need enough of the hash to avoid accidents,
-		// as opposed to precluding determined attempts by
-		// users to break things.
+		/**
+		 * Coverage instrumentation creates new top level
+		 * variables in the target package for things like
+		 * meta-data containers, counter vars, etc. To avoid
+		 * collisions with user variables, suffix the var name
+		 * with 12 hex digits from the SHA-256 hash of the
+		 * import path. Choice of 12 digits is historical/arbitrary,
+		 * we just need enough of the hash to avoid accidents,
+		 * as opposed to precluding determined attempts by
+		 * users to break things.
+		 */
 		sum := sha256.Sum256([]byte(a.Package.ImportPath))
 		coverVar := fmt.Sprintf("goCover_%x_", sum[:6])
 		mode := a.Package.Internal.Cover.Mode
@@ -691,11 +715,13 @@ func (b *Builder) buildExport(ctx context.Context, a *Action) (err error) {
 	}
 
 	if cfg.BuildN {
-		// In -n mode, print a banner between packages.
-		// The banner is five lines so that when changes to
-		// different sections of the bootstrap script have to
-		// be merged, the banners give patch something
-		// to use to find its context.
+		/**
+		 * In -n mode, print a banner between packages.
+		 * The banner is five lines so that when changes to
+		 * different sections of the bootstrap script have to
+		 * be merged, the banners give patch something
+		 * to use to find its context.
+		 */
 		sh.Printf("\n#\n# %s\n#\n\n", p.ImportPath)
 	}
 
@@ -760,12 +786,14 @@ func (b *Builder) buildExport(ctx context.Context, a *Action) (err error) {
 		return err
 	}
 
-	// Prepare Go import config.
-	// We start it off with a comment so it can't be empty, so icfg.Bytes() below is never nil.
-	// It should never be empty anyway, but there have been bugs in the past that resulted
-	// in empty configs, which then unfortunately turn into "no config passed to compiler",
-	// and the compiler falls back to looking in pkg itself, which mostly works,
-	// except when it doesn't.
+	/**
+	 * Prepare Go import config.
+	 * We start it off with a comment so it can't be empty, so icfg.Bytes() below is never nil.
+	 * It should never be empty anyway, but there have been bugs in the past that resulted
+	 * in empty configs, which then unfortunately turn into "no config passed to compiler",
+	 * and the compiler falls back to looking in pkg itself, which mostly works,
+	 * except when it doesn't.
+	 */
 	var icfg bytes.Buffer
 	fmt.Fprintf(&icfg, "# import config\n")
 	for i, raw := range p.Internal.RawImports {
@@ -829,9 +857,11 @@ func (b *Builder) buildExport(ctx context.Context, a *Action) (err error) {
 		}
 	}
 
-	// Compile Go.
-	// Save the export file so that it's safe to remove the rest of the object directory using
-	// clean after the compile action completes.
+	/**
+	 * Compile Go.
+	 * Save the export file so that it's safe to remove the rest of the object directory using
+	 * clean after the compile action completes.
+	 */
 	exportFile := objdir + "_pkg_.a"
 	if cfg.BuildToolchainName == "gc" {
 		exportFile = filepath.Join(b.WorkDir, "export", filepath.Base(filepath.Clean(objdir))+".a")
@@ -925,9 +955,11 @@ func (b *Builder) buildObject(ctx context.Context, a *Action) error {
 	cfiles := ep.cfiles
 	sfiles := ep.sfiles
 
-	// Copy .h files named for goos or goarch or goos_goarch
-	// to names using GOOS and GOARCH.
-	// For example, defs_linux_amd64.h becomes defs_GOOS_GOARCH.h.
+	/**
+	 * Copy .h files named for goos or goarch or goos_goarch
+	 * to names using GOOS and GOARCH.
+	 * For example, defs_linux_amd64.h becomes defs_GOOS_GOARCH.h.
+	 */
 	_goos_goarch := "_" + cfg.Goos + "_" + cfg.Goarch
 	_goos := "_" + cfg.Goos
 	_goarch := "_" + cfg.Goarch
@@ -975,9 +1007,11 @@ func (b *Builder) buildObject(ctx context.Context, a *Action) error {
 		objects = append(objects, ofiles...)
 	}
 
-	// For gccgo on ELF systems, we write the build ID as an assembler file.
-	// This lets us set the SHF_EXCLUDE flag.
-	// This is read by readGccgoArchive in cmd/internal/buildid/buildid.go.
+	/**
+	 * For gccgo on ELF systems, we write the build ID as an assembler file.
+	 * This lets us set the SHF_EXCLUDE flag.
+	 * This is read by readGccgoArchive in cmd/internal/buildid/buildid.go.
+	 */
 	if a.buildID != "" && cfg.BuildToolchainName == "gccgo" {
 		switch cfg.Goos {
 		case "aix", "android", "dragonfly", "freebsd", "illumos", "linux", "netbsd", "openbsd", "solaris":
@@ -993,10 +1027,12 @@ func (b *Builder) buildObject(ctx context.Context, a *Action) error {
 		}
 	}
 
-	// NOTE(rsc): On Windows, it is critically important that the
-	// gcc-compiled objects (cgoObjects) be listed after the ordinary
-	// objects in the archive. I do not know why this is.
-	// https://golang.org/issue/2601
+	/**
+	 * NOTE(rsc): On Windows, it is critically important that the
+	 * gcc-compiled objects (cgoObjects) be listed after the ordinary
+	 * objects in the archive. I do not know why this is.
+	 * https://golang.org/issue/2601
+	 */
 	objects = append(objects, ep.cgoObjects...)
 
 	// Add system object files.
@@ -1010,11 +1046,13 @@ func (b *Builder) buildObject(ctx context.Context, a *Action) error {
 		objects = append(objects, sysoPath)
 	}
 
-	// Pack into archive in objdir directory.
-	// If the Go compiler wrote an archive, we only need to add the
-	// object files for non-Go sources to the archive.
-	// If the Go compiler wrote an archive and the package is entirely
-	// Go sources, there is no pack to execute at all.
+	/**
+	 * Pack into archive in objdir directory.
+	 * If the Go compiler wrote an archive, we only need to add the
+	 * object files for non-Go sources to the archive.
+	 * If the Go compiler wrote an archive and the package is entirely
+	 * Go sources, there is no pack to execute at all.
+	 */
 	if ep.exportFile != objpkg {
 		if err := sh.CopyFile(objpkg, ep.exportFile, 0666, true); err != nil {
 			return err
@@ -1044,9 +1082,11 @@ func (b *Builder) buildObject(ctx context.Context, a *Action) error {
 func (b *Builder) reportCompile(a *Action, out []byte, err error) error {
 	p := a.Package
 	if len(out) > 0 && (p.UsesCgo() || p.UsesSwig()) && !cfg.BuildX {
-		// Fix up output referring to cgo-generated code to be more readable.
-		// Replace *[100]_Ctype_foo with *[100]C.foo.
-		// If we're using -x, assume we're debugging and want the full dump, so disable the rewrite.
+		/**
+		 * Fix up output referring to cgo-generated code to be more readable.
+		 * Replace *[100]_Ctype_foo with *[100]C.foo.
+		 * If we're using -x, assume we're debugging and want the full dump, so disable the rewrite.
+		 */
 		out = cgoTypeSigRe.ReplaceAll(out, []byte("C."))
 	}
 	return b.Shell(a).reportCmd("", "", out, err)
@@ -1076,9 +1116,11 @@ func (b *Builder) checkDirectives(a *Action) error {
 		}
 	}
 	if len(msg) > 0 {
-		// We pass a non-nil error to reportCmd to trigger the failure reporting
-		// path, but the content of the error doesn't matter because msg is
-		// non-empty.
+		/**
+		 * We pass a non-nil error to reportCmd to trigger the failure reporting
+		 * path, but the content of the error doesn't matter because msg is
+		 * non-empty.
+		 */
 		err := errors.New("invalid directive")
 		return b.Shell(a).reportCmd("", "", msg, err)
 	}
@@ -1139,10 +1181,12 @@ func (b *Builder) cacheSrcFiles(a *Action, srcfiles []string) {
 	cache.PutBytes(c, cache.Subkey(a.actionID, "srcfiles"), buf.Bytes())
 }
 
-// coverProviderCached is the structure we'll use to represent a coverProvider
-// in the action cache. It has the same fields as a coverProvider but they'll contain
-// different contents: we replace the acutal objdir name with $OBJDIR so that
-// the cached provider doesn't depend on the objdir used.
+/**
+ * coverProviderCached is the structure we'll use to represent a coverProvider
+ * in the action cache. It has the same fields as a coverProvider but they'll contain
+ * different contents: we replace the acutal objdir name with $OBJDIR so that
+ * the cached provider doesn't depend on the objdir used.
+ */
 type coverProviderCached struct {
 	CovMetaFile           string
 	CoverageConfig        string
@@ -1274,9 +1318,11 @@ func (b *Builder) cgoCompileActionID(a *Action, f string, flags []string) cache.
 	fmt.Fprintf(h, "file %s %s\n", filepath.Base(f), b.fileHash(f))
 	fmt.Fprintf(h, "flags %q\n", replaceAll(flags, a.Deps[0].Objdir, "$OBJDIR/"))
 
-	// Package origin, trimpath and Goroot affect the -ffile-prefix-map
-	// flag added during C compilation, which changes the DWARF paths
-	// in the resulting .o file.
+	/**
+	 * Package origin, trimpath and Goroot affect the -ffile-prefix-map
+	 * flag added during C compilation, which changes the DWARF paths
+	 * in the resulting .o file.
+	 */
 	b.addPackageOrigin(h, p)
 
 	// The file may include the package's header files and the
@@ -1286,11 +1332,13 @@ func (b *Builder) cgoCompileActionID(a *Action, f string, flags []string) cache.
 	}
 	fmt.Fprintf(h, "exportheader %s\n", b.fileHash(a.Deps[0].Objdir+"_cgo_export.h"))
 
-	// This has too much information.
-	// We only need to choose CC/CXX/FC based on which kind of compilation this
-	// action is doing. Perhaps we could add a getCCIDFunc to cgoCompileActor?
-	// It also includes the flags which are be unnecessary because we know which
-	// flags are passed.
+	/**
+	 * This has too much information.
+	 * We only need to choose CC/CXX/FC based on which kind of compilation this
+	 * action is doing. Perhaps we could add a getCCIDFunc to cgoCompileActor?
+	 * It also includes the flags which are be unnecessary because we know which
+	 * flags are passed.
+	 */
 	b.addCToolchainIDs(h, p)
 
 	return h.Sum()
@@ -1312,15 +1360,19 @@ func (b *Builder) cgoRunActionID(a *Action, cover bool) cache.ActionID {
 
 	fmt.Fprintf(h, "cgo %q\n", b.toolID("cgo"))
 
-	// cgo mixes the import path into its generated symbol names
-	// (_cgo_<hash>_Cfunc_*), so the generated files are only valid
-	// for the same import path. The hash name argument of NewHash
-	// is debug-only, so the import path must also be written here.
+	/**
+	 * cgo mixes the import path into its generated symbol names
+	 * (_cgo_<hash>_Cfunc_*), so the generated files are only valid
+	 * for the same import path. The hash name argument of NewHash
+	 * is debug-only, so the import path must also be written here.
+	 */
 	fmt.Fprintf(h, "import %q\n", p.ImportPath)
 
-	// Add p.Dir, which is needed because cgo embeds absolute
-	// source paths in //line directives of its generated files.
-	// TODO(matloob): Can we change that?
+	/**
+	 * Add p.Dir, which is needed because cgo embeds absolute
+	 * source paths in //line directives of its generated files.
+	 * TODO(matloob): Can we change that?
+	 */
 	fmt.Fprintf(h, "dir %s\n", p.Dir)
 	b.addCToolchainIDs(h, p) // incorporates c/c++/fflags
 
@@ -1575,11 +1627,13 @@ type exportConfig struct {
 	TrimPath    string            // rewrites for source file paths, as in -trimpath
 }
 
-// A vetModule describes the module to which a package belongs, in the
-// configuration of a vet tool. Its JSON encoding must match that of
-// golang.org/x/tools/go/analysis.Module, which the tool decodes.
-//
-// TODO(adonovan): reunify the types when x/tools/go/analysis moves to std (#82465).
+/**
+ * A vetModule describes the module to which a package belongs, in the
+ * configuration of a vet tool. Its JSON encoding must match that of
+ * golang.org/x/tools/go/analysis.Module, which the tool decodes.
+ *
+ * TODO(adonovan): reunify the types when x/tools/go/analysis moves to std (#82465).
+ */
 type vetModule struct {
 	Path      string          // module path
 	Version   string          // module version ("" if unknown, such as for workspace modules)
@@ -1631,12 +1685,14 @@ func buildVetConfig(a *Action) (vcfg *vetConfig, objdir string) {
 	nongofiles := slices.Concat(srcs.sFiles, srcs.cFiles)
 	ignored := slices.Concat(p.IgnoredGoFiles, p.IgnoredOtherFiles)
 
-	// Pass list of absolute paths to vet,
-	// so that vet's error messages will use absolute paths,
-	// so that we can reformat them relative to the directory
-	// in which the go command is invoked.
-	// (The exception is files in objdir; see trimObjdir.)
-	// We use "vet" terminology even when building action graphs for go fix.
+	/**
+	 * Pass list of absolute paths to vet,
+	 * so that vet's error messages will use absolute paths,
+	 * so that we can reformat them relative to the directory
+	 * in which the go command is invoked.
+	 * (The exception is files in objdir; see trimObjdir.)
+	 * We use "vet" terminology even when building action graphs for go fix.
+	 */
 	vcfg = &vetConfig{
 		ID:           p.ImportPath,
 		Compiler:     cfg.BuildToolchainName,
@@ -1695,18 +1751,22 @@ func buildVetConfig(a *Action) (vcfg *vetConfig, objdir string) {
 	return vcfg, objdir
 }
 
-// VetTool is the path to the effective vet or fix tool binary.
-// The user may specify a non-default value using -{vet,fix}tool.
-// The caller is expected to set it (if needed) before executing any vet actions.
+/**
+ * VetTool is the path to the effective vet or fix tool binary.
+ * The user may specify a non-default value using -{vet,fix}tool.
+ * The caller is expected to set it (if needed) before executing any vet actions.
+ */
 var VetTool string
 
 // VetFlags are the default flags to pass to vet.
 // The caller is expected to set them before executing any vet actions.
 var VetFlags []string
 
-// VetHandleStdout determines how the stdout output of each vet tool
-// invocation should be handled. The default behavior is to copy it to
-// the go command's stdout, atomically.
+/**
+ * VetHandleStdout determines how the stdout output of each vet tool
+ * invocation should be handled. The default behavior is to copy it to
+ * the go command's stdout, atomically.
+ */
 var VetHandleStdout = copyToStdout
 
 // VetExplicit records whether the vet flags (which may include
@@ -1718,10 +1778,12 @@ type vetProvider struct {
 	err error // deferred error during 'go test' until build result is known
 }
 
-// ReportDeferredVetError reports a deferred vet error recorded on a, if any.
-// During 'go test', vet actions that fail before producing vet.out defer
-// error reporting so syntax and type errors are not printed twice when the
-// compiler also fails. Callers invoke this when the build itself succeeded.
+/**
+ * ReportDeferredVetError reports a deferred vet error recorded on a, if any.
+ * During 'go test', vet actions that fail before producing vet.out defer
+ * error reporting so syntax and type errors are not printed twice when the
+ * compiler also fails. Callers invoke this when the build itself succeeded.
+ */
 func (b *Builder) ReportDeferredVetError(a *Action) {
 	if a == nil {
 		return
@@ -1789,37 +1851,41 @@ func (b *Builder) vet(ctx context.Context, a *Action) error {
 
 	vetFlags := VetFlags
 
-	// In GOROOT, we enable all the vet tests during 'go test',
-	// not just the high-confidence subset. This gets us extra
-	// checking for the standard library (at some compliance cost)
-	// and helps us gain experience about how well the checks
-	// work, to help decide which should be turned on by default.
-	// The command-line still wins.
-	//
-	// Note that this flag change applies even when running vet as
-	// a dependency of vetting a package outside std.
-	// (Otherwise we'd have to introduce a whole separate
-	// space of "vet fmt as a dependency of a std top-level vet"
-	// versus "vet fmt as a dependency of a non-std top-level vet".)
-	// This is OK as long as the packages that are farther down the
-	// dependency tree turn on *more* analysis, as here.
-	// (The unsafeptr check does not write any facts for use by
-	// later vet runs, nor does unreachable.)
-	//
-	// When changing the default analyzer suite, please update
-	// x/tools/go/analysis/unitchecker/vet_std_test.go too so that
-	// it functions as a consistent early-warning system for
-	// changes to analyzers (as opposed to changes in the target
-	// packages, which is the purpose of this logic).
+	/**
+	 * In GOROOT, we enable all the vet tests during 'go test',
+	 * not just the high-confidence subset. This gets us extra
+	 * checking for the standard library (at some compliance cost)
+	 * and helps us gain experience about how well the checks
+	 * work, to help decide which should be turned on by default.
+	 * The command-line still wins.
+	 *
+	 * Note that this flag change applies even when running vet as
+	 * a dependency of vetting a package outside std.
+	 * (Otherwise we'd have to introduce a whole separate
+	 * space of "vet fmt as a dependency of a std top-level vet"
+	 * versus "vet fmt as a dependency of a non-std top-level vet".)
+	 * This is OK as long as the packages that are farther down the
+	 * dependency tree turn on *more* analysis, as here.
+	 * (The unsafeptr check does not write any facts for use by
+	 * later vet runs, nor does unreachable.)
+	 *
+	 * When changing the default analyzer suite, please update
+	 * x/tools/go/analysis/unitchecker/vet_std_test.go too so that
+	 * it functions as a consistent early-warning system for
+	 * changes to analyzers (as opposed to changes in the target
+	 * packages, which is the purpose of this logic).
+	 */
 	if a.Package.Goroot && !VetExplicit && VetTool == base.Tool("vet") {
-		// Turn off -unsafeptr checks.
-		// There's too much unsafe.Pointer code
-		// that vet doesn't like in low-level packages
-		// like runtime, sync, and reflect.
-		// Note that $GOROOT/src/buildall.bash
-		// does the same
-		// and should be updated if these flags are
-		// changed here.
+		/**
+		 * Turn off -unsafeptr checks.
+		 * There's too much unsafe.Pointer code
+		 * that vet doesn't like in low-level packages
+		 * like runtime, sync, and reflect.
+		 * Note that $GOROOT/src/buildall.bash
+		 * does the same
+		 * and should be updated if these flags are
+		 * changed here.
+		 */
 		vetFlags = []string{"-unsafeptr=false"}
 
 		// Unlike go test, go vet has no analyzer flags in VetFlags here,
@@ -1828,23 +1894,27 @@ func (b *Builder) vet(ctx context.Context, a *Action) error {
 			vetFlags = append(vetFlags, VetFlags...)
 		}
 
-		// Also turn off -unreachable checks during go test.
-		// During testing it is very common to make changes
-		// like hard-coded forced returns or panics that make
-		// code unreachable. It's unreasonable to insist on files
-		// not having any unreachable code during "go test".
-		// (buildall.bash still has -unreachable enabled
-		// for the overall whole-tree scan.)
+		/**
+		 * Also turn off -unreachable checks during go test.
+		 * During testing it is very common to make changes
+		 * like hard-coded forced returns or panics that make
+		 * code unreachable. It's unreasonable to insist on files
+		 * not having any unreachable code during "go test".
+		 * (buildall.bash still has -unreachable enabled
+		 * for the overall whole-tree scan.)
+		 */
 		if cfg.CmdName == "test" {
 			vetFlags = append(vetFlags, "-unreachable=false")
 		}
 	}
 
-	// Note: We could decide that vet should compute export data for
-	// all analyses, in which case we don't need to include the flags here.
-	// But that would mean that if an analysis causes problems like
-	// unexpected crashes there would be no way to turn it off.
-	// It seems better to let the flags disable export analysis too.
+	/**
+	 * Note: We could decide that vet should compute export data for
+	 * all analyses, in which case we don't need to include the flags here.
+	 * But that would mean that if an analysis causes problems like
+	 * unexpected crashes there would be no way to turn it off.
+	 * It seems better to let the flags disable export analysis too.
+	 */
 	fmt.Fprintf(h, "vetflags %q\n", vetFlags)
 
 	fmt.Fprintf(h, "importPath %s\n", vcfg.ImportPath)
@@ -1904,9 +1974,11 @@ func (b *Builder) vet(ctx context.Context, a *Action) error {
 	if !cfg.BuildA {
 		c := cache.Default()
 
-		// There may be multiple artifacts in the cache.
-		// We need to retrieve them all, or none:
-		// the effect must be transactional.
+		/**
+		 * There may be multiple artifacts in the cache.
+		 * We need to retrieve them all, or none:
+		 * the effect must be transactional.
+		 */
 		var (
 			vetxFile   string    // name of cached .vetx file
 			fixArchive string    // name of cached .fix.zip file
@@ -1969,25 +2041,29 @@ cachemiss:
 		panic("VetTool unset")
 	}
 
-	// Run vet in vetDir (a.Objdir, or the cgo action's Objdir when using cgo),
-	// relative to which the files generated by cgo are named (see trimObjdir);
-	// all other file names in the config are absolute. Report its
-	// output relative to the directory of the package.
+	/**
+	 * Run vet in vetDir (a.Objdir, or the cgo action's Objdir when using cgo),
+	 * relative to which the files generated by cgo are named (see trimObjdir);
+	 * all other file names in the config are absolute. Report its
+	 * output relative to the directory of the package.
+	 */
 	out, runErr := sh.runOut(vetDir, env, cfg.BuildToolexec, tool, vetFlags, a.Objdir+"vet.cfg")
 
-	// Save facts and export data.
-	// Even if vet reported diagnostics and exited non-zero, it may have
-	// successfully produced export data (vet.out). Record a.built so that
-	// downstream actions in this build that ignore dependency failures can
-	// still typecheck and analyze packages that import this one.
-	// However, do not save to the persistent cache on failure.
-	//
-	// TODO(adonovan): This is unsafe if runErr was caused by an I/O
-	// error (e.g. EMFILE, ENOSPC) or crash that left vet.out truncated
-	// or corrupt, which downstream actions will then fail trying to parse.
-	// The principled fix is for 'go test' to run vet in -json mode (like
-	// 'go vet' does), where exit code 0 unambiguously indicates a clean
-	// run (with diagnostics in stdout), while non-zero indicates tool failure.
+	/**
+	 * Save facts and export data.
+	 * Even if vet reported diagnostics and exited non-zero, it may have
+	 * successfully produced export data (vet.out). Record a.built so that
+	 * downstream actions in this build that ignore dependency failures can
+	 * still typecheck and analyze packages that import this one.
+	 * However, do not save to the persistent cache on failure.
+	 *
+	 * TODO(adonovan): This is unsafe if runErr was caused by an I/O
+	 * error (e.g. EMFILE, ENOSPC) or crash that left vet.out truncated
+	 * or corrupt, which downstream actions will then fail trying to parse.
+	 * The principled fix is for 'go test' to run vet in -json mode (like
+	 * 'go vet' does), where exit code 0 unambiguously indicates a clean
+	 * run (with diagnostics in stdout), while non-zero indicates tool failure.
+	 */
 	vetx, vetxErr := os.Open(vcfg.VetxOutput)
 	if vetxErr == nil {
 		defer vetx.Close() // ignore error
@@ -1997,16 +2073,20 @@ cachemiss:
 	if runErr != nil {
 		if a.built == "" {
 			if cfg.CmdName == "test" {
-				// Vet failed before producing vet.out. Defer reporting so
-				// syntax and type errors are not printed twice when the
-				// compiler also fails; the test runner reports it if the
+				/**
+				 * Vet failed before producing vet.out. Defer reporting so
+				 * syntax and type errors are not printed twice when the
+				 * compiler also fails; the test runner reports it if the
+				 */
 				// build succeeds.
 				return deferErr(sh.reportCmd(p.ImportPath, p.Dir, out, runErr))
 			}
 			if vcfg.VetxOnly && len(out) == 0 {
-				// unitchecker suppresses parse/typecheck errors when VetxOnly
-				// is set. Re-run with VetxOnly=false to obtain the diagnostic;
-				// parse/typecheck fails before analyzers run.
+				/**
+				 * unitchecker suppresses parse/typecheck errors when VetxOnly
+				 * is set. Re-run with VetxOnly=false to obtain the diagnostic;
+				 * parse/typecheck fails before analyzers run.
+				 */
 				vcfg.VetxOnly = false
 				vcfg.Stdout = ""
 				if js2, err := json.Marshal(vcfg); err == nil {
@@ -2186,9 +2266,11 @@ func (b *Builder) linkActionID(a *Action) cache.ActionID {
 
 	// Toolchain-independent configuration.
 	fmt.Fprintf(h, "link\n")
-	// Hash the resolved buildmode (ldBuildmode), not cfg.BuildBuildmode,
-	// so that -buildmode=default produces the same build ID as the
-	// buildmode it resolves to. See go.dev/issue/63559.
+	/**
+	 * Hash the resolved buildmode (ldBuildmode), not cfg.BuildBuildmode,
+	 * so that -buildmode=default produces the same build ID as the
+	 * buildmode it resolves to. See go.dev/issue/63559.
+	 */
 	fmt.Fprintf(h, "buildmode %s goos %s goarch %s\n", ldBuildmode, cfg.Goos, cfg.Goarch)
 	fmt.Fprintf(h, "import %q\n", p.ImportPath)
 	fmt.Fprintf(h, "omitdebug %v standard %v local %v prefix %q\n", p.Internal.OmitDebug, p.Standard, p.Internal.Local, p.Internal.LocalPrefix)
@@ -2211,10 +2293,12 @@ func (b *Builder) linkActionID(a *Action) cache.ActionID {
 				}
 				fmt.Fprintf(h, "packagefile %s=%s\n", p1.ImportPath, buildObjectID(buildID))
 			}
-			// Because we put package main's action ID and object data content ID into the binary's build ID,
-			// we must also put the action ID and object data content ID into the binary's action ID hash.
-			// We only put in the object data content ID, which was hashed from everything other than the export data,
-			// and not the export data content ID, because the export data is not given to the linker.
+			/**
+			 * Because we put package main's action ID and object data content ID into the binary's build ID,
+			 * we must also put the action ID and object data content ID into the binary's action ID hash.
+			 * We only put in the object data content ID, which was hashed from everything other than the export data,
+			 * and not the export data content ID, because the export data is not given to the linker.
+			 */
 			if p1.Name == "main" {
 				fmt.Fprintf(h, "packagemain %s\n", buildActionID(a1.buildID)+buildIDSeparator+buildObjectID(a1.buildID))
 			}
@@ -2340,12 +2424,14 @@ func (b *Builder) PkgconfigCmd() string {
 	return envList("PKG_CONFIG", cfg.DefaultPkgConfig)[0]
 }
 
-// splitPkgConfigOutput parses the pkg-config output into a slice of flags.
-// This implements the shell quoting semantics described in
-// https://pubs.opengroup.org/onlinepubs/9699919799/utilities/V3_chap02.html#tag_18_02,
-// except that it does not support parameter or arithmetic expansion or command
-// substitution and hard-codes the <blank> delimiters instead of reading them
-// from LC_LOCALE.
+/**
+ * splitPkgConfigOutput parses the pkg-config output into a slice of flags.
+ * This implements the shell quoting semantics described in
+ * https://pubs.opengroup.org/onlinepubs/9699919799/utilities/V3_chap02.html#tag_18_02,
+ * except that it does not support parameter or arithmetic expansion or command
+ * substitution and hard-codes the <blank> delimiters instead of reading them
+ * from LC_LOCALE.
+ */
 func splitPkgConfigOutput(out []byte) ([]string, error) {
 	if len(out) == 0 {
 		return nil, nil
@@ -2359,9 +2445,11 @@ func splitPkgConfigOutput(out []byte) ([]string, error) {
 	for _, c := range out {
 		if escaped {
 			if quote == '"' {
-				// “The <backslash> shall retain its special meaning as an escape
-				// character … only when followed by one of the following characters
-				// when considered special:”
+				/**
+				 * “The <backslash> shall retain its special meaning as an escape
+				 * character … only when followed by one of the following characters
+				 * when considered special:”
+				 */
 				switch c {
 				case '$', '`', '"', '\\', '\n':
 					// Handle the escaped character normally.
@@ -2431,9 +2519,11 @@ func splitPkgConfigOutput(out []byte) ([]string, error) {
 		flag = append(flag, c)
 	}
 
-	// Prefer to report a missing quote instead of a missing escape. If the string
-	// is something like `"foo\`, it's ambiguous as to whether the trailing
-	// backslash is really an escape at all.
+	/**
+	 * Prefer to report a missing quote instead of a missing escape. If the string
+	 * is something like `"foo\`, it's ambiguous as to whether the trailing
+	 * backslash is really an escape at all.
+	 */
 	if quote != 0 {
 		return nil, errors.New("unterminated quoted string in pkgconf output")
 	}
@@ -2589,9 +2679,11 @@ func (b *Builder) linkShared(ctx context.Context, a *Action) (err error) {
 func BuildInstallFunc(b *Builder, ctx context.Context, a *Action) (err error) {
 	defer func() {
 		if err != nil {
-			// a.Package == nil is possible for the go install -buildmode=shared
-			// action that installs libmangledname.so, which corresponds to
-			// a list of packages, not just one.
+			/**
+			 * a.Package == nil is possible for the go install -buildmode=shared
+			 * action that installs libmangledname.so, which corresponds to
+			 * a list of packages, not just one.
+			 */
 			sep, path := "", ""
 			if a.Package != nil {
 				sep, path = " ", a.Package.ImportPath
@@ -2607,34 +2699,38 @@ func BuildInstallFunc(b *Builder, ctx context.Context, a *Action) (err error) {
 		a.json.BuildID = a.buildID
 	}
 
-	// If we are using the eventual install target as an up-to-date
-	// cached copy of the thing we built, then there's no need to
-	// copy it into itself (and that would probably fail anyway).
-	// In this case a1.built == a.Target because a1.built == p.Target,
-	// so the built target is not in the a1.Objdir tree that b.cleanup(a1) removes.
+	/**
+	 * If we are using the eventual install target as an up-to-date
+	 * cached copy of the thing we built, then there's no need to
+	 * copy it into itself (and that would probably fail anyway).
+	 * In this case a1.built == a.Target because a1.built == p.Target,
+	 * so the built target is not in the a1.Objdir tree that b.cleanup(a1) removes.
+	 */
 	if a1.built == a.Target {
 		a.built = a.Target
 		if !a.buggyInstall {
 			b.cleanup(a1)
 		}
-		// Whether we're smart enough to avoid a complete rebuild
-		// depends on exactly what the staleness and rebuild algorithms
-		// are, as well as potentially the state of the Go build cache.
-		// We don't really want users to be able to infer (or worse start depending on)
-		// those details from whether the modification time changes during
-		// "go install", so do a best-effort update of the file times to make it
-		// look like we rewrote a.Target even if we did not. Updating the mtime
-		// may also help other mtime-based systems that depend on our
-		// previous mtime updates that happened more often.
-		// This is still not perfect - we ignore the error result, and if the file was
-		// unwritable for some reason then pretending to have written it is also
-		// confusing - but it's probably better than not doing the mtime update.
-		//
-		// But don't do that for the special case where building an executable
-		// with -linkshared implicitly installs all its dependent libraries.
-		// We want to hide that awful detail as much as possible, so don't
-		// advertise it by touching the mtimes (usually the libraries are up
-		// to date).
+		/**
+		 * Whether we're smart enough to avoid a complete rebuild
+		 * depends on exactly what the staleness and rebuild algorithms
+		 * are, as well as potentially the state of the Go build cache.
+		 * We don't really want users to be able to infer (or worse start depending on)
+		 * those details from whether the modification time changes during
+		 * "go install", so do a best-effort update of the file times to make it
+		 * look like we rewrote a.Target even if we did not. Updating the mtime
+		 * may also help other mtime-based systems that depend on our
+		 * previous mtime updates that happened more often.
+		 * This is still not perfect - we ignore the error result, and if the file was
+		 * unwritable for some reason then pretending to have written it is also
+		 * confusing - but it's probably better than not doing the mtime update.
+		 *
+		 * But don't do that for the special case where building an executable
+		 * with -linkshared implicitly installs all its dependent libraries.
+		 * We want to hide that awful detail as much as possible, so don't
+		 * advertise it by touching the mtimes (usually the libraries are up
+		 * to date).
+		 */
 		if !a.buggyInstall && !b.IsCmdList {
 			if cfg.BuildN {
 				sh.ShowCmd("", "touch %s", a.Target)
@@ -2708,17 +2804,21 @@ func BuildInstallFunc(b *Builder, ctx context.Context, a *Action) (err error) {
 	return nil
 }
 
-// AllowInstall returns a non-nil error if this invocation of the go command is
-// allowed to install a.Target.
-//
-// The build of cmd/go running under its own test is forbidden from installing
-// to its original GOROOT. The var is exported so it can be set by TestMain.
+/**
+ * AllowInstall returns a non-nil error if this invocation of the go command is
+ * allowed to install a.Target.
+ *
+ * The build of cmd/go running under its own test is forbidden from installing
+ * to its original GOROOT. The var is exported so it can be set by TestMain.
+ */
 var AllowInstall = func(*Action) error { return nil }
 
-// cleanup removes a's object dir to keep the amount of
-// on-disk garbage down in a large build. On an operating system
-// with aggressive buffering, cleaning incrementally like
-// this keeps the intermediate objects from hitting the disk.
+/**
+ * cleanup removes a's object dir to keep the amount of
+ * on-disk garbage down in a large build. On an operating system
+ * with aggressive buffering, cleaning incrementally like
+ * this keeps the intermediate objects from hitting the disk.
+ */
 func (b *Builder) cleanup(a *Action) {
 	if !cfg.BuildWork {
 		b.Shell(a).RemoveAll(a.Objdir)
@@ -2731,11 +2831,13 @@ func (b *Builder) installHeader(ctx context.Context, a *Action) error {
 
 	src := a.Objdir + "_cgo_install.h"
 	if _, err := os.Stat(src); os.IsNotExist(err) {
-		// If the file does not exist, there are no exported
-		// functions, and we do not install anything.
-		// TODO(rsc): Once we know that caching is rebuilding
-		// at the right times (not missing rebuilds), here we should
-		// probably delete the installed header, if any.
+		/**
+		 * If the file does not exist, there are no exported
+		 * functions, and we do not install anything.
+		 * TODO(rsc): Once we know that caching is rebuilding
+		 * at the right times (not missing rebuilds), here we should
+		 * probably delete the installed header, if any.
+		 */
 		if cfg.BuildX {
 			sh.ShowCmd("", "# %s not created", src)
 		}
@@ -2756,14 +2858,16 @@ func (b *Builder) installHeader(ctx context.Context, a *Action) error {
 	return sh.moveOrCopyFile(a.Target, src, 0666, true)
 }
 
-// cover runs, in effect,
-//
-//	go tool cover -pkgcfg=<config file> -mode=b.coverMode -var="varName" -o <outfiles> <infiles>
-//
-// Return value is an updated output files list; in addition to the
-// regular outputs (instrumented source files) the cover tool also
-// writes a separate file (appearing first in the list of outputs)
-// that will contain coverage counters and meta-data.
+/**
+ * cover runs, in effect,
+ *
+ * 	go tool cover -pkgcfg=<config file> -mode=b.coverMode -var="varName" -o <outfiles> <infiles>
+ *
+ * Return value is an updated output files list; in addition to the
+ * regular outputs (instrumented source files) the cover tool also
+ * writes a separate file (appearing first in the list of outputs)
+ * that will contain coverage counters and meta-data.
+ */
 func (b *Builder) cover(a *Action, infiles, outfiles []string, varName, mode, covMetaFileName, coverCfg string) ([]string, error) {
 	pkgcfg := a.Objdir + "pkgcfg.txt"
 	covoutputs := a.Objdir + "coveroutfiles.txt"
@@ -2791,10 +2895,12 @@ func coverConfig(p *load.Package, covMetaFileName, outConfig string) covcmd.Cove
 	pcfg := covcmd.CoverPkgConfig{
 		PkgPath: p.ImportPath,
 		PkgName: p.Name,
-		// Note: coverage granularity is currently hard-wired to
-		// 'perblock'; there isn't a way using "go build -cover" or "go
-		// test -cover" to select it. This may change in the future
-		// depending on user demand.
+		/**
+		 * Note: coverage granularity is currently hard-wired to
+		 * 'perblock'; there isn't a way using "go build -cover" or "go
+		 * test -cover" to select it. This may change in the future
+		 * depending on user demand.
+		 */
 		Granularity:  "perblock",
 		OutConfig:    outConfig,
 		Local:        p.Internal.Local,
@@ -2858,23 +2964,29 @@ func isObject(s string) bool {
 	return false
 }
 
-// cCompilerEnv returns environment variables to set when running the
-// C compiler. This is needed to disable escape codes in clang error
-// messages that confuse tools like cgo.
+/**
+ * cCompilerEnv returns environment variables to set when running the
+ * C compiler. This is needed to disable escape codes in clang error
+ * messages that confuse tools like cgo.
+ */
 func (b *Builder) cCompilerEnv() []string {
 	return []string{"TERM=dumb"}
 }
 
-// mkAbs returns an absolute path corresponding to
-// evaluating f in the directory dir.
-// We always pass absolute paths of source files so that
-// the error messages will include the full path to a file
-// in need of attention.
+/**
+ * mkAbs returns an absolute path corresponding to
+ * evaluating f in the directory dir.
+ * We always pass absolute paths of source files so that
+ * the error messages will include the full path to a file
+ * in need of attention.
+ */
 func mkAbs(dir, f string) string {
-	// Leave absolute paths alone.
-	// Also, during -n mode we use the pseudo-directory $WORK
-	// instead of creating an actual work directory that won't be used.
-	// Leave paths beginning with $WORK alone too.
+	/**
+	 * Leave absolute paths alone.
+	 * Also, during -n mode we use the pseudo-directory $WORK
+	 * instead of creating an actual work directory that won't be used.
+	 * Leave paths beginning with $WORK alone too.
+	 */
 	if filepath.IsAbs(f) || strings.HasPrefix(f, "$WORK") {
 		return f
 	}
@@ -2894,9 +3006,11 @@ type toolchain interface {
 	// symabis scans the symbol ABIs from sfiles and returns the
 	// path to the output symbol ABIs file, or "" if none.
 	symabis(b *Builder, a *Action, sfiles []string) (string, error)
-	// pack runs the archive packer in a specific directory to create
-	// an archive from a set of object files.
-	// typically it is run in the object directory.
+	/**
+	 * pack runs the archive packer in a specific directory to create
+	 * an archive from a set of object files.
+	 * typically it is run in the object directory.
+	 */
 	pack(b *Builder, a *Action, afile string, ofiles []string) error
 	// ld runs the linker to create an executable starting at mainpkg.
 	ld(b *Builder, root *Action, targetPath, importcfg, mainpkg string) error
@@ -2996,20 +3110,24 @@ func (b *Builder) ccompile(a *Action, outfile string, flags []string, file strin
 
 	flags = slices.Clip(flags) // If we append to flags, write to a new slice that we own.
 
-	// Elide source directory paths if -trimpath is set.
-	// This is needed for source files (e.g., a .c file in a package directory).
-	// TODO(golang.org/issue/36072): cgo also generates files with #line
-	// directives pointing to the source directory. It should not generate those
-	// when -trimpath is enabled.
+	/**
+	 * Elide source directory paths if -trimpath is set.
+	 * This is needed for source files (e.g., a .c file in a package directory).
+	 * TODO(golang.org/issue/36072): cgo also generates files with #line
+	 * directives pointing to the source directory. It should not generate those
+	 * when -trimpath is enabled.
+	 */
 	if b.gccSupportsFlag(compiler, "-fdebug-prefix-map=a=b") {
 		if cfg.BuildTrimpath || p.Goroot {
 			prefixMapFlag := "-fdebug-prefix-map"
 			if b.gccSupportsFlag(compiler, "-ffile-prefix-map=a=b") {
 				prefixMapFlag = "-ffile-prefix-map"
 			}
-			// Keep in sync with Action.trimpath.
-			// The trimmed paths are a little different, but we need to trim in mostly the
-			// same situations.
+			/**
+			 * Keep in sync with Action.trimpath.
+			 * The trimmed paths are a little different, but we need to trim in mostly the
+			 * same situations.
+			 */
 			var from, toPath string
 			if m := p.Module; m == nil {
 				if p.Root == "" { // command-line-arguments in GOPATH mode, maybe?
@@ -3034,9 +3152,11 @@ func (b *Builder) ccompile(a *Action, outfile string, flags []string, file strin
 					toPath += "@" + m.Version
 				}
 			}
-			// -fdebug-prefix-map (or -ffile-prefix-map) requires an absolute "to"
-			// path (or it joins the path  with the working directory). Pick something
-			// that makes sense for the target platform.
+			/**
+			 * -fdebug-prefix-map (or -ffile-prefix-map) requires an absolute "to"
+			 * path (or it joins the path  with the working directory). Pick something
+			 * that makes sense for the target platform.
+			 */
 			var to string
 			if cfg.BuildContext.GOOS == "windows" {
 				to = filepath.Join(`\\_\_`, toPath)
@@ -3059,14 +3179,16 @@ func (b *Builder) ccompile(a *Action, outfile string, flags []string, file strin
 	}
 	output, err := sh.runOut(filepath.Dir(overlayPath), b.cCompilerEnv(), compiler, flags, "-o", outfile, "-c", filepath.Base(overlayPath))
 
-	// On FreeBSD 11, when we pass -g to clang 3.8 it
-	// invokes its internal assembler with -dwarf-version=2.
-	// When it sees .section .note.GNU-stack, it warns
-	// "DWARF2 only supports one section per compilation unit".
-	// This warning makes no sense, since the section is empty,
-	// but it confuses people.
-	// We work around the problem by detecting the warning
-	// and dropping -g and trying again.
+	/**
+	 * On FreeBSD 11, when we pass -g to clang 3.8 it
+	 * invokes its internal assembler with -dwarf-version=2.
+	 * When it sees .section .note.GNU-stack, it warns
+	 * "DWARF2 only supports one section per compilation unit".
+	 * This warning makes no sense, since the section is empty,
+	 * but it confuses people.
+	 * We work around the problem by detecting the warning
+	 * and dropping -g and trying again.
+	 */
 	if bytes.Contains(output, []byte("DWARF2 only supports one section per compilation unit")) {
 		newFlags := make([]string, 0, len(flags))
 		for _, f := range flags {
@@ -3180,9 +3302,11 @@ func (b *Builder) compilerCmd(compiler []string, incdir, workdir string) []strin
 		a = append(a, "-Qunused-arguments")
 	}
 
-	// zig cc passes --gc-sections to the underlying linker, which then causes
-	// undefined symbol errors when compiling with cgo but without C code.
-	// https://github.com/golang/go/issues/52690
+	/**
+	 * zig cc passes --gc-sections to the underlying linker, which then causes
+	 * undefined symbol errors when compiling with cgo but without C code.
+	 * https://github.com/golang/go/issues/52690
+	 */
 	if b.gccSupportsFlag(compiler, "-Wl,--no-gc-sections") {
 		a = append(a, "-Wl,--no-gc-sections")
 	}
@@ -3209,9 +3333,11 @@ func (b *Builder) compilerCmd(compiler []string, incdir, workdir string) []strin
 		a = append(a, "-gno-record-gcc-switches")
 	}
 
-	// On OS X, some of the compilers behave as if -fno-common
-	// is always set, and the Mach-O linker in 6l/8l assumes this.
-	// See https://golang.org/issue/3253.
+	/**
+	 * On OS X, some of the compilers behave as if -fno-common
+	 * is always set, and the Mach-O linker in 6l/8l assumes this.
+	 * See https://golang.org/issue/3253.
+	 */
 	if cfg.Goos == "darwin" || cfg.Goos == "ios" {
 		a = append(a, "-fno-common")
 	}
@@ -3219,10 +3345,12 @@ func (b *Builder) compilerCmd(compiler []string, incdir, workdir string) []strin
 	return a
 }
 
-// gccNoPie returns the flag to use to request non-PIE. On systems
-// with PIE (position independent executables) enabled by default,
-// -no-pie must be passed when doing a partial link with -Wl,-r.
-// But -no-pie is not supported by all compilers, and clang spells it -nopie.
+/**
+ * gccNoPie returns the flag to use to request non-PIE. On systems
+ * with PIE (position independent executables) enabled by default,
+ * -no-pie must be passed when doing a partial link with -Wl,-r.
+ * But -no-pie is not supported by all compilers, and clang spells it -nopie.
+ */
 func (b *Builder) gccNoPie(linker []string) string {
 	if b.gccSupportsFlag(linker, "-no-pie") {
 		return "-no-pie"
@@ -3235,9 +3363,11 @@ func (b *Builder) gccNoPie(linker []string) string {
 
 // gccSupportsFlag checks to see if the compiler supports a flag.
 func (b *Builder) gccSupportsFlag(compiler []string, flag string) bool {
-	// We use the background shell for operations here because, while this is
-	// triggered by some Action, it's not really about that Action, and often we
-	// just get the results from the global cache.
+	/**
+	 * We use the background shell for operations here because, while this is
+	 * triggered by some Action, it's not really about that Action, and often we
+	 * just get the results from the global cache.
+	 */
 	if cfg.RestrictedBuild() {
 		return false
 	}
@@ -3247,20 +3377,24 @@ func (b *Builder) gccSupportsFlag(compiler []string, flag string) bool {
 
 	// We used to write an empty C file, but that gets complicated with go
 	// build -n. We tried using a file that does not exist, but that fails on
-	// systems with GCC version 4.2.1; that is the last GPLv2 version of GCC,
-	// so some systems have frozen on it. Now we pass an empty file on stdin,
-	// which should work at least for GCC and clang.
-	//
-	// If the argument is "-Wl,", then it is testing the linker. In that case,
-	// skip "-c". If it's not "-Wl,", then we are testing the compiler and can
-	// omit the linking step with "-c".
-	//
-	// Using the same CFLAGS/LDFLAGS here and for building the program.
+	/**
+	 * systems with GCC version 4.2.1; that is the last GPLv2 version of GCC,
+	 * so some systems have frozen on it. Now we pass an empty file on stdin,
+	 * which should work at least for GCC and clang.
+	 *
+	 * If the argument is "-Wl,", then it is testing the linker. In that case,
+	 * skip "-c". If it's not "-Wl,", then we are testing the compiler and can
+	 * omit the linking step with "-c".
+	 *
+	 * Using the same CFLAGS/LDFLAGS here and for building the program.
+	 */
 
-	// On the iOS builder the command
-	//   $CC -Wl,--no-gc-sections -x c - -o /dev/null < /dev/null
-	// is failing with:
-	//   Unable to remove existing file: Invalid argument
+	/**
+	 * On the iOS builder the command
+	 *   $CC -Wl,--no-gc-sections -x c - -o /dev/null < /dev/null
+	 * is failing with:
+	 *   Unable to remove existing file: Invalid argument
+	 */
 	tmp := os.DevNull
 	if runtime.GOOS == "windows" || runtime.GOOS == "ios" {
 		f, err := os.CreateTemp(b.WorkDir, "")
@@ -3325,12 +3459,14 @@ func (b *Builder) gccSupportsFlag(compiler []string, flag string) bool {
 	cmd.Dir = b.WorkDir
 	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
 	out, _ := cmd.CombinedOutput()
-	// GCC says "unrecognized command line option".
-	// clang says "unknown argument".
-	// tcc says "unsupported"
-	// AIX says "not recognized"
-	// Older versions of GCC say "unrecognised debug output level".
-	// For -fsplit-stack GCC says "'-fsplit-stack' is not supported".
+	/**
+	 * GCC says "unrecognized command line option".
+	 * clang says "unknown argument".
+	 * tcc says "unsupported"
+	 * AIX says "not recognized"
+	 * Older versions of GCC say "unrecognised debug output level".
+	 * For -fsplit-stack GCC says "'-fsplit-stack' is not supported".
+	 */
 	supported := !bytes.Contains(out, []byte("unrecognized")) &&
 		!bytes.Contains(out, []byte("unknown")) &&
 		!bytes.Contains(out, []byte("unrecognised")) &&
@@ -3355,15 +3491,19 @@ func statString(info os.FileInfo) string {
 	return fmt.Sprintf("stat %d %x %v %v\n", info.Size(), uint64(info.Mode()), info.ModTime(), info.IsDir())
 }
 
-// gccCompilerID returns a build cache key for the current gcc,
-// as identified by running 'compiler'.
-// The caller can use subkeys of the key.
-// Other parts of cmd/go can use the id as a hash
-// of the installed compiler version.
+/**
+ * gccCompilerID returns a build cache key for the current gcc,
+ * as identified by running 'compiler'.
+ * The caller can use subkeys of the key.
+ * Other parts of cmd/go can use the id as a hash
+ * of the installed compiler version.
+ */
 func (b *Builder) gccCompilerID(compiler string) (id cache.ActionID, ok bool) {
-	// We use the background shell for operations here because, while this is
-	// triggered by some Action, it's not really about that Action, and often we
-	// just get the results from the global cache.
+	/**
+	 * We use the background shell for operations here because, while this is
+	 * triggered by some Action, it's not really about that Action, and often we
+	 * just get the results from the global cache.
+	 */
 	if cfg.RestrictedBuild() {
 		return cache.ActionID{}, false
 	}
@@ -3381,20 +3521,22 @@ func (b *Builder) gccCompilerID(compiler string) (id cache.ActionID, ok bool) {
 		return id, ok
 	}
 
-	// We hash the compiler's full path to get a cache entry key.
-	// That cache entry holds a validation description,
-	// which is of the form:
-	//
-	//	filename \x00 statinfo \x00
-	//	...
-	//	compiler id
-	//
-	// If os.Stat of each filename matches statinfo,
-	// then the entry is still valid, and we can use the
-	// compiler id without any further expense.
-	//
-	// Otherwise, we compute a new validation description
-	// and compiler id (below).
+	/**
+	 * We hash the compiler's full path to get a cache entry key.
+	 * That cache entry holds a validation description,
+	 * which is of the form:
+	 *
+	 * 	filename \x00 statinfo \x00
+	 * 	...
+	 * 	compiler id
+	 *
+	 * If os.Stat of each filename matches statinfo,
+	 * then the entry is still valid, and we can use the
+	 * compiler id without any further expense.
+	 *
+	 * Otherwise, we compute a new validation description
+	 * and compiler id (below).
+	 */
 	exe, err := pathcache.LookPath(compiler)
 	if err != nil {
 		return cache.ActionID{}, false
@@ -3420,11 +3562,13 @@ func (b *Builder) gccCompilerID(compiler string) (id cache.ActionID, ok bool) {
 	Miss:
 	}
 
-	// Validation failed. Compute a new description (in buf) and compiler ID (in h).
-	// For now, there are only at most two filenames in the stat information.
-	// The first one is the compiler executable we invoke.
-	// The second is the underlying compiler as reported by -v -###
-	// (see b.gccToolIDPrefix implementation in buildid.go).
+	/**
+	 * Validation failed. Compute a new description (in buf) and compiler ID (in h).
+	 * For now, there are only at most two filenames in the stat information.
+	 * The first one is the compiler executable we invoke.
+	 * The second is the underlying compiler as reported by -v -###
+	 * (see b.gccToolIDPrefix implementation in buildid.go).
+	 */
 	toolID, exe2, err := b.gccToolID(compiler, "c")
 	if err != nil {
 		return cache.ActionID{}, false
@@ -3493,11 +3637,13 @@ func (b *Builder) gccArchArgs() []string {
 			return append(args, "-msoft-float")
 		}
 	case "loong64":
-		// On loong64, gcc and clang enable relaxation optimization by default, forcing
-		// Go to handle corresponding relocations. Otherwise, it can lead to unreachable
-		// jump instructions and an excessive number of temporary symbols in the findfunc
-		// table. We added the -mno-relax option to disable relaxation optimization in the
-		// cgo code to ensure that Go doesn't encounter errors without additional processing.
+		/**
+		 * On loong64, gcc and clang enable relaxation optimization by default, forcing
+		 * Go to handle corresponding relocations. Otherwise, it can lead to unreachable
+		 * jump instructions and an excessive number of temporary symbols in the findfunc
+		 * table. We added the -mno-relax option to disable relaxation optimization in the
+		 * cgo code to ensure that Go doesn't encounter errors without additional processing.
+		 */
 		return []string{"-mabi=lp64d", "-mno-relax"}
 	case "ppc64":
 		if cfg.Goos == "aix" {
@@ -3507,12 +3653,14 @@ func (b *Builder) gccArchArgs() []string {
 	return nil
 }
 
-// envList returns the value of the given environment variable broken
-// into fields, using the default value when the variable is empty.
-//
-// The environment variable must be quoted correctly for
-// quoted.Split. This should be done before building
-// anything, for example, in BuildInit.
+/**
+ * envList returns the value of the given environment variable broken
+ * into fields, using the default value when the variable is empty.
+ *
+ * The environment variable must be quoted correctly for
+ * quoted.Split. This should be done before building
+ * anything, for example, in BuildInit.
+ */
 func envList(key, def string) []string {
 	v := cfg.Getenv(key)
 	if v == "" {
@@ -3568,9 +3716,11 @@ type pkgSources struct {
 	runCgoPr *runCgoProvider
 }
 
-// packageSources returns the Go, assembly, and C source files to compile or
-// analyze for action a, incorporating outputs from any cover or cgo dependency
-// actions.
+/**
+ * packageSources returns the Go, assembly, and C source files to compile or
+ * analyze for action a, incorporating outputs from any cover or cgo dependency
+ * actions.
+ */
 func packageSources(a *Action) pkgSources {
 	p := a.Package
 	var coverPr *coverProvider
@@ -3598,9 +3748,11 @@ func packageSources(a *Action) pkgSources {
 		if runCgoPr == nil {
 			base.Fatalf("internal error: could not find runCgoProvider")
 		}
-		// In a package using cgo, cgo compiles the C, C++ and assembly files with gcc.
-		// Exceptions: cgo -binding does not use a C compiler, and runtime/cgo bridges
-		// the cgo and non-cgo worlds so gcc only compiles its gcc_* assembly files.
+		/**
+		 * In a package using cgo, cgo compiles the C, C++ and assembly files with gcc.
+		 * Exceptions: cgo -binding does not use a C compiler, and runtime/cgo bridges
+		 * the cgo and non-cgo worlds so gcc only compiles its gcc_* assembly files.
+		 */
 		cfiles = nil
 		if runCgoPr.replaceGoFiles {
 			gofiles = nil
@@ -3701,12 +3853,14 @@ func (b *Builder) runCgo(_ context.Context, a *Action, cover bool) error {
 		return b.runCgoBinding(a, sh, objdir, cgofiles, pcLDFLAGS, cover)
 	}
 
-	// Run SWIG on each .swig and .swigcxx file.
-	// Each run will generate two files, a .go file and a .c or .cxx file.
-	// The .go file will use import "C" and is to be processed by cgo.
-	// For -cover test or build runs, this needs to happen after the cover
-	// tool is run; we don't want to instrument swig-generated Go files,
-	// see issue #64661.
+	/**
+	 * Run SWIG on each .swig and .swigcxx file.
+	 * Each run will generate two files, a .go file and a .c or .cxx file.
+	 * The .go file will use import "C" and is to be processed by cgo.
+	 * For -cover test or build runs, this needs to happen after the cover
+	 * tool is run; we don't want to instrument swig-generated Go files,
+	 * see issue #64661.
+	 */
 	if p.UsesSwig() {
 		if err := b.swig(a, objdir, pcCFLAGS); err != nil {
 			return err
@@ -3729,9 +3883,11 @@ func (b *Builder) runCgo(_ context.Context, a *Action, cover bool) error {
 		cgoLDFLAGS = append(cgoLDFLAGS, "-lobjc")
 	}
 
-	// Likewise for Fortran, except there are many Fortran compilers.
-	// Support gfortran out of the box and let others pass the correct link options
-	// via CGO_LDFLAGS
+	/**
+	 * Likewise for Fortran, except there are many Fortran compilers.
+	 * Support gfortran out of the box and let others pass the correct link options
+	 * via CGO_LDFLAGS
+	 */
 	if len(p.FFiles) > 0 {
 		fc := cfg.Getenv("FC")
 		if fc == "" {
@@ -3742,21 +3898,23 @@ func (b *Builder) runCgo(_ context.Context, a *Action, cover bool) error {
 		}
 	}
 
-	// Scrutinize CFLAGS and related for flags that might cause
-	// problems if we are using internal linking (for example, use of
-	// plugins, LTO, etc) by calling a helper routine that builds on
-	// the existing CGO flags allow-lists. If we see anything
-	// suspicious, emit a special token file "preferlinkext" (known to
-	// the linker) in the object file to signal the that it should not
-	// try to link internally and should revert to external linking.
-	// The token we pass is a suggestion, not a mandate; if a user is
-	// explicitly asking for a specific linkmode via the "-linkmode"
-	// flag, the token will be ignored. NB: in theory we could ditch
-	// the token approach and just pass a flag to the linker when we
-	// eventually invoke it, and the linker flag could then be
-	// documented (although coming up with a simple explanation of the
-	// flag might be challenging). For more context see issues #58619,
-	// #58620, and #58848.
+	/**
+	 * Scrutinize CFLAGS and related for flags that might cause
+	 * problems if we are using internal linking (for example, use of
+	 * plugins, LTO, etc) by calling a helper routine that builds on
+	 * the existing CGO flags allow-lists. If we see anything
+	 * suspicious, emit a special token file "preferlinkext" (known to
+	 * the linker) in the object file to signal the that it should not
+	 * try to link internally and should revert to external linking.
+	 * The token we pass is a suggestion, not a mandate; if a user is
+	 * explicitly asking for a specific linkmode via the "-linkmode"
+	 * flag, the token will be ignored. NB: in theory we could ditch
+	 * the token approach and just pass a flag to the linker when we
+	 * eventually invoke it, and the linker flag could then be
+	 * documented (although coming up with a simple explanation of the
+	 * flag might be challenging). For more context see issues #58619,
+	 * #58620, and #58848.
+	 */
 	flagSources := []string{"CGO_CPPFLAGS", "CGO_CFLAGS", "CGO_CXXFLAGS", "CGO_FFLAGS"}
 	flagLists := [][]string{cgoCPPFLAGS, cgoCFLAGS, cgoCXXFLAGS, cgoFFLAGS}
 	notCompatibleWithInternalLinking := flagsNotCompatibleWithInternalLinking(flagSources, flagLists)
@@ -3819,10 +3977,12 @@ func (b *Builder) runCgoBinding(a *Action, sh *Shell, objdir string, cgofiles, p
 	cgoLDFLAGS = append(cgoLDFLAGS, pcLDFLAGS...)
 	notCompatibleWithInternalLinking := checkLinkerFlagsForInternalLink("CGO_LDFLAGS", "CGO_LDFLAGS", cgoLDFLAGS) != nil
 
-	// Put the rewritten GoFiles first, followed by _cgo_gotypes.go,
-	// then the rewritten CgoFiles, so that CompiledGoFiles matches
-	// the traditional cgo layout where CompiledGoFiles[len(p.GoFiles)]
-	// is _cgo_gotypes.go (relied on by x/tools/go/packages).
+	/**
+	 * Put the rewritten GoFiles first, followed by _cgo_gotypes.go,
+	 * then the rewritten CgoFiles, so that CompiledGoFiles matches
+	 * the traditional cgo layout where CompiledGoFiles[len(p.GoFiles)]
+	 * is _cgo_gotypes.go (relied on by x/tools/go/packages).
+	 */
 	var gofiles []string
 	for _, fn := range srcGoFiles {
 		f := strings.TrimSuffix(filepath.Base(fn), ".go")
@@ -3860,16 +4020,18 @@ func (b *Builder) execCgo(a *Action, sh *Shell, objdir string, cgoflags, cgofile
 		cgoflags = append(cgoflags, "-import_syscall=false")
 	}
 
-	// pr.LDFLAGS, which includes p.CgoLDFLAGS, can be very long.
-	// Pass it to cgo on the command line, so that we use a
-	// response file if necessary.
-	//
-	// These flags are recorded in the generated _cgo_gotypes.go file
-	// using //go:cgo_ldflag directives, the compiler records them in the
-	// object file for the package, and then the Go linker passes them
-	// along to the host linker. At this point in the code, pr.LDFLAGS
-	// consists of the original $CGO_LDFLAGS (unchecked) and all the
-	// flags put together from source code (checked).
+	/**
+	 * pr.LDFLAGS, which includes p.CgoLDFLAGS, can be very long.
+	 * Pass it to cgo on the command line, so that we use a
+	 * response file if necessary.
+	 *
+	 * These flags are recorded in the generated _cgo_gotypes.go file
+	 * using //go:cgo_ldflag directives, the compiler records them in the
+	 * object file for the package, and then the Go linker passes them
+	 * along to the host linker. At this point in the code, pr.LDFLAGS
+	 * consists of the original $CGO_LDFLAGS (unchecked) and all the
+	 * flags put together from source code (checked).
+	 */
 	cgoenv := b.cCompilerEnv()
 	cgoenv = append(cgoenv, cfgChangedEnv...)
 	var ldflagsOption []string
@@ -3901,9 +4063,11 @@ func (b *Builder) execCgo(a *Action, sh *Shell, objdir string, cgoflags, cgofile
 
 	switch cfg.BuildBuildmode {
 	case "c-archive", "c-shared":
-		// Tell cgo that if there are any exported functions
-		// it should generate a header file that C code can
-		// #include.
+		/**
+		 * Tell cgo that if there are any exported functions
+		 * it should generate a header file that C code can
+		 * #include.
+		 */
 		cgoflags = append(cgoflags, "-exportheader="+objdir+"_cgo_install.h")
 	}
 
@@ -3938,12 +4102,14 @@ func (b *Builder) execCgo(a *Action, sh *Shell, objdir string, cgoflags, cgofile
 }
 
 func (b *Builder) processCgoOutputs(a *Action, runCgoProvider *runCgoProvider, cgoExe, objdir string) (outGo, outObj []string, err error) {
-	// TODO(matloob): Pretty much the only thing this function is doing is
-	// producing the dynimport go files. But we should be able to compile
-	// those separately from the package itself: we just need to get the
-	// compiled output to the linker. That means that we can remove the
-	// dependency of this build action on the outputs of the cgo compile actions
-	// (though we'd still need to depend on the runCgo action of course).
+	/**
+	 * TODO(matloob): Pretty much the only thing this function is doing is
+	 * producing the dynimport go files. But we should be able to compile
+	 * those separately from the package itself: we just need to get the
+	 * compiled output to the linker. That means that we can remove the
+	 * dependency of this build action on the outputs of the cgo compile actions
+	 * (though we'd still need to depend on the runCgo action of course).
+	 */
 
 	sh := b.Shell(a)
 
@@ -3998,11 +4164,13 @@ func (b *Builder) processCgoOutputs(a *Action, runCgoProvider *runCgoProvider, c
 		}
 	}
 
-	// Double check the //go:cgo_ldflag comments in the generated files.
-	// The compiler only permits such comments in files whose base name
-	// starts with "_cgo_". Make sure that the comments in those files
-	// are safe. This is a backstop against people somehow smuggling
-	// such a comment into a file generated by cgo.
+	/**
+	 * Double check the //go:cgo_ldflag comments in the generated files.
+	 * The compiler only permits such comments in files whose base name
+	 * starts with "_cgo_". Make sure that the comments in those files
+	 * are safe. This is a backstop against people somehow smuggling
+	 * such a comment into a file generated by cgo.
+	 */
 	if cfg.BuildToolchainName == "gc" && !cfg.BuildN {
 		var flags []string
 		for _, f := range slices.Concat(runCgoProvider.goFiles, outGo) {
@@ -4079,13 +4247,15 @@ func (b *Builder) processCgoOutputs(a *Action, runCgoProvider *runCgoProvider, c
 	return outGo, outObj, nil
 }
 
-// flagsNotCompatibleWithInternalLinking scans the list of cgo
-// compiler flags (C/C++/Fortran) looking for flags that might cause
-// problems if the build in question uses internal linking. The
-// primary culprits are use of plugins or use of LTO, but we err on
-// the side of caution, supporting only those flags that are on the
-// allow-list for safe flags from security perspective. Return is TRUE
-// if a sensitive flag is found, FALSE otherwise.
+/**
+ * flagsNotCompatibleWithInternalLinking scans the list of cgo
+ * compiler flags (C/C++/Fortran) looking for flags that might cause
+ * problems if the build in question uses internal linking. The
+ * primary culprits are use of plugins or use of LTO, but we err on
+ * the side of caution, supporting only those flags that are on the
+ * allow-list for safe flags from security perspective. Return is TRUE
+ * if a sensitive flag is found, FALSE otherwise.
+ */
 func flagsNotCompatibleWithInternalLinking(sourceList []string, flagListList [][]string) bool {
 	for i := range sourceList {
 		sn := sourceList[i]
@@ -4097,11 +4267,13 @@ func flagsNotCompatibleWithInternalLinking(sourceList []string, flagListList [][
 	return false
 }
 
-// dynimport creates a Go source file named importGo containing
-// //go:cgo_import_dynamic directives for each symbol or library
-// dynamically imported by the object files outObj.
-// dynOutGo, if not empty, is a new Go file to build as part of the package.
-// dynOutObj, if not empty, is a new file to add to the generated archive.
+/**
+ * dynimport creates a Go source file named importGo containing
+ * //go:cgo_import_dynamic directives for each symbol or library
+ * dynamically imported by the object files outObj.
+ * dynOutGo, if not empty, is a new Go file to build as part of the package.
+ * dynOutObj, if not empty, is a new file to add to the generated archive.
+ */
 func (b *Builder) dynimport(a *Action, objdir, cgoObjdir, importGo, cgoExe string, cflags, cgoLDFLAGS, outObj []string) (dynOutGo, dynOutObj string, err error) {
 	p := a.Package
 	sh := b.Shell(a)
@@ -4161,12 +4333,14 @@ func (b *Builder) dynimport(a *Action, objdir, cgoObjdir, importGo, cgoExe strin
 		}
 	}
 	if err := b.gccld(a, objdir, dynobj, ldflags, linkobj); err != nil {
-		// We only need this information for internal linking.
-		// If this link fails, mark the object as requiring
-		// external linking. This link can fail for things like
-		// syso files that have unexpected dependencies.
-		// cmd/link explicitly looks for the name "dynimportfail".
-		// See issue #52863.
+		/**
+		 * We only need this information for internal linking.
+		 * If this link fails, mark the object as requiring
+		 * external linking. This link can fail for things like
+		 * syso files that have unexpected dependencies.
+		 * cmd/link explicitly looks for the name "dynimportfail".
+		 * See issue #52863.
+		 */
 		fail := objdir + "dynimportfail"
 		if err := sh.writeFile(fail, nil); err != nil {
 			return "", "", err
@@ -4186,9 +4360,11 @@ func (b *Builder) dynimport(a *Action, objdir, cgoObjdir, importGo, cgoExe strin
 	return importGo, "", nil
 }
 
-// Run SWIG on all SWIG input files.
-// TODO: Don't build a shared library, once SWIG emits the necessary
-// pragmas for external linking.
+/**
+ * Run SWIG on all SWIG input files.
+ * TODO: Don't build a shared library, once SWIG emits the necessary
+ * pragmas for external linking.
+ */
 func (b *Builder) swig(a *Action, objdir string, pcCFLAGS []string) error {
 	p := a.Package
 
@@ -4403,14 +4579,16 @@ func (b *Builder) swigOne(a *Action, file, objdir string, pcCFLAGS []string, cxx
 		return err
 	}
 
-	// If the input was x.swig, the output is x.go in the objdir.
-	// But there might be an x.go in the original dir too, and if it
-	// uses cgo as well, cgo will be processing both and will
-	// translate both into x.cgo1.go in the objdir, overwriting one.
-	// Rename x.go to _x_swig.go (newGoFile) to avoid this problem.
-	// We ignore files in the original dir that begin with underscore
-	// so _x_swig.go cannot conflict with an original file we were
-	// going to compile.
+	/**
+	 * If the input was x.swig, the output is x.go in the objdir.
+	 * But there might be an x.go in the original dir too, and if it
+	 * uses cgo as well, cgo will be processing both and will
+	 * translate both into x.cgo1.go in the objdir, overwriting one.
+	 * Rename x.go to _x_swig.go (newGoFile) to avoid this problem.
+	 * We ignore files in the original dir that begin with underscore
+	 * so _x_swig.go cannot conflict with an original file we were
+	 * going to compile.
+	 */
 	goFile := objdir + base + ".go"
 	if cfg.BuildX || cfg.BuildN {
 		sh.ShowCmd("", "mv %s %s", goFile, newGoFile)
@@ -4447,14 +4625,16 @@ func swigOneOutputs(file, objdir string, cxx bool) (outGo, outC string) {
 
 // disableBuildID adjusts a linker command line to avoid creating a
 // build ID when creating an object file rather than an executable or
-// shared library. Some systems, such as Ubuntu, always add
-// --build-id to every link, but we don't want a build ID when we are
-// producing an object file. On some of those system a plain -r (not
-// -Wl,-r) will turn off --build-id, but clang 3.0 doesn't support a
-// plain -r. I don't know how to turn off --build-id when using clang
-// other than passing a trailing --build-id=none. So that is what we
-// do, but only on systems likely to support it, which is to say,
-// systems that normally use gold or the GNU linker.
+/**
+ * shared library. Some systems, such as Ubuntu, always add
+ * --build-id to every link, but we don't want a build ID when we are
+ * producing an object file. On some of those system a plain -r (not
+ * -Wl,-r) will turn off --build-id, but clang 3.0 doesn't support a
+ * plain -r. I don't know how to turn off --build-id when using clang
+ * other than passing a trailing --build-id=none. So that is what we
+ * do, but only on systems likely to support it, which is to say,
+ * systems that normally use gold or the GNU linker.
+ */
 func (b *Builder) disableBuildID(ldflags []string) []string {
 	switch cfg.Goos {
 	case "android", "dragonfly", "linux", "netbsd":
@@ -4463,9 +4643,11 @@ func (b *Builder) disableBuildID(ldflags []string) []string {
 	return ldflags
 }
 
-// mkAbsFiles converts files into a list of absolute files,
-// assuming they were originally relative to dir,
-// and returns that new list.
+/**
+ * mkAbsFiles converts files into a list of absolute files,
+ * assuming they were originally relative to dir,
+ * and returns that new list.
+ */
 func mkAbsFiles(dir string, files []string) []string {
 	abs := make([]string, len(files))
 	for i, f := range files {
@@ -4477,14 +4659,16 @@ func mkAbsFiles(dir string, files []string) []string {
 	return abs
 }
 
-// trimObjdir returns the list of files, with the names of those in
-// objdir made relative to it.
-//
-// Files generated by cgo live in objdir, whose name varies from run
-// to run. Vet records the names of the files it parses in the export
-// data of its .vetx file, so naming them relative to objdir, and
-// running vet in that directory, makes the .vetx file deterministic
-// (as with the compiler's -trimpath). See go.dev/issue/82758.
+/**
+ * trimObjdir returns the list of files, with the names of those in
+ * objdir made relative to it.
+ *
+ * Files generated by cgo live in objdir, whose name varies from run
+ * to run. Vet records the names of the files it parses in the export
+ * data of its .vetx file, so naming them relative to objdir, and
+ * running vet in that directory, makes the .vetx file deterministic
+ * (as with the compiler's -trimpath). See go.dev/issue/82758.
+ */
 func trimObjdir(objdir string, files []string) []string {
 	for i, f := range files {
 		if rel, ok := strings.CutPrefix(f, objdir); ok && objdir != "" {
@@ -4503,13 +4687,15 @@ func actualFiles(files []string) []string {
 	return a
 }
 
-// passLongArgsInResponseFiles modifies cmd such that, for
-// certain programs, long arguments are passed in "response files", a
-// file on disk with the arguments, with one arg per line. An actual
-// argument starting with '@' means that the rest of the argument is
-// a filename of arguments to expand.
-//
-// See issues 18468 (Windows) and 37768 (Darwin).
+/**
+ * passLongArgsInResponseFiles modifies cmd such that, for
+ * certain programs, long arguments are passed in "response files", a
+ * file on disk with the arguments, with one arg per line. An actual
+ * argument starting with '@' means that the rest of the argument is
+ * a filename of arguments to expand.
+ *
+ * See issues 18468 (Windows) and 37768 (Darwin).
+ */
 func passLongArgsInResponseFiles(cmd *exec.Cmd) (cleanup func()) {
 	cleanup = func() {} // no cleanup by default
 
@@ -4547,9 +4733,11 @@ func passLongArgsInResponseFiles(cmd *exec.Cmd) (cleanup func()) {
 }
 
 func useResponseFile(path string, argLen int) bool {
-	// Unless the program uses objabi.Flagparse, which understands
-	// response files, don't use response files.
-	// TODO: Note that other toolchains like CC are missing here for now.
+	/**
+	 * Unless the program uses objabi.Flagparse, which understands
+	 * response files, don't use response files.
+	 * TODO: Note that other toolchains like CC are missing here for now.
+	 */
 	prog := strings.TrimSuffix(filepath.Base(path), ".exe")
 	switch prog {
 	case "compile", "link", "cgo", "asm", "cover", "pack":

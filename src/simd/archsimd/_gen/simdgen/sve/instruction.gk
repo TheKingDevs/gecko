@@ -2,36 +2,38 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package sve loads ARM64 SVE / SVE2 instruction definitions from the ARM A64
-// ISA XML files and emits them as simdgen unify values.
-// TODO: merge with the arm64 package, the approach taken here should take over
-// the NEON loader.
-// TODO: merge with x/arch/arm64/instgen?
-//
-// SVE registers are "scalable": their total bit width is the hardware
-// implementation-defined vector length rather than a fixed 128/256/512 bits. So
-// emitted vector operands carry only a base type and an element width, without a
-// fixed bits/lanes count.
-//
-// Arrangement is per-operand. An SVE instruction template such as
-//
-//	ADD  <Zdn>.<T>, <Pg>/M, <Zdn>.<T>, <Zm>.<T>
-//
-// stands for a family of concrete instructions, one per value of the <T>
-// arrangement symbol. simdgen enumerates them by resolving each operand's
-// arrangement symbol from the section's explanations. Different symbols can be
-// encoded in the same instruction field but interpreted differently, the
-// loader also takes care of this.
-//
-// It emits register, mask, immediate, memory and special operands.
-// Memory and special operands are opaque at this moment.
-// Register-list operands are not modeled yet, except for single-register lists,
-// so instructions carrying one are skipped (TODO); see classify.
-//
-// TODO: Peepholes might need the structure of memory operands, implement it?
-// TODO: special operands are like registers with indexing, prefetch ops, etc.
-// They seem too specialized that we might want to manually implment them instead
-// of via simdgen, but we can revisit this.
+/**
+ * Package sve loads ARM64 SVE / SVE2 instruction definitions from the ARM A64
+ * ISA XML files and emits them as simdgen unify values.
+ * TODO: merge with the arm64 package, the approach taken here should take over
+ * the NEON loader.
+ * TODO: merge with x/arch/arm64/instgen?
+ *
+ * SVE registers are "scalable": their total bit width is the hardware
+ * implementation-defined vector length rather than a fixed 128/256/512 bits. So
+ * emitted vector operands carry only a base type and an element width, without a
+ * fixed bits/lanes count.
+ *
+ * Arrangement is per-operand. An SVE instruction template such as
+ *
+ * 	ADD  <Zdn>.<T>, <Pg>/M, <Zdn>.<T>, <Zm>.<T>
+ *
+ * stands for a family of concrete instructions, one per value of the <T>
+ * arrangement symbol. simdgen enumerates them by resolving each operand's
+ * arrangement symbol from the section's explanations. Different symbols can be
+ * encoded in the same instruction field but interpreted differently, the
+ * loader also takes care of this.
+ *
+ * It emits register, mask, immediate, memory and special operands.
+ * Memory and special operands are opaque at this moment.
+ * Register-list operands are not modeled yet, except for single-register lists,
+ * so instructions carrying one are skipped (TODO); see classify.
+ *
+ * TODO: Peepholes might need the structure of memory operands, implement it?
+ * TODO: special operands are like registers with indexing, prefetch ops, etc.
+ * They seem too specialized that we might want to manually implment them instead
+ * of via simdgen, but we can revisit this.
+ */
 package sve
 
 import (
@@ -42,16 +44,20 @@ import (
 	"golang.org/x/arch/arm64/instgen/xmlspec"
 )
 
-// signedImmRe matches an [Instruction.brief] that describes a signed/unsigned *immediate*
-// (e.g. DUP/CPY "Move signed integer immediate ..."). There the signedness is a
-// property of the immediate encoding, not of the vector lane, so such ops are
-// signedness-agnostic.
+/**
+ * signedImmRe matches an [Instruction.brief] that describes a signed/unsigned *immediate*
+ * (e.g. DUP/CPY "Move signed integer immediate ..."). There the signedness is a
+ * property of the immediate encoding, not of the vector lane, so such ops are
+ * signedness-agnostic.
+ */
 var signedImmRe = regexp.MustCompile(`(un)?signed(\s+\w+)?\s+immediate`)
 
-// reZReg and rePReg detect a Z (scalable vector) or P (predicate) register in an
-// assembly template, used to choose the Gecko opcode prefix (see goOpPrefix). The
-// [^/] guard excludes the /<ZM> predication qualifier, which is not a Z register.
-// Copied from x/arch/arm64/instgen/xmlspec.
+/**
+ * reZReg and rePReg detect a Z (scalable vector) or P (predicate) register in an
+ * assembly template, used to choose the Gecko opcode prefix (see goOpPrefix). The
+ * [^/] guard excludes the /<ZM> predication qualifier, which is not a Z register.
+ * Copied from x/arch/arm64/instgen/xmlspec.
+ */
 var (
 	reZReg = regexp.MustCompile(`(^|[^/])<Z[A-Za-z1-9]+>`)
 	rePReg = regexp.MustCompile(`<P[A-Za-z1-9]+>`)
@@ -60,41 +66,51 @@ var (
 // Instruction is a *logical* SVE instruction, one per iclass.
 type Instruction struct {
 	xmlspec.Instruction
-	// iclass is the specific class this logical instruction represents.
-	// A raw xmlspec.Instruction can hold several iclasses with distinct mnemonics.
-	// If nil, the first iclass is used.
+	/**
+	 * iclass is the specific class this logical instruction represents.
+	 * A raw xmlspec.Instruction can hold several iclasses with distinct mnemonics.
+	 * If nil, the first iclass is used.
+	 */
 	iclass        *xmlspec.Iclass
 	mnemonicCache string
-	// predVariants is set on the unpredicated instruction of a
-	// predicated/unpredicated pair (see [groupPredicationForms]), one entry per
-	// predicated machine op the pair implies. It is nil for an instruction that
-	// comes in one form only.
+	/**
+	 * predVariants is set on the unpredicated instruction of a
+	 * predicated/unpredicated pair (see [groupPredicationForms]), one entry per
+	 * predicated machine op the pair implies. It is nil for an instruction that
+	 * comes in one form only.
+	 */
 	predVariants []predVariant
 }
 
-// predVariant is one predicated encoding of an operation, as seen from its
-// unpredicated sibling: the governing-predicate qualifiers it offers ("M", "Z",
-// or "MZ" for an encoding written <Pg>/<ZM>, which supports either) and its
-// register symbols, in the same order as the sibling's own results and
-// non-predicate inputs.
-//
-// One encoding can imply several machine ops — one per qualifier — but they
-// share these symbols, because they are the same encoding. A second entry would
-// mean a genuinely separate predicated encoding, which no paired operation in
-// the ISA has today; the list exists so that such an encoding could be
-// described with its own symbols rather than collapsed onto the first one's.
+/**
+ * predVariant is one predicated encoding of an operation, as seen from its
+ * unpredicated sibling: the governing-predicate qualifiers it offers ("M", "Z",
+ * or "MZ" for an encoding written <Pg>/<ZM>, which supports either) and its
+ * register symbols, in the same order as the sibling's own results and
+ * non-predicate inputs.
+ *
+ * One encoding can imply several machine ops — one per qualifier — but they
+ * share these symbols, because they are the same encoding. A second entry would
+ * mean a genuinely separate predicated encoding, which no paired operation in
+ * the ISA has today; the list exists so that such an encoding could be
+ * described with its own symbols rather than collapsed onto the first one's.
+ */
 type predVariant struct {
 	quals       string
 	outRegNames []string
 	inRegNames  []string
-	// cpuFeature is the predicated sibling encoding's own feature level. It can
-	// sit below the carrier's: the unpredicated integer MUL is SVE2 while its
-	// predicated sibling is baseline SVE, making the operation available on SVE
-	// with the unpredicated encoding a feature-gated upgrade.
+	/**
+	 * cpuFeature is the predicated sibling encoding's own feature level. It can
+	 * sit below the carrier's: the unpredicated integer MUL is SVE2 while its
+	 * predicated sibling is baseline SVE, making the operation available on SVE
+	 * with the unpredicated encoding a feature-gated upgrade.
+	 */
 	cpuFeature string
-	// predAsmPos is the assembly position of the encoding's governing
-	// predicate: 1 on every encoding grouped today, but recorded rather than
-	// assumed — PTEST, with no destination, governs from position 0.
+	/**
+	 * predAsmPos is the assembly position of the encoding's governing
+	 * predicate: 1 on every encoding grouped today, but recorded rather than
+	 * assumed — PTEST, with no destination, governs from position 0.
+	 */
 	predAsmPos int
 }
 
@@ -178,10 +194,12 @@ func (inst *Instruction) cpuFeature() string {
 	}
 }
 
-// goOpPrefix returns the Gecko opcode prefix: "Z" if the instruction uses a
-// scalable vector register, else "P" if it uses a predicate register, else "".
-// So the Gecko opcode is goOpPrefix()+mnemonic, e.g. ZADD but PPTRUE. Matches
-// x/arch/arm64/instgen/xmlspec.goOpcodePrefix.
+/**
+ * goOpPrefix returns the Gecko opcode prefix: "Z" if the instruction uses a
+ * scalable vector register, else "P" if it uses a predicate register, else "".
+ * So the Gecko opcode is goOpPrefix()+mnemonic, e.g. ZADD but PPTRUE. Matches
+ * x/arch/arm64/instgen/xmlspec.goOpcodePrefix.
+ */
 func (inst *Instruction) goOpPrefix() string {
 	ic := inst.ic()
 	if ic == nil {
@@ -203,17 +221,19 @@ func (inst *Instruction) goOpPrefix() string {
 	}
 }
 
-// laneIsFloat reports whether the given operand's vector lane holds
-// floating-point values.
-//
-// The int<->float conversions have different lane types on input and output, and the
-// operand's role selects which side this is:
-//
-//   - int->float (SCVTF/SCVTFLT, UCVTF/UCVTFLT): destination float, source int.
-//   - float->int (FCVTZS/FCVTZU and narrowing, FLOGB): destination int, source
-//     float.
-//
-// Every other instruction is uniform, i.e. all lanes the same type.
+/**
+ * laneIsFloat reports whether the given operand's vector lane holds
+ * floating-point values.
+ *
+ * The int<->float conversions have different lane types on input and output, and the
+ * operand's role selects which side this is:
+ *
+ *   - int->float (SCVTF/SCVTFLT, UCVTF/UCVTFLT): destination float, source int.
+ *   - float->int (FCVTZS/FCVTZU and narrowing, FLOGB): destination int, source
+ *     float.
+ *
+ * Every other instruction is uniform, i.e. all lanes the same type.
+ */
 func (inst *Instruction) laneIsFloat(op *Operand) bool {
 	switch op.Class {
 	case "vreg", "greg", "fpreg":
@@ -232,17 +252,21 @@ func (inst *Instruction) laneIsFloat(op *Operand) bool {
 	return isFloatBrief(inst.brief())
 }
 
-// bitwise reports whether this instruction is a bitwise operation, which the
-// spec's brief description spells with a "Bitwise " prefix (mirroring the NEON
-// loader's test). A bitwise vector encoding is written .D but is element-width
-// agnostic: any lane view of it is valid.
+/**
+ * bitwise reports whether this instruction is a bitwise operation, which the
+ * spec's brief description spells with a "Bitwise " prefix (mirroring the NEON
+ * loader's test). A bitwise vector encoding is written .D but is element-width
+ * agnostic: any lane view of it is valid.
+ */
 func (inst *Instruction) bitwise() bool {
 	return strings.HasPrefix(inst.brief(), "Bitwise ")
 }
 
-// isFloatBrief reports whether a brief description names a floating-point type.
-// SVE spells these as "floating-point", "bfloat", or an "X-precision" (half /
-// single / double / 8-bit) qualifier.
+/**
+ * isFloatBrief reports whether a brief description names a floating-point type.
+ * SVE spells these as "floating-point", "bfloat", or an "X-precision" (half /
+ * single / double / 8-bit) qualifier.
+ */
 func isFloatBrief(brief string) bool {
 	b := strings.ToLower(brief)
 	return strings.Contains(b, "floating-point") ||
@@ -250,21 +274,23 @@ func isFloatBrief(brief string) bool {
 		strings.Contains(b, "precision")
 }
 
-// signedness reports whether an integer instruction interprets its lanes as
-// signed, unsigned, or agnostic, so the loader emits only the signedness the
-// hardware actually implements, not spurious values. Many low-half/bitwise
-// ops, e.g. ADD, SUB, MUL, EOR, etc., are genuinely agnostic.
-// others are signedness-specific, e.g. SMAX vs UMAX, SDIV vs UDIV,
-// the int<->float converts, etc.
-//
-// The signal is the instruction's brief description, which names the signedness
-// for the specific ops ("Signed maximum", "Unsigned divide", "Signed integer
-// convert ...") and omits it for the agnostic ones.
-//
-// Two adjustments: a brief describing a signed/unsigned *immediate*
-// (DUP/CPY) is about the immediate, not the lane, so it stays agnostic; and the
-// shift-right family and FLOGB name their signedness differently (arithmetic vs
-// logical shift; "logarithm as integer") and are handled explicitly.
+/**
+ * signedness reports whether an integer instruction interprets its lanes as
+ * signed, unsigned, or agnostic, so the loader emits only the signedness the
+ * hardware actually implements, not spurious values. Many low-half/bitwise
+ * ops, e.g. ADD, SUB, MUL, EOR, etc., are genuinely agnostic.
+ * others are signedness-specific, e.g. SMAX vs UMAX, SDIV vs UDIV,
+ * the int<->float converts, etc.
+ *
+ * The signal is the instruction's brief description, which names the signedness
+ * for the specific ops ("Signed maximum", "Unsigned divide", "Signed integer
+ * convert ...") and omits it for the agnostic ones.
+ *
+ * Two adjustments: a brief describing a signed/unsigned *immediate*
+ * (DUP/CPY) is about the immediate, not the lane, so it stays agnostic; and the
+ * shift-right family and FLOGB name their signedness differently (arithmetic vs
+ * logical shift; "logarithm as integer") and are handled explicitly.
+ */
 func (inst *Instruction) signedness() string {
 	switch inst.mnemonic() {
 	case "ASR", "ASRD", "ASRR", "FLOGB": // arithmetic (sign-propagating) / signed exponent
@@ -285,11 +311,13 @@ func (inst *Instruction) signedness() string {
 	return ""
 }
 
-// integerSignedness returns the signed/unsigned base variants to enumerate for
-// the instruction's integer lanes: the single value fixed by signedness for a
-// signedness-specific op, both {"int","uint"} for an agnostic op with an integer
-// lane (simdgen narrows later via the Gecko op definitions), or a single no-op pass
-// when there are no integer lanes.
+/**
+ * integerSignedness returns the signed/unsigned base variants to enumerate for
+ * the instruction's integer lanes: the single value fixed by signedness for a
+ * signedness-specific op, both {"int","uint"} for an agnostic op with an integer
+ * lane (simdgen narrows later via the Gecko op definitions), or a single no-op pass
+ * when there are no integer lanes.
+ */
 func (inst *Instruction) integerSignedness(ops []Operand) []string {
 	switch inst.signedness() {
 	case "int":
@@ -325,12 +353,14 @@ func (inst *Instruction) findExplanation(link string) *xmlspec.Explanation {
 	return nil
 }
 
-// symbolIsGoverning reports whether this instruction's explanation for
-// register symbol name (e.g. "Pg") describes it as the governing predicate —
-// the spec writes "the governing scalable predicate register" for exactly the
-// symbols with that role. found reports whether any explanation names the
-// symbol at all. This is the authoritative classification; [buildOperandList]
-// cross-checks it against the syntactic <Pg>/qualifier signal.
+/**
+ * symbolIsGoverning reports whether this instruction's explanation for
+ * register symbol name (e.g. "Pg") describes it as the governing predicate —
+ * the spec writes "the governing scalable predicate register" for exactly the
+ * symbols with that role. found reports whether any explanation names the
+ * symbol at all. This is the authoritative classification; [buildOperandList]
+ * cross-checks it against the syntactic <Pg>/qualifier signal.
+ */
 func (inst *Instruction) symbolIsGoverning(name string) (governing, found bool) {
 	want := "<" + name + ">"
 	for i := range inst.Explanations.Explanations {
@@ -346,9 +376,11 @@ func (inst *Instruction) symbolIsGoverning(name string) (governing, found bool) 
 	return false, found
 }
 
-// explanationText returns the text of the explanation named link, with its
-// whitespace collapsed, e.g. "Is the immediate shift amount, in the range 0 to
-// number of bits per element minus 1, encoded in "tszh:tszl:imm3"."
+/**
+ * explanationText returns the text of the explanation named link, with its
+ * whitespace collapsed, e.g. "Is the immediate shift amount, in the range 0 to
+ * number of bits per element minus 1, encoded in "tszh:tszl:imm3"."
+ */
 func (inst *Instruction) explanationText(link string) string {
 	e := inst.findExplanation(link)
 	if e == nil {
@@ -364,15 +396,17 @@ type arngRow struct {
 	bits int    // element width for this size (8/16/32/64)
 }
 
-// resolveArrangementTable returns the (size -> element width) rows for the
-// arrangement symbol encoded with the given link, read from its definition
-// table in encoding order. RESERVED and header rows (no valid element letter)
-// are dropped.
-//
-// Crucially, the size key is the shared encoding field, so different symbols
-// (<T> and <Tb>) that select on the same field line up by size. That is what
-// lets non-uniform (widening/narrowing) instructions like SUNPKHI give each
-// operand its own element width for the same encoded instruction.
+/**
+ * resolveArrangementTable returns the (size -> element width) rows for the
+ * arrangement symbol encoded with the given link, read from its definition
+ * table in encoding order. RESERVED and header rows (no valid element letter)
+ * are dropped.
+ *
+ * Crucially, the size key is the shared encoding field, so different symbols
+ * (<T> and <Tb>) that select on the same field line up by size. That is what
+ * lets non-uniform (widening/narrowing) instructions like SUNPKHI give each
+ * operand its own element width for the same encoded instruction.
+ */
 func (inst *Instruction) resolveArrangementTable(link string) []arngRow {
 	exp := inst.findExplanation(link)
 	if exp == nil {
@@ -380,9 +414,11 @@ func (inst *Instruction) resolveArrangementTable(link string) []arngRow {
 	}
 	var rows []arngRow
 	for i, row := range exp.Definition.Table.TGroup.TBody.Row {
-		// A row is keyed by all of its encoding fields: shifts by an
-		// immediate encode the element size in tszh:tszl, where the S row
-		// (01:xx) and the D row (1x:xx) agree on tszl alone.
+		/**
+		 * A row is keyed by all of its encoding fields: shifts by an
+		 * immediate encode the element size in tszh:tszl, where the S row
+		 * (01:xx) and the D row (1x:xx) agree on tszl alone.
+		 */
 		var size string
 		bits := 0
 		for _, entry := range row.Entries {
@@ -494,11 +530,13 @@ func (inst *Instruction) allEncodingOperands() [][]Operand {
 	return out
 }
 
-// fixMemoryDirection re-roles a load/store's data direction, which the operand
-// order does not reveal on its own. A store's destination is its memory operand
-// (unusually, at the end of the syntax, e.g. ST1B {<Zt>.<T>}, <Pg>, [<Xn|SP>]);
-// a load's destination is the transferred vector register (the memory is then a
-// source). Load/store is read from the brief description.
+/**
+ * fixMemoryDirection re-roles a load/store's data direction, which the operand
+ * order does not reveal on its own. A store's destination is its memory operand
+ * (unusually, at the end of the syntax, e.g. ST1B {<Zt>.<T>}, <Pg>, [<Xn|SP>]);
+ * a load's destination is the transferred vector register (the memory is then a
+ * source). Load/store is read from the brief description.
+ */
 func (inst *Instruction) fixMemoryDirection(ops []Operand) {
 	b := strings.ToLower(inst.brief())
 	store := strings.Contains(b, "store")
@@ -535,10 +573,12 @@ func hasClass(ops []Operand, class string) bool {
 	return false
 }
 
-// predicationVariants returns the governing-predicate qualifiers to emit for a
-// template: the predicate operand's own qualifier ("M" or "Z"), both when a
-// single encoding written "<Pg>/<ZM>" (MOVPRFX) selects merging or zeroing via a
-// bit, or a single no-op pass when the template has no governing predicate.
+/**
+ * predicationVariants returns the governing-predicate qualifiers to emit for a
+ * template: the predicate operand's own qualifier ("M" or "Z"), both when a
+ * single encoding written "<Pg>/<ZM>" (MOVPRFX) selects merging or zeroing via a
+ * bit, or a single no-op pass when the template has no governing predicate.
+ */
 func predicationVariants(ops []Operand) []string {
 	for i := range ops {
 		if ops[i].governing {
@@ -551,15 +591,17 @@ func predicationVariants(ops []Operand) []string {
 	return []string{""}
 }
 
-// predicationForm reports whether this encoding is the predicated or the
-// unpredicated form of an operation, as "predicated" / "unpredicated".
-//
-// It reads the encoding rather than the title: an encoding that takes a
-// governing predicate is the predicated one. SVE does also spell this out in
-// the title of an operation that has both forms ("ADD (vectors, predicated)"
-// and "ADD (vectors, unpredicated)"), and [predicationGroupKey] uses that to pair
-// them, but an operation that only comes predicated says nothing in its title —
-// both of ABS's encodings are titled plain "ABS".
+/**
+ * predicationForm reports whether this encoding is the predicated or the
+ * unpredicated form of an operation, as "predicated" / "unpredicated".
+ *
+ * It reads the encoding rather than the title: an encoding that takes a
+ * governing predicate is the predicated one. SVE does also spell this out in
+ * the title of an operation that has both forms ("ADD (vectors, predicated)"
+ * and "ADD (vectors, unpredicated)"), and [predicationGroupKey] uses that to pair
+ * them, but an operation that only comes predicated says nothing in its title —
+ * both of ABS's encodings are titled plain "ABS".
+ */
 func (inst *Instruction) predicationForm() string {
 	for _, ops := range inst.allEncodingOperands() {
 		for i := range ops {
@@ -571,14 +613,16 @@ func (inst *Instruction) predicationForm() string {
 	return "unpredicated"
 }
 
-// predicationGroupKey returns the key that groups the encodings of one
-// operation: the title with any predicated/unpredicated qualifier removed, e.g.
-// both "ADD (vectors, predicated)" and "ADD (vectors, unpredicated)" yield "add
-// (vectors)", and both of ABS's encodings yield "abs".
-//
-// Encodings that are not variations on one another keep distinct titles — "ADD
-// (immediate)", "ADD (extended register)" — so they land in groups of their own,
-// which groupPredicationForms then leaves alone.
+/**
+ * predicationGroupKey returns the key that groups the encodings of one
+ * operation: the title with any predicated/unpredicated qualifier removed, e.g.
+ * both "ADD (vectors, predicated)" and "ADD (vectors, unpredicated)" yield "add
+ * (vectors)", and both of ABS's encodings yield "abs".
+ *
+ * Encodings that are not variations on one another keep distinct titles — "ADD
+ * (immediate)", "ADD (extended register)" — so they land in groups of their own,
+ * which groupPredicationForms then leaves alone.
+ */
 func (inst *Instruction) predicationGroupKey() string {
 	t := strings.ToLower(inst.Title)
 	t = strings.ReplaceAll(t, "unpredicated", "")

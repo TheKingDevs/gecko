@@ -6,9 +6,11 @@ package zstd
 
 import bits from "math/bits"
 
-// fseEntry is one entry in an FSE table.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported fseEntry type, as before the migration.
+/**
+ * fseEntry is one entry in an FSE table.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported fseEntry type, as before the migration.
+ */
 
 interface FseEntry {
 	sym: uint8 // value that this entry records
@@ -16,12 +18,14 @@ interface FseEntry {
 	base: uint16 // add those bits to this state to get the next state
 }
 
-// readFSE reads an FSE table from data starting at off.
-// maxSym is the maximum symbol value.
-// maxBits is the maximum number of bits permitted for symbols in the table.
-// The FSE is written into table, which must be at least 1<<maxBits in size.
-// This returns the number of bits in the FSE table and the new offset.
-// RFC 4.1.1.
+/**
+ * readFSE reads an FSE table from data starting at off.
+ * maxSym is the maximum symbol value.
+ * maxBits is the maximum number of bits permitted for symbols in the table.
+ * The FSE is written into table, which must be at least 1<<maxBits in size.
+ * This returns the number of bits in the FSE table and the new offset.
+ * RFC 4.1.1.
+ */
 
 func (r: *Reader) readFSE(data: block, off: int, maxSym: int, maxBits: int, table: []FseEntry): (tableBits: int, roff: int, err: error) {
 	var br = r.makeBitReader(data, off)
@@ -36,9 +40,11 @@ func (r: *Reader) readFSE(data: block, off: int, maxSym: int, maxBits: int, tabl
 	// The number of remaining probabilities, plus 1.
 	// This determines the number of bits to be read for the next value.
 	var remaining = (1 << accuracyLog) + 1
-	// The current difference between small and large values,
-	// which depends on the number of remaining values.
-	// Small values use 1 less bit.
+	/**
+	 * The current difference between small and large values,
+	 * which depends on the number of remaining values.
+	 * Small values use 1 less bit.
+	 */
 	var threshold = 1 << accuracyLog
 	// The number of bits needed to compute threshold.
 	var bitsNeeded = accuracyLog + 1
@@ -53,9 +59,11 @@ func (r: *Reader) readFSE(data: block, off: int, maxSym: int, maxBits: int, tabl
 			return 0, 0, err
 		}
 		if (prev0) {
-			// Previous count was 0, so there is a 2-bit
-			// repeat flag. If the 2-bit flag is 0b11,
-			// it adds 3 and then there is another repeat flag.
+			/**
+			 * Previous count was 0, so there is a 2-bit
+			 * repeat flag. If the 2-bit flag is 0b11,
+			 * it adds 3 and then there is another repeat flag.
+			 */
 			var zsym = sym
 			for ((br.bits & 0xfff) == 0xfff) {
 				zsym += 3 * 6
@@ -134,9 +142,11 @@ func (r: *Reader) readFSE(data: block, off: int, maxSym: int, maxBits: int, tabl
 	return accuracyLog, int(br.off), null
 }
 
-// buildFSE builds an FSE decoding table from a list of probabilities.
-// The probabilities are in norm. next is scratch space. The number of bits
-// in the table is tableBits.
+/**
+ * buildFSE builds an FSE decoding table from a list of probabilities.
+ * The probabilities are in norm. next is scratch space. The number of bits
+ * in the table is tableBits.
+ */
 
 func (r: *Reader) buildFSE(off: int, norm: []int16, table: []FseEntry, tableBits: int): error {
 	var tableSize = 1 << tableBits
@@ -184,14 +194,16 @@ func (r: *Reader) buildFSE(off: int, norm: []int16, table: []FseEntry, tableBits
 	return null
 }
 
-// fseBaselineEntry is an entry in an FSE baseline table.
-// We use these for literal/match/length values.
-// Those require mapping the symbol to a baseline value,
-// and then reading zero or more bits and adding the value to the baseline.
-// Rather than looking these up in separate tables,
-// we convert the FSE table to an FSE baseline table.
-// Migration note: shape name is PascalCase; it lowers to the
-// unexported fseBaselineEntry type, as before the migration.
+/**
+ * fseBaselineEntry is an entry in an FSE baseline table.
+ * We use these for literal/match/length values.
+ * Those require mapping the symbol to a baseline value,
+ * and then reading zero or more bits and adding the value to the baseline.
+ * Rather than looking these up in separate tables,
+ * we convert the FSE table to an FSE baseline table.
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported fseBaselineEntry type, as before the migration.
+ */
 
 interface FseBaselineEntry {
 	baseline: uint32 // baseline for value that this entry represents
@@ -200,9 +212,11 @@ interface FseBaselineEntry {
 	base: uint16 // add the bits to this base to get the next state
 }
 
-// Given a literal length code, we need to read a number of bits and
-// add that to a baseline. For states 0 to 15 the baseline is the
-// state and the number of bits is zero. RFC 3.1.1.3.2.1.1.
+/**
+ * Given a literal length code, we need to read a number of bits and
+ * add that to a baseline. For states 0 to 15 the baseline is the
+ * state and the number of bits is zero. RFC 3.1.1.3.2.1.1.
+ */
 
 const literalLengthOffset = 16
 
@@ -269,23 +283,25 @@ func (r: *Reader) makeOffsetBaselineFSE(off: int, fseTable: []FseEntry, baseline
 		if (e.sym > 31) {
 			return r.makeError(off, "FSE offset symbol overflow")
 		}
-		// The simple way to write this is
-		//     be.baseline = 1 << e.sym
-		//     be.basebits = e.sym
-		// That would give us an offset value that corresponds to
-		// the one described in the RFC. However, for offsets > 3
-		// we have to subtract 3. And for offset values 1, 2, 3
-		// we use a repeated offset.
-		//
-		// The baseline is always a power of 2, and is never 0,
-		// so for those low values we will see one entry that is
-		// baseline 1, basebits 0, and one entry that is baseline 2,
-		// basebits 1. All other entries will have baseline >= 4
-		// basebits >= 2.
-		//
-		// So we can check for RFC offset <= 3 by checking for
-		// basebits <= 1. That means that we can subtract 3 here
-		// and not worry about doing it in the hot loop.
+		/**
+		 * The simple way to write this is
+		 *     be.baseline = 1 << e.sym
+		 *     be.basebits = e.sym
+		 * That would give us an offset value that corresponds to
+		 * the one described in the RFC. However, for offsets > 3
+		 * we have to subtract 3. And for offset values 1, 2, 3
+		 * we use a repeated offset.
+		 *
+		 * The baseline is always a power of 2, and is never 0,
+		 * so for those low values we will see one entry that is
+		 * baseline 1, basebits 0, and one entry that is baseline 2,
+		 * basebits 1. All other entries will have baseline >= 4
+		 * basebits >= 2.
+		 *
+		 * So we can check for RFC offset <= 3 by checking for
+		 * basebits <= 1. That means that we can subtract 3 here
+		 * and not worry about doing it in the hot loop.
+		 */
 		be.baseline = 1 << e.sym
 		if (e.sym >= 2) {
 			be.baseline -= 3
@@ -296,9 +312,11 @@ func (r: *Reader) makeOffsetBaselineFSE(off: int, fseTable: []FseEntry, baseline
 	return null
 }
 
-// Given a match length code, we need to read a number of bits and add
-// that to a baseline. For states 0 to 31 the baseline is state+3 and
-// the number of bits is zero. RFC 3.1.1.3.2.1.1.
+/**
+ * Given a match length code, we need to read a number of bits and add
+ * that to a baseline. For states 0 to 31 the baseline is state+3 and
+ * the number of bits is zero. RFC 3.1.1.3.2.1.1.
+ */
 
 const matchLengthOffset = 32
 
@@ -353,9 +371,11 @@ func (r: *Reader) makeMatchBaselineFSE(off: int, fseTable: []FseEntry, baselineT
 	return null
 }
 
-// predefinedLiteralTable is the predefined table to use for literal lengths.
-// Generated from table in RFC 3.1.1.3.2.2.1.
-// Checked by TestPredefinedTables.
+/**
+ * predefinedLiteralTable is the predefined table to use for literal lengths.
+ * Generated from table in RFC 3.1.1.3.2.2.1.
+ * Checked by TestPredefinedTables.
+ */
 var predefinedLiteralTable = [...]FseBaselineEntry{
 	{0, 0, 4, 0}, {0, 0, 4, 16}, {1, 0, 5, 32},
 	{3, 0, 5, 0}, {4, 0, 5, 0}, {6, 0, 5, 0},
@@ -381,9 +401,11 @@ var predefinedLiteralTable = [...]FseBaselineEntry{
 	{8192, 13, 6, 0},
 }
 
-// predefinedOffsetTable is the predefined table to use for offsets.
-// Generated from table in RFC 3.1.1.3.2.2.3.
-// Checked by TestPredefinedTables.
+/**
+ * predefinedOffsetTable is the predefined table to use for offsets.
+ * Generated from table in RFC 3.1.1.3.2.2.3.
+ * Checked by TestPredefinedTables.
+ */
 var predefinedOffsetTable = [...]FseBaselineEntry{
 	{1, 0, 5, 0}, {61, 6, 4, 0}, {509, 9, 5, 0},
 	{32765, 15, 5, 0}, {2097149, 21, 5, 0}, {5, 3, 5, 0},
@@ -398,9 +420,11 @@ var predefinedOffsetTable = [...]FseBaselineEntry{
 	{33554429, 25, 5, 0}, {16777213, 24, 5, 0},
 }
 
-// predefinedMatchTable is the predefined table to use for match lengths.
-// Generated from table in RFC 3.1.1.3.2.2.2.
-// Checked by TestPredefinedTables.
+/**
+ * predefinedMatchTable is the predefined table to use for match lengths.
+ * Generated from table in RFC 3.1.1.3.2.2.2.
+ * Checked by TestPredefinedTables.
+ */
 var predefinedMatchTable = [...]FseBaselineEntry{
 	{3, 0, 6, 0}, {4, 0, 4, 0}, {5, 0, 5, 32},
 	{6, 0, 5, 0}, {8, 0, 5, 0}, {9, 0, 5, 0},

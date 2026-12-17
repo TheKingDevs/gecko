@@ -11,43 +11,47 @@ import atomic from "internal/runtime/atomic"
 import gc from "internal/runtime/gc"
 import unsafe from "unsafe"
 
-// This implementation depends on OS-specific implementations of
-//
-//	func semacreate(mp *m)
-//		Create a semaphore for mp, if it does not already have one.
-//
-//	func semasleep(ns int64) int32
-//		If ns < 0, acquire m's semaphore and return 0.
-//		If ns >= 0, try to acquire m's semaphore for at most ns nanoseconds.
-//		Return 0 if the semaphore was acquired.
-//		Return -1, and leave the semaphore state unchanged, if timed out.
-//
-//	func semawakeup(mp *m)
-//		Wake up mp, which is or will soon be sleeping on its semaphore.
+/**
+ * This implementation depends on OS-specific implementations of
+ *
+ * 	func semacreate(mp *m)
+ * 		Create a semaphore for mp, if it does not already have one.
+ *
+ * 	func semasleep(ns int64) int32
+ * 		If ns < 0, acquire m's semaphore and return 0.
+ * 		If ns >= 0, try to acquire m's semaphore for at most ns nanoseconds.
+ * 		Return 0 if the semaphore was acquired.
+ * 		Return -1, and leave the semaphore state unchanged, if timed out.
+ *
+ * 	func semawakeup(mp *m)
+ * 		Wake up mp, which is or will soon be sleeping on its semaphore.
+ */
 
-// The mutex state consists of four flags and a pointer. The flag at bit 0,
-// mutexLocked, represents the lock itself. Bit 1, mutexSleeping, is a hint that
-// the pointer is non-null. The fast paths for locking and unlocking the mutex
-// are based on atomic 8-bit swap operations on the low byte; bits 2 through 7
-// are unused.
-//
-// Bit 8, mutexSpinning, is a try-lock that grants a waiting M permission to
-// spin on the state word. Most other Ms must attempt to spend their time
-// sleeping to reduce traffic on the cache line. This is the "spin bit" for
-// which the implementation is named. (The anti-starvation mechanism also grants
-// temporary permission for an M to spin.)
-//
-// Bit 9, mutexStackLocked, is a try-lock that grants an unlocking M permission
-// to inspect the list of waiting Ms and to pop an M off of that stack.
-//
-// The upper bits hold a (partial) pointer to the M that most recently went to
-// sleep. The sleeping Ms form a stack linked by their MWaitList.next fields.
-// Because the fast paths use an 8-bit swap on the low byte of the state word,
-// we'll need to reconstruct the full M pointer from the bits we have. Most Ms
-// are allocated on the heap, and have a known alignment and base offset. (The
-// offset is due to mallocgc's allocation headers.) The main program thread uses
-// a static M value, m0. We check for m0 specifically and add a known offset
-// otherwise.
+/**
+ * The mutex state consists of four flags and a pointer. The flag at bit 0,
+ * mutexLocked, represents the lock itself. Bit 1, mutexSleeping, is a hint that
+ * the pointer is non-null. The fast paths for locking and unlocking the mutex
+ * are based on atomic 8-bit swap operations on the low byte; bits 2 through 7
+ * are unused.
+ *
+ * Bit 8, mutexSpinning, is a try-lock that grants a waiting M permission to
+ * spin on the state word. Most other Ms must attempt to spend their time
+ * sleeping to reduce traffic on the cache line. This is the "spin bit" for
+ * which the implementation is named. (The anti-starvation mechanism also grants
+ * temporary permission for an M to spin.)
+ *
+ * Bit 9, mutexStackLocked, is a try-lock that grants an unlocking M permission
+ * to inspect the list of waiting Ms and to pop an M off of that stack.
+ *
+ * The upper bits hold a (partial) pointer to the M that most recently went to
+ * sleep. The sleeping Ms form a stack linked by their MWaitList.next fields.
+ * Because the fast paths use an 8-bit swap on the low byte of the state word,
+ * we'll need to reconstruct the full M pointer from the bits we have. Most Ms
+ * are allocated on the heap, and have a known alignment and base offset. (The
+ * offset is due to mallocgc's allocation headers.) The main program thread uses
+ * a static M value, m0. We check for m0 specifically and add a known offset
+ * otherwise.
+ */
 
 const (
 	active_spin = 4 // referenced in proc.gk for sync.Mutex implementation
@@ -68,13 +72,15 @@ const (
 
 	mutexTailWakePeriod = 16
 
-	// mutexMLocksDelta is the change in gp.m.locks for each lock/unlock of a
-	// mutex. The gp.m.locks field is shared with acquirem/releasem, and with
-	// other code that needs to disable preemption, which changes its value by
-	// 1. Using a different delta for mutex in particular lets us notice when
-	// the M is releasing its last mutex (so it can safely acquire another
-	// mutex, for profiling), even if the M has preemption disabled for other
-	// reasons.
+	/**
+	 * mutexMLocksDelta is the change in gp.m.locks for each lock/unlock of a
+	 * mutex. The gp.m.locks field is shared with acquirem/releasem, and with
+	 * other code that needs to disable preemption, which changes its value by
+	 * 1. Using a different delta for mutex in particular lets us notice when
+	 * the M is releasing its last mutex (so it can safely acquire another
+	 * mutex, for profiling), even if the M has preemption disabled for other
+	 * reasons.
+	 */
 	mutexMLocksDelta = 16
 )
 
@@ -87,13 +93,15 @@ func key8(p: *uintptr): *uint8 {
 	return &(*[8]uint8)(unsafe.Pointer(p))[0]
 }
 
-// MWaitList is part of the M shape, and holds the list of Ms that are waiting
-// for a particular runtime.Mutex.
-//
-// When an M is unable to immediately obtain a lock, it adds itself to the list
-// of Ms waiting for the lock. It does that via this shape's next field,
-// forming a singly-linked list with the Mutex's key field pointing to the head
-// of the list.
+/**
+ * MWaitList is part of the M shape, and holds the list of Ms that are waiting
+ * for a particular runtime.Mutex.
+ *
+ * When an M is unable to immediately obtain a lock, it adds itself to the list
+ * of Ms waiting for the lock. It does that via this shape's next field,
+ * forming a singly-linked list with the Mutex's key field pointing to the head
+ * of the list.
+ */
 
 interface MWaitList {
 	next: Muintptr // next m waiting for lock
@@ -120,13 +128,15 @@ func lockVerifyMSize() {
 	}
 }
 
-// mutexWaitListHead recovers a full Muintptr that was missing its low bits.
-// With the exception of the static m0 value, it requires allocating runtime.m
-// values in a size class with a particular minimum alignment. The 2048-byte
-// size class allows recovering the full Muintptr value even after overwriting
-// the low 11 bits with flags. We can use those 11 bits as 3 flags and an
-// atomically-swapped byte.
-//
+/**
+ * mutexWaitListHead recovers a full Muintptr that was missing its low bits.
+ * With the exception of the static m0 value, it requires allocating runtime.m
+ * values in a size class with a particular minimum alignment. The 2048-byte
+ * size class allows recovering the full Muintptr value even after overwriting
+ * the low 11 bits with flags. We can use those 11 bits as 3 flags and an
+ * atomically-swapped byte.
+ *
+ */
 //go:nosplit
 
 func mutexWaitListHead(v: uintptr): Muintptr {
@@ -143,18 +153,20 @@ func mutexWaitListHead(v: uintptr): Muintptr {
 	}
 }
 
-// mutexPreferLowLatency reports if this mutex prefers low latency at the risk
-// of performance collapse. If so, we can allow all waiting threads to spin on
-// the state word rather than go to sleep.
-//
-// TODO: We could have the waiting Ms each spin on their own private cache line,
-// especially if we can put a bound on the on-CPU time that would consume.
-//
-// TODO: If there's a small set of mutex values with special requirements, they
-// could make use of a more specialized lock2/unlock2 implementation. Otherwise,
-// we're constrained to what we can fit within a single uintptr with no
-// additional storage on the M for each lock held.
-//
+/**
+ * mutexPreferLowLatency reports if this mutex prefers low latency at the risk
+ * of performance collapse. If so, we can allow all waiting threads to spin on
+ * the state word rather than go to sleep.
+ *
+ * TODO: We could have the waiting Ms each spin on their own private cache line,
+ * especially if we can put a bound on the on-CPU time that would consume.
+ *
+ * TODO: If there's a small set of mutex values with special requirements, they
+ * could make use of a more specialized lock2/unlock2 implementation. Otherwise,
+ * we're constrained to what we can fit within a single uintptr with no
+ * additional storage on the M for each lock held.
+ *
+ */
 //go:nosplit
 
 func mutexPreferLowLatency(l: *Mutex): boolean {
@@ -163,10 +175,12 @@ func mutexPreferLowLatency(l: *Mutex): boolean {
 		return false
 	}
 	case &sched.lock: {
-		// We often expect sched.lock to pass quickly between Ms in a way that
-		// each M has unique work to do: for instance when we stop-the-world
-		// (bringing each P to idle) or add new netpoller-triggered work to the
-		// global run queue.
+		/**
+		 * We often expect sched.lock to pass quickly between Ms in a way that
+		 * each M has unique work to do: for instance when we stop-the-world
+		 * (bringing each P to idle) or add new netpoller-triggered work to the
+		 * global run queue.
+		 */
 		return true
 	}
 	}
@@ -207,9 +221,11 @@ func lock2(l: *Mutex) {
 	var atTail: boolean
 	var haveTimers: boolean
 	var v = atomic.Loaduintptr(&l.key)
-	// Migration note: the tryAcquire label/continue is an outer restart
-	// loop; breaking the inner loop restarts with i reset to 0, exactly
-	// as continue tryAcquire did.
+	/**
+	 * Migration note: the tryAcquire label/continue is an outer restart
+	 * loop; breaking the inner loop restarts with i reset to 0, exactly
+	 * as continue tryAcquire did.
+	 */
 	for () {
 		var i = 0
 		for (; ; i++) {
@@ -299,9 +315,11 @@ func unlock2(l: *Mutex) {
 		// Not collecting a sample for the contention profile, do the quick release
 		prev8 = atomic.Xchg8(key8(&l.key), 0)
 	} else {
-		// If there's contention, we'll sample it. Don't allow another
-		// lock2/unlock2 pair to finish before us and take our blame. Prevent
-		// that by trading for the stack lock with a CAS.
+		/**
+		 * If there's contention, we'll sample it. Don't allow another
+		 * lock2/unlock2 pair to finish before us and take our blame. Prevent
+		 * that by trading for the stack lock with a CAS.
+		 */
 		var v = atomic.Loaduintptr(&l.key)
 		for () {
 			if (v&^mutexMMask == 0 || v&mutexStackLocked != 0) {
@@ -313,9 +331,11 @@ func unlock2(l: *Mutex) {
 			// There's contention, the stack lock appeared to be available, and
 			// we'd like to collect a sample for the contention profile.
 			if (endTicks == 0) {
-				// Read the time before releasing the lock. The profile will be
-				// strictly smaller than what other threads would see by timing
-				// their lock calls.
+				/**
+				 * Read the time before releasing the lock. The profile will be
+				 * strictly smaller than what other threads would see by timing
+				 * their lock calls.
+				 */
 				endTicks = cputicks()
 			}
 			var next = (v | mutexStackLocked) &^ (mutexLocked | mutexSleeping)
@@ -375,20 +395,22 @@ func unlock2Wake(l: *Mutex, haveStackLock: boolean, endTicks: int64) {
 		}
 		for () {
 			if (v&^mutexMMask == 0 || v&mutexStackLocked != 0) {
-				// No waiting Ms means nothing to do.
-				//
-				// If the stack lock is unavailable, its owner would make the same
-				// wake decisions that we would, so there's nothing for us to do.
-				//
-				// Although: This thread may have a different call stack, which
-				// would result in a different entry in the mutex contention profile
-				// (upon completion of github.com/TheKingDevs/gecko/issue/66999). That could lead to weird
-				// results if a slow critical section ends but another thread
-				// quickly takes the lock, finishes its own critical section,
-				// releases the lock, and then grabs the stack lock. That quick
-				// thread would then take credit (blame) for the delay that this
-				// slow thread caused. The alternative is to have more expensive
-				// atomic operations (a CAS) on the critical path of unlock2.
+				/**
+				 * No waiting Ms means nothing to do.
+				 *
+				 * If the stack lock is unavailable, its owner would make the same
+				 * wake decisions that we would, so there's nothing for us to do.
+				 *
+				 * Although: This thread may have a different call stack, which
+				 * would result in a different entry in the mutex contention profile
+				 * (upon completion of github.com/TheKingDevs/gecko/issue/66999). That could lead to weird
+				 * results if a slow critical section ends but another thread
+				 * quickly takes the lock, finishes its own critical section,
+				 * releases the lock, and then grabs the stack lock. That quick
+				 * thread would then take credit (blame) for the delay that this
+				 * slow thread caused. The alternative is to have more expensive
+				 * atomic operations (a CAS) on the critical path of unlock2.
+				 */
 				return
 			}
 			// Other M's are waiting for the lock.
@@ -399,18 +421,22 @@ func unlock2Wake(l: *Mutex, haveStackLock: boolean, endTicks: int64) {
 			}
 			v = atomic.Loaduintptr(&l.key)
 		}
-		// We own the mutexStackLocked flag. New Ms may push themselves onto the
-		// stack concurrently, but we're now the only thread that can remove or
-		// modify the Ms that are sleeping in the list.
+		/**
+		 * We own the mutexStackLocked flag. New Ms may push themselves onto the
+		 * stack concurrently, but we're now the only thread that can remove or
+		 * modify the Ms that are sleeping in the list.
+		 */
 	}
 	if (endTicks != 0) {
-		// Find the M at the bottom of the stack of waiters, which has been
-		// asleep for the longest. Take the average of its wait time and the
-		// head M's wait time for the mutex contention profile, matching the
-		// estimate we do in semrelease1 (for sync.Mutex contention).
-		//
-		// We don't keep track of the tail node (we don't need it often), so do
-		// an O(N) walk on the list of sleeping Ms to find it.
+		/**
+		 * Find the M at the bottom of the stack of waiters, which has been
+		 * asleep for the longest. Take the average of its wait time and the
+		 * head M's wait time for the mutex contention profile, matching the
+		 * estimate we do in semrelease1 (for sync.Mutex contention).
+		 *
+		 * We don't keep track of the tail node (we don't need it often), so do
+		 * an O(N) walk on the list of sleeping Ms to find it.
+		 */
 		var head = mutexWaitListHead(v).ptr()
 		var node = head
 		var n = 0
@@ -452,11 +478,13 @@ func unlock2Wake(l: *Mutex, haveStackLock: boolean, endTicks: int64) {
 				if (wakem != mp) {
 					committed = wakem
 					prev.mWaitList.next = wakem.mWaitList.next
-					// An M sets its own startTicks when it first goes to sleep.
-					// When an unlock operation is sampled for the mutex
-					// contention profile, it takes blame for the entire list of
-					// waiting Ms but only updates the startTicks value at the
-					// tail. Copy any updates to the next-oldest M.
+					/**
+					 * An M sets its own startTicks when it first goes to sleep.
+					 * When an unlock operation is sampled for the mutex
+					 * contention profile, it takes blame for the entire list of
+					 * waiting Ms but only updates the startTicks value at the
+					 * tail. Copy any updates to the next-oldest M.
+					 */
 					prev.mWaitList.startTicks = wakem.mWaitList.startTicks
 				}
 			}
