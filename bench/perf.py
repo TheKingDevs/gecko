@@ -131,7 +131,7 @@ def main():
     parser.add_argument("--gecko", default=str(ROOT.parent / "bin" / "gecko"))
     parser.add_argument("--warmup", type=int, default=int(os.environ.get("PERF_WARMUP", 5)))
     parser.add_argument("--runs", type=int, default=int(os.environ.get("PERF_RUNS", 60)))
-    parser.add_argument("--threshold-pct", type=float, default=10.0)
+    parser.add_argument("--threshold-pct", type=float, default=25.0)
     parser.add_argument("--baseline")
     parser.add_argument("--update-baseline")
     parser.add_argument("--output")

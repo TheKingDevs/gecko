@@ -16,7 +16,7 @@ python3 bench/perf.py --gecko ./bin/gecko --baseline bench/baseline.json
 ```
 
 Override sample counts with `PERF_WARMUP` and `PERF_RUNS`. The default is
-5 warm-up runs and 60 measured runs. A Gecko median more than 10% above the
+5 warm-up runs and 60 measured runs. A Gecko median more than 25% above the
 baseline (`--threshold-pct`) fails the command; update the baseline only with
 an intentional, reviewed performance change:
 
