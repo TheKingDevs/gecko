@@ -91,8 +91,12 @@ fi
 
 # The bridge titles fields of exported declarations through the package name
 # map. The direct compiler needs the same list so cross-package literals and
-# selectors use Go's exported spelling.
-exported_fields() {
+# selectors use Go's exported spelling, plus the package's top-level names
+# (bare for-loop variables reuse package variables from other files) and
+# variable names (a const initialized from one is an immutable binding).
+# This is a textual approximation of the frontend name map for the direct
+# gate; the real driver computes the exact sets.
+package_context() {
 	python3 - "$1" <<'PY'
 import pathlib
 import re
@@ -109,18 +113,44 @@ else:
 text = "\n".join(
     path.read_text(encoding="utf-8", errors="replace") for path in files
 )
-exported = set(re.findall(r"(?m)^\s*export\s+([A-Za-z_]\w*)", text))
+keywords = {"func", "var", "const", "type", "interface", "class"}
+exported = set()
 for match in re.finditer(r"(?m)^\s*export\s*\{([^}]*)\}", text):
     exported.update(re.findall(r"[A-Za-z_]\w*", match.group(1)))
-fields = set()
+for match in re.finditer(
+    r"(?m)^\s*export\s+(?:func|var|const|type|interface|class)\s+([A-Za-z_]\w*)", text
+):
+    exported.add(match.group(1))
+for match in re.finditer(r"(?m)^\s*export\s+([A-Za-z_]\w*)", text):
+    if match.group(1) not in keywords:
+        exported.add(match.group(1))
+fields = set(exported)
 for match in re.finditer(r"\binterface\s+([A-Za-z_]\w*)\s*\{([^}]*)\}", text):
     if match.group(1) in exported:
         fields.update(re.findall(r"([A-Za-z_]\w*)\s*:", match.group(2)))
+globals_ = set()
+vars_ = set()
+for match in re.finditer(
+    r"(?m)^(?:export\s+)?(func|var|const|type|interface|class)\s+([A-Za-z_]\w*)", text
+):
+    globals_.add(match.group(2))
+    if match.group(1) == "var":
+        vars_.add(match.group(2))
+for match in re.finditer(r"(?ms)^(?:export\s+)?(var|const|type)\s*\((.*?)\)", text):
+    for entry in re.finditer(r"(?m)^\s*([A-Za-z_]\w*)", match.group(2)):
+        globals_.add(entry.group(1))
+        if match.group(1) == "var":
+            vars_.add(entry.group(1))
 print(",".join(sorted(fields)))
+print(",".join(sorted(globals_)))
+print(",".join(sorted(vars_)))
 PY
 }
 
-export GECKO_EXPORTED_FIELDS="$(exported_fields "${project:-$src}")"
+mapfile -t package_context_lines < <(package_context "${project:-$src}")
+export GECKO_EXPORTED_FIELDS="${package_context_lines[0]:-}"
+export GECKO_PACKAGE_GLOBALS="${package_context_lines[1]:-}"
+export GECKO_PACKAGE_VARS="${package_context_lines[2]:-}"
 
 base_goroot="${BASE_GOROOT:-$(go env GOROOT)}"
 host_os="$(go env GOHOSTOS)"

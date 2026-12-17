@@ -116,7 +116,7 @@ var ch = make(chan int, 1)
 ch <- 9
 select {
 case got = <-ch: { println(got) }
-default: { println("empty") }
+default { println("empty") }
 }
 go func(n: int) { println(n) }(5)
 defer println("done")
@@ -156,7 +156,9 @@ build errors with causes, decided by context (see Native builtins).
 
 ### V-C-P-E-B: pre-flight check for every transcribed file
 
-- **V — Variables:** every `:=` became `var`; headers predeclare their variables.
+- **V — Variables:** every `:=` became `var`. A bare name in a `for` header
+  reuses an existing variable or is created for the loop; `var` in the header
+  always creates a loop-scoped one; `const` in a header is an error.
 - **C — Colons:** parameters, results, receivers, fields, generics and `var` use
   `name: Type`. In *grouped* `var`/`const`, put each annotated name on its own
   line. This is valid:
@@ -174,8 +176,10 @@ build errors with causes, decided by context (see Native builtins).
   `switch (...)`; every `case`/`default` has `{ ... }`. Variables needed by all
   clauses go before the first `case`; no `fallthrough`.
 - **E — Exports and names:** interface/class declaration names (and `extends`
-  parents) must be PascalCase; export the whole interface (its fields come with
-  it) with `export Type`. Never export an interface field by name.
+  parents) must be PascalCase. Export by declaring with the prefix
+  (`export func name() { ... }`) or with one end-of-file list
+  (`export { x, y }`); the legacy `export x` still works. Export the whole
+  interface (its fields come with it); never export an interface field by name.
 - **B — Match the manifest:** without `source.root`, local imports use
   `gecko.local/<manifest-name>/...` and multi-package projects use
   `gecko build .` / `gecko run .` (flags before the path: `gecko build -o out .`).
@@ -201,8 +205,8 @@ Rewrite line by line. Do not paste Go and then "clean it up".
 | `if p != nil { return p.X }` | `return p?.X ?? 0` | safe navigation and lazy null coalescing |
 | `if p == nil { panic(...) }` | `return p!` | postfix `!` force-unwraps and panics on null |
 | `interface X { Value: int }` used as `X{Value: 1}` | add `export X` or use lowercase fields | exporting the interface exports its fields |
-| `for i := 0; i < n; i++ {` | `var i = 0` then `for (i = 0; i < n; i++) {` | no `var` in the header |
-| `for _, v := range xs {` | `var v = ...` then `for (_, v = range xs) {` | range variables must exist |
+| `for i := 0; i < n; i++ {` | `for (i = 0; i < n; i++) {` | bare `i` is created for the loop, or reuses an outer `i`; `for (var i = 0; ...)` always creates a loop-scoped `i` |
+| `for _, v := range xs {` | `for (v of xs) {` | `of` binds the value, `in` binds the key/index; `for (k, v = range xs)` binds both |
 | `switch x {` / `switch {` | `switch (x) {` / `switch () {` | no-tag switch uses `()` |
 | `case 1: do()` | `case 1: { do() }` | every `case`/`default` needs braces |
 | Shared case variable from Go's `case 1: x = v` | `var x = v` before the first `case` | switch-shared scope; typed mode requires `var x: T = v` |
@@ -244,9 +248,18 @@ if (x > 0) {
 	println("zero")
 }
 
-var i = 0
 for (i = 0; i < 10; i++) {
 	println(i)
+}
+
+for (user of users) {
+	println(user)
+}
+for (index in users) {
+	println(index, users[index])
+}
+for (n of range(3)) {
+	println(n)
 }
 
 for () {
@@ -261,7 +274,7 @@ switch (value) {
 case "a": {
 	println("a")
 }
-default: {
+default {
 	println("other")
 }
 }
@@ -281,7 +294,7 @@ case 2: {
 case 1: {
 	println(label)
 }
-default: {
+default {
 	println(label)
 }
 }
@@ -303,7 +316,7 @@ select {
 case msg = <-done: {
 	println(msg)
 }
-default: {
+default {
 	println("empty")
 }
 }
@@ -419,7 +432,7 @@ case "b": {
 	var label = "local"
 	handleB(label)
 }
-default: {
+default {
 	handleOther(label)
 }
 }
@@ -461,20 +474,36 @@ for diagnostics. Both are native — no `fmt` import or `eprint` keyword.
 
 ### 6. Export deliberately
 
-Every declaration is private by default. Promote it with `export name` or
-`export { a, b }`. Export applies to the whole package, including references in
-other files.
+Every declaration is private by default. Style rule: either create the
+declaration already exported with the prefix form, or collect the public
+names in one braced list at the end of the file. The legacy single name
+stays accepted. Export applies to the whole package, including references
+in other files. Exporting a name that does not exist, or the same
+top-level name twice in one file in any mix of spellings, is an error.
+There is no `export default` and no `shape` declaration: a named shape
+is an `interface`.
 
 ```gecko
+export func getId(db, name) { ... }
+export const nome = "Gecko"
+export const Tts = (voz: string, prompt) => { return voz + prompt }
+export interface User { name: string }
+export class Person { ... }
+
 func hidden() {
 	println("package-private")
 }
 
 var token = "secret"
 
-export hidden
-export { token }
+export { hidden, token }
+export hidden // legacy single name, still accepted
 ```
+
+`const` with a compile-time initializer is a constant; `const` with a
+runtime initializer (arrow, call, variable) is an immutable binding
+initialized once, and reassigning it is a compile error. A top-level
+arrow bound to `var`/`const` infers untyped parameters from its body.
 
 Cross-package consumers see a bridge name with the first letter capitalized:
 `export sum` becomes `Sum`; `export { token, x }` becomes `Token`, `X`. Prefer
@@ -790,7 +819,7 @@ select {
 case got = <-ch: {
 	println(got)
 }
-default: {
+default {
 	println("empty")
 }
 }
@@ -799,7 +828,10 @@ go func(n: int) { println(n) }(5)
 defer println("done")
 ```
 
-`while (cond)` is an alias of `for (cond)`; both are lowered to the same loop.
+`while (cond)` is its own loop with one boolean condition, not a `for` alias:
+no init/post clauses, no `in`/`of`, non-boolean conditions are errors.
+`for (cond)` remains valid. `default { ... }` takes no colon (legacy
+`default: { ... }` accepted, `gecko fmt` removes it); `case` keeps its colon.
 `for ()` is an infinite loop and `switch ()` is a tagless switch.
 
 ### 19. Errors

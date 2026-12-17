@@ -164,3 +164,78 @@ func TestParseGeckoMode(t *testing.T) {
 		t.Errorf("ParseExprFrom(arrow): got %T, want *ast.FuncLit", expr)
 	}
 }
+
+/**
+ * The export prefix, while, in/of iteration, the range builtin and
+ * bare for-loop variables parse to ordinary go/ast nodes: in binds
+ * the key, of binds the value, a bare name that is not declared yet
+ * becomes a DEFINE, and a bare name that already exists stays an
+ * assignment to it.
+ */
+func TestParseGeckoExportAndLoops(t *testing.T) {
+	src := "package main\n" +
+		"export func getId() { return 7 }\n" +
+		"export const Tts = (voz: string, prompt) => { return voz + prompt }\n" +
+		"export interface User { name: string }\n" +
+		"export class Person { constructor(public name: string) {} }\n" +
+		"func main() {\n" +
+		" var users = [\"ana\", \"bia\"]\n" +
+		" for (user of users) { println(user) }\n" +
+		" for (i in users) { println(i) }\n" +
+		" for (var v of range(3)) { println(v) }\n" +
+		" var n = 3\n" +
+		" while (n > 0) { n-- }\n" +
+		" for (i = 0; i < 3; i++) { println(i) }\n" +
+		" var j = 99\n" +
+		" for (j = 0; j < 3; j++) { println(j) }\n" +
+		" switch (1) {\n" +
+		" case 1: { println(1) }\n" +
+		" default { println(0) }\n" +
+		" }\n" +
+		" println(range(5), range(1, 5), range(5, 0, -1))\n" +
+		"}\n"
+	f, err := ParseFile(token.NewFileSet(), "main.gk", src, SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("ParseFile(export/loops): %v", err)
+	}
+	var rangeToks []token.Token
+	var forInits []token.Token
+	ast.Inspect(f, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.RangeStmt:
+			rangeToks = append(rangeToks, node.Tok)
+			key, _ := node.Key.(*ast.Ident)
+			value, _ := node.Value.(*ast.Ident)
+			if key == nil || value == nil {
+				t.Errorf("range clause key/value: got %T/%T, want idents", node.Key, node.Value)
+			}
+		case *ast.ForStmt:
+			if assign, ok := node.Init.(*ast.AssignStmt); ok {
+				forInits = append(forInits, assign.Tok)
+			}
+		}
+		return true
+	})
+	if len(rangeToks) != 3 {
+		t.Fatalf("range clauses: got %d, want 3", len(rangeToks))
+	}
+	for _, tok := range rangeToks {
+		if tok != token.DEFINE {
+			t.Errorf("range clause token: got %v, want DEFINE (bare names are created)", tok)
+		}
+	}
+	if len(forInits) != 2 || forInits[0] != token.DEFINE || forInits[1] != token.ASSIGN {
+		t.Errorf("for inits: got %v, want [DEFINE ASSIGN] (create, then reuse)", forInits)
+	}
+	for _, bad := range []string{
+		"package main\nfunc main() { var x = 1\n while x > 0 { x-- } }\n",
+		"package main\nfunc main() { while () { break } }\n",
+		"package main\nfunc main() { for (const i = 0; i < 3; i++) { println(i) } }\n",
+		"package main\nfunc main() { for (0 in range(100)) { println(0) } }\n",
+		"package main\nfunc main() { println(range(1, 2, 3, 4)) }\n",
+	} {
+		if _, err := ParseFile(token.NewFileSet(), "main.gk", bad, SkipObjectResolution); err == nil {
+			t.Errorf("ParseFile(%q) succeeded unexpectedly", bad)
+		}
+	}
+}

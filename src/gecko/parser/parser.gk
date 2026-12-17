@@ -1595,6 +1595,18 @@ func (p: *Parser) parseOperand(): ast.Expr {
 		defer un(trace(p, "Operand"))
 	}
 	switch (p.tok) {
+	case token.RANGE: {
+		if (p.gecko) {
+			// range(...) is the builtin that builds []int; the
+			// iteration clause (for (v = range xs)) is parsed
+			// before expression parsing, so a range in operand
+			// position is the call. Arity is checked where the
+			// call closes, in parsePrimaryExpr.
+			var ident = &ast.Ident{NamePos: p.pos, Name: "range"}
+			p.next()
+			return ident
+		}
+	}
 	case token.IDENT: {
 		var ident = p.parseIdent()
 		if (p.gecko) {
@@ -1932,6 +1944,16 @@ func (p: *Parser) parsePrimaryExpr(x: ast.Expr): ast.Expr {
 		}
 		case token.LPAREN: {
 			x = p.parseCallOrConversion(x)
+			if (p.gecko) {
+				var call, isCall = x.(*ast.CallExpr)
+				if (isCall) {
+					var fun, isIdent = call.Fun.(*ast.Ident)
+					if (isIdent && fun.Name == "range" &&
+						(len(call.Args) < 1 || len(call.Args) > 3 || call.Ellipsis.IsValid())) {
+						p.error(fun.Pos(), "range(...) takes 1 to 3 arguments: use range(stop), range(start, stop) or range(start, stop, step)")
+					}
+				}
+			}
 		}
 		case token.LBRACE: {
 			// operand may have returned a parenthesized complit
@@ -2407,17 +2429,27 @@ func (p: *Parser) parseCaseClause(): *ast.CaseClause {
 	}
 	var pos = p.pos
 	var list: []ast.Expr
+	var colon: token.Pos
 	if (p.tok == token.CASE) {
 		p.next()
 		list = p.parseList(true)
+		colon = p.expect(token.COLON)
 	} else {
 		p.expect(token.DEFAULT)
+		if (p.gecko && p.tok == token.LBRACE) {
+			// default { ... } takes no colon; the legacy
+			// default: { ... } stays accepted below.
+			colon = pos
+		} else {
+			colon = p.expect(token.COLON)
+		}
 	}
-	var colon = p.expect(token.COLON)
 	var body: []ast.Stmt
 	if (p.gecko && p.tok == token.LBRACE) {
 		body = p.parseBlockStmt().List
-		p.expectSemi()
+		if (p.tok != token.CASE && p.tok != token.DEFAULT) {
+			p.expectSemi()
+		}
 	} else {
 		body = p.parseStmtList()
 	}
@@ -2580,11 +2612,18 @@ func (p: *Parser) parseCommClause(): *ast.CommClause {
 	} else {
 		p.expect(token.DEFAULT)
 	}
-	var colon = p.expect(token.COLON)
+	var colon: token.Pos
+	if (p.gecko && comm == null && p.tok == token.LBRACE) {
+		colon = pos
+	} else {
+		colon = p.expect(token.COLON)
+	}
 	var body: []ast.Stmt
 	if (p.gecko && p.tok == token.LBRACE) {
 		body = p.parseBlockStmt().List
-		p.expectSemi()
+		if (p.tok != token.CASE && p.tok != token.DEFAULT) {
+			p.expectSemi()
+		}
 	} else {
 		body = p.parseStmtList()
 	}
@@ -2625,7 +2664,11 @@ func (p: *Parser) parseForStmt(): ast.Stmt {
 	if (p.trace) {
 		defer un(trace(p, "ForStmt"))
 	}
+	var isWhile = p.gecko && p.tok == token.FOR && p.lit == "while"
 	var pos = p.expect(token.FOR)
+	if (isWhile) {
+		return p.geckoWhileStmt(pos)
+	}
 	if (p.gecko && p.tok == token.LPAREN) {
 		return p.geckoForParen(pos)
 	}
@@ -3313,6 +3356,9 @@ func (p: *Parser) parseFile(): *ast.File {
 	var declErr: func(pos: token.Pos, msg: string)
 	if (p.mode&DeclarationErrors != 0) {
 		declErr = p.error
+	}
+	if (p.gecko) {
+		p.geckoResolveLoopScopes(f)
 	}
 	if (p.mode&SkipObjectResolution == 0) {
 		resolveFile(f, p.file, declErr)
@@ -4161,6 +4207,70 @@ func (p: *Parser) geckoParenHeader(): (init: ast.Stmt, cond: ast.Stmt) {
 	return init, cond
 }
 
+/**
+ * geckoWhileStmt parses while, which is its own loop and not a for
+ * alias: parentheses are required, the header is one boolean
+ * condition, and init/post clauses or the in/of iteration forms are
+ * rejected with the for spelling that does support them. It lowers
+ * to the same ForStmt node with only a condition, so break, continue
+ * and labels work as they do in for.
+ */
+func (p: *Parser) geckoWhileStmt(pos: token.Pos): ast.Stmt {
+	if (p.tok != token.LPAREN) {
+		p.error(pos, "while requires parentheses: use while (cond) { ... }")
+		var body = p.parseBlockStmt()
+		p.expectSemi()
+		return &ast.ForStmt{For: pos, Body: body}
+	}
+	p.next()
+	if (p.tok == token.RPAREN) {
+		p.error(pos, "while requires a condition: use while (cond) { ... }, or for () { ... } for an infinite loop")
+		p.next()
+		var body = p.parseBlockStmt()
+		p.expectSemi()
+		return &ast.ForStmt{For: pos, Body: body}
+	}
+	var prevLev = p.exprLev
+	p.exprLev = -1
+	var cond = p.parseRhs()
+	p.exprLev = prevLev
+	if (p.tok == token.IDENT && (p.lit == "in" || p.lit == "of")) {
+		p.error(p.pos, "while does not iterate: use for (value of xs) { ... } or for (key in xs) { ... }")
+		p.next()
+		p.parseRhs()
+	}
+	if (p.tok == token.SEMICOLON || p.tok == token.ASSIGN || p.tok == token.DEFINE) {
+		p.error(p.pos, "while takes a single condition: use for (init; cond; post) { ... } for init and post clauses")
+		for (p.tok != token.RPAREN && p.tok != token.EOF) {
+			p.next()
+		}
+	}
+	switch (cond.(type)) {
+	case *ast.BasicLit: {
+		p.error(cond.Pos(), "while condition must be boolean: use while (cond) with a boolean expression")
+	}
+	case *ast.Ident: {
+		if (cond.(*ast.Ident).Name == "nil") {
+			p.error(cond.Pos(), "while condition must be boolean: use while (cond) with a boolean expression")
+		}
+	}
+	}
+	p.expect(token.RPAREN)
+	var body = p.parseBlockStmt()
+	p.expectSemi()
+	return &ast.ForStmt{For: pos, Cond: cond, Body: body}
+}
+
+/**
+ * geckoForParen parses the parenthesized for header. The forms are
+ * the three-part header, the range clause, and in/of iteration,
+ * where in binds the key or index and of binds the value, exactly
+ * the two halves of the range clause. A bare name reuses an existing
+ * variable or is created for the loop (resolved after the file is
+ * parsed, in geckoResolveLoopScopes); var always creates a
+ * loop-scoped variable; const is rejected because the loop
+ * reassigns its variable.
+ */
 func (p: *Parser) geckoForParen(pos: token.Pos): ast.Stmt {
 	p.expect(token.LPAREN)
 	if (p.tok == token.RPAREN) {
@@ -4204,20 +4314,113 @@ func (p: *Parser) geckoForParen(pos: token.Pos): ast.Stmt {
 		p.next()
 		rangeX = p.parseRhs()
 		isRange = true
-	} else if (p.tok == token.VAR) {
-		s2 = p.geckoHeaderStmt()
-	} else {
-		var lhs = p.parseList(false)
-		if (p.tok == token.IDENT && p.lit == "in") {
+	} else if (p.tok == token.VAR || p.tok == token.CONST) {
+		var keyword = p.tok
+		var keywordPos = p.pos
+		if (keyword == token.CONST) {
+			p.error(keywordPos, "const cannot be a for loop variable: the loop variable is reassigned by the loop, use 'var' for a loop-scoped variable or a bare name to reuse an existing one")
+		}
+		p.next()
+		var idents = p.parseIdentList()
+		if (p.tok == token.IDENT && (p.lit == "in" || p.lit == "of")) {
+			rangePos = p.pos
+			var kw = p.lit
 			p.next()
 			rangeX = p.parseRhs()
 			isRange = true
 			rangeTok = token.DEFINE
-			if (len(lhs) > 0) {
-				rangeKey = lhs[0]
+			rangeTokPos = keywordPos
+			if (len(idents) != 1) {
+				p.error(keywordPos, "for (... "+kw+" ...) binds one variable: use 'for (key, value = range xs)' to bind both")
+			} else if (kw == "in") {
+				rangeKey = idents[0]
+				rangeValue = geckoIdent(rangePos, "_")
+			} else {
+				rangeKey = geckoIdent(rangePos, "_")
+				rangeValue = idents[0]
 			}
-			if (len(lhs) > 1) {
-				rangeValue = lhs[1]
+		} else if (p.tok == token.ASSIGN) {
+			var assignPos = p.pos
+			p.next()
+			if (p.tok == token.RANGE) {
+				rangePos = p.pos
+				p.next()
+				rangeX = p.parseRhs()
+				isRange = true
+				rangeTok = token.DEFINE
+				rangeTokPos = assignPos
+				if (len(idents) > 0) {
+					rangeKey = idents[0]
+				}
+				if (len(idents) > 1) {
+					rangeValue = idents[1]
+				}
+			} else {
+				var values = p.parseList(true)
+				var spec = &ast.ValueSpec{Names: idents, Values: values}
+				s2 = &ast.DeclStmt{Decl: &ast.GenDecl{TokPos: keywordPos, Tok: keyword, Specs: []ast.Spec{spec}}}
+			}
+		} else {
+			var typ: ast.Expr
+			if (p.tok == token.COLON) {
+				p.next()
+				typ = p.parseType()
+			} else if (p.tok != token.SEMICOLON && p.tok != token.RPAREN) {
+				typ = p.parseType()
+			}
+			if (p.tok == token.IDENT && (p.lit == "in" || p.lit == "of")) {
+				p.error(p.pos, "for (... "+p.lit+" ...) variable takes no type annotation: its type comes from the collection")
+				rangePos = p.pos
+				var kw = p.lit
+				p.next()
+				rangeX = p.parseRhs()
+				isRange = true
+				rangeTok = token.DEFINE
+				rangeTokPos = keywordPos
+				if (len(idents) == 1 && kw == "in") {
+					rangeKey = idents[0]
+					rangeValue = geckoIdent(rangePos, "_")
+				} else if (len(idents) == 1) {
+					rangeKey = geckoIdent(rangePos, "_")
+					rangeValue = idents[0]
+				}
+			} else {
+				var values: []ast.Expr
+				if (p.tok == token.ASSIGN) {
+					p.next()
+					values = p.parseList(true)
+				}
+				var spec = &ast.ValueSpec{Names: idents, Type: typ, Values: values}
+				s2 = &ast.DeclStmt{Decl: &ast.GenDecl{TokPos: keywordPos, Tok: keyword, Specs: []ast.Spec{spec}}}
+			}
+		}
+	} else {
+		var lhs = p.parseList(false)
+		if (p.tok == token.IDENT && (p.lit == "in" || p.lit == "of")) {
+			rangePos = p.pos
+			var kw = p.lit
+			p.next()
+			rangeX = p.parseRhs()
+			isRange = true
+			rangeTok = token.ASSIGN
+			rangeTokPos = rangePos
+			if (len(lhs) != 1) {
+				p.error(rangePos, "for (... "+kw+" ...) binds one variable: use 'for (key, value = range xs)' to bind both")
+			} else {
+				switch (lhs[0].(type)) {
+				case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr: {
+					if (kw == "in") {
+						rangeKey = lhs[0]
+						rangeValue = geckoIdent(rangePos, "_")
+					} else {
+						rangeKey = geckoIdent(rangePos, "_")
+						rangeValue = lhs[0]
+					}
+				}
+				default: {
+					p.error(lhs[0].Pos(), "for loop variable must be a name: use 'for (i "+kw+" xs)' with a variable name, not a literal or expression")
+				}
+				}
 			}
 		} else if (p.tok == token.ASSIGN || p.tok == token.DEFINE) {
 			rangeTok = p.tok
@@ -4282,6 +4485,188 @@ func (p: *Parser) geckoForParen(pos: token.Pos): ast.Stmt {
 	var body = p.parseBlockStmt()
 	p.expectSemi()
 	return &ast.ForStmt{For: pos, Init: s1, Cond: p.makeExpr(s2, "boolean or range expression"), Post: s3, Body: body}
+}
+
+/**
+ * geckoResolveLoopScopes decides what a bare name in a for header
+ * means, now that the whole file is known: it reuses the variable it
+ * names when one is declared in an enclosing scope, and is created
+ * for the loop only when none is. Creation is written back as a
+ * DEFINE token on the header assignment or range clause, so the AST
+ * a consumer sees declares the variable it uses. A header that
+ * would create some variables and reuse others is an error instead
+ * of a guess. Only this file's declarations are visible here; a
+ * package-level variable from another file is the compiler's
+ * context, not a single-file parser's.
+ */
+func (p: *Parser) geckoResolveLoopScopes(f: *ast.File) {
+	var root = make(map[string]boolean)
+	for _, decl := range f.Decls {
+		switch (decl.(type)) {
+		case *ast.FuncDecl: {
+			root[decl.(*ast.FuncDecl).Name.Name] = true
+		}
+		case *ast.GenDecl: {
+			for _, name := range geckoGenDeclNames(decl.(*ast.GenDecl)) {
+				root[name] = true
+			}
+		}
+		}
+	}
+	var frames = []map[string]boolean{root}
+	var markers: []boolean
+	var visible = func(name: string): boolean {
+		for (var i = len(frames) - 1; i >= 0; i--) {
+			if (frames[i][name]) {
+				return true
+			}
+		}
+		return false
+	}
+	var declare = func(name: string) {
+		if (name != "" && name != "_") {
+			frames[len(frames)-1][name] = true
+		}
+	}
+	var decide = func(names: []string, pos: token.Pos): boolean {
+		var fresh: []string
+		var reused: []string
+		for _, name := range names {
+			if (name == "_") {
+				continue
+			}
+			if (visible(name)) {
+				reused = append(reused, name)
+			} else {
+				fresh = append(fresh, name)
+			}
+		}
+		if (len(fresh) > 0 && len(reused) > 0) {
+			p.error(pos, "for loop variable \""+fresh[0]+"\" is not declared, while the other loop targets are: declare it before the loop with 'var "+fresh[0]+" = ...', or use 'var' in the header to declare every loop variable")
+			return false
+		}
+		return len(fresh) > 0
+	}
+	ast.Inspect(f, func(node: ast.Node): boolean {
+		if (node == null) {
+			if (markers[len(markers)-1]) {
+				frames = frames[:len(frames)-1]
+			}
+			markers = markers[:len(markers)-1]
+			return true
+		}
+		var push = false
+		switch (node.(type)) {
+		case *ast.FuncDecl, *ast.FuncLit, *ast.BlockStmt, *ast.ForStmt,
+			*ast.RangeStmt, *ast.IfStmt, *ast.SwitchStmt,
+			*ast.TypeSwitchStmt, *ast.SelectStmt, *ast.CaseClause,
+			*ast.CommClause: {
+			push = true
+		}
+		}
+		markers = append(markers, push)
+		if (push) {
+			frames = append(frames, make(map[string]boolean))
+		}
+		switch (node.(type)) {
+		case *ast.FuncDecl: {
+			var decl = node.(*ast.FuncDecl)
+			geckoDeclareFields(decl.Recv, declare)
+			if (decl.Type != null) {
+				geckoDeclareFields(decl.Type.Params, declare)
+				geckoDeclareFields(decl.Type.Results, declare)
+			}
+		}
+		case *ast.FuncLit: {
+			var lit = node.(*ast.FuncLit)
+			if (lit.Type != null) {
+				geckoDeclareFields(lit.Type.Params, declare)
+				geckoDeclareFields(lit.Type.Results, declare)
+			}
+		}
+		case *ast.GenDecl: {
+			for _, name := range geckoGenDeclNames(node.(*ast.GenDecl)) {
+				declare(name)
+			}
+		}
+		case *ast.AssignStmt: {
+			var assign = node.(*ast.AssignStmt)
+			if (assign.Tok == token.DEFINE) {
+				for _, lhs := range assign.Lhs {
+					if (ident, ok := lhs.(*ast.Ident); ok) {
+						declare(ident.Name)
+					}
+				}
+			}
+		}
+		case *ast.ForStmt: {
+			var stmt = node.(*ast.ForStmt)
+			if (assign, ok := stmt.Init.(*ast.AssignStmt); ok && assign.Tok == token.ASSIGN) {
+				var names: []string
+				var allIdents = len(assign.Lhs) > 0
+				for _, lhs := range assign.Lhs {
+					if (ident, isIdent := lhs.(*ast.Ident); isIdent) {
+						names = append(names, ident.Name)
+					} else {
+						allIdents = false
+					}
+				}
+				if (allIdents && decide(names, assign.Pos())) {
+					assign.Tok = token.DEFINE
+					for _, name := range names {
+						declare(name)
+					}
+				}
+			}
+		}
+		case *ast.RangeStmt: {
+			var stmt = node.(*ast.RangeStmt)
+			var names: []string
+			for _, target := range []ast.Expr{stmt.Key, stmt.Value} {
+				if (ident, ok := target.(*ast.Ident); ok) {
+					names = append(names, ident.Name)
+				}
+			}
+			if (stmt.Tok == token.ASSIGN && len(names) > 0 && decide(names, stmt.Pos())) {
+				stmt.Tok = token.DEFINE
+			}
+			if (stmt.Tok == token.DEFINE) {
+				for _, name := range names {
+					declare(name)
+				}
+			}
+		}
+		}
+		return true
+	})
+}
+
+func geckoGenDeclNames(decl: *ast.GenDecl): []string {
+	var names: []string
+	for _, spec := range decl.Specs {
+		switch (spec.(type)) {
+		case *ast.ValueSpec: {
+			for _, name := range spec.(*ast.ValueSpec).Names {
+				names = append(names, name.Name)
+			}
+		}
+		case *ast.TypeSpec: {
+			names = append(names, spec.(*ast.TypeSpec).Name.Name)
+		}
+		}
+	}
+	return names
+}
+
+func geckoDeclareFields(list: *ast.FieldList, declare: func(name: string)) {
+	if (list == null) {
+		return
+	}
+	for _, field := range list.List {
+		for _, name := range field.Names {
+			declare(name.Name)
+		}
+	}
 }
 
 func (p: *Parser) geckoThrowStmt(): ast.Stmt {

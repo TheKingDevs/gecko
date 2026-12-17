@@ -156,35 +156,44 @@ if (ok) {
 ### `for`
 
 ```gecko
-var i = 0
 for (i = 0; i < 10; i++) {
 	println(i)
 }
 
 var xs = []int{10, 20, 30}
-var index = 0
-var value = 0
+for (value of xs) {
+	println(value)
+}
+for (index in xs) {
+	println(index, xs[index])
+}
 for (index, value = range xs) {
 	println(index, value)
 }
-
-var onlyValue = 0
-for (onlyValue = range xs) {
-	println(onlyValue)
+for (n of range(3)) {
+	println(n)
 }
+println(range(5), range(2, 5), range(5, 0, -2))
 
 for () {          // infinite loop
 	break
 }
 ```
 
-- Declare `i`, `index`, and `value` **before** the loop.
-- A `var` declaration inside the `for` header is not valid:
-  `for (var i = 0; ...)` fails with
-  `var declaration not allowed in for initializer`.
-- Range uses `=` after predeclared variables:
-  `for (i, v = range xs)`, never `for i, v := range xs`.
-- Omitting a range variable is written with `_`: `for (_, v = range xs)`.
+- `in` binds the key/index, `of` binds the value (slice index/element,
+  map key/value, string byte-offset/rune). Binding both is the range
+  clause: `for (i, v = range xs)`, never `for i, v := range xs`.
+  `in`/`of` over a channel or an integer is an error; the target must
+  be a name, not a literal (`for (0 in range(100))` is rejected).
+- `range(stop)`, `range(start, stop)` and `range(start, stop, step)`
+  build a `[]int`; a zero step panics.
+- A bare name in the header reuses an existing variable (visible
+  after the loop) or is created for the loop only. `var` in the header
+  always creates a loop-scoped variable, shadowing an outer one:
+  `for (var i = 0; i < 10; i++)`, `for (var user of users)`.
+- `const` in a header is an error: the loop reassigns its variable.
+- Omitting a range variable is written with `_`: `for (_, v = range xs)`
+  or `for (_ of xs)`.
 - `continue` and `break` work as expected.
 
 ### `while`
@@ -196,7 +205,9 @@ while (n > 0) {
 }
 ```
 
-`while (cond)` is an alias for `for (cond)`; both require parentheses.
+`while (cond)` is its own loop with one boolean condition, not a `for`
+alias: parentheses are required, init/post clauses and `in`/`of` are
+rejected with the `for` spelling, and a non-boolean condition is an error.
 
 ### `switch`
 
@@ -208,7 +219,7 @@ case "a": {
 case "b", "c": {
 	println("b or c")
 }
-default: {
+default {
 	println("other")
 }
 }
@@ -256,7 +267,7 @@ select {
 case msg = <-done: {
 	println(msg)
 }
-default: {
+default {
 	println("empty")
 }
 }
@@ -858,18 +869,26 @@ specifiers are rejected with a source diagnostic.
 
 ## Visibility and cross-package use
 
-Every declaration starts private. Export it with `export name` or
-`export { a, b }`; the export applies package-wide.
+Every declaration starts private. Style rule: create it already
+exported with the prefix form, or collect public names in one
+end-of-file list; the legacy single name stays accepted. The export
+applies package-wide. Nonexistent or duplicate top-level exports are
+errors; there is no `export default` and no `shape` declaration (a
+named shape is an `interface`). `const` with a runtime initializer
+is an immutable binding; reassigning it is an error.
 
 ```gecko
+export func getId(db, name) { ... }
+export const Tts = (voz: string, prompt) => { return voz + prompt }
+export interface User { name: string }
+
 func hidden() {
 	println("same package only")
 }
 
 var token = "same package only"
 
-export hidden
-export { token }
+export { hidden, token }
 ```
 
 Private declarations are usable from any file in the same package. Other

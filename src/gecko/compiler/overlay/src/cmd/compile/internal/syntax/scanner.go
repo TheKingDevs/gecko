@@ -407,9 +407,10 @@ func (s *scanner) ident() {
 	}
 	if s.gecko {
 		if s.lit == "while" {
-			// Gecko: while (cond) is an alias of for cond.
+			// Gecko: while is its own loop form. It shares the _For
+			// token, but keeps its spelling so the parser can require
+			// parentheses and a single condition for it.
 			s.nlsemi = false
-			s.lit = "for"
 			s.tok = _For
 			return
 		}

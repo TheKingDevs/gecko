@@ -851,6 +851,10 @@ interface GkDecl {
 	doc: []GkToken
 	docParamTypes: map[string]string
 	exp: *GkExport
+	// exported marks a declaration written with the export prefix
+	// (export func name() { ... }); the printer writes the prefix
+	// back, and exp carries the names it exports.
+	exported: bool
 	iface: *GkInterface
 	class: *GkClass
 }
@@ -907,6 +911,8 @@ interface NameMap {
 	toGo: map[string]string
 	exports: map[string]string
 	classes: map[string]*GkClass
+	topLevel: map[string]bool
+	topVars: map[string]bool
 }
 
 // gkTitle - gk title.
@@ -980,6 +986,32 @@ func (m: *NameMap) ExportedNames(): map[string]string {
 		return map[string]string{}
 	}
 	return m.exports
+}
+
+/**
+ * TopLevelNames lists every top-level declaration name of the package.
+ * The driver passes them to the compiler so a bare for-loop variable
+ * reuses a package-level variable declared in another file instead of
+ * silently creating a loop-scoped shadow.
+ */
+func (m: *NameMap) TopLevelNames(): map[string]bool {
+	if (m == null) {
+		return map[string]bool{}
+	}
+	return m.topLevel
+}
+
+/**
+ * TopLevelVars lists the package-level variable names. The driver
+ * passes them to the compiler so a const initialized from a variable
+ * in another file becomes an immutable binding instead of failing as
+ * a non-constant constant.
+ */
+func (m: *NameMap) TopLevelVars(): map[string]bool {
+	if (m == null) {
+		return map[string]bool{}
+	}
+	return m.topVars
 }
 
 // gkMapTypeTokens - gk map type tokens.
@@ -1980,7 +2012,8 @@ func gkDeclaredNames(decl: *GkDecl, topOnly: bool): []string {
 				prev--
 			}
 			if (prev >= 0 && decl.header[prev].kind != gkTokenNewline &&
-				!gkIsPunctToken(decl.header[prev], ";")) {
+				!gkIsPunctToken(decl.header[prev], ";") &&
+				!gkIsIdentToken(decl.header[prev], "export")) {
 				continue
 			}
 			var name: string
@@ -2428,6 +2461,7 @@ func ValidateImports(file: *File, imports: *ImportResolver): error {
 func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 	var declared: map[string]bool = map[string]bool{}
 	var topLevel: map[string]bool = map[string]bool{}
+	var topVars: map[string]bool = map[string]bool{}
 	var exports: map[string]bool = map[string]bool{}
 	var classes: map[string]*GkClass = map[string]*GkClass{}
 	var interfaces: map[string]*GkInterface = map[string]*GkInterface{}
@@ -2445,9 +2479,13 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 		var i: int
 		for (i = range file.decls) {
 			var decl: *GkDecl = &file.decls[i]
-			switch (decl.kind) {
-			case gkDeclExport: {
-				if (decl.exp != null) {
+			// Every export spelling records its names on the
+			// declaration it belongs to: the braced list and the
+			// single name are declarations of their own, while the
+			// prefix form (export func name() { ... }) rides on the
+			// declaration it exports.
+			if (decl.exp != null) {
+				{
 					var i__gk2_: int
 					var name: string
 					for (i__gk2_, name = range decl.exp.names) {
@@ -2471,6 +2509,7 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 					}
 				}
 			}
+			switch (decl.kind) {
 			case gkDeclClass: {
 				if (decl.class != null) {
 					classes[decl.class.name] = decl.class
@@ -2501,6 +2540,24 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 			}
 			for (_, name__gk2__ = range gkDeclaredNames(decl, true)) {
 				topLevel[name__gk2__] = true
+			}
+			if (decl.kind == gkDeclRaw) {
+				var hi: int
+				for (hi = 0; hi < len(decl.header); hi++) {
+					if (!gkIsIdentToken(decl.header[hi], "var")) {
+						continue
+					}
+					var prev: int = gkPrevSignificantIndex(decl.header, hi)
+					if (prev >= 0 && decl.header[prev].kind != gkTokenNewline &&
+						!gkIsPunctToken(decl.header[prev], ";") &&
+						!gkIsIdentToken(decl.header[prev], "export")) {
+						continue
+					}
+					var varName: string
+					for (_, varName = range gkRawDeclaredNames(decl.header, hi, false)) {
+						topVars[varName] = true
+					}
+				}
 			}
 		}
 	}
@@ -2576,7 +2633,7 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 	for (_, name__gk5 = range fieldExports) {
 		exports[name__gk5] = true
 	}
-	var names: *NameMap = &NameMap{toGo: map[string]string{}, exports: map[string]string{}, classes: classes}
+	var names: *NameMap = &NameMap{toGo: map[string]string{}, exports: map[string]string{}, classes: classes, topLevel: topLevel, topVars: topVars}
 	var owners: map[string]string = map[string]string{}
 	var register: func(name__gk5 string, goName string, owner string) error = func(name__gk5: string, goName: string, owner: string): error {
 var prev: string
@@ -5727,9 +5784,16 @@ func (c: *GkNullCheck) execFor(i: int, limit: int, scope: *GkNullScope): (flow: 
 	c.pushAssigned()
 	var parts: []GkNullRange = c.splitTop(open+1, close, ";")
 	if (len(parts) == 1) {
+		// in binds the key or index, of binds the value; both
+		// analyze like the range clause they abbreviate, except
+		// only the value variable takes the element state.
+		var inOfAt: int = c.findInOf(parts[0].from, parts[0].to)
+		if (inOfAt >= 0) {
+			return c.execRange(parts[0].from, inOfAt, parts[0].to, bodyOpen, bodyClose, scope, loopScope, before, next, c.isId(inOfAt, "of"))
+		}
 		var rangeAt: int = c.findTopIdent(parts[0].from, parts[0].to, "range")
 		if (rangeAt >= 0) {
-			return c.execRange(parts[0].from, rangeAt, parts[0].to, bodyOpen, bodyClose, scope, loopScope, before, next)
+			return c.execRange(parts[0].from, rangeAt, parts[0].to, bodyOpen, bodyClose, scope, loopScope, before, next, true)
 		}
 	}
 	var condFrom: int = -1
@@ -5842,15 +5906,41 @@ func (c: *GkNullCheck) findTopIdent(from: int, to: int, text: string): int {
 }
 
 /**
+ * findInOf returns the in/of keyword index of a loop header range, or
+ * -1. It shares the parser's shape test, so a condition mentioning a
+ * variable named in or of is not mistaken for iteration.
+ */
+func (c: *GkNullCheck) findInOf(from: int, to: int): int {
+	var sig: []int = []int{}
+	var i: int
+	for (i = from; i < to; i++) {
+		var tok: GkToken = c.tokens[i]
+		if (tok.kind == gkTokenNewline || tok.kind == gkTokenComment) {
+			continue
+		}
+		sig = append(sig, i-from)
+	}
+	var at: int = gkLoopInOfIndex(c.tokens[from:to], sig)
+	if (at < 0) {
+		return -1
+	}
+	return from + at
+}
+
+/**
  * execRange analyzes a range loop body. The value variable takes
  * the ranged value's element state, so ranging a map of optional
  * users makes the value maybe-null in the body.
  */
-func (c: *GkNullCheck) execRange(from: int, rangeAt: int, to: int, bodyOpen: int, bodyClose: int, scope: *GkNullScope, loopScope: *GkNullScope, before: map[*GkNullVar]gkNullState, next: int): (flow: *GkNullFlow, nextOut: int, err: error) {
+func (c: *GkNullCheck) execRange(from: int, rangeAt: int, to: int, bodyOpen: int, bodyClose: int, scope: *GkNullScope, loopScope: *GkNullScope, before: map[*GkNullVar]gkNullState, next: int, valueVar: bool): (flow: *GkNullFlow, nextOut: int, err: error) {
 	flow = &GkNullFlow{falls: true}
 	nextOut = next
 	var eq: int = c.findTopAssign(from, rangeAt)
 	var namesFrom: int = from
+	var namesLo, _ = c.trim(from, rangeAt)
+	if (c.isId(namesLo, "var")) {
+		namesFrom = namesLo + 1
+	}
 	var namesTo: int = rangeAt
 	if (eq >= 0) {
 		namesTo = eq
@@ -5884,7 +5974,7 @@ func (c: *GkNullCheck) execRange(from: int, rangeAt: int, to: int, bodyOpen: int
 			loopScope.vars[name] = rv
 		}
 		var state: gkNullState = gkNullUnknown
-		if (k == len(names)-1 && info.elemOptional) {
+		if (valueVar && k == len(names)-1 && info.elemOptional) {
 			state = gkNullMaybe
 		}
 		c.applyAssignedState(rv, state, null)
@@ -6003,7 +6093,11 @@ func (c: *GkNullCheck) execSwitch(i: int, limit: int, scope: *GkNullScope): (flo
 			end2 = clauseStarts[ci+1]
 		}
 		var colon: int = c.findTopColon(start, end2)
-		if (colon < 0) {
+		if (c.isId(start, "default")) {
+			// default { ... } has no colon; the body starts right
+			// after the keyword (or after the legacy colon).
+			colon = start
+		} else if (colon < 0) {
 			colon = end2
 		}
 		clauseInfo = append(clauseInfo, GkNullRange{from: colon, to: end2})
@@ -6063,6 +6157,9 @@ func (c: *GkNullCheck) execSwitch(i: int, limit: int, scope: *GkNullScope): (flo
 			}
 		}
 		var bodyFrom: int = c.next(colon2 + 1)
+		if (c.isP(bodyFrom, ":")) {
+			bodyFrom = c.next(bodyFrom + 1)
+		}
 		var bodyTo: int = end3
 		if (c.isP(bodyFrom, "{")) {
 			var close2: int = c.match(bodyFrom)
@@ -7668,7 +7765,7 @@ func gkValidateLiteralSyntax(src: []byte, file: string, tokens: []GkToken): erro
 					 */
 					switch (prev.text) {
 					case "else", "try", "finally", "do", "select", "switch",
-						"interface", "struct", "class": {
+						"interface", "struct", "class", "default", "case": {
 						kind = "other"
 					}
 					default: {
@@ -8450,14 +8547,32 @@ func (p: *GkParser) checkRaw(tokens: []GkToken): error {
 				return p.fail(tok, `${tok.text} requires parentheses: use ${tok.text} (...) { ... }`)
 			}
 		}
-		case "case", "default": {
+		case "case": {
 			var colon: int = gkFindCaseColonTokens(tokens, i+1)
 			if (colon < 0 || tokens[colon].kind != gkTokenPunct || tokens[colon].text != ":") {
-				return p.fail(tok, `missing ':' after ${tok.text}`)
+				return p.fail(tok, `missing ':' after case`)
 			}
 			var block: int = gkNextTokenIndex(tokens, colon+1)
 			if (block < 0 || tokens[block].kind != gkTokenPunct || tokens[block].text != "{") {
-				return p.fail(tok, `${tok.text} clause requires a braced block: use ${tok.text} <expr>: { ... }`)
+				return p.fail(tok, `case clause requires a braced block: use case <expr>: { ... }`)
+			}
+		}
+		case "default": {
+			// default has no expression, so the colon carries no
+			// information: 'default { ... }' is the spelling and
+			// the legacy 'default: { ... }' stays accepted.
+			var next: int = gkNextTokenIndex(tokens, i+1)
+			if (next >= 0 && tokens[next].kind == gkTokenPunct && tokens[next].text == ":") {
+				next = gkNextTokenIndex(tokens, next+1)
+			}
+			if (next < 0 || tokens[next].kind != gkTokenPunct || tokens[next].text != "{") {
+				return p.fail(tok, `default clause requires a braced block: use default { ... }`)
+			}
+		}
+		case "range": {
+			var rangeErr: error = p.checkRangeCall(tokens, i)
+			if (rangeErr != null) {
+				return rangeErr
 			}
 		}
 		case "try", "catch", "finally", "throw": {
@@ -8466,6 +8581,82 @@ func (p: *GkParser) checkRaw(tokens: []GkToken): error {
 		}
 	}
 	return null
+}
+
+/**
+ * checkRangeCall validates the range(...) builtin arity in a raw token
+ * region: range(stop), range(start, stop) or range(start, stop, step).
+ * A selector call (obj.range(...)) and a file that declares its own
+ * range are left alone, and the iteration clause (for (v = range xs))
+ * is not a call.
+ */
+func (p: *GkParser) checkRangeCall(tokens: []GkToken, i: int): error {
+	var prev: int = gkPrevSignificantIndex(tokens, i)
+	if (prev >= 0 && gkIsPunctToken(tokens[prev], ".")) {
+		return null
+	}
+	var open: int = gkNextTokenIndex(tokens, i+1)
+	if (open < 0 || !gkIsPunctToken(tokens[open], "(")) {
+		return null
+	}
+	if (gkDeclaresName(p.tokens, "range")) {
+		return null
+	}
+	var depth: int = 1
+	var args: int = 0
+	var sawArg: bool = false
+	var j: int
+	for (j = open + 1; j < len(tokens) && depth > 0; j++) {
+		var tok: GkToken = tokens[j]
+		if (tok.kind == gkTokenNewline || tok.kind == gkTokenComment) {
+			continue
+		}
+		if (tok.kind == gkTokenPunct) {
+			switch (tok.text) {
+			case "(", "[", "{": {
+				depth++
+			}
+			case ")", "]", "}": {
+				depth--
+				continue
+			}
+			case ",": {
+				if (depth == 1) {
+					args++
+					continue
+				}
+			}
+			}
+		}
+		if (depth == 1) {
+			sawArg = true
+		}
+	}
+	if (sawArg) {
+		args++
+	}
+	if (args < 1 || args > 3) {
+		return p.fail(tokens[i], `range(...) takes 1 to 3 arguments: use range(stop), range(start, stop) or range(start, stop, step)`)
+	}
+	return null
+}
+
+// gkDeclaresName reports whether the file declares name at the top
+// level with func, var or const, shadowing a builtin of the same name.
+func gkDeclaresName(tokens: []GkToken, name: string): bool {
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		var tok: GkToken = tokens[i]
+		if (tok.kind != gkTokenIdent ||
+			(tok.text != "func" && tok.text != "var" && tok.text != "const")) {
+			continue
+		}
+		var next: int = gkNextTokenIndex(tokens, i+1)
+		if (next >= 0 && tokens[next].kind == gkTokenIdent && tokens[next].text == name) {
+			return true
+		}
+	}
+	return false
 }
 
 /**
@@ -8668,13 +8859,122 @@ func gkTokensContain(tokens: []GkToken, word: string): bool {
 	return false
 }
 
-// parseExport - parse export.
+/**
+ * parseExport parses every export spelling. The braced list
+ * (export { x, y }) and the single name (export x) are declarations of
+ * their own; the prefix form creates the declaration already exported
+ * (export func name() { ... }, export const Tts = (voz: string) =>
+ * { ... }, export interface User { ... }, export class Person { ... },
+ * export var/const/type ...). All three record the exported names on
+ * the declaration, so BuildNameMap validates them the same way.
+ */
 func (p: *GkParser) parseExport(): (_gkret0: *GkDecl, _gkret1: error) {
 	var start: int = p.pos
 	p.advance() /* export */
-	var names: []string = []string{}
-	var nameTokens: []GkToken = []GkToken{}
 	p.skipTrivia()
+	var cur: GkToken = p.cur()
+	if (cur.kind == gkTokenIdent &&
+		(cur.text == "func" || cur.text == "interface" || cur.text == "class")) {
+		var decl: *GkDecl
+		var err: error
+		switch (cur.text) {
+		case "func": {
+			decl, err = p.parseDecl()
+			if (err == null) {
+				decl.kind = gkDeclFunc
+			}
+		}
+		case "interface": {
+			decl, err = p.parseInterface()
+		}
+		default: {
+			decl, err = p.parseClass()
+		}
+		}
+		if (err != null) {
+			return null, err
+		}
+		decl.exported = true
+		var names: []string = gkDeclaredNames(decl, false)
+		var tokens: []GkToken = []GkToken{}
+		var name: string
+		for (_, name = range names) {
+			tokens = append(tokens, gkDeclNameToken(decl, name))
+		}
+		decl.exp = &GkExport{names: names, tokens: tokens}
+		return decl, null
+	}
+	if (cur.kind == gkTokenIdent &&
+		(cur.text == "var" || cur.text == "const" || cur.text == "type")) {
+		// A raw declaration, consumed with the same boundaries the
+		// top-level raw scanner uses; the export keyword stays in the
+		// header, so the printer writes the spelling back as written.
+		var depth, paren, bracket = (0), (0), (0)
+		for (p.cur().kind != gkTokenEOF) {
+			var tok: GkToken = p.cur()
+			var top: bool = depth == 0 && paren == 0 && bracket == 0
+			if ((top && tok.kind == gkTokenIdent &&
+				(tok.text == "func" || tok.text == "export" || tok.text == "interface" || tok.text == "class") &&
+				gkIsDeclStart(p.tokens, p.pos, tok.text))) {
+				break
+			}
+			if (top && tok.kind == gkTokenComment) {
+				break
+			}
+			if (top && gkIsSemi(tok)) {
+				p.advance()
+				break
+			}
+			p.advance()
+			if (tok.kind == gkTokenPunct && tok.text == "{") {
+				depth++
+			} else if (tok.kind == gkTokenPunct && tok.text == "}") {
+				depth--
+			} else if (tok.kind == gkTokenPunct && tok.text == "(") {
+				paren++
+			} else if (tok.kind == gkTokenPunct && tok.text == ")") {
+				paren--
+			} else if (tok.kind == gkTokenPunct && tok.text == "[") {
+				bracket++
+			} else if (tok.kind == gkTokenPunct && tok.text == "]") {
+				bracket--
+			}
+		}
+		var header: []GkToken = p.tokens[start:p.pos]
+		var rawErr: error
+		if (rawErr = p.checkRaw(header); rawErr != null) {
+			return null, rawErr
+		}
+		if (rawErr = p.checkAnnotations(header); rawErr != null) {
+			return null, rawErr
+		}
+		var keyword: int = gkNextSignificantToken(header, 1)
+		var names__gk2: []string = gkRawDeclaredNames(header, keyword, false)
+		if (len(names__gk2) == 0) {
+			return null, p.fail(cur, `export ${cur.text} requires a declaration name`)
+		}
+		var tokens__gk2: []GkToken = []GkToken{}
+		var searchFrom: int = keyword + 1
+		var name__gk2: string
+		for (_, name__gk2 = range names__gk2) {
+			var found: GkToken = cur
+			var i: int
+			for (i = searchFrom; i < len(header); i++) {
+				if (header[i].kind == gkTokenIdent && header[i].text == name__gk2) {
+					found = header[i]
+					searchFrom = i + 1
+					break
+				}
+			}
+			tokens__gk2 = append(tokens__gk2, found)
+		}
+		return &GkDecl{
+			kind: gkDeclRaw, header: header, exported: true,
+			exp: &GkExport{names: names__gk2, tokens: tokens__gk2},
+		}, null
+	}
+	var names__gk3: []string = []string{}
+	var nameTokens: []GkToken = []GkToken{}
 	if (p.cur().kind == gkTokenPunct && p.cur().text == "{") {
 		p.advance()
 		for (p.cur().kind != gkTokenEOF) {
@@ -8688,36 +8988,65 @@ func (p: *GkParser) parseExport(): (_gkret0: *GkDecl, _gkret1: error) {
 			if (p.cur().kind != gkTokenIdent) {
 				return null, p.fail(p.cur(), `expected a name in export list`)
 			}
-			var name: GkToken = p.advance()
-			names = append(names, name.text)
-			nameTokens = append(nameTokens, name)
+			var name__gk3: GkToken = p.advance()
+			names__gk3 = append(names__gk3, name__gk3.text)
+			nameTokens = append(nameTokens, name__gk3)
 			p.skipTrivia()
 		}
 	} else {
 		if (p.cur().kind != gkTokenIdent) {
-			return null, p.fail(p.cur(), `export requires a name or a braced list`)
+			return null, p.fail(p.cur(), `export requires a name, a braced list, or a declaration: use 'export { x, y }' or 'export func name() { ... }'`)
 		}
-		var name__gk2___: GkToken = p.advance()
-		names = append(names, name__gk2___.text)
-		nameTokens = append(nameTokens, name__gk2___)
+		var name__gk4: GkToken = p.advance()
+		names__gk3 = append(names__gk3, name__gk4.text)
+		nameTokens = append(nameTokens, name__gk4)
 		for (p.cur().kind == gkTokenPunct && p.cur().text == ",") {
 			p.advance()
 			if (p.cur().kind != gkTokenIdent) {
 				return null, p.fail(p.cur(), `expected a name in export list`)
 			}
-			name__gk2___ = p.advance()
-			names = append(names, name__gk2___.text)
-			nameTokens = append(nameTokens, name__gk2___)
+			name__gk4 = p.advance()
+			names__gk3 = append(names__gk3, name__gk4.text)
+			nameTokens = append(nameTokens, name__gk4)
 		}
-		for (p.cur().kind != gkTokenEOF && p.cur().kind != gkTokenNewline && p.cur().text != ";") {
-			p.advance()
+		if (p.cur().kind == gkTokenIdent) {
+			if (name__gk4.text == "shape" || len(names__gk3) == 1 && names__gk3[0] == "shape") {
+				return null, p.fail(nameTokens[0], `'shape' is not a declaration: a named shape is an interface, use 'export interface ${p.cur().text} { ... }'`)
+			}
+			if (len(names__gk3) == 1 && names__gk3[0] == "default") {
+				return null, p.fail(nameTokens[0], `export default is not supported: name the declaration and export it with 'export { name }' or 'export func name() { ... }'`)
+			}
+			return null, p.fail(p.cur(), `unexpected ${quote(p.cur().text)} after export name: use 'export { x, y }' to export several names`)
+		}
+		for (p.cur().kind != gkTokenEOF && p.cur().kind != gkTokenNewline &&
+			p.cur().kind != gkTokenComment && p.cur().text != ";") {
+			return null, p.fail(p.cur(), `unexpected token after export name: use 'export { x, y }' to export several names`)
 		}
 	}
-	if (len(names) == 0) {
+	if (len(names__gk3) == 0) {
 		return null, p.fail(p.cur(), `export list cannot be empty`)
 	}
 	p.gkConsumeSemi()
-	return &GkDecl{kind: gkDeclExport, raw: p.tokens[start:p.pos], exp: &GkExport{names: names, tokens: nameTokens}}, null
+	return &GkDecl{kind: gkDeclExport, raw: p.tokens[start:p.pos], exp: &GkExport{names: names__gk3, tokens: nameTokens}}, null
+}
+
+// gkDeclNameToken finds the token that declares name in a func,
+// interface or class declaration, for export diagnostics.
+func gkDeclNameToken(decl: *GkDecl, name: string): GkToken {
+	var tokens: []GkToken = decl.header
+	if (len(tokens) == 0) {
+		tokens = decl.raw
+	}
+	var tok: GkToken
+	for (_, tok = range tokens) {
+		if (tok.kind == gkTokenIdent && tok.text == name) {
+			return tok
+		}
+	}
+	if (len(tokens) > 0) {
+		return tokens[0]
+	}
+	return GkToken{}
 }
 
 /**
@@ -9615,11 +9944,214 @@ func (p: *GkParser) parseThrow(): (_gkret0: *GkThrow, _gkret1: error) {
 	return &GkThrow{tokens: tokens, term: p.gkConsumeSemi()}, null
 }
 
+/**
+ * checkLoopHeader validates the parenthesized header of for and while.
+ * while is its own loop, not a for alias: one boolean condition, no
+ * init or post clause, no iteration form. for accepts the three-part
+ * header, the range clause and the in/of forms; a const loop variable
+ * is rejected in every form because the loop reassigns it, and the
+ * in/of target must be a name (or selector/index), never a literal.
+ */
+func (p: *GkParser) checkLoopHeader(keyword: GkToken, cond: []GkToken): error {
+	var sig: []int = []int{}
+	var semis: []int = []int{}
+	var depth: int = 0
+	var i: int
+	for (i = 0; i < len(cond); i++) {
+		var tok: GkToken = cond[i]
+		if (tok.kind == gkTokenNewline || tok.kind == gkTokenComment) {
+			continue
+		}
+		sig = append(sig, i)
+		if (tok.kind == gkTokenPunct) {
+			switch (tok.text) {
+			case "(", "[", "{": {
+				depth++
+			}
+			case ")", "]", "}": {
+				depth--
+			}
+			case ";": {
+				if (depth == 0) {
+					semis = append(semis, i)
+				}
+			}
+			}
+		}
+	}
+	if (keyword.text == "while") {
+		if (len(sig) == 0) {
+			return p.fail(keyword, `while requires a condition: use while (cond) { ... }, or for () { ... } for an infinite loop`)
+		}
+		if (len(semis) > 0) {
+			return p.fail(cond[semis[0]], `while takes a single condition: use for (init; cond; post) { ... } for init and post clauses`)
+		}
+		var inOf: int = gkLoopInOfIndex(cond, sig)
+		if (inOf >= 0) {
+			return p.fail(cond[inOf], `while does not iterate: use for (value of xs) { ... } or for (key in xs) { ... }`)
+		}
+		if (len(sig) == 1) {
+			var only: GkToken = cond[sig[0]]
+			if (only.kind == gkTokenNumber || only.kind == gkTokenString ||
+				(only.kind == gkTokenIdent && only.text == "null")) {
+				return p.fail(only, `while condition must be boolean: use while (cond) with a boolean expression`)
+			}
+			if (only.kind == gkTokenIdent) {
+				var declared: string = gkDeclaredTypeName(p.tokens, only.text)
+				if (declared != "" && declared != "bool" && declared != "boolean") {
+					return p.fail(only, `while condition must be boolean: ${quote(only.text)} is ${declared}, use a comparison, as in while (${only.text} > 0)`)
+				}
+			}
+		}
+		if (len(sig) == 2 && gkIsPunctToken(cond[sig[0]], "-") &&
+			cond[sig[1]].kind == gkTokenNumber) {
+			return p.fail(cond[sig[0]], `while condition must be boolean: use while (cond) with a boolean expression`)
+		}
+		return null
+	}
+	if (len(semis) == 1 || len(semis) > 2) {
+		return p.fail(keyword, `for header takes one clause or three parts: use for (init; cond; post) { ... }`)
+	}
+	if (len(sig) > 0 && gkIsIdentToken(cond[sig[0]], "const")) {
+		return p.fail(cond[sig[0]], `const cannot be a for loop variable: the loop variable is reassigned by the loop, use 'var' for a loop-scoped variable or a bare name to reuse an existing one`)
+	}
+	if (len(semis) == 2) {
+		return null
+	}
+	// One clause: validate the in/of target when the header has that
+	// shape. A condition or range clause is left to the compiler.
+	var start: int = 0
+	if (len(sig) > 0 && gkIsIdentToken(cond[sig[0]], "var")) {
+		start = 1
+	}
+	if (start+1 < len(sig)) {
+		var first: GkToken = cond[sig[start]]
+		var second: GkToken = cond[sig[start+1]]
+		if ((first.kind == gkTokenNumber || first.kind == gkTokenString) &&
+			second.kind == gkTokenIdent && (second.text == "in" || second.text == "of")) {
+			return p.fail(first, `for loop variable must be a name: use 'for (i ${second.text} xs)' with a variable name, not a literal or expression`)
+		}
+		if (start == 1 && first.kind == gkTokenIdent && gkIsPunctToken(second, ":")) {
+			var j: int
+			for (j = start + 2; j < len(sig); j++) {
+				var tok__gk2: GkToken = cond[sig[j]]
+				if (tok__gk2.kind == gkTokenIdent && (tok__gk2.text == "in" || tok__gk2.text == "of")) {
+					return p.fail(tok__gk2, `for (... ${tok__gk2.text} ...) variable takes no type annotation: its type comes from the collection`)
+				}
+			}
+		}
+	}
+	var inOf__gk2: int = gkLoopInOfIndex(cond, sig)
+	if (inOf__gk2 >= 0) {
+		// A comma before the keyword binds two names, which in/of
+		// deliberately does not: one form binds the key, the other
+		// the value, and the range clause binds both.
+		var k: int
+		for (k = 0; k < len(sig) && sig[k] < inOf__gk2; k++) {
+			if (gkIsPunctToken(cond[sig[k]], ",")) {
+				var kw: string = cond[inOf__gk2].text
+				return p.fail(cond[inOf__gk2], `for (... ${kw} ...) binds one variable: use 'for (key, value = range xs)' to bind both`)
+			}
+		}
+	}
+	return null
+}
+
+/**
+ * gkLoopInOfIndex finds the in/of keyword of a loop header shaped like
+ * 'name in xs', 'var name of xs' or 'obj.field of xs', returning its
+ * token index in cond, or -1 when the header is a condition, a range
+ * clause or anything else. A variable merely named in or of inside a
+ * condition (for (x == of)) is not an iteration form.
+ */
+func gkLoopInOfIndex(cond: []GkToken, sig: []int): int {
+	var start: int = 0
+	if (len(sig) > 0 && gkIsIdentToken(cond[sig[0]], "var")) {
+		start = 1
+	}
+	if (start >= len(sig) || cond[sig[start]].kind != gkTokenIdent) {
+		return -1
+	}
+	var j: int = start + 1
+	for (j < len(sig)) {
+		var tok: GkToken = cond[sig[j]]
+		if (gkIsPunctToken(tok, ".") && j+1 < len(sig) &&
+			cond[sig[j+1]].kind == gkTokenIdent) {
+			j += 2
+			continue
+		}
+		if (gkIsPunctToken(tok, "[")) {
+			var depth: int = 0
+			for (j < len(sig)) {
+				var inner: GkToken = cond[sig[j]]
+				if (gkIsPunctToken(inner, "[")) {
+					depth++
+				} else if (gkIsPunctToken(inner, "]")) {
+					depth--
+					j++
+					if (depth == 0) {
+						break
+					}
+					continue
+				}
+				j++
+			}
+			continue
+		}
+		break
+	}
+	if (j < len(sig)) {
+		var kw: GkToken = cond[sig[j]]
+		if (kw.kind == gkTokenIdent && (kw.text == "in" || kw.text == "of")) {
+			return sig[j]
+		}
+	}
+	return -1
+}
+
+/**
+ * gkDeclaredTypeName returns the explicit type name a var, const or
+ * parameter declares for name in this file ('var count: int'), or ""
+ * when the type is inferred or declared elsewhere. It only feeds the
+ * while-condition diagnostic, so a miss falls back to the compiler.
+ */
+func gkDeclaredTypeName(tokens: []GkToken, name: string): string {
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		var tok: GkToken = tokens[i]
+		if (tok.kind != gkTokenIdent || tok.text != name) {
+			continue
+		}
+		var colon: int = gkNextTokenIndex(tokens, i+1)
+		if (colon < 0 || !gkIsPunctToken(tokens[colon], ":")) {
+			continue
+		}
+		var typeIdx: int = gkNextTokenIndex(tokens, colon+1)
+		if (typeIdx < 0 || tokens[typeIdx].kind != gkTokenIdent) {
+			continue
+		}
+		switch (tokens[typeIdx].text) {
+		case "int", "int8", "int16", "int32", "int64",
+			"uint", "uint8", "uint16", "uint32", "uint64",
+			"float32", "float64", "number", "string", "byte", "rune": {
+			return tokens[typeIdx].text
+		}
+		case "bool", "boolean": {
+			return tokens[typeIdx].text
+		}
+		}
+	}
+	return ""
+}
+
 // parseFor - parse for.
 func (p: *GkParser) parseFor(): (_gkret0: *GkFor, _gkret1: error) {
 	var keyword: GkToken = p.advance()
 	var cond, err = p.parseParens(keyword)
 	if (err != null) {
+		return null, err
+	}
+	if (err = p.checkLoopHeader(keyword, cond); err != null) {
 		return null, err
 	}
 	p.skipNewlines()
@@ -9639,6 +10171,9 @@ func (p: *GkParser) parseWhile(): (_gkret0: *GkWhile, _gkret1: error) {
 	var keyword: GkToken = p.advance()
 	var cond, err = p.parseParens(keyword)
 	if (err != null) {
+		return null, err
+	}
+	if (err = p.checkLoopHeader(keyword, cond); err != null) {
 		return null, err
 	}
 	p.skipNewlines()
@@ -9818,15 +10353,18 @@ func (p: *GkParser) parseSwitch(): (_gkret0: *GkSwitch, _gkret1: error) {
 				return null, p.fail(caseTok, `missing ':' after case`)
 			}
 		} else {
-			if (p.cur().kind != gkTokenPunct || p.cur().text != ":") {
-				return null, p.fail(caseTok, `missing ':' after default`)
+			// default takes no expression, so it takes no colon:
+			// 'default { ... }' is the spelling, and the legacy
+			// 'default: { ... }' is accepted and formatted away.
+			p.skipNewlines()
+			if (p.cur().kind == gkTokenPunct && p.cur().text == ":") {
+				p.advance()
 			}
-			p.advance()
 		}
 		p.skipNewlines()
 		if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
 			if (clause.def) {
-				return null, p.fail(p.cur(), `default clause requires a braced block: use default: { ... }`)
+				return null, p.fail(p.cur(), `default clause requires a braced block: use default { ... }`)
 			}
 			return null, p.fail(p.cur(), `${caseTok.text} clause requires a braced block: use ${caseTok.text} <expr>: { ... }`)
 		}
@@ -9862,6 +10400,9 @@ func Print(src: []byte, file: *File): []byte {
 		}
 		wrote = true
 		p.writeDoc(decl.doc)
+		if (decl.exported && decl.kind != gkDeclRaw) {
+			p.out.WriteString("export ")
+		}
 		switch (decl.kind) {
 		case gkDeclFunc: {
 			p.out.Write(p.rawRegion(decl.header))
@@ -10256,12 +10797,12 @@ func (p: *GkPrinter) stmt(stmt: gkStmt, indent: string) {
 			}
 			p.out.WriteString(indent)
 			if (clause.def) {
-				p.out.WriteString("default")
+				p.out.WriteString("default ")
 			} else {
 				p.out.WriteString("case ")
 				p.raw(clause.label)
+				p.out.WriteString(": ")
 			}
-			p.out.WriteString(": ")
 			p.block(clause.body, indent)
 			p.out.WriteByte('\n')
 		}
@@ -10382,6 +10923,10 @@ export Lookup
 export Set
 
 export ExportedNames
+
+export TopLevelNames
+
+export TopLevelVars
 
 export FuncDecl
 

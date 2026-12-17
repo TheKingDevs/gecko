@@ -46,7 +46,7 @@ The payloads below are asserted by `examples/check.sh` and documented in
 | `for requires parentheses: use for (...) { ... }` | `for i = 0; ... {` | `for (i = 0; ...) {` |
 | `while requires parentheses: use while (...) { ... }` | `while x {` | `while (x) {` |
 | `switch requires parentheses: use switch (...) { ... }` | `switch x {` | `switch (x) {`; no-tag is `switch () {` |
-| `':=' is not Gecko syntax: use 'var name = value'` | A short declaration in any position, including range headers | `var name = value`; predeclare loop/range variables |
+| `':=' is not Gecko syntax: use 'var name = value'` | A short declaration in any position, including range headers | `var name = value`; declare with `var name = value`; loop headers take bare names or `var` |
 | `variable types require ':': use 'n: Type'` | `var n int` | `var n: int` |
 | `parameter requires ':': use 'name: Type'` | `func f(a int)` | `func f(a: int)` |
 | `function results require ':': use '): Type'` | `func f() int` | `func f(): int` |
@@ -56,7 +56,7 @@ The payloads below are asserted by `examples/check.sh` and documented in
 | `class name must be PascalCase: use 'class Person'` | A lowercase class declaration name | `class Person { ... }` |
 | `parent class name must be PascalCase: use 'class Animal'` | A lowercase parent in `extends` | `class Dog extends Animal { ... }` |
 | `case clause requires a braced block: use case <expr>: { ... }` | `case 1: doThing()` | `case 1: { ... }` |
-| `default clause requires a braced block: use default: { ... }` | `default: doThing()` | `default: { ... }` |
+| `default clause requires a braced block: use default { ... }` | `default doThing()` | `default { ... }` |
 | `public case is not supported: use case <expr>: { ... }` | `public case 1:` | Use a plain `case` with a braced block |
 | `private case is not supported: use case <expr>: { ... }` | `private case 1:` | Use a plain `case` with a braced block |
 | `switch declarations must be var statements: use 'var name = value' before the first case` | A non-`var` statement before the first `case` | Remove it or move it into a clause; declare shared values with `var` |
@@ -149,7 +149,7 @@ gecko: error: while requires parentheses: use while (...) { ... }
   --> main.gk:5:3
 gecko: error: ':=' is not Gecko syntax: use 'var name = value'
   --> main.gk:5:12
-gecko: error: default clause requires a braced block: use default: { ... }
+gecko: error: default clause requires a braced block: use default { ... }
   --> main.gk:9:3
 gecko: error: variable types require ':': use 'n: Type'
   --> main.gk:4:8

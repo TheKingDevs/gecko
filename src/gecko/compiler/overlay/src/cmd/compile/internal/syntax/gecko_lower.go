@@ -13,6 +13,7 @@ package syntax
 
 import (
 	"internal/geckoalias"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -1218,24 +1219,87 @@ func (v *geckoInferVisitor) Visit(n Node) Visitor {
 	return v
 }
 
-// geckoExportNames consumes a Gecko export declaration. Exported identifiers
-// keep their source spelling; the declaration itself has no compiler AST node.
-func (p *parser) geckoExportNames() {
-	p.next() // export
+/**
+ * geckoMarkExport records name as exported by this file. Exported
+ * identifiers keep their source spelling in the AST; the driver passes
+ * the exported names back through the environment so references are
+ * title-cased at package boundaries. Marking is idempotent here: the
+ * migrated standard library repeats export statements, and the
+ * frontend is the layer that rejects a duplicate export in user code.
+ */
+func (p *parser) geckoMarkExport(name *Name) {
+	if name == nil {
+		return
+	}
 	if p.geckoNameMap == nil {
 		p.geckoNameMap = make(map[string]string)
 	}
 	if p.geckoExports == nil {
 		p.geckoExports = make(map[string]bool)
 	}
-	mark := func(name *Name) {
-		if name != nil {
-			p.geckoExports[name.Value] = true
-			p.geckoNameMap[name.Value] = name.Value
-		}
-	}
-	if p.tok == _Lbrace {
+	p.geckoExports[name.Value] = true
+	p.geckoNameMap[name.Value] = name.Value
+}
+
+/**
+ * geckoExportDecl consumes a Gecko export declaration in any of its
+ * three spellings, which all mean the same thing:
+ *
+ *	export { x, y }          // the preferred end-of-file list
+ *	export x                 // the legacy single name
+ *	export func getId() {}   // declare and export in one step
+ *
+ * The prefix form accepts func, var, const, type, interface and class
+ * declarations, including grouped var/const/type declarations, whose
+ * every name is exported. The declaration itself is parsed exactly as
+ * written without the prefix; only the export is recorded.
+ */
+func (p *parser) geckoExportDecl(list []Decl) []Decl {
+	p.next() // export
+	switch {
+	case p.tok == _Func:
 		p.next()
+		if d := p.funcDeclOrNil(); d != nil {
+			p.geckoMarkExport(d.Name)
+			list = append(list, d)
+		}
+		return list
+	case p.tok == _Const:
+		p.next()
+		before := len(list)
+		list = p.appendGroup(list, p.constDecl)
+		p.geckoMarkDeclNames(list[before:])
+		return list
+	case p.tok == _Var:
+		p.next()
+		before := len(list)
+		list = p.appendGroup(list, p.varDecl)
+		p.geckoMarkDeclNames(list[before:])
+		return list
+	case p.tok == _Type:
+		p.next()
+		before := len(list)
+		list = p.appendGroup(list, p.typeDecl)
+		p.geckoMarkDeclNames(list[before:])
+		return list
+	case p.tok == _Interface:
+		p.next()
+		d := p.geckoInterfaceDecl()
+		p.geckoMarkExport(d.Name)
+		return append(list, d)
+	case p.tok == _Name && p.lit == "class":
+		decls := p.geckoClassDecl()
+		if len(decls) > 0 {
+			if td, ok := decls[0].(*TypeDecl); ok && td.Name != nil {
+				if info := p.geckoClassInfo[td.Name.Value]; info != nil {
+					p.geckoMarkExport(NewName(info.pos, info.sourceName))
+				}
+			}
+		}
+		return append(list, decls...)
+	case p.tok == _Lbrace:
+		p.next()
+		count := 0
 		for p.tok != _EOF && p.tok != _Rbrace {
 			if p.tok == _Semi || p.tok == _Comma {
 				p.next()
@@ -1246,18 +1310,1021 @@ func (p *parser) geckoExportNames() {
 				p.advance(_Semi, _Rbrace)
 				continue
 			}
-			mark(p.name())
+			p.geckoMarkExport(p.name())
+			count++
 			if p.tok != _Rbrace && !p.got(_Semi) && !p.got(_Comma) {
 				p.syntaxError("expected , or newline in export list")
 				p.advance(_Semi, _Rbrace)
 			}
 		}
+		if count == 0 {
+			p.syntaxError("export list cannot be empty")
+		}
 		p.want(_Rbrace)
+		return list
+	case p.tok == _Name:
+		p.geckoMarkExport(p.name())
+		return list
+	default:
+		p.syntaxError("export requires a name, a braced list, or a declaration: use 'export { x, y }', 'export x' or 'export func name() { ... }'")
+		p.advance(_Semi, _Rbrace)
+		return list
+	}
+}
+
+// geckoMarkDeclNames exports every name a parsed declaration introduces.
+func (p *parser) geckoMarkDeclNames(decls []Decl) {
+	for _, decl := range decls {
+		switch d := decl.(type) {
+		case *ConstDecl:
+			for _, name := range d.NameList {
+				p.geckoMarkExport(name)
+			}
+		case *VarDecl:
+			for _, name := range d.NameList {
+				p.geckoMarkExport(name)
+			}
+		case *TypeDecl:
+			p.geckoMarkExport(d.Name)
+		case *FuncDecl:
+			p.geckoMarkExport(d.Name)
+		}
+	}
+}
+
+// geckoTopDeclNames lists the names one top-level declaration introduces.
+func geckoTopDeclNames(decl Decl) []string {
+	switch d := decl.(type) {
+	case *FuncDecl:
+		if d.Recv == nil && d.Name != nil {
+			return []string{d.Name.Value}
+		}
+	case *ConstDecl:
+		names := []string{}
+		for _, name := range d.NameList {
+			names = append(names, name.Value)
+		}
+		return names
+	case *VarDecl:
+		names := []string{}
+		for _, name := range d.NameList {
+			names = append(names, name.Value)
+		}
+		return names
+	case *TypeDecl:
+		if d.Name != nil {
+			return []string{d.Name.Value}
+		}
+	case *ImportDecl:
+		if d.LocalPkgName != nil {
+			return []string{d.LocalPkgName.Value}
+		}
+	}
+	return nil
+}
+
+/**
+ * geckoWhileStmt parses the while loop, which is its own form and not
+ * an alias of for: parentheses are required, the header is a single
+ * boolean condition, and init/post clauses belong to for. An empty
+ * header is an error; the infinite loop is spelled for ().
+ */
+func (p *parser) geckoWhileStmt() Stmt {
+	s := new(ForStmt)
+	s.pos = p.pos()
+	p.want(_For) // while
+	if !p.got(_Lparen) {
+		p.syntaxErrorAt(s.Pos(), "while requires parentheses: use while (cond) { ... }")
+		s.Body = p.blockStmt("while clause")
+		return s
+	}
+	if p.tok == _Rparen {
+		p.syntaxErrorAt(s.Pos(), "while requires a condition: use while (cond) { ... }, or for () { ... } for an infinite loop")
+		p.next()
+		s.Body = p.blockStmt("while clause")
+		return s
+	}
+	outer := p.xnest
+	p.xnest = -1
+	s.Cond = p.expr()
+	p.xnest = outer
+	if p.tok == _Semi || p.tok == _Assign || p.tok == _Define {
+		p.syntaxErrorAt(p.pos(), "while takes a single condition: use for (init; cond; post) { ... } for init and post clauses")
+		p.advance(_Rparen, _Rbrace)
+	}
+	if p.tok == _Name && (p.lit == "in" || p.lit == "of") {
+		p.syntaxErrorAt(p.pos(), "while takes a boolean condition, not an iteration: use for (value of xs) { ... } or for (key in xs) { ... }")
+		p.advance(_Rparen, _Rbrace)
+	}
+	p.want(_Rparen)
+	if lit, ok := s.Cond.(*BasicLit); ok {
+		p.syntaxErrorAt(lit.Pos(), "while condition must be boolean: use while (cond) with a boolean expression")
+	}
+	if name, ok := s.Cond.(*Name); ok && name.Value == "nil" {
+		p.syntaxErrorAt(name.Pos(), "while condition must be boolean: use while (value != null) { ... }")
+	}
+	s.Body = p.blockStmt("while clause")
+	return s
+}
+
+/**
+ * geckoInOfClause finishes a for header of the form 'for (target in xs)'
+ * or 'for (target of xs)'. The two prepositions never lie:
+ *
+ *	in binds the key: the index of a slice, array or string (the byte
+ *	offset of each rune), or the key of a map.
+ *	of binds the value: the element of a slice or array, the rune of a
+ *	string, or the value of a map.
+ *
+ * Both lower to the range clause they abbreviate, so iteration order
+ * and per-iteration binding match 'for (key, value = range xs)'.
+ * A channel has no key and its single range variable is the value, so
+ * in/of over a channel is rejected by the type checker instead of
+ * silently binding the wrong thing; receive with the range form.
+ */
+func (p *parser) geckoInOfClause(lhs Expr) SimpleStmt {
+	keyword := p.lit
+	pos := p.pos()
+	p.next() // in / of
+	if _, ok := lhs.(*ListExpr); ok {
+		p.syntaxErrorAt(lhs.Pos(), "for (... "+keyword+" ...) binds one variable: use 'for (key, value = range xs)' to bind both")
+	}
+	target := lhs
+	if list, ok := lhs.(*ListExpr); ok && len(list.ElemList) > 0 {
+		target = list.ElemList[0]
+	}
+	switch target.(type) {
+	case *Name, *SelectorExpr, *IndexExpr:
+	default:
+		p.syntaxErrorAt(target.Pos(), "for loop variable must be a name: use 'for (i "+keyword+" xs)' with a variable name, not a literal or expression")
+	}
+	r := new(RangeClause)
+	r.pos = pos
+	if keyword == "in" {
+		r.Lhs = &ListExpr{ElemList: []Expr{target, NewName(pos, "_")}}
+	} else {
+		r.Lhs = &ListExpr{ElemList: []Expr{NewName(pos, "_"), target}}
+	}
+	r.X = p.expr()
+	return r
+}
+
+/**
+ * geckoForVarInit parses a for initializer that starts with var:
+ *
+ *	for (var i = 0; i < 10; i++)   loop-scoped i, shadowing any outer i
+ *	for (var v of xs)               loop-scoped value variable
+ *	for (var k in xs)               loop-scoped key variable
+ *	for (var i, v = range xs)      loop-scoped range variables
+ *
+ * The variable never leaks past the loop and never reuses an outer
+ * variable of the same name; that is what the bare-name form is for.
+ * A type annotation converts the initializer: var i: number = 0 makes
+ * i a number.
+ */
+func (p *parser) geckoForVarInit() SimpleStmt {
+	pos := p.pos()
+	p.next() // var
+	if p.tok != _Name {
+		p.syntaxErrorAt(p.pos(), "var in a for initializer requires a name: use 'for (var i = 0; ...)'")
+		return p.simpleStmt(nil, _For)
+	}
+	names := []*Name{p.name()}
+	for p.got(_Comma) {
+		if p.tok != _Name {
+			p.syntaxErrorAt(p.pos(), "expected a name in for initializer")
+			break
+		}
+		names = append(names, p.name())
+	}
+	if len(names) == 1 && p.tok == _Name && (p.lit == "in" || p.lit == "of") {
+		clause := p.geckoInOfClause(names[0])
+		if r, ok := clause.(*RangeClause); ok {
+			r.Def = true
+		}
+		return clause
+	}
+	var typ Expr
+	if p.got(_Colon) {
+		typ = p.type_()
+	}
+	if !p.gotAssign() {
+		p.syntaxErrorAt(pos, "var in a for initializer requires a value: use 'for (var i = 0; ...)'")
+		stmt := &AssignStmt{Op: Def, Lhs: names[0], Rhs: NewName(pos, "nil")}
+		stmt.pos = pos
+		return stmt
+	}
+	if p.tok == _Range {
+		r := new(RangeClause)
+		r.pos = p.pos()
+		p.next() // range
+		r.Def = true
+		if len(names) == 1 {
+			r.Lhs = names[0]
+		} else {
+			elems := make([]Expr, len(names))
+			for i, name := range names {
+				elems[i] = name
+			}
+			r.Lhs = &ListExpr{ElemList: elems}
+		}
+		r.X = p.expr()
+		return r
+	}
+	values := p.exprList()
+	if typ != nil {
+		if len(names) != 1 {
+			p.syntaxErrorAt(pos, "a typed var in a for initializer declares one variable: use 'for (var i: Type = value; ...)'")
+		} else {
+			// The annotation converts the initializer, so the loop
+			// variable has exactly the annotated type.
+			conv := new(CallExpr)
+			conv.pos = pos
+			conv.Fun = &ParenExpr{X: typ}
+			conv.ArgList = []Expr{values}
+			values = conv
+		}
+	}
+	var lhs Expr
+	if len(names) == 1 {
+		lhs = names[0]
+	} else {
+		elems := make([]Expr, len(names))
+		for i, name := range names {
+			elems[i] = name
+		}
+		lhs = &ListExpr{ElemList: elems}
+	}
+	stmt := &AssignStmt{Op: Def, Lhs: lhs, Rhs: values}
+	stmt.pos = pos
+	return stmt
+}
+
+/**
+ * Const bindings.
+ *
+ * A const whose initializer is a compile-time constant stays a
+ * constant: it can size an array, label a case and feed iota lists.
+ * A const whose initializer is a value — an arrow function, a call, a
+ * composite literal — is an immutable binding initialized once, the
+ * JavaScript meaning the spelling promises:
+ *
+ *	export const Tts = (voz: string, prompt) => { return voz + prompt }
+ *
+ * It lowers to a variable initialized at declaration, and assigning
+ * to it anywhere in the file is a compile error, so the name never
+ * lies about mutability.
+ */
+/**
+ * geckoLowerConstBindings gives const its two honest meanings. A const
+ * whose initializer is a compile-time constant stays a constant, usable
+ * in array lengths, case labels and iota groups. A const whose
+ * initializer is a runtime value (an arrow, a call, a composite
+ * literal, a variable) is an immutable binding initialized once, the
+ * meaning the spelling promises from JavaScript and TypeScript: it
+ * lowers to a variable declaration, and the scope pass rejects any
+ * reassignment of the name.
+ */
+func (p *parser) geckoLowerConstBindings(f *File) {
+	// Collect the names known to be variables in this file (plus the
+	// package's other files, supplied by the driver), so a const
+	// initialized from a variable becomes an immutable binding. A
+	// name that is neither a known variable nor a known constant is
+	// assumed constant: it may be a constant from another file, and
+	// if it is really a variable the type checker rejects the const
+	// declaration loudly, exactly as before this lowering existed.
+	globalVars := make(map[string]bool)
+	for name := range geckoEnvNamesForFile(os.Getenv("GECKO_PACKAGE_VARS"), p.file.Filename()) {
+		globalVars[name] = true
+	}
+	for _, decl := range f.DeclList {
+		if varDecl, ok := decl.(*VarDecl); ok {
+			for _, name := range varDecl.NameList {
+				globalVars[name.Value] = true
+			}
+		}
+	}
+	// Each const declaration is judged against the variables visible
+	// where it stands: top-level consts against package variables,
+	// local consts against their function's variables and parameters.
+	// A file-wide name set would misjudge a const that shares a name
+	// with an unrelated local elsewhere in the file.
+	declVars := make(map[*ConstDecl]map[string]bool)
+	decls := []*ConstDecl{}
+	for _, decl := range f.DeclList {
+		if constDecl, ok := decl.(*ConstDecl); ok {
+			decls = append(decls, constDecl)
+			declVars[constDecl] = globalVars
+		}
+	}
+	Walk(f, &geckoFuncConstCollector{decls: &decls, declVars: declVars, globalVars: globalVars})
+	// A group using iota stays constant as a whole: iota has no
+	// meaning in a variable group.
+	groupIota := make(map[*Group]bool)
+	for _, decl := range decls {
+		if decl.Group != nil && decl.Values != nil && geckoExprMentionsName(decl.Values, "iota") {
+			groupIota[decl.Group] = true
+		}
+	}
+	if p.geckoConstDecls == nil {
+		p.geckoConstDecls = make(map[Decl]bool)
+	}
+	// Replace non-constant const declarations with variable
+	// declarations in place, at the top level and inside bodies.
+	var replace func(list []Decl) []Decl
+	replace = func(list []Decl) []Decl {
+		for i, decl := range list {
+			constDecl, ok := decl.(*ConstDecl)
+			if !ok {
+				continue
+			}
+			if constDecl.Values == nil || groupIota[constDecl.Group] ||
+				geckoConstExpr(constDecl.Values, declVars[constDecl]) {
+				p.geckoConstDecls[constDecl] = true
+				continue
+			}
+			varDecl := new(VarDecl)
+			varDecl.pos = constDecl.Pos()
+			varDecl.Group = constDecl.Group
+			varDecl.Pragma = constDecl.Pragma
+			varDecl.NameList = constDecl.NameList
+			varDecl.Type = constDecl.Type
+			varDecl.Values = constDecl.Values
+			list[i] = varDecl
+			p.geckoConstDecls[varDecl] = true
+		}
+		return list
+	}
+	f.DeclList = replace(f.DeclList)
+	Walk(f, &geckoConstStmtReplacer{replace: replace})
+}
+
+// geckoFuncConstCollector finds const declarations inside function
+// bodies and records the variable names visible in each function.
+type geckoFuncConstCollector struct {
+	decls      *[]*ConstDecl
+	declVars   map[*ConstDecl]map[string]bool
+	globalVars map[string]bool
+}
+
+func (v *geckoFuncConstCollector) Visit(n Node) Visitor {
+	var body *BlockStmt
+	var typ *FuncType
+	switch n := n.(type) {
+	case *FuncDecl:
+		body, typ = n.Body, n.Type
+	case *FuncLit:
+		body, typ = n.Body, n.Type
+	default:
+		return v
+	}
+	if body == nil {
+		return v
+	}
+	varNames := make(map[string]bool)
+	for name := range v.globalVars {
+		varNames[name] = true
+	}
+	if typ != nil {
+		for _, field := range typ.ParamList {
+			if field != nil && field.Name != nil {
+				varNames[field.Name.Value] = true
+			}
+		}
+	}
+	local := []*ConstDecl{}
+	Walk(body, &geckoLocalNameCollector{decls: &local, varNames: varNames})
+	for _, decl := range local {
+		if _, seen := v.declVars[decl]; !seen {
+			*v.decls = append(*v.decls, decl)
+			v.declVars[decl] = varNames
+		}
+	}
+	return v
+}
+
+type geckoLocalNameCollector struct {
+	decls    *[]*ConstDecl
+	varNames map[string]bool
+}
+
+func (v *geckoLocalNameCollector) Visit(n Node) Visitor {
+	switch n := n.(type) {
+	case *ConstDecl:
+		*v.decls = append(*v.decls, n)
+	case *VarDecl:
+		for _, name := range n.NameList {
+			v.varNames[name.Value] = true
+		}
+	case *AssignStmt:
+		if n.Op == Def {
+			for _, name := range geckoLhsNames(n.Lhs) {
+				v.varNames[name.Value] = true
+			}
+		}
+	case *RangeClause:
+		if n.Def {
+			for _, name := range geckoLhsNames(n.Lhs) {
+				v.varNames[name.Value] = true
+			}
+		}
+	case *FuncLit:
+		if n.Type != nil {
+			for _, field := range n.Type.ParamList {
+				if field != nil && field.Name != nil {
+					v.varNames[field.Name.Value] = true
+				}
+			}
+		}
+	}
+	return v
+}
+
+type geckoConstStmtReplacer struct {
+	replace func([]Decl) []Decl
+}
+
+func (v *geckoConstStmtReplacer) Visit(n Node) Visitor {
+	if stmt, ok := n.(*DeclStmt); ok {
+		stmt.DeclList = v.replace(stmt.DeclList)
+	}
+	return v
+}
+
+// geckoExprMentionsName reports whether x mentions the given name.
+func geckoExprMentionsName(x Expr, name string) bool {
+	found := false
+	Walk(x, &geckoNameFinder{name: name, found: &found})
+	return found
+}
+
+type geckoNameFinder struct {
+	name  string
+	found *bool
+}
+
+func (v *geckoNameFinder) Visit(n Node) Visitor {
+	if name, ok := n.(*Name); ok && name.Value == v.name {
+		*v.found = true
+	}
+	return v
+}
+
+/**
+ * geckoConstExpr reports whether x is a compile-time constant
+ * expression. A name that is a known variable makes it a runtime
+ * value; any other name is assumed constant (it may come from
+ * another file of the package), and the type checker stays the
+ * authority that rejects a variable in a constant declaration.
+ * Calls, arrows, composite literals, indexing and field access on a
+ * variable are runtime values, so a const holding one becomes an
+ * immutable binding instead of a constant.
+ */
+func geckoConstExpr(x Expr, varNames map[string]bool) bool {
+	switch x := x.(type) {
+	case *BasicLit:
+		return true
+	case *Name:
+		switch x.Value {
+		case "true", "false", "nil", "iota":
+			return true
+		}
+		return !varNames[x.Value]
+	case *ParenExpr:
+		return geckoConstExpr(x.X, varNames)
+	case *Operation:
+		if !geckoConstExpr(x.X, varNames) {
+			return false
+		}
+		return x.Y == nil || geckoConstExpr(x.Y, varNames)
+	case *SelectorExpr:
+		// pkg.Name may be a constant from another package; a field
+		// of a known variable is a runtime value.
+		if name, ok := x.X.(*Name); ok {
+			return !varNames[name.Value]
+		}
+		return false
+	case *CallExpr:
+		if sel, ok := x.Fun.(*SelectorExpr); ok {
+			// unsafe.Sizeof, unsafe.Alignof and unsafe.Offsetof are
+			// compile-time constants.
+			if pkg, ok := sel.X.(*Name); ok && pkg.Value == "unsafe" {
+				switch sel.Sel.Value {
+				case "Sizeof", "Alignof", "Offsetof":
+					return true
+				}
+			}
+			if len(x.ArgList) == 1 && sel.Sel.Value != "" &&
+				sel.Sel.Value[0] >= 'A' && sel.Sel.Value[0] <= 'Z' {
+				// A conversion to a qualified named type
+				// (big.Word(0)) is a constant when its argument
+				// is; a real function call is rejected by the
+				// type checker in a const declaration.
+				return geckoConstExpr(x.ArgList[0], varNames)
+			}
+			return false
+		}
+		name, ok := x.Fun.(*Name)
+		if !ok {
+			return false
+		}
+		if len(x.ArgList) == 1 && name.Value != "" &&
+			name.Value[0] >= 'A' && name.Value[0] <= 'Z' {
+			// A conversion to a named type (Errno(0x55)) is a
+			// constant when its argument is; if the name is really
+			// a function, the type checker rejects the const
+			// declaration loudly.
+			return geckoConstExpr(x.ArgList[0], varNames)
+		}
+		switch name.Value {
+		case "len", "cap":
+			// The length of an array is a constant and of a slice
+			// is not; only the type checker knows which, so this
+			// stays a constant declaration and it decides loudly.
+			return true
+		case "min", "max", "real", "imag", "complex",
+			"bool", "byte", "rune", "string", "int", "int8", "int16",
+			"int32", "int64", "uint", "uint8", "uint16", "uint32",
+			"uint64", "uintptr", "float32", "float64", "complex64",
+			"complex128":
+		default:
+			return false
+		}
+		for _, arg := range x.ArgList {
+			if !geckoConstExpr(arg, varNames) {
+				return false
+			}
+		}
+		return true
+	case *ListExpr:
+		for _, elem := range x.ElemList {
+			if !geckoConstExpr(elem, varNames) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+/**
+ * Loop variable scope resolution.
+ *
+ * A bare name in a for header reuses the variable it names when one is
+ * already declared in an enclosing scope, and creates a loop-scoped
+ * variable when none is:
+ *
+ *	var i = 99
+ *	for (i = 0; i < 3; i++) {}   // reuses i; i is 3 after the loop
+ *	for (j = 0; j < 3; j++) {}   // creates j for the loop only
+ *	for (user of users) {}        // creates user, unless one exists
+ *
+ * The parser cannot know package-level declarations from other files
+ * while parsing one file, so this pass runs after the whole file is
+ * parsed, with the package's other top-level names supplied by the
+ * driver through GECKO_PACKAGE_GLOBALS. A header that would create
+ * some variables and reuse others is rejected instead of guessing:
+ * declare the new ones before the loop.
+ */
+type geckoScope struct {
+	parent *geckoScope
+	names  map[string]bool
+}
+
+func (s *geckoScope) child() *geckoScope {
+	return &geckoScope{parent: s, names: make(map[string]bool)}
+}
+
+func (s *geckoScope) declare(name string) {
+	if name != "" && name != "_" {
+		if _, ok := s.names[name]; !ok {
+			s.names[name] = false
+		}
+	}
+}
+
+func (s *geckoScope) declareConst(name string) {
+	if name != "" && name != "_" {
+		s.names[name] = true
+	}
+}
+
+func (s *geckoScope) visible(name string) bool {
+	_, found := s.lookup(name)
+	return found
+}
+
+// lookup returns the nearest binding of name and whether it is const.
+func (s *geckoScope) lookup(name string) (isConst, found bool) {
+	for scope := s; scope != nil; scope = scope.parent {
+		if isConst, found = scope.names[name]; found {
+			return isConst, true
+		}
+	}
+	return false, false
+}
+
+func (p *parser) geckoResolveLoopScopes(f *File) {
+	fileScope := &geckoScope{names: make(map[string]bool)}
+	for name := range p.geckoPackageGlobals {
+		fileScope.declare(name)
+	}
+	for _, decl := range f.DeclList {
+		for _, name := range geckoTopDeclNames(decl) {
+			if p.geckoConstDecls[decl] {
+				fileScope.declareConst(name)
+			} else {
+				fileScope.declare(name)
+			}
+		}
+	}
+	// Class source names are top-level declarations too; the lowered
+	// type name is private and never written in a for header.
+	for _, info := range p.geckoClassInfo {
+		if info != nil {
+			fileScope.declare(info.sourceName)
+		}
+	}
+	for _, decl := range f.DeclList {
+		p.geckoResolveDecl(decl, fileScope)
+	}
+}
+
+func (p *parser) geckoResolveDecl(decl Decl, scope *geckoScope) {
+	switch d := decl.(type) {
+	case *FuncDecl:
+		fnScope := scope.child()
+		if d.Recv != nil && d.Recv.Name != nil {
+			fnScope.declare(d.Recv.Name.Value)
+		}
+		for _, field := range d.TParamList {
+			if field != nil && field.Name != nil {
+				fnScope.declare(field.Name.Value)
+			}
+		}
+		if d.Type != nil {
+			geckoDeclareFields(fnScope, d.Type.ParamList)
+			geckoDeclareFields(fnScope, d.Type.ResultList)
+		}
+		if d.Body != nil {
+			p.geckoResolveBlock(d.Body, fnScope)
+		}
+	case *VarDecl:
+		p.geckoResolveExpr(d.Values, scope)
+	case *ConstDecl:
+		p.geckoResolveExpr(d.Values, scope)
+	case *TypeDecl:
+		p.geckoResolveExpr(d.Type, scope)
+	}
+}
+
+func geckoDeclareFields(scope *geckoScope, fields []*Field) {
+	for _, field := range fields {
+		if field != nil && field.Name != nil {
+			scope.declare(field.Name.Value)
+		}
+	}
+}
+
+// geckoResolveExpr finds function literals inside an expression and
+// resolves the loops in their bodies with their parameters in scope.
+func (p *parser) geckoResolveExpr(x Expr, scope *geckoScope) {
+	if x == nil {
 		return
 	}
-	if p.tok == _Name {
-		mark(p.name())
+	Walk(x, &geckoFuncLitResolver{p: p, scope: scope})
+}
+
+type geckoFuncLitResolver struct {
+	p     *parser
+	scope *geckoScope
+}
+
+func (v *geckoFuncLitResolver) Visit(n Node) Visitor {
+	lit, ok := n.(*FuncLit)
+	if !ok {
+		return v
 	}
+	fnScope := v.scope.child()
+	if lit.Type != nil {
+		geckoDeclareFields(fnScope, lit.Type.ParamList)
+		geckoDeclareFields(fnScope, lit.Type.ResultList)
+	}
+	if lit.Body != nil {
+		v.p.geckoResolveBlock(lit.Body, fnScope)
+	}
+	return nil
+}
+
+func (p *parser) geckoResolveBlock(block *BlockStmt, scope *geckoScope) {
+	if block == nil {
+		return
+	}
+	child := scope.child()
+	for _, stmt := range block.List {
+		p.geckoResolveStmt(stmt, child)
+	}
+}
+
+func (p *parser) geckoResolveStmt(stmt Stmt, scope *geckoScope) {
+	switch s := stmt.(type) {
+	case nil:
+	case *BlockStmt:
+		p.geckoResolveBlock(s, scope)
+	case *DeclStmt:
+		for _, decl := range s.DeclList {
+			p.geckoResolveDecl(decl, scope)
+			for _, name := range geckoTopDeclNames(decl) {
+				if p.geckoConstDecls[decl] {
+					scope.declareConst(name)
+				} else {
+					scope.declare(name)
+				}
+			}
+		}
+	case *AssignStmt:
+		p.geckoResolveExpr(s.Rhs, scope)
+		p.geckoResolveExpr(s.Lhs, scope)
+		if s.Op != Def {
+			p.geckoCheckConstAssign(s.Lhs, scope)
+		}
+		if s.Op == Def {
+			for _, name := range geckoLhsNames(s.Lhs) {
+				scope.declare(name.Value)
+			}
+		}
+	case *ForStmt:
+		loopScope := scope.child()
+		if s.Init != nil {
+			p.geckoResolveForInit(s.Init, scope, loopScope)
+		}
+		p.geckoResolveExpr(s.Cond, loopScope)
+		if s.Post != nil {
+			p.geckoResolveStmt(s.Post, loopScope)
+		}
+		p.geckoResolveBlock(s.Body, loopScope)
+	case *IfStmt:
+		ifScope := scope.child()
+		if s.Init != nil {
+			p.geckoResolveStmt(s.Init, ifScope)
+		}
+		p.geckoResolveExpr(s.Cond, ifScope)
+		p.geckoResolveBlock(s.Then, ifScope)
+		if s.Else != nil {
+			p.geckoResolveStmt(s.Else, ifScope)
+		}
+	case *SwitchStmt:
+		switchScope := scope.child()
+		if s.Init != nil {
+			p.geckoResolveStmt(s.Init, switchScope)
+		}
+		if guard, ok := s.Tag.(*TypeSwitchGuard); ok {
+			p.geckoResolveExpr(guard.X, switchScope)
+			if guard.Lhs != nil {
+				switchScope.declare(guard.Lhs.Value)
+			}
+		} else {
+			p.geckoResolveExpr(s.Tag, switchScope)
+		}
+		for _, clause := range s.Body {
+			clauseScope := switchScope.child()
+			p.geckoResolveExpr(clause.Cases, switchScope)
+			for _, inner := range clause.Body {
+				p.geckoResolveStmt(inner, clauseScope)
+			}
+		}
+	case *SelectStmt:
+		for _, clause := range s.Body {
+			clauseScope := scope.child()
+			if clause.Comm != nil {
+				p.geckoResolveStmt(clause.Comm, clauseScope)
+			}
+			for _, inner := range clause.Body {
+				p.geckoResolveStmt(inner, clauseScope)
+			}
+		}
+	case *LabeledStmt:
+		p.geckoResolveStmt(s.Stmt, scope)
+	case *ReturnStmt:
+		p.geckoResolveExpr(s.Results, scope)
+	case *ExprStmt:
+		p.geckoResolveExpr(s.X, scope)
+	case *SendStmt:
+		p.geckoResolveExpr(s.Chan, scope)
+		p.geckoResolveExpr(s.Value, scope)
+	case *CallStmt:
+		p.geckoResolveExpr(s.Call, scope)
+	}
+}
+
+// geckoLhsNames lists the plain names on the left of an assignment or
+// range clause; selector and index targets are not declarations.
+func geckoLhsNames(lhs Expr) []*Name {
+	switch x := lhs.(type) {
+	case *Name:
+		return []*Name{x}
+	case *ListExpr:
+		names := []*Name{}
+		for _, elem := range x.ElemList {
+			if name, ok := elem.(*Name); ok {
+				names = append(names, name)
+			}
+		}
+		return names
+	}
+	return nil
+}
+
+// geckoCheckConstAssign rejects assigning to a const binding. The
+// check is scoped, so a local variable shadowing a const is fine.
+func (p *parser) geckoCheckConstAssign(lhs Expr, scope *geckoScope) {
+	for _, name := range geckoLhsNames(lhs) {
+		if isConst, found := scope.lookup(name.Value); found && isConst {
+			p.syntaxErrorAt(name.Pos(), "cannot assign to const \""+name.Value+"\": const bindings are immutable, use 'var "+name.Value+" = ...' for a variable")
+		}
+	}
+}
+
+/**
+ * geckoResolveForInit decides, for one for initializer, whether its
+ * bare names reuse enclosing variables or declare loop-scoped ones.
+ * The var form and := already declare; they only register their names
+ * for the condition, post statement and body.
+ */
+func (p *parser) geckoResolveForInit(init SimpleStmt, scope, loopScope *geckoScope) {
+	switch s := init.(type) {
+	case *RangeClause:
+		p.geckoResolveExpr(s.X, scope)
+		if !s.Def {
+			p.geckoCheckConstAssign(s.Lhs, scope)
+		}
+		names := geckoLhsNames(s.Lhs)
+		if s.Def {
+			for _, name := range names {
+				loopScope.declare(name.Value)
+			}
+			return
+		}
+		if p.geckoDecideLoopNames(names, geckoLhsTargets(s.Lhs), scope, loopScope) {
+			s.Def = true
+		}
+	case *AssignStmt:
+		p.geckoResolveExpr(s.Rhs, scope)
+		if s.Op != Def {
+			p.geckoCheckConstAssign(s.Lhs, scope)
+		}
+		names := geckoLhsNames(s.Lhs)
+		if s.Op == Def {
+			for _, name := range names {
+				loopScope.declare(name.Value)
+			}
+			return
+		}
+		if s.Op == 0 && len(names) > 0 && p.geckoDecideLoopNames(names, geckoLhsTargets(s.Lhs), scope, loopScope) {
+			s.Op = Def
+		}
+	default:
+		p.geckoResolveStmt(init, loopScope)
+	}
+}
+
+/**
+ * geckoDecideLoopNames reports whether the names should be declared
+ * for the loop. All of them must agree: every name already visible
+ * means reuse, none visible means create. A mix, or a new name next
+ * to a selector/index target that cannot be created, is an error
+ * teaching the explicit declaration.
+ */
+func (p *parser) geckoDecideLoopNames(names []*Name, targets int, scope, loopScope *geckoScope) bool {
+	plain := []*Name{}
+	for _, name := range names {
+		if name.Value != "_" {
+			plain = append(plain, name)
+		}
+	}
+	if len(plain) == 0 {
+		return false
+	}
+	visible := 0
+	for _, name := range plain {
+		if scope.visible(name.Value) {
+			visible++
+		}
+	}
+	if visible == len(plain) {
+		return false
+	}
+	if visible > 0 || targets > len(plain) {
+		for _, name := range plain {
+			if !scope.visible(name.Value) {
+				p.syntaxErrorAt(name.Pos(), "for loop variable \""+name.Value+"\" is not declared, while the other loop targets are: declare it before the loop with 'var "+name.Value+" = ...', or use 'var' in the header to declare every loop variable")
+			}
+		}
+		return false
+	}
+	for _, name := range plain {
+		loopScope.declare(name.Value)
+	}
+	return true
+}
+
+// geckoLhsTargets counts assignment targets that are not the blank
+// identifier, plain names and selector/index targets alike.
+func geckoLhsTargets(lhs Expr) int {
+	switch x := lhs.(type) {
+	case *Name:
+		if x.Value == "_" {
+			return 0
+		}
+		return 1
+	case *ListExpr:
+		count := 0
+		for _, elem := range x.ElemList {
+			count += geckoLhsTargets(elem)
+		}
+		return count
+	case nil:
+		return 0
+	default:
+		return 1
+	}
+}
+
+/**
+ * geckoLowerRangeCalls rewrites the range(...) builtin to its runtime
+ * helper. range(stop) counts 0, 1, ..., stop-1; range(start, stop)
+ * counts from start; range(start, stop, step) steps by step, counting
+ * down when step is negative. The result is a []int the caller owns,
+ * so it composes like any slice: len, indexing, for (v of range(5)).
+ * A declaration named range in the same file shadows the builtin.
+ */
+func (p *parser) geckoLowerRangeCalls(f *File) {
+	shadowed := false
+	Walk(f, &geckoRangeShadowCheck{shadowed: &shadowed})
+	if shadowed {
+		return
+	}
+	Walk(f, &geckoRangeRewriter{p: p})
+}
+
+type geckoRangeShadowCheck struct {
+	shadowed *bool
+}
+
+func (v *geckoRangeShadowCheck) Visit(n Node) Visitor {
+	switch d := n.(type) {
+	case *FuncDecl:
+		if d.Recv == nil && d.Name != nil && d.Name.Value == "range" {
+			*v.shadowed = true
+		}
+	case *VarDecl:
+		for _, name := range d.NameList {
+			if name.Value == "range" {
+				*v.shadowed = true
+			}
+		}
+	case *ConstDecl:
+		for _, name := range d.NameList {
+			if name.Value == "range" {
+				*v.shadowed = true
+			}
+		}
+	case *AssignStmt:
+		if d.Op == Def {
+			for _, name := range geckoLhsNames(d.Lhs) {
+				if name.Value == "range" {
+					*v.shadowed = true
+				}
+			}
+		}
+	case *Field:
+		if d.Name != nil && d.Name.Value == "range" {
+			*v.shadowed = true
+		}
+	}
+	return v
+}
+
+type geckoRangeRewriter struct {
+	p *parser
+}
+
+func (v *geckoRangeRewriter) Visit(n Node) Visitor {
+	call, ok := n.(*CallExpr)
+	if !ok {
+		return v
+	}
+	name, ok := call.Fun.(*Name)
+	if !ok || name.Value != "range" {
+		return v
+	}
+	if len(call.ArgList) < 1 || len(call.ArgList) > 3 || call.HasDots {
+		v.p.syntaxErrorAt(call.Pos(), "range(...) takes 1 to 3 arguments: use range(stop), range(start, stop) or range(start, stop, step)")
+		return v
+	}
+	name.Value = "_geckoRange"
+	v.p.geckoUseRuntime = true
+	return v
 }
 
 /**
@@ -1277,6 +2344,11 @@ func (v *geckoUntypedResolver) Visit(n Node) Visitor {
 	if ft, ok := n.(*FuncType); ok {
 		for _, field := range ft.ParamList {
 			if field != nil && geckoTypeString(field.Type) == geckoUntypedParam {
+				field.Type = NewName(field.Pos(), "any")
+			}
+		}
+		for _, field := range ft.ResultList {
+			if field != nil && strings.Contains(geckoTypeString(field.Type), geckoUntypedParam) {
 				field.Type = NewName(field.Pos(), "any")
 			}
 		}
@@ -1354,6 +2426,53 @@ func (p *parser) geckoInferCommonTypes(f *File) {
 	hasUntyped := false
 	for _, decl := range f.DeclList {
 		if vd, ok := decl.(*VarDecl); ok && len(vd.NameList) == 1 {
+			if lit, ok := vd.Values.(*FuncLit); ok && lit.Type != nil && lit.Body != nil {
+				// A top-level arrow binding (export const Tts =
+				// (voz: string, prompt) => { ... }) infers its
+				// untyped parameters and result exactly like a
+				// function declaration of the same name.
+				fn := new(FuncDecl)
+				fn.pos = vd.Pos()
+				fn.Name = vd.NameList[0]
+				fn.Type = lit.Type
+				fn.Body = lit.Body
+				info := &geckoCommonFunc{decl: fn, name: fn.Name.Value, params: make(map[string]string)}
+				for _, field := range fn.Type.ParamList {
+					if field == nil || field.Name == nil {
+						continue
+					}
+					name := field.Name.Value
+					info.order = append(info.order, name)
+					typ := geckoTypeString(field.Type)
+					if typ == geckoUntypedParam {
+						hasUntyped = true
+						typ = ""
+					}
+					info.params[name] = typ
+				}
+				if fn.Type.ResultList != nil && len(fn.Type.ResultList) > 0 &&
+					strings.Contains(geckoTypeString(fn.Type.ResultList[0].Type), geckoUntypedParam) {
+					// The arrow's result was guessed from untyped
+					// parameters at parse time; infer it for real
+					// from the body and call sites instead.
+					fn.Type.ResultList = nil
+				}
+				if fn.Type.ResultList == nil {
+					hasUntyped = true
+				} else if len(fn.Type.ResultList) > 0 {
+					for _, field := range fn.Type.ResultList {
+						if field != nil {
+							info.results = append(info.results, geckoTypeString(field.Type))
+						}
+					}
+					if typ := geckoTypeString(fn.Type.ResultList[0].Type); typ != "" {
+						info.result = typ
+						info.explicit = true
+					}
+				}
+				ctx.infos = append(ctx.infos, info)
+				ctx.byName[info.name] = info
+			}
 			// Package-level vars (var counterN = 0) are visible inside
 			// every function body during inference.
 			typ := ""
@@ -2428,7 +3547,7 @@ func (p *parser) geckoArrowLit(pos Pos, parts []Expr, fields []*Field, results [
 				p.syntaxError("arrow parameter must be an identifier")
 				continue
 			}
-			params = append(params, geckoFieldExpr(name.Pos(), name.Value, NewName(name.Pos(), "any")))
+			params = append(params, geckoFieldExpr(name.Pos(), name.Value, NewName(name.Pos(), geckoUntypedParam)))
 		}
 	}
 	ft.ParamList = params
@@ -3298,6 +4417,7 @@ func geckoEnsureRuntimeHelpers(p *parser, f *File) {
 		"_geckoPrint", "_geckoPrintln", "_geckoSprintln",
 		"_geckoWrappedError", "_geckoWrapError", "_geckoMakeError",
 		"_geckoError", "_geckoErrorTemplate", "_geckoThrowValue",
+		"_geckoRange",
 	} {
 		rewrites[helper] = helper + suffix
 	}
@@ -3548,6 +4668,38 @@ func _geckoPrintln(args ...any) (int, error) {
 		return _geckoHelperFmt.Fprintln(w, rest...)
 	}
 	return _geckoHelperFmt.Println(rest...)
+}
+
+// _geckoRange is the range(...) builtin: range(stop) counts from 0,
+// range(start, stop) from start, and range(start, stop, step) steps
+// by step, counting down for a negative step. The result is a fresh
+// []int; a step of zero, or a count too large to materialize, panics
+// instead of looping forever or exhausting memory silently.
+//
+//go:noinline
+func _geckoRange(args ...int) []int {
+	start, stop, step := 0, 0, 1
+	switch len(args) {
+	case 1:
+		stop = args[0]
+	case 2:
+		start, stop = args[0], args[1]
+	case 3:
+		start, stop, step = args[0], args[1], args[2]
+	default:
+		panic("range(...) takes 1 to 3 arguments: use range(stop), range(start, stop) or range(start, stop, step)")
+	}
+	if step == 0 {
+		panic("range(...) step cannot be zero")
+	}
+	values := []int{}
+	for value := start; (step > 0 && value < stop) || (step < 0 && value > stop); value += step {
+		if len(values) >= 1<<27 {
+			panic("range(...) is too large to materialize as a slice")
+		}
+		values = append(values, value)
+	}
+	return values
 }
 `
 	var q parser
@@ -4053,6 +5205,54 @@ func geckoParseExportedFields(raw string) map[string]bool {
 		}
 	}
 	return fields
+}
+
+// geckoInGoroot reports whether filename is a standard-library source
+// inside the bundled goroot, where user-package environment context
+// (exported fields, package globals) must never apply.
+func geckoInGoroot(filename string) bool {
+	slash := strings.ReplaceAll(filename, "\\", "/")
+	return strings.Contains(slash, "/goroot/src/")
+}
+
+/**
+ * geckoEnvNamesForFile reads a driver-supplied name set scoped by
+ * package directory: entries are "dir=name1,name2" separated by ';',
+ * with dir relative to the staged work module ('.' for the root
+ * package). A plain comma list without directories applies to every
+ * file, which is how the direct compiler gate passes a single
+ * package. Standard-library files get no names at all.
+ */
+func geckoEnvNamesForFile(raw string, filename string) map[string]bool {
+	names := make(map[string]bool)
+	if raw == "" || geckoInGoroot(filename) {
+		return names
+	}
+	dir := "."
+	if slash := strings.LastIndex(filename, "/"); slash >= 0 {
+		dir = filename[:slash]
+	}
+	dir = strings.TrimPrefix(dir, "./")
+	if dir == "" {
+		dir = "."
+	}
+	for _, entry := range strings.Split(raw, ";") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if eq := strings.Index(entry, "="); eq >= 0 {
+			entryDir := strings.TrimPrefix(entry[:eq], "./")
+			if entryDir != dir && !strings.HasSuffix(dir, "/"+entryDir) {
+				continue
+			}
+			entry = entry[eq+1:]
+		}
+		for name := range geckoParseExportedFields(entry) {
+			names[name] = true
+		}
+	}
+	return names
 }
 
 /**

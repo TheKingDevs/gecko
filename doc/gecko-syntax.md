@@ -20,21 +20,22 @@ if (x > 0) {
 	println("zero")
 }
 
-var i = 0
 for (i = 0; i < 10; i++) {
 	print(i)
 }
 
 var xs = []string{"a", "b"}
-var item = ""
-for (item = range xs) {
+for (item of xs) {
 	println(item)
+}
+for (index in xs) {
+	println(index, xs[index])
 }
 
 for () { // infinite loop
 }
 
-while (x > 0) { // alias of for (x > 0)
+while (x > 0) {
 	x--
 }
 
@@ -45,7 +46,7 @@ case "a": {
 case "b", "c": {
 	println("b or c")
 }
-default: {
+default {
 	println("other")
 }
 }
@@ -66,7 +67,7 @@ case 2: {
 	var local = "second"
 	println(outer, label, local)
 }
-default: {
+default {
 	println(outer, label)
 }
 }
@@ -80,8 +81,9 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
 - `if`, `else if`, `for`, `while` and `switch` require `(...)`. An empty
   header is written `()` and means an infinite loop (`for ()`) or a switch
   with no tag (`switch ()`).
-- `while (cond)` is the conditional loop form; `for (cond)` means the
-  same thing.
+- `while (cond)` is its own loop with one boolean condition, not a
+  `for` alias; `for (cond)` remains valid and means the same loop.
+  See Loops below for `in`/`of`, `range(...)` and loop-variable scope.
 - `:=` is not Gecko syntax. Declare with `var name = value` and reassign with
   `=`. This also applies to range headers: write `for (i, v = range xs)`.
 - A semicolon (`;`) is an optional statement terminator. It may end a simple
@@ -157,7 +159,9 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
   is needed in Gecko source.
 - Every `case` and `default` clause must have a braced block, including clauses
   in `select`. A clause such as `case "a": println("a")` is an error; write
-  `case "a": { println("a") }`. There is no fallthrough.
+  `case "a": { println("a") }`. There is no fallthrough. `default` takes no
+  colon (`default { ... }`); the legacy `default: { ... }` stays accepted
+  and `gecko fmt` removes the colon.
 - `public case` and `private case` are not supported. `public` and `private`
   remain valid only where Gecko already supports them: class parameter
   properties and class fields. Cross-package visibility still uses `export`.
@@ -169,6 +173,106 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
   `gecko run`, including sources copied from installed packages. The
   inherited toolchain tree under `src/` is build machinery and is exempt
   until each package is migrated.
+
+## Loops
+
+`for` has four header forms, and `while` is its own loop:
+
+```gecko
+for (i = 0; i < 10; i++) { ... }        // three parts
+for (index, value = range xs) { ... }   // key and value
+for (value of xs) { ... }               // values only
+for (index in xs) { ... }               // keys/indexes only
+for () { ... }                          // infinite
+while (x > 0) { x-- }                   // one boolean condition
+```
+
+`in` binds the key or index and `of` binds the value — the two halves
+of the range clause, with the same iteration order and the same
+per-iteration binding. The meanings follow JavaScript and TypeScript,
+whose spelling Gecko already follows for `export`, `class`, arrows
+and `const`, but without the JavaScript traps: keys are typed (an
+`int` index for a slice, the map's key type for a map, never a string
+in disguise), and only the collection's own entries are visited.
+Kotlin, Python and Rust spell value iteration `for x in xs`; Gecko
+keeps `in` for keys so that `in` and `of` never lie about which half
+they bind, and the range clause remains the form that binds both.
+
+| collection | `for (k in xs)` | `for (v of xs)` |
+| --- | --- | --- |
+| slice/array | index `int` | element |
+| map | key | value |
+| string | byte offset of each rune | rune |
+| `range(...)` result | index | the number itself |
+
+A channel has no keys, so `in`/`of` over a channel is a compile
+error; receive from it with the range clause or `<-`. An integer is
+not a collection either: `for (i in 5)` is rejected, write
+`for (i of range(5))`. The loop target must be a name (or a selector
+or index, as in the range clause): `for (0 in range(100))` is an
+error, because `0` is not a variable. `for (_ of xs)` discards the
+value. Binding both halves with `in`/`of` is rejected with the range
+clause spelling: `for (key, value = range xs)`.
+
+`range(...)` is a builtin that builds the `[]int` it returns, with
+Python's argument shapes:
+
+```gecko
+range(5)          // [0 1 2 3 4]
+range(2, 5)       // [2 3 4]
+range(5, 0, -2)   // [5 3 1]
+range(0)          // []
+```
+
+A step whose direction never reaches the stop gives an empty slice;
+a zero step panics. The result is an ordinary slice the caller owns,
+so `len(range(3))`, indexing and passing it around all work; it is
+materialized, and an absurd size panics instead of exhausting
+memory. A declaration named `range` in the same file shadows the
+builtin.
+
+Loop variables follow one rule in every header form:
+
+- A bare name reuses the variable it names when one is already
+  declared in an enclosing scope, and is created for the loop only
+  when none is. Reuse is visible after the loop; a created variable
+  does not leak.
+
+  ```gecko
+  var i = 99
+  for (i = 0; i < 3; i++) { ... }
+  println(i) // 3: the outer i was reused
+
+  for (j = 0; j < 3; j++) { ... }
+  // j does not exist here
+  ```
+
+- `var` always creates a loop-scoped variable, shadowing an outer
+  one: `for (var i = 0; i < 3; i++) { ... }`,
+  `for (var user of users) { ... }`.
+- `const` is rejected in every header form, because the loop
+  reassigns its variable: `for (const i = 0; i < 3; i++)` is a
+  compile error teaching the `var` and bare spellings.
+- A header that would create some variables and reuse others is
+  rejected instead of guessed: declare the new ones before the loop,
+  or use `var` to declare them all in the header.
+
+`while` takes exactly one boolean condition. It is not a `for`
+alias: parentheses are required, an empty header and init/post
+clauses are rejected with the `for` spelling that supports them,
+`while (value of xs)` is rejected with the iteration spelling, and
+a non-boolean condition — a literal, or a variable declared with a
+non-boolean type — is a compile error naming the type. `break`,
+`continue` and labels work as they do in `for`. `for (cond)` remains
+valid and means the same loop; `while` is the spelling that says
+only a condition is involved.
+
+`default` takes no expression, so it takes no colon:
+`default { ... }` is the spelling in `switch` and `select`, and
+`gecko fmt` writes it that way. The legacy `default: { ... }` stays
+accepted, so existing code keeps compiling. `case` keeps its colon,
+because the colon is what separates the case expression from the
+block: `case 1: { ... }`.
 
 ## Switch-shared declarations
 
@@ -186,7 +290,7 @@ case 2: {
 	var label = "case-local"
 	println(label)
 }
-default: {
+default {
 	println(label)
 }
 }
@@ -769,34 +873,72 @@ main.gk:52:19: arrow requires a braced block: use => { ... }
 
 ## Visibility
 
-Every declaration starts private. Promote it with `export <name>` or with a
-braced list; the export applies to the whole package, so references in other
-files use the exported name too. A single braced list may export several names
-at once: `export { x, y }` is equivalent to `export x` followed by `export y`.
-The list can span multiple lines and accept a trailing comma.
+Every declaration starts private. There are three export spellings, and
+they all mean the same thing:
 
 ```gecko
-func teste() {
-	println("teste")
-}
+export func getId(db, name) { ... }   // declare and export in one step
+export const nome = "Gecko"
+export const Tts = (voz: string, prompt) => { return voz + prompt }
+export var contador = 0
+export interface User { name: string }
+export class Person { ... }
+export type Ids = []int
 
-var x = 12
-var y = 20
-
-export teste
-export { x, y }
+export { getId, nome, Tts }           // the end-of-file list
+export getId                          // legacy single name
 ```
 
-A private name keeps its Gecko spelling. An exported name is capitalized
-in the compiled package so other packages can import it; Gecko source
-still uses the original name. Names that would collide with reserved words
-of the backing representation are given a safe internal name automatically.
+Style rule: either create the declaration already exported with the
+prefix form, or collect the public names in one braced list at the end
+of the file, `export { x, y, Z }`, which reads as the file's public
+API. The list can span multiple lines and accept a trailing comma.
+The single-name form `export x` stays accepted for existing code.
+Grouped declarations export every name in the group:
+`export var (a = 1; b = 2)` and `export var a, b = pair()` export
+both names. A method can be declared exported the same way, which
+exports the method name.
 
-`export` may also name fields and methods of classes. An interface is exported
-as a whole: `export User` also exports its fields, and naming an interface
-field in an export list is an error. The exported name must be declared in
-the package: exporting a name that does not exist, or exporting the same
-top-level name twice in one file, is a compile error.
+The export applies to the whole package, so references in other files
+use the exported name too. A private name keeps its Gecko spelling;
+an exported name is capitalized in the compiled package so other
+packages can import it, while Gecko source still uses the original
+name. Names that would collide with reserved words of the backing
+representation are given a safe internal name automatically.
+
+`export` may also name fields and methods of classes. Exporting a
+class exports the class only, not its members; members stay private
+until exported by name or written PascalCase. An interface is
+exported as a whole, in any spelling: `export interface User { ... }`
+and `export User` both export the shape and its fields, and naming an
+interface field in an export list is an error. A named shape is an
+`interface`; there is no separate `shape` declaration, and
+`export shape User { ... }` is rejected with the interface spelling.
+There is no `export default` either: name the declaration and export
+it. The exported name must be declared in the package: exporting a
+name that does not exist, or exporting the same top-level name twice
+in one file in any mix of spellings, is a compile error. `gecko fmt`
+preserves the spelling as written.
+
+`const` has two honest meanings, decided by the initializer. A const
+whose initializer is a compile-time constant stays a constant, usable
+in array lengths, case labels and `iota` groups. A const whose
+initializer is a runtime value — an arrow, a call, a composite
+literal, a variable — is an immutable binding initialized once, the
+meaning the spelling promises from JavaScript and TypeScript:
+
+```gecko
+const maxRetries = 3                 // constant
+const Tts = (voz: string, prompt) => { return voz + prompt }
+var base = 40
+const total = base + 2               // immutable binding, 42
+```
+
+Reassigning a const name is a compile error in both meanings. An
+arrow bound to a top-level `var` or `const` infers its untyped
+parameters and result from its body and call sites, exactly like a
+function declaration of the same name, so `prompt` above is a
+`string`.
 
 ## Interfaces
 
@@ -817,7 +959,7 @@ func describe(user: User): string {
 }
 ```
 
-Export the whole interface to expose its fields: `export User`. Do not export `name` or `age`
+Export the whole interface to expose its fields: `export interface User { ... }` or `export User`. Do not export `name` or `age`
 separately; the frontend rejects a direct interface-field export with
 `cannot export interface field "name" directly: use 'export User'`.
 
@@ -1031,6 +1173,12 @@ main.gk:12:2: expected ':' after field "name"
 main.gk:14:1: export list cannot be empty
 main.gk:7:8: cannot export interface field "name" directly: use 'export User'
 main.gk:4:14: typed mode requires explicit types: use 'name: Type'
+main.gk:6:10: duplicate export "f": "f" is already exported in this file
+main.gk:3:13: cannot export "naoExiste": no declaration named "naoExiste" in this package
+main.gk:4:8: const cannot be a for loop variable: the loop variable is reassigned by the loop
+main.gk:4:8: for loop variable must be a name: use 'for (i in xs)' with a variable name, not a literal or expression
+main.gk:5:9: while condition must be boolean: "count" is int, use a comparison, as in while (count > 0)
+main.gk:4:11: range(...) takes 1 to 3 arguments: use range(stop), range(start, stop) or range(start, stop, step)
 main.gk:4:2: typed mode requires explicit types: use '): Type'
 ```
 
@@ -1078,3 +1226,9 @@ fallback stays lazy, and `try`/`catch`/`finally` becomes a
 function-literal call with deferred `recover`/`finally`, so
 `return`/`break`/`continue` inside `try` do not propagate in the AST.
 `print`/`println`/`input`/`quote` stay plain calls to those names.
+The export prefix, `default { ... }`, `while`, `in`/`of` iteration
+and `range(...)` parse to the same nodes as the forms they abbreviate
+(a range clause with the unused half bound to `_`, a condition-only
+`ForStmt`, a plain `range` call), and a bare for-loop name that is
+not declared in the file becomes a `DEFINE` in the AST, while one
+that already exists stays an assignment to it.

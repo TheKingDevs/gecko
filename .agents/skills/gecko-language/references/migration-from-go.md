@@ -24,15 +24,15 @@ and unbuildable files.
 | `func (p *Point) Move(dx int)` | `func (p: *Point) Move(dx: int)` |
 | `if x > 0 {` | `if (x > 0) {` |
 | `else if x < 0 {` | `else if (x < 0) {` |
-| `for i := 0; i < n; i++ {` | declare `var i = 0`, then `for (i = 0; i < n; i++) {` |
-| `for i, v := range xs {` | declare `i` and `v`, then `for (i, v = range xs) {` |
-| `for _, v := range xs {` | declare `v`, then `for (_, v = range xs) {` |
+| `for i := 0; i < n; i++ {` | `for (i = 0; i < n; i++) {` (bare `i` created for the loop; `for (var i = 0; ...)` shadows an outer `i`) |
+| `for i, v := range xs {` | `for (i, v = range xs) {` |
+| `for _, v := range xs {` | `for (v of xs) {` (`of` = value, `in` = key/index) |
 | `for x > 0 {` | `while (x > 0) {` or `for (x > 0) {` |
 | `switch x {` | `switch (x) {` |
 | `switch {` | `switch () {` |
 | `case 1:` | `case 1: { ... }` |
 | `case 1, 2:` | `case 1, 2: { ... }` |
-| `default:` | `default: { ... }` |
+| `default:` | `default { ... }` |
 | `case v := <-ch:` | declare `v` first, then `case v = <-ch: { ... }` |
 | `type Point struct { X int; Y int }` | `interface Point { X: number, Y: number }` |
 | `type MyInt int` | `type MyInt int` (same structure) |
@@ -196,20 +196,20 @@ gecko: exit status 1
 Use one annotated declaration per line, or drop the annotation and let Gecko
 infer the type. The same applies to one-line `const ( A: int = iota; B )`.
 
-### Range variables must exist before the loop
+### Loop variables: bare, var, never const
 
 ```gecko
-var i = 0
-var v = 0
 for (i, v = range xs) {
 	println(i, v)
 }
+for (v of xs) { println(v) }
+for (i in xs) { println(i) }
 ```
 
-Using `for (i, v = range xs)` without declarations produces
-`undefined: i` / `undefined: v` from the backing compiler. A `var` inside the
-header (`for (var i = 0; ...)`) fails with
-`var declaration not allowed in for initializer`.
+A bare name in a `for` header reuses an existing variable or is
+created for the loop only; `var` in the header always creates a
+loop-scoped variable shadowing an outer one; `const` in a header is
+an error because the loop reassigns its variable.
 
 ### Every case body needs a block
 
@@ -221,7 +221,7 @@ case 200: {
 case 400, 401: {
 	println("client error")
 }
-default: {
+default {
 	println("other")
 }
 }
@@ -323,12 +323,13 @@ Go capitalization controls visibility. Gecko declarations are private by
 default:
 
 ```gecko
-func Greet(name: string): string {
+export func Greet(name: string): string {
 	return "hi " + name
 }
-
-export Greet
 ```
+
+Or collect the public names in one end-of-file list:
+`export { Greet, Other }`. The legacy `export Greet` still works.
 
 Export an interface as a whole with `export Type`; its fields are exported with
 it and must not be exported by name. For a class, export the type **and** each

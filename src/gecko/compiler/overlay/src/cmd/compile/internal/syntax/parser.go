@@ -44,6 +44,8 @@ type parser struct {
 	geckoMethodResults  map[string]string
 	geckoNameMap        map[string]string // source identifier -> lowered identifier
 	geckoExports        map[string]bool   // names named by export statements in this file
+	geckoPackageGlobals map[string]bool   // top-level names declared in other files of the package
+	geckoConstDecls     map[Decl]bool     // declarations written with const, for immutability checks
 	geckoExportedFields map[string]bool   // fields exposed by exported declarations
 	geckoFuncResult     bool              // parsing a function result list
 	geckoExpected       Expr              // expected type for shorthand literals
@@ -64,6 +66,7 @@ func (p *parser) init(file *PosBase, r io.Reader, errh ErrorHandler, pragh Pragm
 	p.gecko = strings.HasSuffix(file.Filename(), ".gk")
 	p.scanner.gecko = p.gecko
 	p.geckoExportedFields = geckoParseExportedFields(os.Getenv("GECKO_EXPORTED_FIELDS"))
+	p.geckoPackageGlobals = geckoEnvNamesForFile(os.Getenv("GECKO_PACKAGE_GLOBALS"), file.Filename())
 	p.errh = errh
 	p.mode = mode
 	p.pragh = pragh
@@ -515,7 +518,7 @@ func (p *parser) fileOrNil() *File {
 
 		default:
 			if p.gecko && p.tok == _Name && p.lit == "export" {
-				p.geckoExportNames()
+				f.DeclList = p.geckoExportDecl(f.DeclList)
 				break
 			}
 			if p.gecko && p.tok == _Name && p.lit == "class" {
@@ -547,13 +550,22 @@ func (p *parser) fileOrNil() *File {
 	f.EOF = p.pos()
 
 	if strings.HasSuffix(p.file.Filename(), ".gk") {
+		p.geckoLowerConstBindings(f)
+		p.geckoResolveLoopScopes(f)
+		p.geckoLowerRangeCalls(f)
 		p.geckoInferCommonTypes(f)
 		geckoResolveUntypedParams(f)
 		p.geckoApplyClassExports()
 		if p.geckoNameMap != nil {
 			geckoRewriteNames(f, p.geckoNameMap)
 		}
-		geckoRewriteExportedFields(f, p.geckoNameMap, p.geckoExportedFields)
+		if !geckoInGoroot(p.file.Filename()) {
+			// Exported user fields title-case in user packages only:
+			// applying them inside the standard library would rename
+			// its private fields (a user field named name must not
+			// turn os.File.name into Name and collide with its method).
+			geckoRewriteExportedFields(f, p.geckoNameMap, p.geckoExportedFields)
+		}
 		p.geckoLowerInheritance(f)
 		geckoFoldCompoundAssign(f)
 		if lowered, needsFmt := geckoLowerPrints(p, f); lowered {
@@ -1189,6 +1201,21 @@ func (p *parser) operand(keep_parens bool) Expr {
 	}
 
 	switch p.tok {
+	case _Range:
+		if p.gecko {
+			// In expression position range is the builtin call
+			// range(stop[, start, step]); the clause spelling
+			// 'for (v = range xs)' is parsed before expressions.
+			pos := p.pos()
+			p.next()
+			if p.tok != _Lparen {
+				p.syntaxErrorAt(pos, "range as a value is the builtin call: use range(stop), range(start, stop) or range(start, stop, step)")
+				return p.badExpr()
+			}
+			return NewName(pos, "range")
+		}
+		return p.badExpr()
+
 	case _Name:
 		if p.gecko {
 			if p.lit == "this" && p.geckoReceiver != "" {
@@ -1289,7 +1316,7 @@ func (p *parser) operand(keep_parens bool) Expr {
 						}
 						name = p.name()
 						if p.tok != _Colon {
-							fields = append(fields, geckoFieldExpr(name.Pos(), name.Value, NewName(name.Pos(), "any")))
+							fields = append(fields, geckoFieldExpr(name.Pos(), name.Value, NewName(name.Pos(), geckoUntypedParam)))
 							if !p.got(_Comma) {
 								break
 							}
@@ -2750,6 +2777,10 @@ func (p *parser) simpleStmt(lhs Expr, keyword token) SimpleStmt {
 		lhs = p.exprList()
 	}
 
+	if keyword == _For && p.gecko && p.tok == _Name && (p.lit == "in" || p.lit == "of") {
+		return p.geckoInOfClause(lhs)
+	}
+
 	if _, ok := lhs.(*ListExpr); !ok && p.tok != _Assign && p.tok != _Define {
 		// expr
 		pos := p.pos()
@@ -2927,6 +2958,10 @@ func (p *parser) forStmt() Stmt {
 		defer p.trace("forStmt")()
 	}
 
+	if p.gecko && p.lit == "while" {
+		return p.geckoWhileStmt()
+	}
+
 	s := new(ForStmt)
 	s.pos = p.pos()
 
@@ -2960,11 +2995,21 @@ func (p *parser) header(keyword token) (init SimpleStmt, cond Expr, post SimpleS
 	p.xnest = -1
 
 	if p.tok != _Semi {
-		// accept potential varDecl but complain
-		if p.got(_Var) {
-			p.syntaxError(fmt.Sprintf("var declaration not allowed in %s initializer", keyword.String()))
+		if keyword == _For && p.gecko && end == _Rparen && p.tok == _Var {
+			// for (var i = 0; ...) declares a loop-scoped variable;
+			// for (var v of xs) is the in/of form with the same scope.
+			init = p.geckoForVarInit()
+		} else if keyword == _For && p.gecko && end == _Rparen && p.tok == _Const {
+			p.syntaxErrorAt(p.pos(), "const cannot be a for loop variable: the loop variable is reassigned by the loop, use 'var' for a loop-scoped variable or a bare name to reuse an existing one")
+			p.next() // const; recover as a plain assignment initializer
+			init = p.simpleStmt(nil, keyword)
+		} else {
+			// accept potential varDecl but complain
+			if p.got(_Var) {
+				p.syntaxError(fmt.Sprintf("var declaration not allowed in %s initializer", keyword.String()))
+			}
+			init = p.simpleStmt(nil, keyword)
 		}
-		init = p.simpleStmt(nil, keyword)
 		// If we have a range clause, we are done (can only happen for keyword == _For).
 		if _, ok := init.(*RangeClause); ok {
 			if end == _Rparen {
@@ -3162,7 +3207,12 @@ func (p *parser) caseClause() *CaseClause {
 	}
 
 	c.Colon = p.pos()
-	p.want(_Colon)
+	if !(p.gecko && c.Cases == nil && p.tok == _Lbrace) {
+		// Gecko writes the default clause without a colon:
+		// 'default { ... }'. The legacy 'default: { ... }' spelling
+		// stays accepted; gecko fmt prints the colon-free form.
+		p.want(_Colon)
+	}
 	c.Body = p.stmtList()
 
 	return c
@@ -3202,7 +3252,11 @@ func (p *parser) commClause() *CommClause {
 	}
 
 	c.Colon = p.pos()
-	p.want(_Colon)
+	if !(p.gecko && c.Comm == nil && p.tok == _Lbrace) {
+		// Gecko writes the default clause without a colon, in select
+		// as in switch; the legacy colon spelling stays accepted.
+		p.want(_Colon)
+	}
 	c.Body = p.stmtList()
 
 	return c

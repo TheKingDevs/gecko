@@ -85,6 +85,21 @@ check_invalid_direct "$invalid_dir/inheritance-child-method.gk" \
 	'method bark is defined on Dog, not on Animal'
 check_invalid_direct "$invalid_dir/inheritance-override-signature.gk" \
 	'Dog.speak overrides Animal.speak with an incompatible signature'
+# while is its own loop, in binds the key and of the value, a const
+# loop variable and a literal loop target are rejected, range(...)
+# takes 1 to 3 arguments, and a const binding cannot be reassigned.
+check_invalid_direct "$invalid_dir/const-for.gk" \
+	'const cannot be a for loop variable'
+check_invalid_direct "$invalid_dir/for-literal-in.gk" \
+	'for loop variable must be a name'
+check_invalid_direct "$invalid_dir/while-no-parens.gk" \
+	'while requires parentheses: use while (cond) { ... }'
+check_invalid_direct "$invalid_dir/while-non-bool.gk" \
+	'while condition must be boolean'
+check_invalid_direct "$invalid_dir/range-arity.gk" \
+	'range(...) takes 1 to 3 arguments'
+check_invalid_direct "$invalid_dir/const-assign.gk" \
+	'cannot assign to const "Tts"'
 
 
 # Null safety lives in the frontend, which the direct fixtures above

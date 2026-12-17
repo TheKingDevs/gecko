@@ -288,3 +288,40 @@ Safe navigation now covers indexing, slicing and calling, not only member
 access: `scores?.[0]`, `scores?.[lo:hi]` and `callback?.()` evaluate to `null`
 when the receiver is null, without evaluating the index, bounds or arguments.
 The unsafe-index and unsafe-call diagnostics teach these spellings.
+
+Declarations can be created already exported, and the public names of a
+file can be collected in one end-of-file list. The legacy single name
+stays accepted:
+
+```gk
+export func getId(db, name) { ... }
+export const Tts = (voz: string, prompt) => { return voz + prompt }
+export interface User { name: string }
+
+export { getId, Tts, User }
+```
+
+A `const` with a runtime initializer is an immutable binding
+initialized once; a `const` with a compile-time initializer stays a
+constant. Reassigning either is a compile error.
+
+Loops gained `in`/`of` iteration and the `range(...)` builtin, `while`
+is its own loop with one boolean condition, and `default` no longer
+takes a colon (the legacy `default: { ... }` stays accepted and
+`gecko fmt` removes the colon):
+
+```gk
+for (user of users) { println(user) }
+for (index in users) { println(index, users[index]) }
+for (n of range(3)) { println(n) }
+println(range(2, 5), range(5, 0, -2))
+
+switch (value) {
+case 1: { println("one") }
+default { println("other") }
+}
+```
+
+A bare name in a `for` header reuses an existing variable or is
+created for the loop only; `var` in the header always creates a
+loop-scoped variable; `const` in a header is a compile error.
