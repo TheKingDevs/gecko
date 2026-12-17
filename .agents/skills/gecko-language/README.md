@@ -37,8 +37,8 @@ forms, so agents neither copy forbidden syntax nor "fix" valid syntax.
 - `gecko.json`, `gecko-lock.json`, scripts, local dependencies, and
   cross-compilation.
 - The boundary between user `.gk` files and the repository's Go-derived
-  `src/**/*.gk` tree; `cmd/gecko/*.gk` and `cmd/gpm/*.gk` are native Gecko
-  sources lowered by `gkbuild`.
+  `src/**/*.gk` tree; `src/cmd/gecko/**/*.gk` and `src/cmd/gpm/**/*.gk` are
+  native Gecko sources compiled directly by the bootstrap Gecko.
 - Go-to-Gecko migration tables and exact diagnostics.
 
 ## Layout
@@ -184,7 +184,8 @@ files.
 - Language rules: `doc/gecko-syntax.md`, `doc/next/2-language.md`, and the
   `examples/*.gk` suite.
 - Toolchain behavior: `cmd/gecko/main.gk`, `cmd/gpm/main.gk`,
-  `scripts/gkbuild.go`, `scripts/build-gecko.sh`, and the `Makefile`.
+  `src/gecko/scripts/build-gecko.sh`, `src/gecko/scripts/build-dist.sh`,
+  and the `Makefile`.
 - End-to-end checks: `examples/check.sh` (`examples: ok`), plus temporary
   projects exercising builds, runs, formatting, cross-package exports,
   multi-file packages, local dependencies, and error diagnostics.

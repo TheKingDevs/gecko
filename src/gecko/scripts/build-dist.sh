@@ -27,9 +27,6 @@ mkdir -p "$dist/bin" "$libexec" "$dist/.tmp"
 # distribution instead of assuming a large shared /tmp.
 export TMPDIR="$dist/.tmp"
 
-# CLI and package manager, written in Gecko (.gk) under cmd/.
-GK_OUTPUT_DIR="$dist/bin" bash "$root/src/gecko/scripts/build-gecko.sh"
-
 # Bundled compiler root: stdlib/runtime sources plus pkg/tool. This is the
 # Gecko toolchain's own root; it is not a Go installation for the user and
 # no `go` binary is shipped.
@@ -94,6 +91,11 @@ while IFS= read -r pkg; do
 		cp "$src_file" "$goroot/src/$pkg/"
 	done
 done < "$root/src/gecko/compiler/migrated-std.txt"
+
+# CLI and package manager, written in Gecko (.gk) under cmd/. They are
+# compiled by the toolchain just built above, directly from .gk: the
+# distribution bootstraps its own tools, with no lowering step.
+GKBOOTSTRAP="$dist" GK_OUTPUT_DIR="$dist/bin" bash "$root/src/gecko/scripts/build-gecko.sh"
 
 # Prune everything a user build does not need. In particular, do not ship a
 # `go`/`gofmt` binary: Gecko is the only user-facing toolchain.

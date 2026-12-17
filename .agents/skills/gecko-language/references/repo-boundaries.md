@@ -9,9 +9,8 @@ most common way to produce invalid code or break the toolchain.
 | --- | --- | --- |
 | A user project with `gecko.json` and `.gk` sources | Gecko source | Full Gecko syntax from `syntax.md` |
 | `examples/**/*.gk` | Gecko source, run by `gecko run` | Full Gecko syntax |
-| `cmd/gecko/**/*.gk`, `cmd/gpm/**/*.gk` | Native Gecko CLI sources, lowered at bootstrap time | Full Gecko syntax |
+| `src/cmd/gecko/gkmain/**/*.gk`, `src/cmd/gecko/internal/{gkcli,gkfrontend,gktoolchain,project,sourcefs}/**/*.gk`, `src/cmd/gpm/**/*.gk` | Native Gecko CLI sources, compiled directly by the bootstrap Gecko | Full Gecko syntax |
 | `src/**/*.gk` | Go source with mechanically renamed identifiers | Go syntax; exempt from the Gecko frontend |
-| `scripts/gkbuild.go`, `scripts/bootstrap/frontend/`, `scripts/bootstrap/syntax/` | Frozen Go bootstrap helpers | Go |
 | `test/**` | Go-derived toolchain harness | Go/toolchain rules |
 
 `AGENTS.md` previously described `.gk` as "not a new language". That describes
@@ -31,12 +30,12 @@ The compiler and package-manager command sources under `cmd/gecko/` and
 `var`, `null`, parenthesized control headers, and braced `case` clauses.
 `scripts/build-gecko.sh` shows the actual flow:
 
-1. Copy `cmd/gecko/**/*.gk` and `cmd/gpm/**/*.gk` into a temporary directory.
-2. Build `gkbuild` from `scripts/gkbuild.go` and the frozen frontend seed in
-   `scripts/bootstrap/`.
-3. Run `gkbuild` over both CLI packages to emit Go sources.
-4. Run `gofmt` on the generated Go when available.
-5. Build `bin/gecko` and `bin/gpm` with the Go compiler.
+1. Copy the CLI and gpm `.gk` sources into a temporary module.
+2. Resolve a bootstrap Gecko: `GKBOOTSTRAP` (distribution, toolchain root
+   or driver binary), else the checkout's `dist/gecko`, else build the
+   distribution first.
+3. Compile `bin/gecko` and `bin/gpm` directly from `.gk` with the
+   bootstrap driver. No Go source is generated.
 
 The legacy control-header translator was removed after the CLI migration; all
 `cmd/` sources go through the native frontend path now.
@@ -82,11 +81,6 @@ In `src/**/*.gk`:
   exempt.
 - Follow the existing repository conventions and the upstream-derived layout.
 
-In `scripts/bootstrap/`:
-
-- Treat `frontend/` and `syntax/` as the frozen bootstrap seed used by
-  `gkbuild`.
-- Do not copy snippets from them into user projects or examples.
 
 ### When the task is the examples suite
 

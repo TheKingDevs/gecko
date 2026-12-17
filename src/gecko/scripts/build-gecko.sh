@@ -3,11 +3,22 @@
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 #
-# Internal bootstrap build for the Gecko CLI and gpm. Their sources live in
-# src/cmd/... and are written in Gecko (.gk). Building them from a source
-# checkout may use the release builder's Go toolchain and the frozen
-# frontend seed in src/cmd/gkbuild; end users receive the self-contained
-# distribution (see build-dist.sh) and need no Go installation.
+# Build the Gecko CLI and gpm with Gecko itself. Their sources live in
+# src/cmd/... and are written in Gecko (.gk); the bootstrap toolchain's
+# bundled driver compiles them directly to native executables. No Go
+# source is generated and no Go installation is used in this step.
+#
+# Bootstrap resolution, in order:
+#   1. GKBOOTSTRAP: a Gecko distribution directory, a toolchain root
+#      (goroot), or the driver binary itself. Point it at a previous
+#      Gecko release to build from a clean checkout.
+#   2. dist/gecko in this checkout, when already built.
+#   3. Otherwise build-dist.sh runs first: it builds the bundled
+#      toolchain from the pinned reference tree (the one step that
+#      still needs the reference compiler) and then calls back here
+#      with GKBOOTSTRAP set to the fresh distribution.
+# End users receive the self-contained distribution (see build-dist.sh)
+# and need neither a bootstrap nor Go.
 
 set -euo pipefail
 
@@ -26,47 +37,74 @@ case "$output_suffix" in
     ;;
 esac
 
+# resolve_driver prints "<driver> <goroot>" for a bootstrap candidate:
+# a distribution directory, a toolchain root, or a driver binary.
+resolve_driver() {
+  local candidate="$1"
+  if [[ -x "$candidate/libexec/gecko/goroot/bin/driver" ]]; then
+    echo "$candidate/libexec/gecko/goroot/bin/driver $candidate/libexec/gecko/goroot"
+  elif [[ -x "$candidate/bin/driver" ]]; then
+    echo "$candidate/bin/driver $candidate"
+  elif [[ -x "$candidate" && "$(basename "$candidate")" == "driver" ]]; then
+    echo "$candidate $(cd "$(dirname "$candidate")/.." && pwd)"
+  else
+    return 1
+  fi
+}
+
+bootstrap="${GKBOOTSTRAP:-}"
+if [[ -z "$bootstrap" && -x "$project_root/dist/gecko/libexec/gecko/goroot/bin/driver" ]]; then
+  bootstrap="$project_root/dist/gecko"
+fi
+if [[ -z "$bootstrap" ]]; then
+  if [[ -n "${GK_BOOTSTRAP_BUILDING_DIST:-}" ]]; then
+    echo "gecko: no bootstrap toolchain available and distribution build is already running" >&2
+    exit 1
+  fi
+  echo "gecko: no bootstrap Gecko found; building the distribution toolchain first" >&2
+  GK_BOOTSTRAP_BUILDING_DIST=1 bash "$project_root/src/gecko/scripts/build-dist.sh" >&2
+  bootstrap="$project_root/dist/gecko"
+fi
+if ! resolved="$(resolve_driver "$bootstrap")"; then
+  echo "gecko: GKBOOTSTRAP=$bootstrap is not a Gecko distribution, toolchain root or driver binary" >&2
+  exit 1
+fi
+driver="${resolved%% *}"
+goroot="${resolved#* }"
+
 mkdir -p "$work_dir/cmd/gecko/internal" "$output_dir"
 cp -R "$project_root/src/cmd/gecko/gkmain" "$work_dir/cmd/gecko/gkmain"
 for pkg in gkcli gkfrontend gktoolchain project sourcefs; do
 	cp -R "$project_root/src/cmd/gecko/internal/$pkg" "$work_dir/cmd/gecko/internal/$pkg"
 done
 cp -R "$project_root/src/cmd/gpm" "$work_dir/cmd/gpm"
-cp -R "$project_root/src/cmd/gkbuild" "$work_dir/cmd/gkbuild"
 
 # Bootstrap module prefix is gecko/; package directories mirror src/cmd/.
-printf 'module gecko\n\ngo 1.26\n' > "$work_dir/go.mod"
+# The go directive tracks the pinned reference version, like the
+# distribution VERSION stamp.
+go_version="$(sed -E 's/^go([0-9]+\.[0-9]+).*/go \1/' "$project_root/src/gecko/compiler/BOOTSTRAP_GO_VERSION")"
+printf 'module gecko\n\n%s\n' "$go_version" > "$work_dir/go.mod"
 
-cd "$work_dir"
-go_binary="$(command -v go)"
-gofmt_binary="$(dirname "$go_binary")/gofmt"
-CGO_ENABLED=0 "$go_binary" build -o "$work_dir/gkbuild" ./cmd/gkbuild
-
-# Both tools are written in native Gecko syntax. The frozen frontend seed
-# lowers each package for the bootstrap compiler; this generated code exists
-# only in this temporary bootstrap tree, never in a user build.
-mapfile -d '' gk_sources < <(find cmd/gecko cmd/gpm -type f -name '*.gk' -print0 | sort -z)
-if [[ "${#gk_sources[@]}" -eq 0 ]]; then
-	echo "gecko: no .gk sources found under src/cmd" >&2
-	exit 1
-fi
-"$work_dir/gkbuild" "${gk_sources[@]}"
-
-if [[ -x "$gofmt_binary" ]]; then
-	"$gofmt_binary" -w cmd/gecko cmd/gpm cmd/gkbuild
-fi
-
-# The translator runs on the host. Only the final tools are cross-compiled when
-# GKOS/GKARCH are provided.
-final_env=(CGO_ENABLED=0)
+# Compile the .gk sources directly with the bootstrap driver. GKOS/GKARCH
+# cross-compile the final tools; the driver itself runs on the host.
+final_env=(
+  GOROOT="$goroot"
+  GOTOOLCHAIN=local
+  GOENV=off
+  GOWORK=off
+  CGO_ENABLED=0
+  GOCACHE="${GOCACHE:-$HOME/.cache/gecko/bootstrap-build}"
+  GOPATH="${GOPATH:-$HOME/.cache/gecko/bootstrap-modules}"
+)
 if [[ -n "${GKOS:-}" ]]; then
-	final_env+=("GOOS=$GKOS")
+	final_env+=(GOOS="$GKOS")
 fi
 if [[ -n "${GKARCH:-}" ]]; then
-	final_env+=("GOARCH=$GKARCH")
+	final_env+=(GOARCH="$GKARCH")
 fi
-env "${final_env[@]}" "$go_binary" build -trimpath -o "$output_dir/gecko$output_suffix" ./cmd/gecko/gkmain
-env "${final_env[@]}" "$go_binary" build -trimpath -o "$output_dir/gpm$output_suffix" ./cmd/gpm
+cd "$work_dir"
+env "${final_env[@]}" "$driver" build -trimpath -o "$output_dir/gecko$output_suffix" ./cmd/gecko/gkmain
+env "${final_env[@]}" "$driver" build -trimpath -o "$output_dir/gpm$output_suffix" ./cmd/gpm
 
 echo "gecko: built $output_dir/gecko$output_suffix"
 echo "gpm: built $output_dir/gpm$output_suffix"
