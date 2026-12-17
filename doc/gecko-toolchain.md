@@ -95,7 +95,6 @@ All custom Gecko project code lives under `src/`:
 | `src/cmd/gecko/gkmain` | `gecko` CLI entry point |
 | `src/cmd/gecko/internal/gkcli` | build/run/fmt/env use cases |
 | `src/cmd/gecko/internal/gkfrontend` | lexer/parser/diagnostics/formatter |
-| `src/cmd/gecko/internal/gksyntax` | syntax model support |
 | `src/cmd/gecko/internal/gktoolchain` | bundled-toolchain discovery and driver execution |
 | `src/cmd/gecko/internal/{project,sourcefs}` | manifest/lockfile and build staging |
 | `src/cmd/gpm` | package manager |
