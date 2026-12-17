@@ -1,0 +1,147 @@
+name: Release
+
+# Release mechanism only: this workflow runs solely by manual dispatch
+# and publishes nothing unless the dispatcher explicitly sets
+# publish=true. A dry run (the default) cross-builds every distribution,
+# checksums and attests the archives, and uploads them as workflow
+# artifacts for inspection. Creating a tag or a GitHub release is a
+# maintainer decision made at dispatch time, never a side effect of a
+# push.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version, e.g. v1.0.0'
+        required: true
+        type: string
+      publish:
+        description: 'Publish a GitHub release (creates the tag). Leave off for a dry run.'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      # Build provenance attestation: keyless signing via GitHub OIDC,
+      # no repository secret involved. Verify with:
+      #   gh attestation verify <archive> --repo TheKingDevs/gecko
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          case "$VERSION" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "version must look like v1.0.0, got: $VERSION" >&2; exit 2 ;;
+          esac
+
+      # Same bootstrap recipe contributors use (see CONTRIBUTING and
+      # src/gecko/scripts/bootstrap-reference.sh): stable Go builds the
+      # pinned reference tree; the shipped distributions need no Go.
+      - name: Set up bootstrap Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Build pinned reference tree
+        run: |
+          bash src/gecko/scripts/bootstrap-reference.sh "$RUNNER_TEMP/go-tip"
+          echo "$RUNNER_TEMP/go-tip/bin" >> "$GITHUB_PATH"
+
+      # One runner cross-builds every target distribution: the host
+      # tools compile the CLI/gpm for the target, then the bundled
+      # driver and pkg/tool binaries are rebuilt for the target.
+      - name: Build and package distributions
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            os="${target%/*}"; arch="${target#*/}"
+            GECKO_DIST_OS="$os" GECKO_DIST_ARCH="$arch" \
+              GECKO_DIST_DIR="$GITHUB_WORKSPACE/dist/$os-$arch/gecko" make dist
+            bash src/gecko/scripts/package-dist.sh "$VERSION" "$os" "$arch" \
+              "dist/$os-$arch/gecko" dist/release
+          done
+          ls -lh dist/release
+          cat dist/release/SHA256SUMS
+
+      - name: Verify archive checksums
+        run: |
+          cd dist/release
+          sha256sum -c SHA256SUMS
+          for archive in *.tar.gz; do
+            bash "$GITHUB_WORKSPACE/src/gecko/scripts/package-dist.sh" --verify "$archive"
+          done
+
+      # Only the linux/amd64 distribution can execute on this runner;
+      # the cross distributions are verified by checksum, manifest and
+      # binary format. Native smoke tests belong to the target runners
+      # once a release is actually cut.
+      - name: Smoke test linux/amd64 distribution (no Go on PATH)
+        run: |
+          tmpdir="$(mktemp -d)"
+          mkdir -p "$tmpdir/home"
+          cat > "$tmpdir/gecko.json" <<'JSON'
+          {"name":"hello","version":"1.0.0","description":"","main":"main.gk","scripts":{}}
+          JSON
+          printf 'package main\n\nfunc main() {\n\tprintln("dist-ok")\n}\n' > "$tmpdir/main.gk"
+          cd "$tmpdir"
+          env -i HOME="$tmpdir/home" PATH=/usr/bin:/bin "$GITHUB_WORKSPACE/dist/linux-amd64/gecko/bin/gecko" run | grep -q dist-ok
+          env -i HOME="$tmpdir/home" PATH=/usr/bin:/bin "$GITHUB_WORKSPACE/dist/linux-amd64/gecko/bin/gecko" build
+          ./bin/hello | grep -q dist-ok
+          (cd "$GITHUB_WORKSPACE/dist/linux-amd64/gecko" && sha256sum -c --quiet SHA256SUMS)
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/release/*.tar.gz'
+
+      - name: Upload release archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: gecko-${{ inputs.version }}
+          path: dist/release/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          name: gecko-${{ inputs.version }}
+          path: dist/release
+
+      # Creates the tag and release at the dispatched ref. This is the
+      # only publishing step in the repository and it runs solely when
+      # a maintainer dispatched with publish=true.
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          cd dist/release
+          sha256sum -c SHA256SUMS
+          gh release create "$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Gecko $VERSION" \
+            --notes "Verify downloads with \`sha256sum -c SHA256SUMS\` and \`gh attestation verify <archive> --repo $GITHUB_REPOSITORY\`. Each unpacked distribution also carries its own SHA256SUMS manifest." \
+            ./*.tar.gz ./*.tar.gz.sha256 SHA256SUMS
