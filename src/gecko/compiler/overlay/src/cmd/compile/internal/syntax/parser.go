@@ -48,7 +48,12 @@ type parser struct {
 	geckoReceiver       string            // current class method receiver
 	geckoParent         string            // current class parent type
 	geckoInCtor         bool              // parsing a constructor body
-	gecko               bool              // source file uses the Gecko grammar
+	geckoNoArrowResult  int               // ':' after ')' belongs to the context, not an arrow result
+	geckoTryStack       []*geckoTryFrame  // enclosing functions, for try control flow
+	geckoTryCounter     int               // unique names for try lowering
+	geckoTerminatingTry   map[*BlockStmt]bool
+	geckoGeneratedReturns map[*ReturnStmt]bool // try action returns, already assigned
+	gecko               bool // source file uses the Gecko grammar
 }
 
 func (p *parser) init(file *PosBase, r io.Reader, errh ErrorHandler, pragh PragmaHandler, mode Mode) {
@@ -953,7 +958,14 @@ func (p *parser) funcDeclOrNil() *FuncDecl {
 	}
 
 	if p.tok == _Lbrace {
+		frame := p.geckoPushTryFrame(f.Type, false)
 		f.Body = p.funcBody()
+		p.geckoPopTryFrame()
+		inferred := ""
+		if frame.placeholder {
+			inferred = geckoInferResult(f.Body, frame.paramTypes, nil, nil)
+		}
+		p.geckoFinishTryFrame(frame, f.Body, inferred)
 	}
 
 	return f
@@ -962,7 +974,12 @@ func (p *parser) funcDeclOrNil() *FuncDecl {
 func (p *parser) funcBody() *BlockStmt {
 	p.fnest++
 	errcnt := p.errcnt
+	// A function body is a fresh context for arrow annotations, even
+	// when the literal itself sits in a case clause or an index.
+	noArrowResult := p.geckoNoArrowResult
+	p.geckoNoArrowResult = 0
 	body := p.blockStmt("")
+	p.geckoNoArrowResult = noArrowResult
 	p.fnest--
 
 	/**
@@ -1221,6 +1238,16 @@ func (p *parser) operand(keep_parens bool) Expr {
 			p.want(_Rparen)
 			return x
 		}
+		/**
+		 * In a case clause, an index/slice or a composite-literal key,
+		 * a ':' after this parenthesized expression belongs to the
+		 * context (`case (x):`, `a[(i):]`, `{(k): v}`), so it must not
+		 * be read as an arrow result annotation. The restriction covers
+		 * this parenthesis level only: a nested arrow inside it keeps
+		 * its annotation.
+		 */
+		noArrowResult := p.geckoNoArrowResult > 0
+		p.geckoNoArrowResult = 0
 		var parts []Expr
 		var fields []*Field
 		if p.tok != _Rparen {
@@ -1279,8 +1306,25 @@ func (p *parser) operand(keep_parens bool) Expr {
 		p.xnest--
 		p.want(_Rparen)
 		var results []*Field
-		if fields != nil && p.tok == _Colon {
-			// Typed arrow result: (n: int): int => ... / ): void => ...
+		/**
+		 * An arrow result annotation may follow typed parameters,
+		 * untyped name parameters or an empty list: (n: int): int,
+		 * (n): int and (): int are all arrows when => follows. A
+		 * parenthesized expression whose parts are not all names is
+		 * never an arrow parameter list.
+		 */
+		arrowParams := fields != nil
+		if !arrowParams {
+			arrowParams = true
+			for _, part := range parts {
+				if _, ok := part.(*Name); !ok {
+					arrowParams = false
+					break
+				}
+			}
+		}
+		if arrowParams && !noArrowResult && p.tok == _Colon {
+			// Arrow result: (n: int): int => ... / ): void => ...
 			p.next()
 			if p.tok == _Name && (p.lit == "void" || p.lit == "Void") {
 				p.next()
@@ -1319,10 +1363,14 @@ func (p *parser) operand(keep_parens bool) Expr {
 		}
 		if p.tok == _Operator && p.op == GeckoArrow {
 			p.next()
-			return p.geckoArrowLit(pos, parts, fields, results)
+			lit := p.geckoArrowLit(pos, parts, fields, results)
+			if noArrowResult {
+				p.geckoNoArrowResult++
+			}
+			return lit
 		}
-		if fields != nil {
-			p.syntaxError("expected => after typed arrow parameters")
+		if fields != nil || results != nil {
+			p.syntaxError("expected => after arrow parameters")
 		}
 		var x Expr
 		if len(parts) == 1 {
@@ -1356,6 +1404,9 @@ func (p *parser) operand(keep_parens bool) Expr {
 			px.X = x
 			x = px
 		}
+		if noArrowResult {
+			p.geckoNoArrowResult++
+		}
 		return x
 
 	case _Func:
@@ -1368,7 +1419,14 @@ func (p *parser) operand(keep_parens bool) Expr {
 			f := new(FuncLit)
 			f.pos = pos
 			f.Type = ftyp
+			frame := p.geckoPushTryFrame(ftyp, false)
 			f.Body = p.funcBody()
+			p.geckoPopTryFrame()
+			inferred := ""
+			if frame.placeholder {
+				inferred = geckoInferResult(f.Body, frame.paramTypes, nil, nil)
+			}
+			p.geckoFinishTryFrame(frame, f.Body, inferred)
 
 			p.xnest--
 			return f
@@ -1532,7 +1590,15 @@ loop:
 			case Not:
 				p.geckoUseRuntime = true
 				p.next()
-				x = geckoUnwrap(pos, x)
+				if p.tok == _Dot || p.tok == _Lbrack || p.tok == _Lparen {
+					// u!.name / u![i] / u!(): parse the chain against
+					// the closure-local _geckoV so it keeps the
+					// optional's static type instead of any.
+					recv := NewName(pos, "_geckoV")
+					x = geckoUnwrapChain(pos, x, p.pexpr(recv, false))
+				} else {
+					x = geckoUnwrap(pos, x)
+				}
 			default:
 				break loop
 			}
@@ -1581,7 +1647,10 @@ loop:
 					p.syntaxError("expected operand")
 					i = p.badExpr()
 				} else {
+					// a[(i):] is a slice, not an arrow result.
+					p.geckoNoArrowResult++
 					i, comma = p.typeList(false)
+					p.geckoNoArrowResult--
 				}
 				if comma || p.tok == _Rbrack {
 					p.want(_Rbrack)
@@ -1608,7 +1677,9 @@ loop:
 			t.Index[0] = i
 			if p.tok != _Colon && p.tok != _Rbrack {
 				// x[i:j...
+				p.geckoNoArrowResult++
 				t.Index[1] = p.expr()
+				p.geckoNoArrowResult--
 			}
 			if p.tok == _Colon {
 				t.Full = true
@@ -1718,7 +1789,10 @@ func (p *parser) literalVal() *CompositeLit {
 			// key:value elements, not a Gecko shortcut map/struct literal.
 			e = p.literalVal()
 		} else {
+			// {(k): v} is a key, not an arrow result annotation.
+			p.geckoNoArrowResult++
 			e = p.expr()
+			p.geckoNoArrowResult--
 		}
 		if p.tok == _Colon {
 			// key ':' value
@@ -2037,8 +2111,11 @@ func (p *parser) funcResult() []*Field {
 		defer func() { p.geckoFuncResult = oldResult }()
 		p.got(_Colon) // Gecko: "func f(): T" or "func f(): (name: T)"
 		if p.tok == _Name && (p.lit == "void" || p.lit == "Void") {
-			p.next() // Gecko: "func f(): void" is no result at all
-			return nil
+			p.next()
+			// Gecko: "func f(): void" is an annotated empty result,
+			// distinct from an inferred result (nil) so a value
+			// returned inside try is diagnosed instead of dropped.
+			return []*Field{}
 		}
 	}
 	if p.got(_Lparen) {
@@ -3056,7 +3133,10 @@ func (p *parser) caseClause() *CaseClause {
 	switch p.tok {
 	case _Case:
 		p.next()
+		// case (x): is a clause, not an arrow result annotation.
+		p.geckoNoArrowResult++
 		c.Cases = p.exprList()
+		p.geckoNoArrowResult--
 
 	case _Default:
 		p.next()

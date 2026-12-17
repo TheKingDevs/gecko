@@ -703,6 +703,11 @@ Returning an error instead of throwing is the `error(...)` constructor
 above; use `throw` only where the flow is meant to unwind. A written
 `panic(...)` keeps its legacy meaning and does not convert strings.
 
+`return`, `break`, `continue` and `goto` inside `try`, `catch` or
+`finally` behave as they do outside: `finally` runs first, then the
+control flow continues in the enclosing function or loop. A `return` (or
+branch) in `finally` replaces an exception still in flight.
+
 The compiler lowers this to a function literal with `defer`/`recover`.
 Because that literal is an opaque expression region for the frontend,
 `try`/`catch`/`finally`/`throw` are not supported inside function literals.
@@ -750,7 +755,9 @@ are given a safe backing name automatically.
 
 `export` may also name fields and methods of classes. An interface is exported
 as a whole: `export User` also exports its fields, and naming an interface
-field in an export list is an error.
+field in an export list is an error. The exported name must be declared in
+the package: exporting a name that does not exist, or exporting the same
+top-level name twice in one file, is a compile error.
 
 ## Interfaces
 

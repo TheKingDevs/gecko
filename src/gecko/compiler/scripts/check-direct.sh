@@ -52,6 +52,20 @@ check_invalid_direct "$invalid_dir/print-error.gk" \
 	'print(error, ...) is not supported: print does not build an error; use error(...) instead'
 check_invalid_direct "$invalid_dir/print-error-context.gk" \
 	'print(...) does not build an error; use error(...) instead'
+check_invalid_direct "$invalid_dir/template-bad-expr.gk" \
+	'invalid template expression: syntax error: unexpected EOF, expected expression'
+check_invalid_direct "$invalid_dir/template-trailing.gk" \
+	'invalid template expression: unexpected "2" after expression'
+check_invalid_direct "$invalid_dir/template-format-type.gk" \
+	'invalid template format spec "05d": verb d does not accept string'
+check_invalid_direct "$invalid_dir/quote-arity.gk" \
+	'quote(...) requires exactly one argument: use quote(value)'
+check_invalid_direct "$invalid_dir/quote-type.gk" \
+	'quote(...) requires a string argument, not int'
+check_invalid_direct "$invalid_dir/error-cause-type.gk" \
+	'error(...) cause must be an error, not int: interpolate it into the message or pass an error value'
+check_invalid_direct "$invalid_dir/try-void-return.gk" \
+	'too many return values'
 
 for config in "$root"/src/gecko/compiler/testdata/direct/*/gecko.json; do
 	[[ -f "$config" ]] || continue

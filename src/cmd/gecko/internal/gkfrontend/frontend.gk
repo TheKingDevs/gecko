@@ -1349,7 +1349,7 @@ func (s: *GkAnnotationScanner) scan(from: int, to: int) {
 			continue
 		}
 		if (gkIsIdentToken(tok, "var") || gkIsIdentToken(tok, "const")) {
-			i = s.scanVar(i, to)
+			i = s.scanVar(i, to, tok.text, false)
 		} else if (gkIsIdentToken(tok, "struct")) {
 			s.fail(tok, `'struct' is not Gecko syntax: use 'interface Name { Field: Type }'`)
 			return
@@ -1389,16 +1389,32 @@ func (s: *GkAnnotationScanner) checkVarType(name: GkToken, typeTokens: []GkToken
 	s.failSpan(s.tokens[first], s.tokens[last-1], `TypeError: Expected a value ${expected} in ${name.text}`)
 }
 
-// scanVar - scan var.
-func (s: *GkAnnotationScanner) scanVar(from: int, to: int): int {
+/**
+ * scanVar validates one var/const declaration. A name with neither a type
+ * nor a value (`var x`, `const x`, `var _`) and a const with a type but no
+ * value are diagnosed here, at the name, instead of falling through to the
+ * compiler. Grouped declarations are exempt from the value requirement:
+ * a grouped const entry may repeat the previous expression (iota lists),
+ * and the compiler remains the authority inside a group.
+ */
+func (s: *GkAnnotationScanner) scanVar(from: int, to: int, kind: string, grouped: bool): int {
+	var keyword: GkToken = s.tokens[from]
 	var i: int = gkSkipTriviaIndex(s.tokens, from+1)
 	if (i < to && gkIsPunctToken(s.tokens[i], "(")) {
 		var close: int = gkMatchDelimiter(s.tokens, i)
 		if (close < 0 || close >= to) {
 			return to
 		}
-		s.scanVar(i+1, close)
+		s.scanVar(i+1, close, kind, true)
 		return close + 1
+	}
+	if (!grouped && (i >= to || s.tokens[i].kind != gkTokenIdent)) {
+		var at: GkToken = keyword
+		if (i < to) {
+			at = s.tokens[i]
+		}
+		s.fail(at, `${kind} requires a name: use '${kind} name = value'`)
+		return i
 	}
 	var explicit: bool = false
 	var typeTokens: []GkToken = []GkToken{}
@@ -1411,28 +1427,53 @@ func (s: *GkAnnotationScanner) scanVar(from: int, to: int): int {
 			return i
 		}
 		var name: GkToken = s.tokens[i]
+		var rawNext: int = gkSkipComments(s.tokens, i+1)
+		var ended: bool = rawNext >= to || s.tokens[rawNext].kind == gkTokenNewline ||
+			gkIsPunctToken(s.tokens[rawNext], ";") || gkIsPunctToken(s.tokens[rawNext], "}") ||
+			gkIsPunctToken(s.tokens[rawNext], ")")
 		i = gkSkipTriviaIndex(s.tokens, i+1)
-		if (i < to && gkIsPunctToken(s.tokens[i], ":")) {
+		if (i < to && gkIsPunctToken(s.tokens[i], ":") && !ended) {
 			explicit = true
 			i = gkSkipTriviaIndex(s.tokens, i+1)
 			var end: int = gkFindTypeEnd(s.tokens, i, "=,;)}", false)
 			if (end <= i) {
-				s.fail(s.tokens[i], `missing type after ':' for ${quote(name.text)}`)
+				var at: GkToken = name
+				if (i < to) {
+					at = s.tokens[i]
+				}
+				s.fail(at, `missing type after ':' for ${quote(name.text)}`)
 				return i
 			}
 			typeTokens = s.tokens[i:end]
 			i = end
-		} else if (i >= to || (!gkIsPunctToken(s.tokens[i], "=") && !gkIsPunctToken(s.tokens[i], ","))) {
+		} else if (ended || i >= to) {
+			if (grouped) {
+				return i
+			}
+			if (kind == "const") {
+				s.fail(name, `const ${name.text} requires a value: use 'const ${name.text} = value'`)
+			} else {
+				s.fail(name, `var ${name.text} requires a type or a value: use 'var ${name.text}: Type' or 'var ${name.text} = value'`)
+			}
+			return i
+		} else if (!gkIsPunctToken(s.tokens[i], "=") && !gkIsPunctToken(s.tokens[i], ",")) {
 			s.fail(s.tokens[i], `variable types require ':': use '${name.text}: Type'`)
 			return i
 		}
 		i = gkSkipComments(s.tokens, i)
+		var hasValue: bool = false
 		if (i < to && gkIsPunctToken(s.tokens[i], "=")) {
+			var equals: GkToken = s.tokens[i]
 			if (s.typed && !explicit) {
-				s.fail(s.tokens[i], `typed mode requires explicit types: use '${name.text}: Type'`)
+				s.fail(equals, `typed mode requires explicit types: use '${name.text}: Type'`)
 				return i
 			}
 			i = gkSkipTriviaIndex(s.tokens, i+1)
+			if (i >= to || gkIsPunctToken(s.tokens[i], ";") || gkIsPunctToken(s.tokens[i], "}")) {
+				s.fail(equals, `${kind} ${name.text} requires a value after '='`)
+				return i
+			}
+			hasValue = true
 			var valueStart: int = i
 			var end__gk2: int = gkFindExprEnd(s.tokens, i)
 			s.scan(i, end__gk2)
@@ -1446,8 +1487,16 @@ func (s: *GkAnnotationScanner) scanVar(from: int, to: int): int {
 			typeTokens = []GkToken{}
 			continue
 		}
+		if (kind == "const" && !grouped && !hasValue) {
+			s.fail(name, `const ${name.text} requires a value: use 'const ${name.text} = value'`)
+			return i
+		}
 		if (s.typed && !explicit) {
-			s.fail(s.tokens[i], `typed mode requires explicit types: use '${name.text}: Type'`)
+			var at: GkToken = name
+			if (i < to) {
+				at = s.tokens[i]
+			}
+			s.fail(at, `typed mode requires explicit types: use '${name.text}: Type'`)
 			return i
 		}
 		return i
@@ -1801,10 +1850,12 @@ func gkCheckAnnotations(file: string, src: []byte, tokens: []GkToken, typed: boo
 }
 
 /**
- * gkDeclaredNames lists top-level names introduced by a declaration. Class
- * fields and methods are included because they are private until exported too.
+ * gkDeclaredNames lists names introduced by a declaration. Class fields and
+ * methods are included because they are private until exported too, unless
+ * topOnly asks for the top-level declarations alone (a method name may be
+ * exported once per type, a top-level name only once).
  */
-func gkDeclaredNames(decl: *GkDecl): []string {
+func gkDeclaredNames(decl: *GkDecl, topOnly: bool): []string {
 	switch (decl.kind) {
 	case gkDeclFunc: {
 		var i: int
@@ -1815,8 +1866,10 @@ func gkDeclaredNames(decl: *GkDecl): []string {
 			}
 			var from: int = i + 1
 			var j: int
+			var hasReceiver: bool = false
 			if (j = gkNextSignificantToken(decl.header, from); (j >= 0 &&
 				decl.header[j].kind == gkTokenPunct && decl.header[j].text == "(")) {
+				hasReceiver = true
 				var depth: int = 0
 				var k: int
 				for (k = j; k < len(decl.header); k++) {
@@ -1832,7 +1885,7 @@ func gkDeclaredNames(decl: *GkDecl): []string {
 				}
 			}
 			var name: string = gkNextIdent(decl.header, from)
-			if (name == "") {
+			if (name == "" || (topOnly && hasReceiver)) {
 				return null
 			}
 			return []string{name}
@@ -1848,6 +1901,9 @@ func gkDeclaredNames(decl: *GkDecl): []string {
 			return null
 		}
 		var names: []string = []string{decl.class.name}
+		if (topOnly) {
+			return names
+		}
 		var seen: map[string]bool = map[string]bool{decl.class.name: true}
 		var add: func(name string) = func(name: string) {
 			if (name == "" || seen[name]) {
@@ -1878,27 +1934,164 @@ func gkDeclaredNames(decl: *GkDecl): []string {
 		return names
 	}
 	case gkDeclRaw: {
+		/**
+		 * One raw header can hold several top-level declarations (the
+		 * package clause and the var after it, for example), so every
+		 * var/const/type at the top level contributes its names.
+		 */
+		var names: []string = []string{}
+		var depth: int = 0
 		var i__gk2: int
 		var tok__gk2__: GkToken
 		for (i__gk2, tok__gk2__ = range decl.header) {
-			if (tok__gk2__.kind != gkTokenIdent) {
+			if (tok__gk2__.kind == gkTokenPunct) {
+				switch (tok__gk2__.text) {
+				case "(", "[", "{": {
+					depth++
+				}
+				case ")", "]", "}": {
+					depth--
+				}
+				}
 				continue
 			}
-			if (tok__gk2__.text == "var" || tok__gk2__.text == "const" || tok__gk2__.text == "type") {
-				var next: int = gkNextSignificantToken(decl.header, i__gk2+1)
-				if (next >= 0 && decl.header[next].kind == gkTokenPunct && decl.header[next].text == "(") {
-					return null
-				}
-				var name__gk2_: string
-				if (name__gk2_ = gkNextIdent(decl.header, i__gk2+1); name__gk2_ != "") {
-					return []string{name__gk2_}
-				}
+			if (depth != 0 || tok__gk2__.kind != gkTokenIdent) {
+				continue
 			}
-			return null
+			if (tok__gk2__.text != "var" && tok__gk2__.text != "const" &&
+				tok__gk2__.text != "type") {
+				continue
+			}
+			var prev: int = i__gk2 - 1
+			for (prev >= 0 && decl.header[prev].kind == gkTokenComment) {
+				prev--
+			}
+			if (prev >= 0 && decl.header[prev].kind != gkTokenNewline &&
+				!gkIsPunctToken(decl.header[prev], ";")) {
+				continue
+			}
+			var name: string
+			for (_, name = range gkRawDeclaredNames(decl.header, i__gk2, !topOnly)) {
+				names = append(names, name)
+			}
 		}
+		return names
 	}
 	}
 	return null
+}
+
+/**
+ * gkRawDeclaredNames lists the names a raw var/const/type declaration
+ * introduces: every name of a comma list (`var a, b = pair()`) and every
+ * entry of a grouped declaration (`const ( A = iota; B )`). Only the
+ * comma-separated identifier prefix of each entry counts, so a type or
+ * value identifier after the names is never mistaken for a declaration.
+ */
+func gkRawDeclaredNames(header: []GkToken, keyword: int, includeMembers: bool): []string {
+	var names: []string = []string{}
+	var collect: func(from: int): int = func(from: int): int {
+		var i: int = gkNextSignificantToken(header, from)
+		for (i >= 0 && header[i].kind == gkTokenIdent) {
+			names = append(names, header[i].text)
+			var comma: int = gkNextSignificantToken(header, i+1)
+			if (comma < 0 || !gkIsPunctToken(header[comma], ",")) {
+				return i + 1
+			}
+			i = gkNextSignificantToken(header, comma+1)
+		}
+		return from
+	}
+	var next: int = gkNextSignificantToken(header, keyword+1)
+	if (next < 0) {
+		return null
+	}
+	if (!gkIsPunctToken(header[next], "(")) {
+		collect(keyword + 1)
+	} else {
+		var depth: int = 1
+		var entryStart: bool = true
+		var i: int = next + 1
+		for (i < len(header) && depth > 0) {
+			var tok: GkToken = header[i]
+			if (depth == 1 && (tok.kind == gkTokenNewline || gkIsPunctToken(tok, ";"))) {
+				entryStart = true
+				i++
+				continue
+			}
+			if (entryStart && tok.kind == gkTokenIdent) {
+				i = collect(i)
+				entryStart = false
+				continue
+			}
+			if (tok.kind == gkTokenPunct) {
+				switch (tok.text) {
+				case "(", "[", "{": {
+					depth++
+				}
+				case ")", "]", "}": {
+					depth--
+				}
+				}
+			}
+			if (tok.kind != gkTokenComment) {
+				entryStart = false
+			}
+			i++
+		}
+	}
+	if (!includeMembers) {
+		return names
+	}
+	/**
+	 * Fields and methods of a raw struct/interface type are private until
+	 * exported too, exactly like class members, so their names count as
+	 * declared. Nested anonymous structs are scanned as well.
+	 */
+	var j: int
+	for (j = 0; j < len(header); j++) {
+		if (header[j].kind != gkTokenIdent ||
+			(header[j].text != "struct" && header[j].text != "interface")) {
+			continue
+		}
+		var open: int = gkNextSignificantToken(header, j+1)
+		if (open < 0 || !gkIsPunctToken(header[open], "{")) {
+			continue
+		}
+		var depth: int = 1
+		var entryStart: bool = true
+		var k: int = open + 1
+		for (k < len(header) && depth > 0) {
+			var tok: GkToken = header[k]
+			if (depth == 1 && (tok.kind == gkTokenNewline || gkIsPunctToken(tok, ";"))) {
+				entryStart = true
+				k++
+				continue
+			}
+			if (entryStart && tok.kind == gkTokenIdent &&
+				tok.text != "public" && tok.text != "private" &&
+				tok.text != "protected" && tok.text != "readonly") {
+				k = collect(k)
+				entryStart = false
+				continue
+			}
+			if (tok.kind == gkTokenPunct) {
+				switch (tok.text) {
+				case "(", "[", "{": {
+					depth++
+				}
+				case ")", "]", "}": {
+					depth--
+				}
+				}
+			}
+			if (tok.kind != gkTokenComment) {
+				entryStart = false
+			}
+			k++
+		}
+	}
+	return names
 }
 
 // gkNextSignificantToken - gk next significant token.
@@ -2221,12 +2414,18 @@ func ValidateImports(file: *File, imports: *ImportResolver): error {
  */
 func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 	var declared: map[string]bool = map[string]bool{}
+	var topLevel: map[string]bool = map[string]bool{}
 	var exports: map[string]bool = map[string]bool{}
 	var classes: map[string]*GkClass = map[string]*GkClass{}
 	var interfaces: map[string]*GkInterface = map[string]*GkInterface{}
 	var interfaceFields: map[string]string = map[string]string{}
 	var exportTokens: map[string]GkToken = map[string]GkToken{}
 	var exportFiles: map[string]*File = map[string]*File{}
+	var exportOrder: []string = []string{}
+	var seenInFile: map[string]bool = map[string]bool{}
+	var duplicateNames: []string = []string{}
+	var duplicateTokens: []GkToken = []GkToken{}
+	var duplicateFiles: []*File = []*File{}
 	var importSpecs: []GkESImport = []GkESImport{}
 	var file: *File
 	for (_, file = range files) {
@@ -2239,10 +2438,22 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 					var i__gk2_: int
 					var name: string
 					for (i__gk2_, name = range decl.exp.names) {
+						if (!exports[name]) {
+							exportOrder = append(exportOrder, name)
+						}
 						exports[name] = true
 						if (i__gk2_ < len(decl.exp.tokens)) {
-							exportTokens[name] = decl.exp.tokens[i__gk2_]
-							exportFiles[name] = file
+							if (exportFiles[name] == null) {
+								exportTokens[name] = decl.exp.tokens[i__gk2_]
+								exportFiles[name] = file
+							}
+							var seenKey: string = file.sourceFile + "\x00" + name
+							if (seenInFile[seenKey]) {
+								duplicateNames = append(duplicateNames, name)
+								duplicateTokens = append(duplicateTokens, decl.exp.tokens[i__gk2_])
+								duplicateFiles = append(duplicateFiles, file)
+							}
+							seenInFile[seenKey] = true
 						}
 					}
 				}
@@ -2270,8 +2481,11 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 			}
 			}
 			var name__gk2__: string
-			for (_, name__gk2__ = range gkDeclaredNames(decl)) {
+			for (_, name__gk2__ = range gkDeclaredNames(decl, false)) {
 				declared[name__gk2__] = true
+			}
+			for (_, name__gk2__ = range gkDeclaredNames(decl, true)) {
+				topLevel[name__gk2__] = true
 			}
 		}
 	}
@@ -2292,6 +2506,43 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 				src: file__gk2.src, start: tok.offset, end: tok.end,
 			})
 		}
+	}
+	/**
+	 * An export must name a declaration of this package: a typo would
+	 * otherwise drop the name from the public API in silence. A top-level
+	 * name exported twice in one file is likewise a mistake; a field or
+	 * method name may repeat, once per type that declares it, and the
+	 * same top-level name in another file may be a build-tag variant.
+	 */
+	var exportName: string
+	for (_, exportName = range exportOrder) {
+		if (declared[exportName]) {
+			continue
+		}
+		var tok: GkToken = exportTokens[exportName]
+		var exportFile: *File = exportFiles[exportName]
+		if (exportFile == null) {
+			continue
+		}
+		var msg: string = `cannot export ${quote(exportName)}: no declaration named ${quote(exportName)} in this package`
+		return null, (&GkError{
+			sourceFile: exportFile.sourceFile, line: tok.line, col: tok.col, msg: msg,
+			src: exportFile.src, start: tok.offset, end: tok.end,
+		})
+	}
+	var duplicateIndex: int
+	var duplicateName: string
+	for (duplicateIndex, duplicateName = range duplicateNames) {
+		if (!topLevel[duplicateName]) {
+			continue
+		}
+		var tok: GkToken = duplicateTokens[duplicateIndex]
+		var duplicateFile: *File = duplicateFiles[duplicateIndex]
+		var msg: string = `duplicate export ${quote(duplicateName)}: ${quote(duplicateName)} is already exported in this file`
+		return null, (&GkError{
+			sourceFile: duplicateFile.sourceFile, line: tok.line, col: tok.col, msg: msg,
+			src: duplicateFile.src, start: tok.offset, end: tok.end,
+		})
 	}
 	var fieldExports: []string = []string{}
 	var name__gk4: string
@@ -2948,6 +3199,16 @@ func gkValidateTemplateAt(src: []byte, file: string, text: string, start: int): 
 						i+3+colon, "empty format argument")
 				}
 			}
+			var spec: string = strings.TrimSpace(fields[0])
+			var specMsg: string = gkValidateFormatSpec(spec, len(fields)-1)
+			if (specMsg != "") {
+				var specStart: int = i + 3 + colon
+				for (specStart < end && (text[specStart] == ' ' || text[specStart] == '\t')) {
+					specStart++
+				}
+				return 0, gkSyntaxErrorAt(src, file, specStart,
+					specStart+len(spec), specMsg)
+			}
 		}
 		/**
 		 * Nested templates inside the interpolation get the same checks;
@@ -3119,6 +3380,88 @@ func gkTemplateFormatFields(spec: string): []string {
 		i++
 	}
 	return append(fields, spec[start:])
+}
+
+/**
+ * gkValidateFormatSpec checks one template format spec (the part after ':'
+ * in an interpolation, without the leading '%') against the format grammar:
+ * an optional argument index, flags, width, precision and one verb. Dynamic
+ * width/precision stars must match the comma-separated arguments after the
+ * spec. It returns the diagnostic message, or "" when the spec is valid.
+ * Whether the verb fits the value's type is the compiler's check, since the
+ * frontend has no type information for the interpolated expression.
+ */
+func gkValidateFormatSpec(spec: string, dynamic: int): string {
+	var malformed: string = `invalid template format spec ${quote(spec)}`
+	if (spec == "") {
+		return `invalid template format spec: empty spec after ':'`
+	}
+	var i: int = 0
+	var stars: int = 0
+	var parseIndex: func(): bool = func(): bool {
+		if (i >= len(spec) || spec[i] != '[') {
+			return true
+		}
+		var j: int = i + 1
+		var value: int = 0
+		for (j < len(spec) && spec[j] >= '0' && spec[j] <= '9') {
+			value = value*10 + int(spec[j]-'0')
+			j++
+		}
+		if (j == i+1 || j >= len(spec) || spec[j] != ']' ||
+			value < 1 || value > dynamic+1) {
+			return false
+		}
+		i = j + 1
+		return true
+	}
+	for (i < len(spec) && strings.ContainsRune("#0+- ", rune(spec[i]))) {
+		i++
+	}
+	var parseStarOrDigits: func(): bool = func(): bool {
+		if (!parseIndex()) {
+			return false
+		}
+		if (i < len(spec) && spec[i] == '*') {
+			stars++
+			i++
+			return true
+		}
+		for (i < len(spec) && spec[i] >= '0' && spec[i] <= '9') {
+			i++
+		}
+		return true
+	}
+	if (!parseStarOrDigits()) {
+		return malformed
+	}
+	if (i < len(spec) && spec[i] == '.') {
+		i++
+		if (!parseStarOrDigits()) {
+			return malformed
+		}
+	}
+	if (!parseIndex()) {
+		return malformed
+	}
+	if (i != len(spec)-1) {
+		return malformed
+	}
+	var verb: byte = spec[i]
+	if (verb == 'w') {
+		return `invalid template format spec ${quote(spec)}: the w verb has no template spelling; interpolate the cause or pass it as a cause argument to error(...)`
+	}
+	if (!strings.ContainsRune("vTtbcdoOqUxXeEfFgGsp", rune(verb))) {
+		return `invalid template format spec ${quote(spec)}: unknown verb ${quote(string([]byte{verb}))}`
+	}
+	if (stars != dynamic) {
+		var noun: string = "dynamic arguments"
+		if (stars == 1) {
+			noun = "dynamic argument"
+		}
+		return `invalid template format spec ${quote(spec)}: requires ${stars} ${noun} after the spec, found ${dynamic}`
+	}
+	return ""
 }
 
 // fail - fail.
