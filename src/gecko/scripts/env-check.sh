@@ -33,7 +33,8 @@ bad()  { printf 'FAIL: %s\n' "$1"; fail=1; }
 run_build() {
 	local name="$1" expect="$2"; shift 2
 	rm -f "$proj/app"
-	if (cd "$proj" && env -i HOME="$tmp/home" PATH=/usr/bin:/bin TMPDIR="$tmp" "$@" "$gecko" build -o app >/dev/null 2>&1); then
+	# A hung build must fail the gate, not hang it.
+	if (cd "$proj" && timeout 180 env -i HOME="$tmp/home" PATH=/usr/bin:/bin TMPDIR="$tmp" "$@" "$gecko" build -o app >/dev/null 2>&1); then
 		[[ "$expect" == ok ]] && ok "$name" || bad "$name (build succeeded, expected failure)"
 	else
 		[[ "$expect" == fail ]] && ok "$name" || bad "$name (build failed, expected success)"

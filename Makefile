@@ -65,6 +65,17 @@ env-check: dist
 	@echo "$(BOLD)$(GREEN)[ENV]$(RESET) $(DARK)Exercising every GK* environment variable...$(RESET)"
 	@bash src/gecko/scripts/env-check.sh
 
+# Gate targets use the distribution already built; the scripts fail
+# loudly when it is missing instead of rebuilding it silently.
+.PHONY: migrate-check std-test
+migrate-check:
+	@echo "$(BOLD)$(GREEN)[MIGRATE]$(RESET) $(DARK)Exercising migrated packages through the distribution...$(RESET)"
+	@bash src/gecko/scripts/migrate-check.sh all
+
+std-test:
+	@echo "$(BOLD)$(GREEN)[STD-TEST]$(RESET) $(DARK)Running inherited *_test.gk subset through the distribution...$(RESET)"
+	@bash src/gecko/scripts/std-test-check.sh
+
 security-check: build
 	@echo "$(BOLD)$(GREEN)[SECURITY]$(RESET) $(DARK)Running security regression checks...$(RESET)"
 	@bash src/gecko/scripts/security-check.sh

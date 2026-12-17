@@ -2,31 +2,38 @@ name: Test
 
 on:
   push:
-    branches: [master, main]
+    # master plus the semantic branches (exact names, never suffixed):
+    # work must be gated before it merges, not only after.
+    branches: [master, main, fix, feat, styles, docs, refactor, test, security, build, release]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer push to the same ref supersedes the run still in flight.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # bin/gecko drives the bundled distribution toolchain and never
       # falls back to a Go on PATH; point it at the dist built below.
       GECKO_HOME: ${{ github.workspace }}/dist/gecko
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Bootstrap reference is the Go 1.28 devel tree pinned in
       # src/gecko/compiler/BOOTSTRAP_GO_VERSION (1.28 not yet released);
       # build it from source with the latest stable Go. The shipped
       # distribution needs no Go at all.
       - name: Set up bootstrap Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.27.5'
           cache: false
@@ -44,7 +51,7 @@ jobs:
           echo "$RUNNER_TEMP/go-tip/bin" >> "$GITHUB_PATH"
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
 
@@ -62,8 +69,29 @@ jobs:
       - name: Example suite
         run: bash src/gecko/examples/check.sh
 
-      - name: Direct compiler fixtures
-        run: GK_FUZZ_CASES=0 make check-direct
+      # Differential fuzz stays on: disabling it here made the gate
+      # decorative. 12 cases is the script default.
+      - name: Direct compiler fixtures and fuzz
+        run: GK_FUZZ_CASES=12 make check-direct
+
+      # Every migrated package with a real isolated check, exercised
+      # through the distribution with no Go on PATH. The script exits
+      # non-zero on the first mismatch; skipped-isolated placeholders
+      # are reported in the log and never counted as checks.
+      - name: Migrated package checks
+        run: bash src/gecko/scripts/migrate-check.sh all
+
+      # Every GK* environment variable against the built distribution.
+      # Called directly, not via make, so dist is not rebuilt.
+      - name: Environment variable checks
+        run: bash src/gecko/scripts/env-check.sh
+
+      # Inherited *_test.gk suites for the packages listed in the
+      # script, compiled and run through the distribution driver.
+      # The list is explicit and growing; a listed package that stops
+      # compiling or passing fails this step.
+      - name: Inherited std tests (subset)
+        run: bash src/gecko/scripts/std-test-check.sh
 
       - name: Self-contained distribution (no Go on PATH)
         run: |
