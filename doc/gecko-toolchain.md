@@ -67,12 +67,25 @@ materialize migrated stdlib: .gk packages from
 src/gecko/compiler/migrated-std.txt replace stock .go in the goroot
         |
         v
+bootstrap driver compiles src/cmd/gecko/gkmain + src/cmd/gpm
+(.gk directly to bin/gecko and bin/gpm, no lowering step)
+        |
+        v
 dist/gecko  (bin/gecko, bin/gpm, libexec/gecko/goroot)
 self-contained, relocatable, no Go required for users
 ```
 
 Rebasing to a new reference version is: diff the overlay files, bump the
 pin, then run the gates below (see `src/gecko/compiler/OVERLAY.md`).
+
+Building the tools from a clean checkout needs no separate seed: the
+distribution above bootstraps its own CLI and gpm. For day-to-day tool
+builds, `make build` compiles the same `.gk` sources with a bootstrap
+Gecko — `GKBOOTSTRAP` pointing at a previous distribution, toolchain
+root or driver binary, or the checkout's own `dist/gecko` when present.
+The reference compiler is only needed to build the bundled toolchain
+itself (compile/driver from the pinned tree); it never compiles the
+CLI, gpm or user code.
 
 ## Standard library migration state
 
@@ -98,7 +111,6 @@ All custom Gecko project code lives under `src/`:
 | `src/cmd/gecko/internal/gktoolchain` | bundled-toolchain discovery and driver execution |
 | `src/cmd/gecko/internal/{project,sourcefs}` | manifest/lockfile and build staging |
 | `src/cmd/gpm` | package manager |
-| `src/cmd/gkbuild` | internal bootstrap seed (release builders only) |
 | `src/gecko/compiler/overlay` | compiler frontend source, mirroring GOROOT paths |
 | `src/gecko/compiler/migrated-std.txt` | stdlib packages shipped as native Gecko |
 | `src/gecko/scripts` | build, distribution and check scripts |

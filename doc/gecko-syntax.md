@@ -328,7 +328,15 @@ The same rule applies to every typing point:
 
 `struct` is not Gecko syntax. Use `interface` for named field shapes; the compiler
 lowers it to a backing struct internally, but that is not visible in Gecko
-source.
+source. A field may carry a struct tag after its type, with the usual
+backquoted spelling, for `encoding/json` and friends:
+
+```gk
+interface Config {
+	Name: string `json:"name"`
+	Type: string `json:"type,omitempty"`
+}
+```
 
 Inferred declarations stay valid when there is no type to write:
 `var name = "gecko"` is still accepted. In `"type": "common"` projects class

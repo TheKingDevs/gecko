@@ -8,8 +8,8 @@
   Go só é permitido no bootstrap/packaging interno e como fonte de módulos
   (dependências `.go` compiladas ao lado das fontes `.gk`).
   - Todo código customizado do projeto vive em `src/`: CLI em
-    `src/cmd/gecko/`, gpm em `src/cmd/gpm/`, bootstrap em `src/cmd/gkbuild/`,
-    scripts em `src/gecko/scripts/`.
+    `src/cmd/gecko/`, gpm em `src/cmd/gpm/`, scripts em
+    `src/gecko/scripts/`.
   - A maior parte de `src/` é a árvore derivada do Go (toolchain/stdlib) com
     identificadores renomeados mecanicamente (`.gk`, `gkroot`, `cmd/gecko`,
     `internal/gk*`); o compilador Gecko aceita essa árvore como subconjunto
@@ -23,8 +23,10 @@
 ## 2. Build, ambiente e ferramentas
 
 - Não existe `go.mod`/`go.work` na raiz; **não** usar `go test ./...` na raiz.
-- Build principal: `make build` (gera `bin/gecko` e `bin/gpm`; bootstrap
-  interno, requer `go` no PATH da máquina de build). `make dist` gera a
+- Build principal: `make build` (gera `bin/gecko` e `bin/gpm` compilando
+  `.gk` com um Gecko de bootstrap: `GKBOOTSTRAP`, senão `dist/gecko` do
+  checkout, senão a distribuição é construída antes; sem Go nesse passo).
+  `make dist` gera a
   distribuição self-contained em `dist/gecko`, que é o que o usuário final
   instala — validar com PATH sem `go`.
 - `bin/`, `dist/`, `pkg/`, `.gecko/` e `.bootstrap/` são artefatos ignorados pelo git;

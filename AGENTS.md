@@ -17,7 +17,6 @@
 - All custom Gecko project code lives under `src/`:
   - CLI: `src/cmd/gecko/gkmain` + `src/cmd/gecko/internal/{gkcli,gkfrontend,gktoolchain,project,sourcefs}`
   - Package manager: `src/cmd/gpm`
-  - Bootstrap seed (internal only): `src/cmd/gkbuild`
   - Build/packaging scripts: `src/gecko/scripts`
   - Compiler source: `src/gecko/compiler/overlay/` (real files mirroring
     GOROOT paths, copied over the pinned bootstrap tree at packaging)
@@ -33,9 +32,12 @@
 
 ## Build and test
 
-- `make build` → `bin/gecko` + `bin/gpm` (internal bootstrap; needs Go on
-  PATH). For user builds, `bin/gecko` finds the toolchain in `dist/gecko`
-  or the development direct cache; it never uses a Go from PATH.
+- `make build` → `bin/gecko` + `bin/gpm`, compiled from `.gk` by a
+  bootstrap Gecko: `GKBOOTSTRAP` (distribution dir, toolchain root or
+  driver binary), else `dist/gecko` in the checkout, else the
+  distribution is built first. No Go is used in this step. For user
+  builds, `bin/gecko` finds the toolchain in `dist/gecko` or the
+  development direct cache; it never uses a Go from PATH.
 - `make dist` → self-contained distribution in `dist/gecko`. Verify it with
   a PATH that has no `go` before claiming users do not need Go.
 - `make test` = `build` + `smoke`. `make security-check` runs the security
