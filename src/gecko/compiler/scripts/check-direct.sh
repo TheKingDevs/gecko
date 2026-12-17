@@ -165,7 +165,7 @@ check_invalid_frontend "$invalid_dir/null-closure-capture.gk" \
 check_invalid_frontend "$invalid_dir/null-reassigned.gk" \
 	'"user" may be null here: use '"'"'user?.name'"'"''
 check_invalid_frontend "$invalid_dir/null-index.gk" \
-	'"scores" may be null here: check '"'"'if (scores != null)'"'"' first or assert '"'"'scores![...]'"'"''
+	'"scores" may be null here: use '"'"'scores?.[...]'"'"', check '"'"'if (scores != null)'"'"' first, or assert '"'"'scores![...]'"'"''
 check_invalid_frontend "$invalid_dir/null-call-result.gk" \
 	'"find(...)" may be null here: use '"'"'find(...)?.name'"'"' or assign it to a variable and check that first'
 # The nil-receiver allowance is only for method calls on a raw pointer

@@ -1225,8 +1225,12 @@ func (p *parser) geckoExportNames() {
 	if p.geckoNameMap == nil {
 		p.geckoNameMap = make(map[string]string)
 	}
+	if p.geckoExports == nil {
+		p.geckoExports = make(map[string]bool)
+	}
 	mark := func(name *Name) {
 		if name != nil {
+			p.geckoExports[name.Value] = true
 			p.geckoNameMap[name.Value] = name.Value
 		}
 	}
@@ -1253,6 +1257,54 @@ func (p *parser) geckoExportNames() {
 	}
 	if p.tok == _Name {
 		mark(p.name())
+	}
+}
+
+/**
+ * geckoResolveUntypedParams replaces the inference sentinel that
+ * whole-file inference did not claim: class and free-standing method
+ * parameters and function-literal parameters, which the language
+ * defines as any when unannotated. Without this pass the sentinel
+ * reached the type checker as an undefined identifier.
+ */
+func geckoResolveUntypedParams(f *File) {
+	Walk(f, &geckoUntypedResolver{})
+}
+
+type geckoUntypedResolver struct{}
+
+func (v *geckoUntypedResolver) Visit(n Node) Visitor {
+	if ft, ok := n.(*FuncType); ok {
+		for _, field := range ft.ParamList {
+			if field != nil && geckoTypeString(field.Type) == geckoUntypedParam {
+				field.Type = NewName(field.Pos(), "any")
+			}
+		}
+	}
+	return v
+}
+
+/**
+ * geckoApplyClassExports promotes an exported class to its source
+ * spelling. The class declaration lowers to a private type name, so
+ * without this pass an export written after the class left references
+ * to the class name pointing at a type that does not exist, and the
+ * type stayed private to its package either way. Renaming through
+ * the name map also rewrites the generated receivers, constructor
+ * body and parent embedding that mention the private name.
+ */
+func (p *parser) geckoApplyClassExports() {
+	if p.geckoNameMap == nil {
+		p.geckoNameMap = make(map[string]string)
+	}
+	for _, info := range p.geckoClassInfo {
+		if info == nil || info.typeName == info.sourceName {
+			continue
+		}
+		if p.geckoExports[info.sourceName] || p.geckoExportedFields[info.sourceName] {
+			p.geckoNameMap[info.sourceName] = info.sourceName
+			p.geckoNameMap[info.typeName] = info.sourceName
+		}
 	}
 }
 
@@ -3160,7 +3212,8 @@ func geckoCoalesce(pos Pos, lhs, rhs Expr) Expr {
 	return geckoClosure(pos, body)
 }
 
-// geckoOptChain lowers `lhs?.member...` to a nil-short-circuiting closure.
+// geckoOptChain lowers `lhs?.member...`, `lhs?.[index]` and
+// `lhs?.(args)` to a nil-short-circuiting closure.
 // The member expression already refers to the closure-local `_geckoV`.
 func geckoOptChain(pos Pos, lhs, member Expr) Expr {
 	body := []Stmt{
@@ -4035,6 +4088,20 @@ func geckoLowerFirst(name string) string {
 	return strings.ToLower(name[:1]) + name[1:]
 }
 
+/**
+ * geckoMemberName is the compiled spelling of a class field or
+ * method: the source spelling, unchanged. A PascalCase member is
+ * therefore exported, like a shape field, so it can satisfy a
+ * standard-library interface (Close, ServeHTTP, Error) and be seen
+ * by encoding/json; a lowercase member stays private until an
+ * export statement promotes it. Lowering PascalCase members also
+ * poisoned the name map: defining Close() rewrote every selector
+ * in the file, so an unrelated file.Close() became file.close().
+ */
+func geckoMemberName(name string) string {
+	return name
+}
+
 func geckoCtorName(typeName string) string {
 	if typeName == "" {
 		return ""
@@ -4463,8 +4530,7 @@ func (p *parser) geckoClassParams() ([]*Field, []string, map[string]string) {
 		if p.got(_Colon) {
 			typ = p.type_()
 		}
-		lower := geckoLowerFirst(name.Value)
-		params = append(params, geckoFieldExpr(name.Pos(), lower, typ))
+		params = append(params, geckoFieldExpr(name.Pos(), name.Value, typ))
 		types[name.Value] = geckoExprTypeName(typ)
 		if isProperty && name.Value != "_" {
 			promoted = append(promoted, name.Value)
@@ -4571,11 +4637,6 @@ func (p *parser) geckoClassDecl() []Decl {
 		if member.Value == "constructor" {
 			ctorParams, promoted, ctorParamTypes = p.geckoClassParams()
 			info.ctorParams = len(ctorParams)
-			for _, f := range ctorParams {
-				if f.Name != nil {
-					p.geckoNameMap[f.Name.Value] = geckoLowerFirst(f.Name.Value)
-				}
-			}
 			p.geckoReceiver = "_geckoThis"
 			p.geckoParent = parent
 			p.geckoInCtor = true
@@ -4590,24 +4651,23 @@ func (p *parser) geckoClassDecl() []Decl {
 
 		if p.got(_Colon) {
 			typ := p.type_()
-			lower := geckoLowerFirst(member.Value)
+			lower := geckoMemberName(member.Value)
 			fields = append(fields, geckoFieldExpr(memberPos, lower, typ))
 			fieldTypes[member.Value] = geckoExprTypeName(typ)
-			p.geckoNameMap[member.Value] = lower
+			if lower != member.Value {
+				p.geckoNameMap[member.Value] = lower
+			}
 			continue
 		}
 
 		_, ft := p.funcType("")
-		methodName := geckoLowerFirst(member.Value)
-		p.geckoNameMap[member.Value] = methodName
+		methodName := geckoMemberName(member.Value)
+		if methodName != member.Value {
+			p.geckoNameMap[member.Value] = methodName
+		}
 		paramTypes := geckoFieldNames(ft.ParamList)
 		for field, typ := range paramTypes {
 			fieldTypes[field] = typ
-		}
-		for _, f := range ft.ParamList {
-			if f.Name != nil {
-				p.geckoNameMap[f.Name.Value] = geckoLowerFirst(f.Name.Value)
-			}
 		}
 		p.geckoReceiver = "_geckoThis"
 		p.geckoParent = parent
@@ -4647,8 +4707,10 @@ func (p *parser) geckoClassDecl() []Decl {
 	}
 	assignedParams := make(map[string]bool)
 	for _, assignment := range assignments {
-		lower := geckoLowerFirst(assignment.field)
-		p.geckoNameMap[assignment.field] = lower
+		lower := geckoMemberName(assignment.field)
+		if lower != assignment.field {
+			p.geckoNameMap[assignment.field] = lower
+		}
 		assignedParams[assignment.param] = true
 		if !geckoHasField(fields, lower) {
 			typ := ctorParamTypes[assignment.param]
@@ -4663,7 +4725,7 @@ func (p *parser) geckoClassDecl() []Decl {
 		if assignedParams[param] || param == "_" {
 			continue
 		}
-		lower := geckoLowerFirst(param)
+		lower := geckoMemberName(param)
 		if !geckoHasField(fields, lower) {
 			typ := ctorParamTypes[param]
 			if typ == "" {
@@ -4672,7 +4734,9 @@ func (p *parser) geckoClassDecl() []Decl {
 			fields = append(fields, geckoFieldNode(pos, lower, typ))
 			fieldTypes[param] = typ
 		}
-		p.geckoNameMap[param] = lower
+		if lower != param {
+			p.geckoNameMap[param] = lower
+		}
 	}
 
 	structType := new(StructType)
@@ -4709,7 +4773,7 @@ func (p *parser) geckoClassDecl() []Decl {
 		if assignedParams[param] || param == "_" {
 			continue
 		}
-		lower := geckoLowerFirst(param)
+		lower := geckoMemberName(param)
 		lhs := geckoSelectNode(pos, NewName(pos, "_geckoThis"), lower)
 		ctorBodyList = append(ctorBodyList, geckoAssignNode(pos, lhs, NewName(pos, lower)))
 	}

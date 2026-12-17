@@ -7,7 +7,7 @@ Os exemplos executáveis ficam em duas pastas irmãs:
 | `typed/` | `"type": "typed"` | 100% explícito: todo `var`/`const` e todo parâmetro de arrow tem `: Tipo` |
 | `common/` | `"type": "common"` | 100% inferido: nenhuma anotação de tipo no código |
 
-Eles cobrem a linguagem, o frontend nativo e a ponte para a toolchain de apoio —
+Eles cobrem a linguagem, o frontend nativo e a biblioteca padrão —
 não apenas a sintaxe de controle. A saída esperada fica em
 `expected/<nome>.txt`: quando o exemplo existe nas duas pastas, `typed/foo.gk` e
 `common/foo.gk` produzem exatamente o mesmo texto.
@@ -74,12 +74,12 @@ na raiz (`common_<nome>.gk`); os demais existem em `typed/` e em `common/`.
 | `null_safety.gk` † | `null`, resultado opcional inferido em `common/` e `User?` em `typed/`, `?.`, `??`, `!` |
 | `try_catch.gk` | `try`/`catch`/`finally`, `throw`, template strings em mensagens de erro |
 | `semicolons.gk` | `;` opcional como terminador, instruções vazias, `for (...;...;...)`, declarações e blocos com `;` |
-| `concurrency.gk` † | goroutines, canais, `sync.WaitGroup`, `sync.Mutex`, `select` com blocos |
+| `concurrency.gk` † | tarefas concorrentes (`go func`), canais, `sync.WaitGroup`, `sync.Mutex`, `select` com blocos |
 | `es_imports.gk` | imports ES-like: `import x from "y"`, `import { a, b } from "c"`, `import a, { b, c } from "d"` |
 | `stdlib.gk` | import com alias, `math`, `sort`, `strconv`, `strings`, `time` |
 | `input.gk` | builtin nativo `input`, com e sem prompt |
 | `visibility.gk` | privado por padrão, `export name` e `export { ... }` com múltiplos nomes |
-| `keywords.gk` | nomes Gecko que colidem com palavras-chave Go (`map`, `type`) |
+| `keywords.gk` | nomes comuns reutilizáveis (`map`, `type`) |
 | `shorthand_literals.gk` | arrays, mapas e objetos literais com sintaxe abreviada |
 | `typed_mode.gk` | o mesmo programa nos dois modos: `interface`/arrow tipados vs. `class` com inferência |
 | `auth.gk` | função com inferência em `common/`, assinatura explícita e GkDoc `@param` em `typed/` |
@@ -91,7 +91,7 @@ linha e coluna corretos. Todos mostram um fragmento numerado do código, com
 destaque de sintaxe Gecko e carets no trecho ofendido; a mensagem aparece uma
 vez no título e o caminho uma vez no ponteiro. As cores aparecem quando a saída
 é um terminal ou `GECKO_COLOR=always`. `switch_shared_scope.gk` também fica na
-raiz: `check.sh` confirma que o backend Go rejeita o uso de uma variável
+raiz: `check.sh` confirma que o compilador rejeita o uso de uma variável
 compartilhada depois do `switch`. Os exemplos `common_*.gk` da raiz demonstram
 anotações explícitas em modo common onde elas são necessárias;
 `common_pointers.gk` cobre inferência de ponteiros (`new`, `&valor`, `*p`,
@@ -108,8 +108,8 @@ de raízes absolutas ou que saem do projeto.
 Os diretórios `source-imports/`, `alias-only/` e `alias-collision/` são projetos
 completos usados por `check.sh`: o primeiro cobre `source.root`, imports locais
 curtos, aliases com fallback e `$root`, `-module`, preservação dos campos pelo
-`gpm`, dependências de módulo e paridade com o programa Go equivalente em
-`source-imports/reference/`; o segundo cobre aliases e o caminho
+`gpm`, dependências de módulo e paridade de saída com o programa de
+referência em `source-imports/reference/` (fixture interna de paridade); o segundo cobre aliases e o caminho
 `gecko.local/<nome>` quando não há `source.root`; o terceiro cobre aliases que
 substituem nomes da biblioteca padrão e de dependências.
 
@@ -150,7 +150,7 @@ substituem nomes da biblioteca padrão e de dependências.
 | `invalid_arrow.gk` | arrow sem bloco `{ ... }` |
 | `invalid_import.gk` | lista de nomes de import vazia |
 | `invalid_import_no_from.gk` | sintaxe de import inválida (sem `from "module"`) |
-| `invalid_go_import.gk` | import Go-style (sem `from "module"`) |
+| `invalid_go_import.gk` | import sem `from "module"` |
 | `invalid_grouped_import.gk` | bloco de imports agrupados |
 | `invalid_typed_func_param.gk` | parâmetro de função sem tipo em modo `typed` |
 | `invalid_typed_func_result.gk` | retorno de função com valor sem tipo em modo `typed` |

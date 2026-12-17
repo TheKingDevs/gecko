@@ -1,3 +1,4 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
 // Copyright 2016 The Go Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
@@ -42,6 +43,7 @@ type parser struct {
 	geckoClassInfo      map[string]*geckoClassInfo
 	geckoMethodResults  map[string]string
 	geckoNameMap        map[string]string // source identifier -> lowered identifier
+	geckoExports        map[string]bool   // names named by export statements in this file
 	geckoExportedFields map[string]bool   // fields exposed by exported declarations
 	geckoFuncResult     bool              // parsing a function result list
 	geckoExpected       Expr              // expected type for shorthand literals
@@ -546,6 +548,8 @@ func (p *parser) fileOrNil() *File {
 
 	if strings.HasSuffix(p.file.Filename(), ".gk") {
 		p.geckoInferCommonTypes(f)
+		geckoResolveUntypedParams(f)
+		p.geckoApplyClassExports()
 		if p.geckoNameMap != nil {
 			geckoRewriteNames(f, p.geckoNameMap)
 		}
@@ -1580,14 +1584,24 @@ loop:
 			case GeckoOptChain:
 				p.geckoUseRuntime = true
 				p.next()
-				if p.tok != _Name {
-					p.syntaxError("expected name after ?.")
+				recv := NewName(pos, "_geckoV")
+				switch p.tok {
+				case _Name:
+					// u?.name: the member chain is parsed against
+					// the closure-local _geckoV, like u!.name.
+					member := Expr(&SelectorExpr{expr: expr{node: node{pos: pos}}, X: recv, Sel: p.name()})
+					x = geckoOptChain(pos, x, p.pexpr(member, false))
+				case _Lbrack, _Lparen:
+					// u?.[i] / u?.[lo:hi] / u?.(args): the index,
+					// slice or call is parsed against _geckoV, so
+					// it (and its index or arguments) only runs
+					// when the receiver is non-null.
+					x = geckoOptChain(pos, x, p.pexpr(recv, false))
+				default:
+					p.syntaxError("expected name, [ or ( after ?.")
 					x = p.badExpr()
 					continue
 				}
-				recv := NewName(pos, "_geckoV")
-				member := Expr(&SelectorExpr{expr: expr{node: node{pos: pos}}, X: recv, Sel: p.name()})
-				x = geckoOptChain(pos, x, p.pexpr(member, false))
 			case Not:
 				p.geckoUseRuntime = true
 				p.next()

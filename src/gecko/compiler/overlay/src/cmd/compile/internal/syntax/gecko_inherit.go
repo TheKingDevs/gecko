@@ -2010,12 +2010,12 @@ func (h *geckoInherit) generatedDecls() []Decl {
 		parts := strings.SplitN(key, ">", 2)
 		decls = append(decls, h.upcastDecl(parts[0], parts[1]))
 	}
-	for key := range h.dispatches {
-		parts := strings.SplitN(key, ">", 2)
-		if info := h.classes[parts[0]]; info != nil {
-			decls = append(decls, h.dispatchDecl(info, parts[1]))
-		}
-	}
+	/**
+	 * Binds come before dispatches: generating a bind helper registers
+	 * the dispatch its closure calls, and a method used only as a value
+	 * (mux.HandleFunc("/", api.hello)) has no direct call to register
+	 * that dispatch first.
+	 */
 	for key := range h.binds {
 		if strings.HasPrefix(key, "super:") {
 			parts := strings.SplitN(strings.TrimPrefix(key, "super:"), ">", 2)
@@ -2027,6 +2027,12 @@ func (h *geckoInherit) generatedDecls() []Decl {
 		parts := strings.SplitN(key, ">", 2)
 		if info := h.classes[parts[0]]; info != nil {
 			decls = append(decls, h.bindDecl(info, parts[1]))
+		}
+	}
+	for key := range h.dispatches {
+		parts := strings.SplitN(key, ">", 2)
+		if info := h.classes[parts[0]]; info != nil {
+			decls = append(decls, h.dispatchDecl(info, parts[1]))
 		}
 	}
 	for typeName := range h.inits {
