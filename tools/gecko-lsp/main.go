@@ -25,7 +25,6 @@ const (
 	tokTypeType      = 1
 	tokTypeClass     = 2
 	tokTypeInterface = 4
-	tokTypeStruct    = 5
 	tokTypeVariable  = 8
 	tokTypeProperty  = 9
 	tokTypeFunction  = 12
