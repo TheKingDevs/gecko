@@ -103,8 +103,8 @@ if [[ -n "${GKARCH:-}" ]]; then
 	final_env+=(GOARCH="$GKARCH")
 fi
 cd "$work_dir"
-env "${final_env[@]}" "$driver" build -trimpath -o "$output_dir/gecko$output_suffix" ./cmd/gecko/gkmain
-env "${final_env[@]}" "$driver" build -trimpath -o "$output_dir/gpm$output_suffix" ./cmd/gpm
+env "${final_env[@]}" "$driver" build -trimpath -ldflags='-s -w' -o "$output_dir/gecko$output_suffix" ./cmd/gecko/gkmain
+env "${final_env[@]}" "$driver" build -trimpath -ldflags='-s -w' -o "$output_dir/gpm$output_suffix" ./cmd/gpm
 
 echo "gecko: built $output_dir/gecko$output_suffix"
 echo "gpm: built $output_dir/gpm$output_suffix"

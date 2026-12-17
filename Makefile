@@ -14,7 +14,7 @@ RESET  := \033[0m
 GECKO := ./bin/gecko
 GPM   := ./bin/gpm
 
-.PHONY: help build dist build-cross test smoke bench check-direct security-check env-check clean install
+.PHONY: help build dist dist-archive bootstrap build-cross test smoke bench check-direct security-check env-check clean install
 
 help:
 	@echo "$(BOLD)$(GREEN)╔══════════════════════════════════════════════════════════════╗$(RESET)"
@@ -24,6 +24,9 @@ help:
 	@echo "$(BOLD)$(DARK)Available targets:$(RESET)"
 	@echo ""
 	@echo "  $(CYAN)build$(RESET)        $(DARK)- Build gecko and gpm (v1.0.0) into bin/$(RESET)"
+	@echo "  $(CYAN)bootstrap$(RESET)    $(DARK)- Build the pinned reference tree for a clean checkout$(RESET)"
+	@echo "  $(CYAN)dist$(RESET)         $(DARK)- Build the self-contained distribution (GECKO_DIST_OS/ARCH cross-build it)$(RESET)"
+	@echo "  $(CYAN)dist-archive$(RESET) $(DARK)- Package dist/gecko as a checksummed release archive (VERSION=v1.0.0)$(RESET)"
 	@echo "  $(CYAN)build-cross$(RESET)  $(DARK)- Cross-compile both tools for supported platforms$(RESET)"
 	@echo "  $(CYAN)test$(RESET)         $(DARK)- Build and run smoke tests for gecko and gpm$(RESET)"
 	@echo "  $(CYAN)smoke$(RESET)        $(DARK)- Compile/run a .gk program and exercise gpm$(RESET)"
@@ -43,6 +46,18 @@ dist:
 	@echo "$(BOLD)$(GREEN)[DIST]$(RESET) $(DARK)Building self-contained Gecko distribution...$(RESET)"
 	@bash src/gecko/scripts/build-dist.sh
 	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Distribution is ready in dist/gecko (no Go required for users)$(RESET)"
+
+# One bootstrap recipe for clean checkouts: builds the pinned reference
+# tree into .bootstrap/go-tip; put its bin/ on PATH, then make dist.
+bootstrap:
+	@bash src/gecko/scripts/bootstrap-reference.sh
+
+# Package the distribution in dist/gecko (or $GECKO_DIST_DIR) as a
+# release archive with checksums. VERSION is required, e.g. v1.0.0;
+# GECKO_DIST_OS/ARCH name the target the distribution was built for.
+dist-archive:
+	@test -n "$(VERSION)" || { echo "usage: make dist-archive VERSION=v1.0.0" >&2; exit 2; }
+	@bash src/gecko/scripts/package-dist.sh "$(VERSION)" "$${GECKO_DIST_OS:-$$(uname -s | tr '[:upper:]' '[:lower:]')}" "$${GECKO_DIST_ARCH:-$$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')}" "$${GECKO_DIST_DIR:-dist/gecko}"
 
 build-cross: build
 	@echo "$(BOLD)$(GREEN)[BUILD-CROSS]$(RESET) $(DARK)Cross-compiling Gecko and GPM...$(RESET)"
