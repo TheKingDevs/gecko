@@ -863,6 +863,11 @@ interface GkExport {
 interface GkField {
 	name: string
 	typeTokens: []GkToken
+	// embedded marks a bare embedded type in a shape ("Point",
+	// "*pkg.Point"): name is the embedded type's last segment and
+	// typeTokens spell the whole embedded type. It is not a named
+	// field, so exporting the shape does not export it as one.
+	embedded: boolean
 }
 
 interface GkInterface {
@@ -2468,7 +2473,9 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 					interfaces[decl.iface.name] = decl.iface
 					var field: GkField
 					for (_, field = range decl.iface.fields) {
-						interfaceFields[field.name] = decl.iface.name
+						if (!field.embedded) {
+							interfaceFields[field.name] = decl.iface.name
+						}
 					}
 				}
 			}
@@ -2551,7 +2558,9 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 		if (iface = interfaces[name__gk4]; iface != null) {
 			var field__gk2: GkField
 			for (_, field__gk2 = range iface.fields) {
-				fieldExports = append(fieldExports, field__gk2.name)
+				if (!field__gk2.embedded) {
+					fieldExports = append(fieldExports, field__gk2.name)
+				}
 			}
 		}
 	}
@@ -3971,7 +3980,59 @@ func (p: *GkParser) parseExport(): (_gkret0: *GkDecl, _gkret1: error) {
 	return &GkDecl{kind: gkDeclExport, raw: p.tokens[start:p.pos], exp: &GkExport{names: names, tokens: nameTokens}}, null
 }
 
-// parseFields - parse fields.
+/**
+ * parseEmbeddedField finishes an embedded type whose first name was
+ * already consumed: an optional ".Name" qualifier, optional type
+ * arguments and an optional tag, then a field terminator. The field
+ * name recorded is the embedded type's last segment.
+ */
+func (p: *GkParser) parseEmbeddedField(memberStart: int, name: string): (_gkret0: GkField, _gkret1: error) {
+	if (p.cur().kind == gkTokenPunct && p.cur().text == ".") {
+		p.advance()
+		if (p.cur().kind != gkTokenIdent) {
+			return GkField{}, p.fail(p.cur(), `expected a type name after '.' in embedded type`)
+		}
+		name = p.advance().text
+	}
+	if (p.cur().kind == gkTokenPunct && p.cur().text == "[") {
+		var depth: int = 0
+		for (p.cur().kind != gkTokenEOF) {
+			var tok: GkToken = p.cur()
+			if (tok.kind == gkTokenPunct && tok.text == "[") {
+				depth++
+			} else if (tok.kind == gkTokenPunct && tok.text == "]") {
+				depth--
+				p.advance()
+				if (depth == 0) {
+					break
+				}
+				continue
+			}
+			p.advance()
+		}
+		if (depth != 0) {
+			return GkField{}, p.fail(p.cur(), `unterminated type arguments in embedded type`)
+		}
+	}
+	if (p.cur().kind == gkTokenString) {
+		p.advance() // struct tag
+	}
+	var tok: GkToken = p.cur()
+	if (tok.kind != gkTokenNewline && tok.kind != gkTokenComment &&
+		tok.text != "," && tok.text != ";" && tok.text != "}") {
+		return GkField{}, p.fail(tok, `expected ':' after field ${quote(name)}, or a bare type name to embed it`)
+	}
+	return GkField{name: name, typeTokens: p.tokens[memberStart:p.pos], embedded: true}, null
+}
+
+/**
+ * parseFields parses the members of an interface shape: named fields
+ * ("name: Type") and embedded types written as the bare type name in
+ * field position ("Point", "*Point", "pkg.Point", "Box[int]"), each
+ * with an optional tag. An embedded type is recorded with
+ * embedded=true; the raw tokens of the declaration are what the
+ * printer and the compiler see, so formatting keeps the spelling.
+ */
 func (p: *GkParser) parseFields(): (_gkret0: []GkField, _gkret1: error) {
 	var fields: []GkField = []GkField{}
 	for (p.cur().kind != gkTokenEOF) {
@@ -3983,13 +4044,37 @@ func (p: *GkParser) parseFields(): (_gkret0: []GkField, _gkret1: error) {
 			p.advance()
 			return fields, null
 		}
+		var memberStart: int = p.pos
+		var star: bool = false
+		if (p.cur().kind == gkTokenPunct && p.cur().text == "*") {
+			star = true
+			p.advance()
+		}
 		if (p.cur().kind != gkTokenIdent) {
-			return null, p.fail(p.cur(), `expected a field name`)
+			return null, p.fail(p.cur(), `expected a field name or embedded type`)
 		}
 		var name: string = p.advance().text
-		p.skipTrivia()
-		if (p.cur().kind != gkTokenPunct || p.cur().text != ":") {
-			return null, p.fail(p.cur(), `expected ':' after field ${quote(name)}`)
+		if (!star) {
+			var saved: int = p.pos
+			p.skipTrivia()
+			if (p.cur().kind == gkTokenPunct && p.cur().text == ":") {
+				// Named field, handled below.
+			} else {
+				p.pos = saved
+				var field, err = p.parseEmbeddedField(memberStart, name)
+				if (err != null) {
+					return null, err
+				}
+				fields = append(fields, field)
+				continue
+			}
+		} else {
+			var field, err = p.parseEmbeddedField(memberStart, name)
+			if (err != null) {
+				return null, err
+			}
+			fields = append(fields, field)
+			continue
 		}
 		p.advance()
 		var start: int = p.pos

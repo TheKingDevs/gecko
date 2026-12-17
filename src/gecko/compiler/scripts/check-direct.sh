@@ -66,6 +66,18 @@ check_invalid_direct "$invalid_dir/error-cause-type.gk" \
 	'error(...) cause must be an error, not int: interpolate it into the message or pass an error value'
 check_invalid_direct "$invalid_dir/try-void-return.gk" \
 	'too many return values'
+# Embedded types in a shape promote like the anonymous field they
+# lower to: ambiguity and duplication are errors, and a member that
+# is neither a named field nor a bare embedded type is rejected with
+# both spellings named.
+check_invalid_direct "$invalid_dir/embedding-ambiguous.gk" \
+	'ambiguous selector b.Name'
+check_invalid_direct "$invalid_dir/embedding-duplicate.gk" \
+	'Point redeclared'
+check_invalid_direct "$invalid_dir/embedding-slice.gk" \
+	'expected interface field name or embedded type'
+check_invalid_direct "$invalid_dir/embedding-syntax.gk" \
+	"expected : after interface field name, or a bare type name to embed it"
 
 for config in "$root"/src/gecko/compiler/testdata/direct/*/gecko.json; do
 	[[ -f "$config" ]] || continue

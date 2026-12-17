@@ -650,8 +650,48 @@ func (p *parser) geckoImportDecls(list []Decl) []Decl {
 	return list
 }
 
-// geckoInterfaceDecl parses a Gecko interface declaration. Gecko interfaces
-// describe named field shapes, so the compiler AST receives a struct type.
+/**
+ * geckoEmbeddedType finishes an embedded type whose first name was already
+ * consumed while looking for the ':' of a named field. A bare name that
+ * came from a named import still resolves to the imported type, exactly
+ * as it would in type position.
+ */
+func (p *parser) geckoEmbeddedType(name *Name) Expr {
+	if backing, ok := p.geckoNamedImports[name.Value]; ok && p.tok != _Dot {
+		parts := strings.Split(backing, ".")
+		if len(parts) == 2 {
+			x := Expr(&SelectorExpr{
+				X:   NewName(name.Pos(), parts[0]),
+				Sel: NewName(name.Pos(), parts[1]),
+			})
+			if p.tok == _Lbrack {
+				x = p.typeInstance(x)
+			}
+			return x
+		}
+	}
+	return p.qualifiedName(name)
+}
+
+/**
+ * geckoInterfaceDecl parses a Gecko interface declaration. Gecko
+ * interfaces describe named field shapes, so the compiler AST receives
+ * a struct type. A member is either a named field, written
+ * "name: Type" with an optional tag, or an embedded type, written as
+ * the bare type name in the position the embedded field occupies:
+ *
+ *	interface NamedPoint {
+ *		Point
+ *		label: string
+ *	}
+ *
+ * The embedded spelling is "T", "*T", "pkg.T", "*pkg.T" or an
+ * instantiation of one of those ("Box[int]"), each with an optional
+ * tag. It lowers to the anonymous field of the same type in the same
+ * position, so field and method promotion, ambiguity errors and the
+ * memory layout are exactly those of the embedded field; there is no
+ * separate Gecko promotion rule to keep in sync.
+ */
 func (p *parser) geckoInterfaceDecl() *TypeDecl {
 	d := new(TypeDecl)
 	d.pos = p.pos()
@@ -670,20 +710,40 @@ func (p *parser) geckoInterfaceDecl() *TypeDecl {
 			p.next()
 			continue
 		}
-		if p.tok != _Name {
-			p.syntaxError("expected interface field name")
+		if p.tok == _Star {
+			// Embedded pointer type: "*T", "*pkg.T" or "*Box[int]".
+			pos := p.pos()
+			p.next()
+			if p.tok != _Name {
+				p.syntaxError("expected embedded type name after * in interface shape: use '*Point' to embed a pointer")
+				p.advance(_Semi, _Rbrace)
+				continue
+			}
+			typ := newIndirect(pos, p.qualifiedName(nil))
+			tag := p.oliteral()
+			p.addField(styp, pos, nil, typ, tag)
+		} else if p.tok == _Name {
+			name := p.name()
+			if p.got(_Colon) {
+				typ := p.type_()
+				tag := p.oliteral()
+				p.addField(styp, name.Pos(), name, typ, tag)
+			} else if p.tok == _Semi || p.tok == _Comma || p.tok == _Rbrace ||
+				p.tok == _Dot || p.tok == _Lbrack || p.tok == _Literal {
+				// Embedded type: "T", "pkg.T" or "Box[int]".
+				typ := p.geckoEmbeddedType(name)
+				tag := p.oliteral()
+				p.addField(styp, name.Pos(), nil, typ, tag)
+			} else {
+				p.syntaxError("expected : after interface field name, or a bare type name to embed it: use 'name: Type' for a field or 'Point' to embed Point")
+				p.advance(_Semi, _Rbrace)
+				continue
+			}
+		} else {
+			p.syntaxError("expected interface field name or embedded type: use 'name: Type' for a field or 'Point' to embed Point")
 			p.advance(_Semi, _Rbrace)
 			continue
 		}
-		name := p.name()
-		if !p.got(_Colon) {
-			p.syntaxError("expected : after interface field name")
-			p.advance(_Semi, _Rbrace)
-			continue
-		}
-		typ := p.type_()
-		tag := p.oliteral()
-		p.addField(styp, name.Pos(), name, typ, tag)
 		if p.tok != _Rbrace && !p.got(_Semi) && !p.got(_Comma) {
 			p.syntaxError("expected , or newline after interface field")
 			p.advance(_Semi, _Rbrace)

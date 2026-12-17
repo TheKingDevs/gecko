@@ -1,0 +1,140 @@
+package main
+
+import io from "io"
+import json from "encoding/json"
+import strings from "strings"
+import sync from "sync"
+import unsafe from "unsafe"
+import { Builder } from "strings"
+
+interface Point {
+	X: int
+	Y: int
+}
+
+func (p: Point) Sum(): int {
+	return p.X + p.Y
+}
+
+func (p: *Point) Move(dx: int) {
+	p.X += dx
+}
+
+// Value embedding: fields and methods are promoted, in position.
+interface NamedPoint {
+	Point
+	label: string
+}
+
+// The same layout spelled with a named field, for comparison below.
+interface NamedPointExplicit {
+	Point: Point
+	label: string
+}
+
+// Pointer embedding: promoted methods work on the shape value too.
+interface PointRef {
+	*Point
+	label: string
+}
+
+// Package-qualified embedding with a tag: the tag names the JSON field.
+interface TaggedPoint {
+	Point `json:"point"`
+	Label: string `json:"label"`
+}
+
+// Generic embedding.
+interface Box[T: any] {
+	Value: T
+}
+
+func (b: Box[T]) Get(): T {
+	return b.Value
+}
+
+interface IntBox {
+	Box[int]
+	extra: string
+}
+
+// Named-import embedding.
+interface Text {
+	Builder
+}
+
+// Embedding an interface type promotes its method set.
+interface ReadCloserShape {
+	io.Reader
+	closed: boolean
+}
+
+interface FakeReader {
+	data: string
+}
+
+func (r: *FakeReader) Read(p: []byte): (n: int, err: error) {
+	return copy(p, r.data), io.EOF
+}
+
+// An outer field shadows the promoted one; the embedded value is
+// still reachable by its type name.
+interface Shadowed {
+	Point
+	X: int
+}
+
+// Mutex embedding: Lock and Unlock are promoted.
+interface Counter {
+	sync.Mutex
+	n: int
+}
+
+func main() {
+	var np = NamedPoint{Point: Point{X: 2, Y: 3}, label: "a"}
+	np.Move(10)
+	println(np.X, np.Y, np.Sum(), np.label, np.Point.X)
+
+	var pr = PointRef{Point: &Point{X: 1, Y: 2}, label: "b"}
+	println(pr.Sum(), pr.label)
+	pr.Move(5)
+	println(pr.Point.X)
+
+	var data, err = json.Marshal(TaggedPoint{Point: Point{X: 4, Y: 5}, Label: "c"})
+	if (err != null) {
+		println("marshal failed")
+		return
+	}
+	println(string(data))
+
+	var ib = IntBox{Box: Box[int]{Value: 42}, extra: "d"}
+	println(ib.Value, ib.Get(), ib.extra)
+
+	var text: Text
+	text.WriteString("hello")
+	println(text.String(), text.Len())
+
+	var rc = ReadCloserShape{Reader: &FakeReader{data: "xy"}}
+	var reader: io.Reader = rc
+	var buf: []byte = make([]byte, 4)
+	var n, readErr = reader.Read(buf)
+	println(n, string(buf[:n]), readErr == io.EOF, rc.closed)
+
+	var sh = Shadowed{Point: Point{X: 1, Y: 2}, X: 99}
+	println(sh.X, sh.Point.X, sh.Y)
+
+	var counter: Counter
+	counter.Lock()
+	counter.n++
+	counter.Unlock()
+	println(counter.n)
+
+	// Layout is the embedded field's layout: same size and offsets
+	// as the named-field spelling.
+	println(unsafe.Sizeof(NamedPoint{}) == unsafe.Sizeof(NamedPointExplicit{}),
+		unsafe.Offsetof(NamedPoint{}.label) == unsafe.Offsetof(NamedPointExplicit{}.label),
+		unsafe.Offsetof(NamedPoint{}.Point) == 0)
+	var builder strings.Builder
+	builder.WriteString("ok")
+	println(builder.String())
+}
