@@ -152,8 +152,8 @@ stdlib (278 packages), Go modules, CI with a performance gate.
 
 In progress, no sugar-coating: migrating `cmd/*` to native Gecko
 (compile, link, cgo…), stdlib `*_test.gk` tests not migrated yet,
-`os/user` not shipped (the cgo tool only accepts `.go` filenames), struct
-tags have no spelling in shapes, `-cover` does not parse the syntax yet,
+`os/user` not shipped (the cgo tool only accepts `.go` filenames),
+`-cover` does not parse the syntax yet,
 and the reference is Go 1.28 in freeze (pinned in
 `src/gecko/compiler/BOOTSTRAP_GO_VERSION`) — when 1.28 final ships, the
 pin moves up.

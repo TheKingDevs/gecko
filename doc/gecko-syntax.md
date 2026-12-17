@@ -446,6 +446,23 @@ In typed mode the first line is `var user: User? = find(1)`.
 usual member rules. `??` and `!` produce an untyped value in `"common"` mode;
 write an explicit type when you need to use the result in arithmetic.
 
+> **What null safety does not do today.** An optional type is sugar for a
+> nullable pointer, not a separate non-null type system. There is no flow
+> analysis proving a value non-null: direct access without `?.` still
+> compiles, including on a value that turns out to be null, and then crashes
+> at runtime with a nil dereference (`user.name` where `user` came from a
+> `find` that returned `null`). A null check does not narrow the type either;
+> `if (user != null) { println(user.name) }` compiles because direct access
+> always compiles, not because the compiler proved it safe. Slices, maps,
+> errors and other already-nullable types can also hold `null` with no `?`
+> in sight, and `?.` has no index form (`xs?.[0]` is not syntax). The one
+> case rejected at compile time is a local the frontend can prove is always
+> null at the access — declared in the same block as `var user: User? = null`
+> (or `var user: User?` with no initializer) and never reassigned since —
+> which is reported with a diagnostic suggesting `user?.name` instead of
+> crashing. Everywhere else, `?.`, `??` and an explicit null check are the
+> programmer's responsibility, exactly as with a Go pointer.
+
 ## Diagnostics
 
 Frontend errors print the message once in the headline and the location once
@@ -871,6 +888,22 @@ dog.speak()
 
 If a parent has no constructor, the generated child constructor initializes it
 automatically.
+
+> **What inheritance does not do today.** `extends` embeds the parent's fields
+> and methods in the child; it does not create a subtype relationship and
+> there is no virtual dispatch. A child method with the same name as a parent
+> method shadows it for calls on the child, but a parent method that calls
+> `this.speak()` still runs the parent's `speak`, even on a child instance:
+> if `Animal.describe()` returns `this.speak()` and `Dog extends Animal`
+> overrides `speak()`, then `dog.speak()` is the dog's and `dog.describe()`
+> still describes an animal. A child value also cannot be used where the
+> parent type is expected — `var a: Animal = new Dog("Bidu")` does not
+> compile (and `new Dog(...)` is a `*Dog`, so a typed local is written
+> `var d: Dog? = new Dog("Bidu")`). There is no class-based polymorphism
+> today: pass the varying behavior explicitly, for example as a function
+> value, instead of relying on an override being picked up through the
+> parent. `extends` is for reusing fields, constructors and non-overridden
+> methods, in the same spirit as struct embedding.
 
 ## Types
 
