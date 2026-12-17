@@ -12,6 +12,12 @@ Skill version 1.5.0 (2026-12-12). Language facts are verified against
 `src/cmd/gecko/gkmain/main.gk`, `src/cmd/gpm/main.gk` and the built `bin/gecko`/`bin/gpm`
 v1.0.0 (`examples: ok`).
 
+Gecko is its own backend language — easy, fast, multiplatform — born from
+the Go compiler but leaving the Go ecosystem toward global independence,
+not only in syntax. Every decision starts from critical senior analysis
+end to end: no redundancy, no duplicated mechanism, no name that lies.
+Audit/report files are temporary and live in the chat, never in the repo.
+
 ## HARD GATE — read this before writing any `.gk` line
 
 This section overrides the instinct to mirror a Go source file. An agent that
@@ -514,8 +520,14 @@ println(new Person("Bia", 20).greet())
   stay local to the constructor.
 - Fields can still be declared before the constructor or introduced by
   `this.field = value` inside it.
-- `extends` and `super(...)` handle inheritance; `super(...)` is only valid in
-  a constructor of a class with `extends`.
+- `extends` is real inheritance: virtual dispatch (an override runs through
+  a parent reference and through `this.` in a parent method) and subtyping
+  (a child fits a parent-typed local, assignment, parameter, slice/map
+  element and return; common-mode join sites infer the parent type).
+  `super(...)` is only valid in a constructor of a class with `extends`;
+  `super.method()` is the static parent call. Keep a hierarchy in one file:
+  cross-file children reuse fields/methods but do not dispatch or convert.
+  No downcast/type switch over classes yet.
 - A method with no result omits `: Type`; a method with a result uses
   `name(): Type`. In common mode, constructor/method parameters and method
   results may be omitted: untyped parameters become `interface{}` (or inherit a
@@ -715,6 +727,10 @@ Optional values use `value?.member` for short-circuiting member access,
 `value ?? fallback` for lazy null coalescing and `value!` to force-unwrap
 (panicking on null). `?.` keeps the receiver's static type, so it works on
 class fields and methods; `??` and `!` yield an untyped value in common mode.
+Direct access to a possibly-null value is a compile error: flow analysis
+narrows after `if (x != null)`, an early return/throw on `x == null`, `&&`,
+`||`, ternary and switch; reassignment and closure capture invalidate the
+proof, and fields/globals never narrow (copy to a local and check that).
 
 ### 16. Native builtins
 

@@ -446,22 +446,29 @@ In typed mode the first line is `var user: User? = find(1)`.
 usual member rules. `??` and `!` produce an untyped value in `"common"` mode;
 write an explicit type when you need to use the result in arithmetic.
 
-> **What null safety does not do today.** An optional type is sugar for a
-> nullable pointer, not a separate non-null type system. There is no flow
-> analysis proving a value non-null: direct access without `?.` still
-> compiles, including on a value that turns out to be null, and then crashes
-> at runtime with a nil dereference (`user.name` where `user` came from a
-> `find` that returned `null`). A null check does not narrow the type either;
-> `if (user != null) { println(user.name) }` compiles because direct access
-> always compiles, not because the compiler proved it safe. Slices, maps,
-> errors and other already-nullable types can also hold `null` with no `?`
-> in sight, and `?.` has no index form (`xs?.[0]` is not syntax). The one
-> case rejected at compile time is a local the frontend can prove is always
-> null at the access — declared in the same block as `var user: User? = null`
-> (or `var user: User?` with no initializer) and never reassigned since —
-> which is reported with a diagnostic suggesting `user?.name` instead of
-> crashing. Everywhere else, `?.`, `??` and an explicit null check are the
-> programmer's responsibility, exactly as with a Go pointer.
+Direct access to a value that may be null is a compile error. The
+frontend runs flow analysis over user code: a local or parameter declared
+optional, inferred from a same-file function that can return `null`, or
+holding an optional field/element result may only be accessed through
+`?.`, `!`, or after a check that proves it non-null. Checks narrow:
+`if (user != null) { println(user.name) }`, the `else` of `user == null`,
+an early `return`/`throw` after `if (user == null)`, `&&`, `||`, the
+ternary operator and a `switch` on the value all prove the access safe.
+Reassigning a possibly-null value invalidates the proof, and a check
+outside a closure does not carry into it. Fields and globals do not
+narrow like locals — another call may change them between check and
+access — so use `team.leader?.name` or copy the field to a local and
+check the copy. The diagnostic names the fix:
+`"user" may be null here: use 'user?.name', check 'if (user != null)'
+first, or assert 'user!.name'`.
+
+The analysis is deliberately scoped. It trusts values with no optional
+contract (a plain `*Point` parameter, a result imported from another
+package) and tracks same-file contracts only; the migrated standard
+library is compiled by the bundled driver and does not pass through this
+frontend in a user build, so its pointer idioms are not retroactively
+rejected. Slices, maps and channels keep their empty-value idiom and are
+not treated as optional, and `?.` still has no index form.
 
 ## Diagnostics
 
@@ -889,21 +896,26 @@ dog.speak()
 If a parent has no constructor, the generated child constructor initializes it
 automatically.
 
-> **What inheritance does not do today.** `extends` embeds the parent's fields
-> and methods in the child; it does not create a subtype relationship and
-> there is no virtual dispatch. A child method with the same name as a parent
-> method shadows it for calls on the child, but a parent method that calls
-> `this.speak()` still runs the parent's `speak`, even on a child instance:
-> if `Animal.describe()` returns `this.speak()` and `Dog extends Animal`
-> overrides `speak()`, then `dog.speak()` is the dog's and `dog.describe()`
-> still describes an animal. A child value also cannot be used where the
-> parent type is expected — `var a: Animal = new Dog("Bidu")` does not
-> compile (and `new Dog(...)` is a `*Dog`, so a typed local is written
-> `var d: Dog? = new Dog("Bidu")`). There is no class-based polymorphism
-> today: pass the varying behavior explicitly, for example as a function
-> value, instead of relying on an override being picked up through the
-> parent. `extends` is for reusing fields, constructors and non-overridden
-> methods, in the same spirit as struct embedding.
+`extends` is real inheritance: a child is a subtype of its parent and
+method calls dispatch virtually. A child value can be used wherever the
+parent type is expected — typed local, assignment, parameter, slice or
+map element, return — and the object is shared, never copied. An
+overridden method runs even through a parent reference, including
+`this.speak()` inside a parent method and in a constructor; `super(...)`
+initializes the parent part and `super.method()` calls the parent
+implementation statically while `this.` inside it stays virtual. In
+common mode, a parameter, result or literal fed both child types joins
+to the parent type. Only classes in a hierarchy pay for dispatch: a
+class with no parent and no children carries no vtable.
+
+Limits, stated plainly: a hierarchy must live in one file for dispatch
+and subtype conversion to apply (a child in another file still reuses
+fields and methods, but a parent-typed use is a type error rather than
+silent static dispatch where the type is written); subtyping is for
+pointers (`*Dog` to `*Animal`), not values or slices of children; there
+is no downcast or type switch over classes yet; and a common-mode local
+that already inferred the child type does not widen on reassignment —
+write the parent type or use a join site.
 
 ## Types
 

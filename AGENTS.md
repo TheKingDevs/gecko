@@ -1,5 +1,20 @@
 # AGENTS.md
 
+## Direction and decision principles
+
+- Gecko is its own backend language: easy, fast and multiplatform. It was
+  born from the Go compiler, but it is leaving the Go ecosystem toward
+  global independence, not only in syntax. Go compatibility (modules,
+  bootstrap) is a bridge with an exit, not the destination: never let a Go
+  habit silently become a Gecko design decision.
+- Every decision starts from a critical senior analysis of the facts end
+  to end: no redundancy, no duplicated mechanism, nothing that does not
+  make sense for the language. When two mechanisms do the same job, one
+  goes. When a name lies about what it does, the name or the mechanism
+  changes.
+- Audit/report files are temporary: they live in the chat, never in the
+  repository or the remote.
+
 ## Architecture (current direction)
 
 - Gecko is a language and toolchain. User code is `.gk`; `gecko build`
