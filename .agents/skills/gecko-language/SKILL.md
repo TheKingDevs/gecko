@@ -44,7 +44,8 @@ This section overrides the instinct to mirror a Go source file. An agent that
    and rewrite that line:** `:=`, `struct`, `type X struct`, `var x int`,
    `func f(a int) int`, `if x {`, `for i := 0;`, `switch x {`,
    `case 1: doThing()`, `fallthrough`, `public case 1:`, `private case 1:`,
-   `fmt.Sprintf` used just for interpolation, `panic`/`recover` in new code,
+   `fmt.Sprintf`/`fmt.Errorf`/`fmt.Fprintf` (print/println cover every role),
+   `panic`/`recover` in new code,
    unbraced `=> expr`, bare `catch`, empty `${}`. Every case needs `{ ... }`.
 7. **Imports must be ES-module-style:** `import x from "y"`,
    `import { a } from "y"`, or `import a, { b, c } from "y"`. A parenthesized
@@ -78,7 +79,7 @@ Go *build files*, and Go *tooling*.
 | `GKOS`, `GKARCH`, `GKTOOLCHAIN`, `GKFLAGS`, ... | `GOOS`, `GOARCH`, `GOTOOLCHAIN`, `GOFLAGS`, ... |
 | ES-style imports (`import fmt from "fmt"`, `import { Sprintf } from "fmt"`), switch-shared `var` declarations before the first `case` | grouped, plain, or aliased Go-style imports (parenthesized blocks or quoted module paths after `import`), Go's `:=`, Go type syntax, Go-style unbraced `case`/`default` bodies, `public`/`private` case modifiers |
 | `new Person(...)`, `interface Point { X: number }` (PascalCase names) | lowercase interface/class declaration names, `type Point struct { X int }` (`struct` is not Gecko syntax) |
-| `print`, `println`, `quote`, `input`, template strings, `print(os.Stderr, ...)` for stderr | `fmt.Sprintf` / `fmt.Fprintf` used only because interpolation or stderr output is "unavailable" |
+| `print`, `println`, `quote`, `input`, template strings, `print(os.Stderr, ...)` for stderr, `print` in a string/error context | `fmt.Sprintf` / `fmt.Errorf` / `fmt.Fprintf` for formatting (print/println do every role) |
 | `try`/`catch`/`finally`/`throw`, arrow functions | unbraced `=> expr`, `catch` without `try` |
 
 ### Go-looking constructs that ARE valid Gecko
@@ -124,8 +125,9 @@ every import. What is otherwise forbidden is Go *source syntax*: `:=`, `struct`,
 unparenthesized control headers, Go-style type placement, and unbraced
 `case`/`default` bodies. `public`/`private` case modifiers are not Gecko syntax;
 switch-shared `var` declarations are written before the first `case`.
-`fmt.Sprintf` is callable through an ES default import of `fmt`, but template
-strings are the native way to interpolate.
+The `fmt` package still exists for Go-module compatibility, but Gecko
+code does not need it: `print`/`println` write, format to a string, and
+build errors with causes, decided by context (see Native builtins).
 
 ## Before you write code
 
@@ -206,6 +208,8 @@ Rewrite line by line. Do not paste Go and then "clean it up".
 | `const ( A = iota; B; C )` | unchanged, or use one annotated name per line | one-line grouped declarations with `:` fail in the build |
 | Grouped, plain, or aliased Go-style imports (including quoted module paths) | `import fmt from "fmt"`, `import alias from "path"` | grouped and Go-style imports are rejected; use ES-style `from` imports |
 | `fmt.Sprintf("hi %s", name)` | `` `hi ${name}` `` | interpolation is native |
+| `fmt.Errorf("load %s: %w", name, err)` | `` return print(`load ${name}`, err) `` | error context; cause chain kept |
+| `s := fmt.Sprintln(x)` | `var s = println(x)` | string context formats, writes nothing |
 | `panic(x)` / `defer recover()` | `throw x` / `try { ... } catch (e) { ... }` | legacy forms still work |
 | `go func(n int) { ... }(i)` | `go func(n: int) { ... }(i)` | only annotations change |
 | `[]struct{ Name string }{{"a"}}` | `interface` shape + `[]Shape{Shape{Name: "a"}}` | no inline `struct` |
@@ -547,8 +551,8 @@ behavior should be modeled. Never write the `struct` keyword in a `.gk` file.
 
 ### 9. Template strings are native
 
-Backtick strings with `${...}` interpolate without `fmt.Sprintf` or
-`fmt.Printf`. Expressions, ternaries, and nested templates are supported; a
+Backtick strings with `${...}` interpolate natively, with the full
+format-spec grammar after `:` (`${n:05d}`, `${x:#v}`, `${x:T}`). Expressions, ternaries, and nested templates are supported; a
 backtick string without `${...}` stays a raw string.
 
 ```gecko
@@ -716,10 +720,15 @@ class fields and methods; `??` and `!` yield an untyped value in common mode.
 
 `print`, `println`, `quote` and `input` are native and need no import. `input()`
 and `input("prompt")` read a full line and return a string. `print`/`println`
-take an optional writer as their first argument (default: stdout), and
-`quote(x)` renders Go-style quoted text. `fmt.Printf`/`fmt.Sprintf` are
-ordinary standard-library calls and remain callable, but template strings are
-the native interpolation mechanism:
+are the only formatting builtins: as a statement they write to stdout or to
+a writer first argument; in a string context (string result/assignment,
+untyped `var`, concatenation) they format without writing; in an error
+context (error result/assignment, `throw`) they build an error, and an
+error argument is the cause, kept for `errors.Is`/`As`. `println` adds the
+newline in every role. Where the destination type is not spelled in the
+source, name it: `print(string, ...)` / `print(error, ..., cause)`.
+`quote(x)` renders Go-style quoted text. Never import `fmt` for formatting
+in Gecko code:
 
 ```gecko
 import os from "os"
