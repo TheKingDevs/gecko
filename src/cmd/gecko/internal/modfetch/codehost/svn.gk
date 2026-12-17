@@ -1,50 +1,43 @@
 // Copyright 2019 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package codehost
 
-import (
-	"archive/zip"
-	"context"
-	"encoding/xml"
-	"fmt"
-	"io"
-	"os"
-	"path"
-	"path/filepath"
-	"strconv"
-	"time"
+import zip from "archive/zip"
+import base from "cmd/go/internal/base"
+import vcscmd from "cmd/go/internal/vcscmd"
+import context from "context"
+import xml from "encoding/xml"
+import fmt from "fmt"
+import io from "io"
+import os from "os"
+import path from "path"
+import filepath from "path/filepath"
+import reflect from "reflect"
+import strconv from "strconv"
+import time from "time"
 
-	"cmd/gecko/internal/base"
-)
-
-func svnParseStat(rev, out string) (*RevInfo, error) {
-	var log struct {
-		Logentry struct {
-			Revision int64  `xml:"revision,attr"`
-			Date     string `xml:"date"`
-		} `xml:"logentry"`
+func svnParseStat(rev: string, out: string): (outResult: *RevInfo, errResult: error) {
+	var log: SvnLog
+	var err = unmarshalXMLTagged([]byte(out), &log, svnLogTags)
+	if (err != null) {
+		return null, vcsErrorf("unexpected response from svn log --xml: %v\n%s", err, out)
 	}
-	if err := xml.Unmarshal([]byte(out), &log); err != nil {
-		return nil, vcsErrorf("unexpected response from svn log --xml: %v\n%s", err, out)
+	var t, err_1 = time.Parse(time.RFC3339, log.Logentry.Date)
+	err = err_1
+	if (err != null) {
+		return null, vcsErrorf("unexpected response from svn log --xml: %v\n%s", err, out)
 	}
-
-	t, err := time.Parse(time.RFC3339, log.Logentry.Date)
-	if err != nil {
-		return nil, vcsErrorf("unexpected response from svn log --xml: %v\n%s", err, out)
-	}
-
-	info := &RevInfo{
+	var info = &RevInfo{
 		Name:    strconv.FormatInt(log.Logentry.Revision, 10),
 		Short:   fmt.Sprintf("%012d", log.Logentry.Revision),
 		Time:    t.UTC(),
 		Version: rev,
 	}
-	return info, nil
+	return info, null
 }
 
-func svnReadZip(ctx context.Context, dst io.Writer, workDir, rev, subdir, remote string) (err error) {
+func svnReadZip(ctx: context.Context, dst: io.Writer, workDir: string, rev: string, subdir: string, remote: string): (err: error) {
 	/**
 	 * The subversion CLI doesn't provide a command to write the repository
 	 * directly to an archive, so we need to export it to the local filesystem
@@ -64,109 +57,190 @@ func svnReadZip(ctx context.Context, dst io.Writer, workDir, rev, subdir, remote
 	 * in the local filesystem. (If there is an encoding problem at that point, we
 	 * would probably reject the resulting module anyway.)
 	 */
-
-	remotePath := remote
-	if subdir != "" {
+	var remotePath = remote
+	if (subdir != "") {
 		remotePath += "/" + subdir
 	}
-
-	release, err := base.AcquireNet()
-	if err != nil {
+	var release, err_2 = base.AcquireNet()
+	err = err_2
+	if (err != null) {
 		return err
 	}
-	out, err := Run(ctx, workDir, []string{
-		"svn", "list",
-		"--non-interactive",
-		"--xml",
-		"--incremental",
-		"--recursive",
-		"--revision", rev,
-		"--", remotePath,
-	})
+	var cmd = vcscmd.New("svn", "list", "--non-interactive", "--xml", "--incremental", "--recursive").Option("--revision", rev).Operands(remotePath)
+	var out, err_3 = run(ctx, workDir, cmd)
+	err = err_3
 	release()
-	if err != nil {
+	if (err != null) {
 		return err
 	}
-
-	type listEntry struct {
-		Kind string `xml:"kind,attr"`
-		Name string `xml:"name"`
-		Size int64  `xml:"size"`
-	}
-	var list struct {
-		Entries []listEntry `xml:"entry"`
-	}
-	if err := xml.Unmarshal(out, &list); err != nil {
+	var list: SvnList
+	err = unmarshalXMLTagged(out, &list, svnListTags)
+	if (err != null) {
 		return vcsErrorf("unexpected response from svn list --xml: %v\n%s", err, out)
 	}
-
-	exportDir := filepath.Join(workDir, "export")
+	var exportDir = filepath.Join(workDir, "export")
 	// Remove any existing contents from a previous (failed) run.
-	if err := os.RemoveAll(exportDir); err != nil {
+	err = os.RemoveAll(exportDir)
+	if (err != null) {
 		return err
 	}
 	defer os.RemoveAll(exportDir) // best-effort
-
 	release, err = base.AcquireNet()
-	if err != nil {
+	if (err != null) {
 		return err
 	}
-	_, err = Run(ctx, workDir, []string{
-		"svn", "export",
-		"--non-interactive",
-		"--quiet",
-
-		// Suppress any platform- or host-dependent transformations.
-		"--native-eol", "LF",
-		"--ignore-externals",
-		"--ignore-keywords",
-
-		"--revision", rev,
-		"--", remotePath,
-		exportDir,
-	})
+	cmd = vcscmd.New("svn", "export", "--non-interactive", "--quiet", "--native-eol", "LF", "--ignore-externals", "--ignore-keywords").Option("--revision", rev).Operands(remotePath, exportDir)
+	_, err = run(ctx, workDir, cmd)
 	release()
-	if err != nil {
+	if (err != null) {
 		return err
 	}
-
 	// Scrape the exported files out of the filesystem and encode them in the zipfile.
-
 	/**
 	 * “All files in the zip file are expected to be
 	 * nested in a single top-level directory, whose name is not specified.”
 	 * We'll (arbitrarily) choose the base of the remote path.
 	 */
-	basePath := path.Join(path.Base(remote), subdir)
-
-	zw := zip.NewWriter(dst)
-	for _, e := range list.Entries {
-		if e.Kind != "file" {
+	var basePath = path.Join(path.Base(remote), subdir)
+	var zw = zip.NewWriter(dst)
+	var e: ListEntry
+	for (_, e = range list.Entries) {
+		if (e.Kind != "file") {
 			continue
 		}
-
-		zf, err := zw.Create(path.Join(basePath, e.Name))
-		if err != nil {
+		var zf, err = zw.Create(path.Join(basePath, e.Name))
+		if (err != null) {
 			return err
 		}
-
-		f, err := os.Open(filepath.Join(exportDir, e.Name))
-		if err != nil {
-			if os.IsNotExist(err) {
+		var f, err_4 = os.Open(filepath.Join(exportDir, e.Name))
+		err = err_4
+		if (err != null) {
+			if (os.IsNotExist(err)) {
 				return vcsErrorf("file reported by 'svn list', but not written by 'svn export': %s", e.Name)
 			}
 			return fmt.Errorf("error opening file created by 'svn export': %v", err)
 		}
-
-		n, err := io.Copy(zf, f)
+		var n, err_5 = io.Copy(zf, f)
+		err = err_5
 		f.Close()
-		if err != nil {
+		if (err != null) {
 			return err
 		}
-		if n != e.Size {
+		if (n != e.Size) {
 			return vcsErrorf("file size differs between 'svn list' and 'svn export': file %s listed as %v bytes, but exported as %v bytes", e.Name, e.Size, n)
 		}
 	}
-
 	return zw.Close()
+}
+
+// Migration note: the anonymous XML structs have no native Gecko
+// spelling, so they are the named SvnLog/SvnList shapes; they lower
+// to the unexported svnLog/svnList types. Field tags are preserved
+// by the XML twins below (shapes have no tag spelling).
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported svnLogEntry type, as before the migration.
+export Revision
+
+export Date
+
+interface SvnLogEntry {
+	Revision: int64
+	Date: string
+}
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported svnLog type, as before the migration.
+export Logentry
+
+interface SvnLog {
+	Logentry: SvnLogEntry
+}
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported listEntry type, as before the migration.
+export Kind
+
+export Name
+
+export Size
+
+interface ListEntry {
+	Kind: string
+	Name: string
+	Size: int64
+}
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported svnList type, as before the migration.
+export Entries
+
+interface SvnList {
+	Entries: []ListEntry
+}
+
+var svnLogTags = map[string]map[string]string{
+	"":         {"Logentry": "xml:\"logentry\""},
+	"Logentry": {"Revision": "xml:\"revision,attr\"", "Date": "xml:\"date\""},
+}
+
+var svnListTags = map[string]map[string]string{
+	"":        {"Entries": "xml:\"entry\""},
+	"Entries": {"Kind": "xml:\"kind,attr\"", "Name": "xml:\"name\"", "Size": "xml:\"size\""},
+}
+
+// Migration note: shape fields have no struct-tag spelling, so XML
+// decoding goes through a reflect.StructOf twin carrying the
+// original field tags, recursively for nested shapes.
+func xmlTwinType(rt: reflect.Type, tags: map[string]map[string]string, path: string): reflect.Type {
+	var fields = make([]reflect.StructField, 0, rt.NumField())
+	var i = 0
+	for (; i < rt.NumField(); i++) {
+		var f = rt.Field(i)
+		if (f.PkgPath != "") {
+			continue
+		}
+		var ft = f.Type
+		if (ft.Kind() == reflect.Struct) {
+			ft = xmlTwinType(ft, tags, f.Name)
+		} else if (ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.Struct) {
+			ft = reflect.SliceOf(xmlTwinType(ft.Elem(), tags, f.Name))
+		}
+		var sf = reflect.StructField{Name: f.Name, Type: ft}
+		var tag, ok = tags[path][f.Name]
+		if (ok) {
+			sf.Tag = reflect.StructTag(tag)
+		}
+		fields = append(fields, sf)
+	}
+	return reflect.StructOf(fields)
+}
+
+func unmarshalXMLTagged(data: []byte, v: any, tags: map[string]map[string]string): error {
+	var rt = reflect.TypeOf(v).Elem()
+	var twin = reflect.New(xmlTwinType(rt, tags, ""))
+	var err = xml.Unmarshal(data, twin.Interface())
+	if (err != null) {
+		return err
+	}
+	copyXMLTwin(reflect.ValueOf(v).Elem(), twin.Elem())
+	return null
+}
+
+func copyXMLTwin(dst: reflect.Value, src: reflect.Value) {
+	var i = 0
+	for (; i < src.NumField(); i++) {
+		var sf = src.Field(i)
+		var df = dst.FieldByName(src.Type().Field(i).Name)
+		if (sf.Kind() == reflect.Struct) {
+			copyXMLTwin(df, sf)
+		} else if (sf.Kind() == reflect.Slice && sf.Type().Elem().Kind() == reflect.Struct) {
+			df.Set(reflect.MakeSlice(df.Type(), sf.Len(), sf.Len()))
+			var j = 0
+			for (; j < sf.Len(); j++) {
+				copyXMLTwin(df.Index(j), sf.Index(j))
+			}
+		} else {
+			df.Set(sf)
+		}
+	}
 }

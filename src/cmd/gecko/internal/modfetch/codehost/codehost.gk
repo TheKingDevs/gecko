@@ -6,31 +6,35 @@
 // along with support code for use by implementations.
 package codehost
 
-import (
-	"bytes"
-	"context"
-	"crypto/sha256"
-	"fmt"
-	"io"
-	"io/fs"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strings"
-	"sync"
-	"time"
-
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/lockedfile"
-	"cmd/gecko/internal/str"
-
-	"golang.org/x/mod/module"
-	"golang.org/x/mod/semver"
-)
+import bytes from "bytes"
+import cfg from "cmd/go/internal/cfg"
+import lockedfile from "cmd/go/internal/lockedfile"
+import vcscmd from "cmd/go/internal/vcscmd"
+import context from "context"
+import sha256 from "crypto/sha256"
+import json from "encoding/json"
+import fmt from "fmt"
+import module from "golang.org/x/mod/module"
+import semver from "golang.org/x/mod/semver"
+import io from "io"
+import fs from "io/fs"
+import os from "os"
+import exec from "os/exec"
+import filepath from "path/filepath"
+import reflect from "reflect"
+import strings from "strings"
+import sync from "sync"
+import time from "time"
 
 // Downloaded size limits.
+export MaxGoMod
+
+export MaxLICENSE
+
+export MaxZipFile
+
 const (
-	MaxGoMod   = 16 << 20  // maximum size of go.mod file
+	MaxGoMod = 16 << 20  // maximum size of go.mod file
 	MaxLICENSE = 16 << 20  // maximum size of LICENSE file
 	MaxZipFile = 500 << 20 // maximum size of downloaded zip file
 )
@@ -43,6 +47,8 @@ const (
  * A Repo must be safe for simultaneous use by multiple goroutines,
  * and callers must not modify returned values, which may be cached and shared.
  */
+export Repo
+
 type Repo interface {
 	/**
 	 * CheckReuse checks whether the old origin information
@@ -51,21 +57,21 @@ type Repo interface {
 	 * The subdir gives subdirectory name where the module root is expected to be found,
 	 * "" for the root or "sub/dir" for a subdirectory (no trailing slash).
 	 */
-	CheckReuse(ctx context.Context, old *Origin, subdir string) error
+	CheckReuse(ctx: context.Context, old: *Origin, subdir: string): error
 
 	// Tags lists all tags with the given prefix.
-	Tags(ctx context.Context, prefix string) (*Tags, error)
+	Tags(ctx: context.Context, prefix: string): (outResult: *Tags, errResult: error)
 
 	/**
 	 * Stat returns information about the revision rev.
 	 * A revision can be any identifier known to the underlying service:
 	 * commit hash, branch, tag, and so on.
 	 */
-	Stat(ctx context.Context, rev string) (*RevInfo, error)
+	Stat(ctx: context.Context, rev: string): (outResult: *RevInfo, errResult: error)
 
 	// Latest returns the latest revision on the default branch,
 	// whatever that means in the underlying implementation.
-	Latest(ctx context.Context) (*RevInfo, error)
+	Latest(ctx: context.Context): (outResult: *RevInfo, errResult: error)
 
 	/**
 	 * ReadFile reads the given file in the file tree corresponding to revision rev.
@@ -74,7 +80,7 @@ type Repo interface {
 	 * If the requested file does not exist it should return an error for which
 	 * os.IsNotExist(err) returns true.
 	 */
-	ReadFile(ctx context.Context, rev, file string, maxSize int64) (data []byte, err error)
+	ReadFile(ctx: context.Context, rev: string, file: string, maxSize: int64): (data: []byte, err: error)
 
 	/**
 	 * ReadZip downloads a zip file for the subdir subdirectory
@@ -84,11 +90,11 @@ type Repo interface {
 	 * All files in the zip file are expected to be
 	 * nested in a single top-level directory, whose name is not specified.
 	 */
-	ReadZip(ctx context.Context, rev, subdir string, maxSize int64) (zip io.ReadCloser, err error)
+	ReadZip(ctx: context.Context, rev: string, subdir: string, maxSize: int64): (zip: io.ReadCloser, err: error)
 
 	// RecentTag returns the most recent tag on rev or one of its predecessors
 	// with the given prefix. allowed may be used to filter out unwanted versions.
-	RecentTag(ctx context.Context, rev, prefix string, allowed func(tag string) bool) (tag string, err error)
+	RecentTag(ctx: context.Context, rev: string, prefix: string, allowed: func(tag: string): boolean): (tag: string, err: error)
 
 	/**
 	 * DescendsFrom reports whether rev or any of its ancestors has the given tag.
@@ -96,7 +102,7 @@ type Repo interface {
 	 * DescendsFrom must return true for any tag returned by RecentTag for the
 	 * same revision.
 	 */
-	DescendsFrom(ctx context.Context, rev, tag string) (bool, error)
+	DescendsFrom(ctx: context.Context, rev: string, tag: string): (okResult: boolean, errResult: error)
 }
 
 /**
@@ -104,12 +110,30 @@ type Repo interface {
  * It can be passed to CheckReuse (usually in a different go command invocation)
  * to see whether the result remains up-to-date.
  */
-type Origin struct {
-	VCS    string `json:",omitempty"` // "git" etc
-	URL    string `json:",omitempty"` // URL of repository
-	Subdir string `json:",omitempty"` // subdirectory in repo
+export Origin
 
-	Hash string `json:",omitempty"` // commit hash or ID
+export VCS
+
+export URL
+
+export Subdir
+
+export Hash
+
+export TagPrefix
+
+export TagSum
+
+export Ref
+
+export RepoSum
+
+interface Origin {
+	VCS: string // "git" etc
+	URL: string // URL of repository
+	Subdir: string // subdirectory in repo
+
+	Hash: string // commit hash or ID
 
 	/**
 	 * If TagSum is non-empty, then the resolution of this module version
@@ -119,8 +143,8 @@ type Origin struct {
 	 * the Origin is still valid (at least as far as the tags are concerned).
 	 * The exact checksum is up to the Repo implementation; see (*gitRepo).Tags.
 	 */
-	TagPrefix string `json:",omitempty"`
-	TagSum    string `json:",omitempty"`
+	TagPrefix: string
+	TagSum: string
 
 	/**
 	 * If Ref is non-empty, then the resolution of this module version
@@ -131,7 +155,7 @@ type Origin struct {
 	 * Other VCS might choose differently, but the idea is that Ref is the name
 	 * with a mutable meaning while Hash is a name with an immutable meaning.
 	 */
-	Ref string `json:",omitempty"`
+	Ref: string
 
 	/**
 	 * If RepoSum is non-empty, then the resolution of this module version
@@ -142,19 +166,31 @@ type Origin struct {
 	 * since the set of available tags is dervied from .hgtags files in those branches,
 	 * and the RepoSum is used for all module versions, available and not,
 	 */
-	RepoSum string `json:",omitempty"`
+	RepoSum: string
 }
 
 // A Tags describes the available tags in a code repository.
-type Tags struct {
-	Origin *Origin
-	List   []Tag
+export Tags
+
+export Origin
+
+export List
+
+interface Tags {
+	Origin: *Origin
+	List: []Tag
 }
 
 // A Tag describes a single tag in a code repository.
-type Tag struct {
-	Name string
-	Hash string // content hash identifying tag's content, if available
+export Tag
+
+export Name
+
+export Hash
+
+interface Tag {
+	Name: string
+	Hash: string // content hash identifying tag's content, if available
 }
 
 /**
@@ -165,7 +201,7 @@ type Tag struct {
  * We can also ignore non-semver tags, but we have to include semver
  * tags with extra suffixes, because the pseudo-version base finder uses them.
  */
-func isOriginTag(tag string) bool {
+func isOriginTag(tag: string): boolean {
 	/**
 	 * modfetch.(*codeRepo).Versions uses Canonical == tag,
 	 * but pseudo-version calculation has a weaker condition that
@@ -175,51 +211,86 @@ func isOriginTag(tag string) bool {
 	 * but tags of this form being created should be fairly rare
 	 * (and invalidate pseudo-version results anyway).
 	 */
-	c := semver.Canonical(tag)
+	var c = semver.Canonical(tag)
 	return c != "" && strings.HasPrefix(tag, c) && !module.IsPseudoVersion(tag)
 }
 
 // A RevInfo describes a single revision in a source code repository.
-type RevInfo struct {
-	Origin  *Origin
-	Name    string    // complete ID in underlying repository
-	Short   string    // shortened ID, for use in pseudo-version
-	Version string    // version used in lookup
-	Time    time.Time // commit time
-	Tags    []string  // known tags for commit
+export RevInfo
+
+export Origin
+
+export Name
+
+export Short
+
+export Version
+
+export Time
+
+export Tags
+
+interface RevInfo {
+	Origin: *Origin
+	Name: string    // complete ID in underlying repository
+	Short: string    // shortened ID, for use in pseudo-version
+	Version: string    // version used in lookup
+	Time: time.Time // commit time
+	Tags: []string  // known tags for commit
 }
 
 // UnknownRevisionError is an error equivalent to fs.ErrNotExist, but for a
 // revision rather than a file.
-type UnknownRevisionError struct {
-	Rev string
+export UnknownRevisionError
+
+export Rev
+
+interface UnknownRevisionError {
+	Rev: string
 }
 
-func (e *UnknownRevisionError) Error() string {
+export Error
+
+func (e: *UnknownRevisionError) Error(): string {
 	return "unknown revision " + e.Rev
 }
-func (UnknownRevisionError) Is(err error) bool {
+
+export Is
+
+func (_: UnknownRevisionError) Is(err: error): boolean {
 	return err == fs.ErrNotExist
 }
 
 // ErrNoCommits is an error equivalent to fs.ErrNotExist indicating that a given
 // repository or module contains no commits.
-var ErrNoCommits error = noCommitsError{}
+export ErrNoCommits
 
-type noCommitsError struct{}
+var ErrNoCommits: error = NoCommitsError{}
 
-func (noCommitsError) Error() string {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported noCommitsError type, as before the migration.
+interface NoCommitsError {}
+
+export Error
+
+func (_: NoCommitsError) Error(): string {
 	return "no commits"
 }
-func (noCommitsError) Is(err error) bool {
+
+export Is
+
+func (_: NoCommitsError) Is(err: error): boolean {
 	return err == fs.ErrNotExist
 }
 
 // AllHex reports whether the revision rev is entirely lower-case hexadecimal digits.
-func AllHex(rev string) bool {
-	for i := 0; i < len(rev); i++ {
-		c := rev[i]
-		if '0' <= c && c <= '9' || 'a' <= c && c <= 'f' {
+export AllHex
+
+func AllHex(rev: string): boolean {
+	var i = 0
+	for (; i < len(rev); i++) {
+		var c = rev[i]
+		if ('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
 			continue
 		}
 		return false
@@ -229,8 +300,10 @@ func AllHex(rev string) bool {
 
 // ShortenSHA1 shortens a SHA1 hash (40 hex digits) to the canonical length
 // used in pseudo-versions (12 hex digits).
-func ShortenSHA1(rev string) string {
-	if AllHex(rev) && len(rev) == 40 {
+export ShortenSHA1
+
+func ShortenSHA1(rev: string): string {
+	if (AllHex(rev) && len(rev) == 40) {
 		return rev[:12]
 	}
 	return rev
@@ -238,11 +311,12 @@ func ShortenSHA1(rev string) string {
 
 // WorkDir returns the name of the cached work directory to use for the
 // given repository type and name.
-func WorkDir(ctx context.Context, typ, name string) (dir, lockfile string, err error) {
-	if cfg.GKMODCACHE == "" {
-		return "", "", fmt.Errorf("neither GKPATH nor GKMODCACHE are set")
-	}
+export WorkDir
 
+func WorkDir(ctx: context.Context, typ: string, name: string): (dir: string, lockfile: string, err: error) {
+	if (cfg.GOMODCACHE == "") {
+		return "", "", fmt.Errorf("neither GOPATH nor GOMODCACHE are set")
+	}
 	/**
 	 * We name the work directory for the SHA256 hash of the type and name.
 	 * We intentionally avoid the actual name both because of possible
@@ -250,167 +324,253 @@ func WorkDir(ctx context.Context, typ, name string) (dir, lockfile string, err e
 	 * that one checkout is never nested inside another. That nesting has
 	 * led to security problems in the past.
 	 */
-	if strings.Contains(typ, ":") {
+	if (strings.Contains(typ, ":")) {
 		return "", "", fmt.Errorf("codehost.WorkDir: type cannot contain colon")
 	}
-	key := typ + ":" + name
-	dir = filepath.Join(cfg.GKMODCACHE, "cache/vcs", fmt.Sprintf("%x", sha256.Sum256([]byte(key))))
-
-	xLog, buildX := cfg.BuildXWriter(ctx)
-	if buildX {
+	var key = typ + ":" + name
+	dir = filepath.Join(cfg.GOMODCACHE, "cache/vcs", fmt.Sprintf("%x", sha256.Sum256([]byte(key))))
+	var xLog, buildX = cfg.BuildXWriter(ctx)
+	if (buildX) {
 		fmt.Fprintf(xLog, "mkdir -p %s # %s %s\n", filepath.Dir(dir), typ, name)
 	}
-	if err := os.MkdirAll(filepath.Dir(dir), 0777); err != nil {
+	err = os.MkdirAll(filepath.Dir(dir), 0777)
+	if (err != null) {
 		return "", "", err
 	}
-
 	lockfile = dir + ".lock"
-	if buildX {
+	if (buildX) {
 		fmt.Fprintf(xLog, "# lock %s\n", lockfile)
 	}
-
-	unlock, err := lockedfile.MutexAt(lockfile).Lock()
-	if err != nil {
+	var unlock, err_1 = lockedfile.MutexAt(lockfile).Lock()
+	err = err_1
+	if (err != null) {
 		return "", "", fmt.Errorf("codehost.WorkDir: can't find or create lock file: %v", err)
 	}
 	defer unlock()
-
-	data, err := os.ReadFile(dir + ".info")
-	info, err2 := os.Stat(dir)
-	if err == nil && err2 == nil && info.IsDir() {
+	var data, err_2 = os.ReadFile(dir + ".info")
+	err = err_2
+	var info, err2 = os.Stat(dir)
+	if (err == null && err2 == null && info.IsDir()) {
 		// Info file and directory both already exist: reuse.
-		have := strings.TrimSuffix(string(data), "\n")
-		if have != key {
+		var have = strings.TrimSuffix(string(data), "\n")
+		if (have != key) {
 			return "", "", fmt.Errorf("%s exists with wrong content (have %q want %q)", dir+".info", have, key)
 		}
-		if buildX {
+		if (buildX) {
 			fmt.Fprintf(xLog, "# %s for %s %s\n", dir, typ, name)
 		}
-		return dir, lockfile, nil
+		return dir, lockfile, null
 	}
-
 	// Info file or directory missing. Start from scratch.
-	if xLog != nil {
+	if (xLog != null) {
 		fmt.Fprintf(xLog, "mkdir -p %s # %s %s\n", dir, typ, name)
 	}
 	os.RemoveAll(dir)
-	if err := os.MkdirAll(dir, 0777); err != nil {
+	err = os.MkdirAll(dir, 0777)
+	if (err != null) {
 		return "", "", err
 	}
-	if err := os.WriteFile(dir+".info", []byte(key), 0666); err != nil {
+	err = os.WriteFile(dir+".info", []byte(key), 0666)
+	if (err != null) {
 		os.RemoveAll(dir)
 		return "", "", err
 	}
-	return dir, lockfile, nil
+	return dir, lockfile, null
 }
 
-type RunError struct {
-	Cmd      string
-	Err      error
-	Stderr   []byte
-	HelpText string
+export RunError
+
+export Cmd
+
+export Err
+
+export Stderr
+
+export HelpText
+
+interface RunError {
+	Cmd: string
+	Err: error
+	Stderr: []byte
+	HelpText: string
 }
 
-func (e *RunError) Error() string {
-	text := e.Cmd + ": " + e.Err.Error()
-	stderr := bytes.TrimRight(e.Stderr, "\n")
-	if len(stderr) > 0 {
+export Error
+
+func (e: *RunError) Error(): string {
+	var text = e.Cmd + ": " + e.Err.Error()
+	var stderr = bytes.TrimRight(e.Stderr, "\n")
+	if (len(stderr) > 0) {
 		text += ":\n\t" + strings.ReplaceAll(string(stderr), "\n", "\n\t")
 	}
-	if len(e.HelpText) > 0 {
+	if (len(e.HelpText) > 0) {
 		text += "\n" + e.HelpText
 	}
 	return text
 }
 
-var dirLock sync.Map
-
-type RunArgs struct {
-	cmdline []any    // the command to run
-	dir     string   // the directory to run the command in
-	local   bool     // true if the VCS information is local
-	env     []string // environment variables for the command
-	stdin   io.Reader
-}
+var dirLock: sync.Map
 
 /**
- * Run runs the command line in the given directory
- * (an empty dir means the current directory).
- * It returns the standard output and, for a non-zero exit,
- * a *RunError indicating the command, exit status, and standard error.
- * Standard error is unavailable for commands that exit successfully.
+ * run executes cmd in dir and returns its standard output.
+ *
+ * On failure, run returns the output collected so far and a *RunError.
  */
-func Run(ctx context.Context, dir string, cmdline ...any) ([]byte, error) {
-	return run(ctx, RunArgs{cmdline: cmdline, dir: dir})
-}
-
-// RunWithArgs is the same as Run but it also accepts additional arguments.
-func RunWithArgs(ctx context.Context, args RunArgs) ([]byte, error) {
-	return run(ctx, args)
-}
-
-// bashQuoter escapes characters that have special meaning in double-quoted strings in the bash shell.
-// See https://www.gnu.org/software/bash/manual/html_node/Double-Quotes.html.
-var bashQuoter = strings.NewReplacer(`"`, `\"`, `$`, `\$`, "`", "\\`", `\`, `\\`)
-
-func run(ctx context.Context, args RunArgs) ([]byte, error) {
-	if args.dir != "" {
-		muIface, ok := dirLock.Load(args.dir)
-		if !ok {
-			muIface, _ = dirLock.LoadOrStore(args.dir, new(sync.Mutex))
+func run(ctx: context.Context, dir: string, cmd: *vcscmd.Command, env: ...string): (outResult: []byte, errResult: error) {
+	var argv, err = cmd.Build()
+	if (err != null) {
+		return null, &RunError{
+			Cmd: strings.Join(argv, " ") + " in " + dir,
+			Err: err,
 		}
-		mu := muIface.(*sync.Mutex)
+	}
+	if (cfg.RestrictedBuild()) {
+		return null, fmt.Errorf("VCS command %s is not allowed when GORESTRICTEDBUILD=1", argv[0])
+	}
+	if (dir != "") {
+		var muIface, ok = dirLock.Load(dir)
+		if (!ok) {
+			muIface, _ = dirLock.LoadOrStore(dir, new(sync.Mutex))
+		}
+		var mu = muIface.(*sync.Mutex)
 		mu.Lock()
 		defer mu.Unlock()
 	}
-
-	cmd := str.StringList(args.cmdline...)
-	if xLog, ok := cfg.BuildXWriter(ctx); ok {
-		text := new(strings.Builder)
-		if args.dir != "" {
+	var xLog, ok = cfg.BuildXWriter(ctx)
+	if (ok) {
+		var text = new(strings.Builder)
+		if (dir != "") {
 			text.WriteString("cd ")
-			text.WriteString(args.dir)
+			text.WriteString(dir)
 			text.WriteString("; ")
 		}
-		for i, arg := range cmd {
-			if i > 0 {
+		var i: int
+		var arg: string
+		for (i, arg = range argv) {
+			if (i > 0) {
 				text.WriteByte(' ')
 			}
-			switch {
-			case strings.ContainsAny(arg, "'"):
+			switch () {
+			case strings.ContainsAny(arg, "'"): {
 				// Quote args that could be mistaken for quoted args.
 				text.WriteByte('"')
 				text.WriteString(bashQuoter.Replace(arg))
 				text.WriteByte('"')
-			case strings.ContainsAny(arg, "$`\\*?[\"\t\n\v\f\r \u0085\u00a0"):
+			}
+			case strings.ContainsAny(arg, "$`\\*?[\"\t\n\v\f\r \u0085\u00a0"): {
 				// Quote args that contain special characters, glob patterns, or spaces.
 				text.WriteByte('\'')
 				text.WriteString(arg)
 				text.WriteByte('\'')
-			default:
+			}
+			default: {
 				text.WriteString(arg)
+			}
 			}
 		}
 		fmt.Fprintf(xLog, "%s\n", text)
-		start := time.Now()
+		var start = time.Now()
 		defer func() {
 			fmt.Fprintf(xLog, "%.3fs # %s\n", time.Since(start).Seconds(), text)
 		}()
 	}
-	// TODO: Impose limits on command output size.
-	// TODO: Set environment to get English error messages.
-	var stderr bytes.Buffer
-	var stdout bytes.Buffer
-	c := exec.CommandContext(ctx, cmd[0], cmd[1:]...)
-	c.Cancel = func() error { return c.Process.Signal(os.Interrupt) }
-	c.Dir = args.dir
-	c.Stdin = args.stdin
+	/**
+	 * TODO: Impose limits on command output size.
+	 * TODO: Set environment to get English error messages.
+	 */
+	var stderr: bytes.Buffer
+	var stdout: bytes.Buffer
+	var c = exec.CommandContext(ctx, argv[0], argv[1:]...)
+	c.Cancel = func(): error { return c.Process.Signal(os.Interrupt) }
+	c.Dir = dir
 	c.Stderr = &stderr
 	c.Stdout = &stdout
-	c.Env = append(c.Environ(), args.env...)
-	err := c.Run()
-	if err != nil {
-		err = &RunError{Cmd: strings.Join(cmd, " ") + " in " + args.dir, Stderr: stderr.Bytes(), Err: err}
+	c.Env = append(c.Environ(), env...)
+	if (argv[0] == "hg") {
+		// Match internal/vcs: do not let user defaults change command semantics.
+		c.Env = append(c.Env, "HGPLAIN=+strictflags")
 	}
-	return stdout.Bytes(), err
+	err = c.Run()
+	if (err != null) {
+		return stdout.Bytes(), &RunError{
+			Cmd:    strings.Join(argv, " ") + " in " + dir,
+			Stderr: stderr.Bytes(),
+			Err:    err,
+		}
+	}
+	return stdout.Bytes(), null
+}
+
+/**
+ * bashQuoter escapes characters that have special meaning in double-quoted strings in the bash shell.
+ * See https://www.gnu.org/software/bash/manual/html_node/Double-Quotes.html.
+ */
+var bashQuoter = strings.NewReplacer(`"`, `\"`, `$`, `\$`, "`", "\\`", `\`, `\\`)
+
+// Migration note: shape fields have no struct-tag spelling, so JSON
+// encoding of the tagged types in this package goes through a
+// reflect.StructOf twin carrying the original field tags.
+func taggedTwinType(v: any, tags: map[string]string): reflect.Type {
+	var rt = reflect.TypeOf(v)
+	if (rt.Kind() == reflect.Pointer) {
+		rt = rt.Elem()
+	}
+	var fields = make([]reflect.StructField, 0, rt.NumField())
+	var i = 0
+	for (; i < rt.NumField(); i++) {
+		var f = rt.Field(i)
+		if (f.PkgPath != "") {
+			continue
+		}
+		var sf = reflect.StructField{Name: f.Name, Type: f.Type}
+		var tag, ok = tags[f.Name]
+		if (ok) {
+			sf.Tag = reflect.StructTag(tag)
+		}
+		fields = append(fields, sf)
+	}
+	return reflect.StructOf(fields)
+}
+
+func marshalTagged(v: any, tags: map[string]string): (outResult: []byte, errResult: error) {
+	var rv = reflect.ValueOf(v)
+	if (rv.Kind() == reflect.Pointer) {
+		if (rv.IsNil()) {
+			return []byte("null"), null
+		}
+		rv = rv.Elem()
+	}
+	var twin = reflect.New(taggedTwinType(v, tags)).Elem()
+	var i = 0
+	for (; i < twin.NumField(); i++) {
+		twin.Field(i).Set(rv.FieldByName(twin.Type().Field(i).Name))
+	}
+	return json.Marshal(twin.Interface())
+}
+
+func unmarshalTagged(data: []byte, v: any, tags: map[string]string): error {
+	var twin = reflect.New(taggedTwinType(v, tags))
+	var err = json.Unmarshal(data, twin.Interface())
+	if (err != null) {
+		return err
+	}
+	var rv = reflect.ValueOf(v).Elem()
+	var tv = twin.Elem()
+	var i = 0
+	for (; i < tv.NumField(); i++) {
+		rv.FieldByName(tv.Type().Field(i).Name).Set(tv.Field(i))
+	}
+	return null
+}
+
+export MarshalJSON
+
+func (v: *Origin) MarshalJSON(): (outResult: []byte, errResult: error) {
+	return marshalTagged(v, map[string]string{"VCS": "json:\",omitempty\"", "URL": "json:\",omitempty\"", "Subdir": "json:\",omitempty\"", "Hash": "json:\",omitempty\"", "TagPrefix": "json:\",omitempty\"", "TagSum": "json:\",omitempty\"", "Ref": "json:\",omitempty\"", "RepoSum": "json:\",omitempty\""})
+}
+
+export UnmarshalJSON
+
+func (v: *Origin) UnmarshalJSON(data: []byte): error {
+	return unmarshalTagged(data, v, map[string]string{"VCS": "json:\",omitempty\"", "URL": "json:\",omitempty\"", "Subdir": "json:\",omitempty\"", "Hash": "json:\",omitempty\"", "TagPrefix": "json:\",omitempty\"", "TagSum": "json:\",omitempty\"", "Ref": "json:\",omitempty\"", "RepoSum": "json:\",omitempty\""})
 }

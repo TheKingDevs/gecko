@@ -1,37 +1,34 @@
 // Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package modcmd
 
-import (
-	"bytes"
-	"context"
-	"errors"
-	"fmt"
-	"gecko/build"
-	"io"
-	"io/fs"
-	"os"
-	"path"
-	"path/filepath"
-	"sort"
-	"strings"
-
-	"cmd/gecko/internal/base"
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/fsys"
-	"cmd/gecko/internal/gkver"
-	"cmd/gecko/internal/imports"
-	"cmd/gecko/internal/load"
-	"cmd/gecko/internal/modload"
-	"cmd/gecko/internal/str"
-
-	"golang.org/x/mod/module"
-)
+import bytes from "bytes"
+import base from "cmd/go/internal/base"
+import build from "cmd/go/internal/build"
+import cfg from "cmd/go/internal/cfg"
+import fsys from "cmd/go/internal/fsys"
+import gover from "cmd/go/internal/gover"
+import imports from "cmd/go/internal/imports"
+import load from "cmd/go/internal/load"
+import modload from "cmd/go/internal/modload"
+import str from "cmd/go/internal/str"
+import vetfile from "cmd/go/internal/vetfile"
+import context from "context"
+import errors from "errors"
+import fmt from "fmt"
+import modfile from "golang.org/x/mod/modfile"
+import module from "golang.org/x/mod/module"
+import io from "io"
+import fs from "io/fs"
+import os from "os"
+import path from "path"
+import filepath from "path/filepath"
+import sort from "sort"
+import strings from "strings"
 
 var cmdVendor = &base.Command{
-	UsageLine: "gecko mod vendor [-e] [-v] [-o outdir]",
+	UsageLine: "go mod vendor [-e] [-v] [-o outdir]",
 	Short:     "make vendored copy of dependencies",
 	Long: `
 Vendor resets the main module's vendor directory to include all packages
@@ -49,14 +46,15 @@ path instead of "vendor". The go command can only use a vendor directory
 named "vendor" within the module root directory, so this flag is
 primarily useful for other tools.
 
-See https://github.com/TheKingDevs/gecko/ref/mod#go-mod-vendor for more about 'gecko mod vendor'.
+See https://go.dev/ref/mod#go-mod-vendor for more about 'go mod vendor'.
 	`,
 	Run: runVendor,
 }
 
 var (
-	vendorE bool   // if true, report errors but proceed anyway
-	vendorO string // if set, overrides the default output directory
+	vendorE: boolean   // if true, report errors but proceed anyway
+	vendorO: string // if set, overrides the default output directory
+
 )
 
 func init() {
@@ -67,205 +65,212 @@ func init() {
 	base.AddModCommonFlags(&cmdVendor.Flag)
 }
 
-func runVendor(ctx context.Context, cmd *base.Command, args []string) {
-	moduleLoader := modload.NewLoader()
+func runVendor(ctx: context.Context, cmd: *base.Command, args: []string) {
+	var moduleLoader = modload.NewLoader()
 	moduleLoader.InitWorkfile()
-	if modload.WorkFilePath(moduleLoader) != "" {
-		base.Fatalf("go: 'gecko mod vendor' cannot be run in workspace mode. Run 'gecko work vendor' to vendor the workspace or set 'GKWORK=off' to exit workspace mode.")
+	if (modload.WorkFilePath(moduleLoader) != "") {
+		base.Fatalf("go: 'go mod vendor' cannot be run in workspace mode. Run 'go work vendor' to vendor the workspace or set 'GOWORK=off' to exit workspace mode.")
 	}
 	RunVendor(moduleLoader, ctx, vendorE, vendorO, args)
 }
 
-func RunVendor(ld *modload.Loader, ctx context.Context, vendorE bool, vendorO string, args []string) {
-	if len(args) != 0 {
-		base.Fatalf("go: 'gecko mod vendor' accepts no arguments")
+export RunVendor
+
+func RunVendor(ld: *modload.Loader, ctx: context.Context, vendorE: boolean, vendorO: string, args: []string) {
+	if (len(args) != 0) {
+		base.Fatalf("go: 'go mod vendor' accepts no arguments")
 	}
 	ld.ForceUseModules = true
 	ld.RootMode = modload.NeedRoot
-
-	loadOpts := modload.PackageOpts{
+	var loadOpts = modload.PackageOpts{
 		Tags:                     imports.AnyTags(),
-		VendorModulesInGKROOTSrc: true,
+		VendorModulesInGOROOTSrc: true,
 		ResolveMissingImports:    true,
 		UseVendorAll:             true,
 		AllowErrors:              vendorE,
 		SilenceMissingStdImports: true,
 	}
-	_, pkgs := modload.LoadPackages(ld, ctx, loadOpts, "all")
-
-	var vdir string
-	switch {
-	case filepath.IsAbs(vendorO):
+	var _, pkgs = modload.LoadPackages(ld, ctx, loadOpts, "all")
+	var vdir: string
+	switch () {
+	case filepath.IsAbs(vendorO): {
 		vdir = vendorO
-	case vendorO != "":
+	}
+	case vendorO != "": {
 		vdir = filepath.Join(base.Cwd(), vendorO)
-	default:
+	}
+	default: {
 		vdir = filepath.Join(modload.VendorDir(ld))
 	}
-	if err := os.RemoveAll(vdir); err != nil {
+	}
+	var err = os.RemoveAll(vdir)
+	if (err != null) {
 		base.Fatal(err)
 	}
-
-	modpkgs := make(map[module.Version][]string)
-	for _, pkg := range pkgs {
-		m := ld.PackageModule(pkg)
-		if m.Path == "" || ld.MainModules.Contains(m.Path) {
+	var modpkgs = make(map[module.Version][]string)
+	var pkg: string
+	for (_, pkg = range pkgs) {
+		var m = ld.PackageModule(pkg)
+		if (m.Path == "" || ld.MainModules.Contains(m.Path)) {
 			continue
 		}
 		modpkgs[m] = append(modpkgs[m], pkg)
 	}
 	checkPathCollisions(modpkgs)
-
-	includeAllReplacements := false
-	includeGoVersions := false
-	isExplicit := map[module.Version]bool{}
-	gv := ld.MainModules.GoVersion(ld)
-	if gkver.Compare(gv, "1.14") >= 0 && (ld.FindGoWork(base.Cwd()) != "" || modload.ModFile(ld).Gecko != nil) {
+	var includeAllReplacements = false
+	var includeGoVersions = false
+	var isExplicit = map[module.Version]boolean{}
+	var gv = ld.MainModules.GoVersion(ld)
+	if (gover.Compare(gv, "1.14") >= 0 && (ld.FindGoWork(base.Cwd()) != "" || modload.ModFile(ld).Gecko != null)) {
 		/**
 		 * If the Gecko version is at least 1.14, annotate all explicit 'require' and
 		 * 'replace' targets found in the go.mod file so that we can perform a
 		 * stronger consistency check when -mod=vendor is set.
 		 */
-		for _, m := range ld.MainModules.Versions() {
-			if modFile := ld.MainModules.ModFile(m); modFile != nil {
-				for _, r := range modFile.Require {
+		var m: module.Version
+		for (_, m = range ld.MainModules.Versions()) {
+			var modFile = ld.MainModules.ModFile(m)
+			if (modFile != null) {
+				var r: *modfile.Require
+				for (_, r = range modFile.Require) {
 					isExplicit[r.Mod] = true
 				}
 			}
 		}
 		includeAllReplacements = true
 	}
-	if gkver.Compare(gv, "1.17") >= 0 {
+	if (gover.Compare(gv, "1.17") >= 0) {
 		// If the Gecko version is at least 1.17, annotate all modules with their
 		// 'go' version directives.
 		includeGoVersions = true
 	}
-
-	var vendorMods []module.Version
-	for m := range isExplicit {
+	var vendorMods: []module.Version
+	var m: module.Version
+	for (m = range isExplicit) {
 		vendorMods = append(vendorMods, m)
 	}
-	for m := range modpkgs {
-		if !isExplicit[m] {
+	for (m = range modpkgs) {
+		if (!isExplicit[m]) {
 			vendorMods = append(vendorMods, m)
 		}
 	}
-	gkver.ModSort(vendorMods)
-
+	gover.ModSort(vendorMods)
 	var (
-		buf bytes.Buffer
-		w   io.Writer = &buf
+		buf: bytes.Buffer
+		w: io.Writer = &buf
+
 	)
-	if cfg.BuildV {
+	if (cfg.BuildV) {
 		w = io.MultiWriter(&buf, os.Stderr)
 	}
-
-	if ld.MainModules.WorkFile() != nil {
+	if (ld.MainModules.WorkFile() != null) {
 		fmt.Fprintf(w, "## workspace\n")
 	}
-
-	replacementWritten := make(map[module.Version]bool)
-	for _, m := range vendorMods {
-		replacement := modload.Replacement(ld, m)
-		line := moduleLine(m, replacement)
+	var replacementWritten = make(map[module.Version]boolean)
+	for (_, m = range vendorMods) {
+		var replacement = modload.Replacement(ld, m)
+		var line = moduleLine(m, replacement)
 		replacementWritten[m] = true
 		io.WriteString(w, line)
-
-		goVersion := ""
-		if includeGoVersions {
+		var goVersion = ""
+		if (includeGoVersions) {
 			goVersion = modload.ModuleInfo(ld, ctx, m.Path).GoVersion
 		}
-		switch {
-		case isExplicit[m] && goVersion != "":
+		switch () {
+		case isExplicit[m] && goVersion != "": {
 			fmt.Fprintf(w, "## explicit; go %s\n", goVersion)
-		case isExplicit[m]:
+		}
+		case isExplicit[m]: {
 			io.WriteString(w, "## explicit\n")
-		case goVersion != "":
+		}
+		case goVersion != "": {
 			fmt.Fprintf(w, "## go %s\n", goVersion)
 		}
-
-		pkgs := modpkgs[m]
+		}
+		var pkgs = modpkgs[m]
 		sort.Strings(pkgs)
-		for _, pkg := range pkgs {
+		var pkg: string
+		for (_, pkg = range pkgs) {
 			fmt.Fprintf(w, "%s\n", pkg)
 			vendorPkg(ld, vdir, pkg)
 		}
 	}
-
-	if includeAllReplacements {
+	if (includeAllReplacements) {
 		/**
 		 * Record unused and wildcard replacements at the end of the modules.txt file:
 		 * without access to the complete build list, the consumer of the vendor
 		 * directory can't otherwise determine that those replacements had no effect.
 		 */
-		for _, m := range ld.MainModules.Versions() {
-			if workFile := ld.MainModules.WorkFile(); workFile != nil {
-				for _, r := range workFile.Replace {
-					if replacementWritten[r.Old] {
+		var m: module.Version
+		for (_, m = range ld.MainModules.Versions()) {
+			var workFile = ld.MainModules.WorkFile()
+			if (workFile != null) {
+				var r: *modfile.Replace
+				for (_, r = range workFile.Replace) {
+					if (replacementWritten[r.Old]) {
 						// We already recorded this replacement.
 						continue
 					}
 					replacementWritten[r.Old] = true
-
-					line := moduleLine(r.Old, r.New)
+					var line = moduleLine(r.Old, r.New)
 					buf.WriteString(line)
-					if cfg.BuildV {
+					if (cfg.BuildV) {
 						os.Stderr.WriteString(line)
 					}
 				}
 			}
-			if modFile := ld.MainModules.ModFile(m); modFile != nil {
-				for _, r := range modFile.Replace {
-					if replacementWritten[r.Old] {
+			var modFile = ld.MainModules.ModFile(m)
+			if (modFile != null) {
+				var r: *modfile.Replace
+				for (_, r = range modFile.Replace) {
+					if (replacementWritten[r.Old]) {
 						// We already recorded this replacement.
 						continue
 					}
 					replacementWritten[r.Old] = true
-					rNew := modload.Replacement(ld, r.Old)
-					if rNew == (module.Version{}) {
+					var rNew = modload.Replacement(ld, r.Old)
+					if (rNew == (module.Version{})) {
 						// There is no replacement. Don't try to write it.
 						continue
 					}
-
-					line := moduleLine(r.Old, rNew)
+					var line = moduleLine(r.Old, rNew)
 					buf.WriteString(line)
-					if cfg.BuildV {
+					if (cfg.BuildV) {
 						os.Stderr.WriteString(line)
 					}
 				}
 			}
 		}
 	}
-
-	if buf.Len() == 0 {
+	if (buf.Len() == 0) {
 		fmt.Fprintf(os.Stderr, "go: no dependencies to vendor\n")
 		return
 	}
-
-	if err := os.MkdirAll(vdir, 0777); err != nil {
+	err = os.MkdirAll(vdir, 0777)
+	if (err != null) {
 		base.Fatal(err)
 	}
-
-	if err := os.WriteFile(filepath.Join(vdir, "modules.txt"), buf.Bytes(), 0666); err != nil {
+	err = os.WriteFile(filepath.Join(vdir, "modules.txt"), buf.Bytes(), 0666)
+	if (err != null) {
 		base.Fatal(err)
 	}
 }
 
-func moduleLine(m, r module.Version) string {
-	b := new(strings.Builder)
+func moduleLine(m: module.Version, r: module.Version): string {
+	var b = new(strings.Builder)
 	b.WriteString("# ")
 	b.WriteString(m.Path)
-	if m.Version != "" {
+	if (m.Version != "") {
 		b.WriteString(" ")
 		b.WriteString(m.Version)
 	}
-	if r.Path != "" {
-		if str.HasFilePathPrefix(filepath.Clean(r.Path), "vendor") {
+	if (r.Path != "") {
+		if (str.HasFilePathPrefix(filepath.Clean(r.Path), "vendor")) {
 			base.Fatalf("go: replacement path %s inside vendor directory", r.Path)
 		}
 		b.WriteString(" => ")
 		b.WriteString(r.Path)
-		if r.Version != "" {
+		if (r.Version != "") {
 			b.WriteString(" ")
 			b.WriteString(r.Version)
 		}
@@ -274,13 +279,13 @@ func moduleLine(m, r module.Version) string {
 	return b.String()
 }
 
-func vendorPkg(s *modload.Loader, vdir, pkg string) {
-	src, realPath, _ := modload.Lookup(s, "", false, pkg)
-	if src == "" {
+func vendorPkg(s: *modload.Loader, vdir: string, pkg: string) {
+	var src, realPath, _ = modload.Lookup(s, "", false, pkg)
+	if (src == "") {
 		base.Errorf("internal error: no pkg for %s\n", pkg)
 		return
 	}
-	if realPath != pkg {
+	if (realPath != pkg) {
 		/**
 		 * TODO(#26904): Revisit whether this behavior still makes sense.
 		 * This should actually be impossible today, because the import map is the
@@ -293,21 +298,20 @@ func vendorPkg(s *modload.Loader, vdir, pkg string) {
 		 */
 		fmt.Fprintf(os.Stderr, "warning: %s imported as both %s and %s; making two copies.\n", realPath, realPath, pkg)
 	}
-
-	copiedFiles := make(map[string]bool)
-	dst := filepath.Join(vdir, pkg)
-	matcher := func(dir string, info fs.DirEntry) bool {
-		goVersion := s.MainModules.GoVersion(s)
+	var copiedFiles = make(map[string]boolean)
+	var dst = filepath.Join(vdir, pkg)
+	var matcher = func(dir: string, info: fs.DirEntry): boolean {
+		var goVersion = s.MainModules.GoVersion(s)
 		return matchPotentialSourceFile(dir, info, goVersion)
 	}
 	copyDir(dst, src, matcher, copiedFiles)
-	if m := s.PackageModule(realPath); m.Path != "" {
+	var m = s.PackageModule(realPath)
+	if (m.Path != "") {
 		copyMetadata(m.Path, realPath, dst, src, copiedFiles)
 	}
-
-	ctx := build.Default
+	var ctx = build.Default
 	ctx.UseAllFiles = true
-	bp, err := ctx.ImportDir(src, build.IgnoreVendor)
+	var bp, err = ctx.ImportDir(src, build.IgnoreVendor)
 	/**
 	 * Because UseAllFiles is set on the build.Context, it's possible ta get
 	 * a MultiplePackageError on an otherwise valid package: the package could
@@ -319,17 +323,18 @@ func vendorPkg(s *modload.Loader, vdir, pkg string) {
 	 * need to figure this out when we switch to PackagesAndErrors as per the
 	 * TODO above.
 	 */
-	var multiplePackageError *build.MultiplePackageError
-	var noGoError *build.NoGoError
-	if err != nil {
-		if errors.As(err, &noGoError) {
+	var multiplePackageError: *build.MultiplePackageError
+	var noGoError: *build.NoGoError
+	if (err != null) {
+		if (errors.As(err, &noGoError)) {
 			return // No source files in this package are built. Skip embeds in ignored files.
-		} else if !errors.As(err, &multiplePackageError) { // multiplePackageErrors are OK, but others are not.
+		} else if (!errors.As(err, &multiplePackageError)) {
+			// multiplePackageErrors are OK, but others are not.
 			base.Fatalf("internal error: failed to find embedded files of %s: %v\n", pkg, err)
 		}
 	}
-	var embedPatterns []string
-	if gkver.Compare(s.MainModules.GoVersion(s), "1.22") >= 0 {
+	var embedPatterns: []string
+	if (gover.Compare(s.MainModules.GoVersion(s), "1.22") >= 0) {
 		embedPatterns = bp.EmbedPatterns
 	} else {
 		/**
@@ -339,44 +344,49 @@ func vendorPkg(s *modload.Loader, vdir, pkg string) {
 		 */
 		embedPatterns = str.StringList(bp.EmbedPatterns, bp.TestEmbedPatterns, bp.XTestEmbedPatterns)
 	}
-	embeds, err := load.ResolveEmbed(bp.Dir, embedPatterns)
-	if err != nil {
-		format := "go: resolving embeds in %s: %v\n"
-		if vendorE {
+	var embeds, err_1 = load.ResolveEmbed(bp.Dir, embedPatterns)
+	err = err_1
+	if (err != null) {
+		var format = "go: resolving embeds in %s: %v\n"
+		if (vendorE) {
 			fmt.Fprintf(os.Stderr, format, pkg, err)
 		} else {
 			base.Errorf(format, pkg, err)
 		}
 		return
 	}
-	for _, embed := range embeds {
-		embedDst := filepath.Join(dst, embed)
-		if copiedFiles[embedDst] {
+	var embed: string
+	for (_, embed = range embeds) {
+		var embedDst = filepath.Join(dst, embed)
+		if (copiedFiles[embedDst]) {
 			continue
 		}
-
 		// Copy the file as is done by copyDir below.
-		err := func() error {
-			r, err := os.Open(filepath.Join(src, embed))
-			if err != nil {
+		var err = func(): error {
+			var r, err = os.Open(filepath.Join(src, embed))
+			if (err != null) {
 				return err
 			}
 			defer r.Close()
-			if err := os.MkdirAll(filepath.Dir(embedDst), 0777); err != nil {
+			err = os.MkdirAll(filepath.Dir(embedDst), 0777)
+			if (err != null) {
 				return err
 			}
-			w, err := os.Create(embedDst)
-			if err != nil {
+			var w, err_2 = os.Create(embedDst)
+			err = err_2
+			if (err != null) {
 				return err
 			}
-			if _, err := io.Copy(w, r); err != nil {
+			var _, err_3 = io.Copy(w, r)
+			err = err_3
+			if (err != null) {
 				w.Close()
 				return err
 			}
 			return w.Close()
 		}()
-		if err != nil {
-			if vendorE {
+		if (err != null) {
+			if (vendorE) {
 				fmt.Fprintf(os.Stderr, "go: %v\n", err)
 			} else {
 				base.Error(err)
@@ -385,25 +395,28 @@ func vendorPkg(s *modload.Loader, vdir, pkg string) {
 	}
 }
 
-type metakey struct {
-	modPath string
-	dst     string
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported metakey type, as before the migration.
+interface Metakey {
+	modPath: string
+	dst: string
 }
 
-var copiedMetadata = make(map[metakey]bool)
+var copiedMetadata = make(map[Metakey]boolean)
 
 // copyMetadata copies metadata files from parents of src to parents of dst,
 // stopping after processing the src parent for modPath.
-func copyMetadata(modPath, pkg, dst, src string, copiedFiles map[string]bool) {
-	for parent := 0; ; parent++ {
-		if copiedMetadata[metakey{modPath, dst}] {
+func copyMetadata(modPath: string, pkg: string, dst: string, src: string, copiedFiles: map[string]boolean) {
+	var parent = 0
+	for (; ; parent++) {
+		if (copiedMetadata[Metakey{modPath, dst}]) {
 			break
 		}
-		copiedMetadata[metakey{modPath, dst}] = true
-		if parent > 0 {
+		copiedMetadata[Metakey{modPath, dst}] = true
+		if (parent > 0) {
 			copyDir(dst, src, matchMetadata, copiedFiles)
 		}
-		if modPath == pkg {
+		if (modPath == pkg) {
 			break
 		}
 		pkg = path.Dir(pkg)
@@ -434,10 +447,15 @@ var metaPrefixes = []string{
 }
 
 // matchMetadata reports whether info is a metadata file.
-func matchMetadata(dir string, info fs.DirEntry) bool {
-	name := info.Name()
-	for _, p := range metaPrefixes {
-		if strings.HasPrefix(name, p) {
+func matchMetadata(dir: string, info: fs.DirEntry): boolean {
+	var name = info.Name()
+	// go.vet file? (see [vetfile.EnclosingDirs])
+	if (cfg.Experiment.VetFiles && name == vetfile.Name) {
+		return true
+	}
+	var p: string
+	for (_, p = range metaPrefixes) {
+		if (strings.HasPrefix(name, p)) {
 			return true
 		}
 	}
@@ -445,12 +463,12 @@ func matchMetadata(dir string, info fs.DirEntry) bool {
 }
 
 // matchPotentialSourceFile reports whether info may be relevant to a build operation.
-func matchPotentialSourceFile(dir string, info fs.DirEntry, goVersion string) bool {
-	if strings.HasSuffix(info.Name(), "_test.gk") {
+func matchPotentialSourceFile(dir: string, info: fs.DirEntry, goVersion: string): boolean {
+	if (strings.HasSuffix(info.Name(), "_test.go")) {
 		return false
 	}
-	if info.Name() == "go.mod" || info.Name() == "go.sum" {
-		if gkver.Compare(goVersion, "1.17") >= 0 {
+	if (info.Name() == "go.mod" || info.Name() == "go.sum") {
+		if (gover.Compare(goVersion, "1.17") >= 0) {
 			/**
 			 * As of Gecko 1.17, we strip go.mod and go.sum files from dependency modules.
 			 * Otherwise, 'go' commands invoked within the vendor subtree may misidentify
@@ -460,56 +478,61 @@ func matchPotentialSourceFile(dir string, info fs.DirEntry, goVersion string) bo
 			return false
 		}
 	}
-	if strings.HasSuffix(info.Name(), ".gk") {
-		f, err := fsys.Open(filepath.Join(dir, info.Name()))
-		if err != nil {
+	if (strings.HasSuffix(info.Name(), ".go")) {
+		var f, err = fsys.Open(filepath.Join(dir, info.Name()))
+		if (err != null) {
 			base.Fatal(err)
 		}
 		defer f.Close()
-
-		content, err := imports.ReadImports(f, false, nil)
-		if err == nil && !imports.ShouldBuild(content, imports.AnyTags()) {
+		var content, err_4 = imports.ReadImports(f, false, null)
+		err = err_4
+		if (err == null && !imports.ShouldBuild(content, imports.AnyTags())) {
 			// The file is explicitly tagged "ignore", so it can't affect the build.
 			// Leave it out.
 			return false
 		}
 		return true
 	}
-
 	// We don't know anything about this file, so optimistically assume that it is
 	// needed.
 	return true
 }
 
 // copyDir copies all regular files satisfying match(info) from src to dst.
-func copyDir(dst, src string, match func(dir string, info fs.DirEntry) bool, copiedFiles map[string]bool) {
-	files, err := os.ReadDir(src)
-	if err != nil {
+func copyDir(dst: string, src: string, match: func(dir: string, info: fs.DirEntry): boolean, copiedFiles: map[string]boolean) {
+	var files, err = os.ReadDir(src)
+	if (err != null) {
 		base.Fatal(err)
 	}
-	if err := os.MkdirAll(dst, 0777); err != nil {
+	err = os.MkdirAll(dst, 0777)
+	if (err != null) {
 		base.Fatal(err)
 	}
-	for _, file := range files {
-		if file.IsDir() || !file.Type().IsRegular() || !match(src, file) {
+	var file: os.DirEntry
+	for (_, file = range files) {
+		if (file.IsDir() || !file.Type().IsRegular() || !match(src, file)) {
 			continue
 		}
 		copiedFiles[file.Name()] = true
-		r, err := os.Open(filepath.Join(src, file.Name()))
-		if err != nil {
+		var r, err = os.Open(filepath.Join(src, file.Name()))
+		if (err != null) {
 			base.Fatal(err)
 		}
-		dstPath := filepath.Join(dst, file.Name())
+		var dstPath = filepath.Join(dst, file.Name())
 		copiedFiles[dstPath] = true
-		w, err := os.Create(dstPath)
-		if err != nil {
+		var w, err_5 = os.Create(dstPath)
+		err = err_5
+		if (err != null) {
 			base.Fatal(err)
 		}
-		if _, err := io.Copy(w, r); err != nil {
+		var _, err_6 = io.Copy(w, r)
+		err = err_6
+		if (err != null) {
 			base.Fatal(err)
 		}
 		r.Close()
-		if err := w.Close(); err != nil {
+		err = w.Close()
+		if (err != null) {
 			base.Fatal(err)
 		}
 	}
@@ -521,13 +544,15 @@ func copyDir(dst, src string, match func(dir string, info fs.DirEntry) bool, cop
  * with gecko build. If modifying, consider changing load() in
  * src/cmd/gecko/internal/load/pkg.gk
  */
-func checkPathCollisions(modpkgs map[module.Version][]string) {
-	foldPath := make(map[string]string, len(modpkgs))
-	for m := range modpkgs {
-		fold := str.ToFold(m.Path)
-		if other := foldPath[fold]; other == "" {
+func checkPathCollisions(modpkgs: map[module.Version][]string) {
+	var foldPath = make(map[string]string, len(modpkgs))
+	var m: module.Version
+	for (m = range modpkgs) {
+		var fold = str.ToFold(m.Path)
+		var other = foldPath[fold]
+		if (other == "") {
 			foldPath[fold] = m.Path
-		} else if other != m.Path {
+		} else if (other != m.Path) {
 			base.Fatalf("go.mod: case-insensitive import collision: %q and %q", m.Path, other)
 		}
 	}

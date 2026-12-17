@@ -1,195 +1,209 @@
 // Copyright 2011 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package work
 
-import (
-	"bufio"
-	"bytes"
-	"errors"
-	"fmt"
-	"internal/buildcfg"
-	"internal/platform"
-	"io"
-	"os"
-	"path/filepath"
-	"runtime"
-	"slices"
-	"strings"
-	"sync"
-
-	"cmd/gecko/internal/base"
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/fips140"
-	"cmd/gecko/internal/fsys"
-	"cmd/gecko/internal/gkver"
-	"cmd/gecko/internal/load"
-	"cmd/gecko/internal/str"
-	"cmd/internal/quoted"
-	"crypto/sha1"
-)
+import bufio from "bufio"
+import bytes from "bytes"
+import base from "cmd/go/internal/base"
+import build from "cmd/go/internal/build"
+import cfg from "cmd/go/internal/cfg"
+import fips140 from "cmd/go/internal/fips140"
+import fsys from "cmd/go/internal/fsys"
+import gover from "cmd/go/internal/gover"
+import load from "cmd/go/internal/load"
+import str from "cmd/go/internal/str"
+import pathcache from "cmd/internal/pathcache"
+import quoted from "cmd/internal/quoted"
+import sha1 from "crypto/sha1"
+import errors from "errors"
+import fmt from "fmt"
+import buildcfg from "internal/buildcfg"
+import platform from "internal/platform"
+import io from "io"
+import os from "os"
+import filepath from "path/filepath"
+import runtime from "runtime"
+import slices from "slices"
+import strings from "strings"
+import sync from "sync"
 
 // Tests can override this by setting $TESTGO_TOOLCHAIN_VERSION.
+export ToolchainVersion
+
 var ToolchainVersion = runtime.Version()
 
 // The Gecko toolchain.
 
-type gcToolchain struct{}
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported gcToolchain type, as before the migration.
+interface GcToolchain {
+}
 
-func (gcToolchain) compiler() string {
+func (_: GcToolchain) compiler(): string {
 	return base.Tool("compile")
 }
 
-func (gcToolchain) linker() string {
+func (_: GcToolchain) linker(): string {
 	return base.Tool("link")
 }
 
-func pkgPath(a *Action) string {
-	p := a.Package
-	ppath := p.ImportPath
-	if cfg.BuildBuildmode == "plugin" {
+func pkgPath(a: *Action): string {
+	var p = a.Package
+	var ppath = p.ImportPath
+	if (cfg.BuildBuildmode == "plugin") {
 		ppath = pluginPath(a)
-	} else if p.Name == "main" && !p.Internal.ForceLibrary {
+	} else if (p.Name == "main" && !p.Internal.ForceLibrary) {
 		ppath = "main"
 	}
 	return ppath
 }
 
-func (gcToolchain) gc(b *Builder, a *Action, export string, importcfg, embedcfg []byte, symabis string, asmhdr bool, pgoProfile, coverCfg string, gofiles []string) (ofile string, output []byte, compile *shellCmd, err error) {
-	p := a.Package
-	sh := b.Shell(a)
-	objdir := a.Objdir
-
+func (_: GcToolchain) gc(b: *Builder, a: *Action, export: string, importcfg: []byte, embedcfg: []byte, symabis: string, asmhdr: boolean, pgoProfile: string, coverCfg: string, gofiles: []string): (ofile: string, output: []byte, compile: *ShellCmd, err: error) {
+	var p = a.Package
+	var sh = b.Shell(a)
+	var objdir = a.Objdir
 	/**
-	 * earlyExport indicates we will create an os.Pipe and pass the -exportfd flag to
+	 * earlyExport indicates we will create a named pipe and pass the -exportpipe flag to
 	 * the compiler for it to signal when it is done writing the export data. The compiler
 	 * writes the same output files independent of this.
 	 * TODO(matloob,thepudds): Give a more precise description of exactly what earlyExport controls.
-	 * TODO(matloob): Support early export on Windows, and likely with -toolexec, -x, and possibly other flags.
+	 * TODO(matloob): Support early export with -toolexec, -x, and possibly other flags.
 	 */
-	hasObjectAction := slices.ContainsFunc(a.triggers, func(t *Action) bool { return t.Mode == "build" && t.Package == a.Package })
-	gkosSupported := runtime.GKOS != "windows" && runtime.GKOS != "plan9"
-	earlyExport := export != "" && hasObjectAction && gkosSupported && !(cfg.BuildN || cfg.BuildX || len(cfg.BuildToolexec) > 0)
-	if export == "" {
+	var hasObjectAction = slices.ContainsFunc(a.triggers, func(t: *Action): boolean { return t.Mode == "build" && t.Package == a.Package })
+	var earlyExport = export != "" && hasObjectAction && earlyExportSupported && !(cfg.BuildN || cfg.BuildX || len(cfg.BuildToolexec) > 0)
+	if (export == "") {
 		export = objdir + "_go_.x"
 	}
 	ofile = objdir + "_go_.o"
-
-	pkgpath := pkgPath(a)
-	defaultGcFlags := []string{"-p", pkgpath}
-	vers := gkver.Local()
-	if p.Module != nil {
-		v := p.Module.GoVersion
-		if v == "" {
-			v = gkver.DefaultGoModVersion
+	var pkgpath = pkgPath(a)
+	var defaultGcFlags = []string{"-p", pkgpath}
+	var vers = gover.Local()
+	if (p.Module != null) {
+		var v = p.Module.GoVersion
+		if (v == "") {
+			v = gover.DefaultGoModVersion
 		}
 		// TODO(samthanawalla): Investigate when allowedVersion is not true.
-		if allowedVersion(v) {
+		if (allowedVersion(v)) {
 			vers = v
 		}
 	}
-	defaultGcFlags = append(defaultGcFlags, "-lang=go"+gkver.Lang(vers))
-	if p.Standard {
+	defaultGcFlags = append(defaultGcFlags, "-lang=go"+gover.Lang(vers))
+	if (p.Standard) {
 		defaultGcFlags = append(defaultGcFlags, "-std")
 	}
-
 	/**
 	 * If we're giving the compiler the entire package (no C etc files), tell it that,
 	 * so that it can give good error messages about forward declarations.
 	 * Exceptions: a few standard packages have forward declarations for
 	 * pieces supplied behind-the-scenes by package runtime.
 	 */
-	extFiles := len(p.CgoFiles) + len(p.CFiles) + len(p.CXXFiles) + len(p.MFiles) + len(p.FFiles) + len(p.SFiles) + len(p.SysoFiles) + len(p.SwigFiles) + len(p.SwigCXXFiles)
-	if p.Standard {
-		switch p.ImportPath {
-		case "bytes", "internal/poll", "net", "os":
-			fallthrough
-		case "runtime/metrics", "runtime/pprof", "runtime/trace":
-			fallthrough
-		case "sync", "syscall", "time":
+	var extFiles = len(p.CgoFiles) + len(p.CFiles) + len(p.CXXFiles) + len(p.MFiles) + len(p.FFiles) + len(p.SFiles) + len(p.SysoFiles) + len(p.SwigFiles) + len(p.SwigCXXFiles)
+	if (p.Standard) {
+		switch (p.ImportPath) {
+		case "bytes", "internal/poll", "net", "os": {
+			// Migration note: fallthrough has no native Gecko spelling;
+			// the next clause body is duplicated here.
+			// Migration note: fallthrough has no native Gecko spelling;
+			// the next clause body is duplicated here.
 			extFiles++
 		}
+		case "runtime/metrics", "runtime/pprof", "runtime/trace": {
+			// Migration note: fallthrough has no native Gecko spelling;
+			// the next clause body is duplicated here.
+			extFiles++
+		}
+		case "sync", "syscall", "time": {
+			extFiles++
+		}
+		}
 	}
-	if extFiles == 0 {
+	if (extFiles == 0) {
 		defaultGcFlags = append(defaultGcFlags, "-complete")
 	}
-	if cfg.BuildContext.InstallSuffix != "" {
+	if (cfg.BuildContext.InstallSuffix != "") {
 		defaultGcFlags = append(defaultGcFlags, "-installsuffix", cfg.BuildContext.InstallSuffix)
 	}
-	if a.buildID != "" {
+	if (a.buildID != "") {
 		defaultGcFlags = append(defaultGcFlags, "-buildid", a.buildID)
 	}
-	if p.Internal.OmitDebug || cfg.GKOS == "plan9" || cfg.GKARCH == "wasm" {
+	if (p.Internal.OmitDebug || cfg.Goos == "plan9" || cfg.Goarch == "wasm" || cfg.Goarch == "wasm32") {
 		defaultGcFlags = append(defaultGcFlags, "-dwarf=false")
 	}
-	if strings.HasPrefix(ToolchainVersion, "go1") && !strings.Contains(os.Args[0], "go_bootstrap") {
-		defaultGcFlags = append(defaultGcFlags, "-gkversion", ToolchainVersion)
+	if (strings.HasPrefix(ToolchainVersion, "go1") && !strings.Contains(os.Args[0], "go_bootstrap")) {
+		defaultGcFlags = append(defaultGcFlags, "-goversion", ToolchainVersion)
 	}
-	if coverCfg != "" {
+	if (coverCfg != "") {
 		defaultGcFlags = append(defaultGcFlags, "-coveragecfg="+coverCfg)
 	}
-	if pgoProfile != "" {
+	if (pgoProfile != "") {
 		defaultGcFlags = append(defaultGcFlags, "-pgoprofile="+pgoProfile)
 	}
-	if symabis != "" {
+	if (symabis != "") {
 		defaultGcFlags = append(defaultGcFlags, "-symabis", symabis)
 	}
-
-	gcflags := str.StringList(forcedGcflags, p.Internal.Gcflags)
-	if p.Internal.FuzzInstrument {
+	var gcflags = str.StringList(forcedGcflags, p.Internal.Gcflags)
+	if (p.Internal.FuzzInstrument) {
 		gcflags = append(gcflags, fuzzInstrumentFlags()...)
 	}
-	if importcfg != nil {
-		if err := sh.writeFile(objdir+"importcfg", importcfg); err != nil {
-			return "", nil, nil, err
+	if (importcfg != null) {
+		{
+			var err = sh.writeFile(objdir+"importcfg", importcfg)
+			if (err != null) {
+				return "", null, null, err
+			}
 		}
 	}
-	if embedcfg != nil {
-		if err := sh.writeFile(objdir+"embedcfg", embedcfg); err != nil {
-			return "", nil, nil, err
+	if (embedcfg != null) {
+		{
+			var err = sh.writeFile(objdir+"embedcfg", embedcfg)
+			if (err != null) {
+				return "", null, null, err
+			}
 		}
 	}
-	var pipeR, pipeW *os.File
-	var extraFiles []*os.File
-	if earlyExport {
-		pipeR, pipeW, err = os.Pipe()
-		if err != nil {
-			return "", nil, nil, err
+	var ep: *ExportPipe
+	if (earlyExport) {
+		var perr: error
+		ep, perr = newExportPipe(objdir)
+		if (perr != null) {
+			/**
+			 * Fall back to waiting for the full compile if creating
+			 * the named pipe fails (for example, on a filesystem
+			 * that does not support FIFOs).
+			 */
+			earlyExport = false
 		}
-		defer pipeR.Close()
-		extraFiles = []*os.File{pipeW}
 	}
-
 	// Add -c=N to use concurrent backend compilation, if possible.
-	c, release := compilerConcurrency()
-	if c > 1 {
+	var c, release = compilerConcurrency()
+	if (c > 1) {
 		defaultGcFlags = append(defaultGcFlags, fmt.Sprintf("-c=%d", c))
 	}
-
-	args := []any{cfg.BuildToolexec, base.Tool("compile"), "-o", export, "-linkobj", ofile, "-trimpath", a.trimpath(), defaultGcFlags, gcflags}
-	if p.Internal.LocalPrefix == "" {
+	var args = []any{cfg.BuildToolexec, base.Tool("compile"), "-o", export, "-linkobj", ofile, "-trimpath", a.trimpath(), defaultGcFlags, gcflags}
+	if (p.Internal.LocalPrefix == "") {
 		args = append(args, "-nolocalimports")
 	} else {
 		args = append(args, "-D", p.Internal.LocalPrefix)
 	}
-	if importcfg != nil {
+	if (importcfg != null) {
 		args = append(args, "-importcfg", objdir+"importcfg")
 	}
-	if embedcfg != nil {
+	if (embedcfg != null) {
 		args = append(args, "-embedcfg", objdir+"embedcfg")
 	}
-	if asmhdr {
+	if (asmhdr) {
 		args = append(args, "-asmhdr", objdir+"go_asm.h")
 	}
-	if earlyExport {
-		args = append(args, "-exportfd=3")
+	if (earlyExport) {
+		args = append(args, "-exportpipe="+ep.name())
 	}
-
-	for _, f := range gofiles {
-		f := mkAbs(p.Dir, f)
-
-		/**
+	{
+		var f: string
+		for (_, f = range gofiles) {
+			var f = mkAbs(p.Dir, f)
+			/**
 		 * Handle overlays. Convert path names using fsys.Actual
 		 * so these paths can be handed directly to tools.
 		 * Deleted files won't show up in when scanning directories earlier,
@@ -203,29 +217,40 @@ func (gcToolchain) gc(b *Builder, a *Action, export string, importcfg, embedcfg 
 		 * created in (*Builder).build. Doing that requires rewriting the
 		 * code that uses those values to expect absolute paths.
 		 */
-		args = append(args, fsys.Actual(f))
+			args = append(args, fsys.Actual(f))
+		}
 	}
-	sc, err := sh.startOut(base.Cwd(), cfgChangedEnv, extraFiles, release, args...)
-	// If -n is provided sc will always be nil because we don't actually start a command.
-	if err != nil || sc == nil {
+	if (!earlyExport) {
+		defer release()
+		output, err = sh.runOut(base.Cwd(), cfgChangedEnv, args...)
+		return ofile, output, null, err
+	}
+	var done = func() {
+		ep.close()
 		release()
-		return ofile, nil, nil, err
 	}
-	if !earlyExport {
-		output, err = sc.wait()
-		return ofile, output, nil, err
+	var sc, err1 = sh.startOut(base.Cwd(), cfgChangedEnv, done, args...)
+	err = err1
+	if (err != null || sc == null) {
+		done()
+		return ofile, null, null, err
 	}
-	var ping [1]byte
-	if _, err := pipeR.Read(ping[:]); err != nil {
-		output, werr := sc.wait()
-		return ofile, output, nil, errors.Join(err, werr)
+	{
+		var err = ep.wait()
+		if (err != null) {
+			var output, werr = sc.wait()
+			if (werr != null || errors.Is(err, io.EOF)) {
+				return ofile, output, null, werr
+			}
+			return ofile, output, null, err
+		}
 	}
-	return ofile, nil, sc, nil
+	return ofile, null, sc, null
 }
 
 // compilerConcurrency returns the compiler concurrency level for a package compilation.
 // The returned function must be called after the compile finishes.
-func compilerConcurrency() (int, func()) {
+func compilerConcurrency(): (n: int, out: func(): ) {
 	/**
 	 * Decide how many concurrent backend compilations to allow.
 	 *
@@ -238,8 +263,8 @@ func compilerConcurrency() (int, func()) {
 	 * So don't worry too much about that interaction for now.
 	 *
 	 * But to keep things reasonable, we maintain a cap on the total number of
-	 * concurrent backend compiles. (If we gave each compile action the full GKMAXPROCS, we could
-	 * potentially have GKMAXPROCS^2 running compile goroutines) In the past, we'd limit
+	 * concurrent backend compiles. (If we gave each compile action the full GOMAXPROCS, we could
+	 * potentially have GOMAXPROCS^2 running compile goroutines) In the past, we'd limit
 	 * the number of concurrent backend compiles per process to 4, which would result in a worst-case number
 	 * of backend compiles of 4*cfg.BuildP. Because some compile processes benefit from having
 	 * a larger number of compiles, especially when the compile action is the only
@@ -247,27 +272,26 @@ func compilerConcurrency() (int, func()) {
 	 * total number of backend compiles never exceeds that previous worst-case number.
 	 * This is implemented using a pool of tokens that are given out. We'll set aside enough
 	 * tokens to make sure we don't run out, and then give half of the remaining tokens (up to
-	 * GKMAXPROCS) to each compile action that requests it.
+	 * GOMAXPROCS) to each compile action that requests it.
 	 *
-	 * As a user, to limit parallelism, set GKMAXPROCS below numCPU; this may be useful
+	 * As a user, to limit parallelism, set GOMAXPROCS below numCPU; this may be useful
 	 * on a low-memory builder, or if a deterministic build order is required.
 	 */
-	if cfg.BuildP == 1 {
+	if (cfg.BuildP == 1) {
 		// No process parallelism, do not cap compiler parallelism.
 		return maxCompilerConcurrency, func() {}
 	}
-
 	// Cap compiler parallelism using the pool.
 	tokensMu.Lock()
 	defer tokensMu.Unlock()
 	concurrentProcesses++
 	// Set aside tokens so that we don't run out if we were running cfg.BuildP concurrent compiles.
 	// We'll set aside one token for each of the action goroutines that aren't currently running a compile.
-	setAside := (cfg.BuildP - concurrentProcesses) * minTokens
-	availableTokens := tokens - setAside
+	var setAside = (cfg.BuildP - concurrentProcesses) * minTokens
+	var availableTokens = tokens - setAside
 	// Grab half the remaining tokens: but with a floor of at least minTokens token, and
 	// a ceiling of the max backend concurrency.
-	c := max(min(availableTokens/2, maxCompilerConcurrency), minTokens)
+	var c = max(min(availableTokens/2, maxCompilerConcurrency), minTokens)
 	tokens -= c
 	// Successfully grabbed the tokens.
 	return c, func() {
@@ -278,14 +302,15 @@ func compilerConcurrency() (int, func()) {
 	}
 }
 
-var maxCompilerConcurrency = runtime.GKMAXPROCS(0) // max value we will use for -c
+var maxCompilerConcurrency = runtime.GOMAXPROCS(0)
 
+// max value we will use for -c
 var (
-	tokensMu            sync.Mutex
-	totalTokens         int // total number of tokens: this is used for checking that we get them all back in the end
-	tokens              int // number of available tokens
-	concurrentProcesses int // number of currently running compiles
-	minTokens           int // minimum number of tokens to give out
+	tokensMu: sync.Mutex
+	totalTokens: int // total number of tokens: this is used for checking that we get them all back in the end
+	tokens: int // number of available tokens
+	concurrentProcesses: int // number of currently running compiles
+	minTokens: int // minimum number of tokens to give out
 )
 
 // initCompilerConcurrencyPool sets the number of tokens in the pool. It needs
@@ -294,7 +319,7 @@ func initCompilerConcurrencyPool() {
 	/**
 	 * Size the pool to allow 2*maxCompilerConcurrency extra tokens to
 	 * be distributed amongst the compile actions in addition to the minimum
-	 * of min(4,GKMAXPROCS) tokens for each of the potentially cfg.BuildP
+	 * of min(4,GOMAXPROCS) tokens for each of the potentially cfg.BuildP
 	 * concurrently running compile actions.
 	 */
 	minTokens = min(4, maxCompilerConcurrency)
@@ -304,193 +329,270 @@ func initCompilerConcurrencyPool() {
 
 // trimpath returns the -trimpath argument to use
 // when compiling the action.
-func (a *Action) trimpath() string {
+func (a: *Action) trimpath(): string {
 	/**
 	 * Keep in sync with Builder.ccompile
 	 * The trimmed paths are a little different, but we need to trim in the
 	 * same situations.
 	 */
-
-	// Strip the object directory entirely.
-	objdir := strings.TrimSuffix(a.Objdir, string(filepath.Separator))
-	rewrite := ""
-
-	rewriteDir := a.Package.Dir
-	if trimpathInvariant(a.Package) {
+	// Strip the object directories of this action and any cover or cgo actions
+	// that generate source files compiled or assembled here.
+	var objdir = strings.TrimSuffix(a.Objdir, string(filepath.Separator))
+	var objdirs = []string{objdir}
+	var deps = a.Deps
+	if (a.Mode == "build" && len(a.Deps) > 0) {
+		deps = a.Deps[0].Deps
+	}
+	{
+		var dep: *Action
+		for (_, dep = range deps) {
+			switch (dep.Mode) {
+			case "cover", "cgo run", "collect cgo": {
+				if (dep.Objdir != "" && dep.Objdir != a.Objdir) {
+					var d = strings.TrimSuffix(dep.Objdir, string(filepath.Separator))
+					if (!slices.Contains(objdirs, d)) {
+						objdirs = append(objdirs, d)
+					}
+				}
+			}
+			}
+		}
+	}
+	var rewrite = ""
+	var rewriteDir = a.Package.Dir
+	if (trimpathInvariant(a.Package)) {
 		// The compiler does this by itself, except for overlaid files.
-		rewriteDir = filepath.Join("$GKROOT", "src", a.Package.Internal.OrigImportPath)
-	} else if cfg.BuildTrimpath {
-		importPath := a.Package.Internal.OrigImportPath
-		if m := a.Package.Module; m != nil && m.Version != "" {
-			rewriteDir = m.Path + "@" + m.Version + strings.TrimPrefix(importPath, m.Path)
-		} else {
-			rewriteDir = importPath
+		rewriteDir = filepath.Join("$GOROOT", "src", a.Package.Internal.OrigImportPath)
+	} else if (cfg.BuildTrimpath) {
+		var importPath = a.Package.Internal.OrigImportPath
+		{
+			var m = a.Package.Module
+			if (m != null && m.Version != "") {
+				rewriteDir = m.Path + "@" + m.Version + strings.TrimPrefix(importPath, m.Path)
+			} else {
+				rewriteDir = importPath
+			}
 		}
 		rewrite += a.Package.Dir + "=>" + rewriteDir + ";"
 	}
-
 	/**
 	 * Add rewrites for overlays. The 'from' and 'to' paths in overlays don't need to have
 	 * same basename, so go from the overlay contents file path (passed to the compiler)
 	 * to the path the disk path would be rewritten to.
 	 */
-
-	cgoFiles := make(map[string]bool)
-	for _, f := range a.Package.CgoFiles {
-		cgoFiles[f] = true
+	var cgoFiles = make(map[string]boolean)
+	{
+		var f: string
+		for (_, f = range a.Package.CgoFiles) {
+			cgoFiles[f] = true
+		}
 	}
-
 	/**
 	 * TODO(matloob): Higher up in the stack, when the logic for deciding when to make copies
 	 * of c/c++/m/f/hfiles is consolidated, use the same logic that Build uses to determine
 	 * whether to create the copies in objdir to decide whether to rewrite objdir to the
 	 * package directory here.
 	 */
-	var overlayNonGoRewrites string // rewrites for non-go files
-	hasCgoOverlay := false
-	if fsys.OverlayFile != "" {
-		for _, filename := range a.Package.AllFiles() {
-			path := filename
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(a.Package.Dir, path)
-			}
-			base := filepath.Base(path)
-			isGo := strings.HasSuffix(filename, ".gk") || strings.HasSuffix(filename, ".s")
-			isCgo := cgoFiles[filename] || !isGo
-			if fsys.Replaced(path) {
-				if isCgo {
-					hasCgoOverlay = true
+	var overlayNonGoRewrites: string // rewrites for non-go files
+	var hasCgoOverlay = false
+	if (fsys.OverlayFile != "") {
+		{
+			var filename: string
+			for (_, filename = range a.Package.AllFiles()) {
+				var path = filename
+				if (!filepath.IsAbs(path)) {
+					path = filepath.Join(a.Package.Dir, path)
+				}
+				var base = filepath.Base(path)
+				var isGo = strings.HasSuffix(filename, ".go") || strings.HasSuffix(filename, ".gk") || strings.HasSuffix(filename, ".s")
+				var isCgo = cgoFiles[filename] || !isGo
+				if (fsys.Replaced(path)) {
+					if (isCgo) {
+						hasCgoOverlay = true
+					} else {
+						rewrite += fsys.Actual(path) + "=>" + filepath.Join(rewriteDir, base) + ";"
+					}
+				} else if (isCgo) {
+					// Generate rewrites for non-Gecko files copied to files in objdir.
+					if (filepath.Dir(path) == a.Package.Dir) {
+						// This is a file copied to objdir.
+						{
+							{
+								var d: string
+								for (_, d = range objdirs) {
+									overlayNonGoRewrites += filepath.Join(d, base) + "=>" + filepath.Join(rewriteDir, base) + ";"
+								}
+							}
+						}
+					}
 				} else {
-					rewrite += fsys.Actual(path) + "=>" + filepath.Join(rewriteDir, base) + ";"
+					// Non-overlay Gecko files are covered by the a.Package.Dir rewrite rule above.
 				}
-			} else if isCgo {
-				// Generate rewrites for non-Gecko files copied to files in objdir.
-				if filepath.Dir(path) == a.Package.Dir {
-					// This is a file copied to objdir.
-					overlayNonGoRewrites += filepath.Join(objdir, base) + "=>" + filepath.Join(rewriteDir, base) + ";"
-				}
-			} else {
-				// Non-overlay Gecko files are covered by the a.Package.Dir rewrite rule above.
 			}
 		}
 	}
-	if hasCgoOverlay {
+	if (hasCgoOverlay) {
 		rewrite += overlayNonGoRewrites
 	}
-	rewrite += objdir + "=>"
-
+	{
+		{
+			var i: int
+			var d: string
+			for (i, d = range objdirs) {
+				if (i > 0) {
+					rewrite += ";"
+				}
+				rewrite += d + "=>"
+			}
+		}
+	}
 	return rewrite
 }
 
-func asmArgs(a *Action, p *load.Package) []any {
-	// Add -I pkg/GKOS_GOARCH so #include "textflag.h" works in .s files.
-	inc := filepath.Join(cfg.GKROOT, "pkg", "include")
-	pkgpath := pkgPath(a)
-	args := []any{cfg.BuildToolexec, base.Tool("asm"), "-p", pkgpath, "-trimpath", a.trimpath(), "-I", a.Objdir, "-I", inc, "-D", "GKOS_" + cfg.GKOS, "-D", "GKARCH_" + cfg.GKARCH, forcedAsmflags, p.Internal.Asmflags}
-	if p.ImportPath == "runtime" && cfg.GKARCH == "386" {
-		for _, arg := range forcedAsmflags {
-			if arg == "-dynlink" {
-				args = append(args, "-D=GKBUILDMODE_shared=1")
+func asmArgs(a: *Action, p: *load.Package): []any {
+	// Add -I pkg/GOOS_GOARCH so #include "textflag.h" works in .s files.
+	var inc = filepath.Join(cfg.GOROOT, "pkg", "include")
+	var pkgpath = pkgPath(a)
+	var args = []any{cfg.BuildToolexec, base.Tool("asm"), "-p", pkgpath, "-trimpath", a.trimpath(), "-I", a.Objdir, "-I", inc, "-D", "GOOS_" + cfg.Goos, "-D", "GOARCH_" + cfg.Goarch, forcedAsmflags, p.Internal.Asmflags}
+	if (p.ImportPath == "runtime" && cfg.Goarch == "386") {
+		{
+			var arg: string
+			for (_, arg = range forcedAsmflags) {
+				if (arg == "-dynlink") {
+					args = append(args, "-D=GOBUILDMODE_shared=1")
+				}
 			}
 		}
 	}
-
-	if p.Standard {
+	if (p.Standard) {
 		args = append(args, "-std")
 	}
-
-	if cfg.GKARCH == "386" {
-		// Define GK386_value from cfg.GK386.
-		args = append(args, "-D", "GK386_"+cfg.GK386)
+	if (cfg.Goarch == "386") {
+		// Define GO386_value from cfg.GO386.
+		args = append(args, "-D", "GO386_"+cfg.GO386)
 	}
-
-	if cfg.GKARCH == "amd64" {
-		// Define GKAMD64_value from cfg.GKAMD64.
-		args = append(args, "-D", "GKAMD64_"+cfg.GKAMD64)
+	if (cfg.Goarch == "amd64") {
+		// Define GOAMD64_value from cfg.GOAMD64.
+		args = append(args, "-D", "GOAMD64_"+cfg.GOAMD64)
 	}
-
-	if cfg.GKARCH == "mips" || cfg.GKARCH == "mipsle" {
-		// Define GKMIPS_value from cfg.GKMIPS.
-		args = append(args, "-D", "GKMIPS_"+cfg.GKMIPS)
+	if (cfg.Goarch == "mips" || cfg.Goarch == "mipsle") {
+		// Define GOMIPS_value from cfg.GOMIPS.
+		args = append(args, "-D", "GOMIPS_"+cfg.GOMIPS)
 	}
-
-	if cfg.GKARCH == "mips64" || cfg.GKARCH == "mips64le" {
-		// Define GKMIPS64_value from cfg.GKMIPS64.
-		args = append(args, "-D", "GKMIPS64_"+cfg.GKMIPS64)
+	if (cfg.Goarch == "mips64" || cfg.Goarch == "mips64le") {
+		// Define GOMIPS64_value from cfg.GOMIPS64.
+		args = append(args, "-D", "GOMIPS64_"+cfg.GOMIPS64)
 	}
-
-	if cfg.GKARCH == "ppc64" || cfg.GKARCH == "ppc64le" {
-		// Define GKPPC64_power8..N from cfg.PPC64.
+	if (cfg.Goarch == "ppc64" || cfg.Goarch == "ppc64le") {
+		// Define GOPPC64_power8..N from cfg.PPC64.
 		// We treat each powerpc version as a superset of functionality.
-		switch cfg.GKPPC64 {
-		case "power10":
-			args = append(args, "-D", "GKPPC64_power10")
-			fallthrough
-		case "power9":
-			args = append(args, "-D", "GKPPC64_power9")
-			fallthrough
-		default: // This should always be power8.
-			args = append(args, "-D", "GKPPC64_power8")
+		switch (cfg.GOPPC64) {
+		case "power10": {
+			args = append(args, "-D", "GOPPC64_power10")
+			// Migration note: fallthrough has no native Gecko spelling;
+			// the next clause body is duplicated here.
+			args = append(args, "-D", "GOPPC64_power9")
+			// Migration note: fallthrough has no native Gecko spelling;
+			// the next clause body is duplicated here.
+			args = append(args, "-D", "GOPPC64_power8")
+		}
+		case "power9": {
+			args = append(args, "-D", "GOPPC64_power9")
+			// Migration note: fallthrough has no native Gecko spelling;
+			// the next clause body is duplicated here.
+			args = append(args, "-D", "GOPPC64_power8")
+		}
+		default: {
+			// This should always be power8.
+			args = append(args, "-D", "GOPPC64_power8")
+		}
 		}
 	}
-
-	if cfg.GKARCH == "riscv64" {
-		// Define GKRISCV64_value from cfg.GKRISCV64.
-		args = append(args, "-D", "GKRISCV64_"+cfg.GKRISCV64)
+	if (cfg.Goarch == "riscv64") {
+		// Define GORISCV64_value from cfg.GORISCV64.
+		args = append(args, "-D", "GORISCV64_"+cfg.GORISCV64)
 	}
-
-	if cfg.GKARCH == "arm" {
-		// Define GKARM_value from cfg.GKARM, which can be either a version
+	if (cfg.Goarch == "arm") {
+		// Define GOARM_value from cfg.GOARM, which can be either a version
 		// like "6", or a version and a FP mode, like "7,hardfloat".
-		switch {
-		case strings.Contains(cfg.GKARM, "7"):
-			args = append(args, "-D", "GKARM_7")
-			fallthrough
-		case strings.Contains(cfg.GKARM, "6"):
-			args = append(args, "-D", "GKARM_6")
-			fallthrough
-		default:
-			args = append(args, "-D", "GKARM_5")
+		switch () {
+		case strings.Contains(cfg.GOARM, "7"): {
+			args = append(args, "-D", "GOARM_7")
+			// Migration note: fallthrough has no native Gecko spelling;
+			// the next clause body is duplicated here.
+			args = append(args, "-D", "GOARM_6")
+			// Migration note: fallthrough has no native Gecko spelling;
+			// the next clause body is duplicated here.
+			args = append(args, "-D", "GOARM_5")
+		}
+		case strings.Contains(cfg.GOARM, "6"): {
+			args = append(args, "-D", "GOARM_6")
+			// Migration note: fallthrough has no native Gecko spelling;
+			// the next clause body is duplicated here.
+			args = append(args, "-D", "GOARM_5")
+		}
+		default: {
+			args = append(args, "-D", "GOARM_5")
+		}
 		}
 	}
-
-	if cfg.GKARCH == "arm64" {
-		g, err := buildcfg.ParseGKARM64(cfg.GKARM64)
-		if err == nil && g.LSE {
-			args = append(args, "-D", "GKARM64_LSE")
+	if (cfg.Goarch == "arm64") {
+		var g, err = buildcfg.ParseGoarm64(cfg.GOARM64)
+		if (err == null && g.LSE) {
+			args = append(args, "-D", "GOARM64_LSE")
 		}
 	}
-
+	if (cfg.Goarch == "wasm") {
+		/**
+		 * Define GOWASM_stackswitch from cfg.GOWASM, parsed with
+		 * buildcfg.ParseGowasm so it agrees with buildcfg.GOWASM.StackSwitch
+		 * in the rest of the toolchain (the legacy satconv and signext
+		 * features are always enabled and get no macro). Any parse error is
+		 * reported by buildcfg.Check / BuildInit; gating on err == nil here
+		 * keeps this in sync with buildcfg.GogoarchTags.
+		 */
+		var f, err = buildcfg.ParseGowasm(cfg.GOWASM)
+		if (err == null && f.StackSwitch) {
+			args = append(args, "-D", "GOWASM_stackswitch")
+		}
+	}
 	return args
 }
 
-func (gcToolchain) asm(b *Builder, a *Action, sfiles []string) ([]string, error) {
-	p := a.Package
-	args := asmArgs(a, p)
-
-	var ofiles []string
-	for _, sfile := range sfiles {
-		ofile := a.Objdir + sfile[:len(sfile)-len(".s")] + ".o"
-		ofiles = append(ofiles, ofile)
-		args1 := append(args, "-o", ofile, fsys.Actual(mkAbs(p.Dir, sfile)))
-		if err := b.Shell(a).run(p.Dir, p.ImportPath, cfgChangedEnv, args1...); err != nil {
-			return nil, err
+func (_: GcToolchain) asm(b: *Builder, a: *Action, sfiles: []string): (out: []string, err: error) {
+	var p = a.Package
+	var args = asmArgs(a, p)
+	var ofiles: []string
+	{
+		var sfile: string
+		for (_, sfile = range sfiles) {
+			var ofile = a.Objdir + strings.TrimSuffix(filepath.Base(sfile), ".s") + ".o"
+			ofiles = append(ofiles, ofile)
+			var args1 = append(args, "-o", ofile, fsys.Actual(mkAbs(p.Dir, sfile)))
+			{
+				var err = b.Shell(a).run(p.Dir, p.ImportPath, cfgChangedEnv, args1...)
+				if (err != null) {
+					return null, err
+				}
+			}
 		}
 	}
-	return ofiles, nil
+	return ofiles, null
 }
 
-func (gcToolchain) symabis(b *Builder, a *Action, sfiles []string) (string, error) {
-	sh := b.Shell(a)
-
-	mkSymabis := func(p *load.Package, sfiles []string, path string) error {
-		args := asmArgs(a, p)
+func (_: GcToolchain) symabis(b: *Builder, a: *Action, sfiles: []string): (out: string, err: error) {
+	var sh = b.Shell(a)
+	var mkSymabis = func(p: *load.Package, sfiles: []string, path: string): error {
+		var args = asmArgs(a, p)
 		args = append(args, "-gensymabis", "-o", path)
-		for _, sfile := range sfiles {
-			if p.ImportPath == "runtime/cgo" && strings.HasPrefix(sfile, "gcc_") {
+		{
+		var sfile: string
+		for (_, sfile = range sfiles) {
+			if (p.ImportPath == "runtime/cgo" && strings.HasPrefix(sfile, "gcc_")) {
 				continue
 			}
 			args = append(args, fsys.Actual(mkAbs(p.Dir, sfile)))
+		}
 		}
 
 		/**
@@ -498,138 +600,161 @@ func (gcToolchain) symabis(b *Builder, a *Action, sfiles []string) (string, erro
 		 * -gensymabis parsing is lax enough that we don't need the
 		 * actual definitions that would appear in go_asm.h.
 		 */
-		if err := sh.writeFile(a.Objdir+"go_asm.h", nil); err != nil {
+		{
+		var err = sh.writeFile(a.Objdir+"go_asm.h", null)
+		if (err != null) {
 			return err
+		}
 		}
 
 		return sh.run(p.Dir, p.ImportPath, cfgChangedEnv, args...)
 	}
-
-	var symabis string // Only set if we actually create the file
-	p := a.Package
-	if len(sfiles) != 0 {
+	var symabis: string // Only set if we actually create the file
+	var p = a.Package
+	if (len(sfiles) != 0) {
 		symabis = a.Objdir + "symabis"
-		if err := mkSymabis(p, sfiles, symabis); err != nil {
-			return "", err
+		{
+			var err = mkSymabis(p, sfiles, symabis)
+			if (err != null) {
+				return "", err
+			}
 		}
 	}
-
-	return symabis, nil
+	return symabis, null
 }
 
-func (gcToolchain) pack(b *Builder, a *Action, afile string, ofiles []string) error {
-	absOfiles := make([]string, 0, len(ofiles))
-	for _, f := range ofiles {
-		absOfiles = append(absOfiles, mkAbs(a.Objdir, f))
+func (_: GcToolchain) pack(b: *Builder, a: *Action, afile: string, ofiles: []string): error {
+	var absOfiles = make([]string, 0, len(ofiles))
+	{
+		var f: string
+		for (_, f = range ofiles) {
+			absOfiles = append(absOfiles, mkAbs(a.Objdir, f))
+		}
 	}
-	absAfile := mkAbs(a.Objdir, afile)
-
+	var absAfile = mkAbs(a.Objdir, afile)
 	// The archive file should have been created by the compiler.
 	// Since it used to not work that way, verify.
-	if !cfg.BuildN {
-		if _, err := os.Stat(absAfile); err != nil {
-			base.Fatalf("os.Stat of archive file failed: %v", err)
+	if (!cfg.BuildN) {
+		{
+			var _, err = os.Stat(absAfile)
+			if (err != null) {
+				base.Fatalf("os.Stat of archive file failed: %v", err)
+			}
 		}
 	}
-
-	p := a.Package
-	sh := b.Shell(a)
-	if cfg.BuildN || cfg.BuildX {
-		cmdline := str.StringList("go", "tool", "pack", "r", absAfile, absOfiles)
+	var p = a.Package
+	var sh = b.Shell(a)
+	if (cfg.BuildN || cfg.BuildX) {
+		var cmdline = str.StringList("go", "tool", "pack", "r", absAfile, absOfiles)
 		sh.ShowCmd(p.Dir, "%s # internal", joinUnambiguously(cmdline))
 	}
-	if cfg.BuildN {
-		return nil
+	if (cfg.BuildN) {
+		return null
 	}
-	if err := packInternal(absAfile, absOfiles); err != nil {
-		return sh.reportCmd("", "", nil, err)
+	{
+		var err = packInternal(absAfile, absOfiles)
+		if (err != null) {
+			return sh.reportCmd("", "", null, err)
+		}
 	}
-	return nil
+	return null
 }
 
-func packInternal(afile string, ofiles []string) error {
-	dst, err := os.OpenFile(afile, os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
+func packInternal(afile: string, ofiles: []string): error {
+	var dst, err = os.OpenFile(afile, os.O_WRONLY|os.O_APPEND, 0)
+	if (err != null) {
 		return err
 	}
 	defer dst.Close() // only for error returns or panics
-	w := bufio.NewWriter(dst)
-
-	for _, ofile := range ofiles {
-		src, err := os.Open(ofile)
-		if err != nil {
-			return err
-		}
-		fi, err := src.Stat()
-		if err != nil {
-			src.Close()
-			return err
-		}
-		if filepath.Base(ofile) == "_go_.o" {
-			header := []byte("!<arch>\n")
-			b := make([]byte, len(header))
-			// If this is an archive, copy the inner entries over.
-			if _, err := io.ReadFull(src, b[:]); err == nil && bytes.Equal(header, b) {
-				_, err := io.Copy(w, src)
+	var w = bufio.NewWriter(dst)
+	{
+		var ofile: string
+		for (_, ofile = range ofiles) {
+			var src, err = os.Open(ofile)
+			if (err != null) {
+				return err
+			}
+			var fi, err2 = src.Stat()
+			err = err2
+			if (err != null) {
 				src.Close()
-				if err != nil {
-					return fmt.Errorf("copying %s to %s: %v", ofile, afile, err)
+				return err
+			}
+			if (filepath.Base(ofile) == "_go_.o") {
+				var header = []byte("!<arch>\n")
+				var b = make([]byte, len(header))
+				// If this is an archive, copy the inner entries over.
+				{
+					var _, err = io.ReadFull(src, b[:])
+					if (err == null && bytes.Equal(header, b)) {
+						var _, err = io.Copy(w, src)
+						src.Close()
+						if (err != null) {
+							return fmt.Errorf("copying %s to %s: %v", ofile, afile, err)
+						}
+						continue
+					}
 				}
-				continue
+				// Otherwise, seek back to the beginning and continue to add
+				// the full file to the archive.
+				src.Seek(0, 0)
 			}
-			// Otherwise, seek back to the beginning and continue to add
-			// the full file to the archive.
-			src.Seek(0, 0)
-		}
-		// Note: Not using %-16.16s format because we care
-		// about bytes, not runes.
-		name := fi.Name()
-		if len(name) > 16 {
-			if strings.HasSuffix(name, ".syso") {
-				name = name[:16-len(".syso")] + ".syso"
+			// Note: Not using %-16.16s format because we care
+			// about bytes, not runes.
+			var name = fi.Name()
+			if (len(name) > 16) {
+				if (strings.HasSuffix(name, ".syso")) {
+					name = name[:16-len(".syso")] + ".syso"
+				} else {
+					name = name[:16]
+				}
 			} else {
-				name = name[:16]
+				name += strings.Repeat(" ", 16-len(name))
 			}
-		} else {
-			name += strings.Repeat(" ", 16-len(name))
-		}
-		size := fi.Size()
-		fmt.Fprintf(w, "%s%-12d%-6d%-6d%-8o%-10d`\n",
+			var size = fi.Size()
+			fmt.Fprintf(w, "%s%-12d%-6d%-6d%-8o%-10d`\n",
 			name, 0, 0, 0, 0644, size)
-		n, err := io.Copy(w, src)
-		src.Close()
-		if err == nil && n < size {
-			err = io.ErrUnexpectedEOF
-		} else if err == nil && n > size {
-			err = fmt.Errorf("file larger than size reported by stat")
-		}
-		if err != nil {
-			return fmt.Errorf("copying %s to %s: %v", ofile, afile, err)
-		}
-		if size&1 != 0 {
-			w.WriteByte(0)
+			var n, err3 = io.Copy(w, src)
+			err = err3
+			src.Close()
+			if (err == null && n < size) {
+				err = io.ErrUnexpectedEOF
+			} else if (err == null && n > size) {
+				err = fmt.Errorf("file larger than size reported by stat")
+			}
+			if (err != null) {
+				return fmt.Errorf("copying %s to %s: %v", ofile, afile, err)
+			}
+			if (size&1 != 0) {
+				w.WriteByte(0)
+			}
 		}
 	}
-
-	if err := w.Flush(); err != nil {
-		return err
+	{
+		var err = w.Flush()
+		if (err != null) {
+			return err
+		}
 	}
 	return dst.Close()
 }
 
 // setextld sets the appropriate linker flags for the specified compiler.
-func setextld(ldflags []string, compiler []string) ([]string, error) {
-	for _, f := range ldflags {
-		if f == "-extld" || strings.HasPrefix(f, "-extld=") {
-			// don't override -extld if supplied
-			return ldflags, nil
+func setextld(ldflags: []string, compiler: []string): (out: []string, err2: error) {
+	{
+		var f: string
+		for (_, f = range ldflags) {
+			if (f == "-extld" || strings.HasPrefix(f, "-extld=")) {
+				// don't override -extld if supplied
+				return ldflags, null
+			}
 		}
 	}
-	joined, err := quoted.Join(compiler)
-	if err != nil {
-		return nil, err
+	var joined, err = quoted.Join(compiler)
+	if (err != null) {
+		return null, err
 	}
-	return append(ldflags, "-extld="+joined), nil
+	return append(ldflags, "-extld="+joined), null
 }
 
 /**
@@ -641,103 +766,112 @@ func setextld(ldflags []string, compiler []string) ([]string, error) {
  * source files. This allows us to identify two different plugins
  * built from two source files with the same name.
  */
-func pluginPath(a *Action) string {
-	p := a.Package
-	if p.ImportPath != "command-line-arguments" {
+func pluginPath(a: *Action): string {
+	var p = a.Package
+	if (p.ImportPath != "command-line-arguments") {
 		return p.ImportPath
 	}
-	h := sha1.New()
-	buildID := a.buildID
-	if a.Mode == "link" {
+	var h = sha1.New()
+	var buildID = a.buildID
+	if (a.Mode == "link") {
 		/**
 		 * For linking, use the main package's build ID instead of
 		 * the binary's build ID, so it is the same hash used in
 		 * compiling and linking.
 		 * When compiling, we use actionID/actionID/actionID, instead of
 		 * actionID/contentID(export)/contentID(object), as a temporary build ID to compute
-		 * the hash. Do the same here. (See buildid.gk:useCache)
+		 * the hash. Do the same here. (See buildid.go:useCache)
 		 * The build ID matters because it affects the overall hash
 		 * in the plugin's pseudo-import path returned below.
 		 * We need to use the same import path when compiling and linking.
 		 */
-		id := strings.Split(buildID, buildIDSeparator)
+		var id = strings.Split(buildID, buildIDSeparator)
 		buildID = id[1] + buildIDSeparator + id[1] + buildIDSeparator + id[1]
 	}
 	fmt.Fprintf(h, "build ID: %s\n", buildID)
-	for _, file := range str.StringList(p.GoFiles, p.CgoFiles, p.SFiles) {
-		data, err := os.ReadFile(filepath.Join(p.Dir, file))
-		if err != nil {
-			base.Fatalf("go: %s", err)
+	{
+		var file: string
+		for (_, file = range str.StringList(p.GoFiles, p.CgoFiles, p.SFiles)) {
+			var data, err = os.ReadFile(filepath.Join(p.Dir, file))
+			if (err != null) {
+				base.Fatalf("go: %s", err)
+			}
+			h.Write(data)
 		}
-		h.Write(data)
 	}
-	return fmt.Sprintf("plugin/unnamed-%x", h.Sum(nil))
+	return fmt.Sprintf("plugin/unnamed-%x", h.Sum(null))
 }
 
-func (gcToolchain) ld(b *Builder, root *Action, targetPath, importcfg, mainpkg string) error {
-	cxx := len(root.Package.CXXFiles) > 0 || len(root.Package.SwigCXXFiles) > 0
-	for _, a := range root.Deps {
-		if a.Package != nil && (len(a.Package.CXXFiles) > 0 || len(a.Package.SwigCXXFiles) > 0) {
-			cxx = true
+func (_: GcToolchain) ld(b: *Builder, root: *Action, targetPath: string, importcfg: string, mainpkg: string): error {
+	var cxx = len(root.Package.CXXFiles) > 0 || len(root.Package.SwigCXXFiles) > 0
+	{
+		var a: *Action
+		for (_, a = range root.Deps) {
+			if (a.Package != null && (len(a.Package.CXXFiles) > 0 || len(a.Package.SwigCXXFiles) > 0)) {
+				cxx = true
+			}
 		}
 	}
-	var ldflags []string
-	if cfg.BuildContext.InstallSuffix != "" {
+	var ldflags: []string
+	if (cfg.BuildContext.InstallSuffix != "") {
 		ldflags = append(ldflags, "-installsuffix", cfg.BuildContext.InstallSuffix)
 	}
-	if root.Package.Internal.OmitDebug {
+	if (root.Package.Internal.OmitDebug) {
 		ldflags = append(ldflags, "-s", "-w")
 	}
-	if cfg.BuildBuildmode == "plugin" {
+	if (cfg.BuildBuildmode == "plugin") {
 		ldflags = append(ldflags, "-pluginpath", pluginPath(root))
 	}
-	if fips140.Enabled() {
+	if (fips140.Enabled()) {
 		ldflags = append(ldflags, "-fipso", filepath.Join(root.Objdir, "fips.o"))
 	}
-
 	// Store BuildID inside toolchain binaries as a unique identifier of the
 	// tool being run, for use by content-based staleness determination.
-	if root.Package.Goroot && strings.HasPrefix(root.Package.ImportPath, "cmd/") {
+	if (root.Package.Goroot && strings.HasPrefix(root.Package.ImportPath, "cmd/")) {
 		/**
 		 * External linking will include our build id in the external
 		 * linker's build id, which will cause our build id to not
 		 * match the next time the tool is built.
 		 * Rely on the external build id instead.
 		 */
-		if !platform.MustLinkExternal(cfg.GKOS, cfg.GKARCH, false) {
+		if (!platform.MustLinkExternal(cfg.Goos, cfg.Goarch, false)) {
 			ldflags = append(ldflags, "-X=cmd/internal/objabi.buildID="+root.buildID)
 		}
 	}
-
-	// Store default GKDEBUG in binaries.
-	if root.Package.DefaultGODEBUG != "" {
-		ldflags = append(ldflags, "-X=runtime.gkdebugDefault="+root.Package.DefaultGODEBUG)
+	// Store default GODEBUG in binaries.
+	if (root.Package.DefaultGODEBUG != "") {
+		ldflags = append(ldflags, "-X=runtime.godebugDefault="+root.Package.DefaultGODEBUG)
 	}
-
 	/**
 	 * If the user has not specified the -extld option, then specify the
 	 * appropriate linker. In case of C++ code, use the compiler named
 	 * by the CXX environment variable or defaultCXX if CXX is not set.
 	 * Else, use the CC environment variable and defaultCC as fallback.
 	 */
-	var compiler []string
-	if cxx {
-		compiler = envList("CXX", cfg.DefaultCXX(cfg.GKOS, cfg.GKARCH))
+	var compiler: []string
+	if (cxx) {
+		compiler = envList("CXX", cfg.DefaultCXX(cfg.Goos, cfg.Goarch))
 	} else {
-		compiler = envList("CC", cfg.DefaultCC(cfg.GKOS, cfg.GKARCH))
+		compiler = envList("CC", cfg.DefaultCC(cfg.Goos, cfg.Goarch))
 	}
 	ldflags = append(ldflags, "-buildmode="+ldBuildmode)
-	if root.buildID != "" {
+	if (root.buildID != "") {
 		ldflags = append(ldflags, "-buildid="+root.buildID)
 	}
 	ldflags = append(ldflags, forcedLdflags...)
 	ldflags = append(ldflags, root.Package.Internal.Ldflags...)
-	ldflags, err := setextld(ldflags, compiler)
-	if err != nil {
-		return err
+	{
+		var err = checkBindingExternalLinker(root, ldBuildmode, cxx, compiler, ldflags)
+		if (err != null) {
+			return err
+		}
 	}
-
-	/**
+	{
+		var ldflags, err = setextld(ldflags, compiler)
+		if (err != null) {
+			return err
+		}
+		/**
 	 * On OS X when using external linking to build a shared library,
 	 * the argument passed here to -o ends up recorded in the final
 	 * shared library in the LC_ID_DYLIB load command.
@@ -750,37 +884,124 @@ func (gcToolchain) ld(b *Builder, root *Action, targetPath, importcfg, mainpkg s
 	 * On Linux, for a shared object, at least with the Gold linker,
 	 * the output file path is recorded in the .gnu.version_d section.
 	 */
-	dir := "."
-	if cfg.BuildBuildmode == "c-shared" || cfg.BuildBuildmode == "plugin" {
-		dir, targetPath = filepath.Split(targetPath)
+		var dir = "."
+		if (cfg.BuildBuildmode == "c-shared" || cfg.BuildBuildmode == "plugin") {
+			dir, targetPath = filepath.Split(targetPath)
+		}
+		return b.Shell(root).run(dir, root.Package.ImportPath, linkEnv(), cfg.BuildToolexec, base.Tool("link"), "-o", targetPath, "-importcfg", importcfg, ldflags, mainpkg)
 	}
-
-	return b.Shell(root).run(dir, root.Package.ImportPath, linkEnv(), cfg.BuildToolexec, base.Tool("link"), "-o", targetPath, "-importcfg", importcfg, ldflags, mainpkg)
 }
 
 // linkEnv returns the environment for the linker.
-func linkEnv() []string {
-	return append(slices.Clip(cfgChangedEnv), "GKROOT="+linkGKROOT())
+func linkEnv(): []string {
+	var env = append(slices.Clip(cfgChangedEnv), "GOROOT="+linkGOROOT())
+	if (cfg.RestrictedBuild()) {
+		env = append(env, "GORESTRICTEDBUILD=1")
+	} else {
+		env = append(env, "GORESTRICTEDBUILD=0")
+	}
+	return env
 }
 
-// linkGKROOT returns the GKROOT that the linker expands "$GKROOT" to.
+// linkGOROOT returns the GOROOT that the linker expands "$GOROOT" to.
 // It is empty with -trimpath, to trim those paths instead.
-func linkGKROOT() string {
-	if cfg.BuildTrimpath {
+func linkGOROOT(): string {
+	if (cfg.BuildTrimpath) {
 		return ""
 	}
-	return cfg.GKROOT
+	return cfg.GOROOT
 }
 
-func (gcToolchain) ldShared(b *Builder, root *Action, toplevelactions []*Action, targetPath, importcfg string, allactions []*Action) error {
-	ldflags := []string{"-installsuffix", cfg.BuildContext.InstallSuffix}
+/**
+ * checkBindingExternalLinker reports an error if a program built with
+ * CGO_ENABLED=bindings must be linked externally on the target platform
+ * but no C toolchain for the target is available. Without this check,
+ * cross-compiling for such a target would silently invoke the host's C
+ * compiler as the external linker (for example, when building for
+ * android/amd64 on linux/amd64 with CC unset).
+ */
+func checkBindingExternalLinker(root: *Action, ldBuildmode: string, cxx: boolean, compiler: []string, ldflags: []string): error {
+	if (cfg.BuildContext.CgoEnabled != build.CgoBindings || cfg.BuildN) {
+		return null
+	}
+	if (!bindingNeedsExternalLink(ldBuildmode)) {
+		return null
+	}
+	// The link action depends on all packages in the program.
+	if (!slices.ContainsFunc(root.Deps, func(a: *Action): boolean { return a.Package != null && a.Package.ImportPath == "runtime/cgo" })) {
+		return null
+	}
+	if (cfg.RestrictedBuild()) {
+		return fmt.Errorf("cgo bindings on %s/%s require external linking, which is not allowed when GORESTRICTEDBUILD=1", cfg.Goos, cfg.Goarch)
+	}
+	var hasExtld = slices.ContainsFunc(ldflags, func(f: string): boolean {
+		return f == "-extld" || f == "--extld" || strings.HasPrefix(f, "-extld=") || strings.HasPrefix(f, "--extld=")
+	})
+	if (hasExtld) {
+		return null
+	}
+	var envName = "CC"
+	var defaultCC = cfg.DefaultCC
+	if (cxx) {
+		envName, defaultCC = "CXX", cfg.DefaultCXX
+	}
+	/**
+	 * cmd/go sets CC and CXX in its own environment (see cfg.CmdEnv),
+	 * so check whether the user changed them rather than whether they
+	 * are set. Also treat the built-in generic defaults ("gcc", "clang",
+	 * "g++", "clang++") as unset for a cross-compile, since DefaultCC
+	 * returns "clang" on darwin/ios/freebsd/openbsd and "gcc" elsewhere
+	 * even when no target-specific cross-compiler was configured.
+	 */
+	var ccChanged = slices.ContainsFunc(cfg.CmdEnv, func(e: cfg.EnvVar): boolean { return e.Name == envName && e.Changed })
+	var def = defaultCC(cfg.Goos, cfg.Goarch)
+	var crossWithoutCC = (cfg.Goos != runtime.GOOS || cfg.Goarch != runtime.GOARCH) && !ccChanged && (def == defaultCC(runtime.GOOS, runtime.GOARCH) || def == "gcc" || def == "clang" || def == "g++" || def == "clang++")
+	var missingCC = len(compiler) == 0
+	if (!missingCC) {
+		var _, err = pathcache.LookPath(compiler[0])
+		missingCC = err != null
+	}
+	if (!crossWithoutCC && !missingCC) {
+		return null
+	}
+	return fmt.Errorf("cgo bindings on %s/%s require an external linker (C toolchain); set %s or use CGO_ENABLED=0 (or pass -ldflags=-extld=<linker>)", cfg.Goos, cfg.Goarch, envName)
+}
+
+/**
+ * bindingNeedsExternalLink reports whether cmd/link must use the external
+ * linker for a program using cgo bindings built with the given link
+ * buildmode. It mirrors mustLinkExternal in cmd/link/internal/ld.
+ */
+func bindingNeedsExternalLink(ldBuildmode: string): boolean {
+	// Programs using cgo bindings have no C host objects.
+	if (platform.MustLinkExternalWithoutHostObj(cfg.Goos, cfg.Goarch)) {
+		return true
+	}
+	switch (ldBuildmode) {
+	case "c-shared", "plugin", "shared": {
+		// c-archive is not listed: the external linker for a c-archive
+		// is the host archiver, not the C compiler.
+		return cfg.Goarch != "wasm" && cfg.Goarch != "wasm32"
+	}
+	case "pie": {
+		return !platform.InternalLinkPIESupported(cfg.Goos, cfg.Goarch)
+	}
+	}
+	return false
+}
+
+func (_: GcToolchain) ldShared(b: *Builder, root: *Action, toplevelactions: []*Action, targetPath: string, importcfg: string, allactions: []*Action): error {
+	var ldflags = []string{"-installsuffix", cfg.BuildContext.InstallSuffix}
 	ldflags = append(ldflags, "-buildmode=shared")
 	ldflags = append(ldflags, forcedLdflags...)
 	ldflags = append(ldflags, root.Package.Internal.Ldflags...)
-	cxx := false
-	for _, a := range allactions {
-		if a.Package != nil && (len(a.Package.CXXFiles) > 0 || len(a.Package.SwigCXXFiles) > 0) {
-			cxx = true
+	var cxx = false
+	{
+		var a: *Action
+		for (_, a = range allactions) {
+			if (a.Package != null && (len(a.Package.CXXFiles) > 0 || len(a.Package.SwigCXXFiles) > 0)) {
+				cxx = true
+			}
 		}
 	}
 	/**
@@ -789,24 +1010,28 @@ func (gcToolchain) ldShared(b *Builder, root *Action, toplevelactions []*Action,
 	 * by the CXX environment variable or defaultCXX if CXX is not set.
 	 * Else, use the CC environment variable and defaultCC as fallback.
 	 */
-	var compiler []string
-	if cxx {
-		compiler = envList("CXX", cfg.DefaultCXX(cfg.GKOS, cfg.GKARCH))
+	var compiler: []string
+	if (cxx) {
+		compiler = envList("CXX", cfg.DefaultCXX(cfg.Goos, cfg.Goarch))
 	} else {
-		compiler = envList("CC", cfg.DefaultCC(cfg.GKOS, cfg.GKARCH))
+		compiler = envList("CC", cfg.DefaultCC(cfg.Goos, cfg.Goarch))
 	}
-	ldflags, err := setextld(ldflags, compiler)
-	if err != nil {
-		return err
-	}
-	for _, d := range toplevelactions {
-		if !strings.HasSuffix(d.Target, ".a") { // omit unsafe etc and actions for other shared libraries
-			continue
+	{
+		var ldflags, err = setextld(ldflags, compiler)
+		if (err != null) {
+			return err
 		}
-		ldflags = append(ldflags, d.Package.ImportPath+"="+d.Target)
-	}
-
-	/**
+		{
+			var d: *Action
+			for (_, d = range toplevelactions) {
+				if (!strings.HasSuffix(d.Target, ".a")) {
+					// omit unsafe etc and actions for other shared libraries
+					continue
+				}
+				ldflags = append(ldflags, d.Package.ImportPath+"="+d.Target)
+			}
+		}
+		/**
 	 * On OS X when using external linking to build a shared library,
 	 * the argument passed here to -o ends up recorded in the final
 	 * shared library in the LC_ID_DYLIB load command.
@@ -819,11 +1044,11 @@ func (gcToolchain) ldShared(b *Builder, root *Action, toplevelactions []*Action,
 	 * On Linux, for a shared object, at least with the Gold linker,
 	 * the output file path is recorded in the .gnu.version_d section.
 	 */
-	dir, targetPath := filepath.Split(targetPath)
-
-	return b.Shell(root).run(dir, targetPath, linkEnv(), cfg.BuildToolexec, base.Tool("link"), "-o", targetPath, "-importcfg", importcfg, ldflags)
+		var dir, targetPath = filepath.Split(targetPath)
+		return b.Shell(root).run(dir, targetPath, linkEnv(), cfg.BuildToolexec, base.Tool("link"), "-o", targetPath, "-importcfg", importcfg, ldflags)
+	}
 }
 
-func (gcToolchain) cc(b *Builder, a *Action, ofile, cfile string) error {
+func (_: GcToolchain) cc(b: *Builder, a: *Action, ofile: string, cfile: string): error {
 	return fmt.Errorf("%s: C source files not supported without cgo", mkAbs(a.Package.Dir, cfile))
 }

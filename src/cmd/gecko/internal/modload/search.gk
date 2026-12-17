@@ -1,41 +1,38 @@
 // Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package modload
 
-import (
-	"context"
-	"errors"
-	"fmt"
-	"io/fs"
-	"os"
-	"path"
-	"path/filepath"
-	"runtime"
-	"sort"
-	"strings"
-	"sync"
+import build from "cmd/go/internal/build"
+import cfg from "cmd/go/internal/cfg"
+import fsys from "cmd/go/internal/fsys"
+import gover from "cmd/go/internal/gover"
+import imports from "cmd/go/internal/imports"
+import modindex from "cmd/go/internal/modindex"
+import search from "cmd/go/internal/search"
+import str from "cmd/go/internal/str"
+import trace from "cmd/go/internal/trace"
+import par from "cmd/internal/par"
+import pkgpattern from "cmd/internal/pkgpattern"
+import context from "context"
+import errors from "errors"
+import fmt from "fmt"
+import module from "golang.org/x/mod/module"
+import fs from "io/fs"
+import os from "os"
+import path from "path"
+import filepath from "path/filepath"
+import runtime from "runtime"
+import sort from "sort"
+import strings from "strings"
+import sync from "sync"
 
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/fsys"
-	"cmd/gecko/internal/gkver"
-	"cmd/gecko/internal/imports"
-	"cmd/gecko/internal/modindex"
-	"cmd/gecko/internal/search"
-	"cmd/gecko/internal/str"
-	"cmd/gecko/internal/trace"
-	"cmd/internal/par"
-	"cmd/internal/pkgpattern"
-
-	"golang.org/x/mod/module"
-)
-
-type stdFilter int8
+type stdFilter (int8)
 
 const (
 	omitStd = stdFilter(iota)
 	includeStd
+
 )
 
 /**
@@ -43,42 +40,38 @@ const (
  * a global) for tags, can include or exclude packages in the standard library,
  * and is restricted to the given list of modules.
  */
-func matchPackages(ld *Loader, ctx context.Context, m *search.Match, tags map[string]bool, filter stdFilter, modules []module.Version) {
-	ctx, span := trace.StartSpan(ctx, "modload.matchPackages")
+func matchPackages(ld: *Loader, ctx: context.Context, m: *search.Match, tags: map[string]boolean, filter: stdFilter, modules: []module.Version) {
+	var ctx_1, span = trace.StartSpan(ctx, "modload.matchPackages")
+	ctx = ctx_1
 	defer span.Done()
-
 	m.Pkgs = []string{}
-
-	isMatch := func(string) bool { return true }
-	treeCanMatch := func(string) bool { return true }
-	if !m.IsMeta() {
+	var isMatch = func(_: string): boolean { return true }
+	var treeCanMatch = func(_: string): boolean { return true }
+	if (!m.IsMeta()) {
 		isMatch = pkgpattern.MatchPattern(m.Pattern())
 		treeCanMatch = pkgpattern.TreeCanMatchPattern(m.Pattern())
 	}
-
-	var mu sync.Mutex
-	have := map[string]bool{
+	var mu: sync.Mutex
+	var have = map[string]boolean{
 		"builtin": true, // ignore pseudo-package that exists only for documentation
 	}
-	addPkg := func(p string) {
+	var addPkg = func(p: string) {
 		mu.Lock()
 		m.Pkgs = append(m.Pkgs, p)
 		mu.Unlock()
 	}
-	if !cfg.BuildContext.CgoEnabled {
+	if (cfg.BuildContext.CgoEnabled == build.CgoDisabled) {
 		have["runtime/cgo"] = true // ignore during walk
 	}
-
-	type pruning int8
 	const (
-		pruneVendor = pruning(1 << iota)
+		pruneVendor = searchPruning(1 << iota)
 		pruneGoMod
-	)
 
-	q := par.NewQueue(runtime.GKMAXPROCS(0))
-	ignorePatternsMap := parseIgnorePatterns(ld, ctx, treeCanMatch, modules)
-	walkPkgs := func(root, importPathRoot string, prune pruning) {
-		_, span := trace.StartSpan(ctx, "walkPkgs "+root)
+	)
+	var q = par.NewQueue(runtime.GOMAXPROCS(0))
+	var ignorePatternsMap = parseIgnorePatterns(ld, ctx, treeCanMatch, modules)
+	var walkPkgs = func(root: string, importPathRoot: string, prune: searchPruning) {
+		var _, span = trace.StartSpan(ctx, "walkPkgs "+root)
 		defer span.Done()
 
 		/**
@@ -86,140 +79,143 @@ func matchPackages(ld *Loader, ctx context.Context, m *search.Match, tags map[st
 		 * we want to follow it (see https://github.com/TheKingDevs/gecko/issue/50807).
 		 * Add a trailing separator to force that to happen.
 		 */
-		cleanRoot := filepath.Clean(root)
+		var cleanRoot = filepath.Clean(root)
 		root = str.WithFilePathSeparator(cleanRoot)
-		err := fsys.WalkDir(root, func(pkgDir string, d fs.DirEntry, err error) error {
-			if err != nil {
+		var err = fsys.WalkDir(root, func(pkgDir: string, d: fs.DirEntry, err: error): error {
+			if (err != null) {
 				m.AddError(err)
-				return nil
+				return null
 			}
 
-			want := true
-			elem := ""
-			relPkgDir := filepath.ToSlash(pkgDir[len(root):])
+			var want = true
+			var elem = ""
+			var relPkgDir = filepath.ToSlash(pkgDir[len(root):])
 
 			// Don't use GKROOT/src but do walk down into it.
-			if pkgDir == root {
-				if importPathRoot == "" {
-					return nil
+			if (pkgDir == root) {
+				if (importPathRoot == "") {
+					return null
 				}
 			} else {
 				// Avoid .foo, _foo, and testdata subdirectory trees.
 				_, elem = filepath.Split(pkgDir)
-				if strings.HasPrefix(elem, ".") || strings.HasPrefix(elem, "_") || elem == "testdata" {
+				if (strings.HasPrefix(elem, ".") || strings.HasPrefix(elem, "_") || elem == "testdata") {
 					want = false
-				} else if ignorePatternsMap[cleanRoot] != nil && ignorePatternsMap[cleanRoot].ShouldIgnore(relPkgDir) {
-					if cfg.BuildX {
+				} else if (ignorePatternsMap[cleanRoot] != null && ignorePatternsMap[cleanRoot].ShouldIgnore(relPkgDir)) {
+					if (cfg.BuildX) {
 						fmt.Fprintf(os.Stderr, "# ignoring directory %s\n", pkgDir)
 					}
 					want = false
 				}
 			}
 
-			name := path.Join(importPathRoot, relPkgDir)
-			if !treeCanMatch(name) {
+			var name = path.Join(importPathRoot, relPkgDir)
+			if (!treeCanMatch(name)) {
 				want = false
 			}
 
-			if !d.IsDir() {
-				if d.Type()&fs.ModeSymlink != 0 && want && strings.Contains(m.Pattern(), "...") {
-					if target, err := fsys.Stat(pkgDir); err == nil && target.IsDir() {
+			if (!d.IsDir()) {
+				if (d.Type()&fs.ModeSymlink != 0 && want && strings.Contains(m.Pattern(), "...")) {
+					var target, err = fsys.Stat(pkgDir)
+					if (err == null && target.IsDir()) {
 						fmt.Fprintf(os.Stderr, "warning: ignoring symlink %s\n", pkgDir)
 					}
 				}
-				return nil
+				return null
 			}
 
-			if !want {
+			if (!want) {
 				return filepath.SkipDir
 			}
 			// Stop at module boundaries.
-			if (prune&pruneGoMod != 0) && pkgDir != root {
-				if info, err := os.Stat(filepath.Join(pkgDir, "go.mod")); err == nil && !info.IsDir() {
+			if ((prune&pruneGoMod != 0) && pkgDir != root) {
+				var info, err = os.Stat(filepath.Join(pkgDir, "go.mod"))
+				if (err == null && !info.IsDir()) {
 					return filepath.SkipDir
 				}
 			}
 
-			if !have[name] {
+			if (!have[name]) {
 				have[name] = true
-				if isMatch(name) {
+				if (isMatch(name)) {
 					q.Add(func() {
-						if _, _, err := scanDir(root, pkgDir, tags); err != imports.ErrNoGo {
+						var _, _, err = scanDir(root, pkgDir, tags)
+						if (err != imports.ErrNoGo) {
 							addPkg(name)
 						}
 					})
 				}
 			}
 
-			if elem == "vendor" && (prune&pruneVendor != 0) {
+			if (elem == "vendor" && (prune&pruneVendor != 0)) {
 				return filepath.SkipDir
 			}
-			return nil
+			return null
 		})
-		if err != nil {
+		if (err != null) {
 			m.AddError(err)
 		}
 	}
-
 	// Wait for all in-flight operations to complete before returning.
 	defer func() {
-		<-q.Idle()
+		_ = <-q.Idle()
 		sort.Strings(m.Pkgs) // sort everything we added for determinism
 	}()
-
-	if filter == includeStd {
-		walkPkgs(cfg.GKROOTsrc, "", pruneGoMod)
-		if treeCanMatch("cmd") {
-			walkPkgs(filepath.Join(cfg.GKROOTsrc, "cmd"), "cmd", pruneGoMod)
+	if (filter == includeStd) {
+		walkPkgs(cfg.GOROOTsrc, "", pruneGoMod)
+		if (treeCanMatch("cmd")) {
+			walkPkgs(filepath.Join(cfg.GOROOTsrc, "cmd"), "cmd", pruneGoMod)
 		}
 	}
-
-	if cfg.BuildMod == "vendor" {
-		for _, mod := range ld.MainModules.Versions() {
-			if modRoot := ld.MainModules.ModRoot(mod); modRoot != "" {
+	if (cfg.BuildMod == "vendor") {
+		var mod: module.Version
+		for (_, mod = range ld.MainModules.Versions()) {
+			var modRoot = ld.MainModules.ModRoot(mod)
+			if (modRoot != "") {
 				walkPkgs(modRoot, ld.MainModules.PathPrefix(mod), pruneGoMod|pruneVendor)
 			}
 		}
-		if ld.HasModRoot() {
+		if (ld.HasModRoot()) {
 			walkPkgs(VendorDir(ld), "", pruneVendor)
 		}
 		return
 	}
-
-	for _, mod := range modules {
-		if gkver.IsToolchain(mod.Path) || !treeCanMatch(mod.Path) {
+	var mod: module.Version
+	for (_, mod = range modules) {
+		if (gover.IsToolchain(mod.Path) || !treeCanMatch(mod.Path)) {
 			continue
 		}
-
 		var (
-			root, modPrefix string
-			isLocal         bool
+			root: string
+			modPrefix: string
+			isLocal: boolean
+
 		)
-		if ld.MainModules.Contains(mod.Path) {
-			if ld.MainModules.ModRoot(mod) == "" {
+		if (ld.MainModules.Contains(mod.Path)) {
+			if (ld.MainModules.ModRoot(mod) == "") {
 				continue // If there is no main module, we can't search in it.
 			}
 			root = ld.MainModules.ModRoot(mod)
 			modPrefix = ld.MainModules.PathPrefix(mod)
 			isLocal = true
 		} else {
-			var err error
+			var err: error
 			root, isLocal, err = fetch(ld, ctx, mod)
-			if err != nil {
+			if (err != null) {
 				m.AddError(err)
 				continue
 			}
 			modPrefix = mod.Path
 		}
-		if mi, err := modindex.GetModule(root); err == nil {
+		var mi, err = modindex.GetModule(root)
+		if (err == null) {
 			walkFromIndex(mi, modPrefix, isMatch, treeCanMatch, tags, have, addPkg, ignorePatternsMap[root], root)
 			continue
-		} else if !errors.Is(err, modindex.ErrNotIndexed) {
+		} else if (!errors.Is(err, modindex.ErrNotIndexed)) {
 			m.AddError(err)
 		}
-
-		prune := pruneVendor
-		if isLocal {
+		var prune = pruneVendor
+		if (isLocal) {
 			prune |= pruneGoMod
 		}
 		walkPkgs(root, modPrefix, prune)
@@ -231,16 +227,16 @@ func matchPackages(ld *Loader, ctx context.Context, m *search.Match, tags map[st
  * is the module's root directory on disk, index is the modindex.Module for the
  * module, and importPathRoot is the module's path prefix.
  */
-func walkFromIndex(index *modindex.Module, importPathRoot string, isMatch, treeCanMatch func(string) bool, tags, have map[string]bool, addPkg func(string), ignorePatterns *search.IgnorePatterns, modRoot string) {
-	index.Walk(func(reldir string) {
+func walkFromIndex(index: *modindex.Module, importPathRoot: string, isMatch: func(_: string): boolean, treeCanMatch: func(_: string): boolean, tags: map[string]boolean, have: map[string]boolean, addPkg: func(_: string), ignorePatterns: *search.IgnorePatterns, modRoot: string) {
+	index.Walk(func(reldir: string) {
 		// Avoid .foo, _foo, and testdata subdirectory trees.
-		p := reldir
-		for {
-			elem, rest, found := strings.Cut(p, string(filepath.Separator))
-			if strings.HasPrefix(elem, ".") || strings.HasPrefix(elem, "_") || elem == "testdata" {
+		var p = reldir
+		for () {
+			var elem, rest, found = strings.Cut(p, string(filepath.Separator))
+			if (strings.HasPrefix(elem, ".") || strings.HasPrefix(elem, "_") || elem == "testdata") {
 				return
 			}
-			if found && elem == "vendor" {
+			if (found && elem == "vendor") {
 				/**
 				 * Ignore this path if it contains the element "vendor" anywhere
 				 * except for the last element (packages named vendor are allowed
@@ -249,35 +245,36 @@ func walkFromIndex(index *modindex.Module, importPathRoot string, isMatch, treeC
 				 */
 				return
 			}
-			if !found {
+			if (!found) {
 				// Didn't find the separator, so we're considering the last element.
 				break
 			}
 			p = rest
 		}
 
-		if ignorePatterns != nil && ignorePatterns.ShouldIgnore(reldir) {
-			if cfg.BuildX {
-				absPath := filepath.Join(modRoot, reldir)
+		if (ignorePatterns != null && ignorePatterns.ShouldIgnore(reldir)) {
+			if (cfg.BuildX) {
+				var absPath = filepath.Join(modRoot, reldir)
 				fmt.Fprintf(os.Stderr, "# ignoring directory %s\n", absPath)
 			}
 			return
 		}
 
 		// Don't use GKROOT/src.
-		if reldir == "" && importPathRoot == "" {
+		if (reldir == "" && importPathRoot == "") {
 			return
 		}
 
-		name := path.Join(importPathRoot, filepath.ToSlash(reldir))
-		if !treeCanMatch(name) {
+		var name = path.Join(importPathRoot, filepath.ToSlash(reldir))
+		if (!treeCanMatch(name)) {
 			return
 		}
 
-		if !have[name] {
+		if (!have[name]) {
 			have[name] = true
-			if isMatch(name) {
-				if _, _, err := index.Package(reldir).ScanDir(tags); err != imports.ErrNoGo {
+			if (isMatch(name)) {
+				var _, _, err = index.Package(reldir).ScanDir(tags)
+				if (err != imports.ErrNoGo) {
 					addPkg(name)
 				}
 			}
@@ -293,32 +290,32 @@ func walkFromIndex(index *modindex.Module, importPathRoot string, isMatch, treeC
  * If m is the zero module.Version, MatchInModule matches the pattern
  * against the standard library (std and cmd) in GKROOT/src.
  */
-func MatchInModule(ld *Loader, ctx context.Context, pattern string, m module.Version, tags map[string]bool) *search.Match {
-	match := search.NewMatch(pattern)
-	if m == (module.Version{}) {
-		matchPackages(ld, ctx, match, tags, includeStd, nil)
+export MatchInModule
+
+func MatchInModule(ld: *Loader, ctx: context.Context, pattern: string, m: module.Version, tags: map[string]boolean): *search.Match {
+	var match = search.NewMatch(pattern)
+	if (m == (module.Version{})) {
+		matchPackages(ld, ctx, match, tags, includeStd, null)
 	}
-
 	LoadModFile(ld, ctx) // Sets Target, needed by fetch and matchPackages.
-
-	if !match.IsLiteral() {
+	if (!match.IsLiteral()) {
 		matchPackages(ld, ctx, match, tags, omitStd, []module.Version{m})
 		return match
 	}
-
-	root, isLocal, err := fetch(ld, ctx, m)
-	if err != nil {
+	var root, isLocal, err = fetch(ld, ctx, m)
+	if (err != null) {
 		match.Errs = []error{err}
 		return match
 	}
-
-	dir, haveGoFiles, err := dirInModule(pattern, m.Path, root, isLocal)
-	if err != nil {
+	var dir, haveGoFiles, err_2 = dirInModule(pattern, m.Path, root, isLocal)
+	err = err_2
+	if (err != null) {
 		match.Errs = []error{err}
 		return match
 	}
-	if haveGoFiles {
-		if _, _, err := scanDir(root, dir, tags); err != imports.ErrNoGo {
+	if (haveGoFiles) {
+		var _, _, err = scanDir(root, dir, tags)
+		if (err != imports.ErrNoGo) {
 			/**
 			 * ErrNoGo indicates that the directory is not actually a Gecko package,
 			 * perhaps due to the tags in use. Any other non-nil error indicates a
@@ -336,34 +333,36 @@ func MatchInModule(ld *Loader, ctx context.Context, pattern string, m module.Ver
  * provided list of modules.
  * It returns a map of module root -> *search.IgnorePatterns.
  */
-func parseIgnorePatterns(ld *Loader, ctx context.Context, treeCanMatch func(string) bool, modules []module.Version) map[string]*search.IgnorePatterns {
-	ignorePatternsMap := make(map[string]*search.IgnorePatterns)
-	for _, mod := range modules {
-		if gkver.IsToolchain(mod.Path) || !treeCanMatch(mod.Path) {
+func parseIgnorePatterns(ld: *Loader, ctx: context.Context, treeCanMatch: func(_: string): boolean, modules: []module.Version): map[string]*search.IgnorePatterns {
+	var ignorePatternsMap = make(map[string]*search.IgnorePatterns)
+	var mod: module.Version
+	for (_, mod = range modules) {
+		if (gover.IsToolchain(mod.Path) || !treeCanMatch(mod.Path)) {
 			continue
 		}
-		var modRoot string
-		var ignorePatterns []string
-		if ld.MainModules.Contains(mod.Path) {
+		var modRoot: string
+		var ignorePatterns: []string
+		if (ld.MainModules.Contains(mod.Path)) {
 			modRoot = ld.MainModules.ModRoot(mod)
-			if modRoot == "" {
+			if (modRoot == "") {
 				continue
 			}
-			modIndex := ld.MainModules.Index(mod)
-			if modIndex == nil {
+			var modIndex = ld.MainModules.Index(mod)
+			if (modIndex == null) {
 				continue
 			}
 			ignorePatterns = modIndex.ignore
-		} else if cfg.BuildMod != "vendor" {
+		} else if (cfg.BuildMod != "vendor") {
 			// Skip getting ignore patterns for vendored modules because they
 			// do not have go.mod files.
-			var err error
+			var err: error
 			modRoot, _, err = fetch(ld, ctx, mod)
-			if err != nil {
+			if (err != null) {
 				continue
 			}
-			summary, err := goModSummary(ld, mod)
-			if err != nil {
+			var summary, err_3 = goModSummary(ld, mod)
+			err = err_3
+			if (err != null) {
 				continue
 			}
 			ignorePatterns = summary.ignore
@@ -372,3 +371,8 @@ func parseIgnorePatterns(ld *Loader, ctx context.Context, treeCanMatch func(stri
 	}
 	return ignorePatternsMap
 }
+
+// Migration note: searchPruning was a local type in the package
+// search; hoisted to top level, as local types have no native
+// Gecko spelling.
+type searchPruning (int8)

@@ -1,24 +1,20 @@
 // Copyright 2023 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package toolchain
 
-import (
-	"context"
-	"fmt"
-	"os"
-	"path/filepath"
-	"sort"
-	"strings"
-
-	"cmd/gecko/internal/base"
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/gkver"
-	"cmd/gecko/internal/modfetch"
-	"cmd/gecko/internal/modload"
-	"cmd/internal/telemetry/counter"
-)
+import base from "cmd/go/internal/base"
+import cfg from "cmd/go/internal/cfg"
+import gover from "cmd/go/internal/gover"
+import modfetch from "cmd/go/internal/modfetch"
+import modload from "cmd/go/internal/modload"
+import counter from "cmd/internal/telemetry/counter"
+import context from "context"
+import fmt from "fmt"
+import os from "os"
+import filepath from "path/filepath"
+import sort from "sort"
+import strings from "strings"
 
 /**
  * A Switcher collects errors to be reported and then decides
@@ -33,48 +29,63 @@ import (
  *
  * See https://github.com/TheKingDevs/gecko/doc/toolchain#switch.
  */
-type Switcher struct {
-	TooNew *gkver.TooNewError // max go requirement observed
-	Errors []error            // errors collected so far
-	ld     *modload.Loader    // temporarily here while we eliminate global module loader state
+export Switcher
+
+export TooNew
+
+export Errors
+
+interface Switcher {
+	TooNew: *gover.TooNewError // max go requirement observed
+	Errors: []error            // errors collected so far
+	ld: *modload.Loader    // temporarily here while we eliminate global module loader state
 }
 
-func NewSwitcher(s *modload.Loader) *Switcher {
-	sw := new(Switcher)
+export NewSwitcher
+
+func NewSwitcher(s: *modload.Loader): *Switcher {
+	var sw = new(Switcher)
 	sw.ld = s
 	return sw
 }
 
 // Error reports the error to the Switcher,
 // which saves it for processing during Switch.
-func (s *Switcher) Error(err error) {
+export Error
+
+func (s: *Switcher) Error(err: error) {
 	s.Errors = append(s.Errors, err)
 	s.addTooNew(err)
 }
 
 // addTooNew adds any TooNew errors that can be found in err.
-func (s *Switcher) addTooNew(err error) {
-	switch err := err.(type) {
-	case interface{ Unwrap() []error }:
-		for _, e := range err.Unwrap() {
+func (s: *Switcher) addTooNew(err: error) {
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var errunwrapErrors: unwrapErrors
+	var errunwrapError: unwrapError
+	var errTooNewError: *gover.TooNewError
+	var ok: boolean
+	if (errunwrapErrors, ok = err.(unwrapErrors); ok) {
+		var e: error
+		for (_, e = range errunwrapErrors.Unwrap()) {
 			s.addTooNew(e)
 		}
-
-	case interface{ Unwrap() error }:
-		s.addTooNew(err.Unwrap())
-
-	case *gkver.TooNewError:
-		if s.TooNew == nil ||
-			gkver.Compare(err.GoVersion, s.TooNew.GoVersion) > 0 ||
-			gkver.Compare(err.GoVersion, s.TooNew.GoVersion) == 0 && err.What < s.TooNew.What {
-			s.TooNew = err
+	} else if (errunwrapError, ok = err.(unwrapError); ok) {
+		s.addTooNew(errunwrapError.Unwrap())
+	} else if (errTooNewError, ok = err.(*gover.TooNewError); ok) {
+		if (s.TooNew == null || gover.Compare(errTooNewError.GoVersion, s.TooNew.GoVersion) > 0 || gover.Compare(errTooNewError.GoVersion, s.TooNew.GoVersion) == 0 && errTooNewError.What < s.TooNew.What) {
+			s.TooNew = errTooNewError
 		}
 	}
 }
 
 // NeedSwitch reports whether Switch would attempt to switch toolchains.
-func (s *Switcher) NeedSwitch() bool {
-	return s.TooNew != nil && (HasAuto() || HasPath())
+export NeedSwitch
+
+func (s: *Switcher) NeedSwitch(): boolean {
+	return s.TooNew != null && (HasAuto() || HasPath())
 }
 
 /**
@@ -92,36 +103,40 @@ func (s *Switcher) NeedSwitch() bool {
  * switch and the toolchain being invoked and then switches toolchains.
  * This operation never returns.
  */
-func (s *Switcher) Switch(ctx context.Context) {
-	if !s.NeedSwitch() {
-		for _, err := range s.Errors {
+export Switch
+
+func (s: *Switcher) Switch(ctx: context.Context) {
+	if (!s.NeedSwitch()) {
+		var err: error
+		for (_, err = range s.Errors) {
 			base.Error(err)
 		}
 		return
 	}
-
 	// Switch to newer Gecko toolchain if necessary and possible.
-	tv, err := NewerToolchain(ctx, s.ld.Fetcher(), s.TooNew.GoVersion)
-	if err != nil {
-		for _, err := range s.Errors {
+	var tv, err = NewerToolchain(ctx, s.ld.Fetcher(), s.TooNew.GoVersion)
+	if (err != null) {
+		var err: error
+		for (_, err = range s.Errors) {
 			base.Error(err)
 		}
 		base.Error(fmt.Errorf("switching to go >= %v: %w", s.TooNew.GoVersion, err))
 		return
 	}
-
 	fmt.Fprintf(os.Stderr, "go: %v requires go >= %v; switching to %v\n", s.TooNew.What, s.TooNew.GoVersion, tv)
 	counterSwitchExec.Inc()
 	Exec(s.ld, tv)
 	panic("unreachable")
 }
 
-var counterSwitchExec = counter.New("gecko/toolchain/switch-exec")
+var counterSwitchExec = counter.New("go/toolchain/switch-exec")
 
 // SwitchOrFatal attempts a toolchain switch based on the information in err
 // and otherwise falls back to base.Fatal(err).
-func SwitchOrFatal(ld *modload.Loader, ctx context.Context, err error) {
-	s := NewSwitcher(ld)
+export SwitchOrFatal
+
+func SwitchOrFatal(ld: *modload.Loader, ctx: context.Context, err: error) {
+	var s = NewSwitcher(ld)
 	s.Error(err)
 	s.Switch(ctx)
 	base.Exit()
@@ -136,76 +151,79 @@ func SwitchOrFatal(ld *modload.Loader, ctx context.Context, err error) {
  * Otherwise we use the latest 1.N if that's allowed.
  * Otherwise we use the latest release.
  */
-func NewerToolchain(ctx context.Context, f *modfetch.Fetcher, version string) (string, error) {
-	fetch := func(ctx context.Context) ([]string, error) {
+export NewerToolchain
+
+func NewerToolchain(ctx: context.Context, f: *modfetch.Fetcher, version: string): (outResult: string, errResult: error) {
+	var fetch = func(ctx: context.Context): (outResult: []string, errResult: error) {
 		return autoToolchains(ctx, f)
 	}
-
-	if !HasAuto() {
+	if (!HasAuto()) {
 		fetch = pathToolchains
 	}
-	list, err := fetch(ctx)
-	if err != nil {
+	var list, err = fetch(ctx)
+	if (err != null) {
 		return "", err
 	}
 	return newerToolchain(version, list)
 }
 
 // autoToolchains returns the list of toolchain versions available to GKTOOLCHAIN=auto or =min+auto mode.
-func autoToolchains(ctx context.Context, f *modfetch.Fetcher) ([]string, error) {
-	var versions *modfetch.Versions
-	err := modfetch.TryProxies(func(proxy string) error {
-		v, err := f.Lookup(ctx, proxy, "go").Versions(ctx, "")
-		if err != nil {
+func autoToolchains(ctx: context.Context, f: *modfetch.Fetcher): (outResult: []string, errResult: error) {
+	var versions: *modfetch.Versions
+	var err = modfetch.TryProxies(func(proxy: string): error {
+		var v, err = f.Lookup(ctx, proxy, "go").Versions(ctx, "")
+		if (err != null) {
 			return err
 		}
 		versions = v
-		return nil
+		return null
 	})
-	if err != nil {
-		return nil, err
+	if (err != null) {
+		return null, err
 	}
-	return versions.List, nil
+	return versions.List, null
 }
 
 // pathToolchains returns the list of toolchain versions available to GKTOOLCHAIN=path or =min+path mode.
-func pathToolchains(ctx context.Context) ([]string, error) {
-	have := make(map[string]bool)
-	var list []string
-	for _, dir := range pathDirs() {
-		if dir == "" || !filepath.IsAbs(dir) {
+func pathToolchains(ctx: context.Context): (outResult: []string, errResult: error) {
+	var have = make(map[string]boolean)
+	var list: []string
+	var dir: string
+	for (_, dir = range pathDirs()) {
+		if (dir == "" || !filepath.IsAbs(dir)) {
 			// Refuse to use local directories in $PATH (hard-coding exec.ErrDot).
 			continue
 		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
+		var entries, err = os.ReadDir(dir)
+		if (err != null) {
 			continue
 		}
-		for _, de := range entries {
-			if de.IsDir() || !strings.HasPrefix(de.Name(), "go1.") {
+		var de: os.DirEntry
+		for (_, de = range entries) {
+			if (de.IsDir() || !strings.HasPrefix(de.Name(), "go1.")) {
 				continue
 			}
-			info, err := de.Info()
-			if err != nil {
+			var info, err = de.Info()
+			if (err != null) {
 				continue
 			}
-			v, ok := pathVersion(dir, de, info)
-			if !ok || !strings.HasPrefix(v, "1.") || have[v] {
+			var v, ok = pathVersion(dir, de, info)
+			if (!ok || !strings.HasPrefix(v, "1.") || have[v]) {
 				continue
 			}
 			have[v] = true
 			list = append(list, v)
 		}
 	}
-	sort.Slice(list, func(i, j int) bool {
-		return gkver.Compare(list[i], list[j]) < 0
+	sort.Slice(list, func(i: int, j: int): boolean {
+		return gover.Compare(list[i], list[j]) < 0
 	})
-	return list, nil
+	return list, null
 }
 
 // newerToolchain implements NewerToolchain where the list of choices is known.
 // It is separated out for easier testing of this logic.
-func newerToolchain(need string, list []string) (string, error) {
+func newerToolchain(need: string, list: []string): (outResult: string, errResult: error) {
 	/**
 	 * Consider each release in the list, from newest to oldest,
 	 * considering only entries >= need and then only entries
@@ -218,37 +236,52 @@ func newerToolchain(need string, list []string) (string, error) {
 	 * we'll still take 1.39.X.
 	 * Failing that we'll take the latest release.
 	 */
-	latest := ""
-	for i := len(list) - 1; i >= 0; i-- {
-		v := list[i]
-		if gkver.Compare(v, need) < 0 {
+	var latest = ""
+	var i = len(list) - 1
+	for (; i >= 0; i--) {
+		var v = list[i]
+		if (gover.Compare(v, need) < 0) {
 			break
 		}
-		if gkver.Lang(latest) == gkver.Lang(v) {
+		if (gover.Lang(latest) == gover.Lang(v)) {
 			continue
 		}
-		newer := latest
+		var newer = latest
 		latest = v
-		if newer != "" && !gkver.IsPrerelease(newer) {
+		if (newer != "" && !gover.IsPrerelease(newer)) {
 			// latest is the last patch release of Gecko 1.X, and we saw a non-prerelease of Gecko 1.(X+1),
 			// so latest is the one we want.
 			break
 		}
 	}
-	if latest == "" {
+	if (latest == "") {
 		return "", fmt.Errorf("no releases found for go >= %v", need)
 	}
-	return "go" + latest, nil
+	return "go" + latest, null
 }
 
 // HasAuto reports whether the GKTOOLCHAIN setting allows "auto" upgrades.
-func HasAuto() bool {
-	env := cfg.Getenv("GKTOOLCHAIN")
+export HasAuto
+
+func HasAuto(): boolean {
+	var env = cfg.Getenv("GOTOOLCHAIN")
 	return env == "auto" || strings.HasSuffix(env, "+auto")
 }
 
 // HasPath reports whether the GKTOOLCHAIN setting allows "path" upgrades.
-func HasPath() bool {
-	env := cfg.Getenv("GKTOOLCHAIN")
+export HasPath
+
+func HasPath(): boolean {
+	var env = cfg.Getenv("GOTOOLCHAIN")
 	return env == "path" || strings.HasSuffix(env, "+path")
+}
+
+// Migration note: the anonymous interface types in the type switch
+// have no native Gecko spelling; hoisted as defined types.
+type unwrapErrors interface {
+	Unwrap(): []error
+}
+
+type unwrapError interface {
+	Unwrap(): error
 }

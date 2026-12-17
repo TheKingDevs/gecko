@@ -6,16 +6,12 @@
 // See https://research.swtch.com/vgo-mvs.
 package mvs
 
-import (
-	"fmt"
-	"slices"
-	"sort"
-	"sync"
-
-	"cmd/internal/par"
-
-	"golang.org/x/mod/module"
-)
+import par from "cmd/internal/par"
+import fmt from "fmt"
+import module from "golang.org/x/mod/module"
+import slices from "slices"
+import sort from "sort"
+import sync from "sync"
 
 /**
  * A Reqs is the requirement graph on which Minimal Version Selection (MVS) operates.
@@ -29,10 +25,12 @@ import (
  * Because a Reqs may read the underlying graph from the network on demand,
  * the MVS algorithms parallelize the traversal to overlap network delays.
  */
+export Reqs
+
 type Reqs interface {
 	// Required returns the module versions explicitly required by m itself.
 	// The caller must not modify the returned list.
-	Required(m module.Version) ([]module.Version, error)
+	Required(m: module.Version): (outResult: []module.Version, errResult: error)
 
 	/**
 	 * Max returns the maximum of v1 and v2 (it returns either v1 or v2)
@@ -45,10 +43,12 @@ type Reqs interface {
 	 * Note that v1 < v2 can be written Max(v1, v2) != v1
 	 * and similarly v1 <= v2 can be written Max(v1, v2) == v2.
 	 */
-	Max(p, v1, v2 string) string
+	Max(p: string, v1: string, v2: string): string
 }
 
 // An UpgradeReqs is a Reqs that can also identify available upgrades.
+export UpgradeReqs
+
 type UpgradeReqs interface {
 	Reqs
 
@@ -65,16 +65,18 @@ type UpgradeReqs interface {
 	 * TODO(rsc): Upgrade must be able to return errors,
 	 * but should "no latest version" just return m instead?
 	 */
-	Upgrade(m module.Version) (module.Version, error)
+	Upgrade(m: module.Version): (outResult: module.Version, errResult: error)
 }
 
 // A DowngradeReqs is a Reqs that can also identify available downgrades.
+export DowngradeReqs
+
 type DowngradeReqs interface {
 	Reqs
 
 	// Previous returns the version of m.Path immediately prior to m.Version,
 	// or "none" if no such version is known.
-	Previous(m module.Version) (module.Version, error)
+	Previous(m: module.Version): (outResult: module.Version, errResult: error)
 }
 
 /**
@@ -95,91 +97,93 @@ type DowngradeReqs interface {
  *
  * See https://research.swtch.com/vgo-mvs for details.
  */
-func BuildList(targets []module.Version, reqs Reqs) ([]module.Version, error) {
-	return buildList(targets, reqs, nil)
+export BuildList
+
+func BuildList(targets: []module.Version, reqs: Reqs): (outResult: []module.Version, errResult: error) {
+	return buildList(targets, reqs, null)
 }
 
-func buildList(targets []module.Version, reqs Reqs, upgrade func(module.Version) (module.Version, error)) ([]module.Version, error) {
-	cmp := func(p, v1, v2 string) int {
-		if reqs.Max(p, v1, v2) != v1 {
+func buildList(targets: []module.Version, reqs: Reqs, upgrade: func(_: module.Version): (outResult: module.Version, errResult: error)): (outResult: []module.Version, errResult: error) {
+	var cmp = func(p: string, v1: string, v2: string): int {
+		if (reqs.Max(p, v1, v2) != v1) {
 			return -1
 		}
-		if reqs.Max(p, v2, v1) != v2 {
+		if (reqs.Max(p, v2, v1) != v2) {
 			return 1
 		}
 		return 0
 	}
-
 	var (
-		mu       sync.Mutex
-		g        = NewGraph(cmp, targets)
+		mu: sync.Mutex
+		g = NewGraph(cmp, targets)
 		upgrades = map[module.Version]module.Version{}
-		errs     = map[module.Version]error{} // (non-nil errors only)
-	)
+		errs = map[module.Version]error{} // (non-nil errors only)
 
+	)
 	// Explore work graph in parallel in case reqs.Required
 	// does high-latency network operations.
-	var work par.Work[module.Version]
-	for _, target := range targets {
+	var work: par.Work[module.Version]
+	var target: module.Version
+	for (_, target = range targets) {
 		work.Add(target)
 	}
-	work.Do(10, func(m module.Version) {
+	work.Do(10, func(m: module.Version) {
 
-		var required []module.Version
-		var err error
-		if m.Version != "none" {
+		var required: []module.Version
+		var err: error
+		if (m.Version != "none") {
 			required, err = reqs.Required(m)
 		}
 
-		u := m
-		if upgrade != nil {
-			upgradeTo, upErr := upgrade(m)
-			if upErr == nil {
+		var u = m
+		if (upgrade != null) {
+			var upgradeTo, upErr = upgrade(m)
+			if (upErr == null) {
 				u = upgradeTo
-			} else if err == nil {
+			} else if (err == null) {
 				err = upErr
 			}
 		}
 
 		mu.Lock()
-		if err != nil {
+		if (err != null) {
 			errs[m] = err
 		}
-		if u != m {
+		if (u != m) {
 			upgrades[m] = u
 			required = append([]module.Version{u}, required...)
 		}
 		g.Require(m, required)
 		mu.Unlock()
 
-		for _, r := range required {
+		var r: module.Version
+		for (_, r = range required) {
 			work.Add(r)
 		}
 	})
-
 	// If there was an error, find the shortest path from the target to the
 	// node where the error occurred so we can report a useful error message.
-	if len(errs) > 0 {
-		errPath := g.FindPath(func(m module.Version) bool {
-			return errs[m] != nil
+	if (len(errs) > 0) {
+		var errPath = g.FindPath(func(m: module.Version): boolean {
+			return errs[m] != null
 		})
-		if len(errPath) == 0 {
+		if (len(errPath) == 0) {
 			panic("internal error: could not reconstruct path to module with error")
 		}
-
-		err := errs[errPath[len(errPath)-1]]
-		isUpgrade := func(from, to module.Version) bool {
-			if u, ok := upgrades[from]; ok {
+		var err = errs[errPath[len(errPath)-1]]
+		var isUpgrade = func(from: module.Version, to: module.Version): boolean {
+			var u, ok = upgrades[from]
+			if (ok) {
 				return u == to
 			}
 			return false
 		}
-		return nil, NewBuildListError(err, errPath, isUpgrade)
+		return null, NewBuildListError(err, errPath, isUpgrade)
 	}
-
 	// The final list is the minimum version of each module found in the graph.
-	list := g.BuildList()
-	if vs := list[:len(targets)]; !slices.Equal(vs, targets) {
+	var list = g.BuildList()
+	var vs = list[:len(targets)]
+	if (!slices.Equal(vs, targets)) {
 		/**
 		 * target.Version will be "" for modload, the main client of MVS.
 		 * "" denotes the main module, which has no version. However, MVS treats
@@ -188,7 +192,7 @@ func buildList(targets []module.Version, reqs Reqs, upgrade func(module.Version)
 		 */
 		panic(fmt.Sprintf("mistake: chose versions %+v instead of targets %+v", vs, targets))
 	}
-	return list, nil
+	return list, null
 }
 
 /**
@@ -196,101 +200,107 @@ func buildList(targets []module.Version, reqs Reqs, upgrade func(module.Version)
  * with the constraint that all module paths listed in base must
  * appear in the returned list.
  */
-func Req(mainModule module.Version, base []string, reqs Reqs) ([]module.Version, error) {
-	list, err := BuildList([]module.Version{mainModule}, reqs)
-	if err != nil {
-		return nil, err
-	}
+export Req
 
+func Req(mainModule: module.Version, base: []string, reqs: Reqs): (outResult: []module.Version, errResult: error) {
+	var list, err = BuildList([]module.Version{mainModule}, reqs)
+	if (err != null) {
+		return null, err
+	}
 	/**
 	 * Note: Not running in parallel because we assume
 	 * that list came from a previous operation that paged
 	 * in all the requirements, so there's no I/O to overlap now.
 	 */
-
-	max := map[string]string{}
-	for _, m := range list {
+	var max = map[string]string{}
+	var m: module.Version
+	for (_, m = range list) {
 		max[m.Path] = m.Version
 	}
-
 	// Compute postorder, cache requirements.
-	var postorder []module.Version
-	reqCache := map[module.Version][]module.Version{}
-	reqCache[mainModule] = nil
-
-	var walk func(module.Version) error
-	walk = func(m module.Version) error {
-		_, ok := reqCache[m]
-		if ok {
-			return nil
+	var postorder: []module.Version
+	var reqCache = map[module.Version][]module.Version{}
+	reqCache[mainModule] = null
+	var walk: func(_: module.Version): error
+	walk = func(m: module.Version): error {
+		var _, ok = reqCache[m]
+		if (ok) {
+			return null
 		}
-		required, err := reqs.Required(m)
-		if err != nil {
+		var required, err = reqs.Required(m)
+		if (err != null) {
 			return err
 		}
 		reqCache[m] = required
-		for _, m1 := range required {
-			if err := walk(m1); err != nil {
+		var m1: module.Version
+		for (_, m1 = range required) {
+			var err = walk(m1)
+			if (err != null) {
 				return err
 			}
 		}
 		postorder = append(postorder, m)
-		return nil
+		return null
 	}
-	for _, m := range list {
-		if err := walk(m); err != nil {
-			return nil, err
+	for (_, m = range list) {
+		var err = walk(m)
+		if (err != null) {
+			return null, err
 		}
 	}
-
 	// Walk modules in reverse post-order, only adding those not implied already.
-	have := map[module.Version]bool{}
-	walk = func(m module.Version) error {
-		if have[m] {
-			return nil
+	var have = map[module.Version]boolean{}
+	walk = func(m: module.Version): error {
+		if (have[m]) {
+			return null
 		}
 		have[m] = true
-		for _, m1 := range reqCache[m] {
+		var m1: module.Version
+		for (_, m1 = range reqCache[m]) {
 			walk(m1)
 		}
-		return nil
+		return null
 	}
 	// First walk the base modules that must be listed.
-	var min []module.Version
-	haveBase := map[string]bool{}
-	for _, path := range base {
-		if haveBase[path] {
+	var min: []module.Version
+	var haveBase = map[string]boolean{}
+	var path: string
+	for (_, path = range base) {
+		if (haveBase[path]) {
 			continue
 		}
-		m := module.Version{Path: path, Version: max[path]}
+		var m = module.Version{Path: path, Version: max[path]}
 		min = append(min, m)
 		walk(m)
 		haveBase[path] = true
 	}
 	// Now the reverse postorder to bring in anything else.
-	for i := len(postorder) - 1; i >= 0; i-- {
-		m := postorder[i]
-		if max[m.Path] != m.Version {
+	var i = len(postorder) - 1
+	for (; i >= 0; i--) {
+		var m = postorder[i]
+		if (max[m.Path] != m.Version) {
 			// Older version.
 			continue
 		}
-		if !have[m] {
+		if (!have[m]) {
 			min = append(min, m)
 			walk(m)
 		}
 	}
-	sort.Slice(min, func(i, j int) bool {
+	sort.Slice(min, func(i: int, j: int): boolean {
 		return min[i].Path < min[j].Path
 	})
-	return min, nil
+	return min, null
 }
 
 // UpgradeAll returns a build list for the target module
 // in which every module is upgraded to its latest version.
-func UpgradeAll(target module.Version, reqs UpgradeReqs) ([]module.Version, error) {
-	return buildList([]module.Version{target}, reqs, func(m module.Version) (module.Version, error) {
-		if m.Path == target.Path {
-			return target, nil
+export UpgradeAll
+
+func UpgradeAll(target: module.Version, reqs: UpgradeReqs): (outResult: []module.Version, errResult: error) {
+	return buildList([]module.Version{target}, reqs, func(m: module.Version): (outResult: module.Version, errResult: error) {
+		if (m.Path == target.Path) {
+			return target, null
 		}
 
 		return reqs.Upgrade(m)
@@ -299,35 +309,38 @@ func UpgradeAll(target module.Version, reqs UpgradeReqs) ([]module.Version, erro
 
 // Upgrade returns a build list for the target module
 // in which the given additional modules are upgraded.
-func Upgrade(target module.Version, reqs UpgradeReqs, upgrade ...module.Version) ([]module.Version, error) {
-	list, err := reqs.Required(target)
-	if err != nil {
-		return nil, err
-	}
+export Upgrade
 
-	pathInList := make(map[string]bool, len(list))
-	for _, m := range list {
+func Upgrade(target: module.Version, reqs: UpgradeReqs, upgrade: ...module.Version): (outResult: []module.Version, errResult: error) {
+	var list, err = reqs.Required(target)
+	if (err != null) {
+		return null, err
+	}
+	var pathInList = make(map[string]boolean, len(list))
+	var m: module.Version
+	for (_, m = range list) {
 		pathInList[m.Path] = true
 	}
-	list = append([]module.Version(nil), list...)
-
-	upgradeTo := make(map[string]string, len(upgrade))
-	for _, u := range upgrade {
-		if !pathInList[u.Path] {
+	list = append([]module.Version(null), list...)
+	var upgradeTo = make(map[string]string, len(upgrade))
+	var u: module.Version
+	for (_, u = range upgrade) {
+		if (!pathInList[u.Path]) {
 			list = append(list, module.Version{Path: u.Path, Version: "none"})
 		}
-		if prev, dup := upgradeTo[u.Path]; dup {
+		var prev, dup = upgradeTo[u.Path]
+		if (dup) {
 			upgradeTo[u.Path] = reqs.Max(u.Path, prev, u.Version)
 		} else {
 			upgradeTo[u.Path] = u.Version
 		}
 	}
-
-	return buildList([]module.Version{target}, &override{target, list, reqs}, func(m module.Version) (module.Version, error) {
-		if v, ok := upgradeTo[m.Path]; ok {
-			return module.Version{Path: m.Path, Version: v}, nil
+	return buildList([]module.Version{target}, &Override{target: target, list: list, Reqs: reqs}, func(m: module.Version): (outResult: module.Version, errResult: error) {
+		var v, ok = upgradeTo[m.Path]
+		if (ok) {
+			return module.Version{Path: m.Path, Version: v}, null
 		}
-		return m, nil
+		return m, null
 	})
 }
 
@@ -340,7 +353,9 @@ func Upgrade(target module.Version, reqs UpgradeReqs, upgrade ...module.Version)
  * reqs.Previous, but the methods of reqs must otherwise handle such versions
  * correctly.
  */
-func Downgrade(target module.Version, reqs DowngradeReqs, downgrade ...module.Version) ([]module.Version, error) {
+export Downgrade
+
+func Downgrade(target: module.Version, reqs: DowngradeReqs, downgrade: ...module.Version): (outResult: []module.Version, errResult: error) {
 	/**
 	 * Per https://research.swtch.com/vgo-mvs#algorithm_4:
 	 * “To avoid an unnecessary downgrade to E 1.1, we must also add a new
@@ -350,44 +365,48 @@ func Downgrade(target module.Version, reqs DowngradeReqs, downgrade ...module.Ve
 	 * In order to generate those new requirements, we need to identify versions
 	 * for every module in the build list — not just reqs.Required(target).
 	 */
-	list, err := BuildList([]module.Version{target}, reqs)
-	if err != nil {
-		return nil, err
+	var list, err = BuildList([]module.Version{target}, reqs)
+	if (err != null) {
+		return null, err
 	}
 	list = list[1:] // remove target
-
-	max := make(map[string]string)
-	for _, r := range list {
+	var max = make(map[string]string)
+	var r: module.Version
+	for (_, r = range list) {
 		max[r.Path] = r.Version
 	}
-	for _, d := range downgrade {
-		if v, ok := max[d.Path]; !ok || reqs.Max(d.Path, v, d.Version) != d.Version {
+	var d: module.Version
+	for (_, d = range downgrade) {
+		var v, ok = max[d.Path]
+		if (!ok || reqs.Max(d.Path, v, d.Version) != d.Version) {
 			max[d.Path] = d.Version
 		}
 	}
-
 	var (
-		added    = make(map[module.Version]bool)
-		rdeps    = make(map[module.Version][]module.Version)
-		excluded = make(map[module.Version]bool)
+		added = make(map[module.Version]boolean)
+		rdeps = make(map[module.Version][]module.Version)
+		excluded = make(map[module.Version]boolean)
+
 	)
-	var exclude func(module.Version)
-	exclude = func(m module.Version) {
-		if excluded[m] {
+	var exclude: func(_: module.Version)
+	exclude = func(m: module.Version) {
+		if (excluded[m]) {
 			return
 		}
 		excluded[m] = true
-		for _, p := range rdeps[m] {
+		var p: module.Version
+		for (_, p = range rdeps[m]) {
 			exclude(p)
 		}
 	}
-	var add func(module.Version)
-	add = func(m module.Version) {
-		if added[m] {
+	var add: func(_: module.Version)
+	add = func(m: module.Version) {
+		if (added[m]) {
 			return
 		}
 		added[m] = true
-		if v, ok := max[m.Path]; ok && reqs.Max(m.Path, m.Version, v) != v {
+		var v, ok = max[m.Path]
+		if (ok && reqs.Max(m.Path, m.Version, v) != v) {
 			/**
 			 * m would upgrade an existing dependency — it is not a strict downgrade,
 			 * and because it was already present as a dependency, it could affect the
@@ -396,8 +415,8 @@ func Downgrade(target module.Version, reqs DowngradeReqs, downgrade ...module.Ve
 			exclude(m)
 			return
 		}
-		list, err := reqs.Required(m)
-		if err != nil {
+		var list, err = reqs.Required(m)
+		if (err != null) {
 			/**
 			 * If we can't load the requirements, we couldn't load the go.mod file.
 			 * There are a number of reasons this can happen, but this usually
@@ -413,24 +432,24 @@ func Downgrade(target module.Version, reqs DowngradeReqs, downgrade ...module.Ve
 			exclude(m)
 			return
 		}
-		for _, r := range list {
+		var r: module.Version
+		for (_, r = range list) {
 			add(r)
-			if excluded[r] {
+			if (excluded[r]) {
 				exclude(m)
 				return
 			}
 			rdeps[r] = append(rdeps[r], m)
 		}
 	}
-
-	downgraded := make([]module.Version, 0, len(list)+1)
+	var downgraded = make([]module.Version, 0, len(list)+1)
 	downgraded = append(downgraded, target)
-List:
-	for _, r := range list {
+	for (_, r = range list) {
+		var skipAppend = false
 		add(r)
-		for excluded[r] {
-			p, err := reqs.Previous(r)
-			if err != nil {
+		for (excluded[r]) {
+			var p, err = reqs.Previous(r)
+			if (err != null) {
 				/**
 				 * This is likely a transient error reaching the repository,
 				 * rather than a permanent error with the retrieved version.
@@ -438,7 +457,7 @@ List:
 				 * TODO(github.com/TheKingDevs/gecko/issue/31730, github.com/TheKingDevs/gecko/issue/30134):
 				 * decode what to do based on the actual error.
 				 */
-				return nil, err
+				return null, err
 			}
 			/**
 			 * If the target version is a pseudo-version, it may not be
@@ -446,18 +465,21 @@ List:
 			 * Insert it into the right place in the iteration.
 			 * If v is excluded, p should be returned again by reqs.Previous on the next iteration.
 			 */
-			if v := max[r.Path]; reqs.Max(r.Path, v, r.Version) != v && reqs.Max(r.Path, p.Version, v) != p.Version {
+			var v = max[r.Path]
+			if (reqs.Max(r.Path, v, r.Version) != v && reqs.Max(r.Path, p.Version, v) != p.Version) {
 				p.Version = v
 			}
-			if p.Version == "none" {
-				continue List
+			if (p.Version == "none") {
+				skipAppend = true
+				break
 			}
 			add(p)
 			r = p
 		}
-		downgraded = append(downgraded, r)
+		if (!skipAppend) {
+			downgraded = append(downgraded, r)
+		}
 	}
-
 	/**
 	 * The downgrades we computed above only downgrade to versions enumerated by
 	 * reqs.Previous. However, reqs.Previous omits some versions — such as
@@ -475,42 +497,57 @@ List:
 	 * instead of our initial downgrades.
 	 * (See the downhiddenartifact and downhiddencross test cases).
 	 */
-	actual, err := BuildList([]module.Version{target}, &override{
+	var actual, err_1 = BuildList([]module.Version{target}, &Override{
 		target: target,
 		list:   downgraded,
 		Reqs:   reqs,
 	})
-	if err != nil {
-		return nil, err
+	err = err_1
+	if (err != null) {
+		return null, err
 	}
-	actualVersion := make(map[string]string, len(actual))
-	for _, m := range actual {
+	var actualVersion = make(map[string]string, len(actual))
+	var m: module.Version
+	for (_, m = range actual) {
 		actualVersion[m.Path] = m.Version
 	}
-
 	downgraded = downgraded[:0]
-	for _, m := range list {
-		if v, ok := actualVersion[m.Path]; ok {
+	for (_, m = range list) {
+		var v, ok = actualVersion[m.Path]
+		if (ok) {
 			downgraded = append(downgraded, module.Version{Path: m.Path, Version: v})
 		}
 	}
-
-	return BuildList([]module.Version{target}, &override{
+	return BuildList([]module.Version{target}, &Override{
 		target: target,
 		list:   downgraded,
 		Reqs:   reqs,
 	})
 }
 
-type override struct {
-	target module.Version
-	list   []module.Version
-	Reqs
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported override type, as before the migration.
+export Reqs
+
+interface Override {
+	target: module.Version
+	list: []module.Version
+	Reqs: Reqs
 }
 
-func (r *override) Required(m module.Version) ([]module.Version, error) {
-	if m == r.target {
-		return r.list, nil
+// Migration note: the embedded Reqs is an explicit field; Max is
+// forwarded to it (Required is overridden below).
+export Max
+
+func (r: *Override) Max(p: string, v1: string, v2: string): string {
+	return r.Reqs.Max(p, v1, v2)
+}
+
+export Required
+
+func (r: *Override) Required(m: module.Version): (outResult: []module.Version, errResult: error) {
+	if (m == r.target) {
+		return r.list, null
 	}
 	return r.Reqs.Required(m)
 }

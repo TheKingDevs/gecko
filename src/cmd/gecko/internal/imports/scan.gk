@@ -1,108 +1,152 @@
 // Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package imports
 
-import (
-	"fmt"
-	"io/fs"
-	"path/filepath"
-	"sort"
-	"strconv"
-	"strings"
+import fmt from "fmt"
+import fs from "io/fs"
+import filepath from "path/filepath"
+import sort from "sort"
+import strconv from "strconv"
+import strings from "strings"
+import build from "cmd/go/internal/build"
+import fsys from "cmd/go/internal/fsys"
+import geckoalias from "internal/geckoalias"
 
-	"cmd/gecko/internal/fsys"
-)
-
-func ScanDir(path string, tags map[string]bool) ([]string, []string, error) {
-	dirs, err := fsys.ReadDir(path)
-	if err != nil {
-		return nil, nil, err
+func ScanDir(path: string, tags: map[string]boolean): (s: []string, s2: []string, err2: error) {
+	var dirs, err = fsys.ReadDir(path)
+	if (err != null) {
+		return null, null, err
 	}
-	var files []string
-	for _, dir := range dirs {
-		name := dir.Name()
-
+	var files: []string
+	var dir: fs.DirEntry
+	for (_, dir = range dirs) {
+		var name = dir.Name()
 		// If the directory entry is a symlink, stat it to obtain the info for the
 		// link target instead of the link itself.
-		if dir.Type()&fs.ModeSymlink != 0 {
-			info, err := fsys.Stat(filepath.Join(path, name))
-			if err != nil {
+		if (dir.Type()&fs.ModeSymlink != 0) {
+			var info, err = fsys.Stat(filepath.Join(path, name))
+			if (err != null) {
 				continue // Ignore broken symlinks.
 			}
 			dir = fs.FileInfoToDirEntry(info)
 		}
-
-		if dir.Type().IsRegular() && !strings.HasPrefix(name, "_") && !strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".gk") && MatchFile(name, tags) {
+		if (dir.Type().IsRegular() && !strings.HasPrefix(name, "_") && !strings.HasPrefix(name, ".") && (strings.HasSuffix(name, ".go") || strings.HasSuffix(name, ".gk")) && MatchFile(name, tags)) {
 			files = append(files, filepath.Join(path, name))
 		}
 	}
 	return scanFiles(files, tags, false)
 }
 
-func ScanFiles(files []string, tags map[string]bool) ([]string, []string, error) {
+export ScanDir
+
+func ScanFiles(files: []string, tags: map[string]boolean): (s: []string, s2: []string, err: error) {
 	return scanFiles(files, tags, true)
 }
 
-func scanFiles(files []string, tags map[string]bool, explicitFiles bool) ([]string, []string, error) {
-	imports := make(map[string]bool)
-	testImports := make(map[string]bool)
-	numFiles := 0
-Files:
-	for _, name := range files {
-		r, err := fsys.Open(name)
-		if err != nil {
-			return nil, nil, err
-		}
-		var list []string
-		data, err := ReadImports(r, false, &list)
-		r.Close()
-		if err != nil {
-			return nil, nil, fmt.Errorf("reading %s: %v", name, err)
-		}
+export ScanFiles
 
+func scanFiles(files: []string, tags: map[string]boolean, explicitFiles: boolean): (s: []string, s2: []string, err: error) {
+	var imports = make(map[string]boolean)
+	var testImports = make(map[string]boolean)
+	var cgoImports: map[string]boolean
+	var hasCgoBindings = false
+	var numCgoFiles = 0
+	var numFiles = 0
+	var name: string
+	for (_, name = range files) {
+		var r, err = fsys.Open(name)
+		if (err != null) {
+			return null, null, err
+		}
+		var list: []string
+		var data, err2 = ReadImports(r, false, &list)
+		err = err2
+		r.Close()
+		if (err != null) {
+			return null, null, fmt.Errorf("reading %s: %v", name, err)
+		}
+		if (!explicitFiles && !ShouldBuild(data, tags)) {
+			continue
+		}
 		/**
-		 * import "C" is implicit requirement of cgo tag.
+		 * import "C" is implicit requirement of cgo tag (or of cgobindings
+		 * when a matching file in the package declares cgo binding pragmas).
 		 * When listing files on the command line (explicitFiles=true)
 		 * we do not apply build tag filtering but we still do apply
 		 * cgo filtering, so no explicitFiles check here.
 		 * Why? Because we always have, and it's not worth breaking
 		 * that behavior now.
 		 */
-		for _, path := range list {
-			if path == `"C"` && !tags["cgo"] && !tags["*"] {
-				continue Files
+		var hasC = false
+		var path: string
+		for (_, path = range list) {
+			if (path == `"C"`) {
+				hasC = true
+				break
 			}
 		}
-
-		if !explicitFiles && !ShouldBuild(data, tags) {
+		if (hasC && !tags["cgo"] && !tags["*"]) {
+			if (!tags["cgobindings"] || (strings.HasSuffix(name, "_test.go") || strings.HasSuffix(name, "_test.gk"))) {
+				continue
+			}
+			{
+				var full, err = fsys.ReadFile(name)
+				if (err == null && build.HasCgoBindingPragma(full)) {
+					hasCgoBindings = true
+				}
+			}
+			numCgoFiles++
+			if (cgoImports == null) {
+				cgoImports = make(map[string]boolean)
+			}
+			var p: string
+			for (_, p = range list) {
+				var q, err = strconv.Unquote(p)
+				if (err != null) {
+					continue
+				}
+				q = geckoalias.Resolve(name, q)
+				cgoImports[q] = true
+			}
 			continue
 		}
 		numFiles++
-		m := imports
-		if strings.HasSuffix(name, "_test.gk") {
+		var m = imports
+		if ((strings.HasSuffix(name, "_test.go") || strings.HasSuffix(name, "_test.gk"))) {
 			m = testImports
 		}
-		for _, p := range list {
-			q, err := strconv.Unquote(p)
-			if err != nil {
+		var p: string
+		for (_, p = range list) {
+			var q, err = strconv.Unquote(p)
+			if (err != null) {
 				continue
 			}
+			q = geckoalias.Resolve(name, q)
 			m[q] = true
 		}
 	}
-	if numFiles == 0 {
-		return nil, nil, ErrNoGo
+	if (hasCgoBindings) {
+		numFiles += numCgoFiles
+		var q: string
+		for (q = range cgoImports) {
+			imports[q] = true
+		}
 	}
-	return keys(imports), keys(testImports), nil
+	if (numFiles == 0) {
+		return null, null, ErrNoGo
+	}
+	return keys(imports), keys(testImports), null
 }
 
-var ErrNoGo = fmt.Errorf("no Gecko source files")
+var ErrNoGo = fmt.Errorf("no Go source files")
 
-func keys(m map[string]bool) []string {
-	list := make([]string, 0, len(m))
-	for k := range m {
+export ErrNoGo
+
+func keys(m: map[string]boolean): []string {
+	var list = make([]string, 0, len(m))
+	var k: string
+	for (k = range m) {
 		list = append(list, k)
 	}
 	sort.Strings(list)

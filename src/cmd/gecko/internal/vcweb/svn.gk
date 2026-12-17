@@ -1,18 +1,15 @@
 // Copyright 2022 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package vcweb
 
-import (
-	"io"
-	"log"
-	"net"
-	"net/http"
-	"os/exec"
-	"strings"
-	"sync"
-)
+import io from "io"
+import log from "log"
+import net from "net"
+import http from "net/http"
+import exec from "os/exec"
+import strings from "strings"
+import sync from "sync"
 
 /**
  * An svnHandler serves requests for Subversion repos.
@@ -33,33 +30,42 @@ import (
  * straightforward for Gecko contributors to set up and test against on their local
  * machine.
  */
-type svnHandler struct {
-	svnRoot string // a directory containing all svn repos to be served
-	logger  *log.Logger
-
-	pathOnce     sync.Once
-	svnservePath string // the path to the 'svnserve' executable
-	svnserveErr  error
-
-	listenOnce sync.Once
-	s          chan *svnState // 1-buffered
+// Migration note: the svnHandler shape is spelled SvnHandler;
+// lowering desexports it to svnHandler.
+interface SvnHandler {
+	svnRoot: string // a directory containing all svn repos to be served
+	logger: *log.Logger
+	pathOnce: sync.Once
+	svnservePath: string // the path to the 'svnserve' executable
+	svnserveErr: error
+	listenOnce: sync.Once
+	s: chan *SvnState // 1-buffered
 }
+
+// Migration note: struct{} has no native Gecko spelling, so the
+// connection set and done channel carry the empty Empty shape,
+// as struct{} did before the migration.
+interface Empty {}
 
 // An svnState describes the state of a port serving the 'svn://' protocol.
-type svnState struct {
-	listener  net.Listener
-	listenErr error
-	conns     map[net.Conn]struct{}
-	closing   bool
-	done      chan struct{}
+// Migration note: the svnState shape is spelled SvnState;
+// lowering desexports it to svnState.
+interface SvnState {
+	listener: net.Listener
+	listenErr: error
+	conns: map[net.Conn]Empty
+	closing: boolean
+	done: chan Empty
 }
 
-func (h *svnHandler) Available() bool {
+func (h: *SvnHandler) Available(): boolean {
 	h.pathOnce.Do(func() {
 		h.svnservePath, h.svnserveErr = exec.LookPath("svnserve")
 	})
-	return h.svnserveErr == nil
+	return h.svnserveErr == null
 }
+
+export Available
 
 /**
  * Handler returns an http.Handler that checks for the "vcwebsvn" query
@@ -67,28 +73,27 @@ func (h *svnHandler) Available() bool {
  * requested path.
  * The HTTP client is expected to read that URL and pass it to the 'svn' client.
  */
-func (h *svnHandler) Handler(dir string, env []string, logger *log.Logger) (http.Handler, error) {
-	if !h.Available() {
-		return nil, ServerNotInstalledError{name: "svn"}
+func (h: *SvnHandler) Handler(dir: string, env: []string, logger: *log.Logger): (out: http.Handler, errOut: error) {
+	if (!h.Available()) {
+		return null, ServerNotInstalledError{name: "svn"}
 	}
-
 	/**
 	 * Gecko ahead and start the listener now, so that if it fails (for example, due
 	 * to port exhaustion) we can return an error from the Handler method instead
 	 * of serving an error for each individual HTTP request.
 	 */
 	h.listenOnce.Do(func() {
-		h.s = make(chan *svnState, 1)
-		l, err := net.Listen("tcp", "localhost:0")
-		done := make(chan struct{})
+		h.s = make(chan *SvnState, 1)
+		var l, err = net.Listen("tcp", "localhost:0")
+		var done = make(chan Empty)
 
-		h.s <- &svnState{
+		h.s <- &SvnState{
 			listener:  l,
 			listenErr: err,
-			conns:     map[net.Conn]struct{}{},
+			conns:     map[net.Conn]Empty{},
 			done:      done,
 		}
-		if err != nil {
+		if (err != null) {
 			close(done)
 			return
 		}
@@ -96,65 +101,63 @@ func (h *svnHandler) Handler(dir string, env []string, logger *log.Logger) (http
 		h.logger.Printf("serving svn on svn://%v", l.Addr())
 
 		go func() {
-			for {
-				c, err := l.Accept()
+			for () {
+				var c, err = l.Accept()
 
-				s := <-h.s
-				if err != nil {
+				var s = <-h.s
+				if (err != null) {
 					s.listenErr = err
-					if len(s.conns) == 0 {
+					if (len(s.conns) == 0) {
 						close(s.done)
 					}
 					h.s <- s
 					return
 				}
-				if s.closing {
+				if (s.closing) {
 					c.Close()
 				} else {
-					s.conns[c] = struct{}{}
+					s.conns[c] = Empty{}
 					go h.serve(c)
 				}
 				h.s <- s
 			}
 		}()
 	})
-
-	s := <-h.s
-	addr := ""
-	if s.listener != nil {
+	var s = <-h.s
+	var addr = ""
+	if (s.listener != null) {
 		addr = s.listener.Addr().String()
 	}
-	err := s.listenErr
+	var err = s.listenErr
 	h.s <- s
-	if err != nil {
-		return nil, err
+	if (err != null) {
+		return null, err
 	}
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.FormValue("vcwebsvn") != "" {
+	var handler = http.HandlerFunc(func(w: http.ResponseWriter, req: *http.Request) {
+		if (req.FormValue("vcwebsvn") != "") {
 			w.Header().Add("Content-Type", "text/plain; charset=UTF-8")
 			io.WriteString(w, "svn://"+addr+"\n")
 			return
 		}
 		http.NotFound(w, req)
 	})
-
-	return handler, nil
+	return handler, null
 }
 
+export Handler
+
 // serve serves a single 'svn://' connection on c.
-func (h *svnHandler) serve(c net.Conn) {
+func (h: *SvnHandler) serve(c: net.Conn) {
 	defer func() {
 		c.Close()
 
-		s := <-h.s
+		var s = <-h.s
 		delete(s.conns, c)
-		if len(s.conns) == 0 && s.listenErr != nil {
+		if (len(s.conns) == 0 && s.listenErr != null) {
 			close(s.done)
 		}
 		h.s <- s
 	}()
-
 	/**
 	 * The "--inetd" flag causes svnserve to speak the 'svn' protocol over its
 	 * stdin and stdout streams as if invoked by the Unix "inetd" service.
@@ -162,19 +165,18 @@ func (h *svnHandler) serve(c net.Conn) {
 	 * approach: using a host process to listen for connections and spawn
 	 * subprocesses to serve them.
 	 */
-	cmd := exec.Command(h.svnservePath, "--read-only", "--root="+h.svnRoot, "--inetd")
+	var cmd = exec.Command(h.svnservePath, "--read-only", "--root="+h.svnRoot, "--inetd")
 	cmd.Stdin = c
 	cmd.Stdout = c
-	stderr := new(strings.Builder)
+	var stderr = new(strings.Builder)
 	cmd.Stderr = stderr
-	err := cmd.Run()
-
-	var errFrag any = "ok"
-	if err != nil {
+	var err = cmd.Run()
+	var errFrag: any = "ok"
+	if (err != null) {
 		errFrag = err
 	}
-	stderrFrag := ""
-	if stderr.Len() > 0 {
+	var stderrFrag = ""
+	if (stderr.Len() > 0) {
 		stderrFrag = "\n" + stderr.String()
 	}
 	h.logger.Printf("%v: %s%s", cmd, errFrag, stderrFrag)
@@ -182,26 +184,27 @@ func (h *svnHandler) serve(c net.Conn) {
 
 // Close stops accepting new svn:// connections and terminates the existing
 // ones, then waits for the 'svnserve' subprocesses to complete.
-func (h *svnHandler) Close() error {
+func (h: *SvnHandler) Close(): error {
 	h.listenOnce.Do(func() {})
-	if h.s == nil {
-		return nil
+	if (h.s == null) {
+		return null
 	}
-
-	var err error
-	s := <-h.s
+	var err: error
+	var s = <-h.s
 	s.closing = true
-	if s.listener == nil {
+	if (s.listener == null) {
 		err = s.listenErr
 	} else {
 		err = s.listener.Close()
 	}
-	for c := range s.conns {
+	var c: net.Conn
+	for (c = range s.conns) {
 		c.Close()
 	}
-	done := s.done
+	var done = s.done
 	h.s <- s
-
-	<-done
+	_ = <-done
 	return err
 }
+
+export Close

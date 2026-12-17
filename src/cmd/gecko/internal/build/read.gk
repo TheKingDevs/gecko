@@ -1,0 +1,542 @@
+// Copyright 2012 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+package build
+
+import bufio from "bufio"
+import bytes from "bytes"
+import errors from "errors"
+import fmt from "fmt"
+import ast from "go/ast"
+import parser from "go/parser"
+import scanner from "go/scanner"
+import token from "go/token"
+import io from "io"
+import filepath from "path/filepath"
+import runtime from "runtime"
+import strconv from "strconv"
+import strings from "strings"
+import unicode from "unicode"
+import utf8 from "unicode/utf8"
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported importReader type, as before the migration.
+interface ImportReader {
+	b: *bufio.Reader
+	buf: []byte
+	peek: byte
+	err: error
+	eof: boolean
+	nerr: int
+	pos: token.Position
+}
+
+var bom = []byte{0xef, 0xbb, 0xbf}
+
+func newImportReader(name: string, r: io.Reader): *ImportReader {
+	var b = bufio.NewReader(r)
+	/**
+	 * Remove leading UTF-8 BOM.
+	 * Per https://golang.org/ref/spec#Source_code_representation:
+	 * a compiler may ignore a UTF-8-encoded byte order mark (U+FEFF)
+	 * if it is the first Unicode code point in the source text.
+	 */
+	{
+		var leadingBytes, err = b.Peek(3)
+		if (err == null && bytes.Equal(leadingBytes, bom)) {
+			b.Discard(3)
+		}
+	}
+	return &ImportReader{
+		b:   b,
+		buf: make([]byte, 0, 1024),
+		pos: token.Position{
+			Filename: name,
+			Line:     1,
+			Column:   1,
+		},
+	}
+}
+
+func isIdent(c: byte): boolean {
+	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '_' || c >= utf8.RuneSelf
+}
+
+var (
+	errSyntax = errors.New("syntax error")
+	errNUL = errors.New("unexpected NUL in input")
+)
+
+// syntaxError records a syntax error, but only if an I/O error has not already been recorded.
+func (r: *ImportReader) syntaxError() {
+	if (r.err == null) {
+		r.err = errSyntax
+	}
+}
+
+// readByte reads the next byte from the input, saves it in buf, and returns it.
+// If an error occurs, readByte records the error in r.err and returns 0.
+func (r: *ImportReader) readByte(): byte {
+	var c, err = r.b.ReadByte()
+	if (err == null) {
+		r.buf = append(r.buf, c)
+		if (c == 0) {
+			err = errNUL
+		}
+	}
+	if (err != null) {
+		if (err == io.EOF) {
+			r.eof = true
+		} else if (r.err == null) {
+			r.err = err
+		}
+		c = 0
+	}
+	return c
+}
+
+// readRest reads the entire rest of the file into r.buf.
+func (r: *ImportReader) readRest() {
+	for () {
+		if (len(r.buf) == cap(r.buf)) {
+			// Grow the buffer
+			r.buf = append(r.buf, 0)[:len(r.buf)]
+		}
+		var n, err = r.b.Read(r.buf[len(r.buf):cap(r.buf)])
+		r.buf = r.buf[:len(r.buf)+n]
+		if (err != null) {
+			if (err == io.EOF) {
+				r.eof = true
+			} else if (r.err == null) {
+				r.err = err
+			}
+			break
+		}
+	}
+}
+
+// peekByte returns the next byte from the input reader but does not advance beyond it.
+// If skipSpace is set, peekByte skips leading spaces and comments.
+func (r: *ImportReader) peekByte(skipSpace: boolean): byte {
+	if (r.err != null) {
+		if (r.nerr++; r.nerr > 10000) {
+			panic("go/build: import reader looping")
+		}
+		return 0
+	}
+	/**
+	 * Use r.peek as first input byte.
+	 * Don't just return r.peek here: it might have been left by peekByte(false)
+	 * and this might be peekByte(true).
+	 */
+	var c = r.peek
+	if (c == 0) {
+		c = r.readByte()
+	}
+	for (r.err == null && !r.eof) {
+		if (skipSpace) {
+			// For the purposes of this reader, semicolons are never necessary to
+			// understand the input and are treated as spaces.
+			switch (c) {
+			case ' ', '\f', '\t', '\r', '\n', ';': {
+				c = r.readByte()
+				continue
+			}
+			case '/': {
+				c = r.readByte()
+				if (c == '/') {
+					for (c != '\n' && r.err == null && !r.eof) {
+						c = r.readByte()
+					}
+				} else if (c == '*') {
+					var c1: byte
+					for ((c != '*' || c1 != '/') && r.err == null) {
+						if (r.eof) {
+							r.syntaxError()
+						}
+						c, c1 = c1, r.readByte()
+					}
+				} else {
+					r.syntaxError()
+				}
+				c = r.readByte()
+				continue
+			}
+			}
+		}
+		break
+	}
+	r.peek = c
+	return r.peek
+}
+
+// nextByte is like peekByte but advances beyond the returned byte.
+func (r: *ImportReader) nextByte(skipSpace: boolean): byte {
+	var c = r.peekByte(skipSpace)
+	r.peek = 0
+	return c
+}
+
+// readKeyword reads the given keyword from the input.
+// If the keyword is not present, readKeyword records a syntax error.
+func (r: *ImportReader) readKeyword(kw: string) {
+	r.peekByte(true)
+	{
+		var i = 0
+		for (; i < len(kw); i++) {
+			if (r.nextByte(false) != kw[i]) {
+				r.syntaxError()
+				return
+			}
+		}
+	}
+	if (isIdent(r.peekByte(false))) {
+		r.syntaxError()
+	}
+}
+
+// readIdent reads an identifier from the input.
+// If an identifier is not present, readIdent records a syntax error.
+func (r: *ImportReader) readIdent() {
+	var c = r.peekByte(true)
+	if (!isIdent(c)) {
+		r.syntaxError()
+		return
+	}
+	for (isIdent(r.peekByte(false))) {
+		r.peek = 0
+	}
+}
+
+// readString reads a quoted string literal from the input.
+// If an identifier is not present, readString records a syntax error.
+func (r: *ImportReader) readString() {
+	switch (r.nextByte(true)) {
+	case '`': {
+		for (r.err == null) {
+			if (r.nextByte(false) == '`') {
+				break
+			}
+			if (r.eof) {
+				r.syntaxError()
+			}
+		}
+	}
+	case '"': {
+		for (r.err == null) {
+			var c = r.nextByte(false)
+			if (c == '"') {
+				break
+			}
+			if (r.eof || c == '\n') {
+				r.syntaxError()
+			}
+			if (c == '\\') {
+				r.nextByte(false)
+			}
+		}
+	}
+	default: {
+		r.syntaxError()
+	}
+	}
+}
+
+// readImport reads an import clause - optional identifier followed by quoted string -
+// from the input.
+func (r: *ImportReader) readImport() {
+	var c = r.peekByte(true)
+	if (c == '.') {
+		r.peek = 0
+	} else if (isIdent(c)) {
+		r.readIdent()
+	}
+	// Gecko named/combined imports put braces, commas and "from" between
+	// the local name and the module path. cmd/go only needs the path.
+	for (r.err == null && !r.eof) {
+		c = r.peekByte(true)
+		if (c == '"' || c == '`' || c == ')' || c == 0) {
+			break
+		}
+		r.peek = 0
+	}
+	if (r.err == null && !r.eof && r.peek != ')') {
+		r.readString()
+	}
+}
+
+// readComments is like io.ReadAll, except that it only reads the leading
+// block of comments in the file.
+func readComments(f: io.Reader): (out: []byte, err: error) {
+	var r = newImportReader("", f)
+	r.peekByte(true)
+	if (r.err == null && !r.eof) {
+		// Didn't reach EOF, so must have found a non-space byte. Remove it.
+		r.buf = r.buf[:len(r.buf)-1]
+	}
+	return r.buf, r.err
+}
+
+/**
+ * readGoInfo expects a Gecko file as input and reads the file up to and including the import section.
+ * It records what it learned in *info.
+ * If info.fset is non-nil, readGoInfo parses the file and sets info.parsed, info.parseErr,
+ * info.imports and info.embeds.
+ *
+ * It only returns an error if there are problems reading the file,
+ * not for syntax errors in the file itself.
+ */
+func readGoInfo(f: io.Reader, info: *FileInfo): error {
+	var r = newImportReader(info.name, f)
+	r.readKeyword("package")
+	r.readIdent()
+	for (r.peekByte(true) == 'i') {
+		r.readKeyword("import")
+		if (r.peekByte(true) == '(') {
+			r.nextByte(false)
+			for (r.peekByte(true) != ')' && r.err == null) {
+				r.readImport()
+			}
+			r.nextByte(false)
+		} else {
+			r.readImport()
+		}
+	}
+	info.header = r.buf
+	// If we stopped successfully before EOF, we read a byte that told us we were done.
+	// Return all but that last byte, which would cause a syntax error if we let it through.
+	if (r.err == null && !r.eof) {
+		info.header = r.buf[:len(r.buf)-1]
+	}
+	// If we stopped for a syntax error, consume the whole file so that
+	// we are sure we don't change the errors that go/parser returns.
+	if (r.err == errSyntax) {
+		r.err = null
+		r.readRest()
+		info.header = r.buf
+	}
+	if (r.err != null) {
+		return r.err
+	}
+	if (info.fset == null) {
+		return null
+	}
+	// Parse file header & record imports.
+	info.parsed, info.parseErr = parser.ParseFile(info.fset, info.name, info.header, parser.ImportsOnly|parser.ParseComments|parser.SkipObjectResolution)
+	if (info.parseErr != null) {
+		return null
+	}
+	var hasEmbed = false
+	var hasCgo = false
+	{
+		var decl: ast.Decl
+		for (_, decl = range info.parsed.Decls) {
+			var d, ok = decl.(*ast.GenDecl)
+			if (!ok) {
+				continue
+			}
+			{
+				var dspec: ast.Spec
+				for (_, dspec = range d.Specs) {
+					var spec, ok = dspec.(*ast.ImportSpec)
+					if (!ok) {
+						continue
+					}
+					var quoted = spec.Path.Value
+					var path, err = strconv.Unquote(quoted)
+					if (err != null) {
+						return fmt.Errorf("parser returned invalid quoted string: <%s>", quoted)
+					}
+					if (!isValidImport(path)) {
+						// The parser used to return a parse error for invalid import paths, but
+						// no longer does, so check for and create the error here instead.
+						info.parseErr = &scanner.Error{Pos: info.fset.Position(spec.Pos()), Msg: "invalid import path: " + path}
+						info.imports = null
+						return null
+					}
+					if (path == "embed") {
+						hasEmbed = true
+					}
+					if (path == "C") {
+						hasCgo = true
+					}
+					var doc = spec.Doc
+					if (doc == null && len(d.Specs) == 1) {
+						doc = d.Doc
+					}
+					info.imports = append(info.imports, FileImport{path, spec.Pos(), doc})
+				}
+			}
+		}
+	}
+	/**
+	 * The patched compiler injects fmt for native print/println/template
+	 * lowering and bufio/os/reflect/strings for the runtime helpers
+	 * (input, null safety) in Gecko files outside the standard library.
+	 * Record them as imports so importcfg contains the packages; std
+	 * packages declare their imports explicitly and would cycle.
+	 */
+	if (strings.HasSuffix(info.name, ".gk") || strings.HasSuffix(info.name, ".gk.go")) {
+		var inStd = false
+		var goroot = runtime.GOROOT()
+		if (goroot != "") {
+			var rel, err = filepath.Rel(filepath.Join(goroot, "src"), info.name)
+			if (err == null && !strings.HasPrefix(rel, "..")) {
+				inStd = true
+			}
+		}
+		if (!inStd) {
+			var path = ""
+			for (_, path = range []string{"bufio", "fmt", "os", "reflect", "strings"}) {
+				var found = false
+				var imp: FileImport
+				for (_, imp = range info.imports) {
+					if (imp.path == path) {
+						found = true
+					}
+				}
+				if (!found) {
+					info.imports = append(info.imports, FileImport{path, info.parsed.Package, null})
+				}
+			}
+		}
+	}
+	// Extract directives.
+	{
+		var group: *ast.CommentGroup
+		for (_, group = range info.parsed.Comments) {
+			if (group.Pos() >= info.parsed.Package) {
+				break
+			}
+			{
+				var c: *ast.Comment
+				for (_, c = range group.List) {
+					if (strings.HasPrefix(c.Text, "//go:")) {
+						info.directives = append(info.directives, Directive{c.Text, info.fset.Position(c.Slash)})
+					}
+				}
+			}
+		}
+	}
+	if (hasEmbed || hasCgo) {
+		r.readRest()
+	}
+	/**
+	 * If the file imports "embed",
+	 * we have to look for //go:embed comments
+	 * in the remainder of the file.
+	 * The compiler will enforce the mapping of comments to
+	 * declared variables. We just need to know the patterns.
+	 * If there were //go:embed comments earlier in the file
+	 * (near the package statement or imports), the compiler
+	 * will reject them. They can be (and have already been) ignored.
+	 */
+	if (hasEmbed) {
+		var fset = token.NewFileSet()
+		var file = fset.AddFile(r.pos.Filename, -1, len(r.buf))
+		var sc: scanner.Scanner
+		sc.Init(file, r.buf, null, scanner.ScanComments)
+		for () {
+			var pos, tok, lit = sc.Scan()
+			if (tok == token.EOF) {
+				break
+			}
+			if (tok == token.COMMENT && strings.HasPrefix(lit, "//go:embed")) {
+				// Ignore badly-formed lines - the compiler will report them when it finds them,
+				// and we can pretend they are not there to help gecko list succeed with what it knows.
+				var embs, err = parseGoEmbed(fset, pos, lit)
+				if (err == null) {
+					info.embeds = append(info.embeds, embs...)
+				}
+			}
+		}
+	}
+	if (hasCgo) {
+		info.cgoBindings = HasCgoBindingPragma(r.buf)
+	}
+	return null
+}
+
+// isCgoBindingPragma reports whether comment is a cgo binding pragma
+// (//cgo:func, //cgo:var, //cgo:type, //cgo:const, or //cgo:dynload).
+func isCgoBindingPragma(comment: string): boolean {
+	if (!strings.HasPrefix(comment, "//cgo:")) {
+		return false
+	}
+	var d, ok = ast.ParseDirective(0, comment)
+	if (!ok || d.Tool != "cgo") {
+		return false
+	}
+	switch (d.Name) {
+	case "func", "var", "type", "const", "dynload": {
+		return true
+	}
+	}
+	return false
+}
+
+// HasCgoBindingPragma reports whether Gecko source src contains a cgo
+// binding pragma comment.
+export HasCgoBindingPragma
+
+func HasCgoBindingPragma(src: []byte): boolean {
+	if (!bytes.Contains(src, []byte("//cgo:"))) {
+		return false
+	}
+	var fset = token.NewFileSet()
+	var file = fset.AddFile("", -1, len(src))
+	var sc: scanner.Scanner
+	sc.Init(file, src, null, scanner.ScanComments)
+	for () {
+		var _, tok, lit = sc.Scan()
+		if (tok == token.EOF) {
+			return false
+		}
+		if (tok == token.COMMENT && isCgoBindingPragma(lit)) {
+			return true
+		}
+	}
+}
+
+/**
+ * isValidImport checks if the import is a valid import using the more strict
+ * checks allowed by the implementation restriction in https://go.dev/ref/spec#Import_declarations.
+ * It was ported from the function of the same name that was removed from the
+ * parser in CL 424855, when the parser stopped doing these checks.
+ */
+func isValidImport(s: string): boolean {
+	const illegalChars = `!"#$%&'()*,:;<=>?[\]^{|}` + "`\uFFFD"
+	{
+		var r: rune
+		for (_, r = range s) {
+			if (!unicode.IsGraphic(r) || unicode.IsSpace(r) || strings.ContainsRune(illegalChars, r)) {
+				return false
+			}
+		}
+	}
+	return s != ""
+}
+
+/**
+ * parseGoEmbed parses a "//go:embed" to extract the glob patterns.
+ * It accepts unquoted space-separated patterns as well as double-quoted and back-quoted Go strings.
+ * This must match the behavior of cmd/compile/internal/noder/noder.go.
+ */
+func parseGoEmbed(fset: *token.FileSet, pos: token.Pos, comment: string): (out: []FileEmbed, err2: error) {
+	var dir, ok = ast.ParseDirective(pos, comment)
+	if (!ok || dir.Tool != "go" || dir.Name != "embed") {
+		return null, null
+	}
+	var args, err = dir.ParseArgs()
+	if (err != null) {
+		return null, err
+	}
+	var list: []FileEmbed
+	{
+		var arg: ast.DirectiveArg
+		for (_, arg = range args) {
+			list = append(list, FileEmbed{arg.Arg, fset.Position(arg.Pos)})
+		}
+	}
+	return list, null
+}

@@ -5,27 +5,24 @@
 // Package vet implements the “gecko vet” and “gecko fix” commands.
 package vet
 
-import (
-	"archive/zip"
-	"bytes"
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"os"
-	"slices"
-	"strconv"
-	"strings"
-	"sync"
-
-	"cmd/gecko/internal/base"
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/load"
-	"cmd/gecko/internal/modload"
-	"cmd/gecko/internal/trace"
-	"cmd/gecko/internal/work"
-)
+import zip from "archive/zip"
+import bytes from "bytes"
+import context from "context"
+import json from "encoding/json"
+import errors from "errors"
+import fmt from "fmt"
+import io from "io"
+import os from "os"
+import slices from "slices"
+import strconv from "strconv"
+import strings from "strings"
+import sync from "sync"
+import base from "cmd/go/internal/base"
+import cfg from "cmd/go/internal/cfg"
+import load from "cmd/go/internal/load"
+import modload from "cmd/go/internal/modload"
+import trace from "cmd/go/internal/trace"
+import work from "cmd/go/internal/work"
 
 var CmdVet = &base.Command{
 	CustomFlags: true,
@@ -71,6 +68,8 @@ See also: gecko fmt, gecko fix.
 	`,
 }
 
+export CmdVet
+
 var CmdFix = &base.Command{
 	CustomFlags: true,
 	UsageLine:   "gecko fix [build flags] [-fixtool prog] [fix flags] [packages]",
@@ -103,54 +102,53 @@ See also: gecko fmt, gecko vet.
 	`,
 }
 
+export CmdFix
+
 func init() {
 	// avoid initialization cycle
 	CmdVet.Run = run
 	CmdFix.Run = run
-
 	addFlags(CmdVet)
 	addFlags(CmdFix)
 }
 
 var (
 	// "gecko vet -fix" causes fixes to be applied.
+
 	vetFixFlag = CmdVet.Flag.Bool("fix", false, "apply the first fix (if any) for each diagnostic")
 
 	// The "gecko fix -fix=name,..." flag is an obsolete flag formerly
 	// used to pass a list of names to the old "cmd/fix -r".
+
 	fixFixFlag = CmdFix.Flag.String("fix", "", "obsolete; no effect")
 )
 
 // run implements both "gecko vet" and "gecko fix".
-
-func run(ctx context.Context, cmd *base.Command, args []string) {
-	moduleLoader := modload.NewLoader()
+func run(ctx: context.Context, cmd: *base.Command, args: []string) {
+	var moduleLoader = modload.NewLoader()
 	// Compute flags for the vet/fix tool (e.g. cmd/{vet,fix}).
-	toolFlags, pkgArgs := toolFlags(cmd, args)
-
+	var toolFlags, pkgArgs = toolFlags(cmd, args)
 	// The vet/fix commands do custom flag processing;
 	// initialize workspaces after that.
 	moduleLoader.InitWorkfile()
-
-	if cfg.DebugTrace != "" {
-		var close func() error
-		var err error
+	if (cfg.DebugTrace != "") {
+		var close: func(): error
+		var err: error
 		ctx, close, err = trace.Start(ctx, cfg.DebugTrace)
-		if err != nil {
+		if (err != null) {
 			base.Fatalf("failed to start trace: %v", err)
 		}
 		defer func() {
-			if err := close(); err != nil {
+			var err = close()
+			if (err != null ) {
 				base.Fatalf("failed to stop trace: %v", err)
 			}
 		}()
 	}
-
-	ctx, span := trace.StartSpan(ctx, fmt.Sprint("Running ", cmd.Name(), " command"))
+	var span: *trace.Span
+	ctx, span = trace.StartSpan(ctx, fmt.Sprint("Running ", cmd.Name(), " command"))
 	defer span.Done()
-
 	work.BuildInit(moduleLoader)
-
 	/**
 	 * Flag theory:
 	 *
@@ -180,17 +178,16 @@ func run(ctx context.Context, cmd *base.Command, args []string) {
 	 * * -c=n is supported by the unitchecker, but we reimplement it
 	 *   here (see printDiagnostics), and do not pass the flag through.
 	 */
-
-	applyFixes := false
-	if cmd.Name() == "fix" || *vetFixFlag {
+	var applyFixes = false
+	if (cmd.Name() == "fix" || *vetFixFlag) {
 		// fix mode: 'gecko fix' or 'gecko vet -fix'
-		if jsonFlag {
-			if diffFlag {
+		if (jsonFlag) {
+			if (diffFlag) {
 				base.Fatalf("-json and -diff cannot be used together")
 			}
 		} else {
 			toolFlags = append(toolFlags, "-fix")
-			if diffFlag {
+			if (diffFlag) {
 				toolFlags = append(toolFlags, "-diff")
 				/**
 				 * In -diff mode, the tool prints unified diffs to stdout.
@@ -202,12 +199,12 @@ func run(ctx context.Context, cmd *base.Command, args []string) {
 				applyFixes = true
 			}
 		}
-		if contextFlag != -1 {
+		if (contextFlag != -1) {
 			base.Fatalf("-c flag cannot be used when applying fixes")
 		}
 	} else {
 		// vet mode: 'gecko vet' without -fix
-		if !jsonFlag {
+		if (!jsonFlag) {
 			/**
 			 * Post-process the JSON diagnostics on stdout and format
 			 * it as "file:line: message" diagnostics on stderr.
@@ -218,45 +215,38 @@ func run(ctx context.Context, cmd *base.Command, args []string) {
 			toolFlags = append(toolFlags, "-json")
 			work.VetHandleStdout = printJSONDiagnostics
 		}
-		if diffFlag {
+		if (diffFlag) {
 			base.Fatalf("gecko vet -diff flag requires -fix")
 		}
 	}
-
 	// Implement legacy "gecko fix -fix=name,..." flag.
-	if *fixFixFlag != "" {
+	if (*fixFixFlag != "") {
 		fmt.Fprintf(os.Stderr, "go %s: the -fix=%s flag is obsolete and has no effect\n", cmd.Name(), *fixFixFlag)
-
 		// The buildtag fixer is now implemented by cmd/fix.
-		if slices.Contains(strings.Split(*fixFixFlag, ","), "buildtag") {
+		if (slices.Contains(strings.Split(*fixFixFlag, ","), "buildtag")) {
 			fmt.Fprintf(os.Stderr, "go %s: to enable the buildtag check, use -buildtag\n", cmd.Name())
 		}
 	}
-
 	work.VetFlags = toolFlags
-
-	pkgOpts := load.PackageOpts{ModResolveTests: true}
-	pkgs := load.PackagesAndErrors(moduleLoader, ctx, pkgOpts, pkgArgs)
+	var pkgOpts = load.PackageOpts{ModResolveTests: true}
+	var pkgs = load.PackagesAndErrors(moduleLoader, ctx, pkgOpts, pkgArgs)
 	load.CheckPackageErrors(pkgs)
-	if len(pkgs) == 0 {
+	if (len(pkgs) == 0) {
 		base.Fatalf("no packages to %s", cmd.Name())
 	}
-
 	// Build action graph.
-	b := work.NewBuilder("", moduleLoader.VendorDirOrEmpty)
+	var b = work.NewBuilder("", moduleLoader.VendorDirOrEmpty)
 	defer func() {
-		if err := b.Close(); err != nil {
+		var err = b.Close()
+		if (err != null ) {
 			base.Fatal(err)
 		}
 	}()
-
-	root := &work.Action{Mode: "go " + cmd.Name()}
-
-	addVetAction := func(p *load.Package) {
-		act := b.VetAction(moduleLoader, work.ModeBuild, work.ModeBuild, applyFixes, p)
+	var root = &work.Action{Mode: "go " + cmd.Name()}
+	var addVetAction = func(p: *load.Package) {
+		var act = b.VetAction(p, applyFixes)
 		root.Deps = append(root.Deps, act)
 	}
-
 	/**
 	 * To avoid file corruption from duplicate application of
 	 * fixes (in fix mode), and duplicate reporting of diagnostics
@@ -274,37 +264,37 @@ func run(ctx context.Context, cmd *base.Command, args []string) {
 	 * will only be executed in VetxOnly mode, for facts but not
 	 * diagnostics.
 	 */
-	for _, p := range pkgs {
+	var p: *load.Package
+	for (_, p = range pkgs) {
 		/**
 		 * Don't apply fixes to vendored packages, including
-		 * the GKROOT vendor packages that are part of std,
+		 * the GOROOT vendor packages that are part of std,
 		 * or to packages from non-main modules (#76479).
 		 */
-		if applyFixes {
-			if p.Standard && strings.HasPrefix(p.ImportPath, "vendor/") ||
-				p.Module != nil && !p.Module.Main {
+		if (applyFixes) {
+			if (p.Standard && strings.HasPrefix(p.ImportPath, "vendor/") ||
+				p.Module != null && !p.Module.Main) {
 				continue
 			}
 		}
-		_, ptest, pxtest, perr := load.TestPackagesFor(moduleLoader, ctx, pkgOpts, p, nil)
-		if perr != nil {
+		var _, ptest, pxtest, perr = load.TestPackagesFor(moduleLoader, ctx, pkgOpts, p, null)
+		if (perr != null) {
 			base.Errorf("%v", perr.Error)
 			continue
 		}
-		if len(ptest.GoFiles) == 0 && len(ptest.CgoFiles) == 0 && pxtest == nil {
+		if (len(ptest.GoFiles) == 0 && len(ptest.CgoFiles) == 0 && pxtest == null) {
 			base.Errorf("go: can't %s %s: no Gecko files in %s", cmd.Name(), p.ImportPath, p.Dir)
 			continue
 		}
-		if len(ptest.GoFiles) > 0 || len(ptest.CgoFiles) > 0 {
+		if (len(ptest.GoFiles) > 0 || len(ptest.CgoFiles) > 0) {
 			// The test package includes all the files of primary package.
 			addVetAction(ptest)
 		}
-		if pxtest != nil {
+		if (pxtest != null) {
 			addVetAction(pxtest)
 		}
 	}
 	b.Do(ctx, root)
-
 	/**
 	 * Apply fixes.
 	 *
@@ -314,20 +304,25 @@ func run(ctx context.Context, cmd *base.Command, args []string) {
 	 *
 	 * If a file is fixed by multiple actions, they must be consistent.
 	 */
-	if applyFixes {
-		contents := make(map[string][]byte)
+	if (applyFixes) {
+		var contents = make(map[string][]byte)
 		// Gather the fixes.
-		for _, act := range root.Deps {
-			if act.FixArchive != "" {
-				if err := readZip(act.FixArchive, contents); err != nil {
+		var act: *work.Action
+		for (_, act = range root.Deps) {
+			if (act.FixArchive != "") {
+				var err = readZip(act.FixArchive, contents)
+				if (err != null) {
 					base.Errorf("reading archive of fixes: %v", err)
 					return
 				}
 			}
 		}
 		// Apply them.
-		for filename, content := range contents {
-			if err := os.WriteFile(filename, content, 0644); err != nil {
+		var filename: string
+		var content: []byte
+		for (filename, content = range contents) {
+			var err = os.WriteFile(filename, content, 0644)
+			if (err != null) {
 				base.Errorf("applying fix: %v", err)
 			}
 		}
@@ -336,28 +331,31 @@ func run(ctx context.Context, cmd *base.Command, args []string) {
 
 // readZip reads the zipfile entries into the provided map.
 // It reports an error if updating the map would change an existing entry.
-func readZip(zipfile string, out map[string][]byte) error {
-	r, err := zip.OpenReader(zipfile)
-	if err != nil {
+func readZip(zipfile: string, out: map[string][]byte): error {
+	var r, err = zip.OpenReader(zipfile)
+	if (err != null) {
 		return err
 	}
 	defer r.Close() // ignore error
-	for _, f := range r.File {
-		rc, err := f.Open()
-		if err != nil {
+	var f: *zip.File
+	for (_, f = range r.File) {
+		var rc, err = f.Open()
+		if (err != null) {
 			return err
 		}
-		content, err := io.ReadAll(rc)
+		var content: []byte
+		content, err = io.ReadAll(rc)
 		rc.Close() // ignore error
-		if err != nil {
+		if (err != null) {
 			return err
 		}
-		if prev, ok := out[f.Name]; ok && !bytes.Equal(prev, content) {
+		var prev, ok = out[f.Name]
+		if (ok && !bytes.Equal(prev, content)) {
 			return fmt.Errorf("inconsistent fixes to file %v", f.Name)
 		}
 		out[f.Name] = content
 	}
-	return nil
+	return null
 }
 
 /**
@@ -367,17 +365,17 @@ func readZip(zipfile string, out map[string][]byte) error {
  * exits non-zero when the diff is not empty, consistent with gkfmt -d
  * and gecko mod tidy -diff.
  */
-func copyAndDetectDiff(r io.Reader) error {
+func copyAndDetectDiff(r: io.Reader): error {
 	stdouterrMu.Lock()
 	defer stdouterrMu.Unlock()
-	n, err := io.Copy(os.Stdout, r)
-	if err != nil {
+	var n, err = io.Copy(os.Stdout, r)
+	if (err != null) {
 		return fmt.Errorf("copying diff output: %w", err)
 	}
-	if n > 0 {
+	if (n > 0) {
 		base.SetExitStatus(1)
 	}
-	return nil
+	return null
 }
 
 /**
@@ -385,118 +383,137 @@ func copyAndDetectDiff(r io.Reader) error {
  * prints it (to stderr) in "file:line: message" form.
  * It also ensures that we exit nonzero if there were diagnostics.
  */
-func printJSONDiagnostics(r io.Reader) error {
-	stdout, err := io.ReadAll(r)
-	if err != nil {
+func printJSONDiagnostics(r: io.Reader): error {
+	var stdout, err = io.ReadAll(r)
+	if (err != null) {
 		return err
 	}
-	if len(stdout) > 0 {
+	if (len(stdout) > 0) {
 		// unitchecker emits a JSON map of the form:
 		// output maps Package ID -> Analyzer.Name -> (error | []Diagnostic);
-		var tree jsonTree
-		if err := json.Unmarshal(stdout, &tree); err != nil {
+		var tree: jsonTree
+		var err = json.Unmarshal(stdout, &tree)
+		if (err != null) {
 			return fmt.Errorf("parsing JSON: %v", err)
 		}
-		for _, units := range tree {
-			for analyzer, msg := range units {
-				if msg[0] == '[' {
+		var units: map[string]json.RawMessage
+		for (_, units = range tree) {
+			var analyzer: string
+			var msg: json.RawMessage
+			for (analyzer, msg = range units) {
+				if (msg[0] == '[') {
 					// []Diagnostic
-					var diags []jsonDiagnostic
-					if err := json.Unmarshal([]byte(msg), &diags); err != nil {
+					var diags: []JsonDiagnostic
+					var err = json.Unmarshal([]byte(msg), &diags)
+					if (err != null) {
 						return fmt.Errorf("parsing JSON diagnostics: %v", err)
 					}
-					for _, diag := range diags {
+					var diag: JsonDiagnostic
+					for (_, diag = range diags) {
 						base.SetExitStatus(1)
 						printJSONDiagnostic(analyzer, diag)
 					}
 				} else {
 					// error
-					var e jsonError
-					if err := json.Unmarshal([]byte(msg), &e); err != nil {
+					var e: JsonError
+					var err = json.Unmarshal([]byte(msg), &e)
+					if (err != null) {
 						return fmt.Errorf("parsing JSON error: %v", err)
 					}
-
 					base.SetExitStatus(1)
 					return errors.New(e.Err)
 				}
 			}
 		}
 	}
-	return nil
+	return null
 }
 
-var stdouterrMu sync.Mutex // serializes concurrent writes to stdout and stderr
+var stdouterrMu: sync.Mutex
 
-func printJSONDiagnostic(analyzer string, diag jsonDiagnostic) {
+// serializes concurrent writes to stdout and stderr
+
+/**
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported posn type, as before the migration. The shape was
+ * hoisted to package level: a shape local to a function has no
+ * native spelling.
+ */
+interface Posn {
+	file: string
+	line: int
+	col: int
+}
+
+func printJSONDiagnostic(analyzer: string, diag: JsonDiagnostic) {
 	stdouterrMu.Lock()
 	defer stdouterrMu.Unlock()
-
-	type posn struct {
-		file      string
-		line, col int
+	var parsePosn = func(s: string): (out: Posn, ok: boolean) {
+		var colon2 = strings.LastIndexByte(s, ':')
+		if (colon2 < 0 ) {
+			return
+		}
+		var colon1 = strings.LastIndexByte(s[:colon2], ':')
+		if (colon1 < 0 ) {
+			return
+		}
+		var line, err = strconv.Atoi(s[colon1+len(":") : colon2])
+		if (err != null ) {
+			return
+		}
+		var col: int
+		col, err = strconv.Atoi(s[colon2+len(":"):])
+		if (err != null ) {
+			return
+		}
+		return Posn{s[:colon1], line, col}, true
 	}
-	parsePosn := func(s string) (_ posn, _ bool) {
-		colon2 := strings.LastIndexByte(s, ':')
-		if colon2 < 0 {
-			return
-		}
-		colon1 := strings.LastIndexByte(s[:colon2], ':')
-		if colon1 < 0 {
-			return
-		}
-		line, err := strconv.Atoi(s[colon1+len(":") : colon2])
-		if err != nil {
-			return
-		}
-		col, err := strconv.Atoi(s[colon2+len(":"):])
-		if err != nil {
-			return
-		}
-		return posn{s[:colon1], line, col}, true
-	}
-
-	print := func(start, end, message string) {
-		if posn, ok := parsePosn(start); ok {
+	// Migration note: the local was named print, which is a
+	// Gecko builtin; it is printDiag here.
+	var printDiag = func(start: string, end: string, message: string) {
+		var pos, ok = parsePosn(start)
+		if (ok ) {
 			/**
 			 * The (*work.Shell).reportCmd method relativizes the
 			 * prefix of each line of the subprocess's stdout;
 			 * but filenames in JSON aren't at the start of the line,
 			 * so we need to apply ShortPath here too.
 			 */
-			fmt.Fprintf(os.Stderr, "%s:%d:%d: %v\n", base.ShortPath(posn.file), posn.line, posn.col, message)
+			fmt.Fprintf(os.Stderr, "%s:%d:%d: %v\n", base.ShortPath(pos.file), pos.line, pos.col, message)
 		} else {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", start, message)
 		}
 
 		// -c=n: show offending line plus N lines of context.
 		// (Duplicates logic in unitchecker; see analysisflags.PrintPlain.)
-		if contextFlag >= 0 {
-			if end == "" {
+		if (contextFlag >= 0 ) {
+			if (end == "" ) {
 				end = start
 			}
 			var (
 				startPosn, ok1 = parsePosn(start)
 				endPosn, ok2   = parsePosn(end)
 			)
-			if ok1 && ok2 {
+			if (ok1 && ok2 ) {
 				// TODO(adonovan): respect overlays (like unitchecker does).
-				data, _ := os.ReadFile(startPosn.file)
-				lines := strings.Split(string(data), "\n")
-				for i := startPosn.line - contextFlag; i <= endPosn.line+contextFlag; i++ {
-					if 1 <= i && i <= len(lines) {
+				var data, _ = os.ReadFile(startPosn.file)
+				var lines = strings.Split(string(data), "\n")
+				var i = startPosn.line - contextFlag
+				for (i = startPosn.line - contextFlag; i <= endPosn.line+contextFlag; i++ ) {
+					if (1 <= i && i <= len(lines) ) {
 						fmt.Fprintf(os.Stderr, "%d\t%s\n", i, lines[i-1])
 					}
 				}
 			}
 		}
 	}
-
 	// TODO(adonovan): append  " [analyzer]" to message. But we must first relax
-	// x/tools/gecko/analysis/internal/versiontest.TestVettool and revendor; sigh.
+	// x/tools/go/analysis/internal/versiontest.TestVettool and revendor; sigh.
 	_ = analyzer
-	print(diag.Posn, diag.End, diag.Message)
-	for _, rel := range diag.Related {
-		print(rel.Posn, rel.End, "\t"+rel.Message)
+	printDiag(diag.Posn, diag.End, diag.Message)
+	var rel: JsonRelatedInformation
+	for (_, rel = range diag.Related) {
+		printDiag(rel.Posn, rel.End, "\t"+rel.Message)
 	}
 }
 
@@ -506,10 +523,12 @@ func printJSONDiagnostic(analyzer string, diag jsonDiagnostic) {
 
 // A jsonTree is a mapping from package ID to analysis name to result.
 // Each result is either a jsonError or a list of jsonDiagnostic.
-type jsonTree map[string]map[string]json.RawMessage
+type jsonTree (map[string]map[string]json.RawMessage)
 
-type jsonError struct {
-	Err string `json:"error"`
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported jsonError type, as before the migration.
+interface JsonError {
+	Err: string
 }
 
 /**
@@ -517,11 +536,14 @@ type jsonError struct {
  * Start and End are zero-based half-open indices into the original byte
  * sequence of the file, and New is the new text.
  */
-type jsonTextEdit struct {
-	Filename string `json:"filename"`
-	Start    int    `json:"start"`
-	End      int    `json:"end"`
-	New      string `json:"new"`
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported jsonTextEdit type, as before the migration.
+interface JsonTextEdit {
+	Filename: string
+	Start: int
+	End: int
+	New: string
 }
 
 /**
@@ -529,25 +551,143 @@ type jsonTextEdit struct {
  * at all. It might contain multiple TextEdits/text_edits if the SuggestedFix
  * consists of multiple non-contiguous edits.
  */
-type jsonSuggestedFix struct {
-	Message string         `json:"message"`
-	Edits   []jsonTextEdit `json:"edits"`
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported jsonSuggestedFix type, as before the migration.
+interface JsonSuggestedFix {
+	Message: string
+	Edits: []JsonTextEdit
 }
 
 // A jsonDiagnostic describes the json schema of an analysis.Diagnostic.
-type jsonDiagnostic struct {
-	Category       string                   `json:"category,omitempty"`
-	Posn           string                   `json:"posn"` // e.g. "file.gk:line:column"
-	End            string                   `json:"end"`
-	Message        string                   `json:"message"`
-	SuggestedFixes []jsonSuggestedFix       `json:"suggested_fixes,omitempty"`
-	Related        []jsonRelatedInformation `json:"related,omitempty"`
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported jsonDiagnostic type, as before the migration.
+interface JsonDiagnostic {
+	Category: string
+	Posn: string // e.g. "file.gk:line:column"
+	End: string
+	Message: string
+	SuggestedFixes: []JsonSuggestedFix
+	Related: []JsonRelatedInformation
 }
 
 // A jsonRelatedInformation describes a secondary position and message related to
 // a primary diagnostic.
-type jsonRelatedInformation struct {
-	Posn    string `json:"posn"` // e.g. "file.gk:line:column"
-	End     string `json:"end"`
-	Message string `json:"message"`
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported jsonRelatedInformation type, as before the migration.
+interface JsonRelatedInformation {
+	Posn: string // e.g. "file.gk:line:column"
+	End: string
+	Message: string
 }
+
+/**
+ * Migration note: shape fields have no struct tags, so the JSON
+ * field names the tags carried (error, filename, suggested_fixes,
+ * and the rest) are decoded explicitly here. The wire format is
+ * unchanged.
+ */
+func (e: *JsonError) UnmarshalJSON(data: []byte): error {
+	var fields: map[string]json.RawMessage
+	var err = json.Unmarshal(data, &fields)
+	if (err != null) {
+		return err
+	}
+	if (fields["error"] != null) {
+		return json.Unmarshal(fields["error"], &e.Err)
+	}
+	return null
+}
+
+export UnmarshalJSON
+
+func (e: *JsonTextEdit) UnmarshalJSON(data: []byte): error {
+	var fields: map[string]json.RawMessage
+	var err = json.Unmarshal(data, &fields)
+	if (err != null) {
+		return err
+	}
+	if (fields["filename"] != null) {
+		err = json.Unmarshal(fields["filename"], &e.Filename)
+	}
+	if (err == null && fields["start"] != null) {
+		err = json.Unmarshal(fields["start"], &e.Start)
+	}
+	if (err == null && fields["end"] != null) {
+		err = json.Unmarshal(fields["end"], &e.End)
+	}
+	if (err == null && fields["new"] != null) {
+		err = json.Unmarshal(fields["new"], &e.New)
+	}
+	return err
+}
+
+export UnmarshalJSON
+
+func (f: *JsonSuggestedFix) UnmarshalJSON(data: []byte): error {
+	var fields: map[string]json.RawMessage
+	var err = json.Unmarshal(data, &fields)
+	if (err != null) {
+		return err
+	}
+	if (fields["message"] != null) {
+		err = json.Unmarshal(fields["message"], &f.Message)
+	}
+	if (err == null && fields["edits"] != null) {
+		err = json.Unmarshal(fields["edits"], &f.Edits)
+	}
+	return err
+}
+
+export UnmarshalJSON
+
+func (d: *JsonDiagnostic) UnmarshalJSON(data: []byte): error {
+	var fields: map[string]json.RawMessage
+	var err = json.Unmarshal(data, &fields)
+	if (err != null) {
+		return err
+	}
+	if (fields["category"] != null) {
+		err = json.Unmarshal(fields["category"], &d.Category)
+	}
+	if (err == null && fields["posn"] != null) {
+		err = json.Unmarshal(fields["posn"], &d.Posn)
+	}
+	if (err == null && fields["end"] != null) {
+		err = json.Unmarshal(fields["end"], &d.End)
+	}
+	if (err == null && fields["message"] != null) {
+		err = json.Unmarshal(fields["message"], &d.Message)
+	}
+	if (err == null && fields["suggested_fixes"] != null) {
+		err = json.Unmarshal(fields["suggested_fixes"], &d.SuggestedFixes)
+	}
+	if (err == null && fields["related"] != null) {
+		err = json.Unmarshal(fields["related"], &d.Related)
+	}
+	return err
+}
+
+export UnmarshalJSON
+
+func (r: *JsonRelatedInformation) UnmarshalJSON(data: []byte): error {
+	var fields: map[string]json.RawMessage
+	var err = json.Unmarshal(data, &fields)
+	if (err != null) {
+		return err
+	}
+	if (fields["posn"] != null) {
+		err = json.Unmarshal(fields["posn"], &r.Posn)
+	}
+	if (err == null && fields["end"] != null) {
+		err = json.Unmarshal(fields["end"], &r.End)
+	}
+	if (err == null && fields["message"] != null) {
+		err = json.Unmarshal(fields["message"], &r.Message)
+	}
+	return err
+}
+
+export UnmarshalJSON

@@ -1,30 +1,28 @@
 // Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package modcmd
 
-import (
-	"context"
-	"encoding/json"
-	"errors"
-	"os"
-	"runtime"
-	"sync"
-
-	"cmd/gecko/internal/base"
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/gkver"
-	"cmd/gecko/internal/modfetch"
-	"cmd/gecko/internal/modfetch/codehost"
-	"cmd/gecko/internal/modload"
-	"cmd/gecko/internal/toolchain"
-
-	"golang.org/x/mod/module"
-)
+import base from "cmd/go/internal/base"
+import cfg from "cmd/go/internal/cfg"
+import gover from "cmd/go/internal/gover"
+import modfetch from "cmd/go/internal/modfetch"
+import codehost from "cmd/go/internal/modfetch/codehost"
+import modinfo from "cmd/go/internal/modinfo"
+import modload from "cmd/go/internal/modload"
+import toolchain from "cmd/go/internal/toolchain"
+import context from "context"
+import json from "encoding/json"
+import errors from "errors"
+import modfile from "golang.org/x/mod/modfile"
+import module from "golang.org/x/mod/module"
+import os from "os"
+import reflect from "reflect"
+import runtime from "runtime"
+import sync from "sync"
 
 var cmdDownload = &base.Command{
-	UsageLine: "gecko mod download [-x] [-json] [-reuse=old.json] [modules]",
+	UsageLine: "go mod download [-x] [-json] [-reuse=old.json] [modules]",
 	Short:     "download modules to local cache",
 	Long: `
 Download downloads the named modules, which can be module patterns selecting
@@ -36,15 +34,15 @@ module if it is at 'go 1.17' or higher, or all transitively-required modules
 if at 'go 1.16' or lower.
 
 The go command will automatically download modules as needed during ordinary
-execution. The "gecko mod download" command is useful mainly for pre-filling
-the local cache or to compute the answers for a Gecko module proxy.
+execution. The "go mod download" command is useful mainly for pre-filling
+the local cache or to compute the answers for a Go module proxy.
 
 By default, download writes nothing to standard output. It may print progress
 messages and errors to standard error.
 
 The -json flag causes download to print a sequence of JSON objects
 to standard output, describing each downloaded module (or failure),
-corresponding to this Gecko struct:
+corresponding to this Go struct:
 
     type Module struct {
         Path     string // module path
@@ -62,7 +60,7 @@ corresponding to this Gecko struct:
     }
 
 The -reuse flag accepts the name of file containing the JSON output of a
-previous 'gecko mod download -json' invocation. The go command may use this
+previous 'go mod download -json' invocation. The go command may use this
 file to determine that a module is unchanged since the previous invocation
 and avoid redownloading it. Modules that are not redownloaded will be marked
 in the new output by setting the Reuse field to true. Normally the module
@@ -71,20 +69,20 @@ useful on systems that do not preserve the module cache.
 
 The -x flag causes download to print the commands download executes.
 
-See https://github.com/TheKingDevs/gecko/ref/mod#go-mod-download for more about 'gecko mod download'.
+See https://go.dev/ref/mod#go-mod-download for more about 'go mod download'.
 
-See https://github.com/TheKingDevs/gecko/ref/mod#version-queries for more about version queries.
+See https://go.dev/ref/mod#version-queries for more about version queries.
 	`,
 }
 
 var (
-	downloadJSON  = cmdDownload.Flag.Bool("json", false, "print a sequence of JSON objects describing each downloaded module (or failure)")
+	downloadJSON = cmdDownload.Flag.Bool("json", false, "print a sequence of JSON objects describing each downloaded module (or failure)")
 	downloadReuse = cmdDownload.Flag.String("reuse", "", "reuse output from a previous download run stored in the named `file`")
+
 )
 
 func init() {
 	cmdDownload.Run = runDownload // break init cycle
-
 	// TODO(jayconrod): https://github.com/TheKingDevs/gecko/issue/35849 Apply -x to other 'gecko mod' commands.
 	cmdDownload.Flag.BoolVar(&cfg.BuildX, "x", false, "print the commands")
 	base.AddChdirFlag(&cmdDownload.Flag)
@@ -92,46 +90,72 @@ func init() {
 }
 
 // A ModuleJSON describes the result of gecko mod download.
-type ModuleJSON struct {
-	Path     string `json:",omitempty"`
-	Version  string `json:",omitempty"`
-	Query    string `json:",omitempty"`
-	Error    string `json:",omitempty"`
-	Info     string `json:",omitempty"`
-	GoMod    string `json:",omitempty"`
-	Zip      string `json:",omitempty"`
-	Dir      string `json:",omitempty"`
-	Sum      string `json:",omitempty"`
-	GoModSum string `json:",omitempty"`
+export ModuleJSON
 
-	Origin *codehost.Origin `json:",omitempty"`
-	Reuse  bool             `json:",omitempty"`
+export Path
+
+export Version
+
+export Query
+
+export Error
+
+export Info
+
+export GoMod
+
+export Zip
+
+export Dir
+
+export Sum
+
+export GoModSum
+
+export Origin
+
+export Reuse
+
+interface ModuleJSON {
+	Path: string
+	Version: string
+	Query: string
+	Error: string
+	Info: string
+	GoMod: string
+	Zip: string
+	Dir: string
+	Sum: string
+	GoModSum: string
+
+	Origin: *codehost.Origin
+	Reuse: boolean
 }
 
-func runDownload(ctx context.Context, cmd *base.Command, args []string) {
-	moduleLoader := modload.NewLoader()
+func runDownload(ctx: context.Context, cmd: *base.Command, args: []string) {
+	var moduleLoader = modload.NewLoader()
 	moduleLoader.InitWorkfile()
-
 	// Check whether modules are enabled and whether we're in a module.
 	moduleLoader.ForceUseModules = true
 	modload.ExplicitWriteGoMod = true
-	haveExplicitArgs := len(args) > 0
-
-	if moduleLoader.HasModRoot() || modload.WorkFilePath(moduleLoader) != "" {
+	var haveExplicitArgs = len(args) > 0
+	if (moduleLoader.HasModRoot() || modload.WorkFilePath(moduleLoader) != "") {
 		modload.LoadModFile(moduleLoader, ctx) // to fill MainModules
-
-		if haveExplicitArgs {
-			for _, mainModule := range moduleLoader.MainModules.Versions() {
-				targetAtUpgrade := mainModule.Path + "@upgrade"
-				targetAtPatch := mainModule.Path + "@patch"
-				for _, arg := range args {
-					switch arg {
-					case mainModule.Path, targetAtUpgrade, targetAtPatch:
+		if (haveExplicitArgs) {
+			var mainModule: module.Version
+			for (_, mainModule = range moduleLoader.MainModules.Versions()) {
+				var targetAtUpgrade = mainModule.Path + "@upgrade"
+				var targetAtPatch = mainModule.Path + "@patch"
+				var arg: string
+				for (_, arg = range args) {
+					switch (arg) {
+					case mainModule.Path, targetAtUpgrade, targetAtPatch: {
 						os.Stderr.WriteString("go: skipping download of " + arg + " that resolves to the main module\n")
+					}
 					}
 				}
 			}
-		} else if modload.WorkFilePath(moduleLoader) != "" {
+		} else if (modload.WorkFilePath(moduleLoader) != "") {
 			/**
 			 * TODO(#44435): Think about what the correct query is to download the
 			 * right set of modules. Also see code review comment at
@@ -139,10 +163,10 @@ func runDownload(ctx context.Context, cmd *base.Command, args []string) {
 			 */
 			args = []string{"all"}
 		} else {
-			mainModule := moduleLoader.MainModules.Versions()[0]
-			modFile := moduleLoader.MainModules.ModFile(mainModule)
-			if modFile.Gecko == nil || gkver.Compare(modFile.Gecko.Version, gkver.ExplicitIndirectVersion) < 0 {
-				if len(modFile.Require) > 0 {
+			var mainModule = moduleLoader.MainModules.Versions()[0]
+			var modFile = moduleLoader.MainModules.ModFile(mainModule)
+			if (modFile.Gecko == null || gover.Compare(modFile.Gecko.Version, gover.ExplicitIndirectVersion) < 0) {
+				if (len(modFile.Require) > 0) {
 					args = []string{"all"}
 				}
 			} else {
@@ -158,8 +182,8 @@ func runDownload(ctx context.Context, cmd *base.Command, args []string) {
 				 * we have downloaded enough of the module graph to run 'gecko list all',
 				 * 'gecko mod graph', and similar commands.
 				 */
-				_, err := modload.LoadModGraph(moduleLoader, ctx, "")
-				if err != nil {
+				var _, err = modload.LoadModGraph(moduleLoader, ctx, "")
+				if (err != null) {
 					/**
 					 * TODO(#64008): call base.Fatalf instead of toolchain.SwitchOrFatal
 					 * here, since we can only reach this point with an outdated toolchain
@@ -167,32 +191,27 @@ func runDownload(ctx context.Context, cmd *base.Command, args []string) {
 					 */
 					toolchain.SwitchOrFatal(moduleLoader, ctx, err)
 				}
-
-				for _, m := range modFile.Require {
+				var m: *modfile.Require
+				for (_, m = range modFile.Require) {
 					args = append(args, m.Mod.Path)
 				}
 			}
 		}
 	}
-
-	if len(args) == 0 {
-		if moduleLoader.HasModRoot() {
+	if (len(args) == 0) {
+		if (moduleLoader.HasModRoot()) {
 			os.Stderr.WriteString("go: no module dependencies to download\n")
 		} else {
-			base.Errorf("go: no modules specified (see 'gecko help mod download')")
+			base.Errorf("go: no modules specified (see 'go help mod download')")
 		}
 		base.Exit()
 	}
-
-	if *downloadReuse != "" && moduleLoader.HasModRoot() {
-		base.Fatalf("gecko mod download -reuse cannot be used inside a module")
+	if (*downloadReuse != "" && moduleLoader.HasModRoot()) {
+		base.Fatalf("go mod download -reuse cannot be used inside a module")
 	}
-
-	var mods []*ModuleJSON
-	type token struct{}
-	sem := make(chan token, runtime.GKMAXPROCS(0))
-	infos, infosErr := modload.ListModules(moduleLoader, ctx, args, 0, *downloadReuse)
-
+	var mods: []*ModuleJSON
+	var sem = make(chan Empty, runtime.GOMAXPROCS(0))
+	var infos, infosErr = modload.ListModules(moduleLoader, ctx, args, 0, *downloadReuse)
 	/**
 	 * There is a bit of a chicken-and-egg problem here: ideally we need to know
 	 * which Gecko version to switch to download the requested modules, but if we
@@ -218,18 +237,16 @@ func runDownload(ctx context.Context, cmd *base.Command, args []string) {
 	 * no explicit arguments (their go.mod file should already list an appropriate
 	 * toolchain version) or only one module (as is used by the Gecko Module Proxy).
 	 */
-
-	if infosErr != nil {
-		sw := toolchain.NewSwitcher(moduleLoader)
+	if (infosErr != null) {
+		var sw = toolchain.NewSwitcher(moduleLoader)
 		sw.Error(infosErr)
-		if sw.NeedSwitch() {
+		if (sw.NeedSwitch()) {
 			sw.Switch(ctx)
 		}
 		// Otherwise, wait to report infosErr after we have downloaded
 		// when we can.
 	}
-
-	if !haveExplicitArgs && modload.WorkFilePath(moduleLoader) == "" {
+	if (!haveExplicitArgs && modload.WorkFilePath(moduleLoader) == "") {
 		/**
 		 * 'gecko mod download' is sometimes run without arguments to pre-populate the
 		 * module cache. In modules that aren't at go 1.17 or higher, it may fetch
@@ -242,22 +259,23 @@ func runDownload(ctx context.Context, cmd *base.Command, args []string) {
 		 * be updated after loading the build list. This may require setting
 		 * the mode to "mod" or "readonly" depending on haveExplicitArgs.
 		 */
-		if err := modload.WriteGoMod(moduleLoader, ctx, modload.WriteOpts{}); err != nil {
+		var err = modload.WriteGoMod(moduleLoader, ctx, modload.WriteOpts{})
+		if (err != null) {
 			base.Fatal(err)
 		}
 	}
-
-	var downloadErrs sync.Map
-	for _, info := range infos {
-		if info.Replace != nil {
+	var downloadErrs: sync.Map
+	var info: *modinfo.ModulePublic
+	for (_, info = range infos) {
+		if (info.Replace != null) {
 			info = info.Replace
 		}
-		if info.Version == "" && info.Error == nil {
+		if (info.Version == "" && info.Error == null) {
 			// main module or module replaced with file path.
 			// Nothing to download.
 			continue
 		}
-		m := &ModuleJSON{
+		var m = &ModuleJSON{
 			Path:    info.Path,
 			Version: info.Version,
 			Query:   info.Query,
@@ -265,29 +283,28 @@ func runDownload(ctx context.Context, cmd *base.Command, args []string) {
 			Origin:  info.Origin,
 		}
 		mods = append(mods, m)
-		if info.Error != nil {
+		if (info.Error != null) {
 			m.Error = info.Error.Err
 			continue
 		}
-		if m.Reuse {
+		if (m.Reuse) {
 			continue
 		}
-		sem <- token{}
+		sem <- Empty{}
 		go func() {
-			err := DownloadModule(ctx, moduleLoader.Fetcher(), m)
-			if err != nil {
+			var err = DownloadModule(ctx, moduleLoader.Fetcher(), m)
+			if (err != null) {
 				downloadErrs.Store(m, err)
 				m.Error = err.Error()
 			}
-			<-sem
+			_ = <-sem
 		}()
 	}
-
 	// Fill semaphore channel to wait for goroutines to finish.
-	for n := cap(sem); n > 0; n-- {
-		sem <- token{}
+	var n = cap(sem)
+	for (; n > 0; n--) {
+		sem <- Empty{}
 	}
-
 	/**
 	 * If there were explicit arguments
 	 * (like 'gecko mod download golang.org/x/tools@latest'),
@@ -304,12 +321,14 @@ func runDownload(ctx context.Context, cmd *base.Command, args []string) {
 	 * which may include dependencies that are normally pruned out
 	 * of the individual modules in the workspace.
 	 */
-	if haveExplicitArgs || modload.WorkFilePath(moduleLoader) != "" {
-		sw := toolchain.NewSwitcher(moduleLoader)
+	if (haveExplicitArgs || modload.WorkFilePath(moduleLoader) != "") {
+		var sw = toolchain.NewSwitcher(moduleLoader)
 		// Add errors to the Switcher in deterministic order so that they will be
 		// logged deterministically.
-		for _, m := range mods {
-			if erri, ok := downloadErrs.Load(m); ok {
+		var m: *ModuleJSON
+		for (_, m = range mods) {
+			var erri, ok = downloadErrs.Load(m)
+			if (ok) {
 				sw.Error(erri.(error))
 			}
 		}
@@ -320,31 +339,31 @@ func runDownload(ctx context.Context, cmd *base.Command, args []string) {
 		 * and we may also have other errors to report from the
 		 * initial infos returned by ListModules.
 		 */
-		if sw.NeedSwitch() {
+		if (sw.NeedSwitch()) {
 			sw.Switch(ctx)
 		}
 	}
-
-	if *downloadJSON {
-		for _, m := range mods {
-			b, err := json.MarshalIndent(m, "", "\t")
-			if err != nil {
+	if (*downloadJSON) {
+		var m: *ModuleJSON
+		for (_, m = range mods) {
+			var b, err = json.MarshalIndent(m, "", "\t")
+			if (err != null) {
 				base.Fatal(err)
 			}
 			os.Stdout.Write(append(b, '\n'))
-			if m.Error != "" {
+			if (m.Error != "") {
 				base.SetExitStatus(1)
 			}
 		}
 	} else {
-		for _, m := range mods {
-			if m.Error != "" {
+		var m: *ModuleJSON
+		for (_, m = range mods) {
+			if (m.Error != "") {
 				base.Error(errors.New(m.Error))
 			}
 		}
 		base.ExitIfErrors()
 	}
-
 	/**
 	 * If there were explicit arguments, update go.mod and especially go.sum.
 	 * 'gecko mod download mod@version' is a useful way to add a sum without using
@@ -364,45 +383,123 @@ func runDownload(ctx context.Context, cmd *base.Command, args []string) {
 	 * Don't save sums for 'gecko mod download' without arguments unless we're in
 	 * workspace mode; see comment above.
 	 */
-	if haveExplicitArgs || modload.WorkFilePath(moduleLoader) != "" {
-		if err := modload.WriteGoMod(moduleLoader, ctx, modload.WriteOpts{}); err != nil {
+	if (haveExplicitArgs || modload.WorkFilePath(moduleLoader) != "") {
+		var err = modload.WriteGoMod(moduleLoader, ctx, modload.WriteOpts{})
+		if (err != null) {
 			base.Error(err)
 		}
 	}
-
 	/**
 	 * If there was an error matching some of the requested packages, emit it now
 	 * (after we've written the checksums for the modules that were downloaded
 	 * successfully).
 	 */
-	if infosErr != nil {
+	if (infosErr != null) {
 		base.Error(infosErr)
 	}
 }
 
 // DownloadModule runs 'gecko mod download' for m.Path@m.Version,
 // leaving the results (including any error) in m itself.
-func DownloadModule(ctx context.Context, f *modfetch.Fetcher, m *ModuleJSON) error {
-	var err error
-	_, file, err := f.InfoFile(ctx, m.Path, m.Version)
-	if err != nil {
+export DownloadModule
+
+func DownloadModule(ctx: context.Context, f: *modfetch.Fetcher, m: *ModuleJSON): error {
+	var err: error
+	var _, file, err_1 = f.InfoFile(ctx, m.Path, m.Version)
+	err = err_1
+	if (err != null) {
 		return err
 	}
 	m.Info = file
 	m.GoMod, err = f.GoModFile(ctx, m.Path, m.Version)
-	if err != nil {
+	if (err != null) {
 		return err
 	}
 	m.GoModSum, err = f.GoModSum(ctx, m.Path, m.Version)
-	if err != nil {
+	if (err != null) {
 		return err
 	}
-	mod := module.Version{Path: m.Path, Version: m.Version}
+	var mod = module.Version{Path: m.Path, Version: m.Version}
 	m.Zip, err = f.DownloadZip(ctx, mod)
-	if err != nil {
+	if (err != null) {
 		return err
 	}
 	m.Sum = modfetch.Sum(ctx, mod)
 	m.Dir, err = f.Download(ctx, mod)
 	return err
+}
+
+// Migration note: Empty is the empty shape used where the original
+// code used struct{} (channels, cache keys), which has no native
+// Gecko spelling.
+export Empty
+
+interface Empty {}
+
+// Migration note: shape fields have no struct-tag spelling, so JSON
+// encoding of the tagged types in this package goes through a
+// reflect.StructOf twin carrying the original field tags.
+func taggedTwinType(v: any, tags: map[string]string): reflect.Type {
+	var rt = reflect.TypeOf(v)
+	if (rt.Kind() == reflect.Pointer) {
+		rt = rt.Elem()
+	}
+	var fields = make([]reflect.StructField, 0, rt.NumField())
+	var i = 0
+	for (; i < rt.NumField(); i++) {
+		var f = rt.Field(i)
+		if (f.PkgPath != "") {
+			continue
+		}
+		var sf = reflect.StructField{Name: f.Name, Type: f.Type}
+		var tag, ok = tags[f.Name]
+		if (ok) {
+			sf.Tag = reflect.StructTag(tag)
+		}
+		fields = append(fields, sf)
+	}
+	return reflect.StructOf(fields)
+}
+
+func marshalTagged(v: any, tags: map[string]string): (outResult: []byte, errResult: error) {
+	var rv = reflect.ValueOf(v)
+	if (rv.Kind() == reflect.Pointer) {
+		if (rv.IsNil()) {
+			return []byte("null"), null
+		}
+		rv = rv.Elem()
+	}
+	var twin = reflect.New(taggedTwinType(v, tags)).Elem()
+	var i = 0
+	for (; i < twin.NumField(); i++) {
+		twin.Field(i).Set(rv.FieldByName(twin.Type().Field(i).Name))
+	}
+	return json.Marshal(twin.Interface())
+}
+
+func unmarshalTagged(data: []byte, v: any, tags: map[string]string): error {
+	var twin = reflect.New(taggedTwinType(v, tags))
+	var err = json.Unmarshal(data, twin.Interface())
+	if (err != null) {
+		return err
+	}
+	var rv = reflect.ValueOf(v).Elem()
+	var tv = twin.Elem()
+	var i = 0
+	for (; i < tv.NumField(); i++) {
+		rv.FieldByName(tv.Type().Field(i).Name).Set(tv.Field(i))
+	}
+	return null
+}
+
+export MarshalJSON
+
+func (v: *ModuleJSON) MarshalJSON(): (outResult: []byte, errResult: error) {
+	return marshalTagged(v, map[string]string{"Path": "json:\",omitempty\"", "Version": "json:\",omitempty\"", "Query": "json:\",omitempty\"", "Error": "json:\",omitempty\"", "Info": "json:\",omitempty\"", "GoMod": "json:\",omitempty\"", "Zip": "json:\",omitempty\"", "Dir": "json:\",omitempty\"", "Sum": "json:\",omitempty\"", "GoModSum": "json:\",omitempty\"", "Origin": "json:\",omitempty\"", "Reuse": "json:\",omitempty\""})
+}
+
+export UnmarshalJSON
+
+func (v: *ModuleJSON) UnmarshalJSON(data: []byte): error {
+	return unmarshalTagged(data, v, map[string]string{"Path": "json:\",omitempty\"", "Version": "json:\",omitempty\"", "Query": "json:\",omitempty\"", "Error": "json:\",omitempty\"", "Info": "json:\",omitempty\"", "GoMod": "json:\",omitempty\"", "Zip": "json:\",omitempty\"", "Dir": "json:\",omitempty\"", "Sum": "json:\",omitempty\"", "GoModSum": "json:\",omitempty\"", "Origin": "json:\",omitempty\"", "Reuse": "json:\",omitempty\""})
 }

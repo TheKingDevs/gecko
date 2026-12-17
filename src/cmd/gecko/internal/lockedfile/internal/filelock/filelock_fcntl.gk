@@ -14,68 +14,72 @@
  * or an F_OFD_SETLK command for 'fcntl', that allows for better concurrency and
  * does not require per-inode bookkeeping in the application.
  */
-
 package filelock
 
-import (
-	"errors"
-	"io"
-	"io/fs"
-	"math/rand"
-	"sync"
-	"syscall"
-	"time"
-)
+import errors from "errors"
+import io from "io"
+import fs from "io/fs"
+import rand from "math/rand"
+import sync from "sync"
+import syscall from "syscall"
+import time from "time"
 
-type lockType int16
+type lockType (int16)
 
 const (
-	readLock  lockType = syscall.F_RDLCK
-	writeLock lockType = syscall.F_WRLCK
+	readLock: lockType = syscall.F_RDLCK
+	writeLock: lockType = syscall.F_WRLCK
 )
 
-type inode = uint64 // type of syscall.Stat_t.Ino
+type inode = uint64
 
-type inodeLock struct {
-	owner File
-	queue []<-chan File
+// type of syscall.Stat_t.Ino
+/**
+ * Migration note: shape name is PascalCase; it lowers to the
+ * unexported inodeLock type, as before the migration.
+ */
+interface InodeLock {
+	owner: File
+	queue: []<-chan File
 }
 
 var (
-	mu     sync.Mutex
+	mu: sync.Mutex
 	inodes = map[File]inode{}
-	locks  = map[inode]inodeLock{}
+	locks  = map[inode]InodeLock{}
 )
 
-func lock(f File, lt lockType) (err error) {
+func lock(f: File, lt: lockType): (err: error) {
 	/**
 	 * POSIX locks apply per inode and process, and the lock for an inode is
 	 * released when *any* descriptor for that inode is closed. So we need to
 	 * synchronize access to each inode internally, and must serialize lock and
 	 * unlock calls that refer to the same inode through different descriptors.
 	 */
-	fi, err := f.Stat()
-	if err != nil {
+	var fi, err2 = f.Stat()
+	err = err2
+	if (err != null) {
 		return err
 	}
-	ino := fi.Sys().(*syscall.Stat_t).Ino
-
+	var ino = fi.Sys().(*syscall.Stat_t).Ino
 	mu.Lock()
-	if i, dup := inodes[f]; dup && i != ino {
-		mu.Unlock()
-		return &fs.PathError{
+	{
+		var i, dup = inodes[f]
+		if (dup && i != ino) {
+			mu.Unlock()
+			return &fs.PathError{
 			Op:   lt.String(),
 			Path: f.Name(),
 			Err:  errors.New("inode for file changed since last Lock or RLock"),
 		}
+		}
 	}
 	inodes[f] = ino
-
-	var wait chan File
-	l := locks[ino]
-	if l.owner == f {
+	var wait: chan File
+	var l = locks[ino]
+	if (l.owner == f) {
 		// This file already owns the lock, but the call may change its lock type.
-	} else if l.owner == nil {
+	} else if (l.owner == null) {
 		// No owner: it's ours now.
 		l.owner = f
 	} else {
@@ -85,11 +89,9 @@ func lock(f File, lt lockType) (err error) {
 	}
 	locks[ino] = l
 	mu.Unlock()
-
-	if wait != nil {
+	if (wait != null) {
 		wait <- f
 	}
-
 	/**
 	 * Spurious EDEADLK errors arise on platforms that compute deadlock graphs at
 	 * the process, rather than thread, level. Consider processes P and Q, with
@@ -107,7 +109,7 @@ func lock(f File, lt lockType) (err error) {
 	 * 	P.2 unlocks file B.
 	 *
 	 * These spurious errors were observed in practice on AIX and Solaris in
-	 * cmd/gecko: see https://github.com/TheKingDevs/gecko/issue/32817.
+	 * cmd/go: see https://golang.org/issue/32817.
 	 *
 	 * We work around this bug by treating EDEADLK as always spurious. If there
 	 * really is a lock-ordering bug between the interacting processes, it will
@@ -136,25 +138,22 @@ func lock(f File, lt lockType) (err error) {
 	 * If the other process is *not* blocked on some other lock that we are
 	 * holding, then it will eventually release the requested lock.
 	 */
-
-	nextSleep := 1 * time.Millisecond
+	var nextSleep = 1 * time.Millisecond
 	const maxSleep = 500 * time.Millisecond
-	for {
+	for () {
 		err = setlkw(f.Fd(), lt)
-		if err != syscall.EDEADLK {
+		if (err != syscall.EDEADLK) {
 			break
 		}
 		time.Sleep(nextSleep)
-
 		nextSleep += nextSleep
-		if nextSleep > maxSleep {
+		if (nextSleep > maxSleep) {
 			nextSleep = maxSleep
 		}
 		// Apply 10% jitter to avoid synchronizing collisions when we finally unblock.
 		nextSleep += time.Duration((0.1*rand.Float64() - 0.05) * float64(nextSleep))
 	}
-
-	if err != nil {
+	if (err != null) {
 		unlock(f)
 		return &fs.PathError{
 			Op:   lt.String(),
@@ -162,29 +161,24 @@ func lock(f File, lt lockType) (err error) {
 			Err:  err,
 		}
 	}
-
-	return nil
+	return null
 }
 
-func unlock(f File) error {
-	var owner File
-
+func unlock(f: File): error {
+	var owner: File
 	mu.Lock()
-	ino, ok := inodes[f]
-	if ok {
+	var ino, ok = inodes[f]
+	if (ok) {
 		owner = locks[ino].owner
 	}
 	mu.Unlock()
-
-	if owner != f {
+	if (owner != f) {
 		panic("unlock called on a file that is not locked")
 	}
-
-	err := setlkw(f.Fd(), syscall.F_UNLCK)
-
+	var err = setlkw(f.Fd(), syscall.F_UNLCK)
 	mu.Lock()
-	l := locks[ino]
-	if len(l.queue) == 0 {
+	var l = locks[ino]
+	if (len(l.queue) == 0) {
 		// No waiters: remove the map entry.
 		delete(locks, ino)
 	} else {
@@ -196,20 +190,19 @@ func unlock(f File) error {
 	}
 	delete(inodes, f)
 	mu.Unlock()
-
 	return err
 }
 
 // setlkw calls FcntlFlock with F_SETLKW for the entire file indicated by fd.
-func setlkw(fd uintptr, lt lockType) error {
-	for {
-		err := syscall.FcntlFlock(fd, syscall.F_SETLKW, &syscall.Flock_t{
+func setlkw(fd: uintptr, lt: lockType): error {
+	for () {
+		var err = syscall.FcntlFlock(fd, syscall.F_SETLKW, &syscall.Flock_t{
 			Type:   int16(lt),
 			Whence: io.SeekStart,
 			Start:  0,
 			Len:    0, // All bytes.
 		})
-		if err != syscall.EINTR {
+		if (err != syscall.EINTR) {
 			return err
 		}
 	}

@@ -3,261 +3,419 @@
 // license that can be found in the LICENSE file.
 
 // Action graph creation (planning).
-
 package work
 
-import (
-	"bufio"
-	"bytes"
-	"cmd/internal/par"
-	"container/heap"
-	"context"
-	"debug/elf"
-	"encoding/json"
-	"fmt"
-	"internal/platform"
-	"os"
-	"path/filepath"
-	"slices"
-	"strings"
-	"sync"
-	"time"
+import bufio from "bufio"
+import bytes from "bytes"
+import base from "cmd/go/internal/base"
+import cache from "cmd/go/internal/cache"
+import cfg from "cmd/go/internal/cfg"
+import load from "cmd/go/internal/load"
+import modload from "cmd/go/internal/modload"
+import str from "cmd/go/internal/str"
+import trace from "cmd/go/internal/trace"
+import buildid from "cmd/internal/buildid"
+import par from "cmd/internal/par"
+import robustio from "cmd/internal/robustio"
+import heap from "container/heap"
+import context from "context"
+import elf from "debug/elf"
+import json from "encoding/json"
+import fmt from "fmt"
+import platform from "internal/platform"
+import os from "os"
+import filepath from "path/filepath"
+import slices from "slices"
+import strings from "strings"
+import sync from "sync"
+import time from "time"
+import reflect from "reflect"
 
-	"cmd/gecko/internal/base"
-	"cmd/gecko/internal/cache"
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/load"
-	"cmd/gecko/internal/modload"
-	"cmd/gecko/internal/str"
-	"cmd/gecko/internal/trace"
-	"cmd/internal/buildid"
-	"cmd/internal/robustio"
-)
+// Migration note: Empty has no native Gecko spelling, so
+// empty channels/sets carry this empty shape (lowering to the
+// unexported empty type).
+export Empty
 
-// A Builder holds global state about a build.
-// It does not hold per-package state, because we
-// build packages in parallel, and the builder is shared.
-type Builder struct {
-	WorkDir            string                    // the temporary work directory (ends in filepath.Separator)
-	getVendorDir       func() string             // TODO(jitsu): remove this after we eliminate global module state
-	actionCache        map[cacheKey]*Action      // a cache of already-constructed actions
-	flagCache          map[[2]string]bool        // a cache of supported compiler flags
-	gccCompilerIDCache map[string]cache.ActionID // cache for gccCompilerID
+interface Empty {
+}
 
-	IsCmdList           bool // running as part of gecko list; set p.Stale and additional fields below
-	NeedError           bool // list needs p.Error
-	NeedExport          bool // list needs p.Export
-	NeedCompiledGoFiles bool // list needs p.CompiledGoFiles
-	AllowErrors         bool // errors don't immediately exit the program
+/**
+ * A Builder holds global state about a build.
+ * It does not hold per-package state, because we
+ * build packages in parallel, and the builder is shared.
+ */
+// Migration note: the Builder struct is spelled as a shape.
+export Builder
 
-	objdirSeq int // counter for NewObjdir
-	pkgSeq    int
+export WorkDir
 
-	backgroundSh *Shell // Shell that per-Action Shells are derived from
+export IsCmdList
 
-	exec      sync.Mutex
-	readySema chan bool
-	ready     actionQueue
+export NeedError
 
-	id             sync.Mutex
-	toolIDCache    par.Cache[string, string] // tool name -> tool ID
-	gccToolIDCache map[string]string         // tool name -> tool ID
-	buildIDCache   map[string]string         // file name -> build ID
+export NeedExport
 
-	// Analysis in gecko test (see analysis.gk).
-	analysis analysisState
+export NeedCompiledGoFiles
+
+export AllowErrors
+
+interface Builder {
+	WorkDir: string                    // the temporary work directory (ends in filepath.Separator)
+	getVendorDir: func(): string             // TODO(jitsu): remove this after we eliminate global module state
+	actionCache: map[CacheKey]*Action      // a cache of already-constructed actions
+	flagCache: map[[2]string]boolean        // a cache of supported compiler flags
+	gccCompilerIDCache: map[string]cache.ActionID // cache for gccCompilerID
+
+	IsCmdList: boolean // running as part of gecko list; set p.Stale and additional fields below
+	NeedError: boolean // list needs p.Error
+	NeedExport: boolean // list needs p.Export
+	NeedCompiledGoFiles: boolean // list needs p.CompiledGoFiles
+	AllowErrors: boolean // errors don't immediately exit the program
+
+	objdirSeq: int // counter for NewObjdir
+	pkgSeq: int
+
+	backgroundSh: *Shell // Shell that per-Action Shells are derived from
+
+	exec: sync.Mutex
+	readySema: chan boolean
+	ready: actionQueue
+
+	id: sync.Mutex
+	toolIDCache: par.Cache[string, string] // tool name -> tool ID
+	gccToolIDCache: map[string]string         // tool name -> tool ID
+	buildIDCache: map[string]string         // file name -> build ID
+
+	// Analysis in gecko test (see analysis.go).
+	analysis: AnalysisState
 }
 
 // NOTE: Much of Action would not need to be exported if not for test.
 // Maybe test functionality should move into this package too?
 
 // An Actor runs an action.
+export Actor
+
 type Actor interface {
-	Act(*Builder, context.Context, *Action) error
+	Act(_: *Builder, _: context.Context, _: *Action): error
 }
 
 // An ActorFunc is an Actor that calls the function.
-type ActorFunc func(*Builder, context.Context, *Action) error
+export ActorFunc
 
-func (f ActorFunc) Act(b *Builder, ctx context.Context, a *Action) error {
+type ActorFunc (func(_: *Builder, _: context.Context, _: *Action): error)
+
+export Act
+
+func (f: ActorFunc) Act(b: *Builder, ctx: context.Context, a: *Action): error {
 	return f(b, ctx, a)
 }
 
 // An Action represents a single action in the action graph.
-type Action struct {
-	Mode       string        // description of action operation
-	Package    *load.Package // the package this action works on
-	Deps       []*Action     // actions that must happen before this one
-	Actor      Actor         // the action itself (nil = no-op)
-	IgnoreFail bool          // whether to run f even if dependencies fail
-	TestOutput *bytes.Buffer // test output buffer
-	Args       []string      // additional args for runProgram
+// Migration note: the Action struct is spelled as a shape.
+export Action
 
-	Provider any // Additional information to be passed to successive actions. Similar to a Bazel provider.
+export Mode
 
-	triggers []*Action // inverse of deps
+export Package
 
-	buggyInstall bool // is this a buggy install (see -linkshared)?
+export Deps
 
-	TryCache func(*Builder, *Action, *Action) bool // callback for cache bypass
+export Actor
 
-	CacheExecutable bool // Whether to cache executables produced by link steps
+export IgnoreFail
+
+export TestOutput
+
+export Args
+
+export Provider
+
+export TryCache
+
+export CacheExecutable
+
+export Objdir
+
+export Target
+
+export VetxOnly
+
+export FixArchive
+
+export Failed
+
+interface Action {
+	Mode: string        // description of action operation
+	Package: *load.Package // the package this action works on
+	Deps: []*Action     // actions that must happen before this one
+	Actor: Actor         // the action itself (nil = no-op)
+	IgnoreFail: boolean          // whether to run f even if dependencies fail
+	TestOutput: *bytes.Buffer // test output buffer
+	Args: []string      // additional args for runProgram
+
+	Provider: any // Additional information to be passed to successive actions. Similar to a Bazel provider.
+
+	triggers: []*Action // inverse of deps
+
+	buggyInstall: boolean // is this a buggy install (see -linkshared)?
+
+	TryCache: func(_: *Builder, _: *Action, _: *Action): boolean // callback for cache bypass
+
+	CacheExecutable: boolean // Whether to cache executables produced by link steps
 
 	// Generated files, directories.
-	Objdir           string         // directory for intermediate objects
-	Target           string         // goal of the action: the created package or executable
-	built            string         // the actual created package or executable
-	cachedExecutable string         // the cached executable, if CacheExecutable was set
-	actionID         cache.ActionID // cache ID of action input
-	buildID          string         // build ID of action output
+	Objdir: string         // directory for intermediate objects
+	Target: string         // goal of the action: the created package or executable
+	built: string         // the actual created package or executable
+	cachedExecutable: string         // the cached executable, if CacheExecutable was set
+	actionID: cache.ActionID // cache ID of action input
+	buildID: string         // build ID of action output
 
-	VetxOnly   bool       // Mode=="vet": only being called to supply info about dependencies
-	needVet    bool       // Mode=="build": need to fill in vet config
-	needBuild  bool       // Mode=="build": need to do actual build (can be false if needVet is true)
-	needFix    bool       // Mode=="vet": need secondary target, a .zip file containing fixes
-	vetCfg     *vetConfig // vet config
-	FixArchive string     // the created .zip file containing fixes (if needFix)
-	output     []byte     // output redirect buffer (nil means use b.Print)
+	VetxOnly: boolean   // Mode=="vet": only being called to supply info about dependencies
+	needFix: boolean   // Mode=="vet": need secondary target, a .zip file containing fixes
+	FixArchive: string // the created .zip file containing fixes (if needFix)
+	output: []byte // output redirect buffer (nil means use b.Print)
 
-	analysis *analysisAction // Mode=="analysisvet" only; see analysis.gk
-
-	sh *Shell // lazily created per-Action shell; see Builder.Shell
+	sh: *Shell // lazily created per-Action shell; see Builder.Shell
 
 	// Execution state.
-	pending      int               // number of deps yet to complete
-	priority     int               // relative execution priority
-	Failed       *Action           // set to root cause if the action failed
-	json         *actionJSON       // action graph information
-	nonGoOverlay map[string]string // map from non-.gk source files to copied files in objdir. Nil if no overlay is used.
-	traceSpan    *trace.Span
+	pending: int               // number of deps yet to complete
+	priority: int               // relative execution priority
+	Failed: *Action           // set to root cause if the action failed
+	json: *ActionJSON       // action graph information
+	nonGoOverlay: map[string]string // map from non-.go source files to copied files in objdir. Nil if no overlay is used.
+	traceSpan: *trace.Span
 }
 
 // BuildActionID returns the action ID section of a's build ID.
-func (a *Action) BuildActionID() string { return buildActionID(a.buildID) }
+export BuildActionID
+
+func (a: *Action) BuildActionID(): string {
+	return buildActionID(a.buildID)
+}
 
 // BuildContentID returns the content ID section of a's build ID.
-func (a *Action) BuildContentID() string { return buildObjectID(a.buildID) }
+export BuildContentID
+
+func (a: *Action) BuildContentID(): string {
+	return buildObjectID(a.buildID)
+}
 
 // BuildID returns a's build ID.
-func (a *Action) BuildID() string { return a.buildID }
+export BuildID
+
+func (a: *Action) BuildID(): string {
+	return a.buildID
+}
 
 // BuiltTarget returns the actual file that was built. This differs
 // from Target when the result was cached.
-func (a *Action) BuiltTarget() string { return a.built }
+export BuiltTarget
+
+func (a: *Action) BuiltTarget(): string {
+	return a.built
+}
 
 // CachedExecutable returns the cached executable, if CacheExecutable
 // was set and the executable could be cached, and "" otherwise.
-func (a *Action) CachedExecutable() string { return a.cachedExecutable }
+export CachedExecutable
+
+func (a: *Action) CachedExecutable(): string {
+	return a.cachedExecutable
+}
 
 // An actionQueue is a priority queue of actions.
-type actionQueue []*Action
+type actionQueue ([]*Action)
 
 // Implement heap.Interface
-func (q *actionQueue) Len() int           { return len(*q) }
-func (q *actionQueue) Swap(i, j int)      { (*q)[i], (*q)[j] = (*q)[j], (*q)[i] }
-func (q *actionQueue) Less(i, j int) bool { return (*q)[i].priority < (*q)[j].priority }
-func (q *actionQueue) Push(x any)         { *q = append(*q, x.(*Action)) }
-func (q *actionQueue) Pop() any {
-	n := len(*q) - 1
-	x := (*q)[n]
-	*q = (*q)[:n]
+export Len
+
+func (q: *actionQueue) Len(): int {
+	return len(*q)
+}
+
+export Swap
+
+func (q: *actionQueue) Swap(i: int, j: int) {
+	(*q)[i], (*q)[j] = (*q)[j], (*q)[i]
+}
+
+export Less
+
+func (q: *actionQueue) Less(i: int, j: int): boolean {
+	return (*q)[i].priority < (*q)[j].priority
+}
+
+export Push
+
+func (q: *actionQueue) Push(x: any) {
+	(*q) = append(*q, x.(*Action))
+}
+
+export Pop
+
+func (q: *actionQueue) Pop(): any {
+	var n = len(*q) - 1
+	var x = (*q)[n]
+	(*q) = (*q)[:n]
 	return x
 }
 
-func (q *actionQueue) push(a *Action) {
-	if a.json != nil {
+func (q: *actionQueue) push(a: *Action) {
+	if (a.json != null) {
 		a.json.TimeReady = time.Now()
 	}
 	heap.Push(q, a)
 }
 
-func (q *actionQueue) pop() *Action {
+func (q: *actionQueue) pop(): *Action {
 	return heap.Pop(q).(*Action)
 }
 
-type actionJSON struct {
-	ID         int
-	Mode       string
-	Package    string
-	Deps       []int     `json:",omitempty"`
-	IgnoreFail bool      `json:",omitempty"`
-	Args       []string  `json:",omitempty"`
-	Link       bool      `json:",omitempty"`
-	Objdir     string    `json:",omitempty"`
-	Target     string    `json:",omitempty"`
-	Priority   int       `json:",omitempty"`
-	Failed     bool      `json:",omitempty"`
-	Built      string    `json:",omitempty"`
-	VetxOnly   bool      `json:",omitempty"`
-	NeedVet    bool      `json:",omitempty"`
-	NeedBuild  bool      `json:",omitempty"`
-	ActionID   string    `json:",omitempty"`
-	BuildID    string    `json:",omitempty"`
-	TimeReady  time.Time `json:",omitempty"`
-	TimeStart  time.Time `json:",omitempty"`
-	TimeDone   time.Time `json:",omitempty"`
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported actionJSON type, as before the migration.
+// Migration note: struct tags have no native Gecko spelling
+// in a shape; see the tagged twin / note at the use site.
+export ID
 
-	Cmd     []string      // `json:",omitempty"`
-	CmdReal time.Duration `json:",omitempty"`
-	CmdUser time.Duration `json:",omitempty"`
-	CmdSys  time.Duration `json:",omitempty"`
+export Mode
+
+export Package
+
+export Deps
+
+export IgnoreFail
+
+export Args
+
+export Link
+
+export Objdir
+
+export Target
+
+export Priority
+
+export Failed
+
+export Built
+
+export VetxOnly
+
+export ActionID
+
+export BuildID
+
+export TimeReady
+
+export TimeStart
+
+export TimeDone
+
+export Cmd
+
+export CmdReal
+
+export CmdUser
+
+export CmdSys
+
+interface ActionJSON {
+	ID: int
+	Mode: string
+	Package: string
+	Deps: []int
+	IgnoreFail: boolean
+	Args: []string
+	Link: boolean
+	Objdir: string
+	Target: string
+	Priority: int
+	Failed: boolean
+	Built: string
+	VetxOnly: boolean
+	ActionID: string
+	BuildID: string
+	TimeReady: time.Time
+	TimeStart: time.Time
+	TimeDone: time.Time
+
+	Cmd: []string      // `json:",omitempty"`
+	CmdReal: time.Duration
+	CmdUser: time.Duration
+	CmdSys: time.Duration
 }
 
 // cacheKey is the key for the action cache.
-type cacheKey struct {
-	mode string
-	p    *load.Package
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported cacheKey type, as before the migration.
+interface CacheKey {
+	mode: string
+	p: *load.Package
 }
 
-func actionGraphJSON(a *Action) string {
-	var workq []*Action
+func actionGraphJSON(a: *Action): string {
+	var workq: []*Action
 	var inWorkq = make(map[*Action]int)
-
-	add := func(a *Action) {
-		if _, ok := inWorkq[a]; ok {
+	var add = func(a: *Action) {
+		{
+		var _, ok = inWorkq[a]
+		if (ok) {
 			return
+		}
 		}
 		inWorkq[a] = len(workq)
 		workq = append(workq, a)
 	}
 	add(a)
-
-	for i := 0; i < len(workq); i++ {
-		for _, dep := range workq[i].Deps {
-			add(dep)
+	{
+		var i = 0
+		for (; i < len(workq); i++) {
+			{
+				var dep: *Action
+				for (_, dep = range workq[i].Deps) {
+					add(dep)
+				}
+			}
 		}
 	}
-
-	list := make([]*actionJSON, 0, len(workq))
-	for id, a := range workq {
-		if a.json == nil {
-			a.json = &actionJSON{
+	var list = make([]*ActionJSON, 0, len(workq))
+	{
+		{
+			var id: int
+			var a: *Action
+			for (id, a = range workq) {
+				if (a.json == null) {
+					a.json = &ActionJSON{
 				Mode:       a.Mode,
 				ID:         id,
 				IgnoreFail: a.IgnoreFail,
 				Args:       a.Args,
 				Objdir:     a.Objdir,
 				Target:     a.Target,
-				Failed:     a.Failed != nil,
+				Failed:     a.Failed != null,
 				Priority:   a.priority,
 				Built:      a.built,
 				VetxOnly:   a.VetxOnly,
-				NeedBuild:  a.needBuild,
-				NeedVet:    a.needVet,
 			}
-			if a.Package != nil {
-				// TODO(rsc): Make this a unique key for a.Package somehow.
-				a.json.Package = a.Package.ImportPath
-			}
-			for _, a1 := range a.Deps {
-				a.json.Deps = append(a.json.Deps, inWorkq[a1])
+					if (a.Package != null) {
+						// TODO(rsc): Make this a unique key for a.Package somehow.
+						a.json.Package = a.Package.ImportPath
+					}
+					{
+						var a1: *Action
+						for (_, a1 = range a.Deps) {
+							a.json.Deps = append(a.json.Deps, inWorkq[a1])
+						}
+					}
+				}
+				list = append(list, a.json)
 			}
 		}
-		list = append(list, a.json)
 	}
-
-	js, err := json.MarshalIndent(list, "", "\t")
-	if err != nil {
+	var js, err = json.MarshalIndent(list, "", "\t")
+	if (err != null) {
 		fmt.Fprintf(os.Stderr, "go: writing debug action graph: %v\n", err)
 		return ""
 	}
@@ -266,14 +424,20 @@ func actionGraphJSON(a *Action) string {
 
 // BuildMode specifies the build mode:
 // are we just building things or also installing the results?
-type BuildMode int
+export BuildMode
+
+type BuildMode (int)
+
+export ModeBuild
+
+export ModeInstall
+
+export ModeBuggyInstall
 
 const (
-	ModeBuild BuildMode = iota
+	ModeBuild: BuildMode = iota
 	ModeInstall
 	ModeBuggyInstall
-
-	ModeVetOnly = 1 << 8
 )
 
 /**
@@ -284,30 +448,30 @@ const (
  * The caller must Close the builder explicitly to clean up the WorkDir
  * before a clean exit.
  */
-func NewBuilder(workDir string, getVendorDir func() string) *Builder {
-	b := new(Builder)
-	b.getVendorDir = getVendorDir
+export NewBuilder
 
-	b.actionCache = make(map[cacheKey]*Action)
+func NewBuilder(workDir: string, getVendorDir: func(): string): *Builder {
+	var b = new(Builder)
+	b.getVendorDir = getVendorDir
+	b.actionCache = make(map[CacheKey]*Action)
 	b.gccToolIDCache = make(map[string]string)
 	b.buildIDCache = make(map[string]string)
-
-	printWorkDir := false
-	if workDir != "" {
+	var printWorkDir = false
+	if (workDir != "") {
 		b.WorkDir = workDir
-	} else if cfg.BuildN {
+	} else if (cfg.BuildN) {
 		b.WorkDir = "$WORK"
 	} else {
-		if !buildInitStarted {
+		if (!buildInitStarted) {
 			panic("internal error: NewBuilder called before BuildInit")
 		}
-		tmp, err := os.MkdirTemp(cfg.Getenv("GKTMPDIR"), "go-build")
-		if err != nil {
+		var tmp, err = os.MkdirTemp(cfg.Getenv("GOTMPDIR"), "go-build")
+		if (err != null) {
 			base.Fatalf("go: creating work dir: %v", err)
 		}
-		if !filepath.IsAbs(tmp) {
-			abs, err := filepath.Abs(tmp)
-			if err != nil {
+		if (!filepath.IsAbs(tmp)) {
+			var abs, err = filepath.Abs(tmp)
+			if (err != null) {
 				os.RemoveAll(tmp)
 				base.Fatalf("go: creating work dir: %v", err)
 			}
@@ -317,73 +481,80 @@ func NewBuilder(workDir string, getVendorDir func() string) *Builder {
 		builderWorkDirs.Store(b, b.WorkDir)
 		printWorkDir = cfg.BuildX || cfg.BuildWork
 	}
-
-	b.backgroundSh = NewShell(b.WorkDir, nil)
-
-	if printWorkDir {
+	b.backgroundSh = NewShell(b.WorkDir, null)
+	if (printWorkDir) {
 		b.BackgroundShell().Printf("WORK=%s\n", b.WorkDir)
 	}
-
-	if err := CheckGKOSARCHPair(cfg.GKOS, cfg.GKARCH); err != nil {
-		fmt.Fprintf(os.Stderr, "go: %v\n", err)
-		base.SetExitStatus(2)
-		base.Exit()
-	}
-
-	for _, tag := range cfg.BuildContext.BuildTags {
-		if strings.Contains(tag, ",") {
-			fmt.Fprintf(os.Stderr, "go: -tags space-separated list contains comma\n")
+	{
+		var err = CheckGOOSARCHPair(cfg.Goos, cfg.Goarch)
+		if (err != null) {
+			fmt.Fprintf(os.Stderr, "go: %v\n", err)
 			base.SetExitStatus(2)
 			base.Exit()
 		}
 	}
-
+	{
+		var tag: string
+		for (_, tag = range cfg.BuildContext.BuildTags) {
+			if (strings.Contains(tag, ",")) {
+				fmt.Fprintf(os.Stderr, "go: -tags space-separated list contains comma\n")
+				base.SetExitStatus(2)
+				base.Exit()
+			}
+		}
+	}
 	return b
 }
 
-var builderWorkDirs sync.Map // *Builder → WorkDir
+var builderWorkDirs: sync.Map
 
-func (b *Builder) Close() error {
-	wd, ok := builderWorkDirs.Load(b)
-	if !ok {
-		return nil
+// *Builder → WorkDir
+export Close
+
+func (b: *Builder) Close(): error {
+	var wd, ok = builderWorkDirs.Load(b)
+	if (!ok) {
+		return null
 	}
 	defer builderWorkDirs.Delete(b)
-
-	if b.WorkDir != wd.(string) {
+	if (b.WorkDir != wd.(string)) {
 		base.Errorf("go: internal error: Builder WorkDir unexpectedly changed from %s to %s", wd, b.WorkDir)
 	}
-
-	if !cfg.BuildWork {
-		if err := robustio.RemoveAll(b.WorkDir); err != nil {
-			return err
+	if (!cfg.BuildWork) {
+		{
+			var err = robustio.RemoveAll(b.WorkDir)
+			if (err != null) {
+				return err
+			}
 		}
 	}
 	b.WorkDir = ""
-	return nil
+	return null
 }
 
 func closeBuilders() {
-	leakedBuilders := 0
-	builderWorkDirs.Range(func(bi, _ any) bool {
+	var leakedBuilders = 0
+	builderWorkDirs.Range(func(bi: any, _: any): boolean {
 		leakedBuilders++
-		if err := bi.(*Builder).Close(); err != nil {
+		var err = (bi.(*Builder)).Close()
+		if (err != null) {
 			base.Error(err)
 		}
 		return true
 	})
-
-	if leakedBuilders > 0 && base.GetExitStatus() == 0 {
+	if (leakedBuilders > 0 && base.GetExitStatus() == 0) {
 		fmt.Fprintf(os.Stderr, "go: internal error: Builder leaked on successful exit\n")
 		base.SetExitStatus(1)
 	}
 }
 
-func CheckGKOSARCHPair(gkos, gkarch string) error {
-	if !platform.BuildModeSupported(cfg.BuildContext.Compiler, "default", gkos, gkarch) {
-		return fmt.Errorf("unsupported GKOS/GKARCH pair %s/%s", gkos, gkarch)
+export CheckGOOSARCHPair
+
+func CheckGOOSARCHPair(goos: string, goarch: string): error {
+	if (!platform.BuildModeSupported(cfg.BuildContext.Compiler, "default", goos, goarch)) {
+		return fmt.Errorf("unsupported GOOS/GOARCH pair %s/%s", goos, goarch)
 	}
-	return nil
+	return null
 }
 
 /**
@@ -396,7 +567,9 @@ func CheckGKOSARCHPair(gkos, gkarch string) error {
  * so it is safe to call during action graph construction, but it must not
  * be called during action graph execution.
  */
-func (b *Builder) NewObjdir() string {
+export NewObjdir
+
+func (b: *Builder) NewObjdir(): string {
 	b.objdirSeq++
 	return str.WithFilePathSeparator(filepath.Join(b.WorkDir, fmt.Sprintf("b%03d", b.objdirSeq)))
 }
@@ -404,41 +577,48 @@ func (b *Builder) NewObjdir() string {
 /**
  * readpkglist returns the list of packages that were built into the shared library
  * at shlibpath. For the native toolchain this list is stored, newline separated, in
- * an ELF note with name "Gecko\x00\x00" and type 1. For GCCGO it is extracted from the
+ * an ELF note with name "Go\x00\x00" and type 1. For GCCGO it is extracted from the
  * .go_export section.
  */
-func readpkglist(s *modload.Loader, shlibpath string) (pkgs []*load.Package) {
-	var stk load.ImportStack
-	if cfg.BuildToolchainName == "gccgo" {
-		f, err := elf.Open(shlibpath)
-		if err != nil {
+func readpkglist(s: *modload.Loader, shlibpath: string): (pkgs: []*load.Package) {
+	var stk: load.ImportStack
+	if (cfg.BuildToolchainName == "gccgo") {
+		var f, err = elf.Open(shlibpath)
+		if (err != null) {
 			base.Fatal(fmt.Errorf("failed to open shared library: %v", err))
 		}
 		defer f.Close()
-		sect := f.Section(".go_export")
-		if sect == nil {
+		var sect = f.Section(".go_export")
+		if (sect == null) {
 			base.Fatal(fmt.Errorf("%s: missing .go_export section", shlibpath))
 		}
-		data, err := sect.Data()
-		if err != nil {
+		var data, err1 = sect.Data()
+		err = err1
+		if (err != null) {
 			base.Fatal(fmt.Errorf("%s: failed to read .go_export section: %v", shlibpath, err))
 		}
-		pkgpath := []byte("pkgpath ")
-		for _, line := range bytes.Split(data, []byte{'\n'}) {
-			if path, found := bytes.CutPrefix(line, pkgpath); found {
-				path = bytes.TrimSuffix(path, []byte{';'})
-				pkgs = append(pkgs, load.LoadPackageWithFlags(s, string(path), base.Cwd(), &stk, nil, 0))
+		var pkgpath = []byte("pkgpath ")
+		{
+			var line: []byte
+			for (_, line = range bytes.Split(data, []byte{'\n'})) {
+				{
+					var path, found = bytes.CutPrefix(line, pkgpath)
+					if (found) {
+						path = bytes.TrimSuffix(path, []byte{';'})
+						pkgs = append(pkgs, load.LoadPackageWithFlags(s, string(path), base.Cwd(), &stk, null, 0))
+					}
+				}
 			}
 		}
 	} else {
-		pkglistbytes, err := buildid.ReadELFNote(shlibpath, "Gecko\x00\x00", 1)
-		if err != nil {
+		var pkglistbytes, err = buildid.ReadELFNote(shlibpath, "Go\x00\x00", 1)
+		if (err != null) {
 			base.Fatalf("readELFNote failed: %v", err)
 		}
-		scanner := bufio.NewScanner(bytes.NewBuffer(pkglistbytes))
-		for scanner.Scan() {
-			t := scanner.Text()
-			pkgs = append(pkgs, load.LoadPackageWithFlags(s, t, base.Cwd(), &stk, nil, 0))
+		var scanner = bufio.NewScanner(bytes.NewBuffer(pkglistbytes))
+		for (scanner.Scan()) {
+			var t = scanner.Text()
+			pkgs = append(pkgs, load.LoadPackageWithFlags(s, t, base.Cwd(), &stk, null, 0))
 		}
 	}
 	return
@@ -450,76 +630,83 @@ func readpkglist(s *modload.Loader, shlibpath string) (pkgs []*load.Package) {
  * TODO(rsc): Change the second key from *load.Package to interface{},
  * to make the caching in linkShared less awkward?
  */
-func (b *Builder) cacheAction(mode string, p *load.Package, f func() *Action) *Action {
-	a := b.actionCache[cacheKey{mode, p}]
-	if a == nil {
+func (b: *Builder) cacheAction(mode: string, p: *load.Package, f: func(): *Action): *Action {
+	var a = b.actionCache[CacheKey{mode, p}]
+	if (a == null) {
 		a = f()
-		b.actionCache[cacheKey{mode, p}] = a
+		b.actionCache[CacheKey{mode, p}] = a
 	}
 	return a
 }
 
 // AutoAction returns the "right" action for gecko build or gecko install of p.
-func (b *Builder) AutoAction(s *modload.Loader, mode, depMode BuildMode, p *load.Package) *Action {
-	if p.Name == "main" {
+export AutoAction
+
+func (b: *Builder) AutoAction(s: *modload.Loader, mode: BuildMode, depMode: BuildMode, p: *load.Package): *Action {
+	if (p.Name == "main") {
 		return b.LinkAction(s, mode, depMode, p)
 	}
-	a := b.CompileAction(mode, depMode, p)
+	var a = b.CompileAction(mode, depMode, p)
 	// Add the compile actions to the builder to ensure the built outputs are cached.
-	exportAction := b.BuildExportAction(mode, depMode, p)
+	var exportAction = b.BuildExportAction(mode, depMode, p)
 	b.addTransitiveCompileActions(a, exportAction)
 	return a
 }
 
 // exportProvider holds the information from the export action needed by the build action.
-type exportProvider struct {
-	exportFile string
-	objects    []string
-	cgoObjects []string
-	cfiles     []string
-	sfiles     []string
-	output     []byte
-	compile    *shellCmd
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported exportProvider type, as before the migration.
+interface ExportProvider {
+	exportFile: string
+	objects: []string
+	cgoObjects: []string
+	cfiles: []string
+	sfiles: []string
+	output: []byte
+	compile: *ShellCmd
 }
 
 // pgoActionID computes the action ID for a preprocess PGO action.
-func (b *Builder) pgoActionID(input string) cache.ActionID {
-	h := cache.NewHash("preprocess PGO profile " + input)
-
+func (b: *Builder) pgoActionID(input: string): cache.ActionID {
+	var h = cache.NewHash("preprocess PGO profile " + input)
 	fmt.Fprintf(h, "preprocess PGO profile\n")
 	fmt.Fprintf(h, "preprofile %s\n", b.toolID("preprofile"))
 	fmt.Fprintf(h, "input %q\n", b.fileHash(input))
-
 	return h.Sum()
 }
 
 // pgoActor implements the Actor interface for preprocessing PGO profiles.
-type pgoActor struct {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported pgoActor type, as before the migration.
+interface PgoActor {
 	// input is the path to the original pprof profile.
-	input string
+	input: string
 }
 
-func (p *pgoActor) Act(b *Builder, ctx context.Context, a *Action) error {
-	if b.useCache(a, b.pgoActionID(p.input), a.Target, !b.IsCmdList) || b.IsCmdList {
-		return nil
+export Act
+
+func (p: *PgoActor) Act(b: *Builder, ctx: context.Context, a: *Action): error {
+	if (b.useCache(a, b.pgoActionID(p.input), a.Target, !b.IsCmdList) || b.IsCmdList) {
+		return null
 	}
 	defer b.flushOutput(a)
-
-	sh := b.Shell(a)
-
-	if err := sh.Mkdir(a.Objdir); err != nil {
-		return err
+	var sh = b.Shell(a)
+	{
+		var err = sh.Mkdir(a.Objdir)
+		if (err != null) {
+			return err
+		}
 	}
-
-	if err := sh.run(".", p.input, nil, cfg.BuildToolexec, base.Tool("preprofile"), "-o", a.Target, "-i", p.input); err != nil {
-		return err
+	{
+		var err = sh.run(".", p.input, null, cfg.BuildToolexec, base.Tool("preprofile"), "-o", a.Target, "-i", p.input)
+		if (err != null) {
+			return err
+		}
 	}
-
 	// N.B. Builder.build looks for the out in a.built, regardless of
 	// whether this came from cache.
 	a.built = a.Target
-
-	if !cfg.BuildN {
+	if (!cfg.BuildN) {
 		/**
 		 * Cache the output.
 		 *
@@ -527,80 +714,98 @@ func (p *pgoActor) Act(b *Builder, ctx context.Context, a *Action) error {
 		 * do not contain a build ID. updateBuildID is typically responsible
 		 * for adding to the cache, thus we must do so ourselves instead.
 		 */
-
-		r, err := os.Open(a.Target)
-		if err != nil {
+		var r, err = os.Open(a.Target)
+		if (err != null) {
 			return fmt.Errorf("error opening target for caching: %w", err)
 		}
-
-		c := cache.Default()
-		outputID, _, err := c.Put(a.actionID, r)
+		var c = cache.Default()
+		var outputID, _, err2 = c.Put(a.actionID, r)
+		err = err2
 		r.Close()
-		if err != nil {
+		if (err != null) {
 			return fmt.Errorf("error adding target to cache: %w", err)
 		}
-		if cfg.BuildX {
+		if (cfg.BuildX) {
 			sh.ShowCmd("", "%s # internal", joinUnambiguously(str.StringList("cp", a.Target, c.OutputFile(outputID))))
 		}
 	}
-
-	return nil
+	return null
 }
 
-type coverProvider struct {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported coverProvider type, as before the migration.
+interface CoverProvider {
 	/**
 	 * name of static metadata file fragment emitted by the cover
 	 * tool as part of the package cover action, for selected
 	 * "gecko test -cover" runs.
 	 */
-	covMetaFileName string
+	covMetaFileName: string
 
 	// coverageConfig is the path to the json-serialized covcmd.CoverPkgConfig
 	// provided to the cover tool. The config is created by coverConfig.
-	coverageConfig string
+	coverageConfig: string
 
-	goSources, cgoSources []string // The go and cgo sources generated by the cover tool, which should be used instead of the raw sources on the package.
+	goSources: []string // The go and cgo sources generated by the cover tool, which should be used instead of the raw sources on the package.
+	cgoSources: []string
 }
 
 // runCgoActor implements the Actor interface for running the cgo command for the package.
-type runCgoActor struct {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported runCgoActor type, as before the migration.
+interface RunCgoActor {
+	cover: boolean
 }
 
-func (c runCgoActor) Act(b *Builder, ctx context.Context, a *Action) error {
-	return b.runCgo(ctx, a)
+export Act
+
+func (c: RunCgoActor) Act(b: *Builder, ctx: context.Context, a: *Action): error {
+	return b.runCgo(ctx, a, c.cover)
 }
 
-type cgoCompileActor struct {
-	file string
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported cgoCompileActor type, as before the migration.
+interface CgoCompileActor {
+	file: string
 
-	compileFunc  func(*Action, string, string, []string, string) error
-	getFlagsFunc func(*runCgoProvider) []string
+	compileFunc: func(_: *Action, _: string, _: string, _: []string, _: string): error
+	getFlagsFunc: func(_: *RunCgoProvider): []string
 }
 
-func (c cgoCompileActor) Act(b *Builder, ctx context.Context, a *Action) error {
-	pr, ok := a.Deps[0].Provider.(*runCgoProvider)
-	if !ok {
+export Act
+
+func (c: CgoCompileActor) Act(b: *Builder, ctx: context.Context, a: *Action): error {
+	var pr, ok = a.Deps[0].Provider.(*RunCgoProvider)
+	if (!ok) {
 		base.Fatalf("internal error: missing runCgoProvider")
 	}
 	a.nonGoOverlay = pr.nonGoOverlay
-
+	{
+		var err = b.Shell(a).Mkdir(a.Objdir)
+		if (err != null) {
+			return err
+		}
+	}
 	a.actionID = b.cgoCompileActionID(a, c.file, c.getFlagsFunc(pr))
-	targetBase := filepath.Base(a.Target)
-	if err := b.loadCachedObjdirFile(a, cache.Default(), targetBase); err == nil {
-		a.built = a.Target
-		return nil
+	var targetBase = filepath.Base(a.Target)
+	{
+		var err = b.loadCachedObjdirFile(a, cache.Default(), targetBase)
+		if (err == null) {
+			a.built = a.Target
+			return null
+		}
 	}
 	defer b.flushOutput(a)
-
-	if err := c.compileFunc(a, a.Objdir, a.Target, c.getFlagsFunc(pr), c.file); err != nil {
-		return err
+	{
+		var err = c.compileFunc(a, a.Deps[0].Objdir, a.Target, c.getFlagsFunc(pr), c.file)
+		if (err != null) {
+			return err
+		}
 	}
-
-	if !cfg.BuildN {
+	if (!cfg.BuildN) {
 		b.cacheObjdirFile(a, cache.Default(), targetBase)
 	}
-
-	return nil
+	return null
 }
 
 /**
@@ -611,34 +816,36 @@ func (c cgoCompileActor) Act(b *Builder, ctx context.Context, a *Action) error {
  * the build action completing signifies that the complete archive for
  * a package is ready.
  */
-func (b *Builder) BuildExportAction(mode, depMode BuildMode, p *load.Package) *Action {
-	vetOnly := mode&ModeVetOnly != 0
-	mode &^= ModeVetOnly
+export BuildExportAction
 
-	a := b.cacheAction("build-export", p, func() *Action {
-		a := &Action{
+func (b: *Builder) BuildExportAction(mode: BuildMode, depMode: BuildMode, p: *load.Package): *Action {
+	return b.cacheAction("build-export", p, func(): *Action {
+		var a = &Action{
 			Mode:    "build-export",
 			Package: p,
 			Actor:   ActorFunc((*Builder).buildExport),
 			Objdir:  b.NewObjdir(),
 		}
 
-		if p.Error == nil || !p.Error.IsImportCycle {
-			for _, p1 := range p.Internal.Imports {
-				if cfg.BuildToolchainName == "gccgo" {
+		if (p.Error == null || !p.Error.IsImportCycle) {
+			{
+			var p1: *load.Package
+			for (_, p1 = range p.Internal.Imports) {
+				if (cfg.BuildToolchainName == "gccgo") {
 					// gccgo can't do early export. it wants the full object
 					a.Deps = append(a.Deps, b.CompileAction(depMode, depMode, p1))
 				} else {
 					a.Deps = append(a.Deps, b.BuildExportAction(depMode, depMode, p1))
 				}
 			}
+			}
 		}
 
-		if p.Internal.PGOProfile != "" {
-			pgoAction := b.cacheAction("preprocess PGO profile "+p.Internal.PGOProfile, nil, func() *Action {
-				a := &Action{
+		if (p.Internal.PGOProfile != "") {
+			var pgoAction = b.cacheAction("preprocess PGO profile "+p.Internal.PGOProfile, null, func(): *Action {
+				var a = &Action{
 					Mode:   "preprocess PGO profile",
-					Actor:  &pgoActor{input: p.Internal.PGOProfile},
+					Actor:  &PgoActor{input: p.Internal.PGOProfile},
 					Objdir: b.NewObjdir(),
 				}
 				a.Target = filepath.Join(a.Objdir, "pgo.preprofile")
@@ -648,57 +855,39 @@ func (b *Builder) BuildExportAction(mode, depMode BuildMode, p *load.Package) *A
 			a.Deps = append(a.Deps, pgoAction)
 		}
 
-		if p.Standard {
-			switch p.ImportPath {
-			case "builtin", "unsafe":
+		if (p.Standard) {
+			switch (p.ImportPath) {
+			case "builtin", "unsafe": {
 				// Fake packages - nothing to build.
 				a.Mode = "built-in package"
-				a.Actor = nil
+				a.Actor = null
 				return a
+			}
 			}
 
 			// gccgo standard library is "fake" too.
-			if cfg.BuildToolchainName == "gccgo" {
+			if (cfg.BuildToolchainName == "gccgo") {
 				// the target name is needed for cgo.
 				a.Mode = "gccgo stdlib"
 				a.Target = p.Target
-				a.Actor = nil
+				a.Actor = null
 				return a
 			}
 		}
 
-		/**
-		 * Create a cover action if we need to instrument the code for coverage.
-		 * The cover action always runs in the same gecko build invocation as the build,
-		 * and is not cached separately, so it can use the same objdir.
-		 */
-		var coverAction *Action
-		if p.Internal.Cover.Mode != "" {
-			coverAction = b.cacheAction("cover", p, func() *Action {
-				return &Action{
-					Mode:    "cover",
-					Package: p,
-					Actor:   ActorFunc((*Builder).runCover),
-					Objdir:  a.Objdir,
-				}
-			})
-			a.Deps = append(a.Deps, coverAction)
+		// Create a cover action if we need to instrument the code for coverage.
+		if (p.Internal.Cover.Mode != "") {
+			a.Deps = append(a.Deps, b.coverAction(p))
 		}
 
 		// Create actions to run swig and cgo if needed. These actions
 		// cache their outputs independently under their own action IDs.
-		if p.UsesCgo() || p.UsesSwig() {
-			var cgoDeps []*Action
-			if coverAction != nil {
-				cgoDeps = append(cgoDeps, coverAction)
-			}
-			a.Deps = append(a.Deps, b.cgoAction(p, a.Objdir, cgoDeps, coverAction != nil))
+		if (p.UsesCgo() || p.UsesSwig()) {
+			a.Deps = append(a.Deps, b.cgoAction(p, a.Objdir))
 		}
 
 		return a
 	})
-	a.needBuild = a.needBuild || !vetOnly
-	return a
 }
 
 /**
@@ -708,23 +897,24 @@ func (b *Builder) BuildExportAction(mode, depMode BuildMode, p *load.Package) *A
  * depMode is the action (build or install) to use when building dependencies.
  * To turn package main into an executable, call b.Link instead.
  */
-func (b *Builder) CompileAction(mode, depMode BuildMode, p *load.Package) *Action {
-	if mode != ModeBuild && p.Target == "" {
+export CompileAction
+
+func (b: *Builder) CompileAction(mode: BuildMode, depMode: BuildMode, p: *load.Package): *Action {
+	if (mode != ModeBuild && p.Target == "") {
 		// No permanent target.
 		mode = ModeBuild
 	}
-	if mode != ModeBuild && p.Name == "main" {
+	if (mode != ModeBuild && p.Name == "main") {
 		// We never install the .a file for a main package.
 		mode = ModeBuild
 	}
-
-	a := b.cacheAction("build", p, func() *Action {
-		exportAction := b.BuildExportAction(mode, depMode, p)
-		if exportAction.Actor == nil {
+	var a = b.cacheAction("build", p, func(): *Action {
+		var exportAction = b.BuildExportAction(mode, depMode, p)
+		if (exportAction.Actor == null) {
 			return exportAction
 		}
 
-		a := &Action{
+		var a = &Action{
 			Mode:       "build",
 			Package:    p,
 			Actor:      ActorFunc((*Builder).buildObject),
@@ -735,47 +925,71 @@ func (b *Builder) CompileAction(mode, depMode BuildMode, p *load.Package) *Actio
 
 		return a
 	})
-
 	// Construct install action.
-	if mode == ModeInstall || mode == ModeBuggyInstall {
+	if (mode == ModeInstall || mode == ModeBuggyInstall) {
 		a = b.installAction(a, mode)
 	}
-
 	return a
 }
 
-func (b *Builder) cgoAction(p *load.Package, objdir string, deps []*Action, hasCover bool) *Action {
-	cgoCollectAction := b.cacheAction("cgo collect", p, func() *Action {
-		// Run cgo
-		runCgo := b.cacheAction("cgo run", p, func() *Action {
-			return &Action{
-				Package: p,
-				Mode:    "cgo run",
-				Actor:   &runCgoActor{},
-				Objdir:  objdir,
-				Deps:    deps,
-			}
-		})
+func (b: *Builder) coverAction(p: *load.Package): *Action {
+	return b.cacheAction("cover", p, func(): *Action {
+		return &Action{
+			Mode:    "cover",
+			Package: p,
+			Actor:   ActorFunc((*Builder).runCover),
+			Objdir:  b.NewObjdir(),
+		}
+	})
+}
+
+func (b: *Builder) runCgoAction(p: *load.Package, cover: boolean): *Action {
+	cover = cover && p.Internal.Cover.Mode != ""
+	var mode = "cgo run"
+	if (cover) {
+		mode = "cgo run cover"
+	}
+	return b.cacheAction(mode, p, func(): *Action {
+		var deps: []*Action
+		if (cover) {
+			deps = append(deps, b.coverAction(p))
+		}
+		return &Action{
+			Package: p,
+			Mode:    "cgo run",
+			Actor:   &RunCgoActor{cover: cover},
+			Objdir:  b.NewObjdir(),
+			Deps:    deps,
+		}
+	})
+}
+
+func (b: *Builder) cgoAction(p: *load.Package, objdir: string): *Action {
+	var runCgo = b.runCgoAction(p, true)
+	if (p.UsesCgoBinding()) {
+		return runCgo
+	}
+	var cgoCollectAction = b.cacheAction("cgo collect", p, func(): *Action {
 
 		/**
 		 * Determine which files swig will produce in the cgo run action. We'll need to create
 		 * actions to compile the C and C++ files produced by swig, as well as the C file
 		 * produced by cgo processing swig's Gecko file outputs.
 		 */
-		swigGo, swigC, swigCXX := b.swigOutputs(p, objdir)
+		var swigGo, swigC, swigCXX = b.swigOutputs(p, runCgo.Objdir)
 
-		oseq := 0
-		nextOfile := func() string {
+		var oseq = 0
+		var nextOfile = func(): string {
 			oseq++
 			return objdir + fmt.Sprintf("_x%03d.o", oseq)
 		}
-		compileAction := func(file string, getFlagsFunc func(*runCgoProvider) []string, compileFunc func(*Action, string, string, []string, string) error) *Action {
-			mode := "cgo compile " + file
-			return b.cacheAction(mode, p, func() *Action {
+		var compileAction = func(file: string, getFlagsFunc: func(_: *RunCgoProvider): []string, compileFunc: func(_: *Action, _: string, _: string, _: []string, _: string): error): *Action {
+			var mode = "cgo compile " + file
+			return b.cacheAction(mode, p, func(): *Action {
 				return &Action{
 					Package: p,
 					Mode:    mode,
-					Actor:   &cgoCompileActor{file: file, getFlagsFunc: getFlagsFunc, compileFunc: compileFunc},
+					Actor:   &CgoCompileActor{file: file, getFlagsFunc: getFlagsFunc, compileFunc: compileFunc},
 					Deps:    []*Action{runCgo},
 					Objdir:  objdir,
 					Target:  nextOfile(),
@@ -783,153 +997,200 @@ func (b *Builder) cgoAction(p *load.Package, objdir string, deps []*Action, hasC
 			})
 		}
 
-		var collectDeps []*Action
+		var collectDeps: []*Action
 
 		// Add compile actions for C files generated by cgo.
-		cgoFiles := p.CgoFiles
-		if hasCover {
+		var cgoFiles = p.CgoFiles
+		if (p.Internal.Cover.Mode != "") {
 			cgoFiles = slices.Clone(cgoFiles)
-			for i := range cgoFiles {
-				cgoFiles[i] = strings.TrimSuffix(cgoFiles[i], ".gk") + ".cover.gk"
+			{
+			var i: int
+			for (i = range cgoFiles) {
+				cgoFiles[i] = strings.TrimSuffix(strings.TrimSuffix(cgoFiles[i], ".go"), ".gk") + ".cover.go"
+			}
 			}
 		}
-		cfiles := []string{"_cgo_export.c"}
-		for _, fn := range slices.Concat(cgoFiles, swigGo) {
-			cfiles = append(cfiles, strings.TrimSuffix(filepath.Base(fn), ".gk")+".cgo2.c")
+		var cfiles = []string{"_cgo_export.c"}
+		{
+		var fn: string
+		for (_, fn = range slices.Concat(cgoFiles, swigGo)) {
+			cfiles = append(cfiles, strings.TrimSuffix(strings.TrimSuffix(filepath.Base(fn), ".go"), ".gk")+".cgo2.c")
 		}
-		for _, f := range cfiles {
-			collectDeps = append(collectDeps, compileAction(objdir+f, (*runCgoProvider).cflags, b.gcc))
+		}
+		{
+		var f: string
+		for (_, f = range cfiles) {
+			collectDeps = append(collectDeps, compileAction(runCgo.Objdir+f, (*RunCgoProvider).cflags, b.gcc))
+		}
 		}
 
 		// Add compile actions for S files.
-		var sfiles []string
+		var sfiles: []string
 		/**
 		 * In a package using cgo, cgo compiles the C, C++ and assembly files with gcc.
 		 * There is one exception: runtime/cgo's job is to bridge the
 		 * cgo and non-cgo worlds, so it necessarily has files in both.
 		 * In that case gcc only gets the gcc_* files.
 		 */
-		if p.Standard && p.ImportPath == "runtime/cgo" {
-			for _, f := range p.SFiles {
-				if strings.HasPrefix(f, "gcc_") {
+		if (p.Standard && p.ImportPath == "runtime/cgo") {
+			{
+			{
+			var f: string
+			for (_, f = range p.SFiles) {
+				if (strings.HasPrefix(f, "gcc_")) {
 					sfiles = append(sfiles, f)
 				}
+			}
+			}
 			}
 		} else {
 			sfiles = p.SFiles
 		}
-		for _, f := range sfiles {
-			collectDeps = append(collectDeps, compileAction(mkAbs(p.Dir, f), (*runCgoProvider).cflags, b.gas))
+		{
+		{
+		var f: string
+		for (_, f = range sfiles) {
+			collectDeps = append(collectDeps, compileAction(mkAbs(p.Dir, f), (*RunCgoProvider).cflags, b.gas))
+		}
+		}
 		}
 
 		// Add compile actions for C files in the package and M files.
-		for _, f := range slices.Concat(p.CFiles, p.MFiles) {
-			collectDeps = append(collectDeps, compileAction(filepath.Join(p.Dir, f), (*runCgoProvider).cflags, b.gcc))
+		{
+		{
+		var f: string
+		for (_, f = range slices.Concat(p.CFiles, p.MFiles)) {
+			collectDeps = append(collectDeps, compileAction(filepath.Join(p.Dir, f), (*RunCgoProvider).cflags, b.gcc))
+		}
+		}
 		}
 		// Add compile actions for C files generated by swig.
-		for _, f := range swigC {
-			collectDeps = append(collectDeps, compileAction(f, (*runCgoProvider).cflags, b.gcc))
+		{
+		{
+		var f: string
+		for (_, f = range swigC) {
+			collectDeps = append(collectDeps, compileAction(f, (*RunCgoProvider).cflags, b.gcc))
+		}
+		}
 		}
 
 		// Add compile actions for C++ files in the package.
-		for _, f := range p.CXXFiles {
-			collectDeps = append(collectDeps, compileAction(filepath.Join(p.Dir, f), (*runCgoProvider).cxxflags, b.gxx))
+		{
+		{
+		var f: string
+		for (_, f = range p.CXXFiles) {
+			collectDeps = append(collectDeps, compileAction(filepath.Join(p.Dir, f), (*RunCgoProvider).cxxflags, b.gxx))
+		}
+		}
 		}
 		// Add compile actions for C++ files generated by swig.
-		for _, f := range swigCXX {
-			collectDeps = append(collectDeps, compileAction(f, (*runCgoProvider).cxxflags, b.gxx))
+		{
+		{
+		var f: string
+		for (_, f = range swigCXX) {
+			collectDeps = append(collectDeps, compileAction(f, (*RunCgoProvider).cxxflags, b.gxx))
+		}
+		}
 		}
 
 		// Add compile actions for Fortran files in the package.
-		for _, f := range p.FFiles {
-			collectDeps = append(collectDeps, compileAction(filepath.Join(p.Dir, f), (*runCgoProvider).fflags, b.gfortran))
+		{
+		{
+		var f: string
+		for (_, f = range p.FFiles) {
+			collectDeps = append(collectDeps, compileAction(filepath.Join(p.Dir, f), (*RunCgoProvider).fflags, b.gfortran))
+		}
+		}
 		}
 
-		// Add a single convenience action that does nothing to join the previous action,
-		// and better separate the cgo action dependencies of the build action from the
-		// build actions for its package dependencies.
+		/**
+		 * Add a single convenience action that does nothing to join the previous action,
+		 * and better separate the cgo action dependencies of the build action from the
+		 * build actions for its package dependencies.
+		 */
 		return &Action{
 			Mode: "collect cgo",
-			Actor: ActorFunc(func(b *Builder, ctx context.Context, a *Action) error {
+			Actor: ActorFunc(func(b: *Builder, ctx: context.Context, a: *Action): error {
 				// Use the cgo run action's provider as our provider output,
 				// so it can be easily accessed by the build action.
-				a.Provider = a.Deps[0].Deps[0].Provider
-				return nil
+				a.Provider = runCgo.Provider
+				return null
 			}),
 			Deps:   collectDeps,
-			Objdir: objdir,
+			Objdir: runCgo.Objdir,
 		}
 	})
-
 	return cgoCollectAction
 }
 
 /**
  * VetAction returns the action for running gecko vet on package p.
- * It depends on the action for compiling p.
  * If the caller may be causing p to be installed, it is up to the caller
  * to make sure that the install depends on (runs after) vet.
  */
-func (b *Builder) VetAction(s *modload.Loader, mode, depMode BuildMode, needFix bool, p *load.Package) *Action {
-	a := b.vetAction(s, mode, depMode, p)
+export VetAction
+
+func (b: *Builder) VetAction(p: *load.Package, needFix: boolean): *Action {
+	var a = b.vetAction(p)
 	a.VetxOnly = false
 	a.needFix = needFix
 	return a
 }
 
-func (b *Builder) vetAction(s *modload.Loader, mode, depMode BuildMode, p *load.Package) *Action {
+func (b: *Builder) vetAction(p: *load.Package): *Action {
 	// Construct vet action.
-	a := b.cacheAction("vet", p, func() *Action {
-		a1 := b.BuildExportAction(mode|ModeVetOnly, depMode, p)
-
-		var deps []*Action
-		if a1.buggyInstall {
-			/**
-			 * (*Builder).vet expects deps[0] to be the package.
-			 * If we see buggyInstall
-			 * here then a1 is an install of a shared library,
-			 * and the real package is a1.Deps[0].
-			 */
-			deps = []*Action{a1.Deps[0], a1}
-		} else {
-			deps = []*Action{a1}
-		}
-		for _, p1 := range p.Internal.Imports {
-			deps = append(deps, b.vetAction(s, mode, depMode, p1))
+	var a = b.cacheAction("vet", p, func(): *Action {
+		var deps: []*Action
+		if (p.Error == null || !p.Error.IsImportCycle) {
+			{
+			var p1: *load.Package
+			for (_, p1 = range p.Internal.Imports) {
+				deps = append(deps, b.vetAction(p1))
+			}
+			}
 		}
 
-		a := &Action{
+		var a = &Action{
 			Mode:       "vet",
 			Package:    p,
 			Deps:       deps,
-			Objdir:     a1.Objdir,
+			Objdir:     b.NewObjdir(),
 			VetxOnly:   true,
 			IgnoreFail: true, // it's OK if vet of dependencies "fails" (reports problems)
 		}
-		if a1.Actor == nil {
-			// Built-in packages like unsafe.
-			return a
+		if (p.Standard) {
+			switch (p.ImportPath) {
+			case "builtin", "unsafe": {
+				// Built-in packages like unsafe.
+				return a
+			}
+			}
+			if (cfg.BuildToolchainName == "gccgo") {
+				return a
+			}
 		}
-		deps[0].needVet = true
+		if (p.UsesCgo() || p.UsesSwig()) {
+			a.Deps = append(a.Deps, b.runCgoAction(p, false))
+		}
 		a.Actor = ActorFunc((*Builder).vet)
-		b.addTransitiveCompileActions(a, a1)
 		return a
 	})
 	return a
 }
 
 // ExportAction returns an action to export the type information of p.
-func (b *Builder) ExportAction(p *load.Package) *Action {
+export ExportAction
+
+func (b: *Builder) ExportAction(p: *load.Package): *Action {
 	// Fake packages don't have export data.
-	if p.Standard && p.ImportPath == "unsafe" {
+	if (p.Standard && p.ImportPath == "unsafe") {
 		return &Action{
 			Mode:    "built-in package",
 			Package: p,
 		}
 	}
-
-	return b.cacheAction("export", p, func() *Action {
-		a := &Action{
+	return b.cacheAction("export", p, func(): *Action {
+		var a = &Action{
 			Mode:    "export",
 			Package: p,
 			Deps:    make([]*Action, len(p.Internal.Imports)),
@@ -937,12 +1198,16 @@ func (b *Builder) ExportAction(p *load.Package) *Action {
 			Objdir:  b.NewObjdir(),
 		}
 		a.Target = a.Objdir + "export"
-		for i, imp := range p.Internal.Imports {
+		{
+		var i: int
+		var imp: *load.Package
+		for (i, imp = range p.Internal.Imports) {
 			a.Deps[i] = b.ExportAction(imp)
 		}
-		if p.UsesCgo() { // TODO(mark): What about SWIG?
+		}
+		if (p.UsesCgo() || p.UsesSwig()) {
 			// Run the cgo preprocessor; export must examine its output files.
-			a.Deps = append(a.Deps, b.cgoAction(p, a.Objdir, nil, false))
+			a.Deps = append(a.Deps, b.runCgoAction(p, false))
 		}
 		return a
 	})
@@ -953,16 +1218,18 @@ func (b *Builder) ExportAction(p *load.Package) *Action {
  * and possibly installing the result (according to mode).
  * depMode is the action (build or install) to use when compiling dependencies.
  */
-func (b *Builder) LinkAction(s *modload.Loader, mode, depMode BuildMode, p *load.Package) *Action {
+export LinkAction
+
+func (b: *Builder) LinkAction(s: *modload.Loader, mode: BuildMode, depMode: BuildMode, p: *load.Package): *Action {
 	// Construct link action.
-	a := b.cacheAction("link", p, func() *Action {
-		a := &Action{
+	var a = b.cacheAction("link", p, func(): *Action {
+		var a = &Action{
 			Mode:    "link",
 			Package: p,
 		}
 
-		exportAction := b.BuildExportAction(ModeBuild, depMode, p)
-		a1 := b.CompileAction(ModeBuild, depMode, p)
+		var exportAction = b.BuildExportAction(ModeBuild, depMode, p)
+		var a1 = b.CompileAction(ModeBuild, depMode, p)
 		a.Actor = ActorFunc((*Builder).link)
 		a.Deps = []*Action{a1}
 		a.Objdir = a1.Objdir
@@ -976,10 +1243,10 @@ func (b *Builder) LinkAction(s *modload.Loader, mode, depMode BuildMode, p *load
 		 * naming conflicts. The only possible conflict is if we were
 		 * to create a top-level package named exe.
 		 */
-		name := "a.out"
-		if p.Internal.ExeName != "" {
+		var name = "a.out"
+		if (p.Internal.ExeName != "") {
 			name = p.Internal.ExeName
-		} else if (cfg.GKOS == "darwin" || cfg.GKOS == "windows") && cfg.BuildBuildmode == "c-shared" && p.Target != "" {
+		} else if ((cfg.Goos == "darwin" || cfg.Goos == "windows") && cfg.BuildBuildmode == "c-shared" && p.Target != "") {
 			/**
 			 * On OS X, the linker output name gets recorded in the
 			 * shared library's LC_ID_DYLIB load command.
@@ -1007,40 +1274,36 @@ func (b *Builder) LinkAction(s *modload.Loader, mode, depMode BuildMode, p *load
 		exportAction.Deps = append(exportAction.Deps, &Action{Mode: "nop", Deps: a.Deps[1:]})
 		return a
 	})
-
-	if mode == ModeInstall || mode == ModeBuggyInstall {
+	if (mode == ModeInstall || mode == ModeBuggyInstall) {
 		a = b.installAction(a, mode)
 	}
-
 	return a
 }
 
 // installAction returns the action for installing the result of a1.
-func (b *Builder) installAction(a1 *Action, mode BuildMode) *Action {
+func (b: *Builder) installAction(a1: *Action, mode: BuildMode): *Action {
 	/**
 	 * Because we overwrite the build action with the install action below,
 	 * a1 may already be an install action fetched from the "build" cache key,
 	 * and the caller just doesn't realize.
 	 */
-	if strings.HasSuffix(a1.Mode, "-install") {
-		if a1.buggyInstall && mode == ModeInstall {
+	if (strings.HasSuffix(a1.Mode, "-install")) {
+		if (a1.buggyInstall && mode == ModeInstall) {
 			//  Congratulations! The buggy install is now a proper install.
 			a1.buggyInstall = false
 		}
 		return a1
 	}
-
 	/**
 	 * If there's no actual action to build a1,
 	 * there's nothing to install either.
 	 * This happens if a1 corresponds to reusing an already-built object.
 	 */
-	if a1.Actor == nil {
+	if (a1.Actor == null) {
 		return a1
 	}
-
-	p := a1.Package
-	return b.cacheAction(a1.Mode+"-install", p, func() *Action {
+	var p = a1.Package
+	return b.cacheAction(a1.Mode+"-install", p, func(): *Action {
 		/**
 		 * The install deletes the temporary build result,
 		 * so we need all other actions, both past and future,
@@ -1050,8 +1313,8 @@ func (b *Builder) installAction(a1 *Action, mode BuildMode) *Action {
 
 		// Make a private copy of a1 (the build action),
 		// no longer accessible to any other rules.
-		buildAction := new(Action)
-		*buildAction = *a1
+		var buildAction = new(Action)
+		(*buildAction) = *a1
 
 		/**
 		 * Overwrite a1 with the install action.
@@ -1063,7 +1326,7 @@ func (b *Builder) installAction(a1 *Action, mode BuildMode) *Action {
 		 * try to depend on the build will instead depend
 		 * on the install.
 		 */
-		*a1 = Action{
+		(*a1) = Action{
 			Mode:    buildAction.Mode + "-install",
 			Actor:   ActorFunc(BuildInstallFunc),
 			Package: p,
@@ -1082,24 +1345,30 @@ func (b *Builder) installAction(a1 *Action, mode BuildMode) *Action {
 
 // addTransitiveCompileActions adds the compile actions for all packages
 // that are transitive dependencies of root to the dependencies of action a.
-func (b *Builder) addTransitiveCompileActions(a, root *Action) {
-	workq := []*Action{root}
-	haveDep := map[string]bool{}
-	if root.Package != nil {
+func (b: *Builder) addTransitiveCompileActions(a: *Action, root: *Action) {
+	var workq = []*Action{root}
+	var haveDep = map[string]boolean{}
+	if (root.Package != null) {
 		haveDep[root.Package.ImportPath] = true
 	}
-	for i := 0; i < len(workq); i++ {
-		for _, a2 := range workq[i].Deps {
-			for a2.Mode == "build-install" || a2.Mode == "build" {
-				a2 = a2.Deps[0]
+	{
+		var i = 0
+		for (; i < len(workq); i++) {
+			{
+				var a2: *Action
+				for (_, a2 = range workq[i].Deps) {
+					for (a2.Mode == "build-install" || a2.Mode == "build") {
+						a2 = a2.Deps[0]
+					}
+					// TODO(rsc): Find a better discriminator than the Mode strings, once the dust settles.
+					if (a2.Mode != "build-export" || haveDep[a2.Package.ImportPath]) {
+						continue
+					}
+					haveDep[a2.Package.ImportPath] = true
+					a.Deps = append(a.Deps, b.CompileAction(ModeBuild, ModeBuild, a2.Package))
+					workq = append(workq, a2)
+				}
 			}
-			// TODO(rsc): Find a better discriminator than the Mode strings, once the dust settles.
-			if a2.Mode != "build-export" || haveDep[a2.Package.ImportPath] {
-				continue
-			}
-			haveDep[a2.Package.ImportPath] = true
-			a.Deps = append(a.Deps, b.CompileAction(ModeBuild, ModeBuild, a2.Package))
-			workq = append(workq, a2)
 		}
 	}
 }
@@ -1115,7 +1384,7 @@ func (b *Builder) addTransitiveCompileActions(a, root *Action) {
  * If shlib is non-empty, then a corresponds to the build and installation of shlib,
  * so any rebuild of shlib should not be added as a dependency.
  */
-func (b *Builder) addTransitiveLinkDeps(s *modload.Loader, a, a1 *Action, shlib string) {
+func (b: *Builder) addTransitiveLinkDeps(s: *modload.Loader, a: *Action, a1: *Action, shlib: string) {
 	/**
 	 * Expand Deps to include all built packages, for the linker.
 	 * Use breadth-first search to find rebuilt-for-test packages
@@ -1124,24 +1393,28 @@ func (b *Builder) addTransitiveLinkDeps(s *modload.Loader, a, a1 *Action, shlib 
 	 * which will require doing a little bit more rebuilding.
 	 */
 	b.addTransitiveCompileActions(a, a1)
-
 	// If this is gecko build -linkshared, then the link depends on the shared libraries
 	// in addition to the packages themselves. (The compile steps do not.)
-	if cfg.BuildLinkshared {
-		haveShlib := map[string]bool{shlib: true}
-		for _, a1 := range a.Deps {
-			p1 := a1.Package
-			if p1 == nil || p1.Shlib == "" || haveShlib[filepath.Base(p1.Shlib)] {
-				continue
-			}
-			haveShlib[filepath.Base(p1.Shlib)] = true
-			/**
+	if (cfg.BuildLinkshared) {
+		var haveShlib = map[string]boolean{shlib: true}
+		{
+			{
+				var a1: *Action
+				for (_, a1 = range a.Deps) {
+					var p1 = a1.Package
+					if (p1 == null || p1.Shlib == "" || haveShlib[filepath.Base(p1.Shlib)]) {
+						continue
+					}
+					haveShlib[filepath.Base(p1.Shlib)] = true
+					/**
 			 * TODO(rsc): The use of ModeInstall here is suspect, but if we only do ModeBuild,
 			 * we'll end up building an overall library or executable that depends at runtime
 			 * on other libraries that are out-of-date, which is clearly not good either.
 			 * We call it ModeBuggyInstall to make clear that this is not right.
 			 */
-			a.Deps = append(a.Deps, b.linkSharedAction(s, ModeBuggyInstall, ModeBuggyInstall, p1.Shlib, nil))
+					a.Deps = append(a.Deps, b.linkSharedAction(s, ModeBuggyInstall, ModeBuggyInstall, p1.Shlib, null))
+				}
+			}
 		}
 	}
 }
@@ -1152,27 +1425,27 @@ func (b *Builder) addTransitiveLinkDeps(s *modload.Loader, a, a1 *Action, shlib 
  * b.CompileAction or b.LinkAction with mode=ModeInstall,
  * and so a.Deps[0] is the corresponding build action.
  */
-func (b *Builder) addInstallHeaderAction(a *Action) {
+func (b: *Builder) addInstallHeaderAction(a: *Action) {
 	// Install header for cgo in c-archive and c-shared modes.
-	p := a.Package
-	if p.UsesCgo() && (cfg.BuildBuildmode == "c-archive" || cfg.BuildBuildmode == "c-shared") {
-		hdrTarget := a.Target[:len(a.Target)-len(filepath.Ext(a.Target))] + ".h"
-		if cfg.BuildContext.Compiler == "gccgo" && cfg.BuildO == "" {
+	var p = a.Package
+	if (p.UsesCgo() && (cfg.BuildBuildmode == "c-archive" || cfg.BuildBuildmode == "c-shared")) {
+		var hdrTarget = a.Target[:len(a.Target)-len(filepath.Ext(a.Target))] + ".h"
+		if (cfg.BuildContext.Compiler == "gccgo" && cfg.BuildO == "") {
 			/**
 			 * For the header file, remove the "lib"
-			 * added by gecko/build, so we generate pkg.h
+			 * added by go/build, so we generate pkg.h
 			 * rather than libpkg.h.
 			 */
-			dir, file := filepath.Split(hdrTarget)
+			var dir, file = filepath.Split(hdrTarget)
 			file = strings.TrimPrefix(file, "lib")
 			hdrTarget = filepath.Join(dir, file)
 		}
-		ah := &Action{
+		var ah = &Action{
 			Mode:    "install header",
 			Package: a.Package,
 			Deps:    []*Action{a.Deps[0]},
 			Actor:   ActorFunc((*Builder).installHeader),
-			Objdir:  a.Deps[0].Objdir,
+			Objdir:  b.runCgoAction(p, true).Objdir,
 			Target:  hdrTarget,
 		}
 		a.Deps = append(a.Deps, ah)
@@ -1181,9 +1454,9 @@ func (b *Builder) addInstallHeaderAction(a *Action) {
 
 // buildmodeShared takes the "gecko build" action a1 into the building of a shared library of a1.Deps.
 // That is, the input a1 represents "gecko build pkgs" and the result represents "gecko build -buildmode=shared pkgs".
-func (b *Builder) buildmodeShared(s *modload.Loader, mode, depMode BuildMode, args []string, pkgs []*load.Package, a1 *Action) *Action {
-	name, err := libname(args, pkgs)
-	if err != nil {
+func (b: *Builder) buildmodeShared(s: *modload.Loader, mode: BuildMode, depMode: BuildMode, args: []string, pkgs: []*load.Package, a1: *Action): *Action {
+	var name, err = libname(args, pkgs)
+	if (err != null) {
 		base.Fatalf("%v", err)
 	}
 	return b.linkSharedAction(s, mode, depMode, name, a1)
@@ -1195,19 +1468,22 @@ func (b *Builder) buildmodeShared(s *modload.Loader, mode, depMode BuildMode, ar
  * If a1 is nil, shlib should be an absolute path to an existing shared library,
  * and then linkSharedAction reads that library to find out the package list.
  */
-func (b *Builder) linkSharedAction(s *modload.Loader, mode, depMode BuildMode, shlib string, a1 *Action) *Action {
-	fullShlib := shlib
+func (b: *Builder) linkSharedAction(s: *modload.Loader, mode: BuildMode, depMode: BuildMode, shlib: string, a1: *Action): *Action {
+	var fullShlib = shlib
 	shlib = filepath.Base(shlib)
-	a := b.cacheAction("build-shlib "+shlib, nil, func() *Action {
-		if a1 == nil {
+	var a = b.cacheAction("build-shlib "+shlib, null, func(): *Action {
+		if (a1 == null) {
 			// TODO(rsc): Need to find some other place to store config,
-			// not in pkg directory. See github.com/TheKingDevs/gecko/issue/22196.
-			pkgs := readpkglist(s, fullShlib)
+			// not in pkg directory. See golang.org/issue/22196.
+			var pkgs = readpkglist(s, fullShlib)
 			a1 = &Action{
 				Mode: "shlib packages",
 			}
-			for _, p := range pkgs {
+			{
+			var p: *load.Package
+			for (_, p = range pkgs) {
 				a1.Deps = append(a1.Deps, b.CompileAction(mode, depMode, p))
+			}
 			}
 		}
 
@@ -1216,7 +1492,7 @@ func (b *Builder) linkSharedAction(s *modload.Loader, mode, depMode BuildMode, s
 		 * As usual shared libraries are a kludgy, abstraction-violating special case:
 		 * we let them use the flags specified for the command-line arguments.
 		 */
-		p := &load.Package{}
+		var p = &load.Package{}
 		p.Internal.CmdlinePkg = true
 		p.Internal.Ldflags = load.BuildLdflags.For(s, p)
 		p.Internal.Gccgoflags = load.BuildGccgoflags.For(s, p)
@@ -1233,7 +1509,7 @@ func (b *Builder) linkSharedAction(s *modload.Loader, mode, depMode BuildMode, s
 		 * because they are all always linked in anyhow.
 		 * Maybe load.LinkerDeps should be used and updated.
 		 */
-		a := &Action{
+		var a = &Action{
 			Mode:    "gecko build -buildmode=shared",
 			Package: p,
 			Objdir:  b.NewObjdir(),
@@ -1241,16 +1517,19 @@ func (b *Builder) linkSharedAction(s *modload.Loader, mode, depMode BuildMode, s
 			Deps:    []*Action{a1},
 		}
 		a.Target = filepath.Join(a.Objdir, shlib)
-		if cfg.BuildToolchainName != "gccgo" {
-			add := func(a1 *Action, pkg string, force bool) {
-				for _, a2 := range a1.Deps {
-					if a2.Package != nil && a2.Package.ImportPath == pkg {
+		if (cfg.BuildToolchainName != "gccgo") {
+			var add = func(a1: *Action, pkg: string, force: boolean) {
+				{
+				var a2: *Action
+				for (_, a2 = range a1.Deps) {
+					if (a2.Package != null && a2.Package.ImportPath == pkg) {
 						return
 					}
 				}
-				var stk load.ImportStack
-				p := load.LoadPackageWithFlags(s, pkg, base.Cwd(), &stk, nil, 0)
-				if p.Error != nil {
+				}
+				var stk: load.ImportStack
+				var p = load.LoadPackageWithFlags(s, pkg, base.Cwd(), &stk, null, 0)
+				if (p.Error != null) {
 					base.Fatalf("load %s: %v", pkg, p.Error)
 				}
 				/**
@@ -1260,34 +1539,35 @@ func (b *Builder) linkSharedAction(s *modload.Loader, mode, depMode BuildMode, s
 				 * so that anything we do will depend on that library,
 				 * so we don't need to include pkg in our shared library.
 				 */
-				if force || p.Shlib == "" || filepath.Base(p.Shlib) == pkg {
+				if (force || p.Shlib == "" || filepath.Base(p.Shlib) == pkg) {
 					a1.Deps = append(a1.Deps, b.CompileAction(depMode, depMode, p))
 				}
 			}
 			add(a1, "runtime/cgo", false)
-			if cfg.GKARCH == "arm" {
+			if (cfg.Goarch == "arm") {
 				add(a1, "math", false)
 			}
 
 			// The linker step still needs all the usual linker deps.
 			// (For example, the linker always opens runtime.a.)
-			ldDeps, err := load.LinkerDeps(s, nil)
-			if err != nil {
+			var ldDeps, err = load.LinkerDeps(s, null)
+			if (err != null) {
 				base.Error(err)
 			}
-			for _, dep := range ldDeps {
+			{
+			var dep: string
+			for (_, dep = range ldDeps) {
 				add(a, dep, true)
+			}
 			}
 		}
 		b.addTransitiveLinkDeps(s, a, a1, shlib)
 		return a
 	})
-
 	// Install result.
-	if (mode == ModeInstall || mode == ModeBuggyInstall) && a.Actor != nil {
-		buildAction := a
-
-		a = b.cacheAction("install-shlib "+shlib, nil, func() *Action {
+	if ((mode == ModeInstall || mode == ModeBuggyInstall) && a.Actor != null) {
+		var buildAction = a
+		a = b.cacheAction("install-shlib "+shlib, null, func(): *Action {
 			/**
 			 * Determine the eventual install target.
 			 * The install target is root/pkg/shlib, where root is the source root
@@ -1296,33 +1576,44 @@ func (b *Builder) linkSharedAction(s *modload.Loader, mode, depMode BuildMode, s
 			 * transitive package dependency list, not just the ones named
 			 * on the command line?
 			 */
-			pkgDir := a1.Deps[0].Package.Internal.Build.PkgTargetRoot
-			for _, a2 := range a1.Deps {
-				if dir := a2.Package.Internal.Build.PkgTargetRoot; dir != pkgDir {
+			var pkgDir = a1.Deps[0].Package.Internal.Build.PkgTargetRoot
+			{
+			{
+			var a2: *Action
+			for (_, a2 = range a1.Deps) {
+				{
+				var dir = a2.Package.Internal.Build.PkgTargetRoot
+				if (dir != pkgDir) {
 					base.Fatalf("installing shared library: cannot use packages %s and %s from different roots %s and %s",
 						a1.Deps[0].Package.ImportPath,
 						a2.Package.ImportPath,
 						pkgDir,
 						dir)
 				}
+				}
+			}
+			}
 			}
 			// TODO(rsc): Find out and explain here why gccgo is different.
-			if cfg.BuildToolchainName == "gccgo" {
+			if (cfg.BuildToolchainName == "gccgo") {
 				pkgDir = filepath.Join(pkgDir, "shlibs")
 			}
-			target := filepath.Join(pkgDir, shlib)
+			var target = filepath.Join(pkgDir, shlib)
 
-			a := &Action{
+			var a = &Action{
 				Mode:   "gecko install -buildmode=shared",
 				Objdir: buildAction.Objdir,
 				Actor:  ActorFunc(BuildInstallFunc),
 				Deps:   []*Action{buildAction},
 				Target: target,
 			}
-			for _, a2 := range buildAction.Deps[0].Deps {
-				p := a2.Package
-				pkgTargetRoot := p.Internal.Build.PkgTargetRoot
-				if pkgTargetRoot == "" {
+			{
+			{
+			var a2: *Action
+			for (_, a2 = range buildAction.Deps[0].Deps) {
+				var p = a2.Package
+				var pkgTargetRoot = p.Internal.Build.PkgTargetRoot
+				if (pkgTargetRoot == "") {
 					continue
 				}
 				a.Deps = append(a.Deps, &Action{
@@ -1333,9 +1624,60 @@ func (b *Builder) linkSharedAction(s *modload.Loader, mode, depMode BuildMode, s
 					Deps:    []*Action{a.Deps[0]},
 				})
 			}
+			}
+			}
 			return a
 		})
 	}
-
 	return a
+}
+
+/**
+ * Migration note: shape fields have no struct-tag spelling, so JSON
+ * encoding of the tagged types in this package goes through a
+ * reflect.StructOf twin carrying the original field tags; the JSON
+ * wire format is unchanged.
+ */
+func taggedTwinType(v: any, tags: map[string]string): reflect.Type {
+	var rt = reflect.TypeOf(v)
+	if (rt.Kind() == reflect.Pointer) {
+		rt = rt.Elem()
+	}
+	var fields = make([]reflect.StructField, 0, rt.NumField())
+	var i = 0
+	for (; i < rt.NumField(); i++) {
+		var f = rt.Field(i)
+		if (f.PkgPath != "") {
+			continue
+		}
+		var sf = reflect.StructField{Name: f.Name, Type: f.Type}
+		var tag, ok = tags[f.Name]
+		if (ok) {
+			sf.Tag = reflect.StructTag(tag)
+		}
+		fields = append(fields, sf)
+	}
+	return reflect.StructOf(fields)
+}
+
+func marshalTagged(v: any, tags: map[string]string): (outResult: []byte, errResult: error) {
+	var rv = reflect.ValueOf(v)
+	if (rv.Kind() == reflect.Pointer) {
+		if (rv.IsNil()) {
+			return []byte("null"), null
+		}
+		rv = rv.Elem()
+	}
+	var twin = reflect.New(taggedTwinType(v, tags)).Elem()
+	var i = 0
+	for (; i < twin.NumField(); i++) {
+		twin.Field(i).Set(rv.FieldByName(twin.Type().Field(i).Name))
+	}
+	return json.Marshal(twin.Interface())
+}
+
+export MarshalJSON
+
+func (v: *ActionJSON) MarshalJSON(): (outResult: []byte, errResult: error) {
+	return marshalTagged(v, map[string]string{"Deps": "json:\",omitempty\"", "IgnoreFail": "json:\",omitempty\"", "Args": "json:\",omitempty\"", "Link": "json:\",omitempty\"", "Objdir": "json:\",omitempty\"", "Target": "json:\",omitempty\"", "Priority": "json:\",omitempty\"", "Failed": "json:\",omitempty\"", "Built": "json:\",omitempty\"", "VetxOnly": "json:\",omitempty\"", "ActionID": "json:\",omitempty\"", "BuildID": "json:\",omitempty\"", "TimeReady": "json:\",omitempty\"", "TimeStart": "json:\",omitempty\"", "TimeDone": "json:\",omitempty\"", "CmdReal": "json:\",omitempty\"", "CmdUser": "json:\",omitempty\"", "CmdSys": "json:\",omitempty\""})
 }

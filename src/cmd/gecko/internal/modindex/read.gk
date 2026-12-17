@@ -1,61 +1,60 @@
 // Copyright 2022 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package modindex
 
-import (
-	"bytes"
-	"encoding/binary"
-	"errors"
-	"fmt"
-	"gecko/build"
-	"gecko/build/constraint"
-	"gecko/token"
-	"internal/gkdebug"
-	"internal/gkroot"
-	"path"
-	"path/filepath"
-	"runtime"
-	"runtime/debug"
-	"sort"
-	"strings"
-	"sync"
-	"time"
-	"unsafe"
-
-	"cmd/gecko/internal/base"
-	"cmd/gecko/internal/cache"
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/fsys"
-	"cmd/gecko/internal/imports"
-	"cmd/gecko/internal/str"
-	"cmd/internal/par"
-)
+import bytes from "bytes"
+import base from "cmd/go/internal/base"
+import build from "cmd/go/internal/build"
+import cache from "cmd/go/internal/cache"
+import cfg from "cmd/go/internal/cfg"
+import fsys from "cmd/go/internal/fsys"
+import imports from "cmd/go/internal/imports"
+import str from "cmd/go/internal/str"
+import par from "cmd/internal/par"
+import binary from "encoding/binary"
+import errors from "errors"
+import fmt from "fmt"
+import constraint from "go/build/constraint"
+import token from "go/token"
+import godebug from "internal/godebug"
+import goroot from "internal/goroot"
+import fs from "io/fs"
+import path from "path"
+import filepath from "path/filepath"
+import runtime from "runtime"
+import debug from "runtime/debug"
+import sort from "sort"
+import strings from "strings"
+import sync from "sync"
+import time from "time"
+import unsafe from "unsafe"
 
 // enabled is used to flag off the behavior of the module index on tip, for debugging.
-var enabled = gkdebug.New("#goindex").Value() != "0"
+var enabled = godebug.New("#goindex").Value() != "0"
 
 /**
  * Module represents and encoded module index file. It is used to
  * do the equivalent of build.Import of packages in the module and answer other
  * questions based on the index file's data.
  */
-type Module struct {
-	modroot string
-	d       *decoder
-	n       int // number of packages
+export Module
+
+interface Module {
+	modroot: string
+	d: *Decoder
+	n: int // number of packages
 }
 
 // moduleHash returns an ActionID corresponding to the state of the module
 // located at filesystem path modroot.
-func moduleHash(modroot string, ismodcache bool) (cache.ActionID, error) {
+func moduleHash(modroot: string, ismodcache: boolean): (outResult: cache.ActionID, errResult: error) {
 	/**
 	 * We expect modules stored within the module cache to be checksummed and
 	 * immutable, and we expect released modules within GKROOT to change only
 	 * infrequently (when the Gecko version changes).
 	 */
-	if !ismodcache {
+	if (!ismodcache) {
 		/**
 		 * The contents of this module may change over time. We don't want to pay
 		 * the cost to detect changes and re-index whenever they occur, so just
@@ -71,8 +70,7 @@ func moduleHash(modroot string, ismodcache bool) (cache.ActionID, error) {
 		 */
 		return cache.ActionID{}, ErrNotIndexed
 	}
-
-	h := cache.NewHash("moduleIndex")
+	var h = cache.NewHash("moduleIndex")
 	/**
 	 * TODO(bcmills): Since modules in the index are checksummed, we could
 	 * probably improve the cache hit rate by keying off of the module
@@ -80,29 +78,29 @@ func moduleHash(modroot string, ismodcache bool) (cache.ActionID, error) {
 	 * directory.
 	 */
 	fmt.Fprintf(h, "module index %s %s %v\n", runtime.Version(), indexVersion, modroot)
-	return h.Sum(), nil
+	return h.Sum(), null
 }
 
 const modTimeCutoff = 2 * time.Second
 
 // dirHash returns an ActionID corresponding to the state of the package
 // located at filesystem path pkgdir.
-func dirHash(modroot, pkgdir string) (cache.ActionID, error) {
-	h := cache.NewHash("moduleIndex")
+func dirHash(modroot: string, pkgdir: string): (outResult: cache.ActionID, errResult: error) {
+	var h = cache.NewHash("moduleIndex")
 	fmt.Fprintf(h, "modroot %s\n", modroot)
 	fmt.Fprintf(h, "package %s %s %v\n", runtime.Version(), indexVersion, pkgdir)
-	dirs, err := fsys.ReadDir(pkgdir)
-	if err != nil {
+	var dirs, err = fsys.ReadDir(pkgdir)
+	if (err != null) {
 		// pkgdir might not be a directory. give up on hashing.
 		return cache.ActionID{}, ErrNotIndexed
 	}
-	cutoff := time.Now().Add(-modTimeCutoff)
-	for _, d := range dirs {
-		if d.IsDir() {
+	var cutoff = time.Now().Add(-modTimeCutoff)
+	var d: fs.DirEntry
+	for (_, d = range dirs) {
+		if (d.IsDir()) {
 			continue
 		}
-
-		if !d.Type().IsRegular() {
+		if (!d.Type().IsRegular()) {
 			return cache.ActionID{}, ErrNotIndexed
 		}
 		/**
@@ -115,25 +113,27 @@ func dirHash(modroot, pkgdir string) (cache.ActionID, error) {
 		 * See hashOpen in cmd/gecko/internal/test/test.gk for the
 		 * corresponding code.
 		 */
-		info, err := d.Info()
-		if err != nil {
+		var info, err = d.Info()
+		if (err != null) {
 			return cache.ActionID{}, ErrNotIndexed
 		}
-		if info.ModTime().After(cutoff) {
+		if (info.ModTime().After(cutoff)) {
 			return cache.ActionID{}, ErrNotIndexed
 		}
-
 		fmt.Fprintf(h, "file %v %v %v\n", info.Name(), info.ModTime(), info.Size())
 	}
-	return h.Sum(), nil
+	return h.Sum(), null
 }
+
+export ErrNotIndexed
 
 var ErrNotIndexed = errors.New("not in module index")
 
 var (
-	errDisabled           = fmt.Errorf("%w: module indexing disabled", ErrNotIndexed)
+	errDisabled = fmt.Errorf("%w: module indexing disabled", ErrNotIndexed)
 	errNotFromModuleCache = fmt.Errorf("%w: not from module cache", ErrNotIndexed)
-	errFIPS140            = fmt.Errorf("%w: fips140 snapshots not indexed", ErrNotIndexed)
+	errFIPS140 = fmt.Errorf("%w: fips140 snapshots not indexed", ErrNotIndexed)
+
 )
 
 /**
@@ -142,21 +142,23 @@ var (
  * using the index, for instance because the index is disabled, or the package
  * is not in a module.
  */
-func GetPackage(modroot, pkgdir string) (*IndexPackage, error) {
-	mi, err := GetModule(modroot)
-	if err == nil {
-		return mi.Package(relPath(pkgdir, modroot)), nil
+export GetPackage
+
+func GetPackage(modroot: string, pkgdir: string): (outResult: *IndexPackage, errResult: error) {
+	var mi, err = GetModule(modroot)
+	if (err == null) {
+		return mi.Package(relPath(pkgdir, modroot)), null
 	}
-	if !errors.Is(err, errNotFromModuleCache) {
-		return nil, err
+	if (!errors.Is(err, errNotFromModuleCache)) {
+		return null, err
 	}
-	if cfg.BuildContext.Compiler == "gccgo" && str.HasFilePathPrefix(modroot, cfg.GKROOTsrc) {
-		return nil, err // gccgo has no sources for GKROOT packages.
+	if (cfg.BuildContext.Compiler == "gccgo" && str.HasFilePathPrefix(modroot, cfg.GOROOTsrc)) {
+		return null, err // gccgo has no sources for GKROOT packages.
 	}
 	// The pkgdir for fips140 has been replaced in the fsys overlay,
 	// but the module index does not see that. Do not try to use the module index.
-	if strings.Contains(filepath.ToSlash(pkgdir), "internal/fips140/v") {
-		return nil, errFIPS140
+	if (strings.Contains(filepath.ToSlash(pkgdir), "internal/fips140/v")) {
+		return null, errFIPS140
 	}
 	modroot = filepath.Clean(modroot)
 	pkgdir = filepath.Clean(pkgdir)
@@ -169,45 +171,48 @@ func GetPackage(modroot, pkgdir string) (*IndexPackage, error) {
  * using the index, for instance because the index is disabled, or the package
  * is not in a module.
  */
-func GetModule(modroot string) (*Module, error) {
-	dir, _, _ := cache.DefaultDir()
-	if !enabled || dir == "off" {
-		return nil, errDisabled
+export GetModule
+
+func GetModule(modroot: string): (outResult: *Module, errResult: error) {
+	var dir, _, _ = cache.DefaultDir()
+	if (!enabled || dir == "off") {
+		return null, errDisabled
 	}
-	if modroot == "" {
+	if (modroot == "") {
 		panic("modindex.GetPackage called with empty modroot")
 	}
-	if cfg.BuildMod == "vendor" {
+	if (cfg.BuildMod == "vendor") {
 		/**
 		 * Even if the main module is in the module cache,
 		 * its vendored dependencies are not loaded from their
 		 * usual cached locations.
 		 */
-		return nil, errNotFromModuleCache
+		return null, errNotFromModuleCache
 	}
 	modroot = filepath.Clean(modroot)
-	if str.HasFilePathPrefix(modroot, cfg.GKROOTsrc) || !str.HasFilePathPrefix(modroot, cfg.GKMODCACHE) {
-		return nil, errNotFromModuleCache
+	if (str.HasFilePathPrefix(modroot, cfg.GOROOTsrc) || !str.HasFilePathPrefix(modroot, cfg.GOMODCACHE)) {
+		return null, errNotFromModuleCache
 	}
 	return openIndexModule(modroot, true)
 }
 
-var mcache par.ErrCache[string, *Module]
+var mcache: par.ErrCache[string, *Module]
 
 /**
  * openIndexModule returns the module index for modPath.
  * It will return ErrNotIndexed if the module can not be read
  * using the index because it contains symlinks.
  */
-func openIndexModule(modroot string, ismodcache bool) (*Module, error) {
-	return mcache.Do(modroot, func() (*Module, error) {
+func openIndexModule(modroot: string, ismodcache: boolean): (outResult: *Module, errResult: error) {
+	return mcache.Do(modroot, func(): (outResult: *Module, errResult: error) {
 		fsys.Trace("openIndexModule", modroot)
-		id, err := moduleHash(modroot, ismodcache)
-		if err != nil {
-			return nil, err
+		var id, err = moduleHash(modroot, ismodcache)
+		if (err != null) {
+			return null, err
 		}
-		data, _, opened, err := cache.GetMmap(cache.Default(), id)
-		if err != nil {
+		var data, _, opened, err_1 = cache.GetMmap(cache.Default(), id)
+		err = err_1
+		if (err != null) {
 			/**
 			 * Couldn't read from modindex. Assume we couldn't read from
 			 * the index because the module hasn't been indexed yet.
@@ -216,34 +221,37 @@ func openIndexModule(modroot string, ismodcache bool) (*Module, error) {
 			 * Windows won't let us open an already opened file.
 			 */
 			data, err = indexModule(modroot)
-			if err != nil {
-				return nil, err
+			if (err != null) {
+				return null, err
 			}
-			if runtime.GKOS != "windows" || !opened {
-				if err = cache.PutBytes(cache.Default(), id, data); err != nil {
-					return nil, err
+			if (runtime.GOOS != "windows" || !opened) {
+				var err = cache.PutBytes(cache.Default(), id, data)
+				if (err != null) {
+					return null, err
 				}
 			}
 		}
-		mi, err := fromBytes(modroot, data)
-		if err != nil {
-			return nil, err
+		var mi, err_2 = fromBytes(modroot, data)
+		err = err_2
+		if (err != null) {
+			return null, err
 		}
-		return mi, nil
+		return mi, null
 	})
 }
 
-var pcache par.ErrCache[[2]string, *IndexPackage]
+var pcache: par.ErrCache[[2]string, *IndexPackage]
 
-func openIndexPackage(modroot, pkgdir string) (*IndexPackage, error) {
-	return pcache.Do([2]string{modroot, pkgdir}, func() (*IndexPackage, error) {
+func openIndexPackage(modroot: string, pkgdir: string): (outResult: *IndexPackage, errResult: error) {
+	return pcache.Do([2]string{modroot, pkgdir}, func(): (outResult: *IndexPackage, errResult: error) {
 		fsys.Trace("openIndexPackage", pkgdir)
-		id, err := dirHash(modroot, pkgdir)
-		if err != nil {
-			return nil, err
+		var id, err = dirHash(modroot, pkgdir)
+		if (err != null) {
+			return null, err
 		}
-		data, _, opened, err := cache.GetMmap(cache.Default(), id)
-		if err != nil {
+		var data, _, opened, err_3 = cache.GetMmap(cache.Default(), id)
+		err = err_3
+		if (err != null) {
 			/**
 			 * Couldn't read from index. Assume we couldn't read from
 			 * the index because the package hasn't been indexed yet.
@@ -252,17 +260,19 @@ func openIndexPackage(modroot, pkgdir string) (*IndexPackage, error) {
 			 * Windows won't let us open an already opened file.
 			 */
 			data = indexPackage(modroot, pkgdir)
-			if runtime.GKOS != "windows" || !opened {
-				if err = cache.PutBytes(cache.Default(), id, data); err != nil {
-					return nil, err
+			if (runtime.GOOS != "windows" || !opened) {
+				var err = cache.PutBytes(cache.Default(), id, data)
+				if (err != null) {
+					return null, err
 				}
 			}
 		}
-		pkg, err := packageFromBytes(modroot, data)
-		if err != nil {
-			return nil, err
+		var pkg, err_4 = packageFromBytes(modroot, data)
+		err = err_4
+		if (err != null) {
+			return null, err
 		}
-		return pkg, nil
+		return pkg, null
 	})
 }
 
@@ -277,7 +287,7 @@ var errCorrupt = errors.New("corrupt index")
  * It should not be used for trivial accesses which would be
  * dwarfed by the overhead of the defer.
  */
-func protect() bool {
+func protect(): boolean {
 	return debug.SetPanicOnFault(true)
 }
 
@@ -293,27 +303,24 @@ var isTest = false
  * When it finds them, it adds explanatory text, consumes the panic, and sets *errp instead.
  * If errp is nil, end adds the explanatory text but then calls base.Fatalf.
  */
-func unprotect(old bool, errp *error) {
+func unprotect(old: boolean, errp: *error) {
 	/**
 	 * SetPanicOnFault's errors _may_ satisfy this interface. Even though it's not guaranteed
 	 * that all its errors satisfy this interface, we'll only check for these errors so that
 	 * we don't suppress panics that could have been produced from other sources.
 	 */
-	type addrer interface {
-		Addr() uintptr
-	}
-
 	debug.SetPanicOnFault(old)
-
-	if e := recover(); e != nil {
-		if _, ok := e.(addrer); ok || e == errCorrupt {
+	var e = recover()
+	if (e != null) {
+		var _, ok = e.(Addrer)
+		if (ok || e == errCorrupt) {
 			// This panic was almost certainly caused by SetPanicOnFault or our panic(errCorrupt).
-			err := fmt.Errorf("error reading module index: %v", e)
-			if errp != nil {
-				*errp = err
+			var err = fmt.Errorf("error reading module index: %v", e)
+			if (errp != null) {
+				(*errp) = err
 				return
 			}
-			if isTest {
+			if (isTest) {
 				panic(err)
 			}
 			base.Fatalf("%v", err)
@@ -324,22 +331,19 @@ func unprotect(old bool, errp *error) {
 }
 
 // fromBytes returns a *Module given the encoded representation.
-func fromBytes(moddir string, data []byte) (m *Module, err error) {
-	if !enabled {
+func fromBytes(moddir: string, data: []byte): (m: *Module, err: error) {
+	if (!enabled) {
 		panic("use of index")
 	}
-
 	defer unprotect(protect(), &err)
-
-	if !bytes.HasPrefix(data, []byte(indexVersion+"\n")) {
-		return nil, errCorrupt
+	if (!bytes.HasPrefix(data, []byte(indexVersion+"\n"))) {
+		return null, errCorrupt
 	}
-
 	const hdr = len(indexVersion + "\n")
-	d := &decoder{data: data}
-	str := d.intAt(hdr)
-	if str < hdr+8 || len(d.data) < str {
-		return nil, errCorrupt
+	var d = &Decoder{data: data}
+	var str = d.intAt(hdr)
+	if (str < hdr+8 || len(d.data) < str) {
+		return null, errCorrupt
 	}
 	d.data, d.str = data[:str], d.data[str:]
 	/**
@@ -348,257 +352,267 @@ func fromBytes(moddir string, data []byte) (m *Module, err error) {
 	 * and we leave a marker byte 0xFF at the end
 	 * just to make sure that the file is not truncated.
 	 */
-	if len(d.str) == 0 || d.str[0] != 0 || d.str[len(d.str)-1] != 0xFF {
-		return nil, errCorrupt
+	if (len(d.str) == 0 || d.str[0] != 0 || d.str[len(d.str)-1] != 0xFF) {
+		return null, errCorrupt
 	}
-
-	n := d.intAt(hdr + 4)
-	if n < 0 || n > (len(d.data)-8)/8 {
-		return nil, errCorrupt
+	var n = d.intAt(hdr + 4)
+	if (n < 0 || n > (len(d.data)-8)/8) {
+		return null, errCorrupt
 	}
-
 	m = &Module{
 		moddir,
 		d,
 		n,
 	}
-	return m, nil
+	return m, null
 }
 
 // packageFromBytes returns a *IndexPackage given the encoded representation.
-func packageFromBytes(modroot string, data []byte) (p *IndexPackage, err error) {
-	m, err := fromBytes(modroot, data)
-	if err != nil {
-		return nil, err
+func packageFromBytes(modroot: string, data: []byte): (p: *IndexPackage, err: error) {
+	var m, err_5 = fromBytes(modroot, data)
+	err = err_5
+	if (err != null) {
+		return null, err
 	}
-	if m.n != 1 {
-		return nil, fmt.Errorf("corrupt single-package index")
+	if (m.n != 1) {
+		return null, fmt.Errorf("corrupt single-package index")
 	}
-	return m.pkg(0), nil
+	return m.pkg(0), null
 }
 
 // pkgDir returns the dir string of the i'th package in the index.
-func (m *Module) pkgDir(i int) string {
-	if i < 0 || i >= m.n {
+func (m: *Module) pkgDir(i: int): string {
+	if (i < 0 || i >= m.n) {
 		panic(errCorrupt)
 	}
 	return m.d.stringAt(12 + 8 + 8*i)
 }
 
 // pkgOff returns the offset of the data for the i'th package in the index.
-func (m *Module) pkgOff(i int) int {
-	if i < 0 || i >= m.n {
+func (m: *Module) pkgOff(i: int): int {
+	if (i < 0 || i >= m.n) {
 		panic(errCorrupt)
 	}
 	return m.d.intAt(12 + 8 + 8*i + 4)
 }
 
 // Walk calls f for each package in the index, passing the path to that package relative to the module root.
-func (m *Module) Walk(f func(path string)) {
-	defer unprotect(protect(), nil)
-	for i := 0; i < m.n; i++ {
+export Walk
+
+func (m: *Module) Walk(f: func(path: string)) {
+	defer unprotect(protect(), null)
+	var i = 0
+	for (; i < m.n; i++) {
 		f(m.pkgDir(i))
 	}
 }
 
 // relPath returns the path relative to the module's root.
-func relPath(path, modroot string) string {
+func relPath(path: string, modroot: string): string {
 	return str.TrimFilePathPrefix(filepath.Clean(path), filepath.Clean(modroot))
 }
 
-var installgkrootAll = gkdebug.New("installgkroot").Value() == "all"
+var installgkrootAll = godebug.New("installgoroot").Value() == "all"
 
 // Import is the equivalent of build.Import given the information in Module.
-func (rp *IndexPackage) Import(bctxt build.Context, mode build.ImportMode) (p *build.Package, err error) {
+export Import
+
+func (rp: *IndexPackage) Import(bctxt: build.Context, mode: build.ImportMode): (p: *build.Package, err: error) {
 	defer unprotect(protect(), &err)
-
-	ctxt := (*Context)(&bctxt)
-
+	var ctxt = (*Context)(&bctxt)
 	p = &build.Package{}
-
 	p.ImportPath = "."
 	p.Dir = filepath.Join(rp.modroot, rp.dir)
-
-	var pkgerr error
-	switch ctxt.Compiler {
-	case "gccgo", "gc":
-	default:
+	var pkgerr: error
+	switch (ctxt.Compiler) {
+	case "gccgo", "gc": {
+	}
+	default: {
 		// Save error for end of function.
 		pkgerr = fmt.Errorf("import %q: unknown compiler %q", p.Dir, ctxt.Compiler)
 	}
-
-	if p.Dir == "" {
+	}
+	if (p.Dir == "") {
 		return p, fmt.Errorf("import %q: import of unknown directory", p.Dir)
 	}
-
 	// gkroot and gkpath
-	inTestdata := func(sub string) bool {
+	var inTestdata = func(sub: string): boolean {
 		sub = filepath.ToSlash(sub)
 		return strings.Contains(sub, "/testdata/") || strings.HasSuffix(sub, "/testdata") || str.HasPathPrefix(sub, "testdata")
 	}
-	var pkga string
-	if !inTestdata(rp.dir) {
+	var pkga: string
+	if (!inTestdata(rp.dir)) {
 		/**
 		 * In build.gk, p.Root should only be set in the non-local-import case, or in
 		 * GKROOT or GKPATH. Since module mode only calls Import with path set to "."
 		 * and the module index doesn't apply outside modules, the GKROOT case is
 		 * the only case where p.Root needs to be set.
 		 */
-		if ctxt.GKROOT != "" && str.HasFilePathPrefix(p.Dir, cfg.GKROOTsrc) && p.Dir != cfg.GKROOTsrc {
-			p.Root = ctxt.GKROOT
+		if (ctxt.GOROOT != "" && str.HasFilePathPrefix(p.Dir, cfg.GOROOTsrc) && p.Dir != cfg.GOROOTsrc) {
+			p.Root = ctxt.GOROOT
 			p.Goroot = true
-			modprefix := str.TrimFilePathPrefix(rp.modroot, cfg.GKROOTsrc)
+			var modprefix = str.TrimFilePathPrefix(rp.modroot, cfg.GOROOTsrc)
 			p.ImportPath = rp.dir
-			if modprefix != "" {
+			if (modprefix != "") {
 				p.ImportPath = filepath.Join(modprefix, p.ImportPath)
 			}
-
 			/**
 			 * Set GKROOT-specific fields (sometimes for modules in a GKPATH directory).
 			 * The fields set below (SrcRoot, PkgRoot, BinDir, PkgTargetRoot, and PkgObj)
 			 * are only set in build.Import if p.Root != "".
 			 */
-			var pkgtargetroot string
-			suffix := ""
-			if ctxt.InstallSuffix != "" {
+			var pkgtargetroot: string
+			var suffix = ""
+			if (ctxt.InstallSuffix != "") {
 				suffix = "_" + ctxt.InstallSuffix
 			}
-			switch ctxt.Compiler {
-			case "gccgo":
-				pkgtargetroot = "pkg/gccgo_" + ctxt.GKOS + "_" + ctxt.GKARCH + suffix
-				dir, elem := path.Split(p.ImportPath)
+			switch (ctxt.Compiler) {
+			case "gccgo": {
+				pkgtargetroot = "pkg/gccgo_" + ctxt.GOOS + "_" + ctxt.GOARCH + suffix
+				var dir, elem = path.Split(p.ImportPath)
 				pkga = pkgtargetroot + "/" + dir + "lib" + elem + ".a"
-			case "gc":
-				pkgtargetroot = "pkg/" + ctxt.GKOS + "_" + ctxt.GKARCH + suffix
+			}
+			case "gc": {
+				pkgtargetroot = "pkg/" + ctxt.GOOS + "_" + ctxt.GOARCH + suffix
 				pkga = pkgtargetroot + "/" + p.ImportPath + ".a"
+			}
 			}
 			p.SrcRoot = ctxt.joinPath(p.Root, "src")
 			p.PkgRoot = ctxt.joinPath(p.Root, "pkg")
 			p.BinDir = ctxt.joinPath(p.Root, "bin")
-			if pkga != "" {
+			if (pkga != "") {
 				// Always set PkgTargetRoot. It might be used when building in shared
 				// mode.
 				p.PkgTargetRoot = ctxt.joinPath(p.Root, pkgtargetroot)
-
 				// Set the install target if applicable.
-				if !p.Goroot || (installgkrootAll && p.ImportPath != "unsafe" && p.ImportPath != "builtin") {
+				if (!p.Goroot || (installgkrootAll && p.ImportPath != "unsafe" && p.ImportPath != "builtin")) {
 					p.PkgObj = ctxt.joinPath(p.Root, pkga)
 				}
 			}
 		}
 	}
-
-	if rp.error != nil {
-		if errors.Is(rp.error, errCannotFindPackage) && ctxt.Compiler == "gccgo" && p.Goroot {
-			return p, nil
+	if (rp.error != null) {
+		if (errors.Is(rp.error, errCannotFindPackage) && ctxt.Compiler == "gccgo" && p.Goroot) {
+			return p, null
 		}
 		return p, rp.error
 	}
-
-	if mode&build.FindOnly != 0 {
+	if (mode&build.FindOnly != 0) {
 		return p, pkgerr
 	}
-
 	// We need to do a second round of bad file processing.
-	var badGoError error
-	badGoFiles := make(map[string]bool)
-	badGoFile := func(name string, err error) {
-		if badGoError == nil {
+	var badGoError: error
+	var badGoFiles = make(map[string]boolean)
+	var badGoFile = func(name: string, err: error) {
+		if (badGoError == null) {
 			badGoError = err
 		}
-		if !badGoFiles[name] {
+		if (!badGoFiles[name]) {
 			p.InvalidGoFiles = append(p.InvalidGoFiles, name)
 			badGoFiles[name] = true
 		}
 	}
-
-	var Sfiles []string // files with ".S"(capital S)/.sx(capital s equivalent for case insensitive filesystems)
-	var firstFile string
-	embedPos := make(map[string][]token.Position)
-	testEmbedPos := make(map[string][]token.Position)
-	xTestEmbedPos := make(map[string][]token.Position)
-	importPos := make(map[string][]token.Position)
-	testImportPos := make(map[string][]token.Position)
-	xTestImportPos := make(map[string][]token.Position)
-	allTags := make(map[string]bool)
-	for _, tf := range rp.sourceFiles {
-		name := tf.name()
+	var Sfiles: []string // files with ".S"(capital S)/.sx(capital s equivalent for case insensitive filesystems)
+	var firstFile: string
+	// In CgoBindings mode, collect matching import "C" files until all files
+	// are scanned: a //cgo: binding pragma in any file enables all of them.
+	var hasImportC: []ImportCFile
+	var embedPos = make(map[string][]token.Position)
+	var testEmbedPos = make(map[string][]token.Position)
+	var xTestEmbedPos = make(map[string][]token.Position)
+	var importPos = make(map[string][]token.Position)
+	var testImportPos = make(map[string][]token.Position)
+	var xTestImportPos = make(map[string][]token.Position)
+	var allTags = make(map[string]boolean)
+	var tf: *SourceFile
+	for (_, tf = range rp.sourceFiles) {
+		var name = tf.name()
 		// Check errors for go files and call badGoFiles to put them in
 		// InvalidGoFiles if they do have an error.
-		if strings.HasSuffix(name, ".gk") {
-			if error := tf.error(); error != "" {
+		if (strings.HasSuffix(name, ".go")) {
+			var error = tf.error()
+			if (error != "") {
 				badGoFile(name, errors.New(tf.error()))
 				continue
-			} else if parseError := tf.parseError(); parseError != "" {
-				badGoFile(name, parseErrorFromString(tf.parseError()))
-				// Fall through: we still want to list files with parse errors.
+			} else {
+				var perr = tf.parseError()
+				if (perr != "") {
+					badGoFile(name, parseErrorFromString(tf.parseError()))
+					// Fall through: we still want to list files with parse errors.
+				}
 			}
 		}
-
 		var shouldBuild = true
-		if !ctxt.goodOSArchFile(name, allTags) && !ctxt.UseAllFiles {
+		if (!ctxt.goodOSArchFile(name, allTags) && !ctxt.UseAllFiles) {
 			shouldBuild = false
-		} else if goBuildConstraint := tf.goBuildConstraint(); goBuildConstraint != "" {
-			x, err := constraint.Parse(goBuildConstraint)
-			if err != nil {
-				return p, fmt.Errorf("%s: parsing //go:build line: %v", name, err)
-			}
-			shouldBuild = ctxt.eval(x, allTags)
-		} else if plusBuildConstraints := tf.plusBuildConstraints(); len(plusBuildConstraints) > 0 {
-			for _, text := range plusBuildConstraints {
-				if x, err := constraint.Parse(text); err == nil {
-					if !ctxt.eval(x, allTags) {
-						shouldBuild = false
+		} else {
+			var goBuildConstraint = tf.goBuildConstraint()
+			if (goBuildConstraint != "") {
+				var x, err = constraint.Parse(goBuildConstraint)
+				if (err != null) {
+					return p, fmt.Errorf("%s: parsing //go:build line: %v", name, err)
+				}
+				shouldBuild = ctxt.eval(x, allTags)
+			} else {
+				var plusBuildConstraints = tf.plusBuildConstraints()
+				if (len(plusBuildConstraints) > 0) {
+					var text: string
+					for (_, text = range plusBuildConstraints) {
+						var x, err = constraint.Parse(text)
+						if (err == null) {
+							if (!ctxt.eval(x, allTags)) {
+								shouldBuild = false
+							}
+						}
 					}
 				}
 			}
 		}
-
-		ext := nameExt(name)
-		if !shouldBuild || tf.ignoreFile() {
-			if ext == ".gk" {
+		var ext = nameExt(name)
+		if (!shouldBuild || tf.ignoreFile()) {
+			if (ext == ".go") {
 				p.IgnoredGoFiles = append(p.IgnoredGoFiles, name)
-			} else if fileListForExt(p, ext) != nil {
+			} else if (fileListForExt(p, ext) != null) {
 				p.IgnoredOtherFiles = append(p.IgnoredOtherFiles, name)
 			}
 			continue
 		}
-
 		// Going to save the file. For non-Gecko files, can stop here.
-		switch ext {
-		case ".gk":
+		switch (ext) {
+		case ".go": {
 			// keep going
-		case ".S", ".sx":
+		}
+		case ".S", ".sx": {
 			// special case for cgo, handled at end
 			Sfiles = append(Sfiles, name)
 			continue
-		default:
-			if list := fileListForExt(p, ext); list != nil {
-				*list = append(*list, name)
+		}
+		default: {
+			var list = fileListForExt(p, ext)
+			if (list != null) {
+				(*list) = append(*list, name)
 			}
 			continue
 		}
-
-		pkg := tf.pkgName()
-		if pkg == "documentation" {
+		}
+		var pkg = tf.pkgName()
+		if (pkg == "documentation") {
 			p.IgnoredGoFiles = append(p.IgnoredGoFiles, name)
 			continue
 		}
-		isTest := strings.HasSuffix(name, "_test.gk")
-		isXTest := false
-		if isTest && strings.HasSuffix(tf.pkgName(), "_test") && p.Name != tf.pkgName() {
+		var isTest = strings.HasSuffix(name, "_test.go")
+		var isXTest = false
+		if (isTest && strings.HasSuffix(tf.pkgName(), "_test") && p.Name != tf.pkgName()) {
 			isXTest = true
 			pkg = pkg[:len(pkg)-len("_test")]
 		}
-
-		if !isTest && tf.binaryOnly() {
+		if (!isTest && tf.binaryOnly()) {
 			p.BinaryOnly = true
 		}
-
-		if p.Name == "" {
+		if (p.Name == "") {
 			p.Name = pkg
 			firstFile = name
-		} else if pkg != p.Name {
+		} else if (pkg != p.Name) {
 			/**
 			 * TODO(#45999): The choice of p.Name is arbitrary based on file iteration
 			 * order. Instead of resolving p.Name arbitrarily, we should clear out the
@@ -611,102 +625,145 @@ func (rp *IndexPackage) Import(bctxt build.Context, mode build.ImportMode) (p *b
 			})
 		}
 		// Grab the first package comment as docs, provided it is not from a test file.
-		if p.Doc == "" && !isTest && !isXTest {
-			if synopsis := tf.synopsis(); synopsis != "" {
+		if (p.Doc == "" && !isTest && !isXTest) {
+			var synopsis = tf.synopsis()
+			if (synopsis != "") {
 				p.Doc = synopsis
 			}
 		}
-
 		// Record Imports and information about cgo.
-		isCgo := false
-		imports := tf.imports()
-		for _, imp := range imports {
-			if imp.path == "C" {
-				if isTest {
+		var isCgo = false
+		var imports = tf.imports()
+		var imp: RawImport
+		for (_, imp = range imports) {
+			if (imp.path == "C") {
+				if (isTest) {
 					badGoFile(name, fmt.Errorf("use of cgo in test %s not supported", name))
 					continue
 				}
 				isCgo = true
 			}
 		}
-		if directives := tf.cgoDirectives(); directives != "" {
-			if err := ctxt.saveCgo(name, p, directives); err != nil {
+		var cgoDirs = tf.cgoDirectives()
+		if (cgoDirs != "") {
+			var err = ctxt.saveCgo(name, p, cgoDirs)
+			if (err != null) {
 				badGoFile(name, err)
 			}
 		}
-
-		var fileList *[]string
-		var importMap, embedMap map[string][]token.Position
-		var directives *[]build.Directive
-		switch {
-		case isCgo:
+		var fileList: *[]string
+		var importMap: map[string][]token.Position
+		var embedMap: map[string][]token.Position
+		var directives: *[]build.Directive
+		switch () {
+		case isCgo: {
 			allTags["cgo"] = true
-			if ctxt.CgoEnabled {
+			if (tf.cgoBindings()) {
+				allTags["cgobindings"] = true
+			}
+			switch (ctxt.CgoEnabled) {
+			case build.CgoEnabled: {
 				fileList = &p.CgoFiles
 				importMap = importPos
 				embedMap = embedPos
 				directives = &p.Directives
-			} else {
+				if (tf.cgoBindings()) {
+					p.CgoBindings = true
+				}
+			}
+			case build.CgoBindings: {
+				if (tf.cgoBindings()) {
+					p.CgoBindings = true
+				}
+				hasImportC = append(hasImportC, ImportCFile{name: name, tf: tf, imports: imports})
+				continue
+			}
+			default: {
 				// Ignore Imports and Embeds from cgo files if cgo is disabled.
 				fileList = &p.IgnoredGoFiles
 			}
-		case isXTest:
+			}
+		}
+		case isXTest: {
 			fileList = &p.XTestGoFiles
 			importMap = xTestImportPos
 			embedMap = xTestEmbedPos
 			directives = &p.XTestDirectives
-		case isTest:
+		}
+		case isTest: {
 			fileList = &p.TestGoFiles
 			importMap = testImportPos
 			embedMap = testEmbedPos
 			directives = &p.TestDirectives
-		default:
+		}
+		default: {
 			fileList = &p.GoFiles
 			importMap = importPos
 			embedMap = embedPos
 			directives = &p.Directives
 		}
-		*fileList = append(*fileList, name)
-		if importMap != nil {
-			for _, imp := range imports {
+		}
+		(*fileList) = append(*fileList, name)
+		if (importMap != null) {
+			var imp: RawImport
+			for (_, imp = range imports) {
 				importMap[imp.path] = append(importMap[imp.path], imp.position)
 			}
 		}
-		if embedMap != nil {
-			for _, e := range tf.embeds() {
+		if (embedMap != null) {
+			var e: Embed
+			for (_, e = range tf.embeds()) {
 				embedMap[e.pattern] = append(embedMap[e.pattern], e.position)
 			}
 		}
-		if directives != nil {
-			*directives = append(*directives, tf.directives()...)
+		if (directives != null) {
+			(*directives) = append(*directives, tf.directives()...)
 		}
 	}
-
+	if (len(hasImportC) > 0) {
+		var cf: ImportCFile
+		for (_, cf = range hasImportC) {
+			if (p.CgoBindings) {
+				p.CgoFiles = append(p.CgoFiles, cf.name)
+				var imp: RawImport
+				for (_, imp = range cf.imports) {
+					importPos[imp.path] = append(importPos[imp.path], imp.position)
+				}
+				var e: Embed
+				for (_, e = range cf.tf.embeds()) {
+					embedPos[e.pattern] = append(embedPos[e.pattern], e.position)
+				}
+				p.Directives = append(p.Directives, cf.tf.directives()...)
+			} else {
+				p.IgnoredGoFiles = append(p.IgnoredGoFiles, cf.name)
+			}
+		}
+		if (!p.CgoBindings) {
+			sort.Strings(p.IgnoredGoFiles)
+		}
+	}
 	p.EmbedPatterns, p.EmbedPatternPos = cleanDecls(embedPos)
 	p.TestEmbedPatterns, p.TestEmbedPatternPos = cleanDecls(testEmbedPos)
 	p.XTestEmbedPatterns, p.XTestEmbedPatternPos = cleanDecls(xTestEmbedPos)
-
 	p.Imports, p.ImportPos = cleanDecls(importPos)
 	p.TestImports, p.TestImportPos = cleanDecls(testImportPos)
 	p.XTestImports, p.XTestImportPos = cleanDecls(xTestImportPos)
-
-	for tag := range allTags {
+	var tag: string
+	for (tag = range allTags) {
 		p.AllTags = append(p.AllTags, tag)
 	}
 	sort.Strings(p.AllTags)
-
-	if len(p.CgoFiles) > 0 {
+	if (len(p.CgoFiles) > 0) {
 		p.SFiles = append(p.SFiles, Sfiles...)
 		sort.Strings(p.SFiles)
 	} else {
 		p.IgnoredOtherFiles = append(p.IgnoredOtherFiles, Sfiles...)
 		sort.Strings(p.IgnoredOtherFiles)
 	}
-
-	if badGoError != nil {
+	if (badGoError != null) {
 		return p, badGoError
 	}
-	if len(p.GoFiles)+len(p.CgoFiles)+len(p.TestGoFiles)+len(p.XTestGoFiles) == 0 {
+	if (len(p.GoFiles)+len(p.CgoFiles)+len(p.TestGoFiles)+len(p.XTestGoFiles) == 0) {
 		return p, &build.NoGoError{Dir: p.Dir}
 	}
 	return p, pkgerr
@@ -717,70 +774,82 @@ func (rp *IndexPackage) Import(bctxt build.Context, mode build.ImportMode) (p *b
  * for the gkroot and compiler using the module index if possible,
  * and otherwise falling back to internal/gkroot.IsStandardPackage
  */
-func IsStandardPackage(gkroot_, compiler, path string) bool {
-	if !enabled || compiler != "gc" {
-		return gkroot.IsStandardPackage(fsys.ReadDir, gkroot_, compiler, path)
-	}
+export IsStandardPackage
 
-	reldir := filepath.FromSlash(path) // relative dir path in module index for package
-	modroot := filepath.Join(gkroot_, "src")
-	if str.HasFilePathPrefix(reldir, "cmd") {
+func IsStandardPackage(goroot_: string, compiler: string, path: string): boolean {
+	if (!enabled || compiler != "gc") {
+		return goroot.IsStandardPackage(fsys.ReadDir, goroot_, compiler, path)
+	}
+	var reldir = filepath.FromSlash(path) // relative dir path in module index for package
+	var modroot = filepath.Join(goroot_, "src")
+	if (str.HasFilePathPrefix(reldir, "cmd")) {
 		reldir = str.TrimFilePathPrefix(reldir, "cmd")
 		modroot = filepath.Join(modroot, "cmd")
 	}
-	if pkg, err := GetPackage(modroot, filepath.Join(modroot, reldir)); err == nil {
-		hasGo, err := pkg.IsGoDir()
-		return err == nil && hasGo
-	} else if errors.Is(err, ErrNotIndexed) {
+	var pkg, err = GetPackage(modroot, filepath.Join(modroot, reldir))
+	if (err == null) {
+		var hasGo, err = pkg.IsGoDir()
+		return err == null && hasGo
+	} else if (errors.Is(err, ErrNotIndexed)) {
 		// Fall back because package isn't indexable. (Probably because
 		// a file was modified recently)
-		return gkroot.IsStandardPackage(fsys.ReadDir, gkroot_, compiler, path)
+		return goroot.IsStandardPackage(fsys.ReadDir, goroot_, compiler, path)
 	}
 	return false
 }
 
 // IsGoDir is the equivalent of fsys.IsGoDir using the information in the index.
-func (rp *IndexPackage) IsGoDir() (_ bool, err error) {
+export IsGoDir
+
+func (rp: *IndexPackage) IsGoDir(): (_: boolean, err: error) {
 	defer func() {
-		if e := recover(); e != nil {
+		var e = recover()
+		if (e != null) {
 			err = fmt.Errorf("error reading module index: %v", e)
 		}
 	}()
-	for _, sf := range rp.sourceFiles {
-		if strings.HasSuffix(sf.name(), ".gk") {
-			return true, nil
+	var sf: *SourceFile
+	for (_, sf = range rp.sourceFiles) {
+		if (strings.HasSuffix(sf.name(), ".go")) {
+			return true, null
 		}
 	}
-	return false, nil
+	return false, null
 }
 
 // ScanDir implements imports.ScanDir using the information in the index.
-func (rp *IndexPackage) ScanDir(tags map[string]bool) (sortedImports []string, sortedTestImports []string, err error) {
+export ScanDir
+
+func (rp: *IndexPackage) ScanDir(tags: map[string]boolean): (sortedImports: []string, sortedTestImports: []string, err: error) {
 	// TODO(matloob) dir should eventually be relative to indexed directory
 	// TODO(matloob): skip reading raw package and jump straight to data we need?
-
 	defer func() {
-		if e := recover(); e != nil {
+		var e = recover()
+		if (e != null) {
 			err = fmt.Errorf("error reading module index: %v", e)
 		}
 	}()
-
-	imports_ := make(map[string]bool)
-	testImports := make(map[string]bool)
-	numFiles := 0
-
-Files:
-	for _, sf := range rp.sourceFiles {
-		name := sf.name()
-		if strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".gk") || !imports.MatchFile(name, tags) {
+	var imports_ = make(map[string]boolean)
+	var testImports = make(map[string]boolean)
+	var cgoImports: map[string]boolean
+	var hasCgoBindings = false
+	var numCgoFiles = 0
+	var numFiles = 0
+	var sf: *SourceFile
+	for (_, sf = range rp.sourceFiles) {
+		var name = sf.name()
+		if (strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".go") || !imports.MatchFile(name, tags)) {
 			continue
 		}
-
+		if (!shouldBuild(sf, tags)) {
+			continue
+		}
 		/**
 		 * The following section exists for backwards compatibility reasons:
 		 * scanDir ignores files with import "C" when collecting the list
-		 * of imports unless the "cgo" tag is provided. The following comment
-		 * is copied from the original.
+		 * of imports unless the "cgo" tag is provided (or "cgobindings" is
+		 * provided and a matching file in the package declares cgo binding
+		 * pragmas). The following comment is copied from the original.
 		 *
 		 * import "C" is implicit requirement of cgo tag.
 		 * When listing files on the command line (explicitFiles=true)
@@ -789,34 +858,59 @@ Files:
 		 * Why? Because we always have, and it's not worth breaking
 		 * that behavior now.
 		 */
-		imps := sf.imports() // TODO(matloob): directly read import paths to avoid the extra strings?
-		for _, imp := range imps {
-			if imp.path == "C" && !tags["cgo"] && !tags["*"] {
-				continue Files
+		var imps = sf.imports() // TODO(matloob): directly read import paths to avoid the extra strings?
+		var hasC = false
+		var imp: RawImport
+		for (_, imp = range imps) {
+			if (imp.path == "C") {
+				hasC = true
+				break
 			}
 		}
-
-		if !shouldBuild(sf, tags) {
+		if (hasC && !tags["cgo"] && !tags["*"]) {
+			if (!tags["cgobindings"] || strings.HasSuffix(name, "_test.go")) {
+				continue
+			}
+			if (sf.cgoBindings()) {
+				hasCgoBindings = true
+			}
+			numCgoFiles++
+			if (cgoImports == null) {
+				cgoImports = make(map[string]boolean)
+			}
+			var p: RawImport
+			for (_, p = range imps) {
+				cgoImports[p.path] = true
+			}
 			continue
 		}
 		numFiles++
-		m := imports_
-		if strings.HasSuffix(name, "_test.gk") {
+		var m = imports_
+		if (strings.HasSuffix(name, "_test.go")) {
 			m = testImports
 		}
-		for _, p := range imps {
+		var p: RawImport
+		for (_, p = range imps) {
 			m[p.path] = true
 		}
 	}
-	if numFiles == 0 {
-		return nil, nil, imports.ErrNoGo
+	if (hasCgoBindings) {
+		numFiles += numCgoFiles
+		var p: string
+		for (p = range cgoImports) {
+			imports_[p] = true
+		}
 	}
-	return keys(imports_), keys(testImports), nil
+	if (numFiles == 0) {
+		return null, null, imports.ErrNoGo
+	}
+	return keys(imports_), keys(testImports), null
 }
 
-func keys(m map[string]bool) []string {
-	list := make([]string, 0, len(m))
-	for k := range m {
+func keys(m: map[string]boolean): []string {
+	var list = make([]string, 0, len(m))
+	var k: string
+	for (k = range m) {
 		list = append(list, k)
 	}
 	sort.Strings(list)
@@ -824,37 +918,40 @@ func keys(m map[string]bool) []string {
 }
 
 // implements imports.ShouldBuild in terms of an index sourcefile.
-func shouldBuild(sf *sourceFile, tags map[string]bool) bool {
-	if goBuildConstraint := sf.goBuildConstraint(); goBuildConstraint != "" {
-		x, err := constraint.Parse(goBuildConstraint)
-		if err != nil {
+func shouldBuild(sf: *SourceFile, tags: map[string]boolean): boolean {
+	var goBuildConstraint = sf.goBuildConstraint()
+	if (goBuildConstraint != "") {
+		var x, err = constraint.Parse(goBuildConstraint)
+		if (err != null) {
 			return false
 		}
 		return imports.Eval(x, tags, true)
 	}
-
-	plusBuildConstraints := sf.plusBuildConstraints()
-	for _, text := range plusBuildConstraints {
-		if x, err := constraint.Parse(text); err == nil {
-			if !imports.Eval(x, tags, true) {
+	var plusBuildConstraints = sf.plusBuildConstraints()
+	var text: string
+	for (_, text = range plusBuildConstraints) {
+		var x, err = constraint.Parse(text)
+		if (err == null) {
+			if (!imports.Eval(x, tags, true)) {
 				return false
 			}
 		}
 	}
-
 	return true
 }
 
 // IndexPackage holds the information in the index
 // needed to load a package in a specific directory.
-type IndexPackage struct {
-	error error
-	dir   string // directory of the package relative to the modroot
+export IndexPackage
 
-	modroot string
+interface IndexPackage {
+	error: error
+	dir: string // directory of the package relative to the modroot
+
+	modroot: string
 
 	// Source files
-	sourceFiles []*sourceFile
+	sourceFiles: []*SourceFile
 }
 
 var errCannotFindPackage = errors.New("cannot find package")
@@ -864,29 +961,31 @@ var errCannotFindPackage = errors.New("cannot find package")
  * If the package does not exist, Package returns an IndexPackage that will return an
  * appropriate error from its methods.
  */
-func (m *Module) Package(path string) *IndexPackage {
-	defer unprotect(protect(), nil)
+export Package
 
-	i, ok := sort.Find(m.n, func(i int) int {
+func (m: *Module) Package(path: string): *IndexPackage {
+	defer unprotect(protect(), null)
+	var i, ok = sort.Find(m.n, func(i: int): int {
 		return strings.Compare(path, m.pkgDir(i))
 	})
-	if !ok {
+	if (!ok) {
 		return &IndexPackage{error: fmt.Errorf("%w %q in:\n\t%s", errCannotFindPackage, path, filepath.Join(m.modroot, path))}
 	}
 	return m.pkg(i)
 }
 
 // pkg returns the i'th IndexPackage in m.
-func (m *Module) pkg(i int) *IndexPackage {
-	r := m.d.readAt(m.pkgOff(i))
-	p := new(IndexPackage)
-	if errstr := r.string(); errstr != "" {
+func (m: *Module) pkg(i: int): *IndexPackage {
+	var r = m.d.readAt(m.pkgOff(i))
+	var p = new(IndexPackage)
+	var errstr = r.string()
+	if (errstr != "") {
 		p.error = errors.New(errstr)
 	}
 	p.dir = r.string()
-	p.sourceFiles = make([]*sourceFile, r.int())
-	for i := range p.sourceFiles {
-		p.sourceFiles[i] = &sourceFile{
+	p.sourceFiles = make([]*SourceFile, r.int())
+	for (i = range p.sourceFiles) {
+		p.sourceFiles[i] = &SourceFile{
 			d:   m.d,
 			pos: r.int(),
 		}
@@ -896,11 +995,13 @@ func (m *Module) pkg(i int) *IndexPackage {
 }
 
 // sourceFile represents the information of a given source file in the module index.
-type sourceFile struct {
-	d               *decoder // encoding of this source file
-	pos             int      // start of sourceFile encoding in d
-	onceReadImports sync.Once
-	savedImports    []rawImport // saved imports so that they're only read once
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported sourceFile type, as before the migration.
+interface SourceFile {
+	d: *Decoder // encoding of this source file
+	pos: int      // start of sourceFile encoding in d
+	onceReadImports: sync.Once
+	savedImports: []RawImport // saved imports so that they're only read once
 }
 
 // Offsets for fields in the sourceFile.
@@ -912,182 +1013,222 @@ const (
 	sourceFilePkgName
 	sourceFileIgnoreFile
 	sourceFileBinaryOnly
+	sourceFileCgoBindings
 	sourceFileCgoDirectives
 	sourceFileGoBuildConstraint
 	sourceFileNumPlusBuildConstraints
 )
 
-func (sf *sourceFile) error() string {
+func (sf: *SourceFile) error(): string {
 	return sf.d.stringAt(sf.pos + sourceFileError)
 }
-func (sf *sourceFile) parseError() string {
+
+func (sf: *SourceFile) parseError(): string {
 	return sf.d.stringAt(sf.pos + sourceFileParseError)
 }
-func (sf *sourceFile) synopsis() string {
+
+func (sf: *SourceFile) synopsis(): string {
 	return sf.d.stringAt(sf.pos + sourceFileSynopsis)
 }
-func (sf *sourceFile) name() string {
+
+func (sf: *SourceFile) name(): string {
 	return sf.d.stringAt(sf.pos + sourceFileName)
 }
-func (sf *sourceFile) pkgName() string {
+
+func (sf: *SourceFile) pkgName(): string {
 	return sf.d.stringAt(sf.pos + sourceFilePkgName)
 }
-func (sf *sourceFile) ignoreFile() bool {
+
+func (sf: *SourceFile) ignoreFile(): boolean {
 	return sf.d.boolAt(sf.pos + sourceFileIgnoreFile)
 }
-func (sf *sourceFile) binaryOnly() bool {
+
+func (sf: *SourceFile) binaryOnly(): boolean {
 	return sf.d.boolAt(sf.pos + sourceFileBinaryOnly)
 }
-func (sf *sourceFile) cgoDirectives() string {
+
+func (sf: *SourceFile) cgoBindings(): boolean {
+	return sf.d.boolAt(sf.pos + sourceFileCgoBindings)
+}
+
+func (sf: *SourceFile) cgoDirectives(): string {
 	return sf.d.stringAt(sf.pos + sourceFileCgoDirectives)
 }
-func (sf *sourceFile) goBuildConstraint() string {
+
+func (sf: *SourceFile) goBuildConstraint(): string {
 	return sf.d.stringAt(sf.pos + sourceFileGoBuildConstraint)
 }
 
-func (sf *sourceFile) plusBuildConstraints() []string {
-	pos := sf.pos + sourceFileNumPlusBuildConstraints
-	n := sf.d.intAt(pos)
+func (sf: *SourceFile) plusBuildConstraints(): []string {
+	var pos = sf.pos + sourceFileNumPlusBuildConstraints
+	var n = sf.d.intAt(pos)
 	pos += 4
-	ret := make([]string, n)
-	for i := 0; i < n; i++ {
+	var ret = make([]string, n)
+	var i = 0
+	for (; i < n; i++) {
 		ret[i] = sf.d.stringAt(pos)
 		pos += 4
 	}
 	return ret
 }
 
-func (sf *sourceFile) importsOffset() int {
-	pos := sf.pos + sourceFileNumPlusBuildConstraints
-	n := sf.d.intAt(pos)
+func (sf: *SourceFile) importsOffset(): int {
+	var pos = sf.pos + sourceFileNumPlusBuildConstraints
+	var n = sf.d.intAt(pos)
 	// each build constraint is 1 uint32
 	return pos + 4 + n*4
 }
 
-func (sf *sourceFile) embedsOffset() int {
-	pos := sf.importsOffset()
-	n := sf.d.intAt(pos)
+func (sf: *SourceFile) embedsOffset(): int {
+	var pos = sf.importsOffset()
+	var n = sf.d.intAt(pos)
 	// each import is 5 uint32s (string + tokpos)
 	return pos + 4 + n*(4*5)
 }
 
-func (sf *sourceFile) directivesOffset() int {
-	pos := sf.embedsOffset()
-	n := sf.d.intAt(pos)
+func (sf: *SourceFile) directivesOffset(): int {
+	var pos = sf.embedsOffset()
+	var n = sf.d.intAt(pos)
 	// each embed is 5 uint32s (string + tokpos)
 	return pos + 4 + n*(4*5)
 }
 
-func (sf *sourceFile) imports() []rawImport {
+func (sf: *SourceFile) imports(): []RawImport {
 	sf.onceReadImports.Do(func() {
-		importsOffset := sf.importsOffset()
-		r := sf.d.readAt(importsOffset)
-		numImports := r.int()
-		ret := make([]rawImport, numImports)
-		for i := 0; i < numImports; i++ {
-			ret[i] = rawImport{r.string(), r.tokpos()}
+		var importsOffset = sf.importsOffset()
+		var r = sf.d.readAt(importsOffset)
+		var numImports = r.int()
+		var ret = make([]RawImport, numImports)
+		var i = 0
+		for (; i < numImports; i++) {
+			ret[i] = RawImport{r.string(), r.tokpos()}
 		}
 		sf.savedImports = ret
 	})
 	return sf.savedImports
 }
 
-func (sf *sourceFile) embeds() []embed {
-	embedsOffset := sf.embedsOffset()
-	r := sf.d.readAt(embedsOffset)
-	numEmbeds := r.int()
-	ret := make([]embed, numEmbeds)
-	for i := range ret {
-		ret[i] = embed{r.string(), r.tokpos()}
+func (sf: *SourceFile) embeds(): []Embed {
+	var embedsOffset = sf.embedsOffset()
+	var r = sf.d.readAt(embedsOffset)
+	var numEmbeds = r.int()
+	var ret = make([]Embed, numEmbeds)
+	var i: int
+	for (i = range ret) {
+		ret[i] = Embed{r.string(), r.tokpos()}
 	}
 	return ret
 }
 
-func (sf *sourceFile) directives() []build.Directive {
-	directivesOffset := sf.directivesOffset()
-	r := sf.d.readAt(directivesOffset)
-	numDirectives := r.int()
-	ret := make([]build.Directive, numDirectives)
-	for i := range ret {
+func (sf: *SourceFile) directives(): []build.Directive {
+	var directivesOffset = sf.directivesOffset()
+	var r = sf.d.readAt(directivesOffset)
+	var numDirectives = r.int()
+	var ret = make([]build.Directive, numDirectives)
+	var i: int
+	for (i = range ret) {
 		ret[i] = build.Directive{Text: r.string(), Pos: r.tokpos()}
 	}
 	return ret
 }
 
-func asString(b []byte) string {
+func asString(b: []byte): string {
 	return unsafe.String(unsafe.SliceData(b), len(b))
 }
 
 // A decoder helps decode the index format.
-type decoder struct {
-	data []byte // data after header
-	str  []byte // string table
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported decoder type, as before the migration.
+interface Decoder {
+	data: []byte // data after header
+	str: []byte // string table
 }
 
 // intAt returns the int at the given offset in d.data.
-func (d *decoder) intAt(off int) int {
-	if off < 0 || len(d.data)-off < 4 {
+func (d: *Decoder) intAt(off: int): int {
+	if (off < 0 || len(d.data)-off < 4) {
 		panic(errCorrupt)
 	}
-	i := binary.LittleEndian.Uint32(d.data[off : off+4])
-	if int32(i)>>31 != 0 {
+	var i = binary.LittleEndian.Uint32(d.data[off : off+4])
+	if (int32(i)>>31 != 0) {
 		panic(errCorrupt)
 	}
 	return int(i)
 }
 
 // boolAt returns the bool at the given offset in d.data.
-func (d *decoder) boolAt(off int) bool {
+func (d: *Decoder) boolAt(off: int): boolean {
 	return d.intAt(off) != 0
 }
 
 // stringAt returns the string pointed at by the int at the given offset in d.data.
-func (d *decoder) stringAt(off int) string {
+func (d: *Decoder) stringAt(off: int): string {
 	return d.stringTableAt(d.intAt(off))
 }
 
 // stringTableAt returns the string at the given offset in the string table d.str.
-func (d *decoder) stringTableAt(off int) string {
-	if off < 0 || off >= len(d.str) {
+func (d: *Decoder) stringTableAt(off: int): string {
+	if (off < 0 || off >= len(d.str)) {
 		panic(errCorrupt)
 	}
-	s := d.str[off:]
-	v, n := binary.Uvarint(s)
-	if n <= 0 || v > uint64(len(s[n:])) {
+	var s = d.str[off:]
+	var v, n = binary.Uvarint(s)
+	if (n <= 0 || v > uint64(len(s[n:]))) {
 		panic(errCorrupt)
 	}
 	return asString(s[n : n+int(v)])
 }
 
 // A reader reads sequential fields from a section of the index format.
-type reader struct {
-	d   *decoder
-	pos int
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported reader type, as before the migration.
+interface Reader {
+	d: *Decoder
+	pos: int
 }
 
 // readAt returns a reader starting at the given position in d.
-func (d *decoder) readAt(pos int) *reader {
-	return &reader{d, pos}
+func (d: *Decoder) readAt(pos: int): *Reader {
+	return &Reader{d, pos}
 }
 
 // int reads the next int.
-func (r *reader) int() int {
-	i := r.d.intAt(r.pos)
+func (r: *Reader) int(): int {
+	var i = r.d.intAt(r.pos)
 	r.pos += 4
 	return i
 }
 
 // string reads the next string.
-func (r *reader) string() string {
+func (r: *Reader) string(): string {
 	return r.d.stringTableAt(r.int())
 }
 
 // tokpos reads the next token.Position.
-func (r *reader) tokpos() token.Position {
+func (r: *Reader) tokpos(): token.Position {
 	return token.Position{
 		Filename: r.string(),
 		Offset:   r.int(),
 		Line:     r.int(),
 		Column:   r.int(),
 	}
+}
+
+// Migration note: addrer was a local type in unprotect; hoisted to
+// top level, as local types have no native Gecko spelling.
+export Addrer
+
+type Addrer interface {
+	Addr(): uintptr
+}
+
+// Migration note: importCFile was a local type in the package
+// reader; hoisted to a top-level shape, as local shapes have no
+// native Gecko spelling.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported importCFile type, as before the migration.
+interface ImportCFile {
+	name: string
+	tf: *SourceFile
+	imports: []RawImport
 }

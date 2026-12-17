@@ -1,7 +1,6 @@
 // Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package modload
 
 /**
@@ -95,43 +94,79 @@ package modload
  * of whether those packages are in "all". Today, that requires two iterations
  * if those packages are not found in existing dependencies of the main module.
  */
-
-import (
-	"context"
-	"errors"
-	"fmt"
-	"gecko/build"
-	"internal/diff"
-	"io/fs"
-	"maps"
-	"os"
-	pathpkg "path"
-	"path/filepath"
-	"runtime"
-	"slices"
-	"sort"
-	"strings"
-	"sync"
-	"sync/atomic"
-
-	"cmd/gecko/internal/base"
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/fips140"
-	"cmd/gecko/internal/fsys"
-	"cmd/gecko/internal/gkver"
-	"cmd/gecko/internal/imports"
-	"cmd/gecko/internal/modfetch"
-	"cmd/gecko/internal/modindex"
-	"cmd/gecko/internal/mvs"
-	"cmd/gecko/internal/search"
-	"cmd/gecko/internal/str"
-	"cmd/internal/par"
-
-	"golang.org/x/mod/module"
-)
+import base from "cmd/go/internal/base"
+import build from "cmd/go/internal/build"
+import cfg from "cmd/go/internal/cfg"
+import fips140 from "cmd/go/internal/fips140"
+import fsys from "cmd/go/internal/fsys"
+import gover from "cmd/go/internal/gover"
+import imports from "cmd/go/internal/imports"
+import modfetch from "cmd/go/internal/modfetch"
+import modindex from "cmd/go/internal/modindex"
+import mvs from "cmd/go/internal/mvs"
+import search from "cmd/go/internal/search"
+import str from "cmd/go/internal/str"
+import vetfile from "cmd/go/internal/vetfile"
+import par from "cmd/internal/par"
+import context from "context"
+import errors from "errors"
+import fmt from "fmt"
+import module from "golang.org/x/mod/module"
+import diff from "internal/diff"
+import fs from "io/fs"
+import maps from "maps"
+import os from "os"
+import pathpkg from "path"
+import filepath from "path/filepath"
+import runtime from "runtime"
+import slices from "slices"
+import sort from "sort"
+import strings from "strings"
+import sync from "sync"
+import atomic from "sync/atomic"
 
 // PackageOpts control the behavior of the LoadPackages function.
-type PackageOpts struct {
+export PackageOpts
+
+export TidyGoVersion
+
+export Tags
+
+export Tidy
+
+export TidyDiff
+
+export TidyCompatibleVersion
+
+export VendorModulesInGOROOTSrc
+
+export ResolveMissingImports
+
+export AssumeRootsImported
+
+export AllowPackage
+
+export LoadTests
+
+export UseVendorAll
+
+export AllowErrors
+
+export SilencePackageErrors
+
+export SilenceMissingStdImports
+
+export SilenceNoGoErrors
+
+export SilenceUnmatchedWarnings
+
+export MainModule
+
+export Switcher
+
+export VetFileEdges
+
+interface PackageOpts {
 	/**
 	 * TidyGoVersion is the Gecko version to which the go.mod file should be updated
 	 * after packages have been loaded.
@@ -140,28 +175,28 @@ type PackageOpts struct {
 	 * main module's go.mod file, or the latest Gecko version if there is no main
 	 * module.
 	 */
-	TidyGoVersion string
+	TidyGoVersion: string
 
 	/**
 	 * Tags are the build tags in effect (as interpreted by the
 	 * cmd/gecko/internal/imports package).
 	 * If nil, treated as equivalent to imports.Tags().
 	 */
-	Tags map[string]bool
+	Tags: map[string]boolean
 
 	/**
 	 * Tidy, if true, requests that the build list and go.sum file be reduced to
 	 * the minimal dependencies needed to reproducibly reload the requested
 	 * packages.
 	 */
-	Tidy bool
+	Tidy: boolean
 
 	/**
 	 * TidyDiff, if true, causes tidy not to modify go.mod or go.sum but
 	 * instead print the necessary changes as a unified diff. It exits
 	 * with a non-zero code if the diff is not empty.
 	 */
-	TidyDiff bool
+	TidyDiff: boolean
 
 	/**
 	 * TidyCompatibleVersion is the oldest Gecko version that must be able to
@@ -170,14 +205,14 @@ type PackageOpts struct {
 	 * If empty, the compatible version is the Gecko version immediately prior to the
 	 * 'go' version listed in the go.mod file.
 	 */
-	TidyCompatibleVersion string
+	TidyCompatibleVersion: string
 
 	/**
 	 * VendorModulesInGKROOTSrc indicates that if we are within a module in
 	 * GKROOT/src, packages in the module's vendor directory should be resolved as
 	 * actual module dependencies (instead of standard-library packages).
 	 */
-	VendorModulesInGKROOTSrc bool
+	VendorModulesInGOROOTSrc: boolean
 
 	/**
 	 * ResolveMissingImports indicates that we should attempt to add module
@@ -186,14 +221,14 @@ type PackageOpts struct {
 	 * For commands that support the -mod flag, resolving imports may still fail
 	 * if the flag is set to "readonly" (the default) or "vendor".
 	 */
-	ResolveMissingImports bool
+	ResolveMissingImports: boolean
 
 	/**
 	 * AssumeRootsImported indicates that the transitive dependencies of the root
 	 * packages should be treated as if those roots will be imported by the main
 	 * module.
 	 */
-	AssumeRootsImported bool
+	AssumeRootsImported: boolean
 
 	/**
 	 * AllowPackage, if non-nil, is called after identifying the module providing
@@ -204,14 +239,14 @@ type PackageOpts struct {
 	 * AllowPackage may be invoked concurrently by multiple goroutines,
 	 * and may be invoked multiple times for a given package path.
 	 */
-	AllowPackage func(ctx context.Context, path string, mod module.Version) error
+	AllowPackage: func(ctx: context.Context, path: string, mod: module.Version): error
 
 	/**
 	 * LoadTests loads the test dependencies of each package matching a requested
 	 * pattern. If ResolveMissingImports is also true, test dependencies will be
 	 * resolved if missing.
 	 */
-	LoadTests bool
+	LoadTests: boolean
 
 	/**
 	 * UseVendorAll causes the "all" package pattern to be interpreted as if
@@ -220,11 +255,11 @@ type PackageOpts struct {
 	 * This is a no-op for modules that declare 'go 1.16' or higher, for which this
 	 * is the default (and only) interpretation of the "all" pattern in module mode.
 	 */
-	UseVendorAll bool
+	UseVendorAll: boolean
 
 	// AllowErrors indicates that LoadPackages should not terminate the process if
 	// an error occurs.
-	AllowErrors bool
+	AllowErrors: boolean
 
 	/**
 	 * SilencePackageErrors indicates that LoadPackages should not print errors
@@ -237,7 +272,7 @@ type PackageOpts struct {
 	 * function, and matching errors are still populated in the Errs field of the
 	 * associated search.Match.)
 	 */
-	SilencePackageErrors bool
+	SilencePackageErrors: boolean
 
 	/**
 	 * SilenceMissingStdImports indicates that LoadPackages should not print
@@ -245,7 +280,7 @@ type PackageOpts struct {
 	 * import path looks like it might be in the standard library (perhaps in a
 	 * future version).
 	 */
-	SilenceMissingStdImports bool
+	SilenceMissingStdImports: boolean
 
 	/**
 	 * SilenceNoGoErrors indicates that LoadPackages should not print
@@ -256,56 +291,67 @@ type PackageOpts struct {
 	 * Note that if a requested package does not exist *at all*, it will fail
 	 * during module resolution and the error will not be suppressed.
 	 */
-	SilenceNoGoErrors bool
+	SilenceNoGoErrors: boolean
 
 	// SilenceUnmatchedWarnings suppresses the warnings normally emitted for
 	// patterns that did not match any packages.
-	SilenceUnmatchedWarnings bool
+	SilenceUnmatchedWarnings: boolean
 
 	// Resolve the query against this module.
-	MainModule module.Version
+	MainModule: module.Version
 
 	// If Switcher is non-nil, then LoadPackages passes all encountered errors
 	// to Switcher.Error and tries Switcher.Switch before base.ExitIfErrors.
-	Switcher gkver.Switcher
+	Switcher: gover.Switcher
+
+	/**
+	 * VetFileEdges causes the module-loading edges of the enable
+	 * declarations of go.vet files to be followed even when not loading
+	 * for all build tags, so that the analyzer packages that go test
+	 * links into its analysis tool are loaded along with the packages
+	 * under test (GOEXPERIMENT=vetfiles; see appendVetFileEdges).
+	 */
+	VetFileEdges: boolean
 }
 
 // LoadPackages identifies the set of packages matching the given patterns and
 // loads the packages in the import graph rooted at that set.
-func LoadPackages(ld *Loader, ctx context.Context, opts PackageOpts, patterns ...string) (matches []*search.Match, loadedPackages []string) {
-	if opts.Tags == nil {
+export LoadPackages
+
+func LoadPackages(ld: *Loader, ctx: context.Context, opts: PackageOpts, patterns: ...string): (matches: []*search.Match, loadedPackages: []string) {
+	if (opts.Tags == null) {
 		opts.Tags = imports.Tags()
 	}
-
 	patterns = search.CleanPatterns(patterns)
 	matches = make([]*search.Match, 0, len(patterns))
-	allPatternIsRoot := false
-	for _, pattern := range patterns {
+	var allPatternIsRoot = false
+	var pattern: string
+	for (_, pattern = range patterns) {
 		matches = append(matches, search.NewMatch(pattern))
-		if pattern == "all" {
+		if (pattern == "all") {
 			allPatternIsRoot = true
 		}
 	}
-
-	updateMatches := func(rs *Requirements, pld *packageLoader) {
-		matchWork := par.NewQueue(runtime.GKMAXPROCS(0))
-		for _, m := range matches {
-			if m.IsLocal() && m.Dirs == nil {
+	var updateMatches = func(rs: *Requirements, pld: *PackageLoader) {
+		var matchWork = par.NewQueue(runtime.GOMAXPROCS(0))
+		var m: *search.Match
+		for (_, m = range matches) {
+			if (m.IsLocal() && m.Dirs == null) {
 				// only scan the filesystem once
 				matchWork.Add(func() {
-					matchModRoots := ld.modRoots
-					if opts.MainModule != (module.Version{}) {
+					var matchModRoots = ld.modRoots
+					if (opts.MainModule != (module.Version{})) {
 						matchModRoots = []string{ld.MainModules.ModRoot(opts.MainModule)}
 					}
 					matchLocalDirs(ld, ctx, matchModRoots, m, rs)
 				})
 			}
 		}
-		<-matchWork.Idle()
+		_ = <-matchWork.Idle()
 
-		for _, m := range matches {
-			switch {
-			case m.IsLocal():
+		for (_, m = range matches) {
+			switch () {
+			case m.IsLocal(): {
 				/**
 				 * Make a copy of the directory list and translate to import paths.
 				 * Note that whether a directory corresponds to an import path
@@ -315,21 +361,19 @@ func LoadPackages(ld *Loader, ctx context.Context, opts PackageOpts, patterns ..
 				 * the loader iterations.
 				 */
 				m.Pkgs = m.Pkgs[:0]
-				if len(m.Dirs) > 0 {
-					type result struct {
-						pkg string
-						err error
-					}
-					results := make([]result, len(m.Dirs))
-					work := par.NewQueue(runtime.GKMAXPROCS(0))
-					for i, dir := range m.Dirs {
+				if (len(m.Dirs) > 0) {
+					var results = make([]DirResult, len(m.Dirs))
+					var work = par.NewQueue(runtime.GOMAXPROCS(0))
+					var i: int
+					var dir: string
+					for (i, dir = range m.Dirs) {
 						work.Add(func() {
 							var (
-								pkg string
-								err error
+								pkg: string
+								err: error
 							)
-							absDir := mkAbs(base.Cwd(), dir)
-							if m.IsLiteral() {
+							var absDir = mkAbs(base.Cwd(), dir)
+							if (m.IsLiteral()) {
 								pkg, err = resolveLocalPackage(ld, ctx, absDir, rs)
 							} else {
 								/**
@@ -339,25 +383,27 @@ func LoadPackages(ld *Loader, ctx context.Context, opts PackageOpts, patterns ..
 								 */
 								pkg, err = localPackagePath(ld, ctx, absDir, rs)
 							}
-							results[i] = result{pkg, err}
+							results[i] = DirResult{pkg, err}
 						})
 					}
-					<-work.Idle()
+					_ = <-work.Idle()
 
-					for _, res := range results {
-						pkg, err := res.pkg, res.err
-						if err != nil {
-							if !m.IsLiteral() && (err == errPkgIsBuiltin || err == errPkgIsGorootSrc) {
+					var res: DirResult
+					for (_, res = range results) {
+						var pkg = res.pkg
+						var err = res.err
+						if (err != null) {
+							if (!m.IsLiteral() && (err == errPkgIsBuiltin || err == errPkgIsGorootSrc)) {
 								continue // Don't include "builtin" or GKROOT/src in wildcard patterns.
 							}
 
 							// If we're outside of a module, ensure that the failure mode
 							// indicates that.
-							if !ld.HasModRoot() {
+							if (!ld.HasModRoot()) {
 								die(ld)
 							}
 
-							if pld != nil {
+							if (pld != null) {
 								m.AddError(err)
 							}
 							continue
@@ -365,14 +411,14 @@ func LoadPackages(ld *Loader, ctx context.Context, opts PackageOpts, patterns ..
 						m.Pkgs = append(m.Pkgs, pkg)
 					}
 				}
-
-			case m.IsLiteral():
+			}
+			case m.IsLiteral(): {
 				m.Pkgs = []string{m.Pattern()}
-
-			case strings.Contains(m.Pattern(), "..."):
+			}
+			case strings.Contains(m.Pattern(), "..."): {
 				m.Errs = m.Errs[:0]
-				mg, err := rs.Graph(ld, ctx)
-				if err != nil {
+				var mg, err = rs.Graph(ld, ctx)
+				if (err != null) {
 					/**
 					 * The module graph is (or may be) incomplete — perhaps we failed to
 					 * load the requirements of some module. This is an error in matching
@@ -384,25 +430,26 @@ func LoadPackages(ld *Loader, ctx context.Context, opts PackageOpts, patterns ..
 					m.Errs = append(m.Errs, err)
 				}
 				matchPackages(ld, ctx, m, opts.Tags, includeStd, mg.BuildList())
-
-			case m.Pattern() == "work":
-				matchModules := ld.MainModules.Versions()
-				if opts.MainModule != (module.Version{}) {
+			}
+			case m.Pattern() == "work": {
+				var matchModules = ld.MainModules.Versions()
+				if (opts.MainModule != (module.Version{})) {
 					matchModules = []module.Version{opts.MainModule}
 				}
 				matchPackages(ld, ctx, m, opts.Tags, omitStd, matchModules)
-
-			case m.Pattern() == "all":
-				if pld == nil {
+			}
+			case m.Pattern() == "all": {
+				if (pld == null) {
 					// The initial roots are the packages and tools in the main module.
 					// loadFromRoots will expand that to "all".
 					m.Errs = m.Errs[:0]
-					matchModules := ld.MainModules.Versions()
-					if opts.MainModule != (module.Version{}) {
+					var matchModules = ld.MainModules.Versions()
+					if (opts.MainModule != (module.Version{})) {
 						matchModules = []module.Version{opts.MainModule}
 					}
 					matchPackages(ld, ctx, m, opts.Tags, omitStd, matchModules)
-					for tool := range ld.MainModules.Tools() {
+					var tool: string
+					for (tool = range ld.MainModules.Tools()) {
 						m.Pkgs = append(m.Pkgs, tool)
 					}
 				} else {
@@ -410,66 +457,67 @@ func LoadPackages(ld *Loader, ctx context.Context, opts PackageOpts, patterns ..
 					// enumerate the full list of "all".
 					m.Pkgs = pld.computePatternAll()
 				}
-
-			case m.Pattern() == "std" || m.Pattern() == "cmd":
-				if m.Pkgs == nil {
+			}
+			case m.Pattern() == "std" || m.Pattern() == "cmd": {
+				if (m.Pkgs == null) {
 					m.MatchPackages() // Locate the packages within GKROOT/src.
 				}
-
-			case m.Pattern() == "tool":
-				for tool := range ld.MainModules.Tools() {
+			}
+			case m.Pattern() == "tool": {
+				var tool: string
+				for (tool = range ld.MainModules.Tools()) {
 					m.Pkgs = append(m.Pkgs, tool)
 				}
-			default:
+			}
+			default: {
 				panic(fmt.Sprintf("internal error: modload missing case for pattern %s", m.Pattern()))
+			}
 			}
 		}
 	}
-
-	initialRS, err := loadModFile(ld, ctx, &opts)
-	if err != nil {
+	var initialRS, err = loadModFile(ld, ctx, &opts)
+	if (err != null) {
 		base.Fatal(err)
 	}
-
-	pld := loadFromRoots(ld, ctx, loaderParams{
+	var pld = loadFromRoots(ld, ctx, LoaderParams{
 		PackageOpts:  opts,
 		requirements: initialRS,
 
 		allPatternIsRoot: allPatternIsRoot,
 
-		listRoots: func(rs *Requirements) (roots []string) {
-			updateMatches(rs, nil)
-			for _, m := range matches {
+		listRoots: func(rs: *Requirements): (roots: []string) {
+			updateMatches(rs, null)
+			var m: *search.Match
+			for (_, m = range matches) {
 				roots = append(roots, m.Pkgs...)
 			}
 			return roots
 		},
 	})
-
 	// One last pass to finalize wildcards.
-	updateMatches(pld.requirements, pld)
-
+	updateMatches(pld.LoaderParams.requirements, pld)
 	// List errors in matching patterns (such as directory permission
 	// errors for wildcard patterns).
-	if !pld.SilencePackageErrors {
-		for _, match := range matches {
-			for _, err := range match.Errs {
+	if (!pld.LoaderParams.PackageOpts.SilencePackageErrors) {
+		var match: *search.Match
+		for (_, match = range matches) {
+			var err: error
+			for (_, err = range match.Errs) {
 				pld.error(err)
 			}
 		}
 	}
 	pld.exitIfErrors(ctx)
-
-	if !opts.SilenceUnmatchedWarnings {
+	if (!opts.SilenceUnmatchedWarnings) {
 		search.WarnUnmatched(matches)
 	}
-
-	if opts.Tidy {
-		if cfg.BuildV {
-			mg, _ := pld.requirements.Graph(ld, ctx)
-			for _, m := range initialRS.rootModules {
-				var unused bool
-				if pld.requirements.pruning == unpruned {
+	if (opts.Tidy) {
+		if (cfg.BuildV) {
+			var mg, _ = pld.LoaderParams.requirements.Graph(ld, ctx)
+			var m: module.Version
+			for (_, m = range initialRS.rootModules) {
+				var unused: boolean
+				if (pld.LoaderParams.requirements.pruning == unpruned) {
 					/**
 					 * m is unused if it was dropped from the module graph entirely. If it
 					 * was only demoted from direct to indirect, it may still be in use via
@@ -482,28 +530,27 @@ func LoadPackages(ld *Loader, ctx context.Context, opts PackageOpts, patterns ..
 					 * as a transitive dependency, that transitive dependency is not needed
 					 * by any package or test in the main module.
 					 */
-					_, ok := pld.requirements.rootSelected(ld, m.Path)
+					var _, ok = pld.LoaderParams.requirements.rootSelected(ld, m.Path)
 					unused = !ok
 				}
-				if unused {
+				if (unused) {
 					fmt.Fprintf(os.Stderr, "unused %s\n", m.Path)
 				}
 			}
 		}
-
-		keep := keepSums(ld, ctx, pld, pld.requirements, loadedZipSumsOnly)
-		compatVersion := pld.TidyCompatibleVersion
-		goVersion := pld.requirements.GoVersion(ld)
-		if compatVersion == "" {
-			if gkver.Compare(goVersion, gkver.GoStrictVersion) < 0 {
-				compatVersion = gkver.Prev(goVersion)
+		var keep = keepSums(ld, ctx, pld, pld.LoaderParams.requirements, loadedZipSumsOnly)
+		var compatVersion = pld.LoaderParams.PackageOpts.TidyCompatibleVersion
+		var goVersion = pld.LoaderParams.requirements.GoVersion(ld)
+		if (compatVersion == "") {
+			if (gover.Compare(goVersion, gover.GoStrictVersion) < 0) {
+				compatVersion = gover.Prev(goVersion)
 			} else {
 				// Starting at GoStrictVersion, we no longer maintain compatibility with
 				// versions older than what is listed in the go.mod file.
 				compatVersion = goVersion
 			}
 		}
-		if gkver.Compare(compatVersion, goVersion) > 0 {
+		if (gover.Compare(compatVersion, goVersion) > 0) {
 			/**
 			 * Each version of the Gecko toolchain knows how to interpret go.mod and
 			 * go.sum files produced by all previous versions, so a compatibility
@@ -511,48 +558,44 @@ func LoadPackages(ld *Loader, ctx context.Context, opts PackageOpts, patterns ..
 			 */
 			compatVersion = goVersion
 		}
-		if compatPruning := pruningForGoVersion(compatVersion); compatPruning != pld.requirements.pruning {
-			compatRS := newRequirements(ld, compatPruning, pld.requirements.rootModules, pld.requirements.direct)
+		var compatPruning = pruningForGoVersion(compatVersion)
+		if (compatPruning != pld.LoaderParams.requirements.pruning) {
+			var compatRS = newRequirements(ld, compatPruning, pld.LoaderParams.requirements.rootModules, pld.LoaderParams.requirements.direct)
 			pld.checkTidyCompatibility(ld, ctx, compatRS, compatVersion)
-
-			for m := range keepSums(ld, ctx, pld, compatRS, loadedZipSumsOnly) {
+			var m: module.Version
+			for (m = range keepSums(ld, ctx, pld, compatRS, loadedZipSumsOnly)) {
 				keep[m] = true
 			}
 		}
-
-		if opts.TidyDiff {
+		if (opts.TidyDiff) {
 			cfg.BuildMod = "readonly"
 			ld.pkgLoader = pld
-			ld.requirements = ld.pkgLoader.requirements
-			currentGoMod, updatedGoMod, _, err := UpdateGoModFromReqs(ld, ctx, WriteOpts{})
-			if err != nil {
+			ld.requirements = ld.pkgLoader.LoaderParams.requirements
+			var currentGoMod, updatedGoMod, _, err = UpdateGoModFromReqs(ld, ctx, WriteOpts{})
+			if (err != null) {
 				base.Fatal(err)
 			}
-			goModDiff := diff.Diff("current/go.mod", currentGoMod, "tidy/go.mod", updatedGoMod)
-
+			var goModDiff = diff.Diff("current/go.mod", currentGoMod, "tidy/go.mod", updatedGoMod)
 			ld.Fetcher().TrimGoSum(keep)
 			// Dropping compatibility for 1.16 may result in a strictly smaller go.sum.
 			// Update the keep map with only the loaded.requirements.
-			if gkver.Compare(compatVersion, "1.16") > 0 {
+			if (gover.Compare(compatVersion, "1.16") > 0) {
 				keep = keepSums(ld, ctx, ld.pkgLoader, ld.requirements, addBuildListZipSums)
 			}
-			currentGoSum, tidyGoSum := ld.fetcher.TidyGoSum(keep)
-			goSumDiff := diff.Diff("current/go.sum", currentGoSum, "tidy/go.sum", tidyGoSum)
-
-			if len(goModDiff) > 0 {
+			var currentGoSum, tidyGoSum = ld.fetcher.TidyGoSum(keep)
+			var goSumDiff = diff.Diff("current/go.sum", currentGoSum, "tidy/go.sum", tidyGoSum)
+			if (len(goModDiff) > 0) {
 				fmt.Println(string(goModDiff))
 				base.SetExitStatus(1)
 			}
-			if len(goSumDiff) > 0 {
+			if (len(goSumDiff) > 0) {
 				fmt.Println(string(goSumDiff))
 				base.SetExitStatus(1)
 			}
 			base.Exit()
 		}
-
-		if !ExplicitWriteGoMod {
+		if (!ExplicitWriteGoMod) {
 			ld.Fetcher().TrimGoSum(keep)
-
 			/**
 			 * commitRequirements below will also call WriteGoSum, but the "keep" map
 			 * we have here could be strictly larger: commitRequirements only commits
@@ -560,16 +603,15 @@ func LoadPackages(ld *Loader, ctx context.Context, opts PackageOpts, patterns ..
 			 * preserve checksums for) additional entities from compatRS, which are
 			 * only needed for compatibility with ld.TidyCompatibleVersion.
 			 */
-			if err := ld.Fetcher().WriteGoSum(ctx, keep, mustHaveCompleteRequirements(ld)); err != nil {
+			var err = ld.Fetcher().WriteGoSum(ctx, keep, mustHaveCompleteRequirements(ld))
+			if (err != null) {
 				base.Fatal(err)
 			}
 		}
 	}
-
-	if opts.TidyDiff && !opts.Tidy {
+	if (opts.TidyDiff && !opts.Tidy) {
 		panic("TidyDiff is set but Tidy is not.")
 	}
-
 	/**
 	 * Success! Update go.mod and go.sum (if needed) and return the results.
 	 * We'll skip updating if ExplicitWriteGoMod is true (the caller has opted
@@ -577,32 +619,31 @@ func LoadPackages(ld *Loader, ctx context.Context, opts PackageOpts, patterns ..
 	 * command wants to examine the package graph as-is).
 	 */
 	ld.pkgLoader = pld
-	ld.requirements = ld.pkgLoader.requirements
-
-	for _, pkg := range pld.pkgs {
-		if !pkg.isTest() {
+	ld.requirements = ld.pkgLoader.LoaderParams.requirements
+	var pkg: *LoadPkg
+	for (_, pkg = range pld.pkgs) {
+		if (!pkg.isTest()) {
 			loadedPackages = append(loadedPackages, pkg.path)
 		}
 	}
 	sort.Strings(loadedPackages)
-
-	if !ExplicitWriteGoMod && opts.ResolveMissingImports {
-		if err := commitRequirements(ld, ctx, WriteOpts{}); err != nil {
+	if (!ExplicitWriteGoMod && opts.ResolveMissingImports) {
+		var err = commitRequirements(ld, ctx, WriteOpts{})
+		if (err != null) {
 			base.Fatal(err)
 		}
 	}
-
 	return matches, loadedPackages
 }
 
 // matchLocalDirs is like m.MatchDirs, but tries to avoid scanning directories
 // outside of the standard library and active modules.
-func matchLocalDirs(ld *Loader, ctx context.Context, modRoots []string, m *search.Match, rs *Requirements) {
-	if !m.IsLocal() {
+func matchLocalDirs(ld: *Loader, ctx: context.Context, modRoots: []string, m: *search.Match, rs: *Requirements) {
+	if (!m.IsLocal()) {
 		panic(fmt.Sprintf("internal error: resolveLocalDirs on non-local pattern %s", m.Pattern()))
 	}
-
-	if i := strings.Index(m.Pattern(), "..."); i >= 0 {
+	var i = strings.Index(m.Pattern(), "...")
+	if (i >= 0) {
 		/**
 		 * The pattern is local, but it is a wildcard. Its packages will
 		 * only resolve to paths if they are inside of the standard
@@ -610,28 +651,26 @@ func matchLocalDirs(ld *Loader, ctx context.Context, modRoots []string, m *searc
 		 * module. Verify that before we walk the filesystem: a filesystem
 		 * walk in a directory like /var or /etc can be very expensive!
 		 */
-		dir := filepath.Dir(filepath.Clean(m.Pattern()[:i+3]))
-		absDir := mkAbs(base.Cwd(), dir)
-
-		modRoot := findModuleRoot(absDir)
-		if !slices.Contains(modRoots, modRoot) && search.InDir(absDir, cfg.GKROOTsrc) == "" && pathInModuleCache(ld, ctx, absDir, rs) == "" {
+		var dir = filepath.Dir(filepath.Clean(m.Pattern()[:i+3]))
+		var absDir = mkAbs(base.Cwd(), dir)
+		var modRoot = findModuleRoot(absDir)
+		if (!slices.Contains(modRoots, modRoot) && search.InDir(absDir, cfg.GOROOTsrc) == "" && pathInModuleCache(ld, ctx, absDir, rs) == "") {
 			m.Dirs = []string{}
-			scope := "main module or its selected dependencies"
-			if ld.inWorkspaceMode() {
+			var scope = "main module or its selected dependencies"
+			if (ld.inWorkspaceMode()) {
 				scope = "modules listed in go.work or their selected dependencies"
 			}
 			m.AddError(fmt.Errorf("directory prefix %s does not contain %s", base.ShortPath(absDir), scope))
 			return
 		}
 	}
-
 	m.MatchDirs(modRoots)
 }
 
 // resolveLocalPackage resolves a filesystem path to a package path.
-func resolveLocalPackage(ld *Loader, ctx context.Context, absDir string, rs *Requirements) (string, error) {
-	bp, err := cfg.BuildContext.ImportDir(absDir, 0)
-	if err != nil && (bp == nil || len(bp.IgnoredGoFiles) == 0) {
+func resolveLocalPackage(ld: *Loader, ctx: context.Context, absDir: string, rs: *Requirements): (outResult: string, errResult: error) {
+	var bp, err = cfg.BuildContext.ImportDir(absDir, 0)
+	if (err != null && (bp == null || len(bp.IgnoredGoFiles) == 0)) {
 		/**
 		 * github.com/TheKingDevs/gecko/issue/32917: We should resolve a relative path to a
 		 * package path only if the relative path actually contains the code
@@ -641,15 +680,17 @@ func resolveLocalPackage(ld *Loader, ctx context.Context, absDir string, rs *Req
 		 * the package does not exist.
 		 * Other errors may affect package loading, but not resolution.
 		 */
-		if _, err := fsys.Stat(absDir); err != nil {
-			if os.IsNotExist(err) {
+		var _, err = fsys.Stat(absDir)
+		if (err != null) {
+			if (os.IsNotExist(err)) {
 				// Canonicalize OS-specific errors to errDirectoryNotFound so that error
 				// messages will be easier for users to search for.
 				return "", &fs.PathError{Op: "stat", Path: absDir, Err: errDirectoryNotFound}
 			}
 			return "", err
 		}
-		if _, noGo := err.(*build.NoGoError); noGo {
+		var _, noGo = err.(*build.NoGoError)
+		if (noGo) {
 			/**
 			 * A directory that does not contain any Gecko source files — even ignored
 			 * ones! — is not a Gecko package, and we can't resolve it to a package
@@ -663,12 +704,11 @@ func resolveLocalPackage(ld *Loader, ctx context.Context, absDir string, rs *Req
 			return "", err
 		}
 	}
-
 	return localPackagePath(ld, ctx, absDir, rs)
 }
 
-func mkAbs(wd, path string) string {
-	if filepath.IsAbs(path) {
+func mkAbs(wd: string, path: string): string {
+	if (filepath.IsAbs(path)) {
 		return filepath.Clean(path)
 	}
 	return filepath.Join(wd, path)
@@ -676,44 +716,45 @@ func mkAbs(wd, path string) string {
 
 // localPackagePath resolves an absolute filesystem path to a package path.
 // The caller must have already verified that absDir contains a package.
-func localPackagePath(ld *Loader, ctx context.Context, absDir string, rs *Requirements) (string, error) {
-	for _, mod := range ld.MainModules.Versions() {
-		modRoot := ld.MainModules.ModRoot(mod)
-		if modRoot != "" && absDir == modRoot {
-			if absDir == cfg.GKROOTsrc {
+func localPackagePath(ld: *Loader, ctx: context.Context, absDir: string, rs: *Requirements): (outResult: string, errResult: error) {
+	var mod: module.Version
+	for (_, mod = range ld.MainModules.Versions()) {
+		var modRoot = ld.MainModules.ModRoot(mod)
+		if (modRoot != "" && absDir == modRoot) {
+			if (absDir == cfg.GOROOTsrc) {
 				return "", errPkgIsGorootSrc
 			}
-			return ld.MainModules.PathPrefix(mod), nil
+			return ld.MainModules.PathPrefix(mod), null
 		}
 	}
-
 	/**
 	 * Note: The checks for @ here are just to avoid misinterpreting
 	 * the module cache directories (formerly GKPATH/src/mod/foo@v1.5.2/bar).
 	 * It's not strictly necessary but helpful to keep the checks.
 	 */
-	var pkgNotFoundErr error
-	pkgNotFoundLongestPrefix := ""
-	for _, mainModule := range ld.MainModules.Versions() {
-		modRoot := ld.MainModules.ModRoot(mainModule)
-		if modRoot != "" && str.HasFilePathPrefix(absDir, modRoot) && !strings.Contains(absDir[len(modRoot):], "@") {
-			suffix := filepath.ToSlash(str.TrimFilePathPrefix(absDir, modRoot))
-			if pkg, found := strings.CutPrefix(suffix, "vendor/"); found {
-				if cfg.BuildMod != "vendor" {
+	var pkgNotFoundErr: error
+	var pkgNotFoundLongestPrefix = ""
+	var mainModule: module.Version
+	for (_, mainModule = range ld.MainModules.Versions()) {
+		var modRoot = ld.MainModules.ModRoot(mainModule)
+		if (modRoot != "" && str.HasFilePathPrefix(absDir, modRoot) && !strings.Contains(absDir[len(modRoot):], "@")) {
+			var suffix = filepath.ToSlash(str.TrimFilePathPrefix(absDir, modRoot))
+			var pkg, found = strings.CutPrefix(suffix, "vendor/")
+			if (found) {
+				if (cfg.BuildMod != "vendor") {
 					return "", fmt.Errorf("without -mod=vendor, directory %s has no package path", absDir)
 				}
-
 				readVendorList(VendorDir(ld))
-				if _, ok := vendorPkgModule[pkg]; !ok {
+				var _, ok = vendorPkgModule[pkg]
+				if (!ok) {
 					return "", fmt.Errorf("directory %s is not a package listed in vendor/modules.txt", absDir)
 				}
-				return pkg, nil
+				return pkg, null
 			}
-
-			mainModulePrefix := ld.MainModules.PathPrefix(mainModule)
-			if mainModulePrefix == "" {
-				pkg := suffix
-				if pkg == "builtin" {
+			var mainModulePrefix = ld.MainModules.PathPrefix(mainModule)
+			if (mainModulePrefix == "") {
+				var pkg = suffix
+				if (pkg == "builtin") {
 					/**
 					 * "builtin" is a pseudo-package with a real source file.
 					 * It's not included in "std", so it shouldn't resolve from "."
@@ -721,111 +762,114 @@ func localPackagePath(ld *Loader, ctx context.Context, absDir string, rs *Requir
 					 */
 					return "", errPkgIsBuiltin
 				}
-				return pkg, nil
+				return pkg, null
 			}
-
-			pkg := pathpkg.Join(mainModulePrefix, suffix)
-			if _, ok, err := dirInModule(pkg, mainModulePrefix, modRoot, true); err != nil {
+			pkg = pathpkg.Join(mainModulePrefix, suffix)
+			var _, ok, err = dirInModule(pkg, mainModulePrefix, modRoot, true)
+			if (err != null) {
 				return "", err
-			} else if !ok {
+			} else if (!ok) {
 				/**
 				 * This main module could contain the directory but doesn't. Other main
 				 * modules might contain the directory, so wait till we finish the loop
 				 * to see if another main module contains directory. But if not,
 				 * return an error.
 				 */
-				if len(mainModulePrefix) > len(pkgNotFoundLongestPrefix) {
+				if (len(mainModulePrefix) > len(pkgNotFoundLongestPrefix)) {
 					pkgNotFoundLongestPrefix = mainModulePrefix
 					pkgNotFoundErr = &PackageNotInModuleError{MainModules: []module.Version{mainModule}, Pattern: pkg}
 				}
 				continue
 			}
-			return pkg, nil
+			return pkg, null
 		}
 	}
-	if pkgNotFoundErr != nil {
+	if (pkgNotFoundErr != null) {
 		return "", pkgNotFoundErr
 	}
-
-	if sub := search.InDir(absDir, cfg.GKROOTsrc); sub != "" && sub != "." && !strings.Contains(sub, "@") {
-		pkg := filepath.ToSlash(sub)
-		if pkg == "builtin" {
+	var sub = search.InDir(absDir, cfg.GOROOTsrc)
+	if (sub != "" && sub != "." && !strings.Contains(sub, "@")) {
+		var pkg = filepath.ToSlash(sub)
+		if (pkg == "builtin") {
 			return "", errPkgIsBuiltin
 		}
-		return pkg, nil
+		return pkg, null
 	}
-
-	pkg := pathInModuleCache(ld, ctx, absDir, rs)
-	if pkg == "" {
-		dirstr := fmt.Sprintf("directory %s", base.ShortPath(absDir))
-		if dirstr == "directory ." {
+	var pkg = pathInModuleCache(ld, ctx, absDir, rs)
+	if (pkg == "") {
+		var dirstr = fmt.Sprintf("directory %s", base.ShortPath(absDir))
+		if (dirstr == "directory .") {
 			dirstr = "current directory"
 		}
-		if ld.inWorkspaceMode() {
-			if mr := findModuleRoot(absDir); mr != "" {
+		if (ld.inWorkspaceMode()) {
+			var mr = findModuleRoot(absDir)
+			if (mr != "") {
 				return "", fmt.Errorf("%s is contained in a module that is not one of the workspace modules listed in go.work. You can add the module to the workspace using:\n\tgo work use %s", dirstr, base.ShortPath(mr))
 			}
 			return "", fmt.Errorf("%s outside modules listed in go.work or their selected dependencies", dirstr)
 		}
 		return "", fmt.Errorf("%s outside main module or its selected dependencies", dirstr)
 	}
-	return pkg, nil
+	return pkg, null
 }
 
 var (
 	errDirectoryNotFound = errors.New("directory not found")
-	errPkgIsGorootSrc    = errors.New("GKROOT/src is not an importable package")
-	errPkgIsBuiltin      = errors.New(`"builtin" is a pseudo-package, not an importable package`)
+	errPkgIsGorootSrc = errors.New("GOROOT/src is not an importable package")
+	errPkgIsBuiltin = errors.New(`"builtin" is a pseudo-package, not an importable package`)
+
 )
 
 // pathInModuleCache returns the import path of the directory dir,
 // if dir is in the module cache copy of a module in our build list.
-func pathInModuleCache(ld *Loader, ctx context.Context, dir string, rs *Requirements) string {
-	tryMod := func(m module.Version) (string, bool) {
-		if gkver.IsToolchain(m.Path) {
+func pathInModuleCache(ld: *Loader, ctx: context.Context, dir: string, rs: *Requirements): string {
+	var tryMod = func(m: module.Version): (outResult: string, okResult: boolean) {
+		if (gover.IsToolchain(m.Path)) {
 			return "", false
 		}
-		var root string
-		var err error
-		if repl := Replacement(ld, m); repl.Path != "" && repl.Version == "" {
+		var root: string
+		var err: error
+		var repl = Replacement(ld, m)
+		if (repl.Path != "" && repl.Version == "") {
 			root = repl.Path
-			if !filepath.IsAbs(root) {
+			if (!filepath.IsAbs(root)) {
 				root = filepath.Join(replaceRelativeTo(ld), root)
 			}
-		} else if repl.Path != "" {
+		} else if (repl.Path != "") {
 			root, err = modfetch.DownloadDir(ctx, repl)
 		} else {
 			root, err = modfetch.DownloadDir(ctx, m)
 		}
-		if err != nil {
+		if (err != null) {
 			return "", false
 		}
 
-		sub := search.InDir(dir, root)
-		if sub == "" {
+		var sub = search.InDir(dir, root)
+		if (sub == "") {
 			return "", false
 		}
 		sub = filepath.ToSlash(sub)
-		if strings.Contains(sub, "/vendor/") || strings.HasPrefix(sub, "vendor/") || strings.Contains(sub, "@") {
+		if (strings.Contains(sub, "/vendor/") || strings.HasPrefix(sub, "vendor/") || strings.Contains(sub, "@")) {
 			return "", false
 		}
 
 		return pathpkg.Join(m.Path, filepath.ToSlash(sub)), true
 	}
-
-	if rs.pruning == pruned {
-		for _, m := range rs.rootModules {
-			if v, _ := rs.rootSelected(ld, m.Path); v != m.Version {
+	if (rs.pruning == pruned) {
+		var m: module.Version
+		for (_, m = range rs.rootModules) {
+			var v, _ = rs.rootSelected(ld, m.Path)
+			if (v != m.Version) {
 				continue // m is a root, but we have a higher root for the same path.
 			}
-			if importPath, ok := tryMod(m); ok {
+			var importPath, ok = tryMod(m)
+			if (ok) {
 				// checkMultiplePaths ensures that a module can be used for at most one
 				// requirement, so this must be it.
 				return importPath
 			}
 		}
 	}
-
 	/**
 	 * None of the roots contained dir, or the graph is unpruned (so we don't want
 	 * to distinguish between roots and transitive dependencies). Either way,
@@ -835,13 +879,13 @@ func pathInModuleCache(ld *Loader, ctx context.Context, dir string, rs *Requirem
 	 * versions of root modules may differ from what we already checked above.
 	 * Re-check those paths too.
 	 */
-
-	mg, _ := rs.Graph(ld, ctx)
-	var importPath string
-	for _, m := range mg.BuildList() {
-		var found bool
+	var mg, _ = rs.Graph(ld, ctx)
+	var importPath: string
+	var m: module.Version
+	for (_, m = range mg.BuildList()) {
+		var found: boolean
 		importPath, found = tryMod(m)
-		if found {
+		if (found) {
 			break
 		}
 	}
@@ -857,32 +901,32 @@ func pathInModuleCache(ld *Loader, ctx context.Context, dir string, rs *Requirem
  * TODO(bcmills): Silencing errors seems off. Take a closer look at this and
  * figure out what the error-reporting actually ought to be.
  */
-func ImportFromFiles(ld *Loader, ctx context.Context, gofiles []string) {
-	rs := LoadModFile(ld, ctx)
+export ImportFromFiles
 
-	tags := imports.Tags()
-	imports, testImports, err := imports.ScanFiles(gofiles, tags)
-	if err != nil {
+func ImportFromFiles(ld: *Loader, ctx: context.Context, gofiles: []string) {
+	var rs = LoadModFile(ld, ctx)
+	var tags = imports.Tags()
+	var imports, testImports, err = imports.ScanFiles(gofiles, tags)
+	if (err != null) {
 		base.Fatal(err)
 	}
-
-	ld.pkgLoader = loadFromRoots(ld, ctx, loaderParams{
+	ld.pkgLoader = loadFromRoots(ld, ctx, LoaderParams{
 		PackageOpts: PackageOpts{
 			Tags:                  tags,
 			ResolveMissingImports: true,
 			SilencePackageErrors:  true,
 		},
 		requirements: rs,
-		listRoots: func(*Requirements) (roots []string) {
+		listRoots: func(_: *Requirements): (roots: []string) {
 			roots = append(roots, imports...)
 			roots = append(roots, testImports...)
 			return roots
 		},
 	})
-	ld.requirements = ld.pkgLoader.requirements
-
-	if !ExplicitWriteGoMod {
-		if err := commitRequirements(ld, ctx, WriteOpts{}); err != nil {
+	ld.requirements = ld.pkgLoader.LoaderParams.requirements
+	if (!ExplicitWriteGoMod) {
+		var err = commitRequirements(ld, ctx, WriteOpts{})
+		if (err != null) {
 			base.Fatal(err)
 		}
 	}
@@ -890,33 +934,34 @@ func ImportFromFiles(ld *Loader, ctx context.Context, gofiles []string) {
 
 // DirImportPath returns the effective import path for dir,
 // provided it is within a main module, or else returns ".".
-func (mms *MainModuleSet) DirImportPath(ld *Loader, ctx context.Context, dir string) (path string, m module.Version) {
-	if !ld.HasModRoot() {
+export DirImportPath
+
+func (mms: *MainModuleSet) DirImportPath(ld: *Loader, ctx: context.Context, dir: string): (path: string, m: module.Version) {
+	if (!ld.HasModRoot()) {
 		return ".", module.Version{}
 	}
 	LoadModFile(ld, ctx) // Sets targetPrefix.
-
-	if !filepath.IsAbs(dir) {
+	if (!filepath.IsAbs(dir)) {
 		dir = filepath.Join(base.Cwd(), dir)
 	} else {
 		dir = filepath.Clean(dir)
 	}
-
-	var longestPrefix string
-	var longestPrefixPath string
-	var longestPrefixVersion module.Version
-	for _, v := range mms.Versions() {
-		modRoot := mms.ModRoot(v)
-		if dir == modRoot {
+	var longestPrefix: string
+	var longestPrefixPath: string
+	var longestPrefixVersion: module.Version
+	var v: module.Version
+	for (_, v = range mms.Versions()) {
+		var modRoot = mms.ModRoot(v)
+		if (dir == modRoot) {
 			return mms.PathPrefix(v), v
 		}
-		if str.HasFilePathPrefix(dir, modRoot) {
-			pathPrefix := ld.MainModules.PathPrefix(v)
-			if pathPrefix > longestPrefix {
+		if (str.HasFilePathPrefix(dir, modRoot)) {
+			var pathPrefix = ld.MainModules.PathPrefix(v)
+			if (pathPrefix > longestPrefix) {
 				longestPrefix = pathPrefix
 				longestPrefixVersion = v
-				suffix := filepath.ToSlash(str.TrimFilePathPrefix(dir, modRoot))
-				if strings.HasPrefix(suffix, "vendor/") {
+				var suffix = filepath.ToSlash(str.TrimFilePathPrefix(dir, modRoot))
+				if (strings.HasPrefix(suffix, "vendor/")) {
 					longestPrefixPath = suffix[len("vendor/"):]
 					continue
 				}
@@ -924,17 +969,18 @@ func (mms *MainModuleSet) DirImportPath(ld *Loader, ctx context.Context, dir str
 			}
 		}
 	}
-	if len(longestPrefix) > 0 {
+	if (len(longestPrefix) > 0) {
 		return longestPrefixPath, longestPrefixVersion
 	}
-
 	return ".", module.Version{}
 }
 
 // PackageModule returns the module providing the package named by the import path.
-func (ld *Loader) PackageModule(path string) module.Version {
-	pkg, ok := ld.pkgLoader.pkgCache.Get(path)
-	if !ok {
+export PackageModule
+
+func (ld: *Loader) PackageModule(path: string): module.Version {
+	var pkg, ok = ld.pkgLoader.pkgCache.Get(path)
+	if (!ok) {
 		return module.Version{}
 	}
 	return pkg.mod
@@ -946,16 +992,17 @@ func (ld *Loader) PackageModule(path string) module.Version {
  * Lookup requires that one of the Load functions in this package has already
  * been called.
  */
-func Lookup(ld *Loader, parentPath string, parentIsStd bool, path string) (dir, realPath string, err error) {
-	if path == "" {
+export Lookup
+
+func Lookup(ld: *Loader, parentPath: string, parentIsStd: boolean, path: string): (dir: string, realPath: string, err: error) {
+	if (path == "") {
 		panic("Lookup called with empty package path")
 	}
-
-	if parentIsStd {
+	if (parentIsStd) {
 		path = ld.pkgLoader.stdVendor(ld, parentPath, path)
 	}
-	pkg, ok := ld.pkgLoader.pkgCache.Get(path)
-	if !ok {
+	var pkg, ok = ld.pkgLoader.pkgCache.Get(path)
+	if (!ok) {
 		/**
 		 * The loader should have found all the relevant paths.
 		 * There are a few exceptions, though:
@@ -966,9 +1013,9 @@ func Lookup(ld *Loader, parentPath string, parentIsStd bool, path string) (dir, 
 		 * 	- because we ignore appengine/* in the module loader,
 		 * 	  the dependencies of any actual appengine/* library end up here.
 		 */
-		dir := findStandardImportPath(path)
-		if dir != "" {
-			return dir, path, nil
+		var dir = findStandardImportPath(path)
+		if (dir != "") {
+			return dir, path, null
 		}
 		return "", "", errMissing
 	}
@@ -981,8 +1028,12 @@ func Lookup(ld *Loader, parentPath string, parentIsStd bool, path string) (dir, 
  * checking that the packages are available in the module set,
  * and updating the module set if needed.
  */
-type packageLoader struct {
-	loaderParams
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported packageLoader type, as before the migration.
+export LoaderParams
+
+interface PackageLoader {
+	LoaderParams: LoaderParams
 
 	/**
 	 * allClosesOverTests indicates whether the "all" pattern includes
@@ -990,65 +1041,70 @@ type packageLoader struct {
 	 * (Otherwise — as in Gecko 1.16+ — the "all" pattern includes only the packages
 	 * transitively *imported by* the packages and tests in the main module.)
 	 */
-	allClosesOverTests bool
+	allClosesOverTests: boolean
 
 	// skipImportModFiles indicates whether we may skip loading go.mod files
 	// for imported packages (as in 'gecko mod tidy' in Gecko 1.17–1.20).
-	skipImportModFiles bool
+	skipImportModFiles: boolean
 
-	work *par.Queue
+	work: *par.Queue
 
 	// reset on each iteration
-	roots    []*loadPkg
-	pkgCache *par.Cache[string, *loadPkg]
-	pkgs     []*loadPkg // transitive closure of loaded packages and tests; populated in buildStacks
+	roots: []*LoadPkg
+	pkgCache: *par.Cache[string, *LoadPkg]
+	pkgs: []*LoadPkg // transitive closure of loaded packages and tests; populated in buildStacks
 }
 
 // loaderParams configure the packages loaded by, and the properties reported
 // by, a loader instance.
-type loaderParams struct {
-	PackageOpts
-	requirements *Requirements
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported loaderParams type, as before the migration.
+export PackageOpts
 
-	allPatternIsRoot bool // Is the "all" pattern an additional root?
+interface LoaderParams {
+	PackageOpts: PackageOpts
+	requirements: *Requirements
 
-	listRoots func(rs *Requirements) []string
+	allPatternIsRoot: boolean // Is the "all" pattern an additional root?
+
+	listRoots: func(rs: *Requirements): []string
 }
 
-func (pld *packageLoader) reset() {
+func (pld: *PackageLoader) reset() {
 	select {
-	case <-pld.work.Idle():
-	default:
+	case <-pld.work.Idle(): {
+	}
+	default: {
 		panic("loader.reset when not idle")
 	}
-
-	pld.roots = nil
-	pld.pkgCache = new(par.Cache[string, *loadPkg])
-	pld.pkgs = nil
+	}
+	pld.roots = null
+	pld.pkgCache = new(par.Cache[string, *LoadPkg])
+	pld.pkgs = null
 }
 
 // error reports an error via either os.Stderr or base.Error,
 // according to whether ld.AllowErrors is set.
-func (pld *packageLoader) error(err error) {
-	if pld.AllowErrors {
+func (pld: *PackageLoader) error(err: error) {
+	if (pld.LoaderParams.PackageOpts.AllowErrors) {
 		fmt.Fprintf(os.Stderr, "go: %v\n", err)
-	} else if pld.Switcher != nil {
-		pld.Switcher.Error(err)
+	} else if (pld.LoaderParams.PackageOpts.Switcher != null) {
+		pld.LoaderParams.PackageOpts.Switcher.Error(err)
 	} else {
 		base.Error(err)
 	}
 }
 
 // switchIfErrors switches toolchains if a switch is needed.
-func (pld *packageLoader) switchIfErrors(ctx context.Context) {
-	if pld.Switcher != nil {
-		pld.Switcher.Switch(ctx)
+func (pld: *PackageLoader) switchIfErrors(ctx: context.Context) {
+	if (pld.LoaderParams.PackageOpts.Switcher != null) {
+		pld.LoaderParams.PackageOpts.Switcher.Switch(ctx)
 	}
 }
 
 // exitIfErrors switches toolchains if a switch is needed
 // or else exits if any errors have been reported.
-func (pld *packageLoader) exitIfErrors(ctx context.Context) {
+func (pld: *PackageLoader) exitIfErrors(ctx: context.Context) {
 	pld.switchIfErrors(ctx)
 	base.ExitIfErrors()
 }
@@ -1058,41 +1114,44 @@ func (pld *packageLoader) exitIfErrors(ctx context.Context) {
  * requirements: ld.TidyGoVersion if set, or ld.requirements.GoVersion()
  * otherwise.
  */
-func (pld *packageLoader) goVersion(ld *Loader) string {
-	if pld.TidyGoVersion != "" {
-		return pld.TidyGoVersion
+func (pld: *PackageLoader) goVersion(ld: *Loader): string {
+	if (pld.LoaderParams.PackageOpts.TidyGoVersion != "") {
+		return pld.LoaderParams.PackageOpts.TidyGoVersion
 	}
-	return pld.requirements.GoVersion(ld)
+	return pld.LoaderParams.requirements.GoVersion(ld)
 }
 
 // A loadPkg records information about a single loaded package.
-type loadPkg struct {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported loadPkg type, as before the migration.
+interface LoadPkg {
 	// Populated at construction time:
-	path   string // import path
-	testOf *loadPkg
+	path: string // import path
+	testOf: *LoadPkg
 
 	// Populated at construction time and updated by (*packageLoader).applyPkgFlags:
-	flags atomicLoadPkgFlags
+	flags: AtomicLoadPkgFlags
 
 	// Populated by (*packageLoader).load:
-	mod         module.Version // module providing package
-	dir         string         // directory containing source code
-	err         error          // error loading package
-	imports     []*loadPkg     // packages imported by this one
-	testImports []string       // test-only imports, saved for use by pkg.test.
-	inStd       bool
-	altMods     []module.Version // modules that could have contained the package but did not
+	mod: module.Version // module providing package
+	dir: string         // directory containing source code
+	err: error          // error loading package
+	imports: []*LoadPkg     // packages imported by this one
+	testImports: []string       // test-only imports, saved for use by pkg.test.
+	inStd: boolean
+	altMods: []module.Version         // modules that could have contained the package but did not
+	vetEnableDecls: map[string]*vetfile.Decl // pkgpath -> go.vet decl (GOEXPERIMENT=vetfiles) that caused it to become a dependency
 
 	// Populated by (*packageLoader).pkgTest:
-	testOnce sync.Once
-	test     *loadPkg
+	testOnce: sync.Once
+	test: *LoadPkg
 
 	// Populated by postprocessing in (*packageLoader).buildStacks:
-	stack *loadPkg // package importing this one in minimal import stack for this pkg
+	stack: *LoadPkg // package importing this one in minimal import stack for this pkg
 }
 
 // loadPkgFlags is a set of flags tracking metadata about a package.
-type loadPkgFlags int8
+type loadPkgFlags (int8)
 
 const (
 	/**
@@ -1107,7 +1166,7 @@ const (
 	 * imports to be in "all" (such as when the test is itself within the main
 	 * module, or when ld.allClosesOverTests is true).
 	 */
-	pkgInAll loadPkgFlags = 1 << iota
+	pkgInAll: loadPkgFlags = 1 << iota
 
 	/**
 	 * pkgIsRoot indicates that the package matches one of the root package
@@ -1132,17 +1191,20 @@ const (
 	// pkgImportsLoaded indicates that the imports and testImports fields of a
 	// loadPkg have been populated.
 	pkgImportsLoaded
+
 )
 
 // has reports whether all of the flags in cond are set in f.
-func (f loadPkgFlags) has(cond loadPkgFlags) bool {
+func (f: loadPkgFlags) has(cond: loadPkgFlags): boolean {
 	return f&cond == cond
 }
 
 // An atomicLoadPkgFlags stores a loadPkgFlags for which individual flags can be
 // added atomically.
-type atomicLoadPkgFlags struct {
-	bits atomic.Int32
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported atomicLoadPkgFlags type, as before the migration.
+interface AtomicLoadPkgFlags {
+	bits: atomic.Int32
 }
 
 /**
@@ -1151,30 +1213,30 @@ type atomicLoadPkgFlags struct {
  * update returns the previous flag state so that the caller may determine which
  * flags were newly-set.
  */
-func (af *atomicLoadPkgFlags) update(flags loadPkgFlags) (old loadPkgFlags) {
-	for {
-		old := af.bits.Load()
-		new := old | int32(flags)
-		if new == old || af.bits.CompareAndSwap(old, new) {
+func (af: *AtomicLoadPkgFlags) update(flags: loadPkgFlags): (old: loadPkgFlags) {
+	for () {
+		var old = af.bits.Load()
+		var new = old | int32(flags)
+		if (new == old || af.bits.CompareAndSwap(old, new)) {
 			return loadPkgFlags(old)
 		}
 	}
 }
 
 // has reports whether all of the flags in cond are set in af.
-func (af *atomicLoadPkgFlags) has(cond loadPkgFlags) bool {
+func (af: *AtomicLoadPkgFlags) has(cond: loadPkgFlags): boolean {
 	return loadPkgFlags(af.bits.Load())&cond == cond
 }
 
 // isTest reports whether pkg is a test of another package.
-func (pkg *loadPkg) isTest() bool {
-	return pkg.testOf != nil
+func (pkg: *LoadPkg) isTest(): boolean {
+	return pkg.testOf != null
 }
 
 // fromExternalModule reports whether pkg was loaded from a module other than
 // the main module.
-func (pkg *loadPkg) fromExternalModule(ld *Loader) bool {
-	if pkg.mod.Path == "" {
+func (pkg: *LoadPkg) fromExternalModule(ld: *Loader): boolean {
+	if (pkg.mod.Path == "") {
 		return false // loaded from the standard library, not a module
 	}
 	return !ld.MainModules.Contains(pkg.mod.Path)
@@ -1190,13 +1252,12 @@ var errMissing = errors.New("cannot find package")
  * expanded to the full set of packages by tracing imports (and possibly tests)
  * as needed.
  */
-func loadFromRoots(ld *Loader, ctx context.Context, params loaderParams) *packageLoader {
-	pld := &packageLoader{
-		loaderParams: params,
-		work:         par.NewQueue(runtime.GKMAXPROCS(0)),
+func loadFromRoots(ld: *Loader, ctx: context.Context, params: LoaderParams): *PackageLoader {
+	var pld = &PackageLoader{
+		LoaderParams: params,
+		work:         par.NewQueue(runtime.GOMAXPROCS(0)),
 	}
-
-	if pld.requirements.pruning == unpruned {
+	if (pld.LoaderParams.requirements.pruning == unpruned) {
 		/**
 		 * If the module graph does not support pruning, we assume that we will need
 		 * the full module graph in order to load package dependencies.
@@ -1207,21 +1268,20 @@ func loadFromRoots(ld *Loader, ctx context.Context, params loaderParams) *packag
 		 * spot-checks in modules that do not maintain the expanded go.mod
 		 * requirements needed for graph pruning.
 		 */
-		var err error
-		pld.requirements, _, err = expandGraph(ld, ctx, pld.requirements)
-		if err != nil {
+		var err: error
+		pld.LoaderParams.requirements, _, err = expandGraph(ld, ctx, pld.LoaderParams.requirements)
+		if (err != null) {
 			pld.error(err)
 		}
 	}
 	pld.exitIfErrors(ctx)
+	var updateGoVersion = func() {
+		var goVersion = pld.goVersion(ld)
 
-	updateGoVersion := func() {
-		goVersion := pld.goVersion(ld)
-
-		if pld.requirements.pruning != workspace {
-			var err error
-			pld.requirements, err = convertPruning(ld, ctx, pld.requirements, pruningForGoVersion(goVersion))
-			if err != nil {
+		if (pld.LoaderParams.requirements.pruning != workspace) {
+			var err: error
+			pld.LoaderParams.requirements, err = convertPruning(ld, ctx, pld.LoaderParams.requirements, pruningForGoVersion(goVersion))
+			if (err != null) {
 				pld.error(err)
 				pld.exitIfErrors(ctx)
 			}
@@ -1232,26 +1292,23 @@ func loadFromRoots(ld *Loader, ctx context.Context, params loaderParams) *packag
 		 * dependencies of external packages, avoid loading those files in the first
 		 * place.
 		 */
-		pld.skipImportModFiles = pld.Tidy && gkver.Compare(goVersion, gkver.TidyGoModSumVersion) < 0
+		pld.skipImportModFiles = pld.LoaderParams.PackageOpts.Tidy && gover.Compare(goVersion, gover.TidyGoModSumVersion) < 0
 
 		// If the module's gecko version explicitly predates the change in "all" for
 		// graph pruning, continue to use the older interpretation.
-		pld.allClosesOverTests = gkver.Compare(goVersion, gkver.NarrowAllVersion) < 0 && !pld.UseVendorAll
+		pld.allClosesOverTests = gover.Compare(goVersion, gover.NarrowAllVersion) < 0 && !pld.LoaderParams.PackageOpts.UseVendorAll
 	}
-
-	for {
+	for () {
 		pld.reset()
 		updateGoVersion()
-
 		/**
 		 * Load the root packages and their imports.
 		 * Note: the returned roots can change on each iteration,
 		 * since the expansion of package patterns depends on the
 		 */
 		// build list we're using.
-		rootPkgs := pld.listRoots(pld.requirements)
-
-		if pld.requirements.pruning == pruned && cfg.BuildMod == "mod" {
+		var rootPkgs = pld.LoaderParams.listRoots(pld.LoaderParams.requirements)
+		if (pld.LoaderParams.requirements.pruning == pruned && cfg.BuildMod == "mod") {
 			/**
 			 * Before we start loading transitive imports of packages, locate all of
 			 * the root packages and promote their containing modules to root modules
@@ -1260,8 +1317,8 @@ func loadFromRoots(ld *Loader, ctx context.Context, params loaderParams) *packag
 			 * versions of all transitive imports on the first try and complete
 			 * loading in a single iteration.
 			 */
-			changedBuildList := pld.preloadRootModules(ld, ctx, rootPkgs)
-			if changedBuildList {
+			var changedBuildList = pld.preloadRootModules(ld, ctx, rootPkgs)
+			if (changedBuildList) {
 				/**
 				 * The build list has changed, so the set of root packages may have also
 				 * changed. Start over to pick up the changes. (Preloading roots is much
@@ -1272,16 +1329,15 @@ func loadFromRoots(ld *Loader, ctx context.Context, params loaderParams) *packag
 				continue
 			}
 		}
-
-		inRoots := map[*loadPkg]bool{}
-		for _, path := range rootPkgs {
-			root := pld.pkg(ld, ctx, path, pkgIsRoot)
-			if !inRoots[root] {
+		var inRoots = map[*LoadPkg]boolean{}
+		var path: string
+		for (_, path = range rootPkgs) {
+			var root = pld.pkg(ld, ctx, path, pkgIsRoot)
+			if (!inRoots[root]) {
 				pld.roots = append(pld.roots, root)
 				inRoots[root] = true
 			}
 		}
-
 		/**
 		 * ld.pkg adds imported packages to the work queue and calls applyPkgFlags,
 		 * which adds tests (and test dependencies) as needed.
@@ -1289,16 +1345,14 @@ func loadFromRoots(ld *Loader, ctx context.Context, params loaderParams) *packag
 		 * When all of the work in the queue has completed, we'll know that the
 		 * transitive closure of dependencies has been loaded.
 		 */
-		<-pld.work.Idle()
-
+		_ = <-pld.work.Idle()
 		pld.buildStacks()
-
-		changed, err := pld.updateRequirements(ld, ctx)
-		if err != nil {
+		var changed, err = pld.updateRequirements(ld, ctx)
+		if (err != null) {
 			pld.error(err)
 			break
 		}
-		if changed {
+		if (changed) {
 			/**
 			 * Don't resolve missing imports until the module graph has stabilized.
 			 * If the roots are still changing, they may turn out to specify a
@@ -1308,29 +1362,27 @@ func loadFromRoots(ld *Loader, ctx context.Context, params loaderParams) *packag
 			 */
 			continue
 		}
-
-		if !pld.ResolveMissingImports || (!ld.HasModRoot() && !ld.allowMissingModuleImports) {
+		if (!pld.LoaderParams.PackageOpts.ResolveMissingImports || (!ld.HasModRoot() && !ld.allowMissingModuleImports)) {
 			// We've loaded as much as we can without resolving missing imports.
 			break
 		}
-
-		modAddedBy, err := pld.resolveMissingImports(ld, ctx)
-		if err != nil {
+		var modAddedBy, err_1 = pld.resolveMissingImports(ld, ctx)
+		err = err_1
+		if (err != null) {
 			pld.error(err)
 			break
 		}
-		if len(modAddedBy) == 0 {
+		if (len(modAddedBy) == 0) {
 			// The roots are stable, and we've resolved all of the missing packages
 			// that we can.
 			break
 		}
-
-		toAdd := make([]module.Version, 0, len(modAddedBy))
-		for m := range modAddedBy {
+		var toAdd = make([]module.Version, 0, len(modAddedBy))
+		var m: module.Version
+		for (m = range modAddedBy) {
 			toAdd = append(toAdd, m)
 		}
-		gkver.ModSort(toAdd) // to make errors deterministic
-
+		gover.ModSort(toAdd) // to make errors deterministic
 		/**
 		 * We ran updateRequirements before resolving missing imports and it didn't
 		 * make any changes, so we know that the requirement graph is already
@@ -1338,22 +1390,25 @@ func loadFromRoots(ld *Loader, ctx context.Context, params loaderParams) *packag
 		 * again. (That would waste time looking for changes that we have already
 		 * applied.)
 		 */
-		var noPkgs []*loadPkg
+		var noPkgs: []*LoadPkg
 		/**
 		 * We also know that we're going to call updateRequirements again next
 		 * iteration so we don't need to also update it here. (That would waste time
 		 * computing a "direct" map that we'll have to recompute later anyway.)
 		 */
-		direct := pld.requirements.direct
-		rs, err := updateRoots(ld, ctx, direct, pld.requirements, noPkgs, toAdd, pld.AssumeRootsImported)
-		if err != nil {
+		var direct = pld.LoaderParams.requirements.direct
+		var rs, err_2 = updateRoots(ld, ctx, direct, pld.LoaderParams.requirements, noPkgs, toAdd, pld.LoaderParams.PackageOpts.AssumeRootsImported)
+		err = err_2
+		if (err != null) {
 			/**
 			 * If an error was found in a newly added module, report the package
 			 * import stack instead of the module requirement stack. Packages
 			 * are more descriptive.
 			 */
-			if err, ok := err.(*mvs.BuildListError); ok {
-				if pkg := modAddedBy[err.Module()]; pkg != nil {
+			var err, ok = err.(*mvs.BuildListError)
+			if (ok) {
+				var pkg = modAddedBy[err.Module()]
+				if (pkg != null) {
 					pld.error(fmt.Errorf("%s: %w", pkg.stackText(), err.Err))
 					break
 				}
@@ -1361,7 +1416,7 @@ func loadFromRoots(ld *Loader, ctx context.Context, params loaderParams) *packag
 			pld.error(err)
 			break
 		}
-		if slices.Equal(rs.rootModules, pld.requirements.rootModules) {
+		if (slices.Equal(rs.rootModules, pld.LoaderParams.requirements.rootModules)) {
 			/**
 			 * Something is deeply wrong. resolveMissingImports gave us a non-empty
 			 * set of modules to add to the graph, but adding those modules had no
@@ -1370,46 +1425,45 @@ func loadFromRoots(ld *Loader, ctx context.Context, params loaderParams) *packag
 			 */
 			panic(fmt.Sprintf("internal error: adding %v to module graph had no effect on root requirements (%v)", toAdd, rs.rootModules))
 		}
-		pld.requirements = rs
+		pld.LoaderParams.requirements = rs
 	}
 	pld.exitIfErrors(ctx)
-
 	// Tidy the build list, if applicable, before we report errors.
 	// (The process of tidying may remove errors from irrelevant dependencies.)
-	if pld.Tidy {
-		rs, err := tidyRoots(ld, ctx, pld.requirements, pld.pkgs)
-		if err != nil {
+	if (pld.LoaderParams.PackageOpts.Tidy) {
+		var rs, err = tidyRoots(ld, ctx, pld.LoaderParams.requirements, pld.pkgs)
+		if (err != null) {
 			pld.error(err)
 		} else {
-			if pld.TidyGoVersion != "" {
+			if (pld.LoaderParams.PackageOpts.TidyGoVersion != "") {
 				/**
 				 * Attempt to switch to the requested Gecko version. We have been using its
 				 * pruning and semantics all along, but there may have been — and may
 				 * still be — requirements on higher versions in the graph.
 				 */
-				tidy := overrideRoots(ld, ctx, rs, []module.Version{{Path: "go", Version: pld.TidyGoVersion}})
-				mg, err := tidy.Graph(ld, ctx)
-				if err != nil {
+				var tidy = overrideRoots(ld, ctx, rs, []module.Version{{Path: "go", Version: pld.LoaderParams.PackageOpts.TidyGoVersion}})
+				var mg, err = tidy.Graph(ld, ctx)
+				if (err != null) {
 					pld.error(err)
 				}
-				if v := mg.Selected("go"); v == pld.TidyGoVersion {
+				var v = mg.Selected("go")
+				if (v == pld.LoaderParams.PackageOpts.TidyGoVersion) {
 					rs = tidy
 				} else {
-					conflict := Conflict{
-						Path: mg.g.FindPath(func(m module.Version) bool {
+					var conflict = Conflict{
+						Path: mg.g.FindPath(func(m: module.Version): boolean {
 							return m.Path == "go" && m.Version == v
 						})[1:],
-						Constraint: module.Version{Path: "go", Version: pld.TidyGoVersion},
+						Constraint: module.Version{Path: "go", Version: pld.LoaderParams.PackageOpts.TidyGoVersion},
 					}
-					msg := conflict.Summary()
-					if cfg.BuildV {
+					var msg = conflict.Summary()
+					if (cfg.BuildV) {
 						msg = conflict.String()
 					}
 					pld.error(errors.New(msg))
 				}
 			}
-
-			if pld.requirements.pruning == pruned {
+			if (pld.LoaderParams.requirements.pruning == pruned) {
 				/**
 				 * We continuously add tidy roots to ld.requirements during loading, so
 				 * at this point the tidy roots (other than possibly the "go" version
@@ -1418,59 +1472,67 @@ func loadFromRoots(ld *Loader, ctx context.Context, params loaderParams) *packag
 				 * graph-pruning horizon.
 				 * If that is not the case, there is a bug in the loading loop above.
 				 */
-				for _, m := range rs.rootModules {
-					if m.Path == "go" && pld.TidyGoVersion != "" {
+				var m: module.Version
+				for (_, m = range rs.rootModules) {
+					if (m.Path == "go" && pld.LoaderParams.PackageOpts.TidyGoVersion != "") {
 						continue
 					}
-					if v, ok := pld.requirements.rootSelected(ld, m.Path); !ok || v != m.Version {
+					var v, ok = pld.LoaderParams.requirements.rootSelected(ld, m.Path)
+					if (!ok || v != m.Version) {
 						pld.error(fmt.Errorf("internal error: a requirement on %v is needed but was not added during package loading (selected %s)", m, v))
 					}
 				}
 			}
-
-			pld.requirements = rs
+			pld.LoaderParams.requirements = rs
 		}
-
 		pld.exitIfErrors(ctx)
 	}
-
 	// Report errors, if any.
-	for _, pkg := range pld.pkgs {
-		if pkg.err == nil {
+	var pkg: *LoadPkg
+	for (_, pkg = range pld.pkgs) {
+		if (pkg.err == null) {
 			continue
 		}
-
 		// Add importer information to checksum errors.
-		if sumErr, ok := errors.AsType[*ImportMissingSumError](pkg.err); ok {
-			if importer := pkg.stack; importer != nil {
+		var sumErr, ok = errors.AsType[*ImportMissingSumError](pkg.err)
+		if (ok) {
+			var importer = pkg.stack
+			if (importer != null) {
 				sumErr.importer = importer.path
 				sumErr.importerVersion = importer.mod.Version
-				sumErr.importerIsTest = importer.testOf != nil
+				sumErr.importerIsTest = importer.testOf != null
+				if (cfg.Experiment.VetFiles) {
+					var d = vetEnableDeclOf(importer, pkg.path)
+					if (d != null) {
+						sumErr.vetEnablePos = d.Position()
+					}
+				}
 			}
 		}
-
-		if stdErr, ok := errors.AsType[*ImportMissingError](pkg.err); ok && stdErr.isStd {
+		var stdErr, ok_3 = errors.AsType[*ImportMissingError](pkg.err)
+		ok = ok_3
+		if (ok && stdErr.isStd) {
 			// Add importer gecko version information to import errors of standard
 			// library packages arising from newer releases.
-			if importer := pkg.stack; importer != nil {
-				if v, ok := rawGoVersion.Load(importer.mod); ok && gkver.Compare(gkver.Local(), v.(string)) < 0 {
+			var importer = pkg.stack
+			if (importer != null) {
+				var v, ok = rawGoVersion.Load(importer.mod)
+				if (ok && gover.Compare(gover.Local(), v.(string)) < 0) {
 					stdErr.importerGoVersion = v.(string)
 				}
 			}
-			if pld.SilenceMissingStdImports {
+			if (pld.LoaderParams.PackageOpts.SilenceMissingStdImports) {
 				continue
 			}
 		}
-		if pld.SilencePackageErrors {
+		if (pld.LoaderParams.PackageOpts.SilencePackageErrors) {
 			continue
 		}
-		if pld.SilenceNoGoErrors && errors.Is(pkg.err, imports.ErrNoGo) {
+		if (pld.LoaderParams.PackageOpts.SilenceNoGoErrors && errors.Is(pkg.err, imports.ErrNoGo)) {
 			continue
 		}
-
 		pld.error(fmt.Errorf("%s: %w", pkg.stackText(), pkg.err))
 	}
-
 	pld.checkMultiplePaths(ld)
 	return pld
 }
@@ -1496,59 +1558,58 @@ func loadFromRoots(ld *Loader, ctx context.Context, params loaderParams) *packag
  * version of any module that either provided a loaded package or may now
  * provide a package that was previously unresolved.
  */
-func (pld *packageLoader) updateRequirements(ld *Loader, ctx context.Context) (changed bool, err error) {
-	rs := pld.requirements
-
+func (pld: *PackageLoader) updateRequirements(ld: *Loader, ctx: context.Context): (changed: boolean, err: error) {
+	var rs = pld.LoaderParams.requirements
 	// direct contains the set of modules believed to provide packages directly
 	// imported by the main module.
-	var direct map[string]bool
-
+	var direct: map[string]boolean
 	/**
 	 * If we didn't scan all of the imports from the main module, or didn't use
 	 * imports.AnyTags, then we didn't necessarily load every package that
 	 * contributes “direct” imports — so we can't safely mark existing direct
 	 * dependencies in ld.requirements as indirect-only. Propagate them as direct.
 	 */
-	loadedDirect := pld.allPatternIsRoot && maps.Equal(pld.Tags, imports.AnyTags())
-	if loadedDirect {
-		direct = make(map[string]bool)
+	var loadedDirect = pld.LoaderParams.allPatternIsRoot && maps.Equal(pld.LoaderParams.PackageOpts.Tags, imports.AnyTags())
+	if (loadedDirect) {
+		direct = make(map[string]boolean)
 	} else {
 		/**
 		 * TODO(bcmills): It seems like a shame to allocate and copy a map here when
 		 * it will only rarely actually vary from rs.direct. Measure this cost and
 		 * maybe avoid the copy.
 		 */
-		direct = make(map[string]bool, len(rs.direct))
-		for mPath := range rs.direct {
+		direct = make(map[string]boolean, len(rs.direct))
+		var mPath: string
+		for (mPath = range rs.direct) {
 			direct[mPath] = true
 		}
 	}
-
-	var maxTooNew *gkver.TooNewError
-	for _, pkg := range pld.pkgs {
-		if pkg.err != nil {
-			if tooNew, ok := errors.AsType[*gkver.TooNewError](pkg.err); ok {
-				if maxTooNew == nil || gkver.Compare(tooNew.GoVersion, maxTooNew.GoVersion) > 0 {
+	var maxTooNew: *gover.TooNewError
+	var pkg: *LoadPkg
+	for (_, pkg = range pld.pkgs) {
+		if (pkg.err != null) {
+			var tooNew, ok = errors.AsType[*gover.TooNewError](pkg.err)
+			if (ok) {
+				if (maxTooNew == null || gover.Compare(tooNew.GoVersion, maxTooNew.GoVersion) > 0) {
 					maxTooNew = tooNew
 				}
 			}
 		}
-		if pkg.mod.Version != "" || !ld.MainModules.Contains(pkg.mod.Path) {
+		if (pkg.mod.Version != "" || !ld.MainModules.Contains(pkg.mod.Path)) {
 			continue
 		}
-
-		for _, dep := range pkg.imports {
-			if !dep.fromExternalModule(ld) {
+		var dep: *LoadPkg
+		for (_, dep = range pkg.imports) {
+			if (!dep.fromExternalModule(ld)) {
 				continue
 			}
-
-			if ld.inWorkspaceMode() {
+			if (ld.inWorkspaceMode()) {
 				/**
 				 * In workspace mode / workspace pruning mode, the roots are the main modules
 				 * rather than the main module's direct dependencies. The check below on the selected
 				 * roots does not apply.
 				 */
-				if cfg.BuildMod == "vendor" {
+				if (cfg.BuildMod == "vendor") {
 					/**
 					 * In workspace vendor mode, we don't need to load the requirements of the workspace
 					 * modules' dependencies so the check below doesn't work. But that's okay, because
@@ -1559,19 +1620,24 @@ func (pld *packageLoader) updateRequirements(ld *Loader, ctx context.Context) (c
 					 */
 					continue
 				}
-				if mg, err := rs.Graph(ld, ctx); err != nil {
+				var mg, err = rs.Graph(ld, ctx)
+				if (err != null) {
 					return false, err
-				} else if _, ok := mg.RequiredBy(dep.mod); !ok {
-					// dep.mod is not an explicit dependency, but needs to be.
-					// See comment on error returned below.
-					pkg.err = &DirectImportFromImplicitDependencyError{
-						ImporterPath: pkg.path,
-						ImportedPath: dep.path,
-						Module:       dep.mod,
+				} else {
+					var _, ok = mg.RequiredBy(dep.mod)
+					if (!ok) {
+						// dep.mod is not an explicit dependency, but needs to be.
+						// See comment on error returned below.
+						pkg.err = &DirectImportFromImplicitDependencyError{
+							ImporterPath: pkg.path,
+							ImportedPath: dep.path,
+							Module:       dep.mod,
+						}
 					}
 				}
-			} else if pkg.err == nil && cfg.BuildMod != "mod" {
-				if v, ok := rs.rootSelected(ld, dep.mod.Path); !ok || v != dep.mod.Version {
+			} else if (pkg.err == null && cfg.BuildMod != "mod") {
+				var v, ok = rs.rootSelected(ld, dep.mod.Path)
+				if (!ok || v != dep.mod.Version) {
 					/**
 					 * dep.mod is not an explicit dependency, but needs to be.
 					 * Because we are not in "mod" mode, we will not be able to update it.
@@ -1592,7 +1658,6 @@ func (pld *packageLoader) updateRequirements(ld *Loader, ctx context.Context) (c
 					continue
 				}
 			}
-
 			/**
 			 * dep is a package directly imported by a package or test in the main
 			 * module and loaded from some other module (not the standard library).
@@ -1601,12 +1666,11 @@ func (pld *packageLoader) updateRequirements(ld *Loader, ctx context.Context) (c
 			direct[dep.mod.Path] = true
 		}
 	}
-	if maxTooNew != nil {
+	if (maxTooNew != null) {
 		return false, maxTooNew
 	}
-
-	var addRoots []module.Version
-	if pld.Tidy {
+	var addRoots: []module.Version
+	if (pld.LoaderParams.PackageOpts.Tidy) {
 		/**
 		 * When we are tidying a module with a pruned dependency graph, we may need
 		 * to add roots to preserve the versions of indirect, test-only dependencies
@@ -1643,21 +1707,19 @@ func (pld *packageLoader) updateRequirements(ld *Loader, ctx context.Context) (c
 		 * of extant root paths is finite and the set of versions of each path is
 		 * finite, so the iteration *must* reach a stable fixed-point.
 		 */
-		tidy, err := tidyRoots(ld, ctx, rs, pld.pkgs)
-		if err != nil {
+		var tidy, err = tidyRoots(ld, ctx, rs, pld.pkgs)
+		if (err != null) {
 			return false, err
 		}
 		addRoots = tidy.rootModules
 	}
-
-	rs, err = updateRoots(ld, ctx, direct, rs, pld.pkgs, addRoots, pld.AssumeRootsImported)
-	if err != nil {
+	rs, err = updateRoots(ld, ctx, direct, rs, pld.pkgs, addRoots, pld.LoaderParams.PackageOpts.AssumeRootsImported)
+	if (err != null) {
 		// We don't actually know what even the root requirements are supposed to be,
 		// so we can't proceed with loading. Return the error to the caller
 		return false, err
 	}
-
-	if rs.GoVersion(ld) != pld.requirements.GoVersion(ld) {
+	if (rs.GoVersion(ld) != pld.LoaderParams.requirements.GoVersion(ld)) {
 		/**
 		 * A change in the selected Gecko version may or may not affect the set of
 		 * loaded packages, but in some cases it can change the meaning of the "all"
@@ -1666,22 +1728,23 @@ func (pld *packageLoader) updateRequirements(ld *Loader, ctx context.Context) (c
 		 * reload packages once more to be sure everything is stable.
 		 */
 		changed = true
-	} else if rs != pld.requirements && !slices.Equal(rs.rootModules, pld.requirements.rootModules) {
+	} else if (rs != pld.LoaderParams.requirements && !slices.Equal(rs.rootModules, pld.LoaderParams.requirements.rootModules)) {
 		/**
 		 * The roots of the module graph have changed in some way (not just the
 		 * "direct" markings). Check whether the changes affected any of the loaded
 		 * packages.
 		 */
-		mg, err := rs.Graph(ld, ctx)
-		if err != nil {
+		var mg, err = rs.Graph(ld, ctx)
+		if (err != null) {
 			return false, err
 		}
-		for _, pkg := range pld.pkgs {
-			if pkg.fromExternalModule(ld) && mg.Selected(pkg.mod.Path) != pkg.mod.Version {
+		var pkg: *LoadPkg
+		for (_, pkg = range pld.pkgs) {
+			if (pkg.fromExternalModule(ld) && mg.Selected(pkg.mod.Path) != pkg.mod.Version) {
 				changed = true
 				break
 			}
-			if pkg.err != nil {
+			if (pkg.err != null) {
 				/**
 				 * Promoting a module to a root may resolve an import that was
 				 * previously missing (by pulling in a previously-prune dependency that
@@ -1699,16 +1762,16 @@ func (pld *packageLoader) updateRequirements(ld *Loader, ctx context.Context) (c
 				 * In some sense, we can think of this as ‘upgraded the module providing
 				 * pkg.path from "none" to a version higher than "none"’.
 				 */
-				if _, _, _, _, err = importFromModules(ld, ctx, pkg.path, rs, nil, pld.skipImportModFiles); err == nil {
+				var _, _, _, _, err = importFromModules(ld, ctx, pkg.path, rs, null, pld.skipImportModFiles)
+				if (err == null) {
 					changed = true
 					break
 				}
 			}
 		}
 	}
-
-	pld.requirements = rs
-	return changed, nil
+	pld.LoaderParams.requirements = rs
+	return changed, null
 }
 
 /**
@@ -1719,35 +1782,34 @@ func (pld *packageLoader) updateRequirements(ld *Loader, ctx context.Context) (c
  * resolveMissingImports returns a map from each new module version to
  * the first missing package that module would resolve.
  */
-func (pld *packageLoader) resolveMissingImports(ld *Loader, ctx context.Context) (modAddedBy map[module.Version]*loadPkg, err error) {
-	type pkgMod struct {
-		pkg *loadPkg
-		mod *module.Version
-	}
-	var pkgMods []pkgMod
-	for _, pkg := range pld.pkgs {
-		if pkg.err == nil {
+func (pld: *PackageLoader) resolveMissingImports(ld: *Loader, ctx: context.Context): (modAddedBy: map[module.Version]*LoadPkg, err: error) {
+	var pkgMods: []PkgMod
+	var pkg: *LoadPkg
+	for (_, pkg = range pld.pkgs) {
+		if (pkg.err == null) {
 			continue
 		}
-		if pkg.isTest() {
+		if (pkg.isTest()) {
 			// If we are missing a test, we are also missing its non-test version, and
 			// we should only add the missing import once.
 			continue
 		}
-		if _, ok := errors.AsType[*ImportMissingError](pkg.err); !ok {
+		var _, ok = errors.AsType[*ImportMissingError](pkg.err)
+		if (!ok) {
 			// Leave other errors for Import or load.Packages to report.
 			continue
 		}
-
-		pkg := pkg
-		var mod module.Version
+		var pkg = pkg
+		var mod: module.Version
 		pld.work.Add(func() {
-			var err error
-			mod, err = queryImport(ld, ctx, pkg.path, pld.requirements)
-			if err != nil {
-				if ime, ok := errors.AsType[*ImportMissingError](err); ok {
-					for curstack := pkg.stack; curstack != nil; curstack = curstack.stack {
-						if ld.MainModules.Contains(curstack.mod.Path) {
+			var err: error
+			mod, err = queryImport(ld, ctx, pkg.path, pld.LoaderParams.requirements)
+			if (err != null) {
+				var ime, ok = errors.AsType[*ImportMissingError](err)
+				if (ok) {
+					var curstack = pkg.stack
+					for (; curstack != null; curstack = curstack.stack) {
+						if (ld.MainModules.Contains(curstack.mod.Path)) {
 							ime.ImportingMainModule = curstack.mod
 							ime.modRoot = ld.MainModules.ModRoot(ime.ImportingMainModule)
 							break
@@ -1778,43 +1840,41 @@ func (pld *packageLoader) resolveMissingImports(ld *Loader, ctx context.Context)
 			 * by some other newly-added or newly-upgraded dependency.
 			 */
 		})
-
-		pkgMods = append(pkgMods, pkgMod{pkg: pkg, mod: &mod})
+		pkgMods = append(pkgMods, PkgMod{pkg: pkg, mod: &mod})
 	}
-	<-pld.work.Idle()
-
-	modAddedBy = map[module.Version]*loadPkg{}
-
+	_ = <-pld.work.Idle()
+	modAddedBy = map[module.Version]*LoadPkg{}
 	var (
-		maxTooNew    *gkver.TooNewError
-		maxTooNewPkg *loadPkg
+		maxTooNew: *gover.TooNewError
+		maxTooNewPkg: *LoadPkg
+
 	)
-	for _, pm := range pkgMods {
-		if tooNew, ok := errors.AsType[*gkver.TooNewError](pm.pkg.err); ok {
-			if maxTooNew == nil || gkver.Compare(tooNew.GoVersion, maxTooNew.GoVersion) > 0 {
+	var pm: PkgMod
+	for (_, pm = range pkgMods) {
+		var tooNew, ok = errors.AsType[*gover.TooNewError](pm.pkg.err)
+		if (ok) {
+			if (maxTooNew == null || gover.Compare(tooNew.GoVersion, maxTooNew.GoVersion) > 0) {
 				maxTooNew = tooNew
 				maxTooNewPkg = pm.pkg
 			}
 		}
 	}
-	if maxTooNew != nil {
+	if (maxTooNew != null) {
 		fmt.Fprintf(os.Stderr, "go: toolchain upgrade needed to resolve %s\n", maxTooNewPkg.path)
-		return nil, maxTooNew
+		return null, maxTooNew
 	}
-
-	for _, pm := range pkgMods {
-		pkg, mod := pm.pkg, *pm.mod
-		if mod.Path == "" {
+	for (_, pm = range pkgMods) {
+		var pkg = pm.pkg
+		var mod = *pm.mod
+		if (mod.Path == "") {
 			continue
 		}
-
 		fmt.Fprintf(os.Stderr, "go: found %s in %s %s\n", pkg.path, mod.Path, mod.Version)
-		if modAddedBy[mod] == nil {
+		if (modAddedBy[mod] == null) {
 			modAddedBy[mod] = pkg
 		}
 	}
-
-	return modAddedBy, nil
+	return modAddedBy, null
 }
 
 /**
@@ -1826,13 +1886,12 @@ func (pld *packageLoader) resolveMissingImports(ld *Loader, ctx context.Context)
  * imports have been resolved. When ld.work goes idle, all transitive imports of
  * the requested package (and its test, if requested) will have been loaded.
  */
-func (pld *packageLoader) pkg(ld *Loader, ctx context.Context, path string, flags loadPkgFlags) *loadPkg {
-	if flags.has(pkgImportsLoaded) {
+func (pld: *PackageLoader) pkg(ld: *Loader, ctx: context.Context, path: string, flags: loadPkgFlags): *LoadPkg {
+	if (flags.has(pkgImportsLoaded)) {
 		panic("internal error: (*packageLoader).pkg called with pkgImportsLoaded flag set")
 	}
-
-	pkg := pld.pkgCache.Do(path, func() *loadPkg {
-		pkg := &loadPkg{
+	var pkg = pld.pkgCache.Do(path, func(): *LoadPkg {
+		var pkg = &LoadPkg{
 			path: path,
 		}
 		pld.applyPkgFlags(ld, ctx, pkg, flags)
@@ -1840,7 +1899,6 @@ func (pld *packageLoader) pkg(ld *Loader, ctx context.Context, path string, flag
 		pld.work.Add(func() { pld.load(ld, ctx, pkg) })
 		return pkg
 	})
-
 	pld.applyPkgFlags(ld, ctx, pkg, flags)
 	return pkg
 }
@@ -1850,22 +1908,20 @@ func (pld *packageLoader) pkg(ld *Loader, ctx context.Context, path string, flag
  * (transitive) effects of those flags, possibly loading or enqueueing further
  * packages as a result.
  */
-func (pld *packageLoader) applyPkgFlags(ld *Loader, ctx context.Context, pkg *loadPkg, flags loadPkgFlags) {
-	if flags == 0 {
+func (pld: *PackageLoader) applyPkgFlags(ld: *Loader, ctx: context.Context, pkg: *LoadPkg, flags: loadPkgFlags) {
+	if (flags == 0) {
 		return
 	}
-
-	if flags.has(pkgInAll) && pld.allPatternIsRoot && !pkg.isTest() {
+	if (flags.has(pkgInAll) && pld.LoaderParams.allPatternIsRoot && !pkg.isTest()) {
 		// This package matches a root pattern by virtue of being in "all".
 		flags |= pkgIsRoot
 	}
-	if flags.has(pkgIsRoot) {
+	if (flags.has(pkgIsRoot)) {
 		flags |= pkgFromRoot
 	}
-
-	old := pkg.flags.update(flags)
-	new := old | flags
-	if new == old || !new.has(pkgImportsLoaded) {
+	var old = pkg.flags.update(flags)
+	var new = old | flags
+	if (new == old || !new.has(pkgImportsLoaded)) {
 		/**
 		 * We either didn't change the state of pkg, or we don't know anything about
 		 * its dependencies yet. Either way, we can't usefully load its test or
@@ -1873,16 +1929,15 @@ func (pld *packageLoader) applyPkgFlags(ld *Loader, ctx context.Context, pkg *lo
 		 */
 		return
 	}
-
-	if !pkg.isTest() {
+	if (!pkg.isTest()) {
 		/**
 		 * Check whether we should add (or update the flags for) a test for pkg.
 		 * ld.pkgTest is idempotent and extra invocations are inexpensive,
 		 * so it's ok if we call it more than is strictly necessary.
 		 */
-		wantTest := false
-		switch {
-		case pld.allPatternIsRoot && ld.MainModules.Contains(pkg.mod.Path):
+		var wantTest = false
+		switch () {
+		case pld.LoaderParams.allPatternIsRoot && ld.MainModules.Contains(pkg.mod.Path): {
 			/**
 			 * We are loading the "all" pattern, which includes packages imported by
 			 * tests in the main module. This package is in the main module, so we
@@ -1891,23 +1946,23 @@ func (pld *packageLoader) applyPkgFlags(ld *Loader, ctx context.Context, pkg *lo
 			 * (We will filter out the extra tests explicitly in computePatternAll.)
 			 */
 			wantTest = true
-
-		case pld.allPatternIsRoot && pld.allClosesOverTests && new.has(pkgInAll):
+		}
+		case pld.LoaderParams.allPatternIsRoot && pld.allClosesOverTests && new.has(pkgInAll): {
 			/**
 			 * This variant of the "all" pattern includes imports of tests of every
 			 * package that is itself in "all", and pkg is in "all", so its test is
 			 * also in "all" (as above).
 			 */
 			wantTest = true
-
-		case pld.LoadTests && new.has(pkgIsRoot):
+		}
+		case pld.LoaderParams.PackageOpts.LoadTests && new.has(pkgIsRoot): {
 			// LoadTest explicitly requests tests of “the root packages”.
 			wantTest = true
 		}
-
-		if wantTest {
-			var testFlags loadPkgFlags
-			if ld.MainModules.Contains(pkg.mod.Path) || (pld.allClosesOverTests && new.has(pkgInAll)) {
+		}
+		if (wantTest) {
+			var testFlags: loadPkgFlags
+			if (ld.MainModules.Contains(pkg.mod.Path) || (pld.allClosesOverTests && new.has(pkgInAll))) {
 				/**
 				 * Tests of packages in the main module are in "all", in the sense that
 				 * they cause the packages they import to also be in "all". So are tests
@@ -1918,17 +1973,17 @@ func (pld *packageLoader) applyPkgFlags(ld *Loader, ctx context.Context, pkg *lo
 			pld.pkgTest(ld, ctx, pkg, testFlags)
 		}
 	}
-
-	if new.has(pkgInAll) && !old.has(pkgInAll|pkgImportsLoaded) {
+	if (new.has(pkgInAll) && !old.has(pkgInAll|pkgImportsLoaded)) {
 		// We have just marked pkg with pkgInAll, or we have just loaded its
 		// imports, or both. Now is the time to propagate pkgInAll to the imports.
-		for _, dep := range pkg.imports {
+		var dep: *LoadPkg
+		for (_, dep = range pkg.imports) {
 			pld.applyPkgFlags(ld, ctx, dep, pkgInAll)
 		}
 	}
-
-	if new.has(pkgFromRoot) && !old.has(pkgFromRoot|pkgImportsLoaded) {
-		for _, dep := range pkg.imports {
+	if (new.has(pkgFromRoot) && !old.has(pkgFromRoot|pkgImportsLoaded)) {
+		var dep: *LoadPkg
+		for (_, dep = range pkg.imports) {
 			pld.applyPkgFlags(ld, ctx, dep, pkgFromRoot)
 		}
 	}
@@ -1939,11 +1994,12 @@ func (pld *packageLoader) applyPkgFlags(ld *Loader, ctx context.Context, pkg *lo
  * selected version of each module providing a package in rootPkgs,
  * adding new root modules to the module graph if needed.
  */
-func (pld *packageLoader) preloadRootModules(ld *Loader, ctx context.Context, rootPkgs []string) (changedBuildList bool) {
-	needc := make(chan map[module.Version]bool, 1)
-	needc <- map[module.Version]bool{}
-	for _, path := range rootPkgs {
-		path := path
+func (pld: *PackageLoader) preloadRootModules(ld: *Loader, ctx: context.Context, rootPkgs: []string): (changedBuildList: boolean) {
+	var needc = make(chan map[module.Version]boolean, 1)
+	needc <- map[module.Version]boolean{}
+	var path: string
+	for (_, path = range rootPkgs) {
+		var path = path
 		pld.work.Add(func() {
 			/**
 			 * First, try to identify the module containing the package using only roots.
@@ -1952,26 +2008,27 @@ func (pld *packageLoader) preloadRootModules(ld *Loader, ctx context.Context, ro
 			 * lucky — we can identify all of its imports without actually loading the
 			 * full module graph.
 			 */
-			m, _, _, _, err := importFromModules(ld, ctx, path, pld.requirements, nil, pld.skipImportModFiles)
-			if err != nil {
-				if _, ok := errors.AsType[*ImportMissingError](err); ok && pld.ResolveMissingImports {
+			var m, _, _, _, err = importFromModules(ld, ctx, path, pld.LoaderParams.requirements, null, pld.skipImportModFiles)
+			if (err != null) {
+				var _, ok = errors.AsType[*ImportMissingError](err)
+				if (ok && pld.LoaderParams.PackageOpts.ResolveMissingImports) {
 					// This package isn't provided by any selected module.
 					// If we can find it, it will be a new root dependency.
-					m, err = queryImport(ld, ctx, path, pld.requirements)
+					m, err = queryImport(ld, ctx, path, pld.LoaderParams.requirements)
 				}
-				if err != nil {
+				if (err != null) {
 					// We couldn't identify the root module containing this package.
 					// Leave it unresolved; we will report it during loading.
 					return
 				}
 			}
-			if m.Path == "" {
+			if (m.Path == "") {
 				// The package is in std or cmd. We don't need to change the root set.
 				return
 			}
 
-			v, ok := pld.requirements.rootSelected(ld, m.Path)
-			if !ok || v != m.Version {
+			var v, ok = pld.LoaderParams.requirements.rootSelected(ld, m.Path)
+			if (!ok || v != m.Version) {
 				/**
 				 * We found the requested package in m, but m is not a root, so
 				 * loadModGraph will not load its requirements. We need to promote the
@@ -1981,27 +2038,25 @@ func (pld *packageLoader) preloadRootModules(ld *Loader, ctx context.Context, ro
 				 * (This is the “argument invariant” from
 				 * https://github.com/TheKingDevs/gecko/design/36460-lazy-module-loading.)
 				 */
-				need := <-needc
+				var need = <-needc
 				need[m] = true
 				needc <- need
 			}
 		})
 	}
-	<-pld.work.Idle()
-
-	need := <-needc
-	if len(need) == 0 {
+	_ = <-pld.work.Idle()
+	var need = <-needc
+	if (len(need) == 0) {
 		return false // No roots to add.
 	}
-
-	toAdd := make([]module.Version, 0, len(need))
-	for m := range need {
+	var toAdd = make([]module.Version, 0, len(need))
+	var m: module.Version
+	for (m = range need) {
 		toAdd = append(toAdd, m)
 	}
-	gkver.ModSort(toAdd)
-
-	rs, err := updateRoots(ld, ctx, pld.requirements.direct, pld.requirements, nil, toAdd, pld.AssumeRootsImported)
-	if err != nil {
+	gover.ModSort(toAdd)
+	var rs, err = updateRoots(ld, ctx, pld.LoaderParams.requirements.direct, pld.LoaderParams.requirements, null, toAdd, pld.LoaderParams.PackageOpts.AssumeRootsImported)
+	if (err != null) {
 		/**
 		 * We are missing some root dependency, and for some reason we can't load
 		 * enough of the module dependency graph to add the missing root. Package
@@ -2011,7 +2066,7 @@ func (pld *packageLoader) preloadRootModules(ld *Loader, ctx context.Context, ro
 		pld.exitIfErrors(ctx)
 		return false
 	}
-	if slices.Equal(rs.rootModules, pld.requirements.rootModules) {
+	if (slices.Equal(rs.rootModules, pld.LoaderParams.requirements.rootModules)) {
 		/**
 		 * Something is deeply wrong. resolveMissingImports gave us a non-empty
 		 * set of modules to add to the graph, but adding those modules had no
@@ -2020,18 +2075,17 @@ func (pld *packageLoader) preloadRootModules(ld *Loader, ctx context.Context, ro
 		 */
 		panic(fmt.Sprintf("internal error: adding %v to module graph had no effect on root requirements (%v)", toAdd, rs.rootModules))
 	}
-
-	pld.requirements = rs
+	pld.LoaderParams.requirements = rs
 	return true
 }
 
 // load loads an individual package.
-func (pld *packageLoader) load(ld *Loader, ctx context.Context, pkg *loadPkg) {
-	var mg *ModuleGraph
-	if pld.requirements.pruning == unpruned {
-		var err error
-		mg, err = pld.requirements.Graph(ld, ctx)
-		if err != nil {
+func (pld: *PackageLoader) load(ld: *Loader, ctx: context.Context, pkg: *LoadPkg) {
+	var mg: *ModuleGraph
+	if (pld.LoaderParams.requirements.pruning == unpruned) {
+		var err: error
+		mg, err = pld.LoaderParams.requirements.Graph(ld, ctx)
+		if (err != null) {
 			/**
 			 * We already checked the error from Graph in loadFromRoots and/or
 			 * updateRequirements, so we ignored the error on purpose and we should
@@ -2042,13 +2096,12 @@ func (pld *packageLoader) load(ld *Loader, ctx context.Context, pkg *loadPkg) {
 			 * *ModuleGraph, which will cause mg to first try loading from only the
 			 * main module and root dependencies.
 			 */
-			mg = nil
+			mg = null
 		}
 	}
-
-	var modroot string
-	pkg.mod, modroot, pkg.dir, pkg.altMods, pkg.err = importFromModules(ld, ctx, pkg.path, pld.requirements, mg, pld.skipImportModFiles)
-	if ld.MainModules.Tools()[pkg.path] {
+	var modroot: string
+	pkg.mod, modroot, pkg.dir, pkg.altMods, pkg.err = importFromModules(ld, ctx, pkg.path, pld.LoaderParams.requirements, mg, pld.skipImportModFiles)
+	if (ld.MainModules.Tools()[pkg.path]) {
 		/**
 		 * Tools declared by main modules are always in "all".
 		 * We apply the package flags before returning so that missing
@@ -2056,10 +2109,10 @@ func (pld *packageLoader) load(ld *Loader, ctx context.Context, pkg *loadPkg) {
 		 */
 		pld.applyPkgFlags(ld, ctx, pkg, pkgInAll)
 	}
-	if pkg.dir == "" {
+	if (pkg.dir == "") {
 		return
 	}
-	if ld.MainModules.Contains(pkg.mod.Path) {
+	if (ld.MainModules.Contains(pkg.mod.Path)) {
 		/**
 		 * Gecko ahead and mark pkg as in "all". This provides the invariant that a
 		 * package that is *only* imported by other packages in "all" is always
@@ -2073,34 +2126,41 @@ func (pld *packageLoader) load(ld *Loader, ctx context.Context, pkg *loadPkg) {
 		 */
 		pld.applyPkgFlags(ld, ctx, pkg, pkgInAll)
 	}
-	if pld.AllowPackage != nil {
-		if err := pld.AllowPackage(ctx, pkg.path, pkg.mod); err != nil {
+	if (pld.LoaderParams.PackageOpts.AllowPackage != null) {
+		var err = pld.LoaderParams.PackageOpts.AllowPackage(ctx, pkg.path, pkg.mod)
+		if (err != null) {
 			pkg.err = err
 		}
 	}
-
-	pkg.inStd = (search.IsStandardImportPath(pkg.path) && search.InDir(pkg.dir, cfg.GKROOTsrc) != "")
-
-	var imports, testImports []string
-
-	if cfg.BuildContext.Compiler == "gccgo" && pkg.inStd {
+	pkg.inStd = (search.IsStandardImportPath(pkg.path) && search.InDir(pkg.dir, cfg.GOROOTsrc) != "")
+	var imports: []string
+	var testImports: []string
+	if (cfg.BuildContext.Compiler == "gccgo" && pkg.inStd) {
 		// We can't scan standard packages for gccgo.
 	} else {
-		var err error
-		imports, testImports, err = scanDir(modroot, pkg.dir, pld.Tags)
-		if err != nil {
+		var err: error
+		imports, testImports, err = scanDir(modroot, pkg.dir, pld.LoaderParams.PackageOpts.Tags)
+		if (err != null) {
 			pkg.err = err
 			return
 		}
 	}
-
-	pkg.imports = make([]*loadPkg, 0, len(imports))
-	var importFlags loadPkgFlags
-	if pkg.flags.has(pkgInAll) {
+	/**
+	 * With GOEXPERIMENT=vetfiles, 'enable' declarations in
+	 * go.vet files create module-loading edges when loading
+	 * for all build tags, or for go test. See appendVetFileEdges.
+	 */
+	if (cfg.Experiment.VetFiles && (pld.LoaderParams.PackageOpts.Tags["*"] || pld.LoaderParams.PackageOpts.VetFileEdges)) {
+		imports, testImports = appendVetFileEdges(ld, pkg, imports, testImports)
+	}
+	pkg.imports = make([]*LoadPkg, 0, len(imports))
+	var importFlags: loadPkgFlags
+	if (pkg.flags.has(pkgInAll)) {
 		importFlags = pkgInAll
 	}
-	for _, path := range imports {
-		if pkg.inStd {
+	var path: string
+	for (_, path = range imports) {
+		if (pkg.inStd) {
 			// Imports from packages in "std" and "cmd" should resolve using
 			// GKROOT/src/vendor even when "std" is not the main module.
 			path = pld.stdVendor(ld, pkg.path, path)
@@ -2108,7 +2168,6 @@ func (pld *packageLoader) load(ld *Loader, ctx context.Context, pkg *loadPkg) {
 		pkg.imports = append(pkg.imports, pld.pkg(ld, ctx, path, importFlags))
 	}
 	pkg.testImports = testImports
-
 	pld.applyPkgFlags(ld, ctx, pkg, pkgImportsLoaded)
 }
 
@@ -2119,14 +2178,13 @@ func (pld *packageLoader) load(ld *Loader, ctx context.Context, pkg *loadPkg) {
  * pkgTest requires that the imports of pkg have already been loaded (flagged
  * with pkgImportsLoaded).
  */
-func (pld *packageLoader) pkgTest(ld *Loader, ctx context.Context, pkg *loadPkg, testFlags loadPkgFlags) *loadPkg {
-	if pkg.isTest() {
+func (pld: *PackageLoader) pkgTest(ld: *Loader, ctx: context.Context, pkg: *LoadPkg, testFlags: loadPkgFlags): *LoadPkg {
+	if (pkg.isTest()) {
 		panic("pkgTest called on a test package")
 	}
-
-	createdTest := false
+	var createdTest = false
 	pkg.testOnce.Do(func() {
-		pkg.test = &loadPkg{
+		pkg.test = &LoadPkg{
 			path:   pkg.path,
 			testOf: pkg,
 			mod:    pkg.mod,
@@ -2137,48 +2195,47 @@ func (pld *packageLoader) pkgTest(ld *Loader, ctx context.Context, pkg *loadPkg,
 		pld.applyPkgFlags(ld, ctx, pkg.test, testFlags)
 		createdTest = true
 	})
-
-	test := pkg.test
-	if createdTest {
-		test.imports = make([]*loadPkg, 0, len(pkg.testImports))
-		var importFlags loadPkgFlags
-		if test.flags.has(pkgInAll) {
+	var test = pkg.test
+	if (createdTest) {
+		test.imports = make([]*LoadPkg, 0, len(pkg.testImports))
+		var importFlags: loadPkgFlags
+		if (test.flags.has(pkgInAll)) {
 			importFlags = pkgInAll
 		}
-		for _, path := range pkg.testImports {
-			if pkg.inStd {
+		var path: string
+		for (_, path = range pkg.testImports) {
+			if (pkg.inStd) {
 				path = pld.stdVendor(ld, test.path, path)
 			}
 			test.imports = append(test.imports, pld.pkg(ld, ctx, path, importFlags))
 		}
-		pkg.testImports = nil
+		pkg.testImports = null
 		pld.applyPkgFlags(ld, ctx, test, pkgImportsLoaded)
 	} else {
 		pld.applyPkgFlags(ld, ctx, test, testFlags)
 	}
-
 	return test
 }
 
 // stdVendor returns the canonical import path for the package with the given
 // path when imported from the standard-library package at parentPath.
-func (pld *packageLoader) stdVendor(ld *Loader, parentPath, path string) string {
-	if p, _, ok := fips140.ResolveImport(path); ok {
+func (pld: *PackageLoader) stdVendor(ld: *Loader, parentPath: string, path: string): string {
+	var p, _, ok = fips140.ResolveImport(path)
+	if (ok) {
 		return p
 	}
-	if search.IsStandardImportPath(path) {
+	if (search.IsStandardImportPath(path)) {
 		return path
 	}
-
-	if str.HasPathPrefix(parentPath, "cmd") {
-		if !pld.VendorModulesInGKROOTSrc || !ld.MainModules.Contains("cmd") {
-			vendorPath := pathpkg.Join("cmd", "vendor", path)
-
-			if _, err := os.Stat(filepath.Join(cfg.GKROOTsrc, filepath.FromSlash(vendorPath))); err == nil {
+	if (str.HasPathPrefix(parentPath, "cmd")) {
+		if (!pld.LoaderParams.PackageOpts.VendorModulesInGOROOTSrc || !ld.MainModules.Contains("cmd")) {
+			var vendorPath = pathpkg.Join("cmd", "vendor", path)
+			var _, err = os.Stat(filepath.Join(cfg.GOROOTsrc, filepath.FromSlash(vendorPath)))
+			if (err == null) {
 				return vendorPath
 			}
 		}
-	} else if !pld.VendorModulesInGKROOTSrc || !ld.MainModules.Contains("std") || str.HasPathPrefix(parentPath, "vendor") {
+	} else if (!pld.LoaderParams.PackageOpts.VendorModulesInGOROOTSrc || !ld.MainModules.Contains("std") || str.HasPathPrefix(parentPath, "vendor")) {
 		/**
 		 * If we are outside of the 'std' module, resolve imports from within 'std'
 		 * to the vendor directory.
@@ -2193,21 +2250,22 @@ func (pld *packageLoader) stdVendor(ld *Loader, parentPath, path string) string 
 		 * pattern, they are not part of the std *module*, and do not affect
 		 * 'gecko mod tidy' and similar module commands when working within std.)
 		 */
-		vendorPath := pathpkg.Join("vendor", path)
-		if _, err := os.Stat(filepath.Join(cfg.GKROOTsrc, filepath.FromSlash(vendorPath))); err == nil {
+		var vendorPath = pathpkg.Join("vendor", path)
+		var _, err = os.Stat(filepath.Join(cfg.GOROOTsrc, filepath.FromSlash(vendorPath)))
+		if (err == null) {
 			return vendorPath
 		}
 	}
-
 	// Not vendored: resolve from modules.
 	return path
 }
 
 // computePatternAll returns the list of packages matching pattern "all",
 // starting with a list of the import paths for the packages in the main module.
-func (pld *packageLoader) computePatternAll() (all []string) {
-	for _, pkg := range pld.pkgs {
-		if module.CheckImportPath(pkg.path) != nil {
+func (pld: *PackageLoader) computePatternAll(): (all: []string) {
+	var pkg: *LoadPkg
+	for (_, pkg = range pld.pkgs) {
+		if (module.CheckImportPath(pkg.path) != null) {
 			/**
 			 * Don't add packages with invalid paths. This means that
 			 * we don't try to load invalid imports of the main modules'
@@ -2216,7 +2274,7 @@ func (pld *packageLoader) computePatternAll() (all []string) {
 			 */
 			continue
 		}
-		if pkg.flags.has(pkgInAll) && !pkg.isTest() {
+		if (pkg.flags.has(pkgInAll) && !pkg.isTest()) {
 			all = append(all, pkg.path)
 		}
 	}
@@ -2230,9 +2288,11 @@ func (pld *packageLoader) computePatternAll() (all []string) {
  *
  * (See https://github.com/TheKingDevs/gecko/issue/26607 and https://github.com/TheKingDevs/gecko/issue/34650.)
  */
-func (pld *packageLoader) checkMultiplePaths(ld *Loader) {
-	if cached := pld.requirements.graph.Load(); cached != nil {
-		if mg := cached.mg; mg != nil {
+func (pld: *PackageLoader) checkMultiplePaths(ld: *Loader) {
+	var cached = pld.LoaderParams.requirements.graph.Load()
+	if (cached != null) {
+		var mg = cached.mg
+		if (mg != null) {
 			/**
 			 * The check depends only on the build list and workspace replace
 			 * directives, both fixed for the lifetime of mg, so skip it on
@@ -2244,16 +2304,18 @@ func (pld *packageLoader) checkMultiplePaths(ld *Loader) {
 			return
 		}
 	}
-	checkMultiplePathsUncached(ld, pld, pld.requirements.rootModules)
+	checkMultiplePathsUncached(ld, pld, pld.LoaderParams.requirements.rootModules)
 }
 
-func checkMultiplePathsUncached(ld *Loader, pld *packageLoader, mods []module.Version) {
-	firstPath := map[module.Version]string{}
-	for _, mod := range mods {
-		src := resolveReplacement(ld, mod)
-		if prev, ok := firstPath[src]; !ok {
+func checkMultiplePathsUncached(ld: *Loader, pld: *PackageLoader, mods: []module.Version) {
+	var firstPath = map[module.Version]string{}
+	var mod: module.Version
+	for (_, mod = range mods) {
+		var src = resolveReplacement(ld, mod)
+		var prev, ok = firstPath[src]
+		if (!ok) {
 			firstPath[src] = mod.Path
-		} else if prev != mod.Path {
+		} else if (prev != mod.Path) {
 			pld.error(fmt.Errorf("%s@%s used for two different module paths (%s and %s)", src.Path, src.Version, prev, mod.Path))
 		}
 	}
@@ -2261,12 +2323,12 @@ func checkMultiplePathsUncached(ld *Loader, pld *packageLoader, mods []module.Ve
 
 // checkTidyCompatibility emits an error if any package would be loaded from a
 // different module under rs than under ld.requirements.
-func (pld *packageLoader) checkTidyCompatibility(ld *Loader, ctx context.Context, rs *Requirements, compatVersion string) {
-	goVersion := rs.GoVersion(ld)
-	suggestUpgrade := false
-	suggestEFlag := false
-	suggestFixes := func() {
-		if pld.AllowErrors {
+func (pld: *PackageLoader) checkTidyCompatibility(ld: *Loader, ctx: context.Context, rs: *Requirements, compatVersion: string) {
+	var goVersion = rs.GoVersion(ld)
+	var suggestUpgrade = false
+	var suggestEFlag = false
+	var suggestFixes = func() {
+		if (pld.LoaderParams.PackageOpts.AllowErrors) {
 			// The user is explicitly ignoring these errors, so don't bother them with
 			// other options.
 			return
@@ -2280,24 +2342,24 @@ func (pld *packageLoader) checkTidyCompatibility(ld *Loader, ctx context.Context
 
 		fmt.Fprintln(os.Stderr)
 
-		goFlag := ""
-		if goVersion != ld.MainModules.GoVersion(ld) {
+		var goFlag = ""
+		if (goVersion != ld.MainModules.GoVersion(ld)) {
 			goFlag = " -go=" + goVersion
 		}
 
-		compatFlag := ""
-		if compatVersion != gkver.Prev(goVersion) {
+		var compatFlag = ""
+		if (compatVersion != gover.Prev(goVersion)) {
 			compatFlag = " -compat=" + compatVersion
 		}
-		if suggestUpgrade {
-			eDesc := ""
-			eFlag := ""
-			if suggestEFlag {
+		if (suggestUpgrade) {
+			var eDesc = ""
+			var eFlag = ""
+			if (suggestEFlag) {
 				eDesc = ", leaving some packages unresolved"
 				eFlag = " -e"
 			}
-			fmt.Fprintf(os.Stderr, "To upgrade to the versions selected by go %s%s:\n\tgo mod tidy%s -go=%s && gecko mod tidy%s -go=%s%s\n", compatVersion, eDesc, eFlag, compatVersion, eFlag, goVersion, compatFlag)
-		} else if suggestEFlag {
+			fmt.Fprintf(os.Stderr, "To upgrade to the versions selected by go %s%s:\n\tgo mod tidy%s -go=%s && go mod tidy%s -go=%s%s\n", compatVersion, eDesc, eFlag, compatVersion, eFlag, goVersion, compatFlag)
+		} else if (suggestEFlag) {
 			/**
 			 * If some packages are missing but no package is upgraded, then we
 			 * shouldn't suggest upgrading to the Gecko 1.16 versions explicitly — that
@@ -2309,18 +2371,16 @@ func (pld *packageLoader) checkTidyCompatibility(ld *Loader, ctx context.Context
 
 		fmt.Fprintf(os.Stderr, "If reproducibility with go %s is not needed:\n\tgo mod tidy%s -compat=%s\n", compatVersion, goFlag, goVersion)
 
-		fmt.Fprintf(os.Stderr, "For information about 'gecko mod tidy' compatibility, see:\n\thttps://github.com/TheKingDevs/gecko/ref/mod#graph-pruning\n")
+		fmt.Fprintf(os.Stderr, "For information about 'go mod tidy' compatibility, see:\n\thttps://go.dev/ref/mod#graph-pruning\n")
 	}
-
-	mg, err := rs.Graph(ld, ctx)
-	if err != nil {
+	var mg, err = rs.Graph(ld, ctx)
+	if (err != null) {
 		pld.error(fmt.Errorf("error loading go %s module graph: %w", compatVersion, err))
 		pld.switchIfErrors(ctx)
 		suggestFixes()
 		pld.exitIfErrors(ctx)
 		return
 	}
-
 	/**
 	 * Re-resolve packages in parallel.
 	 *
@@ -2337,33 +2397,28 @@ func (pld *packageLoader) checkTidyCompatibility(ld *Loader, ctx context.Context
 	 * otherwise pruned out in Gecko 1.17 — we don't want to block progress on other
 	 * packages while we wait for a single new download.
 	 */
-	type mismatch struct {
-		mod module.Version
-		err error
-	}
-	mismatchMu := make(chan map[*loadPkg]mismatch, 1)
-	mismatchMu <- map[*loadPkg]mismatch{}
-	for _, pkg := range pld.pkgs {
-		if pkg.mod.Path == "" && pkg.err == nil {
+	var mismatchMu = make(chan map[*LoadPkg]Mismatch, 1)
+	mismatchMu <- map[*LoadPkg]Mismatch{}
+	var pkg: *LoadPkg
+	for (_, pkg = range pld.pkgs) {
+		if (pkg.mod.Path == "" && pkg.err == null) {
 			// This package is from the standard library (which does not vary based on
 			// the module graph).
 			continue
 		}
-
-		pkg := pkg
+		var pkg = pkg
 		pld.work.Add(func() {
-			mod, _, _, _, err := importFromModules(ld, ctx, pkg.path, rs, mg, pld.skipImportModFiles)
-			if mod != pkg.mod {
-				mismatches := <-mismatchMu
-				mismatches[pkg] = mismatch{mod: mod, err: err}
+			var mod, _, _, _, err = importFromModules(ld, ctx, pkg.path, rs, mg, pld.skipImportModFiles)
+			if (mod != pkg.mod) {
+				var mismatches = <-mismatchMu
+				mismatches[pkg] = Mismatch{mod: mod, err: err}
 				mismatchMu <- mismatches
 			}
 		})
 	}
-	<-pld.work.Idle()
-
-	mismatches := <-mismatchMu
-	if len(mismatches) == 0 {
+	_ = <-pld.work.Idle()
+	var mismatches = <-mismatchMu
+	if (len(mismatches) == 0) {
 		/**
 		 * Since we're running as part of 'gecko mod tidy', the roots of the module
 		 * graph should contain only modules that are relevant to some package in
@@ -2377,34 +2432,34 @@ func (pld *packageLoader) checkTidyCompatibility(ld *Loader, ctx context.Context
 		 * doesn't, we'll emit an internal error and hopefully the user will report
 		 * it as a bug.
 		 */
-		for _, m := range pld.requirements.rootModules {
-			if v := mg.Selected(m.Path); v != m.Version {
+		var m: module.Version
+		for (_, m = range pld.LoaderParams.requirements.rootModules) {
+			var v = mg.Selected(m.Path)
+			if (v != m.Version) {
 				fmt.Fprintln(os.Stderr)
-				base.Fatalf("go: internal error: failed to diagnose selected-version mismatch for module %s: go %s selects %s, but go %s selects %s\n\tPlease report this at https://github.com/TheKingDevs/gecko/issue.", m.Path, goVersion, m.Version, compatVersion, v)
+				base.Fatalf("go: internal error: failed to diagnose selected-version mismatch for module %s: go %s selects %s, but go %s selects %s\n\tPlease report this at https://go.dev/issue.", m.Path, goVersion, m.Version, compatVersion, v)
 			}
 		}
 		return
 	}
-
 	// Iterate over the packages (instead of the mismatches map) to emit errors in
 	// deterministic order.
-	for _, pkg := range pld.pkgs {
-		mismatch, ok := mismatches[pkg]
-		if !ok {
+	for (_, pkg = range pld.pkgs) {
+		var mm, ok = mismatches[pkg]
+		if (!ok) {
 			continue
 		}
-
-		if pkg.isTest() {
+		if (pkg.isTest()) {
 			// We already did (or will) report an error for the package itself,
 			// so don't report a duplicate (and more verbose) error for its test.
-			if _, ok := mismatches[pkg.testOf]; !ok {
+			var _, ok = mismatches[pkg.testOf]
+			if (!ok) {
 				base.Fatalf("go: internal error: mismatch recorded for test %s, but not its non-test package", pkg.path)
 			}
 			continue
 		}
-
-		switch {
-		case mismatch.err != nil:
+		switch () {
+		case mm.err != null: {
 			/**
 			 * pkg resolved successfully, but errors out using the requirements in rs.
 			 *
@@ -2418,21 +2473,21 @@ func (pld *packageLoader) checkTidyCompatibility(ld *Loader, ctx context.Context
 			 * longer does, or to a version for which the module source code (but
 			 * not the go.mod file in isolation) has a checksum error.
 			 */
-			if _, ok := errors.AsType[*ImportMissingError](mismatch.err); ok {
-				selected := module.Version{
+			var _, ok = errors.AsType[*ImportMissingError](mm.err)
+			if (ok) {
+				var selected = module.Version{
 					Path:    pkg.mod.Path,
 					Version: mg.Selected(pkg.mod.Path),
 				}
 				pld.error(fmt.Errorf("%s loaded from %v,\n\tbut go %s would fail to locate it in %s", pkg.stackText(), pkg.mod, compatVersion, selected))
 			} else {
-				if _, ok := errors.AsType[*AmbiguousImportError](mismatch.err); ok {
+				var _, ok = errors.AsType[*AmbiguousImportError](mm.err)
+				if (ok) {
 					// TODO: Is this check needed?
 				}
-				pld.error(fmt.Errorf("%s loaded from %v,\n\tbut go %s would fail to locate it:\n\t%v", pkg.stackText(), pkg.mod, compatVersion, mismatch.err))
+				pld.error(fmt.Errorf("%s loaded from %v,\n\tbut go %s would fail to locate it:\n\t%v", pkg.stackText(), pkg.mod, compatVersion, mm.err))
 			}
-
 			suggestEFlag = true
-
 			/**
 			 * Even if we press ahead with the '-e' flag, the older version will
 			 * error out in readonly mode if it thinks the go.mod file contains
@@ -2442,16 +2497,18 @@ func (pld *packageLoader) checkTidyCompatibility(ld *Loader, ctx context.Context
 			 * We check for that condition here. If all of the roots are consistent
 			 * the '-e' flag suffices, but otherwise we need to suggest an upgrade.
 			 */
-			if !suggestUpgrade {
-				for _, m := range pld.requirements.rootModules {
-					if v := mg.Selected(m.Path); v != m.Version {
+			if (!suggestUpgrade) {
+				var m: module.Version
+				for (_, m = range pld.LoaderParams.requirements.rootModules) {
+					var v = mg.Selected(m.Path)
+					if (v != m.Version) {
 						suggestUpgrade = true
 						break
 					}
 				}
 			}
-
-		case pkg.err != nil:
+		}
+		case pkg.err != null: {
 			/**
 			 * pkg had an error in with a pruned module graph (presumably suppressed
 			 * with the -e flag), but the error went away using an unpruned graph.
@@ -2470,9 +2527,9 @@ func (pld *packageLoader) checkTidyCompatibility(ld *Loader, ctx context.Context
 			 * stack trace — so log only the import path and non-error info here.
 			 */
 			suggestUpgrade = true
-			pld.error(fmt.Errorf("%s failed to load from any module,\n\tbut go %s would load it from %v", pkg.path, compatVersion, mismatch.mod))
-
-		case pkg.mod != mismatch.mod:
+			pld.error(fmt.Errorf("%s failed to load from any module,\n\tbut go %s would load it from %v", pkg.path, compatVersion, mm.mod))
+		}
+		case pkg.mod != mm.mod: {
 			/**
 			 * The package is loaded successfully by both Gecko versions, but from a
 			 * different module in each. This could lead to subtle (and perhaps even
@@ -2480,13 +2537,13 @@ func (pld *packageLoader) checkTidyCompatibility(ld *Loader, ctx context.Context
 			 * toolchains.
 			 */
 			suggestUpgrade = true
-			pld.error(fmt.Errorf("%s loaded from %v,\n\tbut go %s would select %v\n", pkg.stackText(), pkg.mod, compatVersion, mismatch.mod.Version))
-
-		default:
+			pld.error(fmt.Errorf("%s loaded from %v,\n\tbut go %s would select %v\n", pkg.stackText(), pkg.mod, compatVersion, mm.mod.Version))
+		}
+		default: {
 			base.Fatalf("go: internal error: mismatch recorded for package %s, but no differences found", pkg.path)
 		}
+		}
 	}
-
 	pld.switchIfErrors(ctx)
 	suggestFixes()
 	pld.exitIfErrors(ctx)
@@ -2506,29 +2563,26 @@ func (pld *packageLoader) checkTidyCompatibility(ld *Loader, ctx context.Context
  * may see these legacy imports. We drop them so that the module
  * search does not look for modules to try to satisfy them.
  */
-func scanDir(modroot string, dir string, tags map[string]bool) (imports_, testImports []string, err error) {
-	if ip, mierr := modindex.GetPackage(modroot, dir); mierr == nil {
+func scanDir(modroot: string, dir: string, tags: map[string]boolean): (imports_: []string, testImports: []string, err: error) {
+	var ip, mierr = modindex.GetPackage(modroot, dir)
+	if (mierr == null) {
 		imports_, testImports, err = ip.ScanDir(tags)
-		goto Happy
-	} else if !errors.Is(mierr, modindex.ErrNotIndexed) {
-		return nil, nil, mierr
+	} else if (!errors.Is(mierr, modindex.ErrNotIndexed)) {
+		return null, null, mierr
+	} else {
+		imports_, testImports, err = imports.ScanDir(dir, tags)
 	}
-
-	imports_, testImports, err = imports.ScanDir(dir, tags)
-Happy:
-
-	filter := func(x []string) []string {
-		w := 0
-		for _, pkg := range x {
-			if pkg != "C" && pkg != "appengine" && !strings.HasPrefix(pkg, "appengine/") &&
-				pkg != "appengine_internal" && !strings.HasPrefix(pkg, "appengine_internal/") {
+	var filter = func(x: []string): []string {
+		var w = 0
+		var pkg: string
+		for (_, pkg = range x) {
+			if (pkg != "C" && pkg != "appengine" && !strings.HasPrefix(pkg, "appengine/") && pkg != "appengine_internal" && !strings.HasPrefix(pkg, "appengine_internal/")) {
 				x[w] = pkg
 				w++
 			}
 		}
 		return x[:w]
 	}
-
 	return filter(imports_), filter(testImports), err
 }
 
@@ -2541,29 +2595,34 @@ Happy:
  * As a side effect, buildStacks also constructs ld.pkgs,
  * the list of all packages loaded.
  */
-func (pld *packageLoader) buildStacks() {
-	if len(pld.pkgs) > 0 {
+func (pld: *PackageLoader) buildStacks() {
+	if (len(pld.pkgs) > 0) {
 		panic("buildStacks")
 	}
-	for _, pkg := range pld.roots {
+	var pkg: *LoadPkg
+	for (_, pkg = range pld.roots) {
 		pkg.stack = pkg // sentinel to avoid processing in next loop
 		pld.pkgs = append(pld.pkgs, pkg)
 	}
-	for i := 0; i < len(pld.pkgs); i++ { // not range: appending to ld.pkgs in loop
-		pkg := pld.pkgs[i]
-		for _, next := range pkg.imports {
-			if next.stack == nil {
+	var i = 0
+	for (; i < len(pld.pkgs); i++) {
+		// not range: appending to ld.pkgs in loop
+		var pkg = pld.pkgs[i]
+		var next: *LoadPkg
+		for (_, next = range pkg.imports) {
+			if (next.stack == null) {
 				next.stack = pkg
 				pld.pkgs = append(pld.pkgs, next)
 			}
 		}
-		if next := pkg.test; next != nil && next.stack == nil {
+		next = pkg.test
+		if (next != null && next.stack == null) {
 			next.stack = pkg
 			pld.pkgs = append(pld.pkgs, next)
 		}
 	}
-	for _, pkg := range pld.roots {
-		pkg.stack = nil
+	for (_, pkg = range pld.roots) {
+		pkg.stack = null
 	}
 }
 
@@ -2577,22 +2636,26 @@ func (pld *packageLoader) buildStacks() {
  * 		other2.test imports
  * 		pkg
  */
-func (pkg *loadPkg) stackText() string {
-	var stack []*loadPkg
-	for p := pkg; p != nil; p = p.stack {
+func (pkg: *LoadPkg) stackText(): string {
+	var stack: []*LoadPkg
+	var p = pkg
+	for (; p != null; p = p.stack) {
 		stack = append(stack, p)
 	}
-
-	var buf strings.Builder
-	for i := len(stack) - 1; i >= 0; i-- {
-		p := stack[i]
+	var buf: strings.Builder
+	var i = len(stack) - 1
+	for (; i >= 0; i--) {
+		var p = stack[i]
 		fmt.Fprint(&buf, p.path)
-		if p.testOf != nil {
+		if (p.testOf != null) {
 			fmt.Fprint(&buf, ".test")
 		}
-		if i > 0 {
-			if stack[i-1].testOf == p {
+		if (i > 0) {
+			if (stack[i-1].testOf == p) {
 				fmt.Fprint(&buf, " tested by\n\t")
+			} else if (cfg.Experiment.VetFiles && vetEnableDeclOf(p, stack[i-1].path) != null) {
+				var d = vetEnableDeclOf(p, stack[i-1].path)
+				fmt.Fprintf(&buf, " refers to (by enable declaration at %s)\n\t", base.ShortPath(d.Position()))
 			} else {
 				fmt.Fprint(&buf, " imports\n\t")
 			}
@@ -2603,16 +2666,17 @@ func (pkg *loadPkg) stackText() string {
 
 // why returns the text to use in "gecko mod why" output about the given package.
 // It is less ornate than the stackText but contains the same information.
-func (pkg *loadPkg) why() string {
-	var buf strings.Builder
-	var stack []*loadPkg
-	for p := pkg; p != nil; p = p.stack {
+func (pkg: *LoadPkg) why(): string {
+	var buf: strings.Builder
+	var stack: []*LoadPkg
+	var p = pkg
+	for (; p != null; p = p.stack) {
 		stack = append(stack, p)
 	}
-
-	for i := len(stack) - 1; i >= 0; i-- {
-		p := stack[i]
-		if p.testOf != nil {
+	var i = len(stack) - 1
+	for (; i >= 0; i--) {
+		var p = stack[i]
+		if (p.testOf != null) {
 			fmt.Fprintf(&buf, "%s.test\n", p.testOf.path)
 		} else {
 			fmt.Fprintf(&buf, "%s\n", p.path)
@@ -2628,9 +2692,11 @@ func (pkg *loadPkg) why() string {
  * If there is no reason for the package to be in the current build,
  * Why returns an empty string.
  */
-func (ld *Loader) Why(path string) string {
-	pkg, ok := ld.pkgLoader.pkgCache.Get(path)
-	if !ok {
+export Why
+
+func (ld: *Loader) Why(path: string): string {
+	var pkg, ok = ld.pkgLoader.pkgCache.Get(path)
+	if (!ok) {
 		return ""
 	}
 	return pkg.why()
@@ -2641,11 +2707,43 @@ func (ld *Loader) Why(path string) string {
  * If there is no reason for the package to be in the current build,
  * WhyDepth returns 0.
  */
-func (ld *Loader) WhyDepth(path string) int {
-	n := 0
-	pkg, _ := ld.pkgLoader.pkgCache.Get(path)
-	for p := pkg; p != nil; p = p.stack {
+export WhyDepth
+
+func (ld: *Loader) WhyDepth(path: string): int {
+	var n = 0
+	var pkg, _ = ld.pkgLoader.pkgCache.Get(path)
+	var p = pkg
+	for (; p != null; p = p.stack) {
 		n++
 	}
 	return n
+}
+
+// Migration note: dirResult was a local type in the loader; hoisted
+// to a top-level shape, as local shapes have no native Gecko spelling.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported dirResult type, as before the migration.
+interface DirResult {
+	pkg: string
+	err: error
+}
+
+// Migration note: pkgMod was a local type in resolveMissingImports;
+// hoisted to a top-level shape, as local shapes have no native
+// Gecko spelling.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported pkgMod type, as before the migration.
+interface PkgMod {
+	pkg: *LoadPkg
+	mod: *module.Version
+}
+
+// Migration note: mismatch was a local type in resolveMissingImports;
+// hoisted to a top-level shape, as local shapes have no native
+// Gecko spelling.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported mismatch type, as before the migration.
+interface Mismatch {
+	mod: module.Version
+	err: error
 }

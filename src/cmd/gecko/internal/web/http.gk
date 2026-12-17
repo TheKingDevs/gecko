@@ -10,35 +10,31 @@
  * to avoid needing to build net (and thus use cgo) during the
  * bootstrap process.
  */
-
 package web
 
-import (
-	"crypto/tls"
-	"errors"
-	"fmt"
-	"io"
-	"mime"
-	"net"
-	"net/http"
-	urlpkg "net/url"
-	"os"
-	"strconv"
-	"strings"
-	"sync"
-	"time"
+import tls from "crypto/tls"
+import errors from "errors"
+import fmt from "fmt"
+import io from "io"
+import mime from "mime"
+import net from "net"
+import http from "net/http"
+import urlpkg from "net/url"
+import os from "os"
+import strconv from "strconv"
+import strings from "strings"
+import sync from "sync"
+import time from "time"
+import auth from "cmd/go/internal/auth"
+import base from "cmd/go/internal/base"
+import cfg from "cmd/go/internal/cfg"
+import intercept from "cmd/go/internal/web/intercept"
+import browser from "cmd/internal/browser"
 
-	"cmd/gecko/internal/auth"
-	"cmd/gecko/internal/base"
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/web/intercept"
-	"cmd/internal/browser"
-)
-
-const userAgent = "GoCommand/1 (+https://github.com/TheKingDevs/gecko/cmd/gecko)"
+const userAgent = "GoCommand/1 (+https://go.dev/cmd/go)"
 
 /**
- * impatientInsecureHTTPClient is used with GKINSECURE,
+ * impatientInsecureHTTPClient is used with GOINSECURE,
  * when we're connecting to https servers that might not be there
  * or might be using self-signed certificates.
  */
@@ -57,12 +53,12 @@ var securityPreservingDefaultClient = securityPreservingHTTPClient(http.DefaultC
 
 // securityPreservingHTTPClient returns a client that is like the original
 // but rejects redirects to plain-HTTP URLs if the original URL was secure.
-func securityPreservingHTTPClient(original *http.Client) *http.Client {
-	c := new(http.Client)
-	*c = *original
-	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
-			lastHop := via[len(via)-1].URL
+func securityPreservingHTTPClient(original: *http.Client): *http.Client {
+	var c = new(http.Client)
+	(*c) = *original
+	c.CheckRedirect = func(req: *http.Request, via: []*http.Request): error {
+		if (len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https") {
+			var lastHop = via[len(via)-1].URL
 			return fmt.Errorf("redirected from secure URL %s to insecure URL %s", lastHop, req.URL)
 		}
 		return checkRedirect(req, via)
@@ -70,193 +66,190 @@ func securityPreservingHTTPClient(original *http.Client) *http.Client {
 	return c
 }
 
-func checkRedirect(req *http.Request, via []*http.Request) error {
+func checkRedirect(req: *http.Request, via: []*http.Request): error {
 	// Gecko's http.DefaultClient allows 10 redirects before returning an error.
 	// Mimic that behavior here.
-	if len(via) >= 10 {
+	if (len(via) >= 10) {
 		return errors.New("stopped after 10 redirects")
 	}
-	hasGoGet1 := via[len(via)-1].URL.Query().Get("go-get") == "1"
-	if hasGoGet1 {
-		if len(req.URL.RawQuery) > 0 {
+	var hasGoGet1 = via[len(via)-1].URL.Query().Get("go-get") == "1"
+	if (hasGoGet1) {
+		if (len(req.URL.RawQuery) > 0) {
 			req.URL.RawQuery += "&"
 		}
 		req.URL.RawQuery += "go-get=1"
 	}
-
 	intercept.Request(req)
-	return nil
+	return null
 }
 
-func get(security SecurityMode, url *urlpkg.URL) (*Response, error) {
-	start := time.Now()
-
-	if url.Scheme == "file" {
+func get(security: SecurityMode, url: *urlpkg.URL): (out: *Response, errOut: error) {
+	var start = time.Now()
+	if (url.Scheme == "file") {
 		return getFile(url)
 	}
-
-	if intercept.TestHooksEnabled {
-		switch url.Host {
-		case "localhost.localdev":
-			return nil, fmt.Errorf("no such host localhost.localdev")
-
-		default:
-			if os.Getenv("TESTGONETWORK") == "panic" {
-				if _, ok := intercept.URL(url); !ok {
-					host := url.Host
-					if h, _, err := net.SplitHostPort(url.Host); err == nil && h != "" {
+	if (intercept.TestHooksEnabled) {
+		switch (url.Host) {
+		case "localhost.localdev": {
+			return null, fmt.Errorf("no such host localhost.localdev")
+		}
+		default: {
+			if (os.Getenv("TESTGONETWORK") == "panic") {
+				var _, ok = intercept.URL(url)
+				if (!ok) {
+					var host = url.Host
+					var h, _, err = net.SplitHostPort(url.Host)
+					if (err == null && h != "") {
 						host = h
 					}
-					addr := net.ParseIP(host)
-					if addr == nil || (!addr.IsLoopback() && !addr.IsUnspecified()) {
+					var addr = net.ParseIP(host)
+					if (addr == null || (!addr.IsLoopback() && !addr.IsUnspecified())) {
 						panic("use of network: " + url.String())
 					}
 				}
 			}
 		}
+		}
 	}
-
 	var (
-		fetched *urlpkg.URL
-		res     *http.Response
-		err     error
+		fetched: *urlpkg.URL
+		res: *http.Response
+		err: error
 	)
-	if url.Scheme == "" || url.Scheme == "https" {
-		secure := new(urlpkg.URL)
-		*secure = *url
+	if (url.Scheme == "" || url.Scheme == "https") {
+		var secure = new(urlpkg.URL)
+		(*secure) = *url
 		secure.Scheme = "https"
-
 		res, err = fetch(security, secure, 0, "")
-		if err == nil {
+		if (err == null) {
 			fetched = secure
 		} else {
-			if cfg.BuildX {
+			if (cfg.BuildX) {
 				fmt.Fprintf(os.Stderr, "# get %s: %v\n", secure.Redacted(), err)
 			}
-			if security != Insecure || url.Scheme == "https" {
+			if (security != Insecure || url.Scheme == "https") {
 				// HTTPS failed, and we can't fall back to plain HTTP.
 				// Report the error from the HTTPS attempt.
-				return nil, err
+				return null, err
 			}
 		}
 	}
-
-	if res == nil {
-		switch url.Scheme {
-		case "http":
-			if security == SecureOnly {
-				if cfg.BuildX {
+	if (res == null) {
+		switch (url.Scheme) {
+		case "http": {
+			if (security == SecureOnly) {
+				if (cfg.BuildX) {
 					fmt.Fprintf(os.Stderr, "# get %s: insecure\n", url.Redacted())
 				}
-				return nil, fmt.Errorf("insecure URL: %s", url.Redacted())
+				return null, fmt.Errorf("insecure URL: %s", url.Redacted())
 			}
-		case "":
-			if security != Insecure {
+		}
+		case "": {
+			if (security != Insecure) {
 				panic("should have returned after HTTPS failure")
 			}
-		default:
-			if cfg.BuildX {
+		}
+		default: {
+			if (cfg.BuildX) {
 				fmt.Fprintf(os.Stderr, "# get %s: unsupported\n", url.Redacted())
 			}
-			return nil, fmt.Errorf("unsupported scheme: %s", url.Redacted())
+			return null, fmt.Errorf("unsupported scheme: %s", url.Redacted())
 		}
-
-		insecure := new(urlpkg.URL)
-		*insecure = *url
+		}
+		var insecure = new(urlpkg.URL)
+		(*insecure) = *url
 		insecure.Scheme = "http"
-		if insecure.User != nil && security != Insecure {
-			if cfg.BuildX {
+		if (insecure.User != null && security != Insecure) {
+			if (cfg.BuildX) {
 				fmt.Fprintf(os.Stderr, "# get %s: insecure credentials\n", insecure.Redacted())
 			}
-			return nil, fmt.Errorf("refusing to pass credentials to insecure URL: %s", insecure.Redacted())
+			return null, fmt.Errorf("refusing to pass credentials to insecure URL: %s", insecure.Redacted())
 		}
-
 		res, err = fetch(security, insecure, 0, "")
-		if err == nil {
+		if (err == null) {
 			fetched = insecure
 		} else {
-			if cfg.BuildX {
+			if (cfg.BuildX) {
 				fmt.Fprintf(os.Stderr, "# get %s: %v\n", insecure.Redacted(), err)
 			}
 			// HTTP failed, and we already tried HTTPS if applicable.
 			// Report the error from the HTTP attempt.
-			return nil, err
+			return null, err
 		}
 	}
-
 	// Note: accepting a non-200 OK here, so people can serve a
 	// meta import in their http 404 page.
-	if cfg.BuildX {
+	if (cfg.BuildX) {
 		fmt.Fprintf(os.Stderr, "# get %s: %v (%.3fs)\n", fetched.Redacted(), res.Status, time.Since(start).Seconds())
 	}
-
-	r := &Response{
+	var r = &Response{
 		URL:        fetched.Redacted(),
 		Status:     res.Status,
 		StatusCode: res.StatusCode,
 		Header:     map[string][]string(res.Header),
 		Body:       res.Body,
 	}
-
-	switch res.StatusCode {
-	case http.StatusOK:
+	switch (res.StatusCode) {
+	case http.StatusOK: {
 		r.Body = newRetryBody(security, fetched, res)
-	default:
-		contentType := res.Header.Get("Content-Type")
-		if mediaType, params, _ := mime.ParseMediaType(contentType); mediaType == "text/plain" {
-			switch charset := strings.ToLower(params["charset"]); charset {
-			case "us-ascii", "utf-8", "":
+	}
+	default: {
+		var contentType = res.Header.Get("Content-Type")
+		var mediaType, params, _ = mime.ParseMediaType(contentType)
+		if (mediaType == "text/plain") {
+			var charset = strings.ToLower(params["charset"])
+			switch (charset) {
+			case "us-ascii", "utf-8", "": {
 				// Body claims to be plain text in UTF-8 or a subset thereof.
 				// Try to extract a useful error message from it.
 				r.errorDetail.r = res.Body
 				r.Body = &r.errorDetail
 			}
+			}
 		}
 	}
-
-	return r, nil
+	}
+	return r, null
 }
 
-func fetch(security SecurityMode, url *urlpkg.URL, offset int64, ifRange string) (*http.Response, error) {
+func fetch(security: SecurityMode, url: *urlpkg.URL, offset: int64, ifRange: string): (out: *http.Response, errOut: error) {
 	/**
 	 * Note: The -v build flag does not mean "print logging information",
-	 * despite its historical misuse for this in GKPATH-based gecko get.
+	 * despite its historical misuse for this in GOPATH-based go get.
 	 * We print extra logging in -x mode instead, which traces what
 	 * commands are executed.
 	 */
-	if cfg.BuildX {
-		if offset == 0 {
+	if (cfg.BuildX) {
+		if (offset == 0) {
 			fmt.Fprintf(os.Stderr, "# get %s\n", url.Redacted())
 		} else {
 			fmt.Fprintf(os.Stderr, "# get %s (offset %d)\n", url.Redacted(), offset)
 		}
 	}
-
-	req, err := http.NewRequest("GET", url.String(), nil)
-	if err != nil {
-		return nil, err
+	var req, err = http.NewRequest("GET", url.String(), null)
+	if (err != null) {
+		return null, err
 	}
-	t, intercepted := intercept.URL(req.URL)
-	var client *http.Client
-	if security == Insecure && url.Scheme == "https" {
+	var t, intercepted = intercept.URL(req.URL)
+	var client: *http.Client
+	if (security == Insecure && url.Scheme == "https") {
 		client = impatientInsecureHTTPClient
-	} else if intercepted && t.Client != nil {
+	} else if (intercepted && t.Client != null) {
 		client = securityPreservingHTTPClient(t.Client)
 	} else {
 		client = securityPreservingDefaultClient
 	}
-	if url.Scheme == "https" {
-		// Use initial GKAUTH credentials.
-		auth.AddCredentials(client, req, nil, "")
+	if (url.Scheme == "https") {
+		// Use initial GOAUTH credentials.
+		auth.AddCredentials(client, req, null, "")
 	}
-	if intercepted {
+	if (intercepted) {
 		req.Host = req.URL.Host
 		req.URL.Host = t.ToHost
 	}
 	req.Header.Set("User-Agent", userAgent)
-
-	setRangeHeaders := func(req *http.Request) {
-		if offset <= 0 {
+	var setRangeHeaders = func(req: *http.Request) {
+		if (offset <= 0) {
 			return
 		}
 		// Make a conditional range request: The server will only respond with
@@ -265,79 +258,79 @@ func fetch(security SecurityMode, url *urlpkg.URL, offset int64, ifRange string)
 		req.Header.Set("If-Range", ifRange)
 	}
 	setRangeHeaders(req)
-
-	release, err := base.AcquireNet()
-	if err != nil {
-		return nil, err
+	var release: func()
+	release, err = base.AcquireNet()
+	if (err != null) {
+		return null, err
 	}
 	defer func() {
-		if err != nil && release != nil {
+		if (err != null && release != null) {
 			release()
 		}
 	}()
-	res, err := client.Do(req)
+	var res: *http.Response
+	res, err = client.Do(req)
 	/**
 	 * If the initial request fails with a 4xx client error and the
 	 * response body didn't satisfy the request
 	 * (e.g. a valid <meta name="go-import"> tag),
-	 * retry the request with credentials obtained by invoking GKAUTH
+	 * retry the request with credentials obtained by invoking GOAUTH
 	 * with the request URL.
 	 */
-	if url.Scheme == "https" && err == nil && res.StatusCode >= 400 && res.StatusCode < 500 {
+	if (url.Scheme == "https" && err == null && res.StatusCode >= 400 && res.StatusCode < 500) {
 		// Close the body of the previous response since we
 		// are discarding it and creating a new one.
 		res.Body.Close()
-		req, err = http.NewRequest("GET", url.String(), nil)
-		if err != nil {
-			return nil, err
+		req, err = http.NewRequest("GET", url.String(), null)
+		if (err != null) {
+			return null, err
 		}
 		auth.AddCredentials(client, req, res, url.String())
-		if intercepted {
+		if (intercepted) {
 			intercept.Request(req)
 		}
 		req.Header.Set("User-Agent", userAgent)
 		setRangeHeaders(req)
 		res, err = client.Do(req)
 	}
-
-	if err != nil {
+	if (err != null) {
 		/**
 		 * Per the docs for [net/http.Client.Do], “On error, any Response can be
 		 * ignored. A non-nil Response with a non-nil error only occurs when
 		 * CheckRedirect fails, and even then the returned Response.Body is
 		 * already closed.”
 		 */
-		return nil, err
+		return null, err
 	}
-
 	// “If the returned error is nil, the Response will contain a non-nil Body
 	// which the user is expected to close.”
-	body := res.Body
-	res.Body = hookCloser{
+	var body = res.Body
+	res.Body = HookCloser{
 		ReadCloser: body,
 		afterClose: release,
 	}
-	return res, nil
+	return res, null
 }
 
-type retryBody struct {
-	security SecurityMode
-	url      *urlpkg.URL
-	ifRange  string
-
-	mu          sync.Mutex
-	closed      bool
-	restarts    int
-	startOffset int64
-	offset      int64
-	size        int64
-	err         error
-	lastReadErr error
-	body        io.ReadCloser
+// Migration note: the retryBody shape is spelled RetryBody;
+// lowering desexports it to retryBody.
+interface RetryBody {
+	security: SecurityMode
+	url: *urlpkg.URL
+	ifRange: string
+	mu: sync.Mutex
+	closed: boolean
+	restarts: int
+	startOffset: int64
+	offset: int64
+	size: int64
+	err: error
+	lastReadErr: error
+	body: io.ReadCloser
 }
 
-func newRetryBody(security SecurityMode, u *urlpkg.URL, res *http.Response) io.ReadCloser {
-	if res.Uncompressed {
+func newRetryBody(security: SecurityMode, u: *urlpkg.URL, res: *http.Response): io.ReadCloser {
+	if (res.Uncompressed) {
 		/**
 		 * The http Transport automatically added an Accept-Encoding: gzip header,
 		 * and the server responded with Content-Encoding: gzip. We can't resume
@@ -355,8 +348,7 @@ func newRetryBody(security SecurityMode, u *urlpkg.URL, res *http.Response) io.R
 		 */
 		return res.Body
 	}
-
-	if res.ContentLength < 0 {
+	if (res.ContentLength < 0) {
 		/**
 		 * The server didn't send us a Content-Length header.
 		 * It probably can't handle Range requests if it doesn't know
@@ -364,18 +356,16 @@ func newRetryBody(security SecurityMode, u *urlpkg.URL, res *http.Response) io.R
 		 */
 		return res.Body
 	}
-
 	// We need a strong ETag or Last-Modified header to retry with a Range request.
 	// If we don't have one, just use the original body.
-	ifRange := res.Header.Get("ETag")
-	if !isStrongETag(ifRange) {
+	var ifRange = res.Header.Get("ETag")
+	if (!isStrongETag(ifRange)) {
 		ifRange = res.Header.Get("Last-Modified")
 	}
-	if ifRange == "" {
+	if (ifRange == "") {
 		return res.Body
 	}
-
-	return &retryBody{
+	return &RetryBody{
 		/**
 		 * We could use res.Request.URL for the retry URL,
 		 * which would avoid re-following redirects.
@@ -391,246 +381,271 @@ func newRetryBody(security SecurityMode, u *urlpkg.URL, res *http.Response) io.R
 	}
 }
 
-func (b *retryBody) Close() error {
+func (b: *RetryBody) Close(): error {
 	// This is the same mutex Read takes, so Close can't interrupt a Read.
 	// Not a problem in our current usage.
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
-		return nil
+	if (b.closed) {
+		return null
 	}
 	b.closed = true
-
 	// If we hit an error prior to reading to EOF, always return an error from Close.
 	// Prefer the error from b.body.Close, if we have an open body and closing it fails.
-	var closeErr error
-	if b.err != nil && b.err != io.EOF {
+	var closeErr: error
+	if (b.err != null && b.err != io.EOF) {
 		closeErr = fmt.Errorf("fetch error: %v", b.err)
 	}
-	if b.body != nil {
-		if err := b.body.Close(); err != nil {
+	if (b.body != null) {
+		var err = b.body.Close()
+		if (err != null) {
 			closeErr = err
 		}
-		b.body = nil
+		b.body = null
 	}
 	return closeErr
 }
 
-func (b *retryBody) Read(p []byte) (n int, err error) {
+export Close
+
+func (b: *RetryBody) Read(p: []byte): (n: int, err: error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-
-	if b.closed {
+	if (b.closed) {
 		return 0, errors.New("read from closed body")
 	}
-	if b.err != nil {
+	if (b.err != null) {
 		return 0, b.err
 	}
-
-	for {
-		if b.body == nil {
+	for () {
+		if (b.body == null) {
 			// The previous read returned an error,
 			// and we want to try resuming the download with a Range request.
-			if err := b.resume(); err != nil {
-				if cfg.BuildX {
-					fmt.Fprintf(os.Stderr, "# get %s: resume: %v\n", b.url.Redacted(), err)
+			var err4 = b.resume()
+			if (err4 != null) {
+				if (cfg.BuildX) {
+					fmt.Fprintf(os.Stderr, "# get %s: resume: %v\n", b.url.Redacted(), err4)
 				}
 				b.err = b.lastReadErr
 				return n, b.lastReadErr
 			}
 		}
-
 		n, err = b.body.Read(p)
-		if n > 0 {
+		if (n > 0) {
 			b.offset += int64(n)
-			if b.size >= 0 && b.offset > b.size {
+			if (b.size >= 0 && b.offset > b.size) {
 				// Can't retry this (we're past the end of the expected body).
 				b.err = fmt.Errorf("read %v bytes from %v-byte response",
 					b.offset, b.size)
 				return 0, b.err
 			}
 		}
-		if err == io.EOF && b.size >= 0 && b.offset != b.size {
+		if (err == io.EOF && b.size >= 0 && b.offset != b.size) {
 			err = io.ErrUnexpectedEOF
 		}
 		b.err = err
-
 		const maxRestarts = 2 // 3 total: 1 initial + 2 restarts
-		switch {
-		case err == nil || err == io.EOF:
-			return n, err // success
-		case err != nil && b.offset == b.size:
-			return n, io.EOF // non-EOF error at the exact end of file, call it EOF
-		case b.offset == b.startOffset:
-			return n, err // no progress
-		case b.restarts >= maxRestarts:
-			return n, err // too many restarts
+		switch () {
+		case err == null || err == io.EOF: {
+			return n, err
 		}
-
+		// success
+		case err != null && b.offset == b.size: {
+			return n, io.EOF
+		}
+		// non-EOF error at the exact end of file, call it EOF
+		case b.offset == b.startOffset: {
+			return n, err
+		}
+		// no progress
+		case b.restarts >= maxRestarts: {
+			return n, err
+		}
+		}
 		// We've hit an error while downloading,
 		// and we can try to resume.
-		if cfg.BuildX {
+		if (cfg.BuildX) {
 			fmt.Fprintf(os.Stderr, "# get %s: interrupted\n", b.url.Redacted())
 		}
 		b.lastReadErr = err
-		b.err = nil
+		b.err = null
 		b.body.Close()
-		b.body = nil
+		b.body = null
 		b.startOffset = b.offset
 		b.restarts++
-		if n != 0 {
+		if (n != 0) {
 			// We did get some data, so return it before resuming.
-			return n, nil
+			return n, null
 		}
 	}
 }
 
-func (b *retryBody) resume() error {
-	res, err := fetch(b.security, b.url, b.offset, b.ifRange)
-	if err != nil {
+export Read
+
+func (b: *RetryBody) resume(): error {
+	var res, err = fetch(b.security, b.url, b.offset, b.ifRange)
+	if (err != null) {
 		return err
 	}
 	defer func() {
-		if res.Body != nil {
+		if (res.Body != null) {
 			res.Body.Close()
 		}
 	}()
-	if res.StatusCode != http.StatusPartialContent {
+	if (res.StatusCode != http.StatusPartialContent) {
 		// We could handle a 200 response (which resends the entire response)
 		// and skip to where we left off. Don't bother for now.
 		return fmt.Errorf("non-206 response code: %v", res.StatusCode)
 	}
-	cr := res.Header.Get("Content-Range")
-	first, _, size, ok := parseContentRange(cr)
-	if !ok || first != b.offset || (b.size != -1 && size != -1 && b.size != size) {
+	var cr = res.Header.Get("Content-Range")
+	var first, _, size, ok = parseContentRange(cr)
+	if (!ok || first != b.offset || (b.size != -1 && size != -1 && b.size != size)) {
 		return fmt.Errorf("invalid Content-Range: %q", cr)
 	}
 	b.body = res.Body
-	res.Body = nil
-	return nil
+	res.Body = null
+	return null
 }
 
-func isStrongETag(s string) bool {
+func isStrongETag(s: string): boolean {
 	return s != "" && !strings.HasPrefix(s, "W/")
 }
 
 // parseContentRange parses a Content-Range header.
-func parseContentRange(s string) (first, last, total int64, ok bool) {
+func parseContentRange(s: string): (first: int64, last: int64, total: int64, ok: boolean) {
 	// "bytes NNNN-NNNN/NNNN"
 	s = strings.ToLower(strings.TrimSpace(s))
 	s, ok = strings.CutPrefix(s, "bytes ")
-	if !ok {
+	if (!ok) {
 		return 0, 0, 0, false
 	}
 	s = strings.TrimSpace(s)
 	// "NNNN-NNNN/NNNN"
 	first, s, ok = cutInt63(s, "-")
-	if !ok {
+	if (!ok) {
 		return 0, 0, 0, false
 	}
 	// "NNNN/NNNN"
 	last, s, ok = cutInt63(s, "/")
-	if !ok || first > last {
+	if (!ok || first > last) {
 		return 0, 0, 0, false
 	}
 	// "NNNN"
-	if s == "*" {
+	if (s == "*") {
 		return first, last, -1, true // "bytes NNNN-NNNN/*"
 	}
-	total, err := parseInt63(s)
-	if err != nil {
+	var total2, err = parseInt63(s)
+	if (err != null) {
 		return 0, 0, 0, false
 	}
-	return first, last, total, true
+	return first, last, total2, true
 }
 
-func cutInt63(s, sep string) (int64, string, bool) {
-	part, rest, ok := strings.Cut(s, sep)
-	if !ok {
+func cutInt63(s: string, sep: string): (nOut: int64, out: string, okOut: boolean) {
+	var part, rest, ok = strings.Cut(s, sep)
+	if (!ok) {
 		return 0, rest, false
 	}
-	n, err := parseInt63(part)
-	if err != nil {
+	var n, err = parseInt63(part)
+	if (err != null) {
 		return 0, rest, false
 	}
 	return n, rest, true
 }
 
-func parseInt63(s string) (int64, error) {
-	n, err := strconv.ParseUint(s, 10, 63)
-	if err != nil {
+func parseInt63(s: string): (nOut: int64, errOut: error) {
+	var n, err = strconv.ParseUint(s, 10, 63)
+	if (err != null) {
 		return 0, err
 	}
 	return int64(n), err
 }
 
-func getFile(u *urlpkg.URL) (*Response, error) {
-	path, err := urlToFilePath(u)
-	if err != nil {
-		return nil, err
+func getFile(u: *urlpkg.URL): (out: *Response, errOut: error) {
+	var path, err = urlToFilePath(u)
+	if (err != null) {
+		return null, err
 	}
-	f, err := os.Open(path)
-
-	if os.IsNotExist(err) {
+	var f, err5 = os.Open(path)
+	if (os.IsNotExist(err5)) {
 		return &Response{
 			URL:        u.Redacted(),
 			Status:     http.StatusText(http.StatusNotFound),
 			StatusCode: http.StatusNotFound,
 			Body:       http.NoBody,
-			fileErr:    err,
-		}, nil
+			fileErr:    err5,
+		}, null
 	}
-
-	if os.IsPermission(err) {
+	if (os.IsPermission(err5)) {
 		return &Response{
 			URL:        u.Redacted(),
 			Status:     http.StatusText(http.StatusForbidden),
 			StatusCode: http.StatusForbidden,
 			Body:       http.NoBody,
-			fileErr:    err,
-		}, nil
+			fileErr:    err5,
+		}, null
 	}
-
-	if err != nil {
-		return nil, err
+	if (err5 != null) {
+		return null, err5
 	}
-
 	return &Response{
 		URL:        u.Redacted(),
 		Status:     http.StatusText(http.StatusOK),
 		StatusCode: http.StatusOK,
 		Body:       f,
-	}, nil
+	}, null
 }
 
-func openBrowser(url string) bool { return browser.Open(url) }
+func openBrowser(url: string): boolean {
+	return browser.Open(url)
+}
 
-func isLocalHost(u *urlpkg.URL) bool {
+func isLocalHost(u: *urlpkg.URL): boolean {
 	/**
 	 * VCSTestRepoURL itself is secure, and it may redirect requests to other
 	 * ports (such as a port serving the "svn" protocol) which should also be
 	 * considered secure.
 	 */
-	host, _, err := net.SplitHostPort(u.Host)
-	if err != nil {
+	var host, _, err = net.SplitHostPort(u.Host)
+	if (err != null) {
 		host = u.Host
 	}
-	if host == "localhost" {
+	if (host == "localhost") {
 		return true
 	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+	var ip = net.ParseIP(host)
+	if (ip != null && ip.IsLoopback()) {
 		return true
 	}
 	return false
 }
 
-type hookCloser struct {
-	io.ReadCloser
-	afterClose func()
+/**
+ * Migration note: the hookCloser shape is spelled HookCloser;
+ * lowering desexports it to hookCloser. HookCloser embedded
+ * io.ReadCloser; embedding has no native spelling in a shape,
+ * so the embedded value is an explicit ReadCloser field in the
+ * same position and the promoted Read method is forwarded
+ * explicitly below (Close is defined directly).
+ */
+interface HookCloser {
+	ReadCloser: io.ReadCloser
+	afterClose: func()
 }
 
-func (c hookCloser) Close() error {
-	err := c.ReadCloser.Close()
+export ReadCloser
+
+func (c: HookCloser) Close(): error {
+	var err = c.ReadCloser.Close()
 	c.afterClose()
 	return err
 }
+
+export Close
+
+// Forwarded io.ReadCloser method (formerly promoted by embedding).
+func (c: HookCloser) Read(p: []byte): (n: int, err: error) {
+	return c.ReadCloser.Read(p)
+}
+
+export Read

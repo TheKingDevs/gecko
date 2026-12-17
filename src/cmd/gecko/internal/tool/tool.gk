@@ -5,36 +5,59 @@
 // Package tool implements the “gecko tool” command.
 package tool
 
-import (
-	"cmd/internal/telemetry/counter"
-	"context"
-	"encoding/json"
-	"errors"
-	"flag"
-	"fmt"
-	"gecko/build"
-	"gecko/parser"
-	"gecko/token"
-	"internal/platform"
-	"maps"
-	"os"
-	"os/exec"
-	"os/signal"
-	"path"
-	"path/filepath"
-	"slices"
-	"sort"
-	"strings"
-	"time"
+import base from "cmd/go/internal/base"
+import build from "cmd/go/internal/build"
+import cfg from "cmd/go/internal/cfg"
+import load from "cmd/go/internal/load"
+import modindex from "cmd/go/internal/modindex"
+import modload from "cmd/go/internal/modload"
+import str from "cmd/go/internal/str"
+import work from "cmd/go/internal/work"
+import counter from "cmd/internal/telemetry/counter"
+import context from "context"
+import json from "encoding/json"
+import errors from "errors"
+import flag from "flag"
+import fmt from "fmt"
+import parser from "go/parser"
+import token from "go/token"
+import platform from "internal/platform"
+import maps from "maps"
+import os from "os"
+import exec from "os/exec"
+import signal from "os/signal"
+import path from "path"
+import filepath from "path/filepath"
+import slices from "slices"
+import sort from "sort"
+import strings from "strings"
+import time from "time"
+import reflect from "reflect"
 
-	"cmd/gecko/internal/base"
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/load"
-	"cmd/gecko/internal/modindex"
-	"cmd/gecko/internal/modload"
-	"cmd/gecko/internal/str"
-	"cmd/gecko/internal/work"
-)
+// Migration note: the anonymous struct type has no native Gecko
+// spelling, so it is the named AnonShape1 shape; it lowers to the
+// unexported anonShape1 type.
+export AnonShape1
+
+export GOOS
+
+export GOARCH
+
+export CgoSupported
+
+export FirstClass
+
+export Broken
+
+interface AnonShape1 {
+	GOOS: string
+	GOARCH: string
+	CgoSupported: boolean
+	FirstClass: boolean
+	Broken: boolean
+}
+
+export CmdTool
 
 var CmdTool = &base.Command{
 	Run:       runTool,
@@ -63,7 +86,7 @@ instead of the go.mod in the module root directory.
 
 Tool also provides the -C, -overlay, and -modcacherw build flags.
 
-The go command places $GKROOT/bin at the beginning of $PATH in the
+The go command places $GOROOT/bin at the beginning of $PATH in the
 environment of commands run via tool directives, so that they use the
 same 'go' as the parent 'gecko tool'.
 
@@ -73,32 +96,33 @@ For more about each builtin tool command, see 'gecko doc cmd/<command>'.
 `,
 }
 
-var toolN bool
+var toolN: boolean
 
 /**
  * Return whether tool can be expected in the gccgo tool directory.
  * Other binaries could be in the same directory so don't
  * show those with the 'gecko tool' command.
  */
-func isGccgoTool(tool string) bool {
-	switch tool {
-	case "cgo", "fix", "cover", "godoc", "vet":
+func isGccgoTool(tool: string): boolean {
+	switch (tool) {
+	case "cgo", "fix", "cover", "godoc", "vet": {
 		return true
+	}
 	}
 	return false
 }
 
 /**
- * isMainPackage reports whether dir is a Gecko main package.
- * It excludes _test.gk files since they cannot be built
+ * isMainPackage reports whether dir is a Go main package.
+ * It excludes _test.go files since they cannot be built
  * as standalone tools (e.g. cmd/api has only test files).
  */
-func isMainPackage(dir string) bool {
-	fset := token.NewFileSet()
-	pkgs, _ := parser.ParseDir(fset, dir, func(fi os.FileInfo) bool {
-		return !strings.HasSuffix(fi.Name(), "_test.gk")
+func isMainPackage(dir: string): boolean {
+	var fset = token.NewFileSet()
+	var pkgs, _ = parser.ParseDir(fset, dir, func(fi: os.FileInfo): boolean {
+		return !strings.HasSuffix(fi.Name(), "_test.go") && !strings.HasSuffix(fi.Name(), "_test.gk")
 	}, parser.PackageClauseOnly)
-	_, ok := pkgs["main"]
+	var _, ok = pkgs["main"]
 	return ok
 }
 
@@ -108,18 +132,17 @@ func init() {
 	CmdTool.Flag.BoolVar(&toolN, "n", false, "")
 }
 
-func runTool(ctx context.Context, cmd *base.Command, args []string) {
-	moduleLoader := modload.NewLoader()
-	if len(args) == 0 {
-		counter.Inc("gecko/subcommand:tool")
+func runTool(ctx: context.Context, cmd: *base.Command, args: []string) {
+	var moduleLoader = modload.NewLoader()
+	if (len(args) == 0) {
+		counter.Inc("go/subcommand:tool")
 		listTools(moduleLoader, ctx)
 		return
 	}
-	toolName := args[0]
-
-	toolPath, err := base.ToolPath(toolName)
-	if err != nil {
-		if toolName == "dist" && len(args) > 1 && args[1] == "list" {
+	var toolName = args[0]
+	var toolPath, err = base.ToolPath(toolName)
+	if (err != null) {
+		if (toolName == "dist" && len(args) > 1 && args[1] == "list") {
 			/**
 			 * cmd/distpack removes the 'dist' tool from the toolchain to save space,
 			 * since it is normally only used for building the toolchain in the first
@@ -128,192 +151,211 @@ func runTool(ctx context.Context, cmd *base.Command, args []string) {
 			 *
 			 * If the dist tool does not exist, impersonate this command.
 			 */
-			if impersonateDistList(args[2:]) {
+			if (impersonateDistList(args[2:])) {
 				// If it becomes necessary, we could increment an additional counter to indicate
 				// that we're impersonating dist list if knowing that becomes important?
-				counter.Inc("gecko/subcommand:tool-dist")
+				counter.Inc("go/subcommand:tool-dist")
 				return
 			}
 		}
-
 		/**
 		 * See if tool can be a builtin tool. If so, try to build and run it.
 		 * buildAndRunBuiltinTool will fail if the install target of the loaded package is not
 		 * the tool directory.
 		 */
-		if tool := loadBuiltinTool(toolName); tool != "" {
-			// Increment a counter for the tool subcommand with the tool name.
-			counter.Inc("gecko/subcommand:tool-" + toolName)
-			buildAndRunBuiltinTool(moduleLoader, ctx, toolName, tool, args[1:])
-			return
+		{
+			var tool = loadBuiltinTool(toolName)
+			if (tool != "") {
+				// Increment a counter for the tool subcommand with the tool name.
+				counter.Inc("go/subcommand:tool-" + toolName)
+				buildAndRunBuiltinTool(moduleLoader, ctx, toolName, tool, args[1:])
+				return
+			}
 		}
-
 		// Try to build and run mod tool.
-		tool := loadModTool(moduleLoader, ctx, toolName)
-		if tool != "" {
+		var tool = loadModTool(moduleLoader, ctx, toolName)
+		if (tool != "") {
 			buildAndRunModtool(moduleLoader, ctx, toolName, tool, args[1:])
 			return
 		}
-
-		counter.Inc("gecko/subcommand:tool-unknown")
-
+		counter.Inc("go/subcommand:tool-unknown")
 		// Emit the usual error for the missing tool.
 		_ = base.Tool(toolName)
 	} else {
 		// Increment a counter for the tool subcommand with the tool name.
-		counter.Inc("gecko/subcommand:tool-" + toolName)
+		counter.Inc("go/subcommand:tool-" + toolName)
 	}
-
-	runBuiltTool(toolName, nil, append([]string{toolPath}, args[1:]...))
+	runBuiltTool(toolName, null, append([]string{toolPath}, args[1:]...))
 }
 
 // listTools prints a list of the available tools in the tools directory.
-func listTools(ld *modload.Loader, ctx context.Context) {
-	f, err := os.Open(build.ToolDir)
-	if err != nil {
+func listTools(ld: *modload.Loader, ctx: context.Context) {
+	var f, err = os.Open(build.ToolDir)
+	if (err != null) {
 		fmt.Fprintf(os.Stderr, "go: no tool directory: %s\n", err)
 		base.SetExitStatus(2)
 		return
 	}
 	defer f.Close()
-	names, err := f.Readdirnames(-1)
-	if err != nil {
+	var names, err1 = f.Readdirnames(-1)
+	err = err1
+	if (err != null) {
 		fmt.Fprintf(os.Stderr, "go: can't read tool directory: %s\n", err)
 		base.SetExitStatus(2)
 		return
 	}
-
 	/**
 	 * cmd/distpack strips some tools from the binary distribution
-	 * to save space (see github.com/TheKingDevs/gecko/issue/75960). Add back any missing
+	 * to save space (see go.dev/issue/75960). Add back any missing
 	 * builtin tools from the standard cmd/ directory.
 	 */
-	if cmdEntries, err := os.ReadDir(filepath.Join(cfg.GKROOT, "src", "cmd")); err == nil {
-		toolSeen := make(map[string]bool)
-		for _, n := range names {
-			toolSeen[strings.TrimSuffix(strings.ToLower(n), cfg.ToolExeSuffix())] = true
-		}
-		for _, e := range cmdEntries {
-			if e.IsDir() && loadBuiltinTool(e.Name()) != "" && !toolSeen[e.Name()] {
-				names = append(names, e.Name())
+	{
+		var cmdEntries, err = os.ReadDir(filepath.Join(cfg.GOROOT, "src", "cmd"))
+		if (err == null) {
+			var toolSeen = make(map[string]boolean)
+			{
+				var n: string
+				for (_, n = range names) {
+					toolSeen[strings.TrimSuffix(strings.ToLower(n), cfg.ToolExeSuffix())] = true
+				}
+			}
+			{
+				var e: os.DirEntry
+				for (_, e = range cmdEntries) {
+					if (e.IsDir() && loadBuiltinTool(e.Name()) != "" && !toolSeen[e.Name()]) {
+						names = append(names, e.Name())
+					}
+				}
 			}
 		}
 	}
-
-	ambiguous := make(map[string]bool) // names that can't be used as aliases because they are ambiguous
+	var ambiguous = make(map[string]boolean) // names that can't be used as aliases because they are ambiguous
 	sort.Strings(names)
-	for _, name := range names {
-		ambiguous[name] = true
-
-		// Unify presentation by going to lower case.
-		// If it's windows, don't show the .exe suffix.
-		name = strings.TrimSuffix(strings.ToLower(name), cfg.ToolExeSuffix())
-
-		// The tool directory used by gccgo will have other binaries
-		// in addition to go tools. Only display go tools here.
-		if cfg.BuildToolchainName == "gccgo" && !isGccgoTool(name) {
-			continue
+	{
+		var name: string
+		for (_, name = range names) {
+			ambiguous[name] = true
+			// Unify presentation by going to lower case.
+			// If it's windows, don't show the .exe suffix.
+			name = strings.TrimSuffix(strings.ToLower(name), cfg.ToolExeSuffix())
+			// The tool directory used by gccgo will have other binaries
+			// in addition to go tools. Only display go tools here.
+			if (cfg.BuildToolchainName == "gccgo" && !isGccgoTool(name)) {
+				continue
+			}
+			fmt.Println(name)
 		}
-		fmt.Println(name)
 	}
-
 	ld.InitWorkfile()
 	modload.LoadModFile(ld, ctx)
-	modTools := slices.Sorted(maps.Keys(ld.MainModules.Tools()))
-	seen := make(map[string]bool) // aliases we've seen already
-	for _, tool := range modTools {
-		alias := defaultExecName(tool)
-		switch {
-		case ambiguous[alias]:
-			continue
-		case seen[alias]:
-			ambiguous[alias] = true
-		default:
-			seen[alias] = true
+	var modTools = slices.Sorted(maps.Keys(ld.MainModules.Tools()))
+	var seen = make(map[string]boolean) // aliases we've seen already
+	{
+		var tool: string
+		for (_, tool = range modTools) {
+			var alias = defaultExecName(tool)
+			switch () {
+			case ambiguous[alias]: {
+				continue
+			}
+			case seen[alias]: {
+				ambiguous[alias] = true
+			}
+			default: {
+				seen[alias] = true
+			}
+			}
 		}
 	}
-	for _, tool := range modTools {
-		if alias := defaultExecName(tool); !ambiguous[alias] {
-			fmt.Printf("%s (%s)\n", alias, tool)
-			continue
+	{
+		{
+			var tool: string
+			for (_, tool = range modTools) {
+				{
+					var alias = defaultExecName(tool)
+					if (!ambiguous[alias]) {
+						fmt.Printf("%s (%s)\n", alias, tool)
+						continue
+					}
+				}
+				fmt.Println(tool)
+			}
 		}
-		fmt.Println(tool)
 	}
 }
 
-func impersonateDistList(args []string) (handled bool) {
-	fs := flag.NewFlagSet("gecko tool dist list", flag.ContinueOnError)
-	jsonFlag := fs.Bool("json", false, "produce JSON output")
-	brokenFlag := fs.Bool("broken", false, "include broken ports")
-
+func impersonateDistList(args: []string): (handled: boolean) {
+	var fs = flag.NewFlagSet("gecko tool dist list", flag.ContinueOnError)
+	var jsonFlag = fs.Bool("json", false, "produce JSON output")
+	var brokenFlag = fs.Bool("broken", false, "include broken ports")
 	/**
 	 * The usage for 'gecko tool dist' claims that
 	 * “All commands take -v flags to emit extra information”,
 	 * but list -v appears not to have any effect.
 	 */
 	_ = fs.Bool("v", false, "emit extra information")
-
-	if err := fs.Parse(args); err != nil || len(fs.Args()) > 0 {
-		// Unrecognized flag or argument.
-		// Force fallback to the real 'gecko tool dist'.
-		return false
+	{
+		var err = fs.Parse(args)
+		if (err != null || len(fs.Args()) > 0) {
+			// Unrecognized flag or argument.
+			// Force fallback to the real 'gecko tool dist'.
+			return false
+		}
 	}
-
-	if !*jsonFlag {
-		for _, p := range platform.List {
-			if !*brokenFlag && platform.Broken(p.GKOS, p.GKARCH) {
-				continue
+	if (!*jsonFlag) {
+		{
+			var p: platform.OSArch
+			for (_, p = range platform.List) {
+				if (!*brokenFlag && platform.Broken(p.GOOS, p.GOARCH)) {
+					continue
+				}
+				fmt.Println(p)
 			}
-			fmt.Println(p)
 		}
 		return true
 	}
-
-	type jsonResult struct {
-		GKOS         string
-		GKARCH       string
-		CgoSupported bool
-		FirstClass   bool
-		Broken       bool `json:",omitempty"`
-	}
-
-	var results []jsonResult
-	for _, p := range platform.List {
-		broken := platform.Broken(p.GKOS, p.GKARCH)
-		if broken && !*brokenFlag {
-			continue
-		}
-		if *jsonFlag {
-			results = append(results, jsonResult{
-				GKOS:         p.GKOS,
-				GKARCH:       p.GKARCH,
-				CgoSupported: platform.CgoSupported(p.GKOS, p.GKARCH),
-				FirstClass:   platform.FirstClass(p.GKOS, p.GKARCH),
+	type jsonResult (AnonShape1)
+	var results: []jsonResult
+	{
+		{
+			var p: platform.OSArch
+			for (_, p = range platform.List) {
+				var broken = platform.Broken(p.GOOS, p.GOARCH)
+				if (broken && !*brokenFlag) {
+					continue
+				}
+				if (*jsonFlag) {
+					results = append(results, jsonResult{
+				GOOS:         p.GOOS,
+				GOARCH:       p.GOARCH,
+				CgoSupported: platform.CgoSupported(p.GOOS, p.GOARCH),
+				FirstClass:   platform.FirstClass(p.GOOS, p.GOARCH),
 				Broken:       broken,
 			})
+				}
+			}
 		}
 	}
-	out, err := json.MarshalIndent(results, "", "\t")
-	if err != nil {
+	var out, err = json.MarshalIndent(results, "", "\t")
+	if (err != null) {
 		return false
 	}
-
 	os.Stdout.Write(out)
 	return true
 }
 
-func defaultExecName(importPath string) string {
-	var p load.Package
+func defaultExecName(importPath: string): string {
+	var p: load.Package
 	p.ImportPath = importPath
 	return p.DefaultExecName()
 }
 
-func loadBuiltinTool(toolName string) string {
-	if !base.ValidToolName(toolName) {
+func loadBuiltinTool(toolName: string): string {
+	if (!base.ValidToolName(toolName)) {
 		return ""
 	}
-	cmdTool := path.Join("cmd", toolName)
-	if !modindex.IsStandardPackage(cfg.GKROOT, cfg.BuildContext.Compiler, cmdTool) {
+	var cmdTool = path.Join("cmd", toolName)
+	if (!modindex.IsStandardPackage(cfg.GOROOT, cfg.BuildContext.Compiler, cmdTool)) {
 		return ""
 	}
 	/**
@@ -322,45 +364,52 @@ func loadBuiltinTool(toolName string) string {
 	 * Also verify that the package is actually "main", since some cmd/
 	 * packages like cmd/tools are not.
 	 */
-	p := &load.Package{PackagePublic: load.PackagePublic{Name: "main", ImportPath: cmdTool, Goroot: true}}
-	if load.InstallTargetDir(p) != load.ToTool {
+	// Migration note: PackagePublic is an explicit field and its
+	// promoted fields are duplicated on Package; set both and sync.
+	var p = &load.Package{Name: "main", ImportPath: cmdTool, Goroot: true}
+	p.SyncPackagePublic()
+	if (load.InstallTargetDir(p) != load.ToTool) {
 		return ""
 	}
-	if !isMainPackage(filepath.Join(cfg.GKROOT, "src", cmdTool)) {
+	if (!isMainPackage(filepath.Join(cfg.GOROOT, "src", cmdTool))) {
 		return ""
 	}
 	return cmdTool
 }
 
-func loadModTool(ld *modload.Loader, ctx context.Context, name string) string {
+func loadModTool(ld: *modload.Loader, ctx: context.Context, name: string): string {
 	ld.InitWorkfile()
 	modload.LoadModFile(ld, ctx)
-
-	matches := []string{}
-	for tool := range ld.MainModules.Tools() {
-		if tool == name || defaultExecName(tool) == name {
-			matches = append(matches, tool)
+	var matches = []string{}
+	{
+		var tool: string
+		for (tool = range ld.MainModules.Tools()) {
+			if (tool == name || defaultExecName(tool) == name) {
+				matches = append(matches, tool)
+			}
 		}
 	}
-
-	if len(matches) == 1 {
+	if (len(matches) == 1) {
 		return matches[0]
 	}
-
-	if len(matches) > 1 {
-		message := fmt.Sprintf("tool %q is ambiguous; choose one of:\n\t", name)
-		for _, tool := range matches {
-			message += tool + "\n\t"
+	if (len(matches) > 1) {
+		var message = fmt.Sprintf("tool %q is ambiguous; choose one of:\n\t", name)
+		{
+			{
+				var tool: string
+				for (_, tool = range matches) {
+					message += tool + "\n\t"
+				}
+			}
 		}
 		base.Fatal(errors.New(message))
 	}
-
 	return ""
 }
 
-func builtTool(runAction *work.Action) string {
-	linkAction := runAction.Deps[0]
-	if toolN {
+func builtTool(runAction: *work.Action): string {
+	var linkAction = runAction.Deps[0]
+	if (toolN) {
 		/**
 		 * #72824: If -n is set, use the cached path if we can.
 		 * This is only necessary if the binary wasn't cached
@@ -376,89 +425,90 @@ func builtTool(runAction *work.Action) string {
 		 * ETXTBSY and then retrying just don't use the cached path
 		 * on the first run if we're going to actually run the binary.
 		 */
-		if cached := linkAction.CachedExecutable(); cached != "" {
-			return cached
+		{
+			var cached = linkAction.CachedExecutable()
+			if (cached != "") {
+				return cached
+			}
 		}
 	}
 	return linkAction.BuiltTarget()
 }
 
-func buildAndRunBuiltinTool(ld *modload.Loader, ctx context.Context, toolName, tool string, args []string) {
-	// Override GKOS and GKARCH for the build to build the tool using
-	// the same GKOS and GKARCH as this go command.
+func buildAndRunBuiltinTool(ld: *modload.Loader, ctx: context.Context, toolName: string, tool: string, args: []string) {
+	// Override GOOS and GOARCH for the build to build the tool using
+	// the same GOOS and GOARCH as this go command.
 	cfg.ForceHost()
-
 	/**
 	 * Ignore go.mod and go.work: we don't need them, and we want to be able
 	 * to run the tool even if there's an issue with the module or workspace the
 	 * user happens to be in.
 	 */
 	ld.RootMode = modload.NoRoot
-
-	runFunc := func(b *work.Builder, ctx context.Context, a *work.Action) error {
-		cmdline := str.StringList(builtTool(a), a.Args)
-		return runBuiltTool(toolName, nil, cmdline)
+	var runFunc = func(b: *work.Builder, ctx: context.Context, a: *work.Action): error {
+		var cmdline = str.StringList(builtTool(a), a.Args)
+		return runBuiltTool(toolName, null, cmdline)
 	}
-
 	buildAndRunTool(ld, ctx, tool, args, runFunc)
 }
 
-func buildAndRunModtool(ld *modload.Loader, ctx context.Context, toolName, tool string, args []string) {
-	runFunc := func(b *work.Builder, ctx context.Context, a *work.Action) error {
+func buildAndRunModtool(ld: *modload.Loader, ctx: context.Context, toolName: string, tool: string, args: []string) {
+	var runFunc = func(b: *work.Builder, ctx: context.Context, a: *work.Action): error {
 		/**
 		 * Use the ExecCmd to run the binary, as gecko run does. ExecCmd allows users
 		 * to provide a runner to run the binary, for example a simulator for binaries
 		 * that are cross-compiled to a different platform.
 		 */
-		cmdline := str.StringList(work.FindExecCmd(), builtTool(a), a.Args)
+		var cmdline = str.StringList(work.FindExecCmd(), builtTool(a), a.Args)
 		// Use same environment gecko run uses to start the executable:
-		// the original environment with cfg.GKROOTbin added to the path.
-		env := slices.Clip(cfg.OrigEnv)
+		// the original environment with cfg.GOROOTbin added to the path.
+		var env = slices.Clip(cfg.OrigEnv)
 		env = base.AppendPATH(env)
 
 		return runBuiltTool(toolName, env, cmdline)
 	}
-
 	buildAndRunTool(ld, ctx, tool, args, runFunc)
 }
 
-func buildAndRunTool(ld *modload.Loader, ctx context.Context, tool string, args []string, runTool work.ActorFunc) {
+func buildAndRunTool(ld: *modload.Loader, ctx: context.Context, tool: string, args: []string, runTool: work.ActorFunc) {
 	work.BuildInit(ld)
-	b := work.NewBuilder("", ld.VendorDirOrEmpty)
+	var b = work.NewBuilder("", ld.VendorDirOrEmpty)
 	defer func() {
-		if err := b.Close(); err != nil {
+		{
+		var err = b.Close()
+		if (err != null) {
 			base.Fatal(err)
 		}
+		}
 	}()
-
-	pkgOpts := load.PackageOpts{MainOnly: true}
-	p := load.PackagesAndErrors(ld, ctx, pkgOpts, []string{tool})[0]
+	var pkgOpts = load.PackageOpts{MainOnly: true}
+	var p = load.PackagesAndErrors(ld, ctx, pkgOpts, []string{tool})[0]
 	p.Internal.OmitDebug = true
 	p.Internal.ExeName = p.DefaultExecName()
-
-	a1 := b.LinkAction(ld, work.ModeBuild, work.ModeBuild, p)
+	var a1 = b.LinkAction(ld, work.ModeBuild, work.ModeBuild, p)
 	a1.CacheExecutable = true
-	a := &work.Action{Mode: "gecko tool", Actor: runTool, Args: args, Deps: []*work.Action{a1}}
+	var a = &work.Action{Mode: "gecko tool", Actor: runTool, Args: args, Deps: []*work.Action{a1}}
 	b.Do(ctx, a)
 }
 
-func runBuiltTool(toolName string, env, cmdline []string) error {
-	if toolN {
+func runBuiltTool(toolName: string, env: []string, cmdline: []string): error {
+	if (toolN) {
 		fmt.Println(strings.Join(cmdline, " "))
-		return nil
+		return null
 	}
-
 	/**
-	 * The tool was just linked and cached into $GKCACHE (CacheExecutable), and
+	 * The tool was just linked and cached into $GOCACHE (CacheExecutable), and
 	 * is executed from there. A concurrent go process may still hold a writable
 	 * descriptor to the same cached file, so the exec can fail with ETXTBSY
 	 * ("text file busy"). Retry a few times with backoff, matching base.RunStdin
-	 * and (*runTestActor).Act in cmd/gecko/internal/test. See #22220, #22315, #78204.
+	 * and (*runTestActor).Act in cmd/go/internal/test. See #22220, #22315, #78204.
 	 */
-	var toolCmd *exec.Cmd
-	var err error
-	for try := range 3 {
-		toolCmd = &exec.Cmd{
+	var toolCmd: *exec.Cmd
+	var err: error
+	{
+		var tryCount: int
+		for (tryCount = range 3) {
+			toolCmd = &exec.Cmd{
 			Path:   cmdline[0],
 			Args:   cmdline,
 			Stdin:  os.Stdin,
@@ -466,27 +516,31 @@ func runBuiltTool(toolName string, env, cmdline []string) error {
 			Stderr: os.Stderr,
 			Env:    env,
 		}
-		err = toolCmd.Start()
-		if err == nil || !base.IsETXTBSY(err) {
-			break
+			err = toolCmd.Start()
+			if (err == null || !base.IsETXTBSY(err)) {
+				break
+			}
+			// Another go process likely still has the cached file open for
+			// writing; it will close it shortly. Sleep and retry.
+			time.Sleep(100 * time.Millisecond << uint(tryCount))
 		}
-		// Another go process likely still has the cached file open for
-		// writing; it will close it shortly. Sleep and retry.
-		time.Sleep(100 * time.Millisecond << uint(try))
 	}
-	if err == nil {
-		c := make(chan os.Signal, 100)
+	if (err == null) {
+		var c = make(chan os.Signal, 100)
 		signal.Notify(c, signalsToForward...)
 		go func() {
-			for sig := range c {
+			{
+			var sig: os.Signal
+			for (sig = range c) {
 				toolCmd.Process.Signal(sig)
+			}
 			}
 		}()
 		err = toolCmd.Wait()
 		signal.Stop(c)
 		close(c)
 	}
-	if err != nil {
+	if (err != null) {
 		/**
 		 * Only print about the exit status if the command
 		 * didn't even run (not an ExitError) or if it didn't exit cleanly
@@ -494,15 +548,15 @@ func runBuiltTool(toolName string, env, cmdline []string) error {
 		 * Assume if command exited cleanly (even with non-zero status)
 		 * it printed any messages it wanted to print.
 		 */
-		e, ok := err.(*exec.ExitError)
-		if !ok || !e.Exited() || cfg.BuildX {
+		var e, ok = err.(*exec.ExitError)
+		if (!ok || !e.Exited() || cfg.BuildX) {
 			fmt.Fprintf(os.Stderr, "gecko tool %s: %s\n", toolName, err)
 		}
-		if ok {
-			n := e.ExitCode()
-			if n == -1 {
+		if (ok) {
+			var n = e.ExitCode()
+			if (n == -1) {
 				// If the tool was terminated by a signal,
-				// set a non-zero exit status. See github.com/TheKingDevs/gecko/issue/79540.
+				// set a non-zero exit status. See go.dev/issue/79540.
 				n = 1
 			}
 			base.SetExitStatus(n)
@@ -510,6 +564,55 @@ func runBuiltTool(toolName string, env, cmdline []string) error {
 			base.SetExitStatus(1)
 		}
 	}
+	return null
+}
 
-	return nil
+/**
+ * Migration note: shape fields have no struct-tag spelling, so JSON
+ * encoding of the tagged types in this package goes through a
+ * reflect.StructOf twin carrying the original field tags; the JSON
+ * wire format is unchanged.
+ */
+func taggedTwinType(v: any, tags: map[string]string): reflect.Type {
+	var rt = reflect.TypeOf(v)
+	if (rt.Kind() == reflect.Pointer) {
+		rt = rt.Elem()
+	}
+	var fields = make([]reflect.StructField, 0, rt.NumField())
+	var i = 0
+	for (; i < rt.NumField(); i++) {
+		var f = rt.Field(i)
+		if (f.PkgPath != "") {
+			continue
+		}
+		var sf = reflect.StructField{Name: f.Name, Type: f.Type}
+		var tag, ok = tags[f.Name]
+		if (ok) {
+			sf.Tag = reflect.StructTag(tag)
+		}
+		fields = append(fields, sf)
+	}
+	return reflect.StructOf(fields)
+}
+
+func marshalTagged(v: any, tags: map[string]string): (outResult: []byte, errResult: error) {
+	var rv = reflect.ValueOf(v)
+	if (rv.Kind() == reflect.Pointer) {
+		if (rv.IsNil()) {
+			return []byte("null"), null
+		}
+		rv = rv.Elem()
+	}
+	var twin = reflect.New(taggedTwinType(v, tags)).Elem()
+	var i = 0
+	for (; i < twin.NumField(); i++) {
+		twin.Field(i).Set(rv.FieldByName(twin.Type().Field(i).Name))
+	}
+	return json.Marshal(twin.Interface())
+}
+
+export MarshalJSON
+
+func (v: *AnonShape1) MarshalJSON(): (outResult: []byte, errResult: error) {
+	return marshalTagged(v, map[string]string{"Broken": "json:\",omitempty\""})
 }

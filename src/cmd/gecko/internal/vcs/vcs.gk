@@ -1,90 +1,113 @@
 // Copyright 2012 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package vcs
 
-import (
-	"bytes"
-	"errors"
-	"fmt"
-	"internal/gkdebug"
-	"internal/lazyregexp"
-	"internal/singleflight"
-	"log"
-	urlpkg "net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
-	"strings"
-	"sync"
-	"time"
-
-	"cmd/gecko/internal/base"
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/search"
-	"cmd/gecko/internal/str"
-	"cmd/gecko/internal/web"
-	"cmd/internal/pathcache"
-	"cmd/internal/telemetry/counter"
-
-	"golang.org/x/mod/module"
-)
+import bytes from "bytes"
+import errors from "errors"
+import fmt from "fmt"
+import godebug from "internal/godebug"
+import lazyregexp from "internal/lazyregexp"
+import singleflight from "internal/singleflight"
+import log from "log"
+import urlpkg from "net/url"
+import os from "os"
+import exec from "os/exec"
+import filepath from "path/filepath"
+import strconv from "strconv"
+import strings from "strings"
+import sync from "sync"
+import time from "time"
+import base from "cmd/go/internal/base"
+import cfg from "cmd/go/internal/cfg"
+import search from "cmd/go/internal/search"
+import str from "cmd/go/internal/str"
+import web from "cmd/go/internal/web"
+import pathcache from "cmd/internal/pathcache"
+import counter from "cmd/internal/telemetry/counter"
+import module from "golang.org/x/mod/module"
 
 // A Cmd describes how to use a version control system
 // like Mercurial, Git, or Subversion.
-type Cmd struct {
-	Name  string
-	Cmd   string      // name of binary to invoke command
-	Env   []string    // any environment values to set/override
-	Roots []isVCSRoot // filters to identify repository root directories
-
-	Scheme  []string
-	PingCmd string
-
-	Status func(v *Cmd, rootDir string) (Status, error)
+interface Cmd {
+	Name: string
+	Cmd: string // name of binary to invoke command
+	Env: []string // any environment values to set/override
+	Roots: []isVCSRoot // filters to identify repository root directories
+	Scheme: []string
+	PingCmd: string
+	Status: func(v: *Cmd, rootDir: string): (out: Status, err: error)
 }
+
+export Cmd
+
+export Name
+
+export Cmd
+
+export Env
+
+export Roots
+
+export Scheme
+
+export PingCmd
+
+export Status
 
 // Status is the current state of a local repository.
-type Status struct {
-	Revision    string    // Optional.
-	CommitTime  time.Time // Optional.
-	Uncommitted bool      // Required.
+interface Status {
+	Revision: string // Optional.
+	CommitTime: time.Time // Optional.
+	Uncommitted: boolean // Required.
 }
+
+export Status
+
+export Revision
+
+export CommitTime
+
+export Uncommitted
 
 var (
 	/**
 	 * VCSTestRepoURL is the URL of the HTTP server that serves the repos for
-	 * vcs-test.github.com/TheKingDevs/gecko.
+	 * vcs-test.golang.org.
 	 *
 	 * In tests, this is set to the URL of an httptest.Server hosting a
-	 * cmd/gecko/internal/vcweb.Server.
+	 * cmd/go/internal/vcweb.Server.
 	 */
-	VCSTestRepoURL string
+	VCSTestRepoURL: string
 
 	// VCSTestHosts is the set of hosts supported by the vcs-test server.
-	VCSTestHosts []string
+	VCSTestHosts: []string
 
 	// VCSTestIsLocalHost reports whether the given URL refers to a local
 	// (loopback) host, such as "localhost" or "127.0.0.1:8080".
-	VCSTestIsLocalHost func(*urlpkg.URL) bool
+	VCSTestIsLocalHost: func(_: *urlpkg.URL): boolean
 )
 
-var defaultSecureScheme = map[string]bool{
+export VCSTestRepoURL
+
+export VCSTestHosts
+
+export VCSTestIsLocalHost
+
+var defaultSecureScheme = map[string]boolean{
 	"https":   true,
 	"git+ssh": true,
 	"svn+ssh": true,
 	"ssh":     true,
 }
 
-func (v *Cmd) IsSecure(repo string) bool {
-	u, err := urlpkg.Parse(repo)
-	if err != nil {
+func (v: *Cmd) IsSecure(repo: string): boolean {
+	var u, err = urlpkg.Parse(repo)
+	if (err != null) {
 		// If repo is not a URL, it's not secure.
 		return false
 	}
-	if VCSTestRepoURL != "" && web.IsLocalHost(u) {
+	if (VCSTestRepoURL != "" && web.IsLocalHost(u)) {
 		/**
 		 * If the vcstest server is in use, it may redirect to other local ports for
 		 * other protocols (such as svn). Assume that all loopback addresses are
@@ -95,31 +118,38 @@ func (v *Cmd) IsSecure(repo string) bool {
 	return v.isSecureScheme(u.Scheme)
 }
 
-func (v *Cmd) isSecureScheme(scheme string) bool {
-	switch v.Cmd {
-	case "git":
+export IsSecure
+
+func (v: *Cmd) isSecureScheme(scheme: string): boolean {
+	switch (v.Cmd) {
+	case "git": {
 		/**
 		 * GIT_ALLOW_PROTOCOL is an environment variable defined by Git. It is a
 		 * colon-separated list of schemes that are allowed to be used with git
 		 * fetch/clone. Any scheme not mentioned will be considered insecure.
 		 */
-		if allow := os.Getenv("GIT_ALLOW_PROTOCOL"); allow != "" {
-			for s := range strings.SplitSeq(allow, ":") {
-				if s == scheme {
+		var allow = os.Getenv("GIT_ALLOW_PROTOCOL")
+		if (allow != "") {
+			var s: string
+			for (s = range strings.SplitSeq(allow, ":")) {
+				if (s == scheme) {
 					return true
 				}
 			}
 			return false
 		}
 	}
+	}
 	return defaultSecureScheme[scheme]
 }
 
 // A tagCmd describes a command to list available tags
 // that can be passed to tagSyncCmd.
-type tagCmd struct {
-	cmd     string // command to list tags
-	pattern string // regexp to extract tags from list
+// Migration note: the tagCmd shape is spelled TagCmd;
+// lowering desexports it to tagCmd.
+interface TagCmd {
+	cmd: string // command to list tags
+	pattern: string // regexp to extract tags from list
 }
 
 // vcsList lists the known version control systems
@@ -136,13 +166,14 @@ var vcsMod = &Cmd{Name: "mod"}
 
 // vcsByCmd returns the version control system for the given
 // command name (hg, git, svn).
-func vcsByCmd(cmd string) *Cmd {
-	for _, vcs := range vcsList {
-		if vcs.Cmd == cmd {
+func vcsByCmd(cmd: string): *Cmd {
+	var vcs: *Cmd
+	for (_, vcs = range vcsList) {
+		if (vcs.Cmd == cmd) {
 			return vcs
 		}
 	}
-	return nil
+	return null
 }
 
 // vcsHg describes how to use Mercurial.
@@ -162,56 +193,51 @@ var vcsHg = &Cmd{
 	Status:  hgStatus,
 }
 
-func hgStatus(vcsHg *Cmd, rootDir string) (Status, error) {
+func hgStatus(vcsHg: *Cmd, rootDir: string): (result: Status, errOut: error) {
 	// Output changeset ID and seconds since epoch.
-	out, err := vcsHg.runOutputVerboseOnly(rootDir, `log -r. -T {node}:{date|hgdate}`)
-	if err != nil {
+	var out, err = vcsHg.runOutputVerboseOnly(rootDir, `log -r. -T {node}:{date|hgdate}`)
+	if (err != null) {
 		return Status{}, err
 	}
-
-	var rev string
-	var commitTime time.Time
-	if len(out) > 0 {
+	var rev: string
+	var commitTime: time.Time
+	if (len(out) > 0) {
 		// Strip trailing timezone offset.
-		if i := bytes.IndexByte(out, ' '); i > 0 {
+		var i = bytes.IndexByte(out, ' ')
+		if (i > 0) {
 			out = out[:i]
 		}
 		rev, commitTime, err = parseRevTime(out)
-		if err != nil {
+		if (err != null) {
 			return Status{}, err
 		}
 	}
-
 	// Also look for untracked files.
 	out, err = vcsHg.runOutputVerboseOnly(rootDir, "status -S")
-	if err != nil {
+	if (err != null) {
 		return Status{}, err
 	}
-	uncommitted := len(out) > 0
-
+	var uncommitted = len(out) > 0
 	return Status{
 		Revision:    rev,
 		CommitTime:  commitTime,
 		Uncommitted: uncommitted,
-	}, nil
+	}, null
 }
 
 // parseRevTime parses commit details in "revision:seconds" format.
-func parseRevTime(out []byte) (string, time.Time, error) {
-	buf := string(bytes.TrimSpace(out))
-
-	i := strings.IndexByte(buf, ':')
-	if i < 1 {
+func parseRevTime(out: []byte): (result: string, out2: time.Time, errOut: error) {
+	var buf = string(bytes.TrimSpace(out))
+	var i = strings.IndexByte(buf, ':')
+	if (i < 1) {
 		return "", time.Time{}, errors.New("unrecognized VCS tool output")
 	}
-	rev := buf[:i]
-
-	secs, err := strconv.ParseInt(buf[i+1:], 10, 64)
-	if err != nil {
+	var rev = buf[:i]
+	var secs, err = strconv.ParseInt(buf[i+1:], 10, 64)
+	if (err != null) {
 		return "", time.Time{}, fmt.Errorf("unrecognized VCS tool output: %v", err)
 	}
-
-	return rev, time.Unix(secs, 0), nil
+	return rev, time.Unix(secs, 0), null
 }
 
 // vcsGit describes how to use Git.
@@ -219,7 +245,7 @@ var vcsGit = &Cmd{
 	Name: "Git",
 	Cmd:  "git",
 	Roots: []isVCSRoot{
-		vcsGitRoot{},
+		VcsGitRoot{},
 	},
 
 	Scheme: []string{"git", "https", "http", "git+ssh", "ssh"},
@@ -235,35 +261,33 @@ var vcsGit = &Cmd{
 	Status: gitStatus,
 }
 
-func gitStatus(vcsGit *Cmd, rootDir string) (Status, error) {
-	out, err := vcsGit.runOutputVerboseOnly(rootDir, "status --porcelain")
-	if err != nil {
+func gitStatus(vcsGit: *Cmd, rootDir: string): (result: Status, errOut: error) {
+	var out, err = vcsGit.runOutputVerboseOnly(rootDir, "status --porcelain")
+	if (err != null) {
 		return Status{}, err
 	}
-	uncommitted := len(out) > 0
-
+	var uncommitted = len(out) > 0
 	/**
 	 * "git status" works for empty repositories, but "git log" does not.
 	 * Assume there are no commits in the repo when "git log" fails with
 	 * uncommitted files and skip tagging revision / committime.
 	 */
-	var rev string
-	var commitTime time.Time
+	var rev: string
+	var commitTime: time.Time
 	out, err = vcsGit.runOutputVerboseOnly(rootDir, "-c log.showsignature=false log -1 --format=%H:%ct")
-	if err != nil && !uncommitted {
+	if (err != null && !uncommitted) {
 		return Status{}, err
-	} else if err == nil {
+	} else if (err == null) {
 		rev, commitTime, err = parseRevTime(out)
-		if err != nil {
+		if (err != null) {
 			return Status{}, err
 		}
 	}
-
 	return Status{
 		Revision:    rev,
 		CommitTime:  commitTime,
 		Uncommitted: uncommitted,
-	}, nil
+	}, null
 }
 
 // vcsSvn describes how to use Subversion.
@@ -282,36 +306,33 @@ var vcsSvn = &Cmd{
 	Status:  svnStatus,
 }
 
-func svnStatus(vcsSvn *Cmd, rootDir string) (Status, error) {
-	out, err := vcsSvn.runOutputVerboseOnly(rootDir, "info --show-item last-changed-revision")
-	if err != nil {
+func svnStatus(vcsSvn: *Cmd, rootDir: string): (result: Status, errOut: error) {
+	var out, err = vcsSvn.runOutputVerboseOnly(rootDir, "info --show-item last-changed-revision")
+	if (err != null) {
 		return Status{}, err
 	}
-	rev := strings.TrimSpace(string(out))
-
+	var rev = strings.TrimSpace(string(out))
 	out, err = vcsSvn.runOutputVerboseOnly(rootDir, "info --show-item last-changed-date")
-	if err != nil {
+	if (err != null) {
 		return Status{}, err
 	}
-	commitTime, err := time.Parse(time.RFC3339, strings.TrimSpace(string(out)))
-	if err != nil {
-		return Status{}, fmt.Errorf("unable to parse output of svn info: %v", err)
+	var commitTime, err2 = time.Parse(time.RFC3339, strings.TrimSpace(string(out)))
+	if (err2 != null) {
+		return Status{}, fmt.Errorf("unable to parse output of svn info: %v", err2)
 	}
-
-	out, err = vcsSvn.runOutputVerboseOnly(rootDir, "status")
-	if err != nil {
-		return Status{}, err
+	out, err2 = vcsSvn.runOutputVerboseOnly(rootDir, "status")
+	if (err2 != null) {
+		return Status{}, err2
 	}
-	uncommitted := len(out) > 0
-
+	var uncommitted = len(out) > 0
 	return Status{
 		Revision:    rev,
 		CommitTime:  commitTime,
 		Uncommitted: uncommitted,
-	}, nil
+	}, null
 }
 
-// fossilRepoName is the name gecko get associates with a fossil repository. In the
+// fossilRepoName is the name go get associates with a fossil repository. In the
 // real world the file can be named anything.
 const fossilRepoName = ".fossil"
 
@@ -330,63 +351,59 @@ var vcsFossil = &Cmd{
 
 var errFossilInfo = errors.New("unable to parse output of fossil info")
 
-func fossilStatus(vcsFossil *Cmd, rootDir string) (Status, error) {
-	outb, err := vcsFossil.runOutputVerboseOnly(rootDir, "info")
-	if err != nil {
+func fossilStatus(vcsFossil: *Cmd, rootDir: string): (result: Status, errOut: error) {
+	var outb, err = vcsFossil.runOutputVerboseOnly(rootDir, "info")
+	if (err != null) {
 		return Status{}, err
 	}
-	out := string(outb)
-
+	var out = string(outb)
 	/**
 	 * Expect:
 	 * ...
 	 * checkout:     91ed71f22c77be0c3e250920f47bfd4e1f9024d2 2021-09-21 12:00:00 UTC
 	 * ...
 	 */
-
 	// Extract revision and commit time.
 	// Ensure line ends with UTC (known timezone offset).
 	const prefix = "\ncheckout:"
 	const suffix = " UTC"
-	i := strings.Index(out, prefix)
-	if i < 0 {
+	var i = strings.Index(out, prefix)
+	if (i < 0) {
 		return Status{}, errFossilInfo
 	}
-	checkout := out[i+len(prefix):]
+	var checkout = out[i+len(prefix):]
 	i = strings.Index(checkout, suffix)
-	if i < 0 {
+	if (i < 0) {
 		return Status{}, errFossilInfo
 	}
 	checkout = strings.TrimSpace(checkout[:i])
-
 	i = strings.IndexByte(checkout, ' ')
-	if i < 0 {
+	if (i < 0) {
 		return Status{}, errFossilInfo
 	}
-	rev := checkout[:i]
-
-	commitTime, err := time.ParseInLocation(time.DateTime, checkout[i+1:], time.UTC)
-	if err != nil {
-		return Status{}, fmt.Errorf("%v: %v", errFossilInfo, err)
+	var rev = checkout[:i]
+	var commitTime, err3 = time.ParseInLocation(time.DateTime, checkout[i+1:], time.UTC)
+	if (err3 != null) {
+		return Status{}, fmt.Errorf("%v: %v", errFossilInfo, err3)
 	}
-
 	// Also look for untracked changes.
-	outb, err = vcsFossil.runOutputVerboseOnly(rootDir, "changes --differ")
-	if err != nil {
-		return Status{}, err
+	outb, err3 = vcsFossil.runOutputVerboseOnly(rootDir, "changes --differ")
+	if (err3 != null) {
+		return Status{}, err3
 	}
-	uncommitted := len(outb) > 0
-
+	var uncommitted = len(outb) > 0
 	return Status{
 		Revision:    rev,
 		CommitTime:  commitTime,
 		Uncommitted: uncommitted,
-	}, nil
+	}, null
 }
 
-func (v *Cmd) String() string {
+func (v: *Cmd) String(): string {
 	return v.Name
 }
+
+export String
 
 /**
  * run runs the command line cmd in the given directory.
@@ -397,105 +414,112 @@ func (v *Cmd) String() string {
  * command's combined stdout+stderr to standard error.
  * Otherwise run discards the command's output.
  */
-func (v *Cmd) run(dir string, cmd string, keyval ...string) error {
-	_, err := v.run1(dir, cmd, keyval, true)
+func (v: *Cmd) run(dir: string, cmd: string, keyval: ...string): error {
+	var _, err = v.run1(dir, cmd, keyval, true)
 	return err
 }
 
 // runVerboseOnly is like run but only generates error output to standard error in verbose mode.
-func (v *Cmd) runVerboseOnly(dir string, cmd string, keyval ...string) error {
-	_, err := v.run1(dir, cmd, keyval, false)
+func (v: *Cmd) runVerboseOnly(dir: string, cmd: string, keyval: ...string): error {
+	var _, err = v.run1(dir, cmd, keyval, false)
 	return err
 }
 
 // runOutput is like run but returns the output of the command.
-func (v *Cmd) runOutput(dir string, cmd string, keyval ...string) ([]byte, error) {
+func (v: *Cmd) runOutput(dir: string, cmd: string, keyval: ...string): (out: []byte, err: error) {
 	return v.run1(dir, cmd, keyval, true)
 }
 
 // runOutputVerboseOnly is like runOutput but only generates error output to
 // standard error in verbose mode.
-func (v *Cmd) runOutputVerboseOnly(dir string, cmd string, keyval ...string) ([]byte, error) {
+func (v: *Cmd) runOutputVerboseOnly(dir: string, cmd: string, keyval: ...string): (out: []byte, err: error) {
 	return v.run1(dir, cmd, keyval, false)
 }
 
 // run1 is the generalized implementation of run and runOutput.
-func (v *Cmd) run1(dir string, cmdline string, keyval []string, verbose bool) ([]byte, error) {
-	m := make(map[string]string)
-	for i := 0; i < len(keyval); i += 2 {
+func (v: *Cmd) run1(dir: string, cmdline: string, keyval: []string, verbose: boolean): (result: []byte, errOut: error) {
+	if (cfg.RestrictedBuild()) {
+		return null, fmt.Errorf("VCS command %s is not allowed when GORESTRICTEDBUILD=1", v.Cmd)
+	}
+	var m = make(map[string]string)
+	var i = 0
+	for (; i < len(keyval); i += 2) {
 		m[keyval[i]] = keyval[i+1]
 	}
-	args := strings.Fields(cmdline)
-	for i, arg := range args {
-		args[i] = expand(m, arg)
+	var args = strings.Fields(cmdline)
+	var i2: int
+	var arg: string
+	for (i2, arg = range args) {
+		args[i2] = expand(m, arg)
 	}
-
-	_, err := pathcache.LookPath(v.Cmd)
-	if err != nil {
+	var _, err = pathcache.LookPath(v.Cmd)
+	if (err != null) {
 		fmt.Fprintf(os.Stderr,
-			"go: missing %s command. See https://github.com/TheKingDevs/gecko/s/gogetcmd\n",
+			"go: missing %s command. See https://go.dev/s/gogetcmd\n",
 			v.Name)
-		return nil, err
+		return null, err
 	}
-
-	cmd := exec.Command(v.Cmd, args...)
+	var cmd = exec.Command(v.Cmd, args...)
 	cmd.Dir = dir
-	if v.Env != nil {
+	if (v.Env != null) {
 		cmd.Env = append(cmd.Environ(), v.Env...)
 	}
-	if cfg.BuildX {
+	if (cfg.BuildX) {
 		fmt.Fprintf(os.Stderr, "cd %s\n", dir)
 		fmt.Fprintf(os.Stderr, "%s %s\n", v.Cmd, strings.Join(args, " "))
 	}
-	out, err := cmd.Output()
-	if err != nil {
-		if verbose || cfg.BuildV {
+	var out, err4 = cmd.Output()
+	if (err4 != null) {
+		if (verbose || cfg.BuildV) {
 			fmt.Fprintf(os.Stderr, "# cd %s; %s %s\n", dir, v.Cmd, strings.Join(args, " "))
-			if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+			var ee, ok = err4.(*exec.ExitError)
+			if (ok && len(ee.Stderr) > 0) {
 				os.Stderr.Write(ee.Stderr)
 			} else {
-				fmt.Fprintln(os.Stderr, err.Error())
+				fmt.Fprintln(os.Stderr, err4.Error())
 			}
 		}
 	}
-	return out, err
+	return out, err4
 }
 
 // Ping pings to determine scheme to use.
-func (v *Cmd) Ping(scheme, repo string) error {
+func (v: *Cmd) Ping(scheme: string, repo: string): error {
 	/**
 	 * Run the ping command in an arbitrary working directory,
 	 * but don't let the current working directory pollute the results.
-	 * In module mode, we expect GKMODCACHE to exist and be a safe place for
-	 * commands; in GKPATH mode, we expect that to be true of GKPATH/src.
+	 * In module mode, we expect GOMODCACHE to exist and be a safe place for
+	 * commands; in GOPATH mode, we expect that to be true of GOPATH/src.
 	 */
-	dir := cfg.GKMODCACHE
-	if !cfg.ModulesEnabled {
-		dir = filepath.Join(cfg.BuildContext.GKPATH, "src")
+	var dir = cfg.GOMODCACHE
+	if (!cfg.ModulesEnabled) {
+		dir = filepath.Join(cfg.BuildContext.GOPATH, "src")
 	}
 	os.MkdirAll(dir, 0o777) // Ignore errors — if unsuccessful, the command will likely fail.
-
-	release, err := base.AcquireNet()
-	if err != nil {
+	var release, err = base.AcquireNet()
+	if (err != null) {
 		return err
 	}
 	defer release()
-
 	return v.runVerboseOnly(dir, v.PingCmd, "scheme", scheme, "repo", repo)
 }
 
+export Ping
+
 // A vcsPath describes how to convert an import path into a
 // version control system and repository name.
-type vcsPath struct {
-	pathPrefix     string                              // prefix this description applies to
-	regexp         *lazyregexp.Regexp                  // compiled pattern for import path
-	repo           string                              // repository to use (expand with match of re)
-	vcs            string                              // version control system to use (expand with match of re)
-	check          func(match map[string]string) error // additional checks
-	schemelessRepo bool                                // if true, the repo pattern lacks a scheme
+// Migration note: the vcsPath shape is spelled VcsPath;
+// lowering desexports it to vcsPath.
+interface VcsPath {
+	pathPrefix: string // prefix this description applies to
+	regexp: *lazyregexp.Regexp // compiled pattern for import path
+	repo: string // repository to use (expand with match of re)
+	vcs: string // version control system to use (expand with match of re)
+	check: func(match: map[string]string): error // additional checks
+	schemelessRepo: boolean // if true, the repo pattern lacks a scheme
 }
 
-var allowmultiplevcs = gkdebug.New("allowmultiplevcs")
+var allowmultiplevcs = godebug.New("allowmultiplevcs")
 
 /**
  * FromDir inspects dir and its parents to determine the
@@ -503,27 +527,27 @@ var allowmultiplevcs = gkdebug.New("allowmultiplevcs")
  * If no repository is found, FromDir returns an error
  * equivalent to os.ErrNotExist.
  */
-func FromDir(dir, srcRoot string) (repoDir string, vcsCmd *Cmd, err error) {
+func FromDir(dir: string, srcRoot: string): (repoDir: string, vcsCmd: *Cmd, err: error) {
 	// Clean and double-check that dir is in (a subdirectory of) srcRoot.
 	dir = filepath.Clean(dir)
-	if srcRoot != "" {
+	if (srcRoot != "") {
 		srcRoot = filepath.Clean(srcRoot)
-		if len(dir) <= len(srcRoot) || dir[len(srcRoot)] != filepath.Separator {
-			return "", nil, fmt.Errorf("directory %q is outside source root %q", dir, srcRoot)
+		if (len(dir) <= len(srcRoot) || dir[len(srcRoot)] != filepath.Separator) {
+			return "", null, fmt.Errorf("directory %q is outside source root %q", dir, srcRoot)
 		}
 	}
-
-	origDir := dir
-	for len(dir) > len(srcRoot) {
-		for _, vcs := range vcsList {
-			if isVCSRootDir(dir, vcs.Roots) {
-				if vcsCmd == nil {
+	var origDir = dir
+	for (len(dir) > len(srcRoot)) {
+		var vcs: *Cmd
+		for (_, vcs = range vcsList) {
+			if (isVCSRootDir(dir, vcs.Roots)) {
+				if (vcsCmd == null) {
 					// Record first VCS we find.
 					vcsCmd = vcs
 					repoDir = dir
-					if allowmultiplevcs.Value() == "1" {
+					if (allowmultiplevcs.Value() == "1") {
 						allowmultiplevcs.IncNonDefault()
-						return repoDir, vcsCmd, nil
+						return repoDir, vcsCmd, null
 					}
 					/**
 					 * If allowmultiplevcs is not set, keep looking for
@@ -533,7 +557,7 @@ func FromDir(dir, srcRoot string) (repoDir string, vcsCmd *Cmd, err error) {
 					 */
 					continue
 				}
-				if vcsCmd == vcsGit && vcs == vcsGit {
+				if (vcsCmd == vcsGit && vcs == vcsGit) {
 					/**
 					 * Nested Git is allowed, as this is how things like
 					 * submodules work. Git explicitly protects against
@@ -541,28 +565,30 @@ func FromDir(dir, srcRoot string) (repoDir string, vcsCmd *Cmd, err error) {
 					 */
 					continue
 				}
-				return "", nil, fmt.Errorf("multiple VCS detected: %s in %q, and %s in %q",
+				return "", null, fmt.Errorf("multiple VCS detected: %s in %q, and %s in %q",
 					vcsCmd.Cmd, repoDir, vcs.Cmd, dir)
 			}
 		}
-
 		// Move to parent.
-		ndir := filepath.Dir(dir)
-		if len(ndir) >= len(dir) {
+		var ndir = filepath.Dir(dir)
+		if (len(ndir) >= len(dir)) {
 			break
 		}
 		dir = ndir
 	}
-	if vcsCmd == nil {
-		return "", nil, &vcsNotFoundError{dir: origDir}
+	if (vcsCmd == null) {
+		return "", null, &VcsNotFoundError{dir: origDir}
 	}
-	return repoDir, vcsCmd, nil
+	return repoDir, vcsCmd, null
 }
 
+export FromDir
+
 // isVCSRootDir reports whether dir is a VCS root according to roots.
-func isVCSRootDir(dir string, roots []isVCSRoot) bool {
-	for _, root := range roots {
-		if root.isRoot(dir) {
+func isVCSRootDir(dir: string, roots: []isVCSRoot): boolean {
+	var root: isVCSRoot
+	for (_, root = range roots) {
+		if (root.isRoot(dir)) {
 			return true
 		}
 	}
@@ -570,164 +596,182 @@ func isVCSRootDir(dir string, roots []isVCSRoot) bool {
 }
 
 type isVCSRoot interface {
-	isRoot(dir string) bool
+	isRoot(dir: string): boolean
 }
 
 // vcsFileRoot identifies a VCS root by the presence of a regular file.
-type vcsFileRoot string
+type vcsFileRoot (string)
 
-func (vfr vcsFileRoot) isRoot(dir string) bool {
-	fi, err := os.Stat(filepath.Join(dir, string(vfr)))
-	return err == nil && fi.Mode().IsRegular()
+func (vfr: vcsFileRoot) isRoot(dir: string): boolean {
+	var fi, err = os.Stat(filepath.Join(dir, string(vfr)))
+	return err == null && fi.Mode().IsRegular()
 }
 
 // vcsDirRoot identifies a VCS root by the presence of a directory.
-type vcsDirRoot string
+type vcsDirRoot (string)
 
-func (vdr vcsDirRoot) isRoot(dir string) bool {
-	fi, err := os.Stat(filepath.Join(dir, string(vdr)))
-	return err == nil && fi.IsDir()
+func (vdr: vcsDirRoot) isRoot(dir: string): boolean {
+	var fi, err = os.Stat(filepath.Join(dir, string(vdr)))
+	return err == null && fi.IsDir()
 }
 
 // vcsGitRoot identifies a Git root by the presence of a .git directory or a .git worktree file.
 // See https://github.com/TheKingDevs/gecko/issue/58218.
-type vcsGitRoot struct{}
+// Migration note: the vcsGitRoot shape is spelled VcsGitRoot;
+// lowering desexports it to vcsGitRoot.
+interface VcsGitRoot {}
 
-func (vcsGitRoot) isRoot(dir string) bool {
-	path := filepath.Join(dir, ".git")
-	fi, err := os.Stat(path)
-	if err != nil {
+func (_: VcsGitRoot) isRoot(dir: string): boolean {
+	var path = filepath.Join(dir, ".git")
+	var fi, err = os.Stat(path)
+	if (err != null) {
 		return false
 	}
-	if fi.IsDir() {
+	if (fi.IsDir()) {
 		return true
 	}
 	// Is it a git worktree file?
 	// The format is "gitdir: <path>\n".
-	if !fi.Mode().IsRegular() || fi.Size() == 0 || fi.Size() > 4096 {
+	if (!fi.Mode().IsRegular() || fi.Size() == 0 || fi.Size() > 4096) {
 		return false
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
+	var raw, err5 = os.ReadFile(path)
+	if (err5 != null) {
 		return false
 	}
-	rest, ok := strings.CutPrefix(string(raw), "gitdir:")
-	if !ok {
+	var rest, ok = strings.CutPrefix(string(raw), "gitdir:")
+	if (!ok) {
 		return false
 	}
-	gitdir := strings.TrimSpace(rest)
-	if gitdir == "" {
+	var gitdir = strings.TrimSpace(rest)
+	if (gitdir == "") {
 		return false
 	}
-	if !filepath.IsAbs(gitdir) {
+	if (!filepath.IsAbs(gitdir)) {
 		gitdir = filepath.Join(dir, gitdir)
 	}
-	fi, err = os.Stat(gitdir)
-	return err == nil && fi.IsDir()
+	fi, err5 = os.Stat(gitdir)
+	return err5 == null && fi.IsDir()
 }
 
-type vcsNotFoundError struct {
-	dir string
+// Migration note: the vcsNotFoundError shape is spelled VcsNotFoundError;
+// lowering desexports it to vcsNotFoundError.
+interface VcsNotFoundError {
+	dir: string
 }
 
-func (e *vcsNotFoundError) Error() string {
+func (e: *VcsNotFoundError) Error(): string {
 	return fmt.Sprintf("directory %q is not using a known version control system", e.dir)
 }
 
-func (e *vcsNotFoundError) Is(err error) bool {
+export Error
+
+func (e: *VcsNotFoundError) Is(err: error): boolean {
 	return err == os.ErrNotExist
 }
 
-// A gkvcsRule is a single GKVCS rule like private:hg|svn.
-type gkvcsRule struct {
-	pattern string
-	allowed []string
+export Is
+
+// A govcsRule is a single GOVCS rule like private:hg|svn.
+// Migration note: the govcsRule shape is spelled GovcsRule;
+// lowering desexports it to govcsRule.
+interface GovcsRule {
+	pattern: string
+	allowed: []string
 }
 
-// A gkvcsConfig is a full GKVCS configuration.
-type gkvcsConfig []gkvcsRule
+// A govcsConfig is a full GOVCS configuration.
+type govcsConfig ([]GovcsRule)
 
-func parseGKVCS(s string) (gkvcsConfig, error) {
+func parseGOVCS(s: string): (out: govcsConfig, err: error) {
 	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil, nil
+	if (s == "") {
+		return null, null
 	}
-	var cfg gkvcsConfig
-	have := make(map[string]string)
-	for item := range strings.SplitSeq(s, ",") {
+	var cfg: govcsConfig
+	var have = make(map[string]string)
+	var item: string
+	for (item = range strings.SplitSeq(s, ",")) {
 		item = strings.TrimSpace(item)
-		if item == "" {
-			return nil, fmt.Errorf("empty entry in GKVCS")
+		if (item == "") {
+			return null, fmt.Errorf("empty entry in GOVCS")
 		}
-		pattern, list, found := strings.Cut(item, ":")
-		if !found {
-			return nil, fmt.Errorf("malformed entry in GKVCS (missing colon): %q", item)
+		var pattern, list, found = strings.Cut(item, ":")
+		if (!found) {
+			return null, fmt.Errorf("malformed entry in GOVCS (missing colon): %q", item)
 		}
 		pattern, list = strings.TrimSpace(pattern), strings.TrimSpace(list)
-		if pattern == "" {
-			return nil, fmt.Errorf("empty pattern in GKVCS: %q", item)
+		if (pattern == "") {
+			return null, fmt.Errorf("empty pattern in GOVCS: %q", item)
 		}
-		if list == "" {
-			return nil, fmt.Errorf("empty VCS list in GKVCS: %q", item)
+		if (list == "") {
+			return null, fmt.Errorf("empty VCS list in GOVCS: %q", item)
 		}
-		if search.IsRelativePath(pattern) {
-			return nil, fmt.Errorf("relative pattern not allowed in GKVCS: %q", pattern)
+		if (search.IsRelativePath(pattern)) {
+			return null, fmt.Errorf("relative pattern not allowed in GOVCS: %q", pattern)
 		}
-		if old := have[pattern]; old != "" {
-			return nil, fmt.Errorf("unreachable pattern in GKVCS: %q after %q", item, old)
+		var old = have[pattern]
+		if (old != "") {
+			return null, fmt.Errorf("unreachable pattern in GOVCS: %q after %q", item, old)
 		}
 		have[pattern] = item
-		allowed := strings.Split(list, "|")
-		for i, a := range allowed {
+		var allowed = strings.Split(list, "|")
+		var i: int
+		var a: string
+		for (i, a = range allowed) {
 			a = strings.TrimSpace(a)
-			if a == "" {
-				return nil, fmt.Errorf("empty VCS name in GKVCS: %q", item)
+			if (a == "") {
+				return null, fmt.Errorf("empty VCS name in GOVCS: %q", item)
 			}
 			allowed[i] = a
 		}
-		cfg = append(cfg, gkvcsRule{pattern, allowed})
+		cfg = append(cfg, GovcsRule{pattern, allowed})
 	}
-	return cfg, nil
+	return cfg, null
 }
 
-func (c *gkvcsConfig) allow(path string, private bool, vcs string) bool {
-	for _, rule := range *c {
-		match := false
-		switch rule.pattern {
-		case "private":
+func (c: *govcsConfig) allow(path: string, private: boolean, vcs: string): boolean {
+	var rule: GovcsRule
+	for (_, rule = range *c) {
+		var match = false
+		switch (rule.pattern) {
+		case "private": {
 			match = private
-		case "public":
+		}
+		case "public": {
 			match = !private
-		default:
+		}
+		default: {
 			// Note: rule.pattern is known to be comma-free,
 			// so MatchPrefixPatterns is only matching a single pattern for us.
 			match = module.MatchPrefixPatterns(rule.pattern, path)
 		}
-		if !match {
+		}
+		if (!match) {
 			continue
 		}
-		for _, allow := range rule.allowed {
-			if allow == vcs || allow == "all" {
+		var allow: string
+		for (_, allow = range rule.allowed) {
+			if (allow == vcs || allow == "all") {
 				return true
 			}
 		}
 		return false
 	}
-
 	// By default, nothing is allowed.
 	return false
 }
 
 var (
-	gkvcs     gkvcsConfig
-	gkvcsErr  error
-	gkvcsOnce sync.Once
+	gkvcs: govcsConfig
+	govcsErr: error
+	govcsOnce: sync.Once
 )
 
 /**
- * defaultGKVCS is the default setting for GKVCS.
- * Setting GKVCS adds entries ahead of these but does not remove them.
- * (They are appended to the parsed GKVCS setting.)
+ * defaultGOVCS is the default setting for GOVCS.
+ * Setting GOVCS adds entries ahead of these but does not remove them.
+ * (They are appended to the parsed GOVCS setting.)
  *
  * The rationale behind allowing only Git and Mercurial is that
  * these two systems have had the most attention to issues
@@ -738,71 +782,84 @@ var (
  *
  * See github.com/TheKingDevs/gecko/issue/41730 for details.
  */
-var defaultGKVCS = gkvcsConfig{
+var defaultGOVCS = govcsConfig{
 	{"private", []string{"all"}},
 	{"public", []string{"git", "hg"}},
 }
 
 /**
- * checkGKVCS checks whether the policy defined by the environment variable
- * GKVCS allows the given vcs command to be used with the given repository
+ * checkGOVCS checks whether the policy defined by the environment variable
+ * GOVCS allows the given vcs command to be used with the given repository
  * root path. Note that root may not be a real package or module path; it's
  * the same as the root path in the go-import meta tag.
  */
-func checkGKVCS(vcs *Cmd, root string) error {
-	if vcs == vcsMod {
+func checkGOVCS(vcs: *Cmd, root: string): error {
+	if (vcs == vcsMod) {
 		/**
 		 * Direct module (proxy protocol) fetches don't
 		 * involve an external version control system
 		 * and are always allowed.
 		 */
-		return nil
+		return null
 	}
-
-	gkvcsOnce.Do(func() {
-		gkvcs, gkvcsErr = parseGKVCS(os.Getenv("GKVCS"))
-		gkvcs = append(gkvcs, defaultGKVCS...)
+	if (cfg.RestrictedBuild()) {
+		return fmt.Errorf("VCS %s disallowed when GORESTRICTEDBUILD=1", vcs.Cmd)
+	}
+	govcsOnce.Do(func() {
+		gkvcs, govcsErr = parseGOVCS(os.Getenv("GOVCS"))
+		gkvcs = append(gkvcs, defaultGOVCS...)
 	})
-	if gkvcsErr != nil {
-		return gkvcsErr
+	if (govcsErr != null) {
+		return govcsErr
 	}
-
-	private := module.MatchPrefixPatterns(cfg.GKPRIVATE, root)
-	if !gkvcs.allow(root, private, vcs.Cmd) {
-		what := "public"
-		if private {
+	var private = module.MatchPrefixPatterns(cfg.GOPRIVATE, root)
+	if (!gkvcs.allow(root, private, vcs.Cmd)) {
+		var what = "public"
+		if (private) {
 			what = "private"
 		}
-		return fmt.Errorf("GKVCS disallows using %s for %s %s; see 'gecko help vcs'", vcs.Cmd, what, root)
+		return fmt.Errorf("GOVCS disallows using %s for %s %s; see 'gecko help vcs'", vcs.Cmd, what, root)
 	}
-
-	return nil
+	return null
 }
 
 /**
- * checkGKINSECURE checks whether the policy defined by the environment variable
- * GKINSECURE allows the given repository URL to be used with the given repository
+ * checkGOINSECURE checks whether the policy defined by the environment variable
+ * GOINSECURE allows the given repository URL to be used with the given repository
  * root path.
  */
-func checkGKINSECURE(vcs *Cmd, repoURL, path string) error {
-	if !vcs.IsSecure(repoURL) && !module.MatchPrefixPatterns(cfg.GKINSECURE, path) {
-		return fmt.Errorf("go-import meta tag specifies repository URL %q with insecure scheme, but module path %q is not matched by the GKINSECURE environment variable; see 'gecko help environment'", repoURL, path)
+func checkGOINSECURE(vcs: *Cmd, repoURL: string, path: string): error {
+	if (!vcs.IsSecure(repoURL) && !module.MatchPrefixPatterns(cfg.GOINSECURE, path)) {
+		return fmt.Errorf("go-import meta tag specifies repository URL %q with insecure scheme, but module path %q is not matched by the GOINSECURE environment variable; see 'gecko help environment'", repoURL, path)
 	}
-	return nil
+	return null
 }
 
 // RepoRoot describes the repository root for a tree of source code.
-type RepoRoot struct {
-	Repo     string // repository URL, including scheme
-	Root     string // import path corresponding to the SubDir
-	SubDir   string // subdirectory within the repo (empty for root)
-	IsCustom bool   // defined by served <meta> tags (as opposed to hard-coded pattern)
-	VCS      *Cmd
+interface RepoRoot {
+	Repo: string // repository URL, including scheme
+	Root: string // import path corresponding to the SubDir
+	SubDir: string // subdirectory within the repo (empty for root)
+	IsCustom: boolean // defined by served <meta> tags (as opposed to hard-coded pattern)
+	VCS: *Cmd
 }
 
-func httpPrefix(s string) string {
-	for _, prefix := range [...]string{"http:", "https:"} {
-		if strings.HasPrefix(s, prefix) {
+export RepoRoot
+
+export Repo
+
+export Root
+
+export SubDir
+
+export IsCustom
+
+export VCS
+
+func httpPrefix(s: string): string {
+	var prefix: string
+	for (_, prefix = range [...]string{"http:", "https:"}) {
+		if (strings.HasPrefix(s, prefix)) {
 			return prefix
 		}
 	}
@@ -810,124 +867,135 @@ func httpPrefix(s string) string {
 }
 
 // ModuleMode specifies whether to prefer modules when looking up code sources.
-type ModuleMode int
+type ModuleMode (int)
+
+export ModuleMode
 
 const (
-	IgnoreMod ModuleMode = iota
+	IgnoreMod: ModuleMode = iota
 	PreferMod
 )
 
+export IgnoreMod
+
+export PreferMod
+
 // RepoRootForImportPath analyzes importPath to determine the
 // version control system, and code repository to use.
-func RepoRootForImportPath(importPath string, mod ModuleMode, security web.SecurityMode) (*RepoRoot, error) {
-	rr, err := repoRootFromVCSPaths(importPath, security, vcsPaths)
-	if err == errUnknownSite {
+func RepoRootForImportPath(importPath: string, mod: ModuleMode, security: web.SecurityMode): (out: *RepoRoot, errOut: error) {
+	var rr, err = repoRootFromVCSPaths(importPath, security, vcsPaths)
+	if (err == errUnknownSite) {
 		rr, err = repoRootForImportDynamic(importPath, mod, security)
-		if err != nil {
+		if (err != null) {
 			err = importErrorf(importPath, "unrecognized import path %q: %v", importPath, err)
 		}
 	}
-
 	// Should have been taken care of above, but make sure.
-	if err == nil && strings.Contains(importPath, "...") && strings.Contains(rr.Root, "...") {
+	if (err == null && strings.Contains(importPath, "...") && strings.Contains(rr.Root, "...")) {
 		// Do not allow wildcards in the repo root.
-		rr = nil
+		rr = null
 		err = importErrorf(importPath, "cannot expand ... in %q", importPath)
 	}
-
 	// Record telemetry about which VCS was found.
-	if err == nil {
-		if rr.VCS == vcsMod {
-			counter.Inc("gecko/vcs:mod")
+	if (err == null) {
+		if (rr.VCS == vcsMod) {
+			counter.Inc("go/vcs:mod")
 		} else {
-			counter.Inc("gecko/vcs:" + rr.VCS.Cmd)
+			counter.Inc("go/vcs:" + rr.VCS.Cmd)
 		}
 	}
-
 	return rr, err
 }
+
+export RepoRootForImportPath
 
 var errUnknownSite = errors.New("dynamic lookup required to find mapping")
 
 // repoRootFromVCSPaths attempts to map importPath to a repoRoot
 // using the mappings defined in vcsPaths.
-func repoRootFromVCSPaths(importPath string, security web.SecurityMode, vcsPaths []*vcsPath) (*RepoRoot, error) {
-	if str.HasPathPrefix(importPath, "example.net") {
+func repoRootFromVCSPaths(importPath: string, security: web.SecurityMode, vcsPaths: []*VcsPath): (out: *RepoRoot, errOut: error) {
+	if (str.HasPathPrefix(importPath, "example.net")) {
 		/**
 		 * TODO(rsc): This should not be necessary, but it's required to keep
 		 * tests like ../../testdata/script/mod_get_extra.txt from using the network.
 		 * That script has everything it needs in the replacement set, but it is still
 		 * doing network calls.
 		 */
-		return nil, fmt.Errorf("no modules on example.net")
+		return null, fmt.Errorf("no modules on example.net")
 	}
-	if importPath == "rsc.io" {
+	if (importPath == "rsc.io") {
 		/**
 		 * This special case allows tests like ../../testdata/script/govcs.txt
 		 * to avoid making any network calls. The module lookup for a path
 		 * like rsc.io/nonexist.svn/foo needs to not make a network call for
 		 * a lookup on rsc.io.
 		 */
-		return nil, fmt.Errorf("rsc.io is not a module")
+		return null, fmt.Errorf("rsc.io is not a module")
 	}
 	// A common error is to use https://packagepath because that's what
 	// hg and git require. Diagnose this helpfully.
-	if prefix := httpPrefix(importPath); prefix != "" {
+	var prefix = httpPrefix(importPath)
+	if (prefix != "") {
 		// The importPath has been cleaned, so has only one slash. The pattern
 		// ignores the slashes; the error message puts them back on the RHS at least.
-		return nil, fmt.Errorf("%q not allowed in import path", prefix+"//")
+		return null, fmt.Errorf("%q not allowed in import path", prefix+"//")
 	}
-	for _, srv := range vcsPaths {
-		if !str.HasPathPrefix(importPath, srv.pathPrefix) {
+	var srv: *VcsPath
+	for (_, srv = range vcsPaths) {
+		if (!str.HasPathPrefix(importPath, srv.pathPrefix)) {
 			continue
 		}
-		m := srv.regexp.FindStringSubmatch(importPath)
-		if m == nil {
-			if srv.pathPrefix != "" {
-				return nil, importErrorf(importPath, "invalid %s import path %q", srv.pathPrefix, importPath)
+		var m = srv.regexp.FindStringSubmatch(importPath)
+		if (m == null) {
+			if (srv.pathPrefix != "") {
+				return null, importErrorf(importPath, "invalid %s import path %q", srv.pathPrefix, importPath)
 			}
 			continue
 		}
-
 		// Build map of named subexpression matches for expand.
-		match := map[string]string{
+		var match = map[string]string{
 			"prefix": srv.pathPrefix + "/",
 			"import": importPath,
 		}
-		for i, name := range srv.regexp.SubexpNames() {
-			if name != "" && match[name] == "" {
+		var i: int
+		var name: string
+		for (i, name = range srv.regexp.SubexpNames()) {
+			if (name != "" && match[name] == "") {
 				match[name] = m[i]
 			}
 		}
-		if srv.vcs != "" {
+		if (srv.vcs != "") {
 			match["vcs"] = expand(match, srv.vcs)
 		}
-		if srv.repo != "" {
+		if (srv.repo != "") {
 			match["repo"] = expand(match, srv.repo)
 		}
-		if srv.check != nil {
-			if err := srv.check(match); err != nil {
-				return nil, err
+		if (srv.check != null) {
+			var err = srv.check(match)
+			if (err != null) {
+				return null, err
 			}
 		}
-		vcs := vcsByCmd(match["vcs"])
-		if vcs == nil {
-			return nil, fmt.Errorf("unknown version control system %q", match["vcs"])
+		var vcs = vcsByCmd(match["vcs"])
+		if (vcs == null) {
+			return null, fmt.Errorf("unknown version control system %q", match["vcs"])
 		}
-		if err := checkGKVCS(vcs, match["root"]); err != nil {
-			return nil, err
+		var err = checkGOVCS(vcs, match["root"])
+		if (err != null) {
+			return null, err
 		}
-		var repoURL string
-		if !srv.schemelessRepo {
+		var repoURL: string
+		if (!srv.schemelessRepo) {
 			repoURL = match["repo"]
 		} else {
-			repo := match["repo"]
-			var ok bool
+			var repo = match["repo"]
+			var ok: boolean
 			repoURL, ok = interceptVCSTest(repo, vcs, security)
-			if !ok {
-				scheme, err := func() (string, error) {
-					for _, s := range vcs.Scheme {
-						if security == web.SecureOnly && !vcs.isSecureScheme(s) {
+			if (!ok) {
+				var scheme, err = func(): (out: string, errOut: error) {
+					var s: string
+					for (_, s = range vcs.Scheme) {
+						if (security == web.SecureOnly && !vcs.isSecureScheme(s)) {
 							continue
 						}
 
@@ -937,75 +1005,73 @@ func repoRootFromVCSPaths(importPath string, security web.SecurityMode, vcsPaths
 						 * Otherwise, default to the first scheme
 						 * that meets the requested security level.
 						 */
-						if vcs.PingCmd == "" {
-							return s, nil
+						if (vcs.PingCmd == "") {
+							return s, null
 						}
-						if err := vcs.Ping(s, repo); err == nil {
-							return s, nil
+						var err6 = vcs.Ping(s, repo)
+						if (err6 == null) {
+							return s, null
 						}
 					}
-					securityFrag := ""
-					if security == web.SecureOnly {
+					var securityFrag = ""
+					if (security == web.SecureOnly) {
 						securityFrag = "secure "
 					}
 					return "", fmt.Errorf("no %sprotocol found for repository", securityFrag)
 				}()
-				if err != nil {
-					return nil, err
+				if (err != null) {
+					return null, err
 				}
 				repoURL = scheme + "://" + repo
 			}
 		}
-		rr := &RepoRoot{
+		var rr = &RepoRoot{
 			Repo: repoURL,
 			Root: match["root"],
 			VCS:  vcs,
 		}
-		return rr, nil
+		return rr, null
 	}
-	return nil, errUnknownSite
+	return null, errUnknownSite
 }
 
-func interceptVCSTest(repo string, vcs *Cmd, security web.SecurityMode) (repoURL string, ok bool) {
-	if VCSTestRepoURL == "" {
+func interceptVCSTest(repo: string, vcs: *Cmd, security: web.SecurityMode): (repoURL: string, ok: boolean) {
+	if (VCSTestRepoURL == "") {
 		return "", false
 	}
-	if vcs == vcsMod {
+	if (vcs == vcsMod) {
 		// Since the "mod" protocol is implemented internally,
-		// requests will be intercepted at a lower level (in cmd/gecko/internal/web).
+		// requests will be intercepted at a lower level (in cmd/go/internal/web).
 		return "", false
 	}
-
-	if scheme, path, ok := strings.Cut(repo, "://"); ok {
-		if security == web.SecureOnly && !vcs.isSecureScheme(scheme) {
+	var scheme, path, ok2 = strings.Cut(repo, "://")
+	if (ok2) {
+		if (security == web.SecureOnly && !vcs.isSecureScheme(scheme)) {
 			return "", false // Let the caller reject the original URL.
 		}
 		repo = path // Remove leading URL scheme if present.
 	}
-	for _, host := range VCSTestHosts {
-		if !str.HasPathPrefix(repo, host) {
+	var host: string
+	for (_, host = range VCSTestHosts) {
+		if (!str.HasPathPrefix(repo, host)) {
 			continue
 		}
-
-		httpURL := VCSTestRepoURL + strings.TrimPrefix(repo, host)
-
-		if vcs == vcsSvn {
+		var httpURL = VCSTestRepoURL + strings.TrimPrefix(repo, host)
+		if (vcs == vcsSvn) {
 			// Ping the vcweb HTTP server to tell it to initialize the SVN repository
 			// and get the SVN server URL.
-			u, err := urlpkg.Parse(httpURL + "?vcwebsvn=1")
-			if err != nil {
+			var u, err = urlpkg.Parse(httpURL + "?vcwebsvn=1")
+			if (err != null) {
 				panic(fmt.Sprintf("invalid vcs-test repo URL: %v", err))
 			}
-			svnURL, err := web.GetBytes(u)
+			var svnURL, err7 = web.GetBytes(u)
 			svnURL = bytes.TrimSpace(svnURL)
-			if err == nil && len(svnURL) > 0 {
+			if (err7 == null && len(svnURL) > 0) {
 				return string(svnURL) + strings.TrimPrefix(repo, host), true
 			}
-
 			// vcs-test doesn't have a svn handler for the given path,
 			// so resolve the repo to HTTPS instead.
 		}
-
 		return httpURL, true
 	}
 	return "", false
@@ -1017,19 +1083,20 @@ func interceptVCSTest(repo string, vcs *Cmd, security web.SecurityMode) (repoURL
  * The URL leaves the Scheme field blank so that web.Get will try any scheme
  * allowed by the selected security mode.
  */
-func urlForImportPath(importPath string) (*urlpkg.URL, error) {
-	slash := strings.Index(importPath, "/")
-	if slash < 0 {
+func urlForImportPath(importPath: string): (out: *urlpkg.URL, err: error) {
+	var slash = strings.Index(importPath, "/")
+	if (slash < 0) {
 		slash = len(importPath)
 	}
-	host, path := importPath[:slash], importPath[slash:]
-	if !strings.Contains(host, ".") {
-		return nil, errors.New("import path does not begin with hostname")
+	var host = importPath[:slash]
+	var path = importPath[slash:]
+	if (!strings.Contains(host, ".")) {
+		return null, errors.New("import path does not begin with hostname")
 	}
-	if len(path) == 0 {
+	if (len(path) == 0) {
 		path = "/"
 	}
-	return &urlpkg.URL{Host: host, Path: path, RawQuery: "go-get=1"}, nil
+	return &urlpkg.URL{Host: host, Path: path, RawQuery: "go-get=1"}, null
 }
 
 /**
@@ -1038,41 +1105,43 @@ func urlForImportPath(importPath string) (*urlpkg.URL, error) {
  *
  * This handles custom import paths like "name.tld/pkg/foo" or just "name.tld".
  */
-func repoRootForImportDynamic(importPath string, mod ModuleMode, security web.SecurityMode) (*RepoRoot, error) {
-	url, err := urlForImportPath(importPath)
-	if err != nil {
-		return nil, err
+func repoRootForImportDynamic(importPath: string, mod: ModuleMode, security: web.SecurityMode): (out: *RepoRoot, errOut: error) {
+	var url, err = urlForImportPath(importPath)
+	if (err != null) {
+		return null, err
 	}
-	resp, err := web.Get(security, url)
-	if err != nil {
-		msg := "https fetch: %v"
-		if security == web.Insecure {
+	var resp, err8 = web.Get(security, url)
+	if (err8 != null) {
+		var msg = "https fetch: %v"
+		if (security == web.Insecure) {
 			msg = "http/" + msg
 		}
-		return nil, fmt.Errorf(msg, err)
+		return null, fmt.Errorf(msg, err8)
 	}
-	body := resp.Body
+	var body = resp.Body
 	defer body.Close()
-	imports, err := parseMetaGoImports(body, mod)
-	if len(imports) == 0 {
-		if respErr := resp.Err(); respErr != nil {
+	var imports, err9 = parseMetaGoImports(body, mod)
+	if (len(imports) == 0) {
+		var respErr = resp.Err()
+		if (respErr != null) {
 			// If the server's status was not OK, prefer to report that instead of
 			// an XML parse error.
-			return nil, respErr
+			return null, respErr
 		}
 	}
-	if err != nil {
-		return nil, fmt.Errorf("parsing %s: %v", importPath, err)
+	if (err9 != null) {
+		return null, fmt.Errorf("parsing %s: %v", importPath, err9)
 	}
 	// Find the matched meta import.
-	mmi, err := matchGoImport(imports, importPath)
-	if err != nil {
-		if _, ok := err.(ImportMismatchError); !ok {
-			return nil, fmt.Errorf("parse %s: %v", url, err)
+	var mmi, err10 = matchGoImport(imports, importPath)
+	if (err10 != null) {
+		var _, ok = err10.(ImportMismatchError)
+		if (!ok) {
+			return null, fmt.Errorf("parse %s: %v", url, err10)
 		}
-		return nil, fmt.Errorf("parse %s: no go-import meta tags (%s)", resp.URL, err)
+		return null, fmt.Errorf("parse %s: no go-import meta tags (%s)", resp.URL, err10)
 	}
-	if cfg.BuildV {
+	if (cfg.BuildV) {
 		log.Printf("get %q: found meta tag %#v at %s", importPath, mmi, url)
 	}
 	/**
@@ -1083,57 +1152,57 @@ func repoRootForImportDynamic(importPath string, mod ModuleMode, security web.Se
 	 * non-evil student). Instead, first verify the root and see
 	 * if it matches Bob's claim.
 	 */
-	if mmi.Prefix != importPath {
-		if cfg.BuildV {
+	if (mmi.Prefix != importPath) {
+		if (cfg.BuildV) {
 			log.Printf("get %q: verifying non-authoritative meta tag", importPath)
 		}
-		var imports []metaImport
-		url, imports, err = metaImportsForPrefix(mmi.Prefix, mod, security)
-		if err != nil {
-			return nil, err
+		var imports: []MetaImport
+		url, imports, err10 = metaImportsForPrefix(mmi.Prefix, mod, security)
+		if (err10 != null) {
+			return null, err10
 		}
-		metaImport2, err := matchGoImport(imports, importPath)
-		if err != nil || mmi != metaImport2 {
-			return nil, fmt.Errorf("%s and %s disagree about go-import for %s", resp.URL, url, mmi.Prefix)
+		var metaImport2, err = matchGoImport(imports, importPath)
+		if (err != null || mmi != metaImport2) {
+			return null, fmt.Errorf("%s and %s disagree about go-import for %s", resp.URL, url, mmi.Prefix)
 		}
 	}
-
-	if err := validateRepoSubDir(mmi.SubDir); err != nil {
-		return nil, fmt.Errorf("%s: invalid subdirectory %q: %v", resp.URL, mmi.SubDir, err)
+	var err11 = validateRepoSubDir(mmi.SubDir)
+	if (err11 != null) {
+		return null, fmt.Errorf("%s: invalid subdirectory %q: %v", resp.URL, mmi.SubDir, err11)
 	}
-
-	if err := validateRepoRoot(mmi.RepoRoot); err != nil {
-		return nil, fmt.Errorf("%s: invalid repo root %q: %v", resp.URL, mmi.RepoRoot, err)
+	var err12 = validateRepoRoot(mmi.RepoRoot)
+	if (err12 != null) {
+		return null, fmt.Errorf("%s: invalid repo root %q: %v", resp.URL, mmi.RepoRoot, err12)
 	}
-	var vcs *Cmd
-	if mmi.VCS == "mod" {
+	var vcs: *Cmd
+	if (mmi.VCS == "mod") {
 		vcs = vcsMod
 	} else {
 		vcs = vcsByCmd(mmi.VCS)
-		if vcs == nil {
-			return nil, fmt.Errorf("%s: unknown vcs %q", resp.URL, mmi.VCS)
+		if (vcs == null) {
+			return null, fmt.Errorf("%s: unknown vcs %q", resp.URL, mmi.VCS)
 		}
 	}
-
-	if err := checkGKVCS(vcs, mmi.Prefix); err != nil {
-		return nil, err
+	var err13 = checkGOVCS(vcs, mmi.Prefix)
+	if (err13 != null) {
+		return null, err13
 	}
-	if err := checkGKINSECURE(vcs, mmi.RepoRoot, importPath); err != nil {
-		return nil, err
+	var err14 = checkGOINSECURE(vcs, mmi.RepoRoot, importPath)
+	if (err14 != null) {
+		return null, err14
 	}
-
-	repoURL, ok := interceptVCSTest(mmi.RepoRoot, vcs, security)
-	if !ok {
+	var repoURL, ok = interceptVCSTest(mmi.RepoRoot, vcs, security)
+	if (!ok) {
 		repoURL = mmi.RepoRoot
 	}
-	rr := &RepoRoot{
+	var rr = &RepoRoot{
 		Repo:     repoURL,
 		Root:     mmi.Prefix,
 		SubDir:   mmi.SubDir,
 		IsCustom: true,
 		VCS:      vcs,
 	}
-	return rr, nil
+	return rr, null
 }
 
 /**
@@ -1141,39 +1210,39 @@ func repoRootForImportDynamic(importPath string, mod ModuleMode, security web.Se
  * We consider a subdirectory path to be valid as long as it doesn't have a leading
  * slash (/) or hyphen (-).
  */
-func validateRepoSubDir(subdir string) error {
-	if subdir == "" {
-		return nil
+func validateRepoSubDir(subdir: string): error {
+	if (subdir == "") {
+		return null
 	}
-	if subdir[0] == '/' {
+	if (subdir[0] == '/') {
 		return errors.New("leading slash")
 	}
-	if subdir[0] == '-' {
+	if (subdir[0] == '-') {
 		return errors.New("leading hyphen")
 	}
-	return nil
+	return null
 }
 
 // validateRepoRoot returns an error if repoRoot does not seem to be
 // a valid URL with scheme.
-func validateRepoRoot(repoRoot string) error {
-	url, err := urlpkg.Parse(repoRoot)
-	if err != nil {
+func validateRepoRoot(repoRoot: string): error {
+	var url, err = urlpkg.Parse(repoRoot)
+	if (err != null) {
 		return err
 	}
-	if url.Scheme == "" {
+	if (url.Scheme == "") {
 		return errors.New("no scheme")
 	}
-	if url.Scheme == "file" {
+	if (url.Scheme == "file") {
 		return errors.New("file scheme disallowed")
 	}
-	return nil
+	return null
 }
 
-var fetchGroup singleflight.Group
+var fetchGroup: singleflight.Group
 var (
-	fetchCacheMu sync.Mutex
-	fetchCache   = map[string]fetchResult{} // key is metaImportsForPrefix's importPrefix
+	fetchCacheMu: sync.Mutex
+	fetchCache   = map[string]FetchResult{} // key is metaImportsForPrefix's importPrefix
 )
 
 /**
@@ -1186,96 +1255,118 @@ var (
  * url will still be valid if err != nil.
  * The returned url will be of the form "https://golang.org/x/tools?go-get=1"
  */
-func metaImportsForPrefix(importPrefix string, mod ModuleMode, security web.SecurityMode) (*urlpkg.URL, []metaImport, error) {
-	setCache := func(res fetchResult) (fetchResult, error) {
+func metaImportsForPrefix(importPrefix: string, mod: ModuleMode, security: web.SecurityMode): (out: *urlpkg.URL, result: []MetaImport, errOut: error) {
+	var setCache = func(res: FetchResult): (out: FetchResult, err: error) {
 		fetchCacheMu.Lock()
 		defer fetchCacheMu.Unlock()
 		fetchCache[importPrefix] = res
-		return res, nil
+		return res, null
 	}
-
-	resi, _, _ := fetchGroup.Do(importPrefix, func() (resi any, err error) {
+	var resi, _, _ = fetchGroup.Do(importPrefix, func(): (resi: any, err: error) {
 		fetchCacheMu.Lock()
-		if res, ok := fetchCache[importPrefix]; ok {
+		var res, ok = fetchCache[importPrefix]
+		if (ok) {
 			fetchCacheMu.Unlock()
-			return res, nil
+			return res, null
 		}
 		fetchCacheMu.Unlock()
 
-		url, err := urlForImportPath(importPrefix)
-		if err != nil {
-			return setCache(fetchResult{err: err})
+		var url, err15 = urlForImportPath(importPrefix)
+		if (err15 != null) {
+			return setCache(FetchResult{err: err15})
 		}
-		resp, err := web.Get(security, url)
-		if err != nil {
-			return setCache(fetchResult{url: url, err: fmt.Errorf("fetching %s: %v", importPrefix, err)})
+		var resp, err16 = web.Get(security, url)
+		if (err16 != null) {
+			return setCache(FetchResult{url: url, err: fmt.Errorf("fetching %s: %v", importPrefix, err16)})
 		}
-		body := resp.Body
+		var body = resp.Body
 		defer body.Close()
-		imports, err := parseMetaGoImports(body, mod)
-		if len(imports) == 0 {
-			if respErr := resp.Err(); respErr != nil {
+		var imports, err17 = parseMetaGoImports(body, mod)
+		if (len(imports) == 0) {
+			var respErr = resp.Err()
+			if (respErr != null) {
 				// If the server's status was not OK, prefer to report that instead of
 				// an XML parse error.
-				return setCache(fetchResult{url: url, err: respErr})
+				return setCache(FetchResult{url: url, err: respErr})
 			}
 		}
-		if err != nil {
-			return setCache(fetchResult{url: url, err: fmt.Errorf("parsing %s: %v", resp.URL, err)})
+		if (err17 != null) {
+			return setCache(FetchResult{url: url, err: fmt.Errorf("parsing %s: %v", resp.URL, err17)})
 		}
-		if len(imports) == 0 {
-			err = fmt.Errorf("fetching %s: no go-import meta tag found in %s", importPrefix, resp.URL)
+		if (len(imports) == 0) {
+			err17 = fmt.Errorf("fetching %s: no go-import meta tag found in %s", importPrefix, resp.URL)
 		}
-		return setCache(fetchResult{url: url, imports: imports, err: err})
+		return setCache(FetchResult{url: url, imports: imports, err: err17})
 	})
-	res := resi.(fetchResult)
+	var res = resi.(FetchResult)
 	return res.url, res.imports, res.err
 }
 
-type fetchResult struct {
-	url     *urlpkg.URL
-	imports []metaImport
-	err     error
+// Migration note: the fetchResult shape is spelled FetchResult;
+// lowering desexports it to fetchResult.
+interface FetchResult {
+	url: *urlpkg.URL
+	imports: []MetaImport
+	err: error
 }
 
 // metaImport represents the parsed <meta name="go-import"
 // content="prefix vcs reporoot subdir" /> tags from HTML files.
-type metaImport struct {
-	Prefix, VCS, RepoRoot, SubDir string
+// Migration note: the metaImport shape is spelled MetaImport;
+// lowering desexports it to metaImport.
+interface MetaImport {
+	Prefix: string
+	VCS: string
+	RepoRoot: string
+	SubDir: string
 }
+
+export Prefix
+
+export VCS
+
+export RepoRoot
+
+export SubDir
 
 // An ImportMismatchError is returned where metaImport/s are present
 // but none match our import path.
-type ImportMismatchError struct {
-	importPath string
-	mismatches []string // the meta imports that were discarded for not matching our importPath
+interface ImportMismatchError {
+	importPath: string
+	mismatches: []string // the meta imports that were discarded for not matching our importPath
 }
 
-func (m ImportMismatchError) Error() string {
-	formattedStrings := make([]string, len(m.mismatches))
-	for i, pre := range m.mismatches {
+export ImportMismatchError
+
+func (m: ImportMismatchError) Error(): string {
+	var formattedStrings = make([]string, len(m.mismatches))
+	var i: int
+	var pre: string
+	for (i, pre = range m.mismatches) {
 		formattedStrings[i] = fmt.Sprintf("meta tag %s did not match import path %s", pre, m.importPath)
 	}
 	return strings.Join(formattedStrings, ", ")
 }
+
+export Error
 
 /**
  * matchGoImport returns the metaImport from imports matching importPath.
  * An error is returned if there are multiple matches.
  * An ImportMismatchError is returned if none match.
  */
-func matchGoImport(imports []metaImport, importPath string) (metaImport, error) {
-	match := -1
-
-	errImportMismatch := ImportMismatchError{importPath: importPath}
-	for i, im := range imports {
-		if !str.HasPathPrefix(importPath, im.Prefix) {
+func matchGoImport(imports: []MetaImport, importPath: string): (out: MetaImport, err: error) {
+	var match = -1
+	var errImportMismatch = ImportMismatchError{importPath: importPath}
+	var i: int
+	var im: MetaImport
+	for (i, im = range imports) {
+		if (!str.HasPathPrefix(importPath, im.Prefix)) {
 			errImportMismatch.mismatches = append(errImportMismatch.mismatches, im.Prefix)
 			continue
 		}
-
-		if match >= 0 {
-			if imports[match].VCS == "mod" && im.VCS != "mod" {
+		if (match >= 0) {
+			if (imports[match].VCS == "mod" && im.VCS != "mod") {
 				/**
 				 * All the mod entries precede all the non-mod entries.
 				 * We have a mod entry and don't care about the rest,
@@ -1283,26 +1374,27 @@ func matchGoImport(imports []metaImport, importPath string) (metaImport, error) 
 				 */
 				break
 			}
-			return metaImport{}, fmt.Errorf("multiple meta tags match import path %q", importPath)
+			return MetaImport{}, fmt.Errorf("multiple meta tags match import path %q", importPath)
 		}
 		match = i
 	}
-
-	if match == -1 {
-		return metaImport{}, errImportMismatch
+	if (match == -1) {
+		return MetaImport{}, errImportMismatch
 	}
-	return imports[match], nil
+	return imports[match], null
 }
 
 // expand rewrites s to replace {k} with match[k] for each key k in match.
-func expand(match map[string]string, s string) string {
+func expand(match: map[string]string, s: string): string {
 	/**
 	 * We want to replace each match exactly once, and the result of expansion
 	 * must not depend on the iteration order through the map.
 	 * A strings.Replacer has exactly the properties we're looking for.
 	 */
-	oldNew := make([]string, 0, 2*len(match))
-	for k, v := range match {
+	var oldNew = make([]string, 0, 2*len(match))
+	var k: string
+	var v: string
+	for (k, v = range match) {
 		oldNew = append(oldNew, "{"+k+"}", v)
 	}
 	return strings.NewReplacer(oldNew...).Replace(s)
@@ -1314,7 +1406,7 @@ func expand(match map[string]string, s string) string {
  * and import paths referring to a fully-qualified importPath
  * containing a VCS type (foo.com/repo.git/dir)
  */
-var vcsPaths = []*vcsPath{
+var vcsPaths = []*VcsPath{
 	// GitHub
 	{
 		pathPrefix: "github.com",
@@ -1379,41 +1471,51 @@ var vcsPaths = []*vcsPath{
  * end in .foo for any version control system foo.
  * The usual culprit is ".git".
  */
-func noVCSSuffix(match map[string]string) error {
-	repo := match["repo"]
-	for _, vcs := range vcsList {
-		if strings.HasSuffix(repo, "."+vcs.Cmd) {
+func noVCSSuffix(match: map[string]string): error {
+	var repo = match["repo"]
+	var vcs: *Cmd
+	for (_, vcs = range vcsList) {
+		if (strings.HasSuffix(repo, "."+vcs.Cmd)) {
 			return fmt.Errorf("invalid version control suffix in %s path", match["prefix"])
 		}
 	}
-	return nil
+	return null
 }
 
 // importError is a copy of load.importError, made to avoid a dependency cycle
-// on cmd/gecko/internal/load. It just needs to satisfy load.ImportPathError.
-type importError struct {
-	importPath string
-	err        error
+// on cmd/go/internal/load. It just needs to satisfy load.ImportPathError.
+// Migration note: the importError shape is spelled ImportError;
+// lowering desexports it to importError.
+interface ImportError {
+	importPath: string
+	err: error
 }
 
-func importErrorf(path, format string, args ...any) error {
-	err := &importError{importPath: path, err: fmt.Errorf(format, args...)}
-	if errStr := err.Error(); !strings.Contains(errStr, path) {
+func importErrorf(path: string, format: string, args: ...any): error {
+	var err = &ImportError{importPath: path, err: fmt.Errorf(format, args...)}
+	var errStr = err.Error()
+	if (!strings.Contains(errStr, path)) {
 		panic(fmt.Sprintf("path %q not in error %q", path, errStr))
 	}
 	return err
 }
 
-func (e *importError) Error() string {
+func (e: *ImportError) Error(): string {
 	return e.err.Error()
 }
 
-func (e *importError) Unwrap() error {
+export Error
+
+func (e: *ImportError) Unwrap(): error {
 	// Don't return e.err directly, since we're only wrapping an error if %w
 	// was passed to ImportErrorf.
 	return errors.Unwrap(e.err)
 }
 
-func (e *importError) ImportPath() string {
+export Unwrap
+
+func (e: *ImportError) ImportPath(): string {
 	return e.importPath
 }
+
+export ImportPath

@@ -3,117 +3,189 @@
 // license that can be found in the LICENSE file.
 
 // Build initialization (after flag parsing).
-
 package work
 
-import (
-	"bytes"
-	"cmd/gecko/internal/base"
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/fsys"
-	"cmd/gecko/internal/modload"
-	"cmd/internal/quoted"
-	"fmt"
-	"internal/platform"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
-	"runtime"
-	"slices"
-	"strconv"
-	"sync"
-)
+import bytes from "bytes"
+import base from "cmd/go/internal/base"
+import build from "cmd/go/internal/build"
+import cfg from "cmd/go/internal/cfg"
+import fsys from "cmd/go/internal/fsys"
+import modload from "cmd/go/internal/modload"
+import quoted from "cmd/internal/quoted"
+import errors from "errors"
+import fmt from "fmt"
+import buildcfg from "internal/buildcfg"
+import platform from "internal/platform"
+import os from "os"
+import exec from "os/exec"
+import filepath from "path/filepath"
+import regexp from "regexp"
+import runtime from "runtime"
+import slices from "slices"
+import strconv from "strconv"
+import sync from "sync"
+
+// Migration note: the anonymous struct type has no native Gecko
+// spelling, so it is the named CompilerEntry shape; it lowers to the
+// unexported compilerEntry type.
+export CompilerEntry
+
+export Once
+
+interface CompilerEntry {
+	Once: sync.Once
+	version: Version
+	err: error
+}
 
 var buildInitStarted = false
 
 /**
  * makeCfgChangedEnv is the environment to set to
- * override the current environment for GKOS, GKARCH, and the GKARCH-specific
+ * override the current environment for GOOS, GOARCH, and the GOARCH-specific
  * architecture environment variable to the configuration used by
  * the go command. They may be different because gecko tool <tool> for builtin
  * tools need to be built using the host configuration, so the configuration
  * used will be changed from that set in the environment. It is clipped
  * so its can append to it without changing it.
  */
-var cfgChangedEnv []string
+var cfgChangedEnv: []string
 
-func makeCfgChangedEnv() []string {
-	var env []string
-	if cfg.Getenv("GKOS") != cfg.GKOS {
-		env = append(env, "GKOS="+cfg.GKOS)
+func makeCfgChangedEnv(): []string {
+	var env: []string
+	if (cfg.Getenv("GOOS") != cfg.Goos) {
+		env = append(env, "GOOS="+cfg.Goos)
 	}
-	if cfg.Getenv("GKARCH") != cfg.GKARCH {
-		env = append(env, "GKARCH="+cfg.GKARCH)
+	if (cfg.Getenv("GOARCH") != cfg.Goarch) {
+		env = append(env, "GOARCH="+cfg.Goarch)
 	}
-	if archenv, val, changed := cfg.GetArchEnv(); changed {
-		env = append(env, archenv+"="+val)
+	{
+		var archenv, val, changed = cfg.GetArchEnv()
+		if (changed) {
+			env = append(env, archenv+"="+val)
+		}
 	}
 	return slices.Clip(env)
 }
 
-func BuildInit(ld *modload.Loader) {
-	if buildInitStarted {
+export BuildInit
+
+func BuildInit(ld: *modload.Loader) {
+	if (buildInitStarted) {
 		base.Fatalf("go: internal error: work.BuildInit called more than once")
 	}
 	buildInitStarted = true
 	base.AtExit(closeBuilders)
-
+	if (cfg.GORESTRICTEDBUILD != "0" && cfg.GORESTRICTEDBUILD != "1") {
+		base.Fatalf("go: invalid GORESTRICTEDBUILD value %q (must be 0 or 1)", cfg.GORESTRICTEDBUILD)
+	}
+	if (cfg.RestrictedBuild()) {
+		if (cfg.BuildContext.CgoEnabled == build.CgoEnabled) {
+			cfg.BuildContext.CgoEnabled = build.CgoDisabled
+		}
+		if (cfg.BuildBuildvcs == "true") {
+			base.Fatalf("go: -buildvcs=true is not allowed when GORESTRICTEDBUILD=1")
+		}
+		cfg.BuildBuildvcs = "false"
+		if (cfg.BuildToolchainName == "gccgo") {
+			base.Fatalf("go: -compiler=gccgo is not allowed when GORESTRICTEDBUILD=1")
+		}
+		if (cfg.BuildASan) {
+			base.Fatalf("go: -asan is not allowed when GORESTRICTEDBUILD=1")
+		}
+		if (cfg.BuildMSan) {
+			base.Fatalf("go: -msan is not allowed when GORESTRICTEDBUILD=1")
+		}
+		if (cfg.BuildLinkshared) {
+			base.Fatalf("go: -linkshared is not allowed when GORESTRICTEDBUILD=1")
+		}
+		switch (cfg.BuildBuildmode) {
+		case "c-archive", "c-shared", "shared", "plugin": {
+			base.Fatalf("go: -buildmode=%s is not allowed when GORESTRICTEDBUILD=1", cfg.BuildBuildmode)
+		}
+		}
+	}
+	/**
+	 * Check CGO_ENABLED=bindings here rather than at startup, so that
+	 * commands like gecko env, gecko version, and gecko help keep working with a
+	 * saved CGO_ENABLED=bindings setting.
+	 */
+	if (cfg.BuildContext.CgoEnabled == build.CgoBindings) {
+		if (!platform.CgoSupported(cfg.Goos, cfg.Goarch)) {
+			base.Fatalf("go: CGO_ENABLED=bindings is not supported on %s/%s", cfg.Goos, cfg.Goarch)
+		}
+		if (cfg.Experiment != null && !cfg.Experiment.CgoBindings) {
+			base.Fatalf("go: CGO_ENABLED=bindings requires GOEXPERIMENT=cgobindings")
+		}
+		if (cfg.BuildContext.Compiler != "gc") {
+			base.Fatalf("go: CGO_ENABLED=bindings is not supported with -compiler=%s", cfg.BuildContext.Compiler)
+		}
+	}
 	modload.Init(ld)
+	{
+		var _, err = buildcfg.ParseGowasm(cfg.GOWASM)
+		if (err != null) {
+			base.Fatal(err)
+		}
+	}
 	instrumentInit()
 	buildModeInit()
 	initCompilerConcurrencyPool()
 	cfgChangedEnv = makeCfgChangedEnv()
-
-	if err := fsys.Init(); err != nil {
-		base.Fatal(err)
+	{
+		var err = fsys.Init()
+		if (err != null) {
+			base.Fatal(err)
+		}
 	}
-	if from, replaced := fsys.DirContainsReplacement(cfg.GKMODCACHE); replaced {
-		base.Fatalf("go: overlay contains a replacement for %s. Files beneath GKMODCACHE (%s) must not be replaced.", from, cfg.GKMODCACHE)
+	{
+		var from, replaced = fsys.DirContainsReplacement(cfg.GOMODCACHE)
+		if (replaced) {
+			base.Fatalf("go: overlay contains a replacement for %s. Files beneath GOMODCACHE (%s) must not be replaced.", from, cfg.GOMODCACHE)
+		}
 	}
-
 	// Make sure -pkgdir is absolute, because we run commands
 	// in different directories.
-	if cfg.BuildPkgdir != "" && !filepath.IsAbs(cfg.BuildPkgdir) {
-		p, err := filepath.Abs(cfg.BuildPkgdir)
-		if err != nil {
+	if (cfg.BuildPkgdir != "" && !filepath.IsAbs(cfg.BuildPkgdir)) {
+		var p, err = filepath.Abs(cfg.BuildPkgdir)
+		if (err != null) {
 			fmt.Fprintf(os.Stderr, "go: evaluating -pkgdir: %v\n", err)
 			base.SetExitStatus(2)
 			base.Exit()
 		}
 		cfg.BuildPkgdir = p
 	}
-
-	if cfg.BuildP <= 0 {
+	if (cfg.BuildP <= 0) {
 		base.Fatalf("go: -p must be a positive integer: %v\n", cfg.BuildP)
 	}
-
 	// Make sure CC, CXX, and FC are absolute paths.
-	for _, key := range []string{"CC", "CXX", "FC"} {
-		value := cfg.Getenv(key)
-		args, err := quoted.Split(value)
-		if err != nil {
-			base.Fatalf("go: %s environment variable could not be parsed: %v", key, err)
-		}
-		if len(args) == 0 {
-			continue
-		}
-		path := args[0]
-		if !filepath.IsAbs(path) && path != filepath.Base(path) {
-			base.Fatalf("go: %s environment variable is relative; must be absolute path: %s\n", key, path)
+	{
+		var key: string
+		for (_, key = range []string{"CC", "CXX", "FC"}) {
+			var value = cfg.Getenv(key)
+			var args, err = quoted.Split(value)
+			if (err != null) {
+				base.Fatalf("go: %s environment variable could not be parsed: %v", key, err)
+			}
+			if (len(args) == 0) {
+				continue
+			}
+			var path = args[0]
+			if (!filepath.IsAbs(path) && path != filepath.Base(path)) {
+				base.Fatalf("go: %s environment variable is relative; must be absolute path: %s\n", key, path)
+			}
 		}
 	}
-
 	// Set covermode if not already set.
 	// Ensure that -race and -covermode are compatible.
-	if cfg.BuildCoverMode == "" {
+	if (cfg.BuildCoverMode == "") {
 		cfg.BuildCoverMode = "set"
-		if cfg.BuildRace {
+		if (cfg.BuildRace) {
 			// Default coverage mode is atomic when -race is set.
 			cfg.BuildCoverMode = "atomic"
 		}
 	}
-	if cfg.BuildRace && cfg.BuildCoverMode != "atomic" {
+	if (cfg.BuildRace && cfg.BuildCoverMode != "atomic") {
 		base.Fatalf(`-covermode must be "atomic", not %q, when -race is enabled`, cfg.BuildCoverMode)
 	}
 }
@@ -126,97 +198,97 @@ func BuildInit(ld *modload.Loader) {
  * instrumentation is added. 'gecko test -fuzz' still works without coverage,
  * but it generates random inputs without guidance, so it's much less effective.
  */
-func fuzzInstrumentFlags() []string {
-	if !platform.FuzzInstrumented(cfg.GKOS, cfg.GKARCH) {
-		return nil
+func fuzzInstrumentFlags(): []string {
+	if (!platform.FuzzInstrumented(cfg.Goos, cfg.Goarch)) {
+		return null
 	}
 	return []string{"-d=libfuzzer"}
 }
 
 func instrumentInit() {
-	if !cfg.BuildRace && !cfg.BuildMSan && !cfg.BuildASan {
+	if (!cfg.BuildRace && !cfg.BuildMSan && !cfg.BuildASan) {
 		return
 	}
-	if cfg.BuildRace && cfg.BuildMSan {
+	if (cfg.BuildRace && cfg.BuildMSan) {
 		fmt.Fprintf(os.Stderr, "go: may not use -race and -msan simultaneously\n")
 		base.SetExitStatus(2)
 		base.Exit()
 	}
-	if cfg.BuildRace && cfg.BuildASan {
+	if (cfg.BuildRace && cfg.BuildASan) {
 		fmt.Fprintf(os.Stderr, "go: may not use -race and -asan simultaneously\n")
 		base.SetExitStatus(2)
 		base.Exit()
 	}
-	if cfg.BuildMSan && cfg.BuildASan {
+	if (cfg.BuildMSan && cfg.BuildASan) {
 		fmt.Fprintf(os.Stderr, "go: may not use -msan and -asan simultaneously\n")
 		base.SetExitStatus(2)
 		base.Exit()
 	}
-	if cfg.BuildMSan && !platform.MSanSupported(cfg.GKOS, cfg.GKARCH) {
-		fmt.Fprintf(os.Stderr, "-msan is not supported on %s/%s\n", cfg.GKOS, cfg.GKARCH)
+	if (cfg.BuildMSan && !platform.MSanSupported(cfg.Goos, cfg.Goarch)) {
+		fmt.Fprintf(os.Stderr, "-msan is not supported on %s/%s\n", cfg.Goos, cfg.Goarch)
 		base.SetExitStatus(2)
 		base.Exit()
 	}
-	if cfg.BuildRace && !platform.RaceDetectorSupported(cfg.GKOS, cfg.GKARCH) {
-		fmt.Fprintf(os.Stderr, "-race is not supported on %s/%s\n", cfg.GKOS, cfg.GKARCH)
+	if (cfg.BuildRace && !platform.RaceDetectorSupported(cfg.Goos, cfg.Goarch)) {
+		fmt.Fprintf(os.Stderr, "-race is not supported on %s/%s\n", cfg.Goos, cfg.Goarch)
 		base.SetExitStatus(2)
 		base.Exit()
 	}
-	if cfg.BuildASan && !platform.ASanSupported(cfg.GKOS, cfg.GKARCH) {
-		fmt.Fprintf(os.Stderr, "-asan is not supported on %s/%s\n", cfg.GKOS, cfg.GKARCH)
+	if (cfg.BuildASan && !platform.ASanSupported(cfg.Goos, cfg.Goarch)) {
+		fmt.Fprintf(os.Stderr, "-asan is not supported on %s/%s\n", cfg.Goos, cfg.Goarch)
 		base.SetExitStatus(2)
 		base.Exit()
 	}
 	/**
 	 * The current implementation is only compatible with the ASan library from version
-	 * v7 to v9 (See the description in src/runtime/asan/asan.gk). Therefore, using the
+	 * v7 to v9 (See the description in src/runtime/asan/asan.go). Therefore, using the
 	 * -asan option must use a compatible version of ASan library, which requires that
 	 * the gcc version is not less than 7 and the clang version is not less than 9,
 	 * otherwise a segmentation fault will occur.
 	 */
-	if cfg.BuildASan {
-		if err := compilerRequiredAsanVersion(); err != nil {
-			fmt.Fprintf(os.Stderr, "%v\n", err)
-			base.SetExitStatus(2)
-			base.Exit()
+	if (cfg.BuildASan) {
+		{
+			var err = compilerRequiredAsanVersion()
+			if (err != null) {
+				fmt.Fprintf(os.Stderr, "%v\n", err)
+				base.SetExitStatus(2)
+				base.Exit()
+			}
 		}
 	}
-
-	mode := "race"
-	if cfg.BuildMSan {
+	var mode = "race"
+	if (cfg.BuildMSan) {
 		mode = "msan"
 		// MSAN needs PIE on all platforms except linux/amd64.
 		// https://github.com/llvm/llvm-project/blob/llvmorg-13.0.1/clang/lib/Driver/SanitizerArgs.cpp#L621
-		if cfg.BuildBuildmode == "default" && (cfg.GKOS != "linux" || cfg.GKARCH != "amd64") {
+		if (cfg.BuildBuildmode == "default" && (cfg.Goos != "linux" || cfg.Goarch != "amd64")) {
 			cfg.BuildBuildmode = "pie"
 		}
 	}
-	if cfg.BuildASan {
+	if (cfg.BuildASan) {
 		mode = "asan"
 	}
-	modeFlag := "-" + mode
-
-	// Check that cgo is enabled.
-	// Note: On macOS, -race does not require cgo. -asan and -msan still do.
-	if !cfg.BuildContext.CgoEnabled && (cfg.GKOS != "darwin" || cfg.BuildASan || cfg.BuildMSan) {
-		if runtime.GKOS != cfg.GKOS || runtime.GKARCH != cfg.GKARCH {
+	var modeFlag = "-" + mode
+	/**
+	 * Check that cgo is enabled.
+	 * Note: On macOS, -race does not require cgo. -asan and -msan still do.
+	 * With CGO_ENABLED=bindings, -race imports the race runtime's C library
+	 * dependencies dynamically and does not require a C toolchain.
+	 */
+	if (cfg.BuildContext.CgoEnabled != build.CgoEnabled && !(cfg.BuildContext.CgoEnabled == build.CgoBindings && cfg.BuildRace) && (cfg.Goos != "darwin" || cfg.BuildASan || cfg.BuildMSan)) {
+		if (runtime.GOOS != cfg.Goos || runtime.GOARCH != cfg.Goarch) {
 			fmt.Fprintf(os.Stderr, "go: %s requires cgo\n", modeFlag)
+		} else if (cfg.BuildRace && cfg.Experiment != null && cfg.Experiment.CgoBindings) {
+			fmt.Fprintf(os.Stderr, "go: %s requires cgo; enable cgo by setting CGO_ENABLED=1 or CGO_ENABLED=bindings\n", modeFlag)
 		} else {
 			fmt.Fprintf(os.Stderr, "go: %s requires cgo; enable cgo by setting CGO_ENABLED=1\n", modeFlag)
 		}
-
-		base.SetExitStatus(2)
-		base.Exit()
-	}
-	if cfg.BuildMSan && cfg.Experiment != nil && cfg.Experiment.CgoBindings {
-		fmt.Fprintf(os.Stderr, "go: -msan is not supported with GKEXPERIMENT=cgobindings\n")
 		base.SetExitStatus(2)
 		base.Exit()
 	}
 	forcedGcflags = append(forcedGcflags, modeFlag)
 	forcedLdflags = append(forcedLdflags, modeFlag)
-
-	if cfg.BuildContext.InstallSuffix != "" {
+	if (cfg.BuildContext.InstallSuffix != "") {
 		cfg.BuildContext.InstallSuffix += "_"
 	}
 	cfg.BuildContext.InstallSuffix += mode
@@ -224,31 +296,31 @@ func instrumentInit() {
 }
 
 func buildModeInit() {
-	gccgo := cfg.BuildToolchainName == "gccgo"
-	var codegenArg string
-
+	var gccgo = cfg.BuildToolchainName == "gccgo"
+	var codegenArg: string
 	/**
 	 * Configure the build mode first, then verify that it is supported.
 	 * That way, if the flag is completely bogus we will prefer to error out with
 	 * "-buildmode=%s not supported" instead of naming the specific platform.
 	 */
-
-	switch cfg.BuildBuildmode {
-	case "archive":
+	switch (cfg.BuildBuildmode) {
+	case "archive": {
 		pkgsFilter = pkgsNotMain
-	case "c-archive":
+	}
+	case "c-archive": {
 		pkgsFilter = oneMainPkg
-		if gccgo {
+		if (gccgo) {
 			codegenArg = "-fPIC"
 		} else {
-			switch cfg.GKOS {
-			case "darwin", "ios":
-				switch cfg.GKARCH {
-				case "arm64":
+			switch (cfg.Goos) {
+			case "darwin", "ios": {
+				switch (cfg.Goarch) {
+				case "arm64": {
 					codegenArg = "-shared"
 				}
-
-			case "dragonfly", "freebsd", "illumos", "linux", "netbsd", "openbsd", "solaris":
+				}
+			}
+			case "dragonfly", "freebsd", "illumos", "linux", "netbsd", "openbsd", "solaris": {
 				/**
 				 * Use -shared so that the result is
 				 * suitable for inclusion in a PIE or
@@ -256,32 +328,38 @@ func buildModeInit() {
 				 */
 				codegenArg = "-shared"
 			}
+			}
 		}
 		cfg.ExeSuffix = ".a"
 		ldBuildmode = "c-archive"
-	case "c-shared":
+	}
+	case "c-shared": {
 		pkgsFilter = oneMainPkg
-		if gccgo {
+		if (gccgo) {
 			codegenArg = "-fPIC"
 		} else {
-			switch cfg.GKOS {
-			case "linux", "android", "freebsd":
+			switch (cfg.Goos) {
+			case "linux", "android", "freebsd": {
 				codegenArg = "-shared"
-			case "windows":
+			}
+			case "windows": {
 				// Do not add usual .exe suffix to the .dll file.
 				cfg.ExeSuffix = ""
 			}
+			}
 		}
 		ldBuildmode = "c-shared"
-	case "default":
+	}
+	case "default": {
 		ldBuildmode = "exe"
-		if platform.DefaultPIE(cfg.GKOS, cfg.GKARCH, cfg.BuildRace) {
+		if (platform.DefaultPIE(cfg.Goos, cfg.Goarch, cfg.BuildRace)) {
 			ldBuildmode = "pie"
-			if cfg.GKOS != "windows" && !gccgo {
+			if (cfg.Goos != "windows" && !gccgo) {
 				codegenArg = "-shared"
 			}
 		}
-	case "exe":
+	}
+	case "exe": {
 		pkgsFilter = pkgsMain
 		ldBuildmode = "exe"
 		/**
@@ -289,59 +367,64 @@ func buildModeInit() {
 		 * and is using buildmode=exe for a better error message.
 		 * See issue #20017.
 		 */
-		if cfg.BuildO != "" {
+		if (cfg.BuildO != "") {
 			pkgsFilter = oneMainPkg
 		}
-	case "pie":
-		if cfg.BuildRace && !platform.DefaultPIE(cfg.GKOS, cfg.GKARCH, cfg.BuildRace) {
-			base.Fatalf("-buildmode=pie not supported when -race is enabled on %s/%s", cfg.GKOS, cfg.GKARCH)
+	}
+	case "pie": {
+		if (cfg.BuildRace && !platform.DefaultPIE(cfg.Goos, cfg.Goarch, cfg.BuildRace)) {
+			base.Fatalf("-buildmode=pie not supported when -race is enabled on %s/%s", cfg.Goos, cfg.Goarch)
 		}
-		if gccgo {
+		if (gccgo) {
 			codegenArg = "-fPIE"
 		} else {
-			switch cfg.GKOS {
-			case "aix", "windows":
-			default:
+			switch (cfg.Goos) {
+			case "aix", "windows": {
+			}
+			default: {
 				codegenArg = "-shared"
+			}
 			}
 		}
 		ldBuildmode = "pie"
-	case "shared":
+	}
+	case "shared": {
 		pkgsFilter = pkgsNotMain
-		if gccgo {
+		if (gccgo) {
 			codegenArg = "-fPIC"
 		} else {
 			codegenArg = "-dynlink"
 		}
-		if cfg.BuildO != "" {
+		if (cfg.BuildO != "") {
 			base.Fatalf("-buildmode=shared and -o not supported together")
 		}
 		ldBuildmode = "shared"
-	case "plugin":
+	}
+	case "plugin": {
 		pkgsFilter = oneMainPkg
-		if gccgo {
+		if (gccgo) {
 			codegenArg = "-fPIC"
 		} else {
 			codegenArg = "-dynlink"
 		}
 		cfg.ExeSuffix = ".so"
 		ldBuildmode = "plugin"
-	default:
+	}
+	default: {
 		base.Fatalf("buildmode=%s not supported", cfg.BuildBuildmode)
 	}
-
-	if cfg.BuildBuildmode != "default" && !platform.BuildModeSupported(cfg.BuildToolchainName, cfg.BuildBuildmode, cfg.GKOS, cfg.GKARCH) {
-		base.Fatalf("-buildmode=%s not supported on %s/%s\n", cfg.BuildBuildmode, cfg.GKOS, cfg.GKARCH)
 	}
-
-	if cfg.BuildLinkshared {
-		if !platform.BuildModeSupported(cfg.BuildToolchainName, "shared", cfg.GKOS, cfg.GKARCH) {
-			base.Fatalf("-linkshared not supported on %s/%s\n", cfg.GKOS, cfg.GKARCH)
+	if (cfg.BuildBuildmode != "default" && !platform.BuildModeSupported(cfg.BuildToolchainName, cfg.BuildBuildmode, cfg.Goos, cfg.Goarch)) {
+		base.Fatalf("-buildmode=%s not supported on %s/%s\n", cfg.BuildBuildmode, cfg.Goos, cfg.Goarch)
+	}
+	if (cfg.BuildLinkshared) {
+		if (!platform.BuildModeSupported(cfg.BuildToolchainName, "shared", cfg.Goos, cfg.Goarch)) {
+			base.Fatalf("-linkshared not supported on %s/%s\n", cfg.Goos, cfg.Goarch)
 		}
-		if gccgo {
+		if (gccgo) {
 			codegenArg = "-fPIC"
 		} else {
-			forcedAsmflags = append(forcedAsmflags, "-D=GKBUILDMODE_shared=1",
+			forcedAsmflags = append(forcedAsmflags, "-D=GOBUILDMODE_shared=1",
 				"-linkshared")
 			codegenArg = "-dynlink"
 			forcedGcflags = append(forcedGcflags, "-linkshared")
@@ -349,100 +432,104 @@ func buildModeInit() {
 			forcedLdflags = append(forcedLdflags, "-linkshared", "-w")
 		}
 	}
-	if codegenArg != "" {
-		if gccgo {
+	if (codegenArg != "") {
+		if (gccgo) {
 			forcedGccgoflags = append([]string{codegenArg}, forcedGccgoflags...)
 		} else {
 			forcedAsmflags = append([]string{codegenArg}, forcedAsmflags...)
 			forcedGcflags = append([]string{codegenArg}, forcedGcflags...)
 		}
 		// Don't alter InstallSuffix when modifying default codegen args.
-		if cfg.BuildBuildmode != "default" || cfg.BuildLinkshared {
-			if cfg.BuildContext.InstallSuffix != "" {
+		if (cfg.BuildBuildmode != "default" || cfg.BuildLinkshared) {
+			if (cfg.BuildContext.InstallSuffix != "") {
 				cfg.BuildContext.InstallSuffix += "_"
 			}
 			cfg.BuildContext.InstallSuffix += codegenArg[1:]
 		}
 	}
-
-	switch cfg.BuildMod {
-	case "":
+	switch (cfg.BuildMod) {
+	case "": {
 		// Behavior will be determined automatically, as if no flag were passed.
-	case "readonly", "vendor", "mod":
-		if !cfg.ModulesEnabled && !base.InGKFLAGS("-mod") {
+	}
+	case "readonly", "vendor", "mod": {
+		if (!cfg.ModulesEnabled && !base.InGOFLAGS("-mod")) {
 			base.Fatalf("build flag -mod=%s only valid when using modules", cfg.BuildMod)
 		}
-	default:
+	}
+	default: {
 		base.Fatalf("-mod=%s not supported (can be '', 'mod', 'readonly', or 'vendor')", cfg.BuildMod)
 	}
-	if !cfg.ModulesEnabled {
-		if cfg.ModCacheRW && !base.InGKFLAGS("-modcacherw") {
+	}
+	if (!cfg.ModulesEnabled) {
+		if (cfg.ModCacheRW && !base.InGOFLAGS("-modcacherw")) {
 			base.Fatalf("build flag -modcacherw only valid when using modules")
 		}
-		if cfg.ModFile != "" && !base.InGKFLAGS("-mod") {
+		if (cfg.ModFile != "" && !base.InGOFLAGS("-mod")) {
 			base.Fatalf("build flag -modfile only valid when using modules")
 		}
 	}
 }
 
-type version struct {
-	name         string
-	major, minor int
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported version type, as before the migration.
+interface Version {
+	name: string
+	major: int
+	minor: int
 }
 
-var compiler struct {
-	sync.Once
-	version
-	err error
-}
+var compiler: CompilerEntry
 
 /**
  * compilerVersion detects the version of $(gecko env CC).
  * It returns a non-nil error if the compiler matches a known version schema but
  * the version could not be parsed, or if $(gecko env CC) could not be determined.
  */
-func compilerVersion() (version, error) {
+func compilerVersion(): (out2: Version, err2: error) {
+	if (cfg.RestrictedBuild()) {
+		return Version{}, errors.New("C compiler invocation is not allowed when GORESTRICTEDBUILD=1")
+	}
 	compiler.Once.Do(func() {
-		compiler.err = func() error {
-			compiler.name = "unknown"
-			cc := os.Getenv("CC")
-			cmd := exec.Command(cc, "--version")
+		compiler.err = func(): error {
+			compiler.version.name = "unknown"
+			var cc = os.Getenv("CC")
+			var cmd = exec.Command(cc, "--version")
 			cmd.Env = append(cmd.Environ(), "LANG=C")
-			out, err := cmd.Output()
-			if err != nil {
+			var out, err = cmd.Output()
+			if (err != null) {
 				// Compiler does not support "--version" flag: not Clang or GCC.
 				return err
 			}
 
-			var match [][]byte
-			if bytes.HasPrefix(out, []byte("gcc")) {
-				compiler.name = "gcc"
-				cmd := exec.Command(cc, "-v")
+			var match: [][]byte
+			if (bytes.HasPrefix(out, []byte("gcc"))) {
+				compiler.version.name = "gcc"
+				var cmd = exec.Command(cc, "-v")
 				cmd.Env = append(cmd.Environ(), "LANG=C")
-				out, err := cmd.CombinedOutput()
-				if err != nil {
+				var out, err = cmd.CombinedOutput()
+				if (err != null) {
 					// gcc, but does not support gcc's "-v" flag?!
 					return err
 				}
-				gccRE := regexp.MustCompile(`gcc version (\d+)\.(\d+)`)
+				var gccRE = regexp.MustCompile(`gcc version (\d+)\.(\d+)`)
 				match = gccRE.FindSubmatch(out)
 			} else {
-				clangRE := regexp.MustCompile(`clang version (\d+)\.(\d+)`)
-				if match = clangRE.FindSubmatch(out); len(match) > 0 {
-					compiler.name = "clang"
+				var clangRE = regexp.MustCompile(`clang version (\d+)\.(\d+)`)
+				if (match = clangRE.FindSubmatch(out); len(match) > 0) {
+					compiler.version.name = "clang"
 				}
 			}
 
-			if len(match) < 3 {
-				return nil // "unknown"
+			if (len(match) < 3) {
+				return null // "unknown"
 			}
-			if compiler.major, err = strconv.Atoi(string(match[1])); err != nil {
+			if (compiler.version.major, err = strconv.Atoi(string(match[1])); err != null) {
 				return err
 			}
-			if compiler.minor, err = strconv.Atoi(string(match[2])); err != nil {
+			if (compiler.version.minor, err = strconv.Atoi(string(match[2])); err != null) {
 				return err
 			}
-			return nil
+			return null
 		}()
 	})
 	return compiler.version, compiler.err
@@ -450,30 +537,32 @@ func compilerVersion() (version, error) {
 
 /**
  * compilerRequiredAsanVersion is a copy of the function defined in
- * cmd/cgo/internal/testsanitizers/cc_test.gk
+ * cmd/cgo/internal/testsanitizers/cc_test.go
  * compilerRequiredAsanVersion reports whether the compiler is the version
  * required by Asan.
  */
-func compilerRequiredAsanVersion() error {
-	compiler, err := compilerVersion()
-	if err != nil {
+func compilerRequiredAsanVersion(): error {
+	var compiler, err = compilerVersion()
+	if (err != null) {
 		return fmt.Errorf("-asan: the version of $(gecko env CC) could not be parsed")
 	}
-
-	switch compiler.name {
-	case "gcc":
-		if runtime.GKARCH == "ppc64le" && compiler.major < 9 {
+	switch (compiler.name) {
+	case "gcc": {
+		if (runtime.GOARCH == "ppc64le" && compiler.major < 9) {
 			return fmt.Errorf("-asan is not supported with %s compiler %d.%d\n", compiler.name, compiler.major, compiler.minor)
 		}
-		if compiler.major < 7 {
+		if (compiler.major < 7) {
 			return fmt.Errorf("-asan is not supported with %s compiler %d.%d\n", compiler.name, compiler.major, compiler.minor)
 		}
-	case "clang":
-		if compiler.major < 9 {
+	}
+	case "clang": {
+		if (compiler.major < 9) {
 			return fmt.Errorf("-asan is not supported with %s compiler %d.%d\n", compiler.name, compiler.major, compiler.minor)
 		}
-	default:
+	}
+	default: {
 		return fmt.Errorf("-asan: C compiler is not gcc or clang")
 	}
-	return nil
+	}
+	return null
 }

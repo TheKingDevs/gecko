@@ -1,44 +1,50 @@
 // Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package modload
 
-import (
-	"context"
-	"errors"
-	"fmt"
-	"gecko/build"
-	"io/fs"
-	"os"
-	pathpkg "path"
-	"path/filepath"
-	"sort"
-	"strings"
+import base from "cmd/go/internal/base"
+import build from "cmd/go/internal/build"
+import cfg from "cmd/go/internal/cfg"
+import fsys from "cmd/go/internal/fsys"
+import gover from "cmd/go/internal/gover"
+import modfetch from "cmd/go/internal/modfetch"
+import modindex from "cmd/go/internal/modindex"
+import search from "cmd/go/internal/search"
+import str from "cmd/go/internal/str"
+import par from "cmd/internal/par"
+import context from "context"
+import errors from "errors"
+import fmt from "fmt"
+import module from "golang.org/x/mod/module"
+import fs from "io/fs"
+import os from "os"
+import pathpkg from "path"
+import filepath from "path/filepath"
+import sort from "sort"
+import strings from "strings"
 
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/fsys"
-	"cmd/gecko/internal/gkver"
-	"cmd/gecko/internal/modfetch"
-	"cmd/gecko/internal/modindex"
-	"cmd/gecko/internal/search"
-	"cmd/gecko/internal/str"
-	"cmd/internal/par"
+export ImportMissingError
 
-	"golang.org/x/mod/module"
-)
+export Path
 
-type ImportMissingError struct {
-	Path                      string
-	Module                    module.Version
-	QueryErr                  error
-	modContainingCWD          module.Version
-	allowMissingModuleImports bool
+export Module
+
+export QueryErr
+
+export ImportingMainModule
+
+interface ImportMissingError {
+	Path: string
+	Module: module.Version
+	QueryErr: error
+	modContainingCWD: module.Version
+	allowMissingModuleImports: boolean
 
 	// modRoot is dependent on the value of ImportingMainModule and should be
 	// kept in sync.
-	modRoot             string
-	ImportingMainModule module.Version
+	modRoot: string
+	ImportingMainModule: module.Version
 
 	/**
 	 * isStd indicates whether we would expect to find the package in the standard
@@ -46,67 +52,69 @@ type ImportMissingError struct {
 	 * directives can cause us to treat the replaced paths as also being in
 	 * modules.
 	 */
-	isStd bool
+	isStd: boolean
 
 	// importerGoVersion is the version the module containing the import error
 	// specified. It is only set when isStd is true.
-	importerGoVersion string
+	importerGoVersion: string
 
 	// replaced the highest replaced version of the module where the replacement
 	// contains the package. replaced is only set if the replacement is unused.
-	replaced module.Version
+	replaced: module.Version
 
 	// newMissingVersion is set to a newer version of Module if one is present
 	// in the build list. When set, we can't automatically upgrade.
-	newMissingVersion string
+	newMissingVersion: string
 }
 
-func (e *ImportMissingError) Error() string {
-	if e.Module.Path == "" {
-		if e.isStd {
-			msg := fmt.Sprintf("package %s is not in std (%s)", e.Path, filepath.Join(cfg.GKROOT, "src", e.Path))
-			if e.importerGoVersion != "" {
+export Error
+
+func (e: *ImportMissingError) Error(): string {
+	if (e.Module.Path == "") {
+		if (e.isStd) {
+			var msg = fmt.Sprintf("package %s is not in std (%s)", e.Path, filepath.Join(cfg.GOROOT, "src", e.Path))
+			if (e.importerGoVersion != "") {
 				msg += fmt.Sprintf("\nnote: imported by a module that requires go %s", e.importerGoVersion)
 			}
 			return msg
 		}
-		if e.QueryErr != nil && !errors.Is(e.QueryErr, ErrNoModRoot) {
+		if (e.QueryErr != null && !errors.Is(e.QueryErr, ErrNoModRoot)) {
 			return fmt.Sprintf("cannot find module providing package %s: %v", e.Path, e.QueryErr)
 		}
-		if cfg.BuildMod == "mod" || (cfg.BuildMod == "readonly" && e.allowMissingModuleImports) {
+		if (cfg.BuildMod == "mod" || (cfg.BuildMod == "readonly" && e.allowMissingModuleImports)) {
 			return "cannot find module providing package " + e.Path
 		}
-
-		if e.replaced.Path != "" {
-			suggestArg := e.replaced.Path
-			if !module.IsZeroPseudoVersion(e.replaced.Version) {
+		if (e.replaced.Path != "") {
+			var suggestArg = e.replaced.Path
+			if (!module.IsZeroPseudoVersion(e.replaced.Version)) {
 				suggestArg = e.replaced.String()
 			}
 			return fmt.Sprintf("module %s provides package %s and is replaced but not required; to add it:\n\tgo get %s", e.replaced.Path, e.Path, suggestArg)
 		}
-
-		message := fmt.Sprintf("no required module provides package %s", e.Path)
-		if e.QueryErr != nil {
+		var message = fmt.Sprintf("no required module provides package %s", e.Path)
+		if (e.QueryErr != null) {
 			return fmt.Sprintf("%s: %v", message, e.QueryErr)
 		}
-		if e.ImportingMainModule.Path != "" && e.ImportingMainModule != e.modContainingCWD {
+		if (e.ImportingMainModule.Path != "" && e.ImportingMainModule != e.modContainingCWD) {
 			return fmt.Sprintf("%s; to add it:\n\tcd %s\n\tgo get %s", message, e.modRoot, e.Path)
 		}
 		return fmt.Sprintf("%s; to add it:\n\tgo get %s", message, e.Path)
 	}
-
-	if e.newMissingVersion != "" {
+	if (e.newMissingVersion != "") {
 		return fmt.Sprintf("package %s provided by %s at latest version %s but not at required version %s", e.Path, e.Module.Path, e.Module.Version, e.newMissingVersion)
 	}
-
 	return fmt.Sprintf("missing module for import: %s@%s provides %s", e.Module.Path, e.Module.Version, e.Path)
 }
 
-func (e *ImportMissingError) Unwrap() error {
+export Unwrap
+
+func (e: *ImportMissingError) Unwrap(): error {
 	return e.QueryErr
 }
 
-func (e *ImportMissingError) ImportPath() string {
+export ImportPath
+
+func (e: *ImportMissingError) ImportPath(): string {
 	return e.Path
 }
 
@@ -115,31 +123,41 @@ func (e *ImportMissingError) ImportPath() string {
  * modules in the build list, or found in both the main module and its vendor
  * directory.
  */
-type AmbiguousImportError struct {
-	importPath string
-	Dirs       []string
-	Modules    []module.Version // Either empty or 1:1 with Dirs.
+export AmbiguousImportError
+
+export Dirs
+
+export Modules
+
+interface AmbiguousImportError {
+	importPath: string
+	Dirs: []string
+	Modules: []module.Version // Either empty or 1:1 with Dirs.
 }
 
-func (e *AmbiguousImportError) ImportPath() string {
+export ImportPath
+
+func (e: *AmbiguousImportError) ImportPath(): string {
 	return e.importPath
 }
 
-func (e *AmbiguousImportError) Error() string {
-	locType := "modules"
-	if len(e.Modules) == 0 {
+export Error
+
+func (e: *AmbiguousImportError) Error(): string {
+	var locType = "modules"
+	if (len(e.Modules) == 0) {
 		locType = "directories"
 	}
-
-	var buf strings.Builder
+	var buf: strings.Builder
 	fmt.Fprintf(&buf, "ambiguous import: found package %s in multiple %s:", e.importPath, locType)
-
-	for i, dir := range e.Dirs {
+	var i: int
+	var dir: string
+	for (i, dir = range e.Dirs) {
 		buf.WriteString("\n\t")
-		if i < len(e.Modules) {
-			m := e.Modules[i]
+		if (i < len(e.Modules)) {
+			var m = e.Modules[i]
 			buf.WriteString(m.Path)
-			if m.Version != "" {
+			if (m.Version != "") {
 				fmt.Fprintf(&buf, " %s", m.Version)
 			}
 			fmt.Fprintf(&buf, " (%s)", dir)
@@ -147,7 +165,6 @@ func (e *AmbiguousImportError) Error() string {
 			buf.WriteString(dir)
 		}
 	}
-
 	return buf.String()
 }
 
@@ -156,17 +173,29 @@ func (e *AmbiguousImportError) Error() string {
  * imported by a package or test in the main module that is satisfied by a
  * dependency that is not explicit in the main module's go.mod file.
  */
-type DirectImportFromImplicitDependencyError struct {
-	ImporterPath string
-	ImportedPath string
-	Module       module.Version
+export DirectImportFromImplicitDependencyError
+
+export ImporterPath
+
+export ImportedPath
+
+export Module
+
+interface DirectImportFromImplicitDependencyError {
+	ImporterPath: string
+	ImportedPath: string
+	Module: module.Version
 }
 
-func (e *DirectImportFromImplicitDependencyError) Error() string {
+export Error
+
+func (e: *DirectImportFromImplicitDependencyError) Error(): string {
 	return fmt.Sprintf("package %s imports %s from implicitly required module; to add missing requirements, run:\n\tgo get %s@%s", e.ImporterPath, e.ImportedPath, e.Module.Path, e.Module.Version)
 }
 
-func (e *DirectImportFromImplicitDependencyError) ImportPath() string {
+export ImportPath
+
+func (e: *DirectImportFromImplicitDependencyError) ImportPath(): string {
 	return e.ImporterPath
 }
 
@@ -181,35 +210,45 @@ func (e *DirectImportFromImplicitDependencyError) ImportPath() string {
  * a good place to consolidate errors, but we'll need to attach the import
  * stack here.
  */
-type ImportMissingSumError struct {
-	importPath                string
-	found                     bool
-	mods                      []module.Version
-	importer, importerVersion string // optional, but used for additional context
-	importerIsTest            bool
+export ImportMissingSumError
+
+interface ImportMissingSumError {
+	importPath: string
+	found: boolean
+	mods: []module.Version
+	importer: string // optional, but used for additional context
+	importerVersion: string
+	vetEnablePos: string // position (if any) of go.vet enable declaration that caused importer to refer to the package
+	importerIsTest: boolean
 }
 
-func (e *ImportMissingSumError) Error() string {
-	var importParen string
-	if e.importer != "" {
+export Error
+
+func (e: *ImportMissingSumError) Error(): string {
+	var importParen: string
+	if (cfg.Experiment.VetFiles && e.vetEnablePos != "") {
+		importParen = fmt.Sprintf(" (referred to by %s, by enable declaration at %s)", e.importer, base.ShortPath(e.vetEnablePos))
+	} else if (e.importer != "") {
 		importParen = fmt.Sprintf(" (imported by %s)", e.importer)
 	}
-	var message string
-	if e.found {
+	var message: string
+	if (e.found) {
 		message = fmt.Sprintf("missing go.sum entry needed to verify package %s%s is provided by exactly one module", e.importPath, importParen)
 	} else {
 		message = fmt.Sprintf("missing go.sum entry for module providing package %s%s", e.importPath, importParen)
 	}
-	var hint string
-	if e.importer == "" {
+	var hint: string
+	if (e.importer == "") {
 		/**
 		 * Importing package is unknown, or the missing package was named on the
 		 * command line. Recommend 'gecko mod download' for the modules that could
 		 * provide the package, since that shouldn't change go.mod.
 		 */
-		if len(e.mods) > 0 {
-			args := make([]string, len(e.mods))
-			for i, mod := range e.mods {
+		if (len(e.mods) > 0) {
+			var args = make([]string, len(e.mods))
+			var i: int
+			var mod: module.Version
+			for (i, mod = range e.mods) {
 				args[i] = mod.Path
 			}
 			hint = fmt.Sprintf("; to add:\n\tgo mod download %s", strings.Join(args, " "))
@@ -217,12 +256,12 @@ func (e *ImportMissingSumError) Error() string {
 	} else {
 		// Importing package is known (common case). Recommend 'gecko get' on the
 		// current version of the importing package.
-		tFlag := ""
-		if e.importerIsTest {
+		var tFlag = ""
+		if (e.importerIsTest) {
 			tFlag = " -t"
 		}
-		version := ""
-		if e.importerVersion != "" {
+		var version = ""
+		if (e.importerVersion != "") {
 			version = "@" + e.importerVersion
 		}
 		hint = fmt.Sprintf("; to add:\n\tgo get%s %s%s", tFlag, e.importer, version)
@@ -230,24 +269,34 @@ func (e *ImportMissingSumError) Error() string {
 	return message + hint
 }
 
-func (e *ImportMissingSumError) ImportPath() string {
+export ImportPath
+
+func (e: *ImportMissingSumError) ImportPath(): string {
 	return e.importPath
 }
 
-type invalidImportError struct {
-	importPath string
-	err        error
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported invalidImportError type, as before the migration.
+interface InvalidImportError {
+	importPath: string
+	err: error
 }
 
-func (e *invalidImportError) ImportPath() string {
+export ImportPath
+
+func (e: *InvalidImportError) ImportPath(): string {
 	return e.importPath
 }
 
-func (e *invalidImportError) Error() string {
+export Error
+
+func (e: *InvalidImportError) Error(): string {
 	return e.err.Error()
 }
 
-func (e *invalidImportError) Unwrap() error {
+export Unwrap
+
+func (e: *InvalidImportError) Unwrap(): error {
 	return e.err
 }
 
@@ -279,56 +328,56 @@ func (e *invalidImportError) Unwrap() error {
  * 1.20, preventing unnecessary go.sum churn and network access in those
  * modules.
  */
-func importFromModules(ld *Loader, ctx context.Context, path string, rs *Requirements, mg *ModuleGraph, skipModFile bool) (m module.Version, modroot, dir string, altMods []module.Version, err error) {
-	invalidf := func(format string, args ...any) (module.Version, string, string, []module.Version, error) {
-		return module.Version{}, "", "", nil, &invalidImportError{
+func importFromModules(ld: *Loader, ctx: context.Context, path: string, rs: *Requirements, mg: *ModuleGraph, skipModFile: boolean): (m: module.Version, modroot: string, dir: string, altMods: []module.Version, err: error) {
+	var invalidf = func(format: string, args: ...any): (outResult: module.Version, outResult2: string, outResult3: string, outResult4: []module.Version, errResult: error) {
+		return module.Version{}, "", "", null, &InvalidImportError{
 			importPath: path,
 			err:        fmt.Errorf(format, args...),
 		}
 	}
-
-	if strings.Contains(path, "@") {
+	if (strings.Contains(path, "@")) {
 		return invalidf("import path %q should not have @version", path)
 	}
-	if build.IsLocalImport(path) {
+	if (build.IsLocalImport(path)) {
 		return invalidf("%q is relative, but relative import paths are not supported in module mode", path)
 	}
-	if filepath.IsAbs(path) {
-		return invalidf("%q is not a package path; see 'gecko help packages'", path)
+	if (filepath.IsAbs(path)) {
+		return invalidf("%q is not a package path; see 'go help packages'", path)
 	}
-	if search.IsMetaPackage(path) {
-		return invalidf("%q is not an importable package; see 'gecko help packages'", path)
+	if (search.IsMetaPackage(path)) {
+		return invalidf("%q is not an importable package; see 'go help packages'", path)
 	}
-
-	if path == "C" {
+	if (path == "C") {
 		// There's no directory for import "C".
-		return module.Version{}, "", "", nil, nil
+		return module.Version{}, "", "", null, null
 	}
 	// Before any further lookup, check that the path is valid.
-	if err := module.CheckImportPath(path); err != nil {
-		return module.Version{}, "", "", nil, &invalidImportError{importPath: path, err: err}
+	err = module.CheckImportPath(path)
+	if (err != null) {
+		return module.Version{}, "", "", null, &InvalidImportError{importPath: path, err: err}
 	}
-
 	// Check each module on the build list.
-	var dirs, roots []string
-	var mods []module.Version
-
+	var dirs: []string
+	var roots: []string
+	var mods: []module.Version
 	// Is the package in the standard library?
-	pathIsStd := search.IsStandardImportPath(path)
-	if pathIsStd && modindex.IsStandardPackage(cfg.GKROOT, cfg.BuildContext.Compiler, path) {
-		for _, mainModule := range ld.MainModules.Versions() {
-			if ld.MainModules.InGorootSrc(mainModule) {
-				if dir, ok, err := dirInModule(path, ld.MainModules.PathPrefix(mainModule), ld.MainModules.ModRoot(mainModule), true); err != nil {
-					return module.Version{}, ld.MainModules.ModRoot(mainModule), dir, nil, err
-				} else if ok {
-					return mainModule, ld.MainModules.ModRoot(mainModule), dir, nil, nil
+	var pathIsStd = search.IsStandardImportPath(path)
+	if (pathIsStd && (modindex.IsStandardPackage(cfg.GOROOT, cfg.BuildContext.Compiler, path) || hasGeckoSources(filepath.Join(cfg.GOROOTsrc, path)))) {
+		var mainModule: module.Version
+		for (_, mainModule = range ld.MainModules.Versions()) {
+			if (ld.MainModules.InGorootSrc(mainModule)) {
+				var dir, ok, err = dirInModule(path, ld.MainModules.PathPrefix(mainModule), ld.MainModules.ModRoot(mainModule), true)
+				if (err != null) {
+					return module.Version{}, ld.MainModules.ModRoot(mainModule), dir, null, err
+				} else if (ok) {
+					return mainModule, ld.MainModules.ModRoot(mainModule), dir, null, null
 				}
 			}
 		}
-		dir := filepath.Join(cfg.GKROOTsrc, path)
-		modroot = cfg.GKROOTsrc
-		if str.HasPathPrefix(path, "cmd") {
-			modroot = filepath.Join(cfg.GKROOTsrc, "cmd")
+		var dir = filepath.Join(cfg.GOROOTsrc, path)
+		modroot = cfg.GOROOTsrc
+		if (str.HasPathPrefix(path, "cmd")) {
+			modroot = filepath.Join(cfg.GOROOTsrc, "cmd")
 		}
 		dirs = append(dirs, dir)
 		roots = append(roots, modroot)
@@ -336,67 +385,62 @@ func importFromModules(ld *Loader, ctx context.Context, path string, rs *Require
 	}
 	// -mod=vendor is special.
 	// Everything must be in the main modules or the main module's or workspace's vendor directory.
-	if cfg.BuildMod == "vendor" {
-		var mainErr error
-		for _, mainModule := range ld.MainModules.Versions() {
-			modRoot := ld.MainModules.ModRoot(mainModule)
-			if modRoot != "" {
-				dir, mainOK, err := dirInModule(path, ld.MainModules.PathPrefix(mainModule), modRoot, true)
-				if mainErr == nil {
+	if (cfg.BuildMod == "vendor") {
+		var mainErr: error
+		var mainModule: module.Version
+		for (_, mainModule = range ld.MainModules.Versions()) {
+			var modRoot = ld.MainModules.ModRoot(mainModule)
+			if (modRoot != "") {
+				var dir, mainOK, err = dirInModule(path, ld.MainModules.PathPrefix(mainModule), modRoot, true)
+				if (mainErr == null) {
 					mainErr = err
 				}
-				if mainOK {
+				if (mainOK) {
 					mods = append(mods, mainModule)
 					dirs = append(dirs, dir)
 					roots = append(roots, modRoot)
 				}
 			}
 		}
-
-		if ld.HasModRoot() {
-			vendorDir := VendorDir(ld)
-			dir, inVendorDir, _ := dirInModule(path, "", vendorDir, false)
-			if inVendorDir {
+		if (ld.HasModRoot()) {
+			var vendorDir = VendorDir(ld)
+			var dir, inVendorDir, _ = dirInModule(path, "", vendorDir, false)
+			if (inVendorDir) {
 				readVendorList(vendorDir)
 				/**
 				 * If vendorPkgModule does not contain an entry for path then it's probably either because
 				 * vendor/modules.txt does not exist or the user manually added directories to the vendor directory.
 				 * Gecko 1.23 and later require vendored packages to be present in modules.txt to be imported.
 				 */
-				_, ok := vendorPkgModule[path]
-				if ok || (gkver.Compare(ld.MainModules.GoVersion(ld), gkver.ExplicitModulesTxtImportVersion) < 0) {
+				var _, ok = vendorPkgModule[path]
+				if (ok || (gover.Compare(ld.MainModules.GoVersion(ld), gover.ExplicitModulesTxtImportVersion) < 0)) {
 					mods = append(mods, vendorPkgModule[path])
 					dirs = append(dirs, dir)
 					roots = append(roots, vendorDir)
 				} else {
-					subCommand := "mod"
-					if ld.inWorkspaceMode() {
+					var subCommand = "mod"
+					if (ld.inWorkspaceMode()) {
 						subCommand = "work"
 					}
 					fmt.Fprintf(os.Stderr, "go: ignoring package %s which exists in the vendor directory but is missing from vendor/modules.txt. To sync the vendor directory run go %s vendor.\n", path, subCommand)
 				}
 			}
 		}
-
-		if len(dirs) > 1 {
-			return module.Version{}, "", "", nil, &AmbiguousImportError{importPath: path, Dirs: dirs}
+		if (len(dirs) > 1) {
+			return module.Version{}, "", "", null, &AmbiguousImportError{importPath: path, Dirs: dirs}
 		}
-
-		if mainErr != nil {
-			return module.Version{}, "", "", nil, mainErr
+		if (mainErr != null) {
+			return module.Version{}, "", "", null, mainErr
 		}
-
-		if len(mods) == 0 {
-			return module.Version{}, "", "", nil, &ImportMissingError{
+		if (len(mods) == 0) {
+			return module.Version{}, "", "", null, &ImportMissingError{
 				Path:                      path,
 				modContainingCWD:          ld.MainModules.ModContainingCWD(),
 				allowMissingModuleImports: ld.allowMissingModuleImports,
 			}
 		}
-
-		return mods[0], roots[0], dirs[0], nil, nil
+		return mods[0], roots[0], dirs[0], null, null
 	}
-
 	/**
 	 * Iterate over possible modules for the path, not all selected modules.
 	 * Iterating over selected modules would make the overall loading time
@@ -412,30 +456,32 @@ func importFromModules(ld *Loader, ctx context.Context, path string, rs *Require
 	 * already non-nil, then we attempt to load the package using the full
 	 * requirements in mg.
 	 */
-	for {
-		var sumErrMods, altMods []module.Version
-		for prefix := path; prefix != "."; prefix = pathpkg.Dir(prefix) {
-			if gkver.IsToolchain(prefix) {
+	for () {
+		var sumErrMods: []module.Version
+		var altMods: []module.Version
+		var prefix = path
+		for (; prefix != "."; prefix = pathpkg.Dir(prefix)) {
+			if (gover.IsToolchain(prefix)) {
 				// Do not use the synthetic "go" module for "gecko/ast".
 				continue
 			}
 			var (
-				v  string
-				ok bool
+				v: string
+				ok: boolean
 			)
-			if mg == nil {
+			if (mg == null) {
 				v, ok = rs.rootSelected(ld, prefix)
 			} else {
 				v, ok = mg.Selected(prefix), true
 			}
-			if !ok || v == "none" {
+			if (!ok || v == "none") {
 				continue
 			}
-			m := module.Version{Path: prefix, Version: v}
-
-			root, isLocal, err := fetch(ld, ctx, m)
-			if err != nil {
-				if _, ok := errors.AsType[*sumMissingError](err); ok {
+			var m = module.Version{Path: prefix, Version: v}
+			var root, isLocal, err = fetch(ld, ctx, m)
+			if (err != null) {
+				var _, isSumMissing = errors.AsType[*SumMissingError](err)
+				if (isSumMissing) {
 					/**
 					 * We are missing a sum needed to fetch a module in the build list.
 					 * We can't verify that the package is unique, and we may not find
@@ -454,11 +500,13 @@ func importFromModules(ld *Loader, ctx context.Context, path string, rs *Require
 				 * we need to look at this module to make sure the import is
 				 * not ambiguous.
 				 */
-				return module.Version{}, "", "", nil, err
+				return module.Version{}, "", "", null, err
 			}
-			if dir, ok, err := dirInModule(path, m.Path, root, isLocal); err != nil {
-				return module.Version{}, "", "", nil, err
-			} else if ok {
+			var dir, dirOk, err_1 = dirInModule(path, m.Path, root, isLocal)
+			err = err_1
+			if (err != null) {
+				return module.Version{}, "", "", null, err
+			} else if (dirOk) {
 				mods = append(mods, m)
 				roots = append(roots, root)
 				dirs = append(dirs, dir)
@@ -466,35 +514,34 @@ func importFromModules(ld *Loader, ctx context.Context, path string, rs *Require
 				altMods = append(altMods, m)
 			}
 		}
-
-		if len(mods) > 1 {
+		if (len(mods) > 1) {
 			/**
 			 * We produce the list of directories from longest to shortest candidate
 			 * module path, but the AmbiguousImportError should report them from
 			 * shortest to longest. Reverse them now.
 			 */
-			for i := 0; i < len(mods)/2; i++ {
-				j := len(mods) - 1 - i
+			var i = 0
+			for (; i < len(mods)/2; i++) {
+				var j = len(mods) - 1 - i
 				mods[i], mods[j] = mods[j], mods[i]
 				roots[i], roots[j] = roots[j], roots[i]
 				dirs[i], dirs[j] = dirs[j], dirs[i]
 			}
-			return module.Version{}, "", "", nil, &AmbiguousImportError{importPath: path, Dirs: dirs, Modules: mods}
+			return module.Version{}, "", "", null, &AmbiguousImportError{importPath: path, Dirs: dirs, Modules: mods}
 		}
-
-		if len(sumErrMods) > 0 {
-			for i := 0; i < len(sumErrMods)/2; i++ {
-				j := len(sumErrMods) - 1 - i
+		if (len(sumErrMods) > 0) {
+			var i = 0
+			for (; i < len(sumErrMods)/2; i++) {
+				var j = len(sumErrMods) - 1 - i
 				sumErrMods[i], sumErrMods[j] = sumErrMods[j], sumErrMods[i]
 			}
-			return module.Version{}, "", "", nil, &ImportMissingSumError{
+			return module.Version{}, "", "", null, &ImportMissingSumError{
 				importPath: path,
 				mods:       sumErrMods,
 				found:      len(mods) > 0,
 			}
 		}
-
-		if len(mods) == 1 {
+		if (len(mods) == 1) {
 			/**
 			 * We've found the unique module containing the package.
 			 * However, in order to actually compile it we need to know what
@@ -504,22 +551,22 @@ func importFromModules(ld *Loader, ctx context.Context, path string, rs *Require
 			 * of a package in "all", we didn't necessarily load that file
 			 * when we read the module graph, so do it now to be sure.
 			 */
-			if !skipModFile && cfg.BuildMod != "vendor" && mods[0].Path != "" && !ld.MainModules.Contains(mods[0].Path) {
-				if _, err := goModSummary(ld, mods[0]); err != nil {
-					return module.Version{}, "", "", nil, err
+			if (!skipModFile && cfg.BuildMod != "vendor" && mods[0].Path != "" && !ld.MainModules.Contains(mods[0].Path)) {
+				var _, err = goModSummary(ld, mods[0])
+				if (err != null) {
+					return module.Version{}, "", "", null, err
 				}
 			}
-			return mods[0], roots[0], dirs[0], altMods, nil
+			return mods[0], roots[0], dirs[0], altMods, null
 		}
-
-		if mg != nil {
+		if (mg != null) {
 			// We checked the full module graph and still didn't find the
 			// requested package.
-			var queryErr error
-			if !ld.HasModRoot() {
+			var queryErr: error
+			if (!ld.HasModRoot()) {
 				queryErr = NewNoMainModulesError(ld)
 			}
-			return module.Version{}, "", "", nil, &ImportMissingError{
+			return module.Version{}, "", "", null, &ImportMissingError{
 				Path:                      path,
 				QueryErr:                  queryErr,
 				isStd:                     pathIsStd,
@@ -527,18 +574,17 @@ func importFromModules(ld *Loader, ctx context.Context, path string, rs *Require
 				allowMissingModuleImports: ld.allowMissingModuleImports,
 			}
 		}
-
 		// So far we've checked the root dependencies.
 		// Load the full module graph and try again.
 		mg, err = rs.Graph(ld, ctx)
-		if err != nil {
+		if (err != null) {
 			/**
 			 * We might be missing one or more transitive (implicit) dependencies from
 			 * the module graph, so we can't return an ImportMissingError here — one
 			 * of the missing modules might actually contain the package in question,
 			 * in which case we shouldn't go looking for it in some new dependency.
 			 */
-			return module.Version{}, "", "", nil, err
+			return module.Version{}, "", "", null, err
 		}
 	}
 }
@@ -549,16 +595,19 @@ func importFromModules(ld *Loader, ctx context.Context, path string, rs *Require
  * Unlike QueryPattern, queryImport prefers to add a replaced version of a
  * module *before* checking the proxies for a version to add.
  */
-func queryImport(ld *Loader, ctx context.Context, path string, rs *Requirements) (module.Version, error) {
+func queryImport(ld: *Loader, ctx: context.Context, path: string, rs: *Requirements): (outResult: module.Version, errResult: error) {
 	// To avoid spurious remote fetches, try the latest replacement for each
 	// module (github.com/TheKingDevs/gecko/issue/26241).
-	var mods []module.Version
-	if ld.MainModules != nil { // TODO(#48912): Ensure MainModules exists at this point, and remove the check.
-		for mp, mv := range ld.MainModules.HighestReplaced() {
-			if !maybeInModule(path, mp) {
+	var mods: []module.Version
+	if (ld.MainModules != null) {
+		// TODO(#48912): Ensure MainModules exists at this point, and remove the check.
+		var mp: string
+		var mv: string
+		for (mp, mv = range ld.MainModules.HighestReplaced()) {
+			if (!maybeInModule(path, mp)) {
 				continue
 			}
-			if mv == "" {
+			if (mv == "") {
 				/**
 				 * The only replacement is a wildcard that doesn't specify a version, so
 				 * synthesize a pseudo-version with an appropriate major version and a
@@ -566,17 +615,18 @@ func queryImport(ld *Loader, ctx context.Context, path string, rs *Requirements)
 				 * used from within some other module, the user will be able to upgrade
 				 * the requirement to any real version they choose.
 				 */
-				if _, pathMajor, ok := module.SplitPathVersion(mp); ok && len(pathMajor) > 0 {
+				var _, pathMajor, ok = module.SplitPathVersion(mp)
+				if (ok && len(pathMajor) > 0) {
 					mv = module.ZeroPseudoVersion(pathMajor[1:])
 				} else {
 					mv = module.ZeroPseudoVersion("v0")
 				}
 			}
-			mg, err := rs.Graph(ld, ctx)
-			if err != nil {
+			var mg, err = rs.Graph(ld, ctx)
+			if (err != null) {
 				return module.Version{}, err
 			}
-			if gkver.ModCompare(mp, mg.Selected(mp), mv) >= 0 {
+			if (gover.ModCompare(mp, mg.Selected(mp), mv) >= 0) {
 				// We can't resolve the import by adding mp@mv to the module graph,
 				// because the selected version of mp is already at least mv.
 				continue
@@ -584,24 +634,27 @@ func queryImport(ld *Loader, ctx context.Context, path string, rs *Requirements)
 			mods = append(mods, module.Version{Path: mp, Version: mv})
 		}
 	}
-
 	// Every module path in mods is a prefix of the import path.
 	// As in QueryPattern, prefer the longest prefix that satisfies the import.
-	sort.Slice(mods, func(i, j int) bool {
+	sort.Slice(mods, func(i: int, j: int): boolean {
 		return len(mods[i].Path) > len(mods[j].Path)
 	})
-	for _, m := range mods {
-		root, isLocal, err := fetch(ld, ctx, m)
-		if err != nil {
-			if _, ok := errors.AsType[*sumMissingError](err); ok {
+	var m: module.Version
+	for (_, m = range mods) {
+		var root, isLocal, err = fetch(ld, ctx, m)
+		if (err != null) {
+			var _, isSumMissing = errors.AsType[*SumMissingError](err)
+			if (isSumMissing) {
 				return module.Version{}, &ImportMissingSumError{importPath: path}
 			}
 			return module.Version{}, err
 		}
-		if _, ok, err := dirInModule(path, m.Path, root, isLocal); err != nil {
+		var _, ok, err_2 = dirInModule(path, m.Path, root, isLocal)
+		err = err_2
+		if (err != null) {
 			return m, err
-		} else if ok {
-			if cfg.BuildMod == "readonly" {
+		} else if (ok) {
+			if (cfg.BuildMod == "readonly") {
 				return module.Version{}, &ImportMissingError{
 					Path:                      path,
 					replaced:                  m,
@@ -609,16 +662,16 @@ func queryImport(ld *Loader, ctx context.Context, path string, rs *Requirements)
 					allowMissingModuleImports: ld.allowMissingModuleImports,
 				}
 			}
-			return m, nil
+			return m, null
 		}
 	}
-	if len(mods) > 0 && module.CheckPath(path) != nil {
+	if (len(mods) > 0 && module.CheckPath(path) != null) {
 		/**
 		 * The package path is not valid to fetch remotely,
 		 * so it can only exist in a replaced module,
 		 * and we know from the above loop that it is not.
 		 */
-		replacement := Replacement(ld, mods[0])
+		var replacement = Replacement(ld, mods[0])
 		return module.Version{}, &PackageNotInModuleError{
 			Mod:         mods[0],
 			Query:       "latest",
@@ -626,8 +679,7 @@ func queryImport(ld *Loader, ctx context.Context, path string, rs *Requirements)
 			Replacement: replacement,
 		}
 	}
-
-	if search.IsStandardImportPath(path) {
+	if (search.IsStandardImportPath(path)) {
 		/**
 		 * This package isn't in the standard library, isn't in any module already
 		 * in the build list, and isn't in any other module that the user has
@@ -644,8 +696,7 @@ func queryImport(ld *Loader, ctx context.Context, path string, rs *Requirements)
 			allowMissingModuleImports: ld.allowMissingModuleImports,
 		}
 	}
-
-	if (cfg.BuildMod == "readonly" || cfg.BuildMod == "vendor") && !ld.allowMissingModuleImports {
+	if ((cfg.BuildMod == "readonly" || cfg.BuildMod == "vendor") && !ld.allowMissingModuleImports) {
 		/**
 		 * In readonly mode, we can't write go.mod, so we shouldn't try to look up
 		 * the module. If readonly mode was enabled explicitly, include that in
@@ -653,10 +704,10 @@ func queryImport(ld *Loader, ctx context.Context, path string, rs *Requirements)
 		 * In vendor mode, we cannot use the network or module cache, so we
 		 * shouldn't try to look up the module
 		 */
-		var queryErr error
-		if cfg.BuildModExplicit {
+		var queryErr: error
+		if (cfg.BuildModExplicit) {
 			queryErr = fmt.Errorf("import lookup disabled by -mod=%s", cfg.BuildMod)
-		} else if cfg.BuildModReason != "" {
+		} else if (cfg.BuildModReason != "") {
 			queryErr = fmt.Errorf("import lookup disabled by -mod=%s\n\t(%s)", cfg.BuildMod, cfg.BuildModReason)
 		}
 		return module.Version{}, &ImportMissingError{
@@ -666,22 +717,20 @@ func queryImport(ld *Loader, ctx context.Context, path string, rs *Requirements)
 			allowMissingModuleImports: ld.allowMissingModuleImports,
 		}
 	}
-
 	/**
 	 * Look up module containing the package, for addition to the build list.
 	 * Goal is to determine the module, download it to dir,
 	 * and return m, dir, ImportMissingError.
 	 */
 	fmt.Fprintf(os.Stderr, "go: finding module for package %s\n", path)
-
-	mg, err := rs.Graph(ld, ctx)
-	if err != nil {
+	var mg, err = rs.Graph(ld, ctx)
+	if (err != null) {
 		return module.Version{}, err
 	}
-
-	candidates, err := QueryPackages(ld, ctx, path, "latest", mg.Selected, ld.CheckAllowed)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+	var candidates, err_3 = QueryPackages(ld, ctx, path, "latest", mg.Selected, ld.CheckAllowed)
+	err = err_3
+	if (err != null) {
+		if (errors.Is(err, fs.ErrNotExist)) {
 			// Return "cannot find module providing package […]" instead of whatever
 			// low-level error QueryPattern produced.
 			return module.Version{}, &ImportMissingError{
@@ -694,10 +743,12 @@ func queryImport(ld *Loader, ctx context.Context, path string, rs *Requirements)
 			return module.Version{}, err
 		}
 	}
-
-	candidate0MissingVersion := ""
-	for i, c := range candidates {
-		if v := mg.Selected(c.Mod.Path); gkver.ModCompare(c.Mod.Path, v, c.Mod.Version) > 0 {
+	var candidate0MissingVersion = ""
+	var i: int
+	var c: QueryResult
+	for (i, c = range candidates) {
+		var v = mg.Selected(c.Mod.Path)
+		if (gover.ModCompare(c.Mod.Path, v, c.Mod.Version) > 0) {
 			/**
 			 * QueryPattern proposed that we add module c.Mod to provide the package,
 			 * but we already depend on a newer version of that module (and that
@@ -708,12 +759,12 @@ func queryImport(ld *Loader, ctx context.Context, path string, rs *Requirements)
 			 * of the same module in the build list (e.g., v1.0.1-beta), and
 			 * the package is not present there.
 			 */
-			if i == 0 {
+			if (i == 0) {
 				candidate0MissingVersion = v
 			}
 			continue
 		}
-		return c.Mod, nil
+		return c.Mod, null
 	}
 	return module.Version{}, &ImportMissingError{
 		Path:                      path,
@@ -729,14 +780,15 @@ func queryImport(ld *Loader, ctx context.Context, path string, rs *Requirements)
  * a package with the given import path could be supplied
  * by a module with the given module path (mpath).
  */
-func maybeInModule(path, mpath string) bool {
+func maybeInModule(path: string, mpath: string): boolean {
 	return mpath == path ||
-		len(path) > len(mpath) && path[len(mpath)] == '/' && path[:len(mpath)] == mpath
+	len(path) > len(mpath) && path[len(mpath)] == '/' && path[:len(mpath)] == mpath
 }
 
 var (
-	haveGoModCache   par.Cache[string, bool]    // dir → bool
-	haveGoFilesCache par.ErrCache[string, bool] // dir → haveGoFiles
+	haveGoModCache: par.Cache[string, boolean]    // dir → bool
+	haveGoFilesCache: par.ErrCache[string, boolean] // dir → haveGoFiles
+
 )
 
 /**
@@ -744,10 +796,12 @@ var (
  * the given pkgpath, exists in the module with the given modpath
  * at the given modroot, and contains go source files.
  */
-func PkgIsInLocalModule(pkgpath, modpath, modroot string) bool {
+export PkgIsInLocalModule
+
+func PkgIsInLocalModule(pkgpath: string, modpath: string, modroot: string): boolean {
 	const isLocal = true
-	_, haveGoFiles, err := dirInModule(pkgpath, modpath, modroot, isLocal)
-	return err == nil && haveGoFiles
+	var _, haveGoFiles, err = dirInModule(pkgpath, modpath, modroot, isLocal)
+	return err == null && haveGoFiles
 }
 
 /**
@@ -766,18 +820,18 @@ func PkgIsInLocalModule(pkgpath, modpath, modroot string) bool {
  *
  * TODO(matloob): Could we use the modindex to check packages in indexed modules?
  */
-func dirInModule(path, mpath, mdir string, isLocal bool) (dir string, haveGoFiles bool, err error) {
+func dirInModule(path: string, mpath: string, mdir: string, isLocal: boolean): (dir: string, haveGoFiles: boolean, err: error) {
 	// Determine where to expect the package.
-	if path == mpath {
+	if (path == mpath) {
 		dir = mdir
-	} else if mpath == "" { // vendor directory
+	} else if (mpath == "") {
+		// vendor directory
 		dir = filepath.Join(mdir, path)
-	} else if len(path) > len(mpath) && path[len(mpath)] == '/' && path[:len(mpath)] == mpath {
+	} else if (len(path) > len(mpath) && path[len(mpath)] == '/' && path[:len(mpath)] == mpath) {
 		dir = filepath.Join(mdir, path[len(mpath)+1:])
 	} else {
-		return "", false, nil
+		return "", false, null
 	}
-
 	/**
 	 * Check that there aren't other modules in the way.
 	 * This check is unnecessary inside the module cache
@@ -786,18 +840,18 @@ func dirInModule(path, mpath, mdir string, isLocal bool) (dir string, haveGoFile
 	 * So we only check local module trees
 	 * (the main module, and any directory trees pointed at by replace directives).
 	 */
-	if isLocal {
-		for d := dir; d != mdir && len(d) > len(mdir); {
-			haveGoMod := haveGoModCache.Do(d, func() bool {
-				fi, err := fsys.Stat(filepath.Join(d, "go.mod"))
-				return err == nil && !fi.IsDir()
+	if (isLocal) {
+		var d = dir
+		for (; d != mdir && len(d) > len(mdir);) {
+			var haveGoMod = haveGoModCache.Do(d, func(): boolean {
+				var fi, err = fsys.Stat(filepath.Join(d, "go.mod"))
+				return err == null && !fi.IsDir()
 			})
-
-			if haveGoMod {
-				return "", false, nil
+			if (haveGoMod) {
+				return "", false, null
 			}
-			parent := filepath.Dir(d)
-			if parent == d {
+			var parent = filepath.Dir(d)
+			if (parent == d) {
 				// Break the loop, as otherwise we'd loop
 				// forever if d=="." and mdir=="".
 				break
@@ -805,28 +859,29 @@ func dirInModule(path, mpath, mdir string, isLocal bool) (dir string, haveGoFile
 			d = parent
 		}
 	}
-
 	// Now committed to returning dir (not "").
-
 	/**
 	 * Are there Gecko source files in the directory?
 	 * We don't care about build tags, not even "go:build ignore".
 	 * We're just looking for a plausible directory.
 	 */
-	haveGoFiles, err = haveGoFilesCache.Do(dir, func() (bool, error) {
+	haveGoFiles, err = haveGoFilesCache.Do(dir, func(): (okResult: boolean, errResult: error) {
+		if (hasGeckoSources(dir)) {
+			return true, null
+		}
 		/**
 		 * modindex.GetPackage will return ErrNotIndexed for any directories which
 		 * are reached through a symlink, so that they will be handled by
 		 * fsys.IsGoDir below.
 		 */
-		if ip, err := modindex.GetPackage(mdir, dir); err == nil {
+		var ip, err = modindex.GetPackage(mdir, dir)
+		if (err == null) {
 			return ip.IsGoDir()
-		} else if !errors.Is(err, modindex.ErrNotIndexed) {
+		} else if (!errors.Is(err, modindex.ErrNotIndexed)) {
 			return false, err
 		}
 		return fsys.IsGoDir(dir)
 	})
-
 	return dir, haveGoFiles, err
 }
 
@@ -837,14 +892,16 @@ func dirInModule(path, mpath, mdir string, isLocal bool) (dir string, haveGoFile
  * The isLocal return value reports whether the replacement,
  * if any, is local to the filesystem.
  */
-func fetch(ld *Loader, ctx context.Context, mod module.Version) (dir string, isLocal bool, err error) {
-	if modRoot := ld.MainModules.ModRoot(mod); modRoot != "" {
-		return modRoot, true, nil
+func fetch(ld: *Loader, ctx: context.Context, mod: module.Version): (dir: string, isLocal: boolean, err: error) {
+	var modRoot = ld.MainModules.ModRoot(mod)
+	if (modRoot != "") {
+		return modRoot, true, null
 	}
-	if r := Replacement(ld, mod); r.Path != "" {
-		if r.Version == "" {
+	var r = Replacement(ld, mod)
+	if (r.Path != "") {
+		if (r.Version == "") {
 			dir = r.Path
-			if !filepath.IsAbs(dir) {
+			if (!filepath.IsAbs(dir)) {
 				dir = filepath.Join(replaceRelativeTo(ld), dir)
 			}
 			/**
@@ -853,11 +910,11 @@ func fetch(ld *Loader, ctx context.Context, mod module.Version) (dir string, isL
 			 * so if we don't report the error now, later failures will be
 			 * very mysterious.
 			 */
-			if _, err := fsys.Stat(dir); err != nil {
+			var _, err = fsys.Stat(dir)
+			if (err != null) {
 				// TODO(bcmills): We should also read dir/go.mod here and check its Gecko version,
 				// and return a gkver.TooNewError if appropriate.
-
-				if os.IsNotExist(err) {
+				if (os.IsNotExist(err)) {
 					/**
 					 * Semantically the module version itself “exists” — we just don't
 					 * have its source code. Remove the equivalence to os.ErrNotExist,
@@ -869,29 +926,31 @@ func fetch(ld *Loader, ctx context.Context, mod module.Version) (dir string, isL
 				}
 				return dir, true, module.VersionError(mod, err)
 			}
-			return dir, true, nil
+			return dir, true, null
 		}
 		mod = r
 	}
-
-	if mustHaveSums(ld) && !modfetch.HaveSum(ld.Fetcher(), mod) {
-		return "", false, module.VersionError(mod, &sumMissingError{})
+	if (mustHaveSums(ld) && !modfetch.HaveSum(ld.Fetcher(), mod)) {
+		return "", false, module.VersionError(mod, &SumMissingError{})
 	}
-
 	dir, err = ld.Fetcher().Download(ctx, mod)
 	return dir, false, err
 }
 
 // mustHaveSums reports whether we require that all checksums
 // needed to load or build packages are already present in the go.sum file.
-func mustHaveSums(ld *Loader) bool {
+func mustHaveSums(ld: *Loader): boolean {
 	return ld.HasModRoot() && cfg.BuildMod == "readonly" && !ld.inWorkspaceMode()
 }
 
-type sumMissingError struct {
-	suggestion string
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported sumMissingError type, as before the migration.
+interface SumMissingError {
+	suggestion: string
 }
 
-func (e *sumMissingError) Error() string {
+export Error
+
+func (e: *SumMissingError) Error(): string {
 	return "missing go.sum entry" + e.suggestion
 }

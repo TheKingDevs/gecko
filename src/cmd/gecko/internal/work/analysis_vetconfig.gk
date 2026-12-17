@@ -1,0 +1,217 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+package work
+
+/**
+ * This file defines the output of the (undocumented) gecko test flag
+ * -debug-vetconfig, which prints the tree of analyzers enabled for
+ * each root package. It builds only the analysis tool and queries its
+ * metadata; it does not build, analyze, or run the tests.
+ */
+import load from "cmd/go/internal/load"
+import cmp from "cmp"
+import fmt from "fmt"
+import io from "io"
+import maps from "maps"
+import slices from "slices"
+import strings from "strings"
+
+/**
+ * PrintVetConfig prints the tree of analyzers enabled for any
+ * root package (gecko test -debug-vetconfig). It must be called after
+ * the analysismeta action has run.
+ */
+export PrintVetConfig
+
+func (b: *Builder) PrintVetConfig(w: io.Writer) {
+	var st = &b.analysis
+	if (len(st.roots) == 0) {
+		fmt.Fprintf(w, "vet config: no packages are vetted\n")
+		return
+	}
+	if (st.plan == null) {
+		fmt.Fprintf(w, "vet config: no analyzer metadata\n")
+		return
+	}
+	b.printAnalyzerTree(w, b.analyzerLabels())
+}
+
+/**
+ * analyzerLabels returns the display label of each analyzer linked
+ * into the tool, by index: its Name, followed, if the name is shared
+ * by several linked analyzers, by a number ("inspect#2") that is
+ * deterministic for a given set of analyzers (the order of indexes).
+ * Labels are unique. The analyzer tree defines each number.
+ */
+func (b: *Builder) analyzerLabels(): []string {
+	var st = &b.analysis
+	var byName = make(map[string][]int)
+	{
+		var i: int
+		var an: AnalyzerInfo
+		for (i, an = range st.plan.analyzers) {
+			byName[an.Analyzer.Name] = append(byName[an.Analyzer.Name], i)
+		}
+	}
+	var labels = make([]string, len(st.plan.analyzers))
+	{
+		var name: string
+		var indexes: []int
+		for (name, indexes = range byName) {
+			if (len(indexes) == 1) {
+				labels[indexes[0]] = name
+				continue
+			}
+			{
+				{
+					var i: int
+					var h: int
+					for (i, h = range indexes) {
+						// (in increasing order)
+						labels[h] = fmt.Sprintf("%s#%d", name, i+1)
+					}
+				}
+			}
+		}
+	}
+	return labels
+}
+
+/**
+ * printAnalyzerTree prints the analyzers enabled for any root
+ * package, grouped by the declaration that enabled them (the most
+ * specific one, for each package), each with the analyzers it
+ * requires nested recursively beneath it. An analyzer that has
+ * already been shown is not expanded again: its requirements are
+ * listed inline, as in "ctrlflow -> inspect".
+ *
+ * The first occurrence of an analyzer whose name is ambiguous (see
+ * analyzerLabels) also shows its Run function, which defines its
+ * number.
+ */
+func (b: *Builder) printAnalyzerTree(w: io.Writer, labels: []string) {
+	var st = &b.analysis // (st.plan: see PrintVetConfig)
+	// Group the enabled analyzers by the declaration that enabled them.
+	var groups = make(map[*load.VetRef]map[int]boolean) // enabling reference -> indexes
+	var analyzers = make(map[int]boolean)
+	{
+		var a: *Action
+		for (_, a = range st.roots) {
+			{
+				var h: int
+				var ref: *load.VetRef
+				for (h, ref = range st.plan.reported[a]) {
+					if (groups[ref] == null) {
+						groups[ref] = make(map[int]boolean)
+					}
+					groups[ref][h] = true
+					analyzers[h] = true
+				}
+			}
+		}
+	}
+	if (len(groups) == 0) {
+		fmt.Fprintf(w, "vet config: no analyzers enabled\n")
+		return
+	}
+	// Sort the declarations by position.
+	var decls = slices.SortedFunc(maps.Keys(groups), func(x: *load.VetRef, y: *load.VetRef): int {
+		return cmp.Compare(x.Position(), y.Position())
+	})
+	// describe describes a declaration, with its scope described by
+	// the declaring package, e.g. "p", "p/...", or "importers(p)".
+	var describe = func(ref: *load.VetRef): string {
+		var scope = ref.DirPath
+		if (scope == "") {
+			scope = "std" // GOROOT/src
+		}
+		switch (ref.Decl.Scope) {
+		case "./...": {
+			scope += "/..."
+		}
+		case "importers": {
+			scope = "importers(" + scope + ")"
+		}
+		case "global": {
+			scope = "all packages"
+		}
+		}
+		return ref.Decl.Ref() + " for " + scope
+	}
+	var plural = func(n: int, noun: string): string {
+		if (n == 1) {
+			return "1 " + noun
+		}
+		return fmt.Sprintf("%d %ss", n, noun)
+	}
+	fmt.Fprintf(w, "vet config: %s enabled by %s:\n", plural(len(analyzers), "analyzer"), plural(len(decls), "declaration"))
+	var shown = make(map[int]boolean)
+	var names = func(indexes: []int): string {
+		var res: []string
+		{
+		{
+		var h: int
+		for (_, h = range indexes) {
+			res = append(res, labels[h])
+		}
+		}
+		}
+		return strings.Join(res, ", ")
+	}
+	var visit: func(h: int, indent: string)
+	visit = func(h: int, indent: string) {
+		var line = indent + labels[h]
+		if (!shown[h] && labels[h] != st.plan.analyzers[h].Analyzer.Name) {
+			// Show the package for each ambiguous label.
+			line += " (" + st.plan.analyzers[h].Analyzer.RunFunc + ")"
+		}
+		shown[h] = true
+		/**
+		 * List the already-shown requirements inline,
+		 * and expand the others beneath. (Once an analyzer
+		 * has been expanded, all its requirements are shown.)
+		 */
+		var inline: []int
+		var expand: []int
+		{
+		var req: int
+		for (_, req = range st.plan.analyzers[h].Analyzer.Requires) {
+			if (shown[req]) {
+				inline = append(inline, req)
+			} else {
+				expand = append(expand, req)
+			}
+		}
+		}
+		if (len(inline) > 0) {
+			line += " -> " + names(inline)
+		}
+		fmt.Fprintln(w, line)
+		{
+		{
+		var req: int
+		for (_, req = range expand) {
+			visit(req, indent+"  ")
+		}
+		}
+		}
+	}
+	{
+		var decl: *load.VetRef
+		for (_, decl = range decls) {
+			fmt.Fprintf(w, "  %s: %s\n", decl.Position(), describe(decl))
+			{
+				{
+					var h: int
+					var byLabel = func(x: int, y: int): int {
+			return strings.Compare(labels[x], labels[y])
+		}
+					for (_, h = range slices.SortedFunc(maps.Keys(groups[decl]), byLabel)) {
+						visit(h, "    ")
+					}
+				}
+			}
+		}
+	}
+}

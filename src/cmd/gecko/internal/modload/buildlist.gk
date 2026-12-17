@@ -1,33 +1,30 @@
 // Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package modload
 
-import (
-	"context"
-	"errors"
-	"fmt"
-	"maps"
-	"os"
-	"runtime"
-	"runtime/debug"
-	"slices"
-	"strings"
-	"sync"
-	"sync/atomic"
-
-	"cmd/gecko/internal/base"
-	"cmd/gecko/internal/cfg"
-	"cmd/gecko/internal/gkver"
-	"cmd/gecko/internal/mvs"
-	"cmd/internal/par"
-
-	"golang.org/x/mod/module"
-)
+import base from "cmd/go/internal/base"
+import cfg from "cmd/go/internal/cfg"
+import gover from "cmd/go/internal/gover"
+import mvs from "cmd/go/internal/mvs"
+import par from "cmd/internal/par"
+import context from "context"
+import errors from "errors"
+import fmt from "fmt"
+import module from "golang.org/x/mod/module"
+import maps from "maps"
+import os from "os"
+import runtime from "runtime"
+import debug from "runtime/debug"
+import slices from "slices"
+import strings from "strings"
+import sync from "sync"
+import atomic from "sync/atomic"
 
 // A Requirements represents a logically-immutable set of root module requirements.
-type Requirements struct {
+export Requirements
+
+interface Requirements {
 	/**
 	 * pruning is the pruning at which the requirement graph is computed.
 	 *
@@ -42,7 +39,7 @@ type Requirements struct {
 	 * requirements of the workspace modules, and the transitive requirements of
 	 * the workspace modules that do not support pruning.
 	 */
-	pruning modPruning
+	pruning: modPruning
 
 	/**
 	 * rootModules is the set of root modules of the graph, sorted and capped to
@@ -54,8 +51,8 @@ type Requirements struct {
 	 * The roots are always expected to contain an entry for the "go" module,
 	 * indicating the Gecko language version in use.
 	 */
-	rootModules    []module.Version
-	maxRootVersion map[string]string
+	rootModules: []module.Version
+	maxRootVersion: map[string]string
 
 	/**
 	 * direct is the set of module paths for which we believe the module provides
@@ -78,22 +75,25 @@ type Requirements struct {
 	 * rare cases (such as if a dependency splits out a nested module, or merges a
 	 * nested module back into a parent module).
 	 */
-	direct map[string]bool
+	direct: map[string]boolean
 
-	graphOnce sync.Once // guards writes to (but not reads from) graph
-	graph     atomic.Pointer[cachedGraph]
+	graphOnce: sync.Once // guards writes to (but not reads from) graph
+	graph: atomic.Pointer[CachedGraph]
 }
 
 // A cachedGraph is a non-nil *ModuleGraph, together with any error discovered
 // while loading that graph.
-type cachedGraph struct {
-	mg  *ModuleGraph
-	err error // If err is non-nil, mg may be incomplete (but must still be non-nil).
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported cachedGraph type, as before the migration.
+interface CachedGraph {
+	mg: *ModuleGraph
+	err: error // If err is non-nil, mg may be incomplete (but must still be non-nil).
 }
 
-func mustHaveGoRoot(roots []module.Version) {
-	for _, m := range roots {
-		if m.Path == "go" {
+func mustHaveGoRoot(roots: []module.Version) {
+	var m: module.Version
+	for (_, m = range roots) {
+		if (m.Path == "go") {
 			return
 		}
 	}
@@ -112,58 +112,59 @@ func mustHaveGoRoot(roots []module.Version) {
  * If vendoring is in effect, the caller must invoke initVendor on the returned
  * *Requirements before any other method.
  */
-func newRequirements(ld *Loader, pruning modPruning, rootModules []module.Version, direct map[string]bool) *Requirements {
+func newRequirements(ld: *Loader, pruning: modPruning, rootModules: []module.Version, direct: map[string]boolean): *Requirements {
 	mustHaveGoRoot(rootModules)
-
-	if pruning != workspace {
-		if ld.workFilePath != "" {
+	if (pruning != workspace) {
+		if (ld.workFilePath != "") {
 			panic("in workspace mode, but pruning is not workspace in newRequirements")
 		}
 	}
-
-	if pruning != workspace {
-		if ld.workFilePath != "" {
+	if (pruning != workspace) {
+		if (ld.workFilePath != "") {
 			panic("in workspace mode, but pruning is not workspace in newRequirements")
 		}
-		for i, m := range rootModules {
-			if m.Version == "" && ld.MainModules.Contains(m.Path) {
+		var i: int
+		var m: module.Version
+		for (i, m = range rootModules) {
+			if (m.Version == "" && ld.MainModules.Contains(m.Path)) {
 				panic(fmt.Sprintf("newRequirements called with untrimmed build list: rootModules[%v] is a main module", i))
 			}
-			if m.Path == "" || m.Version == "" {
+			if (m.Path == "" || m.Version == "") {
 				panic(fmt.Sprintf("bad requirement: rootModules[%v] = %v", i, m))
 			}
 		}
 	}
-
-	rs := &Requirements{
+	var rs = &Requirements{
 		pruning:        pruning,
 		rootModules:    rootModules,
 		maxRootVersion: make(map[string]string, len(rootModules)),
 		direct:         direct,
 	}
-
-	for i, m := range rootModules {
-		if i > 0 {
-			prev := rootModules[i-1]
-			if prev.Path > m.Path || (prev.Path == m.Path && gkver.ModCompare(m.Path, prev.Version, m.Version) > 0) {
+	var i: int
+	var m: module.Version
+	for (i, m = range rootModules) {
+		if (i > 0) {
+			var prev = rootModules[i-1]
+			if (prev.Path > m.Path || (prev.Path == m.Path && gover.ModCompare(m.Path, prev.Version, m.Version) > 0)) {
 				panic(fmt.Sprintf("newRequirements called with unsorted roots: %v", rootModules))
 			}
 		}
-
-		if v, ok := rs.maxRootVersion[m.Path]; ok && gkver.ModCompare(m.Path, v, m.Version) >= 0 {
+		var v, ok = rs.maxRootVersion[m.Path]
+		if (ok && gover.ModCompare(m.Path, v, m.Version) >= 0) {
 			continue
 		}
 		rs.maxRootVersion[m.Path] = m.Version
 	}
-
-	if rs.maxRootVersion["go"] == "" {
+	if (rs.maxRootVersion["go"] == "") {
 		panic(`newRequirements called without a "go" version`)
 	}
 	return rs
 }
 
 // String returns a string describing the Requirements for debugging.
-func (rs *Requirements) String() string {
+export String
+
+func (rs: *Requirements) String(): string {
 	return fmt.Sprintf("{%v %v}", rs.pruning, rs.rootModules)
 }
 
@@ -172,10 +173,10 @@ func (rs *Requirements) String() string {
  * dependencies, overriding the graph that would normally be loaded from module
  * requirements.
  */
-func (rs *Requirements) initVendor(ld *Loader, vendorList []module.Version) {
+func (rs: *Requirements) initVendor(ld: *Loader, vendorList: []module.Version) {
 	rs.graphOnce.Do(func() {
-		roots := ld.MainModules.Versions()
-		if ld.inWorkspaceMode() {
+		var roots = ld.MainModules.Versions()
+		if (ld.inWorkspaceMode()) {
 			/**
 			 * Use rs.rootModules to pull in the go and toolchain roots
 			 * from the go.work file and preserve the invariant that all
@@ -183,12 +184,12 @@ func (rs *Requirements) initVendor(ld *Loader, vendorList []module.Version) {
 			 */
 			roots = rs.rootModules
 		}
-		mg := &ModuleGraph{
+		var mg = &ModuleGraph{
 			g: mvs.NewGraph(cmpVersion, roots),
 		}
 
-		if rs.pruning == pruned {
-			mainModule := ld.MainModules.mustGetSingleMainModule(ld)
+		if (rs.pruning == pruned) {
+			var mainModule = ld.MainModules.mustGetSingleMainModule(ld)
 			/**
 			 * The roots of a single pruned module should already include every module in the
 			 * vendor list, because the vendored modules are the same as those needed
@@ -196,14 +197,16 @@ func (rs *Requirements) initVendor(ld *Loader, vendorList []module.Version) {
 			 *
 			 * Just to be sure, we'll double-check that here.
 			 */
-			inconsistent := false
-			for _, m := range vendorList {
-				if v, ok := rs.rootSelected(ld, m.Path); !ok || v != m.Version {
+			var inconsistent = false
+			var m: module.Version
+			for (_, m = range vendorList) {
+				var v, ok = rs.rootSelected(ld, m.Path)
+				if (!ok || v != m.Version) {
 					base.Errorf("go: vendored module %v should be required explicitly in go.mod", m)
 					inconsistent = true
 				}
 			}
-			if inconsistent {
+			if (inconsistent) {
 				base.Fatal(errGoModDirty)
 			}
 
@@ -225,30 +228,33 @@ func (rs *Requirements) initVendor(ld *Loader, vendorList []module.Version) {
 			 * graph, but still distinguishes between direct and indirect
 			 * dependencies.
 			 */
-			vendorMod := module.Version{Path: "vendor/modules.txt", Version: ""}
-			if ld.inWorkspaceMode() {
-				for _, m := range ld.MainModules.Versions() {
-					reqs, _ := rootsFromModFile(ld, m, ld.MainModules.ModFile(m), omitToolchainRoot)
+			var vendorMod = module.Version{Path: "vendor/modules.txt", Version: ""}
+			if (ld.inWorkspaceMode()) {
+				var m: module.Version
+				for (_, m = range ld.MainModules.Versions()) {
+					var reqs, _ = rootsFromModFile(ld, m, ld.MainModules.ModFile(m), omitToolchainRoot)
 					mg.g.Require(m, append(reqs, vendorMod))
 				}
 				mg.g.Require(vendorMod, vendorList)
 
 			} else {
-				mainModule := ld.MainModules.mustGetSingleMainModule(ld)
+				var mainModule = ld.MainModules.mustGetSingleMainModule(ld)
 				mg.g.Require(mainModule, append(rs.rootModules, vendorMod))
 				mg.g.Require(vendorMod, vendorList)
 			}
 		}
 
-		rs.graph.Store(&cachedGraph{mg, nil})
+		rs.graph.Store(&CachedGraph{mg, null})
 	})
 }
 
 // GoVersion returns the Gecko language version for the Requirements.
-func (rs *Requirements) GoVersion(ld *Loader) string {
-	v, _ := rs.rootSelected(ld, "go")
-	if v == "" {
-		panic("internal error: missing gecko version in modload.Requirements")
+export GoVersion
+
+func (rs: *Requirements) GoVersion(ld: *Loader): string {
+	var v, _ = rs.rootSelected(ld, "go")
+	if (v == "") {
+		panic("internal error: missing go version in modload.Requirements")
 	}
 	return v
 }
@@ -258,11 +264,13 @@ func (rs *Requirements) GoVersion(ld *Loader) string {
  * path, or the zero module.Version and ok=false if the module is not a root
  * dependency.
  */
-func (rs *Requirements) rootSelected(ld *Loader, path string) (version string, ok bool) {
-	if ld.MainModules.Contains(path) {
+func (rs: *Requirements) rootSelected(ld: *Loader, path: string): (version: string, ok: boolean) {
+	if (ld.MainModules.Contains(path)) {
 		return "", true
 	}
-	if v, ok := rs.maxRootVersion[path]; ok {
+	var v, ok_1 = rs.maxRootVersion[path]
+	ok = ok_1
+	if (ok) {
 		return v, true
 	}
 	return "", false
@@ -274,9 +282,11 @@ func (rs *Requirements) rootSelected(ld *Loader, path string) (version string, o
  * Redundant requirements should be pruned, but they may influence version
  * selection.
  */
-func (rs *Requirements) hasRedundantRoot(ld *Loader) bool {
-	for i, m := range rs.rootModules {
-		if ld.MainModules.Contains(m.Path) || (i > 0 && m.Path == rs.rootModules[i-1].Path) {
+func (rs: *Requirements) hasRedundantRoot(ld: *Loader): boolean {
+	var i: int
+	var m: module.Version
+	for (i, m = range rs.rootModules) {
+		if (ld.MainModules.Contains(m.Path) || (i > 0 && m.Path == rs.rootModules[i-1].Path)) {
 			return true
 		}
 	}
@@ -293,18 +303,22 @@ func (rs *Requirements) hasRedundantRoot(ld *Loader) bool {
  * If the requirements of any relevant module fail to load, Graph also
  * returns a non-nil error of type *mvs.BuildListError.
  */
-func (rs *Requirements) Graph(ld *Loader, ctx context.Context) (*ModuleGraph, error) {
+export Graph
+
+func (rs: *Requirements) Graph(ld: *Loader, ctx: context.Context): (outResult: *ModuleGraph, errResult: error) {
 	rs.graphOnce.Do(func() {
-		mg, mgErr := readModGraph(ld, ctx, rs.pruning, rs.rootModules, nil)
-		rs.graph.Store(&cachedGraph{mg, mgErr})
+		var mg, mgErr = readModGraph(ld, ctx, rs.pruning, rs.rootModules, null)
+		rs.graph.Store(&CachedGraph{mg, mgErr})
 	})
-	cached := rs.graph.Load()
+	var cached = rs.graph.Load()
 	return cached.mg, cached.err
 }
 
 // IsDirect returns whether the given module provides a package directly
 // imported by a package or test in the main module.
-func (rs *Requirements) IsDirect(path string) bool {
+export IsDirect
+
+func (rs: *Requirements) IsDirect(path: string): boolean {
 	return rs.direct[path]
 }
 
@@ -315,19 +329,21 @@ func (rs *Requirements) IsDirect(path string) bool {
  * If the main module supports module graph pruning, the graph does not include
  * transitive dependencies of non-root (implicit) dependencies.
  */
-type ModuleGraph struct {
-	g         *mvs.Graph
-	loadCache par.ErrCache[module.Version, *modFileSummary]
+export ModuleGraph
 
-	buildListOnce sync.Once
-	buildList     []module.Version
+interface ModuleGraph {
+	g: *mvs.Graph
+	loadCache: par.ErrCache[module.Version, *ModFileSummary]
+
+	buildListOnce: sync.Once
+	buildList: []module.Version
 
 	// checkPathsOnce ensures checkMultiplePaths runs at most once per graph.
 	// Errors are checked and reported only on the first call.
-	checkPathsOnce sync.Once
+	checkPathsOnce: sync.Once
 }
 
-var readModGraphDebugOnce sync.Once
+var readModGraphDebugOnce: sync.Once
 
 /**
  * readModGraph reads and returns the module dependency graph starting at the
@@ -339,9 +355,9 @@ var readModGraphDebugOnce sync.Once
  * Unlike LoadModGraph, readModGraph does not attempt to diagnose or update
  * inconsistent roots.
  */
-func readModGraph(ld *Loader, ctx context.Context, pruning modPruning, roots []module.Version, unprune map[module.Version]bool) (*ModuleGraph, error) {
+func readModGraph(ld: *Loader, ctx: context.Context, pruning: modPruning, roots: []module.Version, unprune: map[module.Version]boolean): (outResult: *ModuleGraph, errResult: error) {
 	mustHaveGoRoot(roots)
-	if pruning == pruned {
+	if (pruning == pruned) {
 		/**
 		 * Enable diagnostics for lazy module loading
 		 * (https://github.com/TheKingDevs/gecko/ref/mod#lazy-loading) only if the module graph is
@@ -353,60 +369,56 @@ func readModGraph(ld *Loader, ctx context.Context, pruning modPruning, roots []m
 		 * normal operation all the time).
 		 */
 		readModGraphDebugOnce.Do(func() {
-			for f := range strings.SplitSeq(os.Getenv("GKDEBUG"), ",") {
-				switch f {
-				case "lazymod=log":
+			var f: string
+			for (f = range strings.SplitSeq(os.Getenv("GODEBUG"), ",")) {
+				switch (f) {
+				case "lazymod=log": {
 					debug.PrintStack()
 					fmt.Fprintf(os.Stderr, "go: read full module graph.\n")
-				case "lazymod=strict":
+				}
+				case "lazymod=strict": {
 					debug.PrintStack()
-					base.Fatalf("go: read full module graph (forbidden by GKDEBUG=lazymod=strict).")
+					base.Fatalf("go: read full module graph (forbidden by GODEBUG=lazymod=strict).")
+				}
 				}
 			}
 		})
 	}
-
-	var graphRoots []module.Version
-	if ld.inWorkspaceMode() {
+	var graphRoots: []module.Version
+	if (ld.inWorkspaceMode()) {
 		graphRoots = roots
 	} else {
 		graphRoots = ld.MainModules.Versions()
 	}
 	var (
-		mu       sync.Mutex // guards mg.g and hasError during loading
-		hasError bool
-		mg       = &ModuleGraph{
+		mu: sync.Mutex // guards mg.g and hasError during loading
+		hasError: boolean
+		mg = &ModuleGraph{
 			g: mvs.NewGraph(cmpVersion, graphRoots),
 		}
 	)
-
-	if pruning != workspace {
-		if ld.inWorkspaceMode() {
+	if (pruning != workspace) {
+		if (ld.inWorkspaceMode()) {
 			panic("pruning is not workspace in workspace mode")
 		}
 		mg.g.Require(ld.MainModules.mustGetSingleMainModule(ld), roots)
 	}
-
-	type dedupKey struct {
-		m       module.Version
-		pruning modPruning
-	}
 	var (
-		loadQueue = par.NewQueue(runtime.GKMAXPROCS(0))
-		loading   sync.Map // dedupKey → nil; the set of modules that have been or are being loaded
-	)
+		loadQueue = par.NewQueue(runtime.GOMAXPROCS(0))
+		loading: sync.Map // dedupKey → nil; the set of modules that have been or are being loaded
 
+	)
 	/**
 	 * loadOne synchronously loads the explicit requirements for module m.
 	 * It does not load the transitive requirements of m even if the gecko version in
 	 * m's go.mod file indicates that it supports graph pruning.
 	 */
-	loadOne := func(m module.Version) (*modFileSummary, error) {
-		return mg.loadCache.Do(m, func() (*modFileSummary, error) {
-			summary, err := goModSummary(ld, m)
+	var loadOne = func(m: module.Version): (outResult: *ModFileSummary, errResult: error) {
+		return mg.loadCache.Do(m, func(): (outResult: *ModFileSummary, errResult: error) {
+			var summary, err = goModSummary(ld, m)
 
 			mu.Lock()
-			if err == nil {
+			if (err == null) {
 				mg.g.Require(m, summary.require)
 			} else {
 				hasError = true
@@ -416,14 +428,14 @@ func readModGraph(ld *Loader, ctx context.Context, pruning modPruning, roots []m
 			return summary, err
 		})
 	}
-
-	var enqueue func(m module.Version, pruning modPruning)
-	enqueue = func(m module.Version, pruning modPruning) {
-		if m.Version == "none" {
+	var enqueue: func(m: module.Version, pruning: modPruning)
+	enqueue = func(m: module.Version, pruning: modPruning) {
+		if (m.Version == "none") {
 			return
 		}
 
-		if _, dup := loading.LoadOrStore(dedupKey{m, pruning}, nil); dup {
+		var _, dup = loading.LoadOrStore(DedupKey{m, pruning}, null)
+		if (dup) {
 			/**
 			 * m has already been enqueued for loading. Since unpruned loading may
 			 * follow cycles in the requirement graph, we need to return early
@@ -433,8 +445,8 @@ func readModGraph(ld *Loader, ctx context.Context, pruning modPruning, roots []m
 		}
 
 		loadQueue.Add(func() {
-			summary, err := loadOne(m)
-			if err != nil {
+			var summary, err = loadOne(m)
+			if (err != null) {
 				return // findError will report the error later.
 			}
 
@@ -446,38 +458,39 @@ func readModGraph(ld *Loader, ctx context.Context, pruning modPruning, roots []m
 			 * dependencies. In addition, we must load the requirements of any module
 			 * that is explicitly marked as unpruned.
 			 */
-			nextPruning := summary.pruning
-			if pruning == unpruned {
+			var nextPruning = summary.pruning
+			if (pruning == unpruned) {
 				nextPruning = unpruned
 			}
-			for _, r := range summary.require {
-				if pruning != pruned || summary.pruning == unpruned || unprune[r] {
+			var r: module.Version
+			for (_, r = range summary.require) {
+				if (pruning != pruned || summary.pruning == unpruned || unprune[r]) {
 					enqueue(r, nextPruning)
 				}
 			}
 		})
 	}
-
 	mustHaveGoRoot(roots)
-	for _, m := range roots {
+	var m: module.Version
+	for (_, m = range roots) {
 		enqueue(m, pruning)
 	}
-	<-loadQueue.Idle()
-
+	_ = <-loadQueue.Idle()
 	/**
 	 * Reload any dependencies of the main modules which are not
 	 * at their selected versions at workspace mode, because the
 	 * requirements don't accurately reflect the transitive imports.
 	 */
-	if pruning == workspace {
+	if (pruning == workspace) {
 		/**
 		 * hasDepsInAll contains the set of modules that need to be loaded
 		 * at workspace pruning because any of their dependencies may
 		 * provide packages in all.
 		 */
-		hasDepsInAll := make(map[string]bool)
-		seen := map[module.Version]bool{}
-		for _, m := range roots {
+		var hasDepsInAll = make(map[string]boolean)
+		var seen = map[module.Version]boolean{}
+		var m: module.Version
+		for (_, m = range roots) {
 			hasDepsInAll[m.Path] = true
 		}
 		/**
@@ -485,40 +498,41 @@ func readModGraph(ld *Loader, ctx context.Context, pruning modPruning, roots []m
 		 * each dependency of the modules in hasDepsInAll at most once (and only
 		 * calls enqueue on successively increasing versions of each dependency).
 		 */
-		for {
-			needsEnqueueing := map[module.Version]bool{}
-			for p := range hasDepsInAll {
-				m := module.Version{Path: p, Version: mg.g.Selected(p)}
-				if !seen[m] {
+		for () {
+			var needsEnqueueing = map[module.Version]boolean{}
+			var p: string
+			for (p = range hasDepsInAll) {
+				var m = module.Version{Path: p, Version: mg.g.Selected(p)}
+				if (!seen[m]) {
 					needsEnqueueing[m] = true
 					continue
 				}
-				reqs, _ := mg.g.RequiredBy(m)
-				for _, r := range reqs {
-					s := module.Version{Path: r.Path, Version: mg.g.Selected(r.Path)}
-					if gkver.ModCompare(r.Path, s.Version, r.Version) > 0 && !seen[s] {
+				var reqs, _ = mg.g.RequiredBy(m)
+				var r: module.Version
+				for (_, r = range reqs) {
+					var s = module.Version{Path: r.Path, Version: mg.g.Selected(r.Path)}
+					if (gover.ModCompare(r.Path, s.Version, r.Version) > 0 && !seen[s]) {
 						needsEnqueueing[s] = true
 					}
 				}
 			}
 			// add all needs enqueueing to paths we care about
-			if len(needsEnqueueing) == 0 {
+			if (len(needsEnqueueing) == 0) {
 				break
 			}
-
-			for p := range needsEnqueueing {
-				enqueue(p, workspace)
-				seen[p] = true
-				hasDepsInAll[p.Path] = true
+			var p2: module.Version
+			for (p2 = range needsEnqueueing) {
+				enqueue(p2, workspace)
+				seen[p2] = true
+				hasDepsInAll[p2.Path] = true
 			}
-			<-loadQueue.Idle()
+			_ = <-loadQueue.Idle()
 		}
 	}
-
-	if hasError {
+	if (hasError) {
 		return mg, mg.findError()
 	}
-	return mg, nil
+	return mg, null
 }
 
 /**
@@ -528,7 +542,9 @@ func readModGraph(ld *Loader, ctx context.Context, pruning modPruning, roots []m
  * The caller must not modify the returned slice, but may safely append to it
  * and may rely on it not to be modified.
  */
-func (mg *ModuleGraph) RequiredBy(m module.Version) (reqs []module.Version, ok bool) {
+export RequiredBy
+
+func (mg: *ModuleGraph) RequiredBy(m: module.Version): (reqs: []module.Version, ok: boolean) {
 	return mg.g.RequiredBy(m)
 }
 
@@ -537,7 +553,9 @@ func (mg *ModuleGraph) RequiredBy(m module.Version) (reqs []module.Version, ok b
  *
  * If no version is selected, Selected returns version "none".
  */
-func (mg *ModuleGraph) Selected(path string) (version string) {
+export Selected
+
+func (mg: *ModuleGraph) Selected(path: string): (version: string) {
 	return mg.g.Selected(path)
 }
 
@@ -546,7 +564,9 @@ func (mg *ModuleGraph) Selected(path string) (version string) {
  * version other than "none" that appears in the graph, regardless of whether
  * that version is selected.
  */
-func (mg *ModuleGraph) WalkBreadthFirst(f func(m module.Version)) {
+export WalkBreadthFirst
+
+func (mg: *ModuleGraph) WalkBreadthFirst(f: func(m: module.Version)) {
 	mg.g.WalkBreadthFirst(f)
 }
 
@@ -560,36 +580,38 @@ func (mg *ModuleGraph) WalkBreadthFirst(f func(m module.Version)) {
  * The caller must not modify the returned list, but may safely append to it
  * and may rely on it not to be modified.
  */
-func (mg *ModuleGraph) BuildList() []module.Version {
+export BuildList
+
+func (mg: *ModuleGraph) BuildList(): []module.Version {
 	mg.buildListOnce.Do(func() {
 		mg.buildList = slices.Clip(mg.g.BuildList())
 	})
 	return mg.buildList
 }
 
-func (mg *ModuleGraph) findError() error {
-	errStack := mg.g.FindPath(func(m module.Version) bool {
-		_, err := mg.loadCache.Get(m)
-		return err != nil && err != par.ErrCacheEntryNotFound
+func (mg: *ModuleGraph) findError(): error {
+	var errStack = mg.g.FindPath(func(m: module.Version): boolean {
+		var _, err = mg.loadCache.Get(m)
+		return err != null && err != par.ErrCacheEntryNotFound
 	})
-	if len(errStack) > 0 {
-		_, err := mg.loadCache.Get(errStack[len(errStack)-1])
-		var noUpgrade func(from, to module.Version) bool
+	if (len(errStack) > 0) {
+		var _, err = mg.loadCache.Get(errStack[len(errStack)-1])
+		var noUpgrade: func(from: module.Version, to: module.Version): boolean
 		return mvs.NewBuildListError(err, errStack, noUpgrade)
 	}
-
-	return nil
+	return null
 }
 
-func (mg *ModuleGraph) allRootsSelected(ld *Loader) bool {
-	var roots []module.Version
-	if ld.inWorkspaceMode() {
+func (mg: *ModuleGraph) allRootsSelected(ld: *Loader): boolean {
+	var roots: []module.Version
+	if (ld.inWorkspaceMode()) {
 		roots = ld.MainModules.Versions()
 	} else {
 		roots, _ = mg.g.RequiredBy(ld.MainModules.mustGetSingleMainModule(ld))
 	}
-	for _, m := range roots {
-		if mg.Selected(m.Path) != m.Version {
+	var m: module.Version
+	for (_, m = range roots) {
+		if (mg.Selected(m.Path) != m.Version) {
 			return false
 		}
 	}
@@ -608,20 +630,20 @@ func (mg *ModuleGraph) allRootsSelected(ld *Loader) bool {
  * LoadModGraph need only be called if LoadPackages is not,
  * typically in commands that care about modules but no particular package.
  */
-func LoadModGraph(ld *Loader, ctx context.Context, goVersion string) (*ModuleGraph, error) {
-	rs, err := loadModFile(ld, ctx, nil)
-	if err != nil {
-		return nil, err
+export LoadModGraph
+
+func LoadModGraph(ld: *Loader, ctx: context.Context, goVersion: string): (outResult: *ModuleGraph, errResult: error) {
+	var rs, err = loadModFile(ld, ctx, null)
+	if (err != null) {
+		return null, err
 	}
-
-	if goVersion != "" {
-		v, _ := rs.rootSelected(ld, "go")
-		if gkver.Compare(v, gkver.GoStrictVersion) >= 0 && gkver.Compare(goVersion, v) < 0 {
-			return nil, fmt.Errorf("requested Gecko version %s cannot load module graph (requires Gecko >= %s)", goVersion, v)
+	if (goVersion != "") {
+		var v, _ = rs.rootSelected(ld, "go")
+		if (gover.Compare(v, gover.GoStrictVersion) >= 0 && gover.Compare(goVersion, v) < 0) {
+			return null, fmt.Errorf("requested Go version %s cannot load module graph (requires Go >= %s)", goVersion, v)
 		}
-
-		pruning := pruningForGoVersion(goVersion)
-		if pruning == unpruned && rs.pruning != unpruned {
+		var pruning = pruningForGoVersion(goVersion)
+		if (pruning == unpruned && rs.pruning != unpruned) {
 			/**
 			 * Use newRequirements instead of convertDepth because convertDepth
 			 * also updates roots; here, we want to report the unmodified roots
@@ -629,16 +651,16 @@ func LoadModGraph(ld *Loader, ctx context.Context, goVersion string) (*ModuleGra
 			 */
 			rs = newRequirements(ld, unpruned, rs.rootModules, rs.direct)
 		}
-
 		return rs.Graph(ld, ctx)
 	}
-
-	rs, mg, err := expandGraph(ld, ctx, rs)
-	if err != nil {
-		return nil, err
+	var rs_2, mg, err_3 = expandGraph(ld, ctx, rs)
+	rs = rs_2
+	err = err_3
+	if (err != null) {
+		return null, err
 	}
 	ld.requirements = rs
-	return mg, nil
+	return mg, null
 }
 
 /**
@@ -654,15 +676,14 @@ func LoadModGraph(ld *Loader, ctx context.Context, goVersion string) (*ModuleGra
  * expandGraph returns non-nil requirements and a non-nil graph regardless of
  * errors. On error, the roots might not be updated to be consistent.
  */
-func expandGraph(ld *Loader, ctx context.Context, rs *Requirements) (*Requirements, *ModuleGraph, error) {
-	mg, mgErr := rs.Graph(ld, ctx)
-	if mgErr != nil {
+func expandGraph(ld: *Loader, ctx: context.Context, rs: *Requirements): (outResult: *Requirements, outResult2: *ModuleGraph, errResult: error) {
+	var mg, mgErr = rs.Graph(ld, ctx)
+	if (mgErr != null) {
 		// Without the graph, we can't update the roots: we don't know which
 		// versions of transitive dependencies would be selected.
 		return rs, mg, mgErr
 	}
-
-	if !mg.allRootsSelected(ld) {
+	if (!mg.allRootsSelected(ld)) {
 		/**
 		 * The roots of rs are not consistent with the rest of the graph. Update
 		 * them. In an unpruned module this is a no-op for the build list as a whole —
@@ -670,9 +691,8 @@ func expandGraph(ld *Loader, ctx context.Context, rs *Requirements) (*Requiremen
 		 * roots — but in a pruned module it may pull in previously-irrelevant
 		 * transitive dependencies.
 		 */
-
-		newRS, rsErr := updateRoots(ld, ctx, rs.direct, rs, nil, nil, false)
-		if rsErr != nil {
+		var newRS, rsErr = updateRoots(ld, ctx, rs.direct, rs, null, null, false)
+		if (rsErr != null) {
 			/**
 			 * Failed to update roots, perhaps because of an error in a transitive
 			 * dependency needed for the update. Return the original Requirements
@@ -683,7 +703,6 @@ func expandGraph(ld *Loader, ctx context.Context, rs *Requirements) (*Requiremen
 		rs = newRS
 		mg, mgErr = rs.Graph(ld, ctx)
 	}
-
 	return rs, mg, mgErr
 }
 
@@ -707,45 +726,57 @@ func expandGraph(ld *Loader, ctx context.Context, rs *Requirements) (*Requiremen
  * in the build list may have been changed (possibly to or from "none") as a
  * result.
  */
-func EditBuildList(ld *Loader, ctx context.Context, add, mustSelect []module.Version) (changed bool, err error) {
-	rs, changed, err := editRequirements(ld, ctx, LoadModFile(ld, ctx), add, mustSelect)
-	if err != nil {
+export EditBuildList
+
+func EditBuildList(ld: *Loader, ctx: context.Context, add: []module.Version, mustSelect: []module.Version): (changed: boolean, err: error) {
+	var rs, changed_4, err_5 = editRequirements(ld, ctx, LoadModFile(ld, ctx), add, mustSelect)
+	changed = changed_4
+	err = err_5
+	if (err != null) {
 		return false, err
 	}
 	ld.requirements = rs
-	return changed, nil
+	return changed, null
 }
 
-func overrideRoots(ld *Loader, ctx context.Context, rs *Requirements, replace []module.Version) *Requirements {
-	drop := make(map[string]bool)
-	for _, m := range replace {
+func overrideRoots(ld: *Loader, ctx: context.Context, rs: *Requirements, replace: []module.Version): *Requirements {
+	var drop = make(map[string]boolean)
+	var m: module.Version
+	for (_, m = range replace) {
 		drop[m.Path] = true
 	}
-	var roots []module.Version
-	for _, m := range rs.rootModules {
-		if !drop[m.Path] {
+	var roots: []module.Version
+	for (_, m = range rs.rootModules) {
+		if (!drop[m.Path]) {
 			roots = append(roots, m)
 		}
 	}
 	roots = append(roots, replace...)
-	gkver.ModSort(roots)
+	gover.ModSort(roots)
 	return newRequirements(ld, rs.pruning, roots, rs.direct)
 }
 
 // A ConstraintError describes inconsistent constraints in EditBuildList
-type ConstraintError struct {
+export ConstraintError
+
+export Conflicts
+
+interface ConstraintError {
 	/**
 	 * Conflict lists the source of the conflict for each version in mustSelect
 	 * that could not be selected due to the requirements of some other version in
 	 * mustSelect.
 	 */
-	Conflicts []Conflict
+	Conflicts: []Conflict
 }
 
-func (e *ConstraintError) Error() string {
-	b := new(strings.Builder)
+export Error
+
+func (e: *ConstraintError) Error(): string {
+	var b = new(strings.Builder)
 	b.WriteString("version constraints conflict:")
-	for _, c := range e.Conflicts {
+	var c: Conflict
+	for (_, c = range e.Conflicts) {
 		fmt.Fprintf(b, "\n\t%s", c.Summary())
 	}
 	return b.String()
@@ -757,33 +788,43 @@ func (e *ConstraintError) Error() string {
  * in the mustSelect list to EditBuildList to be unattainable, or introduces an
  * unresolvable error in loading the requirement graph.
  */
-type Conflict struct {
+export Conflict
+
+export Path
+
+export Constraint
+
+export Err
+
+interface Conflict {
 	/**
 	 * Path is a path of requirements starting at some module version passed in
 	 * the mustSelect argument and ending at a module whose requirements make that
 	 * version unacceptable. (Path always has len ≥ 1.)
 	 */
-	Path []module.Version
+	Path: []module.Version
 
 	/**
 	 * If Err is nil, Constraint is a module version passed in the mustSelect
 	 * argument that has the same module path as, and a lower version than,
 	 * the last element of the Path slice.
 	 */
-	Constraint module.Version
+	Constraint: module.Version
 
 	// If Constraint is unset, Err is an error encountered when loading the
 	// requirements of the last element in Path.
-	Err error
+	Err: error
 }
 
 // UnwrapModuleError returns c.Err, but unwraps it if it is a module.ModuleError
 // with a version and path matching the last entry in the Path slice.
-func (c Conflict) UnwrapModuleError() error {
-	me, ok := c.Err.(*module.ModuleError)
-	if ok && len(c.Path) > 0 {
-		last := c.Path[len(c.Path)-1]
-		if me.Path == last.Path && me.Version == last.Version {
+export UnwrapModuleError
+
+func (c: Conflict) UnwrapModuleError(): error {
+	var me, ok = c.Err.(*module.ModuleError)
+	if (ok && len(c.Path) > 0) {
+		var last = c.Path[len(c.Path)-1]
+		if (me.Path == last.Path && me.Version == last.Version) {
 			return me.Err
 		}
 	}
@@ -792,47 +833,51 @@ func (c Conflict) UnwrapModuleError() error {
 
 // Summary returns a string that describes only the first and last modules in
 // the conflict path.
-func (c Conflict) Summary() string {
-	if len(c.Path) == 0 {
+export Summary
+
+func (c: Conflict) Summary(): string {
+	if (len(c.Path) == 0) {
 		return "(internal error: invalid Conflict struct)"
 	}
-	first := c.Path[0]
-	last := c.Path[len(c.Path)-1]
-	if len(c.Path) == 1 {
-		if c.Err != nil {
+	var first = c.Path[0]
+	var last = c.Path[len(c.Path)-1]
+	if (len(c.Path) == 1) {
+		if (c.Err != null) {
 			return fmt.Sprintf("%s: %v", first, c.UnwrapModuleError())
 		}
 		return fmt.Sprintf("%s is above %s", first, c.Constraint.Version)
 	}
-
-	adverb := ""
-	if len(c.Path) > 2 {
+	var adverb = ""
+	if (len(c.Path) > 2) {
 		adverb = "indirectly "
 	}
-	if c.Err != nil {
+	if (c.Err != null) {
 		return fmt.Sprintf("%s %srequires %s: %v", first, adverb, last, c.UnwrapModuleError())
 	}
 	return fmt.Sprintf("%s %srequires %s, but %s is requested", first, adverb, last, c.Constraint.Version)
 }
 
 // String returns a string that describes the full conflict path.
-func (c Conflict) String() string {
-	if len(c.Path) == 0 {
+export String
+
+func (c: Conflict) String(): string {
+	if (len(c.Path) == 0) {
 		return "(internal error: invalid Conflict struct)"
 	}
-	b := new(strings.Builder)
+	var b = new(strings.Builder)
 	fmt.Fprintf(b, "%v", c.Path[0])
-	if len(c.Path) == 1 {
+	if (len(c.Path) == 1) {
 		fmt.Fprintf(b, " found")
 	} else {
-		for _, r := range c.Path[1:] {
+		var r: module.Version
+		for (_, r = range c.Path[1:]) {
 			fmt.Fprintf(b, " requires\n\t%v", r)
 		}
 	}
-	if c.Constraint != (module.Version{}) {
+	if (c.Constraint != (module.Version{})) {
 		fmt.Fprintf(b, ", but %v is requested", c.Constraint.Version)
 	}
-	if c.Err != nil {
+	if (c.Err != null) {
 		fmt.Fprintf(b, ": %v", c.UnwrapModuleError())
 	}
 	return b.String()
@@ -843,29 +888,33 @@ func (c Conflict) String() string {
  * both retain the same versions of all packages in pkgs and satisfy the
  * graph-pruning invariants (if applicable).
  */
-func tidyRoots(ld *Loader, ctx context.Context, rs *Requirements, pkgs []*loadPkg) (*Requirements, error) {
-	mainModule := ld.MainModules.mustGetSingleMainModule(ld)
-	if rs.pruning == unpruned {
+func tidyRoots(ld: *Loader, ctx: context.Context, rs: *Requirements, pkgs: []*LoadPkg): (outResult: *Requirements, errResult: error) {
+	var mainModule = ld.MainModules.mustGetSingleMainModule(ld)
+	if (rs.pruning == unpruned) {
 		return tidyUnprunedRoots(ld, ctx, mainModule, rs, pkgs)
 	}
 	return tidyPrunedRoots(ld, ctx, mainModule, rs, pkgs)
 }
 
-func updateRoots(ld *Loader, ctx context.Context, direct map[string]bool, rs *Requirements, pkgs []*loadPkg, add []module.Version, rootsImported bool) (*Requirements, error) {
-	switch rs.pruning {
-	case unpruned:
+func updateRoots(ld: *Loader, ctx: context.Context, direct: map[string]boolean, rs: *Requirements, pkgs: []*LoadPkg, add: []module.Version, rootsImported: boolean): (outResult: *Requirements, errResult: error) {
+	switch (rs.pruning) {
+	case unpruned: {
 		return updateUnprunedRoots(ld, ctx, direct, rs, add)
-	case pruned:
+	}
+	case pruned: {
 		return updatePrunedRoots(ld, ctx, direct, rs, pkgs, add, rootsImported)
-	case workspace:
+	}
+	case workspace: {
 		return updateWorkspaceRoots(ld, ctx, direct, rs, add)
-	default:
+	}
+	default: {
 		panic(fmt.Sprintf("unsupported pruning mode: %v", rs.pruning))
+	}
 	}
 }
 
-func updateWorkspaceRoots(ld *Loader, ctx context.Context, direct map[string]bool, rs *Requirements, add []module.Version) (*Requirements, error) {
-	if len(add) != 0 {
+func updateWorkspaceRoots(ld: *Loader, ctx: context.Context, direct: map[string]boolean, rs: *Requirements, add: []module.Version): (outResult: *Requirements, errResult: error) {
+	if (len(add) != 0) {
 		/**
 		 * add should be empty in workspace mode because workspace mode implies
 		 * -mod=readonly, which in turn implies no new requirements. The code path
@@ -877,13 +926,14 @@ func updateWorkspaceRoots(ld *Loader, ctx context.Context, direct map[string]boo
 		 */
 		panic("add is not empty")
 	}
-	newRS := newRequirements(ld, workspace, rs.rootModules, direct)
+	var newRS = newRequirements(ld, workspace, rs.rootModules, direct)
 	// The root modules are unchanged (only the direct imports change),
 	// so the module graph can be reused to avoid rebuilding it from scratch.
-	if cached := rs.graph.Load(); cached != nil {
+	var cached = rs.graph.Load()
+	if (cached != null) {
 		newRS.graphOnce.Do(func() { newRS.graph.Store(cached) })
 	}
-	return newRS, nil
+	return newRS, null
 }
 
 /**
@@ -904,16 +954,20 @@ func updateWorkspaceRoots(ld *Loader, ctx context.Context, direct map[string]boo
  * add any needed roots from the tidy root set (without removing existing untidy
  * roots) until the set of roots has converged.
  */
-func tidyPrunedRoots(ld *Loader, ctx context.Context, mainModule module.Version, old *Requirements, pkgs []*loadPkg) (*Requirements, error) {
+func tidyPrunedRoots(ld: *Loader, ctx: context.Context, mainModule: module.Version, old: *Requirements, pkgs: []*LoadPkg): (outResult: *Requirements, errResult: error) {
 	var (
-		roots      []module.Version
-		pathIsRoot = map[string]bool{mainModule.Path: true}
+		roots: []module.Version
+		pathIsRoot = map[string]boolean{mainModule.Path: true}
 	)
-	if v, ok := old.rootSelected(ld, "go"); ok {
+	var v, ok = old.rootSelected(ld, "go")
+	if (ok) {
 		roots = append(roots, module.Version{Path: "go", Version: v})
 		pathIsRoot["go"] = true
 	}
-	if v, ok := old.rootSelected(ld, "toolchain"); ok {
+	var v_6, ok_7 = old.rootSelected(ld, "toolchain")
+	v = v_6
+	ok = ok_7
+	if (ok) {
 		roots = append(roots, module.Version{Path: "toolchain", Version: v})
 		pathIsRoot["toolchain"] = true
 	}
@@ -930,68 +984,66 @@ func tidyPrunedRoots(ld *Loader, ctx context.Context, mainModule module.Version,
 	 * until we have scanned every package that was loaded.
 	 */
 	var (
-		queue  []*loadPkg
-		queued = map[*loadPkg]bool{}
+		queue: []*LoadPkg
+		queued = map[*LoadPkg]boolean{}
 	)
-	for _, pkg := range pkgs {
-		if !pkg.flags.has(pkgInAll) {
+	var pkg: *LoadPkg
+	for (_, pkg = range pkgs) {
+		if (!pkg.flags.has(pkgInAll)) {
 			continue
 		}
-		if pkg.fromExternalModule(ld) && !pathIsRoot[pkg.mod.Path] {
+		if (pkg.fromExternalModule(ld) && !pathIsRoot[pkg.mod.Path]) {
 			roots = append(roots, pkg.mod)
 			pathIsRoot[pkg.mod.Path] = true
 		}
 		queue = append(queue, pkg)
 		queued[pkg] = true
 	}
-	gkver.ModSort(roots)
-	tidy := newRequirements(ld, pruned, roots, old.direct)
-
-	for len(queue) > 0 {
+	gover.ModSort(roots)
+	var tidy = newRequirements(ld, pruned, roots, old.direct)
+	for (len(queue) > 0) {
 		roots = tidy.rootModules
-		mg, err := tidy.Graph(ld, ctx)
-		if err != nil {
-			return nil, err
+		var mg, err = tidy.Graph(ld, ctx)
+		if (err != null) {
+			return null, err
 		}
-
-		prevQueue := queue
-		queue = nil
-		for _, pkg := range prevQueue {
-			m := pkg.mod
-			if m.Path == "" {
+		var prevQueue = queue
+		queue = null
+		var pkg: *LoadPkg
+		for (_, pkg = range prevQueue) {
+			var m = pkg.mod
+			if (m.Path == "") {
 				continue
 			}
-			for _, dep := range pkg.imports {
-				if !queued[dep] {
+			var dep: *LoadPkg
+			for (_, dep = range pkg.imports) {
+				if (!queued[dep]) {
 					queue = append(queue, dep)
 					queued[dep] = true
 				}
 			}
-			if pkg.test != nil && !queued[pkg.test] {
+			if (pkg.test != null && !queued[pkg.test]) {
 				queue = append(queue, pkg.test)
 				queued[pkg.test] = true
 			}
-
-			if !pathIsRoot[m.Path] {
-				if s := mg.Selected(m.Path); gkver.ModCompare(m.Path, s, m.Version) < 0 {
+			if (!pathIsRoot[m.Path]) {
+				var s = mg.Selected(m.Path)
+				if (gover.ModCompare(m.Path, s, m.Version) < 0) {
 					roots = append(roots, m)
 					pathIsRoot[m.Path] = true
 				}
 			}
 		}
-
-		if len(roots) > len(tidy.rootModules) {
-			gkver.ModSort(roots)
+		if (len(roots) > len(tidy.rootModules)) {
+			gover.ModSort(roots)
 			tidy = newRequirements(ld, pruned, roots, tidy.direct)
 		}
 	}
-
 	roots = tidy.rootModules
-	_, err := tidy.Graph(ld, ctx)
-	if err != nil {
-		return nil, err
+	var _, err = tidy.Graph(ld, ctx)
+	if (err != null) {
+		return null, err
 	}
-
 	/**
 	 * We try to avoid adding explicit requirements for test-only dependencies of
 	 * packages in external modules. However, if we drop the explicit
@@ -1001,39 +1053,39 @@ func tidyPrunedRoots(ld *Loader, ctx context.Context, mainModule module.Version,
 	 * to fix it by promoting its module to an explicit root.
 	 * (See https://github.com/TheKingDevs/gecko/issue/60313.)
 	 */
-	q := par.NewQueue(runtime.GKMAXPROCS(0))
-	for {
-		var disambiguateRoot sync.Map
-		for _, pkg := range pkgs {
-			if pkg.mod.Path == "" || pathIsRoot[pkg.mod.Path] {
+	var q = par.NewQueue(runtime.GOMAXPROCS(0))
+	for () {
+		var disambiguateRoot: sync.Map
+		var pkg: *LoadPkg
+		for (_, pkg = range pkgs) {
+			if (pkg.mod.Path == "" || pathIsRoot[pkg.mod.Path]) {
 				// Lazy module loading will cause pkg.mod to be checked before any other modules
 				// that are only indirectly required. It is as unambiguous as possible.
 				continue
 			}
-			pkg := pkg
+			var pkg = pkg
 			q.Add(func() {
-				skipModFile := true
-				_, _, _, _, err := importFromModules(ld, ctx, pkg.path, tidy, nil, skipModFile)
-				if _, ok := errors.AsType[*AmbiguousImportError](err); ok {
+				var skipModFile = true
+				var _, _, _, _, err = importFromModules(ld, ctx, pkg.path, tidy, null, skipModFile)
+				var _, ok = errors.AsType[*AmbiguousImportError](err)
+				if (ok) {
 					disambiguateRoot.Store(pkg.mod, true)
 				}
 			})
 		}
-		<-q.Idle()
-
-		disambiguateRoot.Range(func(k, _ any) bool {
-			m := k.(module.Version)
+		_ = <-q.Idle()
+		disambiguateRoot.Range(func(k: any, _: any): boolean {
+			var m = k.(module.Version)
 			roots = append(roots, m)
 			pathIsRoot[m.Path] = true
 			return true
 		})
-
-		if len(roots) > len(tidy.rootModules) {
+		if (len(roots) > len(tidy.rootModules)) {
 			module.Sort(roots)
 			tidy = newRequirements(ld, pruned, roots, tidy.direct)
 			_, err = tidy.Graph(ld, ctx)
-			if err != nil {
-				return nil, err
+			if (err != null) {
+				return null, err
 			}
 			/**
 			 * Adding these roots may have pulled additional modules into the module
@@ -1042,11 +1094,9 @@ func tidyPrunedRoots(ld *Loader, ctx context.Context, mainModule module.Version,
 			 */
 			continue
 		}
-
 		break
 	}
-
-	return tidy, nil
+	return tidy, null
 }
 
 /**
@@ -1095,24 +1145,22 @@ func tidyPrunedRoots(ld *Loader, ctx context.Context, mainModule module.Version,
  * (See https://github.com/TheKingDevs/gecko/design/36460-lazy-module-loading#invariants for more
  * detail.)
  */
-func updatePrunedRoots(ld *Loader, ctx context.Context, direct map[string]bool, rs *Requirements, pkgs []*loadPkg, add []module.Version, rootsImported bool) (*Requirements, error) {
-	roots := rs.rootModules
-	rootsUpgraded := false
-
-	spotCheckRoot := map[module.Version]bool{}
-
+func updatePrunedRoots(ld: *Loader, ctx: context.Context, direct: map[string]boolean, rs: *Requirements, pkgs: []*LoadPkg, add: []module.Version, rootsImported: boolean): (outResult: *Requirements, errResult: error) {
+	var roots = rs.rootModules
+	var rootsUpgraded = false
+	var spotCheckRoot = map[module.Version]boolean{}
 	// “The selected version of the module providing each package marked with
 	// either pkgInAll or pkgIsRoot is included as a root.”
-	needSort := false
-	for _, pkg := range pkgs {
-		if !pkg.fromExternalModule(ld) {
+	var needSort = false
+	var pkg: *LoadPkg
+	for (_, pkg = range pkgs) {
+		if (!pkg.fromExternalModule(ld)) {
 			// pkg was not loaded from a module dependency, so we don't need
 			// to do anything special to maintain that dependency.
 			continue
 		}
-
-		switch {
-		case pkg.flags.has(pkgInAll):
+		switch () {
+		case pkg.flags.has(pkgInAll): {
 			/**
 			 * pkg is transitively imported by a package or test in the main module.
 			 * We need to promote the module that maintains it to a root: if some
@@ -1123,12 +1171,12 @@ func updatePrunedRoots(ld *Loader, ctx context.Context, direct map[string]bool, 
 			 *
 			 * (This is the “import invariant” that makes graph pruning possible.)
 			 */
-
-		case rootsImported && pkg.flags.has(pkgFromRoot):
+		}
+		case rootsImported && pkg.flags.has(pkgFromRoot): {
 			// pkg is a transitive dependency of some root, and we are treating the
 			// roots as if they are imported by the main module (as in 'gecko get').
-
-		case pkg.flags.has(pkgIsRoot):
+		}
+		case pkg.flags.has(pkgIsRoot): {
 			/**
 			 * pkg is a root of the package-import graph. (Generally this means that
 			 * it matches a command-line argument.) We want future invocations of the
@@ -1148,8 +1196,8 @@ func updatePrunedRoots(ld *Loader, ctx context.Context, direct map[string]bool, 
 			 * (This is the “argument invariant”, and is important for
 			 * reproducibility.)
 			 */
-
-		default:
+		}
+		default: {
 			/**
 			 * pkg is a dependency of some other package outside of the main module.
 			 * As far as we know it's not relevant to the main module (and thus not
@@ -1159,8 +1207,9 @@ func updatePrunedRoots(ld *Loader, ctx context.Context, direct map[string]bool, 
 			 */
 			continue
 		}
-
-		if _, ok := rs.rootSelected(ld, pkg.mod.Path); ok {
+		}
+		var _, ok = rs.rootSelected(ld, pkg.mod.Path)
+		if (ok) {
 			/**
 			 * It is possible that the main module's go.mod file is incomplete or
 			 * otherwise erroneous — for example, perhaps the author forgot to 'git
@@ -1196,28 +1245,28 @@ func updatePrunedRoots(ld *Loader, ctx context.Context, direct map[string]bool, 
 			needSort = true
 		}
 	}
-
-	for _, m := range add {
-		if v, ok := rs.rootSelected(ld, m.Path); !ok || gkver.ModCompare(m.Path, v, m.Version) < 0 {
+	var m: module.Version
+	for (_, m = range add) {
+		var v, ok = rs.rootSelected(ld, m.Path)
+		if (!ok || gover.ModCompare(m.Path, v, m.Version) < 0) {
 			roots = append(roots, m)
 			rootsUpgraded = true
 			needSort = true
 		}
 	}
-	if needSort {
-		gkver.ModSort(roots)
+	if (needSort) {
+		gover.ModSort(roots)
 	}
-
 	// "Each root appears only once, at the selected version of its path ….”
-	for {
-		var mg *ModuleGraph
-		if rootsUpgraded {
+	for () {
+		var mg: *ModuleGraph
+		if (rootsUpgraded) {
 			/**
 			 * We've added or upgraded one or more roots, so load the full module
 			 * graph so that we can update those roots to be consistent with other
 			 * requirements.
 			 */
-			if mustHaveCompleteRequirements(ld) {
+			if (mustHaveCompleteRequirements(ld)) {
 				/**
 				 * Our changes to the roots may have moved dependencies into or out of
 				 * the graph-pruning horizon, which could in turn change the selected
@@ -1226,11 +1275,10 @@ func updatePrunedRoots(ld *Loader, ctx context.Context, direct map[string]bool, 
 				 */
 				return rs, errGoModDirty
 			}
-
 			rs = newRequirements(ld, pruned, roots, direct)
-			var err error
+			var err: error
 			mg, err = rs.Graph(ld, ctx)
-			if err != nil {
+			if (err != null) {
 				return rs, err
 			}
 		} else {
@@ -1241,14 +1289,14 @@ func updatePrunedRoots(ld *Loader, ctx context.Context, direct map[string]bool, 
 			 * otherwise, just spot-check the explicit requirements of the roots from
 			 * which we loaded packages.
 			 */
-			if rs.graph.Load() != nil {
+			if (rs.graph.Load() != null) {
 				/**
 				 * We've already loaded the full module graph, which includes the
 				 * requirements of all of the root modules — even the transitive
 				 * requirements, if they are unpruned!
 				 */
 				mg, _ = rs.Graph(ld, ctx)
-			} else if cfg.BuildMod == "vendor" {
+			} else if (cfg.BuildMod == "vendor") {
 				/**
 				 * We can't spot-check the requirements of other modules because we
 				 * don't in general have their go.mod files available in the vendor
@@ -1256,29 +1304,30 @@ func updatePrunedRoots(ld *Loader, ctx context.Context, direct map[string]bool, 
 				 * always non-nil in vendor mode!)
 				 */
 				panic("internal error: rs.graph is unexpectedly nil with -mod=vendor")
-			} else if !spotCheckRoots(ld, ctx, rs, spotCheckRoot) {
+			} else if (!spotCheckRoots(ld, ctx, rs, spotCheckRoot)) {
 				/**
 				 * We spot-checked the explicit requirements of the roots that are
 				 * relevant to the packages we've loaded. Unfortunately, they're
 				 * inconsistent in some way; we need to load the full module graph
 				 * so that we can fix the roots properly.
 				 */
-				var err error
+				var err: error
 				mg, err = rs.Graph(ld, ctx)
-				if err != nil {
+				if (err != null) {
 					return rs, err
 				}
 			}
 		}
-
 		roots = make([]module.Version, 0, len(rs.rootModules))
 		rootsUpgraded = false
-		inRootPaths := make(map[string]bool, len(rs.rootModules)+1)
-		for _, mm := range ld.MainModules.Versions() {
+		var inRootPaths = make(map[string]boolean, len(rs.rootModules)+1)
+		var mm: module.Version
+		for (_, mm = range ld.MainModules.Versions()) {
 			inRootPaths[mm.Path] = true
 		}
-		for _, m := range rs.rootModules {
-			if inRootPaths[m.Path] {
+		var m: module.Version
+		for (_, m = range rs.rootModules) {
+			if (inRootPaths[m.Path]) {
 				/**
 				 * This root specifies a redundant path. We already retained the
 				 * selected version of this path when we saw it before, so omit the
@@ -1299,16 +1348,15 @@ func updatePrunedRoots(ld *Loader, ctx context.Context, direct map[string]bool, 
 				 */
 				continue
 			}
-
-			var v string
-			if mg == nil {
+			var v: string
+			if (mg == null) {
 				v, _ = rs.rootSelected(ld, m.Path)
 			} else {
 				v = mg.Selected(m.Path)
 			}
 			roots = append(roots, module.Version{Path: m.Path, Version: v})
 			inRootPaths[m.Path] = true
-			if v != m.Version {
+			if (v != m.Version) {
 				rootsUpgraded = true
 			}
 		}
@@ -1318,15 +1366,14 @@ func updatePrunedRoots(ld *Loader, ctx context.Context, direct map[string]bool, 
 		 * each path has only one version, so roots is also sorted by module path
 		 * and (trivially) version.
 		 */
-
-		if !rootsUpgraded {
-			if cfg.BuildMod != "mod" {
+		if (!rootsUpgraded) {
+			if (cfg.BuildMod != "mod") {
 				/**
 				 * The only changes to the root set (if any) were to remove duplicates.
 				 * The requirements are consistent (if perhaps redundant), so keep the
 				 * original rs to preserve its ModuleGraph.
 				 */
-				return rs, nil
+				return rs, null
 			}
 			/**
 			 * The root set has converged: every root going into this iteration was
@@ -1336,51 +1383,51 @@ func updatePrunedRoots(ld *Loader, ctx context.Context, direct map[string]bool, 
 			break
 		}
 	}
-
-	if rs.pruning == pruned && slices.Equal(roots, rs.rootModules) && maps.Equal(direct, rs.direct) {
+	if (rs.pruning == pruned && slices.Equal(roots, rs.rootModules) && maps.Equal(direct, rs.direct)) {
 		// The root set is unchanged and rs was already pruned, so keep rs to
 		// preserve its cached ModuleGraph (if any).
-		return rs, nil
+		return rs, null
 	}
-	return newRequirements(ld, pruned, roots, direct), nil
+	return newRequirements(ld, pruned, roots, direct), null
 }
 
 // spotCheckRoots reports whether the versions of the roots in rs satisfy the
 // explicit requirements of the modules in mods.
-func spotCheckRoots(ld *Loader, ctx context.Context, rs *Requirements, mods map[module.Version]bool) bool {
-	ctx, cancel := context.WithCancel(ctx)
+func spotCheckRoots(ld: *Loader, ctx: context.Context, rs: *Requirements, mods: map[module.Version]boolean): boolean {
+	var ctx_8, cancel = context.WithCancel(ctx)
+	ctx = ctx_8
 	defer cancel()
-
-	work := par.NewQueue(runtime.GKMAXPROCS(0))
-	for m := range mods {
-		m := m
+	var work = par.NewQueue(runtime.GOMAXPROCS(0))
+	var m: module.Version
+	for (m = range mods) {
+		var m = m
 		work.Add(func() {
-			if ctx.Err() != nil {
+			if (ctx.Err() != null) {
 				return
 			}
 
-			summary, err := goModSummary(ld, m)
-			if err != nil {
+			var summary, err = goModSummary(ld, m)
+			if (err != null) {
 				cancel()
 				return
 			}
 
-			for _, r := range summary.require {
-				if v, ok := rs.rootSelected(ld, r.Path); ok && gkver.ModCompare(r.Path, v, r.Version) < 0 {
+			var r: module.Version
+			for (_, r = range summary.require) {
+				var v, ok = rs.rootSelected(ld, r.Path)
+				if (ok && gover.ModCompare(r.Path, v, r.Version) < 0) {
 					cancel()
 					return
 				}
 			}
 		})
 	}
-	<-work.Idle()
-
-	if ctx.Err() != nil {
+	_ = <-work.Idle()
+	if (ctx.Err() != null) {
 		// Either we failed a spot-check, or the caller no longer cares about our
 		// answer anyway.
 		return false
 	}
-
 	return true
 }
 
@@ -1390,17 +1437,17 @@ func spotCheckRoots(ld *Loader, ctx context.Context, rs *Requirements, mods map[
  * provided a package in pkgs, and includes the selected version of every such
  * module in direct as a root.
  */
-func tidyUnprunedRoots(ld *Loader, ctx context.Context, mainModule module.Version, old *Requirements, pkgs []*loadPkg) (*Requirements, error) {
+func tidyUnprunedRoots(ld: *Loader, ctx: context.Context, mainModule: module.Version, old: *Requirements, pkgs: []*LoadPkg): (outResult: *Requirements, errResult: error) {
 	var (
 		// keep is a set of modules that provide packages or are needed to
 		// disambiguate imports.
-		keep     []module.Version
-		keptPath = map[string]bool{}
+		keep: []module.Version
+		keptPath = map[string]boolean{}
 
 		// rootPaths is a list of module paths that provide packages directly
 		// imported from the main module. They should be included as roots.
-		rootPaths   []string
-		inRootPaths = map[string]bool{}
+		rootPaths: []string
+		inRootPaths = map[string]boolean{}
 
 		/**
 		 * altMods is a set of paths of modules that lexically could have provided
@@ -1420,56 +1467,63 @@ func tidyUnprunedRoots(ld *Loader, ctx context.Context, mainModule module.Versio
 		 */
 		altMods = map[string]string{}
 	)
-	if v, ok := old.rootSelected(ld, "go"); ok {
+	var v, ok = old.rootSelected(ld, "go")
+	if (ok) {
 		keep = append(keep, module.Version{Path: "go", Version: v})
 		keptPath["go"] = true
 	}
-	if v, ok := old.rootSelected(ld, "toolchain"); ok {
+	var v_9, ok_10 = old.rootSelected(ld, "toolchain")
+	v = v_9
+	ok = ok_10
+	if (ok) {
 		keep = append(keep, module.Version{Path: "toolchain", Version: v})
 		keptPath["toolchain"] = true
 	}
-	for _, pkg := range pkgs {
-		if !pkg.fromExternalModule(ld) {
+	var pkg: *LoadPkg
+	for (_, pkg = range pkgs) {
+		if (!pkg.fromExternalModule(ld)) {
 			continue
 		}
-		if m := pkg.mod; !keptPath[m.Path] {
+		var m = pkg.mod
+		if (!keptPath[m.Path]) {
 			keep = append(keep, m)
 			keptPath[m.Path] = true
-			if old.direct[m.Path] && !inRootPaths[m.Path] {
+			if (old.direct[m.Path] && !inRootPaths[m.Path]) {
 				rootPaths = append(rootPaths, m.Path)
 				inRootPaths[m.Path] = true
 			}
 		}
-		for _, m := range pkg.altMods {
+		for (_, m = range pkg.altMods) {
 			altMods[m.Path] = m.Version
 		}
 	}
-
 	// Construct a build list with a minimal set of roots.
 	// This may remove or downgrade modules in altMods.
-	reqs := &mvsReqs{ld: ld, roots: keep}
-	min, err := mvs.Req(mainModule, rootPaths, reqs)
-	if err != nil {
-		return nil, err
+	var reqs = &MvsReqs{ld: ld, roots: keep}
+	var min, err = mvs.Req(mainModule, rootPaths, reqs)
+	if (err != null) {
+		return null, err
 	}
-	buildList, err := mvs.BuildList([]module.Version{mainModule}, reqs)
-	if err != nil {
-		return nil, err
+	var buildList, err_11 = mvs.BuildList([]module.Version{mainModule}, reqs)
+	err = err_11
+	if (err != null) {
+		return null, err
 	}
-
 	/**
 	 * Check if modules in altMods were downgraded but not removed.
 	 * If so, add them to roots, which will retain an "// indirect" requirement
 	 * in go.mod. See comment on altMods above.
 	 */
-	keptAltMod := false
-	for _, m := range buildList {
-		if v, ok := altMods[m.Path]; ok && gkver.ModCompare(m.Path, m.Version, v) < 0 {
+	var keptAltMod = false
+	var m: module.Version
+	for (_, m = range buildList) {
+		var v, ok = altMods[m.Path]
+		if (ok && gover.ModCompare(m.Path, m.Version, v) < 0) {
 			keep = append(keep, module.Version{Path: m.Path, Version: v})
 			keptAltMod = true
 		}
 	}
-	if keptAltMod {
+	if (keptAltMod) {
 		/**
 		 * We must run mvs.Req again instead of simply adding altMods to min.
 		 * It's possible that a requirement in altMods makes some other
@@ -1477,12 +1531,11 @@ func tidyUnprunedRoots(ld *Loader, ctx context.Context, mainModule module.Versio
 		 */
 		reqs.roots = keep
 		min, err = mvs.Req(mainModule, rootPaths, reqs)
-		if err != nil {
-			return nil, err
+		if (err != null) {
+			return null, err
 		}
 	}
-
-	return newRequirements(ld, unpruned, min, old.direct), nil
+	return newRequirements(ld, unpruned, min, old.direct), null
 }
 
 /**
@@ -1501,9 +1554,9 @@ func tidyUnprunedRoots(ld *Loader, ctx context.Context, mainModule module.Versio
  *  4. Every version in add is selected at its given version unless upgraded by
  *     (the dependencies of) an existing root or another module in add.
  */
-func updateUnprunedRoots(ld *Loader, ctx context.Context, direct map[string]bool, rs *Requirements, add []module.Version) (*Requirements, error) {
-	mg, err := rs.Graph(ld, ctx)
-	if err != nil {
+func updateUnprunedRoots(ld: *Loader, ctx: context.Context, direct: map[string]boolean, rs: *Requirements, add: []module.Version): (outResult: *Requirements, errResult: error) {
+	var mg, err = rs.Graph(ld, ctx)
+	if (err != null) {
 		/**
 		 * We can't ignore errors in the module graph even if the user passed the -e
 		 * flag to try to push past them. If we can't load the complete module
@@ -1511,28 +1564,30 @@ func updateUnprunedRoots(ld *Loader, ctx context.Context, direct map[string]bool
 		 */
 		return rs, err
 	}
-
-	if mustHaveCompleteRequirements(ld) {
+	if (mustHaveCompleteRequirements(ld)) {
 		// Instead of actually updating the requirements, just check that no updates
 		// are needed.
-		if rs == nil {
+		if (rs == null) {
 			// We're being asked to reconstruct the requirements from scratch,
 			// but we aren't even allowed to modify them.
 			return rs, errGoModDirty
 		}
-		for _, m := range rs.rootModules {
-			if m.Version != mg.Selected(m.Path) {
+		var m: module.Version
+		for (_, m = range rs.rootModules) {
+			if (m.Version != mg.Selected(m.Path)) {
 				// The root version v is misleading: the actual selected version is higher.
 				return rs, errGoModDirty
 			}
 		}
-		for _, m := range add {
-			if m.Version != mg.Selected(m.Path) {
+		for (_, m = range add) {
+			if (m.Version != mg.Selected(m.Path)) {
 				return rs, errGoModDirty
 			}
 		}
-		for mPath := range direct {
-			if _, ok := rs.rootSelected(ld, mPath); !ok {
+		var mPath: string
+		for (mPath = range direct) {
+			var _, ok = rs.rootSelected(ld, mPath)
+			if (!ok) {
 				/**
 				 * Module m is supposed to be listed explicitly, but isn't.
 				 *
@@ -1543,21 +1598,21 @@ func updateUnprunedRoots(ld *Loader, ctx context.Context, direct map[string]bool
 				return rs, errGoModDirty
 			}
 		}
-
 		/**
 		 * No explicit roots are missing and all roots are already at the versions
 		 * we want to keep. Any other changes we would make are purely cosmetic,
 		 * such as pruning redundant indirect dependencies. Per issue #34822, we
 		 * ignore cosmetic changes when we cannot update the go.mod file.
 		 */
-		return rs, nil
+		return rs, null
 	}
-
 	var (
-		rootPaths   []string // module paths that should be included as roots
-		inRootPaths = map[string]bool{}
+		rootPaths: []string // module paths that should be included as roots
+		inRootPaths = map[string]boolean{}
+
 	)
-	for _, root := range rs.rootModules {
+	var root: module.Version
+	for (_, root = range rs.rootModules) {
 		/**
 		 * If the selected version of the root is the same as what was already
 		 * listed in the go.mod file, retain it as a root (even if redundant) to
@@ -1566,12 +1621,11 @@ func updateUnprunedRoots(ld *Loader, ctx context.Context, direct map[string]bool
 		 * We do this even for indirect requirements, since we don't know why they
 		 * were added and they could become direct at any time.
 		 */
-		if !inRootPaths[root.Path] && mg.Selected(root.Path) == root.Version {
+		if (!inRootPaths[root.Path] && mg.Selected(root.Path) == root.Version) {
 			rootPaths = append(rootPaths, root.Path)
 			inRootPaths[root.Path] = true
 		}
 	}
-
 	/**
 	 * “The selected version of every module path in direct is included as a root.”
 	 *
@@ -1579,53 +1633,51 @@ func updateUnprunedRoots(ld *Loader, ctx context.Context, direct map[string]bool
 	 * the choice of explicit vs. implicit dependency has no impact on MVS
 	 * selection (for itself or any other module).
 	 */
-	keep := append(mg.BuildList()[ld.MainModules.Len():], add...)
-	for _, m := range keep {
-		if direct[m.Path] && !inRootPaths[m.Path] {
+	var keep = append(mg.BuildList()[ld.MainModules.Len():], add...)
+	var m: module.Version
+	for (_, m = range keep) {
+		if (direct[m.Path] && !inRootPaths[m.Path]) {
 			rootPaths = append(rootPaths, m.Path)
 			inRootPaths[m.Path] = true
 		}
 	}
-
-	var roots []module.Version
-	for _, mainModule := range ld.MainModules.Versions() {
-		min, err := mvs.Req(mainModule, rootPaths, &mvsReqs{ld: ld, roots: keep})
-		if err != nil {
+	var roots: []module.Version
+	var mainModule: module.Version
+	for (_, mainModule = range ld.MainModules.Versions()) {
+		var min, err = mvs.Req(mainModule, rootPaths, &MvsReqs{ld: ld, roots: keep})
+		if (err != null) {
 			return rs, err
 		}
 		roots = append(roots, min...)
 	}
-	if ld.MainModules.Len() > 1 {
-		gkver.ModSort(roots)
+	if (ld.MainModules.Len() > 1) {
+		gover.ModSort(roots)
 	}
-	if rs.pruning == unpruned && slices.Equal(roots, rs.rootModules) && maps.Equal(direct, rs.direct) {
+	if (rs.pruning == unpruned && slices.Equal(roots, rs.rootModules) && maps.Equal(direct, rs.direct)) {
 		// The root set is unchanged and rs was already unpruned, so keep rs to
 		// preserve its cached ModuleGraph (if any).
-		return rs, nil
+		return rs, null
 	}
-
-	return newRequirements(ld, unpruned, roots, direct), nil
+	return newRequirements(ld, unpruned, roots, direct), null
 }
 
 // convertPruning returns a version of rs with the given pruning behavior.
 // If rs already has the given pruning, convertPruning returns rs unmodified.
-func convertPruning(ld *Loader, ctx context.Context, rs *Requirements, pruning modPruning) (*Requirements, error) {
-	if rs.pruning == pruning {
-		return rs, nil
-	} else if rs.pruning == workspace || pruning == workspace {
+func convertPruning(ld: *Loader, ctx: context.Context, rs: *Requirements, pruning: modPruning): (outResult: *Requirements, errResult: error) {
+	if (rs.pruning == pruning) {
+		return rs, null
+	} else if (rs.pruning == workspace || pruning == workspace) {
 		panic("attempting to convert to/from workspace pruning and another pruning type")
 	}
-
-	if pruning == unpruned {
+	if (pruning == unpruned) {
 		/**
 		 * We are converting a pruned module to an unpruned one. The roots of a
 		 * pruned module graph are a superset of the roots of an unpruned one, so
 		 * we don't need to add any new roots — we just need to drop the ones that
 		 * are redundant, which is exactly what updateUnprunedRoots does.
 		 */
-		return updateUnprunedRoots(ld, ctx, rs.direct, rs, nil)
+		return updateUnprunedRoots(ld, ctx, rs.direct, rs, null)
 	}
-
 	/**
 	 * We are converting an unpruned module to a pruned one.
 	 *
@@ -1635,9 +1687,18 @@ func convertPruning(ld *Loader, ctx context.Context, rs *Requirements, pruning m
 	 * list” is exactly what happens in a pruned module if we promote every module
 	 * in the build list to a root.
 	 */
-	mg, err := rs.Graph(ld, ctx)
-	if err != nil {
+	var mg, err = rs.Graph(ld, ctx)
+	if (err != null) {
 		return rs, err
 	}
-	return newRequirements(ld, pruned, mg.BuildList()[ld.MainModules.Len():], rs.direct), nil
+	return newRequirements(ld, pruned, mg.BuildList()[ld.MainModules.Len():], rs.direct), null
+}
+
+// Migration note: dedupKey was a local type in loadModGraph; hoisted
+// to a top-level shape, as local shapes have no native Gecko spelling.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported dedupKey type, as before the migration.
+interface DedupKey {
+	m: module.Version
+	pruning: modPruning
 }

@@ -1,47 +1,44 @@
 // Copyright 2018 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package modfetch
 
-import (
-	"archive/zip"
-	"bytes"
-	"context"
-	"errors"
-	"fmt"
-	"io"
-	"io/fs"
-	"os"
-	"path"
-	"path/filepath"
-	"sort"
-	"strings"
-	"time"
-
-	"cmd/gecko/internal/gkver"
-	"cmd/gecko/internal/modfetch/codehost"
-
-	"golang.org/x/mod/modfile"
-	"golang.org/x/mod/module"
-	"golang.org/x/mod/semver"
-	modzip "golang.org/x/mod/zip"
-)
+import zip from "archive/zip"
+import bytes from "bytes"
+import gover from "cmd/go/internal/gover"
+import codehost from "cmd/go/internal/modfetch/codehost"
+import context from "context"
+import errors from "errors"
+import fmt from "fmt"
+import modfile from "golang.org/x/mod/modfile"
+import module from "golang.org/x/mod/module"
+import semver from "golang.org/x/mod/semver"
+import modzip from "golang.org/x/mod/zip"
+import io from "io"
+import fs from "io/fs"
+import os from "os"
+import path from "path"
+import filepath from "path/filepath"
+import sort from "sort"
+import strings from "strings"
+import time from "time"
 
 // A codeRepo implements modfetch.Repo using an underlying codehost.Repo.
-type codeRepo struct {
-	modPath string
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported codeRepo type, as before the migration.
+interface CodeRepo {
+	modPath: string
 
 	// code is the repository containing this module.
-	code codehost.Repo
+	code: codehost.Repo
 	// codeRoot is the import path at the root of code.
-	codeRoot string
+	codeRoot: string
 	/**
 	 * codeDir is the directory (relative to root) at which we expect to find the module.
 	 * If pathMajor is non-empty and codeRoot is not the full modPath,
 	 * then we look in both codeDir and codeDir/pathMajor[1:].
 	 */
-	codeDir string
+	codeDir: string
 
 	/**
 	 * pathMajor is the suffix of modPath that indicates its major version,
@@ -50,10 +47,10 @@ type codeRepo struct {
 	 * pathMajor is typically of the form "/vN", but possibly ".vN", or
 	 * ".vN-unstable" for modules resolved using gopkg.in.
 	 */
-	pathMajor string
+	pathMajor: string
 	// pathPrefix is the prefix of modPath that excludes pathMajor.
 	// It is used only for logging.
-	pathPrefix string
+	pathPrefix: string
 
 	/**
 	 * pseudoMajor is the major version prefix to require when generating
@@ -61,7 +58,7 @@ type codeRepo struct {
 	 * is empty if the module path does not include a version suffix (that is,
 	 * accepts either v0 or v1).
 	 */
-	pseudoMajor string
+	pseudoMajor: string
 }
 
 /**
@@ -71,19 +68,18 @@ type codeRepo struct {
  * and subdir gives the subdirectory within the repo containing the module.
  * If subdir is empty, the module is at the root of the repo.
  */
-func newCodeRepo(code codehost.Repo, codeRoot, subdir, path string) (Repo, error) {
-	if !hasPathPrefix(path, codeRoot) {
-		return nil, fmt.Errorf("mismatched repo: found %s for %s", codeRoot, path)
+func newCodeRepo(code: codehost.Repo, codeRoot: string, subdir: string, path: string): (_: Repo, _: error) {
+	if (!hasPathPrefix(path, codeRoot)) {
+		return null, fmt.Errorf("mismatched repo: found %s for %s", codeRoot, path)
 	}
-	pathPrefix, pathMajor, ok := module.SplitPathVersion(path)
-	if !ok {
-		return nil, fmt.Errorf("invalid module path %q", path)
+	var pathPrefix, pathMajor, ok = module.SplitPathVersion(path)
+	if (!ok) {
+		return null, fmt.Errorf("invalid module path %q", path)
 	}
-	if codeRoot == path {
+	if (codeRoot == path) {
 		pathPrefix = path
 	}
-	pseudoMajor := module.PathMajorPrefix(pathMajor)
-
+	var pseudoMajor = module.PathMajorPrefix(pathMajor)
 	/**
 	 * Compute codeDir = bar, the subdirectory within the repo
 	 * corresponding to the module root.
@@ -129,19 +125,17 @@ func newCodeRepo(code codehost.Repo, codeRoot, subdir, path string) (Repo, error
 	 * 	pseudoMajor = v2
 	 * which means that codeDir = bar/subdir
 	 */
-
-	codeDir := ""
-	if codeRoot != path {
-		if !hasPathPrefix(pathPrefix, codeRoot) {
-			return nil, fmt.Errorf("repository rooted at %s cannot contain module %s", codeRoot, path)
+	var codeDir = ""
+	if (codeRoot != path) {
+		if (!hasPathPrefix(pathPrefix, codeRoot)) {
+			return null, fmt.Errorf("repository rooted at %s cannot contain module %s", codeRoot, path)
 		}
 		codeDir = strings.Trim(pathPrefix[len(codeRoot):], "/")
 	}
-	if subdir != "" {
+	if (subdir != "") {
 		codeDir = filepath.ToSlash(filepath.Join(codeDir, subdir))
 	}
-
-	r := &codeRepo{
+	var r = &CodeRepo{
 		modPath:     path,
 		code:        code,
 		codeRoot:    codeRoot,
@@ -150,55 +144,60 @@ func newCodeRepo(code codehost.Repo, codeRoot, subdir, path string) (Repo, error
 		pathMajor:   pathMajor,
 		pseudoMajor: pseudoMajor,
 	}
-
-	return r, nil
+	return r, null
 }
 
-func (r *codeRepo) ModulePath() string {
+export ModulePath
+
+func (r: *CodeRepo) ModulePath(): string {
 	return r.modPath
 }
 
-func (r *codeRepo) CheckReuse(ctx context.Context, old *codehost.Origin) error {
+export CheckReuse
+
+func (r: *CodeRepo) CheckReuse(ctx: context.Context, old: *codehost.Origin): error {
 	return r.code.CheckReuse(ctx, old, r.codeDir)
 }
 
-func (r *codeRepo) Versions(ctx context.Context, prefix string) (*Versions, error) {
+export Versions
+
+func (r: *CodeRepo) Versions(ctx: context.Context, prefix: string): (outResult: *Versions, errResult: error) {
 	/**
 	 * Special case: gopkg.in/macaroon-bakery.v2-unstable
 	 * does not use the v2 tags (those are for macaroon-bakery.v2).
 	 * It has no possible tags at all.
 	 */
-	if strings.HasPrefix(r.modPath, "gopkg.in/") && strings.HasSuffix(r.modPath, "-unstable") {
-		return &Versions{}, nil
+	if (strings.HasPrefix(r.modPath, "gopkg.in/") && strings.HasSuffix(r.modPath, "-unstable")) {
+		return &Versions{}, null
 	}
-
-	p := prefix
-	if r.codeDir != "" {
+	var p = prefix
+	if (r.codeDir != "") {
 		p = r.codeDir + "/" + p
 	}
-	tags, err := r.code.Tags(ctx, p)
-	if err != nil {
-		return nil, &module.ModuleError{
+	var tags, err = r.code.Tags(ctx, p)
+	if (err != null) {
+		return null, &module.ModuleError{
 			Path: r.modPath,
 			Err:  err,
 		}
 	}
-	if tags.Origin != nil {
+	if (tags.Origin != null) {
 		tags.Origin.Subdir = r.codeDir
 	}
-
-	var list, incompatible []string
-	for _, tag := range tags.List {
-		if !strings.HasPrefix(tag.Name, p) {
+	var list: []string
+	var incompatible: []string
+	var tag: codehost.Tag
+	for (_, tag = range tags.List) {
+		if (!strings.HasPrefix(tag.Name, p)) {
 			continue
 		}
-		v := tag.Name
-		if r.codeDir != "" {
+		var v = tag.Name
+		if (r.codeDir != "") {
 			v = v[len(r.codeDir)+1:]
 		}
 		// Note: ./codehost/codehost.gk's isOriginTag knows about these conditions too.
 		// If these are relaxed, isOriginTag will need to be relaxed as well.
-		if v == "" || v != semver.Canonical(v) {
+		if (v == "" || v != semver.Canonical(v)) {
 			/**
 			 * Ignore non-canonical tags: Stat rewrites those to canonical
 			 * pseudo-versions. Note that we compare against semver.Canonical here
@@ -209,24 +208,22 @@ func (r *codeRepo) Versions(ctx context.Context, prefix string) (*Versions, erro
 			 */
 			continue
 		}
-		if module.IsPseudoVersion(v) {
+		if (module.IsPseudoVersion(v)) {
 			// Ignore tags that look like pseudo-versions: Stat rewrites those
 			// unambiguously to the underlying commit, and tagToVersion drops them.
 			continue
 		}
-
-		if err := module.CheckPathMajor(v, r.pathMajor); err != nil {
-			if r.codeDir == "" && r.pathMajor == "" && semver.Major(v) > "v1" {
+		var err = module.CheckPathMajor(v, r.pathMajor)
+		if (err != null) {
+			if (r.codeDir == "" && r.pathMajor == "" && semver.Major(v) > "v1") {
 				incompatible = append(incompatible, v)
 			}
 			continue
 		}
-
 		list = append(list, v)
 	}
 	semver.Sort(list)
 	semver.Sort(incompatible)
-
 	return r.appendIncompatibleVersions(ctx, tags.Origin, list, incompatible)
 }
 
@@ -239,36 +236,34 @@ func (r *codeRepo) Versions(ctx context.Context, prefix string) (*Versions, erro
  *
  * Both list and incompatible must be sorted in semantic order.
  */
-func (r *codeRepo) appendIncompatibleVersions(ctx context.Context, origin *codehost.Origin, list, incompatible []string) (*Versions, error) {
-	versions := &Versions{
+func (r: *CodeRepo) appendIncompatibleVersions(ctx: context.Context, origin: *codehost.Origin, list: []string, incompatible: []string): (outResult: *Versions, errResult: error) {
+	var versions = &Versions{
 		Origin: origin,
 		List:   list,
 	}
-	if len(incompatible) == 0 || r.pathMajor != "" {
+	if (len(incompatible) == 0 || r.pathMajor != "") {
 		// No +incompatible versions are possible, so no need to check them.
-		return versions, nil
+		return versions, null
 	}
-
-	versionHasGoMod := func(v string) (bool, error) {
-		_, err := r.code.ReadFile(ctx, v, "go.mod", codehost.MaxGoMod)
-		if err == nil {
-			return true, nil
+	var versionHasGoMod = func(v: string): (okResult: boolean, errResult: error) {
+		var _, err = r.code.ReadFile(ctx, v, "go.mod", codehost.MaxGoMod)
+		if (err == null) {
+			return true, null
 		}
-		if !os.IsNotExist(err) {
+		if (!os.IsNotExist(err)) {
 			return false, &module.ModuleError{
 				Path: r.modPath,
 				Err:  err,
 			}
 		}
-		return false, nil
+		return false, null
 	}
-
-	if len(list) > 0 {
-		ok, err := versionHasGoMod(list[len(list)-1])
-		if err != nil {
-			return nil, err
+	if (len(list) > 0) {
+		var ok, err = versionHasGoMod(list[len(list)-1])
+		if (err != null) {
+			return null, err
 		}
-		if ok {
+		if (ok) {
 			/**
 			 * The latest compatible version has a go.mod file, so assume that all
 			 * subsequent versions do as well, and do not include any +incompatible
@@ -281,33 +276,32 @@ func (r *codeRepo) appendIncompatibleVersions(ctx context.Context, origin *codeh
 			 * github.com/libp2p/go-libp2p@v6.0.23), and (as of 2019-10-29) have no
 			 * concrete examples for which it is undesired.
 			 */
-			return versions, nil
+			return versions, null
 		}
 	}
-
 	var (
-		lastMajor         string
-		lastMajorHasGoMod bool
-	)
-	for i, v := range incompatible {
-		major := semver.Major(v)
+		lastMajor: string
+		lastMajorHasGoMod: boolean
 
-		if major != lastMajor {
-			rem := incompatible[i:]
-			j := sort.Search(len(rem), func(j int) bool {
+	)
+	var i: int
+	var v: string
+	for (i, v = range incompatible) {
+		var major = semver.Major(v)
+		if (major != lastMajor) {
+			var rem = incompatible[i:]
+			var j = sort.Search(len(rem), func(j: int): boolean {
 				return semver.Major(rem[j]) != major
 			})
-			latestAtMajor := rem[j-1]
-
-			var err error
+			var latestAtMajor = rem[j-1]
+			var err: error
 			lastMajor = major
 			lastMajorHasGoMod, err = versionHasGoMod(latestAtMajor)
-			if err != nil {
-				return nil, err
+			if (err != null) {
+				return null, err
 			}
 		}
-
-		if lastMajorHasGoMod {
+		if (lastMajorHasGoMod) {
 			/**
 			 * The latest release of this major version has a go.mod file, so it is
 			 * not allowed as +incompatible. It would be confusing to include some
@@ -324,20 +318,21 @@ func (r *codeRepo) appendIncompatibleVersions(ctx context.Context, origin *codeh
 		}
 		versions.List = append(versions.List, v+"+incompatible")
 	}
-
-	return versions, nil
+	return versions, null
 }
 
-func (r *codeRepo) Stat(ctx context.Context, rev string) (*RevInfo, error) {
-	if rev == "latest" {
+export Stat
+
+func (r: *CodeRepo) Stat(ctx: context.Context, rev: string): (outResult: *RevInfo, errResult: error) {
+	if (rev == "latest") {
 		return r.Latest(ctx)
 	}
-	codeRev := r.revToRev(rev)
-	info, err := r.code.Stat(ctx, codeRev)
-	if err != nil {
+	var codeRev = r.revToRev(rev)
+	var info, err = r.code.Stat(ctx, codeRev)
+	if (err != null) {
 		// Note: info may be non-nil to supply Origin for caching error.
-		var revInfo *RevInfo
-		if info != nil {
+		var revInfo: *RevInfo
+		if (info != null) {
 			revInfo = &RevInfo{
 				Origin:  info.Origin,
 				Version: rev,
@@ -354,13 +349,15 @@ func (r *codeRepo) Stat(ctx context.Context, rev string) (*RevInfo, error) {
 	return r.convert(ctx, info, rev)
 }
 
-func (r *codeRepo) Latest(ctx context.Context) (*RevInfo, error) {
-	info, err := r.code.Latest(ctx)
-	if err != nil {
-		if info != nil {
+export Latest
+
+func (r: *CodeRepo) Latest(ctx: context.Context): (outResult: *RevInfo, errResult: error) {
+	var info, err = r.code.Latest(ctx)
+	if (err != null) {
+		if (info != null) {
 			return &RevInfo{Origin: info.Origin}, err
 		}
-		return nil, err
+		return null, err
 	}
 	return r.convert(ctx, info, "")
 }
@@ -372,47 +369,46 @@ func (r *codeRepo) Latest(ctx context.Context) (*RevInfo, error) {
  * If statVers is a valid module version, it is used for the Version field.
  * Otherwise, the Version is derived from the passed-in info and recent tags.
  */
-func (r *codeRepo) convert(ctx context.Context, info *codehost.RevInfo, statVers string) (revInfo *RevInfo, err error) {
+func (r: *CodeRepo) convert(ctx: context.Context, info: *codehost.RevInfo, statVers: string): (revInfo: *RevInfo, err: error) {
 	defer func() {
-		if info.Origin == nil {
+		if (info.Origin == null) {
 			return
 		}
-		if revInfo == nil {
+		if (revInfo == null) {
 			revInfo = new(RevInfo)
-		} else if revInfo.Origin != nil {
+		} else if (revInfo.Origin != null) {
 			panic("internal error: RevInfo Origin unexpectedly already populated")
 		}
 
-		origin := *info.Origin
+		var origin = *info.Origin
 		revInfo.Origin = &origin
 		origin.Subdir = r.codeDir
 
-		v := revInfo.Version
-		if module.IsPseudoVersion(v) && (v != statVers || !strings.HasPrefix(v, "v0.0.0-")) {
+		var v = revInfo.Version
+		if (module.IsPseudoVersion(v) && (v != statVers || !strings.HasPrefix(v, "v0.0.0-"))) {
 			// Add tags that are relevant to pseudo-version calculation to origin.
-			prefix := r.codeDir
-			if prefix != "" {
+			var prefix = r.codeDir
+			if (prefix != "") {
 				prefix += "/"
 			}
-			if r.pathMajor != "" { // "/v2" or "/.v2"
+			if (r.pathMajor != "") { // "/v2" or "/.v2"
 				prefix += r.pathMajor[1:] + "." // += "v2."
 			}
-			tags, tagsErr := r.code.Tags(ctx, prefix)
-			if tagsErr != nil {
-				revInfo.Origin = nil
-				if err == nil {
+			var tags, tagsErr = r.code.Tags(ctx, prefix)
+			if (tagsErr != null) {
+				revInfo.Origin = null
+				if (err == null) {
 					err = tagsErr
 				}
 			} else {
 				origin.TagPrefix = tags.Origin.TagPrefix
 				origin.TagSum = tags.Origin.TagSum
-				if tags.Origin.RepoSum != "" {
+				if (tags.Origin.RepoSum != "") {
 					origin.RepoSum = tags.Origin.RepoSum
 				}
 			}
 		}
 	}()
-
 	/**
 	 * If this is a plain tag (no dir/ prefix)
 	 * and the module path is unversioned,
@@ -422,9 +418,9 @@ func (r *codeRepo) convert(ctx context.Context, info *codehost.RevInfo, statVers
 	 * (If the version is +incompatible, then the go.mod file must not exist:
 	 * +incompatible is not an ongoing opt-out from semantic import versioning.)
 	 */
-	incompatibleOk := map[string]bool{}
-	canUseIncompatible := func(v string) bool {
-		if r.codeDir != "" || r.pathMajor != "" {
+	var incompatibleOk = map[string]boolean{}
+	var canUseIncompatible = func(v: string): boolean {
+		if (r.codeDir != "" || r.pathMajor != "") {
 			/**
 			 * A non-empty codeDir indicates a module within a subdirectory,
 			 * which necessarily has a go.mod file indicating the module boundary.
@@ -434,13 +430,13 @@ func (r *codeRepo) convert(ctx context.Context, info *codehost.RevInfo, statVers
 			return false
 		}
 
-		ok, seen := incompatibleOk[""]
-		if !seen {
-			_, errGoMod := r.code.ReadFile(ctx, info.Name, "go.mod", codehost.MaxGoMod)
-			ok = (errGoMod != nil)
+		var ok, seen = incompatibleOk[""]
+		if (!seen) {
+			var _, errGoMod = r.code.ReadFile(ctx, info.Name, "go.mod", codehost.MaxGoMod)
+			ok = (errGoMod != null)
 			incompatibleOk[""] = ok
 		}
-		if !ok {
+		if (!ok) {
 			// A go.mod file exists at the repo root.
 			return false
 		}
@@ -452,22 +448,21 @@ func (r *codeRepo) convert(ctx context.Context, info *codehost.RevInfo, statVers
 		 * it. Otherwise, if vN/go.mod exists, expect that release tags for that
 		 * major version are intended for the vN module.
 		 */
-		if v != "" && !strings.HasSuffix(statVers, "+incompatible") {
-			major := semver.Major(v)
+		if (v != "" && !strings.HasSuffix(statVers, "+incompatible")) {
+			var major = semver.Major(v)
 			ok, seen = incompatibleOk[major]
-			if !seen {
-				_, errGoModSub := r.code.ReadFile(ctx, info.Name, path.Join(major, "go.mod"), codehost.MaxGoMod)
-				ok = (errGoModSub != nil)
+			if (!seen) {
+				var _, errGoModSub = r.code.ReadFile(ctx, info.Name, path.Join(major, "go.mod"), codehost.MaxGoMod)
+				ok = (errGoModSub != null)
 				incompatibleOk[major] = ok
 			}
-			if !ok {
+			if (!ok) {
 				return false
 			}
 		}
 
 		return true
 	}
-
 	/**
 	 * checkCanonical verifies that the canonical version v is compatible with the
 	 * module path represented by r, adding a "+incompatible" suffix if needed.
@@ -475,7 +470,7 @@ func (r *codeRepo) convert(ctx context.Context, info *codehost.RevInfo, statVers
 	 * If statVers is also canonical, checkCanonical also verifies that v is
 	 * either statVers or statVers with the added "+incompatible" suffix.
 	 */
-	checkCanonical := func(v string) (*RevInfo, error) {
+	var checkCanonical = func(v: string): (outResult: *RevInfo, errResult: error) {
 		/**
 		 * If r.codeDir is non-empty, then the go.mod file must exist: the module
 		 * author — not the module consumer, — gets to decide how to carve up the repo
@@ -488,20 +483,20 @@ func (r *codeRepo) convert(ctx context.Context, info *codehost.RevInfo, statVers
 		 * r.Stat will correctly return a notExistError if the go.mod location or
 		 * declared module path doesn't match.
 		 */
-		_, _, _, err := r.findDir(ctx, v)
-		if err != nil {
+		var _, _, _, err = r.findDir(ctx, v)
+		if (err != null) {
 			// TODO: It would be nice to return an error like "not a module".
 			// Right now we return "missing go.mod", which is a little confusing.
-			return nil, &module.ModuleError{
+			return null, &module.ModuleError{
 				Path: r.modPath,
 				Err: &module.InvalidVersionError{
 					Version: v,
-					Err:     notExistError{err: err},
+					Err:     NotExistError{err: err},
 				},
 			}
 		}
 
-		invalidf := func(format string, args ...any) error {
+		var invalidf = func(format: string, args: ...any): error {
 			return &module.ModuleError{
 				Path: r.modPath,
 				Err: &module.InvalidVersionError{
@@ -517,33 +512,34 @@ func (r *codeRepo) convert(ctx context.Context, info *codehost.RevInfo, statVers
 		 * (which depends on whether it has an explicit go.mod file).
 		 */
 
-		if v == strings.TrimSuffix(statVers, "+incompatible") {
+		if (v == strings.TrimSuffix(statVers, "+incompatible")) {
 			v = statVers
 		}
-		base := strings.TrimSuffix(v, "+incompatible")
-		var errIncompatible error
-		if !module.MatchPathMajor(base, r.pathMajor) {
-			if canUseIncompatible(base) {
+		var base = strings.TrimSuffix(v, "+incompatible")
+		var errIncompatible: error
+		if (!module.MatchPathMajor(base, r.pathMajor)) {
+			if (canUseIncompatible(base)) {
 				v = base + "+incompatible"
 			} else {
-				if r.pathMajor != "" {
+				if (r.pathMajor != "") {
 					errIncompatible = invalidf("module path includes a major version suffix, so major version must match")
 				} else {
 					errIncompatible = invalidf("module contains a go.mod file, so module path must match major version (%q)", path.Join(r.pathPrefix, semver.Major(v)))
 				}
 			}
-		} else if strings.HasSuffix(v, "+incompatible") {
+		} else if (strings.HasSuffix(v, "+incompatible")) {
 			errIncompatible = invalidf("+incompatible suffix not allowed: major version %s is compatible", semver.Major(v))
 		}
 
-		if statVers != "" && statVers == module.CanonicalVersion(statVers) {
+		if (statVers != "" && statVers == module.CanonicalVersion(statVers)) {
 			/**
 			 * Since the caller-requested version is canonical, it would be very
 			 * confusing to resolve it to anything but itself, possibly with a
 			 * "+incompatible" suffix. Error out explicitly.
 			 */
-			if statBase := strings.TrimSuffix(statVers, "+incompatible"); statBase != base {
-				return nil, &module.ModuleError{
+			var statBase = strings.TrimSuffix(statVers, "+incompatible")
+			if (statBase != base) {
+				return null, &module.ModuleError{
 					Path: r.modPath,
 					Err: &module.InvalidVersionError{
 						Version: statVers,
@@ -553,8 +549,8 @@ func (r *codeRepo) convert(ctx context.Context, info *codehost.RevInfo, statVers
 			}
 		}
 
-		if errIncompatible != nil {
-			return nil, errIncompatible
+		if (errIncompatible != null) {
+			return null, errIncompatible
 		}
 
 		return &RevInfo{
@@ -562,12 +558,10 @@ func (r *codeRepo) convert(ctx context.Context, info *codehost.RevInfo, statVers
 			Short:   info.Short,
 			Time:    info.Time,
 			Version: v,
-		}, nil
+		}, null
 	}
-
 	// Determine version.
-
-	if module.IsPseudoVersion(statVers) {
+	if (module.IsPseudoVersion(statVers)) {
 		/**
 		 * Validate the go.mod location and major version before
 		 * we check for an ancestor tagged with the pseudo-version base.
@@ -577,76 +571,75 @@ func (r *codeRepo) convert(ctx context.Context, info *codehost.RevInfo, statVers
 		 * require downloading a (potentially more expensive) full history.
 		 */
 		revInfo, err = checkCanonical(statVers)
-		if err != nil {
+		if (err != null) {
 			return revInfo, err
 		}
-		if err := r.validatePseudoVersion(ctx, info, statVers); err != nil {
-			return nil, err
+		var err = r.validatePseudoVersion(ctx, info, statVers)
+		if (err != null) {
+			return null, err
 		}
-		return revInfo, nil
+		return revInfo, null
 	}
-
 	/**
 	 * statVers is not a pseudo-version, so we need to either resolve it to a
 	 * canonical version or verify that it is already a canonical tag
 	 * (not a branch).
 	 */
-
 	// Derive or verify a version from a code repo tag.
 	// Tag must have a prefix matching codeDir.
-	tagPrefix := ""
-	if r.codeDir != "" {
+	var tagPrefix = ""
+	if (r.codeDir != "") {
 		tagPrefix = r.codeDir + "/"
 	}
-
-	isRetracted, err := r.retractedVersions(ctx)
-	if err != nil {
-		isRetracted = func(string) bool { return false }
+	var isRetracted, err_1 = r.retractedVersions(ctx)
+	err = err_1
+	if (err != null) {
+		isRetracted = func(_: string): boolean { return false }
 	}
-
 	/**
 	 * tagToVersion returns the version obtained by trimming tagPrefix from tag.
 	 * If the tag is invalid, retracted, or a pseudo-version, tagToVersion returns
 	 * an empty version.
 	 */
-	tagToVersion := func(tag string) (v string, tagIsCanonical bool) {
-		if !strings.HasPrefix(tag, tagPrefix) {
+	var tagToVersion = func(tag: string): (v: string, tagIsCanonical: boolean) {
+		if (!strings.HasPrefix(tag, tagPrefix)) {
 			return "", false
 		}
-		trimmed := tag[len(tagPrefix):]
+		var trimmed = tag[len(tagPrefix):]
 		// Tags that look like pseudo-versions would be confusing. Ignore them.
-		if module.IsPseudoVersion(tag) {
+		if (module.IsPseudoVersion(tag)) {
 			return "", false
 		}
 
 		v = semver.Canonical(trimmed) // Not module.Canonical: we don't want to pick up an explicit "+incompatible" suffix from the tag.
-		if v == "" || !strings.HasPrefix(trimmed, v) {
+		if (v == "" || !strings.HasPrefix(trimmed, v)) {
 			return "", false // Invalid or incomplete version (just vX or vX.Y).
 		}
-		if v == trimmed {
+		if (v == trimmed) {
 			tagIsCanonical = true
 		}
 		return v, tagIsCanonical
 	}
-
 	// If the VCS gave us a valid version, use that.
-	if v, tagIsCanonical := tagToVersion(info.Version); tagIsCanonical {
-		if info, err := checkCanonical(v); err == nil {
+	var v, tagIsCanonical = tagToVersion(info.Version)
+	if (tagIsCanonical) {
+		var info, err = checkCanonical(v)
+		if (err == null) {
 			return info, err
 		}
 	}
-
 	// Look through the tags on the revision for either a usable canonical version
 	// or an appropriate base for a pseudo-version.
 	var (
-		highestCanonical string
-		pseudoBase       string
+		highestCanonical: string
+		pseudoBase: string
 	)
-	for _, pathTag := range info.Tags {
-		v, tagIsCanonical := tagToVersion(pathTag)
-		if statVers != "" && semver.Compare(v, statVers) == 0 {
+	var pathTag: string
+	for (_, pathTag = range info.Tags) {
+		var v, tagIsCanonical = tagToVersion(pathTag)
+		if (statVers != "" && semver.Compare(v, statVers) == 0) {
 			// The tag is equivalent to the version requested by the user.
-			if tagIsCanonical {
+			if (tagIsCanonical) {
 				/**
 				 * This tag is the canonical form of the requested version,
 				 * not some other form with extra build metadata.
@@ -672,45 +665,42 @@ func (r *codeRepo) convert(ctx context.Context, info *codehost.RevInfo, statVers
 		}
 		// Save the highest non-retracted canonical tag for the revision.
 		// If we don't find a better match, we'll use it as the canonical version.
-		if tagIsCanonical && semver.Compare(highestCanonical, v) < 0 && !isRetracted(v) {
-			if module.MatchPathMajor(v, r.pathMajor) || canUseIncompatible(v) {
+		if (tagIsCanonical && semver.Compare(highestCanonical, v) < 0 && !isRetracted(v)) {
+			if (module.MatchPathMajor(v, r.pathMajor) || canUseIncompatible(v)) {
 				highestCanonical = v
 			}
 		}
 	}
-
 	// If we found a valid canonical tag for the revision, return it.
 	// Even if we found a good pseudo-version base, a canonical version is better.
-	if highestCanonical != "" {
+	if (highestCanonical != "") {
 		return checkCanonical(highestCanonical)
 	}
-
 	/**
 	 * Find the highest tagged version in the revision's history, subject to
 	 * major version and +incompatible constraints. Use that version as the
 	 * pseudo-version base so that the pseudo-version sorts higher. Ignore
 	 * retracted versions.
 	 */
-	tagAllowed := func(tag string) bool {
-		v, _ := tagToVersion(tag)
-		if v == "" {
+	var tagAllowed = func(tag: string): boolean {
+		var v, _ = tagToVersion(tag)
+		if (v == "") {
 			return false
 		}
-		if !module.MatchPathMajor(v, r.pathMajor) && !canUseIncompatible(v) {
+		if (!module.MatchPathMajor(v, r.pathMajor) && !canUseIncompatible(v)) {
 			return false
 		}
 		return !isRetracted(v)
 	}
-	if pseudoBase == "" {
-		tag, err := r.code.RecentTag(ctx, info.Name, tagPrefix, tagAllowed)
-		if err != nil && !errors.Is(err, errors.ErrUnsupported) {
-			return nil, err
+	if (pseudoBase == "") {
+		var tag, err = r.code.RecentTag(ctx, info.Name, tagPrefix, tagAllowed)
+		if (err != null && !errors.Is(err, errors.ErrUnsupported)) {
+			return null, err
 		}
-		if tag != "" {
+		if (tag != "") {
 			pseudoBase, _ = tagToVersion(tag)
 		}
 	}
-
 	return checkCanonical(module.PseudoVersion(r.pseudoMajor, pseudoBase, info.Time, info.Short))
 }
 
@@ -725,46 +715,49 @@ func (r *codeRepo) convert(ctx context.Context, info *codehost.RevInfo, statVers
  * Fortunately, many pseudo-versions — such as those for untagged repositories —
  * have trivial bases!
  */
-func (r *codeRepo) validatePseudoVersion(ctx context.Context, info *codehost.RevInfo, version string) (err error) {
+func (r: *CodeRepo) validatePseudoVersion(ctx: context.Context, info: *codehost.RevInfo, version: string): (err: error) {
 	defer func() {
-		if err != nil {
-			if _, ok := err.(*module.ModuleError); !ok {
-				if _, ok := err.(*module.InvalidVersionError); !ok {
+		if (err != null) {
+			var _, ok = err.(*module.ModuleError)
+			if (!ok) {
+				var _, ok = err.(*module.InvalidVersionError)
+				if (!ok) {
 					err = &module.InvalidVersionError{Version: version, Pseudo: true, Err: err}
 				}
 				err = &module.ModuleError{Path: r.modPath, Err: err}
 			}
 		}
 	}()
-
-	rev, err := module.PseudoVersionRev(version)
-	if err != nil {
+	var rev, err_2 = module.PseudoVersionRev(version)
+	err = err_2
+	if (err != null) {
 		return err
 	}
-	if rev != info.Short {
-		switch {
-		case strings.HasPrefix(rev, info.Short):
+	if (rev != info.Short) {
+		switch () {
+		case strings.HasPrefix(rev, info.Short): {
 			return fmt.Errorf("revision is longer than canonical (expected %s)", info.Short)
-		case strings.HasPrefix(info.Short, rev):
+		}
+		case strings.HasPrefix(info.Short, rev): {
 			return fmt.Errorf("revision is shorter than canonical (expected %s)", info.Short)
-		default:
+		}
+		default: {
 			return fmt.Errorf("does not match short name of revision (expected %s)", info.Short)
 		}
+		}
 	}
-
-	t, err := module.PseudoVersionTime(version)
-	if err != nil {
+	var t, err_3 = module.PseudoVersionTime(version)
+	err = err_3
+	if (err != null) {
 		return err
 	}
-	if !t.Equal(info.Time.Truncate(time.Second)) {
+	if (!t.Equal(info.Time.Truncate(time.Second))) {
 		return fmt.Errorf("does not match version-control timestamp (expected %s)", info.Time.UTC().Format(module.PseudoVersionTimestampFormat))
 	}
-
-	tagPrefix := ""
-	if r.codeDir != "" {
+	var tagPrefix = ""
+	if (r.codeDir != "") {
 		tagPrefix = r.codeDir + "/"
 	}
-
 	/**
 	 * A pseudo-version should have a precedence just above its parent revisions,
 	 * and no higher. Otherwise, it would be possible for library authors to "pin"
@@ -783,19 +776,21 @@ func (r *codeRepo) validatePseudoVersion(ctx context.Context, info *codehost.Rev
 	 * know when the parent tags were added, and the highest-tagged parent may not
 	 * have existed when the pseudo-version was first resolved.
 	 */
-	base, err := module.PseudoVersionBase(strings.TrimSuffix(version, "+incompatible"))
-	if err != nil {
+	var base, err_4 = module.PseudoVersionBase(strings.TrimSuffix(version, "+incompatible"))
+	err = err_4
+	if (err != null) {
 		return err
 	}
-	if base == "" {
-		if r.pseudoMajor == "" && semver.Major(version) == "v1" {
+	if (base == "") {
+		if (r.pseudoMajor == "" && semver.Major(version) == "v1") {
 			return fmt.Errorf("major version without preceding tag must be v0, not v1")
 		}
-		return nil
+		return null
 	} else {
-		for _, tag := range info.Tags {
-			versionOnly := strings.TrimPrefix(tag, tagPrefix)
-			if versionOnly == base {
+		var tag: string
+		for (_, tag = range info.Tags) {
+			var versionOnly = strings.TrimPrefix(tag, tagPrefix)
+			if (versionOnly == base) {
 				/**
 				 * The base version is canonical, so if the version from the tag is
 				 * literally equal (not just equivalent), then the tag is canonical too.
@@ -815,52 +810,50 @@ func (r *codeRepo) validatePseudoVersion(ctx context.Context, info *codehost.Rev
 			}
 		}
 	}
-
-	tags, err := r.code.Tags(ctx, tagPrefix+base)
-	if err != nil {
+	var tags, err_5 = r.code.Tags(ctx, tagPrefix+base)
+	err = err_5
+	if (err != null) {
 		return err
 	}
-
-	var lastTag string // Prefer to log some real tag rather than a canonically-equivalent base.
-	ancestorFound := false
-	for _, tag := range tags.List {
-		versionOnly := strings.TrimPrefix(tag.Name, tagPrefix)
-		if semver.Compare(versionOnly, base) == 0 {
+	var lastTag: string // Prefer to log some real tag rather than a canonically-equivalent base.
+	var ancestorFound = false
+	var tag: codehost.Tag
+	for (_, tag = range tags.List) {
+		var versionOnly = strings.TrimPrefix(tag.Name, tagPrefix)
+		if (semver.Compare(versionOnly, base) == 0) {
 			lastTag = tag.Name
 			ancestorFound, err = r.code.DescendsFrom(ctx, info.Name, tag.Name)
-			if ancestorFound {
+			if (ancestorFound) {
 				break
 			}
 		}
 	}
-
-	if lastTag == "" {
+	if (lastTag == "") {
 		return fmt.Errorf("preceding tag (%s) not found", base)
 	}
-
-	if !ancestorFound {
-		if err != nil {
+	if (!ancestorFound) {
+		if (err != null) {
 			return err
 		}
-		rev, err := module.PseudoVersionRev(version)
-		if err != nil {
+		var rev, err = module.PseudoVersionRev(version)
+		if (err != null) {
 			return fmt.Errorf("not a descendent of preceding tag (%s)", lastTag)
 		}
 		return fmt.Errorf("revision %s is not a descendent of preceding tag (%s)", rev, lastTag)
 	}
-	return nil
+	return null
 }
 
-func (r *codeRepo) revToRev(rev string) string {
-	if semver.IsValid(rev) {
-		if module.IsPseudoVersion(rev) {
-			r, _ := module.PseudoVersionRev(rev)
+func (r: *CodeRepo) revToRev(rev: string): string {
+	if (semver.IsValid(rev)) {
+		if (module.IsPseudoVersion(rev)) {
+			var r, _ = module.PseudoVersionRev(rev)
 			return r
 		}
-		if semver.Build(rev) == "+incompatible" {
+		if (semver.Build(rev) == "+incompatible") {
 			rev = rev[:len(rev)-len("+incompatible")]
 		}
-		if r.codeDir == "" {
+		if (r.codeDir == "") {
 			return rev
 		}
 		return r.codeDir + "/" + rev
@@ -868,8 +861,8 @@ func (r *codeRepo) revToRev(rev string) string {
 	return rev
 }
 
-func (r *codeRepo) versionToRev(version string) (rev string, err error) {
-	if !semver.IsValid(version) {
+func (r: *CodeRepo) versionToRev(version: string): (rev: string, err: error) {
+	if (!semver.IsValid(version)) {
 		return "", &module.ModuleError{
 			Path: r.modPath,
 			Err: &module.InvalidVersionError{
@@ -878,7 +871,7 @@ func (r *codeRepo) versionToRev(version string) (rev string, err error) {
 			},
 		}
 	}
-	return r.revToRev(version), nil
+	return r.revToRev(version), null
 }
 
 /**
@@ -887,24 +880,22 @@ func (r *codeRepo) versionToRev(version string) (rev string, err error) {
  * If r.pathMajor is non-empty, this can be either r.codeDir or — if a go.mod
  * file exists — r.codeDir/r.pathMajor[1:].
  */
-func (r *codeRepo) findDir(ctx context.Context, version string) (rev, dir string, gomod []byte, err error) {
+func (r: *CodeRepo) findDir(ctx: context.Context, version: string): (rev: string, dir: string, gomod: []byte, err: error) {
 	rev, err = r.versionToRev(version)
-	if err != nil {
-		return "", "", nil, err
+	if (err != null) {
+		return "", "", null, err
 	}
-
 	// Load info about go.mod but delay consideration
 	// (except I/O error) until we rule out v2/go.mod.
-	file1 := path.Join(r.codeDir, "go.mod")
-	gomod1, err1 := r.code.ReadFile(ctx, rev, file1, codehost.MaxGoMod)
-	if err1 != nil && !os.IsNotExist(err1) {
-		return "", "", nil, fmt.Errorf("reading %s/%s at revision %s: %v", r.codeRoot, file1, rev, err1)
+	var file1 = path.Join(r.codeDir, "go.mod")
+	var gomod1, err1 = r.code.ReadFile(ctx, rev, file1, codehost.MaxGoMod)
+	if (err1 != null && !os.IsNotExist(err1)) {
+		return "", "", null, fmt.Errorf("reading %s/%s at revision %s: %v", r.codeRoot, file1, rev, err1)
 	}
-	mpath1 := modfile.ModulePath(gomod1)
-	found1 := err1 == nil && (isMajor(mpath1, r.pathMajor) || r.canReplaceMismatchedVersionDueToBug(mpath1))
-
-	var file2 string
-	if r.pathMajor != "" && r.codeRoot != r.modPath && !strings.HasPrefix(r.pathMajor, ".") {
+	var mpath1 = modfile.ModulePath(gomod1)
+	var found1 = err1 == null && (isMajor(mpath1, r.pathMajor) || r.canReplaceMismatchedVersionDueToBug(mpath1))
+	var file2: string
+	if (r.pathMajor != "" && r.codeRoot != r.modPath && !strings.HasPrefix(r.pathMajor, ".")) {
 		/**
 		 * Suppose pathMajor is "/v2".
 		 * Either go.mod should claim v2 and v2/go.mod should not exist,
@@ -914,63 +905,61 @@ func (r *codeRepo) findDir(ctx context.Context, version string) (rev, dir string
 		 * the real module, found at a different path, usable only in
 		 * a replace directive.
 		 */
-		dir2 := path.Join(r.codeDir, r.pathMajor[1:])
+		var dir2 = path.Join(r.codeDir, r.pathMajor[1:])
 		file2 = path.Join(dir2, "go.mod")
-		gomod2, err2 := r.code.ReadFile(ctx, rev, file2, codehost.MaxGoMod)
-		if err2 != nil && !os.IsNotExist(err2) {
-			return "", "", nil, fmt.Errorf("reading %s/%s at revision %s: %v", r.codeRoot, file2, rev, err2)
+		var gomod2, err2 = r.code.ReadFile(ctx, rev, file2, codehost.MaxGoMod)
+		if (err2 != null && !os.IsNotExist(err2)) {
+			return "", "", null, fmt.Errorf("reading %s/%s at revision %s: %v", r.codeRoot, file2, rev, err2)
 		}
-		mpath2 := modfile.ModulePath(gomod2)
-		found2 := err2 == nil && isMajor(mpath2, r.pathMajor)
-
-		if found1 && found2 {
-			return "", "", nil, fmt.Errorf("%s/%s and ...%s/go.mod both have ...%s module paths at revision %s", r.pathPrefix, file1, r.pathMajor, r.pathMajor, rev)
+		var mpath2 = modfile.ModulePath(gomod2)
+		var found2 = err2 == null && isMajor(mpath2, r.pathMajor)
+		if (found1 && found2) {
+			return "", "", null, fmt.Errorf("%s/%s and ...%s/go.mod both have ...%s module paths at revision %s", r.pathPrefix, file1, r.pathMajor, r.pathMajor, rev)
 		}
-		if found2 {
-			return rev, dir2, gomod2, nil
+		if (found2) {
+			return rev, dir2, gomod2, null
 		}
-		if err2 == nil {
-			if mpath2 == "" {
-				return "", "", nil, fmt.Errorf("%s/%s is missing module path at revision %s", r.codeRoot, file2, rev)
+		if (err2 == null) {
+			if (mpath2 == "") {
+				return "", "", null, fmt.Errorf("%s/%s is missing module path at revision %s", r.codeRoot, file2, rev)
 			}
-			return "", "", nil, fmt.Errorf("%s/%s has non-...%s module path %q at revision %s", r.codeRoot, file2, r.pathMajor, mpath2, rev)
+			return "", "", null, fmt.Errorf("%s/%s has non-...%s module path %q at revision %s", r.codeRoot, file2, r.pathMajor, mpath2, rev)
 		}
 	}
-
 	// Not v2/go.mod, so it's either go.mod or nothing. Which is it?
-	if found1 {
+	if (found1) {
 		// Explicit go.mod with matching major version ok.
-		return rev, r.codeDir, gomod1, nil
+		return rev, r.codeDir, gomod1, null
 	}
-	if err1 == nil {
+	if (err1 == null) {
 		// Explicit go.mod with non-matching major version disallowed.
-		suffix := ""
-		if file2 != "" {
+		var suffix = ""
+		if (file2 != "") {
 			suffix = fmt.Sprintf(" (and ...%s/go.mod does not exist)", r.pathMajor)
 		}
-		if mpath1 == "" {
-			return "", "", nil, fmt.Errorf("%s is missing module path%s at revision %s", file1, suffix, rev)
+		if (mpath1 == "") {
+			return "", "", null, fmt.Errorf("%s is missing module path%s at revision %s", file1, suffix, rev)
 		}
-		if r.pathMajor != "" { // ".v1", ".v2" for gopkg.in
-			return "", "", nil, fmt.Errorf("%s has non-...%s module path %q%s at revision %s", file1, r.pathMajor, mpath1, suffix, rev)
+		if (r.pathMajor != "") {
+			// ".v1", ".v2" for gopkg.in
+			return "", "", null, fmt.Errorf("%s has non-...%s module path %q%s at revision %s", file1, r.pathMajor, mpath1, suffix, rev)
 		}
-		if _, _, ok := module.SplitPathVersion(mpath1); !ok {
-			return "", "", nil, fmt.Errorf("%s has malformed module path %q%s at revision %s", file1, mpath1, suffix, rev)
+		var _, _, ok = module.SplitPathVersion(mpath1)
+		if (!ok) {
+			return "", "", null, fmt.Errorf("%s has malformed module path %q%s at revision %s", file1, mpath1, suffix, rev)
 		}
-		return "", "", nil, fmt.Errorf("%s has post-%s module path %q%s at revision %s", file1, semver.Major(version), mpath1, suffix, rev)
+		return "", "", null, fmt.Errorf("%s has post-%s module path %q%s at revision %s", file1, semver.Major(version), mpath1, suffix, rev)
 	}
-
-	if r.codeDir == "" && (r.pathMajor == "" || strings.HasPrefix(r.pathMajor, ".")) {
+	if (r.codeDir == "" && (r.pathMajor == "" || strings.HasPrefix(r.pathMajor, "."))) {
 		// Implicit go.mod at root of repo OK for v0/v1 and for gopkg.in.
-		return rev, "", nil, nil
+		return rev, "", null, null
 	}
-
 	// Implicit go.mod below root of repo or at v2+ disallowed.
 	// Be clear about possibility of using either location for v2+.
-	if file2 != "" {
-		return "", "", nil, fmt.Errorf("missing %s/go.mod and ...%s/go.mod at revision %s", r.pathPrefix, r.pathMajor, rev)
+	if (file2 != "") {
+		return "", "", null, fmt.Errorf("missing %s/go.mod and ...%s/go.mod at revision %s", r.pathPrefix, r.pathMajor, rev)
 	}
-	return "", "", nil, fmt.Errorf("missing %s/go.mod at revision %s", r.pathPrefix, rev)
+	return "", "", null, fmt.Errorf("missing %s/go.mod at revision %s", r.pathPrefix, rev)
 }
 
 /**
@@ -978,30 +967,32 @@ func (r *codeRepo) findDir(ctx context.Context, version string) (rev, dir string
  * the major version(s) implied by pathMajor, or false if mpath has an invalid
  * version suffix.
  */
-func isMajor(mpath, pathMajor string) bool {
-	if mpath == "" {
+func isMajor(mpath: string, pathMajor: string): boolean {
+	if (mpath == "") {
 		// If we don't have a path, we don't know what version(s) it is compatible with.
 		return false
 	}
-	_, mpathMajor, ok := module.SplitPathVersion(mpath)
-	if !ok {
+	var _, mpathMajor, ok = module.SplitPathVersion(mpath)
+	if (!ok) {
 		// An invalid module path is not compatible with any version.
 		return false
 	}
-	if pathMajor == "" {
+	if (pathMajor == "") {
 		/**
 		 * All of the valid versions for a gopkg.in module that requires major
 		 * version v0 or v1 are compatible with the "v0 or v1" implied by an empty
 		 * pathMajor.
 		 */
-		switch module.PathMajorPrefix(mpathMajor) {
-		case "", "v0", "v1":
+		switch (module.PathMajorPrefix(mpathMajor)) {
+		case "", "v0", "v1": {
 			return true
-		default:
+		}
+		default: {
 			return false
 		}
+		}
 	}
-	if mpathMajor == "" {
+	if (mpathMajor == "") {
 		/**
 		 * Even if pathMajor is ".v0" or ".v1", we can't be sure that a module
 		 * without a suffix is tagged appropriately. Besides, we don't expect clones
@@ -1025,47 +1016,48 @@ func isMajor(mpath, pathMajor string) bool {
  * could replace versions of mpath with otherwise-mismatched major versions
  * due to a historical bug in the Gecko command (github.com/TheKingDevs/gecko/issue/34254).
  */
-func (r *codeRepo) canReplaceMismatchedVersionDueToBug(mpath string) bool {
+func (r: *CodeRepo) canReplaceMismatchedVersionDueToBug(mpath: string): boolean {
 	// The bug caused us to erroneously accept unversioned paths as replacements
 	// for versioned gopkg.in paths.
-	unversioned := r.pathMajor == ""
-	replacingGopkgIn := strings.HasPrefix(mpath, "gopkg.in/")
+	var unversioned = r.pathMajor == ""
+	var replacingGopkgIn = strings.HasPrefix(mpath, "gopkg.in/")
 	return unversioned && replacingGopkgIn
 }
 
-func (r *codeRepo) GoMod(ctx context.Context, version string) (data []byte, err error) {
-	if version != module.CanonicalVersion(version) {
-		return nil, fmt.Errorf("version %s is not canonical", version)
-	}
+export GoMod
 
-	if module.IsPseudoVersion(version) {
+func (r: *CodeRepo) GoMod(ctx: context.Context, version: string): (data: []byte, err: error) {
+	if (version != module.CanonicalVersion(version)) {
+		return null, fmt.Errorf("version %s is not canonical", version)
+	}
+	if (module.IsPseudoVersion(version)) {
 		/**
 		 * findDir ignores the metadata encoded in a pseudo-version,
 		 * only using the revision at the end.
 		 * Invoke Stat to verify the metadata explicitly so we don't return
 		 * a bogus file for an invalid version.
 		 */
-		_, err := r.Stat(ctx, version)
-		if err != nil {
-			return nil, err
+		var _, err = r.Stat(ctx, version)
+		if (err != null) {
+			return null, err
 		}
 	}
-
-	rev, dir, gomod, err := r.findDir(ctx, version)
-	if err != nil {
-		return nil, err
+	var rev, dir, gomod, err_6 = r.findDir(ctx, version)
+	err = err_6
+	if (err != null) {
+		return null, err
 	}
-	if gomod != nil {
-		return gomod, nil
+	if (gomod != null) {
+		return gomod, null
 	}
 	data, err = r.code.ReadFile(ctx, rev, path.Join(dir, "go.mod"), codehost.MaxGoMod)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return LegacyGoMod(r.modPath), nil
+	if (err != null) {
+		if (os.IsNotExist(err)) {
+			return LegacyGoMod(r.modPath), null
 		}
-		return nil, err
+		return null, err
 	}
-	return data, nil
+	return data, null
 }
 
 /**
@@ -1080,19 +1072,22 @@ func (r *codeRepo) GoMod(ctx context.Context, version string) (data []byte, err 
  * for dependencies in the middle of a build, impossible to
  * correct. So we stopped.
  */
-func LegacyGoMod(modPath string) []byte {
-	return fmt.Appendf(nil, "module %s\n", modfile.AutoQuote(modPath))
+export LegacyGoMod
+
+func LegacyGoMod(modPath: string): []byte {
+	return fmt.Appendf(null, "module %s\n", modfile.AutoQuote(modPath))
 }
 
-func (r *codeRepo) retractedVersions(ctx context.Context) (func(string) bool, error) {
-	vs, err := r.Versions(ctx, "")
-	if err != nil {
-		return nil, err
+func (r: *CodeRepo) retractedVersions(ctx: context.Context): (outResult: func(_: string): boolean, errResult: error) {
+	var vs, err = r.Versions(ctx, "")
+	if (err != null) {
+		return null, err
 	}
-	versions := vs.List
-
-	for i, v := range versions {
-		if strings.HasSuffix(v, "+incompatible") {
+	var versions = vs.List
+	var i: int
+	var v: string
+	for (i, v = range versions) {
+		if (strings.HasSuffix(v, "+incompatible")) {
 			/**
 			 * We're looking for the latest release tag that may list retractions in a
 			 * go.mod file. +incompatible versions necessarily do not, and they start
@@ -1103,203 +1098,278 @@ func (r *codeRepo) retractedVersions(ctx context.Context) (func(string) bool, er
 			break
 		}
 	}
-	if len(versions) == 0 {
-		return func(string) bool { return false }, nil
+	if (len(versions) == 0) {
+		return func(_: string): boolean { return false }, null
 	}
-
-	var highest string
-	for i := len(versions) - 1; i >= 0; i-- {
-		v := versions[i]
-		if semver.Prerelease(v) == "" {
+	var highest: string
+	i = len(versions) - 1
+	for (; i >= 0; i--) {
+		var v = versions[i]
+		if (semver.Prerelease(v) == "") {
 			highest = v
 			break
 		}
 	}
-	if highest == "" {
+	if (highest == "") {
 		highest = versions[len(versions)-1]
 	}
-
-	data, err := r.GoMod(ctx, highest)
-	if err != nil {
-		return nil, err
+	var data, err_7 = r.GoMod(ctx, highest)
+	err = err_7
+	if (err != null) {
+		return null, err
 	}
-	f, err := modfile.ParseLax("go.mod", data, nil)
-	if err != nil {
-		return nil, err
+	var f, err_8 = modfile.ParseLax("go.mod", data, null)
+	err = err_8
+	if (err != null) {
+		return null, err
 	}
-	retractions := make([]modfile.VersionInterval, 0, len(f.Retract))
-	for _, r := range f.Retract {
-		retractions = append(retractions, r.VersionInterval)
+	var retractions = make([]modfile.VersionInterval, 0, len(f.Retract))
+	var retract: *modfile.Retract
+	for (_, retract = range f.Retract) {
+		retractions = append(retractions, retract.VersionInterval)
 	}
-
-	return func(v string) bool {
-		for _, r := range retractions {
-			if semver.Compare(r.Low, v) <= 0 && semver.Compare(v, r.High) <= 0 {
+	return func(v: string): boolean {
+		var r: modfile.VersionInterval
+		for (_, r = range retractions) {
+			if (semver.Compare(r.Low, v) <= 0 && semver.Compare(v, r.High) <= 0) {
 				return true
 			}
 		}
 		return false
-	}, nil
+	}, null
 }
 
-func (r *codeRepo) Zip(ctx context.Context, dst io.Writer, version string) error {
-	if version != module.CanonicalVersion(version) {
+export Zip
+
+func (r: *CodeRepo) Zip(ctx: context.Context, dst: io.Writer, version: string): error {
+	if (version != module.CanonicalVersion(version)) {
 		return fmt.Errorf("version %s is not canonical", version)
 	}
-
-	if module.IsPseudoVersion(version) {
+	if (module.IsPseudoVersion(version)) {
 		/**
 		 * findDir ignores the metadata encoded in a pseudo-version,
 		 * only using the revision at the end.
 		 * Invoke Stat to verify the metadata explicitly so we don't return
 		 * a bogus file for an invalid version.
 		 */
-		_, err := r.Stat(ctx, version)
-		if err != nil {
+		var _, err = r.Stat(ctx, version)
+		if (err != null) {
 			return err
 		}
 	}
-
-	rev, subdir, _, err := r.findDir(ctx, version)
-	if err != nil {
+	var rev, subdir, _, err = r.findDir(ctx, version)
+	if (err != null) {
 		return err
 	}
-
-	if gomod, err := r.code.ReadFile(ctx, rev, filepath.Join(subdir, "go.mod"), codehost.MaxGoMod); err == nil {
-		goVers := gkver.GoModLookup(gomod, "go")
-		if gkver.Compare(goVers, gkver.Local()) > 0 {
-			return &gkver.TooNewError{What: r.ModulePath() + "@" + version, GoVersion: goVers}
+	var gomod, err_9 = r.code.ReadFile(ctx, rev, path.Join(subdir, "go.mod"), codehost.MaxGoMod)
+	err = err_9
+	if (err == null) {
+		var goVers = gover.GoModLookup(gomod, "go")
+		if (gover.Compare(goVers, gover.Local()) > 0) {
+			return &gover.TooNewError{What: r.ModulePath() + "@" + version, GoVersion: goVers}
 		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	} else if (!errors.Is(err, fs.ErrNotExist)) {
 		return err
 	}
-
-	dl, err := r.code.ReadZip(ctx, rev, subdir, codehost.MaxZipFile)
-	if err != nil {
+	var dl, err_10 = r.code.ReadZip(ctx, rev, subdir, codehost.MaxZipFile)
+	err = err_10
+	if (err != null) {
 		return err
 	}
 	defer dl.Close()
 	subdir = strings.Trim(subdir, "/")
-
 	// Spool to local file.
-	f, err := os.CreateTemp("", "go-codehost-")
-	if err != nil {
+	var f, err_11 = os.CreateTemp("", "go-codehost-")
+	err = err_11
+	if (err != null) {
 		dl.Close()
 		return err
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	maxSize := int64(codehost.MaxZipFile)
-	lr := &io.LimitedReader{R: dl, N: maxSize + 1}
-	if _, err := io.Copy(f, lr); err != nil {
+	var maxSize = int64(codehost.MaxZipFile)
+	var lr = &io.LimitedReader{R: dl, N: maxSize + 1}
+	var _, err_12 = io.Copy(f, lr)
+	err = err_12
+	if (err != null) {
 		dl.Close()
 		return err
 	}
 	dl.Close()
-	if lr.N <= 0 {
+	if (lr.N <= 0) {
 		return fmt.Errorf("downloaded zip file too large")
 	}
-	size := (maxSize + 1) - lr.N
-	if _, err := f.Seek(0, 0); err != nil {
+	var size = (maxSize + 1) - lr.N
+	var _, err_13 = f.Seek(0, 0)
+	err = err_13
+	if (err != null) {
 		return err
 	}
-
 	// Translate from zip file we have to zip file we want.
-	zr, err := zip.NewReader(f, size)
-	if err != nil {
+	var zr, err_14 = zip.NewReader(f, size)
+	err = err_14
+	if (err != null) {
 		return err
 	}
-
-	var files []modzip.File
-	if subdir != "" {
+	var files: []modzip.File
+	if (subdir != "") {
 		subdir += "/"
 	}
-	haveLICENSE := false
-	topPrefix := ""
-	for _, zf := range zr.File {
-		if topPrefix == "" {
-			i := strings.Index(zf.Name, "/")
-			if i < 0 {
+	var haveLICENSE = false
+	var topPrefix = ""
+	var zf: *zip.File
+	for (_, zf = range zr.File) {
+		if (topPrefix == "") {
+			var i = strings.Index(zf.Name, "/")
+			if (i < 0) {
 				return fmt.Errorf("missing top-level directory prefix")
 			}
 			topPrefix = zf.Name[:i+1]
 		}
-		var name string
-		var found bool
-		if name, found = strings.CutPrefix(zf.Name, topPrefix); !found {
+		var name: string
+		var found: boolean
+		var name_15, found_16 = strings.CutPrefix(zf.Name, topPrefix)
+		name = name_15
+		found = found_16
+		if (!found) {
 			return fmt.Errorf("zip file contains more than one top-level directory")
 		}
-
-		if name, found = strings.CutPrefix(name, subdir); !found {
+		var name_17, found_18 = strings.CutPrefix(name, subdir)
+		name = name_17
+		found = found_18
+		if (!found) {
 			continue
 		}
-
-		if name == "" || strings.HasSuffix(name, "/") {
+		if (name == "" || strings.HasSuffix(name, "/")) {
 			continue
 		}
-		files = append(files, zipFile{name: name, f: zf})
-		if name == "LICENSE" {
+		files = append(files, ZipFile{name: name, f: zf})
+		if (name == "LICENSE") {
 			haveLICENSE = true
 		}
 	}
-
-	if !haveLICENSE && subdir != "" {
-		data, err := r.code.ReadFile(ctx, rev, "LICENSE", codehost.MaxLICENSE)
-		if err == nil {
-			files = append(files, dataFile{name: "LICENSE", data: data})
+	if (!haveLICENSE && subdir != "") {
+		var data, err = r.code.ReadFile(ctx, rev, "LICENSE", codehost.MaxLICENSE)
+		if (err == null) {
+			files = append(files, DataFile{name: "LICENSE", data: data})
 		}
 	}
-
 	return modzip.Create(dst, module.Version{Path: r.modPath, Version: version}, files)
 }
 
-type zipFile struct {
-	name string
-	f    *zip.File
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported zipFile type, as before the migration.
+interface ZipFile {
+	name: string
+	f: *zip.File
 }
 
-func (f zipFile) Path() string                 { return f.name }
-func (f zipFile) Lstat() (fs.FileInfo, error)  { return f.f.FileInfo(), nil }
-func (f zipFile) Open() (io.ReadCloser, error) { return f.f.Open() }
+export Path
 
-type dataFile struct {
-	name string
-	data []byte
+func (f: ZipFile) Path(): string {
+	return f.name
 }
 
-func (f dataFile) Path() string                { return f.name }
-func (f dataFile) Lstat() (fs.FileInfo, error) { return dataFileInfo{f}, nil }
-func (f dataFile) Open() (io.ReadCloser, error) {
-	return io.NopCloser(bytes.NewReader(f.data)), nil
+export Lstat
+
+func (f: ZipFile) Lstat(): (outResult: fs.FileInfo, errResult: error) {
+	return f.f.FileInfo(), null
 }
 
-type dataFileInfo struct {
-	f dataFile
+export Open
+
+func (f: ZipFile) Open(): (outResult: io.ReadCloser, errResult: error) {
+	return f.f.Open()
 }
 
-func (fi dataFileInfo) Name() string       { return path.Base(fi.f.name) }
-func (fi dataFileInfo) Size() int64        { return int64(len(fi.f.data)) }
-func (fi dataFileInfo) Mode() fs.FileMode  { return 0644 }
-func (fi dataFileInfo) ModTime() time.Time { return time.Time{} }
-func (fi dataFileInfo) IsDir() bool        { return false }
-func (fi dataFileInfo) Sys() any           { return nil }
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported dataFile type, as before the migration.
+interface DataFile {
+	name: string
+	data: []byte
+}
 
-func (fi dataFileInfo) String() string {
+export Path
+
+func (f: DataFile) Path(): string {
+	return f.name
+}
+
+export Lstat
+
+func (f: DataFile) Lstat(): (outResult: fs.FileInfo, errResult: error) {
+	return DataFileInfo{f}, null
+}
+
+export Open
+
+func (f: DataFile) Open(): (outResult: io.ReadCloser, errResult: error) {
+	return io.NopCloser(bytes.NewReader(f.data)), null
+}
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported dataFileInfo type, as before the migration.
+interface DataFileInfo {
+	f: DataFile
+}
+
+export Name
+
+func (fi: DataFileInfo) Name(): string {
+	return path.Base(fi.f.name)
+}
+
+export Size
+
+func (fi: DataFileInfo) Size(): int64 {
+	return int64(len(fi.f.data))
+}
+
+export Mode
+
+func (fi: DataFileInfo) Mode(): fs.FileMode {
+	return 0644
+}
+
+export ModTime
+
+func (fi: DataFileInfo) ModTime(): time.Time {
+	return time.Time{}
+}
+
+export IsDir
+
+func (fi: DataFileInfo) IsDir(): boolean {
+	return false
+}
+
+export Sys
+
+func (fi: DataFileInfo) Sys(): any {
+	return null
+}
+
+export String
+
+func (fi: DataFileInfo) String(): string {
 	return fs.FormatFileInfo(fi)
 }
 
 // hasPathPrefix reports whether the path s begins with the
 // elements in prefix.
-func hasPathPrefix(s, prefix string) bool {
-	switch {
-	default:
+func hasPathPrefix(s: string, prefix: string): boolean {
+	switch () {
+	default: {
 		return false
-	case len(s) == len(prefix):
+	}
+	case len(s) == len(prefix): {
 		return s == prefix
-	case len(s) > len(prefix):
-		if prefix != "" && prefix[len(prefix)-1] == '/' {
+	}
+	case len(s) > len(prefix): {
+		if (prefix != "" && prefix[len(prefix)-1] == '/') {
 			return strings.HasPrefix(s, prefix)
 		}
 		return s[len(prefix)] == '/' && s[:len(prefix)] == prefix
+	}
 	}
 }

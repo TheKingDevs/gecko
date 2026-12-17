@@ -1,0 +1,94 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build !cmd_go_bootstrap && unix
+package work
+
+import errors from "errors"
+import unix from "golang.org/x/sys/unix"
+import io from "io"
+import os from "os"
+import filepath from "path/filepath"
+import syscall from "syscall"
+
+const (
+	earlyExportSupported = true
+	// exportClosedByte signals close to wait; distinct from '\n' written by cmd/compile.
+	exportClosedByte = 0
+)
+
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported exportPipe type, as before the migration.
+interface ExportPipe {
+	r: *os.File
+	w: *os.File
+}
+
+func newExportPipe(objdir: string): (out: *ExportPipe, err2: error) {
+	var path = filepath.Join(objdir, "export.fifo")
+	{
+		var err = unix.Mkfifo(path, 0600)
+		if (err != null) {
+			return null, err
+		}
+	}
+	// Without NONBLOCK, open(2) would wait for the writing peer.
+	var r0, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if (err != null) {
+		os.Remove(path)
+		return null, err
+	}
+	// Keep a write descriptor open in this process so reading from r waits
+	// instead of returning immediate EOF before the child opens path.
+	var w, err1 = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+	err = err1
+	if (err != null) {
+		r0.Close()
+		os.Remove(path)
+		return null, err
+	}
+	/**
+	 * Open r without O_NONBLOCK now that w is open so os.Open configures
+	 * polling on platforms that support FIFO polling and blocking mode on
+	 * Darwin/iOS (issue #24164).
+	 */
+	var r, err3 = os.Open(path)
+	err = err3
+	r0.Close()
+	if (err != null) {
+		w.Close()
+		os.Remove(path)
+		return null, err
+	}
+	return &ExportPipe{
+		r: r,
+		w: w,
+	}, null
+}
+
+func (ep: *ExportPipe) name(): string {
+	return ep.r.Name()
+}
+
+func (ep: *ExportPipe) wait(): error {
+	var b: [1]byte
+	var _, err = ep.r.Read(b[:])
+	if (errors.Is(err, os.ErrClosed) || (err == null && b[0] == exportClosedByte)) {
+		return io.EOF
+	}
+	return err
+}
+
+func (ep: *ExportPipe) close() {
+	var path = ep.r.Name()
+	/**
+	 * Write a sentinel byte before closing w so a concurrent Read wakes on data
+	 * instead of relying on FIFO EOF. On Darwin, XNU's soreceive can miss EOF
+	 * from a concurrent close of the last writer and block in read(2) forever.
+	 */
+	ep.w.Write([]byte{exportClosedByte})
+	ep.w.Close()
+	ep.r.Close()
+	os.Remove(path)
+}

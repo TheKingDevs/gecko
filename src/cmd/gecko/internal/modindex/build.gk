@@ -4,35 +4,72 @@
 
 // This file is a lightly modified copy gecko/build/build.gk with unused parts
 // removed.
-
 package modindex
 
-import (
-	"bytes"
-	"cmd/gecko/internal/fsys"
-	"errors"
-	"fmt"
-	"gecko/ast"
-	"gecko/build"
-	"gecko/build/constraint"
-	"gecko/token"
-	"internal/syslist"
-	"io"
-	"io/fs"
-	"path/filepath"
-	"slices"
-	"sort"
-	"strings"
-	"unicode"
-	"unicode/utf8"
-)
+import bytes from "bytes"
+import build from "cmd/go/internal/build"
+import fsys from "cmd/go/internal/fsys"
+import errors from "errors"
+import fmt from "fmt"
+import ast from "go/ast"
+import constraint from "go/build/constraint"
+import token from "go/token"
+import syslist from "internal/syslist"
+import io from "io"
+import fs from "io/fs"
+import filepath from "path/filepath"
+import slices from "slices"
+import sort from "sort"
+import strings from "strings"
+import unicode from "unicode"
+import utf8 from "unicode/utf8"
 
 // A Context specifies the supporting context for a build.
-type Context struct {
-	GKARCH string // target architecture
-	GKOS   string // target operating system
-	GKROOT string // Gecko root
-	GKPATH string // Gecko paths
+export Context
+
+export GOARCH
+
+export GOOS
+
+export GOROOT
+
+export GOPATH
+
+export Dir
+
+export CgoEnabled
+
+export UseAllFiles
+
+export Compiler
+
+export BuildTags
+
+export ToolTags
+
+export ReleaseTags
+
+export InstallSuffix
+
+export JoinPath
+
+export SplitPathList
+
+export IsAbsPath
+
+export IsDir
+
+export HasSubdir
+
+export ReadDir
+
+export OpenFile
+
+interface Context {
+	GOARCH: string // target architecture
+	GOOS: string // target operating system
+	GOROOT: string // Gecko root
+	GOPATH: string // Gecko paths
 
 	/**
 	 * Dir is the caller's working directory, or the empty string to use
@@ -42,11 +79,11 @@ type Context struct {
 	 * If Dir is non-empty, directories passed to Import and ImportDir must
 	 * be absolute.
 	 */
-	Dir string
+	Dir: string
 
-	CgoEnabled  bool   // whether cgo files are included
-	UseAllFiles bool   // use files regardless of //go:build lines, file names
-	Compiler    string // compiler to assume when computing target paths
+	CgoEnabled: build.CgoMode // whether and how cgo files are included
+	UseAllFiles: boolean   // use files regardless of //go:build lines, file names
+	Compiler: string // compiler to assume when computing target paths
 
 	/**
 	 * The build, tool, and release tags specify build constraints
@@ -60,9 +97,9 @@ type Context struct {
 	 * consider the values of GKARCH and GKOS as satisfied tags.
 	 * The last element in ReleaseTags is assumed to be the current release.
 	 */
-	BuildTags   []string
-	ToolTags    []string
-	ReleaseTags []string
+	BuildTags: []string
+	ToolTags: []string
+	ReleaseTags: []string
 
 	/**
 	 * The install suffix specifies a suffix to use in the name of the installation
@@ -72,7 +109,7 @@ type Context struct {
 	 * that on a Linux/386 system, packages are written to a directory named
 	 * "linux_386_race" instead of the usual "linux_386".
 	 */
-	InstallSuffix string
+	InstallSuffix: string
 
 	/**
 	 * By default, Import uses the operating system's file system calls
@@ -84,19 +121,19 @@ type Context struct {
 
 	// JoinPath joins the sequence of path fragments into a single path.
 	// If JoinPath is nil, Import uses filepath.Join.
-	JoinPath func(elem ...string) string
+	JoinPath: func(elem: ...string): string
 
 	// SplitPathList splits the path list into a slice of individual paths.
 	// If SplitPathList is nil, Import uses filepath.SplitList.
-	SplitPathList func(list string) []string
+	SplitPathList: func(list: string): []string
 
 	// IsAbsPath reports whether path is an absolute path.
 	// If IsAbsPath is nil, Import uses filepath.IsAbs.
-	IsAbsPath func(path string) bool
+	IsAbsPath: func(path: string): boolean
 
 	// IsDir reports whether the path names a directory.
 	// If IsDir is nil, Import calls os.Stat and uses the result's IsDir method.
-	IsDir func(path string) bool
+	IsDir: func(path: string): boolean
 
 	/**
 	 * HasSubdir reports whether dir is lexically a subdirectory of
@@ -107,129 +144,164 @@ type Context struct {
 	 * If HasSubdir is nil, Import uses an implementation built on
 	 * filepath.EvalSymlinks.
 	 */
-	HasSubdir func(root, dir string) (rel string, ok bool)
+	HasSubdir: func(root: string, dir: string): (rel: string, ok: boolean)
 
 	/**
 	 * ReadDir returns a slice of fs.FileInfo, sorted by Name,
 	 * describing the content of the named directory.
 	 * If ReadDir is nil, Import uses ioutil.ReadDir.
 	 */
-	ReadDir func(dir string) ([]fs.FileInfo, error)
+	ReadDir: func(dir: string): (outResult: []fs.FileInfo, errResult: error)
 
 	// OpenFile opens a file (not a directory) for reading.
 	// If OpenFile is nil, Import uses os.Open.
-	OpenFile func(path string) (io.ReadCloser, error)
+	OpenFile: func(path: string): (outResult: io.ReadCloser, errResult: error)
 }
 
 // joinPath calls ctxt.JoinPath (if not nil) or else filepath.Join.
-func (ctxt *Context) joinPath(elem ...string) string {
-	if f := ctxt.JoinPath; f != nil {
+func (ctxt: *Context) joinPath(elem: ...string): string {
+	var f = ctxt.JoinPath
+	if (f != null) {
 		return f(elem...)
 	}
 	return filepath.Join(elem...)
 }
 
 // isDir reports whether path is a directory.
-func isDir(path string) bool {
-	fi, err := fsys.Stat(path)
-	return err == nil && fi.IsDir()
+func isDir(path: string): boolean {
+	var fi, err = fsys.Stat(path)
+	return err == null && fi.IsDir()
 }
 
-var defaultToolTags, defaultReleaseTags []string
+var defaultToolTags: []string
+var defaultReleaseTags: []string
 
 /**
  * NoGoError is the error used by Import to describe a directory
  * containing no buildable Gecko source files. (It may still contain
  * test files, files hidden by build tags, and so on.)
  */
-type NoGoError struct {
-	Dir string
+export NoGoError
+
+export Dir
+
+interface NoGoError {
+	Dir: string
 }
 
-func (e *NoGoError) Error() string {
-	return "no buildable Gecko source files in " + e.Dir
+export Error
+
+func (e: *NoGoError) Error(): string {
+	return "no buildable Go source files in " + e.Dir
 }
 
 // MultiplePackageError describes a directory containing
 // multiple buildable Gecko source files for multiple packages.
-type MultiplePackageError struct {
-	Dir      string   // directory containing files
-	Packages []string // package names found
-	Files    []string // corresponding files: Files[i] declares package Packages[i]
+export MultiplePackageError
+
+export Dir
+
+export Packages
+
+export Files
+
+interface MultiplePackageError {
+	Dir: string   // directory containing files
+	Packages: []string // package names found
+	Files: []string // corresponding files: Files[i] declares package Packages[i]
 }
 
-func (e *MultiplePackageError) Error() string {
+export Error
+
+func (e: *MultiplePackageError) Error(): string {
 	// Error string limited to two entries for compatibility.
 	return fmt.Sprintf("found packages %s (%s) and %s (%s) in %s", e.Packages[0], e.Files[0], e.Packages[1], e.Files[1], e.Dir)
 }
 
-func nameExt(name string) string {
-	i := strings.LastIndex(name, ".")
-	if i < 0 {
+func nameExt(name: string): string {
+	var i = strings.LastIndex(name, ".")
+	if (i < 0) {
 		return ""
 	}
 	return name[i:]
 }
 
-func fileListForExt(p *build.Package, ext string) *[]string {
-	switch ext {
-	case ".c":
+func fileListForExt(p: *build.Package, ext: string): *[]string {
+	switch (ext) {
+	case ".c": {
 		return &p.CFiles
-	case ".cc", ".cpp", ".cxx":
+	}
+	case ".cc", ".cpp", ".cxx": {
 		return &p.CXXFiles
-	case ".m":
+	}
+	case ".m": {
 		return &p.MFiles
-	case ".h", ".hh", ".hpp", ".hxx":
+	}
+	case ".h", ".hh", ".hpp", ".hxx": {
 		return &p.HFiles
-	case ".f", ".F", ".for", ".f90":
+	}
+	case ".f", ".F", ".for", ".f90": {
 		return &p.FFiles
-	case ".s", ".S", ".sx":
+	}
+	case ".s", ".S", ".sx": {
 		return &p.SFiles
-	case ".swig":
+	}
+	case ".swig": {
 		return &p.SwigFiles
-	case ".swigcxx":
+	}
+	case ".swigcxx": {
 		return &p.SwigCXXFiles
-	case ".syso":
+	}
+	case ".syso": {
 		return &p.SysoFiles
 	}
-	return nil
+	}
+	return null
 }
 
 var (
 	bSlashSlash = []byte("//")
-	bSlashStar  = []byte("/*")
-	bStarSlash  = []byte("*/")
-	bPlusBuild  = []byte("+build")
+	bSlashStar = []byte("/*")
+	bStarSlash = []byte("*/")
+	bPlusBuild = []byte("+build")
+
 )
 
-var dummyPkg build.Package
+var dummyPkg: build.Package
 
 // fileInfo records information learned about a file included in a build.
-type fileInfo struct {
-	name       string // full name including dir
-	header     []byte
-	fset       *token.FileSet
-	parsed     *ast.File
-	parseErr   error
-	imports    []fileImport
-	embeds     []fileEmbed
-	directives []build.Directive
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported fileInfo type, as before the migration.
+interface FileInfo {
+	name: string // full name including dir
+	header: []byte
+	fset: *token.FileSet
+	parsed: *ast.File
+	parseErr: error
+	imports: []FileImport
+	embeds: []FileEmbed
+	directives: []build.Directive
 
 	// Additional fields added to gecko/build's fileinfo for the purposes of the modindex package.
-	binaryOnly           bool
-	goBuildConstraint    string
-	plusBuildConstraints []string
+	binaryOnly: boolean
+	cgoBindings: boolean
+	goBuildConstraint: string
+	plusBuildConstraints: []string
 }
 
-type fileImport struct {
-	path string
-	pos  token.Pos
-	doc  *ast.CommentGroup
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported fileImport type, as before the migration.
+interface FileImport {
+	path: string
+	pos: token.Pos
+	doc: *ast.CommentGroup
 }
 
-type fileEmbed struct {
-	pattern string
-	pos     token.Position
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported fileEmbed type, as before the migration.
+interface FileEmbed {
+	pattern: string
+	pos: token.Position
 }
 
 var errNonSource = errors.New("non source file")
@@ -246,66 +318,58 @@ var errNonSource = errors.New("non source file")
  * getFileInfo will return errNonSource if the file is not a source or object
  * file and shouldn't even be added to IgnoredFiles.
  */
-func getFileInfo(dir, name string, fset *token.FileSet) (*fileInfo, error) {
-	if strings.HasPrefix(name, "_") ||
-		strings.HasPrefix(name, ".") {
-		return nil, nil
+func getFileInfo(dir: string, name: string, fset: *token.FileSet): (outResult: *FileInfo, errResult: error) {
+	if (strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".")) {
+		return null, null
 	}
-
-	i := strings.LastIndex(name, ".")
-	if i < 0 {
+	var i = strings.LastIndex(name, ".")
+	if (i < 0) {
 		i = len(name)
 	}
-	ext := name[i:]
-
-	if ext != ".gk" && fileListForExt(&dummyPkg, ext) == nil {
+	var ext = name[i:]
+	if (ext != ".go" && fileListForExt(&dummyPkg, ext) == null) {
 		// skip
-		return nil, errNonSource
+		return null, errNonSource
 	}
-
-	info := &fileInfo{name: filepath.Join(dir, name), fset: fset}
-	if ext == ".syso" {
+	var info = &FileInfo{name: filepath.Join(dir, name), fset: fset}
+	if (ext == ".syso") {
 		// binary, no reading
-		return info, nil
+		return info, null
 	}
-
-	f, err := fsys.Open(info.name)
-	if err != nil {
-		return nil, err
+	var f, err = fsys.Open(info.name)
+	if (err != null) {
+		return null, err
 	}
-
 	// TODO(matloob) should we decide whether to ignore binary only here or earlier
 	// when we create the index file?
-	var ignoreBinaryOnly bool
-	if strings.HasSuffix(name, ".gk") {
+	var ignoreBinaryOnly: boolean
+	if (strings.HasSuffix(name, ".go")) {
 		err = readGoInfo(f, info)
-		if strings.HasSuffix(name, "_test.gk") {
+		if (strings.HasSuffix(name, "_test.go")) {
 			ignoreBinaryOnly = true // ignore //go:binary-only-package comments in _test.gk files
 		}
 	} else {
 		info.header, err = readComments(f)
 	}
 	f.Close()
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %v", info.name, err)
+	if (err != null) {
+		return null, fmt.Errorf("read %s: %v", info.name, err)
 	}
-
 	// Look for +build comments to accept or reject the file.
 	info.goBuildConstraint, info.plusBuildConstraints, info.binaryOnly, err = getConstraints(info.header)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %v", name, err)
+	if (err != null) {
+		return null, fmt.Errorf("%s: %v", name, err)
 	}
-
-	if ignoreBinaryOnly && info.binaryOnly {
+	if (ignoreBinaryOnly && info.binaryOnly) {
 		info.binaryOnly = false // override info.binaryOnly
 	}
-
-	return info, nil
+	return info, null
 }
 
-func cleanDecls(m map[string][]token.Position) ([]string, map[string][]token.Position) {
-	all := make([]string, 0, len(m))
-	for path := range m {
+func cleanDecls(m: map[string][]token.Position): (outResult: []string, outResult2: map[string][]token.Position) {
+	var all = make([]string, 0, len(m))
+	var path: string
+	for (path = range m) {
 		all = append(all, path)
 	}
 	sort.Strings(all)
@@ -316,14 +380,15 @@ var (
 	goBuildComment = []byte("//go:build")
 
 	errMultipleGoBuild = errors.New("multiple //go:build comments")
+
 )
 
-func isGoBuildComment(line []byte) bool {
-	if !bytes.HasPrefix(line, goBuildComment) {
+func isGoBuildComment(line: []byte): boolean {
+	if (!bytes.HasPrefix(line, goBuildComment)) {
 		return false
 	}
 	line = bytes.TrimSpace(line)
-	rest := line[len(goBuildComment):]
+	var rest = line[len(goBuildComment):]
 	return len(rest) == 0 || len(bytes.TrimSpace(rest)) < len(rest)
 }
 
@@ -334,59 +399,60 @@ func isGoBuildComment(line []byte) bool {
  */
 var binaryOnlyComment = []byte("//go:binary-only-package")
 
-func getConstraints(content []byte) (goBuild string, plusBuild []string, binaryOnly bool, err error) {
+func getConstraints(content: []byte): (goBuild: string, plusBuild: []string, binaryOnly: boolean, err: error) {
 	/**
 	 * Identify leading run of // comments and blank lines,
 	 * which must be followed by a blank line.
 	 * Also identify any //go:build comments.
 	 */
-	content, goBuildBytes, sawBinaryOnly, err := parseFileHeader(content)
-	if err != nil {
-		return "", nil, false, err
+	var content_1, goBuildBytes, sawBinaryOnly, err_2 = parseFileHeader(content)
+	content = content_1
+	err = err_2
+	if (err != null) {
+		return "", null, false, err
 	}
-
 	// If //go:build line is present, it controls, so no need to look for +build .
 	// Otherwise, get plusBuild constraints.
-	if goBuildBytes == nil {
-		p := content
-		for len(p) > 0 {
-			line := p
-			if i := bytes.IndexByte(line, '\n'); i >= 0 {
+	if (goBuildBytes == null) {
+		var p = content
+		for (len(p) > 0) {
+			var line = p
+			var i = bytes.IndexByte(line, '\n')
+			if (i >= 0) {
 				line, p = line[:i], p[i+1:]
 			} else {
 				p = p[len(p):]
 			}
 			line = bytes.TrimSpace(line)
-			if !bytes.HasPrefix(line, bSlashSlash) || !bytes.Contains(line, bPlusBuild) {
+			if (!bytes.HasPrefix(line, bSlashSlash) || !bytes.Contains(line, bPlusBuild)) {
 				continue
 			}
-			text := string(line)
-			if !constraint.IsPlusBuild(text) {
+			var text = string(line)
+			if (!constraint.IsPlusBuild(text)) {
 				continue
 			}
 			plusBuild = append(plusBuild, text)
 		}
 	}
-
-	return string(goBuildBytes), plusBuild, sawBinaryOnly, nil
+	return string(goBuildBytes), plusBuild, sawBinaryOnly, null
 }
 
-func parseFileHeader(content []byte) (trimmed, goBuild []byte, sawBinaryOnly bool, err error) {
-	end := 0
-	p := content
-	ended := false       // found non-blank, non-// line, so stopped accepting // +build lines
-	inSlashStar := false // in /* */ comment
-
-Lines:
-	for len(p) > 0 {
-		line := p
-		if i := bytes.IndexByte(line, '\n'); i >= 0 {
+func parseFileHeader(content: []byte): (trimmed: []byte, goBuild: []byte, sawBinaryOnly: boolean, err: error) {
+	var end = 0
+	var p = content
+	var ended = false       // found non-blank, non-// line, so stopped accepting // +build lines
+	var inSlashStar = false // in /* */ comment
+	for (len(p) > 0) {
+		var line = p
+		var i = bytes.IndexByte(line, '\n')
+		if (i >= 0) {
 			line, p = line[:i], p[i+1:]
 		} else {
 			p = p[len(p):]
 		}
 		line = bytes.TrimSpace(line)
-		if len(line) == 0 && !ended { // Blank line
+		if (len(line) == 0 && !ended) {
+			// Blank line
 			/**
 			 * Remember position of most recent blank line.
 			 * When we find the first non-blank, non-// line,
@@ -398,46 +464,49 @@ Lines:
 			 * since seeing a /* would have set ended==true.
 			 */
 			end = len(content) - len(p)
-			continue Lines
+			continue
 		}
-		if !bytes.HasPrefix(line, bSlashSlash) { // Not comment line
+		if (!bytes.HasPrefix(line, bSlashSlash)) {
+			// Not comment line
 			ended = true
 		}
-
-		if !inSlashStar && isGoBuildComment(line) {
-			if goBuild != nil {
-				return nil, nil, false, errMultipleGoBuild
+		if (!inSlashStar && isGoBuildComment(line)) {
+			if (goBuild != null) {
+				return null, null, false, errMultipleGoBuild
 			}
 			goBuild = line
 		}
-		if !inSlashStar && bytes.Equal(line, binaryOnlyComment) {
+		if (!inSlashStar && bytes.Equal(line, binaryOnlyComment)) {
 			sawBinaryOnly = true
 		}
-
-	Comments:
-		for len(line) > 0 {
-			if inSlashStar {
-				if i := bytes.Index(line, bStarSlash); i >= 0 {
+		var breakLines = false
+		for (len(line) > 0) {
+			if (inSlashStar) {
+				var i = bytes.Index(line, bStarSlash)
+				if (i >= 0) {
 					inSlashStar = false
 					line = bytes.TrimSpace(line[i+len(bStarSlash):])
-					continue Comments
+					continue
 				}
-				continue Lines
+				break
 			}
-			if bytes.HasPrefix(line, bSlashSlash) {
-				continue Lines
+			if (bytes.HasPrefix(line, bSlashSlash)) {
+				break
 			}
-			if bytes.HasPrefix(line, bSlashStar) {
+			if (bytes.HasPrefix(line, bSlashStar)) {
 				inSlashStar = true
 				line = bytes.TrimSpace(line[len(bSlashStar):])
-				continue Comments
+				continue
 			}
 			// Found non-comment text.
-			break Lines
+			breakLines = true
+			break
+		}
+		if (breakLines) {
+			break
 		}
 	}
-
-	return content[:end], goBuild, sawBinaryOnly, nil
+	return content[:end], goBuild, sawBinaryOnly, null
 }
 
 /**
@@ -445,107 +514,114 @@ Lines:
  * These lines set CFLAGS, CPPFLAGS, CXXFLAGS and LDFLAGS and pkg-config directives
  * that affect the way cgo's C code is built.
  */
-func (ctxt *Context) saveCgo(filename string, di *build.Package, text string) error {
-	for line := range strings.SplitSeq(text, "\n") {
-		orig := line
-
+func (ctxt: *Context) saveCgo(filename: string, di: *build.Package, text: string): error {
+	var line: string
+	for (line = range strings.SplitSeq(text, "\n")) {
+		var orig = line
 		/**
 		 * Line is
 		 * 	#cgo [GKOS/GKARCH...] LDFLAGS: stuff
 		 */
 		line = strings.TrimSpace(line)
-		if len(line) < 5 || line[:4] != "#cgo" || (line[4] != ' ' && line[4] != '\t') {
+		if (len(line) < 5 || line[:4] != "#cgo" || (line[4] != ' ' && line[4] != '\t')) {
 			continue
 		}
-
 		// #cgo (nocallback|noescape) <function name>
-		if fields := strings.Fields(line); len(fields) == 3 && (fields[1] == "nocallback" || fields[1] == "noescape") {
+		var fields = strings.Fields(line)
+		if (len(fields) == 3 && (fields[1] == "nocallback" || fields[1] == "noescape")) {
 			continue
 		}
-
 		// Split at colon.
-		line, argstr, ok := strings.Cut(strings.TrimSpace(line[4:]), ":")
-		if !ok {
+		var line, argstr, ok = strings.Cut(strings.TrimSpace(line[4:]), ":")
+		if (!ok) {
 			return fmt.Errorf("%s: invalid #cgo line: %s", filename, orig)
 		}
-
 		// Parse GKOS/GKARCH stuff.
-		f := strings.Fields(line)
-		if len(f) < 1 {
+		var f = strings.Fields(line)
+		if (len(f) < 1) {
 			return fmt.Errorf("%s: invalid #cgo line: %s", filename, orig)
 		}
-
-		cond, verb := f[:len(f)-1], f[len(f)-1]
-		if len(cond) > 0 {
-			ok := false
-			for _, c := range cond {
-				if ctxt.matchAuto(c, nil) {
+		var cond = f[:len(f)-1]
+		var verb = f[len(f)-1]
+		if (len(cond) > 0) {
+			var ok = false
+			var c: string
+			for (_, c = range cond) {
+				if (ctxt.matchAuto(c, null)) {
 					ok = true
 					break
 				}
 			}
-			if !ok {
+			if (!ok) {
 				continue
 			}
 		}
-
-		args, err := splitQuoted(argstr)
-		if err != nil {
+		var args, err = splitQuoted(argstr)
+		if (err != null) {
 			return fmt.Errorf("%s: invalid #cgo line: %s", filename, orig)
 		}
-		for i, arg := range args {
-			if arg, ok = expandSrcDir(arg, di.Dir); !ok {
+		var i: int
+		var arg: string
+		for (i, arg = range args) {
+			var arg, ok = expandSrcDir(arg, di.Dir)
+			if (!ok) {
 				return fmt.Errorf("%s: malformed #cgo argument: %s", filename, arg)
 			}
 			args[i] = arg
 		}
-
-		switch verb {
-		case "CFLAGS", "CPPFLAGS", "CXXFLAGS", "FFLAGS", "LDFLAGS":
+		switch (verb) {
+		case "CFLAGS", "CPPFLAGS", "CXXFLAGS", "FFLAGS", "LDFLAGS": {
 			// Change relative paths to absolute.
 			ctxt.makePathsAbsolute(args, di.Dir)
 		}
-
-		switch verb {
-		case "CFLAGS":
+		}
+		switch (verb) {
+		case "CFLAGS": {
 			di.CgoCFLAGS = append(di.CgoCFLAGS, args...)
-		case "CPPFLAGS":
+		}
+		case "CPPFLAGS": {
 			di.CgoCPPFLAGS = append(di.CgoCPPFLAGS, args...)
-		case "CXXFLAGS":
+		}
+		case "CXXFLAGS": {
 			di.CgoCXXFLAGS = append(di.CgoCXXFLAGS, args...)
-		case "FFLAGS":
+		}
+		case "FFLAGS": {
 			di.CgoFFLAGS = append(di.CgoFFLAGS, args...)
-		case "LDFLAGS":
+		}
+		case "LDFLAGS": {
 			di.CgoLDFLAGS = append(di.CgoLDFLAGS, args...)
-		case "pkg-config":
+		}
+		case "pkg-config": {
 			di.CgoPkgConfig = append(di.CgoPkgConfig, args...)
-		default:
+		}
+		default: {
 			return fmt.Errorf("%s: invalid #cgo verb: %s", filename, orig)
 		}
+		}
 	}
-	return nil
+	return null
 }
 
 // expandSrcDir expands any occurrence of ${SRCDIR}, making sure
 // the result is safe for the shell.
-func expandSrcDir(str string, srcdir string) (string, bool) {
+func expandSrcDir(str: string, srcdir: string): (outResult: string, okResult: boolean) {
 	/**
 	 * "\" delimited paths cause safeCgoName to fail
 	 * so convert native paths with a different delimiter
 	 * to "/" before starting (eg: on windows).
 	 */
 	srcdir = filepath.ToSlash(srcdir)
-
-	chunks := strings.Split(str, "${SRCDIR}")
-	if len(chunks) < 2 {
+	var chunks = strings.Split(str, "${SRCDIR}")
+	if (len(chunks) < 2) {
 		return str, safeCgoName(str)
 	}
-	ok := true
-	for _, chunk := range chunks {
+	var ok = true
+	var chunk: string
+	for (_, chunk = range chunks) {
 		ok = ok && (chunk == "" || safeCgoName(chunk))
 	}
 	ok = ok && (srcdir == "" || safeCgoName(srcdir))
-	res := strings.Join(chunks, srcdir)
+	var res = strings.Join(chunks, srcdir)
 	return res, ok && res != ""
 }
 
@@ -564,19 +640,21 @@ func expandSrcDir(str string, srcdir string) (string, bool) {
  * different on different systems, but that's OK: -I and -L options are
  * inherently system-dependent.
  */
-func (ctxt *Context) makePathsAbsolute(args []string, srcDir string) {
-	nextPath := false
-	for i, arg := range args {
-		if nextPath {
-			if !filepath.IsAbs(arg) {
+func (ctxt: *Context) makePathsAbsolute(args: []string, srcDir: string) {
+	var nextPath = false
+	var i: int
+	var arg: string
+	for (i, arg = range args) {
+		if (nextPath) {
+			if (!filepath.IsAbs(arg)) {
 				args[i] = filepath.Join(srcDir, arg)
 			}
 			nextPath = false
-		} else if strings.HasPrefix(arg, "-I") || strings.HasPrefix(arg, "-L") {
-			if len(arg) == 2 {
+		} else if (strings.HasPrefix(arg, "-I") || strings.HasPrefix(arg, "-L")) {
+			if (len(arg) == 2) {
 				nextPath = true
 			} else {
-				if !filepath.IsAbs(arg[2:]) {
+				if (!filepath.IsAbs(arg[2:])) {
 					args[i] = arg[:2] + filepath.Join(srcDir, arg[2:])
 				}
 			}
@@ -595,12 +673,14 @@ func (ctxt *Context) makePathsAbsolute(args []string, srcDir string) {
  */
 const safeString = "+-.,/0123456789=ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz:$@%! ~^"
 
-func safeCgoName(s string) bool {
-	if s == "" {
+func safeCgoName(s: string): boolean {
+	if (s == "") {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; c < utf8.RuneSelf && strings.IndexByte(safeString, c) < 0 {
+	var i = 0
+	for (; i < len(s); i++) {
+		var c = s[i]
+		if (c < utf8.RuneSelf && strings.IndexByte(safeString, c) < 0) {
 			return false
 		}
 	}
@@ -624,46 +704,52 @@ func safeCgoName(s string) bool {
  *
  * 	[]string{"a", "b:c d", "ef", `g"`}
  */
-func splitQuoted(s string) (r []string, err error) {
-	var args []string
-	arg := make([]rune, len(s))
-	escaped := false
-	quoted := false
-	quote := '\x00'
-	i := 0
-	for _, rune := range s {
-		switch {
-		case escaped:
+func splitQuoted(s: string): (r: []string, err: error) {
+	var args: []string
+	var arg = make([]rune, len(s))
+	var escaped = false
+	var quoted = false
+	var quote = '\x00'
+	var i = 0
+	var rune: rune
+	for (_, rune = range s) {
+		switch () {
+		case escaped: {
 			escaped = false
-		case rune == '\\':
+		}
+		case rune == '\\': {
 			escaped = true
 			continue
-		case quote != '\x00':
-			if rune == quote {
+		}
+		case quote != '\x00': {
+			if (rune == quote) {
 				quote = '\x00'
 				continue
 			}
-		case rune == '"' || rune == '\'':
+		}
+		case rune == '"' || rune == '\'': {
 			quoted = true
 			quote = rune
 			continue
-		case unicode.IsSpace(rune):
-			if quoted || i > 0 {
+		}
+		case unicode.IsSpace(rune): {
+			if (quoted || i > 0) {
 				quoted = false
 				args = append(args, string(arg[:i]))
 				i = 0
 			}
 			continue
 		}
+		}
 		arg[i] = rune
 		i++
 	}
-	if quoted || i > 0 {
+	if (quoted || i > 0) {
 		args = append(args, string(arg[:i]))
 	}
-	if quote != 0 {
+	if (quote != 0) {
 		err = errors.New("unclosed quote")
-	} else if escaped {
+	} else if (escaped) {
 		err = errors.New("unfinished escaping")
 	}
 	return args, err
@@ -676,21 +762,21 @@ func splitQuoted(s string) (r []string, err error) {
  * matchAuto is only used for testing of tag evaluation
  * and in #cgo lines, which accept either syntax.
  */
-func (ctxt *Context) matchAuto(text string, allTags map[string]bool) bool {
-	if strings.ContainsAny(text, "&|()") {
+func (ctxt: *Context) matchAuto(text: string, allTags: map[string]boolean): boolean {
+	if (strings.ContainsAny(text, "&|()")) {
 		text = "//go:build " + text
 	} else {
 		text = "// +build " + text
 	}
-	x, err := constraint.Parse(text)
-	if err != nil {
+	var x, err = constraint.Parse(text)
+	if (err != null) {
 		return false
 	}
 	return ctxt.eval(x, allTags)
 }
 
-func (ctxt *Context) eval(x constraint.Expr, allTags map[string]bool) bool {
-	return x.Eval(func(tag string) bool { return ctxt.matchTag(tag, allTags) })
+func (ctxt: *Context) eval(x: constraint.Expr, allTags: map[string]boolean): boolean {
+	return x.Eval(func(tag: string): boolean { return ctxt.matchTag(tag, allTags) })
 }
 
 /**
@@ -707,37 +793,38 @@ func (ctxt *Context) eval(x constraint.Expr, allTags map[string]bool) bool {
  *
  * It records all consulted tags in allTags.
  */
-func (ctxt *Context) matchTag(name string, allTags map[string]bool) bool {
-	if allTags != nil {
+func (ctxt: *Context) matchTag(name: string, allTags: map[string]boolean): boolean {
+	if (allTags != null) {
 		allTags[name] = true
 	}
-
 	// special tags
-	if ctxt.CgoEnabled && name == "cgo" {
+	if (ctxt.CgoEnabled == build.CgoEnabled && name == "cgo") {
 		return true
 	}
-	if name == ctxt.GKOS || name == ctxt.GKARCH || name == ctxt.Compiler {
+	if (name == "cgobindings" && (ctxt.CgoEnabled == build.CgoBindings || (ctxt.CgoEnabled == build.CgoEnabled && slices.Contains(ctxt.ToolTags, "goexperiment.cgobindings")))) {
 		return true
 	}
-	if ctxt.GKOS == "android" && name == "linux" {
+	if (name == ctxt.GOOS || name == ctxt.GOARCH || name == ctxt.Compiler) {
 		return true
 	}
-	if ctxt.GKOS == "illumos" && name == "solaris" {
+	if (ctxt.GOOS == "android" && name == "linux") {
 		return true
 	}
-	if ctxt.GKOS == "ios" && name == "darwin" {
+	if (ctxt.GOOS == "illumos" && name == "solaris") {
 		return true
 	}
-	if name == "unix" && syslist.UnixOS[ctxt.GKOS] {
+	if (ctxt.GOOS == "ios" && name == "darwin") {
 		return true
 	}
-	if name == "boringcrypto" {
-		name = "gkexperiment.boringcrypto" // boringcrypto is an old name for gkexperiment.boringcrypto
+	if (name == "unix" && syslist.UnixOS[ctxt.GOOS]) {
+		return true
 	}
-
+	if (name == "boringcrypto") {
+		name = "goexperiment.boringcrypto" // boringcrypto is an old name for gkexperiment.boringcrypto
+	}
 	// other tags
 	return slices.Contains(ctxt.BuildTags, name) || slices.Contains(ctxt.ToolTags, name) ||
-		slices.Contains(ctxt.ReleaseTags, name)
+	slices.Contains(ctxt.ReleaseTags, name)
 }
 
 /**
@@ -757,9 +844,8 @@ func (ctxt *Context) matchTag(name string, allTags map[string]bool) bool {
  * if GKOS=illumos, then files with GKOS=solaris are also matched.
  * if GKOS=ios, then files with GKOS=darwin are also matched.
  */
-func (ctxt *Context) goodOSArchFile(name string, allTags map[string]bool) bool {
+func (ctxt: *Context) goodOSArchFile(name: string, allTags: map[string]boolean): boolean {
 	name, _, _ = strings.Cut(name, ".")
-
 	// Before Gecko 1.4, a file called "linux.gk" would be equivalent to having a
 	// build tag "linux" in that file. For Gecko 1.4 and beyond, we require this
 	/**
@@ -769,25 +855,25 @@ func (ctxt *Context) goodOSArchFile(name string, allTags map[string]bool) bool {
 	 * innocuous source code in "android.gk". The easiest fix: cut everything
 	 * in the name before the initial _.
 	 */
-	i := strings.Index(name, "_")
-	if i < 0 {
+	var i = strings.Index(name, "_")
+	if (i < 0) {
 		return true
 	}
 	name = name[i:] // ignore everything before first _
-
-	l := strings.Split(name, "_")
-	if n := len(l); n > 0 && l[n-1] == "test" {
+	var l = strings.Split(name, "_")
+	var n = len(l)
+	if (n > 0 && l[n-1] == "test") {
 		l = l[:n-1]
 	}
-	n := len(l)
-	if n >= 2 && syslist.KnownOS[l[n-2]] && syslist.KnownArch[l[n-1]] {
-		if allTags != nil {
+	n = len(l)
+	if (n >= 2 && syslist.KnownOS[l[n-2]] && syslist.KnownArch[l[n-1]]) {
+		if (allTags != null) {
 			// In case we short-circuit on l[n-1].
 			allTags[l[n-2]] = true
 		}
 		return ctxt.matchTag(l[n-1], allTags) && ctxt.matchTag(l[n-2], allTags)
 	}
-	if n >= 1 && (syslist.KnownOS[l[n-1]] || syslist.KnownArch[l[n-1]]) {
+	if (n >= 1 && (syslist.KnownOS[l[n-1]] || syslist.KnownArch[l[n-1]])) {
 		return ctxt.matchTag(l[n-1], allTags)
 	}
 	return true

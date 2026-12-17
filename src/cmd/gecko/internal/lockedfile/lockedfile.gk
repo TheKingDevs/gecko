@@ -6,13 +6,13 @@
 // change atomically.
 package lockedfile
 
-import (
-	"fmt"
-	"io"
-	"io/fs"
-	"os"
-	"runtime"
-)
+import fmt from "fmt"
+import io from "io"
+import fs from "io/fs"
+import os from "os"
+import runtime from "runtime"
+import syscall from "syscall"
+import time from "time"
 
 /**
  * A File is a locked *os.File.
@@ -23,17 +23,26 @@ import (
  * the lock but may not do so promptly: callers must ensure that all locked
  * files are closed before exiting.
  */
-type File struct {
-	osFile
-	closed bool
+interface File {
+	osFile: OsFile
+	closed: boolean
 	// cleanup panics when the file is no longer referenced and it has not been closed.
-	cleanup runtime.Cleanup
+	cleanup: runtime.Cleanup
 }
 
-// osFile embeds a *os.File while keeping the pointer itself unexported.
-// (When we close a File, it must be the same file descriptor that we opened!)
-type osFile struct {
-	*os.File
+export File
+
+/**
+ * osFile embeds a *os.File while keeping the pointer itself unexported.
+ * (When we close a File, it must be the same file descriptor that we opened!)
+ * Migration note: embedding has no native Gecko spelling, so File holds
+ * an explicit osFile field in the same position and OsFile holds an
+ * explicit File field; the promoted *os.File methods are forwarded
+ * explicitly below. Shape names are PascalCase; OsFile lowers to the
+ * unexported osFile type, as before the migration.
+ */
+interface OsFile {
+	File: *os.File
 }
 
 /**
@@ -41,16 +50,15 @@ type osFile struct {
  * If flag includes os.O_WRONLY or os.O_RDWR, the file is write-locked;
  * otherwise, it is read-locked.
  */
-func OpenFile(name string, flag int, perm fs.FileMode) (*File, error) {
+func OpenFile(name: string, flag: int, perm: fs.FileMode): (file: *File, err2: error) {
 	var (
 		f   = new(File)
-		err error
+		err: error
 	)
 	f.osFile.File, err = openFile(name, flag, perm)
-	if err != nil {
-		return nil, err
+	if (err != null) {
+		return null, err
 	}
-
 	/**
 	 * Although the operating system will drop locks for open files when the go
 	 * command exits, we want to hold locks for as little time as possible, and we
@@ -58,22 +66,27 @@ func OpenFile(name string, flag int, perm fs.FileMode) (*File, error) {
 	 * Close method is what releases the locks, so use a cleanup to report
 	 * missing Close calls on a best-effort basis.
 	 */
-	f.cleanup = runtime.AddCleanup(f, func(fileName string) {
+	f.cleanup = runtime.AddCleanup(f, func(fileName: string) {
 		panic(fmt.Sprintf("lockedfile.File %s became unreachable without a call to Close", fileName))
 	}, f.Name())
-
-	return f, nil
+	return f, null
 }
 
+export OpenFile
+
 // Open is like os.Open, but returns a read-locked file.
-func Open(name string) (*File, error) {
+func Open(name: string): (file: *File, err: error) {
 	return OpenFile(name, os.O_RDONLY, 0)
 }
 
+export Open
+
 // Create is like os.Create, but returns a write-locked file.
-func Create(name string) (*File, error) {
+func Create(name: string): (file: *File, err: error) {
 	return OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0666)
 }
+
+export Create
 
 /**
  * Edit creates the named file with mode 0666 (before umask),
@@ -82,9 +95,11 @@ func Create(name string) (*File, error) {
  * If Edit succeeds, methods on the returned File can be used for I/O.
  * The associated file descriptor has mode O_RDWR and the file is write-locked.
  */
-func Edit(name string) (*File, error) {
+func Edit(name: string): (file: *File, err: error) {
 	return OpenFile(name, os.O_RDWR|os.O_CREATE, 0666)
 }
+
+export Edit
 
 /**
  * Close unlocks and closes the underlying file.
@@ -92,8 +107,8 @@ func Edit(name string) (*File, error) {
  * Close may be called multiple times; all calls after the first will return a
  * non-nil error.
  */
-func (f *File) Close() error {
-	if f.closed {
+func (f: *File) Close(): error {
+	if (f.closed) {
 		return &fs.PathError{
 			Op:   "close",
 			Path: f.Name(),
@@ -101,8 +116,7 @@ func (f *File) Close() error {
 		}
 	}
 	f.closed = true
-
-	err := closeFile(f.osFile.File)
+	var err = closeFile(f.osFile.File)
 	f.cleanup.Stop()
 	/**
 	 * f may be dead at the moment after we access f.cleanup,
@@ -114,31 +128,39 @@ func (f *File) Close() error {
 	return err
 }
 
+export Close
+
 // Read opens the named file with a read-lock and returns its contents.
-func Read(name string) ([]byte, error) {
-	f, err := Open(name)
-	if err != nil {
-		return nil, err
+func Read(name: string): (b: []byte, err2: error) {
+	var f, err = Open(name)
+	if (err != null) {
+		return null, err
 	}
 	defer f.Close()
-
 	return io.ReadAll(f)
 }
 
+export Read
+
 // Write opens the named file (creating it with the given permissions if needed),
 // then write-locks it and overwrites it with the given content.
-func Write(name string, content io.Reader, perm fs.FileMode) (err error) {
-	f, err := OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
-	if err != nil {
+func Write(name: string, content: io.Reader, perm: fs.FileMode): (err: error) {
+	var f, err2 = OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	err = err2
+	if (err != null) {
 		return err
 	}
-
 	_, err = io.Copy(f, content)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
+	{
+		var closeErr = f.Close()
+		if (err == null) {
+			err = closeErr
+		}
 	}
 	return err
 }
+
+export Write
 
 /**
  * Transform invokes t with the result of reading the named file, with its lock
@@ -149,53 +171,63 @@ func Write(name string, content io.Reader, perm fs.FileMode) (err error) {
  *
  * t must not modify the slice passed to it.
  */
-func Transform(name string, t func([]byte) ([]byte, error)) (err error) {
-	f, err := Edit(name)
-	if err != nil {
+func Transform(name: string, t: func(b: []byte): (b2: []byte, err2: error)): (err: error) {
+	var f, err3 = Edit(name)
+	err = err3
+	if (err != null) {
 		return err
 	}
 	defer f.Close()
-
-	old, err := io.ReadAll(f)
-	if err != nil {
+	var old, err4 = io.ReadAll(f)
+	err = err4
+	if (err != null) {
 		return err
 	}
-
-	new, err := t(old)
-	if err != nil {
+	var new, err5 = t(old)
+	err = err5
+	if (err != null) {
 		return err
 	}
-
-	if len(new) > len(old) {
+	if (len(new) > len(old)) {
 		/**
 		 * The overall file size is increasing, so write the tail first: if we're
 		 * about to run out of space on the disk, we would rather detect that
 		 * failure before we have overwritten the original contents.
 		 */
-		if _, err := f.WriteAt(new[len(old):], int64(len(old))); err != nil {
-			// Make a best effort to remove the incomplete tail.
-			f.Truncate(int64(len(old)))
-			return err
+		{
+			var _, err = f.WriteAt(new[len(old):], int64(len(old)))
+			if (err != null) {
+				// Make a best effort to remove the incomplete tail.
+				f.Truncate(int64(len(old)))
+				return err
+			}
 		}
 	}
-
 	// We're about to overwrite the old contents. In case of failure, make a best
 	// effort to roll back before we close the file.
 	defer func() {
-		if err != nil {
-			if _, err := f.WriteAt(old, 0); err == nil {
+		if (err != null) {
+			{
+				var _, err = f.WriteAt(old, 0)
+				if (err == null) {
 				f.Truncate(int64(len(old)))
+			}
 			}
 		}
 	}()
-
-	if len(new) >= len(old) {
-		if _, err := f.WriteAt(new[:len(old)], 0); err != nil {
-			return err
+	if (len(new) >= len(old)) {
+		{
+			var _, err = f.WriteAt(new[:len(old)], 0)
+			if (err != null) {
+				return err
+			}
 		}
 	} else {
-		if _, err := f.WriteAt(new, 0); err != nil {
-			return err
+		{
+			var _, err = f.WriteAt(new, 0)
+			if (err != null) {
+				return err
+			}
 		}
 		/**
 		 * The overall file size is decreasing, so shrink the file to its final size
@@ -203,10 +235,153 @@ func Transform(name string, t func([]byte) ([]byte, error)) (err error) {
 		 * the write fails, enough filesystem space will likely still be reserved
 		 * to contain the previous contents.
 		 */
-		if err := f.Truncate(int64(len(new))); err != nil {
-			return err
+		{
+			var err = f.Truncate(int64(len(new)))
+			if (err != null) {
+				return err
+			}
 		}
 	}
-
-	return nil
+	return null
 }
+
+export Transform
+
+// Forwarded *os.File methods (formerly promoted by embedding).
+func (f: *File) Name(): string {
+	return f.osFile.File.Name()
+}
+
+export Name
+
+func (f: *File) Read(b: []byte): (n: int, err: error) {
+	return f.osFile.File.Read(b)
+}
+
+export Read
+
+func (f: *File) ReadAt(b: []byte, off: int64): (n: int, err: error) {
+	return f.osFile.File.ReadAt(b, off)
+}
+
+export ReadAt
+
+func (f: *File) ReadFrom(r: io.Reader): (n: int64, err: error) {
+	return f.osFile.File.ReadFrom(r)
+}
+
+export ReadFrom
+
+func (f: *File) Write(b: []byte): (n: int, err: error) {
+	return f.osFile.File.Write(b)
+}
+
+export Write
+
+func (f: *File) WriteAt(b: []byte, off: int64): (n: int, err: error) {
+	return f.osFile.File.WriteAt(b, off)
+}
+
+export WriteAt
+
+func (f: *File) WriteString(s: string): (n: int, err: error) {
+	return f.osFile.File.WriteString(s)
+}
+
+export WriteString
+
+func (f: *File) WriteTo(w: io.Writer): (n: int64, err: error) {
+	return f.osFile.File.WriteTo(w)
+}
+
+export WriteTo
+
+func (f: *File) Seek(offset: int64, whence: int): (ret: int64, err: error) {
+	return f.osFile.File.Seek(offset, whence)
+}
+
+export Seek
+
+func (f: *File) Stat(): (info: fs.FileInfo, err: error) {
+	return f.osFile.File.Stat()
+}
+
+export Stat
+
+func (f: *File) Truncate(size: int64): error {
+	return f.osFile.File.Truncate(size)
+}
+
+export Truncate
+
+func (f: *File) Sync(): error {
+	return f.osFile.File.Sync()
+}
+
+export Sync
+
+func (f: *File) Chmod(mode: fs.FileMode): error {
+	return f.osFile.File.Chmod(mode)
+}
+
+export Chmod
+
+func (f: *File) Chown(uid: int, gid: int): error {
+	return f.osFile.File.Chown(uid, gid)
+}
+
+export Chown
+
+func (f: *File) Chdir(): error {
+	return f.osFile.File.Chdir()
+}
+
+export Chdir
+
+func (f: *File) Fd(): uintptr {
+	return f.osFile.File.Fd()
+}
+
+export Fd
+
+func (f: *File) Readdir(n: int): (infos: []fs.FileInfo, err: error) {
+	return f.osFile.File.Readdir(n)
+}
+
+export Readdir
+
+func (f: *File) Readdirnames(n: int): (names: []string, err: error) {
+	return f.osFile.File.Readdirnames(n)
+}
+
+export Readdirnames
+
+func (f: *File) ReadDir(n: int): (dirents: []fs.DirEntry, err: error) {
+	return f.osFile.File.ReadDir(n)
+}
+
+export ReadDir
+
+func (f: *File) SetDeadline(t: time.Time): error {
+	return f.osFile.File.SetDeadline(t)
+}
+
+export SetDeadline
+
+func (f: *File) SetReadDeadline(t: time.Time): error {
+	return f.osFile.File.SetReadDeadline(t)
+}
+
+export SetReadDeadline
+
+func (f: *File) SetWriteDeadline(t: time.Time): error {
+	return f.osFile.File.SetWriteDeadline(t)
+}
+
+export SetWriteDeadline
+
+func (f: *File) SyscallConn(): (out: syscall.RawConn, err: error) {
+	return f.osFile.File.SyscallConn()
+}
+
+export SyscallConn

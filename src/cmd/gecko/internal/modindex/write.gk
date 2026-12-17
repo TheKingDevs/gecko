@@ -1,35 +1,37 @@
 // Copyright 2022 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package modindex
 
-import (
-	"cmd/gecko/internal/base"
-	"encoding/binary"
-	"gecko/token"
-	"sort"
-)
+import base from "cmd/go/internal/base"
+import build from "cmd/go/internal/build"
+import binary from "encoding/binary"
+import token from "go/token"
+import sort from "sort"
 
-const indexVersion = "go index v2" // 11 bytes (plus \n), to align uint32s in index
+const indexVersion = "go index v3"
+
+// 11 bytes (plus \n), to align uint32s in index
 
 // encodeModuleBytes produces the encoded representation of the module index.
 // encodeModuleBytes may modify the packages slice.
-func encodeModuleBytes(packages []*rawPackage) []byte {
-	e := newEncoder()
+func encodeModuleBytes(packages: []*RawPackage): []byte {
+	var e = newEncoder()
 	e.Bytes([]byte(indexVersion + "\n"))
-	stringTableOffsetPos := e.Pos() // fill this at the end
+	var stringTableOffsetPos = e.Pos() // fill this at the end
 	e.Uint32(0)                     // string table offset
-	sort.Slice(packages, func(i, j int) bool {
+	sort.Slice(packages, func(i: int, j: int): boolean {
 		return packages[i].dir < packages[j].dir
 	})
 	e.Int(len(packages))
-	packagesPos := e.Pos()
-	for _, p := range packages {
+	var packagesPos = e.Pos()
+	var p: *RawPackage
+	for (_, p = range packages) {
 		e.String(p.dir)
 		e.Int(0)
 	}
-	for i, p := range packages {
+	var i: int
+	for (i, p = range packages) {
 		e.IntAt(e.Pos(), packagesPos+8*i+4)
 		encodePackage(e, p)
 	}
@@ -39,25 +41,27 @@ func encodeModuleBytes(packages []*rawPackage) []byte {
 	return e.b
 }
 
-func encodePackageBytes(p *rawPackage) []byte {
-	return encodeModuleBytes([]*rawPackage{p})
+func encodePackageBytes(p: *RawPackage): []byte {
+	return encodeModuleBytes([]*RawPackage{p})
 }
 
-func encodePackage(e *encoder, p *rawPackage) {
+func encodePackage(e: *Encoder, p: *RawPackage) {
 	e.String(p.error)
 	e.String(p.dir)
 	e.Int(len(p.sourceFiles))      // number of source files
-	sourceFileOffsetPos := e.Pos() // the pos of the start of the source file offsets
-	for range p.sourceFiles {
+	var sourceFileOffsetPos = e.Pos() // the pos of the start of the source file offsets
+	for (range p.sourceFiles) {
 		e.Int(0)
 	}
-	for i, f := range p.sourceFiles {
+	var i: int
+	var f: *RawFile
+	for (i, f = range p.sourceFiles) {
 		e.IntAt(e.Pos(), sourceFileOffsetPos+4*i)
 		encodeFile(e, f)
 	}
 }
 
-func encodeFile(e *encoder, f *rawFile) {
+func encodeFile(e: *Encoder, f: *RawFile) {
 	e.String(f.error)
 	e.String(f.parseError)
 	e.String(f.synopsis)
@@ -65,99 +69,117 @@ func encodeFile(e *encoder, f *rawFile) {
 	e.String(f.pkgName)
 	e.Bool(f.ignoreFile)
 	e.Bool(f.binaryOnly)
+	e.Bool(f.cgoBindings)
 	e.String(f.cgoDirectives)
 	e.String(f.goBuildConstraint)
-
 	e.Int(len(f.plusBuildConstraints))
-	for _, s := range f.plusBuildConstraints {
+	var s: string
+	for (_, s = range f.plusBuildConstraints) {
 		e.String(s)
 	}
-
 	e.Int(len(f.imports))
-	for _, m := range f.imports {
+	var m: RawImport
+	for (_, m = range f.imports) {
 		e.String(m.path)
 		e.Position(m.position)
 	}
-
 	e.Int(len(f.embeds))
-	for _, embed := range f.embeds {
-		e.String(embed.pattern)
-		e.Position(embed.position)
+	var emb: Embed
+	for (_, emb = range f.embeds) {
+		e.String(emb.pattern)
+		e.Position(emb.position)
 	}
-
 	e.Int(len(f.directives))
-	for _, d := range f.directives {
+	var d: build.Directive
+	for (_, d = range f.directives) {
 		e.String(d.Text)
 		e.Position(d.Pos)
 	}
 }
 
-func newEncoder() *encoder {
-	e := &encoder{strings: make(map[string]int)}
-
+func newEncoder(): *Encoder {
+	var e = &Encoder{strings: make(map[string]int)}
 	// place the empty string at position 0 in the string table
 	e.stringTable = append(e.stringTable, 0)
 	e.strings[""] = 0
-
 	return e
 }
 
-func (e *encoder) Position(position token.Position) {
+export Position
+
+func (e: *Encoder) Position(position: token.Position) {
 	e.String(position.Filename)
 	e.Int(position.Offset)
 	e.Int(position.Line)
 	e.Int(position.Column)
 }
 
-type encoder struct {
-	b           []byte
-	stringTable []byte
-	strings     map[string]int
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported encoder type, as before the migration.
+interface Encoder {
+	b: []byte
+	stringTable: []byte
+	strings: map[string]int
 }
 
-func (e *encoder) Pos() int {
+export Pos
+
+func (e: *Encoder) Pos(): int {
 	return len(e.b)
 }
 
-func (e *encoder) Bytes(b []byte) {
+export Bytes
+
+func (e: *Encoder) Bytes(b: []byte) {
 	e.b = append(e.b, b...)
 }
 
-func (e *encoder) String(s string) {
-	if n, ok := e.strings[s]; ok {
+export String
+
+func (e: *Encoder) String(s: string) {
+	var n, ok = e.strings[s]
+	if (ok) {
 		e.Int(n)
 		return
 	}
-	pos := len(e.stringTable)
+	var pos = len(e.stringTable)
 	e.strings[s] = pos
 	e.Int(pos)
 	e.stringTable = binary.AppendUvarint(e.stringTable, uint64(len(s)))
 	e.stringTable = append(e.stringTable, s...)
 }
 
-func (e *encoder) Bool(b bool) {
-	if b {
+export Bool
+
+func (e: *Encoder) Bool(b: boolean) {
+	if (b) {
 		e.Uint32(1)
 	} else {
 		e.Uint32(0)
 	}
 }
 
-func (e *encoder) Uint32(n uint32) {
+export Uint32
+
+func (e: *Encoder) Uint32(n: uint32) {
 	e.b = binary.LittleEndian.AppendUint32(e.b, n)
 }
 
 // Int encodes n. Note that all ints are written to the index as uint32s,
 // and to avoid problems on 32-bit systems we require fitting into a 32-bit int.
-func (e *encoder) Int(n int) {
-	if n < 0 || int(int32(n)) != n {
+export Int
+
+func (e: *Encoder) Int(n: int) {
+	if (n < 0 || int(int32(n)) != n) {
 		base.Fatalf("go: attempting to write an int to the index that overflows int32")
 	}
 	e.Uint32(uint32(n))
 }
 
-func (e *encoder) IntAt(n int, at int) {
-	if n < 0 || int(int32(n)) != n {
+export IntAt
+
+func (e: *Encoder) IntAt(n: int, at: int) {
+	if (n < 0 || int(int32(n)) != n) {
 		base.Fatalf("go: attempting to write an int to the index that overflows int32")
 	}
 	binary.LittleEndian.PutUint32(e.b[at:], uint32(n))
