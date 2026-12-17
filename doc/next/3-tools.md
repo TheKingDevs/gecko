@@ -10,8 +10,7 @@ logs. Colors follow the terminal by default; `GPM_COLOR=always`,
 `GPM_COLOR=never`, `NO_COLOR` and `FORCE_COLOR` override that choice.
 
 When the lockfile and the package cache are already current, `gpm install`
-reports `Lockfile is up to date` and `Already up to date`. Run
-`scripts/gpm-progress-demo.sh` to see the live progress line in a pseudo-terminal.
+reports `Lockfile is up to date` and `Already up to date`.
 
 `gpm search` and `gpm info` are discovery commands and no longer require a
 `gecko.json`; they work from any directory. They still use declared, locked and

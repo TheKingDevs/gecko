@@ -126,10 +126,16 @@ while IFS= read -r pkg; do
 	esac
 	mkdir -p "$goroot/src/$pkg"
 	rm -f "$goroot/src/$pkg"/*.go
+	copied=0
 	for src_file in "$root/src/$src_pkg"/*.gk; do
 		case "$src_file" in *_test.gk) continue ;; esac
 		cp "$src_file" "$goroot/src/$pkg/"
+		copied=$((copied + 1))
 	done
+	if [[ "$copied" -eq 0 ]]; then
+		echo "build-dist: migrated-std.txt lists $pkg but src/$src_pkg has no non-test .gk source" >&2
+		exit 1
+	fi
 done < "$root/src/gecko/compiler/migrated-std.txt"
 
 # CLI and package manager, written in Gecko (.gk) under cmd/. They are

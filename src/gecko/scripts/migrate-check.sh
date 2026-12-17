@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
-# migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|parse|all]
+# migrate-check.sh [all|<check-name>]
+#
+# <check-name> is either a real check (runs that one package check) or a
+# skipped-isolated placeholder (prints "skipped-isolated" with the reason
+# it cannot run in an isolated project, runs nothing and exits 0).
+# `all` (the default) runs every real check and reports the placeholders
+# only as a summary count, never one line each. `all` fails if fewer real
+# checks pass than the baseline below, so deleting or hollowing out a real
+# check cannot silently shrink coverage. Every run ends with a summary of
+# real checks passed and placeholders skipped.
 #
 # Proves a migrated src/ package still behaves identically: copies the
 # package sources into a throwaway user project outside the repo, adds it
@@ -25,8 +34,12 @@ mkdir -p "$work/home"
 run_env() { env -i HOME="$work/home" PATH=/usr/bin:/bin "$@"; }
 
 # Real checks are counted so the summary cannot inflate coverage:
-# skipped-isolated placeholders only echo and never increment this.
+# skipped-isolated placeholders are data entries at the end of this file
+# and never increment real_checks. Raise the baseline when a placeholder
+# is promoted to a real check; never lower it to make a run pass.
 real_checks=0
+skipped_checks=0
+real_checks_baseline=65
 
 check_project() {
 	local name="$1" expected="$2"
@@ -539,22 +552,6 @@ true true
 done'
 }
 
-check_adler32() {
-	# adler32.gk imports internal/byteorder, which only resolves inside
-	# the std tree, so the isolated project cannot build it; the package
-	# is reported as skipped here and must be proven by swapping the
-	# files into a copy of the distribution goroot (see migration notes).
-	echo "migrate-check: adler32 skipped-isolated (imports internal/byteorder)"
-}
-
-check_fnv() {
-	# fnv.gk imports internal/byteorder, which only resolves inside
-	# the std tree, so the isolated project cannot build it; the package
-	# is reported as skipped here and must be proven by swapping the
-	# files into a copy of the distribution goroot (see migration notes).
-	echo "migrate-check: fnv skipped-isolated (imports internal/byteorder)"
-}
-
 check_heap() {
 	local project="$work/heap"
 	mkdir -p "$project/lib"
@@ -871,14 +868,6 @@ panic runtime error: integer divide by zero
 panic runtime error: integer overflow'
 }
 
-check_maps() {
-	# maps.gk imports internal/abi, which only resolves inside the std
-	# tree, so the isolated project cannot build it; the package is
-	# reported as skipped here and must be proven by swapping the files
-	# into a copy of the distribution goroot (see migration notes).
-	echo "migrate-check: maps skipped-isolated (imports internal/abi)"
-}
-
 check_unicode() {
 	local project="$work/unicode"
 	mkdir -p "$project/lib"
@@ -953,53 +942,6 @@ true true
 true false 65 1
 65 90 32
 4 73 232'
-}
-
-check_path() {
-	# path.gk/match.gk import internal/bytealg, which only resolves
-	# inside the std tree, so the isolated project cannot build them;
-	# the package is reported as skipped here and must be proven by
-	# swapping the files into a copy of the distribution goroot
-	# (see migration notes).
-	echo "migrate-check: path skipped-isolated (imports internal/bytealg)"
-}
-
-check_strings() {
-	# strings imports internal/bytealg, internal/abi and
-	# internal/stringslite, which only resolve inside the std tree,
-	# so the isolated project cannot build it; the package is
-	# reported as skipped here and must be proven by swapping the
-	# files into a copy of the distribution goroot (see migration
-	# notes).
-	echo "migrate-check: strings skipped-isolated (imports internal/bytealg, internal/abi, internal/stringslite)"
-}
-
-check_bytes() {
-	# bytes imports internal/bytealg and internal/stringslite, which
-	# only resolve inside the std tree, so the isolated project cannot
-	# build it; the package is reported as skipped here and must be
-	# proven by swapping the files into a copy of the distribution
-	# goroot (see migration notes).
-	echo "migrate-check: bytes skipped-isolated (imports internal/bytealg, internal/stringslite)"
-}
-
-check_strconv() {
-	# strconv imports internal/bytealg, internal/strconv and
-	# internal/stringslite, which only resolve inside the std tree,
-	# so the isolated project cannot build it; the package is
-	# reported as skipped here and must be proven by swapping the
-	# files into a copy of the distribution goroot (see migration
-	# notes).
-	echo "migrate-check: strconv skipped-isolated (imports internal/bytealg, internal/strconv, internal/stringslite)"
-}
-
-check_sort() {
-	# slice.gk imports internal/reflectlite, which only resolves
-	# inside the std tree, so the isolated project cannot build it;
-	# the package is reported as skipped here and must be proven by
-	# swapping the files into a copy of the distribution goroot
-	# (see migration notes).
-	echo "migrate-check: sort skipped-isolated (imports internal/reflectlite)"
 }
 
 check_io() {
@@ -1514,33 +1456,6 @@ a|b|null
 false true'
 }
 
-check_stringslite() {
-	# internal/stringslite imports internal/bytealg, which only
-	# resolves inside the std tree, so the isolated project cannot
-	# build it; the package is reported as skipped here and must be
-	# proven by swapping the file into a copy of the distribution
-	# goroot (see migration notes).
-	echo "migrate-check: stringslite skipped-isolated (imports internal/bytealg)"
-}
-
-check_base64() {
-	# encoding/base64 imports internal/byteorder, which only
-	# resolves inside the std tree, so the isolated project cannot
-	# build it; the package is reported as skipped here and must be
-	# proven by swapping the file into a copy of the distribution
-	# goroot (see migration notes).
-	echo "migrate-check: base64 skipped-isolated (imports internal/byteorder)"
-}
-
-check_base32() {
-	# encoding/base32 imports internal/byteorder, which only
-	# resolves inside the std tree, so the isolated project cannot
-	# build it; the package is reported as skipped here and must be
-	# proven by swapping the file into a copy of the distribution
-	# goroot (see migration notes).
-	echo "migrate-check: base32 skipped-isolated (imports internal/byteorder)"
-}
-
 check_csv() {
 	local project="$work/csv"
 	mkdir -p "$project/lib"
@@ -1616,78 +1531,6 @@ e;f<CR>
 record on line 1; parse error on line 2, column 3: extraneous or missing " in quoted-field true extra delimiter at end of line'
 }
 
-check_crc32() {
-	# hash/crc32 imports internal/byteorder and internal/cpu, which only
-	# resolve inside the std tree, so the isolated project cannot
-	# build it; the package is reported as skipped here and must be
-	# proven by swapping the files into a copy of the distribution
-	# goroot (see migration notes).
-	echo "migrate-check: crc32 skipped-isolated (imports internal/byteorder, internal/cpu)"
-}
-
-check_crc64() {
-	# hash/crc64 imports internal/byteorder, which only resolves
-	# inside the std tree; proven by swapping into a distribution
-	# copy (see migration notes).
-	echo "migrate-check: crc64 skipped-isolated (imports internal/byteorder)"
-}
-
-check_context() {
-	# context imports internal/reflectlite, which only resolves
-	# inside the std tree; proven by swapping into a distribution
-	# copy (see migration notes).
-	echo "migrate-check: context skipped-isolated (imports internal/reflectlite)"
-}
-
-check_sync() {
-	# sync imports internal/sync, internal/race, internal/synctest and
-	# internal/runtime/atomic, which only resolve inside the std tree;
-	# proven by swapping into a distribution copy (see migration notes).
-	echo "migrate-check: sync skipped-isolated (imports internal/sync, internal/race, internal/synctest, internal/runtime/atomic)"
-}
-
-check_atomic() {
-	# sync/atomic is assembly/runtime bound (body-less declarations,
-	# asm.s/race.s, runtime_procPin); proven by swapping into a
-	# distribution copy (see migration notes).
-	echo "migrate-check: atomic skipped-isolated (assembly/runtime bound)"
-}
-
-check_maphash() {
-	# hash/maphash imports internal/abi and internal/runtime/maps,
-	# which only resolve inside the std tree; proven by swapping into
-	# a distribution copy (see migration notes).
-	echo "migrate-check: maphash skipped-isolated (imports internal/abi, internal/runtime/maps)"
-}
-
-check_time() {
-	# time imports internal/bytealg, internal/strconv and
-	# internal/stringslite, which only resolve inside the std tree;
-	# proven by swapping into a distribution copy (see migration notes).
-	echo "migrate-check: time skipped-isolated (imports internal/bytealg, internal/strconv, internal/stringslite)"
-}
-
-check_iofs() {
-	# io/fs imports internal/bytealg and internal/oserror, which only
-	# resolve inside the std tree; proven by swapping into a
-	# distribution copy (see migration notes).
-	echo "migrate-check: iofs skipped-isolated (imports internal/bytealg, internal/oserror)"
-}
-
-check_embed() {
-	# embed imports internal/bytealg and internal/stringslite, which
-	# only resolve inside the std tree; proven by swapping into a
-	# distribution copy (see migration notes).
-	echo "migrate-check: embed skipped-isolated (imports internal/bytealg, internal/stringslite)"
-}
-
-check_url() {
-	# net/url imports internal/godebug, which only resolves inside
-	# the std tree; proven by swapping into a distribution copy
-	# (see migration notes).
-	echo "migrate-check: url skipped-isolated (imports internal/godebug)"
-}
-
 check_html() {
 	local project="$work/html"
 	mkdir -p "$project/lib"
@@ -1708,20 +1551,6 @@ EOF
 <a> & Á AB
 ≂̸ & ©
 €� plain &unknown;'
-}
-
-check_netip() {
-	# net/netip imports internal/bytealg and internal/byteorder, which
-	# only resolve inside the std tree; proven by swapping into a
-	# distribution copy (see migration notes).
-	echo "migrate-check: netip skipped-isolated (imports internal/bytealg, internal/byteorder)"
-}
-
-check_filepath() {
-	# path/filepath imports internal/bytealg and internal/filepathlite,
-	# which only resolve inside the std tree; proven by swapping into
-	# a distribution copy (see migration notes).
-	echo "migrate-check: filepath skipped-isolated (imports internal/bytealg, internal/filepathlite)"
 }
 
 check_mime() {
@@ -1773,13 +1602,6 @@ plain =?UTF-8?q?caf=C3=A9?=
 café true
 cafécafé true
 false'
-}
-
-check_multipart() {
-	# mime/multipart imports internal/godebug, which only resolves inside
-	# the std tree; proven by swapping into a distribution copy
-	# (see migration notes).
-	echo "migrate-check: multipart skipped-isolated (imports internal/godebug)"
 }
 
 check_quotedprintable() {
@@ -1958,38 +1780,6 @@ json: unsupported type: chan int
 3.14 3.14'
 }
 
-check_exec() {
-	# os/exec imports internal/godebug and internal/syscall/*, which
-	# only resolve inside the goroot, so the isolated-project check
-	# cannot build it. Proven by swapping into a dist copy instead.
-	echo "migrate-check: exec skipped-isolated (imports internal/godebug, internal/syscall/execenv)"
-}
-
-check_signal() {
-	# os/signal declares runtime-provided signal_* functions without
-	# bodies; an isolated copy cannot link. Proven by swapping into
-	# a dist copy instead.
-	echo "migrate-check: signal skipped-isolated (runtime bound)"
-}
-
-check_template() {
-	# text/template imports internal/fmtsort and text/template/parse,
-	# which only resolve inside the goroot, so the isolated-project
-	# check cannot build it. It is reported as skipped here and must
-	# be proven by swapping the files into a copy of the distribution
-	# goroot (see migration notes).
-	echo "migrate-check: template skipped-isolated (imports internal/fmtsort)"
-}
-
-check_htmltemplate() {
-	# html/template imports internal/godebug and text/template, which
-	# only resolve inside the goroot, so the isolated-project check
-	# cannot build it. It is reported as skipped here and must be
-	# proven by swapping the files into a copy of the distribution
-	# goroot (see migration notes).
-	echo "migrate-check: htmltemplate skipped-isolated (imports internal/godebug)"
-}
-
 check_parse() {
 	local project="$work/parse"
 	mkdir -p "$project/lib"
@@ -2027,15 +1817,6 @@ true true
 true template: bad:1: missing value for if'
 }
 
-check_os() {
-	# os imports internal/poll, internal/syscall/unix and other
-	# internal packages, which only resolve inside the goroot, so the
-	# isolated-project check cannot build it. It is reported as
-	# skipped here and must be proven by swapping the files into a
-	# copy of the distribution goroot (see migration notes).
-	echo "migrate-check: os skipped-isolated (imports internal/poll)"
-}
-
 check_token() {
 	local project="$work/token"
 	mkdir -p "$project/lib"
@@ -2066,14 +1847,6 @@ main.gk 3 3 27
 4 true
 x.gk:3:5 true
 false -'
-}
-
-check_user() {
-	# os/user imports internal/syscall/unix (and cgo preambles in the
-	# cgo files), which only resolve inside the goroot, so the
-	# isolated-project check cannot build it. Proven by swapping
-	# into a dist copy instead.
-	echo "migrate-check: user skipped-isolated (imports internal/syscall/unix, cgo)"
 }
 
 check_xml() {
@@ -2253,132 +2026,6 @@ Float 3/2 1
 gecko 5 Unknown'
 }
 
-check_importer() {
-	# go/importer imports go/internal/*importer, which only resolve
-	# inside the goroot, so the isolated-project check cannot build
-	# it. Proven by swapping into a dist copy (see migration notes).
-	echo "migrate-check: importer skipped-isolated (imports go/internal/gccgoimporter, go/internal/gcimporter, go/internal/srcimporter)"
-}
-
-check_sha256() {
-	# crypto/sha256 imports crypto/internal/boring and
-	# crypto/internal/fips140/sha256, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: sha256 skipped-isolated (imports crypto/internal/boring, crypto/internal/fips140/sha256)"
-}
-
-check_sha512() {
-	# crypto/sha512 imports crypto/internal/boring and
-	# crypto/internal/fips140/sha512, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: sha512 skipped-isolated (imports crypto/internal/boring, crypto/internal/fips140/sha512)"
-}
-
-check_sha1() {
-	# crypto/sha1 imports crypto/internal/boring and
-	# crypto/internal/fips140only, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: sha1 skipped-isolated (imports crypto/internal/boring, crypto/internal/fips140only)"
-}
-
-check_md5() {
-	# crypto/md5 imports crypto/internal/fips140only and
-	# internal/byteorder, which cannot be copied into an isolated
-	# project; it is proven against the distribution instead.
-	echo "migrate-check: md5 skipped-isolated (imports crypto/internal/fips140only, internal/byteorder)"
-}
-
-check_hmac() {
-	# crypto/hmac imports crypto/internal/boring and
-	# crypto/internal/fips140/hmac, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: hmac skipped-isolated (imports crypto/internal/boring, crypto/internal/fips140/hmac)"
-}
-
-check_subtle() {
-	# crypto/subtle imports crypto/internal/constanttime and
-	# crypto/internal/fips140/subtle, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: subtle skipped-isolated (imports crypto/internal/constanttime, crypto/internal/fips140/subtle)"
-}
-
-check_rand() {
-	# crypto/rand imports crypto/internal/boring and
-	# crypto/internal/rand, which cannot be copied into an isolated
-	# project; it is proven against the distribution instead.
-	echo "migrate-check: rand skipped-isolated (imports crypto/internal/boring, crypto/internal/rand)"
-}
-
-check_aes() {
-	# crypto/aes imports crypto/internal/boring and
-	# crypto/internal/fips140/aes, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: aes skipped-isolated (imports crypto/internal/boring, crypto/internal/fips140/aes)"
-}
-
-check_cipher() {
-	# crypto/cipher imports crypto/internal/fips140/aes and
-	# crypto/internal/fips140only, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: cipher skipped-isolated (imports crypto/internal/fips140/aes, crypto/internal/fips140only)"
-}
-
-check_ecdh() {
-	# crypto/ecdh imports crypto/internal/boring and
-	# crypto/internal/fips140/ecdh, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: ecdh skipped-isolated (imports crypto/internal/boring, crypto/internal/fips140/ecdh)"
-}
-
-check_ed25519() {
-	# crypto/ed25519 imports crypto/internal/fips140/ed25519 and
-	# crypto/internal/fips140cache, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: ed25519 skipped-isolated (imports crypto/internal/fips140/ed25519, crypto/internal/fips140cache)"
-}
-
-check_ecdsa() {
-	# crypto/ecdsa imports crypto/internal/boring and
-	# crypto/internal/fips140/ecdsa, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: ecdsa skipped-isolated (imports crypto/internal/boring, crypto/internal/fips140/ecdsa)"
-}
-
-check_rsa() {
-	# crypto/rsa imports crypto/internal/boring and
-	# crypto/internal/fips140/rsa, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: rsa skipped-isolated (imports crypto/internal/boring, crypto/internal/fips140/rsa)"
-}
-
-check_x509() {
-	# crypto/x509 imports internal/godebug and golang.org/x/crypto/
-	# cryptobyte, which cannot be copied into an isolated project;
-	# it is proven against the distribution instead.
-	echo "migrate-check: x509 skipped-isolated (imports internal/godebug, golang.org/x/crypto/cryptobyte)"
-}
-
-check_http() {
-	# net/http imports internal/godebug and net/http/internal/*,
-	# which cannot be copied into an isolated project; it is proven
-	# against the distribution instead.
-	echo "migrate-check: http skipped-isolated (imports internal/godebug, net/http/internal/*)"
-}
-
-check_httputil() {
-	# net/http/httputil imports internal/godebug, internal/mediatype
-	# and net/http/internal, which cannot be copied into an isolated
-	# project; it is proven against the distribution instead.
-	echo "migrate-check: httputil skipped-isolated (imports internal/godebug, internal/mediatype, net/http/internal)"
-}
-
-check_httptest() {
-	# net/http/httptest imports net/http/internal/testcert, which
-	# cannot be copied into an isolated project; it is proven
-	# against the distribution instead.
-	echo "migrate-check: httptest skipped-isolated (imports net/http/internal/testcert)"
-}
-
 check_textproto() {
 	local project="$work/textproto"
 	mkdir -p "$project/lib"
@@ -2444,34 +2091,6 @@ linha1
 550 "nope"'
 }
 
-check_smtp() {
-	# net/smtp is proven against the distribution instead: its
-	# client drives a live server through net/textproto, which the
-	# isolated project would take from the stock tree.
-	echo "migrate-check: smtp skipped-isolated (proven against distribution)"
-}
-
-check_rpc() {
-	# net/rpc + jsonrpc are proven against the distribution
-	# instead: jsonrpc imports net/rpc, which the isolated project
-	# would take from the stock tree.
-	echo "migrate-check: rpc skipped-isolated (proven against distribution)"
-}
-
-check_net() {
-	# net imports internal/poll, internal/nettrace and other
-	# internal packages, which cannot be copied into an isolated
-	# project; it is proven against the distribution instead.
-	echo "migrate-check: net skipped-isolated (imports internal/poll, internal/nettrace)"
-}
-
-check_tls() {
-	# crypto/tls imports internal/godebug and crypto/internal/*,
-	# which cannot be copied into an isolated project; it is proven
-	# against the distribution instead.
-	echo "migrate-check: tls skipped-isolated (imports internal/godebug, crypto/internal/*)"
-}
-
 check_pkix() {
 	local project="$work/pkix"
 	mkdir -p "$project/lib"
@@ -2510,21 +2129,6 @@ true 0 2.5.4.42=x,CN=a\,b\+c,O=Org,C=BR+C=US [BR US] a,b+c 5
 true'
 }
 
-check_gob() {
-	# encoding/gob imports internal/saferio, which only resolves
-	# inside the goroot, so the isolated-project check cannot build
-	# it. Proven by swapping into a dist copy (see migration notes).
-	echo "migrate-check: gob skipped-isolated (imports internal/saferio)"
-}
-
-check_types() {
-	# go/types imports internal/types/errors and internal/goversion,
-	# which only resolve inside the goroot, so the isolated-project
-	# check cannot build it. Proven by swapping into a dist copy
-	# and type-checking real Go source against the go-tip oracle.
-	echo "migrate-check: types skipped-isolated (imports internal/types/errors, internal/goversion)"
-}
-
 check_constraint() {
 	local project="$work/constraint"
 	mkdir -p "$project/lib"
@@ -2554,13 +2158,6 @@ true
 true true'
 }
 
-
-check_asn1() {
-	# encoding/asn1 imports internal/saferio, which an isolated
-	# project cannot resolve; it is proven against the
-	# distribution instead (DER byte-identical, x509 consumer).
-	echo "migrate-check: asn1 skipped-isolated (imports internal/saferio)"
-}
 
 check_pem() {
 	local project="$work/pem"
@@ -2905,69 +2502,6 @@ EOF
 bzip2 data invalid: bad magic value'
 }
 
-check_driver() {
-	# database/sql/driver imports database/sql/internal and uuid, which
-	# only resolve inside the std tree, so the isolated project cannot
-	# build it; the package is reported as skipped here and must be
-	# proven by swapping the files into a copy of the distribution
-	# goroot (see migration notes).
-	echo "migrate-check: driver skipped-isolated (imports database/sql/internal, uuid)"
-}
-
-check_sql() {
-	# database/sql imports database/sql/internal and uuid, which only
-	# resolve inside the std tree, so the isolated project cannot build
-	# it; the package is reported as skipped here and must be proven by
-	# swapping the files into a copy of the distribution goroot (see
-	# migration notes).
-	echo "migrate-check: sql skipped-isolated (imports database/sql/internal, uuid)"
-}
-
-check_pprof() {
-	# runtime/pprof imports internal/profilerecord and runtime linknames,
-	# which only resolve inside the std tree, so the isolated project
-	# cannot build it; the package is reported as skipped here and must
-	# be proven by swapping the files into a copy of the distribution
-	# goroot (see migration notes).
-	echo "migrate-check: pprof skipped-isolated (imports internal/profilerecord, runtime linknames)"
-}
-
-check_metrics() {
-	# runtime/metrics imports internal/godebugs and a runtime linkname,
-	# which only resolve inside the std tree, so the isolated project
-	# cannot build it; the package is reported as skipped here and must
-	# be proven by swapping the files into a copy of the distribution
-	# goroot (see migration notes).
-	echo "migrate-check: metrics skipped-isolated (imports internal/godebugs, runtime linkname)"
-}
-
-check_trace() {
-	# runtime/trace uses runtime linknames, which only resolve inside
-	# the std tree, so the isolated project cannot build it; the
-	# package is reported as skipped here and must be proven by
-	# swapping the files into a copy of the distribution goroot (see
-	# migration notes).
-	echo "migrate-check: trace skipped-isolated (runtime linknames)"
-}
-
-check_tar() {
-	# archive/tar imports internal/godebug, which only resolves inside
-	# the std tree, so the isolated project cannot build it; the
-	# package is reported as skipped here and must be proven by
-	# swapping the files into a copy of the distribution goroot (see
-	# migration notes).
-	echo "migrate-check: tar skipped-isolated (imports internal/godebug)"
-}
-
-check_zip() {
-	# archive/zip imports internal/godebug, which only resolves inside
-	# the std tree, so the isolated project cannot build it; the
-	# package is reported as skipped here and must be proven by
-	# swapping the files into a copy of the distribution goroot (see
-	# migration notes).
-	echo "migrate-check: zip skipped-isolated (imports internal/godebug)"
-}
-
 check_flag() {
 	# flag only imports embedded std packages, so the isolated
 	# project builds it for real.
@@ -3120,25 +2654,6 @@ panic recovered flag provided but not defined: -nope
 eh 0 1 2 0'
 }
 
-check_log() {
-	# log.gk imports log/internal, which only resolves inside the std
-	# tree (use of internal package log/internal not allowed from an
-	# isolated project), so the isolated project cannot build it; the
-	# package is reported as skipped here and must be proven by swapping
-	# the file into a copy of the distribution goroot (see migration notes).
-	echo "migrate-check: log skipped-isolated (imports log/internal)"
-}
-
-check_slog() {
-	# slog imports log/internal, log/slog/internal{,/buffer} and
-	# internal/goexperiment, which only resolve inside the std tree
-	# (use of internal package ... not allowed from an isolated
-	# project), so the isolated project cannot build it; the package
-	# is reported as skipped here and must be proven by swapping the
-	# files into a copy of the distribution goroot (see migration notes).
-	echo "migrate-check: slog skipped-isolated (imports log/internal, log/slog/internal, internal/goexperiment)"
-}
-
 check_ascii85() {
 	local project="$work/ascii85"
 	mkdir -p "$project/lib"
@@ -3187,16 +2702,6 @@ illegal ascii85 data at input byte 7
 null BOu!rDZ
 hello null
 "BOu!rDZ"'
-}
-
-check_expvar() {
-	# expvar imports internal/godebug, which only resolves inside the
-	# std tree (use of internal package internal/godebug not allowed
-	# from an isolated project), so the isolated project cannot build
-	# it; the package is reported as skipped here and must be proven
-	# by swapping the file into a copy of the distribution goroot
-	# (see migration notes).
-	echo "migrate-check: expvar skipped-isolated (imports internal/godebug)"
 }
 
 check_suffixarray() {
@@ -3281,18 +2786,6 @@ true
 =?utf-8?q?Jos=C3=A9_=C3=9Cser?= <jose@example.com>'
 }
 
-check_cookiejar() {
-	echo "migrate-check: cookiejar skipped-isolated (imports net/http/internal/ascii)"
-}
-
-check_httptrace() {
-	echo "migrate-check: httptrace skipped-isolated (imports internal/nettrace)"
-}
-
-check_httppprof() {
-	echo "migrate-check: httppprof skipped-isolated (imports internal/godebug)"
-}
-
 check_syslog() {
 	local project="$work/syslog"
 	mkdir -p "$project/lib"
@@ -3334,10 +2827,6 @@ true
 true true true true
 true true true
 true true true'
-}
-
-check_cgi() {
-	echo "migrate-check: cgi skipped-isolated (imports golang.org/x/net/http/httpguts)"
 }
 
 check_fcgi() {
@@ -3517,55 +3006,6 @@ EOF
 png: invalid format: not a PNG file'
 }
 
-check_draw() {
-	# draw imports image/internal/imageutil, which only resolves
-	# inside the image tree (use of internal package ... not allowed
-	# from an isolated project), so the isolated project cannot build
-	# it; the package is reported as skipped here and must be proven
-	# by swapping the files into a copy of the distribution goroot
-	# (see migration notes).
-	echo "migrate-check: draw skipped-isolated (imports image/internal/imageutil)"
-}
-
-check_jpeg() {
-	# jpeg imports image/internal/imageutil, which only resolves
-	# inside the image tree (use of internal package ... not allowed
-	# from an isolated project), so the isolated project cannot build
-	# it; the package is reported as skipped here and must be proven
-	# by swapping the files into a copy of the distribution goroot
-	# (see migration notes).
-	echo "migrate-check: jpeg skipped-isolated (imports image/internal/imageutil)"
-}
-
-check_gif() {
-	# gif imports internal/byteorder, which only resolves inside the
-	# std tree (use of internal package ... not allowed from an
-	# isolated project), so the isolated project cannot build it; the
-	# package is reported as skipped here and must be proven by
-	# swapping the files into a copy of the distribution goroot (see
-	# migration notes).
-	echo "migrate-check: gif skipped-isolated (imports internal/byteorder)"
-}
-
-check_mathrand() {
-	# math/rand imports internal/godebug, which only resolves inside
-	# the std tree (use of internal package ... not allowed from an
-	# isolated project), so the isolated project cannot build it; the
-	# package is reported as skipped here and must be proven by
-	# swapping the files into a copy of the distribution goroot
-	# (see migration notes).
-	echo "migrate-check: mathrand skipped-isolated (imports internal/godebug)"
-}
-
-check_randv2() {
-	# math/rand/v2 imports internal/byteorder and internal/chacha8rand,
-	# which only resolve inside the std tree, so the isolated project
-	# cannot build it; the package is reported as skipped here and must
-	# be proven by swapping the files into a copy of the distribution
-	# goroot (see migration notes).
-	echo "migrate-check: randv2 skipped-isolated (imports internal/byteorder, internal/chacha8rand)"
-}
-
 check_textscanner() {
 	local project="$work/textscanner"
 	mkdir -p "$project/lib"
@@ -3675,81 +3115,6 @@ false false false
 true
 b0b23803279f82a28b0db4118f688ddcee308e0cb689f892f2a47c0074c36f27
 32 true'
-}
-
-check_rc4() {
-	# crypto/rc4 imports crypto/internal/fips140/alias and
-	# crypto/internal/fips140only, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: rc4 skipped-isolated (imports crypto/internal/fips140/alias, crypto/internal/fips140only)"
-}
-
-check_des() {
-	# crypto/des imports crypto/internal/fips140/alias,
-	# crypto/internal/fips140only and internal/byteorder, which cannot
-	# be copied into an isolated project; it is proven against the
-	# distribution instead.
-	echo "migrate-check: des skipped-isolated (imports crypto/internal/fips140/alias, crypto/internal/fips140only, internal/byteorder)"
-}
-
-check_hkdf() {
-	# crypto/hkdf imports crypto/internal/fips140/hkdf,
-	# crypto/internal/fips140hash and crypto/internal/fips140only, which
-	# cannot be copied into an isolated project; it is proven against
-	# the distribution instead.
-	echo "migrate-check: hkdf skipped-isolated (imports crypto/internal/fips140/hkdf, crypto/internal/fips140hash, crypto/internal/fips140only)"
-}
-
-check_pbkdf2() {
-	# crypto/pbkdf2 imports crypto/internal/fips140/pbkdf2,
-	# crypto/internal/fips140hash and crypto/internal/fips140only, which
-	# cannot be copied into an isolated project; it is proven against
-	# the distribution instead.
-	echo "migrate-check: pbkdf2 skipped-isolated (imports crypto/internal/fips140/pbkdf2, crypto/internal/fips140hash, crypto/internal/fips140only)"
-}
-
-check_sha3() {
-	# crypto/sha3 imports crypto/internal/fips140/sha3 and
-	# crypto/internal/fips140hash, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: sha3 skipped-isolated (imports crypto/internal/fips140/sha3, crypto/internal/fips140hash)"
-}
-
-check_dsa() {
-	# crypto/dsa imports crypto/internal/fips140only and
-	# crypto/internal/rand, which cannot be copied into an isolated
-	# project; it is proven against the distribution instead.
-	echo "migrate-check: dsa skipped-isolated (imports crypto/internal/fips140only, crypto/internal/rand)"
-}
-
-check_elliptic() {
-	# crypto/elliptic imports crypto/internal/fips140/nistec,
-	# crypto/internal/fips140only and crypto/internal/rand, which
-	# cannot be copied into an isolated project; it is proven
-	# against the distribution instead.
-	echo "migrate-check: elliptic skipped-isolated (imports crypto/internal/fips140/nistec, crypto/internal/fips140only, crypto/internal/rand)"
-}
-
-check_hpke() {
-	# crypto/hpke imports crypto/internal/fips140/aes/gcm,
-	# crypto/internal/rand and internal/byteorder, which cannot be
-	# copied into an isolated project; it is proven against the
-	# distribution instead.
-	echo "migrate-check: hpke skipped-isolated (imports crypto/internal/fips140/aes/gcm, crypto/internal/rand, internal/byteorder)"
-}
-
-check_mlkem() {
-	# crypto/mlkem imports crypto/internal/fips140/mlkem, which
-	# cannot be copied into an isolated project; it is proven
-	# against the distribution instead.
-	echo "migrate-check: mlkem skipped-isolated (imports crypto/internal/fips140/mlkem)"
-}
-
-check_mldsa() {
-	# crypto/mldsa imports crypto/internal/fips140/mldsa, which
-	# cannot be copied into an isolated project; it is proven
-	# against the distribution instead.
-	echo "migrate-check: mldsa skipped-isolated (imports crypto/internal/fips140/mldsa)"
 }
 
 check_iotest() {
@@ -3925,34 +3290,6 @@ got 0 results, want 17
 true'
 }
 
-check_synctest() {
-	# testing/synctest imports internal/synctest, which cannot be
-	# copied into an isolated project; it is proven against the
-	# distribution instead.
-	echo "migrate-check: synctest skipped-isolated (imports internal/synctest)"
-}
-
-check_cryptotest() {
-	# testing/cryptotest imports internal/byteorder, which cannot be
-	# copied into an isolated project; it is proven against the
-	# distribution instead.
-	echo "migrate-check: cryptotest skipped-isolated (imports internal/byteorder)"
-}
-
-check_testing() {
-	# testing imports internal/race and internal/sysinfo, which cannot
-	# be copied into an isolated project; it is proven against the
-	# distribution instead.
-	echo "migrate-check: testing skipped-isolated (imports internal/race, internal/sysinfo)"
-}
-
-check_goversion() {
-	# go/version imports internal/gover, which cannot be copied
-	# into an isolated project; it is proven against the
-	# distribution instead.
-	echo "migrate-check: goversion skipped-isolated (imports internal/gover)"
-}
-
 check_encoding() {
 	local project="$work/encoding"
 	mkdir -p "$project/lib"
@@ -4031,25 +3368,6 @@ null hello
 blob(hello) null'
 }
 
-
-check_iter() {
-	# iter imports internal/race, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: iter skipped-isolated (imports internal/race)"
-}
-
-check_unique() {
-	# unique imports internal/abi, internal/gkarch, internal/sync and
-	# weak, which cannot be copied into an isolated project; it is
-	# proven against the distribution instead.
-	echo "migrate-check: unique skipped-isolated (imports internal/abi, internal/gkarch, internal/sync, weak)"
-}
-
-check_weak() {
-	# weak imports internal/abi, which cannot be copied into an
-	# isolated project; it is proven against the distribution instead.
-	echo "migrate-check: weak skipped-isolated (imports internal/abi)"
-}
 
 check_structs() {
 	local project="$work/structs"
@@ -4212,41 +3530,6 @@ true true
 52'
 }
 
-check_buildinfo() {
-	# debug/buildinfo imports internal/saferio and internal/xcoff, which
-	# cannot be copied into an isolated project; it is proven against the
-	# distribution instead.
-	echo "migrate-check: buildinfo skipped-isolated (imports internal/saferio, internal/xcoff)"
-}
-
-check_elf() {
-	# debug/elf imports internal/saferio and internal/zstd, which
-	# cannot be copied into an isolated project; it is proven against
-	# the distribution instead.
-	echo "migrate-check: elf skipped-isolated (imports internal/saferio, internal/zstd)"
-}
-
-check_macho() {
-	# debug/macho imports internal/saferio, which cannot be copied
-	# into an isolated project; it is proven against the
-	# distribution instead.
-	echo "migrate-check: macho skipped-isolated (imports internal/saferio)"
-}
-
-check_pe() {
-	# debug/pe imports internal/saferio, which cannot be copied
-	# into an isolated project; it is proven against the
-	# distribution instead.
-	echo "migrate-check: pe skipped-isolated (imports internal/saferio)"
-}
-
-check_plan9obj() {
-	# debug/plan9obj imports internal/saferio, which cannot be copied
-	# into an isolated project; it is proven against the
-	# distribution instead.
-	echo "migrate-check: plan9obj skipped-isolated (imports internal/saferio)"
-}
-
 check_dwarf() {
 	local project="$work/dwarf"
 	mkdir -p "$project/lib"
@@ -4279,14 +3562,6 @@ decoding dwarf section info at offset 0x10: boom
 32 Variable false null
 int64 8 int64 64
 *int64 8'
-}
-
-check_gksym() {
-	# debug/gksym (debug/gosym in the embedded goroot) imports
-	# internal/abi and internal/saferio, which cannot be copied into
-	# an isolated project; it is proven against the distribution
-	# instead.
-	echo "migrate-check: gksym skipped-isolated (imports internal/abi, internal/saferio)"
 }
 
 check_printer() {
@@ -4323,16 +3598,6 @@ func F(x int) int {
 1 2 4 8'
 }
 
-check_format() {
-	# go/format imports go/printer; the stock printer in the current
-	# distribution does not compile against the migrated go/token
-	# (token.GO was renamed), so it cannot be proven in an isolated
-	# project until go/printer ships. It is proven against a copy of
-	# the distribution with both packages swapped in instead.
-	echo "migrate-check: format skipped-isolated (imports go/printer)"
-}
-
-
 check_comment() {
 	local project="$work/comment"
 	mkdir -p "$project/lib"
@@ -4366,31 +3631,6 @@ true
 fmt true'
 }
 
-check_doc() {
-	# go/doc imports internal/lazyregexp and go/doc/comment, which do
-	# not resolve in an isolated project; it is proven against a copy
-	# of the distribution with both packages swapped in instead.
-	echo "migrate-check: doc skipped-isolated (imports internal/lazyregexp, go/doc/comment)"
-}
-
-check_runtimedebug() {
-	# runtime/debug imports internal/poll and binds runtime symbols
-	# (modinfo, readGCStats, setCrashFD via linkname), which only
-	# resolve inside the goroot, so the isolated-project check cannot
-	# build it. Proven by swapping into a dist copy and exercising
-	# the public API against the stock baseline.
-	echo "migrate-check: runtimedebug skipped-isolated (imports internal/poll, runtime linknames)"
-}
-
-check_gobuild() {
-	# go/build imports internal/godebug, internal/goroot,
-	# internal/goversion, internal/buildcfg, internal/platform and
-	# internal/syslist, which only resolve inside the goroot, so the
-	# isolated-project check cannot build it. Proven by swapping
-	# into a dist copy and importing real packages.
-	echo "migrate-check: gobuild skipped-isolated (imports internal/godebug, internal/goroot, internal/goversion, internal/buildcfg, internal/platform, internal/syslist)"
-}
-
 check_plugin() {
 	local project="$work/plugin"
 	mkdir -p "$project/lib"
@@ -4413,14 +3653,6 @@ EOF
 	check_project plugin 'true true plugin: not implemented
 true true plugin: not implemented
 42'
-}
-
-check_coverage() {
-	# runtime/coverage imports internal/coverage/cfile, which only
-	# resolves inside the goroot, so the isolated-project check
-	# cannot build it. Proven by swapping into a dist copy and
-	# exercising the public API against the stock baseline.
-	echo "migrate-check: coverage skipped-isolated (imports internal/coverage/cfile)"
 }
 
 check_analysis() {
@@ -4462,3823 +3694,760 @@ example.com/m true false go1.28 boom true
 true true true true'
 }
 
-check_jsontext() {
-	# encoding/json/jsontext imports encoding/json/internal/*, which
-	# only resolves inside the goroot, so the isolated-project check
-	# cannot build it. Proven by swapping into a dist copy and
-	# exercising the public API against the stock baseline
-	# (GKEXPERIMENT=jsonv2; build tag is goexperiment.jsonv2, the
-	# spelling the shipped driver evaluates).
-	echo "migrate-check: jsontext skipped-isolated (imports encoding/json/internal/*)"
-}
-
-check_jsonv2() {
-	# encoding/json/v2 imports encoding/json/internal/* and
-	# encoding/json/jsontext, which only resolve inside the goroot,
-	# so the isolated-project check cannot build it. Proven by
-	# swapping into a dist copy and exercising the public API
-	# against the go-tip oracle (GKEXPERIMENT=jsonv2; the stock v2
-	# in the dist does not compile against migrated jsontext).
-	echo "migrate-check: jsonv2 skipped-isolated (imports encoding/json/internal/*)"
-}
-
-check_math() {
-	# math imports internal/cpu (arch files) and math/bits, which only
-	# resolve inside the goroot, so the isolated-project check cannot
-	# build it. Proven by swapping into a dist copy and exercising the
-	# public API against the stock baseline.
-	echo "migrate-check: math skipped-isolated (imports internal/cpu)"
-}
-
-check_big() {
-	# math/big imports internal/byteorder, which only resolves inside
-	# the goroot, so the isolated-project check cannot build it.
-	# Proven by swapping into a dist copy and exercising the public
-	# API (Int/Float/Rat) against the stock baseline.
-	echo "migrate-check: big skipped-isolated (imports internal/byteorder)"
-}
-
-check_reflect() {
-	# reflect imports internal/abi and other goroot-only packages, so
-	# the isolated-project check cannot build it. Proven by swapping
-	# into a dist copy and exercising the public API against stock.
-	echo "migrate-check: reflect skipped-isolated (imports internal/abi)"
-}
-
-check_tzdata() {
-	# time/tzdata registers itself into package time via linkname and
-	# carries the generated zipdata string, so the isolated-project
-	# check cannot build it. Proven by swapping into a dist copy and
-	# loading zones from the embedded database (system zoneinfo and
-	# the goroot zip masked) against the stock baseline.
-	echo "migrate-check: tzdata skipped-isolated (linkname into time, generated zipdata)"
-}
-
-check_syscall() {
-	# syscall imports internal/* and runtime linknames that only resolve
-	# inside the goroot, so the isolated-project check cannot build it.
-	# Proven by swapping into a dist copy and exercising the public API
-	# (Open/Read/Write/Stat/Mmap/Pipe/Socket) against the stock baseline,
-	# plus cross-builds for the other platforms.
-	echo "migrate-check: syscall skipped-isolated (imports internal/*, runtime linknames)"
-}
-
-check_runtime() {
-	# runtime is the language runtime itself and imports
-	# internal/abi, internal/runtime/* and other internal
-	# packages, so the isolated-project check cannot build it.
-	# Proven by swapping the migrated .gk files into a dist copy
-	# goroot, running a public-API program with env -i and no Go
-	# in PATH against the stock baseline byte for byte, and
-	# cross-building 24 targets (iOS needs external cgo linking).
-	echo "migrate-check: runtime skipped-isolated (language runtime, imports internal/abi, internal/runtime/*)"
-}
-
-check_syscalljs() {
-	# syscall/js only builds for js/wasm and imports
-	# internal/synctest, so the isolated-project check cannot build
-	# it. Proven by swapping into a dist copy, cross-building
-	# js/wasm and running the public API under node against the
-	# stock baseline, byte for byte.
-	echo "migrate-check: syscalljs skipped-isolated (js/wasm only, imports internal/synctest)"
-}
-
-check_fmt() {
-	# fmt imports internal/fmtsort and internal/stringslite, which only
-	# resolve inside the goroot, so the isolated-project check cannot
-	# build it. Proven by swapping into a dist copy and exercising the
-	# public API (Sprintf/Errorf/Sscanf/Appendf) against stock.
-	echo "migrate-check: fmt skipped-isolated (imports internal/fmtsort)"
-}
-
-check_internal_bisect() {
-	# internal/bisect only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/bisect skipped-isolated (internal package)"
-}
-
-check_internal_byteorder() {
-	# internal/byteorder only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/byteorder skipped-isolated (internal package)"
-}
-
-check_internal_cfg() {
-	# internal/cfg only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/cfg skipped-isolated (internal package)"
-}
-
-check_internal_diff() {
-	# internal/diff only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/diff skipped-isolated (internal package)"
-}
-
-check_internal_fmtsort() {
-	# internal/fmtsort only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/fmtsort skipped-isolated (internal package)"
-}
-
-check_internal_gate() {
-	# internal/gate only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/gate skipped-isolated (internal package)"
-}
-
-check_internal_lazyregexp() {
-	# internal/lazyregexp only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/lazyregexp skipped-isolated (internal package)"
-}
-
-check_internal_lazytemplate() {
-	# internal/lazytemplate only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/lazytemplate skipped-isolated (internal package)"
-}
-
-check_internal_nettrace() {
-	# internal/nettrace only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/nettrace skipped-isolated (internal package)"
-}
-
-check_internal_oserror() {
-	# internal/oserror only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/oserror skipped-isolated (internal package)"
-}
-
-check_internal_saferio() {
-	# internal/saferio only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/saferio skipped-isolated (internal package)"
-}
-
-check_internal_singleflight() {
-	# internal/singleflight only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/singleflight skipped-isolated (internal package)"
-}
-
-check_internal_syslist() {
-	# internal/syslist only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/syslist skipped-isolated (internal package)"
-}
-
-check_internal_txtar() {
-	# internal/txtar only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/txtar skipped-isolated (internal package)"
-}
-
-check_internal_unsafeheader() {
-	# internal/unsafeheader only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 107 by
-	# swapping all fifteen migrated internal packages into one dist
-	# copy, building them plus public consumers with the driver, and
-	# running a consumer program (fmt/binary/elf/os/go-build/
-	# text-template/go-doc/strings) byte-identical to stock.
-	echo "migrate-check: internal/unsafeheader skipped-isolated (internal package)"
-}
-
-check_internal_buildcfg() {
-	# internal/buildcfg only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 108 by swapping all
-	# thirteen migrated internal packages into one dist copy,
-	# building them plus public consumers with the driver, and
-	# running a consumer program byte-identical to stock.
-	echo "migrate-check: internal/buildcfg skipped-isolated (internal package)"
-}
-
-check_internal_chacha8rand() {
-	# internal/chacha8rand only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 108 by swapping all
-	# thirteen migrated internal packages into one dist copy,
-	# building them plus public consumers with the driver, and
-	# running a consumer program byte-identical to stock.
-	echo "migrate-check: internal/chacha8rand skipped-isolated (internal package)"
-}
-
-check_internal_dag() {
-	# internal/dag only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 108 by swapping all
-	# thirteen migrated internal packages into one dist copy,
-	# building them plus public consumers with the driver, and
-	# running a consumer program byte-identical to stock.
-	echo "migrate-check: internal/dag skipped-isolated (internal package)"
-}
-
-check_internal_exportdata() {
-	# internal/exportdata only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 108 by swapping all
-	# thirteen migrated internal packages into one dist copy,
-	# building them plus public consumers with the driver, and
-	# running a consumer program byte-identical to stock.
-	echo "migrate-check: internal/exportdata skipped-isolated (internal package)"
-}
-
-check_internal_platform() {
-	# internal/platform only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 108 by swapping all
-	# thirteen migrated internal packages into one dist copy,
-	# building them plus public consumers with the driver, and
-	# running a consumer program byte-identical to stock.
-	echo "migrate-check: internal/platform skipped-isolated (internal package)"
-}
-
-check_internal_testlog() {
-	# internal/testlog only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 108 by swapping all
-	# thirteen migrated internal packages into one dist copy,
-	# building them plus public consumers with the driver, and
-	# running a consumer program byte-identical to stock.
-	echo "migrate-check: internal/testlog skipped-isolated (internal package)"
-}
-
-check_internal_analysissuitefix() {
-	# internal/analysis/suite/fix only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 108 by swapping all
-	# thirteen migrated internal packages into one dist copy,
-	# building them plus public consumers with the driver, and
-	# running a consumer program byte-identical to stock.
-	echo "migrate-check: internal/analysis/suite/fix skipped-isolated (internal package)"
-}
-
-check_internal_analysissuitevet() {
-	# internal/analysis/suite/vet only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 108 by swapping all
-	# thirteen migrated internal packages into one dist copy,
-	# building them plus public consumers with the driver, and
-	# running a consumer program byte-identical to stock.
-	echo "migrate-check: internal/analysis/suite/vet skipped-isolated (internal package)"
-}
-
-check_internal_analysisunitchecker() {
-	# internal/analysis/unitchecker only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 108 by swapping all
-	# thirteen migrated internal packages into one dist copy,
-	# building them plus public consumers with the driver, and
-	# running a consumer program byte-identical to stock.
-	echo "migrate-check: internal/analysis/unitchecker skipped-isolated (internal package)"
-}
-
-check_internal_reflectlite() {
-	# internal/reflectlite only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 108 by swapping all
-	# thirteen migrated internal packages into one dist copy,
-	# building them plus public consumers with the driver, and
-	# running a consumer program byte-identical to stock.
-	echo "migrate-check: internal/reflectlite skipped-isolated (internal package)"
-}
-
-check_internal_internalsync() {
-	# internal/sync only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 108 by swapping all
-	# thirteen migrated internal packages into one dist copy,
-	# building them plus public consumers with the driver, and
-	# running a consumer program byte-identical to stock.
-	echo "migrate-check: internal/sync skipped-isolated (internal package)"
-}
-
-check_internal_xcoff() {
-	# internal/xcoff only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 108 by swapping all
-	# thirteen migrated internal packages into one dist copy,
-	# building them plus public consumers with the driver, and
-	# running a consumer program byte-identical to stock.
-	echo "migrate-check: internal/xcoff skipped-isolated (internal package)"
-}
-
-check_internal_filepathlite() {
-	# internal/filepathlite only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 108 by swapping all
-	# thirteen migrated internal packages into one dist copy,
-	# building them plus public consumers with the driver, and
-	# running a consumer program byte-identical to stock.
-	echo "migrate-check: internal/filepathlite skipped-isolated (internal package)"
-}
-
-check_internal_profile() {
-	# internal/profile only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 109 by swapping all four
-	# migrated internal packages into one dist copy and running a public
-	# consumer program byte-identical to stock.
-	echo "migrate-check: internal/profile skipped-isolated (internal package)"
-}
-
-check_internal_zstd() {
-	# internal/zstd only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 109 by swapping all four
-	# migrated internal packages into one dist copy and running a public
-	# consumer program byte-identical to stock.
-	echo "migrate-check: internal/zstd skipped-isolated (internal package)"
-}
-
-check_internal_pkgbits() {
-	# internal/pkgbits only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 109 by swapping all four
-	# migrated internal packages into one dist copy and running a public
-	# consumer program byte-identical to stock.
-	echo "migrate-check: internal/pkgbits skipped-isolated (internal package)"
-}
-
-check_internal_strconv() {
-	# internal/strconv only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 109 by swapping all four
-	# migrated internal packages into one dist copy and running a public
-	# consumer program byte-identical to stock.
-	echo "migrate-check: internal/strconv skipped-isolated (internal package)"
-}
-
-check_internal_routebsd() {
-	# internal/routebsd only resolves inside the goroot and only builds on
-	# BSD targets, so the isolated-project check cannot build it. Proven
-	# in wave 110 by swapping it (with internal/fuzz) into a dist copy,
-	# running a public net consumer and cross-building BSD targets.
-	echo "migrate-check: internalroutebsd skipped-isolated (internal package, BSD only)"
-}
-
-check_internal_fuzz() {
-	# internal/fuzz only resolves inside the goroot, so the isolated-project
-	# check cannot build it. Proven in wave 110 by swapping it (with
-	# internal/routebsd) into a dist copy and running a public consumer.
-	echo "migrate-check: internalfuzz skipped-isolated (internal package)"
-}
-
-check_internal_bytealg() {
-	# internal/bytealg only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 111 by
-	# swapping internal/bytealg and internal/abi into one dist copy
-	# and running a public consumer program (strings/bytes/reflect/
-	# maps/slices/fmt) byte-identical to stock, plus cross-builds.
-	echo "migrate-check: internal/bytealg skipped-isolated (internal package)"
-}
-
-check_internal_goarch() {
-	# internal/goarch (src/internal/gkarch) only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 115 by
-	# swapping it into a dist copy and running a public consumer
-	# program byte-identical to stock, plus cross-builds.
-	echo "migrate-check: internal/goarch skipped-isolated (internal package)"
-}
-
-check_internal_goos() {
-	# internal/goos (src/internal/gkos) only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 115 by
-	# swapping it into a dist copy and running a public consumer
-	# program byte-identical to stock, plus cross-builds.
-	echo "migrate-check: internal/goos skipped-isolated (internal package)"
-}
-
-check_internal_godebug() {
-	# internal/godebug (src/internal/gkdebug) only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 115 by
-	# swapping it into a dist copy and running a public consumer
-	# program byte-identical to stock, plus cross-builds.
-	echo "migrate-check: internal/godebug skipped-isolated (internal package)"
-}
-
-check_internal_godebugs() {
-	# internal/godebugs (src/internal/gkdebugs) only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 115 by
-	# swapping it into a dist copy and running a public consumer
-	# program byte-identical to stock, plus cross-builds.
-	echo "migrate-check: internal/godebugs skipped-isolated (internal package)"
-}
-
-check_internal_goroot() {
-	# internal/goroot (src/internal/gkroot) only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 115 by
-	# swapping it into a dist copy and running a public consumer
-	# program byte-identical to stock, plus cross-builds.
-	echo "migrate-check: internal/goroot skipped-isolated (internal package)"
-}
-
-check_internal_gover() {
-	# internal/gover (src/internal/gkver) only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 115 by
-	# swapping it into a dist copy and running a public consumer
-	# program byte-identical to stock, plus cross-builds.
-	echo "migrate-check: internal/gover skipped-isolated (internal package)"
-}
-
-check_internal_goversion2() {
-	# internal/goversion only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 115 by
-	# swapping it into a dist copy and running a public consumer
-	# program byte-identical to stock, plus cross-builds.
-	echo "migrate-check: internal/goversion skipped-isolated (internal package)"
-}
-
-check_internal_goexperiment() {
-	# internal/goexperiment (src/internal/gkexperiment) only resolves
-	# inside the goroot, so the isolated-project check cannot build
-	# it. Proven in wave 116 by swapping it into a dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/goexperiment skipped-isolated (internal package)"
-}
-
-check_internal_profilerecord() {
-	# internal/profilerecord only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 115 by
-	# swapping it into a dist copy and running a public consumer
-	# program byte-identical to stock, plus cross-builds.
-	echo "migrate-check: internal/profilerecord skipped-isolated (internal package)"
-}
-
-check_internal_trace() {
-	# internal/trace only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 117 by
-	# swapping all internal/trace packages into one dist copy and
-	# running a runtime/trace consumer byte-identical to stock,
-	# plus driver builds of every package.
-	echo "migrate-check: internal/trace skipped-isolated (internal package)"
-}
-
-check_internal_traceraw() {
-	# internal/trace/raw only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 117 by
-	# swapping all internal/trace packages into one dist copy and
-	# running a runtime/trace consumer byte-identical to stock,
-	# plus driver builds of every package.
-	echo "migrate-check: internal/trace/raw skipped-isolated (internal package)"
-}
-
-check_internal_tracetracev2() {
-	# internal/trace/tracev2 only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 117 by
-	# swapping all internal/trace packages into one dist copy and
-	# running a runtime/trace consumer byte-identical to stock,
-	# plus driver builds of every package.
-	echo "migrate-check: internal/trace/tracev2 skipped-isolated (internal package)"
-}
-
-check_internal_traceversion() {
-	# internal/trace/version only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 117 by
-	# swapping all internal/trace packages into one dist copy and
-	# running a runtime/trace consumer byte-identical to stock,
-	# plus driver builds of every package.
-	echo "migrate-check: internal/trace/version skipped-isolated (internal package)"
-}
-
-check_internal_tracetesttrace() {
-	# internal/trace/testtrace only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 117 by
-	# swapping all internal/trace packages into one dist copy and
-	# running a runtime/trace consumer byte-identical to stock,
-	# plus driver builds of every package.
-	echo "migrate-check: internal/trace/testtrace skipped-isolated (internal package)"
-}
-
-check_internal_tracetraceviewer() {
-	# internal/trace/traceviewer only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 117 by
-	# swapping all internal/trace packages into one dist copy and
-	# running a runtime/trace consumer byte-identical to stock,
-	# plus driver builds of every package.
-	echo "migrate-check: internal/trace/traceviewer skipped-isolated (internal package)"
-}
-
-check_internal_tracetraceviewerformat() {
-	# internal/trace/traceviewer/format only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 117 by
-	# swapping all internal/trace packages into one dist copy and
-	# running a runtime/trace consumer byte-identical to stock,
-	# plus driver builds of every package.
-	echo "migrate-check: internal/trace/traceviewer/format skipped-isolated (internal package)"
-}
-
-check_internal_tracetestgen() {
-	# internal/trace/internal/testgen only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 117 by
-	# swapping all internal/trace packages into one dist copy and
-	# running a runtime/trace consumer byte-identical to stock,
-	# plus driver builds of every package.
-	echo "migrate-check: internal/trace/internal/testgen skipped-isolated (internal package)"
-}
-
-check_internal_tracetracev1() {
-	# internal/trace/internal/tracev1 only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 117 by
-	# swapping all internal/trace packages into one dist copy and
-	# running a runtime/trace consumer byte-identical to stock,
-	# plus driver builds of every package.
-	echo "migrate-check: internal/trace/internal/tracev1 skipped-isolated (internal package)"
-}
-
-check_internal_cpu() {
-	# internal/cpu only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 112 by
-	# swapping it into a dist copy and running a public consumer
-	# program (crypto/sha256, hash/crc32, math, sort, strings)
-	# byte-identical to stock, plus cross-builds.
-	echo "migrate-check: internal/cpu skipped-isolated (internal package)"
-}
-
-check_internal_abi() {
-	# internal/abi only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 111 by
-	# swapping internal/bytealg and internal/abi into one dist copy
-	# and running a public consumer program (strings/bytes/reflect/
-	# maps/slices/fmt) byte-identical to stock, plus cross-builds.
-	echo "migrate-check: internal/abi skipped-isolated (internal package)"
-}
-
-check_internal_poll() {
-	# internal/poll only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 113 by
-	# swapping it into a dist copy and running a public consumer
-	# program (net/os) byte-identical to stock, plus cross-builds.
-	echo "migrate-check: internal/poll skipped-isolated (internal package)"
-}
-
-check_internal_coverage() {
-	# internal/coverage only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage skipped-isolated (internal package)"
-}
-
-check_internal_coveragecalloc() {
-	# internal/coverage/calloc only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/calloc skipped-isolated (internal package)"
-}
-
-check_internal_coveragecfile() {
-	# internal/coverage/cfile only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/cfile skipped-isolated (internal package)"
-}
-
-check_internal_coveragecformat() {
-	# internal/coverage/cformat only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/cformat skipped-isolated (internal package)"
-}
-
-check_internal_coveragecmerge() {
-	# internal/coverage/cmerge only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/cmerge skipped-isolated (internal package)"
-}
-
-check_internal_coveragedecodecounter() {
-	# internal/coverage/decodecounter only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/decodecounter skipped-isolated (internal package)"
-}
-
-check_internal_coveragedecodemeta() {
-	# internal/coverage/decodemeta only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/decodemeta skipped-isolated (internal package)"
-}
-
-check_internal_coverageencodecounter() {
-	# internal/coverage/encodecounter only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/encodecounter skipped-isolated (internal package)"
-}
-
-check_internal_coverageencodemeta() {
-	# internal/coverage/encodemeta only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/encodemeta skipped-isolated (internal package)"
-}
-
-check_internal_coveragepods() {
-	# internal/coverage/pods only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/pods skipped-isolated (internal package)"
-}
-
-check_internal_coveragertcov() {
-	# internal/coverage/rtcov only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/rtcov skipped-isolated (internal package)"
-}
-
-check_internal_coverageslicereader() {
-	# internal/coverage/slicereader only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/slicereader skipped-isolated (internal package)"
-}
-
-check_internal_coverageslicewriter() {
-	# internal/coverage/slicewriter only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/slicewriter skipped-isolated (internal package)"
-}
-
-check_internal_coveragestringtab() {
-	# internal/coverage/stringtab only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/stringtab skipped-isolated (internal package)"
-}
-
-check_internal_coverageuleb128() {
-	# internal/coverage/uleb128 only resolves inside the goroot; proven in wave 114
-	# by swapping all coverage packages into a dist copy and running
-	# a public consumer byte-identical to stock.
-	echo "migrate-check: internal/coverage/uleb128 skipped-isolated (internal package)"
-}
-
-check_internal_asan() {
-	# internal/asan only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 118 by
-	# swapping all wave-118 internal packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/asan skipped-isolated (internal package)"
-}
-
-check_internal_msan() {
-	# internal/msan only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 118 by
-	# swapping all wave-118 internal packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/msan skipped-isolated (internal package)"
-}
-
-check_internal_race() {
-	# internal/race only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 118 by
-	# swapping all wave-118 internal packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/race skipped-isolated (internal package)"
-}
-
-check_internal_synctest() {
-	# internal/synctest only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 118 by
-	# swapping all wave-118 internal packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/synctest skipped-isolated (internal package)"
-}
-
-check_internal_cgrouptest() {
-	# internal/cgrouptest only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 118 by
-	# swapping all wave-118 internal packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/cgrouptest skipped-isolated (internal package)"
-}
-
-check_internal_nettest() {
-	# internal/nettest only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 118 by
-	# swapping all wave-118 internal packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/nettest skipped-isolated (internal package)"
-}
-
-check_internal_obscuretestdata() {
-	# internal/obscuretestdata only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 118 by
-	# swapping all wave-118 internal packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/obscuretestdata skipped-isolated (internal package)"
-}
-
-check_internal_testenv() {
-	# internal/testenv only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 118 by
-	# swapping all wave-118 internal packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/testenv skipped-isolated (internal package)"
-}
-
-check_internal_testhash() {
-	# internal/testhash only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 118 by
-	# swapping all wave-118 internal packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/testhash skipped-isolated (internal package)"
-}
-
-check_internal_testpty() {
-	# internal/testpty only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 118 by
-	# swapping all wave-118 internal packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/testpty skipped-isolated (internal package)"
-}
-
-check_internal_simdvariants() {
-	# internal/simd/variants only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 118 by
-	# swapping all wave-118 internal packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/simd/variants skipped-isolated (internal package)"
-}
-
-check_internal_runtimeatomic() {
-	# internal/runtime/atomic only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/atomic skipped-isolated (internal package)"
-}
-
-check_internal_runtimecgobench() {
-	# internal/runtime/cgobench only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/cgobench skipped-isolated (internal package)"
-}
-
-check_internal_runtimecgroup() {
-	# internal/runtime/cgroup only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/cgroup skipped-isolated (internal package)"
-}
-
-check_internal_runtimeexithook() {
-	# internal/runtime/exithook only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/exithook skipped-isolated (internal package)"
-}
-
-check_internal_runtimegc() {
-	# internal/runtime/gc only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/gc skipped-isolated (internal package)"
-}
-
-check_internal_runtimegcscan() {
-	# internal/runtime/gc/scan only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/gc/scan skipped-isolated (internal package)"
-}
-
-check_internal_runtimegcgen() {
-	# internal/runtime/gc/internal/gen only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/gc/internal/gen skipped-isolated (internal package)"
-}
-
-check_internal_runtimemaps() {
-	# internal/runtime/maps only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/maps skipped-isolated (internal package)"
-}
-
-check_internal_runtimemath() {
-	# internal/runtime/math only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/math skipped-isolated (internal package)"
-}
-
-check_internal_runtimepproflabel() {
-	# internal/runtime/pprof/label only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/pprof/label skipped-isolated (internal package)"
-}
-
-check_internal_runtimestartlinetest() {
-	# internal/runtime/startlinetest only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/startlinetest skipped-isolated (internal package)"
-}
-
-check_internal_runtimesys() {
-	# internal/runtime/sys only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/sys skipped-isolated (internal package)"
-}
-
-check_internal_runtimesyscalllinux() {
-	# internal/runtime/syscall/linux only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/syscall/linux skipped-isolated (internal package)"
-}
-
-check_internal_runtimesyscallwindows() {
-	# internal/runtime/syscall/windows only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 119 by
-	# swapping all internal/runtime packages into one dist copy and
-	# running a public consumer program byte-identical to stock,
-	# plus cross-builds.
-	echo "migrate-check: internal/runtime/syscall/windows skipped-isolated (internal package)"
-}
-
-check_internal_syscall_execenv() {
-	# internal/syscall/execenv only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 120 by
-	# swapping the internal/syscall packages into a dist copy and
-	# running a public consumer program (os/exec) byte-identical to
-	# stock, plus cross-builds.
-	echo "migrate-check: internal/syscall/execenv skipped-isolated (internal package)"
-}
-
-check_internal_syscall_unix() {
-	# internal/syscall/unix only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 120 by
-	# swapping the internal/syscall packages into a dist copy and
-	# running a public consumer program (os/exec) byte-identical to
-	# stock, plus cross-builds.
-	echo "migrate-check: internal/syscall/unix skipped-isolated (internal package)"
-}
-
-check_internal_syscall_windows() {
-	# internal/syscall/windows only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 120 by
-	# swapping the internal/syscall packages into a dist copy and
-	# running a public consumer program (os/exec) byte-identical to
-	# stock, plus cross-builds.
-	echo "migrate-check: internal/syscall/windows skipped-isolated (internal package)"
-}
-
-check_internal_syscall_windows_registry() {
-	# internal/syscall/windows/registry only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 120 by
-	# swapping the internal/syscall packages into a dist copy and
-	# running a public consumer program (os/exec) byte-identical to
-	# stock, plus cross-builds.
-	echo "migrate-check: internal/syscall/windows/registry skipped-isolated (internal package)"
-}
-
-check_internal_types_errors() {
-	echo "migrate-check: internal/types/errors skipped-isolated (imports internal)"
-}
-
-check_cmd_internal_archive() {
-	# cmd/internal/archive is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/archive skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_bio() {
-	# cmd/internal/bio is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/bio skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_browser() {
-	# cmd/internal/browser is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/browser skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_buildid() {
-	# cmd/internal/buildid is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/buildid skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_codesign() {
-	# cmd/internal/codesign is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/codesign skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_cov() {
-	# cmd/internal/cov is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/cov skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_cov_covcmd() {
-	# cmd/internal/cov/covcmd is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/cov/covcmd skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_disasm() {
-	# cmd/internal/disasm is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/disasm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_dwarf() {
-	# cmd/internal/dwarf is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/dwarf skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_edit() {
-	# cmd/internal/edit is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/edit skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_gcprog() {
-	# cmd/internal/gcprog is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/gcprog skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_gkobj() {
-	# cmd/internal/gkobj is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/gkobj skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_hash() {
-	# cmd/internal/hash is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/hash skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_macho() {
-	# cmd/internal/macho is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/macho skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_metadata() {
-	# cmd/internal/metadata is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/metadata skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_obj() {
-	# cmd/internal/obj is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/obj skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_obj_arm() {
-	# cmd/internal/obj/arm is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/obj/arm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_obj_arm64() {
-	# cmd/internal/obj/arm64 is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/obj/arm64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_obj_loong64() {
-	# cmd/internal/obj/loong64 is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/obj/loong64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_obj_mips() {
-	# cmd/internal/obj/mips is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/obj/mips skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_obj_ppc64() {
-	# cmd/internal/obj/ppc64 is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/obj/ppc64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_obj_riscv() {
-	# cmd/internal/obj/riscv is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/obj/riscv skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_obj_s390x() {
-	# cmd/internal/obj/s390x is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/obj/s390x skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_obj_wasm() {
-	# cmd/internal/obj/wasm is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/obj/wasm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_obj_x86() {
-	# cmd/internal/obj/x86 is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/obj/x86 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_objabi() {
-	# cmd/internal/objabi is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/objabi skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_objfile() {
-	# cmd/internal/objfile is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/objfile skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_osinfo() {
-	# cmd/internal/osinfo is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/osinfo skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_par() {
-	# cmd/internal/par is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/par skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_pathcache() {
-	# cmd/internal/pathcache is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/pathcache skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_pgo() {
-	# cmd/internal/pgo is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/pgo skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_pkgpath() {
-	# cmd/internal/pkgpath is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/pkgpath skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_pkgpattern() {
-	# cmd/internal/pkgpattern is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/pkgpattern skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_quoted() {
-	# cmd/internal/quoted is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/quoted skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_robustio() {
-	# cmd/internal/robustio is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/robustio skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_script() {
-	# cmd/internal/script is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/script skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_script_scripttest() {
-	# cmd/internal/script/scripttest is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/script/scripttest skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_src() {
-	# cmd/internal/src is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/src skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_sys() {
-	# cmd/internal/sys is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/sys skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_telemetry() {
-	# cmd/internal/telemetry is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/telemetry skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_telemetry_counter() {
-	# cmd/internal/telemetry/counter is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/telemetry/counter skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_internal_test2json() {
-	# cmd/internal/test2json is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 122 by
-	# swapping all cmd/internal packages into a dist copy populated
-	# with stock cmd/internal+cmd/vendor and driver-building them
-	# (plus cross-builds and the stock cmd/asm consumer).
-	echo "migrate-check: cmd/internal/test2json skipped-isolated (not in shipped goroot)"
-}
-
-
-check_internal_syscall_windows_sysdll() {
-	# internal/syscall/windows/sysdll only resolves inside the goroot, so the
-	# isolated-project check cannot build it. Proven in wave 120 by
-	# swapping the internal/syscall packages into a dist copy and
-	# running a public consumer program (os/exec) byte-identical to
-	# stock, plus cross-builds.
-	echo "migrate-check: internal/syscall/windows/sysdll skipped-isolated (internal package)"
-}
-
-check_cmd_covdata() {
-	# cmd/covdata is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 123 by
-	# populating a dist copy with stock cmd from go-tip, overlaying
-	# the migrated .gk sources and driver-building the tools
-	# (covdata percent/pkglist/func/textfmt/merge/subtract/intersect/pcombine identical to stock on real cover data).
-	echo "migrate-check: cmd/covdata skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_objdump() {
-	# cmd/objdump is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 123 by
-	# populating a dist copy with stock cmd from go-tip, overlaying
-	# the migrated .gk sources and driver-building the tools
-	# (objdump -s output identical to stock (848 lines)).
-	echo "migrate-check: cmd/objdump skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_pprof() {
-	# cmd/pprof is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 123 by
-	# populating a dist copy with stock cmd from go-tip, overlaying
-	# the migrated .gk sources and driver-building the tools
-	# (pprof -top/-list identical to stock on a real CPU profile).
-	echo "migrate-check: cmd/pprof skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_test2json() {
-	# cmd/test2json is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 123 by
-	# populating a dist copy with stock cmd from go-tip, overlaying
-	# the migrated .gk sources and driver-building the tools
-	# (test2json JSON identical to stock (stdin and command modes)).
-	echo "migrate-check: cmd/test2json skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_pack() {
-	# cmd/pack is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 123 by
-	# populating a dist copy with stock cmd from go-tip, overlaying
-	# the migrated .gk sources and driver-building the tools
-	# (pack archives byte-identical to stock (cv/tv/p/x/r)).
-	echo "migrate-check: cmd/pack skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_distpack() {
-	# cmd/distpack is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 123 by
-	# populating a dist copy with stock cmd from go-tip, overlaying
-	# the migrated .gk sources and driver-building the tools
-	# (distpack builds and -h matches stock; full archive generation not exercised).
-	echo "migrate-check: cmd/distpack skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gkfmt() {
-	# cmd/gofmt (src/cmd/gkfmt) is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 123 by
-	# populating a dist copy with stock cmd from go-tip, overlaying
-	# the migrated .gk sources and driver-building the tools
-	# (gkfmt plain/-s/-d/-l/-w/-r output byte-identical to stock gofmt, incl. large real files).
-	echo "migrate-check: cmd/gofmt (src/cmd/gkfmt) skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_api() {
-	# cmd/api is not in the shipped goroot (pruned), so the
-	# isolated-project check cannot build it. Proven in wave 123 by
-	# populating a dist copy with stock cmd from go-tip, overlaying
-	# the migrated .gk sources and driver-building the tools
-	# (cmd/api has no non-test sources upstream or here (test-only); nothing to migrate).
-	echo "migrate-check: cmd/api skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_asm() {
-	# cmd/asm is not in the shipped goroot (pruned). Proven in wave 124
-	# by populating a dist copy with stock cmd from go-tip, overlaying
-	# migrated cmd/internal + cmd/asm .gk and driver-building asm
-	# (objects byte-identical to stock across architectures).
-	echo "migrate-check: cmd/asm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_asm_internal_arch() {
-	echo "migrate-check: cmd/asm/internal/arch skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_asm_internal_asm() {
-	echo "migrate-check: cmd/asm/internal/asm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_asm_internal_flags() {
-	echo "migrate-check: cmd/asm/internal/flags skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_asm_internal_lex() {
-	echo "migrate-check: cmd/asm/internal/lex skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_dist() {
-	# Proven in wave 124 the same way (dist version/list/list -json
-	# matching stock modulo branding).
-	echo "migrate-check: cmd/dist skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_trace() {
-	# Proven in wave 124 the same way (trace -d/-pprof and HTTP
-	# endpoints matching stock on a real trace).
-	echo "migrate-check: cmd/trace skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_cover() {
-	# Proven in wave 124 the same way (cover -func/-html on a real
-	# profile; native Gecko syntax input still not handled).
-	echo "migrate-check: cmd/cover skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko() {
-	# Proven in wave 130: dist copy populated with stock cmd from
-	# go-tip, all migrated cmd/gecko .gk overlaid as cmd/go,
-	# driver build cmd/go exits 0 and the migrated driver builds
-	# and runs a real .gk program with no Go on PATH.
-	echo "migrate-check: cmd/gecko skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_auth() {
-	echo "migrate-check: cmd/gecko/internal/auth skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_base() {
-	echo "migrate-check: cmd/gecko/internal/base skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_bug() {
-	echo "migrate-check: cmd/gecko/internal/bug skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_build() {
-	echo "migrate-check: cmd/gecko/internal/build skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_cache() {
-	echo "migrate-check: cmd/gecko/internal/cache skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_cacheprog() {
-	echo "migrate-check: cmd/gecko/internal/cacheprog skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_cfg() {
-	echo "migrate-check: cmd/gecko/internal/cfg skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_clean() {
-	echo "migrate-check: cmd/gecko/internal/clean skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_cmdflag() {
-	echo "migrate-check: cmd/gecko/internal/cmdflag skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_doc() {
-	echo "migrate-check: cmd/gecko/internal/doc skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_envcmd() {
-	echo "migrate-check: cmd/gecko/internal/envcmd skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_fips140() {
-	echo "migrate-check: cmd/gecko/internal/fips140 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_fips140_mkzip() {
-	echo "migrate-check: cmd/gecko/internal/fips140/_mkzip skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_fmtcmd() {
-	echo "migrate-check: cmd/gecko/internal/fmtcmd skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_fsys() {
-	echo "migrate-check: cmd/gecko/internal/fsys skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_generate() {
-	echo "migrate-check: cmd/gecko/internal/generate skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_gkver() {
-	echo "migrate-check: cmd/gecko/internal/gkver skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_help() {
-	echo "migrate-check: cmd/gecko/internal/help skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_imports() {
-	echo "migrate-check: cmd/gecko/internal/imports skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_list() {
-	echo "migrate-check: cmd/gecko/internal/list skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_load() {
-	echo "migrate-check: cmd/gecko/internal/load skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_lockedfile() {
-	echo "migrate-check: cmd/gecko/internal/lockedfile skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_lockedfile_internal_filelock() {
-	echo "migrate-check: cmd/gecko/internal/lockedfile/internal/filelock skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_mmap() {
-	echo "migrate-check: cmd/gecko/internal/mmap skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_modcmd() {
-	echo "migrate-check: cmd/gecko/internal/modcmd skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_modfetch() {
-	echo "migrate-check: cmd/gecko/internal/modfetch skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_modfetch_codehost() {
-	echo "migrate-check: cmd/gecko/internal/modfetch/codehost skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_modget() {
-	echo "migrate-check: cmd/gecko/internal/modget skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_modindex() {
-	echo "migrate-check: cmd/gecko/internal/modindex skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_modinfo() {
-	echo "migrate-check: cmd/gecko/internal/modinfo skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_modload() {
-	echo "migrate-check: cmd/gecko/internal/modload skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_mvs() {
-	echo "migrate-check: cmd/gecko/internal/mvs skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_run() {
-	echo "migrate-check: cmd/gecko/internal/run skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_search() {
-	echo "migrate-check: cmd/gecko/internal/search skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_str() {
-	echo "migrate-check: cmd/gecko/internal/str skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_telemetrycmd() {
-	echo "migrate-check: cmd/gecko/internal/telemetrycmd skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_telemetrystats() {
-	echo "migrate-check: cmd/gecko/internal/telemetrystats skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_test() {
-	echo "migrate-check: cmd/gecko/internal/test skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_test_internal_genflags() {
-	echo "migrate-check: cmd/gecko/internal/test/internal/genflags skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_tool() {
-	echo "migrate-check: cmd/gecko/internal/tool skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_toolchain() {
-	echo "migrate-check: cmd/gecko/internal/toolchain skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_trace() {
-	echo "migrate-check: cmd/gecko/internal/trace skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_vcs() {
-	echo "migrate-check: cmd/gecko/internal/vcs skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_vcweb() {
-	echo "migrate-check: cmd/gecko/internal/vcweb skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_vcweb_vcstest() {
-	echo "migrate-check: cmd/gecko/internal/vcweb/vcstest skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_version() {
-	echo "migrate-check: cmd/gecko/internal/version skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_vet() {
-	echo "migrate-check: cmd/gecko/internal/vet skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_web() {
-	echo "migrate-check: cmd/gecko/internal/web skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_web_intercept() {
-	echo "migrate-check: cmd/gecko/internal/web/intercept skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_work() {
-	echo "migrate-check: cmd/gecko/internal/work skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_gecko_internal_workcmd() {
-	echo "migrate-check: cmd/gecko/internal/workcmd skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vet() {
-	# cmd/vet is not in the shipped goroot (pruned). The vendored
-	# x/tools residue (token.GOTO / ast.GoStmt.Go / sync.WaitGroup.Go
-	# removed by the std migration) is fixed with compatibility
-	# aliases in go/token and sync plus the GoStmt.Go field spelling:
-	# populating a dist copy with stock cmd from go-tip, overlaying
-	# migrated cmd/internal + cmd/vet + internal/analysis .gk and
-	# driver-building cmd/vet and internal/analysis/... exits 0.
-	# Running vet still parses std .gk sources with the Go-syntax
-	# go/parser and reports syntax errors there; teaching go/parser
-	# the Gecko syntax is the remaining step for diagnostics.
-	echo "migrate-check: cmd/vet skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_cgo() {
-	# Proven in wave 127: dist copy populated with stock cmd from
-	# go-tip, migrated cmd/internal + cmd/cgo .gk overlaid, driver
-	# build cmd/cgo exits 0 (also windows/darwin/arm64/js-wasm
-	# cross); built cgo on a real import "C" input emits
-	# _cgo_gotypes.go identical to stock go tool cgo.
-	echo "migrate-check: cmd/cgo skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_cgo_internal_cgotest() {
-	echo "migrate-check: cmd/cgo/internal/cgotest skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_cgo_internal_testnocgo() {
-	echo "migrate-check: cmd/cgo/internal/testnocgo skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_cgo_internal_testtls() {
-	echo "migrate-check: cmd/cgo/internal/testtls skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link() {
-	# Proven in wave 126: dist copy populated with stock cmd from
-	# go-tip, migrated cmd/internal + cmd/link .gk overlaid, driver
-	# build cmd/link exits 0; the migrated link installed as the
-	# tool links a real program (net/http+fmt) that runs on
-	# linux/amd64 and cross-links windows/arm64 PE32+, darwin/arm64
-	# Mach-O and js/wasm.
-	echo "migrate-check: cmd/link skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_amd64() {
-	echo "migrate-check: cmd/link/internal/amd64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_arm() {
-	echo "migrate-check: cmd/link/internal/arm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_arm64() {
-	echo "migrate-check: cmd/link/internal/arm64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_benchmark() {
-	echo "migrate-check: cmd/link/internal/benchmark skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_dwtest() {
-	echo "migrate-check: cmd/link/internal/dwtest skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_ld() {
-	echo "migrate-check: cmd/link/internal/ld skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_loadelf() {
-	echo "migrate-check: cmd/link/internal/loadelf skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_loader() {
-	echo "migrate-check: cmd/link/internal/loader skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_loadmacho() {
-	echo "migrate-check: cmd/link/internal/loadmacho skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_loadpe() {
-	echo "migrate-check: cmd/link/internal/loadpe skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_loadxcoff() {
-	echo "migrate-check: cmd/link/internal/loadxcoff skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_loong64() {
-	echo "migrate-check: cmd/link/internal/loong64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_mips() {
-	echo "migrate-check: cmd/link/internal/mips skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_mips64() {
-	echo "migrate-check: cmd/link/internal/mips64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_ppc64() {
-	echo "migrate-check: cmd/link/internal/ppc64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_riscv64() {
-	echo "migrate-check: cmd/link/internal/riscv64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_s390x() {
-	echo "migrate-check: cmd/link/internal/s390x skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_sym() {
-	echo "migrate-check: cmd/link/internal/sym skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_wasm() {
-	echo "migrate-check: cmd/link/internal/wasm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_link_internal_x86() {
-	echo "migrate-check: cmd/link/internal/x86 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile() {
-	# Proven in wave 129: dist copy populated with stock cmd from
-	# go-tip, migrated cmd/compile .gk overlaid, driver build
-	# cmd/compile exits 0 without Go; the migrated compile answers
-	# -V. Compiling programs with it still needs the overlay Gecko
-	# grammar rebased onto the migrated syntax package.
-	echo "migrate-check: cmd/compile skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_abi() {
-	echo "migrate-check: cmd/compile/internal/abi skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_abt() {
-	echo "migrate-check: cmd/compile/internal/abt skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_amd64() {
-	echo "migrate-check: cmd/compile/internal/amd64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_arm() {
-	echo "migrate-check: cmd/compile/internal/arm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_arm64() {
-	echo "migrate-check: cmd/compile/internal/arm64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_base() {
-	echo "migrate-check: cmd/compile/internal/base skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_bitvec() {
-	echo "migrate-check: cmd/compile/internal/bitvec skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_bloop() {
-	echo "migrate-check: cmd/compile/internal/bloop skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_compare() {
-	echo "migrate-check: cmd/compile/internal/compare skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_contraire() {
-	echo "migrate-check: cmd/compile/internal/contraire skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_coverage() {
-	echo "migrate-check: cmd/compile/internal/coverage skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_deadlocals() {
-	echo "migrate-check: cmd/compile/internal/deadlocals skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_devirtualize() {
-	echo "migrate-check: cmd/compile/internal/devirtualize skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_dwarfgen() {
-	echo "migrate-check: cmd/compile/internal/dwarfgen skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_escape() {
-	echo "migrate-check: cmd/compile/internal/escape skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_gc() {
-	echo "migrate-check: cmd/compile/internal/gc skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_inline() {
-	echo "migrate-check: cmd/compile/internal/inline skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_inline_inlheur() {
-	echo "migrate-check: cmd/compile/internal/inline/inlheur skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_inline_interleaved() {
-	echo "migrate-check: cmd/compile/internal/inline/interleaved skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_ir() {
-	echo "migrate-check: cmd/compile/internal/ir skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_liveness() {
-	echo "migrate-check: cmd/compile/internal/liveness skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_logopt() {
-	echo "migrate-check: cmd/compile/internal/logopt skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_loong64() {
-	echo "migrate-check: cmd/compile/internal/loong64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_loopvar() {
-	echo "migrate-check: cmd/compile/internal/loopvar skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_midway() {
-	echo "migrate-check: cmd/compile/internal/midway skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_mips() {
-	echo "migrate-check: cmd/compile/internal/mips skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_mips64() {
-	echo "migrate-check: cmd/compile/internal/mips64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_noder() {
-	echo "migrate-check: cmd/compile/internal/noder skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_objw() {
-	echo "migrate-check: cmd/compile/internal/objw skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_pgoir() {
-	echo "migrate-check: cmd/compile/internal/pgoir skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_pkginit() {
-	echo "migrate-check: cmd/compile/internal/pkginit skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_ppc64() {
-	echo "migrate-check: cmd/compile/internal/ppc64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_rangefunc() {
-	echo "migrate-check: cmd/compile/internal/rangefunc skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_reflectdata() {
-	echo "migrate-check: cmd/compile/internal/reflectdata skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_rewriteresults() {
-	echo "migrate-check: cmd/compile/internal/rewriteresults skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_riscv64() {
-	echo "migrate-check: cmd/compile/internal/riscv64 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_rttype() {
-	echo "migrate-check: cmd/compile/internal/rttype skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_s390x() {
-	echo "migrate-check: cmd/compile/internal/s390x skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_slice() {
-	echo "migrate-check: cmd/compile/internal/slice skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_ssa() {
-	echo "migrate-check: cmd/compile/internal/ssa skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_ssa_block() {
-	echo "migrate-check: cmd/compile/internal/ssa/block skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_ssa_ssabase() {
-	echo "migrate-check: cmd/compile/internal/ssa/ssabase skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_ssa_ssaconfig() {
-	echo "migrate-check: cmd/compile/internal/ssa/ssaconfig skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_ssa_ssadebug() {
-	echo "migrate-check: cmd/compile/internal/ssa/ssadebug skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_ssa_ssahtml() {
-	echo "migrate-check: cmd/compile/internal/ssa/ssahtml skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_ssa_ssaop() {
-	echo "migrate-check: cmd/compile/internal/ssa/ssaop skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_ssacompile() {
-	echo "migrate-check: cmd/compile/internal/ssacompile skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_ssagen() {
-	echo "migrate-check: cmd/compile/internal/ssagen skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_staticdata() {
-	echo "migrate-check: cmd/compile/internal/staticdata skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_staticinit() {
-	echo "migrate-check: cmd/compile/internal/staticinit skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_stats() {
-	echo "migrate-check: cmd/compile/internal/stats skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_syntax() {
-	echo "migrate-check: cmd/compile/internal/syntax skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_test() {
-	echo "migrate-check: cmd/compile/internal/test skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_testimporter() {
-	echo "migrate-check: cmd/compile/internal/testimporter skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_typebits() {
-	echo "migrate-check: cmd/compile/internal/typebits skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_typecheck() {
-	echo "migrate-check: cmd/compile/internal/typecheck skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_types() {
-	echo "migrate-check: cmd/compile/internal/types skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_types2() {
-	echo "migrate-check: cmd/compile/internal/types2 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_walk() {
-	echo "migrate-check: cmd/compile/internal/walk skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_wasm() {
-	echo "migrate-check: cmd/compile/internal/wasm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_compile_internal_x86() {
-	echo "migrate-check: cmd/compile/internal/x86 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_driver() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/driver skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_internal_binutils() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/binutils skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_internal_dotwriter() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/dotwriter skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_internal_driver() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/driver skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_internal_elfexec() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/elfexec skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_internal_graph() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/graph skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_internal_measurement() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/measurement skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_internal_plugin() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/plugin skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_internal_report() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/report skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_internal_symbolizer() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/symbolizer skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_internal_symbolz() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/symbolz skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_internal_transport() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/internal/transport skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_profile() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/profile skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_google_pprof_third_party_svgpan() {
-	echo "migrate-check: cmd/vendor/github.com/google/pprof/third_party/svgpan skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_github_com_ianlancetaylor_demangle() {
-	echo "migrate-check: cmd/vendor/github.com/ianlancetaylor/demangle skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_arch_arm_armasm() {
-	echo "migrate-check: cmd/vendor/golang.org/x/arch/arm/armasm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_arch_arm64_arm64asm() {
-	echo "migrate-check: cmd/vendor/golang.org/x/arch/arm64/arm64asm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_arch_loong64_loong64asm() {
-	echo "migrate-check: cmd/vendor/golang.org/x/arch/loong64/loong64asm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_arch_ppc64_ppc64asm() {
-	echo "migrate-check: cmd/vendor/golang.org/x/arch/ppc64/ppc64asm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_arch_riscv64_riscv64asm() {
-	echo "migrate-check: cmd/vendor/golang.org/x/arch/riscv64/riscv64asm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_arch_s390x_s390xasm() {
-	echo "migrate-check: cmd/vendor/golang.org/x/arch/s390x/s390xasm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_arch_x86_x86asm() {
-	echo "migrate-check: cmd/vendor/golang.org/x/arch/x86/x86asm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_build_relnote() {
-	echo "migrate-check: cmd/vendor/golang.org/x/build/relnote skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_mod_internal_lazyregexp() {
-	echo "migrate-check: cmd/vendor/golang.org/x/mod/internal/lazyregexp skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_mod_modfile() {
-	echo "migrate-check: cmd/vendor/golang.org/x/mod/modfile skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_mod_module() {
-	echo "migrate-check: cmd/vendor/golang.org/x/mod/module skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_mod_semver() {
-	echo "migrate-check: cmd/vendor/golang.org/x/mod/semver skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_mod_sumdb() {
-	echo "migrate-check: cmd/vendor/golang.org/x/mod/sumdb skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_mod_sumdb_dirhash() {
-	echo "migrate-check: cmd/vendor/golang.org/x/mod/sumdb/dirhash skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_mod_sumdb_note() {
-	echo "migrate-check: cmd/vendor/golang.org/x/mod/sumdb/note skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_mod_sumdb_tlog() {
-	echo "migrate-check: cmd/vendor/golang.org/x/mod/sumdb/tlog skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_mod_zip() {
-	echo "migrate-check: cmd/vendor/golang.org/x/mod/zip skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_sync_errgroup() {
-	echo "migrate-check: cmd/vendor/golang.org/x/sync/errgroup skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_sync_semaphore() {
-	echo "migrate-check: cmd/vendor/golang.org/x/sync/semaphore skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_sys_plan9() {
-	echo "migrate-check: cmd/vendor/golang.org/x/sys/plan9 skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_sys_unix() {
-	echo "migrate-check: cmd/vendor/golang.org/x/sys/unix skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_sys_windows() {
-	echo "migrate-check: cmd/vendor/golang.org/x/sys/windows skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_telemetry() {
-	echo "migrate-check: cmd/vendor/golang.org/x/telemetry skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_telemetry_counter() {
-	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/counter skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_telemetry_counter_countertest() {
-	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/counter/countertest skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_telemetry_internal_config() {
-	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/config skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_telemetry_internal_configstore() {
-	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/configstore skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_telemetry_internal_counter() {
-	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/counter skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_telemetry_internal_crashmonitor() {
-	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/crashmonitor skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_telemetry_internal_mmap() {
-	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/mmap skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_telemetry_internal_telemetry() {
-	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/telemetry skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_telemetry_internal_upload() {
-	echo "migrate-check: cmd/vendor/golang.org/x/telemetry/internal/upload skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_term() {
-	echo "migrate-check: cmd/vendor/golang.org/x/term skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_text_cases() {
-	echo "migrate-check: cmd/vendor/golang.org/x/text/cases skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_text_internal() {
-	echo "migrate-check: cmd/vendor/golang.org/x/text/internal skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_text_internal_language() {
-	echo "migrate-check: cmd/vendor/golang.org/x/text/internal/language skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_text_internal_language_compact() {
-	echo "migrate-check: cmd/vendor/golang.org/x/text/internal/language/compact skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_text_internal_tag() {
-	echo "migrate-check: cmd/vendor/golang.org/x/text/internal/tag skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_text_language() {
-	echo "migrate-check: cmd/vendor/golang.org/x/text/language skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_text_transform() {
-	echo "migrate-check: cmd/vendor/golang.org/x/text/transform skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_text_unicode_norm() {
-	echo "migrate-check: cmd/vendor/golang.org/x/text/unicode/norm skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_tools_cmd_bisect() {
-	echo "migrate-check: cmd/vendor/golang.org/x/tools/cmd/bisect skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_tools_cover() {
-	echo "migrate-check: cmd/vendor/golang.org/x/tools/cover skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_tools_go_gcexportdata() {
-	echo "migrate-check: cmd/vendor/golang.org/x/tools/go/gcexportdata skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_tools_internal_bisect() {
-	echo "migrate-check: cmd/vendor/golang.org/x/tools/internal/bisect skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_tools_internal_gcimporter() {
-	echo "migrate-check: cmd/vendor/golang.org/x/tools/internal/gcimporter skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_golang_org_x_tools_internal_pkgbits() {
-	echo "migrate-check: cmd/vendor/golang.org/x/tools/internal/pkgbits skipped-isolated (not in shipped goroot)"
-}
-
-check_cmd_vendor_rsc_io_markdown() {
-	echo "migrate-check: cmd/vendor/rsc.io/markdown skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_crypto_chacha20() {
-	echo "migrate-check: vendor/golang.org/x/crypto/chacha20 skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_crypto_chacha20poly1305() {
-	echo "migrate-check: vendor/golang.org/x/crypto/chacha20poly1305 skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_crypto_cryptobyte() {
-	echo "migrate-check: vendor/golang.org/x/crypto/cryptobyte skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_crypto_cryptobyte_asn1() {
-	echo "migrate-check: vendor/golang.org/x/crypto/cryptobyte/asn1 skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_crypto_hkdf() {
-	echo "migrate-check: vendor/golang.org/x/crypto/hkdf skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_crypto_internal_alias() {
-	echo "migrate-check: vendor/golang.org/x/crypto/internal/alias skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_crypto_internal_poly1305() {
-	echo "migrate-check: vendor/golang.org/x/crypto/internal/poly1305 skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_net_dns_dnsmessage() {
-	echo "migrate-check: vendor/golang.org/x/net/dns/dnsmessage skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_net_http_httpguts() {
-	echo "migrate-check: vendor/golang.org/x/net/http/httpguts skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_net_http_httpproxy() {
-	echo "migrate-check: vendor/golang.org/x/net/http/httpproxy skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_net_http2_hpack() {
-	echo "migrate-check: vendor/golang.org/x/net/http2/hpack skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_net_idna() {
-	echo "migrate-check: vendor/golang.org/x/net/idna skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_net_internal_quic_quicwire() {
-	echo "migrate-check: vendor/golang.org/x/net/internal/quic/quicwire skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_net_lif() {
-	echo "migrate-check: vendor/golang.org/x/net/lif skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_net_nettest() {
-	echo "migrate-check: vendor/golang.org/x/net/nettest skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_net_quic() {
-	echo "migrate-check: vendor/golang.org/x/net/quic skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_sys_cpu() {
-	echo "migrate-check: vendor/golang.org/x/sys/cpu skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_text_secure_bidirule() {
-	echo "migrate-check: vendor/golang.org/x/text/secure/bidirule skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_text_transform() {
-	echo "migrate-check: vendor/golang.org/x/text/transform skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_text_unicode_bidi() {
-	echo "migrate-check: vendor/golang.org/x/text/unicode/bidi skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_text_unicode_norm() {
-	echo "migrate-check: vendor/golang.org/x/text/unicode/norm skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_internal_analysisflags() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/internal/analysisflags skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_appends() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/appends skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_asmdecl() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/asmdecl skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_assign() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/assign skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_atomic() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/atomic skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_bools() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/bools skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_buildtag() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/buildtag skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_cgocall() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/cgocall skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_composite() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/composite skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_copylock() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/copylock skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_ctrlflow() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/ctrlflow skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_defers() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/defers skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_directive() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/directive skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_errorsas() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/errorsas skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_framepointer() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/framepointer skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_hostport() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/hostport skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_httpresponse() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/httpresponse skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_ifaceassert() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/ifaceassert skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_inline() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/inline skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_inspect() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/inspect skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_internal_gofixdirective() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/internal/gofixdirective skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_loopclosure() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/loopclosure skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_lostcancel() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/lostcancel skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_modernize() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/modernize skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_nilfunc() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/nilfunc skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_printf() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/printf skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_scannererr() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/scannererr skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_shift() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/shift skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_sigchanyzer() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/sigchanyzer skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_slog() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/slog skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_sqlrowserr() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/sqlrowserr skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_stdmethods() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/stdmethods skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_stdversion() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/stdversion skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_stringintconv() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/stringintconv skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_structtag() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/structtag skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_testinggoroutine() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/testinggoroutine skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_tests() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/tests skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_timeformat() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/timeformat skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_unmarshal() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/unmarshal skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_unreachable() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/unreachable skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_unsafeptr() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/unsafeptr skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_unusedresult() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/unusedresult skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_passes_waitgroup() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/passes/waitgroup skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_suite_fix() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/suite/fix skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_suite_vet() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/suite/vet skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_analysis_unitchecker() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/analysis/unitchecker skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_ast_astutil() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/ast/astutil skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_ast_edge() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/ast/edge skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_ast_inspector() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/ast/inspector skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_cfg() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/cfg skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_gcexportdata() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/gcexportdata skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_types_objectpath() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/types/objectpath skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_go_types_typeutil() {
-	echo "migrate-check: vendor/golang.org/x/tools/go/types/typeutil skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_analysis_analyzerutil() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/analysis/analyzerutil skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_analysis_driverutil() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/analysis/driverutil skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_analysis_intconv() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/analysis/intconv skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_analysis_typeindex() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/analysis/typeindex skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_astutil() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/astutil skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_astutil_free() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/astutil/free skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_cursorutil() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/cursorutil skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_diff() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/diff skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_diff_lcs() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/diff/lcs skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_facts() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/facts skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_fmtstr() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/fmtstr skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_gcimporter() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/gcimporter skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_moreiters() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/moreiters skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_moremaps() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/moremaps skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_packagepath() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/packagepath skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_pkgbits() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/pkgbits skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_refactor() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/refactor skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_refactor_inline() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/refactor/inline skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_stdlib() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/stdlib skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_typeparams() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/typeparams skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_typesinternal() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/typesinternal skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_typesinternal_typeindex() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/typesinternal/typeindex skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_internal_versions() {
-	echo "migrate-check: vendor/golang.org/x/tools/internal/versions skipped-isolated (not in shipped goroot)"
-}
-
-check_vendor_golang_org_x_tools_refactor_satisfy() {
-	echo "migrate-check: vendor/golang.org/x/tools/refactor/satisfy skipped-isolated (not in shipped goroot)"
-}
-
-check_crypto_boring() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/boring skipped-isolated (crypto internal)"
-}
-
-check_crypto_fips140() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/fips140 skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_boring() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/boring skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_boring_bbig() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/boring/bbig skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_boring_bcache() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/boring/bcache skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_boring_sig() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/boring/sig skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_boring_syso() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/boring/syso skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_constanttime() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/constanttime skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_cryptotest() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/cryptotest skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_cryptotest_wycheproof() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/cryptotest/wycheproof skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_cryptotest_wycheproof_schema() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/cryptotest/wycheproof/_schema skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_cryptotest_x509limbo() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/cryptotest/x509limbo skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_cryptotest_x509limbo_schema() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/cryptotest/x509limbo/_schema skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_entropy() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/entropy skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_entropy_scratch() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/entropy/scratch skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_entropy_v1_0_0() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/entropy/v1.0.0 skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140 skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_aes() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/aes skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_aes_asm_ctr() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/aes/_asm/ctr skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_aes_asm_standard() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/aes/_asm/standard skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_aes_gcm() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/aes/gcm skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_aes_gcm_asm_gcm() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/aes/gcm/_asm/gcm skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_alias() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/alias skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_bigmod() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/bigmod skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_bigmod_asm() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/bigmod/_asm skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_check() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/check skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_check_checktest() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/check/checktest skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_drbg() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/drbg skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_ecdh() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/ecdh skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_ecdsa() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/ecdsa skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_ed25519() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/ed25519 skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_edwards25519() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/edwards25519 skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_edwards25519_field() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/edwards25519/field skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_edwards25519_field_asm() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/edwards25519/field/_asm skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_hkdf() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/hkdf skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_hmac() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/hmac skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_mldsa() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/mldsa skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_mlkem() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/mlkem skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_nistec() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/nistec skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_nistec_asm() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/nistec/_asm skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_nistec_fiat() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/nistec/fiat skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_pbkdf2() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/pbkdf2 skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_rsa() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/rsa skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_sha256() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/sha256 skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_sha256_asm() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/sha256/_asm skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_sha3() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/sha3 skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_sha3_asm() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/sha3/_asm skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_sha512() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/sha512 skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_sha512_asm() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/sha512/_asm skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_ssh() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/ssh skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_subtle() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/subtle skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_tls12() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/tls12 skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140_tls13() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140/tls13 skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140cache() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140cache skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140deps() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140deps skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140deps_byteorder() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140deps/byteorder skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140deps_cpu() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140deps/cpu skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140deps_gkdebug() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140deps/gkdebug skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140deps_time() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140deps/time skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140hash() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140hash skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140only() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140only skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_fips140test_browserbridge() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/fips140test/_browserbridge skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_impl() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/impl skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_rand() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/rand skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_randutil() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/randutil skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_sysrand() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/sysrand skipped-isolated (crypto internal)"
-}
-
-check_crypto_internal_sysrand_internal_seccomp() {
-	# Proven in wave 131: dist copy with migrated .gk swapped into
-	# goroot, public consumer identical to stock, no Go on PATH.
-	echo "migrate-check: crypto/internal/sysrand/internal/seccomp skipped-isolated (crypto internal)"
-}
+# Real checks, in `all` run order. Each name <name> is implemented by
+# check_<name> above and must exercise the package through check_project.
+# To add one: define the function, add the name here and raise
+# real_checks_baseline. The guard in the dispatch fails `all` when fewer
+# than the baseline are registered or pass.
+real_check_names=(
+	cmp errors utf16 utf8 slices list ring heap
+	hash bits unicode io binary hex bufio csv
+	html mime quotedprintable syntax regexp json token parse
+	xml ast scanner parser constant constraint pkix textproto
+	pem gzip flate zlib lzw bzip2 flag ascii85
+	suffixarray mail syslog fcgi color palette image png
+	textscanner tabwriter crypto iotest fstest quick slogtest encoding
+	structs ioutil cmplx uuid dwarf printer comment plugin
+	analysis
+)
+
+# Skipped-isolated placeholders, in `all` order, one per line as
+# <check-name>|<package>|<reason>. These packages cannot be exercised in
+# an isolated project (the reason says why) and must be proven by swapping
+# the files into a copy of the distribution goroot (see migration notes).
+# They are data, not checks: `all` only counts them in the summary, and
+# selecting one by name prints its skipped-isolated line and exits 0.
+# To promote one: remove its entry, add a real check_<name> function and
+# registry entry above, and raise real_checks_baseline.
+skipped_isolated=(
+	'adler32|adler32|imports internal/byteorder'
+	'fnv|fnv|imports internal/byteorder'
+	'maps|maps|imports internal/abi'
+	'path|path|imports internal/bytealg'
+	'strings|strings|imports internal/bytealg, internal/abi, internal/stringslite'
+	'bytes|bytes|imports internal/bytealg, internal/stringslite'
+	'strconv|strconv|imports internal/bytealg, internal/strconv, internal/stringslite'
+	'sort|sort|imports internal/reflectlite'
+	'stringslite|stringslite|imports internal/bytealg'
+	'base64|base64|imports internal/byteorder'
+	'base32|base32|imports internal/byteorder'
+	'crc32|crc32|imports internal/byteorder, internal/cpu'
+	'crc64|crc64|imports internal/byteorder'
+	'context|context|imports internal/reflectlite'
+	'sync|sync|imports internal/sync, internal/race, internal/synctest, internal/runtime/atomic'
+	'maphash|maphash|imports internal/abi, internal/runtime/maps'
+	'atomic|atomic|assembly/runtime bound'
+	'time|time|imports internal/bytealg, internal/strconv, internal/stringslite'
+	'iofs|iofs|imports internal/bytealg, internal/oserror'
+	'filepath|filepath|imports internal/bytealg, internal/filepathlite'
+	'embed|embed|imports internal/bytealg, internal/stringslite'
+	'url|url|imports internal/godebug'
+	'netip|netip|imports internal/bytealg, internal/byteorder'
+	'multipart|multipart|imports internal/godebug'
+	'os|os|imports internal/poll'
+	'exec|exec|imports internal/godebug, internal/syscall/execenv'
+	'signal|signal|runtime bound'
+	'user|user|imports internal/syscall/unix, cgo'
+	'template|template|imports internal/fmtsort'
+	'htmltemplate|htmltemplate|imports internal/godebug'
+	'types|types|imports internal/types/errors, internal/goversion'
+	'importer|importer|imports go/internal/gccgoimporter, go/internal/gcimporter, go/internal/srcimporter'
+	'gob|gob|imports internal/saferio'
+	'sha256|sha256|imports crypto/internal/boring, crypto/internal/fips140/sha256'
+	'sha512|sha512|imports crypto/internal/boring, crypto/internal/fips140/sha512'
+	'sha1|sha1|imports crypto/internal/boring, crypto/internal/fips140only'
+	'md5|md5|imports crypto/internal/fips140only, internal/byteorder'
+	'hmac|hmac|imports crypto/internal/boring, crypto/internal/fips140/hmac'
+	'subtle|subtle|imports crypto/internal/constanttime, crypto/internal/fips140/subtle'
+	'rand|rand|imports crypto/internal/boring, crypto/internal/rand'
+	'aes|aes|imports crypto/internal/boring, crypto/internal/fips140/aes'
+	'cipher|cipher|imports crypto/internal/fips140/aes, crypto/internal/fips140only'
+	'ecdh|ecdh|imports crypto/internal/boring, crypto/internal/fips140/ecdh'
+	'ed25519|ed25519|imports crypto/internal/fips140/ed25519, crypto/internal/fips140cache'
+	'ecdsa|ecdsa|imports crypto/internal/boring, crypto/internal/fips140/ecdsa'
+	'rsa|rsa|imports crypto/internal/boring, crypto/internal/fips140/rsa'
+	'x509|x509|imports internal/godebug, golang.org/x/crypto/cryptobyte'
+	'tls|tls|imports internal/godebug, crypto/internal/*'
+	'http|http|imports internal/godebug, net/http/internal/*'
+	'net|net|imports internal/poll, internal/nettrace'
+	'smtp|smtp|proven against distribution'
+	'rpc|rpc|proven against distribution'
+	'asn1|asn1|imports internal/saferio'
+	'httputil|httputil|imports internal/godebug, internal/mediatype, net/http/internal'
+	'httptest|httptest|imports net/http/internal/testcert'
+	'sql|sql|imports database/sql/internal, uuid'
+	'driver|driver|imports database/sql/internal, uuid'
+	'pprof|pprof|imports internal/profilerecord, runtime linknames'
+	'metrics|metrics|imports internal/godebugs, runtime linkname'
+	'trace|trace|runtime linknames'
+	'tar|tar|imports internal/godebug'
+	'zip|zip|imports internal/godebug'
+	'log|log|imports log/internal'
+	'slog|slog|imports log/internal, log/slog/internal, internal/goexperiment'
+	'expvar|expvar|imports internal/godebug'
+	'cookiejar|cookiejar|imports net/http/internal/ascii'
+	'httptrace|httptrace|imports internal/nettrace'
+	'httppprof|httppprof|imports internal/godebug'
+	'cgi|cgi|imports golang.org/x/net/http/httpguts'
+	'draw|draw|imports image/internal/imageutil'
+	'jpeg|jpeg|imports image/internal/imageutil'
+	'gif|gif|imports internal/byteorder'
+	'mathrand|mathrand|imports internal/godebug'
+	'randv2|randv2|imports internal/byteorder, internal/chacha8rand'
+	'rc4|rc4|imports crypto/internal/fips140/alias, crypto/internal/fips140only'
+	'des|des|imports crypto/internal/fips140/alias, crypto/internal/fips140only, internal/byteorder'
+	'hkdf|hkdf|imports crypto/internal/fips140/hkdf, crypto/internal/fips140hash, crypto/internal/fips140only'
+	'pbkdf2|pbkdf2|imports crypto/internal/fips140/pbkdf2, crypto/internal/fips140hash, crypto/internal/fips140only'
+	'sha3|sha3|imports crypto/internal/fips140/sha3, crypto/internal/fips140hash'
+	'dsa|dsa|imports crypto/internal/fips140only, crypto/internal/rand'
+	'elliptic|elliptic|imports crypto/internal/fips140/nistec, crypto/internal/fips140only, crypto/internal/rand'
+	'hpke|hpke|imports crypto/internal/fips140/aes/gcm, crypto/internal/rand, internal/byteorder'
+	'mlkem|mlkem|imports crypto/internal/fips140/mlkem'
+	'mldsa|mldsa|imports crypto/internal/fips140/mldsa'
+	'synctest|synctest|imports internal/synctest'
+	'cryptotest|cryptotest|imports internal/byteorder'
+	'testing|testing|imports internal/race, internal/sysinfo'
+	'goversion|goversion|imports internal/gover'
+	'iter|iter|imports internal/race'
+	'unique|unique|imports internal/abi, internal/gkarch, internal/sync, weak'
+	'weak|weak|imports internal/abi'
+	'buildinfo|buildinfo|imports internal/saferio, internal/xcoff'
+	'gksym|gksym|imports internal/abi, internal/saferio'
+	'elf|elf|imports internal/saferio, internal/zstd'
+	'macho|macho|imports internal/saferio'
+	'pe|pe|imports internal/saferio'
+	'plan9obj|plan9obj|imports internal/saferio'
+	'format|format|imports go/printer'
+	'doc|doc|imports internal/lazyregexp, go/doc/comment'
+	'gobuild|gobuild|imports internal/godebug, internal/goroot, internal/goversion, internal/buildcfg, internal/platform, internal/syslist'
+	'runtimedebug|runtimedebug|imports internal/poll, runtime linknames'
+	'coverage|coverage|imports internal/coverage/cfile'
+	'jsontext|jsontext|imports encoding/json/internal/*'
+	'jsonv2|jsonv2|imports encoding/json/internal/*'
+	'math|math|imports internal/cpu'
+	'big|big|imports internal/byteorder'
+	'fmt|fmt|imports internal/fmtsort'
+	'reflect|reflect|imports internal/abi'
+	'tzdata|tzdata|linkname into time, generated zipdata'
+	'syscall|syscall|imports internal/*, runtime linknames'
+	'syscalljs|syscalljs|js/wasm only, imports internal/synctest'
+	'runtime|runtime|language runtime, imports internal/abi, internal/runtime/*'
+	'internalbisect|internal/bisect|internal package'
+	'internalbyteorder|internal/byteorder|internal package'
+	'internalcfg|internal/cfg|internal package'
+	'internaldiff|internal/diff|internal package'
+	'internalfmtsort|internal/fmtsort|internal package'
+	'internalgate|internal/gate|internal package'
+	'internallazyregexp|internal/lazyregexp|internal package'
+	'internallazytemplate|internal/lazytemplate|internal package'
+	'internalnettrace|internal/nettrace|internal package'
+	'internaloserror|internal/oserror|internal package'
+	'internalsaferio|internal/saferio|internal package'
+	'internalsingleflight|internal/singleflight|internal package'
+	'internalsyslist|internal/syslist|internal package'
+	'internaltxtar|internal/txtar|internal package'
+	'internalunsafeheader|internal/unsafeheader|internal package'
+	'internalbuildcfg|internal/buildcfg|internal package'
+	'internalchacha8rand|internal/chacha8rand|internal package'
+	'internaldag|internal/dag|internal package'
+	'internalexportdata|internal/exportdata|internal package'
+	'internalplatform|internal/platform|internal package'
+	'internaltestlog|internal/testlog|internal package'
+	'internalanalysissuitefix|internal/analysis/suite/fix|internal package'
+	'internalanalysissuitevet|internal/analysis/suite/vet|internal package'
+	'internalanalysisunitchecker|internal/analysis/unitchecker|internal package'
+	'internalreflectlite|internal/reflectlite|internal package'
+	'internalinternalsync|internal/sync|internal package'
+	'internalxcoff|internal/xcoff|internal package'
+	'internalfilepathlite|internal/filepathlite|internal package'
+	'internalprofile|internal/profile|internal package'
+	'internalzstd|internal/zstd|internal package'
+	'internalpkgbits|internal/pkgbits|internal package'
+	'internalstrconv|internal/strconv|internal package'
+	'internalroutebsd|internalroutebsd|internal package, BSD only'
+	'internalfuzz|internalfuzz|internal package'
+	'internalbytealg|internal/bytealg|internal package'
+	'internalabi|internal/abi|internal package'
+	'internalcpu|internal/cpu|internal package'
+	'internalpoll|internal/poll|internal package'
+	'internalcoverage|internal/coverage|internal package'
+	'internalcoveragecalloc|internal/coverage/calloc|internal package'
+	'internalcoveragecfile|internal/coverage/cfile|internal package'
+	'internalcoveragecformat|internal/coverage/cformat|internal package'
+	'internalcoveragecmerge|internal/coverage/cmerge|internal package'
+	'internalcoveragedecodecounter|internal/coverage/decodecounter|internal package'
+	'internalcoveragedecodemeta|internal/coverage/decodemeta|internal package'
+	'internalcoverageencodecounter|internal/coverage/encodecounter|internal package'
+	'internalcoverageencodemeta|internal/coverage/encodemeta|internal package'
+	'internalcoveragepods|internal/coverage/pods|internal package'
+	'internalcoveragertcov|internal/coverage/rtcov|internal package'
+	'internalcoverageslicereader|internal/coverage/slicereader|internal package'
+	'internalcoverageslicewriter|internal/coverage/slicewriter|internal package'
+	'internalcoveragestringtab|internal/coverage/stringtab|internal package'
+	'internalcoverageuleb128|internal/coverage/uleb128|internal package'
+	'internalgoarch|internal/goarch|internal package'
+	'internalgoos|internal/goos|internal package'
+	'internalgodebug|internal/godebug|internal package'
+	'internalgodebugs|internal/godebugs|internal package'
+	'internalgoroot|internal/goroot|internal package'
+	'internalgover|internal/gover|internal package'
+	'internalgoversion2|internal/goversion|internal package'
+	'internalprofilerecord|internal/profilerecord|internal package'
+	'internalgoexperiment|internal/goexperiment|internal package'
+	'internaltrace|internal/trace|internal package'
+	'internaltraceraw|internal/trace/raw|internal package'
+	'internaltracetracev2|internal/trace/tracev2|internal package'
+	'internaltraceversion|internal/trace/version|internal package'
+	'internaltracetesttrace|internal/trace/testtrace|internal package'
+	'internaltracetraceviewer|internal/trace/traceviewer|internal package'
+	'internaltracetraceviewerformat|internal/trace/traceviewer/format|internal package'
+	'internaltracetestgen|internal/trace/internal/testgen|internal package'
+	'internaltracetracev1|internal/trace/internal/tracev1|internal package'
+	'internalasan|internal/asan|internal package'
+	'internalmsan|internal/msan|internal package'
+	'internalrace|internal/race|internal package'
+	'internalsynctest|internal/synctest|internal package'
+	'internalcgrouptest|internal/cgrouptest|internal package'
+	'internalnettest|internal/nettest|internal package'
+	'internalobscuretestdata|internal/obscuretestdata|internal package'
+	'internaltestenv|internal/testenv|internal package'
+	'internaltesthash|internal/testhash|internal package'
+	'internaltestpty|internal/testpty|internal package'
+	'internalsimdvariants|internal/simd/variants|internal package'
+	'internalruntimeatomic|internal/runtime/atomic|internal package'
+	'internalruntimecgobench|internal/runtime/cgobench|internal package'
+	'internalruntimecgroup|internal/runtime/cgroup|internal package'
+	'internalruntimeexithook|internal/runtime/exithook|internal package'
+	'internalruntimegc|internal/runtime/gc|internal package'
+	'internalruntimegcscan|internal/runtime/gc/scan|internal package'
+	'internalruntimegcgen|internal/runtime/gc/internal/gen|internal package'
+	'internalruntimemaps|internal/runtime/maps|internal package'
+	'internalruntimemath|internal/runtime/math|internal package'
+	'internalruntimepproflabel|internal/runtime/pprof/label|internal package'
+	'internalruntimestartlinetest|internal/runtime/startlinetest|internal package'
+	'internalruntimesys|internal/runtime/sys|internal package'
+	'internalruntimesyscalllinux|internal/runtime/syscall/linux|internal package'
+	'internalruntimesyscallwindows|internal/runtime/syscall/windows|internal package'
+	'internalsyscallexecenv|internal/syscall/execenv|internal package'
+	'internalsyscallunix|internal/syscall/unix|internal package'
+	'internalsyscallwindows|internal/syscall/windows|internal package'
+	'internalsyscallwindowsregistry|internal/syscall/windows/registry|internal package'
+	'internalsyscallwindowssysdll|internal/syscall/windows/sysdll|internal package'
+	'internaltypeserrors|internal/types/errors|imports internal'
+	'cmdinternalarchive|cmd/internal/archive|not in shipped goroot'
+	'cmdinternalbio|cmd/internal/bio|not in shipped goroot'
+	'cmdinternalbrowser|cmd/internal/browser|not in shipped goroot'
+	'cmdinternalbuildid|cmd/internal/buildid|not in shipped goroot'
+	'cmdinternalcodesign|cmd/internal/codesign|not in shipped goroot'
+	'cmdinternalcov|cmd/internal/cov|not in shipped goroot'
+	'cmdinternalcovcovcmd|cmd/internal/cov/covcmd|not in shipped goroot'
+	'cmdinternaldisasm|cmd/internal/disasm|not in shipped goroot'
+	'cmdinternaldwarf|cmd/internal/dwarf|not in shipped goroot'
+	'cmdinternaledit|cmd/internal/edit|not in shipped goroot'
+	'cmdinternalgcprog|cmd/internal/gcprog|not in shipped goroot'
+	'cmdinternalgkobj|cmd/internal/gkobj|not in shipped goroot'
+	'cmdinternalhash|cmd/internal/hash|not in shipped goroot'
+	'cmdinternalmacho|cmd/internal/macho|not in shipped goroot'
+	'cmdinternalmetadata|cmd/internal/metadata|not in shipped goroot'
+	'cmdinternalobj|cmd/internal/obj|not in shipped goroot'
+	'cmdinternalobjarm|cmd/internal/obj/arm|not in shipped goroot'
+	'cmdinternalobjarm64|cmd/internal/obj/arm64|not in shipped goroot'
+	'cmdinternalobjloong64|cmd/internal/obj/loong64|not in shipped goroot'
+	'cmdinternalobjmips|cmd/internal/obj/mips|not in shipped goroot'
+	'cmdinternalobjppc64|cmd/internal/obj/ppc64|not in shipped goroot'
+	'cmdinternalobjriscv|cmd/internal/obj/riscv|not in shipped goroot'
+	'cmdinternalobjs390x|cmd/internal/obj/s390x|not in shipped goroot'
+	'cmdinternalobjwasm|cmd/internal/obj/wasm|not in shipped goroot'
+	'cmdinternalobjx86|cmd/internal/obj/x86|not in shipped goroot'
+	'cmdinternalobjabi|cmd/internal/objabi|not in shipped goroot'
+	'cmdinternalobjfile|cmd/internal/objfile|not in shipped goroot'
+	'cmdinternalosinfo|cmd/internal/osinfo|not in shipped goroot'
+	'cmdinternalpar|cmd/internal/par|not in shipped goroot'
+	'cmdinternalpathcache|cmd/internal/pathcache|not in shipped goroot'
+	'cmdinternalpgo|cmd/internal/pgo|not in shipped goroot'
+	'cmdinternalpkgpath|cmd/internal/pkgpath|not in shipped goroot'
+	'cmdinternalpkgpattern|cmd/internal/pkgpattern|not in shipped goroot'
+	'cmdinternalquoted|cmd/internal/quoted|not in shipped goroot'
+	'cmdinternalrobustio|cmd/internal/robustio|not in shipped goroot'
+	'cmdinternalscript|cmd/internal/script|not in shipped goroot'
+	'cmdinternalscriptscripttest|cmd/internal/script/scripttest|not in shipped goroot'
+	'cmdinternalsrc|cmd/internal/src|not in shipped goroot'
+	'cmdinternalsys|cmd/internal/sys|not in shipped goroot'
+	'cmdinternaltelemetry|cmd/internal/telemetry|not in shipped goroot'
+	'cmdinternaltelemetrycounter|cmd/internal/telemetry/counter|not in shipped goroot'
+	'cmdinternaltest2json|cmd/internal/test2json|not in shipped goroot'
+	'cmdcovdata|cmd/covdata|not in shipped goroot'
+	'cmdobjdump|cmd/objdump|not in shipped goroot'
+	'cmdpprof|cmd/pprof|not in shipped goroot'
+	'cmdtest2json|cmd/test2json|not in shipped goroot'
+	'cmdpack|cmd/pack|not in shipped goroot'
+	'cmddistpack|cmd/distpack|not in shipped goroot'
+	'cmdgkfmt|cmd/gofmt (src/cmd/gkfmt)|not in shipped goroot'
+	'cmdapi|cmd/api|not in shipped goroot'
+	'cmdasm|cmd/asm|not in shipped goroot'
+	'cmdasminternalarch|cmd/asm/internal/arch|not in shipped goroot'
+	'cmdasminternalasm|cmd/asm/internal/asm|not in shipped goroot'
+	'cmdasminternalflags|cmd/asm/internal/flags|not in shipped goroot'
+	'cmdasminternallex|cmd/asm/internal/lex|not in shipped goroot'
+	'cmddist|cmd/dist|not in shipped goroot'
+	'cmdtrace|cmd/trace|not in shipped goroot'
+	'cmdcover|cmd/cover|not in shipped goroot'
+	'cmdvet|cmd/vet|not in shipped goroot'
+	'cmdcgo|cmd/cgo|not in shipped goroot'
+	'cmdcgointernalcgotest|cmd/cgo/internal/cgotest|not in shipped goroot'
+	'cmdcgointernaltestnocgo|cmd/cgo/internal/testnocgo|not in shipped goroot'
+	'cmdcgointernaltesttls|cmd/cgo/internal/testtls|not in shipped goroot'
+	'cmdlink|cmd/link|not in shipped goroot'
+	'cmdlinkinternalamd64|cmd/link/internal/amd64|not in shipped goroot'
+	'cmdlinkinternalarm|cmd/link/internal/arm|not in shipped goroot'
+	'cmdlinkinternalarm64|cmd/link/internal/arm64|not in shipped goroot'
+	'cmdlinkinternalbenchmark|cmd/link/internal/benchmark|not in shipped goroot'
+	'cmdlinkinternaldwtest|cmd/link/internal/dwtest|not in shipped goroot'
+	'cmdlinkinternalld|cmd/link/internal/ld|not in shipped goroot'
+	'cmdlinkinternalloadelf|cmd/link/internal/loadelf|not in shipped goroot'
+	'cmdlinkinternalloader|cmd/link/internal/loader|not in shipped goroot'
+	'cmdlinkinternalloadmacho|cmd/link/internal/loadmacho|not in shipped goroot'
+	'cmdlinkinternalloadpe|cmd/link/internal/loadpe|not in shipped goroot'
+	'cmdlinkinternalloadxcoff|cmd/link/internal/loadxcoff|not in shipped goroot'
+	'cmdlinkinternalloong64|cmd/link/internal/loong64|not in shipped goroot'
+	'cmdlinkinternalmips|cmd/link/internal/mips|not in shipped goroot'
+	'cmdlinkinternalmips64|cmd/link/internal/mips64|not in shipped goroot'
+	'cmdlinkinternalppc64|cmd/link/internal/ppc64|not in shipped goroot'
+	'cmdlinkinternalriscv64|cmd/link/internal/riscv64|not in shipped goroot'
+	'cmdlinkinternals390x|cmd/link/internal/s390x|not in shipped goroot'
+	'cmdlinkinternalsym|cmd/link/internal/sym|not in shipped goroot'
+	'cmdlinkinternalwasm|cmd/link/internal/wasm|not in shipped goroot'
+	'cmdlinkinternalx86|cmd/link/internal/x86|not in shipped goroot'
+	'cmdcompile|cmd/compile|not in shipped goroot'
+	'cmdcompileinternalabi|cmd/compile/internal/abi|not in shipped goroot'
+	'cmdcompileinternalabt|cmd/compile/internal/abt|not in shipped goroot'
+	'cmdcompileinternalamd64|cmd/compile/internal/amd64|not in shipped goroot'
+	'cmdcompileinternalarm|cmd/compile/internal/arm|not in shipped goroot'
+	'cmdcompileinternalarm64|cmd/compile/internal/arm64|not in shipped goroot'
+	'cmdcompileinternalbase|cmd/compile/internal/base|not in shipped goroot'
+	'cmdcompileinternalbitvec|cmd/compile/internal/bitvec|not in shipped goroot'
+	'cmdcompileinternalbloop|cmd/compile/internal/bloop|not in shipped goroot'
+	'cmdcompileinternalcompare|cmd/compile/internal/compare|not in shipped goroot'
+	'cmdcompileinternalcontraire|cmd/compile/internal/contraire|not in shipped goroot'
+	'cmdcompileinternalcoverage|cmd/compile/internal/coverage|not in shipped goroot'
+	'cmdcompileinternaldeadlocals|cmd/compile/internal/deadlocals|not in shipped goroot'
+	'cmdcompileinternaldevirtualize|cmd/compile/internal/devirtualize|not in shipped goroot'
+	'cmdcompileinternaldwarfgen|cmd/compile/internal/dwarfgen|not in shipped goroot'
+	'cmdcompileinternalescape|cmd/compile/internal/escape|not in shipped goroot'
+	'cmdcompileinternalgc|cmd/compile/internal/gc|not in shipped goroot'
+	'cmdcompileinternalinline|cmd/compile/internal/inline|not in shipped goroot'
+	'cmdcompileinternalinlineinlheur|cmd/compile/internal/inline/inlheur|not in shipped goroot'
+	'cmdcompileinternalinlineinterleaved|cmd/compile/internal/inline/interleaved|not in shipped goroot'
+	'cmdcompileinternalir|cmd/compile/internal/ir|not in shipped goroot'
+	'cmdcompileinternalliveness|cmd/compile/internal/liveness|not in shipped goroot'
+	'cmdcompileinternallogopt|cmd/compile/internal/logopt|not in shipped goroot'
+	'cmdcompileinternalloong64|cmd/compile/internal/loong64|not in shipped goroot'
+	'cmdcompileinternalloopvar|cmd/compile/internal/loopvar|not in shipped goroot'
+	'cmdcompileinternalmidway|cmd/compile/internal/midway|not in shipped goroot'
+	'cmdcompileinternalmips|cmd/compile/internal/mips|not in shipped goroot'
+	'cmdcompileinternalmips64|cmd/compile/internal/mips64|not in shipped goroot'
+	'cmdcompileinternalnoder|cmd/compile/internal/noder|not in shipped goroot'
+	'cmdcompileinternalobjw|cmd/compile/internal/objw|not in shipped goroot'
+	'cmdcompileinternalpgoir|cmd/compile/internal/pgoir|not in shipped goroot'
+	'cmdcompileinternalpkginit|cmd/compile/internal/pkginit|not in shipped goroot'
+	'cmdcompileinternalppc64|cmd/compile/internal/ppc64|not in shipped goroot'
+	'cmdcompileinternalrangefunc|cmd/compile/internal/rangefunc|not in shipped goroot'
+	'cmdcompileinternalreflectdata|cmd/compile/internal/reflectdata|not in shipped goroot'
+	'cmdcompileinternalrewriteresults|cmd/compile/internal/rewriteresults|not in shipped goroot'
+	'cmdcompileinternalriscv64|cmd/compile/internal/riscv64|not in shipped goroot'
+	'cmdcompileinternalrttype|cmd/compile/internal/rttype|not in shipped goroot'
+	'cmdcompileinternals390x|cmd/compile/internal/s390x|not in shipped goroot'
+	'cmdcompileinternalslice|cmd/compile/internal/slice|not in shipped goroot'
+	'cmdcompileinternalssa|cmd/compile/internal/ssa|not in shipped goroot'
+	'cmdcompileinternalssablock|cmd/compile/internal/ssa/block|not in shipped goroot'
+	'cmdcompileinternalssassabase|cmd/compile/internal/ssa/ssabase|not in shipped goroot'
+	'cmdcompileinternalssassaconfig|cmd/compile/internal/ssa/ssaconfig|not in shipped goroot'
+	'cmdcompileinternalssassadebug|cmd/compile/internal/ssa/ssadebug|not in shipped goroot'
+	'cmdcompileinternalssassahtml|cmd/compile/internal/ssa/ssahtml|not in shipped goroot'
+	'cmdcompileinternalssassaop|cmd/compile/internal/ssa/ssaop|not in shipped goroot'
+	'cmdcompileinternalssacompile|cmd/compile/internal/ssacompile|not in shipped goroot'
+	'cmdcompileinternalssagen|cmd/compile/internal/ssagen|not in shipped goroot'
+	'cmdcompileinternalstaticdata|cmd/compile/internal/staticdata|not in shipped goroot'
+	'cmdcompileinternalstaticinit|cmd/compile/internal/staticinit|not in shipped goroot'
+	'cmdcompileinternalstats|cmd/compile/internal/stats|not in shipped goroot'
+	'cmdcompileinternalsyntax|cmd/compile/internal/syntax|not in shipped goroot'
+	'cmdcompileinternaltest|cmd/compile/internal/test|not in shipped goroot'
+	'cmdcompileinternaltestimporter|cmd/compile/internal/testimporter|not in shipped goroot'
+	'cmdcompileinternaltypebits|cmd/compile/internal/typebits|not in shipped goroot'
+	'cmdcompileinternaltypecheck|cmd/compile/internal/typecheck|not in shipped goroot'
+	'cmdcompileinternaltypes|cmd/compile/internal/types|not in shipped goroot'
+	'cmdcompileinternaltypes2|cmd/compile/internal/types2|not in shipped goroot'
+	'cmdcompileinternalwalk|cmd/compile/internal/walk|not in shipped goroot'
+	'cmdcompileinternalwasm|cmd/compile/internal/wasm|not in shipped goroot'
+	'cmdcompileinternalx86|cmd/compile/internal/x86|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofdriver|cmd/vendor/github.com/google/pprof/driver|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofinternalbinutils|cmd/vendor/github.com/google/pprof/internal/binutils|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofinternaldotwriter|cmd/vendor/github.com/google/pprof/internal/dotwriter|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofinternaldriver|cmd/vendor/github.com/google/pprof/internal/driver|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofinternalelfexec|cmd/vendor/github.com/google/pprof/internal/elfexec|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofinternalgraph|cmd/vendor/github.com/google/pprof/internal/graph|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofinternalmeasurement|cmd/vendor/github.com/google/pprof/internal/measurement|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofinternalplugin|cmd/vendor/github.com/google/pprof/internal/plugin|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofinternalreport|cmd/vendor/github.com/google/pprof/internal/report|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofinternalsymbolizer|cmd/vendor/github.com/google/pprof/internal/symbolizer|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofinternalsymbolz|cmd/vendor/github.com/google/pprof/internal/symbolz|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofinternaltransport|cmd/vendor/github.com/google/pprof/internal/transport|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofprofile|cmd/vendor/github.com/google/pprof/profile|not in shipped goroot'
+	'cmdvendorgithubcomgooglepprofthirdpartysvgpan|cmd/vendor/github.com/google/pprof/third_party/svgpan|not in shipped goroot'
+	'cmdvendorgithubcomianlancetaylordemangle|cmd/vendor/github.com/ianlancetaylor/demangle|not in shipped goroot'
+	'cmdvendorgolangorgxarcharmarmasm|cmd/vendor/golang.org/x/arch/arm/armasm|not in shipped goroot'
+	'cmdvendorgolangorgxarcharm64arm64asm|cmd/vendor/golang.org/x/arch/arm64/arm64asm|not in shipped goroot'
+	'cmdvendorgolangorgxarchloong64loong64asm|cmd/vendor/golang.org/x/arch/loong64/loong64asm|not in shipped goroot'
+	'cmdvendorgolangorgxarchppc64ppc64asm|cmd/vendor/golang.org/x/arch/ppc64/ppc64asm|not in shipped goroot'
+	'cmdvendorgolangorgxarchriscv64riscv64asm|cmd/vendor/golang.org/x/arch/riscv64/riscv64asm|not in shipped goroot'
+	'cmdvendorgolangorgxarchs390xs390xasm|cmd/vendor/golang.org/x/arch/s390x/s390xasm|not in shipped goroot'
+	'cmdvendorgolangorgxarchx86x86asm|cmd/vendor/golang.org/x/arch/x86/x86asm|not in shipped goroot'
+	'cmdvendorgolangorgxbuildrelnote|cmd/vendor/golang.org/x/build/relnote|not in shipped goroot'
+	'cmdvendorgolangorgxmodinternallazyregexp|cmd/vendor/golang.org/x/mod/internal/lazyregexp|not in shipped goroot'
+	'cmdvendorgolangorgxmodmodfile|cmd/vendor/golang.org/x/mod/modfile|not in shipped goroot'
+	'cmdvendorgolangorgxmodmodule|cmd/vendor/golang.org/x/mod/module|not in shipped goroot'
+	'cmdvendorgolangorgxmodsemver|cmd/vendor/golang.org/x/mod/semver|not in shipped goroot'
+	'cmdvendorgolangorgxmodsumdb|cmd/vendor/golang.org/x/mod/sumdb|not in shipped goroot'
+	'cmdvendorgolangorgxmodsumdbdirhash|cmd/vendor/golang.org/x/mod/sumdb/dirhash|not in shipped goroot'
+	'cmdvendorgolangorgxmodsumdbnote|cmd/vendor/golang.org/x/mod/sumdb/note|not in shipped goroot'
+	'cmdvendorgolangorgxmodsumdbtlog|cmd/vendor/golang.org/x/mod/sumdb/tlog|not in shipped goroot'
+	'cmdvendorgolangorgxmodzip|cmd/vendor/golang.org/x/mod/zip|not in shipped goroot'
+	'cmdvendorgolangorgxsyncerrgroup|cmd/vendor/golang.org/x/sync/errgroup|not in shipped goroot'
+	'cmdvendorgolangorgxsyncsemaphore|cmd/vendor/golang.org/x/sync/semaphore|not in shipped goroot'
+	'cmdvendorgolangorgxsysplan9|cmd/vendor/golang.org/x/sys/plan9|not in shipped goroot'
+	'cmdvendorgolangorgxsysunix|cmd/vendor/golang.org/x/sys/unix|not in shipped goroot'
+	'cmdvendorgolangorgxsyswindows|cmd/vendor/golang.org/x/sys/windows|not in shipped goroot'
+	'cmdvendorgolangorgxtelemetry|cmd/vendor/golang.org/x/telemetry|not in shipped goroot'
+	'cmdvendorgolangorgxtelemetrycounter|cmd/vendor/golang.org/x/telemetry/counter|not in shipped goroot'
+	'cmdvendorgolangorgxtelemetrycountercountertest|cmd/vendor/golang.org/x/telemetry/counter/countertest|not in shipped goroot'
+	'cmdvendorgolangorgxtelemetryinternalconfig|cmd/vendor/golang.org/x/telemetry/internal/config|not in shipped goroot'
+	'cmdvendorgolangorgxtelemetryinternalconfigstore|cmd/vendor/golang.org/x/telemetry/internal/configstore|not in shipped goroot'
+	'cmdvendorgolangorgxtelemetryinternalcounter|cmd/vendor/golang.org/x/telemetry/internal/counter|not in shipped goroot'
+	'cmdvendorgolangorgxtelemetryinternalcrashmonitor|cmd/vendor/golang.org/x/telemetry/internal/crashmonitor|not in shipped goroot'
+	'cmdvendorgolangorgxtelemetryinternalmmap|cmd/vendor/golang.org/x/telemetry/internal/mmap|not in shipped goroot'
+	'cmdvendorgolangorgxtelemetryinternaltelemetry|cmd/vendor/golang.org/x/telemetry/internal/telemetry|not in shipped goroot'
+	'cmdvendorgolangorgxtelemetryinternalupload|cmd/vendor/golang.org/x/telemetry/internal/upload|not in shipped goroot'
+	'cmdvendorgolangorgxterm|cmd/vendor/golang.org/x/term|not in shipped goroot'
+	'cmdvendorgolangorgxtextcases|cmd/vendor/golang.org/x/text/cases|not in shipped goroot'
+	'cmdvendorgolangorgxtextinternal|cmd/vendor/golang.org/x/text/internal|not in shipped goroot'
+	'cmdvendorgolangorgxtextinternallanguage|cmd/vendor/golang.org/x/text/internal/language|not in shipped goroot'
+	'cmdvendorgolangorgxtextinternallanguagecompact|cmd/vendor/golang.org/x/text/internal/language/compact|not in shipped goroot'
+	'cmdvendorgolangorgxtextinternaltag|cmd/vendor/golang.org/x/text/internal/tag|not in shipped goroot'
+	'cmdvendorgolangorgxtextlanguage|cmd/vendor/golang.org/x/text/language|not in shipped goroot'
+	'cmdvendorgolangorgxtexttransform|cmd/vendor/golang.org/x/text/transform|not in shipped goroot'
+	'cmdvendorgolangorgxtextunicodenorm|cmd/vendor/golang.org/x/text/unicode/norm|not in shipped goroot'
+	'cmdvendorgolangorgxtoolscmdbisect|cmd/vendor/golang.org/x/tools/cmd/bisect|not in shipped goroot'
+	'cmdvendorgolangorgxtoolscover|cmd/vendor/golang.org/x/tools/cover|not in shipped goroot'
+	'cmdvendorgolangorgxtoolsgogcexportdata|cmd/vendor/golang.org/x/tools/go/gcexportdata|not in shipped goroot'
+	'cmdvendorgolangorgxtoolsinternalbisect|cmd/vendor/golang.org/x/tools/internal/bisect|not in shipped goroot'
+	'cmdvendorgolangorgxtoolsinternalgcimporter|cmd/vendor/golang.org/x/tools/internal/gcimporter|not in shipped goroot'
+	'cmdvendorgolangorgxtoolsinternalpkgbits|cmd/vendor/golang.org/x/tools/internal/pkgbits|not in shipped goroot'
+	'cmdvendorrsciomarkdown|cmd/vendor/rsc.io/markdown|not in shipped goroot'
+	'vendorgolangorgxcryptochacha20|vendor/golang.org/x/crypto/chacha20|not in shipped goroot'
+	'vendorgolangorgxcryptochacha20poly1305|vendor/golang.org/x/crypto/chacha20poly1305|not in shipped goroot'
+	'vendorgolangorgxcryptocryptobyte|vendor/golang.org/x/crypto/cryptobyte|not in shipped goroot'
+	'vendorgolangorgxcryptocryptobyteasn1|vendor/golang.org/x/crypto/cryptobyte/asn1|not in shipped goroot'
+	'vendorgolangorgxcryptohkdf|vendor/golang.org/x/crypto/hkdf|not in shipped goroot'
+	'vendorgolangorgxcryptointernalalias|vendor/golang.org/x/crypto/internal/alias|not in shipped goroot'
+	'vendorgolangorgxcryptointernalpoly1305|vendor/golang.org/x/crypto/internal/poly1305|not in shipped goroot'
+	'vendorgolangorgxnetdnsdnsmessage|vendor/golang.org/x/net/dns/dnsmessage|not in shipped goroot'
+	'vendorgolangorgxnethttphttpguts|vendor/golang.org/x/net/http/httpguts|not in shipped goroot'
+	'vendorgolangorgxnethttphttpproxy|vendor/golang.org/x/net/http/httpproxy|not in shipped goroot'
+	'vendorgolangorgxnethttp2hpack|vendor/golang.org/x/net/http2/hpack|not in shipped goroot'
+	'vendorgolangorgxnetidna|vendor/golang.org/x/net/idna|not in shipped goroot'
+	'vendorgolangorgxnetinternalquicquicwire|vendor/golang.org/x/net/internal/quic/quicwire|not in shipped goroot'
+	'vendorgolangorgxnetlif|vendor/golang.org/x/net/lif|not in shipped goroot'
+	'vendorgolangorgxnetnettest|vendor/golang.org/x/net/nettest|not in shipped goroot'
+	'vendorgolangorgxnetquic|vendor/golang.org/x/net/quic|not in shipped goroot'
+	'vendorgolangorgxsyscpu|vendor/golang.org/x/sys/cpu|not in shipped goroot'
+	'vendorgolangorgxtextsecurebidirule|vendor/golang.org/x/text/secure/bidirule|not in shipped goroot'
+	'vendorgolangorgxtexttransform|vendor/golang.org/x/text/transform|not in shipped goroot'
+	'vendorgolangorgxtextunicodebidi|vendor/golang.org/x/text/unicode/bidi|not in shipped goroot'
+	'vendorgolangorgxtextunicodenorm|vendor/golang.org/x/text/unicode/norm|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysis|vendor/golang.org/x/tools/go/analysis|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysisinternalanalysisflags|vendor/golang.org/x/tools/go/analysis/internal/analysisflags|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesappends|vendor/golang.org/x/tools/go/analysis/passes/appends|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesasmdecl|vendor/golang.org/x/tools/go/analysis/passes/asmdecl|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesassign|vendor/golang.org/x/tools/go/analysis/passes/assign|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesatomic|vendor/golang.org/x/tools/go/analysis/passes/atomic|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesbools|vendor/golang.org/x/tools/go/analysis/passes/bools|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesbuildtag|vendor/golang.org/x/tools/go/analysis/passes/buildtag|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassescgocall|vendor/golang.org/x/tools/go/analysis/passes/cgocall|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassescomposite|vendor/golang.org/x/tools/go/analysis/passes/composite|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassescopylock|vendor/golang.org/x/tools/go/analysis/passes/copylock|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesctrlflow|vendor/golang.org/x/tools/go/analysis/passes/ctrlflow|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesdefers|vendor/golang.org/x/tools/go/analysis/passes/defers|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesdirective|vendor/golang.org/x/tools/go/analysis/passes/directive|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispasseserrorsas|vendor/golang.org/x/tools/go/analysis/passes/errorsas|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesframepointer|vendor/golang.org/x/tools/go/analysis/passes/framepointer|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispasseshostport|vendor/golang.org/x/tools/go/analysis/passes/hostport|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispasseshttpresponse|vendor/golang.org/x/tools/go/analysis/passes/httpresponse|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesifaceassert|vendor/golang.org/x/tools/go/analysis/passes/ifaceassert|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesinline|vendor/golang.org/x/tools/go/analysis/passes/inline|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesinspect|vendor/golang.org/x/tools/go/analysis/passes/inspect|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesinternalgofixdirective|vendor/golang.org/x/tools/go/analysis/passes/internal/gofixdirective|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesloopclosure|vendor/golang.org/x/tools/go/analysis/passes/loopclosure|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispasseslostcancel|vendor/golang.org/x/tools/go/analysis/passes/lostcancel|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesmodernize|vendor/golang.org/x/tools/go/analysis/passes/modernize|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesnilfunc|vendor/golang.org/x/tools/go/analysis/passes/nilfunc|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesprintf|vendor/golang.org/x/tools/go/analysis/passes/printf|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesscannererr|vendor/golang.org/x/tools/go/analysis/passes/scannererr|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesshift|vendor/golang.org/x/tools/go/analysis/passes/shift|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassessigchanyzer|vendor/golang.org/x/tools/go/analysis/passes/sigchanyzer|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesslog|vendor/golang.org/x/tools/go/analysis/passes/slog|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassessqlrowserr|vendor/golang.org/x/tools/go/analysis/passes/sqlrowserr|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesstdmethods|vendor/golang.org/x/tools/go/analysis/passes/stdmethods|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesstdversion|vendor/golang.org/x/tools/go/analysis/passes/stdversion|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesstringintconv|vendor/golang.org/x/tools/go/analysis/passes/stringintconv|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesstructtag|vendor/golang.org/x/tools/go/analysis/passes/structtag|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassestestinggoroutine|vendor/golang.org/x/tools/go/analysis/passes/testinggoroutine|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassestests|vendor/golang.org/x/tools/go/analysis/passes/tests|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassestimeformat|vendor/golang.org/x/tools/go/analysis/passes/timeformat|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesunmarshal|vendor/golang.org/x/tools/go/analysis/passes/unmarshal|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesunreachable|vendor/golang.org/x/tools/go/analysis/passes/unreachable|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesunsafeptr|vendor/golang.org/x/tools/go/analysis/passes/unsafeptr|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispassesunusedresult|vendor/golang.org/x/tools/go/analysis/passes/unusedresult|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysispasseswaitgroup|vendor/golang.org/x/tools/go/analysis/passes/waitgroup|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysissuitefix|vendor/golang.org/x/tools/go/analysis/suite/fix|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysissuitevet|vendor/golang.org/x/tools/go/analysis/suite/vet|not in shipped goroot'
+	'vendorgolangorgxtoolsgoanalysisunitchecker|vendor/golang.org/x/tools/go/analysis/unitchecker|not in shipped goroot'
+	'vendorgolangorgxtoolsgoastastutil|vendor/golang.org/x/tools/go/ast/astutil|not in shipped goroot'
+	'vendorgolangorgxtoolsgoastedge|vendor/golang.org/x/tools/go/ast/edge|not in shipped goroot'
+	'vendorgolangorgxtoolsgoastinspector|vendor/golang.org/x/tools/go/ast/inspector|not in shipped goroot'
+	'vendorgolangorgxtoolsgocfg|vendor/golang.org/x/tools/go/cfg|not in shipped goroot'
+	'vendorgolangorgxtoolsgogcexportdata|vendor/golang.org/x/tools/go/gcexportdata|not in shipped goroot'
+	'vendorgolangorgxtoolsgotypesobjectpath|vendor/golang.org/x/tools/go/types/objectpath|not in shipped goroot'
+	'vendorgolangorgxtoolsgotypestypeutil|vendor/golang.org/x/tools/go/types/typeutil|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalanalysisanalyzerutil|vendor/golang.org/x/tools/internal/analysis/analyzerutil|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalanalysisdriverutil|vendor/golang.org/x/tools/internal/analysis/driverutil|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalanalysisintconv|vendor/golang.org/x/tools/internal/analysis/intconv|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalanalysistypeindex|vendor/golang.org/x/tools/internal/analysis/typeindex|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalastutil|vendor/golang.org/x/tools/internal/astutil|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalastutilfree|vendor/golang.org/x/tools/internal/astutil/free|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalcursorutil|vendor/golang.org/x/tools/internal/cursorutil|not in shipped goroot'
+	'vendorgolangorgxtoolsinternaldiff|vendor/golang.org/x/tools/internal/diff|not in shipped goroot'
+	'vendorgolangorgxtoolsinternaldifflcs|vendor/golang.org/x/tools/internal/diff/lcs|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalfacts|vendor/golang.org/x/tools/internal/facts|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalfmtstr|vendor/golang.org/x/tools/internal/fmtstr|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalgcimporter|vendor/golang.org/x/tools/internal/gcimporter|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalmoreiters|vendor/golang.org/x/tools/internal/moreiters|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalmoremaps|vendor/golang.org/x/tools/internal/moremaps|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalpackagepath|vendor/golang.org/x/tools/internal/packagepath|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalpkgbits|vendor/golang.org/x/tools/internal/pkgbits|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalrefactor|vendor/golang.org/x/tools/internal/refactor|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalrefactorinline|vendor/golang.org/x/tools/internal/refactor/inline|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalstdlib|vendor/golang.org/x/tools/internal/stdlib|not in shipped goroot'
+	'vendorgolangorgxtoolsinternaltypeparams|vendor/golang.org/x/tools/internal/typeparams|not in shipped goroot'
+	'vendorgolangorgxtoolsinternaltypesinternal|vendor/golang.org/x/tools/internal/typesinternal|not in shipped goroot'
+	'vendorgolangorgxtoolsinternaltypesinternaltypeindex|vendor/golang.org/x/tools/internal/typesinternal/typeindex|not in shipped goroot'
+	'vendorgolangorgxtoolsinternalversions|vendor/golang.org/x/tools/internal/versions|not in shipped goroot'
+	'vendorgolangorgxtoolsrefactorsatisfy|vendor/golang.org/x/tools/refactor/satisfy|not in shipped goroot'
+	'cmdgecko|cmd/gecko|not in shipped goroot'
+	'cmdgeckointernalauth|cmd/gecko/internal/auth|not in shipped goroot'
+	'cmdgeckointernalbase|cmd/gecko/internal/base|not in shipped goroot'
+	'cmdgeckointernalbug|cmd/gecko/internal/bug|not in shipped goroot'
+	'cmdgeckointernalbuild|cmd/gecko/internal/build|not in shipped goroot'
+	'cmdgeckointernalcache|cmd/gecko/internal/cache|not in shipped goroot'
+	'cmdgeckointernalcacheprog|cmd/gecko/internal/cacheprog|not in shipped goroot'
+	'cmdgeckointernalcfg|cmd/gecko/internal/cfg|not in shipped goroot'
+	'cmdgeckointernalclean|cmd/gecko/internal/clean|not in shipped goroot'
+	'cmdgeckointernalcmdflag|cmd/gecko/internal/cmdflag|not in shipped goroot'
+	'cmdgeckointernaldoc|cmd/gecko/internal/doc|not in shipped goroot'
+	'cmdgeckointernalenvcmd|cmd/gecko/internal/envcmd|not in shipped goroot'
+	'cmdgeckointernalfips140|cmd/gecko/internal/fips140|not in shipped goroot'
+	'cmdgeckointernalfips140mkzip|cmd/gecko/internal/fips140/_mkzip|not in shipped goroot'
+	'cmdgeckointernalfmtcmd|cmd/gecko/internal/fmtcmd|not in shipped goroot'
+	'cmdgeckointernalfsys|cmd/gecko/internal/fsys|not in shipped goroot'
+	'cmdgeckointernalgenerate|cmd/gecko/internal/generate|not in shipped goroot'
+	'cmdgeckointernalgkver|cmd/gecko/internal/gkver|not in shipped goroot'
+	'cmdgeckointernalhelp|cmd/gecko/internal/help|not in shipped goroot'
+	'cmdgeckointernalimports|cmd/gecko/internal/imports|not in shipped goroot'
+	'cmdgeckointernallist|cmd/gecko/internal/list|not in shipped goroot'
+	'cmdgeckointernalload|cmd/gecko/internal/load|not in shipped goroot'
+	'cmdgeckointernallockedfile|cmd/gecko/internal/lockedfile|not in shipped goroot'
+	'cmdgeckointernallockedfileinternalfilelock|cmd/gecko/internal/lockedfile/internal/filelock|not in shipped goroot'
+	'cmdgeckointernalmmap|cmd/gecko/internal/mmap|not in shipped goroot'
+	'cmdgeckointernalmodcmd|cmd/gecko/internal/modcmd|not in shipped goroot'
+	'cmdgeckointernalmodfetch|cmd/gecko/internal/modfetch|not in shipped goroot'
+	'cmdgeckointernalmodfetchcodehost|cmd/gecko/internal/modfetch/codehost|not in shipped goroot'
+	'cmdgeckointernalmodget|cmd/gecko/internal/modget|not in shipped goroot'
+	'cmdgeckointernalmodindex|cmd/gecko/internal/modindex|not in shipped goroot'
+	'cmdgeckointernalmodinfo|cmd/gecko/internal/modinfo|not in shipped goroot'
+	'cmdgeckointernalmodload|cmd/gecko/internal/modload|not in shipped goroot'
+	'cmdgeckointernalmvs|cmd/gecko/internal/mvs|not in shipped goroot'
+	'cmdgeckointernalrun|cmd/gecko/internal/run|not in shipped goroot'
+	'cmdgeckointernalsearch|cmd/gecko/internal/search|not in shipped goroot'
+	'cmdgeckointernalstr|cmd/gecko/internal/str|not in shipped goroot'
+	'cmdgeckointernaltelemetrycmd|cmd/gecko/internal/telemetrycmd|not in shipped goroot'
+	'cmdgeckointernaltelemetrystats|cmd/gecko/internal/telemetrystats|not in shipped goroot'
+	'cmdgeckointernaltest|cmd/gecko/internal/test|not in shipped goroot'
+	'cmdgeckointernaltestinternalgenflags|cmd/gecko/internal/test/internal/genflags|not in shipped goroot'
+	'cmdgeckointernaltool|cmd/gecko/internal/tool|not in shipped goroot'
+	'cmdgeckointernaltoolchain|cmd/gecko/internal/toolchain|not in shipped goroot'
+	'cmdgeckointernaltrace|cmd/gecko/internal/trace|not in shipped goroot'
+	'cmdgeckointernalvcs|cmd/gecko/internal/vcs|not in shipped goroot'
+	'cmdgeckointernalvcweb|cmd/gecko/internal/vcweb|not in shipped goroot'
+	'cmdgeckointernalvcwebvcstest|cmd/gecko/internal/vcweb/vcstest|not in shipped goroot'
+	'cmdgeckointernalversion|cmd/gecko/internal/version|not in shipped goroot'
+	'cmdgeckointernalvet|cmd/gecko/internal/vet|not in shipped goroot'
+	'cmdgeckointernalweb|cmd/gecko/internal/web|not in shipped goroot'
+	'cmdgeckointernalwebintercept|cmd/gecko/internal/web/intercept|not in shipped goroot'
+	'cmdgeckointernalwork|cmd/gecko/internal/work|not in shipped goroot'
+	'cmdgeckointernalworkcmd|cmd/gecko/internal/workcmd|not in shipped goroot'
+	'cryptoboring|crypto/boring|crypto internal'
+	'cryptofips140|crypto/fips140|crypto internal'
+	'cryptointernalboring|crypto/internal/boring|crypto internal'
+	'cryptointernalboringbbig|crypto/internal/boring/bbig|crypto internal'
+	'cryptointernalboringbcache|crypto/internal/boring/bcache|crypto internal'
+	'cryptointernalboringsig|crypto/internal/boring/sig|crypto internal'
+	'cryptointernalboringsyso|crypto/internal/boring/syso|crypto internal'
+	'cryptointernalconstanttime|crypto/internal/constanttime|crypto internal'
+	'cryptointernalcryptotest|crypto/internal/cryptotest|crypto internal'
+	'cryptointernalcryptotestwycheproof|crypto/internal/cryptotest/wycheproof|crypto internal'
+	'cryptointernalcryptotestwycheproofschema|crypto/internal/cryptotest/wycheproof/_schema|crypto internal'
+	'cryptointernalcryptotestx509limbo|crypto/internal/cryptotest/x509limbo|crypto internal'
+	'cryptointernalcryptotestx509limboschema|crypto/internal/cryptotest/x509limbo/_schema|crypto internal'
+	'cryptointernalentropy|crypto/internal/entropy|crypto internal'
+	'cryptointernalentropyscratch|crypto/internal/entropy/scratch|crypto internal'
+	'cryptointernalentropyv100|crypto/internal/entropy/v1.0.0|crypto internal'
+	'cryptointernalfips140|crypto/internal/fips140|crypto internal'
+	'cryptointernalfips140aes|crypto/internal/fips140/aes|crypto internal'
+	'cryptointernalfips140aesasmctr|crypto/internal/fips140/aes/_asm/ctr|crypto internal'
+	'cryptointernalfips140aesasmstandard|crypto/internal/fips140/aes/_asm/standard|crypto internal'
+	'cryptointernalfips140aesgcm|crypto/internal/fips140/aes/gcm|crypto internal'
+	'cryptointernalfips140aesgcmasmgcm|crypto/internal/fips140/aes/gcm/_asm/gcm|crypto internal'
+	'cryptointernalfips140alias|crypto/internal/fips140/alias|crypto internal'
+	'cryptointernalfips140bigmod|crypto/internal/fips140/bigmod|crypto internal'
+	'cryptointernalfips140bigmodasm|crypto/internal/fips140/bigmod/_asm|crypto internal'
+	'cryptointernalfips140check|crypto/internal/fips140/check|crypto internal'
+	'cryptointernalfips140checkchecktest|crypto/internal/fips140/check/checktest|crypto internal'
+	'cryptointernalfips140drbg|crypto/internal/fips140/drbg|crypto internal'
+	'cryptointernalfips140ecdh|crypto/internal/fips140/ecdh|crypto internal'
+	'cryptointernalfips140ecdsa|crypto/internal/fips140/ecdsa|crypto internal'
+	'cryptointernalfips140ed25519|crypto/internal/fips140/ed25519|crypto internal'
+	'cryptointernalfips140edwards25519|crypto/internal/fips140/edwards25519|crypto internal'
+	'cryptointernalfips140edwards25519field|crypto/internal/fips140/edwards25519/field|crypto internal'
+	'cryptointernalfips140edwards25519fieldasm|crypto/internal/fips140/edwards25519/field/_asm|crypto internal'
+	'cryptointernalfips140hkdf|crypto/internal/fips140/hkdf|crypto internal'
+	'cryptointernalfips140hmac|crypto/internal/fips140/hmac|crypto internal'
+	'cryptointernalfips140mldsa|crypto/internal/fips140/mldsa|crypto internal'
+	'cryptointernalfips140mlkem|crypto/internal/fips140/mlkem|crypto internal'
+	'cryptointernalfips140nistec|crypto/internal/fips140/nistec|crypto internal'
+	'cryptointernalfips140nistecasm|crypto/internal/fips140/nistec/_asm|crypto internal'
+	'cryptointernalfips140nistecfiat|crypto/internal/fips140/nistec/fiat|crypto internal'
+	'cryptointernalfips140pbkdf2|crypto/internal/fips140/pbkdf2|crypto internal'
+	'cryptointernalfips140rsa|crypto/internal/fips140/rsa|crypto internal'
+	'cryptointernalfips140sha256|crypto/internal/fips140/sha256|crypto internal'
+	'cryptointernalfips140sha256asm|crypto/internal/fips140/sha256/_asm|crypto internal'
+	'cryptointernalfips140sha3|crypto/internal/fips140/sha3|crypto internal'
+	'cryptointernalfips140sha3asm|crypto/internal/fips140/sha3/_asm|crypto internal'
+	'cryptointernalfips140sha512|crypto/internal/fips140/sha512|crypto internal'
+	'cryptointernalfips140sha512asm|crypto/internal/fips140/sha512/_asm|crypto internal'
+	'cryptointernalfips140ssh|crypto/internal/fips140/ssh|crypto internal'
+	'cryptointernalfips140subtle|crypto/internal/fips140/subtle|crypto internal'
+	'cryptointernalfips140tls12|crypto/internal/fips140/tls12|crypto internal'
+	'cryptointernalfips140tls13|crypto/internal/fips140/tls13|crypto internal'
+	'cryptointernalfips140cache|crypto/internal/fips140cache|crypto internal'
+	'cryptointernalfips140deps|crypto/internal/fips140deps|crypto internal'
+	'cryptointernalfips140depsbyteorder|crypto/internal/fips140deps/byteorder|crypto internal'
+	'cryptointernalfips140depscpu|crypto/internal/fips140deps/cpu|crypto internal'
+	'cryptointernalfips140depsgkdebug|crypto/internal/fips140deps/gkdebug|crypto internal'
+	'cryptointernalfips140depstime|crypto/internal/fips140deps/time|crypto internal'
+	'cryptointernalfips140hash|crypto/internal/fips140hash|crypto internal'
+	'cryptointernalfips140only|crypto/internal/fips140only|crypto internal'
+	'cryptointernalfips140testbrowserbridge|crypto/internal/fips140test/_browserbridge|crypto internal'
+	'cryptointernalimpl|crypto/internal/impl|crypto internal'
+	'cryptointernalrand|crypto/internal/rand|crypto internal'
+	'cryptointernalrandutil|crypto/internal/randutil|crypto internal'
+	'cryptointernalsysrand|crypto/internal/sysrand|crypto internal'
+	'cryptointernalsysrandinternalseccomp|crypto/internal/sysrand/internal/seccomp|crypto internal'
+)
+
+usage() {
+	cat <<EOF
+usage: migrate-check.sh [all|<check-name>]
+
+  all           run every real check (${#real_check_names[@]} registered,
+                baseline $real_checks_baseline) and report the
+                ${#skipped_isolated[@]} skipped-isolated placeholders
+                as a summary count
+  <check-name>  a real check name runs that one check; a
+                skipped-isolated placeholder name prints its
+                skipped-isolated reason, runs nothing and exits 0
+
+Every run ends with a summary of real checks passed and placeholders
+skipped. The all run fails if fewer real checks pass than the baseline.
+EOF
+}
+
+run_real_check() {
+	local name="$1"
+	declare -F "check_$name" >/dev/null || {
+		echo "migrate-check: '$name' is registered as a real check but check_$name is not defined" >&2
+		exit 1
+	}
+	"check_$name"
+}
+
+if (($# > 1)); then
+	echo "migrate-check: expected at most one argument" >&2
+	usage >&2
+	exit 2
+fi
 
 case "$which" in
-cmp) check_cmp ;;
-utf16) check_utf16 ;;
-utf8) check_utf8 ;;
-slices) check_slices ;;
-list) check_list ;;
-ring) check_ring ;;
-adler32) check_adler32 ;;
-fnv) check_fnv ;;
-heap) check_heap ;;
-hash) check_hash ;;
-bits) check_bits ;;
-maps) check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv ;;
-unicode) check_unicode ;;
-path) check_path ;;
-strings) check_strings ;;
-bytes) check_bytes ;;
-strconv) check_strconv ;;
-sort) check_sort ;;
-io) check_io ;;
-binary) check_binary ;;
-hex) check_hex ;;
-bufio) check_bufio ;;
-stringslite) check_stringslite ;;
-base64) check_base64 ;;
-base32) check_base32 ;;
-csv) check_csv ;;
-crc32) check_crc32 ;;
-crc64) check_crc64 ;;
-context) check_context ;;
-sync) check_sync ;;
-maphash) check_maphash ;;
-atomic) check_atomic ;;
-time) check_time ;;
-iofs) check_iofs ;;
-filepath) check_filepath ;;
-embed) check_embed ;;
-url) check_url ;;
-netip) check_netip ;;
-html) check_html ;;
-mime) check_mime ;;
-multipart) check_multipart ;;
-quotedprintable) check_quotedprintable; check_syntax ;;
-syntax) check_syntax ;;
-regexp) check_regexp ;;
-os) check_os ;;
-exec) check_exec ;;
-signal) check_signal ;;
-json) check_json ;;
-token) check_token ;;
-user) check_user ;;
-template) check_template ;;
-htmltemplate) check_htmltemplate ;;
-parse) check_parse ;;
-xml) check_xml ;;
-ast) check_ast ;;
-scanner) check_scanner ;;
-parser) check_parser ;;
-constant) check_constant ;;
-constraint) check_constraint ;;
-types) check_types ;;
-importer) check_importer ;;
-gob) check_gob ;;
-sha256) check_sha256 ;;
-sha512) check_sha512 ;;
-sha1) check_sha1 ;;
-md5) check_md5 ;;
-hmac) check_hmac ;;
-subtle) check_subtle ;;
-rand) check_rand ;;
-aes) check_aes ;;
-cipher) check_cipher ;;
-ecdh) check_ecdh ;;
-ed25519) check_ed25519 ;;
-ecdsa) check_ecdsa ;;
-rsa) check_rsa ;;
-x509) check_x509 ;;
-pkix) check_pkix ;;
-tls) check_tls ;;
-http) check_http ;;
-net) check_net ;;
-textproto) check_textproto ;;
-smtp) check_smtp ;;
-rpc) check_rpc ;;
-asn1) check_asn1 ;;
-pem) check_pem ;;
-gzip) check_gzip ;;
-flate) check_flate ;;
-zlib) check_zlib ;;
-lzw) check_lzw ;;
-bzip2) check_bzip2 ;;
-sql) check_sql ;;
-driver) check_driver ;;
-pprof) check_pprof ;;
-metrics) check_metrics ;;
-trace) check_trace ;;
-tar) check_tar ;;
-zip) check_zip ;;
-flag) check_flag ;;
-log) check_log ;;
-slog) check_slog ;;
-ascii85) check_ascii85 ;;
-expvar) check_expvar ;;
-suffixarray) check_suffixarray ;;
-mail) check_mail ;;
-cookiejar) check_cookiejar ;;
-httptrace) check_httptrace ;;
-httppprof) check_httppprof ;;
-syslog) check_syslog ;;
-cgi) check_cgi ;;
-fcgi) check_fcgi ;;
-color) check_color ;;
-palette) check_palette ;;
-image) check_image ;;
-draw) check_draw ;;
-png) check_png ;;
-jpeg) check_jpeg ;;
-gif) check_gif ;;
-mathrand) check_mathrand ;;
-randv2) check_randv2 ;;
-textscanner) check_textscanner ;;
-tabwriter) check_tabwriter ;;
-crypto) check_crypto ;;
-rc4) check_rc4 ;;
-des) check_des ;;
-hkdf) check_hkdf ;;
-pbkdf2) check_pbkdf2 ;;
-sha3) check_sha3 ;;
-dsa) check_dsa ;;
-elliptic) check_elliptic ;;
-hpke) check_hpke ;;
-mlkem) check_mlkem ;;
-mldsa) check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid ;;
-iotest) check_iotest ;;
-fstest) check_fstest ;;
-quick) check_quick ;;
-slogtest) check_slogtest ;;
-synctest) check_synctest ;;
-cryptotest) check_cryptotest ;;
-testing) check_testing ;;
-goversion) check_goversion ;;
-encoding) check_encoding ;;
-iter) check_iter ;;
-unique) check_unique ;;
-weak) check_weak ;;
-structs) check_structs ;;
-ioutil) check_ioutil ;;
-cmplx) check_cmplx ;;
-uuid) check_uuid ;;
-buildinfo) check_buildinfo ;;
-gksym) check_gksym ;;
-elf) check_elf ;;
-dwarf) check_dwarf ;;
-macho) check_macho ;;
-pe) check_pe ;;
-plan9obj) check_plan9obj ;;
-printer) check_printer ;;
-format) check_format ;;
-comment) check_comment ;;
-doc) check_doc ;;
-gobuild) check_gobuild ;;
-runtimedebug) check_runtimedebug ;;
-plugin) check_plugin ;;
-coverage) check_coverage ;;
-analysis) check_analysis ;;
-jsontext) check_jsontext ;;
-jsonv2) check_jsonv2 ;;
-math) check_math ;;
-big) check_big ;;
-fmt) check_fmt ;;
-reflect) check_reflect ;;
-tzdata) check_tzdata ;;
-syscall) check_syscall ;;
-syscalljs) check_syscalljs ;;
-runtime) check_runtime ;;
-internalbisect) check_internal_bisect ;;
-internalbyteorder) check_internal_byteorder ;;
-internalcfg) check_internal_cfg ;;
-internaldiff) check_internal_diff ;;
-internalfmtsort) check_internal_fmtsort ;;
-internalgate) check_internal_gate ;;
-internallazyregexp) check_internal_lazyregexp ;;
-internallazytemplate) check_internal_lazytemplate ;;
-internalnettrace) check_internal_nettrace ;;
-internaloserror) check_internal_oserror ;;
-internalsaferio) check_internal_saferio ;;
-internalsingleflight) check_internal_singleflight ;;
-internalsyslist) check_internal_syslist ;;
-internaltxtar) check_internal_txtar ;;
-internalunsafeheader) check_internal_unsafeheader ;;
-internalbuildcfg) check_internal_buildcfg ;;
-internalchacha8rand) check_internal_chacha8rand ;;
-internaldag) check_internal_dag ;;
-internalexportdata) check_internal_exportdata ;;
-internalplatform) check_internal_platform ;;
-internaltestlog) check_internal_testlog ;;
-internalanalysissuitefix) check_internal_analysissuitefix ;;
-internalanalysissuitevet) check_internal_analysissuitevet ;;
-internalanalysisunitchecker) check_internal_analysisunitchecker ;;
-internalreflectlite) check_internal_reflectlite ;;
-internalinternalsync) check_internal_internalsync ;;
-internalxcoff) check_internal_xcoff ;;
-internalfilepathlite) check_internal_filepathlite ; check_internal_profile ; check_internal_zstd ; check_internal_pkgbits ; check_internal_strconv ; check_internal_routebsd ; check_internal_fuzz ; check_internal_bytealg ; check_internal_abi ; check_internal_cpu ; check_internal_poll ; check_internal_coverage ; check_internal_coveragecalloc ; check_internal_coveragecfile ; check_internal_coveragecformat ; check_internal_coveragecmerge ; check_internal_coveragedecodecounter ; check_internal_coveragedecodemeta ; check_internal_coverageencodecounter ; check_internal_coverageencodemeta ; check_internal_coveragepods ; check_internal_coveragertcov ; check_internal_coverageslicereader ; check_internal_coverageslicewriter ; check_internal_coveragestringtab ; check_internal_coverageuleb128 ; check_internal_goarch ; check_internal_goos ; check_internal_godebug ; check_internal_godebugs ; check_internal_goroot ; check_internal_gover ; check_internal_goversion2 ; check_internal_profilerecord ; check_internal_goexperiment ;;
-internalstrconv) check_internal_strconv ;;
-internalroutebsd) check_internal_routebsd ;;
-internalfuzz) check_internal_fuzz ;;
-internalpkgbits) check_internal_pkgbits ;;
-internalzstd) check_internal_zstd ;;
-internalprofile) check_internal_profile ;;
-internalbytealg) check_internal_bytealg ;;
-internalabi) check_internal_abi ;;
-internalgoarch) check_internal_goarch ;;
-internalgoos) check_internal_goos ;;
-internalgodebug) check_internal_godebug ;;
-internalgodebugs) check_internal_godebugs ;;
-internalgoroot) check_internal_goroot ;;
-internalgover) check_internal_gover ;;
-internalgoversion2) check_internal_goversion2 ;;
-internalprofilerecord) check_internal_profilerecord ;;
-internalgoexperiment) check_internal_goexperiment ;;
-internaltrace) check_internal_trace ;;
-internaltraceraw) check_internal_traceraw ;;
-internaltracetracev2) check_internal_tracetracev2 ;;
-internaltraceversion) check_internal_traceversion ;;
-internaltracetesttrace) check_internal_tracetesttrace ;;
-internaltracetraceviewer) check_internal_tracetraceviewer ;;
-internaltracetraceviewerformat) check_internal_tracetraceviewerformat ;;
-internaltracetestgen) check_internal_tracetestgen ;;
-internaltracetracev1) check_internal_tracetracev1 ;;
-internalcpu) check_internal_cpu ;;
-internalpoll) check_internal_poll ;;
-internalcoverage) check_internal_coverage ;;
-internalcoveragecalloc) check_internal_coveragecalloc ;;
-internalcoveragecfile) check_internal_coveragecfile ;;
-internalcoveragecformat) check_internal_coveragecformat ;;
-internalcoveragecmerge) check_internal_coveragecmerge ;;
-internalcoveragedecodecounter) check_internal_coveragedecodecounter ;;
-internalcoveragedecodemeta) check_internal_coveragedecodemeta ;;
-internalcoverageencodecounter) check_internal_coverageencodecounter ;;
-internalcoverageencodemeta) check_internal_coverageencodemeta ;;
-internalcoveragepods) check_internal_coveragepods ;;
-internalcoveragertcov) check_internal_coveragertcov ;;
-internalcoverageslicereader) check_internal_coverageslicereader ;;
-internalcoverageslicewriter) check_internal_coverageslicewriter ;;
-internalcoveragestringtab) check_internal_coveragestringtab ;;
-internalcoverageuleb128) check_internal_coverageuleb128 ;;
-errors) check_errors ;;
-internalasan) check_internal_asan ;;
-internalmsan) check_internal_msan ;;
-internalrace) check_internal_race ;;
-internalsynctest) check_internal_synctest ;;
-internalcgrouptest) check_internal_cgrouptest ;;
-internalnettest) check_internal_nettest ;;
-internalobscuretestdata) check_internal_obscuretestdata ;;
-internaltestenv) check_internal_testenv ;;
-internaltesthash) check_internal_testhash ;;
-internaltestpty) check_internal_testpty ;;
-internalsimdvariants) check_internal_simdvariants ;;
-internalruntimeatomic) check_internal_runtimeatomic ;;
-internalruntimecgobench) check_internal_runtimecgobench ;;
-internalruntimecgroup) check_internal_runtimecgroup ;;
-internalruntimeexithook) check_internal_runtimeexithook ;;
-internalruntimegc) check_internal_runtimegc ;;
-internalruntimegcscan) check_internal_runtimegcscan ;;
-internalruntimegcgen) check_internal_runtimegcgen ;;
-internalruntimemaps) check_internal_runtimemaps ;;
-internalruntimemath) check_internal_runtimemath ;;
-internalruntimepproflabel) check_internal_runtimepproflabel ;;
-internalruntimestartlinetest) check_internal_runtimestartlinetest ;;
-internalruntimesys) check_internal_runtimesys ;;
-internalruntimesyscalllinux) check_internal_runtimesyscalllinux ;;
-internalruntimesyscallwindows) check_internal_runtimesyscallwindows ;;
-internalsyscallexecenv) check_internal_syscall_execenv ;;
-internalsyscallunix) check_internal_syscall_unix ;;
-internalsyscallwindows) check_internal_syscall_windows ;;
-internalsyscallwindowsregistry) check_internal_syscall_windows_registry ;;
-internalsyscallwindowssysdll) check_internal_syscall_windows_sysdll ;;
-cmdinternalarchive) check_cmd_internal_archive ;;
-cmdinternalbio) check_cmd_internal_bio ;;
-cmdinternalbrowser) check_cmd_internal_browser ;;
-cmdinternalbuildid) check_cmd_internal_buildid ;;
-cmdinternalcodesign) check_cmd_internal_codesign ;;
-cmdinternalcov) check_cmd_internal_cov ;;
-cmdinternalcovcovcmd) check_cmd_internal_cov_covcmd ;;
-cmdinternaldisasm) check_cmd_internal_disasm ;;
-cmdinternaldwarf) check_cmd_internal_dwarf ;;
-cmdinternaledit) check_cmd_internal_edit ;;
-cmdinternalgcprog) check_cmd_internal_gcprog ;;
-cmdinternalgkobj) check_cmd_internal_gkobj ;;
-cmdinternalhash) check_cmd_internal_hash ;;
-cmdinternalmacho) check_cmd_internal_macho ;;
-cmdinternalmetadata) check_cmd_internal_metadata ;;
-cmdinternalobj) check_cmd_internal_obj ;;
-cmdinternalobjarm) check_cmd_internal_obj_arm ;;
-cmdinternalobjarm64) check_cmd_internal_obj_arm64 ;;
-cmdinternalobjloong64) check_cmd_internal_obj_loong64 ;;
-cmdinternalobjmips) check_cmd_internal_obj_mips ;;
-cmdinternalobjppc64) check_cmd_internal_obj_ppc64 ;;
-cmdinternalobjriscv) check_cmd_internal_obj_riscv ;;
-cmdinternalobjs390x) check_cmd_internal_obj_s390x ;;
-cmdinternalobjwasm) check_cmd_internal_obj_wasm ;;
-cmdinternalobjx86) check_cmd_internal_obj_x86 ;;
-cmdinternalobjabi) check_cmd_internal_objabi ;;
-cmdinternalobjfile) check_cmd_internal_objfile ;;
-cmdinternalosinfo) check_cmd_internal_osinfo ;;
-cmdinternalpar) check_cmd_internal_par ;;
-cmdinternalpathcache) check_cmd_internal_pathcache ;;
-cmdinternalpgo) check_cmd_internal_pgo ;;
-cmdinternalpkgpath) check_cmd_internal_pkgpath ;;
-cmdinternalpkgpattern) check_cmd_internal_pkgpattern ;;
-cmdinternalquoted) check_cmd_internal_quoted ;;
-cmdinternalrobustio) check_cmd_internal_robustio ;;
-cmdinternalscript) check_cmd_internal_script ;;
-cmdinternalscriptscripttest) check_cmd_internal_script_scripttest ;;
-cmdinternalsrc) check_cmd_internal_src ;;
-cmdinternalsys) check_cmd_internal_sys ;;
-cmdinternaltelemetry) check_cmd_internal_telemetry ;;
-cmdinternaltelemetrycounter) check_cmd_internal_telemetry_counter ;;
-cmdinternaltest2json) check_cmd_internal_test2json ;;
-internaltypeserrors) check_internal_types_errors ;;
-cmdcovdata) check_cmd_covdata ;;
-cmdobjdump) check_cmd_objdump ;;
-cmdpprof) check_cmd_pprof ;;
-cmdtest2json) check_cmd_test2json ;;
-cmdpack) check_cmd_pack ;;
-cmddistpack) check_cmd_distpack ;;
-cmdgkfmt) check_cmd_gkfmt ;;
-cmdapi) check_cmd_api ;;
-cmdasm) check_cmd_asm ;;
-cmdasminternalarch) check_cmd_asm_internal_arch ;;
-cmdasminternalasm) check_cmd_asm_internal_asm ;;
-cmdasminternalflags) check_cmd_asm_internal_flags ;;
-cmdasminternallex) check_cmd_asm_internal_lex ;;
-cmddist) check_cmd_dist ;;
-cmdtrace) check_cmd_trace ;;
-cmdcover) check_cmd_cover ;;
-cmdgecko) check_cmd_gecko ;;
-cmdgeckointernalauth) check_cmd_gecko_internal_auth ;;
-cmdgeckointernalbase) check_cmd_gecko_internal_base ;;
-cmdgeckointernalbug) check_cmd_gecko_internal_bug ;;
-cmdgeckointernalbuild) check_cmd_gecko_internal_build ;;
-cmdgeckointernalcache) check_cmd_gecko_internal_cache ;;
-cmdgeckointernalcacheprog) check_cmd_gecko_internal_cacheprog ;;
-cmdgeckointernalcfg) check_cmd_gecko_internal_cfg ;;
-cmdgeckointernalclean) check_cmd_gecko_internal_clean ;;
-cmdgeckointernalcmdflag) check_cmd_gecko_internal_cmdflag ;;
-cmdgeckointernaldoc) check_cmd_gecko_internal_doc ;;
-cmdgeckointernalenvcmd) check_cmd_gecko_internal_envcmd ;;
-cmdgeckointernalfips140) check_cmd_gecko_internal_fips140 ;;
-cmdgeckointernalfips140mkzip) check_cmd_gecko_internal_fips140_mkzip ;;
-cmdgeckointernalfmtcmd) check_cmd_gecko_internal_fmtcmd ;;
-cmdgeckointernalfsys) check_cmd_gecko_internal_fsys ;;
-cmdgeckointernalgenerate) check_cmd_gecko_internal_generate ;;
-cmdgeckointernalgkver) check_cmd_gecko_internal_gkver ;;
-cmdgeckointernalhelp) check_cmd_gecko_internal_help ;;
-cmdgeckointernalimports) check_cmd_gecko_internal_imports ;;
-cmdgeckointernallist) check_cmd_gecko_internal_list ;;
-cmdgeckointernalload) check_cmd_gecko_internal_load ;;
-cmdgeckointernallockedfile) check_cmd_gecko_internal_lockedfile ;;
-cmdgeckointernallockedfileinternalfilelock) check_cmd_gecko_internal_lockedfile_internal_filelock ;;
-cmdgeckointernalmmap) check_cmd_gecko_internal_mmap ;;
-cmdgeckointernalmodcmd) check_cmd_gecko_internal_modcmd ;;
-cmdgeckointernalmodfetch) check_cmd_gecko_internal_modfetch ;;
-cmdgeckointernalmodfetchcodehost) check_cmd_gecko_internal_modfetch_codehost ;;
-cmdgeckointernalmodget) check_cmd_gecko_internal_modget ;;
-cmdgeckointernalmodindex) check_cmd_gecko_internal_modindex ;;
-cmdgeckointernalmodinfo) check_cmd_gecko_internal_modinfo ;;
-cmdgeckointernalmodload) check_cmd_gecko_internal_modload ;;
-cmdgeckointernalmvs) check_cmd_gecko_internal_mvs ;;
-cmdgeckointernalrun) check_cmd_gecko_internal_run ;;
-cmdgeckointernalsearch) check_cmd_gecko_internal_search ;;
-cmdgeckointernalstr) check_cmd_gecko_internal_str ;;
-cmdgeckointernaltelemetrycmd) check_cmd_gecko_internal_telemetrycmd ;;
-cmdgeckointernaltelemetrystats) check_cmd_gecko_internal_telemetrystats ;;
-cmdgeckointernaltest) check_cmd_gecko_internal_test ;;
-cmdgeckointernaltestinternalgenflags) check_cmd_gecko_internal_test_internal_genflags ;;
-cmdgeckointernaltool) check_cmd_gecko_internal_tool ;;
-cmdgeckointernaltoolchain) check_cmd_gecko_internal_toolchain ;;
-cmdgeckointernaltrace) check_cmd_gecko_internal_trace ;;
-cmdgeckointernalvcs) check_cmd_gecko_internal_vcs ;;
-cmdgeckointernalvcweb) check_cmd_gecko_internal_vcweb ;;
-cmdgeckointernalvcwebvcstest) check_cmd_gecko_internal_vcweb_vcstest ;;
-cmdgeckointernalversion) check_cmd_gecko_internal_version ;;
-cmdgeckointernalvet) check_cmd_gecko_internal_vet ;;
-cmdgeckointernalweb) check_cmd_gecko_internal_web ;;
-cmdgeckointernalwebintercept) check_cmd_gecko_internal_web_intercept ;;
-cmdgeckointernalwork) check_cmd_gecko_internal_work ;;
-cmdgeckointernalworkcmd) check_cmd_gecko_internal_workcmd ;;
-cmdvet) check_cmd_vet ;;
-cmdcgo) check_cmd_cgo ;;
-cmdcgointernalcgotest) check_cmd_cgo_internal_cgotest ;;
-cmdcgointernaltestnocgo) check_cmd_cgo_internal_testnocgo ;;
-cmdcgointernaltesttls) check_cmd_cgo_internal_testtls ;;
-cmdlink) check_cmd_link ;;
-cmdlinkinternalamd64) check_cmd_link_internal_amd64 ;;
-cmdlinkinternalarm) check_cmd_link_internal_arm ;;
-cmdlinkinternalarm64) check_cmd_link_internal_arm64 ;;
-cmdlinkinternalbenchmark) check_cmd_link_internal_benchmark ;;
-cmdlinkinternaldwtest) check_cmd_link_internal_dwtest ;;
-cmdlinkinternalld) check_cmd_link_internal_ld ;;
-cmdlinkinternalloadelf) check_cmd_link_internal_loadelf ;;
-cmdlinkinternalloader) check_cmd_link_internal_loader ;;
-cmdlinkinternalloadmacho) check_cmd_link_internal_loadmacho ;;
-cmdlinkinternalloadpe) check_cmd_link_internal_loadpe ;;
-cmdlinkinternalloadxcoff) check_cmd_link_internal_loadxcoff ;;
-cmdlinkinternalloong64) check_cmd_link_internal_loong64 ;;
-cmdlinkinternalmips) check_cmd_link_internal_mips ;;
-cmdlinkinternalmips64) check_cmd_link_internal_mips64 ;;
-cmdlinkinternalppc64) check_cmd_link_internal_ppc64 ;;
-cmdlinkinternalriscv64) check_cmd_link_internal_riscv64 ;;
-cmdlinkinternals390x) check_cmd_link_internal_s390x ;;
-cmdlinkinternalsym) check_cmd_link_internal_sym ;;
-cmdlinkinternalwasm) check_cmd_link_internal_wasm ;;
-cmdlinkinternalx86) check_cmd_link_internal_x86 ;;
-cmdcompile) check_cmd_compile ;;
-cmdcompileinternalabi) check_cmd_compile_internal_abi ;;
-cmdcompileinternalabt) check_cmd_compile_internal_abt ;;
-cmdcompileinternalamd64) check_cmd_compile_internal_amd64 ;;
-cmdcompileinternalarm) check_cmd_compile_internal_arm ;;
-cmdcompileinternalarm64) check_cmd_compile_internal_arm64 ;;
-cmdcompileinternalbase) check_cmd_compile_internal_base ;;
-cmdcompileinternalbitvec) check_cmd_compile_internal_bitvec ;;
-cmdcompileinternalbloop) check_cmd_compile_internal_bloop ;;
-cmdcompileinternalcompare) check_cmd_compile_internal_compare ;;
-cmdcompileinternalcontraire) check_cmd_compile_internal_contraire ;;
-cmdcompileinternalcoverage) check_cmd_compile_internal_coverage ;;
-cmdcompileinternaldeadlocals) check_cmd_compile_internal_deadlocals ;;
-cmdcompileinternaldevirtualize) check_cmd_compile_internal_devirtualize ;;
-cmdcompileinternaldwarfgen) check_cmd_compile_internal_dwarfgen ;;
-cmdcompileinternalescape) check_cmd_compile_internal_escape ;;
-cmdcompileinternalgc) check_cmd_compile_internal_gc ;;
-cmdcompileinternalinline) check_cmd_compile_internal_inline ;;
-cmdcompileinternalinlineinlheur) check_cmd_compile_internal_inline_inlheur ;;
-cmdcompileinternalinlineinterleaved) check_cmd_compile_internal_inline_interleaved ;;
-cmdcompileinternalir) check_cmd_compile_internal_ir ;;
-cmdcompileinternalliveness) check_cmd_compile_internal_liveness ;;
-cmdcompileinternallogopt) check_cmd_compile_internal_logopt ;;
-cmdcompileinternalloong64) check_cmd_compile_internal_loong64 ;;
-cmdcompileinternalloopvar) check_cmd_compile_internal_loopvar ;;
-cmdcompileinternalmidway) check_cmd_compile_internal_midway ;;
-cmdcompileinternalmips) check_cmd_compile_internal_mips ;;
-cmdcompileinternalmips64) check_cmd_compile_internal_mips64 ;;
-cmdcompileinternalnoder) check_cmd_compile_internal_noder ;;
-cmdcompileinternalobjw) check_cmd_compile_internal_objw ;;
-cmdcompileinternalpgoir) check_cmd_compile_internal_pgoir ;;
-cmdcompileinternalpkginit) check_cmd_compile_internal_pkginit ;;
-cmdcompileinternalppc64) check_cmd_compile_internal_ppc64 ;;
-cmdcompileinternalrangefunc) check_cmd_compile_internal_rangefunc ;;
-cmdcompileinternalreflectdata) check_cmd_compile_internal_reflectdata ;;
-cmdcompileinternalrewriteresults) check_cmd_compile_internal_rewriteresults ;;
-cmdcompileinternalriscv64) check_cmd_compile_internal_riscv64 ;;
-cmdcompileinternalrttype) check_cmd_compile_internal_rttype ;;
-cmdcompileinternals390x) check_cmd_compile_internal_s390x ;;
-cmdcompileinternalslice) check_cmd_compile_internal_slice ;;
-cmdcompileinternalssa) check_cmd_compile_internal_ssa ;;
-cmdcompileinternalssablock) check_cmd_compile_internal_ssa_block ;;
-cmdcompileinternalssassabase) check_cmd_compile_internal_ssa_ssabase ;;
-cmdcompileinternalssassaconfig) check_cmd_compile_internal_ssa_ssaconfig ;;
-cmdcompileinternalssassadebug) check_cmd_compile_internal_ssa_ssadebug ;;
-cmdcompileinternalssassahtml) check_cmd_compile_internal_ssa_ssahtml ;;
-cmdcompileinternalssassaop) check_cmd_compile_internal_ssa_ssaop ;;
-cmdcompileinternalssacompile) check_cmd_compile_internal_ssacompile ;;
-cmdcompileinternalssagen) check_cmd_compile_internal_ssagen ;;
-cmdcompileinternalstaticdata) check_cmd_compile_internal_staticdata ;;
-cmdcompileinternalstaticinit) check_cmd_compile_internal_staticinit ;;
-cmdcompileinternalstats) check_cmd_compile_internal_stats ;;
-cmdcompileinternalsyntax) check_cmd_compile_internal_syntax ;;
-cmdcompileinternaltest) check_cmd_compile_internal_test ;;
-cmdcompileinternaltestimporter) check_cmd_compile_internal_testimporter ;;
-cmdcompileinternaltypebits) check_cmd_compile_internal_typebits ;;
-cmdcompileinternaltypecheck) check_cmd_compile_internal_typecheck ;;
-cmdcompileinternaltypes) check_cmd_compile_internal_types ;;
-cmdcompileinternaltypes2) check_cmd_compile_internal_types2 ;;
-cmdcompileinternalwalk) check_cmd_compile_internal_walk ;;
-cmdcompileinternalwasm) check_cmd_compile_internal_wasm ;;
-cmdcompileinternalx86) check_cmd_compile_internal_x86 ;;
-cmdvendorgithubcomgooglepprofdriver) check_cmd_vendor_github_com_google_pprof_driver ;;
-cmdvendorgithubcomgooglepprofinternalbinutils) check_cmd_vendor_github_com_google_pprof_internal_binutils ;;
-cmdvendorgithubcomgooglepprofinternaldotwriter) check_cmd_vendor_github_com_google_pprof_internal_dotwriter ;;
-cmdvendorgithubcomgooglepprofinternaldriver) check_cmd_vendor_github_com_google_pprof_internal_driver ;;
-cmdvendorgithubcomgooglepprofinternalelfexec) check_cmd_vendor_github_com_google_pprof_internal_elfexec ;;
-cmdvendorgithubcomgooglepprofinternalgraph) check_cmd_vendor_github_com_google_pprof_internal_graph ;;
-cmdvendorgithubcomgooglepprofinternalmeasurement) check_cmd_vendor_github_com_google_pprof_internal_measurement ;;
-cmdvendorgithubcomgooglepprofinternalplugin) check_cmd_vendor_github_com_google_pprof_internal_plugin ;;
-cmdvendorgithubcomgooglepprofinternalreport) check_cmd_vendor_github_com_google_pprof_internal_report ;;
-cmdvendorgithubcomgooglepprofinternalsymbolizer) check_cmd_vendor_github_com_google_pprof_internal_symbolizer ;;
-cmdvendorgithubcomgooglepprofinternalsymbolz) check_cmd_vendor_github_com_google_pprof_internal_symbolz ;;
-cmdvendorgithubcomgooglepprofinternaltransport) check_cmd_vendor_github_com_google_pprof_internal_transport ;;
-cmdvendorgithubcomgooglepprofprofile) check_cmd_vendor_github_com_google_pprof_profile ;;
-cmdvendorgithubcomgooglepprofthirdpartysvgpan) check_cmd_vendor_github_com_google_pprof_third_party_svgpan ;;
-cmdvendorgithubcomianlancetaylordemangle) check_cmd_vendor_github_com_ianlancetaylor_demangle ;;
-cmdvendorgolangorgxarcharmarmasm) check_cmd_vendor_golang_org_x_arch_arm_armasm ;;
-cmdvendorgolangorgxarcharm64arm64asm) check_cmd_vendor_golang_org_x_arch_arm64_arm64asm ;;
-cmdvendorgolangorgxarchloong64loong64asm) check_cmd_vendor_golang_org_x_arch_loong64_loong64asm ;;
-cmdvendorgolangorgxarchppc64ppc64asm) check_cmd_vendor_golang_org_x_arch_ppc64_ppc64asm ;;
-cmdvendorgolangorgxarchriscv64riscv64asm) check_cmd_vendor_golang_org_x_arch_riscv64_riscv64asm ;;
-cmdvendorgolangorgxarchs390xs390xasm) check_cmd_vendor_golang_org_x_arch_s390x_s390xasm ;;
-cmdvendorgolangorgxarchx86x86asm) check_cmd_vendor_golang_org_x_arch_x86_x86asm ;;
-cmdvendorgolangorgxbuildrelnote) check_cmd_vendor_golang_org_x_build_relnote ;;
-cmdvendorgolangorgxmodinternallazyregexp) check_cmd_vendor_golang_org_x_mod_internal_lazyregexp ;;
-cmdvendorgolangorgxmodmodfile) check_cmd_vendor_golang_org_x_mod_modfile ;;
-cmdvendorgolangorgxmodmodule) check_cmd_vendor_golang_org_x_mod_module ;;
-cmdvendorgolangorgxmodsemver) check_cmd_vendor_golang_org_x_mod_semver ;;
-cmdvendorgolangorgxmodsumdb) check_cmd_vendor_golang_org_x_mod_sumdb ;;
-cmdvendorgolangorgxmodsumdbdirhash) check_cmd_vendor_golang_org_x_mod_sumdb_dirhash ;;
-cmdvendorgolangorgxmodsumdbnote) check_cmd_vendor_golang_org_x_mod_sumdb_note ;;
-cmdvendorgolangorgxmodsumdbtlog) check_cmd_vendor_golang_org_x_mod_sumdb_tlog ;;
-cmdvendorgolangorgxmodzip) check_cmd_vendor_golang_org_x_mod_zip ;;
-cmdvendorgolangorgxsyncerrgroup) check_cmd_vendor_golang_org_x_sync_errgroup ;;
-cmdvendorgolangorgxsyncsemaphore) check_cmd_vendor_golang_org_x_sync_semaphore ;;
-cmdvendorgolangorgxsysplan9) check_cmd_vendor_golang_org_x_sys_plan9 ;;
-cmdvendorgolangorgxsysunix) check_cmd_vendor_golang_org_x_sys_unix ;;
-cmdvendorgolangorgxsyswindows) check_cmd_vendor_golang_org_x_sys_windows ;;
-cmdvendorgolangorgxtelemetry) check_cmd_vendor_golang_org_x_telemetry ;;
-cmdvendorgolangorgxtelemetrycounter) check_cmd_vendor_golang_org_x_telemetry_counter ;;
-cmdvendorgolangorgxtelemetrycountercountertest) check_cmd_vendor_golang_org_x_telemetry_counter_countertest ;;
-cmdvendorgolangorgxtelemetryinternalconfig) check_cmd_vendor_golang_org_x_telemetry_internal_config ;;
-cmdvendorgolangorgxtelemetryinternalconfigstore) check_cmd_vendor_golang_org_x_telemetry_internal_configstore ;;
-cmdvendorgolangorgxtelemetryinternalcounter) check_cmd_vendor_golang_org_x_telemetry_internal_counter ;;
-cmdvendorgolangorgxtelemetryinternalcrashmonitor) check_cmd_vendor_golang_org_x_telemetry_internal_crashmonitor ;;
-cmdvendorgolangorgxtelemetryinternalmmap) check_cmd_vendor_golang_org_x_telemetry_internal_mmap ;;
-cmdvendorgolangorgxtelemetryinternaltelemetry) check_cmd_vendor_golang_org_x_telemetry_internal_telemetry ;;
-cmdvendorgolangorgxtelemetryinternalupload) check_cmd_vendor_golang_org_x_telemetry_internal_upload ;;
-cmdvendorgolangorgxterm) check_cmd_vendor_golang_org_x_term ;;
-cmdvendorgolangorgxtextcases) check_cmd_vendor_golang_org_x_text_cases ;;
-cmdvendorgolangorgxtextinternal) check_cmd_vendor_golang_org_x_text_internal ;;
-cmdvendorgolangorgxtextinternallanguage) check_cmd_vendor_golang_org_x_text_internal_language ;;
-cmdvendorgolangorgxtextinternallanguagecompact) check_cmd_vendor_golang_org_x_text_internal_language_compact ;;
-cmdvendorgolangorgxtextinternaltag) check_cmd_vendor_golang_org_x_text_internal_tag ;;
-cmdvendorgolangorgxtextlanguage) check_cmd_vendor_golang_org_x_text_language ;;
-cmdvendorgolangorgxtexttransform) check_cmd_vendor_golang_org_x_text_transform ;;
-cmdvendorgolangorgxtextunicodenorm) check_cmd_vendor_golang_org_x_text_unicode_norm ;;
-cmdvendorgolangorgxtoolscmdbisect) check_cmd_vendor_golang_org_x_tools_cmd_bisect ;;
-cmdvendorgolangorgxtoolscover) check_cmd_vendor_golang_org_x_tools_cover ;;
-cmdvendorgolangorgxtoolsgogcexportdata) check_cmd_vendor_golang_org_x_tools_go_gcexportdata ;;
-cmdvendorgolangorgxtoolsinternalbisect) check_cmd_vendor_golang_org_x_tools_internal_bisect ;;
-cmdvendorgolangorgxtoolsinternalgcimporter) check_cmd_vendor_golang_org_x_tools_internal_gcimporter ;;
-cmdvendorgolangorgxtoolsinternalpkgbits) check_cmd_vendor_golang_org_x_tools_internal_pkgbits ;;
-cmdvendorrsciomarkdown) check_cmd_vendor_rsc_io_markdown ;;
-vendorgolangorgxcryptochacha20) check_vendor_golang_org_x_crypto_chacha20 ;;
-vendorgolangorgxcryptochacha20poly1305) check_vendor_golang_org_x_crypto_chacha20poly1305 ;;
-vendorgolangorgxcryptocryptobyte) check_vendor_golang_org_x_crypto_cryptobyte ;;
-vendorgolangorgxcryptocryptobyteasn1) check_vendor_golang_org_x_crypto_cryptobyte_asn1 ;;
-vendorgolangorgxcryptohkdf) check_vendor_golang_org_x_crypto_hkdf ;;
-vendorgolangorgxcryptointernalalias) check_vendor_golang_org_x_crypto_internal_alias ;;
-vendorgolangorgxcryptointernalpoly1305) check_vendor_golang_org_x_crypto_internal_poly1305 ;;
-vendorgolangorgxnetdnsdnsmessage) check_vendor_golang_org_x_net_dns_dnsmessage ;;
-vendorgolangorgxnethttphttpguts) check_vendor_golang_org_x_net_http_httpguts ;;
-vendorgolangorgxnethttphttpproxy) check_vendor_golang_org_x_net_http_httpproxy ;;
-vendorgolangorgxnethttp2hpack) check_vendor_golang_org_x_net_http2_hpack ;;
-vendorgolangorgxnetidna) check_vendor_golang_org_x_net_idna ;;
-vendorgolangorgxnetinternalquicquicwire) check_vendor_golang_org_x_net_internal_quic_quicwire ;;
-vendorgolangorgxnetlif) check_vendor_golang_org_x_net_lif ;;
-vendorgolangorgxnetnettest) check_vendor_golang_org_x_net_nettest ;;
-vendorgolangorgxnetquic) check_vendor_golang_org_x_net_quic ;;
-vendorgolangorgxsyscpu) check_vendor_golang_org_x_sys_cpu ;;
-vendorgolangorgxtextsecurebidirule) check_vendor_golang_org_x_text_secure_bidirule ;;
-vendorgolangorgxtexttransform) check_vendor_golang_org_x_text_transform ;;
-vendorgolangorgxtextunicodebidi) check_vendor_golang_org_x_text_unicode_bidi ;;
-vendorgolangorgxtextunicodenorm) check_vendor_golang_org_x_text_unicode_norm ;;
-vendorgolangorgxtoolsgoanalysis) check_vendor_golang_org_x_tools_go_analysis ;;
-vendorgolangorgxtoolsgoanalysisinternalanalysisflags) check_vendor_golang_org_x_tools_go_analysis_internal_analysisflags ;;
-vendorgolangorgxtoolsgoanalysispassesappends) check_vendor_golang_org_x_tools_go_analysis_passes_appends ;;
-vendorgolangorgxtoolsgoanalysispassesasmdecl) check_vendor_golang_org_x_tools_go_analysis_passes_asmdecl ;;
-vendorgolangorgxtoolsgoanalysispassesassign) check_vendor_golang_org_x_tools_go_analysis_passes_assign ;;
-vendorgolangorgxtoolsgoanalysispassesatomic) check_vendor_golang_org_x_tools_go_analysis_passes_atomic ;;
-vendorgolangorgxtoolsgoanalysispassesbools) check_vendor_golang_org_x_tools_go_analysis_passes_bools ;;
-vendorgolangorgxtoolsgoanalysispassesbuildtag) check_vendor_golang_org_x_tools_go_analysis_passes_buildtag ;;
-vendorgolangorgxtoolsgoanalysispassescgocall) check_vendor_golang_org_x_tools_go_analysis_passes_cgocall ;;
-vendorgolangorgxtoolsgoanalysispassescomposite) check_vendor_golang_org_x_tools_go_analysis_passes_composite ;;
-vendorgolangorgxtoolsgoanalysispassescopylock) check_vendor_golang_org_x_tools_go_analysis_passes_copylock ;;
-vendorgolangorgxtoolsgoanalysispassesctrlflow) check_vendor_golang_org_x_tools_go_analysis_passes_ctrlflow ;;
-vendorgolangorgxtoolsgoanalysispassesdefers) check_vendor_golang_org_x_tools_go_analysis_passes_defers ;;
-vendorgolangorgxtoolsgoanalysispassesdirective) check_vendor_golang_org_x_tools_go_analysis_passes_directive ;;
-vendorgolangorgxtoolsgoanalysispasseserrorsas) check_vendor_golang_org_x_tools_go_analysis_passes_errorsas ;;
-vendorgolangorgxtoolsgoanalysispassesframepointer) check_vendor_golang_org_x_tools_go_analysis_passes_framepointer ;;
-vendorgolangorgxtoolsgoanalysispasseshostport) check_vendor_golang_org_x_tools_go_analysis_passes_hostport ;;
-vendorgolangorgxtoolsgoanalysispasseshttpresponse) check_vendor_golang_org_x_tools_go_analysis_passes_httpresponse ;;
-vendorgolangorgxtoolsgoanalysispassesifaceassert) check_vendor_golang_org_x_tools_go_analysis_passes_ifaceassert ;;
-vendorgolangorgxtoolsgoanalysispassesinline) check_vendor_golang_org_x_tools_go_analysis_passes_inline ;;
-vendorgolangorgxtoolsgoanalysispassesinspect) check_vendor_golang_org_x_tools_go_analysis_passes_inspect ;;
-vendorgolangorgxtoolsgoanalysispassesinternalgofixdirective) check_vendor_golang_org_x_tools_go_analysis_passes_internal_gofixdirective ;;
-vendorgolangorgxtoolsgoanalysispassesloopclosure) check_vendor_golang_org_x_tools_go_analysis_passes_loopclosure ;;
-vendorgolangorgxtoolsgoanalysispasseslostcancel) check_vendor_golang_org_x_tools_go_analysis_passes_lostcancel ;;
-vendorgolangorgxtoolsgoanalysispassesmodernize) check_vendor_golang_org_x_tools_go_analysis_passes_modernize ;;
-vendorgolangorgxtoolsgoanalysispassesnilfunc) check_vendor_golang_org_x_tools_go_analysis_passes_nilfunc ;;
-vendorgolangorgxtoolsgoanalysispassesprintf) check_vendor_golang_org_x_tools_go_analysis_passes_printf ;;
-vendorgolangorgxtoolsgoanalysispassesscannererr) check_vendor_golang_org_x_tools_go_analysis_passes_scannererr ;;
-vendorgolangorgxtoolsgoanalysispassesshift) check_vendor_golang_org_x_tools_go_analysis_passes_shift ;;
-vendorgolangorgxtoolsgoanalysispassessigchanyzer) check_vendor_golang_org_x_tools_go_analysis_passes_sigchanyzer ;;
-vendorgolangorgxtoolsgoanalysispassesslog) check_vendor_golang_org_x_tools_go_analysis_passes_slog ;;
-vendorgolangorgxtoolsgoanalysispassessqlrowserr) check_vendor_golang_org_x_tools_go_analysis_passes_sqlrowserr ;;
-vendorgolangorgxtoolsgoanalysispassesstdmethods) check_vendor_golang_org_x_tools_go_analysis_passes_stdmethods ;;
-vendorgolangorgxtoolsgoanalysispassesstdversion) check_vendor_golang_org_x_tools_go_analysis_passes_stdversion ;;
-vendorgolangorgxtoolsgoanalysispassesstringintconv) check_vendor_golang_org_x_tools_go_analysis_passes_stringintconv ;;
-vendorgolangorgxtoolsgoanalysispassesstructtag) check_vendor_golang_org_x_tools_go_analysis_passes_structtag ;;
-vendorgolangorgxtoolsgoanalysispassestestinggoroutine) check_vendor_golang_org_x_tools_go_analysis_passes_testinggoroutine ;;
-vendorgolangorgxtoolsgoanalysispassestests) check_vendor_golang_org_x_tools_go_analysis_passes_tests ;;
-vendorgolangorgxtoolsgoanalysispassestimeformat) check_vendor_golang_org_x_tools_go_analysis_passes_timeformat ;;
-vendorgolangorgxtoolsgoanalysispassesunmarshal) check_vendor_golang_org_x_tools_go_analysis_passes_unmarshal ;;
-vendorgolangorgxtoolsgoanalysispassesunreachable) check_vendor_golang_org_x_tools_go_analysis_passes_unreachable ;;
-vendorgolangorgxtoolsgoanalysispassesunsafeptr) check_vendor_golang_org_x_tools_go_analysis_passes_unsafeptr ;;
-vendorgolangorgxtoolsgoanalysispassesunusedresult) check_vendor_golang_org_x_tools_go_analysis_passes_unusedresult ;;
-vendorgolangorgxtoolsgoanalysispasseswaitgroup) check_vendor_golang_org_x_tools_go_analysis_passes_waitgroup ;;
-vendorgolangorgxtoolsgoanalysissuitefix) check_vendor_golang_org_x_tools_go_analysis_suite_fix ;;
-vendorgolangorgxtoolsgoanalysissuitevet) check_vendor_golang_org_x_tools_go_analysis_suite_vet ;;
-vendorgolangorgxtoolsgoanalysisunitchecker) check_vendor_golang_org_x_tools_go_analysis_unitchecker ;;
-vendorgolangorgxtoolsgoastastutil) check_vendor_golang_org_x_tools_go_ast_astutil ;;
-vendorgolangorgxtoolsgoastedge) check_vendor_golang_org_x_tools_go_ast_edge ;;
-vendorgolangorgxtoolsgoastinspector) check_vendor_golang_org_x_tools_go_ast_inspector ;;
-vendorgolangorgxtoolsgocfg) check_vendor_golang_org_x_tools_go_cfg ;;
-vendorgolangorgxtoolsgogcexportdata) check_vendor_golang_org_x_tools_go_gcexportdata ;;
-vendorgolangorgxtoolsgotypesobjectpath) check_vendor_golang_org_x_tools_go_types_objectpath ;;
-vendorgolangorgxtoolsgotypestypeutil) check_vendor_golang_org_x_tools_go_types_typeutil ;;
-vendorgolangorgxtoolsinternalanalysisanalyzerutil) check_vendor_golang_org_x_tools_internal_analysis_analyzerutil ;;
-vendorgolangorgxtoolsinternalanalysisdriverutil) check_vendor_golang_org_x_tools_internal_analysis_driverutil ;;
-vendorgolangorgxtoolsinternalanalysisintconv) check_vendor_golang_org_x_tools_internal_analysis_intconv ;;
-vendorgolangorgxtoolsinternalanalysistypeindex) check_vendor_golang_org_x_tools_internal_analysis_typeindex ;;
-vendorgolangorgxtoolsinternalastutil) check_vendor_golang_org_x_tools_internal_astutil ;;
-vendorgolangorgxtoolsinternalastutilfree) check_vendor_golang_org_x_tools_internal_astutil_free ;;
-vendorgolangorgxtoolsinternalcursorutil) check_vendor_golang_org_x_tools_internal_cursorutil ;;
-vendorgolangorgxtoolsinternaldiff) check_vendor_golang_org_x_tools_internal_diff ;;
-vendorgolangorgxtoolsinternaldifflcs) check_vendor_golang_org_x_tools_internal_diff_lcs ;;
-vendorgolangorgxtoolsinternalfacts) check_vendor_golang_org_x_tools_internal_facts ;;
-vendorgolangorgxtoolsinternalfmtstr) check_vendor_golang_org_x_tools_internal_fmtstr ;;
-vendorgolangorgxtoolsinternalgcimporter) check_vendor_golang_org_x_tools_internal_gcimporter ;;
-vendorgolangorgxtoolsinternalmoreiters) check_vendor_golang_org_x_tools_internal_moreiters ;;
-vendorgolangorgxtoolsinternalmoremaps) check_vendor_golang_org_x_tools_internal_moremaps ;;
-vendorgolangorgxtoolsinternalpackagepath) check_vendor_golang_org_x_tools_internal_packagepath ;;
-vendorgolangorgxtoolsinternalpkgbits) check_vendor_golang_org_x_tools_internal_pkgbits ;;
-vendorgolangorgxtoolsinternalrefactor) check_vendor_golang_org_x_tools_internal_refactor ;;
-vendorgolangorgxtoolsinternalrefactorinline) check_vendor_golang_org_x_tools_internal_refactor_inline ;;
-vendorgolangorgxtoolsinternalstdlib) check_vendor_golang_org_x_tools_internal_stdlib ;;
-vendorgolangorgxtoolsinternaltypeparams) check_vendor_golang_org_x_tools_internal_typeparams ;;
-vendorgolangorgxtoolsinternaltypesinternal) check_vendor_golang_org_x_tools_internal_typesinternal ;;
-vendorgolangorgxtoolsinternaltypesinternaltypeindex) check_vendor_golang_org_x_tools_internal_typesinternal_typeindex ;;
-vendorgolangorgxtoolsinternalversions) check_vendor_golang_org_x_tools_internal_versions ;;
-vendorgolangorgxtoolsrefactorsatisfy) check_vendor_golang_org_x_tools_refactor_satisfy ;;
-cryptoboring) check_crypto_boring ;;
-cryptofips140) check_crypto_fips140 ;;
-cryptointernalboring) check_crypto_internal_boring ;;
-cryptointernalboringbbig) check_crypto_internal_boring_bbig ;;
-cryptointernalboringbcache) check_crypto_internal_boring_bcache ;;
-cryptointernalboringsig) check_crypto_internal_boring_sig ;;
-cryptointernalboringsyso) check_crypto_internal_boring_syso ;;
-cryptointernalconstanttime) check_crypto_internal_constanttime ;;
-cryptointernalcryptotest) check_crypto_internal_cryptotest ;;
-cryptointernalcryptotestwycheproof) check_crypto_internal_cryptotest_wycheproof ;;
-cryptointernalcryptotestwycheproofschema) check_crypto_internal_cryptotest_wycheproof_schema ;;
-cryptointernalcryptotestx509limbo) check_crypto_internal_cryptotest_x509limbo ;;
-cryptointernalcryptotestx509limboschema) check_crypto_internal_cryptotest_x509limbo_schema ;;
-cryptointernalentropy) check_crypto_internal_entropy ;;
-cryptointernalentropyscratch) check_crypto_internal_entropy_scratch ;;
-cryptointernalentropyv100) check_crypto_internal_entropy_v1_0_0 ;;
-cryptointernalfips140) check_crypto_internal_fips140 ;;
-cryptointernalfips140aes) check_crypto_internal_fips140_aes ;;
-cryptointernalfips140aesasmctr) check_crypto_internal_fips140_aes_asm_ctr ;;
-cryptointernalfips140aesasmstandard) check_crypto_internal_fips140_aes_asm_standard ;;
-cryptointernalfips140aesgcm) check_crypto_internal_fips140_aes_gcm ;;
-cryptointernalfips140aesgcmasmgcm) check_crypto_internal_fips140_aes_gcm_asm_gcm ;;
-cryptointernalfips140alias) check_crypto_internal_fips140_alias ;;
-cryptointernalfips140bigmod) check_crypto_internal_fips140_bigmod ;;
-cryptointernalfips140bigmodasm) check_crypto_internal_fips140_bigmod_asm ;;
-cryptointernalfips140check) check_crypto_internal_fips140_check ;;
-cryptointernalfips140checkchecktest) check_crypto_internal_fips140_check_checktest ;;
-cryptointernalfips140drbg) check_crypto_internal_fips140_drbg ;;
-cryptointernalfips140ecdh) check_crypto_internal_fips140_ecdh ;;
-cryptointernalfips140ecdsa) check_crypto_internal_fips140_ecdsa ;;
-cryptointernalfips140ed25519) check_crypto_internal_fips140_ed25519 ;;
-cryptointernalfips140edwards25519) check_crypto_internal_fips140_edwards25519 ;;
-cryptointernalfips140edwards25519field) check_crypto_internal_fips140_edwards25519_field ;;
-cryptointernalfips140edwards25519fieldasm) check_crypto_internal_fips140_edwards25519_field_asm ;;
-cryptointernalfips140hkdf) check_crypto_internal_fips140_hkdf ;;
-cryptointernalfips140hmac) check_crypto_internal_fips140_hmac ;;
-cryptointernalfips140mldsa) check_crypto_internal_fips140_mldsa ;;
-cryptointernalfips140mlkem) check_crypto_internal_fips140_mlkem ;;
-cryptointernalfips140nistec) check_crypto_internal_fips140_nistec ;;
-cryptointernalfips140nistecasm) check_crypto_internal_fips140_nistec_asm ;;
-cryptointernalfips140nistecfiat) check_crypto_internal_fips140_nistec_fiat ;;
-cryptointernalfips140pbkdf2) check_crypto_internal_fips140_pbkdf2 ;;
-cryptointernalfips140rsa) check_crypto_internal_fips140_rsa ;;
-cryptointernalfips140sha256) check_crypto_internal_fips140_sha256 ;;
-cryptointernalfips140sha256asm) check_crypto_internal_fips140_sha256_asm ;;
-cryptointernalfips140sha3) check_crypto_internal_fips140_sha3 ;;
-cryptointernalfips140sha3asm) check_crypto_internal_fips140_sha3_asm ;;
-cryptointernalfips140sha512) check_crypto_internal_fips140_sha512 ;;
-cryptointernalfips140sha512asm) check_crypto_internal_fips140_sha512_asm ;;
-cryptointernalfips140ssh) check_crypto_internal_fips140_ssh ;;
-cryptointernalfips140subtle) check_crypto_internal_fips140_subtle ;;
-cryptointernalfips140tls12) check_crypto_internal_fips140_tls12 ;;
-cryptointernalfips140tls13) check_crypto_internal_fips140_tls13 ;;
-cryptointernalfips140cache) check_crypto_internal_fips140cache ;;
-cryptointernalfips140deps) check_crypto_internal_fips140deps ;;
-cryptointernalfips140depsbyteorder) check_crypto_internal_fips140deps_byteorder ;;
-cryptointernalfips140depscpu) check_crypto_internal_fips140deps_cpu ;;
-cryptointernalfips140depsgkdebug) check_crypto_internal_fips140deps_gkdebug ;;
-cryptointernalfips140depstime) check_crypto_internal_fips140deps_time ;;
-cryptointernalfips140hash) check_crypto_internal_fips140hash ;;
-cryptointernalfips140only) check_crypto_internal_fips140only ;;
-cryptointernalfips140testbrowserbridge) check_crypto_internal_fips140test_browserbridge ;;
-cryptointernalimpl) check_crypto_internal_impl ;;
-cryptointernalrand) check_crypto_internal_rand ;;
-cryptointernalrandutil) check_crypto_internal_randutil ;;
-cryptointernalsysrand) check_crypto_internal_sysrand ;;
-cryptointernalsysrandinternalseccomp) check_crypto_internal_sysrand_internal_seccomp ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid; check_buildinfo; check_gksym; check_elf; check_dwarf; check_macho; check_pe; check_plan9obj; check_printer; check_format; check_comment; check_doc; check_gobuild; check_runtimedebug; check_plugin; check_coverage; check_analysis; check_jsontext; check_jsonv2; check_math; check_big; check_fmt; check_reflect; check_tzdata; check_syscall; check_syscalljs; check_runtime; check_internal_bisect; check_internal_byteorder; check_internal_cfg; check_internal_diff; check_internal_fmtsort; check_internal_gate; check_internal_lazyregexp; check_internal_lazytemplate; check_internal_nettrace; check_internal_oserror; check_internal_saferio; check_internal_singleflight; check_internal_syslist; check_internal_txtar; check_internal_unsafeheader; check_internal_buildcfg ; check_internal_chacha8rand ; check_internal_dag ; check_internal_exportdata ; check_internal_platform ; check_internal_testlog ; check_internal_analysissuitefix ; check_internal_analysissuitevet ; check_internal_analysisunitchecker ; check_internal_reflectlite ; check_internal_internalsync ; check_internal_xcoff ; check_internal_filepathlite ; check_internal_profile ; check_internal_zstd ; check_internal_pkgbits ; check_internal_strconv ; check_internal_routebsd ; check_internal_fuzz ; check_internal_bytealg ; check_internal_abi ; check_internal_cpu ; check_internal_poll ; check_internal_coverage ; check_internal_coveragecalloc ; check_internal_coveragecfile ; check_internal_coveragecformat ; check_internal_coveragecmerge ; check_internal_coveragedecodecounter ; check_internal_coveragedecodemeta ; check_internal_coverageencodecounter ; check_internal_coverageencodemeta ; check_internal_coveragepods ; check_internal_coveragertcov ; check_internal_coverageslicereader ; check_internal_coverageslicewriter ; check_internal_coveragestringtab ; check_internal_coverageuleb128; check_internal_goarch ; check_internal_goos ; check_internal_godebug ; check_internal_godebugs ; check_internal_goroot ; check_internal_gover ; check_internal_goversion2 ; check_internal_profilerecord ; check_internal_goexperiment ; check_internal_trace ; check_internal_traceraw ; check_internal_tracetracev2 ; check_internal_traceversion ; check_internal_tracetesttrace ; check_internal_tracetraceviewer ; check_internal_tracetraceviewerformat ; check_internal_tracetestgen ; check_internal_tracetracev1 ; check_internal_asan ; check_internal_msan ; check_internal_race ; check_internal_synctest ; check_internal_cgrouptest ; check_internal_nettest ; check_internal_obscuretestdata ; check_internal_testenv ; check_internal_testhash ; check_internal_testpty ; check_internal_simdvariants ; check_internal_runtimeatomic ; check_internal_runtimecgobench ; check_internal_runtimecgroup ; check_internal_runtimeexithook ; check_internal_runtimegc ; check_internal_runtimegcscan ; check_internal_runtimegcgen ; check_internal_runtimemaps ; check_internal_runtimemath ; check_internal_runtimepproflabel ; check_internal_runtimestartlinetest ; check_internal_runtimesys ; check_internal_runtimesyscalllinux ; check_internal_runtimesyscallwindows ; check_internal_syscall_execenv ; check_internal_syscall_unix ; check_internal_syscall_windows ; check_internal_syscall_windows_registry ; check_internal_syscall_windows_sysdll ; check_internal_types_errors ; check_cmd_internal_archive ; check_cmd_internal_bio ; check_cmd_internal_browser ; check_cmd_internal_buildid ; check_cmd_internal_codesign ; check_cmd_internal_cov ; check_cmd_internal_cov_covcmd ; check_cmd_internal_disasm ; check_cmd_internal_dwarf ; check_cmd_internal_edit ; check_cmd_internal_gcprog ; check_cmd_internal_gkobj ; check_cmd_internal_hash ; check_cmd_internal_macho ; check_cmd_internal_metadata ; check_cmd_internal_obj ; check_cmd_internal_obj_arm ; check_cmd_internal_obj_arm64 ; check_cmd_internal_obj_loong64 ; check_cmd_internal_obj_mips ; check_cmd_internal_obj_ppc64 ; check_cmd_internal_obj_riscv ; check_cmd_internal_obj_s390x ; check_cmd_internal_obj_wasm ; check_cmd_internal_obj_x86 ; check_cmd_internal_objabi ; check_cmd_internal_objfile ; check_cmd_internal_osinfo ; check_cmd_internal_par ; check_cmd_internal_pathcache ; check_cmd_internal_pgo ; check_cmd_internal_pkgpath ; check_cmd_internal_pkgpattern ; check_cmd_internal_quoted ; check_cmd_internal_robustio ; check_cmd_internal_script ; check_cmd_internal_script_scripttest ; check_cmd_internal_src ; check_cmd_internal_sys ; check_cmd_internal_telemetry ; check_cmd_internal_telemetry_counter ; check_cmd_internal_test2json ; check_cmd_covdata ; check_cmd_objdump ; check_cmd_pprof ; check_cmd_test2json ; check_cmd_pack ; check_cmd_distpack ; check_cmd_gkfmt ; check_cmd_api ; check_cmd_asm ; check_cmd_asm_internal_arch ; check_cmd_asm_internal_asm ; check_cmd_asm_internal_flags ; check_cmd_asm_internal_lex ; check_cmd_dist ; check_cmd_trace ; check_cmd_cover ; check_cmd_vet ; check_cmd_cgo ; check_cmd_cgo_internal_cgotest ; check_cmd_cgo_internal_testnocgo ; check_cmd_cgo_internal_testtls ; check_cmd_link ; check_cmd_link_internal_amd64 ; check_cmd_link_internal_arm ; check_cmd_link_internal_arm64 ; check_cmd_link_internal_benchmark ; check_cmd_link_internal_dwtest ; check_cmd_link_internal_ld ; check_cmd_link_internal_loadelf ; check_cmd_link_internal_loader ; check_cmd_link_internal_loadmacho ; check_cmd_link_internal_loadpe ; check_cmd_link_internal_loadxcoff ; check_cmd_link_internal_loong64 ; check_cmd_link_internal_mips ; check_cmd_link_internal_mips64 ; check_cmd_link_internal_ppc64 ; check_cmd_link_internal_riscv64 ; check_cmd_link_internal_s390x ; check_cmd_link_internal_sym ; check_cmd_link_internal_wasm ; check_cmd_link_internal_x86; check_cmd_compile ; check_cmd_compile_internal_abi ; check_cmd_compile_internal_abt ; check_cmd_compile_internal_amd64 ; check_cmd_compile_internal_arm ; check_cmd_compile_internal_arm64 ; check_cmd_compile_internal_base ; check_cmd_compile_internal_bitvec ; check_cmd_compile_internal_bloop ; check_cmd_compile_internal_compare ; check_cmd_compile_internal_contraire ; check_cmd_compile_internal_coverage ; check_cmd_compile_internal_deadlocals ; check_cmd_compile_internal_devirtualize ; check_cmd_compile_internal_dwarfgen ; check_cmd_compile_internal_escape ; check_cmd_compile_internal_gc ; check_cmd_compile_internal_inline ; check_cmd_compile_internal_inline_inlheur ; check_cmd_compile_internal_inline_interleaved ; check_cmd_compile_internal_ir ; check_cmd_compile_internal_liveness ; check_cmd_compile_internal_logopt ; check_cmd_compile_internal_loong64 ; check_cmd_compile_internal_loopvar ; check_cmd_compile_internal_midway ; check_cmd_compile_internal_mips ; check_cmd_compile_internal_mips64 ; check_cmd_compile_internal_noder ; check_cmd_compile_internal_objw ; check_cmd_compile_internal_pgoir ; check_cmd_compile_internal_pkginit ; check_cmd_compile_internal_ppc64 ; check_cmd_compile_internal_rangefunc ; check_cmd_compile_internal_reflectdata ; check_cmd_compile_internal_rewriteresults ; check_cmd_compile_internal_riscv64 ; check_cmd_compile_internal_rttype ; check_cmd_compile_internal_s390x ; check_cmd_compile_internal_slice ; check_cmd_compile_internal_ssa ; check_cmd_compile_internal_ssa_block ; check_cmd_compile_internal_ssa_ssabase ; check_cmd_compile_internal_ssa_ssaconfig ; check_cmd_compile_internal_ssa_ssadebug ; check_cmd_compile_internal_ssa_ssahtml ; check_cmd_compile_internal_ssa_ssaop ; check_cmd_compile_internal_ssacompile ; check_cmd_compile_internal_ssagen ; check_cmd_compile_internal_staticdata ; check_cmd_compile_internal_staticinit ; check_cmd_compile_internal_stats ; check_cmd_compile_internal_syntax ; check_cmd_compile_internal_test ; check_cmd_compile_internal_testimporter ; check_cmd_compile_internal_typebits ; check_cmd_compile_internal_typecheck ; check_cmd_compile_internal_types ; check_cmd_compile_internal_types2 ; check_cmd_compile_internal_walk ; check_cmd_compile_internal_wasm ; check_cmd_compile_internal_x86 ; check_cmd_vendor_github_com_google_pprof_driver; check_cmd_vendor_github_com_google_pprof_internal_binutils; check_cmd_vendor_github_com_google_pprof_internal_dotwriter; check_cmd_vendor_github_com_google_pprof_internal_driver; check_cmd_vendor_github_com_google_pprof_internal_elfexec; check_cmd_vendor_github_com_google_pprof_internal_graph; check_cmd_vendor_github_com_google_pprof_internal_measurement; check_cmd_vendor_github_com_google_pprof_internal_plugin; check_cmd_vendor_github_com_google_pprof_internal_report; check_cmd_vendor_github_com_google_pprof_internal_symbolizer; check_cmd_vendor_github_com_google_pprof_internal_symbolz; check_cmd_vendor_github_com_google_pprof_internal_transport; check_cmd_vendor_github_com_google_pprof_profile; check_cmd_vendor_github_com_google_pprof_third_party_svgpan; check_cmd_vendor_github_com_ianlancetaylor_demangle; check_cmd_vendor_golang_org_x_arch_arm_armasm; check_cmd_vendor_golang_org_x_arch_arm64_arm64asm; check_cmd_vendor_golang_org_x_arch_loong64_loong64asm; check_cmd_vendor_golang_org_x_arch_ppc64_ppc64asm; check_cmd_vendor_golang_org_x_arch_riscv64_riscv64asm; check_cmd_vendor_golang_org_x_arch_s390x_s390xasm; check_cmd_vendor_golang_org_x_arch_x86_x86asm; check_cmd_vendor_golang_org_x_build_relnote; check_cmd_vendor_golang_org_x_mod_internal_lazyregexp; check_cmd_vendor_golang_org_x_mod_modfile; check_cmd_vendor_golang_org_x_mod_module; check_cmd_vendor_golang_org_x_mod_semver; check_cmd_vendor_golang_org_x_mod_sumdb; check_cmd_vendor_golang_org_x_mod_sumdb_dirhash; check_cmd_vendor_golang_org_x_mod_sumdb_note; check_cmd_vendor_golang_org_x_mod_sumdb_tlog; check_cmd_vendor_golang_org_x_mod_zip; check_cmd_vendor_golang_org_x_sync_errgroup; check_cmd_vendor_golang_org_x_sync_semaphore; check_cmd_vendor_golang_org_x_sys_plan9; check_cmd_vendor_golang_org_x_sys_unix; check_cmd_vendor_golang_org_x_sys_windows; check_cmd_vendor_golang_org_x_telemetry; check_cmd_vendor_golang_org_x_telemetry_counter; check_cmd_vendor_golang_org_x_telemetry_counter_countertest; check_cmd_vendor_golang_org_x_telemetry_internal_config; check_cmd_vendor_golang_org_x_telemetry_internal_configstore; check_cmd_vendor_golang_org_x_telemetry_internal_counter; check_cmd_vendor_golang_org_x_telemetry_internal_crashmonitor; check_cmd_vendor_golang_org_x_telemetry_internal_mmap; check_cmd_vendor_golang_org_x_telemetry_internal_telemetry; check_cmd_vendor_golang_org_x_telemetry_internal_upload; check_cmd_vendor_golang_org_x_term; check_cmd_vendor_golang_org_x_text_cases; check_cmd_vendor_golang_org_x_text_internal; check_cmd_vendor_golang_org_x_text_internal_language; check_cmd_vendor_golang_org_x_text_internal_language_compact; check_cmd_vendor_golang_org_x_text_internal_tag; check_cmd_vendor_golang_org_x_text_language; check_cmd_vendor_golang_org_x_text_transform; check_cmd_vendor_golang_org_x_text_unicode_norm; check_cmd_vendor_golang_org_x_tools_cmd_bisect; check_cmd_vendor_golang_org_x_tools_cover; check_cmd_vendor_golang_org_x_tools_go_gcexportdata; check_cmd_vendor_golang_org_x_tools_internal_bisect; check_cmd_vendor_golang_org_x_tools_internal_gcimporter; check_cmd_vendor_golang_org_x_tools_internal_pkgbits; check_cmd_vendor_rsc_io_markdown; check_vendor_golang_org_x_crypto_chacha20; check_vendor_golang_org_x_crypto_chacha20poly1305; check_vendor_golang_org_x_crypto_cryptobyte; check_vendor_golang_org_x_crypto_cryptobyte_asn1; check_vendor_golang_org_x_crypto_hkdf; check_vendor_golang_org_x_crypto_internal_alias; check_vendor_golang_org_x_crypto_internal_poly1305; check_vendor_golang_org_x_net_dns_dnsmessage; check_vendor_golang_org_x_net_http_httpguts; check_vendor_golang_org_x_net_http_httpproxy; check_vendor_golang_org_x_net_http2_hpack; check_vendor_golang_org_x_net_idna; check_vendor_golang_org_x_net_internal_quic_quicwire; check_vendor_golang_org_x_net_lif; check_vendor_golang_org_x_net_nettest; check_vendor_golang_org_x_net_quic; check_vendor_golang_org_x_sys_cpu; check_vendor_golang_org_x_text_secure_bidirule; check_vendor_golang_org_x_text_transform; check_vendor_golang_org_x_text_unicode_bidi; check_vendor_golang_org_x_text_unicode_norm; check_vendor_golang_org_x_tools_go_analysis; check_vendor_golang_org_x_tools_go_analysis_internal_analysisflags; check_vendor_golang_org_x_tools_go_analysis_passes_appends; check_vendor_golang_org_x_tools_go_analysis_passes_asmdecl; check_vendor_golang_org_x_tools_go_analysis_passes_assign; check_vendor_golang_org_x_tools_go_analysis_passes_atomic; check_vendor_golang_org_x_tools_go_analysis_passes_bools; check_vendor_golang_org_x_tools_go_analysis_passes_buildtag; check_vendor_golang_org_x_tools_go_analysis_passes_cgocall; check_vendor_golang_org_x_tools_go_analysis_passes_composite; check_vendor_golang_org_x_tools_go_analysis_passes_copylock; check_vendor_golang_org_x_tools_go_analysis_passes_ctrlflow; check_vendor_golang_org_x_tools_go_analysis_passes_defers; check_vendor_golang_org_x_tools_go_analysis_passes_directive; check_vendor_golang_org_x_tools_go_analysis_passes_errorsas; check_vendor_golang_org_x_tools_go_analysis_passes_framepointer; check_vendor_golang_org_x_tools_go_analysis_passes_hostport; check_vendor_golang_org_x_tools_go_analysis_passes_httpresponse; check_vendor_golang_org_x_tools_go_analysis_passes_ifaceassert; check_vendor_golang_org_x_tools_go_analysis_passes_inline; check_vendor_golang_org_x_tools_go_analysis_passes_inspect; check_vendor_golang_org_x_tools_go_analysis_passes_internal_gofixdirective; check_vendor_golang_org_x_tools_go_analysis_passes_loopclosure; check_vendor_golang_org_x_tools_go_analysis_passes_lostcancel; check_vendor_golang_org_x_tools_go_analysis_passes_modernize; check_vendor_golang_org_x_tools_go_analysis_passes_nilfunc; check_vendor_golang_org_x_tools_go_analysis_passes_printf; check_vendor_golang_org_x_tools_go_analysis_passes_scannererr; check_vendor_golang_org_x_tools_go_analysis_passes_shift; check_vendor_golang_org_x_tools_go_analysis_passes_sigchanyzer; check_vendor_golang_org_x_tools_go_analysis_passes_slog; check_vendor_golang_org_x_tools_go_analysis_passes_sqlrowserr; check_vendor_golang_org_x_tools_go_analysis_passes_stdmethods; check_vendor_golang_org_x_tools_go_analysis_passes_stdversion; check_vendor_golang_org_x_tools_go_analysis_passes_stringintconv; check_vendor_golang_org_x_tools_go_analysis_passes_structtag; check_vendor_golang_org_x_tools_go_analysis_passes_testinggoroutine; check_vendor_golang_org_x_tools_go_analysis_passes_tests; check_vendor_golang_org_x_tools_go_analysis_passes_timeformat; check_vendor_golang_org_x_tools_go_analysis_passes_unmarshal; check_vendor_golang_org_x_tools_go_analysis_passes_unreachable; check_vendor_golang_org_x_tools_go_analysis_passes_unsafeptr; check_vendor_golang_org_x_tools_go_analysis_passes_unusedresult; check_vendor_golang_org_x_tools_go_analysis_passes_waitgroup; check_vendor_golang_org_x_tools_go_analysis_suite_fix; check_vendor_golang_org_x_tools_go_analysis_suite_vet; check_vendor_golang_org_x_tools_go_analysis_unitchecker; check_vendor_golang_org_x_tools_go_ast_astutil; check_vendor_golang_org_x_tools_go_ast_edge; check_vendor_golang_org_x_tools_go_ast_inspector; check_vendor_golang_org_x_tools_go_cfg; check_vendor_golang_org_x_tools_go_gcexportdata; check_vendor_golang_org_x_tools_go_types_objectpath; check_vendor_golang_org_x_tools_go_types_typeutil; check_vendor_golang_org_x_tools_internal_analysis_analyzerutil; check_vendor_golang_org_x_tools_internal_analysis_driverutil; check_vendor_golang_org_x_tools_internal_analysis_intconv; check_vendor_golang_org_x_tools_internal_analysis_typeindex; check_vendor_golang_org_x_tools_internal_astutil; check_vendor_golang_org_x_tools_internal_astutil_free; check_vendor_golang_org_x_tools_internal_cursorutil; check_vendor_golang_org_x_tools_internal_diff; check_vendor_golang_org_x_tools_internal_diff_lcs; check_vendor_golang_org_x_tools_internal_facts; check_vendor_golang_org_x_tools_internal_fmtstr; check_vendor_golang_org_x_tools_internal_gcimporter; check_vendor_golang_org_x_tools_internal_moreiters; check_vendor_golang_org_x_tools_internal_moremaps; check_vendor_golang_org_x_tools_internal_packagepath; check_vendor_golang_org_x_tools_internal_pkgbits; check_vendor_golang_org_x_tools_internal_refactor; check_vendor_golang_org_x_tools_internal_refactor_inline; check_vendor_golang_org_x_tools_internal_stdlib; check_vendor_golang_org_x_tools_internal_typeparams; check_vendor_golang_org_x_tools_internal_typesinternal; check_vendor_golang_org_x_tools_internal_typesinternal_typeindex; check_vendor_golang_org_x_tools_internal_versions; check_vendor_golang_org_x_tools_refactor_satisfy; check_cmd_gecko; check_cmd_gecko_internal_auth; check_cmd_gecko_internal_base; check_cmd_gecko_internal_bug; check_cmd_gecko_internal_build; check_cmd_gecko_internal_cache; check_cmd_gecko_internal_cacheprog; check_cmd_gecko_internal_cfg; check_cmd_gecko_internal_clean; check_cmd_gecko_internal_cmdflag; check_cmd_gecko_internal_doc; check_cmd_gecko_internal_envcmd; check_cmd_gecko_internal_fips140; check_cmd_gecko_internal_fips140_mkzip; check_cmd_gecko_internal_fmtcmd; check_cmd_gecko_internal_fsys; check_cmd_gecko_internal_generate; check_cmd_gecko_internal_gkver; check_cmd_gecko_internal_help; check_cmd_gecko_internal_imports; check_cmd_gecko_internal_list; check_cmd_gecko_internal_load; check_cmd_gecko_internal_lockedfile; check_cmd_gecko_internal_lockedfile_internal_filelock; check_cmd_gecko_internal_mmap; check_cmd_gecko_internal_modcmd; check_cmd_gecko_internal_modfetch; check_cmd_gecko_internal_modfetch_codehost; check_cmd_gecko_internal_modget; check_cmd_gecko_internal_modindex; check_cmd_gecko_internal_modinfo; check_cmd_gecko_internal_modload; check_cmd_gecko_internal_mvs; check_cmd_gecko_internal_run; check_cmd_gecko_internal_search; check_cmd_gecko_internal_str; check_cmd_gecko_internal_telemetrycmd; check_cmd_gecko_internal_telemetrystats; check_cmd_gecko_internal_test; check_cmd_gecko_internal_test_internal_genflags; check_cmd_gecko_internal_tool; check_cmd_gecko_internal_toolchain; check_cmd_gecko_internal_trace; check_cmd_gecko_internal_vcs; check_cmd_gecko_internal_vcweb; check_cmd_gecko_internal_vcweb_vcstest; check_cmd_gecko_internal_version; check_cmd_gecko_internal_vet; check_cmd_gecko_internal_web; check_cmd_gecko_internal_web_intercept; check_cmd_gecko_internal_work; check_cmd_gecko_internal_workcmd; check_crypto_boring; check_crypto_fips140; check_crypto_internal_boring; check_crypto_internal_boring_bbig; check_crypto_internal_boring_bcache; check_crypto_internal_boring_sig; check_crypto_internal_boring_syso; check_crypto_internal_constanttime; check_crypto_internal_cryptotest; check_crypto_internal_cryptotest_wycheproof; check_crypto_internal_cryptotest_wycheproof_schema; check_crypto_internal_cryptotest_x509limbo; check_crypto_internal_cryptotest_x509limbo_schema; check_crypto_internal_entropy; check_crypto_internal_entropy_scratch; check_crypto_internal_entropy_v1_0_0; check_crypto_internal_fips140; check_crypto_internal_fips140_aes; check_crypto_internal_fips140_aes_asm_ctr; check_crypto_internal_fips140_aes_asm_standard; check_crypto_internal_fips140_aes_gcm; check_crypto_internal_fips140_aes_gcm_asm_gcm; check_crypto_internal_fips140_alias; check_crypto_internal_fips140_bigmod; check_crypto_internal_fips140_bigmod_asm; check_crypto_internal_fips140_check; check_crypto_internal_fips140_check_checktest; check_crypto_internal_fips140_drbg; check_crypto_internal_fips140_ecdh; check_crypto_internal_fips140_ecdsa; check_crypto_internal_fips140_ed25519; check_crypto_internal_fips140_edwards25519; check_crypto_internal_fips140_edwards25519_field; check_crypto_internal_fips140_edwards25519_field_asm; check_crypto_internal_fips140_hkdf; check_crypto_internal_fips140_hmac; check_crypto_internal_fips140_mldsa; check_crypto_internal_fips140_mlkem; check_crypto_internal_fips140_nistec; check_crypto_internal_fips140_nistec_asm; check_crypto_internal_fips140_nistec_fiat; check_crypto_internal_fips140_pbkdf2; check_crypto_internal_fips140_rsa; check_crypto_internal_fips140_sha256; check_crypto_internal_fips140_sha256_asm; check_crypto_internal_fips140_sha3; check_crypto_internal_fips140_sha3_asm; check_crypto_internal_fips140_sha512; check_crypto_internal_fips140_sha512_asm; check_crypto_internal_fips140_ssh; check_crypto_internal_fips140_subtle; check_crypto_internal_fips140_tls12; check_crypto_internal_fips140_tls13; check_crypto_internal_fips140cache; check_crypto_internal_fips140deps; check_crypto_internal_fips140deps_byteorder; check_crypto_internal_fips140deps_cpu; check_crypto_internal_fips140deps_gkdebug; check_crypto_internal_fips140deps_time; check_crypto_internal_fips140hash; check_crypto_internal_fips140only; check_crypto_internal_fips140test_browserbridge; check_crypto_internal_impl; check_crypto_internal_rand; check_crypto_internal_randutil; check_crypto_internal_sysrand; check_crypto_internal_sysrand_internal_seccomp;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|iter|unique|weak|structs|ioutil|cmplx|uuid|buildinfo|gksym|elf|dwarf|macho|pe|plan9obj|printer|format|comment|doc|gobuild|runtimedebug|plugin|coverage|analysis|jsontext|jsonv2|math|big|fmt|reflect|tzdata|syscall|syscalljs|runtime|internalbisect|internalbyteorder|internalcfg|internaldiff|internalfmtsort|internalgate|internallazyregexp|internallazytemplate|internalnettrace|internaloserror|internalsaferio|internalsingleflight|internalsyslist|internaltxtar|internalunsafeheader|internalbuildcfg|internalchacha8rand|internaldag|internalexportdata|internalplatform|internaltestlog|internalanalysissuitefix|internalanalysissuitevet|internalanalysisunitchecker|internalreflectlite|internalinternalsync|internalxcoff|internalfilepathlite|internalprofile|internalzstd|internalpkgbits|internalstrconv|internalroutebsd|internalfuzz|internalbytealg|internalabi|internalcpu|internalpoll|internalcoverage|internalcoveragecalloc|internalcoveragecfile|internalcoveragecformat|internalcoveragecmerge|internalcoveragedecodecounter|internalcoveragedecodemeta|internalcoverageencodecounter|internalcoverageencodemeta|internalcoveragepods|internalcoveragertcov|internalcoverageslicereader|internalcoverageslicewriter|internalcoveragestringtab|internalcoverageuleb128|internalgoarch|internalgoos|internalgodebug|internalgodebugs|internalgoroot|internalgover|internalgoversion2|internalprofilerecord|internalgoexperiment|internaltrace|internaltraceraw|internaltracetracev2|internaltraceversion|internaltracetesttrace|internaltracetraceviewer|internaltracetraceviewerformat|internaltracetestgen|internaltracetracev1|internalasan|internalmsan|internalrace|internalsynctest|internalcgrouptest|internalnettest|internalobscuretestdata|internaltestenv|internaltesthash|internaltestpty|internalsimdvariants|internalruntimeatomic|internalruntimecgobench|internalruntimecgroup|internalruntimeexithook|internalruntimegc|internalruntimegcscan|internalruntimegcgen|internalruntimemaps|internalruntimemath|internalruntimepproflabel|internalruntimestartlinetest|internalruntimesys|internalruntimesyscalllinux|internalruntimesyscallwindows|internalsyscallexecenv|internalsyscallunix|internalsyscallwindows|internalsyscallwindowsregistry|internalsyscallwindowssysdll|internaltypeserrors|cmdinternalarchive|cmdinternalbio|cmdinternalbrowser|cmdinternalbuildid|cmdinternalcodesign|cmdinternalcov|cmdinternalcovcovcmd|cmdinternaldisasm|cmdinternaldwarf|cmdinternaledit|cmdinternalgcprog|cmdinternalgkobj|cmdinternalhash|cmdinternalmacho|cmdinternalmetadata|cmdinternalobj|cmdinternalobjarm|cmdinternalobjarm64|cmdinternalobjloong64|cmdinternalobjmips|cmdinternalobjppc64|cmdinternalobjriscv|cmdinternalobjs390x|cmdinternalobjwasm|cmdinternalobjx86|cmdinternalobjabi|cmdinternalobjfile|cmdinternalosinfo|cmdinternalpar|cmdinternalpathcache|cmdinternalpgo|cmdinternalpkgpath|cmdinternalpkgpattern|cmdinternalquoted|cmdinternalrobustio|cmdinternalscript|cmdinternalscriptscripttest|cmdinternalsrc|cmdinternalsys|cmdinternaltelemetry|cmdinternaltelemetrycounter|cmdinternaltest2json|cmdcovdata|cmdobjdump|cmdpprof|cmdtest2json|cmdpack|cmddistpack|cmdgkfmt|cmdapi|cmdasm|cmdasminternalarch|cmdasminternalasm|cmdasminternalflags|cmdasminternallex|cmddist|cmdtrace|cmdcover|cmdvet|cmdcgo|cmdcgointernalcgotest|cmdcgointernaltestnocgo|cmdcgointernaltesttls|cmdlink|cmdlinkinternalamd64|cmdlinkinternalarm|cmdlinkinternalarm64|cmdlinkinternalbenchmark|cmdlinkinternaldwtest|cmdlinkinternalld|cmdlinkinternalloadelf|cmdlinkinternalloader|cmdlinkinternalloadmacho|cmdlinkinternalloadpe|cmdlinkinternalloadxcoff|cmdlinkinternalloong64|cmdlinkinternalmips|cmdlinkinternalmips64|cmdlinkinternalppc64|cmdlinkinternalriscv64|cmdlinkinternals390x|cmdlinkinternalsym|cmdlinkinternalwasm|cmdlinkinternalx86|cmdcompile|cmdcompileinternalabi|cmdcompileinternalabt|cmdcompileinternalamd64|cmdcompileinternalarm|cmdcompileinternalarm64|cmdcompileinternalbase|cmdcompileinternalbitvec|cmdcompileinternalbloop|cmdcompileinternalcompare|cmdcompileinternalcontraire|cmdcompileinternalcoverage|cmdcompileinternaldeadlocals|cmdcompileinternaldevirtualize|cmdcompileinternaldwarfgen|cmdcompileinternalescape|cmdcompileinternalgc|cmdcompileinternalinline|cmdcompileinternalinlineinlheur|cmdcompileinternalinlineinterleaved|cmdcompileinternalir|cmdcompileinternalliveness|cmdcompileinternallogopt|cmdcompileinternalloong64|cmdcompileinternalloopvar|cmdcompileinternalmidway|cmdcompileinternalmips|cmdcompileinternalmips64|cmdcompileinternalnoder|cmdcompileinternalobjw|cmdcompileinternalpgoir|cmdcompileinternalpkginit|cmdcompileinternalppc64|cmdcompileinternalrangefunc|cmdcompileinternalreflectdata|cmdcompileinternalrewriteresults|cmdcompileinternalriscv64|cmdcompileinternalrttype|cmdcompileinternals390x|cmdcompileinternalslice|cmdcompileinternalssa|cmdcompileinternalssablock|cmdcompileinternalssassabase|cmdcompileinternalssassaconfig|cmdcompileinternalssassadebug|cmdcompileinternalssassahtml|cmdcompileinternalssassaop|cmdcompileinternalssacompile|cmdcompileinternalssagen|cmdcompileinternalstaticdata|cmdcompileinternalstaticinit|cmdcompileinternalstats|cmdcompileinternalsyntax|cmdcompileinternaltest|cmdcompileinternaltestimporter|cmdcompileinternaltypebits|cmdcompileinternaltypecheck|cmdcompileinternaltypes|cmdcompileinternaltypes2|cmdcompileinternalwalk|cmdcompileinternalwasm|cmdcompileinternalx86|cmdvendorgithubcomgooglepprofdriver|cmdvendorgithubcomgooglepprofinternalbinutils|cmdvendorgithubcomgooglepprofinternaldotwriter|cmdvendorgithubcomgooglepprofinternaldriver|cmdvendorgithubcomgooglepprofinternalelfexec|cmdvendorgithubcomgooglepprofinternalgraph|cmdvendorgithubcomgooglepprofinternalmeasurement|cmdvendorgithubcomgooglepprofinternalplugin|cmdvendorgithubcomgooglepprofinternalreport|cmdvendorgithubcomgooglepprofinternalsymbolizer|cmdvendorgithubcomgooglepprofinternalsymbolz|cmdvendorgithubcomgooglepprofinternaltransport|cmdvendorgithubcomgooglepprofprofile|cmdvendorgithubcomgooglepprofthirdpartysvgpan|cmdvendorgithubcomianlancetaylordemangle|cmdvendorgolangorgxarcharmarmasm|cmdvendorgolangorgxarcharm64arm64asm|cmdvendorgolangorgxarchloong64loong64asm|cmdvendorgolangorgxarchppc64ppc64asm|cmdvendorgolangorgxarchriscv64riscv64asm|cmdvendorgolangorgxarchs390xs390xasm|cmdvendorgolangorgxarchx86x86asm|cmdvendorgolangorgxbuildrelnote|cmdvendorgolangorgxmodinternallazyregexp|cmdvendorgolangorgxmodmodfile|cmdvendorgolangorgxmodmodule|cmdvendorgolangorgxmodsemver|cmdvendorgolangorgxmodsumdb|cmdvendorgolangorgxmodsumdbdirhash|cmdvendorgolangorgxmodsumdbnote|cmdvendorgolangorgxmodsumdbtlog|cmdvendorgolangorgxmodzip|cmdvendorgolangorgxsyncerrgroup|cmdvendorgolangorgxsyncsemaphore|cmdvendorgolangorgxsysplan9|cmdvendorgolangorgxsysunix|cmdvendorgolangorgxsyswindows|cmdvendorgolangorgxtelemetry|cmdvendorgolangorgxtelemetrycounter|cmdvendorgolangorgxtelemetrycountercountertest|cmdvendorgolangorgxtelemetryinternalconfig|cmdvendorgolangorgxtelemetryinternalconfigstore|cmdvendorgolangorgxtelemetryinternalcounter|cmdvendorgolangorgxtelemetryinternalcrashmonitor|cmdvendorgolangorgxtelemetryinternalmmap|cmdvendorgolangorgxtelemetryinternaltelemetry|cmdvendorgolangorgxtelemetryinternalupload|cmdvendorgolangorgxterm|cmdvendorgolangorgxtextcases|cmdvendorgolangorgxtextinternal|cmdvendorgolangorgxtextinternallanguage|cmdvendorgolangorgxtextinternallanguagecompact|cmdvendorgolangorgxtextinternaltag|cmdvendorgolangorgxtextlanguage|cmdvendorgolangorgxtexttransform|cmdvendorgolangorgxtextunicodenorm|cmdvendorgolangorgxtoolscmdbisect|cmdvendorgolangorgxtoolscover|cmdvendorgolangorgxtoolsgogcexportdata|cmdvendorgolangorgxtoolsinternalbisect|cmdvendorgolangorgxtoolsinternalgcimporter|cmdvendorgolangorgxtoolsinternalpkgbits|cmdvendorrsciomarkdown|vendorgolangorgxcryptochacha20|vendorgolangorgxcryptochacha20poly1305|vendorgolangorgxcryptocryptobyte|vendorgolangorgxcryptocryptobyteasn1|vendorgolangorgxcryptohkdf|vendorgolangorgxcryptointernalalias|vendorgolangorgxcryptointernalpoly1305|vendorgolangorgxnetdnsdnsmessage|vendorgolangorgxnethttphttpguts|vendorgolangorgxnethttphttpproxy|vendorgolangorgxnethttp2hpack|vendorgolangorgxnetidna|vendorgolangorgxnetinternalquicquicwire|vendorgolangorgxnetlif|vendorgolangorgxnetnettest|vendorgolangorgxnetquic|vendorgolangorgxsyscpu|vendorgolangorgxtextsecurebidirule|vendorgolangorgxtexttransform|vendorgolangorgxtextunicodebidi|vendorgolangorgxtextunicodenorm|vendorgolangorgxtoolsgoanalysis|vendorgolangorgxtoolsgoanalysisinternalanalysisflags|vendorgolangorgxtoolsgoanalysispassesappends|vendorgolangorgxtoolsgoanalysispassesasmdecl|vendorgolangorgxtoolsgoanalysispassesassign|vendorgolangorgxtoolsgoanalysispassesatomic|vendorgolangorgxtoolsgoanalysispassesbools|vendorgolangorgxtoolsgoanalysispassesbuildtag|vendorgolangorgxtoolsgoanalysispassescgocall|vendorgolangorgxtoolsgoanalysispassescomposite|vendorgolangorgxtoolsgoanalysispassescopylock|vendorgolangorgxtoolsgoanalysispassesctrlflow|vendorgolangorgxtoolsgoanalysispassesdefers|vendorgolangorgxtoolsgoanalysispassesdirective|vendorgolangorgxtoolsgoanalysispasseserrorsas|vendorgolangorgxtoolsgoanalysispassesframepointer|vendorgolangorgxtoolsgoanalysispasseshostport|vendorgolangorgxtoolsgoanalysispasseshttpresponse|vendorgolangorgxtoolsgoanalysispassesifaceassert|vendorgolangorgxtoolsgoanalysispassesinline|vendorgolangorgxtoolsgoanalysispassesinspect|vendorgolangorgxtoolsgoanalysispassesinternalgofixdirective|vendorgolangorgxtoolsgoanalysispassesloopclosure|vendorgolangorgxtoolsgoanalysispasseslostcancel|vendorgolangorgxtoolsgoanalysispassesmodernize|vendorgolangorgxtoolsgoanalysispassesnilfunc|vendorgolangorgxtoolsgoanalysispassesprintf|vendorgolangorgxtoolsgoanalysispassesscannererr|vendorgolangorgxtoolsgoanalysispassesshift|vendorgolangorgxtoolsgoanalysispassessigchanyzer|vendorgolangorgxtoolsgoanalysispassesslog|vendorgolangorgxtoolsgoanalysispassessqlrowserr|vendorgolangorgxtoolsgoanalysispassesstdmethods|vendorgolangorgxtoolsgoanalysispassesstdversion|vendorgolangorgxtoolsgoanalysispassesstringintconv|vendorgolangorgxtoolsgoanalysispassesstructtag|vendorgolangorgxtoolsgoanalysispassestestinggoroutine|vendorgolangorgxtoolsgoanalysispassestests|vendorgolangorgxtoolsgoanalysispassestimeformat|vendorgolangorgxtoolsgoanalysispassesunmarshal|vendorgolangorgxtoolsgoanalysispassesunreachable|vendorgolangorgxtoolsgoanalysispassesunsafeptr|vendorgolangorgxtoolsgoanalysispassesunusedresult|vendorgolangorgxtoolsgoanalysispasseswaitgroup|vendorgolangorgxtoolsgoanalysissuitefix|vendorgolangorgxtoolsgoanalysissuitevet|vendorgolangorgxtoolsgoanalysisunitchecker|vendorgolangorgxtoolsgoastastutil|vendorgolangorgxtoolsgoastedge|vendorgolangorgxtoolsgoastinspector|vendorgolangorgxtoolsgocfg|vendorgolangorgxtoolsgogcexportdata|vendorgolangorgxtoolsgotypesobjectpath|vendorgolangorgxtoolsgotypestypeutil|vendorgolangorgxtoolsinternalanalysisanalyzerutil|vendorgolangorgxtoolsinternalanalysisdriverutil|vendorgolangorgxtoolsinternalanalysisintconv|vendorgolangorgxtoolsinternalanalysistypeindex|vendorgolangorgxtoolsinternalastutil|vendorgolangorgxtoolsinternalastutilfree|vendorgolangorgxtoolsinternalcursorutil|vendorgolangorgxtoolsinternaldiff|vendorgolangorgxtoolsinternaldifflcs|vendorgolangorgxtoolsinternalfacts|vendorgolangorgxtoolsinternalfmtstr|vendorgolangorgxtoolsinternalgcimporter|vendorgolangorgxtoolsinternalmoreiters|vendorgolangorgxtoolsinternalmoremaps|vendorgolangorgxtoolsinternalpackagepath|vendorgolangorgxtoolsinternalpkgbits|vendorgolangorgxtoolsinternalrefactor|vendorgolangorgxtoolsinternalrefactorinline|vendorgolangorgxtoolsinternalstdlib|vendorgolangorgxtoolsinternaltypeparams|vendorgolangorgxtoolsinternaltypesinternal|vendorgolangorgxtoolsinternaltypesinternaltypeindex|vendorgolangorgxtoolsinternalversions|vendorgolangorgxtoolsrefactorsatisfy|cmdgecko|cmdgeckointernalauth|cmdgeckointernalbase|cmdgeckointernalbug|cmdgeckointernalbuild|cmdgeckointernalcache|cmdgeckointernalcacheprog|cmdgeckointernalcfg|cmdgeckointernalclean|cmdgeckointernalcmdflag|cmdgeckointernaldoc|cmdgeckointernalenvcmd|cmdgeckointernalfips140|cmdgeckointernalfips140mkzip|cmdgeckointernalfmtcmd|cmdgeckointernalfsys|cmdgeckointernalgenerate|cmdgeckointernalgkver|cmdgeckointernalhelp|cmdgeckointernalimports|cmdgeckointernallist|cmdgeckointernalload|cmdgeckointernallockedfile|cmdgeckointernallockedfileinternalfilelock|cmdgeckointernalmmap|cmdgeckointernalmodcmd|cmdgeckointernalmodfetch|cmdgeckointernalmodfetchcodehost|cmdgeckointernalmodget|cmdgeckointernalmodindex|cmdgeckointernalmodinfo|cmdgeckointernalmodload|cmdgeckointernalmvs|cmdgeckointernalrun|cmdgeckointernalsearch|cmdgeckointernalstr|cmdgeckointernaltelemetrycmd|cmdgeckointernaltelemetrystats|cmdgeckointernaltest|cmdgeckointernaltestinternalgenflags|cmdgeckointernaltool|cmdgeckointernaltoolchain|cmdgeckointernaltrace|cmdgeckointernalvcs|cmdgeckointernalvcweb|cmdgeckointernalvcwebvcstest|cmdgeckointernalversion|cmdgeckointernalvet|cmdgeckointernalweb|cmdgeckointernalwebintercept|cmdgeckointernalwork|cmdgeckointernalworkcmd|cryptoboring|cryptofips140|cryptointernalboring|cryptointernalboringbbig|cryptointernalboringbcache|cryptointernalboringsig|cryptointernalboringsyso|cryptointernalconstanttime|cryptointernalcryptotest|cryptointernalcryptotestwycheproof|cryptointernalcryptotestwycheproofschema|cryptointernalcryptotestx509limbo|cryptointernalcryptotestx509limboschema|cryptointernalentropy|cryptointernalentropyscratch|cryptointernalentropyv100|cryptointernalfips140|cryptointernalfips140aes|cryptointernalfips140aesasmctr|cryptointernalfips140aesasmstandard|cryptointernalfips140aesgcm|cryptointernalfips140aesgcmasmgcm|cryptointernalfips140alias|cryptointernalfips140bigmod|cryptointernalfips140bigmodasm|cryptointernalfips140check|cryptointernalfips140checkchecktest|cryptointernalfips140drbg|cryptointernalfips140ecdh|cryptointernalfips140ecdsa|cryptointernalfips140ed25519|cryptointernalfips140edwards25519|cryptointernalfips140edwards25519field|cryptointernalfips140edwards25519fieldasm|cryptointernalfips140hkdf|cryptointernalfips140hmac|cryptointernalfips140mldsa|cryptointernalfips140mlkem|cryptointernalfips140nistec|cryptointernalfips140nistecasm|cryptointernalfips140nistecfiat|cryptointernalfips140pbkdf2|cryptointernalfips140rsa|cryptointernalfips140sha256|cryptointernalfips140sha256asm|cryptointernalfips140sha3|cryptointernalfips140sha3asm|cryptointernalfips140sha512|cryptointernalfips140sha512asm|cryptointernalfips140ssh|cryptointernalfips140subtle|cryptointernalfips140tls12|cryptointernalfips140tls13|cryptointernalfips140cache|cryptointernalfips140deps|cryptointernalfips140depsbyteorder|cryptointernalfips140depscpu|cryptointernalfips140depsgkdebug|cryptointernalfips140depstime|cryptointernalfips140hash|cryptointernalfips140only|cryptointernalfips140testbrowserbridge|cryptointernalimpl|cryptointernalrand|cryptointernalrandutil|cryptointernalsysrand|cryptointernalsysrandinternalseccomp|all]" >&2; exit 2 ;;
+all)
+	if ((${#real_check_names[@]} < real_checks_baseline)); then
+		echo "migrate-check: only ${#real_check_names[@]} real checks registered, baseline is $real_checks_baseline; a real check was removed" >&2
+		exit 1
+	fi
+	for name in "${real_check_names[@]}"; do
+		run_real_check "$name"
+	done
+	skipped_checks=${#skipped_isolated[@]}
+	echo "migrate-check: $skipped_checks skipped-isolated placeholders not run in isolated project (select one by name for its reason)"
+	if ((real_checks < real_checks_baseline)); then
+		echo "migrate-check: only $real_checks real package checks passed, baseline is $real_checks_baseline" >&2
+		exit 1
+	fi
+	;;
+-h|--help|help)
+	usage
+	exit 0
+	;;
+*)
+	matched=0
+	for name in "${real_check_names[@]}"; do
+		if [[ "$name" == "$which" ]]; then
+			run_real_check "$name"
+			matched=1
+			break
+		fi
+	done
+	if ((matched == 0)); then
+		for entry in "${skipped_isolated[@]}"; do
+			IFS='|' read -r entry_name entry_package entry_reason <<<"$entry"
+			if [[ "$entry_name" == "$which" ]]; then
+				echo "migrate-check: $entry_package skipped-isolated ($entry_reason)"
+				skipped_checks=1
+				matched=1
+				break
+			fi
+		done
+	fi
+	if ((matched == 0)); then
+		echo "migrate-check: unknown check '$which'" >&2
+		usage >&2
+		exit 2
+	fi
+	;;
 esac
 
-# A run that exercised nothing is a failure, not a pass: this keeps
-# the gate honest if the dispatch above ever degenerates to echoes.
-if ((real_checks == 0)); then
+# A run that exercised nothing and skipped nothing is a failure, not a
+# pass: this keeps the gate honest if a real check ever degenerates to
+# echoes. (A placeholder selected by name skips exactly one and passes.)
+if ((real_checks == 0 && skipped_checks == 0)); then
 	echo "migrate-check: no real package checks ran for '$which'" >&2
 	exit 1
 fi
-echo "migrate-check: $real_checks real package checks passed ($which)"
+echo "migrate-check: $real_checks real package checks passed, $skipped_checks skipped-isolated ($which)"

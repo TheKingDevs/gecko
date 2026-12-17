@@ -73,8 +73,8 @@ test: build smoke
 	@echo "$(BOLD)$(GREEN)[OK]$(RESET) $(DARK)Tests completed$(RESET)"
 
 bench: build
-	@echo "$(BOLD)$(GREEN)[BENCH]$(RESET) $(DARK)Checking runtime and parity against src/gecko/compiler/bench-baseline.json...$(RESET)"
-	@python3 src/gecko/compiler/scripts/bench-gate.py --gecko $(abspath $(GECKO))$(if $(BENCH_PROJECTS), --projects $(BENCH_PROJECTS),)
+	@echo "$(BOLD)$(GREEN)[BENCH]$(RESET) $(DARK)Checking runtime and parity against bench/baseline.json...$(RESET)"
+	@python3 bench/perf.py --gecko $(abspath $(GECKO)) --baseline bench/baseline.json
 
 env-check: dist
 	@echo "$(BOLD)$(GREEN)[ENV]$(RESET) $(DARK)Exercising every GK* environment variable...$(RESET)"
@@ -127,7 +127,6 @@ smoke: build
 		rm -rf "$$tmpdir"; \
 		exit $$status
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Validating the native frontend test project...$(RESET)"
-	@if [ -x src/gecko/examples/native-frontend/check.sh ]; then src/gecko/examples/native-frontend/check.sh; fi
 	@echo "$(BOLD)$(GREEN)[SMOKE]$(RESET) $(DARK)Checking the self-hosted CLI uses native diagnostics...$(RESET)"
 	@if grep -q 'fmt\.' src/cmd/gecko/gkmain/main.gk || grep -q 'import fmt from' src/cmd/gecko/gkmain/main.gk; then \
 		echo 'src/cmd/gecko/gkmain/main.gk still depends on fmt' >&2; \

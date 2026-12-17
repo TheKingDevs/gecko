@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Differential smoke fuzz for the direct Gecko frontend.
+"""Smoke fuzz for the direct Gecko compiler with a Python oracle.
 
-For each deterministic generated program, build once with the direct compiler
-and once with the legacy bridge, then compare stdout. This guards the AST
-lowering and compound-assignment fold against semantic drift between the two
-frontends. No Go source text is generated for the user program.
+For each deterministic generated program, the expected stdout is computed
+here in Python from the same parameters, the program is built once with
+the Gecko compiler, and stdout must match the oracle exactly. There is
+no second frontend to compare against: the bridge is gone, and comparing
+the compiler with itself proved nothing.
 """
 import os
 import pathlib
@@ -15,17 +16,12 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 GECKO = ROOT / "bin" / "gecko"
-SCRIPT = ROOT / "src" / "gecko" / "compiler" / "scripts" / "direct.sh"
-CACHE = os.environ.get(
-    "GECKO_DIRECT_CACHE",
-    str(pathlib.Path(os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".cache")) / "gecko" / "direct"),
-)
 CASES = int(sys.argv[1]) if len(sys.argv) > 1 else 12
 SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 20261124
 rng = random.Random(SEED)
 
 
-def program(i: int) -> str:
+def program(i: int) -> tuple[str, str]:
     a, b = rng.randint(1, 99), rng.randint(1, 9)
     n = rng.randint(2, 6)
     keys = ["a", "b", "c", "d"][:n]
@@ -95,19 +91,26 @@ def program(i: int) -> str:
         "}",
         "",
     ]
-    return "\n".join(lines)
+    m = dict(zip(keys, vals))
+    for idx in range(n):
+        key = chr(ord("a") + idx)
+        m[key] = m.get(key, 0) + idx
+    expected = [
+        f"{a + b} {a - b} {a * b} {a // b} {a % b}",
+        f"{a + 1} {b + 1}",
+        str(sum(m[chr(ord("a") + idx)] for idx in range(n))),
+    ]
+    expected += [str(m[key]) for key in keys]
+    expected.append(f"big {a:04d}" if a > b else f"small {b:03d}")
+    expected.append(f'q="case-${i}"')
+    expected.append(["zero", "one", "two"][n % 3])
+    return "\n".join(lines), "\n".join(expected) + "\n"
 
 
-def build(root: pathlib.Path, direct: bool, out: pathlib.Path) -> None:
-    env = os.environ.copy()
-    env["GKDIRECT"] = "1" if direct else "0"
-    if direct:
-        env["GECKO_DIRECT_SCRIPT"] = str(SCRIPT)
-        env["GECKO_DIRECT_CACHE"] = CACHE
+def build(root: pathlib.Path, out: pathlib.Path) -> None:
     proc = subprocess.run(
         [str(GECKO), "build", "-o", str(out), "."],
         cwd=root,
-        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -127,7 +130,7 @@ def main() -> int:
                 '{"name":"fuzz","version":"1.0.0","type":"common",'
                 '"main":"main.gk","scripts":{},"dependencies":{}}'
             )
-            source = program(i)
+            source, expected = program(i)
             (root / "main.gk").write_text(source)
             fmt = subprocess.run(
                 [str(GECKO), "fmt", "main.gk"],
@@ -141,27 +144,23 @@ def main() -> int:
                 fail = 1
                 continue
             try:
-                build(root, True, root / "direct-bin")
-                build(root, False, root / "bridge-bin")
+                build(root, root / "fuzz-bin")
             except RuntimeError as exc:
                 print(f"case {i}: {exc}\n{source}")
                 fail = 1
                 continue
-            direct = subprocess.run(
-                [str(root / "direct-bin")], stdout=subprocess.PIPE, text=True
+            got = subprocess.run(
+                [str(root / "fuzz-bin")], stdout=subprocess.PIPE, text=True
             ).stdout
-            bridge = subprocess.run(
-                [str(root / "bridge-bin")], stdout=subprocess.PIPE, text=True
-            ).stdout
-            if direct != bridge:
+            if got != expected:
                 fail = 1
                 print(f"case {i}: MISMATCH\n{source}")
-                print("--- direct ---")
-                print(direct)
-                print("--- bridge ---")
-                print(bridge)
+                print("--- expected (oracle) ---")
+                print(expected)
+                print("--- got ---")
+                print(got)
             else:
-                print(f"case {i}: ok ({len(direct.splitlines())} lines)")
+                print(f"case {i}: ok ({len(got.splitlines())} lines)")
     print(f"FUZZ_FAIL={fail}")
     return fail
 

@@ -32,14 +32,14 @@ new_project() {
 # 1. Manifest outDir escaping the project is rejected.
 new_project "$tmp/outdir"
 printf '{"name":"x","version":"1.0.0","description":"","main":"main.gk","outDir":"/tmp/evil","scripts":{}}' > "$tmp/outdir/gecko.json"
-out="$(cd "$tmp/outdir" && GKDIRECT=0 "$gecko" build 2>&1 || true)"
+out="$(cd "$tmp/outdir" && "$gecko" build 2>&1 || true)"
 check "outDir escape rejected" "use a relative path inside the project" "$out"
 [[ ! -e /tmp/evil/x ]] || { echo "FAIL: outDir escape wrote a binary" >&2; fail=1; }
 
 # 2. Manifest main escaping the project is rejected.
 new_project "$tmp/mainescape"
 printf '{"name":"x","version":"1.0.0","description":"","main":"../../etc/passwd.gk","scripts":{}}' > "$tmp/mainescape/gecko.json"
-out="$(cd "$tmp/mainescape" && GKDIRECT=0 "$gecko" build 2>&1 || true)"
+out="$(cd "$tmp/mainescape" && "$gecko" build 2>&1 || true)"
 check "main escape rejected" "path escapes the project" "$out"
 
 # 3. Lockfile go.mod injection via dependency version is rejected.
@@ -53,7 +53,7 @@ lock = {"name": "x", "lockfileVersion": 1, "generatedFrom": [],
             "sum": "", "goModSum": ""}}}
 json.dump(lock, open(sys.argv[1], "w"))
 PY
-out="$(cd "$tmp/inject" && GKDIRECT=0 "$gecko" build 2>&1 || true)"
+out="$(cd "$tmp/inject" && "$gecko" build 2>&1 || true)"
 check "go.mod injection rejected" "invalid version or checksum" "$out"
 
 # 4. Explicit input compiles that input, not the manifest project.
