@@ -2496,7 +2496,577 @@ func ParseWithMode(src: []byte, file: string, typed: bool): (_gkret0: *File, _gk
 		}
 	}
 	var p: *GkParser = &GkParser{sourceFile: file, src: src, tokens: tokens, typed: typed}
-	return p.parseFile()
+	var parsed, err = p.parseFile()
+	if (err != null) {
+		return null, err
+	}
+	/**
+	 * Literal syntax the compiler only sees as a bad expression (empty
+	 * template interpolation, shorthand entries without ':') is rejected
+	 * here, in the frontend, so invalid sources get a native diagnostic
+	 * instead of an internal compiler error. Valid sources are untouched:
+	 * compilation still runs on the original .gk text.
+	 */
+	if (err = gkValidateLiteralSyntax(src, file, tokens); err != null) {
+		return null, err
+	}
+	return parsed, null
+}
+
+/**
+ * gkSyntaxErrorAt builds a diagnostic over an exact source byte range,
+ * matching the frame the parser diagnostics print.
+ */
+func gkSyntaxErrorAt(src: []byte, file: string, start: int, end: int, msg: string): error {
+	if (start < 0) {
+		start = 0
+	}
+	if (start > len(src)) {
+		start = len(src)
+	}
+	if (end <= start) {
+		end = start + 1
+	}
+	if (end > len(src)) {
+		end = len(src)
+	}
+	var line, col = gkLineColAt(src, start)
+	return (&GkError{
+		sourceFile: file, line: line, col: col, msg: msg,
+		src: src, start: start, end: end,
+	})
+}
+
+// gkPrevSignificantIndex - gk prev significant index.
+func gkPrevSignificantIndex(tokens: []GkToken, from: int): int {
+	var i: int
+	for (i = from - 1; i >= 0; i--) {
+		if (tokens[i].kind == gkTokenNewline || tokens[i].kind == gkTokenComment) {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+/**
+ * gkValidateLiteralSyntax rejects template interpolations and shorthand
+ * object entries that have no valid lowering, wherever they appear in the
+ * token stream. Brace context distinguishes shorthand literals from
+ * blocks, type bodies and verbose composite literals, whose entries may
+ * legitimately omit keys.
+ */
+func gkValidateLiteralSyntax(src: []byte, file: string, tokens: []GkToken): error {
+	var templateErr: error = gkValidateTemplates(src, file)
+	if (templateErr != null) {
+		return templateErr
+	}
+	var kinds: []string = []string{}
+	var parens: []int = []int{}
+	var brackets: []int = []int{}
+	var parenDepth: int = 0
+	var bracketDepth: int = 0
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		var tok: GkToken = tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(": {
+			parenDepth++
+		}
+		case ")": {
+			if (parenDepth > 0) {
+				parenDepth--
+			}
+		}
+		case "[": {
+			bracketDepth++
+		}
+		case "]": {
+			if (bracketDepth > 0) {
+				bracketDepth--
+			}
+		}
+		case "}": {
+			if (len(kinds) > 0) {
+				kinds = kinds[:len(kinds)-1]
+				parens = parens[:len(parens)-1]
+				brackets = brackets[:len(brackets)-1]
+			}
+		}
+		case "{": {
+			var kind: string = "other"
+			var directComposite: bool = len(kinds) > 0 &&
+			kinds[len(kinds)-1] == "composite" &&
+			parens[len(parens)-1] == parenDepth &&
+			brackets[len(brackets)-1] == bracketDepth
+			var prevIndex: int = gkPrevSignificantIndex(tokens, i)
+			if (prevIndex >= 0) {
+				var prev: GkToken = tokens[prevIndex]
+				if (prev.kind == gkTokenIdent && prev.text == "return") {
+					kind = "shorthand"
+				} else if (prev.kind == gkTokenIdent) {
+					/**
+					 * A name before '{' is a verbose composite literal type
+					 * (User{...}, [2]int{...}, map[string]int{...}), whose
+					 * entries may omit keys, unless the name belongs to a
+					 * declaration or control statement.
+					 */
+					switch (prev.text) {
+					case "else", "try", "finally", "do", "select", "switch",
+						"interface", "struct", "class": {
+						kind = "other"
+					}
+					default: {
+						kind = "composite"
+						var beforeIndex: int = gkPrevSignificantIndex(tokens, prevIndex)
+						if (beforeIndex >= 0 && gkIsPunctToken(tokens[beforeIndex], ":")) {
+							// func name(...): Type { opens the function body.
+							kind = "other"
+						}
+						if (beforeIndex >= 0 && tokens[beforeIndex].kind == gkTokenIdent) {
+							switch (tokens[beforeIndex].text) {
+							case "class", "interface", "switch", "for", "while", "if": {
+								kind = "other"
+							}
+							}
+						}
+					}
+					}
+				} else if (prev.kind == gkTokenPunct) {
+					switch (prev.text) {
+					case "?": {
+						// func name(...): Type? { opens the function body;
+						// a ternary '?' opens a shorthand literal instead.
+						kind = "shorthand"
+						var typeIndex: int = gkPrevSignificantIndex(tokens, prevIndex)
+						if (typeIndex >= 0 && tokens[typeIndex].kind == gkTokenIdent) {
+							var colonIndex: int = gkPrevSignificantIndex(tokens, typeIndex)
+							if (colonIndex >= 0 && gkIsPunctToken(tokens[colonIndex], ":")) {
+								kind = "other"
+							}
+						}
+					}
+					case "=", "(", "[", "+", "-", "*", "/", "%", "!", "<", ">", "&", "|": {
+						kind = "shorthand"
+					}
+					case ",": {
+						if (gkBraceAfterImportList(tokens, prevIndex)) {
+							kind = "other"
+						} else if (directComposite) {
+							kind = "composite"
+						} else {
+							kind = "shorthand"
+						}
+					}
+					case ":": {
+						if (len(kinds) > 0 && kinds[len(kinds)-1] == "shorthand") {
+							kind = "shorthand"
+						} else if (directComposite) {
+							kind = "composite"
+						}
+					}
+					case "{": {
+						if (directComposite) {
+							kind = "composite"
+						}
+					}
+					case "]", ")": {
+						kind = "composite"
+					}
+					}
+				}
+			}
+			if (kind == "shorthand") {
+				var err__gk2: error = gkValidateShorthandEntries(src, file, tokens, i)
+				if (err__gk2 != null) {
+					return err__gk2
+				}
+			}
+			kinds = append(kinds, kind)
+			parens = append(parens, parenDepth)
+			brackets = append(brackets, bracketDepth)
+		}
+		}
+	}
+	return null
+}
+
+/**
+ * gkBraceAfterImportList reports whether a '{' after a comma opens an
+ * import name list (import t, { Repeat } from "strings"), which is not a
+ * shorthand literal.
+ */
+func gkBraceAfterImportList(tokens: []GkToken, comma: int): bool {
+	var i: int = comma
+	for (i >= 0) {
+		if (gkIsPunctToken(tokens[i], ",")) {
+			i = gkPrevSignificantIndex(tokens, i)
+			continue
+		}
+		if (tokens[i].kind == gkTokenIdent) {
+			if (tokens[i].text == "import" || tokens[i].text == "export") {
+				return true
+			}
+			i = gkPrevSignificantIndex(tokens, i)
+			continue
+		}
+		return false
+	}
+	return false
+}
+
+/**
+ * gkValidateShorthandEntries requires every entry of a shorthand object or
+ * map literal to carry a key and a value: {name: value}. A bare value has
+ * no field or key to bind to.
+ */
+func gkValidateShorthandEntries(src: []byte, file: string, tokens: []GkToken, open: int): error {
+	var close: int = gkMatchDelimiter(tokens, open)
+	if (close < 0) {
+		return null
+	}
+	var start: int = open + 1
+	var depth: int = 0
+	var i: int
+	for (i = open + 1; i <= close; i++) {
+		if (i < close && tokens[i].kind == gkTokenPunct) {
+			switch (tokens[i].text) {
+			case "(", "[", "{": {
+				depth++
+			}
+			case ")", "]", "}": {
+				if (depth > 0) {
+					depth--
+				}
+			}
+			}
+		}
+		if (i < close && !(depth == 0 && gkIsPunctToken(tokens[i], ","))) {
+			continue
+		}
+		var entryStart, entryEnd = gkTrimLiteralRange(tokens, start, i)
+		start = i + 1
+		if (entryStart >= entryEnd) {
+			continue
+		}
+		var colon: int = gkEntryColon(tokens, entryStart, entryEnd)
+		if (colon < 0) {
+			var tok: GkToken = tokens[entryStart]
+			return gkSyntaxErrorAt(src, file, tok.offset, tok.end,
+				"shorthand object entries require ':': use name: value")
+		}
+		var keyStart, keyEnd = gkTrimLiteralRange(tokens, entryStart, colon)
+		var valueStart, valueEnd = gkTrimLiteralRange(tokens, colon+1, entryEnd)
+		if (keyStart >= keyEnd || valueStart >= valueEnd) {
+			var tok__gk2: GkToken = tokens[entryStart]
+			return gkSyntaxErrorAt(src, file, tok__gk2.offset, tok__gk2.end,
+				"shorthand object entries require a key and a value")
+		}
+	}
+	return null
+}
+
+/**
+ * gkEntryColon finds the key/value ':' of one shorthand entry, skipping
+ * nested delimiters and ternary colons.
+ */
+func gkEntryColon(tokens: []GkToken, from: int, to: int): int {
+	var depth: int = 0
+	var questions: int = 0
+	var i: int
+	for (i = from; i < to; i++) {
+		if (tokens[i].kind != gkTokenPunct) {
+			continue
+		}
+		switch (tokens[i].text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]", "}": {
+			if (depth > 0) {
+				depth--
+			}
+		}
+		case "?": {
+			if (depth == 0 && !gkIsPunctToken(tokens[i+1], ".") &&
+				!gkIsPunctToken(tokens[i+1], "?")) {
+				questions++
+			}
+		}
+		case ":": {
+			if (depth == 0) {
+				if (questions > 0) {
+					questions--
+				} else {
+					return i
+				}
+			}
+		}
+		}
+	}
+	return -1
+}
+
+/**
+ * gkValidateTemplates scans the raw source for template strings, skipping
+ * comments and quoted literals, and rejects empty or unterminated
+ * interpolations. Raw scanning is required because a nested template
+ * ends the lexer's string token early.
+ */
+func gkValidateTemplates(src: []byte, file: string): error {
+	var text: string = string(src)
+	var i: int = 0
+	for (i < len(text)) {
+		switch (text[i]) {
+		case '"', '\'': {
+			i = gkScanQuotedText(text, i)
+		}
+		case '/': {
+			if (i+1 < len(text) && text[i+1] == '/') {
+				for (i < len(text) && text[i] != '\n') {
+					i++
+				}
+			} else if (i+1 < len(text) && text[i+1] == '*') {
+				i += 2
+				for (i+1 < len(text) && !(text[i] == '*' && text[i+1] == '/')) {
+					i++
+				}
+				if (i+1 < len(text)) {
+					i += 2
+				} else {
+					i = len(text)
+				}
+			} else {
+				i++
+			}
+		}
+		case '`': {
+			var next, err = gkValidateTemplateAt(src, file, text, i)
+			if (err != null) {
+				return err
+			}
+			i = next
+		}
+		default: {
+			i++
+		}
+		}
+	}
+	return null
+}
+
+/**
+ * gkValidateTemplateAt validates the template string opening at start and
+ * returns the index just past its closing backtick.
+ */
+func gkValidateTemplateAt(src: []byte, file: string, text: string, start: int): (_gkret0: int, _gkret1: error) {
+	var i: int = start + 1
+	for (i < len(text)) {
+		if (text[i] == '`') {
+			return i + 1, null
+		}
+		if (text[i] != '$' || i+1 >= len(text) || text[i+1] != '{') {
+			i++
+			continue
+		}
+		var end: int = gkTemplateExprEnd(text, i+2)
+		if (end < 0) {
+			return 0, gkSyntaxErrorAt(src, file, i+1, i+2,
+				"unterminated template expression")
+		}
+		var inner: string = text[i+2 : end]
+		var colon: int = gkTemplateFormatColon(inner)
+		var expr: string = inner
+		if (colon >= 0) {
+			expr = inner[:colon]
+		}
+		if (strings.TrimSpace(expr) == "") {
+			return 0, gkSyntaxErrorAt(src, file, i+2, i+3,
+				"empty template expression")
+		}
+		if (colon >= 0) {
+			var fields: []string = gkTemplateFormatFields(inner[colon+1:])
+			var field: string
+			for (_, field = range fields[1:]) {
+				if (strings.TrimSpace(field) == "") {
+					return 0, gkSyntaxErrorAt(src, file, i+2+colon,
+						i+3+colon, "empty format argument")
+				}
+			}
+		}
+		/**
+		 * Nested templates inside the interpolation get the same checks;
+		 * their diagnostics point into the original source.
+		 */
+		var j: int = i + 2
+		for (j < end) {
+			if (text[j] == '`') {
+				var next, err = gkValidateTemplateAt(src, file, text, j)
+				if (err != null) {
+					return 0, err
+				}
+				j = next
+				continue
+			}
+			if (text[j] == '"' || text[j] == '\'') {
+				j = gkScanQuotedText(text, j)
+				continue
+			}
+			j++
+		}
+		i = end + 1
+	}
+	return 0, gkSyntaxErrorAt(src, file, start, start+1,
+		"unterminated template string")
+}
+
+/**
+ * gkTemplateExprEnd returns the index of the '}' closing an interpolation
+ * opened before start, or -1 when it never closes.
+ */
+func gkTemplateExprEnd(text: string, start: int): int {
+	var depth: int = 1
+	var i: int = start
+	for (i < len(text)) {
+		switch (text[i]) {
+		case '"', '\'', '`': {
+			i = gkScanQuotedText(text, i)
+		}
+		case '{': {
+			depth++
+			i++
+		}
+		case '}': {
+			depth--
+			if (depth == 0) {
+				return i
+			}
+			i++
+		}
+		default: {
+			i++
+		}
+		}
+	}
+	return -1
+}
+
+// gkScanQuotedText - gk scan quoted text.
+func gkScanQuotedText(text: string, start: int): int {
+	var quote: byte = text[start]
+	var i: int = start + 1
+	if (quote == '`') {
+		for (i < len(text)) {
+			if (text[i] == '`') {
+				return i + 1
+			}
+			if (text[i] == '$' && i+1 < len(text) && text[i+1] == '{') {
+				var end: int = gkTemplateExprEnd(text, i+2)
+				if (end < 0) {
+					return len(text)
+				}
+				i = end + 1
+				continue
+			}
+			i++
+		}
+		return len(text)
+	}
+	for (i < len(text)) {
+		if (text[i] == '\\') {
+			i += 2
+			continue
+		}
+		if (text[i] == quote) {
+			return i + 1
+		}
+		if (text[i] == '\n') {
+			return i
+		}
+		i++
+	}
+	return len(text)
+}
+
+/**
+ * gkTemplateFormatColon finds the ':' separating a template expression
+ * from its format spec, skipping nested delimiters and ternary colons.
+ */
+func gkTemplateFormatColon(inner: string): int {
+	var depth: int = 0
+	var questions: int = 0
+	var i: int = 0
+	for (i < len(inner)) {
+		switch (inner[i]) {
+		case '"', '\'', '`': {
+			i = gkScanQuotedText(inner, i)
+			continue
+		}
+		case '(', '[', '{': {
+			depth++
+		}
+		case ')', ']', '}': {
+			if (depth > 0) {
+				depth--
+			}
+		}
+		case '?': {
+			if (depth == 0 && i+1 < len(inner) && inner[i+1] != '.' &&
+				inner[i+1] != '?') {
+				questions++
+			}
+		}
+		case ':': {
+			if (depth == 0) {
+				if (questions > 0) {
+					questions--
+				} else {
+					return i
+				}
+			}
+		}
+		}
+		i++
+	}
+	return -1
+}
+
+/**
+ * gkTemplateFormatFields splits a format spec and its dynamic arguments
+ * on top-level commas.
+ */
+func gkTemplateFormatFields(spec: string): []string {
+	var fields: []string = []string{}
+	var depth: int = 0
+	var start: int = 0
+	var i: int = 0
+	for (i < len(spec)) {
+		switch (spec[i]) {
+		case '"', '\'', '`': {
+			i = gkScanQuotedText(spec, i)
+			continue
+		}
+		case '(', '[', '{': {
+			depth++
+		}
+		case ')', ']', '}': {
+			if (depth > 0) {
+				depth--
+			}
+		}
+		case ',': {
+			if (depth == 0) {
+				fields = append(fields, spec[start:i])
+				start = i + 1
+			}
+		}
+		}
+		i++
+	}
+	return append(fields, spec[start:])
 }
 
 // fail - fail.
