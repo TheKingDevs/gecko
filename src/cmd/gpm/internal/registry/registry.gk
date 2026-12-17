@@ -87,14 +87,13 @@ func EscapeModule(module: string): string {
  * @param { string } module - module path.
  * @param { string } version - requested version; empty or `latest` for the latest published.
  */
-func FetchRegistry(module: string, version: string): (_gkret0: domain.RegistryInfo, _gkret1: error) {
+func FetchRegistry(module: string, version: string): (info: domain.RegistryInfo, err: error) {
 	var registry: string = RegistryBase()
 	var endpoint: string = registry + "/" + EscapeModule(module) + "/@latest"
 	if (version != "" && version != "latest") {
 		endpoint = registry + "/" + EscapeModule(module) + "/@v/" + url.PathEscape(version) + ".info"
 	}
 	var response: *http.Response
-	var err: error
 	response, err = registryClient().Get(endpoint)
 	if (err != null) {
 		return domain.RegistryInfo{}, fmt.Errorf("registry %s unavailable: %w", registry, err)
@@ -103,7 +102,6 @@ func FetchRegistry(module: string, version: string): (_gkret0: domain.RegistryIn
 	if (response.StatusCode != http.StatusOK) {
 		return domain.RegistryInfo{}, fmt.Errorf("registry returned %s", response.Status)
 	}
-	var info: domain.RegistryInfo
 	if (err = json.NewDecoder(io.LimitReader(response.Body, 1048576)).Decode(&info); err != null) {
 		return domain.RegistryInfo{}, err
 	}
@@ -121,7 +119,7 @@ func FetchRegistry(module: string, version: string): (_gkret0: domain.RegistryIn
  * checksum database. The module proxy's metadata does not include checksums,
  * but the compiler needs them to produce a reproducible go.sum.
  */
-func FetchModuleSums(module: string, version: string): (_gkret0: string, _gkret1: string) {
+func FetchModuleSums(module: string, version: string): (sum: string, modSum: string) {
 	if (version == "" || version == "latest" || version == "v0.0.0") {
 		return "", ""
 	}
@@ -141,8 +139,6 @@ func FetchModuleSums(module: string, version: string): (_gkret0: string, _gkret1
 	if (err != null) {
 		return "", ""
 	}
-	var sum = ""
-	var modSum = ""
 	var line: string
 	for (_, line = range strings.Split(string(body), "\n")) {
 		var fields: []string = strings.Fields(line)
@@ -269,9 +265,9 @@ func vulnerabilityClient(): *http.Client {
  * an error so verify can still report checksums and tell the user what was
  * missing.
  */
-func FetchVulnerabilities(targets: []domain.VulnerabilityTarget): (_gkret0: []domain.Vulnerability, _gkret1: error) {
-	var queries: []OsvQuery = []OsvQuery{}
-	var filtered: []domain.VulnerabilityTarget = []domain.VulnerabilityTarget{}
+func FetchVulnerabilities(targets: []domain.VulnerabilityTarget): (vulns: []domain.Vulnerability, err: error) {
+	var queries: []OsvQuery = []
+	var filtered: []domain.VulnerabilityTarget = []
 	var target: domain.VulnerabilityTarget
 	for (_, target = range targets) {
 		if (strings.TrimSpace(target.Name) == "" || !auditableVersion(target.Version)) {
@@ -284,10 +280,10 @@ func FetchVulnerabilities(targets: []domain.VulnerabilityTarget): (_gkret0: []do
 		filtered = append(filtered, target)
 	}
 	if (len(queries) == 0) {
-		return []domain.Vulnerability{}, null
+		var empty: []domain.Vulnerability = []
+		return empty, null
 	}
 	var batch: OsvBatchResponse
-	var err: error
 	batch, err = fetchOSVBatch(queries)
 	if (err != null) {
 		return null, fmt.Errorf("vulnerability query: %w", err)
@@ -295,8 +291,8 @@ func FetchVulnerabilities(targets: []domain.VulnerabilityTarget): (_gkret0: []do
 	if (len(batch.Results) != len(queries)) {
 		return null, fmt.Errorf("vulnerability service returned %d results for %d queries", len(batch.Results), len(queries))
 	}
-	var ids: []string = []string{}
-	var seenIDs: map[string]bool = map[string]bool{}
+	var ids: []string = []
+	var seenIDs: map[string]boolean = {}
 	var result: OsvBatchResult
 	for (_, result = range batch.Results) {
 		var item: OsvBatchVuln
@@ -310,12 +306,13 @@ func FetchVulnerabilities(targets: []domain.VulnerabilityTarget): (_gkret0: []do
 		}
 	}
 	if (len(ids) == 0) {
-		return []domain.Vulnerability{}, null
+		var empty: []domain.Vulnerability = []
+		return empty, null
 	}
 	var details: []OsvDetail
 	var detailErrors: []error
 	details, detailErrors = fetchOSVDetails(ids)
-	var byID: map[string]OsvDetail = map[string]OsvDetail{}
+	var byID: map[string]OsvDetail = {}
 	var i: int
 	var detail: OsvDetail
 	for (i, detail = range details) {
@@ -333,14 +330,14 @@ func FetchVulnerabilities(targets: []domain.VulnerabilityTarget): (_gkret0: []do
 	 * ID and a GitHub advisory ID that alias each other). Keep one entry per
 	 * package version and canonical advisory, preferring the richer record.
 	 */
-	var candidates: []VulnerabilityCandidate = []VulnerabilityCandidate{}
-	var byKey: map[string]int = map[string]int{}
+	var candidates: []VulnerabilityCandidate = []
+	var byKey: map[string]int = {}
 	for (i, result = range batch.Results) {
 		target = filtered[i]
 		var item: OsvBatchVuln
 		for (_, item = range result.Vulns) {
 			var itemDetail: OsvDetail
-			var ok: bool
+			var ok: boolean
 			itemDetail, ok = byID[strings.TrimSpace(item.ID)]
 			if (!ok) {
 				continue
@@ -348,7 +345,7 @@ func FetchVulnerabilities(targets: []domain.VulnerabilityTarget): (_gkret0: []do
 			var vuln: domain.Vulnerability = vulnerabilityFromOSV(itemDetail, target)
 			var key: string = vulnerabilityKey(itemDetail, target)
 			var index: int
-			var exists: bool
+			var exists: boolean
 			if (index, exists = byKey[key]; exists) {
 				if (preferVulnerability(vuln, candidates[index].Value)) {
 					candidates[index].Value = vuln
@@ -359,12 +356,12 @@ func FetchVulnerabilities(targets: []domain.VulnerabilityTarget): (_gkret0: []do
 			candidates = append(candidates, VulnerabilityCandidate{Value: vuln})
 		}
 	}
-	var vulns: []domain.Vulnerability = make([]domain.Vulnerability, 0, len(candidates))
+	vulns = make([]domain.Vulnerability, 0, len(candidates))
 	var candidate: VulnerabilityCandidate
 	for (_, candidate = range candidates) {
 		vulns = append(vulns, candidate.Value)
 	}
-	sort.Slice(vulns, func(i: int, j: int): bool {
+	sort.Slice(vulns, (i: int, j: int): boolean => {
 		var left: int = severityRank(vulns[i].Severity)
 		var right: int = severityRank(vulns[j].Severity)
 		if (left != right) {
@@ -379,9 +376,8 @@ func FetchVulnerabilities(targets: []domain.VulnerabilityTarget): (_gkret0: []do
 }
 
 // fetchOSVBatch - fetch osv batch.
-func fetchOSVBatch(queries: []OsvQuery): (_gkret0: OsvBatchResponse, _gkret1: error) {
+func fetchOSVBatch(queries: []OsvQuery): (batch: OsvBatchResponse, err: error) {
 	var payload: []byte
-	var err: error
 	payload, err = json.Marshal(OsvBatchRequest{Queries: queries})
 	if (err != null) {
 		return OsvBatchResponse{}, err
@@ -406,7 +402,6 @@ func fetchOSVBatch(queries: []OsvQuery): (_gkret0: OsvBatchResponse, _gkret1: er
 	if (err != null) {
 		return OsvBatchResponse{}, err
 	}
-	var batch: OsvBatchResponse
 	if (err = json.Unmarshal(body, &batch); err != null) {
 		return OsvBatchResponse{}, err
 	}
@@ -414,19 +409,19 @@ func fetchOSVBatch(queries: []OsvQuery): (_gkret0: OsvBatchResponse, _gkret1: er
 }
 
 // fetchOSVDetails - fetch osv details.
-func fetchOSVDetails(ids: []string): (_gkret0: []OsvDetail, _gkret1: []error) {
-	var details: []OsvDetail = make([]OsvDetail, len(ids))
-	var errs: []error = make([]error, len(ids))
-	var sem: chan bool = make(chan bool, 6)
+func fetchOSVDetails(ids: []string): (details: []OsvDetail, errs: []error) {
+	details = make([]OsvDetail, len(ids))
+	errs = make([]error, len(ids))
+	var sem: chan int = make(chan int, 6)
 	var wg: sync.WaitGroup
 	var i: int
 	var id: string
 	for (i, id = range ids) {
 		wg.Add(1)
-		sem <- true
+		sem <- 1
 		go func(index: int, advisoryID: string) {
 			defer wg.Done()
-			defer func() { <-sem }()
+			defer (() => { <-sem })()
 			var detail: OsvDetail
 			var err: error
 			detail, err = fetchOSVDetail(advisoryID)
@@ -442,10 +437,9 @@ func fetchOSVDetails(ids: []string): (_gkret0: []OsvDetail, _gkret1: []error) {
 }
 
 // fetchOSVDetail - fetch osv detail.
-func fetchOSVDetail(id: string): (_gkret0: OsvDetail, _gkret1: error) {
+func fetchOSVDetail(id: string): (detail: OsvDetail, err: error) {
 	var endpoint: string = osvAPI + "/vulns/" + url.PathEscape(id)
 	var response: *http.Response
-	var err: error
 	response, err = vulnerabilityClient().Get(endpoint)
 	if (err != null) {
 		return OsvDetail{}, err
@@ -459,7 +453,6 @@ func fetchOSVDetail(id: string): (_gkret0: OsvDetail, _gkret1: error) {
 	if (err != null) {
 		return OsvDetail{}, err
 	}
-	var detail: OsvDetail
 	if (err = json.Unmarshal(body, &detail); err != null) {
 		return OsvDetail{}, err
 	}
@@ -471,7 +464,7 @@ func fetchOSVDetail(id: string): (_gkret0: OsvDetail, _gkret1: error) {
 
 // vulnerabilityFromOSV - vulnerability from osv.
 func vulnerabilityFromOSV(detail: OsvDetail, target: domain.VulnerabilityTarget): domain.Vulnerability {
-	var affected: OsvAffected = OsvAffected{}
+	var affected: OsvAffected = {}
 	var name: string = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(target.Name)), "/")
 	var candidate: OsvAffected
 	for (_, candidate = range detail.Affected) {
@@ -502,7 +495,7 @@ func vulnerabilityFromOSV(detail: OsvDetail, target: domain.VulnerabilityTarget)
 // vulnerabilityKey - vulnerability key.
 func vulnerabilityKey(detail: OsvDetail, target: domain.VulnerabilityTarget): string {
 	var canonical = ""
-	var ids: []string = append([]string{detail.ID}, detail.Aliases...)
+	var ids: []string = append([detail.ID], detail.Aliases...)
 	var id: string
 	for (_, id = range ids) {
 		var value: string = strings.ToUpper(strings.TrimSpace(id))
@@ -518,7 +511,7 @@ func vulnerabilityKey(detail: OsvDetail, target: domain.VulnerabilityTarget): st
 }
 
 // preferVulnerability - prefer vulnerability.
-func preferVulnerability(candidate: domain.Vulnerability, current: domain.Vulnerability): bool {
+func preferVulnerability(candidate: domain.Vulnerability, current: domain.Vulnerability): boolean {
 	var left: int = severityRank(candidate.Severity)
 	var right: int = severityRank(current.Severity)
 	if (left != right) {
@@ -531,14 +524,14 @@ func preferVulnerability(candidate: domain.Vulnerability, current: domain.Vulner
 }
 
 // auditableVersion - auditable version.
-func auditableVersion(version: string): bool {
+func auditableVersion(version: string): boolean {
 	var value: string = strings.TrimSpace(version)
 	return value != "" && value != "latest" && value != "local" && value != "v0.0.0"
 }
 
 // fixVersionFromAffected - fix version from affected.
 func fixVersionFromAffected(affected: OsvAffected): string {
-	var seen: map[string]bool = map[string]bool{}
+	var seen: map[string]boolean = {}
 	var moduleRange: OsvRange
 	for (_, moduleRange = range affected.Ranges) {
 		if (moduleRange.Type != "" && moduleRange.Type != "SEMVER" && moduleRange.Type != "ECOSYSTEM") {
@@ -572,7 +565,7 @@ func normalizeAdvisoryVersion(version: string): string {
 // advisoryURL - advisory url.
 func advisoryURL(detail: OsvDetail): string {
 	var raw: string
-	var ok: bool
+	var ok: boolean
 	if (raw, ok = detail.DatabaseSpecific["url"].(string); ok && raw != "") {
 		return raw
 	}
@@ -588,7 +581,7 @@ func advisoryURL(detail: OsvDetail): string {
 // severityFromOSV - severity from osv.
 func severityFromOSV(detail: OsvDetail): string {
 	var raw: string
-	var ok: bool
+	var ok: boolean
 	if (raw, ok = detail.DatabaseSpecific["severity"].(string); ok) {
 		var severity: string
 		if (severity = normalizeSeverity(raw); severity != "") {
@@ -638,7 +631,7 @@ func severityFromCVSS(score: string): string {
 	if (!strings.HasPrefix(score, "CVSS:3.")) {
 		return ""
 	}
-	var metrics: map[string]string = map[string]string{}
+	var metrics: map[string]string = {}
 	var parts: []string = strings.Split(score, "/")
 	var part: string
 	for (_, part = range parts[1:]) {
@@ -647,53 +640,53 @@ func severityFromCVSS(score: string): string {
 			metrics[pair[0]] = pair[1]
 		}
 	}
-	var avWeights: map[string]float64 = map[string]float64{"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2}
-	var acWeights: map[string]float64 = map[string]float64{"L": 0.77, "H": 0.44}
-	var uiWeights: map[string]float64 = map[string]float64{"N": 0.85, "R": 0.62}
-	var ciaWeights: map[string]float64 = map[string]float64{"H": 0.56, "L": 0.22, "N": 0}
-	var scopeChanged: bool = metrics["S"] == "C"
-	var prWeights: map[string]float64 = map[string]float64{"N": 0.85, "L": 0.62, "H": 0.27}
+	var avWeights: map[string]number = {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2}
+	var acWeights: map[string]number = {"L": 0.77, "H": 0.44}
+	var uiWeights: map[string]number = {"N": 0.85, "R": 0.62}
+	var ciaWeights: map[string]number = {"H": 0.56, "L": 0.22, "N": 0}
+	var scopeChanged: boolean = metrics["S"] == "C"
+	var prWeights: map[string]number = {"N": 0.85, "L": 0.62, "H": 0.27}
 	if (scopeChanged) {
-		prWeights = map[string]float64{"N": 0.85, "L": 0.68, "H": 0.5}
+		prWeights = {"N": 0.85, "L": 0.68, "H": 0.5}
 	}
-	var av: float64
-	var avOK: bool
+	var av: number
+	var avOK: boolean
 	av, avOK = avWeights[metrics["AV"]]
-	var ac: float64
-	var acOK: bool
+	var ac: number
+	var acOK: boolean
 	ac, acOK = acWeights[metrics["AC"]]
-	var pr: float64
-	var prOK: bool
+	var pr: number
+	var prOK: boolean
 	pr, prOK = prWeights[metrics["PR"]]
-	var ui: float64
-	var uiOK: bool
+	var ui: number
+	var uiOK: boolean
 	ui, uiOK = uiWeights[metrics["UI"]]
-	var confidentiality: float64
-	var cOK: bool
+	var confidentiality: number
+	var cOK: boolean
 	confidentiality, cOK = ciaWeights[metrics["C"]]
-	var integrity: float64
-	var iOK: bool
+	var integrity: number
+	var iOK: boolean
 	integrity, iOK = ciaWeights[metrics["I"]]
-	var availability: float64
-	var aOK: bool
+	var availability: number
+	var aOK: boolean
 	availability, aOK = ciaWeights[metrics["A"]]
 	if (!avOK || !acOK || !prOK || !uiOK || !cOK || !iOK || !aOK) {
 		return ""
 	}
-	var impactSubscore: float64 = 1 - (1-confidentiality)*(1-integrity)*(1-availability)
-	var impact: float64 = 6.42 * impactSubscore
+	var impactSubscore: number = 1 - (1-confidentiality)*(1-integrity)*(1-availability)
+	var impact: number = 6.42 * impactSubscore
 	if (scopeChanged) {
 		impact = 7.52*(impactSubscore-0.029) - 3.25*math.Pow(impactSubscore-0.02, 15)
 	}
 	if (impact <= 0) {
 		return ""
 	}
-	var exploitability: float64 = 8.22 * av * ac * pr * ui
-	var base: float64 = impact + exploitability
+	var exploitability: number = 8.22 * av * ac * pr * ui
+	var base: number = impact + exploitability
 	if (scopeChanged) {
 		base = 1.08 * base
 	}
-	var rounded: float64 = math.Ceil(math.Min(base, 10)*10-1e-9) / 10
+	var rounded: number = math.Ceil(math.Min(base, 10)*10-1e-9) / 10
 	switch () {
 	case rounded >= 9: {
 		return "critical"
@@ -741,8 +734,7 @@ func severityRank(severity: string): int {
  * @param { string } query - search term.
  * @param { int } limit - maximum number of results.
  */
-func FetchSearch(query: string, limit: int): (_gkret0: domain.SearchResponse, _gkret1: error) {
-	var response: domain.SearchResponse
+func FetchSearch(query: string, limit: int): (response: domain.SearchResponse, err: error) {
 	var apiErr: error
 	response, apiErr = FetchPkgSearch(query, limit)
 	if (apiErr == null) {
@@ -764,7 +756,7 @@ func FetchSearch(query: string, limit: int): (_gkret0: domain.SearchResponse, _g
  * @param { string } query - search term.
  * @param { int } limit - maximum number of results wanted.
  */
-func FetchPkgSearch(query: string, limit: int): (_gkret0: domain.SearchResponse, _gkret1: error) {
+func FetchPkgSearch(query: string, limit: int): (response: domain.SearchResponse, err: error) {
 	if (limit <= 0) {
 		limit = 20
 	}
@@ -772,8 +764,8 @@ func FetchPkgSearch(query: string, limit: int): (_gkret0: domain.SearchResponse,
 	if (pageSize > 50) {
 		pageSize = 50
 	}
-	var response: domain.SearchResponse = domain.SearchResponse{}
-	var seen: map[string]bool = map[string]bool{}
+	response = domain.SearchResponse{}
+	var seen: map[string]boolean = {}
 	var token = ""
 	var page: int = 0
 	for (page = 0; len(response.Results) < limit && page < 10; page++) {
@@ -790,7 +782,6 @@ func FetchPkgSearch(query: string, limit: int): (_gkret0: domain.SearchResponse,
 		}
 		var endpoint: string = pkgGoDevAPI + "/search?" + values.Encode()
 		var httpResponse: *http.Response
-		var err: error
 		httpResponse, err = searchClient().Get(endpoint)
 		if (err != null) {
 			return domain.SearchResponse{}, fmt.Errorf("search service %s unavailable: %w", pkgGoDevAPI, err)
@@ -851,10 +842,9 @@ func FetchPkgSearch(query: string, limit: int): (_gkret0: domain.SearchResponse,
  * fetchIndexSearch filters the stream of recently published modules. It is a
  * fallback because the index does not cover older packages.
  */
-func FetchIndexSearch(query: string, limit: int): (_gkret0: []domain.SearchResult, _gkret1: error) {
+func FetchIndexSearch(query: string, limit: int): (results: []domain.SearchResult, err: error) {
 	var endpoint: string = goModuleIndex + "/index?limit=500"
 	var response: *http.Response
-	var err: error
 	response, err = searchClient().Get(endpoint)
 	if (err != null) {
 		return null, fmt.Errorf("module index %s unavailable: %w", goModuleIndex, err)
@@ -869,7 +859,6 @@ func FetchIndexSearch(query: string, limit: int): (_gkret0: []domain.SearchResul
 		return null, err
 	}
 	var needle: string = strings.ToLower(strings.TrimSpace(query))
-	var results: []domain.SearchResult
 	var line: string
 	for (_, line = range strings.Split(string(body), "\n")) {
 		line = strings.TrimSpace(line)
@@ -954,21 +943,21 @@ func PrintSearchResults(response: domain.SearchResponse, opts: domain.SearchOpti
 		encoder.SetIndent("", "  ")
 		var err: error
 		if (err = encoder.Encode(response); err != null) {
-			fmt.Fprintln(os.Stderr, "gpm:", err)
+			println(os.Stderr, `gpm: ${err}`)
 		}
 		return
 	}
 	if (len(response.Results) == 0) {
-		fmt.Println("gpm: no packages found")
+		println("gpm: no packages found")
 		return
 	}
-	var color: bool = searchColorEnabled()
+	var color: boolean = searchColorEnabled()
 	var width: int = searchWidth()
 	var i: int
 	var result: domain.SearchResult
 	for (i, result = range response.Results) {
 		if (i > 0) {
-			fmt.Println()
+			println()
 		}
 		printSearchResult(result, width, color)
 	}
@@ -985,7 +974,7 @@ func searchWidth(): int {
 }
 
 // searchColorEnabled - search color enabled.
-func searchColorEnabled(): bool {
+func searchColorEnabled(): boolean {
 	switch (strings.ToLower(os.Getenv("GPM_COLOR"))) {
 	case "always", "1", "true": {
 		return true
@@ -1008,9 +997,9 @@ func searchColorEnabled(): bool {
 }
 
 // reportTerminalSize - report terminal size.
-func reportTerminalSize(): (_gkret0: int, _gkret1: int) {
-	var width: int = parsePositiveSearchInt(os.Getenv("COLUMNS"))
-	var height: int = parsePositiveSearchInt(os.Getenv("LINES"))
+func reportTerminalSize(): (width: int, height: int) {
+	width = parsePositiveSearchInt(os.Getenv("COLUMNS"))
+	height = parsePositiveSearchInt(os.Getenv("LINES"))
 	if (width <= 0 || height <= 0) {
 		// Fall back to stty if available; ignore errors.
 		var cmd: *exec.Cmd = execCommand("stty", "size")
@@ -1064,7 +1053,7 @@ func execCommand(name: string, args: ...string): *exec.Cmd {
 }
 
 // searchPaint - search paint.
-func searchPaint(color: bool, code: string, text: string): string {
+func searchPaint(color: boolean, code: string, text: string): string {
 	if (!color || code == "") {
 		return text
 	}
@@ -1072,7 +1061,7 @@ func searchPaint(color: bool, code: string, text: string): string {
 }
 
 // printSearchResult - print search result.
-func printSearchResult(result: domain.SearchResult, width: int, color: bool) {
+func printSearchResult(result: domain.SearchResult, width: int, color: boolean) {
 	var short: string = searchShortName(result)
 	var labelWidth: int = 12
 	if (width < 70) {
@@ -1113,9 +1102,12 @@ func printSearchResult(result: domain.SearchResult, width: int, color: bool) {
 }
 
 // printSearchField - print search field.
-func printSearchField(label: string, value: string, labelWidth: int, valueWidth: int, color: bool, valueCode: string) {
-	var labelText: string = fmt.Sprintf("%-*s", labelWidth, label)
-	fmt.Printf("%s %s\n", searchPaint(color, "\x1b[2m", labelText), searchPaint(color, valueCode, Truncate(value, valueWidth)))
+func printSearchField(label: string, value: string, labelWidth: int, valueWidth: int, color: boolean, valueCode: string) {
+	var labelText: string = label
+	while (len(labelText) < labelWidth) {
+		labelText += " "
+	}
+	println(`${searchPaint(color, "\x1b[2m", labelText)} ${searchPaint(color, valueCode, Truncate(value, valueWidth))}`)
 }
 
 // searchShortName - search short name.
@@ -1166,12 +1158,12 @@ func searchRepoURL(module: string): string {
 }
 
 // searchAuthorRepo - search author repo.
-func searchAuthorRepo(module: string): (_gkret0: string, _gkret1: string) {
+func searchAuthorRepo(module: string): (author: string, repo: string) {
 	return searchAuthorFromModule(module), searchRepoURL(module)
 }
 
 // SearchAuthorRepo - search author repo.
-func SearchAuthorRepo(module: string): (_gkret0: string, _gkret1: string) {
+func SearchAuthorRepo(module: string): (author: string, repo: string) {
 	return searchAuthorRepo(module)
 }
 
@@ -1181,18 +1173,16 @@ func SearchAuthorRepo(module: string): (_gkret0: string, _gkret1: string) {
  * up in the backing package registry. Declared and locked modules are checked
  * first so that a project's own short names work without a network request.
  */
-func ResolveModuleName(name: string, cfg: *domain.Config, lock: *domain.Lock): (_gkret0: string, _gkret1: error) {
+func ResolveModuleName(name: string, cfg: *domain.Config, lock: *domain.Lock): (resolved: string, err: error) {
 	name = strings.TrimSuffix(strings.TrimSpace(name), "/")
 	if (name == "" || strings.ContainsAny(name, "./\\")) {
 		return name, null
 	}
-	var resolved: string
-	var ok: bool
+	var ok: boolean
 	if (resolved, ok = domain.ResolveKnownName(cfg, lock, name); ok) {
 		return resolved, null
 	}
 	var response: domain.SearchResponse
-	var err: error
 	response, err = FetchSearch(name, 25)
 	if (err != null) {
 		return "", fmt.Errorf("resolve short name %q: %w", name, err)
