@@ -3,127 +3,377 @@
 // license that can be found in the LICENSE file.
 
 //go:build ignore
-
 package main
 
-import (
-	"flag"
-	"gecko/ast"
-	"gecko/format"
-	"gecko/parser"
-	"gecko/token"
-	"log"
-	"os"
-	"strings"
-)
+import flag from "flag"
+import log from "log"
+import os from "os"
+import strings from "strings"
 
+/**
+ * Migration note: the generator is text based, as the migrated
+ * mlkem768.gk is native Gecko source that the Go AST packages
+ * cannot parse or print back. It drops the header and the shared
+ * const declarations, then renames identifiers in code (outside
+ * string literals) and in comments, as the AST version did.
+ */
 var replacements = map[string]string{
-	"k": "k1024",
-
-	"CiphertextSize768":       "CiphertextSize1024",
-	"EncapsulationKeySize768": "EncapsulationKeySize1024",
-	"decapsulationKeySize768": "decapsulationKeySize1024",
-
-	"encryptionKey": "encryptionKey1024",
-	"decryptionKey": "decryptionKey1024",
-
-	"EncapsulationKey768":    "EncapsulationKey1024",
-	"NewEncapsulationKey768": "NewEncapsulationKey1024",
-	"parseEK":                "parseEK1024",
-
-	"kemEncaps":  "kemEncaps1024",
-	"pkeEncrypt": "pkeEncrypt1024",
-
-	"DecapsulationKey768":               "DecapsulationKey1024",
-	"NewDecapsulationKey768":            "NewDecapsulationKey1024",
 	"TestingOnlyNewDecapsulationKey768": "TestingOnlyNewDecapsulationKey1024",
-	"newKeyFromSeed":                    "newKeyFromSeed1024",
 	"TestingOnlyExpandedBytes768":       "TestingOnlyExpandedBytes1024",
+	"GenerateKeyInternal768":            "GenerateKeyInternal1024",
+	"testingOnlyRejectionOutcome":       "testingOnlyRejectionOutcome1024",
+	"ringDecodeAndDecompress10":         "ringDecodeAndDecompress11",
+	"ringDecodeAndDecompress4":          "ringDecodeAndDecompress5",
+	"decapsulationKeySize768":           "decapsulationKeySize1024",
+	"EncapsulationKeySize768":           "EncapsulationKeySize1024",
+	"NewEncapsulationKey768":            "NewEncapsulationKey1024",
+	"NewDecapsulationKey768":            "NewDecapsulationKey1024",
+	"ringCompressAndEncode10":           "ringCompressAndEncode11",
+	"ringCompressAndEncode4":            "ringCompressAndEncode5",
+	"CiphertextSize768":                 "CiphertextSize1024",
+	"EncapsulationKey768":               "EncapsulationKey1024",
+	"DecapsulationKey768":               "DecapsulationKey1024",
+	"GenerateKey768":                    "GenerateKey1024",
+	"ciphertext768Bytes":                "ciphertext1024Bytes",
+	"newKeyFromSeed":                    "newKeyFromSeed1024",
+	"encoding10Bytes":                   "encoding11Bytes",
+	"encodingSize10":                    "encodingSize11",
+	"EncryptionKey":                     "EncryptionKey1024",
+	"DecryptionKey":                     "DecryptionKey1024",
+	"encryptionKey":                     "encryptionKey1024",
+	"decryptionKey":                     "decryptionKey1024",
+	"encoding4Bytes":                    "encoding5Bytes",
+	"encodingSize4":                     "encodingSize5",
+	"generateKey":                       "generateKey1024",
+	"pkeEncrypt":                        "pkeEncrypt1024",
+	"pkeDecrypt":                        "pkeDecrypt1024",
+	"kemEncaps":                         "kemEncaps1024",
+	"kemDecaps":                         "kemDecaps1024",
+	"kemKeyGen":                         "kemKeyGen1024",
+	"parseEK":                           "parseEK1024",
+	"kemPCT":                            "kemPCT1024",
+	"k":                                 "k1024",
+}
 
-	"kemDecaps":                   "kemDecaps1024",
-	"pkeDecrypt":                  "pkeDecrypt1024",
-	"testingOnlyRejectionOutcome": "testingOnlyRejectionOutcome1024",
+// replacementOrder lists the keys longest first, so that a longer
+// identifier is renamed before any shorter one it contains.
+var replacementOrder = []string{
+	"TestingOnlyNewDecapsulationKey768",
+	"TestingOnlyExpandedBytes768",
+	"GenerateKeyInternal768",
+	"testingOnlyRejectionOutcome",
+	"ringDecodeAndDecompress10",
+	"ringDecodeAndDecompress4",
+	"decapsulationKeySize768",
+	"EncapsulationKeySize768",
+	"NewEncapsulationKey768",
+	"NewDecapsulationKey768",
+	"ringCompressAndEncode10",
+	"ringCompressAndEncode4",
+	"CiphertextSize768",
+	"EncapsulationKey768",
+	"DecapsulationKey768",
+	"GenerateKey768",
+	"ciphertext768Bytes",
+	"newKeyFromSeed",
+	"encoding10Bytes",
+	"encodingSize10",
+	"EncryptionKey",
+	"DecryptionKey",
+	"encryptionKey",
+	"decryptionKey",
+	"encoding4Bytes",
+	"encodingSize4",
+	"generateKey",
+	"pkeEncrypt",
+	"pkeDecrypt",
+	"kemEncaps",
+	"kemDecaps",
+	"kemKeyGen",
+	"parseEK",
+	"kemPCT",
+	"k",
+}
 
-	"GenerateKey768":         "GenerateKey1024",
-	"GenerateKeyInternal768": "GenerateKeyInternal1024",
-	"generateKey":            "generateKey1024",
+func isIdent(c: byte): boolean {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
 
-	"kemKeyGen": "kemKeyGen1024",
-	"kemPCT":    "kemPCT1024",
+// replaceWord replaces whole identifiers from with to in s.
+func replaceWord(s: string, from: string, to: string): string {
+	var out: strings.Builder
+	var i = 0
+	for (i < len(s)) {
+		if (strings.HasPrefix(s[i:], from) && (i == 0 || !isIdent(s[i-1])) && (i+len(from) == len(s) || !isIdent(s[i+len(from)]))) {
+			out.WriteString(to)
+			i += len(from)
+		} else {
+			out.WriteByte(s[i])
+			i++
+		}
+	}
+	return out.String()
+}
 
-	"encodingSize4":             "encodingSize5",
-	"encodingSize10":            "encodingSize11",
-	"ringCompressAndEncode4":    "ringCompressAndEncode5",
-	"ringCompressAndEncode10":   "ringCompressAndEncode11",
-	"ringDecodeAndDecompress4":  "ringDecodeAndDecompress5",
-	"ringDecodeAndDecompress10": "ringDecodeAndDecompress11",
+// replaceCode renames identifiers in a code fragment, leaving
+// string and rune literals untouched.
+func replaceCode(s: string): string {
+	var out: strings.Builder
+	var i = 0
+	for (i < len(s)) {
+		if (s[i] == '"' || s[i] == '\'') {
+			var quote = s[i]
+			var j = i + 1
+			for (j < len(s) && s[j] != quote) {
+				if (s[j] == '\\') {
+					j++
+				}
+				j++
+			}
+			if (j < len(s)) {
+				j++
+			}
+			out.WriteString(s[i:j])
+			i = j
+		} else {
+			var j = i
+			for (j < len(s) && s[j] != '"' && s[j] != '\'') {
+				j++
+			}
+			var frag = s[i:j]
+			var from: string
+			for (_, from = range replacementOrder) {
+				frag = replaceWord(frag, from, replacements[from])
+			}
+			out.WriteString(frag)
+			i = j
+		}
+	}
+	return out.String()
+}
+
+// replaceComment renames identifiers in a comment, as the AST
+// version did, except for k, which is too common in prose.
+func replaceComment(s: string): string {
+	var from: string
+	for (_, from = range replacementOrder) {
+		if (from != "k") {
+			s = strings.ReplaceAll(s, from, replacements[from])
+		}
+	}
+	return s
+}
+
+// commentStart returns the index of the // starting a line comment
+// in s, or -1, ignoring comment markers inside string literals.
+func commentStart(s: string): int {
+	var i = 0
+	for (i < len(s)) {
+		if (s[i] == '"') {
+			i++
+			for (i < len(s) && s[i] != '"') {
+				if (s[i] == '\\') {
+					i++
+				}
+				i++
+			}
+		} else if (s[i] == '/' && i+1 < len(s) && s[i+1] == '/') {
+			return i
+		}
+		i++
+	}
+	return -1
+}
+
+func replaceLine(line: string, inBlock: *boolean): string {
+	if (*inBlock) {
+		if (strings.Contains(line, "*/")) {
+			(*inBlock) = false
+		}
+		return replaceComment(line)
+	}
+	var block = strings.Index(line, "/*")
+	if (block >= 0 && (commentStart(line) < 0 || block < commentStart(line))) {
+		if (!strings.Contains(line[block+2:], "*/")) {
+			(*inBlock) = true
+		}
+		return replaceCode(line[:block]) + replaceComment(line[block:])
+	}
+	var comment = commentStart(line)
+	if (comment >= 0) {
+		return replaceCode(line[:comment]) + replaceComment(line[comment:])
+	}
+	return replaceCode(line)
+}
+
+// alignComposite aligns the values of consecutive key: value lines
+// at the same indentation, as gecko fmt does for composite
+// literals whose longest key grew in the renaming.
+func alignComposite(lines: []string): []string {
+	var i = 0
+	for (i < len(lines)) {
+		var indent, _, _, ok = splitKeyValue(lines[i])
+		if (!ok || len(indent) < 2) {
+			i++
+			continue
+		}
+		var j = i
+		var maxKey = 0
+		for (j < len(lines)) {
+			var ind2, key2, _, ok2 = splitKeyValue(lines[j])
+			if (!ok2 || ind2 != indent) {
+				break
+			}
+			if (len(key2) > maxKey) {
+				maxKey = len(key2)
+			}
+			j++
+		}
+		if (j-i > 1) {
+			var n: int
+			for (n = i; n < j; n++) {
+				var _, k2, v2, _ = splitKeyValue(lines[n])
+				lines[n] = indent + k2 + strings.Repeat(" ", maxKey-len(k2)+1) + v2
+			}
+		}
+		i = j
+	}
+	return lines
+}
+
+func splitKeyValue(line: string): (indent: string, key: string, value: string, ok: boolean) {
+	var i = 0
+	for (i < len(line) && line[i] == '\t') {
+		i++
+	}
+	indent = line[:i]
+	var start = i
+	for (i < len(line) && isIdent(line[i])) {
+		i++
+	}
+	if (i == start || i >= len(line) || line[i] != ':') {
+		return "", "", "", false
+	}
+	key = line[start : i+1]
+	i++
+	for (i < len(line) && line[i] == ' ') {
+		i++
+	}
+	if (i >= len(line)) {
+		return "", "", "", false
+	}
+	return indent, key, line[i:], true
+}
+
+// alignComments aligns trailing comments of consecutive lines, as
+// gecko fmt does when a renamed field grows.
+func alignComments(lines: []string): []string {
+	var i = 0
+	for (i < len(lines)) {
+		if (trailingComment(lines[i]) < 0) {
+			i++
+			continue
+		}
+		var j = i
+		var maxCode = 0
+		for (j < len(lines) && trailingComment(lines[j]) >= 0) {
+			var code = strings.TrimRight(lines[j][:trailingComment(lines[j])], " ")
+			if (len(code) > maxCode) {
+				maxCode = len(code)
+			}
+			j++
+		}
+		if (j-i > 1) {
+			var n: int
+			for (n = i; n < j; n++) {
+				var at = trailingComment(lines[n])
+				var code = strings.TrimRight(lines[n][:at], " ")
+				lines[n] = code + strings.Repeat(" ", maxCode-len(code)+1) + lines[n][at:]
+			}
+		}
+		i = j
+	}
+	return lines
+}
+
+func trailingComment(line: string): int {
+	var at = commentStart(line)
+	if (at <= 0 || line[at-1] != ' ') {
+		return -1
+	}
+	return at
 }
 
 func main() {
-	inputFile := flag.String("input", "", "")
-	outputFile := flag.String("output", "", "")
+	var inputFile = flag.String("input", "", "")
+	var outputFile = flag.String("output", "", "")
 	flag.Parse()
-
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, *inputFile, nil, parser.SkipObjectResolution|parser.ParseComments)
-	if err != nil {
+	var data, err = os.ReadFile(*inputFile)
+	if (err != null) {
 		log.Fatal(err)
 	}
-	cmap := ast.NewCommentMap(fset, f, f.Comments)
-
-	// Drop header comments.
-	cmap[ast.Node(f)] = nil
-
-	// Remove top-level consts used across the main and generated files.
-	var newDecls []ast.Decl
-	for _, decl := range f.Decls {
-		switch d := decl.(type) {
-		case *ast.GenDecl:
-			if d.Tok == token.CONST {
-				continue // Skip const declarations
-			}
-			if d.Tok == token.IMPORT {
-				cmap[decl] = nil // Drop pre-import comments.
-			}
+	var lines = strings.Split(string(data), "\n")
+	var pkg = -1
+	var imp = -1
+	var i: int
+	for (i = range lines) {
+		if (pkg < 0 && strings.HasPrefix(lines[i], "package ")) {
+			pkg = i
 		}
-		newDecls = append(newDecls, decl)
+		if (imp < 0 && strings.HasPrefix(lines[i], "import ")) {
+			imp = i
+		}
 	}
-	f.Decls = newDecls
-
-	// Replace identifiers.
-	ast.Inspect(f, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.Ident:
-			if replacement, ok := replacements[x.Name]; ok {
-				x.Name = replacement
+	if (pkg < 0 || imp < 0) {
+		log.Fatal("generate1024: no package or import declaration")
+	}
+	// Drop header comments, the package comment and the
+	// pre-import comment.
+	var kept = []string{"// Code generated by generate1024.gk. DO NOT EDIT.", lines[pkg], ""}
+	kept = append(kept, lines[imp:]...)
+	// Remove top-level consts used across the main and generated
+	// files, with their exports and the comment above each group.
+	var out: []string
+	var needBlank = false
+	i = 0
+	for (i < len(kept)) {
+		if (strings.HasPrefix(kept[i], "const (")) {
+			if (len(out) > 0 && strings.HasPrefix(out[len(out)-1], "//")) {
+				out = out[:len(out)-1]
 			}
-		}
-		return true
-	})
-
-	// Replace identifiers in comments.
-	for _, c := range f.Comments {
-		for _, l := range c.List {
-			for k, v := range replacements {
-				if k == "k" {
-					continue
+			var names = map[string]boolean{}
+			i++
+			for (i < len(kept) && kept[i] != ")") {
+				var fields = strings.Fields(kept[i])
+				if (len(fields) > 0 && isIdent(fields[0][0])) {
+					names[fields[0]] = true
 				}
-				l.Text = strings.ReplaceAll(l.Text, k, v)
+				i++
 			}
+			i++
+			for (i < len(kept) && (kept[i] == "" || (strings.HasPrefix(kept[i], "export ") && names[strings.TrimPrefix(kept[i], "export ")]))) {
+				i++
+			}
+			needBlank = true
+			continue
 		}
+		if (needBlank && len(out) > 0 && out[len(out)-1] != "" && kept[i] != "") {
+			out = append(out, "")
+		}
+		needBlank = false
+		out = append(out, kept[i])
+		i++
 	}
-
-	out, err := os.Create(*outputFile)
-	if err != nil {
-		log.Fatal(err)
+	var inBlock = false
+	for (i = range out) {
+		out[i] = replaceLine(out[i], &inBlock)
 	}
-	defer out.Close()
-
-	out.WriteString("// Code generated by generate1024.gk. DO NOT EDIT.\n\n")
-
-	f.Comments = cmap.Filter(f).Comments()
-	err = format.Node(out, fset, f)
-	if err != nil {
+	out = alignComments(alignComposite(out))
+	for (len(out) > 0 && out[len(out)-1] == "") {
+		out = out[:len(out)-1]
+	}
+	err = os.WriteFile(*outputFile, []byte(strings.Join(out, "\n")+"\n"), 0644)
+	if (err != null) {
 		log.Fatal(err)
 	}
 }

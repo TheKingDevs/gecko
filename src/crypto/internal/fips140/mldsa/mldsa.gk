@@ -1,43 +1,45 @@
 // Copyright 2025 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package mldsa
 
-import (
-	"bytes"
-	"crypto/internal/fips140"
-	"crypto/internal/fips140/drbg"
-	"crypto/internal/fips140/sha3"
-	"crypto/internal/fips140/subtle"
-	"crypto/internal/fips140deps/byteorder"
-	"errors"
-)
+import bytes from "bytes"
+import fips140 from "crypto/internal/fips140"
+import drbg from "crypto/internal/fips140/drbg"
+import sha3 from "crypto/internal/fips140/sha3"
+import subtle from "crypto/internal/fips140/subtle"
+import byteorder from "crypto/internal/fips140deps/byteorder"
+import errors from "errors"
 
-type parameters struct {
-	k, l int // dimensions of A
-	η    int // bound for secret coefficients
-	γ1   int // log₂(γ₁), where [-γ₁+1, γ₁] is the bound of y
-	γ2   int // denominator of γ₂ = (q - 1) / γ2
-	λ    int // collison strength
-	τ    int // number of non-zero coefficients in challenge
-	ω    int // max number of hints in MakeHint
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported parameters type, as before the migration. The Greek
+// field names are spelled out (eta, gamma1, gamma2, lambda, tau,
+// omega), as native Gecko shape fields are ASCII.
+interface Parameters {
+	k: int
+	l: int // dimensions of A
+	eta: int // bound for secret coefficients
+	gamma1: int // log₂(γ₁), where [-γ₁+1, γ₁] is the bound of y
+	gamma2: int // denominator of γ₂ = (q - 1) / γ2
+	lambda: int // collison strength
+	tau: int // number of non-zero coefficients in challenge
+	omega: int // max number of hints in MakeHint
 }
 
 var (
-	params44 = parameters{k: 4, l: 4, η: 2, γ1: 17, γ2: 88, λ: 128, τ: 39, ω: 80}
-	params65 = parameters{k: 6, l: 5, η: 4, γ1: 19, γ2: 32, λ: 192, τ: 49, ω: 55}
-	params87 = parameters{k: 8, l: 7, η: 2, γ1: 19, γ2: 32, λ: 256, τ: 60, ω: 75}
+	params44 = Parameters{k: 4, l: 4, eta: 2, gamma1: 17, gamma2: 88, lambda: 128, tau: 39, omega: 80}
+	params65 = Parameters{k: 6, l: 5, eta: 4, gamma1: 19, gamma2: 32, lambda: 192, tau: 49, omega: 55}
+	params87 = Parameters{k: 8, l: 7, eta: 2, gamma1: 19, gamma2: 32, lambda: 256, tau: 60, omega: 75}
 )
 
-func pubKeySize(p parameters) int {
+func pubKeySize(p: Parameters): int {
 	// ρ + k × n × 10-bit coefficients of t₁
 	return 32 + p.k*n*10/8
 }
 
-func sigSize(p parameters) int {
+func sigSize(p: Parameters): int {
 	// challenge + l × n × (γ₁+1)-bit coefficients of z + hint
-	return (p.λ / 4) + p.l*n*(p.γ1+1)/8 + p.ω + p.k
+	return (p.lambda / 4) + p.l*n*(p.gamma1+1)/8 + p.omega + p.k
 }
 
 const (
@@ -52,239 +54,343 @@ const (
 	SignatureSize87 = 256/4 + 7*n*(19+1)/8 + 75 + 8
 )
 
-const maxK, maxL, maxλ, maxγ1 = 8, 7, 256, 19
+export PrivateKeySize
+
+export PublicKeySize44
+
+export PublicKeySize65
+
+export PublicKeySize87
+
+export SignatureSize44
+
+export SignatureSize65
+
+export SignatureSize87
+
+const maxK, maxL, maxLambda, maxGamma1 = 8, 7, 256, 19
 const maxPubKeySize = PublicKeySize87
 
-type PrivateKey struct {
-	seed [32]byte
-	pub  PublicKey
-	a    [maxK * maxL]nttElement
-	t1   [maxK]nttElement // NTT(t₁ ⋅ 2ᵈ)
-	s1   [maxL]nttElement
-	s2   [maxK]nttElement
-	t0   [maxK]nttElement
-	k    [32]byte
+interface PrivateKey {
+	seed: [32]byte
+	pub: PublicKey
+	a: [maxK * maxL]nttElement
+	s1: [maxL]nttElement
+	s2: [maxK]nttElement
+	t0: [maxK]nttElement
+	k: [32]byte
 }
 
-func (priv *PrivateKey) Equal(x *PrivateKey) bool {
+export PrivateKey
+
+export Equal
+
+func (priv: *PrivateKey) Equal(x: *PrivateKey): boolean {
 	return priv.pub.p == x.pub.p && subtle.ConstantTimeCompare(priv.seed[:], x.seed[:]) == 1
 }
 
-func (priv *PrivateKey) Bytes() []byte {
-	seed := priv.seed
+export Bytes
+
+func (priv: *PrivateKey) Bytes(): []byte {
+	var seed = priv.seed
 	return seed[:]
 }
 
-func (priv *PrivateKey) PublicKey() *PublicKey {
+export PublicKey
+
+func (priv: *PrivateKey) PublicKey(): *PublicKey {
 	// Note that this is likely to keep the entire PrivateKey reachable for
 	// the lifetime of the PublicKey, which may be undesirable.
 	return &priv.pub
 }
 
-type PublicKey struct {
-	raw [maxPubKeySize]byte
-	p   parameters
-	tr  [64]byte // public key hash
+interface PublicKey {
+	raw: [maxPubKeySize]byte
+	p: Parameters
+	tr: [64]byte // public key hash
 }
 
-func (pub *PublicKey) Equal(x *PublicKey) bool {
-	size := pubKeySize(pub.p)
+export PublicKey
+
+export Equal
+
+func (pub: *PublicKey) Equal(x: *PublicKey): boolean {
+	var size = pubKeySize(pub.p)
 	return pub.p == x.p && subtle.ConstantTimeCompare(pub.raw[:size], x.raw[:size]) == 1
 }
 
-func (pub *PublicKey) Bytes() []byte {
-	size := pubKeySize(pub.p)
+export Bytes
+
+func (pub: *PublicKey) Bytes(): []byte {
+	var size = pubKeySize(pub.p)
 	return bytes.Clone(pub.raw[:size])
 }
 
-func (pub *PublicKey) Parameters() string {
-	switch pub.p {
-	case params44:
+export Parameters
+
+func (pub: *PublicKey) Parameters(): string {
+	switch (pub.p) {
+	case params44: {
 		return "ML-DSA-44"
-	case params65:
+	}
+	case params65: {
 		return "ML-DSA-65"
-	case params87:
+	}
+	case params87: {
 		return "ML-DSA-87"
-	default:
+	}
+	default: {
 		panic("mldsa: internal error: unknown parameters")
+	}
 	}
 }
 
-func GenerateKey44() *PrivateKey {
+export GenerateKey44
+
+func GenerateKey44(): *PrivateKey {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	var seed [32]byte
+	var seed: [32]byte
 	drbg.Read(seed[:])
-	priv := newPrivateKey(&seed, params44)
+	var priv = newPrivateKey(&seed, params44)
 	fipsPCT(priv)
 	return priv
 }
 
-func GenerateKey65() *PrivateKey {
+export GenerateKey65
+
+func GenerateKey65(): *PrivateKey {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	var seed [32]byte
+	var seed: [32]byte
 	drbg.Read(seed[:])
-	priv := newPrivateKey(&seed, params65)
+	var priv = newPrivateKey(&seed, params65)
 	fipsPCT(priv)
 	return priv
 }
 
-func GenerateKey87() *PrivateKey {
+export GenerateKey87
+
+func GenerateKey87(): *PrivateKey {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	var seed [32]byte
+	var seed: [32]byte
 	drbg.Read(seed[:])
-	priv := newPrivateKey(&seed, params87)
+	var priv = newPrivateKey(&seed, params87)
 	fipsPCT(priv)
 	return priv
 }
 
 var errInvalidSeedLength = errors.New("mldsa: invalid seed length")
 
-func NewPrivateKey44(seed []byte) (*PrivateKey, error) {
+export NewPrivateKey44
+
+func NewPrivateKey44(seed: []byte): (priv: *PrivateKey, err: error) {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	if len(seed) != 32 {
-		return nil, errInvalidSeedLength
+	if (len(seed) != 32) {
+		return null, errInvalidSeedLength
 	}
-	return newPrivateKey((*[32]byte)(seed), params44), nil
+	return newPrivateKey((*[32]byte)(seed), params44), null
 }
 
-func NewPrivateKey65(seed []byte) (*PrivateKey, error) {
+export NewPrivateKey65
+
+func NewPrivateKey65(seed: []byte): (priv: *PrivateKey, err: error) {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	if len(seed) != 32 {
-		return nil, errInvalidSeedLength
+	if (len(seed) != 32) {
+		return null, errInvalidSeedLength
 	}
-	return newPrivateKey((*[32]byte)(seed), params65), nil
+	return newPrivateKey((*[32]byte)(seed), params65), null
 }
 
-func NewPrivateKey87(seed []byte) (*PrivateKey, error) {
+export NewPrivateKey87
+
+func NewPrivateKey87(seed: []byte): (priv: *PrivateKey, err: error) {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	if len(seed) != 32 {
-		return nil, errInvalidSeedLength
+	if (len(seed) != 32) {
+		return null, errInvalidSeedLength
 	}
-	return newPrivateKey((*[32]byte)(seed), params87), nil
+	return newPrivateKey((*[32]byte)(seed), params87), null
 }
 
-func newPrivateKey(seed *[32]byte, p parameters) *PrivateKey {
-	k, l := p.k, p.l
-
-	priv := &PrivateKey{pub: PublicKey{p: p}}
+func newPrivateKey(seed: *[32]byte, p: Parameters): *PrivateKey {
+	var k: int
+	var l: int
+	k, l = p.k, p.l
+	var priv = &PrivateKey{pub: PublicKey{p: p}}
 	priv.seed = *seed
-
-	ξ := sha3.NewShake256()
-	ξ.Write(seed[:])
-	ξ.Write([]byte{byte(k), byte(l)})
-	ρ, ρs := make([]byte, 32), make([]byte, 64)
-	ξ.Read(ρ)
-	ξ.Read(ρs)
-	ξ.Read(priv.k[:])
-
-	A := priv.a[:k*l]
-	computeMatrixA(A, ρ, p)
-
-	s1 := priv.s1[:l]
-	for r := range l {
-		s1[r] = ntt(sampleBoundedPoly(ρs, byte(r), p))
+	var xi = sha3.NewShake256()
+	xi.Write(seed[:])
+	xi.Write([]byte{byte(k), byte(l)})
+	var rho: []byte
+	var rhos: []byte
+	rho, rhos = make([]byte, 32), make([]byte, 64)
+	xi.Read(rho)
+	xi.Read(rhos)
+	xi.Read(priv.k[:])
+	var A = priv.a[:k*l]
+	computeMatrixA(A, rho, p)
+	var s1 = priv.s1[:l]
+	var r: int
+	for (r = range l) {
+		s1[r] = ntt(sampleBoundedPoly(rhos, byte(r), p))
 	}
-	s2 := priv.s2[:k]
-	for r := range k {
-		s2[r] = ntt(sampleBoundedPoly(ρs, byte(l+r), p))
+	var s2 = priv.s2[:k]
+	for (r = range k) {
+		s2[r] = ntt(sampleBoundedPoly(rhos, byte(l+r), p))
 	}
-
-	// ˆt = Â ∘ ŝ₁ + ŝ₂
-	tHat := make([]nttElement, k, maxK)
-	for i := range tHat {
-		tHat[i] = s2[i]
-		for j := range s1 {
-			tHat[i] = polyAdd(tHat[i], nttMul(A[i*l+j], s1[j]))
+	// t = NTT⁻¹(Â ∘ ŝ₁ + ŝ₂)
+	var t = make([]ringElement, k, maxK)
+	var i: int
+	for (i = range t) {
+		var tHat: wideNTTElement
+		// The bound starts at 2q².
+		nttWiden(&tHat, &s2[i])
+		var j: int
+		for (j = range s1) {
+			// Each nttMulAdd adds 4q² to the bound, for a total of
+			// 2q² + 4l * q² = 30q² < q * R.
+			nttMulAdd(&tHat, &A[i*l+j], &s1[j])
 		}
-	}
-	// t = NTT⁻¹(ˆt)
-	t := make([]ringElement, k, maxK)
-	for i := range tHat {
-		t[i] = inverseNTT(tHat[i])
+		t[i] = inverseNTT(nttReduce(&tHat))
 	}
 	// (t₁, _) = Power2Round(t)
 	// (_, ˆt₀) = NTT(Power2Round(t))
-	t1, t0 := make([][n]uint16, k, maxK), priv.t0[:k]
-	for i := range t {
-		var w ringElement
-		for j := range t[i] {
+	var t1: [][256]uint16
+	var t0: []nttElement
+	t1, t0 = make([][n]uint16, k, maxK), priv.t0[:k]
+	for (i = range t) {
+		var w: ringElement
+		var j: int
+		for (j = range t[i]) {
 			t1[i][j], w[j] = power2Round(t[i][j])
 		}
 		t0[i] = ntt(w)
 	}
-
-	pk := pkEncode(priv.pub.raw[:0], ρ, t1, p)
+	var pk = pkEncode(priv.pub.raw[:0], rho, t1, p)
 	priv.pub.tr = computePublicKeyHash(pk)
-	computeT1Hat(priv.t1[:k], t1) // NTT(t₁ ⋅ 2ᵈ)
-
 	return priv
 }
 
-func computeMatrixA(A []nttElement, ρ []byte, p parameters) {
-	k, l := p.k, p.l
-	for r := range k {
-		for s := range l {
-			A[r*l+s] = sampleNTT(ρ, byte(s), byte(r))
+/**
+ * computeMatrixA fills A so that A[r*l+s] is drawn from the XOF seeded with
+ * ρ, s, and r, sampling the underlying streams in parallel with
+ * sha3.ReadMulti.
+ *
+ * It implements ExpandA from FIPS 204.
+ */
+func computeMatrixA(A: []nttElement, rho: []byte, p: Parameters) {
+	var k: int
+	var l: int
+	k, l = p.k, p.l
+	// Compute up to four elements at a time in parallel.
+	for (len(A) > 0) {
+		var lanesCount = min(4, len(A))
+		var lanes: [4]*sha3.SHAKE
+		lanes[0] = sha3.NewShake128()
+		lanes[1] = sha3.NewShake128()
+		lanes[2] = sha3.NewShake128()
+		lanes[3] = sha3.NewShake128()
+		/**
+		 * Squeeze 5 blocks (each of 168 bytes, the rate of SHAKE-128) at once
+		 * from each lane, the minimum to draw 256 values, which is enough to
+		 * fill a full nttElement almost always due to the 2⁻¹⁰ rejection rate.
+		 */
+		var bufs: [4][5 * 168]byte
+		var outs: [4][]byte
+		var i: int
+		for (i = range lanesCount) {
+			// The index of A[i] in the full k×l matrix.
+			var m = k*l - len(A) + i
+			lanes[i].Write(rho)
+			lanes[i].Write([]byte{byte(m % l), byte(m / l)}) // s, r
+			outs[i] = bufs[i][:]
 		}
+		sha3.ReadMulti(lanes[:lanesCount], outs[:lanesCount])
+		for (i = range lanesCount) {
+			var a = &A[i]
+			var j = parseSampleNTT(a, 0, bufs[i][:])
+			/**
+			 * The probability of more than 24 rejections in 5 * 168 / 3 = 280
+			 * samples is less than 2⁻¹³², so it is less likely than a cosmic
+			 * ray flipping a CPU register while this for is evaluated.
+			 * Unfortunately, FIPS 204 still has a "shall" for at least 894
+			 * bytes of XOF output, so we have this unreachable, untestable code
+			 * sitting here, instead of a much more reasonable panic.
+			 */
+			for (j < n) {
+				lanes[i].Read(bufs[i][:168])
+				j = parseSampleNTT(a, j, bufs[i][:168])
+			}
+		}
+		A = A[lanesCount:]
 	}
 }
 
-func computePublicKeyHash(pk []byte) [64]byte {
-	H := sha3.NewShake256()
+func computePublicKeyHash(pk: []byte): [64]byte {
+	var H = sha3.NewShake256()
 	H.Write(pk)
-	var tr [64]byte
+	var tr: [64]byte
 	H.Read(tr[:])
 	return tr
 }
 
-func computeT1Hat(t1Hat []nttElement, t1 [][n]uint16) {
-	for i := range t1 {
-		var w ringElement
-		for j := range t1[i] {
+func computeT1Hat(t1Hat: []nttElement, t1: [][n]uint16) {
+	var i: int
+	for (i = range t1) {
+		var w: ringElement
+		var j: int
+		for (j = range t1[i]) {
 			// t₁ <= 2¹⁰ - 1
 			// t₁ ⋅ 2ᵈ <= 2ᵈ(2¹⁰ - 1) = 2²³ - 2¹³ < q = 2²³ - 2¹³ + 1
-			z, _ := fieldToMontgomery(uint32(t1[i][j]) << 13)
+			var z, _ = fieldToMontgomery(uint32(t1[i][j]) << 13)
 			w[j] = z
 		}
 		t1Hat[i] = ntt(w)
 	}
 }
 
-func pkEncode(buf []byte, ρ []byte, t1 [][n]uint16, p parameters) []byte {
-	pk := append(buf, ρ...)
-	for _, w := range t1[:p.k] {
+func pkEncode(buf: []byte, rho: []byte, t1: [][n]uint16, p: Parameters): []byte {
+	var pk = append(buf, rho...)
+	var w: [256]uint16
+	for (_, w = range t1[:p.k]) {
 		// Encode four at a time into 4 * 10 bits = 5 bytes.
-		for i := 0; i < n; i += 4 {
-			c0 := w[i]
-			c1 := w[i+1]
-			c2 := w[i+2]
-			c3 := w[i+3]
-			b0 := byte(c0 >> 0)
-			b1 := byte((c0 >> 8) | (c1 << 2))
-			b2 := byte((c1 >> 6) | (c2 << 4))
-			b3 := byte((c2 >> 4) | (c3 << 6))
-			b4 := byte(c3 >> 2)
+		var i: int
+		for (i = 0; i < n; i += 4) {
+			var c0 = w[i]
+			var c1 = w[i+1]
+			var c2 = w[i+2]
+			var c3 = w[i+3]
+			var b0 = byte(c0 >> 0)
+			var b1 = byte((c0 >> 8) | (c1 << 2))
+			var b2 = byte((c1 >> 6) | (c2 << 4))
+			var b3 = byte((c2 >> 4) | (c3 << 6))
+			var b4 = byte(c3 >> 2)
 			pk = append(pk, b0, b1, b2, b3, b4)
 		}
 	}
 	return pk
 }
 
-func pkDecode(pk []byte, t1 [][n]uint16, p parameters) (ρ []byte, err error) {
-	if len(pk) != pubKeySize(p) {
-		return nil, errInvalidPublicKeyLength
+func pkDecode(pk: []byte, t1: [][n]uint16, p: Parameters): (rho: []byte, err: error) {
+	if (len(pk) != pubKeySize(p)) {
+		return null, errInvalidPublicKeyLength
 	}
-	ρ, pk = pk[:32], pk[32:]
-	for r := range t1 {
+	rho, pk = pk[:32], pk[32:]
+	var r: int
+	for (r = range t1) {
 		// Decode four at a time from 4 * 10 bits = 5 bytes.
-		for i := 0; i < n; i += 4 {
-			b0, b1, b2, b3, b4 := pk[0], pk[1], pk[2], pk[3], pk[4]
+		var i: int
+		for (i = 0; i < n; i += 4) {
+			var b0: byte
+			var b1: byte
+			var b2: byte
+			var b3: byte
+			var b4: byte
+			b0, b1, b2, b3, b4 = pk[0], pk[1], pk[2], pk[3], pk[4]
 			t1[r][i+0] = uint16(b0>>0) | uint16(b1&0b0000_0011)<<8
 			t1[r][i+1] = uint16(b1>>2) | uint16(b2&0b0000_1111)<<6
 			t1[r][i+2] = uint16(b2>>4) | uint16(b3&0b0011_1111)<<4
@@ -292,28 +398,33 @@ func pkDecode(pk []byte, t1 [][n]uint16, p parameters) (ρ []byte, err error) {
 			pk = pk[5:]
 		}
 	}
-	return ρ, nil
+	return rho, null
 }
 
 var errInvalidPublicKeyLength = errors.New("mldsa: invalid public key length")
 
-func NewPublicKey44(pk []byte) (*PublicKey, error) {
+export NewPublicKey44
+
+func NewPublicKey44(pk: []byte): (pub: *PublicKey, err: error) {
 	return newPublicKey(&PublicKey{}, pk, params44)
 }
 
-func NewPublicKey65(pk []byte) (*PublicKey, error) {
+export NewPublicKey65
+
+func NewPublicKey65(pk: []byte): (pub: *PublicKey, err: error) {
 	return newPublicKey(&PublicKey{}, pk, params65)
 }
 
-func NewPublicKey87(pk []byte) (*PublicKey, error) {
+export NewPublicKey87
+
+func NewPublicKey87(pk: []byte): (pub: *PublicKey, err: error) {
 	return newPublicKey(&PublicKey{}, pk, params87)
 }
 
-func newPublicKey(pub *PublicKey, pk []byte, p parameters) (*PublicKey, error) {
-	if len(pk) != pubKeySize(p) {
-		return nil, errInvalidPublicKeyLength
+func newPublicKey(pub: *PublicKey, pk: []byte, p: Parameters): (pub2: *PublicKey, err: error) {
+	if (len(pk) != pubKeySize(p)) {
+		return null, errInvalidPublicKeyLength
 	}
-
 	/**
 	 * We don't precompute A and t1Hat here, because they would make the
 	 * PublicKey over 68KB. Unlike private keys, public keys are often used to
@@ -322,12 +433,10 @@ func newPublicKey(pub *PublicKey, pk []byte, p parameters) (*PublicKey, error) {
 	 * connection's PeerCertificates, so their size is more of a concern.
 	 * Instead, we compute A and t1Hat on demand in Verify.
 	 */
-
 	pub.p = p
 	copy(pub.raw[:], pk)
 	pub.tr = computePublicKeyHash(pk)
-
-	return pub, nil
+	return pub, null
 }
 
 var (
@@ -336,110 +445,132 @@ var (
 	errRandomLength      = errors.New("mldsa: invalid random length")
 )
 
-func Sign(priv *PrivateKey, msg []byte, context string) ([]byte, error) {
+export Sign
+
+func Sign(priv: *PrivateKey, msg: []byte, context: string): (sig: []byte, err: error) {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	var random [32]byte
+	var random: [32]byte
 	drbg.Read(random[:])
-	μ, err := computeMessageHash(priv.pub.tr[:], msg, context)
-	if err != nil {
-		return nil, err
+	var mu: [64]byte
+	mu, err = computeMessageHash(priv.pub.tr[:], msg, context)
+	if (err != null) {
+		return null, err
 	}
-	return signInternal(priv, &μ, &random), nil
+	return signInternal(priv, &mu, &random), null
 }
 
-func SignDeterministic(priv *PrivateKey, msg []byte, context string) ([]byte, error) {
+export SignDeterministic
+
+func SignDeterministic(priv: *PrivateKey, msg: []byte, context: string): (sig: []byte, err: error) {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	var random [32]byte
-	μ, err := computeMessageHash(priv.pub.tr[:], msg, context)
-	if err != nil {
-		return nil, err
+	var random: [32]byte
+	var mu: [64]byte
+	mu, err = computeMessageHash(priv.pub.tr[:], msg, context)
+	if (err != null) {
+		return null, err
 	}
-	return signInternal(priv, &μ, &random), nil
+	return signInternal(priv, &mu, &random), null
 }
 
-func TestingOnlySignWithRandom(priv *PrivateKey, msg []byte, context string, random []byte) ([]byte, error) {
+export TestingOnlySignWithRandom
+
+func TestingOnlySignWithRandom(priv: *PrivateKey, msg: []byte, context: string, random: []byte): (sig: []byte, err: error) {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	μ, err := computeMessageHash(priv.pub.tr[:], msg, context)
-	if err != nil {
-		return nil, err
+	var mu: [64]byte
+	mu, err = computeMessageHash(priv.pub.tr[:], msg, context)
+	if (err != null) {
+		return null, err
 	}
-	if len(random) != 32 {
-		return nil, errRandomLength
+	if (len(random) != 32) {
+		return null, errRandomLength
 	}
-	return signInternal(priv, &μ, (*[32]byte)(random)), nil
+	return signInternal(priv, &mu, (*[32]byte)(random)), null
 }
 
-func SignExternalMu(priv *PrivateKey, μ []byte) ([]byte, error) {
+export SignExternalMu
+
+func SignExternalMu(priv: *PrivateKey, mu: []byte): (sig: []byte, err: error) {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	var random [32]byte
+	var random: [32]byte
 	drbg.Read(random[:])
-	if len(μ) != 64 {
-		return nil, errMessageHashLength
+	if (len(mu) != 64) {
+		return null, errMessageHashLength
 	}
-	return signInternal(priv, (*[64]byte)(μ), &random), nil
+	return signInternal(priv, (*[64]byte)(mu), &random), null
 }
 
-func SignExternalMuDeterministic(priv *PrivateKey, μ []byte) ([]byte, error) {
+export SignExternalMuDeterministic
+
+func SignExternalMuDeterministic(priv: *PrivateKey, mu: []byte): (sig: []byte, err: error) {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	var random [32]byte
-	if len(μ) != 64 {
-		return nil, errMessageHashLength
+	var random: [32]byte
+	if (len(mu) != 64) {
+		return null, errMessageHashLength
 	}
-	return signInternal(priv, (*[64]byte)(μ), &random), nil
+	return signInternal(priv, (*[64]byte)(mu), &random), null
 }
 
-func TestingOnlySignExternalMuWithRandom(priv *PrivateKey, μ []byte, random []byte) ([]byte, error) {
+export TestingOnlySignExternalMuWithRandom
+
+func TestingOnlySignExternalMuWithRandom(priv: *PrivateKey, mu: []byte, random: []byte): (sig: []byte, err: error) {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	if len(μ) != 64 {
-		return nil, errMessageHashLength
+	if (len(mu) != 64) {
+		return null, errMessageHashLength
 	}
-	if len(random) != 32 {
-		return nil, errRandomLength
+	if (len(random) != 32) {
+		return null, errRandomLength
 	}
-	return signInternal(priv, (*[64]byte)(μ), (*[32]byte)(random)), nil
+	return signInternal(priv, (*[64]byte)(mu), (*[32]byte)(random)), null
 }
 
-func computeMessageHash(tr []byte, msg []byte, context string) ([64]byte, error) {
-	if len(context) > 255 {
+func computeMessageHash(tr: []byte, msg: []byte, context: string): (out: [64]byte, err: error) {
+	if (len(context) > 255) {
 		return [64]byte{}, errContextTooLong
 	}
-	H := sha3.NewShake256()
+	var H = sha3.NewShake256()
 	H.Write(tr)
 	H.Write([]byte{0}) // ML-DSA / HashML-DSA domain separator
 	H.Write([]byte{byte(len(context))})
 	H.Write([]byte(context))
 	H.Write(msg)
-	var μ [64]byte
-	H.Read(μ[:])
-	return μ, nil
+	var mu: [64]byte
+	H.Read(mu[:])
+	return mu, null
 }
 
-func signInternal(priv *PrivateKey, μ *[64]byte, random *[32]byte) []byte {
-	p, k, l := priv.pub.p, priv.pub.p.k, priv.pub.p.l
-	A, s1, s2, t0 := priv.a[:k*l], priv.s1[:l], priv.s2[:k], priv.t0[:k]
-
-	β := p.τ * p.η
-	γ1 := uint32(1 << p.γ1)
-	γ1β := γ1 - uint32(β)
-	γ2 := (q - 1) / uint32(p.γ2)
-	γ2β := γ2 - uint32(β)
-
-	H := sha3.NewShake256()
+func signInternal(priv: *PrivateKey, mu: *[64]byte, random: *[32]byte): []byte {
+	var p: Parameters
+	var k: int
+	var l: int
+	p, k, l = priv.pub.p, priv.pub.p.k, priv.pub.p.l
+	var A: []nttElement
+	var s1: []nttElement
+	var s2: []nttElement
+	var t0: []nttElement
+	A, s1, s2, t0 = priv.a[:k*l], priv.s1[:l], priv.s2[:k], priv.t0[:k]
+	var beta = p.tau * p.eta
+	var gamma1 = uint32(1 << p.gamma1)
+	var gamma1Beta = gamma1 - uint32(beta)
+	var gamma2 = (q - 1) / uint32(p.gamma2)
+	var gamma2Beta = gamma2 - uint32(beta)
+	var H = sha3.NewShake256()
 	H.Write(priv.k[:])
 	H.Write(random[:])
-	H.Write(μ[:])
-	nonce := make([]byte, 64)
+	H.Write(mu[:])
+	var nonce = make([]byte, 64)
 	H.Read(nonce)
-
-	κ := 0
-sign:
-	for {
+	var kappa = 0
+	// Migration note: the labeled continue of the rejection sampling
+	// loop is a rejected flag, as native Gecko has no labels. The
+	// stages after a rejection are skipped, as with the label.
+	for () {
+		var rejected = false
 		/**
 		 * Main rejection sampling loop. Note that leaking rejected signatures
 		 * leaks information about the private key. However, as explained in
@@ -448,110 +579,131 @@ sign:
 		 * check causes the rejection and which coefficient failed the check
 		 * (but not the value or sign of the coefficient).
 		 */
-
-		y := make([]ringElement, l, maxL)
-		for r := range y {
-			counter := make([]byte, 2)
-			byteorder.LEPutUint16(counter, uint16(κ))
-			κ++
-
-			H.Reset()
-			H.Write(nonce)
-			H.Write(counter)
-			v := make([]byte, (p.γ1+1)*n/8, (maxγ1+1)*n/8)
-			H.Read(v)
-
-			y[r] = bitUnpack(v, p)
+		// y[r] is drawn from the XOF seeded with ρ″ (the nonce) and κ+r.
+		// This implements ExpandMask from FIPS 204.
+		var y = make([]ringElement, l, maxL)
+		var lanes: [maxL]*sha3.SHAKE
+		lanes[0] = sha3.NewShake256()
+		lanes[1] = sha3.NewShake256()
+		lanes[2] = sha3.NewShake256()
+		lanes[3] = sha3.NewShake256()
+		lanes[4] = sha3.NewShake256()
+		lanes[5] = sha3.NewShake256()
+		lanes[6] = sha3.NewShake256()
+		// Squeeze the whole (γ₁+1)·n-bit mask at once from each lane.
+		var bufs: [maxL][(maxGamma1 + 1) * n / 8]byte
+		var outs: [maxL][]byte
+		var vLen = (p.gamma1 + 1) * n / 8
+		var r: int
+		for (r = range y) {
+			var counter = make([]byte, 2)
+			byteorder.LEPutUint16(counter, uint16(kappa))
+			kappa++
+			lanes[r].Write(nonce)
+			lanes[r].Write(counter[:])
+			outs[r] = bufs[r][:vLen]
 		}
-
+		sha3.ReadMulti(lanes[:len(y)], outs[:len(y)])
+		for (r = range y) {
+			y[r] = bitUnpack(outs[r], p)
+		}
 		// w = NTT⁻¹(Â ∘ NTT(y))
-		yHat := make([]nttElement, l, maxL)
-		for i := range y {
+		var yHat = make([]nttElement, l, maxL)
+		var i: int
+		for (i = range y) {
 			yHat[i] = ntt(y[i])
 		}
-		w := make([]ringElement, k, maxK)
-		for i := range w {
-			var wHat nttElement
-			for j := range l {
-				wHat = polyAdd(wHat, nttMul(A[i*l+j], yHat[j]))
+		var w = make([]ringElement, k, maxK)
+		for (i = range w) {
+			var wHat: wideNTTElement
+			var j: int
+			for (j = range l) {
+				// Each nttMulAdd adds 4q² to the bound, for a total of
+				// 4l * q² = 28q² < q * R.
+				nttMulAdd(&wHat, &A[i*l+j], &yHat[j])
 			}
-			w[i] = inverseNTT(wHat)
+			w[i] = inverseNTT(nttReduce(&wHat))
 		}
-
 		H.Reset()
-		H.Write(μ[:])
-		for i := range w {
+		H.Write(mu[:])
+		for (i = range w) {
 			w1Encode(H, highBits(w[i], p), p)
 		}
-		ch := make([]byte, p.λ/4, maxλ/4)
+		var ch = make([]byte, p.lambda/4, maxLambda/4)
 		H.Read(ch)
-
 		// sampleInBall is not constant time, but see comment above about
 		// leaking rejected ch values being acceptable.
-		c := ntt(sampleInBall(ch, p))
-
-		cs1 := make([]ringElement, l, maxL)
-		for i := range cs1 {
-			cs1[i] = inverseNTT(nttMul(c, s1[i]))
-		}
-		cs2 := make([]ringElement, k, maxK)
-		for i := range cs2 {
-			cs2[i] = inverseNTT(nttMul(c, s2[i]))
-		}
-
-		z := make([]ringElement, l, maxL)
-		for i := range y {
-			z[i] = polyAdd(y[i], cs1[i])
-
+		var c = ntt(sampleInBall(ch, p))
+		var z = make([]ringElement, l, maxL)
+		for (i = range z) {
+			var cs1 = inverseNTT(nttMul(c, s1[i]))
+			z[i] = polyAdd(y[i], cs1)
 			// Reject if ||z||∞ ≥ γ1 − β
-			if coefficientsExceedBound(z[i], γ1β) {
-				if testingOnlyRejectionReason != nil {
+			if (coefficientsExceedBound(z[i], gamma1Beta)) {
+				if (testingOnlyRejectionReason != null) {
 					testingOnlyRejectionReason("z")
 				}
-				continue sign
+				rejected = true
+				break
 			}
 		}
-
-		for i := range w {
-			r0 := polySub(w[i], cs2[i])
-
+		var cs2: []ringElement
+		if (!rejected) {
+			cs2 = make([]ringElement, k, maxK)
+		}
+		for (i = range w) {
+			if (rejected) {
+				break
+			}
+			cs2[i] = inverseNTT(nttMul(c, s2[i]))
+			var r0 = polySub(w[i], cs2[i])
 			// Reject if ||LowBits(r0)||∞ ≥ γ2 − β
-			if lowBitsExceedBound(r0, γ2β, p) {
-				if testingOnlyRejectionReason != nil {
+			if (lowBitsExceedBound(r0, gamma2Beta, p)) {
+				if (testingOnlyRejectionReason != null) {
 					testingOnlyRejectionReason("r0")
 				}
-				continue sign
+				rejected = true
+				break
 			}
 		}
-
-		ct0 := make([]ringElement, k, maxK)
-		for i := range ct0 {
+		var ct0: []ringElement
+		if (!rejected) {
+			ct0 = make([]ringElement, k, maxK)
+		}
+		for (i = range ct0) {
 			ct0[i] = inverseNTT(nttMul(c, t0[i]))
-
 			// Reject if ||ct0||∞ ≥ γ2
-			if coefficientsExceedBound(ct0[i], γ2) {
-				if testingOnlyRejectionReason != nil {
+			if (coefficientsExceedBound(ct0[i], gamma2)) {
+				if (testingOnlyRejectionReason != null) {
 					testingOnlyRejectionReason("ct0")
 				}
-				continue sign
+				rejected = true
+				break
 			}
 		}
-
-		count1s := 0
-		h := make([][n]byte, k, maxK)
-		for i := range w {
-			var count int
+		var count1s = 0
+		var h: [][n]byte
+		if (!rejected) {
+			h = make([][n]byte, k, maxK)
+		}
+		for (i = range w) {
+			if (rejected) {
+				break
+			}
+			var count: int
 			h[i], count = makeHint(ct0[i], w[i], cs2[i], p)
 			count1s += count
 		}
 		// Reject if number of hints > ω
-		if count1s > p.ω {
-			if testingOnlyRejectionReason != nil {
+		if (count1s > p.omega) {
+			if (testingOnlyRejectionReason != null) {
 				testingOnlyRejectionReason("h")
 			}
-			continue sign
+			rejected = true
 		}
-
+		if (rejected) {
+			continue
+		}
 		return sigEncode(ch, z, h, p)
 	}
 }
@@ -561,70 +713,81 @@ sign:
  * paths are covered. If not nil, it is called with a string describing the
  * reason for rejection: "z", "r0", "ct0", or "h".
  */
-var testingOnlyRejectionReason func(reason string)
+var testingOnlyRejectionReason: func(reason: string)
 
 // w1Encode implements w1Encode from FIPS 204, writing directly into H.
-func w1Encode(H *sha3.SHAKE, w [n]byte, p parameters) {
-	switch p.γ2 {
-	case 32:
+func w1Encode(H: *sha3.SHAKE, w: [n]byte, p: Parameters) {
+	switch (p.gamma2) {
+	case 32: {
 		// Coefficients are <= (q − 1)/(2γ2) − 1 = 15, four bits each.
-		buf := make([]byte, 4*n/8)
-		for i := 0; i < n; i += 2 {
-			b0 := w[i]
-			b1 := w[i+1]
+		var buf = make([]byte, 4*n/8)
+		var i: int
+		for (i = 0; i < n; i += 2) {
+			var b0 = w[i]
+			var b1 = w[i+1]
 			buf[i/2] = b0 | b1<<4
 		}
 		H.Write(buf)
-	case 88:
+	}
+	case 88: {
 		// Coefficients are <= (q − 1)/(2γ2) − 1 = 43, six bits each.
-		buf := make([]byte, 6*n/8)
-		for i := 0; i < n; i += 4 {
-			b0 := w[i]
-			b1 := w[i+1]
-			b2 := w[i+2]
-			b3 := w[i+3]
+		var buf = make([]byte, 6*n/8)
+		var i: int
+		for (i = 0; i < n; i += 4) {
+			var b0 = w[i]
+			var b1 = w[i+1]
+			var b2 = w[i+2]
+			var b3 = w[i+3]
 			buf[3*i/4+0] = (b0 >> 0) | (b1 << 6)
 			buf[3*i/4+1] = (b1 >> 2) | (b2 << 4)
 			buf[3*i/4+2] = (b2 >> 4) | (b3 << 2)
 		}
 		H.Write(buf)
-	default:
+	}
+	default: {
 		panic("mldsa: internal error: unsupported γ2")
+	}
 	}
 }
 
-func coefficientsExceedBound(w ringElement, bound uint32) bool {
+func coefficientsExceedBound(w: ringElement, bound: uint32): boolean {
 	/**
 	 * If this function appears in profiles, it might be possible to deduplicate
 	 * the work of fieldFromMontgomery inside fieldInfinityNorm with the
 	 * subsequent encoding of w.
 	 */
-	for i := range w {
-		if fieldInfinityNorm(w[i]) >= bound {
+	var i: int
+	for (i = range w) {
+		if (fieldInfinityNorm(w[i]) >= bound) {
 			return true
 		}
 	}
 	return false
 }
 
-func lowBitsExceedBound(w ringElement, bound uint32, p parameters) bool {
-	switch p.γ2 {
-	case 32:
-		for i := range w {
-			_, r0 := decompose32(w[i])
-			if constantTimeAbs(r0) >= bound {
+func lowBitsExceedBound(w: ringElement, bound: uint32, p: Parameters): boolean {
+	switch (p.gamma2) {
+	case 32: {
+		var i: int
+		for (i = range w) {
+			var _, r0 = decompose32(w[i])
+			if (constantTimeAbs(r0) >= bound) {
 				return true
 			}
 		}
-	case 88:
-		for i := range w {
-			_, r0 := decompose88(w[i])
-			if constantTimeAbs(r0) >= bound {
+	}
+	case 88: {
+		var i: int
+		for (i = range w) {
+			var _, r0 = decompose88(w[i])
+			if (constantTimeAbs(r0) >= bound) {
 				return true
 			}
 		}
-	default:
+	}
+	default: {
 		panic("mldsa: internal error: unsupported γ2")
+	}
 	}
 	return false
 }
@@ -638,159 +801,173 @@ var (
 	errInvalidSignatureHintExtraIndices = errors.New("mldsa: invalid signature encoding")
 )
 
-func Verify(pub *PublicKey, msg, sig []byte, context string) error {
+export Verify
+
+func Verify(pub: *PublicKey, msg: []byte, sig: []byte, context: string): error {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	μ, err := computeMessageHash(pub.tr[:], msg, context)
-	if err != nil {
+	var mu, err = computeMessageHash(pub.tr[:], msg, context)
+	if (err != null) {
 		return err
 	}
-	return verifyInternal(pub, &μ, sig)
+	return verifyInternal(pub, &mu, sig)
 }
 
-func VerifyExternalMu(pub *PublicKey, μ []byte, sig []byte) error {
+export VerifyExternalMu
+
+func VerifyExternalMu(pub: *PublicKey, mu: []byte, sig: []byte): error {
 	fipsSelfTest()
 	fips140.RecordApproved()
-	if len(μ) != 64 {
+	if (len(mu) != 64) {
 		return errMessageHashLength
 	}
-	return verifyInternal(pub, (*[64]byte)(μ), sig)
+	return verifyInternal(pub, (*[64]byte)(mu), sig)
 }
 
-func verifyInternal(pub *PublicKey, μ *[64]byte, sig []byte) error {
-	p, k, l := pub.p, pub.p.k, pub.p.l
-
-	β := p.τ * p.η
-	γ1 := uint32(1 << p.γ1)
-	γ1β := γ1 - uint32(β)
-
-	t1 := make([][n]uint16, k, maxK)
-	ρ, err := pkDecode(pub.raw[:pubKeySize(pub.p)], t1, p)
-	if err != nil {
+func verifyInternal(pub: *PublicKey, mu: *[64]byte, sig: []byte): error {
+	var p: Parameters
+	var k: int
+	var l: int
+	p, k, l = pub.p, pub.p.k, pub.p.l
+	var beta = p.tau * p.eta
+	var gamma1 = uint32(1 << p.gamma1)
+	var gamma1Beta = gamma1 - uint32(beta)
+	var t1 = make([][n]uint16, k, maxK)
+	var rho, err = pkDecode(pub.raw[:pubKeySize(pub.p)], t1, p)
+	if (err != null) {
 		return err
 	}
-	A := make([]nttElement, k*l, maxK*maxL)
-	computeMatrixA(A, ρ, p)
-	t1Hat := make([]nttElement, k, maxK)
+	var A = make([]nttElement, k*l, maxK*maxL)
+	computeMatrixA(A, rho, p)
+	var t1Hat = make([]nttElement, k, maxK)
 	computeT1Hat(t1Hat, t1) // NTT(t₁ ⋅ 2ᵈ)
-
-	z := make([]ringElement, l, maxL)
-	h := make([][n]byte, k, maxK)
-	ch, err := sigDecode(sig, z, h, p)
-	if err != nil {
+	var z = make([]ringElement, l, maxL)
+	var h = make([][n]byte, k, maxK)
+	var ch: []byte
+	ch, err = sigDecode(sig, z, h, p)
+	if (err != null) {
 		return err
 	}
-
-	c := ntt(sampleInBall(ch, p))
-
+	var c = ntt(sampleInBall(ch, p))
 	// w = Â ∘ NTT(z) − NTT(c) ∘ NTT(t₁ ⋅ 2ᵈ)
-	zHat := make([]nttElement, l, maxL)
-	for i := range zHat {
+	var zHat = make([]nttElement, l, maxL)
+	var i: int
+	for (i = range zHat) {
 		zHat[i] = ntt(z[i])
 	}
-	w := make([]ringElement, k, maxK)
-	for i := range w {
-		var wHat nttElement
-		for j := range l {
-			wHat = polyAdd(wHat, nttMul(A[i*l+j], zHat[j]))
+	var w = make([]ringElement, k, maxK)
+	for (i = range w) {
+		var wHat: wideNTTElement
+		var j: int
+		for (j = range l) {
+			// Each nttMulAdd adds 4q² to the bound: 4l * q² = 28q².
+			nttMulAdd(&wHat, &A[i*l+j], &zHat[j])
 		}
-		wHat = polySub(wHat, nttMul(c, t1Hat[i]))
-		w[i] = inverseNTT(wHat)
+		// nttMulSub adds 4q² to the bound, for a total of
+		// 28q² + 4q² = 32q² < q * R.
+		nttMulSub(&wHat, &c, &t1Hat[i])
+		w[i] = inverseNTT(nttReduce(&wHat))
 	}
-
 	// Use hints h to compute w₁ from w(approx).
-	w1 := make([][n]byte, k, maxK)
-	for i := range w {
+	var w1 = make([][n]byte, k, maxK)
+	for (i = range w) {
 		w1[i] = useHint(w[i], h[i], p)
 	}
-
-	H := sha3.NewShake256()
-	H.Write(μ[:])
-	for i := range w {
+	var H = sha3.NewShake256()
+	H.Write(mu[:])
+	for (i = range w) {
 		w1Encode(H, w1[i], p)
 	}
-	computedCH := make([]byte, p.λ/4, maxλ/4)
+	var computedCH = make([]byte, p.lambda/4, maxLambda/4)
 	H.Read(computedCH)
-
-	for i := range z {
-		if coefficientsExceedBound(z[i], γ1β) {
+	for (i = range z) {
+		if (coefficientsExceedBound(z[i], gamma1Beta)) {
 			return errInvalidSignatureCoeffBounds
 		}
 	}
-
-	if !bytes.Equal(ch, computedCH) {
+	if (!bytes.Equal(ch, computedCH)) {
 		return errInvalidSignatureChallenge
 	}
-
-	return nil
+	return null
 }
 
-func sigEncode(ch []byte, z []ringElement, h [][n]byte, p parameters) []byte {
-	sig := make([]byte, 0, sigSize(p))
+func sigEncode(ch: []byte, z: []ringElement, h: [][n]byte, p: Parameters): []byte {
+	var sig = make([]byte, 0, sigSize(p))
 	sig = append(sig, ch...)
-	for i := range z {
+	var i: int
+	for (i = range z) {
 		sig = bitPack(sig, z[i], p)
 	}
 	sig = hintEncode(sig, h, p)
 	return sig
 }
 
-func sigDecode(sig []byte, z []ringElement, h [][n]byte, p parameters) (ch []byte, err error) {
-	if len(sig) != sigSize(p) {
-		return nil, errInvalidSignatureLength
+func sigDecode(sig: []byte, z: []ringElement, h: [][n]byte, p: Parameters): (ch: []byte, err: error) {
+	if (len(sig) != sigSize(p)) {
+		return null, errInvalidSignatureLength
 	}
-	ch, sig = sig[:p.λ/4], sig[p.λ/4:]
-	for i := range z {
-		length := (p.γ1 + 1) * n / 8
+	ch, sig = sig[:p.lambda/4], sig[p.lambda/4:]
+	var i: int
+	for (i = range z) {
+		var length = (p.gamma1 + 1) * n / 8
 		z[i] = bitUnpack(sig[:length], p)
 		sig = sig[length:]
 	}
-	if err := hintDecode(sig, h, p); err != nil {
-		return nil, err
+	err = hintDecode(sig, h, p)
+	if (err != null) {
+		return null, err
 	}
-	return ch, nil
+	return ch, null
 }
 
-func hintEncode(buf []byte, h [][n]byte, p parameters) []byte {
-	ω, k := p.ω, p.k
-	out, y := sliceForAppend(buf, ω+k)
-	var idx byte
-	for i := range k {
-		for j := range n {
-			if h[i][j] != 0 {
+func hintEncode(buf: []byte, h: [][n]byte, p: Parameters): []byte {
+	var omega: int
+	var k: int
+	omega, k = p.omega, p.k
+	var out, y = sliceForAppend(buf, omega+k)
+	var idx: byte
+	var i: int
+	for (i = range k) {
+		var j: int
+		for (j = range n) {
+			if (h[i][j] != 0) {
 				y[idx] = byte(j)
 				idx++
 			}
 		}
-		y[ω+i] = idx
+		y[omega+i] = idx
 	}
 	return out
 }
 
-func hintDecode(y []byte, h [][n]byte, p parameters) error {
-	ω, k := p.ω, p.k
-	if len(y) != ω+k {
+func hintDecode(y: []byte, h: [][n]byte, p: Parameters): error {
+	var omega: int
+	var k: int
+	omega, k = p.omega, p.k
+	if (len(y) != omega+k) {
 		return errors.New("mldsa: internal error: invalid signature hint length")
 	}
-	var idx byte
-	for i := range k {
-		limit := y[ω+i]
-		if limit < idx || limit > byte(ω) {
+	var idx: byte
+	var i: int
+	for (i = range k) {
+		var limit = y[omega+i]
+		if (limit < idx || limit > byte(omega)) {
 			return errInvalidSignatureHintLimits
 		}
-		first := idx
-		for idx < limit {
-			if idx > first && y[idx-1] >= y[idx] {
+		var first = idx
+		for (idx < limit) {
+			if (idx > first && y[idx-1] >= y[idx]) {
 				return errInvalidSignatureHintIndexOrder
 			}
 			h[i][y[idx]] = 1
 			idx++
 		}
 	}
-	for i := idx; i < byte(ω); i++ {
-		if y[i] != 0 {
+	var i2: byte
+	for (i2 = idx; i2 < byte(omega); i2++) {
+		if (y[i2] != 0) {
 			return errInvalidSignatureHintExtraIndices
 		}
 	}
-	return nil
+	return null
 }

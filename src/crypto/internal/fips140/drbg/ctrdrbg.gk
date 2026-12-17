@@ -1,16 +1,13 @@
 // Copyright 2024 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package drbg
 
-import (
-	"crypto/internal/fips140"
-	"crypto/internal/fips140/aes"
-	"crypto/internal/fips140/subtle"
-	"crypto/internal/fips140deps/byteorder"
-	"math/bits"
-)
+import fips140 from "crypto/internal/fips140"
+import aes from "crypto/internal/fips140/aes"
+import subtle from "crypto/internal/fips140/subtle"
+import byteorder from "crypto/internal/fips140deps/byteorder"
+import bits from "math/bits"
 
 /**
  * Counter is an SP 800-90A Rev. 1 CTR_DRBG instantiated with AES-256.
@@ -31,12 +28,20 @@ import (
  * function, or personalization strings which are necessary for safely using
  * this DRBG for generic purposes without leaking sensitive values.
  */
-type Counter struct {
-	// c is instantiated with K as the key and V as the counter.
-	c aes.CTR
+// Migration note: array types with a named length have no native
+// Gecko spelling in expression position (composite literals, new,
+// and conversions), so those go through these aliases, which are
+// identical to the array types used in the signatures.
+type seedArray = [SeedSize]byte
+type aesBlockArray = [aes.BlockSize]byte
 
-	reseedCounter uint64
+interface Counter {
+	// c is instantiated with K as the key and V as the counter.
+	c: aes.CTR
+	reseedCounter: uint64
 }
+
+export Counter
 
 const (
 	keySize        = 256 / 8
@@ -45,82 +50,82 @@ const (
 	maxRequestSize = (1 << 19) / 8
 )
 
-func NewCounter(entropy *[SeedSize]byte) *Counter {
+export SeedSize
+
+export NewCounter
+
+func NewCounter(entropy: *[SeedSize]byte): *Counter {
 	// CTR_DRBG_Instantiate_algorithm, per Section 10.2.1.3.1.
 	fips140.RecordApproved()
-
-	K := make([]byte, keySize)
-	V := make([]byte, aes.BlockSize)
-
+	var K = make([]byte, keySize)
+	var V = make([]byte, aes.BlockSize)
 	// V starts at 0, but is incremented in CTR_DRBG_Update before each use,
 	// unlike AES-CTR where it is incremented after each use.
 	V[len(V)-1] = 1
-
-	cipher, err := aes.New(K)
-	if err != nil {
+	var cipher, err = aes.New(K)
+	if (err != null) {
 		panic(err)
 	}
-
-	c := &Counter{}
+	var c = &Counter{}
 	c.c = *aes.NewCTR(cipher, V)
 	c.update(entropy)
 	c.reseedCounter = 1
 	return c
 }
 
-func (c *Counter) update(seed *[SeedSize]byte) {
+func (c: *Counter) update(seed: *[SeedSize]byte) {
 	// CTR_DRBG_Update, per Section 10.2.1.2.
-
-	temp := make([]byte, SeedSize)
+	var temp = make([]byte, SeedSize)
 	c.c.XORKeyStream(temp, seed[:])
-	K := temp[:keySize]
-	V := temp[keySize:]
-
+	var K = temp[:keySize]
+	var V = temp[keySize:]
 	// Again, we pre-increment V, like in NewCounter.
-	increment((*[aes.BlockSize]byte)(V))
-
-	cipher, err := aes.New(K)
-	if err != nil {
+	increment((*aesBlockArray)(V))
+	var cipher, err = aes.New(K)
+	if (err != null) {
 		panic(err)
 	}
 	c.c = *aes.NewCTR(cipher, V)
+	clear(temp)
 }
 
-func increment(v *[aes.BlockSize]byte) {
-	hi := byteorder.BEUint64(v[:8])
-	lo := byteorder.BEUint64(v[8:])
-	lo, c := bits.Add64(lo, 1, 0)
+func increment(v: *[aes.BlockSize]byte) {
+	var hi = byteorder.BEUint64(v[:8])
+	var lo = byteorder.BEUint64(v[8:])
+	var c: uint64
+	lo, c = bits.Add64(lo, 1, 0)
 	hi, _ = bits.Add64(hi, 0, c)
 	byteorder.BEPutUint64(v[:8], hi)
 	byteorder.BEPutUint64(v[8:], lo)
 }
 
-func (c *Counter) Reseed(entropy, additionalInput *[SeedSize]byte) {
+export Reseed
+
+func (c: *Counter) Reseed(entropy: *[SeedSize]byte, additionalInput: *[SeedSize]byte) {
 	// CTR_DRBG_Reseed_algorithm, per Section 10.2.1.4.1.
 	fips140.RecordApproved()
-
-	var seed [SeedSize]byte
+	var seed: [SeedSize]byte
 	subtle.XORBytes(seed[:], entropy[:], additionalInput[:])
 	c.update(&seed)
 	c.reseedCounter = 1
+	clear(seed[:])
 }
 
 // Generate produces at most maxRequestSize bytes of random data in out.
-func (c *Counter) Generate(out []byte, additionalInput *[SeedSize]byte) (reseedRequired bool) {
+export Generate
+
+func (c: *Counter) Generate(out: []byte, additionalInput: *[SeedSize]byte): (reseedRequired: boolean) {
 	// CTR_DRBG_Generate_algorithm, per Section 10.2.1.5.1.
 	fips140.RecordApproved()
-
-	if len(out) > maxRequestSize {
+	if (len(out) > maxRequestSize) {
 		panic("crypto/drbg: internal error: request size exceeds maximum")
 	}
-
 	// Step 1.
-	if c.reseedCounter > reseedInterval {
+	if (c.reseedCounter > reseedInterval) {
 		return true
 	}
-
 	// Step 2.
-	if additionalInput != nil {
+	if (additionalInput != null) {
 		c.update(additionalInput)
 	} else {
 		/**
@@ -128,20 +133,16 @@ func (c *Counter) Generate(out []byte, additionalInput *[SeedSize]byte) (reseedR
 		 * skipped, but the additional input is replaced with an all-zero string
 		 * for the second CTR_DRBG_Update.
 		 */
-		additionalInput = new([SeedSize]byte)
+		additionalInput = new(seedArray)
 	}
-
 	// Steps 3-5.
 	clear(out)
 	c.c.XORKeyStream(out, out)
 	aes.RoundToBlock(&c.c)
-
 	// Step 6.
 	c.update(additionalInput)
-
 	// Step 7.
 	c.reseedCounter++
-
 	// Step 8.
 	return false
 }

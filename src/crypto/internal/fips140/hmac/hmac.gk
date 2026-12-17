@@ -9,11 +9,9 @@
  */
 package hmac
 
-import (
-	"crypto/internal/fips140"
-	"errors"
-	"hash"
-)
+import fips140 from "crypto/internal/fips140"
+import errors from "errors"
+import hash from "hash"
 
 /**
  * key is zero padded to the block size of the hash function
@@ -28,45 +26,48 @@ import (
  * avoid a dependency on the encoding package.
  */
 type marshalable interface {
-	MarshalBinary() ([]byte, error)
-	UnmarshalBinary([]byte) error
+	MarshalBinary(): (out: []byte, err: error)
+	UnmarshalBinary(data: []byte): error
 }
 
-type HMAC struct {
+interface HMAC {
 	// opad and ipad may share underlying storage with HMAC clones.
-	opad, ipad   []byte
-	outer, inner hash.Hash
-
+	opad: []byte
+	ipad: []byte
+	outer: hash.Hash
+	inner: hash.Hash
 	/**
 	 * If marshaled is true, then opad and ipad do not contain a padded
 	 * copy of the key, but rather the marshaled state of outer/inner after
 	 * opad/ipad has been fed into it.
 	 */
-	marshaled bool
-
+	marshaled: boolean
 	// forHKDF and keyLen are stored to inform the service indicator decision.
-	forHKDF bool
-	keyLen  int
+	forHKDF: boolean
+	keyLen: int
 }
 
-func (h *HMAC) Sum(in []byte) []byte {
+export HMAC
+
+export Sum
+
+func (h: *HMAC) Sum(in: []byte): []byte {
 	/**
 	 * Per FIPS 140-3 IG C.M, key lengths below 112 bits are only allowed for
 	 * legacy use (i.e. verification only) and we don't support that. However,
 	 * HKDF-Extract uses the HMAC key for the salt, which is allowed to be shorter.
 	 */
-	if h.keyLen < 112/8 && !h.forHKDF {
+	if (h.keyLen < 112/8 && !h.forHKDF) {
 		fips140.RecordNonApproved()
 	}
-	if !fips140.ApprovedHash(h.inner) {
+	if (!fips140.ApprovedHash(h.inner)) {
 		fips140.RecordNonApproved()
 	}
-
-	origLen := len(in)
+	var origLen = len(in)
 	in = h.inner.Sum(in)
-
-	if h.marshaled {
-		if err := h.outer.(marshalable).UnmarshalBinary(h.opad); err != nil {
+	if (h.marshaled) {
+		var err = h.outer.(marshalable).UnmarshalBinary(h.opad)
+		if (err != null) {
 			panic(err)
 		}
 	} else {
@@ -77,24 +78,36 @@ func (h *HMAC) Sum(in []byte) []byte {
 	return h.outer.Sum(in[:origLen])
 }
 
-func (h *HMAC) Write(p []byte) (n int, err error) {
+export Write
+
+func (h: *HMAC) Write(p: []byte): (n: int, err: error) {
 	return h.inner.Write(p)
 }
 
-func (h *HMAC) Size() int      { return h.outer.Size() }
-func (h *HMAC) BlockSize() int { return h.inner.BlockSize() }
+export Size
 
-func (h *HMAC) Reset() {
-	if h.marshaled {
-		if err := h.inner.(marshalable).UnmarshalBinary(h.ipad); err != nil {
+func (h: *HMAC) Size(): int {
+	return h.outer.Size()
+}
+
+export BlockSize
+
+func (h: *HMAC) BlockSize(): int {
+	return h.inner.BlockSize()
+}
+
+export Reset
+
+func (h: *HMAC) Reset() {
+	if (h.marshaled) {
+		var err = h.inner.(marshalable).UnmarshalBinary(h.ipad)
+		if (err != null) {
 			panic(err)
 		}
 		return
 	}
-
 	h.inner.Reset()
 	h.inner.Write(h.ipad)
-
 	/**
 	 * If the underlying hash is marshalable, we can save some time by saving a
 	 * copy of the hash state now, and restoring it on future calls to Reset and
@@ -110,107 +123,118 @@ func (h *HMAC) Reset() {
 	 * authenticated using the same key. [...] These stored intermediate values
 	 * shall be treated and protected in the same manner as secret keys."
 	 */
-	marshalableInner, innerOK := h.inner.(marshalable)
-	if !innerOK {
+	var marshalableInner, innerOK = h.inner.(marshalable)
+	if (!innerOK) {
 		return
 	}
-	marshalableOuter, outerOK := h.outer.(marshalable)
-	if !outerOK {
+	var marshalableOuter, outerOK = h.outer.(marshalable)
+	if (!outerOK) {
 		return
 	}
-
-	imarshal, err := marshalableInner.MarshalBinary()
-	if err != nil {
+	var imarshal, err = marshalableInner.MarshalBinary()
+	if (err != null) {
 		return
 	}
-
 	h.outer.Reset()
 	h.outer.Write(h.opad)
-	omarshal, err := marshalableOuter.MarshalBinary()
-	if err != nil {
+	var omarshal: []byte
+	omarshal, err = marshalableOuter.MarshalBinary()
+	if (err != null) {
 		return
 	}
-
 	// Marshaling succeeded; save the marshaled state for later
 	h.ipad = imarshal
 	h.opad = omarshal
 	h.marshaled = true
 }
 
-type errCloneUnsupported struct{}
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported errCloneUnsupported type, as before the migration.
+interface ErrCloneUnsupported {
+}
 
-func (e errCloneUnsupported) Error() string {
+export Error
+
+func (e: ErrCloneUnsupported) Error(): string {
 	return "crypto/hmac: hash does not support hash.Cloner"
 }
 
-func (e errCloneUnsupported) Unwrap() error {
+export Unwrap
+
+func (e: ErrCloneUnsupported) Unwrap(): error {
 	return errors.ErrUnsupported
 }
 
 // Clone implements [hash.Cloner] if the underlying hash does.
 // Otherwise, it returns an error wrapping [errors.ErrUnsupported].
-func (h *HMAC) Clone() (hash.Cloner, error) {
-	r := *h
-	ic, ok := h.inner.(hash.Cloner)
-	if !ok {
-		return nil, errCloneUnsupported{}
+export Clone
+
+func (h: *HMAC) Clone(): (cloner: hash.Cloner, err: error) {
+	var r = *h
+	var ic, ok = h.inner.(hash.Cloner)
+	if (!ok) {
+		return null, ErrCloneUnsupported{}
 	}
-	oc, ok := h.outer.(hash.Cloner)
-	if !ok {
-		return nil, errCloneUnsupported{}
+	var oc: hash.Cloner
+	oc, ok = h.outer.(hash.Cloner)
+	if (!ok) {
+		return null, ErrCloneUnsupported{}
 	}
-	var err error
 	r.inner, err = ic.Clone()
-	if err != nil {
-		return nil, errCloneUnsupported{}
+	if (err != null) {
+		return null, ErrCloneUnsupported{}
 	}
 	r.outer, err = oc.Clone()
-	if err != nil {
-		return nil, errCloneUnsupported{}
+	if (err != null) {
+		return null, ErrCloneUnsupported{}
 	}
-	return &r, nil
+	return &r, null
 }
 
 // New returns a new HMAC hash using the given [hash.Hash] type and key.
-func New[H hash.Hash](h func() H, key []byte) *HMAC {
-	hm := &HMAC{keyLen: len(key)}
+export New
+
+func New[H: hash.Hash](h: func(): H, key: []byte): *HMAC {
+	var hm = &HMAC{keyLen: len(key)}
 	hm.outer = h()
 	hm.inner = h()
-	unique := true
+	var unique = true
 	func() {
 		defer func() {
 			// The comparison might panic if the underlying types are not comparable.
 			_ = recover()
 		}()
-		if hm.outer == hm.inner {
+		if (hm.outer == hm.inner) {
 			unique = false
 		}
 	}()
-	if !unique {
+	if (!unique) {
 		panic("crypto/hmac: hash generation function does not produce unique values")
 	}
-	blocksize := hm.inner.BlockSize()
+	var blocksize = hm.inner.BlockSize()
 	hm.ipad = make([]byte, blocksize)
 	hm.opad = make([]byte, blocksize)
-	if len(key) > blocksize {
+	if (len(key) > blocksize) {
 		// If key is too big, hash it.
 		hm.outer.Write(key)
-		key = hm.outer.Sum(nil)
+		key = hm.outer.Sum(null)
 	}
 	copy(hm.ipad, key)
 	copy(hm.opad, key)
-	for i := range hm.ipad {
+	var i: int
+	for (i = range hm.ipad) {
 		hm.ipad[i] ^= 0x36
 	}
-	for i := range hm.opad {
+	for (i = range hm.opad) {
 		hm.opad[i] ^= 0x5c
 	}
 	hm.inner.Write(hm.ipad)
-
 	return hm
 }
 
 // MarkAsUsedInKDF records that this HMAC instance is used as part of a KDF.
-func MarkAsUsedInKDF(h *HMAC) {
+export MarkAsUsedInKDF
+
+func MarkAsUsedInKDF(h: *HMAC) {
 	h.forHKDF = true
 }

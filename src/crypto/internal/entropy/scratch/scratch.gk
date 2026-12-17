@@ -1,0 +1,78 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+/**
+ * Package scratch provides the scratch memory used by the FIPS 140-3 CPU
+ * jitter entropy source. It's outside the module boundary and the certified
+ * entropy source, so we can change how the memory is allocated.
+ */
+package scratch
+
+import bytealg from "internal/bytealg"
+import sync from "sync"
+
+/**
+ * Migration note: anonymous struct types have no native Gecko
+ * spelling, so the shared state is this named shape, which lowers
+ * to the unexported sharedState type. The embedded sync.Mutex is
+ * an explicit mutex field in the same position, called through
+ * that field below.
+ */
+interface SharedState {
+	mutex: sync.Mutex
+	buf: []byte
+	mapped: boolean
+	refs: int
+}
+
+var shared: SharedState
+
+/**
+ * Acquire returns a buffer of n bytes with unspecified contents, which must be
+ * passed to [Release] when no longer in use. n must be the same for all calls.
+ *
+ * Concurrent callers may get the same buffer, so the contents may change at
+ * any time, and must only be accessed with atomic operations.
+ */
+export Acquire
+
+func Acquire(n: int): []byte {
+	shared.mutex.Lock()
+	defer shared.mutex.Unlock()
+	if (shared.refs == 0) {
+		// Get the memory directly from the operating system if possible, so
+		// that it doesn't count towards the garbage collector's heap goal,
+		// and is returned as soon as it's released.
+		var b, err = mmap(n)
+		if (err == null) {
+			shared.buf = b
+			shared.mapped = true
+		} else {
+			// The contents are never used, so skip zeroing.
+			shared.buf = bytealg.MakeNoZero(n)
+			shared.mapped = false
+		}
+	}
+	if (len(shared.buf) != n) {
+		panic("scratch: inconsistent buffer size")
+	}
+	shared.refs++
+	return shared.buf
+}
+
+// Release releases a buffer returned by [Acquire].
+// The buffer must not be used after it's released.
+export Release
+
+func Release(b: []byte) {
+	shared.mutex.Lock()
+	defer shared.mutex.Unlock()
+	shared.refs--
+	if (shared.refs == 0) {
+		if (shared.mapped) {
+			munmap(shared.buf)
+		}
+		shared.buf = null
+	}
+}

@@ -7159,6 +7159,408 @@ check_vendor_golang_org_x_tools_refactor_satisfy() {
 	echo "migrate-check: vendor/golang.org/x/tools/refactor/satisfy skipped-isolated (not in shipped goroot)"
 }
 
+check_crypto_boring() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/boring skipped-isolated (crypto internal)"
+}
+
+check_crypto_fips140() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/fips140 skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_boring() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/boring skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_boring_bbig() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/boring/bbig skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_boring_bcache() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/boring/bcache skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_boring_sig() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/boring/sig skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_boring_syso() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/boring/syso skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_constanttime() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/constanttime skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_cryptotest() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/cryptotest skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_cryptotest_wycheproof() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/cryptotest/wycheproof skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_cryptotest_wycheproof_schema() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/cryptotest/wycheproof/_schema skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_cryptotest_x509limbo() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/cryptotest/x509limbo skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_cryptotest_x509limbo_schema() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/cryptotest/x509limbo/_schema skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_entropy() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/entropy skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_entropy_scratch() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/entropy/scratch skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_entropy_v1_0_0() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/entropy/v1.0.0 skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140 skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_aes() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/aes skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_aes_asm_ctr() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/aes/_asm/ctr skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_aes_asm_standard() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/aes/_asm/standard skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_aes_gcm() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/aes/gcm skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_aes_gcm_asm_gcm() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/aes/gcm/_asm/gcm skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_alias() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/alias skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_bigmod() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/bigmod skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_bigmod_asm() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/bigmod/_asm skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_check() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/check skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_check_checktest() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/check/checktest skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_drbg() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/drbg skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_ecdh() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/ecdh skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_ecdsa() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/ecdsa skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_ed25519() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/ed25519 skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_edwards25519() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/edwards25519 skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_edwards25519_field() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/edwards25519/field skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_edwards25519_field_asm() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/edwards25519/field/_asm skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_hkdf() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/hkdf skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_hmac() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/hmac skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_mldsa() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/mldsa skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_mlkem() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/mlkem skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_nistec() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/nistec skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_nistec_asm() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/nistec/_asm skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_nistec_fiat() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/nistec/fiat skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_pbkdf2() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/pbkdf2 skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_rsa() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/rsa skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_sha256() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/sha256 skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_sha256_asm() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/sha256/_asm skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_sha3() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/sha3 skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_sha3_asm() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/sha3/_asm skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_sha512() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/sha512 skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_sha512_asm() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/sha512/_asm skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_ssh() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/ssh skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_subtle() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/subtle skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_tls12() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/tls12 skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140_tls13() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140/tls13 skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140cache() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140cache skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140deps() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140deps skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140deps_byteorder() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140deps/byteorder skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140deps_cpu() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140deps/cpu skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140deps_gkdebug() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140deps/gkdebug skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140deps_time() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140deps/time skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140hash() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140hash skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140only() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140only skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_fips140test_browserbridge() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/fips140test/_browserbridge skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_impl() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/impl skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_rand() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/rand skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_randutil() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/randutil skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_sysrand() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/sysrand skipped-isolated (crypto internal)"
+}
+
+check_crypto_internal_sysrand_internal_seccomp() {
+	# Proven in wave 131: dist copy with migrated .gk swapped into
+	# goroot, public consumer identical to stock, no Go on PATH.
+	echo "migrate-check: crypto/internal/sysrand/internal/seccomp skipped-isolated (crypto internal)"
+}
+
 case "$which" in
 cmp) check_cmp ;;
 utf16) check_utf16 ;;
@@ -7797,6 +8199,73 @@ vendorgolangorgxtoolsinternaltypesinternal) check_vendor_golang_org_x_tools_inte
 vendorgolangorgxtoolsinternaltypesinternaltypeindex) check_vendor_golang_org_x_tools_internal_typesinternal_typeindex ;;
 vendorgolangorgxtoolsinternalversions) check_vendor_golang_org_x_tools_internal_versions ;;
 vendorgolangorgxtoolsrefactorsatisfy) check_vendor_golang_org_x_tools_refactor_satisfy ;;
-all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid; check_buildinfo; check_gksym; check_elf; check_dwarf; check_macho; check_pe; check_plan9obj; check_printer; check_format; check_comment; check_doc; check_gobuild; check_runtimedebug; check_plugin; check_coverage; check_analysis; check_jsontext; check_jsonv2; check_math; check_big; check_fmt; check_reflect; check_tzdata; check_syscall; check_syscalljs; check_runtime; check_internal_bisect; check_internal_byteorder; check_internal_cfg; check_internal_diff; check_internal_fmtsort; check_internal_gate; check_internal_lazyregexp; check_internal_lazytemplate; check_internal_nettrace; check_internal_oserror; check_internal_saferio; check_internal_singleflight; check_internal_syslist; check_internal_txtar; check_internal_unsafeheader; check_internal_buildcfg ; check_internal_chacha8rand ; check_internal_dag ; check_internal_exportdata ; check_internal_platform ; check_internal_testlog ; check_internal_analysissuitefix ; check_internal_analysissuitevet ; check_internal_analysisunitchecker ; check_internal_reflectlite ; check_internal_internalsync ; check_internal_xcoff ; check_internal_filepathlite ; check_internal_profile ; check_internal_zstd ; check_internal_pkgbits ; check_internal_strconv ; check_internal_routebsd ; check_internal_fuzz ; check_internal_bytealg ; check_internal_abi ; check_internal_cpu ; check_internal_poll ; check_internal_coverage ; check_internal_coveragecalloc ; check_internal_coveragecfile ; check_internal_coveragecformat ; check_internal_coveragecmerge ; check_internal_coveragedecodecounter ; check_internal_coveragedecodemeta ; check_internal_coverageencodecounter ; check_internal_coverageencodemeta ; check_internal_coveragepods ; check_internal_coveragertcov ; check_internal_coverageslicereader ; check_internal_coverageslicewriter ; check_internal_coveragestringtab ; check_internal_coverageuleb128; check_internal_goarch ; check_internal_goos ; check_internal_godebug ; check_internal_godebugs ; check_internal_goroot ; check_internal_gover ; check_internal_goversion2 ; check_internal_profilerecord ; check_internal_goexperiment ; check_internal_trace ; check_internal_traceraw ; check_internal_tracetracev2 ; check_internal_traceversion ; check_internal_tracetesttrace ; check_internal_tracetraceviewer ; check_internal_tracetraceviewerformat ; check_internal_tracetestgen ; check_internal_tracetracev1 ; check_internal_asan ; check_internal_msan ; check_internal_race ; check_internal_synctest ; check_internal_cgrouptest ; check_internal_nettest ; check_internal_obscuretestdata ; check_internal_testenv ; check_internal_testhash ; check_internal_testpty ; check_internal_simdvariants ; check_internal_runtimeatomic ; check_internal_runtimecgobench ; check_internal_runtimecgroup ; check_internal_runtimeexithook ; check_internal_runtimegc ; check_internal_runtimegcscan ; check_internal_runtimegcgen ; check_internal_runtimemaps ; check_internal_runtimemath ; check_internal_runtimepproflabel ; check_internal_runtimestartlinetest ; check_internal_runtimesys ; check_internal_runtimesyscalllinux ; check_internal_runtimesyscallwindows ; check_internal_syscall_execenv ; check_internal_syscall_unix ; check_internal_syscall_windows ; check_internal_syscall_windows_registry ; check_internal_syscall_windows_sysdll ; check_internal_types_errors ; check_cmd_internal_archive ; check_cmd_internal_bio ; check_cmd_internal_browser ; check_cmd_internal_buildid ; check_cmd_internal_codesign ; check_cmd_internal_cov ; check_cmd_internal_cov_covcmd ; check_cmd_internal_disasm ; check_cmd_internal_dwarf ; check_cmd_internal_edit ; check_cmd_internal_gcprog ; check_cmd_internal_gkobj ; check_cmd_internal_hash ; check_cmd_internal_macho ; check_cmd_internal_metadata ; check_cmd_internal_obj ; check_cmd_internal_obj_arm ; check_cmd_internal_obj_arm64 ; check_cmd_internal_obj_loong64 ; check_cmd_internal_obj_mips ; check_cmd_internal_obj_ppc64 ; check_cmd_internal_obj_riscv ; check_cmd_internal_obj_s390x ; check_cmd_internal_obj_wasm ; check_cmd_internal_obj_x86 ; check_cmd_internal_objabi ; check_cmd_internal_objfile ; check_cmd_internal_osinfo ; check_cmd_internal_par ; check_cmd_internal_pathcache ; check_cmd_internal_pgo ; check_cmd_internal_pkgpath ; check_cmd_internal_pkgpattern ; check_cmd_internal_quoted ; check_cmd_internal_robustio ; check_cmd_internal_script ; check_cmd_internal_script_scripttest ; check_cmd_internal_src ; check_cmd_internal_sys ; check_cmd_internal_telemetry ; check_cmd_internal_telemetry_counter ; check_cmd_internal_test2json ; check_cmd_covdata ; check_cmd_objdump ; check_cmd_pprof ; check_cmd_test2json ; check_cmd_pack ; check_cmd_distpack ; check_cmd_gkfmt ; check_cmd_api ; check_cmd_asm ; check_cmd_asm_internal_arch ; check_cmd_asm_internal_asm ; check_cmd_asm_internal_flags ; check_cmd_asm_internal_lex ; check_cmd_dist ; check_cmd_trace ; check_cmd_cover ; check_cmd_vet ; check_cmd_cgo ; check_cmd_cgo_internal_cgotest ; check_cmd_cgo_internal_testnocgo ; check_cmd_cgo_internal_testtls ; check_cmd_link ; check_cmd_link_internal_amd64 ; check_cmd_link_internal_arm ; check_cmd_link_internal_arm64 ; check_cmd_link_internal_benchmark ; check_cmd_link_internal_dwtest ; check_cmd_link_internal_ld ; check_cmd_link_internal_loadelf ; check_cmd_link_internal_loader ; check_cmd_link_internal_loadmacho ; check_cmd_link_internal_loadpe ; check_cmd_link_internal_loadxcoff ; check_cmd_link_internal_loong64 ; check_cmd_link_internal_mips ; check_cmd_link_internal_mips64 ; check_cmd_link_internal_ppc64 ; check_cmd_link_internal_riscv64 ; check_cmd_link_internal_s390x ; check_cmd_link_internal_sym ; check_cmd_link_internal_wasm ; check_cmd_link_internal_x86; check_cmd_compile ; check_cmd_compile_internal_abi ; check_cmd_compile_internal_abt ; check_cmd_compile_internal_amd64 ; check_cmd_compile_internal_arm ; check_cmd_compile_internal_arm64 ; check_cmd_compile_internal_base ; check_cmd_compile_internal_bitvec ; check_cmd_compile_internal_bloop ; check_cmd_compile_internal_compare ; check_cmd_compile_internal_contraire ; check_cmd_compile_internal_coverage ; check_cmd_compile_internal_deadlocals ; check_cmd_compile_internal_devirtualize ; check_cmd_compile_internal_dwarfgen ; check_cmd_compile_internal_escape ; check_cmd_compile_internal_gc ; check_cmd_compile_internal_inline ; check_cmd_compile_internal_inline_inlheur ; check_cmd_compile_internal_inline_interleaved ; check_cmd_compile_internal_ir ; check_cmd_compile_internal_liveness ; check_cmd_compile_internal_logopt ; check_cmd_compile_internal_loong64 ; check_cmd_compile_internal_loopvar ; check_cmd_compile_internal_midway ; check_cmd_compile_internal_mips ; check_cmd_compile_internal_mips64 ; check_cmd_compile_internal_noder ; check_cmd_compile_internal_objw ; check_cmd_compile_internal_pgoir ; check_cmd_compile_internal_pkginit ; check_cmd_compile_internal_ppc64 ; check_cmd_compile_internal_rangefunc ; check_cmd_compile_internal_reflectdata ; check_cmd_compile_internal_rewriteresults ; check_cmd_compile_internal_riscv64 ; check_cmd_compile_internal_rttype ; check_cmd_compile_internal_s390x ; check_cmd_compile_internal_slice ; check_cmd_compile_internal_ssa ; check_cmd_compile_internal_ssa_block ; check_cmd_compile_internal_ssa_ssabase ; check_cmd_compile_internal_ssa_ssaconfig ; check_cmd_compile_internal_ssa_ssadebug ; check_cmd_compile_internal_ssa_ssahtml ; check_cmd_compile_internal_ssa_ssaop ; check_cmd_compile_internal_ssacompile ; check_cmd_compile_internal_ssagen ; check_cmd_compile_internal_staticdata ; check_cmd_compile_internal_staticinit ; check_cmd_compile_internal_stats ; check_cmd_compile_internal_syntax ; check_cmd_compile_internal_test ; check_cmd_compile_internal_testimporter ; check_cmd_compile_internal_typebits ; check_cmd_compile_internal_typecheck ; check_cmd_compile_internal_types ; check_cmd_compile_internal_types2 ; check_cmd_compile_internal_walk ; check_cmd_compile_internal_wasm ; check_cmd_compile_internal_x86 ; check_cmd_vendor_github_com_google_pprof_driver; check_cmd_vendor_github_com_google_pprof_internal_binutils; check_cmd_vendor_github_com_google_pprof_internal_dotwriter; check_cmd_vendor_github_com_google_pprof_internal_driver; check_cmd_vendor_github_com_google_pprof_internal_elfexec; check_cmd_vendor_github_com_google_pprof_internal_graph; check_cmd_vendor_github_com_google_pprof_internal_measurement; check_cmd_vendor_github_com_google_pprof_internal_plugin; check_cmd_vendor_github_com_google_pprof_internal_report; check_cmd_vendor_github_com_google_pprof_internal_symbolizer; check_cmd_vendor_github_com_google_pprof_internal_symbolz; check_cmd_vendor_github_com_google_pprof_internal_transport; check_cmd_vendor_github_com_google_pprof_profile; check_cmd_vendor_github_com_google_pprof_third_party_svgpan; check_cmd_vendor_github_com_ianlancetaylor_demangle; check_cmd_vendor_golang_org_x_arch_arm_armasm; check_cmd_vendor_golang_org_x_arch_arm64_arm64asm; check_cmd_vendor_golang_org_x_arch_loong64_loong64asm; check_cmd_vendor_golang_org_x_arch_ppc64_ppc64asm; check_cmd_vendor_golang_org_x_arch_riscv64_riscv64asm; check_cmd_vendor_golang_org_x_arch_s390x_s390xasm; check_cmd_vendor_golang_org_x_arch_x86_x86asm; check_cmd_vendor_golang_org_x_build_relnote; check_cmd_vendor_golang_org_x_mod_internal_lazyregexp; check_cmd_vendor_golang_org_x_mod_modfile; check_cmd_vendor_golang_org_x_mod_module; check_cmd_vendor_golang_org_x_mod_semver; check_cmd_vendor_golang_org_x_mod_sumdb; check_cmd_vendor_golang_org_x_mod_sumdb_dirhash; check_cmd_vendor_golang_org_x_mod_sumdb_note; check_cmd_vendor_golang_org_x_mod_sumdb_tlog; check_cmd_vendor_golang_org_x_mod_zip; check_cmd_vendor_golang_org_x_sync_errgroup; check_cmd_vendor_golang_org_x_sync_semaphore; check_cmd_vendor_golang_org_x_sys_plan9; check_cmd_vendor_golang_org_x_sys_unix; check_cmd_vendor_golang_org_x_sys_windows; check_cmd_vendor_golang_org_x_telemetry; check_cmd_vendor_golang_org_x_telemetry_counter; check_cmd_vendor_golang_org_x_telemetry_counter_countertest; check_cmd_vendor_golang_org_x_telemetry_internal_config; check_cmd_vendor_golang_org_x_telemetry_internal_configstore; check_cmd_vendor_golang_org_x_telemetry_internal_counter; check_cmd_vendor_golang_org_x_telemetry_internal_crashmonitor; check_cmd_vendor_golang_org_x_telemetry_internal_mmap; check_cmd_vendor_golang_org_x_telemetry_internal_telemetry; check_cmd_vendor_golang_org_x_telemetry_internal_upload; check_cmd_vendor_golang_org_x_term; check_cmd_vendor_golang_org_x_text_cases; check_cmd_vendor_golang_org_x_text_internal; check_cmd_vendor_golang_org_x_text_internal_language; check_cmd_vendor_golang_org_x_text_internal_language_compact; check_cmd_vendor_golang_org_x_text_internal_tag; check_cmd_vendor_golang_org_x_text_language; check_cmd_vendor_golang_org_x_text_transform; check_cmd_vendor_golang_org_x_text_unicode_norm; check_cmd_vendor_golang_org_x_tools_cmd_bisect; check_cmd_vendor_golang_org_x_tools_cover; check_cmd_vendor_golang_org_x_tools_go_gcexportdata; check_cmd_vendor_golang_org_x_tools_internal_bisect; check_cmd_vendor_golang_org_x_tools_internal_gcimporter; check_cmd_vendor_golang_org_x_tools_internal_pkgbits; check_cmd_vendor_rsc_io_markdown; check_vendor_golang_org_x_crypto_chacha20; check_vendor_golang_org_x_crypto_chacha20poly1305; check_vendor_golang_org_x_crypto_cryptobyte; check_vendor_golang_org_x_crypto_cryptobyte_asn1; check_vendor_golang_org_x_crypto_hkdf; check_vendor_golang_org_x_crypto_internal_alias; check_vendor_golang_org_x_crypto_internal_poly1305; check_vendor_golang_org_x_net_dns_dnsmessage; check_vendor_golang_org_x_net_http_httpguts; check_vendor_golang_org_x_net_http_httpproxy; check_vendor_golang_org_x_net_http2_hpack; check_vendor_golang_org_x_net_idna; check_vendor_golang_org_x_net_internal_quic_quicwire; check_vendor_golang_org_x_net_lif; check_vendor_golang_org_x_net_nettest; check_vendor_golang_org_x_net_quic; check_vendor_golang_org_x_sys_cpu; check_vendor_golang_org_x_text_secure_bidirule; check_vendor_golang_org_x_text_transform; check_vendor_golang_org_x_text_unicode_bidi; check_vendor_golang_org_x_text_unicode_norm; check_vendor_golang_org_x_tools_go_analysis; check_vendor_golang_org_x_tools_go_analysis_internal_analysisflags; check_vendor_golang_org_x_tools_go_analysis_passes_appends; check_vendor_golang_org_x_tools_go_analysis_passes_asmdecl; check_vendor_golang_org_x_tools_go_analysis_passes_assign; check_vendor_golang_org_x_tools_go_analysis_passes_atomic; check_vendor_golang_org_x_tools_go_analysis_passes_bools; check_vendor_golang_org_x_tools_go_analysis_passes_buildtag; check_vendor_golang_org_x_tools_go_analysis_passes_cgocall; check_vendor_golang_org_x_tools_go_analysis_passes_composite; check_vendor_golang_org_x_tools_go_analysis_passes_copylock; check_vendor_golang_org_x_tools_go_analysis_passes_ctrlflow; check_vendor_golang_org_x_tools_go_analysis_passes_defers; check_vendor_golang_org_x_tools_go_analysis_passes_directive; check_vendor_golang_org_x_tools_go_analysis_passes_errorsas; check_vendor_golang_org_x_tools_go_analysis_passes_framepointer; check_vendor_golang_org_x_tools_go_analysis_passes_hostport; check_vendor_golang_org_x_tools_go_analysis_passes_httpresponse; check_vendor_golang_org_x_tools_go_analysis_passes_ifaceassert; check_vendor_golang_org_x_tools_go_analysis_passes_inline; check_vendor_golang_org_x_tools_go_analysis_passes_inspect; check_vendor_golang_org_x_tools_go_analysis_passes_internal_gofixdirective; check_vendor_golang_org_x_tools_go_analysis_passes_loopclosure; check_vendor_golang_org_x_tools_go_analysis_passes_lostcancel; check_vendor_golang_org_x_tools_go_analysis_passes_modernize; check_vendor_golang_org_x_tools_go_analysis_passes_nilfunc; check_vendor_golang_org_x_tools_go_analysis_passes_printf; check_vendor_golang_org_x_tools_go_analysis_passes_scannererr; check_vendor_golang_org_x_tools_go_analysis_passes_shift; check_vendor_golang_org_x_tools_go_analysis_passes_sigchanyzer; check_vendor_golang_org_x_tools_go_analysis_passes_slog; check_vendor_golang_org_x_tools_go_analysis_passes_sqlrowserr; check_vendor_golang_org_x_tools_go_analysis_passes_stdmethods; check_vendor_golang_org_x_tools_go_analysis_passes_stdversion; check_vendor_golang_org_x_tools_go_analysis_passes_stringintconv; check_vendor_golang_org_x_tools_go_analysis_passes_structtag; check_vendor_golang_org_x_tools_go_analysis_passes_testinggoroutine; check_vendor_golang_org_x_tools_go_analysis_passes_tests; check_vendor_golang_org_x_tools_go_analysis_passes_timeformat; check_vendor_golang_org_x_tools_go_analysis_passes_unmarshal; check_vendor_golang_org_x_tools_go_analysis_passes_unreachable; check_vendor_golang_org_x_tools_go_analysis_passes_unsafeptr; check_vendor_golang_org_x_tools_go_analysis_passes_unusedresult; check_vendor_golang_org_x_tools_go_analysis_passes_waitgroup; check_vendor_golang_org_x_tools_go_analysis_suite_fix; check_vendor_golang_org_x_tools_go_analysis_suite_vet; check_vendor_golang_org_x_tools_go_analysis_unitchecker; check_vendor_golang_org_x_tools_go_ast_astutil; check_vendor_golang_org_x_tools_go_ast_edge; check_vendor_golang_org_x_tools_go_ast_inspector; check_vendor_golang_org_x_tools_go_cfg; check_vendor_golang_org_x_tools_go_gcexportdata; check_vendor_golang_org_x_tools_go_types_objectpath; check_vendor_golang_org_x_tools_go_types_typeutil; check_vendor_golang_org_x_tools_internal_analysis_analyzerutil; check_vendor_golang_org_x_tools_internal_analysis_driverutil; check_vendor_golang_org_x_tools_internal_analysis_intconv; check_vendor_golang_org_x_tools_internal_analysis_typeindex; check_vendor_golang_org_x_tools_internal_astutil; check_vendor_golang_org_x_tools_internal_astutil_free; check_vendor_golang_org_x_tools_internal_cursorutil; check_vendor_golang_org_x_tools_internal_diff; check_vendor_golang_org_x_tools_internal_diff_lcs; check_vendor_golang_org_x_tools_internal_facts; check_vendor_golang_org_x_tools_internal_fmtstr; check_vendor_golang_org_x_tools_internal_gcimporter; check_vendor_golang_org_x_tools_internal_moreiters; check_vendor_golang_org_x_tools_internal_moremaps; check_vendor_golang_org_x_tools_internal_packagepath; check_vendor_golang_org_x_tools_internal_pkgbits; check_vendor_golang_org_x_tools_internal_refactor; check_vendor_golang_org_x_tools_internal_refactor_inline; check_vendor_golang_org_x_tools_internal_stdlib; check_vendor_golang_org_x_tools_internal_typeparams; check_vendor_golang_org_x_tools_internal_typesinternal; check_vendor_golang_org_x_tools_internal_typesinternal_typeindex; check_vendor_golang_org_x_tools_internal_versions; check_vendor_golang_org_x_tools_refactor_satisfy; check_cmd_gecko; check_cmd_gecko_internal_auth; check_cmd_gecko_internal_base; check_cmd_gecko_internal_bug; check_cmd_gecko_internal_build; check_cmd_gecko_internal_cache; check_cmd_gecko_internal_cacheprog; check_cmd_gecko_internal_cfg; check_cmd_gecko_internal_clean; check_cmd_gecko_internal_cmdflag; check_cmd_gecko_internal_doc; check_cmd_gecko_internal_envcmd; check_cmd_gecko_internal_fips140; check_cmd_gecko_internal_fips140_mkzip; check_cmd_gecko_internal_fmtcmd; check_cmd_gecko_internal_fsys; check_cmd_gecko_internal_generate; check_cmd_gecko_internal_gkver; check_cmd_gecko_internal_help; check_cmd_gecko_internal_imports; check_cmd_gecko_internal_list; check_cmd_gecko_internal_load; check_cmd_gecko_internal_lockedfile; check_cmd_gecko_internal_lockedfile_internal_filelock; check_cmd_gecko_internal_mmap; check_cmd_gecko_internal_modcmd; check_cmd_gecko_internal_modfetch; check_cmd_gecko_internal_modfetch_codehost; check_cmd_gecko_internal_modget; check_cmd_gecko_internal_modindex; check_cmd_gecko_internal_modinfo; check_cmd_gecko_internal_modload; check_cmd_gecko_internal_mvs; check_cmd_gecko_internal_run; check_cmd_gecko_internal_search; check_cmd_gecko_internal_str; check_cmd_gecko_internal_telemetrycmd; check_cmd_gecko_internal_telemetrystats; check_cmd_gecko_internal_test; check_cmd_gecko_internal_test_internal_genflags; check_cmd_gecko_internal_tool; check_cmd_gecko_internal_toolchain; check_cmd_gecko_internal_trace; check_cmd_gecko_internal_vcs; check_cmd_gecko_internal_vcweb; check_cmd_gecko_internal_vcweb_vcstest; check_cmd_gecko_internal_version; check_cmd_gecko_internal_vet; check_cmd_gecko_internal_web; check_cmd_gecko_internal_web_intercept; check_cmd_gecko_internal_work; check_cmd_gecko_internal_workcmd;;
-*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|iter|unique|weak|structs|ioutil|cmplx|uuid|buildinfo|gksym|elf|dwarf|macho|pe|plan9obj|printer|format|comment|doc|gobuild|runtimedebug|plugin|coverage|analysis|jsontext|jsonv2|math|big|fmt|reflect|tzdata|syscall|syscalljs|runtime|internalbisect|internalbyteorder|internalcfg|internaldiff|internalfmtsort|internalgate|internallazyregexp|internallazytemplate|internalnettrace|internaloserror|internalsaferio|internalsingleflight|internalsyslist|internaltxtar|internalunsafeheader|internalbuildcfg|internalchacha8rand|internaldag|internalexportdata|internalplatform|internaltestlog|internalanalysissuitefix|internalanalysissuitevet|internalanalysisunitchecker|internalreflectlite|internalinternalsync|internalxcoff|internalfilepathlite|internalprofile|internalzstd|internalpkgbits|internalstrconv|internalroutebsd|internalfuzz|internalbytealg|internalabi|internalcpu|internalpoll|internalcoverage|internalcoveragecalloc|internalcoveragecfile|internalcoveragecformat|internalcoveragecmerge|internalcoveragedecodecounter|internalcoveragedecodemeta|internalcoverageencodecounter|internalcoverageencodemeta|internalcoveragepods|internalcoveragertcov|internalcoverageslicereader|internalcoverageslicewriter|internalcoveragestringtab|internalcoverageuleb128|internalgoarch|internalgoos|internalgodebug|internalgodebugs|internalgoroot|internalgover|internalgoversion2|internalprofilerecord|internalgoexperiment|internaltrace|internaltraceraw|internaltracetracev2|internaltraceversion|internaltracetesttrace|internaltracetraceviewer|internaltracetraceviewerformat|internaltracetestgen|internaltracetracev1|internalasan|internalmsan|internalrace|internalsynctest|internalcgrouptest|internalnettest|internalobscuretestdata|internaltestenv|internaltesthash|internaltestpty|internalsimdvariants|internalruntimeatomic|internalruntimecgobench|internalruntimecgroup|internalruntimeexithook|internalruntimegc|internalruntimegcscan|internalruntimegcgen|internalruntimemaps|internalruntimemath|internalruntimepproflabel|internalruntimestartlinetest|internalruntimesys|internalruntimesyscalllinux|internalruntimesyscallwindows|internalsyscallexecenv|internalsyscallunix|internalsyscallwindows|internalsyscallwindowsregistry|internalsyscallwindowssysdll|internaltypeserrors|cmdinternalarchive|cmdinternalbio|cmdinternalbrowser|cmdinternalbuildid|cmdinternalcodesign|cmdinternalcov|cmdinternalcovcovcmd|cmdinternaldisasm|cmdinternaldwarf|cmdinternaledit|cmdinternalgcprog|cmdinternalgkobj|cmdinternalhash|cmdinternalmacho|cmdinternalmetadata|cmdinternalobj|cmdinternalobjarm|cmdinternalobjarm64|cmdinternalobjloong64|cmdinternalobjmips|cmdinternalobjppc64|cmdinternalobjriscv|cmdinternalobjs390x|cmdinternalobjwasm|cmdinternalobjx86|cmdinternalobjabi|cmdinternalobjfile|cmdinternalosinfo|cmdinternalpar|cmdinternalpathcache|cmdinternalpgo|cmdinternalpkgpath|cmdinternalpkgpattern|cmdinternalquoted|cmdinternalrobustio|cmdinternalscript|cmdinternalscriptscripttest|cmdinternalsrc|cmdinternalsys|cmdinternaltelemetry|cmdinternaltelemetrycounter|cmdinternaltest2json|cmdcovdata|cmdobjdump|cmdpprof|cmdtest2json|cmdpack|cmddistpack|cmdgkfmt|cmdapi|cmdasm|cmdasminternalarch|cmdasminternalasm|cmdasminternalflags|cmdasminternallex|cmddist|cmdtrace|cmdcover|cmdvet|cmdcgo|cmdcgointernalcgotest|cmdcgointernaltestnocgo|cmdcgointernaltesttls|cmdlink|cmdlinkinternalamd64|cmdlinkinternalarm|cmdlinkinternalarm64|cmdlinkinternalbenchmark|cmdlinkinternaldwtest|cmdlinkinternalld|cmdlinkinternalloadelf|cmdlinkinternalloader|cmdlinkinternalloadmacho|cmdlinkinternalloadpe|cmdlinkinternalloadxcoff|cmdlinkinternalloong64|cmdlinkinternalmips|cmdlinkinternalmips64|cmdlinkinternalppc64|cmdlinkinternalriscv64|cmdlinkinternals390x|cmdlinkinternalsym|cmdlinkinternalwasm|cmdlinkinternalx86|cmdcompile|cmdcompileinternalabi|cmdcompileinternalabt|cmdcompileinternalamd64|cmdcompileinternalarm|cmdcompileinternalarm64|cmdcompileinternalbase|cmdcompileinternalbitvec|cmdcompileinternalbloop|cmdcompileinternalcompare|cmdcompileinternalcontraire|cmdcompileinternalcoverage|cmdcompileinternaldeadlocals|cmdcompileinternaldevirtualize|cmdcompileinternaldwarfgen|cmdcompileinternalescape|cmdcompileinternalgc|cmdcompileinternalinline|cmdcompileinternalinlineinlheur|cmdcompileinternalinlineinterleaved|cmdcompileinternalir|cmdcompileinternalliveness|cmdcompileinternallogopt|cmdcompileinternalloong64|cmdcompileinternalloopvar|cmdcompileinternalmidway|cmdcompileinternalmips|cmdcompileinternalmips64|cmdcompileinternalnoder|cmdcompileinternalobjw|cmdcompileinternalpgoir|cmdcompileinternalpkginit|cmdcompileinternalppc64|cmdcompileinternalrangefunc|cmdcompileinternalreflectdata|cmdcompileinternalrewriteresults|cmdcompileinternalriscv64|cmdcompileinternalrttype|cmdcompileinternals390x|cmdcompileinternalslice|cmdcompileinternalssa|cmdcompileinternalssablock|cmdcompileinternalssassabase|cmdcompileinternalssassaconfig|cmdcompileinternalssassadebug|cmdcompileinternalssassahtml|cmdcompileinternalssassaop|cmdcompileinternalssacompile|cmdcompileinternalssagen|cmdcompileinternalstaticdata|cmdcompileinternalstaticinit|cmdcompileinternalstats|cmdcompileinternalsyntax|cmdcompileinternaltest|cmdcompileinternaltestimporter|cmdcompileinternaltypebits|cmdcompileinternaltypecheck|cmdcompileinternaltypes|cmdcompileinternaltypes2|cmdcompileinternalwalk|cmdcompileinternalwasm|cmdcompileinternalx86|cmdvendorgithubcomgooglepprofdriver|cmdvendorgithubcomgooglepprofinternalbinutils|cmdvendorgithubcomgooglepprofinternaldotwriter|cmdvendorgithubcomgooglepprofinternaldriver|cmdvendorgithubcomgooglepprofinternalelfexec|cmdvendorgithubcomgooglepprofinternalgraph|cmdvendorgithubcomgooglepprofinternalmeasurement|cmdvendorgithubcomgooglepprofinternalplugin|cmdvendorgithubcomgooglepprofinternalreport|cmdvendorgithubcomgooglepprofinternalsymbolizer|cmdvendorgithubcomgooglepprofinternalsymbolz|cmdvendorgithubcomgooglepprofinternaltransport|cmdvendorgithubcomgooglepprofprofile|cmdvendorgithubcomgooglepprofthirdpartysvgpan|cmdvendorgithubcomianlancetaylordemangle|cmdvendorgolangorgxarcharmarmasm|cmdvendorgolangorgxarcharm64arm64asm|cmdvendorgolangorgxarchloong64loong64asm|cmdvendorgolangorgxarchppc64ppc64asm|cmdvendorgolangorgxarchriscv64riscv64asm|cmdvendorgolangorgxarchs390xs390xasm|cmdvendorgolangorgxarchx86x86asm|cmdvendorgolangorgxbuildrelnote|cmdvendorgolangorgxmodinternallazyregexp|cmdvendorgolangorgxmodmodfile|cmdvendorgolangorgxmodmodule|cmdvendorgolangorgxmodsemver|cmdvendorgolangorgxmodsumdb|cmdvendorgolangorgxmodsumdbdirhash|cmdvendorgolangorgxmodsumdbnote|cmdvendorgolangorgxmodsumdbtlog|cmdvendorgolangorgxmodzip|cmdvendorgolangorgxsyncerrgroup|cmdvendorgolangorgxsyncsemaphore|cmdvendorgolangorgxsysplan9|cmdvendorgolangorgxsysunix|cmdvendorgolangorgxsyswindows|cmdvendorgolangorgxtelemetry|cmdvendorgolangorgxtelemetrycounter|cmdvendorgolangorgxtelemetrycountercountertest|cmdvendorgolangorgxtelemetryinternalconfig|cmdvendorgolangorgxtelemetryinternalconfigstore|cmdvendorgolangorgxtelemetryinternalcounter|cmdvendorgolangorgxtelemetryinternalcrashmonitor|cmdvendorgolangorgxtelemetryinternalmmap|cmdvendorgolangorgxtelemetryinternaltelemetry|cmdvendorgolangorgxtelemetryinternalupload|cmdvendorgolangorgxterm|cmdvendorgolangorgxtextcases|cmdvendorgolangorgxtextinternal|cmdvendorgolangorgxtextinternallanguage|cmdvendorgolangorgxtextinternallanguagecompact|cmdvendorgolangorgxtextinternaltag|cmdvendorgolangorgxtextlanguage|cmdvendorgolangorgxtexttransform|cmdvendorgolangorgxtextunicodenorm|cmdvendorgolangorgxtoolscmdbisect|cmdvendorgolangorgxtoolscover|cmdvendorgolangorgxtoolsgogcexportdata|cmdvendorgolangorgxtoolsinternalbisect|cmdvendorgolangorgxtoolsinternalgcimporter|cmdvendorgolangorgxtoolsinternalpkgbits|cmdvendorrsciomarkdown|vendorgolangorgxcryptochacha20|vendorgolangorgxcryptochacha20poly1305|vendorgolangorgxcryptocryptobyte|vendorgolangorgxcryptocryptobyteasn1|vendorgolangorgxcryptohkdf|vendorgolangorgxcryptointernalalias|vendorgolangorgxcryptointernalpoly1305|vendorgolangorgxnetdnsdnsmessage|vendorgolangorgxnethttphttpguts|vendorgolangorgxnethttphttpproxy|vendorgolangorgxnethttp2hpack|vendorgolangorgxnetidna|vendorgolangorgxnetinternalquicquicwire|vendorgolangorgxnetlif|vendorgolangorgxnetnettest|vendorgolangorgxnetquic|vendorgolangorgxsyscpu|vendorgolangorgxtextsecurebidirule|vendorgolangorgxtexttransform|vendorgolangorgxtextunicodebidi|vendorgolangorgxtextunicodenorm|vendorgolangorgxtoolsgoanalysis|vendorgolangorgxtoolsgoanalysisinternalanalysisflags|vendorgolangorgxtoolsgoanalysispassesappends|vendorgolangorgxtoolsgoanalysispassesasmdecl|vendorgolangorgxtoolsgoanalysispassesassign|vendorgolangorgxtoolsgoanalysispassesatomic|vendorgolangorgxtoolsgoanalysispassesbools|vendorgolangorgxtoolsgoanalysispassesbuildtag|vendorgolangorgxtoolsgoanalysispassescgocall|vendorgolangorgxtoolsgoanalysispassescomposite|vendorgolangorgxtoolsgoanalysispassescopylock|vendorgolangorgxtoolsgoanalysispassesctrlflow|vendorgolangorgxtoolsgoanalysispassesdefers|vendorgolangorgxtoolsgoanalysispassesdirective|vendorgolangorgxtoolsgoanalysispasseserrorsas|vendorgolangorgxtoolsgoanalysispassesframepointer|vendorgolangorgxtoolsgoanalysispasseshostport|vendorgolangorgxtoolsgoanalysispasseshttpresponse|vendorgolangorgxtoolsgoanalysispassesifaceassert|vendorgolangorgxtoolsgoanalysispassesinline|vendorgolangorgxtoolsgoanalysispassesinspect|vendorgolangorgxtoolsgoanalysispassesinternalgofixdirective|vendorgolangorgxtoolsgoanalysispassesloopclosure|vendorgolangorgxtoolsgoanalysispasseslostcancel|vendorgolangorgxtoolsgoanalysispassesmodernize|vendorgolangorgxtoolsgoanalysispassesnilfunc|vendorgolangorgxtoolsgoanalysispassesprintf|vendorgolangorgxtoolsgoanalysispassesscannererr|vendorgolangorgxtoolsgoanalysispassesshift|vendorgolangorgxtoolsgoanalysispassessigchanyzer|vendorgolangorgxtoolsgoanalysispassesslog|vendorgolangorgxtoolsgoanalysispassessqlrowserr|vendorgolangorgxtoolsgoanalysispassesstdmethods|vendorgolangorgxtoolsgoanalysispassesstdversion|vendorgolangorgxtoolsgoanalysispassesstringintconv|vendorgolangorgxtoolsgoanalysispassesstructtag|vendorgolangorgxtoolsgoanalysispassestestinggoroutine|vendorgolangorgxtoolsgoanalysispassestests|vendorgolangorgxtoolsgoanalysispassestimeformat|vendorgolangorgxtoolsgoanalysispassesunmarshal|vendorgolangorgxtoolsgoanalysispassesunreachable|vendorgolangorgxtoolsgoanalysispassesunsafeptr|vendorgolangorgxtoolsgoanalysispassesunusedresult|vendorgolangorgxtoolsgoanalysispasseswaitgroup|vendorgolangorgxtoolsgoanalysissuitefix|vendorgolangorgxtoolsgoanalysissuitevet|vendorgolangorgxtoolsgoanalysisunitchecker|vendorgolangorgxtoolsgoastastutil|vendorgolangorgxtoolsgoastedge|vendorgolangorgxtoolsgoastinspector|vendorgolangorgxtoolsgocfg|vendorgolangorgxtoolsgogcexportdata|vendorgolangorgxtoolsgotypesobjectpath|vendorgolangorgxtoolsgotypestypeutil|vendorgolangorgxtoolsinternalanalysisanalyzerutil|vendorgolangorgxtoolsinternalanalysisdriverutil|vendorgolangorgxtoolsinternalanalysisintconv|vendorgolangorgxtoolsinternalanalysistypeindex|vendorgolangorgxtoolsinternalastutil|vendorgolangorgxtoolsinternalastutilfree|vendorgolangorgxtoolsinternalcursorutil|vendorgolangorgxtoolsinternaldiff|vendorgolangorgxtoolsinternaldifflcs|vendorgolangorgxtoolsinternalfacts|vendorgolangorgxtoolsinternalfmtstr|vendorgolangorgxtoolsinternalgcimporter|vendorgolangorgxtoolsinternalmoreiters|vendorgolangorgxtoolsinternalmoremaps|vendorgolangorgxtoolsinternalpackagepath|vendorgolangorgxtoolsinternalpkgbits|vendorgolangorgxtoolsinternalrefactor|vendorgolangorgxtoolsinternalrefactorinline|vendorgolangorgxtoolsinternalstdlib|vendorgolangorgxtoolsinternaltypeparams|vendorgolangorgxtoolsinternaltypesinternal|vendorgolangorgxtoolsinternaltypesinternaltypeindex|vendorgolangorgxtoolsinternalversions|vendorgolangorgxtoolsrefactorsatisfy|cmdgecko|cmdgeckointernalauth|cmdgeckointernalbase|cmdgeckointernalbug|cmdgeckointernalbuild|cmdgeckointernalcache|cmdgeckointernalcacheprog|cmdgeckointernalcfg|cmdgeckointernalclean|cmdgeckointernalcmdflag|cmdgeckointernaldoc|cmdgeckointernalenvcmd|cmdgeckointernalfips140|cmdgeckointernalfips140mkzip|cmdgeckointernalfmtcmd|cmdgeckointernalfsys|cmdgeckointernalgenerate|cmdgeckointernalgkver|cmdgeckointernalhelp|cmdgeckointernalimports|cmdgeckointernallist|cmdgeckointernalload|cmdgeckointernallockedfile|cmdgeckointernallockedfileinternalfilelock|cmdgeckointernalmmap|cmdgeckointernalmodcmd|cmdgeckointernalmodfetch|cmdgeckointernalmodfetchcodehost|cmdgeckointernalmodget|cmdgeckointernalmodindex|cmdgeckointernalmodinfo|cmdgeckointernalmodload|cmdgeckointernalmvs|cmdgeckointernalrun|cmdgeckointernalsearch|cmdgeckointernalstr|cmdgeckointernaltelemetrycmd|cmdgeckointernaltelemetrystats|cmdgeckointernaltest|cmdgeckointernaltestinternalgenflags|cmdgeckointernaltool|cmdgeckointernaltoolchain|cmdgeckointernaltrace|cmdgeckointernalvcs|cmdgeckointernalvcweb|cmdgeckointernalvcwebvcstest|cmdgeckointernalversion|cmdgeckointernalvet|cmdgeckointernalweb|cmdgeckointernalwebintercept|cmdgeckointernalwork|cmdgeckointernalworkcmd|all]" >&2; exit 2 ;;
+cryptoboring) check_crypto_boring ;;
+cryptofips140) check_crypto_fips140 ;;
+cryptointernalboring) check_crypto_internal_boring ;;
+cryptointernalboringbbig) check_crypto_internal_boring_bbig ;;
+cryptointernalboringbcache) check_crypto_internal_boring_bcache ;;
+cryptointernalboringsig) check_crypto_internal_boring_sig ;;
+cryptointernalboringsyso) check_crypto_internal_boring_syso ;;
+cryptointernalconstanttime) check_crypto_internal_constanttime ;;
+cryptointernalcryptotest) check_crypto_internal_cryptotest ;;
+cryptointernalcryptotestwycheproof) check_crypto_internal_cryptotest_wycheproof ;;
+cryptointernalcryptotestwycheproofschema) check_crypto_internal_cryptotest_wycheproof_schema ;;
+cryptointernalcryptotestx509limbo) check_crypto_internal_cryptotest_x509limbo ;;
+cryptointernalcryptotestx509limboschema) check_crypto_internal_cryptotest_x509limbo_schema ;;
+cryptointernalentropy) check_crypto_internal_entropy ;;
+cryptointernalentropyscratch) check_crypto_internal_entropy_scratch ;;
+cryptointernalentropyv100) check_crypto_internal_entropy_v1_0_0 ;;
+cryptointernalfips140) check_crypto_internal_fips140 ;;
+cryptointernalfips140aes) check_crypto_internal_fips140_aes ;;
+cryptointernalfips140aesasmctr) check_crypto_internal_fips140_aes_asm_ctr ;;
+cryptointernalfips140aesasmstandard) check_crypto_internal_fips140_aes_asm_standard ;;
+cryptointernalfips140aesgcm) check_crypto_internal_fips140_aes_gcm ;;
+cryptointernalfips140aesgcmasmgcm) check_crypto_internal_fips140_aes_gcm_asm_gcm ;;
+cryptointernalfips140alias) check_crypto_internal_fips140_alias ;;
+cryptointernalfips140bigmod) check_crypto_internal_fips140_bigmod ;;
+cryptointernalfips140bigmodasm) check_crypto_internal_fips140_bigmod_asm ;;
+cryptointernalfips140check) check_crypto_internal_fips140_check ;;
+cryptointernalfips140checkchecktest) check_crypto_internal_fips140_check_checktest ;;
+cryptointernalfips140drbg) check_crypto_internal_fips140_drbg ;;
+cryptointernalfips140ecdh) check_crypto_internal_fips140_ecdh ;;
+cryptointernalfips140ecdsa) check_crypto_internal_fips140_ecdsa ;;
+cryptointernalfips140ed25519) check_crypto_internal_fips140_ed25519 ;;
+cryptointernalfips140edwards25519) check_crypto_internal_fips140_edwards25519 ;;
+cryptointernalfips140edwards25519field) check_crypto_internal_fips140_edwards25519_field ;;
+cryptointernalfips140edwards25519fieldasm) check_crypto_internal_fips140_edwards25519_field_asm ;;
+cryptointernalfips140hkdf) check_crypto_internal_fips140_hkdf ;;
+cryptointernalfips140hmac) check_crypto_internal_fips140_hmac ;;
+cryptointernalfips140mldsa) check_crypto_internal_fips140_mldsa ;;
+cryptointernalfips140mlkem) check_crypto_internal_fips140_mlkem ;;
+cryptointernalfips140nistec) check_crypto_internal_fips140_nistec ;;
+cryptointernalfips140nistecasm) check_crypto_internal_fips140_nistec_asm ;;
+cryptointernalfips140nistecfiat) check_crypto_internal_fips140_nistec_fiat ;;
+cryptointernalfips140pbkdf2) check_crypto_internal_fips140_pbkdf2 ;;
+cryptointernalfips140rsa) check_crypto_internal_fips140_rsa ;;
+cryptointernalfips140sha256) check_crypto_internal_fips140_sha256 ;;
+cryptointernalfips140sha256asm) check_crypto_internal_fips140_sha256_asm ;;
+cryptointernalfips140sha3) check_crypto_internal_fips140_sha3 ;;
+cryptointernalfips140sha3asm) check_crypto_internal_fips140_sha3_asm ;;
+cryptointernalfips140sha512) check_crypto_internal_fips140_sha512 ;;
+cryptointernalfips140sha512asm) check_crypto_internal_fips140_sha512_asm ;;
+cryptointernalfips140ssh) check_crypto_internal_fips140_ssh ;;
+cryptointernalfips140subtle) check_crypto_internal_fips140_subtle ;;
+cryptointernalfips140tls12) check_crypto_internal_fips140_tls12 ;;
+cryptointernalfips140tls13) check_crypto_internal_fips140_tls13 ;;
+cryptointernalfips140cache) check_crypto_internal_fips140cache ;;
+cryptointernalfips140deps) check_crypto_internal_fips140deps ;;
+cryptointernalfips140depsbyteorder) check_crypto_internal_fips140deps_byteorder ;;
+cryptointernalfips140depscpu) check_crypto_internal_fips140deps_cpu ;;
+cryptointernalfips140depsgkdebug) check_crypto_internal_fips140deps_gkdebug ;;
+cryptointernalfips140depstime) check_crypto_internal_fips140deps_time ;;
+cryptointernalfips140hash) check_crypto_internal_fips140hash ;;
+cryptointernalfips140only) check_crypto_internal_fips140only ;;
+cryptointernalfips140testbrowserbridge) check_crypto_internal_fips140test_browserbridge ;;
+cryptointernalimpl) check_crypto_internal_impl ;;
+cryptointernalrand) check_crypto_internal_rand ;;
+cryptointernalrandutil) check_crypto_internal_randutil ;;
+cryptointernalsysrand) check_crypto_internal_sysrand ;;
+cryptointernalsysrandinternalseccomp) check_crypto_internal_sysrand_internal_seccomp ;;
+all) check_cmp; check_errors; check_utf16; check_utf8; check_slices; check_list; check_ring; check_adler32; check_fnv; check_heap; check_hash; check_bits; check_maps; check_unicode; check_path; check_strings; check_bytes; check_strconv; check_sort; check_io; check_binary; check_hex; check_bufio; check_stringslite; check_base64; check_base32; check_csv; check_crc32; check_crc64; check_context; check_sync; check_maphash; check_atomic; check_time; check_iofs; check_filepath; check_embed; check_url; check_netip; check_html; check_mime; check_multipart; check_quotedprintable; check_syntax; check_regexp; check_os; check_exec; check_signal; check_json; check_token; check_user; check_template; check_htmltemplate; check_parse; check_xml; check_ast; check_scanner; check_parser; check_constant; check_constraint; check_types; check_importer; check_gob; check_sha256; check_sha512; check_sha1; check_md5; check_hmac; check_subtle; check_rand; check_aes; check_cipher; check_ecdh; check_ed25519; check_ecdsa; check_rsa; check_x509; check_pkix; check_tls; check_http; check_net; check_textproto; check_smtp; check_rpc; check_asn1; check_pem; check_httputil; check_httptest; check_gzip; check_flate; check_zlib; check_lzw; check_bzip2; check_sql; check_driver; check_pprof; check_metrics; check_trace; check_tar; check_zip; check_flag; check_log; check_slog; check_ascii85; check_expvar; check_suffixarray; check_mail; check_cookiejar; check_httptrace; check_httppprof; check_syslog; check_cgi; check_fcgi; check_color; check_palette; check_image; check_draw; check_png; check_jpeg; check_gif; check_mathrand; check_randv2; check_textscanner; check_tabwriter; check_crypto; check_rc4; check_des; check_hkdf; check_pbkdf2; check_sha3; check_dsa; check_elliptic; check_hpke; check_mlkem; check_mldsa; check_iotest; check_fstest; check_quick; check_slogtest; check_synctest; check_cryptotest; check_testing; check_goversion; check_encoding; check_iter; check_unique; check_weak; check_structs; check_ioutil; check_cmplx; check_uuid; check_buildinfo; check_gksym; check_elf; check_dwarf; check_macho; check_pe; check_plan9obj; check_printer; check_format; check_comment; check_doc; check_gobuild; check_runtimedebug; check_plugin; check_coverage; check_analysis; check_jsontext; check_jsonv2; check_math; check_big; check_fmt; check_reflect; check_tzdata; check_syscall; check_syscalljs; check_runtime; check_internal_bisect; check_internal_byteorder; check_internal_cfg; check_internal_diff; check_internal_fmtsort; check_internal_gate; check_internal_lazyregexp; check_internal_lazytemplate; check_internal_nettrace; check_internal_oserror; check_internal_saferio; check_internal_singleflight; check_internal_syslist; check_internal_txtar; check_internal_unsafeheader; check_internal_buildcfg ; check_internal_chacha8rand ; check_internal_dag ; check_internal_exportdata ; check_internal_platform ; check_internal_testlog ; check_internal_analysissuitefix ; check_internal_analysissuitevet ; check_internal_analysisunitchecker ; check_internal_reflectlite ; check_internal_internalsync ; check_internal_xcoff ; check_internal_filepathlite ; check_internal_profile ; check_internal_zstd ; check_internal_pkgbits ; check_internal_strconv ; check_internal_routebsd ; check_internal_fuzz ; check_internal_bytealg ; check_internal_abi ; check_internal_cpu ; check_internal_poll ; check_internal_coverage ; check_internal_coveragecalloc ; check_internal_coveragecfile ; check_internal_coveragecformat ; check_internal_coveragecmerge ; check_internal_coveragedecodecounter ; check_internal_coveragedecodemeta ; check_internal_coverageencodecounter ; check_internal_coverageencodemeta ; check_internal_coveragepods ; check_internal_coveragertcov ; check_internal_coverageslicereader ; check_internal_coverageslicewriter ; check_internal_coveragestringtab ; check_internal_coverageuleb128; check_internal_goarch ; check_internal_goos ; check_internal_godebug ; check_internal_godebugs ; check_internal_goroot ; check_internal_gover ; check_internal_goversion2 ; check_internal_profilerecord ; check_internal_goexperiment ; check_internal_trace ; check_internal_traceraw ; check_internal_tracetracev2 ; check_internal_traceversion ; check_internal_tracetesttrace ; check_internal_tracetraceviewer ; check_internal_tracetraceviewerformat ; check_internal_tracetestgen ; check_internal_tracetracev1 ; check_internal_asan ; check_internal_msan ; check_internal_race ; check_internal_synctest ; check_internal_cgrouptest ; check_internal_nettest ; check_internal_obscuretestdata ; check_internal_testenv ; check_internal_testhash ; check_internal_testpty ; check_internal_simdvariants ; check_internal_runtimeatomic ; check_internal_runtimecgobench ; check_internal_runtimecgroup ; check_internal_runtimeexithook ; check_internal_runtimegc ; check_internal_runtimegcscan ; check_internal_runtimegcgen ; check_internal_runtimemaps ; check_internal_runtimemath ; check_internal_runtimepproflabel ; check_internal_runtimestartlinetest ; check_internal_runtimesys ; check_internal_runtimesyscalllinux ; check_internal_runtimesyscallwindows ; check_internal_syscall_execenv ; check_internal_syscall_unix ; check_internal_syscall_windows ; check_internal_syscall_windows_registry ; check_internal_syscall_windows_sysdll ; check_internal_types_errors ; check_cmd_internal_archive ; check_cmd_internal_bio ; check_cmd_internal_browser ; check_cmd_internal_buildid ; check_cmd_internal_codesign ; check_cmd_internal_cov ; check_cmd_internal_cov_covcmd ; check_cmd_internal_disasm ; check_cmd_internal_dwarf ; check_cmd_internal_edit ; check_cmd_internal_gcprog ; check_cmd_internal_gkobj ; check_cmd_internal_hash ; check_cmd_internal_macho ; check_cmd_internal_metadata ; check_cmd_internal_obj ; check_cmd_internal_obj_arm ; check_cmd_internal_obj_arm64 ; check_cmd_internal_obj_loong64 ; check_cmd_internal_obj_mips ; check_cmd_internal_obj_ppc64 ; check_cmd_internal_obj_riscv ; check_cmd_internal_obj_s390x ; check_cmd_internal_obj_wasm ; check_cmd_internal_obj_x86 ; check_cmd_internal_objabi ; check_cmd_internal_objfile ; check_cmd_internal_osinfo ; check_cmd_internal_par ; check_cmd_internal_pathcache ; check_cmd_internal_pgo ; check_cmd_internal_pkgpath ; check_cmd_internal_pkgpattern ; check_cmd_internal_quoted ; check_cmd_internal_robustio ; check_cmd_internal_script ; check_cmd_internal_script_scripttest ; check_cmd_internal_src ; check_cmd_internal_sys ; check_cmd_internal_telemetry ; check_cmd_internal_telemetry_counter ; check_cmd_internal_test2json ; check_cmd_covdata ; check_cmd_objdump ; check_cmd_pprof ; check_cmd_test2json ; check_cmd_pack ; check_cmd_distpack ; check_cmd_gkfmt ; check_cmd_api ; check_cmd_asm ; check_cmd_asm_internal_arch ; check_cmd_asm_internal_asm ; check_cmd_asm_internal_flags ; check_cmd_asm_internal_lex ; check_cmd_dist ; check_cmd_trace ; check_cmd_cover ; check_cmd_vet ; check_cmd_cgo ; check_cmd_cgo_internal_cgotest ; check_cmd_cgo_internal_testnocgo ; check_cmd_cgo_internal_testtls ; check_cmd_link ; check_cmd_link_internal_amd64 ; check_cmd_link_internal_arm ; check_cmd_link_internal_arm64 ; check_cmd_link_internal_benchmark ; check_cmd_link_internal_dwtest ; check_cmd_link_internal_ld ; check_cmd_link_internal_loadelf ; check_cmd_link_internal_loader ; check_cmd_link_internal_loadmacho ; check_cmd_link_internal_loadpe ; check_cmd_link_internal_loadxcoff ; check_cmd_link_internal_loong64 ; check_cmd_link_internal_mips ; check_cmd_link_internal_mips64 ; check_cmd_link_internal_ppc64 ; check_cmd_link_internal_riscv64 ; check_cmd_link_internal_s390x ; check_cmd_link_internal_sym ; check_cmd_link_internal_wasm ; check_cmd_link_internal_x86; check_cmd_compile ; check_cmd_compile_internal_abi ; check_cmd_compile_internal_abt ; check_cmd_compile_internal_amd64 ; check_cmd_compile_internal_arm ; check_cmd_compile_internal_arm64 ; check_cmd_compile_internal_base ; check_cmd_compile_internal_bitvec ; check_cmd_compile_internal_bloop ; check_cmd_compile_internal_compare ; check_cmd_compile_internal_contraire ; check_cmd_compile_internal_coverage ; check_cmd_compile_internal_deadlocals ; check_cmd_compile_internal_devirtualize ; check_cmd_compile_internal_dwarfgen ; check_cmd_compile_internal_escape ; check_cmd_compile_internal_gc ; check_cmd_compile_internal_inline ; check_cmd_compile_internal_inline_inlheur ; check_cmd_compile_internal_inline_interleaved ; check_cmd_compile_internal_ir ; check_cmd_compile_internal_liveness ; check_cmd_compile_internal_logopt ; check_cmd_compile_internal_loong64 ; check_cmd_compile_internal_loopvar ; check_cmd_compile_internal_midway ; check_cmd_compile_internal_mips ; check_cmd_compile_internal_mips64 ; check_cmd_compile_internal_noder ; check_cmd_compile_internal_objw ; check_cmd_compile_internal_pgoir ; check_cmd_compile_internal_pkginit ; check_cmd_compile_internal_ppc64 ; check_cmd_compile_internal_rangefunc ; check_cmd_compile_internal_reflectdata ; check_cmd_compile_internal_rewriteresults ; check_cmd_compile_internal_riscv64 ; check_cmd_compile_internal_rttype ; check_cmd_compile_internal_s390x ; check_cmd_compile_internal_slice ; check_cmd_compile_internal_ssa ; check_cmd_compile_internal_ssa_block ; check_cmd_compile_internal_ssa_ssabase ; check_cmd_compile_internal_ssa_ssaconfig ; check_cmd_compile_internal_ssa_ssadebug ; check_cmd_compile_internal_ssa_ssahtml ; check_cmd_compile_internal_ssa_ssaop ; check_cmd_compile_internal_ssacompile ; check_cmd_compile_internal_ssagen ; check_cmd_compile_internal_staticdata ; check_cmd_compile_internal_staticinit ; check_cmd_compile_internal_stats ; check_cmd_compile_internal_syntax ; check_cmd_compile_internal_test ; check_cmd_compile_internal_testimporter ; check_cmd_compile_internal_typebits ; check_cmd_compile_internal_typecheck ; check_cmd_compile_internal_types ; check_cmd_compile_internal_types2 ; check_cmd_compile_internal_walk ; check_cmd_compile_internal_wasm ; check_cmd_compile_internal_x86 ; check_cmd_vendor_github_com_google_pprof_driver; check_cmd_vendor_github_com_google_pprof_internal_binutils; check_cmd_vendor_github_com_google_pprof_internal_dotwriter; check_cmd_vendor_github_com_google_pprof_internal_driver; check_cmd_vendor_github_com_google_pprof_internal_elfexec; check_cmd_vendor_github_com_google_pprof_internal_graph; check_cmd_vendor_github_com_google_pprof_internal_measurement; check_cmd_vendor_github_com_google_pprof_internal_plugin; check_cmd_vendor_github_com_google_pprof_internal_report; check_cmd_vendor_github_com_google_pprof_internal_symbolizer; check_cmd_vendor_github_com_google_pprof_internal_symbolz; check_cmd_vendor_github_com_google_pprof_internal_transport; check_cmd_vendor_github_com_google_pprof_profile; check_cmd_vendor_github_com_google_pprof_third_party_svgpan; check_cmd_vendor_github_com_ianlancetaylor_demangle; check_cmd_vendor_golang_org_x_arch_arm_armasm; check_cmd_vendor_golang_org_x_arch_arm64_arm64asm; check_cmd_vendor_golang_org_x_arch_loong64_loong64asm; check_cmd_vendor_golang_org_x_arch_ppc64_ppc64asm; check_cmd_vendor_golang_org_x_arch_riscv64_riscv64asm; check_cmd_vendor_golang_org_x_arch_s390x_s390xasm; check_cmd_vendor_golang_org_x_arch_x86_x86asm; check_cmd_vendor_golang_org_x_build_relnote; check_cmd_vendor_golang_org_x_mod_internal_lazyregexp; check_cmd_vendor_golang_org_x_mod_modfile; check_cmd_vendor_golang_org_x_mod_module; check_cmd_vendor_golang_org_x_mod_semver; check_cmd_vendor_golang_org_x_mod_sumdb; check_cmd_vendor_golang_org_x_mod_sumdb_dirhash; check_cmd_vendor_golang_org_x_mod_sumdb_note; check_cmd_vendor_golang_org_x_mod_sumdb_tlog; check_cmd_vendor_golang_org_x_mod_zip; check_cmd_vendor_golang_org_x_sync_errgroup; check_cmd_vendor_golang_org_x_sync_semaphore; check_cmd_vendor_golang_org_x_sys_plan9; check_cmd_vendor_golang_org_x_sys_unix; check_cmd_vendor_golang_org_x_sys_windows; check_cmd_vendor_golang_org_x_telemetry; check_cmd_vendor_golang_org_x_telemetry_counter; check_cmd_vendor_golang_org_x_telemetry_counter_countertest; check_cmd_vendor_golang_org_x_telemetry_internal_config; check_cmd_vendor_golang_org_x_telemetry_internal_configstore; check_cmd_vendor_golang_org_x_telemetry_internal_counter; check_cmd_vendor_golang_org_x_telemetry_internal_crashmonitor; check_cmd_vendor_golang_org_x_telemetry_internal_mmap; check_cmd_vendor_golang_org_x_telemetry_internal_telemetry; check_cmd_vendor_golang_org_x_telemetry_internal_upload; check_cmd_vendor_golang_org_x_term; check_cmd_vendor_golang_org_x_text_cases; check_cmd_vendor_golang_org_x_text_internal; check_cmd_vendor_golang_org_x_text_internal_language; check_cmd_vendor_golang_org_x_text_internal_language_compact; check_cmd_vendor_golang_org_x_text_internal_tag; check_cmd_vendor_golang_org_x_text_language; check_cmd_vendor_golang_org_x_text_transform; check_cmd_vendor_golang_org_x_text_unicode_norm; check_cmd_vendor_golang_org_x_tools_cmd_bisect; check_cmd_vendor_golang_org_x_tools_cover; check_cmd_vendor_golang_org_x_tools_go_gcexportdata; check_cmd_vendor_golang_org_x_tools_internal_bisect; check_cmd_vendor_golang_org_x_tools_internal_gcimporter; check_cmd_vendor_golang_org_x_tools_internal_pkgbits; check_cmd_vendor_rsc_io_markdown; check_vendor_golang_org_x_crypto_chacha20; check_vendor_golang_org_x_crypto_chacha20poly1305; check_vendor_golang_org_x_crypto_cryptobyte; check_vendor_golang_org_x_crypto_cryptobyte_asn1; check_vendor_golang_org_x_crypto_hkdf; check_vendor_golang_org_x_crypto_internal_alias; check_vendor_golang_org_x_crypto_internal_poly1305; check_vendor_golang_org_x_net_dns_dnsmessage; check_vendor_golang_org_x_net_http_httpguts; check_vendor_golang_org_x_net_http_httpproxy; check_vendor_golang_org_x_net_http2_hpack; check_vendor_golang_org_x_net_idna; check_vendor_golang_org_x_net_internal_quic_quicwire; check_vendor_golang_org_x_net_lif; check_vendor_golang_org_x_net_nettest; check_vendor_golang_org_x_net_quic; check_vendor_golang_org_x_sys_cpu; check_vendor_golang_org_x_text_secure_bidirule; check_vendor_golang_org_x_text_transform; check_vendor_golang_org_x_text_unicode_bidi; check_vendor_golang_org_x_text_unicode_norm; check_vendor_golang_org_x_tools_go_analysis; check_vendor_golang_org_x_tools_go_analysis_internal_analysisflags; check_vendor_golang_org_x_tools_go_analysis_passes_appends; check_vendor_golang_org_x_tools_go_analysis_passes_asmdecl; check_vendor_golang_org_x_tools_go_analysis_passes_assign; check_vendor_golang_org_x_tools_go_analysis_passes_atomic; check_vendor_golang_org_x_tools_go_analysis_passes_bools; check_vendor_golang_org_x_tools_go_analysis_passes_buildtag; check_vendor_golang_org_x_tools_go_analysis_passes_cgocall; check_vendor_golang_org_x_tools_go_analysis_passes_composite; check_vendor_golang_org_x_tools_go_analysis_passes_copylock; check_vendor_golang_org_x_tools_go_analysis_passes_ctrlflow; check_vendor_golang_org_x_tools_go_analysis_passes_defers; check_vendor_golang_org_x_tools_go_analysis_passes_directive; check_vendor_golang_org_x_tools_go_analysis_passes_errorsas; check_vendor_golang_org_x_tools_go_analysis_passes_framepointer; check_vendor_golang_org_x_tools_go_analysis_passes_hostport; check_vendor_golang_org_x_tools_go_analysis_passes_httpresponse; check_vendor_golang_org_x_tools_go_analysis_passes_ifaceassert; check_vendor_golang_org_x_tools_go_analysis_passes_inline; check_vendor_golang_org_x_tools_go_analysis_passes_inspect; check_vendor_golang_org_x_tools_go_analysis_passes_internal_gofixdirective; check_vendor_golang_org_x_tools_go_analysis_passes_loopclosure; check_vendor_golang_org_x_tools_go_analysis_passes_lostcancel; check_vendor_golang_org_x_tools_go_analysis_passes_modernize; check_vendor_golang_org_x_tools_go_analysis_passes_nilfunc; check_vendor_golang_org_x_tools_go_analysis_passes_printf; check_vendor_golang_org_x_tools_go_analysis_passes_scannererr; check_vendor_golang_org_x_tools_go_analysis_passes_shift; check_vendor_golang_org_x_tools_go_analysis_passes_sigchanyzer; check_vendor_golang_org_x_tools_go_analysis_passes_slog; check_vendor_golang_org_x_tools_go_analysis_passes_sqlrowserr; check_vendor_golang_org_x_tools_go_analysis_passes_stdmethods; check_vendor_golang_org_x_tools_go_analysis_passes_stdversion; check_vendor_golang_org_x_tools_go_analysis_passes_stringintconv; check_vendor_golang_org_x_tools_go_analysis_passes_structtag; check_vendor_golang_org_x_tools_go_analysis_passes_testinggoroutine; check_vendor_golang_org_x_tools_go_analysis_passes_tests; check_vendor_golang_org_x_tools_go_analysis_passes_timeformat; check_vendor_golang_org_x_tools_go_analysis_passes_unmarshal; check_vendor_golang_org_x_tools_go_analysis_passes_unreachable; check_vendor_golang_org_x_tools_go_analysis_passes_unsafeptr; check_vendor_golang_org_x_tools_go_analysis_passes_unusedresult; check_vendor_golang_org_x_tools_go_analysis_passes_waitgroup; check_vendor_golang_org_x_tools_go_analysis_suite_fix; check_vendor_golang_org_x_tools_go_analysis_suite_vet; check_vendor_golang_org_x_tools_go_analysis_unitchecker; check_vendor_golang_org_x_tools_go_ast_astutil; check_vendor_golang_org_x_tools_go_ast_edge; check_vendor_golang_org_x_tools_go_ast_inspector; check_vendor_golang_org_x_tools_go_cfg; check_vendor_golang_org_x_tools_go_gcexportdata; check_vendor_golang_org_x_tools_go_types_objectpath; check_vendor_golang_org_x_tools_go_types_typeutil; check_vendor_golang_org_x_tools_internal_analysis_analyzerutil; check_vendor_golang_org_x_tools_internal_analysis_driverutil; check_vendor_golang_org_x_tools_internal_analysis_intconv; check_vendor_golang_org_x_tools_internal_analysis_typeindex; check_vendor_golang_org_x_tools_internal_astutil; check_vendor_golang_org_x_tools_internal_astutil_free; check_vendor_golang_org_x_tools_internal_cursorutil; check_vendor_golang_org_x_tools_internal_diff; check_vendor_golang_org_x_tools_internal_diff_lcs; check_vendor_golang_org_x_tools_internal_facts; check_vendor_golang_org_x_tools_internal_fmtstr; check_vendor_golang_org_x_tools_internal_gcimporter; check_vendor_golang_org_x_tools_internal_moreiters; check_vendor_golang_org_x_tools_internal_moremaps; check_vendor_golang_org_x_tools_internal_packagepath; check_vendor_golang_org_x_tools_internal_pkgbits; check_vendor_golang_org_x_tools_internal_refactor; check_vendor_golang_org_x_tools_internal_refactor_inline; check_vendor_golang_org_x_tools_internal_stdlib; check_vendor_golang_org_x_tools_internal_typeparams; check_vendor_golang_org_x_tools_internal_typesinternal; check_vendor_golang_org_x_tools_internal_typesinternal_typeindex; check_vendor_golang_org_x_tools_internal_versions; check_vendor_golang_org_x_tools_refactor_satisfy; check_cmd_gecko; check_cmd_gecko_internal_auth; check_cmd_gecko_internal_base; check_cmd_gecko_internal_bug; check_cmd_gecko_internal_build; check_cmd_gecko_internal_cache; check_cmd_gecko_internal_cacheprog; check_cmd_gecko_internal_cfg; check_cmd_gecko_internal_clean; check_cmd_gecko_internal_cmdflag; check_cmd_gecko_internal_doc; check_cmd_gecko_internal_envcmd; check_cmd_gecko_internal_fips140; check_cmd_gecko_internal_fips140_mkzip; check_cmd_gecko_internal_fmtcmd; check_cmd_gecko_internal_fsys; check_cmd_gecko_internal_generate; check_cmd_gecko_internal_gkver; check_cmd_gecko_internal_help; check_cmd_gecko_internal_imports; check_cmd_gecko_internal_list; check_cmd_gecko_internal_load; check_cmd_gecko_internal_lockedfile; check_cmd_gecko_internal_lockedfile_internal_filelock; check_cmd_gecko_internal_mmap; check_cmd_gecko_internal_modcmd; check_cmd_gecko_internal_modfetch; check_cmd_gecko_internal_modfetch_codehost; check_cmd_gecko_internal_modget; check_cmd_gecko_internal_modindex; check_cmd_gecko_internal_modinfo; check_cmd_gecko_internal_modload; check_cmd_gecko_internal_mvs; check_cmd_gecko_internal_run; check_cmd_gecko_internal_search; check_cmd_gecko_internal_str; check_cmd_gecko_internal_telemetrycmd; check_cmd_gecko_internal_telemetrystats; check_cmd_gecko_internal_test; check_cmd_gecko_internal_test_internal_genflags; check_cmd_gecko_internal_tool; check_cmd_gecko_internal_toolchain; check_cmd_gecko_internal_trace; check_cmd_gecko_internal_vcs; check_cmd_gecko_internal_vcweb; check_cmd_gecko_internal_vcweb_vcstest; check_cmd_gecko_internal_version; check_cmd_gecko_internal_vet; check_cmd_gecko_internal_web; check_cmd_gecko_internal_web_intercept; check_cmd_gecko_internal_work; check_cmd_gecko_internal_workcmd; check_crypto_boring; check_crypto_fips140; check_crypto_internal_boring; check_crypto_internal_boring_bbig; check_crypto_internal_boring_bcache; check_crypto_internal_boring_sig; check_crypto_internal_boring_syso; check_crypto_internal_constanttime; check_crypto_internal_cryptotest; check_crypto_internal_cryptotest_wycheproof; check_crypto_internal_cryptotest_wycheproof_schema; check_crypto_internal_cryptotest_x509limbo; check_crypto_internal_cryptotest_x509limbo_schema; check_crypto_internal_entropy; check_crypto_internal_entropy_scratch; check_crypto_internal_entropy_v1_0_0; check_crypto_internal_fips140; check_crypto_internal_fips140_aes; check_crypto_internal_fips140_aes_asm_ctr; check_crypto_internal_fips140_aes_asm_standard; check_crypto_internal_fips140_aes_gcm; check_crypto_internal_fips140_aes_gcm_asm_gcm; check_crypto_internal_fips140_alias; check_crypto_internal_fips140_bigmod; check_crypto_internal_fips140_bigmod_asm; check_crypto_internal_fips140_check; check_crypto_internal_fips140_check_checktest; check_crypto_internal_fips140_drbg; check_crypto_internal_fips140_ecdh; check_crypto_internal_fips140_ecdsa; check_crypto_internal_fips140_ed25519; check_crypto_internal_fips140_edwards25519; check_crypto_internal_fips140_edwards25519_field; check_crypto_internal_fips140_edwards25519_field_asm; check_crypto_internal_fips140_hkdf; check_crypto_internal_fips140_hmac; check_crypto_internal_fips140_mldsa; check_crypto_internal_fips140_mlkem; check_crypto_internal_fips140_nistec; check_crypto_internal_fips140_nistec_asm; check_crypto_internal_fips140_nistec_fiat; check_crypto_internal_fips140_pbkdf2; check_crypto_internal_fips140_rsa; check_crypto_internal_fips140_sha256; check_crypto_internal_fips140_sha256_asm; check_crypto_internal_fips140_sha3; check_crypto_internal_fips140_sha3_asm; check_crypto_internal_fips140_sha512; check_crypto_internal_fips140_sha512_asm; check_crypto_internal_fips140_ssh; check_crypto_internal_fips140_subtle; check_crypto_internal_fips140_tls12; check_crypto_internal_fips140_tls13; check_crypto_internal_fips140cache; check_crypto_internal_fips140deps; check_crypto_internal_fips140deps_byteorder; check_crypto_internal_fips140deps_cpu; check_crypto_internal_fips140deps_gkdebug; check_crypto_internal_fips140deps_time; check_crypto_internal_fips140hash; check_crypto_internal_fips140only; check_crypto_internal_fips140test_browserbridge; check_crypto_internal_impl; check_crypto_internal_rand; check_crypto_internal_randutil; check_crypto_internal_sysrand; check_crypto_internal_sysrand_internal_seccomp;;
+*) echo "usage: migrate-check.sh [cmp|errors|utf16|utf8|slices|list|ring|adler32|fnv|heap|hash|bits|maps|unicode|path|strings|bytes|strconv|sort|io|binary|hex|bufio|stringslite|base64|base32|csv|crc32|crc64|context|sync|maphash|atomic|time|iofs|filepath|embed|url|netip|html|mime|multipart|quotedprintable|syntax|regexp|os|exec|signal|json|token|user|template|htmltemplate|parse|xml|ast|scanner|parser|constant|constraint|types|importer|gob|sha256|sha512|sha1|md5|hmac|subtle|rand|aes|cipher|ecdh|ed25519|ecdsa|rsa|x509|pkix|tls|http|net|textproto|smtp|rpc|asn1|pem|httputil|httptest|gzip|flate|zlib|lzw|bzip2|sql|driver|pprof|metrics|trace|tar|zip|flag|log|slog|ascii85|expvar|suffixarray|mail|cookiejar|httptrace|httppprof|syslog|cgi|fcgi|color|palette|image|draw|png|jpeg|gif|mathrand|randv2|textscanner|tabwriter|crypto|rc4|des|hkdf|pbkdf2|sha3|dsa|elliptic|hpke|mlkem|mldsa|iotest|fstest|quick|slogtest|synctest|cryptotest|testing|goversion|encoding|iter|unique|weak|structs|ioutil|cmplx|uuid|buildinfo|gksym|elf|dwarf|macho|pe|plan9obj|printer|format|comment|doc|gobuild|runtimedebug|plugin|coverage|analysis|jsontext|jsonv2|math|big|fmt|reflect|tzdata|syscall|syscalljs|runtime|internalbisect|internalbyteorder|internalcfg|internaldiff|internalfmtsort|internalgate|internallazyregexp|internallazytemplate|internalnettrace|internaloserror|internalsaferio|internalsingleflight|internalsyslist|internaltxtar|internalunsafeheader|internalbuildcfg|internalchacha8rand|internaldag|internalexportdata|internalplatform|internaltestlog|internalanalysissuitefix|internalanalysissuitevet|internalanalysisunitchecker|internalreflectlite|internalinternalsync|internalxcoff|internalfilepathlite|internalprofile|internalzstd|internalpkgbits|internalstrconv|internalroutebsd|internalfuzz|internalbytealg|internalabi|internalcpu|internalpoll|internalcoverage|internalcoveragecalloc|internalcoveragecfile|internalcoveragecformat|internalcoveragecmerge|internalcoveragedecodecounter|internalcoveragedecodemeta|internalcoverageencodecounter|internalcoverageencodemeta|internalcoveragepods|internalcoveragertcov|internalcoverageslicereader|internalcoverageslicewriter|internalcoveragestringtab|internalcoverageuleb128|internalgoarch|internalgoos|internalgodebug|internalgodebugs|internalgoroot|internalgover|internalgoversion2|internalprofilerecord|internalgoexperiment|internaltrace|internaltraceraw|internaltracetracev2|internaltraceversion|internaltracetesttrace|internaltracetraceviewer|internaltracetraceviewerformat|internaltracetestgen|internaltracetracev1|internalasan|internalmsan|internalrace|internalsynctest|internalcgrouptest|internalnettest|internalobscuretestdata|internaltestenv|internaltesthash|internaltestpty|internalsimdvariants|internalruntimeatomic|internalruntimecgobench|internalruntimecgroup|internalruntimeexithook|internalruntimegc|internalruntimegcscan|internalruntimegcgen|internalruntimemaps|internalruntimemath|internalruntimepproflabel|internalruntimestartlinetest|internalruntimesys|internalruntimesyscalllinux|internalruntimesyscallwindows|internalsyscallexecenv|internalsyscallunix|internalsyscallwindows|internalsyscallwindowsregistry|internalsyscallwindowssysdll|internaltypeserrors|cmdinternalarchive|cmdinternalbio|cmdinternalbrowser|cmdinternalbuildid|cmdinternalcodesign|cmdinternalcov|cmdinternalcovcovcmd|cmdinternaldisasm|cmdinternaldwarf|cmdinternaledit|cmdinternalgcprog|cmdinternalgkobj|cmdinternalhash|cmdinternalmacho|cmdinternalmetadata|cmdinternalobj|cmdinternalobjarm|cmdinternalobjarm64|cmdinternalobjloong64|cmdinternalobjmips|cmdinternalobjppc64|cmdinternalobjriscv|cmdinternalobjs390x|cmdinternalobjwasm|cmdinternalobjx86|cmdinternalobjabi|cmdinternalobjfile|cmdinternalosinfo|cmdinternalpar|cmdinternalpathcache|cmdinternalpgo|cmdinternalpkgpath|cmdinternalpkgpattern|cmdinternalquoted|cmdinternalrobustio|cmdinternalscript|cmdinternalscriptscripttest|cmdinternalsrc|cmdinternalsys|cmdinternaltelemetry|cmdinternaltelemetrycounter|cmdinternaltest2json|cmdcovdata|cmdobjdump|cmdpprof|cmdtest2json|cmdpack|cmddistpack|cmdgkfmt|cmdapi|cmdasm|cmdasminternalarch|cmdasminternalasm|cmdasminternalflags|cmdasminternallex|cmddist|cmdtrace|cmdcover|cmdvet|cmdcgo|cmdcgointernalcgotest|cmdcgointernaltestnocgo|cmdcgointernaltesttls|cmdlink|cmdlinkinternalamd64|cmdlinkinternalarm|cmdlinkinternalarm64|cmdlinkinternalbenchmark|cmdlinkinternaldwtest|cmdlinkinternalld|cmdlinkinternalloadelf|cmdlinkinternalloader|cmdlinkinternalloadmacho|cmdlinkinternalloadpe|cmdlinkinternalloadxcoff|cmdlinkinternalloong64|cmdlinkinternalmips|cmdlinkinternalmips64|cmdlinkinternalppc64|cmdlinkinternalriscv64|cmdlinkinternals390x|cmdlinkinternalsym|cmdlinkinternalwasm|cmdlinkinternalx86|cmdcompile|cmdcompileinternalabi|cmdcompileinternalabt|cmdcompileinternalamd64|cmdcompileinternalarm|cmdcompileinternalarm64|cmdcompileinternalbase|cmdcompileinternalbitvec|cmdcompileinternalbloop|cmdcompileinternalcompare|cmdcompileinternalcontraire|cmdcompileinternalcoverage|cmdcompileinternaldeadlocals|cmdcompileinternaldevirtualize|cmdcompileinternaldwarfgen|cmdcompileinternalescape|cmdcompileinternalgc|cmdcompileinternalinline|cmdcompileinternalinlineinlheur|cmdcompileinternalinlineinterleaved|cmdcompileinternalir|cmdcompileinternalliveness|cmdcompileinternallogopt|cmdcompileinternalloong64|cmdcompileinternalloopvar|cmdcompileinternalmidway|cmdcompileinternalmips|cmdcompileinternalmips64|cmdcompileinternalnoder|cmdcompileinternalobjw|cmdcompileinternalpgoir|cmdcompileinternalpkginit|cmdcompileinternalppc64|cmdcompileinternalrangefunc|cmdcompileinternalreflectdata|cmdcompileinternalrewriteresults|cmdcompileinternalriscv64|cmdcompileinternalrttype|cmdcompileinternals390x|cmdcompileinternalslice|cmdcompileinternalssa|cmdcompileinternalssablock|cmdcompileinternalssassabase|cmdcompileinternalssassaconfig|cmdcompileinternalssassadebug|cmdcompileinternalssassahtml|cmdcompileinternalssassaop|cmdcompileinternalssacompile|cmdcompileinternalssagen|cmdcompileinternalstaticdata|cmdcompileinternalstaticinit|cmdcompileinternalstats|cmdcompileinternalsyntax|cmdcompileinternaltest|cmdcompileinternaltestimporter|cmdcompileinternaltypebits|cmdcompileinternaltypecheck|cmdcompileinternaltypes|cmdcompileinternaltypes2|cmdcompileinternalwalk|cmdcompileinternalwasm|cmdcompileinternalx86|cmdvendorgithubcomgooglepprofdriver|cmdvendorgithubcomgooglepprofinternalbinutils|cmdvendorgithubcomgooglepprofinternaldotwriter|cmdvendorgithubcomgooglepprofinternaldriver|cmdvendorgithubcomgooglepprofinternalelfexec|cmdvendorgithubcomgooglepprofinternalgraph|cmdvendorgithubcomgooglepprofinternalmeasurement|cmdvendorgithubcomgooglepprofinternalplugin|cmdvendorgithubcomgooglepprofinternalreport|cmdvendorgithubcomgooglepprofinternalsymbolizer|cmdvendorgithubcomgooglepprofinternalsymbolz|cmdvendorgithubcomgooglepprofinternaltransport|cmdvendorgithubcomgooglepprofprofile|cmdvendorgithubcomgooglepprofthirdpartysvgpan|cmdvendorgithubcomianlancetaylordemangle|cmdvendorgolangorgxarcharmarmasm|cmdvendorgolangorgxarcharm64arm64asm|cmdvendorgolangorgxarchloong64loong64asm|cmdvendorgolangorgxarchppc64ppc64asm|cmdvendorgolangorgxarchriscv64riscv64asm|cmdvendorgolangorgxarchs390xs390xasm|cmdvendorgolangorgxarchx86x86asm|cmdvendorgolangorgxbuildrelnote|cmdvendorgolangorgxmodinternallazyregexp|cmdvendorgolangorgxmodmodfile|cmdvendorgolangorgxmodmodule|cmdvendorgolangorgxmodsemver|cmdvendorgolangorgxmodsumdb|cmdvendorgolangorgxmodsumdbdirhash|cmdvendorgolangorgxmodsumdbnote|cmdvendorgolangorgxmodsumdbtlog|cmdvendorgolangorgxmodzip|cmdvendorgolangorgxsyncerrgroup|cmdvendorgolangorgxsyncsemaphore|cmdvendorgolangorgxsysplan9|cmdvendorgolangorgxsysunix|cmdvendorgolangorgxsyswindows|cmdvendorgolangorgxtelemetry|cmdvendorgolangorgxtelemetrycounter|cmdvendorgolangorgxtelemetrycountercountertest|cmdvendorgolangorgxtelemetryinternalconfig|cmdvendorgolangorgxtelemetryinternalconfigstore|cmdvendorgolangorgxtelemetryinternalcounter|cmdvendorgolangorgxtelemetryinternalcrashmonitor|cmdvendorgolangorgxtelemetryinternalmmap|cmdvendorgolangorgxtelemetryinternaltelemetry|cmdvendorgolangorgxtelemetryinternalupload|cmdvendorgolangorgxterm|cmdvendorgolangorgxtextcases|cmdvendorgolangorgxtextinternal|cmdvendorgolangorgxtextinternallanguage|cmdvendorgolangorgxtextinternallanguagecompact|cmdvendorgolangorgxtextinternaltag|cmdvendorgolangorgxtextlanguage|cmdvendorgolangorgxtexttransform|cmdvendorgolangorgxtextunicodenorm|cmdvendorgolangorgxtoolscmdbisect|cmdvendorgolangorgxtoolscover|cmdvendorgolangorgxtoolsgogcexportdata|cmdvendorgolangorgxtoolsinternalbisect|cmdvendorgolangorgxtoolsinternalgcimporter|cmdvendorgolangorgxtoolsinternalpkgbits|cmdvendorrsciomarkdown|vendorgolangorgxcryptochacha20|vendorgolangorgxcryptochacha20poly1305|vendorgolangorgxcryptocryptobyte|vendorgolangorgxcryptocryptobyteasn1|vendorgolangorgxcryptohkdf|vendorgolangorgxcryptointernalalias|vendorgolangorgxcryptointernalpoly1305|vendorgolangorgxnetdnsdnsmessage|vendorgolangorgxnethttphttpguts|vendorgolangorgxnethttphttpproxy|vendorgolangorgxnethttp2hpack|vendorgolangorgxnetidna|vendorgolangorgxnetinternalquicquicwire|vendorgolangorgxnetlif|vendorgolangorgxnetnettest|vendorgolangorgxnetquic|vendorgolangorgxsyscpu|vendorgolangorgxtextsecurebidirule|vendorgolangorgxtexttransform|vendorgolangorgxtextunicodebidi|vendorgolangorgxtextunicodenorm|vendorgolangorgxtoolsgoanalysis|vendorgolangorgxtoolsgoanalysisinternalanalysisflags|vendorgolangorgxtoolsgoanalysispassesappends|vendorgolangorgxtoolsgoanalysispassesasmdecl|vendorgolangorgxtoolsgoanalysispassesassign|vendorgolangorgxtoolsgoanalysispassesatomic|vendorgolangorgxtoolsgoanalysispassesbools|vendorgolangorgxtoolsgoanalysispassesbuildtag|vendorgolangorgxtoolsgoanalysispassescgocall|vendorgolangorgxtoolsgoanalysispassescomposite|vendorgolangorgxtoolsgoanalysispassescopylock|vendorgolangorgxtoolsgoanalysispassesctrlflow|vendorgolangorgxtoolsgoanalysispassesdefers|vendorgolangorgxtoolsgoanalysispassesdirective|vendorgolangorgxtoolsgoanalysispasseserrorsas|vendorgolangorgxtoolsgoanalysispassesframepointer|vendorgolangorgxtoolsgoanalysispasseshostport|vendorgolangorgxtoolsgoanalysispasseshttpresponse|vendorgolangorgxtoolsgoanalysispassesifaceassert|vendorgolangorgxtoolsgoanalysispassesinline|vendorgolangorgxtoolsgoanalysispassesinspect|vendorgolangorgxtoolsgoanalysispassesinternalgofixdirective|vendorgolangorgxtoolsgoanalysispassesloopclosure|vendorgolangorgxtoolsgoanalysispasseslostcancel|vendorgolangorgxtoolsgoanalysispassesmodernize|vendorgolangorgxtoolsgoanalysispassesnilfunc|vendorgolangorgxtoolsgoanalysispassesprintf|vendorgolangorgxtoolsgoanalysispassesscannererr|vendorgolangorgxtoolsgoanalysispassesshift|vendorgolangorgxtoolsgoanalysispassessigchanyzer|vendorgolangorgxtoolsgoanalysispassesslog|vendorgolangorgxtoolsgoanalysispassessqlrowserr|vendorgolangorgxtoolsgoanalysispassesstdmethods|vendorgolangorgxtoolsgoanalysispassesstdversion|vendorgolangorgxtoolsgoanalysispassesstringintconv|vendorgolangorgxtoolsgoanalysispassesstructtag|vendorgolangorgxtoolsgoanalysispassestestinggoroutine|vendorgolangorgxtoolsgoanalysispassestests|vendorgolangorgxtoolsgoanalysispassestimeformat|vendorgolangorgxtoolsgoanalysispassesunmarshal|vendorgolangorgxtoolsgoanalysispassesunreachable|vendorgolangorgxtoolsgoanalysispassesunsafeptr|vendorgolangorgxtoolsgoanalysispassesunusedresult|vendorgolangorgxtoolsgoanalysispasseswaitgroup|vendorgolangorgxtoolsgoanalysissuitefix|vendorgolangorgxtoolsgoanalysissuitevet|vendorgolangorgxtoolsgoanalysisunitchecker|vendorgolangorgxtoolsgoastastutil|vendorgolangorgxtoolsgoastedge|vendorgolangorgxtoolsgoastinspector|vendorgolangorgxtoolsgocfg|vendorgolangorgxtoolsgogcexportdata|vendorgolangorgxtoolsgotypesobjectpath|vendorgolangorgxtoolsgotypestypeutil|vendorgolangorgxtoolsinternalanalysisanalyzerutil|vendorgolangorgxtoolsinternalanalysisdriverutil|vendorgolangorgxtoolsinternalanalysisintconv|vendorgolangorgxtoolsinternalanalysistypeindex|vendorgolangorgxtoolsinternalastutil|vendorgolangorgxtoolsinternalastutilfree|vendorgolangorgxtoolsinternalcursorutil|vendorgolangorgxtoolsinternaldiff|vendorgolangorgxtoolsinternaldifflcs|vendorgolangorgxtoolsinternalfacts|vendorgolangorgxtoolsinternalfmtstr|vendorgolangorgxtoolsinternalgcimporter|vendorgolangorgxtoolsinternalmoreiters|vendorgolangorgxtoolsinternalmoremaps|vendorgolangorgxtoolsinternalpackagepath|vendorgolangorgxtoolsinternalpkgbits|vendorgolangorgxtoolsinternalrefactor|vendorgolangorgxtoolsinternalrefactorinline|vendorgolangorgxtoolsinternalstdlib|vendorgolangorgxtoolsinternaltypeparams|vendorgolangorgxtoolsinternaltypesinternal|vendorgolangorgxtoolsinternaltypesinternaltypeindex|vendorgolangorgxtoolsinternalversions|vendorgolangorgxtoolsrefactorsatisfy|cmdgecko|cmdgeckointernalauth|cmdgeckointernalbase|cmdgeckointernalbug|cmdgeckointernalbuild|cmdgeckointernalcache|cmdgeckointernalcacheprog|cmdgeckointernalcfg|cmdgeckointernalclean|cmdgeckointernalcmdflag|cmdgeckointernaldoc|cmdgeckointernalenvcmd|cmdgeckointernalfips140|cmdgeckointernalfips140mkzip|cmdgeckointernalfmtcmd|cmdgeckointernalfsys|cmdgeckointernalgenerate|cmdgeckointernalgkver|cmdgeckointernalhelp|cmdgeckointernalimports|cmdgeckointernallist|cmdgeckointernalload|cmdgeckointernallockedfile|cmdgeckointernallockedfileinternalfilelock|cmdgeckointernalmmap|cmdgeckointernalmodcmd|cmdgeckointernalmodfetch|cmdgeckointernalmodfetchcodehost|cmdgeckointernalmodget|cmdgeckointernalmodindex|cmdgeckointernalmodinfo|cmdgeckointernalmodload|cmdgeckointernalmvs|cmdgeckointernalrun|cmdgeckointernalsearch|cmdgeckointernalstr|cmdgeckointernaltelemetrycmd|cmdgeckointernaltelemetrystats|cmdgeckointernaltest|cmdgeckointernaltestinternalgenflags|cmdgeckointernaltool|cmdgeckointernaltoolchain|cmdgeckointernaltrace|cmdgeckointernalvcs|cmdgeckointernalvcweb|cmdgeckointernalvcwebvcstest|cmdgeckointernalversion|cmdgeckointernalvet|cmdgeckointernalweb|cmdgeckointernalwebintercept|cmdgeckointernalwork|cmdgeckointernalworkcmd|cryptoboring|cryptofips140|cryptointernalboring|cryptointernalboringbbig|cryptointernalboringbcache|cryptointernalboringsig|cryptointernalboringsyso|cryptointernalconstanttime|cryptointernalcryptotest|cryptointernalcryptotestwycheproof|cryptointernalcryptotestwycheproofschema|cryptointernalcryptotestx509limbo|cryptointernalcryptotestx509limboschema|cryptointernalentropy|cryptointernalentropyscratch|cryptointernalentropyv100|cryptointernalfips140|cryptointernalfips140aes|cryptointernalfips140aesasmctr|cryptointernalfips140aesasmstandard|cryptointernalfips140aesgcm|cryptointernalfips140aesgcmasmgcm|cryptointernalfips140alias|cryptointernalfips140bigmod|cryptointernalfips140bigmodasm|cryptointernalfips140check|cryptointernalfips140checkchecktest|cryptointernalfips140drbg|cryptointernalfips140ecdh|cryptointernalfips140ecdsa|cryptointernalfips140ed25519|cryptointernalfips140edwards25519|cryptointernalfips140edwards25519field|cryptointernalfips140edwards25519fieldasm|cryptointernalfips140hkdf|cryptointernalfips140hmac|cryptointernalfips140mldsa|cryptointernalfips140mlkem|cryptointernalfips140nistec|cryptointernalfips140nistecasm|cryptointernalfips140nistecfiat|cryptointernalfips140pbkdf2|cryptointernalfips140rsa|cryptointernalfips140sha256|cryptointernalfips140sha256asm|cryptointernalfips140sha3|cryptointernalfips140sha3asm|cryptointernalfips140sha512|cryptointernalfips140sha512asm|cryptointernalfips140ssh|cryptointernalfips140subtle|cryptointernalfips140tls12|cryptointernalfips140tls13|cryptointernalfips140cache|cryptointernalfips140deps|cryptointernalfips140depsbyteorder|cryptointernalfips140depscpu|cryptointernalfips140depsgkdebug|cryptointernalfips140depstime|cryptointernalfips140hash|cryptointernalfips140only|cryptointernalfips140testbrowserbridge|cryptointernalimpl|cryptointernalrand|cryptointernalrandutil|cryptointernalsysrand|cryptointernalsysrandinternalseccomp|all]" >&2; exit 2 ;;
 esac

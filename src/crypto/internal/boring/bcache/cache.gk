@@ -5,10 +5,8 @@
 // Package bcache implements a GC-friendly cache (see [Cache]) for BoringCrypto.
 package bcache
 
-import (
-	"sync/atomic"
-	"unsafe"
-)
+import atomic from "sync/atomic"
+import unsafe from "unsafe"
 
 /**
  * A Cache is a GC-friendly concurrent map from unsafe.Pointer to
@@ -24,28 +22,35 @@ import (
  * disappearing, but it also means that clients don't need to worry about
  * cache entries keeping the keys from being collected.
  */
-type Cache[K, V any] struct {
+interface Cache[K: any, V: any] {
 	// The runtime atomically stores nil to ptable at the start of each GC.
-	ptable atomic.Pointer[cacheTable[K, V]]
+	ptable: atomic.Pointer[cacheTable[K, V]]
 }
 
-type cacheTable[K, V any] [cacheSize]atomic.Pointer[cacheEntry[K, V]]
+export Cache
+
+type cacheTable[K: any, V: any] ([cacheSize]atomic.Pointer[CacheEntry[K, V]])
 
 // A cacheEntry is a single entry in the linked list for a given hash table entry.
-type cacheEntry[K, V any] struct {
-	k    *K                // immutable once created
-	v    atomic.Pointer[V] // read and written atomically to allow updates
-	next *cacheEntry[K, V] // immutable once linked into table
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported cacheEntry type, as before the migration.
+interface CacheEntry[K: any, V: any] {
+	k: *K // immutable once created
+	v: atomic.Pointer[V] // read and written atomically to allow updates
+	next: *CacheEntry[K, V] // immutable once linked into table
 }
 
-func registerCache(unsafe.Pointer) // provided by runtime
+func registerCache(ptable: unsafe.Pointer); // provided by runtime
 
 /**
  * Register registers the cache with the runtime,
  * so that c.ptable can be cleared at the start of each GC.
  * Register must be called during package initialization.
  */
-func (c *Cache[K, V]) Register() {
+
+export Register
+
+func (c: *Cache[K, V]) Register() {
 	registerCache(unsafe.Pointer(&c.ptable))
 }
 
@@ -58,12 +63,12 @@ const cacheSize = 1021
 
 // table returns a pointer to the current cache hash table,
 // coping with the possibility of the GC clearing it out from under us.
-func (c *Cache[K, V]) table() *cacheTable[K, V] {
-	for {
-		p := c.ptable.Load()
-		if p == nil {
+func (c: *Cache[K, V]) table(): *cacheTable[K, V] {
+	for () {
+		var p = c.ptable.Load()
+		if (p == null) {
 			p = new(cacheTable[K, V])
-			if !c.ptable.CompareAndSwap(nil, p) {
+			if (!c.ptable.CompareAndSwap(null, p)) {
 				continue
 			}
 		}
@@ -76,10 +81,12 @@ func (c *Cache[K, V]) table() *cacheTable[K, V] {
  * The runtime does this automatically at each garbage collection;
  * this method is exposed only for testing.
  */
-func (c *Cache[K, V]) Clear() {
+export Clear
+
+func (c: *Cache[K, V]) Clear() {
 	// The runtime does this at the start of every garbage collection
 	// (itself, not by calling this function).
-	c.ptable.Store(nil)
+	c.ptable.Store(null)
 }
 
 /**
@@ -87,21 +94,24 @@ func (c *Cache[K, V]) Clear() {
  * which is either the value v corresponding to the most recent call to Put(k, v)
  * or nil if that cache entry has been dropped.
  */
-func (c *Cache[K, V]) Get(k *K) *V {
-	head := &c.table()[uintptr(unsafe.Pointer(k))%cacheSize]
-	e := head.Load()
-	for ; e != nil; e = e.next {
-		if e.k == k {
+export Get
+
+func (c: *Cache[K, V]) Get(k: *K): *V {
+	var head = &c.table()[uintptr(unsafe.Pointer(k))%cacheSize]
+	var e = head.Load()
+	for (; e != null; e = e.next) {
+		if (e.k == k) {
 			return e.v.Load()
 		}
 	}
-	return nil
+	return null
 }
 
 // Put sets the cached value associated with k to v.
-func (c *Cache[K, V]) Put(k *K, v *V) {
-	head := &c.table()[uintptr(unsafe.Pointer(k))%cacheSize]
+export Put
 
+func (c: *Cache[K, V]) Put(k: *K, v: *V) {
+	var head = &c.table()[uintptr(unsafe.Pointer(k))%cacheSize]
 	/**
 	 * Strategy is to walk the linked list at head,
 	 * same as in Get, to look for existing entry.
@@ -122,29 +132,30 @@ func (c *Cache[K, V]) Put(k *K, v *V) {
 	 *  2. We only allocate the entry to be added once,
 	 *     saving it in add for the next attempt.
 	 */
-	var add, noK *cacheEntry[K, V]
-	n := 0
-	for {
-		e := head.Load()
-		start := e
-		for ; e != nil && e != noK; e = e.next {
-			if e.k == k {
+	var add: *CacheEntry[K, V]
+	var noK: *CacheEntry[K, V]
+	var n = 0
+	for () {
+		var e = head.Load()
+		var start = e
+		for (; e != null && e != noK; e = e.next) {
+			if (e.k == k) {
 				e.v.Store(v)
 				return
 			}
 			n++
 		}
-		if add == nil {
-			add = &cacheEntry[K, V]{k: k}
+		if (add == null) {
+			add = &CacheEntry[K, V]{k: k}
 			add.v.Store(v)
 		}
 		add.next = start
-		if n >= 1000 {
+		if (n >= 1000) {
 			// If an individual list gets too long, which shouldn't happen,
 			// throw it away to avoid quadratic lookup behavior.
-			add.next = nil
+			add.next = null
 		}
-		if head.CompareAndSwap(start, add) {
+		if (head.CompareAndSwap(start, add)) {
 			return
 		}
 		noK = start

@@ -5,12 +5,10 @@
 // Package entropy implements a CPU jitter-based SP 800-90B entropy source.
 package entropy
 
-import (
-	"crypto/internal/fips140deps/time"
-	"errors"
-	"sync/atomic"
-	"unsafe"
-)
+import time from "crypto/internal/fips140deps/time"
+import errors from "errors"
+import atomic from "sync/atomic"
+import unsafe from "unsafe"
 
 /**
  * Version returns the version of the entropy source.
@@ -18,13 +16,17 @@ import (
  * This is independent of the FIPS 140-3 module version, in order to reuse the
  * ESV certificate across module versions.
  */
-func Version() string {
+export Version
+
+func Version(): string {
 	return "v1.0.0"
 }
 
 // ScratchBuffer is a large buffer that will be written to using atomics, to
 // generate noise from memory access timings. Its contents do not matter.
-type ScratchBuffer [1 << 25]byte
+type ScratchBuffer ([1 << 25]byte)
+
+export ScratchBuffer
 
 /**
  * Seed returns a 384-bit seed with full entropy.
@@ -35,17 +37,19 @@ type ScratchBuffer [1 << 25]byte
  * Seed returns an error if the entropy source startup health tests fail, which
  * has a non-negligible chance of happening.
  */
-func Seed(memory *ScratchBuffer) ([48]byte, error) {
+export Seed
+
+func Seed(memory: *ScratchBuffer): (seed: [48]byte, err: error) {
 	/**
 	 * Collect w = 1024 samples, each certified to provide no less than h = 0.5
 	 * bits of entropy, for a total of hᵢₙ = w × h = 512 bits of entropy, over
 	 * nᵢₙ = w × n = 8192 bits of input data.
 	 */
-	var samples [1024]byte
-	if err := Samples(samples[:], memory); err != nil {
+	var samples: [1024]byte
+	err = Samples(samples[:], memory)
+	if (err != null) {
 		return [48]byte{}, err
 	}
-
 	/**
 	 * Use a vetted unkeyed conditioning component, SHA-384, with nw = 384 and
 	 * nₒᵤₜ = 384. Per the formula in SP 800-90B Section 3.1.5.1.2, the output
@@ -73,7 +77,7 @@ func Seed(memory *ScratchBuffer) ([48]byte, error) {
 	 *
 	 * we can claim the output has full entropy.
 	 */
-	return SHA384(&samples), nil
+	return SHA384(&samples), null
 }
 
 /**
@@ -83,35 +87,42 @@ func Seed(memory *ScratchBuffer) ([48]byte, error) {
  *
  * The health tests have a non-negligible chance of failing.
  */
-func Samples(samples []uint8, memory *ScratchBuffer) error {
-	if len(samples) < 1024 {
+export Samples
+
+func Samples(samples: []uint8, memory: *ScratchBuffer): error {
+	if (len(samples) < 1024) {
 		return errors.New("entropy: at least 1024 samples are required for startup health tests")
 	}
-	s := newSource(memory)
-	for range 4 {
+	var s = newSource(memory)
+	for (range 4) {
 		// Warm up the source to avoid any initial bias.
 		_ = s.Sample()
 	}
-	for i := range samples {
+	var i: int
+	for (i = range samples) {
 		samples[i] = s.Sample()
 	}
-	if err := RepetitionCountTest(samples); err != nil {
+	var err = RepetitionCountTest(samples)
+	if (err != null) {
 		return err
 	}
-	if err := AdaptiveProportionTest(samples); err != nil {
+	err = AdaptiveProportionTest(samples)
+	if (err != null) {
 		return err
 	}
-	return nil
+	return null
 }
 
-type source struct {
-	memory   *ScratchBuffer
-	lcgState uint32
-	previous int64
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported source type, as before the migration.
+interface Source {
+	memory: *ScratchBuffer
+	lcgState: uint32
+	previous: int64
 }
 
-func newSource(memory *ScratchBuffer) *source {
-	return &source{
+func newSource(memory: *ScratchBuffer): *Source {
+	return &Source{
 		memory:   memory,
 		lcgState: uint32(time.HighPrecisionNow()),
 		previous: time.HighPrecisionNow(),
@@ -124,32 +135,34 @@ func newSource(memory *ScratchBuffer) *source {
  * The memory slice is passed in and may be shared across sources e.g. to avoid
  * the significant (~500µs) cost of zeroing a new allocation on every [Seed] call.
  */
-func touchMemory(memory *ScratchBuffer, idx uint32) {
+func touchMemory(memory: *ScratchBuffer, idx: uint32) {
 	idx = idx / 4 * 4 // align to 32 bits
-	u32 := (*uint32)(unsafe.Pointer(&memory[idx]))
-	last := atomic.LoadUint32(u32)
+	var u32 = (*uint32)(unsafe.Pointer(&memory[idx]))
+	var last = atomic.LoadUint32(u32)
 	atomic.SwapUint32(u32, last+13)
 }
 
-func (s *source) Sample() uint8 {
+export Sample
+
+func (s: *Source) Sample(): uint8 {
 	// Perform a few memory accesses in an unpredictable pattern to expose the
 	// next measurement to as much system noise as possible.
-	memory, lcgState := s.memory, s.lcgState
-	if memory == nil { // remove the nil check from the inlined touchMemory calls
+	var memory = s.memory
+	var lcgState = s.lcgState
+	if (memory == null) {
+		// remove the nil check from the inlined touchMemory calls
 		panic("entropy: nil memory buffer")
 	}
-	for range 64 {
+	for (range 64) {
 		lcgState = 1664525*lcgState + 1013904223
 		// Discard the lower bits, which tend to fall into short cycles.
-		idx := (lcgState >> 6) & (1<<25 - 1)
+		var idx = (lcgState >> 6) & (1<<25 - 1)
 		touchMemory(memory, idx)
 	}
 	s.lcgState = lcgState
-
-	t := time.HighPrecisionNow()
-	sample := t - s.previous
+	var t = time.HighPrecisionNow()
+	var sample = t - s.previous
 	s.previous = t
-
 	/**
 	 * Reduce the symbol space to 256 values, assuming most of the entropy is in
 	 * the least-significant bits, which represent the highest-resolution timing
@@ -172,13 +185,16 @@ func (s *source) Sample() uint8 {
  * 	sage: 1 + ceil(-log(α, 2) / H)
  * 	41
  */
-func RepetitionCountTest(samples []uint8) error {
-	x := samples[0]
-	count := 1
-	for _, y := range samples[1:] {
-		if y == x {
+export RepetitionCountTest
+
+func RepetitionCountTest(samples: []uint8): error {
+	var x = samples[0]
+	var count = 1
+	var y: uint8
+	for (_, y = range samples[1:]) {
+		if (y == x) {
 			count++
-			if count >= 41 {
+			if (count >= 41) {
 				return errors.New("entropy: repetition count health test failed")
 			}
 		} else {
@@ -186,7 +202,7 @@ func RepetitionCountTest(samples []uint8) error {
 			count = 1
 		}
 	}
-	return nil
+	return null
 }
 
 /**
@@ -207,16 +223,20 @@ func RepetitionCountTest(samples []uint8) error {
  * 	sage: ceil(C)
  * 	410
  */
-func AdaptiveProportionTest(samples []uint8) error {
-	var counts [256]int
-	for i, x := range samples {
+export AdaptiveProportionTest
+
+func AdaptiveProportionTest(samples: []uint8): error {
+	var counts: [256]int
+	var i: int
+	var x: uint8
+	for (i, x = range samples) {
 		counts[x]++
-		if i >= 512 {
+		if (i >= 512) {
 			counts[samples[i-512]]--
 		}
-		if counts[x] >= 410 {
+		if (counts[x] >= 410) {
 			return errors.New("entropy: adaptive proportion health test failed")
 		}
 	}
-	return nil
+	return null
 }

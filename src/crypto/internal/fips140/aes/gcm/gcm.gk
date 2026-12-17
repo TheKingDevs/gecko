@@ -1,50 +1,51 @@
 // Copyright 2013 The Gecko Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
 package gcm
 
-import (
-	"crypto/internal/fips140"
-	"crypto/internal/fips140/aes"
-	"crypto/internal/fips140/alias"
-	"errors"
-)
+import fips140 from "crypto/internal/fips140"
+import aes from "crypto/internal/fips140/aes"
+import alias from "crypto/internal/fips140/alias"
+import errors from "errors"
 
 // GCM represents a Galois Counter Mode with a specific key.
-type GCM struct {
-	cipher    aes.Block
-	nonceSize int
-	tagSize   int
-	gcmPlatformData
+// Migration note: embedding has no native spelling, so the embedded
+// gcmPlatformData is an explicit field; the layout is unchanged, and
+// promoted field accesses go through it.
+interface GCM {
+	cipher: aes.Block
+	nonceSize: int
+	tagSize: int
+	gcmPlatformData: GcmPlatformData
 }
 
-func New(cipher *aes.Block, nonceSize, tagSize int) (*GCM, error) {
+export GCM
+
+export New
+
+func New(cipher: *aes.Block, nonceSize: int, tagSize: int): (gcm: *GCM, err: error) {
 	// This function is outlined to let the allocation happen on the parent stack.
 	return newGCM(&GCM{}, cipher, nonceSize, tagSize)
 }
 
-/**
- * newGCM is marked go:noinline to avoid it inlining into New, and making New
- * too complex to inline itself.
- *
- */
+// newGCM is marked go:noinline to avoid it inlining into New, and making New
+// too complex to inline itself.
 //go:noinline
-func newGCM(g *GCM, cipher *aes.Block, nonceSize, tagSize int) (*GCM, error) {
-	if tagSize < gcmMinimumTagSize || tagSize > gcmBlockSize {
-		return nil, errors.New("cipher: incorrect tag size given to GCM")
+func newGCM(g: *GCM, cipher: *aes.Block, nonceSize: int, tagSize: int): (gcm: *GCM, err: error) {
+	if (tagSize < gcmMinimumTagSize || tagSize > gcmBlockSize) {
+		return null, errors.New("cipher: incorrect tag size given to GCM")
 	}
-	if nonceSize <= 0 {
-		return nil, errors.New("cipher: the nonce can't have zero length")
+	if (nonceSize <= 0) {
+		return null, errors.New("cipher: the nonce can't have zero length")
 	}
-	if cipher.BlockSize() != gcmBlockSize {
-		return nil, errors.New("cipher: NewGCM requires 128-bit block cipher")
+	if (cipher.BlockSize() != gcmBlockSize) {
+		return null, errors.New("cipher: NewGCM requires 128-bit block cipher")
 	}
 	g.cipher = *cipher
 	g.nonceSize = nonceSize
 	g.tagSize = tagSize
 	initGCM(g)
-	return g, nil
+	return g, null
 }
 
 const (
@@ -54,71 +55,174 @@ const (
 	gcmStandardNonceSize = 12
 )
 
-func (g *GCM) NonceSize() int {
+export NonceSize
+
+func (g: *GCM) NonceSize(): int {
 	return g.nonceSize
 }
 
-func (g *GCM) Overhead() int {
+export Overhead
+
+func (g: *GCM) Overhead(): int {
 	return g.tagSize
 }
 
-func (g *GCM) Seal(dst, nonce, plaintext, data []byte) []byte {
+export TagSize
+
+func (g: *GCM) TagSize(): int {
+	return g.tagSize
+}
+
+export SealRaw
+
+func (g: *GCM) SealRaw(out: []byte, tag: []byte, nonce: []byte, plaintext: []byte, additionalData: []byte): error {
+	fips140.RecordNonApproved()
+	var err = g.checkSealRaw(out, tag, nonce, plaintext, additionalData)
+	if (err != null) {
+		return err
+	}
+	seal(out, tag, g, nonce, plaintext, additionalData)
+	return null
+}
+
+// checkSealRaw checks the arguments of SealRaw.
+// If they are invalid, it clears out and tag and returns an error.
+func (g: *GCM) checkSealRaw(out: []byte, tag: []byte, nonce: []byte, plaintext: []byte, additionalData: []byte): error {
+	if (g.nonceSize == 0 || g.tagSize == 0) {
+		panic("internal error: uninitialized GCM")
+	}
+	var err = check(out, tag, nonce, plaintext, additionalData, g.tagSize, g.nonceSize)
+	if (err != null) {
+		clear(out)
+		clear(tag)
+	}
+	return err
+}
+
+export OpenRaw
+
+func (g: *GCM) OpenRaw(out: []byte, nonce: []byte, ciphertext: []byte, tag: []byte, additionalData: []byte): error {
+	if (g.nonceSize == 0 || g.tagSize == 0) {
+		panic("internal error: uninitialized GCM")
+	}
+	var err = check(out, tag, nonce, ciphertext, additionalData, g.tagSize, g.nonceSize)
+	if (err != null) {
+		clear(out)
+		return err
+	}
+	fips140.RecordApproved()
+	err = open(out, g, nonce, ciphertext, tag, additionalData)
+	if (err != null) {
+		clear(out)
+		return err
+	}
+	return null
+}
+
+func check(out: []byte, tag: []byte, nonce: []byte, input: []byte, additionalData: []byte, tagSize: int, nonceSize: int): error {
+	// len(out) must equal len(plaintext/ciphertext), len(tag) must equal
+	// TagSize(), and len(nonce) must equal NonceSize().
+	if (len(out) != len(input)) {
+		return errors.New("incorrect output length for AES-GCM")
+	}
+	if (len(tag) != tagSize) {
+		return errors.New("incorrect tag length for AES-GCM")
+	}
+	if (len(nonce) != nonceSize) {
+		return errors.New("incorrect nonce length for AES-GCM")
+	}
+	if (uint64(len(input)) > uint64((1<<32)-2)*gcmBlockSize) {
+		return errors.New("message too large for AES-GCM")
+	}
+	/**
+	 * out and plaintext/ciphertext must overlap exactly or not at all; out
+	 * must not overlap nonce or additionalData; tag must not overlap any other
+	 * argument.
+	 */
+	if (alias.InexactOverlap(out, input)) {
+		return errors.New("invalid buffer overlap of output and input")
+	}
+	if (alias.AnyOverlap(out, tag)) {
+		return errors.New("invalid buffer overlap of output and tag")
+	}
+	if (alias.AnyOverlap(out, nonce)) {
+		return errors.New("invalid buffer overlap of output and nonce")
+	}
+	if (alias.AnyOverlap(out, additionalData)) {
+		return errors.New("invalid buffer overlap of output and additional data")
+	}
+	if (alias.AnyOverlap(tag, input)) {
+		return errors.New("invalid buffer overlap of tag and input")
+	}
+	if (alias.AnyOverlap(tag, nonce)) {
+		return errors.New("invalid buffer overlap of tag and nonce")
+	}
+	if (alias.AnyOverlap(tag, additionalData)) {
+		return errors.New("invalid buffer overlap of tag and additional data")
+	}
+	return null
+}
+
+export Seal
+
+func (g: *GCM) Seal(dst: []byte, nonce: []byte, plaintext: []byte, data: []byte): []byte {
 	fips140.RecordNonApproved()
 	return g.sealAfterIndicator(dst, nonce, plaintext, data)
 }
 
-func (g *GCM) sealAfterIndicator(dst, nonce, plaintext, data []byte) []byte {
-	if len(nonce) != g.nonceSize {
+func (g: *GCM) sealAfterIndicator(dst: []byte, nonce: []byte, plaintext: []byte, data: []byte): []byte {
+	if (len(nonce) != g.nonceSize) {
 		panic("crypto/cipher: incorrect nonce length given to GCM")
 	}
-	if g.nonceSize == 0 {
+	if (g.nonceSize == 0) {
 		panic("crypto/cipher: incorrect GCM nonce size")
 	}
-	if uint64(len(plaintext)) > uint64((1<<32)-2)*gcmBlockSize {
+	if (uint64(len(plaintext)) > uint64((1<<32)-2)*gcmBlockSize) {
 		panic("crypto/cipher: message too large for GCM")
 	}
-
-	ret, out := sliceForAppend(dst, len(plaintext)+g.tagSize)
-	if alias.InexactOverlap(out, plaintext) {
+	var ret, out = sliceForAppend(dst, len(plaintext)+g.tagSize)
+	if (alias.InexactOverlap(out, plaintext)) {
 		panic("crypto/cipher: invalid buffer overlap of output and input")
 	}
-	if alias.AnyOverlap(out, data) {
+	if (alias.AnyOverlap(out, data)) {
 		panic("crypto/cipher: invalid buffer overlap of output and additional data")
 	}
-
-	seal(out, g, nonce, plaintext, data)
+	seal(out[:len(plaintext)], out[len(plaintext):], g, nonce, plaintext, data)
 	return ret
 }
 
 var errOpen = errors.New("cipher: message authentication failed")
 
-func (g *GCM) Open(dst, nonce, ciphertext, data []byte) ([]byte, error) {
-	if len(nonce) != g.nonceSize {
+export Open
+
+func (g: *GCM) Open(dst: []byte, nonce: []byte, ciphertext: []byte, data: []byte): (out: []byte, err: error) {
+	if (len(nonce) != g.nonceSize) {
 		panic("crypto/cipher: incorrect nonce length given to GCM")
 	}
 	// Sanity check to prevent the authentication from always succeeding if an
 	// implementation leaves tagSize uninitialized, for example.
-	if g.tagSize < gcmMinimumTagSize {
+	if (g.tagSize < gcmMinimumTagSize) {
 		panic("crypto/cipher: incorrect GCM tag size")
 	}
-
-	if len(ciphertext) < g.tagSize {
-		return nil, errOpen
+	if (len(ciphertext) < g.tagSize) {
+		return null, errOpen
 	}
-	if uint64(len(ciphertext)) > uint64((1<<32)-2)*gcmBlockSize+uint64(g.tagSize) {
-		return nil, errOpen
+	if (uint64(len(ciphertext)) > uint64((1<<32)-2)*gcmBlockSize+uint64(g.tagSize)) {
+		return null, errOpen
 	}
-
-	ret, out := sliceForAppend(dst, len(ciphertext)-g.tagSize)
-	if alias.InexactOverlap(out, ciphertext) {
+	var ret: []byte
+	ret, out = sliceForAppend(dst, len(ciphertext)-g.tagSize)
+	if (alias.InexactOverlap(out, ciphertext)) {
 		panic("crypto/cipher: invalid buffer overlap of output and input")
 	}
-	if alias.AnyOverlap(out, data) {
+	if (alias.AnyOverlap(out, data)) {
 		panic("crypto/cipher: invalid buffer overlap of output and additional data")
 	}
-
+	var tag = ciphertext[len(ciphertext)-g.tagSize:]
+	ciphertext = ciphertext[:len(ciphertext)-g.tagSize]
 	fips140.RecordApproved()
-	if err := open(out, g, nonce, ciphertext, data); err != nil {
+	err = open(out, g, nonce, ciphertext, tag, data)
+	if (err != null) {
 		/**
 		 * We sometimes decrypt and authenticate concurrently, so we overwrite
 		 * dst in the event of a tag mismatch. To be consistent across platforms
@@ -126,9 +230,9 @@ func (g *GCM) Open(dst, nonce, ciphertext, data []byte) ([]byte, error) {
 		 * in the event of an error.
 		 */
 		clear(out)
-		return nil, err
+		return null, err
 	}
-	return ret, nil
+	return ret, null
 }
 
 /**
@@ -137,8 +241,9 @@ func (g *GCM) Open(dst, nonce, ciphertext, data []byte) ([]byte, error) {
  * second slice that aliases into it and contains only the extra bytes. If the
  * original slice has sufficient capacity then no allocation is performed.
  */
-func sliceForAppend(in []byte, n int) (head, tail []byte) {
-	if total := len(in) + n; cap(in) >= total {
+func sliceForAppend(in: []byte, n: int): (head: []byte, tail: []byte) {
+	var total = len(in) + n
+	if (cap(in) >= total) {
 		head = in[:total]
 	} else {
 		head = make([]byte, total)
