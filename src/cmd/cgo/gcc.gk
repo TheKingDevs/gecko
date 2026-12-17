@@ -7,33 +7,30 @@
 
 package main
 
-import (
-	"bytes"
-	"debug/dwarf"
-	"debug/elf"
-	"debug/macho"
-	"debug/pe"
-	"encoding/binary"
-	"errors"
-	"flag"
-	"fmt"
-	"gecko/ast"
-	"gecko/parser"
-	"gecko/token"
-	"internal/xcoff"
-	"math"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"slices"
-	"strconv"
-	"strings"
-	"sync/atomic"
-	"unicode"
-	"unicode/utf8"
-
-	"cmd/internal/quoted"
-)
+import bytes from "bytes"
+import quoted from "cmd/internal/quoted"
+import dwarf from "debug/dwarf"
+import elf from "debug/elf"
+import macho from "debug/macho"
+import pe from "debug/pe"
+import binary from "encoding/binary"
+import errors from "errors"
+import flag from "flag"
+import fmt from "fmt"
+import ast from "go/ast"
+import parser from "go/parser"
+import token from "go/token"
+import xcoff from "internal/xcoff"
+import math from "math"
+import os from "os"
+import exec from "os/exec"
+import filepath from "path/filepath"
+import slices from "slices"
+import strconv from "strconv"
+import strings from "strings"
+import atomic from "sync/atomic"
+import unicode from "unicode"
+import utf8 from "unicode/utf8"
 
 var debugDefine = flag.Bool("debug-define", false, "print relevant #defines")
 var debugGcc = flag.Bool("debug-gcc", false, "print gcc invocations")
@@ -56,21 +53,34 @@ var incomplete = "_cgopackage.Incomplete"
 // The expansions are listed in nameToC and also
 // struct_foo becomes "struct foo", and similarly for
 // union and enum.
-func cname(s string) string {
-	if t, ok := nameToC[s]; ok {
+
+func cname(s: string): string {
+	var t, ok = nameToC[s]
+	if (ok) {
 		return t
 	}
-
-	if t, ok := strings.CutPrefix(s, "struct_"); ok {
+	var t1, ok2 = strings.CutPrefix(s, "struct_")
+	t = t1
+	ok = ok2
+	if (ok) {
 		return "struct " + t
 	}
-	if t, ok := strings.CutPrefix(s, "union_"); ok {
+	var t3, ok4 = strings.CutPrefix(s, "union_")
+	t = t3
+	ok = ok4
+	if (ok) {
 		return "union " + t
 	}
-	if t, ok := strings.CutPrefix(s, "enum_"); ok {
+	var t5, ok6 = strings.CutPrefix(s, "enum_")
+	t = t5
+	ok = ok6
+	if (ok) {
 		return "enum " + t
 	}
-	if t, ok := strings.CutPrefix(s, "sizeof_"); ok {
+	var t7, ok8 = strings.CutPrefix(s, "sizeof_")
+	t = t7
+	ok = ok8
+	if (ok) {
 		return "sizeof(" + cname(t) + ")"
 	}
 	return s
@@ -80,26 +90,60 @@ func cname(s string) string {
 //  1. discards all #cgo CFLAGS, LDFLAGS, nocallback and noescape directives,
 //     so they don't make their way into _cgo_export.h.
 //  2. parse the nocallback and noescape directives.
-func (f *File) ProcessCgoDirectives() {
-	linesIn := strings.Split(f.Preamble, "\n")
-	linesOut := make([]string, 0, len(linesIn))
-	f.NoCallbacks = make(map[string]bool)
-	f.NoEscapes = make(map[string]bool)
-	for _, line := range linesIn {
-		l := strings.TrimSpace(line)
-		if len(l) < 5 || l[:4] != "#cgo" || !unicode.IsSpace(rune(l[4])) {
+
+func (f: *File) ProcessCgoDirectives(p: *Package) {
+	var linesIn = strings.Split(f.Preamble, "\n")
+	var linesOut = make([]string, 0, len(linesIn))
+	f.NoCallbacks = make(map[string]boolean)
+	f.NoEscapes = make(map[string]boolean)
+	var line: string
+	for (_, line = range linesIn) {
+		var l = strings.TrimSpace(line)
+		if (len(l) < 5 || l[:4] != "#cgo" || !unicode.IsSpace(rune(l[4]))) {
 			linesOut = append(linesOut, line)
 		} else {
 			linesOut = append(linesOut, "")
-
 			// #cgo (nocallback|noescape) <function name>
-			if fields := strings.Fields(l); len(fields) == 3 {
-				directive := fields[1]
-				funcName := fields[2]
-				if directive == "nocallback" {
+			var fields = strings.Fields(l)
+			if (len(fields) == 3 && (fields[1] == "nocallback" || fields[1] == "noescape")) {
+				var directive = fields[1]
+				var funcName = fields[2]
+				if (directive == "nocallback") {
 					f.NoCallbacks[funcName] = true
-				} else if directive == "noescape" {
+				} else if (directive == "noescape") {
 					f.NoEscapes[funcName] = true
+				}
+				continue
+			}
+			if (*genBinding) {
+				var verb, flags, matched, ok = parseCgoDirective(l)
+				if (!ok) {
+					fatalf("invalid #cgo line: %s", line)
+				}
+				if (!matched || flags == "") {
+					continue
+				}
+				if (verb == "pkg-config") {
+					fatalf("-gen-binding does not support #cgo pkg-config")
+				}
+				var args, err = splitQuoted(flags)
+				if (err != null) {
+					fatalf("invalid #cgo %s: %v", verb, err)
+				}
+				if (f.gen != null && f.gen.srcDir != "") {
+					var srcDir = filepath.ToSlash(f.gen.srcDir)
+					var i: int
+					var arg: string
+					for (i, arg = range args) {
+						args[i] = strings.ReplaceAll(arg, "${SRCDIR}", srcDir)
+					}
+				}
+				if (len(args) > 0) {
+					if (verb == "CFLAGS" || verb == "CPPFLAGS") {
+						p.addToFlag("CFLAGS", args)
+					} else if (verb == "LDFLAGS") {
+						p.addToFlag("LDFLAGS", args)
+					}
 				}
 			}
 		}
@@ -107,19 +151,23 @@ func (f *File) ProcessCgoDirectives() {
 	f.Preamble = strings.Join(linesOut, "\n")
 }
 
+export ProcessCgoDirectives
+
 // addToFlag appends args to flag.
-func (p *Package) addToFlag(flag string, args []string) {
-	if flag == "CFLAGS" {
+
+func (p: *Package) addToFlag(flag: string, args: []string) {
+	if (flag == "CFLAGS") {
 		// We'll also need these when preprocessing for dwarf information.
 		// However, discard any -g options: we need to be able
 		// to parse the debug info, so stick to what we expect.
-		for _, arg := range args {
-			if !strings.HasPrefix(arg, "-g") {
+		var arg: string
+		for (_, arg = range args) {
+			if (!strings.HasPrefix(arg, "-g")) {
 				p.GccOptions = append(p.GccOptions, arg)
 			}
 		}
 	}
-	if flag == "LDFLAGS" {
+	if (flag == "LDFLAGS") {
 		p.LdFlags = append(p.LdFlags, args...)
 	}
 }
@@ -139,46 +187,53 @@ func (p *Package) addToFlag(flag string, args []string) {
 // Would be parsed as:
 //
 //	[]string{"a", "b:c d", "ef", `g"`}
-func splitQuoted(s string) (r []string, err error) {
-	var args []string
-	arg := make([]rune, len(s))
-	escaped := false
-	quoted := false
-	quote := '\x00'
-	i := 0
-	for _, r := range s {
-		switch {
-		case escaped:
+
+func splitQuoted(s: string): (r: []string, err: error) {
+	var args: []string
+	var arg = make([]rune, len(s))
+	var escaped = false
+	var quoted = false
+	var quote = '\x00'
+	var i = 0
+	var cr: rune
+	for (_, cr = range s) {
+		switch () {
+		case escaped: {
 			escaped = false
-		case r == '\\':
+		}
+		case cr == '\\': {
 			escaped = true
 			continue
-		case quote != 0:
-			if r == quote {
+		}
+		case quote != 0: {
+			if (cr == quote) {
 				quote = 0
 				continue
 			}
-		case r == '"' || r == '\'':
+		}
+		case cr == '"' || cr == '\'': {
 			quoted = true
-			quote = r
+			quote = cr
 			continue
-		case unicode.IsSpace(r):
-			if quoted || i > 0 {
+		}
+		case unicode.IsSpace(cr): {
+			if (quoted || i > 0) {
 				quoted = false
 				args = append(args, string(arg[:i]))
 				i = 0
 			}
 			continue
 		}
-		arg[i] = r
+		}
+		arg[i] = cr
 		i++
 	}
-	if quoted || i > 0 {
+	if (quoted || i > 0) {
 		args = append(args, string(arg[:i]))
 	}
-	if quote != 0 {
+	if (quote != 0) {
 		err = errors.New("unclosed quote")
-	} else if escaped {
+	} else if (escaped) {
 		err = errors.New("unfinished escaping")
 	}
 	return args, err
@@ -188,37 +243,43 @@ func splitQuoted(s string) (r []string, err error) {
 // information will be saved to the debugs field of the file, and be
 // processed when Translate is called on the file later.
 // loadDebug is called concurrently with different files.
-func (f *File) loadDebug(p *Package) {
-	for _, cref := range f.Ref {
+
+func (f: *File) loadDebug(p: *Package) {
+	var cref: *Ref
+	for (_, cref = range f.Ref) {
 		// Convert C.ulong to C.unsigned long, etc.
 		cref.Name.C = cname(cref.Name.Gecko)
 	}
-
-	ft := fileTypedefs{typedefs: make(map[string]bool)}
-	numTypedefs := -1
-	for len(ft.typedefs) > numTypedefs {
+	var ft = FileTypedefs{typedefs: make(map[string]boolean)}
+	var numTypedefs = -1
+	for (len(ft.typedefs) > numTypedefs) {
 		numTypedefs = len(ft.typedefs)
 		// Also ask about any typedefs we've seen so far.
-		for _, info := range ft.typedefList {
-			if f.Name[info.typedef] != nil {
+		var info: TypedefInfo
+		for (_, info = range ft.typedefList) {
+			if (f.Name[info.typedef] != null) {
 				continue
 			}
-			n := &Name{
+			var n = &Name{
 				Gecko: info.typedef,
 				C:  info.typedef,
 			}
 			f.Name[info.typedef] = n
 			f.NamePos[n] = info.pos
 		}
-		needType := p.guessKinds(f)
-		if len(needType) > 0 {
+		var needType = p.guessKinds(f)
+		if (len(needType) > 0) {
 			f.debugs = append(f.debugs, p.loadDWARF(f, &ft, needType))
+		} else if (*genBinding && strings.TrimSpace(f.Preamble) != "") {
+			var err = p.gccErrors([]byte(builtinProlog + f.Preamble))
+			if (err != "") {
+				error_(token.NoPos, "\n%s", err)
+			}
 		}
-
 		// In godefs mode we're OK with the typedefs, which
 		// will presumably also be defined in the file, we
 		// don't want to resolve them to their base types.
-		if *godefs {
+		if (*godefs) {
 			break
 		}
 	}
@@ -228,57 +289,59 @@ func (f *File) loadDebug(p *Package) {
 // references to the imported package C, replacing them with
 // references to the equivalent Gecko types, functions, and variables.
 // Preconditions: File.loadDebug must be called prior to translate.
-func (p *Package) Translate(f *File) {
-	var conv typeConv
+
+func (p: *Package) Translate(f: *File) {
+	var conv: TypeConv
 	conv.Init(p.PtrSize, p.IntSize)
-	for _, d := range f.debugs {
+	var d: *Debug
+	for (_, d = range f.debugs) {
 		p.recordTypes(f, d, &conv)
 	}
 	p.prepareNames(f)
-	if p.rewriteCalls(f) {
+	if (p.rewriteCalls(f)) {
 		// Add `import _cgo_unsafe "unsafe"` after the package statement.
 		f.Edit.Insert(f.offset(f.AST.Name.End()), "; import _cgo_unsafe \"unsafe\"")
 	}
 	p.rewriteRef(f)
 }
 
+export Translate
+
 // loadDefines coerces gcc into spitting out the #defines in use
 // in the file f and saves relevant renamings in f.Name[name].Define.
 // Returns true if env:CC is Clang
-func (f *File) loadDefines(gccOptions []string) bool {
-	var b bytes.Buffer
+
+func (f: *File) loadDefines(gccOptions: []string): boolean {
+	var b: bytes.Buffer
 	b.WriteString(builtinProlog)
 	b.WriteString(f.Preamble)
-	stdout := gccDefines(b.Bytes(), gccOptions)
-
-	var gccIsClang bool
-	for line := range strings.SplitSeq(stdout, "\n") {
-		if len(line) < 9 || line[0:7] != "#define" {
+	var stdout = gccDefines(b.Bytes(), gccOptions)
+	var gccIsClang: boolean
+	var line: string
+	for (line = range strings.SplitSeq(stdout, "\n")) {
+		if (len(line) < 9 || line[0:7] != "#define") {
 			continue
 		}
-
 		line = strings.TrimSpace(line[8:])
-
-		var key, val string
-		spaceIndex := strings.Index(line, " ")
-		tabIndex := strings.Index(line, "\t")
-
-		if spaceIndex == -1 && tabIndex == -1 {
+		var key: string
+		var val: string
+		var spaceIndex = strings.Index(line, " ")
+		var tabIndex = strings.Index(line, "\t")
+		if (spaceIndex == -1 && tabIndex == -1) {
 			continue
-		} else if tabIndex == -1 || (spaceIndex != -1 && spaceIndex < tabIndex) {
+		} else if (tabIndex == -1 || (spaceIndex != -1 && spaceIndex < tabIndex)) {
 			key = line[0:spaceIndex]
 			val = strings.TrimSpace(line[spaceIndex:])
 		} else {
 			key = line[0:tabIndex]
 			val = strings.TrimSpace(line[tabIndex:])
 		}
-
-		if key == "__clang__" {
+		if (key == "__clang__") {
 			gccIsClang = true
 		}
-
-		if n := f.Name[key]; n != nil {
-			if *debugDefine {
+		var n = f.Name[key]
+		if (n != null) {
+			if (*debugDefine) {
 				fmt.Fprintf(os.Stderr, "#define %s %s\n", key, val)
 			}
 			n.Define = val
@@ -291,64 +354,64 @@ func (f *File) loadDefines(gccOptions []string) bool {
 // name xxx for the references C.xxx in the Gecko input.
 // The kind is either a constant, type, or variable.
 // guessKinds is called concurrently with different files.
-func (p *Package) guessKinds(f *File) []*Name {
+
+func (p: *Package) guessKinds(f: *File): []*Name {
 	// Determine kinds for names we already know about,
 	// like #defines or 'struct foo', before bothering with gcc.
-	var names, needType []*Name
-	optional := map[*Name]bool{}
-	for _, key := range nameKeys(f.Name) {
-		n := f.Name[key]
+	var names: []*Name
+	var needType: []*Name
+	var optional = map[*Name]boolean{}
+	var key: string
+	for (_, key = range nameKeys(f.Name)) {
+		var n = f.Name[key]
 		// If we've already found this name as a #define
 		// and we can translate it as a constant value, do so.
-		if n.Define != "" {
-			if i, err := strconv.ParseInt(n.Define, 0, 64); err == nil {
+		if (n.Define != "") {
+			var i, err = strconv.ParseInt(n.Define, 0, 64)
+			if (err == null) {
 				n.Kind = "iconst"
 				// Turn decimal into hex, just for consistency
 				// with enum-derived constants. Otherwise
 				// in the cgo -godefs output half the constants
 				// are in hex and half are in whatever the #define used.
 				n.Const = fmt.Sprintf("%#x", i)
-			} else if n.Define[0] == '\'' {
-				if _, err := parser.ParseExpr(n.Define); err == nil {
+			} else if (n.Define[0] == '\'') {
+				var _, err = parser.ParseExpr(n.Define)
+				if (err == null) {
 					n.Kind = "iconst"
 					n.Const = n.Define
 				}
-			} else if n.Define[0] == '"' {
-				if _, err := parser.ParseExpr(n.Define); err == nil {
+			} else if (n.Define[0] == '"') {
+				var _, err = parser.ParseExpr(n.Define)
+				if (err == null) {
 					n.Kind = "sconst"
 					n.Const = n.Define
 				}
 			}
-
-			if n.IsConst() {
+			if (n.IsConst()) {
 				continue
 			}
 		}
-
 		// If this is a struct, union, or enum type name, no need to guess the kind.
-		if strings.HasPrefix(n.C, "struct ") || strings.HasPrefix(n.C, "union ") || strings.HasPrefix(n.C, "enum ") {
+		if (strings.HasPrefix(n.C, "struct ") || strings.HasPrefix(n.C, "union ") || strings.HasPrefix(n.C, "enum ")) {
 			n.Kind = "type"
 			needType = append(needType, n)
 			continue
 		}
-
-		if (gkos == "darwin" || gkos == "ios") && strings.HasSuffix(n.C, "Ref") {
+		if ((gkos == "darwin" || gkos == "ios") && strings.HasSuffix(n.C, "Ref")) {
 			// For FooRef, find out if FooGetTypeID exists.
-			s := n.C[:len(n.C)-3] + "GetTypeID"
-			n := &Name{Gecko: s, C: s}
+			var s = n.C[:len(n.C)-3] + "GetTypeID"
+			var n = &Name{Gecko: s, C: s}
 			names = append(names, n)
 			optional[n] = true
 		}
-
 		// Otherwise, we'll need to find out from gcc.
 		names = append(names, n)
 	}
-
 	// Bypass gcc if there's nothing left to find out.
-	if len(names) == 0 {
+	if (len(names) == 0) {
 		return needType
 	}
-
 	// Coerce gcc into telling us whether each name is a type, a value, or undeclared.
 	// For names, find out whether they are integer constants.
 	// We used to look at specific warning or error messages here, but that tied the
@@ -377,12 +440,12 @@ func (p *Package) guessKinds(f *File) []*Name {
 	//
 	// The specific input forms are chosen so that they are valid C syntax regardless of
 	// whether name denotes a type or an expression.
-
-	var b bytes.Buffer
+	var b: bytes.Buffer
 	b.WriteString(builtinProlog)
 	b.WriteString(f.Preamble)
-
-	for i, n := range names {
+	var i: int
+	var n: *Name
+	for (i, n = range names) {
 		fmt.Fprintf(&b, "#line %d \"not-declared\"\n"+
 			"void __cgo_f_%d_1(void) { __typeof__(%s) *__cgo_undefined__1; }\n"+
 			"#line %d \"not-type\"\n"+
@@ -402,25 +465,23 @@ func (p *Package) guessKinds(f *File) []*Name {
 	}
 	fmt.Fprintf(&b, "#line 1 \"completed\"\n"+
 		"int __cgo__1 = __cgo__2;\n")
-
 	// We need to parse the output from this gcc command, so ensure that it
 	// doesn't have any ANSI escape sequences in it. (TERM=dumb is
 	// insufficient; if the user specifies CGO_CFLAGS=-fdiagnostics-color,
 	// GCC will ignore TERM, and GCC can also be configured at compile-time
 	// to ignore TERM.)
-	stderr := p.gccErrors(b.Bytes(), "-fdiagnostics-color=never")
-	if strings.Contains(stderr, "unrecognized command line option") {
+	var stderr = p.gccErrors(b.Bytes(), "-fdiagnostics-color=never")
+	if (strings.Contains(stderr, "unrecognized command line option")) {
 		// We're using an old version of GCC that doesn't understand
 		// -fdiagnostics-color. Those versions can't print color anyway,
 		// so just rerun without that option.
 		stderr = p.gccErrors(b.Bytes())
 	}
-	if stderr == "" {
+	if (stderr == "") {
 		fatalf("%s produced no output\non input:\n%s", gccBaseCmd[0], b.Bytes())
 	}
-
-	completed := false
-	sniff := make([]int, len(names))
+	var completed = false
+	var sniff = make([]int, len(names))
 	const (
 		notType = 1 << iota
 		notIntConst
@@ -428,106 +489,111 @@ func (p *Package) guessKinds(f *File) []*Name {
 		notStrLiteral
 		notDeclared
 	)
-	sawUnmatchedErrors := false
-	for line := range strings.SplitSeq(stderr, "\n") {
+	var sawUnmatchedErrors = false
+	var line: string
+	for (line = range strings.SplitSeq(stderr, "\n")) {
 		// Ignore warnings and random comments, with one
 		// exception: newer GCC versions will sometimes emit
 		// an error on a macro #define with a note referring
 		// to where the expansion occurs. We care about where
 		// the expansion occurs, so in that case treat the note
 		// as an error.
-		isError := strings.Contains(line, ": error:")
-		isErrorNote := strings.Contains(line, ": note:") && sawUnmatchedErrors
-		if !isError && !isErrorNote {
+		var isError = strings.Contains(line, ": error:")
+		var isErrorNote = strings.Contains(line, ": note:") && sawUnmatchedErrors
+		if (!isError && !isErrorNote) {
 			continue
 		}
-
-		c1 := strings.Index(line, ":")
-		if c1 < 0 {
+		var c1 = strings.Index(line, ":")
+		if (c1 < 0) {
 			continue
 		}
-		c2 := strings.Index(line[c1+1:], ":")
-		if c2 < 0 {
+		var c2 = strings.Index(line[c1+1:], ":")
+		if (c2 < 0) {
 			continue
 		}
 		c2 += c1 + 1
-
-		filename := line[:c1]
-		i, _ := strconv.Atoi(line[c1+1 : c2])
+		var filename = line[:c1]
+		var i, _ = strconv.Atoi(line[c1+1 : c2])
 		i--
-		if i < 0 || i >= len(names) {
-			if isError {
+		if (i < 0 || i >= len(names)) {
+			if (isError) {
 				sawUnmatchedErrors = true
 			}
 			continue
 		}
-
-		switch filename {
-		case "completed":
+		switch (filename) {
+		case "completed": {
 			// Strictly speaking, there is no guarantee that seeing the error at completed:1
 			// (at the end of the file) means we've seen all the errors from earlier in the file,
 			// but usually it does. Certainly if we don't see the completed:1 error, we did
 			// not get all the errors we expected.
 			completed = true
-
-		case "not-declared":
+		}
+		case "not-declared": {
 			sniff[i] |= notDeclared
-		case "not-type":
+		}
+		case "not-type": {
 			sniff[i] |= notType
-		case "not-int-const":
+		}
+		case "not-int-const": {
 			sniff[i] |= notIntConst
-		case "not-num-const":
+		}
+		case "not-num-const": {
 			sniff[i] |= notNumConst
-		case "not-str-lit":
+		}
+		case "not-str-lit": {
 			sniff[i] |= notStrLiteral
-		default:
-			if isError {
+		}
+		default: {
+			if (isError) {
 				sawUnmatchedErrors = true
 			}
 			continue
 		}
-
+		}
 		sawUnmatchedErrors = false
 	}
-
-	if !completed {
+	if (!completed) {
 		fatalf("%s did not produce error at completed:1\non input:\n%s\nfull error output:\n%s", gccBaseCmd[0], b.Bytes(), stderr)
 	}
-
-	for i, n := range names {
-		switch sniff[i] {
-		default:
-			if sniff[i]&notDeclared != 0 && optional[n] {
+	for (i, n = range names) {
+		switch (sniff[i]) {
+		default: {
+			if (sniff[i]&notDeclared != 0 && optional[n]) {
 				// Ignore optional undeclared identifiers.
 				// Don't report an error, and skip adding n to the needType array.
 				continue
 			}
 			error_(f.NamePos[n], "could not determine what C.%s refers to", fixGo(n.Gecko))
-		case notStrLiteral | notType:
+		}
+		case notStrLiteral | notType: {
 			n.Kind = "iconst"
-		case notIntConst | notStrLiteral | notType:
+		}
+		case notIntConst | notStrLiteral | notType: {
 			n.Kind = "fconst"
-		case notIntConst | notNumConst | notType:
+		}
+		case notIntConst | notNumConst | notType: {
 			n.Kind = "sconst"
-		case notIntConst | notNumConst | notStrLiteral:
+		}
+		case notIntConst | notNumConst | notStrLiteral: {
 			n.Kind = "type"
-		case notIntConst | notNumConst | notStrLiteral | notType:
+		}
+		case notIntConst | notNumConst | notStrLiteral | notType: {
 			n.Kind = "not-type"
+		}
 		}
 		needType = append(needType, n)
 	}
-	if nerrors > 0 {
+	if (nerrors > 0) {
 		// Check if compiling the preamble by itself causes any errors,
 		// because the messages we've printed out so far aren't helpful
 		// to users debugging preamble mistakes. See issue 8442.
-		preambleErrors := p.gccErrors([]byte(builtinProlog + f.Preamble))
-		if len(preambleErrors) > 0 {
+		var preambleErrors = p.gccErrors([]byte(builtinProlog + f.Preamble))
+		if (len(preambleErrors) > 0) {
 			error_(token.NoPos, "\n%s errors for preamble:\n%s", gccBaseCmd[0], preambleErrors)
 		}
-
 		fatalf("unresolved names")
 	}
-
 	return needType
 }
 
@@ -535,7 +601,8 @@ func (p *Package) guessKinds(f *File) []*Name {
 // by gcc to learn the details of the constants, variables, and types
 // being referred to as C.xxx.
 // loadDwarf is called concurrently with different files.
-func (p *Package) loadDWARF(f *File, ft *fileTypedefs, names []*Name) *debug {
+
+func (p: *Package) loadDWARF(f: *File, ft: *FileTypedefs, names: []*Name): *Debug {
 	// Extract the types from the DWARF section of an object
 	// from a well-formed C program. Gcc only generates DWARF info
 	// for symbols in the object file, so it is not enough to print the
@@ -544,39 +611,50 @@ func (p *Package) loadDWARF(f *File, ft *fileTypedefs, names []*Name) *debug {
 	//	__typeof__(names[i]) *__cgo__i;
 	// for each entry in names and then dereference the type we
 	// learn for __cgo__i.
-	var b bytes.Buffer
+	//
+	// For an integer constant, also emit
+	//	__typeof__(+(names[i])) *__cgo_promoted__i;
+	// The unary + applies the integer promotions, which convert an
+	// enumerator of an enum type to an integer type with the
+	// signedness of the enum. That tells whether the value of an
+	// enumerator of a 64-bit enum that reads as negative is really
+	// unsigned, which the DWARF for the enum does not tell us
+	// reliably: Clang does not record its underlying type in DWARF 2.
+	// See issue 83651.
+	var b: bytes.Buffer
 	b.WriteString(builtinProlog)
 	b.WriteString(f.Preamble)
 	b.WriteString("#line 1 \"cgo-dwarf-inference\"\n")
-	for i, n := range names {
+	var i: int
+	var n: *Name
+	for (i, n = range names) {
 		fmt.Fprintf(&b, "__typeof__(%s) *__cgo__%d;\n", n.C, i)
-		if n.Kind == "iconst" {
+		if (n.Kind == "iconst") {
 			fmt.Fprintf(&b, "enum { __cgo_enum__%d = %s };\n", i, n.C)
+			fmt.Fprintf(&b, "__typeof__(+(%s)) *__cgo_promoted__%d;\n", n.C, i)
 		}
 	}
-
 	// We create a data block initialized with the values,
 	// so we can read them out of the object file.
-	fmt.Fprintf(&b, "long long __cgkdebug_ints[] = {\n")
-	for _, n := range names {
-		if n.Kind == "iconst" {
+	fmt.Fprintf(&b, "long long __cgodebug_ints[] = {\n")
+	for (_, n = range names) {
+		if (n.Kind == "iconst") {
 			fmt.Fprintf(&b, "\t%s,\n", n.C)
 		} else {
 			fmt.Fprintf(&b, "\t0,\n")
 		}
 	}
 	// for the last entry, we cannot use 0, otherwise
-	// in case all __cgkdebug_data is zero initialized,
+	// in case all __cgodebug_data is zero initialized,
 	// LLVM-based gcc will place the it in the __DATA.__common
 	// zero-filled section (our debug/macho doesn't support
 	// this)
 	fmt.Fprintf(&b, "\t1\n")
 	fmt.Fprintf(&b, "};\n")
-
 	// do the same work for floats.
-	fmt.Fprintf(&b, "double __cgkdebug_floats[] = {\n")
-	for _, n := range names {
-		if n.Kind == "fconst" {
+	fmt.Fprintf(&b, "double __cgodebug_floats[] = {\n")
+	for (_, n = range names) {
+		if (n.Kind == "fconst") {
 			fmt.Fprintf(&b, "\t%s,\n", n.C)
 		} else {
 			fmt.Fprintf(&b, "\t0,\n")
@@ -584,31 +662,29 @@ func (p *Package) loadDWARF(f *File, ft *fileTypedefs, names []*Name) *debug {
 	}
 	fmt.Fprintf(&b, "\t1\n")
 	fmt.Fprintf(&b, "};\n")
-
 	// do the same work for strings.
-	for i, n := range names {
-		if n.Kind == "sconst" {
-			fmt.Fprintf(&b, "const char __cgkdebug_str__%d[] = %s;\n", i, n.C)
-			fmt.Fprintf(&b, "const unsigned long long __cgkdebug_strlen__%d = sizeof(%s)-1;\n", i, n.C)
+	for (i, n = range names) {
+		if (n.Kind == "sconst") {
+			fmt.Fprintf(&b, "const char __cgodebug_str__%d[] = %s;\n", i, n.C)
+			fmt.Fprintf(&b, "const unsigned long long __cgodebug_strlen__%d = sizeof(%s)-1;\n", i, n.C)
 		}
 	}
-
-	d, ints, floats, strs := p.gccDebug(b.Bytes(), len(names))
-
+	var d, ints, floats, strs = p.gccDebug(b.Bytes(), len(names))
 	// Scan DWARF info for top-level TagVariable entries with AttrName __cgo__i.
-	types := make([]dwarf.Type, len(names))
-	r := d.Reader()
-	for {
-		e, err := r.Next()
-		if err != nil {
+	var types = make([]dwarf.Type, len(names))
+	var promoted = make([]dwarf.Type, len(names))
+	var r = d.Reader()
+	for () {
+		var e, err = r.Next()
+		if (err != null) {
 			fatalf("reading DWARF entry: %s", err)
 		}
-		if e == nil {
+		if (e == null) {
 			break
 		}
-		switch e.Tag {
-		case dwarf.TagVariable:
-			name, _ := e.Val(dwarf.AttrName).(string)
+		switch (e.Tag) {
+		case dwarf.TagVariable: {
+			var name, _ = e.Val(dwarf.AttrName).(string)
 			// As of https://reviews.llvm.org/D123534, clang
 			// now emits DW_TAG_variable DIEs that have
 			// no name (so as to be able to describe the
@@ -621,88 +697,126 @@ func (p *Package) loadDWARF(f *File, ft *fileTypedefs, names []*Name) *debug {
 			// refer to it via "C.<name>", so skip these vars
 			//
 			// See issue 53000 for more context.
-			if name == "" {
+			if (name == "") {
 				break
 			}
-			typOff, _ := e.Val(dwarf.AttrType).(dwarf.Offset)
-			if typOff == 0 {
-				if e.Val(dwarf.AttrSpecification) != nil {
+			var typOff, _ = e.Val(dwarf.AttrType).(dwarf.Offset)
+			if (typOff == 0) {
+				if (e.Val(dwarf.AttrSpecification) != null) {
 					// Since we are reading all the DWARF,
 					// assume we will see the variable elsewhere.
 					break
 				}
 				fatalf("malformed DWARF TagVariable entry")
 			}
-			if !strings.HasPrefix(name, "__cgo__") {
+			var dst: []dwarf.Type
+			var index: string
+			switch () {
+			case strings.HasPrefix(name, "__cgo__"): {
+				dst, index = types, name[len("__cgo__"):]
+			}
+			case strings.HasPrefix(name, "__cgo_promoted__"): {
+				dst, index = promoted, name[len("__cgo_promoted__"):]
+			}
+			}
+			if (dst == null) {
 				break
 			}
-			typ, err := d.Type(typOff)
-			if err != nil {
+			var typ, err = d.Type(typOff)
+			if (err != null) {
 				fatalf("loading DWARF type: %s", err)
 			}
-			t, ok := typ.(*dwarf.PtrType)
-			if !ok || t == nil {
+			var t, ok = typ.(*dwarf.PtrType)
+			if (!ok || t == null) {
 				fatalf("internal error: %s has non-pointer type", name)
 			}
-			i, err := strconv.Atoi(name[7:])
-			if err != nil {
+			var i, err9 = strconv.Atoi(index)
+			err = err9
+			if (err != null) {
 				fatalf("malformed __cgo__ name: %s", name)
 			}
-			types[i] = t.Type
-			ft.recordTypedefs(t.Type, f.NamePos[names[i]])
+			dst[i] = t.Type
+			if (strings.HasPrefix(name, "__cgo__")) {
+				ft.recordTypedefs(t.Type, f.NamePos[names[i]])
+			}
 		}
-		if e.Tag != dwarf.TagCompileUnit {
+		}
+		if (e.Tag != dwarf.TagCompileUnit) {
 			r.SkipChildren()
 		}
 	}
-
-	return &debug{names, types, ints, floats, strs}
+	return &Debug{names, types, promoted, ints, floats, strs}
 }
 
-// debug is the data extracted by running an iteration of loadDWARF on a file.
-type debug struct {
-	names  []*Name
-	types  []dwarf.Type
-	ints   []int64
-	floats []float64
-	strs   []string
+// Debug is the data extracted by running an iteration of loadDWARF on a file.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported debug type, as before the migration.
+
+interface Debug {
+	names: []*Name
+	types: []dwarf.Type
+	promoted: []dwarf.Type // for integer constants, the promoted type
+	ints: []int64
+	floats: []float64
+	strs: []string
 }
 
-func (p *Package) recordTypes(f *File, data *debug, conv *typeConv) {
-	names, types, ints, floats, strs := data.names, data.types, data.ints, data.floats, data.strs
-
+func (p: *Package) recordTypes(f: *File, data: *Debug, conv: *TypeConv) {
+	var names = data.names
+	var types = data.types
+	var promoted = data.promoted
+	var ints = data.ints
+	var floats = data.floats
+	var strs = data.strs
 	// Record types and typedef information.
-	for i, n := range names {
-		if strings.HasSuffix(n.Gecko, "GetTypeID") && types[i].String() == "func() CFTypeID" {
+	var i: int
+	var n: *Name
+	for (i, n = range names) {
+		if (strings.HasSuffix(n.Gecko, "GetTypeID") && types[i].String() == "func() CFTypeID") {
 			conv.getTypeIDs[n.Gecko[:len(n.Gecko)-9]] = true
 		}
 	}
-	for i, n := range names {
-		if types[i] == nil {
+	for (i, n = range names) {
+		if (types[i] == null) {
 			continue
 		}
-		pos := f.NamePos[n]
-		f, fok := types[i].(*dwarf.FuncType)
-		if n.Kind != "type" && fok {
+		var pos = f.NamePos[n]
+		var f, fok = types[i].(*dwarf.FuncType)
+		if (n.Kind != "type" && fok) {
 			n.Kind = "func"
 			n.FuncType = conv.FuncType(f, pos)
 		} else {
 			n.Type = conv.Type(types[i], pos)
-			switch n.Kind {
-			case "iconst":
-				if i < len(ints) {
-					if _, ok := types[i].(*dwarf.UintType); ok {
+			switch (n.Kind) {
+			case "iconst": {
+				if (i < len(ints)) {
+					var unsigned = false
+					// Migration note: type switch has no native Gecko spelling;
+					// rewritten as type assertions in the same order, with the
+					// asserted variable declared per case.
+					var ok: boolean
+					if (_, ok = types[i].(*dwarf.UintType); ok) {
+						unsigned = true
+					} else if (_, ok = types[i].(*dwarf.EnumType); ok) {
+						unsigned = promoted[i] != null && isUnsigned(promoted[i])
+					}
+					if (unsigned) {
 						n.Const = fmt.Sprintf("%#x", uint64(ints[i]))
 					} else {
 						n.Const = fmt.Sprintf("%#x", ints[i])
 					}
 				}
-			case "fconst":
-				if i >= len(floats) {
+			}
+			case "fconst": {
+				if (i >= len(floats)) {
 					break
 				}
-				switch base(types[i]).(type) {
-				case *dwarf.IntType, *dwarf.UintType:
+				// Migration note: type switch has no native Gecko spelling;
+				// rewritten as type assertions in the same order, with the
+				// asserted variable declared per case.
+				var _, isIntType = base(types[i]).(*dwarf.IntType)
+				var _, isUintType = base(types[i]).(*dwarf.UintType)
+				if (isIntType || isUintType) {
 					// This has an integer type so it's
 					// not really a floating point
 					// constant. This can happen when the
@@ -716,61 +830,78 @@ func (p *Package) recordTypes(f *File, data *debug, conv *typeConv) {
 					// uint64(-1) but Gecko does not.
 					// See issue 26066.
 					n.Kind = "var"
-				default:
+				} else {
 					n.Const = fmt.Sprintf("%f", floats[i])
 				}
-			case "sconst":
-				if i < len(strs) {
+			}
+			case "sconst": {
+				if (i < len(strs)) {
 					n.Const = fmt.Sprintf("%q", strs[i])
 				}
+			}
 			}
 		}
 		conv.FinishType(pos)
 	}
 }
 
-type fileTypedefs struct {
-	typedefs    map[string]bool // type names that appear in the types of the objects we're interested in
-	typedefList []typedefInfo
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported fileTypedefs type, as before the migration.
+
+interface FileTypedefs {
+	typedefs: map[string]boolean // type names that appear in the types of the objects we're interested in
+	typedefList: []TypedefInfo
 }
 
 // recordTypedefs remembers in ft.typedefs all the typedefs used in dtypes and its children.
-func (ft *fileTypedefs) recordTypedefs(dtype dwarf.Type, pos token.Pos) {
-	ft.recordTypedefs1(dtype, pos, map[dwarf.Type]bool{})
+
+func (ft: *FileTypedefs) recordTypedefs(dtype: dwarf.Type, pos: token.Pos) {
+	ft.recordTypedefs1(dtype, pos, map[dwarf.Type]boolean{})
 }
 
-func (ft *fileTypedefs) recordTypedefs1(dtype dwarf.Type, pos token.Pos, visited map[dwarf.Type]bool) {
-	if dtype == nil {
+func (ft: *FileTypedefs) recordTypedefs1(dtype: dwarf.Type, pos: token.Pos, visited: map[dwarf.Type]boolean) {
+	if (dtype == null) {
 		return
 	}
-	if visited[dtype] {
+	if (visited[dtype]) {
 		return
 	}
 	visited[dtype] = true
-	switch dt := dtype.(type) {
-	case *dwarf.TypedefType:
-		if strings.HasPrefix(dt.Name, "__builtin") {
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var dtTypedef: *dwarf.TypedefType
+	var dtPtr: *dwarf.PtrType
+	var dtArray: *dwarf.ArrayType
+	var dtQual: *dwarf.QualType
+	var dtFunc: *dwarf.FuncType
+	var dtStruct: *dwarf.StructType
+	var ok3: boolean
+	if (dtTypedef, ok3 = dtype.(*dwarf.TypedefType); ok3) {
+		if (strings.HasPrefix(dtTypedef.Name, "__builtin")) {
 			// Don't look inside builtin types. There be dragons.
 			return
 		}
-		if !ft.typedefs[dt.Name] {
-			ft.typedefs[dt.Name] = true
-			ft.typedefList = append(ft.typedefList, typedefInfo{dt.Name, pos})
-			ft.recordTypedefs1(dt.Type, pos, visited)
+		if (!ft.typedefs[dtTypedef.Name]) {
+			ft.typedefs[dtTypedef.Name] = true
+			ft.typedefList = append(ft.typedefList, TypedefInfo{dtTypedef.Name, pos})
+			ft.recordTypedefs1(dtTypedef.Type, pos, visited)
 		}
-	case *dwarf.PtrType:
-		ft.recordTypedefs1(dt.Type, pos, visited)
-	case *dwarf.ArrayType:
-		ft.recordTypedefs1(dt.Type, pos, visited)
-	case *dwarf.QualType:
-		ft.recordTypedefs1(dt.Type, pos, visited)
-	case *dwarf.FuncType:
-		ft.recordTypedefs1(dt.ReturnType, pos, visited)
-		for _, a := range dt.ParamType {
+	} else if (dtPtr, ok3 = dtype.(*dwarf.PtrType); ok3) {
+		ft.recordTypedefs1(dtPtr.Type, pos, visited)
+	} else if (dtArray, ok3 = dtype.(*dwarf.ArrayType); ok3) {
+		ft.recordTypedefs1(dtArray.Type, pos, visited)
+	} else if (dtQual, ok3 = dtype.(*dwarf.QualType); ok3) {
+		ft.recordTypedefs1(dtQual.Type, pos, visited)
+	} else if (dtFunc, ok3 = dtype.(*dwarf.FuncType); ok3) {
+		ft.recordTypedefs1(dtFunc.ReturnType, pos, visited)
+		var a: dwarf.Type
+		for (_, a = range dtFunc.ParamType) {
 			ft.recordTypedefs1(a, pos, visited)
 		}
-	case *dwarf.StructType:
-		for _, l := range dt.Field {
+	} else if (dtStruct, ok3 = dtype.(*dwarf.StructType); ok3) {
+		var l: *dwarf.StructField
+		for (_, l = range dtStruct.Field) {
 			ft.recordTypedefs1(l.Type, pos, visited)
 		}
 	}
@@ -778,10 +909,12 @@ func (ft *fileTypedefs) recordTypedefs1(dtype dwarf.Type, pos token.Pos, visited
 
 // prepareNames finalizes the Kind field of not-type names and sets
 // the mangled name of all names.
-func (p *Package) prepareNames(f *File) {
-	for _, n := range f.Name {
-		if n.Kind == "not-type" {
-			if n.Define == "" {
+
+func (p: *Package) prepareNames(f: *File) {
+	var n: *Name
+	for (_, n = range f.Name) {
+		if (n.Kind == "not-type") {
+			if (n.Define == "") {
 				n.Kind = "var"
 			} else {
 				n.Kind = "macro"
@@ -794,7 +927,7 @@ func (p *Package) prepareNames(f *File) {
 			}
 		}
 		p.mangleName(n)
-		if n.Kind == "type" && typedef[n.Mangle] == nil {
+		if (n.Kind == "type" && typedef[n.Mangle] == null) {
 			typedef[n.Mangle] = n.Type
 		}
 	}
@@ -803,23 +936,24 @@ func (p *Package) prepareNames(f *File) {
 // mangleName does name mangling to translate names
 // from the original Gecko source files to the names
 // used in the final Gecko files generated by cgo.
-func (p *Package) mangleName(n *Name) {
+
+func (p: *Package) mangleName(n: *Name) {
 	// When using gccgo variables have to be
 	// exported so that they become global symbols
 	// that the C code can refer to.
-	prefix := "_C"
-	if *gccgo && n.IsVar() {
+	var prefix = "_C"
+	if (*gccgo && n.IsVar()) {
 		prefix = "C"
 	}
 	n.Mangle = prefix + n.Kind + "_" + n.Gecko
 }
 
-func (f *File) isMangledName(s string) bool {
-	t, ok := strings.CutPrefix(s, "_C")
-	if !ok {
+func (f: *File) isMangledName(s: string): boolean {
+	var t, ok = strings.CutPrefix(s, "_C")
+	if (!ok) {
 		return false
 	}
-	return slices.ContainsFunc(nameKinds, func(k string) bool {
+	return slices.ContainsFunc(nameKinds, func(k: string): boolean {
 		return strings.HasPrefix(t, k+"_")
 	})
 }
@@ -827,19 +961,21 @@ func (f *File) isMangledName(s string) bool {
 // rewriteCalls rewrites all calls that pass pointers to check that
 // they follow the rules for passing pointers between Gecko and C.
 // This reports whether the package needs to import unsafe as _cgo_unsafe.
-func (p *Package) rewriteCalls(f *File) bool {
-	needsUnsafe := false
+
+func (p: *Package) rewriteCalls(f: *File): boolean {
+	var needsUnsafe = false
 	// Walk backward so that in C.f1(C.f2()) we rewrite C.f2 first.
-	for _, call := range f.Calls {
-		if call.Done {
+	var call: *Call
+	for (_, call = range f.Calls) {
+		if (call.Done) {
 			continue
 		}
-		start := f.offset(call.Call.Pos())
-		end := f.offset(call.Call.End())
-		str, nu := p.rewriteCall(f, call)
-		if str != "" {
+		var start = f.offset(call.Call.Pos())
+		var end = f.offset(call.Call.End())
+		var str, nu = p.rewriteCall(f, call)
+		if (str != "") {
 			f.Edit.Replace(start, end, str)
-			if nu {
+			if (nu) {
 				needsUnsafe = true
 			}
 		}
@@ -854,48 +990,52 @@ func (p *Package) rewriteCalls(f *File) bool {
 // This returns the rewritten call and whether the package needs to
 // import unsafe as _cgo_unsafe.
 // If it returns the empty string, the call did not need to be rewritten.
-func (p *Package) rewriteCall(f *File, call *Call) (string, bool) {
+
+func (p: *Package) rewriteCall(f: *File, call: *Call): (out: string, ok: boolean) {
 	// This is a call to C.xxx; set goname to "xxx".
 	// It may have already been mangled by rewriteName.
-	var goname string
-	switch fun := call.Call.Fun.(type) {
-	case *ast.SelectorExpr:
-		goname = fun.Sel.Name
-	case *ast.Ident:
-		goname = strings.TrimPrefix(fun.Name, "_C2func_")
+	var goname: string
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var funSelector: *ast.SelectorExpr
+	var funIdent: *ast.Ident
+	var ok4: boolean
+	if (funSelector, ok4 = call.Call.Fun.(*ast.SelectorExpr); ok4) {
+		goname = funSelector.Sel.Name
+	} else if (funIdent, ok4 = call.Call.Fun.(*ast.Ident); ok4) {
+		goname = strings.TrimPrefix(funIdent.Name, "_C2func_")
 		goname = strings.TrimPrefix(goname, "_Cfunc_")
 	}
-	if goname == "" || goname == "malloc" {
+	if (goname == "" || goname == "malloc") {
 		return "", false
 	}
-	name := f.Name[goname]
-	if name == nil || name.Kind != "func" {
+	var name = f.Name[goname]
+	if (name == null || name.Kind != "func") {
 		// Probably a type conversion.
 		return "", false
 	}
-
-	params := name.FuncType.Params
-	args := call.Call.Args
-	end := call.Call.End()
-
+	var params = name.FuncType.Params
+	var args = call.Call.Args
+	var end = call.Call.End()
 	// Avoid a crash if the number of arguments doesn't match
 	// the number of parameters.
 	// This will be caught when the generated file is compiled.
-	if len(args) != len(params) {
+	if (len(args) != len(params)) {
 		return "", false
 	}
-
-	any := false
-	for i, param := range params {
-		if p.needsPointerCheck(f, param.Gecko, args[i]) {
+	var any = false
+	var i: int
+	var param: *Type
+	for (i, param = range params) {
+		if (p.needsPointerCheck(f, param.Gecko, args[i])) {
 			any = true
 			break
 		}
 	}
-	if !any {
+	if (!any) {
 		return "", false
 	}
-
 	// We need to rewrite this call.
 	//
 	// Rewrite C.f(p) to
@@ -925,43 +1065,40 @@ func (p *Package) rewriteCall(f *File, call *Call) (string, bool) {
 	//    }()()
 	// This works because the defer statement evaluates the first
 	// function literal in order to get the function to call.
-
-	var sb bytes.Buffer
+	var sb: bytes.Buffer
 	sb.WriteString("func() ")
-	if call.Deferred {
+	if (call.Deferred) {
 		sb.WriteString("func() ")
 	}
-
-	needsUnsafe := false
-	result := false
-	twoResults := false
-	if !call.Deferred {
+	var needsUnsafe = false
+	var result = false
+	var twoResults = false
+	if (!call.Deferred) {
 		// Check whether this call expects two results.
-		for _, ref := range f.Ref {
-			if ref.Expr != &call.Call.Fun {
+		var ref: *Ref
+		for (_, ref = range f.Ref) {
+			if (ref.Expr != &call.Call.Fun) {
 				continue
 			}
-			if ref.Context == ctxCall2 {
+			if (ref.Context == ctxCall2) {
 				sb.WriteString("(")
 				result = true
 				twoResults = true
 			}
 			break
 		}
-
 		// Add the result type, if any.
-		if name.FuncType.Result != nil {
-			rtype := p.rewriteUnsafe(name.FuncType.Result.Gecko)
-			if rtype != name.FuncType.Result.Gecko {
+		if (name.FuncType.Result != null) {
+			var rtype = p.rewriteUnsafe(name.FuncType.Result.Gecko)
+			if (rtype != name.FuncType.Result.Gecko) {
 				needsUnsafe = true
 			}
 			sb.WriteString(gkfmt(rtype))
 			result = true
 		}
-
 		// Add the second result type, if any.
-		if twoResults {
-			if name.FuncType.Result == nil {
+		if (twoResults) {
+			if (name.FuncType.Result == null) {
 				// An explicit void result looks odd but it
 				// seems to be how cgo has worked historically.
 				sb.WriteString("_Ctype_void")
@@ -969,100 +1106,87 @@ func (p *Package) rewriteCall(f *File, call *Call) (string, bool) {
 			sb.WriteString(", error)")
 		}
 	}
-
 	sb.WriteString("{ ")
-
 	// Define _cgoN for each argument value.
 	// Write _cgoCheckPointer calls to sbCheck.
-	var sbCheck bytes.Buffer
-	for i, param := range params {
-		origArg := args[i]
-		arg, nu := p.mangle(f, &args[i], true)
-		if nu {
+	var sbCheck: bytes.Buffer
+	for (i, param = range params) {
+		var origArg = args[i]
+		var arg, nu = p.mangle(f, &args[i], true)
+		if (nu) {
 			needsUnsafe = true
 		}
-
 		// Use "var x T = ..." syntax to explicitly convert untyped
 		// constants to the parameter type, to avoid a type mismatch.
-		ptype := p.rewriteUnsafe(param.Gecko)
-
-		if !p.needsPointerCheck(f, param.Gecko, args[i]) || param.BadPointer || p.checkUnsafeStringData(args[i]) {
-			if ptype != param.Gecko {
+		var ptype = p.rewriteUnsafe(param.Gecko)
+		if (!p.needsPointerCheck(f, param.Gecko, args[i]) || param.BadPointer || p.checkUnsafeStringData(args[i])) {
+			if (ptype != param.Gecko) {
 				needsUnsafe = true
 			}
 			fmt.Fprintf(&sb, "var _cgo%d %s = %s; ", i,
 				gkfmt(ptype), gofmtPos(arg, origArg.Pos()))
 			continue
 		}
-
 		// Check for &a[i].
-		if p.checkIndex(&sb, &sbCheck, arg, i) {
+		if (p.checkIndex(&sb, &sbCheck, arg, i)) {
 			continue
 		}
-
 		// Check for &x.
-		if p.checkAddr(&sb, &sbCheck, arg, i) {
+		if (p.checkAddr(&sb, &sbCheck, arg, i)) {
 			continue
 		}
-
 		// Check for a[:].
-		if p.checkSlice(&sb, &sbCheck, arg, i) {
+		if (p.checkSlice(&sb, &sbCheck, arg, i)) {
 			continue
 		}
-
 		fmt.Fprintf(&sb, "_cgo%d := %s; ", i, gofmtPos(arg, origArg.Pos()))
 		fmt.Fprintf(&sbCheck, "_cgoCheckPointer(_cgo%d, nil); ", i)
 	}
-
-	if call.Deferred {
+	if (call.Deferred) {
 		sb.WriteString("return func() { ")
 	}
-
 	// Write out the calls to _cgoCheckPointer.
 	sb.WriteString(sbCheck.String())
-
-	if result {
+	if (result) {
 		sb.WriteString("return ")
 	}
-
-	m, nu := p.mangle(f, &call.Call.Fun, false)
-	if nu {
+	var m, nu = p.mangle(f, &call.Call.Fun, false)
+	if (nu) {
 		needsUnsafe = true
 	}
 	sb.WriteString(gofmtPos(m, end))
-
 	sb.WriteString("(")
-	for i := range params {
-		if i > 0 {
+	for (i = range params) {
+		if (i > 0) {
 			sb.WriteString(", ")
 		}
 		fmt.Fprintf(&sb, "_cgo%d", i)
 	}
 	sb.WriteString("); ")
-	if call.Deferred {
+	if (call.Deferred) {
 		sb.WriteString("}")
 	}
 	sb.WriteString("}")
-	if call.Deferred {
+	if (call.Deferred) {
 		sb.WriteString("()")
 	}
 	sb.WriteString("()")
-
 	return sb.String(), needsUnsafe
 }
 
 // needsPointerCheck reports whether the type t needs a pointer check.
 // This is true if t is a pointer and if the value to which it points
 // might contain a pointer.
-func (p *Package) needsPointerCheck(f *File, t ast.Expr, arg ast.Expr) bool {
+
+func (p: *Package) needsPointerCheck(f: *File, t: ast.Expr, arg: ast.Expr): boolean {
 	// An untyped nil does not need a pointer check, and when
 	// _cgoCheckPointer returns the untyped nil the type assertion we
 	// are going to insert will fail. Easier to just skip nil arguments.
 	// TODO: Note that this fails if nil is shadowed.
-	if id, ok := arg.(*ast.Ident); ok && id.Name == "nil" {
+	var id, ok = arg.(*ast.Ident)
+	if (ok && id.Name == "nil") {
 		return false
 	}
-
 	return p.hasPointer(f, t, true)
 }
 
@@ -1070,86 +1194,104 @@ func (p *Package) needsPointerCheck(f *File, t ast.Expr, arg ast.Expr) bool {
 // whether t is or contains a pointer that might point to a pointer.
 // If top is false it reports whether t is or contains a pointer.
 // f may be nil.
-func (p *Package) hasPointer(f *File, t ast.Expr, top bool) bool {
-	switch t := t.(type) {
-	case *ast.ArrayType:
-		if t.Len == nil {
-			if !top {
+
+func (p: *Package) hasPointer(f: *File, t: ast.Expr, top: boolean): boolean {
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var tArray: *ast.ArrayType
+	var tStruct: *ast.StructType
+	var tStar: *ast.StarExpr
+	var _, isFuncType = t.(*ast.FuncType)
+	var _, isInterfaceType = t.(*ast.InterfaceType)
+	var _, isMapType = t.(*ast.MapType)
+	var _, isChanType = t.(*ast.ChanType)
+	var tIdent: *ast.Ident
+	var tSelector: *ast.SelectorExpr
+	var ok5: boolean
+	if (tArray, ok5 = t.(*ast.ArrayType); ok5) {
+		if (tArray.Len == null) {
+			if (!top) {
 				return true
 			}
-			return p.hasPointer(f, t.Elt, false)
+			return p.hasPointer(f, tArray.Elt, false)
 		}
-		return p.hasPointer(f, t.Elt, top)
-	case *ast.StructType:
-		return slices.ContainsFunc(t.Fields.List, func(field *ast.Field) bool {
+		return p.hasPointer(f, tArray.Elt, top)
+	} else if (tStruct, ok5 = t.(*ast.StructType); ok5) {
+		return slices.ContainsFunc(tStruct.Fields.List, func(field: *ast.Field): boolean {
 			return p.hasPointer(f, field.Type, top)
 		})
-	case *ast.StarExpr: // Pointer type.
-		if !top {
+	} else if (tStar, ok5 = t.(*ast.StarExpr); ok5) {
+		// Pointer type.
+		if (!top) {
 			return true
 		}
 		// Check whether this is a pointer to a C union (or class)
 		// type that contains a pointer.
-		if unionWithPointer[t.X] {
+		if (unionWithPointer[tStar.X]) {
 			return true
 		}
-		return p.hasPointer(f, t.X, false)
-	case *ast.FuncType, *ast.InterfaceType, *ast.MapType, *ast.ChanType:
+		return p.hasPointer(f, tStar.X, false)
+	} else if (isFuncType || isInterfaceType || isMapType || isChanType) {
 		return true
-	case *ast.Ident:
+	} else if (tIdent, ok5 = t.(*ast.Ident); ok5) {
 		// TODO: Handle types defined within function.
-		for _, d := range p.Decl {
-			gd, ok := d.(*ast.GenDecl)
-			if !ok || gd.Tok != token.TYPE {
+		var d: ast.Decl
+		for (_, d = range p.Decl) {
+			var gd, ok = d.(*ast.GenDecl)
+			if (!ok || gd.Tok != token.TYPE) {
 				continue
 			}
-			for _, spec := range gd.Specs {
-				ts, ok := spec.(*ast.TypeSpec)
-				if !ok {
+			var spec: ast.Spec
+			for (_, spec = range gd.Specs) {
+				var ts, ok = spec.(*ast.TypeSpec)
+				if (!ok) {
 					continue
 				}
-				if ts.Name.Name == t.Name {
+				if (ts.Name.Name == tIdent.Name) {
 					return p.hasPointer(f, ts.Type, top)
 				}
 			}
 		}
-		if def := typedef[t.Name]; def != nil {
+		var def = typedef[tIdent.Name]
+		if (def != null) {
 			return p.hasPointer(f, def.Gecko, top)
 		}
-		if t.Name == "string" {
+		if (tIdent.Name == "string") {
 			return !top
 		}
-		if t.Name == "error" {
+		if (tIdent.Name == "error") {
 			return true
 		}
-		if t.Name == "any" {
+		if (tIdent.Name == "any") {
 			return true
 		}
-		if goTypes[t.Name] != nil {
+		if (goTypes[tIdent.Name] != null) {
 			return false
 		}
 		// We can't figure out the type. Conservative
 		// approach is to assume it has a pointer.
 		return true
-	case *ast.SelectorExpr:
-		if l, ok := t.X.(*ast.Ident); !ok || l.Name != "C" {
+	} else if (tSelector, ok5 = t.(*ast.SelectorExpr); ok5) {
+		var l, ok = tSelector.X.(*ast.Ident)
+		if (!ok || l.Name != "C") {
 			// Type defined in a different package.
 			// Conservative approach is to assume it has a
 			// pointer.
 			return true
 		}
-		if f == nil {
+		if (f == null) {
 			// Conservative approach: assume pointer.
 			return true
 		}
-		name := f.Name[t.Sel.Name]
-		if name != nil && name.Kind == "type" && name.Type != nil && name.Type.Gecko != nil {
+		var name = f.Name[tSelector.Sel.Name]
+		if (name != null && name.Kind == "type" && name.Type != null && name.Type.Gecko != null) {
 			return p.hasPointer(f, name.Type.Gecko, top)
 		}
 		// We can't figure out the type. Conservative
 		// approach is to assume it has a pointer.
 		return true
-	default:
+	} else {
 		error_(t.Pos(), "could not understand type %s", gkfmt(t))
 		return true
 	}
@@ -1160,22 +1302,26 @@ func (p *Package) hasPointer(f *File, t ast.Expr, top bool) bool {
 // It removes the corresponding references in f.Ref and f.Calls, so that we
 // don't try to do the replacement again in rewriteRef or rewriteCall.
 // If addPosition is true, add position info to the idents of C names in arg.
-func (p *Package) mangle(f *File, arg *ast.Expr, addPosition bool) (ast.Expr, bool) {
-	needsUnsafe := false
-	f.walk(arg, ctxExpr, func(f *File, arg any, context astContext) {
-		px, ok := arg.(*ast.Expr)
-		if !ok {
+
+func (p: *Package) mangle(f: *File, arg: *ast.Expr, addPosition: boolean): (out: ast.Expr, ok: boolean) {
+	var needsUnsafe = false
+	f.walk(arg, ctxExpr, func(f: *File, arg: any, context: astContext) {
+		var px, ok = arg.(*ast.Expr)
+		if (!ok) {
 			return
 		}
-		sel, ok := (*px).(*ast.SelectorExpr)
-		if ok {
-			if l, ok := sel.X.(*ast.Ident); !ok || l.Name != "C" {
+		var sel, ok10 = (*px).(*ast.SelectorExpr)
+		ok = ok10
+		if (ok) {
+			var l, ok = sel.X.(*ast.Ident)
+			if (!ok || l.Name != "C") {
 				return
 			}
 
-			for _, r := range f.Ref {
-				if r.Expr == px {
-					*px = p.rewriteName(f, r, addPosition)
+			var r: *Ref
+			for (_, r = range f.Ref) {
+				if (r.Expr == px) {
+					(*px) = p.rewriteName(f, r, addPosition)
 					r.Done = true
 					break
 				}
@@ -1184,18 +1330,20 @@ func (p *Package) mangle(f *File, arg *ast.Expr, addPosition bool) (ast.Expr, bo
 			return
 		}
 
-		call, ok := (*px).(*ast.CallExpr)
-		if !ok {
+		var call, ok11 = (*px).(*ast.CallExpr)
+		ok = ok11
+		if (!ok) {
 			return
 		}
 
-		for _, c := range f.Calls {
-			if !c.Done && c.Call.Lparen == call.Lparen {
-				cstr, nu := p.rewriteCall(f, c)
-				if cstr != "" {
+		var c: *Call
+		for (_, c = range f.Calls) {
+			if (!c.Done && c.Call.Lparen == call.Lparen) {
+				var cstr, nu = p.rewriteCall(f, c)
+				if (cstr != "") {
 					// Smuggle the rewritten call through an ident.
-					*px = ast.NewIdent(cstr)
-					if nu {
+					(*px) = ast.NewIdent(cstr)
+					if (nu) {
 						needsUnsafe = true
 					}
 					c.Done = true
@@ -1226,46 +1374,44 @@ func (p *Package) mangle(f *File, arg *ast.Expr, addPosition bool) (ast.Expr, bo
 //
 // This tells _cgoCheckPointer to check the complete contents of the
 // slice or array being indexed, but no other part of the memory allocation.
-func (p *Package) checkIndex(sb, sbCheck *bytes.Buffer, arg ast.Expr, i int) bool {
+
+func (p: *Package) checkIndex(sb: *bytes.Buffer, sbCheck: *bytes.Buffer, arg: ast.Expr, i: int): boolean {
 	// Strip type conversions.
-	x := arg
-	for {
-		c, ok := x.(*ast.CallExpr)
-		if !ok || len(c.Args) != 1 {
+	var x = arg
+	for () {
+		var c, ok = x.(*ast.CallExpr)
+		if (!ok || len(c.Args) != 1) {
 			break
 		}
-		if !p.isType(c.Fun) && !p.isUnsafeData(c.Fun, false) {
+		if (!p.isType(c.Fun) && !p.isUnsafeData(c.Fun, false)) {
 			break
 		}
 		x = c.Args[0]
 	}
-	u, ok := x.(*ast.UnaryExpr)
-	if !ok || u.Op != token.AND {
+	var u, ok = x.(*ast.UnaryExpr)
+	if (!ok || u.Op != token.AND) {
 		return false
 	}
-	index, ok := u.X.(*ast.IndexExpr)
-	if !ok {
+	var index, ok12 = u.X.(*ast.IndexExpr)
+	ok = ok12
+	if (!ok) {
 		return false
 	}
-
-	addr := ""
-	deref := ""
-	if p.isVariable(index.X) {
+	var addr = ""
+	var deref = ""
+	if (p.isVariable(index.X)) {
 		addr = "&"
 		deref = "*"
 	}
-
 	fmt.Fprintf(sb, "_cgoIndex%d := %s%s; ", i, addr, gofmtPos(index.X, index.X.Pos()))
-	origX := index.X
+	var origX = index.X
 	index.X = ast.NewIdent(fmt.Sprintf("_cgoIndex%d", i))
-	if deref == "*" {
+	if (deref == "*") {
 		index.X = &ast.StarExpr{X: index.X}
 	}
 	fmt.Fprintf(sb, "_cgo%d := %s; ", i, gofmtPos(arg, arg.Pos()))
 	index.X = origX
-
 	fmt.Fprintf(sbCheck, "_cgoCheckPointer(_cgo%d, %s_cgoIndex%d); ", i, deref, i)
-
 	return true
 }
 
@@ -1283,34 +1429,32 @@ func (p *Package) checkIndex(sb, sbCheck *bytes.Buffer, arg ast.Expr, i int) boo
 // just the contents of the pointer being passed, not any other part
 // of the memory allocation. This is run after checkIndex, which looks
 // for the special case of &a[i], which requires different checks.
-func (p *Package) checkAddr(sb, sbCheck *bytes.Buffer, arg ast.Expr, i int) bool {
+
+func (p: *Package) checkAddr(sb: *bytes.Buffer, sbCheck: *bytes.Buffer, arg: ast.Expr, i: int): boolean {
 	// Strip type conversions.
-	px := &arg
-	for {
-		c, ok := (*px).(*ast.CallExpr)
-		if !ok || len(c.Args) != 1 {
+	var px = &arg
+	for () {
+		var c, ok = (*px).(*ast.CallExpr)
+		if (!ok || len(c.Args) != 1) {
 			break
 		}
-		if !p.isType(c.Fun) && !p.isUnsafeData(c.Fun, false) {
+		if (!p.isType(c.Fun) && !p.isUnsafeData(c.Fun, false)) {
 			break
 		}
 		px = &c.Args[0]
 	}
-	if u, ok := (*px).(*ast.UnaryExpr); !ok || u.Op != token.AND {
+	var u, ok = (*px).(*ast.UnaryExpr)
+	if (!ok || u.Op != token.AND) {
 		return false
 	}
-
 	fmt.Fprintf(sb, "_cgoBase%d := %s; ", i, gofmtPos(*px, (*px).Pos()))
-
-	origX := *px
-	*px = ast.NewIdent(fmt.Sprintf("_cgoBase%d", i))
+	var origX = *px
+	(*px) = ast.NewIdent(fmt.Sprintf("_cgoBase%d", i))
 	fmt.Fprintf(sb, "_cgo%d := %s; ", i, gofmtPos(arg, arg.Pos()))
-	*px = origX
-
+	(*px) = origX
 	// Use "0 == 0" to do the right thing in the unlikely event
 	// that "true" is shadowed.
 	fmt.Fprintf(sbCheck, "_cgoCheckPointer(_cgoBase%d, 0 == 0); ", i)
-
 	return true
 }
 
@@ -1327,51 +1471,50 @@ func (p *Package) checkAddr(sb, sbCheck *bytes.Buffer, arg ast.Expr, i int) bool
 // to sbCheck, and returns true. This tells _cgoCheckPointer to check
 // just the contents of the slice being passed, not any other part
 // of the memory allocation.
-func (p *Package) checkSlice(sb, sbCheck *bytes.Buffer, arg ast.Expr, i int) bool {
+
+func (p: *Package) checkSlice(sb: *bytes.Buffer, sbCheck: *bytes.Buffer, arg: ast.Expr, i: int): boolean {
 	// Strip type conversions.
-	px := &arg
-	for {
-		c, ok := (*px).(*ast.CallExpr)
-		if !ok || len(c.Args) != 1 {
+	var px = &arg
+	for () {
+		var c, ok = (*px).(*ast.CallExpr)
+		if (!ok || len(c.Args) != 1) {
 			break
 		}
-		if !p.isType(c.Fun) && !p.isUnsafeData(c.Fun, false) {
+		if (!p.isType(c.Fun) && !p.isUnsafeData(c.Fun, false)) {
 			break
 		}
 		px = &c.Args[0]
 	}
-	if _, ok := (*px).(*ast.SliceExpr); !ok {
+	var _, ok = (*px).(*ast.SliceExpr)
+	if (!ok) {
 		return false
 	}
-
 	fmt.Fprintf(sb, "_cgoSlice%d := %s; ", i, gofmtPos(*px, (*px).Pos()))
-
-	origX := *px
-	*px = ast.NewIdent(fmt.Sprintf("_cgoSlice%d", i))
+	var origX = *px
+	(*px) = ast.NewIdent(fmt.Sprintf("_cgoSlice%d", i))
 	fmt.Fprintf(sb, "_cgo%d := %s; ", i, gofmtPos(arg, arg.Pos()))
-	*px = origX
-
+	(*px) = origX
 	// Use 0 == 0 to do the right thing in the unlikely event
 	// that "true" is shadowed.
 	fmt.Fprintf(sbCheck, "_cgoCheckPointer(_cgoSlice%d, 0 == 0); ", i)
-
 	return true
 }
 
 // checkUnsafeStringData checks for a call to unsafe.StringData.
 // The result of that call can't contain a pointer so there is
 // no need to call _cgoCheckPointer.
-func (p *Package) checkUnsafeStringData(arg ast.Expr) bool {
-	x := arg
-	for {
-		c, ok := x.(*ast.CallExpr)
-		if !ok || len(c.Args) != 1 {
+
+func (p: *Package) checkUnsafeStringData(arg: ast.Expr): boolean {
+	var x = arg
+	for () {
+		var c, ok = x.(*ast.CallExpr)
+		if (!ok || len(c.Args) != 1) {
 			break
 		}
-		if p.isUnsafeData(c.Fun, true) {
+		if (p.isUnsafeData(c.Fun, true)) {
 			return true
 		}
-		if !p.isType(c.Fun) {
+		if (!p.isType(c.Fun)) {
 			break
 		}
 		x = c.Args[0]
@@ -1381,43 +1524,55 @@ func (p *Package) checkUnsafeStringData(arg ast.Expr) bool {
 
 // isType reports whether the expression is definitely a type.
 // This is conservative--it returns false for an unknown identifier.
-func (p *Package) isType(t ast.Expr) bool {
-	switch t := t.(type) {
-	case *ast.SelectorExpr:
-		id, ok := t.X.(*ast.Ident)
-		if !ok {
+
+func (p: *Package) isType(t: ast.Expr): boolean {
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var tSelector2: *ast.SelectorExpr
+	var tIdent2: *ast.Ident
+	var tParen: *ast.ParenExpr
+	var tStar2: *ast.StarExpr
+	var _, isArrayType = t.(*ast.ArrayType)
+	var _, isStructType = t.(*ast.StructType)
+	var _, isFuncType2 = t.(*ast.FuncType)
+	var _, isInterfaceType2 = t.(*ast.InterfaceType)
+	var _, isMapType2 = t.(*ast.MapType)
+	var _, isChanType2 = t.(*ast.ChanType)
+	var ok6: boolean
+	if (tSelector2, ok6 = t.(*ast.SelectorExpr); ok6) {
+		var id, ok = tSelector2.X.(*ast.Ident)
+		if (!ok) {
 			return false
 		}
-		if id.Name == "unsafe" && t.Sel.Name == "Pointer" {
+		if (id.Name == "unsafe" && tSelector2.Sel.Name == "Pointer") {
 			return true
 		}
-		if id.Name == "C" && typedef["_Ctype_"+t.Sel.Name] != nil {
+		if (id.Name == "C" && typedef["_Ctype_"+tSelector2.Sel.Name] != null) {
 			return true
 		}
 		return false
-	case *ast.Ident:
+	} else if (tIdent2, ok6 = t.(*ast.Ident); ok6) {
 		// TODO: This ignores shadowing.
-		switch t.Name {
+		switch (tIdent2.Name) {
 		case "unsafe.Pointer", "bool", "byte",
 			"complex64", "complex128",
 			"error",
 			"float32", "float64",
 			"int", "int8", "int16", "int32", "int64",
 			"rune", "string",
-			"uint", "uint8", "uint16", "uint32", "uint64", "uintptr":
-
+			"uint", "uint8", "uint16", "uint32", "uint64", "uintptr": {
 			return true
 		}
-		if strings.HasPrefix(t.Name, "_Ctype_") {
+		}
+		if (strings.HasPrefix(tIdent2.Name, "_Ctype_")) {
 			return true
 		}
-	case *ast.ParenExpr:
-		return p.isType(t.X)
-	case *ast.StarExpr:
-		return p.isType(t.X)
-	case *ast.ArrayType, *ast.StructType, *ast.FuncType, *ast.InterfaceType,
-		*ast.MapType, *ast.ChanType:
-
+	} else if (tParen, ok6 = t.(*ast.ParenExpr); ok6) {
+		return p.isType(tParen.X)
+	} else if (tStar2, ok6 = t.(*ast.StarExpr); ok6) {
+		return p.isType(tStar2.X)
+	} else if (isArrayType || isStructType || isFuncType2 || isInterfaceType2 || isMapType2 || isChanType2) {
 		return true
 	}
 	return false
@@ -1427,32 +1582,39 @@ func (p *Package) isType(t ast.Expr) bool {
 // or unsafe.SliceData. We can ignore these when checking for pointers
 // because they don't change whether or not their argument contains
 // any Gecko pointers. If onlyStringData is true we only check for StringData.
-func (p *Package) isUnsafeData(x ast.Expr, onlyStringData bool) bool {
-	st, ok := x.(*ast.SelectorExpr)
-	if !ok {
+
+func (p: *Package) isUnsafeData(x: ast.Expr, onlyStringData: boolean): boolean {
+	var st, ok = x.(*ast.SelectorExpr)
+	if (!ok) {
 		return false
 	}
-	id, ok := st.X.(*ast.Ident)
-	if !ok {
+	var id, ok13 = st.X.(*ast.Ident)
+	ok = ok13
+	if (!ok) {
 		return false
 	}
-	if id.Name != "unsafe" {
+	if (id.Name != "unsafe") {
 		return false
 	}
-	if !onlyStringData && st.Sel.Name == "SliceData" {
+	if (!onlyStringData && st.Sel.Name == "SliceData") {
 		return true
 	}
 	return st.Sel.Name == "StringData"
 }
 
 // isVariable reports whether x is a variable, possibly with field references.
-func (p *Package) isVariable(x ast.Expr) bool {
-	switch x := x.(type) {
-	case *ast.Ident:
+
+func (p: *Package) isVariable(x: ast.Expr): boolean {
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var xSelector: *ast.SelectorExpr
+	var ok7: boolean
+	if (_, ok7 = x.(*ast.Ident); ok7) {
 		return true
-	case *ast.SelectorExpr:
-		return p.isVariable(x.X)
-	case *ast.IndexExpr:
+	} else if (xSelector, ok7 = x.(*ast.SelectorExpr); ok7) {
+		return p.isVariable(xSelector.X)
+	} else if (_, ok7 = x.(*ast.IndexExpr); ok7) {
 		return true
 	}
 	return false
@@ -1460,45 +1622,55 @@ func (p *Package) isVariable(x ast.Expr) bool {
 
 // rewriteUnsafe returns a version of t with references to unsafe.Pointer
 // rewritten to use _cgo_unsafe.Pointer instead.
-func (p *Package) rewriteUnsafe(t ast.Expr) ast.Expr {
-	switch t := t.(type) {
-	case *ast.Ident:
+
+func (p: *Package) rewriteUnsafe(t: ast.Expr): ast.Expr {
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var tIdent3: *ast.Ident
+	var tArray2: *ast.ArrayType
+	var tStruct2: *ast.StructType
+	var tStar3: *ast.StarExpr
+	var ok8: boolean
+	if (tIdent3, ok8 = t.(*ast.Ident); ok8) {
 		// We don't see a SelectorExpr for unsafe.Pointer;
 		// this is created by code in this file.
-		if t.Name == "unsafe.Pointer" {
+		if (tIdent3.Name == "unsafe.Pointer") {
 			return ast.NewIdent("_cgo_unsafe.Pointer")
 		}
-	case *ast.ArrayType:
-		t1 := p.rewriteUnsafe(t.Elt)
-		if t1 != t.Elt {
-			r := *t
+	} else if (tArray2, ok8 = t.(*ast.ArrayType); ok8) {
+		var t1 = p.rewriteUnsafe(tArray2.Elt)
+		if (t1 != tArray2.Elt) {
+			var r = *tArray2
 			r.Elt = t1
 			return &r
 		}
-	case *ast.StructType:
-		changed := false
-		fields := *t.Fields
-		fields.List = nil
-		for _, f := range t.Fields.List {
-			ft := p.rewriteUnsafe(f.Type)
-			if ft == f.Type {
+	} else if (tStruct2, ok8 = t.(*ast.StructType); ok8) {
+		var changed = false
+		var fields = *tStruct2.Fields
+		fields.List = null
+		var f: *ast.Field
+		for (_, f = range tStruct2.Fields.List) {
+			var ft = p.rewriteUnsafe(f.Type)
+			if (ft == f.Type) {
 				fields.List = append(fields.List, f)
 			} else {
-				fn := *f
+				var fn = *f
 				fn.Type = ft
 				fields.List = append(fields.List, &fn)
 				changed = true
 			}
 		}
-		if changed {
-			r := *t
+		if (changed) {
+			var r = *tStruct2
 			r.Fields = &fields
 			return &r
 		}
-	case *ast.StarExpr: // Pointer type.
-		x1 := p.rewriteUnsafe(t.X)
-		if x1 != t.X {
-			r := *t
+	} else if (tStar3, ok8 = t.(*ast.StarExpr); ok8) {
+		// Pointer type.
+		var x1 = p.rewriteUnsafe(tStar3.X)
+		if (x1 != tStar3.X) {
+			var r = *tStar3
 			r.X = x1
 			return &r
 		}
@@ -1510,91 +1682,92 @@ func (p *Package) rewriteUnsafe(t ast.Expr) ast.Expr {
 // Gecko equivalents, now that we have figured out the meaning of all
 // the xxx. In *godefs mode, rewriteRef replaces the names
 // with full definitions instead of mangled names.
-func (p *Package) rewriteRef(f *File) {
+
+func (p: *Package) rewriteRef(f: *File) {
 	// Keep a list of all the functions, to remove the ones
 	// only used as expressions and avoid generating bridge
 	// code for them.
-	functions := make(map[string]bool)
-
-	for _, n := range f.Name {
-		if n.Kind == "func" {
+	var functions = make(map[string]boolean)
+	var n: *Name
+	for (_, n = range f.Name) {
+		if (n.Kind == "func") {
 			functions[n.Gecko] = false
 		}
 	}
-
 	// Now that we have all the name types filled in,
 	// scan through the Refs to identify the ones that
 	// are trying to do a ,err call. Also check that
 	// functions are only used in calls.
-	for _, r := range f.Ref {
-		if r.Name.IsConst() && r.Name.Const == "" {
+	var r: *Ref
+	for (_, r = range f.Ref) {
+		if (r.Name.IsConst() && r.Name.Const == "") {
 			error_(r.Pos(), "unable to find value of constant C.%s", fixGo(r.Name.Gecko))
 		}
-
-		if r.Name.Kind == "func" {
-			switch r.Context {
-			case ctxCall, ctxCall2:
+		if (r.Name.Kind == "func") {
+			switch (r.Context) {
+			case ctxCall, ctxCall2: {
 				functions[r.Name.Gecko] = true
 			}
+			}
 		}
-
-		expr := p.rewriteName(f, r, false)
-
-		if *godefs {
+		var expr = p.rewriteName(f, r, false)
+		if (*godefs) {
 			// Substitute definition for mangled type name.
-			if r.Name.Type != nil && r.Name.Kind == "type" {
+			if (r.Name.Type != null && r.Name.Kind == "type") {
 				expr = r.Name.Type.Gecko
 			}
-			if id, ok := expr.(*ast.Ident); ok {
-				if t := typedef[id.Name]; t != nil {
+			var id, ok = expr.(*ast.Ident)
+			if (ok) {
+				var t = typedef[id.Name]
+				if (t != null) {
 					expr = t.Gecko
 				}
-				if id.Name == r.Name.Mangle && r.Name.Const != "" {
+				if (id.Name == r.Name.Mangle && r.Name.Const != "") {
 					expr = ast.NewIdent(r.Name.Const)
 				}
 			}
 		}
-
 		// Copy position information from old expr into new expr,
 		// in case expression being replaced is first on line.
 		// See github.com/TheKingDevs/gecko/issue/6563.
-		pos := (*r.Expr).Pos()
-		if x, ok := expr.(*ast.Ident); ok {
+		var pos = (*r.Expr).Pos()
+		var x, ok = expr.(*ast.Ident)
+		if (ok) {
 			expr = &ast.Ident{NamePos: pos, Name: x.Name}
 		}
-
 		// Change AST, because some later processing depends on it,
 		// and also because -godefs mode still prints the AST.
-		old := *r.Expr
-		*r.Expr = expr
-
+		var old = *r.Expr
+		(*r.Expr) = expr
 		// Record source-level edit for cgo output.
-		if !r.Done {
+		if (!r.Done) {
 			// Prepend a space in case the earlier code ends
 			// with '/', which would give us a "//" comment.
-			repl := " " + gofmtPos(expr, old.Pos())
-			end := fset.Position(old.End())
+			var repl = " " + gofmtPos(expr, old.Pos())
+			var end = fset.Position(old.End())
 			// Subtract 1 from the column if we are going to
 			// append a close parenthesis. That will set the
 			// correct column for the following characters.
-			sub := 0
-			if r.Name.Kind != "type" {
+			var sub = 0
+			if (r.Name.Kind != "type") {
 				sub = 1
 			}
-			if end.Column > sub {
+			if (end.Column > sub) {
 				repl = fmt.Sprintf("%s /*line :%d:%d*/", repl, end.Line, end.Column-sub)
 			}
-			if r.Name.Kind != "type" {
+			if (r.Name.Kind != "type") {
 				repl = "(" + repl + ")"
 			}
 			f.Edit.Replace(f.offset(old.Pos()), f.offset(old.End()), repl)
 		}
 	}
-
 	// Remove functions only used as expressions, so their respective
-	// bridge functions are not generated.
-	for name, used := range functions {
-		if !used {
+	// bridge functions are not generated. In -gen-binding mode the
+	// functions come from pragmas, not calls, so keep them all.
+	var name: string
+	var used: boolean
+	for (name, used = range functions) {
+		if (!used && !*genBinding) {
 			delete(f.Name, name)
 		}
 	}
@@ -1602,28 +1775,29 @@ func (p *Package) rewriteRef(f *File) {
 
 // rewriteName returns the expression used to rewrite a reference.
 // If addPosition is true, add position info in the ident name.
-func (p *Package) rewriteName(f *File, r *Ref, addPosition bool) ast.Expr {
-	getNewIdent := ast.NewIdent
-	if addPosition {
-		getNewIdent = func(newName string) *ast.Ident {
-			mangledIdent := ast.NewIdent(newName)
-			if len(newName) == len(r.Name.Gecko) {
+
+func (p: *Package) rewriteName(f: *File, r: *Ref, addPosition: boolean): ast.Expr {
+	var getNewIdent = ast.NewIdent
+	if (addPosition) {
+		getNewIdent = func(newName: string): *ast.Ident {
+			var mangledIdent = ast.NewIdent(newName)
+			if (len(newName) == len(r.Name.Gecko)) {
 				return mangledIdent
 			}
-			p := fset.Position((*r.Expr).End())
-			if p.Column == 0 {
+			var p = fset.Position((*r.Expr).End())
+			if (p.Column == 0) {
 				return mangledIdent
 			}
 			return ast.NewIdent(fmt.Sprintf("%s /*line :%d:%d*/", newName, p.Line, p.Column))
 		}
 	}
-	var expr ast.Expr = getNewIdent(r.Name.Mangle) // default
-	switch r.Context {
-	case ctxCall, ctxCall2:
-		if r.Name.Kind != "func" {
-			if r.Name.Kind == "type" {
+	var expr: ast.Expr = getNewIdent(r.Name.Mangle) // default
+	switch (r.Context) {
+	case ctxCall, ctxCall2: {
+		if (r.Name.Kind != "func") {
+			if (r.Name.Kind == "type") {
 				r.Context = ctxType
-				if r.Name.Type == nil {
+				if (r.Name.Type == null) {
 					error_(r.Pos(), "invalid conversion to C.%s: undefined C type '%s'", fixGo(r.Name.Gecko), r.Name.C)
 				}
 				break
@@ -1631,16 +1805,16 @@ func (p *Package) rewriteName(f *File, r *Ref, addPosition bool) ast.Expr {
 			error_(r.Pos(), "call of non-function C.%s", fixGo(r.Name.Gecko))
 			break
 		}
-		if r.Context == ctxCall2 {
-			if builtinDefs[r.Name.Gecko] != "" {
+		if (r.Context == ctxCall2) {
+			if (builtinDefs[r.Name.Gecko] != "") {
 				error_(r.Pos(), "no two-result form for C.%s", r.Name.Gecko)
 				break
 			}
 			// Invent new Name for the two-result function.
-			n := f.Name["2"+r.Name.Gecko]
-			if n == nil {
+			var n = f.Name["2"+r.Name.Gecko]
+			if (n == null) {
 				n = new(Name)
-				*n = *r.Name
+				(*n) = *r.Name
 				n.AddError = true
 				n.Mangle = "_C2func_" + n.Gecko
 				f.Name["2"+r.Name.Gecko] = n
@@ -1649,18 +1823,18 @@ func (p *Package) rewriteName(f *File, r *Ref, addPosition bool) ast.Expr {
 			r.Name = n
 			break
 		}
-	case ctxExpr:
-		switch r.Name.Kind {
-		case "func":
-			if builtinDefs[r.Name.C] != "" {
+	}
+	case ctxExpr: {
+		switch (r.Name.Kind) {
+		case "func": {
+			if (builtinDefs[r.Name.C] != "") {
 				error_(r.Pos(), "use of builtin '%s' not in function call", fixGo(r.Name.C))
 			}
-
 			// Function is being used in an expression, to e.g. pass around a C function pointer.
 			// Create a new Name for this Ref which causes the variable to be declared in Gecko land.
-			fpName := "fp_" + r.Name.Gecko
-			name := f.Name[fpName]
-			if name == nil {
+			var fpName = "fp_" + r.Name.Gecko
+			var name = f.Name[fpName]
+			if (name == null) {
 				name = &Name{
 					Gecko:   fpName,
 					C:    r.Name.C,
@@ -1678,44 +1852,53 @@ func (p *Package) rewriteName(f *File, r *Ref, addPosition bool) ast.Expr {
 				Fun:  &ast.Ident{NamePos: (*r.Expr).Pos(), Name: "_Cgo_ptr"},
 				Args: []ast.Expr{getNewIdent(name.Mangle)},
 			}
-		case "type":
+		}
+		case "type": {
 			// Okay - might be new(T), T(x), Generic[T], etc.
-			if r.Name.Type == nil {
+			if (r.Name.Type == null) {
 				error_(r.Pos(), "expression C.%s: undefined C type '%s'", fixGo(r.Name.Gecko), r.Name.C)
 			}
-		case "var":
+		}
+		case "var": {
 			expr = &ast.StarExpr{Star: (*r.Expr).Pos(), X: expr}
-		case "macro":
+		}
+		case "macro": {
 			expr = &ast.CallExpr{Fun: expr}
 		}
-	case ctxSelector:
-		if r.Name.Kind == "var" {
+		}
+	}
+	case ctxSelector: {
+		if (r.Name.Kind == "var") {
 			expr = &ast.StarExpr{Star: (*r.Expr).Pos(), X: expr}
 		} else {
 			error_(r.Pos(), "only C variables allowed in selector expression %s", fixGo(r.Name.Gecko))
 		}
-	case ctxType:
-		if r.Name.Kind != "type" {
+	}
+	case ctxType: {
+		if (r.Name.Kind != "type") {
 			error_(r.Pos(), "expression C.%s used as type", fixGo(r.Name.Gecko))
-		} else if r.Name.Type == nil {
+		} else if (r.Name.Type == null) {
 			// Use of C.enum_x, C.struct_x or C.union_x without C definition.
 			// GCC won't raise an error when using pointers to such unknown types.
 			error_(r.Pos(), "type C.%s: undefined C type '%s'", fixGo(r.Name.Gecko), r.Name.C)
 		}
-	default:
-		if r.Name.Kind == "func" {
+	}
+	default: {
+		if (r.Name.Kind == "func") {
 			error_(r.Pos(), "must call C.%s", fixGo(r.Name.Gecko))
 		}
+	}
 	}
 	return expr
 }
 
 // gofmtPos returns the gkfmt-formatted string for an AST node,
 // with a comment setting the position before the node.
-func gofmtPos(n ast.Expr, pos token.Pos) string {
-	s := gkfmt(n)
-	p := fset.Position(pos)
-	if p.Column == 0 {
+
+func gofmtPos(n: ast.Expr, pos: token.Pos): string {
+	var s = gkfmt(n)
+	var p = fset.Position(pos)
+	if (p.Column == 0) {
 		return s
 	}
 	return fmt.Sprintf("/*line :%d:%d*/%s", p.Line, p.Column, s)
@@ -1731,79 +1914,94 @@ func gofmtPos(n ast.Expr, pos token.Pos) string {
 //
 // checkGCCBaseCmd confirms that the compiler exists in PATH, returning
 // an error if it does not.
-func checkGCCBaseCmd() ([]string, error) {
+
+func checkGCCBaseCmd(): (out: []string, err: error) {
 	// Use $CC if set, since that's what the build uses.
-	value := os.Getenv("CC")
-	if value == "" {
+	var value = os.Getenv("CC")
+	if (value == "") {
 		// Try $GCC if set, since that's what we used to use.
 		value = os.Getenv("GCC")
 	}
-	if value == "" {
+	if (value == "") {
 		value = defaultCC(gkos, gkarch)
 	}
-	args, err := quoted.Split(value)
-	if err != nil {
-		return nil, err
+	var args, err14 = quoted.Split(value)
+	err = err14
+	if (err != null) {
+		return null, err
 	}
-	if len(args) == 0 {
-		return nil, errors.New("CC not set and no default found")
+	if (len(args) == 0) {
+		return null, errors.New("CC not set and no default found")
 	}
-	if _, err := exec.LookPath(args[0]); err != nil {
-		return nil, fmt.Errorf("C compiler %q not found: %v", args[0], err)
+	var _, err15 = exec.LookPath(args[0])
+	err = err15
+	if (err != null) {
+		return null, fmt.Errorf("C compiler %q not found: %v", args[0], err)
 	}
-	return args[:len(args):len(args)], nil
+	return args[:len(args):len(args)], null
 }
 
 // gccMachine returns the gcc -m flag to use, either "-m32", "-m64" or "-marm".
-func gccMachine() []string {
-	switch gkarch {
-	case "amd64":
-		if gkos == "darwin" {
+
+func gccMachine(): []string {
+	switch (gkarch) {
+	case "amd64": {
+		if (gkos == "darwin") {
 			return []string{"-arch", "x86_64", "-m64"}
 		}
 		return []string{"-m64"}
-	case "arm64":
-		if gkos == "darwin" {
+	}
+	case "arm64": {
+		if (gkos == "darwin") {
 			return []string{"-arch", "arm64"}
 		}
-	case "386":
+	}
+	case "386": {
 		return []string{"-m32"}
-	case "arm":
+	}
+	case "arm": {
 		return []string{"-marm"} // not thumb
-	case "s390":
+	}
+	case "s390": {
 		return []string{"-m31"}
-	case "s390x":
+	}
+	case "s390x": {
 		return []string{"-m64"}
-	case "mips64", "mips64le":
-		if gomips64 == "hardfloat" {
+	}
+	case "mips64", "mips64le": {
+		if (gomips64 == "hardfloat") {
 			return []string{"-mabi=64", "-mhard-float"}
-		} else if gomips64 == "softfloat" {
+		} else if (gomips64 == "softfloat") {
 			return []string{"-mabi=64", "-msoft-float"}
 		}
-	case "mips", "mipsle":
-		if gomips == "hardfloat" {
+	}
+	case "mips", "mipsle": {
+		if (gomips == "hardfloat") {
 			return []string{"-mabi=32", "-mfp32", "-mhard-float", "-mno-odd-spreg"}
-		} else if gomips == "softfloat" {
+		} else if (gomips == "softfloat") {
 			return []string{"-mabi=32", "-msoft-float"}
 		}
-	case "loong64":
+	}
+	case "loong64": {
 		return []string{"-mabi=lp64d"}
 	}
-	return nil
+	}
+	return null
 }
 
-var n atomic.Int64
+var n: atomic.Int64
 
-func gccTmp() string {
-	c := strconv.Itoa(int(n.Add(1)))
+func gccTmp(): string {
+	var c = strconv.Itoa(int(n.Add(1)))
 	return filepath.Join(outputDir(), "_cgo_"+c+".o")
 }
 
 // gccCmd returns the gcc command line to use for compiling
 // the input.
 // gccCommand is called concurrently for different files.
-func (p *Package) gccCmd(ofile string) []string {
-	c := append(gccBaseCmd,
+
+func (p: *Package) gccCmd(ofile: string): []string {
+	var c = append(gccBaseCmd,
 		"-w",         // no warnings
 		"-Wno-error", // warnings are not errors
 		"-o"+ofile,   // write object to tmp
@@ -1811,7 +2009,7 @@ func (p *Package) gccCmd(ofile string) []string {
 		"-c",         // do not link
 		"-xc",        // input language is C
 	)
-	if p.GccIsClang {
+	if (p.GccIsClang) {
 		c = append(c,
 			"-ferror-limit=0",
 			// Apple clang version 1.7 (tags/Apple/clang-77) (based on LLVM 2.9svn)
@@ -1830,10 +2028,9 @@ func (p *Package) gccCmd(ofile string) []string {
 			"-fno-builtin",
 		)
 	}
-
 	c = append(c, p.GccOptions...)
 	c = append(c, gccMachine()...)
-	if gkos == "aix" {
+	if (gkos == "aix") {
 		c = append(c, "-maix64")
 		c = append(c, "-mcmodel=large")
 	}
@@ -1846,120 +2043,138 @@ func (p *Package) gccCmd(ofile string) []string {
 // gccDebug runs gcc -gdwarf-2 over the C program stdin and
 // returns the corresponding DWARF data and, if present, debug data block.
 // gccDebug is called concurrently with different C programs.
-func (p *Package) gccDebug(stdin []byte, nnames int) (d *dwarf.Data, ints []int64, floats []float64, strs []string) {
-	ofile := gccTmp()
+
+func (p: *Package) gccDebug(stdin: []byte, nnames: int): (d: *dwarf.Data, ints: []int64, floats: []float64, strs: []string) {
+	var ofile = gccTmp()
 	runGcc(stdin, p.gccCmd(ofile))
-
-	isDebugInts := func(s string) bool {
+	var isDebugInts = func(s: string): boolean {
 		// Some systems use leading _ to denote non-assembly symbols.
-		return s == "__cgkdebug_ints" || s == "___cgkdebug_ints"
+		return s == "__cgodebug_ints" || s == "___cgodebug_ints"
 	}
-	isDebugFloats := func(s string) bool {
+	var isDebugFloats = func(s: string): boolean {
 		// Some systems use leading _ to denote non-assembly symbols.
-		return s == "__cgkdebug_floats" || s == "___cgkdebug_floats"
+		return s == "__cgodebug_floats" || s == "___cgodebug_floats"
 	}
-	indexOfDebugStr := func(s string) int {
+	var indexOfDebugStr = func(s: string): int {
 		// Some systems use leading _ to denote non-assembly symbols.
-		if strings.HasPrefix(s, "___") {
+		if (strings.HasPrefix(s, "___")) {
 			s = s[1:]
 		}
-		if strings.HasPrefix(s, "__cgkdebug_str__") {
-			if n, err := strconv.Atoi(s[len("__cgkdebug_str__"):]); err == nil {
+		if (strings.HasPrefix(s, "__cgodebug_str__")) {
+			var n, err = strconv.Atoi(s[len("__cgodebug_str__"):])
+			if (err == null) {
 				return n
 			}
 		}
 		return -1
 	}
-	indexOfDebugStrlen := func(s string) int {
+	var indexOfDebugStrlen = func(s: string): int {
 		// Some systems use leading _ to denote non-assembly symbols.
-		if strings.HasPrefix(s, "___") {
+		if (strings.HasPrefix(s, "___")) {
 			s = s[1:]
 		}
-		if t, ok := strings.CutPrefix(s, "__cgkdebug_strlen__"); ok {
-			if n, err := strconv.Atoi(t); err == nil {
+		var t, ok = strings.CutPrefix(s, "__cgodebug_strlen__")
+		if (ok) {
+			var n, err = strconv.Atoi(t)
+			if (err == null) {
 				return n
 			}
 		}
 		return -1
 	}
-
 	strs = make([]string, nnames)
-
-	strdata := make(map[int]string, nnames)
-	strlens := make(map[int]int, nnames)
-
-	buildStrings := func() {
-		for n, strlen := range strlens {
-			data := strdata[n]
-			if len(data) <= strlen {
+	var strdata = make(map[int]string, nnames)
+	var strlens = make(map[int]int, nnames)
+	var buildStrings = func() {
+		var n: int
+		var strlen: int
+		for (n, strlen = range strlens) {
+			var data = strdata[n]
+			if (len(data) <= strlen) {
 				fatalf("invalid string literal")
 			}
 			strs[n] = data[:strlen]
 		}
 	}
-
-	if f, err := macho.Open(ofile); err == nil {
+	var f, err = macho.Open(ofile)
+	if (err == null) {
 		defer f.Close()
-		d, err := f.DWARF()
-		if err != nil {
+		var d, err = f.DWARF()
+		if (err != null) {
 			fatalf("cannot load DWARF output from %s: %v", ofile, err)
 		}
-		bo := f.ByteOrder
-		if f.Symtab != nil {
-			for i := range f.Symtab.Syms {
-				s := &f.Symtab.Syms[i]
-				switch {
-				case isDebugInts(s.Name):
+		var bo = f.ByteOrder
+		if (f.Symtab != null) {
+			var i: int
+			for (i = range f.Symtab.Syms) {
+				var s = &f.Symtab.Syms[i]
+				switch () {
+				case isDebugInts(s.Name): {
 					// Found it. Now find data section.
-					if i := int(s.Sect) - 1; 0 <= i && i < len(f.Sections) {
-						sect := f.Sections[i]
-						if sect.Addr <= s.Value && s.Value < sect.Addr+sect.Size {
-							if sdat, err := sect.Data(); err == nil {
-								data := sdat[s.Value-sect.Addr:]
+					var i = int(s.Sect) - 1
+					if (0 <= i && i < len(f.Sections)) {
+						var sect = f.Sections[i]
+						if (sect.Addr <= s.Value && s.Value < sect.Addr+sect.Size) {
+							var sdat, err = sect.Data()
+							if (err == null) {
+								var data = sdat[s.Value-sect.Addr:]
 								ints = make([]int64, len(data)/8)
-								for i := range ints {
+								var i: int
+								for (i = range ints) {
 									ints[i] = int64(bo.Uint64(data[i*8:]))
 								}
 							}
 						}
 					}
-				case isDebugFloats(s.Name):
+				}
+				case isDebugFloats(s.Name): {
 					// Found it. Now find data section.
-					if i := int(s.Sect) - 1; 0 <= i && i < len(f.Sections) {
-						sect := f.Sections[i]
-						if sect.Addr <= s.Value && s.Value < sect.Addr+sect.Size {
-							if sdat, err := sect.Data(); err == nil {
-								data := sdat[s.Value-sect.Addr:]
+					var i = int(s.Sect) - 1
+					if (0 <= i && i < len(f.Sections)) {
+						var sect = f.Sections[i]
+						if (sect.Addr <= s.Value && s.Value < sect.Addr+sect.Size) {
+							var sdat, err = sect.Data()
+							if (err == null) {
+								var data = sdat[s.Value-sect.Addr:]
 								floats = make([]float64, len(data)/8)
-								for i := range floats {
+								var i: int
+								for (i = range floats) {
 									floats[i] = math.Float64frombits(bo.Uint64(data[i*8:]))
 								}
 							}
 						}
 					}
-				default:
-					if n := indexOfDebugStr(s.Name); n != -1 {
+				}
+				default: {
+					var n = indexOfDebugStr(s.Name)
+					if (n != -1) {
 						// Found it. Now find data section.
-						if i := int(s.Sect) - 1; 0 <= i && i < len(f.Sections) {
-							sect := f.Sections[i]
-							if sect.Addr <= s.Value && s.Value < sect.Addr+sect.Size {
-								if sdat, err := sect.Data(); err == nil {
-									data := sdat[s.Value-sect.Addr:]
+						var i = int(s.Sect) - 1
+						if (0 <= i && i < len(f.Sections)) {
+							var sect = f.Sections[i]
+							if (sect.Addr <= s.Value && s.Value < sect.Addr+sect.Size) {
+								var sdat, err = sect.Data()
+								if (err == null) {
+									var data = sdat[s.Value-sect.Addr:]
 									strdata[n] = string(data)
 								}
 							}
 						}
 						break
 					}
-					if n := indexOfDebugStrlen(s.Name); n != -1 {
+					n = indexOfDebugStrlen(s.Name)
+					if (n != -1) {
 						// Found it. Now find data section.
-						if i := int(s.Sect) - 1; 0 <= i && i < len(f.Sections) {
-							sect := f.Sections[i]
-							if sect.Addr <= s.Value && s.Value < sect.Addr+sect.Size {
-								if sdat, err := sect.Data(); err == nil {
-									data := sdat[s.Value-sect.Addr:]
-									strlen := bo.Uint64(data[:8])
-									if strlen > (1<<(uint(p.IntSize*8)-1) - 1) { // greater than MaxInt?
+						var i = int(s.Sect) - 1
+						if (0 <= i && i < len(f.Sections)) {
+							var sect = f.Sections[i]
+							if (sect.Addr <= s.Value && s.Value < sect.Addr+sect.Size) {
+								var sdat, err = sect.Data()
+								if (err == null) {
+									var data = sdat[s.Value-sect.Addr:]
+									var strlen = bo.Uint64(data[:8])
+									if (strlen > (1<<(uint(p.IntSize*8)-1) - 1)) {
+										// greater than MaxInt?
 										fatalf("string literal too big")
 									}
 									strlens[n] = int(strlen)
@@ -1969,97 +2184,115 @@ func (p *Package) gccDebug(stdin []byte, nnames int) (d *dwarf.Data, ints []int6
 						break
 					}
 				}
+				}
 			}
-
 			buildStrings()
 		}
 		return d, ints, floats, strs
 	}
-
-	if f, err := elf.Open(ofile); err == nil {
-		defer f.Close()
-		d, err := f.DWARF()
-		if err != nil {
+	var elfFile, err16 = elf.Open(ofile)
+	err = err16
+	if (err == null) {
+		defer elfFile.Close()
+		var d, err = elfFile.DWARF()
+		if (err != null) {
 			fatalf("cannot load DWARF output from %s: %v", ofile, err)
 		}
-		bo := f.ByteOrder
-		symtab, err := f.Symbols()
-		if err == nil {
+		var bo = elfFile.ByteOrder
+		var symtab, err17 = elfFile.Symbols()
+		err = err17
+		if (err == null) {
 			// Check for use of -fsanitize=hwaddress (issue 53285).
-			removeTag := func(v uint64) uint64 { return v }
-			if gkarch == "arm64" {
-				for i := range symtab {
-					if symtab[i].Name == "__hwasan_init" {
+			var removeTag = func(v: uint64): uint64 { return v }
+			if (gkarch == "arm64") {
+				var i: int
+				for (i = range symtab) {
+					if (symtab[i].Name == "__hwasan_init") {
 						// -fsanitize=hwaddress on ARM
 						// uses the upper byte of a
 						// memory address as a hardware
 						// tag. Remove it so that
 						// we can find the associated
 						// data.
-						removeTag = func(v uint64) uint64 { return v &^ (0xff << (64 - 8)) }
+						removeTag = func(v: uint64): uint64 { return v &^ (0xff << (64 - 8)) }
 						break
 					}
 				}
 			}
-
-			for i := range symtab {
-				s := &symtab[i]
-				switch {
-				case isDebugInts(s.Name):
+			var i: int
+			for (i = range symtab) {
+				var s = &symtab[i]
+				switch () {
+				case isDebugInts(s.Name): {
 					// Found it. Now find data section.
-					if i := int(s.Section); 0 <= i && i < len(f.Sections) {
-						sect := f.Sections[i]
-						val := removeTag(s.Value)
-						if sect.Addr <= val && val < sect.Addr+sect.Size {
-							if sdat, err := sect.Data(); err == nil {
-								data := sdat[val-sect.Addr:]
+					var i = int(s.Section)
+					if (0 <= i && i < len(elfFile.Sections)) {
+						var sect = elfFile.Sections[i]
+						var val = removeTag(s.Value)
+						if (sect.Addr <= val && val < sect.Addr+sect.Size) {
+							var sdat, err = sect.Data()
+							if (err == null) {
+								var data = sdat[val-sect.Addr:]
 								ints = make([]int64, len(data)/8)
-								for i := range ints {
+								var i: int
+								for (i = range ints) {
 									ints[i] = int64(bo.Uint64(data[i*8:]))
 								}
 							}
 						}
 					}
-				case isDebugFloats(s.Name):
+				}
+				case isDebugFloats(s.Name): {
 					// Found it. Now find data section.
-					if i := int(s.Section); 0 <= i && i < len(f.Sections) {
-						sect := f.Sections[i]
-						val := removeTag(s.Value)
-						if sect.Addr <= val && val < sect.Addr+sect.Size {
-							if sdat, err := sect.Data(); err == nil {
-								data := sdat[val-sect.Addr:]
+					var i = int(s.Section)
+					if (0 <= i && i < len(elfFile.Sections)) {
+						var sect = elfFile.Sections[i]
+						var val = removeTag(s.Value)
+						if (sect.Addr <= val && val < sect.Addr+sect.Size) {
+							var sdat, err = sect.Data()
+							if (err == null) {
+								var data = sdat[val-sect.Addr:]
 								floats = make([]float64, len(data)/8)
-								for i := range floats {
+								var i: int
+								for (i = range floats) {
 									floats[i] = math.Float64frombits(bo.Uint64(data[i*8:]))
 								}
 							}
 						}
 					}
-				default:
-					if n := indexOfDebugStr(s.Name); n != -1 {
+				}
+				default: {
+					var n = indexOfDebugStr(s.Name)
+					if (n != -1) {
 						// Found it. Now find data section.
-						if i := int(s.Section); 0 <= i && i < len(f.Sections) {
-							sect := f.Sections[i]
-							val := removeTag(s.Value)
-							if sect.Addr <= val && val < sect.Addr+sect.Size {
-								if sdat, err := sect.Data(); err == nil {
-									data := sdat[val-sect.Addr:]
+						var i = int(s.Section)
+						if (0 <= i && i < len(elfFile.Sections)) {
+							var sect = elfFile.Sections[i]
+							var val = removeTag(s.Value)
+							if (sect.Addr <= val && val < sect.Addr+sect.Size) {
+								var sdat, err = sect.Data()
+								if (err == null) {
+									var data = sdat[val-sect.Addr:]
 									strdata[n] = string(data)
 								}
 							}
 						}
 						break
 					}
-					if n := indexOfDebugStrlen(s.Name); n != -1 {
+					n = indexOfDebugStrlen(s.Name)
+					if (n != -1) {
 						// Found it. Now find data section.
-						if i := int(s.Section); 0 <= i && i < len(f.Sections) {
-							sect := f.Sections[i]
-							val := removeTag(s.Value)
-							if sect.Addr <= val && val < sect.Addr+sect.Size {
-								if sdat, err := sect.Data(); err == nil {
-									data := sdat[val-sect.Addr:]
-									strlen := bo.Uint64(data[:8])
-									if strlen > (1<<(uint(p.IntSize*8)-1) - 1) { // greater than MaxInt?
+						var i = int(s.Section)
+						if (0 <= i && i < len(elfFile.Sections)) {
+							var sect = elfFile.Sections[i]
+							var val = removeTag(s.Value)
+							if (sect.Addr <= val && val < sect.Addr+sect.Size) {
+								var sdat, err = sect.Data()
+								if (err == null) {
+									var data = sdat[val-sect.Addr:]
+									var strlen = bo.Uint64(data[:8])
+									if (strlen > (1<<(uint(p.IntSize*8)-1) - 1)) {
+										// greater than MaxInt?
 										fatalf("string literal too big")
 									}
 									strlens[n] = int(strlen)
@@ -2069,69 +2302,86 @@ func (p *Package) gccDebug(stdin []byte, nnames int) (d *dwarf.Data, ints []int6
 						break
 					}
 				}
+				}
 			}
-
 			buildStrings()
 		}
 		return d, ints, floats, strs
 	}
-
-	if f, err := pe.Open(ofile); err == nil {
-		defer f.Close()
-		d, err := f.DWARF()
-		if err != nil {
+	var peFile, err18 = pe.Open(ofile)
+	err = err18
+	if (err == null) {
+		defer peFile.Close()
+		var d, err = peFile.DWARF()
+		if (err != null) {
 			fatalf("cannot load DWARF output from %s: %v", ofile, err)
 		}
-		bo := binary.LittleEndian
-		for _, s := range f.Symbols {
-			switch {
-			case isDebugInts(s.Name):
-				if i := int(s.SectionNumber) - 1; 0 <= i && i < len(f.Sections) {
-					sect := f.Sections[i]
-					if s.Value < sect.Size {
-						if sdat, err := sect.Data(); err == nil {
-							data := sdat[s.Value:]
+		var bo = binary.LittleEndian
+		var s: *pe.Symbol
+		for (_, s = range peFile.Symbols) {
+			switch () {
+			case isDebugInts(s.Name): {
+				var i = int(s.SectionNumber) - 1
+				if (0 <= i && i < len(peFile.Sections)) {
+					var sect = peFile.Sections[i]
+					if (s.Value < sect.Size) {
+						var sdat, err = sect.Data()
+						if (err == null) {
+							var data = sdat[s.Value:]
 							ints = make([]int64, len(data)/8)
-							for i := range ints {
+							var i: int
+							for (i = range ints) {
 								ints[i] = int64(bo.Uint64(data[i*8:]))
 							}
 						}
 					}
 				}
-			case isDebugFloats(s.Name):
-				if i := int(s.SectionNumber) - 1; 0 <= i && i < len(f.Sections) {
-					sect := f.Sections[i]
-					if s.Value < sect.Size {
-						if sdat, err := sect.Data(); err == nil {
-							data := sdat[s.Value:]
+			}
+			case isDebugFloats(s.Name): {
+				var i = int(s.SectionNumber) - 1
+				if (0 <= i && i < len(peFile.Sections)) {
+					var sect = peFile.Sections[i]
+					if (s.Value < sect.Size) {
+						var sdat, err = sect.Data()
+						if (err == null) {
+							var data = sdat[s.Value:]
 							floats = make([]float64, len(data)/8)
-							for i := range floats {
+							var i: int
+							for (i = range floats) {
 								floats[i] = math.Float64frombits(bo.Uint64(data[i*8:]))
 							}
 						}
 					}
 				}
-			default:
-				if n := indexOfDebugStr(s.Name); n != -1 {
-					if i := int(s.SectionNumber) - 1; 0 <= i && i < len(f.Sections) {
-						sect := f.Sections[i]
-						if s.Value < sect.Size {
-							if sdat, err := sect.Data(); err == nil {
-								data := sdat[s.Value:]
+			}
+			default: {
+				var n = indexOfDebugStr(s.Name)
+				if (n != -1) {
+					var i = int(s.SectionNumber) - 1
+					if (0 <= i && i < len(peFile.Sections)) {
+						var sect = peFile.Sections[i]
+						if (s.Value < sect.Size) {
+							var sdat, err = sect.Data()
+							if (err == null) {
+								var data = sdat[s.Value:]
 								strdata[n] = string(data)
 							}
 						}
 					}
 					break
 				}
-				if n := indexOfDebugStrlen(s.Name); n != -1 {
-					if i := int(s.SectionNumber) - 1; 0 <= i && i < len(f.Sections) {
-						sect := f.Sections[i]
-						if s.Value < sect.Size {
-							if sdat, err := sect.Data(); err == nil {
-								data := sdat[s.Value:]
-								strlen := bo.Uint64(data[:8])
-								if strlen > (1<<(uint(p.IntSize*8)-1) - 1) { // greater than MaxInt?
+				n = indexOfDebugStrlen(s.Name)
+				if (n != -1) {
+					var i = int(s.SectionNumber) - 1
+					if (0 <= i && i < len(peFile.Sections)) {
+						var sect = peFile.Sections[i]
+						if (s.Value < sect.Size) {
+							var sdat, err = sect.Data()
+							if (err == null) {
+								var data = sdat[s.Value:]
+								var strlen = bo.Uint64(data[:8])
+								if (strlen > (1<<(uint(p.IntSize*8)-1) - 1)) {
+									// greater than MaxInt?
 									fatalf("string literal too big")
 								}
 								strlens[n] = int(strlen)
@@ -2141,69 +2391,85 @@ func (p *Package) gccDebug(stdin []byte, nnames int) (d *dwarf.Data, ints []int6
 					break
 				}
 			}
+			}
 		}
-
 		buildStrings()
-
 		return d, ints, floats, strs
 	}
-
-	if f, err := xcoff.Open(ofile); err == nil {
-		defer f.Close()
-		d, err := f.DWARF()
-		if err != nil {
+	var xcoffFile, err19 = xcoff.Open(ofile)
+	err = err19
+	if (err == null) {
+		defer xcoffFile.Close()
+		var d, err = xcoffFile.DWARF()
+		if (err != null) {
 			fatalf("cannot load DWARF output from %s: %v", ofile, err)
 		}
-		bo := binary.BigEndian
-		for _, s := range f.Symbols {
-			switch {
-			case isDebugInts(s.Name):
-				if i := s.SectionNumber - 1; 0 <= i && i < len(f.Sections) {
-					sect := f.Sections[i]
-					if s.Value < sect.Size {
-						if sdat, err := sect.Data(); err == nil {
-							data := sdat[s.Value:]
+		var bo = binary.BigEndian
+		var xs: *xcoff.Symbol
+		for (_, xs = range xcoffFile.Symbols) {
+			switch () {
+			case isDebugInts(xs.Name): {
+				var i = xs.SectionNumber - 1
+				if (0 <= i && i < len(xcoffFile.Sections)) {
+					var sect = xcoffFile.Sections[i]
+					if (xs.Value < sect.Size) {
+						var sdat, err = sect.Data()
+						if (err == null) {
+							var data = sdat[xs.Value:]
 							ints = make([]int64, len(data)/8)
-							for i := range ints {
+							var i: int
+							for (i = range ints) {
 								ints[i] = int64(bo.Uint64(data[i*8:]))
 							}
 						}
 					}
 				}
-			case isDebugFloats(s.Name):
-				if i := s.SectionNumber - 1; 0 <= i && i < len(f.Sections) {
-					sect := f.Sections[i]
-					if s.Value < sect.Size {
-						if sdat, err := sect.Data(); err == nil {
-							data := sdat[s.Value:]
+			}
+			case isDebugFloats(xs.Name): {
+				var i = xs.SectionNumber - 1
+				if (0 <= i && i < len(xcoffFile.Sections)) {
+					var sect = xcoffFile.Sections[i]
+					if (xs.Value < sect.Size) {
+						var sdat, err = sect.Data()
+						if (err == null) {
+							var data = sdat[xs.Value:]
 							floats = make([]float64, len(data)/8)
-							for i := range floats {
+							var i: int
+							for (i = range floats) {
 								floats[i] = math.Float64frombits(bo.Uint64(data[i*8:]))
 							}
 						}
 					}
 				}
-			default:
-				if n := indexOfDebugStr(s.Name); n != -1 {
-					if i := s.SectionNumber - 1; 0 <= i && i < len(f.Sections) {
-						sect := f.Sections[i]
-						if s.Value < sect.Size {
-							if sdat, err := sect.Data(); err == nil {
-								data := sdat[s.Value:]
+			}
+			default: {
+				var n = indexOfDebugStr(xs.Name)
+				if (n != -1) {
+					var i = xs.SectionNumber - 1
+					if (0 <= i && i < len(xcoffFile.Sections)) {
+						var sect = xcoffFile.Sections[i]
+						if (xs.Value < sect.Size) {
+							var sdat, err = sect.Data()
+							if (err == null) {
+								var data = sdat[xs.Value:]
 								strdata[n] = string(data)
 							}
 						}
 					}
 					break
 				}
-				if n := indexOfDebugStrlen(s.Name); n != -1 {
-					if i := s.SectionNumber - 1; 0 <= i && i < len(f.Sections) {
-						sect := f.Sections[i]
-						if s.Value < sect.Size {
-							if sdat, err := sect.Data(); err == nil {
-								data := sdat[s.Value:]
-								strlen := bo.Uint64(data[:8])
-								if strlen > (1<<(uint(p.IntSize*8)-1) - 1) { // greater than MaxInt?
+				n = indexOfDebugStrlen(xs.Name)
+				if (n != -1) {
+					var i = xs.SectionNumber - 1
+					if (0 <= i && i < len(xcoffFile.Sections)) {
+						var sect = xcoffFile.Sections[i]
+						if (xs.Value < sect.Size) {
+							var sdat, err = sect.Data()
+							if (err == null) {
+								var data = sdat[xs.Value:]
+								var strlen = bo.Uint64(data[:8])
+								if (strlen > (1<<(uint(p.IntSize*8)-1) - 1)) {
+									// greater than MaxInt?
 									fatalf("string literal too big")
 								}
 								strlens[n] = int(strlen)
@@ -2213,8 +2479,8 @@ func (p *Package) gccDebug(stdin []byte, nnames int) (d *dwarf.Data, ints []int6
 					break
 				}
 			}
+			}
 		}
-
 		buildStrings()
 		return d, ints, floats, strs
 	}
@@ -2226,10 +2492,11 @@ func (p *Package) gccDebug(stdin []byte, nnames int) (d *dwarf.Data, ints []int6
 // and returns the corresponding standard output, which is the
 // #defines that gcc encountered while processing the input
 // and its included files.
-func gccDefines(stdin []byte, gccOptions []string) string {
-	base := append(gccBaseCmd, "-E", "-dM", "-xc")
+
+func gccDefines(stdin: []byte, gccOptions: []string): string {
+	var base = append(gccBaseCmd, "-E", "-dM", "-xc")
 	base = append(base, gccMachine()...)
-	stdout, _ := runGcc(stdin, append(append(base, gccOptions...), "-"))
+	var stdout, _ = runGcc(stdin, append(append(base, gccOptions...), "-"))
 	return stdout
 }
 
@@ -2237,33 +2504,32 @@ func gccDefines(stdin []byte, gccOptions []string) string {
 // the errors that gcc prints. That is, this function expects
 // gcc to fail.
 // gccErrors is called concurrently with different C programs.
-func (p *Package) gccErrors(stdin []byte, extraArgs ...string) string {
-	// TODO(rsc): require failure
-	args := p.gccCmd(gccTmp())
 
+func (p: *Package) gccErrors(stdin: []byte, extraArgs: ...string): string {
+	// TODO(rsc): require failure
+	var args = p.gccCmd(gccTmp())
 	// Optimization options can confuse the error messages; remove them.
-	nargs := make([]string, 0, len(args)+len(extraArgs))
-	for _, arg := range args {
-		if !strings.HasPrefix(arg, "-O") {
+	var nargs = make([]string, 0, len(args)+len(extraArgs))
+	var arg: string
+	for (_, arg = range args) {
+		if (!strings.HasPrefix(arg, "-O")) {
 			nargs = append(nargs, arg)
 		}
 	}
-
 	// Force -O0 optimization and append extra arguments, but keep the
 	// trailing "-" at the end.
-	li := len(nargs) - 1
-	last := nargs[li]
+	var li = len(nargs) - 1
+	var last = nargs[li]
 	nargs[li] = "-O0"
 	nargs = append(nargs, extraArgs...)
 	nargs = append(nargs, last)
-
-	if *debugGcc {
+	if (*debugGcc) {
 		fmt.Fprintf(os.Stderr, "$ %s <<EOF\n", strings.Join(nargs, " "))
 		os.Stderr.Write(stdin)
 		fmt.Fprint(os.Stderr, "EOF\n")
 	}
-	stdout, stderr, _ := run(stdin, nargs)
-	if *debugGcc {
+	var stdout, stderr, _ = run(stdin, nargs)
+	if (*debugGcc) {
 		os.Stderr.Write(stdout)
 		os.Stderr.Write(stderr)
 	}
@@ -2276,77 +2542,90 @@ func (p *Package) gccErrors(stdin []byte, extraArgs ...string) string {
 // Otherwise runGcc returns the data written to standard output and standard error.
 // Note that for some of the uses we expect useful data back
 // on standard error, but for those uses gcc must still exit 0.
-func runGcc(stdin []byte, args []string) (string, string) {
-	if *debugGcc {
+
+func runGcc(stdin: []byte, args: []string): (out: string, out2: string) {
+	if (*debugGcc) {
 		fmt.Fprintf(os.Stderr, "$ %s <<EOF\n", strings.Join(args, " "))
 		os.Stderr.Write(stdin)
 		fmt.Fprint(os.Stderr, "EOF\n")
 	}
-	stdout, stderr, ok := run(stdin, args)
-	if *debugGcc {
+	var stdout, stderr, ok = run(stdin, args)
+	if (*debugGcc) {
 		os.Stderr.Write(stdout)
 		os.Stderr.Write(stderr)
 	}
-	if !ok {
+	if (!ok) {
 		os.Stderr.Write(stderr)
 		os.Exit(2)
 	}
 	return string(stdout), string(stderr)
 }
 
-// A typeConv is a translator from dwarf types to Gecko types
+// A TypeConv is a translator from dwarf types to Gecko types
 // with equivalent memory layout.
-type typeConv struct {
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported typeConv type, as before the migration.
+
+interface TypeConv {
 	// Cache of already-translated or in-progress types.
-	m map[string]*Type
+	m: map[string]*Type
 
 	// Map from types to incomplete pointers to those types.
-	ptrs map[string][]*Type
+	ptrs: map[string][]*Type
 	// Keys of ptrs in insertion order (deterministic worklist)
 	// ptrKeys contains exactly the keys in ptrs.
-	ptrKeys []dwarf.Type
+	ptrKeys: []dwarf.Type
 
 	// Type names X for which there exists an XGetTypeID function with type func() CFTypeID.
-	getTypeIDs map[string]bool
+	getTypeIDs: map[string]boolean
 
 	// incompleteStructs contains C structs that should be marked Incomplete.
-	incompleteStructs map[string]bool
+	incompleteStructs: map[string]boolean
 
 	// Predeclared types.
-	bool                                   ast.Expr
-	byte                                   ast.Expr // denotes padding
-	int8, int16, int32, int64              ast.Expr
-	uint8, uint16, uint32, uint64, uintptr ast.Expr
-	float32, float64                       ast.Expr
-	complex64, complex128                  ast.Expr
-	void                                   ast.Expr
-	string                                 ast.Expr
-	goVoid                                 ast.Expr // _Ctype_void, denotes C's void
-	goVoidPtr                              ast.Expr // unsafe.Pointer or *byte
+	bool: ast.Expr
+	byte: ast.Expr // denotes padding
+	int8: ast.Expr
+	int16: ast.Expr
+	int32: ast.Expr
+	int64: ast.Expr
+	uint8: ast.Expr
+	uint16: ast.Expr
+	uint32: ast.Expr
+	uint64: ast.Expr
+	uintptr: ast.Expr
+	float32: ast.Expr
+	float64: ast.Expr
+	complex64: ast.Expr
+	complex128: ast.Expr
+	void: ast.Expr
+	string: ast.Expr
+	goVoid: ast.Expr // _Ctype_void, denotes C's void
+	goVoidPtr: ast.Expr // unsafe.Pointer or *byte
 
-	ptrSize int64
-	intSize int64
+	ptrSize: int64
+	intSize: int64
 }
 
-var tagGen int
+var tagGen: int
 var typedef = make(map[string]*Type)
 var goIdent = make(map[string]*ast.Ident)
 
 // unionWithPointer is true for a Gecko type that represents a C union (or class)
 // that may contain a pointer. This is used for cgo pointer checking.
-var unionWithPointer = make(map[ast.Expr]bool)
+var unionWithPointer = make(map[ast.Expr]boolean)
 
 // anonymousStructTag provides a consistent tag for an anonymous struct.
 // The same dwarf.StructType pointer will always get the same tag.
 var anonymousStructTag = make(map[*dwarf.StructType]string)
 
-func (c *typeConv) Init(ptrSize, intSize int64) {
+func (c: *TypeConv) Init(ptrSize: int64, intSize: int64) {
 	c.ptrSize = ptrSize
 	c.intSize = intSize
 	c.m = make(map[string]*Type)
 	c.ptrs = make(map[string][]*Type)
-	c.getTypeIDs = make(map[string]bool)
-	c.incompleteStructs = make(map[string]bool)
+	c.getTypeIDs = make(map[string]boolean)
+	c.incompleteStructs = make(map[string]boolean)
 	c.bool = c.Ident("bool")
 	c.byte = c.Ident("byte")
 	c.int8 = c.Ident("int8")
@@ -2365,25 +2644,30 @@ func (c *typeConv) Init(ptrSize, intSize int64) {
 	c.void = c.Ident("void")
 	c.string = c.Ident("string")
 	c.goVoid = c.Ident("_Ctype_void")
-
 	// Normally cgo translates void* to unsafe.Pointer,
 	// but for historical reasons -godefs uses *byte instead.
-	if *godefs {
+	if (*godefs) {
 		c.goVoidPtr = &ast.StarExpr{X: c.byte}
 	} else {
 		c.goVoidPtr = c.Ident("unsafe.Pointer")
 	}
 }
 
+export Init
+
 // base strips away qualifiers and typedefs to get the underlying type.
-func base(dt dwarf.Type) dwarf.Type {
-	for {
-		if d, ok := dt.(*dwarf.QualType); ok {
+
+func base(dt: dwarf.Type): dwarf.Type {
+	for () {
+		var d, ok = dt.(*dwarf.QualType)
+		if (ok) {
 			dt = d.Type
 			continue
 		}
-		if d, ok := dt.(*dwarf.TypedefType); ok {
-			dt = d.Type
+		var dTypedef, ok20 = dt.(*dwarf.TypedefType)
+		ok = ok20
+		if (ok) {
+			dt = dTypedef.Type
 			continue
 		}
 		break
@@ -2391,11 +2675,28 @@ func base(dt dwarf.Type) dwarf.Type {
 	return dt
 }
 
+// isUnsigned reports whether dt, after stripping typedefs and
+// qualifiers, is an unsigned integer type.
+
+func isUnsigned(dt: dwarf.Type): boolean {
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var _, isUintType2 = base(dt).(*dwarf.UintType)
+	var _, isUcharType = base(dt).(*dwarf.UcharType)
+	if (isUintType2 || isUcharType) {
+		return true
+	}
+	return false
+}
+
 // unqual strips away qualifiers from a DWARF type.
 // In general we don't care about top-level qualifiers.
-func unqual(dt dwarf.Type) dwarf.Type {
-	for {
-		if d, ok := dt.(*dwarf.QualType); ok {
+
+func unqual(dt: dwarf.Type): dwarf.Type {
+	for () {
+		var d, ok = dt.(*dwarf.QualType)
+		if (ok) {
 			dt = d.Type
 		} else {
 			break
@@ -2425,217 +2726,261 @@ const signedDelta = 64
 // String returns the current type representation. Format arguments
 // are assembled within this method so that any changes in mutable
 // values are taken into account.
-func (tr *TypeRepr) String() string {
-	if len(tr.Repr) == 0 {
+
+func (tr: *TypeRepr) String(): string {
+	if (len(tr.Repr) == 0) {
 		return ""
 	}
-	if len(tr.FormatArgs) == 0 {
+	if (len(tr.FormatArgs) == 0) {
 		return tr.Repr
 	}
 	return fmt.Sprintf(tr.Repr, tr.FormatArgs...)
 }
 
+export String
+
 // Empty reports whether the result of String would be "".
-func (tr *TypeRepr) Empty() bool {
+
+func (tr: *TypeRepr) Empty(): boolean {
 	return len(tr.Repr) == 0
 }
+
+export Empty
 
 // Set modifies the type representation.
 // If fargs are provided, repr is used as a format for fmt.Sprintf.
 // Otherwise, repr is used unprocessed as the type representation.
-func (tr *TypeRepr) Set(repr string, fargs ...any) {
+
+func (tr: *TypeRepr) Set(repr: string, fargs: ...any) {
 	tr.Repr = repr
 	tr.FormatArgs = fargs
 }
 
+export Set
+
 // FinishType completes any outstanding type mapping work.
 // In particular, it resolves incomplete pointer types.
-func (c *typeConv) FinishType(pos token.Pos) {
+
+func (c: *TypeConv) FinishType(pos: token.Pos) {
 	// Completing one pointer type might produce more to complete.
 	// Keep looping until they're all done.
-	for len(c.ptrKeys) > 0 {
-		dtype := c.ptrKeys[0]
-		dtypeKey := dtype.String()
+	for (len(c.ptrKeys) > 0) {
+		var dtype = c.ptrKeys[0]
+		var dtypeKey = dtype.String()
 		c.ptrKeys = c.ptrKeys[1:]
-		ptrs := c.ptrs[dtypeKey]
+		var ptrs = c.ptrs[dtypeKey]
 		delete(c.ptrs, dtypeKey)
-
 		// Note Type might invalidate c.ptrs[dtypeKey].
-		t := c.Type(dtype, pos)
-		for _, ptr := range ptrs {
+		var t = c.Type(dtype, pos)
+		var ptr: *Type
+		for (_, ptr = range ptrs) {
 			ptr.Gecko.(*ast.StarExpr).X = t.Gecko
 			ptr.C.Set("%s*", t.C)
 		}
 	}
 }
 
+export FinishType
+
 // Type returns a *Type with the same memory layout as
 // dtype when used as the type of a variable or a struct field.
-func (c *typeConv) Type(dtype dwarf.Type, pos token.Pos) *Type {
+
+func (c: *TypeConv) Type(dtype: dwarf.Type, pos: token.Pos): *Type {
 	return c.loadType(dtype, pos, "")
 }
 
+export Type
+
 // loadType recursively loads the requested dtype and its dependency graph.
-func (c *typeConv) loadType(dtype dwarf.Type, pos token.Pos, parent string) *Type {
+
+func (c: *TypeConv) loadType(dtype: dwarf.Type, pos: token.Pos, parent: string): *Type {
 	// Always recompute bad pointer typedefs, as the set of such
 	// typedefs changes as we see more types.
-	checkCache := true
-	if dtt, ok := dtype.(*dwarf.TypedefType); ok && c.badPointerTypedef(dtt) {
+	var checkCache = true
+	var dtt, ok = dtype.(*dwarf.TypedefType)
+	if (ok && c.badPointerTypedef(dtt)) {
 		checkCache = false
 	}
-
 	// The cache key should be relative to its parent.
 	// See issue https://github.com/TheKingDevs/gecko/issue/31891
-	key := parent + " > " + dtype.String()
-
-	if checkCache {
-		if t, ok := c.m[key]; ok {
-			if t.Gecko == nil {
+	var key = parent + " > " + dtype.String()
+	if (checkCache) {
+		var t, ok = c.m[key]
+		if (ok) {
+			if (t.Gecko == null) {
 				fatalf("%s: type conversion loop at %s", lineno(pos), dtype)
 			}
 			return t
 		}
 	}
-
-	t := new(Type)
+	var t = new(Type)
 	t.Size = dtype.Size() // note: wrong for array of pointers, corrected below
 	t.Align = -1
 	t.C = &TypeRepr{Repr: dtype.Common().Name}
 	c.m[key] = t
-
-	switch dt := dtype.(type) {
-	default:
-		fatalf("%s: unexpected type: %s", lineno(pos), dtype)
-
-	case *dwarf.AddrType:
-		if t.Size != c.ptrSize {
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var dtArray2: *dwarf.ArrayType
+	var dtEnum: *dwarf.EnumType
+	var dtInt: *dwarf.IntType
+	var dtPtr2: *dwarf.PtrType
+	var dtQual2: *dwarf.QualType
+	var dtStruct2: *dwarf.StructType
+	var dtTypedef2: *dwarf.TypedefType
+	var dtUint: *dwarf.UintType
+	var ok10: boolean
+	if (_, ok10 = dtype.(*dwarf.AddrType); ok10) {
+		if (t.Size != c.ptrSize) {
 			fatalf("%s: unexpected: %d-byte address type - %s", lineno(pos), t.Size, dtype)
 		}
 		t.Gecko = c.uintptr
 		t.Align = t.Size
-
-	case *dwarf.ArrayType:
-		if dt.StrideBitSize > 0 {
+	} else if (dtArray2, ok10 = dtype.(*dwarf.ArrayType); ok10) {
+		if (dtArray2.StrideBitSize > 0) {
 			// Cannot represent bit-sized elements in Gecko.
 			t.Gecko = c.Opaque(t.Size)
-			break
+		} else {
+			var count = dtArray2.Count
+			if (count == -1) {
+				// Indicates flexible array member, which Gecko doesn't support.
+				// Translate to zero-length array instead.
+				count = 0
+			}
+			var sub = c.Type(dtArray2.Type, pos)
+			t.Align = sub.Align
+			t.Gecko = &ast.ArrayType{
+				Len: c.intExpr(count),
+				Elt: sub.Gecko,
+			}
+			// Recalculate t.Size now that we know sub.Size.
+			t.Size = count * sub.Size
+			t.C.Set("__typeof__(%s[%d])", sub.C, dtArray2.Count)
 		}
-		count := dt.Count
-		if count == -1 {
-			// Indicates flexible array member, which Gecko doesn't support.
-			// Translate to zero-length array instead.
-			count = 0
-		}
-		sub := c.Type(dt.Type, pos)
-		t.Align = sub.Align
-		t.Gecko = &ast.ArrayType{
-			Len: c.intExpr(count),
-			Elt: sub.Gecko,
-		}
-		// Recalculate t.Size now that we know sub.Size.
-		t.Size = count * sub.Size
-		t.C.Set("__typeof__(%s[%d])", sub.C, dt.Count)
-
-	case *dwarf.BoolType:
+	} else if (_, ok10 = dtype.(*dwarf.BoolType); ok10) {
 		t.Gecko = c.bool
 		t.Align = 1
-
-	case *dwarf.CharType:
-		if t.Size != 1 {
+	} else if (_, ok10 = dtype.(*dwarf.CharType); ok10) {
+		if (t.Size != 1) {
 			fatalf("%s: unexpected: %d-byte char type - %s", lineno(pos), t.Size, dtype)
 		}
 		t.Gecko = c.int8
 		t.Align = 1
-
-	case *dwarf.EnumType:
-		if t.Align = t.Size; t.Align >= c.ptrSize {
+	} else if (dtEnum, ok10 = dtype.(*dwarf.EnumType); ok10) {
+		t.Align = t.Size
+		if (t.Align >= c.ptrSize) {
 			t.Align = c.ptrSize
 		}
-		t.C.Set("enum " + dt.EnumName)
-		signed := 0
+		t.C.Set("enum " + dtEnum.EnumName)
+		var signed = 0
 		t.EnumValues = make(map[string]int64)
-		for _, ev := range dt.Val {
+		var ev: *dwarf.EnumValue
+		for (_, ev = range dtEnum.Val) {
 			t.EnumValues[ev.Name] = ev.Val
-			if ev.Val < 0 {
+			if (ev.Val < 0) {
 				signed = signedDelta
 			}
 		}
-		switch t.Size + int64(signed) {
-		default:
+		switch (t.Size + int64(signed)) {
+		default: {
 			fatalf("%s: unexpected: %d-byte enum type - %s", lineno(pos), t.Size, dtype)
-		case 1:
+		}
+		case 1: {
 			t.Gecko = c.uint8
-		case 2:
+		}
+		case 2: {
 			t.Gecko = c.uint16
-		case 4:
+		}
+		case 4: {
 			t.Gecko = c.uint32
-		case 8:
+		}
+		case 8: {
 			t.Gecko = c.uint64
-		case 1 + signedDelta:
+		}
+		case 1 + signedDelta: {
 			t.Gecko = c.int8
-		case 2 + signedDelta:
+		}
+		case 2 + signedDelta: {
 			t.Gecko = c.int16
-		case 4 + signedDelta:
+		}
+		case 4 + signedDelta: {
 			t.Gecko = c.int32
-		case 8 + signedDelta:
+		}
+		case 8 + signedDelta: {
 			t.Gecko = c.int64
 		}
-
-	case *dwarf.FloatType:
-		switch t.Size {
-		default:
+		}
+		if (*genBinding && dtEnum.EnumName != "") {
+			var name = "_Ctype_enum_" + dtEnum.EnumName
+			if (typedef[name] == null) {
+				var tt = *t
+				typedef[name] = &tt
+			}
+		}
+	} else if (_, ok10 = dtype.(*dwarf.FloatType); ok10) {
+		switch (t.Size) {
+		default: {
 			fatalf("%s: unexpected: %d-byte float type - %s", lineno(pos), t.Size, dtype)
-		case 4:
+		}
+		case 4: {
 			t.Gecko = c.float32
-		case 8:
+		}
+		case 8: {
 			t.Gecko = c.float64
 		}
-		if t.Align = t.Size; t.Align >= c.ptrSize {
+		}
+		t.Align = t.Size
+		if (t.Align >= c.ptrSize) {
 			t.Align = c.ptrSize
 		}
-
-	case *dwarf.ComplexType:
-		switch t.Size {
-		default:
+	} else if (_, ok10 = dtype.(*dwarf.ComplexType); ok10) {
+		switch (t.Size) {
+		default: {
 			fatalf("%s: unexpected: %d-byte complex type - %s", lineno(pos), t.Size, dtype)
-		case 8:
+		}
+		case 8: {
 			t.Gecko = c.complex64
 			t.C.Set(cname("complexfloat"))
-		case 16:
+		}
+		case 16: {
 			t.Gecko = c.complex128
 			t.C.Set(cname("complexdouble"))
 		}
-		if t.Align = t.Size / 2; t.Align >= c.ptrSize {
+		}
+		t.Align = t.Size / 2
+		if (t.Align >= c.ptrSize) {
 			t.Align = c.ptrSize
 		}
-
-	case *dwarf.FuncType:
+	} else if (_, ok10 = dtype.(*dwarf.FuncType); ok10) {
 		// No attempt at translation: would enable calls
 		// directly between worlds, but we need to moderate those.
 		t.Gecko = c.uintptr
 		t.Align = c.ptrSize
-
-	case *dwarf.IntType:
-		if dt.BitSize > 0 {
-			fatalf("%s: unexpected: %d-bit int type - %s", lineno(pos), dt.BitSize, dtype)
+	} else if (dtInt, ok10 = dtype.(*dwarf.IntType); ok10) {
+		if (dtInt.BitSize > 0) {
+			fatalf("%s: unexpected: %d-bit int type - %s", lineno(pos), dtInt.BitSize, dtype)
 		}
-
-		if t.Align = t.Size; t.Align >= c.ptrSize {
+		t.Align = t.Size
+		if (t.Align >= c.ptrSize) {
 			t.Align = c.ptrSize
 		}
-
-		switch t.Size {
-		default:
+		switch (t.Size) {
+		default: {
 			fatalf("%s: unexpected: %d-byte int type - %s", lineno(pos), t.Size, dtype)
-		case 1:
+		}
+		case 1: {
 			t.Gecko = c.int8
-		case 2:
+		}
+		case 2: {
 			t.Gecko = c.int16
-		case 4:
+		}
+		case 4: {
 			t.Gecko = c.int32
-		case 8:
+		}
+		case 8: {
 			t.Gecko = c.int64
-		case 16:
+		}
+		case 16: {
 			t.Gecko = &ast.ArrayType{
 				Len: c.intExpr(t.Size),
 				Elt: c.uint8,
@@ -2643,250 +2988,273 @@ func (c *typeConv) loadType(dtype dwarf.Type, pos token.Pos, parent string) *Typ
 			// t.Align is the alignment of the Gecko type.
 			t.Align = 1
 		}
-
-	case *dwarf.PtrType:
+		}
+	} else if (dtPtr2, ok10 = dtype.(*dwarf.PtrType); ok10) {
 		// Clang doesn't emit DW_AT_byte_size for pointer types.
-		if t.Size != c.ptrSize && t.Size != -1 {
+		if (t.Size != c.ptrSize && t.Size != -1) {
 			fatalf("%s: unexpected: %d-byte pointer type - %s", lineno(pos), t.Size, dtype)
 		}
 		t.Size = c.ptrSize
 		t.Align = c.ptrSize
-
-		if _, ok := base(dt.Type).(*dwarf.VoidType); ok {
+		var _, ok = base(dtPtr2.Type).(*dwarf.VoidType)
+		if (ok) {
 			t.Gecko = c.goVoidPtr
 			t.C.Set("void*")
-			dq := dt.Type
-			for {
-				if d, ok := dq.(*dwarf.QualType); ok {
+			var dq = dtPtr2.Type
+			for () {
+				var d, ok = dq.(*dwarf.QualType)
+				if (ok) {
 					t.C.Set(d.Qual + " " + t.C.String())
 					dq = d.Type
 				} else {
-					break
 				}
 			}
-			break
+		} else {
+			// Placeholder initialization; completed in FinishType.
+			t.Gecko = &ast.StarExpr{}
+			t.C.Set("<incomplete>*")
+			var key = dtPtr2.Type.String()
+			var _, ok = c.ptrs[key]
+			if (!ok) {
+				c.ptrKeys = append(c.ptrKeys, dtPtr2.Type)
+			}
+			c.ptrs[key] = append(c.ptrs[key], t)
 		}
-
-		// Placeholder initialization; completed in FinishType.
-		t.Gecko = &ast.StarExpr{}
-		t.C.Set("<incomplete>*")
-		key := dt.Type.String()
-		if _, ok := c.ptrs[key]; !ok {
-			c.ptrKeys = append(c.ptrKeys, dt.Type)
-		}
-		c.ptrs[key] = append(c.ptrs[key], t)
-
-	case *dwarf.QualType:
-		t1 := c.Type(dt.Type, pos)
+	} else if (dtQual2, ok10 = dtype.(*dwarf.QualType); ok10) {
+		var t1 = c.Type(dtQual2.Type, pos)
 		t.Size = t1.Size
 		t.Align = t1.Align
 		t.Gecko = t1.Gecko
-		if unionWithPointer[t1.Gecko] {
+		if (unionWithPointer[t1.Gecko]) {
 			unionWithPointer[t.Gecko] = true
 		}
-		t.EnumValues = nil
+		t.EnumValues = null
 		t.Typedef = ""
-		t.C.Set("%s "+dt.Qual, t1.C)
+		t.C.Set("%s "+dtQual2.Qual, t1.C)
 		return t
-
-	case *dwarf.StructType:
+	} else if (dtStruct2, ok10 = dtype.(*dwarf.StructType); ok10) {
 		// Convert to Gecko struct, being careful about alignment.
 		// Have to give it a name to simulate C "struct foo" references.
-		tag := dt.StructName
-		if dt.ByteSize < 0 && tag == "" { // opaque unnamed struct - should not be possible
-			break
+		var tag = dtStruct2.StructName
+		if (dtStruct2.ByteSize < 0 && tag == "") {
+			// opaque unnamed struct - should not be possible
+		} else {
+			if (tag == "") {
+				tag = anonymousStructTag[dtStruct2]
+				if (tag == "") {
+					tag = "__" + strconv.Itoa(tagGen)
+					tagGen++
+					anonymousStructTag[dtStruct2] = tag
+				}
+			} else if (t.C.Empty()) {
+				t.C.Set(dtStruct2.Kind + " " + tag)
+			}
+			var name = c.Ident("_Ctype_" + dtStruct2.Kind + "_" + tag)
+			t.Gecko = name // publish before recursive calls
+			goIdent[name.Name] = name
+			if (dtStruct2.ByteSize < 0) {
+				// Don't override old type
+				var _, ok = typedef[name.Name]
+				if (!ok) {
+					// Size calculation in c.Struct/c.Opaque will die with size=-1 (unknown),
+					// so execute the basic things that the struct case would do
+					// other than try to determine a Gecko representation.
+					var tt = *t
+					tt.C = &TypeRepr{"%s %s", []any{dtStruct2.Kind, tag}}
+					// We don't know what the representation of this struct is, so don't let
+					// anyone allocate one on the Gecko side. As a side effect of this annotation,
+					// pointers to this type will not be considered pointers in Gecko. They won't
+					// get writebarrier-ed or adjusted during a stack copy. This should handle
+					// all the cases badPointerTypedef used to handle, but hopefully will
+					// continue to work going forward without any more need for cgo changes.
+					tt.Gecko = c.Ident(incomplete)
+					typedef[name.Name] = &tt
+				}
+			} else {
+				switch (dtStruct2.Kind) {
+				case "class", "union": {
+					if (t.C.Empty()) {
+						t.C.Set("__typeof__(unsigned char[%d])", t.Size)
+					}
+					// Migration note: the tip breaks out of this switch when
+					// the union is a float array; a flag guards the rest of
+					// the case instead, as the enclosing type switch is
+					// rewritten as type assertions.
+					var unionFloat = false
+					if (*genBinding && dtStruct2.Kind == "union" && t.Size > 0) {
+						var g, align = c.unionFloatArray(dtStruct2, t.Size)
+						if (g != null) {
+							t.Align = align
+							if (dtStruct2.StructName == "") {
+								t.Gecko = g
+							} else {
+								var tt = *t
+								tt.Gecko = g
+								typedef[name.Name] = &tt
+							}
+							unionFloat = true
+						}
+					}
+					if (!unionFloat) {
+						t.Gecko = c.Opaque(t.Size)
+						if (c.dwarfHasPointer(dtStruct2, pos)) {
+							unionWithPointer[t.Gecko] = true
+						}
+						t.Align = 1 // TODO: should probably base this on field alignment.
+						typedef[name.Name] = t
+					}
+				}
+				case "struct": {
+					var g, csyntax, align = c.Struct(dtStruct2, pos)
+					if (t.C.Empty()) {
+						t.C.Set(csyntax)
+					}
+					t.Align = align
+					var tt = *t
+					if (tag != "") {
+						tt.C = &TypeRepr{"struct %s", []any{tag}}
+					}
+					tt.Gecko = g
+					if (c.incompleteStructs[tag]) {
+						tt.Gecko = c.Ident(incomplete)
+					}
+					typedef[name.Name] = &tt
+				}
+				}
+			}
 		}
-		if tag == "" {
-			tag = anonymousStructTag[dt]
-			if tag == "" {
-				tag = "__" + strconv.Itoa(tagGen)
-				tagGen++
-				anonymousStructTag[dt] = tag
-			}
-		} else if t.C.Empty() {
-			t.C.Set(dt.Kind + " " + tag)
-		}
-		name := c.Ident("_Ctype_" + dt.Kind + "_" + tag)
-		t.Gecko = name // publish before recursive calls
-		goIdent[name.Name] = name
-		if dt.ByteSize < 0 {
-			// Don't override old type
-			if _, ok := typedef[name.Name]; ok {
-				break
-			}
-
-			// Size calculation in c.Struct/c.Opaque will die with size=-1 (unknown),
-			// so execute the basic things that the struct case would do
-			// other than try to determine a Gecko representation.
-			tt := *t
-			tt.C = &TypeRepr{"%s %s", []any{dt.Kind, tag}}
-			// We don't know what the representation of this struct is, so don't let
-			// anyone allocate one on the Gecko side. As a side effect of this annotation,
-			// pointers to this type will not be considered pointers in Gecko. They won't
-			// get writebarrier-ed or adjusted during a stack copy. This should handle
-			// all the cases badPointerTypedef used to handle, but hopefully will
-			// continue to work going forward without any more need for cgo changes.
-			tt.Gecko = c.Ident(incomplete)
-			typedef[name.Name] = &tt
-			break
-		}
-		switch dt.Kind {
-		case "class", "union":
-			t.Gecko = c.Opaque(t.Size)
-			if c.dwarfHasPointer(dt, pos) {
-				unionWithPointer[t.Gecko] = true
-			}
-			if t.C.Empty() {
-				t.C.Set("__typeof__(unsigned char[%d])", t.Size)
-			}
-			t.Align = 1 // TODO: should probably base this on field alignment.
-			typedef[name.Name] = t
-		case "struct":
-			g, csyntax, align := c.Struct(dt, pos)
-			if t.C.Empty() {
-				t.C.Set(csyntax)
-			}
-			t.Align = align
-			tt := *t
-			if tag != "" {
-				tt.C = &TypeRepr{"struct %s", []any{tag}}
-			}
-			tt.Gecko = g
-			if c.incompleteStructs[tag] {
-				tt.Gecko = c.Ident(incomplete)
-			}
-			typedef[name.Name] = &tt
-		}
-
-	case *dwarf.TypedefType:
+	} else if (dtTypedef2, ok10 = dtype.(*dwarf.TypedefType); ok10) {
 		// Record typedef for printing.
-		if dt.Name == "_GoString_" {
+		if (dtTypedef2.Name == "_GoString_") {
 			// Special C name for Gecko string type.
 			// Knows string layout used by compilers: pointer plus length,
 			// which rounds up to 2 pointers after alignment.
 			t.Gecko = c.string
 			t.Size = c.ptrSize * 2
 			t.Align = c.ptrSize
-			break
-		}
-		if dt.Name == "_GoBytes_" {
+		} else if (dtTypedef2.Name == "_GoBytes_") {
 			// Special C name for Gecko []byte type.
 			// Knows slice layout used by compilers: pointer, length, cap.
 			t.Gecko = c.Ident("[]byte")
 			t.Size = c.ptrSize + 4 + 4
 			t.Align = c.ptrSize
-			break
-		}
-		name := c.Ident("_Ctype_" + dt.Name)
-		goIdent[name.Name] = name
-		akey := ""
-		if c.anonymousStructTypedef(dt) {
-			// only load type recursively for typedefs of anonymous
-			// structs, see issues 37479 and 37621.
-			akey = key
-		}
-		sub := c.loadType(dt.Type, pos, akey)
-		if c.badPointerTypedef(dt) {
-			// Treat this typedef as a uintptr.
-			s := *sub
-			s.Gecko = c.uintptr
-			s.BadPointer = true
-			sub = &s
-			// Make sure we update any previously computed type.
-			if oldType := typedef[name.Name]; oldType != nil {
-				oldType.Gecko = sub.Gecko
-				oldType.BadPointer = true
+		} else {
+			var name = c.Ident("_Ctype_" + dtTypedef2.Name)
+			goIdent[name.Name] = name
+			var akey = ""
+			if (c.anonymousStructTypedef(dtTypedef2)) {
+				// only load type recursively for typedefs of anonymous
+				// structs, see issues 37479 and 37621.
+				akey = key
 			}
-		}
-		if c.badVoidPointerTypedef(dt) {
-			// Treat this typedef as a pointer to a _cgopackage.Incomplete.
-			s := *sub
-			s.Gecko = c.Ident("*" + incomplete)
-			sub = &s
-			// Make sure we update any previously computed type.
-			if oldType := typedef[name.Name]; oldType != nil {
-				oldType.Gecko = sub.Gecko
+			var sub = c.loadType(dtTypedef2.Type, pos, akey)
+			if (c.badPointerTypedef(dtTypedef2)) {
+				// Treat this typedef as a uintptr.
+				var s = *sub
+				s.Gecko = c.uintptr
+				s.BadPointer = true
+				sub = &s
+				// Make sure we update any previously computed type.
+				var oldType = typedef[name.Name]
+				if (oldType != null) {
+					oldType.Gecko = sub.Gecko
+					oldType.BadPointer = true
+				}
 			}
-		}
-		// Check for non-pointer "struct <tag>{...}; typedef struct <tag> *<name>"
-		// typedefs that should be marked Incomplete.
-		if ptr, ok := dt.Type.(*dwarf.PtrType); ok {
-			if strct, ok := ptr.Type.(*dwarf.StructType); ok {
-				if c.badStructPointerTypedef(dt.Name, strct) {
-					c.incompleteStructs[strct.StructName] = true
-					// Make sure we update any previously computed type.
-					name := "_Ctype_struct_" + strct.StructName
-					if oldType := typedef[name]; oldType != nil {
-						oldType.Gecko = c.Ident(incomplete)
+			if (c.badVoidPointerTypedef(dtTypedef2)) {
+				// Treat this typedef as a pointer to a _cgopackage.Incomplete.
+				var s = *sub
+				s.Gecko = c.Ident("*" + incomplete)
+				sub = &s
+				// Make sure we update any previously computed type.
+				var oldType = typedef[name.Name]
+				if (oldType != null) {
+					oldType.Gecko = sub.Gecko
+				}
+			}
+			// Check for non-pointer "struct <tag>{...}; typedef struct <tag> *<name>"
+			// typedefs that should be marked Incomplete.
+			var ptr, ok = dtTypedef2.Type.(*dwarf.PtrType)
+			if (ok) {
+				var strct, ok = ptr.Type.(*dwarf.StructType)
+				if (ok) {
+					if (c.badStructPointerTypedef(dtTypedef2.Name, strct)) {
+						c.incompleteStructs[strct.StructName] = true
+						// Make sure we update any previously computed type.
+						var name = "_Ctype_struct_" + strct.StructName
+						var oldType = typedef[name]
+						if (oldType != null) {
+							oldType.Gecko = c.Ident(incomplete)
+						}
 					}
 				}
 			}
-		}
-		t.Gecko = name
-		t.BadPointer = sub.BadPointer
-		if unionWithPointer[sub.Gecko] {
-			unionWithPointer[t.Gecko] = true
-		}
-		t.Size = sub.Size
-		t.Align = sub.Align
-		oldType := typedef[name.Name]
-		if oldType == nil {
-			tt := *t
-			tt.Gecko = sub.Gecko
-			tt.BadPointer = sub.BadPointer
-			typedef[name.Name] = &tt
-		}
-
-		// If sub.Gecko.Name is "_Ctype_struct_foo" or "_Ctype_union_foo" or "_Ctype_class_foo",
-		// use that as the Gecko form for this typedef too, so that the typedef will be interchangeable
-		// with the base type.
-		// In -godefs mode, do this for all typedefs.
-		if isStructUnionClass(sub.Gecko) || *godefs {
-			t.Gecko = sub.Gecko
-
-			if isStructUnionClass(sub.Gecko) {
-				// Use the typedef name for C code.
-				typedef[sub.Gecko.(*ast.Ident).Name].C = t.C
+			t.Gecko = name
+			t.BadPointer = sub.BadPointer
+			if (unionWithPointer[sub.Gecko]) {
+				unionWithPointer[t.Gecko] = true
 			}
-
-			// If we've seen this typedef before, and it
-			// was an anonymous struct/union/class before
-			// too, use the old definition.
-			// TODO: it would be safer to only do this if
-			// we verify that the types are the same.
-			if oldType != nil && isStructUnionClass(oldType.Gecko) {
-				t.Gecko = oldType.Gecko
+			t.Size = sub.Size
+			t.Align = sub.Align
+			t.EnumValues = sub.EnumValues
+			var oldType = typedef[name.Name]
+			if (oldType == null) {
+				var tt = *t
+				tt.Gecko = sub.Gecko
+				tt.BadPointer = sub.BadPointer
+				typedef[name.Name] = &tt
+			}
+			// If sub.Gecko.Name is "_Ctype_struct_foo" or "_Ctype_union_foo" or "_Ctype_class_foo",
+			// use that as the Gecko form for this typedef too, so that the typedef will be interchangeable
+			// with the base type.
+			// In -godefs mode, do this for all typedefs.
+			if (isStructUnionClass(sub.Gecko) || *godefs) {
+				t.Gecko = sub.Gecko
+				if (isStructUnionClass(sub.Gecko)) {
+					// Use the typedef name for C code.
+					typedef[sub.Gecko.(*ast.Ident).Name].C = t.C
+				}
+				// If we've seen this typedef before, and it
+				// was an anonymous struct/union/class before
+				// too, use the old definition.
+				// TODO: it would be safer to only do this if
+				// we verify that the types are the same.
+				if (oldType != null && isStructUnionClass(oldType.Gecko)) {
+					t.Gecko = oldType.Gecko
+				}
 			}
 		}
-
-	case *dwarf.UcharType:
-		if t.Size != 1 {
+	} else if (_, ok10 = dtype.(*dwarf.UcharType); ok10) {
+		if (t.Size != 1) {
 			fatalf("%s: unexpected: %d-byte uchar type - %s", lineno(pos), t.Size, dtype)
 		}
 		t.Gecko = c.uint8
 		t.Align = 1
-
-	case *dwarf.UintType:
-		if dt.BitSize > 0 {
-			fatalf("%s: unexpected: %d-bit uint type - %s", lineno(pos), dt.BitSize, dtype)
+	} else if (dtUint, ok10 = dtype.(*dwarf.UintType); ok10) {
+		if (dtUint.BitSize > 0) {
+			fatalf("%s: unexpected: %d-bit uint type - %s", lineno(pos), dtUint.BitSize, dtype)
 		}
-
-		if t.Align = t.Size; t.Align >= c.ptrSize {
+		t.Align = t.Size
+		if (t.Align >= c.ptrSize) {
 			t.Align = c.ptrSize
 		}
-
-		switch t.Size {
-		default:
+		switch (t.Size) {
+		default: {
 			fatalf("%s: unexpected: %d-byte uint type - %s", lineno(pos), t.Size, dtype)
-		case 1:
+		}
+		case 1: {
 			t.Gecko = c.uint8
-		case 2:
+		}
+		case 2: {
 			t.Gecko = c.uint16
-		case 4:
+		}
+		case 4: {
 			t.Gecko = c.uint32
-		case 8:
+		}
+		case 8: {
 			t.Gecko = c.uint64
-		case 16:
+		}
+		case 16: {
 			t.Gecko = &ast.ArrayType{
 				Len: c.intExpr(t.Size),
 				Elt: c.uint8,
@@ -2894,80 +3262,98 @@ func (c *typeConv) loadType(dtype dwarf.Type, pos token.Pos, parent string) *Typ
 			// t.Align is the alignment of the Gecko type.
 			t.Align = 1
 		}
-
-	case *dwarf.VoidType:
+		}
+	} else if (_, ok10 = dtype.(*dwarf.VoidType); ok10) {
 		t.Gecko = c.goVoid
 		t.C.Set("void")
 		t.Align = 1
+	} else {
+		fatalf("%s: unexpected type: %s", lineno(pos), dtype)
 	}
-
-	switch dtype.(type) {
-	case *dwarf.AddrType, *dwarf.BoolType, *dwarf.CharType, *dwarf.ComplexType, *dwarf.IntType, *dwarf.FloatType, *dwarf.UcharType, *dwarf.UintType:
-		s := dtype.Common().Name
-		if s != "" {
-			if ss, ok := dwarfToName[s]; ok {
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var _, isAddrType = dtype.(*dwarf.AddrType)
+	var _, isBoolType = dtype.(*dwarf.BoolType)
+	var _, isCharType = dtype.(*dwarf.CharType)
+	var _, isComplexType = dtype.(*dwarf.ComplexType)
+	var _, isIntType2 = dtype.(*dwarf.IntType)
+	var _, isFloatType = dtype.(*dwarf.FloatType)
+	var _, isUcharType2 = dtype.(*dwarf.UcharType)
+	var _, isUintType3 = dtype.(*dwarf.UintType)
+	if (isAddrType || isBoolType || isCharType || isComplexType || isIntType2 || isFloatType || isUcharType2 || isUintType3) {
+		var s = dtype.Common().Name
+		if (s != "") {
+			var ss, ok = dwarfToName[s]
+			if (ok) {
 				s = ss
 			}
 			s = strings.ReplaceAll(s, " ", "")
-			name := c.Ident("_Ctype_" + s)
-			tt := *t
+			var name = c.Ident("_Ctype_" + s)
+			var tt = *t
 			typedef[name.Name] = &tt
-			if !*godefs {
+			if (!*godefs) {
 				t.Gecko = name
 			}
 		}
 	}
-
-	if t.Size < 0 {
+	if (t.Size < 0) {
 		// Unsized types are [0]byte, unless they're typedefs of other types
 		// or structs with tags.
 		// if so, use the name we've already defined.
 		t.Size = 0
-		switch dt := dtype.(type) {
-		case *dwarf.TypedefType:
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var dtStruct3: *dwarf.StructType
+		var ok12: boolean
+		if (_, ok12 = dtype.(*dwarf.TypedefType); ok12) {
 			// ok
-		case *dwarf.StructType:
-			if dt.StructName != "" {
-				break
+		} else if (dtStruct3, ok12 = dtype.(*dwarf.StructType); ok12) {
+			if (dtStruct3.StructName == "") {
+				t.Gecko = c.Opaque(0)
 			}
-			t.Gecko = c.Opaque(0)
-		default:
+		} else {
 			t.Gecko = c.Opaque(0)
 		}
-		if t.C.Empty() {
+		if (t.C.Empty()) {
 			t.C.Set("void")
 		}
 	}
-
-	if t.C.Empty() {
+	if (t.C.Empty()) {
 		fatalf("%s: internal error: did not create C name for %s", lineno(pos), dtype)
 	}
-
 	return t
 }
 
 // isStructUnionClass reports whether the type described by the Gecko syntax x
 // is a struct, union, or class with a tag.
-func isStructUnionClass(x ast.Expr) bool {
-	id, ok := x.(*ast.Ident)
-	if !ok {
+
+func isStructUnionClass(x: ast.Expr): boolean {
+	var id, ok = x.(*ast.Ident)
+	if (!ok) {
 		return false
 	}
-	name := id.Name
+	var name = id.Name
 	return strings.HasPrefix(name, "_Ctype_struct_") ||
-		strings.HasPrefix(name, "_Ctype_union_") ||
-		strings.HasPrefix(name, "_Ctype_class_")
+	strings.HasPrefix(name, "_Ctype_union_") ||
+	strings.HasPrefix(name, "_Ctype_class_")
 }
 
 // FuncArg returns a Gecko type with the same memory layout as
 // dtype when used as the type of a C function argument.
-func (c *typeConv) FuncArg(dtype dwarf.Type, pos token.Pos) *Type {
-	t := c.Type(unqual(dtype), pos)
-	switch dt := dtype.(type) {
-	case *dwarf.ArrayType:
+
+func (c: *TypeConv) FuncArg(dtype: dwarf.Type, pos: token.Pos): *Type {
+	var t = c.Type(unqual(dtype), pos)
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var dtTypedef3: *dwarf.TypedefType
+	var ok13: boolean
+	if (_, ok13 = dtype.(*dwarf.ArrayType); ok13) {
 		// Arrays are passed implicitly as pointers in C.
 		// In Gecko, we must be explicit.
-		tr := &TypeRepr{}
+		var tr = &TypeRepr{}
 		tr.Set("%s*", t.C)
 		return &Type{
 			Size:  c.ptrSize,
@@ -2975,62 +3361,70 @@ func (c *typeConv) FuncArg(dtype dwarf.Type, pos token.Pos) *Type {
 			Gecko:    &ast.StarExpr{X: t.Gecko},
 			C:     tr,
 		}
-	case *dwarf.TypedefType:
+	} else if (dtTypedef3, ok13 = dtype.(*dwarf.TypedefType); ok13) {
 		// C has much more relaxed rules than Gecko for
 		// implicit type conversions. When the parameter
 		// is type T defined as *X, simulate a little of the
 		// laxness of C by making the argument *X instead of T.
-		if ptr, ok := base(dt.Type).(*dwarf.PtrType); ok {
+		var ptr, ok = base(dtTypedef3.Type).(*dwarf.PtrType)
+		if (ok) {
 			// Unless the typedef happens to point to void* since
 			// Gecko has special rules around using unsafe.Pointer.
-			if _, void := base(ptr.Type).(*dwarf.VoidType); void {
-				break
-			}
-			// ...or the typedef is one in which we expect bad pointers.
-			// It will be a uintptr instead of *X.
-			if c.baseBadPointerTypedef(dt) {
-				break
-			}
-
-			t = c.Type(ptr, pos)
-			if t == nil {
-				return nil
-			}
-
-			// For a struct/union/class, remember the C spelling,
-			// in case it has __attribute__((unavailable)).
-			// See issue 2888.
-			if isStructUnionClass(t.Gecko) {
-				t.Typedef = dt.Name
+			// Migration note: the tip breaks out of the type switch
+			// in the void and bad-pointer cases; an else-if chain
+			// guards the rest instead.
+			var _, void = base(ptr.Type).(*dwarf.VoidType)
+			if (void) {
+			} else if (c.baseBadPointerTypedef(dtTypedef3)) {
+				// ...or the typedef is one in which we expect bad pointers.
+				// It will be a uintptr instead of *X.
+			} else {
+				t = c.Type(ptr, pos)
+				if (t == null) {
+					return null
+				}
+				// For a struct/union/class, remember the C spelling,
+				// in case it has __attribute__((unavailable)).
+				// See issue 2888.
+				if (isStructUnionClass(t.Gecko)) {
+					t.Typedef = dtTypedef3.Name
+				}
 			}
 		}
 	}
 	return t
 }
 
+export FuncArg
+
 // FuncType returns the Gecko type analogous to dtype.
 // There is no guarantee about matching memory layout.
-func (c *typeConv) FuncType(dtype *dwarf.FuncType, pos token.Pos) *FuncType {
-	p := make([]*Type, len(dtype.ParamType))
-	gp := make([]*ast.Field, len(dtype.ParamType))
-	for i, f := range dtype.ParamType {
+
+func (c: *TypeConv) FuncType(dtype: *dwarf.FuncType, pos: token.Pos): *FuncType {
+	var p = make([]*Type, len(dtype.ParamType))
+	var gp = make([]*ast.Field, len(dtype.ParamType))
+	var i: int
+	var f: dwarf.Type
+	for (i, f = range dtype.ParamType) {
 		// gcc's DWARF generator outputs a single DotDotDotType parameter for
 		// function pointers that specify no parameters (e.g. void
 		// (*__cgo_0)()). Treat this special case as void. This case is
 		// invalid according to ISO C anyway (i.e. void (*__cgo_1)(...) is not
 		// legal).
-		if _, ok := f.(*dwarf.DotDotDotType); ok && i == 0 {
-			p, gp = nil, nil
+		var _, ok = f.(*dwarf.DotDotDotType)
+		if (ok && i == 0) {
+			p, gp = null, null
 			break
 		}
 		p[i] = c.FuncArg(f, pos)
 		gp[i] = &ast.Field{Type: p[i].Gecko}
 	}
-	var r *Type
-	var gr []*ast.Field
-	if _, ok := base(dtype.ReturnType).(*dwarf.VoidType); ok {
+	var r: *Type
+	var gr: []*ast.Field
+	var _, ok = base(dtype.ReturnType).(*dwarf.VoidType)
+	if (ok) {
 		gr = []*ast.Field{{Type: c.goVoid}}
-	} else if dtype.ReturnType != nil {
+	} else if (dtype.ReturnType != null) {
 		r = c.Type(unqual(dtype.ReturnType), pos)
 		gr = []*ast.Field{{Type: r.Gecko}}
 	}
@@ -3044,21 +3438,30 @@ func (c *typeConv) FuncType(dtype *dwarf.FuncType, pos token.Pos) *FuncType {
 	}
 }
 
+export FuncType
+
 // Identifier
-func (c *typeConv) Ident(s string) *ast.Ident {
+
+func (c: *TypeConv) Ident(s: string): *ast.Ident {
 	return ast.NewIdent(s)
 }
 
+export Ident
+
 // Opaque type of n bytes.
-func (c *typeConv) Opaque(n int64) ast.Expr {
+
+func (c: *TypeConv) Opaque(n: int64): ast.Expr {
 	return &ast.ArrayType{
 		Len: c.intExpr(n),
 		Elt: c.byte,
 	}
 }
 
+export Opaque
+
 // Expr for integer n.
-func (c *typeConv) intExpr(n int64) ast.Expr {
+
+func (c: *TypeConv) intExpr(n: int64): ast.Expr {
 	return &ast.BasicLit{
 		Kind:  token.INT,
 		Value: strconv.FormatInt(n, 10),
@@ -3066,8 +3469,9 @@ func (c *typeConv) intExpr(n int64) ast.Expr {
 }
 
 // Add padding of given size to fld.
-func (c *typeConv) pad(fld []*ast.Field, sizes []int64, size int64) ([]*ast.Field, []int64) {
-	n := len(fld)
+
+func (c: *TypeConv) pad(fld: []*ast.Field, sizes: []int64, size: int64): (out: []*ast.Field, out2: []int64) {
+	var n = len(fld)
 	fld = fld[0 : n+1]
 	fld[n] = &ast.Field{Names: []*ast.Ident{c.Ident("_")}, Type: c.Opaque(size)}
 	sizes = sizes[0 : n+1]
@@ -3076,79 +3480,75 @@ func (c *typeConv) pad(fld []*ast.Field, sizes []int64, size int64) ([]*ast.Fiel
 }
 
 // Struct conversion: return Gecko and (gc) C syntax for type.
-func (c *typeConv) Struct(dt *dwarf.StructType, pos token.Pos) (expr *ast.StructType, csyntax string, align int64) {
+
+func (c: *TypeConv) Struct(dt: *dwarf.StructType, pos: token.Pos): (expr: *ast.StructType, csyntax: string, align: int64) {
 	// Minimum alignment for a struct is 1 byte.
 	align = 1
-
-	var buf strings.Builder
+	var buf: strings.Builder
 	buf.WriteString("struct {")
-	fld := make([]*ast.Field, 0, 2*len(dt.Field)+1) // enough for padding around every field
-	sizes := make([]int64, 0, 2*len(dt.Field)+1)
-	off := int64(0)
-
+	var fld = make([]*ast.Field, 0, 2*len(dt.Field)+1) // enough for padding around every field
+	var sizes = make([]int64, 0, 2*len(dt.Field)+1)
+	var off = int64(0)
 	// Rename struct fields that happen to be named Gecko keywords into
 	// _{keyword}. Create a map from C ident -> Gecko ident. The Gecko ident will
 	// be mangled. Any existing identifier that already has the same name on
 	// the C-side will cause the Gecko-mangled version to be prefixed with _.
 	// (e.g. in a struct with fields '_type' and 'type', the latter would be
 	// rendered as '__type' in Gecko).
-	ident := make(map[string]string)
-	used := make(map[string]bool)
-	for _, f := range dt.Field {
+	var ident = make(map[string]string)
+	var used = make(map[string]boolean)
+	var f: *dwarf.StructField
+	for (_, f = range dt.Field) {
 		ident[f.Name] = f.Name
 		used[f.Name] = true
 	}
-
-	if !*godefs {
-		for cid, goid := range ident {
-			if token.Lookup(goid).IsKeyword() {
+	if (!*godefs) {
+		var cid: string
+		var goid: string
+		for (cid, goid = range ident) {
+			if (token.Lookup(goid).IsKeyword()) {
 				// Avoid keyword
 				goid = "_" + goid
-
 				// Also avoid existing fields
-				for _, exist := used[goid]; exist; _, exist = used[goid] {
+				var _, exist = used[goid]
+				for (; exist; _, exist = used[goid]) {
 					goid = "_" + goid
 				}
-
 				used[goid] = true
 				ident[cid] = goid
 			}
 		}
 	}
-
-	anon := 0
-	for _, f := range dt.Field {
-		name := f.Name
-		ft := f.Type
-
+	var anon = 0
+	for (_, f = range dt.Field) {
+		var name = f.Name
+		var ft = f.Type
 		// In godefs mode, if this field is a C11
 		// anonymous union then treat the first field in the
 		// union as the field in the struct. This handles
 		// cases like the glibc <sys/resource.h> file; see
 		// issue 6677.
-		if *godefs {
-			if st, ok := f.Type.(*dwarf.StructType); ok && name == "" && st.Kind == "union" && len(st.Field) > 0 && !used[st.Field[0].Name] {
+		if (*godefs) {
+			var st, ok = f.Type.(*dwarf.StructType)
+			if (ok && name == "" && st.Kind == "union" && len(st.Field) > 0 && !used[st.Field[0].Name]) {
 				name = st.Field[0].Name
 				ident[name] = name
 				ft = st.Field[0].Type
 			}
 		}
-
 		// TODO: Handle fields that are anonymous structs by
 		// promoting the fields of the inner struct.
-
-		t := c.Type(ft, pos)
-		tgo := t.Gecko
-		size := t.Size
-		talign := t.Align
-		if f.BitOffset > 0 || f.BitSize > 0 {
+		var t = c.Type(ft, pos)
+		var tgo = t.Gecko
+		var size = t.Size
+		var talign = t.Align
+		if (f.BitOffset > 0 || f.BitSize > 0) {
 			// The layout of bitfields is implementation defined,
 			// so we don't know how they correspond to Gecko fields
 			// even if they are aligned at byte boundaries.
 			continue
 		}
-
-		if talign > 0 && f.ByteOffset%talign != 0 {
+		if (talign > 0 && f.ByteOffset%talign != 0) {
 			// Drop misaligned fields, the same way we drop integer bit fields.
 			// The goal is to make available what can be made available.
 			// Otherwise one bad and unneeded field in an otherwise okay struct
@@ -3156,23 +3556,20 @@ func (c *typeConv) Struct(dt *dwarf.StructType, pos token.Pos) (expr *ast.Struct
 			// structs are in system headers that cannot be corrected.
 			continue
 		}
-
 		// Round off up to talign, assumed to be a power of 2.
-		origOff := off
+		var origOff = off
 		off = (off + talign - 1) &^ (talign - 1)
-
-		if f.ByteOffset > off {
+		if (f.ByteOffset > off) {
 			fld, sizes = c.pad(fld, sizes, f.ByteOffset-origOff)
 			off = f.ByteOffset
 		}
-		if f.ByteOffset < off {
+		if (f.ByteOffset < off) {
 			// Drop a packed field that we can't represent.
 			continue
 		}
-
-		n := len(fld)
+		var n = len(fld)
 		fld = fld[0 : n+1]
-		if name == "" {
+		if (name == "") {
 			name = fmt.Sprintf("anon%d", anon)
 			anon++
 			ident[name] = name
@@ -3185,81 +3582,95 @@ func (c *typeConv) Struct(dt *dwarf.StructType, pos token.Pos) (expr *ast.Struct
 		buf.WriteString(" ")
 		buf.WriteString(name)
 		buf.WriteString("; ")
-		if talign > align {
+		if (talign > align) {
 			align = talign
 		}
 	}
-	if off < dt.ByteSize {
+	if (*genBinding && len(sizes) > 0 && sizes[len(sizes)-1] > 0 && (off+align-1)&^(align-1) == dt.ByteSize) {
+		// In -gen-binding mode, omit trailing padding when Gecko's struct
+		// alignment already rounds the size up to dt.ByteSize, avoiding
+		// synthetic `_ [N]byte` fields that ABI layout treats as byte arrays.
+		off = dt.ByteSize
+	} else if (off < dt.ByteSize) {
 		fld, sizes = c.pad(fld, sizes, dt.ByteSize-off)
 		off = dt.ByteSize
 	}
-
 	// If the last field in a non-zero-sized struct is zero-sized
 	// the compiler is going to pad it by one (see issue 9401).
 	// We can't permit that, because then the size of the Gecko
 	// struct will not be the same as the size of the C struct.
 	// Our only option in such a case is to remove the field,
 	// which means that it cannot be referenced from Gecko.
-	for off > 0 && sizes[len(sizes)-1] == 0 {
-		n := len(sizes)
+	for (off > 0 && sizes[len(sizes)-1] == 0) {
+		var n = len(sizes)
 		fld = fld[0 : n-1]
 		sizes = sizes[0 : n-1]
 	}
-
-	if off != dt.ByteSize {
+	if (off != dt.ByteSize) {
 		fatalf("%s: struct size calculation error off=%d bytesize=%d", lineno(pos), off, dt.ByteSize)
 	}
 	buf.WriteString("}")
 	csyntax = buf.String()
-
-	if *godefs {
+	if (*godefs) {
 		godefsFields(fld)
 	}
 	expr = &ast.StructType{Fields: &ast.FieldList{List: fld}}
 	return
 }
 
+export Struct
+
 // dwarfHasPointer reports whether the DWARF type dt contains a pointer.
-func (c *typeConv) dwarfHasPointer(dt dwarf.Type, pos token.Pos) bool {
-	switch dt := dt.(type) {
-	default:
-		fatalf("%s: unexpected type: %s", lineno(pos), dt)
+
+func (c: *TypeConv) dwarfHasPointer(dt: dwarf.Type, pos: token.Pos): boolean {
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var _, isAddrType2 = dt.(*dwarf.AddrType)
+	var _, isBoolType2 = dt.(*dwarf.BoolType)
+	var _, isCharType2 = dt.(*dwarf.CharType)
+	var _, isEnumType = dt.(*dwarf.EnumType)
+	var _, isFloatType2 = dt.(*dwarf.FloatType)
+	var _, isComplexType2 = dt.(*dwarf.ComplexType)
+	var _, isFuncType3 = dt.(*dwarf.FuncType)
+	var _, isIntType3 = dt.(*dwarf.IntType)
+	var _, isUcharType3 = dt.(*dwarf.UcharType)
+	var _, isUintType4 = dt.(*dwarf.UintType)
+	var _, isVoidType = dt.(*dwarf.VoidType)
+	var dtArray3: *dwarf.ArrayType
+	var dtQual3: *dwarf.QualType
+	var dtStruct4: *dwarf.StructType
+	var dtTypedef4: *dwarf.TypedefType
+	var ok14: boolean
+	if (isAddrType2 || isBoolType2 || isCharType2 || isEnumType || isFloatType2 || isComplexType2 || isFuncType3 || isIntType3 || isUcharType3 || isUintType4 || isVoidType) {
 		return false
-
-	case *dwarf.AddrType, *dwarf.BoolType, *dwarf.CharType, *dwarf.EnumType,
-		*dwarf.FloatType, *dwarf.ComplexType, *dwarf.FuncType,
-		*dwarf.IntType, *dwarf.UcharType, *dwarf.UintType, *dwarf.VoidType:
-
-		return false
-
-	case *dwarf.ArrayType:
-		return c.dwarfHasPointer(dt.Type, pos)
-
-	case *dwarf.PtrType:
+	} else if (dtArray3, ok14 = dt.(*dwarf.ArrayType); ok14) {
+		return c.dwarfHasPointer(dtArray3.Type, pos)
+	} else if (_, ok14 = dt.(*dwarf.PtrType); ok14) {
 		return true
-
-	case *dwarf.QualType:
-		return c.dwarfHasPointer(dt.Type, pos)
-
-	case *dwarf.StructType:
-		return slices.ContainsFunc(dt.Field, func(f *dwarf.StructField) bool {
+	} else if (dtQual3, ok14 = dt.(*dwarf.QualType); ok14) {
+		return c.dwarfHasPointer(dtQual3.Type, pos)
+	} else if (dtStruct4, ok14 = dt.(*dwarf.StructType); ok14) {
+		return slices.ContainsFunc(dtStruct4.Field, func(f: *dwarf.StructField): boolean {
 			return c.dwarfHasPointer(f.Type, pos)
 		})
-
-	case *dwarf.TypedefType:
-		if dt.Name == "_GoString_" || dt.Name == "_GoBytes_" {
+	} else if (dtTypedef4, ok14 = dt.(*dwarf.TypedefType); ok14) {
+		if (dtTypedef4.Name == "_GoString_" || dtTypedef4.Name == "_GoBytes_") {
 			return true
 		}
-		return c.dwarfHasPointer(dt.Type, pos)
+		return c.dwarfHasPointer(dtTypedef4.Type, pos)
+	} else {
+		fatalf("%s: unexpected type: %s", lineno(pos), dt)
+		return false
 	}
 }
 
-func upper(s string) string {
-	if s == "" {
+func upper(s: string): string {
+	if (s == "") {
 		return ""
 	}
-	r, size := utf8.DecodeRuneInString(s)
-	if r == '_' {
+	var r, size = utf8.DecodeRuneInString(s)
+	if (r == '_') {
 		return "X" + s
 	}
 	return string(unicode.ToUpper(r)) + s[size:]
@@ -3269,40 +3680,49 @@ func upper(s string) string {
 // It strips leading common prefixes (like tv_ in tv_sec, tv_usec)
 // converts names to upper case, and rewrites _ into Pad_godefs_n,
 // so that all fields are exported.
-func godefsFields(fld []*ast.Field) {
-	prefix := fieldPrefix(fld)
 
+func godefsFields(fld: []*ast.Field) {
+	var prefix = fieldPrefix(fld)
 	// Issue 48396: check for duplicate field names.
-	if prefix != "" {
-		names := make(map[string]bool)
-	fldLoop:
-		for _, f := range fld {
-			for _, n := range f.Names {
-				name := n.Name
-				if name == "_" {
+	if (prefix != "") {
+		var names = make(map[string]boolean)
+		// Migration note: the labeled break has no native Gecko
+		// spelling, so a flag stops the outer loop instead.
+		var fldConflict = false
+		var f: *ast.Field
+		for (_, f = range fld) {
+			if (fldConflict) {
+				break
+			}
+			var n: *ast.Ident
+			for (_, n = range f.Names) {
+				var name = n.Name
+				if (name == "_") {
 					continue
 				}
-				if name != prefix {
+				if (name != prefix) {
 					name = strings.TrimPrefix(n.Name, prefix)
 				}
 				name = upper(name)
-				if names[name] {
+				if (names[name]) {
 					// Field name conflict: don't remove prefix.
 					prefix = ""
-					break fldLoop
+					fldConflict = true
+					break
 				}
 				names[name] = true
 			}
 		}
 	}
-
-	npad := 0
-	for _, f := range fld {
-		for _, n := range f.Names {
-			if n.Name != prefix {
+	var npad = 0
+	var f: *ast.Field
+	for (_, f = range fld) {
+		var n: *ast.Ident
+		for (_, n = range f.Names) {
+			if (n.Name != prefix) {
 				n.Name = strings.TrimPrefix(n.Name, prefix)
 			}
-			if n.Name == "_" {
+			if (n.Name == "_") {
 				// Use exported name instead.
 				n.Name = "Pad_cgo_" + strconv.Itoa(npad)
 				npad++
@@ -3318,10 +3738,13 @@ func godefsFields(fld []*ast.Field) {
 // people are used to seeing in C. For generated Gecko code, such as
 // package syscall's data structures, we drop a common prefix
 // (so sec, usec, which will get turned into Sec, Usec for exporting).
-func fieldPrefix(fld []*ast.Field) string {
-	prefix := ""
-	for _, f := range fld {
-		for _, n := range f.Names {
+
+func fieldPrefix(fld: []*ast.Field): string {
+	var prefix = ""
+	var f: *ast.Field
+	for (_, f = range fld) {
+		var n: *ast.Ident
+		for (_, n = range f.Names) {
 			// Ignore field names that don't have the prefix we're
 			// looking for. It is common in C headers to have fields
 			// named, say, _pad in an otherwise prefixed header.
@@ -3330,16 +3753,16 @@ func fieldPrefix(fld []*ast.Field) string {
 			// The check for "orig_" here handles orig_eax in the
 			// x86 ptrace register sets, which otherwise have all fields
 			// with reg_ prefixes.
-			if strings.HasPrefix(n.Name, "orig_") || strings.HasPrefix(n.Name, "_") {
+			if (strings.HasPrefix(n.Name, "orig_") || strings.HasPrefix(n.Name, "_")) {
 				continue
 			}
-			i := strings.Index(n.Name, "_")
-			if i < 0 {
+			var i = strings.Index(n.Name, "_")
+			if (i < 0) {
 				continue
 			}
-			if prefix == "" {
+			if (prefix == "") {
 				prefix = n.Name[:i+1]
-			} else if prefix != n.Name[:i+1] {
+			} else if (prefix != n.Name[:i+1]) {
 				return ""
 			}
 		}
@@ -3349,8 +3772,9 @@ func fieldPrefix(fld []*ast.Field) string {
 
 // anonymousStructTypedef reports whether dt is a C typedef for an anonymous
 // struct.
-func (c *typeConv) anonymousStructTypedef(dt *dwarf.TypedefType) bool {
-	st, ok := dt.Type.(*dwarf.StructType)
+
+func (c: *TypeConv) anonymousStructTypedef(dt: *dwarf.TypedefType): boolean {
+	var st, ok = dt.Type.(*dwarf.StructType)
 	return ok && st.StructName == ""
 }
 
@@ -3360,28 +3784,32 @@ func (c *typeConv) anonymousStructTypedef(dt *dwarf.TypedefType) bool {
 // TODO: Currently our best solution is to find these manually and list them as
 // they come up. A better solution is desired.
 // Note: DEPRECATED. There is now a better solution. Search for incomplete in this file.
-func (c *typeConv) badPointerTypedef(dt *dwarf.TypedefType) bool {
-	if c.badCFType(dt) {
+
+func (c: *TypeConv) badPointerTypedef(dt: *dwarf.TypedefType): boolean {
+	if (c.badCFType(dt)) {
 		return true
 	}
-	if c.badJNI(dt) {
+	if (c.badJNI(dt)) {
 		return true
 	}
-	if c.badEGLType(dt) {
+	if (c.badEGLType(dt)) {
 		return true
 	}
 	return false
 }
 
 // badVoidPointerTypedef is like badPointerTypeDef, but for "void *" typedefs that should be _cgopackage.Incomplete.
-func (c *typeConv) badVoidPointerTypedef(dt *dwarf.TypedefType) bool {
+
+func (c: *TypeConv) badVoidPointerTypedef(dt: *dwarf.TypedefType): boolean {
 	// Match the Windows HANDLE type (#42018).
-	if gkos != "windows" || dt.Name != "HANDLE" {
+	if (gkos != "windows" || dt.Name != "HANDLE") {
 		return false
 	}
 	// Check that the typedef is "typedef void *<name>".
-	if ptr, ok := dt.Type.(*dwarf.PtrType); ok {
-		if _, ok := ptr.Type.(*dwarf.VoidType); ok {
+	var ptr, ok = dt.Type.(*dwarf.PtrType)
+	if (ok) {
+		var _, ok = ptr.Type.(*dwarf.VoidType)
+		if (ok) {
 			return true
 		}
 	}
@@ -3389,7 +3817,8 @@ func (c *typeConv) badVoidPointerTypedef(dt *dwarf.TypedefType) bool {
 }
 
 // badStructPointerTypedef is like badVoidPointerTypedef but for structs.
-func (c *typeConv) badStructPointerTypedef(name string, dt *dwarf.StructType) bool {
+
+func (c: *TypeConv) badStructPointerTypedef(name: string, dt: *dwarf.StructType): boolean {
 	// Windows handle types can all potentially contain non-pointers.
 	// badVoidPointerTypedef handles the "void *" HANDLE type, but other
 	// handles are defined as
@@ -3400,16 +3829,17 @@ func (c *typeConv) badStructPointerTypedef(name string, dt *dwarf.StructType) bo
 	// the Windows ntdef.h header,
 	//
 	// https://github.com/tpn/winsdk-10/blob/master/Include/10.0.16299.0/shared/ntdef.h#L779
-	if gkos != "windows" {
+	if (gkos != "windows") {
 		return false
 	}
-	if len(dt.Field) != 1 {
+	if (len(dt.Field) != 1) {
 		return false
 	}
-	if dt.StructName != name+"__" {
+	if (dt.StructName != name+"__") {
 		return false
 	}
-	if f := dt.Field[0]; f.Name != "unused" || f.Type.Common().Name != "int" {
+	var f = dt.Field[0]
+	if (f.Name != "unused" || f.Type.Common().Name != "int") {
 		return false
 	}
 	return true
@@ -3417,9 +3847,11 @@ func (c *typeConv) badStructPointerTypedef(name string, dt *dwarf.StructType) bo
 
 // baseBadPointerTypedef reports whether the base of a chain of typedefs is a bad typedef
 // as badPointerTypedef reports.
-func (c *typeConv) baseBadPointerTypedef(dt *dwarf.TypedefType) bool {
-	for {
-		if t, ok := dt.Type.(*dwarf.TypedefType); ok {
+
+func (c: *TypeConv) baseBadPointerTypedef(dt: *dwarf.TypedefType): boolean {
+	for () {
+		var t, ok = dt.Type.(*dwarf.TypedefType)
+		if (ok) {
 			dt = t
 			continue
 		}
@@ -3428,7 +3860,7 @@ func (c *typeConv) baseBadPointerTypedef(dt *dwarf.TypedefType) bool {
 	return c.badPointerTypedef(dt)
 }
 
-func (c *typeConv) badCFType(dt *dwarf.TypedefType) bool {
+func (c: *TypeConv) badCFType(dt: *dwarf.TypedefType): boolean {
 	// The real bad types are CFNumberRef and CFDateRef.
 	// Sometimes non-pointers are stored in these types.
 	// CFTypeRef is a supertype of those, so it can have bad pointers in it as well.
@@ -3436,21 +3868,22 @@ func (c *typeConv) badCFType(dt *dwarf.TypedefType) bool {
 	// We identify the correct set of types as those ending in Ref and for which
 	// there exists a corresponding GetTypeID function.
 	// See comment below for details about the bad pointers.
-	if gkos != "darwin" && gkos != "ios" {
+	if (gkos != "darwin" && gkos != "ios") {
 		return false
 	}
-	s := dt.Name
-	if !strings.HasSuffix(s, "Ref") {
+	var s = dt.Name
+	if (!strings.HasSuffix(s, "Ref")) {
 		return false
 	}
 	s = s[:len(s)-3]
-	if s == "CFType" {
+	if (s == "CFType") {
 		return true
 	}
-	if c.getTypeIDs[s] {
+	if (c.getTypeIDs[s]) {
 		return true
 	}
-	if i := strings.Index(s, "Mutable"); i >= 0 && c.getTypeIDs[s[:i]+s[i+7:]] {
+	var i = strings.Index(s, "Mutable")
+	if (i >= 0 && c.getTypeIDs[s[:i]+s[i+7:]]) {
 		// Mutable and immutable variants share a type ID.
 		return true
 	}
@@ -3492,30 +3925,29 @@ enum {
 };
 */
 
-func (c *typeConv) badJNI(dt *dwarf.TypedefType) bool {
+func (c: *TypeConv) badJNI(dt: *dwarf.TypedefType): boolean {
 	// In Dalvik and ART, the jobject type in the JNI interface of the JVM has the
 	// property that it is sometimes (always?) a small integer instead of a real pointer.
 	// Note: although only the android JVMs are bad in this respect, we declare the JNI types
 	// bad regardless of platform, so the same Gecko code compiles on both android and non-android.
-	if parent, ok := jniTypes[dt.Name]; ok {
+	var parent, ok = jniTypes[dt.Name]
+	if (ok) {
 		// Try to make sure we're talking about a JNI type, not just some random user's
 		// type that happens to use the same name.
 		// C doesn't have the notion of a package, so it's hard to be certain.
-
 		// Walk up to jobject, checking each typedef on the way.
-		w := dt
-		for parent != "" {
-			t, ok := w.Type.(*dwarf.TypedefType)
-			if !ok || t.Name != parent {
+		var w = dt
+		for (parent != "") {
+			var t, ok = w.Type.(*dwarf.TypedefType)
+			if (!ok || t.Name != parent) {
 				return false
 			}
 			w = t
 			parent, ok = jniTypes[w.Name]
-			if !ok {
+			if (!ok) {
 				return false
 			}
 		}
-
 		// Check that the typedef is either:
 		// 1:
 		//     	struct _jobject;
@@ -3525,21 +3957,28 @@ func (c *typeConv) badJNI(dt *dwarf.TypedefType) bool {
 		//     	typedef _jobject* jobject;
 		// 3: (in NDK16 in C)
 		//     	typedef void* jobject;
-		if ptr, ok := w.Type.(*dwarf.PtrType); ok {
-			switch v := ptr.Type.(type) {
-			case *dwarf.VoidType:
+		var ptr, ok = w.Type.(*dwarf.PtrType)
+		if (ok) {
+			// Migration note: type switch has no native Gecko spelling;
+			// rewritten as type assertions in the same order, with the
+			// asserted variable declared per case.
+			var vStruct: *dwarf.StructType
+			var ok15: boolean
+			if (_, ok15 = ptr.Type.(*dwarf.VoidType); ok15) {
 				return true
-			case *dwarf.StructType:
-				if v.StructName == "_jobject" && len(v.Field) == 0 {
-					switch v.Kind {
-					case "struct":
-						if v.Incomplete {
+			} else if (vStruct, ok15 = ptr.Type.(*dwarf.StructType); ok15) {
+				if (vStruct.StructName == "_jobject" && len(vStruct.Field) == 0) {
+					switch (vStruct.Kind) {
+					case "struct": {
+						if (vStruct.Incomplete) {
 							return true
 						}
-					case "class":
-						if !v.Incomplete {
+					}
+					case "class": {
+						if (!vStruct.Incomplete) {
 							return true
 						}
+					}
 					}
 				}
 			}
@@ -3548,13 +3987,15 @@ func (c *typeConv) badJNI(dt *dwarf.TypedefType) bool {
 	return false
 }
 
-func (c *typeConv) badEGLType(dt *dwarf.TypedefType) bool {
-	if dt.Name != "EGLDisplay" && dt.Name != "EGLConfig" {
+func (c: *TypeConv) badEGLType(dt: *dwarf.TypedefType): boolean {
+	if (dt.Name != "EGLDisplay" && dt.Name != "EGLConfig") {
 		return false
 	}
 	// Check that the typedef is "typedef void *<name>".
-	if ptr, ok := dt.Type.(*dwarf.PtrType); ok {
-		if _, ok := ptr.Type.(*dwarf.VoidType); ok {
+	var ptr, ok = dt.Type.(*dwarf.PtrType)
+	if (ok) {
+		var _, ok = ptr.Type.(*dwarf.VoidType)
+		if (ok) {
 			return true
 		}
 	}
@@ -3579,4 +4020,63 @@ var jniTypes = map[string]string{
 	"jdoubleArray":  "jarray",
 	"jobjectArray":  "jarray",
 	"jweak":         "jobject",
+}
+
+func (c: *TypeConv) unionFloatArray(dt: *dwarf.StructType, size: int64): (out: ast.Expr, off: int64) {
+	var hasFloat32 = false
+	var hasFloat64 = false
+	var hasNonFloat = false
+	var walk: func(t: dwarf.Type)
+	walk = func(t: dwarf.Type) {
+		if (hasNonFloat) {
+			return
+		}
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var xFloat: *dwarf.FloatType
+		var xArray: *dwarf.ArrayType
+		var xStruct: *dwarf.StructType
+		var ok16: boolean
+		if (xFloat, ok16 = base(t).(*dwarf.FloatType); ok16) {
+			switch (xFloat.ByteSize) {
+			case 4: {
+				hasFloat32 = true
+			}
+			case 8: {
+				hasFloat64 = true
+			}
+			default: {
+				hasNonFloat = true
+			}
+			}
+		} else if (xArray, ok16 = base(t).(*dwarf.ArrayType); ok16) {
+			walk(xArray.Type)
+		} else if (xStruct, ok16 = base(t).(*dwarf.StructType); ok16) {
+			if (len(xStruct.Field) == 0) {
+				hasNonFloat = true
+				return
+			}
+			var f: *dwarf.StructField
+			for (_, f = range xStruct.Field) {
+				walk(f.Type)
+			}
+		} else {
+			hasNonFloat = true
+		}
+	}
+	walk(dt)
+	if (hasNonFloat || (!hasFloat32 && !hasFloat64)) {
+		return null, 1
+	}
+	if (hasFloat32 && !hasFloat64 && size%4 == 0 && size <= 16) {
+		return &ast.ArrayType{Len: c.intExpr(size / 4), Elt: c.float32}, 4
+	}
+	if (hasFloat64 && !hasFloat32 && size%8 == 0 && size <= 32) {
+		return &ast.ArrayType{Len: c.intExpr(size / 8), Elt: c.float64}, 8
+	}
+	if (gkarch == "amd64" && gkos != "windows" && size%8 == 0 && size <= 16) {
+		return &ast.ArrayType{Len: c.intExpr(size / 8), Elt: c.float64}, 8
+	}
+	return null, 1
 }

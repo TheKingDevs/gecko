@@ -1,0 +1,689 @@
+// Copyright 2026 The Gecko Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import bytes from "bytes"
+import fmt from "fmt"
+import ast from "go/ast"
+import format from "go/format"
+import parser from "go/parser"
+import token from "go/token"
+import io from "io"
+import maps from "maps"
+import slices from "slices"
+import strconv from "strconv"
+import strings from "strings"
+
+// GenBindingFile is an input file for -gen-binding.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported genBindingFile type, as before the migration.
+
+interface GenBindingFile {
+	src: []byte
+	srcDir: string
+	ast: *ast.File // parsed with comments
+	pragmas: []CgoPragma
+	// importsC reports whether the file imports "C". The generated binding
+		// file replaces the files that do; the others stay in the package.
+	importsC: boolean
+	// userDecls maps the Gecko names declared in the file to the source text
+		// of their declarations (with their doc comments), or to "" if a
+		// declaration cannot be kept on its own. Methods are keyed by "T.Name".
+	userDecls: map[string]string
+	userPos: map[string]token.Pos
+	valueRecv: map[string]boolean // methods declared with a non-pointer receiver
+}
+
+// isAnonCtype reports whether name is the _Ctype_ name cgo invents for an
+// untagged C struct, union, or class, such as _Ctype_struct___0. Such names
+// do not name C types, so they are never bound by //cgo:type pragmas.
+
+func isAnonCtype(name: string): boolean {
+	var prefix: string
+	for (_, prefix = range []string{"_Ctype_struct___", "_Ctype_union___", "_Ctype_class___"}) {
+		var n, ok = strings.CutPrefix(name, prefix)
+		if (ok && n != "" && strings.Trim(n, "0123456789") == "") {
+			return true
+		}
+	}
+	return false
+}
+
+func exprUsesIdent(expr: ast.Expr, name: string): boolean {
+	var found = false
+	ast.Inspect(expr, func(n: ast.Node): boolean {
+		if (found)  {
+			return false
+		}
+		var id, ok = n.(*ast.Ident)
+		if (ok && id.Name == name)  {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// genBindingImportsC reports whether the Gecko source src imports "C". The
+// input files of -gen-binding that do not are read only for the Go
+// declarations they provide.
+
+func genBindingImportsC(input: string, src: []byte): boolean {
+	var file, err = parser.ParseFile(token.NewFileSet(), input, src, parser.ImportsOnly)
+	return err != null || hasImportCFile(file) // let ParseGo report errors
+}
+
+// useGenBindingPragmas prepares f for -gen-binding: the //cgo: pragmas in
+// the file, not its C.name references, say which C declarations to bind.
+// It replaces the names collected by ParseGo with the C names the pragmas
+// refer to, so that they (and the C types they depend on) are looked up in
+// the C headers.
+
+func (f: *File) useGenBindingPragmas(input: string, origDir: string, src: []byte) {
+	var file, err = parser.ParseFile(fset, input, src, parser.SkipObjectResolution|parser.ParseComments)
+	if (err != null) {
+		fatalf("%s", err)
+	}
+	var g = &GenBindingFile{
+		src:       src,
+		srcDir:    origDir,
+		ast:       file,
+		pragmas:   parseCgoPragmas(fset, file),
+		importsC:  hasImportCFile(file),
+		userDecls: make(map[string]string),
+		userPos:   make(map[string]token.Pos),
+		valueRecv: make(map[string]boolean),
+	}
+	f.gen = g
+	var text = func(n: ast.Node): string {
+		return string(src[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])
+	}
+	// withDoc returns decl preceded by its doc comment, without any
+	// //cgo: pragmas in it: the output lists those separately.
+	var withDoc = func(doc: *ast.CommentGroup, decl: string): string {
+		if (doc == null)  {
+			return decl
+		}
+		var b: strings.Builder
+		var c: *ast.Comment
+		for (_, c = range doc.List) {
+			if (!isCgoPragmaComment(c.Text))  {
+				b.WriteString(c.Text + "\n")
+			}
+		}
+		return b.String() + decl
+	}
+	var declare = func(name: string, decl: string, pos: token.Pos) {
+		g.userDecls[name] = decl
+		g.userPos[name] = pos
+	}
+	var decl: ast.Decl
+	for (_, decl = range file.Decls) {
+		// Migration note: type switch has no native Gecko spelling;
+		// rewritten as type assertions in the same order, with the
+		// asserted variable declared per case.
+		var ok: boolean
+		var d: *ast.FuncDecl
+		var d2: *ast.GenDecl
+		if (d, ok = decl.(*ast.FuncDecl); ok) {
+			var name = d.Name.Name
+			if (d.Recv != null) {
+				// A method, possibly of a //cgo:dynload type.
+				if (len(d.Recv.List) != 1) {
+					continue
+				}
+				var recv = d.Recv.List[0].Type
+				var star, isPtr = recv.(*ast.StarExpr)
+				if (isPtr) {
+					recv = star.X
+				}
+				var id, ok = recv.(*ast.Ident)
+				if (!ok) {
+					continue
+				}
+				name = id.Name + "." + name
+				g.valueRecv[name] = !isPtr
+			}
+			if (d.Body != null) {
+				declare(name, "", d.Pos())
+			} else {
+				declare(name, withDoc(d.Doc, text(d)), d.Pos())
+			}
+		} else if (d2, ok = decl.(*ast.GenDecl); ok) {
+			var spec: ast.Spec
+			for (_, spec = range d2.Specs) {
+				var doc: *ast.CommentGroup
+				if (!d2.Lparen.IsValid()) {
+					doc = d2.Doc
+				}
+				// Migration note: type switch has no native Gecko spelling;
+				// rewritten as type assertions in the same order, with the
+				// asserted variable declared per case.
+				var ok2: boolean
+				var s: *ast.TypeSpec
+				var s2: *ast.ValueSpec
+				if (s, ok2 = spec.(*ast.TypeSpec); ok2) {
+					if (s.Doc != null) {
+						doc = s.Doc
+					}
+					declare(s.Name.Name, withDoc(doc, "type "+text(s)), s.Pos())
+				} else if (s2, ok2 = spec.(*ast.ValueSpec); ok2) {
+					if (s2.Doc != null) {
+						doc = s2.Doc
+					}
+					var invalidConst = d2.Tok == token.CONST && (len(s2.Values) == 0 || slices.ContainsFunc(s2.Values, func(e: ast.Expr): boolean { return exprUsesIdent(e, "iota") }))
+					var id: *ast.Ident
+					for (_, id = range s2.Names) {
+						if (len(s2.Names) != 1 || invalidConst) {
+							declare(id.Name, "", s2.Pos())
+						} else {
+							declare(id.Name, withDoc(doc, d2.Tok.String()+" "+text(s2)), s2.Pos())
+						}
+					}
+				}
+			}
+		}
+	}
+	f.Ref = null
+	f.Calls = null
+	f.Name = make(map[string]*Name)
+	f.NamePos = make(map[*Name]token.Pos)
+	var pr: CgoPragma
+	for (_, pr = range g.pragmas) {
+		if (pr.Kind == "dynload") {
+			continue
+		}
+		if (f.Name[pr.CName] == null) {
+			var n = &Name{Gecko: pr.CName, C: cname(pr.CName)}
+			f.Name[pr.CName] = n
+			f.NamePos[n] = pr.TokPos
+		}
+	}
+}
+
+// writeBinding writes the Gecko binding file generated for the -gen-binding
+// input files to w: their C preambles and pragmas, the Gecko declarations the
+// pragmas name, and //cgo:type pragmas and declarations for the C types
+// those declarations depend on.
+
+func (p: *Package) writeBinding(w: io.Writer) {
+	// Merge the pragmas and declarations of the input files.
+	var pkgName = p.genFiles[0].gen.ast.Name
+	// The output replaces the files that import "C", so it keeps the
+	// declarations in them. The other files stay in the package next to
+	// the output: their declarations are left alone (not generated or
+	// copied), and the names invented for C types avoid them.
+	var allPragmas: []CgoPragma
+	var userDecls = make(map[string]string)
+	var userPos = make(map[string]token.Pos)
+	var valueRecv = make(map[string]boolean)
+	var declaredTwice = make(map[string]boolean)
+	var otherDecls = make(map[string]boolean) // declared in files without import "C"
+	var f: *File
+	for (_, f = range p.genFiles) {
+		var g = f.gen
+		if (g.ast.Name.Name != pkgName.Name) {
+			error_(g.ast.Name.Pos(), "-gen-binding: package %s; expected package %s", g.ast.Name.Name, pkgName.Name)
+		}
+		allPragmas = append(allPragmas, g.pragmas...)
+		var name: string
+		var decl: string
+		for (name, decl = range g.userDecls) {
+			var _, ok = userDecls[name]
+			if (ok) {
+				declaredTwice[name] = true
+			}
+			userDecls[name] = decl
+			userPos[name] = g.userPos[name]
+			valueRecv[name] = g.valueRecv[name]
+			otherDecls[name] = !g.importsC
+		}
+	}
+	// declKey returns the key of pr's Gecko declaration in userDecls.
+	var declKey = func(pr: CgoPragma): string {
+		if (pr.RecvType != "")  {
+			return pr.RecvType + "." + pr.GoName
+		}
+		return pr.GoName
+	}
+	// Check that no Gecko or C. name is bound twice, that method pragmas
+	// name //cgo:dynload types, and that the declarations the input
+	// provides can be kept as written.
+	var dynloadTypes = make(map[string]boolean)
+	var pr: CgoPragma
+	for (_, pr = range allPragmas) {
+		if (pr.Kind == "dynload") {
+			dynloadTypes[pr.GoName] = true
+		}
+	}
+	var boundGo = make(map[string]boolean)
+	var boundC = make(map[string]boolean)
+	for (_, pr = range allPragmas) {
+		var key = declKey(pr)
+		if (pr.RecvType != "" && !dynloadTypes[pr.RecvType]) {
+			error_(pr.TokPos, "//cgo:%s %s: %s is not declared with //cgo:dynload", pr.Kind, key, pr.RecvType)
+		}
+		if (pr.BindC) {
+			if (boundC[pr.CName]) {
+				error_(pr.TokPos, "C.%s is bound by more than one //cgo: pragma", pr.CName)
+			}
+			boundC[pr.CName] = true
+		}
+		if (boundGo[key]) {
+			error_(pr.TokPos, "%s is bound by more than one //cgo: pragma", key)
+			continue
+		}
+		boundGo[key] = true
+		var decl: string
+		var ok: boolean
+		if (declaredTwice[key]) {
+			error_(userPos[key], "-gen-binding: %s is declared more than once", key)
+		} else if (decl, ok = userDecls[key]; ok && decl == "") {
+			error_(userPos[key], "-gen-binding: %s must be declared on its own (without a body, iota, or omitted const value), or not at all", key)
+		} else if (ok && valueRecv[key]) {
+			error_(userPos[key], "-gen-binding: //cgo:%s method %s must have a pointer receiver (*%s)", pr.Kind, pr.GoName, pr.RecvType)
+		}
+	}
+	if (nerrors > 0) {
+		return
+	}
+	// Check that each pragma names a C declaration of the right kind.
+	for (_, pr = range allPragmas) {
+		if (pr.Kind == "dynload") {
+			continue
+		}
+		var n = p.Name[pr.CName]
+		var ok: boolean
+		var want: string
+		switch (pr.Kind) {
+		case "func": {
+			ok, want = n != null && n.FuncType != null, "function"
+		}
+		case "var": {
+			ok, want = n != null && n.IsVar(), "variable"
+		}
+		case "type": {
+			ok, want = n != null && n.Kind == "type", "type"
+		}
+		case "const": {
+			ok, want = n != null && n.IsConst() && n.Const != "", "constant"
+		}
+		}
+		if (!ok) {
+			var kind = "not declared"
+			if (n != null && n.Kind != "") {
+				kind = "a " + n.Kind
+			}
+			error_(pr.TokPos, "//cgo:%s %s: C.%s is %s, not a %s", pr.Kind, declKey(pr), pr.CName, kind, want)
+		}
+	}
+	if (nerrors > 0) {
+		return
+	}
+	// Map anonymous struct and union names to typedef names
+	// deterministically.
+	var anonToName = make(map[string]string)
+	var name: string
+	for (_, name = range slices.Sorted(maps.Keys(typedef))) {
+		var def = typedef[name]
+		if (isAnonCtype(name)) {
+			continue
+		}
+		var id, ok = def.Gecko.(*ast.Ident)
+		if (ok && isAnonCtype(id.Name)) {
+			var _, exists = anonToName[id.Name]
+			if (!exists) {
+				anonToName[id.Name] = strings.TrimPrefix(name, "_Ctype_")
+			}
+		}
+	}
+	// Name the C types: types bound by //cgo:type pragmas get the pragma's
+	// Gecko name, and other types get an invented name.
+	var typeToGoName = make(map[string]string)
+	var usedGoNames = make(map[string]boolean)
+	var other: boolean
+	for (name, other = range otherDecls) {
+		if (other && !strings.Contains(name, ".")) {
+			usedGoNames[name] = true
+		}
+	}
+	var pragmaType = make(map[string]boolean) // _Ctype_ names bound by pragmas
+	for (_, pr = range allPragmas) {
+		if (pr.RecvType == "") {
+			usedGoNames[pr.GoName] = true
+		}
+		if (pr.Kind != "type") {
+			continue
+		}
+		var id, ok = p.Name[pr.CName].Type.Gecko.(*ast.Ident)
+		if (ok) {
+			var names = []string{id.Name}
+			var typedefName, ok = anonToName[id.Name]
+			if (ok) {
+				names = append(names, "_Ctype_"+typedefName)
+			}
+			var name: string
+			for (_, name = range names) {
+				typeToGoName[name] = pr.GoName
+				typeToGoName[strings.TrimPrefix(name, "_Ctype_")] = pr.GoName
+				pragmaType[name] = true
+			}
+		}
+	}
+	var cOrdinaryNames = make(map[string]boolean)
+	var key: string
+	for (_, key = range nameKeys(p.Name)) {
+		var n = p.Name[key]
+		if (n.FuncType != null || n.IsVar() || n.Const != "") {
+			cOrdinaryNames[n.C] = true
+		}
+	}
+	var typeKeys: []string
+	for (name = range typedef) {
+		var _, ok = primitiveCtypeToGo(name)
+		if (ok || pragmaType[name]) {
+			continue
+		}
+		if (isAnonCtype(name)) {
+			// Anonymous types are written as their typedef name, if
+			// any, or inline (see formatGoBindingTypeExpr).
+			continue
+		}
+		typeKeys = append(typeKeys, name)
+	}
+	slices.Sort(typeKeys)
+	for (_, name = range typeKeys) {
+		var cleanName = strings.TrimPrefix(name, "_Ctype_")
+		var goName = "_" + cleanName
+		var tag, ok = strings.CutPrefix(cleanName, "struct_")
+		if (ok) {
+			if (typedef["_Ctype_"+tag] == null && !cOrdinaryNames[tag] && !usedGoNames["_"+tag]) {
+				goName = "_" + tag
+			}
+		}
+		for (usedGoNames[goName]) {
+			goName += "_"
+		}
+		usedGoNames[goName] = true
+		typeToGoName[name] = goName
+		typeToGoName[cleanName] = goName
+	}
+	var goType = func(expr: ast.Expr): string {
+		return p.formatGoBindingTypeExpr(expr, anonToName, typeToGoName)
+	}
+	// typeDecl returns the declaration of Gecko type goName for the C type
+	// _Ctype_ name.
+	var typeDecl = func(goName: string, name: string): string {
+		var def = typedef[name]
+		if (def == null)  {
+			var prim, ok = primitiveCtypeToGo(name)
+			if (ok)  {
+				return fmt.Sprintf("type %s = %s", goName, prim)
+			}
+			return fmt.Sprintf("type %s = %s", goName, name)
+		}
+		var actualDef = def.Gecko
+		var isAlias = false
+		var id, ok = actualDef.(*ast.Ident)
+		if (ok)  {
+			var targetDef, ok = typedef[id.Name]
+			if (ok && isAnonCtype(id.Name))  {
+				actualDef = targetDef.Gecko
+			} else if (strings.HasPrefix(id.Name, "_Ctype_") && !isAnonCtype(id.Name))  {
+				isAlias = true
+			}
+		}
+		if (isAlias)  {
+			return fmt.Sprintf("type %s = %s", goName, goType(actualDef))
+		}
+		return fmt.Sprintf("type %s %s", goName, goType(actualDef))
+	}
+	var pragmas: bytes.Buffer
+	var decls: bytes.Buffer
+	for (_, pr = range allPragmas) {
+		pragmas.WriteString(pr.Text + "\n")
+		var decl, ok = userDecls[declKey(pr)]
+		if (ok) {
+			// Keep the input's own declaration.
+			if (!otherDecls[declKey(pr)]) {
+				decls.WriteString(decl + "\n\n")
+			}
+			continue
+		}
+		var recv = ""
+		if (pr.RecvType != "") {
+			recv = "(*" + pr.RecvType + ") "
+		}
+		var n = p.Name[pr.CName]
+		switch (pr.Kind) {
+		case "dynload": {
+			fmt.Fprintf(&decls, "type %s struct {\n\tcgo.Library\n}\n\n", pr.GoName)
+		}
+		case "type": {
+			var id, _ = n.Type.Gecko.(*ast.Ident)
+			if (id == null) {
+				fmt.Fprintf(&decls, "type %s %s\n\n", pr.GoName, goType(n.Type.Gecko))
+				break
+			}
+			fmt.Fprintf(&decls, "%s\n\n", typeDecl(pr.GoName, id.Name))
+		}
+		case "const": {
+			fmt.Fprintf(&decls, "const %s = %s\n\n", pr.GoName, n.Const)
+		}
+		case "var": {
+			if (recv != "") {
+				fmt.Fprintf(&decls, "func %s%s() *%s\n\n", recv, pr.GoName, goType(n.Type.Gecko))
+				break
+			}
+			fmt.Fprintf(&decls, "var %s %s\n\n", pr.GoName, goType(n.Type.Gecko))
+		}
+		case "func": {
+			var params: []string
+			var i: int
+			var t: *Type
+			for (i, t = range n.FuncType.Params) {
+				params = append(params, fmt.Sprintf("p%d %s", i, goType(t.Gecko)))
+			}
+			var ret = ""
+			if (n.FuncType.Result != null) {
+				ret = " " + goType(n.FuncType.Result.Gecko)
+			}
+			fmt.Fprintf(&decls, "func %s%s(%s)%s\n\n", recv, pr.GoName, strings.Join(params, ", "), ret)
+		}
+		}
+	}
+	// Bind the C types that the declarations depend on.
+	var depPragmas: bytes.Buffer
+	for (_, name = range typeKeys) {
+		var goName = typeToGoName[name]
+		fmt.Fprintf(&depPragmas, "//cgo:type %s C.%s\n", goName, strings.TrimPrefix(name, "_Ctype_"))
+		fmt.Fprintf(&decls, "%s\n\n", typeDecl(goName, name))
+	}
+	// The pragmas for the C types the declarations depend on follow the
+	// input's pragmas, so that running -gen-binding on its own output
+	// reproduces it.
+	var body: bytes.Buffer
+	body.Write(pragmas.Bytes())
+	body.Write(depPragmas.Bytes())
+	body.WriteString("\n")
+	body.Write(decls.Bytes())
+	// The C preambles of the input files, without any pragmas in them.
+	// Files with identical preambles contribute them once.
+	var preamble: bytes.Buffer
+	var seenPreamble = make(map[string]boolean)
+	for (_, f = range p.genFiles) {
+		var buf: bytes.Buffer
+		forEachImportC(f.gen.ast, func(_: *ast.GenDecl, _: *ast.ImportSpec, doc: *ast.CommentGroup) {
+			if (doc == null || buf.Len() > 0)  {
+				return
+			}
+			var c: *ast.Comment
+			for (_, c = range doc.List) {
+				if (!isCgoPragmaComment(c.Text))  {
+					buf.WriteString(c.Text + "\n")
+				}
+			}
+		})
+		var text = buf.String()
+		if (text != "" && !seenPreamble[text]) {
+			seenPreamble[text] = true
+			preamble.WriteString(text)
+		}
+	}
+	// Imports used by the declarations (detected from parsed declaration AST,
+	// ignoring comments, string literals, and //cgo: pragmas).
+	var usedPkgs = make(map[string]boolean)
+	var declAST, err2 = parser.ParseFile(token.NewFileSet(), "", "package "+pkgName.Name+"\n"+decls.String(), 0)
+	if (err2 == null) {
+		ast.Inspect(declAST, func(n: ast.Node): boolean {
+			var sel, ok = n.(*ast.SelectorExpr)
+			if (ok)  {
+				var id, ok = sel.X.(*ast.Ident)
+				if (ok)  {
+					usedPkgs[id.Name] = true
+				}
+			}
+			return true
+		})
+	}
+	var imports: []string
+	var importedPaths = make(map[string]string) // by package name
+	for (_, f = range p.genFiles) {
+		var g = f.gen
+		var imp: *ast.ImportSpec
+		for (_, imp = range g.ast.Imports) {
+			var path, _ = strconv.Unquote(imp.Path.Value)
+			if (path == "C") {
+				continue
+			}
+			var name = path[strings.LastIndex(path, "/")+1:]
+			if (imp.Name != null) {
+				name = imp.Name.Name
+			}
+			if (name == "_" || name == "." || !usedPkgs[name]) {
+				continue
+			}
+			var prev, ok = importedPaths[name]
+			if (ok) {
+				if (prev != path) {
+					error_(imp.Pos(), "-gen-binding: %s refers to both %q and %q in the input files", name, prev, path)
+				}
+				continue
+			}
+			imports = append(imports, strings.TrimSpace(string(g.src[fset.Position(imp.Pos()).Offset:fset.Position(imp.End()).Offset])))
+			importedPaths[name] = path
+		}
+	}
+	var std: string
+	for (_, std = range []string{"runtime/cgo", "structs", "unsafe"}) {
+		var name = std[strings.LastIndex(std, "/")+1:]
+		var _, ok = importedPaths[name]
+		if (usedPkgs[name] && !ok) {
+			imports = append(imports, strconv.Quote(std))
+			importedPaths[name] = std
+		}
+	}
+	var out: bytes.Buffer
+	fmt.Fprintf(&out, "// Code generated by cmd/cgo -gen-binding; DO NOT EDIT.\n\n")
+	fmt.Fprintf(&out, "//go:build %s && %s\n\n", gkos, gkarch)
+	fmt.Fprintf(&out, "package %s\n\n", pkgName.Name)
+	out.Write(preamble.Bytes())
+	fmt.Fprintf(&out, "import \"C\"\n\n")
+	var imp: string
+	for (_, imp = range imports) {
+		fmt.Fprintf(&out, "import %s\n", imp)
+	}
+	out.WriteString("\n")
+	out.Write(body.Bytes())
+	var formatted, err = format.Source(out.Bytes())
+	if (err != null) {
+		fatalf("-gen-binding: formatting output: %v\n%s", err, out.Bytes())
+	}
+	w.Write(formatted)
+}
+
+func (p: *Package) formatGoBindingTypeExpr(expr: ast.Expr, anonToName: map[string]string, typeToGoName: map[string]string): string {
+	// Migration note: type switch has no native Gecko spelling;
+	// rewritten as type assertions in the same order, with the
+	// asserted variable declared per case.
+	var ok: boolean
+	var e: *ast.Ident
+	var e2: *ast.StarExpr
+	var e3: *ast.ArrayType
+	var e4: *ast.StructType
+	if (e, ok = expr.(*ast.Ident); ok) {
+		var name = e.Name
+		if (name == "_cgopackage.Incomplete") {
+			return "cgo.Incomplete"
+		}
+		var goType, ok = primitiveCtypeToGo(name)
+		if (ok) {
+			return goType
+		}
+		var typedefName, ok2 = anonToName[name]
+		if (ok2) {
+			var gName, ok = typeToGoName[typedefName]
+			if (ok) {
+				return gName
+			}
+			return "_" + typedefName
+		}
+		var def = typedef[name]
+		if (def != null && isAnonCtype(name)) {
+			// An anonymous struct or union without a typedef name.
+			// Write it inline: untagged C types cannot refer to
+			// themselves, so this terminates.
+			return p.formatGoBindingTypeExpr(def.Gecko, anonToName, typeToGoName)
+		}
+		var gName, ok3 = typeToGoName[name]
+		if (ok3) {
+			return gName
+		}
+		var clean = strings.TrimPrefix(name, "_Ctype_")
+		var gName2, ok4 = typeToGoName[clean]
+		if (ok4) {
+			return gName2
+		}
+		if (strings.HasPrefix(name, "_Ctype_")) {
+			return "_" + clean
+		}
+		return name
+	} else if (e2, ok = expr.(*ast.StarExpr); ok) {
+		return "*" + p.formatGoBindingTypeExpr(e2.X, anonToName, typeToGoName)
+	} else if (e3, ok = expr.(*ast.ArrayType); ok) {
+		var lenStr = ""
+		if (e3.Len != null) {
+			var lenBuf: bytes.Buffer
+			noSourceConf.Fprint(&lenBuf, p.fset, e3.Len)
+			lenStr = lenBuf.String()
+		}
+		return "[" + lenStr + "]" + p.formatGoBindingTypeExpr(e3.Elt, anonToName, typeToGoName)
+	} else if (e4, ok = expr.(*ast.StructType); ok) {
+		var buf: bytes.Buffer
+		buf.WriteString("struct {\n\t_ structs.HostLayout\n")
+		var fld: *ast.Field
+		for (_, fld = range e4.Fields.List) {
+			var typeStr = p.formatGoBindingTypeExpr(fld.Type, anonToName, typeToGoName)
+			var names: []string
+			var id: *ast.Ident
+			for (_, id = range fld.Names) {
+				names = append(names, id.Name)
+			}
+			var nameStr = strings.Join(names, ", ")
+			if (nameStr == "") {
+				fmt.Fprintf(&buf, "\t%s\n", typeStr)
+			} else {
+				fmt.Fprintf(&buf, "\t%s %s\n", nameStr, typeStr)
+			}
+		}
+		buf.WriteString("}")
+		return buf.String()
+	} else {
+		var buf: bytes.Buffer
+		noSourceConf.Fprint(&buf, p.fset, expr)
+		return strings.ReplaceAll(buf.String(), "_cgopackage.Incomplete", "cgo.Incomplete")
+	}
+}

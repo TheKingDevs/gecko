@@ -4,163 +4,480 @@
 
 package main
 
-import (
-	"fmt"
-	"gecko/ast"
-	"gecko/parser"
-	"gecko/token"
-	"io"
-	"slices"
-	"strconv"
-)
+import cmp from "cmp"
+import fmt from "fmt"
+import ast from "go/ast"
+import parser from "go/parser"
+import token from "go/token"
+import buildcfg from "internal/buildcfg"
+import io from "io"
+import os from "os"
+import slices from "slices"
+import strconv from "strconv"
+import strings from "strings"
 
-// BindingType describes a C or Gecko type declared in a //cgo:binding file
+// BindingType describes a C or Gecko type used by cgo binding declarations
 // for C ABI classification and Gecko wrapper generation.
-type BindingType struct {
-	Name  string // Mangled C type name (e.g. "_Ctype_foo") or Gecko helper type name
-	Def   string // Underlying Gecko type expression (e.g. "int32", "struct { a float32 }"); empty if opaque
-	Size  int64  // Size in bytes on the target architecture
-	Align int64  // Alignment in bytes on the target architecture
+
+interface BindingType {
+	Name: string // Mangled C type name (e.g. "_Ctype_foo") or Gecko helper type name
+	Def: string // Underlying Gecko type expression (e.g. "int32", "struct { a float32 }"); empty if opaque
+	Size: int64  // Size in bytes on the target architecture
+	Align: int64  // Alignment in bytes on the target architecture
+	HasPointers: boolean   // Whether the type contains pointers (for GC keepalives and callback return zeroing)
 }
 
-// BindingFunc describes a bound C function declared with //cgo:binding.
-type BindingFunc struct {
-	Name   string   // Internal cgo function identifier (used in _Cfunc_<Name>, _cgo_arg_<Name>, and _cgo_trampoline_<Name>)
-	CName  string   // Target C symbol name
-	Params []string // Declared parameter types (Gecko type expressions, e.g. "int32", "*byte", "_Ctype_S")
-	Ret    string   // Return type expression, or "" for void
+export BindingType
+
+export Name
+
+export Def
+
+export Size
+
+export Align
+
+export HasPointers
+
+// BindingFunc describes a C function bound with //cgo:func, either a
+// function linked with the program or a method of a //cgo:dynload type that
+// calls a function in a library loaded at run time, or an exported Gecko
+// callback (//export).
+
+interface BindingFunc {
+	// Identifier and symbol names:
+	Name: string // Internal cgo function identifier (used in _Cfunc_<Name>, _cgo_arg_<Name>, and _cgo_trampoline_<Name>)
+	GoName: string // Gecko function named by the //cgo:func pragma (used by binding.gk)
+	CName: string // Target C symbol name
+	BindC: boolean   // The pragma wrote the C name as C.<CName>, so Gecko code may also call the function as C.<CName> (used by binding.gk)
+
+	// Signature (Gecko type expressions, e.g. "int32", "*byte", "_Ctype_S"):
+	Params: []string // Declared parameter types
+	Ret: string   // Return type expression, or "" for void
+
+	// Calling convention modifiers (used by ABI layout and trampoline generation):
+	Indirect: boolean // Call target address is passed at offset 0 of the Gecko arg struct (//cgo:dynload methods)
+	MayCallback: boolean // C call may re-enter Gecko; spills pointer-passed args/returns to g0 stack and tracks _cgo_topofstack
+
+	// Gecko wrapper and import metadata (used by binding.gk):
+	Library: string // Shared library or DLL name for dynamic import directives; empty for libc and static
+	LibC: boolean   // The symbol comes from the platform C runtime (libc)
+	Static: boolean   // The symbol is resolved at link time from a .syso or .a (static)
+
+	// Methods of //cgo:dynload types (used by binding.gk):
+	RecvType: string // The //cgo:dynload type, for a //cgo:func LibT.GoName pragma
+	SymIndex: int    // Index of the symbol in RecvType's per-instance symbol table
 }
+
+export BindingFunc
+
+export Name
+
+export GoName
+
+export CName
+
+export BindC
+
+export Params
+
+export Ret
+
+export Indirect
+
+export MayCallback
+
+export Library
+
+export LibC
+
+export Static
+
+export RecvType
+
+export SymIndex
 
 // ParamLoc describes where a function parameter is passed in the C ABI.
-type ParamLoc struct {
-	GoOffset int64    // Byte offset in Gecko _cgo_arg_<Name> struct
-	Size     int64    // Parameter size in bytes
-	IsFloat  bool     // Floating-point parameter
-	Regs     []string // Register(s) if passed in register(s)
-	StackOff int64    // Byte offset in C stack frame when passed on the stack (len(Regs) == 0)
+
+interface ParamLoc {
+	GoOffset: int64    // Byte offset in Gecko _cgo_arg_<Name> struct
+	Size: int64    // Parameter size in bytes
+	IsFloat: boolean     // Floating-point parameter
+	Regs: []string // Register(s) if passed in register(s) (or leading register half of a split param)
+	StackOff: int64    // Byte offset in C stack frame when passed on the stack (or trailing stack half when StackBytes > 0)
+	StackBytes: int64    // Trailing byte count placed on the stack when a composite splits across Regs and stack
+	PassByPtr: boolean     // True if passed by hidden reference (pointer in Regs[0] or on stack)
+	G0Off: int64    // Scratch offset on g0 stack when MayCallback && PassByPtr
 }
+
+export ParamLoc
+
+export GoOffset
+
+export Size
+
+export IsFloat
+
+export Regs
+
+export StackOff
+
+export StackBytes
+
+export PassByPtr
+
+export G0Off
 
 // RetLoc describes how a function return value is returned in the C ABI.
-type RetLoc struct {
-	GoOffset int64    // Byte offset in Gecko _cgo_arg_<Name> struct
-	Size     int64    // Return value size in bytes
-	IsFloat  bool     // Floating-point return
-	Indirect bool     // True if caller passes a hidden sret return buffer pointer
-	Regs     []string // Register(s) holding the return value upon C return (e.g. AX, X0)
+
+interface RetLoc {
+	GoOffset: int64    // Byte offset in Gecko _cgo_arg_<Name> struct
+	Size: int64    // Return value size in bytes
+	IsFloat: boolean     // Floating-point return
+	Indirect: boolean     // True if caller passes a hidden sret return buffer pointer
+	IndirectOnStack: boolean     // True if hidden sret pointer is passed at 0(SP) (386 ABI)
+	Regs: []string // Register(s) holding the return value upon C return (e.g. AX, X0)
+	G0Off: int64    // Scratch offset on g0 stack when MayCallback
 }
+
+export RetLoc
+
+export GoOffset
+
+export Size
+
+export IsFloat
+
+export Indirect
+
+export IndirectOnStack
+
+export Regs
+
+export G0Off
 
 // FuncLayout describes the complete Gecko argument struct and C ABI layout for a call.
-type FuncLayout struct {
-	Params        []ParamLoc
-	Ret           RetLoc
-	StackSize     int64 // C stack frame size in bytes (aligned to ABIConfig.StackAlign)
-	FloatRegCount int   // Number of floating-point argument registers allocated (for SysV AMD64 AX)
+
+interface FuncLayout {
+	Params: []ParamLoc
+	Ret: RetLoc
+	StackSize: int64 // C stack frame size in bytes (aligned to ABIConfig.StackAlign)
+	FloatRegCount: int   // Number of floating-point argument registers allocated (for SysV AMD64 AX)
+	StkTopOff: int64 // Saved _cgo_topofstack slot on g0 stack when MayCallback
 }
 
-// abiState tracks register and stack allocation cursors while computing a FuncLayout.
-type abiState struct {
-	intIdx   int
-	floatIdx int
-	stackOff int64
+export FuncLayout
+
+export Params
+
+export Ret
+
+export StackSize
+
+export FloatRegCount
+
+export StkTopOff
+
+// hasStackArgs reports whether any argument is passed on the C stack.
+
+func (lay: FuncLayout) hasStackArgs(): boolean {
+	if (lay.Ret.IndirectOnStack) {
+		return true
+	}
+	var p: ParamLoc
+	for (_, p = range lay.Params) {
+		if ((p.Size > 0 && len(p.Regs) == 0) || p.StackBytes > 0) {
+			return true
+		}
+	}
+	return false
 }
 
-// leafField represents a single scalar leaf within a flattened composite type.
-type leafField struct {
-	offset  int64
-	size    int64
-	align   int64
-	isFloat bool
+// AbiState tracks register and stack allocation cursors while computing a FuncLayout.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported abiState type, as before the migration.
+
+interface AbiState {
+	intIdx: int
+	floatIdx: int
+	vfpMask: uint16 // bitmask of allocated S0..S15 VFP lanes (32-bit ARM only)
+	stackOff: int64
+	fprsDisabled: boolean // disables FPR arg allocation once a non-float/sret arg or F14 is used (32-bit MIPS O32 only)
 }
 
-// typeInfo holds the byte size, alignment, ABI classification, and flattened
+// LeafField represents a single scalar leaf within a flattened composite type.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported leafField type, as before the migration.
+
+interface LeafField {
+	offset: int64
+	size: int64
+	align: int64
+	isFloat: boolean
+	signed: boolean
+	direct: boolean // Scalar member of the enclosing struct itself, not flattened from an array, nested struct, or complex type
+}
+
+// TypeInfo holds the byte size, alignment, ABI classification, and flattened
 // scalar leaves of a type.
-type typeInfo struct {
-	size      int64
-	align     int64
-	isFloat   bool
-	signed    bool
-	composite bool
-	fields    []leafField
-	fieldsOK  bool
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported typeInfo type, as before the migration.
+
+interface TypeInfo {
+	size: int64
+	align: int64
+	isFloat: boolean
+	signed: boolean
+	composite: boolean
+	isComplex: boolean // complex64 or complex128 (C _Complex float or _Complex double)
+	isStruct: boolean // Gecko struct type (C struct), as opposed to an array, complex, or scalar type
+	directFields: int  // Number of members of a struct type, not counting structs.HostLayout
+	singleFloatStruct: boolean // Struct whose only member is a float32, float64, or such a struct
+	hasPointers: boolean
+	fields: []LeafField
+	fieldsOK: boolean
 }
 
-// regSlot describes a single register piece of a parameter or return value.
-type regSlot struct {
-	reg     string
-	offset  int64 // Byte offset relative to ParamLoc.GoOffset or RetLoc.GoOffset
-	size    int64 // Byte size of this piece (1..8)
-	isFloat bool
-	signed  bool
+// RegSlot describes a single register piece of a parameter or return value.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported regSlot type, as before the migration.
+
+interface RegSlot {
+	reg: string
+	offset: int64 // Byte offset relative to ParamLoc.GoOffset or RetLoc.GoOffset
+	size: int64 // Byte size of this piece (1..8)
+	align: int64 // Guaranteed alignment of the backing field (0 means PtrSize)
+	isFloat: boolean
+	signed: boolean
+	leftJustify: boolean // Big-endian composite piece < PtrSize is left-justified in the upper bytes of reg
 }
 
-// asmOps defines the assembly mnemonics and format templates for
-// an architecture's load, store, arithmetic, and stack-pointer operations.
-// All fields must be populated.
-type asmOps struct {
-	mov    string // Pointer-sized integer load/store/reg-move (e.g. "MOVQ", "MOVD")
-	loadB  string // Signed 1-byte load
-	loadBU string // Unsigned 1-byte load
-	loadH  string // Signed 2-byte load
-	loadHU string // Unsigned 2-byte load
-	loadW  string // Signed 4-byte load
-	loadWU string // Unsigned 4-byte load
-	storeB string // 1-byte store
-	storeH string // 2-byte store
-	storeW string // 4-byte store
-	fmovS  string // 32-bit float load/store
-	fmovD  string // 64-bit float load/store
-	shl    string // Format for in-place left shift; args: (bits, reg)
-	shr    string // Format for in-place logical right shift; args: (bits, reg)
-	or     string // Format for bitwise OR dst |= src; args: (src, dst)
-	addr   string // Format for effective address reg = base+off; args: (base, off, reg)
-	subSP  string // Format for decrementing SP; args: (size, spReg)
-	addSP  string // Format for incrementing SP; args: (size, spReg)
+// AsmOps defines the assembly mnemonics for an architecture's load, store,
+// shift, arithmetic, and stack-pointer operations.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported asmOps type, as before the migration.
+
+interface AsmOps {
+	mov: string // Pointer-sized integer load/store/reg-move (e.g. "MOVQ", "MOVD")
+	loadB: string // Signed 1-byte load
+	loadBU: string // Unsigned 1-byte load
+	loadH: string // Signed 2-byte load
+	loadHU: string // Unsigned 2-byte load
+	loadW: string // Signed 4-byte load
+	loadWU: string // Unsigned 4-byte load
+	storeB: string // 1-byte store
+	storeH: string // 2-byte store
+	storeW: string // 4-byte store
+	fmovS: string // 32-bit float load/store
+	fmovD: string // 64-bit float load/store
+	shl: string // Left shift mnemonic (e.g. "SHLQ", "LSL", "SLL")
+	shr: string // Logical right shift mnemonic (e.g. "SHRQ", "LSR", "SRL")
+	or: string // Bitwise OR mnemonic (e.g. "ORQ", "ORR", "OR")
+	add: string // Add mnemonic (e.g. "ADDQ", "ADD", "ADDV", "ADDU")
+	sub: string // Subtract mnemonic (e.g. "SUBQ", "SUB", "SUBV", "SUBU")
+	lea: string // Effective-address mnemonic on x86 ("LEAQ", "LEAL"), or "" to use add
+	twoOpALU: boolean   // True if or/add/sub take 2 operands (src, dst) rather than 3 (src, dst, dst)
+	twoOpShift: boolean   // True if shl/shr take 2 operands ($bits, reg) rather than 3 ($bits, reg, reg)
+	useAdjSP: boolean   // True if SP adjustments must use ADJSP so obj tracks pcsp without FuncFlagSPWrite
+	negSubSP: boolean   // True if decrementing SP uses add with $-size rather than sub with $size
+	alignDisp4: boolean   // True if 8-byte loads/stores and signed 4-byte loads require 4-byte-aligned displacements (PPC64 DS-form)
 }
 
 // ABIConfig defines the C calling convention rules and assembly primitives
 // for a target OS/architecture. OS, PtrSize, CLongSize, StackAlign, and AssignParam must always be set.
-type ABIConfig struct {
-	Arch       string
-	OS         string
-	PtrSize    int64
-	CLongSize  int64 // Byte size of C long and unsigned long
-	StackAlign int64
 
-	IntRegs      []string
-	FloatRegs    []string
-	IntRetRegs   []string
-	FloatRetRegs []string
+interface ABIConfig {
+	Arch: string
+	OS: string
+	PtrSize: int64
+	CLongSize: int64 // Byte size of C long and unsigned long
+	StackAlign: int64
+	ShadowSpace: int64 // Bytes reserved at the bottom of the C call frame by the ABI (e.g. 32-byte home space on Windows x64)
+	MinParamSaveArea: int64 // Minimum parameter save area reserved above ShadowSpace before g0 scratch (64B on PPC64/AIX)
 
-	MaxRegStructSize int64
-	IndirectRetReg   string // Register holding hidden sret buffer pointer
-	IndirectRetInArg bool   // Hidden sret pointer consumes IntRegs[0]
+	IntRegs: []string
+	FloatRegs: []string
+	IntRetRegs: []string
+	FloatRetRegs: []string
+
+	MaxRegStructSize: int64
+	IndirectRetReg: string // Register holding hidden sret buffer pointer
+	IndirectRetInArg: boolean   // Hidden sret pointer consumes IntRegs[0]
+	IndirectRetOnStack: boolean   // Hidden sret pointer is passed at 0(SP) (386)
+	SysVI386SretPop: boolean   // Callee pops 4B sret pointer on return (SysV 386)
+	PackStackArgs: boolean   // Pack narrow scalar and HFA stack args at natural alignment (Apple ARM64)
 
 	// AssignParam allocates a single parameter in registers or on the C stack.
-	AssignParam func(cfg *ABIConfig, fn BindingFunc, idx int, info typeInfo, st *abiState) ParamLoc
+	AssignParam: func(cfg: *ABIConfig, fn: BindingFunc, idx: int, info: TypeInfo, st: *AbiState): ParamLoc
 
-	// Optional platform-specific ABI hooks. Returning handled=false falls back
-	// to defaultAssignRet or default GPR chunking.
-	AssignRet         func(cfg *ABIConfig, fn BindingFunc, info typeInfo, st *abiState) (RetLoc, bool)
-	CompositeRegSlots func(cfg *ABIConfig, info typeInfo, isFloat bool, regs []string) ([]regSlot, bool)
+	// AssignRet determines how the return value is returned in the C ABI.
+	// ABIs without special return rules use defaultAssignRet.
+	AssignRet: func(cfg: *ABIConfig, fn: BindingFunc, info: TypeInfo, st: *AbiState): RetLoc
 
-	// Trampoline assembly generation parameters:
-	SPReg          string // Hardware stack pointer register in asm (e.g. "SP", "RSP", "R1", "X2")
-	CalleeSavedReg string // C callee-saved register holding the Gecko _cgo_arg struct pointer across C calls
-	TmpReg         string // Primary caller-saved scratch register for stack/memory copies and address math
-	TmpReg2        string // Secondary caller-saved scratch register for multi-chunk loads and copies
+	// Optional platform-specific ABI hook. Returning handled=false falls back
+	// to default GPR chunking.
+	CompositeRegSlots: func(cfg: *ABIConfig, info: TypeInfo, isFloat: boolean, regs: []string): (out: []RegSlot, ok: boolean)
 
-	asm     asmOps
-	PreCall func(cfg *ABIConfig, w io.Writer, fn BindingFunc, lay FuncLayout)
+	// Trampoline and callback assembly generation parameters:
+	SPReg: string // Hardware stack pointer register in asm (e.g. "SP", "RSP", "R1", "X2")
+	CalleeSavedReg: string // C callee-saved register holding the Gecko _cgo_arg struct pointer across C calls
+	TmpReg: string // Primary caller-saved scratch register for stack/memory copies and address math
+	TmpReg2: string // Secondary caller-saved scratch register for multi-chunk loads and copies
+	IndCallReg: string // Register for indirect C calls when different from TmpReg (e.g. "R25" on MIPS)
+	LinkReg: string // Link register saved by default RISC trampoline/callback prologue/epilogue (e.g. "X1", "R31")
+	AsmTmpReg: string // Callee-saved assembler REGTMP saved in RISC callback prologue (e.g. "R23", "R30")
+	LRReserve: int64  // Bytes reserved at 0(SP) for saved LR when !hasStackArgs and ShadowSpace == 0
+	ShadowUsesSlot0: boolean   // True if C callees may overwrite 0(SP) inside ShadowSpace (MIPS O32)
+	ZeroVal: string // Zero operand or register for zeroing pointer-containing callback return slots, or "" to zero TmpReg
+	LocalFrameOff: int64  // Byte offset from SPReg to the local Gecko arg struct in writeCallbackTrampoline
+	IndirectSymCall: boolean   // External C symbols are PE IAT pointers called indirectly (Windows)
+	HasFuncDesc: boolean   // C and trampoline symbols use 24-byte (PC, TOC, env) XCOFF descriptors (AIX)
+
+	BigEndian: boolean // Multi-byte integer chunks in registers and stack slots use big-endian byte order
+	LeftJustifyBEComposite: boolean // Big-endian composite register chunks < PtrSize are left-justified (MIPS, AIX)
+	LeftJustifyBETrailing: boolean // Big-endian trailing register chunks of >PtrSize composites are left-justified (ELFv2 BE)
+	RightJustifyBECompositeStack: boolean // Big-endian sub-word composites on the stack are right-justified (s390x, ELFv2 BE)
+	LeftJustifyBEFloatStack: boolean // Big-endian float32 stack arguments are left-justified in their slot (AIX, MIPS64)
+	ComplexFloatSplitStack: boolean // The float32 halves of a complex64 stack argument occupy separate PtrSize slots (PPC64)
+	SignExtUint32: boolean // 32-bit unsigned integers are sign-extended to 64 bits in registers and stack slots (MIPS64, RISC-V, LoongArch)
+	StrictAlign: boolean // Architecture traps on unaligned multi-byte loads/stores (MIPS, ARM)
+
+	asm: AsmOps
+	IsFloatReg: func(reg: string): boolean
+	LoadFloat: func(w: io.Writer, base: string, off: int64, size: int64, reg: string): boolean
+	StoreFloat: func(w: io.Writer, reg: string, base: string, off: int64, size: int64): boolean
+	TrampolinePrologue: func(w: io.Writer, lay: FuncLayout): (epilogue: func(w: io.Writer))
+	Prologue: func(w: io.Writer): (epilogue: func(w: io.Writer))
+	PreCall: func(cfg: *ABIConfig, w: io.Writer, fn: BindingFunc, lay: FuncLayout)
+	CallIndirect: func(w: io.Writer, base: string)
+	CallSymbol: func(w: io.Writer, sym: string, static: boolean)
+	StackArgAddr: func(stackOff: int64, callerSPOff: int64): (base: string, off: int64)
+	CallbackPrologue: func(w: io.Writer, frameSize: int64): (callerSPOff: int64)
+	CallbackEpilogue: func(w: io.Writer, frameSize: int64, sretPop: boolean)
+	CallCrosscall2: func(w: io.Writer, fnName: string, frameSize: int64, ctxtOff: int64)
 }
 
+export ABIConfig
+
+export Arch
+
+export OS
+
+export PtrSize
+
+export CLongSize
+
+export StackAlign
+
+export ShadowSpace
+
+export MinParamSaveArea
+
+export IntRegs
+
+export FloatRegs
+
+export IntRetRegs
+
+export FloatRetRegs
+
+export MaxRegStructSize
+
+export IndirectRetReg
+
+export IndirectRetInArg
+
+export IndirectRetOnStack
+
+export SysVI386SretPop
+
+export PackStackArgs
+
+export AssignParam
+
+export AssignRet
+
+export CompositeRegSlots
+
+export SPReg
+
+export CalleeSavedReg
+
+export TmpReg
+
+export TmpReg2
+
+export IndCallReg
+
+export LinkReg
+
+export AsmTmpReg
+
+export LRReserve
+
+export ShadowUsesSlot0
+
+export ZeroVal
+
+export LocalFrameOff
+
+export IndirectSymCall
+
+export HasFuncDesc
+
+export BigEndian
+
+export LeftJustifyBEComposite
+
+export LeftJustifyBETrailing
+
+export RightJustifyBECompositeStack
+
+export LeftJustifyBEFloatStack
+
+export ComplexFloatSplitStack
+
+export SignExtUint32
+
+export StrictAlign
+
+export IsFloatReg
+
+export LoadFloat
+
+export StoreFloat
+
+export TrampolinePrologue
+
+export Prologue
+
+export PreCall
+
+export CallIndirect
+
+export CallSymbol
+
+export StackArgAddr
+
+export CallbackPrologue
+
+export CallbackEpilogue
+
+export CallCrosscall2
+
 // isFloatReg reports whether reg is an architecture floating-point register.
-func (cfg *ABIConfig) isFloatReg(reg string) bool {
+
+func (cfg: *ABIConfig) isFloatReg(reg: string): boolean {
+	if (cfg.IsFloatReg != null && cfg.IsFloatReg(reg)) {
+		return true
+	}
 	return slices.Contains(cfg.FloatRegs, reg) || slices.Contains(cfg.FloatRetRegs, reg)
 }
 
 // alignUp rounds off up to the next multiple of power-of-two align.
-func alignUp(off, align int64) int64 {
-	if align <= 1 {
+
+func alignUp(off: int64, align: int64): int64 {
+	if (align <= 1) {
 		return off
 	}
 	return (off + align - 1) &^ (align - 1)
@@ -168,21 +485,24 @@ func alignUp(off, align int64) int64 {
 
 // isHostLayoutExpr reports whether expr is the zero-sized structs.HostLayout
 // marker embedded in Gecko struct definitions for C types.
-func isHostLayoutExpr(expr ast.Expr) bool {
-	sel, ok := expr.(*ast.SelectorExpr)
-	if !ok {
+
+func isHostLayoutExpr(expr: ast.Expr): boolean {
+	var sel, ok = expr.(*ast.SelectorExpr)
+	if (!ok) {
 		return false
 	}
-	id, ok := sel.X.(*ast.Ident)
+	var id, ok1 = sel.X.(*ast.Ident)
+	ok = ok1
 	return ok && id.Name == "structs" && sel.Sel.Name == "HostLayout"
 }
 
-// ptrTypeInfo returns the typeInfo for a pointer-sized scalar on cfg.
-func (cfg *ABIConfig) ptrTypeInfo() typeInfo {
-	return typeInfo{
+// ptrTypeInfo returns the TypeInfo for a pointer-sized scalar on cfg.
+
+func (cfg: *ABIConfig) ptrTypeInfo(): TypeInfo {
+	return TypeInfo{
 		size:     cfg.PtrSize,
 		align:    cfg.PtrSize,
-		fields:   []leafField{{size: cfg.PtrSize, align: cfg.PtrSize}},
+		fields:   []LeafField{{size: cfg.PtrSize, align: cfg.PtrSize, direct: true}},
 		fieldsOK: true,
 	}
 }
@@ -190,124 +510,190 @@ func (cfg *ABIConfig) ptrTypeInfo() typeInfo {
 // inspectType summarizes the ABI layout properties (size, alignment, float,
 // signedness, composite status, and flattened scalar leaves) of Gecko/cgo type
 // expression t under cfg.
-func (cfg *ABIConfig) inspectType(t string, types map[string]BindingType) typeInfo {
-	if cfg.OS == "" {
+
+func (cfg: *ABIConfig) inspectType(t: string, types: map[string]BindingType): TypeInfo {
+	if (cfg.OS == "") {
 		panic("ABIConfig.OS must be set")
 	}
-	expr, err := parser.ParseExpr(t)
-	if err != nil {
-		return typeInfo{size: cfg.PtrSize, align: cfg.PtrSize}
+	var expr, err = parser.ParseExpr(t)
+	if (err != null) {
+		return TypeInfo{size: cfg.PtrSize, align: cfg.PtrSize}
 	}
-	return cfg.inspectExpr(expr, types, nil)
+	return cfg.inspectExpr(expr, types, null)
 }
 
 // inspectExpr walks a parsed Gecko type AST expression to compute its byte size,
 // alignment, aggregate classification, and flattened scalar leaf fields.
-func (cfg *ABIConfig) inspectExpr(expr ast.Expr, types map[string]BindingType, seen map[string]bool) typeInfo {
-	ptrSize := cfg.PtrSize
-	if isHostLayoutExpr(expr) {
-		return typeInfo{align: 1, fieldsOK: true}
+//
+// Gecko strings, slices, maps, channels, funcs, interfaces, and instantiated
+// generic types have no C ABI layout. cTypeError rejects them before any
+// layout is computed, so inspectExpr panics if it sees one.
+
+func (cfg: *ABIConfig) inspectExpr(expr: ast.Expr, types: map[string]BindingType, seen: map[string]boolean): TypeInfo {
+	if (isHostLayoutExpr(expr)) {
+		return TypeInfo{align: 1, fieldsOK: true}
 	}
-	switch e := expr.(type) {
-	case *ast.ParenExpr:
+	// Migration note: the type switch over expr is spelled with
+	// assertions hoisted above a boolean switch, in the same
+	// case order, as type switches have no native spelling.
+	var eParenExpr, isParenExpr = expr.(*ast.ParenExpr)
+	var _, isStarExpr = expr.(*ast.StarExpr)
+	var eArrayType, isArrayType = expr.(*ast.ArrayType)
+	var eStructType, isStructType = expr.(*ast.StructType)
+	var eSelectorExpr, isSelectorExpr = expr.(*ast.SelectorExpr)
+	var eIdent, isIdent = expr.(*ast.Ident)
+	switch () {
+	case isParenExpr: {
+		var e = eParenExpr
 		return cfg.inspectExpr(e.X, types, seen)
-	case *ast.StarExpr:
-		return cfg.ptrTypeInfo()
-	case *ast.ArrayType:
-		if e.Len == nil {
-			// A nil Len represents a Gecko slice ([]T), whose runtime layout is a
-			// 3-word slice header (Data, Len, Cap).
-			return typeInfo{size: ptrSize * 3, align: ptrSize}
+	}
+	case isStarExpr: {
+		var d = cfg.ptrTypeInfo()
+		d.hasPointers = true
+		return d
+	}
+	case isArrayType: {
+		var e = eArrayType
+		if (e.Len == null) {
+			panic("Gecko slice type in ABI type")
 		}
 		// Binding parsing evaluates constant array lengths (such as named constants)
 		// to integer literals before calling inspectType.
-		lit, ok := e.Len.(*ast.BasicLit)
-		if !ok || lit.Kind != token.INT {
+		var lit, ok = e.Len.(*ast.BasicLit)
+		if (!ok || lit.Kind != token.INT) {
 			panic("non-integer-literal array length in ABI type")
 		}
-		n, err := strconv.ParseInt(lit.Value, 0, 64)
-		if err != nil || n < 0 {
+		var n, err = strconv.ParseInt(lit.Value, 0, 64)
+		if (err != null || n < 0) {
 			panic("invalid array length in ABI type: " + lit.Value)
 		}
-		ed := cfg.inspectExpr(e.Elt, types, seen)
-		if n == 0 {
-			return typeInfo{align: ed.align, composite: true, fieldsOK: true}
+		var ed = cfg.inspectExpr(e.Elt, types, seen)
+		if (n == 0) {
+			return TypeInfo{align: ed.align, composite: true, fieldsOK: true}
 		}
-		if !ed.fieldsOK {
-			return typeInfo{size: ed.size * n, align: ed.align, composite: true}
+		if (!ed.fieldsOK) {
+			return TypeInfo{size: ed.size * n, align: ed.align, composite: true, hasPointers: ed.hasPointers}
 		}
-		fields := make([]leafField, 0, int64(len(ed.fields))*n)
-		for i := range n {
-			delta := i * ed.size
-			for _, f := range ed.fields {
+		var fields = make([]LeafField, 0, int64(len(ed.fields))*n)
+		var i: int64
+		for (i = range n) {
+			var delta = i * ed.size
+			var f: LeafField
+			for (_, f = range ed.fields) {
 				f.offset += delta
+				f.direct = false
 				fields = append(fields, f)
 			}
 		}
-		return typeInfo{
-			size:      ed.size * n,
-			align:     ed.align,
-			composite: true,
-			fields:    fields,
-			fieldsOK:  true,
+		return TypeInfo{
+			size:        ed.size * n,
+			align:       ed.align,
+			composite:   true,
+			hasPointers: ed.hasPointers,
+			fields:      fields,
+			fieldsOK:    true,
 		}
-	case *ast.StructType:
-		var off int64
-		maxAlign := int64(1)
-		var fields []leafField
-		fieldsOK := true
-		for _, fld := range e.Fields.List {
-			if isHostLayoutExpr(fld.Type) {
+	}
+	case isStructType: {
+		var e = eStructType
+		var off: int64
+		var maxAlign = int64(1)
+		var fields: []LeafField
+		var fieldsOK = true
+		var hasPointers = false
+		var nFields = 0
+		var singleFloat = false
+		var fld: *ast.Field
+		for (_, fld = range e.Fields.List) {
+			if (isHostLayoutExpr(fld.Type)) {
 				continue
 			}
-			fd := cfg.inspectExpr(fld.Type, types, seen)
+			var fd = cfg.inspectExpr(fld.Type, types, seen)
 			maxAlign = max(maxAlign, fd.align)
-			if !fd.fieldsOK {
+			hasPointers = hasPointers || fd.hasPointers
+			if (!fd.fieldsOK) {
 				fieldsOK = false
-				fields = nil
+				fields = null
 			}
-			for range max(1, len(fld.Names)) {
+			var n = max(1, len(fld.Names))
+			nFields += n
+			singleFloat = nFields == 1 && (fd.isFloat || fd.singleFloatStruct)
+			for (_ = range n) {
 				off = alignUp(off, fd.align)
-				if fieldsOK {
-					for _, f := range fd.fields {
+				if (fieldsOK) {
+					var f: LeafField
+					for (_, f = range fd.fields) {
 						f.offset += off
+						// Leaves of a nested struct are not direct
+						// members of this struct.
+						f.direct = f.direct && !fd.isStruct
 						fields = append(fields, f)
 					}
 				}
 				off += fd.size
 			}
 		}
-		return typeInfo{
-			size:      alignUp(off, maxAlign),
-			align:     maxAlign,
-			composite: true,
-			fields:    fields,
-			fieldsOK:  fieldsOK,
+		return TypeInfo{
+			size:              alignUp(off, maxAlign),
+			align:             maxAlign,
+			composite:         true,
+			isStruct:          true,
+			directFields:      nFields,
+			singleFloatStruct: singleFloat,
+			hasPointers:       hasPointers,
+			fields:            fields,
+			fieldsOK:          fieldsOK,
 		}
-	case *ast.SelectorExpr:
-		if e.Sel.Name == "Incomplete" {
-			return typeInfo{align: 1, fieldsOK: true}
+	}
+	case isSelectorExpr: {
+		var e = eSelectorExpr
+		var id, ok = e.X.(*ast.Ident)
+		if (ok) {
+			if ((id.Name == "structs" && e.Sel.Name == "HostLayout") || ((id.Name == "_cgopackage" || id.Name == "cgo") && e.Sel.Name == "Incomplete")) {
+				return TypeInfo{align: 1, fieldsOK: true}
+			}
+			if (id.Name == "C") {
+				return cfg.inspectTypeName("_Ctype_"+e.Sel.Name, types, seen)
+			}
 		}
-		if id, ok := e.X.(*ast.Ident); ok && id.Name == "C" {
-			return cfg.inspectTypeName("_Ctype_"+e.Sel.Name, types, seen)
-		}
-		return cfg.ptrTypeInfo()
-	case *ast.Ident:
+		var d = cfg.ptrTypeInfo()
+		d.hasPointers = true
+		return d
+	}
+	case isIdent: {
+		var e = eIdent
 		return cfg.inspectTypeName(e.Name, types, seen)
 	}
-	return typeInfo{size: ptrSize, align: ptrSize}
+	}
+	panic(fmt.Sprintf("unsupported type expression %T in ABI type", expr))
 }
 
-// scalarSpec describes the size and classification of a built-in Gecko or C scalar type.
-type scalarSpec struct {
-	size    int64 // Fixed byte size, or 0 when ptr or cLong is set
-	ptr     bool  // Size equals ABIConfig.PtrSize
-	cLong   bool  // Size equals ABIConfig.CLongSize
-	signed  bool
-	isFloat bool
+// ScalarSpec describes the size and classification of a built-in Gecko or C scalar type.
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported scalarSpec type, as before the migration.
+
+interface ScalarSpec {
+	size: int64 // Fixed byte size, or 0 when ptr or cLong is set
+	ptr: boolean  // Size equals ABIConfig.PtrSize
+	cLong: boolean  // Size equals ABIConfig.CLongSize
+	cChar: boolean  // Signedness depends on target C ABI (char)
+	signed: boolean
+	isFloat: boolean
 }
 
-var scalarTypes = map[string]scalarSpec{
+func targetCCharIsUnsigned(os: string, arch: string): boolean {
+	if (os == "darwin" || os == "ios" || os == "windows") {
+		return false
+	}
+	switch (arch) {
+	case "arm", "arm64", "ppc64", "ppc64le", "riscv64", "s390x": {
+		return true
+	}
+	}
+	return false
+}
+
+var scalarTypes = map[string]ScalarSpec{
 	"uintptr":          {ptr: true},
 	"uint":             {ptr: true},
 	"_Ctype_size_t":    {ptr: true},
@@ -320,7 +706,7 @@ var scalarTypes = map[string]scalarSpec{
 	"_Ctype_uchar":     {size: 1},
 	"_Ctype__Bool":     {size: 1},
 	"int8":             {size: 1, signed: true},
-	"_Ctype_char":      {size: 1, signed: true},
+	"_Ctype_char":      {size: 1, cChar: true},
 	"_Ctype_schar":     {size: 1, signed: true},
 	"uint16":           {size: 2},
 	"_Ctype_ushort":    {size: 2},
@@ -346,47 +732,92 @@ var scalarTypes = map[string]scalarSpec{
 // inspectTypeName resolves a Gecko or mangled C type identifier into its ABI size,
 // alignment, scalar/composite classification, and flattened leaves while
 // rejecting recursive type cycles.
-func (cfg *ABIConfig) inspectTypeName(name string, types map[string]BindingType, seen map[string]bool) typeInfo {
-	if s, ok := scalarTypes[name]; ok {
-		sz := s.size
-		switch {
-		case s.ptr:
+
+func (cfg: *ABIConfig) inspectTypeName(name: string, types: map[string]BindingType, seen: map[string]boolean): TypeInfo {
+	var s, ok = scalarTypes[name]
+	if (ok) {
+		var sz = s.size
+		switch () {
+		case s.ptr: {
 			sz = cfg.PtrSize
-		case s.cLong:
-			if cfg.CLongSize <= 0 {
+		}
+		case s.cLong: {
+			if (cfg.CLongSize <= 0) {
 				panic("ABIConfig.CLongSize must be set")
 			}
 			sz = cfg.CLongSize
 		}
-		d := typeInfo{size: sz, align: sz, signed: s.signed, isFloat: s.isFloat}
-		if sz > 0 {
-			d.fields = []leafField{{size: d.size, align: d.align, isFloat: d.isFloat}}
+		}
+		var signed = s.signed
+		if (s.cChar) {
+			signed = !targetCCharIsUnsigned(cfg.OS, cfg.Arch)
+		}
+		var align = sz
+		if (cfg.Arch == "386" && cfg.OS != "windows") {
+			align = min(sz, 4)
+		}
+		var d = TypeInfo{size: sz, align: align, signed: signed, isFloat: s.isFloat}
+		if (sz > 0) {
+			d.fields = []LeafField{{size: d.size, align: d.align, isFloat: d.isFloat, signed: d.signed, direct: true}}
 			d.fieldsOK = true
 		}
 		return d
 	}
-
-	bt, ok := types[name]
-	if !ok {
+	switch (name) {
+	case "string", "any", "error": {
+		panic("Gecko type " + name + " in ABI type")
+	}
+	case "complex64": {
+		return TypeInfo{
+			size:      8,
+			align:     4,
+			composite: true,
+			isComplex: true,
+			fields: []LeafField{
+				{offset: 0, size: 4, align: 4, isFloat: true},
+				{offset: 4, size: 4, align: 4, isFloat: true},
+			},
+			fieldsOK: true,
+		}
+	}
+	case "complex128": {
+		var al = cfg.inspectTypeName("float64", null, null).align
+		return TypeInfo{
+			size:      16,
+			align:     al,
+			composite: true,
+			isComplex: true,
+			fields: []LeafField{
+				{offset: 0, size: 8, align: al, isFloat: true},
+				{offset: 8, size: 8, align: al, isFloat: true},
+			},
+			fieldsOK: true,
+		}
+	}
+	}
+	var bt, ok2 = types[name]
+	ok = ok2
+	if (!ok) {
 		return cfg.ptrTypeInfo()
 	}
-	if bt.Def == "" {
-		return typeInfo{size: bt.Size, align: bt.Align, composite: true}
+	if (bt.Def == "") {
+		return TypeInfo{size: bt.Size, align: bt.Align, composite: true, hasPointers: bt.HasPointers}
 	}
-	if seen[name] {
-		return typeInfo{size: bt.Size, align: bt.Align}
+	if (seen[name]) {
+		return TypeInfo{size: bt.Size, align: bt.Align, hasPointers: bt.HasPointers}
 	}
-	expr, err := parser.ParseExpr(bt.Def)
-	if err != nil {
-		return typeInfo{size: bt.Size, align: bt.Align}
+	var expr, err = parser.ParseExpr(bt.Def)
+	if (err != null) {
+		return TypeInfo{size: bt.Size, align: bt.Align, hasPointers: bt.HasPointers}
 	}
-	if seen == nil {
-		seen = make(map[string]bool)
+	if (seen == null) {
+		seen = make(map[string]boolean)
 	}
 	seen[name] = true
-	d := cfg.inspectExpr(expr, types, seen)
+	var d = cfg.inspectExpr(expr, types, seen)
 	delete(seen, name)
-	if d.composite && (bt.Size > 0 || bt.Align > 0) {
+	d.hasPointers = d.hasPointers || bt.HasPointers
+	if (d.composite && (bt.Size > 0 || bt.Align > 0)) {
 		d.size, d.align = bt.Size, bt.Align
 	}
 	return d
@@ -394,61 +825,72 @@ func (cfg *ABIConfig) inspectTypeName(name string, types map[string]BindingType,
 
 // layout computes the Gecko argument struct layout and C calling convention
 // register and stack assignments for fn.
-func (cfg *ABIConfig) layout(fn BindingFunc, types map[string]BindingType) FuncLayout {
-	if cfg.OS == "" {
+
+func (cfg: *ABIConfig) layout(fn: BindingFunc, types: map[string]BindingType): FuncLayout {
+	if (cfg.OS == "") {
 		panic("ABIConfig.OS must be set")
 	}
-	var st abiState
-	ret, retAlign := cfg.assignRet(fn, &st, types)
-	params, goOff := cfg.assignParams(fn, &st, types)
-	if fn.Ret != "" {
-		ret.GoOffset = alignUp(goOff, retAlign)
+	var st = AbiState{stackOff: cfg.ShadowSpace}
+	var ret, retAlign = cfg.assignRet(fn, &st, types)
+	var params, goOff = cfg.assignParams(fn, &st, types)
+	if (fn.Ret != "") {
+		ret.GoOffset = alignUp(goOff, min(retAlign, cfg.PtrSize))
 	}
-
+	if (cfg.MinParamSaveArea > 0) {
+		var saveArea = max(cfg.MinParamSaveArea, int64(st.intIdx)*cfg.PtrSize)
+		st.stackOff = max(st.stackOff, cfg.ShadowSpace+saveArea)
+	}
+	var stkTopOff = cfg.assignG0Scratch(fn, params, &ret, &st)
 	return FuncLayout{
 		Params:        params,
 		Ret:           ret,
 		StackSize:     alignUp(st.stackOff, cfg.StackAlign),
 		FloatRegCount: st.floatIdx,
+		StkTopOff:     stkTopOff,
 	}
 }
 
-// assignRet determines how fn's return value is returned in the C ABI and
-// returns its alignment in the Gecko argument struct, invoking cfg.AssignRet
-// first and falling back to defaultAssignRet.
-func (cfg *ABIConfig) assignRet(fn BindingFunc, st *abiState, types map[string]BindingType) (RetLoc, int64) {
-	if fn.Ret == "" {
+// assignRet determines how fn's return value is returned in the C ABI using
+// cfg.AssignRet and returns its alignment in the Gecko argument struct.
+
+func (cfg: *ABIConfig) assignRet(fn: BindingFunc, st: *AbiState, types: map[string]BindingType): (out: RetLoc, off: int64) {
+	if (cfg.AssignRet == null) {
+		panic("ABIConfig.AssignRet must be set")
+	}
+	if (fn.Ret == "") {
 		return RetLoc{}, 1
 	}
-	info := cfg.inspectType(fn.Ret, types)
-	if cfg.AssignRet != nil {
-		if loc, handled := cfg.AssignRet(cfg, fn, info, st); handled {
-			return loc, info.align
-		}
-	}
-	return cfg.defaultAssignRet(info, st), info.align
+	var info = cfg.inspectType(fn.Ret, types)
+	return cfg.AssignRet(cfg, fn, info, st), info.align
 }
 
-// defaultAssignRet implements standard return-value placement when
-// cfg.AssignRet is nil (for ABIs without special composite-return rules) or
-// returns handled=false after handling ABI-specific composite cases (such as
-// scalar returns on amd64, or scalar and non-HFA struct returns on arm64).
+// defaultAssignRet implements standard return-value placement. It is used
+// directly as AssignRet by ABIs without special composite-return rules, and
+// called by ABI-specific AssignRet functions for the cases they do not handle
+// themselves (such as scalar returns on amd64, or scalar and non-HFA struct
+// returns on arm64).
 // Composites exceeding MaxRegStructSize use a hidden sret buffer pointer
 // (consuming IntRegs[0] when IndirectRetInArg is set), floats use
 // FloatRetRegs[0], and integers or small composites pack into IntRetRegs.
-func (cfg *ABIConfig) defaultAssignRet(info typeInfo, st *abiState) RetLoc {
-	ptrSize := cfg.PtrSize
-	if !info.isFloat && info.size > cfg.MaxRegStructSize && (info.composite || info.size > ptrSize*int64(len(cfg.IntRetRegs))) {
-		if cfg.IndirectRetInArg {
+
+func defaultAssignRet(cfg: *ABIConfig, _: BindingFunc, info: TypeInfo, st: *AbiState): RetLoc {
+	var ptrSize = cfg.PtrSize
+	if (cfg.IndirectRetOnStack && info.composite && info.size > 0) {
+		st.stackOff += 4
+		return RetLoc{Size: info.size, Indirect: true, IndirectOnStack: true}
+	}
+	if (info.size > cfg.MaxRegStructSize && (!info.isFloat || len(cfg.FloatRetRegs) == 0) && (info.composite || info.size > ptrSize*int64(len(cfg.IntRetRegs)))) {
+		if (cfg.IndirectRetInArg) {
 			st.intIdx = 1
+			st.fprsDisabled = true
 		}
 		return RetLoc{Size: info.size, Indirect: true}
 	}
-	if info.isFloat {
+	if (info.isFloat && len(cfg.FloatRetRegs) > 0) {
 		return RetLoc{Size: info.size, Regs: []string{cfg.FloatRetRegs[0]}, IsFloat: true}
 	}
-	if info.size > 0 {
-		numRegs := (info.size + ptrSize - 1) / ptrSize
+	if (info.size > 0) {
+		var numRegs = (info.size + ptrSize - 1) / ptrSize
 		return RetLoc{Size: info.size, Regs: slices.Clone(cfg.IntRetRegs[:numRegs])}
 	}
 	return RetLoc{}
@@ -457,17 +899,23 @@ func (cfg *ABIConfig) defaultAssignRet(info typeInfo, st *abiState) RetLoc {
 // assignParams allocates C ABI registers or stack offsets and Gecko argument
 // struct offsets for each parameter of fn in left-to-right order, returning
 // the parameter locations and the Gecko struct byte offset after the last parameter.
-func (cfg *ABIConfig) assignParams(fn BindingFunc, st *abiState, types map[string]BindingType) ([]ParamLoc, int64) {
-	if cfg.AssignParam == nil {
+
+func (cfg: *ABIConfig) assignParams(fn: BindingFunc, st: *AbiState, types: map[string]BindingType): (out: []ParamLoc, off: int64) {
+	if (cfg.AssignParam == null) {
 		panic("ABIConfig.AssignParam must be set")
 	}
-	var goOff int64
-	paramTypes := fn.Params
-	params := make([]ParamLoc, len(paramTypes))
-	for i, pt := range paramTypes {
-		info := cfg.inspectType(pt, types)
-		loc := cfg.AssignParam(cfg, fn, i, info, st)
-		goOff = alignUp(goOff, info.align)
+	var goOff: int64
+	if (fn.Indirect) {
+		goOff = cfg.PtrSize
+	}
+	var paramTypes = fn.Params
+	var params = make([]ParamLoc, len(paramTypes))
+	var i: int
+	var pt: string
+	for (i, pt = range paramTypes) {
+		var info = cfg.inspectType(pt, types)
+		var loc = cfg.AssignParam(cfg, fn, i, info, st)
+		goOff = alignUp(goOff, min(info.align, cfg.PtrSize))
 		loc.GoOffset = goOff
 		goOff += loc.Size
 		params[i] = loc
@@ -477,152 +925,300 @@ func (cfg *ABIConfig) assignParams(fn BindingFunc, st *abiState, types map[strin
 
 // assignFloatParam allocates a floating-point scalar parameter to the next
 // available register in cfg.FloatRegs, or to an aligned C stack slot.
-func (cfg *ABIConfig) assignFloatParam(info typeInfo, st *abiState) ParamLoc {
-	if st.floatIdx < len(cfg.FloatRegs) {
-		reg := cfg.FloatRegs[st.floatIdx]
+
+func (cfg: *ABIConfig) assignFloatParam(info: TypeInfo, st: *AbiState): ParamLoc {
+	if (st.floatIdx < len(cfg.FloatRegs)) {
+		var reg = cfg.FloatRegs[st.floatIdx]
 		st.floatIdx++
 		return ParamLoc{Size: info.size, IsFloat: true, Regs: []string{reg}}
+	}
+	if (cfg.PackStackArgs) {
+		return cfg.assignPackedStackParam(info.size, info.align, true, st)
 	}
 	return cfg.assignStackParam(info.size, true, st)
 }
 
 // assignIntParam allocates an integer scalar or small composite parameter
 // across consecutive registers in cfg.IntRegs, or to an aligned C stack slot.
-func (cfg *ABIConfig) assignIntParam(info typeInfo, st *abiState) ParamLoc {
-	if info.size == 0 {
+
+func (cfg: *ABIConfig) assignIntParam(info: TypeInfo, st: *AbiState): ParamLoc {
+	if (info.size == 0) {
 		return ParamLoc{}
 	}
-	numRegs := int((info.size + cfg.PtrSize - 1) / cfg.PtrSize)
-	if st.intIdx+numRegs <= len(cfg.IntRegs) {
-		regs := slices.Clone(cfg.IntRegs[st.intIdx : st.intIdx+numRegs])
+	var numRegs = int((info.size + cfg.PtrSize - 1) / cfg.PtrSize)
+	if (st.intIdx+numRegs <= len(cfg.IntRegs)) {
+		var regs = slices.Clone(cfg.IntRegs[st.intIdx : st.intIdx+numRegs])
 		st.intIdx += numRegs
 		return ParamLoc{Size: info.size, Regs: regs}
+	}
+	// Apple ARM64 packs narrow scalar stack arguments at natural alignment,
+	// while non-HFA composites <= 16 bytes still occupy PtrSize-aligned slots.
+	if (cfg.PackStackArgs && !info.composite) {
+		return cfg.assignPackedStackParam(info.size, info.align, false, st)
 	}
 	return cfg.assignStackParam(info.size, false, st)
 }
 
-// assignStackParam allocates size bytes on the C argument stack aligned to PtrSize.
-func (cfg *ABIConfig) assignStackParam(size int64, isFloat bool, st *abiState) ParamLoc {
-	off := st.stackOff
-	st.stackOff += alignUp(size, cfg.PtrSize)
+// assignPtrParam passes a composite of size bytes by hidden pointer in the next
+// available register in cfg.IntRegs, or in a pointer-sized C stack slot.
+
+func (cfg: *ABIConfig) assignPtrParam(size: int64, st: *AbiState): ParamLoc {
+	if (st.intIdx < len(cfg.IntRegs)) {
+		var reg = cfg.IntRegs[st.intIdx]
+		st.intIdx++
+		return ParamLoc{Size: size, PassByPtr: true, Regs: []string{reg}}
+	}
+	var off = alignUp(st.stackOff, cfg.PtrSize)
+	st.stackOff = off + cfg.PtrSize
+	return ParamLoc{Size: size, PassByPtr: true, StackOff: off}
+}
+
+// assignPackedStackParam allocates size bytes on the C argument stack at
+// natural alignment without rounding the slot up to PtrSize (Apple ARM64).
+
+func (cfg: *ABIConfig) assignPackedStackParam(size: int64, align: int64, isFloat: boolean, st: *AbiState): ParamLoc {
+	var off = alignUp(st.stackOff, max(align, 1))
+	st.stackOff = off + size
 	return ParamLoc{Size: size, IsFloat: isFloat, StackOff: off}
 }
 
-// decomposePow2 splits a byte size (1..8) into descending power-of-two chunks
-// (8, 4, 2, 1) so odd-sized struct pieces can be loaded or stored without
-// reading or writing past the bounds of the Gecko argument struct.
-func decomposePow2(size int64) []int64 {
-	var chunks []int64
-	for rem := size; rem > 0; {
-		switch {
-		case rem >= 8:
-			chunks = append(chunks, 8)
-			rem -= 8
-		case rem >= 4:
-			chunks = append(chunks, 4)
-			rem -= 4
-		case rem >= 2:
-			chunks = append(chunks, 2)
-			rem -= 2
-		default:
-			chunks = append(chunks, 1)
-			rem -= 1
+// assignStackParam allocates size bytes on the C argument stack aligned to PtrSize.
+
+func (cfg: *ABIConfig) assignStackParam(size: int64, isFloat: boolean, st: *AbiState): ParamLoc {
+	var off = alignUp(st.stackOff, cfg.PtrSize)
+	st.stackOff = off + alignUp(size, cfg.PtrSize)
+	return ParamLoc{Size: size, IsFloat: isFloat, StackOff: off}
+}
+
+// assignG0Scratch reserves scratch space on the g0 stack frame when MayCallback
+// is true so pointer-passed arguments, indirect return buffers, and the saved
+// _cgo_topofstack pointer survive Gecko stack growth during C-to-Gecko callbacks.
+
+func (cfg: *ABIConfig) assignG0Scratch(fn: BindingFunc, params: []ParamLoc, ret: *RetLoc, st: *AbiState): int64 {
+	if (!fn.MayCallback) {
+		return 0
+	}
+	var needsScratch = fn.Ret != "" && ret.Size > 0
+	var i: int
+	for (i = range params) {
+		if (params[i].PassByPtr) {
+			needsScratch = true
+			break
 		}
+	}
+	if (!needsScratch) {
+		return 0
+	}
+	if (cfg.LRReserve > 0 && st.stackOff == 0) {
+		// Leave 0..LRReserve-1(SP) free for the trampoline's saved LR slot
+		// when no C stack arguments or ABI shadow space occupy 0(SP).
+		st.stackOff = cfg.LRReserve
+	}
+	var ptrSize = cfg.PtrSize
+	for (i = range params) {
+		if (params[i].PassByPtr) {
+			st.stackOff = alignUp(st.stackOff, ptrSize)
+			params[i].G0Off = st.stackOff
+			st.stackOff += alignUp(params[i].Size, ptrSize)
+		}
+	}
+	var stkTopOff: int64
+	if (fn.Ret != "" && ret.Size > 0) {
+		st.stackOff = alignUp(st.stackOff, ptrSize)
+		ret.G0Off = st.stackOff
+		st.stackOff += alignUp(ret.Size, ptrSize)
+		stkTopOff = st.stackOff
+		st.stackOff += ptrSize
+	}
+	return stkTopOff
+}
+
+// decomposePow2Aligned splits a byte size (1..8) into descending power-of-two
+// chunks bounded by maxWidth (1, 2, 4, or 8).
+
+func decomposePow2Aligned(size: int64, maxWidth: int64): []int64 {
+	var chunks: []int64
+	var rem = size
+	for (; rem > 0;) {
+		var ck = maxPow2Chunk(rem, maxWidth)
+		chunks = append(chunks, ck)
+		rem -= ck
 	}
 	return chunks
 }
 
 // maxPow2Chunk returns the largest power-of-two byte width (1, 2, 4, or 8)
-// that fits within both rem and ptrSize.
-func maxPow2Chunk(rem, ptrSize int64) int64 {
-	if ptrSize >= 8 && rem >= 8 {
+// that fits within both rem and maxWidth.
+
+func maxPow2Chunk(rem: int64, maxWidth: int64): int64 {
+	if (maxWidth >= 8 && rem >= 8) {
 		return 8
 	}
-	if rem >= 4 {
+	if (maxWidth >= 4 && rem >= 4) {
 		return 4
 	}
-	if rem >= 2 {
+	if (maxWidth >= 2 && rem >= 2) {
 		return 2
 	}
 	return 1
 }
 
+// effAlign returns the guaranteed power-of-two alignment of base+off given the
+// backing field's alignment (0 means ptrSize).
+
+func effAlign(off: int64, align: int64, ptrSize: int64): int64 {
+	if (align <= 0 || align > ptrSize) {
+		align = ptrSize
+	}
+	if (off != 0) {
+		var offAlign = off & -off
+		if (offAlign < align) {
+			align = offAlign
+		}
+	}
+	if (align < 1) {
+		return 1
+	}
+	return align
+}
+
+func (cfg: *ABIConfig) emitAlignDisp4(w: io.Writer, reg: string, base: string, off: int64): (out: string, off2: int64) {
+	var scratch = cfg.TmpReg
+	if (reg == scratch || base == scratch) {
+		scratch = cfg.TmpReg2
+	}
+	cfg.emitAddr(w, base, off, scratch)
+	return scratch, 0
+}
+
 // emitScalarLoadInt emits a single power-of-two (1, 2, 4, or 8 byte) integer
 // load from off(base) into reg, sign- or zero-extending narrow loads.
-func (cfg *ABIConfig) emitScalarLoadInt(w io.Writer, base string, off, size int64, signed bool, reg string) {
-	a := &cfg.asm
-	var op string
-	switch {
-	case size == 1 && signed:
+
+func (cfg: *ABIConfig) emitScalarLoadInt(w: io.Writer, base: string, off: int64, size: int64, signed: boolean, reg: string) {
+	if (cfg.asm.alignDisp4 && (size >= 8 || (size == 4 && signed)) && off%4 != 0) {
+		base, off = cfg.emitAlignDisp4(w, reg, base, off)
+	}
+	var a = &cfg.asm
+	var op: string
+	switch () {
+	case size == 1 && signed: {
 		op = a.loadB
-	case size == 1:
+	}
+	case size == 1: {
 		op = a.loadBU
-	case size == 2 && signed:
+	}
+	case size == 2 && signed: {
 		op = a.loadH
-	case size == 2:
+	}
+	case size == 2: {
 		op = a.loadHU
-	case size == 4 && signed:
+	}
+	case size == 4 && signed: {
 		op = a.loadW
-	case size == 4:
+	}
+	case size == 4: {
 		op = a.loadWU
-	default:
+	}
+	default: {
 		op = a.mov
+	}
 	}
 	fmt.Fprintf(w, "\t%s\t%d(%s), %s\n", op, off, base, reg)
 }
 
 // emitScalarStoreInt emits a single power-of-two (1, 2, 4, or 8 byte) integer
 // store from reg into off(base).
-func (cfg *ABIConfig) emitScalarStoreInt(w io.Writer, reg, base string, off, size int64) {
-	a := &cfg.asm
-	var op string
-	switch size {
-	case 1:
+
+func (cfg: *ABIConfig) emitScalarStoreInt(w: io.Writer, reg: string, base: string, off: int64, size: int64) {
+	if (cfg.asm.alignDisp4 && size >= 8 && off%4 != 0) {
+		base, off = cfg.emitAlignDisp4(w, reg, base, off)
+	}
+	var a = &cfg.asm
+	var op: string
+	switch (size) {
+	case 1: {
 		op = a.storeB
-	case 2:
+	}
+	case 2: {
 		op = a.storeH
-	case 4:
+	}
+	case 4: {
 		op = a.storeW
-	default:
+	}
+	default: {
 		op = a.mov
+	}
 	}
 	fmt.Fprintf(w, "\t%s\t%s, %d(%s)\n", op, reg, off, base)
 }
 
+func (cfg: *ABIConfig) emitShiftOp(w: io.Writer, op: string, bits: int64, reg: string) {
+	if (cfg.asm.twoOpShift) {
+		fmt.Fprintf(w, "\t%s\t$%d, %s\n", op, bits, reg)
+	} else {
+		fmt.Fprintf(w, "\t%s\t$%d, %s, %s\n", op, bits, reg, reg)
+	}
+}
+
+func (cfg: *ABIConfig) emitALUOp(w: io.Writer, op: string, src: string, dst: string) {
+	if (cfg.asm.twoOpALU) {
+		fmt.Fprintf(w, "\t%s\t%s, %s\n", op, src, dst)
+	} else {
+		fmt.Fprintf(w, "\t%s\t%s, %s, %s\n", op, src, dst, dst)
+	}
+}
+
 // emitShiftLeft shifts reg left in place by bits.
-func (cfg *ABIConfig) emitShiftLeft(w io.Writer, bits int64, reg string) {
-	fmt.Fprintf(w, "\t"+cfg.asm.shl+"\n", bits, reg)
+
+func (cfg: *ABIConfig) emitShiftLeft(w: io.Writer, bits: int64, reg: string) {
+	cfg.emitShiftOp(w, cfg.asm.shl, bits, reg)
 }
 
 // emitShiftRight logically shifts reg right in place by bits.
-func (cfg *ABIConfig) emitShiftRight(w io.Writer, bits int64, reg string) {
-	fmt.Fprintf(w, "\t"+cfg.asm.shr+"\n", bits, reg)
+
+func (cfg: *ABIConfig) emitShiftRight(w: io.Writer, bits: int64, reg: string) {
+	cfg.emitShiftOp(w, cfg.asm.shr, bits, reg)
 }
 
 // emitOrReg bitwise-ORs src into dst.
-func (cfg *ABIConfig) emitOrReg(w io.Writer, src, dst string) {
-	fmt.Fprintf(w, "\t"+cfg.asm.or+"\n", src, dst)
+
+func (cfg: *ABIConfig) emitOrReg(w: io.Writer, src: string, dst: string) {
+	cfg.emitALUOp(w, cfg.asm.or, src, dst)
 }
 
 // emitLoadInt loads an integer or struct register chunk of 1..8 bytes from
 // off(base) into reg, decomposing non-power-of-two sizes into exact sub-loads
 // combined with shifts and ORs.
-func (cfg *ABIConfig) emitLoadInt(w io.Writer, base string, off, size int64, signed bool, reg string) {
-	switch size {
-	case 1, 2, 4, 8:
+
+func (cfg: *ABIConfig) emitLoadInt(w: io.Writer, base: string, off: int64, size: int64, signed: boolean, reg: string) {
+	cfg.emitLoadIntAlign(w, base, off, size, cfg.PtrSize, signed, reg)
+}
+
+func (cfg: *ABIConfig) emitLoadIntAlign(w: io.Writer, base: string, off: int64, size: int64, align: int64, signed: boolean, reg: string) {
+	var maxWidth = cfg.PtrSize
+	if (cfg.StrictAlign) {
+		maxWidth = effAlign(off, align, cfg.PtrSize)
+	}
+	if ((size == 1 || size == 2 || size == 4 || size == 8) && size <= maxWidth) {
 		cfg.emitScalarLoadInt(w, base, off, size, signed, reg)
 		return
 	}
-	chunks := decomposePow2(size)
-	scratch := cfg.TmpReg2
-	if reg == scratch || base == scratch {
+	var chunks = decomposePow2Aligned(size, maxWidth)
+	var scratch = cfg.TmpReg2
+	if (reg == scratch || base == scratch) {
 		scratch = cfg.TmpReg
 	}
 	cfg.emitScalarLoadInt(w, base, off, chunks[0], false, reg)
-	curOff := chunks[0]
-	for _, ck := range chunks[1:] {
-		cfg.emitScalarLoadInt(w, base, off+curOff, ck, false, scratch)
-		cfg.emitShiftLeft(w, curOff*8, scratch)
+	var curOff = chunks[0]
+	var ck: int64
+	for (_, ck = range chunks[1:]) {
+		if (!cfg.BigEndian) {
+			cfg.emitScalarLoadInt(w, base, off+curOff, ck, false, scratch)
+			cfg.emitShiftLeft(w, curOff*8, scratch)
+		} else {
+			cfg.emitShiftLeft(w, ck*8, reg)
+			cfg.emitScalarLoadInt(w, base, off+curOff, ck, false, scratch)
+		}
 		cfg.emitOrReg(w, scratch, reg)
 		curOff += ck
 	}
@@ -630,28 +1226,55 @@ func (cfg *ABIConfig) emitLoadInt(w io.Writer, base string, off, size int64, sig
 
 // emitStoreInt stores an integer or struct register chunk of 1..8 bytes from
 // reg into off(base), decomposing non-power-of-two sizes into exact sub-stores.
-func (cfg *ABIConfig) emitStoreInt(w io.Writer, reg, base string, off, size int64) {
-	switch size {
-	case 1, 2, 4, 8:
+
+func (cfg: *ABIConfig) emitStoreInt(w: io.Writer, reg: string, base: string, off: int64, size: int64) {
+	cfg.emitStoreIntAlign(w, reg, base, off, size, cfg.PtrSize)
+}
+
+func (cfg: *ABIConfig) emitStoreIntAlign(w: io.Writer, reg: string, base: string, off: int64, size: int64, align: int64) {
+	var maxWidth = cfg.PtrSize
+	if (cfg.StrictAlign) {
+		maxWidth = effAlign(off, align, cfg.PtrSize)
+	}
+	if ((size == 1 || size == 2 || size == 4 || size == 8) && size <= maxWidth) {
 		cfg.emitScalarStoreInt(w, reg, base, off, size)
 		return
 	}
-	chunks := decomposePow2(size)
-	curOff := int64(0)
-	for i, ck := range chunks {
-		cfg.emitScalarStoreInt(w, reg, base, off+curOff, ck)
-		curOff += ck
-		if i+1 < len(chunks) {
-			cfg.emitShiftRight(w, ck*8, reg)
+	var chunks = decomposePow2Aligned(size, maxWidth)
+	if (!cfg.BigEndian) {
+		var curOff = int64(0)
+		var i: int
+		var ck: int64
+		for (i, ck = range chunks) {
+			cfg.emitScalarStoreInt(w, reg, base, off+curOff, ck)
+			curOff += ck
+			if (i+1 < len(chunks)) {
+				cfg.emitShiftRight(w, ck*8, reg)
+			}
+		}
+	} else {
+		var curOff = size
+		var i = len(chunks) - 1
+		for (; i >= 0; i--) {
+			var ck = chunks[i]
+			curOff -= ck
+			cfg.emitScalarStoreInt(w, reg, base, off+curOff, ck)
+			if (i > 0) {
+				cfg.emitShiftRight(w, ck*8, reg)
+			}
 		}
 	}
 }
 
 // emitLoadFloat loads a 4-byte or 8-byte floating-point value from off(base)
 // into floating-point register reg.
-func (cfg *ABIConfig) emitLoadFloat(w io.Writer, base string, off, size int64, reg string) {
-	op := cfg.asm.fmovD
-	if size == 4 {
+
+func (cfg: *ABIConfig) emitLoadFloat(w: io.Writer, base: string, off: int64, size: int64, reg: string) {
+	if (cfg.LoadFloat != null && cfg.LoadFloat(w, base, off, size, reg)) {
+		return
+	}
+	var op = cfg.asm.fmovD
+	if (size == 4) {
 		op = cfg.asm.fmovS
 	}
 	fmt.Fprintf(w, "\t%s\t%d(%s), %s\n", op, off, base, reg)
@@ -659,69 +1282,225 @@ func (cfg *ABIConfig) emitLoadFloat(w io.Writer, base string, off, size int64, r
 
 // emitStoreFloat stores a 4-byte or 8-byte floating-point value from
 // floating-point register reg into off(base).
-func (cfg *ABIConfig) emitStoreFloat(w io.Writer, reg, base string, off, size int64) {
-	op := cfg.asm.fmovD
-	if size == 4 {
+
+func (cfg: *ABIConfig) emitStoreFloat(w: io.Writer, reg: string, base: string, off: int64, size: int64) {
+	if (cfg.StoreFloat != null && cfg.StoreFloat(w, reg, base, off, size)) {
+		return
+	}
+	var op = cfg.asm.fmovD
+	if (size == 4) {
 		op = cfg.asm.fmovS
 	}
 	fmt.Fprintf(w, "\t%s\t%s, %d(%s)\n", op, reg, off, base)
 }
 
 // emitAddr computes the effective address base+off into reg.
-func (cfg *ABIConfig) emitAddr(w io.Writer, base string, off int64, reg string) {
-	fmt.Fprintf(w, "\t"+cfg.asm.addr+"\n", base, off, reg)
+
+func (cfg: *ABIConfig) emitAddr(w: io.Writer, base: string, off: int64, reg: string) {
+	if (cfg.asm.lea != "") {
+		fmt.Fprintf(w, "\t%s\t%d(%s), %s\n", cfg.asm.lea, off, base, reg)
+		return
+	}
+	fmt.Fprintf(w, "\t%s\t$%d, %s, %s\n", cfg.asm.add, off, base, reg)
 }
 
 // emitMovReg copies pointer-sized register src into dst.
-func (cfg *ABIConfig) emitMovReg(w io.Writer, src, dst string) {
+
+func (cfg: *ABIConfig) emitMovReg(w: io.Writer, src: string, dst: string) {
 	fmt.Fprintf(w, "\t%s\t%s, %s\n", cfg.asm.mov, src, dst)
 }
 
+// emitSubReg subtracts register src from dst (dst -= src).
+
+func (cfg: *ABIConfig) emitSubReg(w: io.Writer, src: string, dst: string) {
+	cfg.emitALUOp(w, cfg.asm.sub, src, dst)
+}
+
+// emitAddReg adds register src into dst (dst += src).
+
+func (cfg: *ABIConfig) emitAddReg(w: io.Writer, src: string, dst: string) {
+	cfg.emitALUOp(w, cfg.asm.add, src, dst)
+}
+
+// emitPPC64AddSP adjusts R1 by delta bytes using signed 16-bit ADD steps so
+// cmd/internal/obj/ppc64 never rewrites large offsets to ADDIS (which drops
+// Spadj tracking, triggers auto-SPWRITE, and can overflow pctospadj) and never
+// uses REGTMP (R31) or REGZERO (R0).
+
+func emitPPC64AddSP(w: io.Writer, delta: int64) {
+	if (delta < 0) {
+		var rem = -delta
+		for (; rem > 0;) {
+			var step = min(rem, 32768)
+			fmt.Fprintf(w, "\tADD\t$-%d, R1\n", step)
+			rem -= step
+		}
+		return
+	}
+	var rem = delta
+	for (; rem > 0;) {
+		var step = min(rem, 32752)
+		fmt.Fprintf(w, "\tADD\t$%d, R1\n", step)
+		rem -= step
+	}
+}
+
+// emitPPC64AllocBackchain decrements R1 by size bytes and stores the caller's
+// R1 at 0(R1) as the PowerPC64 ELFv2 / AIX XCOFF stack back-chain pointer,
+// using a single MOVDU when size fits in a signed 16-bit displacement.
+// Otherwise it uses tmpReg to hold the caller's R1.
+
+func emitPPC64AllocBackchain(w: io.Writer, tmpReg: string, size: int64) {
+	if (size <= 32760) {
+		fmt.Fprintf(w, "\tMOVDU\tR1, -%d(R1)\n", size)
+	} else {
+		fmt.Fprintf(w, "\tMOVD\tR1, %s\n", tmpReg)
+		emitPPC64AddSP(w, -size)
+		fmt.Fprintf(w, "\tMOVD\t%s, 0(R1)\n", tmpReg)
+	}
+}
+
 // emitSubSP decrements the architecture stack pointer by size bytes.
-func (cfg *ABIConfig) emitSubSP(w io.Writer, size int64) {
-	fmt.Fprintf(w, "\t"+cfg.asm.subSP+"\n", size, cfg.SPReg)
+
+func (cfg: *ABIConfig) emitSubSP(w: io.Writer, size: int64) {
+	if (cfg.asm.useAdjSP) {
+		fmt.Fprintf(w, "\tADJSP\t$%d\n", size)
+		return
+	}
+	if (cfg.asm.negSubSP) {
+		fmt.Fprintf(w, "\t%s\t$-%d, %s\n", cfg.asm.add, size, cfg.SPReg)
+		return
+	}
+	fmt.Fprintf(w, "\t%s\t$%d, %s\n", cfg.asm.sub, size, cfg.SPReg)
 }
 
 // emitAddSP increments the architecture stack pointer by size bytes.
-func (cfg *ABIConfig) emitAddSP(w io.Writer, size int64) {
-	fmt.Fprintf(w, "\t"+cfg.asm.addSP+"\n", size, cfg.SPReg)
+
+func (cfg: *ABIConfig) emitAddSP(w: io.Writer, size: int64) {
+	if (cfg.asm.useAdjSP) {
+		fmt.Fprintf(w, "\tADJSP\t$-%d\n", size)
+		return
+	}
+	fmt.Fprintf(w, "\t%s\t$%d, %s\n", cfg.asm.add, size, cfg.SPReg)
 }
 
-// emitCallSymbol emits a call to external or runtime symbol sym.
-func (cfg *ABIConfig) emitCallSymbol(w io.Writer, sym string) {
+// emitLoadStackArg loads a C-caller stack argument at stackOff into reg
+// during a C-to-Gecko callback trampoline.
+
+func (cfg: *ABIConfig) emitLoadStackArg(w: io.Writer, stackOff: int64, callerSPOff: int64, size: int64, reg: string) {
+	var base = cfg.SPReg
+	var off = callerSPOff+stackOff
+	if (cfg.StackArgAddr != null) {
+		base, off = cfg.StackArgAddr(stackOff, callerSPOff)
+	}
+	cfg.emitLoadInt(w, base, off, size, false, reg)
+}
+
+// emitCallReg emits an indirect branch-and-link through register reg.
+
+func (cfg: *ABIConfig) emitCallReg(w: io.Writer, reg: string) {
+	if (cfg.asm.lea != "") {
+		fmt.Fprintf(w, "\tCALL\t%s\n", reg)
+	} else if (cfg.Arch == "riscv64") {
+		fmt.Fprintf(w, "\tJALR\tX1, (%s)\n", reg)
+	} else {
+		fmt.Fprintf(w, "\tCALL\t(%s)\n", reg)
+	}
+}
+
+// emitCallIndirect calls the C function pointer stored at 0(base).
+
+func (cfg: *ABIConfig) emitCallIndirect(w: io.Writer, base: string) {
+	if (cfg.CallIndirect != null) {
+		cfg.CallIndirect(w, base)
+		return
+	}
+	var reg = cmp.Or(cfg.IndCallReg, cfg.TmpReg)
+	cfg.emitLoadInt(w, base, 0, cfg.PtrSize, false, reg)
+	cfg.emitCallReg(w, reg)
+}
+
+// emitCallRuntime emits a direct call to an internal Gecko runtime helper symbol.
+
+func (cfg: *ABIConfig) emitCallRuntime(w: io.Writer, sym: string) {
+	if (cfg.HasFuncDesc && sym == "_cgo_topofstack") {
+		sym = "__cgo_topofstack"
+	}
+	fmt.Fprintf(w, "\tCALL\t%s(SB)\n", sym)
+	if ((cfg.Arch == "ppc64" || cfg.Arch == "ppc64le") && sym != "_cgo_topofstack" && sym != "__cgo_topofstack") {
+		// _cgo_wait_runtime_init_done, crosscall2, and _cgo_release_context
+		// restore host CR via R0 in UNSTACK_AND_RESTORE_GO_TO_HOST_ABI, leaving
+		// R0 non-zero. Re-zero R0 before any subsequent large-constant load or
+		// large-offset addition that assembles to ORI/ORIS with R0.
+		fmt.Fprintf(w, "\tXOR\tR0, R0\n")
+	}
+}
+
+// emitCallSymbol emits a call to external C symbol sym.
+
+func (cfg: *ABIConfig) emitCallSymbol(w: io.Writer, sym: string, static: boolean) {
+	if (cfg.CallSymbol != null) {
+		cfg.CallSymbol(w, sym, static)
+		return
+	}
+	if (cfg.IndirectSymCall && !static) {
+		// On PE, a //go:cgo_import_dynamic symbol is a pointer-sized slot
+		// holding the function's address (an IAT entry for internal linking,
+		// or a relocated data word for external linking; see initdynimport
+		// in cmd/link/internal/ld/pe.gk). Load the address and call indirectly.
+		var reg = cmp.Or(cfg.IndCallReg, cfg.TmpReg)
+		fmt.Fprintf(w, "\t%s\t%s(SB), %s\n", cfg.asm.mov, sym, reg)
+		cfg.emitCallReg(w, reg)
+		return
+	}
 	fmt.Fprintf(w, "\tCALL\t%s(SB)\n", sym)
 }
 
 // emitCopyMem copies size bytes from srcOff(srcBase) to dstOff(dstBase) using
-// TmpReg-sized power-of-two loads and stores.
-func (cfg *ABIConfig) emitCopyMem(w io.Writer, srcBase string, srcOff int64, dstBase string, dstOff, size int64, tmpReg string) {
-	ptrSize := cfg.PtrSize
-	for off := int64(0); off < size; {
-		chunk := maxPow2Chunk(size-off, ptrSize)
-		cfg.emitLoadInt(w, srcBase, srcOff+off, chunk, false, tmpReg)
-		cfg.emitStoreInt(w, tmpReg, dstBase, dstOff+off, chunk)
+// alignment-safe power-of-two loads and stores through tmpReg.
+
+func (cfg: *ABIConfig) emitCopyMem(w: io.Writer, srcBase: string, srcOff: int64, dstBase: string, dstOff: int64, size: int64, align: int64, tmpReg: string) {
+	var ptrSize = cfg.PtrSize
+	var off = int64(0)
+	for (; off < size;) {
+		var maxWidth = ptrSize
+		if (cfg.StrictAlign) {
+			var srcA = effAlign(srcOff+off, align, ptrSize)
+			var dstA = effAlign(dstOff+off, align, ptrSize)
+			maxWidth = min(srcA, dstA)
+		}
+		var chunk = maxPow2Chunk(size-off, maxWidth)
+		cfg.emitScalarLoadInt(w, srcBase, srcOff+off, chunk, false, tmpReg)
+		cfg.emitScalarStoreInt(w, tmpReg, dstBase, dstOff+off, chunk)
 		off += chunk
 	}
 }
 
 // paramRegSlots decomposes register-passed parameter p into per-register
 // load/store descriptors.
-func (cfg *ABIConfig) paramRegSlots(fn BindingFunc, idx int, p ParamLoc, types map[string]BindingType) []regSlot {
-	if len(p.Regs) == 0 {
-		return nil
+
+func (cfg: *ABIConfig) paramRegSlots(fn: BindingFunc, idx: int, p: ParamLoc, types: map[string]BindingType): []RegSlot {
+	if (len(p.Regs) == 0) {
+		return null
 	}
-	var pt string
-	if paramTypes := fn.Params; idx < len(paramTypes) {
+	if (p.PassByPtr) {
+		return []RegSlot{{reg: p.Regs[0], offset: 0, size: cfg.PtrSize, isFloat: false}}
+	}
+	var pt: string
+	var paramTypes = fn.Params
+	if (idx < len(paramTypes)) {
 		pt = paramTypes[idx]
 	}
-	return cfg.valueRegSlots(pt, p.Size, p.IsFloat, p.Regs, types)
+	var regSize = p.Size - p.StackBytes
+	return cfg.valueRegSlots(pt, regSize, p.IsFloat, p.Regs, types)
 }
 
 // retRegSlots decomposes register-returned result ret into per-register
 // load/store descriptors.
-func (cfg *ABIConfig) retRegSlots(fn BindingFunc, ret RetLoc, types map[string]BindingType) []regSlot {
-	if len(ret.Regs) == 0 || ret.Indirect {
-		return nil
+
+func (cfg: *ABIConfig) retRegSlots(fn: BindingFunc, ret: RetLoc, types: map[string]BindingType): []RegSlot {
+	if (len(ret.Regs) == 0 || ret.Indirect) {
+		return null
 	}
 	return cfg.valueRegSlots(fn.Ret, ret.Size, ret.IsFloat, ret.Regs, types)
 }
@@ -729,102 +1508,241 @@ func (cfg *ABIConfig) retRegSlots(fn BindingFunc, ret RetLoc, types map[string]B
 // valueRegSlots maps a value of typeName (with total size and assigned regs)
 // onto individual register pieces, delegating composite register layouts to
 // cfg.CompositeRegSlots when present and otherwise slicing into PtrSize chunks.
-func (cfg *ABIConfig) valueRegSlots(typeName string, size int64, isFloat bool, regs []string, types map[string]BindingType) []regSlot {
-	ptrSize := cfg.PtrSize
-	info := cfg.inspectType(typeName, types)
-	if info.composite && cfg.CompositeRegSlots != nil {
-		if slots, ok := cfg.CompositeRegSlots(cfg, info, isFloat, regs); ok {
+
+func (cfg: *ABIConfig) valueRegSlots(typeName: string, size: int64, isFloat: boolean, regs: []string, types: map[string]BindingType): []RegSlot {
+	var ptrSize = cfg.PtrSize
+	var info = cfg.inspectType(typeName, types)
+	if (info.composite && cfg.CompositeRegSlots != null) {
+		var slots, ok = cfg.CompositeRegSlots(cfg, info, isFloat, regs)
+		if (ok) {
 			return slots
 		}
 	}
-	slots := make([]regSlot, len(regs))
-	for k, r := range regs {
-		fl := cfg.isFloatReg(r)
-		chunkSz := min(ptrSize, size-int64(k)*ptrSize)
-		if len(regs) == 1 {
+	var goAlign = min(info.align, ptrSize)
+	if (goAlign < 1) {
+		goAlign = 1
+	}
+	var slots = make([]RegSlot, len(regs))
+	var k: int
+	var r: string
+	for (k, r = range regs) {
+		var fl = cfg.isFloatReg(r)
+		var chunkSz = min(ptrSize, size-int64(k)*ptrSize)
+		if (len(regs) == 1) {
 			chunkSz = size
 		}
-		slots[k] = regSlot{
-			reg:     r,
-			offset:  int64(k) * ptrSize,
-			size:    chunkSz,
-			isFloat: fl,
-			signed:  !info.composite && !fl && info.signed,
+		var leftJustify = cfg.BigEndian && info.composite && !fl && chunkSz < ptrSize &&
+		(cfg.LeftJustifyBEComposite || (cfg.LeftJustifyBETrailing && info.size > ptrSize))
+		slots[k] = RegSlot{
+			reg:         r,
+			offset:      int64(k) * ptrSize,
+			size:        chunkSz,
+			align:       goAlign,
+			isFloat:     fl,
+			signed:      !info.composite && !fl && (info.signed || (cfg.SignExtUint32 && chunkSz == 4)),
+			leftJustify: leftJustify,
 		}
 	}
 	return slots
 }
 
-// paramTransfer describes a single register or stack move needed to marshal a
-// parameter from the Gecko argument struct into its C ABI location.
-type paramTransfer struct {
-	offset    int64
-	reg       string
-	stackOff  int64
-	storeSize int64
-	load      func(w io.Writer, base string, off int64, dstReg string)
+func (cfg: *ABIConfig) goTypeAlign(typeName: string, types: map[string]BindingType): int64 {
+	if (typeName == "") {
+		return 1
+	}
+	var a = min(cfg.inspectType(typeName, types).align, cfg.PtrSize)
+	if (a < 1) {
+		return 1
+	}
+	return a
 }
 
-// paramTransfers decomposes parameter p into register or C-stack transfers.
-func (cfg *ABIConfig) paramTransfers(fn BindingFunc, idx int, p ParamLoc, types map[string]BindingType) []paramTransfer {
-	ptrSize := cfg.PtrSize
-	loadInt := func(size int64, signed bool) func(io.Writer, string, int64, string) {
-		return func(w io.Writer, base string, off int64, dstReg string) {
-			cfg.emitLoadInt(w, base, off, size, signed, dstReg)
-		}
-	}
-	loadFloat := func(size int64) func(io.Writer, string, int64, string) {
-		return func(w io.Writer, base string, off int64, dstReg string) {
-			cfg.emitLoadFloat(w, base, off, size, dstReg)
-		}
-	}
-
-	if slots := cfg.paramRegSlots(fn, idx, p, types); len(slots) > 0 {
-		ops := make([]paramTransfer, len(slots))
-		for k, slot := range slots {
-			ld := loadInt(slot.size, slot.signed)
-			if slot.isFloat {
-				ld = loadFloat(slot.size)
-			}
-			ops[k] = paramTransfer{offset: slot.offset, reg: slot.reg, load: ld}
-		}
-		return ops
-	}
-
-	var pt string
-	if paramTypes := fn.Params; idx < len(paramTypes) {
+func (cfg: *ABIConfig) paramTypeInfo(fn: BindingFunc, idx: int, types: map[string]BindingType): TypeInfo {
+	var pt: string
+	var paramTypes = fn.Params
+	if (idx < len(paramTypes)) {
 		pt = paramTypes[idx]
 	}
-	info := cfg.inspectType(pt, types)
-	if !info.composite && (p.Size == 1 || p.Size == 2 || p.Size == 4 || p.Size == 8) && p.Size <= ptrSize {
-		return []paramTransfer{{
-			stackOff:  p.StackOff,
-			storeSize: max(ptrSize, p.Size),
-			load:      loadInt(p.Size, info.signed),
-		}}
-	}
-
-	var ops []paramTransfer
-	for off := int64(0); off < p.Size; {
-		chunk := maxPow2Chunk(p.Size-off, ptrSize)
-		ops = append(ops, paramTransfer{
-			offset:    off,
-			stackOff:  p.StackOff + off,
-			storeSize: chunk,
-			load:      loadInt(chunk, false),
-		})
-		off += chunk
-	}
-	return ops
+	return cfg.inspectType(pt, types)
 }
 
-// emitStoreSlot stores a register return piece into off(base).
-func (cfg *ABIConfig) emitStoreSlot(w io.Writer, slot regSlot, base string, off int64) {
-	if slot.isFloat {
+// emitLoadSlot loads a single register piece from off+slot.offset(base) into slot.reg.
+
+func (cfg: *ABIConfig) emitLoadSlot(w: io.Writer, base: string, off: int64, slot: RegSlot) {
+	if (slot.isFloat) {
+		cfg.emitLoadFloat(w, base, off+slot.offset, slot.size, slot.reg)
+		return
+	}
+	cfg.emitLoadIntAlign(w, base, off+slot.offset, slot.size, slot.align, slot.signed, slot.reg)
+	if (slot.leftJustify) {
+		cfg.emitShiftLeft(w, (cfg.PtrSize-slot.size)*8, slot.reg)
+	}
+}
+
+// emitStoreSlot stores a register piece into off+slot.offset(base).
+
+func (cfg: *ABIConfig) emitStoreSlot(w: io.Writer, slot: RegSlot, base: string, off: int64) {
+	if (slot.isFloat) {
 		cfg.emitStoreFloat(w, slot.reg, base, off+slot.offset, slot.size)
 		return
 	}
-	cfg.emitStoreInt(w, slot.reg, base, off+slot.offset, slot.size)
+	if (slot.leftJustify) {
+		cfg.emitShiftRight(w, (cfg.PtrSize-slot.size)*8, slot.reg)
+	}
+	cfg.emitStoreIntAlign(w, slot.reg, base, off+slot.offset, slot.size, slot.align)
+}
+
+// complexFloatStackPad returns the byte offset of each float32 half of a
+// complex64 stack argument within its PtrSize slot when
+// ComplexFloatSplitStack is set.
+
+func (cfg: *ABIConfig) complexFloatStackPad(): int64 {
+	if (cfg.BigEndian && !cfg.LeftJustifyBEFloatStack) {
+		return cfg.PtrSize - 4
+	}
+	return 0
+}
+
+// emitRISCTrampolinePrologue emits a NOFRAME Gecko-to-C trampoline prologue for
+// link-register architectures and returns its matching epilogue. When 0(SP) is
+// not occupied by C stack arguments or C ABI shadow space, it stores LinkReg at
+// 0(SP) using Gecko's three-instruction sequence (store at -total(SP), decrement
+// SP, re-store at 0(SP)) so Gecko traceback and .debug_frame unwinding see saved
+// LR at 0(SP) with no window.
+
+func (cfg: *ABIConfig) emitRISCTrampolinePrologue(w: io.Writer, lay: FuncLayout): func(_: io.Writer) {
+	var ptrSize = cfg.PtrSize
+	var lrAtZero = !cfg.ShadowUsesSlot0 && (cfg.ShadowSpace > 0 || !lay.hasStackArgs())
+	if (lrAtZero) {
+		var total = max(cfg.LRReserve, lay.StackSize)
+		cfg.emitStoreInt(w, cfg.LinkReg, cfg.SPReg, -total, ptrSize)
+		cfg.emitSubSP(w, total)
+		cfg.emitStoreInt(w, cfg.LinkReg, cfg.SPReg, 0, ptrSize)
+		cfg.emitMovReg(w, cfg.IntRegs[0], cfg.CalleeSavedReg)
+		return func(w: io.Writer) {
+			cfg.emitLoadInt(w, cfg.SPReg, 0, ptrSize, false, cfg.LinkReg)
+			cfg.emitAddSP(w, total)
+		}
+	}
+	var total = lay.StackSize + cfg.StackAlign
+	var lrOff = total - ptrSize
+	cfg.emitSubSP(w, total)
+	cfg.emitStoreInt(w, cfg.LinkReg, cfg.SPReg, lrOff, ptrSize)
+	cfg.emitMovReg(w, cfg.IntRegs[0], cfg.CalleeSavedReg)
+	return func(w: io.Writer) {
+		cfg.emitLoadInt(w, cfg.SPReg, lrOff, ptrSize, false, cfg.LinkReg)
+		cfg.emitAddSP(w, total)
+	}
+}
+
+// emitRISCCallbackPrologue saves AsmTmpReg (if any) and LinkReg on the stack
+// and allocates LocalFrameOff+frameSize bytes for writeCallbackTrampoline.
+
+func (cfg: *ABIConfig) emitRISCCallbackPrologue(w: io.Writer, frameSize: int64): int64 {
+	var ptrSize = cfg.PtrSize
+	var inner = cfg.LocalFrameOff + frameSize
+	if (cfg.AsmTmpReg == "" || inner <= 2032) {
+		if (cfg.ShadowSpace == 0) {
+			cfg.emitStoreInt(w, cfg.LinkReg, cfg.SPReg, -inner, ptrSize)
+		}
+		cfg.emitSubSP(w, inner)
+		cfg.emitStoreInt(w, cfg.LinkReg, cfg.SPReg, cfg.ShadowSpace, ptrSize)
+		if (cfg.AsmTmpReg != "") {
+			cfg.emitStoreInt(w, cfg.AsmTmpReg, cfg.SPReg, cfg.ShadowSpace+ptrSize, ptrSize)
+		}
+		return inner
+	}
+	var outer = cfg.StackAlign
+	cfg.emitSubSP(w, outer)
+	cfg.emitStoreInt(w, cfg.AsmTmpReg, cfg.SPReg, 0, ptrSize)
+	if (cfg.ShadowSpace == 0) {
+		cfg.emitStoreInt(w, cfg.LinkReg, cfg.SPReg, -inner, ptrSize)
+	}
+	cfg.emitSubSP(w, inner)
+	cfg.emitStoreInt(w, cfg.LinkReg, cfg.SPReg, cfg.ShadowSpace, ptrSize)
+	return outer + inner
+}
+
+// emitRISCCallbackEpilogue restores LinkReg, AsmTmpReg, and SPReg and returns.
+
+func (cfg: *ABIConfig) emitRISCCallbackEpilogue(w: io.Writer, frameSize: int64) {
+	var ptrSize = cfg.PtrSize
+	var inner = cfg.LocalFrameOff + frameSize
+	if (cfg.AsmTmpReg == "" || inner <= 2032) {
+		if (cfg.AsmTmpReg != "") {
+			cfg.emitLoadInt(w, cfg.SPReg, cfg.ShadowSpace+ptrSize, ptrSize, false, cfg.AsmTmpReg)
+		}
+		cfg.emitLoadInt(w, cfg.SPReg, cfg.ShadowSpace, ptrSize, false, cfg.LinkReg)
+		cfg.emitAddSP(w, inner)
+		fmt.Fprintf(w, "\tRET\n")
+		return
+	}
+	cfg.emitLoadInt(w, cfg.SPReg, cfg.ShadowSpace, ptrSize, false, cfg.LinkReg)
+	cfg.emitAddSP(w, inner)
+	cfg.emitLoadInt(w, cfg.SPReg, 0, ptrSize, false, cfg.AsmTmpReg)
+	cfg.emitAddSP(w, cfg.StackAlign)
+	fmt.Fprintf(w, "\tRET\n")
+}
+
+// emitTextHeader emits the TEXT directive for sym (wrapped in an XCOFF
+// function descriptor when cfg.HasFuncDesc is set).
+
+func (cfg: *ABIConfig) emitTextHeader(w: io.Writer, sym: string, flags: string) {
+	if (cfg.HasFuncDesc) {
+		var textSym = sym + "_text<>"
+		fmt.Fprintf(w, "DATA %s+0(SB)/8, $%s(SB)\n", sym, textSym)
+		fmt.Fprintf(w, "DATA %s+8(SB)/8, $TOC(SB)\n", sym)
+		fmt.Fprintf(w, "DATA %s+16(SB)/8, $0\n", sym)
+		fmt.Fprintf(w, "GLOBL %s(SB), NOPTR, $24\n", sym)
+		fmt.Fprintf(w, "TEXT %s(SB), %s, $0-0\n", textSym, flags)
+		return
+	}
+	fmt.Fprintf(w, "TEXT %s(SB), %s, $0-0\n", sym, flags)
+}
+
+// emitCallCrosscall2 emits the shared register-ABI callback sequence:
+// _cgo_wait_runtime_init_done -> crosscall2(fn, &frame, frameSize, ctxt) -> _cgo_release_context.
+
+func (cfg: *ABIConfig) emitCallCrosscall2(w: io.Writer, fnName: string, frameSize: int64, ctxtOff: int64, fnDescOff: int64) {
+	if (cfg.CallCrosscall2 != null) {
+		cfg.CallCrosscall2(w, fnName, frameSize, ctxtOff)
+		return
+	}
+	var ptrSize = cfg.PtrSize
+	var arg0 = cfg.IntRegs[0]
+	var arg1 = cfg.IntRegs[1]
+	var arg2 = cfg.IntRegs[2]
+	var arg3 = cfg.IntRegs[3]
+	var ret0 = cfg.IntRetRegs[0]
+	cfg.emitCallRuntime(w, "_cgo_wait_runtime_init_done")
+	cfg.emitStoreInt(w, ret0, cfg.SPReg, ctxtOff, ptrSize)
+	cfg.emitMovReg(w, ret0, arg3)
+	if (cfg.Arch == "arm") {
+		// Use MOVW $sym + double load so -dynlink GOT rewrites load directly into
+		// arg0 without clobbering C callee-saved R9.
+		fmt.Fprintf(w, "\tMOVW\t$·_cgo_fn_%s(SB), %s\n", fnName, arg0)
+		fmt.Fprintf(w, "\tMOVW\t0(%s), %s\n", arg0, arg0)
+		fmt.Fprintf(w, "\tMOVW\t0(%s), %s\n", arg0, arg0)
+	} else if (cfg.Arch == "amd64") {
+		// Use LEAQ + double load so -dynlink GOT rewrites do not clobber C callee-saved R15.
+		fmt.Fprintf(w, "\tLEAQ\t·_cgo_fn_%s(SB), %s\n", fnName, arg0)
+		fmt.Fprintf(w, "\tMOVQ\t0(%s), %s\n", arg0, arg0)
+		fmt.Fprintf(w, "\tMOVQ\t0(%s), %s\n", arg0, arg0)
+	} else if (cfg.HasFuncDesc) {
+		fmt.Fprintf(w, "\tMOVD\t·_cgo_fn_%s(SB), %s\n", fnName, arg0)
+		fmt.Fprintf(w, "\tMOVD\t0(%s), %s\n", arg0, arg0)
+		cfg.emitStoreInt(w, arg0, cfg.SPReg, fnDescOff, 8)
+		cfg.emitStoreInt(w, "R2", cfg.SPReg, fnDescOff+8, 8)
+		cfg.emitAddr(w, cfg.SPReg, fnDescOff, arg0)
+	} else {
+		fmt.Fprintf(w, "\t%s\t·_cgo_fn_%s(SB), %s\n", cfg.asm.mov, fnName, arg0)
+		cfg.emitLoadInt(w, arg0, 0, ptrSize, false, arg0)
+	}
+	cfg.emitAddr(w, cfg.SPReg, cfg.LocalFrameOff, arg1)
+	fmt.Fprintf(w, "\t%s\t$%d, %s\n", cfg.asm.mov, frameSize, arg2)
+	cfg.emitCallRuntime(w, "crosscall2")
+	cfg.emitLoadInt(w, cfg.SPReg, ctxtOff, ptrSize, false, arg0)
+	cfg.emitCallRuntime(w, "_cgo_release_context")
 }
 
 // writeTrampoline emits the Gecko-to-C assembly trampoline for fn.
@@ -835,56 +1753,317 @@ func (cfg *ABIConfig) emitStoreSlot(w io.Writer, slot regSlot, base string, off 
 // 0(SP) on 386). The trampoline unpacks arguments into C ABI registers and
 // stack slots, calls the target C function, and writes any result back to the
 // _cgo_arg_<Name> struct.
-func (cfg *ABIConfig) writeTrampoline(w io.Writer, fn BindingFunc, types map[string]BindingType) {
-	lay := cfg.layout(fn, types)
 
-	fmt.Fprintf(w, "TEXT _cgo%s_trampoline_%s(SB), NOSPLIT, $0-0\n", cPrefix, fn.Name)
-	// Hold the _cgo_arg struct pointer in CalleeSavedReg across the C call:
-	// the C callee preserves it per the C ABI, and our caller (runtime.asmcgocall)
-	// does not keep a live value in CalleeSavedReg, so we need not save/restore it.
-	cfg.emitMovReg(w, cfg.IntRegs[0], cfg.CalleeSavedReg)
-
-	if lay.StackSize > 0 {
-		cfg.emitSubSP(w, lay.StackSize)
+func (cfg: *ABIConfig) writeTrampoline(w: io.Writer, fn: BindingFunc, types: map[string]BindingType) {
+	var ptrSize = cfg.PtrSize
+	var lay = cfg.layout(fn, types)
+	var trampSym = fmt.Sprintf("_cgo%s_trampoline_%s", cPrefix, fn.Name)
+	var epilogue: func(_: io.Writer)
+	if (cfg.TrampolinePrologue != null) {
+		cfg.emitTextHeader(w, trampSym, "NOSPLIT|NOFRAME")
+		epilogue = cfg.TrampolinePrologue(w, lay)
+	} else if (cfg.LinkReg != "") {
+		cfg.emitTextHeader(w, trampSym, "NOSPLIT|NOFRAME")
+		epilogue = cfg.emitRISCTrampolinePrologue(w, lay)
+	} else {
+		cfg.emitTextHeader(w, trampSym, "NOSPLIT")
+		// Hold the _cgo_arg struct pointer in CalleeSavedReg across the C call:
+		// the C callee preserves it per the C ABI, and our caller (runtime.asmcgocall)
+		// does not keep a live value in CalleeSavedReg, so we need not save/restore it.
+		if (cfg.Prologue != null) {
+			epilogue = cfg.Prologue(w)
+		} else {
+			cfg.emitMovReg(w, cfg.IntRegs[0], cfg.CalleeSavedReg)
+		}
+		if (lay.StackSize > 0) {
+			cfg.emitSubSP(w, lay.StackSize)
+		}
 	}
-
-	base := cfg.CalleeSavedReg
-
-	if lay.Ret.Indirect {
-		cfg.emitAddr(w, base, lay.Ret.GoOffset, cfg.IndirectRetReg)
-	}
-
-	for i, p := range lay.Params {
-		for _, op := range cfg.paramTransfers(fn, i, p, types) {
-			if op.reg != "" {
-				op.load(w, base, p.GoOffset+op.offset, op.reg)
-			} else {
-				op.load(w, base, p.GoOffset+op.offset, cfg.TmpReg)
-				cfg.emitStoreInt(w, cfg.TmpReg, cfg.SPReg, op.stackOff, op.storeSize)
+	var base = cfg.CalleeSavedReg
+	if (fn.MayCallback) {
+		if (fn.Ret != "" && lay.Ret.Size > 0) {
+			cfg.emitCallRuntime(w, "_cgo_topofstack")
+			cfg.emitStoreInt(w, cfg.IntRetRegs[0], cfg.SPReg, lay.StkTopOff, ptrSize)
+		}
+		var i: int
+		var p: ParamLoc
+		for (i, p = range lay.Params) {
+			if (p.PassByPtr) {
+				var pAlign = min(cfg.paramTypeInfo(fn, i, types).align, ptrSize)
+				cfg.emitCopyMem(w, base, p.GoOffset, cfg.SPReg, p.G0Off, p.Size, pAlign, cfg.TmpReg)
 			}
 		}
 	}
-
-	if cfg.PreCall != nil {
-		cfg.PreCall(cfg, w, fn, lay)
-	}
-
-	if fn.CName == "" {
-		panic("BindingFunc.CName must be set")
-	}
-	cfg.emitCallSymbol(w, fn.CName)
-
-	if fn.Ret != "" && lay.Ret.Size > 0 && !lay.Ret.Indirect {
-		for _, slot := range cfg.retRegSlots(fn, lay.Ret, types) {
-			cfg.emitStoreSlot(w, slot, base, lay.Ret.GoOffset)
+	if (lay.Ret.Indirect) {
+		var retBase = base
+		var retOff = lay.Ret.GoOffset
+		if (fn.MayCallback) {
+			retBase, retOff = cfg.SPReg, lay.Ret.G0Off
+		}
+		if (lay.Ret.IndirectOnStack) {
+			cfg.emitAddr(w, retBase, retOff, cfg.TmpReg)
+			cfg.emitStoreInt(w, cfg.TmpReg, cfg.SPReg, 0, ptrSize)
+		} else {
+			cfg.emitAddr(w, retBase, retOff, cfg.IndirectRetReg)
 		}
 	}
-
-	if lay.StackSize > 0 {
+	var i: int
+	var p: ParamLoc
+	for (i, p = range lay.Params) {
+		var srcBase = base
+		var srcOff = p.GoOffset
+		if (fn.MayCallback && p.PassByPtr) {
+			srcBase, srcOff = cfg.SPReg, p.G0Off
+		}
+		if (p.PassByPtr) {
+			if (len(p.Regs) > 0) {
+				cfg.emitAddr(w, srcBase, srcOff, p.Regs[0])
+			} else {
+				cfg.emitAddr(w, srcBase, srcOff, cfg.TmpReg)
+				cfg.emitStoreInt(w, cfg.TmpReg, cfg.SPReg, p.StackOff, ptrSize)
+			}
+			continue
+		}
+		var info = cfg.paramTypeInfo(fn, i, types)
+		var pAlign = min(info.align, ptrSize)
+		var slots = cfg.paramRegSlots(fn, i, p, types)
+		if (len(slots) > 0) {
+			var slot: RegSlot
+			for (_, slot = range slots) {
+				cfg.emitLoadSlot(w, srcBase, srcOff, slot)
+			}
+			if (p.StackBytes > 0) {
+				var regBytes = p.Size - p.StackBytes
+				cfg.emitCopyMem(w, srcBase, srcOff+regBytes, cfg.SPReg, p.StackOff, p.StackBytes, pAlign, cfg.TmpReg)
+			}
+			continue
+		}
+		if (cfg.ComplexFloatSplitStack && info.isComplex && p.Size == 8) {
+			// The float32 halves of a complex64 occupy separate stack slots.
+			var pad = cfg.complexFloatStackPad()
+			cfg.emitCopyMem(w, srcBase, srcOff, cfg.SPReg, p.StackOff+pad, 4, pAlign, cfg.TmpReg)
+			cfg.emitCopyMem(w, srcBase, srcOff+4, cfg.SPReg, p.StackOff+ptrSize+pad, 4, pAlign, cfg.TmpReg)
+			continue
+		}
+		if ((!info.composite || cfg.RightJustifyBECompositeStack) && (p.Size == 1 || p.Size == 2 || p.Size == 4 || p.Size == 8) && p.Size <= ptrSize) {
+			var signed = !info.composite && !info.isFloat && (info.signed || (cfg.SignExtUint32 && p.Size == 4))
+			cfg.emitLoadIntAlign(w, srcBase, srcOff, p.Size, pAlign, signed, cfg.TmpReg)
+			var storeSize = ptrSize
+			if (cfg.PackStackArgs || (cfg.LeftJustifyBEFloatStack && info.isFloat)) {
+				storeSize = p.Size
+			}
+			cfg.emitStoreInt(w, cfg.TmpReg, cfg.SPReg, p.StackOff, storeSize)
+			continue
+		}
+		var dstStackOff = p.StackOff
+		if (cfg.BigEndian && cfg.RightJustifyBECompositeStack && info.composite && p.Size < ptrSize) {
+			dstStackOff += ptrSize - p.Size
+		}
+		cfg.emitCopyMem(w, srcBase, srcOff, cfg.SPReg, dstStackOff, p.Size, pAlign, cfg.TmpReg)
+	}
+	if (cfg.PreCall != null) {
+		cfg.PreCall(cfg, w, fn, lay)
+	}
+	switch () {
+	case fn.Indirect: {
+		cfg.emitCallIndirect(w, base)
+	}
+	case fn.CName == "": {
+		panic("BindingFunc.CName must be set")
+	}
+	default: {
+		cfg.emitCallSymbol(w, fn.CName, fn.Static)
+	}
+	}
+	if (lay.Ret.IndirectOnStack && cfg.SysVI386SretPop) {
+		// The C callee returned with RET $4, popping the 4-byte sret slot
+		// without obj6's deltasp tracking it. Emit SUBL rather than ADJSP so
+		// SP is restored without unbalancing deltasp.
+		fmt.Fprintf(w, "\tSUBL\t$4, SP\n")
+	}
+	if (fn.Ret != "" && lay.Ret.Size > 0) {
+		var retDstBase = base
+		var retDstOff = lay.Ret.GoOffset
+		if (fn.MayCallback) {
+			retDstBase, retDstOff = cfg.SPReg, lay.Ret.G0Off
+		}
+		if (!lay.Ret.Indirect) {
+			var slot: RegSlot
+			for (_, slot = range cfg.retRegSlots(fn, lay.Ret, types)) {
+				cfg.emitStoreSlot(w, slot, retDstBase, retDstOff)
+			}
+		}
+		if (fn.MayCallback) {
+			cfg.emitCallRuntime(w, "_cgo_topofstack")
+			cfg.emitLoadInt(w, cfg.SPReg, lay.StkTopOff, ptrSize, false, cfg.TmpReg)
+			cfg.emitSubReg(w, cfg.TmpReg, cfg.IntRetRegs[0])
+			cfg.emitAddReg(w, cfg.IntRetRegs[0], base)
+			cfg.emitCopyMem(w, cfg.SPReg, lay.Ret.G0Off, base, lay.Ret.GoOffset, lay.Ret.Size, cfg.goTypeAlign(fn.Ret, types), cfg.TmpReg)
+		}
+	}
+	if (cfg.TrampolinePrologue == null && cfg.LinkReg == "" && lay.StackSize > 0) {
 		cfg.emitAddSP(w, lay.StackSize)
 	}
-
+	if (epilogue != null) {
+		epilogue(w)
+	}
 	fmt.Fprintf(w, "\tRET\n\n")
+}
+
+// writeCallbackTrampoline emits the C-callable export trampoline for an
+// //export Gecko function. It spills C ABI register and stack arguments into a
+// packed Gecko argument struct on the C stack, invokes Gecko via crosscall2, and
+// loads the return value into C ABI return registers or the sret buffer.
+
+func (cfg: *ABIConfig) writeCallbackTrampoline(w: io.Writer, fn: BindingFunc, types: map[string]BindingType) {
+	var lay = cfg.layout(fn, types)
+	var ptrSize = cfg.PtrSize
+	var structSize = ptrSize
+	if (fn.Ret != "") {
+		structSize = lay.Ret.GoOffset + lay.Ret.Size
+	} else if (len(lay.Params) > 0) {
+		var last = lay.Params[len(lay.Params)-1]
+		structSize = last.GoOffset + last.Size
+	}
+	var retBufOff = int64(-1)
+	if (lay.Ret.Indirect) {
+		retBufOff = alignUp(structSize, ptrSize)
+		structSize = retBufOff + ptrSize
+	}
+	var ctxtOff = alignUp(structSize, ptrSize)
+	structSize = ctxtOff + ptrSize
+	var fnDescOff = int64(-1)
+	if (cfg.HasFuncDesc) {
+		fnDescOff = alignUp(structSize, ptrSize)
+		structSize = fnDescOff + 16
+	}
+	var frameSize = max(16, alignUp(structSize, 16))
+	var callerSPOff: int64
+	switch () {
+	case cfg.CallbackPrologue != null: {
+		cfg.emitTextHeader(w, fn.Name, "NOSPLIT|NOFRAME")
+		callerSPOff = cfg.CallbackPrologue(w, frameSize)
+	}
+	case cfg.LinkReg != "": {
+		fmt.Fprintf(w, "TEXT %s(SB), NOSPLIT|NOFRAME, $0-0\n", fn.Name)
+		callerSPOff = cfg.emitRISCCallbackPrologue(w, frameSize)
+	}
+	default: {
+		var totalFrame = cfg.LocalFrameOff + frameSize
+		fmt.Fprintf(w, "TEXT %s(SB), NOSPLIT, $%d-0\n", fn.Name, totalFrame)
+		callerSPOff = totalFrame
+	}
+	}
+	var baseOff = cfg.LocalFrameOff
+	if (lay.Ret.Indirect) {
+		if (lay.Ret.IndirectOnStack) {
+			cfg.emitLoadStackArg(w, 0, callerSPOff, ptrSize, cfg.TmpReg)
+			cfg.emitStoreInt(w, cfg.TmpReg, cfg.SPReg, baseOff+retBufOff, ptrSize)
+		} else {
+			cfg.emitStoreInt(w, cfg.IndirectRetReg, cfg.SPReg, baseOff+retBufOff, ptrSize)
+		}
+	}
+	var i: int
+	var p: ParamLoc
+	for (i, p = range lay.Params) {
+		var info = cfg.paramTypeInfo(fn, i, types)
+		var pAlign = min(info.align, ptrSize)
+		var slots = cfg.paramRegSlots(fn, i, p, types)
+		if (p.PassByPtr) {
+			var ptrReg = cfg.TmpReg
+			var copyReg = cfg.TmpReg2
+			if (len(slots) > 0) {
+				ptrReg = slots[0].reg
+				copyReg = cfg.TmpReg
+			} else {
+				cfg.emitLoadStackArg(w, p.StackOff, callerSPOff, ptrSize, ptrReg)
+			}
+			cfg.emitCopyMem(w, ptrReg, 0, cfg.SPReg, baseOff+p.GoOffset, p.Size, pAlign, copyReg)
+		} else if (len(slots) > 0) {
+			var slot: RegSlot
+			for (_, slot = range slots) {
+				cfg.emitStoreSlot(w, slot, cfg.SPReg, baseOff+p.GoOffset)
+			}
+			if (p.StackBytes > 0) {
+				var regBytes = p.Size - p.StackBytes
+				var srcBase = cfg.SPReg
+				var srcOff = callerSPOff+p.StackOff
+				if (cfg.StackArgAddr != null) {
+					srcBase, srcOff = cfg.StackArgAddr(p.StackOff, callerSPOff)
+				}
+				cfg.emitCopyMem(w, srcBase, srcOff, cfg.SPReg, baseOff+p.GoOffset+regBytes, p.StackBytes, pAlign, cfg.TmpReg)
+			}
+		} else if (cfg.ComplexFloatSplitStack && info.isComplex && p.Size == 8) {
+			// The float32 halves of a complex64 occupy separate stack slots.
+			var pad = cfg.complexFloatStackPad()
+			var k: int64
+			for (k = range int64(2)) {
+				var srcBase = cfg.SPReg
+				var srcOff = callerSPOff+p.StackOff+k*ptrSize+pad
+				if (cfg.StackArgAddr != null) {
+					srcBase, srcOff = cfg.StackArgAddr(p.StackOff+k*ptrSize+pad, callerSPOff)
+				}
+				cfg.emitCopyMem(w, srcBase, srcOff, cfg.SPReg, baseOff+p.GoOffset+k*4, 4, pAlign, cfg.TmpReg)
+			}
+		} else {
+			var srcStackOff = p.StackOff
+			if (cfg.BigEndian && p.Size < ptrSize && (!info.composite || cfg.RightJustifyBECompositeStack) && !(cfg.LeftJustifyBEFloatStack && info.isFloat)) {
+				srcStackOff += ptrSize - p.Size
+			}
+			var srcBase = cfg.SPReg
+			var srcOff = callerSPOff+srcStackOff
+			if (cfg.StackArgAddr != null) {
+				srcBase, srcOff = cfg.StackArgAddr(srcStackOff, callerSPOff)
+			}
+			cfg.emitCopyMem(w, srcBase, srcOff, cfg.SPReg, baseOff+p.GoOffset, p.Size, pAlign, cfg.TmpReg)
+		}
+	}
+	// Zero pointer-containing return slots on the C stack so Gecko GC write
+	// barriers in _cgoexp_* never observe uninitialized stack bytes.
+	if (fn.Ret != "" && lay.Ret.Size > 0 && cfg.inspectType(fn.Ret, types).hasPointers) {
+		var zeroSrc = cfg.ZeroVal
+		if (zeroSrc == "") {
+			fmt.Fprintf(w, "\t%s\t$0, %s\n", cfg.asm.mov, cfg.TmpReg)
+			zeroSrc = cfg.TmpReg
+		}
+		var off = int64(0)
+		for (; off < lay.Ret.Size;) {
+			var sz = maxPow2Chunk(lay.Ret.Size-off, ptrSize)
+			cfg.emitStoreInt(w, zeroSrc, cfg.SPReg, baseOff+lay.Ret.GoOffset+off, sz)
+			off += sz
+		}
+	}
+	cfg.emitCallCrosscall2(w, fn.Name, frameSize, baseOff+ctxtOff, baseOff+fnDescOff)
+	if (fn.Ret != "") {
+		if (lay.Ret.Indirect) {
+			var bufReg = cfg.TmpReg
+			var copyReg = cfg.TmpReg2
+			if ((cfg.IndirectRetInArg || lay.Ret.IndirectOnStack) && len(cfg.IntRetRegs) > 0) {
+				bufReg = cfg.IntRetRegs[0]
+				copyReg = cfg.TmpReg
+			}
+			cfg.emitLoadInt(w, cfg.SPReg, baseOff+retBufOff, ptrSize, false, bufReg)
+			cfg.emitCopyMem(w, cfg.SPReg, baseOff+lay.Ret.GoOffset, bufReg, 0, lay.Ret.Size, cfg.goTypeAlign(fn.Ret, types), copyReg)
+		} else {
+			var slot: RegSlot
+			for (_, slot = range cfg.retRegSlots(fn, lay.Ret, types)) {
+				cfg.emitLoadSlot(w, cfg.SPReg, baseOff+lay.Ret.GoOffset, slot)
+			}
+		}
+	}
+	switch () {
+	case cfg.CallbackEpilogue != null: {
+		cfg.CallbackEpilogue(w, frameSize, lay.Ret.IndirectOnStack && cfg.SysVI386SretPop)
+		fmt.Fprintf(w, "\n")
+	}
+	case cfg.LinkReg != "": {
+		cfg.emitRISCCallbackEpilogue(w, frameSize)
+		fmt.Fprintf(w, "\n")
+	}
+	default: {
+		fmt.Fprintf(w, "\tRET\n\n")
+	}
+	}
 }
 
 // System V AMD64 C calling convention (used on Linux, macOS/iOS, Android,
@@ -912,54 +2091,60 @@ func (cfg *ABIConfig) writeTrampoline(w io.Writer, fn BindingFunc, types map[str
 //     bound (0..8) on the number of XMM registers used in variadic calls
 //     (Sections 3.2.2 and 3.5.7).
 
-// sysVEightbyte describes the register class and transfer width of one 8-byte
+// SysVEightbyte describes the register class and transfer width of one 8-byte
 // slice of a System V AMD64 aggregate (SysV AMD64 psABI Section 3.2.3).
-type sysVEightbyte struct {
-	isFloat bool
-	size    int64
+// Migration note: shape name is PascalCase; it lowers to the
+// unexported sysVEightbyte type, as before the migration.
+
+interface SysVEightbyte {
+	isFloat: boolean
+	size: int64
 }
 
 // classifySysVStruct classifies a composite type of up to 16 bytes into one or
 // two System V AMD64 eightbytes (SSE vs INTEGER) per SysV AMD64 psABI
 // Section 3.2.3 ("Parameter Passing"). It returns ok=false if the aggregate
 // exceeds 16 bytes or contains unaligned fields, requiring MEMORY placement.
-func classifySysVStruct(info typeInfo) ([]sysVEightbyte, bool) {
-	size := info.size
-	if size <= 0 || size > 16 {
-		return nil, false
+
+func classifySysVStruct(info: TypeInfo): (out: []SysVEightbyte, ok: boolean) {
+	var size = info.size
+	if (size <= 0 || size > 16) {
+		return null, false
 	}
-	var hasFloat, hasInt [2]bool
-	var maxEnd [2]int64
-	if info.fieldsOK {
-		for _, f := range info.fields {
-			if f.size <= 0 {
+	var hasFloat: [2]boolean
+	var hasInt: [2]boolean
+	var maxEnd: [2]int64
+	if (info.fieldsOK) {
+		var f: LeafField
+		for (_, f = range info.fields) {
+			if (f.size <= 0) {
 				continue
 			}
-			eb := f.offset / 8
-			if (f.align > 1 && f.offset%f.align != 0) || eb >= 2 || (f.offset+f.size-1)/8 != eb {
-				return nil, false
+			var eb = f.offset / 8
+			if ((f.align > 1 && f.offset%f.align != 0) || eb >= 2 || (f.offset+f.size-1)/8 != eb) {
+				return null, false
 			}
 			maxEnd[eb] = max(maxEnd[eb], f.offset%8+f.size)
-			if f.isFloat {
+			if (f.isFloat) {
 				hasFloat[eb] = true
 				continue
 			}
 			hasInt[eb] = true
 		}
 	}
-
-	ebCount := (size + 7) / 8
-	out := make([]sysVEightbyte, ebCount)
-	for k := range ebCount {
-		if hasFloat[k] && !hasInt[k] {
-			sz := int64(8)
-			if maxEnd[k] <= 4 {
+	var ebCount = (size + 7) / 8
+	out = make([]SysVEightbyte, ebCount)
+	var k: int64
+	for (k = range ebCount) {
+		if (hasFloat[k] && !hasInt[k]) {
+			var sz = int64(8)
+			if (maxEnd[k] <= 4) {
 				sz = 4
 			}
-			out[k] = sysVEightbyte{isFloat: true, size: sz}
+			out[k] = SysVEightbyte{isFloat: true, size: sz}
 			continue
 		}
-		out[k] = sysVEightbyte{size: min(8, size-k*8)}
+		out[k] = SysVEightbyte{size: min(8, size-k*8)}
 	}
 	return out, true
 }
@@ -967,28 +2152,32 @@ func classifySysVStruct(info typeInfo) ([]sysVEightbyte, bool) {
 // assignSysVRegs allocates integer and SSE registers for ebs from intRegs and
 // floatRegs starting at *intIdx and *floatIdx, advancing the cursors only when
 // all eightbytes fit in registers (SysV AMD64 psABI Section 3.2.3).
-func assignSysVRegs(ebs []sysVEightbyte, intRegs, floatRegs []string, intIdx, floatIdx *int) (regs []string, allFloat, ok bool) {
-	var needInt, needFloat int
-	for _, eb := range ebs {
-		if eb.isFloat {
+
+func assignSysVRegs(ebs: []SysVEightbyte, intRegs: []string, floatRegs: []string, intIdx: *int, floatIdx: *int): (regs: []string, allFloat: boolean, ok: boolean) {
+	var needInt: int
+	var needFloat: int
+	var eb: SysVEightbyte
+	for (_, eb = range ebs) {
+		if (eb.isFloat) {
 			needFloat++
 			continue
 		}
 		needInt++
 	}
-	if *intIdx+needInt > len(intRegs) || *floatIdx+needFloat > len(floatRegs) {
-		return nil, false, false
+	if (*intIdx+needInt > len(intRegs) || *floatIdx+needFloat > len(floatRegs)) {
+		return null, false, false
 	}
 	regs = make([]string, len(ebs))
 	allFloat = true
-	for k, eb := range ebs {
-		if eb.isFloat {
+	var k: int
+	for (k, eb = range ebs) {
+		if (eb.isFloat) {
 			regs[k] = floatRegs[*floatIdx]
-			*floatIdx++
+			(*floatIdx)++
 			continue
 		}
 		regs[k] = intRegs[*intIdx]
-		*intIdx++
+		(*intIdx)++
 		allFloat = false
 	}
 	return regs, allFloat, true
@@ -997,34 +2186,41 @@ func assignSysVRegs(ebs []sysVEightbyte, intRegs, floatRegs []string, intIdx, fl
 // amd64AssignRet assigns System V AMD64 composite return values to AX/DX and
 // X0/X1 according to their eightbyte classes, or to a hidden sret pointer in DI
 // (SysV AMD64 psABI Section 3.2.3, "Returning of Values").
-func amd64AssignRet(cfg *ABIConfig, _ BindingFunc, info typeInfo, st *abiState) (RetLoc, bool) {
-	if !info.composite {
-		return RetLoc{}, false
+
+func amd64AssignRet(cfg: *ABIConfig, fn: BindingFunc, info: TypeInfo, st: *AbiState): RetLoc {
+	if (!info.composite) {
+		return defaultAssignRet(cfg, fn, info, st)
 	}
-	if ebs, ok := classifySysVStruct(info); ok {
-		var retInt, retFloat int
-		if regs, allFloat, fit := assignSysVRegs(ebs, cfg.IntRetRegs, cfg.FloatRetRegs, &retInt, &retFloat); fit {
-			return RetLoc{Size: info.size, Regs: regs, IsFloat: allFloat}, true
+	var ebs, ok = classifySysVStruct(info)
+	if (ok) {
+		var retInt: int
+		var retFloat: int
+		var regs, allFloat, fit = assignSysVRegs(ebs, cfg.IntRetRegs, cfg.FloatRetRegs, &retInt, &retFloat)
+		if (fit) {
+			return RetLoc{Size: info.size, Regs: regs, IsFloat: allFloat}
 		}
 	}
 	st.intIdx = 1
-	return RetLoc{Size: info.size, Indirect: true}, true
+	return RetLoc{Size: info.size, Indirect: true}
 }
 
 // amd64AssignParam assigns System V AMD64 parameters per SysV AMD64 psABI
 // Section 3.2.3, placing aggregates all-or-nothing in registers when enough
 // integer and SSE registers remain and spilling to 8-byte-aligned stack slots
 // otherwise.
-func amd64AssignParam(cfg *ABIConfig, _ BindingFunc, _ int, info typeInfo, st *abiState) ParamLoc {
-	if info.composite {
-		if ebs, ok := classifySysVStruct(info); ok {
-			if regs, allFloat, fit := assignSysVRegs(ebs, cfg.IntRegs, cfg.FloatRegs, &st.intIdx, &st.floatIdx); fit {
+
+func amd64AssignParam(cfg: *ABIConfig, _: BindingFunc, _: int, info: TypeInfo, st: *AbiState): ParamLoc {
+	if (info.composite) {
+		var ebs, ok = classifySysVStruct(info)
+		if (ok) {
+			var regs, allFloat, fit = assignSysVRegs(ebs, cfg.IntRegs, cfg.FloatRegs, &st.intIdx, &st.floatIdx)
+			if (fit) {
 				return ParamLoc{Size: info.size, Regs: regs, IsFloat: allFloat}
 			}
 		}
 		return cfg.assignStackParam(info.size, false, st)
 	}
-	if info.isFloat {
+	if (info.isFloat) {
 		return cfg.assignFloatParam(info, st)
 	}
 	return cfg.assignIntParam(info, st)
@@ -1032,14 +2228,18 @@ func amd64AssignParam(cfg *ABIConfig, _ BindingFunc, _ int, info typeInfo, st *a
 
 // amd64CompositeRegSlots maps each eightbyte of a register-passed or
 // register-returned SysV AMD64 struct to its integer or SSE register piece.
-func amd64CompositeRegSlots(_ *ABIConfig, info typeInfo, _ bool, regs []string) ([]regSlot, bool) {
-	ebs, ok := classifySysVStruct(info)
-	if !ok || len(ebs) != len(regs) {
-		return nil, false
+
+func amd64CompositeRegSlots(_: *ABIConfig, info: TypeInfo, _: boolean, regs: []string): (out: []RegSlot, ok: boolean) {
+	var ebs, ok3 = classifySysVStruct(info)
+	ok = ok3
+	if (!ok || len(ebs) != len(regs)) {
+		return null, false
 	}
-	slots := make([]regSlot, len(regs))
-	for k, r := range regs {
-		slots[k] = regSlot{reg: r, offset: int64(k) * 8, size: ebs[k].size, isFloat: ebs[k].isFloat}
+	var slots = make([]RegSlot, len(regs))
+	var k: int
+	var r: string
+	for (k, r = range regs) {
+		slots[k] = RegSlot{reg: r, offset: int64(k) * 8, size: ebs[k].size, isFloat: ebs[k].isFloat}
 	}
 	return slots, true
 }
@@ -1063,40 +2263,1839 @@ var amd64ABI = &ABIConfig{
 	CalleeSavedReg:    "R12",
 	TmpReg:            "R11",
 	TmpReg2:           "R10",
-	asm: asmOps{
+	ZeroVal:           "$0",
+	asm: AsmOps{
 		mov:   "MOVQ",
 		loadB: "MOVBLSX", loadBU: "MOVBLZX", loadH: "MOVWLSX", loadHU: "MOVWLZX", loadW: "MOVL", loadWU: "MOVL",
 		storeB: "MOVB", storeH: "MOVW", storeW: "MOVL",
 		fmovS: "MOVSS", fmovD: "MOVSD",
-		shl:   "SHLQ\t$%[1]d, %[2]s",
-		shr:   "SHRQ\t$%[1]d, %[2]s",
-		or:    "ORQ\t%[1]s, %[2]s",
-		addr:  "LEAQ\t%[2]d(%[1]s), %[3]s",
-		subSP: "SUBQ\t$%[1]d, %[2]s",
-		addSP: "ADDQ\t$%[1]d, %[2]s",
+		shl: "SHLQ", shr: "SHRQ", or: "ORQ", add: "ADDQ", sub: "SUBQ", lea: "LEAQ",
+		twoOpALU: true, twoOpShift: true, useAdjSP: true,
 	},
 	// System V AMD64 psABI Section 3.5.7 requires AL to hold an upper bound
 	// (0..8) on the number of vector registers used to pass arguments to a
 	// variadic (or unprototyped) C function. Always set AX—clearing it when
 	// FloatRegCount == 0—since a bound C function (such as open, fcntl, or
 	// ioctl) may be variadic in C.
-	PreCall: func(cfg *ABIConfig, w io.Writer, _ BindingFunc, lay FuncLayout) {
-		if lay.FloatRegCount == 0 {
+	PreCall: func(cfg: *ABIConfig, w: io.Writer, _: BindingFunc, lay: FuncLayout) {
+		if (lay.FloatRegCount == 0) {
 			fmt.Fprintf(w, "\tXORL\tAX, AX\n")
 		} else {
 			fmt.Fprintf(w, "\tMOVL\t$%d, AX\n", min(lay.FloatRegCount, len(cfg.FloatRegs)))
 		}
 	},
+	StackArgAddr: func(stackOff: int64, _: int64): (out: string, off: int64) {
+		return "BP", 16 + stackOff
+	},
 }
 
+// Windows x64 (Microsoft x64) C calling convention.
+//
+// Specification: "x64 calling convention", Microsoft Learn,
+// https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention.
+//
+// Summary:
+//   - The first four argument positions use shared positional slots: CX/X0,
+//     DX/X1, R8/X2, and R9/X3; later arguments pass in 8-byte stack slots above
+//     a mandatory 32-byte caller-allocated shadow ("home") space
+//     ("Parameter passing").
+//   - Aggregates of exactly 1, 2, 4, or 8 bytes pass and return by value in a
+//     single GPR (even if all fields are floating-point); all other aggregate
+//     sizes pass by caller-allocated pointer and return via a hidden sret
+//     pointer in CX that consumes positional slot 0 ("Return values").
+//   - Scalar integer/pointer results return in AX; floating-point results
+//     return in X0.
+
+// isWin64RegStructSize reports whether a composite byte size is passed and
+// returned directly in a GPR under the Windows x64 (and x86) C ABI.
+
+func isWin64RegStructSize(size: int64): boolean {
+	return size == 1 || size == 2 || size == 4 || size == 8
+}
+
+// win64AssignRet assigns Windows x64 composite returns of size 1, 2, 4, or 8
+// bytes to AX, and all other composite sizes to a hidden sret pointer in CX
+// consuming positional slot 0 ("Return values" in the x64 calling convention).
+
+func win64AssignRet(cfg: *ABIConfig, fn: BindingFunc, info: TypeInfo, st: *AbiState): RetLoc {
+	if (!info.composite) {
+		return defaultAssignRet(cfg, fn, info, st)
+	}
+	if (isWin64RegStructSize(info.size)) {
+		return RetLoc{Size: info.size, Regs: []string{cfg.IntRetRegs[0]}}
+	}
+	st.intIdx = 1
+	st.floatIdx = 1
+	return RetLoc{Size: info.size, Indirect: true}
+}
+
+// win64AssignParam implements Windows x64 positional argument allocation
+// across the 4 shared register slots (CX/X0, DX/X1, R8/X2, R9/X3), passing
+// non-power-of-two or >8-byte structs by hidden pointer ("Parameter passing"
+// in the x64 calling convention).
+
+func win64AssignParam(cfg: *ABIConfig, _: BindingFunc, _: int, info: TypeInfo, st: *AbiState): ParamLoc {
+	if (info.size == 0) {
+		return ParamLoc{}
+	}
+	var slot = max(st.intIdx, st.floatIdx)
+	var loc = ParamLoc{Size: info.size, IsFloat: info.isFloat}
+	if (info.composite && !isWin64RegStructSize(info.size)) {
+		loc.PassByPtr = true
+	}
+	if (info.isFloat) {
+		if (slot < len(cfg.FloatRegs)) {
+			loc.Regs = []string{cfg.FloatRegs[slot]}
+			slot++
+		} else {
+			loc.StackOff = st.stackOff
+			st.stackOff += 8
+		}
+	} else if (slot < len(cfg.IntRegs)) {
+		loc.Regs = []string{cfg.IntRegs[slot]}
+		slot++
+	} else {
+		loc.StackOff = st.stackOff
+		st.stackOff += 8
+	}
+	st.intIdx, st.floatIdx = slot, slot
+	return loc
+}
+
+// newWin64ABI derives the Windows x64 ABIConfig from amd64ABI, configuring
+// the 32-byte home space, positional register sets, and PE IAT indirect calls.
+
+func newWin64ABI(): *ABIConfig {
+	var cfg = *amd64ABI
+	cfg.OS = "windows"
+	cfg.CLongSize = 4
+	cfg.ShadowSpace = 32
+	cfg.LocalFrameOff = 32
+	cfg.IndirectSymCall = true
+	cfg.IntRegs = []string{"CX", "DX", "R8", "R9"}
+	cfg.FloatRegs = []string{"X0", "X1", "X2", "X3"}
+	cfg.IntRetRegs = []string{"AX"}
+	cfg.FloatRetRegs = []string{"X0"}
+	cfg.MaxRegStructSize = 8
+	cfg.IndirectRetReg = "CX"
+	cfg.PreCall = null
+	cfg.AssignParam = win64AssignParam
+	cfg.AssignRet = win64AssignRet
+	cfg.CompositeRegSlots = null
+	return &cfg
+}
+
+var win64ABI = newWin64ABI()
+
+// ARM64 (AArch64) C calling convention (AAPCS64 and Darwin/Apple ARM64).
+//
+// Specifications:
+//   - "Procedure Call Standard for the Arm 64-bit Architecture (AAPCS64)",
+//     Section 6 ("The Base Procedure Call Standard"),
+//     https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst
+//   - Apple ARM64 ABI differences: "Writing ARM64 code for Apple platforms",
+//     https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms
+//
+// Summary:
+//   - Integer and pointer arguments use R0..R7; floating-point scalar arguments
+//     use F0..F7 (AAPCS64 Section 6.8.2).
+//   - Homogeneous Floating-Point Aggregates (HFAs) of 1 to 4 float32 or float64
+//     elements with no padding pass in consecutive FP registers F0..F7 (or
+//     spill to the stack while exhausting remaining FP registers) and return in
+//     F0..F3 (Sections 5.9.5.1 and 6.8.2 Stage C.1–C.5).
+//   - Non-HFA composites up to 16 bytes pass in consecutive GPRs R0..R7 (without
+//     backfilling GPRs once a multi-register argument spills, Stage C.14) and
+//     return in R0..R1.
+//   - Non-HFA composites larger than 16 bytes pass by caller-allocated copy via
+//     a pointer in a GPR or stack slot (Stage B.4), and return via a dedicated
+//     indirect result address in R8 (XR) without consuming R0 (Section 6.9).
+//   - The stack pointer (RSP) is 16-byte aligned at call boundaries.
+//   - On Apple platforms (darwin/arm64, ios/arm64), non-variadic narrow scalar
+//     and float32 HFA stack arguments pack at their natural alignment with
+//     exact-width stores, whereas non-HFA composites <= 16 bytes and hidden
+//     PassByPtr pointers remain 8-byte aligned.
+
+// classifyHFA reports whether composite type info is a Homogeneous
+// Floating-Point Aggregate (1 to 4 identically sized float32 or float64
+// members with no padding) per AAPCS32/AAPCS64, returning its element
+// size and member count.
+
+func classifyHFA(info: TypeInfo): (elemSize: int64, count: int, isHFA: boolean) {
+	return classifyHFAMax(info, 4)
+}
+
+// classifyHFAMax reports whether composite type info is an HFA of 1 to maxCount
+// identically sized float32 or float64 members with no padding.
+
+func classifyHFAMax(info: TypeInfo, maxCount: int): (elemSize: int64, count: int, isHFA: boolean) {
+	if (info.size <= 0 || !info.fieldsOK || len(info.fields) < 1 || len(info.fields) > maxCount) {
+		return 0, 0, false
+	}
+	elemSize = info.fields[0].size
+	if (!info.fields[0].isFloat || (elemSize != 4 && elemSize != 8) || info.size != int64(len(info.fields))*elemSize) {
+		return 0, 0, false
+	}
+	var i: int
+	var f: LeafField
+	for (i, f = range info.fields) {
+		if (!f.isFloat || f.size != elemSize || f.offset != int64(i)*elemSize) {
+			return 0, 0, false
+		}
+	}
+	return elemSize, len(info.fields), true
+}
+
+// arm64AssignRet returns Homogeneous Floating-Point Aggregates in F0..F3 and
+// falls back to defaultAssignRet (R0..R1 or indirect sret in R8) otherwise
+// (AAPCS64 Section 6.9).
+
+func arm64AssignRet(cfg: *ABIConfig, fn: BindingFunc, info: TypeInfo, st: *AbiState): RetLoc {
+	if (info.composite) {
+		var _, count, ok = classifyHFA(info)
+		if (ok) {
+			return RetLoc{Size: info.size, Regs: slices.Clone(cfg.FloatRetRegs[:count]), IsFloat: true}
+		}
+	}
+	return defaultAssignRet(cfg, fn, info, st)
+}
+
+// arm64AssignParam allocates AAPCS64 parameters per Section 6.8.2: HFAs in
+// F0..F7, floats in F0..F7, >16-byte composites by pointer, and integers or
+// <=16-byte non-HFA composites in R0..R7 without GPR backfilling.
+
+func arm64AssignParam(cfg: *ABIConfig, _: BindingFunc, _: int, info: TypeInfo, st: *AbiState): ParamLoc {
+	if (info.composite) {
+		var _, count, ok = classifyHFA(info)
+		if (ok) {
+			if (st.floatIdx+count <= len(cfg.FloatRegs)) {
+				var regs = slices.Clone(cfg.FloatRegs[st.floatIdx : st.floatIdx+count])
+				st.floatIdx += count
+				return ParamLoc{Size: info.size, IsFloat: true, Regs: regs}
+			}
+			st.floatIdx = len(cfg.FloatRegs)
+			if (cfg.PackStackArgs) {
+				return cfg.assignPackedStackParam(info.size, info.align, true, st)
+			}
+			return cfg.assignStackParam(info.size, true, st)
+		}
+		if (info.size > cfg.MaxRegStructSize) {
+			return cfg.assignPtrParam(info.size, st)
+		}
+	}
+	if (info.isFloat) {
+		return cfg.assignFloatParam(info, st)
+	}
+	var loc = cfg.assignIntParam(info, st)
+	if (info.size > 0 && len(loc.Regs) == 0) {
+		st.intIdx = len(cfg.IntRegs)
+	}
+	return loc
+}
+
+// hfaCompositeRegSlots maps each member of a register-passed or
+// register-returned HFA to its consecutive floating-point register.
+
+func hfaCompositeRegSlots(_: *ABIConfig, info: TypeInfo, isFloat: boolean, regs: []string): (out: []RegSlot, ok: boolean) {
+	if (!isFloat) {
+		return null, false
+	}
+	var elemSz = info.size / int64(len(regs))
+	if (info.fieldsOK && len(info.fields) > 0) {
+		elemSz = info.fields[0].size
+	}
+	var slots = make([]RegSlot, len(regs))
+	var k: int
+	var r: string
+	for (k, r = range regs) {
+		slots[k] = RegSlot{reg: r, offset: int64(k) * elemSz, size: elemSz, isFloat: true}
+	}
+	return slots, true
+}
+
+// emitARM64TrampolinePrologue emits a NOFRAME arm64 Gecko-to-C trampoline prologue
+// and returns its matching epilogue. Maintaining a single frame with an AAPCS64
+// (R29, R30) frame record at the top (so CFA = R29+16 = caller SP) avoids
+// placing R29 below RSP where C callees clobber it, and keeps 0(RSP) = saved R30
+// via atomic STP.W/LDP.P whenever no C stack arguments occupy 0(RSP).
+
+func emitARM64TrampolinePrologue(w: io.Writer, lay: FuncLayout): func(_: io.Writer) {
+	if (!lay.hasStackArgs()) {
+		var total = max(int64(16), lay.StackSize) + 16
+		var fpOff = total - 16
+		if (total <= 504) {
+			fmt.Fprintf(w, "\tSTP.W\t(R30, R19), -%d(RSP)\n", total)
+			fmt.Fprintf(w, "\tSTP\t(R29, R30), %d(RSP)\n", fpOff)
+		} else {
+			fmt.Fprintf(w, "\tSUB\t$%d, RSP\n", total)
+			fmt.Fprintf(w, "\tMOVD\tR30, 0(RSP)\n")
+			fmt.Fprintf(w, "\tMOVD\tR19, 8(RSP)\n")
+			fmt.Fprintf(w, "\tMOVD\tR29, %d(RSP)\n", fpOff)
+			fmt.Fprintf(w, "\tMOVD\tR30, %d(RSP)\n", fpOff+8)
+		}
+		fmt.Fprintf(w, "\tADD\t$%d, RSP, R29\n", fpOff)
+		fmt.Fprintf(w, "\tMOVD\tR0, R19\n")
+		return func(w: io.Writer) {
+			fmt.Fprintf(w, "\tMOVD\t%d(RSP), R29\n", fpOff)
+			if (total <= 504) {
+				fmt.Fprintf(w, "\tLDP.P\t%d(RSP), (R30, R19)\n", total)
+			} else {
+				fmt.Fprintf(w, "\tMOVD\t8(RSP), R19\n")
+				fmt.Fprintf(w, "\tMOVD\t0(RSP), R30\n")
+				fmt.Fprintf(w, "\tADD\t$%d, RSP\n", total)
+			}
+		}
+	}
+	var total = lay.StackSize + 32
+	var fpOff = total - 16
+	var r19Off = total - 32
+	fmt.Fprintf(w, "\tSUB\t$%d, RSP\n", total)
+	if (fpOff <= 504) {
+		fmt.Fprintf(w, "\tSTP\t(R29, R30), %d(RSP)\n", fpOff)
+	} else {
+		fmt.Fprintf(w, "\tMOVD\tR29, %d(RSP)\n", fpOff)
+		fmt.Fprintf(w, "\tMOVD\tR30, %d(RSP)\n", fpOff+8)
+	}
+	fmt.Fprintf(w, "\tADD\t$%d, RSP, R29\n", fpOff)
+	fmt.Fprintf(w, "\tMOVD\tR19, %d(RSP)\n", r19Off)
+	fmt.Fprintf(w, "\tMOVD\tR0, R19\n")
+	return func(w: io.Writer) {
+		fmt.Fprintf(w, "\tMOVD\t%d(RSP), R19\n", r19Off)
+		if (fpOff <= 504) {
+			fmt.Fprintf(w, "\tLDP\t%d(RSP), (R29, R30)\n", fpOff)
+		} else {
+			fmt.Fprintf(w, "\tMOVD\t%d(RSP), R29\n", fpOff)
+			fmt.Fprintf(w, "\tMOVD\t%d(RSP), R30\n", fpOff+8)
+		}
+		fmt.Fprintf(w, "\tADD\t$%d, RSP\n", total)
+	}
+}
+
+var arm64ABI = &ABIConfig{
+	Arch:              "arm64",
+	PtrSize:           8,
+	CLongSize:         8,
+	StackAlign:        16,
+	IntRegs:           []string{"R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7"},
+	FloatRegs:         []string{"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"},
+	IntRetRegs:        []string{"R0", "R1"},
+	FloatRetRegs:      []string{"F0", "F1", "F2", "F3"},
+	MaxRegStructSize:  16,
+	IndirectRetReg:    "R8",
+	AssignParam:       arm64AssignParam,
+	AssignRet:         arm64AssignRet,
+	CompositeRegSlots: hfaCompositeRegSlots,
+	SPReg:             "RSP",
+	CalleeSavedReg:    "R19",
+	TmpReg:            "R12",
+	TmpReg2:           "R13",
+	LRReserve:         16,
+	ZeroVal:           "ZR",
+	LocalFrameOff:     16,
+	asm: AsmOps{
+		mov:   "MOVD",
+		loadB: "MOVB", loadBU: "MOVBU", loadH: "MOVH", loadHU: "MOVHU", loadW: "MOVW", loadWU: "MOVWU",
+		storeB: "MOVB", storeH: "MOVH", storeW: "MOVW",
+		fmovS: "FMOVS", fmovD: "FMOVD",
+		shl: "LSL", shr: "LSR", or: "ORR", add: "ADD", sub: "SUB",
+	},
+	TrampolinePrologue: emitARM64TrampolinePrologue,
+	CallbackPrologue: func(w: io.Writer, frameSize: int64): int64 {
+		var total, small = arm64CallbackFrame(frameSize)
+		var fpOff = total - 16
+		if (small) {
+			fmt.Fprintf(w, "\tSTP.W\t(R30, R27), -%d(RSP)\n", total)
+			fmt.Fprintf(w, "\tSTP\t(R29, R30), %d(RSP)\n", fpOff)
+		} else {
+			// total may not be encodable as an ADD/SUB immediate, in which
+			// case the assembler materializes it in REGTMP (R27), which is
+			// callee-saved in the C ABI. Save the frame record and R27 with
+			// small pre-indexed stores before the large SP adjustment.
+			fmt.Fprintf(w, "\tSTP.W\t(R29, R30), -16(RSP)\n")
+			fmt.Fprintf(w, "\tMOVD.W\tR27, -16(RSP)\n")
+			fmt.Fprintf(w, "\tSUB\t$%d, RSP\n", total-32)
+			fmt.Fprintf(w, "\tMOVD\tR30, 0(RSP)\n")
+		}
+		fmt.Fprintf(w, "\tADD\t$%d, RSP, R29\n", fpOff)
+		return total
+	},
+	CallbackEpilogue: func(w: io.Writer, frameSize: int64, _: boolean) {
+		var total, small = arm64CallbackFrame(frameSize)
+		if (small) {
+			fmt.Fprintf(w, "\tMOVD\t%d(RSP), R29\n", total-16)
+			fmt.Fprintf(w, "\tLDP.P\t%d(RSP), (R30, R27)\n", total)
+		} else {
+			// Undo the large SP adjustment (possibly via REGTMP) before
+			// restoring R27 and the frame record.
+			fmt.Fprintf(w, "\tADD\t$%d, RSP\n", total-32)
+			fmt.Fprintf(w, "\tMOVD.P\t16(RSP), R27\n")
+			fmt.Fprintf(w, "\tLDP.P\t16(RSP), (R29, R30)\n")
+		}
+		fmt.Fprintf(w, "\tRET\n")
+	},
+}
+
+// arm64CallbackFrame returns the total C stack frame size of an arm64
+// callback trampoline whose local Gecko argument area is frameSize bytes, and
+// whether it uses the compact frame layout:
+//
+//	0(RSP)          saved LR (Gecko frame convention)
+//	8(RSP)          saved R27 (compact layout only)
+//	16(RSP)         local Gecko argument area (frameSize bytes)
+//	total-32(RSP)   saved R27 (large layout only)
+//	total-16(RSP)   frame record (R29, R30)
+//
+// The compact layout is used when total fits the signed, scaled 7-bit
+// immediate of STP.W/LDP.P.
+
+func arm64CallbackFrame(frameSize: int64): (total: int64, small: boolean) {
+	total = 32 + frameSize
+	if (total <= 504) {
+		return total, true
+	}
+	return 48 + frameSize, false
+}
+
+// 32-bit x86 (i386) C calling convention:
+//   - SysV i386 psABI Section 2.2: https://gitlab.com/x86-psABIs/i386-ABI
+//   - Windows x86 (__cdecl): https://learn.microsoft.com/en-us/cpp/cpp/argument-passing-and-naming-conventions
+
+func win32AssignRet(cfg: *ABIConfig, fn: BindingFunc, info: TypeInfo, st: *AbiState): RetLoc {
+	if (info.composite && isWin64RegStructSize(info.size)) {
+		if (info.size <= 4) {
+			return RetLoc{Size: info.size, Regs: []string{"AX"}}
+		}
+		return RetLoc{Size: info.size, Regs: []string{"AX", "DX"}}
+	}
+	return defaultAssignRet(cfg, fn, info, st)
+}
+
+// sysv386AssignRet implements return values on Linux and NetBSD, whose C
+// compilers return every composite through a hidden pointer that the callee
+// pops, except _Complex float (complex64), which is not an aggregate in the
+// SysV i386 psABI and is returned in AX:DX like a 64-bit integer.
+// _Complex double (complex128) is returned through a hidden pointer.
+
+func sysv386AssignRet(cfg: *ABIConfig, fn: BindingFunc, info: TypeInfo, st: *AbiState): RetLoc {
+	if (info.isComplex && info.size == 8) {
+		return RetLoc{Size: info.size, Regs: []string{"AX", "DX"}}
+	}
+	return defaultAssignRet(cfg, fn, info, st)
+}
+
+// bsd386AssignRet implements struct return on FreeBSD and OpenBSD, whose C
+// compilers default to -freg-struct-return on 386: as on Windows, composites
+// of 1, 2, 4, or 8 bytes are returned in AX or AX:DX, except that a composite
+// whose only element is a float or double is returned in F0. Other composites
+// are returned through a hidden pointer, which the callee pops.
+
+func bsd386AssignRet(cfg: *ABIConfig, fn: BindingFunc, info: TypeInfo, st: *AbiState): RetLoc {
+	if (info.composite && isWin64RegStructSize(info.size) && info.fieldsOK && len(info.fields) == 1 && info.fields[0].isFloat && info.fields[0].size == info.size) {
+		return RetLoc{Size: info.size, Regs: []string{"F0"}, IsFloat: true}
+	}
+	return win32AssignRet(cfg, fn, info, st)
+}
+
+func i386AssignParam(cfg: *ABIConfig, _: BindingFunc, _: int, info: TypeInfo, st: *AbiState): ParamLoc {
+	if (info.size == 0) {
+		return ParamLoc{IsFloat: info.isFloat}
+	}
+	return cfg.assignStackParam(info.size, info.isFloat, st)
+}
+
+var i386ABI = &ABIConfig{
+	Arch:               "386",
+	PtrSize:            4,
+	CLongSize:          4,
+	StackAlign:         16,
+	IndirectRetOnStack: true,
+	SysVI386SretPop:    true,
+	IntRetRegs:         []string{"AX", "DX"},
+	FloatRetRegs:       []string{"F0"},
+	AssignParam:        i386AssignParam,
+	AssignRet:          sysv386AssignRet,
+	SPReg:              "SP",
+	CalleeSavedReg:     "BX",
+	TmpReg:             "CX",
+	TmpReg2:            "DX",
+	ZeroVal:            "$0",
+	asm: AsmOps{
+		mov:   "MOVL",
+		loadB: "MOVBLSX", loadBU: "MOVBLZX", loadH: "MOVWLSX", loadHU: "MOVWLZX", loadW: "MOVL", loadWU: "MOVL",
+		storeB: "MOVB", storeH: "MOVW", storeW: "MOVL",
+		shl: "SHLL", shr: "SHRL", or: "ORL", add: "ADDL", sub: "SUBL", lea: "LEAL",
+		twoOpALU: true, twoOpShift: true, useAdjSP: true,
+	},
+	StackArgAddr: func(stackOff: int64, _: int64): (out: string, off: int64) {
+		return "BP", 8 + stackOff
+	},
+	LoadFloat: func(w: io.Writer, base: string, off: int64, size: int64, reg: string): boolean {
+		if (reg != "F0") {
+			return false
+		}
+		if (size == 4) {
+			fmt.Fprintf(w, "\tFMOVF\t%d(%s), F0\n", off, base)
+		} else {
+			fmt.Fprintf(w, "\tFMOVD\t%d(%s), F0\n", off, base)
+		}
+		return true
+	},
+	StoreFloat: func(w: io.Writer, reg: string, base: string, off: int64, size: int64): boolean {
+		if (reg != "F0") {
+			return false
+		}
+		if (size == 4) {
+			fmt.Fprintf(w, "\tFMOVFP\tF0, %d(%s)\n", off, base)
+		} else {
+			fmt.Fprintf(w, "\tFMOVDP\tF0, %d(%s)\n", off, base)
+		}
+		return true
+	},
+	Prologue: func(w: io.Writer): func(w: io.Writer) {
+		fmt.Fprintf(w, "\tPUSHL\tBP\n")
+		fmt.Fprintf(w, "\tMOVL\tSP, BP\n")
+		fmt.Fprintf(w, "\tADJSP\t$8\n")
+		fmt.Fprintf(w, "\tMOVL\tBX, -4(BP)\n")
+		fmt.Fprintf(w, "\tMOVL\t8(BP), BX\n")
+		return func(w: io.Writer) {
+			fmt.Fprintf(w, "\tMOVL\t-4(BP), BX\n")
+			fmt.Fprintf(w, "\tADJSP\t$-8\n")
+			fmt.Fprintf(w, "\tPOPL\tBP\n")
+		}
+	},
+	CallbackPrologue: func(w: io.Writer, frameSize: int64): int64 {
+		fmt.Fprintf(w, "\tPUSHL\tBP\n")
+		fmt.Fprintf(w, "\tMOVL\tSP, BP\n")
+		fmt.Fprintf(w, "\tADJSP\t$%d\n", frameSize+8)
+		// Save C callee-saved BX in the 8-byte alignment padding: under -dynlink,
+		// obj6 prepends LEAL _GLOBAL_OFFSET_TABLE_, BX before non-local CALLs.
+		fmt.Fprintf(w, "\tMOVL\tBX, -4(BP)\n")
+		return 0
+	},
+	CallbackEpilogue: func(w: io.Writer, frameSize: int64, sretPop: boolean) {
+		fmt.Fprintf(w, "\tMOVL\t-4(BP), BX\n")
+		fmt.Fprintf(w, "\tADJSP\t$-%d\n", frameSize+8)
+		fmt.Fprintf(w, "\tPOPL\tBP\n")
+		if (sretPop) {
+			fmt.Fprintf(w, "\tBYTE\t$0xc2\n\tWORD\t$4\n")
+		} else {
+			fmt.Fprintf(w, "\tRET\n")
+		}
+	},
+	CallCrosscall2: func(w: io.Writer, fnName: string, frameSize: int64, ctxtOff: int64) {
+		fmt.Fprintf(w, "\tCALL\t_cgo_wait_runtime_init_done(SB)\n")
+		fmt.Fprintf(w, "\tMOVL\tAX, %d(SP)\n", ctxtOff)
+		fmt.Fprintf(w, "\tADJSP\t$16\n")
+		fmt.Fprintf(w, "\tMOVL\tAX, 12(SP)\n")
+		fmt.Fprintf(w, "\tMOVL\t·_cgo_fn_%s(SB), AX\n", fnName)
+		fmt.Fprintf(w, "\tMOVL\t0(AX), AX\n")
+		fmt.Fprintf(w, "\tMOVL\tAX, 0(SP)\n")
+		fmt.Fprintf(w, "\tLEAL\t16(SP), AX\n")
+		fmt.Fprintf(w, "\tMOVL\tAX, 4(SP)\n")
+		fmt.Fprintf(w, "\tMOVL\t$%d, 8(SP)\n", frameSize)
+		fmt.Fprintf(w, "\tCALL\tcrosscall2(SB)\n")
+		fmt.Fprintf(w, "\tMOVL\t%d(SP), AX\n", 16+ctxtOff)
+		fmt.Fprintf(w, "\tMOVL\tAX, 0(SP)\n")
+		fmt.Fprintf(w, "\tCALL\t_cgo_release_context(SB)\n")
+		fmt.Fprintf(w, "\tADJSP\t$-16\n")
+	},
+}
+
+// 32-bit ARM C calling convention:
+//   - AAPCS32 Sections 6 & 7.1 (VFP): https://github.com/ARM-software/abi-aa/blob/main/aapcs32/aapcs32.rst
+//   - Android armeabi-v7a (soft-float): https://developer.android.com/ndk/guides/abis
+//
+// android/arm and openbsd/arm always use the base (soft-float) procedure
+// call standard, which passes floating-point values in core registers.
+// Other targets use the VFP variant unless GOARM selects soft float, since
+// code built for a CPU without VFP cannot use VFP registers.
+
+// goarmSoftFloat reports whether GOARM selects soft float (GOARM=5, or a
+// ",softfloat" suffix). It reads the environment at each call, rather than
+// using buildcfg.GOARM computed at startup, so tests can change GOARM.
+
+func goarmSoftFloat(): boolean {
+	var v = os.Getenv("GOARM")
+	if (v == "") {
+		return buildcfg.GOARM.SoftFloat
+	}
+	if (strings.HasSuffix(v, ",softfloat")) {
+		return true
+	}
+	if (strings.HasSuffix(v, ",hardfloat")) {
+		return false
+	}
+	return v == "5"
+}
+
+func arm32AssignRet(cfg: *ABIConfig, fn: BindingFunc, info: TypeInfo, st: *AbiState): RetLoc {
+	if (info.composite) {
+		var elemSz, count, ok = classifyHFA(info)
+		if (ok) {
+			if (elemSz == 8) {
+				return RetLoc{Size: info.size, Regs: slices.Clone(cfg.FloatRetRegs[:count]), IsFloat: true}
+			}
+			var regs = make([]string, count)
+			var k: int
+			for (k = range count) {
+				regs[k] = fmt.Sprintf("S%d", k)
+			}
+			return RetLoc{Size: info.size, Regs: regs, IsFloat: true}
+		}
+	}
+	if (info.isFloat && info.size == 4) {
+		return RetLoc{Size: 4, Regs: []string{"S0"}, IsFloat: true}
+	}
+	return defaultAssignRet(cfg, fn, info, st)
+}
+
+func arm32AssignParam(cfg: *ABIConfig, _: BindingFunc, _: int, info: TypeInfo, st: *AbiState): ParamLoc {
+	if (info.size == 0) {
+		return ParamLoc{}
+	}
+	if (len(cfg.FloatRegs) > 0) {
+		var elemSz = info.size
+		var count = 1
+		var isVFP = info.isFloat && (info.size == 4 || info.size == 8)
+		if (!isVFP && info.composite) {
+			elemSz, count, isVFP = classifyHFA(info)
+		}
+		if (isVFP) {
+			var step = int(elemSz / 4)
+			var lanes = count * step
+			var mask = (uint16(1) << lanes) - 1
+			var s = 0
+			for (; s <= 16-lanes; s += step) {
+				if (st.vfpMask&(mask<<s) == 0) {
+					st.vfpMask |= mask << s
+					st.floatIdx += count
+					var regs = make([]string, count)
+					var k: int
+					for (k = range count) {
+						if (elemSz == 4) {
+							regs[k] = fmt.Sprintf("S%d", s+k)
+						} else {
+							regs[k] = fmt.Sprintf("F%d", s/2+k)
+						}
+					}
+					return ParamLoc{Size: info.size, IsFloat: true, Regs: regs}
+				}
+			}
+			st.vfpMask = 0xffff
+			if (elemSz == 8) {
+				st.stackOff = alignUp(st.stackOff, 8)
+			}
+			return cfg.assignStackParam(info.size, true, st)
+		}
+	}
+	var need8 = (!info.composite && info.size == 8) || info.align == 8
+	if (need8 && st.intIdx < len(cfg.IntRegs) && st.intIdx%2 != 0) {
+		st.intIdx++
+	}
+	var numRegs = int((info.size + cfg.PtrSize - 1) / cfg.PtrSize)
+	if (st.intIdx < len(cfg.IntRegs) && st.intIdx+numRegs > len(cfg.IntRegs) && info.composite && st.stackOff == 0) {
+		// AAPCS32 Section 6.1.1 Rule C.5: split a composite across the remaining
+		// core registers R[intIdx]..R3 and the stack starting at 0(SP), but only
+		// if no argument has been placed on the stack yet (NSAA == SP). Otherwise
+		// Rules C.6-C.8 below place the composite wholly on the stack.
+		var regs = slices.Clone(cfg.IntRegs[st.intIdx:])
+		var regBytes = int64(len(regs)) * cfg.PtrSize
+		var stackBytes = info.size - regBytes
+		st.intIdx = len(cfg.IntRegs)
+		var off = st.stackOff
+		st.stackOff += alignUp(stackBytes, cfg.PtrSize)
+		return ParamLoc{Size: info.size, Regs: regs, StackOff: off, StackBytes: stackBytes}
+	}
+	if (st.intIdx+numRegs > len(cfg.IntRegs)) {
+		st.intIdx = len(cfg.IntRegs)
+		if (need8) {
+			st.stackOff = alignUp(st.stackOff, 8)
+		}
+		return cfg.assignStackParam(info.size, false, st)
+	}
+	return cfg.assignIntParam(info, st)
+}
+
+// emitARM32TrampolinePrologue emits a NOFRAME 32-bit arm Gecko-to-C trampoline
+// prologue and returns its matching epilogue, keeping R13 8-byte aligned and
+// atomically storing R14 at 0(R13) via MOVW.W/MOVW.P whenever no C stack
+// arguments occupy 0(R13).
+
+func emitARM32TrampolinePrologue(w: io.Writer, lay: FuncLayout): func(_: io.Writer) {
+	if (!lay.hasStackArgs()) {
+		var total = max(int64(8), lay.StackSize)
+		if (total <= 4095) {
+			fmt.Fprintf(w, "\tMOVW.W\tR14, -%d(R13)\n", total)
+		} else {
+			fmt.Fprintf(w, "\tSUB\t$%d, R13\n", total)
+			fmt.Fprintf(w, "\tMOVW\tR14, 0(R13)\n")
+		}
+		fmt.Fprintf(w, "\tMOVW\tR0, R4\n")
+		return func(w: io.Writer) {
+			if (total <= 4095) {
+				fmt.Fprintf(w, "\tMOVW.P\t%d(R13), R14\n", total)
+			} else {
+				fmt.Fprintf(w, "\tMOVW\t0(R13), R14\n")
+				fmt.Fprintf(w, "\tADD\t$%d, R13\n", total)
+			}
+		}
+	}
+	// AAPCS32 places 5th+ arguments at 0(R13), so save R14 above them.
+	var total = lay.StackSize + 8
+	var lrOff = total - 4
+	fmt.Fprintf(w, "\tSUB\t$%d, R13\n", total)
+	fmt.Fprintf(w, "\tMOVW\tR14, %d(R13)\n", lrOff)
+	fmt.Fprintf(w, "\tMOVW\tR0, R4\n")
+	return func(w: io.Writer) {
+		fmt.Fprintf(w, "\tMOVW\t%d(R13), R14\n", lrOff)
+		fmt.Fprintf(w, "\tADD\t$%d, R13\n", total)
+	}
+}
+
+var armABI = &ABIConfig{
+	Arch:              "arm",
+	PtrSize:           4,
+	CLongSize:         4,
+	StackAlign:        8,
+	IntRegs:           []string{"R0", "R1", "R2", "R3"},
+	FloatRegs:         []string{"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"},
+	IntRetRegs:        []string{"R0", "R1"},
+	FloatRetRegs:      []string{"F0", "F1", "F2", "F3"},
+	MaxRegStructSize:  4,
+	IndirectRetReg:    "R0",
+	IndirectRetInArg:  true,
+	AssignParam:       arm32AssignParam,
+	AssignRet:         arm32AssignRet,
+	CompositeRegSlots: hfaCompositeRegSlots,
+	SPReg:             "R13",
+	CalleeSavedReg:    "R4",
+	TmpReg:            "R12",
+	TmpReg2:           "R8",
+	LRReserve:         8,
+	LocalFrameOff:     8,
+	StrictAlign:       true,
+	asm: AsmOps{
+		mov:   "MOVW",
+		loadB: "MOVB", loadBU: "MOVBU", loadH: "MOVH", loadHU: "MOVHU", loadW: "MOVW", loadWU: "MOVW",
+		storeB: "MOVB", storeH: "MOVH", storeW: "MOVW",
+		fmovS: "MOVF", fmovD: "MOVD",
+		shl: "SLL", shr: "SRL", or: "ORR", add: "ADD", sub: "SUB",
+		twoOpShift: true,
+	},
+	TrampolinePrologue: emitARM32TrampolinePrologue,
+	CallbackPrologue: func(w: io.Writer, frameSize: int64): int64 {
+		// Save callee-saved R8 (used as TmpReg2) alongside R11 (REGTMP) and R14 (LR).
+		var total = 16 + frameSize
+		if (total <= 4095) {
+			fmt.Fprintf(w, "\tMOVW.W\tR14, -%d(R13)\n", total)
+			fmt.Fprintf(w, "\tMOVW\tR8, 4(R13)\n")
+			fmt.Fprintf(w, "\tMOVW\tR11, %d(R13)\n", 8+frameSize)
+			return total
+		}
+		fmt.Fprintf(w, "\tSUB\t$8, R13\n")
+		fmt.Fprintf(w, "\tMOVW\tR11, 0(R13)\n")
+		fmt.Fprintf(w, "\tMOVW\tR8, 4(R13)\n")
+		fmt.Fprintf(w, "\tSUB\t$%d, R13\n", 8+frameSize)
+		fmt.Fprintf(w, "\tMOVW\tR14, 0(R13)\n")
+		return total
+	},
+	CallbackEpilogue: func(w: io.Writer, frameSize: int64, _: boolean) {
+		var total = 16 + frameSize
+		if (total <= 4095) {
+			fmt.Fprintf(w, "\tMOVW\t%d(R13), R11\n", 8+frameSize)
+			fmt.Fprintf(w, "\tMOVW\t4(R13), R8\n")
+			fmt.Fprintf(w, "\tMOVW.P\t%d(R13), R14\n", total)
+			fmt.Fprintf(w, "\tRET\n")
+			return
+		}
+		fmt.Fprintf(w, "\tMOVW\t0(R13), R14\n")
+		fmt.Fprintf(w, "\tADD\t$%d, R13\n", 8+frameSize)
+		fmt.Fprintf(w, "\tMOVW\t4(R13), R8\n")
+		fmt.Fprintf(w, "\tMOVW\t0(R13), R11\n")
+		fmt.Fprintf(w, "\tADD\t$8, R13\n")
+		fmt.Fprintf(w, "\tRET\n")
+	},
+	IsFloatReg: func(reg: string): boolean {
+		return len(reg) >= 2 && reg[0] == 'S'
+	},
+	LoadFloat: func(w: io.Writer, base: string, off: int64, _: int64, reg: string): boolean {
+		if (len(reg) < 2 || reg[0] != 'S') {
+			return false
+		}
+		var sIdx, _ = strconv.Atoi(reg[1:])
+		if (sIdx%2 == 0) {
+			fmt.Fprintf(w, "\tMOVF\t%d(%s), F%d\n", off, base, sIdx/2)
+		} else {
+			// VMOV s(2n+1), R12 (transfer R12 to odd VFP single register).
+			fmt.Fprintf(w, "\tMOVW\t%d(%s), R12\n", off, base)
+			fmt.Fprintf(w, "\tWORD\t$0x%08x\n", 0xee00ca90|(uint32(sIdx/2)<<16))
+		}
+		return true
+	},
+	StoreFloat: func(w: io.Writer, reg: string, base: string, off: int64, _: int64): boolean {
+		if (len(reg) < 2 || reg[0] != 'S') {
+			return false
+		}
+		var sIdx, _ = strconv.Atoi(reg[1:])
+		if (sIdx%2 == 0) {
+			fmt.Fprintf(w, "\tMOVF\tF%d, %d(%s)\n", sIdx/2, off, base)
+		} else {
+			// VMOV R12, s(2n+1) (transfer odd VFP single register to R12).
+			fmt.Fprintf(w, "\tWORD\t$0x%08x\n", 0xee10ca90|(uint32(sIdx/2)<<16))
+			fmt.Fprintf(w, "\tMOVW\tR12, %d(%s)\n", off, base)
+		}
+		return true
+	},
+}
+
+// 32-bit MIPS O32 C calling convention:
+// "System V ABI: MIPS RISC Processor Supplement", 3rd Edition, Chapter 3.
+
+func mips32AssignParam(cfg: *ABIConfig, _: BindingFunc, _: int, info: TypeInfo, st: *AbiState): ParamLoc {
+	if (info.size == 0) {
+		return ParamLoc{}
+	}
+	var nWords = int((info.size + 3) / 4)
+	var need8 = (!info.composite && info.size == 8) || info.align == 8
+	if (need8 && st.intIdx < 4 && st.intIdx%2 != 0) {
+		st.intIdx++
+	}
+	var loc = ParamLoc{Size: info.size, IsFloat: info.isFloat}
+	// MIPS O32 only passes the first two floating-point arguments in F12/F14,
+	// and only while no preceding non-float (or hidden sret) argument has been
+	// seen. Once F14 is assigned or any non-float argument is encountered, all
+	// subsequent arguments (including floats) are passed in GPRs or on the stack.
+	if (len(cfg.FloatRegs) > 0 && !st.fprsDisabled && info.isFloat && st.intIdx < 4) {
+		switch () {
+		case info.size == 4 && st.intIdx == 0: {
+			loc.Regs = []string{"F12"}
+			st.intIdx = 1
+			st.floatIdx++
+		}
+		case info.size == 4 && st.intIdx == 1: {
+			loc.Regs = []string{"F14"}
+			st.intIdx = 2
+			st.floatIdx++
+			st.fprsDisabled = true
+		}
+		case info.size == 4 && st.intIdx == 2: {
+			loc.Regs = []string{"F14"}
+			st.intIdx = 3
+			st.floatIdx++
+			st.fprsDisabled = true
+		}
+		case info.size == 8 && st.intIdx == 0: {
+			loc.Regs = []string{"F12"}
+			st.intIdx = 2
+			st.floatIdx++
+		}
+		case info.size == 8 && st.intIdx == 2: {
+			loc.Regs = []string{"F14"}
+			st.intIdx = 4
+			st.floatIdx++
+			st.fprsDisabled = true
+		}
+		default: {
+			st.fprsDisabled = true
+		}
+		}
+	}
+	if (len(loc.Regs) == 0) {
+		st.fprsDisabled = true
+		loc.IsFloat = false
+		if (st.intIdx+nWords <= len(cfg.IntRegs)) {
+			loc.Regs = slices.Clone(cfg.IntRegs[st.intIdx : st.intIdx+nWords])
+			st.intIdx += nWords
+		} else if (st.intIdx < len(cfg.IntRegs) && info.composite) {
+			// MIPS O32: aggregates starting in R4..R7 split across remaining GPRs and 16(R29)+.
+			loc.Regs = slices.Clone(cfg.IntRegs[st.intIdx:])
+			var regBytes = int64(len(loc.Regs)) * 4
+			var stackBytes = info.size - regBytes
+			st.intIdx = len(cfg.IntRegs)
+			loc.StackOff = st.stackOff
+			loc.StackBytes = stackBytes
+			st.stackOff += alignUp(stackBytes, 4)
+		} else {
+			st.intIdx = len(cfg.IntRegs)
+			if (need8) {
+				st.stackOff = alignUp(st.stackOff, 8)
+			}
+			loc.StackOff = st.stackOff
+			st.stackOff += int64(nWords) * 4
+		}
+	}
+	return loc
+}
+
+// mips32AssignRet returns _Complex float and _Complex double values in F0
+// and F2 (one per half) with hard float, and in R2, R3 (complex64) or
+// R2..R5 (complex128) with soft float. O32 returns every other composite,
+// including structs of two floats or doubles, through a hidden pointer.
+
+func mips32AssignRet(cfg: *ABIConfig, fn: BindingFunc, info: TypeInfo, st: *AbiState): RetLoc {
+	if (info.isComplex) {
+		if (len(cfg.FloatRetRegs) >= 2) {
+			return RetLoc{Size: info.size, IsFloat: true, Regs: slices.Clone(cfg.FloatRetRegs[:2])}
+		}
+		if (info.size == 8) {
+			return RetLoc{Size: info.size, Regs: []string{"R2", "R3"}}
+		}
+		return RetLoc{Size: info.size, Regs: []string{"R2", "R3", "R4", "R5"}}
+	}
+	return defaultAssignRet(cfg, fn, info, st)
+}
+
+func newMIPS32ABI(arch: string, bigEndian: boolean): *ABIConfig {
+	return &ABIConfig{
+		Arch:                   arch,
+		PtrSize:                4,
+		CLongSize:              4,
+		StackAlign:             8,
+		ShadowSpace:            16,
+		IntRegs:                []string{"R4", "R5", "R6", "R7"},
+		FloatRegs:              []string{"F12", "F14"},
+		IntRetRegs:             []string{"R2", "R3"},
+		FloatRetRegs:           []string{"F0", "F2"},
+		MaxRegStructSize:       0,
+		IndirectRetReg:         "R4",
+		IndirectRetInArg:       true,
+		AssignParam:            mips32AssignParam,
+		AssignRet:              mips32AssignRet,
+		CompositeRegSlots:      hfaCompositeRegSlots,
+		SPReg:                  "R29",
+		CalleeSavedReg:         "R16",
+		TmpReg:                 "R8",
+		TmpReg2:                "R9",
+		IndCallReg:             "R25",
+		LinkReg:                "R31",
+		AsmTmpReg:              "R23",
+		ShadowUsesSlot0:        true,
+		ZeroVal:                "R0",
+		LocalFrameOff:          24,
+		BigEndian:              bigEndian,
+		LeftJustifyBEComposite: bigEndian,
+		StrictAlign:            true,
+		asm: AsmOps{
+			mov:   "MOVW",
+			loadB: "MOVB", loadBU: "MOVBU", loadH: "MOVH", loadHU: "MOVHU", loadW: "MOVW", loadWU: "MOVW",
+			storeB: "MOVB", storeH: "MOVH", storeW: "MOVW",
+			fmovS: "MOVF", fmovD: "MOVD",
+			shl: "SLL", shr: "SRL", or: "OR", add: "ADDU", sub: "SUBU",
+			negSubSP: true,
+		},
+		CallSymbol: func(w: io.Writer, sym: string, _: boolean) {
+			// Load $t9 (R25) with target address per MIPS PIC (-mabicalls) ABI.
+			fmt.Fprintf(w, "\tMOVW\t$%s(SB), R25\n", sym)
+			fmt.Fprintf(w, "\tCALL\t(R25)\n")
+		},
+	}
+}
+
+var mipsABI = newMIPS32ABI("mips", true)
+var mipsleABI = newMIPS32ABI("mipsle", false)
+
+// 64-bit PowerPC C calling conventions:
+//   - Linux ELFv2: https://openpowerfoundation.org/specifications/64bitelfabi/
+//   - AIX 64-bit XCOFF: https://www.ibm.com/docs/en/aix/7.3?topic=overview-subroutine-linkage-convention
+
+// ppc64AssignRet returns _Complex float and _Complex double values in F1 and
+// F2 on both ELFv2 and AIX, and ELFv2 homogeneous floating-point aggregates
+// of up to 8 members in F1..F8. AIX returns every other composite through a
+// hidden pointer.
+
+func ppc64AssignRet(cfg: *ABIConfig, fn: BindingFunc, info: TypeInfo, st: *AbiState): RetLoc {
+	if (info.isComplex) {
+		return RetLoc{Size: info.size, Regs: slices.Clone(cfg.FloatRetRegs[:2]), IsFloat: true}
+	}
+	if (!cfg.HasFuncDesc && info.composite) {
+		var _, count, ok = classifyHFAMax(info, 8)
+		if (ok) {
+			return RetLoc{Size: info.size, Regs: slices.Clone(cfg.FloatRetRegs[:count]), IsFloat: true}
+		}
+	}
+	return defaultAssignRet(cfg, fn, info, st)
+}
+
+func ppc64AssignParam(cfg: *ABIConfig, _: BindingFunc, _: int, info: TypeInfo, st: *AbiState): ParamLoc {
+	if (info.size == 0) {
+		return ParamLoc{}
+	}
+	var nSlots = (info.size + 7) / 8
+	var slot = st.intIdx
+	var loc = ParamLoc{Size: info.size, IsFloat: info.isFloat}
+	if (info.isComplex) {
+		// Both ELFv2 and AIX pass _Complex float and _Complex double as two
+		// separate float or double arguments: each part takes the next FPR
+		// and its own doubleword of the parameter save area.
+		var elemSz = info.size / 2
+		st.intIdx = slot + 2
+		loc.IsFloat = true
+		switch () {
+		case st.floatIdx+2 <= len(cfg.FloatRegs): {
+			loc.Regs = slices.Clone(cfg.FloatRegs[st.floatIdx : st.floatIdx+2])
+			st.floatIdx += 2
+		}
+		case st.floatIdx < len(cfg.FloatRegs): {
+			// The real part takes F13 and the imaginary part the second
+			// doubleword, where a float is right-justified on ELFv2 BE.
+			loc.Regs = []string{cfg.FloatRegs[st.floatIdx]}
+			st.floatIdx = len(cfg.FloatRegs)
+			loc.StackOff = cfg.ShadowSpace + int64(slot+1)*8
+			if (elemSz == 4) {
+				loc.StackOff += cfg.complexFloatStackPad()
+			}
+			loc.StackBytes = elemSz
+			st.stackOff = max(st.stackOff, cfg.ShadowSpace+int64(slot+2)*8)
+		}
+		default: {
+			// ComplexFloatSplitStack places the parts of a complex64 in
+			// separate doublewords.
+			loc.StackOff = cfg.ShadowSpace + int64(slot)*8
+			st.stackOff = max(st.stackOff, loc.StackOff+16)
+		}
+		}
+		return loc
+	}
+	if (!cfg.HasFuncDesc && info.composite) {
+		var elemSz, count, ok = classifyHFAMax(info, 8)
+		if (ok) {
+			st.intIdx = slot + int(nSlots)
+			loc.IsFloat = true
+			if (st.floatIdx+count <= len(cfg.FloatRegs)) {
+				loc.Regs = slices.Clone(cfg.FloatRegs[st.floatIdx : st.floatIdx+count])
+				st.floatIdx += count
+				return loc
+			}
+			if (st.floatIdx < len(cfg.FloatRegs)) {
+				var avail = len(cfg.FloatRegs) - st.floatIdx
+				loc.Regs = slices.Clone(cfg.FloatRegs[st.floatIdx:])
+				st.floatIdx = len(cfg.FloatRegs)
+				loc.StackOff = cfg.ShadowSpace + int64(slot)*8 + int64(avail)*elemSz
+				loc.StackBytes = int64(count-avail) * elemSz
+				st.stackOff = max(st.stackOff, cfg.ShadowSpace+int64(slot+int(nSlots))*8)
+				return loc
+			}
+			loc.StackOff = cfg.ShadowSpace + int64(slot)*8
+			st.stackOff = max(st.stackOff, loc.StackOff+nSlots*8)
+			return loc
+		}
+	}
+	if (!cfg.HasFuncDesc && info.align >= 16 && slot%2 != 0) {
+		// ELFv2 starts an aggregate with 16-byte alignment (other than
+		// a homogeneous floating-point aggregate) at an even doubleword of
+		// the parameter save area, skipping an odd GPR. AIX does not.
+		slot++
+	}
+	st.intIdx = slot + int(nSlots)
+	switch () {
+	case info.isFloat && st.floatIdx < len(cfg.FloatRegs): {
+		loc.Regs = []string{cfg.FloatRegs[st.floatIdx]}
+		st.floatIdx++
+	}
+	case !info.isFloat && slot+int(nSlots) <= len(cfg.IntRegs): {
+		loc.Regs = slices.Clone(cfg.IntRegs[slot : slot+int(nSlots)])
+	}
+	case !info.isFloat && slot < len(cfg.IntRegs) && info.composite: {
+		// Split aggregate straddling R3..R10 and the parameter save area.
+		loc.Regs = slices.Clone(cfg.IntRegs[slot:])
+		var regBytes = int64(len(loc.Regs)) * 8
+		loc.StackOff = cfg.ShadowSpace + int64(len(cfg.IntRegs))*8
+		loc.StackBytes = info.size - regBytes
+		st.stackOff = max(st.stackOff, cfg.ShadowSpace+int64(slot+int(nSlots))*8)
+	}
+	default: {
+		loc.StackOff = cfg.ShadowSpace + int64(slot)*8
+		st.stackOff = max(st.stackOff, loc.StackOff+nSlots*8)
+	}
+	}
+	return loc
+}
+
+func newPPC64ABI(arch: string, bigEndian: boolean, shadowSpace: int64, isAIX: boolean): *ABIConfig {
+	var emitAIXDescCall = func(w: io.Writer, descSrc: string) {
+		fmt.Fprintf(w, "\tMOVD\tR2, 40(R1)\n")
+		fmt.Fprintf(w, "\tMOVD\t%s, R12\n", descSrc)
+		fmt.Fprintf(w, "\tMOVD\t0(R12), R0\n")
+		fmt.Fprintf(w, "\tMOVD\t8(R12), R2\n")
+		fmt.Fprintf(w, "\tMOVD\tR0, CTR\n")
+		fmt.Fprintf(w, "\tBL\t(CTR)\n")
+		fmt.Fprintf(w, "\tMOVD\t40(R1), R2\n")
+		fmt.Fprintf(w, "\tXOR\tR0, R0\n")
+	}
+	var maxRegStructSize = int64(16)
+	var floatRetRegs = []string{"F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"}
+	if (isAIX) {
+		// AIX returns every composite except _Complex float and
+		// _Complex double through a hidden pointer.
+		maxRegStructSize = 0
+		floatRetRegs = []string{"F1", "F2"}
+	}
+	var localFrameOff = shadowSpace + 64
+	return &ABIConfig{
+		Arch:                   arch,
+		PtrSize:                8,
+		CLongSize:              8,
+		StackAlign:             16,
+		ShadowSpace:            shadowSpace,
+		MinParamSaveArea:       64,
+		IntRegs:                []string{"R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10"},
+		FloatRegs:              []string{"F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13"},
+		IntRetRegs:             []string{"R3", "R4"},
+		FloatRetRegs:           floatRetRegs,
+		MaxRegStructSize:       maxRegStructSize,
+		IndirectRetReg:         "R3",
+		IndirectRetInArg:       true,
+		AssignParam:            ppc64AssignParam,
+		AssignRet:              ppc64AssignRet,
+		CompositeRegSlots:      hfaCompositeRegSlots,
+		SPReg:                  "R1",
+		CalleeSavedReg:         "R14",
+		TmpReg:                 "R11",
+		TmpReg2:                "R12",
+		ZeroVal:                "R0",
+		LocalFrameOff:          localFrameOff,
+		BigEndian:              bigEndian,
+		LeftJustifyBEComposite: isAIX,
+		LeftJustifyBETrailing:  !isAIX && bigEndian,
+		// ELFv2 BE right-justifies sub-doubleword composites and floats
+		// in their stack doubleword; AIX left-justifies both.
+		RightJustifyBECompositeStack: !isAIX && bigEndian,
+		LeftJustifyBEFloatStack:      isAIX,
+		ComplexFloatSplitStack:       true,
+		HasFuncDesc:                  isAIX,
+		asm: AsmOps{
+			mov:   "MOVD",
+			loadB: "MOVB", loadBU: "MOVBZ", loadH: "MOVH", loadHU: "MOVHZ", loadW: "MOVW", loadWU: "MOVWZ",
+			storeB: "MOVB", storeH: "MOVH", storeW: "MOVW",
+			fmovS: "FMOVS", fmovD: "FMOVD",
+			shl: "SLD", shr: "SRD", or: "OR", add: "ADD", sub: "SUB",
+			alignDisp4: true,
+		},
+		TrampolinePrologue: func(w: io.Writer, lay: FuncLayout): func(_: io.Writer) {
+			var total = lay.StackSize
+			fmt.Fprintf(w, "\tMOVD\tLR, R0\n")
+			fmt.Fprintf(w, "\tMOVD\tR0, 16(R1)\n")
+			emitPPC64AllocBackchain(w, "R11", total)
+			fmt.Fprintf(w, "\tXOR\tR0, R0\n")
+			if (!isAIX) {
+				fmt.Fprintf(w, "\tMOVD\tR2, 24(R1)\n")
+			}
+			fmt.Fprintf(w, "\tMOVD\tR3, R14\n")
+			return func(w: io.Writer) {
+				if (!isAIX) {
+					fmt.Fprintf(w, "\tMOVD\t24(R1), R2\n")
+				}
+				emitPPC64AddSP(w, total)
+				fmt.Fprintf(w, "\tMOVD\t16(R1), R0\n")
+				fmt.Fprintf(w, "\tMOVD\tR0, LR\n")
+				fmt.Fprintf(w, "\tXOR\tR0, R0\n")
+			}
+		},
+		CallIndirect: func(w: io.Writer, base: string) {
+			if (isAIX) {
+				emitAIXDescCall(w, fmt.Sprintf("0(%s)", base))
+				return
+			}
+			fmt.Fprintf(w, "\tMOVD\tR2, 24(R1)\n")
+			fmt.Fprintf(w, "\tMOVD\t0(%s), R12\n", base)
+			fmt.Fprintf(w, "\tMOVD\tR12, CTR\n")
+			fmt.Fprintf(w, "\tBL\t(CTR)\n")
+			fmt.Fprintf(w, "\tMOVD\t24(R1), R2\n")
+			fmt.Fprintf(w, "\tXOR\tR0, R0\n")
+		},
+		CallSymbol: func(w: io.Writer, sym: string, static: boolean) {
+			if (isAIX) {
+				if (static) {
+					emitAIXDescCall(w, fmt.Sprintf("$%s(SB)", sym))
+				} else {
+					emitAIXDescCall(w, fmt.Sprintf("__cgo_imp_%s(SB)", sym))
+				}
+				return
+			}
+			fmt.Fprintf(w, "\tBL\t%s(SB)\n", sym)
+			fmt.Fprintf(w, "\tWORD\t$0x60000000\n")
+			fmt.Fprintf(w, "\tXOR\tR0, R0\n")
+		},
+		CallbackPrologue: func(w: io.Writer, frameSize: int64): int64 {
+			var inner = localFrameOff + frameSize
+			var total = inner + 16
+			fmt.Fprintf(w, "\tMOVD\tLR, R12\n")
+			fmt.Fprintf(w, "\tMOVD\tR12, 16(R1)\n")
+			if (total <= 32760) {
+				emitPPC64AllocBackchain(w, "R12", total)
+				fmt.Fprintf(w, "\tMOVD\tR31, %d(R1)\n", inner)
+				fmt.Fprintf(w, "\tMOVD\tR2, %d(R1)\n", inner+8)
+				fmt.Fprintf(w, "\tXOR\tR0, R0\n")
+				return total
+			}
+			// For total > 32760, large store offsets clobber REGTMP (R31)
+			// before it is saved (and on GOPPC64 < 10, MOVD R31, largeOff(R1)
+			// self-clobbers R31). Allocate an outer 16-byte frame to save R31
+			// and R2 at small displacements before allocating the inner frame.
+			fmt.Fprintf(w, "\tMOVD\tR1, R12\n")
+			fmt.Fprintf(w, "\tADD\t$-16, R1\n")
+			fmt.Fprintf(w, "\tMOVD\tR31, 0(R1)\n")
+			fmt.Fprintf(w, "\tMOVD\tR2, 8(R1)\n")
+			fmt.Fprintf(w, "\tXOR\tR0, R0\n")
+			emitPPC64AddSP(w, -inner)
+			fmt.Fprintf(w, "\tMOVD\tR12, 0(R1)\n")
+			return total
+		},
+		CallbackEpilogue: func(w: io.Writer, frameSize: int64, _: boolean) {
+			var inner = localFrameOff + frameSize
+			var total = inner + 16
+			if (total <= 32760) {
+				fmt.Fprintf(w, "\tMOVD\t%d(R1), R2\n", inner+8)
+				fmt.Fprintf(w, "\tMOVD\t%d(R1), R31\n", inner)
+				fmt.Fprintf(w, "\tADD\t$%d, R1\n", total)
+				fmt.Fprintf(w, "\tMOVD\t16(R1), R12\n")
+				fmt.Fprintf(w, "\tMOVD\tR12, LR\n")
+				fmt.Fprintf(w, "\tRET\n")
+				return
+			}
+			// Re-zero R0 and undo the inner SP adjustment before restoring
+			// R2, R31, and the outer 16-byte frame.
+			fmt.Fprintf(w, "\tXOR\tR0, R0\n")
+			emitPPC64AddSP(w, inner)
+			fmt.Fprintf(w, "\tMOVD\t8(R1), R2\n")
+			fmt.Fprintf(w, "\tMOVD\t0(R1), R31\n")
+			fmt.Fprintf(w, "\tADD\t$16, R1\n")
+			fmt.Fprintf(w, "\tMOVD\t16(R1), R12\n")
+			fmt.Fprintf(w, "\tMOVD\tR12, LR\n")
+			fmt.Fprintf(w, "\tRET\n")
+		},
+	}
+}
+
+var ppc64leABI = newPPC64ABI("ppc64le", false, 32, false)
+var ppc64ABI = newPPC64ABI("ppc64", true, 32, false)
+var aixPPC64ABI = newPPC64ABI("ppc64", true, 48, true)
+
+// IBM Z (s390x) 64-bit ELF C calling convention:
+// "ELF ABI s390x Supplement", Section 1.2: https://github.com/IBM/s390x-abi
+//
+// Summary:
+//   - Integer and pointer arguments use R2..R6; float and double arguments
+//     use F0, F2, F4, F6. Later arguments go in 8-byte stack slots above the
+//     160-byte register save area, right-justified.
+//   - A struct of 1, 2, 4, or 8 bytes is passed in a GPR, except that a
+//     struct whose only member is a float or double (or such a struct) is
+//     passed in an FPR. Arrays (including a one-member array of float), and
+//     unions are not such structs.
+//   - Every other composite, including _Complex float and _Complex double,
+//     is passed by reference to a caller-made copy.
+//   - Every composite is returned through a hidden pointer in R2.
+
+// s390xRegStructSize reports whether a struct or union of size bytes is
+// passed by value in a register under the s390x ELF ABI.
+
+func s390xRegStructSize(size: int64): boolean {
+	return size == 1 || size == 2 || size == 4 || size == 8
+}
+
+func s390xAssignParam(cfg: *ABIConfig, _: BindingFunc, _: int, info: TypeInfo, st: *AbiState): ParamLoc {
+	if (info.size == 0) {
+		return ParamLoc{}
+	}
+	if (info.isFloat) {
+		return cfg.assignFloatParam(info, st)
+	}
+	if (info.composite) {
+		if (info.isComplex || !s390xRegStructSize(info.size)) {
+			return cfg.assignPtrParam(info.size, st)
+		}
+		if (info.singleFloatStruct && (info.size == 4 || info.size == 8)) {
+			return cfg.assignFloatParam(info, st)
+		}
+	}
+	return cfg.assignIntParam(info, st)
+}
+
+var s390xABI = &ABIConfig{
+	Arch:                         "s390x",
+	PtrSize:                      8,
+	CLongSize:                    8,
+	StackAlign:                   8,
+	ShadowSpace:                  160,
+	IntRegs:                      []string{"R2", "R3", "R4", "R5", "R6"},
+	FloatRegs:                    []string{"F0", "F2", "F4", "F6"},
+	IntRetRegs:                   []string{"R2"},
+	FloatRetRegs:                 []string{"F0"},
+	MaxRegStructSize:             0,
+	IndirectRetReg:               "R2",
+	IndirectRetInArg:             true,
+	AssignParam:                  s390xAssignParam,
+	AssignRet:                    defaultAssignRet,
+	SPReg:                        "R15",
+	CalleeSavedReg:               "R8",
+	TmpReg:                       "R1",
+	TmpReg2:                      "R9",
+	LinkReg:                      "R14",
+	ZeroVal:                      "$0",
+	LocalFrameOff:                160,
+	BigEndian:                    true,
+	RightJustifyBECompositeStack: true,
+	asm: AsmOps{
+		mov:   "MOVD",
+		loadB: "MOVB", loadBU: "MOVBZ", loadH: "MOVH", loadHU: "MOVHZ", loadW: "MOVW", loadWU: "MOVWZ",
+		storeB: "MOVB", storeH: "MOVH", storeW: "MOVW",
+		fmovS: "FMOVS", fmovD: "FMOVD",
+		shl: "SLD", shr: "SRD", or: "OR", add: "ADD", sub: "SUB",
+		twoOpALU: true,
+		negSubSP: true,
+	},
+	CallbackPrologue: func(w: io.Writer, frameSize: int64): int64 {
+		var total = 160 + frameSize
+		fmt.Fprintf(w, "\tSTMG\tR6, R14, 48(R15)\n")
+		fmt.Fprintf(w, "\tMOVD\tR14, -%d(R15)\n", total)
+		fmt.Fprintf(w, "\tADD\t$-%d, R15\n", total)
+		fmt.Fprintf(w, "\tMOVD\tR14, 0(R15)\n")
+		return total
+	},
+	CallbackEpilogue: func(w: io.Writer, frameSize: int64, _: boolean) {
+		var total = 160 + frameSize
+		fmt.Fprintf(w, "\tMOVD\t0(R15), R14\n")
+		fmt.Fprintf(w, "\tADD\t$%d, R15\n", total)
+		fmt.Fprintf(w, "\tLMG\t48(R15), R6, R14\n")
+		fmt.Fprintf(w, "\tRET\n")
+	},
+}
+
+// RISC-V RV64GC and LoongArch64 LP64D C calling conventions:
+//   - RISC-V: https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/master/riscv-cc.adoc
+//   - LoongArch64: https://loongson.github.io/LoongArch-Documentation/LoongArch-ELF-ABI-EN.html
+
+// classifyLP64DStruct classifies a <=16-byte composite per the LP64D hardware
+// floating-point calling convention (1-2 FP fields, or 1 FP + 1 integer field).
+//
+// Only structs (including structs with array members) and complex numbers
+// are eligible; unions, represented as arrays, are not.
+
+func classifyLP64DStruct(info: TypeInfo): (fields: []LeafField, nFP: int, nInt: int, ok: boolean) {
+	if ((!info.isStruct && !info.isComplex) || !info.fieldsOK || info.size <= 0 || info.size > 16) {
+		return null, 0, 0, false
+	}
+	if (len(info.fields) < 1 || len(info.fields) > 2) {
+		return null, 0, 0, false
+	}
+	var f: LeafField
+	for (_, f = range info.fields) {
+		if (f.isFloat) {
+			nFP++
+		} else {
+			nInt++
+		}
+	}
+	if (nFP == 0) {
+		return null, 0, 0, false
+	}
+	return info.fields, nFP, nInt, true
+}
+
+func lp64dAssignRet(cfg: *ABIConfig, fn: BindingFunc, info: TypeInfo, st: *AbiState): RetLoc {
+	var fields, _, _, ok = classifyLP64DStruct(info)
+	if (ok) {
+		var regs = make([]string, len(fields))
+		var fpIdx = 0
+		var intIdx = 0
+		var k: int
+		var f: LeafField
+		for (k, f = range fields) {
+			if (f.isFloat) {
+				regs[k] = cfg.FloatRetRegs[fpIdx]
+				fpIdx++
+			} else {
+				regs[k] = cfg.IntRetRegs[intIdx]
+				intIdx++
+			}
+		}
+		return RetLoc{Size: info.size, IsFloat: true, Regs: regs}
+	}
+	return defaultAssignRet(cfg, fn, info, st)
+}
+
+func lp64dCompositeRegSlots(cfg: *ABIConfig, info: TypeInfo, isFloat: boolean, regs: []string): (out: []RegSlot, ok: boolean) {
+	if (!isFloat || !info.fieldsOK || len(info.fields) != len(regs)) {
+		return null, false
+	}
+	var slots = make([]RegSlot, len(regs))
+	var k: int
+	var f: LeafField
+	for (k, f = range info.fields) {
+		slots[k] = RegSlot{
+			reg:     regs[k],
+			offset:  f.offset,
+			size:    f.size,
+			align:   f.align,
+			isFloat: f.isFloat,
+			signed:  !f.isFloat && (f.signed || (cfg.SignExtUint32 && f.size == 4)),
+		}
+	}
+	return slots, true
+}
+
+func lp64dAssignParam(cfg: *ABIConfig, _: BindingFunc, _: int, info: TypeInfo, st: *AbiState): ParamLoc {
+	if (info.size == 0) {
+		return ParamLoc{}
+	}
+	if (info.isFloat) {
+		if (st.floatIdx < len(cfg.FloatRegs)) {
+			return cfg.assignFloatParam(info, st)
+		}
+		if (st.intIdx < len(cfg.IntRegs)) {
+			var reg = cfg.IntRegs[st.intIdx]
+			st.intIdx++
+			return ParamLoc{Size: info.size, Regs: []string{reg}}
+		}
+		return cfg.assignStackParam(info.size, true, st)
+	}
+	if (info.composite) {
+		var fields, nFP, nInt, ok = classifyLP64DStruct(info)
+		if (ok && st.floatIdx+nFP <= len(cfg.FloatRegs) && st.intIdx+nInt <= len(cfg.IntRegs)) {
+			var regs = make([]string, len(fields))
+			var k: int
+			var f: LeafField
+			for (k, f = range fields) {
+				if (f.isFloat) {
+					regs[k] = cfg.FloatRegs[st.floatIdx]
+					st.floatIdx++
+				} else {
+					regs[k] = cfg.IntRegs[st.intIdx]
+					st.intIdx++
+				}
+			}
+			return ParamLoc{Size: info.size, IsFloat: true, Regs: regs}
+		}
+		if (info.size > cfg.MaxRegStructSize) {
+			return cfg.assignPtrParam(info.size, st)
+		}
+	}
+	// Unlike variadic arguments, named arguments with 2*XLEN alignment do
+	// not skip to an even register.
+	var numRegs = int((info.size + cfg.PtrSize - 1) / cfg.PtrSize)
+	if (st.intIdx+numRegs <= len(cfg.IntRegs)) {
+		var regs = slices.Clone(cfg.IntRegs[st.intIdx : st.intIdx+numRegs])
+		st.intIdx += numRegs
+		return ParamLoc{Size: info.size, Regs: regs}
+	}
+	if (st.intIdx < len(cfg.IntRegs) && info.composite) {
+		// Split 8B-aligned 9..16B aggregate straddling the last GPR (a7) and stack.
+		var regs = slices.Clone(cfg.IntRegs[st.intIdx:])
+		var regBytes = int64(len(regs)) * cfg.PtrSize
+		var stackBytes = info.size - regBytes
+		st.intIdx = len(cfg.IntRegs)
+		var off = st.stackOff
+		st.stackOff += alignUp(stackBytes, cfg.PtrSize)
+		return ParamLoc{Size: info.size, Regs: regs, StackOff: off, StackBytes: stackBytes}
+	}
+	st.intIdx = len(cfg.IntRegs)
+	if (info.align >= 16) {
+		st.stackOff = alignUp(st.stackOff, 16)
+	}
+	return cfg.assignStackParam(info.size, false, st)
+}
+
+var riscv64ABI = &ABIConfig{
+	Arch:              "riscv64",
+	PtrSize:           8,
+	CLongSize:         8,
+	StackAlign:        16,
+	IntRegs:           []string{"X10", "X11", "X12", "X13", "X14", "X15", "X16", "X17"},
+	FloatRegs:         []string{"F10", "F11", "F12", "F13", "F14", "F15", "F16", "F17"},
+	IntRetRegs:        []string{"X10", "X11"},
+	FloatRetRegs:      []string{"F10", "F11"},
+	MaxRegStructSize:  16,
+	IndirectRetReg:    "X10",
+	IndirectRetInArg:  true,
+	AssignParam:       lp64dAssignParam,
+	AssignRet:         lp64dAssignRet,
+	CompositeRegSlots: lp64dCompositeRegSlots,
+	SPReg:             "X2",
+	CalleeSavedReg:    "X9",
+	TmpReg:            "X5",
+	TmpReg2:           "X6",
+	IndCallReg:        "X6", // Use T1 (X6) instead of T0 (X5) so JALR X1, (reg) does not trigger a RAS pop+push.
+	LinkReg:           "X1",
+	LRReserve:         16,
+	ZeroVal:           "X0",
+	LocalFrameOff:     16,
+	SignExtUint32:     true,
+	asm: AsmOps{
+		mov:   "MOV",
+		loadB: "MOVB", loadBU: "MOVBU", loadH: "MOVH", loadHU: "MOVHU", loadW: "MOVW", loadWU: "MOVWU",
+		storeB: "MOVB", storeH: "MOVH", storeW: "MOVW",
+		fmovS: "MOVF", fmovD: "MOVD",
+		shl: "SLL", shr: "SRL", or: "OR", add: "ADD", sub: "SUB",
+		negSubSP: true,
+	},
+}
+
+var loong64ABI = &ABIConfig{
+	Arch:              "loong64",
+	PtrSize:           8,
+	CLongSize:         8,
+	StackAlign:        16,
+	IntRegs:           []string{"R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11"},
+	FloatRegs:         []string{"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"},
+	IntRetRegs:        []string{"R4", "R5"},
+	FloatRetRegs:      []string{"F0", "F1"},
+	MaxRegStructSize:  16,
+	IndirectRetReg:    "R4",
+	IndirectRetInArg:  true,
+	AssignParam:       lp64dAssignParam,
+	AssignRet:         lp64dAssignRet,
+	CompositeRegSlots: lp64dCompositeRegSlots,
+	SPReg:             "R3",
+	CalleeSavedReg:    "R23",
+	TmpReg:            "R12",
+	TmpReg2:           "R13",
+	LinkReg:           "R1",
+	AsmTmpReg:         "R30",
+	LRReserve:         16,
+	ZeroVal:           "R0",
+	LocalFrameOff:     16,
+	SignExtUint32:     true,
+	asm: AsmOps{
+		mov:   "MOVV",
+		loadB: "MOVB", loadBU: "MOVBU", loadH: "MOVH", loadHU: "MOVHU", loadW: "MOVW", loadWU: "MOVWU",
+		storeB: "MOVB", storeH: "MOVH", storeW: "MOVW",
+		fmovS: "MOVF", fmovD: "MOVD",
+		shl: "SLLV", shr: "SRLV", or: "OR", add: "ADDV", sub: "SUBV",
+		negSubSP: true,
+	},
+}
+
+// 64-bit MIPS N64 C calling convention:
+// "MIPSpro N32 ABI Handbook", Chapter 2 (SGI Document 007-2816-004).
+
+// classifyMIPS64FPRet reports whether a composite is returned in F0 and F2
+// under N64 with hard float: _Complex float and _Complex double, and structs
+// whose only members are one or two floats or doubles. Arrays, nested
+// structs, and unions are returned in GPRs, even if they contain only
+// floating-point values.
+
+func classifyMIPS64FPRet(info: TypeInfo): (out: []LeafField, ok: boolean) {
+	if (!info.composite || !info.fieldsOK || info.size <= 0 || info.size > 16 || len(info.fields) < 1 || len(info.fields) > 2) {
+		return null, false
+	}
+	if (info.isComplex) {
+		return info.fields, len(info.fields) == 2
+	}
+	if (!info.isStruct || len(info.fields) != info.directFields || info.fields[0].offset != 0) {
+		return null, false
+	}
+	var f: LeafField
+	for (_, f = range info.fields) {
+		if (!f.direct || !f.isFloat) {
+			return null, false
+		}
+	}
+	return info.fields, true
+}
+
+// mips64StructSlotIsDouble reports whether the 8-byte slot at offset off of
+// a struct argument holds a double member of the struct itself, which N64
+// passes in an FPR. Doubles in arrays, nested structs, or unions are passed
+// in GPRs.
+
+func mips64StructSlotIsDouble(info: TypeInfo, off: int64): boolean {
+	if (!info.isStruct || !info.fieldsOK) {
+		return false
+	}
+	var f: LeafField
+	for (_, f = range info.fields) {
+		if (f.direct && f.offset == off && f.isFloat && f.size == 8) {
+			return true
+		}
+	}
+	return false
+}
+
+func mips64AssignRet(cfg: *ABIConfig, fn: BindingFunc, info: TypeInfo, st: *AbiState): RetLoc {
+	var fields, ok = classifyMIPS64FPRet(info)
+	if (ok) {
+		if (len(cfg.FloatRetRegs) >= len(fields)) {
+			return RetLoc{Size: info.size, IsFloat: true, Regs: slices.Clone(cfg.FloatRetRegs[:len(fields)])}
+		}
+		if (info.isComplex) {
+			// With soft float, each part of a complex number is
+			// returned in its own GPR.
+			return RetLoc{Size: info.size, IsFloat: true, Regs: []string{"R2", "R3"}}
+		}
+	}
+	return defaultAssignRet(cfg, fn, info, st)
+}
+
+// mips64CompositeRegSlots maps each member of a composite returned in F0 and
+// F2 (or R2 and R3 with soft float), or of a complex argument passed in two
+// consecutive FPRs (or GPRs with soft float), to its register.
+
+func mips64CompositeRegSlots(cfg: *ABIConfig, info: TypeInfo, isFloat: boolean, regs: []string): (out: []RegSlot, ok: boolean) {
+	if (!isFloat || len(regs) == 0) {
+		return null, false
+	}
+	var fields, ok4 = classifyMIPS64FPRet(info)
+	ok = ok4
+	if (!ok || len(fields) != len(regs)) {
+		return null, false
+	}
+	var slots = make([]RegSlot, len(regs))
+	var k: int
+	var f: LeafField
+	for (k, f = range fields) {
+		var fl = cfg.isFloatReg(regs[k])
+		slots[k] = RegSlot{reg: regs[k], offset: f.offset, size: f.size, align: f.align, isFloat: fl, signed: !fl && cfg.SignExtUint32 && f.size == 4}
+	}
+	return slots, true
+}
+
+func mips64AssignParam(cfg: *ABIConfig, _: BindingFunc, _: int, info: TypeInfo, st: *AbiState): ParamLoc {
+	if (info.size == 0) {
+		return ParamLoc{}
+	}
+	var slot = st.intIdx
+	if (info.isComplex && slot+2 <= len(cfg.IntRegs)) {
+		// N64 passes the parts of _Complex float and _Complex double
+		// like two float or double arguments, in two consecutive FPRs (or
+		// GPRs with soft float). In the last argument slot, a complex
+		// number is passed like a struct instead, in R11 and the stack.
+		st.intIdx = slot + 2
+		if (len(cfg.FloatRegs) > 0) {
+			st.floatIdx += 2
+			return ParamLoc{Size: info.size, IsFloat: true, Regs: []string{cfg.FloatRegs[slot], cfg.FloatRegs[slot+1]}}
+		}
+		return ParamLoc{Size: info.size, IsFloat: true, Regs: []string{cfg.IntRegs[slot], cfg.IntRegs[slot+1]}}
+	}
+	if (info.isFloat) {
+		st.intIdx = slot + 1
+		if (slot < len(cfg.IntRegs)) {
+			if (len(cfg.FloatRegs) > 0) {
+				st.floatIdx++
+				return ParamLoc{Size: info.size, IsFloat: true, Regs: []string{cfg.FloatRegs[slot]}}
+			}
+			return ParamLoc{Size: info.size, Regs: []string{cfg.IntRegs[slot]}}
+		}
+		return cfg.assignStackParam(info.size, true, st)
+	}
+	if (info.align >= 16 && slot < len(cfg.IntRegs) && slot%2 != 0) {
+		slot++
+	}
+	var nSlots = (info.size + 7) / 8
+	if (slot < len(cfg.IntRegs)) {
+		var nReg = min(int(nSlots), len(cfg.IntRegs)-slot)
+		var regs = make([]string, nReg)
+		var k: int
+		for (k = range nReg) {
+			if (len(cfg.FloatRegs) > 0 && mips64StructSlotIsDouble(info, int64(k)*8)) {
+				regs[k] = cfg.FloatRegs[slot+k]
+			} else {
+				regs[k] = cfg.IntRegs[slot+k]
+			}
+		}
+		if (slot+int(nSlots) <= len(cfg.IntRegs)) {
+			st.intIdx = slot + int(nSlots)
+			return ParamLoc{Size: info.size, Regs: regs}
+		}
+		// Split aggregate straddling R[slot]..R11 / F[12+slot]..F19 and stack.
+		var regBytes = int64(nReg) * 8
+		var stackBytes = info.size - regBytes
+		st.intIdx = len(cfg.IntRegs)
+		var off = st.stackOff
+		st.stackOff += alignUp(stackBytes, 8)
+		return ParamLoc{Size: info.size, Regs: regs, StackOff: off, StackBytes: stackBytes}
+	}
+	st.intIdx = len(cfg.IntRegs)
+	if (info.align >= 16) {
+		st.stackOff = alignUp(st.stackOff, 16)
+	}
+	return cfg.assignStackParam(info.size, false, st)
+}
+
+func newMIPS64ABI(arch: string, bigEndian: boolean): *ABIConfig {
+	return &ABIConfig{
+		Arch:                   arch,
+		PtrSize:                8,
+		CLongSize:              8,
+		StackAlign:             16,
+		IntRegs:                []string{"R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11"},
+		FloatRegs:              []string{"F12", "F13", "F14", "F15", "F16", "F17", "F18", "F19"},
+		IntRetRegs:             []string{"R2", "R3"},
+		FloatRetRegs:           []string{"F0", "F2"},
+		MaxRegStructSize:       16,
+		IndirectRetReg:         "R4",
+		IndirectRetInArg:       true,
+		AssignParam:            mips64AssignParam,
+		AssignRet:              mips64AssignRet,
+		CompositeRegSlots:      mips64CompositeRegSlots,
+		SPReg:                  "R29",
+		CalleeSavedReg:         "R16",
+		TmpReg:                 "R12",
+		TmpReg2:                "R13",
+		IndCallReg:             "R25",
+		LinkReg:                "R31",
+		LRReserve:              16,
+		ZeroVal:                "R0",
+		LocalFrameOff:          16,
+		BigEndian:              bigEndian,
+		LeftJustifyBEComposite: bigEndian,
+		// N64 left-justifies a float in its stack slot on big-endian
+		// targets, and sign-extends uint32 values to 64 bits.
+		LeftJustifyBEFloatStack: bigEndian,
+		SignExtUint32:           true,
+		StrictAlign:             true,
+		asm: AsmOps{
+			mov:   "MOVV",
+			loadB: "MOVB", loadBU: "MOVBU", loadH: "MOVH", loadHU: "MOVHU", loadW: "MOVW", loadWU: "MOVWU",
+			storeB: "MOVB", storeH: "MOVH", storeW: "MOVW",
+			fmovS: "MOVF", fmovD: "MOVD",
+			shl: "SLLV", shr: "SRLV", or: "OR", add: "ADDV", sub: "SUBV",
+			negSubSP: true,
+		},
+		CallSymbol: func(w: io.Writer, sym: string, _: boolean) {
+			// Load $t9 (R25) with target address per MIPS64 PIC (-mabicalls) ABI.
+			fmt.Fprintf(w, "\tMOVV\t$%s(SB), R25\n", sym)
+			fmt.Fprintf(w, "\tCALL\t(R25)\n")
+		},
+		CallbackPrologue: func(w: io.Writer, frameSize: int64): int64 {
+			// Save C callee-saved R23 (REGTMP) and RSB (R28/$gp), then initialize
+			// RSB = PC & 0xffffffff00000000 for Gecko (SB) addressing.
+			var total = 32 + frameSize
+			if (total <= 32760) {
+				fmt.Fprintf(w, "\tMOVV\tR31, -%d(R29)\n", total)
+				fmt.Fprintf(w, "\tADDV\t$-%d, R29\n", total)
+				fmt.Fprintf(w, "\tMOVV\tR31, 0(R29)\n")
+				fmt.Fprintf(w, "\tMOVV\tRSB, 8(R29)\n")
+				fmt.Fprintf(w, "\tMOVV\tR23, %d(R29)\n", 16+frameSize)
+			} else {
+				fmt.Fprintf(w, "\tADDV\t$-16, R29\n")
+				fmt.Fprintf(w, "\tMOVV\tR23, 0(R29)\n")
+				fmt.Fprintf(w, "\tMOVV\tRSB, 8(R29)\n")
+				fmt.Fprintf(w, "\tMOVV\tR31, -%d(R29)\n", 16+frameSize)
+				fmt.Fprintf(w, "\tADDV\t$-%d, R29\n", 16+frameSize)
+				fmt.Fprintf(w, "\tMOVV\tR31, 0(R29)\n")
+			}
+			fmt.Fprintf(w, "\tBGEZAL\tR0, 1(PC)\n")
+			fmt.Fprintf(w, "\tSRLV\t$32, R31, RSB\n")
+			fmt.Fprintf(w, "\tSLLV\t$32, RSB\n")
+			return total
+		},
+		CallbackEpilogue: func(w: io.Writer, frameSize: int64, _: boolean) {
+			var total = 32 + frameSize
+			if (total <= 32760) {
+				fmt.Fprintf(w, "\tMOVV\t%d(R29), R23\n", 16+frameSize)
+				fmt.Fprintf(w, "\tMOVV\t8(R29), RSB\n")
+				fmt.Fprintf(w, "\tMOVV\t0(R29), R31\n")
+				fmt.Fprintf(w, "\tADDV\t$%d, R29\n", total)
+				fmt.Fprintf(w, "\tRET\n")
+				return
+			}
+			fmt.Fprintf(w, "\tMOVV\t0(R29), R31\n")
+			fmt.Fprintf(w, "\tADDV\t$%d, R29\n", 16+frameSize)
+			fmt.Fprintf(w, "\tMOVV\t8(R29), RSB\n")
+			fmt.Fprintf(w, "\tMOVV\t0(R29), R23\n")
+			fmt.Fprintf(w, "\tADDV\t$16, R29\n")
+			fmt.Fprintf(w, "\tRET\n")
+		},
+	}
+}
+
+var mips64ABI = newMIPS64ABI("mips64", true)
+var mips64leABI = newMIPS64ABI("mips64le", false)
+
 // getABI returns the ABIConfig for the given targetOS/targetArch.
-func getABI(targetOS, targetArch string) *ABIConfig {
-	var cfg ABIConfig
-	switch targetArch {
-	case "amd64":
-		cfg = *amd64ABI
-	default:
+
+func getABI(targetOS: string, targetArch: string): *ABIConfig {
+	var cfg: ABIConfig
+	switch (targetArch) {
+	case "amd64": {
+		if (targetOS == "windows") {
+			cfg = *win64ABI
+		} else {
+			cfg = *amd64ABI
+		}
+	}
+	case "arm64": {
+		cfg = *arm64ABI
+		switch (targetOS) {
+		case "darwin", "ios": {
+			cfg.PackStackArgs = true
+		}
+		case "windows": {
+			cfg.CLongSize = 4
+			cfg.IndirectSymCall = true
+		}
+		}
+	}
+	case "386": {
+		cfg = *i386ABI
+		switch (targetOS) {
+		case "windows": {
+			cfg.SysVI386SretPop = false
+			cfg.AssignRet = win32AssignRet
+			cfg.IndirectSymCall = true
+		}
+		case "freebsd", "openbsd": {
+			cfg.AssignRet = bsd386AssignRet
+		}
+		}
+	}
+	case "arm": {
+		cfg = *armABI
+		if (targetOS == "android" || targetOS == "openbsd" || goarmSoftFloat()) {
+			cfg.IsFloatReg = null
+			cfg.LoadFloat = null
+			cfg.StoreFloat = null
+			cfg.FloatRegs = null
+			cfg.FloatRetRegs = null
+			cfg.AssignRet = defaultAssignRet
+			cfg.CompositeRegSlots = null
+		}
+	}
+	case "riscv64": {
+		cfg = *riscv64ABI
+	}
+	case "loong64": {
+		cfg = *loong64ABI
+	}
+	case "ppc64": {
+		if (targetOS == "aix") {
+			cfg = *aixPPC64ABI
+		} else {
+			cfg = *ppc64ABI
+		}
+	}
+	case "ppc64le": {
+		cfg = *ppc64leABI
+	}
+	case "s390x": {
+		cfg = *s390xABI
+	}
+	case "mips64", "mips64le": {
+		if (targetArch == "mips64") {
+			cfg = *mips64ABI
+		} else {
+			cfg = *mips64leABI
+		}
+		var gomips64 = os.Getenv("GOMIPS64")
+		if (gomips64 == "softfloat" || (gomips64 == "" && buildcfg.GOMIPS64 == "softfloat")) {
+			cfg.FloatRegs = null
+			cfg.FloatRetRegs = null
+		}
+	}
+	case "mips", "mipsle": {
+		if (targetArch == "mips") {
+			cfg = *mipsABI
+		} else {
+			cfg = *mipsleABI
+		}
+		var gomips = os.Getenv("GOMIPS")
+		if (gomips == "softfloat" || (gomips == "" && buildcfg.GOMIPS == "softfloat")) {
+			cfg.FloatRegs = null
+			cfg.FloatRetRegs = null
+		}
+	}
+	default: {
 		panic("unsupported arch: " + targetArch)
+	}
 	}
 	cfg.OS = targetOS
 	return &cfg
