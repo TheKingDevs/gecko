@@ -6,7 +6,7 @@
 .gk sources + gecko.json/gecko-lock.json
         |
         v
-bin/gecko  --(staging: .gk unchanged, go.mod/go.sum from lockfile)-->
+bin/gecko  --(staging: .gk unchanged; internal module files from lockfile)-->
         |
         v
 bundled driver (libexec/gecko/goroot/bin/driver)
@@ -22,12 +22,15 @@ patched Gecko compiler (pkg/tool/<host>/compile) + linker
 native executable
 ```
 
-- No intermediate Go source is generated for user code and there is no
-  bridge fallback. The frontend in `src/cmd/gecko/internal/gkfrontend`
-  provides diagnostics, formatting and validation only.
+- No intermediate source in another language is generated for user code
+  and there is no transpilation fallback. The frontend in
+  `src/cmd/gecko/internal/gkfrontend` provides diagnostics, formatting and validation only.
 - End users do not need Go installed. The distribution built by `make dist`
   is self-contained: `bin/gecko`, `bin/gpm`, and `libexec/gecko/goroot`
-  (stdlib, runtime, patched `compile`, `link`, `asm`, `cgo`, `cover`).
+  (stdlib, runtime, patched `compile`, `link`, `asm`, `cgo`).
+  The driver registers only its internal `build` command: there is no
+  `fix`/`vet`/`test`/`doc`/`tool`/`mod`/`work`/`telemetry` surface,
+  no telemetry and no toolchain downloading.
   There is no `go`/`gofmt` binary in the distribution.
 - Go module compatibility is intentional: dependencies resolved by `gpm`
   from the Go module proxy keep their `.go` sources and are compiled by the
@@ -37,7 +40,7 @@ native executable
   `CGO_ENABLED=0` by default, so builds never download a toolchain, never
   read a user's Go configuration, and do not require a C compiler unless a
   module opts into cgo.
-- Environment variables use the `GK` prefix: 38 `GK*` variables are mapped
+- Environment variables use the `GK` prefix: 35 `GK*` variables are mapped
   into the driver environment, plus `GKROOT`/`GKVERSION`/`GECKO_HOME`
   handled by toolchain discovery (`GKROOT` locates the bundled toolchain
   and takes precedence over `GECKO_HOME`). Variables that would silently
@@ -116,8 +119,8 @@ All custom Gecko project code lives under `src/`:
 | `src/gecko/scripts` | build, distribution and check scripts |
 | `src/gecko/examples` | examples, exercised by `examples/check.sh` |
 
-Note: the rest of `src/cmd/gecko/` is the renamed `cmd/go` driver tree,
-not the Gecko CLI; `src/gecko/` holds the renamed `go/*` packages plus
+Note: the rest of `src/cmd/gecko/` is the inherited driver tree, not the
+Gecko CLI; `src/gecko/` holds the inherited parser/AST packages plus
 `compiler/`, `scripts/` and `examples/`.
 
 ## Gates
@@ -126,7 +129,7 @@ not the Gecko CLI; `src/gecko/` holds the renamed `go/*` packages plus
 | --- | --- |
 | `make dist` | self-contained distribution builds |
 | `make smoke` | end-to-end user flow (init, add, build, run) |
-| `make check-direct` | direct compiler parity, no bridge fallback |
+| `make check-direct` | direct compiler parity, no transpilation fallback |
 | `make security-check` | security regressions |
 | `make env-check` | every `GK*` variable against the distribution |
 | `src/gecko/examples/check.sh` | every example builds and prints the expected output |

@@ -88,11 +88,8 @@
 
 ## Repo conventions that bite
 
-- PRs are imported into Gerrit: title `package: lowercase verb phrase`,
-  ideally ≤72 chars, no Markdown; body wrapped ~72; `Fixes #1234` /
-  `Updates #1234`. Target branch is `master` (`codereview.cfg`).
-- Release notes go in `doc/next/**` files; do **not** add `RELNOTE=yes`
-  comments.
+- Pull requests go through GitHub against `master`. Release notes for
+  user-visible changes go in `doc/next/**` files.
 - `src/simd/AGENTS.md` governs generated SIMD files: check
   `head -1 | grep 'Code generated'` before reading generated files.
 

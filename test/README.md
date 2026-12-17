@@ -1,19 +1,12 @@
-The test directory contains tests of the Gecko tool chain and runtime.
-It includes black box tests, regression tests, and error output tests.
-They are run as part of all.bash.
+# Inherited test tree
 
-To run just these tests, execute:
+This directory holds black-box and error-output tests inherited with the
+toolchain tree. They are not part of `make test` and there is no
+`gecko test` command in the shipped CLI (`gecko build`, `gecko run`,
+`gecko fmt`, `gecko env`, `gecko version`).
 
-	../bin/gecko test cmd/internal/testdir
-
-To run just tests from specified files in this directory, execute:
-
-	../bin/gecko test cmd/internal/testdir -run='Test/(file1.gk|file2.gk|...)'
-
-Standard library tests should be written as regular Gecko tests in the appropriate package.
-
-The tool chain and runtime also have regular Gecko tests in their packages.
-The main reasons to add a new test to this directory are:
-
-* it is most naturally expressed using the test runner; or
-* it is also applicable to `gccgo` and other Gecko tool chains.
+The supported validation entry points for this repository are listed in
+`doc/gecko-toolchain.md` (gates table) and in `CONTRIBUTING.md`. New
+language behavior is covered by the examples suite in
+`src/gecko/examples/` (`check.sh`) and by package tests next to the code
+they exercise.

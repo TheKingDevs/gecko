@@ -1,9 +1,9 @@
 ## Changes to the language {#language}
 
-Gecko now uses TypeScript-style `:` annotations at every typing point. The old
-Go-style spelling is rejected with a file, line and column diagnostic.
+Gecko uses TypeScript-style `:` annotations at every typing point. The
+spelling without `:` is rejected with a file, line and column diagnostic.
 
-```gecko
+```gk
 var name: string = "gecko"
 
 func auth(name: string, pass: string): boolean {
@@ -73,9 +73,8 @@ var r = ((v: int): int => { return v + 1 })(9)
 ((v) => { println(`oi ${v}`) })("gecko")
 ```
 
-`struct` is no longer Gecko syntax. Use `interface Name { Field: Type }` for
-named field shapes; the Go bridge still emits a backing struct internally, but
-the `struct` spelling is rejected in `.gk` sources.
+`struct` is not Gecko syntax. Use `interface Name { Field: Type }` for named
+field shapes; the `struct` spelling is rejected in `.gk` sources.
 
 Declared `interface` and `class` names must be PascalCase, such as
 `interface User`, `interface ApiError`, `class Person` or `class ApiError`.
@@ -93,9 +92,9 @@ import g, { Errorf } from "fmt"   // both in one statement
 A default import binds the module under a local name. Named imports bring
 specific exported names into scope. The two forms can be combined, repeated
 imports from the same module are allowed, and duplicate names are diagnosed.
-Go-style `import "path"`, `import alias "path"` and grouped `import ( ... )`
-blocks are rejected with a file, line and column diagnostic. Use one ES-style
-import per module instead.
+Imports without `from` (`import "path"`, `import alias "path"`) and grouped
+`import ( ... )` blocks are rejected with a file, line and column diagnostic.
+Use one ES-style import per module instead.
 
 A semicolon is now an optional statement terminator. Newlines still separate
 statements, but `var total = 0;`, `println(total);` and
@@ -104,29 +103,27 @@ ignored, and the semicolons inside `for (i = 0; i < 10; i++)` keep their usual
 loop-header meaning. `gecko fmt` preserves statement terminators; redundant
 empty semicolons are normalized away.
 
-<!-- github.com/TheKingDevs/gecko/issue/12854 -->
+A composite literal may omit its type when the expected type is known from
+the assignment context:
 
-Gecko 1.28 allows [omitting the type](/ref/spec#Omitting_composite_literal_types)
-of a [composite literal](/ref/spec#Composite_literals) whenever its type can be
-[inferred](/issue/12854) from [assignment context](/ref/spec#Assignability).
-Previously, a composite literal could omit its type only when appearing within
-an enclosing array, slice, or map literal.
+```gecko
+interface Point {
+	X: number
+	Y: number
+}
 
-```go
-type Point struct{ X, Y float64 }
-
-var origin Point  = {}      // Point{}
-var ptr    *Point = {1, 2}  // &Point{1, 2}
+var origin: Point = {}   // zero Point
 ```
 
-<!-- github.com/TheKingDevs/gecko/issue/3939 -->
+Converting an integer value to a string type is valid only when the value is
+a `byte`, a `rune`, or an untyped rune constant. Converting any other integer
+to a string is a compile error; format the number instead (for example with a
+template string).
 
-Starting with Gecko 1.28, the [conversion](/ref/spec#Conversions_to_and_from_a_string_type)
-of an integer value `x` to a string type is valid only if `x`'s underlying type is `byte`
-or `rune`, or if `x` is an untyped rune constant.
-The ability to convert any integer value to a string type has been removed.
-This new restriction lifts a long-existing `vet` check to the language level.
-See [issue #3939](/issue/3939) for a discussion of this change.
+```gecko
+var letter: string = string('a')   // "a"
+// string(97) is invalid: 97 is not a rune constant
+```
 
 ## Gecko control syntax
 
@@ -167,34 +164,26 @@ default: {
 
 Backtick strings with `${...}` are template strings. They interpolate
 variables, expressions, string expressions and ternaries in `print`,
-`println`, assignments and return values, without `fmt.Printf` or
-`fmt.Sprintf`. A backtick string without `${...}` remains a raw string.
-An interpolation can now include a `fmt` format spec after `:`, written
-without the leading percent: `${n:04d}`, `${price:.2f}`, `${s:q}` or
-`${price:*.*f, width, 3}`. All flags, widths, precisions, verbs and argument
-indexes are supported natively, and several specs in one template are fused
-into a single `Sprintf` call. No `fmt` import is required in Gecko source.
-Malformed specs produce a Gecko diagnostic with the source location.
-
-```go
-string('a')     // "a"
-string(97)      // invalid: 97 is not a rune constant
-```
+`println`, assignments and return values. A backtick string without `${...}`
+remains a raw string. An interpolation can include a format spec after `:`,
+written without a leading percent: `${n:04d}`, `${price:.2f}`, `${s:q}` or
+`${price:*.*f, width, 3}`. Flags, widths, precisions, verbs and argument
+indexes are supported natively. Malformed specs produce a Gecko diagnostic
+with the source location.
 
 ### Shorthand collection and object literals
 
-Gecko accepts JavaScript-style literals alongside the existing Go-style
-composite literals. Shorthand is lowered only when emitting Go; `gecko fmt`
-keeps the Gecko spelling unchanged.
+Gecko accepts JavaScript-style literals alongside the verbose composite
+literals. `gecko fmt` keeps the spelling you wrote unchanged.
 
 ```gecko
-var fruits = ["apple", "banana"]                 // []string
-var scores = {"ana": 20, "bia": 25}               // map[string]int
-var ana = {name: "ana", age: 20, admin: true}      // anonymous struct
+var fruits = ["apple", "banana"]
+var scores = {"ana": 20, "bia": 25}
+var ana = {name: "ana", age: 20, admin: true}      // anonymous shape
 var cid: User = {name: "cid", age: 30, admin: false}
 ```
 
-An object literal with identifier keys becomes an anonymous Go struct when no
+An object literal with identifier keys becomes an anonymous shape when no
 named type is known; with an explicit expected type it becomes that named type.
 A map literal uses quoted or parenthesized keys. Without expected type, `{}` is
 an empty object; use `map[K]V{}` or an annotation for an empty map. Verbose forms
@@ -235,7 +224,7 @@ func auth(name, pass) {
 }
 ```
 
-Untyped class parameters use the backing `interface{}` type, while top-level
+Untyped class parameters use `any`, while top-level
 function parameters are inferred from body uses and call sites, including
 callbacks passed as values. Pointer expressions take part in that inference:
 `new User(...)` and `&value` yield pointer results, `*p` yields the pointee
@@ -256,12 +245,12 @@ println(user?.name)
 ```
 
 An omitted method or function result is inferred from its `return` expressions
-when possible (otherwise it also becomes `interface{}`). Free-standing methods
+when possible (otherwise it also becomes `any`). Free-standing methods
 still need a typed receiver, such as `func (p: *Point) move(dx, dy)`; their
 parameters and results may still be inferred. Typed mode continues to require
 explicit constructor/method/function parameters and result annotations on
 value-returning methods and functions. An explicit `void` result is valid in
-both modes for functions and methods: `func test(): void { ... }` lowers to a
+both modes for functions and methods: `func test(): void { ... }` is a
 function with no result.
 
 Frontend errors now print a numbered source frame with the message once in the
@@ -294,3 +283,8 @@ and constructors. `@param { Type } name - description` tags are validated
 against the signature and provide parameter types in common mode; `gecko fmt`
 preserves the original comment, including a description followed immediately by
 `*/`.
+
+Safe navigation now covers indexing, slicing and calling, not only member
+access: `scores?.[0]`, `scores?.[lo:hi]` and `callback?.()` evaluate to `null`
+when the receiver is null, without evaluating the index, bounds or arguments.
+The unsafe-index and unsafe-call diagnostics teach these spellings.

@@ -1,13 +1,13 @@
 # Gecko syntax
 
 Gecko requires parentheses around the condition or header of every control
-statement. The old Go-style spelling is rejected with a compile error that
+statement. The parenthesis-free spelling is rejected with a compile error that
 points at the offending file, line and column.
 
 Parsing, diagnostics and formatting are owned by Gecko's own frontend: a
 Gecko lexer, parser and AST. Builds compile `.gk` sources directly with the
-bundled, patched Gecko compiler — there is no intermediate Go source and no
-bridge fallback (see `doc/gecko-toolchain.md`).
+bundled Gecko compiler — there is no intermediate source in another
+language and no transpilation fallback (see `doc/gecko-toolchain.md`).
 
 ```gecko
 var x: number = 12
@@ -80,13 +80,14 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
 - `if`, `else if`, `for`, `while` and `switch` require `(...)`. An empty
   header is written `()` and means an infinite loop (`for ()`) or a switch
   with no tag (`switch ()`).
-- `while (cond)` is translated to `for cond`; Gecko has a single loop
-  statement in the generated Go code.
+- `while (cond)` is the conditional loop form; `for (cond)` means the
+  same thing.
 - `:=` is not Gecko syntax. Declare with `var name = value` and reassign with
   `=`. This also applies to range headers: write `for (i, v = range xs)`.
 - A semicolon (`;`) is an optional statement terminator. It may end a simple
   statement, a declaration or a braced statement, and empty semicolons are
-  ignored. Semicolons inside `for (...;...;...)` headers keep their Go meaning.
+  ignored. Semicolons inside `for (...;...;...)` headers separate the
+  initializer, condition and post statement.
   `gecko fmt` preserves terminators attached to statements and declarations;
   redundant empty semicolons are normalized away.
 - `print`, `println`, `input` and `quote` are native. No `fmt` import is needed;
@@ -103,8 +104,7 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
   values — even when it is the only argument, so `println(w)` writes just
   the newline to `w`. To print a writer value itself, convert it first
   (for example `println(buf.String())`).
-- `quote(x)` renders a string with Go-style quoting and escaping, for
-  diagnostics.
+- `quote(x)` renders a string with quoted escaping, for diagnostics.
 - `print` and `println` format text; they never build an error. As a
   statement they write (above). In a string context they format without
   writing. `println` adds the trailing newline in both roles.
@@ -167,7 +167,8 @@ switch-shared declarations (`label`), and each isolated case block (`local`).
   comment containing `if cond {` does not trigger the check.
 - The rule applies to every `.gk` source compiled by `gecko build` or
   `gecko run`, including sources copied from installed packages. The
-  reskinned Go toolchain under `src/` is build machinery and is exempt.
+  inherited toolchain tree under `src/` is build machinery and is exempt
+  until each package is migrated.
 
 ## Switch-shared declarations
 
@@ -207,9 +208,9 @@ println("outer scope is still here")
   name may be used in different clauses without a conflict and does not leak.
 - `select` has no shared section, no modifiers, and uses the same braced
   clauses.
-- `gecko fmt` preserves the shared declarations inside the switch. Go lowering
-  emits them once in a wrapper block before the generated `switch`, while every
-  clause becomes its own Go block.
+- `gecko fmt` preserves the shared declarations inside the switch. The
+  compiler initializes them once on switch entry, and each clause runs in
+  its own isolated scope.
 
 For example, these are rejected:
 
@@ -256,19 +257,21 @@ import fmt from "fmt"             // local binding for the fmt package
 import alias from "path"          // local binding with any name
 ```
 
-A default import binds the module under a local name, equivalent to a Go
-aliased import. Named imports bring specific exported names into the current
-namespace; each named import maps to the corresponding capitalized Go export.
+A default import binds the module under a local name. Named imports bring
+specific exported names into the current namespace. When the module is a
+dependency written in Go (installed by `gpm`), its exported names are the
+capitalized names that package declares; that is the declared module
+compatibility, not Gecko source syntax.
 The two forms can be combined in one statement, and multiple imports from the
 same module are allowed.
 
-Go-style imports are no longer supported. `import "fmt"`, `import alias "path"`
+Imports without `from` are not supported. `import "fmt"`, `import alias "path"`
 and grouped `import ( ... )` blocks are compile errors. Use one ES-style import
 per module instead, for example `import fmt from "fmt"`.
 
 Duplicate binding names are rejected with a compile error. Invalid forms,
-such as an empty name list, a missing `from "module"` clause or a Go-style
-import, are diagnosed with file, line and column.
+such as an empty name list or a missing `from "module"` clause, are
+diagnosed with file, line and column.
 
 ### Project-local imports
 
@@ -324,7 +327,7 @@ silently overwritten.
 ## Type annotations
 
 Types use a `:` after the declared name, following the TypeScript style. The
-old Go-style spelling (`var n int`, `func f(n int) int`) is a compile error with
+spelling without `:` (`var n int`, `func f(n int) int`) is a compile error with
 file, line and column information.
 
 ```gecko
@@ -369,9 +372,9 @@ The same rule applies to every typing point:
   `interface Box[T: any]`);
 - function types (`func(): int`).
 
-`struct` is not Gecko syntax. Use `interface` for named field shapes; the compiler
-lowers it to a backing struct internally, but that is not visible in Gecko
-source. A field may carry a struct tag after its type, with the usual
+`struct` is not Gecko syntax. Use `interface` for named field shapes; the
+backing representation is compiler-internal and is not visible in Gecko
+source. A field may carry a tag after its type, with the usual
 backquoted spelling, for `encoding/json` and friends:
 
 ```gk
@@ -397,7 +400,7 @@ error that suggests `null` instead. `print` and `println` render null values as
 `null`.
 
 A `?` suffix makes an explicit type optional. It maps to a nullable pointer in
-the compiler lowering, so `User?` can hold either a `User` value or `null`. For value
+the compiler, so `User?` can hold either a `User` value or `null`. For value
 types, initialize an optional with the address of a variable (`var n: int = 5`
 followed by `var x: int? = &n`); reading `x!` or `*x` yields the value. In
 `"type": "common"` the annotation is unnecessary: `new User(...)` together with
@@ -429,6 +432,8 @@ Three operators keep optional values ergonomic:
 | Syntax | Meaning |
 | --- | --- |
 | `value?.field` / `value?.method()` | Access a member only when the receiver is not null; otherwise evaluate to `null`. Later links of the same chain are skipped too. |
+| `value?.[index]` / `value?.[lo:hi]` | Index or slice only when the receiver is not null; otherwise evaluate to `null`. The index or bounds are not evaluated when the receiver is null. |
+| `value?.(args)` | Call only when the receiver is not null; otherwise evaluate to `null`. The arguments are not evaluated when the receiver is null. |
 | `value ?? fallback` | Return `value` when it is not null, otherwise evaluate and return `fallback`. The fallback is lazy. |
 | `value!` | Force unwrap: return the value, or panic when it is null. |
 
@@ -437,6 +442,8 @@ var user = find(1)
 println(user?.name)
 println(user?.greet())
 println(find(2)?.name ?? "sem usuario")
+println(scores?.[0] ?? -1)
+println(callback?.() ?? "none")
 println(user!)
 ```
 
@@ -468,9 +475,10 @@ package) and tracks same-file contracts only; the migrated standard
 library is compiled by the bundled driver and does not pass through this
 frontend in a user build, so its pointer idioms are not retroactively
 rejected. Slices, maps and channels keep their empty-value idiom and are
-not treated as optional, and `?.` still has no index form. A raw pointer
-local (`var empty: *ring.Ring`) keeps the Go interop contract for method
-calls only: a nil receiver is a defined input for such methods
+not treated as optional. A raw pointer
+local (`var empty: *ring.Ring`) keeps the standard-library interop
+contract for method calls only: a null receiver is a defined input for
+such methods
 (`empty.Len()` is `0`), so the call is allowed even when the pointer is
 provably null, while field access, indexing and dereferencing it remain
 compile errors. The declared optional (`User?`) is the safe contract and
@@ -503,7 +511,7 @@ are yellow, context line numbers are dim gray, the offending line number and
 marker are bright red, Gecko keywords are blue, types and numbers are cyan,
 punctuation is gray, comments are green, the offending span is bold red, and
 the carets are bright red. Only unambiguous primitive literal mismatches are
-reported before the backing compiler runs; assignable untyped constants such
+reported before compilation; assignable untyped constants such
 as `var n: number = 1` remain valid. Colors are enabled by default on a
 terminal. `NO_COLOR` disables them, `FORCE_COLOR` enables them, and
 `GECKO_COLOR=always` or `GECKO_COLOR=never` overrides both, taking precedence
@@ -546,11 +554,11 @@ returns a value, `@returns { type } - description`.
 `@param { Type } name - description` is checked against the declaration's
 parameters. Unknown parameter names, missing or invalid types, duplicate tags
 and type/annotation mismatches are reported with the same source frame as other
-frontend errors. Gecko type spellings apply: `String` and `string` both lower
-to `string`, `number` lowers to `float64`, and named types must be declared in
+frontend errors. Gecko type spellings apply (`String` and `string` are the
+same type), and named types must be declared in
 the file or be qualified.
 
-In common mode, a GkDoc type can supply an explicit backing type for a parameter,
+In common mode, a GkDoc type can supply an explicit type for a parameter,
 but no hint is required: top-level parameters are inferred from their bodies and
 call sites. In typed mode a GkDoc type must agree with the explicit annotation.
 Other tags and prose are preserved verbatim: `gecko fmt` keeps both comment
@@ -562,8 +570,8 @@ testdata/fixtures, which keep their own forms.
 
 ## Shorthand literals
 
-Arrays, maps and objects accept JavaScript-style shorthand next to the existing
-Go-style composite literals:
+Arrays, maps and objects accept JavaScript-style shorthand next to the
+verbose composite literals:
 
 ```gecko
 var fruits = ["apple", "banana"]
@@ -573,8 +581,8 @@ var users = [{name: "ana", age: 20}, {name: "bia", age: 25}]
 var cid: user = {name: "cid", age: 30}
 ```
 
-Shorthand arrays lower to `[]T{...}`, shorthand maps to `map[K]V{...}`, and
-shorthand objects to an anonymous `struct{...}` unless an explicit named type
+A shorthand array is a `[]T` value, a shorthand map is a `map[K]V` value,
+and a shorthand object is an anonymous shape unless an explicit named type
 is expected. With an expected named type the object uses that type instead.
 Without expected type `{}` is an empty object; use `map[K]V{}` or an annotation
 to get an empty map. Keys in shorthand objects must be identifiers followed by
@@ -582,7 +590,7 @@ to get an empty map. Keys in shorthand objects must be identifiers followed by
 
 The verbose forms are still valid Gecko source: `[]int{1, 2}`,
 `map[string]int{"ana": 20}` and `Point{X: 1, Y: 2}`. `gecko fmt` preserves all
-of these spellings; shorthand is expanded only when Go is emitted.
+of these spellings; the compiler expands shorthand internally.
 
 ## Template strings
 
@@ -642,16 +650,18 @@ import os from "os"
 println(os.Stderr, `gecko: unknown command ${quote(command)}`)
 ```
 
-The ternary form is available inside a template expression and selects one
-branch based on the condition. It is lowered by the compiler; it is
-not a general ternary operator in Gecko source outside templates.
+The ternary form selects one branch based on the condition, inside a
+template expression and as a general expression. Its result is untyped, so
+write an explicit type or a conversion where a typed value is required, and
+both branches are evaluated before the selection: use `if`/`else` when a
+branch has side effects or must stay lazy.
 
 ## Functions and callbacks
 
 Anonymous functions use `func` and can be called immediately. Arrow functions
 are a shorter form: `(params) => { ... }`, optionally with a result annotation
 `: Type` after the parameter list. Arrow parameters may omit their types and
-then use the backing `any` type; typed parameters keep the usual `name: Type`
+then use `any`; typed parameters keep the usual `name: Type`
 rule. Blocks are required on both forms.
 
 ```gecko
@@ -685,12 +695,12 @@ passed as values such as `apply(4, twice)` all contribute. Pointer expressions
 participate too: `new User(name)` and `&value` produce pointer results, `*p`
 produces the pointee type, and `&local` or a pointer-returning call infers a
 pointer parameter. A literal `null` return does not widen an otherwise
-consistent pointer result. A parameter that stays unresolved uses `interface{}`.
+consistent pointer result. A parameter that stays unresolved uses `any`.
 An omitted result is inferred from all `return` expressions when they agree,
 including multiple results and calls to other functions; otherwise it falls
-back to `interface{}`. A function with no value to return keeps no result
-annotation. `void` is an explicit no-value
-result, so `func test(): void { ... }` lowers to a function with no result in
+back to `any`. A function with no value to return keeps no result
+annotation. `void` is an explicit no-value result,
+so `func test(): void { ... }` is a function with no result in
 both modes; methods accept `): void` as well. In `"type": "typed"` projects,
 function parameters and the results of value-returning functions must be
 explicit, while `void` functions may state their lack of a result explicitly.
@@ -738,7 +748,6 @@ above; use `throw` only where the flow is meant to unwind. A written
 control flow continues in the enclosing function or loop. A `return` (or
 branch) in `finally` replaces an exception still in flight.
 
-The compiler lowers this to a function literal with `defer`/`recover`.
 Because that literal is an opaque expression region for the frontend,
 `try`/`catch`/`finally`/`throw` are not supported inside function literals.
 
@@ -778,10 +787,10 @@ export teste
 export { x, y }
 ```
 
-A private name keeps its Gecko spelling in the compiler lowering. An exported
-name is capitalized there so other packages can import it; Gecko
-source still uses the original name. Names that would collide with Go keywords
-are given a safe backing name automatically.
+A private name keeps its Gecko spelling. An exported name is capitalized
+in the compiled package so other packages can import it; Gecko source
+still uses the original name. Names that would collide with reserved words
+of the backing representation are given a safe internal name automatically.
 
 `export` may also name fields and methods of classes. An interface is exported
 as a whole: `export User` also exports its fields, and naming an interface
@@ -808,8 +817,7 @@ func describe(user: User): string {
 }
 ```
 
-The compiler lowers it to a struct with the mapped field types. Export the whole
-interface to expose its fields: `export User`. Do not export `name` or `age`
+Export the whole interface to expose its fields: `export User`. Do not export `name` or `age`
 separately; the frontend rejects a direct interface-field export with
 `cannot export interface field "name" directly: use 'export User'`.
 
@@ -849,7 +857,7 @@ named field (`this.fullName = name`) is not promoted a second time.
 Fields may still be declared before the constructor, or introduced by
 `this.field = value` inside it. When a parameter has no type, it is inferred
 from a declared field with the same name when possible, otherwise it uses the
-backing `interface{}` type.
+`any` type.
 
 In `"type": "common"` projects, constructor and method parameters and method
 results may omit annotations entirely:
@@ -867,9 +875,9 @@ class Person {
 }
 ```
 
-Untyped constructor and method parameters use `interface{}`; an omitted method
+Untyped constructor and method parameters use `any`; an omitted method
 result is inferred from its `return` expressions when possible and falls back to
-`interface{}`. Explicit annotations keep working. Free-standing methods on
+`any`. Explicit annotations keep working. Free-standing methods on
 interface-shaped types still need a typed receiver even in common mode, such as
 `func (p: *Point) move(dx: int, dy: int)`; only their parameters and results may
 be inferred. In `"type": "typed"` projects, constructor and method parameters
@@ -925,25 +933,18 @@ write the parent type or use a join site.
 
 ## Types
 
-Gecko's primitive type names are lowercase and map to the backing Go types:
+Gecko's primitive type names are lowercase: `string`, `number`, `int`,
+`boolean`, `byte` and `any`. `number` is a 64-bit floating-point value and
+`any` accepts a value of any type.
 
-| Gecko | Backing Go |
-| --- | --- |
-| `string` | `string` |
-| `number` | `float64` |
-| `int` | `int` |
-| `boolean` | `bool` |
-| `byte` | `byte` |
-| `any` | `interface{}` |
+The uppercase aliases (`String`, `Number`, `Int`, `Boolean`, `Byte`, `Any`)
+are still accepted for compatibility, but lowercase Gecko names are the
+default style in all source and documentation. Spellings inherited from the
+backing representation (`float`, `float64`, `bool`, `interface{}`) are also
+accepted where a type is expected; new Gecko code should not use them.
 
-The uppercase aliases (`String`, `Number`, `Int`, `Boolean`, `Byte`, `Any`) and
-the Go spellings `float`, `float64` and `bool` are still accepted for
-compatibility, but lowercase Gecko names are the default style in all source
-and documentation.
-
-Composite and generic types keep their structure; only the element names are
-mapped. The mapping belongs to the compiler lowering and does not change Gecko
-source syntax.
+Composite and generic types keep their structure; only the element names
+follow the rules above.
 
 ## Project manifest
 
@@ -1019,18 +1020,22 @@ gecko fmt -w .
 
 The parser produces a Gecko AST and Gecko diagnostics for the frontend
 (formatting, validation). Builds do not go through a transpilation step: the
-bundled compiler parses `.gk` sources directly and lowers Gecko constructs
-internally, with no intermediate Go source and no bridge fallback.
+bundled compiler parses `.gk` sources directly, with no intermediate
+source in another language and no transpilation fallback.
 
-## Parsing Gecko with go/parser
+## Parsing Gecko with the bundled parser package
+
+> Internal API note: the package paths below (`go/parser`, `go/ast`) are
+> inherited names that have not been renamed yet; they are not Gecko
+> source syntax.
 
 The bundled `go/parser` package understands Gecko syntax. It activates
 automatically when the filename passed to `ParseFile`/`ParseExprFrom`
 ends in `.gk`, or explicitly with the `parser.Gecko` mode bit for other
 names. Without either, only Go syntax is accepted and the AST is
 unchanged from a Go-only parse, so tools that parse Go sources are not
-affected. Tools that already pass the real filename — cgo and cover
-included — parse `.gk` inputs with no code change.
+affected. Tools that already pass the real filename parse `.gk` inputs
+with no code change.
 
 The result uses ordinary `go/ast` nodes: ES imports become import specs
 (named imports bind a generated package alias and uses become selector
@@ -1041,7 +1046,7 @@ calls, shorthand literals become composite literals, arrow functions
 become function literals, `throw` becomes `panic`, and `export`
 declarations are consumed without a node. Names keep their source
 spelling. A few constructs have no exact `go/ast` equivalent and are
-approximated: `x?.name` becomes `x.name`, `x!` becomes `*x`, `T?`
+approximated: `x?.name`, `x?.[i]` and `x?.()` become `x.name`, `x[i]` and `x()`, `x!` becomes `*x`, `T?`
 becomes `*T`, `??` and ternary become function-literal calls so the
 fallback stays lazy, and `try`/`catch`/`finally` becomes a
 function-literal call with deferred `recover`/`finally`, so

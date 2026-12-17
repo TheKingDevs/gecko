@@ -23,7 +23,7 @@ advisory database and automatically applies available fixes, updating
 `gecko.json`/`gecko-lock.json`. `gpm install` also accepts the `i` alias
 (`gpm i`).
 
-### Gecko command {#go-command}
+### Gecko command {#gecko-command}
 
 `gecko.json` accepts a `"type"` field with value `"typed"` or `"common"`.
 `"typed"` makes `gecko build` and `gecko run` require explicit types for
@@ -35,16 +35,3 @@ both `gecko` and `gpm`. `gpm init` writes `"type": "common"`.
 `gecko fmt` is independent of this setting: it never expands shorthand array,
 map or object literals, so formatting remains byte-for-byte idempotent in both
 modes.
-
-### Cgo {#cgo}
-
-### Vet {#vet}
-
-The new [`scannererr`](https://github.com/TheKingDevs/gecko/golang.org/x/tools/go/analysis/passes/scannererr)
-analyzer checks for failure to handle scanner errors after a loop
-around [bufio.Scanner.Scan], which may cause scanning or I/O errors to
-go unreported. <!-- /issue/17747/ -->
-
-The [`sqlrowserr`](https://github.com/TheKingDevs/gecko/golang.org/x/tools/go/analysis/passes/sqlrowserr)
-analyzer performs a similar check for loops around [sql.Rows.Next],
-so that iteration errors are correctly distinguished from a smaller result.

@@ -1,8 +1,5 @@
-<style>
-  main ul li { margin: 0.5em 0; }
-</style>
+## Draft release notes — next Gecko release {#introduction}
 
-## DRAFT RELEASE NOTES — Introduction to Gecko 1.28 {#introduction}
-
-**Gecko 1.28 is not yet released. These are work-in-progress release notes.
-Gecko 1.28 is expected to be released in February 2027.**
+These are work-in-progress notes for the next Gecko release. They describe
+changes for users of the language: what changed, and what to do differently,
+if anything.
