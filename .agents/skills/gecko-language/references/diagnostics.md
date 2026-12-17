@@ -257,7 +257,7 @@ the source and keep using `gecko build`.
 | `gpm: script "start" is not defined in gecko.json` | The script name is missing from `scripts` | Add the script or use a defined name |
 | `invalid type "strict" in <manifest>: use "typed" or "common"` | Unsupported `gecko.json` `type` value | Set it to `"typed"` or `"common"`, or remove it to default to `"common"` |
 | `gecko: exit status 1` | The compiled program ran and exited non-zero (for `gecko run`) | Inspect the program's own output and exit path |
-| `parameter requires ':': use 't: Type'` on `func TestX(t *testing.T)` | Go test signature copied into a `.gk` file | Write `func TestX(t: *testing.T)`; there is still no `gecko test` subcommand |
+| `parameter requires ':': use 't: Type'` on `func TestX(t *testing.T)` | Go test signature copied into a `.gk` file | Write a `*.test.gk` file with `func TestX()` and `expect` from `gecko/test`; run `gecko test` |
 | `gecko: built /path/bin/name` | Successful build notice (stderr) | No fix needed |
 
 ## Debugging order

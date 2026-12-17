@@ -88,14 +88,15 @@ checksums, and local paths.
 ```text
 gecko build      Compile .gk sources into a native binary or library.
 gecko run        Build and run the main package.
+gecko test       Run the project tests (*.test.gk).
 gecko fmt        Format .gk sources with the Gecko frontend.
 gecko env        Show the Gecko build environment.
 gecko version    Show the Gecko version.
 gecko help       Show this message.
 ```
 
-There is no `gecko init`, `gecko test`, or `gecko script` in v1.0.0. Project
-setup and script execution belong to `gpm`.
+There is no `gecko init` or `gecko script`. Project setup and script
+execution belong to `gpm`.
 
 ### `gecko build`
 
@@ -156,6 +157,27 @@ gecko run .
 
 Run from the project root. The manifest is found by walking upward, but paths
 are resolved from the current working directory.
+
+### `gecko test`
+
+```sh
+gecko test [options] [paths...]
+```
+
+| Option | Effect |
+| --- | --- |
+| `-name text` | Only run cases whose full name contains this text |
+| `-timeout dur` | Timeout per `Test<Name>` function (default `10s`) |
+| `-module path` | Module path for the generated build |
+
+Tests are `*.test.gk` files beside the code, same package, declaring
+`Test<Name>` functions; `describe`/`it`/`expect`/`beforeEach`/`afterEach`
+come from `gecko/test`. With no paths every package in the project is
+tested; paths limit discovery to directories or test files. Cases run
+sequentially per package in a native binary whose working directory is
+the package directory. Exit code is non-zero on failure, throw,
+timeout, no test files, or a `-name` filter matching nothing. Test
+files are excluded from `gecko build`/`run`. See `doc/gecko-testing.md`.
 
 ### `gecko fmt`
 

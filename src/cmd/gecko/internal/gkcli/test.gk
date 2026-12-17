@@ -1,0 +1,682 @@
+/* Copyright 2026 The Gecko Authors. All rights reserved.
+ * Use of this source code is governed by a BSD-style
+ * license that can be found in the LICENSE file. */
+
+/**
+ * The `gecko test` command: discovers `*.test.gk` files, stages the
+ * project exactly like a build, then compiles and runs one test binary
+ * per package with the bundled toolchain. No Go installation is
+ * involved at any point.
+ */
+package build
+
+import flag from "flag"
+import fs from "io/fs"
+import os from "os"
+import filepath from "path/filepath"
+import runtime from "runtime"
+import sort from "sort"
+import strconv from "strconv"
+import strings from "strings"
+import time from "time"
+import frontend from "gecko/cmd/gecko/internal/gkfrontend"
+import project from "gecko/cmd/gecko/internal/project"
+import sourcefs from "gecko/cmd/gecko/internal/sourcefs"
+import toolchain from "gecko/cmd/gecko/internal/gktoolchain"
+
+/**
+ * Test runs the project tests. Test files are `*.test.gk` beside the
+ * code they test, in the same package, declaring `Test<Name>`
+ * functions; inside them, `describe`/`it`/`expect` from "gecko/test"
+ * group and assert. Paths limit discovery to those directories or
+ * files; -name filters cases by substring of the full case name;
+ * -timeout bounds each `Test<Name>` function.
+ * @param { []string } args - options and paths.
+ */
+func (s: *Service) Test(args: []string): error {
+	var flags: *flag.FlagSet = flag.NewFlagSet("test", flag.ContinueOnError)
+	flags.Usage = func() {}
+	var nameFlag: *string = flags.String("name", "", "only run cases whose name contains this text")
+	var timeoutFlag: *string = flags.String("timeout", "10s", "timeout per Test function")
+	var moduleFlag: *string = flags.String("module", "", "module path for the generated build")
+	var err: error
+	if (err = flags.Parse(args); err != null) {
+		return err
+	}
+	var timeout: time.Duration
+	timeout, err = time.ParseDuration(*timeoutFlag)
+	if (err != null || timeout <= 0) {
+		return error(`invalid -timeout ${quote(*timeoutFlag)}: use a duration like 500ms, 10s or 2m`)
+	}
+	var load: *ProjectLoad
+	load, err = loadProject()
+	if (err != null) {
+		return err
+	}
+	var testFiles: []string
+	testFiles, err = discoverTestFiles(load, flags.Args())
+	if (err != null) {
+		return err
+	}
+	if (len(testFiles) == 0) {
+		return error(`no *.test.gk files found; write a Test<Name> function in a *.test.gk file next to the code it tests`)
+	}
+	var inputs: []string = []string{load.sourceBase}
+	var aliases: map[string][]string = project.AliasDirs(load.importBase, load.cfg)
+	var aliasDirs: []string
+	for (_, aliasDirs = range aliases) {
+		var dir: string
+		for (_, dir = range aliasDirs) {
+			if (strings.Contains("/"+filepath.ToSlash(dir)+"/", "/packages/")) {
+				continue
+			}
+			var info: os.FileInfo
+			var infoErr: error
+			info, infoErr = os.Stat(dir)
+			if (infoErr == null && info.IsDir()) {
+				inputs = append(inputs, dir)
+			}
+		}
+	}
+	var staged: *StagedProject
+	staged, err = s.stage(load, inputs, testFiles, *moduleFlag, "", "")
+	if (err != null) {
+		return err
+	}
+	defer staged.cleanup()
+	var packages: []string
+	var byDir: map[string][]SourceUnit = map[string][]SourceUnit{}
+	var unit: SourceUnit
+	for (_, unit = range staged.testUnits) {
+		var dir: string = filepath.Dir(unit.path)
+		if (len(byDir[dir]) == 0) {
+			packages = append(packages, dir)
+		}
+		byDir[dir] = append(byDir[dir], unit)
+	}
+	sort.Strings(packages)
+	var runEnv: []string
+	runEnv, err = toolchain.BuildEnvironment(staged.tc.Root, "", "")
+	if (err != null) {
+		return err
+	}
+	if (testColorEnabled()) {
+		runEnv = toolchain.SetEnvValue(runEnv, "GECKO_TEST_COLOR", "always")
+	}
+	var start: time.Time = time.Now()
+	var totalPassed: int = 0
+	var totalFailed: int = 0
+	var totalFiltered: int = 0
+	var dir: string
+	for (_, dir = range packages) {
+		var outcome: TestOutcome
+		outcome, err = s.runTestPackage(staged, dir, byDir[dir], runEnv, *nameFlag, timeout)
+		if (err != null) {
+			return err
+		}
+		totalPassed = totalPassed + outcome.passed
+		totalFailed = totalFailed + outcome.failed
+		totalFiltered = totalFiltered + outcome.filtered
+	}
+	println(`Tests: ${totalPassed} passed, ${totalFailed} failed, ${totalFiltered} filtered in ${time.Since(start)}`)
+	if (totalPassed+totalFailed == 0) {
+		if (*nameFlag != "") {
+			return error(`no tests matched -name ${quote(*nameFlag)}`)
+		}
+		return error("no tests ran")
+	}
+	if (totalFailed > 0) {
+		return error("test run failed")
+	}
+	return null
+}
+
+export Test
+
+interface TestOutcome {
+	passed: int
+	failed: int
+	filtered: int
+}
+
+/**
+ * runTestPackage compiles and runs the tests of one package directory:
+ * the package sources and test files are copied into the staged module
+ * under _geckotest (a `package main` copy is renamed, since a main
+ * package cannot be imported), a generated file exports the discovered
+ * `Test<Name>` functions, and a generated runner drives them through
+ * "gecko/test". The binary runs with the package directory as its
+ * working directory, so testdata paths resolve as written.
+ */
+func (s: *Service) runTestPackage(staged: *StagedProject, dir: string, testUnits: []SourceUnit, runEnv: []string, nameFilter: string, timeout: time.Duration): (_gkret0: TestOutcome, _gkret1: error) {
+	var load: *ProjectLoad = staged.load
+	var rel: string
+	var err: error
+	rel, err = filepath.Rel(load.sourceBase, dir)
+	if (err != null || project.PathEscapes(rel)) {
+		return TestOutcome{}, error(`test package ${quote(dir)} is outside the project`)
+	}
+	var label: string = filepath.ToSlash(rel)
+	var pkgName: string = ""
+	var unit: SourceUnit
+	for (_, unit = range testUnits) {
+		var name: string = frontend.PackageName(unit.file)
+		if (pkgName == "") {
+			pkgName = name
+		} else if (name != pkgName) {
+			return TestOutcome{}, error(`${unit.path}: package ${name} does not match package ${pkgName} of the other test files in ${label}`)
+		}
+	}
+	var pkgUnits: []SourceUnit
+	for (_, unit = range staged.units) {
+		if (filepath.Dir(unit.path) == dir) {
+			var name: string = frontend.PackageName(unit.file)
+			if (name != pkgName) {
+				return TestOutcome{}, error(`${testUnits[0].path}: package ${pkgName} does not match package ${name} in ${label}; Gecko tests live in the package they test, so declare package ${name}`)
+			}
+			pkgUnits = append(pkgUnits, unit)
+		}
+	}
+	var testNames: []string
+	var seen: map[string]string = map[string]string{}
+	for (_, unit = range testUnits) {
+		var decl: frontend.FuncDecl
+		for (_, decl = range frontend.FuncDecls(unit.file)) {
+			if (!isTestFuncName(decl.Name)) {
+				continue
+			}
+			if (decl.Receiver || decl.Params > 0 || decl.Results) {
+				println(label)
+				println(`  ✗ ${decl.Name} (${unit.path}:${decl.Line})`)
+				println(`    a test function takes no parameters and returns nothing: use func ${decl.Name}() { ... }`)
+				return TestOutcome{failed: 1}, null
+			}
+			if (seen[decl.Name] != "") {
+				println(label)
+				println(`  ✗ ${decl.Name} (${unit.path}:${decl.Line})`)
+				println(`    duplicate test function, already declared in ${seen[decl.Name]}`)
+				return TestOutcome{failed: 1}, null
+			}
+			seen[decl.Name] = unit.path
+			testNames = append(testNames, decl.Name)
+		}
+	}
+	if (len(testNames) == 0) {
+		println(label)
+		println(`  ✗ no Test<Name> functions in ${label}`)
+		println(`    declare func TestSomething() { ... } in a *.test.gk file`)
+		return TestOutcome{failed: 1}, null
+	}
+	var copyRel: string = label
+	if (copyRel == ".") {
+		copyRel = ""
+	}
+	var copyDir: string = filepath.Join(staged.work, "_geckotest", filepath.FromSlash(copyRel))
+	var copyName: string = pkgName
+	if (copyName == "main") {
+		copyName = "geckotest"
+	}
+	var allUnits: []SourceUnit = append(pkgUnits, testUnits...)
+	for (_, unit = range allUnits) {
+		var data: []byte = unit.data
+		if (pkgName == "main") {
+			data = renamePackageClause(data, copyName)
+		}
+		var destination: string = filepath.Join(copyDir, filepath.Base(unit.path))
+		if (err = os.MkdirAll(filepath.Dir(destination), 0o755); err != null) {
+			return TestOutcome{}, err
+		}
+		if (err = os.WriteFile(destination, append(lineDirective(unit.path), data...), 0o644); err != null) {
+			return TestOutcome{}, err
+		}
+		var pattern: string
+		for (_, pattern = range sourcefs.EmbedPatterns(unit.data)) {
+			if (err = sourcefs.CopyEmbedAssets(filepath.Join(staged.work, "_geckotest"), load.sourceBase, unit.path, pattern); err != null) {
+				return TestOutcome{}, err
+			}
+		}
+	}
+	var exported: map[string]bool = exportedNames(allUnits)
+	var toExport: []string
+	var testName: string
+	for (_, testName = range testNames) {
+		if (!exported[testName]) {
+			toExport = append(toExport, testName)
+		}
+	}
+	if (len(toExport) > 0) {
+		var exports: string = `package ${copyName}
+
+export { ${strings.Join(toExport, ", ")} }
+`
+		if (err = os.WriteFile(filepath.Join(copyDir, "gecko_test_exports.gk"), []byte(exports), 0o644); err != null) {
+			return TestOutcome{}, err
+		}
+	}
+	var importPath: string = staged.modulePath + "/_geckotest"
+	if (copyRel != "") {
+		importPath = importPath + "/" + copyRel
+	}
+	var cases: []string
+	for (_, testName = range testNames) {
+		cases = append(cases, "\t\t{Name: "+strconv.Quote(testName)+", F: pkg."+testName+"},")
+	}
+	var runner: string = `package main
+
+import test from "gecko/test"
+import pkg from ${strconv.Quote(importPath)}
+
+func main() {
+	test.Main([]test.Case{
+${strings.Join(cases, "\n")}
+	})
+}
+`
+	var runnerDir: string = filepath.Join(copyDir, "gecko-test-runner")
+	if (err = os.MkdirAll(runnerDir, 0o755); err != null) {
+		return TestOutcome{}, err
+	}
+	if (err = os.WriteFile(filepath.Join(runnerDir, "main.gk"), []byte(runner), 0o644); err != null) {
+		return TestOutcome{}, err
+	}
+	var binDir: string = filepath.Join(staged.work, "_geckotest-bin")
+	if (err = os.MkdirAll(binDir, 0o755); err != null) {
+		return TestOutcome{}, err
+	}
+	var binary: string = filepath.Join(binDir, project.Sanitize(label))
+	if (label == ".") {
+		binary = filepath.Join(binDir, "root")
+	}
+	var runnerRel: string = "_geckotest"
+	if (copyRel != "") {
+		runnerRel = runnerRel + "/" + copyRel
+	}
+	runnerRel = runnerRel + "/gecko-test-runner"
+	var output: string
+	var code: int
+	output, code, err = toolchain.RunCapture(staged.tc.Driver, staged.buildEnv, staged.work, "build", "-o", binary, "./"+runnerRel)
+	if (err != null) {
+		return TestOutcome{}, err
+	}
+	if (code != 0) {
+		println(label)
+		print(output)
+		if (!strings.HasSuffix(output, "\n")) {
+			println()
+		}
+		println(`  ✗ ${label}: test package does not compile`)
+		return TestOutcome{failed: 1}, null
+	}
+	var runArgs: []string
+	if (nameFilter != "") {
+		runArgs = append(runArgs, "-name", nameFilter)
+	}
+	runArgs = append(runArgs, "-timeout", timeout.String())
+	output, code, err = toolchain.RunCapture(binary, runEnv, dir, runArgs...)
+	if (err != null) {
+		return TestOutcome{}, err
+	}
+	var outcome: TestOutcome
+	var summaryFound: bool
+	output, outcome, summaryFound = parseTestSummary(output)
+	if (strings.TrimSpace(output) != "") {
+		println(label)
+		print(output)
+		if (!strings.HasSuffix(output, "\n")) {
+			println()
+		}
+	}
+	if (!summaryFound) {
+		println(label)
+		println(`  ✗ ${label}: test binary exited with code ${code} before reporting`)
+		outcome.failed = outcome.failed + 1
+		return outcome, null
+	}
+	if (code != 0 && code != 1 && code != 3 && outcome.failed == 0) {
+		println(`  ✗ ${label}: test binary exited with code ${code}`)
+		outcome.failed = outcome.failed + 1
+	}
+	return outcome, null
+}
+
+// isTestFuncName reports whether name is a Test<Name> entry point.
+func isTestFuncName(name: string): bool {
+	if (!strings.HasPrefix(name, "Test") || len(name) <= 4) {
+		return false
+	}
+	var c: byte = name[4]
+	return !(c >= 'a' && c <= 'z')
+}
+
+/**
+ * exportedNames scans export statements so the generated exports file
+ * does not re-export a test function the user already exported.
+ */
+func exportedNames(units: []SourceUnit): map[string]bool {
+	var exported: map[string]bool = map[string]bool{}
+	var unit: SourceUnit
+	for (_, unit = range units) {
+		var line: string
+		for (_, line = range strings.Split(string(unit.data), "\n")) {
+			line = strings.TrimSpace(line)
+			if (!strings.HasPrefix(line, "export")) {
+				continue
+			}
+			var rest: string = strings.TrimSpace(strings.TrimPrefix(line, "export"))
+			rest = strings.Trim(rest, "{}")
+			var name: string
+			for (_, name = range strings.Split(rest, ",")) {
+				name = strings.TrimSpace(name)
+				if (name != "") {
+					exported[name] = true
+				}
+			}
+		}
+	}
+	return exported
+}
+
+// renamePackageClause rewrites the package clause line of a copy.
+func renamePackageClause(data: []byte, name: string): []byte {
+	var lines: []string = strings.Split(string(data), "\n")
+	var i: int
+	var line: string
+	for (i, line = range lines) {
+		if (strings.HasPrefix(strings.TrimSpace(line), "package ")) {
+			lines[i] = "package " + name
+			break
+		}
+	}
+	return []byte(strings.Join(lines, "\n"))
+}
+
+/**
+ * parseTestSummary removes the machine-readable summary line the test
+ * binary prints and returns the counts it carried.
+ */
+func parseTestSummary(output: string): (_gkret0: string, _gkret1: TestOutcome, _gkret2: bool) {
+	var lines: []string = strings.Split(output, "\n")
+	var i: int
+	for (i = len(lines) - 1; i >= 0; i--) {
+		var line: string = strings.TrimSpace(lines[i])
+		if (!strings.HasPrefix(line, "gecko-test: ")) {
+			continue
+		}
+		var outcome: TestOutcome
+		var field: string
+		for (_, field = range strings.Fields(strings.TrimPrefix(line, "gecko-test: "))) {
+			var parts: []string = strings.SplitN(field, "=", 2)
+			if (len(parts) != 2) {
+				continue
+			}
+			var value: int
+			value, _ = strconv.Atoi(parts[1])
+			switch (parts[0]) {
+			case "passed": {
+				outcome.passed = value
+			}
+			case "failed": {
+				outcome.failed = value
+			}
+			case "filtered": {
+				outcome.filtered = value
+			}
+			}
+		}
+		lines = append(lines[:i], lines[i+1:]...)
+		return strings.Join(lines, "\n"), outcome, true
+	}
+	return output, TestOutcome{}, false
+}
+
+func testColorEnabled(): bool {
+	switch (strings.ToLower(os.Getenv("GPM_COLOR"))) {
+	case "always", "1", "true": {
+		return true
+	}
+	case "never", "0", "false": {
+		return false
+	}
+	}
+	if (os.Getenv("NO_COLOR") != "") {
+		return false
+	}
+	var force: string = os.Getenv("FORCE_COLOR")
+	if (force != "" && force != "0") {
+		return true
+	}
+	var info, err = os.Stdout.Stat()
+	return err == null && info.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb"
+}
+
+/**
+ * discoverTestFiles collects `*.test.gk` files under the given paths
+ * (the project source base by default). Hidden, bin, node_modules and
+ * testdata directories are skipped, paths must stay inside the
+ * project, and files whose name suffix or //go:build constraint
+ * excludes this platform are left out.
+ */
+func discoverTestFiles(load: *ProjectLoad, paths: []string): (_gkret0: []string, _gkret1: error) {
+	var roots: []string = paths
+	if (len(roots) == 0) {
+		roots = []string{load.sourceBase}
+	}
+	var files: []string
+	var seen: map[string]bool = map[string]bool{}
+	var add: func(path string) = func(path: string) {
+		if (!seen[path]) {
+			seen[path] = true
+			files = append(files, path)
+		}
+	}
+	var root: string
+	for (_, root = range roots) {
+		var abs: string
+		var err: error
+		abs, err = filepath.Abs(root)
+		if (err != null) {
+			return null, err
+		}
+		var rel: string
+		rel, err = filepath.Rel(load.sourceBase, abs)
+		if (err != null || project.PathEscapes(rel)) {
+			return null, error(`test path ${quote(root)} is outside the project`)
+		}
+		var info: os.FileInfo
+		info, err = os.Stat(abs)
+		if (err != null) {
+			return null, err
+		}
+		if (!info.IsDir()) {
+			if (!strings.HasSuffix(abs, ".test.gk")) {
+				return null, error(`test path ${quote(root)} is not a *.test.gk file or a directory`)
+			}
+			if (testFileApplies(abs)) {
+				add(abs)
+			}
+			continue
+		}
+		err = (filepath.WalkDir(abs, func(path: string, entry: fs.DirEntry, walkErr: error): error {
+			if (walkErr != null) {
+				return walkErr
+			}
+			if (entry.IsDir()) {
+				var name: string = entry.Name()
+				if (path != abs && (strings.HasPrefix(name, ".") || name == "bin" || name == "node_modules" || name == "testdata")) {
+					return filepath.SkipDir
+				}
+				return null
+			}
+			if (strings.HasSuffix(entry.Name(), ".test.gk")) {
+				if (!entry.Type().IsRegular()) {
+					return error(`refusing non-regular test file ${quote(path)}`)
+				}
+				if (testFileApplies(path)) {
+					add(path)
+				}
+			}
+			return null
+		}))
+		if (err != null) {
+			return null, err
+		}
+	}
+	sort.Strings(files)
+	return files, null
+}
+
+var knownGOOS: map[string]bool = map[string]bool{
+	"aix": true, "android": true, "darwin": true, "dragonfly": true,
+	"freebsd": true, "hurd": true, "illumos": true, "ios": true,
+	"js": true, "linux": true, "netbsd": true, "openbsd": true,
+	"plan9": true, "solaris": true, "wasip1": true, "windows": true,
+}
+
+var knownGOARCH: map[string]bool = map[string]bool{
+	"386": true, "amd64": true, "arm": true, "arm64": true,
+	"loong64": true, "mips": true, "mipsle": true, "mips64": true,
+	"mips64le": true, "ppc64": true, "ppc64le": true, "riscv64": true,
+	"s390x": true, "wasm": true,
+}
+
+var unixGOOS: map[string]bool = map[string]bool{
+	"aix": true, "android": true, "darwin": true, "dragonfly": true,
+	"freebsd": true, "hurd": true, "illumos": true, "ios": true,
+	"linux": true, "netbsd": true, "openbsd": true, "solaris": true,
+}
+
+/**
+ * testFileApplies evaluates the platform selection a test file carries:
+ * a `_GOOS`, `_GOARCH` or `_GOOS_GOARCH` name suffix before `.test.gk`,
+ * and a `//go:build` constraint over the usual tags.
+ */
+func testFileApplies(path: string): bool {
+	var stem: string = strings.TrimSuffix(filepath.Base(path), ".test.gk")
+	var parts: []string = strings.Split(stem, "_")
+	if (len(parts) >= 2 && knownGOARCH[parts[len(parts)-1]] && knownGOOS[parts[len(parts)-2]]) {
+		if (parts[len(parts)-2] != runtime.GOOS || parts[len(parts)-1] != runtime.GOARCH) {
+			return false
+		}
+	} else if (knownGOOS[parts[len(parts)-1]] && parts[len(parts)-1] != runtime.GOOS) {
+		return false
+	} else if (knownGOARCH[parts[len(parts)-1]] && parts[len(parts)-1] != runtime.GOARCH) {
+		return false
+	}
+	var data, err = os.ReadFile(path)
+	if (err != null) {
+		return false
+	}
+	var head: string = string(data)
+	if (len(head) > 4096) {
+		head = head[:4096]
+	}
+	var line: string
+	for (_, line = range strings.Split(head, "\n")) {
+		line = strings.TrimSpace(line)
+		if (strings.HasPrefix(line, "//go:build ")) {
+			return evalBuildConstraint(strings.TrimPrefix(line, "//go:build "))
+		}
+		if (strings.HasPrefix(line, "package ")) {
+			break
+		}
+	}
+	return true
+}
+
+func buildTagValue(tag: string): bool {
+	if (tag == runtime.GOOS || tag == runtime.GOARCH || tag == "gc") {
+		return true
+	}
+	if (tag == "unix") {
+		return unixGOOS[runtime.GOOS]
+	}
+	return false
+}
+
+/**
+ * evalBuildConstraint evaluates a //go:build expression over build
+ * tags: identifiers, !, &&, || and parentheses. Anything else makes
+ * the file inapplicable here rather than silently running it.
+ */
+func evalBuildConstraint(expr: string): bool {
+	var tokens: []string
+	var i: int = 0
+	for (i < len(expr)) {
+		var c: byte = expr[i]
+		if (c == ' ' || c == '\t') {
+			i++
+			continue
+		}
+		if (c == '(' || c == ')' || c == '!') {
+			tokens = append(tokens, expr[i:i+1])
+			i++
+			continue
+		}
+		if (i+1 < len(expr) && expr[i:i+2] == "&&") {
+			tokens = append(tokens, "&&")
+			i = i + 2
+			continue
+		}
+		if (i+1 < len(expr) && expr[i:i+2] == "||") {
+			tokens = append(tokens, "||")
+			i = i + 2
+			continue
+		}
+		var j: int = i
+		for (j < len(expr) && (expr[j] >= 'a' && expr[j] <= 'z' || expr[j] >= 'A' && expr[j] <= 'Z' || expr[j] >= '0' && expr[j] <= '9' || expr[j] == '_' || expr[j] == '.')) {
+			j++
+		}
+		if (j == i) {
+			return false
+		}
+		tokens = append(tokens, expr[i:j])
+		i = j
+	}
+	var parser: *BuildConstraintParser = &BuildConstraintParser{tokens: tokens}
+	var result: bool = parser.parseOr()
+	return result && parser.pos == len(tokens)
+}
+
+interface BuildConstraintParser {
+	tokens: []string
+	pos: int
+}
+
+func (parser: *BuildConstraintParser) parseUnary(): bool {
+	if (parser.pos >= len(parser.tokens)) {
+		return false
+	}
+	var tok: string = parser.tokens[parser.pos]
+	parser.pos++
+	if (tok == "!") {
+		return !parser.parseUnary()
+	}
+	if (tok == "(") {
+		var value: bool = parser.parseOr()
+		if (parser.pos < len(parser.tokens) && parser.tokens[parser.pos] == ")") {
+			parser.pos++
+		}
+		return value
+	}
+	return buildTagValue(tok)
+}
+
+func (parser: *BuildConstraintParser) parseAnd(): bool {
+	var value: bool = parser.parseUnary()
+	for (parser.pos < len(parser.tokens) && parser.tokens[parser.pos] == "&&") {
+		parser.pos++
+		var rhs: bool = parser.parseUnary()
+		value = value && rhs
+	}
+	return value
+}
+
+func (parser: *BuildConstraintParser) parseOr(): bool {
+	var value: bool = parser.parseAnd()
+	for (parser.pos < len(parser.tokens) && parser.tokens[parser.pos] == "||") {
+		parser.pos++
+		var rhs: bool = parser.parseAnd()
+		value = value || rhs
+	}
+	return value
+}

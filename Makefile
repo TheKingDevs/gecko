@@ -82,7 +82,7 @@ env-check: dist
 
 # Gate targets use the distribution already built; the scripts fail
 # loudly when it is missing instead of rebuilding it silently.
-.PHONY: migrate-check std-test
+.PHONY: migrate-check std-test test-check
 migrate-check:
 	@echo "$(BOLD)$(GREEN)[MIGRATE]$(RESET) $(DARK)Exercising migrated packages through the distribution...$(RESET)"
 	@bash src/gecko/scripts/migrate-check.sh all
@@ -90,6 +90,10 @@ migrate-check:
 std-test:
 	@echo "$(BOLD)$(GREEN)[STD-TEST]$(RESET) $(DARK)Running inherited *_test.gk subset through the distribution...$(RESET)"
 	@bash src/gecko/scripts/std-test-check.sh
+
+test-check:
+	@echo "$(BOLD)$(GREEN)[TEST-CHECK]$(RESET) $(DARK)Running gecko test fixtures through the distribution...$(RESET)"
+	@bash src/gecko/scripts/test-check.sh
 
 security-check: build
 	@echo "$(BOLD)$(GREEN)[SECURITY]$(RESET) $(DARK)Running security regression checks...$(RESET)"

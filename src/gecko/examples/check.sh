@@ -210,6 +210,39 @@ PY
 		die "stdlib and dependency names changed without aliases"
 }
 
+check_testing_example() {
+	local project="$tmpdir/testing"
+	mkdir -p "$project"
+	cp -R testing/. "$project/"
+
+	local file formatted
+	for file in main.gk cart.gk cart.test.gk pricing/pricing.gk pricing/pricing.test.gk; do
+		formatted="$tmpdir/testing-$(printf '%s' "$file" | tr / -).formatted"
+		"$gecko" fmt "$project/$file" > "$formatted" ||
+			die "$file is not valid Gecko"
+		diff -u "$project/$file" "$formatted" ||
+			die "$file is not formatted"
+	done
+
+	local actual
+	actual="$(cd "$project" && "$gecko" run . 2>&1)" ||
+		die "testing example failed to run: $actual"
+	diff -u <(printf 'total: 55\n') <(printf '%s\n' "$actual") ||
+		die "testing example produced unexpected output"
+
+	actual="$(cd "$project" && "$gecko" test 2>&1)" ||
+		die "testing example tests failed: $actual"
+	printf '%s\n' "$actual" | grep -q 'TestCart > cart > adds items and totals them with tax' ||
+		die "testing example did not report the cart case: $actual"
+	printf '%s\n' "$actual" | grep -q 'Tests: 5 passed, 0 failed, 0 filtered' ||
+		die "testing example summary mismatch: $actual"
+
+	actual="$(cd "$project" && "$gecko" test -name 'empty cart' 2>&1)" ||
+		die "testing example filter failed: $actual"
+	printf '%s\n' "$actual" | grep -q 'Tests: 1 passed, 0 failed' ||
+		die "testing example filter summary mismatch: $actual"
+}
+
 check_multiple_main_packages() {
 	local project="$tmpdir/multiple-main"
 	mkdir -p "$project/src/cmd/app" "$project/src/cmd/other"
@@ -852,6 +885,7 @@ check_source_imports
 check_parity_benchmark
 check_alias_without_root
 check_alias_collisions
+check_testing_example
 check_multiple_main_packages
 check_invalid_import_specifiers
 check_invalid_import_config

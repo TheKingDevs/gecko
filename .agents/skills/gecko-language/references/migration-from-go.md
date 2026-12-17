@@ -49,7 +49,7 @@ and unbuildable files.
 | `x[1:3]`, `x.(T)`, labels/`goto`, `a ? b : c` outside `${}` | no Gecko-level support; pass-through tokens, backend-dependent |
 | `fallthrough` | no equivalent; restructure the cases |
 | `go build`, `go run` | `gecko build`, `gecko run` |
-| `go test` | no `gecko test` in v1.0.0; validate with `gecko build`/`gecko run` |
+| `go test` | `gecko test` over `*.test.gk` files |
 | `gofmt -w .` | `gecko fmt -w .` |
 | `go.mod`, `go.sum` | `gecko.json`, `gecko-lock.json` (written by `gpm`) |
 | `go get` / `go install` | `gpm add` / `gpm install` |
@@ -355,7 +355,7 @@ tooling, not about banning Go libraries. A bare quoted module path after
 | `go mod tidy` | `gpm install` / `gpm update` |
 | `go build` | `gecko build` |
 | `go run .` | `gecko run .` |
-| `go test ./...` | no `gecko test`; use `gecko build` and `gecko run` |
+| `go test ./...` | `gecko test` (all packages by default) |
 | `gofmt -w .` | `gecko fmt -w .` |
 | `GOOS=linux GOARCH=arm64 go build` | `GKOS=linux GKARCH=arm64 gecko build` or `gecko build -os linux -arch arm64` |
 | `go generate` | no Gecko equivalent; run the generator directly if needed |
@@ -464,7 +464,9 @@ once any imports are written as ES-style `from` imports:
 - **Running Go tooling.** No `go build`, `go run`, `go test`, `go vet`, or
   `gofmt` for project work.
 - **Using `GO*` variables.** Use `GK*` or `-os`/`-arch`.
-- **Assuming tests exist.** There is no `gecko test` subcommand in v1.0.0.
+- **Copying the Go test shape.** User tests are `*.test.gk` with
+  `Test<Name>` functions and `describe`/`it`/`expect` from `gecko/test`,
+  not `*_test.gk` with `testing.T`.
 
 ## Migration checklist
 
@@ -503,7 +505,7 @@ once any imports are written as ES-style `from` imports:
       `source.root` is absent, or `<manifest-name>/...` under `source.root`.
       Multi-package builds use `gecko build .` / `gecko run .` with flags before
       the path, except that a source root is discovered by plain build/run.
-- [ ] Test functions are written as `func TestX(t: *testing.T)`; there is no
-      `gecko test` subcommand, so validate with `gecko build`/`gecko run`.
+- [ ] Tests are `*.test.gk` files with `Test<Name>` functions and
+      `describe`/`it`/`expect` from `gecko/test`; `gecko test` passes.
 - [ ] Run the pre-flight `rg` scan, then `gecko fmt`, `gecko build`, and
       `gecko run`.

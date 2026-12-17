@@ -221,7 +221,7 @@ Rewrite line by line. Do not paste Go and then "clean it up".
 | `[]struct{ Name string }{{"a"}}` | `interface` shape + `[]Shape{Shape{Name: "a"}}` | no inline `struct` |
 | A Go-style local import such as `me/app/src/lib` | `import lib from "gecko.local/app/src/lib"` without `source.root`; `import lib from "app/lib"` when `source.root` is `src` | prefix comes from `gecko.json` `name`; with a source root, paths are relative to that root |
 | `go.mod` / `go.sum` | `gecko.json` / `gecko-lock.json` | use `gpm init`, `gpm add` |
-| `go build`, `go run`, `go test`, `gofmt` | `gecko build`, `gecko run`, `gecko fmt` | no `gecko test` in v1.0.0 |
+| `go build`, `go run`, `go test`, `gofmt` | `gecko build`, `gecko run`, `gecko test`, `gecko fmt` | tests are `*.test.gk` + `describe`/`it`/`expect` from `gecko/test` |
 | `GOOS`/`GOARCH` | `GKOS`/`GKARCH` or `-os`/`-arch` | Go variables are stripped |
 
 For a behavioral Go interface (a method set), do **not** write a Gecko
@@ -879,6 +879,27 @@ gecko build .
 gecko run .
 ```
 
+### Testing
+
+Tests live in `*.test.gk` files next to the code they test, in the same
+package (private declarations are reachable; do not export for tests).
+Declare `Test<Name>` functions with no parameters and no result; inside
+them, `describe`/`it`/`expect`/`beforeEach`/`afterEach` from
+`gecko/test` group and assert (`toBe` compares by value, plus
+`toContain`, `toBeNull`, `toThrow`, `.not`). A `Test<Name>` without
+`it` cases is one case. Test files never enter `gecko build`/`run`.
+
+```sh
+gecko test                       # every package in the project
+gecko test pricing               # one package directory
+gecko test -name "empty cart"    # filter by substring of the case name
+gecko test -timeout 30s          # per Test<Name> function (default 10s)
+```
+
+Exit code is non-zero on any failure, throw, timeout, missing tests or
+a `-name` filter that matches nothing. Full design:
+`doc/gecko-testing.md` in the repo.
+
 ### Package management & vulnerability remediation
 
 ```sh
@@ -950,7 +971,9 @@ Stop and correct the approach if you see any of these:
   project
 - `go build`, `go run`, `go test`, `go vet`, or `gofmt` used for project work
 - `GOOS`/`GOARCH` instead of `GKOS`/`GKARCH` or `-os`/`-arch`
-- `gecko test` (this subcommand does not exist in v1.0.0)
+- Go-style tests in user code: `*_test.gk` with `func TestX(t: *testing.T)`
+  is the inherited std shape, not the user API — write `*.test.gk` with
+  `Test<Name>` functions and `describe`/`it`/`expect` from `gecko/test`
 - grouped, plain, or aliased Go-style imports instead of an ES-style `from`
   import
 - a lowercase interface/class declaration name, or a lowercase parent in
@@ -983,7 +1006,8 @@ Before finishing a Gecko task:
 - [ ] If translating from Go: no `.go` file was copied or renamed, no `go.mod`
       or module path was carried over, and every line was rewritten with the
       Go → Gecko table.
-- [ ] `gecko fmt <files>` succeeds and `gecko build` succeeds.
+- [ ] `gecko fmt <files>` succeeds, `gecko build` succeeds, and
+      `gecko test` passes when the project has `*.test.gk` files.
 - [ ] `gecko run` (or `gecko run .` for a multi-file package) produces the
       expected output.
 - [ ] No Go tooling, Go build files, or `GO*` environment variables were used.

@@ -6,7 +6,7 @@ compila para um executável nativo: sem interpretador, sem runtime para
 instalar e sem Go na máquina de quem compila ou de quem executa.
 
 - **Compilador e biblioteca padrão na distribuição.** `gecko build` usa o
-  compilador que acompanha o Gecko. A stdlib tem 332 pacotes escritos em
+  compilador que acompanha o Gecko. A stdlib tem 333 pacotes escritos em
   Gecko — `net/http`, `crypto/tls`, `encoding/json` e o restante da std
   pública e de `internal/*` ([lista](src/gecko/compiler/migrated-std.txt)).
 - **Dependências do ecossistema Go.** `gpm add` instala módulos Go pelo
@@ -22,7 +22,8 @@ instalar e sem Go na máquina de quem compila ou de quem executa.
 [Exemplos](src/gecko/examples) ·
 [Diagramas](diagrams) ·
 [Arquitetura](doc/gecko-toolchain.md) ·
-[Sintaxe](doc/gecko-syntax.md)
+[Sintaxe](doc/gecko-syntax.md) ·
+[Testes](doc/gecko-testing.md)
 
 ```gk
 package main
@@ -65,6 +66,7 @@ mkdir hello && cd hello
 gpm init -y                    # creates gecko.json
 # write the main.gk above
 gecko run                      # compile and run
+gecko test                     # describe/it/expect in *.test.gk files
 gecko build -o hello           # native binary, no Go on the machine
 GKOS=windows GKARCH=amd64 gecko build -o hello.exe   # cross-compile
 ```
@@ -146,13 +148,13 @@ execução, bootstrap e os fluxos do `gpm`. Detalhe em
 
 ## Estado do projeto
 
-Funciona hoje: build/run/fmt/env, gpm completo, cross-compile, stdlib
-nativa (332 pacotes), módulos Go, CI com gate de performance.
+Funciona hoje: build/run/test/fmt/env, gpm completo, cross-compile, stdlib
+nativa (333 pacotes), módulos Go, CI com gate de performance.
 
 Em andamento, sem maquiagem: a migração de `cmd/*` para Gecko nativo
 (compile, link, cgo…), os testes `*_test.gk` da stdlib ainda não migrados,
 `os/user` fora do embarque (a ferramenta cgo só aceita nome `.go`),
-não há comando de teste/cobertura ainda, e
+não há cobertura ainda, e
 a referência é o Go 1.28 em freeze (pin em
 `src/gecko/compiler/BOOTSTRAP_GO_VERSION`) — quando o 1.28 final sair, o
 pin sobe.

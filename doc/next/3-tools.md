@@ -35,3 +35,14 @@ both `gecko` and `gpm`. `gpm init` writes `"type": "common"`.
 `gecko fmt` is independent of this setting: it never expands shorthand array,
 map or object literals, so formatting remains byte-for-byte idempotent in both
 modes.
+
+`gecko test` runs project tests written in `*.test.gk` files next to the
+code they test, in the same package. A test file declares `Test<Name>`
+functions; inside them, `describe`, `it`, `expect`, `beforeEach` and
+`afterEach` from the new `gecko/test` package group cases and assert,
+with `toBe`, `toContain`, `toBeNull`, `toThrow` and `.not` matchers.
+`gecko test [paths...]` limits discovery, `-name` filters cases by
+substring and `-timeout` bounds each test function. Failures report the
+expected and actual values with the original file and line, and the
+exit code is non-zero on any failure, throw, timeout or empty match.
+Test files no longer enter normal builds. See `doc/gecko-testing.md`.

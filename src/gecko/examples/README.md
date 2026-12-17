@@ -105,6 +105,12 @@ resolvidos para `src` e `src/models`, preservação do campo por `gpm`, uso
 simultâneo de um módulo `gpm`, e rejeição do prefixo antigo `gecko.local/...` e
 de raízes absolutas ou que saem do projeto.
 
+O diretório `testing/` é um projeto completo de testes: `cart.test.gk`
+(pacote `main`, com `describe`/`it`/`expect`/`beforeEach` de
+`gecko/test`) e `pricing/pricing.test.gk` (pacote biblioteca) rodam com
+`gecko test`; `check.sh` valida a suíte, o filtro `-name` e a saída do
+programa. Veja `doc/gecko-testing.md`.
+
 Os diretórios `source-imports/`, `alias-only/` e `alias-collision/` são projetos
 completos usados por `check.sh`: o primeiro cobre `source.root`, imports locais
 curtos, aliases com fallback e `$root`, `-module`, preservação dos campos pelo

@@ -1,0 +1,577 @@
+/* Copyright 2026 The Gecko Authors. All rights reserved.
+ * Use of this source code is governed by a BSD-style
+ * license that can be found in the LICENSE file. */
+
+/**
+ * Package test is the Gecko test API: `describe`, `it`, `expect` and
+ * per-case hooks, imported from "gecko/test" in `*.test.gk` files and
+ * driven by `gecko test`. Declarations are spelled with a capital here,
+ * like the rest of the shipped library; Gecko source writes the
+ * lowercase form (`import { describe, it, expect } from "gecko/test"`,
+ * `expect(x).toBe(y)`) and the compiler maps it.
+ *
+ * A test file declares `Test<Name>` functions with no parameters and no
+ * result. Each one is a case on its own, or a group: `describe`/`it`
+ * calls inside it register sentence-named cases that run immediately,
+ * in declaration order, each isolated from the next. A failed `expect`,
+ * a `throw` or a panic fails the case and the run continues with the
+ * next one. Cases run sequentially in one process per package, so a
+ * run is deterministic and shared state behaves exactly as written.
+ */
+package test
+
+import bufio from "bufio"
+import fmt from "fmt"
+import math from "math"
+import os from "os"
+import reflect from "reflect"
+import runtime from "runtime"
+import strings from "strings"
+import time from "time"
+
+/**
+ * Expectation is the value `expect` returns. Its matchers fail the
+ * running case when the check does not hold; `not` inverts every
+ * matcher: `expect(x).not.toBe(y)`.
+ */
+interface Expectation {
+	actual: any
+	negated: bool
+	Not: *Expectation
+}
+
+// Expect starts an assertion about actual.
+func Expect(actual: any): Expectation {
+	var e: Expectation = Expectation{actual: actual}
+	e.Not = &Expectation{actual: actual, negated: true}
+	return e
+}
+
+export Expect
+
+export Expectation
+
+/**
+ * Failure is the panic value a failed matcher raises. The runner
+ * recovers it per case and reports the message with the source
+ * location of the matcher call.
+ */
+interface Failure {
+	msg: string
+	loc: string
+}
+
+func (f: *Failure) Error(): string {
+	return f.msg
+}
+
+func callerLoc(skip: int): string {
+	var _, file, line, ok = runtime.Caller(skip)
+	if (!ok) {
+		return ""
+	}
+	return `${file}:${line}`
+}
+
+func fail(msg: string, loc: string) {
+	panic(&Failure{msg: msg, loc: loc})
+}
+
+// check fails the case unless pass holds, honoring `not`.
+func (e: Expectation) check(pass: bool, msg: string, negatedMsg: string, loc: string) {
+	if (e.negated) {
+		if (pass) {
+			fail(negatedMsg, loc)
+		}
+		return
+	}
+	if (!pass) {
+		fail(msg, loc)
+	}
+}
+
+func equal(a: any, b: any): bool {
+	return deepEqual(a, b, 0)
+}
+
+/**
+ * deepEqual is value equality with one widening over reflect.DeepEqual:
+ * slices, arrays and maps compare element by element across element
+ * types, so a []any built by a shorthand literal equals the []string
+ * with the same contents. Depth is bounded; deeper values fall back to
+ * reflect.DeepEqual, which also keeps cyclic values safe.
+ */
+func deepEqual(a: any, b: any, depth: int): bool {
+	if (reflect.DeepEqual(a, b)) {
+		return true
+	}
+	var fa, aok = a.(float64)
+	var fb, bok = b.(float64)
+	if (aok && bok && math.IsNaN(fa) && math.IsNaN(fb)) {
+		return true
+	}
+	if (a == null || b == null || depth > 100) {
+		return false
+	}
+	var va: reflect.Value = reflect.ValueOf(a)
+	var vb: reflect.Value = reflect.ValueOf(b)
+	var aSeq: bool = va.Kind() == reflect.Slice || va.Kind() == reflect.Array
+	var bSeq: bool = vb.Kind() == reflect.Slice || vb.Kind() == reflect.Array
+	if (aSeq && bSeq) {
+		if (va.Len() != vb.Len()) {
+			return false
+		}
+		var i: int = 0
+		for (i = 0; i < va.Len(); i++) {
+			if (!deepEqual(va.Index(i).Interface(), vb.Index(i).Interface(), depth+1)) {
+				return false
+			}
+		}
+		return true
+	}
+	if (va.Kind() == reflect.Map && vb.Kind() == reflect.Map) {
+		if (va.Len() != vb.Len()) {
+			return false
+		}
+		var key: reflect.Value
+		for (_, key = range va.MapKeys()) {
+			var other: reflect.Value = vb.MapIndex(key)
+			if (!other.IsValid()) {
+				return false
+			}
+			if (!deepEqual(va.MapIndex(key).Interface(), other.Interface(), depth+1)) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func show(v: any): string {
+	return fmt.Sprintf("%#v", v)
+}
+
+/**
+ * ToBe checks value equality: scalars by value, slices, maps and
+ * shapes by content, NaN equal to NaN. There is no separate deep-equal
+ * matcher because this one already compares by value.
+ */
+func (e: Expectation) ToBe(expected: any) {
+	e.check(equal(e.actual, expected),
+		`expected ${show(e.actual)} to be ${show(expected)}`,
+		`expected ${show(e.actual)} not to be ${show(expected)}`, callerLoc(2))
+}
+
+export ToBe
+
+/**
+ * ToContain checks membership: a substring of a string, an element of
+ * a slice or array, or a key of a map.
+ */
+func (e: Expectation) ToContain(part: any) {
+	var s, isStr = e.actual.(string)
+	var sub, subStr = part.(string)
+	if (isStr && subStr) {
+		e.check(strings.Contains(s, sub),
+			`expected ${s:q} to contain ${sub:q}`,
+			`expected ${s:q} not to contain ${sub:q}`, callerLoc(2))
+		return
+	}
+	if (e.actual != null) {
+		var v = reflect.ValueOf(e.actual)
+		if (v.Kind() == reflect.Slice || v.Kind() == reflect.Array) {
+			var found: bool = false
+			var i: int = 0
+			for (i = 0; i < v.Len(); i++) {
+				if (equal(v.Index(i).Interface(), part)) {
+					found = true
+					break
+				}
+			}
+			e.check(found,
+				`expected ${show(e.actual)} to contain ${show(part)}`,
+				`expected ${show(e.actual)} not to contain ${show(part)}`, callerLoc(2))
+			return
+		}
+		if (v.Kind() == reflect.Map && part != null) {
+			var key = reflect.ValueOf(part)
+			if (key.Type().AssignableTo(v.Type().Key())) {
+				e.check(v.MapIndex(key).IsValid(),
+					`expected ${show(e.actual)} to contain key ${show(part)}`,
+					`expected ${show(e.actual)} not to contain key ${show(part)}`, callerLoc(2))
+				return
+			}
+		}
+	}
+	fail(`toContain needs a string, slice, array or map, got ${show(e.actual)}`, callerLoc(2))
+}
+
+export ToContain
+
+// ToBeNull checks that the value is null, including a typed null.
+func (e: Expectation) ToBeNull() {
+	var isNull: bool = e.actual == null
+	if (!isNull) {
+		var v = reflect.ValueOf(e.actual)
+		var k = v.Kind()
+		isNull = (k == reflect.Pointer || k == reflect.Interface || k == reflect.Map || k == reflect.Slice || k == reflect.Func || k == reflect.Chan) && v.IsNil()
+	}
+	e.check(isNull,
+		`expected ${show(e.actual)} to be null`,
+		`expected ${show(e.actual)} not to be null`, callerLoc(2))
+}
+
+export ToBeNull
+
+/**
+ * ToThrow calls the function and checks that it throws (or panics).
+ * With a message argument, the thrown value's text must contain it:
+ * `expect(() => { divide(1, 0) }).toThrow("zero")`.
+ */
+func (e: Expectation) ToThrow(part: ...string) {
+	if (e.actual == null) {
+		fail(`expected a function to throw, got ${show(e.actual)}`, callerLoc(2))
+	}
+	var v = reflect.ValueOf(e.actual)
+	if (v.Kind() != reflect.Func || v.Type().NumIn() != 0) {
+		fail(`expected a function to throw, got ${show(e.actual)}`, callerLoc(2))
+	}
+	var thrown: any = null
+	func() {
+		defer func() {
+			thrown = recover()
+		}()
+		v.Call(null)
+	}()
+	if (e.negated) {
+		if (thrown != null) {
+			fail(`expected function not to throw, but it threw ${thrown}`, callerLoc(2))
+		}
+		return
+	}
+	if (thrown == null) {
+		fail("expected function to throw, but it returned normally", callerLoc(2))
+	}
+	if (len(part) > 0 && part[0] != "") {
+		var msg: string = `${thrown}`
+		if (!strings.Contains(msg, part[0])) {
+			fail(`expected thrown ${msg:q} to contain ${part[0]:q}`, callerLoc(2))
+		}
+	}
+}
+
+export ToThrow
+
+/**
+ * Case is one discovered `Test<Name>` function. The generated test
+ * runner builds the list; user code does not construct cases.
+ */
+interface Case {
+	Name: string
+	F: func()
+}
+
+export Case
+
+interface Scope {
+	name: string
+	before: []func()
+	after: []func()
+}
+
+interface Result {
+	name: string
+	ok: bool
+}
+
+var (
+	scopes: []Scope
+	results: []Result
+	filtered: int
+	filterText: string
+	timeout: time.Duration
+	currentTest: string
+	currentCase: string
+	color: bool
+)
+
+var out: *bufio.Writer = bufio.NewWriter(os.Stdout)
+
+func emit(line: string) {
+	out.WriteString(line + "\n")
+	out.Flush()
+}
+
+func paint(code: string, text: string): string {
+	if (!color) {
+		return text
+	}
+	return code + text + "\x1b[0m"
+}
+
+func fullName(name: string): string {
+	var parts: []string = []string{currentTest}
+	var s: Scope
+	for (_, s = range scopes) {
+		if (s.name != "") {
+			parts = append(parts, s.name)
+		}
+	}
+	parts = append(parts, name)
+	return strings.Join(parts, " > ")
+}
+
+func matches(name: string): bool {
+	return filterText == "" || strings.Contains(name, filterText)
+}
+
+/**
+ * Describe groups cases under a name. The body runs immediately, so
+ * `it` cases inside it run in declaration order; declare hooks before
+ * the cases they apply to.
+ */
+func Describe(name: string, body: func()) {
+	if (name == "") {
+		fail("describe name must not be empty", callerLoc(2))
+	}
+	scopes = append(scopes, Scope{name: name})
+	defer func() {
+		scopes = scopes[:len(scopes)-1]
+	}()
+	body()
+}
+
+export Describe
+
+// BeforeEach registers setup that runs before every case in scope.
+func BeforeEach(fn: func()) {
+	if (len(scopes) == 0) {
+		scopes = append(scopes, Scope{})
+	}
+	scopes[len(scopes)-1].before = append(scopes[len(scopes)-1].before, fn)
+}
+
+export BeforeEach
+
+/**
+ * AfterEach registers teardown that runs after every case in scope,
+ * even when the case or its setup failed.
+ */
+func AfterEach(fn: func()) {
+	if (len(scopes) == 0) {
+		scopes = append(scopes, Scope{})
+	}
+	scopes[len(scopes)-1].after = append(scopes[len(scopes)-1].after, fn)
+}
+
+export AfterEach
+
+/**
+ * It is one sentence-named case. A failed expectation, a throw or a
+ * panic fails this case only; the next case still runs.
+ */
+func It(name: string, body: func()) {
+	if (name == "") {
+		fail("it name must not be empty", callerLoc(2))
+	}
+	var full: string = fullName(name)
+	if (!matches(full)) {
+		filtered++
+		return
+	}
+	var befores: []func()
+	var afters: []func()
+	var s: Scope
+	for (_, s = range scopes) {
+		befores = append(befores, s.before...)
+	}
+	var i: int = 0
+	for (i = len(scopes) - 1; i >= 0; i--) {
+		afters = append(afters, scopes[i].after...)
+	}
+	currentCase = full
+	var start: time.Time = time.Now()
+	var v: any = null
+	var stack: string
+	func() {
+		defer func() {
+			v = recover()
+			if (v != null) {
+				stack = stackText()
+			}
+		}()
+		defer func() {
+			var fn: func()
+			for (_, fn = range afters) {
+				fn()
+			}
+		}()
+		var fn: func()
+		for (_, fn = range befores) {
+			fn()
+		}
+		body()
+	}()
+	currentCase = currentTest
+	record(full, v, stack, time.Since(start))
+}
+
+export It
+
+func stackText(): string {
+	var buf: []byte = make([]byte, 65536)
+	var n: int = runtime.Stack(buf, false)
+	return string(buf[:n])
+}
+
+func record(name: string, v: any, stack: string, dur: time.Duration) {
+	if (v == null) {
+		results = append(results, Result{name: name, ok: true})
+		emit(`  ${paint("\x1b[32m", "✓")} ${name} (${dur})`)
+		return
+	}
+	results = append(results, Result{name: name, ok: false})
+	emit(`  ${paint("\x1b[31m", "✗")} ${name} (${dur})`)
+	var f, isFailure = v.(*Failure)
+	if (isFailure) {
+		if (f.loc != "") {
+			emit(`    ${f.loc}`)
+		}
+		emit(`    ${paint("\x1b[31m", f.msg)}`)
+		return
+	}
+	emit(`    ${paint("\x1b[31m", "thrown: "+fmt.Sprintf("%v", v))}`)
+	var frame: string
+	for (_, frame = range stackFrames(stack)) {
+		emit(`    at ${frame}`)
+	}
+}
+
+/**
+ * stackFrames keeps the user frames of a panic stack: no runtime, no
+ * test package, no arguments, at most six frames. Source locations
+ * already name the original files through the staging line directives.
+ */
+func stackFrames(stack: string): []string {
+	var frames: []string
+	var lines: []string = strings.Split(stack, "\n")
+	var i: int = 0
+	for (i = 0; i+1 < len(lines) && len(frames) < 6; i++) {
+		var fn: string = strings.TrimSpace(lines[i])
+		var loc: string = strings.TrimSpace(lines[i+1])
+		if (!strings.Contains(loc, ".gk:") && !strings.Contains(loc, ".go:")) {
+			continue
+		}
+		i++
+		if (strings.HasPrefix(fn, "runtime.") || strings.HasPrefix(fn, "panic(") || strings.Contains(fn, "gecko/test.")) {
+			continue
+		}
+		var paren: int = strings.Index(fn, "(")
+		if (paren > 0) {
+			fn = fn[:paren]
+		}
+		var offset: int = strings.LastIndex(loc, " +0x")
+		if (offset > 0) {
+			loc = loc[:offset]
+		}
+		frames = append(frames, `${fn} (${loc})`)
+	}
+	return frames
+}
+
+func counts(): (passed: int, failed: int) {
+	var r: Result
+	for (_, r = range results) {
+		if (r.ok) {
+			passed++
+		} else {
+			failed++
+		}
+	}
+	return passed, failed
+}
+
+func printSummary(start: time.Time) {
+	var passed, failed = counts()
+	emit(`gecko-test: passed=${passed} failed=${failed} filtered=${filtered} time=${time.Since(start)}`)
+}
+
+/**
+ * Main runs the discovered cases for one package and exits with the
+ * honest status: 0 when every matched case passed, 1 on any failure
+ * or timeout, 3 when the name filter matched nothing in this package.
+ * The timeout bounds each `Test<Name>` function; a case that exceeds
+ * it fails the package run at once, because the goroutine it leaked
+ * cannot be trusted to keep reporting.
+ */
+func Main(cases: []Case) {
+	timeout = 10 * time.Second
+	color = os.Getenv("GECKO_TEST_COLOR") == "always" && os.Getenv("NO_COLOR") == ""
+	var args: []string = os.Args[1:]
+	var i: int = 0
+	for (i = 0; i < len(args); i++) {
+		if (args[i] == "-name" && i+1 < len(args)) {
+			i++
+			filterText = args[i]
+		} else if (args[i] == "-timeout" && i+1 < len(args)) {
+			i++
+			var d, err = time.ParseDuration(args[i])
+			if (err == null && d > 0) {
+				timeout = d
+			}
+		}
+	}
+	var start: time.Time = time.Now()
+	var c: Case
+	for (_, c = range cases) {
+		currentTest = c.Name
+		currentCase = c.Name
+		scopes = []Scope{Scope{}}
+		var before: int = len(results)
+		var done = make(chan any, 1)
+		var stackBox: []string = []string{""}
+		var caseStart: time.Time = time.Now()
+		go func() {
+			defer func() {
+				var v: any = recover()
+				if (v != null) {
+					stackBox[0] = stackText()
+				}
+				done <- v
+			}()
+			c.F()
+		}()
+		var v: any
+		select {
+		case v = <-done: {
+			var inner: int = len(results) - before
+			if (v == null && inner == 0) {
+				if (matches(c.Name)) {
+					record(c.Name, null, "", time.Since(caseStart))
+				} else {
+					filtered++
+				}
+			} else if (v != null) {
+				record(c.Name, v, stackBox[0], time.Since(caseStart))
+			}
+		}
+		case <-time.After(timeout): {
+			emit(`  ${paint("\x1b[31m", "✗")} ${currentCase} (timeout after ${timeout})`)
+			results = append(results, Result{name: currentCase, ok: false})
+			printSummary(start)
+			os.Exit(1)
+		}
+		}
+	}
+	printSummary(start)
+	var passed, failed = counts()
+	if (passed+failed == 0) {
+		os.Exit(3)
+	}
+	if (failed > 0) {
+		os.Exit(1)
+	}
+}
+
+export Main

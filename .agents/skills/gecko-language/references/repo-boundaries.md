@@ -115,8 +115,8 @@ Important repository facts:
 - `make build` uses `go` from `PATH`, not a vendored toolchain.
 - `bin/`, `pkg/`, `.gecko/`, and `.bootstrap/` are ignored build artifacts.
   Rebuild rather than debugging stale binaries.
-- `test/README.md` mentions `bin/gecko test ...`, but the built `gecko` has no
-  `test` subcommand. That document is stale; use `make test` and
+- `gecko test` runs user-project `*.test.gk` suites; the repo's own
+  gates are `make test`, `make test-check`, `make std-test` and
   `examples/check.sh`.
 
 ## Environment boundary

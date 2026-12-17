@@ -192,28 +192,15 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 		return err
 	}
 	var inputs: []string = flags.Args()
-	var cwd, err__gk2_ = os.Getwd()
-	if (err__gk2_ != null) {
-		return err__gk2_
+	var load: *ProjectLoad
+	load, err = loadProject()
+	if (err != null) {
+		return err
 	}
-	var configPath: string
-	var cfg: *project.Config
-	configPath, cfg, err__gk2_ = project.FindConfig(cwd)
-	if (err__gk2_ != null) {
-		return err__gk2_
-	}
-	var typed: bool = cfg.Type == "typed"
-	var sourceRoot: string = project.SourceRootAbs(configPath, cfg)
-	/**
-	 * Anchor generated paths at the manifest directory so building from a
-	 * subdirectory produces the same module layout as building at the root.
-	 */
-	var sourceBase: string = filepath.Dir(configPath)
-	var importBase: string = filepath.Dir(configPath)
-	if (sourceRoot != "") {
-		sourceBase = sourceRoot
-		importBase = sourceRoot
-	}
+	var configPath: string = load.configPath
+	var cfg: *project.Config = load.cfg
+	var sourceRoot: string = load.sourceRoot
+	var importBase: string = load.importBase
 	/**
 	 * "." (or the project directory itself) is the default project build,
 	 * not an explicit target selection.
@@ -256,22 +243,194 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 			}
 		}
 	}
+	var staged: *StagedProject
+	staged, err = s.stage(load, inputs, null, *moduleFlag, *osFlag, *archFlag)
+	if (err != null) {
+		return err
+	}
+	defer staged.cleanup()
+	var mainDirs: []string
+	mainDirs, err = sourcefs.FindMainDirs(staged.work)
+	if (err != null) {
+		return err
+	}
+	if (doRun && len(mainDirs) != 1) {
+		return error(`gecko run requires exactly one main package, found ${len(mainDirs)}`)
+	}
+	if (len(mainDirs) > 1) {
+		return error(`found ${len(mainDirs)} main packages; build one explicit path at a time`)
+	}
+	var output: string = *outputFlag
+	if (len(mainDirs) == 1) {
+		if (output == "") {
+			if (doRun) {
+				output = filepath.Join(staged.work, "gecko-run")
+			} else {
+				output = project.DefaultBuildOutput(load.cwd, load.configPath, load.cfg)
+			}
+		}
+		output, err = filepath.Abs(output)
+		if (err != null) {
+			return err
+		}
+		if (err = os.MkdirAll(filepath.Dir(output), 0o755); err != null) {
+			return err
+		}
+	}
+	var buildArgs: []string = []string{"build"}
+	if (len(mainDirs) == 1) {
+		buildArgs = append(buildArgs, "-o", output, "./"+filepath.ToSlash(mainDirs[0]))
+	} else {
+		buildArgs = append(buildArgs, "./...")
+	}
+	if (err = toolchain.RunDriver(staged.tc.Driver, staged.buildEnv, staged.work, buildArgs...); err != null) {
+		return err
+	}
+	if (doRun) {
+		// The produced program must not inherit compiler-driver context.
+		var runEnv: []string
+		runEnv, err = toolchain.BuildEnvironment(staged.tc.Root, *osFlag, *archFlag)
+		if (err != null) {
+			return err
+		}
+		return toolchain.RunBinary(output, runEnv)
+	}
+	if (len(mainDirs) == 1) {
+		println(os.Stderr, `gecko: built ${output}`)
+	} else {
+		println(os.Stderr, "gecko: build completed")
+	}
+	return null
+}
+
+/**
+ * ProjectLoad is the manifest context every command shares: where the
+ * project is, its type mode and the base directories sources and
+ * imports resolve against.
+ */
+interface ProjectLoad {
+	cwd: string
+	configPath: string
+	cfg: *project.Config
+	typed: bool
+	sourceRoot: string
+	sourceBase: string
+	importBase: string
+}
+
+func loadProject(): (_gkret0: *ProjectLoad, _gkret1: error) {
+	var cwd, err = os.Getwd()
+	if (err != null) {
+		return null, err
+	}
+	var configPath: string
+	var cfg: *project.Config
+	configPath, cfg, err = project.FindConfig(cwd)
+	if (err != null) {
+		return null, err
+	}
+	var sourceRoot: string = project.SourceRootAbs(configPath, cfg)
+	/**
+	 * Anchor generated paths at the manifest directory so building from a
+	 * subdirectory produces the same module layout as building at the root.
+	 */
+	var sourceBase: string = filepath.Dir(configPath)
+	var importBase: string = filepath.Dir(configPath)
+	if (sourceRoot != "") {
+		sourceBase = sourceRoot
+		importBase = sourceRoot
+	}
+	return &ProjectLoad{
+		cwd: cwd,
+		configPath: configPath,
+		cfg: cfg,
+		typed: cfg.Type == "typed",
+		sourceRoot: sourceRoot,
+		sourceBase: sourceBase,
+		importBase: importBase,
+	}, null
+}
+
+/**
+ * isTestFile reports whether a source is a test file: the Gecko
+ * `*.test.gk` pattern or the inherited `*_test.gk` pattern. Test files
+ * never enter a normal build; `gecko test` stages them separately.
+ */
+func isTestFile(path: string): bool {
+	var name: string = filepath.Base(path)
+	return strings.HasSuffix(name, ".test.gk") || strings.HasSuffix(name, "_test.gk")
+}
+
+/**
+ * lineDirective prefixes a staged copy so compiler diagnostics, panic
+ * stacks and test failure locations name the original file and line
+ * instead of the temporary work directory.
+ */
+func lineDirective(path: string): []byte {
+	return []byte(`//line ${path}:1` + "\n")
+}
+
+/**
+ * testAPIFieldNames are the lowercase spellings of the "gecko/test"
+ * API. The shipped package declares them capitalized like the rest of
+ * the library; listing them here makes the compiler map the lowercase
+ * selector spelling (`expect(x).toBe(y)`, `test.describe(...)`) in
+ * every build, exactly as it maps an exported field name.
+ */
+var testAPIFieldNames: []string = []string{
+	"describe", "it", "expect", "beforeEach", "afterEach",
+	"toBe", "toContain", "toBeNull", "toThrow", "not",
+}
+
+/**
+ * StagedProject is a prepared build workspace: sources copied into a
+ * generated module with dependencies verified, imports validated and
+ * the driver environment ready. Build, run and test share it; each
+ * command then drives the bundled compiler its own way.
+ */
+interface StagedProject {
+	load: *ProjectLoad
+	work: string
+	modulePath: string
+	tc: *toolchain.Toolchain
+	buildEnv: []string
+	sources: []string
+	testFiles: []string
+	units: []SourceUnit
+	testUnits: []SourceUnit
+}
+
+// cleanup removes the work directory unless GKKEEPWORK keeps it.
+func (staged: *StagedProject) cleanup() {
+	if (os.Getenv("GKKEEPWORK") == "") {
+		os.RemoveAll(staged.work)
+	}
+}
+
+func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []string, moduleFlag: string, osFlag: string, archFlag: string): (staged: *StagedProject, err: error) {
+	var aliases: map[string][]string = project.AliasDirs(load.importBase, load.cfg)
+	var work: string
+	defer func() {
+		if (err != null && work != "" && os.Getenv("GKKEEPWORK") == "") {
+			os.RemoveAll(work)
+		}
+	}()
 	var lock: project.Lock = project.Lock{Dependencies: map[string]project.Dependency{}}
 	var lockPath: string
-	if (lockPath = project.LockPathFor(configPath); lockPath != "") {
+	if (lockPath = project.LockPathFor(load.configPath); lockPath != "") {
 		var lockInfo: os.FileInfo
-		lockInfo, err__gk2_ = os.Stat(lockPath)
-		if (err__gk2_ == null && lockInfo.Size() > 4194304) {
-			return error(`invalid ${lockPath}: lockfile is too large`)
+		lockInfo, err = os.Stat(lockPath)
+		if (err == null && lockInfo.Size() > 4194304) {
+			return null, error(`invalid ${lockPath}: lockfile is too large`)
 		}
 		var data: []byte
-		data, err__gk2_ = os.ReadFile(lockPath)
-		if (err__gk2_ == null) {
-			if (err__gk2_ = json.Unmarshal(data, &lock); err__gk2_ != null) {
-				return error(`invalid ${lockPath}`, err__gk2_)
+		data, err = os.ReadFile(lockPath)
+		if (err == null) {
+			if (err = json.Unmarshal(data, &lock); err != null) {
+				return null, error(`invalid ${lockPath}`, err)
 			}
-		} else if (!errors.Is(err__gk2_, os.ErrNotExist)) {
-			return error(`read ${lockPath}`, err__gk2_)
+		} else if (!errors.Is(err, os.ErrNotExist)) {
+			return null, error(`read ${lockPath}`, err)
 		}
 	}
 	if (lock.Dependencies == null) {
@@ -296,34 +455,39 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	}
 	var ext: string = project.SourceExtension
 	var sources: []string
-	sources, err__gk2_ = sourcefs.CollectSources(cwd, inputs, ext)
-	if (err__gk2_ != null) {
-		return err__gk2_
+	sources, err = sourcefs.CollectSources(load.cwd, inputs, ext)
+	if (err != null) {
+		return null, err
 	}
-	if (len(sources) == 0) {
-		return error(`no ${ext} files found`)
+	var kept: []string
+	var collected: string
+	for (_, collected = range sources) {
+		if (!isTestFile(collected)) {
+			kept = append(kept, collected)
+		}
+	}
+	sources = kept
+	if (len(sources) == 0 && len(testFiles) == 0) {
+		return null, error(`no ${ext} files found`)
 	}
 	var tc: *toolchain.Toolchain
-	tc, err__gk2_ = toolchain.FindToolchain()
-	if (err__gk2_ != null) {
-		return err__gk2_
+	tc, err = toolchain.FindToolchain()
+	if (err != null) {
+		return null, err
 	}
 	var buildEnv: []string
-	buildEnv, err__gk2_ = toolchain.BuildEnvironment(tc.Root, *osFlag, *archFlag)
-	if (err__gk2_ != null) {
-		return err__gk2_
+	buildEnv, err = toolchain.BuildEnvironment(tc.Root, osFlag, archFlag)
+	if (err != null) {
+		return null, err
 	}
-	var work: string
-	work, err__gk2_ = os.MkdirTemp("", "gecko-build-")
-	if (err__gk2_ != null) {
-		return err__gk2_
+	work, err = os.MkdirTemp("", "gecko-build-")
+	if (err != null) {
+		return null, err
 	}
-	if (os.Getenv("GKKEEPWORK") == "") {
-		defer os.RemoveAll(work)
-	} else {
+	if (os.Getenv("GKKEEPWORK") != "") {
 		println("GKKEEPWORK", work)
 	}
-	var modulePath: string = project.ChooseModule(*moduleFlag, cfg)
+	var modulePath: string = project.ChooseModule(moduleFlag, load.cfg)
 	var goVersion: string = tc.Version
 	var dependencyDirs: map[string]string = map[string]string{}
 	var name__gk2_: string
@@ -338,33 +502,33 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 		 * compiling anything from it, exactly as `gpm verify` does.
 		 */
 		var depPath: string
-		depPath, err__gk2_ = sourcefs.ResolveDependencyPath(filepath.Dir(configPath), dep__gk2.Path)
-		if (err__gk2_ != null) {
-			return error(`dependency ${name__gk2_}`, err__gk2_)
+		depPath, err = sourcefs.ResolveDependencyPath(filepath.Dir(load.configPath), dep__gk2.Path)
+		if (err != null) {
+			return null, error(`dependency ${name__gk2_}`, err)
 		}
 		if (dep__gk2.Sum == "") {
-			return error(`dependency ${name__gk2_} has no checksum recorded; run 'gpm install' to refresh the lockfile`)
+			return null, error(`dependency ${name__gk2_} has no checksum recorded; run 'gpm install' to refresh the lockfile`)
 		}
 		var depSum: string
-		depSum, err__gk2_ = sourcefs.HashPackageDir(depPath)
-		if (err__gk2_ != null) {
-			return error(`dependency ${name__gk2_}`, err__gk2_)
+		depSum, err = sourcefs.HashPackageDir(depPath)
+		if (err != null) {
+			return null, error(`dependency ${name__gk2_}`, err)
 		}
 		if (depSum != dep__gk2.Sum) {
-			return error(`checksum mismatch for dependency ${name__gk2_}: got ${depSum}, want ${dep__gk2.Sum}; run 'gpm install' to reinstall`)
+			return null, error(`checksum mismatch for dependency ${name__gk2_}: got ${depSum}, want ${dep__gk2.Sum}; run 'gpm install' to reinstall`)
 		}
 		var prepared: string = filepath.Join(work, ".deps", project.DependencyKey(name__gk2_))
-		if (err__gk2_ = sourcefs.PrepareDependencyDirect(depPath, prepared, name__gk2_, goVersion); err__gk2_ != null) {
-			return error(`prepare dependency ${name__gk2_}`, err__gk2_)
+		if (err = sourcefs.PrepareDependencyDirect(depPath, prepared, name__gk2_, goVersion); err != null) {
+			return null, error(`prepare dependency ${name__gk2_}`, err)
 		}
 		dependencyDirs[name__gk2_] = prepared
 	}
-	if (err__gk2_ = sourcefs.WriteModuleFiles(work, modulePath, goVersion, lock, dependencyDirs); err__gk2_ != null) {
-		return err__gk2_
+	if (err = sourcefs.WriteModuleFiles(work, modulePath, goVersion, lock, dependencyDirs); err != null) {
+		return null, err
 	}
 	if (os.Getenv("GKDEBUG") == "gomod") {
 		var data__gk2: []byte
-		if (data__gk2, err__gk2_ = os.ReadFile(filepath.Join(work, "go.mod")); err__gk2_ == null) {
+		if (data__gk2, err = os.ReadFile(filepath.Join(work, "go.mod")); err == null) {
 			println(os.Stderr, string(data__gk2))
 		}
 	}
@@ -372,24 +536,47 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	var source: string
 	for (_, source = range sources) {
 		var sourceInfo: os.FileInfo
-		sourceInfo, err__gk2_ = os.Stat(source)
-		if (err__gk2_ != null) {
-			return err__gk2_
+		sourceInfo, err = os.Stat(source)
+		if (err != null) {
+			return null, err
 		}
 		if (sourceInfo.Size() > 10485760) {
-			return error(`source ${source} is too large`)
+			return null, error(`source ${source} is too large`)
 		}
 		var data__gk3: []byte
-		data__gk3, err__gk2_ = os.ReadFile(source)
-		if (err__gk2_ != null) {
-			return err__gk2_
+		data__gk3, err = os.ReadFile(source)
+		if (err != null) {
+			return null, err
 		}
 		var file: *frontend.File
-		file, err__gk2_ = frontend.ParseWithMode(data__gk3, source, typed)
-		if (err__gk2_ != null) {
-			return err__gk2_
+		file, err = frontend.ParseWithMode(data__gk3, source, load.typed)
+		if (err != null) {
+			return null, err
 		}
 		units = append(units, SourceUnit{path: source, data: data__gk3, file: file})
+	}
+	var testUnits: []SourceUnit = []SourceUnit{}
+	var testSource: string
+	for (_, testSource = range testFiles) {
+		var testInfo: os.FileInfo
+		testInfo, err = os.Stat(testSource)
+		if (err != null) {
+			return null, err
+		}
+		if (testInfo.Size() > 10485760) {
+			return null, error(`source ${testSource} is too large`)
+		}
+		var testData: []byte
+		testData, err = os.ReadFile(testSource)
+		if (err != null) {
+			return null, err
+		}
+		var testFile: *frontend.File
+		testFile, err = frontend.ParseWithMode(testData, testSource, load.typed)
+		if (err != null) {
+			return null, err
+		}
+		testUnits = append(testUnits, SourceUnit{path: testSource, data: testData, file: testFile})
 	}
 	/**
 	 * Visibility is per package: files in one directory share a name map,
@@ -401,17 +588,52 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 		var dir: string = filepath.Dir(unit.path)
 		byDir[dir] = append(byDir[dir], unit.file)
 	}
+	for (_, unit = range testUnits) {
+		var dir: string = filepath.Dir(unit.path)
+		byDir[dir] = append(byDir[dir], unit.file)
+	}
 	var namesByDir: map[string]*frontend.NameMap = map[string]*frontend.NameMap{}
 	var exportedFields: map[string]bool = map[string]bool{}
+	var packageGlobals: []string = []string{}
+	var packageVars: []string = []string{}
 	var dir__gk2: string
 	var files: []*frontend.File
 	for (dir__gk2, files = range byDir) {
 		var names: *frontend.NameMap
-		names, err__gk2_ = frontend.BuildNameMap(files)
-		if (err__gk2_ != null) {
-			return err__gk2_
+		names, err = frontend.BuildNameMap(files)
+		if (err != null) {
+			return null, err
 		}
 		namesByDir[dir__gk2] = names
+		/**
+		 * Package context for the compiler, scoped by the staged
+		 * package directory: top-level names let a bare for-loop
+		 * variable reuse a package variable declared in another
+		 * file, and variable names let a const initialized from
+		 * one become an immutable binding.
+		 */
+		var relDir: string
+		relDir, err = filepath.Rel(load.sourceBase, dir__gk2)
+		if (err == null && !project.PathEscapes(relDir)) {
+			var globalNames: []string = []string{}
+			var globalName: string
+			for (globalName = range names.TopLevelNames()) {
+				globalNames = append(globalNames, globalName)
+			}
+			if (len(globalNames) > 0) {
+				packageGlobals = append(packageGlobals,
+					filepath.ToSlash(relDir)+"="+strings.Join(globalNames, ","))
+			}
+			var varNames: []string = []string{}
+			var varName: string
+			for (varName = range names.TopLevelVars()) {
+				varNames = append(varNames, varName)
+			}
+			if (len(varNames) > 0) {
+				packageVars = append(packageVars,
+					filepath.ToSlash(relDir)+"="+strings.Join(varNames, ","))
+			}
+		}
 		var name__gkField: string
 		for (name__gkField = range names.ExportedNames()) {
 			if (name__gkField != "") {
@@ -428,7 +650,7 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 			}
 		}
 	}
-	var resolver: *frontend.ImportResolver = frontend.NewImportResolver(modulePath, importBase, sourceRoot != "", aliases, sources, dependencies)
+	var resolver: *frontend.ImportResolver = frontend.NewImportResolver(modulePath, load.importBase, load.sourceRoot != "", aliases, append(sources, testFiles...), dependencies)
 	/**
 	 * Validate imports against the project resolver before the direct
 	 * build, so a disallowed path or unknown alias produces a native Gecko
@@ -436,10 +658,10 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	 * lowered: the .gk files below reach the compiler unchanged.
 	 */
 	var unit__gkValidate: SourceUnit
-	for (_, unit__gkValidate = range units) {
+	for (_, unit__gkValidate = range append(units, testUnits...)) {
 		var validateErr: error = frontend.ValidateImports(unit__gkValidate.file, resolver)
 		if (validateErr != null) {
-			return validateErr
+			return null, validateErr
 		}
 	}
 	/**
@@ -452,27 +674,27 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	var seenDestinations: map[string]bool = map[string]bool{}
 	var unit__gk2: SourceUnit
 	for (_, unit__gk2 = range units) {
-		if (sourceRoot != "") {
+		if (load.sourceRoot != "") {
 			var relCheck: string
-			relCheck, err__gk2_ = filepath.Rel(sourceRoot, unit__gk2.path)
-			if (err__gk2_ != null || project.PathEscapes(relCheck)) {
-				return error(`source ${quote(unit__gk2.path)} is outside source.root ${quote(sourceRoot)}`)
+			relCheck, err = filepath.Rel(load.sourceRoot, unit__gk2.path)
+			if (err != null || project.PathEscapes(relCheck)) {
+				return null, error(`source ${quote(unit__gk2.path)} is outside source.root ${quote(load.sourceRoot)}`)
 			}
 		}
-		var rel: string = sourcefs.RelativeSourcePath(unit__gk2.path, sourceBase)
+		var rel: string = sourcefs.RelativeSourcePath(unit__gk2.path, load.sourceBase)
 		if (rel == "") {
-			return error(`source ${quote(unit__gk2.path)} is outside the project`)
+			return null, error(`source ${quote(unit__gk2.path)} is outside the project`)
 		}
 		var destination: string = filepath.Join(work, filepath.FromSlash(rel))
 		if (seenDestinations[destination]) {
-			return error(`sources collide at ${rel}`)
+			return null, error(`sources collide at ${rel}`)
 		}
 		seenDestinations[destination] = true
-		if (err__gk2_ = os.MkdirAll(filepath.Dir(destination), 0o755); err__gk2_ != null) {
-			return err__gk2_
+		if (err = os.MkdirAll(filepath.Dir(destination), 0o755); err != null) {
+			return null, err
 		}
-		if (err__gk2_ = os.WriteFile(destination, unit__gk2.data, 0o644); err__gk2_ != null) {
-			return err__gk2_
+		if (err = os.WriteFile(destination, append(lineDirective(unit__gk2.path), unit__gk2.data...), 0o644); err != null) {
+			return null, err
 		}
 	}
 	/**
@@ -484,8 +706,8 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	for (_, unit__gkEmbed = range units) {
 		var embedPattern: string
 		for (_, embedPattern = range sourcefs.EmbedPatterns(unit__gkEmbed.data)) {
-			if (err__gk2_ = sourcefs.CopyEmbedAssets(work, sourceBase, unit__gkEmbed.path, embedPattern); err__gk2_ != null) {
-				return err__gk2_
+			if (err = sourcefs.CopyEmbedAssets(work, load.sourceBase, unit__gkEmbed.path, embedPattern); err != null) {
+				return null, err
 			}
 		}
 	}
@@ -502,13 +724,13 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 		for (_, aliasDir = range aliasDirsList) {
 			// Alias targets are fallbacks: use the first that exists.
 			var aliasInfo: os.FileInfo
-			aliasInfo, err__gk2_ = os.Stat(aliasDir)
-			if (err__gk2_ != null || !aliasInfo.IsDir()) {
+			aliasInfo, err = os.Stat(aliasDir)
+			if (err != null || !aliasInfo.IsDir()) {
 				continue
 			}
 			var aliasRel: string
-			aliasRel, err__gk2_ = filepath.Rel(sourceBase, aliasDir)
-			if (err__gk2_ != null || project.PathEscapes(aliasRel)) {
+			aliasRel, err = filepath.Rel(load.sourceBase, aliasDir)
+			if (err != null || project.PathEscapes(aliasRel)) {
 				continue
 			}
 			if (aliasRel == ".") {
@@ -520,20 +742,21 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 		}
 	}
 	var aliasJSON: []byte
-	aliasJSON, err__gk2_ = json.Marshal(aliasMap)
-	if (err__gk2_ != null) {
-		return err__gk2_
+	aliasJSON, err = json.Marshal(aliasMap)
+	if (err != null) {
+		return null, err
 	}
 	var fieldNames: []string = []string{}
 	var fieldName__gk2: string
 	for (fieldName__gk2 = range exportedFields) {
 		fieldNames = append(fieldNames, fieldName__gk2)
 	}
+	fieldNames = append(fieldNames, testAPIFieldNames...)
 	var depDir__gk3: string
 	for (_, depDir__gk3 = range dependencyDirs) {
 		var depFields: []string
-		depFields, err__gk2_ = sourcefs.ExportedFieldNames(depDir__gk3, ext, typed)
-		if (err__gk2_ == null) {
+		depFields, err = sourcefs.ExportedFieldNames(depDir__gk3, ext, load.typed)
+		if (err == null) {
 			fieldNames = append(fieldNames, depFields...)
 		}
 	}
@@ -541,61 +764,22 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_IMPORT_ALIASES", string(aliasJSON))
 	buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_IMPORT_BASE", work)
 	buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_EXPORTED_FIELDS", strings.Join(fieldNames, ","))
-	if (sourceRoot != "") {
+	buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_PACKAGE_GLOBALS", strings.Join(packageGlobals, ";"))
+	buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_PACKAGE_VARS", strings.Join(packageVars, ";"))
+	if (load.sourceRoot != "") {
 		buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_SHORT_LOCAL", "1")
 	}
-	var mainDirs: []string
-	mainDirs, err__gk2_ = sourcefs.FindMainDirs(work)
-	if (err__gk2_ != null) {
-		return err__gk2_
-	}
-	if (doRun && len(mainDirs) != 1) {
-		return error(`gecko run requires exactly one main package, found ${len(mainDirs)}`)
-	}
-	if (len(mainDirs) > 1) {
-		return error(`found ${len(mainDirs)} main packages; build one explicit path at a time`)
-	}
-	var output: string = *outputFlag
-	if (len(mainDirs) == 1) {
-		if (output == "") {
-			if (doRun) {
-				output = filepath.Join(work, "gecko-run")
-			} else {
-				output = project.DefaultBuildOutput(cwd, configPath, cfg)
-			}
-		}
-		output, err__gk2_ = filepath.Abs(output)
-		if (err__gk2_ != null) {
-			return err__gk2_
-		}
-		if (err__gk2_ = os.MkdirAll(filepath.Dir(output), 0o755); err__gk2_ != null) {
-			return err__gk2_
-		}
-	}
-	var buildArgs: []string = []string{"build"}
-	if (len(mainDirs) == 1) {
-		buildArgs = append(buildArgs, "-o", output, "./"+filepath.ToSlash(mainDirs[0]))
-	} else {
-		buildArgs = append(buildArgs, "./...")
-	}
-	if (err__gk2_ = toolchain.RunDriver(tc.Driver, buildEnv, work, buildArgs...); err__gk2_ != null) {
-		return err__gk2_
-	}
-	if (doRun) {
-		// The produced program must not inherit compiler-driver context.
-		var runEnv: []string
-		runEnv, err__gk2_ = toolchain.BuildEnvironment(tc.Root, *osFlag, *archFlag)
-		if (err__gk2_ != null) {
-			return err__gk2_
-		}
-		return toolchain.RunBinary(output, runEnv)
-	}
-	if (len(mainDirs) == 1) {
-		println(os.Stderr, `gecko: built ${output}`)
-	} else {
-		println(os.Stderr, "gecko: build completed")
-	}
-	return null
+	return &StagedProject{
+		load: load,
+		work: work,
+		modulePath: modulePath,
+		tc: tc,
+		buildEnv: buildEnv,
+		sources: sources,
+		testFiles: testFiles,
+		units: units,
+		testUnits: testUnits,
+	}, null
 }
 
 export Build

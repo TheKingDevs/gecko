@@ -946,6 +946,32 @@ accepted where a type is expected; new Gecko code should not use them.
 Composite and generic types keep their structure; only the element names
 follow the rules above.
 
+## Testing
+
+Tests live in `*.test.gk` files next to the code they test, in the same
+package. A test file declares `Test<Name>` functions with no parameters
+and no result; inside them, `describe`, `it` and `expect` from
+`gecko/test` group cases and assert. `gecko test` discovers, compiles
+and runs them with the bundled toolchain, and test files never enter a
+normal build:
+
+```gecko
+package pricing
+
+import { describe, it, expect } from "gecko/test"
+
+func TestWithTax() {
+	describe("withTax", () => {
+		it("adds ten percent", () => {
+			expect(withTax(100)).toBe(110)
+		})
+	})
+}
+```
+
+See `doc/gecko-testing.md` for the full API, filtering, timeouts and
+the reasoning behind the shape.
+
 ## Project manifest
 
 `gecko.json` is required by every `gecko` build/run command and by project-level

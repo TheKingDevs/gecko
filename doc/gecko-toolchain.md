@@ -29,7 +29,9 @@ native executable
   is self-contained: `bin/gecko`, `bin/gpm`, and `libexec/gecko/goroot`
   (stdlib, runtime, patched `compile`, `link`, `asm`, `cgo`).
   The driver registers only its internal `build` command: there is no
-  `fix`/`vet`/`test`/`doc`/`tool`/`mod`/`work`/`telemetry` surface,
+  `fix`/`vet`/`doc`/`tool`/`mod`/`work`/`telemetry` surface in it
+  (`gecko test` is a CLI command that stages packages and drives the
+  same `build`, see `doc/gecko-testing.md`),
   no telemetry and no toolchain downloading.
   There is no `go`/`gofmt` binary in the distribution.
 - Go module compatibility is intentional: dependencies resolved by `gpm`
@@ -92,7 +94,7 @@ CLI, gpm or user code.
 
 ## Standard library migration state
 
-The stdlib shipped in the distribution is Gecko: **332 packages** listed
+The stdlib shipped in the distribution is Gecko: **333 packages** listed
 in `src/gecko/compiler/migrated-std.txt` are written in native Gecko
 syntax — practically the whole public standard library plus all of
 `internal/*`. Migration continues package by package into `cmd/*`
@@ -109,7 +111,7 @@ All custom Gecko project code lives under `src/`:
 | Path | What |
 | --- | --- |
 | `src/cmd/gecko/gkmain` | `gecko` CLI entry point |
-| `src/cmd/gecko/internal/gkcli` | build/run/fmt/env use cases |
+| `src/cmd/gecko/internal/gkcli` | build/run/test/fmt/env use cases |
 | `src/cmd/gecko/internal/gkfrontend` | lexer/parser/diagnostics/formatter |
 | `src/cmd/gecko/internal/gktoolchain` | bundled-toolchain discovery and driver execution |
 | `src/cmd/gecko/internal/{project,sourcefs}` | manifest/lockfile and build staging |
@@ -131,6 +133,8 @@ Gecko CLI; `src/gecko/` holds the inherited parser/AST packages plus
 | `make smoke` | end-to-end user flow (init, add, build, run) |
 | `make check-direct` | direct compiler parity, no transpilation fallback |
 | `make security-check` | security regressions |
+| `make test-check` | `gecko test` fixtures (pass/fail/throw/filter/timeout) |
+| `make std-test` | inherited std `*_test.gk` subset through the distribution |
 | `make env-check` | every `GK*` variable against the distribution |
 | `src/gecko/examples/check.sh` | every example builds and prints the expected output |
 | `src/gecko/scripts/migrate-check.sh all` | every migrated package case |

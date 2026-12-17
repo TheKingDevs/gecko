@@ -1024,9 +1024,12 @@ clean, tab-indented code rather than relying on `fmt` to restyle everything.
   `int`, `byte`, and `any`; the uppercase aliases are accepted but legacy.
 - **Every case is braced:** `public case`/`private case` are rejected. Shared
   switch values are `var` declarations before the first `case`.
-- **No `gecko test` in v1.0.0:** the CLI has `build`, `run`, `fmt`, `env`,
-  `version`, and `help` only. Validate with `build` and `run`.
-- **No `var` in a `for` header:** predeclare the variable.
+- **Tests:** `*.test.gk` files beside the code, same package,
+  `Test<Name>` functions with `describe`/`it`/`expect` from
+  `gecko/test`; run with `gecko test`.
+- **Loop variables:** bare names reuse or are created for the loop;
+  `var` in the header always creates a loop-scoped variable; `const`
+  in a header is an error.
 - **No `:=` anywhere:** including `if`, `for`, range, and `select` clauses.
 - **`select` has no parentheses,** unlike `switch`.
 - **Arrow blocks are mandatory:** `(v) => v * 2` is invalid.

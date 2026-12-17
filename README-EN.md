@@ -6,7 +6,7 @@ executable: no interpreter, no runtime to install, and no Go on the
 machine of whoever builds or runs it.
 
 - **Compiler and standard library in the distribution.** `gecko build`
-  uses the compiler that ships with Gecko. The stdlib has 332 packages
+  uses the compiler that ships with Gecko. The stdlib has 333 packages
   written in Gecko — `net/http`, `crypto/tls`, `encoding/json` and the
   rest of the public std and `internal/*`
   ([list](src/gecko/compiler/migrated-std.txt)).
@@ -24,7 +24,8 @@ machine of whoever builds or runs it.
 [Examples](src/gecko/examples) ·
 [Diagrams](diagrams) ·
 [Architecture](doc/gecko-toolchain.md) ·
-[Syntax](doc/gecko-syntax.md)
+[Syntax](doc/gecko-syntax.md) ·
+[Testing](doc/gecko-testing.md)
 
 ```gk
 package main
@@ -67,6 +68,7 @@ mkdir hello && cd hello
 gpm init -y                    # creates gecko.json
 # write the main.gk above
 gecko run                      # compile and run
+gecko test                     # describe/it/expect in *.test.gk files
 gecko build -o hello           # native binary, no Go on the machine
 GKOS=windows GKARCH=amd64 gecko build -o hello.exe   # cross-compile
 ```
@@ -147,8 +149,8 @@ bootstrap and the `gpm` flows. Details in
 
 ## Project status
 
-Working today: build/run/fmt/env, complete gpm, cross-compile, native
-stdlib (332 packages), Go modules, CI with a performance gate.
+Working today: build/run/test/fmt/env, complete gpm, cross-compile, native
+stdlib (333 packages), Go modules, CI with a performance gate.
 
 In progress, no sugar-coating: migrating `cmd/*` to native Gecko
 (compile, link, cgo…), stdlib `*_test.gk` tests not migrated yet,

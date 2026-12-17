@@ -2,10 +2,12 @@
 # std-test-check.sh [package ...]
 #
 # Runs inherited src/<package>/*_test.gk suites through the built
-# distribution. There is no "gecko test" command yet, and the bundled
-# driver's package loader only recognises _test.go as test files, so
-# *_test.gk cannot be run by the driver directly. This harness is the
-# honest subset that can run today:
+# distribution. These are the standard library's own inherited tests,
+# written against the internal testing package; the user-facing test
+# API is `gecko test` with *.test.gk files (doc/gecko-testing.md).
+# The bundled driver's package loader only recognises _test.go as test
+# files, so *_test.gk cannot be run by the driver directly. This
+# harness is the honest subset that can run today:
 #
 #   - the package list below is explicit; every listed package must
 #     compile and pass, or the gate fails. Growing coverage means
