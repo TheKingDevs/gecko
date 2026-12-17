@@ -507,8 +507,10 @@ package main
 
 import strings from "strings"
 
-/** Auth is a function for authtentication users
- * @param { String } name - username for login*/
+/**
+ * Auth is a function for authtentication users
+ * @param { String } name - username for login
+ */
 func Auth(name) {
 	println(strings.ToUpper(name))
 }
@@ -530,8 +532,10 @@ package main
 
 import strings from "strings"
 
-/** Auth is a function for authtentication users
- * @param { String } name - username for login*/
+/**
+ * Auth is a function for authtentication users
+ * @param { String } name - username for login
+ */
 func Auth(name: string): void {
 	println(strings.ToUpper(name))
 }
@@ -680,15 +684,15 @@ check_common_style() {
 	local mode src
 	for mode in common typed; do
 		src="$mode/auth.gk"
-		grep -Fq '/** Auth is a function for authtentication users' "$src" ||
+		grep -Fq ' * Auth is a function for authtentication users' "$src" ||
 			die "$src must include a GkDoc block"
 		src="$mode/inheritance.gk"
-		grep -Fq '/** Animal creates an animal' "$src" ||
+		grep -Fq ' * Animal creates an animal' "$src" ||
 			die "$src must include a GkDoc block"
 	done
-	grep -Fq ' * @param { String } name - username for login*/' typed/auth.gk ||
-		die 'typed/auth.gk must use the one-line GkDoc closing form'
-	grep -Fq ' * @param { String } kind - animal kind*/' typed/inheritance.gk ||
+	grep -Fq ' * @param { string } name - username for login' typed/auth.gk ||
+		die 'typed/auth.gk must document auth parameters with GkDoc'
+	grep -Fq ' * @param { String } kind - animal kind' typed/inheritance.gk ||
 		die 'typed/inheritance.gk must document a constructor parameter with GkDoc'
 }
 
