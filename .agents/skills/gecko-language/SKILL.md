@@ -554,9 +554,11 @@ println(new Person("Bia", 20).greet())
   (a child fits a parent-typed local, assignment, parameter, slice/map
   element and return; common-mode join sites infer the parent type).
   `super(...)` is only valid in a constructor of a class with `extends`;
-  `super.method()` is the static parent call. Keep a hierarchy in one file:
-  cross-file children reuse fields/methods but do not dispatch or convert.
-  No downcast/type switch over classes yet.
+  `super.method()` is the static parent call. A hierarchy may be split
+  across the files of a package (base, child and use in different files
+  dispatch and convert the same); inheritance stays inside a package, so
+  an imported class is composed as a field, never extended. No
+  downcast/type switch over classes yet.
 - A method with no result omits `: Type`; a method with a result uses
   `name(): Type`. In common mode, constructor/method parameters and method
   results may be omitted: untyped parameters become `interface{}` (or inherit a
@@ -564,9 +566,10 @@ println(new Person("Bia", 20).greet())
   `return` expressions when possible, otherwise `interface{}`. Free-standing
   methods still need a typed receiver (`func (p: *Point) move()`), even in
   common mode. Typed mode requires the annotations whenever a value is returned.
-- The frontend emits an exported `New<ClassName>` helper for every class, which
-  is how other packages construct it. Never declare your own `New<ClassName>`
-  function — it collides with the generated one.
+- Other packages construct an exported class with `new lib.ClassName(...)`
+  or a named import (`import { ClassName } from "..."`, then
+  `new ClassName(...)`). Exporting a class exports the class only, never
+  its members; export a member by name to expose it.
 - Older bare `ClassName(...)` construction still parses, but `new` is the
   documented form; do not introduce it in new code.
 
@@ -760,6 +763,10 @@ Direct access to a possibly-null value is a compile error: flow analysis
 narrows after `if (x != null)`, an early return/throw on `x == null`, `&&`,
 `||`, ternary and switch; reassignment and closure capture invalidate the
 proof, and fields/globals never narrow (copy to a local and check that).
+Optional contracts cross files and Gecko packages: a `User?` result,
+field, global or parameter declared in another file or package guards
+accesses the same way. Only the standard library and Go dependencies are
+trusted without a contract.
 
 ### 16. Native builtins
 

@@ -36,28 +36,29 @@ type parser struct {
 	xnest  int    // expression nesting level (for complit ambiguity resolution)
 	indent []byte // tracing support
 
-	geckoUseFmt         bool              // gecko templates/print calls need fmt
-	geckoUseRuntime     bool              // gecko null-safety helpers are needed
-	geckoNamedImports   map[string]string // source name -> backing selector
-	geckoClasses        map[string]string // source class -> lowered type name
-	geckoClassInfo      map[string]*geckoClassInfo
-	geckoMethodResults  map[string]string
-	geckoNameMap        map[string]string // source identifier -> lowered identifier
-	geckoExports        map[string]bool   // names named by export statements in this file
-	geckoPackageGlobals map[string]bool   // top-level names declared in other files of the package
-	geckoConstDecls     map[Decl]bool     // declarations written with const, for immutability checks
-	geckoExportedFields map[string]bool   // fields exposed by exported declarations
-	geckoFuncResult     bool              // parsing a function result list
-	geckoExpected       Expr              // expected type for shorthand literals
-	geckoReceiver       string            // current class method receiver
-	geckoParent         string            // current class parent type
-	geckoInCtor         bool              // parsing a constructor body
-	geckoNoArrowResult  int               // ':' after ')' belongs to the context, not an arrow result
-	geckoTryStack       []*geckoTryFrame  // enclosing functions, for try control flow
-	geckoTryCounter     int               // unique names for try lowering
+	geckoUseFmt           bool              // gecko templates/print calls need fmt
+	geckoUseRuntime       bool              // gecko null-safety helpers are needed
+	geckoNamedImports     map[string]string // source name -> backing selector
+	geckoClasses          map[string]string // source class -> lowered type name
+	geckoClassInfo        map[string]*geckoClassInfo
+	geckoMethodResults    map[string]string
+	geckoNameMap          map[string]string  // source identifier -> lowered identifier
+	geckoExports          map[string]bool    // names named by export statements in this file
+	geckoPackageGlobals   map[string]bool    // top-level names declared in other files of the package
+	geckoGraph            *geckoPackageGraph // package contract from the driver, or nil
+	geckoConstDecls       map[Decl]bool      // declarations written with const, for immutability checks
+	geckoExportedFields   map[string]bool    // fields exposed by exported declarations
+	geckoFuncResult       bool               // parsing a function result list
+	geckoExpected         Expr               // expected type for shorthand literals
+	geckoReceiver         string             // current class method receiver
+	geckoParent           string             // current class parent type
+	geckoInCtor           bool               // parsing a constructor body
+	geckoNoArrowResult    int                // ':' after ')' belongs to the context, not an arrow result
+	geckoTryStack         []*geckoTryFrame   // enclosing functions, for try control flow
+	geckoTryCounter       int                // unique names for try lowering
 	geckoTerminatingTry   map[*BlockStmt]bool
 	geckoGeneratedReturns map[*ReturnStmt]bool // try action returns, already assigned
-	gecko               bool // source file uses the Gecko grammar
+	gecko                 bool                 // source file uses the Gecko grammar
 }
 
 func (p *parser) init(file *PosBase, r io.Reader, errh ErrorHandler, pragh PragmaHandler, mode Mode) {
@@ -67,6 +68,7 @@ func (p *parser) init(file *PosBase, r io.Reader, errh ErrorHandler, pragh Pragm
 	p.scanner.gecko = p.gecko
 	p.geckoExportedFields = geckoParseExportedFields(os.Getenv("GECKO_EXPORTED_FIELDS"))
 	p.geckoPackageGlobals = geckoEnvNamesForFile(os.Getenv("GECKO_PACKAGE_GLOBALS"), file.Filename())
+	p.geckoGraph = geckoLoadPackageGraph(file.Filename())
 	p.errh = errh
 	p.mode = mode
 	p.pragh = pragh
@@ -555,6 +557,7 @@ func (p *parser) fileOrNil() *File {
 		p.geckoLowerRangeCalls(f)
 		p.geckoInferCommonTypes(f)
 		geckoResolveUntypedParams(f)
+		p.geckoSeedGraphNames()
 		p.geckoApplyClassExports()
 		if p.geckoNameMap != nil {
 			geckoRewriteNames(f, p.geckoNameMap)
@@ -2995,10 +2998,20 @@ func (p *parser) header(keyword token) (init SimpleStmt, cond Expr, post SimpleS
 	p.xnest = -1
 
 	if p.tok != _Semi {
-		if keyword == _For && p.gecko && end == _Rparen && p.tok == _Var {
+		if p.gecko && end == _Rparen && p.tok == _Var &&
+			(keyword == _For || keyword == _If || keyword == _Switch) {
 			// for (var i = 0; ...) declares a loop-scoped variable;
 			// for (var v of xs) is the in/of form with the same scope.
-			init = p.geckoForVarInit()
+			// if (var x = f(); x != null) and switch (var x = f(); x)
+			// declare the same way, scoped to the statement.
+			init = p.geckoHeaderVarInit(keyword)
+			if keyword != _For {
+				if _, ok := init.(*RangeClause); ok {
+					p.syntaxErrorAt(init.Pos(), "var in an "+keyword.String()+
+						" initializer cannot iterate: use 'var name = value' here, or a for loop to iterate")
+					init = &ExprStmt{X: NewName(init.Pos(), "nil")}
+				}
+			}
 		} else if keyword == _For && p.gecko && end == _Rparen && p.tok == _Const {
 			p.syntaxErrorAt(p.pos(), "const cannot be a for loop variable: the loop variable is reassigned by the loop, use 'var' for a loop-scoped variable or a bare name to reuse an existing one")
 			p.next() // const; recover as a plain assignment initializer

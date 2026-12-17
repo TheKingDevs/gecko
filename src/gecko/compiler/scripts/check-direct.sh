@@ -192,10 +192,158 @@ check_invalid_frontend "$invalid_dir/null-optional-method.gk" \
 check_invalid_frontend "$invalid_dir/null-raw-field.gk" \
 	'"empty" is always null here: use '"'"'empty?.Value'"'"' or assign a value first'
 
+# Cross-file contracts go through the real driver, which is what
+# computes the package graph and validates null safety across files:
+# inheritance dispatch/conversion with base, child and use in three
+# files, optional contracts declared in another file, and an imported
+# class constructed through its package and by named import.
+check_frontend_project_dir() {
+	local project="$1"
+	local expected="$2"
+	printf '=== frontend/%s/\n' "${project##*/}"
+	if [[ ! -x "$root/bin/gecko" ]]; then
+		printf 'bin/gecko missing: run make build first\n' >&2
+		fail=1
+		return
+	fi
+	local output
+	if ! output="$(cd "$project" && "$root/bin/gecko" run 2>&1)"; then
+		printf 'valid project %s failed through the frontend: %s\n' \
+			"${project##*/}" "$output" >&2
+		fail=1
+		return
+	fi
+	if ! diff -u "$expected" <(printf '%s\n' "$output"); then
+		printf 'valid project %s produced unexpected output\n' "${project##*/}" >&2
+		fail=1
+	fi
+}
+
+check_frontend_project_dir "$direct_dir/cross-file-inheritance" \
+	"$direct_dir/cross-file-inheritance/cross-file-inheritance.out"
+check_frontend_project_dir "$direct_dir/cross-file-null" \
+	"$direct_dir/cross-file-null/cross-file-null.out"
+check_frontend_project_dir "$direct_dir/imported-class" \
+	"$direct_dir/imported-class/imported-class.out"
+
+# Diagnostics speak in written names: a compiler error never shows a
+# lowered type, a generated constructor or helper, a staged path or
+# Go vocabulary. Each case must teach the correction and pass the
+# negative grep.
+check_diagnostic() {
+	local name="$1"
+	local pattern="$2"
+	local main_src="$3"
+	local extra_name="${4:-}"
+	local extra_src="${5:-}"
+	printf '=== diagnostic/%s\n' "$name"
+	if [[ ! -x "$root/bin/gecko" ]]; then
+		printf 'bin/gecko missing: run make build first\n' >&2
+		fail=1
+		return
+	fi
+	local project
+	project="$(mktemp -d "${TMPDIR:-/tmp}/gecko-diagnostic.XXXXXX")"
+	cleanup_temps+=("$project")
+	printf '%s\n' "$main_src" > "$project/main.gk"
+	if [[ -n "$extra_name" ]]; then
+		mkdir -p "$project/$(dirname "$extra_name")"
+		printf '%s\n' "$extra_src" > "$project/$extra_name"
+	fi
+	printf '{"name":"diagnostic","version":"1.0.0","main":"main.gk","type":"common","scripts":{}}' \
+		> "$project/gecko.json"
+	local output
+	if output="$(cd "$project" && "$root/bin/gecko" build 2>&1)"; then
+		printf 'diagnostic case %s compiled successfully\n' "$name" >&2
+		fail=1
+		return
+	fi
+	if ! grep -Fq "$pattern" <<<"$output"; then
+		printf 'diagnostic case %s was not rejected with %s:\n%s\n' \
+			"$name" "'$pattern'" "$output" >&2
+		fail=1
+	fi
+	if grep -Eq '_gecko|__gk|New[A-Z]|\*(animal|dog|cat|user)\b|gecko-build-|go get|struct literal|untyped .* constant|interface type any' <<<"$output"; then
+		printf 'diagnostic case %s leaked an internal name:\n%s\n' "$name" "$output" >&2
+		fail=1
+	fi
+}
+
+check_diagnostic "child-method" \
+	'method bark is defined on Dog, not on Animal' \
+	'package main
+class Animal { constructor(public kind: string) {} speak(): string { return this.kind } }
+class Dog extends Animal { constructor() { super("cao") } bark(): string { return "au" } }
+func main() { var a: *Animal = new Dog(); println(a.bark()) }'
+check_diagnostic "cannot-use-class" \
+	'cannot use new Dog() as int: it has type *Dog' \
+	'package main
+class Dog { constructor() {} }
+func main() { var n: int = new Dog(); println(n) }'
+check_diagnostic "unknown-class" \
+	'undefined: Cat: check the class name' \
+	'package main
+func main() { println(new Cat()) }'
+check_diagnostic "extends-unknown" \
+	'class Dog extends Animal: Animal is not declared in this package' \
+	'package main
+class Dog extends Animal { constructor() {} }
+func main() { println(new Dog()) }'
+check_diagnostic "extends-shape" \
+	'class Dog extends Point: Point is a shape, and extends requires a class' \
+	'package main
+interface Point { x: int }
+class Dog extends Point { constructor() {} }
+func main() { println(new Dog()) }'
+check_diagnostic "extends-cycle" \
+	'forms an inheritance cycle' \
+	'package main
+class A extends B { constructor() {} }
+class B extends A { constructor() {} }
+func main() { println(new A()) }'
+check_diagnostic "null-cross-file" \
+	'"u" may be null here' \
+	'package main
+func main() { var u = findUser(); println(u.name) }' \
+	'user.gk' \
+	'package main
+class User { constructor(public name: string) {} }
+func findUser(): User? { return null }'
+check_diagnostic "template-field-type" \
+	'verb d does not accept string' \
+	'package main
+class Dog { constructor(public name: string) {} }
+func main() { var d = new Dog("rex"); println(`${d.name:05d}`) }'
+check_diagnostic "generic-constraint" \
+	'does not satisfy the type constraint' \
+	'package main
+func first[T: interface{ ~int | ~string }](xs: []T): T { return xs[0] }
+func main() { println(first([true])) }'
+check_diagnostic "import-missing-package" \
+	'cannot find package "gecko.local/diagnostic/nope" in this project' \
+	'package main
+import nope from "gecko.local/diagnostic/nope"
+func main() { println(nope.X) }'
+check_diagnostic "exported-class-private-member" \
+	'is not exported by its package' \
+	'package main
+import lib from "gecko.local/diagnostic/lib"
+func main() { var a = lib.make(); println(a?.kind ?? "x") }' \
+	'lib/animal.gk' \
+	'package lib
+export class Animal { constructor(public kind: string) {} }
+export func make(): Animal? { return new Animal("cao") }'
+
 for config in "$root"/src/gecko/compiler/testdata/direct/*/gecko.json; do
 	[[ -f "$config" ]] || continue
 	project="$(dirname "$config")"
 	name="$(basename "$project")"
+	# The cross-file hierarchy fixture needs the package graph only
+	# the real driver computes; it already ran through bin/gecko
+	# above. The direct compiler gate is same-file by design.
+	if [[ "$name" == "cross-file-inheritance" ]]; then
+		continue
+	fi
 	out="$project/$name.out"
 	printf '=== %s/\n' "$name"
 	if ! run_direct "$project" "$out"; then

@@ -215,14 +215,21 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	if (len(inputs) == 0) {
 		if (sourceRoot != "") {
 			inputs = []string{sourceRoot}
-		} else if (cfg.Main != "") {
+		} else {
 			/**
 			 * main is relative to the manifest, not to the caller's cwd,
 			 * so building from a subdirectory compiles the same program.
+			 * The default build is the main package: every .gk file
+			 * beside main, not main alone, so a package split across
+			 * files builds with a plain 'gecko run'. Packages it
+			 * imports join during staging; 'gecko run .' still builds
+			 * the whole tree and an explicit file stays one file.
 			 */
-			inputs = []string{filepath.Join(filepath.Dir(configPath), filepath.FromSlash(cfg.Main))}
-		} else {
-			inputs = []string{filepath.Join(filepath.Dir(configPath), project.MainFile)}
+			var mainFile: string = project.MainFile
+			if (cfg.Main != "") {
+				mainFile = filepath.FromSlash(cfg.Main)
+			}
+			inputs = packageSiblingFiles(filepath.Join(filepath.Dir(configPath), mainFile))
 		}
 	}
 	var aliases: map[string][]string = project.AliasDirs(importBase, cfg)
@@ -283,8 +290,21 @@ func (s: *Service) Build(args: []string, doRun: bool): error {
 	} else {
 		buildArgs = append(buildArgs, "./...")
 	}
-	if (err = toolchain.RunDriver(staged.tc.Driver, staged.buildEnv, staged.work, buildArgs...); err != null) {
+	var driverOutput: string
+	var driverCode: int
+	driverOutput, driverCode, err = toolchain.RunCapture(staged.tc.Driver, staged.buildEnv, staged.work, buildArgs...)
+	if (err != null) {
 		return err
+	}
+	if (driverCode != 0) {
+		var translated: string = frontend.TranslateDiagnostics(driverOutput, staged.diag)
+		if (translated == "") {
+			return error(`build failed`)
+		}
+		return error(translated)
+	}
+	if (strings.TrimSpace(driverOutput) != "") {
+		println(os.Stderr, frontend.TranslateDiagnostics(driverOutput, staged.diag))
 	}
 	if (doRun) {
 		// The produced program must not inherit compiler-driver context.
@@ -316,6 +336,33 @@ interface ProjectLoad {
 	sourceRoot: string
 	sourceBase: string
 	importBase: string
+}
+
+/**
+ * packageSiblingFiles lists the non-test .gk files in the directory
+ * of mainFile: the main package a default build compiles.
+ */
+func packageSiblingFiles(mainFile: string): []string {
+	var dir: string = filepath.Dir(mainFile)
+	var entries, err = os.ReadDir(dir)
+	if (err != null) {
+		return []string{mainFile}
+	}
+	var files: []string = []string{}
+	var entry: os.DirEntry
+	for (_, entry = range entries) {
+		if (entry.IsDir() || !strings.HasSuffix(entry.Name(), project.SourceExtension)) {
+			continue
+		}
+		if (isTestFile(entry.Name())) {
+			continue
+		}
+		files = append(files, filepath.Join(dir, entry.Name()))
+	}
+	if (len(files) == 0) {
+		return []string{mainFile}
+	}
+	return files
 }
 
 func loadProject(): (_gkret0: *ProjectLoad, _gkret1: error) {
@@ -367,7 +414,7 @@ func isTestFile(path: string): bool {
  * instead of the temporary work directory.
  */
 func lineDirective(path: string): []byte {
-	return []byte(`//line ${path}:1` + "\n")
+	return []byte(`//line ${path}:1:1` + "\n")
 }
 
 /**
@@ -398,6 +445,7 @@ interface StagedProject {
 	testFiles: []string
 	units: []SourceUnit
 	testUnits: []SourceUnit
+	diag: frontend.DiagContext
 }
 
 // cleanup removes the work directory unless GKKEEPWORK keeps it.
@@ -549,7 +597,7 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 			return null, err
 		}
 		var file: *frontend.File
-		file, err = frontend.ParseWithMode(data__gk3, source, load.typed)
+		file, err = frontend.ParseForPackage(data__gk3, source, load.typed)
 		if (err != null) {
 			return null, err
 		}
@@ -572,11 +620,78 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 			return null, err
 		}
 		var testFile: *frontend.File
-		testFile, err = frontend.ParseWithMode(testData, testSource, load.typed)
+		testFile, err = frontend.ParseForPackage(testData, testSource, load.typed)
 		if (err != null) {
 			return null, err
 		}
 		testUnits = append(testUnits, SourceUnit{path: testSource, data: testData, file: testFile})
+	}
+	/**
+	 * Imported project packages join the build: a default build
+	 * starts from the main package alone, so each import that
+	 * resolves inside the project pulls its package in, transitively.
+	 * A package nobody imports stays out, broken or not.
+	 */
+	var discovery: int
+	for (discovery = 0; discovery < 64; discovery++) {
+		var knownDirs: map[string]bool = map[string]bool{}
+		var knownUnit: SourceUnit
+		for (_, knownUnit = range units) {
+			knownDirs[filepath.Dir(knownUnit.path)] = true
+		}
+		var scanResolver: *frontend.ImportResolver = frontend.NewImportResolver(modulePath, load.importBase, load.sourceRoot != "", aliases, append(sources, testFiles...), dependencies)
+		var added: bool = false
+		var scanUnit: SourceUnit
+		for (_, scanUnit = range units) {
+			var spec: frontend.ImportSpec
+			for (_, spec = range frontend.Imports(scanUnit.file)) {
+				var resolved: string
+				var resolveErr: error
+				resolved, resolveErr = scanResolver.Resolve(spec.Path)
+				if (resolveErr != null) {
+					continue
+				}
+				if (resolved != modulePath && !strings.HasPrefix(resolved, modulePath+"/")) {
+					continue
+				}
+				var sub: string = strings.TrimPrefix(strings.TrimPrefix(resolved, modulePath), "/")
+				var dir: string = load.sourceBase
+				if (sub != "") {
+					dir = filepath.Join(load.sourceBase, filepath.FromSlash(sub))
+				}
+				if (knownDirs[dir]) {
+					continue
+				}
+				var entries, readErr = os.ReadDir(dir)
+				if (readErr != null) {
+					continue
+				}
+				knownDirs[dir] = true
+				var entry: os.DirEntry
+				for (_, entry = range entries) {
+					if (entry.IsDir() || !strings.HasSuffix(entry.Name(), ext) || isTestFile(entry.Name())) {
+						continue
+					}
+					var path: string = filepath.Join(dir, entry.Name())
+					var data: []byte
+					data, err = os.ReadFile(path)
+					if (err != null) {
+						return null, err
+					}
+					var file: *frontend.File
+					file, err = frontend.ParseForPackage(data, path, load.typed)
+					if (err != null) {
+						return null, err
+					}
+					units = append(units, SourceUnit{path: path, data: data, file: file})
+					sources = append(sources, path)
+					added = true
+				}
+			}
+		}
+		if (!added) {
+			break
+		}
 	}
 	/**
 	 * Visibility is per package: files in one directory share a name map,
@@ -650,6 +765,35 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 			}
 		}
 	}
+	/**
+	 * Dependency packages get name maps too: their graphs tell the
+	 * compiler each package's classes and contracts, and their files
+	 * give the null checker the optional contracts an import crosses.
+	 * A dependency that cannot be read as Gecko (a Go module) simply
+	 * contributes neither.
+	 */
+	var depNames: map[string]map[string]*frontend.NameMap = map[string]map[string]*frontend.NameMap{}
+	var depFieldNames: []string = []string{}
+	var depName: string
+	var depDir: string
+	for (depName, depDir = range dependencyDirs) {
+		var tree: map[string]*frontend.NameMap
+		var treeErr: error
+		tree, treeErr = sourcefs.NamesForTree(depDir, ext, load.typed)
+		if (treeErr != null) {
+			continue
+		}
+		depNames[depName] = tree
+		var treeMap: *frontend.NameMap
+		for (_, treeMap = range tree) {
+			var exportedName: string
+			for (exportedName = range treeMap.ExportedNames()) {
+				if (exportedName != "") {
+					depFieldNames = append(depFieldNames, exportedName)
+				}
+			}
+		}
+	}
 	var resolver: *frontend.ImportResolver = frontend.NewImportResolver(modulePath, load.importBase, load.sourceRoot != "", aliases, append(sources, testFiles...), dependencies)
 	/**
 	 * Validate imports against the project resolver before the direct
@@ -662,6 +806,46 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 		var validateErr: error = frontend.ValidateImports(unit__gkValidate.file, resolver)
 		if (validateErr != null) {
 			return null, validateErr
+		}
+	}
+	/**
+	 * Null safety is a package property: each file validates with
+	 * its sibling files and the contracts of the packages it
+	 * imports, so an optional declared in another file or package
+	 * guards accesses here exactly as a same-file one does.
+	 */
+	var nullUnit: SourceUnit
+	for (_, nullUnit = range append(units, testUnits...)) {
+		var siblings: []*frontend.File = []*frontend.File{}
+		var sibling: *frontend.File
+		for (_, sibling = range byDir[filepath.Dir(nullUnit.path)]) {
+			if (sibling != nullUnit.file) {
+				siblings = append(siblings, sibling)
+			}
+		}
+		var importFiles: map[string][]*frontend.File = map[string][]*frontend.File{}
+		var spec: frontend.ImportSpec
+		for (_, spec = range frontend.Imports(nullUnit.file)) {
+			var resolved: string
+			var resolveErr: error
+			resolved, resolveErr = resolver.Resolve(spec.Path)
+			if (resolveErr != null) {
+				continue
+			}
+			var pkgFiles: []*frontend.File = importedPackageFiles(resolved, modulePath, load, byDir, depNames, dependencyDirs)
+			if (len(pkgFiles) == 0) {
+				continue
+			}
+			if (spec.Name != "") {
+				importFiles[spec.Name] = pkgFiles
+			}
+			var member: string
+			for (_, member = range spec.Names) {
+				importFiles[member] = pkgFiles
+			}
+		}
+		if (err = frontend.ValidateNullSafety(nullUnit.file, siblings, importFiles); err != null) {
+			return null, err
 		}
 	}
 	/**
@@ -752,13 +936,60 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 		fieldNames = append(fieldNames, fieldName__gk2)
 	}
 	fieldNames = append(fieldNames, testAPIFieldNames...)
-	var depDir__gk3: string
-	for (_, depDir__gk3 = range dependencyDirs) {
-		var depFields: []string
-		depFields, err = sourcefs.ExportedFieldNames(depDir__gk3, ext, load.typed)
-		if (err == null) {
-			fieldNames = append(fieldNames, depFields...)
+	fieldNames = append(fieldNames, depFieldNames...)
+	/**
+	 * The package graph is the compiler's view of every package in
+	 * the build, scoped by staged directory like the globals/vars
+	 * sets: classes, parents, fields, methods and contracts as
+	 * written, so inheritance and conversions work across files.
+	 * The diagnostic context carries the reverse name map the same
+	 * packages imply, so compiler errors speak in written names.
+	 */
+	var packageGraph: map[string]string = map[string]string{}
+	var diagReverse: map[string]string = map[string]string{}
+	var diagClasses: []string = []string{}
+	var graphDir: string
+	var graphNames: *frontend.NameMap
+	for (graphDir, graphNames = range namesByDir) {
+		var relDir: string
+		relDir, err = filepath.Rel(load.sourceBase, graphDir)
+		if (err == null && !project.PathEscapes(relDir)) {
+			packageGraph[filepath.ToSlash(relDir)] = graphNames.PackageGraph()
 		}
+		var lowered: string
+		var written: string
+		for (lowered, written = range graphNames.ReverseNames()) {
+			diagReverse[lowered] = written
+		}
+		diagClasses = append(diagClasses, graphNames.ClassNames()...)
+	}
+	var depTree: map[string]*frontend.NameMap
+	for (_, depTree = range depNames) {
+		var depPkgDir: string
+		var depPkgNames: *frontend.NameMap
+		for (depPkgDir, depPkgNames = range depTree) {
+			var relDir: string
+			relDir, err = filepath.Rel(work, depPkgDir)
+			if (err == null && !project.PathEscapes(relDir)) {
+				packageGraph[filepath.ToSlash(relDir)] = depPkgNames.PackageGraph()
+			}
+			var lowered: string
+			var written: string
+			for (lowered, written = range depPkgNames.ReverseNames()) {
+				diagReverse[lowered] = written
+			}
+			diagClasses = append(diagClasses, depPkgNames.ClassNames()...)
+		}
+	}
+	var graphJSON: []byte
+	graphJSON, err = json.Marshal(packageGraph)
+	if (err != null) {
+		return null, err
+	}
+	var diagSources: []frontend.DiagSource = []frontend.DiagSource{}
+	var diagUnit: SourceUnit
+	for (_, diagUnit = range append(units, testUnits...)) {
+		diagSources = append(diagSources, frontend.DiagSource{Path: diagUnit.path, Src: diagUnit.data})
 	}
 	buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_MODULE_PATH", modulePath)
 	buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_IMPORT_ALIASES", string(aliasJSON))
@@ -766,6 +997,7 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 	buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_EXPORTED_FIELDS", strings.Join(fieldNames, ","))
 	buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_PACKAGE_GLOBALS", strings.Join(packageGlobals, ";"))
 	buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_PACKAGE_VARS", strings.Join(packageVars, ";"))
+	buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_PACKAGE_GRAPH", string(graphJSON))
 	if (load.sourceRoot != "") {
 		buildEnv = toolchain.SetEnvValue(buildEnv, "GECKO_SHORT_LOCAL", "1")
 	}
@@ -779,7 +1011,42 @@ func (s: *Service) stage(load: *ProjectLoad, inputs: []string, testFiles: []stri
 		testFiles: testFiles,
 		units: units,
 		testUnits: testUnits,
+		diag: frontend.DiagContext{Sources: diagSources, Reverse: diagReverse, Classes: diagClasses, ModulePath: modulePath},
 	}, null
+}
+
+/**
+ * importedPackageFiles returns the files of the package an import
+ * resolved to, project or dependency, or nothing when the contract
+ * is not readable Gecko (the standard library, a Go dependency).
+ */
+func importedPackageFiles(resolved: string, modulePath: string, load: *ProjectLoad, byDir: map[string][]*frontend.File, depNames: map[string]map[string]*frontend.NameMap, dependencyDirs: map[string]string): []*frontend.File {
+	if (resolved == modulePath || strings.HasPrefix(resolved, modulePath+"/")) {
+		var sub: string = strings.TrimPrefix(strings.TrimPrefix(resolved, modulePath), "/")
+		var dir: string = load.sourceBase
+		if (sub != "") {
+			dir = filepath.Join(load.sourceBase, filepath.FromSlash(sub))
+		}
+		return byDir[dir]
+	}
+	var depName: string
+	var depDir: string
+	for (depName, depDir = range dependencyDirs) {
+		if (resolved != depName && !strings.HasPrefix(resolved, depName+"/")) {
+			continue
+		}
+		var sub: string = strings.TrimPrefix(strings.TrimPrefix(resolved, depName), "/")
+		var dir: string = depDir
+		if (sub != "") {
+			dir = filepath.Join(depDir, filepath.FromSlash(sub))
+		}
+		var tree: map[string]*frontend.NameMap = depNames[depName]
+		if (tree == null || tree[dir] == null) {
+			return null
+		}
+		return tree[dir].PackageFiles()
+	}
+	return null
 }
 
 export Build

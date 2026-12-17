@@ -559,7 +559,7 @@ write an explicit type when you need to use the result in arithmetic.
 
 Direct access to a value that may be null is a compile error. The
 frontend runs flow analysis over user code: a local or parameter declared
-optional, inferred from a same-file function that can return `null`, or
+optional, inferred from a function in the package that can return `null`, or
 holding an optional field/element result may only be accessed through
 `?.`, `!`, or after a check that proves it non-null. Checks narrow:
 `if (user != null) { println(user.name) }`, the `else` of `user == null`,
@@ -573,12 +573,16 @@ check the copy. The diagnostic names the fix:
 `"user" may be null here: use 'user?.name', check 'if (user != null)'
 first, or assert 'user!.name'`.
 
-The analysis is deliberately scoped. It trusts values with no optional
-contract (a plain `*Point` parameter, a result imported from another
-package) and tracks same-file contracts only; the migrated standard
-library is compiled by the bundled driver and does not pass through this
-frontend in a user build, so its pointer idioms are not retroactively
-rejected. Slices, maps and channels keep their empty-value idiom and are
+The analysis is deliberately scoped. It tracks the contracts of the
+whole package and of the Gecko packages it imports, so an optional
+declared in another file or package guards accesses exactly like a
+same-file one: a `User?` result, field, global or parameter declared
+elsewhere must still be checked, chained with `?.` or asserted with
+`!` before a plain access. It trusts values with no readable optional
+contract (a plain `*Point` parameter, a result from the standard
+library or a Go dependency); the migrated standard library is compiled
+by the bundled driver and does not pass through this frontend in a user
+build, so its pointer idioms are not retroactively rejected. Slices, maps and channels keep their empty-value idiom and are
 not treated as optional. A raw pointer
 local (`var empty: *ring.Ring`) keeps the standard-library interop
 contract for method calls only: a null receiver is a defined input for
@@ -606,6 +610,14 @@ gecko: TypeError: Expected a value string in x
   06 | }
      |
 ```
+
+Compiler errors get the same frame and speak in the names as written:
+a class is `Animal`, never its lowered spelling, construction is
+`new Dog()`, and no generated helper, staged path or backing-language
+vocabulary reaches the message. Each diagnostic names the correction
+it implies — check the spelling, declare the name, match the declared
+parameters, give the optional value a fallback — and secondary errors
+that only restate a primary one are dropped.
 
 On a terminal the frame uses a semantic palette: the CLI prefix is bold red,
 the exception label is bright magenta (or bright red for plain `error`),
@@ -1062,16 +1074,26 @@ initializes the parent part and `super.method()` calls the parent
 implementation statically while `this.` inside it stays virtual. In
 common mode, a parameter, result or literal fed both child types joins
 to the parent type. Only classes in a hierarchy pay for dispatch: a
-class with no parent and no children carries no vtable.
+class with no parent and no children carries no dispatch state.
 
-Limits, stated plainly: a hierarchy must live in one file for dispatch
-and subtype conversion to apply (a child in another file still reuses
-fields and methods, but a parent-typed use is a type error rather than
-silent static dispatch where the type is written); subtyping is for
-pointers (`*Dog` to `*Animal`), not values or slices of children; there
-is no downcast or type switch over classes yet; and a common-mode local
-that already inferred the child type does not widen on reassignment —
-write the parent type or use a join site.
+A hierarchy may be split across the files of a package: the base in
+one file, a child in another and the use in a third dispatch and
+convert exactly as the same declarations in one file, and a plain
+`gecko run` builds the whole main package (every `.gk` file beside
+the manifest's main, plus the project packages it imports), so
+splitting a package across files needs no extra command. `gecko run .`
+still builds the whole tree, and an explicit file argument still
+builds that one file.
+
+Limits, stated plainly: inheritance stays inside a package — a class
+cannot extend a class from another package, so compose an imported
+class as a field instead (constructing it with `new lib.Animal(...)`
+or a named import works, and exporting a class exports the class
+only, never its members); subtyping is for pointers (`*Dog` to
+`*Animal`), not values or slices of children; there is no downcast or
+type switch over classes yet; and a common-mode local that already
+inferred the child type does not widen on reassignment — write the
+parent type or use a join site.
 
 ## Types
 

@@ -325,3 +325,18 @@ default { println("other") }
 A bare name in a `for` header reuses an existing variable or is
 created for the loop only; `var` in the header always creates a
 loop-scoped variable; `const` in a header is a compile error.
+
+Class hierarchies and null contracts now span the whole package: a base
+class in one file, a subclass in another and the use in a third dispatch
+virtually and convert to the base type exactly as in one file, and an
+optional return, field or global declared in another file (or in an
+imported Gecko package) is checked at every use. `gecko run` builds the
+whole package around `main` plus the project packages it imports.
+Inheritance stays inside the package; an imported class is composed as a
+field, constructed with `new lib.ClassName(...)` or a named import, and
+exporting a class exports the class only, never its members.
+
+Compiler diagnostics are framed on the original source in the names as
+written, with the correction named, the same as frontend diagnostics:
+generated names, staged paths and backend vocabulary never reach the
+user, and secondary errors caused by the first are not repeated.

@@ -10,8 +10,10 @@ package frontend
  * It never emits Go: compilation is the bundled compiler’s job, on the
  * original .gk sources.
  */
+import json from "encoding/json"
 import os from "os"
 import filepath from "path/filepath"
+import sort from "sort"
 import strconv from "strconv"
 import strings from "strings"
 import unicode from "unicode"
@@ -913,6 +915,9 @@ interface NameMap {
 	classes: map[string]*GkClass
 	topLevel: map[string]bool
 	topVars: map[string]bool
+	files: []*File
+	exported: map[string]bool
+	declared: map[string]bool
 }
 
 // gkTitle - gk title.
@@ -2633,13 +2638,13 @@ func BuildNameMap(files: []*File): (_gkret0: *NameMap, _gkret1: error) {
 	for (_, name__gk5 = range fieldExports) {
 		exports[name__gk5] = true
 	}
-	var names: *NameMap = &NameMap{toGo: map[string]string{}, exports: map[string]string{}, classes: classes, topLevel: topLevel, topVars: topVars}
+	var names: *NameMap = &NameMap{toGo: map[string]string{}, exports: map[string]string{}, classes: classes, topLevel: topLevel, topVars: topVars, files: files, exported: exports, declared: declared}
 	var owners: map[string]string = map[string]string{}
 	var register: func(name__gk5 string, goName string, owner string) error = func(name__gk5: string, goName: string, owner: string): error {
 var prev: string
 var ok: bool
 		if (prev, ok = owners[goName]; ok && prev != owner) {
-			return error(`${quote(prev)} and ${quote(name__gk5)} both map to Go name ${quote(goName)}`)
+			return error(`${quote(prev)} and ${quote(name__gk5)} cannot both be declared in this package: names that differ only by the case of the first letter collide, so rename one of them`)
 		}
 		owners[goName] = owner
 		names.toGo[name__gk5] = goName
@@ -2810,6 +2815,21 @@ func Parse(src: []byte, file: string): (_gkret0: *File, _gkret1: error) {
  * arrow parameter. Formatting always uses Parse so it stays mode-agnostic.
  */
 func ParseWithMode(src: []byte, file: string, typed: bool): (_gkret0: *File, _gkret1: error) {
+	return gkParseMode(src, file, typed, true)
+}
+
+/**
+ * ParseForPackage parses like ParseWithMode but defers null-safety
+ * validation: a package build validates each file with the contracts
+ * of its sibling files and imported packages, which a single-file
+ * parse cannot see. Callers must run ValidateNullSafety before
+ * compiling the file.
+ */
+func ParseForPackage(src: []byte, file: string, typed: bool): (_gkret0: *File, _gkret1: error) {
+	return gkParseMode(src, file, typed, false)
+}
+
+func gkParseMode(src: []byte, file: string, typed: bool, validateNull: bool): (_gkret0: *File, _gkret1: error) {
 	var lexer: *GkLexer = gkNewLexer(src)
 	var tokens: []GkToken
 	for () {
@@ -2835,8 +2855,10 @@ func ParseWithMode(src: []byte, file: string, typed: bool): (_gkret0: *File, _gk
 	if (err = gkValidatePrintErrorIdiom(src, file, tokens); err != null) {
 		return null, err
 	}
-	if (err = gkValidateNullSafety(src, file, tokens); err != null) {
-		return null, err
+	if (validateNull) {
+		if (err = gkValidateNullSafety(src, file, tokens); err != null) {
+			return null, err
+		}
 	}
 	if (err = gkValidateLiteralSyntax(src, file, tokens); err != null) {
 		return null, err
@@ -2967,8 +2989,12 @@ func gkValidatePrintErrorIdiom(src: []byte, file: string, tokens: []GkToken): er
  * return, or an explicit null check makes it tracked), and a
  * multi-result call is only tracked where a result is declared
  * optional, because the (value, error) idiom already guards the
- * value with the error check. Cross-file and imported results are
- * unknown unless the receiving variable is declared optional.
+ * value with the error check. A package build validates each file
+ * with the contracts of its sibling files and of the packages it
+ * imports (ValidateNullSafety), so an optional declared in another
+ * file or package guards accesses here; a result whose contract
+ * the driver could not read (the standard library, a Go dependency)
+ * stays trusted unless the receiving variable is declared optional.
  */
 type gkNullState int
 
@@ -3044,6 +3070,7 @@ interface GkNullInfo {
 	safeCall: bool
 	text: string
 	kind: string
+	pkg: string
 	v: *GkNullVar
 }
 
@@ -3100,6 +3127,7 @@ interface GkNullCheck {
 	globalCallResults: map[string][]gkNullState
 	aliases: map[string]*GkNullType
 	packages: map[string]bool
+	imported: map[string]*GkNullCheck
 	bodies: []*GkNullFunc
 	work: []*GkNullWork
 	globalInits: []*GkNullWork
@@ -3113,6 +3141,15 @@ interface GkNullCheck {
  * non-null.
  */
 func gkValidateNullSafety(src: []byte, file: string, tokens: []GkToken): error {
+	var c: *GkNullCheck = gkNullNewCheck(src, file, tokens)
+	c.parseTopLevel()
+	c.inferResults()
+	c.registerGlobalInits()
+	return c.runAllWork()
+}
+
+// gkNullNewCheck builds a checker over one file's tokens.
+func gkNullNewCheck(src: []byte, file: string, tokens: []GkToken): *GkNullCheck {
 	var sig: []GkToken = []GkToken{}
 	var i: int
 	for (i = 0; i < len(tokens); i++) {
@@ -3135,15 +3172,32 @@ func gkValidateNullSafety(src: []byte, file: string, tokens: []GkToken): error {
 		globalCallResults: map[string][]gkNullState{},
 		aliases: map[string]*GkNullType{},
 		packages: map[string]bool{},
+		imported: map[string]*GkNullCheck{},
 	}
 	for (i = 0; i < len(sig); i++) {
 		if (gkIsIdentToken(sig[i], "goto")) {
 			c.hasGoto = true
 		}
 	}
-	c.parseTopLevel()
-	c.inferResults()
-	c.registerGlobalInits()
+	return c
+}
+
+// gkNullCheckFor lexes a parsed file again for the null checker.
+func gkNullCheckFor(file: *File): *GkNullCheck {
+	var lexer: *GkLexer = gkNewLexer(file.src)
+	var tokens: []GkToken = []GkToken{}
+	for () {
+		var tok: GkToken = lexer.next()
+		tokens = append(tokens, tok)
+		if (tok.kind == gkTokenEOF) {
+			break
+		}
+	}
+	return gkNullNewCheck(file.src, file.sourceFile, tokens)
+}
+
+// runAllWork validates every body and initializer the checker queued.
+func (c: *GkNullCheck) runAllWork(): error {
 	var w: *GkNullWork
 	for (_, w = range c.work) {
 		var err: error = c.runWork(w)
@@ -3152,6 +3206,185 @@ func gkValidateNullSafety(src: []byte, file: string, tokens: []GkToken): error {
 		}
 	}
 	return null
+}
+
+/**
+ * gkNullMerge folds another file's contracts into this checker:
+ * functions, methods, fields, globals and aliases the file itself
+ * does not declare. Names both sides declare keep the ambiguity
+ * rules of the registries, so a field optional in one type and
+ * plain in another still stops being tracked instead of guessed.
+ * Bodies are never merged: only the contract crosses the file.
+ */
+func (c: *GkNullCheck) gkNullMerge(other: *GkNullCheck) {
+	if (other == null || other == c) {
+		return
+	}
+	var name: string
+	var fn: *GkNullFunc
+	for (name, fn = range other.funcs) {
+		if (c.funcs[name] == null) {
+			c.funcs[name] = fn
+		}
+		if (other.funcAmbiguous[name]) {
+			c.funcAmbiguous[name] = true
+		}
+	}
+	for (name, fn = range other.methods) {
+		c.registerMethod(fn)
+		if (other.methodAmbiguous[name]) {
+			c.methodAmbiguous[name] = true
+		}
+	}
+	for (name = range other.fields) {
+		c.registerField(name, &GkNullType{
+			optional: true, callResults: other.fieldCallResults[name],
+		})
+	}
+	var key: string
+	for (key = range other.fieldCallResults) {
+		if (strings.HasPrefix(key, "\x00")) {
+			var fieldName: string = strings.TrimPrefix(key, "\x00")
+			if (c.fields[fieldName]) {
+				c.fieldAmbiguous[fieldName] = true
+				delete(c.fields, fieldName)
+				delete(c.fieldCallResults, fieldName)
+			}
+			c.markFieldSeen(fieldName)
+		}
+	}
+	for (name = range other.fieldAmbiguous) {
+		c.fieldAmbiguous[name] = true
+		delete(c.fields, name)
+		delete(c.fieldCallResults, name)
+	}
+	for (name = range other.globals) {
+		c.globals[name] = true
+	}
+	for (name = range other.globalCallResults) {
+		if (len(c.globalCallResults[name]) == 0) {
+			c.globalCallResults[name] = other.globalCallResults[name]
+		}
+	}
+	var alias: string
+	var typ: *GkNullType
+	for (alias, typ = range other.aliases) {
+		if (c.aliases[alias] == null) {
+			c.aliases[alias] = typ
+		}
+	}
+}
+
+/**
+ * ValidateNullSafety validates one file with the null contracts of
+ * its whole package and of the packages it imports. siblings are
+ * the other files of the same package; imports maps each local
+ * import binding (a default alias or a named import) to the files
+ * of the package it resolves to, when the driver could read them.
+ * An optional result, field, global or method declared in another
+ * file therefore guards accesses in this one exactly as if it were
+ * declared here, and an imported optional does the same through
+ * its selector or named binding.
+ */
+func ValidateNullSafety(file: *File, siblings: []*File, imports: map[string][]*File): error {
+	if (file == null) {
+		return null
+	}
+	var checkers: map[*File]*GkNullCheck = map[*File]*GkNullCheck{}
+	var all: []*File = append([]*File{file}, siblings...)
+	var other: *File
+	for (_, other = range all) {
+		if (other != null && checkers[other] == null) {
+			var c: *GkNullCheck = gkNullCheckFor(other)
+			c.parseTopLevel()
+			checkers[other] = c
+		}
+	}
+	var c: *GkNullCheck = checkers[file]
+	for (_, other = range all) {
+		if (other != file) {
+			c.gkNullMerge(checkers[other])
+		}
+	}
+	// Sibling contracts infer with the whole package in view, so a
+	// result that is optional through a helper in a third file is
+	// still optional at the call site.
+	for (_, other = range all) {
+		if (other == file) {
+			continue
+		}
+		var sibling: *GkNullCheck = checkers[other]
+		var third: *File
+		for (_, third = range all) {
+			if (third != other) {
+				sibling.gkNullMerge(checkers[third])
+			}
+		}
+		sibling.inferResults()
+		sibling.registerGlobalInits()
+		c.gkNullMerge(sibling)
+	}
+	var binding: string
+	var pkgFiles: []*File
+	for (binding, pkgFiles = range imports) {
+		if (len(pkgFiles) == 0) {
+			continue
+		}
+		var contract: *GkNullCheck = gkNullContract(pkgFiles)
+		c.imported[binding] = contract
+		// Methods and fields of imported classes guard accesses on
+		// values that came from the package, under the same
+		// ambiguity rules as same-package declarations.
+		var merged: *GkNullCheck = gkNullNewCheck(nil, "", nil)
+		merged.gkNullMerge(contract)
+		var name: string
+		var fn: *GkNullFunc
+		for (name, fn = range merged.methods) {
+			c.registerMethod(fn)
+			if (merged.methodAmbiguous[name]) {
+				c.methodAmbiguous[name] = true
+			}
+		}
+		for (name = range merged.fields) {
+			c.registerField(name, &GkNullType{
+				optional: true, callResults: merged.fieldCallResults[name],
+			})
+		}
+	}
+	c.inferResults()
+	c.registerGlobalInits()
+	return c.runAllWork()
+}
+
+/**
+ * gkNullContract collects one imported package's contracts without
+ * validating its bodies: the package is validated as its own
+ * package when it is built, and a dependency's internals are not
+ * the importing user's error to fix.
+ */
+func gkNullContract(files: []*File): *GkNullCheck {
+	var checkers: []*GkNullCheck = []*GkNullCheck{}
+	var file: *File
+	for (_, file = range files) {
+		if (file == null) {
+			continue
+		}
+		var c: *GkNullCheck = gkNullCheckFor(file)
+		c.parseTopLevel()
+		checkers = append(checkers, c)
+	}
+	var contract: *GkNullCheck = gkNullNewCheck(nil, "", nil)
+	var c2: *GkNullCheck
+	for (_, c2 = range checkers) {
+		var other: *GkNullCheck
+		for (_, other = range checkers) {
+			c2.gkNullMerge(other)
+		}
+		c2.inferResults()
+		c2.registerGlobalInits()
+		contract.gkNullMerge(c2)
+	}
+	return contract
 }
 
 // tok returns the token at i, or an EOF token outside the slice.
@@ -7091,6 +7324,26 @@ func (c: *GkNullCheck) scanChain(from: int, to: int, scope: *GkNullScope): (info
 func (c: *GkNullCheck) selectorInfo(base: *GkNullInfo, field: string, callNext: bool): *GkNullInfo {
 	var info: *GkNullInfo = &GkNullInfo{state: gkNullUnknown, kind: "expr"}
 	if (base.kind == "package") {
+		var contract: *GkNullCheck = c.imported[base.pkg]
+		if (contract == null) {
+			info.kind = "package"
+			return info
+		}
+		info.text = base.text + "." + field
+		if (contract.funcs[field] != null && !contract.funcAmbiguous[field]) {
+			info.kind = "func"
+			info.state = gkNullNonNull
+			info.callResults = contract.funcs[field].results
+			return info
+		}
+		if (contract.globals[field] || len(contract.globalCallResults[field]) > 0) {
+			info.kind = "global"
+			if (contract.globals[field]) {
+				info.state = gkNullMaybe
+			}
+			info.callResults = contract.globalCallResults[field]
+			return info
+		}
 		info.kind = "package"
 		return info
 	}
@@ -7239,8 +7492,27 @@ func (c: *GkNullCheck) scanPrimary(from: int, to: int, scope: *GkNullScope): (in
 			v: v, elemOptional: v.elemOptional, callResults: v.callResults,
 		}, from + 1, null
 	}
+	if (c.imported[name] != null) {
+		var contract: *GkNullCheck = c.imported[name]
+		if (contract.funcs[name] != null && !contract.funcAmbiguous[name]) {
+			return &GkNullInfo{
+				state: gkNullNonNull, kind: "func", text: name,
+				callResults: contract.funcs[name].results,
+			}, from + 1, null
+		}
+		if (contract.globals[name] || len(contract.globalCallResults[name]) > 0) {
+			var importedState: gkNullState = gkNullUnknown
+			if (contract.globals[name]) {
+				importedState = gkNullMaybe
+			}
+			return &GkNullInfo{
+				state: importedState, kind: "global", text: name,
+				callResults: contract.globalCallResults[name],
+			}, from + 1, null
+		}
+	}
 	if (c.packages[name]) {
-		return &GkNullInfo{state: gkNullUnknown, kind: "package", text: name}, from + 1, null
+		return &GkNullInfo{state: gkNullUnknown, kind: "package", text: name, pkg: name}, from + 1, null
 	}
 	if (c.globals[name] || len(c.globalCallResults[name]) > 0) {
 		var state: gkNullState = gkNullUnknown
@@ -7680,7 +7952,7 @@ func (c: *GkNullCheck) scanTemplateExpr(expr: string, baseOffset: int, scope: *G
 		fields: c.fields, fieldCallResults: c.fieldCallResults,
 		fieldAmbiguous: c.fieldAmbiguous, globals: c.globals,
 		globalCallResults: c.globalCallResults, aliases: c.aliases,
-		packages: c.packages, bodies: c.bodies, work: c.work,
+		packages: c.packages, imported: c.imported, bodies: c.bodies, work: c.work,
 		globalInits: c.globalInits, hasGoto: c.hasGoto,
 	}
 	var _, err = sub.scanExpr(0, len(sig), scope)
@@ -8895,7 +9167,14 @@ func (p: *GkParser) parseExport(): (_gkret0: *GkDecl, _gkret1: error) {
 			return null, err
 		}
 		decl.exported = true
-		var names: []string = gkDeclaredNames(decl, false)
+		/**
+		 * Exporting a class or interface exports that declaration
+		 * alone: members stay private until named by their own
+		 * export, and an interface's fields follow the interface
+		 * through BuildNameMap. A function export names the
+		 * function (or the method, with a receiver).
+		 */
+		var names: []string = gkDeclaredNames(decl, decl.kind != gkDeclFunc)
 		var tokens: []GkToken = []GkToken{}
 		var name: string
 		for (_, name = range names) {
@@ -9432,10 +9711,16 @@ func (p: *GkParser) parseClass(): (_gkret0: *GkDecl, _gkret1: error) {
 		}
 		var parentTok: GkToken = p.advance()
 		parent = parentTok.text
+		p.skipTrivia()
+		if (p.cur().kind == gkTokenPunct && p.cur().text == ".") {
+			return null, p.fail(parentTok, `class ${name} cannot extend a class from another package: inheritance stays inside a package, so compose the value as a field or declare the base class in this package`)
+		}
 		if (!gkIsPascalCase(parent)) {
 			return null, p.fail(parentTok, `parent class name must be PascalCase: use 'class Animal'`)
 		}
-		p.skipTrivia()
+	}
+	if (p.cur().kind == gkTokenPunct && p.cur().text == "[") {
+		return null, p.fail(p.cur(), `generic classes are not supported: use a generic shape ('interface Box[T: any] { value: T }') or a generic function instead of 'class ${name}[...]'`)
 	}
 	if (p.cur().kind != gkTokenPunct || p.cur().text != "{") {
 		return null, p.fail(p.cur(), `expected '{' after class ${name}`)
@@ -10887,6 +11172,1652 @@ func FuncDecls(file: *File): []FuncDecl {
 }
 
 /**
+ * The package graph is the contract one package presents to the rest of
+ * the build: its classes and their parents, fields and method
+ * signatures, its functions, globals, shapes and type aliases, and
+ * which names are exported. The driver computes it once per package
+ * from the parsed files and hands it to the compiler, which parses
+ * one file at a time and otherwise cannot see a class, function or
+ * optional contract declared in a sibling file. Type spellings stay
+ * as the user wrote them; the compiler maps them to its own names.
+ * A signature the source leaves untyped is recorded as any, except
+ * a result the body plainly returns (a literal, a template, a
+ * construction), which is recorded as that type.
+ */
+
+// gkGraphTypeText joins type tokens into one spelling.
+func gkGraphTypeText(tokens: []GkToken): string {
+	var out: strings.Builder
+	var prev: GkToken
+	var hasPrev: bool = false
+	var tok: GkToken
+	for (_, tok = range tokens) {
+		if (gkIsTriviaToken(tok)) {
+			continue
+		}
+		if (hasPrev && prev.kind == gkTokenIdent && tok.kind == gkTokenIdent) {
+			out.WriteString(" ")
+		}
+		out.WriteString(tok.text)
+		prev = tok
+		hasPrev = true
+	}
+	return out.String()
+}
+
+// gkGraphSplit splits tokens at top-level separators.
+func gkGraphSplit(tokens: []GkToken, sep: string): [][]GkToken {
+	var parts: [][]GkToken = [][]GkToken{}
+	var depth: int = 0
+	var start: int = 0
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		var tok: GkToken = tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]", "}": {
+			depth--
+		}
+		default: {
+			if (depth == 0 && tok.text == sep) {
+				parts = append(parts, tokens[start:i])
+				start = i + 1
+			}
+		}
+		}
+	}
+	parts = append(parts, tokens[start:])
+	return parts
+}
+
+// gkGraphTopIndex finds a top-level punctuation token, or -1.
+func gkGraphTopIndex(tokens: []GkToken, text: string): int {
+	var depth: int = 0
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		var tok: GkToken = tokens[i]
+		if (tok.kind != gkTokenPunct) {
+			continue
+		}
+		switch (tok.text) {
+		case "(", "[", "{": {
+			depth++
+		}
+		case ")", "]", "}": {
+			depth--
+		}
+		default: {
+			if (depth == 0 && tok.text == text) {
+				return i
+			}
+		}
+		}
+	}
+	return -1
+}
+
+// gkGraphTrim drops trivia tokens from both ends.
+func gkGraphTrim(tokens: []GkToken): []GkToken {
+	var from, to = gkTrimLiteralRange(tokens, 0, len(tokens))
+	if (from >= to) {
+		return []GkToken{}
+	}
+	return tokens[from:to]
+}
+
+/**
+ * gkGraphParams reads a parameter token list as type spellings. A
+ * bare name shares the next entry's type ('a, b: int'); a name no
+ * entry types is any, which is what an untyped parameter means.
+ */
+func gkGraphParams(tokens: []GkToken): []string {
+	var types: []string = []string{}
+	var pending: int = 0
+	var part: []GkToken
+	for (_, part = range gkGraphSplit(tokens, ",")) {
+		var entry: []GkToken = gkGraphTrim(part)
+		if (len(entry) == 0) {
+			continue
+		}
+		for (len(entry) > 0 && entry[0].kind == gkTokenIdent &&
+			gkIsClassModifier(entry[0].text)) {
+			entry = gkGraphTrim(entry[1:])
+		}
+		if (len(entry) == 0) {
+			continue
+		}
+		var eq: int = gkGraphTopIndex(entry, "=")
+		if (eq >= 0) {
+			entry = gkGraphTrim(entry[:eq])
+		}
+		var colon: int = gkGraphTopIndex(entry, ":")
+		if (colon >= 0) {
+			var typ: string = gkGraphTypeText(entry[colon+1:])
+			if (typ == "") {
+				typ = "any"
+			}
+			var k: int
+			for (k = 0; k < pending; k++) {
+				types = append(types, typ)
+			}
+			pending = 0
+			types = append(types, typ)
+			continue
+		}
+		if (len(entry) == 1 && entry[0].kind == gkTokenIdent &&
+			!gkGraphIsTypeWord(entry[0].text)) {
+			pending++
+			continue
+		}
+		var typ2: string = gkGraphTypeText(entry)
+		var k2: int
+		for (k2 = 0; k2 < pending; k2++) {
+			types = append(types, typ2)
+		}
+		pending = 0
+		types = append(types, typ2)
+	}
+	var k3: int
+	for (k3 = 0; k3 < pending; k3++) {
+		types = append(types, "any")
+	}
+	return types
+}
+
+// gkGraphIsTypeWord reports whether a lone parameter token spells a
+// type rather than a parameter name.
+func gkGraphIsTypeWord(text: string): bool {
+	switch (text) {
+	case "string", "number", "int", "boolean", "bool", "byte", "rune",
+		"any", "error", "float64", "float32", "int64", "uint", "uintptr": {
+		return true
+	}
+	}
+	return len(text) > 0 && text[0] >= 'A' && text[0] <= 'Z'
+}
+
+/**
+ * gkGraphResults reads a result annotation as type spellings: one
+ * type, a parenthesized list with optional names, or void. An
+ * absent annotation is inferred from the body when it plainly
+ * returns one kind of value.
+ */
+func gkGraphResults(tokens: []GkToken, body: *GkBlock, selfType: string, locals: map[string]string): []string {
+	var entry: []GkToken = gkGraphTrim(tokens)
+	if (len(entry) == 0) {
+		var inferred: string = gkGraphInferResult(body, selfType, locals)
+		if (inferred == "") {
+			// Unknown, not void: null in the graph, so the compiler
+			// does not check an override against a result it cannot
+			// read.
+			return null
+		}
+		return []string{inferred}
+	}
+	if (len(entry) == 1 && entry[0].text == "void") {
+		return []string{}
+	}
+	if (gkIsPunctToken(entry[0], "(") &&
+		gkMatchDelimiter(entry, 0) == len(entry)-1) {
+		var results: []string = []string{}
+		var part: []GkToken
+		for (_, part = range gkGraphSplit(entry[1:len(entry)-1], ",")) {
+			var item: []GkToken = gkGraphTrim(part)
+			if (len(item) == 0) {
+				continue
+			}
+			var colon: int = gkGraphTopIndex(item, ":")
+			if (colon > 0) {
+				item = gkGraphTrim(item[colon+1:])
+			}
+			results = append(results, gkGraphTypeText(item))
+		}
+		return results
+	}
+	return []string{gkGraphTypeText(entry)}
+}
+
+// gkGraphInferResult classifies plain return expressions in a body.
+func gkGraphInferResult(body: *GkBlock, selfType: string, locals: map[string]string): string {
+	if (body == null) {
+		return ""
+	}
+	var exprs: [][]GkToken = [][]GkToken{}
+	gkScanReturnExprs(body.stmts, &exprs)
+	var found: string = ""
+	var sawNull: bool = false
+	var expr: []GkToken
+	for (_, expr = range exprs) {
+		var typ: string = gkGraphExprType(expr, selfType, locals)
+		if (typ == "null") {
+			sawNull = true
+			continue
+		}
+		if (typ == "") {
+			return ""
+		}
+		if (found == "") {
+			found = typ
+		} else if (found != typ) {
+			return ""
+		}
+	}
+	if (found != "" && sawNull && !strings.HasPrefix(found, "*") &&
+		!strings.HasSuffix(found, "?")) {
+		return found + "?"
+	}
+	return found
+}
+
+// gkGraphExprType classifies one plain expression, or "".
+func gkGraphExprType(tokens: []GkToken, selfType: string, locals: map[string]string): string {
+	var entry: []GkToken = gkGraphTrim(tokens)
+	if (len(entry) == 0) {
+		return ""
+	}
+	if (len(entry) == 1) {
+		var tok: GkToken = entry[0]
+		if (tok.kind == gkTokenString) {
+			return "string"
+		}
+		if (tok.kind == gkTokenNumber) {
+			if (strings.ContainsAny(tok.text, ".eE")) {
+				return "number"
+			}
+			return "int"
+		}
+		if (tok.kind == gkTokenChar) {
+			return "rune"
+		}
+		if (tok.kind == gkTokenIdent) {
+			switch (tok.text) {
+			case "true", "false": {
+				return "boolean"
+			}
+			case "null": {
+				return "null"
+			}
+			case "this": {
+				if (selfType != "") {
+					return "*" + selfType
+				}
+				return ""
+			}
+			}
+			if (locals != null && locals[tok.text] != "") {
+				return locals[tok.text]
+			}
+		}
+		return ""
+	}
+	if (entry[0].kind == gkTokenIdent && entry[0].text == "new" &&
+		len(entry) >= 2 && entry[1].kind == gkTokenIdent) {
+		return "*" + entry[1].text
+	}
+	if (entry[0].kind == gkTokenIdent && entry[0].text == "error" &&
+		gkIsPunctToken(entry[1], "(")) {
+		return "error"
+	}
+	// A concatenation with a string or template is a string.
+	var tok2: GkToken
+	for (_, tok2 = range entry) {
+		if (tok2.kind == gkTokenString) {
+			return "string"
+		}
+	}
+	return ""
+}
+
+// gkGraphParamLocals maps parameter names to their type spellings.
+func gkGraphParamLocals(params: []GkParam): map[string]string {
+	var locals: map[string]string = map[string]string{}
+	var param: GkParam
+	for (_, param = range params) {
+		if (param.name != "" && len(param.typeTokens) > 0) {
+			locals[param.name] = gkGraphTypeText(param.typeTokens)
+		}
+	}
+	return locals
+}
+
+// gkGraphMethod is one method signature in the graph.
+func gkGraphMethod(method: *GkMethod, selfType: string, exported: map[string]bool): map[string]any {
+	var params: []string = []string{}
+	var param: GkParam
+	for (_, param = range method.params) {
+		var typ: string = gkGraphTypeText(param.typeTokens)
+		if (typ == "") {
+			typ = "any"
+		}
+		params = append(params, typ)
+	}
+	return map[string]any{
+		"name":     method.name,
+		"params":   params,
+		"results":  gkGraphResults(method.resultTokens, method.body, selfType, gkGraphParamLocals(method.params)),
+		"exported": exported[method.name] || gkGraphIsTypeWord(method.name),
+	}
+}
+
+/**
+ * PackageGraph renders the package contract as JSON for the
+ * compiler. It is empty when the name map carries no files.
+ */
+func (m: *NameMap) PackageGraph(): string {
+	if (m == null || len(m.files) == 0) {
+		return ""
+	}
+	var classes: []any = []any{}
+	var funcs: []any = []any{}
+	var globals: []any = []any{}
+	var shapes: []any = []any{}
+	var aliases: []any = []any{}
+	var methods: []any = []any{}
+	var file: *File
+	for (_, file = range m.files) {
+		var i: int
+		for (i = range file.decls) {
+			var decl: *GkDecl = &file.decls[i]
+			switch (decl.kind) {
+			case gkDeclClass: {
+				if (decl.class != null) {
+					classes = append(classes, m.gkGraphClass(file, decl.class))
+				}
+			}
+			case gkDeclInterface: {
+				if (decl.iface != null) {
+					shapes = append(shapes, m.gkGraphShape(decl.iface))
+				}
+			}
+			case gkDeclFunc: {
+				var fn: map[string]any = m.gkGraphFunc(decl)
+				if (fn != null) {
+					if (fn["receiver"] != "") {
+						methods = append(methods, fn)
+					} else {
+						funcs = append(funcs, fn)
+					}
+				}
+			}
+			case gkDeclRaw: {
+				var gs, as = m.gkGraphRaw(decl)
+				globals = append(globals, gs...)
+				aliases = append(aliases, as...)
+			}
+			}
+		}
+	}
+	var exports: []string = []string{}
+	var name: string
+	for (name = range m.exported) {
+		exports = append(exports, name)
+	}
+	sort.Strings(exports)
+	var graph: map[string]any = map[string]any{
+		"v":       1,
+		"classes": classes,
+		"funcs":   funcs,
+		"globals": globals,
+		"shapes":  shapes,
+		"aliases": aliases,
+		"methods": methods,
+		"exports": exports,
+	}
+	var data, err = json.Marshal(graph)
+	if (err != null) {
+		return ""
+	}
+	return string(data)
+}
+
+// gkGraphClass renders one class declaration for the graph.
+func (m: *NameMap) gkGraphClass(file: *File, class: *GkClass): map[string]any {
+	var fields: []any = []any{}
+	var seen: map[string]bool = map[string]bool{}
+	var addField: func(name string, typ string) = func(name string, typ string) {
+		if (name == "" || seen[name]) {
+			return
+		}
+		seen[name] = true
+		if (typ == "") {
+			typ = "any"
+		}
+		fields = append(fields, map[string]any{
+			"name":     name,
+			"type":     typ,
+			"exported": m.exported[name] || gkGraphIsTypeWord(name),
+		})
+	}
+	var field: GkField
+	for (_, field = range class.fields) {
+		if (!field.embedded) {
+			addField(field.name, gkGraphTypeText(field.typeTokens))
+		}
+	}
+	var ctor: *GkMethod = gkConstructor(class)
+	var ctorParams: []string = []string{}
+	if (ctor != null) {
+		var param: GkParam
+		for (_, param = range ctor.params) {
+			var typ: string = gkGraphTypeText(param.typeTokens)
+			if (typ == "") {
+				typ = "any"
+			}
+			ctorParams = append(ctorParams, typ)
+			if (param.property) {
+				addField(param.name, typ)
+			}
+		}
+		if (ctor.body != null) {
+			var assignments: []GkAssign = []GkAssign{}
+			gkScanAssignments(ctor.body.stmts, &assignments)
+			var assign: GkAssign
+			for (_, assign = range assignments) {
+				var typ2: string = ""
+				var param2: GkParam
+				for (_, param2 = range ctor.params) {
+					if (param2.name == assign.param) {
+						typ2 = gkGraphTypeText(param2.typeTokens)
+					}
+				}
+				addField(assign.field, typ2)
+			}
+		}
+	}
+	var methods: []any = []any{}
+	var method: *GkMethod
+	for (_, method = range class.methods) {
+		if (!method.ctor) {
+			methods = append(methods, gkGraphMethod(method, class.name, m.exported))
+		}
+	}
+	return map[string]any{
+		"name":     class.name,
+		"parent":   class.parent,
+		"file":     filepath.Base(file.sourceFile),
+		"exported": m.exported[class.name],
+		"fields":   fields,
+		"methods":  methods,
+		"ctor":     ctorParams,
+	}
+}
+
+// gkGraphShape renders one interface shape for the graph.
+func (m: *NameMap) gkGraphShape(iface: *GkInterface): map[string]any {
+	var fields: []any = []any{}
+	var field: GkField
+	for (_, field = range iface.fields) {
+		fields = append(fields, map[string]any{
+			"name":     field.name,
+			"type":     gkGraphTypeText(field.typeTokens),
+			"embedded": field.embedded,
+			"exported": m.exported[field.name] || m.exported[iface.name] || gkGraphIsTypeWord(field.name),
+		})
+	}
+	return map[string]any{
+		"name":     iface.name,
+		"exported": m.exported[iface.name],
+		"fields":   fields,
+	}
+}
+
+// gkGraphFunc renders one function or receiver method for the graph.
+func (m: *NameMap) gkGraphFunc(decl: *GkDecl): map[string]any {
+	var name: string
+	var params: []GkToken
+	var result: []GkToken
+	var ok: bool
+	name, params, result, ok = gkFuncHeaderParts(decl.header)
+	if (!ok || name == "") {
+		return null
+	}
+	var receiver: string = ""
+	var i: int = gkSkipTriviaIndex(decl.header, 0)
+	i = gkSkipTriviaIndex(decl.header, i+1)
+	if (i < len(decl.header) && gkIsPunctToken(decl.header[i], "(")) {
+		var close: int = gkMatchDelimiter(decl.header, i)
+		if (close > i) {
+			var recvParams: []string = gkGraphParams(decl.header[i+1:close])
+			if (len(recvParams) > 0) {
+				receiver = recvParams[0]
+			}
+		}
+	}
+	return map[string]any{
+		"name":     name,
+		"receiver": receiver,
+		"params":   gkGraphParams(params),
+		"results":  gkGraphResults(result, decl.body, "", null),
+		"exported": m.exported[name] || gkGraphIsTypeWord(name),
+	}
+}
+
+/**
+ * gkGraphRaw renders the globals and type aliases of a raw
+ * declaration header: var/const names with their written or plainly
+ * inferred types, arrow bindings as functions, and type aliases.
+ */
+func (m: *NameMap) gkGraphRaw(decl: *GkDecl): (globals []any, aliases []any) {
+	globals = []any{}
+	aliases = []any{}
+	var tokens: []GkToken = decl.header
+	var i: int
+	for (i = 0; i < len(tokens); i++) {
+		var tok: GkToken = tokens[i]
+		if (tok.kind != gkTokenIdent ||
+			(tok.text != "var" && tok.text != "const" && tok.text != "type")) {
+			continue
+		}
+		var prev: int = gkPrevSignificantIndex(tokens, i)
+		if (prev >= 0 && tokens[prev].kind != gkTokenNewline &&
+			!gkIsPunctToken(tokens[prev], ";") &&
+			!gkIsIdentToken(tokens[prev], "export")) {
+			continue
+		}
+		var entries: [][]GkToken = gkGraphDeclEntries(tokens, i+1)
+		var entry: []GkToken
+		for (_, entry = range entries) {
+			if (tok.text == "type") {
+				var alias: map[string]any = m.gkGraphAlias(entry)
+				if (alias != null) {
+					aliases = append(aliases, alias)
+				}
+				continue
+			}
+			var gs: []any = m.gkGraphGlobal(entry, tok.text == "const")
+			globals = append(globals, gs...)
+		}
+	}
+	return globals, aliases
+}
+
+// gkGraphDeclEntries splits a declaration after its keyword into
+// entries: a parenthesized group line by line, or the rest as one.
+func gkGraphDeclEntries(tokens: []GkToken, from: int): [][]GkToken {
+	var i: int = gkSkipTriviaIndex(tokens, from)
+	if (i >= len(tokens)) {
+		return [][]GkToken{}
+	}
+	if (!gkIsPunctToken(tokens[i], "(")) {
+		return [][]GkToken{tokens[i:]}
+	}
+	var close: int = gkMatchDelimiter(tokens, i)
+	if (close < 0) {
+		close = len(tokens)
+	}
+	var entries: [][]GkToken = [][]GkToken{}
+	var depth: int = 0
+	var start: int = i + 1
+	var j: int
+	for (j = i + 1; j < close; j++) {
+		var tok: GkToken = tokens[j]
+		if (tok.kind == gkTokenPunct) {
+			switch (tok.text) {
+			case "(", "[", "{": {
+				depth++
+			}
+			case ")", "]", "}": {
+				depth--
+			}
+			case ";": {
+				if (depth == 0) {
+					entries = append(entries, tokens[start:j])
+					start = j + 1
+				}
+			}
+			}
+		}
+		if (tok.kind == gkTokenNewline && depth == 0) {
+			entries = append(entries, tokens[start:j])
+			start = j + 1
+		}
+	}
+	entries = append(entries, tokens[start:close])
+	var kept: [][]GkToken = [][]GkToken{}
+	var entry: []GkToken
+	for (_, entry = range entries) {
+		if (len(gkGraphTrim(entry)) > 0) {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
+}
+
+// gkGraphAlias renders one type alias entry, or null.
+func (m: *NameMap) gkGraphAlias(entry []GkToken): map[string]any {
+	var item: []GkToken = gkGraphTrim(entry)
+	if (len(item) < 3 || item[0].kind != gkTokenIdent) {
+		return null
+	}
+	var eq: int = gkGraphTopIndex(item, "=")
+	if (eq < 0) {
+		return null
+	}
+	return map[string]any{
+		"name":     item[0].text,
+		"target":   gkGraphTypeText(item[eq+1:]),
+		"exported": m.exported[item[0].text],
+	}
+}
+
+/**
+ * gkGraphGlobal renders one var/const entry: every name it declares
+ * with the written type, or the plainly inferred initializer type.
+ * An arrow binding also records its parameter and result types so a
+ * call through it converts arguments like a function call.
+ */
+func (m: *NameMap) gkGraphGlobal(entry []GkToken, isConst: bool): []any {
+	var item: []GkToken = gkGraphTrim(entry)
+	if (len(item) == 0 || item[0].kind != gkTokenIdent) {
+		return []any{}
+	}
+	var names: []string = []string{item[0].text}
+	var i: int = 1
+	for (i+1 < len(item) && gkIsPunctToken(item[i], ",") &&
+		item[i+1].kind == gkTokenIdent) {
+		names = append(names, item[i+1].text)
+		i = i + 2
+	}
+	var rest: []GkToken = gkGraphTrim(item[i:])
+	var typ: string = ""
+	var init: []GkToken = []GkToken{}
+	if (len(rest) > 0 && gkIsPunctToken(rest[0], ":")) {
+		var eq: int = gkGraphTopIndex(rest, "=")
+		if (eq >= 0) {
+			typ = gkGraphTypeText(rest[1:eq])
+			init = gkGraphTrim(rest[eq+1:])
+		} else {
+			typ = gkGraphTypeText(rest[1:])
+		}
+	} else if (len(rest) > 0 && gkIsPunctToken(rest[0], "=")) {
+		init = gkGraphTrim(rest[1:])
+		typ = gkGraphExprType(init, "", null)
+	}
+	var params: []string = []string{}
+	var results: []string = []string{}
+	if (len(init) > 0 && gkIsPunctToken(init[0], "(")) {
+		var close: int = gkMatchDelimiter(init, 0)
+		if (close > 0) {
+			var arrow: int = gkGraphTopIndex(init, "=>")
+			if (arrow > close) {
+				params = gkGraphParams(init[1:close])
+				var between: []GkToken = gkGraphTrim(init[close+1 : arrow])
+				if (len(between) > 0 && gkIsPunctToken(between[0], ":")) {
+					results = gkGraphResults(between[1:], null, "", null)
+				}
+				if (typ == "") {
+					typ = "func"
+				}
+			}
+		}
+	}
+	var out: []any = []any{}
+	var name: string
+	for (_, name = range names) {
+		out = append(out, map[string]any{
+			"name":     name,
+			"type":     typ,
+			"const":    isConst,
+			"exported": m.exported[name] || gkGraphIsTypeWord(name),
+			"params":   params,
+			"results":  results,
+		})
+	}
+	return out
+}
+
+// PackageFiles lists the parsed files behind a name map.
+func (m: *NameMap) PackageFiles(): []*File {
+	if (m == null) {
+		return []*File{}
+	}
+	return m.files
+}
+
+/**
+ * ReverseNames maps every lowered spelling this package can produce
+ * back to the name as written: a private class Animal compiles to
+ * animal and its constructor to NewAnimal, an exported member kind
+ * compiles to Kind. Diagnostics translate through this map so a
+ * compiler message never shows a name the user did not write.
+ */
+func (m: *NameMap) ReverseNames(): map[string]string {
+	var reverse: map[string]string = map[string]string{}
+	if (m == null) {
+		return reverse
+	}
+	var name: string
+	var lowered: string
+	for (name, lowered = range m.toGo) {
+		if (lowered != "" && lowered != name && !strings.Contains(lowered, ".")) {
+			reverse[lowered] = name
+		}
+	}
+	var file: *File
+	for (_, file = range m.files) {
+		var i: int
+		for (i = range file.decls) {
+			var decl: *GkDecl = &file.decls[i]
+			if (decl.kind == gkDeclClass && decl.class != null) {
+				var className: string = decl.class.name
+				reverse["New"+gkTitle(className)] = "new " + className
+				if (!m.exported[className]) {
+					reverse[gkLowerFirst(className)] = className
+				}
+			}
+		}
+	}
+	return reverse
+}
+
+/**
+ * ImportSpec is one ES-style import of a parsed file: the local
+ * default binding, the named imports and the module path as written.
+ */
+interface ImportSpec {
+	Name: string
+	Names: []string
+	Path: string
+}
+
+// Imports lists the ES-style imports of a parsed file.
+func Imports(file: *File): []ImportSpec {
+	var specs: []ImportSpec = []ImportSpec{}
+	if (file == null) {
+		return specs
+	}
+	var i: int
+	for (i = range file.decls) {
+		var decl: *GkDecl = &file.decls[i]
+		if (decl.kind != gkDeclRaw) {
+			continue
+		}
+		var parsed, err = gkParseESImports(decl.header, file.sourceFile, file.src)
+		if (err != null) {
+			continue
+		}
+		var spec: GkESImport
+		for (_, spec = range parsed) {
+			specs = append(specs, ImportSpec{
+				Name: spec.def, Names: spec.names, Path: spec.path,
+			})
+		}
+	}
+	return specs
+}
+
+/**
+ * Compiler diagnostics arrive in the compiler's own vocabulary:
+ * lowered type names (animal for class Animal), generated
+ * constructor and helper names (NewDog, _geckoThis), Go phrasing
+ * (struct literal, untyped constant, go get) and staged paths.
+ * None of that is a name the user wrote, so the driver output is
+ * translated here, in one place, before it is shown: every lowered
+ * spelling maps back through the package reverse-name map, known
+ * message shapes are rephrased with the correction they imply, and
+ * each diagnostic is framed on the original source. A message shape
+ * with no specific translation still passes through the name map
+ * and the internal-name scrub, so an unknown compiler error is
+ * plainer than the raw one and never shows a generated name.
+ */
+
+// DiagSource is one original source file a diagnostic can point at.
+interface DiagSource {
+	Path: string
+	Src: []byte
+}
+
+/**
+ * DiagContext carries what translation needs: the original sources
+ * for frames, the reverse-name map of every package in the build,
+ * the class names (for constructor spellings) and the module path
+ * (to tell a missing project package from a missing dependency).
+ */
+interface DiagContext {
+	Sources: []DiagSource
+	Reverse: map[string]string
+	Classes: []string
+	ModulePath: string
+}
+
+interface gkDiag {
+	file: string
+	line: int
+	col: int
+	msg: string
+	notes: []string
+	source: *DiagSource
+}
+
+// ClassNames lists the classes a name map knows.
+func (m: *NameMap) ClassNames(): []string {
+	var names: []string = []string{}
+	if (m == null) {
+		return names
+	}
+	var name: string
+	for (name = range m.classes) {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+/**
+ * TranslateDiagnostics rewrites raw driver output as Gecko
+ * diagnostics. Package header lines are dropped, secondary errors
+ * that only restate a primary one in lowered names are dropped,
+ * and the result is capped so a broken build stays readable.
+ */
+func TranslateDiagnostics(output: string, ctx: DiagContext): string {
+	var diags: []*gkDiag = []*gkDiag{}
+	var plain: []string = []string{}
+	var lines: []string = strings.Split(output, "\n")
+	var i: int
+	for (i = 0; i < len(lines); i++) {
+		var line: string = strings.TrimRight(lines[i], "\r")
+		if (strings.TrimSpace(line) == "") {
+			continue
+		}
+		if (strings.HasPrefix(line, "# ")) {
+			continue
+		}
+		if (strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "    ")) {
+			var note: string = strings.TrimSpace(line)
+			if (len(diags) > 0) {
+				diags[len(diags)-1].notes = append(diags[len(diags)-1].notes, note)
+			} else if (!strings.HasPrefix(note, "go get ")) {
+				plain = append(plain, note)
+			}
+			continue
+		}
+		var diag: *gkDiag = gkParseDiagLine(line, ctx)
+		if (diag != null) {
+			diags = append(diags, diag)
+			continue
+		}
+		plain = append(plain, line)
+	}
+	var kept: []*gkDiag = []*gkDiag{}
+	var seen: map[string]bool = map[string]bool{}
+	var diag2: *gkDiag
+	for (_, diag2 = range diags) {
+		var msg: string = gkTranslateDiagMsg(diag2, ctx, diags)
+		if (msg == "") {
+			continue
+		}
+		diag2.msg = msg
+		var key: string = diag2.file + ":" + strconv.Itoa(diag2.line) + ":" + msg
+		if (seen[key]) {
+			continue
+		}
+		seen[key] = true
+		kept = append(kept, diag2)
+	}
+	var out: []string = []string{}
+	var shown: int = 0
+	for (_, diag2 = range kept) {
+		if (shown >= 20) {
+			break
+		}
+		shown++
+		out = append(out, gkRenderDiag(diag2))
+	}
+	if (len(kept) > shown) {
+		out = append(out, "error: and " + strconv.Itoa(len(kept)-shown) +
+			" more errors; fix the first ones and build again")
+	}
+	// A compiler crash prints a goroutine stack after the diagnostic;
+	// the stack is not a name the user wrote and never reaches them.
+	var crashed: bool = strings.Contains(output, "\ngoroutine ") ||
+		strings.Contains(output, "internal compiler error")
+	var line2: string
+	for (_, line2 = range plain) {
+		if (crashed) {
+			continue
+		}
+		var msg2: string = gkScrubDiagNames(line2, ctx, "")
+		if (strings.TrimSpace(msg2) != "") {
+			out = append(out, msg2)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// gkParseDiagLine parses "path:line[:col]: message" driver lines.
+func gkParseDiagLine(line: string, ctx: DiagContext): *gkDiag {
+	// A staged-path bracket ("main.gk:3[/tmp/build/main.gk:4:1]: msg")
+	// names the same location twice; the first spelling wins.
+	var text: string = line
+	var open: int = strings.Index(text, "[")
+	if (open > 0) {
+		var close: int = strings.Index(text[open:], "]")
+		if (close > 0) {
+			text = text[:open] + text[open+close+1:]
+		}
+	}
+	var parts: []string = strings.Split(text, ":")
+	if (len(parts) < 3) {
+		return null
+	}
+	// Windows paths carry a drive colon; the location is the first
+	// numeric segment pair from the left that leaves a message.
+	var i: int
+	for (i = 1; i < len(parts); i++) {
+		var lineNo, err = strconv.Atoi(strings.TrimSpace(parts[i]))
+		if (err != null || lineNo <= 0) {
+			continue
+		}
+		var col: int = 0
+		var msgFrom: int = i + 1
+		if (i+1 < len(parts)) {
+			var colNo, colErr = strconv.Atoi(strings.TrimSpace(parts[i+1]))
+			if (colErr == null && colNo > 0) {
+				col = colNo
+				msgFrom = i + 2
+			}
+		}
+		if (msgFrom >= len(parts)) {
+			return null
+		}
+		var msg: string = strings.TrimSpace(strings.Join(parts[msgFrom:], ":"))
+		if (msg == "") {
+			return null
+		}
+		var path: string = strings.Join(parts[:i], ":")
+		var diag: *gkDiag = &gkDiag{file: path, line: lineNo, col: col, msg: msg}
+		diag.source = gkDiagSourceFor(path, ctx)
+		return diag
+	}
+	return null
+}
+
+// gkDiagSourceFor matches a driver path to an original source by
+// longest shared path suffix, so lib/lib.gk and main.gk in two
+// packages do not confuse each other.
+func gkDiagSourceFor(path: string, ctx: DiagContext): *DiagSource {
+	var clean: string = strings.ReplaceAll(path, "\\", "/")
+	var best: *DiagSource = null
+	var bestScore: int = 0
+	var i: int
+	for (i = range ctx.Sources) {
+		var source: *DiagSource = &ctx.Sources[i]
+		var orig: string = strings.ReplaceAll(source.Path, "\\", "/")
+		var score: int = 0
+		var a: []string = strings.Split(clean, "/")
+		var b: []string = strings.Split(orig, "/")
+		for (score < len(a) && score < len(b) &&
+			a[len(a)-1-score] == b[len(b)-1-score] &&
+			a[len(a)-1-score] != ".." && a[len(a)-1-score] != ".") {
+			score++
+		}
+		if (score > bestScore) {
+			bestScore = score
+			best = source
+		}
+	}
+	if (bestScore == 0) {
+		return null
+	}
+	return best
+}
+
+// gkRenderDiag frames one diagnostic on its original source.
+func gkRenderDiag(diag: *gkDiag): string {
+	if (diag.source == null) {
+		return "error: " + diag.msg
+	}
+	var col: int = diag.col
+	if (col <= 0) {
+		col = 1
+	}
+	var lineStart, lineEnd = gkLineBounds(diag.source.Src, diag.line)
+	var start: int = lineStart + col - 1
+	var end: int = start + 1
+	if (lineStart >= 0 && start < lineEnd) {
+		end = start
+		for (end < lineEnd && gkIsDiagIdentByte(diag.source.Src[end])) {
+			end++
+		}
+		if (end == start) {
+			end = start + 1
+		}
+	}
+	var err: *GkError = &GkError{
+		sourceFile: diag.source.Path, line: diag.line, col: col,
+		msg: diag.msg, src: diag.source.Src, start: start, end: end,
+	}
+	return err.Error()
+}
+
+func gkIsDiagIdentByte(c: byte): bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9')
+}
+
+// gkDiagSourceLine returns the source text of a diagnostic line.
+func gkDiagSourceLine(diag: *gkDiag): string {
+	if (diag == null || diag.source == null) {
+		return ""
+	}
+	var start, end = gkLineBounds(diag.source.Src, diag.line)
+	if (start < 0) {
+		return ""
+	}
+	return string(diag.source.Src[start:end])
+}
+
+/**
+ * gkTranslateDiagMsg rephrases one compiler message. It returns ""
+ * for a secondary error that only restates a primary diagnostic at
+ * the same location in lowered names.
+ */
+func gkTranslateDiagMsg(diag: *gkDiag, ctx: DiagContext, all: []*gkDiag): string {
+	var msg: string = diag.msg
+	var sourceLine: string = gkDiagSourceLine(diag)
+	// The child-method and override diagnostics already teach the
+	// correction in source names; the type checker's restatement
+	// at the same line only adds lowered spellings.
+	if (strings.Contains(msg, "has no field or method") ||
+		strings.Contains(msg, "undefined (type")) {
+		var other: *gkDiag
+		for (_, other = range all) {
+			if (other != diag && other.line == diag.line &&
+				other.file == diag.file &&
+				(strings.Contains(other.msg, "is defined on") ||
+					strings.Contains(other.msg, "overrides"))) {
+				return ""
+			}
+		}
+	}
+	// A duplicate class reports the type and its generated
+	// constructor; only the class is the user's declaration.
+	if (strings.Contains(msg, " redeclared")) {
+		var class: string
+		for (_, class = range ctx.Classes) {
+			if (strings.HasPrefix(msg, "New"+class+" redeclared")) {
+				var other2: *gkDiag
+				for (_, other2 = range all) {
+					if (other2 != diag && other2.line == diag.line &&
+						strings.Contains(other2.msg, " redeclared")) {
+						return ""
+					}
+				}
+			}
+		}
+	}
+	msg = gkDiagShape(msg, diag, ctx)
+	return gkScrubDiagNames(msg, ctx, sourceLine)
+}
+
+// gkDiagShape translates known compiler message shapes.
+func gkDiagShape(msg: string, diag: *gkDiag, ctx: DiagContext): string {
+	if (strings.Contains(msg, "internal compiler error")) {
+		return "internal compiler error: the compiler crashed on this code; please report it with this file"
+	}
+	if (strings.HasPrefix(msg, "undefined: ")) {
+		var name: string = strings.TrimPrefix(msg, "undefined: ")
+		var dot: int = strings.LastIndex(name, ".")
+		if (dot > 0) {
+			var pkg: string = name[:dot]
+			var member: string = name[dot+1:]
+			if (strings.HasPrefix(pkg, "_geckoImport")) {
+				return quote(member) + " is not an exported member of the imported package: check the spelling and that " + member + " is exported there"
+			}
+			return pkg + " has no exported member " + quote(member) +
+				": check the spelling and that " + member + " is exported by that package"
+		}
+		var class: string
+		for (_, class = range ctx.Classes) {
+			if (name == "New"+class) {
+				return "undefined: " + class + ": check the class name, or declare class " + class + " in this package"
+			}
+		}
+		if (strings.HasPrefix(name, "New") && len(name) > 3 &&
+			name[3] >= 'A' && name[3] <= 'Z') {
+			var wanted2: string = name[3:]
+			return "undefined: " + wanted2 + ": check the class name, or declare class " + wanted2 + " in this package"
+		}
+		if (strings.HasPrefix(name, "_geckoNew")) {
+			var wanted: string = strings.TrimPrefix(name, "_geckoNew")
+			return "undefined: " + wanted + ": check the class name, or declare class " + wanted + " in this package"
+		}
+		return "undefined: " + name + ": check the spelling, or declare " + name + " before using it"
+	}
+	if (strings.Contains(msg, "cannot refer to unexported ")) {
+		var rest: string = msg[strings.Index(msg, "cannot refer to unexported ")+len("cannot refer to unexported "):]
+		rest = strings.TrimSuffix(rest, ")")
+		var parts: []string = strings.Split(rest, " ")
+		var member: string = parts[len(parts)-1]
+		return quote(member) + " is not exported by its package: export " + member + " there, or use an exported member instead"
+	}
+	if (strings.HasSuffix(msg, " imported and not used")) {
+		var path: string = strings.TrimSuffix(msg, " imported and not used")
+		return "import " + path + " is not used: remove the import or use a member of the package"
+	}
+	if (strings.HasPrefix(msg, "no required module provides package ") ||
+		strings.Contains(msg, " is not in std ") ||
+		strings.HasPrefix(msg, "package ") && strings.Contains(msg, " is not in ")) {
+		var pkg2: string = gkDiagPackagePath(msg)
+		if (ctx.ModulePath != "" && (pkg2 == ctx.ModulePath ||
+			strings.HasPrefix(pkg2, ctx.ModulePath+"/"))) {
+			return "cannot find package " + quote(pkg2) +
+				" in this project: check the import path and that the directory is part of the build ('gecko run .' builds the whole tree, or set source.root in gecko.json)"
+		}
+		return "cannot find package " + quote(pkg2) +
+			": check the import path, or add it with 'gpm add " + pkg2 + "'"
+	}
+	if (strings.Contains(msg, " arguments in call to ")) {
+		return gkDiagArity(msg, diag)
+	}
+	if (strings.HasPrefix(msg, "cannot use ")) {
+		return gkDiagCannotUse(msg)
+	}
+	if (strings.Contains(msg, " undefined (type ") &&
+		strings.Contains(msg, "has no field or method ")) {
+		var at: int = strings.Index(msg, " undefined (type ")
+		var selector: string = msg[:at]
+		var rest: string = msg[at+len(" undefined (type "):]
+		var member2: string = strings.TrimSuffix(
+			rest[strings.Index(rest, "has no field or method ")+len("has no field or method "):], ")")
+		var typ: string = rest[:strings.Index(rest, " has no field or method")]
+		return typ + " has no field or method " + quote(member2) +
+			" (in " + selector + "): check the spelling, or declare " + member2 + " on " + strings.TrimPrefix(typ, "*")
+	}
+	if (strings.HasPrefix(msg, "unknown field ") &&
+		strings.Contains(msg, " in struct literal of type ")) {
+		var rest2: string = strings.TrimPrefix(msg, "unknown field ")
+		var field: string = rest2[:strings.Index(rest2, " in struct literal of type ")]
+		var typ2: string = rest2[strings.Index(rest2, " in struct literal of type ")+len(" in struct literal of type "):]
+		return quote(field) + " is not a field of " + typ2 +
+			": remove it or check the spelling"
+	}
+	if (strings.HasPrefix(msg, "invalid composite literal type ")) {
+		var typ3: string = strings.TrimPrefix(msg, "invalid composite literal type ")
+		return typ3 + " is not a shape or class that can be written as a literal here: check the type of the value"
+	}
+	if (strings.Contains(msg, " redeclared in this block") ||
+		strings.HasSuffix(msg, " redeclared")) {
+		var name2: string = msg[:strings.Index(msg, " redeclared")]
+		var note: string = gkDiagOtherDeclNote(diag)
+		return quote(name2) + " is already declared in this package" + note +
+			": rename or remove one declaration"
+	}
+	if (strings.HasPrefix(msg, "method ") && strings.Contains(msg, " already declared")) {
+		var rest3: string = strings.TrimPrefix(msg, "method ")
+		var name3: string = rest3[:strings.Index(rest3, " already declared")]
+		return "method " + name3 + " is already declared: rename or remove one declaration"
+	}
+	if (strings.HasPrefix(msg, "cannot assign to ")) {
+		var rest4: string = strings.TrimPrefix(msg, "cannot assign to ")
+		var target: string = rest4
+		var paren: int = strings.Index(rest4, " (")
+		if (paren > 0) {
+			target = rest4[:paren]
+		}
+		return "cannot assign to " + target + ": " + target +
+			" is not a variable that can be reassigned here"
+	}
+	if (strings.HasPrefix(msg, "cannot convert ")) {
+		return gkDiagCannotConvert(msg)
+	}
+	if (strings.Contains(msg, " does not satisfy interface")) {
+		var at2: int = strings.Index(msg, " does not satisfy interface")
+		var typ4: string = msg[:at2]
+		var constraint: string = msg[at2+len(" does not satisfy interface"):]
+		var paren2: int = strings.Index(constraint, " (")
+		if (paren2 > 0) {
+			constraint = constraint[:paren2]
+		}
+		return typ4 + " does not satisfy the type constraint " + constraint +
+			": use a type the constraint allows"
+	}
+	if (strings.Contains(msg, " type arguments for type ")) {
+		return msg + ": match the number of type arguments the declaration takes"
+	}
+	if (strings.HasPrefix(msg, "invalid operation: ") &&
+		strings.Contains(msg, "(mismatched types ")) {
+		var rest5: string = msg[strings.Index(msg, "(mismatched types ")+len("(mismatched types "):]
+		rest5 = strings.TrimSuffix(rest5, ")")
+		var expr: string = strings.TrimPrefix(msg[:strings.Index(msg, " (mismatched types ")], "invalid operation: ")
+		return "cannot combine " + rest5 + " in " + expr +
+			": convert one side so both have the same type"
+	}
+	if (strings.HasPrefix(msg, "declared and not used: ")) {
+		var name4: string = strings.TrimPrefix(msg, "declared and not used: ")
+		return quote(name4) + " is declared but never used: use it, or remove the declaration"
+	}
+	if (strings.HasPrefix(msg, "invalid recursive type ")) {
+		var name5: string = strings.TrimPrefix(msg, "invalid recursive type ")
+		return "class " + name5 + " forms an inheritance cycle: a class cannot extend itself, directly or through another class"
+	}
+	if (strings.Contains(msg, "missing return")) {
+		return msg + ": return a value on every path, or remove the result type"
+	}
+	if (strings.Contains(msg, "too many return values") ||
+		strings.Contains(msg, "not enough return values")) {
+		return msg + ": match the number of results the function declares"
+	}
+	if (strings.Contains(msg, "cannot use nil")) {
+		return strings.Replace(msg, "nil", "null", 1) +
+			": only an optional type can hold null, as in 'User?'"
+	}
+	return msg
+}
+
+// gkDiagPackagePath extracts the package path of a missing-package
+// message.
+func gkDiagPackagePath(msg: string): string {
+	var text: string = msg
+	text = strings.TrimPrefix(text, "no required module provides package ")
+	text = strings.TrimPrefix(text, "package ")
+	var semi: int = strings.Index(text, ";")
+	if (semi > 0) {
+		text = text[:semi]
+	}
+	var at: int = strings.Index(text, " is not in ")
+	if (at > 0) {
+		text = text[:at]
+	}
+	return strings.TrimSpace(text)
+}
+
+// gkDiagOtherDeclNote renders the other declaration location from
+// the continuation notes, without staged paths.
+func gkDiagOtherDeclNote(diag: *gkDiag): string {
+	var note: string
+	for (_, note = range diag.notes) {
+		if (!strings.Contains(note, "other declaration of")) {
+			continue
+		}
+		var text: string = note
+		var open: int = strings.Index(text, "[")
+		if (open > 0) {
+			var close: int = strings.Index(text[open:], "]")
+			if (close > 0) {
+				text = text[:open] + text[open+close+1:]
+			}
+		}
+		var colon: int = strings.Index(text, ":")
+		if (colon > 0) {
+			var loc: string = text[:colon]
+			var rest: string = text[colon+1:]
+			var lineNo, err = strconv.Atoi(strings.TrimSpace(
+				strings.Split(rest, ":")[0]))
+			if (err == null) {
+				return " (first declared at " + filepath.Base(loc) +
+					":" + strconv.Itoa(lineNo) + ")"
+			}
+		}
+	}
+	return ""
+}
+
+// gkDiagArity rephrases argument-count errors with have/want notes.
+func gkDiagArity(msg: string, diag: *gkDiag): string {
+	var at: int = strings.Index(msg, " arguments in call to ")
+	var callee: string = msg[at+len(" arguments in call to "):]
+	var have: string = ""
+	var want: string = ""
+	var note: string
+	for (_, note = range diag.notes) {
+		if (strings.HasPrefix(note, "have ")) {
+			have = strings.TrimSpace(strings.TrimPrefix(note, "have "))
+		}
+		if (strings.HasPrefix(note, "want ")) {
+			want = strings.TrimSpace(strings.TrimPrefix(note, "want "))
+		}
+	}
+	var wantCount: int = gkDiagListCount(want)
+	var haveCount: int = gkDiagListCount(have)
+	var noun: string = "arguments"
+	if (wantCount == 1) {
+		noun = "argument"
+	}
+	var out: string = callee + " expects " + strconv.Itoa(wantCount) +
+		" " + noun
+	if (want != "" && want != "()") {
+		out = out + " (" + strings.Trim(want, "()") + ")"
+	}
+	out = out + ", but got " + strconv.Itoa(haveCount)
+	if (have != "" && have != "()") {
+		out = out + " (" + strings.Trim(have, "()") + ")"
+	}
+	return out + ": match the declared parameters"
+}
+
+// gkDiagListCount counts a parenthesized type list.
+func gkDiagListCount(list: string): int {
+	var text: string = strings.TrimSpace(strings.Trim(list, "()"))
+	if (text == "") {
+		return 0
+	}
+	var depth: int = 0
+	var count: int = 1
+	var i: int
+	for (i = 0; i < len(text); i++) {
+		switch (text[i]) {
+		case '(', '[', '{': {
+			depth++
+		}
+		case ')', ']', '}': {
+			depth--
+		}
+		case ',': {
+			if (depth == 0) {
+				count++
+			}
+		}
+		}
+	}
+	return count
+}
+
+// gkDiagCannotUse rephrases "cannot use A (type T) as U value in C".
+func gkDiagCannotUse(msg: string): string {
+	var rest: string = strings.TrimPrefix(msg, "cannot use ")
+	var value: string = rest
+	var typ: string = ""
+	var at: int = strings.Index(rest, " (value of type ")
+	if (at > 0) {
+		value = rest[:at]
+		rest = rest[at+len(" (value of type "):]
+		var close: int = strings.Index(rest, ") as ")
+		if (close > 0) {
+			typ = rest[:close]
+			rest = rest[close+len(") as "):]
+		}
+	}
+	if (typ == "") {
+		var at2: int = strings.Index(rest, " (")
+		if (at2 > 0) {
+			value = rest[:at2]
+			rest = rest[at2+2:]
+			var close2: int = strings.Index(rest, ") as ")
+			if (close2 > 0) {
+				typ = rest[:close2]
+				rest = rest[close2+len(") as "):]
+			}
+		}
+	}
+	if (typ == "") {
+		var at3: int = strings.Index(rest, " as ")
+		if (at3 > 0) {
+			value = rest[:at3]
+			rest = rest[at3+len(" as "):]
+		}
+	}
+	var want: string = rest
+	var context: string = ""
+	var at4: int = strings.Index(rest, " value in ")
+	if (at4 > 0) {
+		want = rest[:at4]
+		context = rest[at4+len(" value in "):]
+	}
+	typ = gkDiagPlainType(typ)
+	want = gkDiagPlainType(want)
+	if (typ == "any" && (strings.Contains(value, "{…}") || strings.HasPrefix(value, "func()"))) {
+		value = "the optional value"
+	}
+	var out: string = "cannot use " + value + " as " + want
+	if (typ != "" && typ != want) {
+		out = out + ": it has type " + typ
+	}
+	if (value == "the optional value") {
+		return out + "; give it a fallback with '??' or assert it with '!' first"
+	}
+	if (strings.HasPrefix(context, "argument to ")) {
+		return out + "; pass a " + want + " to " +
+			strings.TrimPrefix(context, "argument to ") + " instead"
+	}
+	if (context == "return statement") {
+		return out + "; return a " + want + " or change the declared result type"
+	}
+	if (want != "" && typ != "") {
+		return out + "; change the declared type to " + typ +
+			" or convert the value to " + want
+	}
+	return out
+}
+
+// gkDiagCannotConvert rephrases conversion errors.
+func gkDiagCannotConvert(msg: string): string {
+	var rest: string = strings.TrimPrefix(msg, "cannot convert ")
+	var value: string = rest
+	var typ: string = ""
+	var at: int = strings.Index(rest, " (")
+	if (at > 0) {
+		value = rest[:at]
+		rest = rest[at+2:]
+		var close: int = strings.Index(rest, ") to type ")
+		if (close > 0) {
+			typ = rest[:close]
+			rest = rest[close+len(") to type "):]
+		}
+	}
+	if (typ == "") {
+		var at2: int = strings.Index(rest, " to type ")
+		if (at2 > 0) {
+			value = rest[:at2]
+			rest = rest[at2+len(" to type "):]
+		}
+	}
+	var out: string = "cannot use " + value + " as " + gkDiagPlainType(rest)
+	if (typ != "") {
+		out = out + ": it is " + gkDiagPlainType(typ)
+	}
+	return out
+}
+
+// gkDiagPlainType strips compiler type vocabulary.
+func gkDiagPlainType(typ: string): string {
+	var out: string = strings.TrimSpace(typ)
+	out = strings.TrimPrefix(out, "interface type ")
+	out = strings.TrimPrefix(out, "untyped ")
+	out = strings.TrimSuffix(out, " constant")
+	if (out == "nil") {
+		out = "null"
+	}
+	return out
+}
+
+/**
+ * gkScrubDiagNames replaces every lowered or generated spelling in
+ * a message with the name as written. Reverse-map entries apply in
+ * type positions and wherever the source line shows the written
+ * name instead of the lowered one, so a user variable that happens
+ * to share a lowered spelling keeps its own name. Generated names
+ * (_gecko*, __gk* suffixes) always map to the construct they came
+ * from; nothing generated survives.
+ */
+func gkScrubDiagNames(msg: string, ctx: DiagContext, sourceLine: string): string {
+	var out: string = msg
+	// Constructor spellings first: NewDog is new Dog(...).
+	var class: string
+	for (_, class = range ctx.Classes) {
+		out = strings.ReplaceAll(out, "call to New"+class, "call to new "+class+"(...)")
+		out = strings.ReplaceAll(out, "New"+class+"()", "new "+class+"()")
+		out = strings.ReplaceAll(out, "New"+class+"(", "new "+class+"(")
+		out = gkReplaceDiagName(out, "New"+class, "new "+class, "")
+	}
+	var helperClass: string
+	for (_, helperClass = range ctx.Classes) {
+		out = strings.ReplaceAll(out, "_geckoDispatch"+helperClass, helperClass+".")
+		out = strings.ReplaceAll(out, "_geckoBind"+helperClass, helperClass+".")
+		out = strings.ReplaceAll(out, "_geckoUpcast"+helperClass, helperClass)
+		out = strings.ReplaceAll(out, "_geckoInit"+helperClass, helperClass)
+	}
+	out = gkScrubGenerated(out)
+	// Reverse names, longest first so a member spelling wins over
+	// a shorter type spelling inside it.
+	var keys: []string = []string{}
+	var key: string
+	for (key = range ctx.Reverse) {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(a: int, b: int): bool {
+		return len(keys[a]) > len(keys[b])
+	})
+	for (_, key = range keys) {
+		var written: string = ctx.Reverse[key]
+		if (written == "" || written == key) {
+			continue
+		}
+		if (strings.HasPrefix(written, "new ")) {
+			continue
+		}
+		out = gkReplaceDiagName(out, key, written, sourceLine)
+	}
+	out = strings.ReplaceAll(out, "struct literal", "shape literal")
+	out = strings.ReplaceAll(out, "interface type any", "any")
+	out = strings.ReplaceAll(out, "untyped ", "")
+	out = strings.ReplaceAll(out, " constant", "")
+	return out
+}
+
+// gkReplaceDiagName replaces one lowered spelling where it names a
+// type or member, not where the user wrote that exact identifier.
+func gkReplaceDiagName(msg: string, lowered: string, written: string, sourceLine: string): string {
+	if (!strings.Contains(msg, lowered)) {
+		return msg
+	}
+	var userWroteLowered: bool = gkDiagLineHasIdent(sourceLine, lowered)
+	var out: strings.Builder
+	var i: int = 0
+	for (i < len(msg)) {
+		if (strings.HasPrefix(msg[i:], lowered) &&
+			(i == 0 || !gkIsDiagIdentByte(msg[i-1])) &&
+			(i+len(lowered) >= len(msg) || !gkIsDiagIdentByte(msg[i+len(lowered)]))) {
+			var before: string = msg[:i]
+			var typePosition: bool = strings.HasSuffix(before, "*") ||
+				strings.HasSuffix(before, "[]") ||
+				strings.HasSuffix(before, "type ") ||
+				strings.HasSuffix(before, "method ") ||
+				strings.HasSuffix(before, "class ") ||
+				strings.HasSuffix(before, "as ") ||
+				strings.HasSuffix(before, "of ") ||
+				strings.HasSuffix(before, "(") ||
+				strings.HasSuffix(before, ", ") ||
+				strings.HasSuffix(before, "extends ")
+			var after: string = msg[i+len(lowered):]
+			var memberPosition: bool = strings.HasPrefix(after, ".") ||
+				strings.HasPrefix(after, " redeclared") ||
+				strings.HasPrefix(after, " refers to")
+			if (typePosition || memberPosition || !userWroteLowered) {
+				out.WriteString(written)
+			} else {
+				out.WriteString(lowered)
+			}
+			i = i + len(lowered)
+			continue
+		}
+		out.WriteByte(msg[i])
+		i++
+	}
+	return out.String()
+}
+
+// gkDiagLineHasIdent reports whether a source line writes an
+// identifier exactly.
+func gkDiagLineHasIdent(line: string, name: string): bool {
+	var i: int = 0
+	for (i < len(line)) {
+		if (strings.HasPrefix(line[i:], name) &&
+			(i == 0 || !gkIsDiagIdentByte(line[i-1])) &&
+			(i+len(name) >= len(line) || !gkIsDiagIdentByte(line[i+len(name)]))) {
+			return true
+		}
+		i++
+	}
+	return false
+}
+
+/**
+ * gkScrubGenerated maps generated identifiers to the construct
+ * they came from. This is the last line of defense: a helper name
+ * the shape translations did not know still never reaches the user.
+ */
+func gkScrubGenerated(msg: string): string {
+	var known: map[string]string = map[string]string{
+		"_geckoThis": "this", "_geckoSelf": "this", "_geckoVt": "this",
+		"_geckoRange": "range", "_geckoError": "error",
+		"_geckoErrorTemplate": "error", "_geckoThrow": "throw",
+		"_geckoThrowValue": "throw", "_geckoPrint": "print",
+		"_geckoPrintln": "println", "_geckoSprint": "print",
+		"_geckoSprintln": "println", "_geckoInput": "input",
+		"_geckoFmt": "template", "_geckoHelperFmt": "template",
+		"_geckoEvalArg": "value", "_geckoPrintArg": "value",
+		"_geckoV": "value", "_geckoErr": "error value",
+		"__geckoUntyped": "any", "__geckoInferredElem": "inferred type",
+	}
+	var out: strings.Builder
+	var i: int = 0
+	for (i < len(msg)) {
+		if (gkIsDiagIdentByte(msg[i]) && (i == 0 || !gkIsDiagIdentByte(msg[i-1]))) {
+			var j: int = i
+			for (j < len(msg) && gkIsDiagIdentByte(msg[j])) {
+				j++
+			}
+			var ident: string = msg[i:j]
+			out.WriteString(gkScrubGeneratedIdent(ident, known))
+			i = j
+			continue
+		}
+		out.WriteByte(msg[i])
+		i++
+	}
+	return out.String()
+}
+
+func gkScrubGeneratedIdent(ident: string, known: map[string]string): string {
+	if (known[ident] != "") {
+		return known[ident]
+	}
+	if (strings.HasPrefix(ident, "_geckoNew")) {
+		return "new " + strings.TrimPrefix(ident, "_geckoNew")
+	}
+	if (strings.HasPrefix(ident, "_geckoImport")) {
+		return "the imported package"
+	}
+	if (strings.HasPrefix(ident, "_geckoDispatch") ||
+		strings.HasPrefix(ident, "_geckoBind") ||
+		strings.HasPrefix(ident, "_geckoUpcast") ||
+		strings.HasPrefix(ident, "_geckoInit") ||
+		strings.HasPrefix(ident, "_geckoSlot") ||
+		strings.HasPrefix(ident, "_geckoVtable")) {
+		return "the method"
+	}
+	if (strings.HasPrefix(ident, "_geckoTry") ||
+		strings.HasPrefix(ident, "_geckoInterp") ||
+		strings.HasPrefix(ident, "_geckoRet") ||
+		strings.HasPrefix(ident, "_geckoTernary") ||
+		strings.HasPrefix(ident, "_geckoIsNil") ||
+		strings.HasPrefix(ident, "_geckoUnwrap")) {
+		return "the value"
+	}
+	if (strings.HasPrefix(ident, "_gecko") ||
+		strings.HasPrefix(ident, "__gecko")) {
+		return "the value"
+	}
+	var at: int = strings.Index(ident, "__gk")
+	if (at > 0) {
+		return ident[:at]
+	}
+	if (strings.HasPrefix(ident, "_gkret")) {
+		return "the result"
+	}
+	if (strings.HasPrefix(ident, "_gk")) {
+		return "the value"
+	}
+	return ident
+}
+
+/**
  * The exported surface is exactly what the CLI packages call: parse and
  * print a file, build the name map, resolve imports, and title a field
  * name. The AST, lexer, parser and printer types stay private to this
@@ -10933,3 +12864,25 @@ export FuncDecl
 export FuncDecls
 
 export PackageName
+
+export PackageGraph
+
+export PackageFiles
+
+export ReverseNames
+
+export ImportSpec
+
+export Imports
+
+export ParseForPackage
+
+export ValidateNullSafety
+
+export DiagSource
+
+export DiagContext
+
+export TranslateDiagnostics
+
+export ClassNames

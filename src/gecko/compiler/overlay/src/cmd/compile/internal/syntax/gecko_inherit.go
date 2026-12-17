@@ -12,62 +12,50 @@ import (
  * promotion and field access through a base reference are plain struct
  * access with no indirection. What embedding alone cannot do is dispatch
  * to an override or accept a subclass where the base is expected, and
- * that is what this pass adds, only where a hierarchy exists in the file:
+ * that is what this pass adds, only where a hierarchy exists in the
+ * package:
  *
- *   - The root of a hierarchy (the highest class declared in the file)
- *     gains two fields, _geckoVt and _geckoSelf. _geckoVt holds the
- *     concrete class's vtable, an empty struct type whose methods are
- *     the slots, behind the root's vtable interface; _geckoSelf is the
- *     concrete object itself, kept as any so a sliced copy of the base
+ *   - The root of a hierarchy gains one field, _geckoSelf, holding the
+ *     concrete object itself as any, so a sliced copy of the base
  *     subobject still dispatches to a live object instead of casting a
  *     base-sized allocation to the subclass. A class with no parent and
  *     no children gains nothing, and neither does a leaf subclass beyond
- *     the root subobject it already embeds.
- *   - Each vtable slot is one method, keyed by the class that first
- *     defines it, so sibling branches may define same-named methods with
- *     different signatures. A slot is func(self any, args...) results;
- *     the concrete table's slot asserts self to the concrete class and
- *     calls the most-derived override. Constructors bind the table and
- *     self before the constructor body runs and rebind after super(...),
+ *     the root subobject it already embeds. Constructors bind self
+ *     before the constructor body runs and rebind after super(...),
  *     whose assignment copies the parent subobject, so this.method()
  *     inside a constructor already dispatches to the override.
- *   - A method call whose receiver's declared type is a hierarchy class
- *     becomes a call to a generated dispatch helper for that class and
- *     method. The helper reads the vtable when the object was built by a
- *     constructor and falls back to the receiver's own table for a nil
- *     receiver or a zero value, preserving nil-receiver methods.
+ *   - Dispatch is a generated helper per method, owned by the file
+ *     that defines the method and emitted whether or not that file
+ *     calls it: a type switch over _geckoSelf calling the concrete
+ *     class's override, falling back to the receiver's own method for
+ *     a nil receiver or a zero value, preserving nil-receiver methods.
+ *     Owning helpers by defining file is what lets a hierarchy split
+ *     across files dispatch with no central registry: the package
+ *     graph tells every file the whole hierarchy, and each helper
+ *     exists exactly once, where its signature is real.
  *   - Where a subclass value flows into a base-typed site whose expected
- *     type is known from the file (typed var, assignment, parameter,
- *     return, slice/map/struct literal element, append, channel send),
- *     it is wrapped in a generated upcast helper returning the address
- *     of the base subobject, nil-safely. The object is shared, never
+ *     type is known (typed var, assignment, parameter, return, slice,
+ *     map or struct literal element, append, channel send), it is
+ *     wrapped in a generated upcast helper returning the address of
+ *     the base subobject, nil-safely. Upcast helpers are owned by the
+ *     subclass's file, one per ancestor. The object is shared, never
  *     copied, so mutation through either reference is visible in both.
  *
  * The pass runs after name rewriting, so every type spelling it reads is
  * already lowered (Animal is animal), and before print lowering, so a
  * dispatch result is an ordinary call there. It is syntactic: it knows
- * declared types in this file, not the type checker's results. Sites
- * whose expected type cannot be read from this file keep the underlying
- * struct semantics and the type checker reports them; the known limits
- * are a hierarchy split across files or packages (the root's vtable is
- * only generated where the hierarchy is declared), a common-mode
- * variable first bound to one subclass and later assigned another, and
- * slice covariance, which would be unsound for a mutable slice.
+ * declared types from this file and the package graph, not the type
+ * checker's results. Sites whose expected type cannot be read keep the
+ * underlying struct semantics and the type checker reports them; the
+ * known limits are a hierarchy split across packages (extends stays
+ * inside a package), a common-mode variable first bound to one
+ * subclass and later assigned another, and slice covariance, which
+ * would be unsound for a mutable slice.
  */
 
 type geckoFieldInfo struct {
 	name string
 	typ  string
-}
-
-// geckoSlot is one vtable entry: a method first defined by defining,
-// dispatched through the vtable stored in root.
-type geckoSlot struct {
-	root     *geckoClassInfo
-	defining *geckoClassInfo
-	method   string
-	decl     *FuncDecl
-	field    string
 }
 
 type geckoInherit struct {
@@ -81,12 +69,7 @@ type geckoInherit struct {
 	scopes      []map[string]string
 	results     [][]string
 	classStack  []*geckoClassInfo
-	slots       map[string]*geckoSlot
-	slotOrder   map[string][]*geckoSlot
-	upcasts     map[string]bool
-	dispatches  map[string]bool
 	binds       map[string]bool
-	inits       map[string]bool
 	lhsDepth    int // inside an assignment target: no method-value binding
 }
 
@@ -102,6 +85,12 @@ func (v *geckoNewRewriter) Visit(n Node) Visitor {
 	return v
 }
 
+/**
+ * geckoLowerInheritance runs the pass for one file. Local classes come
+ * from the declarations; the rest of the package's classes come from
+ * the package graph as synthetic infos, so parent chains, overrides
+ * and contracts read the same in every file.
+ */
 func (p *parser) geckoLowerInheritance(f *File) {
 	h := &geckoInherit{
 		p:           p,
@@ -110,13 +99,9 @@ func (p *parser) geckoLowerInheritance(f *File) {
 		structField: make(map[string][]geckoFieldInfo),
 		fieldTypes:  make(map[string]string),
 		declared:    make(map[string]bool),
-		slots:       make(map[string]*geckoSlot),
-		slotOrder:   make(map[string][]*geckoSlot),
-		upcasts:     make(map[string]bool),
-		dispatches:  make(map[string]bool),
 		binds:       make(map[string]bool),
-		inits:       make(map[string]bool),
 	}
+	local := make(map[string]bool)
 	for _, decl := range f.DeclList {
 		td, ok := decl.(*TypeDecl)
 		if !ok || td.Name == nil {
@@ -126,22 +111,31 @@ func (p *parser) geckoLowerInheritance(f *File) {
 			if _, dup := h.classes[info.typeName]; !dup {
 				h.classes[info.typeName] = info
 				h.order = append(h.order, info)
+				local[info.sourceName] = true
 			}
 		}
 	}
-	related := false
-	for _, info := range h.order {
-		if info.parent != "" {
-			related = true
-		}
-		if parent := h.classes[info.parent]; parent != nil {
-			parent.children = append(parent.children, info)
-			related = true
+	if p.geckoGraph != nil {
+		for _, class := range p.geckoGraph.sortedClasses() {
+			if local[class.Name] {
+				continue
+			}
+			info := p.geckoGraphClassInfo(f.PkgName.Pos(), class)
+			if _, dup := h.classes[info.typeName]; dup {
+				continue
+			}
+			h.classes[info.typeName] = info
+			h.order = append(h.order, info)
 		}
 	}
-	if !related {
+	if len(h.order) == 0 {
 		Walk(f, &geckoNewRewriter{})
 		return
+	}
+	for _, info := range h.order {
+		if parent := h.classes[info.parent]; parent != nil {
+			parent.children = append(parent.children, info)
+		}
 	}
 	h.breakCycles()
 	for _, info := range h.order {
@@ -150,10 +144,9 @@ func (p *parser) geckoLowerInheritance(f *File) {
 	}
 	h.collect(f)
 	h.validate()
-	h.buildSlots()
 	for _, info := range h.order {
-		if info.root == info && info.hierarchy {
-			h.addVtableFields(info)
+		if !info.synthetic && info.root == info && info.hierarchy {
+			h.addSelfField(info)
 		}
 	}
 	h.scopes = []map[string]string{h.globals(f)}
@@ -161,7 +154,7 @@ func (p *parser) geckoLowerInheritance(f *File) {
 		h.transformDecl(decl)
 	}
 	for _, info := range h.order {
-		if info.hierarchy {
+		if !info.synthetic && info.hierarchy {
 			h.bindConstructor(info)
 		}
 	}
@@ -176,8 +169,10 @@ func (h *geckoInherit) breakCycles() {
 		seen := map[string]*geckoClassInfo{}
 		for cur := info; cur != nil; cur = h.classes[cur.parent] {
 			if prev, ok := seen[cur.typeName]; ok {
-				h.p.errorAt(prev.pos, "class "+prev.sourceName+" extends "+
-					geckoTitle(prev.parent)+" forms an inheritance cycle")
+				if !prev.synthetic {
+					h.p.errorAt(prev.pos, "class "+prev.sourceName+" extends "+
+						prev.parentSource+" forms an inheritance cycle: a class cannot extend itself, directly or through another class")
+				}
 				prev.parent = ""
 				if prev.structDecl != nil {
 					if st, ok := prev.structDecl.Type.(*StructType); ok && len(st.FieldList) > 0 {
@@ -374,6 +369,82 @@ func (h *geckoInherit) collect(f *File) {
 			}
 		}
 	}
+	h.collectGraph(f.PkgName.Pos())
+}
+
+/**
+ * collectGraph records the rest of the package from the graph:
+ * synthetic class fields, function and arrow-binding contracts,
+ * receiver methods on shapes, and every declared name, so a type
+ * read in this file resolves the same as in the declaring file.
+ * Local declarations win; the graph only fills what this file does
+ * not declare.
+ */
+func (h *geckoInherit) collectGraph(pos Pos) {
+	graph := h.p.geckoGraph
+	if graph == nil {
+		return
+	}
+	for _, info := range h.order {
+		h.declared[info.typeName] = true
+		if info.synthetic {
+			h.structField[info.typeName] = info.graphFields
+			for _, field := range info.graphFields {
+				if prev, dup := h.fieldTypes[field.name]; dup && prev != field.typ {
+					h.fieldTypes[field.name] = ""
+				} else if !dup {
+					h.fieldTypes[field.name] = field.typ
+				}
+			}
+		}
+	}
+	for i := range graph.Funcs {
+		fn := &graph.Funcs[i]
+		name := h.p.geckoMemberSpelling(fn.Name, fn.Exported)
+		h.declared[name] = true
+		if _, dup := h.funcs[name]; !dup {
+			decl, _ := h.p.geckoGraphFuncDecl(pos, name, *fn)
+			h.funcs[name] = decl
+		}
+	}
+	for i := range graph.Globals {
+		global := &graph.Globals[i]
+		name := h.p.geckoMemberSpelling(global.Name, global.Exported)
+		h.declared[name] = true
+		if len(global.Params) > 0 || len(global.Results) > 0 {
+			if _, dup := h.funcs[name]; !dup {
+				decl, _ := h.p.geckoGraphFuncDecl(pos, name, geckoGraphMethod{
+					Name: global.Name, Params: global.Params, Results: global.Results,
+				})
+				h.funcs[name] = decl
+			}
+		}
+	}
+	for i := range graph.Shapes {
+		shape := &graph.Shapes[i]
+		h.declared[shape.Name] = true
+		if _, dup := h.structField[shape.Name]; dup {
+			continue
+		}
+		var fields []geckoFieldInfo
+		for _, field := range shape.Fields {
+			if field.Embedded {
+				continue
+			}
+			name := h.p.geckoMemberSpelling(field.Name, field.Exported)
+			typ := h.p.geckoGraphType(field.Type)
+			fields = append(fields, geckoFieldInfo{name: name, typ: typ})
+			if prev, dup := h.fieldTypes[name]; dup && prev != typ {
+				h.fieldTypes[name] = ""
+			} else if !dup {
+				h.fieldTypes[name] = typ
+			}
+		}
+		h.structField[shape.Name] = fields
+	}
+	for i := range graph.Aliases {
+		h.declared[graph.Aliases[i].Name] = true
+	}
 }
 
 func embeddedFieldName(typ Expr) string {
@@ -395,6 +466,30 @@ func embeddedFieldName(typ Expr) string {
 func (h *geckoInherit) globals(f *File) map[string]string {
 	scope := make(map[string]string)
 	h.scopes = []map[string]string{scope}
+	if graph := h.p.geckoGraph; graph != nil {
+		for i := range graph.Globals {
+			global := &graph.Globals[i]
+			name := h.p.geckoMemberSpelling(global.Name, global.Exported)
+			if len(global.Params) > 0 || len(global.Results) > 0 {
+				var params, results []string
+				for _, param := range global.Params {
+					params = append(params, h.p.geckoGraphType(param))
+				}
+				for _, result := range global.Results {
+					results = append(results, h.p.geckoGraphType(result))
+				}
+				typ := "func(" + strings.Join(params, ", ") + ")"
+				if len(results) == 1 {
+					typ += " " + results[0]
+				} else if len(results) > 1 {
+					typ += " (" + strings.Join(results, ", ") + ")"
+				}
+				scope[name] = typ
+			} else if global.Type != "" && global.Type != "func" {
+				scope[name] = h.p.geckoGraphType(global.Type)
+			}
+		}
+	}
 	for _, decl := range f.DeclList {
 		switch decl := decl.(type) {
 		case *ImportDecl:
@@ -438,23 +533,44 @@ func (h *geckoInherit) declareValues(scope map[string]string, names []*Name, typ
 
 /**
  * validate rejects the hierarchy shapes whose lowered struct semantics
- * would lie: an override with an incompatible signature (a covariant
- * class-pointer result is compatible and is upcast in the vtable slot),
- * a field redeclared over an inherited field (embedding would shadow it
- * instead of sharing it), and the reserved vtable field names.
+ * would lie: extends naming no class of this package or a shape, an
+ * override with an incompatible signature (a covariant class-pointer
+ * result is compatible and is upcast by the dispatch helper), a field
+ * redeclared over an inherited field (embedding would shadow it
+ * instead of sharing it), and the reserved self field name. Only
+ * classes declared in this file are diagnosed here; a synthetic class
+ * is validated where it is declared.
  */
 func (h *geckoInherit) validate() {
 	for _, info := range h.order {
+		if info.synthetic {
+			continue
+		}
 		if info.hierarchy && info.root == info {
 			for _, field := range h.structField[info.typeName] {
-				if field.name == "_geckoVt" || field.name == "_geckoSelf" {
+				if field.name == "_geckoSelf" {
 					h.p.errorAt(info.pos, "field name "+field.name+
 						" is reserved in class "+info.sourceName)
 				}
 			}
 		}
+		if info.parentSource == "" {
+			continue
+		}
 		parent := h.classes[info.parent]
 		if parent == nil {
+			if h.p.geckoGraph != nil && h.graphShape(info.parentSource) {
+				h.p.errorAt(info.pos, "class "+info.sourceName+" extends "+
+					info.parentSource+": "+info.parentSource+
+					" is a shape, and extends requires a class: declare class "+
+					info.parentSource+" or compose the shape as a field")
+			} else {
+				h.p.errorAt(info.pos, "class "+info.sourceName+" extends "+
+					info.parentSource+": "+info.parentSource+
+					" is not declared in this package: declare class "+
+					info.parentSource+" here or check the spelling (a class from another package cannot be extended; compose it as a field instead)")
+				h.cutEmbedding(info)
+			}
 			continue
 		}
 		for _, field := range h.structField[info.typeName] {
@@ -474,7 +590,7 @@ func (h *geckoInherit) validate() {
 			if base == nil {
 				continue
 			}
-			if !h.signatureCompatible(base, method) {
+			if !h.signatureCompatible(defining, base, method) {
 				h.p.errorAt(method.Pos(), info.sourceName+"."+method.Name.Value+
 					" overrides "+defining.sourceName+"."+method.Name.Value+
 					" with an incompatible signature: "+signatureString(method)+
@@ -484,6 +600,41 @@ func (h *geckoInherit) validate() {
 	}
 }
 
+// graphShape reports whether the graph declares name as a shape or
+// alias rather than a class.
+func (h *geckoInherit) graphShape(name string) bool {
+	graph := h.p.geckoGraph
+	if graph == nil {
+		return false
+	}
+	for i := range graph.Shapes {
+		if graph.Shapes[i].Name == name {
+			return true
+		}
+	}
+	for i := range graph.Aliases {
+		if graph.Aliases[i].Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// cutEmbedding removes the embedded parent field of a class whose
+// parent does not exist, so the type checker does not restate the
+// extends diagnostic in lowered names.
+func (h *geckoInherit) cutEmbedding(info *geckoClassInfo) {
+	if info.structDecl == nil {
+		return
+	}
+	if st, ok := info.structDecl.Type.(*StructType); ok && len(st.FieldList) > 0 {
+		if st.FieldList[0].Name == nil {
+			st.FieldList = st.FieldList[1:]
+		}
+	}
+	info.parent = ""
+}
+
 func signatureString(decl *FuncDecl) string {
 	if decl == nil || decl.Type == nil {
 		return "func()"
@@ -491,15 +642,17 @@ func signatureString(decl *FuncDecl) string {
 	return geckoTypeString(decl.Type)
 }
 
-// signatureCompatible compares parameter types exactly and result types
-// exactly or covariantly (a subclass pointer where the base returns the
-// base pointer).
-func (h *geckoInherit) signatureCompatible(base, override *FuncDecl) bool {
+/**
+ * signatureCompatible compares parameter types exactly and result
+ * types exactly or covariantly (a subclass pointer where the base
+ * returns the base pointer). A base result the graph could not read
+ * is not checked: the defining file checks the real signature.
+ */
+func (h *geckoInherit) signatureCompatible(defining *geckoClassInfo, base, override *FuncDecl) bool {
 	if base.Type == nil || override.Type == nil {
 		return false
 	}
-	if len(base.Type.ParamList) != len(override.Type.ParamList) ||
-		len(base.Type.ResultList) != len(override.Type.ResultList) {
+	if len(base.Type.ParamList) != len(override.Type.ParamList) {
 		return false
 	}
 	for i := range base.Type.ParamList {
@@ -507,6 +660,12 @@ func (h *geckoInherit) signatureCompatible(base, override *FuncDecl) bool {
 			geckoTypeString(override.Type.ParamList[i].Type) {
 			return false
 		}
+	}
+	if defining != nil && base.Name != nil && defining.resultsUnknown[base.Name.Value] {
+		return true
+	}
+	if len(base.Type.ResultList) != len(override.Type.ResultList) {
+		return false
 	}
 	for i := range base.Type.ResultList {
 		baseType := geckoTypeString(base.Type.ResultList[i].Type)
@@ -523,62 +682,8 @@ func (h *geckoInherit) signatureCompatible(base, override *FuncDecl) bool {
 	return true
 }
 
-// buildSlots assigns one vtable slot per method, keyed by its defining
-// class, for every hierarchy root. Order is declaration order, root
-// first, so generated tables are stable.
-func (h *geckoInherit) buildSlots() {
-	for _, info := range h.order {
-		if !info.hierarchy {
-			continue
-		}
-		root := info.root
-		for _, method := range info.methods {
-			if method.Name == nil {
-				continue
-			}
-			defining, _ := h.visibleMethod(info, method.Name.Value)
-			if defining != info {
-				continue // an override reuses the defining class's slot
-			}
-			key := slotKey(root, info, method.Name.Value)
-			if h.slots[key] != nil {
-				continue
-			}
-			slot := &geckoSlot{
-				root:     root,
-				defining: info,
-				method:   method.Name.Value,
-				decl:     method,
-				field: "_geckoSlot" + geckoTitle(info.typeName) +
-					geckoTitle(method.Name.Value),
-			}
-			h.slots[key] = slot
-			h.slotOrder[root.typeName] = append(h.slotOrder[root.typeName], slot)
-		}
-	}
-}
-
-func slotKey(root, defining *geckoClassInfo, method string) string {
-	return root.typeName + ">" + defining.typeName + ">" + method
-}
-
-func (h *geckoInherit) slotFor(info *geckoClassInfo, method string) *geckoSlot {
-	defining, _ := h.visibleMethod(info, method)
-	if defining == nil || info.root == nil {
-		return nil
-	}
-	return h.slots[slotKey(info.root, defining, method)]
-}
-
-func vtableTypeName(root *geckoClassInfo) string {
-	return "_gecko" + geckoTitle(root.typeName) + "Vtable"
-}
-
-func concreteVtableName(info *geckoClassInfo) string {
-	return "_geckoVtable" + geckoTitle(info.typeName)
-}
-
-func (h *geckoInherit) addVtableFields(root *geckoClassInfo) {
+// addSelfField gives a hierarchy root its concrete-object field.
+func (h *geckoInherit) addSelfField(root *geckoClassInfo) {
 	if root.structDecl == nil {
 		return
 	}
@@ -587,7 +692,6 @@ func (h *geckoInherit) addVtableFields(root *geckoClassInfo) {
 		return
 	}
 	st.FieldList = append(st.FieldList,
-		geckoFieldNode(root.pos, "_geckoVt", vtableTypeName(root)),
 		geckoFieldNode(root.pos, "_geckoSelf", "any"))
 }
 
@@ -1385,7 +1489,6 @@ func (h *geckoInherit) transformExpr(x Expr, expected string) (Expr, string) {
 		if sub := h.ptrClass(typ); sub != nil && strings.HasPrefix(expected, "*") {
 			base := strings.TrimSpace(strings.TrimPrefix(expected, "*"))
 			if h.isSubclass(sub, base) {
-				h.upcasts[sub.typeName+">"+base] = true
 				call := geckoCallNode(expr.Pos(),
 					NewName(expr.Pos(), upcastName(sub.typeName, base)), []Expr{expr})
 				return call, expected
@@ -1405,6 +1508,17 @@ func dispatchName(info *geckoClassInfo, method string) string {
 
 func bindName(info *geckoClassInfo, method string) string {
 	return "_geckoBind" + geckoTitle(info.typeName) + geckoTitle(method)
+}
+
+// upcastReceiver wraps a receiver in the upcast helper to the
+// defining class of the method being dispatched or bound.
+func (h *geckoInherit) upcastReceiver(recv Expr, info, defining *geckoClassInfo) Expr {
+	if info == defining {
+		return recv
+	}
+	return geckoCallNode(recv.Pos(),
+		NewName(recv.Pos(), upcastName(info.typeName, defining.typeName)),
+		[]Expr{recv})
 }
 
 func (h *geckoInherit) transformExprInner(x Expr, expected string) (Expr, string) {
@@ -1501,7 +1615,6 @@ func (h *geckoInherit) transformOperation(x *Operation) (Expr, string) {
 		if x.Op == And {
 			if lit, ok := inner.(*CompositeLit); ok && lit.Type != nil {
 				if info := h.classes[geckoTypeString(lit.Type)]; info != nil && info.hierarchy {
-					h.inits[info.typeName] = true
 					call := geckoCallNode(x.Pos(),
 						NewName(x.Pos(), "_geckoInit"+geckoTitle(info.typeName)), []Expr{x})
 					return call, "*" + info.typeName
@@ -1612,8 +1725,12 @@ func (h *geckoInherit) transformNameCall(call *CallExpr, name *Name) (Expr, stri
 		h.transformArgs(call, nil)
 		return call, ""
 	}
-	if info := h.ctorClass(name.Value); info != nil && info.ctorDecl != nil {
-		h.transformArgs(call, paramTypes(info.ctorDecl))
+	if info := h.ctorClass(name.Value); info != nil {
+		if info.ctorDecl != nil {
+			h.transformArgs(call, paramTypes(info.ctorDecl))
+		} else {
+			h.transformArgs(call, info.ctorParamTypes)
+		}
 		return call, "*" + info.typeName
 	}
 	if decl := h.funcs[name.Value]; decl != nil {
@@ -1681,7 +1798,7 @@ func (h *geckoInherit) transformSelectorCall(call *CallExpr, sel *SelectorExpr) 
 			if _, method := h.visibleMethod(parent, sel.Sel.Value); method != nil {
 				h.transformArgs(call, paramTypes(method))
 				// The parent method runs statically; this.method()
-				// inside it still dispatches through the vtable.
+				// inside it still dispatches virtually.
 				call.Fun = geckoSelectNode(sel.Pos(), h.superReceiver(sel.Pos(), info), sel.Sel.Value)
 				if results := resultTypes(method); len(results) == 1 {
 					return call, results[0]
@@ -1697,7 +1814,7 @@ func (h *geckoInherit) transformSelectorCall(call *CallExpr, sel *SelectorExpr) 
 	recv, recvType := h.transformExpr(sel.X, "")
 	info := h.valueClass(recvType)
 	if info != nil {
-		if _, method := h.visibleMethod(info, sel.Sel.Value); method != nil {
+		if defining, method := h.visibleMethod(info, sel.Sel.Value); method != nil {
 			h.transformArgs(call, paramTypes(method))
 			results := resultTypes(method)
 			result := ""
@@ -1708,15 +1825,17 @@ func (h *geckoInherit) transformSelectorCall(call *CallExpr, sel *SelectorExpr) 
 				call.Fun = geckoSelectNode(sel.Pos(), recv, sel.Sel.Value)
 				return call, result
 			}
-			// A value receiver dispatches on its address, like the
-			// pointer method call it stands for.
+			// The dispatch helper belongs to the defining class, so
+			// the receiver upcasts to it first. A value receiver
+			// dispatches on its address, like the pointer method
+			// call it stands for.
 			if !strings.HasPrefix(recvType, "*") {
 				recv = geckoUnaryNode(recv.Pos(), And, recv)
 			}
-			h.dispatches[info.typeName+">"+sel.Sel.Value] = true
+			recv = h.upcastReceiver(recv, info, defining)
 			args := append([]Expr{recv}, call.ArgList...)
 			dispatch := geckoCallNode(call.Pos(),
-				NewName(call.Pos(), dispatchName(info, sel.Sel.Value)), args)
+				NewName(call.Pos(), dispatchName(defining, sel.Sel.Value)), args)
 			dispatch.HasDots = call.HasDots
 			return dispatch, result
 		}
@@ -1787,16 +1906,16 @@ func (h *geckoInherit) transformSelector(sel *SelectorExpr) (Expr, string) {
 	if typ, ok := h.visibleField(info, sel.Sel.Value); ok {
 		return sel, typ
 	}
-	if _, method := h.visibleMethod(info, sel.Sel.Value); method != nil {
+	if defining, method := h.visibleMethod(info, sel.Sel.Value); method != nil {
 		if !info.hierarchy || h.lhsDepth > 0 {
 			return sel, geckoTypeString(method.Type)
 		}
 		if !strings.HasPrefix(recvType, "*") {
 			recv = geckoUnaryNode(recv.Pos(), And, recv)
 		}
-		h.binds[info.typeName+">"+sel.Sel.Value] = true
+		recv = h.upcastReceiver(recv, info, defining)
 		call := geckoCallNode(sel.Pos(),
-			NewName(sel.Pos(), bindName(info, sel.Sel.Value)), []Expr{recv})
+			NewName(sel.Pos(), bindName(defining, sel.Sel.Value)), []Expr{recv})
 		return call, geckoTypeString(method.Type)
 	}
 	if child := h.descendantMethod(info, sel.Sel.Value); child != nil && h.lhsDepth == 0 {
@@ -1927,12 +2046,12 @@ func (h *geckoInherit) setInferredElemType(lit *CompositeLit, joined string) {
 }
 
 /**
- * bindConstructor makes a constructor establish the concrete vtable
- * before any user code runs and re-establish it after super(...), whose
- * assignment copies the parent subobject (vtable included) from the
- * temporary parent object. A parent constructor the parser could not
- * see (declared later in the file) is called implicitly here when it
- * takes no arguments and super(...) was not written.
+ * bindConstructor makes a constructor establish the concrete object
+ * before any user code runs and re-establish it after super(...),
+ * whose assignment copies the parent subobject (self included) from
+ * the temporary parent object. A parent constructor declared in
+ * another file is called implicitly here when it takes no arguments
+ * and super(...) was not written.
  */
 func (h *geckoInherit) bindConstructor(info *geckoClassInfo) {
 	ctor := info.ctorDecl
@@ -1943,9 +2062,7 @@ func (h *geckoInherit) bindConstructor(info *geckoClassInfo) {
 	bind := func() []Stmt {
 		root := rootSelector(pos, NewName(pos, "_geckoThis"), info)
 		return []Stmt{
-			geckoAssignNode(pos, geckoSelectNode(pos, root, "_geckoVt"),
-				geckoCompositeNode(pos, concreteVtableName(info), nil)),
-			geckoAssignNode(pos, geckoSelectNode(pos, rootSelector(pos, NewName(pos, "_geckoThis"), info), "_geckoSelf"),
+			geckoAssignNode(pos, geckoSelectNode(pos, root, "_geckoSelf"),
 				NewName(pos, "_geckoThis")),
 		}
 	}
@@ -1991,163 +2108,43 @@ func (h *geckoInherit) bindConstructor(info *geckoClassInfo) {
 	ctor.Body.List = out
 }
 
-// generatedDecls emits the vtable types and tables for every hierarchy,
-// plus the dispatch, bind, upcast and init helpers the transform used.
+/**
+ * generatedDecls emits the helpers this file owns: for every local
+ * hierarchy class, a dispatch and a bind helper per method it
+ * defines, an upcast helper per ancestor, and the composite-literal
+ * init helper. Ownership by declaring file, emitted unconditionally,
+ * is what makes each helper exist exactly once in the package
+ * however the hierarchy is split across files. Super binds are the
+ * exception: only the subclass's own file can use one, so they are
+ * emitted on demand.
+ */
 func (h *geckoInherit) generatedDecls() []Decl {
 	var decls []Decl
 	for _, info := range h.order {
-		if info.root != info || !info.hierarchy {
+		if info.synthetic || !info.hierarchy {
 			continue
 		}
-		decls = append(decls, h.vtableTypeDecl(info))
-	}
-	for _, info := range h.order {
-		if info.hierarchy {
-			decls = append(decls, h.vtableConcreteDecls(info)...)
+		for _, method := range info.methods {
+			if method.Name == nil {
+				continue
+			}
+			decls = append(decls, h.dispatchDecl(info, method))
+			decls = append(decls, h.bindDecl(info, method))
 		}
+		for _, ancestor := range h.chain(info)[1:] {
+			decls = append(decls, h.upcastDecl(info.typeName, ancestor.typeName))
+		}
+		decls = append(decls, h.initDecl(info))
 	}
-	for key := range h.upcasts {
-		parts := strings.SplitN(key, ">", 2)
-		decls = append(decls, h.upcastDecl(parts[0], parts[1]))
-	}
-	/**
-	 * Binds come before dispatches: generating a bind helper registers
-	 * the dispatch its closure calls, and a method used only as a value
-	 * (mux.HandleFunc("/", api.hello)) has no direct call to register
-	 * that dispatch first.
-	 */
 	for key := range h.binds {
-		if strings.HasPrefix(key, "super:") {
-			parts := strings.SplitN(strings.TrimPrefix(key, "super:"), ">", 2)
-			if info := h.classes[parts[0]]; info != nil {
+		parts := strings.SplitN(strings.TrimPrefix(key, "super:"), ">", 2)
+		if len(parts) == 2 {
+			if info := h.classes[parts[0]]; info != nil && !info.synthetic {
 				decls = append(decls, h.bindSuperDecl(info, parts[1]))
 			}
-			continue
-		}
-		parts := strings.SplitN(key, ">", 2)
-		if info := h.classes[parts[0]]; info != nil {
-			decls = append(decls, h.bindDecl(info, parts[1]))
-		}
-	}
-	for key := range h.dispatches {
-		parts := strings.SplitN(key, ">", 2)
-		if info := h.classes[parts[0]]; info != nil {
-			decls = append(decls, h.dispatchDecl(info, parts[1]))
-		}
-	}
-	for typeName := range h.inits {
-		if info := h.classes[typeName]; info != nil {
-			decls = append(decls, h.initDecl(info))
 		}
 	}
 	return decls
-}
-
-/**
- * vtableTypeDecl is the root's vtable interface: one method per slot.
- * The concrete vtable is an empty struct type implementing it, so
- * binding a vtable allocates nothing and no package-level table
- * variable can form an initialization cycle with the methods it
- * dispatches to.
- */
-func (h *geckoInherit) vtableTypeDecl(root *geckoClassInfo) Decl {
-	pos := root.pos
-	var methods []*Field
-	for _, slot := range h.slotOrder[root.typeName] {
-		params, _, _ := generatedParams(pos, slot.decl)
-		ft := new(FuncType)
-		ft.pos = pos
-		ft.expr.node.pos = pos
-		ft.ParamList = append([]*Field{geckoFieldNode(pos, "_geckoSelf", "any")}, params...)
-		if slot.decl.Type != nil {
-			for _, field := range slot.decl.Type.ResultList {
-				ft.ResultList = append(ft.ResultList,
-					geckoFieldExpr(pos, "", cloneType(field.Type)))
-			}
-		}
-		methods = append(methods, geckoFieldExpr(pos, slot.field, ft))
-	}
-	it := new(InterfaceType)
-	it.pos = pos
-	it.expr.node.pos = pos
-	it.MethodList = methods
-	decl := new(TypeDecl)
-	decl.pos = pos
-	decl.Name = NewName(pos, vtableTypeName(root))
-	decl.Type = it
-	return decl
-}
-
-/**
- * vtableConcreteDecls emits one concrete class's vtable type and its
- * slot methods. Slots whose defining class is not an ancestor get a
- * panicking method: they satisfy the root interface but are unreachable
- * through a reference of this class, whose visible methods all resolve
- * to slots this type fills for real. An incompatible override, already
- * diagnosed, also gets a panicking slot so no second type error follows.
- */
-func (h *geckoInherit) vtableConcreteDecls(info *geckoClassInfo) []Decl {
-	pos := info.pos
-	decl := new(TypeDecl)
-	decl.pos = pos
-	decl.Name = NewName(pos, concreteVtableName(info))
-	decl.Type = geckoStructTypeNode(pos, nil)
-	decls := []Decl{decl}
-	for _, slot := range h.slotOrder[info.root.typeName] {
-		decls = append(decls, h.slotMethodDecl(info, slot))
-	}
-	return decls
-}
-
-func (h *geckoInherit) slotMethodDecl(info *geckoClassInfo, slot *geckoSlot) Decl {
-	pos := info.pos
-	params, args, variadic := generatedParams(pos, slot.decl)
-	ft := new(FuncType)
-	ft.pos = pos
-	ft.expr.node.pos = pos
-	ft.ParamList = append([]*Field{geckoFieldNode(pos, "_geckoSelf", "any")}, params...)
-	if slot.decl.Type != nil {
-		for _, field := range slot.decl.Type.ResultList {
-			ft.ResultList = append(ft.ResultList,
-				geckoFieldExpr(pos, "", cloneType(field.Type)))
-		}
-	}
-	reachable := slot.defining == info || h.isSubclass(info, slot.defining.typeName)
-	_, resolved := h.visibleMethod(info, slot.method)
-	var body []Stmt
-	if !reachable || resolved == nil || !h.signatureCompatible(slot.decl, resolved) {
-		panicCall := geckoCallNode(pos, NewName(pos, "panic"),
-			[]Expr{geckoStringLit("gecko: unreachable vtable slot "+slot.method, pos)})
-		body = append(body, &ExprStmt{X: panicCall, simpleStmt: simpleStmt{stmt: stmt{node: node{pos: pos}}}})
-	} else {
-		self := &AssertExpr{
-			X:    NewName(pos, "_geckoSelf"),
-			Type: geckoUnaryNode(pos, Mul, NewName(pos, info.typeName)),
-			expr: expr{node: node{pos: pos}},
-		}
-		call := geckoCallNode(pos, geckoSelectNode(pos, self, slot.method), args)
-		call.HasDots = variadic
-		if len(ft.ResultList) == 0 {
-			body = append(body, &ExprStmt{X: call, simpleStmt: simpleStmt{stmt: stmt{node: node{pos: pos}}}})
-		} else if len(ft.ResultList) == 1 && resolved.Type != nil && len(resolved.Type.ResultList) == 1 {
-			// A covariant override result upcasts to the slot result.
-			baseResult := geckoTypeString(slot.decl.Type.ResultList[0].Type)
-			overResult := geckoTypeString(resolved.Type.ResultList[0].Type)
-			var result Expr = call
-			if overResult != baseResult {
-				if sub := h.ptrClass(overResult); sub != nil {
-					base := strings.TrimPrefix(baseResult, "*")
-					h.upcasts[sub.typeName+">"+base] = true
-					result = geckoCallNode(pos, NewName(pos, upcastName(sub.typeName, base)), []Expr{call})
-				}
-			}
-			body = append(body, geckoReturnNode(pos, result))
-		} else {
-			body = append(body, geckoReturnNode(pos, call))
-		}
-	}
-	recv := geckoFieldNode(pos, "_geckoVt", concreteVtableName(info))
-	return geckoFuncDeclNode(pos, slot.field, ft, geckoBlockNode(pos, body), recv)
 }
 
 func (h *geckoInherit) upcastDecl(sub, base string) Decl {
@@ -2165,67 +2162,117 @@ func (h *geckoInherit) upcastDecl(sub, base string) Decl {
 	return geckoFuncDeclNode(pos, upcastName(sub, base), ft, geckoBlockNode(pos, body), nil)
 }
 
-func (h *geckoInherit) dispatchDecl(info *geckoClassInfo, method string) Decl {
+/**
+ * dispatchDecl is the virtual dispatch helper for one method,
+ * generated where the method is defined: a type switch over the
+ * concrete object calling the most-derived override, with a static
+ * fallback for a nil receiver or a zero value, so a method that
+ * guards against nil still runs. An override already diagnosed as
+ * incompatible gets a panicking case instead of a second type error
+ * in this file. A covariant override result upcasts to the defining
+ * result.
+ */
+func (h *geckoInherit) dispatchDecl(info *geckoClassInfo, decl *FuncDecl) Decl {
 	pos := info.pos
-	_, decl := h.visibleMethod(info, method)
+	method := decl.Name.Value
 	params, args, variadic := generatedParams(pos, decl)
 	ft := new(FuncType)
 	ft.pos = pos
 	ft.expr.node.pos = pos
 	ft.ParamList = append([]*Field{geckoFieldNode(pos, "_geckoSelf", "*"+info.typeName)}, params...)
-	if decl != nil && decl.Type != nil {
+	if decl.Type != nil {
 		for _, field := range decl.Type.ResultList {
 			ft.ResultList = append(ft.ResultList,
 				geckoFieldExpr(pos, "", cloneType(field.Type)))
 		}
 	}
-	slot := h.slotFor(info, method)
+	resultCount := len(ft.ResultList)
+	callStmt := func(call Expr) Stmt {
+		if resultCount == 0 {
+			return &ExprStmt{X: call, simpleStmt: simpleStmt{stmt: stmt{node: node{pos: pos}}}}
+		}
+		return geckoReturnNode(pos, call)
+	}
+	var cases []*CaseClause
+	for _, concrete := range h.order {
+		if concrete != info && !h.isSubclass(concrete, info.typeName) {
+			continue
+		}
+		_, resolved := h.visibleMethod(concrete, method)
+		if resolved == nil {
+			continue
+		}
+		clause := new(CaseClause)
+		clause.pos = pos
+		clause.Colon = pos
+		clause.Cases = geckoUnaryNode(pos, Mul, NewName(pos, concrete.typeName))
+		if !h.signatureCompatible(info, decl, resolved) {
+			panicCall := geckoCallNode(pos, NewName(pos, "panic"),
+				[]Expr{geckoStringLit("gecko: unreachable dispatch case "+method, pos)})
+			clause.Body = []Stmt{&ExprStmt{X: panicCall, simpleStmt: simpleStmt{stmt: stmt{node: node{pos: pos}}}}}
+			cases = append(cases, clause)
+			continue
+		}
+		call := geckoCallNode(pos,
+			geckoSelectNode(pos, NewName(pos, "_geckoConcrete"), method), args)
+		call.HasDots = variadic
+		var result Expr = call
+		if resultCount == 1 && resolved.Type != nil && len(resolved.Type.ResultList) == 1 &&
+			decl.Type != nil && len(decl.Type.ResultList) == 1 {
+			baseResult := geckoTypeString(decl.Type.ResultList[0].Type)
+			overResult := geckoTypeString(resolved.Type.ResultList[0].Type)
+			if overResult != baseResult {
+				if sub := h.ptrClass(overResult); sub != nil {
+					base := strings.TrimPrefix(baseResult, "*")
+					result = geckoCallNode(pos,
+						NewName(pos, upcastName(sub.typeName, base)), []Expr{call})
+				}
+			}
+		}
+		clause.Body = []Stmt{callStmt(result)}
+		if resultCount == 0 {
+			clause.Body = append(clause.Body, geckoReturnNode(pos, nil))
+		}
+		cases = append(cases, clause)
+	}
 	var body []Stmt
-	if slot != nil {
+	if len(cases) > 0 {
+		guard := new(TypeSwitchGuard)
+		guard.pos = pos
+		guard.expr.node.pos = pos
+		guard.Lhs = NewName(pos, "_geckoConcrete")
 		root := rootSelector(pos, NewName(pos, "_geckoSelf"), info)
-		vt := geckoSelectNode(pos, root, "_geckoVt")
+		guard.X = geckoSelectNode(pos, root, "_geckoSelf")
+		sw := new(SwitchStmt)
+		sw.pos = pos
+		sw.stmt.node.pos = pos
+		sw.Rbrace = pos
+		sw.Tag = guard
+		sw.Body = cases
 		cond := geckoBinaryNode(pos, AndAnd,
 			geckoBinaryNode(pos, Neq, NewName(pos, "_geckoSelf"), NewName(pos, "nil")),
-			geckoBinaryNode(pos, Neq, vt, NewName(pos, "nil")))
-		slotCall := geckoCallNode(pos,
-			geckoSelectNode(pos,
-				geckoSelectNode(pos, rootSelector(pos, NewName(pos, "_geckoSelf"), info), "_geckoVt"),
-				slot.field),
-			append([]Expr{geckoSelectNode(pos, rootSelector(pos, NewName(pos, "_geckoSelf"), info), "_geckoSelf")}, args...))
-		slotCall.HasDots = variadic
-		var then Stmt
-		if len(ft.ResultList) == 0 {
-			then = geckoBlockNode(pos, []Stmt{
-				&ExprStmt{X: slotCall, simpleStmt: simpleStmt{stmt: stmt{node: node{pos: pos}}}},
-				geckoReturnNode(pos, nil),
-			})
-		} else {
-			then = geckoReturnNode(pos, slotCall)
-		}
-		body = append(body, geckoIfThen(pos, cond, then))
-		// Nil receiver or zero value: the receiver's own method
-		// statically, so a method that guards against nil still runs.
-		fallback := geckoCallNode(pos,
-			geckoSelectNode(pos, NewName(pos, "_geckoSelf"), method), args)
-		fallback.HasDots = variadic
-		if len(ft.ResultList) == 0 {
-			body = append(body, &ExprStmt{X: fallback, simpleStmt: simpleStmt{stmt: stmt{node: node{pos: pos}}}})
-		} else {
-			body = append(body, geckoReturnNode(pos, fallback))
-		}
+			geckoBinaryNode(pos, Neq,
+				geckoSelectNode(pos, rootSelector(pos, NewName(pos, "_geckoSelf"), info), "_geckoSelf"),
+				NewName(pos, "nil")))
+		body = append(body, geckoIfThen(pos, cond, sw))
 	}
+	// Nil receiver or zero value: the receiver's own method
+	// statically, so a method that guards against nil still runs.
+	fallback := geckoCallNode(pos,
+		geckoSelectNode(pos, NewName(pos, "_geckoSelf"), method), args)
+	fallback.HasDots = variadic
+	body = append(body, callStmt(fallback))
 	return geckoFuncDeclNode(pos, dispatchName(info, method), ft, geckoBlockNode(pos, body), nil)
 }
 
-func (h *geckoInherit) bindDecl(info *geckoClassInfo, method string) Decl {
+func (h *geckoInherit) bindDecl(info *geckoClassInfo, decl *FuncDecl) Decl {
 	pos := info.pos
-	_, decl := h.visibleMethod(info, method)
+	method := decl.Name.Value
 	return h.bindFuncDecl(pos, bindName(info, method), info,
 		func(args []Expr, variadic bool) Expr {
 			call := geckoCallNode(pos, NewName(pos, dispatchName(info, method)),
 				append([]Expr{NewName(pos, "_geckoSelf")}, args...))
 			call.HasDots = variadic
-			h.dispatches[info.typeName+">"+method] = true
 			return call
 		}, decl)
 }
@@ -2279,6 +2326,8 @@ func (h *geckoInherit) bindFuncDecl(pos Pos, name string, info *geckoClassInfo, 
 	return geckoFuncDeclNode(pos, name, ft, geckoBlockNode(pos, []Stmt{geckoReturnNode(pos, lit)}), nil)
 }
 
+// initDecl binds the concrete object of a composite-literal class
+// value, which never ran a constructor.
 func (h *geckoInherit) initDecl(info *geckoClassInfo) Decl {
 	pos := info.pos
 	ft := new(FuncType)
@@ -2288,10 +2337,7 @@ func (h *geckoInherit) initDecl(info *geckoClassInfo) Decl {
 	ft.ResultList = []*Field{geckoFieldNode(pos, "", "*"+info.typeName)}
 	root := rootSelector(pos, NewName(pos, "_geckoSelf"), info)
 	body := []Stmt{
-		geckoAssignNode(pos, geckoSelectNode(pos, root, "_geckoVt"),
-			geckoCompositeNode(pos, concreteVtableName(info), nil)),
-		geckoAssignNode(pos,
-			geckoSelectNode(pos, rootSelector(pos, NewName(pos, "_geckoSelf"), info), "_geckoSelf"),
+		geckoAssignNode(pos, geckoSelectNode(pos, root, "_geckoSelf"),
 			NewName(pos, "_geckoSelf")),
 		geckoReturnNode(pos, NewName(pos, "_geckoSelf")),
 	}

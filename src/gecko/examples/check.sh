@@ -450,11 +450,14 @@ check_backend_failure() {
 	local output
 	output="$(cd "$project" && "$gecko" build 2>&1 || true)"
 	grep -Fq "$pattern" <<<"$output" ||
-		die "$label was not rejected by the Go backend with '$pattern': $output"
-	grep -Fq 'gecko: exit status 1' <<<"$output" ||
-		die "$label did not report the backend failure: $output"
-	if grep -q '  --> main.gk:' <<<"$output"; then
-		die "$label was rejected by the Gecko frontend instead of the backend: $output"
+		die "$label was not rejected by the compiler with '$pattern': $output"
+	# Compiler errors are framed on the original source in written
+	# names, exactly like frontend errors: no raw backend output, no
+	# exit-status line, no generated names.
+	grep -Fq '  --> main.gk:' <<<"$output" ||
+		die "$label did not report the compiler failure with a source frame: $output"
+	if grep -Eq 'gecko: exit status|_gecko|gecko-build-' <<<"$output"; then
+		die "$label leaked raw backend output: $output"
 	fi
 }
 
